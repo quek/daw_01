@@ -275,6 +275,8 @@ fn midi_learn_したノートでセルを撃てる() {
         !matches!(audio_rx.try_recv(), Ok(AudioCommand::PreviewNoteOn { .. })),
         "bind に消費されたノートは音源へ流さない"
     );
+    app.handle_event(AppEvent::MidiNoteOff { channel: 9, pitch: 36 });
+    assert!(audio_rx.try_recv().is_err(), "何も撃っていないので、離しても何も送らない (鳴っている Gate のセルを止めない)");
 
     // 2 打目で発火する。
     app.handle_event(AppEvent::MidiNoteOn { channel: 9, pitch: 36, velocity: 100 });

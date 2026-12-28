@@ -23,7 +23,7 @@ use common::model::{ClipKey, LaunchQuantize, RowPlayback, MASTER_TRACK_ID};
 use crate::event_launcher::{
     LauncherAudioCommand, LauncherCellKey, LauncherEvent, LauncherRow,
 };
-use crate::state::{AppData, LauncherFocus};
+use crate::state::{AppData, HeldPress, LauncherFocus};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// engine が publish した行の状態 → 主導権。`LAUNCHER_STATE_ARRANGER` と未知の値 (= 世代違いの子プロセス) は
@@ -107,25 +107,18 @@ impl AppData {
         self.edit_song(|song| song.midi_bindings.retain(|b| !b.target.is_launcher()));
     }
 
-    /// 届いた MIDI をランチャーが消費したか。`true` なら **音源へ流さない**
+    /// 押された MIDI 入力がランチャー宛なら、撃つもの (まだ撃たない)。`Some` の入力は **音源へ流さない**
     /// (パッドで撃ったノートが楽器も鳴らすのを防ぐ)。
     ///
-    /// 1. Learn 待ちなら bind して消費
-    /// 2. 既存 binding に当たれば発火して消費
-    /// 3. どちらでもなければ `false` (通常の MIDI 経路へ)
-    pub(crate) fn consume_launcher_midi(
+    /// 1. Learn 待ちなら割り当てる (撃つものは無い)
+    /// 2. 割り当てに当たれば、その操作
+    /// 3. どちらでもなければ `None` (通常の MIDI 経路へ)
+    pub(crate) fn launcher_events_for(
         &mut self,
         channel: u8,
         input: common::model::MidiBindInput,
-        pressed: bool,
-    ) -> bool {
+    ) -> Option<Vec<LauncherEvent>> {
         if let Some(target) = self.cur.launcher.learn_target.take() {
-            // 離した側で bind すると、押した瞬間に何が起きたか分からない。
-            // 押下だけを bind の合図にする。
-            if !pressed {
-                self.cur.launcher.learn_target = Some(target);
-                return true;
-            }
             self.add_launcher_binding(common::model::MidiBinding {
                 channel,
                 input,
@@ -136,41 +129,8 @@ impl AppData {
                 "MIDI 割り当て: {input:?} (ch {channel}) → {}",
                 target.launcher_label().unwrap_or("")
             );
-            return true;
+            return Some(Vec::new());
         }
-        self.fire_launcher_bindings(channel, input, pressed)
-    }
-
-    /// CC 由来の押下を **遷移したときだけ** 通す (`true` = 今回発火してよい)。
-    /// ノート由来 (on/off が既に遷移) はここを通さない。
-    pub(crate) fn launcher_cc_edge(
-        &mut self,
-        channel: u8,
-        input: common::model::MidiBindInput,
-        pressed: bool,
-    ) -> bool {
-        let key = (channel, input);
-        match self.cur.launcher.cc_pressed.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, prev)) => {
-                let edge = *prev != pressed;
-                *prev = pressed;
-                edge
-            }
-            None => {
-                self.cur.launcher.cc_pressed.push((key, pressed));
-                // 初回は「押した」だけを発火にする (立ち上がりでの取りこぼしを防ぐ)。
-                pressed
-            }
-        }
-    }
-
-    /// binding 表を引いて当たった操作を全部撃つ。当たれば `true`。
-    pub(crate) fn fire_launcher_bindings(
-        &mut self,
-        channel: u8,
-        input: common::model::MidiBindInput,
-        pressed: bool,
-    ) -> bool {
         let targets: Vec<common::model::BindingTarget> = self
             .cur.song_doc
             .song()
@@ -179,56 +139,49 @@ impl AppData {
             .filter(|b| b.target.is_launcher() && b.matches(channel, input))
             .map(|b| b.target)
             .collect();
-        if targets.is_empty() {
-            return false;
-        }
-        // 1 つの入力に割り当てた操作は同じ buffer で効かせる。別々に届くと、停止中に押した
-        // 2 つ目以降のセルが再生開始に乗り遅れ、次の量子化境界まで鳴らない。
-        self.send_atomic(|app| {
-            for target in targets {
-                app.fire_bind_target(target, pressed);
-            }
-        });
-        true
+        (!targets.is_empty()).then(|| targets.into_iter().filter_map(|t| self.launcher_event_of(t)).collect())
     }
 
-    /// bind 先 1 つを撃つ。行 / セルが消えていれば黙って何もしない
+    /// 割り当て先を、いまの曲で撃つものに解く。行 / セルが消えていれば `None`
     /// (パッドの物理位置は残るので、消えた宛先で落ちてはいけない)。
-    pub(crate) fn fire_bind_target(
-        &mut self,
-        target: common::model::BindingTarget,
-        pressed: bool,
-    ) {
+    fn launcher_event_of(&self, target: common::model::BindingTarget) -> Option<LauncherEvent> {
         use common::model::BindingTarget as T;
-        match target {
+        use LauncherEvent as E;
+        Some(match target {
             T::LaunchCell { track_id, scene_id } => {
-                if let Some(cell) =
-                    self.cell_in_row_at_scene(LauncherRow::Track(track_id), scene_id)
-                {
-                    self.launch_cell(cell, pressed, false);
-                } else if pressed && self.cur.song_doc.song().scene_index(scene_id).is_some() {
-                    // **列が実在して、そこが空セル**のときだけ停止 (Q11)。
-                    // 列ごと消えている割り当ては何もしない — 「消した列のパッドを
-                    // 押したら関係ない行が止まる」のは事故でしかない。
-                    self.stop_launcher_row(LauncherRow::Track(track_id), false);
+                let row = LauncherRow::Track(track_id);
+                if let Some(cell) = self.cell_in_row_at_scene(row, scene_id) {
+                    return Some(E::LaunchCell { cell, pressed: true, immediate: false });
                 }
+                // **列が実在して、そこが空セル**のときだけ停止 (Q11)。
+                // 列ごと消えている割り当ては何もしない — 「消した列のパッドを
+                // 押したら関係ない行が止まる」のは事故でしかない。
+                self.cur.song_doc.song().scene_index(scene_id)?;
+                E::StopRow { row, immediate: false }
             }
-            T::LaunchScene { scene_id } => self.launch_scene(scene_id, pressed, false),
-            // 停止 / アレンジへ戻す は押下だけで完結する (離しても何もしない)。
-            T::StopLauncherRow { track_id } if pressed => {
-                self.stop_launcher_row(LauncherRow::Track(track_id), false);
-            }
-            T::StopAllLauncherRows if pressed => self.stop_all_launcher_rows(false),
-            T::SwitchRowToArranger { track_id } if pressed => {
-                self.row_to_arranger(LauncherRow::Track(track_id));
-            }
-            T::SwitchAllToArranger if pressed => self.all_rows_to_arranger(),
+            T::LaunchScene { scene_id } => E::LaunchScene { scene_id, pressed: true, immediate: false },
+            T::StopLauncherRow { track_id } => E::StopRow { row: LauncherRow::Track(track_id), immediate: false },
+            T::StopAllLauncherRows => E::StopAllRows { immediate: false },
+            T::SwitchRowToArranger { track_id } => E::RowToArranger { row: LauncherRow::Track(track_id) },
+            T::SwitchAllToArranger => E::AllToArranger,
             // r.md #161: 押すたびに切り替える (トランスポートのボタンと同じ口)。
-            T::ToggleFollowActions if pressed => {
-                self.request_follow_actions_enabled(!self.follow_actions_enabled());
-            }
-            _ => {}
+            T::ToggleFollowActions => E::SetFollowActionsEnabled(!self.follow_actions_enabled()),
+            _ => return None,
+        })
+    }
+
+    /// 1 つの押しで撃つものを全部撃つ。同じ buffer で効かせる: 別々に届くと、停止中に押した 2 つ目以降のセルが
+    /// 再生開始に乗り遅れ、次の量子化境界まで鳴らない。
+    pub(crate) fn launch(&mut self, events: Vec<LauncherEvent>) -> HeldPress {
+        let press = HeldPress::launch(self.cur.key, &events);
+        if !events.is_empty() {
+            self.send_atomic(|app| {
+                for event in events {
+                    app.handle_launcher_event(event);
+                }
+            });
         }
+        press
     }
 
     /// ランチャー操作を engine へ送る **唯一の口**。

@@ -6,6 +6,7 @@
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
+use crate::note_ops::NoteRef;
 
 use common::model::MIN_NOTE_LEN_BEATS;
 
@@ -37,35 +38,13 @@ impl AppData {
         }
     }
 
-    /// 選択ノートのうち **いま編集できるもの** を `(packed id, start_beat, duration_beats,
-    /// pitch)` で返す (start / duration は content-local 拍 = model の値そのもの)。
+    /// 選択ノートのうち **いま編集できるもの** (拍は content-local = model の値そのもの)。
     ///
-    /// ロック中クリップ / 解決できない stale id は除外する。 **除外を delta 決定の前に
+    /// ロック中クリップのノートは除外する。 **除外を delta 決定の前に
     /// やる** のが要点で、 ロック中の音が端に居るせいで選択全体が動かない、 を防ぐ。
-    fn editable_selected_notes(&self) -> Vec<(u32, f64, f64, u8)> {
+    fn editable_selected_notes(&self) -> Vec<NoteRef<'_>> {
         let shown = self.shown_pianoroll_clips();
-        let mut out = Vec::with_capacity(self.selected_note_ids().len());
-        for &id in &self.selected_note_ids() {
-            let Some((r, local)) = Self::decode_note_id_in(&shown, id) else {
-                continue;
-            };
-            if self.is_pianoroll_clip_locked_in(&shown, r) {
-                continue;
-            }
-            let Some(clip) = self
-                .cur.song_doc
-                .song()
-                .track_by_id(r.track_id)
-                .and_then(|t| t.clip_by_id(r.clip_id))
-            else {
-                continue;
-            };
-            let Some(n) = self.cur.song_doc.song().clip_notes(clip).get(local) else {
-                continue;
-            };
-            out.push((id, n.start_beat, n.duration_beats, n.pitch));
-        }
-        out
+        self.selected_notes().filter(|n| !self.is_pianoroll_clip_locked_in(&shown, n.key.clip)).collect()
     }
 
     /// ←/→: 選択ノートを時間軸に移動する。
@@ -73,7 +52,7 @@ impl AppData {
     /// **クリップの端ではクランプしない**。 daw_01 の clip は共有 content への「窓」 なので
     /// (`Clip::content_origin_beat`)、 窓の外へ出たノートは鳴らない / 描かれないだけで
     /// データは無傷 — 窓を広げれば戻ってくる。 ランチャーのセルだけはドラッグと同じくループが
-    /// 小節単位で伸びる ([`AppData::grow_cells_to_cover`])。
+    /// 小節単位で伸びる ([`AppData::grow_cells`])。
     /// 下限だけは content-local 拍 0 (= model が保持できる最小位置、 ドラッグと同じ)。
     pub(crate) fn nudge_selected_notes_time(&mut self, step: NudgeStep, steps: i32) {
         if steps == 0 {
@@ -86,7 +65,7 @@ impl AppData {
         let raw = self.nudge_beat_unit(step) * f64::from(steps);
         // 集合クランプ: 端に当たった 1 音のために全体の相対位置が潰れないようにする。
         let delta = crate::widgets::piano_roll::clamp_shared_delta(
-            movable.iter().map(|&(_, start, _, _)| start),
+            movable.iter().map(|n| n.note.start_beat),
             raw,
             0.0,
             f64::INFINITY,
@@ -94,9 +73,9 @@ impl AppData {
         if delta.abs() < 1e-9 {
             return; // 端で止まっている (spurious な undo step を積まない)
         }
-        let entries: Vec<(u32, f64, u8)> = movable
+        let entries: Vec<(NoteKey, f64, u8)> = movable
             .iter()
-            .map(|&(id, start, _, pitch)| (id, start + delta, pitch))
+            .map(|n| (n.key, n.note.start_beat + delta, n.note.pitch))
             .collect();
         // 連続したカーソル操作は 1 undo step に畳む (押しっぱなしで 100 step は誤り)。
         self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeMove);
@@ -118,7 +97,7 @@ impl AppData {
         }
         let raw = self.nudge_beat_unit(step) * f64::from(steps);
         let delta = crate::widgets::piano_roll::clamp_shared_delta(
-            movable.iter().map(|&(_, _, dur, _)| dur),
+            movable.iter().map(|n| n.note.duration_beats),
             raw,
             MIN_NOTE_LEN_BEATS,
             f64::INFINITY,
@@ -126,9 +105,9 @@ impl AppData {
         if delta.abs() < 1e-9 {
             return;
         }
-        let entries: Vec<(u32, f64, f64)> = movable
+        let entries: Vec<(NoteKey, f64, f64)> = movable
             .iter()
-            .map(|&(id, start, dur, _)| (id, start, dur + delta))
+            .map(|n| (n.key, n.note.start_beat, n.note.duration_beats + delta))
             .collect();
         self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeLength);
         self.resize_notes(&entries);
@@ -167,29 +146,28 @@ impl AppData {
         };
         let raw = steps.saturating_mul(per_step);
         let delta = crate::widgets::piano_roll::clamp_shared_pitch_delta(
-            movable.iter().map(|&(_, _, _, pitch)| pitch),
+            movable.iter().map(|n| n.note.pitch),
             raw,
             degree_scale,
         );
         if delta == 0 {
             return;
         }
-        let entries: Vec<(u32, f64, u8)> = movable
+        let entries: Vec<(NoteKey, f64, u8)> = movable
             .iter()
-            .map(|&(id, start, _, pitch)| {
+            .map(|n| {
+                let pitch = n.note.pitch;
                 let next = match degree_scale {
                     Some(sc) => sc.scale_degree_to_pitch(sc.pitch_to_scale_degree(pitch) + delta),
                     None => u8::try_from((i32::from(pitch) + delta).clamp(0, 127)).unwrap_or(pitch),
                 };
-                (id, start, next)
+                (n.key, n.note.start_beat, next)
             })
             .collect();
         self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeMove);
         self.set_note_positions(&entries);
         self.follow_nudged_notes();
-        // 重なり解消でノートが消えると番号がずれるので、動かした後の選択から引き直す。
-        let moved = self.selected_note_ids();
-        self.audition_nudged_notes(&moved);
+        self.audition_nudged_notes(entries.iter().map(|&(key, ..)| key));
     }
 
     /// 動かした選択が画面外へ出たらピアノロールをスクロールして追う。
@@ -204,13 +182,13 @@ impl AppData {
         let Some((visible_beats, visible_pitches)) = self.cur.peph.pianoroll_viewport else {
             return;
         };
-        let Some((r, note)) = self.anchor_selected_note() else {
+        let Some(anchor) = self.anchor_selected_note() else {
             return;
         };
-        let (start, dur, pitch) = (note.start_beat, note.duration_beats, note.pitch);
+        let pitch = anchor.note.pitch;
         // widget が note を描く位置は song-absolute (= content-local + content 原点)。
-        let song_start = start + self.clip_start_beat_of(r);
-        let song_end = song_start + dur;
+        let song_start = anchor.origin + anchor.note.start_beat;
+        let song_end = song_start + anchor.note.duration_beats;
         let scroll_origin = self.pianoroll_scroll_origin();
         let rows = f64::from(visible_pitches).floor().max(1.0);
         let Some(view) = self.piano_roll_view_entry() else {
@@ -237,20 +215,5 @@ impl AppData {
                 view.top_pitch = u8::try_from(next.clamp(0, 127)).unwrap_or(view.top_pitch);
             }
         }
-    }
-
-    /// 選択のアンカー (= `selected_notes` の末尾、`SetNoteSelection` が anchor として扱う音) を
-    /// `(所属 ClipKey, ノート)` で返す (ノートの拍は content-local)。
-    fn anchor_selected_note(&self) -> Option<(ClipKey, common::model::Note)> {
-        let &id = self.selected_note_ids().last()?;
-        let shown = self.shown_pianoroll_clips();
-        let (r, local) = Self::decode_note_id_in(&shown, id)?;
-        let clip = self
-            .cur.song_doc
-            .song()
-            .track_by_id(r.track_id)
-            .and_then(|t| t.clip_by_id(r.clip_id))?;
-        let n = self.cur.song_doc.song().clip_notes(clip).get(local)?;
-        Some((r, n.clone()))
     }
 }

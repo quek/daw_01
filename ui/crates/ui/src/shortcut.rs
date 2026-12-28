@@ -17,7 +17,8 @@
 //! `"piano_roll.edit_lyric"` / `"daw.goto_timeline_home"` のような **アプリ固有の name** を
 //! ハードコードしていた (= 汎用 UI library がドメイン知識を持つ SSoT 違反)。 いまは
 //! [`ShortcutMap::set_typing_only`] / [`ShortcutMap::set_repeatable`] で **登録側が宣言** し、
-//! library は宣言を引くだけになっている。
+//! library は宣言を引くだけになっている。例外は [`ShortcutMap::with_default_bindings`] の標準名 (`undo` / `redo` /
+//! `tab_next` など) で、library の動作が名前に付いている。
 
 use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey};
 
@@ -186,7 +187,7 @@ fn parse_key_token(p: &str) -> Result<PhysicalKey, String> {
 /// (= 先に `bind` した name が `matches` で返る)。
 ///
 /// キーの属性 (typing-only / repeatable) も name 単位でここが持つ。 どちらも
-/// **binding を宣言する側 (アプリ) が決めるもの** で、 library が name を知っていては
+/// **binding を宣言する側 (アプリ) が決めるもの** で、 library がアプリ固有の name を知っていては
 /// いけない (daw_01 r.md #67)。
 #[derive(Debug, Default, Clone)]
 pub struct ShortcutMap {

@@ -8,12 +8,14 @@
 use common::automation::lane_value_at;
 use common::model::{
     AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationLaneKey, AutomationTarget, Clip,
-    ClipContent, ClipKey, LaneRef, MidiContent, Note, TrackBuiltinParam,
+    ClipContent, ClipKey, LaneRef, MidiContent, Note, Track, TrackBuiltinParam,
 };
 
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::clipboard::{ClipboardEnvelope, ClipboardPayload};
 use daw_gui::event_clipboard::{ClipPasteDest, ClipboardEvent, PasteContent, PasteOrigin};
+use daw_gui::event_range::RangeEvent;
+use daw_gui::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
 
 use super::support;
 
@@ -26,9 +28,7 @@ fn key(clip_id: u32) -> ClipKey {
 
 /// アレンジの `J` (範囲を 1 クリップへ焼き込む)。
 fn glue() -> AppEvent {
-    AppEvent::SplitJoin(daw_gui::event_split::SplitJoinEvent::Join {
-        surface: daw_gui::event_split::SplitSurface::Clips,
-    })
+    AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Clips })
 }
 
 /// `(id, start, len)` のクリップを並べたトラックを作る。 中身は 1 拍ごとの
@@ -681,4 +681,50 @@ fn セルのノートを選んだまま時間を削除しても曲は切れな�
     let before = app.cur.song_doc.song().tracks[0].clips.clone();
     app.handle_event(AppEvent::DeleteTime);
     assert_eq!(app.cur.song_doc.song().tracks[0].clips, before);
+}
+
+#[test]
+fn 時間のコマンドの後の選択は_消したら消え_足したら足した時間になる() {
+    let mut app = app_with_clips(&[(1, 0.0, 16.0)]);
+    set_range(&mut app, 4.0, 8.0);
+    let (_, copy) = app.copy_time_clip().expect("前提: 範囲がある");
+    let source_project_id = app.cur.song_doc.song().project_id;
+    for (what, event, want) in [
+        ("削除", AppEvent::DeleteTime, None),
+        ("カット", AppEvent::CutTime, None),
+        ("複製", AppEvent::DuplicateTime, Some((8.0, 12.0))),
+        ("無音の挿入", AppEvent::InsertSilence, Some((4.0, 8.0))),
+        ("貼り付け", AppEvent::PasteTime { copy: Box::new(copy), source_project_id }, Some((4.0, 8.0))),
+    ] {
+        set_range(&mut app, 4.0, 8.0);
+        app.handle_event(event);
+        assert_eq!(app.time_selection().map(|t| (t.start_beat, t.end_beat)), want, "{what}");
+    }
+}
+
+/// 2 本のトラックに置いた同じ中身のクリップを、一緒に割る。割った片は全部同じ中身を見たまま。後ろの片は手で作ったものなので、
+/// 口パクの自動生成が作り直す対象 (`auto_lipsync`) から外れる。
+#[test]
+fn 一緒に割った片は同じ中身を見て_口パクの自動生成は先頭の片だけに残る() {
+    let split = AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Clips, at: SplitAt::Cursor { snap: false } });
+    for (what, event, pieces) in [("E", split, 2), ("Q", AppEvent::Range(RangeEvent::Mute), 3)] {
+        let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
+        app.edit_song(|song| {
+            song.tracks[0].clips[0].auto_lipsync = true;
+            let clips = song.tracks[0].clips.clone();
+            song.tracks.push(Track { id: 50, clips, next_clip_id: 100, ..Track::default() });
+        });
+        let lanes = vec![LaneRef::Track(TRACK), LaneRef::Track(50)];
+        app.handle_event(AppEvent::SetTimeSelection { start_beat: 2.5, end_beat: 5.5, lanes });
+        app.cur.peph.arrangement_hover_beat = Some(2.5);
+
+        app.handle_event(event);
+
+        let tracks = &app.cur.song_doc.song().tracks;
+        let contents: std::collections::BTreeSet<_> = tracks.iter().flat_map(|t| &t.clips).map(|c| c.content_id).collect();
+        assert_eq!(tracks.iter().map(|t| t.clips.len()).collect::<Vec<_>>(), [pieces, pieces], "{what}: 片の数");
+        assert_eq!(contents.len(), 1, "{what}: 中身が分かれた");
+        let auto = |t: &Track| t.clips.iter().filter(|c| c.auto_lipsync).map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(tracks.iter().map(auto).collect::<Vec<_>>(), [[1], [1]], "{what}: 自動生成の対象は先頭の片だけ");
+    }
 }

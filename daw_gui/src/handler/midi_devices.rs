@@ -4,19 +4,20 @@
 //!   状態を持ち、消えたら捨てる (受け持ち範囲は session-only)。
 //! - LED は [`AppData::sync_surfaces`] が「いまの見え方」を組んで、前に送ったものとの差だけ hub へ送る。
 //!   runner がイベントの処理後とフレームの後に呼ぶ (再生位置 / 予約 / 再生中の変化は 30Hz の tick で届く)。
-//! - 押されたものは [`Launchpad::input`] が [`Action`] にし、ここが既存の口 (MIDI Learn のパッドと同じ
-//!   `fire_bind_target`、`LauncherEvent`、`AppEvent::PlayToggle`) で実行する。
+//! - 押されたものは [`Launchpad::input`] が [`Action`] にし、ここが既存の口 (`LauncherEvent`、
+//!   `AppEvent::PlayToggle` など) で実行する。
+//! - Launchpad を押したまま閉じたら (抜いた / OFF にした)、もう離しが届かないので、その場で離す。
 
 use std::sync::Arc;
 
-use common::model::BindingTarget;
+use common::model::MidiBindInput;
 
 use crate::app_event_sender::AppEventSender;
 use crate::event::AppEvent;
 use crate::event_launcher::{LauncherEvent, LauncherRow};
 use crate::event_midi::MidiEvent;
 use crate::midi::hub::MidiHub;
-use crate::state::AppData;
+use crate::state::{AppData, HeldPress};
 use crate::surface::launchpad::{
     self, Action, CellState, FaderKind, GridCell, GridModel, GridScene, GridTrack, Launchpad, protocol,
 };
@@ -46,7 +47,11 @@ impl AppData {
         match ev {
             MidiEvent::Devices(devices) => {
                 // 開いているコントローラーだけ状態を持つ (閉じた / 抜いたものは忘れる)。
-                self.midi.launchpads.retain(|lp| devices.controllers.iter().any(|c| c.open && c.id == lp.id));
+                let is_open = |lp: &Launchpad| devices.controllers.iter().any(|c| c.open && c.id == lp.id);
+                let closed: Vec<Launchpad> = self.midi.launchpads.extract_if(.., |lp| !is_open(lp)).collect();
+                for mut lp in closed {
+                    self.release_presses(lp.release_all());
+                }
                 for c in devices.controllers.iter().filter(|c| c.open) {
                     if !self.midi.launchpads.iter().any(|lp| lp.id == c.id) {
                         self.midi.launchpads.push(Launchpad::new(Arc::clone(&c.id)));
@@ -57,11 +62,17 @@ impl AppData {
             MidiEvent::ControllerConnected(id) => {
                 if let Some(lp) = self.midi.launchpads.iter_mut().find(|lp| lp.id == id) {
                     lp.sent = None;
+                    let held = lp.release_all();
+                    self.release_presses(held);
                 } else {
                     self.midi.launchpads.push(Launchpad::new(id));
                 }
             }
             MidiEvent::ControllerInput { controller, bytes } => self.surface_input(&controller, &bytes),
+            MidiEvent::ControlLost { channel, controller } => {
+                self.release_midi(channel, MidiBindInput::ControlChange(controller));
+            }
+            MidiEvent::EndPlayedNote { pitch, chord } => self.end_played_note(pitch, chord),
             MidiEvent::SetInputEnabled { name, enabled } => {
                 let changed =
                     if enabled { self.midi.disabled.inputs.remove(&name) } else { self.midi.disabled.inputs.insert(name) };
@@ -110,14 +121,16 @@ impl AppData {
         }
     }
 
+    fn release_presses(&mut self, presses: Vec<HeldPress>) {
+        for press in presses {
+            self.release(press);
+        }
+    }
+
     fn run_surface_action(&mut self, action: Action) {
         match action {
-            Action::Cell { track_id, scene_id, pressed } => {
-                self.send_atomic(|app| app.fire_bind_target(BindingTarget::LaunchCell { track_id, scene_id }, pressed));
-            }
-            Action::Scene { scene_id, pressed } => {
-                self.send_atomic(|app| app.fire_bind_target(BindingTarget::LaunchScene { scene_id }, pressed));
-            }
+            Action::Launch(event) => self.handle_event(AppEvent::Launcher(event)),
+            Action::Release(press) => self.release(press),
             Action::SelectCell { track_id, scene_id } => {
                 // パッドは画面の面ではないので、矢印の向きは焦点を置いていた面のまま。
                 if let Some(scene_index) = self.cur.song_doc.song().scene_index(scene_id) {
@@ -154,9 +167,6 @@ impl AppData {
             Action::ToggleArm(track_id) => self.handle_event(AppEvent::ToggleTrackArmed(track_id)),
             Action::ToggleMute(track_id) => self.handle_event(AppEvent::ToggleTrackMute(track_id)),
             Action::ToggleSolo(track_id) => self.handle_event(AppEvent::ToggleTrackSolo(track_id)),
-            Action::StopRow(track_id) => {
-                self.send_atomic(|app| app.fire_bind_target(BindingTarget::StopLauncherRow { track_id }, true));
-            }
             Action::Fader { kind, track_id, value } => {
                 // フェーダーを動かすと CC は数十通続けて届く。1 通 = 1 undo step にすると履歴が溢れてそれ以前の
                 // 編集が捨てられるので、途切れるまでを 1 step に畳む (MIDI Learn の CC と同じ口)。
@@ -227,7 +237,7 @@ impl AppData {
                 color: led_rgb(crate::view::track_color::to_renderer(crate::view::track_color::effective_scene_color(s))),
             })
             .collect();
-        GridModel { tracks, scenes, playing: self.cur.transport.is_playing }
+        GridModel { project: self.cur.key, tracks, scenes, playing: self.cur.transport.is_playing }
     }
 
     /// トラック 1 本ぶん (`enabled` = 無効トラックでない — 無効ならセルを灰色にする、ランチャー帯と同じ)。
@@ -261,7 +271,7 @@ impl AppData {
             } else {
                 CellState::Stopped
             };
-            (sc.scene_id, GridCell { color: led_rgb(color), state })
+            (sc.scene_id, GridCell { clip_id: sc.clip.id, color: led_rgb(color), state })
         };
         GridTrack {
             id: t.id,

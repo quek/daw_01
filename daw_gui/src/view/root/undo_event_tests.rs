@@ -4,6 +4,8 @@
 //! 編集の step に吸収されない**。以前は view が handler を直に呼んでいて、直前の event の undo
 //! scope とラベルのまま積まれていた (範囲ミュート / 貼り付け / カット / セクション削除)。
 
+use std::sync::{Arc, Mutex};
+
 use super::*;
 
 use common::model::{Clip, ClipContent, LaneRef, MidiContent};
@@ -11,16 +13,16 @@ use daw_ui_core::{ClipboardProvider, FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey};
 use daw_ui_renderer::Scene;
 
-/// `Ctrl+V` の先読みに渡す clipboard。
-struct FakeClipboard(Option<String>);
+/// 貼り付けが読み、コピーが書く clipboard。
+struct FakeClipboard(Arc<Mutex<Option<String>>>);
 
 impl ClipboardProvider for FakeClipboard {
     fn get_text(&mut self) -> Option<String> {
-        self.0.clone()
+        self.0.lock().unwrap().clone()
     }
 
     fn set_text(&mut self, text: String) {
-        self.0 = Some(text);
+        *self.0.lock().unwrap() = Some(text);
     }
 }
 
@@ -48,9 +50,15 @@ fn prior_edit(app: &mut AppData) -> usize {
     app.cur.song_doc.history_current()
 }
 
-/// `key` を 1 回押した 1 フレームを本番のキー定義で流し、push された Edit を適用する。
-fn press(app: &mut AppData, key: PhysicalKey, mods: Modifiers, clipboard: Option<String>) {
-    let mut host: UiHost<AppData> = UiHost::no_redraw().with_clipboard(FakeClipboard(clipboard));
+/// `key` を 1 回押した 1 フレームを本番のキー定義で流し、push された Edit を適用する。戻り値はその後の clipboard。
+fn press(app: &mut AppData, key: PhysicalKey, mods: Modifiers, clipboard: Option<String>) -> Option<String> {
+    press_times(app, key, 1, mods, clipboard)
+}
+
+/// [`press`] の、`times` 回の押下が 1 フレームにまとめて届いたもの。
+fn press_times(app: &mut AppData, key: PhysicalKey, times: usize, mods: Modifiers, clipboard: Option<String>) -> Option<String> {
+    let clipboard = Arc::new(Mutex::new(clipboard));
+    let mut host: UiHost<AppData> = UiHost::no_redraw().with_clipboard(FakeClipboard(clipboard.clone()));
     *host.shortcut_map_mut() = crate::view::shortcuts::daw_shortcut_map();
     let mut scene = Scene::new();
     let screen = PhysicalSize { width: 1280, height: 720 };
@@ -60,16 +68,14 @@ fn press(app: &mut AppData, key: PhysicalKey, mods: Modifiers, clipboard: Option
         _ => None,
     };
     let input = FrameInput {
-        keyboard: vec![KeyEvent { state: ElementState::Pressed, text, physical_key: key, repeat: false }],
+        keyboard: vec![KeyEvent { state: ElementState::Pressed, text, physical_key: key, repeat: false }; times],
         pointer: PointerFrame { modifiers: mods, ..Default::default() },
         ..FrameInput::default()
     };
-    let edits = host.frame_to_edits(app, &mut scene, screen, input, |app, ui| {
+    host.frame(app, &mut scene, screen, input, |app, ui| {
         dispatch_shortcuts(app, ui, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, bottom_rect, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
     });
-    for e in edits {
-        e.apply(app);
-    }
+    clipboard.lock().unwrap().take()
 }
 
 /// `before` から **ちょうど 1 step** 進み、その step の名前が `label`。
@@ -89,6 +95,27 @@ fn undo_keeps_prior_edit(app: &mut AppData, before: usize) {
 
 fn ctrl() -> Modifiers {
     Modifiers { ctrl: true, ..Modifiers::empty() }
+}
+
+fn ctrl_shift() -> Modifiers {
+    Modifiers { shift: true, ..ctrl() }
+}
+
+/// 続けて押した Ctrl+Z は 1 フレームにまとめて届くことがある。押した回数だけ戻し、やり直しも同じ。
+#[test]
+fn undo_and_redo_step_once_per_press() {
+    let mut app = app_with_two_tracks();
+    let start = app.cur.song_doc.history_current();
+    for red in [0.1, 0.2, 0.3] {
+        prior_edit(&mut app);
+        app.handle_event(AppEvent::SetTrackColor { track: 2, color: Some([red, 0.0, 0.0]) });
+    }
+    let end = app.cur.song_doc.history_current();
+    assert!(end >= start + 3);
+    press_times(&mut app, PhysicalKey::Char('Z'), 2, ctrl(), None);
+    assert_eq!(app.cur.song_doc.history_current(), end - 2);
+    press_times(&mut app, PhysicalKey::Char('Z'), 2, ctrl_shift(), None);
+    assert_eq!(app.cur.song_doc.history_current(), end);
 }
 
 #[test]
@@ -123,6 +150,28 @@ fn ctrl_v_pastes_clips_in_its_own_named_step() {
     assert_eq!(app.ui_ephemeral.status_message, "貼り付け: 1 クリップ");
     undo_keeps_prior_edit(&mut app, before);
     assert_eq!(track2_clips(&app), 0);
+}
+
+#[test]
+fn ctrl_shift_c_copies_time_without_an_edit() {
+    let mut app = app_with_two_tracks();
+    app.handle_event(AppEvent::SetTimeSelection { start_beat: 2.0, end_beat: 6.0, lanes: vec![LaneRef::Track(2)] });
+    app.cur.song_doc.mark_saved();
+    let before = app.cur.song_doc.history_current();
+    let selection = app.cur.selection.time.clone();
+
+    let copied = press(&mut app, PhysicalKey::Char('C'), ctrl_shift(), None);
+
+    assert!(!app.cur.song_doc.is_dirty(), "曲を変えない (undo の段も未保存の印も付かない)");
+    assert_eq!(app.cur.selection.time, selection, "範囲選択はそのまま");
+
+    press(&mut app, PhysicalKey::Char('V'), ctrl_shift(), copied);
+
+    assert_one_named_step(&app, before, "時間を貼り付け");
+    let clips = &app.cur.song_doc.song().track_by_id(1).expect("トラック 1").clips;
+    let pasted = clips.iter().any(|c| (c.start_beat, c.length_beats) == (2.0, 4.0));
+    assert!(pasted, "選んだ行に無いトラック 1 のぶんも、範囲の先頭へ貼られる");
+    assert!(clips.iter().all(|c| c.content_id == clips[0].content_id), "元と中身を共有する");
 }
 
 #[test]

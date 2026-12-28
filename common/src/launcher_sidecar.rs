@@ -250,9 +250,8 @@ mod tests {
 
     #[test]
     fn 往復で同じ内容になる() {
-        let dir = std::env::temp_dir();
-        let wav = dir.join("daw01_launcher_sidecar_roundtrip.wav");
-        let path = LauncherSidecar::sidecar_path(&wav);
+        let dir = tempfile::tempdir().unwrap();
+        let path = LauncherSidecar::sidecar_path(&dir.path().join("take.wav"));
         assert_eq!(path.extension().and_then(|e| e.to_str()), Some("launcher"));
         let mut s = LauncherSidecar::new();
         s.push(0.0, row(1, RowPlayback::Launcher { clip_id: 10 }, 0.25));
@@ -265,6 +264,5 @@ mod tests {
         s.write(&path).unwrap();
         let back = LauncherSidecar::read(&path).unwrap();
         assert_eq!(s, back);
-        let _ = std::fs::remove_file(&path);
     }
 }

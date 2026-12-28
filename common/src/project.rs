@@ -1367,12 +1367,10 @@ mod tests {
         });
         song.tracks = vec![Track { id: 1, clips: clips.collect(), next_clip_id: 4, ..Track::default() }];
         let unsplit = song.clone();
-        for content in [audio, video] {
-            song.split_content_at_points(content, &[1.0, 3.25]);
-        }
-        let subtitle = song.tracks[0].clips[2].clone();
+        let key = |clip_id| ClipKey { track_id: 1, clip_id };
+        song.cut_clip_contents(&[(key(1), vec![1.0, 3.25]), (key(2), vec![1.0, 3.25])]);
         song.tracks[0].clips[2].fade.in_beats = 2.0;
-        song.split_clip(ClipKey { track_id: 1, clip_id: subtitle.id }, &[subtitle.start_beat + 1.0]);
+        song.split_clip(key(3), &[17.0]);
         let path = dir.path().join("pieces.daw");
         save(&path, &song).unwrap();
         let loaded = load_project(&path).unwrap().song;

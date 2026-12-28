@@ -216,7 +216,7 @@ fn プレースホルダ列の記号は全行停止を出す() {
     assert!(
         intents
             .iter()
-            .any(|i| matches!(i, LauncherIntent::LaunchScene { scene_id: 0, pressed: true, .. })),
+            .any(|i| matches!(i, LauncherIntent::LaunchScene { scene_id: 0, .. })),
         "空き列の ▶ は全行停止 (scene_id 0) を出す: {intents:?}"
     );
 }
@@ -253,7 +253,7 @@ fn 実シーンの記号はそのシーンを撃つ() {
 
     assert!(
         intents.iter().any(
-            |i| matches!(i, LauncherIntent::LaunchScene { scene_id: s, pressed: true, .. } if *s == scene_id)
+            |i| matches!(i, LauncherIntent::LaunchScene { scene_id: s, .. } if *s == scene_id)
         ),
         "▶ はそのシーンを撃つ: {intents:?}"
     );
@@ -466,27 +466,6 @@ fn 浮かぶ窓の上で離した帯の幅は元へ戻らない() {
         frame(&mut host, &mut app, p, Some(window));
     }
     assert_eq!(app.cur.view.look.launcher_width, pane.w + 40.0);
-}
-
-/// ▶ を押したまま浮かぶ窓の上へ運んで離しても、離したことが伝わる (取り落とすと、Gate のセルが鳴り続ける)。
-#[test]
-fn 発火ボタンは浮かぶ窓の上で離しても離したことになる() {
-    let (mut app, _a, _p) = build_app();
-    let mut host: UiHost<AppData> = UiHost::no_redraw();
-    let lanes = drive(&mut host, &mut app, PointerFrame::default()).lanes_rect;
-    let (head, _) = scene_head_rects(&mut host, &mut app);
-    let window = Rect { x: lanes.x + 300.0, y: lanes.y + 40.0, w: 100.0, h: 100.0 };
-    let over = (window.x + 50.0, window.y + 50.0);
-    let frames = [press(glyph_x(head), head.y + head.h * 0.5), hold(over.0, over.1), release(over.0, over.1)];
-    let pressed = frames.map(|p| -> Vec<bool> {
-        let intents = frame(&mut host, &mut app, p, Some(window)).0.launcher.intents;
-        let launch = |i: &LauncherIntent| match i {
-            LauncherIntent::LaunchScene { pressed, .. } => Some(*pressed),
-            _ => None,
-        };
-        intents.iter().filter_map(launch).collect()
-    });
-    assert_eq!(pressed, [vec![true], vec![], vec![false]], "押す / 窓の上でも押したまま / 窓の上で離す");
 }
 
 /// 修飾キーはセルのドラッグと同じ: Ctrl = 共有コピー / Ctrl+Shift = 独立コピー / Alt = スナップしない。

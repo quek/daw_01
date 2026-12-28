@@ -103,10 +103,7 @@ fn 右端の伸縮は映像の速度を変えて同じ範囲を収める() {
     assert_same_times(&before, &video_times(&app, 4.0, 16.0), "伸縮後");
 
     // 伸縮したクリップを割っても、片は同じ速度で同じ絵を映す。
-    app.edit_song(|song| {
-        song.split_clips_at(9.0);
-        song.split_clips_at(15.5);
-    });
+    app.edit_song(|song| song.split_clip(CLIP, &[9.0, 15.5]));
     let pieces = video_events(&app);
     assert_eq!(pieces.len(), 3);
     assert!(pieces.iter().all(|e| (e.speed - 0.5).abs() < 1e-12), "片は速度を継ぐ");
@@ -126,10 +123,7 @@ fn 左端の伸縮と分割済み_trim_済みの映像も同じ絵を映す() {
     // 分割済み: content の中で 3 拍目と 5.5 拍目に切れ目。
     let mut app = app_with_clip(video_content(), 4.0, 8.0);
     let before = video_times(&app, 4.0, 8.0);
-    app.edit_song(|song| {
-        let content_id = song.tracks[0].clips[0].content_id;
-        song.split_content_at_points(content_id, &[3.0, 5.5]);
-    });
+    app.edit_song(|song| song.cut_clip_contents(&[(CLIP, vec![3.0, 5.5])]));
     assert_eq!(video_events(&app).len(), 3);
     // 左端を 4 → 8 拍へ (右端 12 拍が固定、長さ半分 = 2 倍速)。
     stretch(&mut app, CLIP, 8.0, 4.0);

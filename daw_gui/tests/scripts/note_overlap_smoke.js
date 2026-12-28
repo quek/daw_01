@@ -19,13 +19,13 @@ function fail(msg) {
   throw new Error(msg);
 }
 
-// content 10 (track0/clip0) の notes を読み戻して [start,dur,pitch] 配列で返す。
+// content 10 (track0/clip0) の notes を読み戻して {id,start,dur,pitch} の配列で返す。
 function clipNotes() {
   const song = JSON.parse(daw.inspectSongJson());
   const content = song.clip_contents["10"];
   if (!content || !content.notes) fail("content 10 not found");
   return content.notes.map(function (n) {
-    return { s: n.start_beat, d: n.duration_beats, p: n.pitch };
+    return { id: n.id, s: n.start_beat, d: n.duration_beats, p: n.pitch };
   });
 }
 
@@ -102,10 +102,9 @@ daw.addNote(1, 1, 1.0, 2.0, 62); // C (時間的に A/B と重なるが別ピッ
   if (p60.length !== 2) fail("step2: p60 count changed unexpectedly: " + p60.length);
 }
 
-// ---- 3. 移動で同一ピッチに重ねる: C(idx2, p62) を start3 / p60 へ移動 ----
+// ---- 3. 移動で同一ピッチに重ねる: C(p62) を start3 / p60 へ移動 ----
 //   move 後 C=[3,5) p60、既存 B=[2,6) p60 を [2,3) にトリム。
-//   note index は clip_contents の Vec 順 = [A(0), B(1), C(2)]。
-daw.setNotePositionsJson(JSON.stringify([[2, 3.0, 60]]));
+daw.setNotePositionsJson(JSON.stringify([[1, 1, byPitch(clipNotes(), 62)[0].id, 3.0, 60]]));
 {
   const notes = clipNotes();
   assertNoOverlap(notes);

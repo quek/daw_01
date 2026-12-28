@@ -46,14 +46,14 @@ winit KeyboardInput (Pressed / Released)
    ▼  daw-ui core `Ui::frame` 冒頭 (shortcut 層より前)
 key grab (`UiHost::set_key_grab`, `crates/ui/src/key_grab.rs`)
    │  横取り対象: 宣言された physical key の Released 全部 + command 修飾なしの Pressed
-   │  typing_lock 中 / 真のモーダル中は Pressed を横取りしない (Released は常に = stuck 防止)
+   │  入力中 / 真のモーダル中は Pressed を横取りしない (Released は常に = stuck 防止)
    ▼  `Ui::take_grabbed_keys()`
 view/virtual_keyboard.rs (窓が開いているフレームだけ take)
    │  Edit::mutate → AppEvent::VirtualKeyboard(VirtualKeyboardEvent::Key{..})
    ▼
 handler/virtual_keyboard.rs
    │  key → semitone (virtual_keyboard.rs の表、純関数) → pitch = base + semitone
-   │  held: Vec<(PhysicalKey, pitch)>  (離したときの pitch はここから引く)
+   │  held: Vec<(PhysicalKey, HeldKey)>  (離すときはここから引く)
    ▼
 monitor_note_on_track(cursor) / record_midi_note_on_tracks(&[cursor]) / step_input_note_on
    ← MIDI デバイス (midi.rs) と同じ部品。違うのは宛先の決め方 (R 全部 vs カーソル 1 本) だけ
@@ -62,5 +62,5 @@ monitor_note_on_track(cursor) / record_midi_note_on_tracks(&[cursor]) / step_inp
 - daw-ui core は「宣言されたキーの生 press / release を横取りして渡す」だけで、鍵盤の
   意味は知らない (不変条件 8)。
 - 状態: `AppData.virtual_keyboard` (`state/virtual_keyboard.rs`、session-only: open / held /
-  mouse_pitch) と `UiPrefs.virtual_keyboard_{rect,base_pitch,velocity}` (app_config 永続)。
+  mouse) と `UiPrefs.virtual_keyboard_{rect,base_pitch,velocity}` (app_config 永続)。
 - Song は触らない (録音は既存の `record_midi_note_on/off`)。

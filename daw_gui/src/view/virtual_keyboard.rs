@@ -18,6 +18,7 @@ use crate::virtual_keyboard::{
     DEFAULT_VELOCITY, MAX_BASE_PITCH, SPAN_SEMITONES, key_labels,
 };
 use crate::view::floating_window::{self, CLOSE_W, TITLE_H};
+use crate::view::push_event;
 use crate::widgets::piano_roll::is_black_key;
 
 /// floating window としての id (`reserve_floating_region` / `with_floating_region` の対)。
@@ -254,7 +255,7 @@ fn draw_keys(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     // ---- マウスで弾く (ピアノロール左の鍵盤と同じ held-value + 差分) ----
     let pointer = ui.pointer();
     let hit = pointer.pos.and_then(|(px, py)| hit_test(kb, px, py));
-    let current = app.virtual_keyboard.mouse_pitch;
+    let current = app.virtual_keyboard.mouse.as_ref().map(|h| h.pitch);
     let next = if !pointer.primary_pressed {
         None
     } else if current.is_some() {
@@ -266,9 +267,7 @@ fn draw_keys(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
         None
     };
     if next != current {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::VirtualKeyboard(E::MousePitch(next)));
-        }));
+        push_event(ui, AppEvent::VirtualKeyboard(E::MousePitch(next)));
     }
 
     // 押している鍵 (PC キー + マウス) を半音に戻す。
@@ -277,8 +276,8 @@ fn draw_keys(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
         (s < SPAN_SEMITONES).then_some(s)
     };
     let mut pressed = [false; SPAN_SEMITONES as usize];
-    for (_, pitch) in &app.virtual_keyboard.held {
-        if let Some(s) = pressed_semitone(*pitch) {
+    for (_, held) in &app.virtual_keyboard.held {
+        if let Some(s) = pressed_semitone(held.pitch) {
             pressed[usize::from(s)] = true;
         }
     }

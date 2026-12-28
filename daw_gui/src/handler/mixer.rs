@@ -207,14 +207,10 @@ impl AppData {
     // instrument plugin で再生され、 歌詞 flush は sync_vocal_metadata で
     // 自動行われる (= explicit Synth ボタンは不要)。
 
-    /// VOICEVOX engine の lazy spawn (旧 `begin_vocal_synth` から
-    /// 移植)。 sync_vocal_metadata で「vocal track が 1 つでもある」
-    /// 状態が初めて発生した時に呼ばれ、 background thread で
-    /// `voicevox_engine::is_running()` を確認、 未起動なら
-    /// `engine_command` で localhost:50021 を立ち上げる。 try は 1 度
-    /// だけ (`voicevox_launch_attempted` flag で抑止)、 user が手動で
-    /// engine を落とした場合は手動再起動。 child は daw_gui の job
-    /// (`crate::job`) の中に起こすので daw_gui 終了で auto-kill される。
+    /// VOICEVOX engine を、 初めて要るようになったとき (歌声の合成 / 口パク / 歌詞の漢字の読み) に起こす。 background
+    /// thread で `voicevox_engine::is_running()` を確認し、 未起動なら `engine_command` で localhost:50021 を
+    /// 立ち上げる。 試すのは 1 度だけ (`voicevox_launch_attempted`) なので、 ユーザーが engine を落としたら、 起こし直すのも
+    /// ユーザー。 child は daw_gui の job (`crate::job`) の中に起こすので、 daw_gui と一緒に止まる。
     pub(crate) fn ensure_voicevox_engine(&mut self) {
         if self.voicevox.voicevox_launch_attempted {
             return;

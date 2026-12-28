@@ -383,7 +383,7 @@ impl App {
 
         // 1 frame に 1 回だけ take_input し (理由は `InputAccumulator::take_input` の doc)、ここで取った
         // snapshot を drag/wheel 処理にも、Ui::frame (button click 検出含む) にも使い回す。
-        let input = self.input.take_input();
+        let input = self.input.take_input(&self.ui);
         let pointer = input.pointer;
 
         // --- drag 開始 ---

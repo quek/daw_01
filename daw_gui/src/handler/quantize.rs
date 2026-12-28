@@ -6,6 +6,7 @@
 //! ランチャーのセルのノートは content の拍 0 が原点 (= ピアノロールに見えている格子)、点はループの頭が原点。
 //! 格子の幅は送り手が決めて event に載せる ([`AppData::note_quantize_grid`] /
 //! [`AppData::automation_point_quantize_grid`]) — 分割はスナップの ON / OFF に依らない (`SnapConfig::grid_unit`)。
+use crate::note_ops::NoteRef;
 use crate::state::*;
 use crate::app_types::*;
 
@@ -13,6 +14,11 @@ use common::snap::{quantize_content_beat_in_window, round_to_grid};
 
 /// 窓の端の許容 (浮動小数の誤差で窓の中の点を「外」と判定しない)。
 const WINDOW_EPS: f64 = 1e-9;
+
+/// ノート `n` の始まりを、見せているクリップの原点で `grid_beats` 拍の格子へ寄せた拍 (content-local)。
+fn note_grid_beat(n: &NoteRef<'_>, grid_beats: f64) -> f64 {
+    quantize_content_beat_in_window(n.note.start_beat, n.origin, grid_beats, n.clip.content_window())
+}
 
 impl AppData {
     /// ピアノロールで選んでいる分割 1 つ分 (拍)。スナップ OFF でも同じ値 (`Adaptive` はピアノロールのズーム)。
@@ -49,7 +55,7 @@ impl AppData {
     }
 
     /// 選択ノートの始まりを `grid_beats` 拍の格子へ寄せる (長さは変えない)。重なりは
-    /// `edit_clip_notes` が寄せた側を勝者として解消し、選択 (packed id) も追従させる。
+    /// `edit_clip_notes` が寄せた側を勝者として解消し、選択も追従する。
     /// クリップごとに `edit_song` を呼ぶが、1 event = 1 undo step (`SongDoc::event_scope`)。
     ///
     /// 格子の原点と窓は **ノートを選んだクリップ** のもの (点と同じ規則 — content を共有する別のクリップから
@@ -59,55 +65,23 @@ impl AppData {
         if !(grid_beats.is_finite() && grid_beats > 0.0) {
             return;
         }
-        // packed id ごとの寄せた先 (選んだ slot のクリップで計算する。content ごとに畳むのは
-        // `for_each_note_clip_group` — 同じノートを 2 つのクリップから選んでいたら先の slot)。
-        let targets: Vec<(u32, f64)> = {
-            let shown = self.shown_pianoroll_clips();
-            let song = self.cur.song_doc.song();
-            self.selected_note_ids()
-                .into_iter()
-                .filter_map(|id| {
-                    let (key, local) = Self::decode_note_id_in(&shown, id)?;
-                    let clip = song.clip_by_key(key)?;
-                    let note = song.clip_notes(clip).get(local)?;
-                    let start = quantize_content_beat_in_window(
-                        note.start_beat,
-                        song.editor_origin_beat(key),
-                        grid_beats,
-                        clip.content_window(),
-                    );
-                    Some((id, start))
-                })
-                .collect()
-        };
+        // ノートごとの `(今の拍, 寄せた拍)` (選んだクリップで計算する。content ごとに畳むのは
+        // `for_each_note_clip_group` — 同じノートを 2 つのクリップから選んでいたら表示順で先のクリップ)。
+        let targets: Vec<(NoteKey, (f64, f64))> =
+            self.selected_notes().map(|n| (n.key, (n.note.start_beat, note_grid_beat(&n, grid_beats)))).collect();
         if targets.is_empty() {
             self.ui_ephemeral.status_message = "Quantize: ノートを選んでください".into();
             return;
         }
         let mut moved = false;
-        self.for_each_note_clip_group(targets, |app, slot, r, items| {
-            let moves: Vec<(usize, f64)> = {
-                let song = app.cur.song_doc.song();
-                let notes = song.clip_by_key(r).map_or(&[][..], |c| song.clip_notes(c));
-                items
-                    .iter()
-                    .copied()
-                    .filter(|&(local, start)| notes.get(local).is_some_and(|n| n.start_beat != start))
-                    .collect()
-            };
-            if moves.is_empty() {
-                return;
-            }
-            moved = true;
-            app.edit_clip_notes(slot, r, move |notes| {
-                let mut winners = Vec::with_capacity(moves.len());
-                for (local, start) in moves {
-                    if let Some(n) = notes.get_mut(local) {
-                        n.start_beat = start;
-                        winners.push(u32::try_from(local).unwrap_or(u32::MAX));
-                    }
+        self.keep_note_selection(|app| {
+            app.for_each_note_clip_group(targets, |app, r, items| {
+                let off_grid = items.into_iter().filter(|(_, (from, to))| from != to);
+                let moves: Vec<(u32, f64)> = off_grid.map(|(id, (_, to))| (id, to)).collect();
+                if !moves.is_empty() {
+                    moved = true;
+                    app.edit_clip_notes(r, moves, |n, start| n.start_beat = start);
                 }
-                winners
             });
         });
         // 押しても何も動かないときに、効いていないのか揃っているのかが分かるように。
@@ -123,54 +97,20 @@ impl AppData {
         if !(grid_beats.is_finite() && grid_beats > 0.0) {
             return;
         }
-        let (moves, content_id): (Vec<(usize, f64)>, _) = {
-            let song = self.cur.song_doc.song();
-            let Some(clip) = song.clip_by_key(key) else {
-                return;
-            };
-            let (origin, window) = (song.editor_origin_beat(key), clip.content_window());
-            // 窓の端の許容は点の寄せ方 (`quantize_selected_automation_points`) と同じ (浮動小数の誤差で窓の頭の
-            // ノートを「外」と判定しない)。
-            let moves = song
-                .clip_notes(clip)
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.start_beat >= window.0 - WINDOW_EPS && n.start_beat < window.1)
-                .filter_map(|(i, n)| {
-                    let start = quantize_content_beat_in_window(n.start_beat, origin, grid_beats, window);
-                    (start != n.start_beat).then_some((i, start))
-                })
-                .collect();
-            (moves, clip.content_id)
+        // 窓の端の許容は点の寄せ方 (`quantize_selected_automation_points`) と同じ (浮動小数の誤差で窓の頭の
+        // ノートを「外」と判定しない)。
+        let in_window = |n: &NoteRef<'_>| {
+            let (start, end) = n.clip.content_window();
+            n.note.start_beat >= start - WINDOW_EPS && n.note.start_beat < end
         };
-        if moves.is_empty() {
-            return;
-        }
-        let edit = move |notes: &mut Vec<common::model::Note>| {
-            let mut winners = Vec::with_capacity(moves.len());
-            for (local, start) in moves {
-                if let Some(n) = notes.get_mut(local) {
-                    n.start_beat = start;
-                    winners.push(u32::try_from(local).unwrap_or(u32::MAX));
-                }
-            }
-            winners
+        let to_grid = |n: NoteRef<'_>| {
+            let to = note_grid_beat(&n, grid_beats);
+            (to != n.note.start_beat).then_some((n.key.note, to))
         };
-        // ピアノロールに同じ content のクリップが出ているなら (このクリップ自身か、content を共有するリンク先)、
-        // 選んでいるノートの位置も付け替える口を通す (ノートの位置は content の中の位置なので、どちらで編集しても同じ)。
-        let shown = self.shown_pianoroll_clips();
-        let song = self.cur.song_doc.song();
-        let same_content = |k: &crate::app_types::ClipKey| song.clip_by_key(*k).is_some_and(|c| c.content_id == content_id);
-        let shown_slot = shown.iter().position(|k| *k == key).or_else(|| shown.iter().position(same_content));
-        if let Some(slot) = shown_slot {
-            self.edit_clip_notes(slot, shown[slot], edit);
-        } else {
-            // 出ていない content のノートは選べないので、付け替える選択も無い。
-            self.edit_song(move |song| {
-                let notes = song.notes_in_clip_mut(key)?;
-                let winners = edit(notes);
-                Some(crate::note_ops::resolve_note_overlaps(notes, &winners))
-            });
+        let moves: Vec<(u32, f64)> =
+            NoteRef::in_clip(self.cur.song_doc.song(), key).filter(in_window).filter_map(to_grid).collect();
+        if !moves.is_empty() {
+            self.keep_note_selection(|app| app.edit_clip_notes(key, moves, |n, start| n.start_beat = start));
         }
     }
 
@@ -211,6 +151,8 @@ mod tests {
 
     const GRID: f64 = 1.0;
 
+    use crate::note_ops::NoteKey;
+
     fn note(id: u32, start_beat: f64, pitch: u8) -> Note {
         Note { id, start_beat, duration_beats: 0.5, pitch, velocity: 100, ..Note::default() }
     }
@@ -249,9 +191,7 @@ mod tests {
         });
         app.handle_event(AppEvent::SelectClip { target: a, additive: false });
         app.handle_event(AppEvent::SelectClip { target: b, additive: true });
-        let mut ids = app.pack_note_ids_for(a, &[0, 1]);
-        ids.extend(app.pack_note_ids_for(b, &[0]));
-        app.set_note_selection(&ids);
+        app.set_note_selection(&[NoteKey::in_clip(a, [1, 2]), NoteKey::in_clip(b, [1])].concat());
         assert_eq!(app.selected_note_ids().len(), 3, "前提: 3 音とも選ばれている");
         (app, a, b)
     }
@@ -309,14 +249,14 @@ mod tests {
     fn ノートは選んだクリップの格子へ寄せ窓の外へ出さない() {
         let (mut app, a, b) = app_with_linked_clips();
         // b から選ぶ: 曲 8.8 → 9 = local 0.5 (a の原点で寄せると local 0.3 → 曲 1.2 → 1 で別の位置)。
-        app.set_note_selection(&app.pack_note_ids_for(b, &[0]));
+        app.set_note_selection(&NoteKey::in_clip(b, [1]));
         app.handle_event(AppEvent::QuantizeSelectedNotes { grid_beats: GRID });
         let starts = |app: &AppData| song_starts(app, b);
         assert_eq!(starts(&app), vec![9.0, 9.1], "b の格子 (曲 8.8 → 9)");
 
         // a から選ぶ: local 0.6 = 曲 1.5 → 2 (窓の中)。local 0.5 = 曲 1.4 → 1 は窓 [1.15, 5.15) の前なので 2 へ。
         app.handle_event(AppEvent::SelectClip { target: a, additive: false });
-        app.set_note_selection(&app.pack_note_ids_for(a, &[0, 1]));
+        app.set_note_selection(&NoteKey::in_clip(a, [1, 2]));
         assert_eq!(app.selected_note_ids().len(), 2, "前提: 2 音とも a の窓で選ばれている");
         app.handle_event(AppEvent::QuantizeSelectedNotes { grid_beats: GRID });
         assert_eq!(song_starts(&app, a), vec![2.0, 2.0], "窓の前へ出さず、窓の中で最初の線 (曲 2) へ");

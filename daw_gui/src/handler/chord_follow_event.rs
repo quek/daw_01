@@ -74,24 +74,15 @@ impl AppData {
 
     /// ピアノロールの「確定」: ノートを選んでいればそのノートだけ、選んでいなければ表示中のクリップのノート全部。
     pub(crate) fn freeze_shown_pitch(&mut self) {
-        let shown = self.shown_pianoroll_clips();
-        let song = self.cur.song_doc.song();
         let selected = self.selected_note_ids();
-        let targets: Vec<FreezeTarget> = shown
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, k)| {
-                let clip = song.track_by_id(k.track_id)?.clip_by_id(k.clip_id)?;
-                let notes = song.clip_notes(clip);
-                // packed id (表示 slot + content 内の index) → その content の `Note::id`。
-                let note_ids: Vec<u32> = selected
-                    .iter()
-                    .filter(|id| Self::note_id_clip_slot(**id) == slot)
-                    .filter_map(|id| notes.get(Self::note_id_local_index(*id)).map(|n| n.id))
-                    .collect();
-                (selected.is_empty() || !note_ids.is_empty())
-                    .then_some(FreezeTarget { track_id: k.track_id, clip_id: k.clip_id, note_ids })
+        let targets: Vec<FreezeTarget> = self
+            .shown_pianoroll_clips()
+            .into_iter()
+            .map(|k| {
+                let note_ids = selected.iter().filter(|n| n.clip == k).map(|n| n.note).collect();
+                FreezeTarget { track_id: k.track_id, clip_id: k.clip_id, note_ids }
             })
+            .filter(|t| selected.is_empty() || !t.note_ids.is_empty())
             .collect();
         self.handle_event(AppEvent::ChordFollow(ChordFollowEvent::FreezePitch { targets }));
     }
@@ -267,6 +258,7 @@ mod tests {
 
     use crate::event::AppEvent;
     use crate::event_chord::{ChordFollowEvent, FreezeTarget};
+    use crate::note_ops::NoteKey;
     use crate::state::AppData;
 
     /// トラック 1 本目に、C の 3 和音の content を共有する linked clip 2 つ (拍 0 と 8) を置き、Am [0,4) / F [8,12)
@@ -557,8 +549,9 @@ mod tests {
         let (track_id, clips) = linked_triads(&mut app, ChordFollow::Narrow);
         app.cur.transport.playhead_beat = Some(0.0); // Am の上
         // F の位置のクリップの E (content の 2 音目) を半音上げて F にする。
-        app.set_clip_selection(vec![crate::app::ClipKey { track_id, clip_id: clips[1] }]);
-        app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 1)]));
+        let clip = crate::app::ClipKey { track_id, clip_id: clips[1] };
+        app.set_clip_selection(vec![clip]);
+        app.handle_event(AppEvent::SetNoteSelection(vec![NoteKey { clip, note: 2 }]));
         app.handle_event(AppEvent::NudgeSelectedNotePitch { octave: false, steps: 1 });
         let on: Vec<u8> = std::iter::from_fn(|| rx.try_recv().ok())
             .filter_map(|c| match c {
@@ -576,8 +569,8 @@ mod tests {
     #[test]
     fn drag_audition_sounds_what_the_commit_plays() {
         use crate::state::{DragCommit, NoteDragAudition};
-        // `(動かすノートの index, 先の pitch)`。2 つ目は E を G に重ねる = 和音の G が消える。
-        let cases: [&[(usize, u8)]; 2] = [&[(0, 65), (1, 69), (2, 72)], &[(1, 67)]];
+        // `(動かすノートの id, 先の pitch)`。2 つ目は E を G に重ねる = 和音の G が消える。
+        let cases: [&[(u32, u8)]; 2] = [&[(1, 65), (2, 69), (3, 72)], &[(2, 67)]];
         for mode in [ChordFollow::Parallel, ChordFollow::Narrow] {
             for case in cases {
                 for commit in [DragCommit::Move, DragCommit::Copy] {
@@ -585,9 +578,10 @@ mod tests {
                     let (track_id, clips) = linked_triads(&mut app, mode);
                     // 箱を書き換えて、置いた時点のコードの記録を持たせる (複製は引き継がない)。
                     app.edit_song(|song| song.place_chord(ChordEvent::new(0.0, 4.0, Chord::new(2, ChordKind::Minor))));
-                    app.set_clip_selection(vec![crate::app::ClipKey { track_id, clip_id: clips[0] }]);
-                    let notes: Vec<(u32, f64, u8)> =
-                        case.iter().map(|&(i, p)| (AppData::pack_note_id(0, i), 0.0, p)).collect();
+                    let clip = crate::app::ClipKey { track_id, clip_id: clips[0] };
+                    app.set_clip_selection(vec![clip]);
+                    let notes: Vec<(NoteKey, f64, u8)> =
+                        case.iter().map(|&(note, p)| (NoteKey { clip, note }, 0.0, p)).collect();
                     app.set_note_drag_audition(Some(NoteDragAudition { notes: notes.clone(), commit }));
                     let held = &app.cur.recording.drag_audition.as_ref().expect("鳴っている").held;
                     let mut heard: Vec<u8> = held.iter().filter_map(|h| h.key).collect();

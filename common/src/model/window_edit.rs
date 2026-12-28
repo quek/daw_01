@@ -370,7 +370,7 @@ impl Song {
             return false;
         }
         // クリップの上の content を切る口は 1 本 (audio は take が片に継がれるので、記録の写しは何もしない)。
-        self.split_clip_content_at(key, &[edge]);
+        self.cut_clip_contents(&[(key, vec![edge])]);
         true
     }
 

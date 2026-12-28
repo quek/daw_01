@@ -85,7 +85,7 @@ impl App {
         self.scene.clear();
         let screen = self.renderer.size();
         let area = curve_area(screen);
-        let input = self.input.take_input();
+        let input = self.input.take_input(&self.ui);
 
         let hud = format!(
             "frame {:>5.2}ms │ points {} │ last: {}",

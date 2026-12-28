@@ -379,7 +379,7 @@ mod tests {
     use crate::test_ffmpeg::{locate_ffmpeg, skip_reason, H264_ENCODER};
     use common::model::{
         AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint,
-        AutomationTarget, Clip, ClipContent, Song, VideoContent, VideoEvent, VideoSource,
+        AutomationTarget, Clip, ClipContent, ClipKey, Song, VideoContent, VideoEvent, VideoSource,
         VideoSourcePath,
     };
 
@@ -480,10 +480,10 @@ mod tests {
         };
         let whole = frames(&song);
         let mut content_split = song.clone();
-        content_split.split_content_at_points(video_content, &[1.25, 2.5, 6.5]);
+        let clip = ClipKey { track_id: 1, clip_id: 1 };
+        content_split.cut_clip_contents(&[(clip, vec![1.25, 2.5, 6.5])]);
         let mut clips_split = song.clone();
-        clips_split.split_clips_at(5.25);
-        clips_split.split_clips_at(10.5);
+        assert_eq!(clips_split.split_clip(clip, &[5.25, 10.5]).len(), 3);
         for (label, split) in [("content", &content_split), ("clips", &clips_split)] {
             for (i, (w, s)) in whole.iter().zip(frames(split)).enumerate() {
                 assert!(w.0.abs_diff(s.0) <= 1, "{label} #{i}: source 時刻 {} / {}", w.0, s.0);

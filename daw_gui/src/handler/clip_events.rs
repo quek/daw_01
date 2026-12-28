@@ -3,6 +3,7 @@ use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
 use crate::launcher_time::RowTimeline;
+use crate::note_ops::{NoteLookup, edit_notes};
 use crate::state::inspector_view::ClipBandKind;
 use crate::text_compose::{ActiveTextFrame, active_text_sources_at};
 use common::model::{ClipContent, EventFade};
@@ -33,25 +34,11 @@ impl AppData {
             })
     }
 
-    /// clip 内 `notes` (index) が **全て** muted なら `true` (空 / 非 MIDI は `false`)。
-    /// `q` の note mute toggle 方向決定用。
-    pub fn all_notes_muted(&self, notes: &[u32]) -> bool {
-        // `notes` は packed note id。各 id を所属クリップへ decode し、 そのクリップの
-        // 当該 note が muted か見る (toggle 方向 = 「全部 muted なら unmute」 を複数クリップ跨ぎで判定)。
-        if notes.is_empty() {
-            return false;
-        }
-        let shown = self.shown_pianoroll_clips();
-        notes.iter().all(|&id| {
-            let Some((r, local)) = Self::decode_note_id_in(&shown, id) else {
-                return false;
-            };
-            self.cur.song_doc.song()
-                .track_by_id(r.track_id)
-                .and_then(|t| t.clip_by_id(r.clip_id))
-                .and_then(|c| self.cur.song_doc.song().clip_notes(c).get(local).map(|n| n.muted))
-                .unwrap_or(false)
-        })
+    /// `notes` が **全て** muted なら `true` (空 / 消えたノートが混ざれば `false`)。
+    /// `q` の note mute toggle 方向決定用 (複数クリップ跨ぎで判定)。
+    pub fn all_notes_muted(&self, notes: &[NoteKey]) -> bool {
+        let mut lookup = NoteLookup::new(self.cur.song_doc.song());
+        !notes.is_empty() && notes.iter().all(|&key| lookup.get(key).is_some_and(|n| n.note.muted))
     }
 
     /// clip-level mute (`Clip.muted`) を設定する。MIDI / audio / video / image /
@@ -74,17 +61,16 @@ impl AppData {
         });
     }
 
-    /// clip の `ClipContent::Midi` 内 note (index 指定) の `Note.muted` を一括設定する。
-    /// `selected_notes` と同じ index 空間。linked clip は content (= notes) を共有するので
+    /// `notes` の `Note.muted` を一括設定する。linked clip は content (= notes) を共有するので
     /// mute も linked clip 間で共有される。変更は edit_song の epoch bump を runner の
     /// frame flush が host へ LoadSong する (sequencer が muted note を skip して再生・
     /// 書き出しから除外)。
-    pub(crate) fn set_notes_muted(&mut self, notes: &[u32], muted: bool) {
-        // `notes` は packed note id。所属クリップごとに分配し、各クリップの
+    pub(crate) fn set_notes_muted(&mut self, notes: &[NoteKey], muted: bool) {
+        // 所属クリップごとに分配し、各クリップの
         // 当該 note の mute を設定する (locked クリップは for_each_note_clip_group が除外)。
         self.for_each_note_clip_group(
-            notes.iter().map(|&id| (id, ())),
-            |app, _slot, r, items| {
+            notes.iter().map(|&key| (key, ())),
+            |app, r, items| {
                 app.edit_song_checked(|song| {
                     let Some(clip_notes) =
                         song.notes_in_clip_mut(r)
@@ -92,14 +78,10 @@ impl AppData {
                         return false;
                     };
                     let mut c = false;
-                    for &(local, ()) in items {
-                        if let Some(n) = clip_notes.get_mut(local)
-                            && n.muted != muted
-                        {
-                            n.muted = muted;
-                            c = true;
-                        }
-                    }
+                    edit_notes(clip_notes, items, |n, ()| {
+                        c |= n.muted != muted;
+                        n.muted = muted;
+                    });
                     c
                 });
             },

@@ -1,5 +1,5 @@
-//! ランチャー帯の release 確定 — drag の結果 / ダブルクリック / 押しっぱなしの離しを
-//! [`LauncherIntent`] にして `ArrangementResponse` へ移す。
+//! ランチャー帯の release 確定 — drag の結果 / ダブルクリックを [`LauncherIntent`] にして
+//! `ArrangementResponse` へ移す。
 //!
 //! **ここでも `Song` は書かない。** 「何が起きたか」だけを返し、`AppEvent` への翻訳と
 //! `AudioCommand` の送信は caller (束 D) が行う (計画書 §3 の分担)。
@@ -18,27 +18,6 @@ pub(crate) fn commit(
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         let pending = std::mem::take(&mut state.launcher.pending_intents);
         response.launcher.intents.extend(pending);
-    }
-    // 押しっぱなしのボタンを離した = `LaunchMode::Gate` の停止契機。
-    if let Some(btn) = sessions.released_button {
-        match btn {
-            // 押下と **同じ展開**を通す (グループ行は子行へ)。片方だけ展開すると
-            // `LaunchMode::Gate` で「撃ったが止まらない子」が残る。
-            LauncherButton::Cell(cell) => {
-                for c in press::expand_group_cells(f.tracks, f.launcher_view, cell) {
-                    response
-                        .launcher
-                        .intents
-                        .push(LauncherIntent::Launch { cell: c, pressed: false, immediate: false });
-                }
-            }
-            LauncherButton::Scene(scene_id) => {
-                response
-                    .launcher
-                    .intents
-                    .push(LauncherIntent::LaunchScene { scene_id, pressed: false, immediate: false });
-            }
-        }
     }
     if let Some(sd) = sessions.released_scene_drag {
         scene_drag::commit(f, &sd, response);

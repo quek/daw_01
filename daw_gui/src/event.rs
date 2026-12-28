@@ -161,8 +161,8 @@ pub enum AppEvent {
     /// Undo 対象外。
     NoteDragAudition(Option<crate::state::NoteDragAudition>),
     /// gui_01 #018 (M14 Phase 64) / r.md #163: piano_roll 下段のレーン (ベロシティ / 発音確率) の drag で
-    /// 1 batch 更新。表示中の note (**packed note id**) を `(id, 値)` で一括書き換え。1 drag = 1 Undo step。
-    SetNoteLaneValues { lane: common::model::PianoRollLane, values: Vec<(u32, u8)> },
+    /// 1 batch 更新。表示中の note を `(ノート, 値)` で一括書き換え。1 drag = 1 Undo step。
+    SetNoteLaneValues { lane: common::model::PianoRollLane, values: Vec<(NoteKey, u8)> },
     AddInstrumentTrack,
     /// Group the selected tracks under a fresh group track. Mirrors
     /// Ableton Live's Cmd/Ctrl+G: the *selection-root* tracks become
@@ -621,7 +621,7 @@ pub enum AppEvent {
     MakeClipUnique(ClipKey),
 
     // -------- Piano roll / note operations --------------------------------
-    SelectNote { note: u32, additive: bool },
+    SelectNote { note: NoteKey, additive: bool },
     ClearNoteSelection,
     AddNote {
         key: ClipKey,
@@ -629,34 +629,31 @@ pub enum AppEvent {
         duration: f64,
         pitch: u8,
     },
-    SetNotePositions(Vec<(u32, f64, u8)>),
-    SetNoteSelection(Vec<u32>),
-    ResizeNotes(Vec<(u32, f64, f64)>),
-    /// 選択ノート全体の伸縮 (Shift + 端ドラッグ)。中身は [`Self::ResizeNotes`] と同じ `(id, start, len)`。
-    StretchNotes(Vec<(u32, f64, f64)>),
+    SetNotePositions(Vec<(NoteKey, f64, u8)>),
+    SetNoteSelection(Vec<NoteKey>),
+    ResizeNotes(Vec<(NoteKey, f64, f64)>),
+    /// 選択ノート全体の伸縮 (Shift + 端ドラッグ)。中身は [`Self::ResizeNotes`] と同じ `(ノート, start, len)`。
+    StretchNotes(Vec<(NoteKey, f64, f64)>),
     DeleteSelectedNotes,
-    /// r.md #162: 指定したノート (packed note id) を消す。 ピアノロールの右ドラッグ削除が
+    /// r.md #162: 指定したノートを消す。 ピアノロールの右ドラッグ削除が
     /// 離したときに 1 回だけ発行する (undo 1 回)。 選択には触らない — 選択は範囲からの導出
     /// なので、消したノートは選択からも自然に外れる。 処理は `DeleteSelectedNotes` と同じ handler。
-    DeleteNotes(Vec<u32>),
+    DeleteNotes(Vec<NoteKey>),
     /// ピアノロールで選択中ノートを複製 (D キー)。選択範囲ぶん後ろにずらして
     /// 複製し、元ノートは据え置き、複製を新しい選択にする (連打で後方へ連鎖)。
     /// selected_clip 無し / 選択空なら no-op。Undoable。
     DuplicateSelectedNotes,
-    /// gui_01 #054: piano_roll widget が Ctrl+drag コピー release で発行する
-    /// `PianoRollEditRequest::Copy` を変換したもの。各 `(source note id,
+    /// gui_01 #054: piano_roll widget が Ctrl+drag コピー release で発行する。各 `(元のノート,
     /// new_start_beat, new_pitch)` で source を deep clone し新 note として追加
     /// (元は据え置き)、複製を新選択にする。Undoable。
-    CopyNotes(Vec<(u32, f64, u8)>),
+    CopyNotes(Vec<(NoteKey, f64, u8)>),
     /// gui_01 #017 (M14 Phase 59) で piano_roll widget が L キー → Enter
-    /// commit 時に発行する歌詞分配バッチ。 各 `(note_id, lyric)` の `note_id` は packed note id
-    /// (表示中の全クリップに跨る — 分配は後続のクリップのノートへも続く)。 widget が空文字列を
+    /// commit 時に発行する歌詞分配バッチ。 各 `(ノート, 歌詞)` は表示中の全クリップに跨る
+    /// (分配は後続のクリップのノートへも続く)。 widget が空文字列を
     /// `None` に正規化済み (None = 歌詞削除)。 1 batch = 1 undo。
-    SetNoteLyrics(Vec<(u32, Option<String>)>),
+    SetNoteLyrics(Vec<(NoteKey, Option<String>)>),
     /// 複数表示ピアノロールの凡例 (legend) で対象 (target) クリップを切り替える。
-    /// `selected_clip` (anchor) をこの clip にするだけ (選択集合 `selected_clips` は不変、
-    /// `shown_pianoroll_clips` の順序 = packed id slot も不変なので `selected_notes` は維持)。
-    /// 新規ノートの所属先・凡例強調がこの clip になる。選択集合に居ない key なら no-op。
+    /// 選択はそのままで、新規ノートの所属先・凡例強調がこの clip になる。表示中でない key なら no-op。
     SetPianoRollTargetClip(common::model::ClipKey),
     /// 凡例で **トラック** の「ロック (参照専用)」を反転。ロック中はそのトラックの
     /// 表示 note を widget が hit 除外し、編集 handler も飛ばす (淡色のまま掴めない)。非永続。
@@ -688,8 +685,8 @@ pub enum AppEvent {
     SetPluginPickerQuery(String),
     /// 検索結果リスト ([`AppData::plugin_picker_visible`]) のカーソルを `delta` だけ
     /// 移動し `[0, visible.len()-1]` で clamp。 visible が空なら no-op。
-    /// text_input が focus 中の ↑↓ (gui_01 #057 / Phase 86 `TextInputResponse::nav_up`
-    /// / `nav_down`) で発火し、 Enter で `plugin_picker_visible.get(cursor)` を確定する。
+    /// text_input が focus 中の ↑↓ (gui_01 #057 / Phase 86 `TextInputResponse::nav`)
+    /// で発火し、 Enter で `plugin_picker_visible.get(cursor)` を確定する。
     MovePluginPickerCursor(i32),
 
     // -------- Font picker (Text クリップのフォント選択) ----------
@@ -1359,12 +1356,11 @@ pub enum AppEvent {
     /// 直下 clip を toggle した結果)。各 target の `Clip.muted` に `muted` を設定する。
     SetClipsMuted { targets: Vec<ClipKey>, muted: bool },
 
-    /// 表示中ピアノロールの note 群 (**packed note id**) の `Note.muted` を
-    /// 一括設定 (= `q` で選択 note / カーソル直下 note を toggle した結果)。packed id は
-    /// 所属クリップを内包するので複数クリップに跨る選択も正しく mute できる。linked clip は
+    /// 表示中ピアノロールの note 群 (複数クリップに跨ってよい) の `Note.muted` を
+    /// 一括設定 (= `q` で選択 note / カーソル直下 note を toggle した結果)。linked clip は
     /// content 共有なので mute も共有される。
     SetNotesMuted {
-        notes: Vec<u32>,
+        notes: Vec<NoteKey>,
         muted: bool,
     },
 
@@ -1618,17 +1614,6 @@ pub enum AppEvent {
 }
 
 impl AppEvent {
-    /// r.md #29: この event が undo step (Song snapshot) を積んだとき、 履歴
-    /// リストに出す **日本語ラベル**。 「command → 名前」 の SSoT。
-    ///
-    /// - 編集 (undoable) event には具体的な名前を与える。
-    /// - 非編集 event (transport / 選択 / view / IPC / 高頻度 tick 等) は
-    ///   snapshot を積まないのでラベルは記録されない → catch-all `"編集"` で足りる。
-    ///   万一ラベル漏れの編集 event があっても catch-all が名前を保証する
-    ///   (= 履歴が空欄にならない graceful degradation)。
-    ///
-    /// `begin_event` が **全 event** で呼ぶので安価であること (heap を持たない
-    /// `&'static str` の純 match)。
     /// この event が向く project (`docs/plan_project_tabs.md` §5.1)。子プロセスからの
     /// protocol event は `project` / `device.project` を載せているので、`handle_event` は
     /// それが **アクティブでないタブ** 宛なら `with_project` でそのタブへ配る。
@@ -1650,6 +1635,28 @@ impl AppEvent {
         }
     }
 
+    /// 画面からの操作で、表示中のタブを替えうるもの (閉じる / 終了は、保存を聞くタブへ替える)。view は
+    /// `view::push_event` で送る。
+    #[must_use]
+    pub(crate) fn may_switch_tab(&self) -> bool {
+        use AppEvent as E;
+        matches!(
+            self,
+            E::Tab(_) | E::New | E::OpenRecent(_) | E::Quit(_) | E::DirtyGuardSave | E::DirtyGuardDiscard | E::RecoveryRestore(_)
+        )
+    }
+
+    /// r.md #29: この event が undo step (Song snapshot) を積んだとき、 履歴
+    /// リストに出す **日本語ラベル**。 「command → 名前」 の SSoT。
+    ///
+    /// - 編集 (undoable) event には具体的な名前を与える。
+    /// - 非編集 event (transport / 選択 / view / IPC / 高頻度 tick 等) は
+    ///   snapshot を積まないのでラベルは記録されない → catch-all `"編集"` で足りる。
+    ///   万一ラベル漏れの編集 event があっても catch-all が名前を保証する
+    ///   (= 履歴が空欄にならない graceful degradation)。
+    ///
+    /// `begin_event` が **全 event** で呼ぶので安価であること (heap を持たない
+    /// `&'static str` の純 match)。
     pub fn undo_label(&self) -> &'static str {
         use AppEvent as E;
         match self {

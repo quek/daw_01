@@ -196,8 +196,7 @@ fn section_start(app: &AppData, id: u32) -> Option<f64> {
     app.cur.song_doc.song().sections.iter().find(|s| s.id == id).map(|s| s.start_beat)
 }
 
-/// 帯中央 drag → 破壊的 move。dest が帯の外 (左方向) なら observable に移動する
-/// (`Song::move_section` の ripple 仕様: dest が自帯範囲内なら no-op なので、外へ動かす)。
+/// 帯中央 drag → 破壊的 move。
 #[test]
 fn section_center_drag_moves_section() {
     let (mut app, _a, _p) = build_app();
@@ -2575,19 +2574,10 @@ fn launcher_cell_play_button_reports_a_launch_intent() {
     assert!(
         r1.launcher.intents.iter().any(|i| matches!(
             i,
-            LauncherIntent::Launch { cell, pressed: true, .. } if cell.clip_id == 9
+            LauncherIntent::Launch { cell, .. } if cell.clip_id == 9
         )),
         "▶ の押下で Launch: {:?}",
         r1.launcher.intents
-    );
-    let r2 = drive_response(&mut host, &mut app, release(x, y, no_mods()));
-    assert!(
-        r2.launcher.intents.iter().any(|i| matches!(
-            i,
-            LauncherIntent::Launch { cell, pressed: false, .. } if cell.clip_id == 9
-        )),
-        "離しでも 1 件 (`LaunchMode::Gate` の停止契機): {:?}",
-        r2.launcher.intents
     );
     assert_eq!(
         app.cur.song_doc.song().tracks[0].launcher,

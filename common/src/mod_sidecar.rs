@@ -182,18 +182,15 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_write_read(// uses a temp path derived from the test name
-    ) {
-        let dir = std::env::temp_dir();
-        let wav = dir.join("daw01_modenv_roundtrip.wav");
-        let path = ModEnvSidecar::sidecar_path(&wav);
+    fn roundtrip_write_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = ModEnvSidecar::sidecar_path(&dir.path().join("take.wav"));
         let mut s = ModEnvSidecar::new(vec![42]);
         s.push(0.0, &[0.25]);
         s.push(0.5, &[0.75]);
         s.write(&path).unwrap();
         let back = ModEnvSidecar::read(&path).unwrap();
         assert_eq!(s, back);
-        let _ = std::fs::remove_file(&path);
     }
 
     /// r.md #89: **列は id で引く。** 書き出し後にソースを消しても、残った
@@ -213,14 +210,13 @@ mod tests {
     /// 壊れた / 悪意ある sidecar のヘッダで巨大確保しない。
     #[test]
     fn 壊れたヘッダでは確保せずに落ちる() {
-        let dir = std::env::temp_dir();
-        let path = dir.join("daw01_modenv_corrupt.modenv");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupt.modenv");
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&MAGIC.to_le_bytes());
         bytes.extend_from_slice(&2u32.to_le_bytes()); // n_sources
         bytes.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // n_buffers (嘘)
         std::fs::write(&path, &bytes).unwrap();
         assert!(ModEnvSidecar::read(&path).is_err());
-        let _ = std::fs::remove_file(&path);
     }
 }

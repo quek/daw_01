@@ -878,7 +878,19 @@ impl Runner {
         // 書き出しサイズで表示: UI はプロジェクト解像度で組み、pointer を UI の座標へ写す (`export_view`)。
         let export_view = (!exporting).then(|| export_view::ExportView::for_frame(&state.app, screen)).flatten();
         let ui_screen = export_view.map_or(screen, |v| v.ui_size());
-        let mut input = state.input.take_input();
+        // r.md #113: 仮想鍵盤が開いている間だけ、 鍵盤のキーを shortcut 層より前で横取り
+        // する。 テーマと同じく **毎フレーム無条件に** 宣言し直す (開閉と宣言がずれない)。
+        // 1 フレームに載せるキーを決める `take_input` も読むので、その前に。
+        state.ui.set_key_grab(
+            state
+                .app
+                .virtual_keyboard
+                .open
+                .then(crate::virtual_keyboard::grab_keys)
+                .into_iter()
+                .flatten(),
+        );
+        let mut input = state.input.take_input(&state.ui);
         input.now = Some(now);
         if let Some(v) = &export_view {
             v.map_input(&mut input);
@@ -901,18 +913,6 @@ impl Runner {
         for name in std::mem::take(&mut state.app.ui_ephemeral.pending_shortcut_injections) {
             state.ui.inject_shortcut(name);
         }
-
-        // r.md #113: 仮想鍵盤が開いている間だけ、 鍵盤のキーを shortcut 層より前で横取り
-        // する。 テーマと同じく **毎フレーム無条件に** 宣言し直す (開閉と宣言がずれない)。
-        state.ui.set_key_grab(
-            state
-                .app
-                .virtual_keyboard
-                .open
-                .then(crate::virtual_keyboard::grab_keys)
-                .into_iter()
-                .flatten(),
-        );
 
         state.app.ui_ephemeral.screen_size = (ui_screen.width as f32, ui_screen.height as f32);
         // カメラのショットを画面に当てる (書き出し中は書き出しが自分で当てる)。

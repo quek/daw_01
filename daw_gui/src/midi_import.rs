@@ -780,7 +780,7 @@ fn build_parsed_tracks(raw: &RawTrack, basis: &TimeBasis<'_>) -> Vec<ParsedTrack
 
 /// 同一ピッチのノートが時間的に重ならないモデル不変条件を、**start 昇順に並んだ
 /// bulk のノート列**へ線形時間で適用する。規則は編集操作側の
-/// [`crate::app_types::resolve_note_overlaps`] の winner 同士と同じ
+/// [`crate::note_ops::resolve_note_overlaps`] の winner 同士と同じ
 /// 「後から始まる方が勝ち、前のノート末尾をトリム (同じ開始なら前を削除)」。
 ///
 /// 一般形 (winner / loser) は pitch ごとの総当たりで O(n²) になり、数万ノートの

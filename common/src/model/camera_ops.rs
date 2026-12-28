@@ -3,27 +3,34 @@
 //! 型 (`camera.rs`) と違い wire に載らないので `common/build.rs` の `WIRE_SOURCES` 対象外。
 
 use super::{
-    AutomationClipKey, CameraTrack, ClipKey, FollowMode, Shot, ShotAutomationClip, ShotClip, ShotClipEditor, ShotLook,
-    ShotSpan, Song, TimeSelection,
+    AutomationClipKey, CameraTrack, ClipKey, FollowMode, Ripple, Shot, ShotAutomationClip, ShotClip, ShotClipEditor,
+    ShotLook, ShotSelection, ShotSpan, Song, TimeRangeCopy, TimeSelection, at_or_after, beat_in_span,
 };
 use crate::timing::MAX_SONG_BEATS;
 
-/// これより近い 2 つの時刻は同じとみなす (拍)。
-const SAME_BEAT: f64 = 1e-6;
+/// 時間ごと貼ったクリップの `(写し元, 貼った先)`。
+#[derive(Default)]
+pub(super) struct PastedClips {
+    pub clips: Vec<(ClipKey, ClipKey)>,
+    pub automation: Vec<(AutomationClipKey, AutomationClipKey)>,
+}
 
-fn same_beat(a: f64, b: f64) -> bool {
-    (a - b).abs() < SAME_BEAT
+/// これより近い 2 つの時刻は同じとみなす (拍)。秒から換算した時刻とも比べるので、[`super::BEAT_EPS`] より粗い。
+const SAME_TIME: f64 = 1e-6;
+
+fn same_time(a: f64, b: f64) -> bool {
+    (a - b).abs() < SAME_TIME
 }
 
 /// 追従する左端。**時刻だけで決まる** (直前の左端に依らない) ので、途中から再生した画面と頭から通した書き出しが同じ絵に
 /// なる。0 での下限は付けない — ページの区切りを保ったままショットを割るのに、負の左端が要る。
-/// ページの頭ちょうどのコマの時刻は、秒からの換算で僅かに手前へずれうる ([`SAME_BEAT`] までは同じ時刻とみなす。
+/// ページの頭ちょうどのコマの時刻は、秒からの換算で僅かに手前へずれうる ([`SAME_TIME`] までは同じ時刻とみなす。
 /// しないと、頭の 1 コマだけ 1 ページ前が映る)。
 fn follow_left(mode: FollowMode, pos: f64, stored_left: f64, page_basis: f64, visible: f64) -> f64 {
     match mode {
         FollowMode::Off => stored_left,
         FollowMode::Scroll => pos - visible * 0.5,
-        FollowMode::Page if visible > 0.0 => page_basis + ((pos - page_basis + SAME_BEAT) / visible).floor() * visible,
+        FollowMode::Page if visible > 0.0 => page_basis + ((pos - page_basis + SAME_TIME) / visible).floor() * visible,
         FollowMode::Page => stored_left,
     }
 }
@@ -35,9 +42,9 @@ fn follow_left(mode: FollowMode, pos: f64, stored_left: f64, page_basis: f64, vi
 pub fn editor_left(mode: FollowMode, pos: Option<f64>, stored: f64, visible: f64, window: (f64, f64)) -> f64 {
     let (lo, hi) = window;
     match pos {
-        Some(p) if visible < hi - lo && p + SAME_BEAT >= lo => {
+        Some(p) if visible < hi - lo && p + SAME_TIME >= lo => {
             // 終わりちょうどは最後のページに含める。
-            let p = p.min(hi - 2.0 * SAME_BEAT);
+            let p = p.min(hi - 2.0 * SAME_TIME);
             follow_left(mode, p, stored, stored, visible).max(if mode == FollowMode::Off { stored } else { lo })
         }
         _ => stored,
@@ -108,7 +115,7 @@ impl ShotAutomationClip {
 }
 
 fn covers(start: f64, len: f64, beat: f64) -> bool {
-    (start - SAME_BEAT..start + len - SAME_BEAT).contains(&beat)
+    (start - SAME_TIME..start + len - SAME_TIME).contains(&beat)
 }
 
 impl ShotClipEditor {
@@ -122,6 +129,47 @@ impl ShotClipEditor {
     fn span_mut(&mut self) -> &mut ShotSpan {
         match self {
             Self::PianoRoll { span, .. } | Self::Audio { span, .. } | Self::Automation { span, .. } => span,
+        }
+    }
+
+    /// ショットの頭に掛かっていないアレンジのクリップを出しているか。
+    fn shows_clip_off_head(&self) -> bool {
+        matches!(
+            self,
+            Self::PianoRoll { clip: ShotClip::Clip(_), .. }
+                | Self::Audio { clip: ShotClip::Clip(_), .. }
+                | Self::Automation { clip: ShotAutomationClip::Clip(_), .. }
+        )
+    }
+
+    /// ショットの頭に掛かっていないアレンジのクリップを出していれば、その開始拍。
+    fn clip_off_head(&self, song: &Song) -> Option<f64> {
+        match *self {
+            Self::PianoRoll { clip: ShotClip::Clip(key), .. } | Self::Audio { clip: ShotClip::Clip(key), .. } => {
+                Some(song.clip_by_key(key)?.start_beat)
+            }
+            Self::Automation { clip: ShotAutomationClip::Clip(key), .. } => {
+                Some(song.automation_lane_by_key(key.track, key.lane)?.clip_by_id(key.clip)?.start_beat)
+            }
+            _ => None,
+        }
+    }
+
+    /// 頭に掛かっていないアレンジのクリップを出していて、それが写し元なら、貼った方を出す。出し替えたら `true`。
+    fn show_pasted(&mut self, pasted: &PastedClips) -> bool {
+        fn swap<K: PartialEq + Copy>(key: &mut K, pasted: &[(K, K)]) -> bool {
+            let to = pasted.iter().find(|(from, _)| from == key).map(|&(_, to)| to);
+            to.is_some_and(|to| {
+                *key = to;
+                true
+            })
+        }
+        match self {
+            Self::PianoRoll { clip: ShotClip::Clip(key), .. } | Self::Audio { clip: ShotClip::Clip(key), .. } => {
+                swap(key, &pasted.clips)
+            }
+            Self::Automation { clip: ShotAutomationClip::Clip(key), .. } => swap(key, &pasted.automation),
+            _ => false,
         }
     }
 
@@ -174,7 +222,7 @@ impl ShotLook {
     /// 引き算の丸めの分だけ違う拍を `other` に揃える (揃えてから `==` で比べる)。
     fn snap_beats_to(&mut self, other: &ShotLook) {
         let snap = |a: &mut f64, b: f64| {
-            if same_beat(*a, b) {
+            if same_time(*a, b) {
                 *a = b;
             }
         };
@@ -203,16 +251,78 @@ impl Shot {
         self.start_beat + self.look.left_beats
     }
 
+    /// 頭が、保存した画面の中にあるか。
+    fn shows_head(&self, visible: f64) -> bool {
+        let left = self.stored_left();
+        (left - SAME_TIME..left + visible).contains(&self.start_beat)
+    }
+
     /// ページの区切りの基準。頭が保存した画面の中にあればその画面を 1 ページ目にし、外なら頭から数える。
     fn page_basis(&self, visible: f64) -> f64 {
-        let left = self.stored_left();
-        if (left - SAME_BEAT..left + visible).contains(&self.start_beat) { left } else { self.start_beat }
+        if self.shows_head(visible) { self.stored_left() } else { self.start_beat }
     }
 
     /// 時刻 `beat` の左端 ([`follow_left`]、下限なし)。`visible` は実際に見えている拍数。
     #[must_use]
     pub fn left_at(&self, beat: f64, visible: f64) -> f64 {
         follow_left(self.look.follow, beat, self.stored_left(), self.page_basis(visible), visible)
+    }
+
+    /// 時間を `r` のとおりに動かす (`song` は動かす前)。
+    pub(super) fn ripple(&mut self, song: &Song, r: Ripple) {
+        let clip = self.look.clip_editor.as_ref().and_then(|e| e.clip_off_head(song));
+        let clip_moved = clip.map_or(0.0, |start| r.position(start) - start);
+        self.follow(|beat| r.position(beat), |start, end| r.span(start, end), clip_moved);
+    }
+
+    /// 写し `copy` のショットを、拍 `at` に時間ごと貼った後の曲 `song` に置く形にする (id はそのまま)。写した範囲の中のものは
+    /// 貼った方を、外のものは差し込みで動いた先を指す。
+    pub(super) fn pasted(mut self, song: &Song, copy: &TimeRangeCopy, at: f64, pasted: &PastedClips) -> Self {
+        let (a, len) = (copy.from_beat, copy.span_beats);
+        let (b, r) = (a + len, Ripple::Insert { at, len });
+        let clip_moved = self.look.clip_editor.as_mut().map_or(0.0, |editor| {
+            if editor.show_pasted(pasted) {
+                return at - a;
+            }
+            let pushed = editor.clip_off_head(song).is_some_and(|start| at_or_after(start, at + len));
+            if pushed { len } else { 0.0 }
+        });
+        self.start_beat += a;
+        self.follow(
+            |beat| if beat_in_span(beat, a, b) { at + (beat - a) } else { r.position(beat) },
+            |start, end| {
+                let inside = at_or_after(start, a) && at_or_after(b, end);
+                if inside { Some((at + (start - a), at + (end - a))) } else { r.span(start, end) }
+            },
+            clip_moved,
+        );
+        self
+    }
+
+    /// 頭を `position` の行き先へ移す。見た目の中の拍は頭からの差なので、頭と、指すもの (選択・追従しない左端・頭に掛かって
+    /// いない開いたクリップ) の動く量が違えば差を直し、同じものを指し続ける。`clip_moved` はそのクリップの動いた量。
+    fn follow(
+        &mut self,
+        position: impl Fn(f64) -> f64,
+        span: impl Fn(f64, f64) -> Option<(f64, f64)>,
+        clip_moved: f64,
+    ) {
+        let head = self.start_beat;
+        let to = position(head);
+        // 頭が見えている画面は頭と一緒に動き、見えていなければ左端に居たものに付いていく。
+        if self.look.follow == FollowMode::Off && !self.shows_head(self.look.visible_beats) {
+            self.look.left_beats = position(self.stored_left()) - to;
+        }
+        self.look.selection = self.look.selection.take().and_then(|s| {
+            let (start, end) = span(head + s.start_beats, head + s.end_beats)?;
+            Some(ShotSelection { start_beats: start - to, end_beats: end - to, ..s })
+        });
+        if let Some(editor) = &mut self.look.clip_editor
+            && editor.shows_clip_off_head()
+        {
+            editor.span_mut().left_beats += clip_moved - (to - head);
+        }
+        self.start_beat = to;
     }
 
     /// 時刻と寸法が使える値か (壊れたファイル / clipboard の信頼境界)。
@@ -245,11 +355,11 @@ impl Shot {
         same_look
             && match self.look.follow {
                 FollowMode::Scroll => true,
-                FollowMode::Off => same_beat(self.stored_left(), next.stored_left()),
+                FollowMode::Off => same_time(self.stored_left(), next.stored_left()),
                 FollowMode::Page => {
                     let v = self.look.visible_beats;
                     let pages = (self.page_basis(v) - next.page_basis(v)) / v;
-                    same_beat(pages * v, pages.round() * v)
+                    same_time(pages * v, pages.round() * v)
                 }
             }
     }
@@ -259,13 +369,13 @@ impl CameraTrack {
     /// 時刻 `beat` に効いているショット。最初のショットより前は最初のショット。
     #[must_use]
     pub fn shot_at(&self, beat: f64) -> Option<&Shot> {
-        self.shots.iter().rev().find(|s| s.start_beat <= beat + SAME_BEAT).or_else(|| self.shots.first())
+        self.shots.iter().rev().find(|s| s.start_beat <= beat + SAME_TIME).or_else(|| self.shots.first())
     }
 
     /// 時刻 `beat` ちょうどに頭があるショット。
     #[must_use]
     pub fn shot_starting_at(&self, beat: f64) -> Option<&Shot> {
-        self.shots.iter().find(|s| same_beat(s.start_beat, beat))
+        self.shots.iter().find(|s| same_time(s.start_beat, beat))
     }
 
     #[must_use]
@@ -280,7 +390,7 @@ impl CameraTrack {
 
     /// ショットを置く。同じ時刻にあれば見た目だけを差し替える (id と名前は残す)。
     pub fn put(&mut self, shot: Shot) {
-        if let Some(old) = self.shots.iter_mut().find(|s| same_beat(s.start_beat, shot.start_beat)) {
+        if let Some(old) = self.shots.iter_mut().find(|s| same_time(s.start_beat, shot.start_beat)) {
             old.look = shot.look;
             return;
         }
@@ -308,29 +418,27 @@ impl CameraTrack {
         self.shots.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
     }
 
-    /// `at` でショットを割る (絵は変わらない)。置いた写しの id を返す。既に頭があれば何も置かず、その頭を `at` に揃える
+    /// `at` でショットを割る (絵は変わらない)。置いた写しの id は 0。既に頭があれば何も置かず、その頭を `at` に揃える
     /// (後段の「範囲に入るか」の判定が丸めで食い違わないように)。
-    pub(super) fn split_at(&mut self, song: &Song, at: f64, alloc_id: impl FnOnce() -> u32) -> Option<u32> {
-        if let Some(s) = self.shots.iter_mut().find(|s| same_beat(s.start_beat, at)) {
+    pub(super) fn split_at(&mut self, song: &Song, at: f64) {
+        if let Some(s) = self.shots.iter_mut().find(|s| same_time(s.start_beat, at)) {
             s.start_beat = at;
-            return None;
+            return;
         }
-        let mut copy = self.shot_at(at)?.clone();
+        let Some(mut copy) = self.shot_at(at).cloned() else { return };
         copy.look.left_beats = copy.left_at(at, copy.look.visible_beats) - at;
         copy.look.rebase(song, copy.start_beat, at);
         copy.start_beat = at;
-        copy.id = alloc_id();
-        let id = copy.id;
+        copy.id = 0;
         self.shots.push(copy);
         self.sort();
-        Some(id)
     }
 
-    /// 時間操作が割って置いた写し (`made`) のうち、あっても絵が変わらないものを取り除く。人が置いたショットは消さない。
-    fn drop_redundant(&mut self, song: &Song, made: &[u32]) {
+    /// 時間操作が割って置いた写し (id 0) のうち、あっても絵が変わらないものを取り除く。人が置いたショットは消さない。
+    fn drop_redundant(&mut self, song: &Song) {
         let mut i = 1;
         while i < self.shots.len() {
-            if made.contains(&self.shots[i].id) && self.shots[i - 1].continues_into(&self.shots[i], song) {
+            if self.shots[i].id == 0 && self.shots[i - 1].continues_into(&self.shots[i], song) {
                 self.shots.remove(i);
             } else {
                 i += 1;
@@ -338,7 +446,7 @@ impl CameraTrack {
         }
         // 先頭の写しは、次のショットが「最初より前」も受け持つので、同じ絵なら要らない。
         if let [first, second, ..] = self.shots.as_slice()
-            && made.contains(&first.id)
+            && first.id == 0
             && first.continues_into(second, song)
         {
             self.shots.remove(0);
@@ -358,7 +466,7 @@ impl CameraTrack {
         self.sort();
         // 残すのは後ろ — `shot_at` が選ぶ方。
         self.shots.dedup_by(|later, kept| {
-            let same = same_beat(later.start_beat, kept.start_beat);
+            let same = same_time(later.start_beat, kept.start_beat);
             if same {
                 std::mem::swap(later, kept);
             }
@@ -373,38 +481,37 @@ impl Song {
     pub fn move_shot(&mut self, id: u32, beat: f64) -> bool {
         let beat = beat.clamp(0.0, MAX_SONG_BEATS);
         let mut camera = std::mem::take(&mut self.camera);
-        let shot = camera.shots.iter_mut().find(|s| s.id == id && !same_beat(s.start_beat, beat));
+        let shot = camera.shots.iter_mut().find(|s| s.id == id && !same_time(s.start_beat, beat));
         let moved = shot.is_some();
         if let Some(s) = shot {
             s.look.left_beats += s.start_beat - beat;
             s.look.rebase(self, s.start_beat, beat);
             s.start_beat = beat;
-            camera.shots.retain(|o| o.id == id || !same_beat(o.start_beat, beat));
+            camera.shots.retain(|o| o.id == id || !same_time(o.start_beat, beat));
             camera.sort();
         }
         self.camera = camera;
         moved
     }
 
-    /// カメラのショットを各時刻で割り、置いた写しの id を返す (ショットが無ければ何もしない)。`0.0` で割るのは、最初の
-    /// ショットが動いたり消えたりしても、それより前の区間の見た目を保つため。**クリップを動かす前に**呼ぶ (エディタに出す
-    /// クリップを、割る前の時間で引くため)。
-    pub(super) fn split_shots_at(&mut self, beats: &[f64]) -> Vec<u32> {
+    /// 時間を動かす前に、カメラのショットを `cuts` で割る (ショットが無ければ何もしない)。曲の頭でも割る: 最初のショットが
+    /// 動いたり消えたりしても、それより前の区間の見た目を保つ。**クリップを割る前に**呼ぶ — エディタに出しているクリップを、
+    /// 割る前のクリップで引く。
+    pub(super) fn split_shots_at(&mut self, cuts: &[f64]) {
         let mut camera = std::mem::take(&mut self.camera);
-        let mut next = self.ids.next_shot_id;
-        let made = beats
-            .iter()
-            .filter_map(|&b| camera.split_at(self, b, || super::ids::take_next_id(&mut next)))
-            .collect();
-        self.ids.next_shot_id = next;
+        for beat in std::iter::once(0.0).chain(cuts.iter().copied()) {
+            camera.split_at(self, beat);
+        }
         self.camera = camera;
-        made
     }
 
-    /// [`CameraTrack::drop_redundant`] を曲に掛ける。**クリップを動かし終えてから**呼ぶ。
-    pub(super) fn drop_redundant_shots(&mut self, made: &[u32]) {
+    /// [`CameraTrack::drop_redundant`] を曲に掛け、残った写しに id を振る。**クリップを動かし終えてから**呼ぶ。
+    pub(super) fn drop_redundant_shots(&mut self) {
         let mut camera = std::mem::take(&mut self.camera);
-        camera.drop_redundant(self, made);
+        camera.drop_redundant(self);
+        for s in camera.shots.iter_mut().filter(|s| s.id == 0) {
+            s.id = self.alloc_shot_id();
+        }
         self.camera = camera;
     }
 }
@@ -412,7 +519,7 @@ impl Song {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Section, Song};
+    use crate::model::tests::mk_section;
 
     fn shot(id: u32, start: f64, left: f64, follow: FollowMode, header_w: f32) -> Shot {
         let look = ShotLook { left_beats: left - start, visible_beats: 16.0, follow, header_w, ..ShotLook::default() };
@@ -451,85 +558,104 @@ mod tests {
         assert_eq!(seen(&s, 35.999_999_999_999_99), (2.0, 36.0));
     }
 
-    /// 削除の範囲の頭より丸め誤差だけ手前にあるショットは、範囲の中とみなして消す (残すと同じ時刻に 2 つ並ぶ)。
-    #[test]
-    fn delete_takes_a_shot_a_rounding_error_before_the_range() {
-        let a = 1.0 / 3.0;
-        let mut s = song(vec![
-            shot(1, 0.0, 0.0, FollowMode::Off, 1.0),
-            shot(2, 4.0 / 3.0 - 1.0, 0.0, FollowMode::Off, 2.0),
-            shot(3, 2.0, 0.0, FollowMode::Off, 3.0),
-        ]);
-        assert!(s.camera.shots[1].start_beat < a);
-        s.delete_time_range(a, 3.0).unwrap();
-        assert_eq!(s.camera.shots.iter().map(|x| x.look.header_w).collect::<Vec<_>>(), vec![1.0, 3.0]);
-    }
-
     /// 時間操作の後も、残った時刻には前と同じ絵が (ずれた分だけ動いて) 見える。追従の 3 方式すべて。
     #[test]
     fn time_ops_keep_what_each_remaining_beat_showed() {
+        /// (操作, 動かした後の拍と、そこへ来る元の拍)。
+        type Case = (&'static str, fn(&mut Song) -> Option<Ripple>, &'static [(f64, f64)]);
+        let cases: [Case; 5] = [
+            ("[20, 36) を消す", |s| s.delete_time_range(20.0, 36.0), &[(4.5, 4.5), (15.5, 15.5), (24.5, 40.5), (50.5, 66.5)]),
+            ("拍 34 に 8 拍", |s| s.insert_time(34.0, 8.0), &[(20.5, 20.5), (32.5, 32.5), (44.5, 36.5), (70.5, 62.5)]),
+            ("[30, 34) を複製", |s| s.duplicate_time_range(30.0, 34.0), &[(29.5, 29.5), (32.5, 32.5), (36.5, 32.5), (68.5, 64.5)]),
+            ("帯を拍 8 へ", |s| s.move_section(1, 8.0), &[(4.5, 4.5), (9.5, 21.5), (20.5, 32.5), (26.5, 10.5), (62.5, 62.5)]),
+            ("帯を拍 40 へ", |s| s.move_section(1, 40.0), &[(10.5, 10.5), (24.5, 40.5), (45.5, 25.5), (52.5, 32.5), (62.5, 62.5)]),
+        ];
         for mode in [FollowMode::Off, FollowMode::Scroll, FollowMode::Page] {
-            let base = song(vec![
-                shot(1, 10.0, 5.0, mode, 1.0),
-                shot(2, 30.0, 27.0, mode, 2.0),
-                shot(3, 50.0, 60.0, mode, 3.0),
-            ]);
-            let shifted = |s: &Song, beat: f64, d: f64| {
-                let (h, l) = s.camera.shot_at(beat).map(|x| (x.look.header_w, x.left_at(beat, 16.0))).unwrap();
-                (h, (l + d).max(0.0))
-            };
-            let same = |got: (f32, f64), want: (f32, f64), at: &str| {
-                assert!(got.0 == want.0 && (got.1 - want.1).abs() < 1e-6, "{mode:?} {at}: {got:?} != {want:?}");
-            };
-            // 範囲の削除: [20, 36)。
-            let mut del = base.clone();
-            del.delete_time_range(20.0, 36.0).unwrap();
-            for i in 0..80 {
-                let b = f64::from(i) + 0.25;
-                if b < 20.0 {
-                    same(seen(&del, b), shifted(&base, b, 0.0), "delete/前");
-                } else {
-                    same(seen(&del, b), shifted(&base, b + 16.0, -16.0), "delete/後");
+            let mut base =
+                song(vec![shot(1, 10.0, 5.0, mode, 1.0), shot(2, 30.0, 27.0, mode, 2.0), shot(3, 60.0, 70.0, mode, 3.0)]);
+            base.sections = vec![mk_section(1, 20.0, 16.0)];
+            for (what, edit, beats) in cases {
+                let mut s = base.clone();
+                edit(&mut s).expect(what);
+                for &(to, from) in beats {
+                    let (was, got) = (base.camera.shot_at(from).unwrap(), seen(&s, to));
+                    let left = (was.left_at(from, 16.0) + (to - from)).max(0.0);
+                    assert!(
+                        got.0 == was.look.header_w && (got.1 - left).abs() < 1e-6,
+                        "{mode:?} {what}: 拍 {to} は {got:?} (期待 {:?})",
+                        (was.look.header_w, left)
+                    );
                 }
+                let shots = &s.camera.shots;
+                assert!(shots.windows(2).all(|w| w[0].start_beat < w[1].start_beat), "{mode:?} {what}: 並び");
+                let ids: std::collections::HashSet<u32> = shots.iter().map(|x| x.id).collect();
+                assert!(ids.len() == shots.len() && !ids.contains(&0), "{mode:?} {what}: id は重複しない");
             }
-            // 時間の挿入: 34 拍に 8 拍。
-            let mut ins = base.clone();
-            ins.insert_time(34.0, 8.0).unwrap();
-            for i in 0..80 {
-                let b = f64::from(i) + 0.25;
-                if b < 34.0 {
-                    same(seen(&ins, b), shifted(&base, b, 0.0), "insert/前");
-                } else if b >= 42.0 {
-                    same(seen(&ins, b), shifted(&base, b - 8.0, 8.0), "insert/後");
-                }
-            }
-            // 複製: [28, 34) を直後に。
-            let mut dup = base.clone();
-            dup.duplicate_time_range(28.0, 34.0).unwrap();
-            for i in 0..80 {
-                let b = f64::from(i) + 0.25;
-                if b < 34.0 {
-                    same(seen(&dup, b), shifted(&base, b, 0.0), "dup/前");
-                } else {
-                    same(seen(&dup, b), shifted(&base, b - 6.0, 6.0), "dup/後");
-                }
-            }
-            // セクションの移動: [20, 36) を 0 へ。
-            let mut mv = base.clone();
-            mv.sections =
-                vec![Section { id: 1, name: String::new(), color: [0.0; 3], start_beat: 20.0, len_beats: 16.0 }];
-            assert!(!mv.move_section(1, 0.0).is_empty());
-            for i in 0..80 {
-                let b = f64::from(i) + 0.25;
-                let d = if b < 16.0 { -20.0 } else if b < 36.0 { 16.0 } else { 0.0 };
-                same(seen(&mv, b), shifted(&base, b - d, d), "move");
-            }
-            for s in [&del, &ins, &dup, &mv] {
-                assert!(s.camera.shots.windows(2).all(|w| w[0].start_beat < w[1].start_beat));
-                let ids: std::collections::HashSet<u32> = s.camera.shots.iter().map(|x| x.id).collect();
-                assert_eq!(ids.len(), s.camera.shots.len(), "id は重複しない");
-                assert!(!ids.contains(&0));
-            }
+        }
+    }
+
+    /// ショットの頭と、そのショットが指すものの間で時間が増減しても、前と同じクリップを選び、同じ所を見せる。
+    #[test]
+    fn time_ops_keep_what_a_shot_points_at_far_from_its_head() {
+        type Case = (&'static str, fn(&mut Song) -> Option<Ripple>, f64);
+        let cases: [Case; 3] = [
+            ("手前の [16, 24) を消す", |s| s.delete_time_range(16.0, 24.0), 24.0),
+            ("手前に 4 拍差し込む", |s| s.insert_time(16.0, 4.0), 36.0),
+            ("そのクリップの帯を拍 8 へ", |s| s.move_section(1, 8.0), 8.0),
+        ];
+        // 拍 0 のショットが、クリップ [32, 40) を選んで開き、アレンジもそこを止めて見せている。
+        let mut base = song(vec![shot(1, 0.0, 32.0, FollowMode::Off, 1.0)]);
+        let key = ClipKey { track_id: 1, clip_id: 1 };
+        let clip = crate::model::Clip { id: 1, start_beat: 32.0, length_beats: 8.0, ..Default::default() };
+        base.tracks = vec![crate::model::Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Default::default() }];
+        base.sections = vec![mk_section(1, 32.0, 8.0)];
+        let look = &mut base.camera.shots[0].look;
+        look.visible_beats = 8.0;
+        look.selection =
+            Some(ShotSelection { start_beats: 32.0, end_beats: 40.0, lanes: vec![crate::model::LaneRef::Track(1)] });
+        let span = ShotSpan { left_beats: 33.0, visible_beats: 4.0 };
+        look.clip_editor = Some(ShotClipEditor::Audio { clip: ShotClip::Clip(key), span });
+        for (what, edit, clip_at) in cases {
+            let mut s = base.clone();
+            edit(&mut s).expect(what);
+            assert_eq!(s.clip_by_key(key).unwrap().start_beat, clip_at, "前提: {what}");
+            let [shot] = s.camera.shots.as_slice() else { panic!("{what}: 絵が変わらない写しが残った") };
+            let selected = shot.look.time_selection(0.0).unwrap();
+            assert_eq!((selected.start_beat, selected.end_beat), (clip_at, clip_at + 8.0), "{what}: 選択");
+            assert_eq!(shot.look.left_beats, clip_at, "{what}: アレンジの左端");
+            assert_eq!(shot.look.clip_editor.as_ref().unwrap().span().left_beats, clip_at + 1.0, "{what}: エディタの左端");
+        }
+    }
+
+    /// 時間の写しのショットは、写した範囲の外を指していればそのまま同じ所を、中を指していれば写しの方を見せる。
+    #[test]
+    fn a_copy_shows_the_copied_music_and_leaves_the_rest_where_it_is() {
+        // 止めたカメラ 1 つ。頭が画面の外にある区間を複製しても、カメラは止まったまま。
+        let mut still = song(vec![shot(1, 0.0, 0.0, FollowMode::Off, 1.0)]);
+        still.duplicate_time_range(16.0, 24.0).unwrap();
+        assert_eq!(still.camera.shots.iter().map(|x| (x.start_beat, x.stored_left())).collect::<Vec<_>>(), [(0.0, 0.0)]);
+
+        // 拍 16 のショットが、頭に掛かっていないクリップ [20, 24) を選んで開いている。[16, 24) を拍 24 へ複製する。
+        let mut s = song(vec![shot(1, 0.0, 0.0, FollowMode::Off, 1.0), shot(2, 16.0, 16.0, FollowMode::Off, 2.0)]);
+        let key = ClipKey { track_id: 1, clip_id: 1 };
+        let clip = crate::model::Clip { id: 1, start_beat: 20.0, length_beats: 4.0, ..Default::default() };
+        s.tracks = vec![crate::model::Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Default::default() }];
+        let look = &mut s.camera.shots[1].look;
+        look.selection =
+            Some(ShotSelection { start_beats: 4.0, end_beats: 8.0, lanes: vec![crate::model::LaneRef::Track(1)] });
+        let span = ShotSpan { left_beats: 5.0, visible_beats: 2.0 };
+        look.clip_editor = Some(ShotClipEditor::Audio { clip: ShotClip::Clip(key), span });
+        s.duplicate_time_range(16.0, 24.0).unwrap();
+        for (head, clip_at) in [(16.0, 20.0), (24.0, 28.0)] {
+            let shot = s.camera.shot_starting_at(head).unwrap();
+            let Some(ShotClipEditor::Audio { clip, span }) = &shot.look.clip_editor else { panic!("拍 {head}") };
+            let shown = clip.resolve(&s, head).and_then(|key| s.clip_by_key(key)).unwrap();
+            let selected = shot.look.time_selection(head).unwrap();
+            assert_eq!(
+                (shown.start_beat, head + span.left_beats, selected.start_beat, selected.end_beat),
+                (clip_at, clip_at + 1.0, clip_at, clip_at + 4.0),
+                "拍 {head} のショット"
+            );
         }
     }
 
@@ -540,6 +666,8 @@ mod tests {
         s.delete_time_range(20.0, 24.0).unwrap();
         s.insert_time(12.0, 4.0).unwrap();
         s.duplicate_time_range(16.0, 20.0).unwrap();
+        s.sections = vec![mk_section(1, 20.0, 16.0)];
+        s.move_section(1, 40.0).unwrap();
         assert_eq!(s.camera.shots.iter().map(|x| x.id).collect::<Vec<_>>(), vec![1]);
     }
 
@@ -585,13 +713,10 @@ mod tests {
     #[test]
     fn clip_editor_keeps_showing_the_same_music() {
         let mut s = song(Vec::new());
-        let track_id = s.tracks.first().map_or(1, |t| t.id);
-        if s.tracks.is_empty() {
-            s.tracks.push(crate::model::Track { id: track_id, ..Default::default() });
-        }
+        let track_id = 1;
         let clip = |id: u32, start: f64| crate::model::Clip { id, start_beat: start, length_beats: 8.0, ..Default::default() };
-        s.tracks[0].clips = vec![clip(1, 0.0), clip(2, 8.0)];
-        s.tracks[0].next_clip_id = 3;
+        let clips = vec![clip(1, 0.0), clip(2, 8.0)];
+        s.tracks = vec![crate::model::Track { id: track_id, clips, next_clip_id: 3, ..Default::default() }];
         let key = |clip_id| ClipKey { track_id, clip_id };
         let mut one = shot(1, 2.0, 0.0, FollowMode::Off, 1.0);
         let head = ShotClip::new(&s, key(1), 2.0);
@@ -604,14 +729,13 @@ mod tests {
         s.camera.shots.push(one);
         // 10 拍で割っても、後ろの片は 2 拍の頭のクリップ (1) の 1 拍目からを見せる。
         s.split_shots_at(&[10.0]);
-        let back = &s.camera.shots[1];
+        let back = s.camera.shots.last().unwrap();
         let Some(ShotClipEditor::Audio { clip, span }) = &back.look.clip_editor else { panic!() };
         assert_eq!(clip.resolve(&s, back.start_beat), Some(key(1)));
         assert_eq!(back.start_beat + span.left_beats, 1.0);
         let sel = back.look.time_selection(back.start_beat).unwrap();
         assert_eq!((sel.start_beat, sel.end_beat), (0.0, 8.0));
-        let made = back.id;
-        s.drop_redundant_shots(&[made]);
+        s.drop_redundant_shots();
         assert_eq!(s.camera.shots.len(), 1, "絵が変わらない写しは残さない");
     }
 

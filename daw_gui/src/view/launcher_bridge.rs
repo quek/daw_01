@@ -15,8 +15,9 @@ use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ImportTrackTarget};
-use crate::state::{LauncherFocus, RenameSurface, RenameTarget};
+use crate::state::{HeldPress, LauncherFocus, RenameSurface, RenameTarget};
 use crate::view::clip_menu::{self, ClipMenuTarget};
+use crate::view::{mouse_hold, push_event};
 use crate::event_launcher::{
     ArrangementClipRef as EvClipRef, CellToArrangerDrop as EvCellToArranger,
     ClipToCellDrop as EvClipToCell, LauncherCellKey as EvCellKey, LauncherCellMove as EvCellMove,
@@ -78,34 +79,27 @@ pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arrangeme
             app.handle_event(AppEvent::Launcher(LauncherEvent::SetHover(at)));
         }));
     }
-    for intent in &resp.launcher.intents {
-        let Some(ev) = convert(intent) else {
-            continue;
-        };
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Launcher(ev.clone()));
-        }));
+    let events: Vec<LauncherEvent> = resp.launcher.intents.iter().filter_map(convert).collect();
+    let press = HeldPress::launch(app.pk(), &events);
+    for ev in events {
+        push_event(ui, AppEvent::Launcher(ev));
+    }
+    if !press.releases.is_empty() {
+        mouse_hold::hold(ui, press);
     }
 }
 
 /// intent 1 件を `LauncherEvent` へ。`None` = このフレームでは何もしない。
 fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
     Some(match intent {
-        LauncherIntent::Launch { cell, pressed, immediate } => match cell_of(*cell) {
-            Some(c) => {
-                LauncherEvent::LaunchCell { cell: c, pressed: *pressed, immediate: *immediate }
-            }
-            // 空セルの ▶ は「その行を止める」 (計画書 Q11)。離しでは何もしない。
-            None if *pressed => {
-                LauncherEvent::StopRow { row: row_of(cell.row), immediate: false }
-            }
-            None => return None,
+        LauncherIntent::Launch { cell, immediate } => match cell_of(*cell) {
+            Some(c) => LauncherEvent::LaunchCell { cell: c, pressed: true, immediate: *immediate },
+            // 空セルの ▶ は「その行を止める」 (計画書 Q11)。
+            None => LauncherEvent::StopRow { row: row_of(cell.row), immediate: false },
         },
-        LauncherIntent::LaunchScene { scene_id, pressed, immediate } => LauncherEvent::LaunchScene {
-            scene_id: *scene_id,
-            pressed: *pressed,
-            immediate: *immediate,
-        },
+        LauncherIntent::LaunchScene { scene_id, immediate } => {
+            LauncherEvent::LaunchScene { scene_id: *scene_id, pressed: true, immediate: *immediate }
+        }
         LauncherIntent::StopRow { row, immediate } => {
             LauncherEvent::StopRow { row: row_of(*row), immediate: *immediate }
         }

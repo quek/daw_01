@@ -56,8 +56,7 @@ impl AppData {
     /// 入力欄の打鍵 (`on_change`)。箱のコードは Enter / Tab まで変えない。
     pub(crate) fn chord_popup_typed(&mut self, text: String) {
         if let Some(p) = self.cur.peph.chord_band.popup.as_mut() {
-            p.typed = true;
-            p.text = text;
+            p.typed = Some(text);
         }
     }
 
@@ -110,7 +109,7 @@ impl AppData {
 
     /// 入力欄の文字列を読んで確定する。読めなければ何もしない (`false`)。
     pub(crate) fn chord_popup_commit_text(&mut self) -> bool {
-        let Some(chord) = self.cur.peph.chord_band.popup.as_ref().and_then(|p| parse_chord(&p.text)) else {
+        let Some(chord) = self.cur.peph.chord_band.popup.as_ref().and_then(|p| parse_chord(p.typed.as_deref()?)) else {
             return false;
         };
         self.chord_popup_set(chord);
@@ -121,7 +120,7 @@ impl AppData {
     /// 打ち換えていれば読んで確定する。返り値 = 先へ進んでよいか (読めない名前なら `false`)。
     fn chord_popup_accept(&mut self) -> bool {
         let Some(p) = self.cur.peph.chord_band.popup.as_ref() else { return false };
-        if p.typed {
+        if p.typed.is_some() {
             return self.chord_popup_commit_text();
         }
         if let Some(d) = p.draft() {
@@ -180,7 +179,7 @@ impl AppData {
         self.open_chord_popup_on(PopupTarget::Draft(ChordDraft { start_beat: end, len_beats: len, chord }));
     }
 
-    /// ↑↓: 候補を巡回し、選んだ候補をそのまま箱に入れる (`delta` = -1 / +1)。
+    /// ↑↓: 候補を巡回し、選んだ候補をそのまま箱に入れる (`delta` = 進む段数。↓ が正)。
     pub(crate) fn chord_popup_cycle(&mut self, delta: i32) {
         let candidates = self.chord_popup_candidates();
         if candidates.is_empty() {
@@ -188,11 +187,9 @@ impl AppData {
         }
         let n = candidates.len() as i32;
         let cur = self.cur.peph.chord_band.popup.as_ref().and_then(|p| p.candidate);
-        let next = match cur {
-            Some(c) => (c as i32 + delta).rem_euclid(n),
-            None if delta > 0 => 0,
-            None => n - 1,
-        } as usize;
+        // まだ選んでいなければ、↓ は先頭から、↑ は末尾から。
+        let from = cur.map_or(if delta > 0 { -1 } else { 0 }, |c| c as i32);
+        let next = (from + delta).rem_euclid(n) as usize;
         self.chord_popup_set(candidates[next]);
         if let Some(p) = self.cur.peph.chord_band.popup.as_mut() {
             p.candidate = Some(next);
@@ -207,14 +204,10 @@ impl AppData {
         self.audition_chord_box(id);
     }
 
-    /// 入力欄を今のコード名で出し直す (世代を進めて欄を作り直す)。
-    pub(crate) fn refresh_chord_popup_text(&mut self) {
-        let Some(id) = self.chord_popup_id() else { return };
-        let Some(c) = self.cur.song_doc.song().chord_by_id(id).cloned() else { return };
-        let text = self.chord_entry_text(&c.chord, c.start_beat);
+    /// 打ち換えている途中の文を捨て、入力欄を今のコード名で出し直す (世代を進めて欄を作り直す)。
+    fn refresh_chord_popup_text(&mut self) {
         if let Some(p) = self.cur.peph.chord_band.popup.as_mut() {
-            p.text = text;
-            p.typed = false;
+            p.typed = None;
             p.rev = p.rev.wrapping_add(1);
         }
     }
@@ -235,19 +228,16 @@ impl AppData {
     }
 
     fn open_chord_popup_on(&mut self, target: PopupTarget) {
-        let (chord, start) = match target {
-            PopupTarget::Box(id) => {
-                let Some(c) = self.cur.song_doc.song().chord_by_id(id) else { return };
-                (c.chord, c.start_beat)
-            }
-            PopupTarget::Draft(d) => (d.chord, d.start_beat),
-        };
-        let text = self.chord_entry_text(&chord, start);
+        if let PopupTarget::Box(id) = target
+            && self.cur.song_doc.song().chord_by_id(id).is_none()
+        {
+            return;
+        }
         let prev = self.cur.peph.chord_band.popup.take();
         let rev = prev.as_ref().map_or(0, |p| p.rev.wrapping_add(1));
         let placing = prev.map(|p| p.placing).unwrap_or_default();
         let played_seen = self.cur.chord_tools.played.map_or(0, |(_, seq)| seq);
-        self.cur.peph.chord_band.popup = Some(ChordPopup { rev, played_seen, placing, ..ChordPopup::on(target, text) });
+        self.cur.peph.chord_band.popup = Some(ChordPopup { rev, played_seen, placing, ..ChordPopup::on(target) });
     }
 
     /// Instrument Input: ポップアップを開いている間に MIDI 鍵盤で弾き終えた和音を、編集中の箱に入れる

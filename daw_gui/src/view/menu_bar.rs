@@ -6,7 +6,7 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
 use crate::event_launcher::LauncherEvent;
-use crate::view::shortcuts;
+use crate::view::{push_event, shortcuts};
 
 /// r.md #87: View メニューに出すランチャー帯の見せ方 3 項目 (計画書 Q5-b)。
 /// 並びは `LauncherLayout::cycle` の巡回順と揃える (メニューとキーで順序が
@@ -28,9 +28,7 @@ fn event_item<'a>(
 ) {
     m.item_with(daw_ui_core::MenuItemSpec {
         label,
-        on_click: Box::new(move |ui| {
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
-        }),
+        on_click: Box::new(move |ui| push_event(ui, event)),
         enabled: true,
         shortcut_hint: shortcuts::shortcut_hint(shortcut),
     });
@@ -93,11 +91,7 @@ fn recent_open_item<'a>(
         .or_else(|| path.to_str())
         .unwrap_or("(unreadable file name)");
     let path = path.to_path_buf();
-    m.item(label, move |ui| {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::OpenRecent(path))
-        }));
-    });
+    m.item(label, move |ui| push_event(ui, AppEvent::OpenRecent(path)));
 }
 
 /// File メニュー先頭に cascade なしで直接並べる「最近保存した」件数 (r.md #111)。
@@ -245,13 +239,14 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
             m.separator();
             event_item(m, "時間をカット", "daw.cut_time", AppEvent::CutTime);
             m.item_with(daw_ui_core::MenuItemSpec {
+                label: "時間をコピー",
+                on_click: Box::new(move |ui| crate::view::clipboard_ops::copy_time(app, ui)),
+                enabled: true,
+                shortcut_hint: shortcuts::shortcut_hint("daw.copy_time"),
+            });
+            m.item_with(daw_ui_core::MenuItemSpec {
                 label: "時間を貼り付け",
-                on_click: Box::new(|ui| {
-                    // メニューからは paste 先読みが無いので、 その場で clipboard を読む。
-                    if let Some(text) = ui.read_clipboard_text() {
-                        crate::view::clipboard_ops::paste_time(ui, &text);
-                    }
-                }),
+                on_click: Box::new(crate::view::clipboard_ops::paste_time),
                 enabled: true,
                 shortcut_hint: shortcuts::shortcut_hint("daw.paste_time"),
             });
