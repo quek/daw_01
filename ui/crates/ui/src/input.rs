@@ -86,7 +86,7 @@ pub struct FrameInput {
 /// **ボタンの変化 (press / release) の後に pointer が動いた** (位置の違う移動 / 窓から出た)。1 つの `pos` に畳むと
 /// release のフレームが離した後の位置を指す。ドラッグ系 widget はそこを「離した位置」として値を確定するので、離した後の
 /// 移動までドラッグ量に足されていた (数値欄のドラッグで変調の深さが下限に張り付いた)。動いていなければ分けない: 同じ
-/// 位置の press + release (速いクリック) は 1 フレームで、連打しても入力が遅れ続けることはない。
+/// 位置の press + release (速いクリック) は 1 フレームに載る。
 ///
 /// **1 つずつ読むキー (`KeyReader::Single`) の前か後に pointer が動いた**。カーソルの下に効くもの (貼り付け / 分割 / ソロ)
 /// は、前のフレームで描いたときのカーソルの下と、このフレームの位置の両方を読む。畳むと、動かす前の所に効いた。
@@ -95,11 +95,13 @@ pub struct FrameInput {
 /// (`PointerFrame::modifiers`) で、ショートカット・Ctrl+クリック・Ctrl+ホイールはそれで読む。畳むと「Ctrl を押す → Tab →
 /// Ctrl を離す」の Tab が Ctrl なしで照合される (Ctrl+Tab がランチャーの Tab になった)。
 ///
-/// **操作の後に次の操作が来た**。操作 = ボタンの変化と、届いた順に全部読む所 (`KeyReader::InOrder`) へ行くもの以外の、新しく
-/// 押したキー (押しっぱなしの繰り返しは数えない)。
+/// **操作の後に次の操作が来た**。操作 = ボタンの変化 (離すのは、押したのと同じ操作) と、届いた順に全部読む所
+/// (`KeyReader::InOrder`) へ行くもの以外の、新しく押したキー (押しっぱなしの繰り返しは数えない)。
 /// - 操作が変えた選択や clipboard は、次のフレームから見える。畳むと次の操作が前の結果を見ずに走る (「Ctrl+C → Ctrl+V」は
 ///   その前に写したものを貼り、クリップをクリックしてすぐの Delete は前に選んでいたほうを消した)。同じキーの続きを回数で
 ///   読む所 (`KeyReader::Counted`) だけは畳む。
+/// - クリックは 1 回ずつ別のフレームに載る。フレームは「押した / 離した」の有無しか持たないので、畳むとまとめて届いた
+///   ダブルクリックが 1 回のクリックになった。連打が描画より速い間は遅れるが、押した分は全部届く。
 /// - **キーと IME は、操作の次の 1 フレームにも載せない**。誰に配るかは前のフレームに描いた欄と popup で決まり、操作が
 ///   開いた / 閉じた欄は、次のフレームを描いて初めて決まる。載せると、開いた欄に続けて打った字がショートカットになり、
 ///   Enter で欄が閉じた次のキーは消えた (使う側が欄ごとに手当てすることは無い)。
@@ -201,7 +203,9 @@ impl InputAccumulator {
             AppEvent::ModifiersChanged(m) if *m != p.modifiers => {
                 has_button_transition(p) || p.scroll_delta != (0.0, 0.0) || last_key.is_some()
             }
-            AppEvent::PointerInput { .. } => composed || last_key.is_some(),
+            AppEvent::PointerInput { state, .. } => {
+                composed || last_key.is_some() || (*state == ElementState::Pressed && has_button_transition(p))
+            }
             AppEvent::ImePreedit { .. } | AppEvent::ImeCommit(_) => self.settling || last_key.is_some(),
             AppEvent::Keyboard(next) if is_new_press(next) => {
                 self.settling
@@ -380,19 +384,103 @@ mod tests {
         assert!(!f3.input_backlog);
     }
 
-    /// 動かずに押して離す (速いクリック) は今まで通り 1 フレームに載る。連打しても溜まらない。
+    /// 動かずに押して離す (速いクリック) は 1 フレームに載る。まとめて届いた連打は、1 回ずつ別のフレームに載る。
     #[test]
-    fn click_without_move_stays_in_one_frame() {
+    fn clicks_without_move_get_one_frame_each() {
         let mut acc = InputAccumulator::new();
         acc.ingest(&moved(5.0, 5.0));
         for _ in 0..3 {
             acc.ingest(&left(ElementState::Pressed));
             acc.ingest(&left(ElementState::Released));
         }
-        let f = acc.take_input(&host());
-        assert!(f.pointer.primary_just_pressed && f.pointer.primary_just_released);
-        assert!(!f.pointer.primary_pressed);
-        assert!(acc.queue.is_empty());
+        for rest in [4, 2, 0] {
+            let f = acc.take_input(&host());
+            assert!(f.pointer.primary_just_pressed && f.pointer.primary_just_released && !f.pointer.primary_pressed);
+            assert!(f.input_backlog, "続きのフレームを起こす");
+            assert_eq!(acc.queue.len(), rest);
+        }
+    }
+
+    /// 描画が重くて 2 回のクリックがまとめて届いても、ダブルクリックになる。
+    #[test]
+    fn double_click_survives_a_slow_frame() {
+        let (down, up) = (left(ElementState::Pressed), left(ElementState::Released));
+        let clicks = [down.clone(), up.clone(), down, up];
+        for first in [4, 3] {
+            let (mut acc, mut ui) = (InputAccumulator::new(), host());
+            let (mut now, mut presses, mut releases) = (std::time::Instant::now(), 0, 0);
+            acc.ingest(&moved(5.0, 5.0));
+            for batch in [&clicks[..first], &clicks[first..]] {
+                for ev in batch {
+                    acc.ingest(ev);
+                }
+                loop {
+                    let mut input = acc.take_input(&ui);
+                    now += std::time::Duration::from_millis(16);
+                    input.now = Some(now);
+                    let more = input.input_backlog;
+                    ui.frame(&mut (), &mut Scene::new(), PhysicalSize { width: 100, height: 100 }, input, |(), ui| {
+                        let rect = Rect { x: 0.0, y: 0.0, w: 80.0, h: 20.0 };
+                        presses += usize::from(ui.take_double_click_press_in_rect(rect).is_some());
+                        releases += usize::from(ui.take_double_click_in_rect(rect).is_some());
+                    });
+                    if !more {
+                        break;
+                    }
+                }
+            }
+            assert_eq!((presses, releases), (1, 1), "{first} 個がまとめて届く");
+        }
+    }
+
+    /// ボタン・移動・窓から出る・focus の喪失・キーがどんな順でまとめて届いても、押した回数は減らず、押しっぱなしも残らない。
+    #[test]
+    fn no_order_of_events_loses_a_press_or_leaves_a_button_down() {
+        let button = |button, state| AppEvent::PointerInput { button, state };
+        let (l, r, down, up) = (MouseButton::Left, MouseButton::Right, ElementState::Pressed, ElementState::Released);
+        let kinds = [
+            button(l, down),
+            button(l, up),
+            button(r, down),
+            button(r, up),
+            moved(9.0, 9.0),
+            AppEvent::PointerLeft,
+            AppEvent::Focus(false),
+            key(PhysicalKey::Delete, down),
+        ];
+        let ui = host();
+        for order in 0..kinds.len().pow(5) {
+            let events: Vec<&AppEvent> = (0..5).map(|i| &kinds[order / kinds.len().pow(i) % kinds.len()]).collect();
+            let mut acc = InputAccumulator::new();
+            acc.ingest(&moved(5.0, 5.0));
+            // 届いた順に 1 つずつ数えた、押した回数と、最後に押したままか ([左, 右])。
+            let (mut held, mut pressed) = ([false; 2], [0; 2]);
+            for ev in &events {
+                acc.ingest(ev);
+                match ev {
+                    AppEvent::PointerInput { button, state } => {
+                        let i = usize::from(*button == r);
+                        pressed[i] += usize::from(*state == down && !held[i]);
+                        held[i] = *state == down;
+                    }
+                    AppEvent::Focus(false) => held = [false; 2],
+                    _ => {}
+                }
+            }
+            let mut seen = [0; 2];
+            loop {
+                let FrameInput { pointer: p, input_backlog, .. } = acc.take_input(&ui);
+                seen[0] += usize::from(p.primary_just_pressed);
+                seen[1] += usize::from(p.secondary_just_pressed);
+                let repressed = (p.primary_just_released && p.primary_pressed) || (p.secondary_just_released && p.secondary_pressed);
+                assert!(!repressed, "離した後の押下は次のフレーム: {events:?}");
+                if !input_backlog {
+                    break;
+                }
+            }
+            assert!(acc.queue.is_empty(), "{events:?}");
+            assert_eq!((seen, [acc.last.primary_pressed, acc.last.secondary_pressed]), (pressed, held), "{events:?}");
+        }
     }
 
     /// 持ち越し始めたら、後から押したキーも同じ順で次のフレームへ (pointer より前に効かない)。
