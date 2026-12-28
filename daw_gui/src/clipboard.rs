@@ -163,7 +163,11 @@ impl ClipboardPayload {
     /// payload が使う素材の写し。`song` = 写し元、`project_dir` = そのフォルダ (パスを絶対にする)。
     #[must_use]
     pub fn media_manifest(&self, song: &common::model::Song, project_dir: Option<&std::path::Path>) -> MediaManifest {
-        let mut media = song.media_manifest_with(self.clip_contents(), self.mouth_images());
+        let mut media = match self {
+            // イベントは content を持たずに音源を指す。
+            ClipboardPayload::AudioEvents(events) => song.audio_manifest(events.iter().map(|e| e.source_id).collect()),
+            _ => song.media_manifest_with(self.clip_contents(), self.mouth_images()),
+        };
         media.absolutize(project_dir);
         media
     }

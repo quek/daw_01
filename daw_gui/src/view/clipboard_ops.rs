@@ -184,7 +184,7 @@ pub(crate) fn paste_from_clipboard(
             } else {
                 None
             };
-            at.map(|at| PasteContent::AudioEvents { events, at })
+            at.map(|at| PasteContent::AudioEvents { events, source_project_id, media, at })
         }
         // Automation Editor の上ならそのクリップへ (セルはレーンの時間軸に居ないので
         // レーン + 拍では指せない)。

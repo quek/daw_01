@@ -191,17 +191,11 @@ impl Song {
         for c in contents {
             c.collect_media_ids(&mut audio, &mut video, &mut image);
         }
-        audio.sort_unstable();
-        audio.dedup();
         video.sort_unstable();
         video.dedup();
         image.sort_unstable();
         image.dedup();
         MediaManifest {
-            audio: audio
-                .into_iter()
-                .filter_map(|id| self.media.audio_sources.get(&id).map(|s| (id, s.clone())))
-                .collect(),
             video: video
                 .into_iter()
                 .filter_map(|id| self.media.video_sources.get(&id).map(|s| (id, s.clone())))
@@ -210,7 +204,17 @@ impl Song {
                 .into_iter()
                 .filter_map(|id| self.media.image_sources.get(&id).map(|s| (id, s.clone())))
                 .collect(),
+            ..self.audio_manifest(audio)
         }
+    }
+
+    /// 音源 `audio` だけの写し (content を持たずに運ぶオーディオのイベント用)。
+    #[must_use]
+    pub fn audio_manifest(&self, mut audio: Vec<AudioSourceId>) -> MediaManifest {
+        audio.sort_unstable();
+        audio.dedup();
+        let audio = audio.into_iter().filter_map(|id| self.media.audio_sources.get(&id).map(|s| (id, s.clone()))).collect();
+        MediaManifest { audio, ..MediaManifest::default() }
     }
 
     /// 写しの媒体を自分のテーブルへ取り込む。**同じパスの entry が既にあれば流用** する

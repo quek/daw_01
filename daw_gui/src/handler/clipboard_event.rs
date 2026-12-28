@@ -35,8 +35,8 @@ impl AppData {
                     (_, false) => self.ui_ephemeral.status_message += &format!("・{landed}"),
                 }
             }
-            PasteContent::AudioEvents { events, at } => {
-                let n = self.paste_events_at(events, at);
+            PasteContent::AudioEvents { events, source_project_id, media, at } => {
+                let n = self.paste_events_at(events, source_project_id, &media, at);
                 self.report_paste(n, "イベント", origin, None);
             }
             PasteContent::AutomationPoints { points, lane, at } => {
