@@ -420,7 +420,7 @@ impl AppData {
     /// 窓の終わりまで来たときは、窓の頭から。書く位置とモニターの寄せる位置 (`AppData::live_input_landing`) が同じこれを
     /// 通す (戻し方をずらさない)。
     pub(crate) fn step_input_cursor(&self) -> Option<(crate::app::ClipKey, f64)> {
-        if self.cur.recording.ended_by_bake {
+        if self.cur.recording.ended_by_render {
             return None;
         }
         let target = self.selected_clip_ref()?;
@@ -718,7 +718,7 @@ impl AppData {
         // `start_transport` を通るので、あちらの 1 箇所で畳まれる。パンチイン
         // (既に走っている transport に乗る) では畳まないのが正しい。
         self.cur.recording.requested = true;
-        self.cur.recording.ended_by_bake = false;
+        self.cur.recording.ended_by_render = false;
         // 録音 take 全体を 1 undo step に bracket する (r.md #51)。 これが無いと
         // note-on / note-off の song 編集が別々の step になり、8 音録ると
         // Ctrl+Z を 16 回押すことになる。 take の最中に触ったツマミ / 数値欄 / 色の bracket は take の step に入る。

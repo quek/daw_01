@@ -30,7 +30,7 @@ impl AppData {
             app.cur.recording.live = recording_live;
             let stopped = app.cur.transport.is_playing && !playing;
             app.cur.transport.is_playing = playing;
-            app.cur.recording.ended_by_bake &= playing;
+            app.cur.recording.ended_by_render &= playing;
             app.on_tick(samples, beat, stopped);
             if stopped {
                 // 手動停止・曲末 auto-stop・書き出し・パニックのどれで止まっても

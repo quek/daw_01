@@ -66,6 +66,8 @@ pub struct UiEphemeral {
     pub screen_size: (f32, f32),
     /// トラックプリセットの保存 / 一覧のダイアログ。`None` = 閉じている。
     pub track_preset_dialog: Option<crate::state::track_preset::TrackPresetDialog>,
+    /// オフライン描画を始めるので終えた録音の知らせ (`handler::ended_recording`)。描き終わるまで持つ。
+    pub ended_recordings: Option<crate::handler::ended_recording::EndedRecordings>,
     /// 書き出しサイズで表示 (`docs/plan_daw_screen_mv.md` P3): 窓の UI もプロジェクト解像度で組み、窓に
     /// 収めて出す (画面ごとの書き出しと同じ配置で編集できる)。session-only。
     pub export_size_view: bool,

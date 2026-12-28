@@ -226,6 +226,7 @@ impl AppData {
                 available_themes: Vec::new(),
                 project_generation: 0,
                 pending_tab_switch: None,
+                ended_recordings: None,
                 retained_state_to_drop: Vec::new(),
                 pending_texture_destroys: Vec::new(),
                 voicevox_chunk_editing: false,
@@ -422,6 +423,9 @@ impl AppData {
         // (song 凍結の単一保証点は SongDoc::edit、 旧 allow-list gate の置換)。
         if let Some(msg) = self.cur.song_doc.take_rejection() {
             self.ui_ephemeral.status_message = msg.into();
+        }
+        if outermost {
+            self.announce_ended_recordings();
         }
     }
 

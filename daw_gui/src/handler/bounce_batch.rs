@@ -43,8 +43,6 @@ pub struct BounceBatch {
     baked: Vec<BakedClip>,
     /// 焼けなかった理由。
     failed: Vec<String>,
-    /// 焼き始めるときに録音を終えた ([`ended_recording_note`])。
-    pub(crate) ended_recording: bool,
 }
 
 impl BounceBatch {
@@ -57,11 +55,6 @@ impl BounceBatch {
     fn done(&self) -> usize {
         self.baked.len() + self.failed.len()
     }
-}
-
-/// 焼き始めるときに録音を終えたら、焼いている間と焼き終わりの文に添える (黙って終えない)。
-pub(crate) fn ended_recording_note(ended: bool) -> &'static str {
-    if ended { " (焼き始めたので録音を終えました)" } else { "" }
 }
 
 pub(crate) fn mode_name(mode: BounceMode) -> &'static str {
@@ -97,17 +90,15 @@ impl AppData {
             waiting: targets.into(),
             baked: Vec::new(),
             failed: Vec::new(),
-            ended_recording: false,
         });
         self.pump_bounce_batch();
     }
 
-    /// 進み具合 (`" (2/3)"`、1 つだけなら無し) と、録音を終えた知らせ。
+    /// 進み具合 (`" (2/3)"`)。1 つだけなら空。
     pub(crate) fn bounce_progress(&self) -> String {
         let Some(b) = &self.cur.pipc.bounce_batch else { return String::new() };
         let left = b.done() + b.waiting.len();
-        let progress = if left > 0 { format!(" ({}/{})", b.done() + 1, left + 1) } else { String::new() };
-        progress + ended_recording_note(b.ended_recording)
+        if left > 0 { format!(" ({}/{})", b.done() + 1, left + 1) } else { String::new() }
     }
 
     /// 待ちが明けた 1 つを始めた結果 / 1 つが終わった結果を受けて、続ける。
@@ -182,12 +173,16 @@ impl AppData {
             self.send_plugin(common::protocol::PluginCommand::SetRenderMode(common::protocol::RenderMode::Realtime));
             self.restore_engine_song_after_bounce();
         }
-        batch.is_some() || rendering.is_some() || synth.is_some()
+        let aborted = batch.is_some() || rendering.is_some() || synth.is_some();
+        if aborted {
+            self.ui_ephemeral.status_message = "Bounce を中止しました".into();
+        }
+        aborted
     }
 
     /// 焼いたもの全部を 1 undo step で置く。
     fn place_bounces(&mut self, batch: BounceBatch) {
-        let BounceBatch { mode, label, baked, mut failed, ended_recording, .. } = batch;
+        let BounceBatch { mode, label, baked, mut failed, .. } = batch;
         let mut alive: Vec<BakedClip> = Vec::with_capacity(baked.len());
         for mut b in baked {
             // 合成 / 読み込みを待つ間は編集できる。中身や位置が変わっていれば、焼いた音はもう今のクリップの音ではない。
@@ -250,7 +245,7 @@ impl AppData {
             [reason] if report.is_empty() => report.push(reason.clone()),
             [reason, ..] => report.push(format!("{} 個は焼けませんでした ({reason})", failed.len())),
         }
-        self.ui_ephemeral.status_message = report.join(" / ") + ended_recording_note(ended_recording);
+        self.ui_ephemeral.status_message = report.join(" / ");
     }
 }
 

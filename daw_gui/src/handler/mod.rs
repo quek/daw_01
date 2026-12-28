@@ -54,6 +54,7 @@ pub mod device_event;
 pub mod device_guard;
 pub mod device_relocate;
 pub mod devices;
+pub mod ended_recording;
 pub mod export;
 pub mod file_dialog;
 pub mod glue;
