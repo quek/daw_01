@@ -8,6 +8,9 @@
 //!
 //! 押しっぱなしのボタン (`launcher.held_button`) は触らない — Gate モードの「離すと停止」は
 //! 通常の release 経路に任せる (キャンセルしたいのはドラッグであってボタンの押下ではない)。
+//!
+//! **離したのを見られなかった session** (浮かぶ窓の上で離した / 掴んだまま別のタブへ移って、そこで離した) も
+//! ここで捨てる。残すと、押していないのに運び続け、次のクリックで確定する。
 
 use common::model::LauncherLayout;
 
@@ -15,8 +18,11 @@ use super::*;
 
 /// `drag::advance` の前に呼ぶ。キャンセルしたフレームは以降の continuation / release が
 /// session を見つけられないので、そのまま何も起きない。
-pub(super) fn on_escape(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
-    if !ui.drag_cancel_requested() {
+pub(super) fn dispatch(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
+    // session を張った press には、離すまで必ず持ち主がいる (見出しの行が引き継ぐことはある)。どこで離しても release
+    // フレームの末尾で消えるので、持ち主がいないのに残っている session は、離したのを見られていない。
+    let lost = ui.press_owner().is_none();
+    if !lost && !ui.drag_cancel_requested() {
         return;
     }
     let restores: Vec<Edit<AppData>> = {
@@ -87,10 +93,13 @@ pub(super) fn on_escape(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         state.automation_segment_bend = None;
         state.section_drag = None;
         state.edge_scroll_press = None;
-        state.launcher.scene_reorder = None;
+        state.launcher.scene_drag = None;
         state.launcher.cell_drag = None;
         edits
     };
+    if lost {
+        return; // 離した所の値のまま
+    }
     for e in restores {
         ui.push_edit(e);
     }

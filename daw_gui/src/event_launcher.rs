@@ -316,7 +316,7 @@ pub enum LauncherEvent {
     StopAllRows { immediate: bool },
     /// 行をアレンジ主導へ戻す (Switch Playback to Arranger)。
     RowToArranger { row: LauncherRow },
-    /// 全行をアレンジ主導へ戻す (トランスポートのボタン)。
+    /// 全行をアレンジ主導へ戻す (帯の返す列の上端)。
     AllToArranger,
     /// トランスポートのグローバルローンチ量子化。
     SetGlobalQuantize(LaunchQuantize),
@@ -393,6 +393,8 @@ pub enum LauncherEvent {
     DropClipsToCells { drops: Vec<ClipToCellDrop>, mode: LauncherDropMode },
     /// セルをアレンジのレーンへ運んだ。
     DropCellsToArranger { drops: Vec<CellToArrangerDrop>, mode: LauncherDropMode },
+    /// 列 (シーン) の見出しをアレンジへ運んだ: 列のセルを全部、それぞれの行へ置く。
+    DropSceneToArranger { scene_id: u32, to_start_beat: f64, mode: LauncherDropMode },
 
     // ---- ローンチ設定 (計画書 §3.4) ------------------------------------
     SetLaunchSettings { cells: Vec<LauncherCellKey>, edit: LaunchEdit },
@@ -435,6 +437,7 @@ impl LauncherEvent {
             E::MoveCells { .. } => "セル移動",
             E::DropClipsToCells { .. } => "セルへ運ぶ",
             E::DropCellsToArranger { .. } => "アレンジへ運ぶ",
+            E::DropSceneToArranger { .. } => "シーンをアレンジへ運ぶ",
             E::SetLaunchSettings { .. } => "ローンチ設定",
             E::SetCellLength { .. } => "セルの長さ",
             E::SetCellLoop { .. } => "セルのループ範囲",

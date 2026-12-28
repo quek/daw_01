@@ -47,6 +47,7 @@ pub(super) mod press;
 pub(super) mod release;
 pub(super) mod reveal;
 pub(super) mod ring;
+pub(super) mod scene_drag;
 pub(super) mod xfer;
 
 // 帯の幾何 / 標識のコントラスト / グループ展開の検査。**帯を畳んだら戻せない**
@@ -293,8 +294,8 @@ pub enum LauncherIntent {
     /// セル本体クリックによる選択。`additive` = `Ctrl`、`range` = `Shift`。
     SelectCell { cell: LauncherCellKey, additive: bool, range: bool },
     /// シーン見出しの本体を **短くクリック**した = 列 (シーン) の選択。
-    /// 動かせば並べ替え (`ReorderScene`) になるので、セル本体の drag → 選択への
-    /// 格下げと同じ閾値・同じ修飾キー規約を通る。
+    /// 動かせば並べ替え (`ReorderScene`) かアレンジへの drop (`DropSceneToArranger`) になるので、
+    /// セル本体の drag → 選択への格下げと同じ修飾キー規約を通る。
     SelectScene { scene_id: u32, additive: bool, range: bool },
     /// 空セルのダブルクリック → 空クリップを作る。
     /// `scene_index` がプレースホルダ列を指していたら `Song::ensure_scene_at` で実体化する。
@@ -310,6 +311,8 @@ pub enum LauncherIntent {
     DropCellsToArranger { drops: Vec<CellToClipDrop>, mode: ClipCopyMode },
     /// シーン列を並べ替えた (`scene_id` を表示順 `to_index` へ)。
     ReorderScene { scene_id: u32, to_index: u32 },
+    /// シーンの見出しをアレンジへ落とした (列のセルを全部、それぞれの行の `to_start_beat` へ)。
+    DropSceneToArranger { scene_id: u32, to_start_beat: f64, mode: ClipCopyMode },
 }
 
 /// `ArrangementResponse` に載せるランチャー帯の戻り値。
@@ -613,18 +616,18 @@ pub(super) struct ColWidthDragSession {
     pub last_emitted_w: f32,
 }
 
-/// シーン見出しを掴んだ列の並べ替え drag。
+/// シーン見出しを掴んだ drag (列の並べ替え / アレンジへの持ち出し、[`scene_drag`])。
 #[derive(Clone, Copy, Debug)]
-pub(super) struct SceneReorderSession {
+pub(super) struct SceneDragSession {
     pub scene_id: u32,
     /// drag 開始時の表示 index。
     pub anchor_index: u32,
     pub anchor_mouse: (f32, f32),
     pub last_mouse: (f32, f32),
-    /// 短クリックを**列の選択**へ格下げするときの修飾キー (セルの drag と同 idiom)。
-    /// release フレームでは更新しない (`drag` module doc の race)。
+    /// 修飾キー (セルの drag と同 idiom)。release フレームでは更新しない (`drag` module doc の race)。
     pub last_ctrl: bool,
     pub last_shift: bool,
+    pub last_alt: bool,
 }
 
 /// セルを掴んだ drag (ランチャー内の移動 / 複製 / アレンジへの持ち出し)。
@@ -657,7 +660,7 @@ pub(super) enum LauncherButton {
 pub(crate) struct LauncherState {
     pub(super) pane_width_drag: Option<PaneWidthDragSession>,
     pub(super) col_width_drag: Option<ColWidthDragSession>,
-    pub(super) scene_reorder: Option<SceneReorderSession>,
+    pub(super) scene_drag: Option<SceneDragSession>,
     pub(super) cell_drag: Option<CellDragSession>,
     /// 押しっぱなしのボタン (離しで `pressed: false` を出す相手)。
     pub(super) held_button: Option<LauncherButton>,
@@ -668,13 +671,20 @@ pub(crate) struct LauncherState {
     pub(super) pending_intents: Vec<LauncherIntent>,
 }
 
+impl LauncherState {
+    /// 帯から何か (シーンの見出し / セル) を運んでいるか。
+    pub(super) fn carrying(&self) -> bool {
+        self.scene_drag.is_some() || self.cell_drag.is_some()
+    }
+}
+
 /// このフレームに生きている / 離した session (`LiveSessions` / `ReleasedSessions` と同 idiom)。
 #[derive(Default)]
 pub(super) struct LauncherSessions {
     pub live_cell_drag: Option<CellDragSession>,
-    pub live_scene_reorder: Option<SceneReorderSession>,
+    pub live_scene_drag: Option<SceneDragSession>,
     pub released_cell_drag: Option<CellDragSession>,
-    pub released_scene_reorder: Option<SceneReorderSession>,
+    pub released_scene_drag: Option<SceneDragSession>,
     pub released_button: Option<LauncherButton>,
     /// **いま押されたままのボタン** (押下フィードバックの描画用)。
     ///
@@ -689,7 +699,7 @@ pub(super) struct LauncherSessions {
 ///
 /// **列 / 行の解き方は落とす側 (`view::launcher_bridge::cell_drop_target`) と同じ式**。
 /// 列は `floor((x - grid.x) / col_w + scroll)` の「セルの中」規則 — 並べ替え用の
-/// `drag::drop_scene_index` (`(rel + 0.5).floor()` = 列と列の**境界**規則 + 既存列への clamp) を
+/// `scene_drag::drop_scene_index` (`(rel + 0.5).floor()` = 列と列の**境界**規則 + 既存列への clamp) を
 /// 使うと、セルの右半分で 1 列右にゴーストが出て、まだ実体の無い右の列には一生出ない
 /// (落とすと `ensure_scene_at` が実体化するので、**見えている位置と落ちる位置が食い違う**)。
 /// 行はセルを持てる行だけ (マスター行 / グループ行 / レーン行は落とす側が拒否する)。

@@ -91,6 +91,7 @@ static MOUSE_GESTURES: &[MouseGestureDef] = &[
     MouseGestureDef { category: MouseCategory::Arrange, gesture: "Ctrl+ドラッグ", description: "クリップを複製 (リンク)" },
     MouseGestureDef { category: MouseCategory::Arrange, gesture: "ドラッグ (端)", description: "クリップの長さを変更" },
     MouseGestureDef { category: MouseCategory::Arrange, gesture: "ドラッグ (トラック下端)", description: "トラックの高さを変更" },
+    MouseGestureDef { category: MouseCategory::Arrange, gesture: "ドラッグ (シーンの見出し)", description: "列を並べ替え。アレンジの上で離すと列のセルを全部置く" },
     MouseGestureDef { category: MouseCategory::Arrange, gesture: "右クリック (曲構成帯)", description: "ループ / 削除メニュー" },
     // ピアノロール
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "ダブルクリック+ドラッグ", description: "ノートを作成 (長さを決定)" },

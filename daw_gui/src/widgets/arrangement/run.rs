@@ -30,8 +30,8 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     frame::mirror_layout(app, ui, &f, &mut response);
     // 2. press 振り分け (splitter → clip → arranger → ruler → header → automation)。
     press::dispatch(ui, &f);
-    // 2b. ボタンを押したまま Esc → 生きている drag session を全部捨てる (r.md #127)。
-    cancel::on_escape(ui, &f);
+    // 2b. ボタンを押したまま Esc / 離したのを見られなかった → 生きている drag session を全部捨てる (r.md #127)。
+    cancel::dispatch(ui, &f);
     // 2c. `docs/plan_project_tabs.md` §5.6: タブ帯の上に留まる / Ctrl+Tab → 運んでいる
     //     クリップ / トラックを別タブへの持ち込み (drag payload) に昇格して切り替える。
     xfer::promote(app, ui, &f);
@@ -47,11 +47,11 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     let overlays = sessions::overlays(app, &f, &live, &released);
     // 5. hover 判定 → cursor 決定 (cursor は hover が書いた response を読む)。
     cursor::hover(&f, &live, &mut response);
-    // 端オートスクロールの対象ドラッグが生きているか。判定は `arrangement_edge_scroll_axes`
-    // 1 本 (端スクロール本体と同じ SSoT) — caller はこの間だけ再生追従を止める。
-    response.edge_scroll_drag = {
+    // caller が再生追従を止めるドラッグ: 端オートスクロールの対象 (判定は `arrangement_edge_scroll_axes` 1 本) と、
+    // ランチャーから運んでいるもの (止めないと、狙った拍がポインタの下から流れていく)。
+    response.follow_paused_by_drag = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
-        drag::arrangement_edge_scroll_axes(state).is_some()
+        drag::arrangement_edge_scroll_axes(state).is_some() || state.launcher.carrying()
     };
     response.xfer_drag_active = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);

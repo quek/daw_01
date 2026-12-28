@@ -207,6 +207,13 @@ fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
             }
             LauncherEvent::DropCellsToArranger { drops, mode: drop_mode_of(*mode) }
         }
+        LauncherIntent::DropSceneToArranger { scene_id, to_start_beat, mode } => {
+            LauncherEvent::DropSceneToArranger {
+                scene_id: *scene_id,
+                to_start_beat: *to_start_beat,
+                mode: drop_mode_of(*mode),
+            }
+        }
         LauncherIntent::ReorderScene { scene_id, to_index } => LauncherEvent::MoveScene {
             scene_id: *scene_id,
             to_index: *to_index as usize,

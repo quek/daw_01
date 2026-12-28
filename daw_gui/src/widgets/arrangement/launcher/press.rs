@@ -24,7 +24,7 @@ pub(super) enum Zone {
     GlobalReturn,
     /// シーン見出しの ▶。
     SceneLaunch(u32),
-    /// シーン見出しの本体 (ドラッグで並べ替え)。
+    /// シーン見出しの本体 (ドラッグで並べ替え / アレンジへ置く)。
     SceneBody { scene_id: u32, index: u32 },
     /// 行の停止列。
     RowStop(ArrangementRowKey),
@@ -273,13 +273,14 @@ pub(crate) fn dispatch(
             claim.session = true;
         }
         Zone::SceneBody { scene_id, index } => {
-            s.scene_reorder = Some(SceneReorderSession {
+            s.scene_drag = Some(SceneDragSession {
                 scene_id,
                 anchor_index: index,
                 anchor_mouse: (px, py),
                 last_mouse: (px, py),
                 last_ctrl: ctrl,
                 last_shift: shift,
+                last_alt: alt,
             });
             claim.session = true;
         }
@@ -370,18 +371,24 @@ fn selected_cells(f: &ArrangementFrame<'_>) -> Vec<LauncherCellKey> {
     out
 }
 
-/// 帯の上のカーソル形状。`cursor::apply` の **後**に呼び、帯の上にいるときだけ上書きする
-/// (アレンジ側の判定を壊さない)。
+/// 帯のカーソル形状。`cursor::apply` の **後**に呼び、帯の上にいるときと、帯のものをドラッグしている間だけ
+/// 上書きする (アレンジ側の判定を壊さない)。
 pub(crate) fn cursor(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
-    let dragging = {
+    let (resizing, carrying) = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
-        state.launcher.pane_width_drag.is_some() || state.launcher.col_width_drag.is_some()
+        let s = &state.launcher;
+        (s.pane_width_drag.is_some() || s.col_width_drag.is_some(), s.carrying())
     };
-    if dragging {
+    if resizing {
         ui.set_cursor(CursorIcon::EwResize);
         return;
     }
-    let Some((x, y)) = f.pointer.pos else { return };
+    // 運んでいる間は帯の外でも Move (形を要求しないフレームは既定の矢印に戻る)。
+    if carrying {
+        ui.set_cursor(CursorIcon::Move);
+        return;
+    }
+    let Some((x, y)) = f.hover_pos else { return };
     match zone_at(f, x, y) {
         Some(Zone::PaneSplitter | Zone::ColSplitter(_)) => ui.set_cursor(CursorIcon::EwResize),
         // 空セルの本体は運ぶ実体が無い (焦点が動くだけ) ので Move を出さない。

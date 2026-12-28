@@ -235,9 +235,9 @@ fn send(ui: &mut Ui<'_, AppData>, ev: LauncherEvent) {
 
 /// 離したフレームなら、押したままの ▶ を離す。**Mixer を描かないフレームも含めて毎フレーム** root が呼ぶ
 /// (押したまま Mixer の段を閉じると、Mixer の描画の中だけで見ていては離しを取り落とし、
-/// Gate / Repeat のセルが握られたまま鳴り続ける)。
+/// Gate / Repeat のセルが握られたまま鳴り続ける)。浮かぶ窓の上で離したのも見えるように、生のポインタで見る。
 pub fn release_held(ui: &mut Ui<'_, AppData>) {
-    if !ui.pointer().primary_just_released {
+    if !ui.raw_pointer().primary_just_released {
         return;
     }
     let Some(target) = ui.widget_state::<Held>(held_wid()).target.take() else {

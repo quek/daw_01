@@ -204,8 +204,10 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("audioDeviceInfo", audio_device::daw_audio_device_info, 0),
     ("audioInputStats", audio_device::daw_audio_input_stats, 0),
     ("setRespawnCrashedChildren", audio_device::daw_set_respawn_crashed_children, 1),
-    // ----- r.md #161 クリップランチャー (フォローアクションの全体 on/off と行の走行状態) -----
+    // ----- r.md #161 クリップランチャー (フォローアクションの全体 on/off と行の走行状態 / シーンをアレンジへ) -----
     ("appSetFollowActionsEnabled", launcher::daw_app_set_follow_actions_enabled, 1),
+    ("appDropSceneToArranger", launcher::daw_app_drop_scene_to_arranger, 2),
+    ("appAllToArranger", launcher::daw_app_all_to_arranger, 0),
     ("launcherStateJson", launcher::daw_launcher_state_json, 0),
 ];
 

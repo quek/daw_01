@@ -232,6 +232,13 @@ pub(crate) fn row_screen_top(f: &ArrangementFrame<'_>, row: &ArrangementRow) -> 
     f.tops.first().copied().unwrap_or(f.lanes.y) + row.content_top
 }
 
+/// アレンジを画面に出しているか。「ランチャーのみ」で右端に残る `f.lanes` は、帯の幅を戻すためのつかみ代
+/// ([`GRAB_W`]) で、落とせる場所ではない。
+#[must_use]
+pub(crate) fn arranger_shown(f: &ArrangementFrame<'_>) -> bool {
+    f.launcher_view.layout != LauncherLayout::LauncherOnly
+}
+
 /// 行が `grid` の縦範囲に少しでも掛かるか (culling)。
 #[must_use]
 pub(crate) fn row_visible(f: &ArrangementFrame<'_>, row: &ArrangementRow) -> bool {
