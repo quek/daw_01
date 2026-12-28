@@ -651,21 +651,31 @@ fn fx_after_a_late_track(dir: &std::path::Path) -> Song {
 /// まだ止まっている所では、始まりへ向かって走っている位置になる。
 #[test]
 fn 遅れのある所のプラグインには音の位置が渡る() {
+    use common::model::{Clip, SessionClip};
     const BLOCKS: usize = 200;
     const LATE: usize = 3;
     let dir = bounce_temp_dir("pipeline_transport");
     let song = fx_after_a_late_track(&dir);
+    // グループの行がセルを鳴らしている曲 (再生を始めた拍が、セルの頭になる)。
+    let mut on_a_cell = song.clone();
+    let scene_id = on_a_cell.push_scene();
+    let clip = Clip { id: 7, length_beats: 0.5, ..Clip::default() };
+    on_a_cell.tracks[2].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+    on_a_cell.tracks[2].launcher = RowPlayback::Launcher { clip_id: 7 };
 
-    let heard = |tag: &str, latency: usize, act: Act| {
+    let heard = |tag: &str, song: &Song, latency: usize, act: Act| {
         let latencies = [(9004, latency as u32)].into();
-        let host = Host::start(&song, &latencies);
-        let mut p = player_with(tag, &dir, &song, &latencies, None, Some(&host));
-        play_through(&mut p, &song, BLOCKS, act);
+        let host = Host::start(song, &latencies);
+        let mut p = player_with(tag, &dir, song, &latencies, None, Some(&host));
+        play_through(&mut p, song, BLOCKS, act);
         host.seen(FX)
     };
-    for (i, (what, act)) in transport_acts().into_iter().enumerate() {
-        let now = heard(&format!("pos_{i}a"), 0, act);
-        let late = heard(&format!("pos_{i}b"), LATE * N, act);
+    let acts = transport_acts().map(|(what, act)| (what, &song, act)).into_iter();
+    let acts = acts.chain(transport_acts().into_iter().filter(|a| a.0 == "停止").map(|(_, act)| ("セルの行を停止", &on_a_cell, act)));
+    for (i, (what, song, act)) in acts.enumerate() {
+        let now = heard(&format!("pos_{i}a"), song, 0, act);
+        let late = heard(&format!("pos_{i}b"), song, LATE * N, act);
+        assert_eq!(now.iter().any(|s| s.cell == 7), std::ptr::eq(song, &on_a_cell), "前提: {what}");
         assert!(now.len() > BLOCKS && now.len() == late.len(), "前提: 毎ブロック呼ばれる ({} / {})", now.len(), late.len());
         assert!(now.iter().any(|s| s.playing), "前提: 再生している");
         for k in LATE..now.len() {
@@ -673,7 +683,7 @@ fn 遅れのある所のプラグインには音の位置が渡る() {
             let want = match (now[k - LATE], ahead) {
                 (Seen { playing: false, .. }, Some(j)) => {
                     let start = now[k - LATE + j];
-                    // 始まりの所の行が、アレンジなら曲の位置からまっすぐ手前へ。
+                    // 始まりの所の行の拍 (アレンジなら曲の拍、セルならセルの拍) から、まっすぐ手前へ。
                     let beat = start.beat - (j * N) as f64 * f64::from(start.bpm) / (60.0 * f64::from(SR));
                     Seen { beat, ..start }
                 }
@@ -700,18 +710,21 @@ fn クリップの無いレーンを短く録っても手で動かした値が�
     recorded.tracks[2].automation_lanes[0].clips = vec![clip];
 
     let latencies = [(9004, (LATE * N) as u32)].into();
-    let host = Host::start(&song, &latencies);
-    let mut p = player_with("short_take", &dir, &song, &latencies, None, Some(&host));
     let lanes = |on: bool| AudioCommand::SetRecordingLanes { project: KEY, lanes: on.then(|| (3, target.clone())).into_iter().collect() };
-    play_through(&mut p, &song, 20, |_, _, _| {});
-    (p.send)(lanes(true));
-    let start = host.seen(FX).len();
-    (0..2).for_each(|_| _ = p.callback());
-    (p.send)(AudioCommand::LoadSong { project: KEY, song: recorded });
-    (p.send)(lanes(false));
-    (0..20).for_each(|_| _ = p.callback());
-    let sent: Vec<_> = host.seen(FX)[start..].iter().map(|s| s.param).collect();
-    assert_eq!(sent[..2 + LATE], [None; 2 + LATE], "録っている間の音が通り過ぎるまで送らない: {sent:?}");
-    assert_eq!(sent.last(), Some(&Some(0.8)), "その後はレーンの値: {sent:?}");
+    // 0 = 録り始めと録り終わりが、同じブロックの間に届く。
+    for held in [2, 0] {
+        let host = Host::start(&song, &latencies);
+        let mut p = player_with(&format!("short_take{held}"), &dir, &song, &latencies, None, Some(&host));
+        play_through(&mut p, &song, 20, |_, _, _| {});
+        (p.send)(lanes(true));
+        let start = host.seen(FX).len();
+        (0..held).for_each(|_| _ = p.callback());
+        (p.send)(AudioCommand::LoadSong { project: KEY, song: recorded.clone() });
+        (p.send)(lanes(false));
+        (0..20).for_each(|_| _ = p.callback());
+        let sent: Vec<_> = host.seen(FX)[start..].iter().map(|s| s.param).collect();
+        assert_eq!(sent[..held + LATE], vec![None; held + LATE], "録っている間の音が通り過ぎるまで送らない: {sent:?}");
+        assert_eq!(sent.last(), Some(&Some(0.8)), "その後はレーンの値: {sent:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

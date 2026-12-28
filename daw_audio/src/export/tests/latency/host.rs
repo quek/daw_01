@@ -23,6 +23,8 @@ pub(super) const SINGER: &str = "歌";
 pub(crate) struct Seen {
     pub playing: bool,
     pub beat: f64,
+    /// 鳴らしているセル (0 = アレンジ)。
+    pub cell: u32,
     pub bpm: f32,
     pub loop_end: f64,
     pub param: Option<f64>,
@@ -166,7 +168,7 @@ impl Host {
                     let pd = unsafe { &*fake.pd };
                     let events = &pd.events_in[..pd.n_events_in as usize];
                     let param = events.iter().rfind(|e| e.kind == EventKind::ParamValue).map(|e| e.value);
-                    let now = Seen { playing: pd.playing != 0, beat: pd.row.pos_beats, bpm: pd.bpm, loop_end: pd.loop_end_beats, param };
+                    let now = Seen { playing: pd.playing != 0, beat: pd.row.pos_beats, cell: pd.row.cell_clip_id, bpm: pd.bpm, loop_end: pd.loop_end_beats, param };
                     seen.lock().unwrap().entry(token.0).or_default().push(now);
                     fake.process();
                     ch.complete(req, &done);

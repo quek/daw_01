@@ -252,7 +252,14 @@ pub fn row_transport(
     use common::process_data::{ARRANGER_CELL_ID, RowTransport};
 
     let phase = phase_at_frame(src, frame);
-    let Some(pos_beats) = phase.effective_beat(playhead_beats) else {
+    // 撃つ前の拍 = 遅れのある所の、鳴り始めへ向かう間。セルの頭からまっすぐ手前へ。
+    let before_launch = || match phase {
+        RowPhase::Cell { launch_beat, cell_start_beat, .. } if playhead_beats < launch_beat => {
+            Some(cell_start_beat + (playhead_beats - launch_beat))
+        }
+        _ => None,
+    };
+    let Some(pos_beats) = phase.effective_beat(playhead_beats).or_else(before_launch) else {
         // 無音の行。拍は song のものを残し、ループも曲のもの (= 呼び側が
         // `pd.loop_*` を使う) に任せる。
         return RowTransport {
