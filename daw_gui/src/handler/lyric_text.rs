@@ -130,7 +130,7 @@ mod tests {
     use super::*;
     use crate::app::{NoteKey, NotePlacement};
     use crate::event::NudgeStep;
-    use crate::event_split::{SplitJoinEvent, SplitSurface};
+    use crate::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
     use crate::note_ops::PlaceKind;
 
     const A: ClipKey = ClipKey { track_id: 1, clip_id: 1 };
@@ -180,6 +180,12 @@ mod tests {
         app_with(sung("さくら", 3, 60), sung("うみ", 2, 62))
     }
 
+    /// ピアノロールの E を、曲の拍 `at` で押す。
+    fn split(app: &mut AppData, at: f64) {
+        app.cur.peph.pianoroll_hover_beat_song_raw = Some(at);
+        app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Notes, at: SplitAt::Cursor { snap: false } }));
+    }
+
     fn pair(text: &str, kana: &str) -> (String, String) {
         (text.into(), kana.into())
     }
@@ -188,12 +194,13 @@ mod tests {
     #[test]
     fn 同じクリップの中の操作は本文を変えず_かなを流し直す() {
         type Edit = (&'static str, &'static str, fn(&mut AppData));
-        let edits: [Edit; 5] = [
+        let edits: [Edit; 6] = [
             ("消す", "さ・く", |app| app.handle_event(AppEvent::DeleteNotes(vec![note(A, 2)]))),
             // 押し出された最後のノートは本文が足りずに余り、今のかなのまま。
             ("描く", "さ・く・ら・ら", |app| app.handle_event(AppEvent::PlaceNotes(NotePlacement::drawing(A, 1.5, 0.25, 64, false)))),
             ("動かす", "さ・く・ら", |app| app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 1), 3.0, 60)])))),
             ("上書きで消す", "さ・く", |app| app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 3), 1.0, 60)])))),
+            ("割る", "さ・く・ら・ら", |app| split(app, 0.5)),
             ("結合", "さ・く", |app| {
                 app.handle_event(AppEvent::SetNoteSelection(vec![note(A, 1), note(A, 2)]));
                 app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Notes }));
@@ -208,6 +215,37 @@ mod tests {
             app.cur.song_doc.undo();
             assert_eq!(lyrics(&app, A), pair("さくら", "さ・く・ら"), "{what}: 取り消し");
         }
+    }
+
+    /// 割って結合で戻すと、かなも戻る。クリップの分割で切れたノートも同じ。本文の無いクリップの後ろの片は「ー」、本文に手で書いた
+    /// 「ー」は伸ばす音のまま。
+    #[test]
+    fn 割った片も本文を前から歌う() {
+        let mut app = sakura();
+        split(&mut app, 0.5);
+        let tail = {
+            let song = app.cur.song_doc.song();
+            let notes = song.clip_notes(song.clip_by_key(A).unwrap());
+            notes.iter().find(|n| n.start_beat == 0.5).unwrap().id
+        };
+        app.handle_event(AppEvent::SetNoteSelection(vec![note(A, 1), note(A, tail)]));
+        app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Notes }));
+        assert_eq!(lyrics(&app, A), pair("さくら", "さ・く・ら"));
+
+        let mut app = sakura();
+        app.edit_song(|song| song.split_clips(&[(A, vec![0.5])]));
+        assert_eq!(lyrics(&app, A), pair("さくら", "さ・く・ら・ら"), "クリップの分割");
+
+        let mut plain = sung("", 2, 60);
+        plain.midi_mut().unwrap().notes[0].lyric = Some("ど".into());
+        let mut app = app_with(plain, sung("うみ", 2, 62));
+        split(&mut app, 0.5);
+        assert_eq!(lyrics(&app, A), pair("", "ど・ー・_"));
+
+        let mut app = app_with(sung("さーら", 3, 60), sung("うみ", 2, 62));
+        assert_eq!(lyrics(&app, A), pair("さーら", "さ・ー・ら"));
+        app.handle_event(AppEvent::DeleteNotes(vec![note(A, 1)]));
+        assert_eq!(lyrics(&app, A), pair("さーら", "さ・ー"));
     }
 
     /// 受け持つ字の変わらないノートの、手で直したかなは、関係の無い編集で本文の字に戻らない。

@@ -474,7 +474,7 @@ pub fn apply(content: &mut crate::model::MidiContent) -> bool {
     !updates.is_empty()
 }
 
-/// ノートを足し引き・移動した後 (`was` → `now`)、本文を変えずに、かなを前から流し直す。変えるのは、受け持つ字が変わった
+/// ノートを足し引き・移動・分割した後 (`was` → `now`)、本文を変えずに、かなを前から流し直す。変えるのは、受け持つ字が変わった
 /// ノートだけ (手で直したかなは、関係の無い編集では戻らない)。本文が足りずに余ったノートは、今のかなのまま。
 pub fn reflow(was: &[Note], now: &mut crate::model::MidiContent) {
     let ids = |notes: &[Note]| sung_order(notes).iter().map(|n| n.id).collect::<Vec<_>>();
@@ -549,47 +549,6 @@ fn write_back(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, n
     Some(out)
 }
 
-/// ノートを割って後ろに `ー` の片ができたとき、本文の対応する所に `ー` を足した本文。`splits` は
-/// `(割ったノートの id, 足した片の数)`。かなのかたまりはその後ろに、漢字の読みの途中はルビに足す
-/// (ルビが無ければ今の読みでルビを付けてから)。足さないと、片の数だけ後ろのノートの対応がずれる。
-/// 対応の無いノートは何もしない。何も変わらなければ `None`。
-#[must_use]
-pub fn insert_melismas(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, splits: &[(u32, usize)]) -> Option<String> {
-    // かたまりごとに (かたまりの中のモーラ, 足す数)。本文の後ろから書き換えるので位置がずれない。
-    let mut by_unit: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
-    for &(id, n) in splits {
-        if let Some(slot) = al.slot_of(id).filter(|_| n > 0) {
-            by_unit.entry((slot.line, slot.unit)).or_default().push((slot.mora_in_unit, n));
-        }
-    }
-    let mut out = text.to_string();
-    let mark = crate::voicevox::PROLONGED_SOUND_MARK.to_string();
-    for (&(li, ui), adds) in by_unit.iter().rev() {
-        let Some(u) = al.unit(li, ui) else { continue };
-        match u.kind {
-            UnitKind::Kana | UnitKind::Melisma => {
-                let n: usize = adds.iter().map(|(_, n)| n).sum();
-                out.insert_str(u.base.end, &mark.repeat(n));
-            }
-            UnitKind::Kanji => {
-                let Some(morae) = unit_morae(text, u, readings) else { continue };
-                let mut reading = String::new();
-                for (mi, m) in morae.iter().enumerate() {
-                    reading.push_str(m);
-                    let n: usize = adds.iter().filter(|(k, _)| *k == mi).map(|(_, n)| n).sum();
-                    reading.push_str(&mark.repeat(n));
-                }
-                match &u.ruby {
-                    Some(r) => out.replace_range(r.clone(), &reading),
-                    None => out.insert_str(u.base.end, &format!("({reading})")),
-                }
-            }
-            UnitKind::Skip => {}
-        }
-    }
-    (out != text).then_some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,18 +560,6 @@ mod tests {
 
     fn readings(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect()
-    }
-
-    #[test]
-    fn 割った片の分だけ本文に伸ばしを足し_後ろの対応がずれない() {
-        let r = readings(&[("雪", "ゆき")]);
-        let text = "あ雪う";
-        let al = align(text, &r, &notes(4));
-        // ノート 1 (あ) を 2 片、ノート 3 (雪の「き」) を 1 片割る。
-        let t = insert_melismas(text, &r, &al, &[(1, 2), (3, 1)]).unwrap();
-        assert_eq!(t, "あーー雪(ゆきー)う");
-        let kana: Vec<String> = align(&t, &r, &notes(7)).slots.iter().map(|s| s.kana.clone()).collect();
-        assert_eq!(kana, ["あ", "ー", "ー", "ゆ", "き", "ー", "う"]);
     }
 
     #[test]

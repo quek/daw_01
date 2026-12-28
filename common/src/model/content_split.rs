@@ -13,7 +13,8 @@
 //! コードの記録 ([`Song::copy_note_basis`]) を写さないと、帯のコードを書き換えたときに前の片だけが動く。ピアノロールの `E` は
 //! [`MidiContent::split_notes`] を直接呼ぶので、自分で写す (`handler/split.rs`)。
 //!
-//! **分割は切れ目を入れるだけ** — 分割直後の再生・書き出し・描画は分割前と同じ (r.md #132 残件)。
+//! **分割は切れ目を入れるだけ** — 分割直後の再生・書き出し・描画は分割前と同じ (r.md #132 残件)。例外は歌詞の本文のある
+//! クリップのノートで、片も本文の次の字を歌う (`docs/plan_note_ownership.md` §3)。
 //! note は後ろの片を長音「ー」にし、時間軸を持つ event (audio / video / image) は元の event の
 //! 窓を切り出す ([`super::event_piece`]: source の写像・fade のランプは切り口を跨いで続く)。 字幕は event を
 //! 持たないので content は切らず、片ごとに自分の中身を持たせる ([`Song::split_clips`])。
@@ -64,15 +65,15 @@ impl MidiContent {
     /// - 先頭の片が元の `id` と歌詞を持つ。 後ろの片は新しい `id` で、歌詞のあるノートなら
     ///   長音「ー」 ([`crate::voicevox::PROLONGED_SOUND_MARK`]、音節を歌い直さず伸ばす)、
     ///   歌詞の無いノートは無いまま。
+    /// - 歌詞の本文があるときは「ー」にせず、ほかのノートの操作と同じく、本文を変えずにかなを前から流し直す
+    ///   ([`crate::lyric_text::reflow`]。後ろのかなは片の数だけずれる)。本文の足りない片は元のかなのまま。
     /// - pitch / velocity / muted は全片が継ぐ。 片同士は隣接するだけなので同じ音程の
     ///   重なりは作らない (重なり解消は要らない)。
     ///
     /// 返り値は後ろの片ごとの `(元のノートの id, 片の id)` (r.md #159: 置いた時点のコードの記録を片へ写す
     /// `Song::copy_note_basis` に渡す)。割ったノートの数は元の id の数。
     pub fn split_notes(&mut self, mut cuts: impl FnMut(&Note) -> Vec<f64>, min_piece: f64) -> Vec<(u32, u32)> {
-        // 歌詞の本文があれば、割る前の対応で片の数だけ本文に「ー」を足す (`lyric_text::insert_melismas`)。
-        let before = (!self.lyric_text.is_empty())
-            .then(|| crate::lyric_text::align(&self.lyric_text, &self.lyric_readings, &self.notes));
+        let was = (!self.lyric_text.is_empty()).then(|| self.notes.clone());
         let mut pieces: Vec<Note> = Vec::new();
         let mut pairs: Vec<(u32, u32)> = Vec::new();
         for i in 0..self.notes.len() {
@@ -84,10 +85,8 @@ impl MidiContent {
             };
             let note = note.clone();
             self.notes[i].duration_beats = first - note.start_beat;
-            let tail_lyric = note
-                .lyric
-                .as_ref()
-                .map(|_| crate::voicevox::PROLONGED_SOUND_MARK.to_string());
+            let prolonged = || crate::voicevox::PROLONGED_SOUND_MARK.to_string();
+            let tail_lyric = note.lyric.clone().map(|kana| if was.is_some() { kana } else { prolonged() });
             for (j, &at) in kept.iter().enumerate() {
                 let to = kept.get(j + 1).copied().unwrap_or(end);
                 let id = self.alloc_note_id();
@@ -98,17 +97,8 @@ impl MidiContent {
         if !pairs.is_empty() {
             self.notes.extend(pieces);
             self.notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
-        }
-        if let Some(al) = before {
-            let mut counts: Vec<(u32, usize)> = Vec::new();
-            for &(orig, _) in &pairs {
-                match counts.last_mut() {
-                    Some((id, n)) if *id == orig => *n += 1,
-                    _ => counts.push((orig, 1)),
-                }
-            }
-            if let Some(text) = crate::lyric_text::insert_melismas(&self.lyric_text, &self.lyric_readings, &al, &counts) {
-                self.lyric_text = text;
+            if let Some(was) = was {
+                crate::lyric_text::reflow(&was, self);
             }
         }
         pairs

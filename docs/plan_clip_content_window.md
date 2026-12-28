@@ -86,7 +86,7 @@ content の要素を切り口で切ってから、**窓を片に割る**。片�
 
 - 切断位置は clip-local ではなく **content-local** (`Clip::song_to_content_beat`)。右の片の `content_offset_beats` は
   切り口まで進む。
-- 切り口を跨ぐ note は「元 + 『ー』」の 2 つにする (窓は発音開始が窓内の note しか鳴らさないので、切らないと右の片から
+- 切り口を跨ぐ note は「元 + 『ー』」の 2 つにする (歌詞の本文があれば『ー』ではなく本文の次の字。[plan_note_ownership.md](plan_note_ownership.md) §3) (窓は発音開始が窓内の note しか鳴らさないので、切らないと右の片から
   消える)。同じ content を見るほかのクリップの鳴り方を変えないために分ける条件は、`Song::cut_clip_contents` の doc。
 - 字幕は中身が 1 つの文なので、右の片は自分の中身を持つ (`Song::give_pieces_own_text`)。
 
