@@ -158,6 +158,9 @@ sub-pixel quad / wgpu 29.x の offscreen・uniform / text_input のタイポグ�
 ### immediate-mode + Edit queue (UiHost が自動対処、利用者の boilerplate 不要)
 - build closure は **古い model 値** で 1 度だけ走り、そのフレームの Edit は closure の後に apply される。だから Edit が出たフレームの scene は 1 つ古い値を描いている。
 - `UiHost::with_window(Arc<W>)` で構築して `ui.frame(&mut model, ...)` を呼ぶと、frame が Edit の apply と、Edit / focus 変化があったときの `request_redraw` を内部で行い、apply 後の値は次のフレームで描かれる。利用者は apply ループも redraw 判定も書かない (全 example に同じ boilerplate を書かせたら sample_edit_ops で漏れた —「使う側に boilerplate を強要しない」)。
+- **操作 (クリック / ショートカット / 欄の Enter など) の次の 1 フレームには、キーも IME も載らない** (`InputAccumulator` の
+  型の doc)。操作が開いた欄に続けて打った字はその欄に、閉じた欄の次のキーはアプリに届くので、欄や popup の側で手当て
+  しない。`FrameInput` を直に渡すテストでは、操作と次のキーの間に空のフレームを 1 つ挟む。
 - audio thread 連携等の advanced 用途では `frame_to_edits(&model, ...) -> Vec<Edit<M>>` を使う (利用者が apply タイミングと request_redraw 制御)。
 - offscreen / headless test では `UiHost::no_redraw()` を使う。
 
@@ -211,7 +214,7 @@ sub-pixel quad / wgpu 29.x の offscreen・uniform / text_input のタイポグ�
 - **非 char キー (矢印 / Home / End) を shortcut に bind したら `ShortcutMap::set_typing_only`
   を必ず併せて宣言する**。 shortcut 層は frame 頭で `keyboard_events` から consume するので、
   宣言しないと typing 中も global 消費され **全 text_input のカーソル移動と、矢印で候補を
-  選ぶ picker (`nav_up` / `nav_down`) が丸ごと死ぬ**。 素の文字キーは `bare_char_key` 判定で
+  選ぶ picker (`TextInputResponse::nav`) が丸ごと死ぬ**。 素の文字キーは `bare_char_key` 判定で
   自動的に typing 中 suppress されるが、矢印はそこに該当しない (daw_01 r.md #67)。
 - **OS の auto-repeat (押しっぱなし) は既定では shortcut にしない**。 shortcut は Delete /
   複製のような離散コマンドに bind されるので、 repeat で連射されると「Delete 長押しで
@@ -219,7 +222,8 @@ sub-pixel quad / wgpu 29.x の offscreen・uniform / text_input のタイポグ�
   だけ `ShortcutMap::set_repeatable` を宣言する。 宣言した shortcut は 1 フレームに複数回
   積まれうるので、 `Ui::take_shortcut(name)` (1 回だけ消費) ではなく
   **`Ui::take_shortcut_count(name)`** で受けること — 前者だと押しっぱなしの適用量が
-  フレームレート次第で目減りする。
+  フレームレート次第で目減りする。 標準名の `undo` / `redo` も、続けて打つと 1 フレームに
+  まとまるので同じ口で受ける。
 - 旧実装は `is_typing_only_shortcut(name)` という自由関数が `"piano_roll.edit_lyric"` /
   `"daw.goto_timeline_home"` のような **アプリ固有 name** をハードコードしていた
   (= 汎用 UI ライブラリがドメイン知識を持つ)。 属性は binding の性質なので登録側が持つ。

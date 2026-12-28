@@ -24,7 +24,7 @@ GUI のイベント (クリック / ドラッグ / キー / focus / IME) が動�
 ```
 ┌─ 1. 入力取り込み層 ─────────────────────────┐
 │ OS → winit::WindowEvent → AppEvent          │
-│ → InputAccumulator (cur_pos / pending_keys) │
+│ → InputAccumulator (queue → FrameInput)     │
 └────────────────────────────────────────────┘
            ↓
 ┌─ 2. widget 層 ──────────────────────────────────┐
@@ -58,7 +58,7 @@ GUI のイベント (クリック / ドラッグ / キー / focus / IME) が動�
 |---|---|
 | 3. Edit | `crates/ui/src/ui.rs` の `UiHost::frame_with_fonts` の apply ループ、または widget が `push_edit` する直前 (発行条件の値も出す) |
 | 2. widget | 該当 widget の press / hit-test の判定箇所 (例: `fader.rs` の `primary_just_pressed` の分岐) |
-| 1. 入力取り込み | `crates/platform/src/winit_backend.rs` の `window_event` (`PointerButton` / `ModifiersChanged`)、または `InputAccumulator::ingest` 冒頭 |
+| 1. 入力取り込み | `crates/platform/src/winit_backend.rs` の `window_event` (`PointerButton` / `ModifiersChanged`)、または `InputAccumulator::apply` 冒頭 (event がフレームに載る所) |
 
 ### 3. 再ビルドを明示
 
@@ -86,8 +86,8 @@ grep -E "\[edit\]|\[fader\]|\[winit\]|\[input\]" output.log
 | 現象 | ありがちな原因 | 対応 |
 |---|---|---|
 | `[winit] PointerButton` すら出ない | OS が winit にイベントを届けていない / focus が他ウィンドウ | OS 側を疑う、別アプリで確認 |
-| `[winit] PointerButton` は出るが `[input] PointerInput` が出ない | `InputAccumulator::ingest` の match 漏れ / `MouseButton::Left` 以外で来ている | match の他ボタン (Middle/Right/Other) を追加、`primary` 限定の判定を見直す |
-| `[input]` は出るが widget の press 判定 trace が出ない | widget が hit-test に失敗 (`pointer.pos = None` / rect.contains が false) | `cur_pos` が None なら `PointerMoved` がまだ来ていない (窓に入った直後)。rect がずれているなら layout を疑う |
+| `[winit] PointerButton` は出るが `[input] PointerInput` が出ない | `InputAccumulator::ingest` に渡していない / フレームが回っていない (`take_input` が呼ばれない) | app の event 処理が `ingest` と `request_redraw` を呼んでいるか確認 |
+| `[input]` は出るが widget の press 判定 trace が出ない | `InputAccumulator::apply` の match に無いボタン (中ボタンなど) / widget が hit-test に失敗 (`pointer.pos = None` / rect.contains が false) | match にボタンを足す、`primary` 限定の判定を見直す。`pos` が None なら `PointerMoved` がまだ来ていない (窓に入った直後)。rect がずれているなら layout を疑う |
 | widget は press 判定通るが Edit が出ない | `(displayed_value - value).abs() > f32::EPSILON` を満たしていない / on_change closure が呼ばれていない | drag 中の値計算が止まっていないか、`drag_anchor` が None になっていないか |
 | Edit は出るが画面が更新されない | 自動 `request_redraw` が効かない構築 (`UiHost::no_redraw()` / `set_redraw_suppressed(true)` の間) / `frame_to_edits` を使っていて caller が apply か `request_redraw` を落としている | `UiHost::frame` は Edit / focus 変化があれば自動で `request_redraw` する。`UiHost::with_window` で構築しているか、抑止していないかを確認 (ui/CLAUDE.md「immediate-mode + Edit queue」参照) |
 | Ctrl+drag が効かない | `pointer.modifiers.ctrl` が false / `WindowEvent::ModifiersChanged` が拾えていない | winit_backend の ModifiersChanged 分岐を確認、winit 0.30 の `mods.state().control_key()` を使っているか |
