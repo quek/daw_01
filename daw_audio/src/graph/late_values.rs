@@ -280,6 +280,10 @@ impl LateValues {
             };
             if now.records(at, &line.target) {
                 let knob = now.knob(at, view);
+                // 録った分は送り直せないので、それより前のカーブの値も送らない (手で動かした値を上書きしたまま残る)。
+                if matches!(knob, LaneAt::Held) && !matches!(line.curve.past.newest(), LaneAt::Held) {
+                    line.curve.past.fill(LaneAt::Held);
+                }
                 line.curve.advance(span, |_| knob);
                 continue;
             }
@@ -588,6 +592,25 @@ mod tests {
             step(&mut late, &song, &index, &RecordingLanes::default(), 1, &mut got);
             assert_eq!(got[127], want, "{format:?}");
         }
+    }
+
+    /// 値を自分で持つ plugin のつまみを遅れより短く録ると、手で動かした値が、録った分の音が通り過ぎるまで残る
+    /// (録る前のカーブの値を送ると、それで上書きされる)。
+    #[test]
+    fn 短く録ったプラグインのつまみは録る前のカーブへ戻らない() {
+        let target = AutomationTarget::PluginParam { device_id: 9, param_id: 1, legacy_device_index: None };
+        let mut song = ramp_song(target.clone());
+        song.tracks[0].devices.push(Device::Plugin(PluginInstance { id: 9, ..PluginInstance::new(String::new(), PluginFormat::Clap) }));
+        let index = SongIndex::build(&song);
+        let (none, on) = (RecordingLanes::default(), RecordingLanes::from([(1, target)]));
+        let (mut late, mut got) = (build(&song, 200), Vec::new());
+        // 5 ブロック再生 → 1 ブロックだけ録る → 続き。
+        for k in 0..12 {
+            step(&mut late, &song, &index, if k == 5 { &on } else { &none }, k, &mut got);
+        }
+        let (start, end) = (5 * FRAMES as usize, 6 * FRAMES as usize + 200);
+        assert!(got[..start].iter().chain(&got[end..]).all(Option::is_some), "録る前と、録った分が通り過ぎた後はカーブ");
+        assert!(got[start..end].iter().all(Option::is_none), "録り始めから、録った分が通り過ぎるまで送らない");
     }
 
     /// 遅れ 100 の所に効く、深さの動く配線を読む。`knob` = つまみの深さ、`now` = 刻みごとの (変調を足す前, 足した後) の深さ。

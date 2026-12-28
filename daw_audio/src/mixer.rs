@@ -137,6 +137,8 @@ pub struct TrackScratch {
     /// into the other; the worker swaps them between stages.
     pub midi_bus_a: Vec<TimedNoteEvent>,
     pub midi_bus_b: Vec<TimedNoteEvent>,
+    /// `midi_bus_a` に、このブロックのノートを先に集めてある (`graph::notes`)。描く手が使うと `None` に戻る。
+    pub collected: Option<crate::graph::notes::Collected>,
     /// Stuck-note tracking + queued offs for next buffer.
     pub state: PerTrackState,
     /// r.md #157: 試聴トラックの行で鳴らしているコード (`crate::chord_audition`、固定長)。
@@ -181,6 +183,7 @@ impl TrackScratch {
         Self {
             midi_bus_a: Vec::with_capacity(MAX_EVENTS),
             midi_bus_b: Vec::with_capacity(MAX_EVENTS),
+            collected: None,
             // capacity は発音台帳の上限 `note_ledger::MAX_SOUNDING` (= `MAX_EVENTS`) と
             // 一致させる。 `queue_all_notes_off` は台帳の全件を `pending_offs` へ積むので、
             // ここをそれ未満にすると RT realloc が起きる。
@@ -459,9 +462,9 @@ pub fn queue_all_notes_off(scratch: &mut [TrackScratch]) {
 /// 1 行ぶんの [`queue_all_notes_off`]。r.md #131: 実行から外れる行 ([`retire_disabled_rows`]) も通る — 外れている
 /// 行は process されない (= `pending_offs` を drain しない) ので、予約は戻った最初の buffer の frame 0 で出る。
 ///
-/// RT-safe: 台帳 (`active_notes`、`note_ledger::MAX_SOUNDING` でクランプ) は process される間にしか増えず、process は
-/// 冒頭で `pending_offs` を drain するので、`pending_offs` + 台帳は `pending_offs` の確保量 (同じ量) を超えない。
-/// それでも push が再確保しないよう容量で打ち切る。
+/// RT-safe: 台帳 (`active_notes`、`note_ledger::MAX_SOUNDING` でクランプ) はノートを集める間 (`graph::notes`) にしか
+/// 増えず、集めるときは冒頭で `pending_offs` を drain するので、普通は `pending_offs` + 台帳が `pending_offs` の確保量
+/// (同じ量) を超えない。push が再確保しないよう容量で打ち切る。
 pub(crate) fn queue_notes_off(s: &mut TrackScratch) {
     let state = &mut s.state;
     for note in state.active_notes.iter() {

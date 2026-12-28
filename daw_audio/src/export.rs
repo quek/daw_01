@@ -706,7 +706,7 @@ impl Walk {
                 master_l: &mut self.master_l[..frames],
                 master_r: &mut self.master_r[..frames],
                 meters: &mut self.meters,
-                events: crate::graph::step::BlockEvents::default(),
+                events: crate::graph::step::BlockEvents { number: t.playhead, ..crate::graph::step::BlockEvents::default() },
                 cancelled: None,
                 due: 0,
                 next_slot: None,
@@ -1018,13 +1018,31 @@ fn render_loop(
             launcher_sidecar.record(rows, span);
         }
         // r.md #89: 行の供給元が決まってから刻みを回して、変調の値面を作る (live と同じ順番)。
-        let inputs = crate::mod_tick::TickInputs {
-            follower_hists: &w.schedule.follower_hists,
-            env_of_slot: &follower_env_of_slot,
-            scratch: &w.scratch,
-            recording_lanes: None,
+        let block = crate::graph::notes::NoteBlock {
+            song: Some(song),
+            index: &w.song_index,
+            playing,
+            frames: frames as u32,
+            clock: crate::sequencer::NoteClock {
+                first_sample: playhead,
+                beat: playhead_beats,
+                bpm: smoothed_current_bpm_freewheel as f32,
+                sample_rate,
+            },
+            transpose: 0,
+            chord_audition: None,
+            events: crate::graph::step::BlockEvents { number: playhead, ..crate::graph::step::BlockEvents::default() },
         };
-        w.mod_tick.run_buffer(song, &w.song_index, rows, playhead, frames as u32, sample_rate, inputs);
+        crate::graph::notes::run_modulation(
+            &mut w.mod_tick,
+            song,
+            &w.schedule,
+            &follower_env_of_slot,
+            &mut w.scratch,
+            rows,
+            &w.recording_lanes,
+            block,
+        );
         let transport = BufferTransport {
             playing,
             bpm: smoothed_current_bpm_freewheel as f32,

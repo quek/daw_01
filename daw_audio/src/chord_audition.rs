@@ -300,8 +300,8 @@ pub fn emit(
     }
 }
 
-/// [`emit`] を track scratch の MIDI バスへ (`graph::execute::process_track_owned` の 1 か所から、sequencer の
-/// 後)。バスは sequencer が並べた後なので、足したら並べ直す。RT 安全 (バスの容量内、in-place sort)。
+/// [`emit`] を track scratch の MIDI バスへ (`graph::notes` の 1 か所から、sequencer の後)。並べ直すのは
+/// 呼び手 ([`sort_bus`])。RT 安全 (バスの容量内)。
 pub fn emit_into_bus(
     plan: &ChordAuditionPlan,
     scratch: &mut crate::mixer::TrackScratch,
@@ -315,15 +315,11 @@ pub fn emit_into_bus(
         return;
     }
     let samples_per_beat = f64::from(sample_rate) * 60.0 / f64::from(current_bpm);
-    let before = scratch.midi_bus_a.len();
     emit(plan, &mut scratch.chord_audition, playhead_beats, samples_per_beat, frames, transpose, &mut scratch.midi_bus_a);
-    if scratch.midi_bus_a.len() != before {
-        sort_bus(&mut scratch.midi_bus_a);
-    }
 }
 
 /// 止める予約 (一括消音 / バスが満杯で出せなかった Off) を、行の MIDI バスの頭に frame 0 の Off として出す
-/// (`graph::execute::process_track_owned`、`pending_offs` の直後 — 再生中かに依らない)。バスに積めない分は予約に
+/// (`graph::notes`、`pending_offs` の直後 — 再生中かに依らない)。バスに積めない分は予約に
 /// 残して次の buffer で出す (容量で捨てない)。RT 安全: バスの容量内の push だけ。
 pub fn drain_release(voices: &mut ChordAuditionVoices, bus: &mut Vec<TimedNoteEvent>) {
     let cap = bus.capacity();

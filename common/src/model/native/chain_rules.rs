@@ -32,7 +32,8 @@ type Taken = HashMap<NativeKind, BTreeSet<u16>>;
 /// - lane の id と target、変調 routing の id・ソース・target
 /// - 変調ソースの id・帰属トラック・follower の source、MIDI binding の target
 ///
-/// 値 (params / volume / 点列 / bypass / tap 点) と、clip / content / media source / section / scene の id は含まない。
+/// 値 (params / volume / 点列 / bypass / tap 点) と、clip / content / media source / section / scene の id は含まない
+/// (`Song::align_self_taps` は tap 点も読むが、tap 点だけを変える口は自分のトラックを聴く入力を断る)。
 /// 比べるのは前回の観測の写し全体 (ハッシュではない) なので、取り違えは起きない。
 #[derive(Debug, Default)]
 pub struct StructureWatch {
@@ -305,10 +306,11 @@ impl Song {
         changed | normalize_chain(master_fx_chain, true, ids)
     }
 
-    /// 編集後の不変条件: 組み込みの正規化と dangling 参照 (信号経路 → パラメーターの束縛) の掃除。
+    /// 編集後の不変条件: 組み込みの正規化と dangling 参照 (信号経路 → パラメーターの束縛) の掃除、自分のトラックを聴く
+    /// 入力の点 (`Song::align_self_taps`)。
     /// handler に prune を書かない。SongDoc の口は [`Self::enforce_edit_invariants_watched`] 経由で呼ぶ。
     pub fn enforce_edit_invariants(&mut self) -> bool {
-        self.normalize_native_devices() | self.prune_dangling_refs()
+        self.normalize_native_devices() | self.prune_dangling_refs() | self.align_self_taps()
     }
 
     /// [`Self::enforce_edit_invariants`] を、**id 構造が `watch` の前回の回復から変わったときだけ**回す。

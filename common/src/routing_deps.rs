@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use crate::model::{
     AudioTap, AuxInputRoute, AutomationLane, ChainRef, Device, ModRouting, Song, TapPoint, TapSource,
-    for_each_chain,
+    for_each_aux_slot_mut, for_each_chain,
 };
 
 /// どの配線を辺に数えるか。
@@ -319,6 +319,37 @@ impl Song {
         };
         *slot = next;
         true
+    }
+
+    /// 自分のトラックを Pre-FX 以外の点で聴く aux 入力に揃える (そこは自分の下流なので、engine は読まない)。置いた device の
+    /// 聴く先が置いた先のトラックになったときに出る。Parallel の chain を聴く入力は触らない。**冪等**。
+    /// `enforce_edit_invariants` の一部。戻り値 = 変わったか。
+    pub(crate) fn align_self_taps(&mut self) -> bool {
+        self.fix_self_taps(|slot| {
+            if let Some(route) = slot {
+                route.tap.tap_point = TapPoint::PreFx;
+            }
+        }) > 0
+    }
+
+    /// [`Self::align_self_taps`] の、読み込んだ曲の版: 揃えずに外す。保存した曲は、その入力の無い音で鳴っていた。
+    pub(crate) fn drop_self_taps(&mut self) -> usize {
+        self.fix_self_taps(|slot| *slot = None)
+    }
+
+    /// 自分のトラックを Pre-FX 以外の点で聴く aux 入力に `fix` を掛ける。戻り値 = 本数。
+    fn fix_self_taps(&mut self, mut fix: impl FnMut(&mut Option<AuxInputRoute>)) -> usize {
+        let mut n = 0;
+        for track in &mut self.tracks {
+            let own = TapSource::Track(track.id);
+            for_each_aux_slot_mut(&mut track.devices, &mut |_, _, slot| {
+                if slot.is_some_and(|r| r.tap.source == own && r.tap.tap_point != TapPoint::PreFx) {
+                    fix(slot);
+                    n += 1;
+                }
+            });
+        }
+        n
     }
 
     /// 編集が持ち込んだ aux 配線のうち、Structural で循環するものを 1 本ずつ判定して落とす

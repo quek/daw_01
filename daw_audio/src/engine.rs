@@ -720,18 +720,6 @@ impl ProjectRt {
         })
     }
 
-    /// r.md #89: この buffer が踏む制御刻みを回して値面を作る (行の供給元が要るので `launcher.update` の後)。
-    fn run_mod_ticks(&mut self, song: &Song, playhead: u64, frames: u32, sample_rate: u32) {
-        let inputs = crate::mod_tick::TickInputs {
-            follower_hists: &self.cached_schedule.follower_hists,
-            env_of_slot: &self.follower_maps.env_of_slot,
-            scratch: &self.scratch,
-            recording_lanes: Some(&self.recording_lanes),
-        };
-        let rows = self.launcher.rows();
-        self.mod_tick.run_buffer(song, &self.song_index, rows, playhead, frames, sample_rate, inputs);
-    }
-
     /// r.md #40: off-thread が確保した stretch engine を `TrackScratch` へ取り込む。
     /// **`audio_clip_renderer` の snapshot を load する前**に呼ぶこと — publish 側が
     /// 「pool を push してから schedule を store」 の順で出すので、この順序を守れば

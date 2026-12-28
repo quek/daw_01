@@ -29,6 +29,7 @@ use crate::engine::{PairLease, PluginEntry, PluginRefs, SyncSlot, WorkerRig};
 use crate::graph::late_values::ValuePlane;
 use crate::graph::native::{NativeIo, apply_listen_override};
 use crate::graph::program::TrackRole;
+use crate::graph::notes::NoteBlock;
 use crate::graph::step::{BlockEvents, BlockIo, BufferParams, MasterParts, RenderCtx, run_serial};
 use crate::graph::{ChainProgram, ProgramCtx, Schedule, run_chain_program};
 use crate::launcher::{RowSourceTable, TrackRows};
@@ -36,7 +37,7 @@ use common::mod_plane::ModTickPlaneRef;
 use crate::mod_tick::FollowerDrive;
 use crate::mixer::{TrackOut, TrackScratch, apply_strip, pass_strip};
 use crate::native_dsp::MasterLimiterState;
-use crate::sequencer::{NoteTransition, TimedNoteEvent};
+use crate::sequencer::{NoteClock, TimedNoteEvent};
 
 /// この device / pair が dispatch 可能かどうか (quarantine / poison gate)。
 /// gate を通らない device は **shmem (`ProcessData`) にも触らない** — timeout
@@ -192,78 +193,17 @@ pub fn process_track_owned(
     events: BlockEvents<'_>,
 ) {
     let n = frames as usize;
-    let transpose = if index.follows_transpose(track_idx as usize) { song_transpose } else { 0 };
-    // r.md #157: 書いた音 → 鳴らす音 (コードトラックへの追従 → 移調)。追従の実効モードは索引に焼いてある。
-    let pitch = match song {
-        Some(song) => crate::pitch_map::PitchMap::for_track(song, index, track_idx as usize, transpose),
-        None => transpose.into(),
-    };
     // r.md #129: SC Listen の置換要求は program の実行開始時に消す (楽器兼 group は、頭の区間で立った要求を
     // `run_group_fx_chain` が PostFx 点で消費する)。
     program.listen_pending = None;
     let leaf = program.role == TrackRole::Leaf;
-    if events.flush_notes {
-        crate::mixer::queue_notes_off(scratch);
-    }
-    if events.clear_ledger {
-        scratch.state.active_notes.clear();
-    }
     let sampler_tap = events.sampler_tap.filter(|&(t, _)| t == track_idx).map(|(_, tap)| tap);
 
     // ---- Sequencer: assemble this buffer's MIDI bus ----
-    scratch.midi_bus_a.clear();
-    // RT 安全: `midi_bus_a` の容量 (`MAX_EVENTS`) を超える分は捨てる (再確保しない)。 供給元
-    // (pending_offs / プレビュー / sequencer) は各々 `MAX_EVENTS` 以下だが、 合算は超えうる。
-    let bus_cap = scratch.midi_bus_a.capacity();
-    for &(note_id, key) in scratch.state.pending_offs.iter().take(bus_cap) {
-        // stuck note flush。 note-on と同じ note_id を載せる (CLAP / VST3 は id 一致で
-        // voice を探す。 `0` にすると Surge XT 等で止まらない)。
-        scratch.midi_bus_a.push(TimedNoteEvent {
-            time: 0,
-            event: NoteTransition::Off { note_id, key },
-        });
-    }
-    scratch.state.pending_offs.clear();
-    // r.md #157: 再生中のコードの試聴の止める予約 (一括消音 / 試聴トラックの差し替え)。積めない分は次の buffer へ。
-    crate::chord_audition::drain_release(&mut scratch.chord_audition, &mut scratch.midi_bus_a);
-    // 鍵盤プレビューの note (`ProjectRt::push_preview`)。transport に関係なく frame 0 で注入する (instrument dispatch は
-    // playing で gate されないので停止中でも発音する)。sequencer より前に push し、同 buffer の sort に乗せる。
-    let live = events.live.map_or(&[][..], |l| l.notes());
-    for &(_, event) in events.previews.iter().chain(live).filter(|&&(t, _)| t == track_idx) {
-        if scratch.midi_bus_a.len() < bus_cap {
-            scratch.midi_bus_a.push(TimedNoteEvent { time: 0, event });
-        }
-    }
-    if playing {
-        crate::launcher::render::collect_row_midi(
-            song,
-            index,
-            track_idx,
-            rows.track(),
-            sample_rate,
-            playhead_beats,
-            current_bpm,
-            frames,
-            pitch,
-            &mut scratch.midi_bus_a,
-            &mut scratch.state.active_notes,
-        );
-        // r.md #157: 再生中のコードの試聴 (live だけ計画がある。試聴トラックの行にコードの On / Off を足す)。
-        if let Some(plan) = native_io.chord_audition.filter(|p| p.track_idx == Some(track_idx)) {
-            crate::chord_audition::emit_into_bus(plan, scratch, playhead_beats, current_bpm, sample_rate, frames, transpose);
-        }
-    }
-    // r.md #117: この track の最新ノート (`Note` 起点のソースを global に落とす起点)。
-    {
-        let sr = f64::from(sample_rate.max(1));
-        scratch.state.observe_latest_note(
-            &scratch.midi_bus_a,
-            playhead_beats,
-            values.first_sample() as f64 / sr,
-            f64::from(current_bpm) / (60.0 * sr),
-            sample_rate,
-        );
-    }
+    let clock = NoteClock { first_sample: values.first_sample(), beat: playhead_beats, bpm: current_bpm, sample_rate };
+    let block =
+        NoteBlock { song, index, playing, frames, clock, transpose: song_transpose, chord_audition: native_io.chord_audition, events };
+    block.settle(track_idx, rows.track(), scratch);
 
     // ---- Track audio output (cleared every buffer) ----
     // 毎 buffer ゼロから組み立てる。直後に audio clip を加算し、その後 device chain が
@@ -294,7 +234,7 @@ pub fn process_track_owned(
             current_bpm,
             sample_rate,
             frames,
-            pitch,
+            block.pitch(track_idx),
             &mut crate::audio_clip_renderer::ClipRenderState {
                 repitch_accum: &mut scratch.repitch_accum,
                 engines: &mut scratch.stretch_engines,

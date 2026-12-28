@@ -992,6 +992,108 @@ fn 素通しの_parallel_をどこに挟んでも音は変わらない() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 自分のトラックを Post-FX / Post-Fader で聴く内蔵 Comp の入る曲を開くと、その入力が外れ、音は変わらない。Pre-FX と、
+/// Parallel の chain を聴く入力は残る。
+#[test]
+fn 聴けないサイドチェインは開いたときに外れて音は変わらない() {
+    let dir = bounce_temp_dir("self_tap");
+    let split = parallel(vec![vec![], vec![]]);
+    let chain = chain_tap(&split, 0, TapPoint::PostFader);
+    type Tap = fn(u32, AudioTap) -> AudioTap;
+    let song = |tap: Tap| {
+        let mut s = Scene::new(&dir);
+        let t = s.audio_track(vec![]);
+        // 前の Comp が音を下げるので、Pre-FX を聴くのと自分に入る音で効くのとは違う音になる。
+        s.edit(t).devices = vec![comp(track_tap(t, TapPoint::PreFx)), split.clone(), comp(tap(t, chain))];
+        s.song
+    };
+    let heard = |song: &Song, k: usize| match &song.tracks[0].devices[k] {
+        Device::Native(n) => n.aux_input.map(|r| r.tap),
+        _ => panic!("Comp ではない"),
+    };
+    let play = |song: &Song| render(song, &DeviceLatencies::new(), RenderScope::Mix, 1.0, MAX_FRAMES);
+    let cases: [(Tap, bool); 4] = [
+        (|t, _| track_tap(t, TapPoint::PostFader), false),
+        (|t, _| track_tap(t, TapPoint::PostFx), false),
+        (|t, _| track_tap(t, TapPoint::PreFx), true),
+        (|_, chain| chain, true),
+    ];
+    let mut sounds = Vec::new();
+    for (tap, stays) in cases {
+        let mut song = song(tap);
+        let (before, was) = (play(&song), heard(&song, 2));
+        song.normalize_after_load().expect("開ける");
+        let at = song.tracks[0].devices.iter().rposition(|d| matches!(d, Device::Native(n) if n.aux_input == was.map(|tap| AuxInputRoute { tap })));
+        assert_eq!(at.is_some_and(|k| k >= 2), stays, "{was:?}");
+        assert_eq!(mismatch(&before, &play(&song)), None, "{was:?}");
+        sounds.push(before);
+    }
+    assert!(mismatch(&sounds[0], &sounds[2]).is_some(), "前提: Pre-FX を聴くと違う音になる");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ノート起点の変調 (ADSR と、ノートで始まる LFO) は、ブロックの長さに依らず同じ所で動き、遅れのある所でも音に合う。
+/// 鳴らないノート (ミュート・確率 0) は起点にならない。
+#[test]
+fn ノートで動くつまみはブロックの長さに依らない() {
+    let dir = bounce_temp_dir("note_mod");
+    // 40 ms のノートを 50 ms ごと。`silent` = 間に鳴らないノートを挟む。
+    let song = |silent: bool| {
+        let mut s = Scene::new(&dir);
+        let heard = s.audio_track(vec![latent_filter()]);
+        let notes = s.track(vec![]);
+        let mut midi = MidiContent::default();
+        for k in 0..24 {
+            let (at, sounds) = (0.05 * f64::from(k), k % 2 == 0);
+            if sounds || silent {
+                let (id, muted) = (midi.alloc_note_id(), !sounds && k % 4 == 1);
+                let probability = if sounds || muted { common::model::FULL_NOTE_PROBABILITY } else { 0 };
+                let duration_beats = if sounds { 0.08 } else { 0.01 };
+                midi.notes.push(Note { id, start_beat: at + 0.0003, duration_beats, pitch: 60, velocity: 100, lyric: None, muted, probability });
+            }
+        }
+        let content = s.song.alloc_content(ClipContent::Midi(midi), String::new());
+        s.song.place_clip(notes, Clip { length_beats: 1.4, content_id: content, ..Clip::default() });
+        let adsr = common::model::AdsrConfig { attack_ms: 200.0, decay_ms: 10.0, sustain: 1.0, release_ms: 10.0 };
+        let rate = ModRate { mode: ModRateMode::Free, hz: 7.0, ..ModRate::default() };
+        let lfo = LfoConfig { rate, retrigger: common::model::RetriggerMode::Note, ..LfoConfig::default() };
+        for (id, kind) in [(1, ModSourceKind::Adsr(adsr)), (2, ModSourceKind::Lfo(lfo))] {
+            s.song.mod_sources.push(ModSource { id, owner_track_id: notes, color: [0.0; 3], kind, enabled: true });
+        }
+        s.song.enforce_edit_invariants();
+        (s.song, heard)
+    };
+    let moved = |silent: bool, routes: &[(u32, TrackBuiltinParam, f32)]| {
+        let (mut song, heard) = song(silent);
+        let track = song.track_by_id_mut(heard).expect("track");
+        track.mod_routings.extend(routes.iter().map(|&(source_id, param, depth)| ModRouting {
+            id: source_id,
+            target: AutomationTarget::TrackBuiltin(param),
+            source_id,
+            depth,
+            polarity: Polarity::Unipolar,
+            enabled: true,
+        }));
+        song
+    };
+    let play = |song: &Song, block| render(song, &declared(song), RenderScope::Mix, 1.2, block);
+    let both = moved(true, &[(1, TrackBuiltinParam::Pan, 0.5), (2, TrackBuiltinParam::Volume, -0.4)]);
+    let want = play(&both, 1024);
+    for block in [32, 64, 128, 208, 256, 512] {
+        assert_eq!(mismatch(&want, &play(&both, block)), None, "{block} サンプルずつ");
+    }
+    assert_eq!(mismatch(&render(&without_latency(&both), &DeviceLatencies::new(), RenderScope::Mix, 1.2, 1024), &want), None, "遅れ");
+    let sounding = moved(false, &[(1, TrackBuiltinParam::Pan, 0.5), (2, TrackBuiltinParam::Volume, -0.4)]);
+    assert_eq!(mismatch(&want, &play(&sounding, 1024)), None, "鳴らないノート");
+
+    // Attack 200 ms のうち 40 ms で離すので、値 (= Pan) は 0.2 まで。
+    let (dry, wet) = (play(&moved(false, &[]), 1024), play(&moved(false, &[(1, TrackBuiltinParam::Pan, 0.5)]), 1024));
+    let gain = |pan: f32| common::audio_render::pan_gains(pan).0 / common::audio_render::pan_gains(0.0).0;
+    let low = dry.l.iter().zip(&wet.l).filter(|(d, _)| d.abs() > 0.05).map(|(d, w)| w / d).fold(f32::MAX, f32::min);
+    assert!(low < gain(0.18) && low > gain(0.22), "山が 0.2 でない (音量の比 {low})");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 走らない楽器の aux 出力には、最後に鳴らした音が残っている。
 #[test]
 fn バイパスした楽器のパラアウトは黙る() {

@@ -43,14 +43,8 @@ pub struct PerTrackState {
     /// NoteOffs `(note_id, key)` that must fire at frame 0 of the *next* buffer (after
     /// Stop / clip-end) so notes don't hang.
     pub pending_offs: Vec<(u32, u8)>,
-    /// r.md #117: この track の device chain 入力で **最後に鳴った** note-on の起点 (と、 その
-    /// note-off の秒)。 `Note` 起点のソースを **global** に落とすときの「最新ノート」。
-    /// `process_track_owned` が毎 buffer `midi_bus_a` から更新し、 engine が刻みごとに
-    /// `ModRuntime::set_note_anchor` へ写す。
-    pub latest_note: Option<common::mod_graph::NoteAnchor>,
-    /// `latest_note` の `(note_id, key)` (note-off の対応付け。 同じ key の重なりでも別ノートの
-    /// Off で release を書かない)。
-    pub latest_id: (u32, u8),
+    /// r.md #117: この track の device chain 入力で最後に鳴ったノート (描き終えたブロックまで)。
+    pub latest: LatestNote,
 }
 
 impl PerTrackState {
@@ -58,40 +52,49 @@ impl PerTrackState {
         Self {
             active_notes: NoteLedger::default(),
             pending_offs: Vec::with_capacity(cap),
-            latest_note: None,
-            latest_id: (0, 0),
+            latest: LatestNote::default(),
         }
     }
+}
 
-    /// r.md #117: この buffer の MIDI バスから最新ノートを更新する。 `beat0` / `secs0` は
-    /// buffer 先頭の曲位置、 `beats_per_frame` / `sample_rate` で frame を換算する。
-    pub fn observe_latest_note(
-        &mut self,
-        midi: &[TimedNoteEvent],
-        beat0: f64,
-        secs0: f64,
-        beats_per_frame: f64,
-        sample_rate: u32,
-    ) {
-        let sr = f64::from(sample_rate.max(1));
-        for ev in midi {
-            let t = f64::from(ev.time);
-            match ev.event {
-                NoteTransition::On { note_id, key, .. } => {
-                    self.latest_note = Some(common::mod_graph::NoteAnchor {
-                        beat: beat0 + t * beats_per_frame,
-                        secs: secs0 + t / sr,
-                        release_secs: None,
-                    });
-                    self.latest_id = (note_id, key);
-                }
-                NoteTransition::Off { note_id, key } => {
-                    if (note_id, key) == self.latest_id
-                        && let Some(a) = self.latest_note.as_mut()
-                        && a.release_secs.is_none()
-                    {
-                        a.release_secs = Some(secs0 + t / sr);
-                    }
+/// ブロックの頭の曲の位置と、frame の進み方。
+#[derive(Debug, Clone, Copy)]
+pub struct NoteClock {
+    pub first_sample: u64,
+    pub beat: f64,
+    pub bpm: f32,
+    pub sample_rate: u32,
+}
+
+/// r.md #117: 最後に鳴ったノートの起点と、その note-off の秒。`Note` 起点のソースを **global** に落とすときに使う
+/// (`mod_tick::TickInputs::latest_note`)。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LatestNote {
+    pub anchor: Option<common::mod_graph::NoteAnchor>,
+    /// `(note_id, key)` (note-off の対応付け。 同じ key の重なりでも別ノートの Off で release を書かない)。
+    id: (u32, u8),
+}
+
+impl LatestNote {
+    /// `clock` のブロックのイベント `ev` を受ける。
+    pub fn hear(&mut self, ev: &TimedNoteEvent, clock: &NoteClock) {
+        let (t, sr) = (f64::from(ev.time), f64::from(clock.sample_rate.max(1)));
+        // 整数のまま足す (ブロックの切り方で丸めが変わらない)。
+        let secs = (clock.first_sample + u64::from(ev.time)) as f64 / sr;
+        match ev.event {
+            NoteTransition::On { note_id, key, .. } => {
+                let beat = clock.beat + t * (f64::from(clock.bpm) / (60.0 * sr));
+                *self = Self {
+                    anchor: Some(common::mod_graph::NoteAnchor { beat, secs, release_secs: None }),
+                    id: (note_id, key),
+                };
+            }
+            NoteTransition::Off { note_id, key } => {
+                if (note_id, key) == self.id
+                    && let Some(a) = self.anchor.as_mut()
+                    && a.release_secs.is_none()
+                {
+                    a.release_secs = Some(secs);
                 }
             }
         }
@@ -344,6 +347,7 @@ pub fn collect_events_for_buffer<'p>(
     out: &mut Vec<TimedNoteEvent>,
     ledger: &mut NoteLedger,
 ) {
+    let already = out.len();
     let pitch: PitchMap<'p> = pitch.into();
     let Some(song) = song else { return };
     if song.tracks.get(track_idx as usize).is_none() || current_bpm <= 0.0 {
@@ -439,13 +443,8 @@ pub fn collect_events_for_buffer<'p>(
     // CLAP requires in-events sorted by time. At equal times, Off must come
     // before On so a re-attack at the same frame doesn't drop because the
     // synth saw On→Off in the same buffer.
-    out.sort_unstable_by_key(|e| {
-        let priority: u8 = match e.event {
-            NoteTransition::Off { .. } => 0,
-            NoteTransition::On { .. } => 1,
-        };
-        (e.time, priority)
-    });
+    // 先に積んであった分 (弾いたノートなど) の順は変えない。
+    crate::chord_audition::sort_bus(&mut out[already..]);
 }
 
 #[cfg(test)]
