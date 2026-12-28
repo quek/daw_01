@@ -48,8 +48,8 @@ impl<T: Copy> Line<T> {
         let (mut start, n) = (0, span.frames.min(self.out.len()));
         while start < n {
             let held = value(start as u32);
-            if !std::mem::replace(&mut self.primed, true) {
-                self.past.fill(held);
+            if !self.primed {
+                self.start_from(held);
             }
             let end = span.renews_after(start).min(n);
             for out in &mut self.out[start..end] {
@@ -57,6 +57,12 @@ impl<T: Copy> Line<T> {
             }
             start = end;
         }
+    }
+
+    /// これまでずっと `value` だったことにする。
+    fn start_from(&mut self, value: T) {
+        self.past.fill(value);
+        self.primed = true;
     }
 
     fn at(&self, frame: u32) -> Option<T> {
@@ -348,13 +354,12 @@ impl LateValues {
         }
     }
 
-    /// 直前まで録音中だった plugin のつまみ `target` に、いま線が付いた (クリップの無いレーンに録った)。録っている間の値は
-    /// plugin だけが持つので、その間の音が通り過ぎるまで送らない (`advance` の録り始めと同じ)。
+    /// 録音中の plugin のつまみ `target` に、線が新しく付いた (クリップの無いレーンに録っている)。もう録り終えていても、
+    /// 録っている間の音が通り過ぎるまでは送らず、手で動かした値を残す (`advance` の録り始めと同じ)。
     pub fn hold_recorded(&mut self, target: &AutomationTarget) {
         let AutomationTarget::PluginParam { .. } = target else { return };
-        for line in self.lanes.iter_mut().filter(|l| l.target == *target && !l.curve.primed) {
-            line.curve.past.fill(LaneAt::Held);
-            line.curve.primed = true;
+        for line in self.lanes.iter_mut().filter(|l| l.target == *target) {
+            line.curve.start_from(LaneAt::Held);
         }
     }
 

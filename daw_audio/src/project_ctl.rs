@@ -489,7 +489,7 @@ impl ProjectCtl {
     ) {
         self.shared.song.store(song.clone());
         let schedule = (topology != Topology::Unchanged).then(|| {
-            let sched = match song.as_deref() {
+            let mut sched = match song.as_deref() {
                 // compile 失敗は empty schedule (silent master) に fallback —
                 // 壊れた graph は謎の音ではなく無音として聴こえる方が診断しやすい。
                 Some(s) => match compile_schedule(
@@ -507,6 +507,7 @@ impl ProjectCtl {
                 },
                 None => Schedule::empty(),
             };
+            sched.hold_recorded(&self.recording_lanes);
             self.publisher.native_meters = u32::try_from(sched.native_meter_count()).unwrap_or(u32::MAX);
             self.publisher.follower_keys.clone_from(&sched.follower_keys);
             sched

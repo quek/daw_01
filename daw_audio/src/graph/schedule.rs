@@ -452,9 +452,10 @@ impl Schedule {
         self.master_program.adopt_state_from(&mut old.master_program);
     }
 
-    /// 直前まで録音中だった (`recorded`) レーンに、いま付いた線を合わせる ([`LateValues::hold_recorded`])。
-    pub fn hold_recorded(&mut self, recorded: &RecordingLanes) {
-        for (owner, target) in recorded {
+    /// 録音中 (`recording`) のレーンの線を、録っている間の値から始める ([`LateValues::hold_recorded`])。compile の直後に掛ける
+    /// (off-RT)。もう動いている線は [`Self::adopt_state_from`] が引き継ぐ。
+    pub fn hold_recorded(&mut self, recording: &RecordingLanes) {
+        for (owner, target) in recording {
             let programs = self.track_programs.iter_mut().chain([&mut self.master_program]);
             for program in programs.filter(|p| p.track_id == *owner) {
                 program.late.hold_recorded(target);

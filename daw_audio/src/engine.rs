@@ -621,8 +621,6 @@ impl ProjectRt {
             } else {
                 // §5 D: 走行状態 (PDC ring / follower env) を stable key で移送。
                 sched.adopt_state_from(&mut self.cached_schedule);
-                // 入れ替えた後なので、`new` 側が直前まで録音中だった集合。
-                sched.hold_recorded(&new.recording_lanes);
             }
             let old = std::mem::replace(&mut self.cached_schedule, sched);
             let (before, now) = (&old.track_programs, &self.cached_schedule.track_programs);
