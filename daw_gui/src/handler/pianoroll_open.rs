@@ -89,6 +89,7 @@ impl AppData {
     /// アレンジ / セルの面から範囲を書く。ピアノロールに開いているクリップは、選択から求め直す。
     pub(super) fn write_clip_range(&mut self, next: Option<TimeSelection>) {
         self.cur.selection.time = next;
+        self.cur.selection.hidden_note = None;
         self.cur.selection.opened = PianorollOpened::default();
     }
 
@@ -108,6 +109,7 @@ impl AppData {
             *opened = PianorollOpened { clips: shown.clone(), viewed: shown };
         }
         self.cur.selection.time = next;
+        self.cur.selection.hidden_note = None;
         self.follow_time_selection();
         self.cur.selection.last_edit_select = Some(EditSurface::Notes);
         self.open_selected_note_clips();

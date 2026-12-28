@@ -136,7 +136,7 @@ impl NoteLane {
     /// (同じ拍に重なった和音でも頭は値の高さで縦にばらけるので、掴んだ頭の 1 音だけを狙える)。
     /// **選択優先 (daw_01 #33)**: 頭に乗っていないとき (柱の途中 / 頭が同じ高さで重なる) は、その x に選択中の
     /// note があれば選択中を、無ければ後勝ち (visible 順で前面) の 1 本。レーンに出さない note と、ロック中の
-    /// クリップの note (grid の `note_hit_in` と同じ規則、handler も書かない) は掴まない。
+    /// クリップの note (grid の `note_hit_in` と同じ規則、handler も書かない) と、隠れた note ([`NoteStyle::inert`]) は掴まない。
     /// `cy` がレーン内かは呼び出し側で判定済み。`None` = この x に柱が無い (余白の click)。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn hit(
@@ -155,7 +155,7 @@ impl NoteLane {
         let mut hit_selected: Option<NoteKey> = None;
         // (dy, 選択か, id): 頭に乗っている候補のうち最も近いもの。同距離なら選択中を優先。
         let mut head: Option<(f32, bool, NoteKey)> = None;
-        for n in visible.iter().filter(|n| !n.style.locked) {
+        for n in visible.iter().filter(|n| !n.style.locked && !n.style.inert) {
             let Some(value) = self.value(n) else { continue };
             let x = self.stem_x(n, view);
             // 左へスクロールアウトして頭が見えない柱は掴まない。

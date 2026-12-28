@@ -62,7 +62,7 @@ impl AppData {
     }
 
     /// クリップの右クリック「鳴る音で確定」: 対象は、右クリックしたクリップが選択に入っていれば選択の
-    /// クリップ全部、でなければそのクリップだけ (ノートは全部。「コードを抽出…」と同じ読み方)。
+    /// クリップ全部、でなければそのクリップだけ (鳴るノートは全部。「コードを抽出…」と同じ読み方)。
     pub(crate) fn freeze_clip_pitch(&mut self, target: ClipKey) {
         let keys = self.clip_targets(target);
         let targets = keys
@@ -72,7 +72,7 @@ impl AppData {
         self.handle_event(AppEvent::ChordFollow(ChordFollowEvent::FreezePitch { targets }));
     }
 
-    /// ピアノロールの「確定」: ノートを選んでいればそのノートだけ、選んでいなければ表示中のクリップのノート全部。
+    /// ピアノロールの「確定」: ノートを選んでいればそのノートだけ、選んでいなければ表示中のクリップの鳴るノート全部。
     pub(crate) fn freeze_shown_pitch(&mut self) {
         let selected = self.selected_note_ids();
         let targets: Vec<FreezeTarget> = self
@@ -150,7 +150,7 @@ fn set_modes(song: &mut Song, track_ids: &[u32], mode: ChordFollow) -> bool {
     changed
 }
 
-/// `targets` のクリップのノート (`note_ids` が空なら全部) の書いた音を、今の追従結果で書き換える。返すのは
+/// `targets` のクリップのノート (`note_ids` が空なら、鳴る全部) の書いた音を、今の追従結果で書き換える。返すのは
 /// (変わったか、確定を断ったクリップの数)。
 ///
 /// - 鳴る音は **確定前の Song で全部解いてから** 書き換える (自分の和音の検出が書き換えの途中の値を見ない)。
@@ -160,7 +160,7 @@ fn set_modes(song: &mut Song, track_ids: &[u32], mode: ChordFollow) -> bool {
 /// - r.md #159: 確定したノートの **置いた時点のコードの記録を系統を問わず消す** (確定した音 = 今のコードに対して
 ///   書いた音。記録が残ると、確定した音がもう一度「置いた時点のコード → 今のコード」の差だけ動く)。
 /// - トラックの追従モードは変えない (確定した音がそのまま鳴る: 記録の無い旋律は書いた音のまま、和音のパートは
-///   確定した和音の根音がもう今のコードの根音 / 構成音にある)。ただし `verify` なら確定した後の鳴る音を確定前と全ノートで比べ、
+///   確定した和音の根音がもう今のコードの根音 / 構成音にある)。ただし `verify` なら確定した後の鳴る音を確定前と、窓の中の全ノートで比べ、
 ///   1 つでも違うクリップは確定しない (和音の一部の音だけを確定すると、残りの音の和音の読みが変わる)。トラック全体を
 ///   確定して追従を切る [`ChordFollowEvent::FreezeTracks`] は、切った後は書いた音で鳴るので比べない。
 fn freeze_clips(song: &mut Song, targets: &[FreezeTarget], verify: bool) -> (bool, usize) {
@@ -182,7 +182,12 @@ fn freeze_clips(song: &mut Song, targets: &[FreezeTarget], verify: bool) -> (boo
             let notes = song.clip_contents.get(&clip.content_id)?.notes()?;
             // 1 万ノートのクリップを丸ごと確定しても線形で済むよう、id の照合は集合で引く。
             let wanted: HashSet<u32> = note_ids.iter().copied().collect();
-            let frozen: HashSet<u32> = notes.iter().map(|n| n.id).filter(|id| wanted.is_empty() || wanted.contains(id)).collect();
+            // 1 音ずつ指していないクリップの確定は、隠れたノートに触らない (追従ごと切るときは、後で窓を広げても
+            // 鳴り方が変わらないよう全部)。
+            let picked = |n: &common::model::Note| {
+                if wanted.is_empty() { !verify || clip.window_has_onset(n.start_beat) } else { wanted.contains(&n.id) }
+            };
+            let frozen: HashSet<u32> = notes.iter().filter(|n| picked(n)).map(|n| n.id).collect();
             let changes: Changes = notes
                 .iter()
                 .filter(|n| frozen.contains(&n.id))
@@ -230,7 +235,7 @@ fn apply_freeze(notes: &mut [common::model::Note], changes: &Changes) {
     }
 }
 
-/// クリップ `clip` を `changes` で確定し、`frozen` の記録を消した後も、全ノートが確定前 (`before`) と同じ鍵盤で鳴るか。
+/// クリップ `clip` を `changes` で確定し、`frozen` の記録を消した後も、窓の中のノートが全部、確定前 (`before`) と同じ鍵盤で鳴るか。
 fn keeps_the_sound(
     song: &Song,
     track_id: u32,
@@ -245,7 +250,7 @@ fn keeps_the_sound(
     let basis: Vec<common::model::NoteChordBasis> =
         clip.chord_basis.notes.iter().filter(|b| !frozen.contains(&b.note_id)).copied().collect();
     let after = ClipSoundingKeys::with(song, track_id, clip, &after_notes, &basis);
-    notes.iter().zip(&after_notes).all(|(old, new)| {
+    notes.iter().zip(&after_notes).filter(|(old, _)| clip.window_has_onset(old.start_beat)).all(|(old, new)| {
         let was = if old.muted { None } else { before.key(old) };
         let now = if new.muted { None } else { after.key(new) };
         was == now
@@ -400,6 +405,30 @@ mod tests {
                 assert_eq!(moved, before[1].iter().map(|p| p + 2).collect::<Vec<_>>(), "{mode:?}: Dm → Em の +2 だけ");
             }
         }
+    }
+
+    /// クリップの窓の外に隠れたノートは、クリップの確定では書き換わらない。
+    #[test]
+    fn freezing_a_clip_leaves_its_hidden_notes_alone() {
+        let mut app = crate::test_support::headless_app();
+        let (_, melody) = piano_and_melody(&mut app, ChordFollow::Parallel);
+        app.edit_song(|song| {
+            song.place_chord(ChordEvent::new(0.0, 4.0, Chord::new(0, ChordKind::Major)));
+        });
+        let id = app.cur.song_doc.song().chords[0].id;
+        app.handle_event(AppEvent::Chord(crate::event_chord::ChordTrackEvent::SetChord { ids: vec![id], chord: Chord::new(2, ChordKind::Minor) }));
+        app.edit_song(|song| {
+            let clip = &mut song.tracks[1].clips[0];
+            (clip.start_beat, clip.length_beats, clip.content_offset_beats) = (2.0, 2.0, 2.0);
+        });
+        let frozen = sounding(&app, melody)[2..].to_vec();
+        app.handle_event(AppEvent::ChordFollow(ChordFollowEvent::FreezePitch {
+            targets: vec![FreezeTarget { track_id: melody.0, clip_id: melody.1, note_ids: Vec::new() }],
+        }));
+        let song = app.cur.song_doc.song();
+        let pitches: Vec<u8> = song.clip_notes(&song.tracks[1].clips[0]).iter().map(|n| n.pitch).collect();
+        assert_ne!(frozen, vec![79, 81], "前提: 追従で動いている");
+        assert_eq!(pitches, [vec![76, 77], frozen].concat());
     }
 
     /// 和音の一部の音だけを確定すると残りの音の鳴り方が変わる (平行移動で C の 3 和音の C だけを確定すると、残りの

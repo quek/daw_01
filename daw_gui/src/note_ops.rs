@@ -53,6 +53,11 @@ pub(crate) struct NoteRef<'s> {
 }
 
 impl<'s> NoteRef<'s> {
+    /// 見せているクリップの窓の外で始まる = 鳴らないノートか (頭が隠れて尻だけ窓に掛かるものも)。
+    pub(crate) fn is_hidden(&self) -> bool {
+        !self.clip.window_has_onset(self.note.start_beat)
+    }
+
     /// クリップ `key` が見せているノート (content の並び順)。クリップが無ければ空。
     pub(crate) fn in_clip(song: &'s Song, key: ClipKey) -> impl Iterator<Item = Self> {
         let origin = song.editor_origin_beat(key);

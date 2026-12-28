@@ -22,6 +22,9 @@ pub struct SelectionState {
     /// 「レーン」 は面ごとに読み替える — アレンジャーはトラック行 /
     /// オートメーションレーン行、 ピアノロールは鍵盤行、 オーディオエディタは波形行。
     pub time: Option<common::model::TimeSelection>,
+    /// 直接クリックして選んだ、クリップの窓の外に隠れたノート。隠れたノートは範囲に入っていても選ばれず
+    /// (`AppData::selected_notes`)、これだけが例外。範囲を選び直すと外れる。
+    pub hidden_note: Option<crate::note_ops::NoteKey>,
     /// ピアノロールに開いているクリップ。session-only (保存しない・カメラのショットにも入れない)。
     pub opened: PianorollOpened,
     /// ランチャー (セッション) のセル選択。 **グリッドに時間軸が無いので範囲では

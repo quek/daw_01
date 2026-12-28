@@ -111,6 +111,7 @@ impl AppData {
     /// 選択されているノート。 **範囲からの導出**。
     ///
     /// 並びは表示順 ([`Self::shown_pianoroll_clips`]) × content の中の並び順。最後の 1 つがアンカー。
+    /// 隠れたノートは、直接クリックした 1 つ (`SelectionState::hidden_note`) だけが入る。
     pub(crate) fn selected_notes(&self) -> impl Iterator<Item = NoteRef<'_>> {
         // 鍵盤行 1 本 = 1 bit (pitch)。行の集合をクリップごとに 1 回だけまとめ、ノートごとの線形探索をしない。
         let pitch_bit = |pitch: u8| 1u128.checked_shl(u32::from(pitch)).unwrap_or(0);
@@ -128,6 +129,7 @@ impl AppData {
         let song = self.cur.song_doc.song();
         let picked = move |n: &NoteRef<'_>, pitches: u128| {
             pitches & pitch_bit(n.note.pitch) != 0
+                && self.is_note_workable(n)
                 && sel.is_some_and(|sel| sel.intersects(n.origin + n.note.start_beat, n.note.duration_beats))
         };
         shown
@@ -147,19 +149,47 @@ impl AppData {
         self.selected_notes().map(|n| n.key).collect()
     }
 
-    /// ピアノロールに出ている全部のノート。並びは [`Self::selected_notes`] と同じ。
+    /// 操作が効くノートか = 隠れていないか、直接クリックして選んである隠れたノート。編集の取り消しなどでノートか範囲だけが
+    /// 動くと選択から外れるので、覚えた住所だけでなく、いまの範囲に入っているかも見る。
+    pub(crate) fn is_note_workable(&self, n: &NoteRef<'_>) -> bool {
+        !n.is_hidden()
+            || self.cur.selection.hidden_note == Some(n.key)
+                && self.cur.selection.time.as_ref().is_some_and(|sel| {
+                    sel.has_lane(LaneRef::KeyTrack { clip: n.key.clip, pitch: n.note.pitch })
+                        && sel.intersects(n.origin + n.note.start_beat, n.note.duration_beats)
+                })
+    }
+
+    /// `keys` を選んだとき、その中の隠れたノートの最後の 1 つを、選んだままにする例外として覚える。
+    pub(super) fn hold_hidden_note(&mut self, keys: &[NoteKey]) {
+        let mut lookup = NoteLookup::new(self.cur.song_doc.song());
+        self.cur.selection.hidden_note =
+            keys.iter().rev().copied().find(|&key| lookup.get(key).is_some_and(|n| n.is_hidden()));
+    }
+
+    /// ピアノロールに出ている、鳴る全部のノート。並びは [`Self::selected_notes`] と同じ。
     pub(crate) fn shown_notes(&self) -> impl Iterator<Item = NoteRef<'_>> {
         let song = self.cur.song_doc.song();
-        self.shown_pianoroll_clips().into_iter().flat_map(|key| NoteRef::in_clip(song, key))
+        let notes = self.shown_pianoroll_clips().into_iter().flat_map(|key| NoteRef::in_clip(song, key));
+        notes.filter(|n| !n.is_hidden())
     }
 
     /// ノート選択を差し替える = **範囲を張り直す** ([`range_covering`])。消えたノートは飛ばす。
-    /// 選ぶノートが無ければ選択解除 (クリップは開いたまま、[`Self::set_note_range`])。
+    /// 選ぶノートが無ければ選択解除 (クリップは開いたまま、[`Self::set_note_range`])。編集で窓の外へ出たノートは、
+    /// それが鳴るクリップの側で選ぶ。鳴るクリップが出ていないノートは、最後の 1 つだけ選べる。
     pub(crate) fn set_note_selection(&mut self, keys: &[NoteKey]) {
         let song = self.cur.song_doc.song();
+        let homes = self.note_homes(&self.shown_pianoroll_clips());
         let mut lookup = NoteLookup::new(song);
-        let next = range_covering(song, keys.iter().filter_map(|&k| lookup.get(k)));
+        let mut notes: Vec<NoteRef<'_>> = Vec::with_capacity(keys.len());
+        for &key in keys {
+            let Some(n) = lookup.get(key) else { continue };
+            notes.extend(lookup.get(homes.of(&n)));
+        }
+        let keys: Vec<NoteKey> = notes.iter().map(|n| n.key).collect();
+        let next = range_covering(song, notes.into_iter());
         self.set_note_range(next);
+        self.hold_hidden_note(&keys);
     }
 
     /// 編集 `edit` の間、選んでいるノートを選んだままにする (ノートの位置や音程を書き換える操作の共通の口)。
@@ -209,14 +239,19 @@ impl AppData {
         let Some(next) = range_covering(song, found.into_iter()) else {
             return;
         };
+        // 広げる前に見る (広げた範囲に、もう選んでいない隠れたノートが入ることがある)。
+        let mut hidden: Vec<NoteKey> = self.selected_notes().filter(NoteRef::is_hidden).map(|n| n.key).collect();
         self.cur.peph.pianoroll_focus_clip = Some(key.clip);
         if additive && let Some(sel) = self.cur.selection.time.as_mut().filter(|sel| is_note_range(sel)) {
             sel.extend(next.start_beat, next.end_beat, next.lanes);
             self.open_selected_note_clips();
             self.drop_cell_selection_if_arrangement();
             self.follow_edited_time_selection();
+            hidden.push(key);
+            self.hold_hidden_note(&hidden);
         } else {
             self.set_note_range(Some(next));
+            self.hold_hidden_note(&[key]);
         }
     }
 
@@ -375,6 +410,111 @@ mod tests {
         app.handle_event(AppEvent::SetClipSelection(clips.clone()));
         assert_eq!(app.shown_pianoroll_clips(), clips, "前提: 全部出ている");
         (app, clips)
+    }
+
+    const HIDDEN: (u32, f64, u8) = (1, 0.0, 60);
+
+    /// 頭を 2 拍詰めたクリップ (窓は中身の 2..8)。隠れた長いノート 1 (0..8) と、鳴るノート 2 (3..4)。
+    fn app_with_a_hidden_note() -> (AppData, ClipKey) {
+        let (mut app, clips) = app_with_tracks(&[&[(0.0, 8.0, 60), (3.0, 1.0, 62)]]);
+        app.edit_song(|song| {
+            let clip = &mut song.tracks[0].clips[0];
+            (clip.start_beat, clip.length_beats, clip.content_offset_beats) = (2.0, 6.0, 2.0);
+        });
+        app.handle_event(AppEvent::SetClipSelection(clips.clone()));
+        (app, clips[0])
+    }
+
+    fn notes_in(app: &AppData, clip: ClipKey) -> Vec<(u32, f64, u8)> {
+        app.notes_of(clip).iter().map(|n| (n.id, n.start_beat, n.pitch)).collect()
+    }
+
+    /// 隠れたノートには、全選択・範囲・E・音階へ寄せる、のどれも効かない。
+    #[test]
+    fn 隠れたノートには選ぶ操作もまとめての操作も効かない() {
+        let (mut app, clip) = app_with_a_hidden_note();
+        app.select_all_pianoroll(None);
+        assert_eq!(app.selected_note_ids(), vec![NoteKey { clip, note: 2 }]);
+        app.delete_current_surface(true);
+        assert_eq!(notes_in(&app, clip), vec![HIDDEN], "全選択して消す");
+        app.select_all_pianoroll(Some(60));
+        app.delete_current_surface(true);
+        assert_eq!(notes_in(&app, clip), vec![HIDDEN], "隠れたノートしか無いクリップで全選択して消す");
+
+        // 尻が窓に掛かっている所を、鍵盤の行ごと範囲で囲む。
+        let (mut app, clip) = app_with_a_hidden_note();
+        app.set_pianoroll_rect_selection(1.0, 6.0, 60, 60);
+        app.delete_current_surface(true);
+        assert_eq!(notes_in(&app, clip), vec![HIDDEN, (2, 3.0, 62)], "範囲で囲んで消す");
+
+        app.handle_event(AppEvent::ClearNoteSelection);
+        app.split_notes(crate::event_split::SplitAt::Grid);
+        assert_eq!(app.notes_of(clip)[0].duration_beats, 8.0, "何も選ばずに割る");
+
+        app.edit_song(|song| {
+            song.scale_changes = vec![ScaleChange { beat: 0.0, root: 11, scale: Scale::Major }];
+        });
+        app.handle_event(AppEvent::QuantizePitchesToScale(QuantizePitchTarget::SelectedClipAllNotes));
+        let pitches: Vec<u8> = app.notes_of(clip).iter().map(|n| n.pitch).collect();
+        assert!(pitches[0] == 60 && pitches[1] != 62, "鳴るノートだけ寄る: {pitches:?}");
+    }
+
+    /// 割った片方だけを開いて全部消しても、もう片方で鳴るノートは残る。
+    #[test]
+    fn 割った片方の全選択と削除はもう片方のノートを消さない() {
+        let (mut app, clips) = app_with_tracks(&[&[(1.0, 1.0, 60), (5.0, 1.0, 60)]]);
+        app.edit_song(|song| {
+            let clips = &mut song.tracks[0].clips;
+            clips[0].length_beats = 4.0;
+            clips.push(Clip { id: 2, start_beat: 4.0, content_offset_beats: 4.0, ..clips[0].clone() });
+        });
+        app.handle_event(AppEvent::SetClipSelection(clips.clone()));
+        app.select_all_pianoroll(None);
+        app.delete_current_surface(true);
+        assert_eq!(notes_in(&app, clips[0]), vec![(2, 5.0, 60)]);
+    }
+
+    /// 直接クリックした隠れたノートだけは選べて、続けて編集できる。別のノートを選べば外れる。
+    #[test]
+    fn 直接クリックした隠れたノートだけは編集できる() {
+        let (mut app, clip) = app_with_a_hidden_note();
+        let key = |note| NoteKey { clip, note };
+        app.handle_event(AppEvent::SelectNote { note: key(1), additive: false });
+        assert_eq!(app.selected_note_ids(), vec![key(1)]);
+        for _ in 0..2 {
+            app.handle_event(AppEvent::NudgeSelectedNotePitch { octave: false, steps: -1 });
+        }
+        assert_eq!(notes_in(&app, clip)[0], (1, 0.0, 58));
+        // 取り消すと、ノートだけが範囲の外へ戻る。
+        app.handle_event(AppEvent::Undo);
+        let first = app.notes_of(clip)[0].pitch;
+        assert_eq!((first, app.selected_note_ids()), (60, vec![]), "前提: 選択から外れる");
+        let works = |n: crate::note_ops::NoteRef<'_>| app.is_note_workable(&n);
+        let at = crate::note_ops::NoteRef::in_clip(app.cur.song_doc.song(), clip).map(works).collect::<Vec<_>>();
+        assert_eq!(at, vec![false, true], "選択から外れたら効かない");
+
+        app.handle_event(AppEvent::SelectNote { note: key(1), additive: false });
+        app.select_all_pianoroll(None);
+        assert_eq!(app.selected_note_ids(), vec![key(2)]);
+        let sel = app.cur.selection.time.clone().expect("範囲");
+        assert_eq!((sel.start_beat, sel.end_beat), (3.0, 4.0), "範囲も隠れたノートまで広げない");
+    }
+
+    /// 隠れたノートを複製した後に別のノートを足しても、元の隠れたノートは選び直されない。
+    #[test]
+    fn 複製した後に足しても元の隠れたノートは選ばれない() {
+        let (mut app, clips) = app_with_tracks(&[&[(1.0, 2.0, 60), (3.0, 1.0, 60)]]);
+        let clip = clips[0];
+        app.edit_song(|song| {
+            let clip = &mut song.tracks[0].clips[0];
+            (clip.start_beat, clip.length_beats, clip.content_offset_beats) = (2.0, 14.0, 2.0);
+        });
+        app.handle_event(AppEvent::SetClipSelection(clips));
+        let key = |note| NoteKey { clip, note };
+        app.handle_event(AppEvent::SelectNote { note: key(1), additive: false });
+        app.handle_event(AppEvent::DuplicateSelectedNotes);
+        app.handle_event(AppEvent::SelectNote { note: key(2), additive: true });
+        assert!(!app.selected_note_ids().contains(&key(1)), "{:?}", app.selected_note_ids());
     }
 
     /// 257 個以上のクリップを並べて出しても、編集は選んだノートのクリップにだけ効く (以前は 257 個目から先頭のクリップへ

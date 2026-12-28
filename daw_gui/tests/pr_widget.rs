@@ -400,6 +400,50 @@ fn 開いているクリップが減っても戻っても画面は動かない()
     assert_eq!(shown(&mut app), (keys, view));
 }
 
+/// 頭を 2 拍詰めたクリップ (窓は 2..8) を開く。隠れたノート 1 (0..8、高さ 60) と、鳴るノート 2 (5..6、高さ 60)。
+/// 中身の 0 拍は曲の 4 拍。
+fn app_with_a_hidden_note() -> AppData {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 0.0, 8.0, 100), mk_note(60, 5.0, 1.0, 100)]);
+    app.edit_song(|song| {
+        let clip = &mut song.tracks[0].clips[0];
+        (clip.start_beat, clip.length_beats, clip.content_offset_beats) = (6.0, 6.0, 2.0);
+    });
+    app.handle_event(AppEvent::SelectClip { target: ClipKey { track_id: 1, clip_id: 10 }, additive: false });
+    app
+}
+
+/// 右ドラッグ・下の段・ポインタの下に効くキーは、隠れたノートに触らない。直接クリックして選んだものには効く。
+#[test]
+fn 隠れたノートには右ドラッグも下の段も効かない() {
+    let mut app = app_with_a_hidden_note();
+    let mut host = UiHost::<AppData>::no_redraw();
+    drive_pointer(&mut host, &mut app, PointerFrame::default());
+    let left = app.cur.song_doc.song().editor_origin_beat(ClipKey { track_id: 1, clip_id: 10 })
+        + f64::from(app.piano_roll_view_state().scroll_beat);
+    let x = |beat: f64| beat_x(4.0 + beat - left);
+    let y = pitch_y(60);
+
+    // 隠れたノートの尻の上に置いても、E・Q の相手にならない。
+    drive_pointer(&mut host, &mut app, hold(x(3.0), y, no_mods()));
+    drive_pointer(&mut host, &mut app, PointerFrame { pos: Some((x(3.0), y)), ..PointerFrame::default() });
+    assert_eq!(app.cur.peph.pianoroll_hover_note, None);
+
+    let sweep = |host: &mut UiHost<AppData>, app: &mut AppData| {
+        drive_pointer(host, app, right_press(x(2.5), y));
+        drive_pointer(host, app, right_hold(x(7.0), y));
+        drive_pointer(host, app, right_release(x(7.0), y));
+    };
+    sweep(&mut host, &mut app);
+    let ids = |app: &AppData| clip_notes(app, 1, 10).iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(ids(&app), vec![1], "通った鳴るノートだけが消える");
+
+    app.handle_event(AppEvent::SelectNote { note: note_key(1), additive: false });
+    drive_pointer(&mut host, &mut app, PointerFrame::default());
+    sweep(&mut host, &mut app);
+    assert!(ids(&app).is_empty(), "選んだ隠れたノートは消せる");
+}
+
 /// 送られた試聴の `(on か, track, 鍵盤)`。
 fn previews(rx: &mut UnboundedReceiver<AudioCommand>) -> Vec<(bool, u32, u8)> {
     std::iter::from_fn(|| rx.try_recv().ok())

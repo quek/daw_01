@@ -61,7 +61,7 @@ impl ChordTrackEvent {
     }
 }
 
-/// 「鳴る音で確定」の対象 1 クリップ。`note_ids` (そのクリップの content の `Note::id`) が空ならノート全部、
+/// 「鳴る音で確定」の対象 1 クリップ。`note_ids` (そのクリップの content の `Note::id`) が空なら鳴るノート全部、
 /// 空でなければそのノートだけ (ピアノロールの選択)。id は content ごとの採番なのでクリップごとに持つ。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FreezeTarget {
