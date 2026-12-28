@@ -370,9 +370,9 @@ impl AppData {
         self.event_depth += 1;
         self.handle_event_nested(event);
         self.event_depth -= 1;
-        // どのタブへ配った event でも、元のタブへ戻った後に 1 回だけ。訪問中に回すと、聞く相手のタブを前に出しても訪問の
-        // 終わりに元のタブへ戻され、別の曲の上で聞くことになる。
-        if self.event_depth == 0 && !self.shutdown.is_shutting_down() {
+        // どのタブへ配った event でも、元のタブへ戻った後に 1 回だけ。訪問中 (`Self::release` など、訪ねた先で event を出す
+        // ものを含む) に回すと、聞く相手のタブを前に出しても訪問の終わりに元のタブへ戻され、別の曲の上で聞くことになる。
+        if self.event_depth == 0 && self.tabs.visiting_from.is_none() && !self.shutdown.is_shutting_down() {
             self.resume_guards_after_takes();
         }
     }

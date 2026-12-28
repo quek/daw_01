@@ -780,6 +780,9 @@ fn the_question_after_the_limit_is_shown_over_its_own_tab() {
     b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
     assert!(!b.asks() && b.app.pk() == waiting);
     b.expire();
+    // event を通らずに訪ねたタブの中では、まだ聞かない (押していた鍵盤などの後始末、`AppData::release`)。
+    b.app.release(crate::state::HeldPress::note(other, 60, false));
+    assert!(!b.asks() && b.app.pk() == waiting, "{}", b.status());
     let result = Err("x".to_string());
     b.app.handle_event(AppEvent::ExportFinished { project: other, result });
     assert!(b.asks(), "{}", b.status());
