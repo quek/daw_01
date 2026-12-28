@@ -329,6 +329,8 @@ impl AppData {
         self.end_param_recordings();
         self.send_audio(AudioCommand::Stop { project: self.pk() });
         self.close_recording_session();
+        // 走り出す前に止めたら、止まったという観測は来ない。
+        self.cur.recording.ended_by_render &= self.cur.transport.is_playing;
     }
 
     /// engine が止まったことを観測したときの後始末 (r.md #51)。
@@ -342,6 +344,7 @@ impl AppData {
         // (旧実装は stop() が録音フラグに触れず、停止後も Rec が点灯したまま
         // 凍ったプレイヘッドへノートが積み上がっていた)。
         self.close_recording_session();
+        self.cur.recording.ended_by_render = false;
         self.update_param_recordings();
     }
 

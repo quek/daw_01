@@ -908,3 +908,64 @@ fn 描き始めると_ほかのタブの録音も終える() {
         assert!(!app.ui_ephemeral.status_message.contains("録音を終えました"), "{what}");
     }
 }
+
+/// engine が走り出したと知らせる前に焼き始めても、その後の再生で弾いた音をステップ入力に回さない。止めた後は、いつもどおりステップ
+/// 入力になる。音の読み込み待ちでまだ始まっていない録音は、再生ごとやめる (録音なしの再生だけが後から走り出さない)。
+#[test]
+fn 走り出す前に焼き始めても_弾いた音をステップ入力に回さない() {
+    use common::model::{AudioContent, AudioEvent, Clip, ClipContent, ClipKey};
+    use common::protocol::AudioEvent as Reply;
+
+    for waiting in [true, false] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut audio_rx, _p) = build_app();
+        app.cur.song_doc.file_path = Some(dir.path().join("proj.daw"));
+        let track_id = arm_first_track(&mut app);
+        let clips = app.edit_song(|song| {
+            let event = AudioEvent { id: 1, event_length_beats: 2.0, ..AudioEvent::default() };
+            let audio = ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 });
+            [audio, ClipContent::Midi(Default::default())].map(|content| {
+                let content_id = song.alloc_content(content, "音".into());
+                let start_beat = f64::from(content_id) * 8.0;
+                let clip_id = song.place_clip(track_id, Clip { start_beat, length_beats: 2.0, content_id, ..Clip::default() }).unwrap();
+                ClipKey { track_id, clip_id }
+            })
+        });
+        let [audio, midi] = clips.expect("clips");
+        app.handle_event(AppEvent::SetClipSelection(vec![midi]));
+        let staging = waiting.then(|| std::sync::Arc::new(std::sync::Mutex::new(daw_gui::app_types::AssetDecodeStaging { audio_remaining: 1, ..Default::default() })));
+        app.cur.media.asset_decode = staging;
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        assert_eq!((app.cur.recording.requested, app.cur.transport.pending_play.is_some()), (true, waiting), "前提");
+        app.handle_event(AppEvent::BounceClipInPlace(audio));
+        let sent = drain(&mut audio_rx);
+        let Some(AudioCommand::BounceClipFxOnline { path, source_track, source_clip, .. }) =
+            sent.into_iter().find(|m| matches!(m, AudioCommand::BounceClipFxOnline { .. }))
+        else {
+            panic!("焼けない: {}", app.ui_ephemeral.status_message);
+        };
+        tick(&mut app, false, false, 0);
+        let error = Some("焼けない".to_string());
+        app.handle_event(AppEvent::Audio(Reply::BounceClipFxComplete { project: app.pk(), path, source_track, source_clip, error, frames: 0 }));
+        drain(&mut audio_rx);
+        app.cur.media.asset_decode = None;
+        tick(&mut app, false, false, 0);
+        assert!(!drain(&mut audio_rx).iter().any(|m| matches!(m, AudioCommand::Play { .. })), "読み込みが済んでも走り出さない");
+        assert!(app.ui_ephemeral.status_message.contains("録音を終えました"), "{}", app.ui_ephemeral.status_message);
+        if waiting {
+            continue;
+        }
+
+        let play_note = |app: &mut AppData| {
+            app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 });
+            app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 64 });
+            let song = app.cur.song_doc.song();
+            song.clip_notes(song.clip_by_key(midi).unwrap()).len()
+        };
+        tick(&mut app, true, false, 0);
+        assert_eq!(play_note(&mut app), 0, "再生の間");
+        app.handle_event(AppEvent::Stop);
+        tick(&mut app, false, false, 0);
+        assert_eq!(play_note(&mut app), 1, "止めた後");
+    }
+}
