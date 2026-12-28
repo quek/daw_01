@@ -657,7 +657,8 @@ impl PluginHost {
         // Defensive dedup against picker double-fire / 同プロジェクト 2 度目
         // LoadSong: 同じ plugin id が既にこの device に居るなら reload せず、
         // ただし daw_gui の `pending_plugin_loads` を解放するため
-        // `SlotPluginLoaded` は必ず再 emit する (generation echo 付き)。
+        // `SlotPluginLoaded` は必ず再 emit する (generation echo 付き)。遅れも言い直す: 起こし直した daw_audio
+        // (オーディオデバイスの切り替え / crash) は何も知らない。param の一覧と鍵盤の名前は daw_gui が持ち続けている。
         if let Some(rec) = self.instances.get_mut(&device)
             && rec.requested_id == plugin_id
         {
@@ -680,6 +681,7 @@ impl PluginHost {
                 generation,
             };
             self.emit(evt);
+            self.requery_latency_and_emit(device);
             return;
         }
 

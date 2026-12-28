@@ -1460,7 +1460,7 @@ pub enum PluginEvent {
     /// [`Self::SlotPluginShmemReleased`] が担う (SSoT — 二重に送らない)。
     SlotPluginUnloaded { device: DeviceAddr },
     /// Plugin が報告した自身の processing latency (samples 単位)。 activate
-    /// 直後、および restart / reinit 完了直後に発火。 daw_gui は
+    /// 直後、restart / reinit 完了直後、載ったままの plugin への `SetSlotPlugin` で発火。 daw_gui は
     /// これを [`AudioCommand::SetDeviceLatency`] としてそのまま engine へ中継し、
     /// engine が PDC を再計算する (集計も保存もしない — r.md #9)。
     PluginLatencyChanged { device: DeviceAddr, samples: u32, from_song: bool },
