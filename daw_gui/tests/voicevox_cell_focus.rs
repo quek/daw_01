@@ -235,6 +235,8 @@ fn sung_pitches(msgs: &[PluginCommand]) -> Vec<(u32, u8)> {
 #[test]
 fn 移調した歌は移調した音程で合成し_焼いている間だけ書いた音で頼む() {
     let (mut app, mut rx) = app_with_vocal_cell();
+    let dir = tempfile::tempdir().expect("tempdir");
+    app.cur.song_doc.file_path = Some(dir.path().join("proj.daw"));
     app.handle_event(AppEvent::SetSongTranspose(3));
     app.sync_vocal_metadata();
     assert_eq!(sung_pitches(&drain(&mut rx)), vec![(1, 63), (2, 63)]);
@@ -253,6 +255,61 @@ fn 移調した歌は移調した音程で合成し_焼いている間だけ書�
     app.cur.pipc.pending_vocal_synth_bounce = None;
     app.sync_vocal_metadata();
     assert_eq!(sung_pitches(&drain(&mut rx)), vec![(1, 55), (2, 63)], "焼き終えたら移調込みへ戻す");
+}
+
+/// 歌を録っている最中にそのクリップを焼くと、録音を終えてから合成を頼む — 押したままの音も、そこまでの長さで歌う。合成を待つ
+/// 間に録り足したら、録り終えた曲で合成からやり直す。焼けないなら録音は続く。
+#[test]
+fn 録っている歌を焼くと_録り終えた長さで合成を頼む() {
+    let (mut app, mut rx) = app_with_vocal_cell();
+    let tick = |app: &mut AppData, beat: f64| {
+        let (project, samples) = (app.pk(), (beat * 24_000.0) as u64);
+        app.handle_event(AppEvent::Tick { project, samples, beat, preroll: 0, playing: true, recording_live: true });
+    };
+    app.handle_event(AppEvent::ToggleTrackArmed(1));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    tick(&mut app, 1.0);
+    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 });
+    tick(&mut app, 3.0);
+    drain(&mut rx);
+    let bounce = |app: &mut AppData| app.handle_event(AppEvent::BounceClipInPlace(common::model::ClipKey { track_id: 1, clip_id: 1 }));
+    let sung = |msgs: &[PluginCommand], pitch: u8| {
+        let entries = msgs.iter().rev().find_map(|m| match m {
+            PluginCommand::SetBuiltinPluginNoteMetadata { entries, .. } => Some(entries),
+            _ => None,
+        })?;
+        entries.iter().find(|e| e.clip_id == 1 && e.pitch == pitch).map(|e| e.duration_beats)
+    };
+
+    bounce(&mut app);
+    assert!(app.cur.pipc.pending_vocal_synth_bounce.is_none(), "置き場が無いので断る: {}", app.ui_ephemeral.status_message);
+    assert!(app.cur.recording.requested, "断られたら録音は続く");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    app.cur.song_doc.file_path = Some(dir.path().join("proj.daw"));
+    bounce(&mut app);
+    assert!(app.cur.pipc.pending_vocal_synth_bounce.is_some(), "前提: 歌唱の合成待ちに入った");
+    assert!(!app.cur.recording.requested);
+    let msgs = drain(&mut rx);
+    assert_eq!(sung(&msgs, 64), Some(2.0), "{msgs:?}");
+    assert!(app.ui_ephemeral.status_message.contains("録音を終えました"), "{}", app.ui_ephemeral.status_message);
+
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    tick(&mut app, 4.0);
+    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 67, velocity: 100 });
+    tick(&mut app, 5.5);
+    let ready = |app: &AppData| {
+        let device = common::protocol::DeviceAddr { project: app.pk(), device_id: 5 };
+        AppEvent::Plugin(common::protocol::PluginEvent::VocalSynthReady { device, request: app.cur.pipc.vocal_synth_request, finished: true })
+    };
+    let done = ready(&app);
+    app.handle_event(done);
+    assert!(app.cur.pipc.pending_clip_fx_bounce.is_none(), "録り足した歌の合成を待たずに焼いた");
+    assert!(app.cur.pipc.pending_vocal_synth_bounce.is_some() && !app.cur.recording.requested, "合成からやり直す");
+    assert_eq!(sung(&drain(&mut rx), 67), Some(1.5));
+    let done = ready(&app);
+    app.handle_event(done);
+    assert!(app.cur.pipc.pending_clip_fx_bounce.is_some(), "焼き始める: {}", app.ui_ephemeral.status_message);
 }
 
 // ---------------------------------------------------------------------------

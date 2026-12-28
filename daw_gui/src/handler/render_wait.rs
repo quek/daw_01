@@ -174,10 +174,12 @@ impl AppData {
         let Some(render) = self.cur.transport.pending_render.take_if(|r| which(r)) else {
             return false;
         };
+        let ended_recording = self.cur.pipc.bounce_batch.as_ref().is_some_and(|b| b.ended_recording);
         if matches!(render, PendingRender::Bounce { .. }) {
             self.abort_bounce();
         }
-        self.ui_ephemeral.status_message = format!("{}をキャンセルしました", render.name());
+        self.ui_ephemeral.status_message =
+            format!("{}をキャンセルしました{}", render.name(), super::bounce_batch::ended_recording_note(ended_recording));
         true
     }
 

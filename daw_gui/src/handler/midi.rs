@@ -420,6 +420,9 @@ impl AppData {
     /// 窓の終わりまで来たときは、窓の頭から。書く位置とモニターの寄せる位置 (`AppData::live_input_landing`) が同じこれを
     /// 通す (戻し方をずらさない)。
     pub(crate) fn step_input_cursor(&self) -> Option<(crate::app::ClipKey, f64)> {
+        if self.cur.recording.ended_by_bake {
+            return None;
+        }
         let target = self.selected_clip_ref()?;
         let (start, end) = self.cur.song_doc.song().clip_by_key(target)?.content_window();
         let next = self.cur.recording.step_cursor.filter(|(key, _)| *key == target).map(|(_, beat)| beat);
@@ -711,6 +714,7 @@ impl AppData {
         // `start_transport` を通るので、あちらの 1 箇所で畳まれる。パンチイン
         // (既に走っている transport に乗る) では畳まないのが正しい。
         self.cur.recording.requested = true;
+        self.cur.recording.ended_by_bake = false;
         // 録音 take 全体を 1 undo step に bracket する (r.md #51)。 これが無いと
         // note-on / note-off の song 編集が別々の step になり、8 音録ると
         // Ctrl+Z を 16 回押すことになる。 take の最中に触ったツマミ / 数値欄 / 色の bracket は take の step に入る。
@@ -753,7 +757,7 @@ impl AppData {
         Some(remaining.div_ceil(per_bar).clamp(1, bars))
     }
 
-    /// 録音セッションを閉じる (r.md #51)。 パンチアウト・停止・書き出し・
+    /// 録音セッションを閉じる (r.md #51)。 パンチアウト・停止・書き出し・焼き込み (Bounce / Glue) の始まり・
     /// 曲の入れ替え・子プロセス crash の **共通の出口**で、冪等。
     ///
     /// トランスポートは止めない — パンチアウトは再生を続けるのが参照 DAW 共通の
@@ -764,6 +768,8 @@ impl AppData {
         }
         self.cur.recording.requested = false;
         self.cur.recording.live = false;
+        // 読み込み待ちで預かった再生は、録音なしで走らせる (残すと、Rec が消えたまま後から録音が始まる)。
+        self.cur.transport.pending_play_record = None;
         // 押しっぱなしのノートは、ここで長さを確定する。放置すると仮の長さ
         // (0.05 拍) のまま残り、録り終わりの音だけ極端に短くなる。
         let playhead = self.cur.transport.playhead_beat.unwrap_or(0.0);

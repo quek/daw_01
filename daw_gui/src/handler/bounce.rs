@@ -27,6 +27,17 @@ impl AppData {
         self.reserve_wav_path(crate::media_dest::MediaPool::Bounce, "Bounce", clip_name, "bounce", infix)
     }
 
+    /// `pool` の置き場と、そのフォルダ (無ければ作る)。使えなければ理由を status に出して `None`。
+    fn wav_dir(&mut self, pool: crate::media_dest::MediaPool, what: &str) -> Option<(crate::media_dest::MediaDest, PathBuf)> {
+        let dest = self.media_dest(pool, what)?;
+        let dir = dest.dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.ui_ephemeral.status_message = format!("{what}: {} 作成失敗: {e}", dir.display());
+            return None;
+        }
+        Some((dest, dir))
+    }
+
     /// engine に書かせる WAV の置き先を `pool` に 1 つ予約する ([`Self::bounce_output_path`] の本体。
     /// 録音 (r.md #156) も使う)。名前は `<name をサニタイズ><infix>_<ts>.wav` で、`name` が空なら `fallback`。
     /// `what` は失敗を status に出すときの見出し。
@@ -43,7 +54,7 @@ impl AppData {
             .map(|d| d.as_millis() as u64 % 100_000_000)
             .unwrap_or(0);
         let safe_name = crate::import_audio::sanitize_stem(name, fallback);
-        let dest = self.media_dest(pool, what)?;
+        let (dest, dir) = self.wav_dir(pool, what)?;
         // **空ファイルを作って名前を予約する。** `exists()` を見るだけでは足りない —
         // Glue は render を 1 本も走らせる前に全 job の path を採番するので、
         // まだ誰もファイルを書いていない時点で同じ名前を 2 回返してしまう。
@@ -70,20 +81,55 @@ impl AppData {
                 }
             }
         };
-        let dir = dest.dir();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.ui_ephemeral.status_message = format!("{what}: {} 作成失敗: {e}", dir.display());
-            return None;
-        }
         let filename = unique_in(&dir);
         Some((dir.join(&filename), dest.audio_path(&filename)))
     }
 
-    /// 焼く間は編集を受けず、engine は対象だけにした song を持つ。その前に、録っているつまみを録り終えて engine へ
+    /// 焼く間は編集を受けず、engine は対象だけにした song を持つ。その前に、録音と、録っているつまみを録り終えて engine へ
     /// 送っておく (残すと、フレーム末の [`Self::flush_song_sync`] が曲全体を送り直し、焼いている song を上書きする)。
-    pub(crate) fn settle_song_before_bake(&mut self) {
+    /// 断る理由を全部確かめた後に呼ぶ。録音を終えたら `true`。
+    pub(crate) fn settle_song_before_bake(&mut self) -> bool {
+        let ended = self.end_recording_for_bake();
         self.end_param_recordings();
         self.flush_song_sync();
+        ended
+    }
+
+    /// 焼き始めるので録音を終える (再生は続く)。焼く間は曲を編集できず、離した鍵の長さを書けないので、押したままの音は
+    /// ここまでの長さで残す (2026-12-28 ユーザー決定)。録音していたら `true`。
+    pub(crate) fn end_recording_for_bake(&mut self) -> bool {
+        let recording = self.cur.recording.requested;
+        self.close_recording_session();
+        self.cur.recording.ended_by_bake |= recording && self.cur.transport.is_playing;
+        recording
+    }
+
+    /// 歌唱トラックで、載っている builtin VOICEVOX の device id (合成を待ってから焼く)。
+    fn vocal_synth_device(&self, target: ClipKey) -> Option<u64> {
+        let track = self.cur.song_doc.song().track_by_id(target.track_id)?;
+        track.is_voicevox_vocal().then(|| self.vocal_builtin_plugin_id(track)).flatten()
+    }
+
+    /// クリップ `target` を焼けるか。`Err` = 焼けない理由。
+    fn check_bounceable(&self, target: ClipKey) -> Result<(), String> {
+        let song = self.cur.song_doc.song();
+        let Some(clip) = song.clip_by_key(target) else {
+            return Err("Bounce: 対象クリップが消えました".into());
+        };
+        // r.md #131: 無効なトラックは実行系に居ない (plugin も host から降りている) ので焼けない。焼くと無音 /
+        // 素通しの音でクリップを置き換えてしまう。
+        if !song.track_effectively_enabled(target.track_id) {
+            return Err("Bounce: 無効なトラックは焼けません (有効にしてから)".into());
+        }
+        // bounce 可能なのは Audio / Midi (= 歌唱含む) のみ。Automation/Video/Image/Text は対象外。
+        use common::model::ClipContent;
+        if !matches!(song.clip_contents.get(&clip.content_id), Some(ClipContent::Midi(_) | ClipContent::Audio(_))) {
+            return Err("Bounce: audio / MIDI / 歌唱クリップのみ対象です".into());
+        }
+        if clip.start_beat + clip.length_beats <= clip.start_beat.max(0.0) {
+            return Err("Bounce: clip 長が 0 です".into());
+        }
+        Ok(())
     }
 
     /// クリップ 1 つの offline render を始める。対象のトラックだけにした song
@@ -102,43 +148,50 @@ impl AppData {
             self.defer_render(PendingRender::Bounce { target });
             return Ok(());
         }
+        // 合成を待つ間に録り始めた歌は、録り終えた曲で合成からやり直す (待っていた合成には入っていない)。
+        if self.cur.recording.requested && self.vocal_synth_device(target).is_some() {
+            return self.request_bounce(target);
+        }
         let Some(mode) = self.cur.pipc.bounce_batch.as_ref().map(|b| b.mode) else {
             return Err("Bounce: 中止されました".into());
         };
-        self.settle_song_before_bake();
+        self.check_bounceable(target)?;
+        let song = self.cur.song_doc.song();
+        let clip_name = song.clip_by_key(target).map(|c| song.content_name(c.content_id).to_string()).unwrap_or_default();
+        let infix = match mode {
+            BounceMode::InPlace => "",
+            BounceMode::WithFx => "_fx",
+        };
+        let Some((out_path, source_path)) = self.bounce_output_path(&clip_name, infix) else {
+            return Err(self.ui_ephemeral.status_message.clone());
+        };
+        // ここから先は断らない (断ると、焼かないのに録音だけが終わる)。焼くのは録り終えた曲。
+        let ended = self.settle_song_before_bake();
+        if let Some(batch) = self.cur.pipc.bounce_batch.as_mut() {
+            batch.ended_recording |= ended;
+        }
         let song = self.cur.song_doc.song();
         let (Some(clip), Some(isolated)) = (song.clip_by_key(target).cloned(), song.isolated_clip(target)) else {
             return Err("Bounce: 対象クリップが消えました".into());
         };
-        let clip_name = song.content_name(clip.content_id).to_string();
-        // bounce 可能なのは Audio / Midi (= 歌唱含む) のみ。Automation/Video/Image/Text は対象外。
-        let content = match song.clip_contents.get(&clip.content_id) {
-            Some(c @ (common::model::ClipContent::Midi(_) | common::model::ClipContent::Audio(_))) => c.clone(),
-            _ => return Err("Bounce: audio / MIDI / 歌唱クリップのみ対象です".into()),
-        };
+        let content = song.clip_contents.get(&clip.content_id).cloned().unwrap_or_default();
         // r.md #54: 範囲は **拍のまま** engine へ送る (拍→サンプル換算は
         // `beats_to_samples` = tempo automation を積分する SSoT 一本)。定数 BPM で
         // ここで換算していた旧形は、テンポカーブのある曲で bounce した WAV の
         // 長さが clip 長とずれた。
         let start_beat = clip.start_beat.max(0.0);
         let end_beat = clip.start_beat + clip.length_beats;
-        if end_beat <= start_beat {
-            return Err("Bounce: clip 長が 0 です".into());
-        }
         // In Place は元のクリップを置き換える = 焼いた音が再生時にトラックの fx / フェーダーをもう一度通るので、
         // 素材の音だけを焼く (音声入力も持つ楽器が主役なら、そこまで通して直後へ戻す)。
         // With FX は別トラックに置いて元をミュートし、フェーダーとそこから先は元トラックから
         // 写すので、device チェーンまで (`common::model::bounce_ops`)。どちらも master の段は通さない
         // (再生時に master をもう一度通る)。
-        let (infix, scope, after_instrument) = match mode {
+        let (scope, after_instrument) = match mode {
             BounceMode::InPlace => {
                 let route = song.bake_route(target.track_id, [&content]);
-                ("", route.scope(), route.after_instrument)
+                (route.scope(), route.after_instrument)
             }
-            BounceMode::WithFx => ("_fx", RenderScope::PostFx, false),
-        };
-        let Some((out_path, source_path)) = self.bounce_output_path(&clip_name, infix) else {
-            return Err(self.ui_ephemeral.status_message.clone());
+            BounceMode::WithFx => (RenderScope::PostFx, false),
         };
         self.ui_ephemeral.status_message =
             format!("{}: '{clip_name}' を render 中...{}", mode_name(mode), self.bounce_progress());
@@ -232,27 +285,24 @@ impl AppData {
         if self.refuse_render_while_another("Bounce") {
             return Err(self.ui_ephemeral.status_message.clone());
         }
-        let song = self.cur.song_doc.song();
-        if song.clip_by_key(target).is_none() {
-            return Err("Bounce: 対象クリップが消えました".into());
-        }
-        // r.md #131: 無効なトラックは実行系に居ない (plugin も host から降りている) ので焼けない。焼くと無音 /
-        // 素通しの音でクリップを置き換えてしまう。
-        if !song.track_effectively_enabled(target.track_id) {
-            return Err("Bounce: 無効なトラックは焼けません (有効にしてから)".into());
-        }
+        self.check_bounceable(target)?;
         if self.offline_render_must_wait() {
             self.defer_render(PendingRender::Bounce { target });
             return Ok(());
         }
         // 歌唱トラック + builtin plugin_id 解決済み → 合成完了を待ってから render。
-        let vocal = song
-            .track_by_id(target.track_id)
-            .filter(|t| t.is_voicevox_vocal())
-            .and_then(|t| self.vocal_builtin_plugin_id(t));
-        let Some(device_id) = vocal else {
+        let Some(device_id) = self.vocal_synth_device(target) else {
             return self.start_clip_bounce(target);
         };
+        // 置き場が無ければ、録音を終える前に断る。
+        if self.wav_dir(crate::media_dest::MediaPool::Bounce, "Bounce").is_none() {
+            return Err(self.ui_ephemeral.status_message.clone());
+        }
+        // 合成は録り終えた曲で頼む (焼き始めてから録り終えると、合成した歌が古くなる)。
+        let ended = self.end_recording_for_bake();
+        if let Some(batch) = self.cur.pipc.bounce_batch.as_mut() {
+            batch.ended_recording |= ended;
+        }
         self.cur.pipc.pending_vocal_synth_bounce = Some(PendingVocalSynthBounce { target });
         // r.md #27: bounce は合成完了 (`VocalSynthReady`) を待つので、metadata が
         // 前回送信と不変でも必ず再送して synth 世代を進める。差分キャッシュを迂回
