@@ -720,7 +720,7 @@ pub struct ProjectEphemeral {
     /// modal が開いており、 宛先選択 or 閉じる操作で `None` に戻る。
     /// plugin picker の `is_plugin_picker_open` と同 idiom。
     pub send_picker: Option<SendPickerState>,
-    /// 字幕のフォントピッカー。`Some` の間 modal が開いている (一覧と検索は `UiEphemeral::font_picker_*`)。
+    /// 字幕のフォントピッカー。`Some` の間 modal が開いている (フォントの一覧は `UiEphemeral::font_picker_families`)。
     pub font_picker: Option<crate::app_types::FontPickerState>,
     /// r.md #157: コードトラックの帯のポップアップ / 右クリックメニュー / 帯の位置の mirror。
     pub chord_band: crate::state::chord_band::ChordBandEphemeral,

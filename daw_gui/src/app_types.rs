@@ -509,15 +509,28 @@ pub struct SendPickerState {
 }
 
 /// 開いている、字幕のフォントピッカー (`docs/plan_font_picker.md`)。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FontPickerState {
     /// 開いたときに選んでいた字幕クリップ。
     pub targets: Vec<ClipKey>,
-    /// 一覧で辿っている書体 (`""` = renderer default。辿り始めるまで `None`)。
+    pub query: String,
+    /// `query` で絞り込んだ一覧。`query` が空なら先頭に `""` (renderer default =「デフォルト」行) が付く。
+    pub visible: Vec<std::sync::Arc<str>>,
+    /// 強調している `visible` の行 (Enter で確定する行)。
+    pub cursor: usize,
+    /// 行を辿ったか、検索したか。開いただけ (検索を空へ戻したときも) は `false` で、字幕の見た目を変えない。
+    pub browsing: bool,
+}
+
+impl FontPickerState {
+    /// 対象の字幕を仮に描く書体 = 強調している行。
     ///
     /// **画面だけの仮の値**: 対象の字幕を描くときに差し替える (`AppData::shown_texts`)。曲を書き換えるのは確定の 1 回
     /// だけなので、辿っただけでは undo も未保存の印も付かず、保存や書き出しにも出ない。
-    pub preview: Option<std::sync::Arc<str>>,
+    #[must_use]
+    pub fn preview(&self) -> Option<&std::sync::Arc<str>> {
+        self.visible.get(self.cursor).filter(|_| self.browsing)
+    }
 }
 
 /// どの種類の export がレンジピッカーを開いたか。 ピッカー確定後に

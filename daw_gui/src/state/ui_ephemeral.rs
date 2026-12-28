@@ -143,12 +143,7 @@ pub struct UiEphemeral {
     /// `available_font_families()` で列挙したシステムフォント名 (キャッシュ)。
     /// 初回 open 時に background thread で 1 度だけ読む (renderer と同じ走査済みの font DB から列挙する。
     /// フォントの追加 / 削除は再起動まで反映されない)。
-    pub font_picker_families: Vec<String>,
-    /// 検索 + デフォルト行で絞り込んだ表示用リスト。先頭 `""` = renderer
-    /// default (=「デフォルト」行)。
-    pub font_picker_visible: Vec<String>,
-    pub font_picker_query: String,
-    pub font_picker_cursor: usize,
+    pub font_picker_families: Vec<std::sync::Arc<str>>,
     /// background のフォント列挙が走行中。
     pub font_picker_loading: bool,
 

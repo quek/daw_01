@@ -245,9 +245,6 @@ impl AppData {
                 plugin_picker_target: None,
                 plugin_picker_cursor: 0,
                 font_picker_families: Vec::new(),
-                font_picker_visible: Vec::new(),
-                font_picker_query: String::new(),
-                font_picker_cursor: 0,
                 font_picker_loading: false,
                 anim_epoch: std::time::Instant::now(),
                 frame_now: std::time::Instant::now(),
@@ -1028,10 +1025,7 @@ impl AppData {
             }
             AppEvent::OpenFontPicker => self.open_font_picker(),
             AppEvent::CloseFontPicker => self.cur.peph.font_picker = None,
-            AppEvent::SetFontPickerQuery(query) => {
-                self.ui_ephemeral.font_picker_query = query;
-                self.refresh_font_picker_visible();
-            }
+            AppEvent::SetFontPickerQuery(query) => self.set_font_picker_query(query),
             AppEvent::MoveFontPickerCursor(delta) => self.move_font_picker_cursor(delta),
             AppEvent::HoverFontInPicker(idx) => self.hover_font_in_picker(idx),
             AppEvent::CommitFontFromPicker(family) => self.commit_font_from_picker(&family),

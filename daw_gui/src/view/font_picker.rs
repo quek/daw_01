@@ -5,7 +5,7 @@
 //! row callback で `ui.push_text(GlyphArea { font_family: Some(name), .. })` を呼ぶ
 //! (`label_at` は default フォント固定なので使わない)。↑↓ / ホバーで、選んでいる
 //! テキストクリップ全部がキャンバス上で即ライブプレビューされる (画面だけの仮の書体
-//! `FontPickerState::preview`)。曲を書き換えるのは確定だけで、Esc / 外クリックなら何も残らない。
+//! `FontPickerState::preview()`)。曲を書き換えるのは確定だけで、Esc / 外クリックなら何も残らない。
 
 use daw_ui_core::{Edit, ListViewStyle, ModalStyle, Ui};
 use daw_ui_platform::PhysicalSize;
@@ -22,12 +22,15 @@ const ROW_FONT: f32 = 15.0;
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
     // `peph.font_picker` の有無を modal 可視性の SSoT にする (plugin_picker と同 idiom)。
     // commit / cancel がそれを落としたフレームで modal を閉じる。
-    let open = app.cur.peph.font_picker.is_some();
-    if open && !ui.is_modal_open("font_picker") {
+    let state = app.cur.peph.font_picker.as_ref();
+    if state.is_some() && !ui.is_modal_open("font_picker") {
         ui.open_modal("font_picker");
-    } else if !open && ui.is_modal_open("font_picker") {
+    } else if state.is_none() && ui.is_modal_open("font_picker") {
         ui.close_modal("font_picker");
     }
+    let Some(state) = state else {
+        return;
+    };
 
     // スタイルは const にできない (runtime テーマを読めない、 r.md #48)。 パレット既定を
     // ベースに、 このピッカー固有の寸法 (行はフォント見本のぶん高い) を差分で上書きする。
@@ -77,7 +80,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             let search_resp = ui.text_input_at_focused(
                 "fp_search",
                 search_rect,
-                &app.ui_ephemeral.font_picker_query,
+                &state.query,
                 &ui.text_input_style(),
                 |new| {
                     Edit::mutate(move |app: &mut AppData| {
@@ -91,7 +94,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     app.handle_event(AppEvent::MoveFontPickerCursor(nav))
                 }));
             }
-            if app.ui_ephemeral.font_picker_query.is_empty() {
+            if state.query.is_empty() {
                 ui.label_at(
                     "fp_search_hint",
                     "フォント名で絞り込む  (例: gothic)",
@@ -103,9 +106,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             }
             // Enter でカーソル位置を確定。
             if search_resp.committed
-                && let Some(family) = app.ui_ephemeral.font_picker_visible.get(app.ui_ephemeral.font_picker_cursor)
+                && let Some(family) = state.visible.get(state.cursor)
             {
-                let family = family.clone();
+                let family = family.to_string();
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::CommitFontFromPicker(family))
                 }));
@@ -118,7 +121,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 w: panel.w - pad * 2.0,
                 h: panel.y + panel.h - pad - list_y,
             };
-            let visible = &app.ui_ephemeral.font_picker_visible;
+            let visible = &state.visible;
             if visible.is_empty() {
                 let msg = if app.ui_ephemeral.font_picker_loading {
                     "\u{30d5}\u{30a9}\u{30f3}\u{30c8}\u{8aad}\u{8fbc}\u{4e2d}\u{2026}"
@@ -136,9 +139,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 return;
             }
 
-            let cursor = app
-                .ui_ephemeral.font_picker_cursor
-                .min(visible.len().saturating_sub(1));
+            let cursor = state.cursor;
             let resp = ui.list_view(
                 "fp_list",
                 list_rect,
@@ -154,7 +155,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     let (label, font): (&str, Option<std::sync::Arc<str>>) = if family.is_empty() {
                         ("\u{30c7}\u{30d5}\u{30a9}\u{30eb}\u{30c8}", None)
                     } else {
-                        (family.as_str(), Some(family.as_str().into()))
+                        (family, Some(family.clone()))
                     };
                     ui.push_text(GlyphArea {
                         text: label.into(),
@@ -182,7 +183,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             if let Some(idx) = resp.clicked
                 && let Some(family) = visible.get(idx)
             {
-                let family = family.clone();
+                let family = family.to_string();
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::CommitFontFromPicker(family))
                 }));
