@@ -79,7 +79,7 @@ impl AppData {
     }
 
     /// 届いた読みを、その漢字を使っている本文の表に入れて流し込み直す。聞いたもの (`queried`、読めなかった
-    /// ものも) は問い合わせ中から外す (次の編集で聞き直す)。
+    /// ものも) は問い合わせ中から外す (次に本文かかなを直したときに聞き直す)。
     fn apply_lyric_readings(&mut self, readings: &[(String, String)], queried: &[String]) {
         tracing::info!(count = readings.len(), asked = queried.len(), "lyric: 読みが届いた");
         for surface in queried {
@@ -88,15 +88,7 @@ impl AppData {
         if readings.is_empty() {
             return;
         }
-        self.edit_during_nudge(|app| {
-            app.edit_song_checked(|song| {
-                let mut changed = false;
-                for c in song.clip_contents.values_mut().filter_map(common::model::ClipContent::midi_mut) {
-                    changed |= take_readings(c, readings);
-                }
-                changed
-            });
-        });
+        self.edit_midi_contents_during_nudge(|content| take_readings(content, readings));
     }
 }
 

@@ -635,7 +635,7 @@ fn a_reading_that_arrives_midway_does_not_end_the_run() {
     app.handle_event(AppEvent::Lyrics(daw_gui::event_lyrics::LyricEvent::ReadingsLoaded { project, readings: readings_in, queried }));
     assert_eq!(readings(&app), 1, "前提: 読みが入った");
     time(&mut app, NudgeStep::Grid, -5);
-    assert_eq!(row(&app), start);
+    assert_eq!((row(&app), readings(&app)), (start, 1), "届いた読みは消えない");
 }
 
 /// 続けて押す間にロックを外したら、外したトラックのノートも一緒に動く。

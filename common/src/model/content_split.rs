@@ -231,6 +231,8 @@ impl Song {
     /// 中身を見たまま — だから**一緒に切るクリップは 1 回で渡す**。時間軸を持つ event (audio / video / image) は切れ目を入れる
     /// だけで 1 sample も変わらないので、いつも見たまま切る (audio は ARA の編集も共有したまま続く)。
     ///
+    /// 例外は歌詞の本文のある中身: 片が増えた分、同じ中身を見る隣の片のかなも本文の順にずれる ([`MidiContent::split_notes`])。
+    ///
     /// 割ったノートの後ろの片へは、置いた時点のコードの記録を写す (r.md #159)。
     pub fn cut_clip_contents(&mut self, cuts: &[(ClipKey, Vec<f64>)]) {
         let mut own: HashMap<ClipKey, Vec<f64>> = HashMap::new();

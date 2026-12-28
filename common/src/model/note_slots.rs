@@ -21,6 +21,11 @@ struct ClipSlot {
 }
 
 impl NoteSlots {
+    /// 控えている中身。
+    pub fn contents_mut(&mut self) -> impl Iterator<Item = &mut MidiContent> {
+        self.contents.iter_mut().filter_map(|(_, content)| content.as_mut())
+    }
+
     /// 同じ所の、`song` での値。
     #[must_use]
     pub fn reread(&self, song: &Song) -> Self {
