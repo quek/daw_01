@@ -333,4 +333,115 @@ mod tests {
         press(&mut app, -2);
         assert_eq!([A, B].map(|key| lyrics(&app, key)), start);
     }
+
+    /// トラックのクリップを全部、範囲の J で 1 つにする。1 つになったクリップの本文とかなを返す。
+    fn glue_all(app: &mut AppData) -> (String, String) {
+        let clips = |app: &AppData| -> Vec<ClipKey> {
+            app.cur.song_doc.song().tracks[0].clips.iter().map(|c| ClipKey { track_id: 1, clip_id: c.id }).collect()
+        };
+        app.handle_event(AppEvent::SetClipSelection(clips(app)));
+        app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Clips }));
+        let left = clips(app);
+        assert_eq!(left.len(), 1, "1 つになる");
+        lyrics(app, left[0])
+    }
+
+    /// クリップを J で 1 つにしても、歌詞の本文が原本。割った片どうしなら本文は 1 回、写し (同じ所をもう一度歌う) と別のクリップは
+    /// 字が同じでも曲の順に続ける。ノートは続けた本文を前から歌い、受け持つ字の変わらないノートの手で直したかなは残る。取り消しは
+    /// 1 回で本文とかなの両方が戻る。
+    #[test]
+    fn クリップを一つにしても歌詞の本文を前から歌う() {
+        type Setup = fn(&mut AppData);
+        /// クリップ B を、A の中身を `offset` から見る長さ 8 拍のクリップに替える。
+        fn relink(app: &mut AppData, offset: f64, len: f64) {
+            app.edit_song(|song| {
+                let clips = &mut song.tracks[0].clips;
+                (clips[1].content_id, clips[1].content_offset_beats, clips[1].length_beats) = (clips[0].content_id, offset, len);
+            });
+        }
+        fn cut(app: &mut AppData, cuts: &[(ClipKey, Vec<f64>)]) {
+            app.edit_song(|song| song.split_clips(cuts));
+        }
+        fn only_a(app: &mut AppData) {
+            app.edit_song(|song| song.tracks[0].clips.truncate(1));
+        }
+        let cases: [(&str, &str, &str, &str, Setup); 13] = [
+            ("別の本文", "うみ", "さくら\nうみ", "さ・く・ら・う・み", |_| {}),
+            ("同じ字の別のクリップ", "さくら", "さくら\nさくら", "さ・く・ら・さ・く", |_| {}),
+            ("リンクした写し", "うみ", "さくら\nさくら", "さ・く・ら・さ・く・ら", |app| relink(app, 0.0, 8.0)),
+            ("音の切れ目で割った片", "うみ", "さくら", "さ・く・ら", |app| {
+                only_a(app);
+                cut(app, &[(A, vec![1.0])]);
+            }),
+            ("3 つに割った片", "うみ", "さくら", "さ・く・ら", |app| {
+                only_a(app);
+                cut(app, &[(A, vec![1.0, 2.0])]);
+            }),
+            // 割れた 2 つのノートは、続けて歌う同じ高さの 2 つのノートと見分けられないので、つながらない。
+            ("音の途中で割った片", "うみ", "さくら", "さ・く・ら・ら", |app| {
+                only_a(app);
+                cut(app, &[(A, vec![0.5])]);
+            }),
+            ("割った片の並びを替えた", "うみ", "さくら", "さ・く・ら", |app| {
+                only_a(app);
+                cut(app, &[(A, vec![1.0])]);
+                app.edit_song(|song| {
+                    let head = song.tracks[0].clips.iter_mut().find(|c| c.start_beat == 0.0).unwrap();
+                    head.start_beat = 8.0;
+                });
+            }),
+            ("リンクした写しを両方割った", "うみ", "さくら\nさくら", "さ・く・ら・さ・く・ら", |app| {
+                relink(app, 0.0, 8.0);
+                cut(app, &[(A, vec![1.0]), (B, vec![9.0])]);
+            }),
+            ("割った片と別の本文", "うみ", "さくら\nうみ", "さ・く・ら・う・み", |app| cut(app, &[(A, vec![1.0])])),
+            ("頭のノートを隠した", "うみ", "さくら\nうみ", "さ・く・ら・う", |app| {
+                app.edit_song(|song| {
+                    let clip = &mut song.tracks[0].clips[0];
+                    (clip.start_beat, clip.length_beats, clip.content_offset_beats) = (1.0, 7.0, 1.0);
+                });
+            }),
+            ("本文の無いクリップが後ろ", "", "さくら", "さ・く・ら・_・_", |_| {}),
+            ("片を独立させた", "うみ", "さくら\nさくら", "さ・く・ら", |app| {
+                only_a(app);
+                cut(app, &[(A, vec![1.0])]);
+                app.edit_song(|song| {
+                    let tail = song.tracks[0].clips.iter().find(|c| c.start_beat == 1.0).unwrap().id;
+                    song.unshare_clip(ClipKey { track_id: 1, clip_id: tail })
+                });
+            }),
+            ("手で直したかな", "うみ", "さくら\nうみ", "しゃら・く・ら・う・らん", |app| {
+                app.handle_event(AppEvent::SetNoteLyrics(vec![(note(A, 1), Some("しゃら".into())), (note(B, 2), Some("らん".into()))]));
+            }),
+        ];
+        let all = |app: &AppData| {
+            let clips = &app.cur.song_doc.song().tracks[0].clips;
+            clips.iter().map(|c| lyrics(app, ClipKey { track_id: 1, clip_id: c.id })).collect::<Vec<_>>()
+        };
+        for (what, b, text, kana, setup) in cases {
+            let mut app = app_with(sung("さくら", 3, 60), sung(b, 2, 62));
+            setup(&mut app);
+            let before = all(&app);
+            assert_eq!(glue_all(&mut app), pair(text, kana), "{what}");
+            app.handle_event(AppEvent::Undo);
+            assert_eq!(all(&app), before, "{what}: 取り消しは 1 回");
+        }
+
+        let mut app = app_with(sung("", 2, 60), sung("さくら", 3, 62));
+        assert_eq!(glue_all(&mut app), pair("さくら", "さ・く・ら・く・ら"), "本文の無いクリップが先");
+        let mut app = app_with(sung("", 2, 60), sung("", 1, 62));
+        app.handle_event(AppEvent::SetNoteLyrics(vec![(note(B, 1), Some("ど".into()))]));
+        assert_eq!(glue_all(&mut app), pair("", "_・_・ど"), "どちらも本文が無い");
+
+        // 漢字の読みの表は両方のものを合わせる。
+        let read = |text: &str, notes, pitch, surface: &str, kana: &str| {
+            let mut content = sung(text, notes, pitch);
+            let midi = content.midi_mut().unwrap();
+            midi.lyric_readings.insert(surface.into(), kana.into());
+            common::lyric_text::apply(midi);
+            content
+        };
+        let mut app = app_with(read("雪", 2, 60, "雪", "ゆき"), read("空", 2, 62, "空", "そら"));
+        assert_eq!(glue_all(&mut app), pair("雪\n空", "ゆ・き・そ・ら"));
+    }
 }

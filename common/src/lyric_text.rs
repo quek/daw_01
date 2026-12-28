@@ -498,6 +498,76 @@ fn write_kana(al: &Alignment, notes: &mut [Note]) {
     }
 }
 
+/// 1 つにまとめるクリップ (曲の順) の 1 つ: どの中身の、どの窓 (中身の拍) か。
+#[derive(Debug, Clone, Copy)]
+pub struct JoinPart<'a> {
+    pub content_id: crate::model::ContentId,
+    pub window: (f64, f64),
+    pub content: &'a crate::model::MidiContent,
+}
+
+/// クリップをまとめた後の歌詞の本文と読みの表 ([`JoinedLyrics::of`])。
+#[derive(Debug, Clone, Default)]
+pub struct JoinedLyrics {
+    text: String,
+    readings: BTreeMap<String, String>,
+    /// まとめる前に受け持っていた字 `(まとめた本文の中の位置, かな)`。鍵は `(parts の番号, ノートの id)`。
+    was: std::collections::HashMap<(usize, u32), (usize, String)>,
+}
+
+impl JoinedLyrics {
+    /// 本文を曲の順に行で続ける。同じ中身を重ならない窓で見ているクリップは、1 つを割った片なので本文は 1 回。窓が重なる写し
+    /// (リンク・D) は同じ歌の繰り返し、中身が別なら字が同じでも別の歌なので、もう 1 回続ける。
+    #[must_use]
+    pub fn of(parts: &[JoinPart<'_>]) -> Self {
+        /// 本文 1 回分と、その中で最初の字がまとめた本文の何番目か。
+        struct Verse {
+            content_id: crate::model::ContentId,
+            windows: Vec<(f64, f64)>,
+            first: usize,
+        }
+        let sung = || parts.iter().enumerate().filter(|(_, p)| !p.content.lyric_text.is_empty());
+        let mut out = Self { readings: sung().flat_map(|(_, p)| p.content.lyric_readings.clone()).collect(), ..Self::default() };
+        let mut verses: Vec<Verse> = Vec::new();
+        let mut next = 0;
+        for (i, part) in sung() {
+            let text = &part.content.lyric_text;
+            let rest = |v: &&mut Verse| {
+                v.content_id == part.content_id && !v.windows.iter().any(|w| crate::model::spans_overlap(*w, part.window))
+            };
+            let first = if let Some(verse) = verses.iter_mut().rev().find(rest) {
+                verse.windows.push(part.window);
+                verse.first
+            } else {
+                if !verses.is_empty() {
+                    out.text.push('\n');
+                }
+                out.text.push_str(text);
+                let first = next;
+                next += lay_out(text, &parse(text), &out.readings).0.len();
+                verses.push(Verse { content_id: part.content_id, windows: vec![part.window], first });
+                first
+            };
+            let al = align(text, &part.content.lyric_readings, &part.content.notes);
+            out.was.extend(al.pairs.iter().map(|&(id, k)| ((i, id), (first + k, al.slots[k].kana.clone()))));
+        }
+        out
+    }
+
+    /// まとめた中身 `content` に本文を入れて、かなを前から流し直す。`from` はノートの、まとめる前の `(parts の番号, id)`。
+    /// 受け持つ字の変わらないノートのかなは変えない ([`reflow`] と同じ)。
+    pub fn flow_into(self, content: &mut crate::model::MidiContent, from: impl Fn(u32) -> Option<(usize, u32)>) {
+        (content.lyric_text, content.lyric_readings) = (self.text, self.readings);
+        let mut al = align(&content.lyric_text, &content.lyric_readings, &content.notes);
+        let slots = &al.slots;
+        al.pairs.retain(|&(id, k)| {
+            let was = from(id).and_then(|key| self.was.get(&key));
+            was.is_none_or(|(at, kana)| *at != k || *kana != slots[k].kana)
+        });
+        write_kana(&al, &mut content.notes);
+    }
+}
+
 /// 聞いた読み `(漢字など, かな)` のうち、本文がまだ知らないものを表に入れて流し込む。かなを変えるのは、その読みで受け持つ字が
 /// 変わった (分かった) ノートだけ ([`reflow`] と同じく、手で直したかなは戻らない)。表に入れたら `true`。
 pub fn add_readings(content: &mut crate::model::MidiContent, readings: &[(String, String)]) -> bool {

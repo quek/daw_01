@@ -5,6 +5,7 @@
 //! [`docs/plan_glue_bake.md`](../../../docs/plan_glue_bake.md)。
 use crate::state::*;
 use crate::note_ops::resolve_note_overlaps;
+use common::lyric_text::{JoinPart, JoinedLyrics};
 use common::model::{
     Clip, ClipContent, ClipFade, ClipKey, LaneRef, MidiContent, Note, Song, TimeSelection,
     TimedEvent, join_pieces, same_beat, spans_overlap,
@@ -79,9 +80,10 @@ struct Fragments {
     midi_basis: Vec<common::model::NoteChordBasis>,
     video_events: Vec<common::model::VideoEvent>,
     image_events: Vec<common::model::ImageEvent>,
-    /// `docs/plan_daw_screen_mv.md` P5: 歌詞の本文 `(クリップの開始, 本文)` と読みの表 (結合では曲順に行を足す)。
-    lyric_texts: Vec<(f64, String)>,
-    lyric_readings: std::collections::BTreeMap<String, String>,
+    /// 仮の id - 1 → 元のクリップ (`lyrics` へ渡した番号) と、その中のノートの id。
+    note_from: Vec<(usize, u32)>,
+    /// まとめた歌詞の本文 (`docs/plan_note_ownership.md` §3)。
+    lyrics: JoinedLyrics,
 }
 
 /// clip 1 つの kind。`Track.clips` から辿れない variant は `None`。
@@ -122,6 +124,7 @@ fn glue_kind_of(song: &Song, refs: &[ClipKey]) -> Option<GlueKind> {
 /// これで左端 trim 済み clip を glue しても、隠れていた中身が復活しない。
 fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Fragments {
     let mut frags = Fragments::default();
+    let mut parts: Vec<JoinPart<'_>> = Vec::new();
     for r in refs {
         let Some(clip) = song.clip_by_key(*r) else {
             continue;
@@ -133,10 +136,7 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
         let shift = clip.content_origin_beat() - combined_start;
         match content {
             ClipContent::Midi(midi) => {
-                if !midi.lyric_text.is_empty() {
-                    frags.lyric_texts.push((clip.start_beat, midi.lyric_text.clone()));
-                    frags.lyric_readings.extend(midi.lyric_readings.iter().map(|(k, v)| (k.clone(), v.clone())));
-                }
+                parts.push(JoinPart { content_id: clip.content_id, window: (win_start, win_end), content: midi });
                 // sequencer と同じ gate: 発音開始が窓内の note だけ、長さは窓末尾で clamp
                 // (`Clip::windowed_note_len`)。ミュートした note もミュートのまま運ぶ。
                 for note in &midi.notes {
@@ -145,6 +145,7 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
                     let all = &clip.chord_basis.notes;
                     let (lo, hi) = (all.partition_point(|b| b.note_id < note.id), all.partition_point(|b| b.note_id <= note.id));
                     frags.midi_basis.extend(all[lo..hi].iter().map(|b| common::model::NoteChordBasis { note_id: id, ..*b }));
+                    frags.note_from.push((parts.len() - 1, note.id));
                     frags.midi_notes.push(Note { id, start_beat: note.start_beat + shift, duration_beats: dur, ..note.clone() });
                 }
             }
@@ -158,6 +159,7 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
             ClipContent::Audio(_) | ClipContent::Text(_) | ClipContent::Automation(_) => {}
         }
     }
+    frags.lyrics = JoinedLyrics::of(&parts);
     frags
 }
 
@@ -190,24 +192,19 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
             // v29: merged content では note id を振り直す (per-content unique が不変条件)。記録も新しい id へ。
             let mut by_tmp = frags.midi_basis;
             by_tmp.sort_by_key(|b| (b.note_id, b.lineage));
+            let mut from = Vec::with_capacity(notes.len());
             for (i, n) in notes.iter_mut().enumerate() {
                 let id = i as u32 + 1;
                 let lo = by_tmp.partition_point(|b| b.note_id < n.id);
                 let hi = by_tmp.partition_point(|b| b.note_id <= n.id);
                 basis.notes.extend(by_tmp[lo..hi].iter().map(|b| common::model::NoteChordBasis { note_id: id, ..*b }));
+                from.push(frags.note_from[n.id as usize - 1]);
                 n.id = id;
             }
             basis = basis.normalized();
-            // 歌詞の本文はクリップの曲順に行を続ける (同じ本文のリンクを並べて結合したら同じ行が続く)。
-            let mut texts = frags.lyric_texts;
-            texts.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let lyric_text = texts.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n");
-            ClipContent::Midi(MidiContent {
-                next_note_id: notes.len() as u32 + 1,
-                notes,
-                lyric_text,
-                lyric_readings: frags.lyric_readings,
-            })
+            let mut midi = MidiContent { next_note_id: notes.len() as u32 + 1, notes, ..MidiContent::default() };
+            frags.lyrics.flow_into(&mut midi, |id| from.get(id as usize - 1).copied());
+            ClipContent::Midi(midi)
         }
     };
     (content, basis)
