@@ -245,6 +245,7 @@ impl AppData {
                 is_plugin_picker_open: false,
                 plugin_picker_target: None,
                 plugin_picker_cursor: 0,
+                plugin_picker_reveal: false,
                 font_picker_families: Vec::new(),
                 font_picker_loading: false,
                 anim_epoch: std::time::Instant::now(),
@@ -1031,13 +1032,15 @@ impl AppData {
                     let new = (self.ui_ephemeral.plugin_picker_cursor as i32 + delta)
                         .clamp(0, len as i32 - 1) as usize;
                     self.ui_ephemeral.plugin_picker_cursor = new;
+                    self.ui_ephemeral.plugin_picker_reveal = true;
                 }
             }
             AppEvent::OpenFontPicker => self.open_font_picker(),
             AppEvent::CloseFontPicker => self.cur.peph.font_picker = None,
             AppEvent::SetFontPickerQuery(query) => self.set_font_picker_query(query),
             AppEvent::MoveFontPickerCursor(delta) => self.move_font_picker_cursor(delta),
-            AppEvent::HoverFontInPicker(idx) => self.hover_font_in_picker(idx),
+            AppEvent::HoverFontInPicker(family) => self.hover_font_in_picker(&family),
+            AppEvent::AcceptFontPicker => self.accept_font_picker(),
             AppEvent::CommitFontFromPicker(family) => self.commit_font_from_picker(&family),
             AppEvent::FontFamiliesLoaded(families) => self.on_font_families_loaded(families),
             AppEvent::AssetDecodeTick { .. } => self.on_asset_decode_tick(),

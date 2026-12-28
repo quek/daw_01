@@ -188,14 +188,11 @@ fn browser_body(app: &AppData, ui: &mut Ui<'_, AppData>, b: &Browser, l: &Browse
     let current = app.current_fm4_preset(b.device_id, &visible);
     let style = ListViewStyle { row_height: ROW_H, row_gap: LIST_PITCH - ROW_H, row_bg: p.panel_raised, ..ListViewStyle::from_palette(p) };
     if b.reveal {
-        if let Some(i) = current {
-            ui.reveal_list_row(LIST_ID, l.list, i, &style);
-        }
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
+        crate::view::reveal_row(ui, LIST_ID, l.list, current, &style, |app| {
             if let Some(b) = &mut app.cur.peph.fm4_preset.browser {
                 b.reveal = false;
             }
-        }));
+        });
     }
     let mut acting = false;
     let resp = ui.list_view(LIST_ID, l.list, &visible, current, &style, |ui, entry, _, row, selected| {

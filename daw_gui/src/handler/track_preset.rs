@@ -21,7 +21,7 @@ impl AppData {
             TrackPresetEvent::ConfirmSave => self.confirm_save_track_preset(),
             TrackPresetEvent::Browse { above } => {
                 let Some(root) = self.track_presets_root() else { return };
-                let dialog = BrowseDialog { presets: store::list(&root), above, ..BrowseDialog::default() };
+                let dialog = BrowseDialog { presets: store::list(&root), above, reveal: true, ..BrowseDialog::default() };
                 self.ui_ephemeral.track_preset_dialog = Some(TrackPresetDialog::Browse(dialog));
             }
             TrackPresetEvent::Insert(id) => self.insert_track_preset(id),
@@ -37,11 +37,13 @@ impl AppData {
             TrackPresetEvent::SetQuery(query) => self.browse_presets(|d| {
                 d.query = query;
                 d.cursor = 0;
+                d.reveal = true;
                 d.row_action = None;
             }),
             TrackPresetEvent::MoveCursor(by) => self.browse_presets(|d| {
                 let last = d.visible().len().saturating_sub(1);
                 d.cursor = d.cursor.saturating_add_signed(by as isize).min(last);
+                d.reveal = true;
             }),
             TrackPresetEvent::BeginRename(id) => self.browse_presets(|d| {
                 if let Some(p) = d.presets.iter().find(|p| p.id == id) {

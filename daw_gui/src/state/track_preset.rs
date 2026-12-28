@@ -38,6 +38,8 @@ pub struct BrowseDialog {
     pub query: String,
     /// [`Self::visible`] の中の位置。
     pub cursor: usize,
+    /// 次の描画で、`cursor` の行が見える所まで一覧を送る。
+    pub reveal: bool,
     /// このトラックの上に足す。`None` = 選択中のトラック (無ければ一番下)。
     pub above: Option<u32>,
     pub row_action: Option<RowAction>,

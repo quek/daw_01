@@ -270,6 +270,18 @@ impl AppData {
         bounce.into_iter().chain(baked).chain(glue)
     }
 
+    /// 終了で途中になった Bounce / Glue の WAV を消す。どれもその焼き込みが新しく作ったファイルで
+    /// ([`Self::reserve_wav_path`])、曲には載っていない。**daw_audio が終わってから呼ぶ** (書いている間に消すと作り直される)。
+    pub(crate) fn remove_unfinished_bakes(&mut self) {
+        for path in self.in_flight_render_paths() {
+            match std::fs::remove_file(path) {
+                Ok(()) => tracing::info!(path = %path.display(), "removed the output of an unfinished bake"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => tracing::warn!(error = %e, path = %path.display(), "cannot remove the output of an unfinished bake"),
+            }
+        }
+    }
+
     /// 焼き終えた WAV `out` を、いま `source` が指す場所へ合わせる。bundle 相対の参照は、焼いている間に別のフォルダへ
     /// Save As すると別の場所を指す (Save As が複製するのは song に載った参照だけ) ので、実体を移す。
     pub(crate) fn settle_render_output(

@@ -33,11 +33,9 @@
 
 use std::time::{Duration, Instant};
 
-use common::protocol::ChildKind;
-
 /// 子プロセスの graceful teardown と、動画の書き出しの後始末を待つ上限。超えたら backstop (job)
-/// に委ねて先へ進む。**無限待ちにしない** — 応答しないプラグインの
-/// `deactivate` / `dlclose` でアプリの終了が固まってはいけない。
+/// に委ねて先へ進み、最後は `_exit` で終える ([`crate::session_end::terminate_now`])。**無限待ちにしない** —
+/// 応答しないプラグインの `deactivate` / `dlclose` でアプリの終了が固まってはいけない。
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 終了要求。全終了経路がこの 1 つの型に合流する。
@@ -98,10 +96,8 @@ pub struct ShutdownState {
     /// 使うので、イベントが来なくても期限で必ず起きる。
     deadline: Option<Instant>,
     exit_code: u8,
-    /// 期限超過で backstop に落ちたか。
+    /// 期限を過ぎて待つのをやめたか。
     forced: bool,
-    /// 期限超過時にまだ生きていた子 (ログ / 次回起動の status 用)。
-    stragglers: Vec<ChildKind>,
 }
 
 impl ShutdownState {
@@ -144,11 +140,6 @@ impl ShutdownState {
         self.forced
     }
 
-    #[must_use]
-    pub fn stragglers(&self) -> &[ChildKind] {
-        &self.stragglers
-    }
-
     /// `Draining` に入ってからの経過。「終了処理中…」の表示に使う。
     #[must_use]
     pub fn elapsed(&self, now: Instant) -> Duration {
@@ -169,15 +160,16 @@ impl ShutdownState {
         true
     }
 
-    /// teardown が終わった (`stragglers` が空でなければ期限超過)。
-    pub fn finish(&mut self, stragglers: Vec<ChildKind>) {
-        if matches!(self.phase, ShutdownPhase::Finished) {
-            return;
-        }
-        self.forced = !stragglers.is_empty();
-        self.stragglers = stragglers;
+    /// 待っていたものが全部終わった。
+    pub fn finish(&mut self) {
         self.phase = ShutdownPhase::Finished;
         self.deadline = None;
+    }
+
+    /// 期限を過ぎたので待つのをやめる。
+    pub fn give_up(&mut self) {
+        self.forced = true;
+        self.finish();
     }
 }
 
@@ -197,17 +189,16 @@ mod tests {
     }
 
     #[test]
-    fn finish_は残った子を記録して強制終了扱いにする() {
+    fn give_up_だけが強制終了扱いになる() {
         let mut s = ShutdownState::default();
         s.begin(0, Instant::now());
-        s.finish(vec![ChildKind::PluginHost]);
+        s.give_up();
         assert!(s.is_finished());
         assert!(s.forced());
-        assert_eq!(s.stragglers(), &[ChildKind::PluginHost]);
         // 全員 exit したケースは forced にならない。
         let mut clean = ShutdownState::default();
         clean.begin(0, Instant::now());
-        clean.finish(Vec::new());
+        clean.finish();
         assert!(!clean.forced());
     }
 }

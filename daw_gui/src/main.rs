@@ -178,7 +178,7 @@ fn main() -> Result<std::process::ExitCode> {
     // 終了シグナルを通常の終了シーケンスへ流す。mask は後から作るスレッドへ引き継がれるので、
     // **どのスレッドよりも先に** (ログの書き手のスレッドより前に) 入れる。
     let signals = daw_gui::session_end::block_termination_signals();
-    let _log_guard = common::logging::init_tracing_for("daw_gui");
+    let _log_guard = daw_gui::session_end::hold_log_guard(common::logging::init_tracing_for("daw_gui"));
     tracing::info!("daw_gui starting");
     if let Err(e) = signals {
         tracing::warn!(error = %e, "termination signals are not handled; they will kill daw_gui immediately");
@@ -288,7 +288,7 @@ fn main() -> Result<std::process::ExitCode> {
     // 人が使う起動だけが実機の MIDI 機器を開く。検証用の起動が開くと、起動中のユーザーの daw_gui が使っている
     // Launchpad を DAW モードに入れ直して LED を上書きし、終わるときに Standalone へ戻す。
     let opens_midi_devices = interactive && !profile.background;
-    let code = run_gui(
+    let outcome = run_gui(
         bootstrap,
         cli.smoke_test,
         cli.smoke_test_text,
@@ -297,7 +297,13 @@ fn main() -> Result<std::process::ExitCode> {
         cli.script.map(|path| GuiScript { path, output: cli.output, extra: cli.extra }),
         opens_midi_devices,
     )?;
-    Ok(std::process::ExitCode::from(code))
+    if outcome.forced {
+        // `_exit` は drop を通さないので、このスレッドの分だけ先に片付ける。
+        drop(isolated);
+        drop(singleton);
+        daw_gui::session_end::terminate_now(i32::from(outcome.exit_code), || ());
+    }
+    Ok(std::process::ExitCode::from(outcome.exit_code))
 }
 
 /// `--script <js> --gui` の指定 (script の path と、headless と同じ `--output` / `--arg`)。
@@ -323,7 +329,7 @@ fn run_gui(
     app_dirs: Option<common::app_dirs::AppDirs>,
     gui_script: Option<GuiScript>,
     opens_midi_devices: bool,
-) -> Result<u8> {
+) -> Result<daw_gui::view::runner::RunnerOutcome> {
     tracing::info!("opening main window");
 
     // GUI mode で必要な channel/handle を `Bootstrap` から取り出す。
@@ -504,12 +510,13 @@ fn run_gui(
             daw_gui::view::runner::RunnerOutcome {
                 exit_code: 1,
                 drained: false,
+                forced: true,
             }
         }
     };
     bootstrap.shutdown(outcome.drained);
     tracing::info!(exit_code = outcome.exit_code, "daw_gui exiting");
-    Ok(outcome.exit_code)
+    Ok(outcome)
 }
 
 // ----- 背景スレッド (GUI mode 専用) -----------------------------------------

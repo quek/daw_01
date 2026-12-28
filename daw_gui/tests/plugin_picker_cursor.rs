@@ -17,6 +17,10 @@ use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
+use daw_ui_core::{FrameInput, UiHost};
+use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, PhysicalSize};
+use daw_ui_renderer::{Primitive, Scene};
+
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
@@ -160,4 +164,35 @@ fn large_delta_clamps_to_bounds() {
 
     app.handle_event(AppEvent::MovePluginPickerCursor(-100));
     assert_eq!(app.ui_ephemeral.plugin_picker_cursor, 0);
+}
+
+/// ↓ を押し続けて一覧の下端を越えても、カーソルの行が見えている。
+#[test]
+fn the_list_follows_the_cursor() {
+    let (mut app, _, _) = build_app(60);
+    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    *host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
+    let screen = PhysicalSize { width: 1000, height: 700 };
+    let mut frame = |app: &mut AppData, keyboard: Vec<KeyEvent>| -> Vec<String> {
+        let mut scene = Scene::new();
+        let input = FrameInput { keyboard, ..FrameInput::default() };
+        host.frame(app, &mut scene, screen, input, |app, ui| daw_gui::view::plugin_picker::draw(app, ui, screen));
+        let texts = scene.popup_primitives.iter().filter_map(|p| match p {
+            Primitive::Glyph(g) => Some(g.text.to_string()),
+            _ => None,
+        });
+        texts.collect()
+    };
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    for i in 0..40 {
+        let key = KeyEvent { state: ElementState::Pressed, text: None, physical_key: PhysicalKey::ArrowDown, repeat: i > 0 };
+        frame(&mut app, vec![key]);
+    }
+    let rows = frame(&mut app, Vec::new());
+    assert_eq!(app.ui_ephemeral.plugin_picker_cursor, 40);
+    let name = app.ui_ephemeral.plugin_picker_visible[40].name.to_string();
+    assert!(rows.contains(&name), "{name} が見えていない: {rows:?}");
 }

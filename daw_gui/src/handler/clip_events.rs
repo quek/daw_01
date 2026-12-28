@@ -426,13 +426,12 @@ impl AppData {
 
     pub(crate) fn set_font_picker_query(&mut self, query: String) {
         if let Some(picker) = &mut self.cur.peph.font_picker {
-            picker.browsing = !query.trim().is_empty();
             picker.query = query;
             self.refresh_font_picker_visible();
         }
     }
 
-    /// 一覧を絞り込み直し、先頭の行を強調する。
+    /// 一覧を絞り込み直す。検索中は先頭の行を選び、そうでなければ何も選んでいない状態に戻す。
     fn refresh_font_picker_visible(&mut self) {
         let Some(picker) = &mut self.cur.peph.font_picker else {
             return;
@@ -444,23 +443,52 @@ impl AppData {
         } else {
             families.iter().filter(|f| crate::fuzzy::subsequence_match(f, query)).cloned().collect()
         };
-        picker.cursor = 0;
+        picker.cursor = (!query.is_empty() && !picker.visible.is_empty()).then_some(0);
+        picker.reveal = true;
+    }
+
+    /// フォントピッカーで強調する行: 選んだ行、まだ選んでいなければ対象の先頭の字幕がいま使っている書体の行
+    /// (一覧に無ければ `None`)。
+    pub fn font_picker_row(&self) -> Option<usize> {
+        let picker = self.cur.peph.font_picker.as_ref()?;
+        picker.cursor.or_else(|| {
+            let current = self.clip_text(*picker.targets.first()?)?.font_family.as_str();
+            picker.visible.iter().position(|f| **f == *current)
+        })
     }
 
     pub(crate) fn move_font_picker_cursor(&mut self, delta: i32) {
-        if let Some(picker) = &mut self.cur.peph.font_picker {
-            let last = picker.visible.len().saturating_sub(1);
-            picker.cursor = picker.cursor.saturating_add_signed(delta as isize).min(last);
-            picker.browsing = true;
+        let row = self.font_picker_row();
+        if row.is_none() && self.ui_ephemeral.font_picker_loading {
+            return; // いまの書体の行がまだ並んでいない
+        }
+        if let Some(picker) = &mut self.cur.peph.font_picker
+            && let Some(last) = picker.visible.len().checked_sub(1)
+        {
+            // 強調している行が無ければ、先頭の行から始める。
+            picker.cursor = Some(row.map_or(0, |row| row.saturating_add_signed(delta as isize).min(last)));
+            picker.reveal = true;
         }
     }
 
-    pub(crate) fn hover_font_in_picker(&mut self, idx: usize) {
+    /// マウスが乗った行 `family` を選ぶ。行の番号で受けないのは、同じフレームの検索で一覧が変わっていることがあるため。
+    pub(crate) fn hover_font_in_picker(&mut self, family: &str) {
         if let Some(picker) = &mut self.cur.peph.font_picker
-            && idx < picker.visible.len()
+            && let Some(row) = picker.visible.iter().position(|f| **f == *family)
         {
-            picker.cursor = idx;
-            picker.browsing = true;
+            picker.cursor = Some(row);
+        }
+    }
+
+    /// Enter: 選んだ行で確定する。まだ選んでいなければ書体を変えずに閉じ、検索に当たるものが無ければ何もしない。
+    pub(crate) fn accept_font_picker(&mut self) {
+        let Some(picker) = &self.cur.peph.font_picker else {
+            return;
+        };
+        if let Some(family) = picker.preview().cloned() {
+            self.commit_font_from_picker(&family);
+        } else if !picker.visible.is_empty() {
+            self.cur.peph.font_picker = None;
         }
     }
 

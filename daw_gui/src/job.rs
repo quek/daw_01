@@ -20,7 +20,7 @@
 //! スレッドから起こすと、そのスレッドが終わった瞬間に子も殺される。だから spawn は job が持つ **専用の
 //! spawner スレッド** で行い、そのスレッドは job を閉じるまで終わらない。子はそれぞれ自分の process group を
 //! 作り ([`enter_job`])、閉じるときはその group ごと SIGKILL する (子孫も、group を抜けていなければ死ぬ)。
-//! **daw_gui が crash したときに死ぬのは子だけ**: PDEATHSIG は子孫に届かないので、子が起こした子孫 (プラグインの
+//! **daw_gui が crash したとき (と、後片付けを飛ばして終えたとき `session_end::terminate_now`) に死ぬのは子だけ**: PDEATHSIG は子孫に届かないので、子が起こした子孫 (プラグインの
 //! helper、VOICEVOX のエディタが起こしたエンジン) は残りうる (子孫まで殺すには cgroup が要る — docs/linux.md)。
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};

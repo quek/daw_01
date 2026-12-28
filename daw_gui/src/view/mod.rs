@@ -129,3 +129,17 @@ pub(crate) fn push_event(ui: &mut daw_ui_core::Ui<'_, crate::app::AppData>, even
     });
     if last { ui.push_epilogue_edit(edit) } else { ui.push_edit(edit) }
 }
+
+/// 一覧を、`row` 行目 (無ければ先頭) が見える所まで送り、送る合図を `done` で下ろす。`list_view` の直前に呼ぶ。
+/// 下ろすのは同じフレームの他の操作より先: 後だと、このフレームの矢印が立てた次の合図まで消す。
+pub(crate) fn reveal_row(
+    ui: &mut daw_ui_core::Ui<'_, crate::app::AppData>,
+    id: impl std::hash::Hash,
+    list: daw_ui_renderer::Rect,
+    row: Option<usize>,
+    style: &daw_ui_core::ListViewStyle,
+    done: fn(&mut crate::app::AppData),
+) {
+    ui.reveal_list_row(id, list, row.unwrap_or(0), style);
+    ui.push_prelude_edit(daw_ui_core::Edit::mutate(done));
+}

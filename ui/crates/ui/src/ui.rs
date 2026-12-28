@@ -148,6 +148,8 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// を区別するために保持する。
     /// press では何も起こさず release で確定する。`docs/plan_selection_modifiers.md` §4.1。
     secondary_press_pos: Option<(f32, f32)>,
+    /// 前のフレームのポインタの位置 ([`Ui::pointer_moved`])。
+    last_pointer_pos: Option<(f32, f32)>,
     /// M14 Phase 57: 入力中か = 前フレームに `Ui::set_typing_focus(true)` が立ったか。今フレーム冒頭の shortcut layer は、
     /// 欄のもののキー (`Self::stays_in_field`) を `pending_shortcuts` に積まず `keyboard_events` に残し、focused widget へ
     /// 届くようにする。
@@ -254,6 +256,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
                 5.0,
             ),
             secondary_press_pos: None,
+            last_pointer_pos: None,
             last_typing_focus: false,
             last_undo_to_app: false,
             shortcut_held_key: None,
@@ -704,6 +707,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             self.secondary_press_pos = pointer.pos;
         }
         let mut pending_secondary_click: Option<(f32, f32)> = None;
+        let pointer_moved = std::mem::replace(&mut self.last_pointer_pos, pointer.pos) != pointer.pos;
         if pointer.secondary_just_released {
             if let Some((sx, sy)) = self.secondary_press_pos.take()
                 && let Some((px, py)) = pointer.pos
@@ -745,6 +749,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             scene,
             edits: &mut edits,
             pointer: effective_pointer,
+            pointer_moved,
             pointer_raw: pointer,
             modal_capturing,
             modal_capturing_keyboard,
@@ -915,6 +920,8 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// になる (SSoT、daw_01 #065)。 floating window の予約も同じ差し替えで背景と他の窓を
     /// inert にする ([`crate::floating`])。
     pub(crate) pointer: PointerFrame,
+    /// [`Ui::pointer_moved`]。
+    pub(crate) pointer_moved: bool,
     /// M14 Phase 94 (daw_01 #065): masking 前の生 pointer。`popup_layer` の outside-click /
     /// anchor 消費判定と、modal body へ raw を渡す swap で使う。`pointer` が masking されても
     /// modal 自身の close 挙動 (outside click / ESC) は不変であることを保証する。
@@ -1084,6 +1091,13 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
     pub fn pointer(&self) -> PointerFrame {
         self.pointer
+    }
+
+    /// 前のフレームからポインタが動いたか。乗っただけで選ぶ一覧が、止まっているポインタの下へ行の方が動いてきたのを
+    /// 見分けるのに使う。
+    #[must_use]
+    pub fn pointer_moved(&self) -> bool {
+        self.pointer_moved
     }
 
     /// 現在の scissor (with_clip_rect スタック top) を返す。外部 widget (daw_gui の arrangement 等) が

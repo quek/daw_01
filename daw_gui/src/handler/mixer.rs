@@ -713,6 +713,7 @@ impl AppData {
         // 絞り込み再計算後はカーソルを先頭に戻す (要件 7)。 query 変更 / target 切替 /
         // rescan 完了で呼ばれるため、 「絞り込みが変わったら先頭にリセット」 が自然。
         self.ui_ephemeral.plugin_picker_cursor = 0;
+        self.ui_ephemeral.plugin_picker_reveal = true;
     }
 
     pub(crate) fn resolve_name(&self, inst: &common::model::PluginInstance) -> String {
