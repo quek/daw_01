@@ -693,13 +693,12 @@ impl ModRuntime {
         self.next_tick = i64::MIN;
     }
 
-    /// automation lane で base を上書きする ([`tick`])。
-    fn set_base(&mut self, slot: u16, param: ModParam, plain: f64) {
-        if let Some(row) = self.base.get_mut(usize::from(slot)) {
-            row[param.index()] = plain;
-        }
-        if let Some(row) = self.base_from_lane.get_mut(usize::from(slot)) {
-            row[param.index()] = true;
+    /// automation lane で base を上書きする ([`tick`])。`None` (録音中など、レーンが効いていない刻み) はつまみの値へ戻す。
+    fn set_base(&mut self, plan: &ModPlan, slot: u16, param: ModParam, plain: Option<f64>) {
+        let (slot, i) = (usize::from(slot), param.index());
+        if let (Some(node), Some(row)) = (plan.nodes.get(slot), self.base.get_mut(slot)) {
+            row[i] = plain.unwrap_or(node.base[i]);
+            self.base_from_lane[slot][i] = plain.is_some();
         }
     }
 
@@ -866,10 +865,10 @@ pub fn tick(
         return;
     }
     for l in &plan.lanes {
-        let Some(plain) = lane(l.store, &l.target) else { continue };
+        let plain = lane(l.store, &l.target);
         match l.to {
-            LaneSlot::Param { slot, param } => rt.set_base(slot, param, plain),
-            LaneSlot::Depth(group) => rt.set_depth_base(group, plain as f32),
+            LaneSlot::Param { slot, param } => rt.set_base(plan, slot, param, plain),
+            LaneSlot::Depth(i) => rt.set_depth_base(i, plain.map_or(plan.depth_groups[i].base_depth, |d| d as f32)),
         }
     }
     if ctx.tick_index != rt.next_tick {

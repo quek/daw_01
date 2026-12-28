@@ -123,7 +123,8 @@ impl<'a> MovedSource<'a> {
         let ctx = TickCtx { beat, secs: tick as f64 * self.dt_secs, bpm, dt_beats, dt_secs, tick_index: self.steps };
         common::mod_graph::tick(&self.plan, rt, None, ctx, |_, target| {
             let &(owner, lane) = self.lanes.iter().find(|(_, l)| l.target == *target)?;
-            Some(timeline.lane_value(owner, lane, song))
+            // 録音中のつまみは、いまの値で鳴る。通り過ぎた所は、録れた線のとおりに鳴っていた。
+            Some(if beat < self.beat { timeline.lane_value(owner, lane, song) } else { timeline.param_value(owner, Some(lane), song, 0.0) })
         });
         self.steps += 1;
         dt_beats
@@ -353,6 +354,31 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// つまみを録音している間、点はレーンの元の線でなく、いま動かしている値のもの (engine もそれで鳴らす)。
+    #[test]
+    fn a_knob_being_recorded_shows_its_own_value() {
+        use crate::app::{AppEvent, ModSourceEdit, ParamSurface};
+        let mut app = app(lfo(free(1.0), RetriggerMode::FreeRun));
+        draw_lane(&mut app, ModParam::LfoPhase, &[(0.0, 0.0), (32.0, 0.0)]);
+        let dot = |app: &AppData| with_cx(app, |cx| MovedSource::at_playhead(cx, 1).expect("動いている").window().2[0].1);
+        let secs = HERE as f64 * DT;
+        let at_phase = |phase: f32| {
+            let kind = ModSourceKind::Lfo(LfoConfig { shape: LfoShape::Triangle, rate: free(1.0), phase, ..LfoConfig::default() });
+            common::modulators::generator_scalar(&kind, common::modulators::ModTime::new(secs * 2.0, secs)).expect("LFO")
+        };
+        assert!((dot(&app) - at_phase(0.0)).abs() < 1e-3, "録る前は線");
+        let track_id = app.cur.song_doc.song().tracks[0].id;
+        app.cur.recording.recording_mode = common::model::RecordingMode::Touch;
+        app.cur.transport.is_playing = true;
+        app.cur.transport.playhead_beat = Some(secs * 2.0);
+        let target = AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::LfoPhase };
+        app.handle_event(AppEvent::ParamGestureBegin { surface: ParamSurface::Rack, track_id, target });
+        app.handle_event(AppEvent::EditModSource { id: 1, edit: ModSourceEdit::LfoPhase(0.3) });
+        app.record_automation_tick(secs * 2.0);
+        assert!((at_phase(0.3) - at_phase(0.0)).abs() > 0.1, "前提");
+        assert!((dot(&app) - at_phase(0.3)).abs() < 1e-3, "録音中はつまみの値: {} / {}", dot(&app), at_phase(0.3));
     }
 
     /// 効いていないレーン (選んでいない方の速さ、切ったレーン、バイパス中のソース) では、1 周期の固定表示のまま変わらない。
