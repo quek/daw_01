@@ -66,6 +66,8 @@ pub enum ChainOp {
         voice_slot: u32,
         /// 出た音の遅延 (曲の位置から音を作る plugin。他は、届くものの方を遅らせる)。
         delay: Option<Delay>,
+        /// 届く音の遅れ (plugin へは、その音の位置を渡す)。
+        at: u32,
     },
     /// 鳴らさない plugin (バイパス中)。届かない note-off を覚えるだけ (`VoiceTable::skip`)。
     SkipNotes { voice_slot: u32 },
@@ -435,7 +437,7 @@ impl ChainProgram {
     /// 曲の位置を読む device に届く音の、一番大きい遅れ。
     #[must_use]
     pub fn transport_reach(&self) -> u32 {
-        let at = |op: &ChainOp| if let ChainOp::Native { at, .. } = *op { at } else { 0 };
+        let at = |op: &ChainOp| if let ChainOp::Native { at, .. } | ChainOp::Plugin { at, .. } = *op { at } else { 0 };
         self.ops.iter().map(at).max().unwrap_or(0)
     }
 
@@ -582,18 +584,26 @@ impl<'a> ProgramCtx<'a> {
 
     /// buffer の `frame` 番目に、`lag` サンプル遅れて届く音の、再生の状態。
     pub(super) fn transport(&self, lag: u32, frame: u32) -> Here {
-        (lag > 0).then(|| self.values.transport(lag, frame)).flatten().unwrap_or_else(|| {
-            let moment = Moment {
-                playing: self.playing,
-                first_sample: self.values.first_sample() as i64,
-                beat: self.playhead_beats,
-                bpm: self.current_bpm,
-                loop_region: self.loop_region,
-                row: self.rows.track(),
-                sample_rate: self.sample_rate,
-            };
-            Here { moment, offset: i64::from(frame), steady: self.frames.saturating_sub(frame) }
-        })
+        (lag > 0).then(|| self.values.transport(lag, frame)).flatten().unwrap_or_else(|| self.here(frame))
+    }
+
+    /// buffer の頭に `lag` サンプル遅れて届く音の所を、plugin へ渡す形で。
+    fn plugin_transport(&self, lag: u32) -> Here {
+        (lag > 0).then(|| self.values.plugin_transport(lag)).flatten().unwrap_or_else(|| self.here(0))
+    }
+
+    /// 遅れの無い所の、buffer の `frame` 番目。
+    fn here(&self, frame: u32) -> Here {
+        let moment = Moment {
+            playing: self.playing,
+            first_sample: self.values.first_sample() as i64,
+            beat: self.playhead_beats,
+            bpm: self.current_bpm,
+            loop_region: self.loop_region,
+            row: self.rows.track(),
+            sample_rate: self.sample_rate,
+        };
+        Here { moment, offset: i64::from(frame), steady: self.frames.saturating_sub(frame) }
     }
 
     /// 持ち主の lane / routing の置き場 (`song` が無ければ空)。
@@ -640,11 +650,11 @@ pub fn run_chain_program(
     let mut midi_replaced = false;
     for op in &ops[start..end] {
         match op {
-            ChainOp::Plugin { device_id, ports, voice_slot, delay: out } => {
+            ChainOp::Plugin { device_id, ports, voice_slot, delay: out, at } => {
                 let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) else { continue };
                 let notes = NoteInput::due(delay, *path, midi_a, n);
                 let out = out.and_then(|d| d.line(delay_lines));
-                if run_plugin(*device_id, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path, out) {
+                if run_plugin((*device_id, *at), *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path, out) {
                     std::mem::swap(midi_a, midi_b);
                     midi_replaced = true;
                     *path = path_through(*path, *device_id);
@@ -1103,7 +1113,7 @@ fn take_notes(dst: &mut Vec<TimedNoteEvent>, events: &[Event], frames: u32) {
 /// MIDI バスを置換したか。
 #[allow(clippy::too_many_arguments)]
 fn run_plugin(
-    device_id: u64,
+    (device_id, lag): (u64, u32),
     ports: PortConfig,
     track_id: u32,
     bus_l: &mut [f32],
@@ -1138,16 +1148,8 @@ fn run_plugin(
     let pd = entry.plugin_ref.data_mut();
     pd.prepare();
     pd.frames = ctx.frames;
-    pd.playing = if ctx.playing { 1 } else { 0 };
     pd.sample_rate = ctx.sample_rate;
-    super::execute::set_pd_transport(
-        pd,
-        ctx.song,
-        ctx.current_bpm,
-        ctx.playhead_beats,
-        ctx.loop_region,
-        ctx.rows.track(),
-    );
+    super::execute::set_pd_transport(pd, ctx.song, ctx.playhead_beats, &ctx.plugin_transport(lag));
     // ---- inputs: device の port を持つものだけ現在のバスを渡す ----
     // M1 (r.md #8): note を param automation より **先に** push する (events_in の
     // 溢れで NoteOff を落とさない)。

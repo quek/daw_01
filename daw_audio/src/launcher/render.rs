@@ -237,8 +237,8 @@ pub fn phase_at_frame(src: RowTimeSource, frame: u32) -> RowPhase {
 /// 行の供給元を、プロセス境界を渡る形 ([`common::process_data::RowTransport`]) へ写す。
 ///
 /// **写像だけで、位相の式は書かない** — 実効拍は [`RowPhase::effective_beat`] が
-/// 唯一の定義。値は buffer 頭のもの (plugin へ渡す transport は 1 buffer 1 値で、
-/// アレンジのループ wrap も buffer 境界でしか起きない = 同じ粒度)。
+/// 唯一の定義。値は `src` の buffer の `frame` サンプル目のもの (plugin へ渡す transport は
+/// 1 buffer 1 値)。`playhead_beats` はそこの song 拍。
 ///
 /// 無音の行 (`Silent` / ワンショットの終端) は `silent = 1` を立てつつ拍は
 /// **song のもの**を残す。行が黙ってもエフェクトのテンポ同期は走り続けるべきで、
@@ -246,11 +246,12 @@ pub fn phase_at_frame(src: RowTimeSource, frame: u32) -> RowPhase {
 #[must_use]
 pub fn row_transport(
     src: RowTimeSource,
+    frame: u32,
     playhead_beats: f64,
 ) -> common::process_data::RowTransport {
     use common::process_data::{ARRANGER_CELL_ID, RowTransport};
 
-    let phase = phase_at_frame(src, 0);
+    let phase = phase_at_frame(src, frame);
     let Some(pos_beats) = phase.effective_beat(playhead_beats) else {
         // 無音の行。拍は song のものを残し、ループも曲のもの (= 呼び側が
         // `pd.loop_*` を使う) に任せる。
@@ -305,7 +306,7 @@ mod tests {
     fn 行の供給元は拍とセル_id_と無音フラグへ写る() {
         let key = RowKey::track(1);
         // アレンジ: song 拍そのまま / セル無し / 自前のループ無し。
-        let r = row_transport(RowTimeSource::uniform(key, RowPhase::Arranger), 12.5);
+        let r = row_transport(RowTimeSource::uniform(key, RowPhase::Arranger), 0, 12.5);
         assert_eq!(r.pos_beats, 12.5);
         assert!(r.is_arrangement() && !r.is_silent() && !r.has_loop());
 
@@ -317,7 +318,7 @@ mod tests {
             cell_start_beat: 0.0,
             looping: true,
         };
-        let r = row_transport(RowTimeSource::uniform(key, cell), 10.5);
+        let r = row_transport(RowTimeSource::uniform(key, cell), 0, 10.5);
         assert!((r.pos_beats - 2.5).abs() < 1e-9, "{}", r.pos_beats);
         assert_eq!(r.cell_clip_id, 7);
         assert!(!r.is_silent());
@@ -332,15 +333,15 @@ mod tests {
             cell_start_beat: 0.0,
             looping: false,
         };
-        let r = row_transport(RowTimeSource::uniform(key, one_shot), 10.5);
+        let r = row_transport(RowTimeSource::uniform(key, one_shot), 0, 10.5);
         assert!(!r.has_loop());
         // 終端を越えたら無音 (拍は song のまま = エフェクトのグリッドを飛ばさない)。
-        let r = row_transport(RowTimeSource::uniform(key, one_shot), 13.0);
+        let r = row_transport(RowTimeSource::uniform(key, one_shot), 0, 13.0);
         assert!(r.is_silent() && r.is_arrangement());
         assert_eq!(r.pos_beats, 13.0);
 
         // Stop Clips / 空セルのシーン。
-        let r = row_transport(RowTimeSource::uniform(key, RowPhase::Silent), 4.0);
+        let r = row_transport(RowTimeSource::uniform(key, RowPhase::Silent), 0, 4.0);
         assert!(r.is_silent());
     }
 

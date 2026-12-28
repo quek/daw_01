@@ -115,7 +115,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 let voice_slot = self.program.note_inputs.len() as u32;
                 self.program.note_inputs.push(NoteInput::new(p.id, true, None));
                 let lag = self.wires.latencies.of(p.id);
-                self.play(d, p.ports, lag, at, ChainOp::Plugin { device_id: p.id, ports: p.ports, voice_slot, delay: None })
+                self.play(d, p.ports, lag, at, ChainOp::Plugin { device_id: p.id, ports: p.ports, voice_slot, delay: None, at: 0 })
             }
             // 遅れは bypass 中も同じ (`run_native`)。
             Device::Native(nd) => {
@@ -182,7 +182,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             self.deliver(d.id(), key, input);
         }
         self.wires.devices.insert(d.id(), input);
-        if let ChainOp::Native { at, .. } = &mut op {
+        if let ChainOp::Native { at, .. } | ChainOp::Plugin { at, .. } = &mut op {
             *at = input;
         }
         self.notes_replaced |= ports.has_note_output;

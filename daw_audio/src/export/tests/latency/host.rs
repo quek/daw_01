@@ -18,6 +18,17 @@ const AUX_OUTS: usize = 3;
 /// この名前のプラグインは、入力ではなく曲の位置から音を作る。
 pub(super) const SINGER: &str = "歌";
 
+/// 1 ブロックで受け取った曲の位置。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Seen {
+    pub playing: bool,
+    pub beat: f64,
+    pub bpm: f32,
+    pub loop_end: f64,
+}
+
+type SeenLog = Arc<std::sync::Mutex<HashMap<u64, Vec<Seen>>>>;
+
 /// 偽のプラグイン 1 台の走行状態。
 struct Fake {
     ports: PortConfig,
@@ -92,19 +103,20 @@ impl Fake {
 }
 
 /// plugin host の代わり (依頼口 1 本)。
-pub(super) struct Host {
+pub(crate) struct Host {
     engine: EngineShared,
     project: ProjectShared,
     stop: Arc<AtomicBool>,
     wake: NamedEvent,
     thread: Option<JoinHandle<()>>,
+    seen: SeenLog,
     /// `Fake::pd` の先。
     _pds: Vec<Box<ProcessData>>,
 }
 
 impl Host {
     /// `song` の全 plugin を `latencies` のとおりに遅れて鳴らし、そう申告する。
-    pub(super) fn start(song: &Song, latencies: &DeviceLatencies) -> Self {
+    pub(crate) fn start(song: &Song, latencies: &DeviceLatencies) -> Self {
         static SEQ: AtomicU32 = AtomicU32::new(0);
         const GEN: u32 = 1;
         let tag = format!("daw01_test_pdc_{}_{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
@@ -138,9 +150,9 @@ impl Host {
         project.plugin_refs.store(Arc::new(refs));
         project.device_latencies.store(Arc::new(latencies.clone()));
 
-        let stop = Arc::new(AtomicBool::new(false));
+        let (stop, seen) = (Arc::new(AtomicBool::new(false)), SeenLog::default());
         let thread = {
-            let stop = Arc::clone(&stop);
+            let (stop, seen) = (Arc::clone(&stop), Arc::clone(&seen));
             let bridge = WorkerBridgeHandle::open(&tag).expect("bridge");
             let (wake, done) = (NamedEvent::open(&wake_name).expect("wake"), NamedEvent::open(&done_name).expect("done"));
             std::thread::spawn(move || {
@@ -148,13 +160,29 @@ impl Host {
                 let mut last = ch.host_start(GEN);
                 while let Some((req, token)) = ch.wait_request(GEN, last, &wake, std::time::Duration::from_micros(50), &stop) {
                     last = req;
-                    fakes.get_mut(&token.0).expect("曲の plugin").process();
+                    let fake = fakes.get_mut(&token.0).expect("曲の plugin");
+                    // SAFETY: `Fake` の doc。
+                    let pd = unsafe { &*fake.pd };
+                    let now = Seen { playing: pd.playing != 0, beat: pd.row.pos_beats, bpm: pd.bpm, loop_end: pd.loop_end_beats };
+                    seen.lock().unwrap().entry(token.0).or_default().push(now);
+                    fake.process();
                     ch.complete(req, &done);
                 }
             })
         };
         let wake = NamedEvent::open(&wake_name).expect("wake");
-        Self { engine, project, stop, wake, thread: Some(thread), _pds: pds }
+        Self { engine, project, stop, wake, thread: Some(thread), seen, _pds: pds }
+    }
+
+    /// 依頼口と plugin を、別の engine の project へ貸す。
+    pub(crate) fn lend(&self, project: &ProjectShared) -> Option<Arc<WorkerRig>> {
+        project.plugin_refs.store(self.project.plugin_refs.load_full()); // arch-lint: allow-arcswap-load (test)
+        self.engine.worker.load_full() // arch-lint: allow-arcswap-load (test)
+    }
+
+    /// `device_id` が 1 ブロックごとに受け取った曲の位置。
+    pub(crate) fn seen(&self, device_id: u64) -> Vec<Seen> {
+        self.seen.lock().unwrap().get(&device_id).cloned().unwrap_or_default()
     }
 
     /// `song` の `[0, beats)` 拍を `block` サンプルずつ描く。

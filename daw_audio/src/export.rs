@@ -1163,7 +1163,7 @@ fn render_loop(
 pub(crate) mod tests {
     use super::*;
 
-    mod latency;
+    pub(crate) mod latency;
 
     #[test]
     fn no_master_latency_leaves_the_write_window_untouched() {

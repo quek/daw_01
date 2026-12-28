@@ -150,6 +150,29 @@ impl LateTransport {
         Some(Here { moment, offset, steady: u32::try_from(steady).unwrap_or(u32::MAX) })
     }
 
+    /// いまのブロックの頭に `lag` サンプル遅れて届く音の所を、plugin へ渡す形で。
+    ///
+    /// まだ止まっている所で、遅れの中に再生の始まりが見えているなら、そこへ向かって走っている所にする (曲の頭から
+    /// 始めるなら、負の位置)。plugin は再生中かを 1 回に 1 つしか受け取れないので、ブロックの途中で始まる音の頭が
+    /// 「停止中」に入らないようにする。
+    #[must_use]
+    pub fn at_plugin(&self, lag: u32) -> Option<Here> {
+        let here = self.at(lag, 0)?;
+        if here.moment.playing {
+            return Some(here);
+        }
+        // 届いている所から、一番古いブロックの頭まで。
+        let newest = i64::from(self.blocks.back()?.1);
+        let mut ahead = i64::from(lag) + newest - self.blocks.iter().map(|b| i64::from(b.1)).sum::<i64>();
+        for &(moment, frames) in &self.blocks {
+            if ahead > 0 && moment.playing {
+                return Some(Here { moment, offset: -ahead, steady: here.steady });
+            }
+            ahead += i64::from(frames);
+        }
+        Some(here)
+    }
+
     /// 再 compile を跨いで引き継ぐ (RT 上)。長さが変わったら、新しい方から入るだけを写す。
     pub fn adopt(&mut self, old: &mut Self) {
         if self.reach == old.reach {
@@ -209,6 +232,44 @@ mod tests {
             }
             drawn += frames as usize;
         }
+    }
+
+    /// plugin へは、音が届き始めるブロックより前から「そこへ向かって走っている」と渡る (曲の頭なら負の位置)。止めた後は、
+    /// 残りの音が届き終わるまで再生中のまま。
+    #[test]
+    fn plugin_には始まりへ向かう位置が渡る() {
+        const LAG: u32 = 300;
+        let mut late = LateTransport::new(LAG);
+        let mut seen = Vec::new();
+        for (m, frames) in [
+            (moment(false, 0), 200),
+            (moment(false, 0), 200),
+            (moment(true, 0), 200),
+            (moment(true, 200), 200),
+            (moment(false, 400), 200),
+            (moment(false, 400), 200),
+            (moment(true, 9_000), 200),
+            (moment(true, 9_200), 200),
+            (moment(true, 9_400), 200),
+        ] {
+            late.advance(frames, || m);
+            let here = late.at_plugin(LAG).expect("進めてある");
+            let beat = here.beat() * 24_000.0;
+            assert!((beat - here.sample() as f64).abs() < 1e-6, "拍も同じ所");
+            seen.push((here.moment.playing, here.sample()));
+        }
+        let want = [
+            (false, 0),
+            (false, 0),
+            (true, -300),
+            (true, -100),
+            (true, 100),
+            (true, 300),
+            (true, 8_700),
+            (true, 8_900),
+            (true, 9_100),
+        ];
+        assert_eq!(seen, want);
     }
 
     /// 短いブロックが続いても長さは増えず、再 compile で長さが変わっても、手元の分は続きから読める。

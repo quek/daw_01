@@ -424,6 +424,12 @@ impl<'a> ValuePlane<'a> {
         self.late.transport.at(lag, frame)
     }
 
+    /// いまのブロックの頭に、`lag` サンプル遅れて届く音の所を、plugin へ渡す形で。
+    #[must_use]
+    pub fn plugin_transport(&self, lag: u32) -> Option<Here> {
+        self.late.transport.at_plugin(lag)
+    }
+
     /// 変調の刻みの頭の frame。
     pub fn starts(&self, frames: u32) -> impl Iterator<Item = u32> + '_ {
         self.now.starts(frames)

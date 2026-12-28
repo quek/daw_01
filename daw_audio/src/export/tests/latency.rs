@@ -5,7 +5,7 @@
 //! - 遅れを申告する device を挿しても、出てくる音は遅れの無い同じ曲と変わらない。
 //! - 1 回に描く長さを変えても変わらない (どこかで 1 バッファ遅れて届いていれば変わる)。
 
-mod host;
+pub(crate) mod host;
 
 use std::path::Path;
 use std::sync::atomic::AtomicU64;

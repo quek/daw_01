@@ -169,8 +169,9 @@ pub struct ProcessData {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct RowTransport {
-    /// buffer 頭におけるこの行の実効拍。ランチャーが主導権を持たない行
-    /// (= アレンジ) では `ProcessData::song_pos_beats` と一致する。
+    /// buffer 頭に届く音の所の、この行の実効拍。手前に遅れのある device があれば、そのぶん前
+    /// (曲の頭の音が届く前は負)。遅れの無いアレンジの行では `ProcessData::song_pos_beats` と一致する。
+    /// 再生中か・テンポ・ループも同じ所のもの。
     pub pos_beats: f64,
     /// **この行自身のループ区間** (拍)。セルを鳴らしている行はセルの窓
     /// `[cell_start, cell_start + loop_len)`、ワンショットのセルと
