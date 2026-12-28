@@ -121,7 +121,7 @@ impl AppData {
             .any(|song| crate::media_bundle::references_inside(song, place))
     }
 
-    /// 保存済みの文書の未保存の置き場を、live / undo / redo のどれも指さず、進行中の Bounce / Glue も書いて
+    /// 保存済みの文書の未保存の置き場を、live / undo / redo のどれも指さず、進行中の Bounce / Glue / 録音も書いて
     /// いなければ消す (保存の後は `written` = 書いた曲 / [`Self::settle_unsaved_place_of_saved_doc`])。指すものが残っていれば置き場ごと
     /// 残す — 保存で運べなかった実体 (Bounce / Sampler の出力はほかに実体が無い) や、オフライン描画中の保存で
     /// 書き換えられなかった live の参照先。残った参照は sidecar の autosave の前か次の保存で運ばれる。
@@ -129,7 +129,7 @@ impl AppData {
     pub(crate) fn release_unsaved_place_if_unreferenced(&mut self, written: Option<(&Path, &Song)>) {
         let Some(dirs) = self.ui_prefs.app_dirs.clone() else { return };
         let place = self.own_unsaved_place_dirs(&dirs);
-        let writing = self.in_flight_render_paths().any(|p| place.iter().any(|d| p.starts_with(d)));
+        let writing = self.in_flight_outputs().any(|p| place.iter().any(|d| p.starts_with(d)));
         if !writing && !self.doc_references_inside(&place) {
             self.cur.song_doc.unsaved.release(&dirs, written);
         }
@@ -698,6 +698,42 @@ mod tests {
         let mut app = reopen(&dirs, &daw);
         assert_audio_is_there(&app, daw.parent().unwrap());
         assert_saving_settles(&mut app, &dirs, id, &daw);
+    }
+
+    /// 録音の最中に保存しても、録っているファイルは消えず、録り終えたらクリップになる。録音中に別のフォルダへ
+    /// Save As しても同じ。
+    #[test]
+    fn saving_while_recording_keeps_the_take() {
+        for saves in [&["a"][..], &["a", "a"], &["a", "b"]] {
+            for saved_first in [false, true] {
+                let (tmp, dirs, mut app, _) = imported();
+                let id = app.cur.song_doc.unsaved.id();
+                let daw = |dir: &str| tmp.path().join(dir).join("p.daw");
+                if saved_first {
+                    save(&mut app, &daw("a"));
+                }
+                let track_id = app.cur.song_doc.song().tracks[0].id;
+                let (file, source_path) = app.reserve_wav_path(MediaPool::Samples, "録音", "x", "track", "_rec").unwrap();
+                write_wav(&file);
+                let track = crate::handler::audio_rec::PendingTakeTrack { track_id, file: file.clone(), source_path, channels: 1 };
+                app.cur.recording.audio_takes.push(crate::handler::audio_rec::PendingAudioTake { take_id: 1, tracks: vec![track] });
+                for dir in saves {
+                    save(&mut app, &daw(dir));
+                }
+                assert!(file.exists(), "録っている間に消えた ({saves:?} {saved_first})");
+                app.handle_audio_takes_finished(common::audio_take::AudioTakesFinished {
+                    take_id: 1,
+                    sample_rate: 48_000,
+                    segments: vec![common::audio_take::AudioTakeSegment { start_beat: 8.0, file_frame: 0 }],
+                    segments_dropped: 0,
+                    takes: vec![common::audio_take::AudioTakeResult { track_id, path: file, frames: 4_800, dropped_frames: 0, error: None }],
+                });
+                let last = daw(saves.last().unwrap());
+                assert_eq!(app.cur.song_doc.song().media.audio_sources.len(), 2, "{}", app.ui_ephemeral.status_message);
+                assert_audio_is_there(&app, last.parent().unwrap());
+                assert_saving_settles(&mut app, &dirs, id, &last);
+            }
+        }
     }
 
     /// 印を書けない (データの場所が一杯など) 間は、保存で運べなかった素材を、閉じても消さない。

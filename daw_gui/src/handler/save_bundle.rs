@@ -11,7 +11,7 @@
 //! 3. live と undo / redo 全段の path も bundle 相対へ書き換え (履歴側の
 //!    `Absolute(cache)` を残すと Undo で音源を見失う)。 運べなかったものは置き場を指したまま残す
 //! 4. file_path 確定 (運び切れなければ未保存のまま) → autosave 掃除 → recent 更新
-//! 5. bundle 内の未参照ファイルをゴミ箱へ (書いた snapshot + live + 履歴 + 進行中 render の予約が「参照」)
+//! 5. bundle 内の未参照ファイルをゴミ箱へ (書いた snapshot + live + 履歴 + 進行中の render と録音の書き先が「参照」)
 //! 6. 何も指さなくなった未保存の置き場を消す (印の付いた曲がまだ要れば残す)
 //! 7. audio engine へ新 project_dir + song を流す
 
@@ -279,9 +279,15 @@ impl AppData {
         }
     }
 
-    /// 進行中の bounce / glue が名前を予約したファイル (絶対)。 render が書き終わるまで song に
-    /// 載らないので、 掃除 / 置き場の後始末はこれも「使用中」 に数える。
-    pub(crate) fn in_flight_render_paths(&self) -> impl Iterator<Item = &Path> + '_ {
+    /// 進行中の bounce / glue / 録音が書いているファイル (絶対)。 書き終わるまで song に載らないので、
+    /// 掃除 / 置き場の後始末はこれも「使用中」 に数える。
+    pub(crate) fn in_flight_outputs(&self) -> impl Iterator<Item = &Path> + '_ {
+        let takes = self.cur.recording.audio_takes.iter().flat_map(|t| &t.tracks);
+        self.in_flight_render_paths().chain(takes.map(|t| t.file.as_path()))
+    }
+
+    /// 進行中の bounce / glue が名前を予約したファイル (絶対)。
+    fn in_flight_render_paths(&self) -> impl Iterator<Item = &Path> + '_ {
         let bounce = self.cur.pipc.pending_clip_fx_bounce.as_ref().map(|p| p.out_path.as_path());
         let glue = self
             .cur.pipc
@@ -304,7 +310,7 @@ impl AppData {
         }
     }
 
-    /// 焼き終えた WAV `out` を、いま `source` が指す場所へ合わせる。bundle 相対の参照は、焼いている間に別のフォルダへ
+    /// 焼き終えた / 録り終えた WAV `out` を、いま `source` が指す場所へ合わせる。bundle 相対の参照は、焼いている / 録っている間に別のフォルダへ
     /// Save As すると別の場所を指す (Save As が複製するのは song に載った参照だけ) ので、実体を移す。
     pub(crate) fn settle_render_output(
         &self,
@@ -317,26 +323,26 @@ impl AppData {
             .map_or(Ok(()), std::fs::create_dir_all)
             // 別の filesystem なら rename できない。
             .and_then(|()| std::fs::rename(&*out, &now).or_else(|_| std::fs::copy(&*out, &now).map(drop)));
-        moved.map_err(|e| format!("焼いた WAV を {} へ移せません: {e}", now.display()))?;
+        moved.map_err(|e| format!("WAV を {} へ移せません: {e}", now.display()))?;
         *out = now;
         Ok(())
     }
 
-    /// [`Self::in_flight_render_paths`] のうち bundle 内のもの (project-relative)。
-    fn in_flight_render_outputs(&self, project_dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    /// [`Self::in_flight_outputs`] のうち bundle 内のもの (project-relative)。
+    fn in_flight_bundle_outputs(&self, project_dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
         let dir = project_dir.to_path_buf();
-        self.in_flight_render_paths()
+        self.in_flight_outputs()
             .filter_map(move |abs| abs.strip_prefix(&dir).ok().map(Path::to_path_buf))
     }
 
     /// bundle 内の未参照ファイルをゴミ箱へ送る。 「参照」 = 書いた `snapshot` + live + undo / redo 全段 +
-    /// 進行中 render の予約 + 復元か破棄をまだ選んでいない控え。 読めない控え (新しい版で書かれた等) があれば、
+    /// 進行中の render と録音の書き先 + 復元か破棄をまだ選んでいない控え。 読めない控え (新しい版で書かれた等) があれば、
     /// 何を参照しているか分からないので見送る。 同じフォルダに別 project があれば見送る。 `snapshot` を数えるのは、 live を
     /// 書き換えられなかった保存 (オフライン描画中) では、 保存したファイルだけが bundle の複製を指すから。
     fn sweep_bundle(&mut self, project_dir: &Path, project_file: &Path, snapshot: &Song) {
         let mut keep = self.bundle_refs(project_dir);
         media_bundle::collect_bundle_refs(snapshot, project_dir, &mut keep);
-        keep.extend(self.in_flight_render_outputs(project_dir));
+        keep.extend(self.in_flight_bundle_outputs(project_dir));
         for kept in common::recovery::scan_kept_sidecars(project_file) {
             match common::project::load_project(&kept) {
                 Ok(mut loaded) => {
