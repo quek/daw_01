@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
 use boa_engine::{Context, Source};
-use common::protocol::{AudioCommand, DeviceAddr, PluginEvent};
+use common::protocol::{DeviceAddr, PluginEvent};
 
 use crate::app::{AppData, AppEvent};
 use crate::app_event_sender::AppEventSender;
