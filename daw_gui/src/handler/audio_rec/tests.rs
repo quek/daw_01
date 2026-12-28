@@ -6,11 +6,12 @@ use std::time::Instant;
 use common::app_dirs::AppDirs;
 use common::audio_device::{AudioChannelInfo, AudioDeviceInfo, ChannelRange};
 use common::audio_take::{
-    AudioTakeProgress, AudioTakeResult, AudioTakeSegment, AudioTakesFinished, is_unfinished_take, recover_take,
+    AudioTakePeaks, AudioTakeProgress, AudioTakeResult, AudioTakeSegment, AudioTakesFinished, is_unfinished_take, recover_take,
 };
 use common::model::{Track, TrackInput};
 use common::protocol::{AudioEvent, ProjectKey};
 
+use super::PendingTakeTrack;
 use crate::app_types::DirtyGuardAction;
 use crate::event::AppEvent;
 use crate::event_tabs::TabEvent;
@@ -783,6 +784,51 @@ fn the_question_after_the_limit_is_shown_over_its_own_tab() {
     b.app.handle_event(AppEvent::ExportFinished { project: other, result });
     assert!(b.asks(), "{}", b.status());
     assert!(b.app.pk() == other, "聞いているのは変更のある曲");
+}
+
+/// ループの折り返しが届かないうちに engine が居なくなっても、クリップはループの終わりを越えず、次のクリップを削らない。
+#[test]
+fn a_wrap_lost_with_the_engine_does_not_run_past_the_loop_end() {
+    // 120 BPM / 48 kHz: 1 拍 = 24000 フレーム。録り始めは 8 拍、書けたのは 7200 フレーム = 0.3 拍。
+    let spans = |b: &Bench| -> Vec<(f64, f64)> {
+        let mut out: Vec<_> =
+            b.app.cur.song_doc.song().tracks[0].clips.iter().map(|c| (c.start_beat, c.start_beat + c.length_beats)).collect();
+        out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        out
+    };
+    let near = |got: &[(f64, f64)], want: &[(f64, f64)]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        assert!(got.iter().zip(want).all(|(g, w)| (g.0 - w.0).abs() < 1e-3 && (g.1 - w.1).abs() < 1e-3), "{got:?}");
+    };
+    // `heard` = 便ごとの、(トラック, 山の数)。
+    let salvage = |heard: &[&[(u32, usize)]]| {
+        let mut b = Bench::new(true);
+        b.app.edit_song(|song| song.bpm = 120.0);
+        b.record();
+        let next = b.app.edit_song(|song| {
+            let content = song.alloc_content(common::model::ClipContent::default(), "next".into());
+            song.place_clip(1, common::model::Clip { start_beat: 8.2, length_beats: 1.0, content_id: content, ..Default::default() });
+        });
+        assert!(next.is_some());
+        b.app.cur.transport.loop_region = common::model::LoopRegion { enabled: true, start_beat: 6.0, end_beat: 8.2 };
+        let other = b.app.cur.recording.audio_takes[0].tracks[0].clone();
+        let other = PendingTakeTrack { track_id: 2, file: other.file.with_file_name("none.unfinished.wav"), ..other };
+        b.app.cur.recording.audio_takes[0].tracks.push(other);
+        let (project, take_id) = (b.app.pk(), b.app.cur.recording.next_audio_take_id - 1);
+        for sent in heard {
+            let tracks = sent.iter().map(|&(track_id, n)| AudioTakePeaks { track_id, peaks: vec![0; n] }).collect();
+            let progress = AudioTakeProgress { take_id, sample_rate: 48_000, new_segments: vec![], tracks };
+            b.app.handle_event(AppEvent::Audio(AudioEvent::AudioTakeProgress { project, progress: Box::new(progress) }));
+        }
+        b.app.handle_event(AppEvent::Audio(AudioEvent::ChildDisconnected));
+        spans(&b)
+    };
+    let wrapped = [(6.0, 6.1), (8.0, 8.2), (8.2, 9.2)];
+    near(&salvage(&[]), &wrapped);
+    // 2 本のトラックが交互に先へ進んで届いても、届いたのは 9 山 (4608 フレーム) まで。
+    near(&salvage(&[&[(1, 3), (2, 6)], &[(1, 6), (2, 3)]]), &wrapped);
+    // 終わりより先まで「折り返していない」と届いていれば (録っている間にループを付けた)、折り返しは無かった。
+    near(&salvage(&[&[(1, 12), (2, 12)]]), &[(8.0, 8.3), (8.3, 9.2)]);
 }
 
 /// 控えを書けた後、残しておいた名前を消す前に落ちたら、開いたときに片付ける。知らせない。普通の名前の実体が無ければ消さない。

@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::audio_take::{
-    AudioTakeProgress, AudioTakeRequest, AudioTakeSegment, AudioTakeSpec, AudioTakesFinished,
+    AudioTakeProgress, AudioTakeRequest, AudioTakeSegment, AudioTakeSpec, AudioTakesFinished, TAKE_PEAK_FRAMES,
 };
 pub use common::model::RecordableInputs;
 use common::model::{AudioSourceId, AudioSourcePath, InputRules, MonitorMode, RecordedWav, Song, TrackInput};
@@ -81,6 +81,8 @@ pub struct PendingTakeTrack {
     /// Song に記録する形 (bundle 相対。未保存なら絶対)。
     pub source_path: AudioSourcePath,
     pub channels: u16,
+    /// 途中経過で届いた長さ (フレーム)。ここまでの折り返しと seek は [`PendingAudioTake::segments`] に全部ある。
+    pub known_frames: u64,
 }
 
 /// 録り終えて、クリップにできる WAV 1 本。
@@ -250,7 +252,7 @@ impl AppData {
             }
             // 置き場が使えなければ `reserve_take_path` が理由を status に出している。
             let Some((file, source_path)) = self.reserve_take_path(&name) else { continue };
-            tracks.push(PendingTakeTrack { track_id, file: file.clone(), source_path, channels: input.file_channels() });
+            tracks.push(PendingTakeTrack { track_id, file: file.clone(), source_path, channels: input.file_channels(), known_frames: 0 });
             takes.push(AudioTakeSpec { track_id, input, path: file });
         }
         let mut skipped = Vec::new();
@@ -317,6 +319,12 @@ impl AppData {
         if let Some(take) = self.cur.recording.audio_takes.iter_mut().find(|t| t.take_id == progress.take_id) {
             take.sample_rate = progress.sample_rate;
             take.segments.extend_from_slice(&progress.new_segments);
+            // engine は、WAV に書いた所までの区間を山と同じ便に載せる。
+            for t in &progress.tracks {
+                if let Some(track) = take.tracks.iter_mut().find(|p| p.track_id == t.track_id) {
+                    track.known_frames += t.peaks.len() as u64 * u64::from(TAKE_PEAK_FRAMES);
+                }
+            }
         }
         let region = self.cur.recording.audio_rec_region.as_mut().filter(|r| r.take_id == progress.take_id);
         let Some(shown) = region.map(|r| &mut r.peaks) else { return };
@@ -464,14 +472,40 @@ impl AppData {
         let lost: Vec<PendingAudioTake> = self.cur.recording.audio_takes.iter().filter(is_lost).cloned().collect();
         for take in lost {
             tracing::warn!(?take, "daw_audio went away before finishing an audio take; keeping what was written");
+            let segments = self.segments_with_lost_wraps(&take);
             self.handle_audio_takes_finished(AudioTakesFinished {
                 take_id: take.take_id,
                 sample_rate: take.sample_rate,
-                segments: take.segments,
+                segments,
                 segments_dropped: 0,
                 takes: Vec::new(),
             });
         }
+    }
+
+    /// engine と一緒に失われた折り返しを補った、`take` の区間。engine は区間を 100 ms ごとに知らせるので、その間の折り返しは
+    /// 届かない。補わないと、折り返した後の音が、ループの終わりを越えて次のクリップを削る。engine が折り返すのは終わりを含む
+    /// ブロックの末尾なので、補った位置は 1 ブロック (21 ms) まで早い。
+    fn segments_with_lost_wraps(&self, take: &PendingAudioTake) -> Vec<AudioTakeSegment> {
+        let mut segments = take.segments.clone();
+        let song = self.cur.song_doc.song();
+        let (Some(last), Some((start, end))) = (segments.last().copied(), self.looped_span()) else { return segments };
+        let frame_at = |beat| common::automation::beats_to_samples(song, take.sample_rate, beat);
+        let lap = frame_at(end).saturating_sub(frame_at(start));
+        let mut wrap = last.file_frame + frame_at(end).saturating_sub(frame_at(last.start_beat));
+        // 終わりを過ぎても折り返していない (ループの後ろを録っている / 後からループを付けた)。
+        let block = common::process_data::MAX_FRAMES as u64;
+        let known = take.tracks.iter().map(|t| t.known_frames).max().unwrap_or(0);
+        if lap == 0 || last.start_beat >= end || wrap + block < known {
+            return segments;
+        }
+        let written = |t: &PendingTakeTrack| common::audio_take::recover_take(&t.file).unwrap_or(0);
+        let frames = take.tracks.iter().map(written).max().unwrap_or(0);
+        while wrap < frames {
+            segments.push(AudioTakeSegment { file_frame: wrap, start_beat: start });
+            wrap += lap;
+        }
+        segments
     }
 
     /// 録った音のクリップが書き出し / 解析の終わりを待っているので、やめる。映像の書き出しは、書き手のスレッドが閉じて
