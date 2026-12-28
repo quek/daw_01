@@ -5,8 +5,8 @@
 //! 変化・止めた直後を別々に扱うことになるので、描いたブロックの状態を覚えておいて引く (つまみの値の線 [`super::late_values`]
 //! と同じ考え方)。
 //!
-//! 記録は、program が音を描いたブロックにだけ付く (描かない count-in には付かない)。描いた後で捨てた描き溜めの分は、音の
-//! 遅延線にも残っていて同じように届くので、ここにも同じだけ残る。
+//! 記録は、program が音を描いたブロックにだけ付く (描かない count-in には付かない)。描き終えた後で捨てた描き溜めの分は、
+//! 音の遅延線にも残っていて同じように届くので、ここにも同じだけ残る。
 //!
 //! RT 規約: 進める・読む・引き継ぐのどれも、確保・ロック・I/O なし (長さは off-RT で決まる)。
 
@@ -63,8 +63,6 @@ pub struct Here {
     pub moment: Moment,
     /// `moment` の頭からのサンプル数 (覚えているより前では負)。
     pub offset: i64,
-    /// ここから、位置が飛ばず、テンポも変わらずに続くサンプル数。
-    pub steady: u32,
 }
 
 impl Here {
@@ -96,6 +94,8 @@ pub struct LateTransport {
     reach: u32,
     /// 古い順。最後がいまのブロック。
     blocks: VecDeque<(Moment, u32)>,
+    /// `blocks` の長さの合計 (サンプル)。
+    held: u64,
 }
 
 impl Default for LateTransport {
@@ -106,13 +106,13 @@ impl Default for LateTransport {
 
 impl LateTransport {
     /// 何も覚えない記録。
-    pub const NONE: Self = Self { reach: 0, blocks: VecDeque::new() };
+    pub const NONE: Self = Self { reach: 0, blocks: VecDeque::new(), held: 0 };
 
     /// `reach` サンプル前まで読める記録 (off-RT)。
     #[must_use]
     pub fn new(reach: u32) -> Self {
         let blocks = if reach > 0 { (reach / SHORT_BLOCK) as usize + 3 } else { 0 };
-        Self { reach, blocks: VecDeque::with_capacity(blocks) }
+        Self { reach, blocks: VecDeque::with_capacity(blocks), held: 0 }
     }
 
     /// 1 ブロックぶん進める。
@@ -121,33 +121,45 @@ impl LateTransport {
             return;
         }
         // もう届かない古いブロックを忘れる。
-        let mut held: u64 = self.blocks.iter().map(|b| u64::from(b.1)).sum();
         while let Some(&(_, first)) = self.blocks.front()
-            && (held >= u64::from(self.reach) + u64::from(first) || self.blocks.len() == self.blocks.capacity())
+            && (self.held >= u64::from(self.reach) + u64::from(first) || self.blocks.len() == self.blocks.capacity())
         {
             self.blocks.pop_front();
-            held -= u64::from(first);
+            self.held -= u64::from(first);
         }
         self.blocks.push_back((now(), frames));
+        self.held += u64::from(frames);
     }
 
-    /// いまのブロックの `frame` サンプル目に、`lag` サンプル遅れて届く音の所。まだ進めていなければ `None`。
-    #[must_use]
-    pub fn at(&self, lag: u32, frame: u32) -> Option<Here> {
+    /// いまのブロックの `frame` サンプル目に、`lag` サンプル遅れて届く音の所 (何番目のブロックの何サンプル目か)。
+    fn find(&self, lag: u32, frame: u32) -> Option<(usize, i64)> {
         let (mut i, mut offset) = (self.blocks.len().checked_sub(1)?, i64::from(frame) - i64::from(lag));
         while offset < 0 && i > 0 {
             i -= 1;
             offset += i64::from(self.blocks[i].1);
         }
-        let (moment, frames) = self.blocks[i];
-        let mut steady = i64::from(frames) - offset;
+        Some((i, offset))
+    }
+
+    /// いまのブロックの `frame` サンプル目に、`lag` サンプル遅れて届く音の所。まだ進めていなければ `None`。
+    #[must_use]
+    pub fn at(&self, lag: u32, frame: u32) -> Option<Here> {
+        let (i, offset) = self.find(lag, frame)?;
+        Some(Here { moment: self.blocks[i].0, offset })
+    }
+
+    /// [`Self::at`] の所から、位置が飛ばず、テンポも変わらずに続くサンプル数 (`most` まで数える)。
+    #[must_use]
+    pub fn steady(&self, lag: u32, frame: u32, most: u32) -> u32 {
+        let Some((i, offset)) = self.find(lag, frame) else { return most };
+        let mut steady = i64::from(self.blocks[i].1) - offset;
         for (from, to) in self.blocks.range(i..).zip(self.blocks.range(i + 1..)) {
-            if !from.0.runs_into(i64::from(from.1), &to.0) {
+            if steady >= i64::from(most) || !from.0.runs_into(i64::from(from.1), &to.0) {
                 break;
             }
             steady += i64::from(to.1);
         }
-        Some(Here { moment, offset, steady: u32::try_from(steady).unwrap_or(u32::MAX) })
+        u32::try_from(steady).map_or(most, |n| n.min(most))
     }
 
     /// いまのブロックの頭に `lag` サンプル遅れて届く音の所を、plugin へ渡す形で。
@@ -157,30 +169,27 @@ impl LateTransport {
     /// 「停止中」に入らないようにする。
     #[must_use]
     pub fn at_plugin(&self, lag: u32) -> Option<Here> {
-        let here = self.at(lag, 0)?;
-        if here.moment.playing {
-            return Some(here);
-        }
-        // 届いている所から、一番古いブロックの頭まで。
-        let newest = i64::from(self.blocks.back()?.1);
-        let mut ahead = i64::from(lag) + newest - self.blocks.iter().map(|b| i64::from(b.1)).sum::<i64>();
-        for &(moment, frames) in &self.blocks {
-            if ahead > 0 && moment.playing {
-                return Some(Here { moment, offset: -ahead, steady: here.steady });
+        let (i, offset) = self.find(lag, 0)?;
+        // 届いている所から、見ているブロックの頭まで。
+        let mut ahead = -offset;
+        for &(moment, frames) in self.blocks.range(i..) {
+            if moment.playing {
+                return Some(Here { moment, offset: -ahead });
             }
             ahead += i64::from(frames);
         }
-        Some(here)
+        Some(Here { moment: self.blocks[i].0, offset })
     }
 
     /// 再 compile を跨いで引き継ぐ (RT 上)。長さが変わったら、新しい方から入るだけを写す。
     pub fn adopt(&mut self, old: &mut Self) {
         if self.reach == old.reach {
             std::mem::swap(self, old);
-        } else if self.reach > 0 {
+        } else {
             let fits = old.blocks.len().min(self.blocks.capacity());
             self.blocks.clear();
             self.blocks.extend(old.blocks.range(old.blocks.len() - fits..));
+            self.held = self.blocks.iter().map(|b| u64::from(b.1)).sum();
         }
     }
 }
@@ -220,8 +229,9 @@ mod tests {
             let mut frame = 0;
             while frame < frames {
                 let here = late.at(LAG, frame).expect("進めてある");
-                assert!(here.steady > 0);
-                let end = (frame + here.steady).min(frames);
+                let steady = late.steady(LAG, frame, frames - frame);
+                assert!(steady > 0);
+                let end = frame + steady;
                 for f in frame..end {
                     let at = here.moment.sample_at(here.offset + i64::from(f - frame));
                     // 覚えているより前は、一番古い状態が続いていたもの。

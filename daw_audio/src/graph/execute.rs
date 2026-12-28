@@ -90,13 +90,11 @@ pub(super) fn dispatch_bounded(
 /// r.md #87: transport には**曲全体の位置** (`song_pos_beats`) と**行の時間軸**
 /// (`pd.row`、[`common::process_data::RowTransport`]) の 2 つが載る。plugin が
 /// musical time として見るのは後者 — 行の主導権をランチャーが握っている間、
-/// その行の device はセルの拍で動くべきだから。前者は曲の位置から音を作る plugin (ARA) だけが読み、遅らせない
-/// (`ChainOp::Plugin::delay`)。アレンジ主導の行で遅れが無ければ、両者は一致する。
+/// その行の device はセルの拍で動くべきだから。前者は曲の位置から音を作る plugin (ARA) だけが読む (ARA は遅れの無い所で
+/// 走る。`ChainOp::Plugin::delay`)。アレンジ主導の行では、両者は一致する。
 pub fn set_pd_transport(
     pd: &mut common::process_data::ProcessData,
     song: Option<&Song>,
-    // 積分済みの真の拍位置 (tempo automation を考慮)。
-    song_pos_beats: f64,
     here: &Here,
 ) {
     let now = &here.moment;
@@ -110,7 +108,8 @@ pub fn set_pd_transport(
     pd.tsig_denom = song.time_sig.1 as u16;
     pd.loop_start_beats = now.loop_region.start_beat;
     pd.loop_end_beats = now.loop_region.end_beat;
-    pd.song_pos_beats = song_pos_beats;
+    // 積分済みの真の拍位置 (tempo automation を考慮)。
+    pd.song_pos_beats = here.beat();
     // 実 loop トグル状態を渡す。 plugin host は IS_LOOP_ACTIVE 判定で
     // 別途 `loop_end_beats > loop_start_beats` (= region 定義済) と AND する。
     pd.looping = u8::from(now.loop_region.enabled);
@@ -861,7 +860,7 @@ mod sidechain_tests {
             row: crate::launcher::RowTimeSource::default(),
             sample_rate: 48_000,
         };
-        set_pd_transport(&mut pd, Some(&song), 12.5, &Here { moment, offset: 0, steady: 1 });
+        set_pd_transport(&mut pd, Some(&song), &Here { moment, offset: 0 });
         assert_eq!(pd.song_pos_beats, 12.5);
         // r.md #87: アレンジ主導の行は行の実効拍 == song 拍 (= 従来と同じ音)。
         assert_eq!(pd.row.pos_beats, 12.5);
@@ -875,7 +874,7 @@ mod sidechain_tests {
         // loop region は定義済のまま enabled=false にすると pd.looping=0
         // (= region heuristic を使っていれば 1 のままになる、 という回帰検出)。
         let moment = crate::graph::late_transport::Moment { loop_region: LoopRegion { enabled: false, ..region }, ..moment };
-        set_pd_transport(&mut pd, Some(&song), 12.5, &Here { moment, offset: 0, steady: 1 });
+        set_pd_transport(&mut pd, Some(&song), &Here { moment, offset: 0 });
         assert_eq!(pd.looping, 0);
     }
 

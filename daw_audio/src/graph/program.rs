@@ -45,7 +45,7 @@ use crate::graph::band_split::Splitter;
 use crate::graph::delay_line::{Delay, DelayLine};
 use crate::graph::late_transport::{Here, Moment};
 use crate::graph::late_values::{LateValues, ValuePlane};
-use crate::graph::mix::{deliver_key, resolve_program_tap};
+use crate::graph::mix::{deliver_key, pour, resolve_program_tap};
 use crate::graph::native::{NativeIo, NativeScratch, ScMode, ScStage};
 use crate::graph::note_delay::NoteDelay;
 use crate::graph::schedule::{BufRef, KeyIndex};
@@ -584,12 +584,18 @@ impl<'a> ProgramCtx<'a> {
 
     /// buffer の `frame` 番目に、`lag` サンプル遅れて届く音の、再生の状態。
     pub(super) fn transport(&self, lag: u32, frame: u32) -> Here {
-        (lag > 0).then(|| self.values.transport(lag, frame)).flatten().unwrap_or_else(|| self.here(frame))
+        (lag > 0).then(|| self.values.late_transport().at(lag, frame)).flatten().unwrap_or_else(|| self.here(frame))
+    }
+
+    /// [`Self::transport`] の所から、buffer の終わりまでのうち、位置が飛ばず、テンポも変わらずに続くサンプル数。
+    pub(super) fn steady(&self, lag: u32, frame: u32) -> u32 {
+        let rest = self.frames.saturating_sub(frame);
+        if lag > 0 { self.values.late_transport().steady(lag, frame, rest) } else { rest }
     }
 
     /// buffer の頭に `lag` サンプル遅れて届く音の所を、plugin へ渡す形で。
     fn plugin_transport(&self, lag: u32) -> Here {
-        (lag > 0).then(|| self.values.plugin_transport(lag)).flatten().unwrap_or_else(|| self.here(0))
+        (lag > 0).then(|| self.values.late_transport().at_plugin(lag)).flatten().unwrap_or_else(|| self.here(0))
     }
 
     /// 遅れの無い所の、buffer の `frame` 番目。
@@ -603,7 +609,7 @@ impl<'a> ProgramCtx<'a> {
             row: self.rows.track(),
             sample_rate: self.sample_rate,
         };
-        Here { moment, offset: i64::from(frame), steady: self.frames.saturating_sub(frame) }
+        Here { moment, offset: i64::from(frame) }
     }
 
     /// 持ち主の lane / routing の置き場 (`song` が無ければ空)。
@@ -654,7 +660,7 @@ pub fn run_chain_program(
                 let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) else { continue };
                 let notes = NoteInput::due(delay, *path, midi_a, n);
                 let out = out.and_then(|d| d.line(delay_lines));
-                if run_plugin((*device_id, *at), *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path, out) {
+                if run_plugin(*device_id, *at, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path, out) {
                     std::mem::swap(midi_a, midi_b);
                     midi_replaced = true;
                     *path = path_through(*path, *device_id);
@@ -812,7 +818,8 @@ pub fn run_chain_program(
                 let Some(ns) = natives.get_mut(*native_slot as usize) else { continue };
                 super::native::run_native(
                     ns,
-                    (*native_slot, *at),
+                    *native_slot,
+                    *at,
                     (native_dry_l.as_mut_slice(), native_dry_r.as_mut_slice()),
                     listen_pending,
                     track_id,
@@ -1113,7 +1120,8 @@ fn take_notes(dst: &mut Vec<TimedNoteEvent>, events: &[Event], frames: u32) {
 /// MIDI バスを置換したか。
 #[allow(clippy::too_many_arguments)]
 fn run_plugin(
-    (device_id, lag): (u64, u32),
+    device_id: u64,
+    lag: u32,
     ports: PortConfig,
     track_id: u32,
     bus_l: &mut [f32],
@@ -1124,7 +1132,7 @@ fn run_plugin(
     ctx: &ProgramCtx<'_>,
     voices: &mut VoiceTable,
     note_path: u64,
-    mut out_delay: Option<&mut DelayLine>,
+    out_delay: Option<&mut DelayLine>,
 ) -> bool {
     // quarantine / poison gate — 通らない device は pd にも触らない
     // (並行 process との race 回避、`execute.rs` 冒頭の contract 参照)。
@@ -1134,22 +1142,16 @@ fn run_plugin(
         super::execute::pair_usable(ws, entry).then_some((entry, lease, ws))
     });
     let secs0 = ctx.buffer_secs();
-    // 鳴らせないブロックも遅延は進める (止めると、直ったときに古い音が出る)。
-    let mut silent = || {
-        if let Some(line) = &mut out_delay {
-            (0..n).for_each(|_| _ = line.tick(0.0, 0.0));
-        }
-    };
     let Some((entry, lease, ws)) = usable else {
         voices.skip(note_path, secs0, notes);
-        silent();
+        pour(None, out_delay, n, |_, _, _| {});
         return false;
     };
     let pd = entry.plugin_ref.data_mut();
     pd.prepare();
     pd.frames = ctx.frames;
     pd.sample_rate = ctx.sample_rate;
-    super::execute::set_pd_transport(pd, ctx.song, ctx.playhead_beats, &ctx.plugin_transport(lag));
+    super::execute::set_pd_transport(pd, ctx.song, &ctx.plugin_transport(lag));
     // ---- inputs: device の port を持つものだけ現在のバスを渡す ----
     // M1 (r.md #8): note を param automation より **先に** push する (events_in の
     // 溢れで NoteOff を落とさない)。
@@ -1201,7 +1203,7 @@ fn run_plugin(
         pd.buffer_in[1][..n].copy_from_slice(&bus_r[..n]);
     }
     if !super::execute::dispatch_bounded(lease, ws, entry) {
-        silent();
+        pour(None, out_delay, n, |_, _, _| {});
         return false;
     }
     // ---- outputs ----

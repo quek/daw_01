@@ -49,9 +49,13 @@ pub enum GraphError {
 /// `AudioCommand::SetDeviceLatency` でこの表を更新し、 信号の位置は [`wires`] が device ごとに
 /// 数える (GUI 側では集計しない)。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeviceLatencies {
-    samples: HashMap<u64, u32>,
-    from_song: HashSet<u64>,
+pub struct DeviceLatencies(HashMap<u64, LatencyReport>);
+
+/// device 1 つの報告。既定値は報告が無いのと同じ。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LatencyReport {
+    samples: u32,
+    from_song: bool,
 }
 
 impl DeviceLatencies {
@@ -63,30 +67,31 @@ impl DeviceLatencies {
     /// `device_id` の遅れ (報告が無ければ 0)。
     #[must_use]
     pub fn of(&self, device_id: u64) -> u32 {
-        self.samples.get(&device_id).copied().unwrap_or(0)
+        self.get(device_id).samples
     }
 
     /// `device_id` は、届く音やノートではなく、曲の位置から自分で音を作るか (VOICEVOX / ARA)。
     #[must_use]
     pub fn plays_from_song(&self, device_id: u64) -> bool {
-        self.from_song.contains(&device_id)
+        self.get(device_id).from_song
+    }
+
+    fn get(&self, device_id: u64) -> LatencyReport {
+        self.0.get(&device_id).copied().unwrap_or_default()
     }
 
     /// 報告 1 つ。
     pub fn report(&mut self, device_id: u64, samples: u32, from_song: bool) {
-        if samples > 0 {
-            self.samples.insert(device_id, samples);
+        let report = LatencyReport { samples, from_song };
+        if report == LatencyReport::default() {
+            self.0.remove(&device_id);
         } else {
-            self.samples.remove(&device_id);
-        }
-        if from_song {
-            self.from_song.insert(device_id);
-        } else {
-            self.from_song.remove(&device_id);
+            self.0.insert(device_id, report);
         }
     }
 }
 
+#[cfg(test)]
 impl FromIterator<(u64, u32)> for DeviceLatencies {
     fn from_iter<I: IntoIterator<Item = (u64, u32)>>(reports: I) -> Self {
         let mut all = Self::new();
@@ -95,6 +100,7 @@ impl FromIterator<(u64, u32)> for DeviceLatencies {
     }
 }
 
+#[cfg(test)]
 impl<const N: usize> From<[(u64, u32); N]> for DeviceLatencies {
     fn from(reports: [(u64, u32); N]) -> Self {
         reports.into_iter().collect()

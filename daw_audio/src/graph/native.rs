@@ -229,7 +229,8 @@ impl ScopeSink for DeviceScopeBridgeHandle {
 #[allow(clippy::too_many_arguments)]
 pub fn run_native(
     ns: &mut NativeScratch,
-    (native_slot, lag): (u32, u32),
+    native_slot: u32,
+    lag: u32,
     (dry_l, dry_r): (&mut [f32], &mut [f32]),
     listen_pending: &mut Option<u32>,
     track_id: u32,
@@ -254,9 +255,10 @@ pub fn run_native(
     let mut start = 0;
     while start < n {
         #[allow(clippy::cast_possible_truncation)]
-        let here = ctx.transport(lag, start as u32);
+        let frame = start as u32;
+        let here = ctx.transport(lag, frame);
         let end = if late.is_some() { (start + CONTROL - (offset + start) % CONTROL).min(n) } else { n };
-        let end = end.min(start + here.steady as usize);
+        let end = end.min(start + ctx.steady(lag, frame) as usize);
         let v = resolve_values(ctx, dev, track_id, start);
         if !v.bypassed && ns.listens(ctx) {
             *listen_pending = Some(native_slot);

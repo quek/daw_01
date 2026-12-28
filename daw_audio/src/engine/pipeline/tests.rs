@@ -447,6 +447,18 @@ fn transport_acts() -> [(&'static str, Act); 7] {
     ]
 }
 
+/// 鳴るトラックと、遅れを申告するプラグイン (9004) だけの黙ったトラックが、`group` (3) に入る曲 (`group` に届く音は遅延線
+/// だけで遅れる)。
+fn late_group(dir: &std::path::Path, group: common::model::Track) -> Song {
+    use common::model::{Device, Track};
+    let (mut song, _) = busy_song(dir);
+    let late = common::model::plugins(&song.tracks[1].devices).next().expect("遅れる plugin").clone();
+    let sound = Track { id: 1, clips: song.tracks[0].clips.clone(), parent_group_id: Some(3), ..Track::default() };
+    let silent = Track { id: 2, devices: vec![Device::Plugin(late)], parent_group_id: Some(3), ..Track::default() };
+    song.tracks = vec![sound, silent, group];
+    song
+}
+
 /// device 9004 が `latency` 遅れる `song` を、`act` をしながら `blocks` 個ぶん直列に再生した音。
 fn heard_through(tag: &str, dir: &std::path::Path, song: &Song, latency: u32, blocks: usize, act: Act) -> Vec<(f32, f32)> {
     let latencies = [(9004, latency)].into_iter().collect();
@@ -470,19 +482,13 @@ fn play_through(p: &mut Player, song: &Song, blocks: usize, act: Act) -> Vec<(f3
 /// 差し替わっても、そこを流れる音と一緒に遅れるだけで、遅れの無い同じ曲と bit 一致する。
 #[test]
 fn 遅れのある所のつまみは何が起きても音と一緒に遅れる() {
-    use common::model::{Device, Send, SendMode, Track};
+    use common::model::{Send, SendMode, Track};
     const LATENCY: usize = 700;
     const BLOCKS: usize = 200;
     let dir = bounce_temp_dir("pipeline_late");
-    let (mut song, _) = busy_song(&dir);
-    // 鳴るトラックと、遅れを申告するだけで黙っているトラックのグループ (= 音は遅延線だけで遅れる)。
-    let late = common::model::plugins(&song.tracks[1].devices).next().expect("遅れる plugin").clone();
-    let clip = song.tracks[0].clips.clone();
-    let sound = Track { id: 1, clips: clip, parent_group_id: Some(3), ..Track::default() };
-    let silent = Track { id: 2, devices: vec![Device::Plugin(late)], parent_group_id: Some(3), ..Track::default() };
     let send = Send { id: 1, dest_track_id: 4, gain: 0.5, mode: SendMode::PostFader, enabled: true };
-    let group = Track { id: 3, sends: vec![send], ..Track::default() };
-    song.tracks = vec![sound, silent, group, Track { id: 4, ..Track::default() }];
+    let mut song = late_group(&dir, Track { id: 3, sends: vec![send], ..Track::default() });
+    song.tracks.push(Track { id: 4, ..Track::default() });
     song.mod_sources = vec![lfo(1, 3, 5.0), lfo(2, 3, 2.0)];
     song.tracks[2].mod_routings = [(1, TrackBuiltinParam::Volume, 0.3), (2, TrackBuiltinParam::Pan, 0.5)]
         .map(|(id, param, depth)| (id, 1, AutomationTarget::TrackBuiltin(param), depth))
@@ -592,10 +598,6 @@ fn 遅れのある所の_lfo_は音の位置で動く() {
     // 止まっている間の LFO は自分で進むので、鳴り始めの係数の滑りと、それが残響に残る間は違う。
     const SETTLED: usize = 40 * N;
     let dir = bounce_temp_dir("pipeline_lfo");
-    let (mut song, _) = busy_song(&dir);
-    let late = common::model::plugins(&song.tracks[1].devices).next().expect("遅れる plugin").clone();
-    let sound = Track { id: 1, clips: song.tracks[0].clips.clone(), parent_group_id: Some(3), ..Track::default() };
-    let silent = Track { id: 2, devices: vec![Device::Plugin(late)], parent_group_id: Some(3), ..Track::default() };
     let filter = |lfo_mode| AutoFilterSettings {
         freq_hz: 900.0,
         lfo_amt_pct: 60.0,
@@ -610,10 +612,10 @@ fn 遅れのある所の_lfo_は音の位置で動く() {
         NativeParams::Delay(DelaySettings { sync: true, div_l: DelayDiv::D16, div_r: DelayDiv::D16, feedback_pct: 0.0, ..DelaySettings::default() }),
     ];
     let devices = (50..).zip(devices).map(|(id, params)| Device::Native(NativeDevice { params, ..NativeDevice::new_added(params.kind(), id, 2) })).collect();
-    song.tracks = vec![sound, silent, Track { id: 3, devices, ..Track::default() }];
+    let mut song = late_group(&dir, Track { id: 3, devices, ..Track::default() });
     song.enforce_edit_invariants();
 
-    let through = heard_through("lfo_ref", &dir, &song, 0, BLOCKS, transport_acts()[0].1);
+    let mut through = Vec::new();
     for (i, (what, act)) in transport_acts().into_iter().enumerate() {
         let want = heard_through(&format!("lfo_{i}a"), &dir, &song, 0, BLOCKS, act);
         let got = heard_through(&format!("lfo_{i}b"), &dir, &song, LATENCY as u32, BLOCKS, act);
@@ -621,6 +623,9 @@ fn 遅れのある所の_lfo_は音の位置で動く() {
         let differs = want.iter().zip(&got[LATENCY..]).map(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs())).enumerate().skip(SETTLED);
         let worst = differs.max_by(|a, b| a.1.total_cmp(&b.1)).expect("音");
         assert!(worst.1 < 1e-4, "{what}: {:?} (ブロック {})", worst, worst.0 / N);
+        if i == 0 {
+            through = want;
+        }
     }
     let written = render_mix_with(&EngineShared::new(), &[(9004, LATENCY as u32)].into_iter().collect(), &song, 0.0, 1.9);
     let worst = through.iter().zip(written.l.iter().zip(&written.r)).skip(SETTLED).map(|(a, (l, r))| (a.0 - l).abs().max((a.1 - r).abs()));
@@ -631,17 +636,13 @@ fn 遅れのある所の_lfo_は音の位置で動く() {
 /// [`fx_after_a_late_track`] の、遅れて音が届くプラグイン。
 const FX: u64 = 9100;
 
-/// 音のトラックと、遅れるプラグイン (9004) だけのトラックが、プラグイン [`FX`] を持つグループ (3) に入る曲。
+/// [`late_group`] のグループがプラグイン [`FX`] を持つ曲。
 fn fx_after_a_late_track(dir: &std::path::Path) -> Song {
     use common::model::{Device, PluginInstance, Track};
     use common::port_config::PortConfig;
-    let (mut song, _) = busy_song(dir);
-    let late = common::model::plugins(&song.tracks[1].devices).next().expect("遅れる plugin").clone();
     let ports = PortConfig { has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
-    let fx = PluginInstance { id: FX, ..PluginInstance::with_ports("fx".into(), late.format, ports) };
-    let sound = Track { id: 1, clips: song.tracks[0].clips.clone(), parent_group_id: Some(3), ..Track::default() };
-    let silent = Track { id: 2, devices: vec![Device::Plugin(late)], parent_group_id: Some(3), ..Track::default() };
-    song.tracks = vec![sound, silent, Track { id: 3, devices: vec![Device::Plugin(fx)], ..Track::default() }];
+    let fx = PluginInstance { id: FX, ..PluginInstance::with_ports("fx".into(), common::plugin_format::PluginFormat::Clap, ports) };
+    let mut song = late_group(dir, Track { id: 3, devices: vec![Device::Plugin(fx)], ..Track::default() });
     song.enforce_edit_invariants();
     song
 }

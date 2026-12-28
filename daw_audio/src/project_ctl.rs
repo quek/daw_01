@@ -820,7 +820,7 @@ pub fn handle_project_command(
             shared.master_gain.store(clamped.to_bits(), Ordering::Relaxed);
         }
         AudioCommand::SetDeviceLatency { device_id, samples, from_song, .. } => {
-            set_device_latency(ctl, device_id, (samples, from_song), session_sample_rate, phase_tables);
+            set_device_latency(ctl, device_id, samples, from_song, session_sample_rate, phase_tables);
         }
         AudioCommand::SetLoadingDevices { device_ids, .. } => {
             set_loading_devices(ctl, device_ids.into_iter().collect(), session_sample_rate, phase_tables);
@@ -1111,7 +1111,8 @@ fn load_song(
 fn set_device_latency(
     ctl: &mut ProjectCtl,
     device_id: u64,
-    (samples, from_song): (u32, bool),
+    samples: u32,
+    from_song: bool,
     session_sample_rate: u32,
     phase_tables: &ModPhaseTableBuilder,
 ) {

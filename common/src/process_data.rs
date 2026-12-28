@@ -135,13 +135,9 @@ pub struct ProcessData {
     /// loop_start_beats` なら loop active と解釈。
     pub loop_start_beats: f64,
     pub loop_end_beats: f64,
-    /// 累積拍位置 (= buffer 頭の song 位置 in beats)。 audio engine が
-    /// `playhead_beats` (tempo automation を積分した真の拍位置) をそのまま
-    /// 格納する。 plugin host はこれを CLAP `song_pos_beats` / VST3
-    /// `projectTimeMusic` に**直接**使う (= `steady_time × bpm` の一定テンポ
-    /// 逆算を廃止)。 これでテンポオートメーション中も plugin の tempo-sync が
-    /// 正しい拍に追従する。 `song_pos_seconds` は sample 由来 (= テンポ非依存で
-    /// 正確) なので別途格納せず host 側で `steady_time / sample_rate` を使う。
+    /// buffer の頭に届く音の所の、曲の拍 (tempo automation を積分した真の拍位置)。手前に遅れのある device が
+    /// あれば、そのぶん前 (曲の頭の音が届く前は負)。`playing`・`bpm`・`loop_*`・`row` も同じ所のもの。
+    /// plugin host が使うのは ARA を bind した plugin だけで、ほかは行の拍 ([`RowTransport::pos_beats`]) を渡す。
     pub song_pos_beats: f64,
     /// Phase 5 Step 5.3: `clap_event_transport.flags` の `IS_LOOPING` ビット
     /// に使う「user が loop button を押している」 状態。 `loop_end_beats >
@@ -169,9 +165,7 @@ pub struct ProcessData {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct RowTransport {
-    /// buffer 頭に届く音の所の、この行の実効拍。手前に遅れのある device があれば、そのぶん前
-    /// (曲の頭の音が届く前は負)。遅れの無いアレンジの行では `ProcessData::song_pos_beats` と一致する。
-    /// 再生中か・テンポ・ループも同じ所のもの。
+    /// この行の実効拍。アレンジの行では `ProcessData::song_pos_beats` と一致する。
     pub pos_beats: f64,
     /// **この行自身のループ区間** (拍)。セルを鳴らしている行はセルの窓
     /// `[cell_start, cell_start + loop_len)`、ワンショットのセルと

@@ -564,22 +564,12 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
             app.handle_event(AppEvent::Plugin(msg.clone()));
         }
         PluginEvent::SlotPluginUnloaded { device: DeviceAddr { device_id, .. } } => {
-            app.send_audio(AudioCommand::SetDeviceLatency {
-                project: app.pk(),
-                device_id: *device_id,
-                samples: 0,
-                from_song: false,
-            });
+            app.on_plugin_latency_changed(*device_id, 0, false);
         }
         PluginEvent::PluginLatencyChanged { device: DeviceAddr { device_id, .. }, samples, from_song } => {
             // GUI mode と同じく **device 単位のまま** engine へ中継する
             // (track 合計は `compile_schedule` が導出する = 集計を二重に持たない)。
-            app.send_audio(AudioCommand::SetDeviceLatency {
-                project: app.pk(),
-                device_id: *device_id,
-                samples: *samples,
-                from_song: *from_song,
-            });
+            app.on_plugin_latency_changed(*device_id, *samples, *from_song);
         }
         _ => {}
     }

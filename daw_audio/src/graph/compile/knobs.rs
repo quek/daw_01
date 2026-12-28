@@ -81,18 +81,17 @@ impl Wires<'_> {
             })
             .collect();
         let depth_lags = depth_lags(song, &sources);
-        let build = |lanes, routings, out| {
+        let place = |program: &mut ChainProgram, lanes, routings, out| {
             let source = |id| sources.get(&id).copied().unwrap_or_default();
-            LateValues::build(lanes, routings, |t, flow| self.knob_at(t, flow, out), source, |id| depth_lags.get(&id).copied())
+            program.late = LateValues::build(lanes, routings, |t, flow| self.knob_at(t, flow, out), source, |id| depth_lags.get(&id).copied());
+            program.late.transport = LateTransport::new(program.transport_reach());
         };
         for ((program, track), &out) in programs.iter_mut().zip(&song.tracks).zip(&self.tracks) {
             if program.role != TrackRole::Disabled {
-                program.late = build(&track.automation_lanes, &track.mod_routings, out);
-                program.late.transport = LateTransport::new(program.transport_reach());
+                place(program, &track.automation_lanes, &track.mod_routings, out);
             }
         }
-        master_program.late = build(&song.song_lanes, &song.song_mod_routings, master);
-        master_program.late.transport = LateTransport::new(master_program.transport_reach());
+        place(master_program, &song.song_lanes, &song.song_mod_routings, master);
     }
 }
 

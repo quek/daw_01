@@ -21,7 +21,7 @@ use common::model::{AutomationLane, AutomationTarget, ClipContent, ContentId, De
 use common::song_index::{LaneView, ParamStore, ParamSubject, SongIndex};
 
 use super::delay_line::DelayLine;
-use super::late_transport::{Here, LateTransport, Moment};
+use super::late_transport::{LateTransport, Moment};
 use crate::automation::is_recording;
 use crate::engine_shared::RecordingLanes;
 use crate::launcher::render::{phase_at_frame, read_curve, read_lane};
@@ -171,7 +171,7 @@ pub struct SourceTrait {
     pub per_note: bool,
 }
 
-/// 1 つの program (か送り 1 本) が読む値の線。どちらも `key` (id と流れ) の昇順。
+/// 1 つの program (か送り 1 本) が読む値の線。`lanes` と `routings` は `key` (id と流れ) の昇順。
 #[derive(Default)]
 pub struct LateValues {
     lanes: Vec<LaneLine>,
@@ -428,16 +428,10 @@ impl<'a> ValuePlane<'a> {
         self.now.first_sample()
     }
 
-    /// いまのブロックの `frame` サンプル目に、`lag` サンプル遅れて届く音の、再生の状態。
+    /// 遅れて届く音の、再生の状態の記録。
     #[must_use]
-    pub fn transport(&self, lag: u32, frame: u32) -> Option<Here> {
-        self.late.transport.at(lag, frame)
-    }
-
-    /// いまのブロックの頭に、`lag` サンプル遅れて届く音の所を、plugin へ渡す形で。
-    #[must_use]
-    pub fn plugin_transport(&self, lag: u32) -> Option<Here> {
-        self.late.transport.at_plugin(lag)
+    pub fn late_transport(&self) -> &'a LateTransport {
+        &self.late.transport
     }
 
     /// 変調の刻みの頭の frame。

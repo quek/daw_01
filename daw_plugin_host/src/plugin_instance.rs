@@ -409,7 +409,7 @@ pub struct TransportContext {
     /// r.md #87 (クリップランチャー): **この device が載っている行の時間軸**
     /// ([`common::process_data::RowTransport`])。ランチャーが行の主導権を
     /// 握っている間はセルの実効拍で、アレンジ主導の行では `song_pos_beats`
-    /// と一致する。plugin へ渡す musical time はこちら
+    /// と一致する (どちらも、この device に届く音の所のもの)。plugin へ渡す musical time はこちら
     /// ([`crate::process_scaffold::TransportBlock::derive`]) — `song_pos_beats`
     /// は「曲のどこか」を意味する用途のためにそのまま残してある。
     pub row: common::process_data::RowTransport,
@@ -446,8 +446,7 @@ impl TransportContext {
     /// 既定はこの device が載っている **行**の時間軸。セルを鳴らしている行は
     /// 位置もループも**セルの窓** — 位置だけ差し替えて曲のループ区間を名乗ると、
     /// plugin から見て「拍がループの外を回っている」不整合になる。
-    /// アレンジ主導の行と停止した行は従来どおり曲の位置 + 曲のループなので、
-    /// ランチャーを使わない曲の transport は byte 単位で従来と同じ。
+    /// アレンジ主導の行と停止した行は、曲の位置 + 曲のループ。
     ///
     /// ARA を bind した instance (`pin_to_song`) だけは常に曲の時間軸 — ARA の
     /// playback region は song 時間に固定で、行の拍を渡すと Melodyne が別の

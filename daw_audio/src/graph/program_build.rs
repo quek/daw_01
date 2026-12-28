@@ -166,25 +166,27 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             (false, true) => output.max(at.audio),
             (false, false) => at.audio,
         };
-        let out = if ports.has_audio_input && ports.has_audio_output { output.max(bus) } else { bus };
-        if let ChainOp::Plugin { delay, .. } = &mut op
-            && ports.has_audio_output
-        {
-            *delay = self.delay(LineKey::Out(d.id()), out - output);
+        let out = if ports.has_audio_output { output.max(at.audio) } else { bus };
+        match &mut op {
+            ChainOp::Plugin { voice_slot, delay, at: here, .. } => {
+                *here = input;
+                if ports.has_audio_output {
+                    *delay = self.delay(LineKey::Out(d.id()), out - output);
+                }
+                if let Some(at) = notes {
+                    self.program.note_inputs[*voice_slot as usize].delay = Some(NoteDelay::new(input.saturating_sub(at)));
+                }
+            }
+            ChainOp::Native { at: here, .. } => *here = input,
+            _ => {}
         }
         if let Some(delay) = self.delay(LineKey::Bus(d.id()), bus - at.audio) {
             self.program.ops.push(ChainOp::DelayAudio(delay));
-        }
-        if let (Some(at), ChainOp::Plugin { voice_slot, .. }) = (notes, &op) {
-            self.program.note_inputs[*voice_slot as usize].delay = Some(NoteDelay::new(input.saturating_sub(at)));
         }
         for key in keys {
             self.deliver(d.id(), key, input);
         }
         self.wires.devices.insert(d.id(), input);
-        if let ChainOp::Native { at, .. } | ChainOp::Plugin { at, .. } = &mut op {
-            *at = input;
-        }
         self.notes_replaced |= ports.has_note_output;
         let after = Pos {
             audio: out,
