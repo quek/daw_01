@@ -347,6 +347,20 @@ fn 複製は写し元のクリップとリンクする() {
     assert_eq!([4.0, 8.0].map(content_at), [content_at(0.0); 2], "複製と、後ろの片");
 }
 
+/// 写した範囲の中へ貼っても、割れるノートが無ければ元と貼ったものはリンクしたまま。窓の外に隠れたノートは割れない。
+#[test]
+fn 隠れたノートだけが貼り先をまたぐならリンクは切れない() {
+    // (ノートの頭, 鳴るノートが割れるか)。クリップは中身の 2..8 を見る。拍 3 (中身の拍 5) へ全体を貼る。
+    for (note_at, splits) in [(0.0, false), (2.0, true)] {
+        let mut song = one_note_song(0.0, 6.0, 2.0, note_at, 6.0);
+        let copy = song.copy_time_range(0.0, 6.0).unwrap();
+        song.paste_time_range(3.0, &copy, true).unwrap();
+        let content_at = |beat: f64| song.tracks[0].clips.iter().find(|c| c.start_beat == beat).unwrap().content_id;
+        assert_eq!(content_at(0.0), content_at(9.0), "ノートの頭 {note_at}: 割れた片どうし");
+        assert_eq!(content_at(0.0) == content_at(3.0), !splits, "ノートの頭 {note_at}: 元と貼ったもの");
+    }
+}
+
 /// `at` から `len` 拍のノート 1 つを、窓 `offset` で見るクリップ 1 つの曲。
 fn one_note_song(clip_start: f64, clip_len: f64, offset: f64, at: f64, len: f64) -> Song {
     let mut song = Song::default();

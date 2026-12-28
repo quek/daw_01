@@ -3,6 +3,7 @@
 //! 複製し、以降を詰める / 押し出す (`docs/plan_time_ops.md`)。動かすのは [`Song::ripple`] 1 本。
 
 use super::camera_ops::PastedClips;
+use super::content_split::note_cuts;
 use super::{MediaManifest, MediaRemap};
 use super::*;
 use crate::timing::MAX_SONG_BEATS;
@@ -187,10 +188,10 @@ impl Song {
         let mut cut: std::collections::BTreeMap<ContentId, Vec<ClipKey>> = std::collections::BTreeMap::new();
         for (key, c) in self.clips_crossing(&[at]) {
             let beat = c.song_to_content_beat(at);
-            let splits_notes = matches!(
-                self.clip_contents.get(&c.content_id),
-                Some(content @ ClipContent::Midi(_)) if Self::content_crosses(content, beat)
-            );
+            // 割れるのは、このクリップの窓の中で始まるノートだけ (`Self::cut_clip_contents` と同じ)。
+            let splits_notes = self.clip_contents.get(&c.content_id).and_then(ClipContent::notes).is_some_and(|notes| {
+                note_cuts(notes, &[beat]).iter().any(|cut| c.window_has_onset(cut.start))
+            });
             if splits_notes && linked.iter().any(|(_, l)| l.content_id == c.content_id && l.window_has_onset(beat)) {
                 cut.entry(c.content_id).or_default().push(key);
             }
