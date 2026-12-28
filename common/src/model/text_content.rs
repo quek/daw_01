@@ -181,13 +181,12 @@ impl TextBuiltinParam {
         }
     }
 
-    /// `value` をこの欄が持てる値へ揃える: 回転は `-π..π` へ折り返し、影のずれはそのまま (目盛の外へも置ける)、ほかは
-    /// 値域 ([`Self::range`]) へ収める。NaN は収まらずに残る (外から来た値は [`TextContent::sanitize`] が除く)。
+    /// `value` をこの欄が持てる値へ揃える: 回転は `-π..π` へ折り返し、ほかは値域 ([`Self::range`]) へ収める。
+    /// NaN は収まらずに残る (外から来た値は [`TextContent::sanitize`] が除く)。
     #[must_use]
     pub fn fit(self, value: f32) -> f32 {
         match self {
             Self::Rotation => super::wrap_angle(value),
-            Self::ShadowOffsetX | Self::ShadowOffsetY => value,
             _ => self.range().clamp(value),
         }
     }
@@ -381,7 +380,7 @@ mod tests {
         assert_eq!(clips(&song).iter().map(|c| c.fade.in_beats).collect::<Vec<_>>(), [3.0, 1.0]);
     }
 
-    /// 外から来た値は、非有限なら既定値、範囲の外なら端 (回転は折り返し、影のずれはそのまま)。
+    /// 外から来た値は、非有限なら既定値、範囲の外なら端 (回転は折り返し)。
     #[test]
     fn sanitize_brings_every_param_into_range() {
         let default = TextContent::default();
@@ -395,7 +394,6 @@ mod tests {
             assert_eq!(sanitized(f32::NAN), default.param(p), "{p:?}");
             let (lo, hi) = p.range().bounds();
             match p {
-                TextBuiltinParam::ShadowOffsetX | TextBuiltinParam::ShadowOffsetY => assert_eq!(sanitized(5000.0), 5000.0),
                 TextBuiltinParam::Rotation => assert!((sanitized(4.0) - (4.0 - std::f32::consts::TAU)).abs() < 1e-5),
                 _ => assert_eq!((sanitized(-9999.0), sanitized(9999.0)), (lo as f32, hi as f32), "{p:?}"),
             }
