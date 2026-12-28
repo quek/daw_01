@@ -4,8 +4,18 @@
 //! 見ていない)。待っている間にもう一度押したら 1 回目は知らせ、次は開き直す。答えは番号で見分け、
 //! 開き直す前の画面から届いたものは使わない。
 
+use common::protocol::ProjectKey;
+
 /// 待っている間にもう一度押したときの知らせ。
 pub const STILL_OPEN: &str = "保存先を選ぶ画面が開いたままです。見当たらなければ、もう一度押すと開き直します";
+
+/// 選択を開いたときのタブと曲。答えはこれにだけ使う (`handler::file_dialog`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialogOwner {
+    pub project: ProjectKey,
+    /// タブの中で別の曲を開くと変わる (`SongDoc::id_session`)。
+    pub document: u64,
+}
 
 /// ファイル選択 1 種類ぶんの返事待ち。`T` = 誰のために開いたか。
 #[derive(Debug)]
@@ -46,6 +56,12 @@ impl<T> DialogSlot<T> {
             *status = STILL_OPEN.into();
         }
         tell
+    }
+
+    /// 待っている要求 `request` の持ち主 (待ちは終えない)。`None` = もう使わない画面の要求。
+    #[must_use]
+    pub fn owner_of(&self, request: u64) -> Option<&T> {
+        self.waiting.as_ref().filter(|w| w.request == request).map(|w| &w.owner)
     }
 
     /// 答えが届いた。待っている要求の答えなら待ちを終えて持ち主を返す。`None` = もう使わない画面の答え。

@@ -1134,7 +1134,7 @@ pub(crate) struct TempoMapCache {
 
 /// native file dialog の種別 + 結果消費に必要な context。 dialog は別スレッドで
 /// 開き、 選択された path 群を `AppEvent::FileDialogResult` で GUI スレッドへ返した
-/// あと、 `handle_file_dialog_result` がこの kind で振り分ける。 dialog を GUI
+/// あと、 `handler::file_dialog` がこの kind で振り分ける。 dialog を GUI
 /// スレッドで同期に開くと、 preview window 等の 2 枚目 top-level window の再描画
 /// flood で dialog の modal pump が枯れて数分フリーズするため、 全 native file
 /// dialog をこの経路に統一している (commit 8b9f9d0 の export 修正を全 dialog へ展開)。
@@ -1175,6 +1175,15 @@ pub enum FileDialogKind {
     SaveChordPreset { ids: Vec<u32> },
     /// r.md #157: 挿入するコード進行プリセット。置く位置 (拍)。
     InsertChordPreset { at: f64 },
+}
+
+impl FileDialogKind {
+    /// 答えを、選択を開いたときの曲に使うか。プロジェクトを開くのだけは、どのタブから頼んでも同じ
+    /// (`docs/plan_project_tabs.md` Q4)。
+    #[must_use]
+    pub fn is_for_song(&self) -> bool {
+        !matches!(self, Self::OpenProject)
+    }
 }
 
 /// `spawn_file_dialog` が走らせる rfd dialog の呼び出し種別。

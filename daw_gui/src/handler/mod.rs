@@ -55,6 +55,7 @@ pub mod device_guard;
 pub mod device_relocate;
 pub mod devices;
 pub mod export;
+pub mod file_dialog;
 pub mod glue;
 pub mod grouping;
 /// 履歴ジャンプ (undo / redo / 履歴リストの行) の入口と、plugin state の往復を先に挟む判断。

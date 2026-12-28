@@ -868,6 +868,12 @@ impl ProjectState {
         self.export_or_analysis_busy() || self.pipc.pending_clip_fx_bounce.is_some() || self.pipc.pending_glue_bake.is_some()
     }
 
+    /// オフライン描画を走らせているか、始めるのを待っているか (`AppData::refuse_render_while_another` が他のタブを見る)。
+    #[must_use]
+    pub fn holds_offline_render(&self) -> bool {
+        self.offline_render_busy() || self.transport.pending_render.is_some() || self.pipc.pending_vocal_synth_bounce.is_some()
+    }
+
     /// 空の Untitled プロジェクト (起動時 / `Ctrl+N` の新しいタブ)。
     #[must_use]
     pub fn new_untitled(key: ProjectKey) -> Self {

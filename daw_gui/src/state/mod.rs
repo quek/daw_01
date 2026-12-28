@@ -166,12 +166,13 @@ impl AppData {
             return None;
         }
         let outer = self.tabs.visiting_from.replace(active);
+        let outer_keep = std::mem::take(&mut self.tabs.keep_visited);
         let r = f(self);
         self.tabs.visiting_from = outer;
         // `f` の中でタブが切り替わっていなければ元 (active) を `cur` へ戻す。
         // 切り替わっていたら `cur` は既に新しいアクティブタブなので触らない。
         // `f` が訪問先をアクティブにした (`activate_visited_tab`) ときも戻さない。
-        let keep = std::mem::take(&mut self.tabs.keep_visited);
+        let keep = std::mem::replace(&mut self.tabs.keep_visited, outer_keep);
         if self.cur.key == key && !keep {
             let _ = self.tabs.swap_in(&mut self.cur, active);
         }
@@ -201,13 +202,17 @@ impl AppData {
 
     /// `handle_event` の入口: event が **アクティブでないタブ** 宛 (`AppEvent::target_project`)
     /// なら、そのタブを `cur` へ swap して `handle_event` を回し `None` を返す (呼び出し側は
-    /// 何もしない)。閉じたタブ宛 (遅延 event) は捨てる。アクティブなタブ宛 / デバイス全体の
+    /// 何もしない)。閉じたタブ宛 (遅延 event) は捨てる (人が選んだファイルだけは、
+    /// 使わない理由を出すので `Some`)。アクティブなタブ宛 / デバイス全体の
     /// event は `Some(event)` でそのまま返す。
     pub(crate) fn deliver_to_target_tab(&mut self, event: crate::event::AppEvent) -> Option<crate::event::AppEvent> {
         let Some(key) = event.target_project() else {
             return Some(event);
         };
         if key == self.cur.key {
+            return Some(event);
+        }
+        if self.tab(key).is_none() && matches!(event, crate::event::AppEvent::FileDialogResult { .. }) {
             return Some(event);
         }
         if self.with_project(key, move |app| app.handle_event(event)).is_none() {

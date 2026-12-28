@@ -30,6 +30,7 @@ fn loading_plugin(app: &mut AppData, plugin_id: &str) -> (u32, u64) {
 
 fn export_wav(app: &mut AppData) {
     app.handle_event(AppEvent::FileDialogResult {
+        owner: app.dialog_owner(),
         kind: FileDialogKind::ExportWav { range: None },
         paths: vec![std::path::PathBuf::from("C:/out.wav")],
     });
@@ -279,6 +280,7 @@ fn 動画の保存先の選択が開いたままでも押し直せて_前の答�
     let second = press(&mut app).expect("書き出すを押すと開き直せる");
     let opts = VideoExportOpts { resolution: picker.resolution, framerate: picker.framerate, screen: picker.screen };
     app.handle_event(AppEvent::FileDialogResult {
+        owner: app.dialog_owner(),
         kind: FileDialogKind::ExportMp4 { request: first, range_beats: None, opts },
         paths: vec!["/nonexistent/old.mp4".into()],
     });
