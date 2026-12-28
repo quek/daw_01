@@ -214,9 +214,8 @@ struct ResolvedText {
 }
 
 /// Resolve each lane-overridable `TextContent` field against the
-/// `TextBuiltinParam` lane (if any). `unit` clamps to `0..=1`
-/// (= color channels, normalized PiP rect, opacity); `plain`
-/// passes through (= px sizes, blur, offset, radians).
+/// `TextBuiltinParam` lane (if any). Every value is brought into what the
+/// field can hold ([`TextBuiltinParam::fit`]).
 fn resolve_text_fields(
     track: &Track,
     song: &Song,
@@ -242,27 +241,26 @@ fn resolve_text_fields(
     let base_for = |field: TextBuiltinParam, fallback: f32| -> f64 {
         rows.param_value(track.id, lane_index.get(&field).copied(), song, f64::from(fallback))
     };
-    let plain = |field: TextBuiltinParam| -> f32 {
+    let value = |field: TextBuiltinParam| -> f32 {
         let target = AutomationTarget::TextBuiltin(field);
         let base = base_for(field, text.param(field));
-        common::automation::apply_modulation_with_plane(&target, base, &track.mod_routings, mod_plane) as f32
+        field.fit(common::automation::apply_modulation_with_plane(&target, base, &track.mod_routings, mod_plane) as f32)
     };
-    let unit = |field: TextBuiltinParam| plain(field).clamp(0.0, 1.0);
     use TextBuiltinParam as P;
     ResolvedText {
-        x: unit(P::X),
-        y: unit(P::Y),
-        w: unit(P::W),
-        h: unit(P::H),
-        opacity: unit(P::Opacity),
-        rotation_radians: plain(P::Rotation),
-        font_size_px: plain(P::FontSize),
-        fill_color: [P::FillR, P::FillG, P::FillB, P::FillA].map(unit),
-        outline_color: [P::OutlineR, P::OutlineG, P::OutlineB, P::OutlineA].map(unit),
-        outline_width_px: plain(P::OutlineWidth),
-        shadow_color: [P::ShadowR, P::ShadowG, P::ShadowB, P::ShadowA].map(unit),
-        shadow_offset_px: (plain(P::ShadowOffsetX), plain(P::ShadowOffsetY)),
-        shadow_blur_px: plain(P::ShadowBlur),
+        x: value(P::X),
+        y: value(P::Y),
+        w: value(P::W),
+        h: value(P::H),
+        opacity: value(P::Opacity),
+        rotation_radians: value(P::Rotation),
+        font_size_px: value(P::FontSize),
+        fill_color: [P::FillR, P::FillG, P::FillB, P::FillA].map(value),
+        outline_color: [P::OutlineR, P::OutlineG, P::OutlineB, P::OutlineA].map(value),
+        outline_width_px: value(P::OutlineWidth),
+        shadow_color: [P::ShadowR, P::ShadowG, P::ShadowB, P::ShadowA].map(value),
+        shadow_offset_px: (value(P::ShadowOffsetX), value(P::ShadowOffsetY)),
+        shadow_blur_px: value(P::ShadowBlur),
     }
 }
 
