@@ -106,7 +106,7 @@ fn clip_reading<'a>(song: &'a common::model::Song, clip: &Clip) -> Option<&'a co
 /// `speaker_id` は per-clip 歌唱声 (`0` = builtin 側で `DEFAULT_SINGER_ID` へフォールバック)。
 ///
 /// r.md #130: `pitch` は **歌う音程** ([`sung_pitch`]、移調込み)。範囲外で歌わないノートは載せない
-/// (sequencer も同じノートを鳴らさない)。`in_song` = アレンジのクリップ。VOICEVOX のキャッシュキーは音程を
+/// (sequencer も同じノートを鳴らさない)。VOICEVOX のキャッシュキーは音程を
 /// 含むので、移調すると再合成され、元に戻せばキャッシュに当たる。
 ///
 /// 載せるのは **この clip が歌う** note だけ — 始まりが窓の中、長さは窓の末尾まで
@@ -118,8 +118,9 @@ fn collect_sing_metadata(
     clip: &Clip,
     base_beat: f64,
     transpose: &TrackTranspose<'_>,
-    in_song: bool,
 ) -> Vec<common::plugin_metadata::NoteMetadata> {
+    // 区間の原点が 0 なのはアレンジのクリップだけ ([`synth_clips_with_base`])。
+    let in_song = base_beat == 0.0;
     let notes: &[common::model::Note] = song
         .clip_contents
         .get(&clip.content_id)
@@ -143,18 +144,13 @@ fn collect_sing_metadata(
         .collect()
 }
 
-/// `track` が歌う note 全部 (`clips` = [`synth_clips_with_base`])。合成に渡すものと、口パクの音素を調べるもの。
+/// `clips` ([`synth_clips_with_base`]) が歌う note 全部。合成に渡すものと、口パクの音素を調べるもの。
 fn sung_notes(
     song: &common::model::Song,
-    track: &common::model::Track,
     clips: &[(&Clip, f64)],
     transpose: &TrackTranspose<'_>,
 ) -> Vec<common::plugin_metadata::NoteMetadata> {
-    // 前半がアレンジのクリップ (`synth_clips_with_base` の並び)。
-    let notes = |(i, &(clip, base)): (usize, &(&Clip, f64))| {
-        collect_sing_metadata(song, clip, base, transpose, i < track.clips.len())
-    };
-    clips.iter().enumerate().flat_map(notes).collect()
+    clips.iter().flat_map(|&(clip, base)| collect_sing_metadata(song, clip, base, transpose)).collect()
 }
 
 /// `clip` を読み上げる声 (`/speakers` のスタイル)。合成・口パク・声の欄は、どれもこれを通す。
@@ -482,7 +478,7 @@ impl AppData {
                 // 自分の和音は世代キャッシュから (flush のたびに検出し直さない)。
                 self.track_transpose(track.id)
             };
-            let entries = sung_notes(song, track, &clips, &transpose);
+            let entries = sung_notes(song, &clips, &transpose);
             let talk: Vec<common::plugin_metadata::TalkMetadata> = clips
                 .iter()
                 .filter_map(|&(clip, base)| collect_talk_metadata(song, clip, base))
@@ -724,7 +720,7 @@ mod cell_region_tests {
         let track = Track { id: 1, clips, session_clips: vec![one_bar_cell], ..Track::default() };
         let placed = synth_clips_with_base(&song, &track, 120.0);
         let cell_base = placed[1].1;
-        let sung = super::sung_notes(&song, &track, &placed, &common::transpose::TrackTranspose::written(&song));
+        let sung = super::sung_notes(&song, &placed, &common::transpose::TrackTranspose::written(&song));
         let starts: Vec<f64> = sung.iter().map(|n| n.start_beat).collect();
         assert_eq!(starts, [7.0, 8.0, cell_base + 3.0, cell_base + 4.0]);
         let phrases = common::voicevox_phrase::split_into_phrases(&sung, 120.0);

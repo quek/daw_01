@@ -299,7 +299,7 @@ pub(super) fn rebuild_mouth_cell(
         open_span_extent(&open).map_or(0.0, |(_, hi)| hi)
     };
     let launch = shape.map(|s| s.launch()).unwrap_or_default();
-    let target = (allow_cells && fill_len > 1e-9)
+    let target = (allow_cells && fill_len > common::model::BEAT_EPS)
         .then(|| {
             let filled = common::lipsync::fill_mouth_timeline(&open, (0.0, fill_len), closed_id);
             mouth_events_for_range(song, &filled, 0.0)

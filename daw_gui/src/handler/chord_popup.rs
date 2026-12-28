@@ -8,15 +8,12 @@
 
 use common::chord_name::parse_chord;
 use common::chord_suggest::suggest_next;
-use common::model::{Chord, ChordEvent};
+use common::model::{Chord, ChordEvent, at_or_after, same_beat};
 
 use crate::app::AppEvent;
 use crate::event_chord::ChordTrackEvent;
 use crate::state::AppData;
 use crate::state::chord_band::{ChordDraft, ChordPopup, PopupTarget};
-
-/// 隣の箱と「接している」とみなす差 (拍)。
-const ADJACENT_EPS: f64 = 1e-9;
 
 impl AppData {
     /// ポップアップが開いている箱の id (置く前の箱なら `None`)。
@@ -94,7 +91,7 @@ impl AppData {
             .song_doc
             .song()
             .chord_at(d.start_beat)
-            .filter(|c| (c.start_beat - d.start_beat).abs() < ADJACENT_EPS)
+            .filter(|c| same_beat(c.start_beat, d.start_beat))
             .map(|c| c.id)?;
         self.set_chord_selection(vec![id]);
         self.cur.selection.chord_anchor = Some(id);
@@ -166,7 +163,7 @@ impl AppData {
         let end = cur.end_beat();
         let next = song.chords.get(i + 1);
         if let Some(n) = next
-            && n.start_beat - end < ADJACENT_EPS
+            && at_or_after(end, n.start_beat)
         {
             let nid = n.id;
             self.focus_chord_box(nid);

@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use common::audio_render::{TempoMap, WaveSpan, event_wave_spans};
-use common::model::{Clip, ClipContent};
+use common::model::{BEAT_EPS, Clip, ClipContent};
 
 use crate::app::AppData;
 
@@ -51,8 +51,8 @@ pub(super) enum GhostEdit {
 fn stretch_factor(nd: &ClipDragSession, anchor: &ClipDragAnchor, new_len: f64) -> Option<f64> {
     (nd.last_shift
         && matches!(nd.kind, ClipDragKind::ResizeLeft | ClipDragKind::ResizeRight)
-        && anchor.len_beats > 1e-9
-        && new_len > 1e-9)
+        && anchor.len_beats > BEAT_EPS
+        && new_len > BEAT_EPS)
         .then(|| new_len / anchor.len_beats)
 }
 
@@ -213,11 +213,7 @@ pub(super) fn build_one(
             if !matches!(base, ClipContent::Audio(_)) {
                 return None;
             }
-            let mut c = base.clone();
-            if !c.follow_window(prev, next, true) {
-                return None;
-            }
-            Some(c)
+            Some(base.following_window(prev, next, true)?)
         }
     };
     let content = edited.as_ref().unwrap_or(base);

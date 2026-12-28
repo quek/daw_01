@@ -333,8 +333,7 @@ impl AppData {
     ///
     /// 目盛の分からないレーンでは、時間だけを動かす (画面の高さから戻した値は、その対象の値ではない)。
     pub(crate) fn move_automation_points(&mut self, moves: &[MoveAutomationPointEntry]) -> bool {
-        /// これより近い行き先は同じ所 (拍と高さ)。格子や目盛との往復の丸めは、これよりずっと小さい。
-        const SAME_BEAT: f64 = 1e-9;
+        /// これより近い高さは同じ所。目盛との往復の丸めは、これよりずっと小さい。
         const SAME_HEIGHT: f64 = 1e-6;
         let scales = self.lane_scales(moves.iter().map(|m| m.key.clip.lane_key()));
         let mut kept_value = false;
@@ -348,7 +347,7 @@ impl AppData {
                 let Some(at) = content.index_of(m.key.point) else { continue };
                 let point = &mut content.points[at];
                 let time_beat = m.time_beat + offset;
-                let same_beat = (time_beat - point.time_beat).abs() < SAME_BEAT;
+                let same_beat = common::model::same_beat(time_beat, point.time_beat);
                 let same_value = match scales.get(&m.key.clip.lane_key()) {
                     Some(scale) => (scale.height(m.value) - scale.height(point.value)).abs() < SAME_HEIGHT,
                     None => {

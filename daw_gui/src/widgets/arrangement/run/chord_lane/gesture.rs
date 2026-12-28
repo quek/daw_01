@@ -6,6 +6,7 @@
 
 use crate::widgets::span_stretch::SpanStretch;
 use super::{ChordBox, ChordLaneView};
+use common::model::same_beat;
 use common::snap::SnapConfig;
 
 /// 箱として残す最小の長さ (拍)。Arranger の帯と同じ下限 (`SECTION_MIN_LEN_BEATS`)。
@@ -195,10 +196,9 @@ pub(super) fn edge_mode(
     if !lower_half {
         return EdgeMode::Single;
     }
-    const EPS: f64 = 1e-9;
     let neighbor = match grab {
-        Grab::Right => view.boxes.iter().find(|c| (c.start - (grabbed.start + grabbed.len)).abs() < EPS),
-        Grab::Left => view.boxes.iter().find(|c| (c.start + c.len - grabbed.start).abs() < EPS),
+        Grab::Right => view.boxes.iter().find(|c| same_beat(c.start, grabbed.start + grabbed.len)),
+        Grab::Left => view.boxes.iter().find(|c| same_beat(c.start + c.len, grabbed.start)),
         Grab::Move => None,
     };
     neighbor.map_or(EdgeMode::Single, |n| EdgeMode::Linked((n.id, n.start, n.len)))

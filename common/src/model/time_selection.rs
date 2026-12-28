@@ -107,13 +107,13 @@ impl TimeSelection {
     /// `[start, start+len)` を**完全に含む**か。
     #[must_use]
     pub fn contains_span(&self, start: f64, len: f64) -> bool {
-        start >= self.start_beat - EPS && start + len <= self.end_beat + EPS
+        super::span_within((start, start + len), (self.start_beat, self.end_beat))
     }
 
-    /// 1 点を含むか。
+    /// 1 点を含むか。点は範囲の端に乗るのが普通なので、両端とも含む (区間の判定 [`super::beat_in_span`] は終わりを含まない)。
     #[must_use]
     pub fn contains_beat(&self, beat: f64) -> bool {
-        beat >= self.start_beat - EPS && beat < self.end_beat + EPS
+        super::at_or_after(beat, self.start_beat) && super::at_or_after(self.end_beat, beat)
     }
 
     /// 別の区間 / レーン群を取り込んで外接まで広げる (Ctrl+クリックでの追加)。
@@ -158,6 +158,3 @@ impl TimeSelection {
         })
     }
 }
-
-/// 拍の同一視イプシロン (包含判定の境界を安定させる)。
-const EPS: f64 = super::BEAT_EPS;

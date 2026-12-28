@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use common::lipsync::{
     LipsyncContainer, MouthPlacement, has_outdated_lipsync, is_lipsync_source, lipsync_targets,
-    mouth_cell_shape, open_mouth_spans, tachie_body_range,
+    merge_lipsync_events_by_priority, mouth_cell_shape, open_mouth_spans, tachie_body_range,
 };
 use common::model::{Clip, ClipContent, ImageSourceId, MouthMap, MouthShape, Song, Track};
 use common::transpose::TrackTranspose;
@@ -34,7 +34,7 @@ use common::voicevox_phrase::{PHRASE_PAD_FRAMES, split_into_phrases};
 
 use super::mouth_rebuild::{closed_mouth, join_mouths, rebuild_mouth_clip, rebuild_mouth_containers, split_mouths};
 use super::{clip_reading, is_unreachable, sung_notes, synth_clips_with_base, talk_speaker};
-use crate::app_types::{LipsyncClipResult, merge_lipsync_events_by_priority};
+use crate::app_types::LipsyncClipResult;
 use crate::event::AppEvent;
 use crate::state::project::LipsyncTicket;
 use crate::state::{AppData, HistoryJump};
@@ -115,7 +115,7 @@ fn collect_lipsync_queries(song: &Song, target_id: u32, chunk_secs: f32) -> Vec<
         };
         let clips = synth_clips_with_base(song, src, bpm);
         // 合成に渡すのと同じノートを、同じ所で割る。
-        let notes = sung_notes(song, src, &clips, &TrackTranspose::of(song, src.id));
+        let notes = sung_notes(song, &clips, &TrackTranspose::of(song, src.id));
         let pad = frames_to_beats(PHRASE_PAD_FRAMES as f64, bpm);
         for phrase in split_into_phrases(&notes, bpm) {
             // セルは間を空けて並べてあるので、フレーズは 1 つのセルか、アレンジ (原点はどのクリップも 0) に収まる。

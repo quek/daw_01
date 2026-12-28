@@ -5,7 +5,7 @@
 //! ここに id ↔ index の変換層は無い (トラックの index が要る箇所だけ
 //! `Song::track_index_by_id` を通す)。
 
-use common::model::FadeEdge;
+use common::model::{FadeEdge, Song, Track};
 use crate::widgets::arrangement::ArrangementResponse;
 use daw_ui_core::{Edit, ScrubCurve, ScrubableNumberStyle, ToggleButtonStyle, Ui};
 use daw_ui_renderer::{Color, Rect, RectCommand};
@@ -19,7 +19,7 @@ use crate::view::clip_menu::{self, ClipMenuTarget};
 use crate::view::{automation_point_menu, track_color, track_gap};
 use crate::view::snap::{self, SNAP_LABELS};
 
-/// カーソル / ドロップの Y 座標が乗っている track の `song.tracks` index を、
+/// カーソル / ドロップの Y 座標が乗っている track を、
 /// widget が返す実際の header rect (`ArrangementResponse.track_header_rects`)
 /// から解決する。各 rect は縦スクロール (`arrange_track_top`) / 個別行高
 /// override / master 行 (Reaper 流 at top) を反映した実描画 Y なので、naive な
@@ -29,15 +29,11 @@ use crate::view::snap::{self, SNAP_LABELS};
 /// の Y 判定の single source of truth)。別々にコピーすると一方だけ直して
 /// off-by-one が残る事故が起きる (実際に発生したため共有 helper に統一)。
 /// master 行 (= `song.tracks` に居ない) や、どの行にも当たらない Y は `None`。
-fn track_index_at_y(
-    track_header_rects: &[(u32, Rect)],
-    tracks: &[common::model::Track],
-    y: f32,
-) -> Option<usize> {
+fn track_at_y<'a>(track_header_rects: &[(u32, Rect)], song: &'a Song, y: f32) -> Option<&'a Track> {
     track_header_rects
         .iter()
         .find(|(_, r)| y >= r.y && y < r.y + r.h)
-        .and_then(|(track_id, _)| tracks.iter().position(|t| t.id == *track_id))
+        .and_then(|(track_id, _)| song.track_by_id(*track_id))
 }
 
 /// ファイルを落とした座標 → 取り込み先。**落ちた面で解決経路を分ける**。
@@ -46,7 +42,7 @@ fn track_index_at_y(
 ///   ([`launcher_bridge::cell_drop_target`]) — セル / 行の無い余白の新トラック。
 ///   `None` (停止列 / 返す列 / 見出し / セルを持てない行) は **そのまま `None`** =
 ///   何も置かない。ここでアレンジ側の解決へ倒すと、帯の停止列の余白に落とした
-///   ファイルが `track_index_at_y` の y 判定だけで「アレンジの一番下に新トラック」
+///   ファイルが `track_at_y` の y 判定だけで「アレンジの一番下に新トラック」
 ///   に化ける (r.md #93 — 「セッションビューに落としたのにアレンジに貼られた」)。
 ///   クリップドラッグが帯の上で離されたときの `launcher::release::take_drop`
 ///   (「帯の上なら必ず受け止め、置けなければキャンセル」) と同じ契約。
@@ -56,8 +52,7 @@ fn track_index_at_y(
 ///   header rect (`track_header_rects`) で hit-test する。header_rects は縦スクロール /
 ///   個別行高 override / master 行を反映した実描画 y なので、naive な `local_y / row_h`
 ///   と違い下方トラックでも正しく当たる (r.md #31 以前の「Track9 にドロップしても
-///   新規 track が作られる」の修正)。当たった track_id を `song.tracks` の index に
-///   変換し、master 行 (`song.tracks` に居ない) や、どの行にも当たらない (= track の
+///   新規 track が作られる」の修正)。master 行 (`song.tracks` に居ない) や、どの行にも当たらない (= track の
 ///   無い下の余白) は `NEW_TRACK_BOTTOM` = 一番下に新規 track を作って貼る。
 pub(crate) fn file_drop_target(
     app: &AppData,
@@ -72,10 +67,8 @@ pub(crate) fn file_drop_target(
         return Some(ImportTrackTarget::NewTrack { slot, scene_index: None });
     }
     Some(
-        match track_index_at_y(&resp.track_header_rects, &app.cur.song_doc.song().tracks, pos.1) {
-            Some(idx) => ImportTrackTarget::Track(idx as u32),
-            None => ImportTrackTarget::NEW_TRACK_BOTTOM,
-        },
+        track_at_y(&resp.track_header_rects, app.cur.song_doc.song(), pos.1)
+            .map_or(ImportTrackTarget::NEW_TRACK_BOTTOM, |t| ImportTrackTarget::Track(t.id)),
     )
 }
 
@@ -424,7 +417,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // file drop の hint frame は widget の上に被せる。track lanes のみ受け付ける。
     // r.md #63: 範囲は widget が分割した実 rect。 以前は `area.y + RULER_H` から下全部を
     // 対象にしていたため Arranger (section) 帯の上の drop も受理してしまい、 帯には
-    // track header rect が無いので `track_index_at_y` が `None` → 「意図しない新規トラックが
+    // track header rect が無いので `track_at_y` が `None` → 「意図しない新規トラックが
     // 末尾に作られる」 機能バグになっていた。
     let canvas_area = resp.lanes_rect;
     // S4b: widget が内部で構築する view 相当の pixel→beat 変換パラメータを AppData から直接再導出
@@ -560,11 +553,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         // が 1 つ下の track の clip を対象にしてしまうため使わない。 lanes 側でも
         // 各行の Y レンジは header と共通なので Y のみで判定する。
         let (_, py) = ui.pointer().pos?;
-        let track_idx = track_index_at_y(&resp.track_header_rects, &app.cur.song_doc.song().tracks, py)?;
-        let track = app.cur.song_doc.song().tracks.get(track_idx)?;
-        // hit-test の入口は表示順の index だが、 **返す住所は安定 id**
-        // (`arrangement_hover_clip` は Split (E) 等の対象解決に使われるので、
-        // index で返すと「カーソルの下ではないクリップが切られる」)。
+        let track = track_at_y(&resp.track_header_rects, app.cur.song_doc.song(), py)?;
         for clip in &track.clips {
             if beat >= clip.start_beat && beat < clip.start_beat + clip.length_beats {
                 return Some(ClipKey { track_id: track.id, clip_id: clip.id });
@@ -579,8 +568,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         if !area.contains(px, py) {
             return None;
         }
-        let idx = track_index_at_y(&resp.track_header_rects, &app.cur.song_doc.song().tracks, py)?;
-        app.cur.song_doc.song().tracks.get(idx).map(|t| t.id)
+        track_at_y(&resp.track_header_rects, app.cur.song_doc.song(), py).map(|t| t.id)
     });
     // r.md #131: ヘッダ列だけの hover (`Q` のトラック無効化の宛先)。
     let hovered_header_track = ui
@@ -1057,7 +1045,6 @@ fn draw_audio_clip_value_overlay(
 
 #[cfg(test)]
 mod tests {
-    use super::track_index_at_y;
     use crate::widgets::arrangement::view_build::clip_display_label;
     use daw_ui_renderer::Rect;
 
@@ -1161,9 +1148,9 @@ mod tests {
     /// off-by-one 回帰固定: arrangement 最上段に master 行 (Reaper 流) があると、
     /// 「画面上の行番号」を index にする naive 方式では song.tracks[k] が +1 ずれて
     /// 1 つ下の track を指し、最下段は範囲外になる。実際の header rect を hit-test
-    /// する `track_index_at_y` はこのズレを起こさないことを固定する。
+    /// する `track_at_y` はこのズレを起こさないことを固定する。
     #[test]
-    fn track_index_at_y_maps_via_actual_rects_not_visual_row() {
+    fn track_at_y_maps_via_actual_rects_not_visual_row() {
         // 行高 20px。master 行 (id=u32::MAX) が y=0..20 の先頭、その下に
         // song.tracks の 3 本 (id 10/11/12)。
         let rects = [
@@ -1172,22 +1159,20 @@ mod tests {
             (11, rect_at(40.0, 20.0)),      // song.tracks[1]
             (12, rect_at(60.0, 20.0)),      // song.tracks[2] (最下段)
         ];
-        let tracks = [
-            crate::app::track_with(|t| t.id = 10),
-            crate::app::track_with(|t| t.id = 11),
-            crate::app::track_with(|t| t.id = 12),
-        ];
+        let tracks = [10, 11, 12].map(|id| crate::app::track_with(|t| t.id = id)).to_vec();
+        let song = common::model::Song { tracks, ..Default::default() };
+        let at = |y| super::track_at_y(&rects, &song, y).map(|t| t.id);
         // master 行の Y → song.tracks に居ないので None (新規 track / split 対象外)。
-        assert_eq!(track_index_at_y(&rects, &tracks, 10.0), None);
-        // 各 track 行の Y → その track の index (+1 ズレ無し)。
-        assert_eq!(track_index_at_y(&rects, &tracks, 25.0), Some(0));
-        assert_eq!(track_index_at_y(&rects, &tracks, 45.0), Some(1));
+        assert_eq!(at(10.0), None);
+        // 各 track 行の Y → その track (+1 ズレ無し)。
+        assert_eq!(at(25.0), Some(10));
+        assert_eq!(at(45.0), Some(11));
         // 最下段も範囲外にならず正しく当たる (Track9=新トラック化バグの固定)。
-        assert_eq!(track_index_at_y(&rects, &tracks, 65.0), Some(2));
+        assert_eq!(at(65.0), Some(12));
         // 境界 (行の上端は含む / 下端は含まない half-open)。
-        assert_eq!(track_index_at_y(&rects, &tracks, 20.0), Some(0));
-        assert_eq!(track_index_at_y(&rects, &tracks, 40.0), Some(1));
+        assert_eq!(at(20.0), Some(10));
+        assert_eq!(at(40.0), Some(11));
         // どの行にも当たらない Y (全行より下) → None。
-        assert_eq!(track_index_at_y(&rects, &tracks, 999.0), None);
+        assert_eq!(at(999.0), None);
     }
 }

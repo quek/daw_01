@@ -55,8 +55,10 @@ impl TimeRangeCopy {
         let ok = |start: f64, len: f64, off: f64| {
             start >= 0.0 && len > 0.0 && at_or_after(span, start + len) && off.is_finite()
         };
-        self.clips
-            .retain_mut(|(_, c)| ok(c.start_beat, c.length_beats, c.content_offset_beats) && c.sanitize());
+        self.clips.retain_mut(|(_, c)| {
+            c.sanitize_edges();
+            ok(c.start_beat, c.length_beats, c.content_offset_beats)
+        });
         for (content, _) in self.contents.values_mut() {
             match content {
                 ClipContent::Text(text) => text.sanitize(),
@@ -136,7 +138,7 @@ impl Song {
         out.sections = self
             .sections
             .iter()
-            .filter(|s| at_or_after(s.start_beat, a) && at_or_after(b, s.end_beat()))
+            .filter(|s| span_within((s.start_beat, s.end_beat()), (a, b)))
             .map(|s| Section { start_beat: (s.start_beat - a).max(0.0), ..s.clone() })
             .collect();
         out.chords = self.chords_cropped(a, b);

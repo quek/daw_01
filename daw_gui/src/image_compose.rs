@@ -178,7 +178,7 @@ pub fn active_image_sources_at(
                 }
                 // アニメの位相は take の頭からの実時間で進む (映像のコマと同じ。分割の片を並べると続きが映る)。
                 // r.md #152: time-stretch した event は速度が 1 でない (ループは続く)。
-                let take_start = event.event_start_in_clip_beats - event.take_head_beats;
+                let take_start = event.take_start_in_clip_beats();
                 let anim_secs = scan.secs_since(clip, take_start, tempo_map, bpm) * event.playback_speed();
                 out.push(ActiveImageFrame {
                     image_source_id: event.source_id,

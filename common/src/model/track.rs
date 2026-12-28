@@ -524,10 +524,12 @@ impl Track {
     /// クリップが黙って消える。 採番のたびに実在 id の最大を見て counter を押し上げる
     /// (クリップ数は小さいので線形走査で足りる)。
     pub fn alloc_clip_id(&mut self) -> u32 {
-        let max_used = self.all_clips().map(|c| c.id).max().unwrap_or(0);
-        let id = self.next_clip_id.max(1).max(max_used.saturating_add(1));
-        self.next_clip_id = id.saturating_add(1);
-        id
+        self.next_clip_id = self.next_free_clip_id();
+        super::ids::take_next_id(&mut self.next_clip_id)
+    }
+
+    fn next_free_clip_id(&self) -> u32 {
+        super::clip_window::next_free_clip_id(self.next_clip_id, self.all_clips())
     }
 
     /// Re-assign stable ids to all clips. Idempotent (clips with non-zero
@@ -613,17 +615,10 @@ impl Track {
     /// 遅れている Track (旧ファイル / 手組み) で断片が既存クリップと同じ id を持ち、`place_clip` の「同じ id を
     /// 置き直す」規則に巻き込まれて無関係なクリップが黙って消える。
     fn with_piece_ids<R>(&mut self, edit: impl FnOnce(&mut Vec<Clip>, &mut dyn FnMut() -> u32) -> R) -> (R, Vec<u32>) {
-        let max_used = self.all_clips().map(|c| c.id).max().unwrap_or(0);
-        let mut next = self.next_clip_id.max(1).max(max_used.saturating_add(1));
-        let mut made = Vec::new();
-        let out = edit(&mut self.clips, &mut || {
-            let id = next;
-            next = next.saturating_add(1);
-            made.push(id);
-            id
-        });
-        self.next_clip_id = next;
-        (out, made)
+        let first = self.next_free_clip_id();
+        self.next_clip_id = first;
+        let out = edit(&mut self.clips, &mut || super::ids::take_next_id(&mut self.next_clip_id));
+        (out, (first..self.next_clip_id).collect())
     }
 
     /// Allocate a new stable lane id, bumping the per-track counter.
@@ -649,16 +644,8 @@ impl Track {
         }
     }
 
-    pub fn lane_index_by_id(&self, lane_id: u32) -> Option<usize> {
-        self.automation_lanes.iter().position(|l| l.id == lane_id)
-    }
-
     pub fn lane_by_id(&self, lane_id: u32) -> Option<&AutomationLane> {
         self.automation_lanes.iter().find(|l| l.id == lane_id)
-    }
-
-    pub fn lane_by_id_mut(&mut self, lane_id: u32) -> Option<&mut AutomationLane> {
-        self.automation_lanes.iter_mut().find(|l| l.id == lane_id)
     }
 
     /// v23 migration: 旧 3-split を devices へ平坦化 (midi_fx ++ instrument? ++ fx) し、

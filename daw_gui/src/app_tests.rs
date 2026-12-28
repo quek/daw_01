@@ -2,32 +2,6 @@
 //! module に居たので、 テスト対象を `crate::app` / `crate::app_types` へ再指定)。
 #![cfg(test)]
 #[cfg(test)]
-mod lipsync_merge_tests {
-    use crate::app_types::merge_lipsync_events_by_priority;
-
-    #[test]
-    fn non_overlapping_sources_both_kept() {
-        // 上(prio 0) [0,2) img1、下(prio 1) [3,5) img2 — 重ならない → 両方残る。
-        let m = merge_lipsync_events_by_priority(vec![(0.0, 2.0, 1, 0), (3.0, 5.0, 2, 1)]);
-        assert_eq!(m, vec![(0.0, 2.0, 1), (3.0, 5.0, 2)]);
-    }
-
-    #[test]
-    fn overlap_upper_priority_wins() {
-        // 上(prio 0) [1,3) img1、下(prio 1) [0,4) img2。重なる [1,3) は上が勝ち、
-        // 下は [0,1) と [3,4) のみ残る。
-        let m = merge_lipsync_events_by_priority(vec![(1.0, 3.0, 1, 0), (0.0, 4.0, 2, 1)]);
-        assert_eq!(m, vec![(0.0, 1.0, 2), (1.0, 3.0, 1), (3.0, 4.0, 2)]);
-    }
-
-    #[test]
-    fn adjacent_same_image_coalesced() {
-        let m = merge_lipsync_events_by_priority(vec![(0.0, 1.0, 5, 0), (1.0, 2.0, 5, 1)]);
-        assert_eq!(m, vec![(0.0, 2.0, 5)]);
-    }
-}
-
-#[cfg(test)]
 mod lipsync_fingerprint_tests {
     //! 口パクの入力の fingerprint が「口パク出力に影響する入力が変わったときだけ」
     //! 変化することを保証する。報告バグ (背景 track の rename で口パクが再生成
@@ -181,24 +155,26 @@ mod lipsync_fingerprint_tests {
 
 #[cfg(test)]
 mod image_drop_target_tests {
-    use crate::app_types::{resolve_media_drop_target, ImportTrackTarget};
+    use crate::app_types::{ImportTrackTarget, track_with};
+    use crate::handler::media::existing_import_track;
+    use common::model::Song;
 
     #[test]
     fn resolves_existing_track_or_falls_back_to_new() {
-        use ImportTrackTarget::*;
-        // 既存 track を指す (drop が乗った) → その index に貼り付け。
-        assert_eq!(resolve_media_drop_target(Track(0), 3), Some(0));
-        assert_eq!(resolve_media_drop_target(Track(2), 3), Some(2));
-        // 範囲外 index (= track の無い下の領域へのドロップ) → 新規 track (None = 一番下)。
-        assert_eq!(resolve_media_drop_target(Track(3), 3), None);
-        assert_eq!(resolve_media_drop_target(Track(99), 3), None);
-        // 空きスペース drop (NEW_TRACK_BOTTOM) / dialog 経由 (NoHint) → 新規 track (None = 一番下)。
-        assert_eq!(resolve_media_drop_target(ImportTrackTarget::NEW_TRACK_BOTTOM, 3), None);
-        assert_eq!(resolve_media_drop_target(NoHint, 3), None);
-        // track が 0 本 → 何を指しても新規 track。
-        assert_eq!(resolve_media_drop_target(Track(0), 0), None);
-        assert_eq!(resolve_media_drop_target(ImportTrackTarget::NEW_TRACK_BOTTOM, 0), None);
-        assert_eq!(resolve_media_drop_target(NoHint, 0), None);
+        use ImportTrackTarget::{LauncherCell, NoHint, Track};
+        // 10 は 20 の親 (グループ)。
+        let song = Song {
+            tracks: vec![track_with(|t| t.id = 10), track_with(|t| (t.id, t.parent_group_id) = (20, Some(10)))],
+            ..Song::default()
+        };
+        let cell = |track_id| LauncherCell { track_id, scene_index: 0 };
+        assert_eq!(existing_import_track(&song, Track(20)), Some(20));
+        assert_eq!(existing_import_track(&song, cell(20)), Some(20));
+        // 無い行・セルを置けない行・位置の指定が無いものは、新しいトラックに置く。
+        for target in [Track(99), cell(10), cell(99), ImportTrackTarget::NEW_TRACK_BOTTOM, NoHint] {
+            assert_eq!(existing_import_track(&song, target), None, "{target:?}");
+        }
+        assert_eq!(existing_import_track(&Song::default(), Track(20)), None);
     }
 }
 

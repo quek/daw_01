@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::model::{BEAT_EPS, ClipFade, EventFade, FadeCurve, TextContent, moved_by, spans_overlap};
+use crate::model::{ClipFade, EventFade, FadeCurve, TextContent, moved_by, same_beat, spans_overlap};
 
 /// v54 までの字幕 1 枚 (`TextEvent`)。
 #[derive(Deserialize)]
@@ -202,7 +202,7 @@ fn shown_in(clip: &Map<String, Value>, events: &[LegacyEvent]) -> Vec<Shown> {
         }
         if let Some((first, run)) = runs.last_mut()
             && ev.continuation
-            && (run.start_in_clip_beats + run.len_beats - ev.event_start_in_clip_beats).abs() <= BEAT_EPS
+            && same_beat(run.start_in_clip_beats + run.len_beats, ev.event_start_in_clip_beats)
             && (&events[*first].subtitle, events[*first].muted) == (&ev.subtitle, ev.muted)
         {
             *run = run.with_tail(&ev.fade());

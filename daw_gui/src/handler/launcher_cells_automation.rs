@@ -16,13 +16,11 @@ use std::collections::HashMap;
 use common::automation::curve_in_window;
 use common::model::{
     AutomationClip, AutomationClipKey, AutomationContent, AutomationCurve, AutomationLaneKey,
-    AutomationPoint, ClipContent, ClipWindow, ContentId, LaunchSettings, ParamRange, SessionAutomationClip, Song,
+    AutomationPoint, ClipContent, ClipWindow, ContentId, LaunchSettings, ParamRange, SessionAutomationClip, Song, at_or_after, same_span,
 };
 
 use super::launcher_cells::row_accepts_cells;
 use crate::event_launcher::{LauncherCellKey, LauncherDropMode, LauncherRow};
-
-const EPS: f64 = 1e-9;
 
 /// トラック `track_id` の全レーンについて、窓 `[start, end)` のオートメーションを列
 /// `dest_scene` のレーン行セルへ運ぶ。戻り値は作ったセルの key。
@@ -38,7 +36,7 @@ pub(crate) fn carry_track_automation_to_cells(
     mode: LauncherDropMode,
 ) -> Vec<LauncherCellKey> {
     let mut made = Vec::new();
-    if end <= start + EPS {
+    if at_or_after(start, end) {
         return made;
     }
     let Some(track) = song.track_by_id(track_id) else {
@@ -61,10 +59,7 @@ pub(crate) fn carry_track_automation_to_cells(
         if inside.is_empty() {
             continue;
         }
-        let aligned = |c: &AutomationClip| {
-            (c.start_beat - start).abs() < EPS
-                && (c.start_beat + c.length_beats - end).abs() < EPS
-        };
+        let aligned = |c: &AutomationClip| same_span((c.start_beat, c.window_end()), (start, end));
         let shared = matches!(inside.as_slice(), [c] if aligned(c));
         let mut cell_clip = match inside.as_slice() {
             // 窓とぴったり同じ 1 つ: そのまま運ぶ (中身は共有)。
@@ -125,7 +120,7 @@ fn merge_window(
     };
     // 先頭のクリップが窓の途中から始まるなら、拍 0 に既定値を置く (`evaluate_clip` は
     // 最初の点より手前をその点の値に張り付けるので、置かないと手前がクリップの値になる)。
-    if sorted.first().is_some_and(|c| c.start_beat > start + EPS) {
+    if sorted.first().is_some_and(|c| !at_or_after(start, c.start_beat)) {
         push(&mut out, 0.0, default_value, AutomationCurve::Hold);
     }
     for c in sorted {

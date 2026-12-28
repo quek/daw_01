@@ -168,7 +168,7 @@ fn 既存トラックへの_drop_は1本目をそこに載せ残りを直下に�
 
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![mid],
-        target: ImportTrackTarget::Track(1),
+        target: ImportTrackTarget::Track(tracks_before[1]),
         target_beat: Some(0.0),
     });
 
