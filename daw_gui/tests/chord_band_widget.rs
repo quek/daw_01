@@ -242,6 +242,21 @@ fn dragging_a_box_onto_a_track_makes_a_clip() {
     assert!((t.clips[0].start_beat - 2.0).abs() < 1e-9, "クリップは箱の位置: {}", t.clips[0].start_beat);
 }
 
+/// 左端の近くで掴んだ箱を真下のトラックへ運んでも、画面は横へ流れず、箱の拍のまま落ちる。
+#[test]
+fn dragging_a_box_straight_down_does_not_scroll() {
+    let (mut app, _a, _p) = build_app();
+    app.edit_song(|song| {
+        song.tracks.clear();
+        song.tracks.push(track_with(|t| t.id = 5));
+    });
+    place(&mut app, 8.0, 4.0, 9);
+    app.cur.view.look.arrange_scroll_beat = 8.0;
+    drag(&mut app, (20.0, UPPER_Y), (20.0, 130.0), none());
+    assert_eq!(app.cur.view.look.arrange_scroll_beat, 8.0);
+    assert_eq!(app.cur.song_doc.song().track_by_id(5).unwrap().clips[0].start_beat, 8.0);
+}
+
 /// グループ (子を持つトラック = 自分のクリップを鳴らさない) の行は落とし先にならない: クリップはできず、
 /// レーンの上で離したので帯の箱も動かない。
 #[test]

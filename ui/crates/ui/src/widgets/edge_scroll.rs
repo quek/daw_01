@@ -78,8 +78,8 @@ pub fn edge_scroll_delta(
 
 /// `press` で押してから `pos` まで引いている drag の [`edge_scroll_delta`]。[`ACTIVATE_PX`] 動くまでは 0。
 ///
-/// 両軸に動く drag では、**その端の側へ動かした**軸だけを流す — 端の帯の中で押した対象を縦へだけ引いたとき、横へ
-/// 流れ始めないように。1 軸だけの drag は、端に接した対象を掴むとそれ以上端の側へ動かせないので、動いていれば流す。
+/// 流すのは、**その端の側へ動かした**軸だけ — 端の帯の中で押した対象を縦へ引いたとき、横へ流れ始めないように。端まで
+/// [`ACTIVATE_PX`] 無い所で押したら、端まで動かせば足りる (端に接したハンドルも引ける)。
 #[must_use]
 pub fn drag_edge_scroll(
     press: Option<(f32, f32)>,
@@ -93,9 +93,6 @@ pub fn drag_edge_scroll(
         return (0.0, 0.0);
     };
     let (dx, dy) = edge_scroll_delta(pos, rect, cfg, axis_x, axis_y);
-    if !(axis_x && axis_y) {
-        return (dx, dy);
-    }
     let toward = |d: f32, from: f32, to: f32, (lo, hi): (f32, f32)| {
         let (moved, room) = if d < 0.0 { (from - to, from - lo) } else { (to - from, hi - from) };
         if moved > 0.0 && moved >= room.min(ACTIVATE_PX) { d } else { 0.0 }
@@ -123,15 +120,18 @@ mod tests {
         assert_eq!(dy, 0.0);
     }
 
-    /// 左端の帯で押して縦へ引いても、両軸の drag は横へ流れない。左へ引けば流れる。横だけの drag は動けば流れる。
+    /// 左端の帯で押して縦や右へ引いても、横へ流れない。左へ引けば流れる。
     #[test]
     fn 押した所から端の側へ引いた軸だけが流れる() {
-        let press = Some((110.0, 200.0));
-        let run = |to, both| drag_edge_scroll(press, Some(to), rect(), cfg(), true, both).0;
-        assert_eq!((run((110.0, 230.0), true), run((108.0, 200.0), false)), (0.0, 0.0));
-        assert!(run((104.0, 230.0), true) < 0.0 && run((110.0, 230.0), false) < 0.0);
-        // 端まで 4px 無い所で押したときは、端まで引けば流れる。
-        assert!(drag_edge_scroll(Some((102.0, 200.0)), Some((100.0, 210.0)), rect(), cfg(), true, true).0 < 0.0);
+        for axis_y in [false, true] {
+            let run = |from, to| drag_edge_scroll(Some(from), Some(to), rect(), cfg(), true, axis_y).0;
+            for still in [(110.0, 230.0), (108.0, 200.0), (116.0, 200.0)] {
+                assert_eq!(run((110.0, 200.0), still), 0.0, "{still:?}");
+            }
+            assert!(run((110.0, 200.0), (104.0, 230.0)) < 0.0);
+            // 端まで 4px 無い所で押したときは、端まで引けば流れる。
+            assert!(run((102.0, 200.0), (100.0, 210.0)) < 0.0);
+        }
     }
 
     #[test]

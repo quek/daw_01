@@ -201,8 +201,6 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     if !pointer.primary_pressed || pointer.primary_just_released {
         return;
     }
-    // 移動量ゲート: press からの移動が ACTIVATE_PX 以上のときのみ端スクロールを許可
-    // (click-and-hold で view が飛ぶのを防ぐ)。press frame で press 位置を記録。
     // `docs/plan_project_tabs.md` §5.6: **別のタブから運んできている** ドラッグ。
     // press は元のタブで起きていて、このタブには session も press 位置も無いので、
     // 下の移動量ゲート / session 判定では永久に動かない。payload が生きている間は
@@ -213,34 +211,22 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
             crate::app_types::PROJECT_XFER_DRAG_KIND,
         )
         .is_some();
-    let moved_enough = xfer_drag || {
+    // 端スクロールは、press からその端の側へ動かしたときだけ (`edge_scroll::drag_edge_scroll`)。
+    let (press, axes) = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         if pointer.primary_just_pressed {
             state.edge_scroll_press = pointer.pos;
         }
-        let gate = daw_ui_core::widgets::edge_scroll::ACTIVATE_PX;
-        matches!((state.edge_scroll_press, pointer.pos),
-            (Some(p), Some(c)) if (c.0 - p.0).powi(2) + (c.1 - p.1).powi(2) >= gate * gate)
-    };
-    let axes = if xfer_drag {
-        Some((true, true))
-    } else if moved_enough {
-        let state: &mut ArrangementState = ui.widget_state(f.wid);
-        arrangement_edge_scroll_axes(state)
-    } else {
-        None
-    };
-    let Some((ax, ay)) = axes else {
-        return;
+        (state.edge_scroll_press, arrangement_edge_scroll_axes(state))
     };
     let cfg = daw_ui_core::widgets::edge_scroll::EdgeScrollCfg::default();
-    let (dx, dy) = daw_ui_core::widgets::edge_scroll::edge_scroll_delta(
-        pointer.pos,
-        f.lanes,
-        cfg,
-        ax,
-        ay,
-    );
+    let (dx, dy) = if xfer_drag {
+        daw_ui_core::widgets::edge_scroll::edge_scroll_delta(pointer.pos, f.lanes, cfg, true, true)
+    } else if let Some((ax, ay)) = axes {
+        daw_ui_core::widgets::edge_scroll::drag_edge_scroll(press, pointer.pos, f.lanes, cfg, ax, ay)
+    } else {
+        return;
+    };
     if dx == 0.0 && dy == 0.0 {
         return;
     }

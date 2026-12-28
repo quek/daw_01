@@ -340,6 +340,23 @@ fn clip_header_drag_moves_clip() {
     );
 }
 
+/// 左端の近くで掴んだクリップを縦に引いても、画面は横へ流れない。左へ引けば流れる。
+#[test]
+fn clip_drag_scrolls_only_toward_the_edge() {
+    let (mut app, _a, _p) = build_app();
+    add_midi_track_with_clip(&mut app, 1, 10, 8.0, 4.0);
+    app.cur.view.look.arrange_scroll_beat = 8.0;
+    let (x, y) = (15.0, track0_y_top() + 2.0);
+    let mut host = UiHost::no_redraw();
+    drive(&mut host, &mut app, press(x, y, no_mods()));
+    for _ in 0..5 {
+        drive(&mut host, &mut app, hold(x, y + 40.0, no_mods()));
+    }
+    assert_eq!(app.cur.view.look.arrange_scroll_beat, 8.0);
+    drive(&mut host, &mut app, hold(x - 10.0, y + 40.0, no_mods()));
+    assert!(app.cur.view.look.arrange_scroll_beat < 8.0);
+}
+
 /// 行の無い余白 (最終行より下) へ運んだら、**新しいトラックを作って**そこへ落ちる
 /// (Ableton Live と同じ。以前は一番下のトラックへ寄っていた)。
 /// どれだけ下まで引いても増えるのは掴んだ行のぶんだけで、undo は 1 手。
