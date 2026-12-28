@@ -171,10 +171,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     let _ = i;
                 },
             );
-            // ホバー行をライブプレビュー (cursor を合わせる)。handler 側で
-            // 「既に cursor がそこなら no-op」 なので毎フレーム連発しても安全。
+            // ホバー行をライブプレビュー (cursor を合わせる)。辿っている行に乗ったままなら送らない。
             if let Some(idx) = resp.hovered
-                && idx != cursor
+                && (idx != cursor || !state.browsing)
             {
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::HoverFontInPicker(idx))
