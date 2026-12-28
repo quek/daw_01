@@ -230,6 +230,7 @@ fn pasting_events_past_the_window_extends_it_up_to_the_next_clip() {
     let mut app = app_with_two_linked_audio_clips();
     app.cur.peph.audio_editor_clip = Some(A);
     let event = shared_event(&app);
-    assert_eq!(app.paste_events_at(vec![event], 12.0), 1);
+    let project = app.cur.song_doc.song().project_id;
+    assert_eq!(app.paste_events_at(vec![event], project, &common::model::MediaManifest::default(), 12.0), 1);
     assert_eq!([A, B].map(|k| clip(&app, k).song_window()), [(0.0, 16.0), (16.0, 24.0)]);
 }

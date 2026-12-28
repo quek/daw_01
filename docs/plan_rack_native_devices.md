@@ -1977,7 +1977,7 @@ pub fn device_scope_shmem_id(parent_pid: u32) -> String;
 | インスペクタがあふれていて EQ の点の上でホイール | 前フレームの `claim_wheel_in_rect` があるので scroll_area は消費せず、点が Q を受ける。点の外では通常どおりスクロール |
 | 移動 / コピー後の Par（Q18） | 移動したサブツリーの id を集合から外す（同じトラック内の並べ替えを含む）。コピー先は新 id なので閉じている |
 | ordinal | 同じ種類が 0 個なら番号なし、あれば 2 以上の空き番号。並べ替えでは変わらない。トラックを跨ぐ移動は空いていれば保つ |
-| 他プロジェクトから device を貼り付け | `prepare_device_copies` で追加分になり、番号を振り直す。存在しない SC 配線と循環する配線は落とす |
+| 他プロジェクトから device を貼り付け | `prepare_device_copies` で追加分になり、番号を振り直す。写しの外への配線 (SC とパラアウト) は落とす |
 | plugin DB が無い環境 | picker は内蔵 4 種と Parallel を出す。追加は DB を引かない |
 | 書き出し中の編集 | `edit_song_checked` が false を返し、値 IPC も送らない |
 | migration で devices / master_fx_chain / ids のキーが無い | 作る |

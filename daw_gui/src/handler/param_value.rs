@@ -423,7 +423,7 @@ mod tests {
         let json = app.ui_ephemeral.pending_clipboard_write.take().expect("クリップボード");
         let env = crate::clipboard::ClipboardEnvelope::from_json(&json).expect("読める");
         let crate::clipboard::ClipboardPayload::Devices(devices) = env.payload else { panic!("device") };
-        assert_eq!(app.paste_devices(crate::clipboard::sanitize_devices(devices), t2), 1);
+        assert_eq!(app.paste_devices(crate::clipboard::sanitize_devices(devices), app.cur.song_doc.song().project_id, t2), 1);
         assert_eq!(carried(&app, "貼り付け"), 2);
 
         device(&mut app, DeviceEvent::GroupDevices { device_ids: vec![fm4] });

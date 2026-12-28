@@ -340,6 +340,7 @@ impl AppData {
                 s.dest_track_id = dest.unwrap_or(s.dest_track_id);
                 dest.is_some()
             });
+            super::device_relocate::resolve_pasted_aux_refs(song, same_project, &mut t.devices, |old| resolve(song, old));
             // v29: device の安定 id は Song-global unique が不変条件。 clone
             // した devices の id を再採番し、 track 内 automation lane /
             // mod routing の PluginParam 参照を新 id へ貼り替える (元 track と
@@ -357,7 +358,6 @@ impl AppData {
                     p.ara_archive_ids = common::ara_ids::remap_archive_contents(&p.ara_archive_ids, &content_remap, &media_remap.audio);
                 }
             });
-            Self::resolve_pasted_aux_refs(song, &track_remap, same_project, &mut t);
             t.lipsync_target_track = t.lipsync_target_track.and_then(|old| resolve(song, old));
             // 口パクの割り当ては画像の id なので、別プロジェクトからは取り込んだ先の id へ (取り込めなければ未割当)。
             if !same_project && let Some(map) = &mut t.mouth_map {
@@ -425,61 +425,6 @@ impl AppData {
         for r in &mut t.mod_routings {
             remap_target(&mut r.target);
         }
-    }
-
-    /// 貼り付けた track の device の aux 参照を解決する。**sidechain (aux 入力) と
-    /// パラアウト (aux 出力) を対称に扱うのがこの 1 本の要点** — 片方だけ見ていた
-    /// 頃は、別プロジェクトへ貼ったパラアウトが id だけ一致する**無関係なトラック**
-    /// へ音を流していた (device の貼り付け `handler/device_relocate.rs` の
-    /// `resolve_aux_refs_after_paste` も両方を見る)。
-    ///
-    /// 規約は sends / lipsync と同じ: 集合内なら新 id へ、集合外は `same_project` で
-    /// 実在するときだけ据え置き、それ以外は route ごと落とす (入力側は source が
-    /// 生き残るなら `tap_point` をそのまま保つ)。
-    fn resolve_pasted_aux_refs(
-        song: &common::model::Song,
-        track_remap: &std::collections::HashMap<u32, u32>,
-        same_project: bool,
-        t: &mut common::model::Track,
-    ) {
-        let resolve = |old: u32| Self::resolve_pasted_track(song, track_remap, same_project, old);
-        // 集合内 (= この track の Parallel) の chain id。 closure が `t.devices` を可変借用する
-        // 前に集めておく。
-        let own_chains: std::collections::HashSet<u64> = {
-            let mut v = std::collections::HashSet::new();
-            common::model::for_each_chain(&t.devices, &mut |_, c| {
-                v.insert(c.id);
-            });
-            v
-        };
-        // chain source: 集合内の chain は既に新 id へ貼り替え済み (呼び出し側)。
-        // 集合外は同一プロジェクトで実在するときだけ据え置き。
-        let resolve_tap = |src: common::model::TapSource| -> Option<common::model::TapSource> {
-            match src {
-                common::model::TapSource::Track(t) => resolve(t).map(common::model::TapSource::Track),
-                common::model::TapSource::Chain(c) => {
-                    (own_chains.contains(&c) || (same_project && song.chain_by_id(c).is_some()))
-                        .then_some(src)
-                }
-            }
-        };
-        // aux 入力は plugin と内蔵 (Comp / Bus Comp の SC) 共通の slot。
-        common::model::for_each_aux_slot_mut(&mut t.devices, &mut |_, _, slot| {
-            let Some(route) = slot else { return };
-            match resolve_tap(route.tap.source) {
-                Some(src) => route.tap.source = src,
-                None => *slot = None,
-            }
-        });
-        common::model::for_each_plugin_mut(&mut t.devices, &mut |dev| {
-            for slot in &mut dev.aux_outputs {
-                let Some(route) = slot else { continue };
-                match resolve(route.dest_track) {
-                    Some(new) => route.dest_track = new,
-                    None => *slot = None,
-                }
-            }
-        });
     }
 
     /// [`Self::build_pasted_tracks`] step 4: 貼り付け集合の **変調参照**を解決する。
@@ -588,8 +533,7 @@ impl AppData {
                 let source = match tap.source {
                     TapSource::Track(t) => Self::resolve_pasted_track(song, track_remap, same_project, t).map(TapSource::Track),
                     TapSource::Chain(c) => {
-                        let kept = (same_project && song.chain_by_id(c).is_some()).then_some(c);
-                        node_remap.get(&c).copied().or(kept).map(TapSource::Chain)
+                        node_remap.get(&c).copied().or_else(|| song.kept_chain(same_project, c)).map(TapSource::Chain)
                     }
                 };
                 match source {

@@ -7,7 +7,7 @@
 //!
 //! `source_project_id` は copy 元の `Song.project_id`、`source_session` は copy 元の文書の開き方
 //! (`SongDoc::id_session`)。paste 時に **両方** が現在の文書と一致すれば (`AppData::paste_source`)
-//! clip/track は **リンク共有** (content_id 流用、id の参照を保つ)、不一致なら inline payload から
+//! clip/track/device は **リンク共有** (content_id 流用、id の参照を保つ)、不一致なら inline payload から
 //! **独立コピー** (新 content_id 採番、外の id は捨てる) する。project id だけでは足りない — 保存せずに
 //! 閉じた / Revert した / Save As で分けた版は、同じ project id のまま採番が戻って同じ id が別の物を指す。
 //!
@@ -163,7 +163,11 @@ impl ClipboardPayload {
     /// payload が使う素材の写し。`song` = 写し元、`project_dir` = そのフォルダ (パスを絶対にする)。
     #[must_use]
     pub fn media_manifest(&self, song: &common::model::Song, project_dir: Option<&std::path::Path>) -> MediaManifest {
-        let mut media = song.media_manifest_with(self.clip_contents(), self.mouth_images());
+        let mut media = match self {
+            // イベントは content を持たずに音源を指す。
+            ClipboardPayload::AudioEvents(events) => song.audio_manifest(events.iter().map(|e| e.source_id).collect()),
+            _ => song.media_manifest_with(self.clip_contents(), self.mouth_images()),
+        };
         media.absolutize(project_dir);
         media
     }
@@ -267,8 +271,8 @@ pub fn cells_from_clips(clips: &[ClipCopy]) -> Vec<LauncherCellCopy> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceCopy {
     pub order: usize,
-    /// コピー元の所属トラック。貼り付け先が同じなら ARA アーカイブを引き継ぐ
-    /// (別トラックなら捨てて解析し直す — persistent id (`common::ara_ids`) が
+    /// コピー元の所属トラック。同じ曲の同じトラックへ貼るなら ARA アーカイブを引き継ぐ
+    /// (違えば捨てて解析し直す — persistent id (`common::ara_ids`) が
     /// 元トラックのクリップの content を指すため)。
     pub source_track: u32,
     /// plugin か Parallel (中身ごと)。 r.md #110。
@@ -799,8 +803,8 @@ pub fn sanitize_tracks(mut payload: TracksCopy) -> TracksCopy {
 
 /// 外部 clipboard 由来の `DeviceCopy` 群を sanitize (`sanitize_tracks` と同じ流儀)。
 /// `plugin_id` が空のものは捨て、
-/// aux 参照の Vec 長だけ上限を掛ける。 aux の dangling track 参照は貼り付け時に
-/// 実在判定で落とすので、 ここでは見ない。 `ports` は bool の集合で値域が無い。
+/// aux 参照の Vec 長だけ上限を掛ける。 aux の参照先は貼り付け時に解く
+/// (`resolve_pasted_aux_refs`) ので、 ここでは見ない。 `ports` は bool の集合で値域が無い。
 pub fn sanitize_devices(devices: Vec<DeviceCopy>) -> Vec<DeviceCopy> {
     /// aux 入出力ポートの上限 (外部 clipboard が巨大 Vec を送り込むのを防ぐ)。
     const MAX_AUX_PORTS: usize = 64;

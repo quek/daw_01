@@ -44,13 +44,13 @@ pub enum PasteContent {
     /// ピアノロールの `at` 拍 (song 拍)。
     Notes { notes: Vec<Note>, at: f64 },
     /// オーディオエディタの `at` 拍 (クリップ内)。
-    AudioEvents { events: Vec<AudioEvent>, at: f64 },
+    AudioEvents { events: Vec<AudioEvent>, source_project_id: u64, media: MediaManifest, at: f64 },
     AutomationPoints { points: Vec<CopiedPoint>, lane: AutomationLaneKey, at: f64 },
     /// Automation Editor で開いているクリップの `at` 拍 (窓ローカル)。
     AutomationPointsIntoClip { points: Vec<CopiedPoint>, clip: AutomationClipKey, at: f64 },
     AutomationClips { clips: Vec<AutomationClipCopy>, source_project_id: u64, lane: AutomationLaneKey, at: f64 },
     /// いまインスペクタに出ているチェーン。
-    Devices { devices: Vec<DeviceCopy>, dest_track: u32 },
+    Devices { devices: Vec<DeviceCopy>, source_project_id: u64, dest_track: u32 },
     Clips {
         clips: Vec<ClipCopy>,
         automation: Option<FollowingAutomation>,
