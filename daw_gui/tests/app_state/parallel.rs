@@ -531,18 +531,19 @@ fn copies_of_a_parallel_refer_to_their_own_chains() {
         }
         out
     }
-    let paste = |app: &mut daw_gui::app::AppData, device: Device| {
+    let project = app.cur.song_doc.song().project_id;
+    let paste = |app: &mut daw_gui::app::AppData, device: Device, from: u64| {
         let copy = daw_gui::clipboard::DeviceCopy { order: 0, source_track: track_id, device };
-        assert_eq!(app.paste_devices(daw_gui::clipboard::sanitize_devices(vec![copy]), track_id), 1);
+        assert_eq!(app.paste_devices(daw_gui::clipboard::sanitize_devices(vec![copy]), from, track_id), 1);
     };
     let own = (Some(1), vec![Some(0), Some(1)]);
 
-    paste(&mut app, device);
+    paste(&mut app, device, project + 1);
     assert_eq!(refs(&app), vec![own.clone(); 1], "別の曲から");
     let pasted = app.cur.song_doc.song().tracks[0].devices.iter().find(|d| matches!(d, Device::Parallel(_))).unwrap().clone();
     let Device::Parallel(first) = &pasted else { unreachable!() };
     let second_chain = first.chains[1].id;
-    paste(&mut app, pasted);
+    paste(&mut app, pasted, project);
     assert_eq!(refs(&app), vec![own.clone(); 2], "同じ曲の中で");
 
     app.handle_event(AppEvent::DuplicateTracksUnique(vec![track_id]));

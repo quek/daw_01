@@ -57,8 +57,8 @@ impl AppData {
                         format!("貼り付け: {n} オートメーションクリップ ({left} 個は、下に貼れるレーンがありませんでした)");
                 }
             }
-            PasteContent::Devices { devices, dest_track } => {
-                let n = self.paste_devices(devices, dest_track);
+            PasteContent::Devices { devices, source_project_id, dest_track } => {
+                let n = self.paste_devices(devices, source_project_id, dest_track);
                 self.report_paste(n, "プラグイン", origin, None);
             }
             PasteContent::Clips { clips, automation, source_project_id, media, dest, at } => {

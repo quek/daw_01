@@ -50,7 +50,7 @@ pub enum PasteContent {
     AutomationPointsIntoClip { points: Vec<CopiedPoint>, clip: AutomationClipKey, at: f64 },
     AutomationClips { clips: Vec<AutomationClipCopy>, source_project_id: u64, lane: AutomationLaneKey, at: f64 },
     /// いまインスペクタに出ているチェーン。
-    Devices { devices: Vec<DeviceCopy>, dest_track: u32 },
+    Devices { devices: Vec<DeviceCopy>, source_project_id: u64, dest_track: u32 },
     Clips {
         clips: Vec<ClipCopy>,
         automation: Option<FollowingAutomation>,

@@ -241,6 +241,7 @@ pub(crate) fn paste_from_clipboard(
         // 選択が無ければ末尾 (Ableton 流)。
         P::Devices(devices) => app.cursor_track_id().map(|dest_track| PasteContent::Devices {
             devices: crate::clipboard::sanitize_devices(devices),
+            source_project_id,
             dest_track,
         }),
         // r.md #157: コードの箱は **ポインタがコードの帯の上にあるとき** だけ、その拍 (snap 済み) に貼る。

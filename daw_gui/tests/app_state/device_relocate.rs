@@ -585,6 +585,7 @@ fn paste_devices_inserts_before_selection() {
     let b = add_plugin(&mut app, t0, "test.delay");
     let c = add_plugin(&mut app, t0, "test.bitcrush");
 
+    let project = app.cur.song_doc.song().project_id;
     let payload = || {
         vec![daw_gui::clipboard::DeviceCopy {
             order: 0,
@@ -595,7 +596,7 @@ fn paste_devices_inserts_before_selection() {
 
     // 2 番目 (b) を選択 → 挿入位置は index 1。
     app.set_device_selection(vec![b]);
-    assert_eq!(app.paste_devices(payload(), t0), 1);
+    assert_eq!(app.paste_devices(payload(), project, t0), 1);
     let after = track_devices(&app, t0);
     assert_eq!(after.len(), 4);
     assert_eq!(after[0], a);
@@ -604,11 +605,45 @@ fn paste_devices_inserts_before_selection() {
 
     // 無選択 → 末尾。
     app.set_device_selection(Vec::new());
-    assert_eq!(app.paste_devices(payload(), t0), 1);
+    assert_eq!(app.paste_devices(payload(), project, t0), 1);
     let after = track_devices(&app, t0);
     assert_eq!(after.len(), 5);
     assert_eq!(after[4], *track_devices(&app, t0).last().unwrap());
     assert_eq!(after[3], c, "末尾に足されるので c の位置は変わらない");
+}
+
+/// 別の曲から貼った device は、写しの外へのつなぎを外す (番号が偶然一致した無関係なトラックにつながない)。同じ曲の中なら残す。
+#[test]
+fn devices_from_another_song_drop_their_outside_routes() {
+    use common::model::{AudioTap, AuxInputRoute, AuxOutputRoute, Device, Parallel, ParallelChain, TapPoint, TapSource};
+    let (mut app, _audio_rx, _plugin_rx, _proxy) = build_app();
+    let t0 = app.cur.song_doc.song().tracks[0].id;
+    let other = add_empty_track(&mut app);
+    let with_chain = add_empty_track(&mut app);
+    let chain = app
+        .edit_song(|song| {
+            let (id, chain) = (song.alloc_device_id(), song.alloc_device_id());
+            let chains = vec![ParallelChain { id: chain, ..ParallelChain::new("a") }];
+            song.track_by_id_mut(with_chain).expect("track").devices.push(Device::Parallel(Parallel { id, chains, ..Parallel::new() }));
+            chain
+        })
+        .expect("chain");
+    let listen = |source| Some(AuxInputRoute { tap: AudioTap::new(source, TapPoint::PostFader) });
+    let mut inst = PluginInstance::new("test.fx".into(), PluginFormat::Clap);
+    inst.aux_inputs = vec![listen(TapSource::Track(other)), listen(TapSource::Chain(chain))];
+    inst.aux_outputs = vec![Some(AuxOutputRoute { dest_track: other })];
+    inst.ara_archive = Some(vec![1u8].into());
+    let project = app.cur.song_doc.song().project_id;
+    for (from, kept) in [(project, true), (project + 1, false)] {
+        let copy = daw_gui::clipboard::DeviceCopy { order: 0, source_track: t0, device: inst.clone().into() };
+        assert_eq!(app.paste_devices(vec![copy], from, t0), 1);
+        let id = app.cur.selection.device_anchor.expect("貼った device");
+        let song = app.cur.song_doc.song();
+        let pasted = common::model::plugins(&song.tracks[0].devices).find(|p| p.id == id).expect("貼った plugin");
+        let inputs = [0, 1].map(|port| pasted.aux_inputs[port].is_some());
+        let has = (inputs, pasted.aux_outputs[0].is_some(), pasted.ara_archive.is_some());
+        assert_eq!(has, ([kept; 2], kept, kept), "写し元の project {from}");
+    }
 }
 
 /// r.md #129 (§5.9): 運搬 / コピー / 貼り付けの循環判定は、**運び込んだ配線**と**運んだ node を読む配線**

@@ -167,6 +167,12 @@ impl Song {
         (same_project && self.track_by_id(id).is_some()).then_some(id)
     }
 
+    /// [`Self::kept_track`] の Parallel の chain 版。
+    #[must_use]
+    pub fn kept_chain(&self, same_project: bool, id: u64) -> Option<u64> {
+        (same_project && self.chain_by_id(id).is_some()).then_some(id)
+    }
+
     /// `contents` が参照する媒体の写し (この Song のテーブルから引く。無い id は落とす)。
     pub fn media_manifest_for<'a>(
         &self,
