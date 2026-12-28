@@ -765,6 +765,26 @@ fn losing_the_event_loop_during_an_export_keeps_the_held_take() {
     }
 }
 
+/// 待つ上限が別のタブ宛ての event の処理中に来ても、「保存しますか」は、聞いている曲のタブの上に出る。
+#[test]
+fn the_question_after_the_limit_is_shown_over_its_own_tab() {
+    let mut b = Bench::new(true);
+    b.record();
+    let waiting = b.app.pk();
+    b.app.handle_event(AppEvent::Tab(TabEvent::New));
+    let other = b.app.pk();
+    b.app.cur.song_doc.file_path = Some(b.daw("b"));
+    b.app.edit_song(|song| song.bpm = 99.0);
+    b.app.switch_tab(waiting);
+    b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    assert!(!b.asks() && b.app.pk() == waiting);
+    b.expire();
+    let result = Err("x".to_string());
+    b.app.handle_event(AppEvent::ExportFinished { project: other, result });
+    assert!(b.asks(), "{}", b.status());
+    assert!(b.app.pk() == other, "聞いているのは変更のある曲");
+}
+
 /// 控えを書けた後、残しておいた名前を消す前に落ちたら、開いたときに片付ける。知らせない。普通の名前の実体が無ければ消さない。
 #[test]
 fn a_kept_name_left_after_its_song_was_written_is_cleaned_up_on_open() {

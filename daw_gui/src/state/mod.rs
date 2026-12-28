@@ -105,6 +105,8 @@ pub struct AppData {
     /// Ctrl+Q / smoke test / OS のセッション終了) がここに合流し、子プロセスの
     /// graceful teardown を有界に待ってから `event_loop.exit()` する。
     pub shutdown: crate::shutdown::ShutdownState,
+    /// 処理中の `handle_event` の入れ子の深さ (handler の中からの event と、別のタブへの配送を含む)。
+    pub event_depth: u32,
     /// r.md #50: テレメトリスレッドの `MasterAnalyzer` へ渡す設定とリセット要求。
     /// UI スレッドが書き、解析スレッドが 1 ティック 1 回読む唯一の口
     /// (逆向きは `AppEvent::MasterMeterTick`)。
