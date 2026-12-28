@@ -60,7 +60,7 @@
   Song に入ってから engine へ構造を送る直前に、最後に送った構造の写し (`sent_live_tracks`) と engine の表から「いま鳴って
   いるトラック」を引いて決める (`AppData::decide_load_holds`)。
   待たせるのはその描画で op を出す plugin だけ (`daw_audio::graph::executable_tracks`: bypass 中 / Sources scope の FX は待たない)。
-  待っている行は plugin が載ったまま凍るので、外れる瞬間に鳴っている音を止める予約にする (`mixer::silence_disabled_rows`)。
+  待っている行は plugin が載ったまま凍るので、外れる瞬間に鳴っている音を止める予約にする (`mixer::retire_disabled_rows`)。
   オフライン描画 (書き出し / 解析 / Bounce / Glue) は読み込みが全部確定するのを待ってから始める (`TransportState::pending_render`、
   `handler/render_wait.rs`)。断らずに預かり、確定した event の終わりに入口から始め直す (再生の A7 と同じ規則)。
 - 無効トラックだけが参照する音声素材はデコード / 常駐しない (`compile_audio_schedule` `audio_clip_renderer.rs:309-371`)。

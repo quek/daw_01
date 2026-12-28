@@ -345,7 +345,7 @@ pub fn drain_release(voices: &mut ChordAuditionVoices, bus: &mut Vec<TimedNoteEv
 ///   試聴トラックでなくなったなら止める予約にする (その行の楽器へ Off が届く)。
 /// - 消えた (または `carry == false` = 別のファイルを読み込んだ便。id は別の曲の名前) → 元の行で止める予約にする。
 ///   楽器はもう居ないはずだが、黙って捨てると同じ楽器が残る経路で鳴りっぱなしになる。知らない voice への Off は無害
-///   (`mixer::silence_disabled_rows` と同じ約束。試聴の voice id は sequencer の台帳の帯と重ならない)。
+///   (`mixer::retire_disabled_rows` と同じ約束。試聴の voice id は sequencer の台帳の帯と重ならない)。
 ///
 /// RT 安全: `Copy` の状態の移動と索引の参照だけ。
 pub fn hand_over(

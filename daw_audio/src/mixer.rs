@@ -49,6 +49,8 @@ pub struct TrackOut {
     /// 表示用に写した、内蔵 device の表示用の値 (`(device id, 値)`) と先頭の plugin の鳴っているボイス。
     pub readouts: Vec<(u64, common::audio_bridge::NativeReadout)>,
     pub voices: Vec<common::audio_bridge::VoiceSnapshot>,
+    /// 直近に描いたとき、この行を実行しなかった ([`Self::set_idle`])。
+    idle: bool,
 }
 
 /// 1 track が値 (GR など) を表示する内蔵 device の数の上限 (描き溜めの器に写す分。超えた分は その表示だけが出ない)。
@@ -70,7 +72,19 @@ impl TrackOut {
             ancestor_soloed: false,
             readouts: Vec::with_capacity(MAX_TRACK_METERS),
             voices: Vec::with_capacity(crate::graph::voices::MAX_VOICES),
+            idle: true,
         }
+    }
+
+    /// これから描くブロックで、この行を実行しないか ([`row_is_idle`])。実行しない行は誰も書かないので、外れた最初の回に 1 回
+    /// だけ無音にする (メーター / Global Sampler が前の音を読まない)。
+    ///
+    /// 差し込みの瞬間に消さないのは、描き終えて聞こえるのを待っているブロックの行は、前の並びのトラックの音だから。
+    pub fn set_idle(&mut self, idle: bool) {
+        if idle && !self.idle {
+            self.silence();
+        }
+        self.idle = idle;
     }
 
     /// 音もメーターも空にする (確保・解放なし)。
@@ -196,10 +210,13 @@ impl Default for TrackScratch {
     }
 }
 
-/// r.md #131: 新しい schedule で無効 (`TrackRole::Disabled`) になった行の scratch を無音にする (schedule を差し込む
-/// 瞬間、audio thread)。無効トラックの行は誰も書かない (手も op も無い) ので、無効になった瞬間に 1 回消せば以後ずっと
-/// 無音 — メーター / Global Sampler / 並べ替えで同じ行に来た別トラックが前の音を読まない。旧 schedule でも無効だった
-/// 行は既に無音なので触らない (定常の差し込みで全無効行を毎回 fill しない)。
+/// schedule がこの行を実行しないか (r.md #131)。組めなかった曲 (`Schedule::empty`) は行を持たない = どの行も実行しない。
+pub(crate) fn row_is_idle(program: Option<&crate::graph::ChainProgram>) -> bool {
+    program.is_none_or(|p| p.role == crate::graph::program::TrackRole::Disabled)
+}
+
+/// r.md #131: 新しい schedule で無効 (`TrackRole::Disabled`) になった行の走行状態を片付ける (schedule を差し込む瞬間、
+/// audio thread)。出力の器は、次に描くときに消す ([`TrackOut::set_idle`])。
 ///
 /// 鳴っている音は止める予約にし、発音台帳 (`PerTrackState::active_notes`) は空にする ([`queue_notes_off`])。
 /// - 読み込み待ちで外れた行 (`Song::executable_mask`) は plugin が載ったまま凍るので、外れている間に来るはずだった
@@ -209,20 +226,14 @@ impl Default for TrackScratch {
 /// - 予約はトラックの頭から流れるので、MIDI FX の後ろの plugin には届かないことがある。そちらは plugin ごとのボイス表が
 ///   離す (`VoiceTable::set_away`)。
 ///
-/// 出力の器は呼び側が持つので、行ごとに `silence_out(行)` で消させる。
-///
-/// RT 安全: 事前確保済みの buffer への fill と、容量内の push / 容量を保つ clear のみ。
-pub(crate) fn silence_disabled_rows(
+/// RT 安全: 容量内の push / 容量を保つ clear のみ。
+pub(crate) fn retire_disabled_rows(
     scratch: &mut [TrackScratch],
     old_programs: &[crate::graph::ChainProgram],
     new_programs: &[crate::graph::ChainProgram],
-    mut silence_out: impl FnMut(usize),
 ) {
-    // 組めなかった曲 (`Schedule::empty`) は行を持たない = どの行も実行しない。
-    let idle = |p: Option<&crate::graph::ChainProgram>| p.is_none_or(|p| p.role == crate::graph::program::TrackRole::Disabled);
     for (i, s) in scratch.iter_mut().enumerate() {
-        if !idle(old_programs.get(i)) && idle(new_programs.get(i)) {
-            silence_out(i);
+        if !row_is_idle(old_programs.get(i)) && row_is_idle(new_programs.get(i)) {
             queue_notes_off(s);
         }
     }
@@ -445,7 +456,7 @@ pub fn queue_all_notes_off(scratch: &mut [TrackScratch]) {
     }
 }
 
-/// 1 行ぶんの [`queue_all_notes_off`]。r.md #131: 実行から外れる行 ([`silence_disabled_rows`]) も通る — 外れている
+/// 1 行ぶんの [`queue_all_notes_off`]。r.md #131: 実行から外れる行 ([`retire_disabled_rows`]) も通る — 外れている
 /// 行は process されない (= `pending_offs` を drain しない) ので、予約は戻った最初の buffer の frame 0 で出る。
 ///
 /// RT-safe: 台帳 (`active_notes`、`note_ledger::MAX_SOUNDING` でクランプ) は process される間にしか増えず、process は

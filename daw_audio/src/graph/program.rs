@@ -298,8 +298,8 @@ pub enum TrackRole {
     /// パラアウトの楽器兼 group: 頭の区間は楽器の段 `[..head_end]`、残りとフェーダーは子と合流した後ろの区間。
     GroupWithInstrument,
     /// r.md #131: いま実行しないトラック (実効的に無効か、host への読み込み中の plugin を持つ — `Song::executable_mask`)。
-    /// device を持たない空の program で、`nodes` に手が無い (= CPU を使わない)。scratch は schedule を差し込むときに
-    /// 1 回だけ無音にする (`mixer::silence_disabled_rows`) — 誰も書かないので、メーター / Global Sampler が読んでも
+    /// device を持たない空の program で、`nodes` に手が無い (= CPU を使わない)。出力の器は、外れて
+    /// 最初に描くときに 1 回だけ無音にする (`mixer::TrackOut::set_idle`) — 誰も書かないので、メーター / Global Sampler が読んでも
     /// 無音のまま。
     Disabled,
 }

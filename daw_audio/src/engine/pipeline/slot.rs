@@ -103,8 +103,8 @@ pub(super) struct BlockSlot {
     pub(super) last: bool,
     pub(super) fade_out: bool,
     pub(super) fade_in: bool,
-    /// 計画したときの [`Pipeline::topology`]。
-    pub(super) topology: u64,
+    /// 計画したときの [`Pipeline::opened`]。
+    pub(super) opened: u64,
 }
 
 impl BlockSlot {
@@ -145,7 +145,7 @@ impl BlockSlot {
             last: false,
             fade_out: false,
             fade_in: false,
-            topology: 0,
+            opened: 0,
         }
     }
 
