@@ -624,6 +624,9 @@ fn push_per_note_param_mods(
 }
 
 #[cfg(test)]
+mod note_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1238,13 +1241,14 @@ mod tests {
         let plan = common::mod_graph::build_plan(song, 1, |b| b);
         let mut rt = common::mod_graph::ModRuntime::default();
         rt.install(&plan);
+        common::mod_graph::tick(&plan, &mut rt, None, common::mod_graph::TickCtx { bpm: 120.0, ..Default::default() }, |_, _| None);
         let mut rows = common::mod_plane::ModTickPlane::default();
         let slots = plan.note_slots();
         rows.reset(&plan.slot_ids, &[], &slots, 64);
         // 1024 frame の buffer が踏む行 + 1。
         for _ in 0..17 {
             rows.push_row(&vec![0.0; plan.nodes.len()], &[]);
-            rows.push_note_params(slots.iter().map(|&s| rt.note_params(&plan.nodes[s as usize], s as usize)));
+            rows.push_note_params(slots.iter().map(|&s| rt.note_params(s as usize)));
         }
         (plan, rows)
     }

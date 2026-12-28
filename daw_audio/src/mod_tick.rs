@@ -531,8 +531,7 @@ impl ModTickRunner {
             self.depth_row.push(self.rt.depth_at(i).unwrap_or(g.base_depth));
         }
         self.plane.push_row(&self.row, &self.depth_row);
-        let (plan, rt) = (&self.plan, &self.rt);
-        self.plane.push_note_params(self.note_cols.iter().map(|&s| rt.note_params(&plan.nodes[s as usize], s as usize)));
+        self.plane.push_note_params(self.note_cols.iter().map(|&s| self.rt.note_params(s as usize)));
         for i in 0..self.follower_cols.len() {
             let s = self.follower_cols[i];
             #[allow(clippy::cast_possible_truncation)]

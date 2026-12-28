@@ -22,7 +22,7 @@ use std::f64::consts::TAU;
 ///
 /// `cycle_pos` は「未ラップの周期位置」で、rate が未変調なら [`cycle_pos`] の閉形式、
 /// 変調されていれば [`crate::mod_graph`] の積分位相が入る。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct GenParams {
     pub cycle_pos: f64,
     /// r.md #116: retrigger の起点からの経過拍 (`FromBeat` は anchor から、 `FreeRun` は曲頭から、
@@ -54,19 +54,36 @@ impl GenParams {
     /// 変調が無いときの値 (config そのまま)。
     #[must_use]
     pub fn from_config(kind: &ModSourceKind, cycle_pos: f64, t: ModTime, retrigger: &RetriggerMode) -> Self {
-        let lfo = match kind {
-            ModSourceKind::Lfo(c) => Some(c),
-            _ => None,
-        };
-        let released_secs = match retrigger {
-            RetriggerMode::Note => t.release_secs.map(|r| t.secs - r).filter(|d| *d >= 0.0),
-            _ => None,
-        };
+        Self::knobs_of(kind).at(cycle_pos, t, retrigger)
+    }
+
+    /// つまみは同じまま、時間由来の欄を `t` のものにする。
+    #[must_use]
+    #[inline]
+    pub fn at(self, cycle_pos: f64, t: ModTime, retrigger: &RetriggerMode) -> Self {
         Self {
             cycle_pos,
             elapsed_beats: elapsed_beats(t, retrigger),
             elapsed_secs: elapsed_secs(t, retrigger),
-            released_secs,
+            released_secs: match retrigger {
+                RetriggerMode::Note => t.release_secs.map(|r| t.secs - r).filter(|d| *d >= 0.0),
+                _ => None,
+            },
+            ..self
+        }
+    }
+
+    /// config のつまみ (時間由来の欄は 0)。
+    fn knobs_of(kind: &ModSourceKind) -> Self {
+        let lfo = match kind {
+            ModSourceKind::Lfo(c) => Some(c),
+            _ => None,
+        };
+        Self {
+            cycle_pos: 0.0,
+            elapsed_beats: 0.0,
+            elapsed_secs: 0.0,
+            released_secs: None,
             adsr: match kind {
                 ModSourceKind::Adsr(c) => [c.attack_ms, c.decay_ms, c.sustain, c.release_ms],
                 _ => [0.0; 4],

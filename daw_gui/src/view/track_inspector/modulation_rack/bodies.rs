@@ -357,11 +357,18 @@ pub(super) fn mod_retrigger_toggle(
 /// 点灯段がこれを引く。
 ///
 /// 速さが変調されている間、 閉形式の `cycle_pos` は engine の積分位相と食い違うので、窓と同じ walk で積分位相を読む
-/// (`preview::cross_mod_phase`)。ノート起点の位相は、変調されていても engine も閉形式で出す。
+/// (`preview::cross_mod_phase`)。ノート起点は積分せず、いまの刻みで解けたつまみ × ノートの頭からの時間
+/// (`preview::note_params_now`)。
 fn source_cycles(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> Vec<f64> {
     let (Some(rate), Some(retrig)) = (cx.app.live_mod_rate(&cx.live, src.id), src.kind.retrigger()) else {
         return Vec::new();
     };
+    if retrig == common::model::RetriggerMode::Note
+        && is_moved(cx, src.id)
+        && let Some(params) = super::preview::note_params_now(cx.app, cx.plan, src.id, cx.beat, cx.secs)
+    {
+        return source_times(cx, src).into_iter().map(|t| params.cycles(t)).collect();
+    }
     if is_cross_modulated(cx, src.id)
         && retrig != common::model::RetriggerMode::Note
         && let Some(p) = super::preview::cross_mod_phase(cx.app, cx.plan, src.id, cx.beat, cx.secs)
@@ -378,6 +385,14 @@ fn is_cross_modulated(cx: &ModBodyCtx<'_>, sid: u32) -> bool {
         .iter()
         .find(|n| n.source_id == sid)
         .is_some_and(|n| !n.in_edges.is_empty())
+}
+
+/// このソースのつまみを、変調かレーンが動かしているか。
+fn is_moved(cx: &ModBodyCtx<'_>, sid: u32) -> bool {
+    use common::mod_graph::LaneSlot;
+    let slot = cx.plan.slot_of(sid);
+    let by_lane = |to: LaneSlot| matches!(to, LaneSlot::Param { slot: at, .. } if Some(at) == slot);
+    is_cross_modulated(cx, sid) || cx.plan.lanes.iter().any(|l| by_lane(l.to))
 }
 
 /// プレビューの 2 系列 `(前景, 薄く重ねる基準)` とカーソル位置を出す。
@@ -923,6 +938,44 @@ mod tests {
                 let near = faint.last().unwrap_or(&line);
                 assert!((series_value_at(near, x) - value).abs() < 0.05, "{case} {beat} 拍: 線 {} 点 {value}", series_value_at(near, x));
             }
+        }
+    }
+
+    /// 起点が Note の MSEG / Steps のカーソルは、鳴っているノートごとに、レーンで描いた速さで進む (音と同じ)。
+    #[test]
+    fn note_cursors_run_at_the_speed_drawn_on_the_lane() {
+        use common::model::{AutomationLane, AutomationTarget, ModParam, StepsConfig};
+        let mut app = crate::test_support::headless_app();
+        let track = app.cur.song_doc.song().tracks[0].id;
+        app.select_track(track);
+        app.handle_event(AppEvent::AddModSource { kind: ModSourceKindTag::Steps });
+        let id = app.mod_source_display()[0].id;
+        app.edit_song(|song| {
+            let rate = ModRate { mode: ModRateMode::Free, hz: 1.0, ..ModRate::default() };
+            song.mod_sources[0].kind = ModSourceKind::Steps(StepsConfig { rate, retrigger: RetriggerMode::Note, ..StepsConfig::default() });
+            song.push_lane(track, AutomationLane::new(AutomationTarget::ModSourceParam { source_id: id, param: ModParam::Rate }, 3.0));
+        });
+        for on_secs in [0.5, 1.25] {
+            let voice = common::audio_bridge::VoiceSnapshot { on_secs, on_beat: on_secs * 2.0, off_secs: None };
+            app.cur.transport.live.track_voices.push((track, voice));
+        }
+        let plan = common::mod_graph::build_plan(app.cur.song_doc.song(), 0, |_| 0.0);
+        let cx = ModBodyCtx {
+            app: &app,
+            editor: super::super::mod_editor_style(&app.theme),
+            area: Rect { x: 0.0, y: 0.0, w: 280.0, h: 400.0 },
+            pad: 12.0,
+            lx: 12.0,
+            row_w: 256.0,
+            beat: 4.0,
+            secs: 2.0,
+            plan: &plan,
+            live: app.live_param_scope(),
+        };
+        let cycles = super::source_cycles(&cx, &app.mod_source_display()[0]);
+        assert_eq!(cycles.len(), 2);
+        for (got, want) in cycles.iter().zip([4.5, 2.25]) {
+            assert!((got - want).abs() < 1e-6, "{cycles:?}");
         }
     }
 }

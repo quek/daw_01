@@ -22,7 +22,7 @@ use crate::model::{
     AutomationClip, AutomationLane, AutomationTarget, MASTER_TRACK_ID, ModParam, ModRate, ModRateMode, ModSource,
     ModSourceKind, ParamStoreAt, Polarity, RetriggerMode, Song, Track,
 };
-use crate::modulators::{GenParams, ModTime, cycle_pos, eval_generator};
+use crate::modulators::{GenParams, ModTime, cycle_pos, elapsed_beats, elapsed_secs, eval_generator};
 use crate::song_index::SongIndex;
 
 /// 制御グリッドの刻み幅 (サンプル)。既存 automation のサブバッファ刻みと同じ。
@@ -644,6 +644,8 @@ pub struct ModRuntime {
     base_from_lane: Vec<[bool; MOD_PARAM_COUNT]>,
     /// 各ソースの実効パラメータ (フォロワー係数の再計算に engine が使う)。
     eff: Vec<[f64; MOD_PARAM_COUNT]>,
+    /// 各ソースの、直近の刻みで解けたつまみ。
+    params: Vec<NoteParams>,
     /// 深さが動く変調の **base** (`ModPlan::depth_groups` と同じ並び)。
     /// レーンがあれば [`tick`] が刻みごとに上書きする。
     depth_base: Vec<f32>,
@@ -682,6 +684,8 @@ impl ModRuntime {
             .extend(plan.depth_groups.iter().map(|g| g.base_depth));
         self.eff.clear();
         self.eff.resize(n, [0.0; MOD_PARAM_COUNT]);
+        self.params.clear();
+        self.params.resize(n, NoteParams::default());
         self.generation = plan.generation;
         // 次の tick で必ず張り直させる。
         self.next_tick = i64::MIN;
@@ -720,10 +724,10 @@ impl ModRuntime {
         Some(if self.base_from_lane[slot][div] { rate.with_division(self.base[slot][div]) } else { rate })
     }
 
-    /// `node` (`slot` 番) の、いまの刻みのつまみ (ノート起点のソースを、ボイスごとの時刻で評価する材料)。
+    /// `slot` のソースの、いまの刻みのつまみ (ノート起点のソースを、ボイスごとの時刻で評価する材料)。
     #[must_use]
-    pub fn note_params(&self, node: &ModNode, slot: usize) -> NoteParams {
-        NoteParams { rate: self.rate_now(node, slot) }
+    pub fn note_params(&self, slot: usize) -> NoteParams {
+        self.params[slot]
     }
 
     /// 直近の刻みの出力 (unipolar 0..=1)。
@@ -790,19 +794,52 @@ pub struct NoteAnchor {
     pub release_secs: Option<f64>,
 }
 
-/// 1 刻みで解けた、ノート起点のソースのつまみ。面 ([`crate::mod_plane::ModTickPlane`]) が刻みごとに運び、鳴っている
-/// ノートはそれぞれ、自分の note-on からの時刻で [`Self::value`] を引く。
+/// 1 刻みで解けた (レーンと変調を入れた) 速さ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Speed {
+    /// 音符の長さ (段のレーンを入れたもの) と、どちらで走るか。
+    rate: ModRate,
+    /// Free の、変調前の周波数 (Hz のレーンを入れたもの)。
+    hz: f64,
+    /// 変調が掛ける倍率。
+    mult: f64,
+}
+
+impl Speed {
+    /// `beats` 拍 = `secs` 秒で進む周期の数。
+    #[inline]
+    fn cycles(&self, beats: f64, secs: f64) -> f64 {
+        let base = match self.rate.mode {
+            ModRateMode::Sync => beats / self.rate.period_beats(),
+            ModRateMode::Free => secs * self.hz,
+        };
+        base * self.mult
+    }
+}
+
+/// 1 刻みで解けた (レーンと変調を入れた) ソースのつまみ。ノート起点のソースは、面 ([`crate::mod_plane::ModTickPlane`]) が
+/// 刻みごとに運び、鳴っているノートがそれぞれ自分の note-on からの時刻で [`Self::value`] を引く。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct NoteParams {
-    rate: Option<ModRate>,
+    /// 速さの欄が無い種類は `None`。
+    speed: Option<Speed>,
+    knobs: GenParams,
 }
 
 impl NoteParams {
+    /// `time` のノートの周期位置。位相は積分せず、**いまの速さ × ノートの頭からの時間** (途中で速さが動くと跳ぶ)。
+    #[must_use]
+    #[inline]
+    pub fn cycles(&self, time: ModTime) -> f64 {
+        let note = &RetriggerMode::Note;
+        self.speed.map_or(0.0, |s| s.cycles(elapsed_beats(time, note), elapsed_secs(time, note)))
+    }
+
     /// `time` のノートの値 (unipolar 0..=1)。
     #[must_use]
     #[inline]
     pub fn value(&self, kind: &ModSourceKind, time: ModTime) -> f32 {
-        crate::modulators::generator_scalar_at_rate(kind, self.rate, time).unwrap_or(0.0)
+        eval_generator(kind, self.knobs.at(self.cycles(time), time, &RetriggerMode::Note)).unwrap_or(0.0)
     }
 }
 
@@ -899,17 +936,15 @@ pub fn tick(
         eff[ModParam::Rate.index()] = hz_eff;
 
         let time = rt.time_for(node, slot, ctx.beat, ctx.secs);
-        let cp = match (rate, node.tier) {
-            (Some(rate), ModTier::Closed) => cycle_pos(&rate, time, &node.retrigger),
-            (Some(rate), _) => {
+        let speed = rate.map(|rate| Speed { rate, hz: base_hz, mult: if base_hz > 0.0 { hz_eff / base_hz } else { 1.0 } });
+        let cp = match (speed, node.tier) {
+            (Some(speed), ModTier::Closed) => {
+                speed.cycles(elapsed_beats(time, &node.retrigger), elapsed_secs(time, &node.retrigger))
+            }
+            (Some(speed), _) => {
                 // 位相は瞬時周波数の積分。未変調なら閉形式と telescoping で一致する。
-                let mult = if base_hz > 0.0 { hz_eff / base_hz } else { 1.0 };
-                let dphi_base = match rate.mode {
-                    ModRateMode::Sync => ctx.dt_beats / rate.period_beats(),
-                    ModRateMode::Free => ctx.dt_secs * base_hz,
-                };
                 let p = rt.phase[slot];
-                rt.phase[slot] = p + dphi_base * mult;
+                rt.phase[slot] = p + speed.cycles(ctx.dt_beats, ctx.dt_secs);
                 p
             }
             (None, _) => 0.0,
@@ -921,8 +956,7 @@ pub fn tick(
                 rt.follower[slot]
             }
             kind => {
-                // 時間由来の欄は config から、 変調される欄は実効値で上書き。
-                let g = GenParams {
+                let knobs = GenParams {
                     lfo_phase: eff[ModParam::LfoPhase.index()] as f32,
                     pulse_width: eff[ModParam::LfoPulseWidth.index()] as f32,
                     lfo_shape_amt: eff[ModParam::LfoShapeAmt.index()] as f32,
@@ -936,9 +970,10 @@ pub fn tick(
                         eff[ModParam::AdsrSustain.index()] as f32,
                         eff[ModParam::AdsrRelease.index()] as f32,
                     ],
-                    ..GenParams::from_config(kind, cp, time, &node.retrigger)
+                    ..GenParams::default()
                 };
-                eval_generator(kind, g).unwrap_or(0.0)
+                rt.params[slot] = NoteParams { speed, knobs };
+                eval_generator(kind, knobs.at(cp, time, &node.retrigger)).unwrap_or(0.0)
             }
         };
         rt.value[slot] = v;
