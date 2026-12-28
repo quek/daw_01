@@ -166,11 +166,9 @@ impl AppData {
         // 所属クリップごとに分配し、複数クリップに跨るノートをまとめて消す (1 event = 1 undo step)。
         self.for_each_note_clip_group(keys.iter().map(|&k| (k, ())), |app, r, items| {
             let gone: HashSet<u32> = items.into_iter().map(|(id, ())| id).collect();
-            app.edit_song_checked(move |song| {
-                song.rewrite_notes(r, |notes| {
-                    notes.retain(|n| !gone.contains(&n.id));
-                    Some(Vec::new())
-                })
+            app.rewrite_clip_notes(r, |notes| {
+                notes.retain(|n| !gone.contains(&n.id));
+                Some(Vec::new())
             });
         });
     }
@@ -330,9 +328,7 @@ impl AppData {
         let mut joined = false;
         self.for_each_note_clip_group(selected.into_iter().map(|k| (k, ())), |app, key, items| {
             let ids: HashSet<u32> = items.into_iter().map(|(id, ())| id).collect();
-            joined |= app.edit_song_checked(|song| {
-                song.rewrite_notes(key, |notes| join_notes(notes, &ids).then(|| ids.iter().copied().collect()))
-            });
+            joined |= app.rewrite_clip_notes(key, |notes| join_notes(notes, &ids).then(|| ids.iter().copied().collect()));
         });
         // (選択は範囲 1 本なので、ノートを結合しても指す先は変わらない。 捨てない。)
         self.ui_ephemeral.status_message = if joined {

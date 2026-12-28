@@ -839,5 +839,11 @@ mod tests {
         assert_eq!(all[3..], [(-2.0, 1.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 0.5), (-2.0, 1.0)], "終わりで切り、頭へ戻る");
         let song = app.cur.song_doc.song();
         assert_eq!(song.clip_by_key(a).expect("clip").content_window(), (-2.0, 1.5), "クリップは伸びない");
+        // 最短のノートより短いクリップでも伸びない。
+        app.edit_song(|song| song.clip_by_key_mut(b).expect("clip").length_beats = 0.02);
+        app.set_clip_selection(vec![b]);
+        app.step_input_note_on(65, 100);
+        let length = app.cur.song_doc.song().clip_by_key(b).expect("clip").length_beats;
+        assert_eq!((notes(&app, b).len(), length), (2, 0.02));
     }
 }

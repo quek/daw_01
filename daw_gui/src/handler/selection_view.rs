@@ -736,7 +736,17 @@ impl AppData {
     /// 同じ音程の重なりを解消する ([`common::model::Song::rewrite_notes`])。複数クリップのノート編集の共通の書き込み口
     /// (選択の追従は [`Self::keep_note_selection`])。
     pub(crate) fn edit_clip_notes<T>(&mut self, r: ClipKey, edits: Vec<(u32, T)>, set: impl FnMut(&mut Note, T)) {
-        self.edit_song_checked(move |song| song.rewrite_notes(r, |notes| Some(edit_notes(notes, edits, set))));
+        self.rewrite_clip_notes(r, |notes| Some(edit_notes(notes, edits, set)));
+    }
+
+    /// [`common::model::Song::rewrite_notes`] を 1 つの編集として行う。書いたら `true`。
+    pub(crate) fn rewrite_clip_notes(&mut self, key: ClipKey, f: impl FnOnce(&mut Vec<Note>) -> Option<Vec<u32>>) -> bool {
+        let written = self.edit_song_checked(|song| song.rewrite_notes(key, f));
+        if written {
+            // 本文が変わると、助詞の「は」「へ」を聞いた文節も変わりうる。
+            self.request_lyric_readings();
+        }
+        written
     }
 
     /// クリップの **content 原点** の song-absolute 拍。content-local note ⇄
