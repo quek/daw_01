@@ -406,24 +406,11 @@ impl AppData {
         if let Some(p) = self.cur.pipc.pending_glue_bake.as_mut() {
             p.current = index;
         }
-        self.send_audio(common::protocol::AudioCommand::SetMasterGain { project: self.pk(), gain: isolated.master_gain });
-        self.send_audio(common::protocol::AudioCommand::LoadSong { project: self.pk(), song: isolated });
-        self.send_plugin(common::protocol::PluginCommand::SetRenderMode(
-            common::protocol::RenderMode::Offline,
-        ));
-        self.send_audio(common::protocol::AudioCommand::BounceClipFxOnline {
-            project: self.pk(),
-            path,
-            source_track: track_id,
-            // Glue の単位は範囲 × トラックなので「元 clip」は 1 つに定まらない。
-            // echo は path + track で照合する (`handle_glue_bake_complete`)。
-            source_clip: 0,
-            start_beat,
-            end_beat,
-            // 素材だけの render なので曲頭から積み上げる意味が無い (= 範囲頭から cold)。楽器を通すときは要る。
-            warm: route.through_instrument,
-            scope: route.scope(),
-        });
+        // Glue の単位は範囲 × トラックなので「元 clip」は 1 つに定まらない (0)。
+        // echo は path + track で照合する (`handle_glue_bake_complete`)。
+        // 素材だけの render なので曲頭から積み上げる意味が無い (= 範囲頭から cold)。楽器を通すときは要る。
+        let source = ClipKey { track_id, clip_id: 0 };
+        self.send_bake(isolated, path, source, (start_beat, end_beat), route.through_instrument, route.scope());
         true
     }
 
@@ -483,6 +470,17 @@ impl AppData {
         // 先に戻すと isolated → 旧 song → 次フレームの epoch flush で新 song、と
         // LoadSong が 2 度走り、その間 engine は結合前の song で鳴る。
         self.restore_engine_song_after_bounce();
+        true
+    }
+
+    /// 走っている焼き込みを外から止める (タブを閉じた / 曲を切り替えた / 子プロセスが切れた)。止めたら `true`。
+    /// 完了や失敗の返事を受けた後は `abort_glue_bake` だけでよい — `CancelExport` は engine の描画すべてに効く。
+    pub(crate) fn cancel_glue_bake(&mut self, message: &str) -> bool {
+        if self.cur.pipc.pending_glue_bake.is_none() {
+            return false;
+        }
+        self.send_audio(common::protocol::AudioCommand::CancelExport);
+        self.abort_glue_bake(message.into());
         true
     }
 

@@ -235,6 +235,11 @@ pub const MOD_RATE_HZ_MAX: f32 = 128.0;
 bincode の wire fingerprint が変わるので **`make build` で 3 exe を揃える** (不変条件 7、
 `common/build.rs:23` に `src/model/modulation.rs` は登録済み)。
 
+**音符の長さの段のレーン** (2026-12-28 ユーザー確定、版 57): 速さのレーンの住所は 2 つで、`mode` が片方を選ぶ。
+Free は `ModParam::Rate` (Hz)、Sync は `ModParam::RateDiv` (段の番号、表は `common::model::MOD_DIVISIONS`)。段が替わっても
+位相はいつも「拍 ÷ 段の長さ」で、曲の拍に揃う (拍の途中で替えると値が跳びうる。Auto Filter の LFO と同じ)。速さの変調が
+掛かっている間だけは、その段の速さを起点に §2.1 の積分で進む。段そのものは変調先にしない。
+
 ### 3.2 `ModParam` と新しい変調先
 
 ```rust

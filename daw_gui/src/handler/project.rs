@@ -147,11 +147,7 @@ impl AppData {
             self.ui_ephemeral.status_message = format!("プロジェクトを切り替えたので{}を中止しました", render.name());
         }
         self.abort_bounce();
-        if self.cur.pipc.pending_glue_bake.is_some() {
-            self.abort_glue_bake(
-                "プロジェクトを切り替えたので Glue の焼き込みを中止しました".into(),
-            );
-        }
+        self.cancel_glue_bake("プロジェクトを切り替えたので Glue の焼き込みを中止しました");
         // r.md #54: 前の曲のラウドネスレポート (数値も「範囲 x – y」の拍も) を
         // 新しい曲のものとして見せない。走査中なら engine ごと畳む。
         self.abort_loudness_analysis("プロジェクトを切り替えたのでラウドネス解析を中止しました".into());

@@ -539,7 +539,7 @@ fn has_per_note(mod_plane: ModTickPlaneRef<'_>, routings: TargetRoutings<'_>) ->
 }
 
 /// r.md #117: 1 ボイス・1 刻みの正規化オフセット = **その param 宛の全 routing の和**。 `Note`
-/// 起点の source はそのボイスの時刻 `time` で閉形式評価、 それ以外は面の値 (深さが動く変調は
+/// 起点の source はそのボイスの時刻 `time` を、 この刻みのつまみで閉形式評価、 それ以外は面の値 (深さが動く変調は
 /// 面の実効値 — global と同じ)。
 fn per_note_offset_at(
     routings: TargetRoutings<'_>,
@@ -547,12 +547,11 @@ fn per_note_offset_at(
     f: u32,
     time: common::modulators::ModTime,
 ) -> f64 {
-    use common::modulators::generator_scalar;
     f64::from(common::automation::modulation_offset_norm_over(
         routings.iter(),
-        |sid| match mod_plane.source_node(sid) {
-            Some(n) if n.kind.is_per_note() => Some(generator_scalar(&n.kind, time).unwrap_or(0.0).clamp(0.0, 1.0)),
-            _ => mod_plane.scalar_at_frame_opt(sid, f),
+        |sid| match mod_plane.note_params_at(sid, f) {
+            Some((n, params)) => Some(params.value(&n.kind, time).clamp(0.0, 1.0)),
+            None => mod_plane.scalar_at_frame_opt(sid, f),
         },
         |rr| mod_plane.depth_at_frame(rr.id, f).unwrap_or(rr.depth),
     ))
@@ -562,8 +561,7 @@ fn per_note_offset_at(
 /// ついて、 **ボイス × 刻み** で `ParamMod { note_id, key }` を積む。
 ///
 /// 値は **その param 宛の全 routing の和** (global と同じ `modulation_offset_norm_with`): `Note`
-/// 起点の source はそのボイスの時刻で閉形式評価 (`generator_scalar` に note-on の拍 / 秒と
-/// note-off の秒。 config の値で評価 = 位相だけノート起点)、 それ以外の source は面の値。
+/// 起点の source はそのボイスの時刻 (note-on の拍 / 秒と note-off の秒) で閉形式評価、 それ以外の source は面の値。
 /// host は「per-note が 1 件でもある param の global を捨てる」 ので、 ここに global 側の寄与
 /// (別 routing の LFO 等) も畳んでおかないと、 ボイスが鳴っている間だけその変調が消える。
 /// 同じ param の per-note routing が複数あっても 1 event (和) になる (CLAP `param_mod` は
@@ -624,6 +622,9 @@ fn push_per_note_param_mods(
         }
     }
 }
+
+#[cfg(test)]
+mod note_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1184,8 +1185,8 @@ mod tests {
                 })
                 .collect();
         }));
-        let plan = common::mod_graph::build_plan(&song, 1, |b| b);
-        let plane = ModTickPlaneRef::new(&plan.slot_ids, &[], 64).with_nodes(&plan.nodes);
+        let (plan, rows) = note_plane(&song);
+        let plane = rows.as_ref().with_nodes(&plan.nodes);
         let mut voices = VoiceTable::new(DEVICE_ID, true);
         for v in 0..16u32 {
             voices.note_on(100 + v, 60, 0, -f64::from(v) * 0.01, 0.0, 1.0);
@@ -1207,6 +1208,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `song` を本物の刻みで曲頭から回し、`beat` の時点で各ボイス (note id) へ渡る変調の値を読む (track 7 の
+    /// [`DEVICE_ID`]、120 BPM)。
+    fn play_note_mods(song: &Song, voices: &crate::graph::voices::VoiceTable, beat: f64) -> std::collections::HashMap<i32, f64> {
+        use crate::launcher::{LauncherRuntime, runtime::BufferSpan};
+        const N: u32 = 64;
+        let index = SongIndex::build(song);
+        let mut runner = crate::mod_tick::ModTickRunner::new();
+        let plan = std::sync::Arc::new(common::mod_graph::build_plan(song, 1, |b| b * 0.5));
+        runner.install(crate::mod_plan_publish::ModPlanDelivery::new(plan));
+        runner.locate(song, &index, 0, 0.0, SR);
+        let mut launcher = LauncherRuntime::for_song(song);
+        let buffers = (beat * 24_000.0 / f64::from(N)).round() as u32;
+        let mut pd = ProcessData::empty();
+        for k in 0..=buffers {
+            let at = u64::from(k * N);
+            let head = runner.mark_at(at, SR).expect("続きの位置");
+            let rows = launcher.update(song, &index, BufferSpan::new(head.beat, 120.0, SR, N), common::model::LaunchQuantize::Off, true);
+            runner.run_buffer(song, &index, rows, at, N, SR, crate::mod_tick::TickInputs::default());
+            pd = ProcessData::empty();
+            let store = owner_store(song, &index, 7);
+            let none = empty_recording_lanes();
+            fill_pd_param_events(&mut pd, song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, head.beat, N, &none, runner.plane(), Some(voices), None);
+        }
+        pd.param_mods_iter().filter(|m| !m.is_global() && m.time == 0).map(|m| (m.note_id, m.value)).collect()
+    }
+
+    /// `song` の計画と、つまみだけが入った (値は 0 の) 値面。
+    fn note_plane(song: &Song) -> (common::mod_graph::ModPlan, common::mod_plane::ModTickPlane) {
+        let plan = common::mod_graph::build_plan(song, 1, |b| b);
+        let mut rt = common::mod_graph::ModRuntime::default();
+        rt.install(&plan);
+        common::mod_graph::tick(&plan, &mut rt, None, common::mod_graph::TickCtx { bpm: 120.0, ..Default::default() }, |_, _| None);
+        let mut rows = common::mod_plane::ModTickPlane::default();
+        let slots = plan.note_slots();
+        rows.reset(&plan.slot_ids, &[], &slots, 64);
+        // 1024 frame の buffer が踏む行 + 1。
+        for _ in 0..17 {
+            rows.push_row(&vec![0.0; plan.nodes.len()], &[]);
+            rows.push_note_params(slots.iter().map(|&s| rt.note_params(s as usize)));
+        }
+        (plan, rows)
     }
 
     /// r.md #117: `Note` 起点のソースを source にする plugin param の routing は、 鳴っている
@@ -1242,9 +1286,9 @@ mod tests {
             }];
         }));
         let empty = empty_recording_lanes();
-        // 値面の列は評価計画の slot (source の種類もそこから引く)。行は無い = 面の値は引けない。
-        let plan = common::mod_graph::build_plan(&song, 1, |b| b);
-        let plane = ModTickPlaneRef::new(&plan.slot_ids, &[], 64).with_nodes(&plan.nodes);
+        // 値面の列は評価計画の slot (source の種類もそこから引く)。
+        let (plan, rows) = note_plane(&song);
+        let plane = rows.as_ref().with_nodes(&plan.nodes);
         // 2 ボイス: note 100 は beat 0 から、 note 101 は beat 0.25 から。 buffer 頭 = 0.5 拍。
         let mut voices = VoiceTable::new(DEVICE_ID, true);
         voices.note_on(100, 60, 0, 0.0, 0.0, 1.0);
@@ -1253,7 +1297,7 @@ mod tests {
         let index = SongIndex::build(&song);
         let store = owner_store(&song, &index, 7);
         fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices), None);
-        // global (最新ノート = 面の値、 ここでは面が空なので 0) は従来どおり別に積まれる。
+        // global (最新ノート = 面の値、 ここでは 0 を入れてある) は従来どおり別に積まれる。
         let mods: Vec<_> = pd.param_mods_iter().copied().filter(|m| !m.is_global()).collect();
         let at0 = |nid: i32| mods.iter().find(|m| m.note_id == nid && m.time == 0).map(|m| m.value).expect("frame 0 の mod");
         assert!((at0(100) - 0.5).abs() < 1e-6, "note 100: 0.5 拍経過 = 位相 0.5");
@@ -1261,14 +1305,22 @@ mod tests {
         assert_eq!(mods.iter().find(|m| m.note_id == 100).unwrap().key, 60);
         assert!(mods.iter().any(|m| m.note_id == 100 && m.time == 64), "刻みごとに出る");
 
+        // 音符の長さの段のレーン: 各ノートの頭から、 その段の長さ (1/8 = 0.5 拍で 1 周) で数える。
+        let div = AutomationTarget::ModSourceParam { source_id: 9, param: common::model::ModParam::RateDiv };
+        let mut with_lane = song.clone();
+        with_lane.push_lane(7, AutomationLane::new(div, 2.0));
+        let lane_values = play_note_mods(&with_lane, &voices, 0.4);
+        assert!((lane_values[&100] - 0.8).abs() < 1e-3, "note 100: 0.4 拍経過 {lane_values:?}");
+        assert!((lane_values[&101] - 0.3).abs() < 1e-3, "note 101: 0.15 拍経過 {lane_values:?}");
+
         // ボイス無し → per-note なし。 source バイパス → なし。
         let per_note = |pd: &ProcessData| pd.param_mods_iter().filter(|m| !m.is_global()).count();
         let mut pd = ProcessData::empty();
         fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, None, None);
         assert_eq!(per_note(&pd), 0);
         song.mod_sources[0].enabled = false;
-        let plan = common::mod_graph::build_plan(&song, 2, |b| b);
-        let plane = ModTickPlaneRef::new(&plan.slot_ids, &[], 64).with_nodes(&plan.nodes);
+        let (plan, rows) = note_plane(&song);
+        let plane = rows.as_ref().with_nodes(&plan.nodes);
         let index = SongIndex::build(&song);
         let store = owner_store(&song, &index, 7);
         let mut pd = ProcessData::empty();

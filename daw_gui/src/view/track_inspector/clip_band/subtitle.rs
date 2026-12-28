@@ -187,15 +187,13 @@ fn num_row(
     use TextBuiltinParam as F;
     let c = &f.c;
     let display = automation_value_display(&AutomationTarget::TextBuiltin(field), None);
-    let (range, sensitivity) = match field {
-        // 影のずれは目盛の外へも置ける。
-        F::ShadowOffsetX | F::ShadowOffsetY => (None, 0.5),
-        F::FontSize | F::OutlineWidth | F::ShadowBlur => (Some(display.range), 0.5),
-        F::Rotation => (Some(display.range), 1.0),
-        _ => (Some(display.range), 0.004),
+    let sensitivity = match field {
+        F::FontSize | F::OutlineWidth | F::ShadowBlur | F::ShadowOffsetX | F::ShadowOffsetY => 0.5,
+        F::Rotation => 1.0,
+        _ => 0.004,
     };
     let shown = |t: &TextContent| (display.to_display)(f64::from(t.param(field)));
-    let style = ScrubableNumberStyle { sensitivity, range, ..scrub_style(&app.theme) };
+    let style = ScrubableNumberStyle { sensitivity, range: Some(display.range), ..scrub_style(&app.theme) };
     let next = form::scrub_row(
         ui,
         app,

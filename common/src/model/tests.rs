@@ -1176,7 +1176,7 @@ fn current_version_is_pinned() {
     // が移す)。
     // v55: 字幕は 1 クリップ = 1 つ (`project::subtitle_migration` が版に依存せず移す)。
     // v56: 曲線の式と目盛 (旧ファイルは `project::curve_migration` が同じに動く弧へ直す)。
-    assert_eq!(CURRENT_VERSION, 56);
+    assert_eq!(CURRENT_VERSION, 57);
 }
 
 #[test]

@@ -2,13 +2,23 @@
 //! 掛けて外すと、既定値ではなく保存した値に戻ることを確かめる。
 
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::clap_plugin::ClapPlugin;
 use crate::module_cache::ModuleCache;
-use crate::plugin_instance::{HostCallbacks, LoadedPlugin, ParamEventKind, TimedParamEvent, TransportContext};
+use crate::plugin_instance::{
+    HostCallbacks, LoadedPlugin, NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent, TransportContext,
+};
 use crate::vst3_plugin::Vst3Plugin;
 
 const FRAMES: u32 = 512;
+
+/// 本番の main thread は 1 本。別々の thread から同時に作ると、JUCE が message thread のロックを取り合って固まる。
+static MAIN_THREAD: Mutex<()> = Mutex::new(());
+
+fn main_thread() -> MutexGuard<'static, ()> {
+    MAIN_THREAD.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn clap_path() -> PathBuf {
     PathBuf::from(std::env::var_os("DAW01_TEST_CLAP_SURGE").expect("`nix develop` の中で回す (flake.nix が渡す)"))
@@ -18,8 +28,8 @@ fn vst3_path() -> PathBuf {
     clap_path().parent().unwrap().with_file_name("vst3").join("Surge XT.vst3")
 }
 
-fn process(p: &impl LoadedPlugin, events: &[TimedParamEvent]) {
-    let transport = TransportContext {
+fn transport() -> TransportContext {
+    TransportContext {
         bpm: 120.0,
         sample_rate: 48_000,
         song_pos_beats: 0.0,
@@ -31,11 +41,21 @@ fn process(p: &impl LoadedPlugin, events: &[TimedParamEvent]) {
         loop_end_beats: 0.0,
         row: common::process_data::RowTransport::default(),
         pin_to_song: false,
-    };
+    }
+}
+
+fn process(p: &impl LoadedPlugin, events: &[TimedParamEvent]) {
+    let _ = render(p, &[], events);
+}
+
+/// 1 block 鳴らして、左の出力のピーク。
+fn render(p: &impl LoadedPlugin, notes: &[TimedNoteEvent], events: &[TimedParamEvent]) -> f32 {
     let silence = [0.0; FRAMES as usize];
     // テストの中は registry に出していない = 排他。
     let half = p.audio_half();
-    unsafe { half.get() }.process(FRAMES, &[], events, &[&silence, &silence], &[], &transport).unwrap();
+    let audio = unsafe { half.get() };
+    audio.process(FRAMES, notes, events, &[&silence, &silence], &[], &transport()).unwrap();
+    audio.output_buffer(0).unwrap()[..FRAMES as usize].iter().fold(0.0, |m, v| m.max(v.abs()))
 }
 
 fn saved_value_survives_modulation<P: LoadedPlugin>(load: impl Fn() -> P, now: impl Fn(&P, u32) -> Option<f64>) {
@@ -77,6 +97,7 @@ fn saved_value_survives_modulation<P: LoadedPlugin>(load: impl Fn() -> P, now: i
 
 #[test]
 fn modulation_returns_to_the_saved_value() {
+    let _main = main_thread();
     let (clap, vst3) = (clap_path(), vst3_path());
     let mut modules = ModuleCache::default();
     let module = modules.clap(&clap).unwrap();
@@ -94,6 +115,7 @@ fn modulation_returns_to_the_saved_value() {
 /// VST3 の画面側 (controller) が automation の値に付いてくる (付いてこないと、エディタのつまみが止まって見える)。
 #[test]
 fn vst3_controller_follows_automation() {
+    let _main = main_thread();
     let path = vst3_path();
     let mut p = Vst3Plugin::load(ModuleCache::default().vst3(&path).unwrap(), &path, "", HostCallbacks::noop()).unwrap();
     p.activate(48_000.0, 32, FRAMES).unwrap();
@@ -105,4 +127,26 @@ fn vst3_controller_follows_automation() {
         let now = p.param_now(param.id).unwrap();
         assert!((now - value).abs() < 0.01, "{}: 送った値 {value}、画面側 {now}", param.name);
     }
+}
+
+/// 押さえたままの声が、初期化の後に鳴らない。Surge XT は deactivate → activate でも `reset()` でも声を消さない。
+#[test]
+fn a_held_note_is_silent_after_the_plugin_is_restored() {
+    let _main = main_thread();
+    fn check(mut p: impl LoadedPlugin) {
+        p.activate(48_000.0, 32, FRAMES).unwrap();
+        p.start_processing().unwrap();
+        let on = NoteTransition::On { note_id: 1, key: 60, velocity: 1.0 };
+        let _ = render(&p, &[TimedNoteEvent { time: 0, event: on }], &[]);
+        let held = (0..40).map(|_| render(&p, &[], &[])).fold(0.0, f32::max);
+        assert!(held > 0.01, "前提: 鳴っている ({held})");
+        // SAFETY: registry に出していない = 排他。
+        unsafe { crate::clean_state::restore(&mut p, 48_000.0, FRAMES, transport(), crate::clean_state::RING_OUT_BUDGET) }.unwrap();
+        let left = (0..100).map(|_| render(&p, &[], &[])).fold(0.0, f32::max);
+        assert!(left < 1e-5, "残っている音 {left}");
+    }
+    let (clap, vst3) = (clap_path(), vst3_path());
+    let mut modules = ModuleCache::default();
+    check(ClapPlugin::load(modules.clap(&clap).unwrap(), &clap, "", HostCallbacks::noop()).unwrap());
+    check(Vst3Plugin::load(modules.vst3(&vst3).unwrap(), &vst3, "", HostCallbacks::noop()).unwrap());
 }

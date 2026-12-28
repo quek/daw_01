@@ -8,7 +8,7 @@
 
 use common::audio_bridge::VoiceSnapshot;
 use common::automation::SongTempoCurve;
-use common::mod_graph::{MOD_TICK_FRAMES, ModPlan, ModRuntime, NoteAnchor, PlanLane, TickCtx};
+use common::mod_graph::{MOD_TICK_FRAMES, ModPlan, ModRuntime, NoteAnchor, NoteParams, PlanLane, TickCtx};
 
 use crate::app::AppData;
 
@@ -152,7 +152,7 @@ fn walk_window(
 
 /// 再生位置中心の窓で `(変調後, 変調前)` の 2 系列をサンプルする。
 /// 前景は `mod_graph::tick` の出力、 薄く重ねる基準は同じ transport 位置での
-/// `generator_scalar` (= 変調前)。
+/// `generator_scalar_at_rate` (= 変調前)。
 ///
 /// 点は **必ず `PREVIEW_POINTS + 1` 個**、 `x` は `0.0` で始まり `1.0` で終わる
 /// (刻み側を `i * ticks / PREVIEW_POINTS` で引く。 剰余で間引くと窓長次第で
@@ -186,7 +186,7 @@ pub(super) fn cross_mod_window(
             let x = next_point as f32 / PREVIEW_POINTS as f32;
             out.push((x, rt.value(slot)));
             let time = rt.time_for(node, usize::from(slot), b, s);
-            let plain = common::modulators::generator_scalar(&node.kind, time).unwrap_or(0.0);
+            let plain = common::modulators::generator_scalar_at_rate(&node.kind, rt.rate_now(node, usize::from(slot)), time).unwrap_or(0.0);
             ghost.push((x, plain));
             next_point += 1;
         }
@@ -202,17 +202,34 @@ pub(super) fn cross_mod_window(
 /// 嘘になる。 そこで窓と **同じ刻み・同じ順序・同じ `tick`** で再生位置まで進めて、
 /// engine が持っているのと同じ位相を読む (別式を書かない)。
 pub(super) fn cross_mod_phase(app: &AppData, plan: &ModPlan, sid: u32, beat: f64, secs: f64) -> Option<f64> {
+    at_playhead(app, plan, sid, beat, secs, |rt, slot| rt.phase(slot))
+}
+
+/// ノート起点のソースの、**再生位置で解けたつまみ**。鳴っているノートはそれぞれ、これを自分の頭からの時刻で引く。
+pub(super) fn note_params_now(app: &AppData, plan: &ModPlan, sid: u32, beat: f64, secs: f64) -> Option<NoteParams> {
+    at_playhead(app, plan, sid, beat, secs, |rt, slot| rt.note_params(usize::from(slot)))
+}
+
+/// 窓を回して、再生位置の刻みで `read` した値。
+fn at_playhead<T>(
+    app: &AppData,
+    plan: &ModPlan,
+    sid: u32,
+    beat: f64,
+    secs: f64,
+    read: impl Fn(&ModRuntime, u16) -> T,
+) -> Option<T> {
     let slot = plan.slot_of(sid)?;
     let node = plan.nodes.get(usize::from(slot))?;
     let w = window_of(app, node, secs)?;
-    let mut phase = None;
+    let mut now = None;
     let target = w.center_tick - w.start_tick;
     walk_window(app, plan, w, beat, |k, rt, _, _| {
         if k == target {
-            phase = Some(rt.phase(slot));
+            now = Some(read(rt, slot));
         }
     });
-    phase
+    now
 }
 
 /// 窓の中で再生位置が乗る比 (0..=1)。 窓は再生位置中心だが、 曲頭近くでは左端が 0 に

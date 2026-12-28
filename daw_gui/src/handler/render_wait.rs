@@ -9,6 +9,8 @@
 //! A7 が読み込みを待ってから走り出すのと同じ規則。待っている間はまだ何も始めていない (engine も host も占有しない)
 //! ので、読み込み応答はそのまま受け、Song も凍らせない。
 
+use common::protocol::ProjectKey;
+
 use crate::state::*;
 
 /// オフライン描画の開始を待たせているもの。
@@ -28,7 +30,14 @@ impl AppData {
         !self.cur.pipc.pending_plugin_loads.is_empty()
     }
 
-    /// オフライン描画を今は始められない理由。plugin の読み込み待ちに加えて、**plugin state の往復 (保存 / deferred
+    /// 応答待ちの plugin の読み込みの数 (全タブ)。host は 1 つずつ順に読み込むので、別のタブの読み込みが残ったまま
+    /// 描画を始めると、その前の plugin の初期化が後ろに並び、engine が無音のまま待つ。
+    fn plugin_loads_left(&self) -> usize {
+        let parked = self.tabs.parked.iter().map(|p| p.pipc.pending_plugin_loads.len());
+        self.cur.pipc.pending_plugin_loads.len() + parked.sum::<usize>()
+    }
+
+    /// オフライン描画を今は始められない理由。plugin の読み込み待ち (全タブ) に加えて、**plugin state の往復 (保存 / deferred
     /// edit / 履歴ジャンプ / コピー / autosave …) の応答待ち**も待つ — 書き出し / 解析の間はその応答を捨てる
     /// (`handle_event` の block-list) ので、往復の途中で走り出すと往復が終われず、watchdog が「プラグインが応答しない」
     /// として保存を中止する (Save の直後に解析を始めると起きていた)。往復は通常 1 秒未満で、host が詰まっても watchdog
@@ -36,8 +45,9 @@ impl AppData {
     /// これも必ず終わる。
     fn render_wait(&self, video: bool) -> Option<RenderWait> {
         let pipc = &self.cur.pipc;
-        if self.plugin_loads_pending() {
-            Some(RenderWait::PluginLoads(pipc.pending_plugin_loads.len()))
+        let loads = self.plugin_loads_left();
+        if loads > 0 {
+            Some(RenderWait::PluginLoads(loads))
         } else if !pipc.pending_state_queue.is_empty() {
             Some(RenderWait::PluginState)
         } else if video && self.lipsync_pending() {
@@ -101,7 +111,7 @@ impl AppData {
         }
         tracing::info!(
             render = render.name(),
-            remaining = self.cur.pipc.pending_plugin_loads.len(),
+            remaining = self.plugin_loads_left(),
             state_requests = self.cur.pipc.pending_state_queue.len(),
             lipsync = self.lipsync_pending(),
             "offline render waits for plugin loads / plugin-state round-trip / lip-sync"
@@ -143,6 +153,19 @@ impl AppData {
                 self.continue_bounce(started);
             }
             PendingRender::Glue { sel, label } => self.glue_selection(sel, label),
+        }
+    }
+
+    /// `done` 以外のタブが預かっている描画も、待つもの (`done` の読み込みなど) が無くなっていれば出す。
+    pub(crate) fn resume_renders_in_other_tabs(&mut self, done: ProjectKey) {
+        let waits = |p: &ProjectState| p.key != done && p.transport.pending_render.is_some();
+        let others = self.tabs.parked.iter().chain([&self.cur]).filter(|p| waits(p)).map(|p| p.key);
+        for key in others.collect::<Vec<_>>() {
+            self.with_project(key, |app| {
+                let opened = app.cur.song_doc.begin_event(crate::state::song_doc::GENERIC_UNDO_LABEL);
+                app.resume_after_plugin_loads();
+                app.cur.song_doc.end_event(opened);
+            });
         }
     }
 

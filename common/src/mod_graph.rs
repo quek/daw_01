@@ -17,12 +17,12 @@
 //! 刻みが **絶対 song サンプル位置に整列**しているので、遅延量は buffer 長に依らず一定 =
 //! 再生と書き出しが一致する。
 
-use crate::automation::{mod_param_plain, mod_param_range, mod_param_norm};
+use crate::automation::mod_param_range;
 use crate::model::{
     AutomationClip, AutomationLane, AutomationTarget, MASTER_TRACK_ID, ModParam, ModRate, ModRateMode, ModSource,
     ModSourceKind, ParamStoreAt, Polarity, RetriggerMode, Song, Track,
 };
-use crate::modulators::{GenParams, ModTime, cycle_pos, eval_generator};
+use crate::modulators::{GenParams, ModTime, cycle_pos, elapsed_beats, elapsed_secs, eval_generator};
 use crate::song_index::SongIndex;
 
 /// 制御グリッドの刻み幅 (サンプル)。既存 automation のサブバッファ刻みと同じ。
@@ -39,7 +39,7 @@ pub const MOD_PHASE_BREAKPOINT_TICKS: i64 = 128;
 pub const MOD_PHASE_TABLE_MAX_SECS: f64 = 24.0 * 3600.0;
 
 /// 変調できる param の数 ([`ModParam::ALL`] と同じ)。
-pub const MOD_PARAM_COUNT: usize = 17;
+pub const MOD_PARAM_COUNT: usize = ModParam::ALL.len();
 
 /// `build_plan` の作業用: 1 本の入力辺 (変調元の位置, param, 深さ, 極性, `ModRouting::id`)。
 type RawEdge = (usize, ModParam, f32, Polarity, u32);
@@ -174,6 +174,12 @@ impl ModPlan {
         Some(self.slot_index[i].1)
     }
 
+    /// ノート起点のソースの slot (昇順)。値面が、ボイスごとに評価するためのつまみを持つ列。
+    #[must_use]
+    pub fn note_slots(&self) -> Vec<u32> {
+        (0u32..).zip(&self.nodes).filter(|(_, n)| n.kind.is_per_note()).map(|(slot, _)| slot).collect()
+    }
+
     /// 位相表に載るソース ([`ModTier::Integrated`]) が 1 つでもあるか。
     #[must_use]
     pub fn needs_table(&self) -> bool {
@@ -224,8 +230,8 @@ pub fn build_plan(
         let (Some(dst), Some(src)) = (pos_of(*source_id), pos_of(r.source_id)) else {
             continue;
         };
-        // 種別に存在しない param は評価から外す (種別を戻せば復活するので消しはしない)。
-        if !param.exists_on(&sources[dst].kind) {
+        // 種別に存在しない param は評価から外す (種別を戻せば復活するので消しはしない)。音符の長さの段は変調先にしない。
+        if *param == ModParam::RateDiv || !param.exists_on(&sources[dst].kind) {
             continue;
         }
         adj[dst].push((src, *param, r.depth, r.polarity, r.id));
@@ -338,15 +344,15 @@ pub fn build_plan(
     // 位相の積分が要るのは **rate が動くとき**だけ。動かす経路は 2 つある:
     // 変調の辺 (`ModParam::Rate` に入る辺) と、`ModParam::Rate` の automation lane。
     // lane を数えないと「レーンで速さを描いたのに閉形式で評価される」= 位相が跳ぶ。
+    // 音符の長さの段 (`ModParam::RateDiv`) のレーンは数えない: 位相はいつも「拍 ÷ その段の長さ」で、拍に揃う
+    // (段が替わった所で跳びうる。Auto Filter の LFO と同じ)。
+    let param_lane = |i: usize, param: ModParam| {
+        let target = AutomationTarget::ModSourceParam { source_id: sources[i].id, param };
+        param.lane_applies_to(&sources[i].kind) && lookup.lane_store(sources[i].owner_track_id, &target).is_some()
+    };
     let rate_modulated: Vec<bool> = (0..n)
         .map(|i| {
-            adj[i].iter().any(|(_, p, ..)| *p == ModParam::Rate)
-                || lookup
-                    .lane_store(
-                        sources[i].owner_track_id,
-                        &AutomationTarget::ModSourceParam { source_id: sources[i].id, param: ModParam::Rate },
-                    )
-                    .is_some()
+            adj[i].iter().any(|(_, p, ..)| *p == ModParam::Rate) || param_lane(i, ModParam::Rate)
         })
         .collect();
     // 変調 1 本の値が依るソース = 変調元と、その深さを動かすソース。
@@ -376,10 +382,6 @@ pub fn build_plan(
     let depth_lane = |routing_id: u32| {
         let owner = lookup.routing_owner.get(&routing_id).copied().unwrap_or(MASTER_TRACK_ID);
         lookup.lane_store(owner, &AutomationTarget::ModRoutingDepth { routing_id }).is_some()
-    };
-    let param_lane = |i: usize, param: ModParam| {
-        let target = AutomationTarget::ModSourceParam { source_id: sources[i].id, param };
-        param.exists_on(&sources[i].kind) && lookup.lane_store(sources[i].owner_track_id, &target).is_some()
     };
     let synced = |i: usize| sources[i].kind.rate().is_some_and(|r| r.mode == ModRateMode::Sync);
     if tempo_is_audio_driven {
@@ -432,7 +434,7 @@ pub fn build_plan(
             .collect();
         // lane 上書きの対象を集める (engine が刻みごとに解決する)。
         for param in ModParam::ALL {
-            if !param.exists_on(&src.kind) {
+            if !param.lane_applies_to(&src.kind) {
                 continue;
             }
             let target = AutomationTarget::ModSourceParam { source_id: src.id, param };
@@ -556,6 +558,7 @@ pub fn param_plain(kind: &ModSourceKind, param: ModParam, bpm: f64) -> f64 {
     use crate::model::LfoShape;
     match (param, kind) {
         (ModParam::Rate, _) => kind.rate().map_or(0.0, |r| r.base_hz(bpm)),
+        (ModParam::RateDiv, _) => kind.rate().map_or(0.0, |r| r.division() as f64),
         (ModParam::LfoPhase, ModSourceKind::Lfo(c)) => f64::from(c.phase),
         (ModParam::LfoPulseWidth, ModSourceKind::Lfo(c)) => match c.shape {
             LfoShape::Pulse { width } => f64::from(width),
@@ -641,6 +644,8 @@ pub struct ModRuntime {
     base_from_lane: Vec<[bool; MOD_PARAM_COUNT]>,
     /// 各ソースの実効パラメータ (フォロワー係数の再計算に engine が使う)。
     eff: Vec<[f64; MOD_PARAM_COUNT]>,
+    /// 各ソースの、直近の刻みで解けたつまみ。
+    params: Vec<NoteParams>,
     /// 深さが動く変調の **base** (`ModPlan::depth_groups` と同じ並び)。
     /// レーンがあれば [`tick`] が刻みごとに上書きする。
     depth_base: Vec<f32>,
@@ -679,6 +684,8 @@ impl ModRuntime {
             .extend(plan.depth_groups.iter().map(|g| g.base_depth));
         self.eff.clear();
         self.eff.resize(n, [0.0; MOD_PARAM_COUNT]);
+        self.params.clear();
+        self.params.resize(n, NoteParams::default());
         self.generation = plan.generation;
         // 次の tick で必ず張り直させる。
         self.next_tick = i64::MIN;
@@ -706,6 +713,21 @@ impl ModRuntime {
     #[must_use]
     pub fn depth_at(&self, group: usize) -> Option<f32> {
         self.depth.get(group).copied()
+    }
+
+    /// `node` (`slot` 番) の、いまの刻みの速さ。音符の長さは、段のレーンがあればその段 (Hz のレーンと変調は含まない)。
+    #[must_use]
+    #[inline]
+    pub fn rate_now(&self, node: &ModNode, slot: usize) -> Option<ModRate> {
+        let div = ModParam::RateDiv.index();
+        let rate = node.rate?;
+        Some(if self.base_from_lane[slot][div] { rate.with_division(self.base[slot][div]) } else { rate })
+    }
+
+    /// `slot` のソースの、いまの刻みのつまみ (ノート起点のソースを、ボイスごとの時刻で評価する材料)。
+    #[must_use]
+    pub fn note_params(&self, slot: usize) -> NoteParams {
+        self.params[slot]
     }
 
     /// 直近の刻みの出力 (unipolar 0..=1)。
@@ -770,6 +792,55 @@ pub struct NoteAnchor {
     pub secs: f64,
     /// note-off の絶対秒 (`None` = 押している)。
     pub release_secs: Option<f64>,
+}
+
+/// 1 刻みで解けた (レーンと変調を入れた) 速さ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Speed {
+    /// 音符の長さ (段のレーンを入れたもの) と、どちらで走るか。
+    rate: ModRate,
+    /// Free の、変調前の周波数 (Hz のレーンを入れたもの)。
+    hz: f64,
+    /// 変調が掛ける倍率。
+    mult: f64,
+}
+
+impl Speed {
+    /// `beats` 拍 = `secs` 秒で進む周期の数。
+    #[inline]
+    fn cycles(&self, beats: f64, secs: f64) -> f64 {
+        let base = match self.rate.mode {
+            ModRateMode::Sync => beats / self.rate.period_beats(),
+            ModRateMode::Free => secs * self.hz,
+        };
+        base * self.mult
+    }
+}
+
+/// 1 刻みで解けた (レーンと変調を入れた) ソースのつまみ。ノート起点のソースは、面 ([`crate::mod_plane::ModTickPlane`]) が
+/// 刻みごとに運び、鳴っているノートがそれぞれ自分の note-on からの時刻で [`Self::value`] を引く。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NoteParams {
+    /// 速さの欄が無い種類は `None`。
+    speed: Option<Speed>,
+    knobs: GenParams,
+}
+
+impl NoteParams {
+    /// `time` のノートの周期位置。位相は積分せず、**いまの速さ × ノートの頭からの時間** (途中で速さが動くと跳ぶ)。
+    #[must_use]
+    #[inline]
+    pub fn cycles(&self, time: ModTime) -> f64 {
+        let note = &RetriggerMode::Note;
+        self.speed.map_or(0.0, |s| s.cycles(elapsed_beats(time, note), elapsed_secs(time, note)))
+    }
+
+    /// `time` のノートの値 (unipolar 0..=1)。
+    #[must_use]
+    #[inline]
+    pub fn value(&self, kind: &ModSourceKind, time: ModTime) -> f32 {
+        eval_generator(kind, self.knobs.at(self.cycles(time), time, &RetriggerMode::Note)).unwrap_or(0.0)
+    }
 }
 
 /// 1 制御刻みを進める。**クロス変調の評価点はここ 1 つ**。
@@ -851,10 +922,11 @@ pub fn tick(
         // `Rate` の base は tempo 依存なので毎刻み `base_hz` から求める。ただし
         // **automation lane が書いていればそちらが base** (レーンの plain 単位は Hz)。
         // これを見ないと `ModPlan::lanes` が Rate を集めても評価に効かない。
+        let rate = rt.rate_now(node, slot);
         let base_hz = if rt.base_from_lane[slot][ModParam::Rate.index()] {
             rt.base[slot][ModParam::Rate.index()]
         } else {
-            node.rate.map_or(0.0, |r| r.base_hz(ctx.bpm))
+            rate.map_or(0.0, |r| r.base_hz(ctx.bpm))
         };
         let hz_eff = if off[ModParam::Rate.index()] == 0.0 {
             base_hz
@@ -864,17 +936,15 @@ pub fn tick(
         eff[ModParam::Rate.index()] = hz_eff;
 
         let time = rt.time_for(node, slot, ctx.beat, ctx.secs);
-        let cp = match (node.rate, node.tier) {
-            (Some(rate), ModTier::Closed) => cycle_pos(&rate, time, &node.retrigger),
-            (Some(rate), _) => {
+        let speed = rate.map(|rate| Speed { rate, hz: base_hz, mult: if base_hz > 0.0 { hz_eff / base_hz } else { 1.0 } });
+        let cp = match (speed, node.tier) {
+            (Some(speed), ModTier::Closed) => {
+                speed.cycles(elapsed_beats(time, &node.retrigger), elapsed_secs(time, &node.retrigger))
+            }
+            (Some(speed), _) => {
                 // 位相は瞬時周波数の積分。未変調なら閉形式と telescoping で一致する。
-                let mult = if base_hz > 0.0 { hz_eff / base_hz } else { 1.0 };
-                let dphi_base = match rate.mode {
-                    ModRateMode::Sync => ctx.dt_beats / rate.period_beats(),
-                    ModRateMode::Free => ctx.dt_secs * base_hz,
-                };
                 let p = rt.phase[slot];
-                rt.phase[slot] = p + dphi_base * mult;
+                rt.phase[slot] = p + speed.cycles(ctx.dt_beats, ctx.dt_secs);
                 p
             }
             (None, _) => 0.0,
@@ -886,8 +956,7 @@ pub fn tick(
                 rt.follower[slot]
             }
             kind => {
-                // 時間由来の欄は config から、 変調される欄は実効値で上書き。
-                let g = GenParams {
+                let knobs = GenParams {
                     lfo_phase: eff[ModParam::LfoPhase.index()] as f32,
                     pulse_width: eff[ModParam::LfoPulseWidth.index()] as f32,
                     lfo_shape_amt: eff[ModParam::LfoShapeAmt.index()] as f32,
@@ -901,9 +970,10 @@ pub fn tick(
                         eff[ModParam::AdsrSustain.index()] as f32,
                         eff[ModParam::AdsrRelease.index()] as f32,
                     ],
-                    ..GenParams::from_config(kind, cp, time, &node.retrigger)
+                    ..GenParams::default()
                 };
-                eval_generator(kind, g).unwrap_or(0.0)
+                rt.params[slot] = NoteParams { speed, knobs };
+                eval_generator(kind, knobs.at(cp, time, &node.retrigger)).unwrap_or(0.0)
             }
         };
         rt.value[slot] = v;
@@ -919,13 +989,8 @@ fn apply_offset(param: ModParam, base: f64, off: f32) -> f64 {
     if off == 0.0 {
         return base;
     }
-    match mod_param_range(param) {
-        Some(_) => {
-            let n = (mod_param_norm(param, base) + f64::from(off)).clamp(0.0, 1.0);
-            mod_param_plain(param, n)
-        }
-        None => (base + f64::from(off)).clamp(0.0, 1.0),
-    }
+    let range = mod_param_range(param);
+    range.from_norm(range.to_norm(base) + f64::from(off))
 }
 
 /// locate / ループ折返しで位相を張り直す。
@@ -938,7 +1003,7 @@ fn seed_phases(plan: &ModPlan, rt: &mut ModRuntime, table: Option<&ModPhaseTable
         if node.tier == ModTier::Closed {
             continue;
         }
-        let Some(rate) = node.rate else { continue };
+        let Some(rate) = rt.rate_now(node, slot) else { continue };
         let from_table = if node.tier == ModTier::Integrated {
             table.and_then(|t| t.phase_at(slot, ctx.tick_index))
         } else {
@@ -1118,7 +1183,7 @@ pub fn locate(
     // Audio tier は replay で再現できない (音に依存する)。
     for (slot, node) in plan.nodes.iter().enumerate() {
         if node.tier == ModTier::Audio
-            && let Some(rate) = node.rate
+            && let Some(rate) = rt.rate_now(node, slot)
         {
             match reseed {
                 Reseed::All => rt.phase[slot] = cycle_pos(&rate, rt.time_for(node, slot, beat, secs), &node.retrigger),
@@ -1659,7 +1724,8 @@ mod tests {
         assert_eq!(tier_of(&song, 2), ModTier::Audio, "rate の上流にノート起点");
 
         // 3) 変調は無いが `Rate` の automation lane がある → Closed ではない。
-        let mut song = song_with(vec![lfo_source(1, quarter())], vec![]);
+        let hz = ModRate { mode: ModRateMode::Free, ..quarter() };
+        let mut song = song_with(vec![lfo_source(1, hz)], vec![]);
         song.tracks[0].automation_lanes.push(crate::model::AutomationLane::new(
             AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate },
             2.0,

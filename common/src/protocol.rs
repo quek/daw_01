@@ -207,7 +207,7 @@ pub enum RenderScope {
 
 impl RenderScope {
     /// 音声入力を持つ device と内蔵 device を通すか。`through_instrument` の楽器までの区間はこの答えの外
-    /// (`daw_audio::graph::program_build::scoped_devices` が device ごとの scope を返す)。
+    /// (`common::model::scoped_devices` が device ごとの scope を返す)。
     #[must_use]
     pub fn track_fx(self) -> bool {
         !matches!(self, Self::Sources { .. })
@@ -574,7 +574,8 @@ pub enum AudioCommand {
     /// 途中経過は [`AudioEvent::LoudnessAnalysisProgress`]、確定は
     /// [`AudioEvent::LoudnessAnalysisComplete`]。中断は `CancelExport` と共通。
     AnalyzeLoudness { project: ProjectKey, range: Option<(f64, f64)> },
-    /// Abort the in-flight offline render (= `ExportWav` / `AnalyzeLoudness`).
+    /// Abort the in-flight offline render, whichever project it belongs to
+    /// (= `ExportWav` / `AnalyzeLoudness` / `BounceClipFxOnline`).
     /// No-op when no offline render is running.
     CancelExport,
     /// Offline-render a range of the **currently loaded song** to a WAV file
@@ -598,7 +599,13 @@ pub enum AudioCommand {
         end_beat: f64,
         warm: bool,
         scope: RenderScope,
+        /// `Some(番号)` = 音源に残っている音 (押さえたままのノート / 余韻) を焼かない: live を止めてから
+        /// [`AudioEvent::BakeAwaitsPlugins`] を返し、[`Self::BakePluginsReady`] が届くまで描き始めない。`None` =
+        /// 描く plugin が無いのですぐ描く。
+        clean_start: Option<u64>,
     },
+    /// [`AudioEvent::BakeAwaitsPlugins`] への返事: plugin を初期化し終えた。`request` は echo (違う番号は効かない)。
+    BakePluginsReady { project: ProjectKey, request: u64 },
     /// Reposition the audio engine's playhead. `samples` is the absolute
     /// frame offset at the engine sample rate. Takes effect on the next
     /// audio buffer regardless of `playing` state.
@@ -877,6 +884,7 @@ impl AudioCommand {
             | ExportWav { project, .. }
             | AnalyzeLoudness { project, .. }
             | BounceClipFxOnline { project, .. }
+            | BakePluginsReady { project, .. }
             | SeekTo { project, .. }
             | SetProjectDir { project, .. }
             | SetTrackVolume { project, .. }
@@ -1031,6 +1039,9 @@ pub enum AudioEvent {
         error: Option<String>,
         cancelled: bool,
     },
+    /// 焼き込みが live を止め、plugin の初期化を待っている (`AudioCommand::BounceClipFxOnline::clean_start` の echo)。
+    /// 止めてから初期化するので、再生中に焼いても、初期化した後の音源に live のノートが届かない。
+    BakeAwaitsPlugins { project: ProjectKey, request: u64 },
     /// Offline plugin-FX bounce finished (or failed).
     BounceClipFxComplete {
         project: ProjectKey,
@@ -1066,6 +1077,7 @@ impl AudioEvent {
             | LoudnessAnalysisProgress { project, .. }
             | LoudnessAnalysisComplete { project, .. }
             | BounceClipFxComplete { project, .. }
+            | BakeAwaitsPlugins { project, .. }
             | AudioTakesFinished { project, .. }
             | AudioTakeProgress { project, .. } => Some(*project),
             PluginUnresponsive { device } => Some(device.project),
@@ -1109,6 +1121,9 @@ pub enum PluginCommand {
     /// (書き出し前のクリーンスタート。他のタブの再生を乱さない)。
     /// 完了で `PluginEvent::PluginsReinitDone { project }` を返す。
     ReinitAllPlugins { project: Option<ProjectKey> },
+    /// 焼き込みの前に、鳴らす plugin だけを `ReinitAllPlugins` と同じ手順で初期化する (ほかのトラックの余韻を切らない)。
+    /// 完了で `PluginEvent::DevicesReinitDone` を返す (`request` は echo)。
+    ReinitDevices { project: ProjectKey, device_ids: Vec<u64>, request: u64 },
     /// r.md #156: session のサンプルレートが変わった (オーディオデバイスを開き直したらレートが違った)。
     /// 以後の activate はこのレートで行い、ロード済みの全 plugin をこのレートで activate し直す
     /// (`ReinitAllPlugins { project: None }` と同じ手順。完了で `PluginsReinitDone { project: None }`)。
@@ -1356,6 +1371,8 @@ pub enum PluginEvent {
     EditorPointer { down: bool },
     /// Reply to `PluginCommand::ReinitAllPlugins` (`project` は要求の echo)。
     PluginsReinitDone { project: Option<ProjectKey> },
+    /// Reply to `PluginCommand::ReinitDevices`.
+    DevicesReinitDone { project: ProjectKey, request: u64 },
     /// `PrepareVocalSynth` への返事 (`request` は echo)。`finished` = 要求の時点の歌を描き終えた。`false` は、
     /// 進まないので待つのをやめたか、待つ間に plugin が降りた。
     VocalSynthReady { device: DeviceAddr, request: u64, finished: bool },
@@ -1520,7 +1537,7 @@ impl PluginEvent {
             | PluginParamGestureEnd { device, .. }
             | PluginStateChanged { device }
             | VoicevoxSynthStatus { device, .. } => Some(device.project),
-            AllPluginStates { project, .. } => Some(*project),
+            AllPluginStates { project, .. } | DevicesReinitDone { project, .. } => Some(*project),
             PluginsReinitDone { project } => *project,
             Hello { .. } | ChildDisconnected | HostWindowsActive(_) | EditorPointer { .. } => None,
         }

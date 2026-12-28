@@ -294,19 +294,22 @@ impl ScreenExport {
         let proxy = app.ipc.event_proxy.clone();
         let frames = self.total_frames;
         let editors = self.editors;
-        std::thread::spawn(move || {
+        let cancel = app.tab(project).and_then(|ps| ps.transport.export_cancel.clone()).unwrap_or_default();
+        let worker = std::thread::spawn(move || {
             let result = match result {
-                Ok(()) => encoder.finish(wav.as_deref()).map(|()| output),
+                Ok(()) => encoder.finish(wav.as_deref(), &cancel).map(|()| output),
                 Err(e) => {
-                    encoder.cancel(&output);
+                    drop(encoder);
                     Err(e)
                 }
             };
             tracing::info!(frames, ok = result.is_ok(), "screen export: finished");
             proxy.send(AppEvent::ExportFinished { project, result });
-            // 撮った絵の一時フォルダを消すのは、枚数しだいで長くかかる。
-            drop(editors);
+            // 撮った絵の一時フォルダを消すのは、枚数しだいで長くかかる。終了の処理はこのスレッドの終わりを待つので、分ける
+            // (消し残しは次に撮るときに消える)。
+            std::thread::spawn(move || drop(editors));
         });
+        app.with_project(project, |app| app.cur.transport.export_worker = Some(worker));
     }
 
     /// GPU が失われた: 旧 device の texture を (作り直す前に) 捨てて、書き出しを失敗で終える

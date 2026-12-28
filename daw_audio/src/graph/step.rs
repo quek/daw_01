@@ -273,7 +273,7 @@ impl<'a> RenderCtx<'a> {
     /// 列挙でなく機械で見るための列で、field を残らず分解する — 指す物を足すと、ここに足さない限り組めない。
     /// 空の slice の番地は dangling (どのスタックにも無い)。読むのは debug build の `audio_worker::off_stack` だけ。
     #[cfg(debug_assertions)]
-    pub fn referents(&self) -> [(&'static str, usize); 40] {
+    pub fn referents(&self) -> [(&'static str, usize); 42] {
         fn at<T: ?Sized>(r: &T) -> usize {
             std::ptr::from_ref(r).cast::<u8>() as usize
         }
@@ -330,7 +330,7 @@ impl<'a> RenderCtx<'a> {
             transpose: _,
             master_gain: _,
         } = params;
-        let ModTickPlaneRef { ids, col_of, values, depth_ids, depth_col_of, depths, lead: _, first_sample: _, nodes: mod_nodes } =
+        let ModTickPlaneRef { ids, col_of, values, depth_ids, depth_col_of, depths, note_cols, note_params, lead: _, first_sample: _, nodes: mod_nodes } =
             mod_plane;
         let FollowerDrive { spans, first_sample: _, col_of_slot, eff, n_cols: _ } = follower_drive;
         let NativeIo { sc_listen: _, scopes, delta: _, input, chord_audition } = native_io;
@@ -363,6 +363,8 @@ impl<'a> RenderCtx<'a> {
             ("mod_plane.ids", at(*ids)),
             ("mod_plane.col_of", at(*col_of)),
             ("mod_plane.values", at(*values)),
+            ("mod_plane.note_cols", at(*note_cols)),
+            ("mod_plane.note_params", at(*note_params)),
             ("mod_plane.depth_ids", at(*depth_ids)),
             ("mod_plane.depth_col_of", at(*depth_col_of)),
             ("mod_plane.depths", at(*depths)),

@@ -1097,6 +1097,7 @@ impl AppData {
             );
             return;
         }
+        let project = self.cur.key;
         self.cur.pipc.awaited_state_request = None;
         // in-flight だった round-trip の応答が来た。 watchdog の deadline を
         // 解除する。 この後 queue に後続があれば dispatch_front_state_request が再武装する。
@@ -1204,8 +1205,9 @@ impl AppData {
                 }
             }
         }
-        // 後続があれば次の往復へ、空になったら保留していたガード操作の再評価へ (`advance_state_queue`)。
-        self.advance_state_queue();
+        // 後続があれば次の往復へ、空になったら保留していたガード操作の再評価へ (`advance_state_queue`)。保存の完了が
+        // 終了の確認などでタブを替えていても、進めるのは応答が届いたタブの列 (閉じていれば何もしない)。
+        self.with_project(project, Self::advance_state_queue);
         // 「保存して終了」 の完了判定は `finish_save` (save 成否が分かる場所) が行う。
     }
 

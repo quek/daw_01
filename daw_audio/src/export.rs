@@ -420,7 +420,7 @@ const LIVE_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(
 /// (`EngineShared::live_rendering` の Dekker handshake)。下りているのを見た後に始まる buffer は予約を見て
 /// 無音で抜けるので、ここから先の描画は共有の plugin-host worker slot / plugin instance を独占する。
 /// 抜けなければ描画しない (live と並んで同じ plugin を叩くくらいなら書き出しを失敗させる)。
-fn wait_for_live_exit(engine_shared: &EngineShared) -> Result<()> {
+pub(crate) fn wait_for_live_exit(engine_shared: &EngineShared) -> Result<()> {
     let deadline = std::time::Instant::now() + LIVE_EXIT_TIMEOUT;
     // 回を抜けた後も、流した先のブロックの手は走っている。予約を見た callback は新しく流さないので、残りが終わるのを待つ。
     let in_flight = || {
@@ -2045,6 +2045,9 @@ pub(crate) mod tests {
             let (mut song, content) = source_only_song(&dir);
             push_tracks(&mut song, 1, content, &[0]);
             song.mod_sources = vec![lfo(1, song.tracks[0].id, 3.0)];
+            if matches!(target, AutomationTarget::ModSourceParam { param: ModParam::RateDiv, .. }) {
+                song.mod_sources[0].kind.rate_mut().expect("LFO").mode = common::model::ModRateMode::Sync;
+            }
             song.tracks[0].mod_routings = vec![ModRouting {
                 id: 1,
                 source_id: 1,
@@ -2070,6 +2073,7 @@ pub(crate) mod tests {
         };
         for (target, value) in [
             (AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 11.0),
+            (AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::RateDiv }, 1.0),
             (AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.9),
         ] {
             let arranged = render(target.clone(), value, Place::Arrangement);

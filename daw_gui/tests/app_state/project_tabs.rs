@@ -9,6 +9,7 @@ use common::protocol::{AudioCommand, DeviceAddr, PluginCommand, PluginEvent, Pro
 
 use daw_gui::app::{AppData, AppEvent, DirtyGuardAction, FileDialogKind};
 use daw_gui::event_tabs::TabEvent;
+use daw_gui::event_device::DeviceEvent;
 use daw_gui::shutdown::QuitRequest;
 use daw_gui::state::ui_ephemeral::GuardAfterSave;
 
@@ -1045,4 +1046,50 @@ fn file_dialog_answer_does_not_replace_a_tab_that_is_asking_or_rendering() {
         paths: vec!["/nonexistent/p.wav".into()],
     });
     assert!(app.cur.transport.export_stage.is_none(), "{}", app.ui_ephemeral.status_message);
+}
+
+/// 「保存して終了」の返事を待つ間に並んだ操作は、保存が済んで終了の確認が別のタブへ移っても、頼んだタブで続きが進む
+/// (移った先の列を進めていて、元のタブは以後の保存も始まらなくなっていた)。
+#[test]
+fn state_queue_goes_on_in_its_own_tab_when_quit_moves_to_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _a, mut p, _d) = support::build_app();
+    let asked_next = app.pk();
+    app.cur.song_doc.normalize(|_| {});
+    app.handle_event(AppEvent::New);
+    let saving = app.pk();
+    load_instrument(&mut app);
+    app.cur.song_doc.file_path = Some(dir.path().join("a.daw"));
+    app.cur.song_doc.normalize(|_| {});
+    app.with_project(asked_next, |app| app.cur.song_doc.mark_saved());
+
+    app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    app.handle_event(AppEvent::DirtyGuardSave);
+    let device = app.cur.song_doc.song().tracks[0].plugins().next().unwrap().id;
+    app.handle_event(AppEvent::Device(DeviceEvent::RemoveDevices { device_ids: vec![device] }));
+    assert_eq!(app.cur.pipc.pending_state_queue.len(), 2, "保存の後ろに削除が並ぶ");
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(asked_next)));
+    app.handle_event(AppEvent::SetSongBpmFromScrub(91.0));
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(saving)));
+
+    let mut reply = |app: &mut AppData| {
+        let request = drain(&mut p)
+            .into_iter()
+            .rev()
+            .find_map(|c| match c {
+                PluginCommand::RequestAllStates { project, request } if project == saving => Some(request),
+                _ => None,
+            })
+            .expect("保存中のタブへの要求");
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project: saving, request, entries: vec![] }));
+    };
+    reply(&mut app);
+    assert_eq!(app.pk(), asked_next, "終了の確認は次の未保存のタブへ移る");
+    assert_eq!(app.ui_ephemeral.dirty_guard, Some(DirtyGuardAction::Quit(QuitRequest::USER)));
+
+    reply(&mut app);
+    let tab = app.tab(saving).unwrap();
+    assert!(tab.pipc.pending_state_queue.is_empty());
+    assert_eq!(tab.song_doc.song().tracks[0].plugins().count(), 0, "並んでいた削除が済む");
+    assert_eq!(app.pk(), asked_next, "確認中のタブは替えない");
 }

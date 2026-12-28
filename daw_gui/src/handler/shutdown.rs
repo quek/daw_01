@@ -68,7 +68,7 @@ impl AppData {
     }
 
     /// 終了シーケンスを開始する。ここから先はユーザー入力を受け付けず、
-    /// 「終了処理中…」だけを見せて子プロセスの exit を待つ。
+    /// 「終了処理中…」だけを見せて、子プロセスの exit と動画の書き出しの後始末を待つ。
     ///
     /// 順序が意味を持つ:
     /// 1. 走行中のオフライン処理 (書き出し / ラウドネス解析) を中止する —
@@ -124,8 +124,14 @@ impl AppData {
         });
         // in-process の映像 render はタブごとの cancel フラグで畳む。
         self.for_each_tab(AppData::cancel_inflight_video_export);
-        // 読み込み待ちで預かった描画は、まだ何も始めていないので捨てるだけ (待機表示も消える)。
-        self.for_each_tab(|app| app.cur.transport.pending_render = None);
+        // 読み込み待ちで預かった描画と、runner がまだ拾っていない画面の書き出しは、まだ何も始めていないので捨てるだけ
+        // (待機表示も消える)。
+        self.for_each_tab(|app| {
+            app.cur.transport.pending_render = None;
+            if app.cur.transport.screen_export_request.take().is_some() {
+                app.cur.transport.export_stage = None;
+            }
+        });
 
         // (2) transport 停止。
         for key in self.tabs.order.clone() {
@@ -169,40 +175,46 @@ impl AppData {
         self.ui_prefs.is_help_open = false;
     }
 
-    /// 子プロセスの exit を観測し、全員終わっていれば (or 期限を過ぎていれば)
+    /// 子プロセスの exit と動画の書き出しの後始末を観測し、全部終わっていれば (or 期限を過ぎていれば)
     /// 終了シーケンスを完了させる。runner が frame ごと + deadline 到達で呼ぶ。
     ///
-    /// 完了判定に返信 event を使わないのは、「返事を書けた」と「プラグインを unload
+    /// 動画を待つのは、encoder (NVENC) を閉じている途中で `exit()` に入ると、NVIDIA のライブラリの終了処理と
+    /// 待ち合ってプロセスが残るため。
+    ///
+    /// 子の完了判定に返信 event を使わないのは、「返事を書けた」と「プラグインを unload
     /// し終えた」が別の事実だから。欲しい保証は後者だけで、それを外から
     /// 確かめられるのはプロセスの exit しかない。
     pub fn poll_shutdown(&mut self) {
         if !self.shutdown.is_draining() {
             return;
         }
-        let Some(sup) = self.ipc.supervisor.clone() else {
-            // supervisor 無し (script / test 経路) は待つ相手が居ない。
-            self.finish_shutdown(Vec::new());
-            return;
-        };
-        let live = sup.poll_live_children();
-        if live.is_empty() {
+        // supervisor 無し (script / test 経路) は、待つ子が居ない。
+        let live = self.ipc.supervisor.as_ref().map_or_else(Vec::new, |sup| sup.poll_live_children());
+        let writing_video = self.any_tab_writing_video();
+        let now = Instant::now();
+        if live.is_empty() && !writing_video {
             tracing::info!(
-                elapsed_ms = self.shutdown.elapsed(Instant::now()).as_millis() as u64,
-                "all child processes exited cleanly"
+                elapsed_ms = self.shutdown.elapsed(now).as_millis() as u64,
+                "all child processes exited and no video is being written"
             );
             self.finish_shutdown(Vec::new());
             return;
         }
-        let now = Instant::now();
         if self.shutdown.deadline().is_some_and(|d| now >= d) {
             let names: Vec<&str> = live.iter().map(|k| k.as_str()).collect();
             tracing::warn!(
                 stragglers = ?names,
+                writing_video,
                 timeout_ms = crate::shutdown::DRAIN_TIMEOUT.as_millis() as u64,
-                "child processes did not exit in time; falling back to the job-object backstop"
+                "shutdown did not complete in time; remaining children go to the job-object backstop, \
+                 a video still being closed may keep this process alive in exit()"
             );
             self.finish_shutdown(live);
         }
+    }
+
+    fn any_tab_writing_video(&self) -> bool {
+        self.cur.transport.is_writing_video() || self.tabs.parked.iter().any(|ps| ps.transport.is_writing_video())
     }
 
     /// `Draining` → `Finished`。**recovery ファイルと未保存の置き場の削除はここ** (次の起動へ持ち越す
@@ -228,11 +240,14 @@ impl AppData {
     /// 「daw_plugin_host」と書いても曲を作っている人には何の助けにもならない。
     #[must_use]
     pub fn shutdown_status_line(&self, now: Instant) -> String {
-        let secs = self.shutdown.elapsed(now).as_secs();
-        if secs >= 1 {
-            format!("プラグインを解放しています… ({secs} 秒)")
+        let doing = if self.any_tab_writing_video() {
+            "動画の書き出しを中止しています…"
         } else {
-            "プラグインを解放しています…".to_string()
+            "プラグインを解放しています…"
+        };
+        match self.shutdown.elapsed(now).as_secs() {
+            0 => doing.to_string(),
+            secs => format!("{doing} ({secs} 秒)"),
         }
     }
 
