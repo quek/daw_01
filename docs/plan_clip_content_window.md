@@ -48,7 +48,9 @@ Stretch (Shift+端 drag) は content を書き換える操作なので従来ど�
 trim と同じ)。
 
 端を動かす口は `common/src/model/clip_edges.rs` の `Song::trim_clip` / `stretch_clip` / `extend_clip_to` だけ。隣の
-クリップを削るのも、絵と fade を端に合わせるのも、ここが一度に行う。
+クリップを削るのも、絵と fade を端に合わせるのも、ここが一度に行う。例外は、ノートを置いたときに窓を空きへ広げる
+`Song::land_notes` (`common/src/model/note_landing.rs`、[plan_note_ownership.md](plan_note_ownership.md)): 空きの中で止めて
+あるので窓の値だけを書き、隣は削らない。
 
 ## 3. 再生・描画の gate
 
@@ -71,8 +73,10 @@ view 組み立て側が `event.event_start_in_clip_beats - content_offset_beats`
 widget 側の x 写像 (`clip_len_beats` で割る 1 本) は変更不要。fade の
 `EventFade::start_in_clip_beats` も同じ変換を通す。
 
-piano roll は従来どおり content 全体を表示する (REAPER の MIDI editor と同じ)。
-song-absolute 化は `clip.start_beat` ではなく `content_origin_beat()` を使う。
+piano roll は content 全体を表示するが、ふつうの濃さで出すのは窓の中で始まる (鳴る) ノートだけ。窓の外で始まるノートと、
+窓の終わりを越えた尻は薄く出し、そこに別のクリップがあればそちらのノートだけを出す
+([plan_note_ownership.md](plan_note_ownership.md) §4)。拍は `Song::editor_origin_beat` (アレンジは `content_origin_beat()`、
+セルは 0) から数える。
 
 ## 5. split の扱い
 
