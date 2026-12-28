@@ -34,6 +34,7 @@ use crate::video_compositor::CachedRingSlot;
 mod os_file_drag;
 mod preview_events;
 mod export_view;
+mod ime_sync;
 mod gpu_recovery;
 mod editor_panels;
 mod screen_export;
@@ -149,8 +150,7 @@ struct RunnerState {
     app: AppData,
     scene: Scene,
     input: InputAccumulator,
-    /// 直前フレームで IME を有効化していたか (差分管理)。
-    ime_enabled: bool,
+    ime: ime_sync::ImeSync,
     /// 直近に OS ウィンドウへ反映したタイトル。AppData の状態と差分を見て set_title。
     last_title: String,
     /// docs/plan_video.md P4: video preview window 用の第二 winit::Window
@@ -464,7 +464,7 @@ impl Runner {
             app,
             scene: Scene::new(),
             input: InputAccumulator::new(),
-            ime_enabled: false,
+            ime: Default::default(),
             last_title: "daw_01".to_string(),
             preview: None,
             preview_geometry,
@@ -1017,19 +1017,8 @@ impl Runner {
 
         editor_panels::send_frame_input(state);
 
-        // IME 差分反映。
         let ime_area = state.ui.ime_request().map(|a| export_view.map_or(a, |v| v.window_rect(a)));
-        if let Some(area) = ime_area {
-            if !state.ime_enabled {
-                state.window.set_ime_allowed(true);
-                state.ime_enabled = true;
-            }
-            let (x, y, w, h) = (f64::from(area.x), f64::from(area.y), f64::from(area.w), f64::from(area.h));
-            state.window.set_ime_cursor_area(x, y, w, h);
-        } else if state.ime_enabled {
-            state.window.set_ime_allowed(false);
-            state.ime_enabled = false;
-        }
+        state.ime.sync(state.window.as_ref(), ime_area);
 
         // r.md #42: device lost を検出したらここで復旧を開始する (`state` の borrow を
         // 手放してから呼ぶ必要があるので frame 末尾)。
