@@ -108,14 +108,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             );
             // gui_01 #057 (Phase 86): focus を保ったまま ↑↓ で候補リストのカーソル移動。
             // Left/Right は text_input の cursor 移動に使われるので返らない。
-            if search_resp.nav_down {
-                ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                    app.handle_event(AppEvent::MovePluginPickerCursor(1))
-                }));
-            }
-            if search_resp.nav_up {
-                ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                    app.handle_event(AppEvent::MovePluginPickerCursor(-1))
+            let nav = search_resp.nav;
+            if nav != 0 {
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                    app.handle_event(AppEvent::MovePluginPickerCursor(nav))
                 }));
             }
             // text_input は placeholder 非対応なので、 空のとき薄色ヒントを重ねる。

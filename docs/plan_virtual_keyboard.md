@@ -46,7 +46,7 @@ winit KeyboardInput (Pressed / Released)
    ▼  daw-ui core `Ui::frame` 冒頭 (shortcut 層より前)
 key grab (`UiHost::set_key_grab`, `crates/ui/src/key_grab.rs`)
    │  横取り対象: 宣言された physical key の Released 全部 + command 修飾なしの Pressed
-   │  typing_lock 中 / 真のモーダル中は Pressed を横取りしない (Released は常に = stuck 防止)
+   │  入力中 / 真のモーダル中は Pressed を横取りしない (Released は常に = stuck 防止)
    ▼  `Ui::take_grabbed_keys()`
 view/virtual_keyboard.rs (窓が開いているフレームだけ take)
    │  Edit::mutate → AppEvent::VirtualKeyboard(VirtualKeyboardEvent::Key{..})

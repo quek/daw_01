@@ -52,6 +52,11 @@ fn prior_edit(app: &mut AppData) -> usize {
 
 /// `key` を 1 回押した 1 フレームを本番のキー定義で流し、push された Edit を適用する。戻り値はその後の clipboard。
 fn press(app: &mut AppData, key: PhysicalKey, mods: Modifiers, clipboard: Option<String>) -> Option<String> {
+    press_times(app, key, 1, mods, clipboard)
+}
+
+/// [`press`] の、`times` 回の押下が 1 フレームにまとめて届いたもの。
+fn press_times(app: &mut AppData, key: PhysicalKey, times: usize, mods: Modifiers, clipboard: Option<String>) -> Option<String> {
     let clipboard = Arc::new(Mutex::new(clipboard));
     let mut host: UiHost<AppData> = UiHost::no_redraw().with_clipboard(FakeClipboard(clipboard.clone()));
     *host.shortcut_map_mut() = crate::view::shortcuts::daw_shortcut_map();
@@ -63,7 +68,7 @@ fn press(app: &mut AppData, key: PhysicalKey, mods: Modifiers, clipboard: Option
         _ => None,
     };
     let input = FrameInput {
-        keyboard: vec![KeyEvent { state: ElementState::Pressed, text, physical_key: key, repeat: false }],
+        keyboard: vec![KeyEvent { state: ElementState::Pressed, text, physical_key: key, repeat: false }; times],
         pointer: PointerFrame { modifiers: mods, ..Default::default() },
         ..FrameInput::default()
     };
@@ -94,6 +99,23 @@ fn ctrl() -> Modifiers {
 
 fn ctrl_shift() -> Modifiers {
     Modifiers { shift: true, ..ctrl() }
+}
+
+/// 続けて押した Ctrl+Z は 1 フレームにまとめて届くことがある。押した回数だけ戻し、やり直しも同じ。
+#[test]
+fn undo_and_redo_step_once_per_press() {
+    let mut app = app_with_two_tracks();
+    let start = app.cur.song_doc.history_current();
+    for red in [0.1, 0.2, 0.3] {
+        prior_edit(&mut app);
+        app.handle_event(AppEvent::SetTrackColor { track: 2, color: Some([red, 0.0, 0.0]) });
+    }
+    let end = app.cur.song_doc.history_current();
+    assert!(end >= start + 3);
+    press_times(&mut app, PhysicalKey::Char('Z'), 2, ctrl(), None);
+    assert_eq!(app.cur.song_doc.history_current(), end - 2);
+    press_times(&mut app, PhysicalKey::Char('Z'), 2, ctrl_shift(), None);
+    assert_eq!(app.cur.song_doc.history_current(), end);
 }
 
 #[test]

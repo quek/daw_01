@@ -130,7 +130,7 @@ pub struct UiEphemeral {
     /// 値は読まない (`AppData::select_plugin_from_db`)。
     pub plugin_picker_target: Option<common::model::ChainRef>,
     /// 検索結果リスト ([`plugin_picker_visible`]) 内のカーソル位置 (0-based)。
-    /// `text_input` focus 中の ↑↓ (gui_01 #057 / Phase 86 `TextInputResponse::nav_up/nav_down`)
+    /// `text_input` focus 中の ↑↓ (gui_01 #057 / Phase 86 `TextInputResponse::nav`)
     /// で [`AppEvent::MovePluginPickerCursor`] を発火して移動し、 Enter で
     /// `plugin_picker_visible.get(cursor)` を確定する。 `refresh_picker_visible` が
     /// 呼ばれる度 (絞り込み再計算 / モーダル open / rescan 完了) に 0 にリセット。

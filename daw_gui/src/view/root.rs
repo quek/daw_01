@@ -606,10 +606,16 @@ fn camera_shortcuts(ui: &mut Ui<'_, AppData>) {
     on_shortcut(ui, "daw.toggle_camera_lane", AppEvent::Camera(C::ToggleLane));
 }
 
-/// `name` の shortcut が押されたら `event` を発火する (`dispatch_shortcuts` で最も多い形)。
+/// `name` の shortcut が届いた回数だけ `event` を発火する (`dispatch_shortcuts` で最も多い形)。undo / redo の続け打ちと、
+/// プラグイン窓から転送されたキーは、1 フレームにまとめて届くことがある。
 fn on_shortcut(ui: &mut Ui<'_, AppData>, name: &'static str, event: AppEvent) {
-    if ui.take_shortcut(name) {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
+    let times = ui.take_shortcut_count(name);
+    if times > 0 {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            for _ in 0..times {
+                app.handle_event(event.clone());
+            }
+        }));
     }
 }
 
@@ -953,9 +959,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     //   同じトラック行を返し、 ruler / master 行 / トラック外は None で no-op。
     //   mixer とアレンジは選択トラックではなく「カーソルがあるトラック」を solo する。
     // text_input focus 中は gui_01 が単キーを抑制するので rename / 歌詞編集中は発火しない。
-    // 1 フレームに 2 打入っても取りこぼさないよう、届いた回数ぶん流す。
-    let solo_taps = ui.take_shortcut_count("daw.toggle_track_solo");
-    if solo_taps > 0 {
+    if ui.take_shortcut("daw.toggle_track_solo") {
         let target_track_id = if let Some(key) = automation_editor_active {
             // 編集しているレーンのトラック (マスター行はソロが無い)。
             (key.track != common::model::MASTER_TRACK_ID).then_some(key.track)
@@ -976,9 +980,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         };
         if let Some(track_id) = target_track_id {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                for _ in 0..solo_taps {
-                    app.handle_event(AppEvent::SoloKeyTap(track_id));
-                }
+                app.handle_event(AppEvent::SoloKeyTap(track_id));
             }));
         }
     }

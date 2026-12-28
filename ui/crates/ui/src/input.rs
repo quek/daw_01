@@ -3,7 +3,9 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use daw_ui_platform::{AppEvent, ElementState, KeyEvent, Modifiers, MouseButton, PhysicalPosition, ScrollDelta};
+use daw_ui_platform::{AppEvent, ElementState, KeyEvent, Modifiers, MouseButton, PhysicalKey, PhysicalPosition, ScrollDelta};
+
+use crate::ui::{KeyReader, UiHost};
 
 /// マウスホイール 1 line を何 px に換算するか (慣用される値)。
 pub const LINE_HEIGHT_PX: f32 = 40.0;
@@ -68,69 +70,53 @@ pub struct FrameInput {
     /// M8 Phase 32: 現在 hover 中の file 一覧 (None = hover なし)。
     /// drop target highlight に使う。consume されない (read-only)。
     pub file_hover: Option<(f32, f32)>,
-    /// ボタンの変化の後に pointer が動いてから届いた event が、次のフレームへ持ち越されている
-    /// ([`InputAccumulator`] の doc)。`UiHost::frame` はこれが立っていると次のフレームを起こす。
+    /// 続けて次のフレームが要る ([`InputAccumulator`] の doc): 次へ回した event が残っているか、このフレームに操作が
+    /// あった。`UiHost::frame` はこれが立っていると次のフレームを起こす。
     pub input_backlog: bool,
     /// このフレームの時刻。widget の弾道やクリックの間隔はこれで測る (`Ui::now`)。`None` = 今。実時間で進まない
     /// 描画 (動画の書き出し) は、出すコマの時刻を渡す。
     pub now: Option<std::time::Instant>,
 }
 
-/// 連続フレームをまたいで保持する入力状態。
+/// 届いた入力を溜め、フレームの頭で [`Self::take_input`] が 1 フレームぶんを組む。
 ///
-/// **ボタンの変化 (press / release) は、それが起きた位置と同じフレームに載せる。** 変化が積まれた
-/// 後に pointer が動いたら (位置の違う移動 / 窓から出た)、その event から先は **種類を問わず全部**
-/// `backlog` に順に溜め、次の `take_input` で取り出した後に取り込み直す。描画が重いと「離す → 別の場所へ
-/// 動かす」が同じフレームに入り、1 つの `pos` に畳むと release のフレームが離した後の位置を
-/// 指す。ドラッグ系 widget はそこを「離した位置」として値を確定するので、離した後の移動まで
-/// ドラッグ量に足されていた (数値欄のドラッグで変調の深さが下限に張り付いた)。
+/// 描画が重いと「離す → 別の場所へ動かす → キーを押す」がまとめて届くので、**1 つのフレームに畳むと結果が変わる所で区切り、
+/// その event から先は種類を問わず全部、次のフレームへ回す** (順序は変わらない)。区切るのは次の 4 つ。
 ///
-/// - 動いていなければ分けない: 同じ位置の press + release (速いクリック) は今まで通り 1 フレーム。
-///   連打で backlog が伸びて入力が遅れ続けることもない。
-/// - 持ち越し始めたらキー / IME / 修飾キー / file drag も持ち越す: pointer より後に押したキーが、
-///   pointer より前のフレームで (古い選択やフォーカスに) 効かないように順序を保つ。
-/// - 持ち越し中の連続した移動は最後の 1 つに畳む (backlog の長さはボタンの変化の数で決まる)。
+/// **ボタンの変化 (press / release) の後に pointer が動いた** (位置の違う移動 / 窓から出た)。1 つの `pos` に畳むと
+/// release のフレームが離した後の位置を指す。ドラッグ系 widget はそこを「離した位置」として値を確定するので、離した後の
+/// 移動までドラッグ量に足されていた (数値欄のドラッグで変調の深さが下限に張り付いた)。動いていなければ分けない: 同じ
+/// 位置の press + release (速いクリック) は 1 フレームで、連打しても入力が遅れ続けることはない。
 ///
-/// **修飾キーも同じ**: フレームの修飾キーは 1 つ (`PointerFrame::modifiers`) で、ショートカット・
-/// Ctrl+クリック・Ctrl+ホイールはそれで読む。押したキー / ボタンの変化 / ホイールが積まれた後に
-/// 修飾キーが変わったら、そこから先を持ち越す。畳むと「Ctrl を押す → Tab → Ctrl を離す」が
-/// 1 フレームに入ったとき、Tab が Ctrl なしで照合される (Ctrl+Tab がランチャーの Tab になった)。
+/// **1 つずつ読むキー (`KeyReader::Single`) の前か後に pointer が動いた**。カーソルの下に効くもの (貼り付け / 分割 / ソロ)
+/// は、前のフレームで描いたときのカーソルの下と、このフレームの位置の両方を読む。畳むと、動かす前の所に効いた。
 ///
-/// **Ctrl / Alt / Logo を押したまま続けて打ったキーは、1 フレームに 1 つ**。ショートカットは選択や clipboard を
-/// 変え、変更はフレームの末尾で効く。同じフレームに載せると、次のショートカットが前の結果を見ずに走る
-/// (「Ctrl+C → Ctrl+V」はその前に写したものを貼り、続けた Ctrl+Z は 1 回ぶんしか戻らなかった)。
-/// 文字の入力は分けない (描画が重いと遅れていく)。
+/// **押したキー / ボタンの変化 / ホイールの後に修飾キーが変わった**。フレームの修飾キーは 1 つ
+/// (`PointerFrame::modifiers`) で、ショートカット・Ctrl+クリック・Ctrl+ホイールはそれで読む。畳むと「Ctrl を押す → Tab →
+/// Ctrl を離す」の Tab が Ctrl なしで照合される (Ctrl+Tab がランチャーの Tab になった)。
 ///
-/// bool は primary / secondary の press / release transition + 押下中 (`PointerFrame` と同じ
-/// canonical な pointer state) と file drag の有無で、`struct_excessive_bools` は allow。
-#[allow(clippy::struct_excessive_bools)]
+/// **操作の後に次の操作が来た**。操作 = ボタンの変化と、届いた順に全部読む所 (`KeyReader::InOrder`) へ行くもの以外の、新しく
+/// 押したキー (押しっぱなしの繰り返しは数えない)。
+/// - 操作が変えた選択や clipboard は、次のフレームから見える。畳むと次の操作が前の結果を見ずに走る (「Ctrl+C → Ctrl+V」は
+///   その前に写したものを貼り、クリップをクリックしてすぐの Delete は前に選んでいたほうを消した)。同じキーの続きを回数で
+///   読む所 (`KeyReader::Counted`) だけは畳む。
+/// - **キーと IME は、操作の次の 1 フレームにも載せない**。誰に配るかは前のフレームに描いた欄と popup で決まり、操作が
+///   開いた / 閉じた欄は、次のフレームを描いて初めて決まる。載せると、開いた欄に続けて打った字がショートカットになり、
+///   Enter で欄が閉じた次のキーは消えた (使う側が欄ごとに手当てすることは無い)。
+/// - 操作は、先に打った字 (キーでも IME でも) とも分ける。字の後の Enter やクリックは、その字で変わった欄と一覧に効く。
+/// - IME は、先に押したキーとも分ける (欄は 1 フレームに届いた分を IME → キーの順に読む)。
 #[derive(Debug, Default)]
 pub struct InputAccumulator {
-    cur_pos: Option<(f32, f32)>,
-    primary_pressed: bool,
-    pending_just_pressed: bool,
-    pending_just_released: bool,
-    pending_secondary_just_pressed: bool,
-    pending_secondary_just_released: bool,
-    secondary_pressed: bool,
-    pending_keys: Vec<KeyEvent>,
-    pending_ime: Vec<ImeEvent>,
-    /// 直近の `AppEvent::ModifiersChanged` で受け取った修飾キー状態。
-    /// フレームをまたいで持続する (next ModifiersChanged まで現状維持)。
-    modifiers: Modifiers,
-    /// このフレーム内に蓄積されたスクロール量 (物理 px、`take_input` で reset)。
-    accumulated_scroll: (f32, f32),
-    /// M8 Phase 32: このフレームに drop された file 群 (`take_input` で `FrameInput::file_drop` に
-    /// 移される)。winit は file を 1 つずつ通知するのでここで蓄積。
-    pending_file_drops: Vec<PathBuf>,
-    /// `pending_file_drops` の drop 位置 (drop event が運ぶか、直近の drag の位置)。
-    pending_file_drop_pos: Option<(f32, f32)>,
+    /// 最後に渡したフレームの pointer。位置・押したままのボタン・修飾キーは、次のフレームへ続く。
+    last: PointerFrame,
+    /// 最後に渡したフレームに操作があったか (次の 1 フレームにはキーを載せない)。
+    settling: bool,
     /// OS の file drag が窓の上にある間 true (フレーム間で持続)。
     file_drag_active: bool,
     /// file drag の最後の位置。pointer とは別に持つ (drag 中は OS が pointer を握る)。
     file_drag_pos: Option<(f32, f32)>,
-    /// このフレームのボタンの変化の後に pointer が動いてから届いた event (型の doc)。
-    backlog: VecDeque<AppEvent>,
+    /// まだフレームに載せていない event (届いた順)。
+    queue: VecDeque<AppEvent>,
 }
 
 impl InputAccumulator {
@@ -142,99 +128,148 @@ impl InputAccumulator {
     /// 直接さばくホスト側のドラッグが使う。
     #[must_use]
     pub fn latest_modifiers(&self) -> Modifiers {
-        self.backlog
+        self.queue
             .iter()
             .rev()
             .find_map(|ev| if let AppEvent::ModifiersChanged(m) = ev { Some(*m) } else { None })
-            .unwrap_or(self.modifiers)
+            .unwrap_or(self.last.modifiers)
     }
 
-    /// プラットフォームから受け取ったイベントを取り込む。
+    /// プラットフォームから受け取ったイベントを溜める。続けて来た移動は最後の 1 つだけ残す (途中の位置はどのフレームにも
+    /// 載らない)。focus が外れたら、まだ載せていない押下のうち押したままのキーを離す: 窓の外で離した分は届かないので、後から
+    /// 載った押下で仮想鍵盤の音が鳴り続ける (もう載せた分は、受け取った側が focus の喪失で離す)。
     pub fn ingest(&mut self, ev: &AppEvent) {
-        if !self.backlog.is_empty()
-            || (self.has_button_transition() && self.moves_pointer(ev))
-            || (self.reads_modifiers() && self.changes_modifiers(ev))
-            || (self.has_key_press() && self.is_next_chord(ev))
+        if matches!(ev, AppEvent::PointerMoved(_))
+            && let Some(last @ AppEvent::PointerMoved(_)) = self.queue.back_mut()
         {
-            self.defer(ev);
+            *last = ev.clone();
             return;
         }
+        if matches!(ev, AppEvent::Focus(false)) {
+            let mut down: Vec<PhysicalKey> = Vec::new();
+            for ev in &self.queue {
+                if let AppEvent::Keyboard(k) = ev {
+                    down.retain(|held| *held != k.physical_key);
+                    down.extend((k.state == ElementState::Pressed).then_some(k.physical_key));
+                }
+            }
+            self.queue.extend(down.into_iter().map(|physical_key| {
+                AppEvent::Keyboard(KeyEvent { state: ElementState::Released, text: None, physical_key, repeat: false })
+            }));
+        }
+        self.queue.push_back(ev.clone());
+    }
+
+    /// 溜めた event から 1 フレームぶん (区切る所は型の doc) を取り出す。`UiHost::frame` への引数として渡す。`ui` は
+    /// その渡す先で、次のキーを誰が読むかを答える。
+    ///
+    /// **1 フレームに 1 回だけ呼ぶ**。呼ぶたびに次のフレームぶんへ進むので、2 回呼ぶと 1 回目を読んだ処理が、2 回目の側に
+    /// 載った press / release を見落とす。
+    pub fn take_input<M: ?Sized + 'static>(&mut self, ui: &UiHost<M>) -> FrameInput {
+        let PointerFrame { pos, primary_pressed, secondary_pressed, modifiers, .. } = self.last;
+        let mut frame = FrameInput {
+            pointer: PointerFrame { pos, primary_pressed, secondary_pressed, modifiers, ..PointerFrame::default() },
+            ..FrameInput::default()
+        };
+        while let Some(ev) = self.queue.pop_front() {
+            if self.starts_next_frame(&frame, &ev, ui) {
+                self.queue.push_front(ev);
+                break;
+            }
+            self.apply(&mut frame, ev);
+        }
+        let pointer = frame.pointer;
+        if self.file_drag_active {
+            frame.file_hover = self.file_drag_pos.or(pointer.pos);
+        }
+        self.settling = has_button_transition(&pointer)
+            || frame.keyboard.iter().any(|k| is_new_press(k) && ui.key_reader(k, pointer.modifiers) != KeyReader::InOrder);
+        frame.input_backlog = self.settling || !self.queue.is_empty();
+        self.last = pointer;
+        frame
+    }
+
+    /// `ev` から先を、組みかけの `frame` の次へ回すか (区切る所は型の doc)。
+    fn starts_next_frame<M: ?Sized + 'static>(&self, frame: &FrameInput, ev: &AppEvent, ui: &UiHost<M>) -> bool {
+        let p = &frame.pointer;
+        let reader = |k: &KeyEvent| ui.key_reader(k, p.modifiers);
+        let single = |k: &KeyEvent| is_new_press(k) && reader(k) == KeyReader::Single;
+        let last_key = frame.keyboard.iter().rev().find(|k| k.is_press());
+        let composed = !frame.ime.is_empty();
         match ev {
-            AppEvent::PointerMoved(PhysicalPosition { x, y }) => {
-                self.cur_pos = Some((*x as f32, *y as f32));
+            _ if moves_pointer(p, ev) => has_button_transition(p) || frame.keyboard.iter().any(single),
+            AppEvent::ModifiersChanged(m) if *m != p.modifiers => {
+                has_button_transition(p) || p.scroll_delta != (0.0, 0.0) || last_key.is_some()
             }
-            AppEvent::PointerLeft => {
-                self.cur_pos = None;
+            AppEvent::PointerInput { .. } => composed || last_key.is_some(),
+            AppEvent::ImePreedit { .. } | AppEvent::ImeCommit(_) => self.settling || last_key.is_some(),
+            AppEvent::Keyboard(next) if is_new_press(next) => {
+                self.settling
+                    || has_button_transition(p)
+                    || (p.pos != self.last.pos && single(next))
+                    || (composed && reader(next) != KeyReader::InOrder)
+                    || last_key.is_some_and(|last| match reader(last) {
+                        KeyReader::InOrder => reader(next) != KeyReader::InOrder,
+                        KeyReader::Counted => last.physical_key != next.physical_key,
+                        KeyReader::Single => true,
+                    })
             }
+            AppEvent::Keyboard(next) => self.settling && next.is_press(),
+            _ => false,
+        }
+    }
+
+    /// 溜めた event を 1 つ、組みかけの `frame` に載せる。
+    fn apply(&mut self, frame: &mut FrameInput, ev: AppEvent) {
+        let p = &mut frame.pointer;
+        match ev {
+            AppEvent::PointerMoved(to) => p.pos = Some(px(to)),
+            AppEvent::PointerLeft => p.pos = None,
             AppEvent::PointerInput { button: MouseButton::Left, state } => match state {
                 ElementState::Pressed => {
-                    if !self.primary_pressed {
-                        self.pending_just_pressed = true;
-                    }
-                    self.primary_pressed = true;
+                    p.primary_just_pressed |= !p.primary_pressed;
+                    p.primary_pressed = true;
                 }
                 ElementState::Released => {
-                    if self.primary_pressed {
-                        self.pending_just_released = true;
-                    }
-                    self.primary_pressed = false;
+                    p.primary_just_released |= p.primary_pressed;
+                    p.primary_pressed = false;
                 }
             },
             AppEvent::PointerInput { button: MouseButton::Right, state } => match state {
                 ElementState::Pressed => {
-                    if !self.secondary_pressed {
-                        self.pending_secondary_just_pressed = true;
-                    }
-                    self.secondary_pressed = true;
+                    p.secondary_just_pressed |= !p.secondary_pressed;
+                    p.secondary_pressed = true;
                 }
                 ElementState::Released => {
-                    if self.secondary_pressed {
-                        self.pending_secondary_just_released = true;
-                    }
-                    self.secondary_pressed = false;
+                    p.secondary_just_released |= p.secondary_pressed;
+                    p.secondary_pressed = false;
                 }
             },
             AppEvent::Scroll(delta) => {
                 let (dx, dy) = match delta {
                     ScrollDelta::Lines { x, y } => (x * LINE_HEIGHT_PX, y * LINE_HEIGHT_PX),
-                    ScrollDelta::Pixels { x, y } => (*x as f32, *y as f32),
+                    ScrollDelta::Pixels { x, y } => (x as f32, y as f32),
                 };
-                self.accumulated_scroll.0 += dx;
-                self.accumulated_scroll.1 += dy;
+                p.scroll_delta.0 += dx;
+                p.scroll_delta.1 += dy;
             }
-            AppEvent::Keyboard(key) => {
-                // フレーム間蓄積。order を保つために push 順で並べる。
-                self.pending_keys.push(key.clone());
-            }
-            AppEvent::ImePreedit { text, cursor } => {
-                self.pending_ime.push(ImeEvent::Preedit {
-                    text: text.clone(),
-                    cursor: *cursor,
-                });
-            }
-            AppEvent::ImeCommit(text) => {
-                self.pending_ime.push(ImeEvent::Commit(text.clone()));
-            }
-            AppEvent::ModifiersChanged(m) => {
-                self.modifiers = *m;
-            }
+            AppEvent::Keyboard(key) => frame.keyboard.push(key),
+            AppEvent::ImePreedit { text, cursor } => frame.ime.push(ImeEvent::Preedit { text, cursor }),
+            AppEvent::ImeCommit(text) => frame.ime.push(ImeEvent::Commit(text)),
+            AppEvent::ModifiersChanged(m) => p.modifiers = m,
             AppEvent::FileDragEntered { pos } => {
                 self.file_drag_active = true;
-                if let Some(p) = pos {
-                    self.file_drag_pos = Some((p.x as f32, p.y as f32));
-                }
+                self.file_drag_pos = pos.map(px).or(self.file_drag_pos);
             }
-            AppEvent::FileDragMoved { pos } => {
-                self.file_drag_pos = Some((pos.x as f32, pos.y as f32));
-            }
+            AppEvent::FileDragMoved { pos } => self.file_drag_pos = Some(px(pos)),
             AppEvent::FileDragDropped { paths, pos } => {
-                if let Some(p) = pos {
-                    self.file_drag_pos = Some((p.x as f32, p.y as f32));
-                }
-                self.pending_file_drop_pos = self.file_drag_pos;
-                self.pending_file_drops.extend(paths.iter().cloned());
                 self.file_drag_active = false;
-                self.file_drag_pos = None;
+                let dragged = self.file_drag_pos.take();
+                if !paths.is_empty() {
+                    let drop = frame.file_drop.get_or_insert_default();
+                    drop.paths.extend(paths);
+                    drop.position = pos.map(px).or(dragged).or(p.pos).unwrap_or_default();
+                }
             }
             AppEvent::FileDragLeft => {
                 self.file_drag_active = false;
@@ -247,125 +282,64 @@ impl InputAccumulator {
                 // 最初の press が `!primary_pressed` gate で just_pressed に
                 // ならず初回クリックが失われる。 押下中なら合成 release を
                 // 積んでから状態を落とす (egui 等と同じ対処)。
-                if self.primary_pressed {
-                    self.pending_just_released = true;
-                }
-                self.primary_pressed = false;
-                if self.secondary_pressed {
-                    self.pending_secondary_just_released = true;
-                }
-                self.secondary_pressed = false;
+                p.primary_just_released |= p.primary_pressed;
+                p.primary_pressed = false;
+                p.secondary_just_released |= p.secondary_pressed;
+                p.secondary_pressed = false;
             }
             _ => {}
         }
     }
+}
 
-    /// `ev` が pointer の位置を変えるか (ボタンの変化の後なら次のフレームへ持ち越す起点)。
-    fn moves_pointer(&self, ev: &AppEvent) -> bool {
-        match ev {
-            AppEvent::PointerMoved(PhysicalPosition { x, y }) => self.cur_pos != Some((*x as f32, *y as f32)),
-            AppEvent::PointerLeft => self.cur_pos.is_some(),
-            _ => false,
-        }
-    }
+fn px(p: PhysicalPosition) -> (f32, f32) {
+    (p.x as f32, p.y as f32)
+}
 
-    /// `ev` が修飾キーの状態を変えるか。
-    fn changes_modifiers(&self, ev: &AppEvent) -> bool {
-        matches!(ev, AppEvent::ModifiersChanged(m) if *m != self.modifiers)
+/// `ev` が pointer の位置を変えるか。
+fn moves_pointer(now: &PointerFrame, ev: &AppEvent) -> bool {
+    match ev {
+        AppEvent::PointerMoved(to) => now.pos != Some(px(*to)),
+        AppEvent::PointerLeft => now.pos.is_some(),
+        _ => false,
     }
+}
 
-    /// このフレームに、今の修飾キーと組みで読まれる入力 (押したキー / ボタンの変化 / ホイール) が積まれているか。
-    fn reads_modifiers(&self) -> bool {
-        self.has_button_transition() || self.accumulated_scroll != (0.0, 0.0) || self.has_key_press()
-    }
+fn has_button_transition(p: &PointerFrame) -> bool {
+    p.primary_just_pressed || p.primary_just_released || p.secondary_just_pressed || p.secondary_just_released
+}
 
-    fn has_key_press(&self) -> bool {
-        self.pending_keys.iter().any(|k| k.state == ElementState::Pressed)
-    }
-
-    /// `ev` が、Ctrl / Alt / Logo を押したまま新しく押したキーか (押しっぱなしの repeat は数えない)。
-    fn is_next_chord(&self, ev: &AppEvent) -> bool {
-        (self.modifiers.ctrl || self.modifiers.alt || self.modifiers.logo)
-            && matches!(ev, AppEvent::Keyboard(k) if k.state == ElementState::Pressed && !k.repeat)
-    }
-
-    /// 次のフレームへ持ち越す。続けて来た移動は最後の 1 つだけ残す (途中の位置はどのフレームにも載らない)。
-    fn defer(&mut self, ev: &AppEvent) {
-        if matches!(ev, AppEvent::PointerMoved(_))
-            && let Some(last @ AppEvent::PointerMoved(_)) = self.backlog.back_mut()
-        {
-            *last = ev.clone();
-            return;
-        }
-        self.backlog.push_back(ev.clone());
-    }
-
-    fn has_button_transition(&self) -> bool {
-        self.pending_just_pressed
-            || self.pending_just_released
-            || self.pending_secondary_just_pressed
-            || self.pending_secondary_just_released
-    }
-
-    /// pointer / keyboard / ime / file drop をまとめて取り出す。`UiHost::frame` への引数として渡す。
-    /// フレームに載せる分を全部取り出してリセットしてから、持ち越していた event を取り込み直す
-    /// (また区切りが来ればそこで止まる)。取り込み直すのは必ず取り出した後: 先にすると、持ち越した
-    /// キー / IME / file drop が今のフレームの側に載る。
-    ///
-    /// **1 フレームに 1 回だけ呼ぶ**。持ち越した event は呼ぶたびに次の snapshot へ進むので、2 回
-    /// 呼ぶと持ち越した press / release が 2 回目の側に載り、1 回目を読んだ処理が見落とす。
-    pub fn take_input(&mut self) -> FrameInput {
-        let pointer = PointerFrame {
-            pos: self.cur_pos,
-            primary_just_pressed: self.pending_just_pressed,
-            primary_just_released: self.pending_just_released,
-            primary_pressed: self.primary_pressed,
-            secondary_just_pressed: self.pending_secondary_just_pressed,
-            secondary_just_released: self.pending_secondary_just_released,
-            secondary_pressed: self.secondary_pressed,
-            modifiers: self.modifiers,
-            scroll_delta: self.accumulated_scroll,
-        };
-        self.pending_just_pressed = false;
-        self.pending_just_released = false;
-        self.pending_secondary_just_pressed = false;
-        self.pending_secondary_just_released = false;
-        self.accumulated_scroll = (0.0, 0.0);
-        let file_drop = if self.pending_file_drops.is_empty() {
-            None
-        } else {
-            let position = self.pending_file_drop_pos.take().or(pointer.pos).unwrap_or((0.0, 0.0));
-            Some(DroppedFiles {
-                paths: std::mem::take(&mut self.pending_file_drops),
-                position,
-            })
-        };
-        let file_hover = if self.file_drag_active {
-            self.file_drag_pos.or(pointer.pos)
-        } else {
-            None
-        };
-        let input = FrameInput {
-            pointer,
-            keyboard: std::mem::take(&mut self.pending_keys),
-            ime: std::mem::take(&mut self.pending_ime),
-            file_drop,
-            file_hover,
-            // 取り込み直す分は、まだどのフレームにも載っていない (次のフレームが要る)。
-            input_backlog: !self.backlog.is_empty(),
-            now: None,
-        };
-        for ev in std::mem::take(&mut self.backlog) {
-            self.ingest(&ev);
-        }
-        input
-    }
+/// 新しく押したキーか (押しっぱなしの repeat は数えない)。
+fn is_new_press(k: &KeyEvent) -> bool {
+    k.is_press() && !k.repeat
 }
 
 #[cfg(test)]
 mod tests {
+    use daw_ui_platform::PhysicalSize;
+    use daw_ui_renderer::{Rect, Scene};
+
     use super::*;
-    use daw_ui_platform::PhysicalKey;
+    use crate::edit::Edit;
+    use crate::widgets::text_input::TextInputStyle;
+
+    /// 入力欄に focus が無い host。shortcut は既定の表 (Ctrl+C / Ctrl+V / Ctrl+S / Delete など) と、素のキーの D。
+    fn host() -> UiHost<()> {
+        let mut host = UiHost::no_redraw();
+        host.shortcut_map_mut().bind("duplicate", "D");
+        host
+    }
+
+    /// 入力欄に打っている [`host`]。
+    fn typing_host(style: &TextInputStyle) -> UiHost<()> {
+        let mut host = host();
+        let screen = PhysicalSize { width: 100, height: 100 };
+        host.frame(&mut (), &mut Scene::new(), screen, FrameInput::default(), |(), ui| {
+            let rect = Rect { x: 0.0, y: 0.0, w: 80.0, h: 20.0 };
+            ui.text_input_at_focused("field", rect, "", style, |_| Edit::mutate(|()| {}));
+        });
+        host
+    }
 
     fn moved(x: f64, y: f64) -> AppEvent {
         AppEvent::PointerMoved(PhysicalPosition { x, y })
@@ -390,17 +364,17 @@ mod tests {
             acc.ingest(&ev);
         }
 
-        let f1 = acc.take_input();
+        let f1 = acc.take_input(&host());
         assert_eq!(f1.pointer.pos, Some((10.0, 10.0)));
         assert!(f1.pointer.primary_just_pressed && f1.pointer.primary_pressed);
         assert!(f1.input_backlog);
 
-        let f2 = acc.take_input();
+        let f2 = acc.take_input(&host());
         assert_eq!(f2.pointer.pos, Some((30.0, 10.0)), "release のフレームは離した位置");
         assert!(f2.pointer.primary_just_released && !f2.pointer.primary_pressed);
         assert!(f2.input_backlog);
 
-        let f3 = acc.take_input();
+        let f3 = acc.take_input(&host());
         assert_eq!(f3.pointer.pos, Some((300.0, 300.0)));
         assert!(!f3.pointer.primary_just_pressed && !f3.pointer.primary_just_released);
         assert!(!f3.input_backlog);
@@ -415,10 +389,10 @@ mod tests {
             acc.ingest(&left(ElementState::Pressed));
             acc.ingest(&left(ElementState::Released));
         }
-        let f = acc.take_input();
+        let f = acc.take_input(&host());
         assert!(f.pointer.primary_just_pressed && f.pointer.primary_just_released);
         assert!(!f.pointer.primary_pressed);
-        assert!(!f.input_backlog);
+        assert!(acc.queue.is_empty());
     }
 
     /// 持ち越し始めたら、後から押したキーも同じ順で次のフレームへ (pointer より前に効かない)。
@@ -434,19 +408,21 @@ mod tests {
         }
         acc.ingest(&AppEvent::ModifiersChanged(Modifiers { ctrl: true, ..Modifiers::default() }));
         acc.ingest(&key(PhysicalKey::Escape, ElementState::Pressed));
-        assert_eq!(acc.backlog.len(), 3, "移動 50 回は 1 つに畳む");
 
-        let f1 = acc.take_input();
+        let f1 = acc.take_input(&host());
+        assert_eq!(acc.queue.len(), 3, "移動 50 回は 1 つに畳む");
         assert_eq!(f1.pointer.pos, Some((5.0, 5.0)));
         assert!(!f1.pointer.modifiers.ctrl, "後から押した Ctrl は click のフレームに付かない");
         assert!(f1.keyboard.is_empty(), "後から押したキーは click のフレームに載らない");
         assert!(f1.input_backlog);
 
-        let f2 = acc.take_input();
+        let f2 = acc.take_input(&host());
         assert_eq!(f2.pointer.pos, Some((149.0, 100.0)));
-        assert!(f2.pointer.modifiers.ctrl);
-        assert_eq!(f2.keyboard.len(), 1);
-        assert!(!f2.input_backlog);
+        assert!(f2.keyboard.is_empty(), "クリックの結果を描き終えるまで待つ");
+
+        let f3 = acc.take_input(&host());
+        assert!(f3.pointer.modifiers.ctrl);
+        assert_eq!(f3.keyboard.len(), 1);
     }
 
     fn ctrl(on: bool) -> AppEvent {
@@ -466,15 +442,42 @@ mod tests {
         acc.ingest(&key(PhysicalKey::Tab, ElementState::Released));
         acc.ingest(&ctrl(false));
 
-        let f1 = acc.take_input();
+        let f1 = acc.take_input(&host());
         assert!(f1.pointer.modifiers.ctrl, "Tab は Ctrl を押したまま照合される");
         assert_eq!(f1.keyboard.len(), 2);
         assert!(f1.input_backlog);
 
-        let f2 = acc.take_input();
+        let f2 = acc.take_input(&host());
         assert!(!f2.pointer.modifiers.ctrl);
         assert!(f2.keyboard.is_empty());
         assert!(!f2.input_backlog);
+    }
+
+    /// カーソルの下に効くショートカットは、カーソルを動かした次のフレームに、動かした先の位置で載る (後の移動は載せない)。
+    #[test]
+    fn shortcut_and_pointer_moves_do_not_share_a_frame() {
+        let d = PhysicalKey::Char('D');
+        let mut acc = InputAccumulator::new();
+        for ev in [moved(1.0, 1.0), moved(2.0, 2.0), press(d), release(d), moved(3.0, 3.0)] {
+            acc.ingest(&ev);
+        }
+        let ui = host();
+        let frames = [(); 3].map(|()| {
+            let f = acc.take_input(&ui);
+            (f.pointer.pos, f.keyboard.len(), f.input_backlog)
+        });
+        assert_eq!(frames, [(Some((2.0, 2.0)), 0, true), (Some((2.0, 2.0)), 2, true), (Some((3.0, 3.0)), 0, false)]);
+
+        // カーソルの位置を読まないもの (打っている文字 / 回数で読む矢印と undo / 押しっぱなしの repeat) は、動きながらでも
+        // 1 フレーム。
+        let (f, z, right) = (PhysicalKey::Char('F'), PhysicalKey::Char('Z'), PhysicalKey::ArrowRight);
+        let mut ui = ui;
+        ui.shortcut_map_mut().bind("nudge_right", "Right");
+        ui.shortcut_map_mut().set_repeatable("nudge_right");
+        for (mods, k, ev) in [(false, f, press(f)), (false, right, press(right)), (false, right, held(right)), (false, d, held(d)), (true, z, press(z))] {
+            let events = [ctrl(mods), moved(4.0, 4.0), ev.clone(), moved(5.0, 5.0), ev, moved(6.0, 6.0)];
+            assert_eq!(key_frames(&ui, &events), [vec![k, k]]);
+        }
     }
 
     /// Ctrl+ホイールの直後に Ctrl を離しても、そのホイールは Ctrl つきのフレームに載る。
@@ -484,54 +487,247 @@ mod tests {
         acc.ingest(&ctrl(true));
         acc.ingest(&AppEvent::Scroll(ScrollDelta::Lines { x: 0.0, y: -1.0 }));
         acc.ingest(&ctrl(false));
-        let f1 = acc.take_input();
+        let f1 = acc.take_input(&host());
         assert!(f1.pointer.modifiers.ctrl);
         assert!(f1.pointer.scroll_delta.1 < 0.0);
-        assert!(!acc.take_input().pointer.modifiers.ctrl);
+        assert!(!acc.take_input(&host()).pointer.modifiers.ctrl);
     }
 
-    /// Ctrl を押したまま続けて打ったキーは 1 つずつ別のフレームに載る (次のショートカットが前の結果を見る)。
-    /// 押しっぱなしの repeat と、修飾キーなしの文字は分けない。
+    /// `events` をまとめて届けたときの、フレームごとのキー (操作の次などの、キーの無いフレームは除く)。
+    fn key_frames(ui: &UiHost<()>, events: &[AppEvent]) -> Vec<Vec<PhysicalKey>> {
+        let mut acc = InputAccumulator::new();
+        for ev in events {
+            acc.ingest(ev);
+        }
+        let mut frames = Vec::new();
+        loop {
+            let f = acc.take_input(ui);
+            frames.push(f.keyboard.iter().map(|k| k.physical_key).collect());
+            if !f.input_backlog {
+                frames.retain(|keys: &Vec<PhysicalKey>| !keys.is_empty());
+                return frames;
+            }
+        }
+    }
+
+    fn press(k: PhysicalKey) -> AppEvent {
+        key(k, ElementState::Pressed)
+    }
+
+    fn release(k: PhysicalKey) -> AppEvent {
+        key(k, ElementState::Released)
+    }
+
+    /// OS が付ける押しっぱなしの繰り返し。
+    fn held(k: PhysicalKey) -> AppEvent {
+        AppEvent::Keyboard(KeyEvent { state: ElementState::Pressed, text: None, physical_key: k, repeat: true })
+    }
+
+    /// 続けて打ったショートカットは 1 つずつ別のフレームに載る (次のキーが前の結果を見る)。押しっぱなしの repeat は分けない。
     #[test]
-    fn chords_in_a_row_get_their_own_frames() {
-        let press = |k| key(PhysicalKey::Char(k), ElementState::Pressed);
-        let repeat = AppEvent::Keyboard(KeyEvent {
-            state: ElementState::Pressed,
-            text: None,
-            physical_key: PhysicalKey::Char('V'),
-            repeat: true,
-        });
-        let frames = |events: &[AppEvent]| {
-            let mut acc = InputAccumulator::new();
-            for ev in events {
-                acc.ingest(ev);
-            }
-            let mut frames = Vec::new();
-            loop {
-                let f = acc.take_input();
-                frames.push(f.keyboard.iter().map(|k| k.physical_key).collect::<Vec<_>>());
-                if !f.input_backlog {
-                    return frames;
-                }
-            }
-        };
-        let (c, v) = (PhysicalKey::Char('C'), PhysicalKey::Char('V'));
-        let release_c = key(c, ElementState::Released);
-        let chords = frames(&[ctrl(true), press('C'), release_c, press('V'), repeat.clone(), repeat, press('C')]);
-        assert_eq!(chords, [vec![c, c], vec![v, v, v], vec![c]]);
-        assert_eq!(frames(&[press('C'), press('V')]), [vec![c, v]]);
+    fn shortcuts_in_a_row_get_their_own_frames() {
+        let [c, v, d, f] = ['C', 'V', 'D', 'F'].map(PhysicalKey::Char);
+        let ui = host();
+        let chords = [ctrl(true), press(c), release(c), press(v), held(v), held(v), press(c)];
+        assert_eq!(key_frames(&ui, &chords), [vec![c, c], vec![v, v, v], vec![c]]);
+        assert_eq!(key_frames(&ui, &[press(d), release(d), press(d)]), [vec![d, d], vec![d]]);
+        assert_eq!(key_frames(&ui, &[press(f), press(f), press(d), press(f)]), [vec![f, f], vec![d], vec![f]], "F は割り当てなし");
     }
 
-    /// 修飾キーを先に押してからキーを押すのは、今まで通り 1 フレーム。
+    /// 回数で読むキーは、同じキーの続きだけ 1 フレーム (分けると、描画が重いとき、指を止めた後も動き続ける)。
+    #[test]
+    fn counted_shortcuts_share_a_frame_while_the_key_repeats() {
+        let (left, right, d) = (PhysicalKey::ArrowLeft, PhysicalKey::ArrowRight, PhysicalKey::Char('D'));
+        let mut ui = host();
+        for (name, spec) in [("nudge_left", "Left"), ("nudge_right", "Right")] {
+            ui.shortcut_map_mut().bind(name, spec);
+            ui.shortcut_map_mut().set_repeatable(name);
+        }
+        let events = [press(right), release(right), press(right), press(d), press(right), press(left)];
+        assert_eq!(key_frames(&ui, &events), [vec![right, right, right], vec![d], vec![right], vec![left]]);
+    }
+
+    /// 仮想鍵盤の和音は 1 フレーム。Ctrl を足したキーは鍵盤に渡らず、ショートカットのまま。鍵盤を閉じるかもしれない
+    /// ショートカットの後のキーは、次のフレームで誰のものかを決め直す。
+    #[test]
+    fn grabbed_keys_share_a_frame() {
+        let [c, d, f, k] = ['C', 'D', 'F', 'K'].map(PhysicalKey::Char);
+        let mut ui = host();
+        ui.shortcut_map_mut().bind("toggle_keyboard", "K");
+        ui.set_key_grab([c, d, f]);
+        assert_eq!(key_frames(&ui, &[press(f), press(d), press(k), press(d)]), [vec![f, d], vec![k], vec![d]]);
+        assert_eq!(key_frames(&ui, &[ctrl(true), press(c), press(c)]), [vec![c], vec![c]]);
+    }
+
+    /// 入力中のキー。欄の中の編集は 1 フレーム (IME は押しっぱなしを「離す + 押す」の組で繰り返し、`repeat` は立たない)。
+    /// 欄の外に効くことのある矢印と Tab は同じキーの続きだけ、Enter は 1 つずつ、アプリへ届くショートカットは打っていない
+    /// ときと同じ。
+    #[test]
+    fn typing_keys_share_a_frame_until_one_leaves_the_field() {
+        let [a, s, v] = ['A', 'S', 'V'].map(PhysicalKey::Char);
+        let (enter, down, right, tab) = (PhysicalKey::Enter, PhysicalKey::ArrowDown, PhysicalKey::ArrowRight, PhysicalKey::Tab);
+        let mut ui = typing_host(&TextInputStyle::default());
+        ui.shortcut_map_mut().set_typing_only("tab_next");
+        assert_eq!(key_frames(&ui, &[ctrl(true), press(v), release(v), press(v), release(v), press(v)]), [vec![v; 5]]);
+        assert_eq!(key_frames(&ui, &[press(a), press(enter), press(enter), press(a)]), [vec![a], vec![enter], vec![enter], vec![a]]);
+        for k in [down, right, tab] {
+            assert_eq!(key_frames(&ui, &[press(k), press(k), press(a)]), [vec![k, k], vec![a]]);
+        }
+        assert_eq!(key_frames(&ui, &[ctrl(true), press(s), press(s), press(v)]), [vec![s], vec![s], vec![v]]);
+    }
+
+    /// 打つ前の欄がアプリへ譲る undo / redo は、受け手が回数で読む (IME が作る押しっぱなしの繰り返しで遅れない)。
+    #[test]
+    fn undo_handed_over_by_a_field_shares_a_frame() {
+        let [y, z] = ['Y', 'Z'].map(PhysicalKey::Char);
+        let ui = typing_host(&TextInputStyle { undo_to_app_until_edited: true, ..TextInputStyle::default() });
+        assert_eq!(key_frames(&ui, &[ctrl(true), press(z), press(z), press(y)]), [vec![z, z], vec![y]]);
+    }
+
+    /// 欄は IME を先に読むので、先に押したキー (確定の前の Backspace / 変換を始める前の End) は前のフレームに載せる。
+    #[test]
+    fn ime_goes_after_the_keys_pressed_before_it() {
+        let ui = typing_host(&TextInputStyle::default());
+        for ime in [AppEvent::ImeCommit("あ".into()), AppEvent::ImePreedit { text: "あ".into(), cursor: None }] {
+            let mut acc = InputAccumulator::new();
+            for ev in [press(PhysicalKey::Backspace), ime, press(PhysicalKey::Char('A'))] {
+                acc.ingest(&ev);
+            }
+            let frames = [(); 2].map(|()| {
+                let f = acc.take_input(&ui);
+                (f.ime.len(), f.keyboard.len(), f.input_backlog)
+            });
+            assert_eq!(frames, [(0, 1, true), (1, 1, false)]);
+        }
+    }
+
+    /// 打った字の後の操作は、キーで打っても IME で打っても次のフレーム (Enter が、字を足す前の一覧から選ばない)。
+    #[test]
+    fn an_operation_after_typing_goes_to_the_next_frame() {
+        let ui = typing_host(&TextInputStyle::default());
+        let a = PhysicalKey::Char('A');
+        for typed in [press(a), AppEvent::ImeCommit("あ".into())] {
+            for (operation, waits) in [(press(PhysicalKey::Enter), true), (left(ElementState::Pressed), true), (press(a), false)] {
+                let mut acc = InputAccumulator::new();
+                acc.ingest(&typed);
+                acc.ingest(&operation);
+                acc.take_input(&ui);
+                assert_eq!(!acc.queue.is_empty(), waits, "{typed:?} → {operation:?}");
+            }
+        }
+    }
+
+    /// 載せる前に focus が外れたら、押したままのキーは、押下の後で離す (仮想鍵盤の音が鳴り続けない)。
+    #[test]
+    fn keys_still_queued_are_released_when_focus_is_lost() {
+        let [z, x] = ['Z', 'X'].map(PhysicalKey::Char);
+        let mut acc = InputAccumulator::new();
+        for ev in [press(x), release(x), press(z), AppEvent::Focus(false)] {
+            acc.ingest(&ev);
+        }
+        let mut ui = host();
+        ui.set_key_grab([z, x]);
+        let keys = acc.take_input(&ui).keyboard.into_iter().map(|k| (k.physical_key, k.state)).collect::<Vec<_>>();
+        let (down, up) = (ElementState::Pressed, ElementState::Released);
+        assert_eq!(keys, [(x, down), (x, up), (z, down), (z, up)]);
+    }
+
+    /// 操作の次のフレームにはキーと IME を載せない (pointer と修飾キーは載る)。そのフレームは、続きの入力が無くても起こす。
+    #[test]
+    fn keys_wait_until_the_operation_is_drawn() {
+        let ui = typing_host(&TextInputStyle::default());
+        let a = PhysicalKey::Char('A');
+        for operation in [left(ElementState::Pressed), press(PhysicalKey::Enter)] {
+            for (key, next) in [(1, press(a)), (1, held(a)), (0, AppEvent::ImeCommit("あ".into()))] {
+                let mut acc = InputAccumulator::new();
+                acc.ingest(&operation);
+                assert!(acc.take_input(&ui).input_backlog);
+                for ev in [moved(3.0, 3.0), ctrl(true), next] {
+                    acc.ingest(&ev);
+                }
+                let drawn = acc.take_input(&ui);
+                assert!(drawn.pointer.pos.is_some() && drawn.pointer.modifiers.ctrl);
+                assert!(drawn.keyboard.is_empty() && drawn.ime.is_empty() && drawn.input_backlog);
+                let f = acc.take_input(&ui);
+                assert_eq!((f.keyboard.len(), f.ime.len()), (key, 1 - key));
+            }
+        }
+    }
+
+    /// 欄を開くキー・欄の中の字・確定・その次のキーがまとめて届いても、ゆっくり打ったときと同じ所に届く。
+    #[test]
+    fn keys_around_a_field_reach_the_field_or_the_app() {
+        #[derive(Default)]
+        struct Model {
+            renaming: bool,
+            name: String,
+            duplicated: usize,
+        }
+        let mut host: UiHost<Model> = UiHost::no_redraw();
+        host.shortcut_map_mut().bind("rename", "F2");
+        host.shortcut_map_mut().bind("duplicate", "D");
+        let typed = |c: char| {
+            let physical_key = PhysicalKey::Char(c.to_ascii_uppercase());
+            AppEvent::Keyboard(KeyEvent { state: ElementState::Pressed, text: Some(c.into()), physical_key, repeat: false })
+        };
+        let mut acc = InputAccumulator::new();
+        for ev in [press(PhysicalKey::F(2)), typed('d'), typed('o'), press(PhysicalKey::Enter), typed('d')] {
+            acc.ingest(&ev);
+        }
+        let mut model = Model::default();
+        loop {
+            let input = acc.take_input(&host);
+            let more = input.input_backlog;
+            let screen = PhysicalSize { width: 100, height: 100 };
+            host.frame(&mut model, &mut Scene::new(), screen, input, |m, ui| {
+                if ui.take_shortcut("rename") {
+                    ui.push_edit(Edit::mutate(|m: &mut Model| m.renaming = true));
+                }
+                if ui.take_shortcut("duplicate") {
+                    ui.push_edit(Edit::mutate(|m: &mut Model| m.duplicated += 1));
+                }
+                if m.renaming {
+                    let rect = Rect { x: 0.0, y: 0.0, w: 80.0, h: 20.0 };
+                    let resp = ui.text_input_at_focused("name", rect, &m.name, &TextInputStyle::default(), |new| {
+                        Edit::mutate(move |m: &mut Model| m.name = new)
+                    });
+                    if resp.committed {
+                        ui.push_edit(Edit::mutate(|m: &mut Model| m.renaming = false));
+                    }
+                }
+            });
+            if !more {
+                break;
+            }
+        }
+        assert_eq!((model.renaming, model.name.as_str(), model.duplicated), (false, "do", 1));
+    }
+
+    /// キーを押した後のボタンの変化は次のフレーム: ドラッグ中の Esc は、続けてボタンを離しても、押したままのフレームで
+    /// 読まれる。
+    #[test]
+    fn button_change_after_a_key_goes_to_next_frame() {
+        let mut acc = InputAccumulator::new();
+        for ev in [left(ElementState::Pressed), press(PhysicalKey::Escape), left(ElementState::Released)] {
+            acc.ingest(&ev);
+        }
+        let frames = [(); 4].map(|()| {
+            let f = acc.take_input(&host());
+            (f.pointer.primary_pressed, f.pointer.primary_just_released, f.keyboard.len())
+        });
+        assert_eq!(frames, [(true, false, 0), (true, false, 0), (true, false, 1), (false, true, 0)]);
+    }
+
+    /// 修飾キーを先に押してからキーを押すのは、今まで通り 1 フレーム (修飾キー自身の押下は、分ける理由にならない)。
     #[test]
     fn modifier_press_before_key_stays_in_one_frame() {
         let mut acc = InputAccumulator::new();
-        acc.ingest(&ctrl(true));
-        acc.ingest(&key(PhysicalKey::Tab, ElementState::Pressed));
-        let f = acc.take_input();
+        for ev in [press(PhysicalKey::Other(0)), ctrl(true), press(PhysicalKey::Tab)] {
+            acc.ingest(&ev);
+        }
+        let f = acc.take_input(&host());
         assert!(f.pointer.modifiers.ctrl);
-        assert_eq!(f.keyboard.len(), 1);
-        assert!(!f.input_backlog);
+        assert_eq!(f.keyboard.len(), 2);
     }
 
     /// ボタンの変化が無ければ移動は今まで通り 1 フレームに畳む (持ち越さない)。
@@ -540,7 +736,7 @@ mod tests {
         let mut acc = InputAccumulator::new();
         acc.ingest(&moved(1.0, 1.0));
         acc.ingest(&moved(2.0, 2.0));
-        let f = acc.take_input();
+        let f = acc.take_input(&host());
         assert_eq!(f.pointer.pos, Some((2.0, 2.0)));
         assert!(!f.input_backlog);
     }

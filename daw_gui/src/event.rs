@@ -751,8 +751,8 @@ pub enum AppEvent {
     SetPluginPickerQuery(String),
     /// 検索結果リスト ([`AppData::plugin_picker_visible`]) のカーソルを `delta` だけ
     /// 移動し `[0, visible.len()-1]` で clamp。 visible が空なら no-op。
-    /// text_input が focus 中の ↑↓ (gui_01 #057 / Phase 86 `TextInputResponse::nav_up`
-    /// / `nav_down`) で発火し、 Enter で `plugin_picker_visible.get(cursor)` を確定する。
+    /// text_input が focus 中の ↑↓ (gui_01 #057 / Phase 86 `TextInputResponse::nav`)
+    /// で発火し、 Enter で `plugin_picker_visible.get(cursor)` を確定する。
     MovePluginPickerCursor(i32),
 
     // -------- Font picker (Text クリップのフォント選択) ----------

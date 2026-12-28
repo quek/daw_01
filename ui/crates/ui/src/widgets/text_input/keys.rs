@@ -51,16 +51,8 @@ pub(super) struct KeyOutcome {
     pub(super) changed: bool,
     pub(super) committed: bool,
     pub(super) escaped: bool,
-    pub(super) nav_up: bool,
-    pub(super) nav_down: bool,
+    pub(super) nav: i32,
     pub(super) typed: bool,
-}
-
-/// 「打った」([`super::TextInputResponse::typed`]) に数えるキー入力か。キーの解放と修飾キー単独 (文字を持たない
-/// `Other`) は数えない — 打ち終えてマウスへ手を移した後の解放や、Ctrl+click のための Ctrl で
-/// カーソルを隠さないため。
-fn is_typing_press(k: &KeyEvent) -> bool {
-    k.state == ElementState::Pressed && (k.text.is_some() || !matches!(k.physical_key, PhysicalKey::Other(_)))
 }
 
 /// 1 行の欄に入れられる形にする: 改行・タブなどの制御文字を捨てる。空白に置き換えないのは、歌詞の欄が 1 文字を
@@ -75,13 +67,10 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let ime = self.take_ime_events_if_focused(wid);
         let keys = self.take_keyboard_events_if_focused(wid);
         if ime.is_empty() && keys.is_empty() {
-            // guard は「次に割れて届く 1 フレーム」限定。無入力フレームで必ず落とす — 落とさないと、Enter を伴わない
-            // IME 確定 (候補のクリック / 自動確定) の後、何秒後でも最初の Enter / Esc が 1 回無視される。
-            self.widget_state::<TextInputState>(wid).composing_last_frame = false;
             return KeyOutcome::default();
         }
         let mods = self.pointer.modifiers;
-        let mut out = KeyOutcome { typed: !ime.is_empty() || keys.iter().any(is_typing_press), ..KeyOutcome::default() };
+        let mut out = KeyOutcome { typed: !ime.is_empty() || keys.iter().any(KeyEvent::is_press), ..KeyOutcome::default() };
         let keys: Vec<(KeyEvent, Option<Command>)> = keys
             .into_iter()
             .filter(|k| k.state == ElementState::Pressed)
@@ -95,9 +84,6 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let mut copied = None;
 
         let state: &mut TextInputState = self.widget_state(wid);
-        let ime_activity = !ime.is_empty();
-        let composing = !state.preedit.is_empty() || ime_activity || state.composing_last_frame;
-        let mut composition_key = false;
         out.changed |= state.apply_ime(ime);
         for (key, command) in keys {
             if let Some(command) = command {
@@ -108,22 +94,8 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                 }
                 continue;
             }
-            match key.physical_key {
-                // daw_01 #067: 変換の確定 / 取り消しの Enter / Esc は IME のもの。欄の確定 / 取り消しにしない。
-                PhysicalKey::Enter | PhysicalKey::NumpadEnter => {
-                    composition_key = true;
-                    // 長押しのリピートも確定にしない (確定で出た確認を、見る前に通してしまう)。
-                    out.committed |= !composing && !key.repeat;
-                }
-                PhysicalKey::Escape => {
-                    composition_key = true;
-                    out.escaped |= !composing;
-                }
-                _ => state.apply_key(&key, mods, &mut out),
-            }
+            state.apply_key(&key, mods, &mut out);
         }
-        // 変換の活動があり、その確定 / 取り消しのキーがこのフレームに来ていないときだけ、次フレームに割れて届くのを待つ。
-        state.composing_last_frame = ime_activity && !composition_key;
         if let Some(text) = copied {
             self.set_clipboard_text(text);
         }
@@ -184,16 +156,21 @@ impl TextInputState {
     }
 
     fn apply_key(&mut self, key: &KeyEvent, mods: Modifiers, out: &mut KeyOutcome) {
+        // 変換を確定する / 取り消すキーは入力方式が使い、ここには届かない。だから変換の直後に届いた Enter も、欄の確定。
+        let composing = !self.preedit.is_empty();
         let ed = &mut self.editor;
         match key.physical_key {
+            // 長押しのリピートは確定にしない (確定で出た確認を、見る前に通してしまう)。
+            PhysicalKey::Enter | PhysicalKey::NumpadEnter => out.committed |= !composing && !key.repeat,
+            PhysicalKey::Escape => out.escaped |= !composing,
             PhysicalKey::Backspace => out.changed |= ed.erase(false, mods.ctrl),
             PhysicalKey::Delete => out.changed |= ed.erase(true, mods.ctrl),
             PhysicalKey::ArrowLeft => ed.step(false, mods.ctrl, mods.shift),
             PhysicalKey::ArrowRight => ed.step(true, mods.ctrl, mods.shift),
             PhysicalKey::Home => ed.move_to(0, mods.shift),
             PhysicalKey::End => ed.move_to(ed.text().len(), mods.shift),
-            PhysicalKey::ArrowUp => out.nav_up = true,
-            PhysicalKey::ArrowDown => out.nav_down = true,
+            PhysicalKey::ArrowUp => out.nav -= 1,
+            PhysicalKey::ArrowDown => out.nav += 1,
             _ => {
                 // 割り当ての無い Ctrl+1 / Alt+x でも OS は文字を付けて届けることがある。文字として入れない
                 // (Ctrl+Alt は AltGr なので文字)。

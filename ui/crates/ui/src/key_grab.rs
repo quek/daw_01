@@ -17,7 +17,7 @@
 //! - **Released** は修飾や typing / modal の状態に関わらず **常に** 横取りする。
 //!   押した後に Ctrl を押した / テキスト欄に focus した / モーダルが開いた、 のどれでも
 //!   離す動作を届けないと押しっぱなしの音が残る (stuck note)。
-//! - typing 中 (`typing_lock`) と真のモーダル中は Pressed を横取りしない (テキスト欄には
+//! - typing 中と真のモーダル中 (`UiHost::grab_blocked`) は Pressed を横取りしない (テキスト欄には
 //!   文字として届く / モーダルの背後で鳴らない)。
 
 use std::collections::HashSet;
@@ -54,6 +54,11 @@ impl KeyGrab {
         self.keys.is_empty()
     }
 
+    /// `key` の押下を横取りするか (入力中 / 真のモーダル中でなければ)。
+    pub(crate) fn takes_press(&self, key: PhysicalKey, mods: Modifiers) -> bool {
+        self.keys.contains(&key) && !(mods.ctrl || mods.alt || mods.logo)
+    }
+
     /// `events` から横取り対象を **取り除いて** 返す (順序は保つ)。
     /// `block_pressed` = typing 中 / 真のモーダル中 (Pressed を横取りしない)。
     pub fn take_from(
@@ -65,14 +70,13 @@ impl KeyGrab {
         if self.keys.is_empty() {
             return Vec::new();
         }
-        let command_mod = mods.ctrl || mods.alt || mods.logo;
         let mut grabbed = Vec::new();
         events.retain(|ev| {
             if !self.keys.contains(&ev.physical_key) {
                 return true;
             }
             let pressed = matches!(ev.state, ElementState::Pressed);
-            if pressed && (block_pressed || command_mod) {
+            if pressed && (block_pressed || !self.takes_press(ev.physical_key, mods)) {
                 return true;
             }
             grabbed.push(GrabbedKey { key: ev.physical_key, pressed, repeat: ev.repeat, shift: mods.shift });

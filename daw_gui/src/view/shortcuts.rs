@@ -452,7 +452,7 @@ mod tests {
     /// r.md #67: 矢印バインドは **必ず typing_only**。 矢印は非 char キーなので daw-ui core の
     /// `bare_char_key` 逃がしに該当せず、 typing_only を落とすと shortcut 層が frame 頭で
     /// 消費して **全テキスト入力欄のカーソル移動と picker のリスト移動が死ぬ**
-    /// (プラグイン検索 / フォント検索の候補移動は `nav_up` / `nav_down` = 矢印)。
+    /// (プラグイン検索 / フォント検索の候補移動は `TextInputResponse::nav` = 矢印)。
     /// 同時に repeatable でないと押しっぱなしで動かない。
     #[test]
     fn arrow_bindings_are_typing_only_and_repeatable() {

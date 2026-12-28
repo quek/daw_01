@@ -192,7 +192,7 @@ fn file_drop_consumed_by_take_in_rect() {
     accum.ingest(&AppEvent::FileDragEntered { pos: None });
     accum.ingest(&AppEvent::FileDragDropped { paths: vec![PathBuf::from("/tmp/x.wav")], pos: None });
 
-    let input = accum.take_input();
+    let input = accum.take_input(&host);
     assert!(input.file_drop.is_some(), "file_drop should be Some after drop");
     let drop = input.file_drop.as_ref().unwrap();
     assert_eq!(drop.paths.len(), 1);
@@ -219,7 +219,7 @@ fn file_drop_outside_rect_returns_none() {
     let mut accum = InputAccumulator::new();
     accum.ingest(&AppEvent::PointerMoved(PhysicalPosition { x: 500.0, y: 500.0 }));
     accum.ingest(&AppEvent::FileDragDropped { paths: vec![PathBuf::from("/tmp/x.wav")], pos: None });
-    let input = accum.take_input();
+    let input = accum.take_input(&host);
 
     let mut drop_received: Option<DroppedFiles> = None;
     run(&mut host, &mut m, input, |_, ui| {
