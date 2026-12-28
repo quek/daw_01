@@ -144,7 +144,6 @@ impl Song {
         self.ensure_automation_points_sorted();
         // 重なり解消は id 採番の後 (分割断片に id を振るため)。
         let resolved = self.resolve_clip_overlaps();
-        self.repair_lyric_readings();
         Ok(resolved)
     }
 
@@ -160,15 +159,6 @@ impl Song {
             self.param_stores(key.track).is_some_and(|(lanes, _)| lanes.iter().any(|l| l.id == key.lane))
         });
         self.camera = camera;
-    }
-
-    /// 送り仮名ごと入ってしまった歌詞の読み (`lyric_text::repair_readings`) を直し、直した本文はノートへ流し直す。
-    fn repair_lyric_readings(&mut self) {
-        for c in self.clip_contents.values_mut().filter_map(super::ClipContent::midi_mut) {
-            if !c.lyric_text.is_empty() && crate::lyric_text::repair_readings(&c.lyric_text, &mut c.lyric_readings) {
-                crate::lyric_text::apply(c);
-            }
-        }
     }
 
     /// 全トラックと全レーンのクリップの重なりを上書き規則で解消する ([`Track::resolve_clip_overlaps`] /

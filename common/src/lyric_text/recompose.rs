@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use super::{
-    Alignment, LyricUnit, UnitKind, align, is_kana, is_prolonged, lay_out, parse, phrases_to_hear, repair_readings,
-    spoken_form, sung_order, to_hiragana,
+    Alignment, LyricUnit, UnitKind, align, is_kana, is_prolonged, lay_out, parse, phrases_to_hear, spoken_form,
+    sung_order, to_hiragana,
 };
 use crate::model::{ContentId, MidiContent};
 use crate::voicevox::{PROLONGED_SOUND_MARK, is_small_kana, split_into_morae};
@@ -150,9 +150,7 @@ pub fn recompose(
     // 読まれた、など)。段は有限なので必ず止まる。
     loop {
         let (text, ends) = written(&chunks, &tail);
-        let mut readings = readings_for(&text, &sounds, &chunks, &content.lyric_readings, &heard);
-        // 流し込みと曲の読み込みも、読みをこう直してから割る。
-        repair_readings(&text, &mut readings);
+        let readings = readings_for(&text, &sounds, &chunks, &content.lyric_readings, &heard);
         let wrong = misread(&text, &readings, &sounds, &chunks, &ends);
         let fix = wrong.and_then(|k| (0..=k).rev().find(|&k| chunks[k].level + 1 < chunks[k].forms.len()));
         let fix = fix.or_else(|| unheard(id, &text, &readings, &heard, &sounds, &chunks, &ends));
@@ -536,9 +534,8 @@ mod tests {
         assert_eq!(arrange(&here, &short(), &[1, 2, 3, 4, -1, -2, 5]).lyric_text, "光が光(ひか)", "読みが長くて音が余る");
         let snow = sung("雪が(ゆき)ふる", &[("雪", "ゆき")], 7);
         assert_eq!(arrange(&snow, &MidiContent::default(), &[1, 2, 4, 5, 6, 7]).lyric_text, "雪(ゆき)(ゆき)ふる", "括弧の繰り返し");
-        // 流し込むときに、送り仮名ごと入った読みと見なされて削られる形。
         let river = sung("川には いぬ", &[("川", "かわ"), ("川には", "かわにわ")], 6);
-        assert_eq!(arrange(&river, &MidiContent::default(), &[1, 2, 4, 5, 6]).lyric_text, "川(かわ)は いぬ");
+        assert_eq!(arrange(&river, &MidiContent::default(), &[1, 2, 4, 5, 6]).lyric_text, "川は いぬ");
         let phrase = sung("私は雪が降る", &[("私", "わたし"), ("雪", "ゆき"), ("降", "ふ"), ("私は雪が降る", "わたしわゆきがふる")], 9);
         let kept = [1, 2, 3, 4, 5, 6, 8, 9];
         assert_eq!(arrange(&phrase, &MidiContent::default(), &kept).lyric_text, "私は雪(ゆき)降る", "助詞は崩さない");

@@ -209,11 +209,6 @@ impl ReadingQuery {
 
 /// 読み (発音) の 1 字 `heard` が、書かれたかな `written` と同じ音か。長音は「そう」→ ソオ、「せい」→ セエ と返る。
 fn same_sound(heard: char, written: char) -> bool {
-    same_letter_sound(heard, written) || matches!((heard, written), ('お', 'う') | ('え', 'い'))
-}
-
-/// [`same_sound`] から長音の書き分け (う / お、い / え) を除いたもの。
-fn same_letter_sound(heard: char, written: char) -> bool {
     let spoken = match written {
         'は' => 'わ',
         'へ' => 'え',
@@ -222,7 +217,10 @@ fn same_letter_sound(heard: char, written: char) -> bool {
         'づ' => 'ず',
         c => c,
     };
-    heard == written || heard == spoken || (heard == 'ー' && matches!(written, 'あ' | 'い' | 'う' | 'え' | 'お'))
+    heard == written
+        || heard == spoken
+        || (heard == 'ー' && matches!(written, 'あ' | 'い' | 'う' | 'え' | 'お'))
+        || matches!((heard, written), ('お', 'う') | ('え', 'い'))
 }
 
 /// 読みを VOICEVOX に聞く必要のある漢字 (ルビが無いもの) と、書き方と発音が違うかもしれないかなを含む文節
@@ -335,32 +333,6 @@ fn match_phrase(
         dead.insert((k, pos));
     }
     ok
-}
-
-/// 読みの表から、送り仮名ごと入ってしまった読みを直す (`strip` が字で比べていた頃の不具合で、助詞「は」がワで
-/// 返ると 温 = ぬくもりわ のように残った)。その形 = 末尾が送り仮名と発音では合うが字では合わない読みだけを、
-/// 送り仮名を外した読みにする。長音の違い (「行こう」の 行 = いこお) は、送り仮名が 1 字だと正しい読み (潤う の
-/// うるお) と区別できないので 2 字以上のときだけ見る。直したら `true`。
-pub fn repair_readings(text: &str, readings: &mut BTreeMap<String, String>) -> bool {
-    let mut changed = false;
-    for q in reading_queries(text) {
-        let Some(stored) = readings.get_mut(&q.surface) else { continue };
-        if stored.ends_with(&q.okurigana) {
-            continue;
-        }
-        if let (Some(heard), Some(written)) = (stored.chars().last(), q.okurigana.chars().last())
-            && q.okurigana.chars().count() < 2
-            && !same_letter_sound(heard, written)
-        {
-            continue;
-        }
-        let fixed = q.strip(stored);
-        if fixed != *stored {
-            *stored = fixed;
-            changed = true;
-        }
-    }
-    changed
 }
 
 /// ルビの無い漢字ごとに、VOICEVOX に聞く文 (最初に出た所の送り仮名つき。鍵の重複なし)。
@@ -496,7 +468,6 @@ pub fn apply(content: &mut crate::model::MidiContent) -> bool {
     if content.lyric_text.is_empty() {
         return false;
     }
-    repair_readings(&content.lyric_text, &mut content.lyric_readings);
     let al = align(&content.lyric_text, &content.lyric_readings, &content.notes);
     let updates = lyric_updates(&al, &content.notes);
     for (id, kana) in &updates {
@@ -607,6 +578,7 @@ pub fn insert_melismas(text: &str, readings: &BTreeMap<String, String>, al: &Ali
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Clip, ClipContent, MidiContent, Song, Track};
 
     fn notes(n: usize) -> Vec<Note> {
         (0..n).map(|i| Note { id: i as u32 + 1, start_beat: i as f64, duration_beats: 1.0, pitch: 60, ..Note::default() }).collect()
@@ -711,20 +683,44 @@ mod tests {
     }
 
     #[test]
-    fn 送り仮名の長音は発音で外し_直すのは区別できるときだけ() {
+    fn 送り仮名の長音は発音で外す() {
         let q = missing_readings("行こう", &BTreeMap::new());
         assert_eq!(q[0].strip("イコオ"), "い");
-        let mut r = readings(&[("行", "いこお"), ("潤", "うるお")]);
-        assert!(repair_readings("行こう 潤う", &mut r));
-        assert_eq!(r, readings(&[("行", "い"), ("潤", "うるお")]));
     }
 
+    /// 読みの終わりが送り仮名と同じ音でも、読みは削られない。届いた読みを流し込んでも、保存して 2 回開き直しても同じ。
     #[test]
-    fn 送り仮名ごと入った読みは直し_正しい読みには触らない() {
-        let mut r = readings(&[("温", "ぬくもりわ"), ("雪", "ゆき"), ("通", "かよー")]);
-        assert!(repair_readings("温もりは 雪き 通う", &mut r));
-        assert_eq!(r, readings(&[("温", "ぬく"), ("雪", "ゆき"), ("通", "かよ")]));
-        assert!(!repair_readings("温もりは 雪き 通う", &mut r), "直した後は何もしない");
+    fn 送り仮名と同じ音で終わる読みも変わらない() {
+        for (text, heard, reading) in [("川は", "カワワ", "かわ"), ("顔を", "カオオ", "かお"), ("太陽を", "タイヨオオ", "たいよお")] {
+            let mut content = MidiContent { lyric_text: text.into(), notes: notes(5), next_note_id: 10, ..MidiContent::default() };
+            for q in missing_readings(text, &BTreeMap::new()) {
+                let heard = q.strip(heard);
+                content.lyric_readings.insert(q.surface, heard);
+            }
+            let kanji = text.trim_end_matches(['は', 'を']);
+            assert_eq!(content.lyric_readings[kanji], reading);
+            apply(&mut content);
+            let sung: String = content.notes.iter().filter_map(|n| n.lyric.as_deref()).collect();
+            assert!(sung.starts_with(reading), "{text}: {sung}");
+            let mut song = Song::default();
+            let clip = Clip {
+                id: 1,
+                length_beats: 8.0,
+                content_id: song.alloc_content(ClipContent::Midi(content.clone()), String::new()),
+                ..Clip::default()
+            };
+            song.tracks = vec![Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Track::default() }];
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("a.daw");
+            for _ in 0..2 {
+                crate::project::save(&path, &song).expect("save");
+                song = crate::project::load(&path).expect("load");
+                let id = song.tracks[0].clips[0].content_id;
+                let ClipContent::Midi(opened) = &song.clip_contents[&id] else { panic!("midi") };
+                let lyrics = |c: &MidiContent| c.notes.iter().map(|n| n.lyric.clone()).collect::<Vec<_>>();
+                assert_eq!((&opened.lyric_readings, lyrics(opened)), (&content.lyric_readings, lyrics(&content)), "{text}");
+            }
+        }
     }
 
     #[test]
