@@ -520,12 +520,12 @@ impl ProjectCtl {
         // 閉形式シードで凌ぎ、完成したら housekeeping が次の便で載せる。
         // 積分が要らない曲は曲末も求めない (既存曲のコストはゼロ)。長さはこの便のテンポ表で引く (IPC スレッドで積分しない)。
         if let (Some(plan), Some(sg)) = (self.publisher.mod_plans.latest().cloned(), song.as_ref())
-            && plan.needs_integration()
+            && plan.needs_table()
         {
             let end_beat = common::timing::song_end_beat(sg);
             let length_secs = self.publisher.song_derived(Some(sg), sample_rate).tempo_map.beat_to_seconds(end_beat);
-            if self.publisher.mod_plans.table_needs_growth(length_secs, mod_plan.is_some()) {
-                phase_tables.request(self.shared.key, plan, sg, sample_rate, length_secs);
+            if let Some(inputs) = self.publisher.mod_plans.stale_table(sg, sample_rate, length_secs) {
+                phase_tables.request(self.shared.key, plan, inputs, length_secs);
             }
         }
         // follower の対応表は plan か schedule を載せる便に必ず同梱する (最新の組から作る)。

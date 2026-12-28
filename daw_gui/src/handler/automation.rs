@@ -71,17 +71,23 @@ impl AppData {
         self.edit_song_rippling(|song| song.move_section(id, next_start));
     }
 
-    /// セクション帯をリサイズする (被覆範囲の再定義、内容は動かさない)。
+    /// セクション帯をリサイズする (被覆範囲の再定義、内容は動かさない)。変わらなければ undo に積まない。
     pub(crate) fn apply_resize_section(&mut self, id: u32, next_start: f64, next_len: f64) {
-        if next_len > 0.0 {
-            self.edit_song(|song| {
-                if let Some(s) = song.sections.iter_mut().find(|s| s.id == id) {
-                    s.start_beat = next_start.max(0.0);
-                    s.len_beats = next_len;
-                }
-            });
-            self.edit_song(|song| song.normalize_sections());
+        if next_len <= 0.0 {
+            return;
         }
+        let next = (next_start.max(0.0), next_len);
+        self.edit_song_checked(|song| {
+            let Some(s) = song.sections.iter_mut().find(|s| s.id == id) else {
+                return false;
+            };
+            if (s.start_beat, s.len_beats) == next {
+                return false;
+            }
+            (s.start_beat, s.len_beats) = next;
+            song.normalize_sections();
+            true
+        });
     }
 
     /// セクション帯を、中身ごと `dest_start` へ複製する ([`common::model::Song::duplicate_section`])。

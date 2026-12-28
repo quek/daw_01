@@ -225,10 +225,9 @@ fn push_filled_rect<M: ?Sized + 'static>(hctx: &mut HeavyCtx<'_, '_, M>, r: Rect
 /// drag 中 / release 時の `(start, end)` 計算 (snap 適用済)。
 ///
 /// clip drag と同じ pattern (overlay と commit が必ず同一値で確定):
-/// - **Start drag**: 端点 (cur_beat) を grid に round → `min(snapped, anchor_loop.1)` で start 確定
-/// - **End drag**: 端点 (cur_beat) を grid に round → `max(snapped, anchor_loop.0)` で end 確定
-/// - **Middle drag**: 絶対位置 snap (Cubase / Live の Move pattern と同じ)。 `anchor_loop.0` を pivot
-///   として grid に round → その差分 (delta) を両端に適用、 duration 維持。
+/// - **Start / End drag**: 掴んだ端を、押した所からの移動ぶん動かして grid に乗せる。反対の端は越えない。
+/// - **Middle drag**: `anchor_loop.0` を grid に乗せた差分を両端に足す (長さは変わらない)。
+/// - ↑ の 3 つは [`SnapConfig::snap_delta_at_pivot`] を通るので、クリックしただけでは動かない。
 /// - **NewRange**: `anchor_press_beat` は press 時に snap 済 (caller 側責務)、 ここは cur_beat だけ
 ///   snap。 両端を独立に snap してから順序正規化。 duration 0 でも問題なし (caller 側で扱う)。
 ///
@@ -241,19 +240,15 @@ pub fn compute_loop_drag_endpoints(
     zoom_x_px_per_beat: f32,
 ) -> (f64, f64) {
     let alt = ld.last_alt;
+    let (start, end) = ld.anchor_loop;
+    let delta_of =
+        |pivot: f64| snap.snap_delta_at_pivot(pivot, cur_beat_raw - ld.anchor_press_beat, alt, zoom_x_px_per_beat);
     match ld.kind {
-        LoopDragKind::Start => {
-            let s = snap.snap_beat(cur_beat_raw, alt, zoom_x_px_per_beat);
-            (s.min(ld.anchor_loop.1), ld.anchor_loop.1)
-        }
-        LoopDragKind::End => {
-            let e = snap.snap_beat(cur_beat_raw, alt, zoom_x_px_per_beat);
-            (ld.anchor_loop.0, e.max(ld.anchor_loop.0))
-        }
+        LoopDragKind::Start => ((start + delta_of(start)).min(end), end),
+        LoopDragKind::End => (start, (end + delta_of(end)).max(start)),
         LoopDragKind::Middle => {
-            let raw_delta = cur_beat_raw - ld.anchor_press_beat;
-            let delta = snap.snap_delta_at_pivot(ld.anchor_loop.0, raw_delta, alt, zoom_x_px_per_beat);
-            (ld.anchor_loop.0 + delta, ld.anchor_loop.1 + delta)
+            let delta = delta_of(start);
+            (start + delta, end + delta)
         }
         LoopDragKind::NewRange => {
             let other = snap.snap_beat(cur_beat_raw, alt, zoom_x_px_per_beat);
@@ -429,6 +424,24 @@ mod tests {
         let snap = snap_quarter_beat();
         let (s, _e) = compute_loop_drag_endpoints(&ld, 1.7, &snap, 50.0);
         assert!((s - 1.7).abs() < 1e-6, "Alt 押下で raw 1.7 が pass-through: got {s}");
+    }
+
+    /// 格子に乗っていない端は、クリックしただけでは動かない。
+    #[test]
+    fn a_click_on_an_off_grid_loop_edge_does_not_move_it() {
+        let snap = snap_quarter_beat();
+        for (kind, press) in [(LoopDragKind::Start, 4.1), (LoopDragKind::End, 12.4), (LoopDragKind::Middle, 8.0)] {
+            let ld = LoopDragSession {
+                kind,
+                anchor_loop: (4.1, 12.4),
+                anchor_press_beat: press,
+                anchor_mouse_x: 0.0,
+                last_mouse_x: 0.0,
+                last_alt: false,
+            };
+            // 50 px/拍なので 0.04 拍 = 2 px の手ぶれ。
+            assert_eq!(compute_loop_drag_endpoints(&ld, press + 0.04, &snap, 50.0), (4.1, 12.4), "{kind:?}");
+        }
     }
 
     /// snap OFF (caller が `SnapConfig::OFF` を渡した場合) でも raw 値が通る (既存 non-snap caller 互換)。

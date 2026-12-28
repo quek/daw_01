@@ -16,7 +16,7 @@
 use super::window_edit::on_timed_events;
 use super::{
     BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, ContentId, EventFade, FadeEdge, Song, TimedEvent, at_or_after, cuts_span,
-    event_piece, moved_by, spans_overlap,
+    event_piece, moved_by, same_beat, spans_overlap,
 };
 
 /// 区間 `(頭, 末尾)` (content-local 拍)。
@@ -115,8 +115,6 @@ impl Song {
         };
         let factor = clip.length_beats / (prev.1 - prev.0);
         clip.content_offset_beats = prev.0 * factor;
-        clip.xfade_lead_beats *= factor;
-        clip.xfade_tail_beats *= factor;
         let content_id = clip.content_id;
         if let Some(content) = self.clip_contents.get_mut(&content_id) {
             content.apply_time_stretch(factor);
@@ -333,11 +331,7 @@ impl EventFade {
     /// 端 `edge` が拍 `at` にあって、そこに fade が付いているか (端の外へ張り出しているランプは、端に付いていない)。
     fn fades_at(&self, edge: FadeEdge, at: f64) -> bool {
         let (beats, outside) = self.ramp(edge);
-        let own = match edge {
-            FadeEdge::In => self.span().0,
-            FadeEdge::Out => self.span().1,
-        };
-        beats > 0.0 && outside <= 0.0 && moved_by(own, at) == 0.0
+        beats > 0.0 && outside <= 0.0 && same_beat(edge.of(self.span()), at)
     }
 
     /// 区間の頭を `head` 拍・尻を `tail` 拍縮めた (負は広げた) 後の fade: **端に付いたランプは、長さを保って新しい端に

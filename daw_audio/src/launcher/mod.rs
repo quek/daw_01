@@ -407,6 +407,15 @@ impl RowSourceTable {
         }
     }
 
+    /// 置き場 `at` の行。
+    #[must_use]
+    pub fn store_rows(&self, at: common::model::ParamStoreAt) -> TrackRows<'_> {
+        match at {
+            common::model::ParamStoreAt::Song => self.master_rows(),
+            common::model::ParamStoreAt::Track(i) => self.track_rows(i as usize),
+        }
+    }
+
     /// 新しいトラックの行群を開始する (トラック行 → レーン行の順で `push`)。
     pub fn begin_track(&mut self) {
         #[allow(clippy::cast_possible_truncation)]

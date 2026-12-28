@@ -805,6 +805,29 @@ fn 時間のコマンドの後の選択は_消したら消え_足したら足し
     }
 }
 
+#[test]
+fn 時間は写した曲の中にだけ貼れて_貼り先の無い数を知らせる() {
+    let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
+    app.edit_song(|song| {
+        let clips = song.tracks[0].clips.clone();
+        song.tracks.push(Track { id: 50, clips, next_clip_id: 100, ..Track::default() });
+    });
+    set_range(&mut app, 4.0, 8.0);
+    let (_, copy) = app.copy_time_clip().expect("前提: 範囲がある");
+    let source_project_id = app.cur.song_doc.song().project_id;
+    let paste = |source_project_id| AppEvent::PasteTime { copy: Box::new(copy.clone()), source_project_id };
+
+    let (before, depth) = (app.cur.song_doc.song().clone(), app.cur.song_doc.undo_depth());
+    app.handle_event(paste(source_project_id.wrapping_add(1)));
+    assert_eq!((app.cur.song_doc.song(), app.cur.song_doc.undo_depth()), (&before, depth), "別の曲の写しでは何も変えない");
+    assert!(app.ui_ephemeral.status_message.contains("コピーした曲の中にだけ"), "{}", app.ui_ephemeral.status_message);
+
+    app.edit_song(|song| song.tracks.retain(|t| t.id != 50));
+    app.handle_event(paste(source_project_id));
+    assert_eq!(app.cur.song_doc.song().tracks[0].clips.len(), 3, "残っているトラックには貼る (前の片・貼ったもの・後ろの片)");
+    assert!(app.ui_ephemeral.status_message.contains(" 1 個は貼れません"), "{}", app.ui_ephemeral.status_message);
+}
+
 /// 2 本のトラックに置いた同じ中身のクリップを、一緒に割る。割った片は全部同じ中身を見たまま。後ろの片は手で作ったものなので、
 /// 口パクの自動生成が作り直す対象 (`auto_lipsync`) から外れる。
 #[test]

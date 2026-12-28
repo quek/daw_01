@@ -213,7 +213,9 @@ impl EventFade {
     /// 区間の頭から `head` 拍・尻から `tail` 拍 (`0` = その端はそのまま) を切り落とした残りの fade。
     ///
     /// ランプが残りに掛かっていれば、端の外から始まる / 外で終わるランプとして続きを持つ (切り口で fade を 0 に
-    /// 落とすと、ランプの途中でゲインが跳ぶ)。掛かっていなければその端の fade は無し。
+    /// 落とすと、ランプの途中でゲインが跳ぶ)。切った端のランプが残りに掛かっていなければ、その端の fade は無し。切って
+    /// いない端のランプは、丸ごと区間の外にあっても残す (素材が片側にしか無いクロスフェード、
+    /// [`super::Song::crossfade_adjacent`])。
     ///
     /// 負の量はその端を外へ広げる: 外に残っていたランプが広げた分だけ中へ入り、残りが無ければランプは新しい端に付く。
     ///
@@ -224,7 +226,7 @@ impl EventFade {
         next.start_in_clip_beats += head;
         next.len_beats -= head + tail;
         // fade-in のランプは区間の頭から `[-lead, fade_in - lead)`、残りは `[head, len - tail)`。
-        if self.fade_in_beats > 0.0 && self.fade_in_beats - self.fade_in_lead_beats > head + BEAT_EPS {
+        if self.fade_in_beats > 0.0 && (head == 0.0 || self.fade_in_beats - self.fade_in_lead_beats > head + BEAT_EPS) {
             next.fade_in_lead_beats = (self.fade_in_lead_beats + head).max(0.0);
         } else {
             next.fade_in_beats = 0.0;
@@ -232,7 +234,7 @@ impl EventFade {
         }
         // fade-out のランプは区間の頭から `[len + trail - fade_out, len + trail)`。
         let ramp_start = self.len_beats + self.fade_out_trail_beats - self.fade_out_beats;
-        if self.fade_out_beats > 0.0 && ramp_start < self.len_beats - tail - BEAT_EPS {
+        if self.fade_out_beats > 0.0 && (tail == 0.0 || ramp_start < self.len_beats - tail - BEAT_EPS) {
             next.fade_out_trail_beats = (self.fade_out_trail_beats + tail).max(0.0);
         } else {
             next.fade_out_beats = 0.0;

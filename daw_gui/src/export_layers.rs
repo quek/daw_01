@@ -366,7 +366,7 @@ fn build_frame_scene<R: ExportCanvas>(
         let mut items: Vec<CompositeItem> = children.into_iter().map(|c| CompositeItem::Track(Box::new(c))).collect();
         items.extend(buckets.remove(&track.id).unwrap_or_default());
         // 可視化は合成画の上 (preview の `build_frame_plan` と同じ並び)。
-        for v in crate::video_fx::resolve_track_visualizers(song, track, rows, mod_plane) {
+        for v in crate::video_fx::resolve_track_visualizers(song, track, rows, mod_plane, playhead_secs, source_tempo) {
             items.push(vis_item(&v, canvas));
         }
         if items.is_empty() {

@@ -353,7 +353,7 @@ pub struct ProjectRt {
     /// (r.md #87: 「停止中に撃ったか」の判定に要る)。
     was_playing: bool,
     /// Phase 5 Step 5.2 (`docs/plan_automation.md` §10): accumulated
-    /// beat-domain playhead。 buffer 頭の拍とテンポは変調の刻み (`ModTickRunner::run_buffer` →
+    /// beat-domain playhead。 buffer 頭の拍とテンポは変調の刻み (`ModTickRunner::mark_at`。進め方は
     /// `common::mod_graph::next_mark`、テンポカーブ + テンポの変調) が解く。 Play edge / SeekTo IPC では
     /// tempo map で逆算する。
     pub playhead_beats: f64,
@@ -416,7 +416,7 @@ pub struct ProjectRt {
     pub launcher: crate::launcher::LauncherRuntime,
     /// docs/plan_modulation.md §5 / r.md #89: 使い回しの変調値面
     /// (**`ModSource::id` キー**)。dispatch の前に
-    /// [`crate::mod_tick::eval_plane`] で満たし (= follower は前 buffer の
+    /// [`crate::mod_tick::ModTickRunner::run_buffer`] で満たし (= follower は前 buffer の
     /// envelope、generator はこの刻みの song 位置から算出)、audio worker へ
     /// 渡して volume / pan / plugin param の `mod_routings` を変調する。
     /// buffer をまたいで再利用する (warm 後は確保が起きない)。
@@ -716,48 +716,24 @@ impl ProjectRt {
         }
     }
 
-    /// r.md #89: この buffer が踏む制御刻みを回して、値面と transport を解く。
-    ///
-    /// envelope follower の値は `ModRuntime::set_follower` 経由でしか `tick` に
-    /// 渡らない (plan の slot 順と `Song::mod_sources` の位置順の取り違えを型で
-    /// 防ぐ設計) ので、`follower_maps.env_of_slot` の写像で引いて渡す。
-    ///
-    /// 戻り値は buffer 頭の transport (`beat` / `bpm`)。
-    fn run_mod_ticks(
-        &mut self,
-        song: &Song,
-        playhead: u64,
-        frames: u32,
-        sample_rate: u32,
-    ) -> common::mod_graph::PhaseMark {
-        // install 直後 (plan 差し替え / 起動直後) は着地していないので、
-        // まず現在位置で位相と transport を張る。
-        if self.mod_tick.needs_locate() {
-            self.mod_tick
-                .locate(song, &self.song_index, playhead, self.playhead_beats, sample_rate);
-        }
-        let sched = &self.cached_schedule;
-        let env_of = &self.follower_maps.env_of_slot;
-        let follower_env = |plan_slot: u16, tick: i64| {
-            match env_of.get(usize::from(plan_slot)).copied() {
-                Some(i) if i != u16::MAX => sched
-                    .follower_hists
-                    .get(usize::from(i))
-                    .map_or(0.0, |f| f.env_at_tick(tick)),
-                _ => 0.0,
-            }
+    /// r.md #89: buffer 頭 `playhead` の transport (`beat` / `bpm`)。変調の走行がそこに居なければ (plan の差し替え・起動・
+    /// 巻き戻しの直後)、位相と transport を張ってから読む。
+    fn mod_head(&mut self, song: &Song, playhead: u64, sample_rate: u32) -> Option<common::mod_graph::PhaseMark> {
+        self.mod_tick.mark_at(playhead, sample_rate).or_else(|| {
+            self.locate_mod(Some(song), playhead, sample_rate);
+            self.mod_tick.mark_at(playhead, sample_rate)
+        })
+    }
+
+    /// r.md #89: この buffer が踏む制御刻みを回して値面を作る (行の供給元が要るので `launcher.update` の後)。
+    fn run_mod_ticks(&mut self, song: &Song, playhead: u64, frames: u32, sample_rate: u32) {
+        let inputs = crate::mod_tick::TickInputs {
+            follower_hists: &self.cached_schedule.follower_hists,
+            env_of_slot: &self.follower_maps.env_of_slot,
+            scratch: &self.scratch,
         };
-        // r.md #117: `Note` 起点のソースの最新ノート = 帰属トラックの device chain 入力で最後に
-        // 鳴った note-on (`PerTrackState::latest_note`)。 slot → source → owner track → scratch。
-        // Arc の clone は参照カウントの増減だけ (確保・解放なし)。
-        let plan = std::sync::Arc::clone(&self.mod_tick.plan);
-        let scratch = &self.scratch;
-        let note_anchor = |plan_slot: u16| -> Option<common::mod_graph::NoteAnchor> {
-            let idx = plan.nodes.get(usize::from(plan_slot))?.owner_track_index?;
-            scratch.get(idx as usize)?.state.latest_note
-        };
-        self.mod_tick
-            .run_buffer(song, &self.song_index, playhead, frames, sample_rate, follower_env, note_anchor)
+        let rows = self.launcher.rows();
+        self.mod_tick.run_buffer(song, &self.song_index, rows, playhead, frames, sample_rate, inputs);
     }
 
     /// r.md #40: off-thread が確保した stretch engine を `TrackScratch` へ取り込む。

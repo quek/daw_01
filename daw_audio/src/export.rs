@@ -879,8 +879,7 @@ fn render_loop(
                 / f64::from(sample_rate.max(1));
         let table = std::sync::Arc::new(common::mod_graph::ModPhaseTable::build(
             &plan,
-            song,
-            sample_rate,
+            &common::mod_graph::PhaseInputs::of(&plan, song, sample_rate),
             length_secs,
         ));
         let _ = mod_tick.install(crate::mod_plan_publish::ModPlanDelivery::new(std::sync::Arc::clone(&plan)));
@@ -964,7 +963,7 @@ fn render_loop(
     // あたる。走査を続けるのはプラグインのリリースを取り込むためであって、
     // 音源を鳴らし続けるためではない。だから live の Stop と同じことをする —
     // 鳴っている note を全部 Off にし、以降の buffer は `playing = false` で描き、
-    // ランチャーの走行状態を黙らせる。
+    // トラックの行を黙らせる。
     //
     // これをやらないと、`RowPhase::Cell { looping: true }` の行は曲末と無関係に
     // 鳴り続けるので **tail-silence 判定 (0.5 秒以上ピーク < -60dB) が永久に立たず、
@@ -995,34 +994,14 @@ fn render_loop(
         if !tail_started && playhead >= write_end {
             tail_started = true;
             crate::mixer::queue_all_notes_off(&mut w.scratch);
-            w.launcher.silence_all();
+            w.launcher.silence_tracks();
         }
         let playing = !tail_started;
 
-        // r.md #89: 刻みを回して、この buffer の変調値面と transport を解く
-        // (live engine と同じ `ModTickRunner`)。テンポも `next_mark` が解くので、
+        // r.md #89: この buffer の頭の transport を解く (live engine と同じ
+        // `ModTickRunner`)。テンポも `next_mark` が解くので、
         // ここで `evaluate_song_tempo` を別に呼ぶと live と規則が食い違う。
-        let head_mark = {
-            let sched = &w.schedule;
-            let env_of = &follower_env_of_slot;
-            let follower_env = |plan_slot: u16, tick: i64| {
-                match env_of.get(usize::from(plan_slot)).copied() {
-                    Some(i) if i != u16::MAX => sched
-                        .follower_hists
-                        .get(usize::from(i))
-                        .map_or(0.0, |f| f.env_at_tick(tick)),
-                    _ => 0.0,
-                }
-            };
-            // r.md #117: live と同じ規則で `Note` 起点の最新ノートを渡す (書き出しの再現)。
-            let plan = std::sync::Arc::clone(&w.mod_tick.plan);
-            let scratch_ref = &w.scratch;
-            let note_anchor = |plan_slot: u16| -> Option<common::mod_graph::NoteAnchor> {
-                let idx = plan.nodes.get(usize::from(plan_slot))?.owner_track_index?;
-                scratch_ref.get(idx as usize)?.state.latest_note
-            };
-            w.mod_tick.run_buffer(song, &w.song_index, playhead, frames as u32, sample_rate, follower_env, note_anchor)
-        };
+        let head_mark = w.mod_tick.mark_at(playhead, sample_rate).context("the modulation walk lost its position")?;
         playhead_beats = head_mark.beat;
         let smoothed_current_bpm_freewheel = head_mark.bpm;
 
@@ -1034,10 +1013,17 @@ fn render_loop(
             sample_rate,
             frames as u32,
         );
-        w.launcher.update(song, &w.song_index, span, global_launch_quantize, playing);
+        let rows = w.launcher.update(song, &w.song_index, span, global_launch_quantize, playing);
         if video.is_some() {
-            launcher_sidecar.record(w.launcher.rows(), span);
+            launcher_sidecar.record(rows, span);
         }
+        // r.md #89: 行の供給元が決まってから刻みを回して、変調の値面を作る (live と同じ順番)。
+        let inputs = crate::mod_tick::TickInputs {
+            follower_hists: &w.schedule.follower_hists,
+            env_of_slot: &follower_env_of_slot,
+            scratch: &w.scratch,
+        };
+        w.mod_tick.run_buffer(song, &w.song_index, rows, playhead, frames as u32, sample_rate, inputs);
         let transport = BufferTransport {
             playing,
             bpm: smoothed_current_bpm_freewheel as f32,
@@ -1107,7 +1093,7 @@ fn render_loop(
 
         playhead += frames as u64;
         // r.md #89: 拍は **刻みが進める** — 次の iteration の頭で
-        // `ModTickRunner::run_buffer` が `next_mark` の規則で解いた値を
+        // `ModTickRunner::mark_at` が `next_mark` の規則で解いた値を
         // `playhead_beats` に入れる。ここで buffer 単位に足し込むと、
         // live (`engine.rs`) と規則が食い違って書き出しの拍軸だけずれる
         // (アーキ不変条件 6 — 刻みの割り方も進め方も 1 本)。
@@ -1370,8 +1356,12 @@ pub(crate) mod tests {
 
     /// compile の入力 (報告 latency / 読み込み中の device) を載せた `project` で書き出す。
     fn render_mix_in(engine: &EngineShared, project: &ProjectShared, song: &Song, start_beat: f64, end_beat: f64) -> StereoCapture {
-        let span = RenderSpan::RangeWarm { start_beat, end_beat };
-        let win = RenderWindow::resolve(song, BOUNCE_SR, span, false).expect("window");
+        render_span(engine, project, song, RenderSpan::RangeWarm { start_beat, end_beat }, false)
+    }
+
+    /// `tail` なら、範囲の後の減衰も描く。
+    fn render_span(engine: &EngineShared, project: &ProjectShared, song: &Song, span: RenderSpan, tail: bool) -> StereoCapture {
+        let win = RenderWindow::resolve(song, BOUNCE_SR, span, tail).expect("window");
         let mut sink = StereoCapture::default();
         let outcome = render_loop(
             engine,
@@ -1860,6 +1850,11 @@ pub(crate) mod tests {
         capture.l.iter().chain(&capture.r).fold(0.0f32, |m, v| m.max(v.abs()))
     }
 
+    /// 同じ位置どうしの差の最大。
+    fn max_diff(a: &StereoCapture, b: &StereoCapture) -> f32 {
+        a.l.iter().chain(&a.r).zip(b.l.iter().chain(&b.r)).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()))
+    }
+
     /// 音源 (2 秒のサイン波 WAV) だけを持つ空の曲と、その音源を鳴らす content。トラックは呼び側が積む。
     fn source_only_song(dir: &std::path::Path) -> (Song, common::model::ContentId) {
         let (mut song, key) = bounce_source_song(dir, 1.0, 0.0, false);
@@ -1877,6 +1872,40 @@ pub(crate) mod tests {
             if with_clip.contains(&i) {
                 song.place_clip(id, Clip { start_beat: 0.0, length_beats: 2.0, content_id, ..Clip::default() });
             }
+        }
+    }
+
+    /// `points` (拍, 値) のカーブの automation clip を作る (中身は `song` に登録する)。
+    pub(crate) fn curve_clip(
+        song: &mut Song,
+        id: u32,
+        length_beats: f64,
+        points: &[(f64, f64)],
+    ) -> common::model::AutomationClip {
+        use common::model::{AutomationClip, AutomationContent, AutomationPoint, ClipContent};
+        let points: Vec<_> = (1u32..)
+            .zip(points)
+            .map(|(id, &(time_beat, value))| AutomationPoint { id, time_beat, value, ..AutomationPoint::default() })
+            .collect();
+        let curve = AutomationContent { next_point_id: points.len() as u32 + 1, points };
+        let content_id = song.alloc_content(ClipContent::Automation(curve), String::new());
+        AutomationClip { id, length_beats, content_id, ..AutomationClip::default() }
+    }
+
+    /// 曲頭から `hz` で走る、のこぎり波の LFO。
+    pub(crate) fn lfo(id: u32, owner_track_id: u32, hz: f32) -> common::model::ModSource {
+        use common::model::{LfoConfig, LfoShape, ModRate, ModRateMode, ModSource, ModSourceKind, RetriggerMode};
+        ModSource {
+            id,
+            owner_track_id,
+            color: [0.0; 3],
+            kind: ModSourceKind::Lfo(LfoConfig {
+                shape: LfoShape::SawUp,
+                rate: ModRate { mode: ModRateMode::Free, hz, ..ModRate::default() },
+                retrigger: RetriggerMode::FreeRun,
+                ..LfoConfig::default()
+            }),
+            enabled: true,
         }
     }
 
@@ -1939,28 +1968,13 @@ pub(crate) mod tests {
     /// 100 個目の LFO で volume を揺らしても音が変わらなかった。
     #[test]
     fn 百個目の変調ソースも効く() {
-        use common::model::{
-            AutomationTarget, LfoConfig, LfoShape, ModRate, ModRateMode, ModRouting, ModSource, ModSourceKind, Polarity,
-            RetriggerMode, TrackBuiltinParam,
-        };
+        use common::model::{AutomationTarget, ModRouting, Polarity, TrackBuiltinParam};
         let dir = bounce_temp_dir("unbounded_mod");
         let render = |depth: f32| {
             let (mut song, content) = source_only_song(&dir);
             push_tracks(&mut song, 1, content, &[0]);
             let owner = song.tracks[0].id;
-            let lfo = |id: u32| ModSource {
-                id,
-                owner_track_id: owner,
-                color: [0.0; 3],
-                kind: ModSourceKind::Lfo(LfoConfig {
-                    shape: LfoShape::SawUp,
-                    rate: ModRate { mode: ModRateMode::Free, hz: 3.0, ..ModRate::default() },
-                    retrigger: RetriggerMode::FreeRun,
-                    ..LfoConfig::default()
-                }),
-                enabled: true,
-            };
-            song.mod_sources = (1..=100).map(lfo).collect();
+            song.mod_sources = (1..=100).map(|id| lfo(id, owner, 3.0)).collect();
             song.tracks[0].mod_routings = vec![ModRouting {
                 id: 1,
                 source_id: 100,
@@ -1973,7 +1987,7 @@ pub(crate) mod tests {
             render_mix(&song, 0.0, 2.0)
         };
         let (still, moved) = (render(0.0), render(1.0));
-        let diff = still.l.iter().zip(&moved.l).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        let diff = max_diff(&still, &moved);
         assert!(peak(&still) > 0.3, "前提: 鳴っている");
         assert!(diff > 0.1, "100 個目のソースの変調が音に効いていない: 最大差 {diff}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1983,27 +1997,12 @@ pub(crate) mod tests {
     /// 組み直していて、id 索引 / 動く深さ (r.md #89 Q9) / buffer 先頭のサンプル位置が落ちていた。
     #[test]
     fn pool_経路でも動く深さの変調が直列と同じ音になる() {
-        use common::model::{
-            AutomationTarget, LfoConfig, LfoShape, ModRate, ModRateMode, ModRouting, ModSource, ModSourceKind, Polarity,
-            RetriggerMode, TrackBuiltinParam,
-        };
+        use common::model::{AutomationTarget, ModRouting, Polarity, TrackBuiltinParam};
         let dir = bounce_temp_dir("pool_moving_depth");
         let (mut song, content) = source_only_song(&dir);
         push_tracks(&mut song, 3, content, &[0, 1, 2]);
         let owner = song.tracks[0].id;
-        let lfo = |id: u32, hz: f32| ModSource {
-            id,
-            owner_track_id: owner,
-            color: [0.0; 3],
-            kind: ModSourceKind::Lfo(LfoConfig {
-                shape: LfoShape::SawUp,
-                rate: ModRate { mode: ModRateMode::Free, hz, ..ModRate::default() },
-                retrigger: RetriggerMode::FreeRun,
-                ..LfoConfig::default()
-            }),
-            enabled: true,
-        };
-        song.mod_sources = vec![lfo(1, 3.0), lfo(2, 0.7)];
+        song.mod_sources = vec![lfo(1, owner, 3.0), lfo(2, owner, 0.7)];
         let routing = |id: u32, source_id: u32, target: AutomationTarget, polarity: Polarity| ModRouting {
             id,
             source_id,
@@ -2023,6 +2022,116 @@ pub(crate) mod tests {
         let pooled = render_mix_on(&pooled_engine(3), &song, 0.0, 2.0);
         assert!(peak(&serial) > 0.1, "前提: 鳴っている");
         assert_bit_identical(&serial, &pooled, "pool 経路の音が直列と違う");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 変調のつまみと深さのレーンは、セルに置いてもアレンジに置いても同じに効く (同じカーブなら同じ音)。以前は変調の刻みが
+    /// アレンジのクリップしか見ず、撃ったセルのカーブは無視されていた。
+    #[test]
+    fn 変調のつまみと深さのレーンはセルでも効く() {
+        use common::model::{
+            AutomationLane, AutomationTarget, LaunchSettings, ModParam, ModRouting, Polarity, RowPlayback,
+            SessionAutomationClip, TrackBuiltinParam,
+        };
+        #[derive(Clone, Copy)]
+        enum Place {
+            Nowhere,
+            Arrangement,
+            Cell,
+        }
+        let dir = bounce_temp_dir("mod_lane_cell");
+        // 音量を LFO で揺らし、`target` のレーンに値 `value` の平らなカーブを置く。
+        let render = |target: AutomationTarget, value: f64, place: Place| {
+            let (mut song, content) = source_only_song(&dir);
+            push_tracks(&mut song, 1, content, &[0]);
+            song.mod_sources = vec![lfo(1, song.tracks[0].id, 3.0)];
+            song.tracks[0].mod_routings = vec![ModRouting {
+                id: 1,
+                source_id: 1,
+                target: AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume),
+                depth: 0.2,
+                polarity: Polarity::Bipolar,
+                enabled: true,
+            }];
+            let clip = curve_clip(&mut song, 1, 2.0, &[(0.0, value)]);
+            // 既定値は、つまみの値 (3 Hz / 深さ 0.2) とも `value` とも違う値にしておく。
+            let mut lane = AutomationLane::new(target, 0.0);
+            match place {
+                Place::Nowhere => {}
+                Place::Arrangement => lane.clips.push(clip),
+                Place::Cell => {
+                    lane.put_session_clip(SessionAutomationClip { scene_id: song.push_scene(), clip, launch: LaunchSettings::default() });
+                    lane.launcher = RowPlayback::Launcher { clip_id: 1 };
+                }
+            }
+            song.push_lane(song.tracks[0].id, lane);
+            song.enforce_edit_invariants();
+            render_mix(&song, 0.0, 2.0)
+        };
+        for (target, value) in [
+            (AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 11.0),
+            (AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.9),
+        ] {
+            let arranged = render(target.clone(), value, Place::Arrangement);
+            let cell = render(target.clone(), value, Place::Cell);
+            let nowhere = render(target.clone(), value, Place::Nowhere);
+            let effect = max_diff(&arranged, &nowhere);
+            assert!(effect > 0.05, "前提: {target:?} のレーンが音に効いている (最大差 {effect})");
+            assert_bit_identical(&arranged, &cell, &format!("{target:?} のセルの音がアレンジと違う"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 範囲の書き出しの余韻でも、レーンは曲のカーブのまま。行を黙らせる所がオートメーションの行まで落としていて、余韻だけ
+    /// つまみの値 (別の音量・別の深さ) で書き出されていた。
+    #[test]
+    fn 余韻でもレーンの値はつまみへ跳ばない() {
+        use common::model::{
+            AutomationLane, AutomationTarget, Device, LaunchSettings, ModRouting, NativeDevice, NativeKind, Polarity,
+            RowPlayback, SessionAutomationClip, TrackBuiltinParam,
+        };
+        let dir = bounce_temp_dir("tail_lanes");
+        // リバーブの余韻が残る曲の頭 2 拍を、余韻まで書く。
+        let render = |edit: &dyn Fn(&mut Song)| {
+            let (mut song, content) = source_only_song(&dir);
+            push_tracks(&mut song, 1, content, &[0]);
+            song.tracks[0].devices.push(Device::Native(NativeDevice::new_added(NativeKind::Reverb, 9001, 2)));
+            edit(&mut song);
+            song.enforce_edit_invariants();
+            let project = ProjectShared::new(common::protocol::ProjectKey(1), 0);
+            render_span(&EngineShared::new(), &project, &song, RenderSpan::RangeCold { start_beat: 0.0, end_beat: 2.0 }, true)
+        };
+        let body = common::automation::beats_to_samples(&Song::default(), BOUNCE_SR, 2.0) as usize;
+        let volume = || AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
+        // つまみは 1.0、余韻の先まで続くカーブが `value`。
+        let lane = |song: &mut Song, target: AutomationTarget, value: f64, cell: bool| {
+            let clip = curve_clip(song, 1, 64.0, &[(0.0, value)]);
+            let mut lane = AutomationLane::new(target, 1.0);
+            if cell {
+                lane.put_session_clip(SessionAutomationClip { scene_id: song.push_scene(), clip, launch: LaunchSettings::default() });
+                lane.launcher = RowPlayback::Launcher { clip_id: 1 };
+            } else {
+                lane.clips.push(clip);
+            }
+            song.push_lane(song.tracks[0].id, lane);
+        };
+        let tremolo = |song: &mut Song| {
+            song.mod_sources = vec![lfo(1, song.tracks[0].id, 5.0)];
+            song.tracks[0].mod_routings =
+                vec![ModRouting { id: 1, source_id: 1, target: volume(), depth: 1.0, polarity: Polarity::Bipolar, enabled: true }];
+        };
+        let quiet = render(&|song| song.tracks[0].volume = 0.25);
+        let still = render(&|_| {});
+        assert!(quiet.l.len() > body && max_diff(&quiet, &still) > 0.1, "前提: 余韻まで書いていて、音量が効いている");
+        for cell in [false, true] {
+            let place = if cell { "セル" } else { "アレンジ" };
+            assert_bit_identical(&quiet, &render(&|song| lane(song, volume(), 0.25, cell)), &format!("音量のレーン ({place})"));
+            let depth = render(&|song| {
+                tremolo(song);
+                lane(song, AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.0, cell);
+            });
+            assert_bit_identical(&still, &depth, &format!("変調の深さのレーン ({place})"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

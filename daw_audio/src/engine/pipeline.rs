@@ -373,6 +373,8 @@ impl ProjectRt {
                 if cmd == PlaybackCommand::Play {
                     self.launcher.arm_reseed();
                 }
+                // 止まっている間に評価した刻みは、その時のセルとカーブの値。鳴らし始めの分は今の値で作り直す。
+                self.mod_tick.request_locate();
                 // Play は現在の playhead からそのまま再生する (頭出しは GUI が所有する)。`pending_offs` は捨てない
                 // (r.md #131: 実行から外れている行の予約が残っている)。
                 self.pipe.clear_next = true;
@@ -708,11 +710,8 @@ impl ProjectRt {
         }
 
         self.advance_transport_head(song, playhead, sample_rate);
-        let head = match song {
-            Some(s) => self.run_mod_ticks(s, playhead, n as u32, sample_rate),
-            None => common::mod_graph::PhaseMark { beat: self.playhead_beats, secs: 0.0, bpm: 120.0 },
-        };
-        if song.is_some() {
+        let head = song.and_then(|s| self.mod_head(s, playhead, sample_rate));
+        if let Some(head) = head {
             self.playhead_beats = head.beat;
         }
         // Tempo lane を録音中は curve eval を skip して constant fallback。
@@ -722,8 +721,7 @@ impl ProjectRt {
         #[allow(clippy::cast_possible_truncation)]
         let bpm: f32 = match song {
             Some(s) if tempo_recording => s.bpm,
-            Some(_) => head.bpm as f32,
-            None => 120.0,
+            _ => head.map_or(120.0, |h| h.bpm as f32),
         };
         let (beat, jumped) = (self.playhead_beats, self.launcher.jumped_beats());
         {
@@ -766,6 +764,7 @@ impl ProjectRt {
         self.was_playing = playing;
         self.pipe.slots[i].index = Some(Arc::clone(&self.song_index));
         self.pipe.slots[i].launcher.rows.copy_from(self.launcher.rows());
+        self.run_mod_ticks(song, self.pipe.slots[i].playhead, n as u32, sample_rate);
         self.mod_tick.snapshot_into(&mut self.pipe.slots[i].mods);
         self.hold_live_tracks(song, i, ctx.scope.is_some());
         if self.pipe.pool().is_none() {
@@ -896,8 +895,8 @@ impl ProjectRt {
             };
             // テンポが動く曲は**鳴っている拍**で判定する。sample の端はテンポ表で換算した値で、表は変調を含まず
             // 1/16 拍より細かい段差も丸めるので、指定した拍から外れる。
-            let rendered_beat =
-                if self.tempo_map.varies() { self.mod_tick.beat_at_sample(new_ph, sample_rate) } else { None };
+            let end = self.mod_tick.mark_at(new_ph, sample_rate).map(|m| m.beat);
+            let rendered_beat = end.filter(|_| self.tempo_map.varies());
             let (loop_end, song_end) = match rendered_beat {
                 Some(beat) => self.song_bounds.reached_at_beat(beat, region, loop_bounds.is_some()),
                 None => (loop_bounds.map(|(_, end)| new_ph >= end), ended_at(bounds, new_ph)),
@@ -906,7 +905,7 @@ impl ProjectRt {
             // `locate` がこれを起点に張り直すため。song が無いときだけブロック定数で進める。
             if song.is_none() {
                 self.playhead_beats += n as f64 * f64::from(bpm) / (60.0 * f64::from(sample_rate.max(1)));
-            } else if let Some(end) = self.mod_tick.beat_at_sample(new_ph, sample_rate) {
+            } else if let Some(end) = end {
                 self.playhead_beats = end;
             }
             // r.md #87: ランチャーが鳴っている間は曲末で止めない。

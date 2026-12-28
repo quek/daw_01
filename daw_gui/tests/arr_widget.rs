@@ -229,6 +229,23 @@ fn section_right_edge_drag_resizes() {
     );
 }
 
+/// 格子に乗っていない帯の端をクリックしただけでは、帯も undo の履歴も変わらない。
+#[test]
+fn a_click_on_a_section_edge_leaves_no_undo_step() {
+    let (mut app, _a, _p) = build_app();
+    add_section(&mut app, 7, 2.1, 1.7);
+    app.cur.view.arrange_snap_enabled = true;
+    let before = app.cur.song_doc.history_labels().len();
+    for edge in [2.1, 3.8_f32] {
+        let mut host = UiHost::no_redraw();
+        drive(&mut host, &mut app, press(edge * ZOOM, SEC_Y, no_mods()));
+        drive(&mut host, &mut app, release(edge * ZOOM, SEC_Y, no_mods()));
+    }
+    let s = &app.cur.song_doc.song().sections[0];
+    assert_eq!((s.start_beat, s.len_beats), (2.1, 1.7));
+    assert_eq!(app.cur.song_doc.history_labels().len(), before);
+}
+
 /// 空きレーンの範囲 drag → 新規 section 作成。
 #[test]
 fn section_empty_range_drag_creates_section() {
@@ -492,6 +509,28 @@ fn an_off_grid_clip_edge_moves_only_when_dragged() {
             );
         }
     }
+}
+
+/// 格子の 1 マスより短いクリップの端をクリックしても、長さも、すぐ後ろの隣も変わらない。
+#[test]
+fn a_click_on_a_short_clip_edge_keeps_its_neighbour() {
+    let (mut app, _a, _p) = build_app();
+    add_midi_track_with_clip(&mut app, 1, 10, 1.125, 0.125);
+    app.edit_song(|song| {
+        let mut next = song.tracks[0].clips[0].clone();
+        (next.id, next.start_beat, next.length_beats) = (11, 1.25, 1.0);
+        song.tracks[0].clips.push(next);
+    });
+    app.cur.view.arrange_snap_enabled = true;
+    app.cur.view.arrange_snap_choice = 3; // 1/16
+    for edge in [1.125, 1.25 - 1.0 / 64.0_f32] {
+        let mut host = UiHost::no_redraw();
+        drive(&mut host, &mut app, press(edge * ZOOM, track0_y(), no_mods()));
+        drive(&mut host, &mut app, release(edge * ZOOM, track0_y(), no_mods()));
+    }
+    let clips = &app.cur.song_doc.song().tracks[0].clips;
+    let spans: Vec<_> = clips.iter().map(|c| (c.start_beat, c.length_beats)).collect();
+    assert_eq!(spans, [(1.125, 0.125), (1.25, 1.0)]);
 }
 
 /// clip 短 click → その clip が選択される。

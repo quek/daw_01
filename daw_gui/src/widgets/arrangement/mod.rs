@@ -1691,6 +1691,12 @@ fn section_duplicate_dest(sections: &[SectionView], sd: &SectionDragSession, del
     )
 }
 
+/// 帯の端のドラッグの `(start, len)`。クリップの端と同じ計算で、overlay と release commit で共有。
+fn section_resize_start_len(sd: &SectionDragSession, delta: f64) -> (f64, f64) {
+    let kind = if sd.kind == SectionGesture::ResizeLeft { ClipDragKind::ResizeLeft } else { ClipDragKind::ResizeRight };
+    geometry::resize_preview_start_len(sd.anchor_start, sd.anchor_len, kind, delta, SECTION_MIN_LEN_BEATS)
+}
+
 /// M14 Phase 127 (daw_01 #105): section drag の snap 適用済 beat delta (`compute_clip_drag_beat_delta`
 /// の section 版)。 pivot = 編集対象端の **絶対位置** (Move/ResizeLeft = `anchor_start`、 ResizeRight =
 /// `anchor_start + anchor_len`、 Create = `anchor_press_beat` の固定端) を snap して差分を返す

@@ -190,7 +190,7 @@ fn cut_events_at(content: &mut ClipContent, ats: &[f64]) {
 }
 
 /// 切り口 `ats` (昇順) をまたぐノートと切り口の組、全部。
-fn note_cuts(notes: &[Note], ats: &[f64]) -> Vec<NoteCut> {
+pub(super) fn note_cuts(notes: &[Note], ats: &[f64]) -> Vec<NoteCut> {
     let of_note = |n: &Note| {
         let (note, start, end) = (n.id, n.start_beat, n.start_beat + n.duration_beats);
         let after = ats.partition_point(|&at| at_or_after(start, at));
@@ -200,9 +200,9 @@ fn note_cuts(notes: &[Note], ats: &[f64]) -> Vec<NoteCut> {
 }
 
 /// ノートが切り口をまたぐ所 1 つ。
-struct NoteCut {
+pub(super) struct NoteCut {
     note: u32,
-    start: f64,
+    pub(super) start: f64,
     at: f64,
 }
 

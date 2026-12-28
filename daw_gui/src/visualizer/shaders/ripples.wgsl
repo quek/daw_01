@@ -44,7 +44,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let n = i32(F.slow.z);
     for (var i = 0; i < n; i = i + 1) {
         let o = F.onsets[i];
-        let age = o.x * (0.35 + 0.65 * F.look.x);
+        let age = o.x;
         if (age > 4.5) { continue; }
         // 生まれる場所は音の高さで決まる: 低い音は中心、高い音ほど外。
         let turn = TAU * (s.x + o.z * (1.5 + 2.0 * s.y)) + 0.10 * t;

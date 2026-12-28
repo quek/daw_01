@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::launcher::{CellIndex, CellSlice, SessionCells};
 use super::ranges::CoverIndex;
-use crate::model::{AutomationClip, AutomationLane, AutomationTarget, ModRouting, SessionAutomationClip, TrackBuiltinParam};
+use crate::model::{AutomationClip, AutomationLane, AutomationTarget, ClipContent, ContentId, ModRouting, SessionAutomationClip, TrackBuiltinParam};
 
 /// lane / routing を束ねる単位。RT は「device の param 全部」「chain の gain / pan」のように、この単位で引く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -198,6 +198,12 @@ impl<'a> LaneView<'a> {
     #[must_use]
     pub fn arrangement_clip(self, beat: f64) -> Option<&'a AutomationClip> {
         self.cover.first_covering(beat).and_then(|i| self.lane.clips.get(i))
+    }
+
+    /// アレンジの線の、`beat` での値。
+    #[must_use]
+    pub fn arrangement_value(self, contents: &HashMap<ContentId, ClipContent>, beat: f64) -> f64 {
+        crate::automation::lane_value_in_clip(self.lane, self.arrangement_clip(beat), contents, beat)
     }
 
     /// `clip.id` のセル (`session_clips.iter().find(..)` と同じもの)。

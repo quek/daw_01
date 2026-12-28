@@ -372,7 +372,7 @@ impl LauncherRuntime {
         self.inbox.clear();
     }
 
-    /// **全行を即座に無音へ落とし、予定を全部捨てる。**
+    /// **音を出す行 (トラックの行) を即座に無音へ落とし、予定を全部捨てる。**
     ///
     /// 書き出しの tail 区間 (`playhead >= write_end`) で使う。走査は減衰を測るために
     /// 曲末を越えて 10 秒まで続くが、ループするセルは曲末と無関係に鳴り続けるので、
@@ -382,10 +382,13 @@ impl LauncherRuntime {
     ///
     /// `queue_all(Stop)` ではなくここで直接畳むのは、予約はグローバル量子化の
     /// 境界まで待つ = tail の途中まで鳴り続けてしまうため。
-    pub fn silence_all(&mut self) {
+    ///
+    /// オートメーションの行は走らせたままにする: 音を出さないので減衰の判定を妨げず、落とすと値がレーンの既定値 (つまみの
+    /// 値) へ跳んで、減衰だけが別の音量や別の深さになる。
+    pub fn silence_tracks(&mut self) {
         self.inbox.clear();
         self.disarm_scene();
-        for row in &mut self.rows {
+        for row in self.rows.iter_mut().filter(|r| r.key.lane_id == 0) {
             row.phase = RowPhase::Silent;
             row.queued = None;
             row.follow_clip_id = 0;

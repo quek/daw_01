@@ -24,21 +24,31 @@
 //! 「どこから再生しても同じ位相」が近似ではなく厳密に成立する。ここで独自に
 //! `playhead_beats += frames * bpm / (60·SR)` と進めると、その一致が壊れる。
 //!
+//! # 1 buffer の順番
+//!
+//! [`ModTickRunner::mark_at`] (buffer 頭の拍とテンポ) → `LauncherRuntime::update` (どのセルが鳴るか) →
+//! [`ModTickRunner::run_buffer`] (刻み)。変調のつまみと深さのレーンはランチャーのセルが鳴らすこともあるので、行の
+//! 供給元が決まってから刻みを評価する。供給元は buffer 頭の拍とテンポだけで決まるので、この順番に輪は無い。
+//!
 //! RT 安全: 確保・ロック・I/O 無し。`ModSourceKind` を clone しない
 //! (`MsegConfig.points` / `StepsConfig.values` が `Vec` なので clone は heap 確保)。
 
 use std::sync::Arc;
 
-use common::mod_graph::{LaneParam, ModPhaseTable, ModPlan, ModRuntime, PhaseMark, TempoSource, TickCtx};
-use common::song_index::{ParamStore, SongIndex};
+use common::mod_graph::{LaneSlot, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, Reseed, TempoSource, TickCtx};
+use common::song_index::SongIndex;
 
 /// 制御グリッドの刻み幅 (サンプル)。定義の SSoT は `common::mod_graph` で、
 /// ここは daw_audio 側の再公開 (`crate::automation` の automation サブバッファ刻みが
 /// これを引く — automation の段と変調の段は **同じ格子でなければならない**)。
 pub use common::mod_graph::MOD_TICK_FRAMES;
 use common::mod_plane::{ModPlane, ModTickPlane, ModTickPlaneRef};
-use common::model::{AutomationTarget, ModParam, Song};
+use common::model::{AutomationTarget, ModParam, ParamStoreAt, Song};
 
+use crate::graph::follower::FollowerHist;
+use crate::launcher::render::{lane_value, phase_at_frame};
+use crate::launcher::{RowPhase, RowSourceTable};
+use crate::mixer::TrackScratch;
 use crate::mod_plan_publish::ModPlanDelivery;
 
 /// 1 buffer で踏みうる刻みの上限 (`MAX_FRAMES / MOD_TICK_FRAMES` + 前後の端数 2)。
@@ -171,7 +181,7 @@ fn moving_followers(plan: &ModPlan) -> impl Iterator<Item = u16> + '_ {
     plan.nodes.iter().enumerate().filter_map(|(slot, node)| {
         let s = u16::try_from(slot).ok()?;
         let by_edge = node.in_edges.iter().any(|e| FOLLOWER_PARAMS.contains(&e.param));
-        let by_lane = plan.lane_params.iter().any(|l| l.slot == s && FOLLOWER_PARAMS.contains(&l.param));
+        let by_lane = plan.lanes.iter().any(|l| matches!(l.to, LaneSlot::Param { slot, param } if slot == s && FOLLOWER_PARAMS.contains(&param)));
         (by_edge || by_lane).then_some(s)
     })
 }
@@ -224,6 +234,8 @@ pub struct ModTickRunner {
     pub plan: Arc<ModPlan>,
     /// 積分 tier の位相表 (off-thread build)。無ければ閉形式シードに倒れる。
     pub table: Option<Arc<ModPhaseTable>>,
+    /// 走行中に届いた位相表に、まだ位相を合わせていない ([`Self::set_table`])。
+    table_arrived: bool,
     /// 位相 / 値 / base を持つ RT 状態 (plan と対で差し替える)。
     pub rt: ModRuntime,
 
@@ -264,6 +276,7 @@ impl ModTickRunner {
         Self {
             plan,
             table: None,
+            table_arrived: false,
             rt: ModRuntime::default(),
             first_tick: i64::MIN,
             marks: Vec::with_capacity(MAX_TICKS_PER_BUFFER),
@@ -279,29 +292,22 @@ impl ModTickRunner {
         }
     }
 
-    /// 絶対サンプル位置 `sample` の拍 (直前の [`Self::run_buffer`] が評価した刻みの範囲内)。
-    /// 刻み境界の mark から刻み内は bpm 一定で線形に進める (`next_mark` と同じ規則)。
-    /// 範囲外 (評価していない刻み) は `None`。
+    /// 絶対サンプル位置 `sample` の transport。評価済みの刻みと、次に評価する刻みの中だけ解ける (外と、着地する前は
+    /// `None` = [`Self::locate`] が要る)。刻みの中は bpm 一定で進める (`next_mark` と同じ規則)。
     ///
-    /// engine は **buffer 末の拍** をこれで取り、 次 buffer の `locate` (plan 差し替え直後の
+    /// buffer の頭は、前の buffer が評価し終えているか、次に評価する刻みそのものなので、その buffer の刻みを評価する前に
+    /// 決まる。engine は **buffer 末の拍** もこれで取り、 次 buffer の `locate` (plan 差し替え直後の
     /// 張り直し) の起点に使う。 buffer 頭の拍をそのまま起点にすると、 再生中に LoadSong が
     /// 来るたびに拍が 1 buffer ぶん遅れて累積した (再生中に変調器を編集すると音が遅れる)。
     #[must_use]
-    pub fn beat_at_sample(&self, sample: u64, sample_rate: u32) -> Option<f64> {
+    pub fn mark_at(&self, sample: u64, sample_rate: u32) -> Option<PhaseMark> {
         if self.first_tick == i64::MIN {
             return None;
         }
-        let k = tick_of(sample);
-        let i = usize::try_from(k - self.first_tick).ok()?;
-        let mark = if i < self.marks.len() {
-            self.marks[i]
-        } else if i == self.marks.len() {
-            self.next_mark
-        } else {
-            return None;
-        };
-        let rem = (sample % u64::from(MOD_TICK_FRAMES)) as f64;
-        Some(mark.beat + rem / f64::from(sample_rate.max(1)) * mark.bpm / 60.0)
+        let i = usize::try_from(tick_of(sample) - self.first_tick).ok()?;
+        let mark = if i == self.marks.len() { self.next_mark } else { *self.marks.get(i)? };
+        let rem = (sample % u64::from(MOD_TICK_FRAMES)) as f64 / f64::from(sample_rate.max(1));
+        Some(PhaseMark { beat: mark.beat + rem * mark.bpm / 60.0, secs: mark.secs + rem, bpm: mark.bpm })
     }
 
     /// 値面に載せる slot 数 (= plan の node 数)。
@@ -339,16 +345,13 @@ impl ModTickRunner {
 
     /// 位相表を差し替える (旧表を返す — 呼び出し側が recycle する)。
     ///
-    /// **差し替えたら走行を張り直す。** 表は off-thread で数十万刻みを回して作るので、
-    /// 曲を開いた直後や Hz を動かした直後は「表が届く前に再生が始まる」。その間
-    /// [`common::mod_graph::locate`] は表無しで閉形式シードに倒れるので、表が届いても
-    /// 張り直さないと **積分 tier がシークするまで別の位相で鳴り続ける**
-    /// (= 聴いた音と書き出しが一致しない)。
+    /// **走行中なら、次の刻みから新しい表の位相に合わせる** (拍と、音に依るソースの位相は続きのまま)。表は off-thread で
+    /// 数十万刻みを回して作るので、曲を開いた直後や Hz を動かした直後は「表が届く前に再生が始まる」。その間
+    /// [`common::mod_graph::locate`] は表無しで閉形式シードに倒れるので、合わせないと **積分 tier がシークするまで別の
+    /// 位相で鳴り続ける** (= 聴いた音と書き出しが一致しない)。
     pub fn set_table(&mut self, table: Option<Arc<ModPhaseTable>>) -> Option<Arc<ModPhaseTable>> {
         let prev = std::mem::replace(&mut self.table, table);
-        if self.plan.needs_integration() {
-            self.first_tick = i64::MIN;
-        }
+        self.table_arrived = self.first_tick != i64::MIN;
         prev
     }
 
@@ -370,10 +373,13 @@ impl ModTickRunner {
             &self.plan,
             &mut self.rt,
             self.table.as_deref(),
-            tempo,
+            song,
+            index,
             sample_rate,
             k,
+            Reseed::All,
         );
+        self.table_arrived = false;
         let bpm = f64::from(tempo.base_at(boundary_beat)).max(1.0);
         self.first_tick = k;
         self.marks.clear();
@@ -387,10 +393,7 @@ impl ModTickRunner {
         };
     }
 
-    /// この buffer が踏む刻みを全部評価し、値面と区間割りを作る。
-    ///
-    /// `follower_env(plan_slot)` は envelope follower の直近値 (engine ring)。
-    /// 戻り値は **buffer 頭**の transport (`beat` / `bpm`) — 以降の描画はこれを使う。
+    /// この buffer が踏む刻みを全部評価し、値面と区間割りを作る。`rows` はこの buffer の行の供給元。
     ///
     /// RT 安全: 事前確保済みの器への書き込みのみ。
     #[allow(clippy::too_many_arguments)]
@@ -399,13 +402,12 @@ impl ModTickRunner {
         song: &Song,
         // `song` と同じ snapshot の索引 (刻みごとに lane / routing を探さない)。
         index: &SongIndex,
+        rows: &RowSourceTable,
         start_sample: u64,
         frames: u32,
         sample_rate: u32,
-        mut follower_env: impl FnMut(u16, i64) -> f32,
-        // r.md #117: `Note` 起点の slot の最新ノートの起点 (無ければ None = 開始値)。
-        mut note_anchor: impl FnMut(u16) -> Option<common::mod_graph::NoteAnchor>,
-    ) -> PhaseMark {
+        inputs: TickInputs<'_>,
+    ) {
         let k0 = tick_of(start_sample);
         if self.first_tick == i64::MIN || k0 < self.first_tick {
             // 走行が途切れている (install 直後 / 巻き戻し)。次の評価から張り直す。
@@ -430,6 +432,20 @@ impl ModTickRunner {
             }
         }
 
+        if std::mem::take(&mut self.table_arrived) && self.plan.needs_table() {
+            let next = self.first_tick + self.marks.len() as i64;
+            common::mod_graph::locate(
+                &self.plan,
+                &mut self.rt,
+                self.table.as_deref(),
+                song,
+                index,
+                sample_rate,
+                next,
+                Reseed::KeepAudio,
+            );
+        }
+
         let dt = dt_secs(sample_rate);
         let tempo = TempoSource::new(song, index.song_store(song));
         // buffer 末の frame が乗る刻み **+1** まで評価する。最後の区間も両端の値が
@@ -437,39 +453,34 @@ impl ModTickRunner {
         // live と書き出しで音が変わる)。
         let last = u64::from(frames.saturating_sub(1));
         let k_end = tick_of(start_sample + last) + 1;
+        #[allow(clippy::cast_possible_truncation)]
+        let rem = (start_sample % u64::from(MOD_TICK_FRAMES)) as u32;
         while self.first_tick + self.marks.len() as i64 <= k_end
             && self.marks.len() < MAX_TICKS_PER_BUFFER
         {
             let k = self.first_tick + self.marks.len() as i64;
-            self.eval_tick(song, index, tempo, k, dt, &mut follower_env, &mut note_anchor);
+            let beat = self.next_mark.beat;
+            #[allow(clippy::cast_possible_truncation)]
+            let before = self.marks.len().saturating_sub(1) as u32 * MOD_TICK_FRAMES;
+            let lanes = LaneClock {
+                song,
+                index,
+                rows,
+                beat,
+                prev_frame: before.saturating_sub(rem),
+                // 張り直した直後の最初の刻みは、その刻み自身で引く。
+                prev_beat: self.marks.last().map_or(beat, |m| m.beat),
+            };
+            self.eval_tick(tempo, lanes, inputs, k, dt);
         }
 
-        #[allow(clippy::cast_possible_truncation)]
-        let rem = (start_sample % u64::from(MOD_TICK_FRAMES)) as u32;
         self.plane.set_lead(MOD_TICK_FRAMES - rem);
         self.plane.set_first_sample(start_sample);
         self.build_spans(frames, MOD_TICK_FRAMES - rem);
-
-        let head = self.marks.first().copied().unwrap_or(self.next_mark);
-        PhaseMark {
-            beat: head.beat + f64::from(rem) / f64::from(sample_rate.max(1)) * head.bpm / 60.0,
-            secs: start_sample as f64 / f64::from(sample_rate.max(1)),
-            bpm: head.bpm,
-        }
     }
 
     /// 1 刻み評価して行を積む。
-    #[allow(clippy::too_many_arguments)]
-    fn eval_tick(
-        &mut self,
-        song: &Song,
-        index: &SongIndex,
-        tempo: TempoSource<'_>,
-        k: i64,
-        dt: f64,
-        follower_env: &mut impl FnMut(u16, i64) -> f32,
-        note_anchor: &mut impl FnMut(u16) -> Option<common::mod_graph::NoteAnchor>,
-    ) {
+    fn eval_tick(&mut self, tempo: TempoSource<'_>, lanes: LaneClock<'_>, inputs: TickInputs<'_>, k: i64, dt: f64) {
         // envelope follower の出力を先に書く (`tick` は引数で取らない —
         // plan の slot 順と `Song::mod_sources` の位置順の取り違えを防ぐため)。
         // 上限を超えるソースにも書く — 値面には載らないが、`tick` の入力辺として
@@ -480,26 +491,12 @@ impl ModTickRunner {
         let env_tick = k - crate::graph::follower::FOLLOWER_LAG_TICKS;
         for slot in 0..self.plan.nodes.len() {
             let Ok(s) = u16::try_from(slot) else { continue };
-            self.rt.set_follower(s, follower_env(s, env_tick));
+            self.rt.set_follower(s, inputs.follower_env(s, env_tick));
             // r.md #117: ノート起点の slot だけ最新ノートを写す (他は None のまま = 使われない)。
-            if self.plan.nodes[slot].retrigger == common::model::RetriggerMode::Note {
-                self.rt.set_note_anchor(s, note_anchor(s));
+            let node = &self.plan.nodes[slot];
+            if node.retrigger == common::model::RetriggerMode::Note {
+                self.rt.set_note_anchor(s, inputs.latest_note(node.owner_track_index));
             }
-        }
-        // automation lane が base を上書きする param を解決する (r.md #89 Q4)。
-        for i in 0..self.plan.lane_params.len() {
-            let lp = self.plan.lane_params[i];
-            let plain = lane_base(song, index, &self.plan, lp, self.next_mark.beat);
-            self.rt.set_base(lp.slot, lp.param, plain);
-        }
-        // r.md #89 Q9: 深さの automation lane も同じ刻みで解決する。
-        for i in 0..self.plan.depth_groups.len() {
-            let g = &self.plan.depth_groups[i];
-            let Some(store) = g.lane else {
-                continue;
-            };
-            let plain = depth_lane_base(song, index.store(song, store), g.routing_id, g.base_depth, self.next_mark.beat);
-            self.rt.set_depth_base(i, plain);
         }
         let mark = self.next_mark;
         common::mod_graph::tick(
@@ -514,6 +511,7 @@ impl ModTickRunner {
                 dt_secs: dt,
                 tick_index: k,
             },
+            |at, target| lanes.value(at, target),
         );
         self.row.clear();
         for slot in 0..self.n_slots() {
@@ -575,17 +573,8 @@ impl ModTickRunner {
         self.plane.as_ref().with_nodes(&self.plan.nodes)
     }
 
-    /// **まだ着地していない** (= `locate` を呼ばずに走らせてはいけない)。
-    ///
-    /// `install` 直後はこれが `true` で、`next_mark` が既定値 (bpm 0) のまま。
-    /// 呼び出し側は最初の buffer で必ず [`Self::locate`] を通すこと。
-    #[must_use]
-    pub fn needs_locate(&self) -> bool {
-        self.first_tick == i64::MIN
-    }
-
-    /// 次の buffer で [`Self::locate`] を通させる (r.md #147: テンポが替わって再生位置の sample を
-    /// 引き直したとき — 刻みの連番が跳ぶので、続きから進めてはいけない)。
+    /// 次の buffer で [`Self::locate`] を通させる (続きから進めてはいけないとき: 刻みの連番が跳んだ / 評価済みの刻みが
+    /// 今の曲と合わない)。
     pub fn request_locate(&mut self) {
         self.first_tick = i64::MIN;
     }
@@ -673,43 +662,108 @@ pub fn dt_secs(sample_rate: u32) -> f64 {
     f64::from(MOD_TICK_FRAMES) / f64::from(sample_rate.max(1))
 }
 
-/// `ModPlan::lane_params` の 1 件を automation lane から解決する。
-///
-/// 置き場は「そのソースの帰属トラック」(`MASTER_TRACK_ID` なら `song_lanes`) で、plan の構築時 (off-RT) に
-/// 位置へ解いてある ([`common::mod_graph::LaneParam::store`]、刻みごとに track を id で探さない)。
-fn lane_base(song: &Song, index: &SongIndex, plan: &ModPlan, lp: LaneParam, beat: f64) -> f64 {
-    let LaneParam { slot, param, store } = lp;
-    let Some(&source_id) = plan.slot_ids.get(usize::from(slot)) else {
-        return 0.0;
-    };
-    let target = AutomationTarget::ModSourceParam { source_id, param };
-    match index.store(song, store).enabled_lane(&target) {
-        Some(v) => common::automation::lane_value_in_clip(v.lane, v.arrangement_clip(beat), &song.clip_contents, beat),
-        None => fallback_base(plan, slot, param),
+/// 刻みが読む、描画側の状態 (live と書き出しで同じ引き方をする)。
+#[derive(Clone, Copy, Default)]
+pub struct TickInputs<'a> {
+    /// envelope follower の刻みごとの値 (`Schedule::follower_hists`)。
+    pub follower_hists: &'a [FollowerHist],
+    /// plan slot → [`Self::follower_hists`] の添字 ([`FollowerMaps::env_of_slot`])。
+    pub env_of_slot: &'a [u16],
+    /// トラックの並びの描画の状態。
+    pub scratch: &'a [TrackScratch],
+}
+
+impl TickInputs<'_> {
+    /// envelope follower の、刻み `tick` の値。`tick` には `ModRuntime::set_follower` でしか渡らない (plan の slot 順と
+    /// `Song::mod_sources` の位置順の取り違えを型で防ぐ設計) ので、plan の slot で引く。
+    fn follower_env(self, slot: u16, tick: i64) -> f32 {
+        let at = self.env_of_slot.get(usize::from(slot)).filter(|&&i| i != u16::MAX);
+        at.and_then(|&i| self.follower_hists.get(usize::from(i))).map_or(0.0, |f| f.env_at_tick(tick))
+    }
+
+    /// r.md #117: `Note` 起点のソースの最新ノート = 帰属トラック `owner` の device chain 入力で最後に鳴った note-on
+    /// (無ければ `None` = 開始値)。
+    fn latest_note(self, owner: Option<u32>) -> Option<NoteAnchor> {
+        self.scratch.get(owner? as usize)?.state.latest_note
     }
 }
 
-/// `ModRoutingDepth` の automation lane を解決する (r.md #89 Q9)。
-/// 置き場は **その変調が置かれている所** (`Song::mod_routing_owner`) を plan が位置へ解いたもの。
-fn depth_lane_base(song: &Song, store: ParamStore<'_>, routing_id: u32, base: f32, beat: f64) -> f32 {
-    let target = AutomationTarget::ModRoutingDepth { routing_id };
-    match store.enabled_lane(&target) {
-        #[allow(clippy::cast_possible_truncation)]
-        Some(v) => common::automation::lane_value_in_clip(v.lane, v.arrangement_clip(beat), &song.clip_contents, beat) as f32,
-        None => base,
-    }
+/// 1 刻みで automation lane を引く位置。
+#[derive(Clone, Copy)]
+struct LaneClock<'a> {
+    song: &'a Song,
+    index: &'a SongIndex,
+    rows: &'a RowSourceTable,
+    /// この刻みの拍 (アレンジの行)。
+    beat: f64,
+    /// 1 つ前の刻みの buffer 内 frame と拍 (ランチャーの行)。
+    prev_frame: u32,
+    prev_beat: f64,
 }
 
-/// lane が無い / 引けないときの base (plan が焼いた変調前の値)。
-fn fallback_base(plan: &ModPlan, slot: u16, param: ModParam) -> f64 {
-    plan.nodes
-        .get(usize::from(slot))
-        .map_or(0.0, |n| n.base[param.index()])
+impl LaneClock<'_> {
+    /// 置き場 `at` の `target` のレーンの、この刻みの値 (有効なレーンが無ければ `None`)。
+    ///
+    /// **ランチャーの行は 1 刻み前の位置で引く。** 刻みは buffer の末尾の先まで評価するが、そこで別のセルへ替わるかは次の
+    /// buffer にならないと決まらない。この刻みの位置で引くと、替わり目が buffer の切れ目に重なったかどうかで値が変わり、
+    /// 積分した位相が live と書き出しでずれたまま残る。1 つ前の刻みはどう切っても今の buffer の中にある。
+    fn value(self, at: ParamStoreAt, target: &AutomationTarget) -> Option<f64> {
+        let view = self.index.store(self.song, at).enabled_lane(target)?;
+        let phase = phase_at_frame(self.rows.store_rows(at).lane(view.pos), self.prev_frame);
+        let beat = match phase {
+            RowPhase::Arranger | RowPhase::Silent => self.beat,
+            // 張り直した直後の刻みの境界は、撃った拍より手前にありうる。
+            RowPhase::Cell { launch_beat, .. } => self.prev_beat.max(launch_beat),
+        };
+        Some(lane_value(view, &self.song.clip_contents, phase, beat))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::tests::{curve_clip, lfo};
+    use crate::launcher::LauncherRuntime;
+    use crate::launcher::runtime::BufferSpan;
+    use common::model::{
+        AutomationLane, FollowAction, FollowActionKind, LaunchQuantize, LaunchSettings, ModRouting, Polarity, RowPlayback,
+        SessionAutomationClip, Track,
+    };
+
+    const SR: u32 = 48_000;
+
+    /// `song` の頭に着地した走行体 (位相表つき)。
+    fn runner(song: &Song, index: &SongIndex) -> ModTickRunner {
+        let plan = Arc::new(common::mod_graph::build_plan(song, 1, |beat| beat * 60.0 / f64::from(song.bpm)));
+        let table = Arc::new(common::mod_graph::ModPhaseTable::build(&plan, &common::mod_graph::PhaseInputs::of(&plan, song, SR), 4.0));
+        let mut r = ModTickRunner::new();
+        r.install(ModPlanDelivery::new(plan));
+        r.set_table(Some(table));
+        r.locate(song, index, 0, 0.0, SR);
+        r
+    }
+
+    /// engine / 書き出しと同じ順番で `chunks` の buffer を `at` から回し、ソース 1 の値を frame ごとに並べる。
+    fn play(r: &mut ModTickRunner, song: &Song, index: &SongIndex, mut at: u64, chunks: &[u32]) -> Vec<f32> {
+        let mut launcher = LauncherRuntime::for_song(song);
+        let mut out = Vec::new();
+        for &n in chunks {
+            let head = r.mark_at(at, SR).expect("続きの位置");
+            #[allow(clippy::cast_possible_truncation)]
+            let span = BufferSpan::new(head.beat, head.bpm as f32, SR, n);
+            let rows = launcher.update(song, index, span, LaunchQuantize::Off, true);
+            r.run_buffer(song, index, rows, at, n, SR, TickInputs::default());
+            out.extend((0..n).map(|f| r.plane().scalar_at_frame(1, f)));
+            at += u64::from(n);
+        }
+        out
+    }
+
+    /// 曲の頭から `chunks` の buffer を回す。
+    fn walk(song: &Song, chunks: &[u32]) -> Vec<f32> {
+        let index = SongIndex::build(song);
+        play(&mut runner(song, &index), song, &index, 0, chunks)
+    }
 
     /// **live (可変 buffer 長) と書き出し (1024 固定) が同じ刻み列を踏む。**
     /// これが崩れると、同じ曲でも変調の段差の位置が再生と書き出しで違う
@@ -737,28 +791,6 @@ mod tests {
     /// ここが必ずずれる — 「聴いた通りに書き出される」の担保はこの 1 本。
     #[test]
     fn buffer_の切り方を変えても同じ位置で同じ値になる() {
-        use common::model::{
-            LfoConfig, LfoShape, ModRate, ModRouting, ModSource, ModSourceKind, Polarity,
-            RetriggerMode, Track,
-        };
-
-        let lfo = |id: u32, hz: f32| ModSource {
-            id,
-            owner_track_id: 1,
-            color: [0.0; 3],
-            kind: ModSourceKind::Lfo(LfoConfig {
-                shape: LfoShape::SawUp,
-                rate: ModRate {
-                    mode: common::model::ModRateMode::Free,
-                    hz,
-                    ..ModRate::default()
-                },
-                phase: 0.0,
-                retrigger: RetriggerMode::FreeRun,
-                ..LfoConfig::default()
-            }),
-            enabled: true,
-        };
         // 2 が 1 の「速さ」を変調する = 1 は積分 tier (閉形式では解けない)。
         let song = Song {
             tracks: vec![Track {
@@ -766,80 +798,197 @@ mod tests {
                 mod_routings: vec![ModRouting {
                     id: 1,
                     source_id: 2,
-                    target: AutomationTarget::ModSourceParam {
-                        source_id: 1,
-                        param: ModParam::Rate,
-                    },
+                    target: AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate },
                     depth: 0.3,
                     polarity: Polarity::Bipolar,
                     enabled: true,
                 }],
                 ..Default::default()
             }],
-            mod_sources: vec![lfo(1, 2.0), lfo(2, 0.25)],
+            mod_sources: vec![lfo(1, 1, 2.0), lfo(2, 1, 0.25)],
             ..Default::default()
         };
 
-        let sr = 48_000u32;
-        let index = SongIndex::build(&song);
-        let run = |chunks: &[u32]| -> Vec<(u64, f32)> {
-            let plan = Arc::new(common::mod_graph::build_plan(&song, 1, |_| 0.0));
-            let table = Arc::new(common::mod_graph::ModPhaseTable::build(&plan, &song, sr, 4.0));
-            let mut r = ModTickRunner::new();
-            r.install(ModPlanDelivery::new(plan));
-            r.set_table(Some(table));
-            r.locate(&song, &index, 0, 0.0, sr);
-            let mut out = Vec::new();
-            let mut at = 0u64;
-            for &n in chunks {
-                r.run_buffer(&song, &index, at, n, sr, |_, _| 0.0, |_| None);
-                // buffer 内の各 frame の値を絶対サンプル位置つきで記録する。
-                let plane = r.plane();
-                for f in 0..n {
-                    out.push((at + u64::from(f), plane.scalar_at_frame(1, f)));
-                }
-                at += u64::from(n);
-            }
-            out
-        };
-
         // 書き出し (1024 固定) と live (可変長) が同じ区間を描く。
-        let export = run(&[1024, 1024, 1024]);
-        let live = run(&[480, 544, 512, 1024, 512]);
-        // buffer 末の拍 (`beat_at_sample`) は次 buffer の頭の拍と一致する = plan を差し替えて
-        // `locate` し直しても拍軸が 1 buffer 遅れない (再生中の編集で音が遅れる退行の回帰)。
+        let export = walk(&song, &[1024, 1024, 1024]);
+        let live = walk(&song, &[480, 544, 512, 1024, 512]);
+        assert_same(&export, &live);
+        // plan を差し替えたら、buffer 末の拍で `locate` し直す。次の buffer の頭が同じ拍でないと、再生中に編集するたびに
+        // 拍軸が 1 buffer ずつ遅れる (音が遅れる退行の回帰)。
         {
-            let plan = Arc::new(common::mod_graph::build_plan(&song, 1, |_| 0.0));
-            let mut r = ModTickRunner::new();
-            r.install(ModPlanDelivery::new(Arc::clone(&plan)));
-            r.locate(&song, &index, 0, 0.0, sr);
-            let _ = r.run_buffer(&song, &index, 0, 480, sr, |_, _| 0.0, |_| None);
-            let end_beat = r.beat_at_sample(480, sr).expect("buffer 末は評価済み");
-            let head2 = r.run_buffer(&song, &index, 480, 544, sr, |_, _| 0.0, |_| None);
-            assert!((end_beat - head2.beat).abs() < 1e-9, "{end_beat} vs {}", head2.beat);
-            // plan 差し替え → buffer 末の拍で locate → 次の頭も同じ拍。
-            r.install(ModPlanDelivery::new(plan));
-            let end2 = end_beat + 544.0 / f64::from(sr) * 120.0 / 60.0;
-            r.locate(&song, &index, 1024, end2, sr);
-            let head3 = r.run_buffer(&song, &index, 1024, 512, sr, |_, _| 0.0, |_| None);
-            assert!((head3.beat - end2).abs() < 1e-9, "{} vs {end2}", head3.beat);
-        }
-        assert_eq!(export.len(), live.len());
-        for (a, b) in export.iter().zip(live.iter()) {
-            assert_eq!(a.0, b.0, "同じサンプル位置を比べている");
-            assert_eq!(
-                a.1, b.1,
-                "sample {} で値が違う (export={} live={})",
-                a.0, a.1, b.1
-            );
+            let index = SongIndex::build(&song);
+            let mut r = runner(&song, &index);
+            r.run_buffer(&song, &index, &RowSourceTable::default(), 0, 480, SR, TickInputs::default());
+            let end = r.mark_at(480, SR).expect("buffer 末は評価済み").beat;
+            assert!((end - 480.0 / f64::from(SR) * 2.0).abs() < 1e-9, "120 BPM の 480 サンプル: {end}");
+            r.install(ModPlanDelivery::new(Arc::clone(&r.plan)));
+            assert_eq!(r.mark_at(480, SR), None, "着地するまでは解けない");
+            r.locate(&song, &index, 480, end, SR);
+            let head = r.mark_at(480, SR).expect("着地した刻み").beat;
+            assert!((head - end).abs() < 1e-9, "{head} vs {end}");
         }
         // 全部 0 の自明一致ではない (LFO が実際に動いている)。
-        let lo = export.iter().fold(f32::MAX, |a, (_, v)| a.min(*v));
-        let hi = export.iter().fold(f32::MIN, |a, (_, v)| a.max(*v));
+        let lo = export.iter().fold(f32::MAX, |a, v| a.min(*v));
+        let hi = export.iter().fold(f32::MIN, |a, v| a.max(*v));
         assert!(hi - lo > 1e-3, "LFO が動いていない: lo={lo} hi={hi}");
         // **rate が変調されている**ことの確認 — 未変調なら 2Hz なので 3072 サンプル
         // (64ms) で 0.128 まで進むはず。変調で実効 Hz が下がっているので届かない。
         assert!(hi < 0.1, "rate 変調が効いていない (未変調の閉形式のまま): hi={hi}");
+    }
+
+    /// シークした後の位相は、曲の頭から通しで再生したときと同じ。速さと深さのカーブがある所へ跳んでも、直前に居た所の値を
+    /// 引きずらない。
+    #[test]
+    fn シークしても通しの再生と同じ位相になる() {
+        let mut song = Song {
+            tracks: vec![Track {
+                id: 1,
+                mod_routings: vec![ModRouting {
+                    id: 1,
+                    source_id: 2,
+                    target: AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate },
+                    depth: 0.0,
+                    polarity: Polarity::Bipolar,
+                    enabled: true,
+                }],
+                ..Default::default()
+            }],
+            mod_sources: vec![lfo(1, 1, 2.0), lfo(2, 1, 0.7)],
+            ..Default::default()
+        };
+        // 起点は曲頭ではなく拍で決まる。
+        let common::model::ModSourceKind::Lfo(c) = &mut song.mod_sources[0].kind else { panic!("LFO") };
+        c.retrigger = common::model::RetriggerMode::FromBeat { anchor_beat: 4.3 };
+        // 4 秒かけて、速さが 1 → 9 Hz、速さに掛けた変調の深さが 0.2 → 0 へ動く。
+        for (target, from, to) in [
+            (AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 1.0, 9.0),
+            (AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.2, 0.0),
+        ] {
+            let mut lane = AutomationLane::new(target, 0.0);
+            lane.clips.push(curve_clip(&mut song, 1, 8.0, &[(0.0, from), (8.0, to)]));
+            song.push_lane(1, lane);
+        }
+        let index = SongIndex::build(&song);
+        let whole = walk(&song, &[1024; 180]);
+        // 曲頭の位相は、速さが動かない (位相表に載らない) ときと同じ。
+        let mut still = song.clone();
+        still.tracks[0].mod_routings.clear();
+        still.tracks[0].automation_lanes.clear();
+        let off = (whole[0] - walk(&still, &[64])[0]).abs();
+        assert!(off < 1e-4, "曲頭: 速さが動かないときとの差 {off}");
+        let mut r = runner(&song, &index);
+        for at in [150_000_u32, 70_001, 20_000, 120_064] {
+            r.locate(&song, &index, u64::from(at), f64::from(at) / f64::from(SR) * 2.0, SR);
+            let got = play(&mut r, &song, &index, u64::from(at), &[700, 1024]);
+            let want = &whole[at as usize..][..got.len()];
+            let off = got.iter().zip(want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off < 1e-4, "{at} サンプル目へのシーク: 通しの再生との差 {off}");
+        }
+    }
+
+    /// 再生中に位相表だけが届いても、音に依る LFO は跳ばず、続きから進む。
+    #[test]
+    fn 位相表が届いても音に依るlfoは跳ばない() {
+        let rate_of = |id, source_id, target_id| ModRouting {
+            id,
+            source_id,
+            target: AutomationTarget::ModSourceParam { source_id: target_id, param: ModParam::Rate },
+            depth: 0.1,
+            polarity: Polarity::Bipolar,
+            enabled: true,
+        };
+        let mut note = lfo(4, 1, 2.0);
+        let common::model::ModSourceKind::Lfo(c) = &mut note.kind else { panic!("LFO") };
+        c.retrigger = common::model::RetriggerMode::Note;
+        // LFO 1 はノート起点の LFO 4 が動かすので音に依る。LFO 2 は LFO 3 が動かすので位相表に載る。
+        let song = Song {
+            tracks: vec![Track { id: 1, mod_routings: vec![rate_of(1, 4, 1), rate_of(2, 3, 2)], ..Default::default() }],
+            mod_sources: vec![lfo(1, 1, 2.0), lfo(2, 1, 1.0), lfo(3, 1, 0.7), note],
+            ..Default::default()
+        };
+        let index = SongIndex::build(&song);
+        let want = walk(&song, &[700; 80]);
+        let mut r = runner(&song, &index);
+        assert!(r.plan.needs_table(), "前提: 位相表に載る LFO もある");
+        let mut got = play(&mut r, &song, &index, 0, &[700; 50]);
+        let table = r.table.clone();
+        r.set_table(table);
+        got.extend(play(&mut r, &song, &index, 35_000, &[700; 30]));
+        assert_same(&want, &got);
+    }
+
+    /// 前の計画の位相表が残っていても、位相表に載る LFO が無い計画のシークには使わない。
+    #[test]
+    fn 載る物の無い計画は古い位相表を使わない() {
+        let mut song = Song {
+            tracks: vec![Track {
+                id: 1,
+                mod_routings: vec![ModRouting {
+                    id: 1,
+                    source_id: 2,
+                    target: AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate },
+                    depth: 0.1,
+                    polarity: Polarity::Bipolar,
+                    enabled: true,
+                }],
+                ..Default::default()
+            }],
+            mod_sources: vec![lfo(1, 1, 2.0), lfo(2, 1, 0.7)],
+            ..Default::default()
+        };
+        let old = runner(&song, &SongIndex::build(&song)).table;
+        for source in &mut song.mod_sources {
+            let common::model::ModSourceKind::Lfo(c) = &mut source.kind else { panic!("LFO") };
+            c.rate.mode = common::model::ModRateMode::Sync;
+        }
+        let common::model::ModSourceKind::Lfo(c) = &mut song.mod_sources[1].kind else { panic!("LFO") };
+        c.retrigger = common::model::RetriggerMode::Note;
+        song.bpm = 60.0;
+        let index = SongIndex::build(&song);
+        let seek = |table: Option<Arc<ModPhaseTable>>| {
+            let mut r = runner(&song, &index);
+            r.set_table(table);
+            r.locate(&song, &index, 96_000, 2.0, SR);
+            play(&mut r, &song, &index, 96_000, &[512])
+        };
+        assert_same(&seek(None), &seek(old));
+    }
+
+    fn assert_same(want: &[f32], got: &[f32]) {
+        assert_eq!(want.len(), got.len());
+        let at = want.iter().zip(got).position(|(a, b)| a != b);
+        assert_eq!(at.map(|i| (i, want[i], got[i])), None, "(sample, 1024 固定, 切り方を変えた方)");
+    }
+
+    /// セルが次のセルへ替わる所が buffer のどこに落ちても、変調は同じ値になる。刻みは buffer の末尾の先まで評価するので、
+    /// その刻みの位置でセルを引くと、末尾のすぐ先で替わる切り方だけ 1 刻み遅れ、積分した位相がずれたまま残る。
+    #[test]
+    fn セルの替わり目が_buffer_のどこに落ちても同じ値になる() {
+        let mut song = Song {
+            tracks: vec![Track { id: 1, ..Default::default() }],
+            mod_sources: vec![lfo(1, 1, 2.0)],
+            ..Default::default()
+        };
+        // 1 Hz のセルを 1000 サンプル鳴らして、40 Hz のセルへ移る。
+        let mut lane = AutomationLane::new(AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 2.0);
+        for (clip_id, hz, samples) in [(1, 1.0, 1000.0), (2, 40.0, 1_000_000.0)] {
+            let scene_id = song.push_scene();
+            let clip = curve_clip(&mut song, clip_id, samples / f64::from(SR) * 2.0, &[(0.0, hz)]);
+            let follow = FollowAction { enabled: true, a: FollowActionKind::Next, ..FollowAction::default() };
+            let launch = LaunchSettings { follow, ..LaunchSettings::default() };
+            lane.put_session_clip(SessionAutomationClip { scene_id, clip, launch });
+        }
+        lane.launcher = RowPlayback::Launcher { clip_id: 1 };
+        song.push_lane(1, lane);
+        song.enforce_edit_invariants();
+
+        let export = walk(&song, &[1024, 1024, 1024]);
+        let hz = |from: usize, to: usize| (export[to] - export[from]) * SR as f32 / (to - from) as f32;
+        assert!((hz(100, 900) - 1.0).abs() < 0.05, "1 つ目のセル: {} Hz", hz(100, 900));
+        assert!((hz(1200, 2200) - 40.0).abs() < 0.5, "2 つ目のセル: {} Hz", hz(1200, 2200));
+        for first in (900..=1024).step_by(4) {
+            assert_same(&export, &walk(&song, &[first, 700, 700, 1672 - first]));
+        }
     }
 
     /// 区間割りは buffer 頭が刻みの途中でも、以降の境界が絶対位置に揃う。

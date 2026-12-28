@@ -130,8 +130,8 @@ fn 時間を動かしても残った拍の中身は変わらない() {
         ("[20, 28) を複製", |s| s.duplicate_time_range(20.0, 28.0), &[(8.0, 8.0), (22.0, 22.0), (30.0, 22.0), (38.0, 30.0), (56.0, 48.0)]),
         ("帯 1 を拍 32 へ複製", |s| s.duplicate_section(1, 32.0), &[(8.0, 8.0), (24.0, 24.0), (40.0, 8.0), (56.0, 40.0)]),
         ("帯 2 を拍 32 へ複製", |s| s.duplicate_section(2, 32.0), &[(8.0, 8.0), (38.0, 22.0), (56.0, 40.0)]),
-        ("[20, 28) をカットして貼り戻す", |s| s.cut_time_range(20.0, 28.0).and_then(|(copy, _)| s.paste_time_range(20.0, &copy, true)), &[(8.0, 8.0), (22.0, 22.0), (30.0, 30.0)]),
-        ("帯 2 をカットして貼り戻す", |s| s.cut_time_range(16.0, 32.0).and_then(|(copy, _)| s.paste_time_range(16.0, &copy, true)), &[(8.0, 8.0), (18.0, 18.0), (22.0, 22.0), (40.0, 40.0)]),
+        ("[20, 28) をカットして貼り戻す", |s| s.cut_time_range(20.0, 28.0).and_then(|(copy, _)| s.paste_time_range(20.0, &copy)), &[(8.0, 8.0), (22.0, 22.0), (30.0, 30.0)]),
+        ("帯 2 をカットして貼り戻す", |s| s.cut_time_range(16.0, 32.0).and_then(|(copy, _)| s.paste_time_range(16.0, &copy)), &[(8.0, 8.0), (18.0, 18.0), (22.0, 22.0), (40.0, 40.0)]),
         ("帯 1 を拍 16 へ", |s| s.move_section(1, 16.0), &[(8.0, 24.0), (24.0, 8.0), (40.0, 40.0), (56.0, 56.0)]),
         ("帯 3 を拍 16 へ", |s| s.move_section(3, 16.0), &[(8.0, 8.0), (24.0, 40.0), (40.0, 56.0), (56.0, 24.0)]),
     ];
@@ -245,7 +245,7 @@ fn 時間の境目が曲線の途中でも値は変わらない() {
     // 切って貼り戻せば、全部の拍が元のまま。
     let mut song = base.clone();
     let (copy, _) = song.cut_time_range(6.0, 17.25).expect("カット");
-    song.paste_time_range(6.0, &copy.sanitized().expect("写し"), true).expect("貼り付け");
+    song.paste_time_range(6.0, &copy.sanitized().expect("写し")).expect("貼り付け");
     beats().for_each(|beat| same("カットして貼り戻す", &song, beat, values(&base, beat)));
 }
 
@@ -256,7 +256,7 @@ fn 曲の頭に時間を差し込んでも調は頭から効く() {
     for (copied, want) in [(vec![], vec![key(0.0, 3)]), (vec![key(0.0, 5)], vec![key(0.0, 5), key(4.0, 3)])] {
         let mut song = Song { scale_changes: vec![key(0.0, 3)], ..Song::default() };
         let copy = TimeRangeCopy { span_beats: 4.0, scale_changes: copied, ..TimeRangeCopy::default() };
-        song.paste_time_range(0.0, &copy, true).unwrap();
+        song.paste_time_range(0.0, &copy).unwrap();
         assert_eq!(song.scale_changes, want);
     }
 }
@@ -347,6 +347,20 @@ fn 複製は写し元のクリップとリンクする() {
     assert_eq!([4.0, 8.0].map(content_at), [content_at(0.0); 2], "複製と、後ろの片");
 }
 
+/// 写した範囲の中へ貼っても、割れるノートが無ければ元と貼ったものはリンクしたまま。窓の外に隠れたノートは割れない。
+#[test]
+fn 隠れたノートだけが貼り先をまたぐならリンクは切れない() {
+    // (ノートの頭, 鳴るノートが割れるか)。クリップは中身の 2..8 を見る。拍 3 (中身の拍 5) へ全体を貼る。
+    for (note_at, splits) in [(0.0, false), (2.0, true)] {
+        let mut song = one_note_song(0.0, 6.0, 2.0, note_at, 6.0);
+        let copy = song.copy_time_range(0.0, 6.0).unwrap();
+        song.paste_time_range(3.0, &copy).unwrap();
+        let content_at = |beat: f64| song.tracks[0].clips.iter().find(|c| c.start_beat == beat).unwrap().content_id;
+        assert_eq!(content_at(0.0), content_at(9.0), "ノートの頭 {note_at}: 割れた片どうし");
+        assert_eq!(content_at(0.0) == content_at(3.0), !splits, "ノートの頭 {note_at}: 元と貼ったもの");
+    }
+}
+
 /// `at` から `len` 拍のノート 1 つを、窓 `offset` で見るクリップ 1 つの曲。
 fn one_note_song(clip_start: f64, clip_len: f64, offset: f64, at: f64, len: f64) -> Song {
     let mut song = Song::default();
@@ -421,12 +435,15 @@ fn 割っても切り口を鳴らさないリンク先とは中身を分けな�
 /// 左端を縮めて頭が隠れ、鳴っていなかったノートは、割っても時間を動かしても鳴り出さない。隣の鳴っているノートは切れる。
 #[test]
 fn 頭の隠れたノートは割っても鳴り出さない() {
-    type Case = (&'static str, fn(&mut Song), [(f64, f64); 2]);
-    let edits: [Case; 4] = [
-        ("割る", |s| assert_eq!(s.split_clip(ClipKey { track_id: 1, clip_id: 1 }, &[3.0]).len(), 2), [(1.0, 2.0), (3.0, 2.0)]),
-        ("差し込む", |s| assert!(s.insert_time(3.0, 1.0).is_some()), [(1.0, 2.0), (4.0, 2.0)]),
-        ("複製する", |s| assert!(s.duplicate_time_range(2.0, 3.0).is_some()), [(1.0, 2.0), (4.0, 2.0)]),
-        ("手前を消す", |s| assert!(s.delete_time_range(2.0, 3.0).is_some()), [(1.0, 1.0), (2.0, 2.0)]),
+    type Case = (&'static str, fn(&mut Song), &'static [(f64, f64)]);
+    let edits: [Case; 7] = [
+        ("割る", |s| assert_eq!(s.split_clip(ClipKey { track_id: 1, clip_id: 1 }, &[3.0]).len(), 2), &[(1.0, 2.0), (3.0, 2.0)]),
+        ("差し込む", |s| assert!(s.insert_time(3.0, 1.0).is_some()), &[(1.0, 2.0), (4.0, 2.0)]),
+        ("複製する", |s| assert!(s.duplicate_time_range(2.0, 3.0).is_some()), &[(1.0, 2.0), (4.0, 2.0)]),
+        ("手前を消す", |s| assert!(s.delete_time_range(2.0, 3.0).is_some()), &[(1.0, 1.0), (2.0, 2.0)]),
+        ("貼る", |s| assert!(s.copy_time_range(0.0, 1.0).and_then(|c| s.paste_time_range(3.0, &c)).is_some()), &[(1.0, 2.0), (4.0, 2.0)]),
+        ("セクションを動かす", |s| assert!(with_section(s, 3.0).move_section(1, 0.0).is_some()), &[(0.0, 1.0), (2.0, 2.0), (4.0, 1.0)]),
+        ("セクションごと消す", |s| assert!(with_section(s, 2.0).delete_section_range(1).is_some()), &[(1.0, 1.0), (2.0, 2.0)]),
     ];
     // 窓は中身の [2, 8)。拍 0 から 8 拍のノートは頭が隠れていて、中身の拍 3 から 4 拍のノートだけが鳴る。
     let mut base = one_note_song(0.0, 6.0, 2.0, 0.0, 8.0);
@@ -446,8 +463,25 @@ fn 頭の隠れたノートは割っても鳴り出さない() {
     let right = Clip { id: 2, start_beat: 4.0, content_offset_beats: 4.0, ..song.tracks[0].clips[0].clone() };
     song.tracks[0].clips.push(right);
     song.tracks[0].next_clip_id = 3;
-    assert_eq!(song.split_clip(ClipKey { track_id: 1, clip_id: 2 }, &[6.0]).len(), 2);
-    assert_eq!(sounding(&song), [(0.0, 4.0)]);
+    type Edit = (&'static str, fn(&mut Song));
+    let edits: [Edit; 5] = [
+        ("割る", |s| assert_eq!(s.split_clip(ClipKey { track_id: 1, clip_id: 2 }, &[6.0]).len(), 2)),
+        ("差し込む", |s| assert!(s.insert_time(6.0, 1.0).is_some())),
+        ("複製する", |s| assert!(s.duplicate_time_range(6.0, 7.0).is_some())),
+        ("消す", |s| assert!(s.delete_time_range(6.0, 7.0).is_some())),
+        ("セクションごと消す", |s| assert!(with_section(s, 6.0).delete_section_range(1).is_some())),
+    ];
+    for (what, edit) in edits {
+        let mut song = song.clone();
+        edit(&mut song);
+        assert_eq!(sounding(&song), [(0.0, 4.0)], "右の片を{what}");
+    }
+}
+
+/// 拍 `at` から 1 拍の帯 1 だけを置く。
+fn with_section(song: &mut Song, at: f64) -> &mut Song {
+    song.sections = vec![mk_section(1, at, 1.0)];
+    song
 }
 
 #[test]

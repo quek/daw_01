@@ -465,8 +465,7 @@ impl AppData {
     /// させないには **鳴らす範囲だけ**を境界の向こうへ伸ばす。 何を鳴らし合い、ランプを
     /// どこに置くかは窓の定義から決める (`Song::crossfade_adjacent` の doc が正本): 窓の端に
     /// 接する片の take の続きを、両側で揃えた 1 本の区間だけ重ねる (`docs/plan_range_selection.md`
-    /// §6.5)。 張り出しは再生側が**隣が実在するときだけ**使うので、後でクリップを動かしても
-    /// 音が漏れない。
+    /// §6.5)。
     ///
     /// Live の「隣接クリップに自動で 4ms が付く」 (§6.8) は入れていない — フェードは
     /// ユーザーが明示的に掛けたときだけ付く。
@@ -493,7 +492,7 @@ impl AppData {
         // **隣接** = 同じトラックで端が触れている (重なりは不変条件で存在しない)。
         let pairs: Vec<(ClipKey, ClipKey)> = entries
             .windows(2)
-            .filter(|w| w[0].0.track_id == w[1].0.track_id && (w[1].1 - w[0].2).abs() <= 1e-6)
+            .filter(|w| w[0].0.track_id == w[1].0.track_id && common::model::same_beat(w[1].1, w[0].2))
             .map(|w| (w[0].0, w[1].0))
             .collect();
         if pairs.is_empty() {

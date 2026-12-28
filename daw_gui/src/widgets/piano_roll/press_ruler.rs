@@ -76,11 +76,6 @@ fn band_kind(view: &PianoRollView, ruler: Rect, px: f32) -> Option<LoopDragKind>
 
 /// ドラッグ中の loop 範囲。プレビューと確定が同じこれを引く。
 pub(super) fn drag_range(ld: &LoopDragSession, view: &PianoRollView, ruler: Rect, zoom_x: f32) -> (f64, f64) {
-    // 掴んで動かさずに離しただけでは、格子に乗っていない端を動かさない。
-    #[allow(clippy::float_cmp)]
-    if ld.kind != LoopDragKind::NewRange && ld.last_mouse_x == ld.anchor_mouse_x {
-        return ld.anchor_loop;
-    }
     let cur = view.start_beat + f64::from(ld.last_mouse_x - ruler.x) * view.len_beats / f64::from(ruler.w.max(1.0));
     compute_loop_drag_endpoints(ld, cur, &view.snap, zoom_x)
 }

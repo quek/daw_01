@@ -100,18 +100,13 @@ pub struct Clip {
     /// `None` (= inherit).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[f32; 3]>,
-    /// **隣接クリップとのクロスフェード**で、クリップの窓の**外へ**鳴らし進める量 (拍)。
-    /// `xfade_lead_beats` は先頭側 (手前へ)、`xfade_tail_beats` は末尾側 (先へ)。
-    /// `0.0` = 通常 (窓ぴったりで切る)。
+    /// 隣のクリップとの**クロスフェードを掛けた印** (`> 0` = 掛けた。 `xfade_lead_beats` は先頭側、
+    /// `xfade_tail_beats` は末尾側)。 値は掛けたときに窓の外へ張り出した量 (拍) で、端を動かしたり隣を差し替えたり
+    /// した後も残る。 実際に鳴らす量は、いま境界で向かい合っているランプから決める ([`super::Song::crossfade_overhang`])。
     ///
     /// クリップ同士は重ならない (`Track::clips` の不変条件) ので、境界で音を途切れさせない
     /// には**鳴らす範囲だけ**を境界の向こうへ伸ばす必要がある
-    /// (`docs/plan_range_selection.md` §6.5)。 伸ばした区間は event 側の
-    /// `fade_in_beats` / `fade_out_beats` のランプが覆うので、境界を中心に
-    /// 左が下がりながら右が上がる = 真のクロスフェードになる。
-    ///
-    /// **再生側は隣接クリップが実在するときだけこの値を使う** — クリップを動かして
-    /// 隣が居なくなったら値が残っていても無視されるので、stale で音が漏れない。
+    /// (`docs/plan_range_selection.md` §6.5)。
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub xfade_lead_beats: f64,
     #[serde(default, skip_serializing_if = "is_zero_f64")]
@@ -303,6 +298,17 @@ pub enum FadeEdge {
     Out,
 }
 
+impl FadeEdge {
+    /// 区間 `(頭, 末尾)` の、この端の拍。
+    #[must_use]
+    pub fn of(self, span: (f64, f64)) -> f64 {
+        match self {
+            Self::In => span.0,
+            Self::Out => span.1,
+        }
+    }
+}
+
 /// r.md #38: 1 event 分の fade 情報を content 種別に依らず表す値型。
 ///
 /// audio / video / image の event が共通で持つ「clip 内のどこに、 どれだけの
@@ -438,7 +444,8 @@ impl EventFade {
     }
 
     /// 端 `edge` のランプの (長さ, 区間の外へ張り出している分)。
-    pub(super) fn ramp(&self, edge: FadeEdge) -> (f64, f64) {
+    #[must_use]
+    pub fn ramp(&self, edge: FadeEdge) -> (f64, f64) {
         match edge {
             FadeEdge::In => (self.fade_in_beats, self.fade_in_lead_beats),
             FadeEdge::Out => (self.fade_out_beats, self.fade_out_trail_beats),
