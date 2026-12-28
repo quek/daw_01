@@ -277,6 +277,23 @@ impl AppData {
         Some(common::mod_graph::param_plain(&m.kind, param, f64::from(song.bpm)))
     }
 
+    /// ソース `source_id` の **いま鳴っている**速さ (再生中は、音符の長さの段のレーンの値)。値を書く側は使わないこと
+    /// (レーンの段が設定へ焼き付く)。
+    pub(crate) fn live_mod_rate(&self, scope: &super::view_model::LiveParamScope, source_id: u32) -> Option<common::model::ModRate> {
+        use common::model::{AutomationTarget, ModParam, ModRateMode};
+        let song = self.cur.song_doc.song();
+        let rate = song.mod_sources.iter().find(|m| m.id == source_id)?.kind.rate()?;
+        if rate.mode != ModRateMode::Sync {
+            return Some(rate);
+        }
+        let Some(owner) = song.mod_source_owner(source_id) else { return Some(rate) };
+        let target = AutomationTarget::ModSourceParam { source_id, param: ModParam::RateDiv };
+        #[allow(clippy::cast_precision_loss)]
+        let still = rate.division() as f32;
+        let now = self.live_param_value_on(scope, owner, &target, still);
+        Some(if now == still { rate } else { rate.with_division(f64::from(now)) })
+    }
+
     /// r.md #89: `ModSourceEdit` が動かす [`common::model::ModParam`]。
     /// 「触った parameter」の記録を **`edit_mod_source` の 1 箇所**に集めるための写像
     /// (ラックの各ツマミに記録を書かせると、足し忘れたツマミだけ `A` が効かなくなる)。
@@ -284,7 +301,7 @@ impl AppData {
     fn edit_touched_param(edit: &ModSourceEdit) -> Option<common::model::ModParam> {
         use common::model::ModParam;
         match edit {
-            ModSourceEdit::Rate(_) => Some(ModParam::Rate),
+            ModSourceEdit::Rate(rate) => Some(rate.lane_param()),
             ModSourceEdit::LfoPhase(_) => Some(ModParam::LfoPhase),
             ModSourceEdit::LfoShapeAmt(_) => Some(ModParam::LfoShapeAmt),
             ModSourceEdit::LfoJitter(_) => Some(ModParam::LfoJitter),

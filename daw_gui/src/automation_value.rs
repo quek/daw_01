@@ -268,6 +268,7 @@ fn display_units(target: &AutomationTarget) -> Units {
             use common::model::ModParam;
             match param {
                 ModParam::Rate => ("Hz", F::Decimal(3), id, id),
+                ModParam::RateDiv => ("", F::Choices { labels: &common::model::MOD_DIVISION_LABELS }, id, id),
                 ModParam::FollowerAttack | ModParam::FollowerRelease => ("ms", F::Decimal(1), id, id),
                 ModParam::FollowerHpHz | ModParam::FollowerLpHz => ("Hz", F::Decimal(0), id, id),
                 _ => ("", F::Decimal(2), id, id),

@@ -43,8 +43,10 @@ pub enum ModParam { …, AdsrAttack, AdsrDecay, AdsrSustain, AdsrRelease }  // �
 
 - per-note: `fill_pd_param_events` (plugin ごと) が、 `Note` / ADSR ソースを source にする
   **この device 宛の routing** について、 voice × 刻みで値を出し `ParamMod { note_id, key, channel }`
-  を積む。 値は閉形式 (`generator_scalar` に anchor = note-on の beat / secs を渡す。 rate 等の
-  変調は global の値面の実効値を使う = 位相だけノート起点)。 同じ routing の **global 値**
+  を積む。 値は閉形式 (`NoteParams::value` に note-on の beat / secs を渡す)。 つまみは、レーンと変調を
+  入れて `mod_graph::tick` が解いた**刻みごとの実効値**で、値面 (`ModTickPlane::note_params_at`) が運ぶ。
+  位相は積分せず「いまの速さ × ノートの頭からの時間」なので、ノートの途中で速さが動くと値が跳びうる
+  (2026-12-28 ユーザー了承)。 同じ routing の **global 値**
   (最新ノート) も従来どおり積む — どちらを使うかは host が param のフラグで決める。
 - global 値面 (`mod_graph::tick`): `Note` / ADSR の slot は engine が刻みごとに
   `ModRuntime::set_note_anchor(slot, anchor)` で最新ノートの起点 (無ければ None = 開始値) を書く

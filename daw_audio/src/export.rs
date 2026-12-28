@@ -2045,6 +2045,9 @@ pub(crate) mod tests {
             let (mut song, content) = source_only_song(&dir);
             push_tracks(&mut song, 1, content, &[0]);
             song.mod_sources = vec![lfo(1, song.tracks[0].id, 3.0)];
+            if matches!(target, AutomationTarget::ModSourceParam { param: ModParam::RateDiv, .. }) {
+                song.mod_sources[0].kind.rate_mut().expect("LFO").mode = common::model::ModRateMode::Sync;
+            }
             song.tracks[0].mod_routings = vec![ModRouting {
                 id: 1,
                 source_id: 1,
@@ -2070,6 +2073,7 @@ pub(crate) mod tests {
         };
         for (target, value) in [
             (AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 11.0),
+            (AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::RateDiv }, 1.0),
             (AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.9),
         ] {
             let arranged = render(target.clone(), value, Place::Arrangement);

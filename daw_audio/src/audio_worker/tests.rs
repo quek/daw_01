@@ -825,7 +825,8 @@ fn live_の窓の間に_callback_のスタックを使い回しても_生き残�
                            \"master_limiter\", \"meters\", \"events.previews\", \"events.live\", \"events.monitored\", \
                            \"cancelled\", \"master_program\", \"master_l\", \"master_r\", \"graph\", \"rig\", \
                            \"plugin_refs\", \"audio_renderer\", \"recording_lanes\", \"mod_plane.ids\", \
-                           \"mod_plane.col_of\", \"mod_plane.values\", \"mod_plane.depth_ids\", \
+                           \"mod_plane.col_of\", \"mod_plane.values\", \"mod_plane.note_cols\", \
+                           \"mod_plane.note_params\", \"mod_plane.depth_ids\", \
                            \"mod_plane.depth_col_of\", \"mod_plane.depths\", \"mod_plane.nodes\", \
                            \"follower_drive.spans\", \"follower_drive.col_of_slot\", \"follower_drive.eff\", \"rows\", \
                            \"native_io.scopes.sink\", \"native_io.scopes.watch\", \"native_io.input\", \
@@ -839,6 +840,8 @@ fn 器が進行役のスタックを指したまま流すと_スタックに居�
         kind: common::model::ModSourceKind::Lfo(common::model::LfoConfig::default()),
         enabled: true,
     }];
+    let note_cols = [0u32];
+    let note_params = [common::mod_graph::NoteParams::default()];
     let mod_nodes = [common::mod_graph::build_plan(&song, 1, |beat| beat * 0.5).nodes[0].clone()];
     let index = SongIndex::build(&song);
     let mut schedule = crate::graph::compile_schedule(
@@ -883,6 +886,8 @@ fn 器が進行役のスタックを指したまま流すと_スタックに居�
             depth_ids: &depth_ids,
             depth_col_of: &depth_col_of,
             depths: &depths,
+            note_cols: &note_cols,
+            note_params: &note_params,
             lead: 0,
             first_sample: 0,
             nodes: &mod_nodes,

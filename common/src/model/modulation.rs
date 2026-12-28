@@ -380,7 +380,77 @@ impl Default for ModRate {
     }
 }
 
+/// 音符の長さの段 1 つ。`numerator` / `denominator` は [`ModRate`] の同名 field と同じ意味。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModDivision {
+    pub label: &'static str,
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+/// 選べる音符の長さ (短い順)。ラックの欄・レーンの段 ([`ModParam::RateDiv`]、plain = この表の番号)・評価が同じ 1 本を
+/// 引く。番号は保存されるので、並べ替えと途中への追加はできない。
+pub const MOD_DIVISIONS: [ModDivision; 9] = {
+    const fn div(label: &'static str, numerator: u32, denominator: u32) -> ModDivision {
+        ModDivision { label, numerator, denominator }
+    }
+    [
+        div("1/16", 1, 16),
+        div("1/8T", 1, 12),
+        div("1/8", 1, 8),
+        div("1/4T", 1, 6),
+        div("1/4", 1, 4),
+        div("1/2", 1, 2),
+        div("1bar", 1, 1),
+        div("2bar", 2, 1),
+        div("4bar", 4, 1),
+    ]
+};
+
+/// [`MOD_DIVISIONS`] の名前だけの列 (段の番号で引く)。
+pub const MOD_DIVISION_LABELS: [&str; MOD_DIVISIONS.len()] = {
+    let mut labels = [""; MOD_DIVISIONS.len()];
+    let mut i = 0;
+    while i < labels.len() {
+        labels[i] = MOD_DIVISIONS[i].label;
+        i += 1;
+    }
+    labels
+};
+
 impl ModRate {
+    /// 速さのレーンのうち、いまの `mode` で効く方。
+    #[must_use]
+    pub fn lane_param(&self) -> ModParam {
+        match self.mode {
+            ModRateMode::Sync => ModParam::RateDiv,
+            ModRateMode::Free => ModParam::Rate,
+        }
+    }
+
+    /// いまの音符の長さの段 ([`MOD_DIVISIONS`] の番号)。表に無い長さは、比で一番近い段。
+    #[must_use]
+    pub fn division(&self) -> usize {
+        let octaves_off = |d: &ModDivision| {
+            (self.with_length(d).period_beats() / self.period_beats()).log2().abs()
+        };
+        (0..MOD_DIVISIONS.len())
+            .min_by(|&a, &b| octaves_off(&MOD_DIVISIONS[a]).total_cmp(&octaves_off(&MOD_DIVISIONS[b])))
+            .unwrap_or(0)
+    }
+
+    /// 音符の長さを `plain` 番の段にしたもの (レーンの値なので、間の値は近い段へ、外は端へ丸める)。`mode` と Hz は保つ。
+    #[must_use]
+    pub fn with_division(self, plain: f64) -> Self {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let step = plain.round().max(0.0) as usize;
+        self.with_length(&MOD_DIVISIONS[step.min(MOD_DIVISIONS.len() - 1)])
+    }
+
+    fn with_length(self, d: &ModDivision) -> Self {
+        Self { numerator: d.numerator, denominator: d.denominator, ..self }
+    }
+
     /// 音価同期の 1 周期 (拍)。`mode` に依らず `numerator`/`denominator` から決まる。
     #[must_use]
     pub fn period_beats(&self) -> f64 {
@@ -762,7 +832,8 @@ impl Default for StepsConfig {
 )]
 pub enum ModParam {
     /// 実効周波数。log2 領域で正規化する ([`crate::automation::plain_to_norm`])。
-    /// LFO / Random / MSEG / Steps 共通。Sync mode でも効き、音価から**連続に**外れる (Q1)。
+    /// LFO / Random / MSEG / Steps 共通。変調は Sync mode でも効き、音価から**連続に**外れる (Q1)。レーンは
+    /// Free mode だけで効く ([`Self::RateDiv`])。
     Rate,
     /// LFO の開始位相 φ (0..=1)。
     LfoPhase,
@@ -796,11 +867,14 @@ pub enum ModParam {
     AdsrSustain,
     /// r.md #117: ADSR の release (ms)。
     AdsrRelease,
+    /// 音符の長さの段 ([`MOD_DIVISIONS`] の番号)。Sync mode のレーンだけの住所で、変調先にはならない (速さの変調は
+    /// [`Self::Rate`] が、この段の速さを起点に動かす)。
+    RateDiv,
 }
 
 impl ModParam {
     /// 全 variant (RT の固定長配列を張るための SSoT。順序 = 配列の添字)。
-    pub const ALL: [ModParam; 17] = [
+    pub const ALL: [ModParam; 18] = [
         Self::Rate,
         Self::LfoPhase,
         Self::LfoPulseWidth,
@@ -818,6 +892,7 @@ impl ModParam {
         Self::AdsrDecay,
         Self::AdsrSustain,
         Self::AdsrRelease,
+        Self::RateDiv,
     ];
 
     /// [`Self::ALL`] 内の添字。固定長配列のキーに使う。
@@ -841,6 +916,7 @@ impl ModParam {
             Self::AdsrDecay => 14,
             Self::AdsrSustain => 15,
             Self::AdsrRelease => 16,
+            Self::RateDiv => 17,
         }
     }
 
@@ -849,6 +925,7 @@ impl ModParam {
     pub fn label(self) -> &'static str {
         match self {
             Self::Rate => "速さ",
+            Self::RateDiv => "速さ (音符)",
             Self::LfoPhase => "位相",
             Self::LfoPulseWidth => "幅",
             Self::LfoShapeAmt => "形",
@@ -873,7 +950,7 @@ impl ModParam {
     #[must_use]
     pub fn exists_on(self, kind: &ModSourceKind) -> bool {
         match self {
-            Self::Rate => kind.rate().is_some(),
+            Self::Rate | Self::RateDiv => kind.rate().is_some(),
             Self::LfoPhase
             | Self::LfoPulseWidth
             | Self::LfoShapeAmt
@@ -889,6 +966,15 @@ impl ModParam {
             Self::AdsrAttack | Self::AdsrDecay | Self::AdsrSustain | Self::AdsrRelease => {
                 matches!(kind, ModSourceKind::Adsr(_))
             }
+        }
+    }
+
+    /// この param の **レーン**が `kind` で効くか。速さだけは住所が 2 つあり、`mode` が片方を選ぶ。
+    #[must_use]
+    pub fn lane_applies_to(self, kind: &ModSourceKind) -> bool {
+        match self {
+            Self::Rate | Self::RateDiv => kind.rate().is_some_and(|r| r.lane_param() == self),
+            _ => self.exists_on(kind),
         }
     }
 }

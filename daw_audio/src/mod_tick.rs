@@ -96,6 +96,7 @@ pub struct ModTickBuffers {
     row: Vec<f32>,
     depth_row: Vec<f32>,
     depth_ids: Vec<u32>,
+    note_cols: Vec<u32>,
     follower_eff: Vec<FollowerEff>,
     follower_cols: Vec<u16>,
     publish: ModPlane,
@@ -109,11 +110,13 @@ impl ModTickBuffers {
         let (n, d) = (plan.nodes.len(), plan.depth_groups.len());
         let mut follower_cols = Vec::with_capacity(n);
         follower_cols.extend(moving_followers(plan));
+        let note_cols = plan.note_slots();
         Self {
-            plane: ModTickPlane::with_capacity(n, d, MAX_TICKS_PER_BUFFER),
+            plane: ModTickPlane::with_capacity(n, d, note_cols.len(), MAX_TICKS_PER_BUFFER),
             row: Vec::with_capacity(n),
             depth_row: Vec::with_capacity(d),
             depth_ids: plan.depth_groups.iter().map(|g| g.routing_id).collect(),
+            note_cols,
             follower_eff: Vec::with_capacity(n * MAX_TICKS_PER_BUFFER),
             follower_cols,
             publish: ModPlane::with_capacity(n, d),
@@ -137,7 +140,7 @@ impl ModBlock {
     pub fn for_plan(plan: &ModPlan) -> Self {
         let (n, d) = (plan.nodes.len(), plan.depth_groups.len());
         Self {
-            plane: ModTickPlane::with_capacity(n, d, MAX_TICKS_PER_BUFFER),
+            plane: ModTickPlane::with_capacity(n, d, plan.note_slots().len(), MAX_TICKS_PER_BUFFER),
             eff: Vec::with_capacity(n * MAX_TICKS_PER_BUFFER),
             n_cols: 0,
             spans: Vec::with_capacity(MAX_TICKS_PER_BUFFER),
@@ -255,6 +258,8 @@ pub struct ModTickRunner {
     depth_row: Vec<f32>,
     /// 同上の列 id (`plane.reset` に渡す。plan 差し替え時にだけ作り直す)。
     depth_ids: Vec<u32>,
+    /// ノート起点のソースの列 ([`ModPlan::note_slots`]。plan と一緒に届く)。
+    note_cols: Vec<u32>,
     /// フォロワー係数の刻みごとの表 (行 = 刻み、列 = `follower_cols`)。
     /// 係数が変調されているフォロワーが 1 つも無ければ空 = ゼロコスト。
     follower_eff: Vec<FollowerEff>,
@@ -271,7 +276,7 @@ impl ModTickRunner {
     pub fn new() -> Self {
         // 器は空の plan の大きさ (= 0)。実際の器は plan と一緒に届く ([`Self::install`])。
         let plan = Arc::new(ModPlan::default());
-        let ModTickBuffers { plane, row, depth_row, depth_ids, follower_eff, follower_cols, publish } =
+        let ModTickBuffers { plane, row, depth_row, depth_ids, note_cols, follower_eff, follower_cols, publish } =
             ModTickBuffers::for_plan(&plan);
         Self {
             plan,
@@ -285,6 +290,7 @@ impl ModTickRunner {
             row,
             depth_row,
             depth_ids,
+            note_cols,
             follower_eff,
             follower_cols,
             publish,
@@ -331,13 +337,14 @@ impl ModTickRunner {
         std::mem::swap(&mut self.row, &mut bufs.row);
         std::mem::swap(&mut self.depth_row, &mut bufs.depth_row);
         std::mem::swap(&mut self.depth_ids, &mut bufs.depth_ids);
+        std::mem::swap(&mut self.note_cols, &mut bufs.note_cols);
         std::mem::swap(&mut self.follower_eff, &mut bufs.follower_eff);
         std::mem::swap(&mut self.follower_cols, &mut bufs.follower_cols);
         std::mem::swap(&mut self.publish, &mut bufs.publish);
-        // `follower_cols` / `depth_ids` は `ModTickBuffers::for_plan` が plan から解いて届けた列。
+        // `follower_cols` / `depth_ids` / `note_cols` は `ModTickBuffers::for_plan` が plan から解いて届けた列。
         let old_plan = std::mem::replace(&mut self.plan, plan);
         self.marks.clear();
-        self.plane.reset(&[], &[], MOD_TICK_FRAMES);
+        self.plane.reset(&[], &[], &[], MOD_TICK_FRAMES);
         self.follower_eff.clear();
         self.first_tick = i64::MIN;
         ModPlanDelivery { plan: old_plan, rt: std::mem::replace(&mut self.rt, rt), bufs, blocks }
@@ -384,7 +391,7 @@ impl ModTickRunner {
         self.first_tick = k;
         self.marks.clear();
         let n = self.n_slots();
-        self.plane.reset(&self.plan.slot_ids[..n], &self.depth_ids, MOD_TICK_FRAMES);
+        self.plane.reset(&self.plan.slot_ids[..n], &self.depth_ids, &self.note_cols, MOD_TICK_FRAMES);
         self.follower_eff.clear();
         self.next_mark = PhaseMark {
             beat: boundary_beat,
@@ -414,7 +421,7 @@ impl ModTickRunner {
             self.first_tick = k0;
             self.marks.clear();
             let n = self.n_slots();
-            self.plane.reset(&self.plan.slot_ids[..n], &self.depth_ids, MOD_TICK_FRAMES);
+            self.plane.reset(&self.plan.slot_ids[..n], &self.depth_ids, &self.note_cols, MOD_TICK_FRAMES);
             self.follower_eff.clear();
         } else {
             // 前 buffer から持ち越した、もう参照しない行を捨てる。
@@ -524,6 +531,7 @@ impl ModTickRunner {
             self.depth_row.push(self.rt.depth_at(i).unwrap_or(g.base_depth));
         }
         self.plane.push_row(&self.row, &self.depth_row);
+        self.plane.push_note_params(self.note_cols.iter().map(|&s| self.rt.note_params(s as usize)));
         for i in 0..self.follower_cols.len() {
             let s = self.follower_cols[i];
             #[allow(clippy::cast_possible_truncation)]
@@ -952,6 +960,107 @@ mod tests {
             play(&mut r, &song, &index, 96_000, &[512])
         };
         assert_same(&seek(None), &seek(old));
+    }
+
+    /// 速さの欄を持つ 4 種類。どれも 1/4 (Hz は 2)、曲頭から。
+    fn rated_kinds() -> [common::model::ModSourceKind; 4] {
+        use common::model::{LfoConfig, LfoShape, ModSourceKind as K, MsegConfig, RandomConfig, StepsConfig};
+        [
+            K::Lfo(LfoConfig { shape: LfoShape::SawUp, ..LfoConfig::default() }),
+            K::Random(RandomConfig { smooth: 1.0, ..RandomConfig::default() }),
+            K::Mseg(MsegConfig::default()),
+            K::Steps(StepsConfig { slew: 0.5, ..StepsConfig::default() }),
+        ]
+    }
+
+    /// `kind` のソース 1 つと、音符の長さの段のレーン: 4 拍ごとに 1/4 → 1/16 → 1/2 → 1/8T へ替わる。
+    fn division_song(kind: &common::model::ModSourceKind) -> Song {
+        let mut source = lfo(1, 1, 2.0);
+        source.kind = kind.clone();
+        let mut song = Song {
+            tracks: vec![Track { id: 1, ..Default::default() }],
+            mod_sources: vec![source],
+            ..Default::default()
+        };
+        let mut lane = AutomationLane::new(AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::RateDiv }, 0.0);
+        let steps = [(0.0, 4.0), (3.999_999, 4.0), (4.0, 0.0), (7.999_999, 0.0), (8.0, 5.0), (11.999_999, 5.0), (12.0, 1.0)];
+        lane.clips.push(curve_clip(&mut song, 1, 16.0, &steps));
+        song.push_lane(1, lane);
+        song
+    }
+
+    /// 音符の長さの段のレーンは、速さの欄を持つどの種類でも、**つまみをその段にしたのと同じ値**を出す (拍に揃う)。buffer の
+    /// 切り方にも、途中から鳴らしたかにも依らない。
+    #[test]
+    fn 音符の長さの段のレーンはつまみをその段にしたのと同じ() {
+        const BEAT: usize = SR as usize / 2;
+        for kind in rated_kinds() {
+            let song = division_song(&kind);
+            let index = SongIndex::build(&song);
+            let whole = walk(&song, &[1024; 375]);
+            assert_same(&whole, &walk(&song, &[480; 800]));
+            for (from_beat, division) in [(0, 4.0), (4, 0.0), (8, 5.0), (12, 1.0)] {
+                let mut fixed = song.clone();
+                fixed.tracks[0].automation_lanes.clear();
+                let rate = fixed.mod_sources[0].kind.rate_mut().expect("速さの欄");
+                *rate = rate.with_division(division);
+                // 替わり目の刻みの補間を避けて、段の中だけを比べる。
+                let span = from_beat * BEAT + 128..(from_beat + 4) * BEAT - 128;
+                let want = walk(&fixed, &[1024; 375]);
+                let off = whole[span.clone()].iter().zip(&want[span]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(off < 1e-5, "{} {from_beat} 拍から: つまみとの差 {off}", kind.short_label());
+            }
+            let mut r = runner(&song, &index);
+            for at in [100_000_u32, 250_001] {
+                r.locate(&song, &index, u64::from(at), f64::from(at) / BEAT as f64, SR);
+                let got = play(&mut r, &song, &index, u64::from(at), &[700, 1024]);
+                let off = got.iter().zip(&whole[at as usize..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(off < 1e-4, "{} {at} から: 通しとの差 {off}", kind.short_label());
+            }
+        }
+    }
+
+    /// 速さに変調が掛かっていても、段のレーンは効く (その段の速さから外れる)。曲の途中から鳴らしても、頭からと同じ。
+    #[test]
+    fn 変調が掛かっていても音符の長さの段が効く() {
+        for kind in rated_kinds() {
+            let mut song = division_song(&kind);
+            song.mod_sources.push(lfo(2, 1, 0.7));
+            song.tracks[0].mod_routings = vec![ModRouting {
+                id: 1,
+                source_id: 2,
+                target: AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate },
+                depth: 0.05,
+                polarity: Polarity::Bipolar,
+                enabled: true,
+            }];
+            let index = SongIndex::build(&song);
+            let whole = walk(&song, &[1024; 375]);
+            assert_same(&whole, &walk(&song, &[480; 800]));
+            let mut still = song.clone();
+            still.tracks[0].automation_lanes.clear();
+            let effect = whole.iter().zip(walk(&still, &[1024; 375])).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(effect > 0.2, "{}: 段が効いていない ({effect})", kind.short_label());
+            let mut r = runner(&song, &index);
+            r.locate(&song, &index, 150_001, 150_001.0 / 24_000.0, SR);
+            let got = play(&mut r, &song, &index, 150_001, &[700, 1024]);
+            let off = got.iter().zip(&whole[150_001..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off < 1e-4, "{}: 通しとの差 {off}", kind.short_label());
+        }
+    }
+
+    /// 速さのレーンは、いまの選び方 (音符 / Hz) の住所だけが効く。
+    #[test]
+    fn 選ばれていない方の速さのレーンは効かない() {
+        use common::model::ModRateMode;
+        for (mode, unused, value) in [(ModRateMode::Sync, ModParam::Rate, 9.0), (ModRateMode::Free, ModParam::RateDiv, 0.0)] {
+            let mut song = division_song(&rated_kinds()[0]);
+            song.mod_sources[0].kind.rate_mut().expect("LFO").mode = mode;
+            song.tracks[0].automation_lanes.clear();
+            let want = walk(&song, &[1024; 40]);
+            song.push_lane(1, AutomationLane::new(AutomationTarget::ModSourceParam { source_id: 1, param: unused }, value));
+            assert_same(&want, &walk(&song, &[1024; 40]));
+        }
     }
 
     fn assert_same(want: &[f32], got: &[f32]) {

@@ -995,6 +995,31 @@ mod live_value_tests {
         assert!((app.live_param_value(MASTER_TRACK_ID, &chain_gain, 1.0) - 0.3).abs() < 1e-6, "master の chain も追従");
     }
 
+    /// 再生中のラックは、音符の長さの段のレーンがいま鳴らしている段を見せる。停止中は設定の段。
+    #[test]
+    fn the_live_rate_follows_the_division_lane_only_while_playing() {
+        use common::model::{LfoConfig, ModParam, ModSource, ModSourceKind};
+        let mut app = crate::test_support::headless_app();
+        app.edit_song(|song| {
+            song.mod_sources.push(ModSource {
+                id: 5,
+                owner_track_id: MASTER_TRACK_ID,
+                color: [0.0; 3],
+                kind: ModSourceKind::Lfo(LfoConfig::default()),
+                enabled: true,
+            });
+            let target = AutomationTarget::ModSourceParam { source_id: 5, param: ModParam::RateDiv };
+            song.push_lane(MASTER_TRACK_ID, AutomationLane::new(target, 7.0));
+        });
+        let label = |app: &crate::app::AppData| {
+            let rate = app.live_mod_rate(&app.live_param_scope(), 5).expect("速さの欄");
+            common::model::MOD_DIVISION_LABELS[rate.division()]
+        };
+        assert_eq!(label(&app), "1/4");
+        app.cur.transport.is_playing = true;
+        assert_eq!(label(&app), "2bar");
+    }
+
     /// レーン見出しの完全修飾名は世代キャッシュから引くが、ノードの名前を変える編集の後は必ず新しい名前になる
     /// (キャッシュが古い名前を返さない)。
     #[test]

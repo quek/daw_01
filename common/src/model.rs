@@ -407,7 +407,9 @@ pub use window_edit::{
 /// v56: オートメーションと MSEG の曲線の式 ([`AutomationCurve::Arc`] / [`AutomationCurve::SCurve`]、[`MsegPoint::bend`]) と、
 /// 音量の類・グループの X / Y の目盛。旧ファイルは同じに動く弧と深さへ直して開く (`project::curve_migration`)。旧ビルドは
 /// 曲線の名前を知らず開けない。
-pub const CURRENT_VERSION: u32 = 56;
+/// v57: モジュレーターの速さの、音符の長さの段のレーン ([`ModParam::RateDiv`])。旧ファイルには存在しないので migration は
+/// 要らない。旧ビルドは住所の名前を知らず開けない。
+pub const CURRENT_VERSION: u32 = 57;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.
