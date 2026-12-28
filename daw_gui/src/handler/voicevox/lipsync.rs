@@ -304,7 +304,8 @@ impl AppData {
 
     /// 見に行く用のある出力先の口を、行けるようになったら作り直す。`handle_event` の一番外側の終わりから呼ぶ唯一の口。
     ///
-    /// 待つのは、曲に書けない間 (書き出し / 焼き込み) と、声がまだそろわない間 (plugin の読み込み中 / 合成中)。先に
+    /// 待つのは、曲に書けない間 (書き出し / 焼き込み) と、声がまだそろわない間 (plugin の読み込み中 / 合成中 / 録り終えるまで
+    /// 合成を待たせている間)。先に
     /// 聞くと、1 本ずつしか計算しないエンジンが同じ計算を 2 回して、そのぶん歌が遅れる。
     pub(crate) fn resume_lipsync(&mut self) {
         let pvv = &self.cur.pvv;
@@ -312,6 +313,7 @@ impl AppData {
             || pvv.lipsync_due.is_empty()
             || self.offline_render_busy()
             || self.plugin_loads_pending()
+            || self.cur.recording.holds_singing
         {
             return;
         }

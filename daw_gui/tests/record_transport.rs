@@ -475,14 +475,19 @@ fn 録音待機トラックは停止中でも弾いた音を鳴らす() {
 
 /// `(始まり, 長さ)` の空の MIDI クリップを先頭トラックに並べて、録音を始める。
 fn app_recording_over(clips: &[(f64, f64)]) -> AppData {
-    use common::model::{Clip, ClipContent, MidiContent};
+    let empty = common::model::MidiContent { next_note_id: 1, ..Default::default() };
+    app_recording_into(clips.iter().map(|&(start, len)| (start, len, empty.clone())).collect())
+}
+
+/// `(始まり, 長さ, 中身)` の MIDI クリップを先頭トラックに並べて、録音を始める。
+fn app_recording_into(clips: Vec<(f64, f64, common::model::MidiContent)>) -> AppData {
+    use common::model::{Clip, ClipContent};
     let (mut app, _a, _p) = build_app();
     arm_first_track(&mut app);
-    let clips = clips.to_vec();
     app.edit_song(|song| {
         song.tracks[0].clips.clear();
-        for (id, (start_beat, length_beats)) in (1..).zip(clips) {
-            let content_id = song.alloc_content(ClipContent::Midi(MidiContent { next_note_id: 1, ..Default::default() }), String::new());
+        for (id, (start_beat, length_beats, content)) in (1..).zip(clips) {
+            let content_id = song.alloc_content(ClipContent::Midi(content), String::new());
             song.tracks[0].clips.push(Clip { id, start_beat, length_beats, content_id, ..Clip::default() });
         }
         song.tracks[0].next_clip_id = 100;
@@ -563,4 +568,54 @@ fn 鍵盤を押している間はカーソルキーで動かさない() {
     assert_eq!(takes(&app), [(0.0, 8.0, vec![(5.0, 1.0, 1.0), (1.0, 1.5, 1.5)])]);
     left(&mut app);
     assert!(takes(&app)[0].2.contains(&(1.0, 1.0, 1.0)), "離せば動く: {:?}", takes(&app));
+}
+
+/// 歌詞の本文のあるクリップへ録ったノートも、描いたノートと同じく本文を前から歌う。本文も手で直したかなも変わらず、取り消しは 1 回で
+/// かなごと戻る。本文の無いクリップでは、歌詞なしのまま。
+#[test]
+fn 録ったノートも歌詞の本文を前から歌う() {
+    use common::model::{ClipContent, ClipKey, MidiContent, Note};
+    let kana = |app: &AppData| {
+        let song = app.cur.song_doc.song();
+        let ClipContent::Midi(c) = &song.clip_contents[&song.tracks[0].clips[0].content_id] else { panic!("midi") };
+        let mut notes: Vec<&Note> = c.notes.iter().collect();
+        notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+        (c.lyric_text.clone(), notes.iter().map(|n| n.lyric.as_deref().unwrap_or("_")).collect::<Vec<_>>().join("・"))
+    };
+    let content = |text: &str| {
+        let notes = (1..).zip(["しゃ", "く", "ら"]).map(|(id, kana)| Note {
+            id,
+            start_beat: f64::from(id - 1),
+            duration_beats: 1.0,
+            pitch: 60,
+            lyric: Some(kana.into()),
+            ..Note::default()
+        });
+        MidiContent { notes: notes.collect(), next_note_id: 4, lyric_text: text.into(), ..Default::default() }
+    };
+    for (text, during, after) in [("さくら", "しゃ・く・ら・ら", "しゃ・く・ら・ら・_"), ("", "しゃ・く・_・ら", "しゃ・く・_・ら・_")] {
+        let mut app = app_recording_into(vec![(0.0, 8.0, content(text))]);
+        let start = kana(&app);
+        key_down(&mut app, 1.5, 64);
+        assert_eq!(kana(&app).1, during, "弾いたときに変わる");
+        key_up(&mut app, 1.75, 64);
+        key_down(&mut app, 3.0, 64);
+        tick(&mut app, true, true, samples_at_beat(3.5));
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        assert_eq!(kana(&app), (text.to_string(), after.to_string()));
+        assert_eq!(takes(&app)[0].2[3..], [(1.5, 0.25, 0.25), (3.0, 0.5, 0.5)]);
+        app.handle_event(AppEvent::Undo);
+        assert_eq!((kana(&app), takes(&app)[0].2.len()), (start, 3), "取り消しは 1 回");
+    }
+
+    // 録っている間に録った音を描いたノートで上書きしても、手で直しても、そのまま正しい。
+    let mut app = app_recording_into(vec![(0.0, 8.0, content("さくら"))]);
+    let clip = ClipKey { track_id: app.cur.song_doc.song().tracks[0].id, clip_id: 1 };
+    key_down(&mut app, 0.5, 64);
+    key_up(&mut app, 0.75, 64);
+    app.handle_event(AppEvent::PlaceNotes(daw_gui::app::NotePlacement::drawing(clip, 0.5, 0.25, 64, false)));
+    assert_eq!(kana(&app).1, "しゃ・く・ら・ら");
+    app.handle_event(AppEvent::SetNoteLyrics(vec![(daw_gui::app::NoteKey { clip, note: 2 }, Some("らん".into()))]));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    assert_eq!(kana(&app), ("さくら".into(), "しゃ・く・らん・ら".into()));
 }

@@ -496,8 +496,10 @@ impl AppData {
                 continue;
             };
             let local_start = playhead - clip_origin;
-            let note_id = self.edit_song(|song| {
+            let written = self.edit_song(|song| {
                 let content = midi_content_in_clip_mut(song, key)?;
+                // 歌詞の本文があれば、描いたノートと同じく本文を前から歌う (`docs/plan_note_ownership.md` §3)。
+                let sung = (!content.lyric_text.is_empty()).then(|| content.notes.clone());
                 // v29: 録音で入る note も allocator で安定 id を採番。
                 let note_id = content.alloc_note_id();
                 content.notes.push(common::model::Note {
@@ -510,16 +512,20 @@ impl AppData {
                     muted: false,
                     probability: common::model::FULL_NOTE_PROBABILITY,
                 });
-                Some(note_id)
+                if let Some(was) = &sung {
+                    common::lyric_text::reflow(was, content);
+                }
+                Some((note_id, sung.is_some()))
             });
             // r.md #51: 採番した id を控える。 note_off はこの id でノートを
             // 確定するので、同じ位置に同じ高さのノートが複数あっても取り違えない
             // (不変条件 1 — 位置照合で参照を貼り直さない)。 書き込みが拒否された
             // (書き出し中) 場合は id が無いので、note_off も何もしない。
-            if let Some(Some(note_id)) = note_id {
+            if let Some(Some((note_id, sings))) = written {
                 self.cur.recording
                     .midi_recording_active_notes
                     .insert((track_id, played), (playhead, NoteKey { clip: key, note: note_id }));
+                self.cur.recording.holds_singing |= sings && self.cur.recording.requested;
             }
         }
     }
@@ -764,6 +770,9 @@ impl AppData {
         let held: Vec<(f64, NoteKey)> = self.cur.recording.midi_recording_active_notes.drain().map(|(_, held)| held).collect();
         for (start, note) in held {
             self.finalize_recorded_note(note, start, playhead);
+        }
+        if std::mem::take(&mut self.cur.recording.holds_singing) {
+            self.sync_vocal_metadata();
         }
         // r.md #157: 押したままの和音も、ここでコードの箱にする。
         self.end_chord_recording(playhead);
