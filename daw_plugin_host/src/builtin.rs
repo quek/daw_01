@@ -32,9 +32,12 @@ use crate::plugin_instance::{
 
 mod fm4;
 mod voicevox;
+#[cfg(test)]
+mod voicevox_fake_engine;
 mod voicevox_key_preview;
 mod voicevox_render;
 mod voicevox_synth;
+mod voicevox_synth_thread;
 
 pub use voicevox::VoicevoxBuiltin;
 

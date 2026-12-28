@@ -122,7 +122,7 @@ impl MidiCaptureState {
     /// `now - seconds` より前に終わったノートを落とす。
     ///
     /// 押しっぱなしのノートは `seconds` を超えたら **その時点で閉じる** (以後は普通の
-    /// ノートとして流れて消える)。note-off が来ない stuck note (抜線 / パニック) が
+    /// ノートとして流れて消える)。note-off が来ない stuck note (取りこぼし) が
     /// 先頭に居座って以後の回収を止め、キャプチャが無制限に肥大するのを防ぐ。
     pub fn prune(&mut self, now_ns: u64, seconds: u32) {
         let span = u64::from(seconds) * 1_000_000_000;
@@ -137,14 +137,6 @@ impl MidiCaptureState {
             && s < horizon
         {
             self.selection = None;
-        }
-    }
-
-    /// CC 120 / 123: `channel` の押しっぱなしを全部閉じる。
-    pub fn all_notes_off(&mut self, at_ns: u64, channel: u8, beat: Option<f64>) {
-        for n in self.notes.iter_mut().filter(|n| n.off_ns.is_none() && n.channel == channel) {
-            n.off_ns = Some(at_ns.max(n.on_ns));
-            n.off_beat = beat;
         }
     }
 
@@ -328,16 +320,6 @@ mod tests {
         let (notes, _) = build_clip_notes(&st, win(10 * S, 13 * S)).unwrap();
         // wall-clock: 12s - 10s = 2s = 4 拍 @120bpm
         assert!((notes[1].start_beat - 4.0).abs() < 1e-9, "{}", notes[1].start_beat);
-    }
-
-    #[test]
-    fn all_notes_off_closes_held_notes_on_that_channel() {
-        let mut st = MidiCaptureState::new();
-        st.note_on(S, 0, 60, 100, None);
-        st.note_on(S, 1, 61, 100, None);
-        st.all_notes_off(2 * S, 0, None);
-        assert_eq!(st.notes[0].off_ns, Some(2 * S));
-        assert_eq!(st.notes[1].off_ns, None);
     }
 
     #[test]

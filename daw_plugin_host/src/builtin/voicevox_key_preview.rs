@@ -5,7 +5,8 @@
 //! `note_id == NOTE_ID_NONE` の note-on) には鳴らす音が無い。ここが **その高さの 1 音** を別に合成して持つ。
 //!
 //! - 合成は押されたとき (`PluginCommand::PrepareVocalKeyPreview`) に 1 音ずつ ([`KeyPreviewWorker`]、非 RT)。
-//!   初めての鍵だけ合成の時間 (実測 約 0.15 秒) 遅れ、結果はディスクキャッシュに残るので次からは読むだけ。
+//!   初めての鍵だけ合成の時間 (0.27 で約 0.25 秒。エンジンがモデルを読み込む最初の 1 音は数秒) 遅れ、結果は
+//!   ディスクキャッシュに残るので次からは読むだけ。
 //!   先に合成しておく範囲は持たない (歌手ごとの音域を engine が返さないので、決め打ちになる)。
 //! - 発音と消音は engine から届く note-on / note-off ([`KeyPreviewPlayer`]、audio thread)。合成が note-on より
 //!   後に届いたら、届いたところから鳴らす (短い click で先に離されていても、[`MIN_SOUND_MS`] は鳴らす)。
@@ -16,20 +17,19 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 
 use common::model::Note;
 use common::process_data::NOTE_ID_NONE;
-use common::voicevox::{DEFAULT_SINGER_ID, REST_FRAMES, build_sing_query, frames_to_samples};
-use common::voicevox_cache::{CacheKind, VoiceVoxDiskCache, key_for_key_preview};
+use common::voicevox::{
+    OUTPUT_SAMPLE_RATE, REST_FRAMES, build_sing_query, frames_to_samples, singer_or_default,
+};
+use common::voicevox_cache::key_for_key_preview;
+use common::voicevox_engine_info::EngineInfo;
 
 use super::voicevox_render::release_when_quiesced;
-use super::voicevox_synth::{
-    SynthError, decode_wav_to_f32, fetch_sing_frame_query, frame_synthesis,
-    synth_client_with_timeout,
-};
+use super::voicevox_synth::{Engine, EngineLink, SynthError, Unfinished};
 use crate::plugin_instance::NoteTransition;
 
 /// MIDI の鍵盤の数。
@@ -40,10 +40,6 @@ const KEY_PREVIEW_SECS: f64 = 1.0;
 
 /// 1 音の歌詞。子音を持たない「あ」にする — 子音は音の頭より前に置かれるので、頭から鳴らすと欠ける。
 const KEY_PREVIEW_LYRIC: &str = "あ";
-
-/// 合成 HTTP 1 本の timeout。遅れて届いたプレビューは鳴らす相手がもう居ないので、歌の合成より短く切る。
-/// [`KeyPreviewWorker::stop`] の join が待つのも、進行中の HTTP 1 本ぶん (この時間) まで。
-const KEY_PREVIEW_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 鳴り始めのフェード (ms)。
 const FADE_IN_MS: f64 = 5.0;
@@ -59,14 +55,14 @@ pub(super) struct KeySample {
     /// 身元 (process 内で一意、`0` にはならない)。鳴らしている途中で別のサンプルへ差し替わったかを
     /// audio thread が比べる (番地は、解放直後の確保で同じ値になり得るので使わない)。
     id: u64,
+    /// [`OUTPUT_SAMPLE_RATE`] の mono。
     samples: Vec<f32>,
-    sample_rate: u32,
 }
 
 impl KeySample {
-    fn new(samples: Vec<f32>, sample_rate: u32) -> Self {
+    fn new(samples: Vec<f32>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        Self { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), samples, sample_rate }
+        Self { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), samples }
     }
 }
 
@@ -97,6 +93,8 @@ struct KeyRequest {
 struct BankContents {
     /// `keys` を合成した歌手 (`0` = まだ何も合成していない)。
     singer_id: u32,
+    /// `keys` を合成したエンジン (`None` = まだ何も合成していない)。
+    engine: Option<EngineInfo>,
     keys: KeySlots,
 }
 
@@ -104,7 +102,7 @@ struct BankContents {
 pub(super) struct KeyPreviewWorker {
     bank: SharedKeyBank,
     rt_epoch: Arc<AtomicU64>,
-    /// thread へ「溜まった要求と残りの HTTP を捨てて抜けろ」と伝える ([`Self::stop`])。
+    /// thread へ「溜まった要求と HTTP を捨てて抜けろ」と伝える ([`Self::stop`])。
     shutdown: Arc<AtomicBool>,
     tx: Option<mpsc::Sender<KeyRequest>>,
     thread: Option<JoinHandle<BankContents>>,
@@ -124,13 +122,13 @@ impl KeyPreviewWorker {
         }
     }
 
-    /// `key` の 1 音を歌手 `singer_id` (`0` = 既定) で用意させる。既に持っていれば thread 側で何もしない。
+    /// `key` の 1 音を歌手 `singer_id` (`0` = 既定) で用意させる。既に持っていれば合成しない。
     pub(super) fn request(&mut self, key: u8, singer_id: u32) {
         // 鍵 0 は「音程なし」(`NoteMetadata::pitch`) で、VOICEVOX に渡せない。
         if key == 0 || usize::from(key) >= KEY_COUNT {
             return;
         }
-        let singer_id = if singer_id != 0 { singer_id } else { DEFAULT_SINGER_ID };
+        let singer_id = singer_or_default(singer_id);
         if self.send(KeyRequest { key, singer_id }).is_err() {
             // thread が落ちていた。起こし直して、この要求を送り直す (この 1 回を押し損ねにしない)。
             self.stop();
@@ -156,8 +154,11 @@ impl KeyPreviewWorker {
         shutdown.store(false, Ordering::SeqCst);
         // 引き継ぐ中身が無い (初回 / 前の thread が落ちた) なら空から。bank に前の中身が残っていても、
         // 歌手 0 から始まるので最初の要求で空へ差し替わる。
-        let contents =
-            self.parked.take().unwrap_or(BankContents { singer_id: 0, keys: empty_slots() });
+        let contents = self.parked.take().unwrap_or(BankContents {
+            singer_id: 0,
+            engine: None,
+            keys: empty_slots(),
+        });
         match std::thread::Builder::new()
             .name("voicevox-builtin-key-preview".into())
             .spawn(move || run(&rx, &bank, &rt_epoch, &shutdown, contents))
@@ -185,8 +186,7 @@ impl KeyPreviewWorker {
         self.tx = None;
     }
 
-    /// thread を止めて待つ。待つのは進行中の HTTP 1 本まで ([`KEY_PREVIEW_HTTP_TIMEOUT`]) — 溜まった要求と
-    /// 残りの HTTP は捨てる。合成済みの鍵は次に起こす thread が引き継ぐ。
+    /// thread を止めて待つ (溜まった要求と進行中の HTTP は捨てる)。合成済みの鍵は次に起こす thread が引き継ぐ。
     pub(super) fn stop(&mut self) {
         self.request_stop();
         if let Some(handle) = self.thread.take() {
@@ -209,14 +209,15 @@ fn run(
     shutdown: &AtomicBool,
     mut contents: BankContents,
 ) -> BankContents {
-    let mut client: Option<reqwest::blocking::Client> = None;
+    let link = EngineLink::for_key_preview();
+    let stopped = || shutdown.load(Ordering::SeqCst);
     while let Ok(mut req) = rx.recv() {
         // 溜まっていたら最後の 1 件だけ合成する (鍵盤をなぞって通り過ぎた鍵は、もう鳴らす相手が居ない)。
         while let Ok(newer) = rx.try_recv() {
             req = newer;
         }
         // sender が落ちても、溜まっていた要求は `recv` が返す。止められた後のぶんは合成しない。
-        if shutdown.load(Ordering::SeqCst) {
+        if stopped() {
             break;
         }
         if req.singer_id != contents.singer_id {
@@ -225,17 +226,30 @@ fn run(
             contents.keys = empty_slots();
             publish(bank, rt_epoch, &contents.keys);
         }
+        let engine = match Engine::identify(&link, &stopped) {
+            Ok(engine) => engine,
+            Err(Unfinished::Abandoned) => break,
+            Err(e) => {
+                tracing::warn!(error = %e, "VoicevoxBuiltin: 鍵盤プレビューを合成できない");
+                continue;
+            }
+        };
+        if contents.engine.as_ref() != Some(engine.info()) {
+            // エンジンが変わった。前の版の声は、歌と違う声になる。
+            contents.engine = Some(engine.info().clone());
+            contents.keys = empty_slots();
+            publish(bank, rt_epoch, &contents.keys);
+        }
         let slot = usize::from(req.key);
         if contents.keys[slot].is_some() {
             continue;
         }
-        match load_or_synth(&mut client, req.key, contents.singer_id, shutdown) {
-            Ok(Some(sample)) => {
+        match load_or_synth(&engine, req.key, contents.singer_id) {
+            Ok(sample) => {
                 contents.keys[slot] = Some(Arc::new(sample));
                 publish(bank, rt_epoch, &contents.keys);
             }
-            // 合成の途中で止められた。
-            Ok(None) => break,
+            Err(SynthError::Unfinished(Unfinished::Abandoned)) => break,
             // 失敗は憶えない (engine が起動中なら、次に押したときに取り直せる)。
             Err(e) => tracing::warn!(
                 key = req.key,
@@ -273,54 +287,15 @@ fn key_preview_score(key: u8) -> String {
     build_sing_query(&[note], 60.0).json
 }
 
-/// ディスクキャッシュから読む。無ければ合成して置く。`Ok(None)` = 途中で止められた (`shutdown`)。
-fn load_or_synth(
-    client: &mut Option<reqwest::blocking::Client>,
-    key: u8,
-    singer_id: u32,
-    shutdown: &AtomicBool,
-) -> Result<Option<KeySample>, SynthError> {
+/// ディスクキャッシュから読む。無ければ合成して置く。
+fn load_or_synth(engine: &Engine, key: u8, singer_id: u32) -> Result<KeySample, SynthError> {
     let score = key_preview_score(key);
-    let cache = VoiceVoxDiskCache::production();
-    let cache_key = key_for_key_preview(&score, singer_id);
-    // hit は「鳴らせる音になる」と確かめて初めて採用する (壊れた / 空のエントリを信じると、その鍵は
-    // 永久に鳴らない)。
-    if let Some(hit) = cache.as_ref().and_then(|c| c.get(cache_key, CacheKind::Wav)) {
-        match decode_wav_to_f32(&hit).map_err(|e| format!("{e:#}")).and_then(trim_leading_rest) {
-            Ok(sample) => return Ok(Some(sample)),
-            Err(e) => {
-                tracing::warn!(error = %e, "voicevox cache: 壊れた鍵盤プレビューの WAV を無視して再合成");
-            }
-        }
-    }
-    let client = match client {
-        Some(c) => c,
-        None => client.insert(synth_client_with_timeout(KEY_PREVIEW_HTTP_TIMEOUT)?),
-    };
-    let frame_query = fetch_sing_frame_query(client, &score)?;
-    if shutdown.load(Ordering::SeqCst) {
-        return Ok(None);
-    }
-    let wav = frame_synthesis(client, &frame_query, singer_id)?;
-    let sample = decode_wav_to_f32(&wav)
-        .map_err(|e| format!("{e:#}"))
-        .and_then(trim_leading_rest)
-        .map_err(SynthError::Rejected)?;
-    if let Some(c) = cache.as_ref() {
-        c.put(cache_key, CacheKind::Wav, &wav);
-    }
-    Ok(Some(sample))
-}
-
-/// query が先頭に置く無音 ([`REST_FRAMES`]) を落とし、**音の頭**を index 0 にする
-/// (押してから鳴るまでに無音を挟まない)。落とした後に音が残らない WAV は採らない。
-fn trim_leading_rest((mut samples, sample_rate): (Vec<f32>, u32)) -> Result<KeySample, String> {
-    let lead = frames_to_samples(f64::from(REST_FRAMES), sample_rate).round() as usize;
+    let cache_key = key_for_key_preview(engine.info(), &score, singer_id);
+    let mut samples = engine.sing(cache_key, singer_id, || engine.sing_query(singer_id, &score))?;
+    // query が先頭に置く無音を落とし、**音の頭**を index 0 にする (押してから鳴るまでに無音を挟まない)。
+    let lead = frames_to_samples(f64::from(REST_FRAMES), OUTPUT_SAMPLE_RATE).round() as usize;
     samples.drain(..lead.min(samples.len()));
-    if samples.is_empty() {
-        return Err("先頭の無音より短い WAV".to_string());
-    }
-    Ok(KeySample::new(samples, sample_rate))
+    Ok(KeySample::new(samples))
 }
 
 // ====================================================================
@@ -356,10 +331,7 @@ impl KeyVoice {
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) -> bool {
-        let sample = bank
-            .and_then(|b| b.keys.get(usize::from(self.key)))
-            .and_then(Option::as_deref)
-            .filter(|s| s.sample_rate > 0);
+        let sample = bank.and_then(|b| b.keys.get(usize::from(self.key))).and_then(Option::as_deref);
         let sample_id = sample.map_or(0, |s| s.id);
         if self.sample_id != 0 && self.sample_id != sample_id {
             // 鳴っている途中でサンプルが消えた / 差し替わった (歌手が変わった)。前の声の続きとしては
@@ -380,7 +352,7 @@ impl KeyVoice {
             }
             return true;
         };
-        let ratio = f64::from(sample.sample_rate) / host_sr;
+        let ratio = f64::from(OUTPUT_SAMPLE_RATE) / host_sr;
         let fade_in = (1000.0 / (FADE_IN_MS * host_sr)).min(1.0) as f32;
         let release = (1000.0 / (RELEASE_MS * host_sr)).min(1.0) as f32;
         let min_sound = (MIN_SOUND_MS * host_sr / 1000.0) as u64;
@@ -481,7 +453,7 @@ mod tests {
 
     fn bank_with(key: u8, samples: Vec<f32>) -> KeyBank {
         let mut keys = empty_slots();
-        keys[usize::from(key)] = Some(Arc::new(KeySample::new(samples, 48_000)));
+        keys[usize::from(key)] = Some(Arc::new(KeySample::new(samples)));
         KeyBank { keys }
     }
 

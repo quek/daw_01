@@ -1,8 +1,8 @@
 //! MIDI の入出力を 1 本のスレッド (`midi-hub`) に集める。
 //!
 //! - **列挙**: 1 秒ごとにポートを列挙し、ON の入力 / コントローラーを開き、消えた / OFF にしたものを閉じる
-//!   (起動中の抜き差しはこれで拾う。midir に抜き差しの通知は無い)。一覧が変わったときだけ
-//!   [`MidiEvent::Devices`] を GUI へ送る。
+//!   (起動中の抜き差しはこれで拾う)。一覧が変わったときだけ [`MidiEvent::Devices`] を GUI へ送る。列挙の合間に
+//!   抜いて挿し直したものは、一覧では見分けられないので、消えた知らせ ([`UnplugWatch`]) で閉じて開き直す。
 //! - **送信**: コントローラーへの送信 (LED) もここで行う。長い SysEx の送信は終わるまで待つことがあるので、GUI
 //!   スレッドで送ると描画が止まる。
 //!
@@ -19,7 +19,8 @@ use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnec
 use crate::app_event_sender::AppEventSender;
 
 use super::dispatch::{HeldInputs, dispatch, release};
-use super::ports::{self, ControllerPorts};
+use super::ports::{self, CLIENT_NAME, ControllerPorts};
+use super::unplug::UnplugWatch;
 use super::{ControllerStatus, InputStatus, MidiDevices};
 use crate::app::AppEvent;
 use crate::event_midi::MidiEvent;
@@ -31,7 +32,6 @@ const RESCAN_INTERVAL: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 /// 終了時に、コントローラーを Standalone へ戻し終えるのを待つ上限。
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
-const CLIENT_NAME: &str = "daw_01";
 
 /// OFF にしたもの (名前の集合)。これに無いものは ON。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,6 +106,8 @@ struct OpenController {
 struct Hub {
     proxy: AppEventSender,
     disabled: Disabled,
+    /// `None` = 購読できなかった (列挙の合間の抜き差しは拾えない)。
+    unplug: Option<UnplugWatch>,
     inputs: HashMap<String, MidiInputConnection<HeldInputs>>,
     controllers: HashMap<Arc<str>, OpenController>,
     /// 開けなかったもの (名前 → (理由, 失敗した時刻))。[`RETRY_INTERVAL`] 経つか、ポートが消えるか、設定が
@@ -116,9 +118,13 @@ struct Hub {
 
 impl Hub {
     fn new(proxy: AppEventSender, disabled: Disabled) -> Self {
+        let unplug = UnplugWatch::open()
+            .inspect_err(|e| tracing::warn!(error = %e, "cannot watch ALSA announcements; quick replugs will be missed"))
+            .ok();
         Self {
             proxy,
             disabled,
+            unplug,
             inputs: HashMap::new(),
             controllers: HashMap::new(),
             failed: HashMap::new(),
@@ -158,8 +164,7 @@ impl Hub {
         }
     }
 
-    /// 送れなかったら (抜いてすぐ挿し直した = 名前は同じでも古い接続は死んでいる、など) そのコントローラーを
-    /// 閉じる。次の列挙で開き直し、GUI は `ControllerConnected` で LED を全部送り直す。
+    /// 送れなかったら、そのコントローラーを閉じる。次の列挙で開き直し、GUI は `ControllerConnected` で LED を全部送り直す。
     fn send(&mut self, controller: &str, messages: &[Vec<u8>]) {
         let Some(c) = self.controllers.get_mut(controller) else {
             return;
@@ -186,6 +191,8 @@ impl Hub {
     }
 
     fn rescan(&mut self) {
+        // 列挙より先に読む (後だと、この列挙で開き直した分まで消えたことになる)。
+        let unplugged = self.unplug.as_ref().map(UnplugWatch::take).unwrap_or_default();
         let (in_raw, out_raw) = (list_names_in(), list_names_out());
         let plan = ports::plan(&in_raw, &out_raw);
         let present: HashSet<&str> = plan
@@ -195,11 +202,12 @@ impl Hub {
             .chain(plan.controllers.iter().map(|c| c.name.as_str()))
             .collect();
         // 消えたポートの失敗は忘れる (挿し直したら開き直す)。
-        self.failed.retain(|name, _| present.contains(name.as_str()));
+        self.failed.retain(|name, _| present.contains(name.as_str()) && !unplugged.contains(name));
 
         let want_inputs: HashSet<&str> =
             plan.inputs.iter().map(String::as_str).filter(|n| !self.disabled.inputs.contains(*n)).collect();
-        for (name, input) in self.inputs.extract_if(|name, _| !want_inputs.contains(name.as_str())) {
+        let closed = |name: &str| !want_inputs.contains(name) || unplugged.contains(name);
+        for (name, input) in self.inputs.extract_if(|name, _| closed(name)) {
             tracing::info!(port_name = %name, "closed MIDI input");
             let (_, held) = input.close();
             release(held, &self.proxy);
@@ -223,18 +231,15 @@ impl Hub {
             .map(|c| c.name.as_str())
             .filter(|n| !self.disabled.controllers.contains(*n))
             .collect();
-        let closing: Vec<Arc<str>> =
-            self.controllers.keys().filter(|id| !want_controllers.contains(&***id)).cloned().collect();
-        for id in closing {
-            if let Some(mut c) = self.controllers.remove(&id) {
-                // OFF にした (ポートが残っている) ときは Standalone へ戻す。抜かれたときは送っても届かない。
-                if present.contains(&*id) {
-                    for m in c.kind.exit_messages() {
-                        let _ = c.output.send(&m);
-                    }
+        let closed = |id: &str| !want_controllers.contains(id) || unplugged.contains(id);
+        for (id, mut c) in self.controllers.extract_if(|id, _| closed(id)) {
+            // OFF にした (ポートが残っている) ときは Standalone へ戻す。抜かれたときは送っても届かない。
+            if present.contains(&*id) {
+                for m in c.kind.exit_messages() {
+                    let _ = c.output.send(&m);
                 }
-                tracing::info!(controller = %id, "closed MIDI controller");
             }
+            tracing::info!(controller = %id, "closed MIDI controller");
         }
         for ports in &plan.controllers {
             let name = ports.name.as_str();

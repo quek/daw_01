@@ -5,7 +5,8 @@
 //!   idle かつ非failing の entry 掃除。
 //! - `voicevox_engine_unreachable` の閾値判定 (= failing が `VOICEVOX_ENGINE_WARNING`
 //!   以上継続したら engine 未接続として警告) と `voicevox_animating` の連動。
-//! - `LipsyncGenerated` が generation 不一致 / clips 空でも必ず `lipsync_inflight` を外す。
+//! - `LipsyncGenerated` は、聞けなかった (`clips: None`) ときも `lipsync_inflight` を外す。
+//! - 口パクは、声の合成が済んでから作り直す。書き出しの間は待ち、済んだら作り直す。動画の書き出しは口パクを待つ。
 //! - track → builtin VOICEVOX device_id の解決と、r.md #75 の**フレーズ単位**の進捗集計
 //!   (`voicevox_pending_phrase_count`) / **クリップ単位**のスピナー判定
 //!   (`clip_wav_synthesizing`)。歌唱クリップも読み上げ (Text) クリップも
@@ -19,14 +20,16 @@ use common::model::Device;
 use common::plugin_format::PluginFormat;
 use common::port_config::PortConfig;
 use common::protocol::{
-    PluginCommand, PluginEvent, VocalSynthFailure, VocalSynthProgress,
+    AudioEvent, PluginCommand, PluginEvent, VocalSynthFailure, VocalSynthProgress,
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
-use daw_gui::app::{AppData, AppEvent, LoadedDeviceInfo, VOICEVOX_ENGINE_WARNING};
+use daw_gui::app::{AppData, AppEvent, ExportStage, FileDialogKind, LoadedDeviceInfo, VOICEVOX_ENGINE_WARNING};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
+use daw_gui::state::project::LipsyncTicket;
+use daw_gui::state::transport::VideoExportOpts;
 
 fn build_app() -> (AppData, UnboundedReceiver<PluginCommand>) {
     let (audio_tx, _audio_rx) = mpsc::unbounded_channel();
@@ -138,23 +141,87 @@ fn synth_status_rejected_shows_content_error_not_engine_warning() {
 }
 
 #[test]
-fn lipsync_generated_always_clears_inflight_even_when_stale_or_empty() {
+fn lipsync_generated_clears_inflight_even_when_the_engine_did_not_answer() {
     let (mut app, _rx) = build_app();
-    // in-flight を直接立てる (= regenerate_lipsync_for_track 相当)。
-    app.cur.pvv.lipsync_inflight.insert(42);
+    // in-flight を直接立てる (= 発注した所)。
+    let order = std::sync::Arc::new(9);
+    let ticket = LipsyncTicket::of(&order);
+    app.cur.pvv.lipsync_inflight.insert(42, order);
     assert!(app.voicevox_any_generating());
 
-    // generation 不一致 + clips 空 (= 全 HTTP 失敗) でも、必ず in-flight を外す。
     app.handle_event(AppEvent::LipsyncGenerated {
         project: app.pk(),
-        vocal_track_id: 7,
         target_track_id: 42,
-        bpm: 120.0,
-        clips: Vec::new(),
-        generation: app.cur.pvv.lipsync_gen.wrapping_add(999),
+        order: ticket,
+        clips: None,
+        guessed: false,
     });
-    assert!(!app.cur.pvv.lipsync_inflight.contains(&42), "stale/空でも in-flight 解除");
     assert!(!app.voicevox_any_generating());
+}
+
+/// 口 track 200 を声のトラックの出力先にし、直す前の声の口パクを待っている間に、編集が落ち着いた所まで進める (声は合成中)。
+/// クリップが無いので、作り直してもエンジンには聞かない。
+fn app_with_changed_lipsync() -> AppData {
+    let (mut app, _rx) = app_with_vocal_track(&[]);
+    app.edit_song(|song| {
+        song.track_by_id_mut(100).expect("vocal").lipsync_target_track = Some(200);
+        song.tracks.push(Track { id: 200, ..Track::default() });
+    });
+    app.cur.pvv.lipsync_inflight.insert(200, 9.into());
+    app.handle_event(synth_status(&app, 5, status(true, VocalSynthFailure::None)));
+    settle_lipsync(&mut app);
+    app
+}
+
+/// 編集が落ち着いた所まで進める。
+fn settle_lipsync(app: &mut AppData) {
+    let (project, generation) = (app.pk(), app.cur.pvv.lipsync_gen);
+    app.handle_event(AppEvent::LipsyncDebounceFired { project, generation });
+}
+
+/// 口パクを作り直したか。
+fn lipsync_rebuilt(app: &AppData) -> bool {
+    app.cur.pvv.lipsync_fingerprints.contains_key(&200)
+}
+
+/// 声を合成している間は口パクを作り直さず、済んだら作り直す (同じ query をエンジンに 2 回させない)。直す前の声の口パクは、
+/// もう聞かない。
+#[test]
+fn 口パクは声の合成が済むのを待つ() {
+    let mut app = app_with_changed_lipsync();
+    assert!(!lipsync_rebuilt(&app), "合成中に作り直した");
+    assert!(!app.lipsync_target_generating(200), "要らなくなった発注を待っている");
+    app.handle_event(synth_status(&app, 5, status(false, VocalSynthFailure::None)));
+    assert!(lipsync_rebuilt(&app), "合成が済んだのに作り直さない");
+}
+
+/// 書き出しの間は曲に書けないので作り直さず、書き出しが終わったら作り直す。
+#[test]
+fn 口パクは書き出しが済むのを待つ() {
+    let mut app = app_with_changed_lipsync();
+    app.cur.transport.export_stage = Some(ExportStage::AudioRender { done: 0, total: 0 });
+    app.handle_event(synth_status(&app, 5, status(false, VocalSynthFailure::None)));
+    assert!(!lipsync_rebuilt(&app), "書き出し中に作り直した");
+    let project = app.pk();
+    app.handle_event(AppEvent::Audio(AudioEvent::ExportWavComplete { project, error: None, cancelled: false }));
+    assert!(lipsync_rebuilt(&app), "書き出しが済んだのに作り直さない");
+}
+
+/// 動画は、口パクがそろってから書き出す (書き出しの間は曲に書けないので、先に始めると直す前の口が焼かれる)。
+#[test]
+fn 動画の書き出しは口パクがそろうのを待つ() {
+    let mut app = app_with_changed_lipsync();
+    let opts = VideoExportOpts { resolution: (64, 64), framerate: 30.0, screen: false };
+    app.handle_event(AppEvent::FileDialogResult {
+        kind: FileDialogKind::ExportMp4 { range_beats: Some((0.0, 1.0)), opts },
+        paths: vec!["/nonexistent/out.mp4".into()],
+    });
+    // 書き出しは、始める前に直前の編集を流す。
+    settle_lipsync(&mut app);
+    assert!(app.cur.transport.export_stage.is_none(), "古い口のまま書き出しを始めた");
+    app.handle_event(synth_status(&app, 5, status(false, VocalSynthFailure::None)));
+    assert!(lipsync_rebuilt(&app));
+    assert!(app.cur.transport.export_stage.is_some(), "口パクがそろったのに始めない");
 }
 
 /// builtin VOICEVOX device を 1 つ持つ vocal track を組む (track_id=100, device_id=5)。
@@ -303,9 +370,57 @@ fn pending_phrase_count_sums_across_devices() {
 fn lipsync_target_generating_tracks_inflight_set() {
     let (mut app, _rx) = build_app();
     assert!(!app.lipsync_target_generating(200));
-    app.cur.pvv.lipsync_inflight.insert(200);
+    app.cur.pvv.lipsync_inflight.insert(200, 9.into());
     assert!(app.lipsync_target_generating(200));
     assert!(app.voicevox_any_generating());
     // 別 target は無関係。
     assert!(!app.lipsync_target_generating(201));
+}
+
+/// 書き出しと解析は、歌を描き終えるのを待つ。host が待つのをやめたのにまだ描けていなければ、途中までの歌を焼かずに、
+/// 理由を出して畳む。歌えなかった所があるだけなら続け、完了の文言で知らせる。
+#[test]
+fn 歌がそろわなければ書き出しも解析も始めない() {
+    let ready = |app: &AppData, finished: bool| {
+        let request = app.cur.pipc.vocal_synth_request;
+        AppEvent::Plugin(PluginEvent::VocalSynthReady { device: app.dev(5), request, finished })
+    };
+    let started = |rx: &mut UnboundedReceiver<PluginCommand>| {
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, PluginCommand::ReinitAllPlugins { .. }))
+    };
+    let export = |app: &mut AppData| {
+        let kind = FileDialogKind::ExportWav { range: Some((0.0, 1.0)) };
+        app.handle_event(AppEvent::FileDialogResult { kind, paths: vec!["/nonexistent/out.wav".into()] });
+    };
+    let rejected = VocalSynthFailure::Rejected { detail: "lyricが不正です: ー".into() };
+
+    let (mut app, mut rx) = app_with_vocal_track(&[]);
+    export(&mut app);
+    assert!(!started(&mut rx), "歌を待たずに始めた");
+    // パニックの起こし直しの返事では始めない。
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: None }));
+    assert!(app.cur.transport.pending_export.is_some(), "歌を待たずに始めた");
+    app.handle_event(synth_status(&app, 5, status(true, VocalSynthFailure::Unreachable)));
+    let gave_up = ready(&app, false);
+    app.handle_event(gave_up.clone());
+    assert!(!started(&mut rx) && app.cur.transport.export_stage.is_none());
+    assert!(app.ui_ephemeral.status_message.contains("VOICEVOX エンジンにつながらず"), "{}", app.ui_ephemeral.status_message);
+
+    export(&mut app);
+    app.handle_event(gave_up);
+    assert!(app.cur.transport.export_stage.is_some(), "前の待ちの返事で中止した");
+    app.handle_event(synth_status(&app, 5, status(false, rejected)));
+    app.handle_event(ready(&app, true));
+    assert!(started(&mut rx), "歌えない所があるだけなら続ける");
+    let project = app.pk();
+    app.handle_event(AppEvent::Audio(AudioEvent::ExportWavComplete { project, error: None, cancelled: false }));
+    assert!(app.ui_ephemeral.status_message.contains("lyricが不正です"), "{}", app.ui_ephemeral.status_message);
+
+    app.handle_event(AppEvent::SetLoopRange { start: 0.0, end: 1.0 });
+    app.handle_event(AppEvent::AnalyzeLoudness);
+    app.handle_event(AppEvent::ConfirmExportRange);
+    assert!(app.loudness_in_progress() && !started(&mut rx), "歌を待たずに測り始めた");
+    app.handle_event(synth_status(&app, 5, status(true, VocalSynthFailure::None)));
+    app.handle_event(ready(&app, false));
+    assert!(!app.loudness_in_progress() && !started(&mut rx), "途中までの歌を測った");
 }

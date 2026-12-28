@@ -15,14 +15,7 @@
   outputs = { nixpkgs, fenix, ... }:
     let
       system = "x86_64-linux";
-      # unfree は VOICEVOX のエンジン (voicevox-engine) が引く core / onnxruntime / 音声ライブラリだけ許す。
-      pkgs = import nixpkgs {
-        inherit system;
-        config.allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) [
-          "voicevox-core"
-          "voicevox-onnxruntime"
-        ];
-      };
+      pkgs = nixpkgs.legacyPackages.${system};
       fx = fenix.packages.${system};
       toolchain = fx.combine [
         fx.stable.cargo
@@ -71,7 +64,7 @@
           git
           python3
           cargo-deny # make audit / license-check
-          # rfd (0.15、既定の xdg-portal backend) のダイアログ: 確認・通知のダイアログは常に zenity を起こし、ファイルの
+          # rfd (既定の xdg-portal backend) のダイアログ: 確認・通知のダイアログは常に zenity を起こし、ファイルの
           # ダイアログも xdg-desktop-portal が居なければ zenity に落ちる (どちらも無いと黙って Cancel 扱い)。
           zenity
           # pipewire-sys / libspa-sys (cpal の PipeWire host) が build 時に bindgen で binding を作る。libclang の場所と
@@ -90,15 +83,12 @@
           wl-clipboard
           # 入れ子の X の clipboard の検査: X 側の copy / paste 役。
           xclip
-          # 歌声合成のエンジン。daw_gui は localhost:50021 が空いていれば PATH の `voicevox-engine` を起こす
-          # (daw_gui/src/voicevox_engine.rs の engine_on_path)。
-          voicevox-engine
         ];
         buildInputs = with pkgs; [
           alsa-lib # cpal / midir (ALSA)
           pipewire # cpal の PipeWire host (libpipewire-0.3 / libspa-0.2 を pkg-config で引く)
           alsa-plugins # ALSA → PulseAudio (WSLg) の中継 (pcm "pulse")
-          dbus # audio_thread_priority (rtkit 経由の RT 昇格)
+          dbus # audio_thread_priority (rtkit 経由の RT 昇格)、rfd (portal。dlopen なので下の LD_LIBRARY_PATH にも載せる)
           openssl # reqwest (native-tls)
           ffmpeg.lib
           ffmpeg.dev
@@ -109,7 +99,7 @@
         ALSA_PLUGIN_DIR = "${pkgs.alsa-plugins}/lib/alsa-lib";
         # 上書きせず前に足す (NixOS-WSL は /usr/lib/wsl/lib = GPU ドライバをここで渡している)。
         shellHook = ''
-          export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (runtimeLibs ++ [ pkgs.alsa-lib ])}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (runtimeLibs ++ [ pkgs.alsa-lib pkgs.dbus ])}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           # rsmpeg (rusty_ffmpeg) が引く FFmpeg と binding (揃っているかは `make ffmpeg-env` が見る)。
           # FFmpeg の ffmpeg / ffprobe コマンドはテストの fixture 作り (daw_gui::test_ffmpeg) が使う。
           export FFMPEG_LIBS_DIR="${ffmpeg.lib}/lib"

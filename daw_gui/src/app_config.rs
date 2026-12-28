@@ -59,7 +59,7 @@ pub struct AppConfig {
     pub loudness_report_rect: Option<[f32; 4]>,
     /// r.md #75: VOICEVOX 歌唱合成の「塊」(= `/sing_frame_audio_query` 1 回) の長さ (秒)。
     /// 曲の内容ではなく **合成品質のつまみ**なのでプロジェクトには保存しない。
-    /// 既定 60 秒 (実測で 30 秒はばらつきが倍、120 秒は改善せずクエリだけ遅くなる)。
+    /// 既定 60 秒 (`DEFAULT_CHUNK_SECS`)。
     /// `load` が必ず有効範囲へクランプする (壊れた / 手書きの値で engine を落とさない)。
     pub voicevox_chunk_secs: f32,
     /// Global Sampler / MIDI Capture が溜める長さ (秒、`docs/plan_global_sampler.md` Q7)。
@@ -303,7 +303,7 @@ mod tests {
             inspector_w: 480.0,
             loudness_report_open: true,
             loudness_report_rect: Some([5.0, 6.0, 720.0, 500.0]),
-            voicevox_chunk_secs: 120.0,
+            voicevox_chunk_secs: 45.0,
             sampler_seconds: 60,
             virtual_keyboard_pos: Some([30.0, 40.0]),
             virtual_keyboard_base_pitch: 60,
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(loaded.inspector_w, 480.0);
         assert!(loaded.loudness_report_open);
         assert_eq!(loaded.loudness_report_rect, Some([5.0, 6.0, 720.0, 500.0]));
-        assert_eq!(loaded.voicevox_chunk_secs, 120.0);
+        assert_eq!(loaded.voicevox_chunk_secs, 45.0);
         assert_eq!(loaded.virtual_keyboard_pos, Some([30.0, 40.0]));
         assert_eq!(loaded.virtual_keyboard_base_pitch, 60);
         assert_eq!(loaded.virtual_keyboard_velocity, 80);

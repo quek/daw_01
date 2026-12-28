@@ -1,8 +1,8 @@
 //! handler::loudness — 範囲ラウドネス解析の起動・進捗・完了 (r.md #54)。
 //!
-//! 解析は **WAV 書き出しとまったく同じ手順**で走る: 再生停止 → 最新 song を
-//! engine へ flush → `SetRenderMode(Offline)` → 全プラグインを
-//! deactivate/activate で初期化 → `PluginsReinitDone` を待って
+//! 解析は **WAV 書き出しとまったく同じ手順**で走る: 再生停止 → 前段
+//! (`AppData::prepare_offline_render`: 最新の song を届け、歌の合成を待ち、全プラグインを
+//! deactivate/activate で初期化する) → `PluginsReinitDone` を待って
 //! `AudioCommand::AnalyzeLoudness`。再初期化を省くとプラグイン内部状態が直前の
 //! 再生から引き継がれ、**同じ範囲を測るたびに値が変わる**ので省けない。
 //!
@@ -75,12 +75,7 @@ impl AppData {
         // 直接呼ぶ経路 (BPM スクラブ等) が始まった直後に素通りする。
         self.sync_export_lock();
 
-        // 書き出しと同じ前処理。
-        self.flush_song_sync();
-        self.send_plugin(PluginCommand::SetRenderMode(
-            common::protocol::RenderMode::Offline,
-        ));
-        self.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(self.pk()) });
+        self.prepare_offline_render();
         self.ui_ephemeral.status_message = "ラウドネスを解析中...".into();
     }
 
@@ -129,6 +124,7 @@ impl AppData {
         }
         self.cur.loudness.phase = LoudnessPhase::Idle;
         self.cur.loudness.progress_at = None;
+        self.cur.pipc.pending_vocal_synth_export.clear();
         // 世代を進めて、後から届く前セッションの進捗 / 完了を捨てる。
         self.cur.loudness.generation = self.cur.loudness.generation.wrapping_add(1);
         self.cur.loudness.report = None;
@@ -191,7 +187,7 @@ impl AppData {
             // 「この値がどの Song 状態のものか」を epoch で固定する。以後 epoch が
             // 進めば (編集 / undo / redo / プロジェクト差し替え) 自動的に古くなる。
             self.cur.loudness.report_epoch = self.cur.song_doc.edit_epoch();
-            self.ui_ephemeral.status_message = msg;
+            self.ui_ephemeral.status_message = msg + &self.unsung_note(|_| true);
         }
     }
 

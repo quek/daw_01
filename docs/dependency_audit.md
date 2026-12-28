@@ -133,3 +133,32 @@ lock 済みの既存ビルドは動く。
 以後 **許可リストの検査は `--all-features`** で行う (一覧の生成は既定 feature のまま =
 実際に配る exe の中身)。BSD-1-Clause は著作権表示の保持と無保証のみの最も弱い BSD で
 GPLv3 と互換なので `deny.toml` の allow に追加した。
+
+## 2026-12-28: zbus 5.14.0 (RUSTSEC-2026-0724) — rfd を 0.18 に上げて外した
+
+ファイルのダイアログの `rfd` 0.15 → `ashpd` 0.11 → `zbus` 5.14.0 だけが引いていた。直った版は `>= 6.9.0` のみで、
+5 系の直しは無いので `cargo update` では消えない。`rfd` は 0.17 から `ashpd` をやめ、libdbus を dlopen する
+(0.18 の `src/backend/xdg_desktop_portal/portal/`)。lock は 31 個減って 3 個増え、他の crate の版は動いていない。
+
+| 増えた crate | 公開日 | 発行者 | `build.rs` |
+|---|---|---|---|
+| rfd 0.18.0 | 2026-11-07 | PolyMeilex | あり (前の版から。OS と feature の判定だけ) |
+| pollster 1.0.3 | 2026-11-18 | zesterer | なし |
+| objc2-uniform-type-identifiers 0.3.2 (macOS だけ) | 2025-10-04 | madsmtm | なし |
+
+3 つとも build-dependencies は無く、crates.io から落とした物の checksum が lock と一致した。libdbus が見えないと
+zenity に落ちるので、flake.nix の `LD_LIBRARY_PATH` に `dbus` を足した。
+
+### 0.18 で増えた動き: 選択を開いている間にバスが落ちると、本体が終了する
+
+libdbus は `dbus_bus_get_private` の接続に「切れたら `_exit(1)`」を付け、rfd 0.18.0 はそれを外していない (上流の master も
+未修正)。ファイルのダイアログを開いている間にセッションバスが落ちると、daw_gui がログを残さず exit 1 で終わる (実測。子プロセスは
+残らない)。保存していない変更は最後の autosave まで戻る。0.15 は zenity に落ちて続いた。
+
+- 起きるのは、ダイアログを開いている間に**バス自体**が異常終了したときだけ。portal だけが落ちても終了しない。
+- NixOS の `nixos-rebuild switch` では切れない: ユーザーのバス (dbus-broker) の unit は `reloadIfChanged` で、再起動ではなく読み直す
+  (nixpkgs `nixos/modules/services/system/dbus.nix`)。
+- 接続が専用なので、本体の側から外す手は無い。rfd の写しを持って直せば止まるが、写しの crate は advisory の検査から外れるので採らない。
+
+**見直しトリガ**: 上流が `dbus_connection_set_exit_on_disconnect` を呼ぶ版を出したら上げる。ダイアログ中に本体が exit 1 で消えたという
+報告が出たら、写しで直す案に戻る。

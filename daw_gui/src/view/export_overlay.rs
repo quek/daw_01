@@ -7,11 +7,11 @@
 //!   (`AudioRender`)、後段 = 映像フレーム render (`VideoRender`)。どちらも
 //!   determinate 進捗 + Cancel。
 //!
-//! `export_stage` が `Some` の間 (と、plugin の読み込み待ちで書き出しの開始を待っている間 =
+//! `export_stage` が `Some` の間 (と、plugin の読み込みや口パクを待って書き出しがまだ始まっていない間 =
 //! `TransportState::pending_render`) だけ dismissable でない true modal として表示し、
 //! 下の UI 操作（再生・編集・FX 追加）をブロックする。Esc / Cancel ボタンのみ
 //! 中断要求になる（Esc / 外クリックでは閉じない）。Cancel は AudioRender なら
-//! daw_audio へ IPC で、VideoRender なら in-process flag で render を中断させ、読み込み待ちなら
+//! daw_audio へ IPC で、VideoRender なら in-process flag で render を中断させ、まだ始まっていなければ
 //! 預かった書き出しを捨てる。
 
 use daw_ui_core::{Edit, ModalStyle, Ui};
@@ -32,7 +32,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
     // ブロックする。`ui.modal` は真のモーダルで pointer 入力を遮断する
     // (gui_01 `pointer_blocked_by_modal_popup`)。
     let stage = app.cur.transport.export_stage;
-    // plugin の読み込み (と state の往復) が確定するのを待っている書き出し (まだ stage は立っていない)。
+    // 待つもの (`render_wait_label`) があって、まだ始まっていない書き出し (stage は立っていない)。
     let waiting = app.cur.transport.pending_render.as_ref().filter(|r| r.is_export());
     let waiting_label = waiting.map(|_| app.render_wait_label());
     // `pending_video_export` だけ立って stage 未設定の窓は実際には起きない
@@ -48,7 +48,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
     if !ui.is_modal_open("export_progress") {
         ui.open_modal("export_progress");
     }
-    // タイトル: video export (前段の音声フェーズ・読み込み待ちを含む) か、標準 WAV export か。
+    let singing = !app.cur.pipc.pending_vocal_synth_export.is_empty();
+    // タイトル: video export (前段の音声フェーズ・開始待ちを含む) か、標準 WAV export か。
     let is_video = app.cur.transport.pending_video_export.is_some()
         || matches!(stage, Some(ExportStage::VideoRender { .. }))
         || matches!(waiting, Some(PendingRender::Video { .. }));
@@ -95,14 +96,16 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 (Some(ExportStage::AudioRender { done, total }), _) => {
                     let pct = fraction(done, total);
                     // total==0 (空 song 等) では割合が無意味なのでパーセント非表示。
-                    let count_text = if total > 0 {
+                    let count_text = if singing {
+                        "歌声の合成を待っています...".to_string()
+                    } else if total > 0 {
                         format!("音声をレンダリング中... ({:.0}%)", pct * 100.0)
                     } else {
                         "音声をレンダリング中...".to_string()
                     };
                     draw_progress(ui, panel, &count_text, pct);
                 }
-                // plugin の読み込み (と state の往復) が確定したら書き出しが始まる (キャンセルは預かった書き出しを捨てる)。
+                // 待つものが済んだら書き出しが始まる (キャンセルは預かった書き出しを捨てる)。
                 (None, Some(text)) => draw_progress(ui, panel, &text, 0.0),
                 (None, None) => {
                     // pending_video_export だけ立っている理論上の窓

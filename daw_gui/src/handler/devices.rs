@@ -462,7 +462,7 @@ impl AppData {
         self.cur.pipc.failed_plugin_loads.remove(&device_id);
         self.forget_device_caches(device_id);
         // builtin VOICEVOX が外れたら合成状態 entry も消す (busy のまま残ると
-        // overlay / スピナーが消えない)。plugin host の deactivate も idle を報告するが二重防御。
+        // overlay / スピナーが消えない)。plugin host も降ろすときに idle を報告するが二重防御。
         self.cur.pvv.voicevox_synth_status.remove(&device_id);
         // r.md #27: metadata 差分キャッシュも live device に揃える (unload された
         // device の stale entry を残さない。voicevox_synth_status と対称)。
@@ -1169,7 +1169,7 @@ impl AppData {
                     self.cur.song_doc.edit_epoch()
                 };
                 let mut snapshot =
-                    snapshot.unwrap_or_else(|| Box::new(self.cur.song_doc.song().clone()));
+                    snapshot.unwrap_or_else(|| Box::new(self.song_to_save()));
                 write_back.apply(&mut snapshot);
                 let saved = SavedPluginState { through_edits: plugin_edits, digest: PluginStateDigest::of(&states) };
                 self.finish_save(snapshot, path, snap_epoch, Some(saved));

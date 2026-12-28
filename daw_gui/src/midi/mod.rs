@@ -3,11 +3,13 @@
 //! - [`hub`]: ポートの列挙 / open / close / 送信を 1 本のスレッド (`midi-hub`) に集める。起動中の抜き差しも
 //!   ここが 1 秒ごとの列挙で拾う。
 //! - [`ports`]: 列挙したポート名を「演奏用の入力」と「コントローラー」に振り分ける (純関数)。
+//! - `unplug`: 列挙の合間に抜けたポートを、ALSA の知らせで知る (挿し直されると、列挙では見分けられない)。
 //! - `dispatch`: 演奏用の入力が受けたメッセージを `AppEvent` へ流す。
 
 mod dispatch;
 pub mod hub;
 pub mod ports;
+mod unplug;
 
 /// CC をボタンとして読むとき、値がこれ以上なら押している (パッドの CC モードの慣例)。
 pub const CC_PRESSED: u8 = 64;

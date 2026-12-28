@@ -11,7 +11,7 @@ use super::super::form::{self, FormCols};
 use super::super::layout::FORM_ROW_PITCH;
 use super::super::vocab;
 use crate::app::{AppData, AppEvent, ClipKey};
-use crate::voicevox_client::VoiceVoxSinger;
+use crate::voicevox_client::{StyleKind, VoiceVoxSinger, VoiceVoxStyle};
 
 /// 声の欄の中身。
 pub(super) struct VoicePick<'a> {
@@ -19,7 +19,7 @@ pub(super) struct VoicePick<'a> {
     pub id: &'static str,
     /// 選べる声 (キャラ → スタイル)。空 = 一覧をまだ取れていない。
     pub list: &'a [VoiceVoxSinger],
-    /// いまの声 (キャラ名 / スタイル名。空なら一覧から `speaker` で引く)。`None` = 選んでいるクリップで
+    /// いまの声 (キャラ名 / スタイル名。空なら一覧から声の id で引く)。`None` = 選んでいるクリップで
     /// 声が割れている。
     pub current: Option<((&'a str, &'a str), u32)>,
     /// 書き込む先のクリップ (選んでいる同じ種類のクリップ全部、`AppData::inspector_voice_targets`)。選んだとき
@@ -43,26 +43,26 @@ pub(super) fn draw_voice_pick(app: &AppData, ui: &mut Ui<'_, AppData>, c: &FormC
         form::value_text(ui, app, (v.id, "current"), &text, c, y);
         return y + FORM_ROW_PITCH;
     }
-    // 上段: キャラ。名前で引き、無ければ声の id を持つキャラ。声が割れていれば選択なし (空表示)。
+    // 上段: キャラ。名前で引き、無ければ声の id を持つキャラ。声が割れているか、一覧に無ければ選択なし (空表示)。
     let char_labels: Vec<&str> = v.list.iter().map(|s| s.name.as_str()).collect();
-    let cur_char_idx = v.current.map(|(_, speaker)| {
+    let cur_char_idx = v.current.and_then(|(_, speaker)| {
         v.list
             .iter()
             .position(|s| s.name == cur_char)
             .or_else(|| v.list.iter().position(|s| s.styles.iter().any(|st| st.id == speaker)))
-            .unwrap_or(0)
     });
     form::label(ui, app, (v.id, "char_label"), vocab::FIELD_CHARACTER, c, y);
     let picked_char = ui.dropdown((v.id, "char"), c.value(y), &char_labels, cur_char_idx.unwrap_or(usize::MAX));
     y += FORM_ROW_PITCH;
 
-    // 下段: スタイル (上段で選んだ / 今のキャラのもの)。声が割れていてキャラも決まらないときは空の一覧。
+    // 下段: スタイル (上段で選んだ / 今のキャラのもの)。キャラが決まらないときは空の一覧。
     let singer = picked_char.or(cur_char_idx).and_then(|i| v.list.get(i));
-    let style_labels: Vec<&str> = singer.map(|s| s.styles.iter().map(|st| st.name.as_str()).collect()).unwrap_or_default();
+    let style_labels: Vec<String> = singer.map(|s| s.styles.iter().map(style_label).collect()).unwrap_or_default();
+    let style_labels: Vec<&str> = style_labels.iter().map(String::as_str).collect();
     let cur_style_idx = singer
         .zip(v.current)
         .and_then(|(s, (_, speaker))| s.styles.iter().position(|st| st.id == speaker))
-        .unwrap_or(if v.current.is_some() { 0 } else { usize::MAX });
+        .unwrap_or(usize::MAX);
     form::label(ui, app, (v.id, "style_label"), vocab::FIELD_STYLE, c, y);
     let picked_style = ui.dropdown((v.id, "style"), c.value(y), &style_labels, cur_style_idx);
     y += FORM_ROW_PITCH;
@@ -87,6 +87,16 @@ pub(super) fn draw_voice_pick(app: &AppData, ui: &mut Ui<'_, AppData>, c: &FormC
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(refetch())));
     }
     y + FORM_ROW_PITCH
+}
+
+/// スタイルの表示名。歌声は種類を付ける (波音リツと小夜/SAYO は、ソングにもハミングにも「ノーマル」がある)。
+fn style_label(style: &VoiceVoxStyle) -> String {
+    let kind = match style.kind {
+        StyleKind::Sing => vocab::STYLE_KIND_SONG,
+        StyleKind::FrameDecode => vocab::STYLE_KIND_HUMMING,
+        StyleKind::SingingTeacher | StyleKind::Talk => return style.name.clone(),
+    };
+    format!("{kind}・{}", style.name)
 }
 
 /// 2 つのクリップが同じ声か (声の id と焼き込んだ名前、`SetClipVoice` が書く 3 値)。

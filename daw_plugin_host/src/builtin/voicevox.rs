@@ -1,7 +1,7 @@
 //! VOICEVOX 内蔵 instrument plugin (`docs/plan_voicevox_synth.md` PR-V2)。
 //!
 //! Split-half (`docs/plan_arch_refactor.md` §6): [`VoicevoxBuiltin`] が
-//! main half (state / lyrics / synth thread pipeline)、[`VoicevoxAudioHalf`]
+//! main half (state / lyrics / 合成 thread の持ち主)、[`VoicevoxAudioHalf`]
 //! が audio half (出力 buffer / voice / transport edge)。両 half は
 //! `Arc<ArcSwapOption<SynthResult>>` と鍵盤プレビューの
 //! [`SharedKeyBank`] (どちらも lock-free) だけを共有するので、
@@ -9,8 +9,8 @@
 //! aliasing 的にも RT 的にも安全。
 //!
 //! - `set_note_metadata(bpm, chunk_secs, entries, talk)` で歌詞 + note 配列を
-//!   受信、background synth thread に job を投げる (VocalSynth capability 経由)
-//! - synth thread が [`super::voicevox_render`] に委譲して **フレーズ単位**で
+//!   受信、合成 thread ([`super::voicevox_synth_thread`]) に渡す (VocalSynth capability 経由)
+//! - 合成 thread が [`super::voicevox_render`] に委譲して **フレーズ単位**で
 //!   合成し、完成した部分から mono PCM を `ArcSwapOption` に格納する
 //! - audio half の `process()` が note_on で synth result から voice を
 //!   起こして stereo output に mix
@@ -38,9 +38,8 @@
 //! 1 つの型に統一している (callback の引数と IPC の payload が同じ型 = SSoT)。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread::JoinHandle;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use arc_swap::ArcSwapOption;
@@ -48,18 +47,20 @@ use bincode::{Decode, Encode};
 use common::model::TalkParams;
 use common::plugin_db::BUILTIN_ID_VOICEVOX;
 use common::plugin_metadata::{NoteMetadata, TalkMetadata};
-use common::protocol::{RenderMode, VocalSynthFailure, VocalSynthProgress};
+use common::protocol::{RenderMode, VocalSynthProgress};
+use common::voicevox_engine_info::EngineInfo;
 use common::voicevox_phrase::{MAX_CHUNK_SECS, MIN_CHUNK_SECS};
 use crate::builtin::voicevox_key_preview::{KeyPreviewPlayer, KeyPreviewWorker, SharedKeyBank};
-use crate::builtin::voicevox_render::{MemoryCache, PhraseRenderer, RenderOutcome};
+use crate::builtin::voicevox_synth::EngineLink;
+use crate::builtin::voicevox_synth_thread::SynthWorker;
 
 use crate::plugin_instance::{
-    AudioHalf, AudioProcessorHalf, AuxInputBuf, LoadedPlugin, TimedNoteEvent, VocalSynth,
+    AudioHalf, AudioProcessorHalf, AuxInputBuf, LoadedPlugin, SynthProgress, TimedNoteEvent, VocalSynth,
 };
 
 /// 合成状態 + 進捗の報告先 (= `HostCallbacks::on_vocal_synth_status`)。
 /// payload は [`VocalSynthProgress`] (busy / 失敗種別 / 残フレーズ数 / クリップ帰属)。
-type StatusFn = Arc<dyn Fn(VocalSynthProgress) + Send + Sync>;
+pub(super) type StatusFn = Arc<dyn Fn(VocalSynthProgress) + Send + Sync>;
 
 /// `VoicevoxBuiltin` の persistent state (project file に bincode で埋め込み)。
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
@@ -81,20 +82,6 @@ impl Default for VoicevoxState {
     }
 }
 
-/// 合成 thread に渡す 1 job。フレーズ分割は synth thread が行う (純粋・安価なので
-/// plugin-main を重くしない)。
-struct SynthJob {
-    bpm: f32,
-    /// 塊 (= 1 クエリ) の長さ (秒)。GUI の設定から来る (クランプ済)。
-    chunk_secs: f32,
-    /// フレーズ分割の入力 (= flush された全 note)。
-    entries: Vec<NoteMetadata>,
-    /// (talk) `ClipContent::Text` 由来の読み上げ群。
-    talk: Vec<TalkSynthSpec>,
-    /// この job の世代 (= `synth_queued_gen` の値)。
-    generation: u64,
-}
-
 /// (talk) 1 件の読み上げの合成指定。
 pub(super) struct TalkSynthSpec {
     pub(super) event_id: u32,
@@ -109,8 +96,7 @@ pub(super) struct TalkSynthSpec {
     pub(super) cell_base_beat: f64,
 }
 
-/// 歌グループ wav の配置位置 = **wav frame 0 が来る曲 sample 位置**
-/// (= 基準ノート [`common::voicevox::sing_base_beat`] の `REST_FRAMES` 手前)。
+/// 歌の wav の配置位置 = **wav frame 0 が来る曲 sample 位置** (= 先頭のノートの `REST_FRAMES` 手前)。
 ///
 /// r.md #39 の単一契約「合成 buffer の index N = 曲の sample 位置 N」を満たすため、
 /// query が wav 先頭に入れた leading rest は **配置側がここで吸収する**。曲頭付近では
@@ -141,12 +127,24 @@ pub(super) fn talk_place_samples(
     (speech_start - pre_silence, speech_start)
 }
 
+/// どのエンジンで、どの入力を、どこまで描いたか。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Drawn {
+    pub(super) engine: EngineInfo,
+    /// 入力の世代。
+    pub(super) generation: u64,
+    /// 入っている声の数。
+    pub(super) voices: usize,
+}
+
 /// 合成完了時に共有される結果 (synth thread が store、audio half が
 /// lock-free load)。**逐次 publish** されるので、job 完了前は部分ミックスが入る
-/// (完了の判定は `synth_done_gen`、= bounce / 書き出しはそちらを待つ)。
+/// (完了の判定は `VocalSynth::synth_progress` の done_gen、= bounce / 書き出しはそちらを待つ)。
 #[derive(Clone)]
 pub(super) struct SynthResult {
     pub(super) samples: Arc<Vec<f32>>, // mono
+    /// 何を描いたものか (synth thread だけが読む)。
+    pub(super) drawn: Drawn,
     pub(super) sample_rate: u32,
     /// buffer を配置したときの **synth 時 (job.bpm) の samples-per-beat** (= sample_rate*60/bpm)。
     /// 連続再生は playhead 拍 → buffer 位置写像にこれを使う (再生時の transport.bpm ではなく)。
@@ -504,36 +502,10 @@ pub struct VoicevoxBuiltin {
     /// `set_note_metadata` 受信時に synth thread に丸投げ。
     lyrics: HashMap<u32, String>,
 
-    // --- synth pipeline ---------------------------------------------------
-    /// synth thread への job 投入口。
-    synth_tx: Option<mpsc::Sender<SynthJob>>,
-    /// synth thread の join handle (deactivate / drop で join)。
-    synth_thread: Option<JoinHandle<()>>,
-    /// synth processing thread への shutdown 通知。
-    synth_shutdown: Arc<AtomicBool>,
-    /// 共有 synth 結果 (audio half と synth thread が共有)。
-    synth_result: Arc<ArcSwapOption<SynthResult>>,
-    /// `set_note_metadata` が synth job を queue するたびに +1 する世代。
-    synth_queued_gen: Arc<AtomicU64>,
-    /// synth thread が job を完了した世代。
-    synth_done_gen: Arc<AtomicU64>,
-    /// synth thread が完了フレーズごとに +1 する heartbeat。bounce / 書き出しの完了待ちが
-    /// 「固まったのか、まだ進んでいるのか」を区別するために使う (30 秒の固定 deadline
-    /// では 5 分の曲が部分ミックスで書き出されてしまう)。
-    synth_heartbeat: Arc<AtomicU64>,
-    /// 再生ヘッド優先ヒント (`f64::to_bits`。`f64::NAN` = 未設定)。
-    /// `SetVocalSynthPriority` が書き、synth thread が合成順序の決定で読む。
-    /// **再合成はトリガしない。**
-    priority_beats: Arc<AtomicU64>,
-    /// audio half と共有する RT quiescence epoch。`new()` で 1 本作り、
-    /// `VoicevoxAudioHalf::new` と `start_synth_thread` の両方へ `Arc::clone` する
-    /// (`synth_result` と同じ配り方)。
-    rt_epoch: Arc<AtomicU64>,
+    /// 歌と読み上げの合成 thread。
+    synth: SynthWorker,
     /// 鍵盤プレビューの 1 音の合成 (歌の合成とは別の thread・別の bank。世代にも進捗にも関わらない)。
     key_preview: KeyPreviewWorker,
-    /// 合成状態 + 進捗の報告 callback
-    /// (`HostCallbacks::on_vocal_synth_status`、load 時に device_id capture 済)。
-    report: StatusFn,
 
     /// Audio half (worker registry と共有)。
     audio: Arc<AudioHalf>,
@@ -541,6 +513,10 @@ pub struct VoicevoxBuiltin {
 
 impl VoicevoxBuiltin {
     pub(super) fn new(report: StatusFn) -> Self {
+        Self::with_engine(EngineLink::for_song(), report)
+    }
+
+    fn with_engine(link: EngineLink, report: StatusFn) -> Self {
         let synth_result: Arc<ArcSwapOption<SynthResult>> = Arc::new(ArcSwapOption::from(None));
         let rt_epoch = Arc::new(AtomicU64::new(0));
         let key_bank: SharedKeyBank = Arc::new(ArcSwapOption::from(None));
@@ -553,50 +529,10 @@ impl VoicevoxBuiltin {
             state: VoicevoxState::default(),
             activated: false,
             lyrics: HashMap::new(),
-            synth_tx: None,
-            synth_thread: None,
-            synth_shutdown: Arc::new(AtomicBool::new(false)),
-            synth_result,
-            synth_queued_gen: Arc::new(AtomicU64::new(0)),
-            synth_done_gen: Arc::new(AtomicU64::new(0)),
-            synth_heartbeat: Arc::new(AtomicU64::new(0)),
-            // `f64::NAN` = 未設定 (トランスポートを一度も動かしていない)。
-            priority_beats: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
-            key_preview: KeyPreviewWorker::new(key_bank, Arc::clone(&rt_epoch)),
-            rt_epoch,
-            report,
+            synth: SynthWorker::new(link, synth_result, Arc::clone(&rt_epoch), report),
+            key_preview: KeyPreviewWorker::new(key_bank, rt_epoch),
             audio,
         }
-    }
-
-    /// synth thread 用の dedup 付き状態報告。`last` と一致するときは送らない。
-    fn synth_report(
-        reporter: &StatusFn,
-        last: &mut Option<VocalSynthProgress>,
-        progress: VocalSynthProgress,
-    ) {
-        if last.as_ref() != Some(&progress) {
-            *last = Some(progress.clone());
-            reporter(progress);
-        }
-    }
-
-    /// 状態遷移だけの報告 (進捗を持たない場面 = idle / engine 未接続 / 終端)。
-    fn synth_report_state(
-        reporter: &StatusFn,
-        last: &mut Option<VocalSynthProgress>,
-        busy: bool,
-        failure: VocalSynthFailure,
-    ) {
-        Self::synth_report(
-            reporter,
-            last,
-            VocalSynthProgress {
-                busy,
-                failure,
-                ..VocalSynthProgress::default()
-            },
-        );
     }
 
     #[cfg(test)]
@@ -604,287 +540,12 @@ impl VoicevoxBuiltin {
         &self.lyrics
     }
 
-    fn start_synth_thread(&mut self) {
-        if self.synth_tx.is_some() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel::<SynthJob>();
-        let result_arc = Arc::clone(&self.synth_result);
-        // 完了世代を進める Arc。失敗 (retry) では進めない。
-        let done_gen = Arc::clone(&self.synth_done_gen);
-        // 直前セッションの stop で立った flag を必ずリセットしてから spawn。
-        self.synth_shutdown.store(false, Ordering::SeqCst);
-        let shutdown = Arc::clone(&self.synth_shutdown);
-        // 直近 job だけ処理する (連続 flush は最後の 1 件だけ synth)。失敗
-        // job は同 slot に残して retry pending にする。
-        let coalesce = Arc::new(Mutex::new(None::<SynthJob>));
-        let coalesce_recv = Arc::clone(&coalesce);
-        // 合成状態 (busy / failing / 進捗) を daw_gui へ報告する callback。
-        let status_reporter = Arc::clone(&self.report);
-        // フレーズ 1 本ごとに +1 する heartbeat (完了待ちの「停滞」判定用)。
-        let heartbeat = Arc::clone(&self.synth_heartbeat);
-        // 再生ヘッド優先ヒント (合成順序だけを変える。再合成はトリガしない)。
-        let priority = Arc::clone(&self.priority_beats);
-        // audio half と共有する RT quiescence epoch (publish の retire 判定)。
-        let rt_epoch = Arc::clone(&self.rt_epoch);
-
-        let spawn_result = std::thread::Builder::new()
-            .name("voicevox-builtin-synth".into())
-            .spawn(move || {
-                // 受信 thread: job が来たら coalesce slot に最新を上書き。
-                let _ = std::thread::Builder::new()
-                    .name("voicevox-builtin-synth-recv".into())
-                    .spawn(move || {
-                        while let Ok(job) = rx.recv() {
-                            if let Ok(mut slot) = coalesce_recv.lock() {
-                                *slot = Some(job);
-                            }
-                        }
-                    });
-                // 処理 thread: poll で coalesce slot を取り出して synth。
-                //
-                // busy/failure の遷移時のみ報告 (`synth_report` が dedup)。
-                // Unreachable は成功するまで sticky (engine 未起動の retry でも
-                // failing_since がリセットされず、daw_gui 側で警告が貯まる)。
-                let mut last_status: Option<VocalSynthProgress> = None;
-                let mut retry_after = std::time::Instant::now();
-                // decode 済みフレーズ WAV の in-memory キャッシュ。job をまたいで生き、
-                // job 開始時に「今回の job のキー集合」で retain する (= 自然な GC)。
-                // これが「1 ノート編集 = 未変更フレーズは decode すらしない」の本体。
-                let mut mem_cache: MemoryCache = MemoryCache::new();
-                loop {
-                    if shutdown.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    // retry backoff を尊重。sleep 中も shutdown を即拾う。
-                    loop {
-                        if shutdown.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        let now = std::time::Instant::now();
-                        if now >= retry_after {
-                            break;
-                        }
-                        let wait = (retry_after - now)
-                            .min(std::time::Duration::from_millis(20));
-                        std::thread::sleep(wait);
-                    }
-                    let job_opt = {
-                        let Ok(mut slot) = coalesce.lock() else {
-                            return;
-                        };
-                        slot.take()
-                    };
-                    let Some(job) = job_opt else {
-                        if shutdown.load(Ordering::SeqCst)
-                            || Arc::strong_count(&coalesce) <= 1
-                        {
-                            // shutdown or 受信 thread exit (= sender drop)。
-                            return;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                        continue;
-                    };
-                    if job.entries.is_empty() && job.talk.is_empty() {
-                        // 旧 buffer は **retire 経由で**手放す。`store(None)` を直呼び
-                        // すると arc-swap が writer 側で即 drop するので、store と同時に
-                        // 走っていた `process()` の Guard が最後の所有者になり、
-                        // audio thread 上で数十 MB の解放が起きる (r.md #75)。
-                        crate::builtin::voicevox_render::clear_published(
-                            &result_arc,
-                            &rt_epoch,
-                        );
-                        mem_cache.clear();
-                        done_gen.store(job.generation, Ordering::SeqCst);
-                        // 歌唱/読み上げ無し = 合成しない = idle。
-                        Self::synth_report_state(
-                            &status_reporter,
-                            &mut last_status,
-                            false,
-                            VocalSynthFailure::None,
-                        );
-                        continue;
-                    }
-                    if shutdown.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    // blocking HTTP 合成に入る = busy。engine 起動待ち (Unreachable) は
-                    // 直前値を維持して 5s 警告を貯める。Rejected は新 job = 新入力なので
-                    // 引き継がず None にリセット (古い内容エラー表示を消す)。
-                    let prev_failure = match last_status.as_ref() {
-                        Some(VocalSynthProgress {
-                            failure: VocalSynthFailure::Unreachable,
-                            ..
-                        }) => VocalSynthFailure::Unreachable,
-                        _ => VocalSynthFailure::None,
-                    };
-
-                    // 再生ヘッド優先ヒント (未設定なら NaN)。
-                    let hint = f64::from_bits(priority.load(Ordering::SeqCst));
-                    let priority_beats = hint.is_finite().then_some(hint);
-
-                    let mut renderer = PhraseRenderer::new(
-                        job.bpm,
-                        job.chunk_secs,
-                        &job.entries,
-                        &job.talk,
-                        priority_beats,
-                        Arc::clone(&rt_epoch),
-                    );
-                    // 今回の job で使うキーだけ残す (= メモリキャッシュの自然な GC)。
-                    let live = renderer.live_keys();
-                    mem_cache.retain(|k, _| live.contains(k));
-
-                    Self::synth_report(
-                        &status_reporter,
-                        &mut last_status,
-                        VocalSynthProgress {
-                            busy: true,
-                            failure: prev_failure.clone(),
-                            pending: renderer.state_mut().total(),
-                            total: renderer.state_mut().total(),
-                            pending_clips: renderer.state_mut().pending_clips(),
-                        },
-                    );
-
-                    // より新しい job が来たか (= この job は捨ててよいか)。
-                    let superseded = {
-                        let coalesce = Arc::clone(&coalesce);
-                        move || coalesce.lock().map(|s| s.is_some()).unwrap_or(false)
-                    };
-                    let outcome = {
-                        let reporter = Arc::clone(&status_reporter);
-                        let heartbeat = Arc::clone(&heartbeat);
-                        let result_arc = Arc::clone(&result_arc);
-                        let failure = prev_failure.clone();
-                        // フレーズ 1 本完了ごと: heartbeat / 進捗報告 / 必要なら publish。
-                        // ここでの報告は dedup を通さない (件数は毎回変わるので必ず届く)。
-                        let mut on_done = move |state: &mut crate::builtin::voicevox_render::PhraseRenderState| {
-                            heartbeat.fetch_add(1, Ordering::SeqCst);
-                            reporter(VocalSynthProgress {
-                                busy: true,
-                                failure: failure.clone(),
-                                pending: state.pending(),
-                                total: state.total(),
-                                pending_clips: state.pending_clips(),
-                            });
-                            state.publish_if_due(&result_arc);
-                        };
-                        renderer.render(&mut mem_cache, &shutdown, &superseded, &mut on_done)
-                    };
-
-                    // `on_done` は dedup (`synth_report`) を通さず直接 reporter を呼ぶ
-                    // (件数は毎回変わるので必ず届けたい)。その分 `last_status` が実際の
-                    // 最後の報告からずれるので、ここで揃える。揃えないと、次 job の開始
-                    // 報告が「前回と同じ」と判定されて抑止され、GUI に古い残件数と
-                    // クリップスピナーが残ることがある (job が supersede され続ける
-                    // ドラッグ中に起きやすい)。
-                    last_status = Some(VocalSynthProgress {
-                        busy: true,
-                        failure: prev_failure.clone(),
-                        pending: renderer.state_mut().pending(),
-                        total: renderer.state_mut().total(),
-                        pending_clips: renderer.state_mut().pending_clips(),
-                    });
-
-                    match outcome {
-                        RenderOutcome::Shutdown => return,
-                        RenderOutcome::Superseded => {
-                            // より新しい入力が来た。この job は捨てる (done_gen は進めない)。
-                            tracing::debug!("VoicevoxBuiltin: job superseded, dropping");
-                        }
-                        RenderOutcome::Unreachable(reason) => {
-                            tracing::warn!(
-                                reason = %reason,
-                                "VoicevoxBuiltin: engine unreachable (localhost:50021 起動待ち), retry"
-                            );
-                            // engine 未接続 = busy のまま Unreachable。job を戻して retry。
-                            // done_gen は進めない (bounce 待ちは engine 復帰まで待つ)。
-                            Self::synth_report_state(
-                                &status_reporter,
-                                &mut last_status,
-                                true,
-                                VocalSynthFailure::Unreachable,
-                            );
-                            if let Ok(mut slot) = coalesce.lock()
-                                && slot.is_none()
-                            {
-                                *slot = Some(job);
-                            }
-                            retry_after = std::time::Instant::now()
-                                + std::time::Duration::from_millis(1500);
-                        }
-                        RenderOutcome::Done { rejected } => {
-                            renderer.state_mut().publish_final(&result_arc);
-                            tracing::info!(
-                                phrases = renderer.state_mut().total(),
-                                "VoicevoxBuiltin: synth complete (phrase-level, song-absolute)"
-                            );
-                            // **`done_gen` は全フレーズ (+ talk) 完了後にだけ進める。**
-                            // 逐次 publish していてもここを緩めると、bounce / 書き出し
-                            // (`PrepareVocalSynth` → `VocalSynthReady`) が **部分ミックスを
-                            // 掴む**。
-                            done_gen.store(job.generation, Ordering::SeqCst);
-                            // 次 job が pending 中は終端報告を送らない (coalesce 中の点滅回避)。
-                            let pending =
-                                coalesce.lock().map(|s| s.is_some()).unwrap_or(false);
-                            if !pending {
-                                if let Some(detail) = rejected {
-                                    tracing::warn!(
-                                        detail = %detail,
-                                        "VoicevoxBuiltin: synth rejected (bad input; not retrying)"
-                                    );
-                                    Self::synth_report_state(
-                                        &status_reporter,
-                                        &mut last_status,
-                                        false,
-                                        VocalSynthFailure::Rejected { detail },
-                                    );
-                                } else {
-                                    Self::synth_report_state(
-                                        &status_reporter,
-                                        &mut last_status,
-                                        false,
-                                        VocalSynthFailure::None,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-
-        // spawn 失敗で plugin-main を panic で落とさない。
-        match spawn_result {
-            Ok(handle) => {
-                self.synth_tx = Some(tx);
-                self.synth_thread = Some(handle);
-            }
-            Err(e) => {
-                tracing::error!(
-                    error = ?e,
-                    "VoicevoxBuiltin: synth thread spawn 失敗 (synth 無効化)"
-                );
-            }
-        }
-    }
-
-    fn stop_synth_thread(&mut self) {
+    fn stop_synth(&mut self) {
         // 鍵盤プレビューの thread も一緒に止める (次に押されたら起こし直す)。先に両方へ止まるよう伝えて
         // から待つ (片方の join を待つ間、もう片方が合成を続けない)。
         self.key_preview.request_stop();
-        // shutdown flag を立てると、engine 未起動で永久 retry 中の thread も
-        // 即 return する。
-        self.synth_shutdown.store(true, Ordering::SeqCst);
-        // sender を drop すると recv thread が抜け → 処理 thread も exit。
-        self.synth_tx = None;
-        if let Some(handle) = self.synth_thread.take() {
-            let _ = handle.join();
-        }
+        self.synth.stop();
         self.key_preview.stop();
-        // 停止したら必ず idle を報告する (busy のまま deactivate すると
-        // daw_gui の overlay / clip スピナーが残り続けるため)。
-        (self.report)(VocalSynthProgress::default());
     }
 }
 
@@ -902,11 +563,6 @@ impl VocalSynth for VoicevoxBuiltin {
             self.lyrics.insert(e.note_id, e.lyric.clone());
         }
 
-        // synth thread を起動していなければ作る (activate 前の flush 対応)。
-        if self.synth_tx.is_none() {
-            self.start_synth_thread();
-        }
-
         // 分割 (フレーズ / 塊) は synth thread が行う。ここは entries をそのまま載せる
         // だけ — speaker グルーピングは合成の単位ではなくなった (r.md #75)。
         // (talk) 読み上げ群を TalkSynthSpec に。
@@ -916,11 +572,7 @@ impl VocalSynth for VoicevoxBuiltin {
                 event_id: common::plugin_metadata::talk_event_id(t.clip_id),
                 start_beat: t.start_beat,
                 text: t.text.clone(),
-                speaker_id: if t.speaker_id != 0 {
-                    t.speaker_id
-                } else {
-                    common::voicevox::DEFAULT_TALK_SPEAKER_ID
-                },
+                speaker_id: t.speaker_id,
                 scales: TalkParams {
                     speed_scale: t.speed_scale,
                     pitch_scale: t.pitch_scale,
@@ -935,18 +587,7 @@ impl VocalSynth for VoicevoxBuiltin {
         // GUI 側でクランプ済みだが、壊れた / 古い値が来ても engine を落とさないよう
         // ここでも畳む (合成結果を変える入力なので黙って通さない)。
         let chunk_secs = chunk_secs.clamp(MIN_CHUNK_SECS, MAX_CHUNK_SECS);
-
-        // 世代を 1 進めてから job に乗せる。
-        let generation = self.synth_queued_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Some(tx) = self.synth_tx.as_ref() {
-            let _ = tx.send(SynthJob {
-                bpm,
-                chunk_secs,
-                entries: entries.to_vec(),
-                talk: talk_specs,
-                generation,
-            });
-        }
+        self.synth.submit(bpm, chunk_secs, entries.to_vec(), talk_specs);
         tracing::debug!(
             count = self.lyrics.len(),
             talk = talk.len(),
@@ -957,23 +598,16 @@ impl VocalSynth for VoicevoxBuiltin {
     }
 
     /// 再生ヘッド優先ヒント。**再合成はトリガしない** (合成順序だけを変える)。
-    /// atomic store のみなので、トランスポート中に毎 tick 来ても無害。
     fn set_priority_beats(&mut self, playhead_beats: f64) {
-        self.priority_beats
-            .store(playhead_beats.to_bits(), Ordering::SeqCst);
+        self.synth.set_priority_beats(playhead_beats);
     }
 
     fn prepare_key_preview(&mut self, key: u8, singer_id: u32) {
         self.key_preview.request(key, singer_id);
     }
 
-    /// 合成完了待ち用に `(queued_gen, done_gen, phrase_heartbeat)` を公開。
-    fn synth_progress(&self) -> (Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicU64>) {
-        (
-            Arc::clone(&self.synth_queued_gen),
-            Arc::clone(&self.synth_done_gen),
-            Arc::clone(&self.synth_heartbeat),
-        )
+    fn synth_progress(&self) -> SynthProgress {
+        self.synth.progress()
     }
 }
 
@@ -999,7 +633,7 @@ impl LoadedPlugin for VoicevoxBuiltin {
         // SAFETY: quiesced window (install / reinit call sites).
         unsafe { self.audio.get().on_activate(sample_rate, max_frames) };
         self.activated = true;
-        self.start_synth_thread();
+        self.synth.start();
         Ok(())
     }
 
@@ -1007,7 +641,7 @@ impl LoadedPlugin for VoicevoxBuiltin {
         self.activated = false;
         // SAFETY: quiesced window.
         unsafe { self.audio.get().on_deactivate() };
-        self.stop_synth_thread();
+        self.stop_synth();
     }
 
     fn start_processing(&mut self) -> Result<()> {
@@ -1021,7 +655,8 @@ impl LoadedPlugin for VoicevoxBuiltin {
         unsafe { self.audio.get().set_processing(false) };
     }
 
-    fn set_render_mode(&mut self, _mode: RenderMode) -> bool {
+    fn set_render_mode(&mut self, mode: RenderMode) -> bool {
+        self.synth.set_offline(matches!(mode, RenderMode::Offline));
         true
     }
 
@@ -1089,16 +724,36 @@ impl LoadedPlugin for VoicevoxBuiltin {
 
 impl Drop for VoicevoxBuiltin {
     fn drop(&mut self) {
-        self.stop_synth_thread();
+        self.stop_synth();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::voicevox_fake_engine::FakeEngine;
     use super::*;
+    use common::voicevox_engine_info::EngineVersion;
 
-    fn noop_report() -> StatusFn {
-        Arc::new(|_: VocalSynthProgress| {})
+    fn plugin() -> VoicevoxBuiltin {
+        VoicevoxBuiltin::new(Arc::new(|_| {}))
+    }
+
+    /// 48 kHz・120 BPM の歌 (セルも note も無い)。
+    fn result(samples: Vec<f32>) -> SynthResult {
+        let version = EngineVersion { engine: String::new(), cores: Vec::new() };
+        SynthResult {
+            samples: Arc::new(samples),
+            drawn: Drawn {
+                engine: EngineInfo { version, sing_styles: Vec::new() },
+                generation: 0,
+                voices: 1,
+            },
+            sample_rate: 48_000,
+            samples_per_beat: 24_000.0, // 48000*60/120
+            note_offsets: Arc::default(),
+            cell_bases: Arc::default(),
+            arrangement_limit_sample: u64::MAX,
+        }
     }
 
     /// audio half を直接組んで activate 相当まで進める test helper。
@@ -1168,7 +823,7 @@ mod tests {
 
     #[test]
     fn voicevox_id_and_name() {
-        let p = VoicevoxBuiltin::new(noop_report());
+        let p = plugin();
         assert_eq!(p.id(), BUILTIN_ID_VOICEVOX);
         assert_eq!(p.name(), "VOICEVOX (builtin)");
     }
@@ -1193,7 +848,7 @@ mod tests {
 
     #[test]
     fn voicevox_state_save_returns_bytes() {
-        let p = VoicevoxBuiltin::new(noop_report());
+        let p = plugin();
         let bytes = p.state_save().unwrap().expect("Some bytes");
         assert!(!bytes.is_empty());
         let cfg = bincode::config::standard();
@@ -1204,14 +859,13 @@ mod tests {
 
     #[test]
     fn set_note_metadata_replaces_lyrics_buffer() {
-        let mut p = VoicevoxBuiltin::new(noop_report());
+        let fake = FakeEngine::start();
+        let mut p = VoicevoxBuiltin::with_engine(fake.link(), Arc::new(|_| {}));
         let mk = |note_id: u32, lyric: &str| NoteMetadata {
             note_id,
             lyric: lyric.to_string(),
             ..NoteMetadata::default()
         };
-        // synth_tx は activate 前の flush でも自動起動する (HTTP は engine
-        // 不在で失敗ログのみ、test 自体には影響なし)。
         p.set_note_metadata(120.0, 60.0, &[mk(0, "あ"), mk(1, "い")], &[]);
         let lyrics = p.lyrics_for_test();
         assert_eq!(lyrics.len(), 2);
@@ -1219,8 +873,6 @@ mod tests {
         // 空 flush で全消去。
         p.set_note_metadata(120.0, 60.0, &[], &[]);
         assert_eq!(p.lyrics_for_test().len(), 0);
-        // synth thread を停止 (= test process が hang しないよう)。
-        p.stop_synth_thread();
     }
 
     /// (talk) builtin の talk 経路を実 VOICEVOX engine に対して end-to-end
@@ -1228,7 +880,7 @@ mod tests {
     #[test]
     #[ignore = "requires a running VOICEVOX engine at localhost:50021"]
     fn talk_metadata_synthesizes_via_real_engine() {
-        let mut p = VoicevoxBuiltin::new(noop_report());
+        let mut p = VoicevoxBuiltin::with_engine(EngineLink::real_without_cache(), Arc::new(|_| {}));
         p.activate(48000.0, 0, 256).unwrap();
         let eid = common::plugin_metadata::talk_event_id(1);
         let talk = vec![TalkMetadata {
@@ -1244,18 +896,17 @@ mod tests {
         }];
         p.set_note_metadata(120.0, 60.0, &[], &talk);
         // synth thread (background, blocking HTTP) の完了を待つ。
-        let (queued, done, _heartbeat) = p.synth_progress();
-        let target = queued.load(Ordering::SeqCst);
+        let SynthProgress { target, done, .. } = p.synth_progress();
         let mut ok = false;
         for _ in 0..100 {
-            if done.load(Ordering::SeqCst) >= target {
+            if done.upgrade().is_some_and(|d| d.load(Ordering::SeqCst) >= target) {
                 ok = true;
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         assert!(ok, "synth thread completed within 10s");
-        let res = p.synth_result.load_full().expect("synth_result present after talk synth"); // arch-lint: allow-arcswap-load (test)
+        let res = p.synth.result_for_test().expect("synth_result present after talk synth");
         assert!(!res.samples.is_empty(), "talk synth produced samples");
         let rms =
             (res.samples.iter().map(|s| s * s).sum::<f32>() / res.samples.len() as f32).sqrt();
@@ -1278,12 +929,9 @@ mod tests {
     #[test]
     fn read_window_separates_the_arrangement_from_the_cell_regions() {
         let res = SynthResult {
-            samples: Arc::new(ramp_buf(8192)),
-            sample_rate: 48_000,
-            samples_per_beat: 24_000.0, // 48000*60/120
-            note_offsets: Arc::new(HashMap::new()),
             cell_bases: Arc::new(HashMap::from([(7u32, 10.0_f64)])),
             arrangement_limit_sample: 4096,
+            ..result(ramp_buf(8192))
         };
         // アレンジ: 恒等写像。上限はセル区間の手前で、buffer 末尾ではない。
         let (base, limit) = read_window(&res, ROW_SOURCE_ARRANGER, 2.0).expect("アレンジは常に読める");
@@ -1301,15 +949,12 @@ mod tests {
     /// playhead が曲の終端より後ろへ行っても、そこに置いてあるセルの歌声は漏れない。
     #[test]
     fn playhead_past_the_song_does_not_leak_cell_audio() {
-        let (mut h, result) = mk_half(48_000.0);
-        result.store(Some(Arc::new(SynthResult {
-            samples: Arc::new(ramp_buf(8192)),
-            sample_rate: 48_000,
-            samples_per_beat: 24_000.0,
-            note_offsets: Arc::new(HashMap::new()),
+        let (mut h, shared) = mk_half(48_000.0);
+        shared.store(Some(Arc::new(SynthResult {
             cell_bases: Arc::new(HashMap::from([(7u32, 0.25_f64)])),
             // 拍 0.25 = sample 6000 からがセル専用区間。
             arrangement_limit_sample: 6_000,
+            ..result(ramp_buf(8192))
         })));
         // 拍 0.25 ちょうど = 区間の先頭。1 sample も鳴ってはいけない。
         h.process(64, &[], &[], &[], &[], &transport_playing(0.25)).unwrap();
@@ -1331,16 +976,13 @@ mod tests {
     fn row_transport_selects_the_arrangement_the_cell_or_silence() {
         use common::process_data::RowTransport;
 
-        let (mut h, result) = mk_half(48_000.0);
-        result.store(Some(Arc::new(SynthResult {
-            // セル区間 (sample 18000 付近) まで届く長さが要る。
-            samples: Arc::new(ramp_buf(32_768)),
-            sample_rate: 48_000,
-            samples_per_beat: 24_000.0,
+        let (mut h, shared) = mk_half(48_000.0);
+        shared.store(Some(Arc::new(SynthResult {
             // セル 7 の仮想区間は拍 0.25 (= sample 6000) から。
             cell_bases: Arc::new(HashMap::from([(7u32, 0.25_f64)])),
-            note_offsets: Arc::new(HashMap::new()),
             arrangement_limit_sample: 6_000,
+            // セル区間 (sample 18000 付近) まで届く長さが要る。
+            ..result(ramp_buf(32_768))
         })));
 
         // (1) アレンジ主導の行: song 拍 0.1 = sample 2400 から読む。
@@ -1368,15 +1010,8 @@ mod tests {
     /// 補正オフセットを **一切持たない** (先頭無音は配置側が吸収済み)。
     #[test]
     fn continuous_playback_maps_song_sample_to_buf_index() {
-        let (mut h, result) = mk_half(48_000.0);
-        result.store(Some(Arc::new(SynthResult {
-            samples: Arc::new(ramp_buf(8192)),
-            sample_rate: 48_000,
-            samples_per_beat: 24_000.0, // 48000*60/120
-            note_offsets: Arc::new(HashMap::new()),
-            cell_bases: Arc::new(HashMap::new()),
-            arrangement_limit_sample: u64::MAX,
-        })));
+        let (mut h, shared) = mk_half(48_000.0);
+        shared.store(Some(Arc::new(result(ramp_buf(8192)))));
         // playhead = 拍 0 → base = 0。 host==synth なので ratio=1 → out[k] = buf[k]。
         h.process(64, &[], &[], &[], &[], &transport_playing(0.0)).unwrap();
         assert!((h.out_l[0] - 0.0).abs() < 1e-3, "out_l[0]={}", h.out_l[0]);
@@ -1394,15 +1029,8 @@ mod tests {
     /// 中も linear resample する (ratio = synth_sr / host_sr = 2.0)。
     #[test]
     fn continuous_playback_resamples_to_host_rate() {
-        let (mut h, result) = mk_half(24_000.0);
-        result.store(Some(Arc::new(SynthResult {
-            samples: Arc::new(ramp_buf(8192)),
-            sample_rate: 48_000,
-            samples_per_beat: 24_000.0, // 48000*60/120
-            note_offsets: Arc::new(HashMap::new()),
-            cell_bases: Arc::new(HashMap::new()),
-            arrangement_limit_sample: u64::MAX,
-        })));
+        let (mut h, shared) = mk_half(24_000.0);
+        shared.store(Some(Arc::new(result(ramp_buf(8192)))));
         // base = 拍 0.25 × 24000 = 6000。 ratio 2.0 → out frame k = buf[6000 + 2k]。
         h.process(64, &[], &[], &[], &[], &transport_playing(0.25)).unwrap();
         assert!((h.out_l[1] - 6002.0).abs() < 1e-3, "out_l[1]={}", h.out_l[1]);
@@ -1441,15 +1069,8 @@ mod tests {
         assert_eq!(offsets[&7], 48_000);
 
         // 読み出し: playhead 拍 2.0 の 1 sample 目が「基準ノートの 1 sample 目」。
-        let (mut h, result) = mk_half(f64::from(sr));
-        result.store(Some(Arc::new(SynthResult {
-            samples: Arc::new(buf),
-            sample_rate: sr,
-            samples_per_beat: 24_000.0,
-            note_offsets: Arc::new(offsets),
-            cell_bases: Arc::new(HashMap::new()),
-            arrangement_limit_sample: u64::MAX,
-        })));
+        let (mut h, shared) = mk_half(f64::from(sr));
+        shared.store(Some(Arc::new(SynthResult { note_offsets: Arc::new(offsets), ..result(buf) })));
         h.process(64, &[], &[], &[], &[], &transport_playing(2.0)).unwrap();
         assert!(
             (h.out_l[0] - 1.0).abs() < 1e-3,
@@ -1506,17 +1127,9 @@ mod tests {
     /// fade-in で declick、 buf 終端で自動停止する。
     #[test]
     fn preview_voice_on_note_when_stopped() {
-        let (mut h, result) = mk_half(48_000.0);
-        let mut offsets = HashMap::new();
-        offsets.insert(0, 0); // note 0 → buf offset 0
-        result.store(Some(Arc::new(SynthResult {
-            samples: Arc::new(ramp_buf(128)),
-            sample_rate: 48_000,
-            samples_per_beat: 24_000.0, // 48000*60/120
-            note_offsets: Arc::new(offsets),
-            cell_bases: Arc::new(HashMap::new()),
-            arrangement_limit_sample: u64::MAX,
-        })));
+        let (mut h, shared) = mk_half(48_000.0);
+        let offsets = HashMap::from([(0, 0)]); // note 0 → buf offset 0
+        shared.store(Some(Arc::new(SynthResult { note_offsets: Arc::new(offsets), ..result(ramp_buf(128)) })));
         let events = vec![TimedNoteEvent {
             time: 0,
             event: crate::plugin_instance::NoteTransition::On {
