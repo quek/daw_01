@@ -8,6 +8,7 @@ use crate::model::{
     Song, ViewState,
 };
 
+mod curve_migration;
 mod native_migration;
 mod subtitle_migration;
 
@@ -93,6 +94,10 @@ const OWN_PARAM_VALUES_VERSION: u32 = 54;
 /// v55 で、画像 / 映像クリップの空いている所を読み込みで埋めなくなった。この版未満のファイルだけ
 /// `Song::ensure_overlay_event_coverage` が埋める。
 const OVERLAY_GAPS_KEPT_VERSION: u32 = 55;
+
+/// v56 でオートメーションと MSEG の曲線を、画面の目盛の上の弧 ([`crate::curve`]) にし、音量の類とグループの X / Y の目盛も
+/// 変えた。この版未満のファイルは [`curve_migration`] が、同じに動く弧と深さへ直す。
+const CURVE_VERSION: u32 = 56;
 
 /// Save without GUI view state (legacy callers / tests / headless `--script`).
 /// Delegates to `save_project` with `view = None`.
@@ -871,6 +876,8 @@ const SONG_MIGRATIONS: &[Migration] = &[
     // (v48) 「和音を弾いているか」を持たないオーディオのコード検出結果を捨てる (追従するトラックの音源は
     // GUI が派生データとして測り直す — undo にも `*` にも載らない)。
     (CHORD_BASIS_VERSION, drop_audio_chords_without_chordal),
+    // (v56) 目盛が広がったグループの X / Y への変調を、同じだけ動く深さに直す。
+    (CURVE_VERSION, curve_migration::halve_group_shift_depths),
 ];
 
 /// v48 未満の `Song.audio_chords` を捨てる ([`CHORD_BASIS_VERSION`])。
@@ -908,6 +915,10 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     // 旧構造を deserialize 前に現行構造へ移す (全 load 経路共通の SSoT)。
     if let Some(song) = value.get_mut("song") {
         migrate_legacy_song(song);
+        // 直線は旧いものも今のものも同じ形で書いてあるので、版で見分ける。
+        if file_version < u64::from(CURVE_VERSION) {
+            curve_migration::migrate_curves(song);
+        }
     }
     // v31 で `Song` から消えたループ範囲を、deserialize (= 未知フィールドの黙殺) の
     // **前**に生 JSON から救い出す。他の migration と違い `Song` にも `ViewState` にも

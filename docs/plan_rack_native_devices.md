@@ -328,6 +328,7 @@ impl ParamRange {
 }
 ```
 
+- ※ いまの定義は `common/src/model/param_range.rs`。音量の目盛 `Fader`、整数だけの `Whole` (`Stepped` の後継)、`Quadratic` が加わり、`is_affine` / `is_invertible` は無くなった。
 - 非有限値の処理は `clamp` の責務にせず、各 `sanitize` が持つ。
 - device.rs:262 の `SPLIT_FREQ_RANGE` と :265 の `SELECTOR_FADE_RANGE` は `super::ParamRange` のまま使える（境界リテラルを f64 にするだけ）。
 
@@ -668,6 +669,8 @@ script 経路（`migrate_legacy_song` + `ensure_ids` だけ）でも、組み込
 
 ### 7.1 正規化の単一の表（`common/src/automation.rs`）
 
+※ いまの値域は `target_range` を見る。音量と送りの量は `Fader`、段階式と拍子の分子は `Whole`、Group の X / Y は `Linear{-1,1}`。点と点の間の値も、この目盛の上で動く (`docs/plan_automation.md` §5.4)。
+
 ```rust
 /// target の plain 値域と写像の種類。正規化の唯一の表。`_` を書かない網羅 match。
 pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>) -> ParamRange;
@@ -684,7 +687,7 @@ pub fn norm_mapping_is_invertible(t) -> bool { target_range(t, None).is_invertib
 | Mute | Toggle | 同じ（:63-69, :227） |
 | ParallelSplitFreq | `SPLIT_FREQ_RANGE` | 写像は同じ。**affine は false に訂正**（今は `_ => true` に落ちている: :248） |
 | ParallelSelect | Linear{0,1} | 同じ |
-| NativeParam{param} | `param.range()` | track 由来は旧 Strip* と同じ。Stepped は旧 Linear{0,count-1} と to_norm が同じで、affine / invertible も旧 `!is_stepped` と同じ |
+| NativeParam{param} | `param.range()` | track 由来は旧 Strip* と同じ。段の番号は `ParamRange::steps(count)` (`Whole{0,count-1}`) |
 | MasterLimiter(p) | `p.range()` | 同じ |
 | PluginParam | `Some((min,max))` で max>min なら Linear{min,max}、それ以外は Linear{0,1} | 同じ（:54-59, :102） |
 | SongTempo / SongTimeSigNumerator | Linear{1,400} / Linear{1,32} | 同じ |
@@ -728,15 +731,13 @@ impl Song {
 ### 7.3 engine での解決（`daw_audio/src/automation.rs`）
 
 ```rust
-/// この buffer で効く native device の値 (レーン → 変調の順に重ねる。block-rate)。
-/// store = song.param_stores(owner)、rows = owner の行 (master は rows.master_rows() execute.rs:1100)。
-/// 確保・ロック無し (NativeDevice: Copy)。store が空なら *device を返す。
-pub fn resolve_native_device(song: &Song, device: &NativeDevice, owner: u32, rows: TrackRows<'_>,
-    playhead_beats: f64, recording_lanes: &HashSet<(u32, AutomationTarget)>, mod_plane: ModTickPlaneRef<'_>) -> NativeDevice;
-/// store を解決済みで受け取る版 (RT はプログラム実行ごとに 1 回だけ param_stores を引く、§8.4.1)。
-pub fn resolve_native_device_in(stores: (&[AutomationLane], &[ModRouting]), device: &NativeDevice, owner: u32,
-    rows: TrackRows<'_>, playhead_beats: f64, recording_lanes: &HashSet<(u32, AutomationTarget)>, mod_plane: ModTickPlaneRef<'_>) -> NativeDevice;
-/// master のフェーダー後リミッター (On / Ceiling)。store は song 側。
+/// buffer の `frame` 番目 (拍は `beat`) で効く native device の値 (レーン → 変調の順に重ねる)。
+/// 動く値を持つ device は、`native_dsp::CONTROL` (16 sample) ごとに引き直しながら処理する (`graph/native.rs::run_native`)。
+/// 動かない device は buffer ごとに 1 回。確保・ロック無し (NativeDevice: Copy)。
+pub fn resolve_native_device(clip_contents: &HashMap<ContentId, ClipContent>, store: ParamStore<'_>, device: &NativeDevice,
+    owner: u32, rows: TrackRows<'_>, frame: u32, beat: f64, recording_lanes: &RecordingLanes,
+    mod_plane: ModTickPlaneRef<'_>) -> NativeDevice;
+/// master のフェーダー後リミッター (On / Ceiling)。store は song 側。buffer の頭で 1 回 (動きは先読みの窓が均す)。
 pub fn resolve_master_limiter(song: &Song, rows: TrackRows<'_>, playhead_beats: f64,
     recording_lanes: &HashSet<(u32, AutomationTarget)>, mod_plane: ModTickPlaneRef<'_>) -> MasterLimiterSettings;
 ```
@@ -836,7 +837,7 @@ impl AppData {
 | Tempo / TimeSig | 現行 |
 
 - 削除: `current_plain_value`（tick.rs:514-617。`_ => None` の :615 で Mute / SendGain / Chain* / Parallel* / Strip* / MasterStrip / Mod* / GroupTransform が録音されていなかった）、`track_builtin_plain_value`（automation_lanes.rs:1248-1304。track 不在で 0.0 を返し、master の Chain* / Parallel* で A を押すと無音レーンができていた）。
-- `record_automation_points_for_tick`（tick.rs:263）は `target_plain_value` を呼ぶ。
+- 録音（`handler/automation_record.rs`）は `target_plain_value` を呼ぶ。
 
 **live 値の唯一の口**（handler/view_model.rs:128-173 を置き換え、K15）
 
@@ -2360,7 +2361,7 @@ state/project.rs:462, :595, :630, :634, :960, :984, :991, :992 / handler/devices
 | # | 置き場 | assert |
 |---|---|---|
 | A-1（T19） | `handler/param_value.rs` cfg(test) | 「Comp 2」の Thr を NativeEdit → last_touched のラベルが「Comp 2: Thr」→ A → track store にレーン、`default_value == param(Thr)` / master Bus Comp は song_lanes / 移動後の A は移動先 |
-| A-2（T20） | 同 | Touch で再生中に `ParamGestureBegin{Rack, NativeParam}` → `record_automation_points_for_tick` が 1 点挿す / SendGain と ChainGain でも点が入る |
+| A-2（T20） | 同 | Touch で再生中に `ParamGestureBegin{Rack, NativeParam}` → 動かした値がレーンに書かれる / SendGain と ChainGain でも点が入る |
 | A-3（T26） | 同 | master に Parallel、chain gain 0.5 で A → `default_value == 0.5` |
 | A-4（T27） | 同 | device を他トラックへ移した直後に旧 track_id の `AddModRouting` → 移動先の store に積まれる |
 | A-5 | 同 | MIDI Learn: native Thr を触って Learn → `BindingTarget::NativeParam` / CC127 → 上限、`bypassed=false`、`SetNativeDevice` 1 通 / device を削除すると binding が消える |

@@ -41,7 +41,7 @@ impl<'a> Run<'a> {
                     bpm: 120.0,
                     sidechain: sc,
                     listen_out: None,
-                    at: BlockAt { playing: self.from.is_some(), beat: secs * 2.0, secs, first_sample, seed: 5, main: None },
+                    at: BlockAt { playing: self.from.is_some(), beat: secs * 2.0, secs, first_sample, seed: 5 },
                 },
             );
             at += n;
@@ -107,12 +107,11 @@ fn the_sound_matches_the_drawn_curve() {
     for s in &cases {
         let (out, _) = Run::new(s).fresh(&impulse);
         let design = Design::new(s, 0.0, SR);
-        for hz in [60.0, 400.0, 990.0, 3_000.0, 9_000.0] {
+        for hz in [60.0, 400.0, 990.0, 3_000.0, 9_000.0, 15_000.0] {
             let want = f64::from(design.magnitude(hz, SR));
             let got = bin(&out, f64::from(hz)) / 1e-3;
-            // Comb の補間は高域を少し落とす。-60 dB より下は誤差が見えない。
-            let tolerance = if s.kind == FilterKind::Comb { 0.25 } else { 0.02 };
-            assert!((got - want).abs() <= want * tolerance + 1e-3, "{:?} {:?} {:?} {hz} Hz: {got} / {want}", s.kind, s.circuit, s.slope);
+            // -60 dB より下は誤差が見えない。
+            assert!((got - want).abs() <= want * 0.02 + 1e-3, "{:?} {:?} {:?} {hz} Hz: {got} / {want}", s.kind, s.circuit, s.slope);
         }
     }
 }
@@ -293,19 +292,6 @@ fn hold_completes_the_attack() {
     assert!(top(true) > 0.9 && top(false) < 0.3, "{} / {}", top(true), top(false));
 }
 
-/// サンプルごとのオートメーションは、大きな buffer の中でもカットオフを動かす。
-#[test]
-fn per_sample_automation_moves_inside_one_buffer() {
-    let s = AutoFilterSettings { freq_hz: 100.0, ..settings(FilterKind::LowPass) };
-    let mut l = sine(4_000.0, 4_800);
-    let mut r = l.clone();
-    let ramp: Vec<f32> = (0..4_800).map(|i| if i < 2_400 { 100.0 } else { 18_000.0 }).collect();
-    let at = BlockAt { main: Some(&ramp), ..BlockAt::default() };
-    let block = NativeBlock { l: &mut l, r: &mut r, n: 4_800, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at };
-    AutoFilterState::new(SR, false).process(&s, block);
-    assert!(peak(&l[1_500..2_300]) < 0.01 && peak(&l[4_000..]) > 0.9);
-}
-
 /// 全種類・全回路の処理と、種類の切り替えが確保しない。
 #[cfg(feature = "rt-assert")]
 #[test]
@@ -327,7 +313,7 @@ fn processing_does_not_allocate() {
                             bpm: 120.0,
                             sidechain: None,
                             listen_out: None,
-                            at: BlockAt { playing: true, beat: 0.0, secs: 0.0, first_sample: 0, seed: 5, main: None },
+                            at: BlockAt { playing: true, beat: 0.0, secs: 0.0, first_sample: 0, seed: 5 },
                         },
                     );
                 });

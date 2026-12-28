@@ -1,10 +1,14 @@
-//! handler::automation — instrument track 追加 + automation lane/point/clip の中核操作
+//! handler::automation — instrument track 追加 + automation lane/point の中核操作 (レーンのクリップは
+//! `handler::automation_clips`)
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
-use common::model::{AudioEvent, InstrumentSource, TrackSlot};
+use common::model::{
+    AudioEvent, AutomationClipKey, AutomationCurve, AutomationLaneKey, AutomationPointKey, InstrumentSource, TrackSlot,
+    sort_automation_points,
+};
 
 impl AppData {
     /// 足したトラックの id を返す (Song を編集できなければ `None`)。
@@ -253,18 +257,13 @@ impl AppData {
     /// (lane default knob を回した後 `A` を押すと同 lane が visible
     /// 復活する閉ループ)。
     pub(crate) fn set_lane_default(&mut self, track_id: u32, lane_id: u32, next_norm: f32) {
-        let range = self.lane_plugin_range(track_id, lane_id);
-        let whole = self
-            .cur
-            .song_doc
-            .song()
-            .automation_lane_by_key(track_id, lane_id)
-            .is_some_and(|l| self.param_is_whole(&l.target));
+        let Some(scale) = self.lane_scale(AutomationLaneKey { track: track_id, lane: lane_id }) else {
+            return;
+        };
         let Some(Some(target)) = self.edit_song(|song| {
             let lane = song.automation_lane_by_key_mut(track_id, lane_id)?;
             let target = lane.target.clone();
-            let value = common::automation::norm_to_plain_ranged(&target, next_norm, range);
-            let value = if whole { value.round() } else { value };
+            let value = scale.value_at_height(f64::from(next_norm));
             lane.default_value = value;
             if let common::model::AutomationTarget::PluginParam { device_id, param_id, .. } = target {
                 song.set_own_param(track_id, device_id, param_id, value);
@@ -319,295 +318,117 @@ impl AppData {
         });
     }
 
-    /// dblclick on lane body → 1 point 追加。content-local `time_beat`
-    /// 昇順を保つよう挿入位置を二分探索で決める。
+    /// クリップの線に点を足し、値を `value` にする。`time_beat` はクリップの左端からの拍。
+    pub(crate) fn add_automation_point(&mut self, key: AutomationClipKey, time_beat: f64, value: f64) {
+        let Some(scale) = self.lane_scale_or_say(key.lane_key()) else { return };
+        let lane = self.cur.song_doc.song().automation_lane_by_key(key.track, key.lane);
+        let in_steps = lane.is_some_and(|lane| self.moves_in_steps(&lane.target));
+        self.edit_song_checked(|song| {
+            let Some(offset) = song.automation_clip(key).map(|(clip, _)| clip.content_offset_beats) else {
+                return false;
+            };
+            let Some(content) = song.automation_content_mut(key) else { return false };
+            let at = common::automation::add_point_on_line(content, scale, time_beat + offset);
+            let point = &mut content.points[at];
+            point.value = scale.settled(value);
+            if in_steps {
+                // 値が切り替わるのは、前の点との真ん中ではなく置いた所。
+                point.curve = AutomationCurve::Hold;
+            }
+            true
+        });
+    }
+
+    /// 点を動かす (1 回 = 1 undo step)。同じ所へ戻す行き先は、変更として数えない。戻り値は、どれかが動いたか。
     ///
-    /// 引数の `time_beat` は widget 座標系 (= clip の窓ローカル) なので、
-    /// model へ書く前に窓の offset を足して content-local へ戻す (r.md #44)。
-    pub(crate) fn add_automation_point(
-        &mut self,
-        track_id: u32,
-        lane_id: u32,
-        clip_id: u32,
-        time_beat: f64,
-        value_norm: f32,
-    ) {
-        let range = self.lane_plugin_range(track_id, lane_id);
-        self.edit_song_checked(|song| {
-            let Some(lane) = song.automation_lane_by_key_mut(track_id, lane_id) else {
-                return false;
-            };
-            let target = lane.target.clone();
-            let Some(clip) = lane.clip_by_id(clip_id) else {
-                return false;
-            };
-            let time_beat = time_beat + clip.content_offset_beats;
-            let content_id = clip.content_id;
-            let plain = common::automation::norm_to_plain_ranged(&target, value_norm, range);
-            let entry = song.clip_contents.entry(content_id).or_insert_with(|| {
-                common::model::ClipContent::Automation(
-                    common::model::AutomationContent::default(),
-                )
-            });
-            let content = match entry {
-                common::model::ClipContent::Automation(a) => a,
-                _ => {
-                    tracing::warn!(
-                        content_id,
-                        "AddAutomationPoint: content variant is not Automation, skipping"
-                    );
-                    return false;
-                }
-            };
-            // v29: ドキュメントに入る新規要素は必ず allocator で安定 id を採番。
-            let new_point = common::model::AutomationPoint {
-                id: content.alloc_point_id(),
-                time_beat,
-                value: plain,
-                curve: common::model::AutomationCurve::Linear,
-            };
-            let points = &mut content.points;
-            let insert_at = points.partition_point(|p| p.time_beat <= time_beat);
-            points.insert(insert_at, new_point);
-            true
-        });
-    }
-
-    pub(crate) fn move_automation_points(&mut self, deltas: &[MoveAutomationPointEntry]) {
-        if deltas.is_empty() {
-            return;
-        }
-        // 各 delta の lane.target を引いて plain 化、同 clip 内の point
-        // を一括更新後に sort で昇順を保つ。同一 clip 複数 point は
-        // group して 1 度の sort で済ませる。
-        let ranges: Vec<Option<(f64, f64)>> = deltas
-            .iter()
-            .map(|d| self.lane_plugin_range(d.key.track_id, d.key.lane_id))
-            .collect();
-        // sort で index が変わるので、選択は点の id で覚えて引き直す (追い越した隣の点へ
-        // 選択が移ると、次の Delete が隣を消す)。
-        let selected_ids: Vec<Option<u32>> = self
-            .cur.selection
-            .selected_automation_points
-            .iter()
-            .map(|k| self.automation_point_id(k))
-            .collect();
-        let anchor_id = self.cur.selection.automation_point_anchor.and_then(|k| self.automation_point_id(&k));
-        self.edit_song(|song| {
-            let mut touched: std::collections::HashSet<common::model::ContentId> =
-                std::collections::HashSet::new();
-            for (delta, range) in deltas.iter().zip(ranges) {
-                let Some(lane) =
-                    song.automation_lane_by_key_mut(delta.key.track_id, delta.key.lane_id)
-                else {
+    /// 目盛の分からないレーンでは、時間だけを動かす (画面の高さから戻した値は、その対象の値ではない)。
+    pub(crate) fn move_automation_points(&mut self, moves: &[MoveAutomationPointEntry]) -> bool {
+        /// これより近い行き先は同じ所 (拍と高さ)。格子や目盛との往復の丸めは、これよりずっと小さい。
+        const SAME_BEAT: f64 = 1e-9;
+        const SAME_HEIGHT: f64 = 1e-6;
+        let scales = self.lane_scales(moves.iter().map(|m| m.key.clip.lane_key()));
+        let mut kept_value = false;
+        let changed = self.edit_song_checked(|song| {
+            let mut moved: Vec<AutomationClipKey> = Vec::new();
+            for m in moves {
+                let Some(offset) = song.automation_clip(m.key.clip).map(|(clip, _)| clip.content_offset_beats) else {
                     continue;
                 };
-                let target = lane.target.clone();
-                let Some(clip) = lane.clip_by_id(delta.key.clip_id) else {
-                    continue;
-                };
-                let content_id = clip.content_id;
-                // widget が返す `next_time_beat` は窓ローカル → content-local へ戻す。
-                let next_time_beat = delta.next_time_beat + clip.content_offset_beats;
-                let plain =
-                    common::automation::norm_to_plain_ranged(&target, delta.next_value_norm, range);
-                let value_moved = (delta.next_value_norm - delta.prev_value_norm).abs() > 1e-6;
-                let Some(entry) = song.clip_contents.get_mut(&content_id) else {
-                    continue;
-                };
-                let common::model::ClipContent::Automation(a) = entry else {
-                    continue;
-                };
-                if let Some(p) = a.points.get_mut(delta.key.point_idx as usize) {
-                    p.time_beat = next_time_beat;
-                    // 高さを動かしていないなら値は書かない (norm は窓の外の値や値域が未取得の
-                    // プラグインで飽和しているので、戻すと値が壊れる)。
-                    p.value = if value_moved { plain } else { p.value };
-                    touched.insert(content_id);
-                }
-            }
-            for cid in touched {
-                if let Some(common::model::ClipContent::Automation(a)) =
-                    song.clip_contents.get_mut(&cid)
-                {
-                    a.points.sort_by(|p1, p2| {
-                        p1.time_beat
-                            .partial_cmp(&p2.time_beat)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    });
-                }
-            }
-        });
-        let mut selection = std::mem::take(&mut self.cur.selection.selected_automation_points);
-        for (k, id) in selection.iter_mut().zip(selected_ids) {
-            if let Some(i) = id.and_then(|id| self.automation_point_index_of(k, id)) {
-                k.point_idx = i;
-            }
-        }
-        self.cur.selection.selected_automation_points = selection;
-        if let Some(mut k) = self.cur.selection.automation_point_anchor
-            && let Some(i) = anchor_id.and_then(|id| self.automation_point_index_of(&k, id))
-        {
-            k.point_idx = i;
-            self.cur.selection.automation_point_anchor = Some(k);
-        }
-    }
-
-    /// この点の content の点列 (選択 key から引く)。
-    fn automation_points_of_key(&self, k: &AutomationPointKeyRef) -> Option<&[common::model::AutomationPoint]> {
-        let song = self.cur.song_doc.song();
-        let clip = song.automation_lane_by_key(k.track_id, k.lane_id)?.clip_by_id(k.clip_id)?;
-        song.clip_contents.get(&clip.content_id)?.automation_points()
-    }
-
-    /// 選択 key の指す点の安定 id。
-    fn automation_point_id(&self, k: &AutomationPointKeyRef) -> Option<u32> {
-        self.automation_points_of_key(k)?.get(k.point_idx as usize).map(|p| p.id).filter(|id| *id != 0)
-    }
-
-    /// 安定 id の点の、いまの index。
-    #[allow(clippy::cast_possible_truncation)]
-    fn automation_point_index_of(&self, k: &AutomationPointKeyRef, id: u32) -> Option<u32> {
-        self.automation_points_of_key(k)?.iter().position(|p| p.id == id).map(|i| i as u32)
-    }
-
-    /// レーンの target のプラグイン実値域。画面の高さ (norm) はこれで正規化して描いているので、
-    /// norm と plain を行き来するときは必ず通す (通さないと 0..1 でないパラメータの値が壊れる)。
-    pub(crate) fn lane_plugin_range(&self, track_id: u32, lane_id: u32) -> Option<(f64, f64)> {
-        let lane = self.cur.song_doc.song().automation_lane_by_key(track_id, lane_id)?;
-        self.plugin_param_range(&lane.target)
-    }
-
-    /// point の現在値 (plain 単位) を読む。inline 数値入力の prefill /
-    /// 編集開始可否判定に使う。master row (`MASTER_TRACK_ID`) lane も
-    /// `automation_lane_by_key` が解決する。
-    pub(crate) fn automation_point_value(&self, key: &AutomationPointKeyRef) -> Option<f64> {
-        let lane = self
-            .cur.song_doc.song()
-            .automation_lane_by_key(key.track_id, key.lane_id)?;
-        let clip = lane.clip_by_id(key.clip_id)?;
-        let content = self.cur.song_doc.song().clip_contents.get(&clip.content_id)?;
-        let pts = content.automation_points()?;
-        pts.get(key.point_idx as usize).map(|p| p.value)
-    }
-
-    /// point の値を **plain 単位の絶対値**で上書き (inline 数値入力の確定)。
-    /// `value` は呼び出し側 (`arrangement_view`) で表示単位レンジに clamp +
-    /// `from_display` 済の plain。時間 (`time_beat`) は変えないので sort 順は不変。
-    pub(crate) fn set_automation_point_value(&mut self, key: &AutomationPointKeyRef, value: f64) {
-        self.edit_song_checked(|song| {
-            let Some(lane) = song.automation_lane_by_key(key.track_id, key.lane_id) else {
-                return false;
-            };
-            let Some(clip) = lane.clip_by_id(key.clip_id) else {
-                return false;
-            };
-            let content_id = clip.content_id;
-            let Some(common::model::ClipContent::Automation(a)) =
-                song.clip_contents.get_mut(&content_id)
-            else {
-                return false;
-            };
-            if let Some(p) = a.points.get_mut(key.point_idx as usize) {
-                p.value = value;
-            }
-            true
-        });
-    }
-
-    pub(crate) fn delete_automation_points(&mut self, points: &[AutomationPointKeyRef]) {
-        if points.is_empty() {
-            return;
-        }
-        // 同じ content_id でまとめて、index 降順で削除 (前から消すと
-        // 後の index がずれるため)。
-        let mut by_content: std::collections::HashMap<
-            common::model::ContentId,
-            Vec<u32>,
-        > = std::collections::HashMap::new();
-        for k in points {
-            let Some(lane) = self.cur.song_doc.song().automation_lane_by_key(k.track_id, k.lane_id) else {
-                continue;
-            };
-            let Some(clip) = lane.clip_by_id(k.clip_id) else {
-                continue;
-            };
-            by_content.entry(clip.content_id).or_default().push(k.point_idx);
-        }
-        self.edit_song(move |song| {
-            for (cid, mut indices) in by_content {
-                indices.sort_unstable_by(|a, b| b.cmp(a));
-                indices.dedup();
-                if let Some(common::model::ClipContent::Automation(a)) =
-                    song.clip_contents.get_mut(&cid)
-                {
-                    for idx in indices {
-                        if (idx as usize) < a.points.len() {
-                            a.points.remove(idx as usize);
-                        }
+                let Some(content) = song.automation_content_mut(m.key.clip) else { continue };
+                let Some(at) = content.index_of(m.key.point) else { continue };
+                let point = &mut content.points[at];
+                let time_beat = m.time_beat + offset;
+                let same_beat = (time_beat - point.time_beat).abs() < SAME_BEAT;
+                let same_value = match scales.get(&m.key.clip.lane_key()) {
+                    Some(scale) => (scale.height(m.value) - scale.height(point.value)).abs() < SAME_HEIGHT,
+                    None => {
+                        kept_value |= m.value != point.value;
+                        true
                     }
+                };
+                if same_beat && same_value {
+                    continue;
+                }
+                point.time_beat = time_beat;
+                if !same_value {
+                    point.value = m.value;
+                }
+                if !moved.contains(&m.key.clip) {
+                    moved.push(m.key.clip);
                 }
             }
+            // 全部動かしてから並べる (1 つずつ並べると、同じ拍の点の順が入れ替わる)。
+            for clip in &moved {
+                if let Some(content) = song.automation_content_mut(*clip) {
+                    sort_automation_points(&mut content.points);
+                }
+            }
+            !moved.is_empty()
         });
-        // (review) point_idx は positional なので削除で全 index がずれる。 残すと
-        // 次の Del / Cut が詰め後の別の点を破壊する。 inline 編集中の点も同様に無効化する。
-        self.cur.selection.selected_automation_points.clear();
-        self.cur.peph.editing_automation_point = None;
+        if kept_value {
+            self.say_unknown_scale();
+        }
+        changed
     }
 
-    /// r.md #73: 1 区間の補間形状を設定する唯一の handler。
-    /// 点は安定 id で引く (positional index は追加 / 削除でずれる = 不変条件 1)。
-    /// 該当 point が見つからなければ no-op (= drag 中に点が消えた race)。
-    ///
-    /// 旧 3 本 (`set_automation_curve_type` /
-    /// `set_automation_curve_bezier_tension` / `set_automation_curve_exponential_bend`)
-    /// を畳んだもの。 旧 2 本にあった「既存 curve type と一致するときだけ更新」の
-    /// race ガードは **不要になった** — event が `next` として完全な `AutomationCurve`
-    /// を運ぶので、型が変わっていても意図どおりの形が入る。
-    pub(crate) fn set_automation_curve(
-        &mut self,
-        track_id: u32,
-        lane_id: u32,
-        clip_id: u32,
-        point_id: u32,
-        next: common::model::AutomationCurve,
-    ) {
-        // `0` は未採番 sentinel。 先頭の別の点を掴まないよう最初に弾く。
-        if point_id == 0 {
+    /// 点の値を `value` (対象の単位) にする (数値入力の確定)。時刻は変えない。
+    pub(crate) fn set_automation_point_value(&mut self, key: AutomationPointKey, value: f64) {
+        let Some(scale) = self.lane_scale_or_say(key.clip.lane_key()) else {
             return;
-        }
-        // 値域は `AutomationCurve` 自身の宣言 (`-1.0..=1.0`) に合わせる。
-        // widget 側でも clamp するが、 event は外から来るので handler でも守る。
-        let next = match next {
-            common::model::AutomationCurve::Bezier { tension } => {
-                common::model::AutomationCurve::Bezier { tension: tension.clamp(-1.0, 1.0) }
-            }
-            common::model::AutomationCurve::Exponential { bend } => {
-                common::model::AutomationCurve::Exponential { bend: bend.clamp(-1.0, 1.0) }
-            }
-            other => other,
         };
+        let value = scale.settled(value);
         self.edit_song_checked(|song| {
-            let Some(lane) = song.automation_lane_by_key_mut(track_id, lane_id) else {
-                return false;
-            };
-            let Some(clip) = lane.clip_by_id(clip_id) else {
-                return false;
-            };
-            let content_id = clip.content_id;
-            let Some(common::model::ClipContent::Automation(a)) =
-                song.clip_contents.get_mut(&content_id)
-            else {
-                return false;
-            };
-            let Some(p) = a.points.iter_mut().find(|p| p.id == point_id) else {
-                return false;
-            };
-            if p.curve == next {
-                return false; // 同値なら dirty を立てない
+            let Some(content) = song.automation_content_mut(key.clip) else { return false };
+            let Some(at) = content.index_of(key.point) else { return false };
+            std::mem::replace(&mut content.points[at].value, value) != value
+        });
+    }
+
+    /// 点を消し、前後の区間を 1 本につなぐ。
+    pub(crate) fn delete_automation_points(&mut self, points: &[AutomationPointKey]) {
+        self.edit_song_checked(|song| {
+            let mut changed = false;
+            for k in points {
+                let Some(content) = song.automation_content_mut(k.clip) else { continue };
+                let Some(at) = content.index_of(k.point) else { continue };
+                content.remove_point(at);
+                changed = true;
             }
-            p.curve = next;
-            true
+            changed
+        });
+        self.drop_undisplayed_automation_points();
+    }
+
+    /// 区間の形を変える (1 回 = 1 undo step)。ドラッグ中に消えた点は飛ばす。
+    pub(crate) fn set_automation_curves(&mut self, edits: &[AutomationCurveEdit]) {
+        self.edit_song_checked(|song| {
+            let mut changed = false;
+            for e in edits {
+                let Some(content) = song.automation_content_mut(e.point.clip) else { continue };
+                let Some(at) = content.index_of(e.point.point) else { continue };
+                changed |= std::mem::replace(&mut content.points[at].curve, e.next) != e.next;
+            }
+            changed
         });
     }
 
@@ -669,11 +490,11 @@ impl AppData {
             self.ui_ephemeral.status_message = "貼り付け先のオーディオクリップがありません".to_string();
             return 0;
         };
-        let Some(content_id) = self
+        let Some((content_id, leftmost)) = self
             .cur.song_doc.song()
             .track_by_id(target.track_id)
             .and_then(|t| t.clip_by_id(target.clip_id))
-            .map(|c| c.content_id)
+            .map(|c| (c.content_id, c.leftmost_beat()))
         else {
             return 0;
         };
@@ -684,7 +505,7 @@ impl AppData {
             self.ui_ephemeral.status_message = "貼り付け先 clip が audio でない".to_string();
             return 0;
         }
-        let anchor = at_beat.max(0.0);
+        let anchor = at_beat.max(leftmost);
         let count = events.len();
         let Some(Some(new_indices)) = self.edit_song(move |song| {
             let Some(common::model::ClipContent::Audio(audio)) =
@@ -850,584 +671,4 @@ impl AppData {
         }
         pasted
     }
-
-    // -------- automation clip clipboard (オートメーションクリップの copy / cut / paste) --------
-
-    /// 選択中 automation clip 群を clipboard envelope (`ClipboardPayload::AutomationClips`)
-    /// JSON に。 最早 clip start を `start_beat` 0 とした相対で正規化、 curve 点は lane の
-    /// `target` を引いて **clip-local 時間 + normalized 値** (`CopiedPoint`) で serialize する
-    /// (= automation point copy と同じ idiom、 target が違う lane に貼っても shape を温存)。
-    /// `source_content_id` を保持して linked group を paste 後も保つ。 戻り値は `(json, count)`、
-    /// 選択無し / 解決失敗なら `None`。
-    pub fn copy_automation_clips_clip(&self) -> Option<(String, usize)> {
-        if self.cur.selection.selected_automation_clips.is_empty() {
-            return None;
-        }
-        let mut resolved = Vec::new();
-        for k in &self.cur.selection.selected_automation_clips {
-            let Some(lane) = self.cur.song_doc.song().automation_lane_by_key(k.track, k.lane) else {
-                continue;
-            };
-            let Some(clip) = lane.clip_by_id(k.clip) else {
-                continue;
-            };
-            resolved.push((lane.target.clone(), clip.clone()));
-        }
-        if resolved.is_empty() {
-            return None;
-        }
-        let earliest = resolved
-            .iter()
-            .map(|(_, c)| c.start_beat)
-            .fold(f64::INFINITY, f64::min);
-        let base = if earliest.is_finite() { earliest } else { 0.0 };
-        let mut out = Vec::with_capacity(resolved.len());
-        for (target, clip) in &resolved {
-            // r.md #44: clipboard は clip の窓ローカルで運ぶ
-            // (貼り付け先の窓 offset は貼る側が足す)。
-            let points = super::launcher_clipboard::automation_points_of(
-                self.cur.song_doc.song(),
-                target,
-                self.plugin_param_range(target),
-                clip.content_id,
-                clip.content_offset_beats,
-            );
-            let name = self.cur.song_doc.song().clip_content_names.get(&clip.content_id).cloned();
-            out.push(crate::clipboard::AutomationClipCopy {
-                start_beat: clip.start_beat - base,
-                length_beats: clip.length_beats,
-                source_content_id: clip.content_id,
-                points,
-                name,
-                color: clip.color,
-            });
-        }
-        let count = out.len();
-        let json = crate::clipboard::ClipboardEnvelope::new(
-            self.clipboard_source(),
-            crate::clipboard::ClipboardPayload::AutomationClips(out),
-        )
-        .to_json()?;
-        Some((json, count))
-    }
-
-    /// `AutomationClipCopy` 群を「マウス下の automation lane」(`lane_key`) の `at_beat`
-    /// (song-absolute, snap 済) を基準に貼る。 各 clip の相対 `start_beat` を加算して
-    /// `start_beat` 昇順 insert、 curve は paste 先 lane の `target` で norm→plain 復元する
-    /// (= 独立 content を新規採番。 同一 `source_content_id` を共有していた clip 群は同じ
-    /// 新 content を指して内部リンクを保つ)。 貼った clip 群を新選択にする。 戻り値は挿入数。
-    pub fn paste_automation_clips_at(
-        &mut self,
-        clips: Vec<crate::clipboard::AutomationClipCopy>,
-        lane_key: common::model::AutomationLaneKey,
-        at_beat: f64,
-    ) -> usize {
-        if clips.is_empty() {
-            return 0;
-        }
-        let Some(lane) = self.cur.song_doc.song().automation_lane_by_key(lane_key.track, lane_key.lane) else {
-            self.ui_ephemeral.status_message = "貼り付け先の automation lane がありません".to_string();
-            return 0;
-        };
-        let target = lane.target.clone();
-        let range = self.plugin_param_range(&target);
-        let Some(new_keys) = self.edit_song(move |song| {
-            // 同一 source content_id は 1 度だけ採番して dedup (= linked group を paste 後も保つ)。
-            let mut content_remap: std::collections::HashMap<
-                common::model::ContentId,
-                common::model::ContentId,
-            > = std::collections::HashMap::new();
-            let mut new_keys: Vec<common::model::AutomationClipKey> = Vec::new();
-            for cc in &clips {
-                let content_id = if let Some(&id) = content_remap.get(&cc.source_content_id) {
-                    id
-                } else {
-                    // v29: 新規 content の点にも安定 id を採番する (1 始まりの
-                    // 連番 = per-content allocator と同じ)。
-                    let mut points: Vec<common::model::AutomationPoint> = cc
-                        .points
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| common::model::AutomationPoint {
-                            id: i as u32 + 1,
-                            time_beat: p.time_beat.max(0.0),
-                            value: common::automation::norm_to_plain_ranged(&target, p.value_norm, range),
-                            curve: p.curve,
-                        })
-                        .collect();
-                    points.sort_by(|a, b| a.time_beat.total_cmp(&b.time_beat));
-                    let content = common::model::ClipContent::Automation(
-                        common::model::AutomationContent {
-                            next_point_id: points.len() as u32 + 1,
-                            points,
-                        },
-                    );
-                    let id = song.alloc_content(content, cc.name.clone().unwrap_or_default());
-                    content_remap.insert(cc.source_content_id, id);
-                    id
-                };
-                let Some(lane) =
-                    song.automation_lane_by_key_mut(lane_key.track, lane_key.lane)
-                else {
-                    continue;
-                };
-                let new_id = lane.alloc_clip_id();
-                let start_beat = (at_beat + cc.start_beat).max(0.0);
-                let new_clip = common::model::AutomationClip {
-                    id: new_id,
-                    name: String::new(),
-                    start_beat,
-                    length_beats: cc.length_beats,
-                    content_id,
-                    content_offset_beats: 0.0,
-                    color: cc.color,
-                };
-                let pos = lane.clips.partition_point(|c| c.start_beat < start_beat);
-                lane.clips.insert(pos, new_clip);
-                new_keys.push(common::model::AutomationClipKey {
-                    track: lane_key.track,
-                    lane: lane_key.lane,
-                    clip: new_id,
-                });
-            }
-            new_keys
-        }) else {
-            return 0;
-        };
-        let pasted = new_keys.len();
-        if pasted > 0 {
-            self.cur.selection.selected_automation_clips = new_keys;
-            // 貼ったばかりの clip を直後の copy/cut/delete 対象にする: 競合する点選択を
-            // 解除し (paste_clips_at が selected_notes を clear するのと同じ)、 last-wins も
-            // clip 側に倒す。
-            self.cur.selection.selected_automation_points.clear();
-            self.cur.selection.last_edit_select = Some(EditSurface::AutomationClips);
-        }
-        pasted
-    }
-
-    /// 修飾なし drag release。source lane から取り出して target lane へ
-    /// `start_beat` 昇順 insert。lane 跨ぎ可、target 不一致でも accept
-    /// (curve は normalized なので意味温存、`docs/plan_automation.md`
-    /// §5.4)。
-    pub(crate) fn move_automation_clips(&mut self, deltas: &[MoveAutomationClipEntry]) {
-        if deltas.is_empty() {
-            return;
-        }
-        self.edit_song(|song| {
-            for d in deltas {
-                let mut taken: Option<common::model::AutomationClip> = None;
-                if let Some(source_lane) =
-                    song.automation_lane_by_key_mut(d.from.track, d.from.lane)
-                    && let Some(idx) = source_lane.clip_index_by_id(d.from.clip)
-                {
-                    taken = Some(source_lane.clips.remove(idx));
-                }
-                let Some(mut clip) = taken else { continue };
-                clip.start_beat = d.next_start_beat;
-                if let Some(target_lane) =
-                    song.automation_lane_by_key_mut(d.to_lane.track, d.to_lane.lane)
-                {
-                    let start = clip.start_beat;
-                    let pos = target_lane
-                        .clips
-                        .partition_point(|c| c.start_beat < start);
-                    target_lane.clips.insert(pos, clip);
-                }
-            }
-        });
-    }
-
-    /// Ctrl+drag release。source は残置、同じ `ContentId` を持つ新 clip
-    /// を `to_lane` に追加 (linked: curve を共有)。target が source と
-    /// 同じ lane でも問題なく動く。
-    pub(crate) fn clone_automation_clips_linked(&mut self, deltas: &[MoveAutomationClipEntry]) {
-        if deltas.is_empty() {
-            return;
-        }
-        self.edit_song(|song| {
-            for d in deltas {
-                let Some(template) = automation_clip_template(song, d.from) else {
-                    continue;
-                };
-                let Some(target_lane) =
-                    song.automation_lane_by_key_mut(d.to_lane.track, d.to_lane.lane)
-                else {
-                    continue;
-                };
-                let new_id = target_lane.alloc_clip_id();
-                let new_clip = common::model::AutomationClip {
-                    id: new_id,
-                    name: template.name,
-                    start_beat: d.next_start_beat,
-                    length_beats: template.length_beats,
-                    content_id: template.content_id,
-                    content_offset_beats: 0.0,
-                    // 複製は元 clip の色を引き継ぐ (`Clip` の複製と同じ)。
-                    color: template.color,
-                };
-                let start = new_clip.start_beat;
-                let pos = target_lane
-                    .clips
-                    .partition_point(|c| c.start_beat < start);
-                target_lane.clips.insert(pos, new_clip);
-            }
-        });
-    }
-
-    /// Ctrl+Shift+drag release。source は残置、content を deep clone (新
-    /// `ContentId` 採番) して独立 clip を追加。共有グループには入らない。
-    pub(crate) fn clone_automation_clips_independent(
-        &mut self,
-        deltas: &[MoveAutomationClipEntry],
-    ) {
-        if deltas.is_empty() {
-            return;
-        }
-        self.edit_song(|song| {
-            for d in deltas {
-                let Some(template) = automation_clip_template(song, d.from) else {
-                    continue;
-                };
-                // Content を deep clone (`ClipContent` enum 全体の clone なので
-                // Midi/Audio/Automation いずれも対応)。content が無い場合は空
-                // Automation で作成。
-                let cloned_content = song
-                    .clip_contents
-                    .get(&template.content_id)
-                    .cloned()
-                    .unwrap_or_else(empty_automation_content);
-                let new_content_id = song.alloc_content_id();
-                song.clip_contents.insert(new_content_id, cloned_content);
-                let Some(target_lane) =
-                    song.automation_lane_by_key_mut(d.to_lane.track, d.to_lane.lane)
-                else {
-                    continue;
-                };
-                let new_id = target_lane.alloc_clip_id();
-                let new_clip = common::model::AutomationClip {
-                    id: new_id,
-                    name: template.name,
-                    start_beat: d.next_start_beat,
-                    length_beats: template.length_beats,
-                    content_id: new_content_id,
-                    content_offset_beats: 0.0,
-                    color: template.color,
-                };
-                let start = new_clip.start_beat;
-                let pos = target_lane
-                    .clips
-                    .partition_point(|c| c.start_beat < start);
-                target_lane.clips.insert(pos, new_clip);
-            }
-        });
-    }
-
-    /// 選択 automation clip 群の bounding span (= MIDI `clip_block_span` の lane
-    /// 版)。 解決できない stale key は無視、 有効 clip が無ければ `None`。
-    pub(crate) fn automation_block_span(&self, sources: &[common::model::AutomationClipKey]) -> Option<f64> {
-        let mut min_start = f64::MAX;
-        let mut max_end = f64::MIN;
-        for &src in sources {
-            let Some(clip) = self
-                .cur.song_doc.song()
-                .automation_lane_by_key(src.track, src.lane)
-                .and_then(|lane| lane.clip_by_id(src.clip))
-            else {
-                continue;
-            };
-            min_start = min_start.min(clip.start_beat);
-            max_end = max_end.max(clip.start_beat + clip.length_beats);
-        }
-        (max_end >= min_start).then_some(max_end - min_start)
-    }
-
-    /// `source` の共有コピーを `new_start_beat` に 1 つ生成し新 key を返す
-    /// (選択・sync は呼び出し側)。 `content_id` を流用し linked group に追加。
-    pub(crate) fn duplicate_one_automation_clip_shared_at(
-        &mut self,
-        source: common::model::AutomationClipKey,
-        new_start_beat: f64,
-    ) -> Option<common::model::AutomationClipKey> {
-        let (content_id, name, length, color) = {
-            let lane = self.cur.song_doc.song().automation_lane_by_key(source.track, source.lane)?;
-            let src_clip = lane.clip_by_id(source.clip)?;
-            (src_clip.content_id, src_clip.name.clone(), src_clip.length_beats, src_clip.color)
-        };
-        self.edit_song(move |song| {
-            let lane = song.automation_lane_by_key_mut(source.track, source.lane)?;
-            let new_id = lane.alloc_clip_id();
-            let new_clip = common::model::AutomationClip {
-                id: new_id,
-                name,
-                start_beat: new_start_beat,
-                length_beats: length,
-                content_id,
-                content_offset_beats: 0.0,
-                color,
-            };
-            let pos = lane.clips.partition_point(|c| c.start_beat < new_start_beat);
-            lane.clips.insert(pos, new_clip);
-            Some(common::model::AutomationClipKey {
-                track: source.track,
-                lane: source.lane,
-                clip: new_id,
-            })
-        })?
-    }
-
-    /// `source` の独立コピー (content deep clone + 新 ContentId) を
-    /// `new_start_beat` に生成し新 key を返す。
-    pub(crate) fn duplicate_one_automation_clip_unique_at(
-        &mut self,
-        source: common::model::AutomationClipKey,
-        new_start_beat: f64,
-    ) -> Option<common::model::AutomationClipKey> {
-        let (src_content_id, name, length, color) = {
-            let lane = self.cur.song_doc.song().automation_lane_by_key(source.track, source.lane)?;
-            let src_clip = lane.clip_by_id(source.clip)?;
-            (src_clip.content_id, src_clip.name.clone(), src_clip.length_beats, src_clip.color)
-        };
-        let cloned_content = self
-            .cur.song_doc.song()
-            .clip_contents
-            .get(&src_content_id)
-            .cloned()
-            .unwrap_or_else(empty_automation_content);
-        self.edit_song(move |song| {
-            let new_content_id = song.alloc_content_id();
-            song.clip_contents.insert(new_content_id, cloned_content);
-            let lane = song.automation_lane_by_key_mut(source.track, source.lane)?;
-            let new_id = lane.alloc_clip_id();
-            let new_clip = common::model::AutomationClip {
-                id: new_id,
-                name,
-                start_beat: new_start_beat,
-                length_beats: length,
-                content_id: new_content_id,
-                content_offset_beats: 0.0,
-                color,
-            };
-            let pos = lane.clips.partition_point(|c| c.start_beat < new_start_beat);
-            lane.clips.insert(pos, new_clip);
-            Some(common::model::AutomationClipKey {
-                track: source.track,
-                lane: source.lane,
-                clip: new_id,
-            })
-        })?
-    }
-
-    /// 選択 automation clip 群をまとめて共有複製 (D shortcut)。 選択
-    /// ブロック span だけ後ろにずらして複製し、 複製群を選択にする (連打で後方連鎖)。
-    pub(crate) fn duplicate_automation_clips_shared(&mut self, sources: &[common::model::AutomationClipKey]) {
-        let Some(offset) = self.automation_block_span(sources) else {
-            return;
-        };
-        let mut new_keys = Vec::with_capacity(sources.len());
-        for &src in sources {
-            let Some(new_start) = self
-                .cur.song_doc.song()
-                .automation_lane_by_key(src.track, src.lane)
-                .and_then(|lane| lane.clip_by_id(src.clip))
-                .map(|c| c.start_beat + offset)
-            else {
-                continue;
-            };
-            if let Some(k) = self.duplicate_one_automation_clip_shared_at(src, new_start) {
-                new_keys.push(k);
-            }
-        }
-        if !new_keys.is_empty() {
-            self.cur.selection.selected_automation_clips = new_keys;
-            self.cur.selection.last_edit_select = Some(EditSurface::AutomationClips);
-        }
-    }
-
-    /// 選択 automation clip 群をまとめて独立複製 (Alt+D shortcut)。
-    pub(crate) fn duplicate_automation_clips_unique(&mut self, sources: &[common::model::AutomationClipKey]) {
-        let Some(offset) = self.automation_block_span(sources) else {
-            return;
-        };
-        let mut new_keys = Vec::with_capacity(sources.len());
-        for &src in sources {
-            let Some(new_start) = self
-                .cur.song_doc.song()
-                .automation_lane_by_key(src.track, src.lane)
-                .and_then(|lane| lane.clip_by_id(src.clip))
-                .map(|c| c.start_beat + offset)
-            else {
-                continue;
-            };
-            if let Some(k) = self.duplicate_one_automation_clip_unique_at(src, new_start) {
-                new_keys.push(k);
-            }
-        }
-        if !new_keys.is_empty() {
-            self.cur.selection.selected_automation_clips = new_keys;
-            self.cur.selection.last_edit_select = Some(EditSurface::AutomationClips);
-        }
-    }
-
-    pub(crate) fn resize_automation_clips(&mut self, deltas: &[ResizeAutomationClipEntry]) {
-        if deltas.is_empty() {
-            return;
-        }
-        self.edit_song(|song| {
-            for d in deltas {
-                let Some(lane) = song.automation_lane_by_key_mut(d.key.track, d.key.lane)
-                else {
-                    continue;
-                };
-                if let Some(clip) = lane.clip_by_id_mut(d.key.clip) {
-                    clip.start_beat = d.next_start;
-                    clip.length_beats = d.next_len;
-                }
-            }
-        });
-    }
-
-    /// `refcount >= 2` の共有 automation clip を独立化 (content + 共有名を
-    /// `fork_content` で deep clone、当該 clip だけ新 `ContentId` を指す)。
-    ///
-    /// r.md #14 の sibling: 右クリックした clip が現在の automation clip 選択に
-    /// 含まれるなら **選択した全 automation clip** を対象にする (含まれないなら
-    /// 単体)。 各 clip を per-clip fork するので選択内で linked だった clip も全て
-    /// 独立になる。 1 回の `edit_song` で 1 undo step、 既に全て独立なら
-    /// `edit_song_checked` の no-op 検出で dirty 化しない。
-    pub(crate) fn make_automation_clip_unique(&mut self, key: common::model::AutomationClipKey) {
-        let selected = self.cur.selection.selected_automation_clips.clone();
-        let targets = if selected.contains(&key) {
-            selected
-        } else {
-            vec![key]
-        };
-        // status message 用: 編集前に「独立化される (= 共有中の)」clip 数を数える
-        // (逐次 fork 回数だと共有群の最後の 1 つを取りこぼす。 clips.rs と同方針)。
-        let made_unique = targets
-            .iter()
-            .filter(|k| {
-                self.cur.song_doc
-                    .song()
-                    .automation_lane_by_key(k.track, k.lane)
-                    .and_then(|lane| lane.clip_by_id(k.clip))
-                    .is_some_and(|c| self.cur.song_doc.song().clip_content_refcount(c.content_id) >= 2)
-            })
-            .count();
-        self.edit_song_checked(|song| {
-            let mut changed = false;
-            for k in &targets {
-                let content_id = {
-                    let Some(lane) = song.automation_lane_by_key(k.track, k.lane) else {
-                        continue;
-                    };
-                    let Some(clip) = lane.clip_by_id(k.clip) else {
-                        continue;
-                    };
-                    clip.content_id
-                };
-                // 他 clip と共有していなければ既に独立 → fork 不要。
-                if song.clip_content_refcount(content_id) <= 1 {
-                    continue;
-                }
-                let new_content_id = song.fork_content(content_id);
-                if let Some(lane) = song.automation_lane_by_key_mut(k.track, k.lane)
-                    && let Some(clip) = lane.clip_by_id_mut(k.clip)
-                {
-                    clip.content_id = new_content_id;
-                    changed = true;
-                }
-            }
-            changed
-        });
-        self.ui_ephemeral.status_message = match made_unique {
-            0 => "すでに独立 clip です".into(),
-            1 => "Clip を独立化しました".into(),
-            n => format!("{n} 個のクリップを独立化しました"),
-        };
-    }
-
-    /// gui_01 #029 (M14 Phase 63n-4): lane body 空き領域 dblclick で
-    /// automation clip を新規作成。`docs/plan_automation.md` §5.5。
-    /// 初期 `points` は **空** (= `lane.default_value` 引きずり)、
-    /// user が dblclick で point を追加していく Bitwig 流。
-    pub(crate) fn create_automation_clip(
-        &mut self,
-        lane_key: common::model::AutomationLaneKey,
-        start_beat: f64,
-        len_beats: f64,
-    ) {
-        // 新 ContentId を先に採番 + 空 Automation content を登録。
-        let Some(new_content_id) = self.edit_song(|song| {
-            let new_content_id = song.alloc_content_id();
-            song.clip_contents.insert(
-                new_content_id,
-                common::model::ClipContent::Automation(
-                    common::model::AutomationContent::default(),
-                ),
-            );
-            new_content_id
-        }) else {
-            return;
-        };
-        // B6 (r.md #8): clip 名に実 param 名を使うため、 mut borrow を取る前に
-        // immutable borrow で target を取り出し完全修飾 label を解決する。
-        let Some(target) = self
-            .cur.song_doc.song()
-            .automation_lane_by_key(lane_key.track, lane_key.lane)
-            .map(|l| l.target.clone())
-        else {
-            return;
-        };
-        let display = self.automation_target_label(&target);
-        self.edit_song_checked(|song| {
-            let Some(lane) = song
-                .automation_lane_by_key_mut(lane_key.track, lane_key.lane)
-            else {
-                return false;
-            };
-            let clip_id = lane.alloc_clip_id();
-            let new_clip = common::model::AutomationClip {
-                id: clip_id,
-                name: format!("{display} curve"),
-                start_beat,
-                length_beats: len_beats,
-                content_id: new_content_id,
-                content_offset_beats: 0.0,
-                color: None,
-            };
-            let pos = lane.clips.partition_point(|c| c.start_beat < start_beat);
-            lane.clips.insert(pos, new_clip);
-            true
-        });
-    }
-
-}
-
-/// 複製元 automation clip の「新 clip へ写す属性」 (Ctrl+drag / Ctrl+Shift+drag の
-/// clone が共有する)。位置 (`start_beat`) と `content_offset_beats` は写さない。
-struct AutomationClipTemplate {
-    content_id: common::model::ContentId,
-    name: String,
-    length_beats: f64,
-    color: Option<[f32; 3]>,
-}
-
-fn automation_clip_template(
-    song: &common::model::Song,
-    key: common::model::AutomationClipKey,
-) -> Option<AutomationClipTemplate> {
-    let clip = song.automation_lane_by_key(key.track, key.lane)?.clip_by_id(key.clip)?;
-    Some(AutomationClipTemplate {
-        content_id: clip.content_id,
-        name: clip.name.clone(),
-        length_beats: clip.length_beats,
-        color: clip.color,
-    })
-}
-
-/// deep clone 元の content が無いときの空 automation content (`ClipContent::default()` は
-/// Midi なので使えない)。
-fn empty_automation_content() -> common::model::ClipContent {
-    common::model::ClipContent::Automation(common::model::AutomationContent::default())
 }

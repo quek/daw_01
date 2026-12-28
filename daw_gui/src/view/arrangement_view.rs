@@ -16,7 +16,7 @@ use crate::event_section::SectionEvent;
 use crate::state::{RenameSurface, RenameTarget};
 use crate::theme::Theme;
 use crate::view::clip_menu::{self, ClipMenuTarget};
-use crate::view::{track_color, track_gap};
+use crate::view::{automation_point_menu, track_color, track_gap};
 use crate::view::snap::{self, SNAP_LABELS};
 
 /// カーソル / ドロップの Y 座標が乗っている track の `song.tracks` index を、
@@ -168,7 +168,7 @@ fn hovered_share_content(
             .and_then(|t| t.clip_by_id(k.clip_id))
             .map(|c| c.content_id)
     };
-    let lane_clip_content = |k: crate::widgets::arrangement::AutomationClipKey| {
+    let lane_clip_content = |k: common::model::AutomationClipKey| {
         song.automation_lane_by_key(k.track, k.lane)
             .and_then(|l| l.clip_by_id(k.clip))
             .map(|c| c.content_id)
@@ -221,11 +221,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
 
     // gui_01 #090: ポインタ下の automation lane を次フレームの Ctrl+A 振り分け
-    // 用に mirror (= hover_content と同 idiom、 変化時のみ Edit)。 gui_01 の
-    // AutomationLaneKey を common の同型へ field コピー。
-    let hover_lane = resp
-        .hovered_automation_lane
-        .map(|k| common::model::AutomationLaneKey { track: k.track, lane: k.lane });
+    // 用に mirror (= hover_content と同 idiom、 変化時のみ Edit)。
+    let hover_lane = resp.hovered_automation_lane;
     if hover_lane != app.cur.peph.arrange_hovered_automation_lane {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.cur.peph.arrange_hovered_automation_lane = hover_lane;
@@ -274,44 +271,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         clip_menu::draw_rename_input(app, ui, menu_target, RenameSurface::Header, input_rect);
     }
 
-    // gui_01 #028 (M14 Phase 63n-2): automation point 上の右クリック →
-    // カーブ種別の popup。 widget が
-    // `automation_point_rects: Vec<(AutomationPointKey, Rect)>` を返すので
-    // clip_rects と同 idiom で `context_menu_for` を毎 frame 重ねる。
-    //
-    // **重要 (visual feedback fix 2026-05-09)**: automation_point_rects は
-    // automation_clip_rects と空間的に overlap している (= point は clip
-    // 内に居る)。 `context_menu_for` は rect 内右クリックで popup を open
-    // するため、 同位置に **両方の popup が同 frame で open される**
-    // bug があった。 user が point の "Linear" (idx=1) を click すると
-    // clip popup の "Delete" (idx=1) も同時発火 → clip 消失。
-    //
-    // 対策: point popup を **先に** ループで register し、 同 frame で
-    // 右クリックが point rect 上で起きていたら clip popup ループを **skip**
-    // する。 これで point popup だけが新規 open され、 clip popup の
-    // open_popup が呼ばれない。
-    // popup は daw_01 側で完結する (= 直接 `common::model::AutomationCurve` を構築)。
-    //
-    // r.md #73: 項目名から実装都合の型名 (Bezier / Exponential) を消し、
-    // **階段 / 直線 / 曲線 / S 字** の 4 択にする。 内部の variant 名は変えない。
-    //
-    // popup 選択時 default 値は ±0.5 — `0.0` は直線と同一なので
-    // 「選んだのに何も起きない」を避ける。
-    //
-    // 「曲線」の符号だけは **区間の向きから決める**。 保存する値は progress 基準
-    // (= 上り区間と下り区間で符号が逆になる) なので、定数のままだと上り区間で
-    // 「曲線」を選んだ瞬間に線が下へ沈む (#73 の元の症状)。 画面上は常に上へ膨らませる。
-    // 検算: 上り (b>a) で bend=-0.5 → k=2^-0.5≈0.707 → `u^k > u` → 直線より b 寄り = 画面上。
-    //       下り (b<a) で bend=+0.5 → k≈1.414 → `u^k < u` → 直線より a 寄り = 画面上。
-    for (point_key, rect) in &resp.automation_point_rects {
-        let key = *point_key;
-        let zoom_x = app.cur.view.look.arrange_zoom_x;
-        ui.context_menu_for(*rect, &CURVE_MENU_ITEMS, move |idx, ui| {
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                apply_curve_menu_choice(app, key, idx, zoom_x);
-            }));
-        });
-    }
+    // automation の点の右クリックメニュー。
+    let zoom_x = app.cur.view.look.arrange_zoom_x;
+    automation_point_menu::draw(app, ui, "arrange_automation_point_menu", resp.automation_point_menu, zoom_x);
 
     // ===== automation 値の数値入力 overlay 群 =====
     // widget は heavy 内で text_input / scrubable を出せないので、 widget が返す rect /
@@ -323,42 +285,19 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     if let Some(edit_key) = app.cur.peph.editing_automation_point
         && !app.automation_editor_owns_point(edit_key)
     {
-        let point_rect = resp
-            .automation_point_rects
-            .iter()
-            .find(|(k, _)| {
-                k.clip.track == edit_key.track_id
-                    && k.clip.lane == edit_key.lane_id
-                    && k.clip.clip == edit_key.clip_id
-                    && k.point_idx == edit_key.point_idx
-            })
-            .map(|(_, r)| *r);
-        crate::view::automation_value_input::draw_value_input(app, ui, edit_key, point_rect, area.y);
+        crate::view::automation_value_input::draw_value_input(app, ui, edit_key, resp.editing_point_rect, area.y);
     }
 
     // (b) 各 lane のデフォルト値を BPM 風 scrubable_number で編集 (旧スライダー帯を置換、
     // ドラッグスクラブ + クリックで数値タイプ)。
     for (lane_key, rect) in &resp.automation_lane_default_rects {
         let lk = *lane_key;
-        let model_key = common::model::AutomationLaneKey {
-            track: lk.track,
-            lane: lk.lane,
-        };
-        let Some(target) = app
-            .cur.song_doc.song()
-            .automation_lane_by_key(lk.track, lk.lane)
-            .map(|l| l.target.clone())
-        else {
+        let Some(lane) = app.cur.song_doc.song().automation_lane_by_key(lk.track, lk.lane) else {
             continue;
         };
-        let default_value = app
-            .cur.song_doc.song()
-            .automation_lane_by_key(lk.track, lk.lane)
-            .map_or(0.0, |l| l.default_value);
-        let desc = app.value_display(&target);
-        let display_value = (desc.to_display)(default_value);
-        // この欄にはつまみが無いので、OFF (0) を下端に持つ値は線形のまま動かす (下へ引き切ると OFF)。
-        let (curve, scrub_range) = if desc.scrub.1 == desc.range { desc.scrub } else { (ScrubCurve::Linear, desc.range) };
+        let (desc, scale) = (app.value_display(&lane.target), app.target_scale(&lane.target));
+        let display_value = (desc.to_display)(lane.default_value);
+        let (curve, scrub_range) = desc.scrub;
         // 256 px ドラッグで表示レンジ全体 (BPM 1 px = 0.5 BPM 相当の感覚)。対数目盛の感度は正規化した幅で測る。
         let span = if curve == ScrubCurve::Log { 1.0 } else { (scrub_range.1 - scrub_range.0).abs() };
         #[allow(clippy::cast_possible_truncation)]
@@ -377,7 +316,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             whole: desc.whole,
             ..ScrubableNumberStyle::from_palette(p)
         };
-        let target_for_change = target.clone();
         let resp_s = ui.scrubable_number_at(
             ("automation_lane_default", lk.track, lk.lane),
             *rect,
@@ -387,11 +325,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             desc.format,
             &style,
             move |display_v| {
-                let target = target_for_change.clone();
                 Edit::mutate(move |app: &mut AppData| {
                     let plain = (desc.from_display)(display_v.clamp(desc.range.0, desc.range.1));
-                    let norm =
-                        common::automation::plain_to_norm_ranged(&target, plain, app.plugin_param_range(&target));
+                    #[allow(clippy::cast_possible_truncation)]
+                    let norm = scale.to_norm(plain) as f32;
                     app.handle_event(AppEvent::SetLaneDefault {
                         track_id: lk.track,
                         lane_id: lk.lane,
@@ -408,42 +345,23 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         crate::view::scrub_gesture::push(
             ui,
             app,
-            crate::app::ScrubGesture::LaneDefault(model_key),
+            crate::app::ScrubGesture::LaneDefault(lk),
             resp_s.dragging || resp_s.editing_text,
         );
     }
 
     // (c) point drag 中の現値表示 (人間可読単位、 カーソル近傍)。
     if let Some(drag) = resp.automation_point_drag
-        && let Some(target) = app
-            .cur.song_doc.song()
-            .automation_lane_by_key(drag.key.clip.track, drag.key.clip.lane)
-            .map(|l| l.target.clone())
+        && let Some(lane) = app.cur.song_doc.song().automation_lane_by_key(drag.key.clip.track, drag.key.clip.lane)
     {
-        crate::view::automation_value_input::draw_drag_readout(
-            app,
-            ui,
-            &target,
-            drag.value_norm,
-            drag.cursor,
-            area,
-        );
+        crate::view::automation_value_input::draw_drag_readout(app, ui, &lane.target, drag.value, drag.cursor, area);
     }
 
     // gui_01 #028 (M14 Phase 63n-3): automation clip 上の右クリック →
-    // 独立化 / 削除 / 色... / レーン色に戻す。 ただし上で point popup を先に register してい
-    // て、 同 frame で右クリックが **point rect 上** だったら clip popup の
-    // 登録を skip する (= 同位置で 2 つの popup が同時 open する bug 回避)。
-    // r.md #35: context menu は右ボタン **release** (かつ移動 4px 未満) で開くようになったので、
-    // 抑制判定も同じ「右クリック確定フレーム × press 位置」 で見る (旧: `secondary_just_pressed`)。
-    let suppress_clip_menu = ui.pending_secondary_click_pos().is_some_and(|(px, py)| {
-        resp.automation_point_rects
-            .iter()
-            .any(|(_, r)| r.contains(px, py))
-    });
-    if !suppress_clip_menu {
-        for (auto_key, rect) in &resp.automation_clip_rects {
-            let widget_key = *auto_key;
+    // 独立化 / 削除 / 色... / レーン色に戻す。点の上なら点のメニューだけを開く。
+    if resp.automation_point_menu.is_none() {
+        for (key, rect) in &resp.automation_clip_rects {
+            let key = *key;
             // color_picker の anchor 用 (通常 clip の「色...」と同じ)。
             let menu_rect = *rect;
             ui.context_menu_for(
@@ -451,29 +369,14 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                 &["独立化", "削除", "色...", "レーン色に戻す"],
                 move |idx, ui| {
                     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        let model_key = common::model::AutomationClipKey {
-                            track: widget_key.track,
-                            lane: widget_key.lane,
-                            clip: widget_key.clip,
-                        };
                         match idx {
-                            0 => app.handle_event(AppEvent::MakeAutomationClipUnique(
-                                model_key,
-                            )),
-                            1 => app.handle_event(AppEvent::DeleteAutomationClips {
-                                keys: vec![model_key],
-                            }),
+                            0 => app.handle_event(AppEvent::MakeAutomationClipUnique(key)),
+                            1 => app.handle_event(AppEvent::DeleteAutomationClips { keys: vec![key] }),
                             // 個別 clip 色の上書き (通常 clip の「色...」と同じ picker)。
-                            2 => app.open_color_picker(
-                                ColorPickerTarget::AutomationClip(model_key),
-                                menu_rect,
-                            ),
+                            2 => app.open_color_picker(ColorPickerTarget::AutomationClip(key), menu_rect),
                             // 上書きを外してレーン識別色へ (レーンには header メニューが
                             // 無いので、通常 clip の「トラックに揃える」に当たる口をここに置く)。
-                            3 => app.handle_event(AppEvent::SetAutomationClipColor {
-                                target: model_key,
-                                color: None,
-                            }),
+                            3 => app.handle_event(AppEvent::SetAutomationClipColor { target: key, color: None }),
                             _ => {}
                         }
                     }));
@@ -485,9 +388,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // automation lane header の右クリックメニュー (track header の「色... / クリップ色を
     // トラックに揃える」のレーン版)。widget は rect を返すだけ (track_header_rects と同 idiom)。
     for (lane_key, rect) in &resp.automation_lane_header_rects {
-        // widget の AutomationLaneKey を common の同型へ field コピー (hover_lane と同 idiom)。
-        let lane_key = common::model::AutomationLaneKey { track: lane_key.track, lane: lane_key.lane };
-        let rect = *rect;
+        let (lane_key, rect) = (*lane_key, *rect);
         ui.context_menu_for(rect, &["色...", "クリップ色をレーンに揃える"], move |idx, ui| {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| match idx {
                 0 => app.open_color_picker(ColorPickerTarget::AutomationLane(lane_key), rect),
@@ -722,84 +623,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
 /// (REAPER の右クリック空きエリア → Insert new item idiom)。`open_at` は 1-shot flag で
 /// 1 フレームだけ `Some(pos)` を渡す (毎フレーム `Some` だと outside-click で閉じても翌
 /// フレーム再 open するため)。 項目選択で `AddTextClipAt` を発火して stash を `None` に戻す。
-/// r.md #73: automation point の右クリックメニュー (階段 / 直線 / 曲線 / S 字) の選択を
-/// `AppEvent::SetAutomationCurve` へ変換する。
-///
-/// point は **安定 id** で指す (menu を開いてから選ぶまでに点が増減しうる)。
-/// 前の点が無い区間の先頭では curve が意味を持たないので no-op。
-///
-/// 既定量は ±0.5 — `0.0` は直線と同一なので「選んだのに何も起きない」を避ける。
-/// **「曲線」の符号だけは区間の向きから決める**: 保存する値は progress 基準
-/// (= 上り区間と下り区間で符号が逆になる) なので、定数のままだと上り区間で
-/// 「曲線」を選んだ瞬間に線が下へ沈む (#73 の元の症状)。 画面上は常に上へ膨らませる。
-/// 検算: 上り (b>a) で bend=-0.5 → k=2^-0.5≈0.707 → `u^k > u` → 直線より b 寄り = 画面上。
-///       下り (b<a) で bend=+0.5 → k≈1.414 → `u^k < u` → 直線より a 寄り = 画面上。
-pub(crate) fn apply_curve_menu_choice(
-    app: &mut AppData,
-    key: crate::widgets::arrangement::AutomationPointKey,
-    idx: usize,
-    zoom_x: f32,
-) {
-    if idx == CURVE_MENU_QUANTIZE {
-        quantize_from_point_menu(app, key, zoom_x);
-        return;
-    }
-    let point_idx = key.point_idx as usize;
-    if point_idx == 0 {
-        return;
-    }
-    // マスター行のレーンも引けるよう `automation_lane_by_key` を通す
-    // (`track_by_id` では引けず、マスター行の点ではメニューが無反応だった)。
-    let resolved = app
-        .cur.song_doc
-        .song()
-        .automation_lane_by_key(key.clip.track, key.clip.lane)
-        .and_then(|l| l.clip_by_id(key.clip.clip))
-        .and_then(|c| app.cur.song_doc.song().clip_contents.get(&c.content_id))
-        .and_then(|cc| cc.automation_points())
-        .and_then(|pts| Some((pts.get(point_idx)?, pts.get(point_idx - 1)?)))
-        .map(|(cur, prev)| (cur.id, prev.value, cur.value));
-    let Some((point_id, prev_value, next_value)) = resolved else { return };
-    if point_id == 0 {
-        return;
-    }
-    let next = match idx {
-        0 => common::model::AutomationCurve::Hold,
-        1 => common::model::AutomationCurve::Linear,
-        2 => common::model::AutomationCurve::Exponential {
-            bend: if next_value >= prev_value { -0.5 } else { 0.5 },
-        },
-        3 => common::model::AutomationCurve::Bezier { tension: 0.5 },
-        _ => return,
-    };
-    app.handle_event(AppEvent::SetAutomationCurve {
-        track_id: key.clip.track,
-        lane_id: key.clip.lane,
-        clip_id: key.clip.clip,
-        point_id,
-        next,
-    });
-}
-
-/// 点の右クリックメニュー。index の意味は [`apply_curve_menu_choice`] が持つ
-/// (レーンと Automation Editor で同じ。区間の形 4 択 + 格子に揃える)。
-pub(crate) const CURVE_MENU_ITEMS: [&str; 5] = ["階段", "直線", "曲線", "S 字", "格子に揃える"];
-/// [`CURVE_MENU_ITEMS`] の「格子に揃える」。
-const CURVE_MENU_QUANTIZE: usize = 4;
-
-/// 点の右クリック「格子に揃える」: 右クリックした点が選択に入っていれば選択全部を、入っていなければ
-/// その点だけを選び直して寄せる (Ctrl+U と同じ handler)。`zoom_x` = 点が描かれている面の px/拍
-/// (`Adaptive` の段)。
-fn quantize_from_point_menu(app: &mut AppData, key: crate::widgets::arrangement::AutomationPointKey, zoom_x: f32) {
-    let Some(grid_beats) = app.automation_point_quantize_grid(zoom_x) else { return };
-    let clicked = crate::widgets::arrangement::point_key_to_model(key);
-    if !app.cur.selection.selected_automation_points.contains(&clicked) {
-        let prev = app.cur.selection.selected_automation_points.clone();
-        app.handle_event(AppEvent::SelectAutomationPoints { prev, next: vec![clicked] });
-    }
-    app.handle_event(AppEvent::QuantizeSelectedAutomationPoints { grid_beats });
-}
-
 fn render_clip_create_menu_overlay(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let Some((track, beat, pos)) = app.cur.peph.clip_create_menu else {
         return;

@@ -25,6 +25,10 @@ const CUTS: [f64; 3] = [1.0, 2.25, 3.0];
 /// 48 kHz @ 120 BPM の native rate。
 const NATIVE_FPB: f64 = 24_000.0;
 
+fn set_edge_fade(e: &mut AudioEvent, edge: FadeEdge, beats: f64) {
+    e.set_fade(&e.fade().with_beats(edge, beats));
+}
+
 /// 位置・長さ・fade・take・写像が浮動小数の丸めを除いて同じか。
 fn assert_same_pieces(label: &str, got: &[AudioEvent], want: &[AudioEvent]) {
     assert_eq!(got.len(), want.len(), "{label}: 片の数");
@@ -61,8 +65,8 @@ fn assert_edit_commutes_with_split(label: &str, edit: impl Fn(&mut AudioEvent)) 
 
 #[test]
 fn ひと続きの片への編集は分割前に掛けてから割ったのと同じ() {
-    assert_edit_commutes_with_split("fade-in を端から掛け直す", |e| e.set_edge_fade(FadeEdge::In, 1.6));
-    assert_edit_commutes_with_split("fade-out を端から掛け直す", |e| e.set_edge_fade(FadeEdge::Out, 2.9));
+    assert_edit_commutes_with_split("fade-in を端から掛け直す", |e| set_edge_fade(e, FadeEdge::In, 1.6));
+    assert_edit_commutes_with_split("fade-out を端から掛け直す", |e| set_edge_fade(e, FadeEdge::Out, 2.9));
     assert_edit_commutes_with_split("gain", |e| e.gain_db = -6.0);
     // 写像を変える編集 (take を窓へ詰め直してから掛ける) もひと続き全体を 1 つの take として掛かる。
     assert_edit_commutes_with_split("逆再生", |e| {
@@ -80,11 +84,11 @@ fn ひと続きの片への編集は分割前に掛けてから割ったのと�
 #[test]
 fn 対照_片ごとに掛けると分割前と一致しない() {
     let mut edited = take();
-    edited.set_edge_fade(FadeEdge::In, 1.6);
+    set_edge_fade(&mut edited, FadeEdge::In, 1.6);
     let want = split_pieces(&edited, CUTS, 0.0);
     let mut per_piece = split_pieces(&take(), CUTS, 0.0);
     for e in &mut per_piece {
-        e.set_edge_fade(FadeEdge::In, 1.6_f64.min(e.event_length_beats));
+        set_edge_fade(e, FadeEdge::In, 1.6);
     }
     let same = std::panic::catch_unwind(|| assert_same_pieces("per piece", &per_piece, &want)).is_ok();
     assert!(!same, "片ごとの fade が分割前と区別できない");
@@ -101,7 +105,7 @@ fn 窓に見えている片だけに効き_反対側の窓の片は変わらな�
     let mut events = pieces.clone();
     let targets = shown_indices(&events, right);
     edit_runs(&mut events, &targets, |e| {
-        e.set_edge_fade(FadeEdge::In, 0.5);
+        set_edge_fade(e, FadeEdge::In, 0.5);
         e.gain_db = 3.0;
     });
     assert_eq!(events[0], pieces[0], "左の窓の片は 1 bit も変わらない");
@@ -117,6 +121,49 @@ fn 窓に見えている片だけに効き_反対側の窓の片は変わらな�
     let original = take().fade();
     assert!((shown.len_beats - 4.0).abs() <= EPS);
     assert_eq!((shown.fade_in_beats, shown.fade_out_beats), (original.fade_in_beats, original.fade_out_beats));
+}
+
+/// Audio Editor では、窓に隠れた片も一緒に選べる。 fade は見えている端に付き、隠れた片は変わらない。
+#[test]
+fn 隠れた片ごと選んでも_fade_は見えている端に付く() {
+    let key = ClipKey { track_id: 1, clip_id: 1 };
+    let plain = AudioEvent { fade_in_beats: 0.0, fade_out_beats: 0.0, ..take() };
+    let faded = |events: &[AudioEvent], window: (f64, f64), targets: &[usize], edge: FadeEdge| {
+        let mut song = Song::default();
+        let content = AudioContent { events: events.to_vec(), next_event_id: 20 };
+        let content_id = song.alloc_content(ClipContent::Audio(content), String::new());
+        let (content_offset_beats, length_beats) = (window.0, window.1 - window.0);
+        let clip = Clip { id: 1, length_beats, content_offset_beats, content_id, ..Clip::default() };
+        song.tracks = vec![Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Track::default() }];
+        // 欄を引いている間は、値が何度も届く。
+        for beats in [0.2, 0.5] {
+            assert!(song.edit_clip_fades(key, targets, |f| f.with_beats(edge, beats)));
+        }
+        song.clip_contents[&content_id].audio_events().expect("audio").to_vec()
+    };
+    for (cuts, window, edge) in [
+        (vec![2.0], (2.0, 4.0), FadeEdge::In),
+        (vec![1.0, 2.0, 3.0], (2.5, 4.0), FadeEdge::In),
+        (vec![2.0], (0.0, 1.5), FadeEdge::Out),
+    ] {
+        let events = split_pieces(&plain, cuts, 0.0);
+        let all: Vec<usize> = (0..events.len()).collect();
+        let now = faded(&events, window, &all, edge);
+        for i in 0..60 {
+            let at = window.0 + (f64::from(i) + 0.5) * (window.1 - window.0) / 60.0;
+            let gain = now.iter().find(|e| (e.start()..e.end()).contains(&at)).map_or(0.0, |e| e.fade().gain_at(at - e.start()));
+            let inward = if edge == FadeEdge::In { at - window.0 } else { window.1 - at };
+            assert!((f64::from(gain) - (inward / 0.5).min(1.0)).abs() < 1e-5, "窓 {window:?} の拍 {at}: {gain}");
+        }
+        for i in all.iter().filter(|i| !shown_indices(&events, window).contains(i)) {
+            assert_eq!(now[*i], events[*i], "窓 {window:?} に隠れた片 {i}");
+        }
+    }
+    // 隠れた片だけを選んだら、その片の端に付く。
+    let events = split_pieces(&plain, [2.0], 0.0);
+    let now = faded(&events, (2.0, 4.0), &[0], FadeEdge::In);
+    assert_eq!((now[0].start(), now[0].end(), now[0].fade().fade_in_beats), (0.0, 2.0, 0.5));
+    assert_eq!(now[1], events[1]);
 }
 
 /// Auto-Crossfade は境界の片側でも鳴っていなければ何もしない — 跨ぐ片を切るだけ切って (履歴と dirty に残る

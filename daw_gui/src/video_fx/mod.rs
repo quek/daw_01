@@ -224,8 +224,10 @@ fn resolve_device_real_params(
             // base = lane の default/curve (0..=1)、無ければ device の持つ値 (0..=1)。
             // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は
             // song 拍で `lane.clips`、ランチャー行はセル 1 つ、停止中は既定値)。
-            let base = param_lane(device.id, p.id, lanes)
-                .map_or_else(|| device_param(device, p), |l| rows.lane_value(row_track, l, song));
+            let lane = param_lane(device.id, p.id, lanes);
+            // レーンのある間は、つまみの値もレーンの既定値が持つ。
+            let fixed = lane.map_or_else(|| device_param(device, p), |l| l.default_value);
+            let base = rows.param_value(row_track, lane, song, fixed);
             // 変調を 0..=1 領域で合成 (PluginParam は plain==norm なので恒等)。
             let eff_norm = automation::apply_modulation_with_plane(
                 &target,

@@ -368,16 +368,18 @@ impl AppData {
                 param_id,
                 value,
             } => {
-                // Phase 4 Step C-3: plugin GUI knob の最新値を
-                // `(device_id, param_id)` cache に保存。
                 let key = DeviceParamKey { device_id, param_id };
-                let previous = self.cur.pipc.plugin_param_values.insert(key, value);
-                if previous != Some(value)
+                // 補う gesture は、控えがまだ変わる前の値のうちに始める (オートメーションの録音は、掴んだ時の値と比べて
+                // 動いたかを見る)。
+                if self.cur.pipc.plugin_param_values.get(&key) != Some(&value)
                     && self.plugin_window_gesture_inferable(key)
                     && crate::os_file_drag::cursor_over_foreign_window()
                 {
                     self.infer_plugin_window_gesture(key);
                 }
+                // Phase 4 Step C-3: plugin GUI knob の最新値を `(device_id, param_id)` cache に保存。
+                self.cur.pipc.plugin_param_values.insert(key, value);
+                self.plugin_window_value_arrived(device_id, param_id);
             }
             PluginEvent::PluginParamGestureEnd { device: DeviceAddr { device_id, .. }, param_id } => {
                 self.plugin_window_gesture_end(device_id, param_id);

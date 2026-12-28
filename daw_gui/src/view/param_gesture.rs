@@ -13,8 +13,9 @@
 //!    もう片方を End で閉じてしまう。
 //! 2. 所有者が自分の面なら在席印 ([`ProjectEphemeral::param_gesture_seen`]) を立てる。
 //! 3. フレーム末に [`sweep_param_gestures`] が、印の無い gesture (描かれなくなった = Delete /
-//!    Ctrl+Tab / Ctrl+Z でつまみが消えた) を閉じる。PluginWindow / VideoPreview は描画と無関係に
-//!    閉じるので対象外 ([`ParamSurface::swept`])。
+//!    Ctrl+Z でつまみが消えた) を閉じる。PluginWindow / VideoPreview は描画と無関係に
+//!    閉じるので対象外 ([`ParamSurface::swept`])。掴んだまま別のタブへ移ると元のタブは描かれなくなるので、
+//!    移る前に閉じる (`AppData::let_go_of_controls`)。
 //!
 //! ## Begin は同じフレームの値より先に効く (prelude キュー)
 //!

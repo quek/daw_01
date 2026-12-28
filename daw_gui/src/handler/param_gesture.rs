@@ -4,12 +4,12 @@
 //! r.md #129 (§7.6): 所有者は **面つき** (`RecordingState::active_param_gestures` の値 =
 //! gesture を開いた [`ParamSurface`])。閉じられるのは同じ面だけ。
 //!
-//! undo の bracket ([`GestureOwner::ParamGestures`]) は **`active_param_gestures` が空でない間だけ開いている**。
-//! 集合を書き換えた口 (ここの Begin / End、preview の PiP drag の seed、子プロセス切断の掃除) は必ず直後に
-//! [`AppData::sync_param_gesture_bracket`] を通す。
+//! 握る / 離すは [`AppData::hold_params`] / [`AppData::release_params`] の 1 組だけが書き換え、undo の bracket
+//! ([`GestureOwner::ParamGestures`]、何かを握っている間だけ開く) と録音の状態を一緒に合わせる。
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::AppEvent;
+use crate::handler::automation_record::RecordingKey;
 use common::plugin_format::PluginFormat;
 
 impl AppData {
@@ -29,23 +29,9 @@ impl AppData {
         if self.cur.recording.active_param_gestures.contains_key(&key) {
             return;
         }
-        // fader/knob drag 全体を 1 undo step に bracket する (最初の song 編集が snapshot を
-        // 積む。 PluginParam のように song を変えない gesture では undo step は増えない)。
-        self.cur.recording.active_param_gestures.insert(key.clone(), surface);
-        self.sync_param_gesture_bracket();
+        self.hold_params(surface, [key.clone()]);
         // 同じフレームの sweep で閉じないよう在席印を立てる (`scrub_gesture::open` と同じ)。
-        self.cur.peph.param_gesture_seen.insert(key.clone());
-        // Phase 4 Step C: Latch / Write mode で 再生中の gesture begin は
-        // latched_param_gestures にも入れる。 stop まで「触れた事実」 を保持し、 release 後も
-        // curve 上書きを継続する。 Touch mode では latched は使わない (= release で recording
-        // 完全停止)。
-        if matches!(
-            self.cur.recording.recording_mode,
-            common::model::RecordingMode::Latch | common::model::RecordingMode::Write
-        ) && self.cur.transport.is_playing
-        {
-            self.cur.recording.latched_param_gestures.insert(key);
-        }
+        self.cur.peph.param_gesture_seen.insert(key);
         // drag 開始の瞬間が touch (drag 中の値変化は touch を再発火しない)。名前は
         // `automation_target_label` (song を引いて device / chain の名前を補う) が SSoT。
         self.cur.peph.last_touched_param = Some(TouchedParam {
@@ -54,14 +40,11 @@ impl AppData {
             target,
             touched_at: std::time::Instant::now(),
         });
-        self.sync_recording_lanes_with_audio();
     }
 
     /// `ParamGestureEnd`: gesture を閉じて undo の bracket を解く。**所有者が `surface` のときだけ**。
     ///
-    /// Phase 4 Step C: Touch mode の場合、 release で recording 完全停止 →
-    /// recording_last_beat からも該当 entry を消す (= 次の gesture begin で改めて throttle 開始)。
-    /// Latch / Write は stop まで latched 継続なので last_beat も保持する (= 連続 record)。
+    /// Touch の録音はここで終わる (Latch / Write は停止まで続く)。
     pub(crate) fn end_param_gesture(
         &mut self,
         surface: ParamSurface,
@@ -69,15 +52,51 @@ impl AppData {
         target: common::model::AutomationTarget,
     ) {
         let key = (track_id, target);
-        if self.cur.recording.active_param_gestures.get(&key) != Some(&surface) {
+        self.release_params(surface, |held| *held == key);
+    }
+
+    /// `keys` を `surface` が握った。別の面が握っているものは奪わない。
+    pub(crate) fn hold_params(&mut self, surface: ParamSurface, keys: impl IntoIterator<Item = RecordingKey>) {
+        let gestures = &mut self.cur.recording.active_param_gestures;
+        let before = gestures.len();
+        for key in keys {
+            gestures.entry(key).or_insert(surface);
+        }
+        let took = gestures.len() > before;
+        self.sync_param_gesture_bracket();
+        // 何も握らなかったら、続いている録音の step はそのまま。
+        if took {
+            self.cur.recording.automation_step = Some(self.cur.song_doc.event_scope());
+        }
+        self.update_param_recordings();
+    }
+
+    /// `surface` が握っているもののうち、`which` に当たるものを離す。
+    pub(crate) fn release_params(&mut self, surface: ParamSurface, which: impl Fn(&RecordingKey) -> bool) {
+        let gestures = &mut self.cur.recording.active_param_gestures;
+        let before = gestures.len();
+        gestures.retain(|key, holder| *holder != surface || !which(key));
+        if gestures.len() == before {
             return;
         }
-        self.cur.recording.active_param_gestures.remove(&key);
+        // 録音の後始末の編集も、このドラッグの undo step に入れてから閉じる。
+        self.update_param_recordings();
         self.sync_param_gesture_bracket();
-        if self.cur.recording.recording_mode == common::model::RecordingMode::Touch {
-            self.cur.recording.recording_last_beat.remove(&key);
+    }
+
+    /// 画面で掴んでいるものを、すべていま離したことにする (タブを離れるとき: 離した知らせは、次に出たタブへ届く)。
+    /// プラグインの窓で掴んでいるものは、その窓の知らせで離れる。
+    pub(crate) fn let_go_of_controls(&mut self) {
+        crate::view::scrub_gesture::close(self);
+        self.end_preview_drag_recording();
+        let drawn: Vec<ParamSurface> =
+            self.cur.recording.active_param_gestures.values().copied().filter(|s| s.swept()).collect();
+        for surface in drawn {
+            self.release_params(surface, |_| true);
         }
-        self.sync_recording_lanes_with_audio();
+        for owner in [GestureOwner::GroupTransformDrag, GestureOwner::ImagePipDrag, GestureOwner::TextPipDrag] {
+            self.cur.song_doc.end_gesture(owner);
+        }
     }
 
     /// プラグイン自身の窓で param を掴んだ (本物の `PluginParamTouched` か、補った gesture)。
@@ -87,7 +106,7 @@ impl AppData {
         };
         let target =
             common::model::AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
-        // Phase 4 Step C-3: ParamGestureBegin として同経路で active / latched に反映する (= mixer knob と同 idiom)。
+        // Phase 4 Step C-3: mixer の knob と同じ口 (ParamGestureBegin) を通す。
         // 名前は handler が `automation_target_label` で作る (r.md #129 §7.6)。寿命は描画と無関係に plugin 窓の
         // End が閉じる (`ParamSurface::PluginWindow` は sweep されない)。
         self.handle_event(AppEvent::ParamGestureBegin {
@@ -101,6 +120,17 @@ impl AppData {
         self.handle_event(AppEvent::ConnectArmedModSource { track_id: track, target });
     }
 
+    /// プラグイン自身の窓で掴んでいる param の値が届いた (持ち主は [`Self::plugin_window_gesture_end`] と同じく、開いた
+    /// gesture から引く)。
+    pub(crate) fn plugin_window_value_arrived(&mut self, device_id: u64, param_id: u32) {
+        let target =
+            common::model::AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
+        let held = self.cur.recording.active_param_gestures.keys().find(|(_, held)| *held == target);
+        if let Some(track_id) = held.map(|(track_id, _)| *track_id) {
+            self.recorded_value_arrived(track_id, &target);
+        }
+    }
+
     /// プラグイン自身の窓で param を離した。mixer の ParamGestureEnd と同経路に流す (Phase 4 Step C-3)。
     ///
     /// 持ち主は Song でなく**開いた gesture の key** から引く。掴んでいる間に Undo で device が別トラックへ戻った /
@@ -109,21 +139,7 @@ impl AppData {
     pub(crate) fn plugin_window_gesture_end(&mut self, device_id: u64, param_id: u32) {
         let target =
             common::model::AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
-        let tracks: Vec<u32> = self
-            .cur
-            .recording
-            .active_param_gestures
-            .iter()
-            .filter(|((_, t), surface)| *t == target && **surface == ParamSurface::PluginWindow)
-            .map(|((track, _), _)| *track)
-            .collect();
-        for track_id in tracks {
-            self.handle_event(AppEvent::ParamGestureEnd {
-                surface: ParamSurface::PluginWindow,
-                track_id,
-                target: target.clone(),
-            });
-        }
+        self.release_params(ParamSurface::PluginWindow, |(_, held)| *held == target);
     }
 
     /// device かそのエディタ窓が消えた: 開いていた gesture の End はもう来ない。ここで閉じないと undo の bracket が
@@ -131,22 +147,17 @@ impl AppData {
     pub(crate) fn forget_plugin_window_gestures_of(&mut self, device_id: u64) {
         use common::model::AutomationTarget as T;
         self.cur.pipc.inferred_plugin_gestures.retain(|key| key.device_id != device_id);
-        let before = self.cur.recording.active_param_gestures.len();
-        self.cur.recording.active_param_gestures.retain(|(_, target), surface| {
-            *surface != ParamSurface::PluginWindow
-                || !matches!(target, T::PluginParam { device_id: d, .. } if *d == device_id)
+        self.release_params(ParamSurface::PluginWindow, |(_, target)| {
+            matches!(target, T::PluginParam { device_id: d, .. } if *d == device_id)
         });
-        if self.cur.recording.active_param_gestures.len() != before {
-            self.sync_param_gesture_bracket();
-            self.sync_recording_lanes_with_audio();
-        }
     }
 
-    /// 曲が丸ごと入れ替わる: プラグイン窓の gesture はすべて前の曲のもの。子プロセス切断の掃除と同じく engine への
-    /// 同期はしない (engine の状態は続く `LoadSong` が決める)。
+    /// 曲が丸ごと入れ替わる: プラグイン窓の gesture と録音の途中の状態は、すべて前の曲のもの。子プロセス切断の掃除と
+    /// 同じく engine への同期はしない (engine の状態は続く `LoadSong` が決める)。
     pub(crate) fn forget_all_plugin_window_gestures(&mut self) {
         self.cur.pipc.inferred_plugin_gestures.clear();
         self.cur.recording.active_param_gestures.retain(|_, surface| *surface != ParamSurface::PluginWindow);
+        self.cur.recording.param_recordings.clear();
         self.sync_param_gesture_bracket();
     }
 

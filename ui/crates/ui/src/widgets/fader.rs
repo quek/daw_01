@@ -1,8 +1,8 @@
 //! `fader` ウィジェット — 垂直スライダ。
 //!
 //! `scale = None` のとき値範囲は `0.0..=1.0` (従来どおり)。
-//! `scale = Some(s)` のとき値は dB 値で渡し、widget が `MeterScale` カーブで内部変換する。
-//! これにより `level_meter_stereo` と同一 `MeterScale` を共有するとカーブが必ず一致する (SSoT)。
+//! `scale = Some(s)` のとき値は dB 値で渡し、widget が `MeterScale` の対応で内部変換する。
+//! これにより `level_meter_stereo` と同一 `MeterScale` を共有すると位置が必ず一致する (SSoT)。
 //!
 //! 設計の要点:
 //! - 値は **アプリ側 Model が所有**。ライブラリは「現在値を借りて描き、ドラッグで
@@ -76,8 +76,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     ///
     /// `scale = None` のとき `value` / `default_value` / `on_change` 引数はすべて `0.0..=1.0` fraction。
     /// `scale = Some(s)` のとき `value` / `default_value` / `on_change` 引数はすべて dB 値。
-    ///   - `f32::NEG_INFINITY`（または curve 下端以下）はフェーダ最下端（無音）。
-    ///   - widget が `s.curve` で dB→fraction 変換してハンドル位置を決定し、
+    ///   - `f32::NEG_INFINITY`（または目盛の下端以下）はフェーダ最下端（無音）。
+    ///   - widget が `s` で dB→fraction 変換してハンドル位置を決定し、
     ///     fraction→dB 逆変換して `on_change(db)` を呼ぶ。
     ///   - `level_meter_stereo` に渡す `MeterScale` と同一インスタンスを使うとカーソルが必ず一致する。
     ///

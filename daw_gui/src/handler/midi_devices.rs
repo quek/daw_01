@@ -343,17 +343,15 @@ fn led_rgb(c: daw_ui_renderer::Color) -> [u8; 3] {
     [r >> 1, g >> 1, b >> 1]
 }
 
-/// Launchpad のフェーダーの 0-127 は、画面の Mixer のフェーダーと同じ目盛り (`MeterScale::default`) の位置。
-/// 端の 0 は無音。
+/// Launchpad のフェーダーの 0-127 は、画面の Mixer のフェーダーと同じ目盛りの位置。端の 0 は無音。
+#[allow(clippy::cast_possible_truncation)]
 fn fader_to_gain(value: u8) -> f32 {
-    daw_ui_core::MeterScale::default().frac_to_amp(f32::from(value) / 127.0)
+    common::fader::frac_to_amp(f64::from(value) / 127.0) as f32
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn gain_to_fader(gain: f32) -> u8 {
-    let frac = daw_ui_core::MeterScale::default().amp_to_frac(gain);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let v = (frac.clamp(0.0, 1.0) * 127.0).round() as u8;
-    v
+    (common::fader::amp_to_frac(f64::from(gain)) * 127.0).round() as u8
 }
 
 /// パン: 0 = 左いっぱい、64 = **ちょうど中央** (パン則は中央で厳密に 1.0 — 63.5 を中央にすると 0 に戻せない)、

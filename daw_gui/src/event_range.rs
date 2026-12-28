@@ -36,6 +36,18 @@ pub enum RangeMoveMode {
     CopyUnique,
 }
 
+impl RangeMoveMode {
+    /// ドラッグ中の修飾キーから。
+    #[must_use]
+    pub fn from_modifiers(ctrl: bool, shift: bool) -> Self {
+        match (ctrl, shift) {
+            (false, _) => Self::Move,
+            (true, false) => Self::CopyLinked,
+            (true, true) => Self::CopyUnique,
+        }
+    }
+}
+
 impl RangeEvent {
     /// 編集履歴のラベル (`AppEvent::undo_label` から委譲される)。
     #[must_use]

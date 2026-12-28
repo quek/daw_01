@@ -103,22 +103,43 @@ pub struct XyPointResponse {
     pub wheel_active: bool,
 }
 
+/// 点を掴んで動かしている途中 (MSEG の点も使う): 掴んだ所と点の中心のずれを保ち、Ctrl で感度を下げる。
 #[derive(Clone, Copy, Debug)]
-struct Drag {
-    /// press 時の点の位置 (Esc で戻す先)。
-    start: (f32, f32),
-    /// 再 anchor 時点の pointer と点の位置。表示位置 = `anchor_value + (pointer - anchor_pointer) * 感度`。
-    anchor_pointer: (f32, f32),
-    anchor_value: (f32, f32),
+pub(crate) struct PointGrab {
+    /// 掴んだときの点の位置 (Esc で戻す先)。
+    pub start: (f32, f32),
+    /// 基準にした指と、そのときの点の位置。
+    finger: (f32, f32),
+    anchor: (f32, f32),
     ctrl: bool,
-    moved: XyAxes,
-    /// 直近に表示した位置 (再 anchor の基準)。
-    last: (f32, f32),
+    /// いまの点の位置。
+    pub at: (f32, f32),
+}
+
+impl PointGrab {
+    pub(crate) fn new(at: (f32, f32), finger: (f32, f32), ctrl: bool) -> Self {
+        Self { start: at, finger, anchor: at, ctrl, at }
+    }
+
+    /// 指が `finger` に来た。`limit` が点の動ける範囲に収める。
+    pub(crate) fn drag_to(&mut self, finger: (f32, f32), ctrl: bool, limit: impl FnOnce((f32, f32)) -> (f32, f32)) {
+        // Ctrl を押し離ししたら基準を取り直す (しないと、それまでの移動全部に新しい感度が掛かって跳ねる)。
+        if ctrl != self.ctrl {
+            (self.finger, self.anchor, self.ctrl) = (finger, self.at, ctrl);
+        }
+        let scale = if ctrl { FINE_DRAG_SCALE } else { 1.0 };
+        let moved = |anchor: f32, from: f32, to: f32| anchor + (to - from) * scale;
+        self.at = limit((
+            moved(self.anchor.0, self.finger.0, finger.0),
+            moved(self.anchor.1, self.finger.1, finger.1),
+        ));
+    }
 }
 
 #[derive(Debug, Default)]
 struct XyPointState {
-    drag: Option<Drag>,
+    /// 掴んでいる点と、掴んでから動いた軸。
+    drag: Option<(PointGrab, XyAxes)>,
     last_wheel: Option<Instant>,
 }
 
@@ -152,47 +173,40 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let pressed_here = pointer.primary_just_pressed && distance.is_some_and(|d| self.claim_press_at(wid, d));
         // 先に名乗った後で、より近い点 (または手前の widget) に press を奪われた。
         let taken = !pressed_here && self.press_taken_from(wid);
+        let idle = self.primary_idle();
 
         // ---- press / continue / release / Esc ----
         let mut emit: Option<(f32, f32)> = None;
         let (dragging, moved, displayed) = {
             let state: &mut XyPointState = self.widget_state(wid);
-            if taken {
+            if taken || idle {
                 state.drag = None;
             }
             if pressed_here && let Some(p) = pointer.pos {
-                state.drag =
-                    Some(Drag { start: pos, anchor_pointer: p, anchor_value: pos, ctrl: pointer.modifiers.ctrl, moved: XyAxes::default(), last: pos });
+                state.drag = Some((PointGrab::new(pos, p, pointer.modifiers.ctrl), XyAxes::default()));
             }
-            if drag_cancel && let Some(d) = state.drag.take() {
-                emit = Some(d.start);
+            if drag_cancel && let Some((grab, _)) = state.drag.take() {
+                emit = Some(grab.start);
             }
             let mut displayed = pos;
-            if let Some(d) = state.drag.as_mut()
+            if let Some((grab, moved)) = state.drag.as_mut()
                 && let Some(p) = pointer.pos
             {
-                if pointer.modifiers.ctrl != d.ctrl {
-                    d.anchor_pointer = p;
-                    d.anchor_value = d.last;
-                    d.ctrl = pointer.modifiers.ctrl;
-                }
-                let scale = if d.ctrl { FINE_DRAG_SCALE } else { 1.0 };
-                let moved = |on: bool, anchor: f32, from: f32, to: f32, cur: f32, lo: f32, hi: f32| {
-                    if on { (anchor + (to - from) * scale).clamp(lo, hi.max(lo)) } else { cur }
-                };
-                displayed = (
-                    moved(axes.x, d.anchor_value.0, d.anchor_pointer.0, p.0, pos.0, bounds.x, bounds.x + bounds.w),
-                    moved(axes.y, d.anchor_value.1, d.anchor_pointer.1, p.1, pos.1, bounds.y, bounds.y + bounds.h),
-                );
-                d.last = displayed;
+                grab.drag_to(p, pointer.modifiers.ctrl, |to| {
+                    let within = |on: bool, to: f32, still: f32, lo: f32, len: f32| {
+                        if on { to.clamp(lo, lo + len.max(0.0)) } else { still }
+                    };
+                    (within(axes.x, to.0, pos.0, bounds.x, bounds.w), within(axes.y, to.1, pos.1, bounds.y, bounds.h))
+                });
+                displayed = grab.at;
                 let step = XyAxes::moved(pos, displayed);
-                d.moved = XyAxes { x: d.moved.x || step.x, y: d.moved.y || step.y };
+                *moved = XyAxes { x: moved.x || step.x, y: moved.y || step.y };
                 if step != XyAxes::default() {
                     emit = Some(displayed);
                 }
             }
             let dragging = state.drag.is_some();
-            let moved = state.drag.map_or(XyAxes::default(), |d| d.moved);
+            let moved = state.drag.map_or(XyAxes::default(), |(_, moved)| moved);
             if pointer.primary_just_released {
                 state.drag = None;
             }

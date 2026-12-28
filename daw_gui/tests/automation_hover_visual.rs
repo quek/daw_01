@@ -62,10 +62,14 @@ fn build_app() -> (AppData, UnboundedReceiver<PluginCommand>) {
     (app, plugin_rx)
 }
 
+/// 音量のレーンの高さ (0..=1) → 値。
+fn at_height(norm: f32) -> f64 {
+    common::automation::norm_to_plain(&AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume), norm)
+}
+
 /// track 1 本 + Volume lane 1 本 (展開済) + `[0, 8)` の clip + 点 3 つ。
-/// 値は plain (Volume は `0.0..=2.0`)。
 ///
-/// **両方の区間を S 字にしてある** — uniform sampling で段数が桁違いに増えるので、
+/// **両方の区間を S 字にしてある** — 曲がった線は細かい折れ線になるので、
 /// 下の `automation_curve_batch` が「幅 1.5 かつ 20 段以上」で一意に拾える。
 fn add_automation_lane(app: &mut AppData) {
     app.edit_song(|song| {
@@ -77,20 +81,20 @@ fn add_automation_lane(app: &mut AppData) {
                     AutomationPoint {
                         id: 1,
                         time_beat: 0.0,
-                        value: 0.2,
+                        value: at_height(0.1),
                         curve: AutomationCurve::Linear,
                     },
                     AutomationPoint {
                         id: 2,
                         time_beat: 2.0,
-                        value: 1.8,
-                        curve: AutomationCurve::Bezier { tension: 0.5 },
+                        value: at_height(0.9),
+                        curve: AutomationCurve::SCurve { bend: 3.0 },
                     },
                     AutomationPoint {
                         id: 3,
                         time_beat: 6.0,
-                        value: 0.6,
-                        curve: AutomationCurve::Bezier { tension: -0.5 },
+                        value: at_height(0.3),
+                        curve: AutomationCurve::SCurve { bend: -3.0 },
                     },
                 ],
                 next_point_id: 4,
@@ -304,7 +308,7 @@ fn check_alt_hover_keeps_the_curve(theme_id: &str, select_clip: bool) {
     //     cache hit の frame と、**Alt を押したまま cached が作り直される** frame の両方
     //     (後者は「alt 押下が再構築を誘発して curve が落ちる」筋の検査。実機では
     //     再生 / 編集でいつでも起きる)。
-    let mut highlighted = 0_usize;
+    let mut highlighted: Vec<(f32, f32)> = Vec::new();
     for (i, &(px, py)) in curve_pts.iter().enumerate() {
         for invalidate in [false, true] {
             if invalidate {
@@ -322,14 +326,15 @@ fn check_alt_hover_keeps_the_curve(theme_id: &str, select_clip: bool) {
                  (再構築={invalidate}) で線が減った: {base_all} → {n}"
             );
             if n > base_all {
-                highlighted += 1;
+                highlighted.push((px, py));
             }
         }
     }
     assert!(
-        highlighted > curve_pts.len(),
+        highlighted.len() > curve_pts.len(),
         "[{theme_id}] 強調が 1 度も乗っていない = 線の上を狙えていない (空振り): \
-         {highlighted} / {}",
+         {} / {}",
+        highlighted.len(),
         curve_pts.len() * 2
     );
 
@@ -338,7 +343,7 @@ fn check_alt_hover_keeps_the_curve(theme_id: &str, select_clip: bool) {
         eprintln!("skip pixel check: no GPU adapter/device");
         return;
     };
-    let (gx, gy) = curve_pts[curve_pts.len() / 2];
+    let (gx, gy) = highlighted[highlighted.len() / 2];
     let plain = drive_root(
         &mut host,
         &mut app,
@@ -420,14 +425,14 @@ fn check_alt_hover_keeps_the_curve(theme_id: &str, select_clip: bool) {
 //
 // よって 2 層を別々に、それぞれ何を数えているかを明示して数える。
 
-/// 4 点 (= 3 区間) の bend 用レーン。**中間区間**を掴むと `flatten_clip_curve` の run 分割
+/// 4 点 (= 3 区間) の bend 用レーン。**中間区間**を掴むと、曲げている区間を除いた線の分割
 /// (前後 2 本に割れる枝) を通る — 点 2 つの fixture ではこの枝を一度も実行できない。
 ///
-/// 値は帯の中央寄り (0.75〜1.3 / Volume は 0..2 なので上下の縁から 20px 以上内側) に置き、
+/// 値は帯の中央寄り (高さ 0.375〜0.65 = 上下の縁から 20px 以上内側) に置き、
 /// レーンの既定値ガイド線は `0.0` = 帯の下端へ逃がしてある。曲線がクリップ枠やガイド線と
 /// 近いと「何本か」の意味が曖昧になるため — **数える対象を取り違えないための fixture 条件**。
 fn add_bend_lane(app: &mut AppData) {
-    let bez = |t: f32| AutomationCurve::Bezier { tension: t };
+    let s = |bend: f32| AutomationCurve::SCurve { bend };
     app.edit_song(|song| {
         song.tracks.clear();
         song.clip_contents.insert(
@@ -437,12 +442,12 @@ fn add_bend_lane(app: &mut AppData) {
                     AutomationPoint {
                         id: 1,
                         time_beat: 0.0,
-                        value: 0.75,
+                        value: at_height(0.375),
                         curve: AutomationCurve::Linear,
                     },
-                    AutomationPoint { id: 2, time_beat: 2.0, value: 1.30, curve: bez(0.5) },
-                    AutomationPoint { id: 3, time_beat: 4.0, value: 0.80, curve: bez(-0.5) },
-                    AutomationPoint { id: 4, time_beat: 6.0, value: 1.25, curve: bez(0.5) },
+                    AutomationPoint { id: 2, time_beat: 2.0, value: at_height(0.65), curve: s(3.0) },
+                    AutomationPoint { id: 3, time_beat: 4.0, value: at_height(0.4), curve: s(-3.0) },
+                    AutomationPoint { id: 4, time_beat: 6.0, value: at_height(0.625), curve: s(3.0) },
                 ],
                 next_point_id: 5,
             }),
@@ -456,7 +461,8 @@ fn add_bend_lane(app: &mut AppData) {
                     id: 1,
                     name: String::new(),
                     start_beat: 0.0,
-                    length_beats: 8.0,
+                    // 点の範囲ちょうど (標本点は線の横幅を 3 等分して、真ん中の区間を拾う)。
+                    length_beats: 6.0,
                     content_id: CONTENT_ID,
                     content_offset_beats: 0.0,
                     color: None,

@@ -202,11 +202,15 @@ import するファイルは **`<project_dir>/samples/<basename>_<hash8>.<ext>`*
 
 | 操作 | 動作 |
 |---|---|
-| clip 上端 角 drag (左) | Fade In length 変更 (beats 単位) |
-| clip 上端 角 drag (右) | Fade Out length |
-| 角 上下方向 drag | curve 切替 (Linear ⇔ Exponential ⇔ SCurve、 段階トグル) |
+| clip 上端 角の四角を横に drag | Fade In / Out の長さ |
+| 四角を縦に drag | 線の曲がり。真ん中がポインタに付いてくる (上 = 膨らむ、下 = へこむ。頭も尻も同じ) |
 | 右クリック → **Auto-Fade** | 全選択 clip に短 (≒4 ms 相当) fade を適用 |
 | 右クリック → **Auto-Crossfade** | 隣接 clip 間で重なり区間に crossfade を作成 |
+
+横か縦かは、4 px 動いた所で大きく動いた方に決まり、離すまで変わらない (長さ 0 の fade は曲げられないので、いつも長さ)。
+四角は**見えている端**に付く。端を縮めた clip では、縮めた後の端から fade が始まる (`Clip::fades`)。線は鳴る音のゲイン
+そのもので、fade が重なる所は積になる (`EventFade::gain_at` = `fade_envelope`)。実装は
+`daw_gui/src/widgets/arrangement/fade.rs`。
 
 ### 3.6 Gain / Pan / Pitch / Formant
 
@@ -593,6 +597,7 @@ pub struct AudioSourceBuffer {
   - Linear: `t / fade_len`
   - Exponential: `(t / fade_len)^2`
   - SCurve: `0.5 * (1 - cos(pi * t / fade_len))`
+  - Arc { bend }: `common::curve::arc` (オートメーションの曲線と同じ弧)
 - `gain_lin = 10^(gain_db / 20)`
 - pan (equal-power、 stereo 出力):
   - mono source → `L = sample * cos(pan_rad), R = sample * sin(pan_rad)`、 `pan_rad = (pan + 1) * pi / 4`
@@ -1006,10 +1011,11 @@ mono source を stereo bus に流す際は L=R に同じ sample を複製、 そ
 attenuation。 stereo source は balance pan (L 削減 / R 削減のみ、 sample 自体は触らない)。
 Bitwig / Ableton 標準。
 
-### Q5 Fade curve → Linear / Exponential / SCurve の 3 種
+### Q5 Fade curve → Linear / Exponential / SCurve と、好きなだけ曲げた弧
 
-採用。 SCurve は Auto-Crossfade の equal-power に使う。 角 上下方向 drag で 3 種を
-段階トグル。
+四角の縦 drag は 3 種の段階トグルから、線がポインタに付いてくる曲げ (`FadeCurve::Arc`) に変えた (上へ引いても下へ
+引いても同じ順に切り替わり、間の形が作れなかった)。 3 種の名前は Inspector で選ぶ。 重なった 2 本の SCurve は足して 1
+(equal-gain)。
 
 ### Q6 Audio clip と plugin chain の関係 → MIDI 信号のみ instrument を通す
 

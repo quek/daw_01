@@ -476,6 +476,37 @@ fn eq_点のホイール_q_は最初の_notch_から_undo_1_step() {
     assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "窓の中のホイールは 1 undo step");
 }
 
+/// EQ の点は値と一緒に止まる: 帯域と ±15 dB の範囲の先まで引いても、点だけが指に付いて行かない。
+#[test]
+fn eq_の点は値の範囲の端で値と一緒に止まる() {
+    let mut app = build_app();
+    let mut host = UiHost::no_redraw();
+    let eq = builtin(&app, first_track(&app), NativeKind::Eq);
+    app.handle_event(AppEvent::Device(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(eq))));
+    let scene = settle(&mut host, &mut app);
+    let graph = layout::curve_rect(rack_panel_rect(inspector_glyph(&scene, "EQ"), NativeKind::Eq));
+    let point = |app: &AppData, band: EqBand| {
+        let dev = *app.cur.song_doc.song().native_by_id(eq).expect("EQ");
+        let src = EqCurveSource::from_params(&dev.params).expect("EQ");
+        let handles = curve_handles(&src, &CurveAxes::for_source(&src), graph);
+        handles.into_iter().find(|h| h.band == CurveBand::Eq(band)).expect("点").pos
+    };
+    for band in EqBand::BY_FREQ {
+        for to in [(graph.x + graph.w, graph.y), (graph.x, graph.y + graph.h)] {
+            let from = point(&app, band);
+            run(&mut host, &mut app, press(from));
+            run(&mut host, &mut app, hold(to));
+            let scene = run(&mut host, &mut app, hold(to));
+            let value = point(&app, band);
+            assert!((value.0 - from.0).abs() > 10.0, "{band:?} の値が動いた");
+            let drawn = |r: Rect| (r.w - 9.0).abs() < 0.01 && (r.x + 4.5 - value.0).hypot(r.y + 4.5 - value.1) < 0.5;
+            assert!(scene.iter_rects().any(|r| drawn(r.rect)), "{band:?} の点が値の所 {value:?} に無い");
+            run(&mut host, &mut app, release(to));
+            run(&mut host, &mut app, hover(to));
+        }
+    }
+}
+
 #[test]
 fn latch_で再生中にマスターパネルの_bus_comp_thr_を動かすと_master_にレーンと点が入る() {
     let mut app = build_app();

@@ -107,7 +107,14 @@ impl AppData {
         self.cur.view.look.expand_automation(owner);
     }
 
-    /// 「最後に触ったパラメーター」を記録する唯一の口 (`A` キー / MIDI Learn の的)。
+    /// パラメータへ値を書いた: 「最後に触ったパラメーター」に `display_name` で記録し、掴んで録っているなら録音へ知らせる。
+    pub(crate) fn note_param_written(&mut self, track_id: u32, target: AutomationTarget, display_name: String) {
+        self.recorded_value_arrived(track_id, &target);
+        let touched_at = std::time::Instant::now();
+        self.cur.peph.last_touched_param = Some(TouchedParam { track_id, target, display_name, touched_at });
+    }
+
+    /// 「最後に触ったパラメーター」を記録する口 (`A` キー / MIDI Learn の的)。
     /// 値を触る経路 (native の値編集 / 単体 native の bypass / Limiter / 変調のツマミと深さ) は
     /// **必ずここを呼ぶ** (呼ばないとその param だけ `A` でレーンを作れない)。
     ///
@@ -118,16 +125,23 @@ impl AppData {
             return;
         };
         let display_name = self.automation_target_label(&target);
-        self.cur.peph.last_touched_param = Some(TouchedParam {
-            track_id,
-            target,
-            display_name,
-            touched_at: std::time::Instant::now(),
-        });
+        self.note_param_written(track_id, target, display_name);
+    }
+
+    /// 値が段でしか変わらない対象か。オートメーションは、間を直線で結ぶと途中の段まで通ってしまうので、段で書く。
+    pub(crate) fn moves_in_steps(&self, target: &AutomationTarget) -> bool {
+        use common::protocol::plugin_param_flags::STEPPED;
+        match target {
+            AutomationTarget::PluginParam { device_id, param_id, .. } => {
+                self.plugin_param_info(*device_id, *param_id).is_some_and(|p| p.flags & STEPPED != 0)
+            }
+            AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::ParallelSelect { .. }) => true,
+            _ => common::automation::target_range(target, None).has_steps(),
+        }
     }
 
     /// `target` の現在値 (plain)。レーン既定値 ([`Self::lane_default_for_target`])・録音点
-    /// (`record_automation_points_for_tick`)・`A` キーが共有する**唯一の口**。
+    /// (`handler::automation_record`)・`A` キーが共有する**唯一の口**。
     ///
     /// `owner` は target だけでは決まらない住所 (Volume / Pan / Mute / SendGain / Image / Text /
     /// Group) の track。id で束縛する住所は **track を引く前に** id で解決するので `owner` を見ない
@@ -159,11 +173,8 @@ impl AppData {
             T::SongTranspose => Some(f64::from(song.transpose)),
             // Image / Text PiP (`docs/plan_image_automation.md` §4)。drag が画像 / 字幕の値を更新 → ここで読み直す →
             // 録音が点を打つ。
-            T::ImageBuiltin(field) => {
-                self.picture_clip_value(owner, |clip| self.image_first_event_of(clip, |ev| image_builtin_value(ev, *field)))
-            }
-            T::TextBuiltin(field) => {
-                self.picture_clip_value(owner, |clip| self.clip_text_of(clip).map(|text| f64::from(text.param(*field))))
+            T::ImageBuiltin(_) | T::TextBuiltin(_) => {
+                self.picture_clip_value(owner, self.picture_clip(owner, target)?, target)
             }
             // group は表示 clip を持たないので track の group_transform (無ければ恒等) を読む。
             T::GroupTransform(p) => song
@@ -177,13 +188,30 @@ impl AppData {
         }
     }
 
-    /// `track_id` の画像 / 字幕クリップから `read` が読む値。選んでいるクリップがこのトラックのものならそれ (preview の
+    /// 絵のパラメータ `target` の値を読む、`track_id` のクリップ。選んでいるクリップがこのトラックのものならそれ (preview の
     /// 枠の drag と Inspector が触るクリップ)、そこから読めなければ最初に読めるクリップ (ランチャーのセルも見る)。
-    fn picture_clip_value(&self, track_id: u32, read: impl Fn(&common::model::Clip) -> Option<f64>) -> Option<f64> {
+    pub(crate) fn picture_clip(&self, track_id: u32, target: &AutomationTarget) -> Option<u32> {
+        if !matches!(target, AutomationTarget::ImageBuiltin(_) | AutomationTarget::TextBuiltin(_)) {
+            return None;
+        }
         let track = self.cur.song_doc.song().track_by_id(track_id)?;
         let selected = self.selected_clip_ref().filter(|key| key.track_id == track_id);
         let selected = selected.and_then(|key| track.clip_by_id(key.clip_id));
-        selected.into_iter().chain(track.all_clips()).find_map(read)
+        let mut clips = selected.into_iter().chain(track.all_clips());
+        clips.find(|clip| self.picture_value(clip, target).is_some()).map(|clip| clip.id)
+    }
+
+    /// `track_id` のクリップ `clip_id` の、絵のパラメータ `target` の値。
+    pub(crate) fn picture_clip_value(&self, track_id: u32, clip_id: u32, target: &AutomationTarget) -> Option<f64> {
+        self.picture_value(self.cur.song_doc.song().track_by_id(track_id)?.clip_by_id(clip_id)?, target)
+    }
+
+    fn picture_value(&self, clip: &common::model::Clip, target: &AutomationTarget) -> Option<f64> {
+        match target {
+            AutomationTarget::ImageBuiltin(field) => self.image_first_event_of(clip, |ev| image_builtin_value(ev, *field)),
+            AutomationTarget::TextBuiltin(field) => self.clip_text_of(clip).map(|text| f64::from(text.param(*field))),
+            _ => None,
+        }
     }
 
     /// 値を Song が持つ plugin (内蔵) の param の現在値。レーンが無ければ device の持つ値。
@@ -473,19 +501,22 @@ mod tests {
         app.cur.recording.recording_mode = RecordingMode::Touch;
         app.cur.transport.is_playing = true;
         app.handle_event(AppEvent::ParamGestureBegin { surface: ParamSurface::Rack, track_id: t, target: target.clone() });
-        assert_eq!(app.record_automation_points_for_tick(1.0), 1);
+        for (beat, value) in [(1.0, 41.0), (1.1, 41.0), (1.2, 41.0)] {
+            device(&mut app, DeviceEvent::SetPluginParam { device_id: fm4, param_id: common::fm4::VOLUME, value_real: value });
+            app.record_automation_tick(beat);
+        }
         let song = app.cur.song_doc.song();
         let lane = song.track_by_id(t).expect("t").automation_lanes.iter().find(|l| l.target == target).expect("lane");
         let common::model::ClipContent::Automation(curve) = &song.clip_contents[&lane.clips[0].content_id] else {
             panic!("curve")
         };
-        assert_eq!(curve.points[0].value, 40.0);
+        assert_eq!(curve.points[0].value, 41.0);
 
         // レーンの無い param は device の値 (触っていないので既定値)。
         assert_eq!(app.target_plain_value(t, &fm4_param(fm4, common::fm4::ALGORITHM)), Some(5.0));
     }
 
-    /// A-2 (T20 / §18-S): Touch で再生中の gesture は、内蔵 device / SendGain / ChainGain でも点を打つ。
+    /// A-2 (T20 / §18-S): Touch で再生中に動かすと、内蔵 device / SendGain / ChainGain でも点を打つ。
     #[test]
     fn touch_recording_writes_points_for_native_send_and_chain_targets() {
         let mut app = crate::test_support::headless_app();
@@ -514,17 +545,23 @@ mod tests {
         for target in &targets {
             app.handle_event(AppEvent::ParamGestureBegin { surface: ParamSurface::Rack, track_id: t1, target: target.clone() });
         }
-        assert_eq!(app.record_automation_points_for_tick(1.0), targets.len(), "3 target とも 1 点ずつ");
+        app.edit_song(|song| {
+            song.native_by_id_mut(comp).expect("comp").set_param(thr(), -30.0);
+            song.track_by_id_mut(t1).expect("t1").sends[0].gain = 0.25;
+            song.chain_by_id_mut(chain_id).expect("chain").gain = 0.25;
+        });
+        app.record_automation_tick(1.0);
+        app.record_automation_tick(1.1);
         let song = app.cur.song_doc.song();
         let (lanes, _) = song.param_stores(t1).expect("t1");
         for target in &targets {
             let lane = lanes.iter().find(|l| l.target == *target).unwrap_or_else(|| panic!("{target:?} のレーン"));
             let points = song.clip_contents.get(&lane.clips[0].content_id).and_then(|c| c.automation_points());
-            assert_eq!(points.map(<[_]>::len), Some(1), "{target:?}");
+            assert_eq!(points.map(<[_]>::len), Some(3), "録った 2 点と、元の値へ戻る点: {target:?}");
         }
     }
 
-    /// 録音で作るレーン (`ensure_recording_lane_clip`) も束縛先が解決するときだけ積む: 種類違いの住所ではレーン /
+    /// 録音で作るレーン (`recording_clip`) も束縛先が解決するときだけ積む: 種類違いの住所ではレーン /
     /// content / undo / `*` を増やさない (積むと enforce が同じ編集の中で消し、空の undo step と孤児の content が
     /// 残る)。いまの呼び出し元 (録音の tick) は値が引けない住所を先に飛ばすが、口そのものが規則を持つ。
     #[test]
@@ -537,7 +574,7 @@ mod tests {
         let depth = app.cur.song_doc.undo_depth();
         let contents = app.cur.song_doc.song().clip_contents.len();
 
-        assert_eq!(app.ensure_recording_lane_clip(t1, &target, 1.0), None);
+        assert_eq!(app.recording_clip(&(t1, target.clone()), 0.0, 1.0), None);
         let song = app.cur.song_doc.song();
         assert!(song.param_stores(t1).expect("t1").0.iter().all(|l| l.target != target));
         assert_eq!(song.clip_contents.len(), contents, "content も採番しない");

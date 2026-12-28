@@ -142,7 +142,7 @@ fn take_project_transfer_drop(
             };
             let clips = crate::clipboard::sanitize_clips(clips);
             let dest = ClipPasteDest::Track(track_id);
-            ui.push_edit(paste_from_tab(PasteContent::Clips { clips, source_project_id: src_pid, media, dest, at }));
+            ui.push_edit(paste_from_tab(PasteContent::Clips { clips, automation: None, source_project_id: src_pid, media, dest, at }));
         }
         // セルをアレンジのレーンへ: 行 = 相対行、拍 = 落とした拍 + 同じ行のセルを長さぶん右へ。
         ClipboardPayload::LauncherCells(cells) => {
@@ -159,7 +159,7 @@ fn take_project_transfer_drop(
             };
             let clips = crate::clipboard::sanitize_clips(clips);
             let dest = ClipPasteDest::Track(track_id);
-            ui.push_edit(paste_from_tab(PasteContent::Clips { clips, source_project_id: src_pid, media, dest, at }));
+            ui.push_edit(paste_from_tab(PasteContent::Clips { clips, automation: None, source_project_id: src_pid, media, dest, at }));
         }
         crate::clipboard::ClipboardPayload::Tracks(payload) => {
             // 落とした行の直上へ。余白なら末尾 (`paste_tracks_at` は未知の id を末尾扱いする)。
@@ -241,6 +241,7 @@ fn drop_into_new_tracks(
     // トラックを足す編集と貼る編集は 1 event = **1 undo 手** (ユーザーの操作は 1 回の drop)。
     ui.push_edit(paste_from_tab(PasteContent::Clips {
         clips,
+        automation: None,
         source_project_id: src_pid,
         media: media.clone(),
         dest: ClipPasteDest::NewTracks(n_tracks),

@@ -26,6 +26,11 @@ impl AppData {
         if changed {
             self.send_native_value(device_id);
         }
+        if let NativeEdit::Params(params) = edit {
+            for &(param, _) in params {
+                self.recorded_value_arrived(owner, &AutomationTarget::NativeParam { device_id, param });
+            }
+        }
         // A キー / MIDI Learn の的は「On 以外で最後に触った param」。
         if let NativeEdit::Params(params) = edit
             && let Some(&(param, _)) = params.iter().rev().find(|(p, _)| !matches!(p, NativeParamId::On(_)))

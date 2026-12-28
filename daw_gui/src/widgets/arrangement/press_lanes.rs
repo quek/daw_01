@@ -1,13 +1,9 @@
 //! lane 領域 (clip 描画域 = `f.lanes`) の press 振り分け。 ゾーンごとに排他なチェーンで、
-//! 優先順位は audio grip > clip > automation point > **区間 bend** > automation clip > 時間範囲。
+//! 優先順位は fade の正方形 > clip > automation point > **区間 bend** > automation clip > 時間範囲。
 //! 各分岐は消費したことを `PressClaim` に立てて後続を止める。
 //!
-//! r.md #73: 旧 `curve_handle` (選択済 point の中央ハンドル) と `alt_resize`
-//! (Alt+drag = レーン / 行の高さ変更) の 2 本を撤去した。 前者はハンドルが原理的に
-//! 動かない (Bezier の t=0.5 は tension に依らず常に中点) 実装で、 後者が Alt を
-//! 占有していたせいで「線を直接掴んで曲げる」を置く場所が無かった。 高さ変更は
-//! Alt+ホイール (`release.rs`、 ヘッダ列でも効く) と下端スプリッタ (`press::splitter`)
-//! が引き続き担う。
+//! r.md #73: 線は Alt+ドラッグで直接掴んで曲げる。 レーン / 行の高さを変えるのは Alt+ホイール (`release.rs`、
+//! ヘッダ列でも効く) と下端のスプリッタ (`press::splitter`)。
 
 use super::*;
 
@@ -27,14 +23,7 @@ pub(super) fn automation_clip_in_header(clip_rect: Rect, py: f32, style: &Arrang
     py < clip_rect.y + header_h
 }
 
-/// audio grip (gain band / fade corner) → MIDI/Audio clip の Move/Resize。
-/// audio grip が先勝したら clip drag は起動しない (`else if` の排他をそのまま維持)。
-///
-/// M14 Phase 63k (#025): audio gesture (gain handle / fade corner) を最優先で振り分ける。
-/// audio grip にヒットしたら clip_drag (Move/Resize) は起動しない (排他) — `audio_grip_hit_in_lanes`
-/// が先勝で priority 判定する。 modifier (Shift / Ctrl) は audio gesture では無視 (Bitwig spec
-/// §3.5/§3.6 と整合、 modifier-free な直感的操作)。 audio_edit が None の clip ではこの
-/// ブロックは即 None を返すため、 既存挙動 (MIDI / Vocal clip) は影響を受けない。
+/// fade の正方形 → クリップの移動 / リサイズ。正方形を掴んだら、クリップのドラッグは起きない。
 pub(super) fn clip_zone(
     ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
@@ -42,59 +31,11 @@ pub(super) fn clip_zone(
     claim: &mut PressClaim,
 ) {
     let (px, py) = (hit.px, hit.py);
-    let audio_press = if !claim.splitter && hit.in_lanes && !hit.shift && !hit.ctrl {
-        audio_grip_hit_in_lanes(
-            &f.visible_tracks,
-            &f.tops,
-            f.view,
-            f.lanes,
-            px,
-            py,
-            f.style,
-        )
-    } else {
-        None
-    };
-    if let Some((hit_key, grip)) = audio_press {
-        if let Some((t_idx, t)) =
-            f.visible_tracks.iter().enumerate().find(|(_, t)| t.id == hit_key.track_id)
-            && let Some(c) = t.clips.iter().find(|c| c.id == hit_key.clip_id)
-        {
-            // r.md #38: fade は掴んだ **その event** だけを対象にする。
-            let (kind, anchor_fade) = match grip {
-                AudioGripHit::FadeCornerIn { event_index } => (
-                    AudioDragKind::FadeIn,
-                    c.fades.iter().find(|f| f.event_index == event_index).copied(),
-                ),
-                AudioGripHit::FadeCornerOut { event_index } => (
-                    AudioDragKind::FadeOut,
-                    c.fades.iter().find(|f| f.event_index == event_index).copied(),
-                ),
-            };
-            let r_anchor = clip_to_rect(
-                f.tops[t_idx],
-                effective_track_row_h(t, f.view.track_row_h),
-                c,
-                f.view,
-                f.lanes,
-            );
-            let session = AudioDragSession {
-                key: hit_key,
-                kind,
-                anchor_fade,
-                clip_rect_anchor: r_anchor,
-                content_map_anchor: content_map(c, f.view, f.lanes),
-                clip_bg_anchor: draw::clip_effective_fill(c, t.kind, f.style),
-                anchor_mouse: (px, py),
-                last_mouse: (px, py),
-                // press 時は `None` で sticky direction 待ち
-                // (continuation で閾値を超えた方向に lock)。
-                locked_horizontal: None,
-            };
-            let state: &mut ArrangementState = ui.widget_state(f.wid);
-            state.audio_drag = Some(session);
-            claim.session = true;
-        }
+    let fade = (!claim.splitter && !hit.shift && !hit.ctrl).then(|| FadeDrag::grab(LaneLayout::of(f), (px, py))).flatten();
+    if fade.is_some() {
+        let state: &mut ArrangementState = ui.widget_state(f.wid);
+        state.fade_drag = fade;
+        claim.session = true;
     } else if !claim.splitter
         && hit.in_lanes
         && let Some((hit_key, kind)) = clip_hit(
@@ -321,7 +262,7 @@ fn collect_automation_anchors(
     out
 }
 
-/// automation 系 4 本 + lasso。
+/// automation 系。
 /// 内部で `point` → `segment_bend` → `automation_clip` を
 /// **この順**で呼ぶ (優先順位そのもの)。
 pub(super) fn automation(
@@ -358,105 +299,28 @@ fn point(
     if claim.splitter || !hit.in_lanes {
         return;
     }
-    let Some((point_key, _r)) = automation_point_at(
-        &f.visible_tracks,
-        &f.tops,
-        f.view.track_row_h,
-        f.view,
-        f.header_pane.x,
-        f.header_pane.w,
-        f.lanes,
-        px,
-        py,
-        f.style,
-        f.selected_automation_points,
-    ) else {
+    let Some(point) = LaneLayout::of(f).point_at((px, py), f.selected_automation_points) else {
         return;
     };
     // 当たった時点で「point 層がこの押下を消費した」。 以降の分岐 (区間 bend /
-    // automation clip / lasso) はこれを読む。
+    // automation clip) はこれを読む。
     claim.point = true;
     if f.pointer.modifiers.alt {
-        // Alt + click on point → 即時 DeleteAutomationPoints (commit-by-release なし)
-        let v_k = vec![point_key];
+        // Alt + click on point → 即時に消す (commit-by-release なし)。
         actions.delete_point = Some(Edit::mutate(move |app: &mut AppData| {
-            let refs: Vec<AutomationPointKeyRef> = v_k
-                .into_iter()
-                .map(|k| AutomationPointKeyRef {
-                    track_id: k.clip.track,
-                    lane_id: k.clip.lane,
-                    clip_id: k.clip.clip,
-                    point_idx: k.point_idx,
-                })
-                .collect();
-            if !refs.is_empty() {
-                app.handle_event(AppEvent::DeleteAutomationPoints { points: refs });
-            }
+            app.handle_event(AppEvent::DeleteAutomationPoints { points: vec![point] });
         }));
-    } else if let Some((lane, clip_in)) = find_lane_clip(&f.visible_tracks, point_key.clip) {
-        // 通常 click on point → drag session 起動 (release で MoveAutomationPoints)
-        let p_idx = point_key.point_idx as usize;
-        if let Some(p) = lane
-            .clips
-            .iter()
-            .find(|c| c.id == point_key.clip.clip)
-            .and_then(|c| c.points.get(p_idx))
-            && let Some((_t_idx, _l_idx, _h_rect, body_rect)) = automation_lane_at(
-                &f.visible_tracks,
-                &f.tops,
-                f.view.track_row_h,
-                f.header_pane.x,
-                f.header_pane.w,
-                f.lanes.x,
-                f.lanes.w,
-                f.style,
-                py,
-            )
-        {
-            let beat_to_px = f64::from(f.lanes.w) / f.view.len_beats.max(1e-6);
-            let pad = f.style.automation_clip_v_pad_px;
-            let clip_y = body_rect.y + pad;
-            let clip_h = (body_rect.h - pad * 2.0).max(2.0);
-            let (cx_clip, cw) = super::span::beat_span_x(
-                body_rect.x,
-                clip_in.start_beat - f.view.start_beat,
-                clip_in.len_beats,
-                beat_to_px,
-                body_rect,
-            );
-            let clip_rect_anchor = Rect { x: cx_clip, y: clip_y, w: cw, h: clip_h };
-            let press_alt = f.pointer.modifiers.alt;
-            let press_modifiers = f.pointer.modifiers;
-            let session = AutomationPointDragSession {
-                point: point_key,
-                anchor_time_beat: p.time_beat,
-                anchor_value_norm: p.value_norm,
-                clip_rect_anchor,
-                body_rect_anchor: body_rect,
-                clip_start_beat: clip_in.start_beat,
-                clip_len_beats: clip_in.len_beats,
-                anchor_mouse: (px, py),
-                last_mouse: (px, py),
-                last_alt: press_alt,
-                start_modifiers: press_modifiers,
-            };
-            let state: &mut ArrangementState = ui.widget_state(f.wid);
-            state.automation_point_drag = Some(session);
-            claim.point = true;
-            claim.session = true;
-        }
+        return;
     }
+    let state: &mut ArrangementState = ui.widget_state(f.wid);
+    state.automation_point_drag = Some(PointDrag::grab(point, (px, py), f.pointer.modifiers));
+    claim.session = true;
 }
 
 /// r.md #73: Alt + レーン本体の線 → 区間の曲げ (bend) session。
 ///
 /// 優先順位は point (半径 2 倍) の **後**、automation clip の **前**。 point が先に効くので
-/// Alt+クリック (点の削除) と共存する。 Hold / Linear の区間は「曲線」(= `Exponential`)
-/// へ自動変換してから量を付ける。 commit は release で 1 回だけ (undo 1 段)。
-///
-/// `preview_curve` の初期値は **`anchor_curve`** (= press 直後は今の見た目のまま)。
-/// 最初の continuation で `start_curve` を基準に解いた結果へ切り替わる
-/// (= Hold 区間は最初の 1px 動かした瞬間に直線化してから曲がる。 連続解が無いので仕様)。
+/// Alt+クリック (点の削除) と共存する。 押しただけでは何も変わらず、上下に動かすと曲がる ([`curve::Bend`])。 commit は release で 1 回だけ (undo 1 段)。
 fn segment_bend(
     ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
@@ -474,49 +338,11 @@ fn segment_bend(
     {
         return;
     }
-    let Some(seg) = curve::automation_segment_at(
-        &f.visible_tracks,
-        &f.tops,
-        f.view.track_row_h,
-        f.view,
-        f.header_pane.x,
-        f.header_pane.w,
-        f.lanes,
-        px,
-        py,
-        f.style,
-    ) else {
+    let Some(segment) = LaneLayout::of(f).segment_at((px, py)) else {
         return;
     };
-    let start_curve = match seg.curve {
-        common::model::AutomationCurve::Hold | common::model::AutomationCurve::Linear => {
-            common::model::AutomationCurve::Exponential { bend: 0.0 }
-        }
-        other => other,
-    };
-    // lane が引けなければ session を起動しない。 `automation_segment_at` が当てた lane と
-    // 同じものなので実際には必ず引けるが、 **握りつぶして 0.0 を anchor にしない** —
-    // それをやると最初の 1px で線が窓の下端へ飛ぶ。
-    let Some((lane, _clip)) = find_lane_clip(&f.visible_tracks, seg.point.clip) else {
-        return;
-    };
-    let map = curve::LaneValueMap::from_lane(lane, seg.clip_rect);
-    let anchor_value_norm =
-        curve::eval_norm(map, seg.a_plain, seg.b_plain, seg.grab_u, start_curve);
     let state: &mut ArrangementState = ui.widget_state(f.wid);
-    state.automation_segment_bend = Some(AutomationSegmentBendSession {
-        point: seg.point,
-        grab_u: seg.grab_u,
-        a_plain: seg.a_plain,
-        b_plain: seg.b_plain,
-        anchor_curve: seg.curve,
-        start_curve,
-        anchor_value_norm,
-        clip_rect_anchor: seg.clip_rect,
-        anchor_mouse_y: py,
-        last_mouse_y: py,
-        preview_curve: seg.curve,
-    });
+    state.automation_segment_bend = Some(segment);
     claim.session = true;
 }
 
@@ -525,8 +351,7 @@ fn segment_bend(
 /// #071 で Shift / Ctrl 修飾でも起動する (= MIDI clip drag と完全対称、 release で短 click
 /// を modifier 別 (plain=単一置換 / Shift・Ctrl=選択足し引き) に demote)。 automation lane では
 /// marquee (`!press_in_automation_lane`) は走らないので Shift を温存する必要はない。
-/// 掴んだ clip が選択集合に含まれていれば選択中の全 clip を grabbed-first で `anchors` に
-/// 積み一括 move / resize する (MIDI clip と同 idiom)。
+/// 掴んだ clip が選択集合に含まれていれば選択中の全 clip を一括 move / resize する (MIDI clip と同 idiom)。
 ///
 /// r.md #109: 掴む場所の規約は **MIDI / audio clip (`clip_zone`) と完全に同じ** —
 /// 名前帯 = 移動、 本体 = 時間範囲 (`range_zone` へ落とす)、 端 = リサイズ、
@@ -542,103 +367,64 @@ fn automation_clip(
     hit: &PressHit,
     claim: &mut PressClaim,
 ) {
-    let (px, py) = (hit.px, hit.py);
-    if !claim.splitter
-        && !claim.point
-        && !claim.session
-        && hit.in_lanes
-        && let Some((clip_key, kind, clip_rect, _body_rect_anchor)) = automation_clip_zone_at(
-            &f.visible_tracks,
-            &f.tops,
-            f.view.track_row_h,
-            f.view,
-            f.header_pane.x,
-            f.header_pane.w,
-            f.lanes,
-            f.style,
-            px,
-            py,
-            f.style.resize_handle_px,
-        )
-    {
-        if f.pointer.modifiers.alt {
-            return; // range_zone が拾う
-        }
-        if matches!(kind, ClipDragKind::Move)
-            && !automation_clip_in_header(clip_rect, py, f.style)
-        {
-            return; // 本体 = 範囲、 range_zone が拾う
-        }
-        // 掴んだ automation クリップに**範囲が掛かっている** (= その lane 行が範囲に入り、
-        // 区間が交差する) なら、動かすのは範囲 (`docs/plan_range_selection.md` §6) —
-        // MIDI / audio クリップのヘッダと同じ `start_range_move` へ。 範囲の中のトラック
-        // クリップと automation クリップが全部一緒に動く。 掛かっていなければ従来どおり
-        // 単独 (lane 跨ぎ drop 付き) の automation クリップ drag。
-        if matches!(kind, ClipDragKind::Move)
-            && let Some(sel) = f.time_selection.filter(|sel| {
-                sel.has_lane(common::model::LaneRef::Automation(
-                    common::model::AutomationLaneKey { track: clip_key.track, lane: clip_key.lane },
-                )) && f
-                    .visible_tracks
-                    .iter()
-                    .find(|t| t.id == clip_key.track)
-                    .and_then(|t| t.automation_lanes.iter().find(|l| l.id == clip_key.lane))
-                    .and_then(|l| l.clips.iter().find(|c| c.id == clip_key.clip))
-                    .is_some_and(|c| sel.intersects(c.start_beat, c.len_beats))
-            })
-        {
-            let tracks: Vec<u32> = sel.track_row_ids().collect();
-            if start_range_move(
-                ui,
-                f,
-                Some(sel),
-                (sel.start_beat, sel.end_beat),
-                &tracks,
-                (px, py),
-                Some(clip_key),
-            ) {
-                claim.session = true;
-            }
-            return;
-        }
-        let press_alt = f.pointer.modifiers.alt;
-        let press_ctrl = f.pointer.modifiers.ctrl;
-        let press_shift = f.pointer.modifiers.shift;
-        // #071: 掴んだ clip が選択集合に含まれていれば選択中の全 clip を一括 drag。 grabbed-first
-        // 順 (snap pivot = anchors[0] = 掴んだ clip)。 MIDI clip の `selected_clips.contains(&hit)`
-        // idiom を 1:1 ミラー。
-        let mut keys: Vec<AutomationClipKey> = vec![clip_key];
-        if f.selected_automation_clips.contains(&clip_key) {
-            keys.extend(
-                f.selected_automation_clips.iter().copied().filter(|k| *k != clip_key),
-            );
-        }
-        let anchors = collect_automation_clip_anchors(
-            &f.visible_tracks,
-            &f.tops,
-            f.view.track_row_h,
-            f.header_pane.x,
-            f.header_pane.w,
-            f.lanes.x,
-            f.lanes.w,
-            f.style,
-            &keys,
-        );
-        if !anchors.is_empty() {
-            let state: &mut ArrangementState = ui.widget_state(f.wid);
-            state.automation_clip_drag = Some(AutomationClipDragSession {
-                kind,
-                primary: clip_key,
-                anchors,
-                anchor_mouse: (px, py),
-                last_mouse: (px, py),
-                last_alt: press_alt,
-                last_ctrl: press_ctrl,
-                last_shift: press_shift,
-            });
-            claim.session = true;
-        }
+    let pos = (hit.px, hit.py);
+    if claim.splitter || claim.point || claim.session || !hit.in_lanes {
+        return;
     }
+    let layout = LaneLayout::of(f);
+    let Some((body, clip, kind)) = layout.clip_zone_at(pos, f.style.resize_handle_px) else {
+        return;
+    };
+    // Alt と、本体 (名前帯の下) は範囲 (range_zone が拾う)。
+    let moving = matches!(kind, ClipDragKind::Move);
+    if f.pointer.modifiers.alt || (moving && !automation_clip_in_header(body.clip_rect(clip), pos.1, f.style)) {
+        return;
+    }
+    let key = body.clip_key(clip);
+    // 掴んだ automation クリップに**範囲が掛かっている** (= その lane 行が範囲に入り、
+    // 区間が交差する) なら、動かすのは範囲 (`docs/plan_range_selection.md` §6) —
+    // MIDI / audio クリップのヘッダと同じ `start_range_move` へ。 範囲の中のトラック
+    // クリップと automation クリップが全部一緒に動く。
+    //
+    // 範囲がちょうどこのクリップ 1 つのとき (クリックで選んだ・いま置いたばかり) は、単独の drag のまま。
+    // そのほうがレーンを跨いで運べる。
+    let lane = common::model::LaneRef::Automation(body.key());
+    let only_this = |sel: &common::model::TimeSelection| {
+        sel.lanes == [lane]
+            && (sel.start_beat - clip.start_beat).abs() < 1e-6
+            && (sel.len_beats() - clip.len_beats).abs() < 1e-6
+    };
+    if moving
+        && let Some(sel) = f.time_selection
+        && sel.has_lane(lane)
+        && sel.intersects(clip.start_beat, clip.len_beats)
+        && !only_this(sel)
+    {
+        let tracks: Vec<u32> = sel.track_row_ids().collect();
+        let range = (sel.start_beat, sel.end_beat);
+        claim.session |= start_range_move(ui, f, Some(sel), range, &tracks, pos, Some(key));
+        return;
+    }
+    // #071: 掴んだ clip が選択集合に含まれていれば選択中の全 clip を一括で。
+    let anchor = |key: AutomationClipKey| {
+        let (_, clip) = layout.clip(key)?;
+        Some(AutomationClipDragAnchor { key, start_beat: clip.start_beat, len_beats: clip.len_beats })
+    };
+    let selected = f.selected_automation_clips;
+    let others = if selected.contains(&key) { selected } else { &[] };
+    let session = AutomationClipDragSession {
+        kind,
+        grabbed: AutomationClipDragAnchor { key, start_beat: clip.start_beat, len_beats: clip.len_beats },
+        others: others.iter().filter(|k| **k != key).filter_map(|k| anchor(*k)).collect(),
+        anchor_mouse: pos,
+        last_mouse: pos,
+        last_alt: false,
+        last_ctrl: f.pointer.modifiers.ctrl,
+        last_shift: f.pointer.modifiers.shift,
+    };
+    let state: &mut ArrangementState = ui.widget_state(f.wid);
+    state.automation_clip_drag = Some(session);
+    claim.session = true;
 }
 
 /// **時間範囲のドラッグ開始** (`docs/plan_range_selection.md` §3.1)。

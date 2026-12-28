@@ -20,7 +20,7 @@
 
 use daw_ui_core::{
     CorrelationStyle, Edit, FADER_METER_GAP, GoniometerStyle, LevelMeterStyle,
-    LoudnessMeterStyle, MeterBallistic, MeterScale, OscilloscopeStyle, SpectrumStyle,
+    LoudnessMeterStyle, MeterBallistic, OscilloscopeStyle, SpectrumStyle,
     ToggleButtonStyle, Ui, loudness_meter_label_w, stereo_bar_width,
 };
 use daw_ui_renderer::{Color, Rect, RectCommand};
@@ -304,9 +304,8 @@ fn draw_master_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rec
     let settings = app.ui_prefs.meter_settings;
 
     // ---- フェーダー + L/R メーター ----
-    let scale = MeterScale::default();
     let style = LevelMeterStyle {
-        scale: Some(scale),
+        scale: Some(crate::view::FADER_SCALE),
         peak_readout: true,
         peak_hold_ms: u128::from(settings.peak_hold_ms),
         // 0 VU のアライメント線 (EBU R68 = -18 dBFS / SMPTE RP155 = -20 dBFS)。

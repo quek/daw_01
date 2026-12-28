@@ -57,6 +57,10 @@ impl Song {
         for t in &mut self.tracks {
             for_each_chain_mut(&mut t.devices, &mut fix_chain);
             t.all_clips_mut().for_each(ClipWindow::sanitize_edges);
+            // 前の版は、一周を超えた回転もそのまま保存していた。
+            if let Some(shape) = &mut t.group_transform {
+                shape.rotation_radians = super::wrap_angle(shape.rotation_radians);
+            }
         }
         self.clip_contents.values_mut().filter_map(ClipContent::text_mut).for_each(TextContent::sanitize);
         for_each_chain_mut(&mut self.master_fx_chain, &mut fix_chain);
@@ -166,7 +170,8 @@ impl Song {
         }
     }
 
-    /// 全トラックのクリップの重なりを上書き規則で解消する。 **配列順で後ろにあるもの (= 描画で前面に来ているもの) が勝つ。**
+    /// 全トラックと全レーンのクリップの重なりを上書き規則で解消する ([`Track::resolve_clip_overlaps`] /
+    /// [`AutomationLane::resolve_clip_overlaps`](super::AutomationLane::resolve_clip_overlaps))。
     /// 返り値は 1 つでも変更したか (= `*` を立てるか)。 **冪等** — 2 回目以降は重なりが無いので `false` を返す
     /// (開き直すだけで `*` が立たない)。
     pub fn resolve_clip_overlaps(&mut self) -> bool {
@@ -175,6 +180,10 @@ impl Song {
             let (changed, pieces) = self.tracks[i].resolve_clip_overlaps();
             self.give_pieces_own_text(self.tracks[i].id, &pieces);
             any |= changed;
+        }
+        let lanes = self.tracks.iter_mut().flat_map(|t| &mut t.automation_lanes).chain(&mut self.song_lanes);
+        for lane in lanes {
+            any |= lane.resolve_clip_overlaps();
         }
         any
     }

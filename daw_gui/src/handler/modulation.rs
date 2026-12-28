@@ -201,12 +201,7 @@ impl AppData {
             }
             ModSourceEdit::MsegAddPoint { time, value } => {
                 if let ModSourceKind::Mseg(c) = &mut m.kind {
-                    let p = common::model::MsegPoint {
-                        time: time.clamp(0.0, 1.0),
-                        value: value.clamp(0.0, 1.0),
-                        curve: 0.0,
-                    };
-                    insert_mseg_point(&mut c.points, p);
+                    insert_mseg_point(&mut c.points, time, value);
                 }
             }
             ModSourceEdit::MsegMovePoint { index, time, value } => {
@@ -215,21 +210,15 @@ impl AppData {
                 }
                 scrub = true;
             }
-            ModSourceEdit::MsegSetCurve { segment, curve } => {
-                if let ModSourceKind::Mseg(c) = &mut m.kind
-                    && segment < c.points.len()
-                {
-                    c.points[segment].curve = curve.clamp(-1.0, 1.0);
+            ModSourceEdit::MsegBend { segment, through } => {
+                if let ModSourceKind::Mseg(c) = &mut m.kind {
+                    bend_mseg_segment(&mut c.points, segment, through);
                 }
-                scrub = true;
+                scrub = through.is_some();
             }
             ModSourceEdit::MsegRemovePoint(index) => {
-                if let ModSourceKind::Mseg(c) = &mut m.kind
-                    && index > 0
-                    && index + 1 < c.points.len()
-                {
-                    // 両端 (0 と末尾) は削除しない。
-                    c.points.remove(index);
+                if let ModSourceKind::Mseg(c) = &mut m.kind {
+                    remove_mseg_point(&mut c.points, index);
                 }
             }
             ModSourceEdit::StepsCount(count) => {
@@ -238,11 +227,9 @@ impl AppData {
                     c.values.resize(count, 0.5);
                 }
             }
-            ModSourceEdit::StepValue { index, value } => {
-                if let ModSourceKind::Steps(c) = &mut m.kind
-                    && index < c.values.len()
-                {
-                    c.values[index] = value.clamp(0.0, 1.0);
+            ModSourceEdit::StepValues(steps) => {
+                if let ModSourceKind::Steps(c) = &mut m.kind {
+                    set_steps(&mut c.values, &steps);
                 }
                 scrub = true;
             }
@@ -669,14 +656,53 @@ fn move_mseg_point(points: &mut [common::model::MsegPoint], index: usize, time: 
     points[index].value = value.clamp(0.0, 1.0);
 }
 
-/// 点を両端の間にだけ足す (time が 0.0 / 1.0 ちょうどでも、両端の点の外側には入れない)。
-fn insert_mseg_point(points: &mut Vec<common::model::MsegPoint>, mut p: common::model::MsegPoint) {
+/// なぞった段の高さを書く。
+fn set_steps(values: &mut [f32], steps: &[(usize, f32)]) {
+    for &(index, value) in steps {
+        if let Some(v) = values.get_mut(index) {
+            *v = value.clamp(0.0, 1.0);
+        }
+    }
+}
+
+/// 点を両端の間にだけ足す (time が 0.0 / 1.0 ちょうどでも、両端の点の外側には入れない)。割った弧はどちらの側も元の形の
+/// ままなので、線の上に足せば形は変わらない。
+fn insert_mseg_point(points: &mut Vec<common::model::MsegPoint>, time: f32, value: f32) {
     if points.len() < 2 {
         return;
     }
-    let idx = points.partition_point(|q| q.time <= p.time).clamp(1, points.len() - 1);
-    p.time = time_between(points[idx - 1].time, points[idx].time, p.time);
-    points.insert(idx, p);
+    let idx = points.partition_point(|q| q.time <= time).clamp(1, points.len() - 1);
+    let (left, right) = (points[idx - 1], points[idx].time);
+    let time = time_between(left.time, right, time);
+    let u = (time - left.time) / (right - left.time).max(f32::MIN_POSITIVE);
+    let (before, after) = common::curve::split(left.bend, f64::from(u));
+    points[idx - 1].bend = before;
+    points.insert(idx, common::model::MsegPoint { time, value: value.clamp(0.0, 1.0), bend: after });
+}
+
+/// 点を消す (両端は残す)。左右の弧は 1 本につなぐので、線の上に足した点を消せば元の線に戻る。
+fn remove_mseg_point(points: &mut Vec<common::model::MsegPoint>, index: usize) {
+    if index > 0 && index + 1 < points.len() {
+        let gone = points.remove(index);
+        points[index - 1].bend = common::curve::join(points[index - 1].bend, gone.bend);
+    }
+}
+
+/// 点 `segment` から次の点までの線を、`(time, value)` を通る弧にする (`None` = 直線)。
+fn bend_mseg_segment(points: &mut [common::model::MsegPoint], segment: usize, through: Option<(f32, f32)>) {
+    let Some(&[a, b]) = points.get(segment..segment + 2) else {
+        return;
+    };
+    let bend = match through {
+        None => 0.0,
+        Some((time, value)) if a.time < b.time && a.value != b.value => {
+            let part = |x: f32, from: f32, to: f32| f64::from((x - from) / (to - from));
+            common::curve::arc_through(part(time, a.time, b.time), part(value, a.value, b.value))
+        }
+        // 平らな区間は曲げようがない。
+        Some(_) => return,
+    };
+    points[segment].bend = bend;
 }
 
 #[cfg(test)]
@@ -685,7 +711,7 @@ mod tests {
     use common::model::MsegPoint;
 
     fn point(time: f32, value: f32) -> MsegPoint {
-        MsegPoint { time, value, curve: 0.0 }
+        MsegPoint { time, value, bend: 0.0 }
     }
 
     /// エディタの左右の余白を押すと time はちょうど 0.0 / 1.0 で届く。両端の点は入れ替わらず、続けて足した点も動かせる。
@@ -694,13 +720,46 @@ mod tests {
         for edge in [0.0, 1.0] {
             let mut points = vec![point(0.0, 0.2), point(1.0, 0.3)];
             for value in [0.6, 0.7, 0.8] {
-                insert_mseg_point(&mut points, point(edge, value));
+                insert_mseg_point(&mut points, edge, value);
             }
             assert_eq!((points[0].time, points[0].value), (0.0, 0.2), "始点 (edge {edge})");
             let last = points[points.len() - 1];
             assert_eq!((last.time, last.value), (1.0, 0.3), "終点 (edge {edge})");
             assert!(points.windows(2).all(|w| w[0].time < w[1].time), "昇順 (edge {edge}): {points:?}");
+            for (index, time) in [(0, 0.0), (points.len() - 1, 1.0)] {
+                move_mseg_point(&mut points, index, 0.5, 0.9);
+                assert_eq!((points[index].time, points[index].value), (time, 0.9), "両端は高さだけ動く");
+            }
         }
+    }
+
+    /// 線の上に点を足しても線は動かず、その点を消せば元の点に戻る。曲げた線は指の高さを通る。
+    #[test]
+    fn editing_a_bent_segment_keeps_its_shape() {
+        use common::modulators::mseg_sample;
+        for (from, to, finger) in [(0.1, 0.9, 0.2), (0.1, 0.9, 0.7), (0.8, 0.3, 0.75)] {
+            let mut points = vec![point(0.0, 0.5), point(0.2, from), point(1.0, to)];
+            bend_mseg_segment(&mut points, 1, Some((0.6, finger)));
+            assert!((mseg_sample(&points, 0.6) - finger).abs() < 1e-4, "指の高さ {finger}: {points:?}");
+            let before = points.clone();
+            for time in [0.4, 0.75] {
+                let value = mseg_sample(&points, time);
+                insert_mseg_point(&mut points, time, value);
+            }
+            assert_eq!(points.len(), 5);
+            for i in 0..=50_u8 {
+                let t = f32::from(i) / 50.0;
+                let (now, was) = (mseg_sample(&points, t), mseg_sample(&before, t));
+                assert!((now - was).abs() < 1e-4, "{t}: {was} → {now}");
+            }
+            for index in [3, 2] {
+                remove_mseg_point(&mut points, index);
+            }
+            assert!((points[1].bend - before[1].bend).abs() < 1e-3 && points.len() == 3, "{points:?} ≠ {before:?}");
+        }
+        let mut flat = vec![point(0.0, 0.5), point(1.0, 0.5)];
+        bend_mseg_segment(&mut flat, 0, Some((0.5, 0.9)));
+        assert_eq!(flat[0].bend, 0.0, "平らな区間は曲がらない");
     }
 
     /// 既に time が重なった点 (古い保存データ) を掴んでも落ちない。

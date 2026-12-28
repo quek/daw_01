@@ -5,15 +5,13 @@ use crate::event::*;
 use crate::launcher_time::RowTimeline;
 use crate::state::inspector_view::ClipBandKind;
 use crate::text_compose::{ActiveTextFrame, active_text_sources_at};
-use common::model::{EventFade, TimedEvent};
+use common::model::{ClipContent, EventFade};
 
 impl AppData {
-    /// `target` clip の編集が効く最初の片の `reversed` 値を読む (`handler::clip_window`)。 audio で
-    /// ない / 見えている event が無いなら `false`。 メニューの toggle 用。
+    /// `target` clip の `reversed` 値を読む (Inspector の欄と同じ片から)。 audio でない / 見えている event が無いなら
+    /// `false`。 メニューの toggle 用。
     pub(crate) fn is_clip_audio_event_reversed(&self, target: ClipKey) -> bool {
-        self.audio_edit_targets(target)
-            .and_then(|t| self.clip_edit_anchor(t, common::model::ClipContent::audio_events, None))
-            .is_some_and(|(e, _)| e.reversed)
+        self.audio_first_event(target, |e| e.reversed).unwrap_or(false)
     }
 
     /// `AudioEvent.reversed` を更新 (`docs/plan_audio_clip.md` §3.8)。
@@ -275,22 +273,23 @@ impl AppData {
 
     /// r.md #38: クリップの **fade 1 つ** を content 種別に依らず書き換える ([`common::model::Song::set_clip_fade`]。
     /// 音声 / 映像 / 画像は `target.event` を含む窓の中のひと続き、字幕はクリップの窓)。
-    pub(crate) fn edit_run_fade(&mut self, target: ClipEventRef, f: impl FnOnce(EventFade) -> EventFade) {
+    pub(crate) fn edit_run_fade(&mut self, target: ClipEventRef, f: impl Fn(EventFade) -> EventFade) {
         self.edit_song_checked(|song| song.set_clip_fade(target.clip, target.event as usize, f));
     }
 
-    /// 種類 `kind` の帯のフェードの欄から: クリップ `target` の fade を `f` で書き換える。 音声 / 画像は編集が効く片の
-    /// ひと続きごと、字幕はクリップの窓に 1 つ。 宛先には選んでいるクリップが全部来るので、`kind` でないものには
-    /// 効かせない (帯の「… だけに効く」)。
+    /// 種類 `kind` の帯のフェードの欄から: クリップ `target` の fade を `f` で書き換える
+    /// ([`common::model::Song::edit_clip_fades`])。 音声 / 画像は編集が効く片のひと続きごと、字幕はクリップの窓に 1 つ。
+    /// 宛先には選んでいるクリップが全部来るので、`kind` でないものには効かせない (帯の「… だけに効く」)。
     pub(crate) fn edit_clip_fades(&mut self, target: ClipKey, kind: ClipBandKind, f: impl Fn(EventFade) -> EventFade) {
-        match kind {
-            ClipBandKind::Audio => self.mutate_audio_events_in_clip(target, |e| e.set_fade(&f(e.fade()))),
-            ClipBandKind::Image => self.mutate_image_events_in_clip(target, |e| e.set_fade(&f(e.fade()))),
-            ClipBandKind::Text if self.clip_text(target).is_some() => {
-                self.edit_run_fade(ClipEventRef { clip: target, event: 0 }, f);
-            }
+        let targets = match kind {
+            ClipBandKind::Audio => self.audio_edit_targets(target).map(|(_, targets)| targets),
+            ClipBandKind::Image => self.clip_shown_targets(target, ClipContent::image_events).map(|(_, targets)| targets),
+            ClipBandKind::Text => self.clip_text(target).map(|_| Vec::new()),
             // フェードの欄の無い種類。
-            ClipBandKind::Text | ClipBandKind::Midi | ClipBandKind::Video | ClipBandKind::Automation => {}
+            ClipBandKind::Midi | ClipBandKind::Video | ClipBandKind::Automation => None,
+        };
+        if let Some(targets) = targets {
+            self.edit_song_checked(|song| song.edit_clip_fades(target, &targets, f));
         }
     }
 
@@ -379,12 +378,8 @@ impl AppData {
     }
 
     pub(crate) fn set_clip_image_event_rotation_radians(&mut self, target: ClipKey, value: f32) {
-        // -π..=π で wrap して保存。 lane override 経由でも同じ wrap が
-        // composite で適用される (= preview 表示は modulo 2π)。
-        let two_pi = std::f32::consts::TAU;
-        let wrapped =
-            ((value + std::f32::consts::PI).rem_euclid(two_pi)) - std::f32::consts::PI;
-        self.mutate_image_events_in_clip(target, |e| e.rotation_radians = wrapped);
+        let value = common::model::wrap_angle(value);
+        self.mutate_image_events_in_clip(target, |e| e.rotation_radians = value);
     }
 
     /// r.md #98: 左右反転。 image clip 以外は `mutate_image_events_in_clip` が no-op。

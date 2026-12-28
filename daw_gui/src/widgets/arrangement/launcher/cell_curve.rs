@@ -26,26 +26,20 @@ pub(super) fn cell_content_map(area: Rect, cell: &LauncherCellView) -> Option<Co
     })
 }
 
-/// レーン行のセルの曲線 (正規化値の折れ線) の線分。横は `area` の写像 ([`cell_content_map`])、
-/// 縦は `top` から高さ `h` (値 1.0 が上端)。曲線が無い / 長さ 0 のセルは空。
+/// レーン行のセルの線。横は `area` の写像 ([`cell_content_map`])、縦は `top` から高さ `h` (値の上端が上)。
+/// 線の無いセルと、長さ 0 のセルは `None`。
 #[must_use]
-pub(crate) fn curve_segments(
+pub(crate) fn cell_line(
     cell: &LauncherCellView,
     area: Rect,
-    top: f32,
-    h: f32,
+    (top, h): (f32, f32),
     ink: Color,
-) -> Vec<daw_ui_renderer::LineSegment> {
-    let Some(map) = cell_content_map(area, cell).filter(|_| !cell.curve.is_empty()) else {
-        return Vec::new();
-    };
-    let points: Vec<[f32; 2]> = cell
-        .curve
-        .iter()
-        .map(|&(t, v)| [map.x(t + cell.content_offset_beats), top + (1.0 - v.clamp(0.0, 1.0)) * h])
-        .collect();
-    points
-        .windows(2)
-        .map(|w| daw_ui_renderer::LineSegment { a: w[0], b: w[1], color: ink })
-        .collect()
+    line_width_px: f32,
+) -> Option<daw_ui_renderer::LineBatch> {
+    let map = cell_content_map(area, cell)?;
+    let CellLine { range, points } = cell.line.as_ref()?;
+    let plot = curve::LinePlot { range: *range, x0: map.origin_x, px_per_beat: map.px_per_beat, top, h };
+    let from = cell.content_offset_beats;
+    let line = plot.line(points, (from, from + cell.len_beats));
+    (line.len() >= 2).then(|| curve::line_batch(&line, ink, line_width_px, area))
 }

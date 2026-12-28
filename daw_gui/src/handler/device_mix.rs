@@ -4,7 +4,7 @@
 //! Δ は **聴き方の都合** なので Song に書かない (`ProjectEphemeral.delta_devices`、SC Listen と同じ扱い:
 //! 保存も undo もされず、書き出しにも入らない)。
 
-use common::model::MAX_DELTA_DEVICES;
+use common::model::{AutomationTarget, MAX_DELTA_DEVICES, TrackBuiltinParam};
 use common::protocol::AudioCommand;
 
 use crate::state::AppData;
@@ -18,6 +18,9 @@ impl AppData {
         if changed && let Some(d) = self.cur.song_doc.song().device_by_id(device_id) {
             let mix = d.mix();
             self.send_audio(AudioCommand::SetDeviceMix { project: self.pk(), device_id, mix });
+        }
+        if let Some(owner) = self.cur.song_doc.song().device_owner_track(device_id) {
+            self.recorded_value_arrived(owner, &AutomationTarget::TrackBuiltin(TrackBuiltinParam::DeviceMix { device_id }));
         }
     }
 

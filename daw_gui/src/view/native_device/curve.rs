@@ -1,17 +1,15 @@
 //! EQ / Tone EQ の合成カーブ (+ スペクトラム) と、カーブ上の点の座標 (§10.4)。
 //!
-//! 応答は `common::dsp` の係数と振幅応答から描く — daw_audio が音に使うのと同じ関数なので、
+//! 応答は `common::dsp` の係数と振幅応答から、音と同じレートで描く — daw_audio が音に使うのと同じ関数なので、
 //! 画面の線と実際の音が食い違わない (GUI 側に DSP を複製しない)。
 //!
 //! 描画 ([`draw_eq_curve`]) と点の位置 ([`curve_handles`]) と点ドラッグの逆写像 (Rack の
 //! `eq_graph`) は、すべて同じ [`CurveAxes`] を通す — 片方だけ写像を持つと点がカーブから浮く。
 
-use std::sync::Arc;
-
 use common::dsp::{Biquad, EQ_STAGES, eq_magnitude_db, eq_stages, tone_eq_magnitude_db, tone_eq_stages};
-use common::model::{EqBand, EqSettings, NativeParams, TONE_EQ_LIMIT_DB, ToneEqBand, ToneEqSettings};
-use daw_ui_core::{SpectrumStyle, Ui};
-use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
+use common::model::{EqBand, EqParam, EqSettings, NativeParams, TONE_EQ_LIMIT_DB, ToneEqBand, ToneEqSettings};
+use daw_ui_core::{SpectrumStyle, Ui, polyline};
+use daw_ui_renderer::{Color, LineBatch, Rect, RectCommand};
 
 use super::INACTIVE_ALPHA;
 use crate::app::AppData;
@@ -21,9 +19,8 @@ use crate::master_meter::spectrum::{F_MAX, F_MIN};
 const CHANNEL_DB_RANGE: f32 = 18.0;
 /// Auto Filter の縦軸 (±dB)。鋭い山の頂点が入る幅。
 const FILTER_DB_RANGE: f32 = 27.0;
-/// 応答を評価するサンプリング周波数。**音の実 SR ではない** — 描くのは 20Hz〜20kHz の形で、
-/// 係数の bilinear warping の差が出るのは Nyquist 付近だけ。
-pub(crate) const CURVE_SR: f32 = 48_000.0;
+/// 図の上下へ出た線を、端のどれだけ外まで続けるか (px)。線の太さが見えない所まで。
+const OUTSIDE: f32 = 4.0;
 /// 背後のスペクトラム (その EQ を通った後の音、Q14) の塗りの不透明度。
 const SPECTRUM_ALPHA: f32 = 0.15;
 /// 縦の目盛り線を引く周波数。
@@ -50,6 +47,14 @@ impl<'a> EqCurveSource<'a> {
             | NativeParams::Reverb(_)
             | NativeParams::Delay(_)
             | NativeParams::AutoFilter(_) => None,
+        }
+    }
+
+    /// 効いているバンドの周波数 (Hz、曲線の山の先)。
+    fn tips(&self) -> Vec<f32> {
+        match self {
+            Self::Channel(eq) => EqBand::BY_FREQ.iter().map(|b| eq.band(*b)).filter(|b| b.on).map(|b| b.freq_hz).collect(),
+            Self::Tone(_) => ToneEqBand::ALL.iter().map(|b| b.freq_hz()).collect(),
         }
     }
 }
@@ -101,8 +106,20 @@ impl CurveAxes {
     /// ゲイン (dB) → `rect` 内の y。範囲外は端に丸める (上下 1px は線が切れないよう空ける)。
     #[must_use]
     pub fn db_to_y(&self, rect: Rect, db: f32) -> f32 {
-        let t = if db.is_finite() && self.db_range > 0.0 { (db / self.db_range).clamp(-1.0, 1.0) } else { 0.0 };
-        rect.y + rect.h * 0.5 - t * half_span(rect)
+        self.db_to_y_beyond(rect, if db.is_finite() { db.clamp(-self.db_range, self.db_range) } else { 0.0 })
+    }
+
+    /// [`Self::db_to_y`] と同じ目盛で、端に丸めずに `rect` の外へも続くもの。
+    fn db_to_y_beyond(&self, rect: Rect, db: f32) -> f32 {
+        rect.y + rect.h * 0.5 - db / self.db_range * half_span(rect)
+    }
+
+    /// 値が `hz` と `db` の範囲を動く点の、`rect` の中で届く所。
+    #[must_use]
+    pub fn reach(&self, rect: Rect, hz: (f64, f64), db: (f64, f64)) -> Rect {
+        let x = |hz: f64| self.freq_to_x(rect, hz as f32);
+        let y = |db: f64| self.db_to_y(rect, db as f32);
+        Rect { x: x(hz.0), y: y(db.1), w: x(hz.1) - x(hz.0), h: y(db.0) - y(db.1) }
     }
 
     /// `rect` 内の y → ゲイン (dB)。[`Self::db_to_y`] の逆。
@@ -147,8 +164,15 @@ pub fn draw_eq_curve(
     draw_backdrop(app, ui, rect, &axes, look);
     let color = app.theme.daw.strip_eq_curve;
     let alpha = if look.active { 1.0 } else { INACTIVE_ALPHA };
-    let stages = Stages::of(src);
-    draw_line(ui, rect, &axes, (rect.w * 0.5).round() as usize, color.with_alpha(color.a * alpha), 1.0, |hz| stages.magnitude_db(hz));
+    let rate = sound_rate(app);
+    let stages = Stages::of(src, rate);
+    let line = response_line(rect, &axes, Some(&src.tips()), |hz| stages.magnitude_db(hz, rate));
+    draw_line(ui, rect, &line, color.with_alpha(color.a * alpha), 1.0);
+}
+
+/// 音を処理しているレート。係数は高い所でレートごとに形が違うので、図も同じレートで計算する。
+pub(crate) fn sound_rate(app: &AppData) -> f32 {
+    app.ipc.sample_rate.max(8_000) as f32
 }
 
 /// カーブの背後: スペクトラムと目盛り線。
@@ -176,32 +200,38 @@ pub(crate) fn draw_backdrop(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect,
     draw_grid(app, ui, rect, axes);
 }
 
-/// 応答 `db_at` (Hz → dB) の線を `points` 点で引く。`-∞` を返した区間は引かない (下端に張り付いた横線を出さない)。
-pub(crate) fn draw_line(
-    ui: &mut Ui<'_, AppData>,
-    rect: Rect,
-    axes: &CurveAxes,
-    points: usize,
-    color: Color,
-    width: f32,
-    db_at: impl Fn(f32) -> f32,
-) {
-    let points = points.clamp(24, 1_600);
-    let mut segs: Vec<LineSegment> = Vec::with_capacity(points);
-    let mut prev: Option<([f32; 2], bool)> = None;
-    for i in 0..points {
-        let x = rect.x + rect.w * i as f32 / (points - 1) as f32;
-        let db = db_at(axes.x_to_freq(rect, x));
-        let below = db == f32::NEG_INFINITY;
-        let y = axes.db_to_y(rect, if below { -axes.db_range } else { db });
-        if let Some((a, was_below)) = prev
-            && !(below && was_below)
-        {
-            segs.push(LineSegment { a, b: [x, y], color });
+/// 応答 `db_at` (Hz → dB) の折れ線。縦軸の外へ出た所では、線も図の外へ出る (端に張り付いた横線を出さない)。
+///
+/// `tips` = 山や谷の先 (Hz)。鋭い山が折れ線の点の間に落ちて低く描かれないよう、必ず点を置く。`None` は数え切れない
+/// ほど並ぶときで、半 px ごとに点を置く。
+pub(crate) fn response_line(rect: Rect, axes: &CurveAxes, tips: Option<&[f32]>, db_at: impl Fn(f32) -> f32) -> Vec<(f32, f32)> {
+    let y_at = |x: f32| {
+        let y = axes.db_to_y_beyond(rect, db_at(axes.x_to_freq(rect, x)));
+        y.max(rect.y - OUTSIDE).min(rect.y + rect.h + OUTSIDE)
+    };
+    let mut line = vec![(rect.x, y_at(rect.x))];
+    let Some(tips) = tips else {
+        let steps = (rect.w * 2.0).ceil() as usize;
+        line.extend((1..=steps).map(|i| rect.x + rect.w * i as f32 / steps as f32).map(|x| (x, y_at(x))));
+        return line;
+    };
+    let mut stops: Vec<f32> = tips.iter().map(|hz| axes.freq_to_x(rect, *hz)).collect();
+    stops.push(rect.x + rect.w);
+    stops.sort_by(f32::total_cmp);
+    let mut from = line[0];
+    for to in stops.into_iter().map(|x| (x, y_at(x))) {
+        if to.0 > from.0 {
+            polyline::flatten(|u| y_at(from.0 + (to.0 - from.0) * u as f32), from, to, &mut line);
+            from = to;
         }
-        prev = Some(([x, y], below));
     }
-    ui.push_lines(LineBatch { segments: Arc::from(segs), line_width_px: width, clip_rect: Some(rect) });
+    line
+}
+
+/// [`response_line`] を引く。
+pub(crate) fn draw_line(ui: &mut Ui<'_, AppData>, rect: Rect, line: &[(f32, f32)], color: Color, width: f32) {
+    let segments = polyline::segments(line, color).collect();
+    ui.push_lines(LineBatch { segments, line_width_px: width, clip_rect: Some(rect) });
 }
 
 /// 100 / 1k / 10k Hz の縦線と、カーブが上下どちらへ振れているかを読む 0 dB 線。
@@ -231,17 +261,17 @@ enum Stages {
 }
 
 impl Stages {
-    fn of(src: &EqCurveSource<'_>) -> Self {
+    fn of(src: &EqCurveSource<'_>, rate: f32) -> Self {
         match *src {
-            EqCurveSource::Channel(eq) => Self::Channel(eq_stages(eq, CURVE_SR)),
-            EqCurveSource::Tone(eq) => Self::Tone(tone_eq_stages(eq, CURVE_SR)),
+            EqCurveSource::Channel(eq) => Self::Channel(eq_stages(eq, rate)),
+            EqCurveSource::Tone(eq) => Self::Tone(tone_eq_stages(eq, rate)),
         }
     }
 
-    fn magnitude_db(&self, hz: f32) -> f32 {
+    fn magnitude_db(&self, hz: f32, rate: f32) -> f32 {
         match self {
-            Self::Channel(s) => eq_magnitude_db(s, CURVE_SR, hz),
-            Self::Tone(s) => tone_eq_magnitude_db(s, CURVE_SR, hz),
+            Self::Channel(s) => eq_magnitude_db(s, rate, hz),
+            Self::Tone(s) => tone_eq_magnitude_db(s, rate, hz),
         }
     }
 }
@@ -270,6 +300,8 @@ pub struct CurveHandle {
     pub band: CurveBand,
     /// `rect` 内の座標 (Freq → x、Gain → y。ゲインを持たない HP / LP は 0 dB 線上)。
     pub pos: (f32, f32),
+    /// `rect` の中で、値の範囲どおりに動ける所 (点が値から離れない)。
+    pub reach: Rect,
     pub axes: HandleAxes,
     /// ホイールで Q を変えられるか (Q つまみを持つ LMF / HMF だけ)。
     pub wheel_q: bool,
@@ -286,9 +318,11 @@ pub fn curve_handles(src: &EqCurveSource<'_>, axes: &CurveAxes, rect: Rect) -> V
             .map(|band| {
                 let b = eq.band(band);
                 let gain = if band.has_gain() { b.gain_db } else { 0.0 };
+                let range = |p: EqParam| p.range(band).display_range();
                 CurveHandle {
                     band: CurveBand::Eq(band),
                     pos: (axes.freq_to_x(rect, b.freq_hz), axes.db_to_y(rect, gain)),
+                    reach: axes.reach(rect, range(EqParam::Freq), range(EqParam::Gain)),
                     axes: if band.has_gain() { HandleAxes::Both } else { HandleAxes::Horizontal },
                     wheel_q: band.has_q_knob(),
                     on: b.on,
@@ -300,6 +334,7 @@ pub fn curve_handles(src: &EqCurveSource<'_>, axes: &CurveAxes, rect: Rect) -> V
             .map(|band| CurveHandle {
                 band: CurveBand::Tone(band),
                 pos: (axes.freq_to_x(rect, band.freq_hz()), axes.db_to_y(rect, eq.gain_db(band))),
+                reach: axes.reach(rect, (axes.f_min.into(), axes.f_max.into()), band.range().display_range()),
                 axes: HandleAxes::Vertical,
                 wheel_q: false,
                 on: true,

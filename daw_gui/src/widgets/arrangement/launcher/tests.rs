@@ -175,16 +175,13 @@ fn 両方レイアウトの帯幅は必ず格子を描ける() {
 fn 帯の行とアレンジの行は同じ縦位置に並ぶ() {
     let lane = ArrangementAutomationLane {
         id: 7,
-        target: common::model::AutomationTarget::TrackBuiltin(
-            common::model::TrackBuiltinParam::Volume,
-        ),
-        plugin_range: None,
+        range: common::model::ParamRange::Fader,
         label: Arc::from("Volume"),
         color: Color::rgb(0.5, 0.5, 0.5),
         enabled: true,
         visible: true,
         height_px: 60,
-        default_value_norm: 0.5,
+        default_value: 0.5,
         clips: Vec::new(),
     };
     let base = ArrangementTrack {
@@ -333,7 +330,7 @@ fn グループ行のまとめセルは子行へ展開される() {
             content_offset_beats: 0.0,
             len_beats: 4.0,
             looping: true,
-            curve: Vec::new(),
+            line: None,
             thumbnail: None,
         },
     );

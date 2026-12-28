@@ -23,15 +23,11 @@ use super::*;
 ///   selection overlay と同 idiom)。 描画は `draw_clips` / `draw_selection_overlay` と同じ culling。
 pub(super) fn draw_active_group_overlay<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
-    visible_tracks: &[ArrangementTrack],
-    tops: &[f32],
-    view: ArrangementView,
-    lanes: Rect,
-    style: &ArrangementStyle,
+    f: &ArrangementFrame<'_>,
 ) {
+    let (view, lanes, style) = (f.view, f.lanes, f.style);
     let view_end = view.start_beat + view.len_beats;
-    for (i, t) in visible_tracks.iter().enumerate() {
-        let row_top = tops[i];
+    for (t, &row_top) in f.visible_tracks.iter().zip(&f.tops) {
         let row_h = effective_track_row_h(t, view.track_row_h);
         // 行 (clip 帯) と lane 群は縦に別領域なので culling も別々 — 行だけ画面上に
         // 出ていて lane が下に隠れている / その逆、 のどちらも起きる。
@@ -56,32 +52,11 @@ pub(super) fn draw_active_group_overlay<M: ?Sized + 'static>(
             }
             push_active_group_overlay(hctx, r, style, Some(lanes));
         }
-        // r.md #91: automation lane の clip も同じ集合・同じ印で光らせる (lane 走査は
-        // `draw_automation_selection_overlay` と同じ = 描画位置の SSoT `automation_clip_rect`)。
-        if t.automation_lanes_collapsed || t.automation_lanes.is_empty() {
-            continue;
-        }
-        let mut lane_y = row_top + row_h;
-        for lane in &t.automation_lanes {
-            if !lane.visible {
-                continue;
-            }
-            let lh = f32::from(lane.height_px);
-            let body_rect = Rect { x: lanes.x, y: lane_y, w: lanes.w, h: lh };
-            lane_y += lh;
-            if body_rect.y + lh < lanes.y || body_rect.y > lanes.y + lanes.h {
-                continue;
-            }
-            for c in &lane.clips {
-                if !c.in_active_group || c.share_group_color.is_none() {
-                    continue;
-                }
-                let r = automation_clip_rect(body_rect, view, c.start_beat, c.len_beats, style);
-                if r.x + r.w < lanes.x || r.x > lanes.x + lanes.w {
-                    continue;
-                }
-                push_active_group_overlay(hctx, r, style, Some(lanes));
-            }
+    }
+    // r.md #91: automation lane の clip も同じ集合・同じ印で光らせる。
+    for body in LaneLayout::of(f).on_screen() {
+        for clip in body.clips().filter(|c| c.in_active_group && c.share_group_color.is_some()) {
+            push_active_group_overlay(hctx, body.clip_rect(clip), style, Some(lanes));
         }
     }
 }

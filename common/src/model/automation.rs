@@ -121,7 +121,7 @@ pub enum TrackBuiltinParam {
     Volume,
     Pan,
     Mute,
-    /// Aux send level (linear, `0.0..=2.0`) for the send with stable id
+    /// Aux send level (線形振幅、フェーダーと同じ範囲と目盛) for the send with stable id
     /// `send_id` inside this track's `sends`. v29 で positional `send_idx`
     /// から安定 id に移行 — 旧 file の index は `legacy_send_idx` に載り
     /// `Song::ensure_ids` が id へ写像する。See `Send` /
@@ -199,9 +199,7 @@ pub enum ImageBuiltinParam {
 
 /// v19 (`docs/plan_tachie_group_transform.md` §4.3): `AutomationTarget::
 /// GroupTransform` の field selector。`ImageBuiltinParam` と同じ Copy tag enum。
-/// 正規化 (UI の 0..=1) は target ごとに `crate::automation::plain_to_norm` で
-/// 定義: X/Y/AnchorX/AnchorY/Opacity は 0..=1 恒等、Rotation は Pan idiom
-/// `(plain+π)/(2π)`、ScaleX/ScaleY は 0.1..10 の log space。
+/// 目盛は [`crate::automation::target_range`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
 pub enum GroupTransformParam {
     X,
@@ -228,34 +226,79 @@ pub enum AutomationCurve {
     /// Straight line from the previous point to this one.
     #[default]
     Linear,
-    /// 2D cubic Bezier。 `tension` は -1.0..=1.0、 数式 SSoT は
-    /// [`crate::automation::apply_curve`] の `eval_bezier`。
-    /// 制御点 x は固定 (1/3, 2/3)、 y は対角線と end-hold の lerp:
-    /// `tension = 0.0` で 4 制御点が対角線上 → 直線 (Linear 等価)、
-    /// `tension = +1.0` で滑らかな S 字 (両端緩い)、
-    /// `tension = -1.0` で inverse S 字 (overshoot 系)。
-    Bezier { tension: f32 },
-    /// Exponential / power curve. `bend` is `-1.0..=1.0`: `0.0` is
-    /// linear, positive values hold near the start and ramp toward the
-    /// end, negative values invert. `value = a + (b - a) * u^(2^bend)`.
-    Exponential { bend: f32 },
+    /// 弧 ([`crate::curve::arc`])。`bend` が正なら前半が緩く後半が急、負ならその逆
+    /// (`-MAX_BEND..=MAX_BEND`、`0` で直線)。
+    Arc { bend: f32 },
+    /// S 字 ([`crate::curve::s_curve`])。`bend` が正なら両端が緩く、負なら中ほどが緩い。
+    SCurve { bend: f32 },
+}
+
+impl AutomationCurve {
+    /// 区間を時間で `u` (0..=1) まで進んだとき、前の点から次の点へ高さで進んだ割合。高さは対象の目盛の上で測る
+    /// ([`ParamRange::between`](super::ParamRange::between))。
+    #[inline]
+    #[must_use]
+    pub fn shape(self, u: f64) -> f64 {
+        match self {
+            // 次の点で一気に変わる (その点から先は次の区間)。
+            Self::Hold => 0.0,
+            Self::Linear => u,
+            Self::Arc { bend } => crate::curve::arc(u, bend),
+            Self::SCurve { bend } => crate::curve::s_curve(u, bend),
+        }
+    }
+
+    /// 区間を時間の `u` で 2 つに割ったときの、前と後の形。S 字の一部は S 字では表せないので、割れるのは真ん中だけ
+    /// (他の所で割るなら、先に真ん中で割る。[`crate::automation::add_point_on_line`])。
+    #[must_use]
+    pub(crate) fn split(self, u: f64) -> (Self, Self) {
+        match self {
+            Self::Hold | Self::Linear => (self, self),
+            Self::Arc { bend } => {
+                let (before, after) = crate::curve::split(bend, u);
+                (Self::Arc { bend: before }, Self::Arc { bend: after })
+            }
+            Self::SCurve { bend } => {
+                debug_assert!((u - 0.5).abs() < 1e-6, "S 字は真ん中でしか割れない: {u}");
+                (Self::Arc { bend }, Self::Arc { bend: -bend })
+            }
+        }
+    }
+
+    /// [`split`](Self::split) の逆: この形の区間に `next` の形の区間が続くとき、間の点を消して 1 つにした区間の形。
+    /// 弧どうしなら曲がりを足し (S 字の半分どうしなら S 字)、それ以外は `next` の形になる。
+    #[must_use]
+    pub(crate) fn joined(self, next: Self) -> Self {
+        let arc = |curve: Self| match curve {
+            Self::Linear => Some(0.0),
+            Self::Arc { bend } => Some(bend),
+            Self::Hold | Self::SCurve { .. } => None,
+        };
+        let (Some(a), Some(b)) = (arc(self), arc(next)) else { return next };
+        let bend = crate::curve::join(a, b);
+        if a != 0.0 && bend.abs() < a.abs() * 1e-4 {
+            Self::SCurve { bend: a }
+        } else if bend == 0.0 {
+            Self::Linear
+        } else {
+            Self::Arc { bend }
+        }
+    }
 }
 
 /// One control point inside an `AutomationContent`. Ordered by
 /// `time_beat` ascending; insertion code MUST keep this invariant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct AutomationPoint {
-    /// v29: content 内で安定な point id (`AutomationContent.next_point_id`
-    /// 採番、`0` = 未採番 sentinel)。選択・undo 後の選択復元は positional
-    /// index でなくこの id でアドレスする。
+    /// content 内で安定な id (`AutomationContent::next_point_id` から採る)。`0` は採番前で、読み込むときに採番する。
+    /// 選択も編集も、並び順の番号ではなくこれで点を指す ([`AutomationPointKey`])。
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub id: u32,
-    /// Clip-local beat (`0.0` = clip start, `Clip.length_beats` = clip
-    /// end). Negative or out-of-range values are clamped on read; the
-    /// editor should never produce them.
+    /// 中身の拍。クリップはこの中身の `content_offset_beats` から `length_beats` ぶんを見せる窓なので、窓の外の点も
+    /// 負の拍の点もある (クリップを左へ伸ばせば見える)。
     pub time_beat: f64,
     /// Plain (non-normalized) value in the target's native units. For
-    /// volume that's `0.0..=2.0` (or whatever the GUI exposes), for a
+    /// volume that's the linear amplitude, for a
     /// CLAP plugin parameter it's `min_value..=max_value`. Sent to the
     /// plugin as is.
     pub value: f64,
@@ -278,24 +321,25 @@ impl Default for AutomationPoint {
 /// Phase 4 (`docs/plan_automation.md` §6): automation recording mode
 /// selected from the transport bar 4-way toggle. Bitwig / Ableton Live
 /// / Reaper の慣例に従う。 session-only (project 保存対象外、 起動時
-/// `Read`)。 audio thread もこの enum を読んで recording lane の
-/// curve eval をバイパスする予定 (Phase 4 Step C+)。
+/// `Read`)。 書き方の正本は `daw_gui::handler::automation_record`。
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode,
 )]
 pub enum RecordingMode {
-    /// Curve を読むだけ (default)。 knob 操作は `lane.default_value`
-    /// を更新するのみで、 point は生成されない。
+    /// Curve を読むだけ (default)。
     #[default]
     Read,
-    /// knob を触っている間だけ点を打ち、 release で curve に戻る
-    /// (Bitwig / Live `Touch`)。
+    /// knob を動かしてから離すまで書き、離すと元の curve に戻る (Bitwig / Live `Touch`)。
     Touch,
-    /// 1 度触れたら playback 停止まで上書きし続ける (`Latch`)。
+    /// knob を動かしてから、離しても、再生を止めるまで書き続ける。
     Latch,
-    /// playback 再生中ずっと knob 値で curve を上書きする
-    /// (`Write` = overdub)。
+    /// [`Self::Latch`] と同じ。
     Write,
+}
+
+/// 点を時刻の昇順に並べる。同じ拍の点は元の順のまま (縦に切り立った段の、上と下が入れ替わらないように)。
+pub fn sort_automation_points(points: &mut [AutomationPoint]) {
+    points.sort_by(|a, b| a.time_beat.total_cmp(&b.time_beat));
 }
 
 /// `ClipContent::Automation` payload. The actual curve sits inside the
@@ -313,6 +357,31 @@ pub struct AutomationContent {
 }
 
 impl AutomationContent {
+    /// `(拍, 値, 曲線)` の列から作る。拍の順に並べ、id を採番する。
+    pub fn from_points(points: impl IntoIterator<Item = (f64, f64, AutomationCurve)>) -> Self {
+        let mut content = Self::default();
+        for (time_beat, value, curve) in points {
+            let id = content.alloc_point_id();
+            content.points.push(AutomationPoint { id, time_beat, value, curve });
+        }
+        sort_automation_points(&mut content.points);
+        content
+    }
+
+    /// `index` の点を消し、前後の区間を 1 つにつなぐ (線の上に足した点なら、足す前の線に戻る)。
+    pub fn remove_point(&mut self, index: usize) {
+        let gone = self.points.remove(index);
+        if index > 0 && let Some(next) = self.points.get_mut(index) {
+            next.curve = gone.curve.joined(next.curve);
+        }
+    }
+
+    /// id が `id` の点の番号。
+    #[must_use]
+    pub fn index_of(&self, id: u32) -> Option<usize> {
+        self.points.iter().position(|p| p.id == id)
+    }
+
     /// 新規 automation point 用の安定 id を採番する。
     pub fn alloc_point_id(&mut self) -> u32 {
         super::ids::take_next_id(&mut self.next_point_id)
@@ -408,6 +477,21 @@ impl AutomationLane {
         self.clips
             .iter_mut()
             .chain(self.session_clips.iter_mut().map(|s| &mut s.clip))
+    }
+
+    /// `beat` を含むアレンジのクリップ。
+    #[must_use]
+    pub fn clip_at(&self, beat: f64) -> Option<&AutomationClip> {
+        crate::automation::clip_covering(&self.clips, beat)
+    }
+
+    /// `beat` の周りの、クリップの無い範囲 (前のクリップの終わり 〜 次のクリップの頭。前が無ければ 0、次が無ければ無限大)。
+    #[must_use]
+    pub fn gap_at(&self, beat: f64) -> (f64, f64) {
+        let spans = self.clips.iter().map(|c| (c.start_beat, c.start_beat + c.length_beats));
+        spans.fold((0.0, f64::INFINITY), |(from, to), (start, end)| {
+            if super::at_or_after(beat, end) { (from.max(end), to) } else { (from, to.min(start)) }
+        })
     }
 
     /// 列 (`scene_id`) にあるこのレーン行のセル。
@@ -555,17 +639,21 @@ impl AutomationClip {
             self.content_offset_beats + self.length_beats,
         )
     }
+
+    /// `beat` (`start_beat` と同じ座標の拍) がこの clip の中か。終わりちょうどは次の clip のもの。
+    #[inline]
+    #[must_use]
+    pub fn covers(&self, beat: f64) -> bool {
+        self.length_beats > 0.0 && beat >= self.start_beat && beat < self.start_beat + self.length_beats
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Stable address keys (gui_01 #028 §11.2 と 1:1 対応)
 // ---------------------------------------------------------------------------
 //
-// Edit-request 系 (`AppEvent::MoveAutomationPoints`, `MoveAutomationClips` 等)
-// で使う "どの track のどの lane のどの clip / point" を指す構造化キー。
-// 旧案の `(track_id, lane_id, clip_id, point_idx)` 4-tuple をフラットに渡す
-// より、 hit-test と Edit/Undo 構築の両側で型違反を compile error で検出
-// できる利点がある。
+// 編集のイベント (`AppEvent::MoveAutomationPoints` / `DropAutomationClips` 等) と選択が使う、「どの track のどの lane の
+// どの clip / point」を指すキー。どれも安定 id なので、並べ替えや undo を跨いでも同じものを指す。
 
 /// Address of a regular (MIDI / Audio / Video / Image / Text) clip inside the
 /// song: owning `Track::id` + `Clip::id`. Index 非依存なので track 並べ替え /
@@ -612,16 +700,12 @@ impl AutomationClipKey {
     }
 }
 
-/// Address of one `AutomationPoint` inside a clip. `point_idx` is **only
-/// valid within the same frame** — point add / delete renumbers indices,
-/// so a drag session that spans frames must keep the previous index in
-/// the session struct, not in this key.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode,
-)]
+/// 点 1 つの住所。中身を共有しているクリップでは、どのクリップの上の点かも区別する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AutomationPointKey {
     pub clip: AutomationClipKey,
-    pub point_idx: u32,
+    /// [`AutomationPoint::id`]。
+    pub point: u32,
 }
 
 impl crate::model::ClipWindow for AutomationClip {
@@ -651,7 +735,71 @@ impl crate::model::ClipWindow for AutomationClip {
     }
 }
 
+impl super::Song {
+    /// クリップと、その中身。
+    #[must_use]
+    pub fn automation_clip(&self, key: AutomationClipKey) -> Option<(&AutomationClip, &AutomationContent)> {
+        let clip = self.automation_lane_by_key(key.track, key.lane)?.clip_by_id(key.clip)?;
+        match self.clip_contents.get(&clip.content_id)? {
+            ClipContent::Automation(content) => Some((clip, content)),
+            _ => None,
+        }
+    }
+
+    /// [`Self::automation_clip`] の中身の可変版。
+    pub fn automation_content_mut(&mut self, key: AutomationClipKey) -> Option<&mut AutomationContent> {
+        let id = self.automation_clip(key)?.0.content_id;
+        match self.clip_contents.get_mut(&id)? {
+            ClipContent::Automation(content) => Some(content),
+            _ => None,
+        }
+    }
+
+    /// 点と、それが乗っているクリップ。
+    #[must_use]
+    pub fn automation_point(&self, key: AutomationPointKey) -> Option<(&AutomationClip, &AutomationPoint)> {
+        let (clip, content) = self.automation_clip(key.clip)?;
+        Some((clip, content.points.get(content.index_of(key.point)?)?))
+    }
+
+    /// 中身 `id` の値を、目盛 `from` のレーンで見えていた高さのまま、目盛 `to` のレーンの値に書き換える。
+    pub fn rescale_content(&mut self, id: ContentId, from: ParamRange, to: ParamRange) {
+        if let Some(ClipContent::Automation(content)) = self.clip_contents.get_mut(&id) {
+            for p in &mut content.points {
+                p.value = to.settled(to.from_norm(from.to_norm(p.value)));
+            }
+        }
+    }
+
+    /// オートメーションクリップ `key` (アレンジ / セル) が中身を共有していれば、写しを持たせて独立させる
+    /// ([`Song::unshare_clip`] のレーン版)。独立させたら `true`。
+    pub fn unshare_automation_clip(&mut self, key: AutomationClipKey) -> bool {
+        let clip = self.automation_lane_by_key(key.track, key.lane).and_then(|l| l.clip_by_id(key.clip));
+        let Some(content_id) = clip.map(|c| c.content_id).filter(|id| self.clip_content_refcount(*id) >= 2) else {
+            return false;
+        };
+        let own = self.fork_content(content_id);
+        if let Some(clip) = self.automation_lane_by_key_mut(key.track, key.lane).and_then(|l| l.clip_by_id_mut(key.clip)) {
+            clip.content_id = own;
+        }
+        true
+    }
+}
+
 impl AutomationLane {
+    /// クリップをレーンに置く**唯一の口** ([`Track::place_clip`](super::Track::place_clip) と同じ規則): 掛かるクリップを
+    /// 上書きし、同じ id が居れば置き直し、`id == 0` なら採番する。返り値は確定した id。
+    pub fn place_clip(&mut self, mut clip: AutomationClip) -> u32 {
+        if clip.id == 0 {
+            clip.id = self.alloc_clip_id();
+        }
+        let id = clip.id;
+        self.clips.retain(|c| c.id != id);
+        self.carve_clip_range(clip.start_beat, clip.start_beat + clip.length_beats, None);
+        self.clips.push(clip);
+        id
+    }
+
     /// `[start, end)` に掛かる automation クリップを上書き規則で削り取る
     /// ([`crate::model::carve_range`] — アレンジのクリップと同じ 1 本の実装)。
     pub fn carve_clip_range(&mut self, start: f64, end: f64, except_clip_id: Option<u32>) -> bool {
@@ -664,6 +812,14 @@ impl AutomationLane {
         });
         self.next_clip_id = next;
         changed
+    }
+
+    /// `[start, end)` を空けて `clips` を置く。範囲で写したものの置き方: クリップの無い所 (既定値で鳴る) も写しのうち。
+    pub fn fill_range(&mut self, start: f64, end: f64, clips: Vec<AutomationClip>) {
+        self.carve_clip_range(start, end, None);
+        for clip in clips {
+            self.place_clip(clip);
+        }
     }
 
     /// `beat` をまたぐ automation クリップを 2 つに割る (**窓を割るだけ**)。
@@ -690,14 +846,17 @@ impl AutomationLane {
         self.clips.extend(rights);
     }
 
-    /// 既存の重なりを解消する (読み込み時の移行、後ろ勝ち・冪等)。
+    /// 既存の重なりを解消する (読み込み時の移行、冪等)。並びの**先頭側**を残す — 重なった所で鳴っていたのは
+    /// 先頭側なので ([`crate::automation::lane_value_over`])、聞こえ方は変わらない。
     pub fn resolve_clip_overlaps(&mut self) -> bool {
         let mut next = self.next_free_clip_id();
+        self.clips.reverse();
         let changed = crate::model::resolve_overlaps(&mut self.clips, || {
             let id = next;
             next += 1;
             id
         });
+        self.clips.reverse();
         self.next_clip_id = next;
         changed
     }

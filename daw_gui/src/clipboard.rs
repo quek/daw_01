@@ -15,8 +15,11 @@
 //! 値域を sanitize する (NaN/Inf/範囲外を model に入れない)。
 
 use common::model::MediaManifest;
+use std::collections::HashMap;
+
 use common::model::{
-    AudioEvent, AutomationCurve, Clip, ClipChordBasis, ClipContent, ClipFade, ClipWindow, ContentId, Note, Track,
+    AudioEvent, AutomationClip, AutomationContent, AutomationCurve, AutomationLaneKey, Clip, ClipChordBasis,
+    ClipContent, ClipFade, ClipWindow, ContentId, Note, ParamRange, Song, Track,
 };
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +61,53 @@ pub struct ClipboardEnvelope {
     /// `TimeRangeCopy` が自分で運ぶのでここは空。旧 JSON との互換のため serde default。
     #[serde(default, skip_serializing_if = "MediaManifest::is_empty")]
     pub media: MediaManifest,
+    /// `ClipboardPayload::Clips` に付いてくるオートメーション。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<FollowingAutomation>,
+}
+
+/// 範囲のクリップと一緒に写したオートメーション。範囲の移動 / 複製と同じく、元のトラックへ貼ったときだけ付いていく
+/// (別のトラックのレーンは別の対象のもので、対応付けようがない)。レーンが同じなので、値はそのまま運ぶ。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FollowingAutomation {
+    /// 写しの一番上の行 (`ClipCopy::track_offset == 0`) だったトラック。
+    pub top_track: u32,
+    /// 写した範囲の長さ。
+    pub span_beats: f64,
+    /// レーンごとの、範囲に詰めた片 (拍は範囲の先頭から)。
+    pub lanes: Vec<(AutomationLaneKey, Vec<AutomationClip>)>,
+    /// 片が見せている中身と、その名前。貼るときに元の中身が残っていなければ、これから作る。
+    pub contents: HashMap<ContentId, (ClipContent, String)>,
+}
+
+impl FollowingAutomation {
+    /// `lanes` = 範囲 `[start, end)` に詰めた片 (曲の拍)。片が無ければ `None`。
+    #[must_use]
+    pub fn of(
+        song: &Song,
+        top_track: u32,
+        (start, end): (f64, f64),
+        mut lanes: Vec<(AutomationLaneKey, Vec<AutomationClip>)>,
+    ) -> Option<Self> {
+        let mut contents = HashMap::new();
+        for clip in lanes.iter_mut().flat_map(|(_, clips)| clips) {
+            clip.start_beat -= start;
+            if let Some(content) = song.clip_contents.get(&clip.content_id) {
+                let name = song.clip_content_names.get(&clip.content_id).cloned().unwrap_or_default();
+                contents.insert(clip.content_id, (content.clone(), name));
+            }
+        }
+        (!lanes.is_empty()).then_some(Self { top_track, span_beats: end - start, lanes, contents })
+    }
+
+    /// 外部の clipboard から来た写しを使える値にする。
+    #[must_use]
+    pub fn sanitized(mut self) -> Option<Self> {
+        self.lanes.iter_mut().for_each(|(_, clips)| clips.retain_mut(ClipWindow::sanitize));
+        self.lanes.retain(|(_, clips)| !clips.is_empty());
+        self.contents.values_mut().for_each(|(content, _)| sanitize_content(content));
+        (self.span_beats.is_finite() && !self.lanes.is_empty()).then_some(self)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,13 +275,14 @@ pub struct DeviceCopy {
     pub device: common::model::Device,
 }
 
-/// 正規化済みオートメーション点。`value_norm` は target 非依存の 0..=1 normalized
-/// (paste 先 lane の値域へ `norm_to_plain` で復元)。`time_beat` は選択群の最早を
-/// 0 とした相対拍。
+/// コピーしたオートメーションの点。`time_beat` は選択群の最早を 0 とした相対拍。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CopiedPoint {
     pub time_beat: f64,
-    pub value_norm: f32,
+    /// コピー元のレーンでの高さ (0..=1、[`ParamRange::height`])。貼り付け先のレーンの目盛で値に戻す。
+    ///
+    /// v56 より前の `value_norm` とは、音量とグループの X / Y の目盛が違う (同じ数でも別の値を指す)。
+    pub height: f64,
     pub curve: AutomationCurve,
 }
 
@@ -344,9 +395,9 @@ impl ClipCopy {
     }
 }
 
-/// 正規化済みオートメーションクリップ (= lane 内の 1 curve clip)。`start_beat` は
-/// 選択群の最早クリップ start を 0 とした相対拍、`length_beats` は clip 長。`points` は
-/// **clip-local 時間 + target 非依存 normalized 値** (`CopiedPoint` を流用、 paste 先 lane の
+/// 正規化済みオートメーションクリップ (= lane 内の 1 curve clip)。`lane_offset` は写した一番上のレーンから
+/// 何本下か、`start_beat` は選択群の最早クリップ start を 0 とした相対拍、`length_beats` は clip 長。`points` は
+/// **中身の拍 + target 非依存 normalized 値** (`CopiedPoint` を流用、 paste 先 lane の
 /// `norm_to_plain` で復元) なので、 異なる target の lane に貼っても curve の形を保てる
 /// (= automation point copy と同じ Bitwig 流)。
 ///
@@ -358,18 +409,69 @@ impl ClipCopy {
 /// copy 同様「コピー元から切り離した独立コピー」 を作る方針。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutomationClipCopy {
+    #[serde(default)]
+    pub lane_offset: usize,
+    /// 写した元のレーン (ランチャーのセルの写しでは `None`)。
+    #[serde(default)]
+    pub source_lane: Option<AutomationLaneKey>,
     pub start_beat: f64,
     pub length_beats: f64,
     /// copy 元 content_id (linked group の内部リンク保持用 dedup キー)。
     pub source_content_id: ContentId,
-    /// clip-local 時間 + normalized 値の curve 点列 (空 = default_value 引きずりの空 clip)。
+    /// 中身の拍 + normalized 値の curve 点列 (窓の外の点も運ぶ。空 = default_value 引きずりの空 clip)。
     pub points: Vec<CopiedPoint>,
+    /// 窓の左端が中身のどの拍か (`AutomationClip::content_offset_beats`)。旧 clipboard JSON は窓の拍で点を運んで
+    /// いたので、無ければ 0。
+    #[serde(default)]
+    pub content_offset_beats: f64,
     /// 共有名 (`Song.clip_content_names` 由来)。
     pub name: Option<String>,
     /// per-clip 色上書き (`AutomationClip::color`)。paste 先へ引き継ぐ。
     /// 旧 clipboard JSON との互換のため serde default (`None`)。
     #[serde(default)]
     pub color: Option<[f32; 3]>,
+}
+
+impl AutomationClipCopy {
+    /// レーンのクリップ (アレンジ / セル) の写し。値は目盛 `scale` の上の高さで運ぶ。
+    pub fn of(song: &Song, clip: &AutomationClip, scale: ParamRange, start_beat: f64) -> Self {
+        let points = song.clip_contents.get(&clip.content_id).and_then(ClipContent::automation_points).unwrap_or_default();
+        let copied = |p: &common::model::AutomationPoint| CopiedPoint {
+            time_beat: p.time_beat,
+            height: scale.height(p.value),
+            curve: p.curve,
+        };
+        Self {
+            lane_offset: 0,
+            source_lane: None,
+            start_beat,
+            length_beats: clip.length_beats,
+            source_content_id: clip.content_id,
+            points: points.iter().map(copied).collect(),
+            content_offset_beats: clip.content_offset_beats,
+            name: song.clip_content_names.get(&clip.content_id).cloned(),
+            color: clip.color,
+        }
+    }
+
+    /// 目盛 `scale` のレーンで使う中身を、名前ごと `song` へ登録する。
+    pub fn add_content(&self, song: &mut Song, scale: ParamRange) -> ContentId {
+        let plain = |p: &CopiedPoint| (p.time_beat, scale.value_at_height(p.height), p.curve);
+        let content = AutomationContent::from_points(self.points.iter().map(plain));
+        song.alloc_content(ClipContent::Automation(content), self.name.clone().unwrap_or_default())
+    }
+
+    /// `content_id` を見せる新しいクリップ (id は置く側が採番する)。
+    pub fn to_clip(&self, start_beat: f64, content_id: ContentId) -> AutomationClip {
+        AutomationClip {
+            start_beat,
+            length_beats: self.length_beats,
+            content_id,
+            content_offset_beats: self.content_offset_beats,
+            color: self.color,
+            ..AutomationClip::default()
+        }
+    }
 }
 
 /// r.md #87: ランチャーのセル 1 つ。位置は **選択群の左上を (0, 0) とした相対
@@ -452,6 +554,7 @@ impl ClipboardEnvelope {
             source_session,
             payload,
             media: MediaManifest::default(),
+            automation: None,
         }
     }
 
@@ -476,6 +579,9 @@ impl ClipboardEnvelope {
     /// 旧 target のレーンで decode に失敗して貼り付けが no-op になる。移行はプロジェクトの load と
     /// 同じ関数 (`common::project::migrate_strips_in_track_value`、新形式のトラックには何もしない)。
     /// v54 までの字幕 (1 クリップに何枚でも) は移さない = 貼り付けが no-op になる (元の曲は開けば移る)。
+    ///
+    /// v56 より前のビルドでコピーしたオートメーションの点と曲線、MSEG も同じ (直すには元のレーンの目盛が要る。
+    /// [`CopiedPoint::height`])。
     pub fn from_json(text: &str) -> Option<Self> {
         let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
         if value.get("magic").and_then(serde_json::Value::as_str) != Some(CLIPBOARD_MAGIC) {
@@ -567,14 +673,13 @@ pub fn sanitize_notes(notes: Vec<Note>) -> Vec<Note> {
         .collect()
 }
 
-/// 外部 clipboard 由来の `AudioEvent` 群を sanitize (start/length 非有限・負を破棄、
-/// source frame の前後関係・各 gain/pan/pitch を clamp)。
+/// 外部 clipboard 由来の `AudioEvent` 群を sanitize (start / length 非有限と長さ 0 以下を破棄、
+/// 負の start はクリップの左端を外へ伸ばした中身にあるので通す、source frame の前後関係・各 gain/pan/pitch を clamp)。
 pub fn sanitize_audio_events(events: Vec<AudioEvent>) -> Vec<AudioEvent> {
     events
         .into_iter()
         .filter_map(|mut e| {
             if !e.event_start_in_clip_beats.is_finite()
-                || e.event_start_in_clip_beats < 0.0
                 || !e.event_length_beats.is_finite()
                 || e.event_length_beats <= 0.0
             {
@@ -623,23 +728,14 @@ pub fn sanitize_audio_events(events: Vec<AudioEvent>) -> Vec<AudioEvent> {
         .collect()
 }
 
-/// 外部 clipboard 由来の `CopiedPoint` 群を sanitize (time 非有限・負を破棄、
-/// value_norm を 0..=1 に clamp)。
+/// 外部 clipboard 由来の `CopiedPoint` 群を sanitize (非有限を破棄、高さを 0..=1 に clamp、時間順に並べる)。
+/// 負の拍は正当 (左端を外へ伸ばしたクリップの中身)。
 pub fn sanitize_points(points: Vec<CopiedPoint>) -> Vec<CopiedPoint> {
+    let finite = points.into_iter().filter(|p| p.time_beat.is_finite() && p.height.is_finite());
+    let mut points: Vec<CopiedPoint> =
+        finite.map(|p| CopiedPoint { height: p.height.clamp(0.0, 1.0), ..p }).collect();
+    points.sort_by(|a, b| a.time_beat.total_cmp(&b.time_beat));
     points
-        .into_iter()
-        .filter_map(|mut p| {
-            if !p.time_beat.is_finite() || p.time_beat < 0.0 {
-                return None;
-            }
-            p.value_norm = if p.value_norm.is_finite() {
-                p.value_norm.clamp(0.0, 1.0)
-            } else {
-                return None;
-            };
-            Some(p)
-        })
-        .collect()
 }
 
 /// `ClipContent` 内部の値域 sanitize。Midi notes / Audio events / Automation points を
@@ -657,8 +753,8 @@ pub fn sanitize_content(content: &mut ClipContent) {
         ClipContent::Automation(a) => {
             // automation point は plain value (target 依存で値域不明) なので clamp せず、
             // 非有限な time / value を持つ点だけ落とす。
-            a.points
-                .retain(|p| p.time_beat.is_finite() && p.time_beat >= 0.0 && p.value.is_finite());
+            a.points.retain(|p| p.time_beat.is_finite() && p.value.is_finite());
+            common::model::sort_automation_points(&mut a.points);
         }
         ClipContent::Text(t) => t.sanitize(),
         ClipContent::Video(_) | ClipContent::Image(_) => {}
@@ -689,8 +785,8 @@ pub fn sanitize_clips(clips: Vec<ClipCopy>) -> Vec<ClipCopy> {
 }
 
 /// 外部 clipboard 由来の `AutomationClipCopy` 群を sanitize。length_beats が非有限/<=0 の
-/// ものは破棄、start_beat 非有限は 0、各 curve 点は `sanitize_points` (time 非有限/負を破棄 +
-/// value_norm を 0..=1 clamp) で掃除する。
+/// ものは破棄、start_beat 非有限は 0、各 curve 点は `sanitize_points` (time 非有限を破棄 +
+/// 高さを 0..=1 clamp) で掃除する。
 pub fn sanitize_automation_clips(clips: Vec<AutomationClipCopy>) -> Vec<AutomationClipCopy> {
     clips
         .into_iter()
@@ -700,6 +796,9 @@ pub fn sanitize_automation_clips(clips: Vec<AutomationClipCopy>) -> Vec<Automati
             }
             if !c.start_beat.is_finite() {
                 c.start_beat = 0.0;
+            }
+            if !c.content_offset_beats.is_finite() {
+                c.content_offset_beats = 0.0;
             }
             c.points = sanitize_points(std::mem::take(&mut c.points));
             Some(c)
@@ -1082,29 +1181,32 @@ mod tests {
     #[test]
     fn sanitize_automation_clips_drops_bad_and_cleans_points() {
         use common::model::ContentId;
-        let pt = |t: f64, v: f32| CopiedPoint {
+        let pt = |t: f64, height: f64| CopiedPoint {
             time_beat: t,
-            value_norm: v,
+            height,
             curve: AutomationCurve::Linear,
         };
         let mk = |len: f64, start: f64, pts: Vec<CopiedPoint>| AutomationClipCopy {
+            lane_offset: 0,
+            source_lane: None,
             start_beat: start,
             length_beats: len,
             source_content_id: 0 as ContentId,
             points: pts,
+            content_offset_beats: 0.0,
             name: None,
             color: None,
         };
         let out = sanitize_automation_clips(vec![
-            mk(4.0, 0.0, vec![pt(0.0, 2.0), pt(-1.0, 0.5)]), // valid; point clamp + drop bad time
+            mk(4.0, 0.0, vec![pt(-1.0, 2.0), pt(f64::NAN, 0.5)]), // valid; point clamp + drop bad time
             mk(f64::NAN, 0.0, vec![]),                       // NaN length → drop
             mk(0.0, 0.0, vec![]),                            // zero length → drop
             mk(2.0, f64::NAN, vec![pt(0.0, 0.5)]),           // NaN start → kept, start reset to 0
         ]);
         assert_eq!(out.len(), 2);
-        // first clip: out-of-range value_norm clamped to 1.0, negative-time point dropped.
+        // first clip: out-of-range height clamped to 1.0, NaN-time point dropped.
         assert_eq!(out[0].points.len(), 1);
-        assert_eq!(out[0].points[0].value_norm, 1.0);
+        assert_eq!(out[0].points[0].height, 1.0);
         // NaN start reset to 0.
         assert_eq!(out[1].start_beat, 0.0);
     }
@@ -1114,14 +1216,17 @@ mod tests {
         let env = ClipboardEnvelope::new(
             (7, 1),
             ClipboardPayload::AutomationClips(vec![AutomationClipCopy {
+                lane_offset: 0,
+                source_lane: None,
                 start_beat: 1.5,
                 length_beats: 4.0,
                 source_content_id: 9,
                 points: vec![CopiedPoint {
                     time_beat: 0.0,
-                    value_norm: 0.25,
+                    height: 0.25,
                     curve: AutomationCurve::Linear,
                 }],
+                content_offset_beats: 0.0,
                 name: Some("Volume curve".to_string()),
                 color: None,
             }]),
@@ -1142,13 +1247,10 @@ mod tests {
 
     #[test]
     fn sanitize_points_clamps_norm_and_drops_bad_time() {
-        let input = vec![
-            CopiedPoint { time_beat: 0.0, value_norm: 2.0, curve: AutomationCurve::Linear },
-            CopiedPoint { time_beat: -1.0, value_norm: 0.5, curve: AutomationCurve::Linear },
-            CopiedPoint { time_beat: f64::INFINITY, value_norm: 0.5, curve: AutomationCurve::Linear },
-        ];
-        let out = sanitize_points(input);
+        let point = |time_beat, height| CopiedPoint { time_beat, height, curve: AutomationCurve::Linear };
+        // 頭より左へ伸ばしたクリップの点は、中身の拍が負になる。
+        let out = sanitize_points(vec![point(-1.0, 2.0), point(f64::INFINITY, 0.5)]);
         assert_eq!(out.len(), 1);
-        assert_eq!(out[0].value_norm, 1.0);
+        assert_eq!((out[0].time_beat, out[0].height), (-1.0, 1.0));
     }
 }

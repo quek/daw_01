@@ -24,13 +24,7 @@ use crate::model::{BeatMarker, FadeCurve, StretchMode};
 /// Fade envelope at frame offset `t` (frames since fade start). Output
 /// is in `0..=1`. `fade_len == 0` or `t >= fade_len` で 1.0 (= 完全
 /// pass through)。 RT path で呼ばれるので branch 1 つの fast path を
-/// 最初に置く。
-///
-/// 各 curve の数式 (`docs/plan_audio_clip.md` §3.5):
-/// - `Linear`: `t / fade_len`
-/// - `Exponential`: `(t / fade_len)^2`
-/// - `SCurve`: `0.5 - 0.5 * cos(π * t / fade_len)` (= equal-power に
-///   近い、 Auto-Crossfade で重なり時のクリップ防止に推奨)
+/// 最初に置く。 線の形は [`fade_curve_at`]。
 #[inline]
 pub fn fade_envelope(t: u64, fade_len: u64, curve: FadeCurve) -> f32 {
     if fade_len == 0 || t >= fade_len {
@@ -88,7 +82,8 @@ pub fn constant_pan_gains(pans: &[f32]) -> Option<(f32, f32)> {
 /// 数式 (`docs/plan_audio_clip.md` §3.5):
 /// - `Linear`: `x`
 /// - `Exponential`: `x^2`
-/// - `SCurve`: `0.5 - 0.5 * cos(π x)` (= equal-power に近い)
+/// - `SCurve`: `0.5 - 0.5 * cos(π x)` (重なる 2 本を足すと、いつも 1)
+/// - `Arc`: オートメーションの曲線と同じ弧 ([`crate::curve::arc`])
 #[inline]
 #[must_use]
 pub fn fade_curve_at(progress: f32, curve: FadeCurve) -> f32 {
@@ -97,6 +92,8 @@ pub fn fade_curve_at(progress: f32, curve: FadeCurve) -> f32 {
         FadeCurve::Linear => x,
         FadeCurve::Exponential => x * x,
         FadeCurve::SCurve => 0.5 - 0.5 * (std::f32::consts::PI * x).cos(),
+        #[allow(clippy::cast_possible_truncation)]
+        FadeCurve::Arc { bend } => crate::curve::arc(f64::from(x), bend) as f32,
     }
 }
 

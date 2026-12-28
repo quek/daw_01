@@ -79,6 +79,13 @@ impl AppData {
         Some((dir.join(&filename), dest.audio_path(&filename)))
     }
 
+    /// 焼く間は編集を受けず、engine は対象だけにした song を持つ。その前に、録っているつまみを録り終えて engine へ
+    /// 送っておく (残すと、フレーム末の [`Self::flush_song_sync`] が曲全体を送り直し、焼いている song を上書きする)。
+    pub(crate) fn settle_song_before_bake(&mut self) {
+        self.end_param_recordings();
+        self.flush_song_sync();
+    }
+
     /// クリップ 1 つの offline render を始める。対象のトラックだけにした song
     /// ([`common::model::Song::isolated_clip`]) を engine に LoadSong し、
     /// In Place は素材の音 (`RenderScope::Sources`)、With FX は device チェーンまで (`RenderScope::PostFx`) を焼く。
@@ -98,6 +105,7 @@ impl AppData {
         let Some(mode) = self.cur.pipc.bounce_batch.as_ref().map(|b| b.mode) else {
             return Err("Bounce: 中止されました".into());
         };
+        self.settle_song_before_bake();
         let song = self.cur.song_doc.song();
         let (Some(clip), Some(isolated)) = (song.clip_by_key(target).cloned(), song.isolated_clip(target)) else {
             return Err("Bounce: 対象クリップが消えました".into());

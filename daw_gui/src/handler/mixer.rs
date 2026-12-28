@@ -381,14 +381,8 @@ impl AppData {
         self.send_audio(msg);
         // gui_01 #028 §7.3: knob 操作で last-touched param を更新。
         // `A` キー shortcut の source になる。
-        self.cur.peph.last_touched_param = Some(TouchedParam {
-            track_id,
-            target: common::model::AutomationTarget::TrackBuiltin(
-                common::model::TrackBuiltinParam::Volume,
-            ),
-            display_name: "Volume".to_string(),
-            touched_at: std::time::Instant::now(),
-        });
+        let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume);
+        self.note_param_written(track_id, target, "Volume".to_string());
     }
 
     pub(crate) fn set_track_pan(&mut self, track_id: u32, pan: f32) {
@@ -407,14 +401,8 @@ impl AppData {
         });
         let msg = AudioCommand::SetTrackPan { project: self.pk(), track: track_id, pan: p };
         self.send_audio(msg);
-        self.cur.peph.last_touched_param = Some(TouchedParam {
-            track_id,
-            target: common::model::AutomationTarget::TrackBuiltin(
-                common::model::TrackBuiltinParam::Pan,
-            ),
-            display_name: "Pan".to_string(),
-            touched_at: std::time::Instant::now(),
-        });
+        let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Pan);
+        self.note_param_written(track_id, target, "Pan".to_string());
     }
 
     /// EQ / Comp セクションの開閉 (全 ch 一括)。`UiPrefs` だけを触るので
@@ -550,17 +538,8 @@ impl AppData {
             send_id,
             gain: g,
         });
-        self.cur.peph.last_touched_param = Some(TouchedParam {
-            track_id,
-            target: common::model::AutomationTarget::TrackBuiltin(
-                common::model::TrackBuiltinParam::SendGain {
-                    send_id,
-                    legacy_send_idx: None,
-                },
-            ),
-            display_name: format!("Send {}", position + 1),
-            touched_at: std::time::Instant::now(),
-        });
+        let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::SendGain { send_id, legacy_send_idx: None });
+        self.note_param_written(track_id, target, format!("Send {}", position + 1));
     }
 
     /// 先頭のセンドの `gain` を設定 (コントローラのセンドのフェーダーは先頭の 1 本を動かす)。

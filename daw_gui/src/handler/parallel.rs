@@ -7,7 +7,9 @@
 use crate::app_types::*;
 use crate::handler::device_guard::DeviceOp;
 use crate::state::*;
-use common::model::{ChainRef, Device, MASTER_TRACK_ID, Parallel, ParallelChain, Split};
+use common::model::{
+    AutomationTarget, ChainRef, Device, MASTER_TRACK_ID, Parallel, ParallelChain, Split, TrackBuiltinParam,
+};
 use common::protocol::AudioCommand;
 
 impl AppData {
@@ -280,6 +282,12 @@ impl AppData {
             };
             self.send_audio(cmd);
         }
+        let param = match edit {
+            ChainMixerEdit::Gain(_) => TrackBuiltinParam::ChainGain { chain_id },
+            ChainMixerEdit::Pan(_) => TrackBuiltinParam::ChainPan { chain_id },
+            ChainMixerEdit::Muted(_) | ChainMixerEdit::Solo(_) => return,
+        };
+        self.recorded_value_arrived(track, &AutomationTarget::TrackBuiltin(param));
     }
 
     /// Parallel の出力 trim / gain match (Song 書き換え + 値のみ IPC、chain mixer と同じ)。
@@ -332,6 +340,13 @@ impl AppData {
             };
             self.send_audio(cmd);
         }
+        let param = match edit {
+            ParallelMixerEdit::OutGain(_) => TrackBuiltinParam::ParallelOutGain { parallel_id },
+            ParallelMixerEdit::SplitFreq { edge, .. } => TrackBuiltinParam::ParallelSplitFreq { parallel_id, edge },
+            ParallelMixerEdit::ActiveChain(_) => TrackBuiltinParam::ParallelSelect { parallel_id },
+            ParallelMixerEdit::GainMatch(_) | ParallelMixerEdit::SelectorFade(_) => return,
+        };
+        self.recorded_value_arrived(track, &AutomationTarget::TrackBuiltin(param));
     }
 
     /// r.md #112: 入力の配り方 (`Split`) を切り替える。 構造変更なので `LoadSong` で運ぶ

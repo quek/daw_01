@@ -39,16 +39,22 @@ impl AppData {
                 let n = self.paste_points_into_clip(points, clip, at);
                 self.report_paste(n, "オートメーションポイント", origin, None);
             }
-            PasteContent::AutomationClips { clips, lane, at } => {
-                let n = self.paste_automation_clips_at(clips, lane, at);
+            PasteContent::AutomationClips { clips, source_project_id, lane, at } => {
+                let copied = clips.len();
+                let n = self.paste_automation_clips_at(clips, source_project_id, lane, at);
                 self.report_paste(n, "オートメーションクリップ", origin, None);
+                if self.lane_scale_or_say(lane).is_some() && n < copied {
+                    let left = copied - n;
+                    self.ui_ephemeral.status_message =
+                        format!("貼り付け: {n} オートメーションクリップ ({left} 個は、下に貼れるレーンがありませんでした)");
+                }
             }
             PasteContent::Devices { devices, dest_track } => {
                 let n = self.paste_devices(devices, dest_track);
                 self.report_paste(n, "プラグイン", origin, None);
             }
-            PasteContent::Clips { clips, source_project_id, media, dest, at } => {
-                self.paste_clips_to(clips, source_project_id, &media, dest, at, origin);
+            PasteContent::Clips { clips, automation, source_project_id, media, dest, at } => {
+                self.paste_clips_to(clips, automation, source_project_id, &media, dest, at, origin);
             }
             PasteContent::LauncherCells { cells, source_project_id, media, dest } => {
                 self.paste_cells_to(cells, source_project_id, &media, dest, origin);
@@ -61,11 +67,13 @@ impl AppData {
         }
     }
 
-    /// クリップを貼る。行の無い余白 ([`ClipPasteDest::NewTracks`]) なら、要る本数のトラックを
-    /// 足してから貼る (同じ undo step)。
+    /// クリップと、付いてきたオートメーションを貼る。行の無い余白 ([`ClipPasteDest::NewTracks`]) なら、要る本数の
+    /// トラックを足してから貼る (同じ undo step)。
+    #[allow(clippy::too_many_arguments)]
     fn paste_clips_to(
         &mut self,
         clips: Vec<crate::clipboard::ClipCopy>,
+        automation: Option<crate::clipboard::FollowingAutomation>,
         source_project_id: u64,
         media: &common::model::MediaManifest,
         dest: ClipPasteDest,
@@ -81,6 +89,17 @@ impl AppData {
             return;
         };
         let n = self.paste_clips_at(clips, source_project_id, anchor, at, media);
+        if let Some(automation) = automation {
+            let same_project = source_project_id == self.cur.song_doc.song().project_id;
+            let followed = if same_project { self.paste_following_automation(&automation, anchor, at) } else { 0 };
+            if n == 0 || followed == 0 {
+                let (count, noun) = match (n, followed) {
+                    (0, _) => (followed, "オートメーションクリップ"),
+                    _ => (n, "クリップ (付いていたオートメーションは、元のトラックにだけ貼れます)"),
+                };
+                return self.report_paste(count, noun, origin, None);
+            }
+        }
         let from_tab = match dest {
             ClipPasteDest::Track(_) => format!("別のタブからクリップを {n} 個コピーしました"),
             ClipPasteDest::NewTracks(_) => format!("別のタブからクリップを {n} 個、新しいトラックにコピーしました"),

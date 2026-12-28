@@ -35,7 +35,7 @@
 //! [`Ui::claim_wheel_in_rect`] と同じ)。
 //!
 //! 1 つの widget が自分の中に当たり判定の重なりうる点を複数持つとき (オートメーションの点 / MSEG のノードと
-//! tension handle / 映像のハンドル) も規則は同じ。[`NearestHit`] で widget の中の近い 1 つを選び、その距離で
+//! 曲げの手がかり / 映像のハンドル) も規則は同じ。[`NearestHit`] で widget の中の近い 1 つを選び、その距離で
 //! 上の 2 本を呼んで widget をまたいで取り合う。
 
 use daw_ui_renderer::Rect;

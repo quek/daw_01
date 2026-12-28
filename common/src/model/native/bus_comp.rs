@@ -2,7 +2,7 @@
 //!
 //! Ratio / Attack / Release が **段階式**なのは意図的 — 選択肢が少ないぶん速く決まる。
 //! オートメーション / 変調では **段の index** を plain 値として載せる
-//! ([`super::super::ParamRange::Stepped`])。
+//! ([`super::super::ParamRange::steps`])。
 
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
@@ -119,9 +119,9 @@ impl BusCompParam {
     pub fn range(self) -> ParamRange {
         match self {
             Self::Threshold => ParamRange::Linear { lo: -30.0, hi: 0.0 },
-            Self::Ratio => ParamRange::Stepped { count: BusCompRatio::ALL.len() as u8 },
-            Self::Attack => ParamRange::Stepped { count: BusCompAttack::ALL.len() as u8 },
-            Self::Release => ParamRange::Stepped { count: BusCompRelease::ALL.len() as u8 },
+            Self::Ratio => ParamRange::steps(BusCompRatio::ALL.len() as u8),
+            Self::Attack => ParamRange::steps(BusCompAttack::ALL.len() as u8),
+            Self::Release => ParamRange::steps(BusCompRelease::ALL.len() as u8),
             Self::Makeup => ParamRange::Linear { lo: -5.0, hi: 15.0 },
         }
     }

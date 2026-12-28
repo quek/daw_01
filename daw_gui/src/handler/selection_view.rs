@@ -75,7 +75,7 @@ impl AppData {
         let notes = time_face == Some(S::Notes) && !self.selected_note_ids().is_empty();
         // **見えている点だけ。** タブを隠したセルの点や消えたクリップの点を面として生かすと、
         // 見えないものを Delete / Cut が消す (下の `cells` と同じ理由で実在も見る)。
-        let points = self.selected_automation_points_displayed();
+        let points = !self.live_automation_points().is_empty();
         let auto_clips = !self.cur.selection.selected_automation_clips.is_empty();
         // 範囲面 (アレンジャーのトラック行 / オートメーションレーン行)。
         let time_range = time_face == Some(S::TimeRange);
@@ -186,7 +186,7 @@ impl AppData {
             EditSurface::AudioEvents => AppEvent::DeleteAudioEditorSelection,
             EditSurface::Notes => AppEvent::DeleteSelectedNotes,
             EditSurface::AutomationPoints => AppEvent::DeleteAutomationPoints {
-                points: self.cur.selection.selected_automation_points.clone(),
+                points: self.live_automation_points(),
             },
             EditSurface::AutomationClips => AppEvent::DeleteAutomationClips {
                 keys: self.cur.selection.selected_automation_clips.clone(),
@@ -395,21 +395,14 @@ impl AppData {
             })
             .copied()
             .collect();
-        let keep_points: Vec<crate::app_types::AutomationPointKeyRef> = self
+        let keep_points: Vec<common::model::AutomationPointKey> = self
             .cur.selection
             .selected_automation_points
             .iter()
             .filter(|k| {
-                let lane = common::model::AutomationLaneKey { track: k.track_id, lane: k.lane_id };
-                song.automation_lane_by_key(k.track_id, k.lane_id)
-                    .and_then(|l| l.clip_by_id(k.clip_id))
-                    .and_then(|c| {
-                        let pts = song.clip_contents.get(&c.content_id)?.automation_points()?;
-                        let p = pts.get(k.point_idx as usize)?;
-                        Some(c.content_to_song_beat(p.time_beat))
-                    })
-                    // 点は幅ゼロなので端に乗るのが普通 — 両端を含む判定にする。
-                    .is_some_and(|beat| on_lane(lane) && sel.contains_beat(beat))
+                // 点は幅ゼロなので端に乗るのが普通 — 両端を含む判定にする。
+                let beat = song.automation_point(**k).map(|(clip, p)| clip.content_to_song_beat(p.time_beat));
+                beat.is_some_and(|beat| on_lane(k.clip.lane_key()) && sel.contains_beat(beat))
             })
             .copied()
             .collect();

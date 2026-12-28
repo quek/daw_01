@@ -106,16 +106,13 @@ fn automation_clip_inks_are_readable_on_every_clip_fill() {
         for enabled in [true, false] {
             let lane = ArrangementAutomationLane {
                 id: 1,
-                target: common::model::AutomationTarget::TrackBuiltin(
-                    common::model::TrackBuiltinParam::Volume,
-                ),
-                plugin_range: None,
+                range: common::model::ParamRange::Fader,
                 label: Arc::from("Volume"),
                 color: Color::rgb(0.5, 0.5, 0.5),
                 enabled,
                 visible: true,
                 height_px: 60,
-                default_value_norm: 0.5,
+                default_value: 0.5,
                 clips: Vec::new(),
             };
             for (name, fill_color) in &fills {

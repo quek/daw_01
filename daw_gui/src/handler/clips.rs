@@ -41,14 +41,16 @@ impl AppData {
         // 別リテラルにすると最小長付近で「ゴーストより短く確定する」 ずれが出る。
         let new_length_beats = new_length_beats.max(common::model::MIN_CLIP_LEN_BEATS);
         let new_start_beat = new_start_beat.max(0.0);
-        self.edit_song_checked(|song| {
-            let window = |clip: &mut Clip| {
-                // 左端の移動量ぶんだけ窓を content 上で進める (右端 drag は δ=0)。
-                clip.content_offset_beats += new_start_beat - clip.start_beat;
-                clip.start_beat = new_start_beat;
-                clip.length_beats = new_length_beats;
-            };
-            if stretch { song.stretch_clip(target, window) } else { song.trim_clip(target, window) }
+        let window = |clip: &mut Clip| {
+            // 左端の移動量ぶんだけ窓を content 上で進める (右端 drag は δ=0)。
+            clip.content_offset_beats += new_start_beat - clip.start_beat;
+            clip.start_beat = new_start_beat;
+            clip.length_beats = new_length_beats;
+        };
+        self.keeping_range_on_clips(|app| {
+            app.edit_song_checked(|song| {
+                if stretch { song.stretch_clip(target, window) } else { song.trim_clip(target, window) }
+            });
         });
     }
 

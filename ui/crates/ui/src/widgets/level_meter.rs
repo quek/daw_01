@@ -16,9 +16,8 @@
 //! `LevelMeterStyle.scale = Some(MeterScale)` で、 バー・dB 目盛り・数値ピークを **1 widget が
 //! 同一の dB→位置マッピングで所有** する (SSoT、 daw_01 で目盛りを複製しない):
 //! - レイアウト: rect 内を **`[tick (左) | L バー | R バー | dB 数字 (右)]`** に配置。
-//! - **非線形スケール**: `MeterScale.curve` (breakpoint piecewise-linear、 top-weighted) で dB→高さを
-//!   マップ。 バー塗り・tick・数字・0dB 線・peak hold 線すべて同一カーブ。 ラベル値が breakpoint なので
-//!   数字は必ず tick に乗る。
+//! - **目盛は呼び出し側のもの**: dB と高さの対応は `MeterScale::db_to_frac` が持ち、 バー塗り・tick・数字・
+//!   0dB 線・peak hold 線すべてがこれを通る。
 //! - `emphasize_zero` で 0dB に **L/R 両バーを横切る横線** + 0 ラベルを明色。
 //! - `peak_readout = true` で最大到達 dB の数値ピークホールドを上端帯に表示、 メーター click で reset。
 //! - `scale = None` (default) → 目盛りなしの clean bar (L/R 2 本)。
@@ -87,28 +86,6 @@ pub fn stereo_bar_width(rect_w: f32, has_scale: bool) -> f32 {
     (bars_w - STEREO_BAR_GAP).max(0.0) * 0.5
 }
 
-/// `MeterScale` の default ラベル dB 列 (上 → 下)。 均等 6dB 間隔 (+6 → -60)。
-const DEFAULT_SCALE_DB: &[f32] =
-    &[6.0, 0.0, -6.0, -12.0, -18.0, -24.0, -30.0, -36.0, -42.0, -48.0, -54.0, -60.0];
-
-/// `MeterScale` の default 非線形カーブ (db, frac)。 上 (1.0) を引き伸ばし下 (0.0) を圧縮する
-/// top-weighted。 ラベル値がそのまま breakpoint なので数字は必ず tick に乗る (daw_01 #074、
-/// 実機でユーザーが視覚調整する前提の暫定値)。
-const DEFAULT_CURVE: &[(f32, f32)] = &[
-    (6.0, 1.00),
-    (0.0, 0.89),
-    (-6.0, 0.79),
-    (-12.0, 0.68),
-    (-18.0, 0.59),
-    (-24.0, 0.49),
-    (-30.0, 0.40),
-    (-36.0, 0.31),
-    (-42.0, 0.23),
-    (-48.0, 0.15),
-    (-54.0, 0.07),
-    (-60.0, 0.00),
-];
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MeterBallistic {
     Peak,
@@ -133,76 +110,31 @@ pub enum MeterBallistic {
     },
 }
 
-/// メーターの dB 目盛り定義 (M14 Phase 103 / daw_01 #074)。
+/// メーターとフェーダーの dB 目盛り (M14 Phase 103 / daw_01 #074)。どの dB をどの高さに置くかは呼び出し側が決める。
 ///
-/// `labels_db` / `curve` を `&'static` にしているのは **`LevelMeterStyle` の `Copy` を維持する**
-/// ため (`Vec` だと Copy を失い、 値を 2 度渡す caller が move-after-use で壊れる)。 配列リテラル
-/// (`&[...]`) か [`MeterScale::default`] で渡す。
+/// `labels_db` を `&'static` に、対応を関数ポインタにしているのは **`LevelMeterStyle` の `Copy` を維持する** ため。
 #[derive(Debug, Clone, Copy)]
 pub struct MeterScale {
-    /// ラベル表示する dB 値 (上 → 下)。 各 tick 位置は `curve` 上でバーと同一マッピングに置かれる。
+    /// ラベル表示する dB 値 (上 → 下)。
     pub labels_db: &'static [f32],
-    /// dB → 高さ (0.0..=1.0) の breakpoint piecewise-linear カーブ (db 降順、 frac 降順)。 非線形に
-    /// 上を引き伸ばし下を圧縮する。 バー・tick・数字・0dB 線・peak hold が**すべてこのカーブ**で
-    /// 位置決めされる (SSoT)。
-    pub curve: &'static [(f32, f32)],
+    /// dB → 高さ (0.0..=1.0)。単調で、範囲外は端に留まる。バー・tick・数字・0dB 線・peak hold・フェーダーの位置が
+    /// **すべてこれ**で決まる (SSoT)。
+    pub db_to_frac: fn(f32) -> f32,
+    /// `db_to_frac` の逆。下端は有限の dB を返す。
+    pub frac_to_db: fn(f32) -> f32,
     /// `0dB` を強調する: 0dB に L/R 両バーを横切る横線を引き、 0 の tick / ラベルを明色にする。
     pub emphasize_zero: bool,
 }
 
-impl Default for MeterScale {
-    fn default() -> Self {
-        Self { labels_db: DEFAULT_SCALE_DB, curve: DEFAULT_CURVE, emphasize_zero: true }
-    }
-}
-
 impl MeterScale {
-    /// dB → fraction (0.0..=1.0)。 `self.curve` の piecewise-linear で変換 (SSoT)。
-    /// 範囲外は端値に clamp。
+    /// dB → fraction (0.0..=1.0)。
     pub fn db_to_frac(&self, db: f32) -> f32 {
-        curve_fraction(db, self.curve)
+        (self.db_to_frac)(db)
     }
 
-    /// fraction (0.0..=1.0) → dB。 `db_to_frac` の逆写像 (curve が monotone なので一意)。
-    /// `frac <= 0.0` は curve 下端 dB を返す。 `frac >= 1.0` は curve 上端 dB を返す。
+    /// fraction (0.0..=1.0) → dB。
     pub fn frac_to_db(&self, frac: f32) -> f32 {
-        let curve = self.curve;
-        let Some(&(top_db, top_f)) = curve.first() else {
-            return 0.0;
-        };
-        if frac >= top_f {
-            return top_db;
-        }
-        for w in curve.windows(2) {
-            let (hd, hf) = w[0];
-            let (ld, lf) = w[1];
-            if frac <= hf && frac >= lf {
-                let span = hf - lf;
-                let t = if span.abs() < 1e-9 { 0.0 } else { (frac - lf) / span };
-                return ld + t * (hd - ld);
-            }
-        }
-        curve.last().map_or(0.0, |&(db, _)| db)
-    }
-
-    /// 線形振幅 (amp、 `1.0` = 0dB unity) → fraction (0.0..=1.0)。 fader / meter が
-    /// 位置決めに使う frac は「dB taper 上のトラック位置」 なので、 amp を dB に
-    /// 直してから [`db_to_frac`](Self::db_to_frac) に通す。 `amp <= 0` は無音 =
-    /// `−∞ dB` として下端 (frac 0)。 mixer strip fader / arrangement track-volume
-    /// band が振幅を frac 空間で描く単一 SSoT。
-    pub fn amp_to_frac(&self, amp: f32) -> f32 {
-        let db = if amp <= 0.0 { f32::NEG_INFINITY } else { 20.0 * amp.log10() };
-        self.db_to_frac(db)
-    }
-
-    /// fraction (0.0..=1.0) → 線形振幅 (amp)。 [`amp_to_frac`](Self::amp_to_frac) の
-    /// 逆。 `frac <= 0` は無音 (amp 0) を返す (curve 下端 dB は有限なので、 特別扱い
-    /// しないと最下端が完全な無音にならない)。
-    pub fn frac_to_amp(&self, frac: f32) -> f32 {
-        if frac <= 0.0 {
-            return 0.0;
-        }
-        10f32.powf(self.frac_to_db(frac) / 20.0)
+        (self.frac_to_db)(frac)
     }
 }
 
@@ -215,15 +147,15 @@ pub struct LevelMeterStyle {
     pub clip: Color,
     pub peak_hold_color: Color,
     /// `scale = None` (clean bar) 時の線形 dB 範囲 (min, max)。例: (-60.0, 6.0)。
-    /// `scale = Some` 時は `MeterScale.curve` が使われ、 この値は無視される。
+    /// `scale = Some` 時は `MeterScale` の対応が使われ、 この値は無視される。
     pub db_range: (f32, f32),
     /// peak hold の保持時間 (ms)
     pub peak_hold_ms: u128,
-    /// `Some` のとき dB→高さの写像に `MeterScale.curve` を使い、 `scale_marks` なら
+    /// `Some` のとき dB→高さの写像に `MeterScale::db_to_frac` を使い、 `scale_marks` なら
     /// 目盛り (tick + 数字 + 0dB 線) も描く。 `None` (default) なら線形 `db_range` の clean bar。
     pub scale: Option<MeterScale>,
     /// `scale = Some` のときに目盛り (tick ガター / 数字ガター / 0dB 線 / 上下 vpad) を
-    /// **描くか**。 `false` なら写像だけを `scale.curve` に揃え、 見た目は clean bar
+    /// **描くか**。 `false` なら写像だけを `scale` に揃え、 見た目は clean bar
     /// (トラックヘッダの 7px メーターのように、 ミキサーと同じカーブで読ませたいが目盛りを
     /// 置く幅が無い場所向け)。 default `true`。
     pub scale_marks: bool,
@@ -247,7 +179,7 @@ pub struct LevelMeterStyle {
 
 impl LevelMeterStyle {
     /// 目盛り (ガター / tick / 数字 / vpad) を描くか = `scale` があり、 かつ `scale_marks`。
-    /// 横レイアウトと縦の content 領域はこの 1 本で決める (写像だけ curve に揃える場合と区別)。
+    /// 横レイアウトと縦の content 領域はこの 1 本で決める (写像だけ `scale` に揃える場合と区別)。
     #[must_use]
     pub fn shows_scale_marks(&self) -> bool {
         self.scale.is_some() && self.scale_marks
@@ -582,7 +514,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     }
 
     /// 1 本の色帯バー (dB→高さ) + peak hold 線を `content` の `[bar_x, bar_x+bar_w]` に描く。
-    /// dB→frac は `meter_frac` (scale 有 = curve / 無 = 線形) を使う。
+    /// dB→frac は `meter_frac` (scale 有 = その対応 / 無 = 線形) を使う。
     ///
     /// `overlay` が `Some` なら、塗り (= VU 等の平均値) の上に「今のピーク」を
     /// 細線で重ねる (K-System / Studio One のアウトチャンネルと同じ二重表示)。
@@ -650,7 +582,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     }
 
     /// dB 目盛り: **tick は L バーの左**、 **数字は R バーの右**、 **0dB はバーを横切る横線**。
-    /// y は `meter_frac` (curve) をバーと共有するので必ず一致する (SSoT)。 `content` は ty マッピング、
+    /// y は `meter_frac` をバーと共有するので必ず一致する (SSoT)。 `content` は ty マッピング、
     /// `clip` は外側 rect (端ラベルが vpad 領域でも見える)。
     ///
     /// (M14 Phase 123 / daw_01 #099) 高さが縮むと dB 数字が縦に重なるため、 **実ピクセル位置基準の
@@ -805,26 +737,6 @@ fn db_to_fraction(db: f32, range: (f32, f32)) -> f32 {
     ((db - lo) / (hi - lo)).clamp(0.0, 1.0)
 }
 
-/// breakpoint piecewise-linear で dB→frac。 `curve` は db 降順 (高い dB が先頭)。 範囲外は端値に clamp。
-fn curve_fraction(db: f32, curve: &[(f32, f32)]) -> f32 {
-    let Some(&(top_db, top_f)) = curve.first() else {
-        return 0.0;
-    };
-    if db >= top_db {
-        return top_f;
-    }
-    for w in curve.windows(2) {
-        let (hd, hf) = w[0];
-        let (ld, lf) = w[1];
-        if db <= hd && db >= ld {
-            let span = hd - ld;
-            let t = if span.abs() < 1e-9 { 0.0 } else { (db - ld) / span };
-            return lf + t * (hf - lf);
-        }
-    }
-    curve.last().map_or(0.0, |&(_, f)| f)
-}
-
 /// `draw_meter_scale` の縦間引き (純粋ロジック、 test 可能、 daw_01 #099)。
 ///
 /// `tys` は各 dB ラベルの実ピクセル y (`labels_db` と同順 = 上→下)、 `anchor` は常時採用する
@@ -858,11 +770,11 @@ fn greedy_thin_scale(tys: &[f32], anchor: usize, min_gap: f32) -> Vec<bool> {
     adopted
 }
 
-/// メーターの dB→frac。 `scale = Some` なら非線形カーブ、 `None` (clean bar) なら線形 `db_range`。
+/// メーターの dB→frac。 `scale = Some` ならその対応、 `None` (clean bar) なら線形 `db_range`。
 /// バー・tick・数字・0dB 線・peak すべてこの 1 関数を通すので必ず一致する (SSoT)。
 fn meter_frac(db: f32, style: &LevelMeterStyle) -> f32 {
     match style.scale {
-        Some(scale) => curve_fraction(db, scale.curve),
+        Some(scale) => scale.db_to_frac(db),
         None => db_to_fraction(db, style.db_range),
     }
 }
@@ -906,6 +818,17 @@ fn format_peak_readout(long_peak_linear: f32) -> (String, bool) {
 }
 
 #[cfg(test)]
+impl MeterScale {
+    /// テスト用: +6 〜 -60 dB を等間隔に置く。
+    pub(crate) const EVEN: Self = Self {
+        labels_db: &[6.0, 0.0, -6.0, -12.0, -24.0, -36.0, -48.0, -60.0],
+        db_to_frac: |db| ((db + 60.0) / 66.0).clamp(0.0, 1.0),
+        frac_to_db: |frac| frac.clamp(0.0, 1.0) * 66.0 - 60.0,
+        emphasize_zero: true,
+    };
+}
+
+#[cfg(test)]
 #[allow(clippy::float_cmp)]
 mod tests {
     use daw_ui_platform::PhysicalSize;
@@ -926,7 +849,7 @@ mod tests {
     /// 横メーターは上が L・下が R で、塗りの右端は同じ値の横フェーダーのつまみの中心と揃う。
     #[test]
     fn horizontal_meter_lines_up_with_the_slider_track() {
-        let scale = MeterScale::default();
+        let scale = MeterScale::EVEN;
         let style = LevelMeterStyle { scale: Some(scale), ..dark_style() };
         let track = crate::widgets::slider::slider_track(Rect { x: 10.0, y: 0.0, w: 108.0, h: 22.0 });
         let rect = Rect { y: 30.0, h: 9.0, ..track };
@@ -942,7 +865,7 @@ mod tests {
         assert_eq!(bars.len(), 2, "{bars:?}");
         assert!(bars[0].y < bars[1].y);
         for (bar, amp) in bars.iter().zip([0.5, 0.1]) {
-            assert!((bar.x + bar.w - (track.x + track.w * scale.amp_to_frac(amp))).abs() < 0.1, "{bar:?}");
+            assert!((bar.x + bar.w - (track.x + track.w * scale.db_to_frac(linear_to_db(amp)))).abs() < 0.1, "{bar:?}");
         }
     }
 
@@ -960,78 +883,6 @@ mod tests {
     fn db_to_fraction_min_max() {
         assert_eq!(db_to_fraction(-60.0, (-60.0, 6.0)), 0.0);
         assert_eq!(db_to_fraction(6.0, (-60.0, 6.0)), 1.0);
-    }
-
-    #[test]
-    fn meter_scale_default() {
-        let s = MeterScale::default();
-        assert_eq!(
-            s.labels_db,
-            &[6.0, 0.0, -6.0, -12.0, -18.0, -24.0, -30.0, -36.0, -42.0, -48.0, -54.0, -60.0]
-        );
-        assert_eq!(s.curve.first().unwrap().0, 6.0);
-        assert_eq!(s.curve.last().unwrap().0, -60.0);
-        assert!(s.emphasize_zero);
-    }
-
-    /// r.md #11: mixer fader / arrangement volume band が振幅を frac 空間で
-    /// 扱う SSoT。 amp → frac → amp が round-trip し、 unity / +6dB 上端 / 無音の
-    /// 境界が期待どおりであること。
-    #[test]
-    fn amp_frac_roundtrip_and_boundaries() {
-        let s = MeterScale::default();
-        // unity (0 dB): amp 1.0 round-trips.
-        let f_unity = s.amp_to_frac(1.0);
-        assert!((s.frac_to_amp(f_unity) - 1.0).abs() < 1e-3, "unity round-trip");
-        // +6dB 上端: amp 2.0 (= +6.02 dB) は curve 上端 (frac 1.0) に張り付く。
-        assert!(s.amp_to_frac(2.0) >= 0.999, "+6dB maps to the fader top");
-        // 無音: amp 0 → frac 0 → amp 0 (下端の特別扱い)。
-        assert_eq!(s.amp_to_frac(0.0), 0.0);
-        assert_eq!(s.frac_to_amp(0.0), 0.0);
-        // 中間 (-6dB, amp 0.5) も round-trip する。
-        let f = s.amp_to_frac(0.5);
-        assert!((s.frac_to_amp(f) - 0.5).abs() < 1e-3, "-6dB round-trip");
-    }
-
-    /// 非線形カーブは breakpoint 上で表通り、 中間は線形補間。 範囲外は端値 clamp。
-    #[test]
-    fn curve_fraction_breakpoints_and_interp() {
-        let c = DEFAULT_CURVE;
-        assert!((curve_fraction(6.0, c) - 1.00).abs() < 1e-4);
-        assert!((curve_fraction(0.0, c) - 0.89).abs() < 1e-4);
-        assert!((curve_fraction(-30.0, c) - 0.40).abs() < 1e-4);
-        assert!((curve_fraction(-60.0, c) - 0.00).abs() < 1e-4);
-        // 中間: -3dB は 0(0.89) と -6(0.79) の中点 = 0.84
-        assert!((curve_fraction(-3.0, c) - 0.84).abs() < 1e-4);
-        // 範囲外
-        assert!((curve_fraction(20.0, c) - 1.00).abs() < 1e-4);
-        assert!((curve_fraction(-200.0, c) - 0.00).abs() < 1e-4);
-        // top-weighted: 上の 6dB 間隔 (+6→0 = 0.11) > 下の 6dB 間隔 (-54→-60 = 0.07)
-        let top = curve_fraction(6.0, c) - curve_fraction(0.0, c);
-        let bot = curve_fraction(-54.0, c) - curve_fraction(-60.0, c);
-        assert!(top > bot, "top-weighted: {top} > {bot}");
-    }
-
-    /// `MeterScale::db_to_frac` / `frac_to_db` の往復と端値。
-    #[test]
-    fn meter_scale_db_to_frac_and_frac_to_db_roundtrip() {
-        let s = MeterScale::default();
-        // breakpoint 上では完全一致 (誤差 < 1e-3 dB)
-        for &(db, frac) in DEFAULT_CURVE {
-            assert!((s.db_to_frac(db) - frac).abs() < 1e-4, "db_to_frac({db}) failed");
-            assert!((s.frac_to_db(frac) - db).abs() < 1e-3, "frac_to_db({frac}) failed");
-        }
-        // 往復: 任意の中間値 db → frac → db
-        for db in [-3.0f32, -15.0, -45.0] {
-            let frac = s.db_to_frac(db);
-            let recovered = s.frac_to_db(frac);
-            assert!((recovered - db).abs() < 1e-3, "roundtrip failed at db={db}: got {recovered}");
-        }
-        // 端値 clamp
-        assert_eq!(s.db_to_frac(100.0), 1.0);
-        assert_eq!(s.db_to_frac(-200.0), 0.0);
-        assert_eq!(s.frac_to_db(2.0), 6.0);  // frac >= top_f → top_db
-        assert_eq!(s.frac_to_db(-1.0), -60.0); // frac < bot_f → bot_db
     }
 
     #[test]
@@ -1132,7 +983,7 @@ mod tests {
     fn scale_layout_tick_left_numbers_right_zero_line() {
         let mut host: UiHost<()> = UiHost::no_redraw();
         let rect = Rect { x: 0.0, y: 0.0, w: 40.0, h: 240.0 };
-        let style = LevelMeterStyle { scale: Some(MeterScale::default()), ..dark_style() };
+        let style = LevelMeterStyle { scale: Some(MeterScale::EVEN), ..dark_style() };
         let scene = run_stereo(&mut host, rect, 0.0, 0.0, style, PointerFrame::default());
         let (left_x, _bar_each, bars_right) = stereo_geom(rect);
         // tick (h=2) が L バーの左
@@ -1167,7 +1018,7 @@ mod tests {
     fn scale_labels_stay_within_rect() {
         let mut host: UiHost<()> = UiHost::no_redraw();
         let rect = Rect { x: 0.0, y: 0.0, w: 40.0, h: 240.0 };
-        let style = LevelMeterStyle { scale: Some(MeterScale::default()), ..dark_style() };
+        let style = LevelMeterStyle { scale: Some(MeterScale::EVEN), ..dark_style() };
         let scene = run_stereo(&mut host, rect, 0.0, 0.0, style, PointerFrame::default());
         for g in scene.iter_glyphs() {
             assert!(
@@ -1260,7 +1111,7 @@ mod tests {
     fn scale_scene(h: f32) -> Scene {
         let mut host: UiHost<()> = UiHost::no_redraw();
         let rect = Rect { x: 0.0, y: 0.0, w: 40.0, h };
-        let style = LevelMeterStyle { scale: Some(MeterScale::default()), ..dark_style() };
+        let style = LevelMeterStyle { scale: Some(MeterScale::EVEN), ..dark_style() };
         run_stereo(&mut host, rect, 0.0, 0.0, style, PointerFrame::default())
     }
 
@@ -1304,8 +1155,8 @@ mod tests {
 
     #[test]
     fn scale_shows_all_labels_when_tall() {
-        // 大 rect.h=400 → 全 12 ラベル (回帰)。
+        // 大 rect.h=400 → 全ラベル (回帰)。
         let scene = scale_scene(400.0);
-        assert_eq!(scene.iter_glyphs().count(), 12, "高さ十分なら全 12 ラベル");
+        assert_eq!(scene.iter_glyphs().count(), MeterScale::EVEN.labels_db.len(), "高さ十分なら全ラベル");
     }
 }

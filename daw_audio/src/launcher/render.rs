@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use common::automation::LaneReader;
 use common::model::{ClipContent, ContentId, Song};
 use common::song_index::{LaneView, SongIndex};
 
@@ -203,22 +204,22 @@ pub fn lane_value(
     phase: RowPhase,
     beat: f64,
 ) -> f64 {
-    let lane = view.lane;
-    if !lane.enabled {
-        return lane.default_value;
-    }
-    match phase {
-        RowPhase::Arranger => {
-            common::automation::lane_value_in_clip(lane, view.arrangement_clip(beat), clip_contents, beat)
-        }
-        RowPhase::Silent => lane.default_value,
-        RowPhase::Cell { clip_id, .. } => {
-            let Some(eff) = phase.effective_beat(beat) else {
-                return lane.default_value;
-            };
-            cell_value(view, clip_contents, clip_id, eff)
-        }
-    }
+    read_lane(&mut LaneReader::new(view.lane, clip_contents), view, phase, beat)
+}
+
+/// [`lane_value`] を buffer の中で続けて引く形。`reader` は `view` のレーンのもの (呼ぶ側が buffer ごとに作る)。
+#[inline]
+pub fn read_lane(reader: &mut LaneReader<'_>, view: LaneView<'_>, phase: RowPhase, beat: f64) -> f64 {
+    let (clip, beat) = match phase {
+        RowPhase::Arranger => (view.arrangement_clip(beat), beat),
+        RowPhase::Silent => (None, beat),
+        // セルは、行の実効拍で引く。
+        RowPhase::Cell { clip_id, .. } => match phase.effective_beat(beat) {
+            Some(eff) => (view.cell(clip_id).map(|c| &c.clip).filter(|c| c.covers(eff)), eff),
+            None => (None, beat),
+        },
+    };
+    reader.value(clip, beat)
 }
 
 /// 1 buffer の `frame` 番目に効いている供給元 (切り替えの前後で分かれる)。
@@ -272,32 +273,6 @@ pub fn row_transport(
         silent: 0,
         _pad: [0; 3],
     }
-}
-
-/// セル 1 つを実効拍で評価する。窓の外はレーン既定値。
-fn cell_value(
-    view: LaneView<'_>,
-    clip_contents: &HashMap<ContentId, ClipContent>,
-    clip_id: u32,
-    eff: f64,
-) -> f64 {
-    let lane = view.lane;
-    let Some(cell) = view.cell(clip_id) else {
-        return lane.default_value;
-    };
-    let clip = &cell.clip;
-    if clip.length_beats <= 0.0 || eff < clip.start_beat || eff >= clip.start_beat + clip.length_beats
-    {
-        return lane.default_value;
-    }
-    let Some(ClipContent::Automation(auto)) = clip_contents.get(&clip.content_id) else {
-        return lane.default_value;
-    };
-    if auto.points.is_empty() {
-        return lane.default_value;
-    }
-    // r.md #44: カーブ上の位置は clip 開始ではなく **content 原点**基準。
-    common::automation::evaluate_clip(auto, clip.song_to_content_beat(eff))
 }
 
 fn beats_per_frame(current_bpm: f32, sample_rate: u32) -> f64 {
@@ -870,7 +845,7 @@ mod tests {
             }),
         );
         let mut lane = AutomationLane::new(
-            AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume),
+            AutomationTarget::TrackBuiltin(TrackBuiltinParam::Pan),
             0.42,
         );
         lane.id = 1;

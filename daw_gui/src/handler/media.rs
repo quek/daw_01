@@ -951,10 +951,7 @@ fn install_song_tempo_lane(
     content_end_beat: f64,
     bar_beats: f64,
 ) -> f64 {
-    use common::model::{
-        AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint,
-        AutomationTarget,
-    };
+    use common::model::{AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationTarget};
     let Some(&(first_beat, first_bpm)) = tempo.first() else {
         return 0.0;
     };
@@ -964,23 +961,11 @@ fn install_song_tempo_lane(
     let last_point_beat = origin_beat + tempo.last().map_or(first_beat, |&(b, _)| b);
     let bar = bar_beats.max(1e-6);
     let end_beat = (origin_beat + content_end_beat).max(last_point_beat + bar);
-    let points: Vec<AutomationPoint> = tempo
+    let points = tempo
         .iter()
-        .enumerate()
-        .map(|(i, &(beat, bpm))| AutomationPoint {
-            id: i as u32 + 1,
-            time_beat: (origin_beat + beat - start_beat).max(0.0),
-            value: f64::from(bpm),
-            curve: AutomationCurve::Hold,
-        })
-        .collect();
-    let content_id = song.alloc_content(
-        ClipContent::Automation(AutomationContent {
-            next_point_id: points.len() as u32 + 1,
-            points,
-        }),
-        String::new(),
-    );
+        .map(|&(beat, bpm)| ((origin_beat + beat - start_beat).max(0.0), f64::from(bpm), AutomationCurve::Hold));
+    let content = ClipContent::Automation(AutomationContent::from_points(points));
+    let content_id = song.alloc_content(content, "Tempo".to_string());
     // 既に SongTempo lane があればそこへ clip を足す (lane は target ごとに 1 本)。
     let lane = if let Some(idx) = song
         .song_lanes
@@ -998,15 +983,11 @@ fn install_song_tempo_lane(
     // clip の外 (= 取り込み位置より前) で使われる値。新規 lane / 再利用 lane で
     // 挙動が割れないよう、どちらでも曲頭 BPM に揃える。
     lane.default_value = f64::from(first_bpm);
-    let clip_id = lane.alloc_clip_id();
-    lane.clips.push(AutomationClip {
-        id: clip_id,
-        name: "Tempo".to_string(),
+    lane.place_clip(AutomationClip {
         start_beat,
         length_beats: (end_beat - start_beat).max(bar),
         content_id,
-        content_offset_beats: 0.0,
-        color: None,
+        ..AutomationClip::default()
     });
     end_beat
 }

@@ -10,7 +10,8 @@
 //!
 //! 操作 binding (Phase 64a confirmed by daw_01 #034):
 //! - press + 縦横 drag (合成 >= 4px) → scrub 開始 (`dragging = true`、 per-frame `on_change(new)`)。
-//!   右 / 上で増加、 左 / 下で減少 (両軸の符号付き移動量を加算、 daw_01 #108、 画面端でも横で操作可)
+//!   右 / 上で増加、 左 / 下で減少 (両軸の符号付き移動量を加算、 daw_01 #108、 画面端でも横で操作可)。
+//!   遊びの 4px は値に入れない (動き始めに値が跳ばない)
 //! - Ctrl + drag → sensitivity × 0.1 (fine、 knob/fader と同 idiom)
 //! - dblclick (300ms / 5px 以内) → `default_value` リセット + `on_change(default)`
 //! - press → 4px 未満で release → text input mode (`editing_text = true`)、 内部 `text_input_at_focused`
@@ -55,6 +56,7 @@ pub enum ScrubableNumberFormat {
     ///
     /// 「0 = 無効」 を下端に持つ欄 (左へ回し切ると OFF になるフィルタ周波数など) のための書式。
     /// 数値の `"0"` のままだと「0 Hz で効いている」 のか「効いていない」 のかが読めない。
+    /// 0 は対数の目盛に載らないので、[`ScrubCurve::Log`] の欄では左へ引き切ったときに 0 になる。
     /// 入力は `zero` ラベル (前後空白を除き ASCII 大文字小文字を無視) を 0 として受け、 それ以外は
     /// 素の数字。 ラベル文字列は caller が渡す (UI ライブラリは何が OFF なのかを知らない)。
     SignificantZeroLabeled {
@@ -124,7 +126,7 @@ impl ScrubableNumberFormat {
     }
 
     /// 書式がラベルで名指しする値 ([`Self::SignificantZeroLabeled`] の 0)。 drag の range
-    /// ([`ScrubableNumberStyle::range`]) の外に置かれる値 (左へ回し切ると OFF の欄の 0) でも、
+    /// ([`ScrubableNumberStyle::range`]) の外に置かれる値 (左へ引き切ると OFF の欄の 0) でも、
     /// 欄が表示する表記そのものなので、 打って確定したらそのまま受ける (range へ clamp しない)。
     #[must_use]
     pub fn labeled_value(self) -> Option<f64> {
@@ -838,8 +840,14 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             }
 
             // drag 距離計測 (= drag_anchor が Some の間、 縦横合成 hypot(dx, dy) の最大値を保持)。
-            if let (Some(anchor), Some((px, py))) = (state.drag_anchor, pointer.pos) {
-                let dist = (px - anchor.pointer_x).hypot(py - anchor.pointer_y);
+            if let (Some(anchor), Some((px, py))) = (state.drag_anchor.as_mut(), pointer.pos) {
+                let (dx, dy) = (px - anchor.pointer_x, py - anchor.pointer_y);
+                let dist = dx.hypot(dy);
+                if state.drag_distance < DRAG_THRESHOLD_PX && dist >= DRAG_THRESHOLD_PX {
+                    // 遊びのぶん基準を寄せて、値を今の所から動かし始める (`value_drag` と同じ)。
+                    anchor.pointer_x += dx / dist * DRAG_THRESHOLD_PX;
+                    anchor.pointer_y += dy / dist * DRAG_THRESHOLD_PX;
+                }
                 if dist > state.drag_distance {
                     state.drag_distance = dist;
                 }
@@ -888,12 +896,12 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let displayed_value = if reset_fired {
             default_value
         } else if let Some((anchor, px, py)) = release_anchor.filter(|(a, ..)| !a.depth_drag) {
-            settle(clamp_opt(base_from_drag(anchor, px, py, style.sensitivity, log_map), style.range))
+            settle(base_from_drag(anchor, px, py, style, format, log_map))
         } else if let (Some(anchor), Some((px, py))) = (drag_anchor, pointer.pos)
             && !anchor.depth_drag
             && drag_distance >= DRAG_THRESHOLD_PX
         {
-            settle(clamp_opt(base_from_drag(anchor, px, py, style.sensitivity, log_map), style.range))
+            settle(base_from_drag(anchor, px, py, style, format, log_map))
         } else {
             value
         };
@@ -1185,24 +1193,32 @@ fn raw_drag_value(anchor: DragAnchor, px: f32, py: f32, sensitivity: f32) -> f64
     anchor.value + f64::from(delta_px) * f64::from(sensitivity) * f64::from(scale)
 }
 
-/// base scrub の drag 値を **カーブ込み** で出す。
+/// base scrub の drag 値を **カーブ込み** で、`style.range` に収めて出す。
 ///
 /// `log_map` が `None` (= [`ScrubCurve::Linear`]、 または対数化できない range) なら
-/// [`raw_drag_value`] そのもの — 既存の欄は 1bit も変わらない。 `Some` なら anchor 値を
+/// [`raw_drag_value`] そのもの。 `Some` なら anchor 値を
 /// 正規化領域へ写し、 そこで [`raw_drag_value`] と同じ px 合成 / Ctrl fine を効かせてから
 /// plain へ戻す。 よって **軸合成 (#108) と Ctrl fine は両カーブで完全に共通**。
+///
+/// 0 をラベルで名指しする対数の欄は、下端まで引き切ると 0 になる
+/// ([`ScrubableNumberFormat::SignificantZeroLabeled`])。
 fn base_from_drag(
     anchor: DragAnchor,
     px: f32,
     py: f32,
-    sensitivity: f32,
+    style: &ScrubableNumberStyle,
+    format: ScrubableNumberFormat,
     log_map: Option<LogMap>,
 ) -> f64 {
     let Some(map) = log_map else {
-        return raw_drag_value(anchor, px, py, sensitivity);
+        return clamp_opt(raw_drag_value(anchor, px, py, style.sensitivity), style.range);
     };
     let norm_anchor = DragAnchor { value: map.to_norm(anchor.value), ..anchor };
-    map.to_plain(raw_drag_value(norm_anchor, px, py, sensitivity))
+    let norm = raw_drag_value(norm_anchor, px, py, style.sensitivity);
+    if norm <= 0.0 && format.labeled_value() == Some(0.0) {
+        return 0.0;
+    }
+    clamp_opt(map.to_plain(norm), style.range)
 }
 
 /// depth scrub の drag 値 (plain 単位の符号付き到達量) を **カーブ込み** で出す。
@@ -1357,6 +1373,9 @@ mod tests {
     use crate::FrameInput;
     use crate::input::PointerFrame;
     use crate::ui::UiHost;
+
+    /// 値が動き始めるまでの遊び。
+    const SLOP: f32 = DRAG_THRESHOLD_PX;
 
     struct BpmModel {
         bpm: f64,
@@ -1726,11 +1745,19 @@ mod tests {
             None,
         );
         for e in edits { e.apply(&mut model); }
+        // 遊びを越えた所では、まだ動き始めの値 (遊びのぶんを足して跳ばない)。
+        let start = hold_at((center.0, center.1 - SLOP - 0.1), false);
+        let edits = run_frame(
+            &mut host, &model, rect, 120.0, 120.0,
+            ScrubableNumberFormat::Decimal(1), &style, start, None,
+        );
+        for e in edits { e.apply(&mut model); }
+        assert!((model.bpm - 120.05).abs() < 1e-4, "動き始めは 0.1px ぶん (got {})", model.bpm);
         // drag up 20px (dy = -20) → expected 120 + (-(-20)) * 0.5 = 120 + 10 = 130
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0, center.1 - 20.0), false),
+            hold_at((center.0, center.1 - SLOP - 20.0), false),
             None,
         );
         for e in edits { e.apply(&mut model); }
@@ -1757,7 +1784,7 @@ mod tests {
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0, center.1 - 20.0), true),
+            hold_at((center.0, center.1 - SLOP - 20.0), true),
             None,
         );
         for e in edits { e.apply(&mut model); }
@@ -1917,7 +1944,7 @@ mod tests {
         run_frame_scene(
             &mut host, &model, rect, 120.0, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0, center.1 - 20.0), false), Some("—"), &mut scene,
+            hold_at((center.0, center.1 - SLOP - 20.0), false), Some("—"), &mut scene,
         );
         let t = glyph_texts(&scene);
         assert!(!t.iter().any(|s| s == "—"), "drag 中は placeholder 抑制 (got {t:?})");
@@ -2104,7 +2131,7 @@ mod tests {
         // drag up 20px → depth = 0 + 20 * 0.5 = 10。 bpm は不変。
         let (edits, resp) = run_mod_frame(
             &mut host, &model, rect, &style,
-            hold_at((center.0, center.1 - 20.0), false), true, &[], None, &mut Scene::new(),
+            hold_at((center.0, center.1 - SLOP - 20.0), false), true, &[], None, &mut Scene::new(),
         );
         for e in edits { e.apply(&mut model); }
 
@@ -2128,7 +2155,7 @@ mod tests {
         for e in edits { e.apply(&mut model); }
         let (edits, resp) = run_mod_frame(
             &mut host, &model, rect, &style,
-            hold_at((center.0, center.1 - 10.0), false), false, &[], None, &mut Scene::new(),
+            hold_at((center.0, center.1 - SLOP - 10.0), false), false, &[], None, &mut Scene::new(),
         );
         for e in edits { e.apply(&mut model); }
 
@@ -2251,7 +2278,7 @@ mod tests {
         for e in edits { e.apply(&mut model); }
         let (edits, _) = run_mod_frame(
             &mut host, &model, rect, &style,
-            hold_at((center.0, center.1 - 20.0), false), true, &[], None, &mut Scene::new(),
+            hold_at((center.0, center.1 - SLOP - 20.0), false), true, &[], None, &mut Scene::new(),
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.depth - 10.0).abs() < 1e-5, "hold で depth 10 (got {})", model.depth);
@@ -2259,7 +2286,7 @@ mod tests {
         // release は press 位置より更に上 (-30px) で離す → 最終 depth 15 が release frame で確定。
         let (edits, _) = run_mod_frame(
             &mut host, &model, rect, &style,
-            release_at((center.0, center.1 - 30.0)), true, &[], None, &mut Scene::new(),
+            release_at((center.0, center.1 - SLOP - 30.0)), true, &[], None, &mut Scene::new(),
         );
         for e in edits { e.apply(&mut model); }
         assert!(
@@ -2304,7 +2331,7 @@ mod tests {
 
         for e in run(&mut host, &model, press_at(center, false)) { e.apply(&mut model); }
         // drag up 10px × depth_sensitivity 2.0 = 20 (style.sensitivity 0.5 なら 5)。
-        for e in run(&mut host, &model, hold_at((center.0, center.1 - 10.0), false)) { e.apply(&mut model); }
+        for e in run(&mut host, &model, hold_at((center.0, center.1 - SLOP - 10.0), false)) { e.apply(&mut model); }
         assert!((model.depth - 20.0).abs() < 1e-5, "depth_sensitivity 2.0 で +20 (got {})", model.depth);
     }
 
@@ -2376,7 +2403,7 @@ mod tests {
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0 + 20.0, center.1), false), None,
+            hold_at((center.0 + SLOP + 20.0, center.1), false), None,
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.bpm - 130.0).abs() < 1e-5, "横右 20px × 0.5 = +10 (got {})", model.bpm);
@@ -2400,7 +2427,7 @@ mod tests {
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0 - 20.0, center.1), false), None,
+            hold_at((center.0 - SLOP - 20.0, center.1), false), None,
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.bpm - 110.0).abs() < 1e-5, "横左 20px × 0.5 = -10 (got {})", model.bpm);
@@ -2414,6 +2441,7 @@ mod tests {
         let rect = rect_default();
         let style = ScrubableNumberStyle { sensitivity: 0.5, ..ScrubableNumberStyle::from_palette(&Palette::dark()) };
         let center = (40.0_f32, 14.0_f32);
+        let slop = SLOP * std::f32::consts::FRAC_1_SQRT_2;
 
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
@@ -2424,7 +2452,7 @@ mod tests {
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0 + 10.0, center.1 - 10.0), false), None,
+            hold_at((center.0 + slop + 10.0, center.1 - slop - 10.0), false), None,
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.bpm - 130.0).abs() < 1e-5, "斜め右上 (10,10) 加算 = +10 (got {})", model.bpm);
@@ -2448,7 +2476,7 @@ mod tests {
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0, center.1 - 20.0), false), None,
+            hold_at((center.0, center.1 - SLOP - 20.0), false), None,
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.bpm - 130.0).abs() < 1e-5, "純縦 20px = +10 で回帰なし (got {})", model.bpm);
@@ -2469,7 +2497,7 @@ mod tests {
         // drag right 20px (dx=+20) → depth 0 + 20*0.5 = 10
         let (edits, resp) = run_mod_frame(
             &mut host, &model, rect, &style,
-            hold_at((center.0 + 20.0, center.1), false), true, &[], None, &mut Scene::new(),
+            hold_at((center.0 + SLOP + 20.0, center.1), false), true, &[], None, &mut Scene::new(),
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.depth - 10.0).abs() < 1e-5, "横右 depth scrub +10 (got {})", model.depth);
@@ -2494,7 +2522,7 @@ mod tests {
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0, center.1 + 20.0), false), None,
+            hold_at((center.0, center.1 + SLOP + 20.0), false), None,
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.bpm - 110.0).abs() < 1e-5, "縦下 20px = -10 (got {})", model.bpm);
@@ -2508,6 +2536,7 @@ mod tests {
         let rect = rect_default();
         let style = ScrubableNumberStyle { sensitivity: 0.5, ..ScrubableNumberStyle::from_palette(&Palette::dark()) };
         let center = (40.0_f32, 14.0_f32);
+        let slop = SLOP * std::f32::consts::FRAC_1_SQRT_2;
 
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
@@ -2518,7 +2547,7 @@ mod tests {
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0 - 10.0, center.1 + 10.0), false), None,
+            hold_at((center.0 - slop - 10.0, center.1 + slop + 10.0), false), None,
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.bpm - 110.0).abs() < 1e-5, "左下 (-10,-10) 加算 = -10 (got {})", model.bpm);
@@ -2566,7 +2595,7 @@ mod tests {
         let edits = run_frame(
             &mut host, &model, rect, model.bpm, 120.0,
             ScrubableNumberFormat::Decimal(1), &style,
-            hold_at((center.0 + 20.0, center.1), true), None,
+            hold_at((center.0 + SLOP + 20.0, center.1), true), None,
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.bpm - 121.0).abs() < 1e-5, "Ctrl 横右 = +1.0 (got {})", model.bpm);
@@ -2587,7 +2616,7 @@ mod tests {
         // drag right 20px Ctrl → depth 0 + 20 * 0.5 * 0.1 = 1.0
         let (edits, _) = run_mod_frame(
             &mut host, &model, rect, &style,
-            hold_at((center.0 + 20.0, center.1), true), true, &[], None, &mut Scene::new(),
+            hold_at((center.0 + SLOP + 20.0, center.1), true), true, &[], None, &mut Scene::new(),
         );
         for e in edits { e.apply(&mut model); }
         assert!((model.depth - 1.0).abs() < 1e-5, "Ctrl 横右 depth = +1.0 (got {})", model.depth);
@@ -2622,7 +2651,7 @@ mod tests {
         for e in run_frame(
             &mut host, &model, rect, 0.001, 1.0,
             ScrubableNumberFormat::Significant { digits: 3 }, &style,
-            hold_at((center.0, center.1 - 125.0), false), None,
+            hold_at((center.0, center.1 - SLOP - 125.0), false), None,
         ) { e.apply(&mut model); }
         let geo = (0.001_f64 * 128.0).sqrt();
         assert!(
@@ -2635,13 +2664,46 @@ mod tests {
         for e in run_frame(
             &mut host, &model, rect, 0.001, 1.0,
             ScrubableNumberFormat::Significant { digits: 3 }, &style,
-            hold_at((center.0, center.1 - 250.0), false), None,
+            hold_at((center.0, center.1 - SLOP - 250.0), false), None,
         ) { e.apply(&mut model); }
         assert!(
             (model.bpm - 128.0).abs() < 1e-6,
             "250px で range 上端 128 に届く (got {})",
             model.bpm
         );
+    }
+
+    /// 0 をラベルで名指しする対数の欄は、左へ引き切ると 0 になり、0 から右へ引けば目盛の下端から動き出す。
+    /// 0 をさらに左へ引いても何も書かない。
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn dragging_a_log_field_to_its_end_reaches_the_labeled_zero() {
+        let style = ScrubableNumberStyle {
+            sensitivity: 0.004,
+            range: Some((1.0, 100.0)),
+            curve: ScrubCurve::Log,
+            ..ScrubableNumberStyle::from_palette(&Palette::dark())
+        };
+        let drag = |from: f64, dx: f32, format: ScrubableNumberFormat| {
+            let mut host: UiHost<BpmModel> = UiHost::no_redraw();
+            let mut model = BpmModel { bpm: from };
+            let mut edits = 0;
+            let (x, y) = (40.0_f32, 14.0_f32);
+            for pointer in [press_at((x, y), false), hold_at((x + dx, y), false), release_at((x + dx, y))] {
+                let value = model.bpm;
+                for e in run_frame(&mut host, &model, rect_default(), value, 0.0, format, &style, pointer, None) {
+                    e.apply(&mut model);
+                    edits += 1;
+                }
+            }
+            (model.bpm, edits)
+        };
+        let off = ScrubableNumberFormat::SignificantZeroLabeled { digits: 3, zero: "OFF" };
+        assert_eq!(drag(10.0, -300.0, off).0, 0.0);
+        assert_eq!(drag(0.0, -300.0, off), (0.0, 0), "0 のまま");
+        let up = drag(0.0, SLOP + 125.0, off).0;
+        assert!((up - 10.0).abs() < 1e-3, "半分で幾何平均: {up}");
+        assert_eq!(drag(10.0, -300.0, ScrubableNumberFormat::Significant { digits: 3 }).0, 1.0, "名指ししない欄は下端で止まる");
     }
 
     /// `unit` は数値の後ろに **別 run** で出る。 text input モードでは出ない (編集中の

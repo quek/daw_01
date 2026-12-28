@@ -42,8 +42,8 @@ pub(super) fn dispatch(
     let track_row_bottom = row_top + row_h_eff;
     if py < track_row_bottom {
         track_row(ui, f, hit, claim, actions, t, row_top);
-    } else if !t.automation_lanes_collapsed && !t.automation_lanes.is_empty() {
-        lane_header(f, hit, actions, t, track_row_bottom);
+    } else {
+        lane_header(f, hit, actions);
     }
 }
 
@@ -140,49 +140,17 @@ fn track_row(
 
 /// === lane header press (Phase 63n-2) ===
 ///
-/// lane 群を上から積んで cursor py が当たる lane を見つけ、 button rect を判定する。
-/// invisible lane は積まない。
+/// 見出しの ✕ だけを見る (default 値の欄は caller が重ねる `scrubable_number_at` が直接受ける)。
 ///
 /// `ui` を受け取らない: このフェーズは session を 1 つも起動せず (= `claim` も立てない)、
 /// `Edit` は `actions.lane_button` に貯めて `press::dispatch` が発行する。
-fn lane_header(
-    f: &ArrangementFrame<'_>,
-    hit: &PressHit,
-    actions: &mut PressActions,
-    t: &ArrangementTrack,
-    track_row_bottom: f32,
-) {
-    let (px, py) = (hit.px, hit.py);
-    let style = f.style;
-    let header_indent = f32::from(t.depth) * style.indent_px;
-    let mut lane_y = track_row_bottom;
-    for lane in &t.automation_lanes {
-        if !lane.visible {
-            continue;
-        }
-        let lh = f32::from(lane.height_px);
-        if py >= lane_y && py < lane_y + lh {
-            let lane_key = AutomationLaneKey { track: t.id, lane: lane.id };
-            let header_rect = Rect {
-                x: f.header_pane.x + header_indent,
-                y: lane_y,
-                w: (f.header_pane.w - header_indent).max(2.0),
-                h: lh,
-            };
-            // default value フィールドの press は caller の
-            // scrubable_number_at overlay が直接処理する (widget 内 band drag は廃止)。
-            if let Some(layout) = automation_lane_header_layout(header_rect, style)
-                && layout.delete_icon_rect.contains(px, py)
-            {
-                actions.lane_button = Some(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::DeleteLane {
-                        track_id: lane_key.track,
-                        lane_id: lane_key.lane,
-                    });
-                }));
-            }
-            break;
-        }
-        lane_y += lh;
+fn lane_header(f: &ArrangementFrame<'_>, hit: &PressHit, actions: &mut PressActions) {
+    let Some(body) = LaneLayout::of(f).at_y(hit.py) else { return };
+    let Some(layout) = automation_lane_header_layout(body.header, f.style) else { return };
+    if layout.delete_icon_rect.contains(hit.px, hit.py) {
+        let AutomationLaneKey { track, lane } = body.key();
+        actions.lane_button = Some(Edit::mutate(move |app: &mut AppData| {
+            app.handle_event(AppEvent::DeleteLane { track_id: track, lane_id: lane });
+        }));
     }
 }

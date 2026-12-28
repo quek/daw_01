@@ -59,8 +59,8 @@ fn mod_editor_style(theme: &crate::theme::Theme) -> MsegEditorStyle {
         // node の hover (淡黄) / drag (珊瑚) は curve エディタ固有の操作中アフォーダンス。
         node_hover_color: theme.daw.node_hover,
         node_drag_color: theme.daw.node_drag,
-        // tension は line_color と同 hue の半透明版なので curve 由来で揃える。
-        tension_color: theme.core.curve.with_alpha(0.7),
+        // 曲げの手がかりは線の上に乗るので、線と同じ色の半透明版で揃える。
+        bend_color: theme.core.curve.with_alpha(0.7),
         // ライブカーソルは transport の再生位置そのものなので playhead と同色。
         cursor_color: theme.daw.playhead.with_alpha(0.85),
         ..MsegEditorStyle::from_palette(&theme.core)

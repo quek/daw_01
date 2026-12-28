@@ -6,17 +6,15 @@
 //!
 //! LFO の位相は再生中は曲の位置から決まり (どこから再生しても、書き出しても同じ)、停止中は自分で進み続ける。
 
-use common::dsp::auto_filter::{Core, Design, FORMANTS, Topology, lfo_value};
+use common::dsp::auto_filter::{Core, Design, FORMANTS, Topology, lfo_value, processing_rate};
 use common::dsp::{Biquad, BiquadState, db_to_amp, finite_or_zero, smoothing_coeff};
 use common::model::{
     AutoFilterParam, AutoFilterSettings, FilterKind, LfoQuantize, NativeParamId, NativeParams, ScFilterKind,
 };
 
 use super::ring::Ring;
-use super::{NativeBlock, block_len, sc_sample};
+use super::{CONTROL, NativeBlock, block_len, sc_sample};
 
-/// 係数を作り直す間隔 (サンプル)。
-const CONTROL: usize = 16;
 /// 値の動きを均す時定数 (ms)。
 const SMOOTH_MS: f32 = 5.0;
 /// 滑らかに追う値 (段差がそのまま音の段差になるもの)。
@@ -474,8 +472,7 @@ impl AutoFilterState {
         let mut i = 0;
         while i < n {
             if self.left == 0 {
-                let main = at.main.and_then(|m| m.get(i)).copied();
-                self.control(s, main, sample_rate, bpm, at.seed);
+                self.control(s, sample_rate, bpm, at.seed);
                 self.left = CONTROL;
             }
             let end = (i + self.left).min(n);
@@ -537,7 +534,7 @@ impl AutoFilterState {
     }
 
     /// 曲の位置を buffer の頭に合わせる。
-    fn locate(&mut self, s: &AutoFilterSettings, at: &super::BlockAt<'_>, sample_rate: f32, bpm: f64) {
+    fn locate(&mut self, s: &AutoFilterSettings, at: &super::BlockAt, sample_rate: f32, bpm: f64) {
         let jumped = at.playing && (!self.clock.playing || at.first_sample != self.clock.next_sample);
         self.clock.playing = at.playing;
         if !at.playing {
@@ -599,16 +596,12 @@ impl AutoFilterState {
     }
 
     /// [`CONTROL`] サンプルごとに: 値を均し、LFO とエンベロープを進め、次の区切りまでの係数の傾きを決める。
-    fn control(&mut self, s: &AutoFilterSettings, main: Option<f32>, sample_rate: f32, bpm: f64, seed: u64) {
-        let mut wanted = NativeParams::AutoFilter(*s);
-        if let Some(v) = main {
-            wanted.set(NativeParamId::AutoFilter(s.kind.main_param()), v);
-        }
-        let s = self.smooth(&wanted, sample_rate);
+    fn control(&mut self, s: &AutoFilterSettings, sample_rate: f32, bpm: f64, seed: u64) {
+        let s = self.smooth(&NativeParams::AutoFilter(*s), sample_rate);
         self.sc_mix = s.sc_mix_pct * 0.01;
         self.motion = self.advance_motion(&s, sample_rate, bpm, seed);
 
-        let rate = if self.hi_quality { sample_rate * 2.0 } else { sample_rate };
+        let rate = processing_rate(self.hi_quality, sample_rate);
         // 値が前の区切りと同じなら、係数はもう着いている。
         let key = (s, self.motion, rate);
         if self.built == Some(key) && !self.ducking {

@@ -504,7 +504,7 @@ Reverb の変調 APF も同じ関数を使う（§5.6）。
 
 - `section_label(.., right)` — 小見出し + 右寄せの補助表示 + 罫線。Delay の「実効 ms」がこの `right`。
 - `param_switch(..)` — `ParamRange::Toggle` の住所を反転するボタン (`Sync` / `Link` / `Frz`)。
-- `selector(..)` — `ParamRange::Stepped` の住所を次の段へ送るボタン (`Pat` / `Mode` / `Drv`)。
+- `selector(..)` — 段の番号 (`ParamRange::steps`) の住所を次の段へ送るボタン (`Pat` / `Mode` / `Drv`)。
   表示は `step_labels()` の段ラベル。
 
 3 つとも `DeviceEvent::NativeEdit { edit: NativeEdit::param(..) }` を出すだけなので、

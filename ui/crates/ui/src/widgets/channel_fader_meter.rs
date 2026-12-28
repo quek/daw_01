@@ -211,7 +211,7 @@ mod tests {
     /// テーマ従属の色を隠れたグローバルから引くとライトテーマに追従しないため)。
     fn style() -> LevelMeterStyle {
         LevelMeterStyle {
-            scale: Some(MeterScale::default()),
+            scale: Some(MeterScale::EVEN),
             peak_readout: true,
             ..LevelMeterStyle::from_palette(&Palette::dark())
         }
@@ -319,7 +319,7 @@ mod tests {
             host.set_palette(std::sync::Arc::new(palette.clone()));
             let model = Vol { db: -12.3 };
             let style = LevelMeterStyle {
-                scale: Some(MeterScale::default()),
+                scale: Some(MeterScale::EVEN),
                 peak_readout: true,
                 ..LevelMeterStyle::from_palette(&palette)
             };
@@ -365,7 +365,7 @@ mod tests {
         let (scene, _) = run(&mut host, &model, PointerFrame::default(), 0.0, 0.0);
 
         let rect = group_rect();
-        let scale = MeterScale::default();
+        let scale = MeterScale::EVEN;
         let region = meter_content_region(rect, true, true);
         // 共有写像 y(frac) = region.y + region.h*(1-frac)、 frac = db_to_frac(0)。
         let expected_y = region.y + region.h * (1.0 - scale.db_to_frac(0.0));
@@ -408,7 +408,7 @@ mod tests {
         let mut model = Vol { db: 0.0 };
         let rect = group_rect();
         let region = meter_content_region(rect, true, true);
-        let scale = MeterScale::default();
+        let scale = MeterScale::EVEN;
         // 0dB の thumb 中心 (fader 列中央 x = col.x + col.w/2)。
         let thumb_x = rect.x + FADER_W * 0.5;
         let thumb_y = region.y + region.h * (1.0 - scale.db_to_frac(0.0));
@@ -436,7 +436,7 @@ mod tests {
         let mut model = Vol { db: 0.0 };
         let rect = group_rect();
         let region = meter_content_region(rect, true, true);
-        let scale = MeterScale::default();
+        let scale = MeterScale::EVEN;
         let thumb_y = region.y + region.h * (1.0 - scale.db_to_frac(0.0));
         // 重なり領域 x: meter_x = 0 + 18 + 2 = 20、 thumb 右端 ≈ 23 → x=21 は両方に属する。
         let overlap_x = rect.x + FADER_W + METER_GAP + 1.0;
@@ -508,7 +508,7 @@ mod tests {
         let mut model = VolMod { db: 0.0, depth: 0.0 };
         let rect = group_rect();
         let region = meter_content_region(rect, true, true);
-        let scale = MeterScale::default();
+        let scale = MeterScale::EVEN;
         let thumb_y = region.y + region.h * (1.0 - scale.db_to_frac(0.0));
         // 重なり領域 x: thumb (THUMB_W=28) が meter 列に食い込む位置 (base 版テストと同じ)。
         let overlap_x = rect.x + FADER_W + METER_GAP + 1.0;

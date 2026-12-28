@@ -10,7 +10,7 @@
 
 use crate::app_types::*;
 use crate::state::*;
-use common::model::{ClipContent, ContentId, EventFade, TimedEvent, edit_runs, run_around, run_fade, shown_indices, sorted_by_start};
+use common::model::{ClipContent, ContentId, EventFade, TimedEvent, edit_runs, fade_targets, run_around, run_fade, shown_indices, sorted_by_start};
 
 /// content から時間軸を持つ event 列を引く口 (`ClipContent::audio_events` 等)。
 pub(crate) type EventsOf<E> = fn(&ClipContent) -> Option<&[E]>;
@@ -81,16 +81,20 @@ impl AppData {
         });
     }
 
-    /// 表示用: 編集が効く片の **最初のひと続き** の先頭の event と、そのひと続きの fade (位置・長さ・両端)。
-    /// `anchor` (Audio Editor の選択の代表) があれば、それを含むひと続き。
+    /// 表示用: クリップ `clip` の編集が効く片 `targets` の **最初のひと続き** の先頭の event と、そのひと続きの fade
+    /// (位置・長さ・両端。 窓に見えている分だけ)。 `anchor` (Audio Editor の選択の代表) があれば、それを含むひと続き。
     pub(crate) fn clip_edit_anchor<E: TimedEvent>(
         &self,
-        (content_id, targets): (ContentId, Vec<usize>),
+        clip: &common::model::Clip,
+        targets: &[usize],
         events_of: EventsOf<E>,
         anchor: Option<usize>,
     ) -> Option<(&E, EventFade)> {
-        let events = events_of(self.cur.song_doc.song().clip_contents.get(&content_id)?)?;
-        let at = anchor.and_then(|a| targets.iter().position(|&i| i == a)).unwrap_or(0);
-        Some((events.get(*targets.get(at)?)?, run_fade(events, run_around(events, &targets, at))?))
+        let events = events_of(self.cur.song_doc.song().clip_contents.get(&clip.content_id)?)?;
+        let at = |list: &[usize]| anchor.and_then(|a| list.iter().position(|&i| i == a)).unwrap_or(0);
+        let window = clip.content_window();
+        let faded = fade_targets(events, targets, window);
+        let fade = run_fade(events, run_around(events, &faded, at(&faded)))?.within(window);
+        Some((events.get(*targets.get(at(targets))?)?, fade))
     }
 }

@@ -347,6 +347,7 @@ impl AppData {
 
     /// audio トラックの焼き込みキューを組んで 1 本目の render を撃つ。
     fn start_glue_bake(&mut self, sel: TimeSelection, tracks: &[u32], label: &'static str) {
+        self.settle_song_before_bake();
         let refs_by_track = self.glue_refs_by_track(&sel, false);
         let mut jobs: Vec<GlueBakeJob> = Vec::with_capacity(tracks.len());
         for &track_id in tracks {

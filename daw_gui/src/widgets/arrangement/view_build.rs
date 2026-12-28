@@ -16,10 +16,9 @@ use crate::view::snap;
 use crate::view::track_color;
 
 use super::{
-    ArrangementAutomationClip, ArrangementAutomationLane, ArrangementAutomationPoint,
-    ArrangementMasterRow, ArrangementStyle, ArrangementTrack, ArrangementView,
+    ArrangementAutomationClip, ArrangementAutomationLane, ArrangementMasterRow, ArrangementStyle, ArrangementTrack, ArrangementView,
     AutomationClipKey, AutomationPointKey, ClipThumbnail, ClipView, ClipKey,
-    ClipEventFade, SectionView, TrackKind, pixel_snapped_scroll_beat, view_len_beats,
+    ClipEventFade, SectionView, TrackKind, curve, pixel_snapped_scroll_beat, view_len_beats,
 };
 
 /// Arranger レーン上に確保する ruler の高さ (px)。draw() の RULER_H と一致。
@@ -44,6 +43,8 @@ pub(super) struct BuiltArrangement {
     pub selected_tracks: Vec<u32>,
     pub selected_automation_clips: Vec<AutomationClipKey>,
     pub selected_automation_points: Vec<AutomationPointKey>,
+    /// 値を数値で入力している点。
+    pub editing_point: Option<AutomationPointKey>,
     pub master_row: ArrangementMasterRow,
     /// r.md #87: クリップランチャー帯の 1 フレーム分のビュー。
     pub launcher: super::launcher::LauncherView,
@@ -215,7 +216,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
             automation_lanes: build_arrangement_automation_lanes(
                 t,
                 lane_build_data,
-                &|tgt| app.plugin_param_range(tgt),
+                &|tgt| app.target_scale(tgt),
                 &|tgt| labels.lane_node_label(tgt),
             ),
             row_h: app.cur.view.look.track_row_overrides.get(&t.id).copied(),
@@ -292,28 +293,14 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
     // `selected_clips` と同じく **時間範囲からの導出**で、**アレンジ側だけ**
     // (レーン行のセルは混ぜない)。 明示リスト `selection.selected_automation_clips` は
     // 常にこの部分集合 (根拠は `arrangement_selected_automation_clip_refs` の doc)。
-    let selected_automation_clips: Vec<AutomationClipKey> = app
-        .arrangement_selected_automation_clip_refs()
-        .into_iter()
-        .map(|k| AutomationClipKey { track: k.track, lane: k.lane, clip: k.clip })
-        .collect();
-
-    let selected_automation_points: Vec<AutomationPointKey> = app
-        .cur.selection
-        .selected_automation_points
-        .iter()
-        .map(|k| AutomationPointKey {
-            clip: AutomationClipKey { track: k.track_id, lane: k.lane_id, clip: k.clip_id },
-            point_idx: k.point_idx,
-        })
-        .collect();
+    let selected_automation_clips = app.arrangement_selected_automation_clip_refs();
 
     // master row: Song.song_lanes → automation lane 群。
     let master_row_lanes = build_arrangement_lanes_from_slice(
         &app.cur.song_doc.song().song_lanes,
         common::model::MASTER_TRACK_ID,
         lane_build_data,
-        &|tgt| app.plugin_param_range(tgt),
+        &|tgt| app.target_scale(tgt),
         &|tgt| labels.lane_node_label(tgt),
     );
     let master_row = ArrangementMasterRow {
@@ -362,7 +349,8 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
         time_selection: app.cur.selection.time.clone(),
         selected_tracks,
         selected_automation_clips,
-        selected_automation_points,
+        selected_automation_points: app.cur.selection.selected_automation_points.clone(),
+        editing_point: app.cur.peph.editing_automation_point,
         master_row,
         launcher,
         chord_lane_h: super::run::chord_lane::lane_h(app),
@@ -679,41 +667,17 @@ struct LaneBuildData<'a> {
 fn build_arrangement_automation_lanes(
     track: &common::model::Track,
     data: LaneBuildData<'_>,
-    range_of: &dyn Fn(&common::model::AutomationTarget) -> Option<(f64, f64)>,
+    range_of: &dyn Fn(&common::model::AutomationTarget) -> common::model::ParamRange,
     param_name_of: &dyn Fn(&common::model::AutomationTarget) -> Option<Arc<str>>,
 ) -> Vec<ArrangementAutomationLane> {
     build_arrangement_lanes_from_slice(&track.automation_lanes, track.id, data, range_of, param_name_of)
-}
-
-/// model の automation point 1 つを widget の point へ写す。
-///
-/// r.md #73: **`value_plain` と `value_norm` を同じ model 点から両方作る** —
-/// 片方から片方を再変換しないこと。`plain_to_norm_ranged` は末尾で `clamp(0, 1)` するので、
-/// 窓の外に出る値 (`GroupTransform::X` 等) は norm から復元できない。
-/// 曲線の評価 / hit-test / 逆算は `value_plain`、点 dot の y / drag の delta は `value_norm`。
-fn widget_point(
-    p: &common::model::AutomationPoint,
-    target: &common::model::AutomationTarget,
-    range: Option<(f64, f64)>,
-    content_offset_beats: f64,
-) -> ArrangementAutomationPoint {
-    ArrangementAutomationPoint {
-        // r.md #73: 曲線編集は安定 id で point を指す (アーキテクチャ不変条件 1)。
-        id: p.id,
-        // r.md #44: widget は clip の窓ローカル座標で描く
-        // (curve は content-local なので窓の offset を引く)。
-        time_beat: p.time_beat - content_offset_beats,
-        value_norm: common::automation::plain_to_norm_ranged(target, p.value, range),
-        value_plain: p.value,
-        curve: p.curve,
-    }
 }
 
 fn build_arrangement_lanes_from_slice(
     lanes: &[common::model::AutomationLane],
     track_id: u32,
     data: LaneBuildData<'_>,
-    range_of: &dyn Fn(&common::model::AutomationTarget) -> Option<(f64, f64)>,
+    range_of: &dyn Fn(&common::model::AutomationTarget) -> common::model::ParamRange,
     param_name_of: &dyn Fn(&common::model::AutomationTarget) -> Option<Arc<str>>,
 ) -> Vec<ArrangementAutomationLane> {
     let LaneBuildData {
@@ -730,21 +694,10 @@ fn build_arrangement_lanes_from_slice(
         .map(|lane| {
             let param_name = param_name_of(&lane.target);
             let display = lane_target_display(&lane.target, param_name);
-            let range = range_of(&lane.target);
-            let default_value_norm =
-                common::automation::plain_to_norm_ranged(&lane.target, lane.default_value, range);
             let clips: Vec<ArrangementAutomationClip> = lane
                 .clips
                 .iter()
                 .map(|c| {
-                    let points: Vec<ArrangementAutomationPoint> = song
-                        .clip_contents
-                        .get(&c.content_id)
-                        .and_then(|cc| cc.automation_points())
-                        .unwrap_or(&[])
-                        .iter()
-                        .map(|p| widget_point(p, &lane.target, range, c.content_offset_beats))
-                        .collect();
                     ArrangementAutomationClip {
                         id: c.id,
                         start_beat: c.start_beat,
@@ -753,7 +706,7 @@ fn build_arrangement_lanes_from_slice(
                             .get(&c.content_id)
                             .cloned()
                             .unwrap_or_else(|| Arc::from(song.content_name(c.content_id))),
-                        points,
+                        points: curve::clip_points(song, c),
                         share_group_color: if refcount_by_content
                             .get(&c.content_id)
                             .copied()
@@ -771,11 +724,7 @@ fn build_arrangement_lanes_from_slice(
                 .collect();
             ArrangementAutomationLane {
                 id: lane.id,
-                // r.md #73: 曲線を再生と同じ plain 空間で評価するために widget が持つ。
-                // `range` は上の `range_of(&lane.target)` と同じもの (= point の
-                // `value_norm` / `default_value_norm` と同じ写像を共有する)。
-                target: lane.target.clone(),
-                plugin_range: range,
+                range: range_of(&lane.target),
                 label: display.label,
                 // ユーザー上書き > 対象種別の識別色 (`track_color::effective_lane_color` と同じ規則)。
                 color: lane.color.map_or(display.color, track_color::to_renderer),
@@ -791,7 +740,7 @@ fn build_arrangement_lanes_from_slice(
                     .copied()
                     .unwrap_or(lane.height_px)
                     .clamp(lane_h_bounds.0, lane_h_bounds.1),
-                default_value_norm,
+                default_value: lane.default_value,
                 clips,
             }
         })

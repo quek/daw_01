@@ -4,6 +4,7 @@
 //! オーディオを止めてよいかの判断ではない。後者は daw_audio が持つ (再生中 /
 //! count-in / 書き出し中 / 出力が無音か、を engine だけが知っているため)。
 
+use common::meter::linear_to_norm;
 use common::protocol::AudioCommand;
 
 use crate::state::*;
@@ -20,12 +21,6 @@ pub(crate) fn quantize(v: f32, steps: f32) -> u64 {
     }
     // i64 経由で負値 (pan / 変調スカラー) も潰さずに表現する。
     ((v * steps).round() as i64) as u64
-}
-
-/// linear amplitude → メーター表示上の正規化値。-60dB 未満は 0.0 に張り付くので、
-/// 指数減衰する `track_peak_display` が有限ステップで必ず収束する。
-fn meter_norm(linear: f32) -> f32 {
-    common::meter::db_to_norm(common::meter::linear_to_db(linear))
 }
 
 impl AppData {
@@ -133,8 +128,8 @@ impl AppData {
         // トラックメーターは linear なので dB 経由で正規化してから量子化する
         // (そのまま量子化すると指数減衰が 0 に収束せず永久に描き続ける)。
         for (l, r) in &self.cur.transport.live.track_peak_display {
-            mix(quantize(meter_norm(*l), METER_STEPS));
-            mix(quantize(meter_norm(*r), METER_STEPS));
+            mix(quantize(linear_to_norm(*l), METER_STEPS));
+            mix(quantize(linear_to_norm(*r), METER_STEPS));
         }
         // 内蔵 device の GR と master Limiter の GR も動く表示なので digest に混ぜる (混ぜないと
         // コンプだけが動いている間に再描画が止まり、メーターが凍る)。0 に収束するよう表示レンジで

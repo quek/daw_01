@@ -53,6 +53,7 @@ impl AppData {
     ///
     /// 書き出し / 解析 / bounce / 焼き込みの間 (Song の凍結中) は往復も始めず、編集と同じく拒否する (`SongDoc::jump`)。
     fn request_history_jump(&mut self, jump: HistoryJump) {
+        self.end_param_recordings();
         self.sync_export_lock();
         if self.cur.song_doc.export_locked() {
             // 動かさずに拒否の status を予約するのは `SongDoc::jump` (編集の拒否と同じ 1 箇所)。

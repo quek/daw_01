@@ -16,7 +16,7 @@ use common::protocol::ProjectKey;
 
 use crate::app::{
     ArrLabelCache, ArrangeViewSnapshot,
-    ArrangeZoomAnchor, AutomationPointKeyRef, ClipKey, ColorPickerTarget, DEFAULT_NOTE_DURATION,
+    ArrangeZoomAnchor, ClipKey, ColorPickerTarget, DEFAULT_NOTE_DURATION,
     LoadedDeviceInfo, PendingStateRequest, PendingVocalSynthBounce,
     PluginParamsPanelCache, SendPickerState, TempoMapCache,
     TouchedParam, VocalSynthStatus, track_with,
@@ -488,7 +488,7 @@ pub struct ProjectEphemeral {
     /// `arrangement_view` が当該 point の rect に `text_input_at_focused`
     /// overlay を出す)。session-only / Undo・save 対象外。点をダブルクリック
     /// で `Some`、 確定 (Enter) / blur / Esc で `None`。
-    pub editing_automation_point: Option<AutomationPointKeyRef>,
+    pub editing_automation_point: Option<common::model::AutomationPointKey>,
     /// gui_01 #028 §7.3: 最後にユーザーが触った parameter。`A` キー
     /// shortcut で「対応 lane を所有 track に追加」 する source。
     /// session-only (起動 None、Undo / save 対象外)。
@@ -892,8 +892,9 @@ impl ProjectState {
                 metronome_enabled_pre_recording: None,
                 midi_learn_target: None,
                 active_param_gestures: std::collections::HashMap::new(),
-                latched_param_gestures: std::collections::HashSet::new(),
-                recording_last_beat: std::collections::HashMap::new(),
+                param_recordings: std::collections::HashMap::new(),
+                automation_step: None,
+                automation_seek: None,
                 last_sent_recording_lanes: std::collections::HashSet::new(),
                 preview_note: None,
                 nudge_audition: None,

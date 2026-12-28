@@ -76,8 +76,8 @@ fn live_effects(app: &AppData) -> TimedChain {
     if !app.ui_ephemeral.screen_fx_view {
         return TimedChain::default();
     }
-    let running = app.launcher_running_rows();
-    let rows = app.launcher_timeline(&running);
+    let scope = app.live_param_scope();
+    let rows = app.launcher_timeline(&scope);
     let mods = app.cur.transport.live.mod_plane.as_ref();
     let mut effects = resolve_master_effects(app.cur.song_doc.song(), &rows, mods);
     // 残像は曲の時間で減衰する。停止中とカウントイン中は減らず、操作した跡が画面に焼き付く。

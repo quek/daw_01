@@ -165,34 +165,30 @@ impl AppData {
         }
     }
 
-    /// Ctrl+A (automation lane): 指定 lane 内の全ポイントを
-    /// `AutomationPointKeyRef` で列挙する。 lane.clips の各 clip の content
-    /// (`ClipContent::Automation`) points を走査。 master row
-    /// (`MASTER_TRACK_ID`) も `automation_lane_by_key` 経由で対応。
-    /// lane が無い / ポイントが無いなら空。
+    /// Ctrl+A (automation lane): レーンの見えている点の全部 (窓の外の点は、選ぶとドラッグの邪魔になり Delete で
+    /// 黙って消えるので入れない)。
     pub fn all_automation_points_in_lane(
         &self,
         lane: common::model::AutomationLaneKey,
-    ) -> Vec<AutomationPointKeyRef> {
-        let Some(lane_ref) = self.cur.song_doc.song().automation_lane_by_key(lane.track, lane.lane) else {
+    ) -> Vec<common::model::AutomationPointKey> {
+        let clips = self.all_automation_clips_in_lane(lane);
+        clips.into_iter().flat_map(|clip| self.visible_automation_points(clip)).collect()
+    }
+
+    /// クリップの窓の中に見えている点。
+    #[must_use]
+    pub fn visible_automation_points(
+        &self,
+        key: common::model::AutomationClipKey,
+    ) -> Vec<common::model::AutomationPointKey> {
+        let Some((clip, content)) = self.cur.song_doc.song().automation_clip(key) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        for clip in &lane_ref.clips {
-            let n = match self.cur.song_doc.song().clip_contents.get(&clip.content_id) {
-                Some(common::model::ClipContent::Automation(a)) => a.points.len(),
-                _ => 0,
-            };
-            for point_idx in 0..n as u32 {
-                out.push(AutomationPointKeyRef {
-                    track_id: lane.track,
-                    lane_id: lane.lane,
-                    clip_id: clip.id,
-                    point_idx,
-                });
-            }
-        }
-        out
+        let shown = |p: &&common::model::AutomationPoint| {
+            common::model::window_shows(p.time_beat - clip.content_offset_beats, clip.length_beats)
+        };
+        let key_of = |p: &common::model::AutomationPoint| common::model::AutomationPointKey { clip: key, point: p.id };
+        content.points.iter().filter(shown).map(key_of).collect()
     }
 
     /// Ctrl+A (automation lane / #071): 指定 lane 内の全 automation clip を
