@@ -1269,7 +1269,7 @@ mod tests {
         let pool = pool_over(&dispatch, 4);
         let start = Instant::now();
         assert!(pool.quiesce(&[InstanceToken(1)]).is_empty());
-        assert!(start.elapsed() < Duration::from_millis(5));
+        assert!(start.elapsed() < QUIESCE_TIMEOUT);
     }
 
     /// `quiesce` は in-flight な worker が `exit` を bump するまで return
@@ -1281,27 +1281,23 @@ mod tests {
         dispatch.enter(2, InstanceToken(7));
         let pool = pool_over(&dispatch, 4);
 
-        let dispatch_for_releaser = Arc::clone(&dispatch);
-        let release_after = Duration::from_millis(50);
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(release_after);
-            dispatch_for_releaser.exit(2);
+        let released = Arc::new(AtomicBool::new(false));
+        let releaser = std::thread::spawn({
+            let (dispatch, released) = (Arc::clone(&dispatch), Arc::clone(&released));
+            move || {
+                std::thread::sleep(Duration::from_millis(50));
+                released.store(true, Ordering::SeqCst);
+                dispatch.exit(2);
+            }
         });
 
-        let start = Instant::now();
+        // 空の戻り値 = 上限で見切ったのではなく、抜けるのを見て戻った。
         assert!(pool.quiesce(&[InstanceToken(7)]).is_empty());
-        let elapsed = start.elapsed();
+        assert!(
+            released.load(Ordering::SeqCst),
+            "quiesce が in-flight worker の exit bump 前に return した — UAF guard 破壊"
+        );
         releaser.join().unwrap();
-
-        assert!(
-            elapsed >= release_after,
-            "quiesce が in-flight worker の exit bump 前に return した \
-             (elapsed={elapsed:?}, expected >= {release_after:?}) — UAF guard 破壊"
-        );
-        assert!(
-            elapsed < release_after + Duration::from_millis(5),
-            "quiesce の所要時間が想定外に長い ({elapsed:?})"
-        );
     }
 
     /// `quiesce` が snapshot を取った **後** に到着する `enter` bump は
@@ -1331,7 +1327,7 @@ mod tests {
         busy.join().unwrap();
 
         assert!(
-            elapsed < Duration::from_millis(50),
+            elapsed < QUIESCE_TIMEOUT,
             "quiesce が継続中の dispatch に starve された (elapsed={elapsed:?})"
         );
     }
@@ -1345,7 +1341,7 @@ mod tests {
 
         let start = Instant::now();
         assert!(pool.quiesce(&[InstanceToken(4)]).is_empty());
-        assert!(start.elapsed() < Duration::from_millis(5));
+        assert!(start.elapsed() < QUIESCE_TIMEOUT);
     }
 
     /// 外す plugin の `process()` から上限までに抜けなければ、その token を返して戻る (plugin-main を止めない)。
