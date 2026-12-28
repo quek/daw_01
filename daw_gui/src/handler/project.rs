@@ -732,6 +732,8 @@ impl AppData {
             self.select_track(r.track_id);
         }
         self.resize_track_peak_display();
+        // 次のフレームを待たずに曲を届ける (plugin host の返事より先に。`restore_tabs_after_respawn` と同じ理由)。
+        self.flush_song_sync();
         // r.md #165: 待つもの (plugin の応答 / asset decode) が何も無ければ、ここで一覧が確定する。
         self.settle_load_report();
         // 歌詞の本文に、まだ聞いていない読み (漢字 / 助詞の「は」「へ」) があれば聞く。

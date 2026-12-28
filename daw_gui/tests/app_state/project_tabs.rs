@@ -627,6 +627,28 @@ fn sc_listen_is_resent_per_tab_after_audio_respawn_before_load_song() {
     assert!(app.cur.peph.device_scopes_sent.is_empty(), "scope の送信記憶は捨てて次のフレームで再送する");
 }
 
+/// 起こし直した engine は何も知らない: メトロノームの on を送り直し、曲は plugin host の返事 (この呼び出しの後にしか処理
+/// されない) より先に届ける。engine は初めての曲を受けると、それまでの plugin の登録と遅れの報告を捨てる。
+#[test]
+fn restarted_engine_gets_the_metronome_and_the_song_before_plugin_replies() {
+    let (mut app, mut audio_rx, _plugin_rx, _d) = support::build_app();
+    app.handle_event(AppEvent::SetMetronomeEnabled(true));
+    let a = app.pk();
+    app.handle_event(AppEvent::Tab(TabEvent::New));
+    let b = app.pk();
+    app.flush_all_song_sync();
+    let _ = drain(&mut audio_rx);
+
+    app.restore_tabs_after_respawn(common::protocol::ChildKind::Audio);
+    let sent = drain(&mut audio_rx);
+    for (key, metronome) in [(a, true), (b, false)] {
+        let on = sent.iter().any(|c| matches!(c, AudioCommand::SetMetronomeEnabled { project, enabled: true } if *project == key));
+        assert_eq!(on, metronome, "{key:?} のメトロノーム: {sent:?}");
+        let loaded = sent.iter().any(|c| matches!(c, AudioCommand::LoadSong { project, .. } if *project == key));
+        assert!(loaded, "{key:?}: 曲が後回しになっている: {sent:?}");
+    }
+}
+
 /// §5.5: 押したままタブを替えて離す。離しは押したときのタブへ届き、替えた先のタブには何も起きない。
 mod release_after_a_switch {
     use common::model::{BindingTarget, LaunchMode, LauncherLayout, MidiBindInput, MidiBinding, PanelLayout};
