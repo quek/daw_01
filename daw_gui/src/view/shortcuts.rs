@@ -160,6 +160,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // 縦断で動かす。 キーは Live と同じ。 `Ctrl+Shift+Delete` は素の Delete と同じく
     // typing 中に食わないよう typing_only。
     ShortcutDef { name: "daw.cut_time", keys: &["Ctrl+Shift+X"], category: ShortcutCategory::Edit, description: "時間をカット: 範囲の時間を全トラックから切り取って詰める (clipboard へ)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.copy_time", keys: &["Ctrl+Shift+C"], category: ShortcutCategory::Edit, description: "時間をコピー: 範囲の時間を全トラックぶん clipboard へ写す", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.paste_time", keys: &["Ctrl+Shift+V"], category: ShortcutCategory::Edit, description: "時間を貼り付け: clipboard の時間を範囲の先頭に差し込む (以降を押し出す)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.duplicate_time", keys: &["Ctrl+Shift+D"], category: ShortcutCategory::Edit, description: "時間を複製: 範囲を直後に時間ごと複製する (以降を押し出す)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.delete_time", keys: &["Ctrl+Shift+Delete"], category: ShortcutCategory::Edit, description: "時間を削除: 範囲の時間を全トラックから取り除いて詰める", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },

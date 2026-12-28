@@ -302,7 +302,7 @@ Live はビューごとに `Ctrl+J` の意味を変える — アレンジャー
 | `F2` / 色 / インスペクタ | **範囲と交差するオブジェクト全体**が対象 (範囲操作ではない) |
 
 Live の "…Time" コマンド群 (Cut/Copy/Paste/Duplicate/Delete Time / Insert Silence、§6.11) は
-**今回は入れない**。曲の尺を変える編集は Arranger セクションの機能で行う。
+**今回は入れない**。曲の尺を変える編集は Arranger セクションの機能で行う。(後で入れた: `docs/plan_time_ops.md`)
 
 ---
 

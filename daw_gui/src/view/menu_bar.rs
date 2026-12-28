@@ -245,13 +245,14 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
             m.separator();
             event_item(m, "時間をカット", "daw.cut_time", AppEvent::CutTime);
             m.item_with(daw_ui_core::MenuItemSpec {
+                label: "時間をコピー",
+                on_click: Box::new(move |ui| crate::view::clipboard_ops::copy_time(app, ui)),
+                enabled: true,
+                shortcut_hint: shortcuts::shortcut_hint("daw.copy_time"),
+            });
+            m.item_with(daw_ui_core::MenuItemSpec {
                 label: "時間を貼り付け",
-                on_click: Box::new(|ui| {
-                    // メニューからは paste 先読みが無いので、 その場で clipboard を読む。
-                    if let Some(text) = ui.read_clipboard_text() {
-                        crate::view::clipboard_ops::paste_time(ui, &text);
-                    }
-                }),
+                on_click: Box::new(crate::view::clipboard_ops::paste_time),
                 enabled: true,
                 shortcut_hint: shortcuts::shortcut_hint("daw.paste_time"),
             });

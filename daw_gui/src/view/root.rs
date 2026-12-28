@@ -833,7 +833,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         }));
     }
 
-    // トラック copy/cut の非同期結果 (plugin state 収集後) を OS clipboard へ flush。
+    // handler が積んだ写し (`UiEphemeral::pending_clipboard_write`) を OS clipboard へ flush。
     if let Some(text) = app.ui_ephemeral.pending_clipboard_write.clone() {
         ui.set_clipboard_text(text.clone());
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
@@ -858,7 +858,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
             app.delete_current_surface(is_pianoroll_active);
         }));
     }
-    clipboard_ops::dispatch_time_shortcuts(ui);
+    clipboard_ops::dispatch_time_shortcuts(app, ui);
 
     // ----- Grid snap / fit -----
     // active view 判定は上で算出した `is_pianoroll_active` を共有する

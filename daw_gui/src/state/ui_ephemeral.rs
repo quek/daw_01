@@ -101,10 +101,9 @@ pub struct UiEphemeral {
     pub voicevox_chunk_editing: bool,
     /// Global Sampler の「長さ (秒)」欄をドラッグ / 入力中か (立ち下がりで確定)。
     pub sampler_secs_editing: bool,
-    /// view 層が OS clipboard へ書く保留テキスト。トラック copy/cut は
-    /// plugin state 収集が非同期 (`on_all_states_from_child`、Ui 非保持) なので、
-    /// そこで serialize した envelope JSON をここに積み、`dispatch_shortcuts` が
-    /// 毎フレーム drain して `Ui::set_clipboard_text` する。
+    /// view 層が OS clipboard へ書く保留テキスト。`Ui` を持たない handler (plugin state の収集を待つ
+    /// トラック / デバイスの copy / cut、時間の cut) が serialize した envelope JSON をここに積み、
+    /// `dispatch_shortcuts` が毎フレーム drain して `Ui::set_clipboard_text` する。
     pub pending_clipboard_write: Option<String>,
     /// 詳細パネルが開いているか (session-only、 Esc / 再クリックで閉じる)。
     pub resource_panel_open: bool,
