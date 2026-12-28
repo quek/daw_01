@@ -17,8 +17,8 @@ pub use crate::device_addr::{
 /// インスペクタの chain list の行モデルは [`crate::chain_rows`] が持つ (同じく不変条件 9 で
 /// 切り出した)。
 pub use crate::chain_rows::{ChainEntry, ChainRow, ChainRowKind, NativeRowEntry, SidechainPort};
-/// ノート集合のピュアな編集ロジックは [`crate::note_ops`] が持つ (同じく不変条件 9 で切り出した)。
-pub(crate) use crate::note_ops::{copy_notes_into, duplicate_notes_into, remap_indices, resolve_note_overlaps};
+/// ノートの住所と、ノート集合のピュアな編集ロジックは [`crate::note_ops`] が持つ (同じく不変条件 9 で切り出した)。
+pub use crate::note_ops::NoteKey;
 /// 色編集の宛先は [`crate::color_target`] が持つ (同じく不変条件 9 で切り出した)。
 pub use crate::color_target::ColorPickerTarget;
 

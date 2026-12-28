@@ -44,7 +44,6 @@ impl AppData {
             E::MidiCaptured { at_ns, channel, pitch, velocity } => {
                 self.on_midi_captured(at_ns, channel, pitch, velocity);
             }
-            E::MidiAllNotesOff { at_ns, channel } => self.on_midi_all_notes_off(at_ns, channel),
             E::SetMidiSelection(sel) => self.set_midi_capture_selection(sel),
             E::ShiftMidiSweep(delta) => {
                 if delta.is_finite() {
@@ -271,12 +270,6 @@ impl AppData {
             self.sampler.sample_rate(),
         )
         .or(self.cur.transport.playhead_beat)
-    }
-
-    /// CC 120 (All Sound Off) / 123 (All Notes Off): そのチャンネルの押しっぱなしを閉じる。
-    pub(crate) fn on_midi_all_notes_off(&mut self, at_ns: u64, channel: u8) {
-        let beat = self.beat_at_wall_ns(at_ns);
-        self.midi_capture.all_notes_off(at_ns, channel, beat);
     }
 
     pub(crate) fn set_midi_capture_selection(&mut self, sel: Option<(u64, u64)>) {

@@ -527,138 +527,56 @@ mod preview_tests {
 
 #[cfg(test)]
 mod note_duplicate_tests {
-    use crate::app_types::{copy_notes_into, duplicate_notes_into};
+    use std::collections::HashSet;
+
+    use crate::note_ops::{copy_notes_into, duplicate_notes_over};
     use common::model::{MidiContent, Note};
 
-    fn note(start: f64, dur: f64, pitch: u8) -> Note {
-        Note {
-            id: 0,
-            start_beat: start,
-            duration_beats: dur,
-            pitch,
-            velocity: 100,
-            lyric: None,
-            muted: false,
-            probability: 100,
-        }
+    /// id は [`content`] が振る。
+    pub(super) fn note(start_beat: f64, duration_beats: f64, pitch: u8) -> Note {
+        Note { start_beat, duration_beats, pitch, velocity: 100, ..Note::default() }
     }
 
-    /// 元 note に実 id (1..=n) を振った MidiContent を作る (allocator は n+1 から)。
-    /// 複製後に元と id が衝突しないことを検証できるようにする。
-    fn content(mut notes: Vec<Note>) -> MidiContent {
-        for (i, n) in notes.iter_mut().enumerate() {
-            n.id = i as u32 + 1;
+    /// `notes` に並び順で id 1, 2, … を振った content。
+    pub(super) fn content(mut notes: Vec<Note>) -> MidiContent {
+        for (n, id) in notes.iter_mut().zip(1..) {
+            n.id = id;
         }
         let next_note_id = notes.len() as u32 + 1;
         MidiContent { notes, next_note_id, ..Default::default() }
     }
 
-    /// 複製 index 群 `new` の note id が全て非 0 かつ互いに / 元 (先頭 base 件) と
-    /// 一意であることを検証する (per-content 一意 id 不変条件、 M4 sibling の回帰)。
-    fn assert_ids_unique(c: &MidiContent) {
-        let mut ids: Vec<u32> = c.notes.iter().map(|n| n.id).collect();
-        assert!(ids.iter().all(|&id| id != 0), "全 note が非 0 id を持つ");
-        ids.sort_unstable();
-        let before = ids.len();
-        ids.dedup();
-        assert_eq!(before, ids.len(), "note id は content 内で一意 (複製で衝突しない)");
+    /// 全ノートの `(id, 開始, 長さ, pitch)`。
+    fn rows(c: &MidiContent) -> Vec<(u32, f64, f64, u8)> {
+        c.notes.iter().map(|n| (n.id, n.start_beat, n.duration_beats, n.pitch)).collect()
     }
 
     #[test]
-    fn single_note_duplicated_after_itself() {
-        let mut c = content(vec![note(0.0, 1.0, 60)]);
-        let new_ids = duplicate_notes_into(&mut c, &[0], 1.0);
-        assert_eq!(new_ids, vec![1]);
-        assert_eq!(c.notes.len(), 2);
-        // offset = 範囲の長さ 1.0 → 複製は start 1.0、長さ/pitch は維持
-        assert_eq!(c.notes[1].start_beat, 1.0);
-        assert_eq!(c.notes[1].duration_beats, 1.0);
-        assert_eq!(c.notes[1].pitch, 60);
-        // 元ノートは不変
-        assert_eq!(c.notes[0].start_beat, 0.0);
-        assert_ids_unique(&c);
-    }
-
-    #[test]
-    fn multi_note_keeps_relative_positions_and_shifts_by_span() {
-        // [0,1) と [2,3)。範囲の長さ = 3。
-        let mut c = content(vec![note(0.0, 1.0, 60), note(2.0, 1.0, 64)]);
-        let new_ids = duplicate_notes_into(&mut c, &[0, 1], 3.0);
-        assert_eq!(new_ids, vec![2, 3]);
-        assert_eq!(c.notes.len(), 4);
-        assert_eq!(c.notes[2].start_beat, 3.0); // 0 + 3
-        assert_eq!(c.notes[2].pitch, 60);
-        assert_eq!(c.notes[3].start_beat, 5.0); // 2 + 3
-        assert_eq!(c.notes[3].pitch, 64);
-        assert_ids_unique(&c);
-    }
-
-    #[test]
-    fn subset_selection_duplicates_only_selected() {
-        // 3 ノート、index 0 と 2 だけ選択。範囲の長さ = 3。
+    fn duplicate_copies_only_the_sources_and_keeps_the_originals() {
+        // [0, 3) の 1 音目と 3 音目だけ。範囲の長さ = 3。
         let mut c = content(vec![note(0.0, 1.0, 60), note(1.0, 1.0, 62), note(2.0, 1.0, 64)]);
-        let new_ids = duplicate_notes_into(&mut c, &[0, 2], 3.0);
-        assert_eq!(new_ids, vec![3, 4]);
-        assert_eq!(c.notes.len(), 5);
-        assert_eq!(c.notes[3].start_beat, 3.0); // 0 + 3
-        assert_eq!(c.notes[3].pitch, 60);
-        assert_eq!(c.notes[4].start_beat, 5.0); // 2 + 3
-        assert_eq!(c.notes[4].pitch, 64);
-        // 選択外の index 1 は複製されず元のまま
-        assert_eq!(c.notes[1].start_beat, 1.0);
-        assert_ids_unique(&c);
+        duplicate_notes_over(&mut c, &HashSet::from([1, 3]), 3.0, (3.0, 6.0), &[60, 64]);
+        let originals = [(1, 0.0, 1.0, 60), (2, 1.0, 1.0, 62), (3, 2.0, 1.0, 64)];
+        assert_eq!(rows(&c), [&originals[..], &[(4, 3.0, 1.0, 60), (5, 5.0, 1.0, 64)]].concat());
     }
 
+    /// 複製するノートが無ければ、行き先に居るノートも消さない。
     #[test]
-    fn empty_selection_is_noop() {
-        let mut c = content(vec![note(0.0, 1.0, 60)]);
-        let new_ids = duplicate_notes_into(&mut c, &[], 1.0);
-        assert!(new_ids.is_empty());
-        assert_eq!(c.notes.len(), 1);
+    fn duplicate_without_sources_is_noop() {
+        for sources in [HashSet::new(), HashSet::from([9])] {
+            let mut c = content(vec![note(0.0, 1.0, 60), note(1.0, 1.0, 60)]);
+            duplicate_notes_over(&mut c, &sources, 1.0, (1.0, 2.0), &[60]);
+            assert_eq!(rows(&c), [(1, 0.0, 1.0, 60), (2, 1.0, 1.0, 60)]);
+        }
     }
 
+    /// Ctrl+drag: 元は据え置き、複製は指定の位置と音程へ (長さは元のまま)。無い id は飛ばす。
     #[test]
-    fn out_of_range_index_ignored() {
-        let mut c = content(vec![note(0.0, 1.0, 60)]);
-        let new_ids = duplicate_notes_into(&mut c, &[5], 1.0);
-        assert!(new_ids.is_empty());
-        assert_eq!(c.notes.len(), 1);
-    }
-
-    #[test]
-    fn copy_places_clone_at_target_beat_and_pitch() {
-        // Ctrl+drag: note0 を beat 4.0 / pitch 67 へコピー。元は据え置き。
-        let mut c = content(vec![note(0.0, 1.0, 60)]);
-        let new_ids = copy_notes_into(&mut c, &[(0, 4.0, 67)]);
-        assert_eq!(new_ids, vec![1]);
-        assert_eq!(c.notes.len(), 2);
-        assert_eq!(c.notes[1].start_beat, 4.0);
-        assert_eq!(c.notes[1].pitch, 67);
-        assert_eq!(c.notes[1].duration_beats, 1.0); // 長さは維持
-        assert_eq!(c.notes[0].start_beat, 0.0); // 元は不変
-        assert_eq!(c.notes[0].pitch, 60);
-        assert_ids_unique(&c);
-    }
-
-    #[test]
-    fn copy_multi_preserves_each_target() {
+    fn copy_places_clones_at_their_targets() {
         let mut c = content(vec![note(0.0, 1.0, 60), note(1.0, 0.5, 62)]);
-        let new_ids = copy_notes_into(&mut c, &[(0, 2.0, 60), (1, 3.0, 64)]);
-        assert_eq!(new_ids, vec![2, 3]);
-        assert_eq!(c.notes[2].start_beat, 2.0);
-        assert_eq!(c.notes[2].pitch, 60);
-        assert_eq!(c.notes[3].start_beat, 3.0);
-        assert_eq!(c.notes[3].pitch, 64);
-        assert_eq!(c.notes[3].duration_beats, 0.5);
-        assert_ids_unique(&c);
-    }
-
-    #[test]
-    fn copy_empty_entries_is_noop() {
-        let mut c = content(vec![note(0.0, 1.0, 60)]);
-        let new_ids = copy_notes_into(&mut c, &[]);
-        assert!(new_ids.is_empty());
-        assert_eq!(c.notes.len(), 1);
+        let placed = copy_notes_into(&mut c, [(1, (2.0, 60)), (9, (5.0, 60)), (2, (3.0, 64))]);
+        assert_eq!(placed, [3, 4]);
+        assert_eq!(rows(&c), [(1, 0.0, 1.0, 60), (2, 1.0, 0.5, 62), (3, 2.0, 1.0, 60), (4, 3.0, 0.5, 64)]);
     }
 }
 
@@ -666,53 +584,41 @@ mod note_duplicate_tests {
 mod note_overlap_tests {
     // resolve_note_overlaps の純ロジック検証
     // (docs/plan_fixme_83_note_overlap.md)。
-    use crate::app_types::{remap_indices, resolve_note_overlaps};
+    use super::note_duplicate_tests::{content, note};
+    use crate::note_ops::resolve_note_overlaps;
     use common::model::Note;
 
-    fn note(start: f64, dur: f64, pitch: u8) -> Note {
-        Note {
-            id: 0,
-            start_beat: start,
-            duration_beats: dur,
-            pitch,
-            velocity: 100,
-            lyric: None,
-            muted: false,
-            probability: 100,
-        }
+    fn ids(notes: &[Note]) -> Vec<u32> {
+        notes.iter().map(|n| n.id).collect()
     }
 
     #[test]
     fn full_cover_deletes_existing() {
         // 既存 [0,4) の上に同一ピッチ winner [0,4) → 既存削除、winner だけ残る。
-        let mut notes = vec![note(0.0, 4.0, 60), note(0.0, 4.0, 60)];
-        let remap = resolve_note_overlaps(&mut notes, &[1]);
-        assert_eq!(notes.len(), 1);
+        let mut notes = content(vec![note(0.0, 4.0, 60), note(0.0, 4.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[2]);
+        assert_eq!(ids(&notes), vec![2]);
         assert_eq!(notes[0].start_beat, 0.0);
         assert_eq!(notes[0].duration_beats, 4.0);
-        // 古い idx0 (loser) は削除、idx1 (winner) は新 idx0 へ。
-        assert_eq!(remap, vec![None, Some(0)]);
-        assert_eq!(remap_indices(&remap, &[1]), vec![0]);
     }
 
     #[test]
     fn tail_overlap_trims_existing_tail() {
         // 既存 [0,4)、winner [2,6) が既存の末尾に食い込む → 既存を [0,2) にトリム。
-        let mut notes = vec![note(0.0, 4.0, 60), note(2.0, 4.0, 60)];
-        let remap = resolve_note_overlaps(&mut notes, &[1]);
-        assert_eq!(notes.len(), 2);
+        let mut notes = content(vec![note(0.0, 4.0, 60), note(2.0, 4.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[2]);
+        assert_eq!(ids(&notes), vec![1, 2]);
         assert_eq!(notes[0].start_beat, 0.0);
         assert_eq!(notes[0].duration_beats, 2.0); // 末尾を winner 開始でトリム
         assert_eq!(notes[1].start_beat, 2.0);
         assert_eq!(notes[1].duration_beats, 4.0); // winner は不変
-        assert_eq!(remap, vec![Some(0), Some(1)]);
     }
 
     #[test]
     fn head_overlap_keeps_remnant() {
         // winner [0,4) が既存 [2,12) の先頭を覆う。後半 [4,12) を残す (REAPER 流)。
-        let mut notes = vec![note(0.0, 4.0, 60), note(2.0, 10.0, 60)];
-        resolve_note_overlaps(&mut notes, &[0]);
+        let mut notes = content(vec![note(0.0, 4.0, 60), note(2.0, 10.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[1]);
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].start_beat, 0.0);
         assert_eq!(notes[0].duration_beats, 4.0); // winner 不変
@@ -724,8 +630,8 @@ mod note_overlap_tests {
     fn middle_insertion_truncates_not_split() {
         // 長い既存 [0,8) の中央に短い winner [3,5) → 既存を [0,3) に切り詰め。
         // 自動 split しない (= note 数は 2 のまま、後半 [5,8) は残さない)。
-        let mut notes = vec![note(0.0, 8.0, 60), note(3.0, 2.0, 60)];
-        resolve_note_overlaps(&mut notes, &[1]);
+        let mut notes = content(vec![note(0.0, 8.0, 60), note(3.0, 2.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[2]);
         assert_eq!(notes.len(), 2); // split されない
         assert_eq!(notes[0].start_beat, 0.0);
         assert_eq!(notes[0].duration_beats, 3.0); // 切り詰め
@@ -736,20 +642,19 @@ mod note_overlap_tests {
     #[test]
     fn different_pitch_untouched() {
         // ピッチが違えば重なってよい (= 和音)。何も変わらない。
-        let mut notes = vec![note(0.0, 4.0, 60), note(1.0, 2.0, 62)];
-        let remap = resolve_note_overlaps(&mut notes, &[1]);
+        let mut notes = content(vec![note(0.0, 4.0, 60), note(1.0, 2.0, 62)]).notes;
+        resolve_note_overlaps(&mut notes, &[2]);
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].duration_beats, 4.0);
         assert_eq!(notes[1].start_beat, 1.0);
         assert_eq!(notes[1].duration_beats, 2.0);
-        assert_eq!(remap, vec![Some(0), Some(1)]);
     }
 
     #[test]
     fn adjacent_notes_not_trimmed() {
         // 隣接 (既存 [0,2)、winner [2,2)+) は重なっていないので不干渉。
-        let mut notes = vec![note(0.0, 2.0, 60), note(2.0, 2.0, 60)];
-        resolve_note_overlaps(&mut notes, &[1]);
+        let mut notes = content(vec![note(0.0, 2.0, 60), note(2.0, 2.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[2]);
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].duration_beats, 2.0);
         assert_eq!(notes[1].start_beat, 2.0);
@@ -759,8 +664,8 @@ mod note_overlap_tests {
     fn winner_trims_multiple_losers() {
         // winner [0.5,3.5) が前後 2 つの loser を同時に解消。
         // B1 [0,2) → 末尾トリム [0,0.5)、B2 [2,4) → 先頭前送り [3.5,4)。
-        let mut notes = vec![note(0.0, 2.0, 60), note(2.0, 2.0, 60), note(0.5, 3.0, 60)];
-        resolve_note_overlaps(&mut notes, &[2]);
+        let mut notes = content(vec![note(0.0, 2.0, 60), note(2.0, 2.0, 60), note(0.5, 3.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[3]);
         assert_eq!(notes.len(), 3);
         assert_eq!(notes[0].start_beat, 0.0);
         assert_eq!(notes[0].duration_beats, 0.5);
@@ -773,8 +678,8 @@ mod note_overlap_tests {
     #[test]
     fn winner_winner_quantize_collision() {
         // 量子化で同一ピッチの 2 winner が重なる → 後勝ち、前の末尾をトリム。
-        let mut notes = vec![note(0.0, 2.0, 60), note(1.0, 2.0, 60)];
-        resolve_note_overlaps(&mut notes, &[0, 1]);
+        let mut notes = content(vec![note(0.0, 2.0, 60), note(1.0, 2.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[1, 2]);
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].start_beat, 0.0);
         assert_eq!(notes[0].duration_beats, 1.0); // [0,2)→[0,1)
@@ -785,120 +690,28 @@ mod note_overlap_tests {
     #[test]
     fn coincident_winners_dedup() {
         // 同位置・同ピッチの 2 winner → 前を削除 (長さ 0)、1 つに集約。
-        let mut notes = vec![note(0.0, 2.0, 60), note(0.0, 2.0, 60)];
-        let remap = resolve_note_overlaps(&mut notes, &[0, 1]);
-        assert_eq!(notes.len(), 1);
+        let mut notes = content(vec![note(0.0, 2.0, 60), note(0.0, 2.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[1, 2]);
+        assert_eq!(ids(&notes), vec![2]);
         assert_eq!(notes[0].start_beat, 0.0);
         assert_eq!(notes[0].duration_beats, 2.0);
-        assert_eq!(remap, vec![None, Some(0)]);
     }
 
     #[test]
     fn group_translation_preserves_all() {
         // move/copy 相当: winner 2 つが並進 (互いに重ならない)、loser 無し → 無変化。
-        let mut notes = vec![note(0.0, 1.0, 60), note(2.0, 1.0, 60)];
-        let remap = resolve_note_overlaps(&mut notes, &[0, 1]);
+        let mut notes = content(vec![note(0.0, 1.0, 60), note(2.0, 1.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[1, 2]);
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0].duration_beats, 1.0);
         assert_eq!(notes[1].start_beat, 2.0);
-        assert_eq!(remap, vec![Some(0), Some(1)]);
     }
 
     #[test]
     fn empty_winners_is_noop() {
-        let mut notes = vec![note(0.0, 4.0, 60), note(1.0, 4.0, 60)];
-        let remap = resolve_note_overlaps(&mut notes, &[]);
+        let mut notes = content(vec![note(0.0, 4.0, 60), note(1.0, 4.0, 60)]).notes;
+        resolve_note_overlaps(&mut notes, &[]);
         assert_eq!(notes.len(), 2); // 重なりがあっても winner 無しなら触らない
-        assert_eq!(remap, vec![Some(0), Some(1)]);
-    }
-
-    #[test]
-    fn remap_drops_deleted_and_shifts_survivors() {
-        // 削除されたノートを参照する selected_notes は除外され、後続は前詰めされる。
-        // notes: [loser0, winner1(覆う), survivor2]。loser0 を winner1 が完全被覆。
-        let mut notes = vec![note(0.0, 2.0, 60), note(0.0, 2.0, 60), note(5.0, 1.0, 72)];
-        let remap = resolve_note_overlaps(&mut notes, &[1]);
-        assert_eq!(notes.len(), 2);
-        assert_eq!(remap, vec![None, Some(0), Some(1)]);
-        // 旧 selection [0,2] → 0 は削除で消え、2 は 1 へ。
-        assert_eq!(remap_indices(&remap, &[0, 2]), vec![1]);
-    }
-}
-
-/// 複数クリップ同時表示の packed note id 契約 (= cross-clip 編集の根幹)。
-/// id = `(clip_slot << 24) | (local_index & 0x00FF_FFFF)`。view が widget へ渡す id と
-/// handler が decode する id がこの 1 つの bit レイアウトを共有することで、 異なるクリップの
-/// note が衝突せず、 decode で正しいクリップ・正しい local index に解決される。
-#[cfg(test)]
-mod multiclip_pianoroll_id_tests {
-    use crate::app::AppData;
-    use crate::app_types::ClipKey;
-
-    fn cr(track_id: u32, clip_id: u32) -> ClipKey {
-        ClipKey { track_id, clip_id }
-    }
-
-    #[test]
-    fn pack_decode_round_trip() {
-        for &(slot, idx) in &[
-            (0usize, 0usize),
-            (0, 5),
-            (1, 0),
-            (3, 42),
-            (255, 0x00FF_FFFF),
-        ] {
-            let packed = AppData::pack_note_id(slot, idx);
-            assert_eq!(AppData::note_id_clip_slot(packed), slot, "slot={slot} idx={idx}");
-            assert_eq!(AppData::note_id_local_index(packed), idx, "slot={slot} idx={idx}");
-        }
-    }
-
-    #[test]
-    fn pack_masks_index_to_24_bits() {
-        // 24 bit を超える index は下位 24 bit に丸め、 slot ビットを侵食しない。
-        let packed = AppData::pack_note_id(2, 0x0100_0000 + 7); // (2^24 + 7)
-        assert_eq!(AppData::note_id_clip_slot(packed), 2);
-        assert_eq!(AppData::note_id_local_index(packed), 7);
-    }
-
-    #[test]
-    fn slot_zero_packed_equals_local_index() {
-        // 単一クリップ (slot 0) では packed id == local index = 旧単一表示と byte 互換。
-        for idx in [0usize, 1, 100, 0x00FF_FFFF] {
-            assert_eq!(AppData::pack_note_id(0, idx), idx as u32);
-        }
-    }
-
-    #[test]
-    fn decode_routes_to_correct_clip_by_slot() {
-        // shown = [A(slot0), B(slot1), C(slot2)]。上位 8 bit が所属クリップを決める。
-        let shown = [cr(0, 0), cr(1, 2), cr(0, 5)];
-        assert_eq!(
-            AppData::decode_note_id_in(&shown, AppData::pack_note_id(0, 3)),
-            Some((cr(0, 0), 3))
-        );
-        assert_eq!(
-            AppData::decode_note_id_in(&shown, AppData::pack_note_id(1, 9)),
-            Some((cr(1, 2), 9))
-        );
-        assert_eq!(
-            AppData::decode_note_id_in(&shown, AppData::pack_note_id(2, 0)),
-            Some((cr(0, 5), 0))
-        );
-    }
-
-    #[test]
-    fn decode_out_of_range_slot_is_none() {
-        // shown に存在しない slot は None (= 集合縮小 / ロック後の stale id を握り潰す)。
-        let shown = [cr(0, 0), cr(1, 1)];
-        assert_eq!(
-            AppData::decode_note_id_in(&shown, AppData::pack_note_id(2, 0)),
-            None
-        );
-        assert_eq!(
-            AppData::decode_note_id_in(&shown, AppData::pack_note_id(255, 5)),
-            None
-        );
     }
 }
 

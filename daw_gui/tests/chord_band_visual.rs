@@ -73,7 +73,7 @@ fn shoot(renderer: &mut OffscreenRenderer, theme: &str) -> Vec<u8> {
     // 1 フレーム目で帯の位置が mirror される → ポップアップを開いて描く。
     let mut scene = Scene::new();
     host.frame(&mut app, &mut scene, screen, idle(), |app, ui| daw_gui::view::root::build_root(app, ui, screen));
-    app.cur.peph.chord_band.popup = Some(ChordPopup::new(first, "Am7".to_string()));
+    app.cur.peph.chord_band.popup = Some(ChordPopup::new(first));
     for _ in 0..2 {
         scene = Scene::new();
         host.frame(&mut app, &mut scene, screen, idle(), |app, ui| daw_gui::view::root::build_root(app, ui, screen));

@@ -8,6 +8,9 @@
 
 use crate::surface::ControllerKind;
 
+/// daw_01 が開く口の client の名前。
+pub(super) const CLIENT_NAME: &str = "daw_01";
+
 /// 振り分けの結果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PortPlan {
@@ -43,6 +46,10 @@ pub fn plan(inputs: &[String], outputs: &[String]) -> PortPlan {
     let output_names = unique_names(outputs);
     let mut plan = PortPlan::default();
     for (raw, name) in inputs.iter().zip(unique_names(inputs)) {
+        // コントローラーへ送る自分の口も「読める口」として並ぶ。開くと、LED の送信が演奏として戻ってくる。
+        if raw.strip_prefix(CLIENT_NAME).is_some_and(|rest| rest.starts_with(':')) {
+            continue;
+        }
         let Some(kind) = ControllerKind::detect_daw_input(raw) else {
             plan.inputs.push(name);
             continue;
@@ -71,6 +78,13 @@ mod tests {
         assert_eq!(p.inputs, ["ESI MIDIMATE eX", "LPProMK3 MIDI", "LPProMK3 DIN"]);
         assert_eq!(p.controllers.len(), 1);
         assert_eq!(p.controllers[0].name, "LPProMK3 DAW");
+    }
+
+    /// LED を送る自分の口を演奏用の入力に出さない (出すと、光らせるたびにノートや CC が弾かれる)。
+    #[test]
+    fn our_own_output_to_the_controller_is_not_an_input() {
+        let ports = names(&["ESI MIDIMATE eX:MIDI 1 28:0", "daw_01:daw_01-controller-out 130:0"]);
+        assert_eq!(plan(&ports, &ports).inputs, ["ESI MIDIMATE eX:MIDI 1 28:0"]);
     }
 
     #[test]

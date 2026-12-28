@@ -443,7 +443,7 @@ impl AppHost for App {
         let now = Instant::now();
         let screen = self.renderer.size();
         // 1 フレームに 1 回だけ take_input する (理由は `InputAccumulator::take_input` の doc)。
-        let input = self.input.take_input();
+        let input = self.input.take_input(&self.ui);
         self.apply_pending_input(screen, input.pointer);
         self.last_frame_start = Some(now);
         self.build_ui(input);

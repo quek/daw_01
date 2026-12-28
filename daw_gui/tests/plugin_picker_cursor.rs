@@ -7,7 +7,7 @@
 //! - `OpenPluginPicker` で cursor が 0 にリセット
 //! - 空 visible での Move は no-op
 //!
-//! UI 側 (text_input の `nav_up/nav_down` 読み取り、 list_view の selected ハイライト)
+//! UI 側 (text_input の `nav` 読み取り、 list_view の selected ハイライト)
 //! は visual なので smoke test ではなく手動確認 (CLAUDE.md run before commit)。
 
 use std::sync::Arc;

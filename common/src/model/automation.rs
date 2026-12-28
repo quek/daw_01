@@ -317,6 +317,11 @@ impl AutomationContent {
     pub fn alloc_point_id(&mut self) -> u32 {
         super::ids::take_next_id(&mut self.next_point_id)
     }
+
+    /// 点を時刻順に並べる (`automation::evaluate_clip` の二分探索の前提)。
+    pub fn sort_points(&mut self) {
+        self.points.sort_by(|a, b| a.time_beat.total_cmp(&b.time_beat));
+    }
 }
 
 /// One automation lane attached to a `Track`. Each lane targets one

@@ -5,7 +5,8 @@
 //! `Edit<AppData>` 直発行に変更 (mirror 型 + `make_edit` 翻訳層を撤去)。
 //!
 //! - **Note schema** (id / start_beat / len_beats / pitch / velocity / lyric) は library 公開型。
-//!   id は `u32` (packed clip_slot + local index) で move/delete でも不変 (multi-select identity 安定)。
+//!   id は [`NoteKey`] (見せているクリップ + content の中の `Note::id`) で、move / delete / 表示の切り替えの後も
+//!   同じノートを指す。
 //! - **描画 + drag state machine + hit-test + shortcut + rect select** は widget 内に閉じる。
 //!   heavy() ブロック + cached(viewport_key) で背景を粗粒度キャッシュ、selection / drag preview /
 //!   playhead / lyric は cached 外で毎フレーム描画。
@@ -22,11 +23,13 @@
 //! - `draw` — heavy/cached 内の描画 helper (`HeavyCtx<M>` 汎用)。
 //! - `run` — `piano_roll()` エントリ + toolbar / legend / wheel / hover mirror。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use daw_ui_platform::CursorIcon;
 use daw_ui_renderer::{Color, GlyphArea, Rect, RectCommand};
+use crate::app::ClipKey;
+use crate::note_ops::NoteKey;
 use crate::theme::Theme;
 
 use daw_ui_core::edit::Edit;
@@ -70,13 +73,10 @@ pub use run::{piano_roll, piano_roll_state_id};
 // Public types
 // ============================================================
 
-/// note 識別子。生成時に割り当て、編集中も不変 (multi-select identity 安定)。
-pub type NoteId = u32;
-
 /// piano roll の 1 note (library 公開型)。
 ///
 /// schema (M9 Phase 44c で f64 化 + lyric 追加):
-/// - `id: NoteId` — 生成時に割り当て (`PianoRollModel::next_note_id` 等)、move/delete でも不変
+/// - `id: NoteKey` — 見せているクリップと content の中の `Note::id`。move/delete でも不変
 /// - `start_beat: f64` — 開始位置 (拍単位、0.0 = 最初の拍)。f64 で長尺 song / sample 精度を確保
 /// - `len_beats: f64` — 長さ (拍単位)
 /// - `pitch: u8` — MIDI 0..127 (実用 36..96 が C2..C7)
@@ -87,7 +87,7 @@ pub type NoteId = u32;
 /// `Copy` ではない (`Arc<str>` のため `Clone` のみ)。closure capture / sort では参照渡しで対応。
 #[derive(Clone, Debug)]
 pub struct Note {
-    pub id: NoteId,
+    pub id: NoteKey,
     pub start_beat: f64,
     pub len_beats: f64,
     pub pitch: u8,
@@ -105,6 +105,13 @@ pub struct Note {
     /// `NoteStyle::default()` (= `color: None` / 非 dim / 非 locked) のとき描画と hit-test は
     /// 既存と完全一致するので、単一クリップ表示や examples は default のままで挙動が変わらない。
     pub style: NoteStyle,
+}
+
+impl Note {
+    /// `(開始, 長さ, 音程)`。掴んだ後に曲の側で変わったかの照合に使う ([`drop_outdated_drags`])。
+    fn place(&self) -> (f64, f64, u8) {
+        (self.start_beat, self.len_beats, self.pitch)
+    }
 }
 
 /// 複数クリップ同時ピアノロール編集での、ノート毎の描画 / インタラクション属性。
@@ -240,7 +247,7 @@ pub enum LoopOwner {
     /// 曲のループ範囲 (Shift+ドラッグで編集、素のドラッグは再生位置)。
     Song,
     /// 開いているランチャーのセルのループ (帯をそのままドラッグ)。
-    Cell(crate::app::ClipKey),
+    Cell(ClipKey),
 }
 
 /// piano roll の view 状態 (pan / zoom)。値渡し (Copy) で widget に渡す。
@@ -343,7 +350,7 @@ pub struct PianoRollResponse {
     /// pointer が grid 内にあるか (keyboard 領域は除く)。
     pub hovered: bool,
     /// hover 中の note id (note 上にあるとき)。
-    pub hovered_note_id: Option<NoteId>,
+    pub hovered_note_id: Option<NoteKey>,
     /// hover 中の note hit zone (cursor 表示判断用)。
     pub hovered_zone: Option<NoteDragKind>,
     /// drag 中ならその種別。
@@ -357,7 +364,7 @@ pub struct PianoRollResponse {
     /// piano_roll 内に text_input overlay が出ており、drag/resize/wheel/click は全て
     /// 短絡 (`dragging` 等は同時に None になる)。app 側で「他 UI grey-out」「Ctrl+Z 抑制」
     /// 等の判断に使える (typing_focus による global shortcut 抑制は `text_input_at` が自動)。
-    pub lyric_editing: Option<NoteId>,
+    pub lyric_editing: Option<NoteKey>,
     /// (M14 Phase 59 / daw_01 #017) 直近 commit frame で「note 数より入力モーラが多くて
     /// 捨てた数」。0 なら通常、`>0` なら daw_01 で status bar / toast 表示等に使える。
     pub lyric_overflow_morae: usize,
@@ -853,7 +860,7 @@ pub fn note_hit(
     cx: f32,
     cy: f32,
     resize_handle_px: f32,
-) -> Option<(NoteId, NoteDragKind)> {
+) -> Option<(NoteKey, NoteDragKind)> {
     if !grid.contains(cx, cy) {
         return None;
     }
@@ -914,7 +921,7 @@ pub fn is_black_key(pitch: u8) -> bool {
 ///
 /// `notes` が start_beat 昇順ソート済前提でも、同 beat 内の pitch 順までは保証されないため
 /// 関数内で安定 sort をかける。
-fn collect_next_notes_for_lyric(notes: &[Note], from_id: NoteId, count: usize) -> Vec<NoteId> {
+fn collect_next_notes_for_lyric(notes: &[Note], from_id: NoteKey, count: usize) -> Vec<NoteKey> {
     if count == 0 {
         return Vec::new();
     }
@@ -939,12 +946,12 @@ fn collect_next_notes_for_lyric(notes: &[Note], from_id: NoteId, count: usize) -
 /// drag 開始時の各対象 note の値スナップショット。
 #[derive(Clone, Copy, Debug)]
 struct NoteDragAnchor {
-    id: NoteId,
+    id: NoteKey,
     start_beat: f64,
     pitch: u8,
     len_beats: f64,
     /// この note が **content-local 拍 0** に来る song-absolute 拍
-    /// (= 所属クリップの content 原点、`PrContent.clip_starts[clip_slot]`)。
+    /// (= 所属クリップの content 原点、`AppData::clip_start_beat_of`)。
     ///
     /// r.md #67 の集合クランプの下限。 note は共有 content への相対位置で保存され、
     /// model 側 (`set_note_positions`) が content-local 拍を 0 で clamp するので、
@@ -957,48 +964,35 @@ struct NoteDragAnchor {
     linked_dup: bool,
 }
 
-/// ノートを packed id で掴む drag (移動・長さ / 下段レーン / 右ドラッグ削除) の、press 時の Song の編集世代と
-/// 表示クリップ。 packed id は位置 (表示 slot + content 内 index) なので、 押している間に Song が編集される
-/// (undo / 録音 / ステップ入力) か表示集合が変わると、 掴んだ id が別のノートを指しうる。 そうなった drag は
-/// 捨てる (違うノートを書き換えない、[`drop_stale_drags`])。
-#[derive(Clone, Debug)]
-struct IdStamp {
-    epoch: u64,
-    shown: Vec<crate::app::ClipKey>,
-}
-
-impl IdStamp {
-    fn of(app: &crate::app::AppData, shown: &[crate::app::ClipKey]) -> Self {
-        Self { epoch: app.cur.song_doc.edit_epoch(), shown: shown.to_vec() }
+/// 前に見たとき (`PianoRollState::checked`) から曲 (`epoch` = 編集の世代) か表示中のクリップ `shown` が変わっていたら、
+/// 掴んでいるノートを `notes` と照らし合わせる: 曲の側で動いた / 消えた (Undo など) ノートを掴んでいるドラッグ
+/// (移動・長さ / 下段レーン) は離し、右ドラッグ削除の対象からはそのノートだけ外す (古い位置や値を元に確定しない)。
+/// ほかのノートの編集では離さない。
+fn drop_outdated_drags(state: &mut PianoRollState, epoch: u64, shown: &[ClipKey], notes: &[Note]) {
+    if state.checked.0 == epoch && state.checked.1 == shown {
+        return;
     }
-
-    fn is_current(&self, app: &crate::app::AppData, shown: &[crate::app::ClipKey]) -> bool {
-        self.epoch == app.cur.song_doc.edit_epoch() && self.shown == shown
+    state.checked = (epoch, shown.to_vec());
+    if state.note_drag.is_none() && state.lane_drag.is_none() && state.erase.is_none() {
+        return;
     }
-}
-
-/// press 後に Song が編集された / 表示集合が変わった drag (移動・長さ / 下段レーン) を捨てる ([`IdStamp`])。
-/// 右ドラッグ削除は `erase::run` が同じ判定で捨てる。
-fn drop_stale_drags(state: &mut PianoRollState, app: &crate::app::AppData, shown: &[crate::app::ClipKey]) {
-    if state.note_drag.as_ref().is_some_and(|d| !d.stamp.is_current(app, shown)) {
-        state.note_drag = None;
-    }
-    if state.lane_drag.as_ref().is_some_and(|d| !d.stamp.is_current(app, shown)) {
-        state.lane_drag = None;
+    let now: HashMap<NoteKey, &Note> = notes.iter().map(|n| (n.id, n)).collect();
+    state.note_drag.take_if(|d| !d.is_current(&now));
+    state.lane_drag.take_if(|d| !d.is_current(&now));
+    if let Some(erase) = &mut state.erase {
+        erase.forget_outdated(&now);
     }
 }
 
 /// 1 度の note drag セッション (move / resize / 複数同時)。
 #[derive(Clone, Debug)]
 struct NoteDragSession {
-    /// press 時の Song の世代と表示クリップ ([`IdStamp`])。
-    stamp: IdStamp,
     kind: NoteDragKind,
     /// drag 開始時のマウス位置 (screen)。
     anchor_mouse: (f32, f32),
     anchors: Vec<NoteDragAnchor>,
     /// 掴んだノート (`anchors` のどれか)。試聴の主役 (上限で切るときも残す)。
-    grabbed: NoteId,
+    grabbed: NoteKey,
     /// drag 中の最終 pointer 位置 (M9 Phase 60、 arrangement.rs と同パターン)。
     /// winit は release frame で `pointer.pos` を press 位置に戻すことがあり、 そのまま delta
     /// 計算すると beat_delta = 0 で commit されない / 「元に戻る」 ように見える bug への対策。
@@ -1022,6 +1016,11 @@ struct NoteDragSession {
 }
 
 impl NoteDragSession {
+    /// 動かしているノートが、どれも押した時点のままか。
+    fn is_current(&self, now: &HashMap<NoteKey, &Note>) -> bool {
+        self.anchors.iter().all(|a| now.get(&a.id).is_some_and(|n| n.place() == (a.start_beat, a.len_beats, a.pitch)))
+    }
+
     /// 選択ノート全体の伸縮か (Shift + 端ドラッグ。アレンジの Shift + クリップの端と同じ)。実体が
     /// 1 つだけなら普通の長さ変更と同じなので含めない。Shift は押し直しに追従する (`last_shift`)。
     fn is_stretch(&self) -> bool {
@@ -1119,12 +1118,14 @@ pub(crate) struct PianoRollState {
     range_drag: Option<PrRangeDragSession>,
     /// r.md #162: 右ドラッグのノート削除 (grid の右 press で張り、右 release で 1 回消す)。
     erase: Option<erase::EraseSession>,
+    /// 掴んでいるノートを曲と照らし合わせたときの、曲の編集の世代と表示中のクリップ ([`drop_outdated_drags`])。
+    checked: (u64, Vec<ClipKey>),
     /// (M14 Phase 59 / daw_01 #017) 歌詞編集中の note id (text_input overlay 表示中)。
     /// L キー検知で `Some(selected[0])` に遷移 (`selected.len() == 1` のときのみ)、
     /// Enter で 1) commit + 分配 → 2) 次 note へ移動 or `None` 復帰、Esc で `None`、
     /// 編集対象 note が消失したら defensive で `None`。`Some(_)` のとき drag/resize/wheel/click
     /// は全て短絡 (typing_focus が立つので global shortcut も自動抑制)。
-    lyric_editing: Option<NoteId>,
+    lyric_editing: Option<NoteKey>,
     /// (M14 Phase 64 / daw_01 #018、r.md #163) 下段レーン (ベロシティ / 発音確率) の drag session。
     /// レーンでの press → release で完結。 note_drag と同時には active にならない。
     lane_drag: Option<LaneDragSession>,
@@ -1164,9 +1165,14 @@ pub(crate) struct PianoRollState {
 mod tests {
     use super::*;
 
-    fn note(id: NoteId, start: f64, len: f64, pitch: u8) -> Note {
+    /// 1 つのクリップだけを見せているときの、id `note` のノートの住所。
+    fn key(note: u32) -> NoteKey {
+        NoteKey { clip: ClipKey { track_id: 1, clip_id: 10 }, note }
+    }
+
+    fn note(id: u32, start: f64, len: f64, pitch: u8) -> Note {
         Note {
-            id,
+            id: key(id),
             start_beat: start,
             len_beats: len,
             pitch,
@@ -1312,7 +1318,7 @@ mod tests {
     fn note_hit_returns_move_in_center() {
         let (notes, view, grid) = make_test_setup();
         let hit = note_hit(&notes, view, grid, 200.0, 102.0, 4.0);
-        assert_eq!(hit, Some((0, NoteDragKind::Move)));
+        assert_eq!(hit, Some((key(0), NoteDragKind::Move)));
     }
 
     #[test]
@@ -1329,14 +1335,14 @@ mod tests {
     fn note_hit_returns_resize_left_at_left_edge() {
         let (notes, view, grid) = make_test_setup();
         let hit = note_hit(&notes, view, grid, 151.0, 102.0, 4.0);
-        assert_eq!(hit, Some((0, NoteDragKind::ResizeLeft)));
+        assert_eq!(hit, Some((key(0), NoteDragKind::ResizeLeft)));
     }
 
     #[test]
     fn note_hit_returns_resize_right_at_right_edge() {
         let (notes, view, grid) = make_test_setup();
         let hit = note_hit(&notes, view, grid, 249.0, 102.0, 4.0);
-        assert_eq!(hit, Some((0, NoteDragKind::ResizeRight)));
+        assert_eq!(hit, Some((key(0), NoteDragKind::ResizeRight)));
     }
 
     #[test]
@@ -1397,7 +1403,7 @@ mod tests {
         let (notes, view, grid) = make_test_setup();
         // x=147 = r.x(150) - 3 → 拡張範囲内、左端 handle
         let hit = note_hit(&notes, view, grid, 147.0, 102.0, 4.0);
-        assert_eq!(hit, Some((0, NoteDragKind::ResizeLeft)));
+        assert_eq!(hit, Some((key(0), NoteDragKind::ResizeLeft)));
     }
 
     #[test]
@@ -1405,7 +1411,7 @@ mod tests {
         let (notes, view, grid) = make_test_setup();
         // x=252 = r.x+r.w(250) + 2 → 拡張範囲内、右端 handle
         let hit = note_hit(&notes, view, grid, 252.0, 102.0, 4.0);
-        assert_eq!(hit, Some((0, NoteDragKind::ResizeRight)));
+        assert_eq!(hit, Some((key(0), NoteDragKind::ResizeRight)));
     }
 
     #[test]
@@ -1424,7 +1430,7 @@ mod tests {
         let grid = Rect { x: 50.0, y: 0.0, w: 400.0, h: 200.0 };
         // r.x = 150, r.w = 5。中央 x=152 で内側
         let hit = note_hit(&notes, view, grid, 152.0, 102.0, 4.0);
-        assert_eq!(hit, Some((0, NoteDragKind::Move)));
+        assert_eq!(hit, Some((key(0), NoteDragKind::Move)));
     }
 
     #[test]
@@ -1435,7 +1441,7 @@ mod tests {
         let grid = Rect { x: 50.0, y: 0.0, w: 400.0, h: 200.0 };
         // r.x = 150。x=148 = r.x - 2 → 外側左
         let hit = note_hit(&notes, view, grid, 148.0, 102.0, 4.0);
-        assert_eq!(hit, Some((0, NoteDragKind::ResizeLeft)));
+        assert_eq!(hit, Some((key(0), NoteDragKind::ResizeLeft)));
     }
 
     #[test]
@@ -1450,17 +1456,17 @@ mod tests {
         // x=249: A の rect 内側 (in-rect ResizeRight) が B の外側ハンドル (outer ResizeLeft) に勝つ
         assert_eq!(
             note_hit(&notes, view, grid, 249.0, 102.0, 4.0),
-            Some((0, NoteDragKind::ResizeRight))
+            Some((key(0), NoteDragKind::ResizeRight))
         );
         // x=251: B の rect 内側 (in-rect ResizeLeft) が A の外側ハンドル (outer) に勝つ
         assert_eq!(
             note_hit(&notes, view, grid, 251.0, 102.0, 4.0),
-            Some((1, NoteDragKind::ResizeLeft))
+            Some((key(1), NoteDragKind::ResizeLeft))
         );
         // x=250: 共有境界。半開区間で B の rect 内側 → B の左端 resize
         assert_eq!(
             note_hit(&notes, view, grid, 250.0, 102.0, 4.0),
-            Some((1, NoteDragKind::ResizeLeft))
+            Some((key(1), NoteDragKind::ResizeLeft))
         );
     }
 
@@ -1557,16 +1563,16 @@ mod tests {
     #[test]
     fn collect_next_notes_returns_self_first() {
         let notes = vec![note(10, 0.0, 1.0, 60), note(20, 1.0, 1.0, 60), note(30, 2.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, 10, 2);
-        assert_eq!(result, vec![10, 20]);
+        let result = collect_next_notes_for_lyric(&notes, key(10), 2);
+        assert_eq!(result, [10, 20].map(key));
     }
 
     #[test]
     fn collect_next_notes_sorted_by_start_beat() {
         // notes が start_beat ソート前提だが、関数内で sort を保証
         let notes = vec![note(10, 0.0, 1.0, 60), note(20, 1.0, 1.0, 60), note(30, 2.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, 10, 3);
-        assert_eq!(result, vec![10, 20, 30]);
+        let result = collect_next_notes_for_lyric(&notes, key(10), 3);
+        assert_eq!(result, [10, 20, 30].map(key));
     }
 
     #[test]
@@ -1575,29 +1581,29 @@ mod tests {
         let notes = vec![note(10, 0.0, 1.0, 60), note(20, 0.0, 1.0, 72), note(30, 1.0, 1.0, 60)];
         // 起点 = id 20 (pitch 72、start_beat 0.0)
         // sorted: 20 (0.0, 72) → 10 (0.0, 60) → 30 (1.0, 60)
-        let result = collect_next_notes_for_lyric(&notes, 20, 3);
-        assert_eq!(result, vec![20, 10, 30]);
+        let result = collect_next_notes_for_lyric(&notes, key(20), 3);
+        assert_eq!(result, [20, 10, 30].map(key));
     }
 
     #[test]
     fn collect_next_notes_truncates_when_count_exceeds() {
         let notes = vec![note(10, 0.0, 1.0, 60), note(20, 1.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, 10, 5);
-        assert_eq!(result, vec![10, 20], "残数が count より少ないとき truncate");
+        let result = collect_next_notes_for_lyric(&notes, key(10), 5);
+        assert_eq!(result, [10, 20].map(key), "残数が count より少ないとき truncate");
     }
 
     #[test]
     fn collect_next_notes_empty_when_id_not_found() {
         let notes = vec![note(10, 0.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, 999, 3);
-        assert_eq!(result, Vec::<NoteId>::new());
+        let result = collect_next_notes_for_lyric(&notes, key(999), 3);
+        assert_eq!(result, Vec::<NoteKey>::new());
     }
 
     #[test]
     fn collect_next_notes_zero_count() {
         let notes = vec![note(10, 0.0, 1.0, 60), note(20, 1.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, 10, 0);
-        assert_eq!(result, Vec::<NoteId>::new());
+        let result = collect_next_notes_for_lyric(&notes, key(10), 0);
+        assert_eq!(result, Vec::<NoteKey>::new());
     }
     // -------- 下段レーン (ベロシティ / 発音確率、`lane.rs`) --------
 
@@ -1645,10 +1651,10 @@ mod tests {
         let notes = vec![note(7, 1.0, 0.5, 60)]; // bar x = 200
         let lane = vel_lane();
         // 中央は hit
-        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(7));
+        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(key(7)));
         // 中央 ±8px (= max(bar_width/2, head_r) + tolerance) は hit
-        assert_eq!(lane.hit(&notes, view, 195.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(7));
-        assert_eq!(lane.hit(&notes, view, 205.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(7));
+        assert_eq!(lane.hit(&notes, view, 195.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(key(7)));
+        assert_eq!(lane.hit(&notes, view, 205.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(key(7)));
     }
 
     #[test]
@@ -1666,7 +1672,7 @@ mod tests {
         // 2 つの note が同 start_beat にあるとき、 選択が無ければ後勝ち (visible 順 = note_hit と同 semantics)。
         let view = test_view();
         let notes = vec![note(1, 1.0, 0.5, 60), note(2, 1.0, 0.5, 67)];
-        assert_eq!(vel_lane().hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(2));
+        assert_eq!(vel_lane().hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(key(2)));
     }
 
     #[test]
@@ -1676,11 +1682,11 @@ mod tests {
         let notes = vec![note(1, 1.0, 0.5, 60), note(2, 1.0, 0.5, 67)];
         let lane = vel_lane();
         // note 1 (最前面でない) が選択されていれば、 後勝ちの note 2 でなく note 1 を返す。
-        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |id| id == 1), Some(1));
+        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |id| id == key(1)), Some(key(1)));
         // note 2 が選択されていれば note 2 (これは後勝ちとも一致)。
-        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |id| id == 2), Some(2));
+        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |id| id == key(2)), Some(key(2)));
         // 両方選択なら、 選択中の後勝ち = note 2。
-        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |_| true), Some(2));
+        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |_| true), Some(key(2)));
     }
 
     #[test]
@@ -1696,10 +1702,10 @@ mod tests {
         let notes = vec![low, high];
         for (lane, (lo, hi)) in [(vel_lane(), (40, 96)), (prob_lane(), (30, 80))] {
             let (y_low, y_high) = (lane.head_y(lo, 4.0), lane.head_y(hi, 4.0));
-            assert_eq!(lane.hit(&notes, view, 200.0, y_low, 2.0, 4.0, 4.0, |id| id == 2), Some(1));
-            assert_eq!(lane.hit(&notes, view, 200.0, y_high, 2.0, 4.0, 4.0, |id| id == 1), Some(2));
+            assert_eq!(lane.hit(&notes, view, 200.0, y_low, 2.0, 4.0, 4.0, |id| id == key(2)), Some(key(1)));
+            assert_eq!(lane.hit(&notes, view, 200.0, y_high, 2.0, 4.0, 4.0, |id| id == key(1)), Some(key(2)));
             // 頭から外れた柱の途中は従来どおり選択優先。
-            assert_eq!(lane.hit(&notes, view, 200.0, 399.0, 2.0, 4.0, 4.0, |id| id == 1), Some(1));
+            assert_eq!(lane.hit(&notes, view, 200.0, 399.0, 2.0, 4.0, 4.0, |id| id == key(1)), Some(key(1)));
         }
     }
 
@@ -1712,9 +1718,9 @@ mod tests {
         vocal.probability = None;
         let only_vocal = vec![vocal.clone()];
         assert_eq!(prob_lane().hit(&only_vocal, view, 200.0, 399.0, 2.0, 4.0, 4.0, |_| true), None);
-        assert_eq!(vel_lane().hit(&only_vocal, view, 200.0, 399.0, 2.0, 4.0, 4.0, |_| true), Some(1));
+        assert_eq!(vel_lane().hit(&only_vocal, view, 200.0, 399.0, 2.0, 4.0, 4.0, |_| true), Some(key(1)));
         let mixed = vec![note(2, 1.0, 0.5, 67), vocal];
-        assert_eq!(prob_lane().hit(&mixed, view, 200.0, 399.0, 2.0, 4.0, 4.0, |_| true), Some(2));
+        assert_eq!(prob_lane().hit(&mixed, view, 200.0, 399.0, 2.0, 4.0, 4.0, |_| true), Some(key(2)));
     }
 
     /// ノートの上の標識 (r.md #73 の歌詞 / r.md #163 の発音確率の印 / r.md #157 のコード適合の標識 / 輪郭。どれも

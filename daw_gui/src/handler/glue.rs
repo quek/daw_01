@@ -4,10 +4,10 @@
 //! 置換)、字幕は隣り合う同じ字幕だけをつなぎ ([`join_subtitles`])、それ以外の kind は非破壊 merge。設計正本は
 //! [`docs/plan_glue_bake.md`](../../../docs/plan_glue_bake.md)。
 use crate::state::*;
-use crate::app_types::*;
+use crate::note_ops::resolve_note_overlaps;
 use common::model::{
-    BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, LaneRef, MidiContent, Note, Song, TimeSelection,
-    TimedEvent, join_pieces, spans_overlap,
+    Clip, ClipContent, ClipFade, ClipKey, LaneRef, MidiContent, Note, Song, TimeSelection,
+    TimedEvent, join_pieces, same_beat, spans_overlap,
 };
 use std::collections::BTreeMap;
 
@@ -185,7 +185,7 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
             notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
             // glue で別 clip 由来の同一ピッチ note が時間的に重なり得るので、
             // 全 note を勝者として重なりを解消する。
-            let all: Vec<u32> = (0..notes.len() as u32).collect();
+            let all: Vec<u32> = notes.iter().map(|n| n.id).collect();
             resolve_note_overlaps(&mut notes, &all);
             // v29: merged content では note id を振り直す (per-content unique が不変条件)。記録も新しい id へ。
             let mut by_tmp = frags.midi_basis;
@@ -226,7 +226,7 @@ fn join_subtitles(song: &mut Song, track_id: u32, (a, b): (f64, f64)) -> Vec<Cli
     let vocal = track.is_voicevox_vocal();
     let text = |c: &Clip| song.clip_contents.get(&c.content_id).and_then(ClipContent::text);
     let joins = |prev: &Clip, next: &Clip| {
-        (prev.song_window().1 - next.start_beat).abs() <= BEAT_EPS
+        same_beat(prev.song_window().1, next.start_beat)
             && prev.muted == next.muted
             && text(next).is_some_and(|t| text(prev) == Some(t) && !(vocal && !next.continuation && t.is_speakable()))
     };
@@ -237,8 +237,8 @@ fn join_subtitles(song: &mut Song, track_id: u32, (a, b): (f64, f64)) -> Vec<Cli
     let mut joined = Vec::new();
     for run in runs {
         let (Some(&first), Some(&last)) = (run.first(), run.last()) else { continue };
-        let head = super::split::split_clip_window(song, first, &[a]).last().copied().unwrap_or(first);
-        super::split::split_clip_window(song, last, &[b]);
+        let head = song.split_clip(first, &[a]).last().copied().unwrap_or(first);
+        song.split_clip(last, &[b]);
         let Some((end, tail)) = song.clip_by_key(last).map(|c| (c.song_window().1, c.window_fade())) else { continue };
         if let Some(track) = song.track_by_id_mut(track_id) {
             for key in &run[1..] {
@@ -532,12 +532,7 @@ impl AppData {
         // して残り、範囲の中身だけが 1 クリップへ焼き込まれる (Live の `Ctrl+E`
         // "Split Clip at Selection" と同じ切り出し、`docs/plan_range_selection.md` §7.1)。
         if !tracks.is_empty() {
-            self.edit_song(|song| {
-                for &track_id in &tracks {
-                    crate::handler::range_ops::split_track_at(song, track_id, a);
-                    crate::handler::range_ops::split_track_at(song, track_id, b);
-                }
-            });
+            self.edit_song(|song| super::split::split_tracks_by_hand(song, &tracks, &[a, b]));
         }
 
         let mut new_refs: Vec<ClipKey> = Vec::new();

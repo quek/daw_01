@@ -10,141 +10,180 @@
 //! (時間だけが単一の区間)。 アレンジャーで「トラック集合は飛び飛び、時間は 1 区間」
 //! なのと同じ形。
 
-use crate::state::*;
-use common::model::{ClipKey, ContentId, LaneRef};
+use std::collections::{HashMap, HashSet};
 
-/// ピアノロールの packed note id を解決した 1 件 ([`AppData::resolve_note_entries`])。
-pub(crate) struct NoteEntry<T> {
-    /// 所属 content の代表 slot (その content を見せている entry のうち最小の slot)。
-    pub rep_slot: usize,
-    /// この entry を表示していた slot (座標系 = そのクリップの content 原点)。
-    pub slot: usize,
-    /// content 内の index。
-    pub local: usize,
+use crate::note_ops::{NoteKey, NoteLookup, NoteRef};
+use crate::state::*;
+use common::model::{ClipKey, ContentId, LaneRef, Song, TimeSelection};
+
+/// [`NoteKey`] を解決した 1 件 ([`AppData::resolve_note_entries`])。
+pub(crate) struct NoteEntry<'s, T> {
+    /// 所属 content の代表 (その content を見せている entry のうち、表示順で最初のクリップ)。
+    pub rep: ClipKey,
+    /// `at.key.clip` = この entry を見せていたクリップ (座標系 = そのクリップの content 原点)。
+    pub at: NoteRef<'s>,
     pub payload: T,
 }
 
-impl AppData {
-    /// packed note id の `entries` を [`NoteEntry`] (所属 content の代表 slot / 表示していた slot /
-    /// content 内 index / payload) に解決する。 範囲外 slot / ロック中クリップの entry は落とす。
-    ///
-    /// **同じノートが複数の packed id を持ちうる**のが要点 — 同じ content を linked clip 2 本で
-    /// 同時に表示すると、ノートは slot ごとに別の id で出る (矩形選択は表示中の全クリップに
-    /// 鍵盤行を足す)。 content を編集する側は代表 slot でまとめて content ごとに 1 回だけ
-    /// 触る ([`Self::for_each_note_clip_group`]、表示していた slot ごとの座標系が要る分割は
-    /// `handler::split`)。 代表 slot = その content を見せている entry のうち最小の slot。
-    pub(crate) fn resolve_note_entries<T>(
-        &self,
-        shown: &[ClipKey],
-        entries: impl IntoIterator<Item = (u32, T)>,
-    ) -> Vec<NoteEntry<T>> {
-        let song = self.cur.song_doc.song();
-        let mut out: Vec<(ContentId, NoteEntry<T>)> = Vec::new();
-        for (id, payload) in entries {
-            let slot = Self::note_id_clip_slot(id);
-            let Some(&r) = shown.get(slot) else { continue };
-            if self.is_pianoroll_clip_locked_in(shown, r) {
-                continue;
-            }
-            let Some(content) = song.clip_by_key(r).map(|c| c.content_id) else {
-                continue;
-            };
-            let local = Self::note_id_local_index(id);
-            out.push((content, NoteEntry { rep_slot: slot, slot, local, payload }));
-        }
-        let mut rep: std::collections::HashMap<ContentId, usize> = std::collections::HashMap::new();
-        for (content, e) in &out {
-            rep.entry(*content).and_modify(|s| *s = (*s).min(e.slot)).or_insert(e.slot);
-        }
-        out.into_iter().map(|(content, e)| NoteEntry { rep_slot: rep[&content], ..e }).collect()
+/// `entries` を代表のクリップごとに束ねる。束は表示順 (`shown`)、束の中は渡された順。
+pub(crate) fn group_by_rep<'s, T>(
+    shown: &[ClipKey],
+    entries: Vec<NoteEntry<'s, T>>,
+) -> Vec<(ClipKey, Vec<NoteEntry<'s, T>>)> {
+    let mut groups: Vec<(ClipKey, Vec<NoteEntry<'s, T>>)> = Vec::new();
+    let mut at: HashMap<ClipKey, usize> = HashMap::new();
+    for e in entries {
+        let i = *at.entry(e.rep).or_insert_with(|| {
+            groups.push((e.rep, Vec::new()));
+            groups.len() - 1
+        });
+        groups[i].1.push(e);
     }
+    let order = display_order(shown);
+    groups.sort_by_key(|(rep, _)| order(rep));
+    groups
+}
+
+/// 表示順で何番目のクリップか。出ていないクリップは後ろ。
+fn display_order(shown: &[ClipKey]) -> impl Fn(&ClipKey) -> usize + use<> {
+    let order: HashMap<ClipKey, usize> = shown.iter().enumerate().map(|(i, k)| (*k, i)).collect();
+    move |key| order.get(key).copied().unwrap_or(usize::MAX)
+}
+
+/// 鍵盤行 `rows` (クリップと pitch) を選ぶときに範囲へ入れるレーン ([`Song::content_lanes_for`])。重複は除く。
+fn key_track_lanes(song: &Song, rows: impl IntoIterator<Item = (ClipKey, u8)>) -> Vec<LaneRef> {
+    let mut rows_seen = HashSet::new();
+    let mut lanes_seen = HashSet::new();
+    rows.into_iter()
+        .filter(|row| rows_seen.insert(*row))
+        .flat_map(|(clip, pitch)| song.content_lanes_for(clip, LaneRef::KeyTrack { clip, pitch }))
+        .filter(|lane| lanes_seen.insert(*lane))
+        .collect()
+}
+
+/// `notes` を全部覆う範囲 = 外接する時間 × 鍵盤行 (ピッチは飛び飛びでよい)。1 つも無ければ `None`。
+fn range_covering<'s>(song: &Song, notes: impl Iterator<Item = NoteRef<'s>>) -> Option<TimeSelection> {
+    let mut start = f64::INFINITY;
+    let mut end = f64::NEG_INFINITY;
+    let rows = notes.map(|n| {
+        let s = n.origin + n.note.start_beat;
+        start = start.min(s);
+        end = end.max(s + n.note.duration_beats);
+        (n.key.clip, n.note.pitch)
+    });
+    let lanes = key_track_lanes(song, rows);
+    TimeSelection::new(start, end, lanes)
 }
 
 impl AppData {
-    /// 選択されているノート (packed note id)。 **範囲からの導出**。
+    /// `entries` を [`NoteEntry`] に解決する。消えたノートとロック中のクリップの entry は落とす。
     ///
-    /// `clip_slot` は [`Self::shown_pianoroll_clips`] 内の位置なので、
-    /// widget へ渡す id 空間と常に一致する。
-    #[must_use]
-    pub fn selected_note_ids(&self) -> Vec<u32> {
-        let Some(sel) = self.cur.selection.time.as_ref() else {
-            return Vec::new();
-        };
-        // **鍵盤行が 1 つも無ければノートは選ばれていない。** この早期 return が無いと、
-        // アレンジャーの範囲を持っているだけのフレームでも表示クリップの解決と
-        // 全ノート走査が毎フレーム走る (`edit_surface` / view_build から呼ばれる)。
-        if !sel.lanes.iter().any(|l| matches!(l, LaneRef::KeyTrack { .. })) {
-            return Vec::new();
+    /// **同じノートが複数の住所を持ちうる**のが要点 — 同じ content を linked clip 2 本で同時に表示すると、
+    /// ノートはクリップごとに別の [`NoteKey`] で出る (矩形選択は表示中の全クリップに鍵盤行を足す)。
+    /// content を編集する側は代表のクリップでまとめて content ごとに 1 回だけ触る
+    /// ([`Self::for_each_note_clip_group`]、見せていたクリップごとの座標系が要る分割は `handler::split`)。
+    pub(crate) fn resolve_note_entries<T>(
+        &self,
+        shown: &[ClipKey],
+        entries: impl IntoIterator<Item = (NoteKey, T)>,
+    ) -> Vec<NoteEntry<'_, T>> {
+        let mut lookup = NoteLookup::new(self.cur.song_doc.song());
+        let mut out: Vec<NoteEntry<'_, T>> = entries
+            .into_iter()
+            .filter_map(|(key, payload)| Some(NoteEntry { rep: key.clip, at: lookup.get(key)?, payload }))
+            .filter(|e| !self.is_pianoroll_clip_locked_in(shown, e.rep))
+            .collect();
+        let order = display_order(shown);
+        let mut rep: HashMap<ContentId, ClipKey> = HashMap::new();
+        for e in &out {
+            let r = rep.entry(e.at.clip.content_id).or_insert(e.rep);
+            if order(&e.rep) < order(r) {
+                *r = e.rep;
+            }
         }
-        let song = self.cur.song_doc.song();
-        let shown = self.shown_pianoroll_clips();
-        let mut out = Vec::new();
-        // 鍵盤行 1 本 = 1 bit (pitch)。行の集合を clip ごとに 1 回だけ引き、ノートごとの線形探索をしない。
-        let pitch_bit = |pitch: u8| 1u128.checked_shl(u32::from(pitch)).unwrap_or(0);
-        for (slot, key) in shown.iter().enumerate() {
-            let pitches = sel.lanes.iter().fold(0u128, |mask, lane| match lane {
-                LaneRef::KeyTrack { clip, pitch } if clip == key => mask | pitch_bit(*pitch),
-                _ => mask,
-            });
-            if pitches == 0 {
-                continue;
-            }
-            let Some(clip) = song.clip_by_key(*key) else {
-                continue;
-            };
-            let origin = song.editor_origin_beat(*key);
-            for (idx, note) in song.clip_notes(clip).iter().enumerate() {
-                if pitches & pitch_bit(note.pitch) == 0 {
-                    continue;
-                }
-                let start = origin + note.start_beat;
-                if sel.intersects(start, note.duration_beats) {
-                    out.push(Self::pack_note_id(slot, idx));
-                }
-            }
+        for e in &mut out {
+            e.rep = rep[&e.at.clip.content_id];
         }
         out
     }
 
-    /// ノート選択を差し替える = **範囲を張り直す**。
+    /// 選択されているノート。 **範囲からの導出**。
     ///
-    /// 時間は渡されたノートの外接区間、レーンはそれらの `(クリップ, ピッチ)` 集合。
-    /// ピッチは飛び飛びでよいので、離れた 2 音だけを選ぶこともできる。
-    /// 空を渡すと選択解除。
-    pub(crate) fn set_note_selection(&mut self, ids: &[u32]) {
-        let shown = self.shown_pianoroll_clips();
-        let song = self.cur.song_doc.song();
-        let mut start = f64::INFINITY;
-        let mut end = f64::NEG_INFINITY;
-        let mut lanes: Vec<LaneRef> = Vec::new();
-        for id in ids {
-            let Some((key, idx)) = Self::decode_note_id_in(&shown, *id) else {
-                continue;
-            };
-            let Some(clip) = song.clip_by_key(key) else {
-                continue;
-            };
-            let Some(note) = song.clip_notes(clip).get(idx) else {
-                continue;
-            };
-            let s = song.editor_origin_beat(key) + note.start_beat;
-            start = start.min(s);
-            end = end.max(s + note.duration_beats);
-            for lane in song.content_lanes_for(key, LaneRef::KeyTrack { clip: key, pitch: note.pitch }) {
-                if !lanes.contains(&lane) {
-                    lanes.push(lane);
-                }
+    /// 並びは表示順 ([`Self::shown_pianoroll_clips`]) × content の中の並び順。最後の 1 つがアンカー。
+    pub(crate) fn selected_notes(&self) -> impl Iterator<Item = NoteRef<'_>> {
+        // 鍵盤行 1 本 = 1 bit (pitch)。行の集合をクリップごとに 1 回だけまとめ、ノートごとの線形探索をしない。
+        let pitch_bit = |pitch: u8| 1u128.checked_shl(u32::from(pitch)).unwrap_or(0);
+        let sel = self.cur.selection.time.as_ref();
+        let mut rows: HashMap<ClipKey, u128> = HashMap::new();
+        for lane in sel.into_iter().flat_map(|sel| &sel.lanes) {
+            if let LaneRef::KeyTrack { clip, pitch } = *lane {
+                *rows.entry(clip).or_default() |= pitch_bit(pitch);
             }
         }
-        if lanes.is_empty() {
+        // **鍵盤行が 1 つも無ければノートは選ばれていない。** 表示クリップを引かない — 引くと、
+        // アレンジャーの範囲を持っているだけのフレームでも表示クリップの解決と
+        // 全ノート走査が毎フレーム走る (`edit_surface` / view_build から呼ばれる)。
+        let shown = if rows.is_empty() { Vec::new() } else { self.shown_pianoroll_clips() };
+        let song = self.cur.song_doc.song();
+        let picked = move |n: &NoteRef<'_>, pitches: u128| {
+            pitches & pitch_bit(n.note.pitch) != 0
+                && sel.is_some_and(|sel| sel.intersects(n.origin + n.note.start_beat, n.note.duration_beats))
+        };
+        shown
+            .into_iter()
+            .filter_map(move |key| Some((key, *rows.get(&key)?)))
+            .flat_map(move |(key, pitches)| NoteRef::in_clip(song, key).filter(move |n| picked(n, pitches)))
+    }
+
+    /// 選択のアンカー = [`Self::selected_notes`] の最後の 1 音。
+    pub(crate) fn anchor_selected_note(&self) -> Option<NoteRef<'_>> {
+        self.selected_notes().last()
+    }
+
+    /// [`Self::selected_notes`] の住所だけ。
+    #[must_use]
+    pub fn selected_note_ids(&self) -> Vec<NoteKey> {
+        self.selected_notes().map(|n| n.key).collect()
+    }
+
+    /// ピアノロールに出ている全部のノート。並びは [`Self::selected_notes`] と同じ。
+    pub(crate) fn shown_notes(&self) -> impl Iterator<Item = NoteRef<'_>> {
+        let song = self.cur.song_doc.song();
+        self.shown_pianoroll_clips().into_iter().flat_map(|key| NoteRef::in_clip(song, key))
+    }
+
+    /// ノート選択を差し替える = **範囲を張り直す** ([`range_covering`])。消えたノートは飛ばす。
+    /// 選ぶノートが無ければ選択解除。
+    pub(crate) fn set_note_selection(&mut self, keys: &[NoteKey]) {
+        let song = self.cur.song_doc.song();
+        let mut lookup = NoteLookup::new(song);
+        let next = range_covering(song, keys.iter().filter_map(|&k| lookup.get(k)));
+        if next.is_some() {
+            self.set_time_selection(next);
+        } else {
             // ノート選択の解除。 **範囲を捨てずにクリップの範囲へ落とす** —
             // 捨てるとピアノロールに出ていたクリップまで消えて、空白クリック 1 回で
             // エディタが真っ白になる。
-            self.collapse_note_selection_to_clips(&shown);
-            return;
+            self.collapse_note_selection_to_clips(&self.shown_pianoroll_clips());
         }
-        self.set_time_selection(common::model::TimeSelection::new(start, end, lanes));
-        self.cur.selection.range_anchor = self.cur.selection.time.as_ref().map(|t| t.start_beat);
+    }
+
+    /// 編集 `edit` の間、選んでいるノートを選んだままにする (ノートの位置や音程を書き換える操作の共通の口)。
+    ///
+    /// 選択は範囲からの導出なので、編集で動いたノートは範囲から外れる。**編集前**に選んでいたノートを、編集後の位置で
+    /// 選び直す (消えたノートは外れる)。1 つの操作につき 1 回だけ — 束ごとに選び直すと、動いた後のノートと動く前のノートを
+    /// 一緒に囲む範囲が途中にでき、間に居る選んでいないノートまで拾う。選んでいるノートが 1 つも変わらなければ範囲に触らない。
+    pub(crate) fn keep_note_selection<R>(&mut self, edit: impl FnOnce(&mut Self) -> R) -> R {
+        type Place = (f64, f64, u8);
+        let place = |n: &NoteRef<'_>| (n.note.start_beat, n.note.duration_beats, n.note.pitch);
+        let before: Vec<(NoteKey, Place)> = self.selected_notes().map(|n| (n.key, place(&n))).collect();
+        let out = edit(self);
+        let mut lookup = NoteLookup::new(self.cur.song_doc.song());
+        if before.iter().any(|&(key, was)| lookup.get(key).is_none_or(|n| place(&n) != was)) {
+            let keys: Vec<NoteKey> = before.into_iter().map(|(key, _)| key).collect();
+            self.set_note_selection(&keys);
+        }
+        out
     }
 
     /// ノート選択だけを解除し、表示していたクリップの範囲へ落とす。
@@ -180,7 +219,6 @@ impl AppData {
             common::model::TimeSelection::new(start, end, lanes)
         };
         self.set_time_selection(next);
-        self.cur.selection.range_anchor = self.cur.selection.time.as_ref().map(|t| t.start_beat);
     }
 
     /// ピアノロールの 2 次元ドラッグ (時間 × 鍵盤行) を範囲にする。
@@ -196,70 +234,38 @@ impl AppData {
     ) {
         let (lo, hi) = if pitch_lo <= pitch_hi { (pitch_lo, pitch_hi) } else { (pitch_hi, pitch_lo) };
         let shown = self.shown_pianoroll_clips();
-        let song = self.cur.song_doc.song();
-        let mut lanes: Vec<LaneRef> = Vec::new();
-        for key in &shown {
-            // 鍵盤行に加えてクリップのトラック行も入れる — アレンジ側でそのクリップが
-            // 選択表示になり、 `shown_pianoroll_clips` もトラック行から解決できる。
-            // **セルには足さない** (`Song::content_lanes_for` が契約の SSoT)。 手で
-            // `LaneRef::Track` を足していたので、 セルのピアノロールでノートを囲んだ
-            // 瞬間にセル選択が排他で降り、 エディタとインスペクタが空になっていた。
-            for pitch in lo..=hi {
-                for lane in song.content_lanes_for(*key, LaneRef::KeyTrack { clip: *key, pitch }) {
-                    if !lanes.contains(&lane) {
-                        lanes.push(lane);
-                    }
-                }
-            }
-        }
+        let rows = shown.iter().flat_map(|&clip| (lo..=hi).map(move |pitch| (clip, pitch)));
+        let lanes = key_track_lanes(self.cur.song_doc.song(), rows);
         match common::model::TimeSelection::new(start_beat, end_beat, lanes) {
-            Some(next) => {
-                self.set_time_selection(Some(next));
-                self.cur.selection.range_anchor =
-                    self.cur.selection.time.as_ref().map(|t| t.start_beat);
-            }
+            Some(next) => self.set_time_selection(Some(next)),
             // 幅ゼロのドラッグ (= ただのクリック) はノート選択の解除。
             None => self.collapse_note_selection_to_clips(&shown),
         }
     }
 
-    /// 1 つのノートを選択に足す / 外す (Ctrl・Shift+クリック)。
+    /// 1 つのノートをクリックで選ぶ (`docs/plan_range_selection.md` §1)。
     ///
-    /// `additive` ならその鍵盤行を範囲に足し、時間を外接まで広げる
+    /// `additive` (Ctrl・Shift+クリック) ならその鍵盤行を範囲に足し、時間を外接まで広げる
     /// (アレンジャーの Ctrl+クリックと同じ規則)。 そうでなければそのノートだけ。
-    pub(crate) fn select_note_in_range(&mut self, id: u32, additive: bool) {
-        let shown = self.shown_pianoroll_clips();
-        let Some((key, idx)) = Self::decode_note_id_in(&shown, id) else {
-            return;
-        };
+    pub(crate) fn select_note(&mut self, key: NoteKey, additive: bool) {
         let song = self.cur.song_doc.song();
-        let Some(clip) = song.clip_by_key(key) else {
+        let found = NoteRef::in_clip(song, key.clip).find(|n| n.key == key);
+        let Some(next) = range_covering(song, found.into_iter()) else {
             return;
         };
-        let Some(note) = song.clip_notes(clip).get(idx) else {
-            return;
-        };
-        let s = song.editor_origin_beat(key) + note.start_beat;
-        let e = s + note.duration_beats;
-        let lanes: Vec<LaneRef> = song
-            .content_lanes_for(key, LaneRef::KeyTrack { clip: key, pitch: note.pitch })
-            .collect();
         if additive && let Some(sel) = self.cur.selection.time.as_mut() {
-            sel.extend(s, e, lanes);
+            sel.extend(next.start_beat, next.end_beat, next.lanes);
             self.drop_cell_selection_if_arrangement();
             self.follow_edited_time_selection();
-            return;
+        } else {
+            self.set_time_selection(Some(next));
         }
-        let next = common::model::TimeSelection::new(s, e, lanes);
-        self.set_time_selection(next);
-        self.cur.selection.range_anchor = Some(s);
     }
 
     /// 表示中クリップの**全ノート**を選択する (`Ctrl+A` の最上段)。
     pub(crate) fn select_all_shown_notes(&mut self) {
         let next = self.shown_notes_selection(|_| true);
         self.set_time_selection(next);
-        self.cur.selection.range_anchor = self.cur.selection.time.as_ref().map(|t| t.start_beat);
     }
 
     /// r.md #119: ピアノロールの `Ctrl+A` — **段階拡大**。
@@ -272,57 +278,17 @@ impl AppData {
     /// 段の判定は「今の範囲が前段の結果と一致するか」だけで、押した回数は数えない
     /// (アレンジの `select_all_arrangement` と同じ規則)。
     pub(crate) fn select_all_pianoroll(&mut self, hover_pitch: Option<u8>) {
-        let row = hover_pitch.and_then(|p| self.shown_notes_selection(|n| n.pitch == p));
+        let row = hover_pitch.and_then(|p| self.shown_notes_selection(|n| n.note.pitch == p));
         match row {
-            Some(row) if self.cur.selection.time.as_ref() != Some(&row) => {
-                self.set_time_selection(Some(row));
-                self.cur.selection.range_anchor = self.cur.selection.time.as_ref().map(|t| t.start_beat);
-            }
+            Some(row) if self.cur.selection.time.as_ref() != Some(&row) => self.set_time_selection(Some(row)),
             _ => self.select_all_shown_notes(),
         }
     }
 
     /// 表示中クリップのうち `keep` に通るノートを全部覆う範囲 (ノートの外接区間 × そのノートの
     /// 鍵盤行レーン)。 該当ノートが無ければ `None`。
-    fn shown_notes_selection(
-        &self,
-        keep: impl Fn(&common::model::Note) -> bool,
-    ) -> Option<common::model::TimeSelection> {
-        let shown = self.shown_pianoroll_clips();
-        let song = self.cur.song_doc.song();
-        let mut start = f64::INFINITY;
-        let mut end = f64::NEG_INFINITY;
-        let mut lanes: Vec<LaneRef> = Vec::new();
-        for key in &shown {
-            let Some(clip) = song.clip_by_key(*key) else {
-                continue;
-            };
-            let origin = song.editor_origin_beat(*key);
-            for note in song.clip_notes(clip).iter().filter(|n| keep(n)) {
-                let s = origin + note.start_beat;
-                start = start.min(s);
-                end = end.max(s + note.duration_beats);
-                for lane in
-                    song.content_lanes_for(*key, LaneRef::KeyTrack { clip: *key, pitch: note.pitch })
-                {
-                    if !lanes.contains(&lane) {
-                        lanes.push(lane);
-                    }
-                }
-            }
-        }
-        common::model::TimeSelection::new(start, end, lanes)
-    }
-
-
-    /// `ClipKey` と clip 内 index からその時点の packed id を作る (再選択用)。
-    #[must_use]
-    pub fn pack_note_ids_for(&self, key: ClipKey, indices: &[usize]) -> Vec<u32> {
-        let shown = self.shown_pianoroll_clips();
-        let Some(slot) = shown.iter().position(|k| *k == key) else {
-            return Vec::new();
-        };
-        indices.iter().map(|i| Self::pack_note_id(slot, *i)).collect()
+    fn shown_notes_selection(&self, keep: impl Fn(&NoteRef<'_>) -> bool) -> Option<TimeSelection> {
+        range_covering(self.cur.song_doc.song(), self.shown_notes().filter(keep))
     }
 }
 
@@ -340,7 +306,6 @@ impl AppData {
             .is_some_and(|t| t.lanes.iter().any(|l| matches!(l, LaneRef::KeyTrack { .. })));
         if is_note_range {
             self.cur.selection.time = None;
-            self.cur.selection.range_anchor = None;
         }
     }
 }
@@ -427,7 +392,87 @@ impl AppData {
             common::model::TimeSelection::new(s, e, vec![LaneRef::Track(key.track_id)])
         };
         self.set_time_selection(next);
-        self.cur.selection.range_anchor = self.cur.selection.time.as_ref().map(|t| t.start_beat);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use common::model::{Clip, ClipContent, ClipKey, LaneRef, MidiContent, Note, TimeSelection, Track};
+    use common::scale::{Scale, ScaleChange};
+
+    use crate::app::{AppData, AppEvent, NoteKey, QuantizePitchTarget};
+
+    /// `tracks` = トラックごとのノート `(拍, 長さ, pitch)` (id は並び順に 1 から)。1 本に頭 0 拍・64 拍のクリップを 1 つ
+    /// ずつ置き、全部をピアノロールに出す。
+    fn app_with_tracks(tracks: &[&[(f64, f64, u8)]]) -> (AppData, Vec<ClipKey>) {
+        let mut app = crate::test_support::headless_app();
+        app.edit_song(|song| {
+            song.tracks.clear();
+            for (notes, track_id) in tracks.iter().zip(1..) {
+                let note = |(&(start_beat, duration_beats, pitch), id)| Note { id, start_beat, duration_beats, pitch, ..Note::default() };
+                let notes: Vec<Note> = notes.iter().zip(1..).map(note).collect();
+                let content_id = song.alloc_content_id();
+                let next_note_id = notes.len() as u32 + 1;
+                song.clip_contents.insert(content_id, ClipContent::Midi(MidiContent { notes, next_note_id, ..MidiContent::default() }));
+                let clip = Clip { id: 1, length_beats: 64.0, content_id, ..Clip::default() };
+                song.tracks.push(Track { id: track_id, clips: vec![clip], next_clip_id: 2, ..Track::default() });
+            }
+        });
+        let clips: Vec<ClipKey> = (1..).take(tracks.len()).map(|track_id| ClipKey { track_id, clip_id: 1 }).collect();
+        app.handle_event(AppEvent::SetClipSelection(clips.clone()));
+        assert_eq!(app.shown_pianoroll_clips(), clips, "前提: 全部出ている");
+        (app, clips)
+    }
+
+    /// 257 個以上のクリップを並べて出しても、編集は選んだノートのクリップにだけ効く (以前は 257 個目から先頭のクリップへ
+    /// 戻って、そちらの同じ番号のノートが動いた / 消えた)。
+    #[test]
+    fn クリップを_257_個以上出してもノートの編集はそのクリップにだけ効く() {
+        let (mut app, clips) = app_with_tracks(&[&[(0.0, 0.5, 60)][..]; 300]);
+        // 元の高さ (60) から変わったノートのクリップ (何個目か)。`None` = 消えた。
+        let changed = |app: &AppData| -> Vec<(usize, Option<u8>)> {
+            let pitches = clips.iter().map(|&clip| app.notes_of(clip).first().map(|n| n.pitch));
+            (1..).zip(pitches).filter(|&(_, pitch)| pitch != Some(60)).collect()
+        };
+        app.handle_event(AppEvent::SetNoteSelection(vec![NoteKey { clip: clips[256], note: 1 }]));
+        app.handle_event(AppEvent::NudgeSelectedNotePitch { octave: false, steps: 1 });
+        assert_eq!(changed(&app), [(257, Some(61))]);
+        // Delete キー。
+        app.delete_current_surface(false);
+        assert_eq!(changed(&app), [(257, None)]);
+    }
+
+    /// クリップを跨いで選んだノートを動かしても、選んでいないノートは選択に混ざらない (クリップごとに選び直すと、動いた後の
+    /// ノートと動く前のノートを一緒に囲む範囲が途中にでき、間に居るノートまで拾う)。
+    #[test]
+    fn クリップを跨いで動かしても選んでいないノートは選択に混ざらない() {
+        let (mut app, clips) = app_with_tracks(&[&[(0.0, 1.0, 60), (10.0, 1.0, 60)], &[(8.0, 1.0, 62)]]);
+        let picked = [clips[0], clips[1]].map(|clip| NoteKey { clip, note: 1 });
+        app.handle_event(AppEvent::SetNoteSelection(picked.to_vec()));
+        app.handle_event(AppEvent::SetNotePositions(vec![(picked[0], 20.0, 60), (picked[1], 28.0, 62)]));
+        assert_eq!(app.selected_note_ids(), picked);
+    }
+
+    /// ノートを選んでいないときの編集 (`Shift+P` = クリップの全ノートを寄せる) は、アレンジの範囲を変えない。
+    #[test]
+    fn ノートを選んでいないときの編集はアレンジの範囲を変えない() {
+        let (mut app, clips) = app_with_tracks(&[&[(2.0, 1.0, 61)]]);
+        app.edit_song(|song| song.scale_changes.push(ScaleChange { beat: 0.0, root: 0, scale: Scale::Major }));
+        let range = TimeSelection::new(1.0, 5.0, vec![LaneRef::Track(clips[0].track_id)]);
+        app.set_time_selection(range.clone());
+        app.handle_event(AppEvent::QuantizePitchesToScale(QuantizePitchTarget::SelectedClipAllNotes));
+        assert_ne!(app.notes_of(clips[0])[0].pitch, 61, "前提: 寄っている");
+        assert_eq!(app.cur.selection.time, range);
+    }
+
+    /// 範囲の終わりからはみ出すノートを `D` で複製しても、元のノートは残る (複製の頭で切れる)。
+    #[test]
+    fn 範囲からはみ出すノートを複製しても元のノートは残る() {
+        let (mut app, clips) = app_with_tracks(&[&[(0.0, 5.0, 60)]]);
+        app.set_pianoroll_rect_selection(0.0, 4.0, 60, 60);
+        app.handle_event(AppEvent::DuplicateSelectedNotes);
+        let spans: Vec<(f64, f64)> = app.notes_of(clips[0]).iter().map(|n| (n.start_beat, n.duration_beats)).collect();
+        assert_eq!(spans, vec![(0.0, 4.0), (4.0, 5.0)]);
     }
 }
 
@@ -523,9 +568,7 @@ mod launcher_cell_editing_tests {
     /// セルのノートを選んでも、アレンジのクリップは巻き込まれない。
     ///
     /// セルの窓は常に 0 拍始まりなので、トラック行の区間として張ると「曲頭に
-    /// 居るだけの無関係なクリップ」が表示集合に割り込む。 しかも開始拍順に
-    /// 並ぶので先頭に入り、packed note id の `clip_slot` がずれて
-    /// ノート選択が別のクリップを指す。
+    /// 居るだけの無関係なクリップ」が表示集合に割り込む。
     #[test]
     fn セルのノートを選んでもアレンジのクリップは混ざらない() {
         let mut app = build_app();

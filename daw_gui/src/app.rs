@@ -973,8 +973,6 @@ impl AppData {
             AppEvent::SetTimeSelection { start_beat, end_beat, lanes } => {
                 let next = common::model::TimeSelection::new(start_beat, end_beat, lanes);
                 self.set_time_selection(next);
-                self.cur.selection.range_anchor =
-                    self.cur.selection.time.as_ref().map(|t| t.start_beat);
                 // 範囲を引いたら、ピアノロールは**その範囲**を映す (掛かったクリップ全体
                 // ではない)。 ビューが曲頭のままだとノートが画面外で空に見えるので、
                 // 範囲を張り直すたびに合わせ直す。
@@ -988,7 +986,6 @@ impl AppData {
                 self.cur.selection.selected_launcher_cells.clear();
                 // 選択を捨てたら Shift+click 範囲選択の基点も捨てる。ランチャーの焦点も (焦点と選択は 1 つ — 空セルに
                 // 居る焦点の枠と、それが掴んでいた矢印 / `Enter` を離す)。
-                self.cur.selection.range_anchor = None;
                 self.cur.selection.launcher_cell_anchor = None;
                 self.cur.launcher.focus = None;
             }
@@ -1022,29 +1019,14 @@ impl AppData {
                 self.set_note_spans(&entries);
             }
             AppEvent::SetNoteSelection(targets) => {
-                self.set_note_selection(&(targets));
-                if !self.selected_note_ids().is_empty() {
+                self.set_note_selection(&targets);
+                // 最後 (アンカー) のノートの、(1) **クリップを対象 (target) に切替** — 非対象クリップのノートを掴むと
+                // 編集対象がそちらへ移る (plan §D/E。選択は変えない)、(2) 長さを次に描くノートの既定にする。
+                let anchor = self.anchor_selected_note().map(|n| (n.key.clip, n.note.duration_beats));
+                if let Some((clip, dur)) = anchor {
                     self.cur.selection.last_edit_select = Some(EditSurface::Notes);
-                }
-                // last (anchor) は packed note id。所属クリップを decode し、
-                // (1) **そのクリップを対象 (target) に切替** — 非対象クリップのノートを掴むと編集対象が
-                //     そちらへ移る (plan §D/E。selected_clips は不変なので slot/selected_notes は維持)、
-                // (2) 既定 note 長をそのクリップから引く。
-                if let Some(&last) = self.selected_note_ids().last()
-                    && let Some((r, local)) = self.decode_note_id(last)
-                {
-                    if let Some(key) = self.live_clip_key(r) {
-                        self.set_pianoroll_target_clip(key);
-                    }
-                    if let Some(dur) = self
-                        .cur.song_doc.song()
-                        .track_by_id(r.track_id)
-                        .and_then(|t| t.clip_by_id(r.clip_id))
-                        .and_then(|c| self.cur.song_doc.song().clip_notes(c).get(local).map(|n| n.duration_beats))
-                    {
-                        self.cur.view.last_note_duration_beats =
-                            dur.max(common::model::MIN_NOTE_LEN_BEATS);
-                    }
+                    self.set_pianoroll_target_clip(clip);
+                    self.cur.view.last_note_duration_beats = dur.max(common::model::MIN_NOTE_LEN_BEATS);
                 }
             }
             AppEvent::DeleteSelectedNotes => self.delete_notes(&self.selected_note_ids()),
@@ -1566,7 +1548,7 @@ impl AppData {
                 });
             }
             AppEvent::SetNotesMuted { notes, muted } => {
-                // `q` で選択 note / カーソル直下 note (packed id) を一括 toggle。
+                // `q` で選択 note / カーソル直下 note を一括 toggle。
                 self.set_notes_muted(&notes, muted);
             }
             AppEvent::SetClipGainDb { target, gain_db } => {

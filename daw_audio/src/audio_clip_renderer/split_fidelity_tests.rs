@@ -2,9 +2,9 @@
 //! 鳴らした出力が一致する。
 //!
 //! Song を組んで `compile_audio_schedule` → `render_audio_events` (live と書き出しが共有する経路) で
-//! 鳴らし、分割は model の SSoT (`Song::split_content_at_points` = content を直接切る低レベルの口、範囲操作は
-//! `Song::split_clip_content_at`、`Song::split_clips_at` = クリップの分割) で入れる。 どの mode でも切り口に掛かる写像 (伸縮・warp・
-//! slice・テンポ変化・移調・逆再生・fade・フォルマント・グローバルトランスポーズ) を 1 つずつ含める。
+//! 鳴らし、分割は model の SSoT (`Song::cut_clip_contents` = 中身だけを切る、`Song::split_clip` = クリップごと割る) で入れる。
+//! どの mode でも切り口に掛かる写像 (伸縮・warp・slice・テンポ変化・移調・逆再生・fade・フォルマント・
+//! グローバルトランスポーズ) を 1 つずつ含める。
 //!
 //! 許容の根拠:
 //! - **tape / slice 経路** (エンジンを通らない): **1 sample も違わない**。 読み位置は take の頭からの
@@ -190,10 +190,13 @@ fn difference(a: &[f32], b: &[f32]) -> (f32, f64) {
     (max, err / sig)
 }
 
+/// [`Scene::song`] が置く唯一のクリップ。
+const CLIP: ClipKey = ClipKey { track_id: 1, clip_id: 1 };
+
 /// 分割の入れ方。
 #[derive(Clone, Copy, Debug)]
 enum Split {
-    /// 1 つの clip の中で content を切る (オーディオエディタの `E` / `Shift+E`、範囲操作)。
+    /// 1 つの clip の中で content を切る (オーディオエディタの `E` / `Shift+E`、時間の削除)。
     Content,
     /// クリップごと割る (片は別の clip の窓)。
     Clips,
@@ -205,16 +208,13 @@ fn split(song: &mut Song, how: Split, cuts: &[f64], len: f64) {
     match how {
         Split::Content => {
             let content_id = song.tracks[0].clips[0].content_id;
-            let after = song.split_content_at_points(content_id, &cuts);
-            assert_eq!(after, content_id, "共有していない content は fork しない");
+            song.cut_clip_contents(&[(CLIP, cuts.clone())]);
+            assert_eq!(song.tracks[0].clips[0].content_id, content_id, "共有していない content は fork しない");
             let ClipContent::Audio(audio) = &song.clip_contents[&content_id] else { panic!("audio") };
             assert_eq!(audio.events.len(), cuts.len() + 1, "切り口ごとに片ができる");
         }
         Split::Clips => {
-            for &at in &cuts {
-                song.split_clips_at(at);
-            }
-            assert_eq!(song.tracks[0].clips.len(), cuts.len() + 1, "切り口ごとに clip が割れる");
+            assert_eq!(song.split_clip(CLIP, &cuts).len(), cuts.len() + 1, "切り口ごとに clip が割れる");
         }
     }
 }
@@ -389,7 +389,7 @@ fn クロスフェードは隣の片を二度鳴らさず音量も落ち込ま�
 
     // 分割の片: 2 クリップが同じ content の [0, 2) と [2, 4) を見る。
     let mut split_pair = whole.clone();
-    split_pair.split_clips_at(2.0);
+    split_pair.split_clip(CLIP, &[2.0]);
     let shared = split_pair.tracks[0].clips.iter().map(|c| c.content_id).collect::<Vec<_>>();
     assert_eq!(shared[0], shared[1], "前提: 分割の片は content を共有する");
     assert!(split_pair.crossfade_adjacent(keys[0], keys[1], 0.25).applied, "境界にクロスフェードが掛かる");

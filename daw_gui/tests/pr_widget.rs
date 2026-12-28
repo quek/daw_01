@@ -14,11 +14,11 @@
 
 use std::sync::Arc;
 
-use common::model::{Clip, ClipContent, ContentId, MidiContent, Note};
+use common::model::{Clip, ClipContent, ClipKey, ContentId, MidiContent, Note};
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
-use daw_gui::app::{track_with, AppData, AppEvent};
+use daw_gui::app::{track_with, AppData, AppEvent, NoteKey};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
@@ -136,14 +136,25 @@ fn key(pk: PhysicalKey) -> KeyEvent {
 
 // ---- Song setup ----
 
+/// `notes` の MIDI content。ノートの id は並び順に 1 から。
+fn midi_content(notes: Vec<Note>) -> ClipContent {
+    let mut content = ClipContent::Midi(MidiContent { notes, ..MidiContent::default() });
+    content.ensure_element_ids();
+    content
+}
+
+/// トラック 1 のクリップ 10 (各テストが [`setup_clip`] で置くもの) のノート。
+fn note_key(note: u32) -> NoteKey {
+    NoteKey { clip: ClipKey { track_id: 1, clip_id: 10 }, note }
+}
+
 /// 既定 track を消し、`track_id` の MIDI track + `clip_id` の clip (start 0, len 16, 与えた notes) を
 /// 1 本だけ置いて選択する。clip_start=0 なので widget song-absolute 拍 == model clip-local 拍。
 fn setup_clip(app: &mut AppData, track_id: u32, clip_id: u32, notes: Vec<Note>) {
     app.edit_song(|song| {
         song.tracks.clear();
         let cid: ContentId = song.alloc_content_id();
-        song.clip_contents
-            .insert(cid, ClipContent::Midi(MidiContent { notes, ..MidiContent::default() }));
+        song.clip_contents.insert(cid, midi_content(notes));
         song.tracks.push(track_with(|t| {
             t.id = track_id;
             t.clips = vec![Clip {
@@ -155,7 +166,7 @@ fn setup_clip(app: &mut AppData, track_id: u32, clip_id: u32, notes: Vec<Note>) 
             }];
         }));
     });
-    let key = common::model::ClipKey { track_id, clip_id };
+    let key = ClipKey { track_id, clip_id };
     // per-clip view を **先に** 既定値で登録してから選択する。 未登録のクリップを
     // 初めて開くと `set_clip_selection` が auto-fit してズームが変わり、
     // px → 拍の換算が既定 (ZOOM) からずれる。
@@ -256,7 +267,7 @@ fn previews(rx: &mut UnboundedReceiver<AudioCommand>) -> Vec<(bool, u32, u8)> {
 fn 掴んでいるノートがドラッグ中に全部鳴る() {
     let (mut app, mut audio, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![mk_note(64, 2.0, 1.0, 100), mk_note(60, 2.0, 1.0, 100)]);
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![0, 1]));
+    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection([1, 2].map(note_key).to_vec()));
     let mut host = UiHost::<AppData>::no_redraw();
     previews(&mut audio);
     drive_pointer(&mut host, &mut app, press(216.0, pitch_y(60), no_mods()));
@@ -281,7 +292,7 @@ fn 掴んでいるノートがドラッグ中に全部鳴る() {
 fn カーソルキーで動かしたノートが全部鳴る() {
     let (mut app, mut audio, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100), mk_note(64, 2.0, 1.0, 100), mk_note(67, 4.0, 1.0, 100)]);
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![0, 1, 2]));
+    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection([1, 2, 3].map(note_key).to_vec()));
     previews(&mut audio);
     let up = || daw_gui::app::AppEvent::NudgeSelectedNotePitch { octave: false, steps: 1 };
     app.handle_event(up());
@@ -345,7 +356,7 @@ fn drag_edge(app: &mut AppData, from: f64, to: f64, pitch: u8, mods: Modifiers) 
 fn app_with_two_selected_notes() -> AppData {
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100), mk_note(62, 4.0, 1.0, 100)]);
-    app.handle_event(AppEvent::SetNoteSelection(vec![0, 1]));
+    app.handle_event(AppEvent::SetNoteSelection([1, 2].map(note_key).to_vec()));
     app
 }
 
@@ -359,7 +370,7 @@ fn app_with_two_clips(first: Vec<Note>, second: Vec<Note>, linked: bool) -> AppD
             song.tracks[0].clips[0].content_id
         } else {
             let cid = song.alloc_content_id();
-            song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: second, ..MidiContent::default() }));
+            song.clip_contents.insert(cid, midi_content(second));
             cid
         };
         song.tracks.push(track_with(|t| {
@@ -367,7 +378,7 @@ fn app_with_two_clips(first: Vec<Note>, second: Vec<Note>, linked: bool) -> AppD
             t.clips = vec![Clip { id: 20, content_id, start_beat: 4.0, length_beats: 12.0, ..Clip::default() }];
         }));
     });
-    let keys = [(1, 10), (2, 20)].map(|(track_id, clip_id)| common::model::ClipKey { track_id, clip_id });
+    let keys = [(1, 10), (2, 20)].map(|(track_id, clip_id)| ClipKey { track_id, clip_id });
     for key in keys {
         app.cur.view.look.piano_roll_views.insert(key, common::model::PianoRollViewState::default());
     }
@@ -377,11 +388,8 @@ fn app_with_two_clips(first: Vec<Note>, second: Vec<Note>, linked: bool) -> AppD
     app.cur.peph.pending_pianoroll_fit = false;
     app.cur.view.look.multi_clip_view_key = keys.to_vec();
     app.cur.view.look.multi_clip_view = common::model::PianoRollViewState::default();
-    let all = keys.iter().zip(0u32..).flat_map(|(key, slot)| {
-        let count = clip_notes(&app, key.track_id, key.clip_id).len() as u32;
-        (0..count).map(move |i| (slot << 24) | i)
-    });
-    let all: Vec<u32> = all.collect();
+    let all = keys.map(|key| NoteKey::in_clip(key, clip_notes(&app, key.track_id, key.clip_id).iter().map(|n| n.id)));
+    let all = all.concat();
     app.handle_event(AppEvent::SetNoteSelection(all.clone()));
     assert_eq!(app.selected_note_ids(), all);
     app
@@ -407,7 +415,7 @@ fn shift_edge_drag_stretches_the_whole_selection() {
     // 右端 5 → 8: 先頭 2 を固定して 2 倍。
     let mut app = after(5.0, 8.0, 62, SHIFT);
     assert_spans(&app, 1, 10, &[(2.0, 2.0), (6.0, 2.0)]);
-    assert_eq!(app.selected_note_ids(), vec![0, 1], "選択は残る");
+    assert_eq!(app.selected_note_ids(), [1, 2].map(note_key), "選択は残る");
     app.handle_event(AppEvent::Undo);
     assert_spans(&app, 1, 10, &[(2.0, 1.0), (4.0, 1.0)]);
     // 途中のノートの右端 3 → 4 でも、掴んだ端がポインタに付いてくる (2 倍)。
@@ -460,7 +468,7 @@ fn shift_click_on_an_off_grid_edge_does_not_stretch() {
     app.cur.view.pianoroll_snap_enabled = true;
     let notes = vec![(2.0, 0.6), (4.0, 1.0)];
     setup_clip(&mut app, 1, 10, notes.iter().map(|&(s, l)| mk_note(60, s, l, 100)).collect());
-    app.handle_event(AppEvent::SetNoteSelection(vec![0, 1]));
+    app.handle_event(AppEvent::SetNoteSelection([1, 2].map(note_key).to_vec()));
     drag_edge(&mut app, 2.6, 2.6, 60, SHIFT);
     assert_spans(&app, 1, 10, &notes);
 }
@@ -473,23 +481,6 @@ fn left_edge_of_a_short_note_at_the_head_can_be_grabbed() {
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 0.0, 0.2, 100)]);
     drag_edge(&mut app, 0.0, 0.1, 60, no_mods());
     assert_eq!(clip_notes(&app, 1, 10).len(), 1);
-}
-
-#[test]
-fn delete_shortcut_removes_selected_note() {
-    let (mut app, _a, _p) = build_app();
-    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
-    // note index 0 (clip_slot 0) = packed id 0 を選択。
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
-    let mut host = UiHost::<AppData>::no_redraw();
-    host.shortcut_map_mut().bind("delete", "Delete");
-    let mut input = pointer_input(PointerFrame {
-        pos: Some((216.0, pitch_y(60))),
-        ..PointerFrame::default()
-    });
-    input.keyboard = vec![key(PhysicalKey::Delete)];
-    drive(&mut host, &mut app, input);
-    assert_eq!(clip_notes(&app, 1, 10).len(), 0, "選択 note が削除される");
 }
 
 // ============================================================
@@ -521,7 +512,7 @@ fn row_top(pitch: u8) -> f32 {
 #[test]
 fn 右ドラッグで通ったノートを離したときにまとめて消す() {
     let (mut app, _a, _p) = build_app();
-    // A / B / C は 60 の行 (1, 3, 5 拍)、 D は 64 の行 (通らない)。
+    // A / B / C は 60 の行 (1, 3, 5 拍)、 D は 64 の行 (通らない)。id は A = 1、B = 2、D = 3、C = 4。
     let notes = vec![
         mk_note(60, 1.0, 1.0, 100),
         mk_note(60, 3.0, 1.0, 100),
@@ -530,10 +521,7 @@ fn 右ドラッグで通ったノートを離したときにまとめて消す()
     ];
     setup_clip(&mut app, 1, 10, notes);
     // A と D を選ぶ (範囲は 1..4 拍 × {60, 64} なので B も入る)。
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![
-        AppData::pack_note_id(0, 0),
-        AppData::pack_note_id(0, 2),
-    ]));
+    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection([1, 3].map(note_key).to_vec()));
     let mut host = UiHost::<AppData>::no_redraw();
     let y = pitch_y(60);
 
@@ -553,7 +541,7 @@ fn 右ドラッグで通ったノートを離したときにまとめて消す()
     let left = clip_notes(&app, 1, 10);
     assert_eq!(left.len(), 1, "A / B / C が消える: got {left:?}");
     assert_eq!((left[0].pitch, left[0].start_beat), (64, 3.0), "D は残る");
-    assert_eq!(app.selected_note_ids(), vec![AppData::pack_note_id(0, 0)], "選択は残った D だけ");
+    assert_eq!(app.selected_note_ids(), vec![note_key(3)], "選択は残った D だけ");
 
     app.handle_event(daw_gui::app::AppEvent::Undo);
     assert_eq!(clip_notes(&app, 1, 10).len(), 4, "undo 1 回で全部戻る");
@@ -578,8 +566,7 @@ fn 右ドラッグ削除は押したまま_esc_で何も消さない() {
     assert_eq!(clip_notes(&app, 1, 10).len(), 2, "何も消えない");
 }
 
-/// 右ドラッグ中に左を押したら、右ドラッグ削除は取り消して左に譲る。 左の編集もノートを位置
-/// (packed id) で掴むので、 右の確定で index が詰まると左を離したときに別のノートを動かしてしまう。
+/// 右ドラッグ中に左を押したら、右ドラッグ削除は取り消して左に譲る (続けると、左で掴んだノートまで通り道に入って消える)。
 #[test]
 fn 右ドラッグ削除は左を押したら取り消す() {
     let (mut app, _a, _p) = build_app();
@@ -654,8 +641,8 @@ fn note_short_click_selects() {
     drive_pointer(&mut host, &mut app, release(217.0, y, no_mods())); // <4px → click
     assert_eq!(
         app.selected_note_ids(),
-        vec![AppData::pack_note_id(0, 0)],
-        "note id 0 が選択される: got {:?}",
+        vec![note_key(1)],
+        "クリックしたノートが選択される: got {:?}",
         app.selected_note_ids()
     );
 }
@@ -665,7 +652,7 @@ fn empty_marquee_plain_is_replace() {
     let (mut app, _a, _p) = build_app();
     // 既存選択を置換 (marquee が note を囲む)。note は x[184,248] y(pitch60)。
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![999])); // 存在しない id (置換で消える)
+    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![note_key(999)])); // 存在しない id (置換で消える)
     let mut host = UiHost::<AppData>::no_redraw();
     // 空白 (150,100) から note を囲む矩形へ。
     drive_pointer(&mut host, &mut app, press(150.0, 100.0, no_mods()));
@@ -673,8 +660,8 @@ fn empty_marquee_plain_is_replace() {
     drive_pointer(&mut host, &mut app, release(300.0, 400.0, no_mods()));
     assert_eq!(
         app.selected_note_ids(),
-        vec![AppData::pack_note_id(0, 0)],
-        "REPLACE で note 0 のみ: got {:?}",
+        vec![note_key(1)],
+        "REPLACE で囲んだノートのみ: got {:?}",
         app.selected_note_ids()
     );
 }
@@ -686,16 +673,16 @@ fn 範囲ドラッグは修飾キーに関係なく引き直す() {
     // アレンジャーの範囲ドラッグと同じ規約 (面で操作感が割れない)。
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100), mk_note(67, 6.0, 1.0, 100)]);
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 1)]));
+    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![note_key(2)]));
     let mut host = UiHost::<AppData>::no_redraw();
     for m in [modifiers(false, true, false), modifiers(true, false, false)] {
-        // note 0 (x[184,248]) だけを囲む (note1 は x[440,504] で範囲外)。
+        // 1 音目 (x[184,248]) だけを囲む (2 音目は x[440,504] で範囲外)。
         drive_pointer(&mut host, &mut app, press(150.0, 100.0, m));
         drive_pointer(&mut host, &mut app, hold(300.0, 400.0, m));
         drive_pointer(&mut host, &mut app, release(300.0, 400.0, m));
         assert_eq!(
             app.selected_note_ids(),
-            vec![AppData::pack_note_id(0, 0)],
+            vec![note_key(1)],
             "囲んだ note だけになる (UNION / XOR はしない)"
         );
     }
@@ -705,18 +692,9 @@ fn 範囲ドラッグは修飾キーに関係なく引き直す() {
 fn ノートの_ctrl_クリックは範囲を外接まで広げる() {
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100), mk_note(67, 6.0, 1.0, 100)]);
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
-    app.handle_event(daw_gui::app::AppEvent::SelectNote {
-        note: AppData::pack_note_id(0, 1),
-        additive: true,
-    });
-    let mut got = app.selected_note_ids();
-    got.sort_unstable();
-    assert_eq!(
-        got,
-        vec![AppData::pack_note_id(0, 0), AppData::pack_note_id(0, 1)],
-        "2 音とも入る: got {got:?}"
-    );
+    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![note_key(1)]));
+    app.handle_event(daw_gui::app::AppEvent::SelectNote { note: note_key(2), additive: true });
+    assert_eq!(app.selected_note_ids(), [1, 2].map(note_key), "2 音とも入る");
 }
 
 // ============================================================
@@ -847,9 +825,7 @@ fn repro33_marquee_then_velocity_drag_all_selected() {
     drive_pointer(&mut host, &mut app, press(100.0, 100.0, no_mods()));
     drive_pointer(&mut host, &mut app, hold(460.0, 400.0, no_mods()));
     drive_pointer(&mut host, &mut app, release(460.0, 400.0, no_mods()));
-    let mut sel = app.selected_note_ids();
-    sel.sort_unstable();
-    eprintln!("selected after marquee = {sel:?}");
+    eprintln!("selected after marquee = {:?}", app.selected_note_ids());
     // velocity drag: note1 の bar (x=184) を press → 上端付近 (高 vel) へ。
     drive_pointer(&mut host, &mut app, press(184.0, 590.0, no_mods()));
     drive_pointer(&mut host, &mut app, hold(184.0, VEL_Y_HIGH, no_mods()));
@@ -869,7 +845,7 @@ fn repro33_marquee_then_velocity_drag_all_selected() {
 #[test]
 fn repro33_velocity_same_beat_prefers_selection() {
     let (mut app, _a, _p) = build_app();
-    // 同じ beat 2 に pitch 60 (local 0) と pitch 67 (local 1)。bar は両方 x=184 に重なる。
+    // 同じ beat 2 に pitch 60 (id 1) と pitch 67 (id 2)。bar は両方 x=184 に重なる。
     setup_clip(
         &mut app,
         1,
@@ -883,8 +859,8 @@ fn repro33_velocity_same_beat_prefers_selection() {
     drive_pointer(&mut host, &mut app, release(300.0, 400.0, no_mods()));
     assert_eq!(
         app.selected_note_ids(),
-        vec![AppData::pack_note_id(0, 0)],
-        "pitch60 (local 0) だけ選択されるべき: got {:?}",
+        vec![note_key(1)],
+        "pitch60 (id 1) だけ選択されるべき: got {:?}",
         app.selected_note_ids()
     );
     // velocity drag: 重なった bar (x=184) を掴んで上げる。選択 (pitch60) が編集されるべき。
@@ -1011,14 +987,14 @@ fn ruler_shift_drag_sets_loop_range() {
 }
 
 /// トラック 1 に 1 小節のセルを作って開く (view は既定値 = 幾何は module doc どおり)。
-fn open_cell(app: &mut AppData, notes: Vec<Note>) -> common::model::ClipKey {
+fn open_cell(app: &mut AppData, notes: Vec<Note>) -> ClipKey {
     setup_clip(app, 1, 10, vec![]);
     app.create_launcher_cell(daw_gui::event_launcher::LauncherRow::Track(1), 0);
     let clip = app.cur.song_doc.song().tracks[0].session_clips[0].clip.clone();
     app.edit_song(|song| {
-        song.clip_contents.insert(clip.content_id, ClipContent::Midi(MidiContent { notes, ..MidiContent::default() }));
+        song.clip_contents.insert(clip.content_id, midi_content(notes));
     });
-    let key = common::model::ClipKey { track_id: 1, clip_id: clip.id };
+    let key = ClipKey { track_id: 1, clip_id: clip.id };
     app.cur.view.look.piano_roll_views.insert(key, common::model::PianoRollViewState::default());
     // 初めて開いたセルの auto-fit (grid の実寸待ち) を取り消す — px → 拍の換算を既定ズームに固定する。
     app.cur.peph.pending_pianoroll_fit = false;
@@ -1113,6 +1089,69 @@ fn 離したのを取りこぼしたドラッグは捨てる() {
             assert_eq!(clicked, released, "{name} (hidden={hidden}): 次のクリックで確定しない");
         }
     }
+}
+
+/// 押している間に曲の側で起きる編集 (Undo など)。
+fn edit_notes_of_clip(app: &mut AppData, edit: impl FnOnce(&mut Vec<Note>)) {
+    app.edit_song(|song| edit(song.notes_in_clip_mut(note_key(1).clip).expect("トラック 1 のクリップ 10")));
+}
+
+/// 掴んでいる間に曲が変わっても、掴んだノートがそのままならドラッグは続き、離した所で確定する。掴んだノート自身が
+/// 変わった / 消えた (Undo など) ら離す (押した時点の値からの差で上書きしない)。
+#[test]
+fn ドラッグは掴んだノートが曲の側で変わったときだけ離す() {
+    type Shape = (u8, f64, u8);
+    type Change = fn(&mut Vec<Note>);
+    let (grabbed, other) = (mk_note(60, 2.0, 1.0, 40), mk_note(72, 8.0, 1.0, 40));
+    let before: Shape = (60, 2.0, 40);
+    let handles = [
+        ("ノート", (beat_x(2.5), pitch_y(60)), (beat_x(3.5), pitch_y(60)), (60, 3.0, 40)),
+        ("ベロシティ", (beat_x(2.0), 580.0), (beat_x(2.0), 500.0), (60, 2.0, 127)),
+    ];
+    // (曲の側の編集, 離した後の掴んだノート。`None` = ドラッグしたとおり)。最後の 1 つは消えた後に Redo などで戻る。
+    let changes: [(&str, &[Change], Option<Shape>); 4] = [
+        ("ほかのノートが変わる", &[|n| n[1].pitch = 70], None),
+        ("ほかのノートが消える", &[|n| n.truncate(1)], None),
+        ("掴んだノートが変わる", &[|n| (n[0].start_beat, n[0].velocity) = (5.0, 90)], Some((60, 5.0, 90))),
+        ("掴んだノートが消えて戻る", &[|n| n[0].id += 100, |n| n[0].id -= 100], Some(before)),
+    ];
+    for (handle, from, to, dragged) in handles {
+        for (name, edits, dropped) in changes {
+            let (mut app, _a, _p) = build_app();
+            setup_clip(&mut app, 1, 10, vec![grabbed.clone(), other.clone()]);
+            let first = |app: &AppData| {
+                let n = &clip_notes(app, 1, 10)[0];
+                (n.pitch, n.start_beat, n.velocity)
+            };
+            let mut host = UiHost::<AppData>::no_redraw();
+            drive_pointer(&mut host, &mut app, press(from.0, from.1, no_mods()));
+            drive_pointer(&mut host, &mut app, hold(to.0, to.1, no_mods()));
+            assert_eq!(first(&app), before, "{handle}: 離すまで曲は変わらない");
+            for &edit in edits {
+                edit_notes_of_clip(&mut app, edit);
+                drive_pointer(&mut host, &mut app, hold(to.0, to.1, no_mods()));
+            }
+            drive_pointer(&mut host, &mut app, release(to.0, to.1, no_mods()));
+            assert_eq!(first(&app), dropped.unwrap_or(dragged), "{handle} / {name}");
+        }
+    }
+}
+
+/// 右ドラッグ削除も同じ: 押している間に曲が変わっても続き、通ったノートのうち曲の側で動いたものだけを残す。
+#[test]
+fn 右ドラッグ削除は途中で動いたノートを残す() {
+    let (mut app, _a, _p) = build_app();
+    // 通り道 (60 の行) に 1 拍と 3 拍、通らない 64 の行に 1 つ。
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 1.0, 1.0, 100), mk_note(60, 3.0, 1.0, 100), mk_note(64, 3.0, 1.0, 100)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+    drive_pointer(&mut host, &mut app, right_press(beat_x(0.5), y));
+    drive_pointer(&mut host, &mut app, right_hold(beat_x(4.5), y));
+    edit_notes_of_clip(&mut app, |n| (n[1].pitch, n[2].pitch) = (72, 65));
+    drive_pointer(&mut host, &mut app, right_hold(beat_x(4.5), y));
+    drive_pointer(&mut host, &mut app, right_release(beat_x(4.5), y));
+    let left: Vec<u8> = clip_notes(&app, 1, 10).iter().map(|n| n.pitch).collect();
+    assert_eq!(left, [72, 65], "1 拍のノートだけ消える");
 }
 
 // ============================================================
@@ -1263,7 +1302,7 @@ fn chord_lane_shows_readable_chord_names_under_the_ruler() {
     let mut host = UiHost::<AppData>::no_redraw();
     drive_pointer(&mut host, &mut app, press(216.0, pitch_y(60), no_mods()));
     drive_pointer(&mut host, &mut app, release(217.0, pitch_y(60), no_mods()));
-    assert_eq!(app.selected_note_ids(), vec![AppData::pack_note_id(0, 0)]);
+    assert_eq!(app.selected_note_ids(), vec![note_key(1)]);
 
     // コードがあれば grid は帯の分だけ下がり、ノートの当たり判定も一緒に下がる。
     let (mut app, _a, _p) = build_app();
@@ -1273,7 +1312,7 @@ fn chord_lane_shows_readable_chord_names_under_the_ruler() {
     let y = pitch_y(60) + CHORD_LANE_H;
     drive_pointer(&mut host, &mut app, press(216.0, y, no_mods()));
     drive_pointer(&mut host, &mut app, release(217.0, y, no_mods()));
-    assert_eq!(app.selected_note_ids(), vec![AppData::pack_note_id(0, 0)]);
+    assert_eq!(app.selected_note_ids(), vec![note_key(1)]);
 }
 
 /// コードがあるときの、`pitch` の行の上端 y (grid は帯の分だけ下がる)。

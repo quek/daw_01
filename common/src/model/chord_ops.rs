@@ -5,7 +5,7 @@
 //!
 //! 重なりの規則はクリップと同じ **後から置いた方が勝つ** ([`Song::place_chord`]): 置いた箱の範囲に
 //! かかる既存の箱は、かかった部分を削る (中に収まれば 2 つに割れ、完全に覆われれば消える)。
-//! 時間操作 (`time_ops.rs` / `section_ops.rs`) では箱もクリップの窓と同じく境界で割って同伴する。
+//! 時間操作 (`ripple.rs`) では箱もクリップの窓と同じく境界で割って同伴する。
 
 use super::*;
 
@@ -391,17 +391,18 @@ impl Song {
         changed
     }
 
-    /// `beat` を厳密にまたぐ箱を 2 つに割る (右側が新 id)。時間操作の境界で、クリップの
-    /// [`Song::split_clips_at`] と対で呼ぶ。
-    pub fn split_chords_at(&mut self, beat: f64) {
-        let Some(i) = self.chords.iter().position(|c| cuts_span(beat, c.start_beat, c.end_beat())) else {
-            return;
-        };
-        let end = self.chords[i].end_beat();
-        self.chords[i].len_beats = beat - self.chords[i].start_beat;
-        let id = self.alloc_chord_id();
-        let right = ChordEvent { id, start_beat: beat, len_beats: end - beat, ..self.chords[i].clone() };
-        self.chords.insert(i + 1, right);
+    /// `beats` をまたぐ箱を割る (右側が新 id)。
+    pub(super) fn split_chords_at(&mut self, beats: &[f64]) {
+        for &beat in beats {
+            let Some(i) = self.chords.iter().position(|c| cuts_span(beat, c.start_beat, c.end_beat())) else {
+                continue;
+            };
+            let end = self.chords[i].end_beat();
+            self.chords[i].len_beats = beat - self.chords[i].start_beat;
+            let id = self.alloc_chord_id();
+            let right = ChordEvent { id, start_beat: beat, len_beats: end - beat, ..self.chords[i].clone() };
+            self.chords.insert(i + 1, right);
+        }
     }
 
     /// `[a, b)` にかかる箱を範囲に詰めた写し (位置は `a` からの相対、`id` は 0)。Song は変えない。
@@ -417,11 +418,11 @@ impl Song {
             .collect()
     }
 
-    /// 写し (`a` からの相対位置) を `at` 基準で置く。**置く範囲は空いている前提** (時間操作が ripple で
-    /// 空けた直後に呼ぶ) なので削らず、id を採番して足す。呼び出し側が `normalize_chords` を通す。
+    /// 写し (`a` からの相対位置) を `at` 基準で置く。**置く範囲は空いている前提** ([`Song::ripple`] が
+    /// 空けた所へ [`Song::fill_time`] が置き、整えるのも `ripple`) なので削らず、id を採番して足す。
     ///
     /// 系統 (r.md #159) は写しの系統ごとに新しく振り、その表 (写しの系統 → 貼った系統) を返す。同じ箱から割れた
-    /// 片は貼った先でも 1 つの系統のまま。呼び出し側 ([`Song::paste_time_range`]) は貼ったクリップの記録を同じ表で
+    /// 片は貼った先でも 1 つの系統のまま。呼び出し側は貼ったクリップの記録を同じ表で
     /// 付け替える ([`ClipChordBasis::relineaged`] — 貼った区間は元と同じ音で鳴り、以後は元の区間と独立する)。
     pub(crate) fn push_chords_at(&mut self, at: f64, chords: &[ChordEvent]) -> HashMap<u32, u32> {
         let mut table: HashMap<u32, u32> = HashMap::new();
@@ -525,7 +526,7 @@ mod tests {
         song.sections.push(Section { id: sid, name: "A".into(), color: [0.5; 3], start_beat: 4.0, len_beats: 4.0 });
         song.length_beats = 16.0;
         // 帯 4-8 を曲の先頭へ。中身 (C の後半 4-6 と F 6-8) が 0-4 へ、C の前半 0-4 は 4-8 へ流れる。
-        assert!(!song.move_section(sid, 0.0).is_empty());
+        assert!(song.move_section(sid, 0.0).is_some());
         assert_eq!(layout(&song), vec![(0.0, 2.0, 0), (2.0, 2.0, 5), (4.0, 4.0, 0), (8.0, 8.0, 7)]);
         assert_eq!(song.chord_at(2.0).map(|c| c.id), Some(f_id));
     }

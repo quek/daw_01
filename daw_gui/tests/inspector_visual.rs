@@ -89,8 +89,6 @@ impl Harness {
         let job_dispatcher: Arc<dyn JobDispatcher> = Arc::new(NoopJobDispatcher);
         let mut app =
             AppData::new(audio_tx, plugin_tx, None, Some(db), event_dispatcher, job_dispatcher, None, None, 48_000);
-        // VOICEVOX トラックを作っても engine を spawn しない (テストから外部プロセスを起こさない)。
-        app.voicevox.voicevox_launch_attempted = true;
         app.handle_event(AppEvent::SetTheme("dark".to_string()));
         let project = populate(&mut app);
         let mut host: UiHost<AppData> = UiHost::no_redraw();

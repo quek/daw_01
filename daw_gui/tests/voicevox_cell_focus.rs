@@ -32,19 +32,7 @@ fn build_app() -> (AppData, UnboundedReceiver<PluginCommand>) {
     let (plugin_tx, plugin_rx) = mpsc::unbounded_channel();
     let event_dispatcher: Arc<dyn BackgroundDispatcher> = RecordingDispatcher::new();
     let job_dispatcher: Arc<dyn JobDispatcher> = Arc::new(NoopJobDispatcher);
-    let mut app = AppData::new(
-        audio_tx,
-        plugin_tx,
-        None,
-        None,
-        event_dispatcher,
-        job_dispatcher,
-        None,
-        None,
-        48_000,
-    );
-    // VOICEVOX engine の lazy spawn を封じる (テストが exe を起動しない)。
-    app.voicevox.voicevox_launch_attempted = true;
+    let app = AppData::new(audio_tx, plugin_tx, None, None, event_dispatcher, job_dispatcher, None, None, 48_000);
     (app, plugin_rx)
 }
 

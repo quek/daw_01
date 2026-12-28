@@ -5,7 +5,7 @@
 //! 流れていたキー入力を遡って消費してしまう」事故を防ぐ
 //! (= 例: 何かを打鍵中に間違えて click した場合、打鍵は古い focus に流すのが正解)。
 //! 真のモーダル中 (M14 Phase 94 / daw_01 #065) は背景の focused widget を遮断し、**drain しない**
-//! ので、modal body の text_input (drawing_in_popup) が同じ入力を取得できる。
+//! ので、modal body の text_input (drawing_in_dialog) が同じ入力を取得できる。
 //!
 //! `ui.rs` からの切り出し (不変条件 9 のサイズ budget)。
 

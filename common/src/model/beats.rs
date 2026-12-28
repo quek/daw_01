@@ -7,6 +7,13 @@
 /// これより近い 2 つの位置は同じ位置とみなす (拍)。これ以下の長さの断片は作らない。
 pub const BEAT_EPS: f64 = 1e-9;
 
+/// `a` と `b` が同じ位置か。
+#[must_use]
+#[inline]
+pub fn same_beat(a: f64, b: f64) -> bool {
+    (a - b).abs() <= BEAT_EPS
+}
+
 /// `beat` が境目 `edge` 以降にあるか (境目ちょうどを含む)。
 #[must_use]
 #[inline]
@@ -39,6 +46,5 @@ pub fn spans_overlap(a: (f64, f64), b: (f64, f64)) -> bool {
 #[must_use]
 #[inline]
 pub fn moved_by(from: f64, to: f64) -> f64 {
-    let moved = to - from;
-    if moved.abs() <= BEAT_EPS { 0.0 } else { moved }
+    if same_beat(from, to) { 0.0 } else { to - from }
 }

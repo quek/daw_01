@@ -272,7 +272,7 @@ fn resolve_text_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::model::{Clip, ClipContent, ClipFade};
+    use common::model::{Clip, ClipContent, ClipFade, ClipKey};
 
     #[allow(clippy::too_many_arguments)]
     fn make_song_with_one_text(
@@ -354,9 +354,8 @@ mod tests {
                 .collect()
         };
         let mut split = song.clone();
-        split.split_clips_at(2.25);
-        split.split_clips_at(6.0);
-        assert_eq!(split.tracks[0].clips.len(), 3);
+        let (track_id, clip_id) = (song.tracks[0].id, song.tracks[0].clips[0].id);
+        assert_eq!(split.split_clip(ClipKey { track_id, clip_id }, &[2.25, 6.0]).len(), 3);
         for (i, (w, s)) in frames(&song).iter().zip(frames(&split)).enumerate() {
             assert_eq!(w.0, s.0, "#{i}");
             assert!((w.1 - s.1).abs() < 1e-5, "#{i}: 不透明度 {} / {}", w.1, s.1);

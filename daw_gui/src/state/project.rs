@@ -504,11 +504,10 @@ pub struct ProjectEphemeral {
     /// song-absolute の grid で snap する必要があるため、`pianoroll_hover_beat`
     /// (clip-local snap 済) とは別に保持する。grid 外 / 非 piano-roll は `None`。
     pub pianoroll_hover_beat_song_raw: Option<f64>,
-    /// ピアノロール grid 上のポインタ直下の note index (= clip 内 notes Vec の
-    /// index、`selected_notes` と同空間)。`q` キーで「選択が無ければカーソル直下 note を
+    /// ピアノロール grid 上のポインタ直下の note。`q` キーで「選択が無ければカーソル直下 note を
     /// mute」する対象解決に使う。`piano_roll` widget が `note_hit` で毎フレーム更新、
     /// grid 外 / note 外 / 非 piano-roll は `None`。
-    pub pianoroll_hover_note: Option<u32>,
+    pub pianoroll_hover_note: Option<crate::note_ops::NoteKey>,
     /// r.md #119: ピアノロール grid 上のポインタの鍵盤行 (MIDI pitch)。 Ctrl+A の 1 段目
     /// (その行の全ノート) が見る。 `piano_roll` widget が毎フレーム更新、 grid 外は `None`。
     pub pianoroll_hover_pitch: Option<u8>,

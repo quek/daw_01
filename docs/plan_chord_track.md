@@ -86,7 +86,7 @@
 | `Song.chords` / `Song.chord_follow_enabled` / `Song.audio_chords`、`Track.follow_chords`、`Clip.chord_basis`、`ids.next_chord_id`、保存 v48 | `common/src/model.rs` / `track.rs` / `content.rs` / `ids.rs` |
 | 置いた時点のコードの記録 (書き換え `set_chord` / `transpose_chords` と置き直し `recast_chords`、引き継ぎ `copy_note_basis` / `forget_note_basis` / `relineaged`、正規化、オーディオの記録を曲の拍へ写す `audio_event_basis`、焼き込み `baked_chord_basis` / `baked_window_bases`)。箱の系統の採番は `chord_ops.rs` | `common/src/model/chord_basis.rs` |
 | 箱の編集 (`place_chord` 上書き規則 / `move_chords` / `resize_chord` / `duplicate_chords` / `delete_chords` / `set_chord` / `transpose_chords` / `set_chord_color` / `split_chords_at` / `normalize_chords`) と参照 (`chord_at` / `next_chord_after` / `chord_by_id` / `track_chord_follow` / `chord_follow_can_apply`) | `common/src/model/chord_ops.rs` |
-| 時間操作への同伴 (ripple / `move_section` / copy・delete・insert・paste time、`TimeRangeCopy.chords`) | `common/src/model/section_ops.rs` / `time_ops.rs` |
+| 時間操作への同伴 (ripple / `move_section` / copy・delete・insert・paste time、`TimeRangeCopy.chords`) | `common/src/model/ripple.rs` / `time_ops.rs` |
 | **追従の評価の SSoT**: `follow_pitch` (ノート) / `follow_shift` (オーディオ) / `live_pitch` (演奏入力) / `TrackChordFollow` (読み口) / `chord_scale_mask` / `snap_to_mask`。自分の和音の素材と検出の使い回し (`OwnScope` / `OwnChordsMemo`) は `chord_follow/own.rs` | `common/src/chord_follow.rs` |
 | コード名: `format_chord` (音名 / 数字 / ローマ数字) / `parse_chord` / `note_name` / `kind_suffix` | `common/src/chord_name.rs` |
 | 検出: `detect_chords` / `extract_chords` (ノート列 → 区間) / `match_chord` (pitch class の強さ → コード。オーディオの chroma もここへ渡す) / 追従の基準の `own_chords` / `own_chord_at` / `own_chord_touching` / `audio_own_chord_at` | `common/src/chord_detect.rs` |

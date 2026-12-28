@@ -20,7 +20,7 @@ use crate::event_sampler::SamplerEvent;
 /// 1 つの入力で押したままの鍵と CC (チャンネル, 入力)。
 pub(super) type HeldInputs = HashSet<(u8, MidiBindInput)>;
 
-/// 入力が閉じた (抜いた / OFF にした)。押したままのものは、もう離しが届かないので、ここで離す。
+/// `held` を全部離したことにする (入力が閉じて離しがもう届かない / 全ノート消音)。
 pub(super) fn release(held: HeldInputs, proxy: &AppEventSender) {
     for (channel, input) in held {
         match input {
@@ -88,12 +88,10 @@ pub(super) fn dispatch(msg: &[u8], held: &mut HeldInputs, proxy: &AppEventSender
             } else {
                 held.remove(&input);
             }
-            // CC 120 / 123 は「全ノート消音」。MIDI Capture の押しっぱなしも閉じる。
+            // CC 120 / 123 は「全ノート消音」。この入力で押しているそのチャンネルの鍵を、全部離したことにする。
             if controller == 120 || controller == 123 {
-                let _ = proxy.send_event(AppEvent::Sampler(SamplerEvent::MidiAllNotesOff {
-                    at_ns: crate::state::sampler::wall_clock_ns(),
-                    channel,
-                }));
+                let notes = held.extract_if(|(ch, input)| *ch == channel && matches!(input, MidiBindInput::Note(_)));
+                release(notes.collect(), proxy);
             }
             let _ = proxy.send_event(AppEvent::MidiControlChange {
                 channel,
@@ -102,5 +100,45 @@ pub(super) fn dispatch(msg: &[u8], held: &mut HeldInputs, proxy: &AppEventSender
             });
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use winit::event_loop::{EventLoopProxy, EventLoopProxyProvider};
+
+    #[derive(Debug)]
+    struct NoWake;
+    impl EventLoopProxyProvider for NoWake {
+        fn wake_up(&self) {}
+    }
+
+    /// 全ノート消音は、そのチャンネルで押している鍵だけを、演奏と MIDI Capture の両方で離す。
+    #[test]
+    fn all_notes_off_lets_go_of_the_held_keys_on_that_channel() {
+        for controller in [120, 123] {
+            let (tx, rx) = crate::app_event_sender::channel(EventLoopProxy::new(Arc::new(NoWake)));
+            let mut held = HeldInputs::new();
+            for msg in [[0x90, 60, 100], [0x90, 64, 100], [0x91, 67, 100], [0xB0, 20, 127], [0x80, 64, 0]] {
+                dispatch(&msg, &mut held, &tx);
+            }
+            while rx.try_recv().is_some() {}
+            dispatch(&[0xB0, controller, 0], &mut held, &tx);
+            let (mut played, mut captured) = (Vec::new(), Vec::new());
+            while let Some(ev) = rx.try_recv() {
+                match ev {
+                    AppEvent::MidiNoteOff { channel, pitch } => played.push((channel, pitch)),
+                    AppEvent::Sampler(SamplerEvent::MidiCaptured { channel, pitch, velocity: None, .. }) => {
+                        captured.push((channel, pitch));
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!((played, captured), (vec![(0, 60)], vec![(0, 60)]), "CC {controller}");
+            let left = HeldInputs::from([(1, MidiBindInput::Note(67)), (0, MidiBindInput::ControlChange(20))]);
+            assert_eq!(held, left);
+        }
     }
 }

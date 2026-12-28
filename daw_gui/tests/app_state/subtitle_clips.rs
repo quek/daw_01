@@ -148,15 +148,20 @@ fn 端の_fade_は端と一緒に動き_割った片を戻すと元に戻る() {
 }
 
 /// 範囲で頭を切り取った字幕の残りは続きの片 (貼った頭の片が読むので、同じ文を 2 回読み上げない)。消しただけなら残りが
-/// 新しい頭から読む。
+/// 新しい頭から読む。時間ごと切り取る / 消すのも同じ。
 #[test]
 fn 頭を切り取った残りは読み直さず_消した残りは読む() {
-    for (event, reads) in [(AppEvent::Clipboard(ClipboardEvent::CutTimeSelection), false), (AppEvent::DeleteTimeSelection, true)] {
+    for (event, left, reads) in [
+        (AppEvent::Clipboard(ClipboardEvent::CutTimeSelection), (4.0, 8.0), false),
+        (AppEvent::DeleteTimeSelection, (4.0, 8.0), true),
+        (AppEvent::CutTime, (0.0, 4.0), false),
+        (AppEvent::DeleteTime, (0.0, 4.0), true),
+    ] {
         let mut app = app_with(&[(0.0, 8.0, "A")]);
         let content_id = clips(&app)[0].content_id;
         select(&mut app, 0.0, 4.0);
         app.handle_event(event);
-        assert_eq!(layout(&app), owned(&[(4.0, 8.0, "A")]));
+        assert_eq!(layout(&app), owned(&[(left.0, left.1, "A")]));
         assert_eq!(app.clip_text_reads(key(clips(&app)[0].id)), Some(reads));
         assert_eq!(clips(&app)[0].content_id, content_id, "リンクは切れない");
     }
