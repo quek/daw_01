@@ -85,6 +85,14 @@ pub trait ClipWindow: Clone {
     }
 }
 
+/// 窓の左端から `local` 拍の所が、長さ `len` の窓の中か (両端ちょうども中)。
+#[must_use]
+pub fn window_shows(local: f64, len: f64) -> bool {
+    /// 拍の足し引きの丸めで、端の点が外に見えないように。
+    const SLACK: f64 = 1e-6;
+    (-SLACK..=len + SLACK).contains(&local)
+}
+
 /// `[start, end)` に掛かるクリップを**上書き規則**で削り取る。
 ///
 /// | 状況 | 結果 |

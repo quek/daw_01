@@ -28,7 +28,10 @@ impl AppData {
 
     /// カーソルトラックで発音し、 録音実体が走っていてそのトラックが録音待機なら
     /// 書き込む。 どちらでもなければ step 入力 (MIDI 入力と同じ順序)。
-    fn virtual_keyboard_note_on(&mut self, pitch: u8, velocity: u8) {
+    /// 戻り値は離すときに要る控え。
+    fn virtual_keyboard_note_on(&mut self, pitch: u8) -> HeldKey {
+        let held = HeldKey { pitch, press: HeldPress::note(self.cur.key, pitch, false) };
+        let velocity = self.ui_prefs.virtual_keyboard_velocity;
         // MIDI Capture (`docs/plan_global_sampler.md` §3.4): MIDI デバイスと同じく、
         // 演奏 / 録音とは独立に到着時刻付きで常に溜める (宛先が無くても)。
         self.handle_sampler_event(SamplerEvent::MidiCaptured {
@@ -38,7 +41,7 @@ impl AppData {
             velocity: Some(velocity),
         });
         let Some(track_id) = self.virtual_keyboard_target_track() else {
-            return;
+            return held;
         };
         self.monitor_note_on_track(track_id, pitch, velocity);
         if self.cur.recording.live {
@@ -49,21 +52,19 @@ impl AppData {
         } else if !self.cur.recording.requested {
             self.step_input_note_on(pitch, velocity);
         }
+        held
     }
 
     /// 消音は「鳴らした台帳」 / 「書き込んだ台帳」 を引くので、 押した後にカーソルを
     /// 移しても正しいトラックで止まる。
-    fn virtual_keyboard_note_off(&mut self, pitch: u8) {
+    fn virtual_keyboard_note_off(&mut self, HeldKey { pitch, press }: HeldKey) {
         self.handle_sampler_event(SamplerEvent::MidiCaptured {
             at_ns: wall_clock_ns(),
             channel: CAPTURE_CHANNEL,
             pitch,
             velocity: None,
         });
-        self.monitor_note_off(pitch);
-        if self.cur.recording.live {
-            self.record_midi_note_off(pitch);
-        }
+        self.release(press);
     }
 
     /// [`AppEvent::VirtualKeyboard`](crate::app::AppEvent::VirtualKeyboard) の入口。
@@ -89,17 +90,13 @@ impl AppData {
                 }
             }
             E::MousePitch(next) => {
-                let prev = self.virtual_keyboard.mouse_pitch;
-                if prev == next {
+                if self.virtual_keyboard.mouse.as_ref().map(|h| h.pitch) == next {
                     return;
                 }
-                if let Some(p) = prev {
-                    self.virtual_keyboard_note_off(p);
+                if let Some(held) = self.virtual_keyboard.mouse.take() {
+                    self.virtual_keyboard_note_off(held);
                 }
-                if let Some(p) = next {
-                    self.virtual_keyboard_note_on(p, self.ui_prefs.virtual_keyboard_velocity);
-                }
-                self.virtual_keyboard.mouse_pitch = next;
+                self.virtual_keyboard.mouse = next.map(|pitch| self.virtual_keyboard_note_on(pitch));
             }
             E::ReleaseAll => self.virtual_keyboard_release_all(),
             E::SetRect(rect) => {
@@ -109,9 +106,7 @@ impl AppData {
         }
     }
 
-    /// key grab から届いた 1 キー。 押した瞬間のピッチを `held` に控え、 離すときは
-    /// そこから引く (押している間にオクターブを変えても stuck note にならない)。
-    /// OS の auto-repeat と、 既に押している鍵の二重 press は無視する。
+    /// key grab から届いた 1 キー。 OS の auto-repeat と、 既に押している鍵の二重 press は無視する。
     fn virtual_keyboard_key(&mut self, key: GrabbedKey) {
         if key.key == OCTAVE_DOWN_KEY || key.key == OCTAVE_UP_KEY {
             if !key.pressed || key.repeat {
@@ -141,12 +136,12 @@ impl AppData {
                 .virtual_keyboard_base_pitch
                 .saturating_add(semitone)
                 .min(127);
-            self.virtual_keyboard.held.push((key.key, pitch));
-            self.virtual_keyboard_note_on(pitch, self.ui_prefs.virtual_keyboard_velocity);
+            let held = self.virtual_keyboard_note_on(pitch);
+            self.virtual_keyboard.held.push((key.key, held));
         } else if let Some(i) = self.virtual_keyboard.held.iter().position(|(k, _)| *k == key.key)
         {
-            let (_, pitch) = self.virtual_keyboard.held.remove(i);
-            self.virtual_keyboard_note_off(pitch);
+            let (_, held) = self.virtual_keyboard.held.remove(i);
+            self.virtual_keyboard_note_off(held);
         }
     }
 
@@ -154,11 +149,11 @@ impl AppData {
     /// なる (Alt+Tab、 winit は synthetic な release しか送らず runner がそれを捨てる) とき。
     /// 録音中は押していたノートを確定する編集になるので、外からは `VirtualKeyboardEvent::ReleaseAll` で呼ぶ。
     fn virtual_keyboard_release_all(&mut self) {
-        for (_, pitch) in std::mem::take(&mut self.virtual_keyboard.held) {
-            self.virtual_keyboard_note_off(pitch);
+        for (_, held) in std::mem::take(&mut self.virtual_keyboard.held) {
+            self.virtual_keyboard_note_off(held);
         }
-        if let Some(pitch) = self.virtual_keyboard.mouse_pitch.take() {
-            self.virtual_keyboard_note_off(pitch);
+        if let Some(held) = self.virtual_keyboard.mouse.take() {
+            self.virtual_keyboard_note_off(held);
         }
     }
 }

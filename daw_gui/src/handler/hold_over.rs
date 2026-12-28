@@ -107,6 +107,7 @@ impl AppData {
 
     /// アクティブなタブの中身を、その文書の recovery file へ呼んだスレッドで書き切る。
     fn write_held_over_doc(&mut self) -> anyhow::Result<common::recovery::DocId> {
+        self.end_param_recordings();
         let dir = self.ui_prefs.app_dirs.as_ref().context("per-user データフォルダがありません")?.recovery_dir();
         common::recovery::ensure_recovery_dir(&dir).with_context(|| format!("{} を作れません", dir.display()))?;
         let id = self.cur.song_doc.unsaved.id();

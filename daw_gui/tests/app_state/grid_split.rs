@@ -6,7 +6,7 @@
 
 use common::model::{AudioContent, AudioEvent, Clip, ClipContent, ClipKey, MidiContent, Note};
 
-use daw_gui::app::{AppData, AppEvent};
+use daw_gui::app::{AppData, AppEvent, NoteKey};
 use daw_gui::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
 
 use super::support;
@@ -165,8 +165,7 @@ fn ピアノロールの_e_は後ろの片を長音にして_1_undo_step() {
 }
 
 /// 同じ content を linked clip 2 本で同時に表示し、両方の複製を選んでいても、編集は content
-/// ごとに 1 回だけ。 以前は slot ごとに走り、1 回目で index がずれた後に 2 回目が別のノートを
-/// 消していた (Delete) / 切っていた (E)。
+/// ごとに 1 回だけ。 以前はクリップごとに走り、2 回目が別のノートを消していた (Delete) / 切っていた (E)。
 #[test]
 fn linked_clip_を同時に表示しても編集は_content_ごとに_1_回() {
     let notes = vec![note(1, 0.0, 1.0, 60, None), note(2, 1.0, 1.0, 62, None), note(3, 2.0, 1.0, 64, None)];
@@ -175,14 +174,14 @@ fn linked_clip_を同時に表示しても編集は_content_ごとに_1_回() {
     assert_eq!(app.shown_pianoroll_clips(), vec![A, B]);
 
     // 真ん中のノートを両方の複製で選んで Delete → そのノートだけが消える。
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 1), AppData::pack_note_id(1, 1)]));
+    app.handle_event(AppEvent::SetNoteSelection([A, B].map(|clip| NoteKey { clip, note: 2 }).to_vec()));
     assert_eq!(app.selected_note_ids().len(), 2, "両方の複製が選ばれている");
     app.handle_event(AppEvent::DeleteSelectedNotes);
     let pitches: Vec<u8> = notes_of(&app, A).iter().map(|n| n.2).collect();
     assert_eq!(pitches, vec![60, 64], "選んだノートだけが消える");
 
     // 先頭のノートを両方の複製で選び、B の複製の真ん中 (song 4.5 拍) で E → 1 回だけ切れる。
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0), AppData::pack_note_id(1, 0)]));
+    app.handle_event(AppEvent::SetNoteSelection([A, B].map(|clip| NoteKey { clip, note: 1 }).to_vec()));
     piano_grid(&mut app, 3, true); // 1/16
     app.cur.peph.pianoroll_hover_beat_song_raw = Some(4.5);
     app.handle_event(split(SplitSurface::Notes, SplitAt::Cursor { snap: true }));

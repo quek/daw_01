@@ -4,9 +4,19 @@
 use crate::state::*;
 use crate::app_types::*;
 
-/// live 値を読む 1 フレーム分の文脈 (ランチャーの走行状態の表を 1 回だけ組んで配る)。
+/// live 値を読む 1 フレーム分の文脈 (1 回だけ組んで配る)。
 pub struct LiveParamScope {
+    /// ランチャーの走行状態。
     running: Vec<crate::launcher_time::RunningRow>,
+    /// いまレーンへ書いているパラメータの値 (レーンの線の代わりに出す)。
+    recording: std::collections::HashMap<crate::handler::automation_record::RecordingKey, f64>,
+}
+
+impl LiveParamScope {
+    /// 拍 `playhead` で何を出すかの行解決器。
+    pub(crate) fn timeline_at(&self, playhead: f64) -> crate::launcher_time::RowTimeline<'_> {
+        crate::launcher_time::RowTimeline::with_running(0.0, playhead, &self.running).holding(&self.recording)
+    }
 }
 
 /// パラアウトの出力を子トラックへ展開できるトラックか (Rack の plugin 行の `Out▾` と、開いた出力のパネル)。
@@ -87,7 +97,7 @@ impl AppData {
 
     /// live 値の 1 フレーム分の文脈 ([`LiveParamScope`]) を組む。
     pub fn live_param_scope(&self) -> LiveParamScope {
-        LiveParamScope { running: self.launcher_running_rows() }
+        LiveParamScope { running: self.launcher_running_rows(), recording: self.values_being_recorded() }
     }
 
     /// `(owner, target)` のコントロールが mixer / arrangement / Rack で **表示すべき値**
@@ -142,13 +152,12 @@ impl AppData {
         target: &common::model::AutomationTarget,
         fallback: f32,
     ) -> f32 {
-        if !self.cur.transport.is_playing || self.param_is_recording(owner.id, target) {
+        let lane = owner.lanes.iter().find(|l| l.enabled && l.target == *target);
+        if !self.cur.transport.is_playing || lane.is_none() {
             return fallback;
         }
-        let Some(lane) = owner.lanes.iter().find(|l| l.enabled && l.target == *target) else {
-            return fallback;
-        };
-        self.launcher_timeline(&scope.running).lane_value(owner.id, lane, self.cur.song_doc.song()) as f32
+        let song = self.cur.song_doc.song();
+        self.launcher_timeline(scope).param_value(owner.id, lane, song, f64::from(fallback)) as f32
     }
 
     /// 内蔵 device の 1 param の表示値 (plain)。静的な値は `dev` (On は `bypassed` の反転)。
@@ -176,44 +185,24 @@ impl AppData {
         if !self.cur.transport.is_playing {
             return out;
         }
-        let timeline = self.launcher_timeline(&scope.running);
+        let timeline = self.launcher_timeline(scope);
         for lane in owner.lanes.iter().filter(|l| l.enabled) {
             let common::model::AutomationTarget::NativeParam { device_id, param } = lane.target else {
                 continue;
             };
-            if device_id != dev.id || self.param_is_recording(owner.id, &lane.target) {
-                continue;
+            if device_id == dev.id
+                && let Some(still) = dev.param(param)
+            {
+                let song = self.cur.song_doc.song();
+                out.set_param(param, timeline.param_value(owner.id, Some(lane), song, f64::from(still)) as f32);
             }
-            out.set_param(param, timeline.lane_value(owner.id, lane, self.cur.song_doc.song()) as f32);
         }
         out
     }
 
-    /// `currently_recording_lanes` と同じ判定の single-key 版: 当該 param を書き込み中なら
-    /// lane を読まず手動値を返す (audio thread に送る `recording_lanes` と同集合 = UI と audio が
-    /// drift しない)。
-    fn param_is_recording(&self, owner_id: u32, target: &common::model::AutomationTarget) -> bool {
-        let rec = &self.cur.recording;
-        let key = (owner_id, target.clone());
-        rec.recording_mode != common::model::RecordingMode::Read
-            && (rec.active_param_gestures.contains_key(&key)
-                || (matches!(
-                    rec.recording_mode,
-                    common::model::RecordingMode::Latch | common::model::RecordingMode::Write
-                ) && rec.latched_param_gestures.contains(&key)))
-    }
-
     /// いまの playhead と engine の走行状態から組んだ行解決器。
-    /// `running` は借用なので呼び側が持つ ([`Self::launcher_running_rows`] の戻り値)。
-    pub(crate) fn launcher_timeline<'a>(
-        &self,
-        running: &'a [crate::launcher_time::RunningRow],
-    ) -> crate::launcher_time::RowTimeline<'a> {
-        crate::launcher_time::RowTimeline::with_running(
-            0.0,
-            self.cur.transport.playhead_beat.unwrap_or(0.0),
-            running,
-        )
+    pub(crate) fn launcher_timeline<'a>(&self, scope: &'a LiveParamScope) -> crate::launcher_time::RowTimeline<'a> {
+        scope.timeline_at(self.cur.transport.playhead_beat.unwrap_or(0.0))
     }
 
     pub fn track_mix(&self) -> Vec<TrackMixEntry> {
@@ -432,12 +421,9 @@ impl AppData {
     /// caller passes the *owning* track (inspector = cursor track, mixer strip =
     /// that strip's track) so it works for any track, not just the cursor's.
     ///
-    /// entries / live / armed depth are returned in the control's *display* domain,
-    /// computed as the reachable display value
-    /// `to_display(norm_to_plain((base_norm + depth).clamp(0,1))) − display_base`
-    /// (exact for affine / rotation deg↔rad / log scale targets). `base_norm =
-    /// plain_to_norm(target, to_model(display_base))`; the on-edit inverse is
-    /// `plain_to_norm(to_model(display_base + d)) − base_norm` (see `build_mod`).
+    /// entries / live / armed depth are returned in the control's *display* domain, as
+    /// `to_display(value reached at full scalar) − display_base`. The reached value comes from
+    /// `ParamRange::modulated`, the same rule the engine applies (see `build_mod` for the inverse).
     /// docs/plan_modulation_followups.md §2: a `PluginParam` target's plain
     /// `(min, max)` from the `plugin_params` cache (= `PluginParamInfo` shipped
     /// by the plugin host), for range-aware display normalization. `None` for a
@@ -622,20 +608,10 @@ impl AppData {
     ) -> InspectorModData {
         let (track_id, routings) = (owner.id, owner.routings);
         let model_base = domain.to_model(target, display_base);
-        // docs/plan_modulation_followups.md §2: plugin params normalize against
-        // their real min/max (identity placeholder would saturate the overlay).
-        let plugin_range = self.plugin_param_range(target);
-        let base_norm =
-            f64::from(common::automation::plain_to_norm_ranged(target, model_base, plugin_range));
-        // Reachable display depth for a normalized `depth`: convert the value the
-        // base would reach at full scalar back into the control's display domain.
-        // Exact for affine / rotation / log targets (vs. a linear `depth*span`).
+        let range = self.target_scale(target);
+        // 変調が振り切ったときに届く値と、いまの値の差 (表示の単位)。
         let reach_depth = |depth: f32| -> f64 {
-            let reach_norm = (base_norm + f64::from(depth)).clamp(0.0, 1.0);
-            #[allow(clippy::cast_possible_truncation)]
-            let reach_model =
-                common::automation::norm_to_plain_ranged(target, reach_norm as f32, plugin_range);
-            domain.to_display(target, reach_model) - display_base
+            domain.to_display(target, range.modulated(model_base, f64::from(depth))) - display_base
         };
         let mut entries: Vec<([f32; 3], f64)> = Vec::new();
         let mut armed: Option<([f32; 3], f64, u32)> = None;
@@ -661,7 +637,7 @@ impl AppData {
         // Live tick only when this target actually has modulation (otherwise the
         // modulated value equals the base and the tick is redundant noise).
         let live_display = self.modulated_plain(owner, target, model_base).map(|v| domain.to_display(target, v));
-        InspectorModData { entries, live_display, armed, track_id, base_norm }
+        InspectorModData { entries, live_display, armed, track_id }
     }
 
     // r.md #78: `cursor_modulatable_targets` は撤去した。

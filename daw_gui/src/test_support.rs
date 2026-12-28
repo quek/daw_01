@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::app_event_sender::{AppEventReceiver, AppEventSender};
 use crate::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
 use crate::state::AppData;
 
@@ -19,6 +20,16 @@ pub(crate) fn headless_app() -> AppData {
 /// (ユーザーの `~/.local/share/daw_01` には触れない)。
 pub(crate) fn headless_app_with_data_root(root: &Path) -> AppData {
     build(Some(common::app_dirs::AppDirs::under(root)))
+}
+
+/// event loop 無しの [`crate::app_event_sender::channel`]。
+pub(crate) fn event_channel() -> (AppEventSender, AppEventReceiver) {
+    #[derive(Debug)]
+    struct NoLoop;
+    impl winit::event_loop::EventLoopProxyProvider for NoLoop {
+        fn wake_up(&self) {}
+    }
+    crate::app_event_sender::channel(winit::event_loop::EventLoopProxy::new(Arc::new(NoLoop)))
 }
 
 fn build(app_dirs: Option<common::app_dirs::AppDirs>) -> AppData {

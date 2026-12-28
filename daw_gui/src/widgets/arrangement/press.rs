@@ -19,7 +19,7 @@ pub(super) struct PressHit {
 ///
 /// 旧実装との対応 (挙動を 1:1 に保つための表):
 /// - `splitter`      = 旧 `splitter_press`。 以降のゲート
-///   (audio grip / clip / arranger / ruler / point / 区間 bend / automation clip / lasso)。
+///   (fade の正方形 / clip / arranger / ruler / point / 区間 bend / automation clip)。
 /// - `point`         = 旧 `already_taken_by_point`。
 ///   **r.md #73 で「立てる条件」だけを広げた** — 旧実装は point drag session が
 ///   起動したときにしか立たず、 Alt+クリック (削除) では立たなかったので、
@@ -29,12 +29,11 @@ pub(super) struct PressHit {
 ///   なので、 r.md #77 の等価性の根拠は壊れない。
 /// - `session`       = 旧 `no_session` の否定。
 ///
-/// **`session` の列挙は 11 種で、 `section_drag` / `header_resize_drag` /
-/// `automation_lasso_drag` を意図的に含まない** (旧実装と同一)。 含まなくて正しい理由:
+/// **`session` の列挙は 11 種で、 `section_drag` / `header_resize_drag` を意図的に含まない** (旧実装と同一)。
+/// 含まなくて正しい理由:
 /// - `section_drag`: arranger 帯は `lanes` / `header_pane` と y 排他なので、 この bit を読む
 ///   2 つの fallback のゲート (`in_arr` / `in_lanes`) が先に false になる。
 /// - `header_resize_drag`: 起動時に必ず `splitter` が立つので `!splitter` ゲートで弾かれる。
-/// - `automation_lasso_drag`: この bit を読む 2 か所より後で起動する。
 ///
 /// `session` / `point` は press 分岐に入る**前**の live session (前フレームからの残存を含む) で
 /// seed し、 以降は 11 種のいずれかを起動した分岐が `= true` を立てる。 旧実装が各ゲートで
@@ -52,14 +51,14 @@ pub(super) struct PressClaim {
 impl PressClaim {
     /// press 分岐に入る前の live session から seed する。
     /// **旧 `no_session` の 11 列挙はここ 1 か所だけ。**
-    /// **11 種を 14 種に「直さない」** (退化ケースで挙動が変わる)。
+    /// **11 種を 13 種に「直さない」** (退化ケースで挙動が変わる)。
     fn from_live(s: &ArrangementState) -> Self {
         Self {
             splitter: false,
             point: s.automation_point_drag.is_some(),
             session: s.track_volume_drag.is_some()
                 || s.track_reorder.is_some()
-                || s.audio_drag.is_some()
+                || s.fade_drag.is_some()
                 || s.clip_drag.is_some()
                 || s.automation_point_drag.is_some()
                 || s.automation_clip_drag.is_some()
@@ -191,7 +190,7 @@ fn snapshot_modifiers(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 ///
 /// M14 Phase 63n-5 (#030): lane 下端 splitter hit (= body x range × lane bottom edge ±handle)
 /// を **最優先** で判定。 hit したら resize drag session を起動して以降の press logic を skip
-/// (= audio grip / clip drag / point hit / track header と排他)。 modifier 無視 (Shift+drag /
+/// (= fade の正方形 / clip drag / point hit / track header と排他)。 modifier 無視 (Shift+drag /
 /// Ctrl+drag でも resize は同じ意味で、 既存 modifier semantics と衝突する余地が無い)。
 ///
 /// `automation_lane_resize_drag` / `track_row_resize_drag` は 11 列挙内なので起動したら
@@ -203,39 +202,18 @@ fn splitter(
     claim: &mut PressClaim,
 ) {
     let (px, py) = (hit.px, hit.py);
-    let splitter_lane = automation_lane_resize_splitter_at(
-        &f.visible_tracks,
-        &f.tops,
-        f.view.track_row_h,
-        f.header_pane.x,
-        f.header_pane.w,
-        f.lanes.x,
-        f.lanes.w,
-        f.style,
-        px,
-        py,
-    );
-    claim.splitter = if let Some(lane_key) = splitter_lane {
-        let anchor_h = f
-            .visible_tracks
-            .iter()
-            .find(|t| t.id == lane_key.track)
-            .and_then(|t| t.automation_lanes.iter().find(|l| l.id == lane_key.lane))
-            .map_or(0_u16, |l| l.height_px);
-        if anchor_h > 0 {
-            let state: &mut ArrangementState = ui.widget_state(f.wid);
-            state.automation_lane_resize_drag = Some(AutomationLaneResizeDragSession {
-                lane: lane_key,
-                anchor_height_px: anchor_h,
-                anchor_mouse_y: py,
-                last_mouse_y: py,
-                last_emitted_height: anchor_h,
-            });
-            claim.session = true;
-            true
-        } else {
-            false
-        }
+    claim.splitter = if let Some(body) = LaneLayout::of(f).splitter_at((px, py)) {
+        let height = body.lane.height_px;
+        let state: &mut ArrangementState = ui.widget_state(f.wid);
+        state.automation_lane_resize_drag = Some(AutomationLaneResizeDragSession {
+            lane: body.key(),
+            anchor_height_px: height,
+            anchor_mouse_y: py,
+            last_mouse_y: py,
+            last_emitted_height: height,
+        });
+        claim.session = true;
+        true
     } else if let Some(row_idx) = track_row_resize_splitter_at(
         &f.visible_tracks,
         &f.tops,

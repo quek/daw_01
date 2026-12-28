@@ -8,7 +8,7 @@ use boa_engine::value::TryFromJs;
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue};
 
 use super::with_app;
-use crate::app::{AppEvent, ClipKey};
+use crate::app::{AppEvent, ClipKey, NoteKey};
 
 fn scale_from_name(name: &str) -> Option<common::scale::Scale> {
     use common::scale::Scale;
@@ -253,6 +253,7 @@ pub(super) fn daw_add_note(_this: &JsValue, args: &[JsValue], ctx: &mut Context)
     Ok(JsValue::undefined())
 }
 
+/// `[[trackId, clipId, noteId, beat, pitch], …]`。住所は全部安定 id (`noteId` = `Note::id`)、拍は content-local。
 pub(super) fn daw_set_note_positions_json(
     _this: &JsValue,
     args: &[JsValue],
@@ -263,9 +264,13 @@ pub(super) fn daw_set_note_positions_json(
         .to_string(ctx)?
         .to_std_string()
         .map_err(|e| JsNativeError::typ().with_message(format!("entries JSON not utf8: {e}")))?;
-    let entries: Vec<(u32, f64, u8)> = serde_json::from_str(&json).map_err(|e| {
+    let entries: Vec<(u32, u32, u32, f64, u8)> = serde_json::from_str(&json).map_err(|e| {
         JsNativeError::typ().with_message(format!("entries JSON decode: {e}"))
     })?;
+    let entries = entries
+        .into_iter()
+        .map(|(track_id, clip_id, note, beat, pitch)| (NoteKey { clip: ClipKey { track_id, clip_id }, note }, beat, pitch))
+        .collect();
     with_app(move |app, _side, _io| {
         app.handle_event(AppEvent::SetNotePositions(entries));
     });

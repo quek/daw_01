@@ -165,7 +165,7 @@ impl Biquad {
         if sample_rate <= 0.0 {
             return 0.0;
         }
-        let w = std::f32::consts::TAU * freq_hz / sample_rate;
+        let w = std::f32::consts::TAU * below_nyquist(freq_hz, sample_rate) / sample_rate;
         let (s1, c1) = w.sin_cos();
         let (s2, c2) = (2.0 * w).sin_cos();
         let num_re = self.b0 + self.b1 * c1 + self.b2 * c2;
@@ -179,6 +179,11 @@ impl Biquad {
         }
         20.0 * (num / den).log10()
     }
+}
+
+/// 応答を求める周波数。レートの半分より上の音は無いので、そこから先は端の値のままにする (式は折り返して鏡像を返す)。
+pub(crate) fn below_nyquist(hz: f32, sample_rate: f32) -> f32 {
+    hz.min(sample_rate * 0.499)
 }
 
 /// 非正規化数と非有限を 0 に落とす。無音区間では出力が指数的に 0 へ近づき、非正規化数に
@@ -333,6 +338,16 @@ pub fn smoothing_coeff(ms: f32, sample_rate: f32) -> f32 {
         return 0.0;
     }
     (-1.0 / (ms * 0.001 * sample_rate)).exp()
+}
+
+/// 4 点の 3 次補間 (Catmull-Rom)。`t` は `p1`→`p2` の位置 (0..=1)。
+#[inline]
+#[must_use]
+pub fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
+    let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
+    let c = -0.5 * p0 + 0.5 * p2;
+    ((a * t + b) * t + c) * t + p1
 }
 
 /// カットオフ周波数 (Hz) → 1 極ローパス `y += (x - y) * a` の係数 `a`。

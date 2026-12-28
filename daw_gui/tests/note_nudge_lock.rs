@@ -10,7 +10,7 @@ use common::protocol::{AudioCommand, PluginCommand};
 use common::scale::{Scale, ScaleChange};
 use tokio::sync::mpsc;
 
-use daw_gui::app::{track_with, AppData, AppEvent};
+use daw_gui::app::{track_with, AppData, AppEvent, NoteKey, QuantizePitchTarget};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
@@ -38,16 +38,17 @@ fn mk_note(pitch: u8, start: f64, len: f64) -> Note {
     Note { pitch, start_beat: start, duration_beats: len, velocity: 100, ..Note::default() }
 }
 
-/// track/clip を `specs` のぶんだけ作る (1 track = 1 clip、track_id/clip_id = 10 + i)。
-/// 戻り値は各クリップの `ClipKey` (選択に使う)。
+/// track/clip を `specs` のぶんだけ作る (1 track = 1 clip、track_id = 1 + i、clip_id = 10 + i)。ノートの id は
+/// 各クリップで並び順に 1 から。戻り値は各クリップの `ClipKey` (選択に使う)。
 fn setup_tracks(app: &mut AppData, specs: &[Vec<Note>]) -> Vec<ClipKey> {
     let specs = specs.to_vec();
     app.edit_song(|song| {
         song.tracks.clear();
         for (i, notes) in specs.into_iter().enumerate() {
             let cid: ContentId = song.alloc_content_id();
-            song.clip_contents
-                .insert(cid, ClipContent::Midi(MidiContent { notes, ..MidiContent::default() }));
+            let mut content = ClipContent::Midi(MidiContent { notes, ..MidiContent::default() });
+            content.ensure_element_ids();
+            song.clip_contents.insert(cid, content);
             song.tracks.push(track_with(|t| {
                 t.id = 1 + i as u32;
                 t.name = format!("T{i}");
@@ -96,28 +97,20 @@ fn lock_has_no_effect_while_its_toggle_is_offscreen() {
     show_clips(&mut app, &keys);
     app.handle_event(AppEvent::TogglePianoRollTrackLock(1)); // track 0 (id=1) をロック
 
-    let t0 = keys[0]; // 住所は安定 id (track id 1 / clip id 10)
-    assert!(app.is_pianoroll_clip_locked(t0), "2 クリップ表示中はロックが効く (凡例が出ている)");
-    assert!(
-        !app.all_shown_pianoroll_note_ids().iter().any(|&id| AppData::note_id_clip_slot(id) == 0),
-        "ロック中は Ctrl+A の対象外"
-    );
+    // ロックしたトラックのノートを `pitch` へ動かしてみた後の、そのノートの音程。
+    let after_move_to = |app: &mut AppData, pitch: u8| {
+        app.handle_event(AppEvent::SetNotePositions(vec![(NoteKey { clip: keys[0], note: 1 }, 1.0, pitch)]));
+        notes_of(app, 0)[0].pitch
+    };
+    assert_eq!(after_move_to(&mut app, 61), 60, "2 クリップ表示中はロックが効く (凡例が出ている)");
 
     // そのトラックのクリップ 1 つだけを表示 (= 凡例が消える) に絞る。
     show_clips(&mut app, &keys[..1]);
-    assert!(
-        !app.is_pianoroll_clip_locked(t0),
-        "単一表示ではロックの解除 UI が無いので、ロックも効かない (r.md #64)"
-    );
-    assert_eq!(
-        app.all_shown_pianoroll_note_ids(),
-        vec![AppData::pack_note_id(0, 0)],
-        "Ctrl+A でノートを選べる (= 編集できる)"
-    );
+    assert_eq!(after_move_to(&mut app, 62), 62, "単一表示ではロックの解除 UI が無いので、ロックも効かない (r.md #64)");
 
     // 複数表示に戻すとロックは元どおり効く (ユーザーの意思は保持されている)。
     show_clips(&mut app, &keys);
-    assert!(app.is_pianoroll_clip_locked(t0), "複数表示に戻すとロックが復活する");
+    assert_eq!(after_move_to(&mut app, 63), 62, "複数表示に戻すとロックが復活する");
 }
 
 /// 実効ロック中は既存ノートを動かせない (従来からの効力が壊れていない)。
@@ -127,10 +120,20 @@ fn locked_track_notes_are_not_moved() {
     let keys = setup_tracks(&mut app, &[vec![mk_note(60, 1.0, 1.0)], vec![mk_note(64, 1.0, 1.0)]]);
     show_clips(&mut app, &keys);
     app.handle_event(AppEvent::TogglePianoRollTrackLock(1));
-    app.handle_event(AppEvent::SetNotePositions(vec![(AppData::pack_note_id(0, 0), 9.0, 72)]));
+    app.handle_event(AppEvent::SetNotePositions(vec![(NoteKey { clip: keys[0], note: 1 }, 9.0, 72)]));
     let n = &notes_of(&app, 0)[0];
     assert!((n.start_beat - 1.0).abs() < 1e-9, "ロック中トラックの note は動かない");
     assert_eq!(n.pitch, 60);
+
+    // Shift+P (ノートを選んでいなければ、選んだクリップの全ノートをスケールへ寄せる) も効かない。D メジャーに C は無い。
+    app.edit_song(|song| song.scale_changes.push(ScaleChange { beat: 0.0, root: 2, scale: Scale::Major }));
+    let snap_clip = |app: &mut AppData| {
+        app.handle_event(AppEvent::QuantizePitchesToScale(QuantizePitchTarget::SelectedClipAllNotes));
+        notes_of(app, 0)[0].pitch
+    };
+    assert_eq!(snap_clip(&mut app), 60, "ロック中は寄らない");
+    app.handle_event(AppEvent::TogglePianoRollTrackLock(1));
+    assert_ne!(snap_clip(&mut app), 60, "外せば寄る (ロックのせいで寄らなかったことの対)");
 }
 
 /// r.md #64 の 2 点目: **新規ノートを生む経路もロックを見る**。
@@ -185,7 +188,7 @@ fn arrow_moves_selection_by_one_grid_step() {
     let keys = setup_tracks(&mut app, &[vec![mk_note(60, 1.0, 1.0)]]);
     show_clips(&mut app, &keys);
     enable_grid(&mut app);
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
 
     app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Grid, steps: 1 });
     assert!((notes_of(&app, 0)[0].start_beat - 1.25).abs() < 1e-9, "1/16 = 0.25 拍 右へ");
@@ -210,7 +213,7 @@ fn chord_keeps_its_shape_at_the_left_edge() {
     );
     show_clips(&mut app, &keys);
     enable_grid(&mut app);
-    app.handle_event(AppEvent::SetNoteSelection((0..3).map(|i| AppData::pack_note_id(0, i)).collect()));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], 1..=3)));
 
     app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: -1 });
     let starts: Vec<f64> = notes_of(&app, 0).iter().map(|n| n.start_beat).collect();
@@ -231,7 +234,7 @@ fn arrow_transposes_by_semitone_and_octave() {
     let mut app = build_app();
     let keys = setup_tracks(&mut app, &[vec![mk_note(60, 1.0, 1.0), mk_note(120, 2.0, 1.0)]]);
     show_clips(&mut app, &keys);
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
 
     app.handle_event(AppEvent::NudgeSelectedNotePitch { octave: false, steps: 1 });
     assert_eq!(notes_of(&app, 0)[0].pitch, 61, "半音上");
@@ -239,7 +242,7 @@ fn arrow_transposes_by_semitone_and_octave() {
     assert_eq!(notes_of(&app, 0)[0].pitch, 49, "1 オクターブ下");
 
     // 2 音選択で上端に当てる: pitch 120 が 127 に当たるので delta 全体が縮む。
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0), AppData::pack_note_id(0, 1)]));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1, 2])));
     app.handle_event(AppEvent::NudgeSelectedNotePitch { octave: true, steps: 1 });
     let pitches: Vec<u8> = notes_of(&app, 0).iter().map(|n| n.pitch).collect();
     assert_eq!(pitches, vec![56, 127], "上端に当たった分だけ delta を縮める (相対 7 半音を維持)");
@@ -255,7 +258,7 @@ fn arrow_walks_the_scale_when_folded() {
         song.scale_changes.push(ScaleChange { beat: 0.0, root: 0, scale: Scale::Major });
     });
     app.cur.view.look.piano_roll_fold = true;
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
 
     app.handle_event(AppEvent::NudgeSelectedNotePitch { octave: false, steps: 1 });
     assert_eq!(notes_of(&app, 0)[0].pitch, 62, "C → D (C# は飛ばす)");
@@ -274,7 +277,7 @@ fn ctrl_arrow_resizes_notes_as_a_set() {
         setup_tracks(&mut app, &[vec![mk_note(60, 0.0, 1.0), mk_note(64, 4.0, 0.5)]]);
     show_clips(&mut app, &keys);
     enable_grid(&mut app);
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0), AppData::pack_note_id(0, 1)]));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1, 2])));
 
     app.handle_event(AppEvent::NudgeSelectedNoteLength { step: NudgeStep::Grid, steps: 1 });
     let lens: Vec<f64> = notes_of(&app, 0).iter().map(|n| n.duration_beats).collect();
@@ -301,7 +304,7 @@ fn nudge_may_push_notes_outside_the_clip_window() {
     let keys = setup_tracks(&mut app, &[vec![mk_note(60, 31.5, 1.0)]]); // clip 長 32 拍の末尾
     show_clips(&mut app, &keys);
     enable_grid(&mut app);
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
 
     app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: 2 });
     assert!(
@@ -330,7 +333,7 @@ fn locked_notes_do_not_hold_back_the_rest_of_the_selection() {
     show_clips(&mut app, &keys);
     enable_grid(&mut app);
     app.handle_event(AppEvent::TogglePianoRollTrackLock(1));
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0), AppData::pack_note_id(1, 0)]));
+    app.handle_event(AppEvent::SetNoteSelection(vec![NoteKey { clip: keys[0], note: 1 }, NoteKey { clip: keys[1], note: 1 }]));
 
     app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: -1 });
     assert!(
@@ -351,7 +354,7 @@ fn consecutive_nudges_collapse_into_one_undo_step() {
     let keys = setup_tracks(&mut app, &[vec![mk_note(60, 4.0, 1.0)]]);
     show_clips(&mut app, &keys);
     enable_grid(&mut app);
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
 
     let before = app.cur.song_doc.history_current();
     for _ in 0..8 {
@@ -376,7 +379,7 @@ fn nudge_at_the_edge_does_not_push_undo_steps() {
     let keys = setup_tracks(&mut app, &[vec![mk_note(60, 0.0, 1.0)]]);
     show_clips(&mut app, &keys);
     enable_grid(&mut app);
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
 
     let before = app.cur.song_doc.history_current();
     for _ in 0..5 {
@@ -406,7 +409,7 @@ fn fine_step_is_one_sixteenth_of_the_grid() {
     let keys = setup_tracks(&mut app, &[vec![mk_note(60, 4.0, 1.0)]]);
     show_clips(&mut app, &keys);
     enable_grid(&mut app); // 1/16 = 0.25 拍 → fine = 0.015625 拍
-    app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
 
     app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Fine, steps: 1 });
     assert!(

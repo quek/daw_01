@@ -1,8 +1,7 @@
 //! r.md #87 × `docs/plan_range_selection.md` §5: アレンジのクリップをセルへ運ぶとき、
 //! 「オートメーションをクリップに追従」が ON なら、そのトラックのオートメーションレーンで
-//! クリップの窓 `[start, end)` に**完全に入る**オートメーションクリップも、同じ列の
-//! レーン行のセルへ運ぶ (アレンジ内の移動 `AppData::move_time_range` と同じ選別規則 —
-//! 境界で割ってから、窓に完全に入るものだけ)。
+//! クリップの窓 `[start, end)` に掛かるオートメーションも、窓で切った形で同じ列の
+//! レーン行のセルへ運ぶ (アレンジ内の移動 `AppData::move_time_range` と同じ選別規則)。
 //!
 //! レーン行のセルは 1 つのクリップしか持てず、セルのクリップは `start_beat = 0`
 //! (撃った瞬間が原点、`Song::normalize_session` が正す) なので:
@@ -14,10 +13,10 @@
 
 use std::collections::HashMap;
 
-use common::automation::evaluate_clip;
+use common::automation::curve_in_window;
 use common::model::{
     AutomationClip, AutomationClipKey, AutomationContent, AutomationCurve, AutomationLaneKey,
-    AutomationPoint, ClipContent, ContentId, LaunchSettings, SessionAutomationClip, Song,
+    AutomationPoint, ClipContent, ClipWindow, ContentId, LaunchSettings, ParamRange, SessionAutomationClip, Song,
 };
 
 use super::launcher_cells::row_accepts_cells;
@@ -52,15 +51,13 @@ pub(crate) fn carry_track_automation_to_cells(
         if !row_accepts_cells(song, row) {
             continue;
         }
-        // 窓の境界でクリップを割り、窓に完全に入るものだけを対象にする。
-        let Some(lane) = song.automation_lane_by_key_mut(track_id, lane_id) else {
+        // 窓に掛かるクリップを、窓で切った形で運ぶ。
+        let Some(lane) = song.automation_lane_by_key(track_id, lane_id) else {
             continue;
         };
-        lane.split_at(start);
-        lane.split_at(end);
         let default_value = lane.default_value;
-        let inside: Vec<AutomationClip> =
-            lane.clips.iter().filter(|c| inside_window(c, start, end)).cloned().collect();
+        let range = common::automation::target_range(&lane.target, None);
+        let inside: Vec<AutomationClip> = lane.clips.iter().filter_map(|c| c.piece(start, end)).collect();
         if inside.is_empty() {
             continue;
         }
@@ -74,7 +71,7 @@ pub(crate) fn carry_track_automation_to_cells(
             [c] if shared => AutomationClip { id: 0, start_beat: 0.0, ..c.clone() },
             // それ以外: 窓の中の曲線を、窓全体を覆う 1 つの content に畳む。
             many => {
-                let content = merge_window(&song.clip_contents, many, start, end, default_value);
+                let content = merge_window(&song.clip_contents, many, (start, end), default_value, range);
                 let cid = song.alloc_content_id();
                 song.clip_contents.insert(cid, ClipContent::Automation(content));
                 AutomationClip {
@@ -100,30 +97,24 @@ pub(crate) fn carry_track_automation_to_cells(
             launch: LaunchSettings::default(),
         });
         if mode == LauncherDropMode::Move {
-            lane.clips.retain(|c| !inside_window(c, start, end));
+            lane.carve_clip_range(start, end, None);
         }
         made.push(LauncherCellKey::Lane(AutomationClipKey { track: track_id, lane: lane_id, clip: id }));
     }
     made
 }
 
-fn inside_window(c: &AutomationClip, start: f64, end: f64) -> bool {
-    c.start_beat >= start - EPS && c.start_beat + c.length_beats <= end + EPS
-}
-
 /// 窓 `[start, end)` の中で聞こえていた曲線を 1 つの content (窓の先頭 = 拍 0) に写す。
 ///
-/// 各クリップの窓の先頭に「その時点の値」を Hold で置き、末尾にレーン既定値を Hold で置く。
-/// これでクリップ間の隙間はアレンジと同じくレーン既定値、クリップの中は元の点と補間
-/// (点の `curve` は「前の点からこの点へ」の形なので、そのまま写せば同じ形になる)。
-/// 窓の外に出た点 (`content_offset_beats` で手前 / 奥へずれた点) は先頭 / 末尾の合成点が
-/// その時点の値を持つので落としてよい。
+/// 各クリップの窓の中の線 ([`curve_in_window`]) を並べ、末尾にレーン既定値を Hold で置く。これでクリップ間の隙間は
+/// アレンジと同じくレーン既定値になる。窓の外に出た点 (`content_offset_beats` で手前 / 奥へずれた点) へ向かう途中の
+/// 線は、窓の端で切った形で残る。
 fn merge_window(
     contents: &HashMap<ContentId, ClipContent>,
     clips: &[AutomationClip],
-    start: f64,
-    end: f64,
+    (start, end): (f64, f64),
     default_value: f64,
+    range: ParamRange,
 ) -> AutomationContent {
     let mut sorted: Vec<&AutomationClip> = clips.iter().collect();
     sorted.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
@@ -147,13 +138,11 @@ fn merge_window(
                 continue;
             }
         };
-        let v0 = evaluate_clip(auto, c.song_to_content_beat(c_start));
-        push(&mut out, c_start - start, v0, AutomationCurve::Hold);
-        for p in &auto.points {
-            let song_t = c.content_to_song_beat(p.time_beat);
-            if song_t > c_start + EPS && song_t < c_end - EPS {
-                push(&mut out, song_t - start, p.value, p.curve);
-            }
+        let line = curve_in_window(auto, range, c.song_to_content_beat(c_start), c.song_to_content_beat(c_end));
+        for (i, p) in line.into_iter().enumerate() {
+            // 頭は、手前の隙間の値から一気に変わる。
+            let curve = if i == 0 { AutomationCurve::Hold } else { p.curve };
+            push(&mut out, c_start - start + p.time_beat, p.value, curve);
         }
         push(&mut out, c_end - start, default_value, AutomationCurve::Hold);
     }

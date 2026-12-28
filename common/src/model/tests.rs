@@ -10,7 +10,7 @@ where
 
 // ---- Arranger Section model ----
 
-fn mk_section(id: u32, start: f64, len: f64) -> Section {
+pub(super) fn mk_section(id: u32, start: f64, len: f64) -> Section {
     Section {
         id,
         name: format!("S{id}"),
@@ -103,177 +103,32 @@ fn section_survives_json_roundtrip() {
     assert_eq!(json_roundtrip(&s), s);
 }
 
+/// ループ範囲は、覆っている時間に付いていく: 中に差し込めば伸び、一部を消せば縮み、動いた時間の中に居れば一緒に動く。
 #[test]
-fn ripple_timeline_open_shifts_everything_after_from_beat_right() {
-    let mut song = Song {
-        length_beats: 16.0,
-        sections: vec![mk_section(1, 0.0, 4.0), mk_section(2, 8.0, 4.0)],
-        tracks: vec![Track {
-            clips: vec![
-                Clip {
-                    start_beat: 0.0,
-                    length_beats: 4.0,
-                    ..Default::default()
-                },
-                Clip {
-                    start_beat: 8.0,
-                    length_beats: 4.0,
-                    ..Default::default()
-                },
-            ],
-            ..Track::default()
-        }],
-        ..Default::default()
-    };
-
-    // beat 4 に 4 拍挿入 (open) → `>= 4` が +4。
-    let r = song.ripple_timeline(4.0, 4.0);
-
-    assert_eq!(song.tracks[0].clips[0].start_beat, 0.0); // 4 未満は不変
-    assert_eq!(song.tracks[0].clips[1].start_beat, 12.0); // 8 → 12
-    assert_eq!(song.sections[0].start_beat, 0.0);
-    assert_eq!(song.sections[1].start_beat, 12.0);
-    assert_eq!(song.length_beats, 20.0);
-    // 返された Ripple は Song の外に住む時間位置 (ループ範囲) にも同じ規則で効く。
-    let mut region = LoopRegion { enabled: true, start_beat: 8.0, end_beat: 12.0 };
-    region.apply_ripple(r);
-    assert_eq!((region.start_beat, region.end_beat), (12.0, 16.0));
-}
-
-#[test]
-fn move_section_reorders_content_with_ripple() {
-    let mut song = Song {
-        length_beats: 12.0,
-        sections: vec![
-            mk_section(1, 0.0, 4.0),
-            mk_section(2, 4.0, 4.0),
-            mk_section(3, 8.0, 4.0),
-        ],
-        tracks: vec![Track {
-            id: 1,
-            clips: vec![
-                Clip {
-                    id: 1,
-                    start_beat: 0.0,
-                    length_beats: 4.0,
-                    ..Default::default()
-                }, // Intro
-                Clip {
-                    id: 2,
-                    start_beat: 4.0,
-                    length_beats: 4.0,
-                    ..Default::default()
-                }, // Verse
-                Clip {
-                    id: 3,
-                    start_beat: 8.0,
-                    length_beats: 4.0,
-                    ..Default::default()
-                }, // Chorus
-            ],
-            ..Track::default()
-        }],
-        ..Default::default()
-    };
-
-    // Chorus ([8,12), id=3) を Verse の前 (dest=4) へ移動。
-    assert!(!song.move_section(3, 4.0).is_empty());
-
-    // セクションは Intro[0,4) / Chorus[4,8) / Verse[8,12) に組み替わる (start 昇順)。
-    let secs: Vec<(u32, f64, f64)> = song
-        .sections
-        .iter()
-        .map(|s| (s.id, s.start_beat, s.len_beats))
-        .collect();
-    assert_eq!(secs, vec![(1, 0.0, 4.0), (3, 4.0, 4.0), (2, 8.0, 4.0)]);
-
-    // clip も帯に追従: clip1→0, clip3→4, clip2→8。
-    let mut clips: Vec<(u32, f64)> = song.tracks[0]
-        .clips
-        .iter()
-        .map(|c| (c.id, c.start_beat))
-        .collect();
-    clips.sort_by_key(|c| c.0);
-    assert_eq!(clips, vec![(1, 0.0), (2, 8.0), (3, 4.0)]);
-}
-
-/// r.md #71 (ユーザー報告そのもの): 「Break を 2 まで D&D しても元に戻ってしまいます。
-/// その先の C まで D&D すると Break と 2 が入れかわります。」
-///
-/// 帯を **右へ** 動かすときだけ、落とし先が 1 セクションぶん先にずれていた。
-/// 原因は `move_section` が `dest_start` を「[a,b) を ripple-close した **中間座標系**」 の
-/// 絶対拍として解釈していたこと (`dest_start - len` / 自分の元範囲内なら元の位置へ)。
-/// ユーザーが指しているのは画面で見えている位置 = **移動後の座標系**なので、
-/// 逆算を呼び出し側に強いる形が誤りだった。
-#[test]
-fn move_section_forward_swaps_with_the_band_under_the_cursor() {
-    let mk = |sections: Vec<Section>| Song {
-        length_beats: 12.0,
-        sections,
-        tracks: vec![Track {
-            id: 1,
-            clips: vec![
-                Clip { id: 1, start_beat: 0.0, length_beats: 4.0, ..Default::default() },
-                Clip { id: 2, start_beat: 4.0, length_beats: 4.0, ..Default::default() },
-                Clip { id: 3, start_beat: 8.0, length_beats: 4.0, ..Default::default() },
-            ],
-            ..Track::default()
-        }],
-        ..Default::default()
-    };
-    let secs = |song: &Song| -> Vec<(u32, f64, f64)> {
-        song.sections.iter().map(|s| (s.id, s.start_beat, s.len_beats)).collect()
-    };
-    let clips = |song: &Song| -> Vec<(u32, f64)> {
-        let mut v: Vec<(u32, f64)> =
-            song.tracks[0].clips.iter().map(|c| (c.id, c.start_beat)).collect();
-        v.sort_by_key(|c| c.0);
-        v
-    };
-
-    // Break[0,4) / 2[4,8) / C[8,12)。Break を「2 の場所」 (拍 4) へ落とす。
-    let mut song = mk(vec![mk_section(1, 0.0, 4.0), mk_section(2, 4.0, 4.0), mk_section(3, 8.0, 4.0)]);
-    assert!(!song.move_section(1, 4.0).is_empty(), "移動が起きる (元に戻らない)");
-    assert_eq!(
-        secs(&song),
-        vec![(2, 0.0, 4.0), (1, 4.0, 4.0), (3, 8.0, 4.0)],
-        "Break と 2 が入れかわる (C は動かない)"
-    );
-    assert_eq!(clips(&song), vec![(1, 4.0), (2, 0.0), (3, 8.0)], "clip も帯に追従する");
-
-    // その先の C (拍 8) へ落としたら **C と入れかわる** (= 1 つ先まで飛ばない)。
-    let mut song = mk(vec![mk_section(1, 0.0, 4.0), mk_section(2, 4.0, 4.0), mk_section(3, 8.0, 4.0)]);
-    assert!(!song.move_section(1, 8.0).is_empty());
-    assert_eq!(
-        secs(&song),
-        vec![(2, 0.0, 4.0), (3, 4.0, 4.0), (1, 8.0, 4.0)],
-        "Break が末尾へ回り、2 と C が前へ詰まる"
-    );
-    assert_eq!(clips(&song), vec![(1, 8.0), (2, 0.0), (3, 4.0)]);
-}
-
-/// 落とし先の拍は **移動後の座標系での帯の開始位置** = ドラッグ中に見えていた位置。
-/// 前へ動かす場合は元から正しかったので、その挙動が変わっていないことも固定する
-/// (`move_section_reorders_content_with_ripple` の後方移動と対になる前方移動の確認)。
-#[test]
-fn move_section_lands_where_the_preview_showed_it() {
-    for (id, dest, want_start) in [(1_u32, 4.0_f64, 4.0_f64), (1, 8.0, 8.0), (3, 0.0, 0.0), (3, 4.0, 4.0)] {
-        let mut song = Song {
-            length_beats: 12.0,
-            sections: vec![
-                mk_section(1, 0.0, 4.0),
-                mk_section(2, 4.0, 4.0),
-                mk_section(3, 8.0, 4.0),
-            ],
-            ..Default::default()
-        };
-        assert!(!song.move_section(id, dest).is_empty(), "id={id} dest={dest}");
-        let got = song.sections.iter().find(|s| s.id == id).map(|s| s.start_beat);
-        assert_eq!(
-            got,
-            Some(want_start),
-            "id={id} を dest={dest} へ落としたら開始拍は {want_start} (見えていた位置)"
-        );
+fn loop_region_follows_the_time_it_covers() {
+    let insert = Ripple::Insert { at: 8.0, len: 4.0 };
+    let delete = Ripple::Delete { a: 8.0, b: 16.0 };
+    let to_front = Ripple::Swap { a: 0.0, m: 16.0, b: 24.0 };
+    let to_back = Ripple::Swap { a: 0.0, m: 8.0, b: 24.0 };
+    let cases = [
+        (insert, (4.0, 12.0), (4.0, 16.0), "中に差し込む"),
+        (insert, (0.0, 8.0), (0.0, 8.0), "すぐ後ろに差し込む"),
+        (insert, (8.0, 12.0), (12.0, 16.0), "すぐ手前に差し込む"),
+        (delete, (0.0, 12.0), (0.0, 8.0), "後ろを消す"),
+        (delete, (12.0, 24.0), (8.0, 16.0), "手前を消す"),
+        (delete, (16.0, 24.0), (8.0, 16.0), "すぐ手前を消す"),
+        (delete, (8.0, 16.0), (0.0, 0.0), "丸ごと消えたら未定義"),
+        (to_front, (16.0, 24.0), (0.0, 8.0), "動かす帯そのもの"),
+        (to_front, (0.0, 16.0), (8.0, 24.0), "帯が通り過ぎる区間"),
+        (to_front, (0.0, 24.0), (0.0, 24.0), "両方を覆う"),
+        (to_front, (24.0, 32.0), (24.0, 32.0), "動かない所"),
+        (to_back, (0.0, 8.0), (16.0, 24.0), "後ろへ動かす帯そのもの"),
+        (to_back, (8.0, 24.0), (0.0, 16.0), "後ろへ動かす帯が通り過ぎる区間"),
+    ];
+    for (ripple, (start_beat, end_beat), want, what) in cases {
+        let mut region = LoopRegion { enabled: true, start_beat, end_beat };
+        region.apply_ripple(ripple);
+        assert_eq!((region.start_beat, region.end_beat), want, "{what}");
     }
 }
 
@@ -347,7 +202,8 @@ fn duplicate_section_resolves_dest_that_would_overlap_another_band() {
     // (ちょうど中点の 6 は同着なので手前 = insert-before 寄り)。
     for (desired, want) in [(4.0_f64, 4.0_f64), (8.0, 8.0), (5.0, 4.0), (6.0, 4.0), (7.0, 8.0)] {
         let mut song = mk();
-        let (new_id, _) = song.duplicate_section(1, desired).expect("複製される");
+        song.duplicate_section(1, desired).expect("複製される");
+        let new_id = 3;
         let dup = song.sections.iter().find(|s| s.id == new_id).expect("複製された帯");
         assert!(
             (dup.start_beat - want).abs() < 1e-9,
@@ -363,67 +219,6 @@ fn duplicate_section_resolves_dest_that_would_overlap_another_band() {
         let orig = song.sections.iter().find(|s| s.id == 1).expect("元帯");
         assert!((orig.len_beats - 4.0).abs() < 1e-9, "元帯の長さも不変: got {}", orig.len_beats);
     }
-}
-
-#[test]
-fn duplicate_section_inserts_linked_copy_with_ripple() {
-    let mut song = Song {
-        length_beats: 8.0,
-        sections: vec![mk_section(1, 0.0, 4.0), mk_section(2, 4.0, 4.0)],
-        // 既存 id 1,2 の続き (実運用は alloc 経由で採番される)
-        ids: IdAllocators {
-            next_section_id: 3,
-            ..Song::default().ids
-        },
-        tracks: vec![Track {
-            id: 1,
-            clips: vec![
-                Clip {
-                    id: 1,
-                    start_beat: 0.0,
-                    length_beats: 4.0,
-                    content_id: 7,
-                    ..Default::default()
-                },
-                Clip {
-                    id: 2,
-                    start_beat: 4.0,
-                    length_beats: 4.0,
-                    content_id: 8,
-                    ..Default::default()
-                },
-            ],
-            next_clip_id: 3,
-            ..Track::default()
-        }],
-        ..Default::default()
-    };
-
-    // section1 ([0,4), content_id 7) を 2 つの間 (dest=4) に複製。
-    let (new_id, _ripple) = song.duplicate_section(1, 4.0).unwrap();
-    assert_eq!(new_id, 3);
-
-    // section1[0,4) / copy[4,8) / section2[8,12) の 3 つ。
-    assert_eq!(song.sections.len(), 3);
-    let mut starts: Vec<f64> = song.sections.iter().map(|s| s.start_beat).collect();
-    starts.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert_eq!(starts, vec![0.0, 4.0, 8.0]);
-
-    // clip: 元 clip1(0,c7) / 複製(4,c7 linked) / 元 clip2 は 4→8 へ ripple(8,c8)。
-    let mut clips: Vec<(f64, u32)> = song.tracks[0]
-        .clips
-        .iter()
-        .map(|c| (c.start_beat, c.content_id))
-        .collect();
-    clips.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-    assert_eq!(clips, vec![(0.0, 7), (4.0, 7), (8.0, 8)]);
-    // 複製は新しい clip id (>= 3)。
-    assert!(
-        song.tracks[0]
-            .clips
-            .iter()
-            .any(|c| c.start_beat == 4.0 && c.id >= 3)
-    );
 }
 
 #[test]
@@ -474,7 +269,7 @@ fn split_clips_at_は窓を割り跨ぐノートだけを切る() {
     song.tracks = vec![track];
 
     // clip [2,6) を beat 4 (content-local 2.0) で分割。
-    song.split_clips_at(4.0);
+    song.split_clips_at(&[4.0]);
 
     let mut cs: Vec<(f64, f64, f64, ContentId)> = song.tracks[0]
         .clips
@@ -528,7 +323,7 @@ fn split_clips_at_は跨ぐノートを切って後半を鳴らせるように�
         ..Track::default()
     }];
 
-    song.split_clips_at(4.0);
+    song.split_clips_at(&[4.0]);
 
     let ClipContent::Midi(m) = &song.clip_contents[&cid] else {
         panic!("midi")
@@ -559,52 +354,6 @@ fn split_clips_at_は跨ぐノートを切って後半を鳴らせるように�
 }
 
 #[test]
-fn split_content_at_は共有されている_content_を_fork_する() {
-    let mut song = Song::default();
-    let cid = song.alloc_content(
-        ClipContent::Midi(MidiContent {
-            notes: vec![Note {
-                id: 1,
-                start_beat: 0.0,
-                duration_beats: 4.0,
-                pitch: 60,
-                velocity: 100,
-                lyric: None,
-                muted: false,
-                probability: 100,
-            }],
-            next_note_id: 2,
-            ..Default::default()
-        }),
-        String::new(),
-    );
-    // 同じ content を 2 クリップが共有 (linked clip)。
-    song.tracks = vec![Track {
-        id: 1,
-        clips: vec![
-            Clip { id: 1, start_beat: 0.0, length_beats: 4.0, content_id: cid, ..Default::default() },
-            Clip { id: 2, start_beat: 8.0, length_beats: 4.0, content_id: cid, ..Default::default() },
-        ],
-        next_clip_id: 3,
-        ..Track::default()
-    }];
-
-    let forked = song.split_content_at_points(cid, &[2.0]);
-    assert_ne!(forked, cid, "共有されていれば fork してから切る");
-    // 元 content (もう一方の linked clip が見ている) は無傷。
-    let ClipContent::Midi(orig) = &song.clip_contents[&cid] else {
-        panic!("midi")
-    };
-    assert_eq!(orig.notes.len(), 1);
-    assert_eq!(orig.notes[0].duration_beats, 4.0);
-    // fork した側だけが切れている。
-    let ClipContent::Midi(new) = &song.clip_contents[&forked] else {
-        panic!("midi")
-    };
-    assert_eq!(new.notes.len(), 2);
-}
-
-#[test]
 fn delete_section_removes_band_only_keeping_content() {
     let mut song = Song {
         sections: vec![mk_section(1, 0.0, 4.0), mk_section(2, 4.0, 4.0)],
@@ -630,85 +379,13 @@ fn delete_section_removes_band_only_keeping_content() {
 }
 
 #[test]
-fn delete_section_range_removes_content_and_ripples() {
-    let mut song = Song {
-        length_beats: 12.0,
-        sections: vec![
-            mk_section(1, 0.0, 4.0),
-            mk_section(2, 4.0, 4.0),
-            mk_section(3, 8.0, 4.0),
-        ],
-        tracks: vec![Track {
-            id: 1,
-            clips: vec![
-                Clip {
-                    id: 1,
-                    start_beat: 0.0,
-                    length_beats: 4.0,
-                    ..Default::default()
-                },
-                Clip {
-                    id: 2,
-                    start_beat: 4.0,
-                    length_beats: 4.0,
-                    ..Default::default()
-                },
-                Clip {
-                    id: 3,
-                    start_beat: 8.0,
-                    length_beats: 4.0,
-                    ..Default::default()
-                },
-            ],
-            ..Track::default()
-        }],
-        ..Default::default()
-    };
-    // 真ん中 section2 [4,8) を範囲ごと削除 → clip2 消滅、 clip3 と section3 が 8→4 へ詰まる。
-    assert!(song.delete_section_range(2).is_some());
-    let mut secs: Vec<(u32, f64)> = song.sections.iter().map(|s| (s.id, s.start_beat)).collect();
-    secs.sort_by_key(|s| s.0);
-    assert_eq!(secs, vec![(1, 0.0), (3, 4.0)]);
-    let mut clips: Vec<(u32, f64)> = song.tracks[0]
-        .clips
-        .iter()
-        .map(|c| (c.id, c.start_beat))
-        .collect();
-    clips.sort_by_key(|c| c.0);
-    assert_eq!(clips, vec![(1, 0.0), (3, 4.0)]);
-    assert_eq!(song.length_beats, 8.0);
-}
-
-#[test]
 fn move_section_noop_when_dest_equals_start() {
     let mut song = Song {
         sections: vec![mk_section(1, 0.0, 4.0)],
         ..Default::default()
     };
-    assert!(song.move_section(1, 0.0).is_empty());
-    assert!(song.move_section(99, 8.0).is_empty()); // 存在しない id
-}
-
-#[test]
-fn ripple_timeline_close_shifts_left_and_shrinks_length() {
-    let mut song = Song {
-        length_beats: 16.0,
-        tracks: vec![Track {
-            clips: vec![Clip {
-                start_beat: 12.0,
-                length_beats: 4.0,
-                ..Default::default()
-            }],
-            ..Track::default()
-        }],
-        ..Default::default()
-    };
-
-    // beat 8 以降を 4 拍詰める (close) → `>= 8` が -4。
-    song.ripple_timeline(8.0, -4.0);
-
-    assert_eq!(song.tracks[0].clips[0].start_beat, 8.0); // 12 → 8
-    assert_eq!(song.length_beats, 12.0);
+    assert!(song.move_section(1, 0.0).is_none());
+    assert!(song.move_section(99, 8.0).is_none()); // 存在しない id
 }
 
 #[test]
@@ -1294,6 +971,17 @@ fn ensure_ids_reallocates_duplicate_device_ids() {
     );
 }
 
+/// 要素の id も同じ: 重複と未採番だけを、使用中のどの id とも重ならない値へ振り直す (id で引く編集が、同じ id の
+/// 2 つのノートを区別できなくなるため)。counter が遅れていても、振った id が後ろの要素と重ならない。
+#[test]
+fn ensure_element_ids_reallocates_duplicates_and_unassigned() {
+    let notes = [4, 0, 4, 9].map(|id| Note { id, ..Note::default() }).to_vec();
+    let mut content = ClipContent::Midi(MidiContent { notes, next_note_id: 5, ..MidiContent::default() });
+    content.ensure_element_ids();
+    let ids: Vec<u32> = content.notes().expect("MIDI").iter().map(|n| n.id).collect();
+    assert_eq!(ids, [4, 10, 11, 9]);
+}
+
 #[test]
 fn project_file_roundtrip() {
     let pf = ProjectFile {
@@ -1487,7 +1175,8 @@ fn current_version_is_pinned() {
     // v54: `PluginInstance.param_values` を内蔵シンセも持つ (旧ファイルの値を持つだけのレーンは `Song::adopt_lane_values`
     // が移す)。
     // v55: 字幕は 1 クリップ = 1 つ (`project::subtitle_migration` が版に依存せず移す)。
-    assert_eq!(CURRENT_VERSION, 55);
+    // v56: 曲線の式と目盛 (旧ファイルは `project::curve_migration` が同じに動く弧へ直す)。
+    assert_eq!(CURRENT_VERSION, 56);
 }
 
 #[test]
@@ -1882,7 +1571,7 @@ fn automation_clip_content_roundtrip() {
                     id: 0,
                     time_beat: 4.0,
                     value: 1.0,
-                    curve: AutomationCurve::Bezier { tension: 0.25 },
+                    curve: AutomationCurve::SCurve { bend: 0.25 },
                 },
             ],
         }),
@@ -2833,29 +2522,27 @@ fn 読み込み時の重なり解消は後ろのクリップが勝ち冪等() {
     assert_eq!(t.clips, before);
 }
 
+/// オートメーションは、重なった所で並びの先頭側のクリップが効いていた。それを残すので、値は変わらない。
 #[test]
-fn split_content_at_points_は跨ぐノートを二つに割る() {
-    let mut song = Song::default();
-    let cid = song.alloc_content(
-        ClipContent::Midi(MidiContent {
-            notes: vec![
-                Note { id: 1, start_beat: 0.0, duration_beats: 8.0, pitch: 60, ..Note::default() },
-                Note { id: 2, start_beat: 8.0, duration_beats: 2.0, pitch: 62, ..Note::default() },
-            ],
-            next_note_id: 3,
-            ..Default::default()
-        }),
-        String::new(),
-    );
-    assert_eq!(song.split_content_at_points(cid, &[4.0]), cid, "共有されていなければ fork しない");
-    let ClipContent::Midi(m) = &song.clip_contents[&cid] else { panic!("midi") };
-    let spans: Vec<(f64, f64)> =
-        m.notes.iter().map(|n| (n.start_beat, n.duration_beats)).collect();
-    assert_eq!(spans, vec![(0.0, 4.0), (4.0, 4.0), (8.0, 2.0)]);
-    // 跨ぐ要素が無ければ何もしない (冪等)。
-    assert_eq!(song.split_content_at_points(cid, &[4.0]), cid);
-    let ClipContent::Midi(m) = &song.clip_contents[&cid] else { panic!("midi") };
-    assert_eq!(m.notes.len(), 3);
+fn 読み込み時のオートメーションの重なり解消は値を変えず冪等() {
+    let mut store = std::collections::HashMap::new();
+    let mut lane = AutomationLane::new(AutomationTarget::TrackBuiltin(TrackBuiltinParam::Pan), -1.0);
+    for (id, start_beat, length_beats, value) in [(1, 4.0, 4.0, 0.1), (2, 0.0, 16.0, 0.2), (3, 12.0, 8.0, 0.3)] {
+        store.insert(id, ClipContent::Automation(AutomationContent::from_points([(0.0, value, AutomationCurve::Linear)])));
+        lane.clips.push(AutomationClip { id, start_beat, length_beats, content_id: id, ..AutomationClip::default() });
+    }
+    let values = |lane: &AutomationLane| -> Vec<f64> {
+        (0..22).map(|beat| crate::automation::lane_value_at(lane, &store, f64::from(beat))).collect()
+    };
+    let before = values(&lane);
+    assert!(lane.resolve_clip_overlaps());
+    assert_eq!(values(&lane), before);
+    let mut spans: Vec<(f64, f64)> = lane.clips.iter().map(|c| (c.start_beat, c.start_beat + c.length_beats)).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0), "{spans:?}");
+    let clips = lane.clips.clone();
+    assert!(!lane.resolve_clip_overlaps(), "2 回目は変更なし (開き直しで * が立たない)");
+    assert_eq!(lane.clips, clips);
 }
 
 /// r.md #132 残件: audio event を複数の切り口で割っても、片は **元の take の窓** になるだけで写像
@@ -3042,8 +2729,7 @@ fn section_spans(song: &Song) -> Vec<(u32, f64, f64)> {
 fn delete_time_range_closes_gap_and_shrinks_spanning_sections() {
     let mut song = time_ops_song();
     // [3, 9) を消す: clip1 は 3 で切れて残り、 clip2 は消え、 clip3 は 9→3 で 1 拍削られて詰まる。
-    let r = song.delete_time_range(3.0, 9.0).unwrap();
-    assert_eq!((r.from_beat, r.delta), (9.0, -6.0));
+    song.delete_time_range(3.0, 9.0).unwrap();
     assert_eq!(clip_windows(&song), vec![(0.0, 3.0, 0.0), (3.0, 3.0, 1.0)]);
     // 帯: 1 [0,2) はそのまま、 2 [2,10) は重なり 6 拍ぶん縮んで [2,4)、 3 [10,12) → [4,6)。
     assert_eq!(section_spans(&song), vec![(1, 0.0, 2.0), (2, 2.0, 2.0), (3, 4.0, 2.0)]);
@@ -3054,8 +2740,7 @@ fn delete_time_range_closes_gap_and_shrinks_spanning_sections() {
 #[test]
 fn insert_time_splits_spanning_clip_and_grows_spanning_section() {
     let mut song = time_ops_song();
-    let r = song.insert_time(6.0, 2.0).unwrap();
-    assert_eq!((r.from_beat, r.delta), (6.0, 2.0));
+    song.insert_time(6.0, 2.0).unwrap();
     // clip2 [4,8) は 6 で割れて左 [4,6) + 右 [8,10) (content_offset 2)。 clip3 は 8→10。
     assert_eq!(
         clip_windows(&song),
@@ -3070,8 +2755,7 @@ fn insert_time_splits_spanning_clip_and_grows_spanning_section() {
 fn duplicate_time_range_inserts_copy_right_after_range() {
     let mut song = time_ops_song();
     // [2, 6) を複製 → [6, 10) に同じ中身、 以降は 4 拍押し出される。
-    let r = song.duplicate_time_range(2.0, 6.0).unwrap();
-    assert_eq!((r.from_beat, r.delta), (6.0, 4.0));
+    song.duplicate_time_range(2.0, 6.0).unwrap();
     assert_eq!(
         clip_windows(&song),
         vec![
@@ -3099,12 +2783,60 @@ fn paste_time_range_recreates_missing_content_and_copies_inner_sections() {
     // 別プロジェクト扱いで貼る: content は写しから採番し直され、 帯は新 id で置かれる。
     let mut dest = Song::default();
     dest.tracks.push(Track { id: 1, ..Track::default() });
-    let pasted = dest.paste_time_range(2.0, &copy, false).unwrap();
-    assert_eq!(pasted.section_ids.len(), 1);
+    dest.paste_time_range(2.0, &copy, false).unwrap();
+    assert_eq!(dest.sections.len(), 1);
     let c = &dest.tracks[0].clips[0];
     assert_eq!((c.start_beat, c.length_beats), (2.0, 4.0));
     assert_ne!(c.content_id, 0);
     assert_eq!(dest.clip_content_names.get(&c.content_id).map(String::as_str), Some("melody"));
     assert_eq!(dest.sections[0].start_beat, 2.0);
     assert_eq!(dest.sections[0].name, "S1");
+}
+
+/// 写した範囲の中へ貼ると、差し込む位置で元のノートが割れる。貼ったぶんは割れる前のノートで鳴る。
+#[test]
+fn paste_time_range_into_the_copied_range_keeps_the_copied_notes_whole() {
+    const T: f64 = 1.0 / 3.0;
+    // クリップの (開始拍, 窓の頭)。3 連の格子で左端を詰めると、割る位置と写しの窓の端が丸めで 1 ulp ずれる。
+    let (whole, trimmed) = ((0.0, 0.0), (2.0 * T, T));
+    // (クリップ, 貼る位置, 貼ったぶんが鳴らすノート (拍, 長さ), 元と content を共有したままか)
+    let cases = [
+        // 範囲の頭。範囲の前から伸びるノートは割れて後ろの片ができるが、写しには無い発音なので鳴らさない。
+        (whole, 4.0, vec![(5.0, 2.0), (7.0, 1.0)], false),
+        (trimmed, 4.0, vec![(5.0 + T, 2.0), (7.0 + T, 1.0 - T)], false),
+        // 範囲の中。割れるのは元のノートだけ。
+        (whole, 6.0, vec![(7.0, 2.0), (9.0, 1.0)], false),
+        // 範囲の終わり (時間を複製と同じ)。写しの窓の外で割れるだけなので、リンクは切らない。
+        (whole, 8.0, vec![(9.0, 2.0), (11.0, 1.0)], true),
+        (trimmed, 8.0, vec![(9.0 + T, 2.0), (11.0 + T, 1.0 - T)], true),
+    ];
+    for ((start_beat, content_offset_beats), at, sounding, linked) in cases {
+        let notes = [(3.0, 2.0), (5.0, 2.0), (7.0, 2.0)].into_iter().zip(1..).map(|((start_beat, duration_beats), id)| Note {
+            id,
+            start_beat,
+            duration_beats,
+            ..Note::default()
+        });
+        let mut song = Song::default();
+        let midi = MidiContent { notes: notes.collect(), next_note_id: 4, ..MidiContent::default() };
+        let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+        let clip = Clip { id: 1, start_beat, content_offset_beats, length_beats: 16.0, content_id, ..Clip::default() };
+        song.tracks.push(Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Track::default() });
+
+        let copy = song.copy_time_range(4.0, 8.0).unwrap();
+        song.paste_time_range(at, &copy, true).unwrap();
+
+        let clip_at = |start: f64| song.tracks[0].clips.iter().find(|c| c.start_beat == start).unwrap();
+        let pasted = clip_at(at);
+        let ClipContent::Midi(midi) = &song.clip_contents[&pasted.content_id] else { unreachable!() };
+        let heard: Vec<(f64, f64)> = midi
+            .notes
+            .iter()
+            .filter_map(|n| pasted.sounding_note_len(n).map(|len| (pasted.content_to_song_beat(n.start_beat), len)))
+            .collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let same = heard.len() == sounding.len() && heard.iter().zip(&sounding).all(|(h, s)| near(h.0, s.0) && near(h.1, s.1));
+        assert!(same, "{start_beat} 拍からのクリップを {at} 拍へ貼ったぶん: {heard:?} (期待 {sounding:?})");
+        assert_eq!(pasted.content_id == clip_at(start_beat).content_id, linked, "{at} 拍: 元とのリンク");
+    }
 }

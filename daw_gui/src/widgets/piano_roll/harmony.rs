@@ -21,12 +21,11 @@ use common::model::{Chord, Song};
 use daw_ui_core::widgets::heavy::HeavyCtx;
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
-use crate::app::{AppData, ClipKey};
-use crate::handler::chord_follow_view::ClipSoundingKeys;
+use crate::app::{AppData, ClipKey, NoteKey};
 
 use super::draw::{note_ink, row_backdrops};
 use super::{
-    Note, NoteId, PianoRollScale, PianoRollStyle, PianoRollView, RowGeometry, note_fill_color, note_geometry_to_rect,
+    Note, PianoRollScale, PianoRollStyle, PianoRollView, RowGeometry, note_fill_color, note_geometry_to_rect,
     note_to_rect,
 };
 
@@ -63,7 +62,7 @@ struct GuideSpan {
 #[derive(Default)]
 pub(super) struct Harmony {
     guide: Vec<GuideSpan>,
-    marks: HashMap<NoteId, NoteMark>,
+    marks: HashMap<NoteKey, NoteMark>,
     /// cached 層の再描画キー (上の中身の hash)。
     key: u64,
 }
@@ -86,48 +85,46 @@ fn classify(song: &Song, chord: &Chord, pitch: u8, beat: f64) -> Fit {
 }
 
 impl Harmony {
-    /// `notes` (song-absolute 拍、id は packed) と表示クリップ `shown` から作る。
+    /// 表示クリップ `shown` のうち、曲の時間軸にあるもの (アレンジのクリップ) から作る。
     /// ランチャーのセルのノートは曲の時間軸に無いので判定しない。
-    pub(super) fn build(app: &AppData, notes: &[Note], shown: &[ClipKey], view: PianoRollView) -> Self {
+    pub(super) fn build(app: &AppData, shown: &[ClipKey], view: PianoRollView) -> Self {
         let song = app.cur.song_doc.song();
         if song.chords.is_empty() {
             return Self::default();
         }
         let enabled = app.cur.view.look.piano_roll_chord_guide;
-        // 表示クリップ (clip_slot 順) ごとに 1 度だけ: 曲の時間軸のクリップなら、鳴る鍵盤の読み口
-        // (「鳴る音で確定」と同じ口。素材のコードの検出込み) と、その content のノート。
-        let slots: Vec<Option<(ClipSoundingKeys<'_>, &[common::model::Note])>> = shown
-            .iter()
-            .map(|k| {
-                let clip = song.track_by_id(k.track_id)?.clip_by_id(k.clip_id)?;
-                Some((app.clip_sounding_keys(k.track_id, k.clip_id)?, song.clip_notes(clip)))
-            })
-            .collect();
         let view_end = view.start_beat + view.len_beats;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
         let mut marks = HashMap::new();
-        // 描くのは見えているノートだけ (`notes` は start_beat 昇順)。
-        let visible = notes
-            .iter()
-            .take_while(|n| n.start_beat <= view_end)
-            .filter(|n| n.start_beat + n.len_beats >= view.start_beat);
-        for n in visible {
-            let Some(Some((keys, written))) = slots.get(AppData::note_id_clip_slot(n.id)) else { continue };
-            // 追従するトラックは content のノート (content-local 拍) から鳴る鍵盤を引く。範囲外は `None` = 鳴らない。
-            let sounds = match written.get(AppData::note_id_local_index(n.id)) {
-                Some(note) if keys.is_active() => keys.key(note),
-                _ => Some(n.pitch),
-            };
-            let fit = enabled
-                .then(|| song.chord_at_onset(n.start_beat))
-                .flatten()
-                .zip(sounds)
-                .map(|(ev, p)| classify(song, &ev.chord, p, n.start_beat));
-            let mark = NoteMark { fit, sounding: sounds.filter(|p| *p != n.pitch) };
-            if mark.fit.is_some() || mark.sounding.is_some() {
-                marks.insert(n.id, mark);
+        let mut on_song_axis = false;
+        for &key in shown {
+            // 鳴る鍵盤の読み口 (「鳴る音で確定」と同じ口。素材のコードの検出込み) は、クリップごとに 1 度だけ作る。
+            let keys = app.clip_sounding_keys(key.track_id, key.clip_id);
+            let Some((clip, keys)) = song.clip_by_key(key).zip(keys) else { continue };
+            on_song_axis = true;
+            let origin = app.clip_start_beat_of(key);
+            for n in song.clip_notes(clip) {
+                let start = n.start_beat + origin;
+                // 描くのは見えているノートだけ。
+                if start > view_end || start + n.duration_beats < view.start_beat {
+                    continue;
+                }
+                // 追従するトラックは content のノート (content-local 拍) から鳴る鍵盤を引く。範囲外は `None` = 鳴らない。
+                let sounds = if keys.is_active() { keys.key(n) } else { Some(n.pitch) };
+                let fit = enabled
+                    .then(|| song.chord_at_onset(start))
+                    .flatten()
+                    .zip(sounds)
+                    .map(|(ev, p)| classify(song, &ev.chord, p, start));
+                let mark = NoteMark { fit, sounding: sounds.filter(|p| *p != n.pitch) };
+                if mark.fit.is_some() || mark.sounding.is_some() {
+                    let id = NoteKey { clip: key, note: n.id };
+                    (id, mark).hash(&mut h);
+                    marks.insert(id, mark);
+                }
             }
         }
-        let guide: Vec<GuideSpan> = if enabled && slots.iter().any(Option::is_some) {
+        let guide: Vec<GuideSpan> = if enabled && on_song_axis {
             let first = song.chords.partition_point(|c| c.end_beat() <= view.start_beat);
             song.chords[first..]
                 .iter()
@@ -142,13 +139,9 @@ impl Harmony {
         } else {
             Vec::new()
         };
-        let mut h = std::collections::hash_map::DefaultHasher::new();
         for g in &guide {
             (g.start.to_bits(), g.end.to_bits(), g.tones, g.root).hash(&mut h);
         }
-        let mut sorted: Vec<_> = marks.iter().collect();
-        sorted.sort_unstable_by_key(|(id, _)| **id);
-        sorted.hash(&mut h);
         Self { guide, marks, key: h.finish() }
     }
 

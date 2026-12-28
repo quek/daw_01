@@ -12,7 +12,10 @@
 //! r.md #110 (Parallel): 運ぶ単位は [`common::model::Device`] (plugin か Parallel 丸ごと)、
 //! 落とし先は [`ChainRef`] (top-level か Parallel 内 chain)。 Parallel を自分の中の chain へ
 //! 落とすのは循環なので拒む。
+use std::collections::HashMap;
+
 use crate::app_types::*;
+use crate::handler::automation_record::RecordingKey;
 use crate::handler::device_guard::{self, DeviceOp};
 use crate::state::*;
 use common::model::{ChainRef, Device, InstrumentSource, OrdinalPolicy, plugins};
@@ -92,16 +95,14 @@ impl AppData {
                 k.lane = to.lane;
             }
             for p in &mut self.cur.selection.selected_automation_points {
-                if (p.track_id, p.lane_id) == (from.track, from.lane) {
-                    p.track_id = to.track;
-                    p.lane_id = to.lane;
+                if p.clip.lane_key() == from {
+                    (p.clip.track, p.clip.lane) = (to.track, to.lane);
                 }
             }
             if let Some(p) = self.cur.selection.automation_point_anchor.as_mut()
-                && (p.track_id, p.lane_id) == (from.track, from.lane)
+                && p.clip.lane_key() == from
             {
-                p.track_id = to.track;
-                p.lane_id = to.lane;
+                (p.clip.track, p.clip.lane) = (to.track, to.lane);
             }
             // Automation Editor の対象と per-clip の表示状態も同じ鍵を持つ。
             if let Some(k) = self.cur.peph.automation_editor_clip.as_mut()
@@ -139,7 +140,7 @@ impl AppData {
             }
         }
         if !outcome.moved_devices.is_empty() {
-            self.sync_recording_lanes_with_audio();
+            self.update_param_recordings();
         }
         // r.md #129 (Q18): 移動した行は Par を閉じた状態から始める (同じトラック内の並べ替えも)。
         // コピーは新 id なので最初から閉じている。
@@ -805,7 +806,7 @@ fn apply_src_side_effects(song: &mut common::model::Song, src_track: u32, left: 
     }
 }
 
-/// 移動した device の「録音中の param gesture」 を新しい所有者トラックへ移す。
+/// 移動した device の、握っているつまみと録音の途中の状態を、新しい所有者トラックへ移す。
 ///
 /// 移送しないと `daw_audio/src/automation.rs` の skip 判定が旧 track でも新 track でも
 /// 外れ、 curve eval とユーザーのノブ操作が二重に効く。
@@ -815,25 +816,12 @@ fn rekey_param_gestures(
     dst_track: u32,
     device_id: u64,
 ) {
-    let owns = |key: &(u32, common::model::AutomationTarget)| {
-        key.0 == src_track && key.1.bound_node_id() == Some(device_id)
-    };
-    // 所有者の面は保ったまま鍵だけ付け替える (付け替えた面が引き続き End を出せる)。
-    let hits: Vec<_> = recording.active_param_gestures.keys().filter(|k| owns(k)).cloned().collect();
-    for k in hits {
-        if let Some(surface) = recording.active_param_gestures.remove(&k) {
-            recording.active_param_gestures.insert((dst_track, k.1), surface);
-        }
+    /// 鍵だけ付け替える (握っている面は保つので、付け替えた後も同じ面が離せる)。
+    fn rekey<T>(map: &mut HashMap<RecordingKey, T>, src_track: u32, dst_track: u32, device_id: u64) {
+        let of_device = |key: &RecordingKey| key.0 == src_track && key.1.bound_node_id() == Some(device_id);
+        let moved: Vec<_> = map.extract_if(|key, _| of_device(key)).collect();
+        map.extend(moved.into_iter().map(|((_, target), state)| ((dst_track, target), state)));
     }
-    let hits: Vec<_> = recording.latched_param_gestures.iter().filter(|k| owns(k)).cloned().collect();
-    for k in hits {
-        recording.latched_param_gestures.remove(&k);
-        recording.latched_param_gestures.insert((dst_track, k.1));
-    }
-    let hits: Vec<_> = recording.recording_last_beat.keys().filter(|k| owns(k)).cloned().collect();
-    for k in hits {
-        if let Some(beat) = recording.recording_last_beat.remove(&k) {
-            recording.recording_last_beat.insert((dst_track, k.1), beat);
-        }
-    }
+    rekey(&mut recording.active_param_gestures, src_track, dst_track, device_id);
+    rekey(&mut recording.param_recordings, src_track, dst_track, device_id);
 }

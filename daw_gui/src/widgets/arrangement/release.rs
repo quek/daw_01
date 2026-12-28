@@ -44,13 +44,10 @@ pub(super) fn commit_releases(
     let style: &ArrangementStyle = f.style;
     let master_row: Option<&ArrangementMasterRow> = f.master_row;
     let sections: &[SectionView] = f.sections;
-    let selected_automation_clips: &[AutomationClipKey] = f.selected_automation_clips;
-    let selected_automation_points: &[AutomationPointKey] = f.selected_automation_points;
     let visible_tracks: &[ArrangementTrack] = &f.visible_tracks;
     let press_tops: &[f32] = &f.tops;
     let lanes: Rect = f.lanes;
     let ruler: Rect = f.ruler;
-    let header_pane: Rect = f.header_pane;
     let arranger_rect: Rect = f.arranger_rect;
     let arranger_lane_h: f32 = f.arranger_lane_h;
     let beat_per_px: f64 = f.beat_per_px;
@@ -60,11 +57,10 @@ pub(super) fn commit_releases(
         range_drag: range_drag_release,
         clip_short_click_pos,
         automation_short_click,
-        audio_drag: audio_drag_release,
+        fade_drag: fade_drag_release,
         point_drag: point_drag_release,
         automation_clip_drag: automation_clip_drag_release,
         automation_segment_bend: automation_segment_bend_release,
-        automation_lasso: automation_lasso_release,
         lane_resize: lane_resize_drag_release,
         section_drag: section_drag_release,
         loop_drag: loop_drag_release,
@@ -113,14 +109,7 @@ pub(super) fn commit_releases(
                 let td = compute_clip_drag_track_delta(&nd, press_tops, view.track_row_h);
                 (snapped, td)
             };
-            let min_clip_len = common::model::MIN_CLIP_LEN_BEATS;
-            let min_len = if view.snap.is_active(release_alt) {
-                view.snap
-                    .beat_unit(zoom_x_px_per_beat)
-                    .map_or(min_clip_len, |u| u.max(min_clip_len))
-            } else {
-                min_clip_len
-            };
+            let min_len = f.min_clip_len(release_alt);
             match nd.kind {
                 // 動かすのは**常に範囲** (`docs/plan_range_selection.md` §6)。
                 // press 時に確定した `move_range` を、拍 delta とトラック写像で運ぶ。
@@ -167,254 +156,15 @@ pub(super) fn commit_releases(
             }
         }
 
-        // ---- M14 Phase 63k (#025): audio_drag release → SetRunFadeBeats / SetRunFadeCurve ----
-        // commit-by-release: drag 中は ghost overlay のみ、 release で `compute_audio_drag_outcome` の
-        // 結果に応じて 1 件 emit する。 sticky direction 未確定 + drag 距離不足の場合は no-op
-        // (= click 相当、 caller 側で selection 等は変化しない、 既存挙動)。 宛先は掴んだひと続き 1 つ (r.md #38)。
-        if let Some(ad) = audio_drag_release
-            && let Some(anchor) = ad.anchor_fade
-            && let Some(outcome) = compute_audio_drag_outcome(&ad, beat_per_px)
-        {
-            let target = ClipEventRef { clip: ad.key, event: anchor.event_index };
-            let event = match outcome {
-                AudioDragOutcome::FadeLength { edge, next_beats: beats } => AppEvent::SetRunFadeBeats { target, edge, beats },
-                AudioDragOutcome::FadeCurve { edge, next_curve: curve } => AppEvent::SetRunFadeCurve { target, edge, curve },
-            };
+        if let Some(event) = fade_drag_release.and_then(|d| d.commit(beat_per_px)) {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
         }
 
-        // ---- M14 Phase 63n-2 / 63n-8 (#028 / #033): automation_point_drag release ----
-        // 旧 Phase 63n-2: 4px jitter 閾値で短 click → no-op (selection 変化なし)。
-        // M14 Phase 63n-8 (#033): 短 click は **`SelectAutomationPoints`** に化け、 long drag (>=4px)
-        // は selection に含まれていれば **全 selected 点を batch move**、 含まれなければ単独 move。
-        //
-        // 短 click 仕様 (#033 §C):
-        //   - 修飾なし + drag<4px → `next = vec![pressed]` (single select、 旧 selection 破棄)
-        //   - Shift / Ctrl + drag<4px → `next = prev XOR vec![pressed]` (toggle)
-        //   - Alt + click は既に上の press block で `DeleteAutomationPoints` 即時発火済 (= ここに来ない)
-        //
-        // long drag 仕様 (#033 §E):
-        //   - pressed point が `selected_automation_points` に含まれる → 全 selected の `MoveAutomationPointDelta`
-        //     を 1 vec で発行 (各 delta の prev は **release 時点の caller データ** から再 lookup、 next は
-        //     pressed point の anchor 位置を round して算出した adjusted_dt を適用)
-        //   - 含まれない → 単独 move (旧挙動互換、 selection は変化しない)
-        //
-        // **absolute 位置 snap** (ui/CLAUDE.md「drag 系 widget の snap」 と同 idiom): anchor の絶対 beat
-        // (`clip_start + anchor_time` ) に raw_dt を足して `snap_beat` で round、 差分 `adjusted_dt`
-        // を全 anchor に適用。 これで (a) 単一 / 多重で grid 吸着挙動が一致、 (b) anchor が grid 外でも
-        // 最終位置 grid に着地。 alt は session の `last_alt` を真値 (race 回避)。
-        if let Some(ad) = point_drag_release {
-            let dx = ad.last_mouse.0 - ad.anchor_mouse.0;
-            let dy = ad.last_mouse.1 - ad.anchor_mouse.1;
-            let dist = dx.abs() + dy.abs();
-            if dist >= 4.0 {
-                // body_rect / clip_rect は anchor 固定 (drag 中の view scroll / lane 順序変化に強い)。
-                let beat_to_px =
-                    f64::from(ad.body_rect_anchor.w) / view.len_beats.max(1e-6);
-                let raw_dt = f64::from(dx) / beat_to_px;
-                let raw_abs = ad.clip_start_beat + ad.anchor_time_beat + raw_dt;
-                let snapped_abs =
-                    view.snap.snap_beat(raw_abs, ad.last_alt, zoom_x_px_per_beat);
-                let adjusted_dt = snapped_abs - (ad.clip_start_beat + ad.anchor_time_beat);
-                let dv = -dy / ad.clip_rect_anchor.h.max(1.0);
-                // pressed が selection に含まれていれば multi、 そうでなければ single
-                let drag_set: Vec<AutomationPointKey> =
-                    if selected_automation_points.contains(&ad.point) {
-                        selected_automation_points.to_vec()
-                    } else {
-                        vec![ad.point]
-                    };
-                let mut deltas: Vec<MoveAutomationPointDelta> = Vec::new();
-                for key in &drag_set {
-                    // release 時の caller データから anchor を再 lookup (drag 中は Edit 流れないので
-                    // model 不変、 visible_tracks がそのまま使える)。
-                    if let Some((t_b, v_n, _c_start, c_len)) =
-                        find_automation_point_data(visible_tracks, *key)
-                    {
-                        let next_t = (t_b + adjusted_dt).clamp(0.0, c_len.max(0.0));
-                        let next_v = (v_n + dv).clamp(0.0, 1.0);
-                        if (next_t - t_b).abs() > 1e-9 || (next_v - v_n).abs() > 1e-6 {
-                            deltas.push(MoveAutomationPointDelta {
-                                point: *key,
-                                prev_time_beat: t_b,
-                                prev_value_norm: v_n,
-                                next_time_beat: next_t,
-                                next_value_norm: next_v,
-                            });
-                        }
-                    }
-                }
-                if !deltas.is_empty() {
-                    ui.push_edit({ let v_d = deltas; Edit::mutate(move |app: &mut AppData| { let entries: Vec<MoveAutomationPointEntry> = v_d.into_iter().map(|d| MoveAutomationPointEntry { key: AutomationPointKeyRef { track_id: d.point.clip.track, lane_id: d.point.clip.lane, clip_id: d.point.clip.clip, point_idx: d.point.point_idx }, prev_time_beat: d.prev_time_beat, prev_value_norm: d.prev_value_norm, next_time_beat: d.next_time_beat, next_value_norm: d.next_value_norm }).collect(); if !entries.is_empty() { app.handle_event(AppEvent::MoveAutomationPoints { deltas: entries }); } }) });
-                }
-            } else if !ad.last_alt {
-                // 短 click (drag < 4px) → SelectAutomationPoints。 Alt は上 press block で delete 済なので
-                // ここで Alt 真値の path は来ない前提だが、 防衛的に `!ad.last_alt` で除外する。
-                let press_shift = ad.start_modifiers.shift;
-                let press_ctrl = ad.start_modifiers.ctrl;
-                let prev = selected_automation_points.to_vec();
-                // r.md #35: 旧実装は Shift も Ctrl も一括 toggle だった。 全選択面共通の
-                // `SelectModifier` に統一する — Ctrl = Toggle / Shift = RangeFromAnchor。
-                // point は 1 clip 内で時間順に一意なので範囲は 1 次元 (`range_ordered`)。
-                // アンカーが別 clip / 別 lane に居るときは filter で落として Single に倒れる。
-                let modifier = SelectModifier::from_modifiers(press_shift, press_ctrl);
-                // r.md #73: ここで clip 選択を消さない。 選択集合は面を跨いで共存でき
-                // (`handler/selection_view.rs` の `edit_surface` doc)、 Delete / Copy / Cut の
-                // 宛先は last-wins が解決する。 Ctrl+A の 2 段目も共存前提で書かれている
-                // (`view/root.rs`)。 旧実装の理由はコメント上「見た目の混乱」だけで、
-                // 同一機能内で規約が自分自身と矛盾していた。
-                let pressed = ad.point;
-                // 範囲表は Shift のときだけ組む (clip click と同じ理由)。
-                let order = if modifier == SelectModifier::RangeFromAnchor {
-                    automation_point_order(visible_tracks, pressed.clip)
-                } else {
-                    Vec::new()
-                };
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    let anchor = app
-                        .cur.selection
-                        .automation_point_anchor
-                        .map(point_key_from_model)
-                        .filter(|a| a.clip == pressed.clip);
-                    let next = modifier
-                        .resolve(&prev, pressed, || range_ordered(&order, anchor?, pressed));
-                    if next != prev {
-                        let prev_model: Vec<AutomationPointKeyRef> =
-                            prev.iter().copied().map(point_key_to_model).collect();
-                        let next_model: Vec<AutomationPointKeyRef> =
-                            next.iter().copied().map(point_key_to_model).collect();
-                        app.handle_event(AppEvent::SelectAutomationPoints {
-                            prev: prev_model,
-                            next: next_model,
-                        });
-                    }
-                    if modifier.updates_anchor() {
-                        app.cur.selection.automation_point_anchor =
-                            Some(point_key_to_model(pressed));
-                    }
-                }));
-                response.selection_changed = true;
-            }
+        if let Some(pd) = point_drag_release {
+            release_lanes::point(ui, f, response, &pd);
         }
-
-        curve::commit_segment_bend(ui, automation_segment_bend_release);
-
-        // ---- M14 Phase 63n-8 (#033): automation_lasso_drag release → SelectAutomationPoints ----
-        // 空き lane zone で press → drag → release で発火。 next 計算は **press 時 modifier** で分岐:
-        // - 修飾なし → replace (next = lasso 内 points、 旧 selection 破棄)
-        // - Shift   → union  (next = prev ∪ lasso 内 points)
-        // - Ctrl    → XOR    (next = prev XOR lasso 内 points = toggle inclusion)
-        //
-        // **dist < 4px の空き click 短 click 化**:
-        // - 修飾なし → `next = vec![]` (clear、 空き click = selection clear、 既存 MIDI lanes_click と同 UX)
-        // - Shift / Ctrl → no-op (selection 維持、 = 誤クリック保護)
-        //
-        // 「lasso rect 内に point の **中心** が含まれる」 を hit 判定 (#033 §C 仕様)。 visible_tracks
-        // ベースで collapsed / invisible lane は対象外 (= 既存 `automation_point_at` の visible scope と整合)。
-        if let Some(ls) = automation_lasso_release {
-            let abs_w = (ls.last_mouse.0 - ls.anchor.0).abs();
-            let abs_h = (ls.last_mouse.1 - ls.anchor.1).abs();
-            let dist_lasso = abs_w + abs_h;
-            let lasso_rect = Rect {
-                x: ls.anchor.0.min(ls.last_mouse.0),
-                y: ls.anchor.1.min(ls.last_mouse.1),
-                w: abs_w,
-                h: abs_h,
-            };
-            let prev = selected_automation_points.to_vec();
-            let next: Vec<AutomationPointKey> = if dist_lasso < 4.0 {
-                // 空き短 click — 修飾なしで clear、 Shift / Ctrl は no-op
-                if ls.start_modifiers.shift || ls.start_modifiers.ctrl {
-                    prev.clone()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                // lasso の点中心 hit 判定 (visible_tracks + visible lane scope)
-                let inside = collect_points_in_rect(
-                    visible_tracks,
-                    press_tops,
-                    view,
-                    lanes,
-                    lasso_rect,
-                    style,
-                );
-                if ls.start_modifiers.shift {
-                    // union (prev order を保持 + lasso 由来の新規だけ append)
-                    let mut out = prev.clone();
-                    for k in inside {
-                        if !out.contains(&k) {
-                            out.push(k);
-                        }
-                    }
-                    out
-                } else if ls.start_modifiers.ctrl {
-                    // XOR (toggle inclusion): prev に在って lasso にも在る点を除く + prev に無くて lasso に在る点を追加
-                    let mut out: Vec<AutomationPointKey> =
-                        prev.iter().copied().filter(|k| !inside.contains(k)).collect();
-                    for k in inside {
-                        if !prev.contains(&k) {
-                            out.push(k);
-                        }
-                    }
-                    out
-                } else {
-                    inside // replace
-                }
-            };
-            if next != prev {
-                ui.push_edit({ let v_prev = prev; let v_next = next; Edit::mutate(move |app: &mut AppData| { let prev_model: Vec<AutomationPointKeyRef> = v_prev.into_iter().map(|k| AutomationPointKeyRef { track_id: k.clip.track, lane_id: k.clip.lane, clip_id: k.clip.clip, point_idx: k.point_idx }).collect(); let next_model: Vec<AutomationPointKeyRef> = v_next.into_iter().map(|k| AutomationPointKeyRef { track_id: k.clip.track, lane_id: k.clip.lane, clip_id: k.clip.clip, point_idx: k.point_idx }).collect(); app.handle_event(AppEvent::SelectAutomationPoints { prev: prev_model, next: next_model }); }) });
-                response.selection_changed = true;
-            }
-
-            // daw_01 #071 (option 1): 同じ四角ドラッグで automation **clip** も選択する (点とクリップを
-            // 同時に拾う = 何も失わず clip の範囲選択を上乗せ)。 修飾セマンティクスは点と完全対称
-            // (修飾なし=replace / Shift=union / Ctrl=XOR、 空き短 click は修飾なしで clear・Shift/Ctrl で no-op)。
-            // clip は rect 交差で hit (点は中心 hit)、 = MIDI clip marquee と同 `rects_intersect` 判定。
-            let clip_prev = selected_automation_clips.to_vec();
-            let clip_next: Vec<AutomationClipKey> = if dist_lasso < 4.0 {
-                if ls.start_modifiers.shift || ls.start_modifiers.ctrl {
-                    clip_prev.clone()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                let inside = collect_clips_in_rect(
-                    visible_tracks,
-                    press_tops,
-                    view.track_row_h,
-                    view,
-                    header_pane.x,
-                    header_pane.w,
-                    lanes,
-                    style,
-                    lasso_rect,
-                );
-                if ls.start_modifiers.shift {
-                    let mut out = clip_prev.clone();
-                    for k in inside {
-                        if !out.contains(&k) {
-                            out.push(k);
-                        }
-                    }
-                    out
-                } else if ls.start_modifiers.ctrl {
-                    let mut out: Vec<AutomationClipKey> =
-                        clip_prev.iter().copied().filter(|k| !inside.contains(k)).collect();
-                    for k in inside {
-                        if !clip_prev.contains(&k) {
-                            out.push(k);
-                        }
-                    }
-                    out
-                } else {
-                    inside
-                }
-            };
-            if clip_next != clip_prev {
-                ui.push_edit({ let v_prev = clip_prev; let v_next = clip_next; Edit::mutate(move |app: &mut AppData| { let prev_model: Vec<common::model::AutomationClipKey> = v_prev.into_iter().map(widget_to_model_clip_key).collect(); let next_model: Vec<common::model::AutomationClipKey> = v_next.into_iter().map(widget_to_model_clip_key).collect(); app.handle_event(AppEvent::SelectAutomationClips { prev: prev_model, next: next_model }); }) });
-                response.selection_changed = true;
-            }
+        if let Some(s) = automation_segment_bend_release {
+            curve::set_curve(ui, s.point, s.bend.changed());
         }
 
         // ---- M14 Phase 63n-5 (#030): automation_lane_resize_drag release → SetLaneHeight ----
@@ -432,174 +182,12 @@ pub(super) fn commit_releases(
         }
 
         // ---- M14 Phase 63n-3 (#028): automation_clip_drag release ----
-        // commit-by-release: 短 click (Move + !Alt + dist < 4px) は **`SelectAutomationClips` に demote**
-        // (= 既存 MIDI clip の `clip_short_click_pos` 経路と同 idiom、 lane body 上 click は automation
-        // 選択に振る)。 それ以外は MoveAutomationClips / CloneAutomationClipsLinked /
-        // CloneAutomationClipsIndependent / ResizeAutomationClips を発行。 modifier は session の
-        // `last_*` を真値とし pointer.modifiers を直接見ない (race 回避、 ClipDragSession と同 pattern)。
-        // beat_to_px は anchor 固定 `body_rect_anchor` から計算 (view scroll 耐性)、 absolute snap で
-        // grid 吸着、 cross-lane Move は release y から `automation_lane_key_at_y` で drop lane 解決。
         // r.md #87: ランチャー帯の上で離したら、レーン行のセルへ落とした意図
         // (`DropClipsToCells`) に振り替える (MIDI / オーディオの clip drag と同じ口)。
-        let automation_clip_drag_release = automation_clip_drag_release
-            .filter(|acd| !launcher::release::take_automation_drop(f, acd, response));
-        if let Some(acd) = automation_clip_drag_release {
-            let release_alt = acd.last_alt;
-            let dx = acd.last_mouse.0 - acd.anchor_mouse.0;
-            let dy = acd.last_mouse.1 - acd.anchor_mouse.1;
-            let dist = dx.abs() + dy.abs();
-            let demote =
-                matches!(acd.kind, ClipDragKind::Move) && !release_alt && dist < 4.0;
-            if demote {
-                automation_clip_short_click(
-                    ui,
-                    f,
-                    response,
-                    acd.primary,
-                    acd.last_shift,
-                    acd.last_ctrl,
-                );
-            } else {
-                // beat_to_px は現在フレームの lanes.w から算出 (全 lane body は幅 lanes.w で同一)。
-                // press 時の anchor 幅でなく現幅を使うことで drag 中の resize に追従する。
-                let beat_to_px = f64::from(lanes.w) / view.len_beats.max(1e-6);
-                let raw_beat_delta = if beat_to_px > 1e-9 {
-                    f64::from(dx) / beat_to_px
-                } else {
-                    0.0
-                };
-                // snap pivot = anchors[0] (= 掴んだ clip)、 overlay ghost と同 SSoT。
-                let beat_delta = compute_automation_clip_drag_beat_delta(
-                    &acd,
-                    raw_beat_delta,
-                    &view.snap,
-                    zoom_x_px_per_beat,
-                );
-                let min_len = if view.snap.is_active(release_alt) {
-                    view.snap
-                        .beat_unit(zoom_x_px_per_beat)
-                        .map_or(common::model::MIN_CLIP_LEN_BEATS, |u| u.max(common::model::MIN_CLIP_LEN_BEATS))
-                } else {
-                    common::model::MIN_CLIP_LEN_BEATS
-                };
-                // #071: cross-lane drop は単一選択 drag のみ (cursor 解決)。 複数選択一括は宛先 lane が
-                // 一意でない (異種・可変高 lane) ため各 anchor は自 lane 維持の horizontal time-shift。
-                let single = acd.anchors.len() == 1;
-                match acd.kind {
-                    ClipDragKind::Move => {
-                        let cursor_lane = if single {
-                            automation_lane_key_at_y(
-                                visible_tracks,
-                                press_tops,
-                                view.track_row_h,
-                                header_pane.x,
-                                header_pane.w,
-                                lanes.x,
-                                lanes.w,
-                                style,
-                                acd.last_mouse.1,
-                            )
-                        } else {
-                            None
-                        };
-                        let mut deltas: Vec<MoveAutomationClipDelta> = Vec::new();
-                        for a in &acd.anchors {
-                            let new_start = (a.start_beat + beat_delta).max(0.0);
-                            let to_lane = cursor_lane.map_or(a.lane, |(lk, _body)| lk);
-                            let moved = (new_start - a.start_beat).abs() > 1e-6 || to_lane != a.lane;
-                            if moved {
-                                deltas.push(MoveAutomationClipDelta {
-                                    from: a.key,
-                                    to_lane,
-                                    prev_start_beat: a.start_beat,
-                                    next_start_beat: new_start,
-                                });
-                            }
-                        }
-                        if !deltas.is_empty() {
-                            let req = if acd.last_ctrl && acd.last_shift {
-                                Edit::mutate(move |app: &mut AppData| {
-                                    let entries = deltas
-                                        .into_iter()
-                                        .map(widget_to_model_clip_delta)
-                                        .collect::<Vec<_>>();
-                                    if !entries.is_empty() {
-                                        app.handle_event(AppEvent::CloneAutomationClipsIndependent {
-                                            deltas: entries,
-                                        });
-                                    }
-                                })
-                            } else if acd.last_ctrl {
-                                Edit::mutate(move |app: &mut AppData| {
-                                    let entries = deltas
-                                        .into_iter()
-                                        .map(widget_to_model_clip_delta)
-                                        .collect::<Vec<_>>();
-                                    if !entries.is_empty() {
-                                        app.handle_event(AppEvent::CloneAutomationClipsLinked {
-                                            deltas: entries,
-                                        });
-                                    }
-                                })
-                            } else {
-                                Edit::mutate(move |app: &mut AppData| {
-                                    let entries = deltas
-                                        .into_iter()
-                                        .map(widget_to_model_clip_delta)
-                                        .collect::<Vec<_>>();
-                                    if !entries.is_empty() {
-                                        app.handle_event(AppEvent::MoveAutomationClips {
-                                            deltas: entries,
-                                        });
-                                    }
-                                })
-                            };
-                            ui.push_edit(req);
-                        }
-                    }
-                    ClipDragKind::ResizeRight => {
-                        let mut deltas: Vec<ResizeAutomationClipDelta> = Vec::new();
-                        for a in &acd.anchors {
-                            let new_len = (a.len_beats + beat_delta).max(min_len);
-                            if (new_len - a.len_beats).abs() > 1e-6 {
-                                deltas.push(ResizeAutomationClipDelta {
-                                    key: a.key,
-                                    prev_start: a.start_beat,
-                                    prev_len: a.len_beats,
-                                    next_start: a.start_beat,
-                                    next_len: new_len,
-                                });
-                            }
-                        }
-                        if !deltas.is_empty() {
-                            ui.push_edit({ let v_d = deltas; Edit::mutate(move |app: &mut AppData| { let entries = v_d.into_iter().map(|d| ResizeAutomationClipEntry { key: widget_to_model_clip_key(d.key), prev_start: d.prev_start, prev_len: d.prev_len, next_start: d.next_start, next_len: d.next_len }).collect::<Vec<_>>(); if !entries.is_empty() { app.handle_event(AppEvent::ResizeAutomationClips { deltas: entries }); } }) });
-                        }
-                    }
-                    ClipDragKind::ResizeLeft => {
-                        let mut deltas: Vec<ResizeAutomationClipDelta> = Vec::new();
-                        for a in &acd.anchors {
-                            let max_start = a.start_beat + a.len_beats - min_len;
-                            let new_start = (a.start_beat + beat_delta).clamp(0.0, max_start);
-                            let actual = new_start - a.start_beat;
-                            let new_len = (a.len_beats - actual).max(min_len);
-                            if (new_start - a.start_beat).abs() > 1e-6
-                                || (new_len - a.len_beats).abs() > 1e-6
-                            {
-                                deltas.push(ResizeAutomationClipDelta {
-                                    key: a.key,
-                                    prev_start: a.start_beat,
-                                    prev_len: a.len_beats,
-                                    next_start: new_start,
-                                    next_len: new_len,
-                                });
-                            }
-                        }
-                        if !deltas.is_empty() {
-                            ui.push_edit({ let v_d = deltas; Edit::mutate(move |app: &mut AppData| { let entries = v_d.into_iter().map(|d| ResizeAutomationClipEntry { key: widget_to_model_clip_key(d.key), prev_start: d.prev_start, prev_len: d.prev_len, next_start: d.next_start, next_len: d.next_len }).collect::<Vec<_>>(); if !entries.is_empty() { app.handle_event(AppEvent::ResizeAutomationClips { deltas: entries }); } }) });
-                        }
-                    }
-                }
-            }
+        if let Some(acd) = automation_clip_drag_release
+            && !launcher::release::take_automation_drop(f, &acd, response)
+        {
+            acd.commit(ui, f, response);
         }
 
         // ---- automation クリップの名前帯から始めた範囲移動の短 click ----
@@ -607,7 +195,7 @@ pub(super) fn commit_releases(
         if let Some((key, shift, ctrl)) = automation_short_click
             && !ui.has_open_popups()
         {
-            automation_clip_short_click(ui, f, response, key, shift, ctrl);
+            lane_clip_drag::click(ui, f, response, key, shift, ctrl);
         }
 
         // ---- short click on lanes (drag<16px) → SelectClips ----
@@ -943,110 +531,13 @@ pub(super) fn commit_releases(
         }
 
         // ---- double-click (lanes 内で clip / lane body / 空白 track row) ----
-        // M14 Phase 63n-2 (#028) + Phase 63n-4 (#029): priority 順:
-        //  1. clip hit (track row 内 clip rect) → DoubleClickClip
-        //  2. lane body 内 clip 内 (curve 描画域) → AddAutomationPoint (snap 適用)
-        //  3. lane body 内 clip ギャップ (= cursor の絶対 beat が既存 clip の x 範囲に重ならない) →
-        //     CreateAutomationClip (snap 適用、 default len は style.automation_clip_default_len_beats)
-        //  4. track row の空き → DoubleClickEmpty
-        //  lane padding 内 (clip と x overlap するが clip の縦 padding zone) は no-op (= ユーザの意図が
-        //  add-point か create-clip か判別できないため、 既存挙動を維持して何も発行しない)。
+        // clip hit (track row 内 clip rect) → レーン (`release_lanes::double_click`) → track row の空き。
         if let Some((cx, cy)) = ui.take_double_click_in_rect(lanes) {
             if let Some((hit_key, _)) =
                 clip_hit(visible_tracks, press_tops, view, lanes, cx, cy, style.resize_handle_px)
             {
                 ui.push_edit({ let v_key = hit_key; Edit::mutate(move |app: &mut AppData| { if let Some(target) = live_clip_key(app, v_key) { app.open_arranged_clip(target); } }) });
-            } else if let Some((pt_key, _)) = automation_point_at(
-                visible_tracks,
-                press_tops,
-                view.track_row_h,
-                view,
-                header_pane.x,
-                header_pane.w,
-                lanes,
-                cx,
-                cy,
-                style,
-                selected_automation_points,
-            ) {
-                // 既存 point の上での dblclick → 値の数値入力を開始 (新規点追加より優先)。
-                // caller (daw_01) が automation_point_rects で rect を引いて inline 数値入力 overlay を出す。
-                ui.push_edit({ let v_key = pt_key; Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::BeginEditAutomationPointValue { key: AutomationPointKeyRef { track_id: v_key.clip.track, lane_id: v_key.clip.lane, clip_id: v_key.clip.clip, point_idx: v_key.point_idx } }); }) });
-            } else if pointer.modifiers.alt
-                && curve::reset_segment_to_linear(ui, f, cx, cy)
-            {
-                // r.md #73: 線の上 (`automation_curve_segment_hit_px` 以内) で
-                // Alt+ダブルクリック → その区間を直線に戻す (`reset_segment_to_linear`)。
-                // 線から離れていれば `false` が返って下の AddAutomationPoint 経路に落ち、
-                // 従来どおり Alt = スナップ無効で点を足す
-                // (= 線の近くでは点を足せなくなるが、 これは確定方針)。
-            } else if let Some((t_idx, lane_idx, _h_rect, body_rect)) = automation_lane_at(
-                visible_tracks,
-                press_tops,
-                view.track_row_h,
-                header_pane.x,
-                header_pane.w,
-                lanes.x,
-                lanes.w,
-                style,
-                cy,
-            ) {
-                let track_id = visible_tracks[t_idx].id;
-                let lane = &visible_tracks[t_idx].automation_lanes[lane_idx];
-                if let Some((clip_key, time_local, value_norm)) =
-                    automation_clip_at(track_id, lane, body_rect, view, style, cx, cy)
-                {
-                    let clip_ref = lane.clips.iter().find(|c| c.id == clip_key.clip);
-                    let clip_start = clip_ref.map_or(0.0, |c| c.start_beat);
-                    let clip_len = clip_ref.map_or(0.0, |c| c.len_beats);
-                    // 名前帯のダブルクリック → Automation Editor で開く (トラック行の
-                    // クリップと同じく、編集面へ入る操作)。掴む場所の規約は press と同じ 1 本。
-                    // Alt 付きは従来どおりスナップ無しの点の追加 (レーンが低くて全体が帯でも
-                    // レーン上で点を足せる)。
-                    let clip_rect = draw::automation_clip_rect(body_rect, view, clip_start, clip_len, style);
-                    if !pointer.modifiers.alt
-                        && press_lanes::automation_clip_in_header(clip_rect, cy, style)
-                    {
-                        let key = widget_to_model_clip_key(clip_key);
-                        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                            app.open_automation_editor(key);
-                        }));
-                    } else {
-                        // (2) lane body 内 clip 内 → AddAutomationPoint
-                        let raw_abs = clip_start + time_local;
-                        let snapped_abs = view.snap.snap_beat(
-                            raw_abs,
-                            pointer.modifiers.alt,
-                            zoom_x_px_per_beat,
-                        );
-                        let snapped_local =
-                            (snapped_abs - clip_start).clamp(0.0, clip_len.max(0.0));
-                        ui.push_edit({ let v_clip = clip_key; let v_tb = snapped_local; let v_vn = value_norm; Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::AddAutomationPoint { track_id: v_clip.track, lane_id: v_clip.lane, clip_id: v_clip.clip, time_beat: v_tb, value_norm: v_vn }); }) });
-                    }
-                } else if cx >= body_rect.x && cx < body_rect.x + body_rect.w {
-                    // (3) lane body 内 clip ギャップ → CreateAutomationClip。
-                    // beat-domain で「cursor の絶対 beat が既存 clip と重なるか」 を判定し、
-                    // 重ならない場合のみ発行する (= clip の縦 padding zone でも x が clip と重なって
-                    // いれば抑止、 ユーザの意図が「padding を狙った add-point」 なのか「new clip」 なのか
-                    // 判別できないため安全側 = no-op)。 cursor が clip の縦 padding 外で、 かつ x が
-                    // 任意の clip と重ならない場合のみ「真の empty」 と判定。
-                    let cursor_beat = px_to_beat(cx, lanes.x, lanes.w, view);
-                    let on_existing_clip = lane.clips.iter().any(|c| {
-                        cursor_beat >= c.start_beat && cursor_beat < c.start_beat + c.len_beats
-                    });
-                    if !on_existing_clip {
-                        let snapped_start = view.snap.snap_beat(
-                            cursor_beat,
-                            pointer.modifiers.alt,
-                            zoom_x_px_per_beat,
-                        );
-                        let lane_key = AutomationLaneKey {
-                            track: track_id,
-                            lane: lane.id,
-                        };
-                        ui.push_edit({ let v_lane = lane_key; let v_sb = snapped_start; let v_lb = style.automation_clip_default_len_beats; Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::CreateAutomationClip { lane: common::model::AutomationLaneKey { track: v_lane.track, lane: v_lane.lane }, start_beat: v_sb, len_beats: v_lb }); }) });
-                    }
-                }
+            } else if release_lanes::double_click(ui, f, (cx, cy)) {
             } else if let Some(idx) = track_index_from_y(cy, lanes.y, press_tops)
                 && let Some(t) = visible_tracks.get(idx)
                 // M14 Phase 63n-10 (#034): master row 上で MIDI clip 作成 (`DoubleClickEmpty`) を発火しない
@@ -1054,8 +545,7 @@ pub(super) fn commit_releases(
                 // 受け付け、 main row body は clip 概念を持たない)。
                 && t.id != MASTER_TRACK_ID
             {
-                // track row の空き dblclick (lane row では automation_lane_at が Some を返して
-                // 上の分岐で吸収済 → ここに来るのは track row のみ)。
+                // track row の空き dblclick (lane row は上の分岐が受けている)。
                 let track_row_top = press_tops[idx];
                 if cy < track_row_top + effective_track_row_h(t, view.track_row_h) {
                     let raw_beat = px_to_beat(cx, lanes.x, lanes.w, view);
@@ -1073,28 +563,20 @@ pub(super) fn commit_releases(
         }
 
         // ---- secondary (右) click in 空きレーン → SecondaryClickEmpty (daw_01 #071) ----
-        // `DoubleClickEmpty` と対になる secondary 版。 clip_hit / automation_lane_at に吸収
-        // されない「真の空き track row」 上の右クリックのみ発火する (= 上の dblclick 経路の
+        // `DoubleClickEmpty` と対になる secondary 版。 clip もレーンも無い
+        // 「真の空き track row」 上の右クリックのみ発火する (= 上の dblclick 経路の
         // 空き track row branch と同じ exclusion)。 clip / automation lane 上の右クリックは
         // caller (daw_01) の clip context menu 用に握りつぶさず素通しする (= take はするが
         // consume しない `take_secondary_click_in_rect` の設計)。 beat は widget 内で snap 済み、
         // pos は menu anchor 用の右クリック viewport 座標。
         if let Some((cx, cy)) = ui.take_secondary_click_in_rect(lanes) {
+            let layout = LaneLayout::of(f);
+            let point = layout.point_at((cx, cy), f.selected_automation_points);
+            response.automation_point_menu = point.map(|key| ((cx, cy), key));
             let on_clip =
                 clip_hit(visible_tracks, press_tops, view, lanes, cx, cy, style.resize_handle_px)
                     .is_some();
-            let on_lane = automation_lane_at(
-                visible_tracks,
-                press_tops,
-                view.track_row_h,
-                header_pane.x,
-                header_pane.w,
-                lanes.x,
-                lanes.w,
-                style,
-                cy,
-            )
-            .is_some();
+            let on_lane = layout.at_y(cy).is_some();
             if !on_clip
                 && !on_lane
                 && let Some(idx) = track_index_from_y(cy, lanes.y, press_tops)
@@ -1113,57 +595,6 @@ pub(super) fn commit_releases(
                 }
             }
         }
-}
-
-// r.md #73: 区間 bend の release commit (`curve::commit_segment_bend`) と、
-// 線の上の Alt+ダブルクリック (`curve::reset_segment_to_linear`) は `curve.rs` が持つ。
-// hit → session → 逆算 → commit がひと続きの subsystem なので、書き込み側だけを
-// この 1,000 行の god function の隣に置くと読めなくなる。
-
-/// automation クリップの**短 click** (= drag に満たない press/release) の格下げ先。
-///
-/// 単独 drag (`AutomationClipDragSession`) の demote と、範囲移動 (`ClipDragSession` を
-/// 名前帯から始めたもの) の demote の**両方**がここへ来る — どちらで掴んだかで
-/// 「クリックしたら選ばれる」 が変わってはいけない。
-///
-/// r.md #35: Ctrl = Toggle / Shift = RangeFromAnchor (= 可視 lane 行 × 時間の長方形ブロック)、
-/// 無修飾 = 単一置換。 r.md #73: ここで point 選択を消さない (点クリック側と対称) —
-/// 選択集合は面を跨いで共存でき、 Delete / Copy / Cut の宛先は `edit_surface` の
-/// last-wins が解決する。
-fn automation_clip_short_click(
-    ui: &mut Ui<'_, AppData>,
-    f: &ArrangementFrame<'_>,
-    response: &mut ArrangementResponse,
-    key: AutomationClipKey,
-    shift: bool,
-    ctrl: bool,
-) {
-    let prev = f.selected_automation_clips.to_vec();
-    let modifier = SelectModifier::from_modifiers(shift, ctrl);
-    // 範囲表は Shift のときだけ組む (clip click と同じ理由)。
-    let items = if modifier == SelectModifier::RangeFromAnchor {
-        automation_clip_range_items(&f.visible_tracks)
-    } else {
-        Vec::new()
-    };
-    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-        let anchor = app
-            .cur.selection
-            .automation_clip_anchor
-            .map(|k| AutomationClipKey { track: k.track, lane: k.lane, clip: k.clip });
-        let next = modifier.resolve(&prev, key, || range_block(&items, anchor?, key));
-        if next != prev {
-            let prev_model: Vec<common::model::AutomationClipKey> =
-                prev.iter().copied().map(widget_to_model_clip_key).collect();
-            let next_model: Vec<common::model::AutomationClipKey> =
-                next.iter().copied().map(widget_to_model_clip_key).collect();
-            app.handle_event(AppEvent::SelectAutomationClips { prev: prev_model, next: next_model });
-        }
-        if modifier.updates_anchor() {
-            app.cur.selection.automation_clip_anchor = Some(widget_to_model_clip_key(key));
-        }
-    }));
-    response.selection_changed = true;
 }
 
 /// クリップ / 範囲の Move を確定する (`commit_releases` から切り出し — 関数の
@@ -1226,11 +657,7 @@ fn commit_clip_move(
     // それ以外 → 移動。`last_ctrl` / `last_shift` は overlay と同じ真値を読むので、release
     // frame の OS event 順序問題に依存せず確定する。Alt は直交 (snap 一時無効のみ) で、
     // 既に `compute_clip_drag_beat_delta` で適用済。
-    let mode = match (nd.last_ctrl, nd.last_shift) {
-        (false, _) => RangeMoveMode::Move,
-        (true, false) => RangeMoveMode::CopyLinked,
-        (true, true) => RangeMoveMode::CopyUnique,
-    };
+    let mode = RangeMoveMode::from_modifiers(nd.last_ctrl, nd.last_shift);
     // 行の無い余白へ落ちた行のぶんだけトラックを作ってから動かす。足す編集と動かす編集は
     // 1 event = **1 undo 手** (ユーザーの操作は 1 回の drop)。
     let rows = resolve_row_dests(&dest_rows, &visible_ids, new_tracks);

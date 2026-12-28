@@ -560,7 +560,7 @@ impl AppData {
             // ショットが隠している / カメラのために開いてある。閉じるのではなく、見せる。
             self.cur.camera.editors.opened.remove(&device_id);
             if self.editor_opens_in_main(device_id) {
-                self.show_editor_in_main(device_id);
+                self.open_device_window(device_id);
             } else if let Some(open) = self.cur.pipc.open_plugin_guis.get_mut(&device_id) {
                 open.in_main = false;
             }
@@ -639,7 +639,7 @@ impl AppData {
                 return;
             };
             if in_main && shown {
-                self.show_editor_in_main(device_id);
+                self.open_device_window(device_id);
             }
             let route = self.editor_route(device_id, in_main);
             self.cur.pipc.open_plugin_guis.insert(device_id, OpenEditor { title: title.clone(), route, in_main });

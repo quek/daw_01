@@ -284,7 +284,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let n_swatches = palette.len();
         let style_copy = *style;
         let mut picked: Option<Color> = None;
-        // Esc close は popup_layer body 内 (`drawing_in_popup`) で拾う。 capturing modal 中は background
+        // Esc close は popup_layer body 内 (`drawing_in_dialog`) で拾う。 capturing modal 中は background
         // フェーズの keyboard が masking される (#065) ため、 body 外で `take_shortcut("escape")` を
         // 呼んでも効かない (= #065 の `ui.modal` が ESC を body 内処理に移したのと同じ理由)。
         let mut esc_close = false;

@@ -15,8 +15,9 @@ use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ImportTrackTarget};
-use crate::state::{LauncherFocus, RenameSurface, RenameTarget};
+use crate::state::{HeldPress, LauncherFocus, RenameSurface, RenameTarget};
 use crate::view::clip_menu::{self, ClipMenuTarget};
+use crate::view::{mouse_hold, push_event};
 use crate::event_launcher::{
     ArrangementClipRef as EvClipRef, CellToArrangerDrop as EvCellToArranger,
     ClipToCellDrop as EvClipToCell, LauncherCellKey as EvCellKey, LauncherCellMove as EvCellMove,
@@ -33,40 +34,21 @@ use crate::widgets::select_modifier::SelectModifier;
 pub(crate) fn row_of(row: ArrangementRowKey) -> LauncherRow {
     match row {
         ArrangementRowKey::Track(id) => LauncherRow::Track(id),
-        ArrangementRowKey::Lane(l) => LauncherRow::Lane(common::model::AutomationLaneKey {
-            track: l.track,
-            lane: l.lane,
-        }),
+        ArrangementRowKey::Lane(l) => LauncherRow::Lane(l),
     }
 }
 
 /// widget のセルキー → handler のセルキー。**空セルは `None`**
 /// (handler 側の鍵は「実在するクリップ」を指す形なので、空セルは表現できない)。
 fn cell_of(cell: LauncherCellKey) -> Option<EvCellKey> {
-    // `ClipKey` は widget と model で **同じ型** (r.md #87 で mirror を畳んだ)。
-    // `AutomationClipKey` だけまだ widget 側の同名型が居るので詰め替える。
-    if let Some(k) = cell.clip_key() {
-        return Some(EvCellKey::Track(k));
-    }
-    cell.automation_clip_key().map(|k| {
-        EvCellKey::Lane(common::model::AutomationClipKey {
-            track: k.track,
-            lane: k.lane,
-            clip: k.clip,
-        })
-    })
+    cell.clip_key().map(EvCellKey::Track).or_else(|| cell.automation_clip_key().map(EvCellKey::Lane))
 }
 
-/// widget が掴んだアレンジのクリップ → handler の参照 (レーンの key は widget の mirror 型
-/// から common の型へ詰め替える、`cell_of` と同じ理由)。
+/// widget が掴んだアレンジのクリップ → handler の参照。
 fn clip_ref_of(r: WidgetClipRef) -> EvClipRef {
     match r {
         WidgetClipRef::Track(k) => EvClipRef::Track(k),
-        WidgetClipRef::Lane(k) => EvClipRef::Lane(common::model::AutomationClipKey {
-            track: k.track,
-            lane: k.lane,
-            clip: k.clip,
-        }),
+        WidgetClipRef::Lane(k) => EvClipRef::Lane(k),
     }
 }
 
@@ -97,34 +79,27 @@ pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arrangeme
             app.handle_event(AppEvent::Launcher(LauncherEvent::SetHover(at)));
         }));
     }
-    for intent in &resp.launcher.intents {
-        let Some(ev) = convert(intent) else {
-            continue;
-        };
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Launcher(ev.clone()));
-        }));
+    let events: Vec<LauncherEvent> = resp.launcher.intents.iter().filter_map(convert).collect();
+    let press = HeldPress::launch(app.pk(), &events);
+    for ev in events {
+        push_event(ui, AppEvent::Launcher(ev));
+    }
+    if !press.releases.is_empty() {
+        mouse_hold::hold(ui, press);
     }
 }
 
 /// intent 1 件を `LauncherEvent` へ。`None` = このフレームでは何もしない。
 fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
     Some(match intent {
-        LauncherIntent::Launch { cell, pressed, immediate } => match cell_of(*cell) {
-            Some(c) => {
-                LauncherEvent::LaunchCell { cell: c, pressed: *pressed, immediate: *immediate }
-            }
-            // 空セルの ▶ は「その行を止める」 (計画書 Q11)。離しでは何もしない。
-            None if *pressed => {
-                LauncherEvent::StopRow { row: row_of(cell.row), immediate: false }
-            }
-            None => return None,
+        LauncherIntent::Launch { cell, immediate } => match cell_of(*cell) {
+            Some(c) => LauncherEvent::LaunchCell { cell: c, pressed: true, immediate: *immediate },
+            // 空セルの ▶ は「その行を止める」 (計画書 Q11)。
+            None => LauncherEvent::StopRow { row: row_of(cell.row), immediate: false },
         },
-        LauncherIntent::LaunchScene { scene_id, pressed, immediate } => LauncherEvent::LaunchScene {
-            scene_id: *scene_id,
-            pressed: *pressed,
-            immediate: *immediate,
-        },
+        LauncherIntent::LaunchScene { scene_id, immediate } => {
+            LauncherEvent::LaunchScene { scene_id: *scene_id, pressed: true, immediate: *immediate }
+        }
         LauncherIntent::StopRow { row, immediate } => {
             LauncherEvent::StopRow { row: row_of(*row), immediate: *immediate }
         }

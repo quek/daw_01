@@ -7,9 +7,13 @@ pub mod audio_device;
 pub mod arrange_zoom;
 pub mod audio_editor;
 pub mod automation;
+/// レーンのクリップの操作 (コピー / 貼り付け / ドラッグ / 端 / 独立化 / 新規)。
+mod automation_clips;
 pub mod automation_editor;
 pub mod automation_lanes;
 pub mod automation_points_clipboard;
+/// オートメーションの録音 (つまみの動きをレーンへ書く)。
+pub mod automation_record;
 pub mod bounce;
 pub mod bounce_batch;
 /// r.md #129: `Q` の宛先 (Mixer 帯 / マスターパネルの hover → device / Limiter)。

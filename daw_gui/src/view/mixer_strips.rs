@@ -9,7 +9,7 @@
 
 use common::model::{AutomationTarget, SendMode, TrackBuiltinParam};
 use daw_ui_core::{
-    DragInfo, DragKind, Edit, KnobStyle, LevelMeterStyle, MeterBallistic, MeterScale, SCROLLBAR_W,
+    DragInfo, DragKind, Edit, KnobStyle, LevelMeterStyle, MeterBallistic, SCROLLBAR_W,
     ScrubableNumberStyle, ToggleButtonStyle, Ui, WidgetId,
 };
 
@@ -884,20 +884,17 @@ fn draw_strip(
     // group rect (group_w = FADER_W + METER_GAP + METER_SCALE_W = 68) を渡すと
     // widget が内部で fader 列 (fader_w) と meter 列に分割し、両者の高さ写像が
     // 構造的に一致する (旧 fader_at + level_meter_stereo 別置きの ~13px ズレ解消)。
-    let vol_scale = MeterScale::default();
     let style = LevelMeterStyle {
-        scale: Some(vol_scale),
+        scale: Some(crate::view::FADER_SCALE),
         peak_readout: true,
         ..LevelMeterStyle::from_palette(p)
     };
     // per-control modulation (docs/plan_modulation_routing_redesign.md §6, gui_01
-    // #110): 音量フェーダーを音でドラッグ変調。表示ドメインは「フェーダーの正規化
-    // トラック位置」(dB taper) なので base も `MeterScale::db_to_frac(dB)` の frac で
-    // 渡し、`ModControlDomain::FaderDb` が volume(amp) ↔ frac を解決する。
+    // #110): 音量フェーダーを音でドラッグ変調。フェーダーの位置は音量の目盛 (`ParamRange::Fader`) そのもの。
     let vol_target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
     let vol_mod = owner.map(|o| {
-        let base_frac = f64::from(vol_scale.db_to_frac(fader_db));
-        build_mod(app, vol_target.clone(), base_frac, ModControlDomain::FaderDb(vol_scale), o)
+        let base = f64::from(plain_to_norm(&vol_target, f64::from(volume)));
+        build_mod(app, vol_target.clone(), base, ModControlDomain::Norm(None), o)
     });
     let resp = ui.channel_fader_meter(
         ("mixer_strip_fader", layout_idx),
@@ -1111,8 +1108,7 @@ fn draw_sends_rows(
         // controls 行は header の下。
         let row_y = y + 14.0;
 
-        // ミニ level knob (0..2 → 0..1 normalized、 volume / pan と同 idiom)。
-        // gain は linear 0..2、 knob は 0..1 表示なので gain/2 を渡す。
+        // ミニ level knob。位置はフェーダーと同じ目盛。
         let knob_rect = Rect { x: inner_x, y: row_y, w: SEND_KNOB_SIZE, h: SEND_KNOB_SIZE };
         // 前フレーム時点で SendGain gesture か (= edge 検知)。
         // v29: SendGain target は安定 send id でアドレスする。
@@ -1126,15 +1122,15 @@ fn draw_sends_rows(
         let knob_resp = ui.knob_at(
             ("mixer_send_knob", track_id, send_id),
             knob_rect,
-            (live_gain * 0.5).clamp(0.0, 1.0),
-            // double-click reset = unity (= 1.0 linear → 0.5 normalized)。
-            0.5,
+            plain_to_norm(&send_gain_target, f64::from(live_gain)),
+            // double-click reset = unity (0 dB)。
+            plain_to_norm(&send_gain_target, 1.0),
             // 送り量は unipolar param: 零点は最小値 (7 時) で、 dblclick の戻り先が
-            // unity (0.5) であることとは無関係 (弧の起点 ≠ default_value)。
+            // unity であることとは無関係 (弧の起点 ≠ default_value)。
             // `surface` = strip の背景 (pan knob と同じ理由)。
             &KnobStyle { surface: Some(bg), ..KnobStyle::UNIPOLAR },
-            move |v| {
-                let gain = v * 2.0;
+            |v| {
+                let gain = norm_to_plain(&send_gain_target, v) as f32;
                 Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::SetSendGain {
                         track_id,

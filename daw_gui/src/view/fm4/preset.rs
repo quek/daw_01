@@ -13,7 +13,7 @@ use daw_ui_renderer::Rect;
 
 use super::Panel;
 use super::layout::preset_cells;
-use crate::app::{AppData, AppEvent};
+use crate::app::{AppData, AppEvent, ParamSurface};
 use crate::event_device::DeviceEvent;
 use crate::event_fm4_preset::Fm4PresetEvent as Ev;
 use crate::state::fm4_preset::{Browser, Entry, PresetKey, SaveDialog, Tab};
@@ -43,7 +43,7 @@ pub(super) fn draw_bar(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_
     let edited = panel.params.params.iter().zip(values).any(differs);
     let label = format!("{name}{}", if edited { " *" } else { "" });
     if ui.button_at_clicked_sized_aligned(panel.wid("preset", 0), "", cells.name, FONT, ButtonTextAlign::Left) {
-        ui.push_edit(send(Ev::Open { device_id, anchor: cells.name }));
+        ui.push_edit(send(Ev::Open { device_id, anchor: cells.name, surface: panel.surface }));
     }
     let ink = app.theme.core.text;
     let text = Rect { x: cells.name.x + 8.0, y: cells.name.y + 4.0, w: cells.name.w - 28.0, h: 16.0 };
@@ -124,7 +124,8 @@ pub const LIST_PITCH: f32 = ROW_H + 2.0;
 
 fn draw_browser(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let browser = app.cur.peph.fm4_preset.browser.as_ref();
-    let Some(b) = browser.filter(|b| app.is_fm4(b.device_id)) else {
+    let opener_shown = |b: &&Browser| b.surface != ParamSurface::DeviceWindow || app.device_window_open(b.device_id);
+    let Some(b) = browser.filter(|b| app.is_fm4(b.device_id)).filter(opener_shown) else {
         if ui.is_overlay_open(OVERLAY_ID) {
             ui.close_overlay(OVERLAY_ID);
         }
@@ -164,9 +165,8 @@ fn browser_body(app: &AppData, ui: &mut Ui<'_, AppData>, b: &Browser, l: &Browse
     if b.query.is_empty() && !resp.focused {
         ui.label_at("fm4_preset_search_hint", "検索", l.search.x + 8.0, l.search.y + 5.0, FONT, p.text_dim);
     }
-    let by = i32::from(resp.nav_down) - i32::from(resp.nav_up);
-    if by != 0 {
-        ui.push_edit(send(Ev::Move(by)));
+    if resp.nav != 0 {
+        ui.push_edit(send(Ev::Move(resp.nav)));
     }
     let tabs = [Tab::All].into_iter().chain(Category::ALL.map(Tab::Category)).chain([Tab::Mine]);
     let style = ToggleButtonStyle { font_size: FONT, radius: 3.0, ..ToggleButtonStyle::from_palette(p) };

@@ -1,5 +1,6 @@
 //! S3b-1: AppData state group (RecordingState)。 docs/plan_arch_refactor.md §7.5
 //! の分割表に従って app.rs の AppData から機械移送したフィールド群。
+use crate::handler::automation_record::RecordingKey;
 
 /// r.md #129 (§7.6): パラメーターのジェスチャーを**開いた面**。
 ///
@@ -42,8 +43,8 @@ pub struct HeldPreview {
 /// ピアノロールで掴んで動かしているノート (試聴用、`AppEvent::NoteDragAudition`)。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoteDragAudition {
-    /// `(packed note id, content-local の開始拍, pitch)`。拍と pitch は離したときに確定する値。先頭が掴んだノート。
-    pub notes: Vec<(u32, f64, u8)>,
+    /// `(ノート, content-local の開始拍, pitch)`。拍と pitch は離したときに確定する値。先頭が掴んだノート。
+    pub notes: Vec<(crate::note_ops::NoteKey, f64, u8)>,
     pub commit: DragCommit,
 }
 
@@ -126,46 +127,23 @@ pub struct RecordingState {
     /// button で `StartMidiLearn(target)` 経由で Some 化、 `CancelMidiLearn`
     /// or 1 度の CC 受信 (= bind 確定) で None に戻る。
     pub midi_learn_target: Option<common::model::BindingTarget>,
-    /// Phase 4 Step B (`docs/plan_automation.md` §6): 現在 user が触っている
-    /// (= dragging) parameter の集合。 mixer / inspector / lane default knob
-    /// の press で insert、 release で remove。 plugin GUI 経由の gesture も
-    /// CLAP `CLAP_EVENT_PARAM_GESTURE_BEGIN/END` IPC からここに反映する
-    /// (Phase 2c の `PluginParamTouchedFromChild` は begin のみ送るので
-    /// end の IPC 追加は Step B follow-up)。 session-only / Undo 対象外。
-    /// Step C で audio thread はこの set を読んで該当 lane の curve eval
-    /// を bypass する。 `latched_param_gestures` (= Latch mode 用に保持する
-    /// "1 度触れた parameter") と組み合わせて、 Read/Touch/Latch/Write の
-    /// 4 mode の挙動差を audio thread 側で実現する。
+    /// いま握っている (ドラッグ中の) パラメータと、それを**握った面**。つまみ / プラグインの窓 / プレビューの枠が同じ表に
+    /// 入る。書き換えるのは `handler/param_gesture.rs` の `hold_params` / `release_params`。session-only / Undo 対象外。
     ///
-    /// r.md #129 (§7.6): 値は **その gesture を開いた面**。閉じられるのは同じ面だけで、
-    /// 別の面の「非ドラッグ」は所有者を奪わない。
-    pub active_param_gestures:
-        std::collections::HashMap<(u32, common::model::AutomationTarget), ParamSurface>,
-    /// Phase 4 Step C (`docs/plan_automation.md` §6): `Latch` / `Write` mode
-    /// で「再生中に 1 度でも触れた parameter」 を transport stop まで保持する
-    /// set。 `ParamGestureBegin` が `is_playing == true` 中に発火すると
-    /// 即時 insert され、 `stop()` で clear される。 `Touch` mode では使われ
-    /// ない (= active_param_gestures だけが「現在 recording 中」 を意味する)。
-    /// audio thread への通知は active ∪ latched の和集合を毎 tick 送る (Step
-    /// C-2 で IPC `SetRecordingLanes` が landing したら lock-free 化、 当面
-    /// は per-tick LoadSong で済ます)。 session-only / Undo 対象外。
-    pub latched_param_gestures:
-        std::collections::HashSet<(u32, common::model::AutomationTarget)>,
-    /// Phase 4 Step C: parameter ごとの「直近 record した beat」 を保持する
-    /// throttle 用 map。 audio bridge tick は ~60Hz、 BPM=120 で 1/64 beat
-    /// は ~31ms。 同 tick 内で同じ playhead に何度も point insert しない
-    /// よう、 `playhead - last_beat >= 1/64` のときだけ insert する。
-    /// `stop()` で clear。 session-only / Undo 対象外。
-    pub recording_last_beat:
-        std::collections::HashMap<(u32, common::model::AutomationTarget), f64>,
+    /// r.md #129 (§7.6): 離せるのは握った面だけで、別の面の「非ドラッグ」は所有者を奪わない。
+    pub active_param_gestures: std::collections::HashMap<RecordingKey, ParamSurface>,
+    /// オートメーションを録っている (動き出すのを待っている) パラメータ ([`crate::handler::automation_record`])。
+    /// session-only / Undo 対象外。
+    pub param_recordings:
+        std::collections::HashMap<RecordingKey, crate::handler::automation_record::ParamRecording>,
+    /// オートメーションの録音の編集を入れる undo step: 最後にパラメータを掴んだ操作の step。session-only。
+    pub automation_step: Option<crate::state::EditScope>,
+    /// 頭出しした先の拍と時刻。engine がそこへ着くまでに届く刻みは、オートメーションの録音に使わない。session-only。
+    pub automation_seek: Option<(f64, std::time::Instant)>,
     /// Phase 4 Step C-2: 直近 `AudioCommand::SetRecordingLanes` で audio thread
-    /// に送った recording lane set のスナップショット。 GUI の currently
-    /// recording set (= active ∪ latched, mode 依存) と diff を取って、 変化
-    /// したときだけ IPC を送信する。 LoadSong は set が「縮んだ」 (= 1 度
-    /// recording 終了した lane が出た) ときに送る (= audio thread が curve
-    /// eval に戻るときに最新 points を読ませる)。 session-only / Undo 対象外。
-    pub last_sent_recording_lanes:
-        std::collections::HashSet<(u32, common::model::AutomationTarget)>,
+    /// に送った recording lane set のスナップショット。いま書いている集合 (`currently_recording_lanes`) と違うときだけ送る。
+    /// session-only / Undo 対象外。
+    pub last_sent_recording_lanes: std::collections::HashSet<RecordingKey>,
     /// 鍵盤レーン click のプレビュー発音中の音 (gui_01 #055,
     /// `docs/plan_pianoroll_keyboard_preview.md`)。 widget の
     /// `PianoRollResponse::keyboard_active_pitch` を前フレーム値と差分して

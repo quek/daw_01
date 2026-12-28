@@ -4,7 +4,7 @@
 //! を 1 段 (12 dB/oct) か 2 段 (24 dB/oct) 重ねる。係数を毎サンプル動かしても暴れない形なので、Cutoff をエンベロープや
 //! 変調で速く動かせる。
 
-use common::fm4::{CUTOFF_MIN_HZ, CUTOFF_OCTAVES, FILTER_FLAT_24, FILTER_MIX, filter_damping};
+use common::fm4::{CUTOFF_MIN_HZ, CUTOFF_OCTAVES, CUTOFF_RATE_LIMIT, FILTER_FLAT_24, FILTER_MIX, filter_damping};
 
 use super::simd::{F8, LANES, approach, exp2, sin_turns};
 
@@ -108,7 +108,8 @@ impl Filter {
         let at = at.max(F8::splat(0.0)).min(F8::splat(100.0));
         let octaves = at.mul(F8::splat(CUTOFF_OCTAVES * 0.01));
         // 半周期を 1 とした位相の半分。tan = sin / cos。
-        let half = exp2(octaves).mul(F8::splat(CUTOFF_MIN_HZ * hz_per_rate)).min(F8::splat(0.45)).mul(F8::splat(0.5));
+        let turns = exp2(octaves).mul(F8::splat(CUTOFF_MIN_HZ * hz_per_rate)).min(F8::splat(CUTOFF_RATE_LIMIT));
+        let half = turns.mul(F8::splat(0.5));
         let one = F8::splat(1.0);
         sin_turns(half, one).div(sin_turns(half.add(F8::splat(0.25)), one))
     }

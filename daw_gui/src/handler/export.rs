@@ -215,6 +215,8 @@ impl AppData {
             return self.defer_render(PendingRender::Wav { path, range });
         }
         self.ui_ephemeral.status_message = "WAV 書き出し中...".to_string();
+        // 止めてから編集を締める (録音の後始末も曲の編集)。
+        self.stop();
         // 進捗オーバーレイ（modal）を即表示。最初の `ExportWavProgress` が
         // 来るまでは 0% 表示、以降 daw_audio の freewheel 進捗で更新、
         // `ExportWavComplete` で None に戻して閉じる。これで WAV export 中
@@ -461,6 +463,8 @@ impl AppData {
         if self.offline_render_must_wait() {
             return self.defer_render(PendingRender::Video { output_path, range_beats, opts });
         }
+        // WAV と同じく、止めてから編集を締める。
+        self.stop();
         let capture = if opts.screen { self.begin_editor_capture(range_beats, opts.framerate) } else { Ok(None) };
         let capture = match capture {
             Ok(capture) => capture,

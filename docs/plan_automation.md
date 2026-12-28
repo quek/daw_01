@@ -1,6 +1,7 @@
 # Automation 機能 実装計画
 
-ステータス: **仕様策定中** (実装着手前)。
+ステータス: **実装済み**。§1〜§9 が仕様で、§10 以降は作った当時の記録 (名前や式は古いまま)。線の形・補間・録音は
+v56 で作り直したので、§3.2・§5.4・§6・§7・§8.1 を読む。
 
 ユーザー要望 (2026-05-09):
 - FL Studio / Bitwig 流の **clip 方式** (linked / independent コピー可)
@@ -46,12 +47,12 @@ Bitwig 寄りに揃える。理由:
 | Track 内蔵 parameter (volume / pan / mute / send) の lane 再生 | 1 |
 | arrangement 上の **automation lane 行** + 折り畳み | 1 (gui_01 #028 依頼後) |
 | automation clip の linked / independent コピー (D / Alt+D / Ctrl+drag / Ctrl+Shift+drag) | 1 |
-| automation point の add / move / delete + curve type (Hold / Linear / Bezier) | 1 |
+| automation point の add / move / delete + 線の形 (階段 / 直線 / 曲線 / S 字、§3.2) | 1 |
 | Plugin parameter 列挙 (CLAP_EXT_PARAMS / VST3 `IEditController`) + IPC | 2 |
 | **`A` キー shortcut**: 最後に触った param に対し選択中 track へ lane を追加 | 1 (内蔵 param) / 2 (plugin param) |
 | Last-touched param トラッキング (knob touch / plugin GUI gesture) | 1+ |
 | Read mode (再生時に curve → CLAP_EVENT_PARAM_VALUE / VST3 ParameterChanges) | 2 |
-| Bezier 詳細 (tension / asymmetric)、Exponential / Logarithmic curve | 3 |
+| 線を Alt+ドラッグで曲げる (§7.1) | 3 |
 | 点の選択 / 矩形選択 / コピー / ペースト / quantize | 3 |
 | Make Unique / Share シェア対応 | 3 |
 | Recording mode (Touch / Latch / Write) | 4 |
@@ -145,7 +146,7 @@ pub struct AutomationContent {
 pub struct AutomationPoint {
     /// clip-local beat 位置。0.0 が clip 先頭、`Clip.length_beats` が末尾。
     pub time_beat: f64,
-    /// Target の plain value (volume なら 0.0..2.0、CLAP plugin param なら
+    /// Target の plain value (volume なら線形振幅、CLAP plugin param なら
     /// `clap_param_info::min_value..max_value` で正規化前)。
     /// daw_01 内部は plain で持ち、plugin に流す直前で format ごとに変換。
     pub value: f64,
@@ -155,39 +156,32 @@ pub struct AutomationPoint {
 }
 ```
 
-> **r.md #73 でも保存形式 (スキーマ) は変えていない** — `AutomationCurve` の variant も
-> `AutomationPoint` の field も 1 つも増減しておらず、`CURRENT_VERSION` の bump も
-> migration も不要。 ただし `thin_collinear_and_insert` (オートメーション録音の挿入経路) が
-> **その場で安定 id を採番する**ようになったので、録音した content の JSON に
-> `id` / `next_point_id` が出るようになる (両方 `skip_serializing_if = is_zero_u32` で、
-> これまでは 0 のときだけ書かれていなかった)。`ensure_element_ids` は非 0 id を動かさない
-> ので、保存 → 再読込は冪等 (= r.md #9 の dirty-on-open 契約を守る)。
-
 ```rust
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub enum AutomationCurve {
-    /// 直前 point の値を維持してこの point で step jump (= 階段状)。
+    /// 直前の点の値のまま進み、この点で跳ぶ (階段)。
     Hold,
-    /// 直前 point からこの point へ直線。
+    /// 直線。
     Linear,
-    /// 2D cubic Bezier。tension は -1.0..=1.0。 SSoT は
-    /// `common/src/automation.rs::apply_curve` の `eval_bezier`:
-    ///   - 制御点 x は固定 (`c1x = 1/3`, `c2x = 2/3`)
-    ///   - 制御点 y は対角線と end-hold の lerp:
-    ///       tension >= 0: c1y = lerp(diag1, a, tension), c2y = lerp(diag2, b, tension)
-    ///       tension <  0: c1y = lerp(diag1, b, |tension|), c2y = lerp(diag2, a, |tension|)
-    ///   - x(t) は Bernstein 基底で打ち消し合って `x(t) = t` に縮退、
-    ///     時間軸 u から Bezier parameter t は `t = u` で即決定 (Newton 不要)
-    ///   - tension=0 で 4 制御点が対角線上 → 直線 (= Linear と一致)
-    ///   - tension=+1.0 で S 字 (両端緩い)
-    ///   - tension=-1.0 で inverse S 字 (overshoot 系)
-    Bezier { tension: f32 },
-    /// 指数。bend は -1.0..=1.0、0.0 で linear、正で前半遅く後半速い、負で逆。
-    /// `value = a + (b - a) * u^(2^bend)`。
-    Exponential { bend: f32 },
+    /// 弧。正なら前半が緩く後半が急、負ならその逆。
+    Arc { bend: f32 },
+    /// S 字。正なら両端が緩く、負なら中ほどが緩い。
+    SCurve { bend: f32 },
 }
 ```
+
+**線の形** (式の正本は `common/src/curve.rs`)。弧は `(e^{ku} - 1) / (e^k - 1)`、S 字は半分の大きさの弧を 2 つ点対称に
+つないだもの。この式を選んだ理由:
+
+- `k` の符号を変えると、直線をはさんで裏返しになる (上へも下へも同じだけ曲がる)。`k` を上げれば角まで届く。
+- 弧の一部は、幅に比例した `k` の弧。線の途中に点を足しても、クリップを途中で切っても、線の形が変わらない。
+- MSEG と同じ式なので、同じ手つきで同じ形になる。
+
+v55 までの `u^(2^bend)` (`bend` は ±1) は、中点が 0.25〜0.71 までしか動かず、上と下で曲がり方も違った。
+
+**値は対象の目盛の上を進む** (`ParamRange::between`)。目盛はレーンの縦と同じ (`common::automation::target_range`) なので、
+画面の線がそのまま鳴る。周波数の「直線」は 1 拍に同じオクターブ数ずつ動く。音量の類 (トラック・センド・Parallel) の
+目盛はフェーダーと同じ (`common/src/fader.rs`)。v55 までの曲は、同じに動く弧へ直して開く
+(`common/src/project/curve_migration.rs`)。
 
 `#[serde(untagged)]` の判定は disjoint field set:
 - `MidiContent.notes` (Vec<Note>)
@@ -368,46 +362,43 @@ clip 作成時の default 仕様 (daw_01 handler):
 
 ### 5.4 Lane 跨ぎ drag (target 不一致) のポリシー
 
-automation clip の `points` は **normalized 0..1 の curve** なので、target が違う lane
-に drop しても curve の shape はそのまま意味を持つ (Bitwig と同じ)。すべての操作で
-target 不一致でも accept、demote / reject は行わない:
+target が違う lane に drop しても、**画面での形 (高さ) を保つ** (Bitwig と同じ)。点は plain value なので、目盛が違えば
+値を写した新しい中身にする (`Song::content_on_scale`)。すべての操作で target 不一致でも accept、demote / reject は
+行わない:
 
 | 操作 | target 一致 | target 不一致 |
 |---|---|---|
-| `MoveAutomationClips` | accept | accept |
-| `CloneAutomationClipsLinked` (Ctrl+drag) | accept | **accept** (linked のまま、curve を target を跨いで共有) |
-| `CloneAutomationClipsIndependent` (Ctrl+Shift+drag) | accept (deep clone) | accept (deep clone、新 ContentId) |
+| 移動 (drag) | accept | accept |
+| linked コピー (Ctrl+drag) | accept | accept (目盛が同じなら linked のまま。違えば写した新しい中身) |
+| 独立コピー (Ctrl+Shift+drag) | accept (deep clone) | accept (deep clone、新 ContentId) |
 
-linked で「Volume curve と Pan curve が同じ point list を共有する」 状態は、ユーザーが
-意図的に「同じ shape を別 param に揃えたい」 時に有用 (例: filter cutoff と reverb send
-を同じ swell shape で動かす)。意図しない reflinked は Make Unique で随時独立化できる
-ので、初期 drop で reject する設計コストの方が高い。
-
-実装場所: 特別な処理は不要。`daw_gui/src/app.rs` の各 `*AutomationClips` AppEvent
-ハンドラはどちらも target を見ず、純粋に clip を移動 / コピーするだけ。
+クリップは中身への窓なので、移動・端のドラッグ・分割は中身に触らない。置いた所に居たクリップは上書きする (アレンジの
+クリップと同じ。口は `AutomationLane::place_clip`)。実装は `daw_gui/src/handler/automation_clips.rs`。
 
 ## 6. Recording Mode (Phase 4)
 
 | Mode | 動作 |
 |---|---|
 | Read (default) | curve を読み出して plugin / built-in に流すのみ |
-| Touch | knob 操作中だけ point 生成 / 上書き、release で curve に戻る |
-| Latch | 1 度触れたら停止まで上書き (= 触り続けと同等) |
-| Write | 再生中ずっと既存 curve を knob 値で上書き (= overdub) |
+| Touch | knob 操作中だけ書き、release で元の curve に戻る |
+| Latch | 触って動かしたら、停止まで書き続ける |
+| Write | Latch と同じ |
 
-実装方針 (Phase 4 で詳細設計):
+書き方の正本は `daw_gui/src/handler/automation_record.rs` の module doc。要点:
 
-- transport bar に 4 way toggle
-- `daw_gui` で knob touch を AppEvent::ParamGestureBegin / End にし、対応 lane を見つけて
-  recording_state を立てる
-- 再生中、recording 中の lane は audio thread の curve sample 結果を捨て、knob 値 →
-  AutomationPoint::time_beat = `playhead_beat` で生成 (一定間隔、例 1/64 beat)
-- 停止 + 再生終了で recording 終了、隣接 point は thinning (Reaper / Live と同じ間引き
-  アルゴリズム、tolerance ε 内の中間点削除)
-
-CLAP の `CLAP_EVENT_PARAM_GESTURE_BEGIN/END`
-([clap/include/clap/events.h:205-210](https://github.com/free-audio/clap/blob/main/include/clap/events.h#L205))
-は plugin GUI 側からの knob touch を受け取るので、plugin GUI 経由の recording も将来対応。
+- 掴んだだけでは書かない。値が動いてから書く。つまみは再生中、線の値を指しているので、置いてあった値へ戻す動きも
+  (いま鳴っている線と違えば) 動きとして書く。
+- 通った所の点は消して書き換え、いま居る所に「元の線へ戻る点」を置いて進む。どこで離しても、通っていない所の線は
+  元のまま。線の無かった所は動かす前の値のまま (録り終えたレーンは、その値を既定値に持つ)。
+- 直線で表せる点は、書きながら間引く (許すずれはレーンの高さの 0.25 %)。
+- 書いている間、audio thread はそのレーンの curve を読まず、knob の値で鳴らす (`SetRecordingLanes`)。画面も同じ値を出す。
+- 掴んでから離すまでと、離した後の続き (Latch / Write) で 1 undo step。書いている間に Undo するか、レーンを止める (Q)・
+  消すと、そこで録り終える。止める操作と書き出しの開始も同じ (曲を締める前に、元の値へ戻し終える)。
+- 頭出しすると、着いた所から続ける。飛ばした所の線は元のまま。
+- プレビューで絵を動かしたときは、録音モードに関わらず書く。離した後に別の絵を選んでも、書くのは掴んだ絵の値。
+- プラグイン自身の窓のつまみも録る。`CLAP_EVENT_PARAM_GESTURE_BEGIN/END`
+  ([clap/include/clap/events.h:205-210](https://github.com/free-audio/clap/blob/main/include/clap/events.h#L205))
+  を出さないプラグインは、窓の上での値の変化から補う。外部プラグインの値を Rack の knob で動かしたときは録らない。
 
 ## 7. UI
 
@@ -434,8 +425,8 @@ TRK2   │[━━━━━━━ Bass Loop ━━━━━━━━━━━━�
   または routing 行 (`ModRouting::enabled`) をバイパス切替。 バイパス中の source は評価計画
   (`mod_graph::build_plan`) から外れ、 routing は合成 (`modulation_offset_norm_with`) が飛ばす
   (0 を足すのではなく除外 — Bipolar は scalar 0 でも `-depth` を出すため)。
-- curve 内で point drag、Shift+click で curve type 切替メニュー、Alt+click で 1 point
-  insert、Ctrl+click で point 削除
+- 線と点の操作は §11.4。レーンと Automation Editor で同じ (計算は `widgets/arrangement/point_drag.rs` /
+  `lane_line.rs` / `curve.rs` を共用)
 
 ### 7.2 Track Inspector
 
@@ -643,12 +634,10 @@ pub fn collect_automation_for_buffer(
 5. point 数の上限 / event 間引き: `MAX_POINTS_PER_BUFFER = 256` を超えたら curve を
    `frames / 64` 段階で sample (Live と同等)
 
-`AutomationCurve` の評価:
-- `Hold` → step jump (point 直前まで前値維持、point で即新値)
-- `Linear` → 直前 point からこの point に向かって直線
-- `Bezier { tension }` → cubic Bezier flatten。`tension=0` で Catmull-Rom (gui_01
-  `automation_curve` 既定と同じ式 [crates/ui/src/widgets/automation.rs:91-145](../../gui_01/crates/ui/src/widgets/automation.rs:91))
-- `Exponential { bend }` → `value = a + (b-a) * t.powf(2^bend)`
+`AutomationCurve` の評価は `common::automation::evaluate_clip` 1 本 (形と目盛は §3.2)。最初の点より前は最初の値、最後の
+点より後は最後の値。
+
+内蔵 device の値は 16 sample ごとに引き直す (`native_dsp::CONTROL`、[plan_rack_native_devices.md](plan_rack_native_devices.md))。
 
 ### 8.2 Built-in volume / pan の ramp 適用
 
@@ -825,8 +814,7 @@ gui_01 #033 (Phase 63n-7 / -8 / -9) と daw_01 wire 全て land。 全項目達�
         `SetAutomationCurveType` / `SetAutomationCurveBezierTension` /
         `SetAutomationCurveExponentialBend` の 3 本を畳んだ
         **`AppEvent::SetAutomationCurve { track_id, lane_id, clip_id, point_id, next }`**
-        1 本で、 point は **安定 id** で指す。 詳細は
-        [`docs/plan_rmd_73_automation_curve.md`](plan_rmd_73_automation_curve.md)。
+        1 本で、 point は **安定 id** で指す。
 - [x] `AppData.selected_automation_points: Vec<AutomationPointKeyRef>` 追加 +
       `AppEvent::SelectAutomationPoints { prev, next }` (widget は #033 で発火)
 - [x] Point copy / paste — `copy_selected_automation_points_as_json` /
@@ -882,8 +870,7 @@ gui_01 #033 (Phase 63n-7 / -8 / -9) と daw_01 wire 全て land。 全項目達�
   「**レーン本体の線そのものを Alt+ドラッグして曲げる**」で、感度定数ではなく
   掴んだ位置の逆算 (`arrangement/curve.rs::solve_bend`) で決める。
   `SetAutomationCurveParam` 系 2 event と `SetAutomationCurveType` は
-  `AppEvent::SetAutomationCurve` 1 本へ統合。 詳細は
-  [`docs/plan_rmd_73_automation_curve.md`](plan_rmd_73_automation_curve.md)。
+  `AppEvent::SetAutomationCurve` 1 本へ統合 (今の操作と式は §3.2・§11.4)。
 - [ ] smoke test (gui_01 #033 完了後): lasso で複数 point 選択 → Move /
       Delete / Copy / Paste / Quantize / curve type change が batch で動作する
 
@@ -891,6 +878,8 @@ gui_01 #033 (Phase 63n-7 / -8 / -9) と daw_01 wire 全て land。 全項目達�
 
 Phase 3 (#033) 完結後 (2026-05-11) より着手。 Step 単位で実装 → smoke test →
 commit を回し、 各 Step landing 後に user 目視確認を挟む。
+
+以下は当時の実装の記録。今の動きは §6、実装は `daw_gui/src/handler/automation_record.rs`。
 
 #### Step A: 足場 — RecordingMode enum + transport 4 way toggle ✅ (2026-05-11)
 
@@ -1360,9 +1349,9 @@ pub struct ResizeAutomationClipDelta {
 | lane 内 空き領域 click | `AddAutomationPoint` |
 | point hover + drag | release 時 `MoveAutomationPoints(deltas)` |
 | Alt+click on point | `DeleteAutomationPoints(vec![point_key])` |
-| Right-click on point | `Response.automation_curve_popup_request` で daw_01 へ通知 → `context_menu_for(rect, ["Hold", "Linear", "Bezier"], ...)` → 選択 → `SetAutomationCurveType` (**r.md #73 で項目名は 階段 / 直線 / 曲線 / S 字、 event は `SetAutomationCurve` へ**) |
-| Alt+drag on the lane curve | **r.md #73**: その区間を曲げる (`SetAutomationCurve`、 release で 1 件)。 掴んだ場所が指に付いてくるよう `curve::solve_bend` で逆算する |
-| Alt+double-click on the lane curve | **r.md #73**: その区間を直線に戻す (`SetAutomationCurve { next: Linear }`) |
+| Right-click on point | メニュー 階段 / 直線 / 曲線 / S 字 / 格子に揃える (`view/automation_point_menu.rs`、`SetAutomationCurves`)。選択中の点なら選択全部に効く |
+| Alt+drag on the lane curve | その区間を曲げる (`SetAutomationCurves`、release で 1 件)。掴んだ場所が指に付いてくる (`curve::Bend`) |
+| Alt+double-click on the lane curve | その区間を直線に戻す |
 | lane 内 clip drag | release 時 `MoveAutomationClips` / Ctrl で `CloneAutomationClipsLinked` / Ctrl+Shift で `CloneAutomationClipsIndependent` |
 | lane header `★` click | `SetLaneEnabled` |
 | lane header `👁` click | `SetLaneVisible` |

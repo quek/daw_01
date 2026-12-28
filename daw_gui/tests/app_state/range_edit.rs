@@ -5,10 +5,17 @@
 //! Delete で両端が残る / `J` の結果が範囲そのものになる / ミュートが範囲部分だけに
 //! 効く / 範囲がクリップ選択と往復する。
 
-use common::model::{Clip, ClipContent, ClipKey, LaneRef, MidiContent, Note};
+use common::automation::lane_value_at;
+use common::model::{
+    AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationLaneKey, AutomationTarget, Clip,
+    ClipContent, ClipKey, LaneRef, MidiContent, Note, Track, TrackBuiltinParam,
+};
 
 use daw_gui::app::{AppData, AppEvent};
-use daw_gui::event_clipboard::ClipboardEvent;
+use daw_gui::clipboard::{ClipboardEnvelope, ClipboardPayload};
+use daw_gui::event_clipboard::{ClipPasteDest, ClipboardEvent, PasteContent, PasteOrigin};
+use daw_gui::event_range::RangeEvent;
+use daw_gui::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
 
 use super::support;
 
@@ -21,9 +28,7 @@ fn key(clip_id: u32) -> ClipKey {
 
 /// アレンジの `J` (範囲を 1 クリップへ焼き込む)。
 fn glue() -> AppEvent {
-    AppEvent::SplitJoin(daw_gui::event_split::SplitJoinEvent::Join {
-        surface: daw_gui::event_split::SplitSurface::Clips,
-    })
+    AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Clips })
 }
 
 /// `(id, start, len)` のクリップを並べたトラックを作る。 中身は 1 拍ごとの
@@ -345,11 +350,10 @@ fn オートメーションクリップを選ぶと範囲もそこへ移る() {
     // オートメーションクリップへズームした。 原因は「範囲は MIDI クリップのまま /
     // last_edit_select だけ automation」 という食い違い。 選択の SSoT は範囲 1 本
     // なので、automation クリップを選んだら範囲もそこへ張り直す。
-    use common::model::{AutomationClip, AutomationLane, AutomationTarget, TrackBuiltinParam};
     let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
     app.edit_song(|song| {
         let cid = song.alloc_content(
-            ClipContent::Automation(common::model::AutomationContent::default()),
+            ClipContent::Automation(AutomationContent::default()),
             String::new(),
         );
         song.tracks[0].automation_lanes = vec![AutomationLane {
@@ -372,13 +376,126 @@ fn オートメーションクリップを選ぶと範囲もそこへ移る() {
     });
     app.handle_event(AppEvent::SelectClip { target: key(1), additive: false });
     assert_eq!(app.selected_clip_refs(), vec![key(1)]);
-    app.handle_event(AppEvent::SelectAutomationClips {
-        prev: Vec::new(),
-        next: vec![common::model::AutomationClipKey { track: TRACK, lane: 1, clip: 1 }],
-    });
+    app.handle_event(AppEvent::SelectAutomationClips(vec![common::model::AutomationClipKey { track: TRACK, lane: 1, clip: 1 }]));
     let sel = app.cur.selection.time.as_ref().expect("範囲が立つ");
     assert_eq!((sel.start_beat, sel.end_beat), (12.0, 16.0), "範囲が automation クリップへ移る");
     assert!(app.selected_clip_refs().is_empty(), "MIDI クリップの選択表示は外れる");
+}
+
+/// クリップ `[0, 8)` のトラックに、音量のレーン (id 1) を足す: `[0, 8)` で 0.2 → 1.4 へ曲がりながら上がる。
+fn app_with_followed_clip() -> AppData {
+    let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
+    app.ui_prefs.automation_follows_clips = true;
+    app.edit_song(|song| {
+        let shape = [(0.0, 0.2, AutomationCurve::Hold), (8.0, 1.4, AutomationCurve::Arc { bend: 2.0 })];
+        let content_id =
+            song.alloc_content(ClipContent::Automation(AutomationContent::from_points(shape)), "形".into());
+        let mut lane =
+            AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume), 1.0) };
+        lane.place_clip(AutomationClip { start_beat: 0.0, length_beats: 8.0, content_id, ..AutomationClip::default() });
+        song.tracks[0].automation_lanes = vec![lane];
+    });
+    app
+}
+
+/// トラック 1 の音量のレーンが、曲の拍 `beats` で鳴らす値。
+fn followed(app: &AppData, beats: std::ops::Range<u32>) -> Vec<f64> {
+    let song = app.cur.song_doc.song();
+    let lane = &song.tracks[0].automation_lanes[0];
+    beats.map(|b| lane_value_at(lane, &song.clip_contents, f64::from(b) + 0.5)).collect()
+}
+
+/// 写しをトラック `track` の `at` 拍へ貼る (`Ctrl+V` と同じ event)。
+fn paste_on_track(app: &mut AppData, json: &str, track: u32, at: f64) {
+    let env = ClipboardEnvelope::from_json(json).expect("写し");
+    let ClipboardPayload::Clips(clips) = env.payload else { panic!("クリップの写し: {:?}", env.payload) };
+    let content = PasteContent::Clips {
+        clips,
+        automation: env.automation,
+        source_project_id: env.source_project_id,
+        media: env.media,
+        dest: ClipPasteDest::Track(track),
+        at,
+    };
+    app.handle_event(AppEvent::Clipboard(ClipboardEvent::Paste { content, origin: PasteOrigin::Clipboard }));
+}
+
+#[test]
+fn 切り取った範囲を貼り戻すとオートメーションも戻る() {
+    let mut app = app_with_followed_clip();
+    let before = followed(&app, 0..16);
+    set_range(&mut app, 2.0, 6.0);
+    let (json, count) = app.copy_time_selection_clip().expect("コピーできる");
+    assert_eq!(count, 1);
+    app.handle_event(AppEvent::Clipboard(ClipboardEvent::CutTimeSelection));
+    assert_eq!(followed(&app, 2..6), [1.0; 4], "切り取った所はレーンの既定値");
+
+    // 元の所へ貼れば元どおり、先へ貼れば同じ動きがそこで鳴る。どちらも 1 手で戻せる。
+    paste_on_track(&mut app, &json, TRACK, 2.0);
+    assert_eq!(followed(&app, 0..16), before);
+    assert_eq!(spans(&app), vec![(0.0, 2.0), (2.0, 4.0), (6.0, 2.0)]);
+    paste_on_track(&mut app, &json, TRACK, 10.0);
+    assert_eq!(followed(&app, 10..14), before[2..6]);
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(followed(&app, 0..16), before);
+    assert_eq!(spans(&app).len(), 3);
+}
+
+#[test]
+fn 別のトラックへ貼ると_オートメーションは付いていかない() {
+    let mut app = app_with_followed_clip();
+    let other = 7;
+    app.edit_song(|song| song.tracks.push(daw_gui::app::track_with(|t| t.id = other)));
+    set_range(&mut app, 2.0, 6.0);
+    let (json, _) = app.copy_time_selection_clip().expect("コピーできる");
+    let before = followed(&app, 0..16);
+    paste_on_track(&mut app, &json, other, 2.0);
+    let song = app.cur.song_doc.song();
+    let track = song.track_by_id(other).expect("行き先");
+    assert_eq!((track.clips.len(), track.automation_lanes.len()), (1, 0));
+    assert_eq!(followed(&app, 0..16), before, "元のトラックのレーンにも触らない");
+    assert!(app.ui_ephemeral.status_message.contains("元のトラックにだけ"), "{}", app.ui_ephemeral.status_message);
+}
+
+#[test]
+fn 追従を切っていれば_オートメーションは切り取りも写しもしない() {
+    let mut app = app_with_followed_clip();
+    app.ui_prefs.automation_follows_clips = false;
+    let before = followed(&app, 0..16);
+    set_range(&mut app, 2.0, 6.0);
+    let (json, _) = app.copy_time_selection_clip().expect("コピーできる");
+    assert!(ClipboardEnvelope::from_json(&json).expect("写し").automation.is_none());
+    app.handle_event(AppEvent::Clipboard(ClipboardEvent::CutTimeSelection));
+    assert_eq!(followed(&app, 0..16), before);
+}
+
+#[test]
+fn レーンの行だけの範囲は_オートメーションクリップとして写る() {
+    let mut app = app_with_followed_clip();
+    let lane = AutomationLaneKey { track: TRACK, lane: 1 };
+    let before = followed(&app, 0..16);
+    app.handle_event(AppEvent::SetTimeSelection { start_beat: 2.0, end_beat: 6.0, lanes: vec![LaneRef::Automation(lane)] });
+    let (json, count) = app.copy_time_selection_clip().expect("コピーできる");
+    let ClipboardPayload::AutomationClips(clips) = ClipboardEnvelope::from_json(&json).expect("写し").payload else {
+        panic!("オートメーションクリップの写し");
+    };
+    app.handle_event(AppEvent::Clipboard(ClipboardEvent::CutTimeSelection));
+    assert_eq!(spans(&app), vec![(0.0, 8.0)], "トラックの行は範囲に無いので、クリップは切れない");
+    let project = app.cur.song_doc.song().project_id;
+    assert_eq!((count, app.paste_automation_clips_at(clips, project, lane, 10.0)), (1, 1));
+    for (got, want) in followed(&app, 10..14).iter().zip(&before[2..6]) {
+        assert!((got - want).abs() < 1e-6, "{got} (元は {want})");
+    }
+}
+
+#[test]
+fn 選んだクリップの端を動かすと_選択もその幅に付いてくる() {
+    let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
+    app.handle_event(AppEvent::SelectClip { target: key(1), additive: false });
+    app.handle_event(AppEvent::ResizeClip { target: key(1), start_beat: 0.0, length: 6.0, stretch: false });
+    // 前の幅 (8 拍) のままだと、複製は 2 拍空いた 8 拍目から始まる。
+    app.handle_event(AppEvent::Range(daw_gui::event_range::RangeEvent::Duplicate { unique: false }));
+    assert_eq!(spans(&app), vec![(0.0, 6.0), (6.0, 6.0)]);
 }
 
 /// 1 小節 (4 拍) のセルを作り、頭に 1 音置いて `[start, end)` を選んだ状態。
@@ -564,4 +681,50 @@ fn セルのノートを選んだまま時間を削除しても曲は切れな�
     let before = app.cur.song_doc.song().tracks[0].clips.clone();
     app.handle_event(AppEvent::DeleteTime);
     assert_eq!(app.cur.song_doc.song().tracks[0].clips, before);
+}
+
+#[test]
+fn 時間のコマンドの後の選択は_消したら消え_足したら足した時間になる() {
+    let mut app = app_with_clips(&[(1, 0.0, 16.0)]);
+    set_range(&mut app, 4.0, 8.0);
+    let (_, copy) = app.copy_time_clip().expect("前提: 範囲がある");
+    let source_project_id = app.cur.song_doc.song().project_id;
+    for (what, event, want) in [
+        ("削除", AppEvent::DeleteTime, None),
+        ("カット", AppEvent::CutTime, None),
+        ("複製", AppEvent::DuplicateTime, Some((8.0, 12.0))),
+        ("無音の挿入", AppEvent::InsertSilence, Some((4.0, 8.0))),
+        ("貼り付け", AppEvent::PasteTime { copy: Box::new(copy), source_project_id }, Some((4.0, 8.0))),
+    ] {
+        set_range(&mut app, 4.0, 8.0);
+        app.handle_event(event);
+        assert_eq!(app.time_selection().map(|t| (t.start_beat, t.end_beat)), want, "{what}");
+    }
+}
+
+/// 2 本のトラックに置いた同じ中身のクリップを、一緒に割る。割った片は全部同じ中身を見たまま。後ろの片は手で作ったものなので、
+/// 口パクの自動生成が作り直す対象 (`auto_lipsync`) から外れる。
+#[test]
+fn 一緒に割った片は同じ中身を見て_口パクの自動生成は先頭の片だけに残る() {
+    let split = AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Clips, at: SplitAt::Cursor { snap: false } });
+    for (what, event, pieces) in [("E", split, 2), ("Q", AppEvent::Range(RangeEvent::Mute), 3)] {
+        let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
+        app.edit_song(|song| {
+            song.tracks[0].clips[0].auto_lipsync = true;
+            let clips = song.tracks[0].clips.clone();
+            song.tracks.push(Track { id: 50, clips, next_clip_id: 100, ..Track::default() });
+        });
+        let lanes = vec![LaneRef::Track(TRACK), LaneRef::Track(50)];
+        app.handle_event(AppEvent::SetTimeSelection { start_beat: 2.5, end_beat: 5.5, lanes });
+        app.cur.peph.arrangement_hover_beat = Some(2.5);
+
+        app.handle_event(event);
+
+        let tracks = &app.cur.song_doc.song().tracks;
+        let contents: std::collections::BTreeSet<_> = tracks.iter().flat_map(|t| &t.clips).map(|c| c.content_id).collect();
+        assert_eq!(tracks.iter().map(|t| t.clips.len()).collect::<Vec<_>>(), [pieces, pieces], "{what}: 片の数");
+        assert_eq!(contents.len(), 1, "{what}: 中身が分かれた");
+        let auto = |t: &Track| t.clips.iter().filter(|c| c.auto_lipsync).map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(tracks.iter().map(auto).collect::<Vec<_>>(), [[1], [1]], "{what}: 自動生成の対象は先頭の片だけ");
+    }
 }

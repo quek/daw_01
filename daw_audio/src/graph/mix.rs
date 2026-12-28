@@ -26,7 +26,7 @@ use crate::mixer::TrackOut;
 fn pour_from(
     delay: Option<&mut DelayLine>,
     n: usize,
-    get: impl Fn(usize) -> (f32, f32),
+    mut get: impl FnMut(usize) -> (f32, f32),
     mut put: impl FnMut(usize, f32, f32),
 ) {
     match delay {
@@ -295,18 +295,14 @@ pub(super) fn mix_send_into(
             .track_store(song, src_track_idx as usize)
             .lane_by_id(lane.lane.id)
             .map_or(crate::launcher::RowTimeSource::default(), |view| rows.lane(view.pos));
+        let mut reader = common::automation::LaneReader::new(lane.lane, &song.clip_contents);
         let gained = |i: usize| {
             // `fill_track_param_ramps` / `fill_pd_param_events` と同じ積分済み
             // anchor + per-frame 増分 (M5 の beat-domain 統一)。
             let beat = playhead_beats + i as f64 * beats_per_frame;
             #[allow(clippy::cast_possible_truncation)]
             let phase = crate::launcher::render::phase_at_frame(lane_row, i as u32);
-            let g = crate::launcher::render::lane_value(
-                lane,
-                &song.clip_contents,
-                phase,
-                beat,
-            ) as f32;
+            let g = crate::launcher::render::read_lane(&mut reader, lane, phase, beat) as f32;
             (src.0[i] * g, src.1[i] * g)
         };
         pour_from(delay, n, gained, &mut add);

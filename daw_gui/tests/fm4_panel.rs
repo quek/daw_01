@@ -2,6 +2,7 @@
 //!
 //! - Rack の Par と浮かぶ画面の両方で、全部の値がつまみ (フィルターの種類と傾きは欄) で動く (実値・録音の対象・undo 1 回)
 //! - アルゴリズムの図・エンベロープの点・OP の選択・画面の開閉と重なりの順
+//! - 浮かぶ画面の focus: タイトルバーの色と、Ctrl+W / Esc が閉じる画面 (Auto Filter・プラグインのエディタと並べて)
 //! - 狭い幅でも欄が重ならない
 //!
 //! GPU があれば `target/fm4_shots/*.png` も書く。daw_gui 本体は起動しない。
@@ -10,32 +11,43 @@ use std::sync::Arc;
 
 use common::fm4::{self, ENVS, FILTER_ENV, OpParam};
 use common::fm4_view::{Fm4View, Sound, VoiceView};
-use common::model::{AutomationTarget, ChainRef, Device, ModSource, ModSourceKind, PluginInstance, RackPanelKey};
+use common::model::{
+    AutomationTarget, ChainRef, Device, ModSource, ModSourceKind, NativeKind, PluginInstance, RackPanelKey,
+};
 use common::plugin_db::{BUILTIN_ID_FM4, PluginDatabase, builtin_descriptors};
 use common::plugin_format::PluginFormat;
-use common::protocol::{AudioCommand, PluginCommand};
+use common::protocol::{AudioCommand, EditorRoute, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
 use daw_gui::event_device::DeviceEvent;
+use daw_gui::event_tabs::TabEvent;
 use daw_gui::view::fm4::envelope::{EnvAxes, STAGES};
 use daw_gui::event_fm4_preset::Fm4PresetEvent;
 use daw_gui::fm4_preset_store::UserPreset;
+use daw_gui::state::editor_panel::{EditorPanel, EditorPicture, EditorPopup};
 use daw_gui::state::fm4_preset::{PresetKey, Tab};
+use daw_gui::state::project::OpenEditor;
+use daw_gui::state::{RenameSurface, RenameTarget};
 use daw_gui::view::device_windows as window;
 use daw_gui::view::fm4::{FILTER, TONE, layout, preset};
+use daw_gui::view::{root, tab_strip};
 use common::fm4_presets::{Category, factory};
 use daw_gui::view::track_inspector::{layout as inspector_layout, native_panel};
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
-use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, PhysicalSize};
-use daw_ui_renderer::{OffscreenRenderer, Rect, Scene};
+use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalSize};
+use daw_ui_renderer::{OffscreenRenderer, Rect, Scene, TextureHandle};
 
 const W: u32 = 1400;
 const H: u32 = 900;
 const SCREEN: PhysicalSize = PhysicalSize { width: W, height: H };
 const SCREEN_RECT: Rect = Rect { x: 0.0, y: 0.0, w: W as f32, h: H as f32 };
+/// どの浮かぶ画面にも隠れない、背景の 1 点。
+const BACKGROUND: (f32, f32) = (W as f32 - 20.0, 500.0);
+const CTRL: Modifiers = Modifiers { ctrl: true, shift: false, alt: false, logo: false };
+const CTRL_SHIFT: Modifiers = Modifiers { shift: true, ..CTRL };
 struct Harness {
     app: AppData,
     host: UiHost<AppData>,
@@ -56,16 +68,26 @@ impl Harness {
         let data = tempfile::tempdir().expect("tempdir");
         let dirs = common::app_dirs::AppDirs::under(data.path());
         let app = AppData::new(audio_tx, plugin_tx, None, Some(db), event_dispatcher, job_dispatcher, None, Some(dirs), 48_000);
-        let track = app.cur.song_doc.song().tracks[0].id;
-        let mut h = Self { app, host: UiHost::no_redraw(), track, _audio: audio_rx, _plugin: plugin_rx, _data: data };
+        let mut h = Self { app, host: UiHost::no_redraw(), track: 0, _audio: audio_rx, _plugin: plugin_rx, _data: data };
         *h.host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
         h.theme("dark");
-        h.app.apply_select_tracks(track, SelectModifier::Single, &[track]);
+        h.show_rack();
+        h
+    }
+
+    /// 開いたばかりのタブの、最初のトラックを選ぶ。
+    fn show_rack(&mut self) {
+        self.track = self.app.cur.song_doc.song().tracks[0].id;
+        self.app.apply_select_tracks(self.track, SelectModifier::Single, &[self.track]);
         // Rack の Par が画面に収まるように、上のミキサーの帯を畳む。
-        h.app.handle_event(AppEvent::Inspector(daw_gui::event_inspector::InspectorEvent::ToggleBand(
+        self.app.handle_event(AppEvent::Inspector(daw_gui::event_inspector::InspectorEvent::ToggleBand(
             daw_gui::state::inspector_view::InspectorBand::Mixer,
         )));
-        h
+    }
+
+    fn new_tab(&mut self) {
+        self.app.handle_event(AppEvent::Tab(TabEvent::New));
+        self.show_rack();
     }
 
     fn theme(&mut self, id: &str) {
@@ -77,14 +99,37 @@ impl Harness {
 
     /// トラックの先頭に FM4 を挿す (host はいない = 読み込み前や無効なトラックと同じく、param 表は届かない)。
     fn add_fm4(&mut self) -> u64 {
+        self.add_plugin(BUILTIN_ID_FM4, PluginFormat::Builtin)
+    }
+
+    fn add_plugin(&mut self, id: &str, format: PluginFormat) -> u64 {
         let mut device_id = 0;
         let track = self.track;
         self.app.edit_song(|song| {
-            let mut inst = PluginInstance::new(BUILTIN_ID_FM4.into(), PluginFormat::Builtin);
+            let mut inst = PluginInstance::new(id.into(), format);
             inst.id = song.alloc_device_id();
             device_id = inst.id;
             song.insert_device(ChainRef::Track(track), 0, Device::Plugin(inst));
         });
+        device_id
+    }
+
+    fn add_auto_filter(&mut self) -> u64 {
+        self.dev(DeviceEvent::AddNative { chain: ChainRef::Track(self.track), kind: NativeKind::AutoFilter, open_panel: false });
+        self.app.cur.selection.selected_device_ids[0]
+    }
+
+    /// エディタを本体の中に出せるプラグイン (絵は偽物)。画面の右の外に、メニューを 1 つ開いている。
+    fn add_plugin_with_editor(&mut self) -> u64 {
+        let device_id = self.add_plugin("com.example.synth", PluginFormat::Clap);
+        let editor = OpenEditor { title: "Synth".into(), route: EditorRoute::WINDOW, in_main: true };
+        self.app.cur.pipc.open_plugin_guis.insert(device_id, editor);
+        let texture = TextureHandle::from_raw(std::num::NonZeroU32::new(7).unwrap());
+        let picture = |w, h| EditorPicture { texture, size: (w, h) };
+        let xid = 10 * device_id as u32;
+        let menu = EditorPopup { xid: xid + 1, parent: xid, at: (400, 0), picture: picture(80, 120) };
+        let panel = EditorPanel { xid, picture: picture(400, 300), popups: vec![menu] };
+        self.app.ui_ephemeral.editor_panels.insert(self.app.dev(device_id), panel);
         device_id
     }
 
@@ -116,8 +161,12 @@ impl Harness {
     }
 
     fn frame(&mut self, pointer: PointerFrame) -> Scene {
+        self.input(FrameInput { pointer, ..FrameInput::default() })
+    }
+
+    fn input(&mut self, input: FrameInput) -> Scene {
         let mut scene = Scene::new();
-        self.host.frame(&mut self.app, &mut scene, SCREEN, FrameInput { pointer, ..FrameInput::default() }, |app, ui| {
+        self.host.frame(&mut self.app, &mut scene, SCREEN, input, |app, ui| {
             daw_gui::view::root::build_root(app, ui, SCREEN);
         });
         daw_gui::view::scrub_gesture::sweep(&mut self.app);
@@ -128,17 +177,48 @@ impl Harness {
         self.key(PhysicalKey::Escape);
     }
 
-    fn key(&mut self, physical_key: PhysicalKey) {
-        let mut scene = Scene::new();
-        let key = KeyEvent {
-            physical_key,
-            state: ElementState::Pressed,
-            repeat: false,
-            text: None,
-        };
-        let input = FrameInput { keyboard: vec![key], ..FrameInput::default() };
-        self.host.frame(&mut self.app, &mut scene, SCREEN, input, |app, ui| daw_gui::view::root::build_root(app, ui, SCREEN));
+    fn key(&mut self, key: PhysicalKey) {
+        self.key_with(PointerFrame::default(), key);
         let _ = self.settle();
+    }
+
+    /// `pointer` (修飾キーもここ) のフレームに `physical_key` を 1 回押す。
+    fn key_with(&mut self, pointer: PointerFrame, physical_key: PhysicalKey) {
+        let key = KeyEvent { physical_key, state: ElementState::Pressed, repeat: false, text: None };
+        let _ = self.input(FrameInput { pointer, keyboard: vec![key], ..FrameInput::default() });
+    }
+
+    /// focus のある欄に「5」と打つ。
+    fn type_five(&mut self) {
+        let five = KeyEvent { physical_key: PhysicalKey::Digit(5), state: ElementState::Pressed, repeat: false, text: Some("5".into()) };
+        let _ = self.input(FrameInput { keyboard: vec![five], ..FrameInput::default() });
+    }
+
+    fn ctrl_w(&mut self) {
+        self.close_key(CTRL);
+    }
+
+    /// 修飾キーを押したまま W。
+    fn close_key(&mut self, modifiers: Modifiers) {
+        self.key_with(PointerFrame { modifiers, ..PointerFrame::default() }, PhysicalKey::Char('W'));
+        let _ = self.settle();
+    }
+
+    /// Rack の行の [GUI]。
+    fn toggle_window(&mut self, device_id: u64) {
+        self.dev(DeviceEvent::ToggleDeviceWindow { device_id });
+        let _ = self.settle();
+    }
+
+    /// タイトルバーに色の付いた画面。
+    fn colored(&mut self) -> Vec<u64> {
+        let scene = self.settle();
+        let accent = self.app.theme.core.accent;
+        let bar = |id: u64| {
+            let r = self.window_rect(id);
+            Rect { h: window::body_rect(r).y - r.y, ..r }
+        };
+        self.windows().into_iter().filter(|id| scene.iter_rects().any(|r| r.rect == bar(*id) && r.fill == accent)).collect()
     }
 
     fn settle(&mut self) -> Scene {
@@ -178,11 +258,16 @@ impl Harness {
         self.dev(DeviceEvent::Fm4Preset(ev));
     }
 
+    /// 開いている音色の一覧。
+    fn browser(&self) -> preset::BrowserLayout {
+        let b = self.app.cur.peph.fm4_preset.browser.as_ref().expect("一覧が開いている");
+        preset::browser_layout(preset::browser_rect(b.anchor, (W as f32, H as f32)))
+    }
+
     /// 一覧の `i` 行目の中央 (送っていないとき)。
     fn preset_row(&self, i: usize) -> (f32, f32) {
-        let b = self.app.cur.peph.fm4_preset.browser.as_ref().expect("一覧が開いている");
-        let l = preset::browser_layout(preset::browser_rect(b.anchor, (W as f32, H as f32)));
-        (l.list.x + 40.0, l.list.y + i as f32 * preset::LIST_PITCH + 12.0)
+        let list = self.browser().list;
+        (list.x + 40.0, list.y + i as f32 * preset::LIST_PITCH + 12.0)
     }
 
     fn values(&self, device_id: u64) -> Vec<f32> {
@@ -335,8 +420,7 @@ fn every_parameter_has_a_working_knob_in_the_rack() {
 fn every_parameter_has_a_working_knob_in_the_floating_window() {
     let mut h = Harness::new();
     let id = h.add_fm4();
-    h.dev(DeviceEvent::ToggleDeviceWindow { device_id: id });
-    let _ = h.settle();
+    h.toggle_window(id);
     let cells = large_cells(h.window(id));
     assert_eq!(cells.len() + FILTER_MODE, fm4::PARAMS);
     for (param, knob, _) in cells {
@@ -354,8 +438,7 @@ fn the_filter_type_and_slope_are_picked_in_one_undo_step_each() {
         let mut h = Harness::new();
         let id = h.add_fm4();
         let mode = if floating {
-            h.dev(DeviceEvent::ToggleDeviceWindow { device_id: id });
-            let _ = h.settle();
+            h.toggle_window(id);
             layout::large(h.window(id)).filter.mode
         } else {
             h.dev(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(id)));
@@ -439,7 +522,7 @@ fn dragging_the_envelope_point_moves_decay_and_sustain_together() {
     let (decay, sustain) = (fm4::op_param(1, OpParam::Decay), fm4::op_param(1, OpParam::Sustain));
     let before = (h.value(id, decay), h.value(id, sustain));
     let values = STAGES.map(|(p, _)| h.value(id, fm4::op_param(1, p)) as f32);
-    let point = EnvAxes::new(l.envelope).points(values)[1];
+    let point = EnvAxes::new(l.envelope, 1).points(values)[1];
     let depth = h.app.cur.song_doc.undo_depth();
     h.drag(point, (-30.0, -20.0));
     let after = (h.value(id, decay), h.value(id, sustain));
@@ -454,9 +537,8 @@ fn dragging_the_envelope_point_moves_decay_and_sustain_together() {
 fn floating_windows_stack_raise_and_close_from_the_top() {
     let mut h = Harness::new();
     let (a, b) = (h.add_fm4(), h.add_fm4());
-    h.dev(DeviceEvent::ToggleDeviceWindow { device_id: a });
-    h.dev(DeviceEvent::ToggleDeviceWindow { device_id: b });
-    let _ = h.settle();
+    h.toggle_window(a);
+    h.toggle_window(b);
     let first = h.window_rect(a);
     h.click((first.x + 6.0, first.y + 60.0));
     assert_eq!(h.windows(), [b, a]);
@@ -483,6 +565,303 @@ fn floating_windows_stack_raise_and_close_from_the_top() {
         h.escape();
         assert_eq!(h.windows(), left);
     }
+}
+
+/// 色が付くのは、開いたばかりか最後に押した 1 枚だけ。Ctrl+W と Esc はその画面を閉じ、Ctrl+W は無ければタブを閉じる。
+#[test]
+fn the_colored_window_is_the_one_the_keys_close() {
+    let mut h = Harness::new();
+    let (fm4, filter, editor) = (h.add_fm4(), h.add_auto_filter(), h.add_plugin_with_editor());
+    // どの順に重なっても、左上の辺りが隠れない所に並べる。
+    for (id, pos) in [(fm4, (400.0, 700.0)), (filter, (600.0, 440.0)), (editor, (860.0, 80.0))] {
+        h.toggle_window(id);
+        h.app.cur.view.look.device_windows.last_mut().unwrap().pos = Some(pos);
+        assert_eq!(h.colored(), [id], "開いたばかりの画面");
+    }
+    let inside = |h: &Harness, id| {
+        let r = h.window_rect(id);
+        (r.x + 6.0, r.y + 60.0)
+    };
+    let title = |h: &Harness, id| {
+        let r = h.window_rect(id);
+        (r.x + 100.0, r.y + 10.0)
+    };
+    for id in [fm4, filter, editor, fm4] {
+        let at = inside(&h, id);
+        h.click(at);
+        assert_eq!(h.colored(), [id], "中を押した画面");
+        h.click(BACKGROUND);
+        assert_eq!(h.colored(), [0; 0], "背景を押した");
+        let at = title(&h, id);
+        h.drag(at, (8.0, 0.0));
+        assert_eq!(h.colored(), [id], "タイトルバーを掴んだ画面");
+    }
+    // 画面の外へはみ出した所も、その画面の一部。
+    let r = h.window_rect(editor);
+    for at in [(r.x + r.w + 40.0, r.y + 80.0), (r.x + r.w + 6.0, r.y + r.h + 6.0)] {
+        let other = title(&h, fm4);
+        h.click(other);
+        h.click(at);
+        assert_eq!(h.colored(), [editor], "{at:?}: エディタのメニューと、大きさを変える角");
+    }
+
+    let at = title(&h, filter);
+    h.click(at);
+    for (name, close) in [("Ctrl+W", Harness::ctrl_w as fn(&mut Harness)), ("Esc", Harness::escape)] {
+        if !h.windows().contains(&filter) {
+            h.toggle_window(filter);
+        }
+        h.app.cur.view.look.device_windows.rotate_right(1);
+        assert_eq!((h.windows(), h.colored()), (vec![filter, fm4, editor], vec![filter]), "{name}: 一番下でも色は動かない");
+        close(&mut h);
+        assert_eq!(h.windows(), [fm4, editor], "{name}: 色の付いた画面だけが閉じる");
+        assert_eq!(h.colored(), [0; 0], "{name}: 残りの画面へは移らない");
+    }
+    assert!(h.app.ui_ephemeral.dirty_guard.is_none());
+    h.ctrl_w();
+    assert_eq!(h.windows(), [fm4, editor]);
+    assert!(h.app.ui_ephemeral.dirty_guard.is_some(), "focus のある画面が無ければ、タブを閉じる");
+}
+
+/// 中のつまみ・選択肢の一覧・音色の一覧を使っている間も、色は消えない。音色の一覧は、開いた画面と一緒に閉じる。
+#[test]
+fn the_window_keeps_its_color_while_its_parts_are_used() {
+    let mut h = Harness::new();
+    let id = h.add_fm4();
+    h.toggle_window(id);
+    let l = layout::large(h.window(id));
+    h.drag(center(large_cells(h.window(id))[0].1), (0.0, -30.0));
+    assert_eq!(h.colored(), [id], "つまみ");
+
+    h.click(center(layout::filter_mode(l.filter.mode).0));
+    assert_eq!(h.colored(), [id], "開いた選択肢の一覧");
+    let scene = h.settle();
+    let bottom = scene.iter_popup_glyphs().max_by(|a, b| a.top.total_cmp(&b.top)).expect("一覧の項目");
+    let at = (bottom.left + 4.0, bottom.top + 6.0);
+    h.click(at);
+    assert_eq!(h.colored(), [id], "選んだ後");
+
+    h.click(center(layout::preset_cells(l.preset).name));
+    h.click(center(h.browser().search));
+    assert!(h.host.focused_widget().is_some(), "検索欄");
+    assert_eq!(h.colored(), [id], "検索欄に入力している間");
+    h.ctrl_w();
+    assert_eq!(h.windows(), [0; 0]);
+    assert!(!h.app.cur.peph.fm4_preset.is_open());
+    assert!(h.app.ui_ephemeral.dirty_guard.is_none());
+
+    // Rack から開いた一覧は、同じ device の画面を閉じても残る。
+    h.toggle_window(id);
+    h.dev(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(id)));
+    let bar = layout::compact(h.par()).preset;
+    h.click(center(layout::preset_cells(bar).name));
+    h.close_key(CTRL_SHIFT);
+    assert_eq!(h.windows(), [0; 0]);
+    assert!(h.app.cur.peph.fm4_preset.is_open());
+}
+
+/// キーが画面へ届かない間は、色も付かない: 本体の窓が前面に無い・確認の画面が開いている (どちらも、戻ればまた付く)・
+/// 画面の外の欄に入力している。
+#[test]
+fn the_color_is_off_while_keys_go_elsewhere() {
+    let mut h = Harness::new();
+    let id = h.add_fm4();
+    h.toggle_window(id);
+    h.app.activity.main_focused = false;
+    assert_eq!(h.colored(), [0; 0]);
+    h.app.activity.main_focused = true;
+    assert_eq!(h.colored(), [id]);
+
+    h.click(center(layout::preset_cells(layout::large(h.window(id)).preset).save));
+    assert_eq!(h.colored(), [0; 0]);
+    h.ctrl_w();
+    assert!(h.windows() == [id] && h.app.cur.peph.fm4_preset.save.is_some());
+    h.escape();
+    assert!(h.colored() == [id] && h.app.cur.peph.fm4_preset.save.is_none());
+
+    let target = RenameTarget::Track(h.track);
+    h.app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Header });
+    assert_eq!(h.colored(), [0; 0]);
+}
+
+/// つまみやエンベロープの点を掴んだまま Ctrl+W で閉じても、undo は 1 回。離してから開き直した画面は、マウスに付いて
+/// 動かない。
+#[test]
+fn closing_by_key_ends_what_is_held() {
+    for point in [false, true] {
+        let mut h = Harness::new();
+        let id = h.add_fm4();
+        h.toggle_window(id);
+        let (x, y) = if point {
+            let values = STAGES.map(|(p, _)| h.value(id, fm4::op_param(0, p)) as f32);
+            EnvAxes::new(layout::large(h.window(id)).ops[0].envelope, 0).points(values)[1]
+        } else {
+            center(large_cells(h.window(id))[3].1)
+        };
+        let (before, depth) = (h.values(id), h.app.cur.song_doc.undo_depth());
+        h.press((x, y));
+        h.hold((x - 10.0, y - 10.0));
+        h.hold((x - 20.0, y - 15.0));
+        assert!(!h.app.cur.recording.active_param_gestures.is_empty(), "point={point}");
+        let held = PointerFrame { primary_pressed: true, ..hover(x - 20.0, y - 15.0) };
+        h.key_with(PointerFrame { modifiers: CTRL, ..held }, PhysicalKey::Char('W'));
+        h.hold((x - 25.0, y - 20.0));
+        assert_eq!(h.windows(), [0; 0], "point={point}");
+        assert!(h.app.cur.recording.active_param_gestures.is_empty(), "point={point}");
+        h.release((x - 25.0, y - 20.0));
+        let after = h.values(id);
+        assert_ne!(after, before, "point={point}");
+        assert_eq!(h.app.cur.song_doc.undo_depth(), depth + 1, "point={point}");
+
+        h.toggle_window(id);
+        for d in [0.0, 20.0, 40.0] {
+            let _ = h.frame(hover(x - d, y - d));
+        }
+        assert_eq!(h.values(id), after, "point={point}: 掴んでいないのに動いた");
+    }
+}
+
+/// 数値の欄に打ちかけた値は、キーで閉じても ✕ を押したときと同じく確定し、開き直した画面は入力中に戻らない。
+#[test]
+fn closing_by_key_commits_the_number_being_typed() {
+    // 自分の窓に出しているエディタの中で押したキー (本体の窓は前面に無い)。
+    let forwarded = |h: &mut Harness| {
+        h.app.activity.main_focused = false;
+        h.host.inject_shortcut("daw.close_all_device_windows");
+        let _ = h.settle();
+    };
+    for (name, close) in [
+        ("Ctrl+W", Harness::ctrl_w as fn(&mut Harness)),
+        ("Ctrl+Shift+W", |h| h.close_key(CTRL_SHIFT)),
+        ("転送された Ctrl+Shift+W", forwarded),
+    ] {
+        let mut h = Harness::new();
+        let id = h.add_fm4();
+        h.toggle_window(id);
+        let (param, _, number) = large_cells(h.window(id))[3];
+        h.click(center(number));
+        h.type_five();
+        assert_ne!(h.value(id, param), 5.0, "{name}: まだ確定していない");
+        assert_eq!(h.colored(), [id], "{name}: 入力している間も色は付いたまま");
+        close(&mut h);
+        assert_eq!((h.windows(), h.value(id, param)), (vec![], 5.0), "{name}");
+        h.toggle_window(id);
+        assert!(h.host.focused_widget().is_none(), "{name}");
+    }
+}
+
+/// エディタは、絵が届いてから focus を取る。待っている間に使い始めたエディタからは奪わない。
+#[test]
+fn an_editor_takes_the_focus_when_its_picture_arrives() {
+    for busy in [false, true] {
+        let mut h = Harness::new();
+        let (other, late) = (h.add_plugin_with_editor(), h.add_plugin_with_editor());
+        let device = h.app.dev(late);
+        let picture = h.app.ui_ephemeral.editor_panels.remove(&device).unwrap();
+        h.toggle_window(other);
+        h.click(BACKGROUND);
+        h.toggle_window(late);
+        assert_eq!(h.colored(), [0; 0], "絵がまだ無い");
+        if busy {
+            let r = h.window_rect(other);
+            h.click((r.x + 100.0, r.y + 10.0));
+        }
+        h.app.ui_ephemeral.editor_panels.insert(device, picture);
+        let _ = h.settle();
+        assert_eq!(h.colored(), [if busy { other } else { late }], "busy={busy}");
+    }
+}
+
+/// 画面に focus があっても、閉じるキー以外は本体のもの (Space = 再生)。
+#[test]
+fn other_keys_still_go_to_the_main_window() {
+    let mut h = Harness::new();
+    let id = h.add_fm4();
+    h.toggle_window(id);
+    h.key(PhysicalKey::Space);
+    assert!(std::iter::from_fn(|| h._audio.try_recv().ok()).any(|c| matches!(c, AudioCommand::Play { .. })));
+    assert_eq!(h.colored(), [id]);
+}
+
+/// タブを替えると、打ちかけの数字と掴んでいるつまみは捨てる。替わった先のタブにある、同じ id の部品には書き込まない。
+#[test]
+fn input_does_not_go_on_in_another_tab() {
+    type Start = fn(&mut Harness, u64) -> PointerFrame;
+    let hold_a_rack_knob: Start = |h, _| {
+        let (x, y) = center(compact_cells(h.par(), 0)[3].1);
+        h.press((x, y));
+        h.hold((x, y + 30.0));
+        PointerFrame { primary_pressed: true, ..hover(x, y + 30.0) }
+    };
+    let type_in_the_window: Start = |h, id| {
+        h.click(center(large_cells(h.window(id))[3].2));
+        h.type_five();
+        PointerFrame::default()
+    };
+    let type_the_tempo: Start = |h, _| {
+        let scene = h.settle();
+        let label = scene.iter_glyphs().find(|g| &*g.text == "BPM").expect("テンポの欄の見出し");
+        h.click((label.left + 50.0, label.top + 6.0));
+        h.type_five();
+        PointerFrame::default()
+    };
+    for (name, start, by_mouse) in [
+        ("Rack の掴んだつまみ", hold_a_rack_knob, false),
+        ("画面の数値", type_in_the_window, false),
+        ("画面の数値", type_in_the_window, true),
+        ("テンポ", type_the_tempo, false),
+        ("テンポ", type_the_tempo, true),
+    ] {
+        let mut h = Harness::new();
+        let other = h.app.pk();
+        let id = h.add_fm4();
+        h.dev(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(id)));
+        h.toggle_window(id);
+        let song = |h: &Harness| (h.values(id), h.app.cur.song_doc.song().bpm, h.app.cur.song_doc.undo_depth());
+        let before = song(&h);
+        h.new_tab();
+        assert_eq!(h.add_fm4(), id, "どちらのタブの FM4 も同じ id");
+        h.dev(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(id)));
+        h.toggle_window(id);
+
+        let held = start(&mut h, id);
+        if by_mouse {
+            let strip = Rect { h: tab_strip::TAB_H, y: root::MENU_H, ..SCREEN_RECT };
+            h.click(center(tab_strip::layout(&h.app, strip)[0].1));
+        } else {
+            h.key_with(PointerFrame { modifiers: CTRL, ..held }, PhysicalKey::Tab);
+        }
+        assert_eq!(h.app.pk(), other, "{name}");
+        if let Some((x, y)) = held.pos {
+            h.hold((x, y + 20.0));
+            h.hold((x, y + 40.0));
+            h.release((x, y + 40.0));
+        }
+        h.key(PhysicalKey::Enter);
+        h.click(BACKGROUND);
+        assert_eq!(song(&h), before, "{name} (by_mouse={by_mouse})");
+    }
+}
+
+/// 別のタブへ行って戻った画面は、押すまで色が付かない。Ctrl+Shift+W は、色が無くても、全部のタブの画面を閉じる。
+#[test]
+fn closing_all_windows_reaches_every_tab() {
+    let mut h = Harness::new();
+    let first = h.app.pk();
+    let (a, b) = (h.add_fm4(), h.add_auto_filter());
+    h.toggle_window(a);
+    h.toggle_window(b);
+    h.new_tab();
+    let second = h.app.pk();
+    let c = h.add_fm4();
+    h.toggle_window(c);
+    assert_eq!(h.colored(), [c]);
+    h.app.handle_event(AppEvent::Tab(TabEvent::Switch(first)));
+    assert_eq!((h.windows(), h.colored()), (vec![a, b], vec![]));
+    h.close_key(CTRL_SHIFT);
+    assert_eq!(h.windows(), [0; 0]);
+    h.app.handle_event(AppEvent::Tab(TabEvent::Switch(second)));
+    assert_eq!(h.windows(), [0; 0]);
 }
 
 /// Parallel の奥 (幅が 4px ずつ狭くなる) でも、欄とつまみは互いに重ならず、パネルからはみ出さない。
@@ -521,8 +900,7 @@ fn auditioning_presets_keeps_the_list_open_and_is_one_undo_step() {
         let mut h = Harness::new();
         let id = h.add_fm4();
         let bar = if floating {
-            h.dev(DeviceEvent::ToggleDeviceWindow { device_id: id });
-            let _ = h.settle();
+            h.toggle_window(id);
             layout::large(h.window(id)).preset
         } else {
             h.dev(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(id)));
@@ -550,7 +928,7 @@ fn auditioning_presets_keeps_the_list_open_and_is_one_undo_step() {
             h.escape();
             assert_eq!(h.windows(), [id], "Esc は一覧だけを閉じる");
         } else {
-            h.click((W as f32 - 20.0, 500.0));
+            h.click(BACKGROUND);
         }
         assert!(!h.app.cur.peph.fm4_preset.is_open());
         assert_eq!(h.app.cur.song_doc.undo_depth(), depth + 1);
@@ -803,7 +1181,7 @@ fn whole_numbers_stay_whole_and_only_moved_axes_are_recorded() {
 
     let envelope = layout::compact(panel).envelope;
     let values = STAGES.map(|(p, _)| h.value(id, fm4::op_param(0, p)) as f32);
-    let point = EnvAxes::new(envelope).points(values)[1];
+    let point = EnvAxes::new(envelope, 0).points(values)[1];
     let depth = h.app.cur.song_doc.undo_depth();
     h.press(point);
     h.hold(point);

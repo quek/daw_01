@@ -298,8 +298,8 @@ pub(super) fn note_hit_in(
     cx: f32,
     cy: f32,
     edge: f32,
-) -> Option<(NoteId, NoteDragKind)> {
-    let mut hit: Option<(NoteId, NoteDragKind)> = None;
+) -> Option<(NoteKey, NoteDragKind)> {
+    let mut hit: Option<(NoteKey, NoteDragKind)> = None;
     let mut hit_inside = false;
     let mut hit_edge_dist = f32::INFINITY;
     for note in visible {

@@ -502,8 +502,8 @@ pub(super) fn draw_lyrics<M: ?Sized + 'static>(
     view: PianoRollView,
     grid: Rect,
     style: &PianoRollStyle,
-    selected: &std::collections::HashSet<NoteId>,
-    skip_note_id: Option<NoteId>,
+    selected: &std::collections::HashSet<NoteKey>,
+    skip_note_id: Option<NoteKey>,
 ) {
     // r.md #73: 歌詞の色は 1 音ごとに **その音の塗り** から決めるので palette が要る。
     // `HeavyCtx::palette` は host 寿命の参照なので、以降 `hctx` を可変で使っても衝突しない。
@@ -557,7 +557,7 @@ pub(super) fn draw_lyrics<M: ?Sized + 'static>(
 pub(super) fn draw_selection_overlay<M: ?Sized + 'static>(
     hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
     visible: &[Note],
-    selected_set: &HashSet<NoteId>,
+    selected_set: &HashSet<NoteKey>,
     view: PianoRollView,
     grid: Rect,
     style: &PianoRollStyle,

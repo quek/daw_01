@@ -76,6 +76,8 @@ pub struct PlacementEditor {
     cursor: Option<(f32, f32)>,
     clip_drag: Option<ClipDrag>,
     group_drag: Option<GroupDrag>,
+    /// ドラッグを始めた文書 (`SongDoc::id_session`)。
+    document: u64,
 }
 
 impl PlacementEditor {
@@ -94,6 +96,10 @@ impl PlacementEditor {
         shift: bool,
     ) {
         self.cursor = Some(cursor);
+        // 掴んだまま別のタブへ移った: 元のタブでは離したことになっている (`AppData::let_go_of_controls`)。
+        if self.document != app.cur.song_doc.id_session() {
+            (self.clip_drag, self.group_drag) = (None, None);
+        }
         if let Some(drag) = self.clip_drag {
             // 描画と同じ **ライブの** group affine で逆写像する (再生中に automation が group を動かしても
             // ハンドルが cursor とずれない)。
@@ -125,6 +131,7 @@ impl PlacementEditor {
         let Some(cursor) = self.cursor else {
             return false;
         };
+        self.document = app.cur.song_doc.id_session();
         if self.begin_clip_drag(app, proxy, cursor, project_box, plan.selection.as_ref())
             || self.begin_group_drag(app, proxy, cursor, project_box)
         {
@@ -153,7 +160,7 @@ impl PlacementEditor {
             let _ = proxy.send_event(end_ev);
         }
         if self.group_drag.take().is_some() {
-            let _ = proxy.send_event(AppEvent::EndGroupTransformDrag);
+            let _ = proxy.send_event(AppEvent::EndGroupFrameDrag);
         }
     }
 
@@ -193,8 +200,7 @@ impl PlacementEditor {
         true
     }
 
-    /// 選択中トラックの Transform の枠に当たればドラッグを始める。Transform 配置 device が刺さっていれば対象
-    /// (立ち絵 group も通常トラックも)。枠と同じ effective transform で当てる (枠が出れば必ず掴める)。
+    /// 選択中トラックの Transform の枠に当たればドラッグを始める ([`grab_group`])。
     fn begin_group_drag(
         &mut self,
         app: &AppData,
@@ -202,42 +208,42 @@ impl PlacementEditor {
         cursor: (f32, f32),
         project_box: (f32, f32, f32, f32),
     ) -> bool {
-        let Some(track_id) = app.cursor_track_id() else {
+        let Some(drag) = grab_group(app, cursor, project_box) else {
             return false;
         };
-        // r.md #87: 行ごとの実効拍 (engine が publish していない行は `RowTimeline` が `Song.launcher` へ倒す)。
-        let running = app.launcher_running_rows();
-        let beat = app.cur.transport.playhead_beat.unwrap_or(0.0);
-        let rows = RowTimeline::with_running(0.0, beat, &running);
-        let song = app.cur.song_doc.song();
-        let Some(track) = song.track_by_id(track_id) else {
-            return false;
-        };
-        let Some(transform) =
-            crate::video_fx::resolve_track_transform(song, track, &rows, app.cur.transport.live.mod_plane.as_ref())
-        else {
-            return false;
-        };
-        // 親グループの中に居れば、枠は親たちの変形を通った所に出る (合成画と同じ写像)。
-        let parent = transform_chain(app, track_id, false, &rows).iter().fold(CanvasMap::project(project_box), |m, t| m.child(t));
-        let inner = parent.child(&transform);
-        let Some(mode) = group_hit_test(&inner, cursor) else {
-            return false;
-        };
-        let (pivx, pivy) = inner.pivot;
-        self.group_drag = Some(GroupDrag {
-            mode,
-            start_cursor: cursor,
-            start_transform: transform,
-            target_track_id: track_id,
-            parent,
-            pivot_screen: (pivx, pivy),
-            start_cursor_angle: (cursor.1 - pivy).atan2(cursor.0 - pivx),
-            rotation: inner.rotation,
-        });
-        let _ = proxy.send_event(AppEvent::BeginGroupTransformDrag);
+        let track_id = drag.target_track_id;
+        self.group_drag = Some(drag);
+        let _ = proxy.send_event(AppEvent::BeginGroupFrameDrag { track_id });
         true
     }
+}
+
+/// `cursor` が当たった、選択中トラックの Transform の枠のドラッグ。Transform 配置 device が刺さっていれば対象 (立ち絵 group も
+/// 通常トラックも)。枠と同じ値で当てる (枠が出れば必ず、見えている所で掴める)。
+fn grab_group(app: &AppData, cursor: (f32, f32), project_box: (f32, f32, f32, f32)) -> Option<GroupDrag> {
+    let track_id = app.cursor_track_id()?;
+    let scope = app.live_param_scope();
+    let rows = app.launcher_timeline(&scope);
+    let song = app.cur.song_doc.song();
+    let track = song.track_by_id(track_id)?;
+    let resolve = |mods| crate::video_fx::resolve_track_transform(song, track, &rows, mods);
+    let shown = resolve(app.cur.transport.live.mod_plane.as_ref())?;
+    // 親グループの中に居れば、枠は親たちの変形を通った所に出る (合成画と同じ写像)。
+    let parent = transform_chain(app, track_id, false, &rows).iter().fold(CanvasMap::project(project_box), |m, t| m.child(t));
+    let inner = parent.child(&shown);
+    let mode = group_hit_test(&inner, cursor)?;
+    let (pivx, pivy) = inner.pivot;
+    Some(GroupDrag {
+        mode,
+        start_cursor: cursor,
+        // 変調は動かした値の上に掛かり直すので、起点には入れない (入れると、掴んだ瞬間に変調のぶん跳ぶ)。
+        start_transform: resolve(common::mod_plane::ModPlaneRef::default())?,
+        target_track_id: track_id,
+        parent,
+        pivot_screen: (pivx, pivy),
+        start_cursor_angle: (cursor.1 - pivy).atan2(cursor.0 - pivx),
+        rotation: inner.rotation,
+    })
 }
 
 /// クリックで選ぶ先。
@@ -404,7 +410,7 @@ enum DragMode {
 struct GroupDrag {
     mode: DragMode,
     start_cursor: (f32, f32),
-    /// drag 開始時の base transform（cursor delta をこれに積む = 累積誤差なし）。
+    /// drag 開始時の transform (変調を除く。cursor delta をこれに積む = 累積誤差なし)。
     start_transform: common::model::GroupTransform,
     target_track_id: u32,
     /// 親グループたちの写像 (位置の移動量を親の中身の座標へ戻す)。
@@ -520,8 +526,6 @@ fn handle_group_drag(proxy: &AppEventSender, drag: &GroupDrag, cursor: (f32, f32
         }
     }
 }
-
-
 
 /// Transform の拡大の範囲 (欄と同じ)。
 const SCALE_RANGE: (f32, f32) = (0.1, 10.0);
@@ -1077,5 +1081,139 @@ mod tests {
         // 回転ハンドルに 11.7px / NW 隅に 14.3px。
         let mode = group_hit_test(&m, (506.0, 487.0));
         assert!(matches!(mode, Some(DragMode::Rotate)), "近い回転ハンドルを掴む (got {mode:?})");
+    }
+
+    /// 1000 x 1000 px の画面に、小さい枠 (150 px 角) を置いたトラック。左右の位置にはレーンがあり、変調も掛かっている。
+    struct FramedTrack {
+        app: AppData,
+        editor: PlacementEditor,
+        events: (AppEventSender, crate::app_event_sender::AppEventReceiver),
+        track_id: u32,
+    }
+
+    impl FramedTrack {
+        const SCREEN: (f32, f32, f32, f32) = (0.0, 0.0, 1000.0, 1000.0);
+
+        /// `modulated` = 変調で右へずれる量 (画面の幅に対する割合)。
+        fn new(modulated: f32) -> Self {
+            use common::model::{
+                AutomationLane, AutomationTarget, Device, GroupTransformParam, ModRouting, PluginInstance, Polarity,
+            };
+            let mut app = crate::test_support::headless_app();
+            let track_id = app.cur.song_doc.song().tracks[0].id;
+            let x = AutomationTarget::GroupTransform(GroupTransformParam::X);
+            app.select_track(track_id);
+            app.handle_event(AppEvent::AddModSource { kind: crate::app::ModSourceKindTag::Lfo });
+            let source_id = app.cur.song_doc.song().mod_sources[0].id;
+            app.edit_song(|song| {
+                let transform = PluginInstance::new(
+                    common::video_fx::TRANSFORM_ID.into(),
+                    common::plugin_format::PluginFormat::Builtin,
+                );
+                song.tracks[0].devices.insert(0, Device::Plugin(transform));
+                song.tracks[0].group_transform =
+                    Some(GroupTransform { scale_x: 0.15, scale_y: 0.15, ..GroupTransform::default() });
+                song.push_lane(track_id, AutomationLane::new(x.clone(), 0.0));
+                song.tracks[0].mod_routings.push(ModRouting {
+                    id: 1,
+                    target: x,
+                    source_id,
+                    // X の範囲は -1..1 なので、深さ 1 で 2 動く。
+                    depth: modulated / 2.0,
+                    polarity: Polarity::Unipolar,
+                    enabled: true,
+                });
+            });
+            app.cur.transport.live.mod_plane.push(source_id, 1.0);
+            Self { app, editor: PlacementEditor::default(), events: crate::test_support::event_channel(), track_id }
+        }
+
+        fn deliver(&mut self) {
+            while let Some(event) = self.events.1.try_recv() {
+                self.app.handle_event(event);
+            }
+        }
+
+        fn moved(&mut self, cursor: (f32, f32)) {
+            self.editor.pointer_moved(&self.app, &self.events.0, cursor, Self::SCREEN, None, false);
+            self.deliver();
+        }
+
+        fn pressed(&mut self) -> bool {
+            self.editor.pointer_pressed(&self.app, &self.events.0, Self::SCREEN, &FramePlan::default());
+            self.deliver();
+            self.editor.is_dragging()
+        }
+
+        fn released(&mut self) {
+            self.editor.pointer_released(&self.app, &self.events.0);
+            self.deliver();
+        }
+
+        /// 枠の中心 (画面 px)。
+        fn frame(&self) -> (f32, f32) {
+            let scope = self.app.live_param_scope();
+            let rows = self.app.launcher_timeline(&scope);
+            let chain = transform_chain(&self.app, self.track_id, true, &rows);
+            let map = chain.iter().fold(CanvasMap::project(Self::SCREEN), |m, t| m.child(t));
+            map.to_screen(0.5, 0.5)
+        }
+
+        fn tick(&mut self, beat: f64) {
+            self.app.cur.transport.playhead_beat = Some(beat);
+            self.app.record_automation_tick(beat);
+        }
+    }
+
+    /// 枠は見えている所で掴め、掴んだ所が指に付いてくる: 変調でずれている枠も、録っている最中 (Latch は離した後も続く) の枠も。
+    #[test]
+    fn a_frame_is_grabbed_where_it_is_shown() {
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        for modulated in [0.0, 0.3] {
+            for recording in [false, true] {
+                let case = format!("変調 {modulated} / 録音 {recording}");
+                let mut f = FramedTrack::new(modulated);
+                f.app.cur.recording.recording_mode = common::model::RecordingMode::Latch;
+                f.app.cur.transport.is_playing = recording;
+                let mut beat = 1.0;
+                let mut run = |f: &mut FramedTrack| {
+                    beat += if recording { 1.0 / 15.0 } else { 0.0 };
+                    f.tick(beat);
+                };
+                run(&mut f);
+                let mut want = (500.0 + modulated * 1000.0, 500.0);
+                // 2 回目は、1 回目に動かした先で掴む。
+                for by in [(250.0_f32, 100.0_f32), (-100.0, -300.0)] {
+                    assert!(near(f.frame(), want), "{case}: 枠は {:?}", f.frame());
+                    f.moved(want);
+                    assert!(f.pressed(), "{case}: 枠の中心で掴めない");
+                    for step in 0..=10_u8 {
+                        let part = f32::from(step) / 10.0;
+                        let to = (want.0 + by.0 * part, want.1 + by.1 * part);
+                        f.moved(to);
+                        run(&mut f);
+                        assert!(near(f.frame(), to), "{case}: 指は {to:?}、枠は {:?}", f.frame());
+                    }
+                    f.released();
+                    want = (want.0 + by.0, want.1 + by.1);
+                    for _ in 0..15 {
+                        run(&mut f);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 掴んだまま別のタブへ移ったら、そのドラッグは終わる (移った先のタブの、同じ番号のトラックを動かさない)。
+    #[test]
+    fn a_drag_does_not_follow_into_another_tab() {
+        let mut f = FramedTrack::new(0.0);
+        f.moved((500.0, 500.0));
+        assert!(f.pressed());
+        f.app.handle_event(AppEvent::Tab(crate::event_tabs::TabEvent::New));
+        let before = f.app.cur.song_doc.song().clone();
+        f.moved((600.0, 500.0));
+        assert!(!f.editor.is_dragging());
+        assert_eq!(*f.app.cur.song_doc.song(), before);
     }
 }

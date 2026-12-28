@@ -157,7 +157,8 @@ pub(super) const FADE_CURVE_LABELS: &[&str] = &["Linear", "Exp", "S-Curve"];
 fn fade_curve_to_index(c: FadeCurve) -> usize {
     match c {
         FadeCurve::Linear => 0,
-        FadeCurve::Exponential => 1,
+        // クリップの上で引いて曲げた形も「Exp」 (同じ指数の弧で、曲がりの量が違うだけ)。
+        FadeCurve::Exponential | FadeCurve::Arc { .. } => 1,
         FadeCurve::SCurve => 2,
     }
 }
@@ -209,7 +210,9 @@ pub(super) fn fade_rows(
         });
         let curve_rect = Rect { x: c.value_x + len_w + FORM_GAP, w: c.value_w - len_w - FORM_GAP, ..c.value(y) };
         let selected = fold_eq(fades.iter().map(|f| f.curve(edge))).map_or(usize::MAX, fade_curve_to_index);
-        if let Some(picked) = ui.dropdown((id, "curve"), curve_rect, FADE_CURVE_LABELS, selected) {
+        // 同じものを選び直しても、曲げた量は消えない。
+        let picked = ui.dropdown((id, "curve"), curve_rect, FADE_CURVE_LABELS, selected).filter(|p| *p != selected);
+        if let Some(picked) = picked {
             ui.push_edit(broadcast(DiscreteClipEdit::FadeCurve(kind, edge, fade_curve_from_index(picked))));
         }
         y += FORM_ROW_PITCH;

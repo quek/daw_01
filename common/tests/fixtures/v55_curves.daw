@@ -1,0 +1,643 @@
+{
+  "version": 55,
+  "song": {
+    "bpm": 120.0,
+    "time_sig": [
+      4,
+      4
+    ],
+    "length_beats": 64.0,
+    "tracks": [
+      {
+        "id": 1,
+        "name": "Curves",
+        "devices": [
+          {
+            "Native": {
+              "id": 1,
+              "builtin": true,
+              "ordinal": 1,
+              "bypassed": true,
+              "params": {
+                "Comp": {
+                  "mode": "Compressor",
+                  "threshold_db": 0.0,
+                  "ratio": 2.0,
+                  "attack_ms": 10.0,
+                  "release_ms": 200.0,
+                  "makeup_db": 0.0,
+                  "sc_freq_hz": 0.0
+                }
+              }
+            }
+          },
+          {
+            "Native": {
+              "id": 2,
+              "builtin": true,
+              "ordinal": 1,
+              "bypassed": true,
+              "params": {
+                "Eq": {
+                  "hp": {
+                    "on": false,
+                    "freq_hz": 80.0,
+                    "gain_db": 0.0,
+                    "q": 0.7,
+                    "bell": false
+                  },
+                  "lp": {
+                    "on": false,
+                    "freq_hz": 12000.0,
+                    "gain_db": 0.0,
+                    "q": 0.7,
+                    "bell": false
+                  },
+                  "lf": {
+                    "on": true,
+                    "freq_hz": 100.0,
+                    "gain_db": 0.0,
+                    "q": 0.7,
+                    "bell": false
+                  },
+                  "lmf": {
+                    "on": true,
+                    "freq_hz": 400.0,
+                    "gain_db": 0.0,
+                    "q": 0.7,
+                    "bell": false
+                  },
+                  "hmf": {
+                    "on": true,
+                    "freq_hz": 2500.0,
+                    "gain_db": 0.0,
+                    "q": 0.7,
+                    "bell": false
+                  },
+                  "hf": {
+                    "on": true,
+                    "freq_hz": 8000.0,
+                    "gain_db": 0.0,
+                    "q": 0.7,
+                    "bell": false
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "volume": 1.0,
+        "pan": 0.0,
+        "muted": false,
+        "solo": false,
+        "armed": false,
+        "source": "None",
+        "next_clip_id": 1,
+        "next_send_id": 1,
+        "automation_lanes": [
+          {
+            "id": 1,
+            "target": {
+              "TrackBuiltin": "Volume"
+            },
+            "default_value": 0.9,
+            "enabled": true,
+            "height_px": 60,
+            "clips": [
+              {
+                "id": 1,
+                "start_beat": 0.0,
+                "length_beats": 16.0,
+                "content_id": 1
+              }
+            ],
+            "next_clip_id": 2
+          },
+          {
+            "id": 2,
+            "target": {
+              "TrackBuiltin": "Pan"
+            },
+            "default_value": 0.0,
+            "enabled": true,
+            "height_px": 60,
+            "clips": [
+              {
+                "id": 1,
+                "start_beat": 0.0,
+                "length_beats": 16.0,
+                "content_id": 2
+              }
+            ],
+            "next_clip_id": 2
+          },
+          {
+            "id": 3,
+            "target": {
+              "NativeParam": {
+                "device_id": 2,
+                "param": {
+                  "Eq": {
+                    "band": "Lp",
+                    "param": "Freq"
+                  }
+                }
+              }
+            },
+            "default_value": 20000.0,
+            "enabled": true,
+            "height_px": 60,
+            "clips": [
+              {
+                "id": 1,
+                "start_beat": 0.0,
+                "length_beats": 16.0,
+                "content_id": 3
+              }
+            ],
+            "next_clip_id": 2
+          },
+          {
+            "id": 4,
+            "target": {
+              "GroupTransform": "ScaleX"
+            },
+            "default_value": 1.0,
+            "enabled": true,
+            "height_px": 60,
+            "clips": [
+              {
+                "id": 1,
+                "start_beat": 0.0,
+                "length_beats": 16.0,
+                "content_id": 4
+              }
+            ],
+            "next_clip_id": 2
+          },
+          {
+            "id": 5,
+            "target": {
+              "GroupTransform": "Y"
+            },
+            "default_value": 0.25,
+            "enabled": true,
+            "height_px": 60,
+            "clips": [
+              {
+                "id": 1,
+                "start_beat": 0.0,
+                "length_beats": 16.0,
+                "content_id": 5
+              }
+            ],
+            "next_clip_id": 2
+          },
+          {
+            "id": 6,
+            "target": {
+              "ModRoutingDepth": {
+                "routing_id": 1
+              }
+            },
+            "default_value": 0.2,
+            "enabled": true,
+            "height_px": 60,
+            "clips": [
+              {
+                "id": 1,
+                "start_beat": 0.0,
+                "length_beats": 16.0,
+                "content_id": 6
+              }
+            ],
+            "next_clip_id": 2
+          }
+        ],
+        "next_lane_id": 7,
+        "mod_routings": [
+          {
+            "id": 1,
+            "target": {
+              "GroupTransform": "Y"
+            },
+            "source_id": 1,
+            "depth": 0.2,
+            "polarity": "Unipolar",
+            "enabled": true
+          },
+          {
+            "id": 2,
+            "target": {
+              "GroupTransform": "X"
+            },
+            "source_id": 1,
+            "depth": -0.3,
+            "polarity": "Bipolar",
+            "enabled": true
+          },
+          {
+            "id": 3,
+            "target": {
+              "TrackBuiltin": "Volume"
+            },
+            "source_id": 1,
+            "depth": 0.25,
+            "polarity": "Bipolar",
+            "enabled": true
+          }
+        ]
+      }
+    ],
+    "ids": {
+      "next_track_id": 2,
+      "next_device_id": 5,
+      "next_content_id": 8,
+      "next_audio_source_id": 1,
+      "next_video_source_id": 1,
+      "next_image_source_id": 1,
+      "next_song_lane_id": 2,
+      "next_section_id": 1,
+      "next_mod_source_id": 1,
+      "next_mod_routing_id": 1,
+      "next_scene_id": 1,
+      "next_chord_id": 1,
+      "next_shot_id": 1
+    },
+    "clip_contents": {
+      "1": {
+        "type": "Automation",
+        "points": [
+          {
+            "id": 1,
+            "time_beat": 0.0,
+            "value": 1.0,
+            "curve": "Linear"
+          },
+          {
+            "id": 2,
+            "time_beat": 2.0,
+            "value": 0.0,
+            "curve": "Linear"
+          },
+          {
+            "id": 3,
+            "time_beat": 4.0,
+            "value": 1.0,
+            "curve": "Linear"
+          },
+          {
+            "id": 4,
+            "time_beat": 6.0,
+            "value": 0.5,
+            "curve": {
+              "Exponential": {
+                "bend": 1.0
+              }
+            }
+          },
+          {
+            "id": 5,
+            "time_beat": 8.0,
+            "value": 1.5,
+            "curve": {
+              "Exponential": {
+                "bend": -0.673
+              }
+            }
+          },
+          {
+            "id": 6,
+            "time_beat": 10.0,
+            "value": 0.25,
+            "curve": {
+              "Bezier": {
+                "tension": 0.5
+              }
+            }
+          },
+          {
+            "id": 7,
+            "time_beat": 12.0,
+            "value": 2.0,
+            "curve": "Hold"
+          },
+          {
+            "id": 8,
+            "time_beat": 14.0,
+            "value": 0.5,
+            "curve": {
+              "Bezier": {
+                "tension": -1.0
+              }
+            }
+          },
+          {
+            "id": 9,
+            "time_beat": 16.0,
+            "value": 0.8,
+            "curve": "Linear"
+          }
+        ],
+        "next_point_id": 10
+      },
+      "4": {
+        "type": "Automation",
+        "points": [
+          {
+            "id": 1,
+            "time_beat": 0.0,
+            "value": 0.1,
+            "curve": "Linear"
+          },
+          {
+            "id": 2,
+            "time_beat": 8.0,
+            "value": 10.0,
+            "curve": "Linear"
+          },
+          {
+            "id": 3,
+            "time_beat": 16.0,
+            "value": 1.0,
+            "curve": {
+              "Exponential": {
+                "bend": -1.0
+              }
+            }
+          }
+        ],
+        "next_point_id": 4
+      },
+      "5": {
+        "type": "Automation",
+        "points": [
+          {
+            "id": 1,
+            "time_beat": 0.0,
+            "value": 0.0,
+            "curve": "Linear"
+          },
+          {
+            "id": 2,
+            "time_beat": 16.0,
+            "value": 1.0,
+            "curve": {
+              "Exponential": {
+                "bend": 0.5
+              }
+            }
+          }
+        ],
+        "next_point_id": 3
+      },
+      "7": {
+        "type": "Automation",
+        "points": [
+          {
+            "id": 1,
+            "time_beat": 0.0,
+            "value": 60.0,
+            "curve": "Linear"
+          },
+          {
+            "id": 2,
+            "time_beat": 8.0,
+            "value": 180.0,
+            "curve": {
+              "Exponential": {
+                "bend": 0.5
+              }
+            }
+          },
+          {
+            "id": 3,
+            "time_beat": 16.0,
+            "value": 90.0,
+            "curve": {
+              "Bezier": {
+                "tension": 0.5
+              }
+            }
+          }
+        ],
+        "next_point_id": 4
+      },
+      "6": {
+        "type": "Automation",
+        "points": [
+          {
+            "id": 1,
+            "time_beat": 0.0,
+            "value": 0.1,
+            "curve": "Linear"
+          },
+          {
+            "id": 2,
+            "time_beat": 16.0,
+            "value": 0.4,
+            "curve": "Linear"
+          }
+        ],
+        "next_point_id": 3
+      },
+      "2": {
+        "type": "Automation",
+        "points": [
+          {
+            "id": 1,
+            "time_beat": 0.0,
+            "value": -1.0,
+            "curve": "Linear"
+          },
+          {
+            "id": 2,
+            "time_beat": 4.0,
+            "value": 1.0,
+            "curve": "Linear"
+          },
+          {
+            "id": 3,
+            "time_beat": 8.0,
+            "value": -0.5,
+            "curve": {
+              "Exponential": {
+                "bend": 0.4
+              }
+            }
+          },
+          {
+            "id": 4,
+            "time_beat": 16.0,
+            "value": 0.5,
+            "curve": {
+              "Bezier": {
+                "tension": 1.0
+              }
+            }
+          }
+        ],
+        "next_point_id": 5
+      },
+      "3": {
+        "type": "Automation",
+        "points": [
+          {
+            "id": 1,
+            "time_beat": 0.0,
+            "value": 160.0,
+            "curve": "Linear"
+          },
+          {
+            "id": 2,
+            "time_beat": 4.0,
+            "value": 420.0,
+            "curve": {
+              "Exponential": {
+                "bend": 1.0
+              }
+            }
+          },
+          {
+            "id": 3,
+            "time_beat": 8.0,
+            "value": 20000.0,
+            "curve": {
+              "Exponential": {
+                "bend": 1.0
+              }
+            }
+          },
+          {
+            "id": 4,
+            "time_beat": 16.0,
+            "value": 400.0,
+            "curve": "Linear"
+          }
+        ],
+        "next_point_id": 5
+      }
+    },
+    "clip_content_names": {},
+    "media": {
+      "audio_sources": {},
+      "video_sources": {},
+      "image_sources": {}
+    },
+    "song_lanes": [
+      {
+        "id": 1,
+        "target": "SongTempo",
+        "default_value": 120.0,
+        "enabled": true,
+        "height_px": 60,
+        "clips": [
+          {
+            "id": 1,
+            "start_beat": 0.0,
+            "length_beats": 16.0,
+            "content_id": 7
+          }
+        ],
+        "next_clip_id": 2
+      }
+    ],
+    "midi_bindings": [],
+    "scale_changes": [],
+    "video_resolution": [
+      1920,
+      1080
+    ],
+    "video_framerate": 30.0,
+    "master_fx_chain": [
+      {
+        "Native": {
+          "id": 3,
+          "builtin": true,
+          "ordinal": 1,
+          "bypassed": true,
+          "params": {
+            "BusComp": {
+              "threshold_db": 0.0,
+              "ratio": "R2",
+              "attack": "A3",
+              "release": "R300",
+              "makeup_db": 0.0
+            }
+          }
+        }
+      },
+      {
+        "Native": {
+          "id": 4,
+          "builtin": true,
+          "ordinal": 1,
+          "bypassed": true,
+          "params": {
+            "ToneEq": {
+              "low_db": 0.0,
+              "lomid_db": 0.0,
+              "high_db": 0.0
+            }
+          }
+        }
+      }
+    ],
+    "master_gain": 1.0,
+    "master_limiter": {
+      "on": false,
+      "ceiling_db": -1.0
+    },
+    "project_id": 0,
+    "mod_sources": [
+      {
+        "id": 1,
+        "owner_track_id": 1,
+        "color": [
+          0.4,
+          0.7,
+          0.9
+        ],
+        "kind": {
+          "Mseg": {
+            "points": [
+              {
+                "time": 0.0,
+                "value": 0.0,
+                "curve": 0.3
+              },
+              {
+                "time": 0.25,
+                "value": 1.0,
+                "curve": -0.5
+              },
+              {
+                "time": 0.6,
+                "value": 0.35,
+                "curve": 0.0
+              },
+              {
+                "time": 1.0,
+                "value": 0.0,
+                "curve": 0.0
+              }
+            ],
+            "rate": {
+              "mode": "Sync",
+              "numerator": 1,
+              "denominator": 4,
+              "hz": 1.0
+            },
+            "play_mode": "Loop",
+            "retrigger": "FreeRun"
+          }
+        },
+        "enabled": true
+      }
+    ],
+    "global_launch_quantize": {
+      "Bars": 1
+    }
+  },
+  "view": null
+}

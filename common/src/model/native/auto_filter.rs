@@ -231,7 +231,7 @@ pub enum AutoFilterParam {
 use AutoFilterParam as P;
 
 const fn stepped(len: usize) -> ParamRange {
-    ParamRange::Stepped { count: len as u8 }
+    ParamRange::steps(len as u8)
 }
 
 const PERCENT: ParamRange = ParamRange::Linear { lo: 0.0, hi: 100.0 };

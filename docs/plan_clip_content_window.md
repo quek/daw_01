@@ -37,8 +37,11 @@ song                    ---------------------------------> song-absolute 拍
   - 左端 trim: `start_beat += δ`, `length_beats -= δ`, `content_offset_beats += δ`
   - 左端を外へ伸ばすと `content_offset_beats` は負になり得る (= 先頭に無音/空白が付く)。
     content を壊さないので、伸ばし直せば元の中身がそのまま復帰する。
-  - 例外は絵 (画像 / 映像): 端を動かす前に窓いっぱいに出ていた絵は、動かした後も窓いっぱいに出る
-    (`ClipContent::follow_window`)。字幕は時間軸を持たず、窓が見えている間ずっと出る。
+  - 例外は 2 つ (`ClipContent::follow_window`)。字幕は時間軸を持たず、窓が見えている間ずっと出る。
+    - 絵 (画像 / 映像): 端を動かす前に窓いっぱいに出ていた絵は、動かした後も窓いっぱいに出る。
+    - 端に付いた fade: 中身を見ているのがそのクリップだけなら、端と一緒に動く。共有している中身では窓だけが縮み、
+      隠れた fade は線からも音からも消える (リンク先の fade は残る)。そこへ fade を付け直すと、見えている端に付く —
+      隠れた端がリンク先に見えているなら、付ける前に自分の中身を持つ (`Song::edit_clip_fades`)。
 - `AutomationClip` も同一フィールドを持つ (`Clip` と同形なので対称に扱う)。
 
 Stretch (Shift+端 drag) は content を書き換える操作なので従来どおり共有時は fork する (伸び縮みする中身の無い字幕は
@@ -73,14 +76,14 @@ song-absolute 化は `clip.start_beat` ではなく `content_origin_beat()` を�
 
 ## 5. split の扱い
 
-口は `Song::split_clip` (`common/src/model/content_split.rs`) 1 本 (`E` / `Shift+E`・セクションの境界・範囲操作の両端)。
+口は `Song::split_clips` (`common/src/model/content_split.rs`) 1 本 (`E` / `Shift+E`・セクションの境界・範囲操作の両端)。
 content の要素を切り口で切ってから、**窓を片に割る**。片は同じ content を別の窓で見るので、窓の外に隠れていた素材は
 失われず、切った後に端を伸ばせば続きが出る。
 
 - 切断位置は clip-local ではなく **content-local** (`Clip::song_to_content_beat`)。右の片の `content_offset_beats` は
   切り口まで進む。
 - 切り口を跨ぐ note は「元 + 『ー』」の 2 つにする (窓は発音開始が窓内の note しか鳴らさないので、切らないと右の片から
-  消える)。鳴り方が変わるので、**共有している MIDI の content だけ**は先に fork する。
+  消える)。同じ content を見るほかのクリップの鳴り方を変えないために分ける条件は、`Song::cut_clip_contents` の doc。
 - 字幕は中身が 1 つの文なので、右の片は自分の中身を持つ (`Song::give_pieces_own_text`)。
 
 ## 5.1 glue の扱い

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::{AudioContent, AudioEvent, ClipContent, ContentId, StretchMode, TakeOrigin};
+use super::{AudioContent, AudioEvent, ClipContent, ContentId, StretchMode, TakeOrigin, TimedEvent};
 
 /// [`AudioEvent::take_origins`] を何段まで覚えるか。 写した元がどこにも状態を残していなくても、さらにその元から
 /// 写せるように祖先を持つ (元の content が消えても辿れる)。
@@ -80,26 +80,25 @@ impl AudioEvent {
         if take_len > 1e-9 && window > 0 && rate.is_finite() { rate } else { fallback }
     }
 
-    /// クリップの time-stretch (Shift+端 drag) を 1 event に掛ける: 見えている窓と take の軸を同じ倍率 `factor` で
-    /// 伸縮して ([`Self::scale_take`])、Raw (= 時間操作しない定義) はピッチ保持の Stretch へ昇格する (既に
+    /// クリップの time-stretch (Shift+端 drag) を 1 event に掛ける: 見えている窓と fade と take の軸を同じ倍率 `factor` で
+    /// 伸縮して ([`Self::scale_beats`])、Raw (= 時間操作しない定義) はピッチ保持の Stretch へ昇格する (既に
     /// Repitch / Stretch / Slice なら維持)。 **source 窓は固定** = これが stretch の本質。 確定
     /// ([`super::Song::stretch_clip`]) とゴースト (`content_build`) が同じこれを通る (写経すると伸縮した中身とゴーストが
     /// 食い違う)。
     pub fn apply_time_stretch(&mut self, factor: f64) {
-        self.event_start_in_clip_beats *= factor;
-        self.event_length_beats *= factor;
-        self.scale_take(factor);
+        self.scale_beats(factor);
         if self.stretch_mode == StretchMode::Raw {
             self.stretch_mode = StretchMode::Stretch;
         }
     }
 
-    /// 伸縮 (クリップの Shift+端 drag / Raw の BPM 追従) で **take の拍の軸** を `factor` 倍する:
-    /// take の隠れている頭と尻、warp marker の拍。 見えている位置と長さは呼び側が同じ倍率で写す。
-    pub fn scale_take(&mut self, factor: f64) {
+    /// 伸縮 (クリップの Shift+端 drag / Raw の BPM 追従) で **拍の軸** を `factor` 倍する: 見えている位置と長さ、fade、
+    /// take の隠れている頭と尻、warp marker の拍。
+    pub fn scale_beats(&mut self, factor: f64) {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
+        self.scale_window(factor);
         self.take_head_beats *= factor;
         self.take_tail_beats *= factor;
         for m in &mut self.beat_markers {
@@ -244,11 +243,11 @@ impl AudioEvent {
 
     /// 左端 trim: `delta` > 0 で内側へ縮め、< 0 で外へ伸ばす。 **窓を動かすだけ** で、見えている音は
     /// 1 frame も動かない。 take の頭より外へ伸ばすときは take を source の手前へ伸ばす (ファイルの
-    /// 先頭 `file_frames` まで)。 長さは `min_len` を、開始拍は clip の頭 (0) を下回らない。
-    pub fn trim_left(&mut self, delta: f64, fallback_fpb: f64, file_frames: u64, min_len: f64) {
+    /// 先頭 `file_frames` まで)。 長さは `min_len` を、開始拍は `leftmost` ([`super::Clip::leftmost_beat`]) を下回らない。
+    pub fn trim_left(&mut self, delta: f64, fallback_fpb: f64, file_frames: u64, min_len: f64, leftmost: f64) {
         let mut d = delta
             .min((self.event_length_beats - min_len).max(0.0))
-            .max(-self.event_start_in_clip_beats);
+            .max((leftmost - self.event_start_in_clip_beats).min(0.0));
         if !d.is_finite() {
             return;
         }

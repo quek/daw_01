@@ -11,7 +11,7 @@
 //!   — 生の pitch を持って消音時に移調し直すと、押している間に移調が変わったとき別の鍵盤を止めにいく。
 //! - ヘッダの「追従しない」印 ([`AppData::track_shows_no_transpose_mark`])
 
-use common::model::Track;
+use common::model::{AutomationTarget, MASTER_TRACK_ID, Track};
 use common::protocol::AudioCommand;
 
 use crate::app_types::{PREVIEW_VELOCITY, PreviewAction, diff_preview};
@@ -44,6 +44,7 @@ impl AppData {
         if changed {
             self.send_audio(AudioCommand::SetSongTranspose { project: self.pk(), semitones: next });
         }
+        self.recorded_value_arrived(MASTER_TRACK_ID, &AutomationTarget::SongTranspose);
     }
 
     /// トラック `track_ids` の「移調に追従」を `follow` にする (1 undo step、変化が無ければ何もしない)。

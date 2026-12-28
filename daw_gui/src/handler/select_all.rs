@@ -42,7 +42,6 @@ impl AppData {
         // 「Ctrl+A = 範囲面を選んだ」 という意図は確定している)。
         self.cur.selection.last_edit_select = Some(EditSurface::TimeRange);
         if self.cur.selection.time.as_ref() != Some(&next) {
-            self.cur.selection.range_anchor = Some(next.start_beat);
             self.cur.selection.time = Some(next);
         }
         // 冪等 early-return より後 (既に全選択でも「アレンジの面を選んだ」は確定)。
@@ -125,28 +124,6 @@ impl AppData {
         common::model::TimeSelection::new(start, end, lanes)
     }
 
-    /// Ctrl+A (ピアノロール): **表示中の全 MIDI クリップ** の全ノートを packed note id で返す。
-    /// 各 id = `pack_note_id(clip_slot, local_index)`。ロック中クリップは選択対象に
-    /// しない (掴めないので除外)。表示クリップが無ければ空。
-    pub fn all_shown_pianoroll_note_ids(&self) -> Vec<u32> {
-        let shown = self.shown_pianoroll_clips();
-        let mut out = Vec::new();
-        for (slot, &r) in shown.iter().enumerate() {
-            if self.is_pianoroll_clip_locked_in(&shown, r) {
-                continue;
-            }
-            let Some(track) = self.cur.song_doc.song().track_by_id(r.track_id) else {
-                continue;
-            };
-            let Some(clip) = track.clip_by_id(r.clip_id) else {
-                continue;
-            };
-            let n = self.cur.song_doc.song().clip_notes(clip).len();
-            out.extend((0..n).map(|local| Self::pack_note_id(slot, local)));
-        }
-        out
-    }
-
     /// Ctrl+A (オーディオエディタ): 開いている clip の全 audio event index
     /// を返す。 audio_editor_clip が無い / 非 audio なら空。
     pub fn all_audio_event_indices(&self) -> Vec<usize> {
@@ -165,34 +142,30 @@ impl AppData {
         }
     }
 
-    /// Ctrl+A (automation lane): 指定 lane 内の全ポイントを
-    /// `AutomationPointKeyRef` で列挙する。 lane.clips の各 clip の content
-    /// (`ClipContent::Automation`) points を走査。 master row
-    /// (`MASTER_TRACK_ID`) も `automation_lane_by_key` 経由で対応。
-    /// lane が無い / ポイントが無いなら空。
+    /// Ctrl+A (automation lane): レーンの見えている点の全部 (窓の外の点は、選ぶとドラッグの邪魔になり Delete で
+    /// 黙って消えるので入れない)。
     pub fn all_automation_points_in_lane(
         &self,
         lane: common::model::AutomationLaneKey,
-    ) -> Vec<AutomationPointKeyRef> {
-        let Some(lane_ref) = self.cur.song_doc.song().automation_lane_by_key(lane.track, lane.lane) else {
+    ) -> Vec<common::model::AutomationPointKey> {
+        let clips = self.all_automation_clips_in_lane(lane);
+        clips.into_iter().flat_map(|clip| self.visible_automation_points(clip)).collect()
+    }
+
+    /// クリップの窓の中に見えている点。
+    #[must_use]
+    pub fn visible_automation_points(
+        &self,
+        key: common::model::AutomationClipKey,
+    ) -> Vec<common::model::AutomationPointKey> {
+        let Some((clip, content)) = self.cur.song_doc.song().automation_clip(key) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        for clip in &lane_ref.clips {
-            let n = match self.cur.song_doc.song().clip_contents.get(&clip.content_id) {
-                Some(common::model::ClipContent::Automation(a)) => a.points.len(),
-                _ => 0,
-            };
-            for point_idx in 0..n as u32 {
-                out.push(AutomationPointKeyRef {
-                    track_id: lane.track,
-                    lane_id: lane.lane,
-                    clip_id: clip.id,
-                    point_idx,
-                });
-            }
-        }
-        out
+        let shown = |p: &&common::model::AutomationPoint| {
+            common::model::window_shows(p.time_beat - clip.content_offset_beats, clip.length_beats)
+        };
+        let key_of = |p: &common::model::AutomationPoint| common::model::AutomationPointKey { clip: key, point: p.id };
+        content.points.iter().filter(shown).map(key_of).collect()
     }
 
     /// Ctrl+A (automation lane / #071): 指定 lane 内の全 automation clip を

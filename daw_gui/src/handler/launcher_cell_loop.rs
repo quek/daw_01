@@ -4,6 +4,8 @@
 //! ピアノロールのルーラーの帯 ([`AppData::set_cell_loop`]) と、ノートを外に置いたときの自動の
 //! 伸長 ([`AppData::grow_cells`])。選択したセルの長さの一括変更は
 //! `launcher_cells::set_cell_length`。
+use std::collections::{HashMap, HashSet};
+
 use common::model::{ClipKey, Note};
 
 use crate::state::AppData;
@@ -56,14 +58,14 @@ impl AppData {
         });
     }
 
-    /// 置いたばかりのノート (`locals` = content 内 index) が鳴るように、**セルなら** `key` のループを小節単位で
+    /// 置いたばかりのノート (`placed` = id) が鳴るように、**セルなら** `key` のループを小節単位で
     /// 伸ばす (アレンジのクリップは何もしない)。縮めることはない。
     ///
     /// 見るのは**いま置いたノートだけ**。content 全体を見ると、ループを縮めて外に残したノートが、
     /// 無関係な 1 音を足しただけで復活する。
-    pub(crate) fn grow_cell_to_placed(&mut self, key: ClipKey, locals: &[u32]) {
-        let notes = self.notes_of(key);
-        let extent = locals.iter().filter_map(|&i| notes.get(i as usize)).map(span).fold(EMPTY, union);
+    pub(crate) fn grow_cell_to_placed(&mut self, key: ClipKey, placed: &[u32]) {
+        let placed: HashSet<u32> = placed.iter().copied().collect();
+        let extent = self.notes_of(key).iter().filter(|n| placed.contains(&n.id)).map(span).fold(EMPTY, union);
         self.grow_cells(vec![(key, extent)]);
     }
 
@@ -80,7 +82,7 @@ impl AppData {
         }
     }
 
-    /// `r` の content のノートを `(content 内 index, 新しい start, 新しい長さ (None = 据え置き))` へ動かす /
+    /// `r` の content のノートを `(ノートの id, 新しい start, 新しい長さ (None = 据え置き))` へ動かす /
     /// 写すときに、**どのセルを**どこまで伸ばすか。編集の**前**に呼ぶ。
     ///
     /// `r` は同じ content を表示しているクリップの代表でしかない (`for_each_note_clip_group`) ので、伸ばすのは
@@ -88,7 +90,7 @@ impl AppData {
     pub(crate) fn cell_growth(
         &self,
         r: ClipKey,
-        moves: impl Iterator<Item = (usize, f64, Option<f64>)>,
+        moves: impl Iterator<Item = (u32, f64, Option<f64>)>,
         landing: Landing,
     ) -> CellGrowth {
         let song = self.cur.song_doc.song();
@@ -107,10 +109,10 @@ impl AppData {
         let Some(&(fallback, _)) = cells.first() else {
             return Vec::new();
         };
-        let notes = self.notes_of(r);
+        let notes: HashMap<u32, &Note> = self.notes_of(r).iter().map(|n| (n.id, n)).collect();
         let mut growth: CellGrowth = Vec::new();
-        for (local, start, dur) in moves {
-            let Some(n) = notes.get(local) else { continue };
+        for (id, start, dur) in moves {
+            let Some(n) = notes.get(&id) else { continue };
             let old = span(n);
             let start = start.max(0.0);
             let end = start + dur.map_or(n.duration_beats, |d| d.max(common::model::MIN_NOTE_LEN_BEATS));
@@ -131,7 +133,8 @@ impl AppData {
         growth
     }
 
-    fn notes_of(&self, key: ClipKey) -> &[Note] {
+    /// クリップ `key` が見せているノート (クリップが無ければ空)。
+    pub(super) fn notes_of(&self, key: ClipKey) -> &[Note] {
         let song = self.cur.song_doc.song();
         song.clip_by_key(key).map_or(&[], |c| song.clip_notes(c))
     }

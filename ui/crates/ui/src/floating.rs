@@ -11,6 +11,8 @@
 //!
 //! 背景の widget が開いた popup (メニュー / dropdown) は、どの窓よりも手前に描かれる。pointer がその上にある間は
 //! 窓でなく popup が受ける。窓の上 (popup の外) を押したら、popup は閉じる。
+//!
+//! キーを受け続ける窓は、予約に加えて [`Ui::floating_region_takes_focus`] を呼ぶ (focus の規則は `ui/focus.rs`)。
 
 use std::hash::Hash;
 
@@ -27,6 +29,8 @@ pub(crate) struct FloatingRegion {
     rect: Rect,
     /// 予約の順に関係なく、他のどの floating window よりも上として扱う。
     exclusive: bool,
+    /// focus を持つ窓の一部なら、その窓 ([`Ui::floating_region_takes_focus`])。
+    focus_window: Option<WidgetId>,
 }
 
 /// このフレームの floating window の状態 ([`Ui`] がフレームごとに作る)。
@@ -44,6 +48,8 @@ pub(crate) struct FloatingFrame {
     /// 背景から隠したダブルクリック (release で成立 / press で成立)。pointer を受ける窓にだけ見せる。
     double_click: Option<(f32, f32)>,
     double_click_press: Option<(f32, f32)>,
+    /// このフレームの press を受けた、focus を持つ窓。背景と、focus を持たない窓なら `None`。
+    pressed: Option<WidgetId>,
 }
 
 impl FloatingFrame {
@@ -64,6 +70,21 @@ impl FloatingFrame {
     /// 背景を描いていて、その pointer が窓の予約で隠れている。
     pub(crate) fn background_masked(&self) -> bool {
         self.masked && self.drawing.is_none()
+    }
+
+    /// `region` が属する、focus を持つ窓。
+    fn focus_window_of(&self, region: WidgetId) -> Option<WidgetId> {
+        self.regions.iter().find(|r| r.id == region)?.focus_window
+    }
+
+    /// いま中身を描いている、focus を持つ窓。
+    pub(crate) fn drawing_window(&self) -> Option<WidgetId> {
+        self.focus_window_of(self.drawing?)
+    }
+
+    /// focus を持つ窓 `window` が、このフレームに出ているか。
+    pub(crate) fn is_window_shown(&self, window: WidgetId) -> bool {
+        self.regions.iter().any(|r| r.focus_window == Some(window))
     }
 }
 
@@ -92,7 +113,9 @@ fn floating_press_id() -> WidgetId {
     WidgetId::ROOT.child(b"floating_press")
 }
 
-fn region_id(id: impl Hash) -> WidgetId {
+/// [`Ui::reserve_floating_region`] に `id` で予約した窓の widget id ([`Ui::focused_floating_window`] と比べる)。
+#[must_use]
+pub fn floating_window_id(id: impl Hash) -> WidgetId {
     WidgetId::ROOT.child((b"floating_region", &id))
 }
 
@@ -103,10 +126,10 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     ///
     /// `id` は窓ごとに固定の値で、 [`Ui::with_floating_region`] に同じものを渡す。
     ///
-    /// 真のモーダル (`modal_capturing`) が開いている間は何もしない (モーダルが優先し、
+    /// 真のモーダル (`modal_capturing`) が開いている間は pointer を占有しない (モーダルが優先し、
     /// 窓はその背後で inert)。
     pub fn reserve_floating_region(&mut self, id: impl Hash, rect: Rect) {
-        self.reserve_floating(region_id(id), rect, false);
+        self.reserve_floating(floating_window_id(id), rect, false);
     }
 
     /// [`Ui::reserve_floating_region`] の、 **他の floating window も全部遮る** 版。 窓の外へはみ出す
@@ -114,24 +137,41 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// (予約の順が後の窓も、 この窓より下として扱う)。 開いている一覧の有無は
     /// [`Ui::floating_region_has_popup`] で分かる。
     pub fn reserve_floating_region_exclusive(&mut self, id: impl Hash, rect: Rect) {
-        self.reserve_floating(region_id(id), rect, true);
+        self.reserve_floating(floating_window_id(id), rect, true);
+    }
+
+    /// 予約した `id` を、focus を持つ窓 `window` の一部にする。窓そのものなら同じ id、窓の外にはみ出す掴み所や自前の
+    /// メニューなら、持ち主の窓の id を渡す。
+    ///
+    /// 予約のたび (毎フレーム) に呼ぶ。呼ばない窓は、押しても背景を押したのと同じになる。
+    pub fn floating_region_takes_focus(&mut self, id: impl Hash, window: impl Hash) {
+        let id = floating_window_id(id);
+        let region = self.floating.regions.iter_mut().find(|r| r.id == id);
+        debug_assert!(region.is_some(), "予約してから呼ぶ");
+        if let Some(region) = region {
+            region.focus_window = Some(floating_window_id(window));
+        }
+    }
+
+    /// このフレームに押された (左右どちらのボタンでも)、focus を持つ窓の id。窓を描いた後に読む。
+    #[must_use]
+    pub fn pressed_floating_window(&self) -> Option<WidgetId> {
+        self.floating.pressed
     }
 
     /// `id` の窓の中で開いた popup (一覧やメニュー) があるか。窓の外へはみ出すので、開いている間は
     /// [`Ui::reserve_floating_region_exclusive`] で予約する。
     #[must_use]
     pub fn floating_region_has_popup(&self, id: impl Hash) -> bool {
-        let wid = region_id(id);
+        let wid = floating_window_id(id);
         self.open_popups.values().any(|p| p.window == Some(wid))
     }
 
     fn reserve_floating(&mut self, id: WidgetId, rect: Rect, exclusive: bool) {
-        if self.modal_capturing {
-            return;
-        }
         debug_assert!(self.floating.routing.is_none(), "floating window の予約は、どの窓を描くよりも前に済ませる");
-        self.floating.regions.push(FloatingRegion { id, rect, exclusive });
-        if !self.pointer_raw.pos.is_some_and(|(x, y)| rect.contains(x, y)) || self.over_background_popup() {
+        self.floating.regions.push(FloatingRegion { id, rect, exclusive, focus_window: None });
+        let under_pointer = self.pointer_raw.pos.is_some_and(|(x, y)| rect.contains(x, y));
+        if self.modal_capturing || !under_pointer || self.over_background_popup() {
             return;
         }
         self.pointer = masked_pointer(self.pointer_raw);
@@ -157,7 +197,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
     /// `pos` が、いま描いているものより手前の floating window の下に隠れているか (ファイルの drag は pointer を通らない)。
     pub(crate) fn under_floating_window(&self, pos: (f32, f32)) -> bool {
-        self.floating.top_at(pos).is_some_and(|top| Some(top) != self.floating.drawing)
+        !self.modal_capturing && self.floating.top_at(pos).is_some_and(|top| Some(top) != self.floating.drawing)
     }
 
     /// pointer が、背景の開いた popup の上にあるか (窓が押したままのボタンを持っている間は、その窓が優先)。
@@ -178,7 +218,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 操作不可のまま)。
     pub fn with_floating_region<R>(&mut self, id: impl Hash, f: impl FnOnce(&mut Self) -> R) -> R {
         let saved = self.pointer;
-        let wid = region_id(id);
+        let wid = floating_window_id(id);
         let mut owns = false;
         if !self.modal_capturing {
             let routing = self.floating_routing();
@@ -234,6 +274,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
         let routing = Routing { owner: held.or(top), released };
         self.floating.routing = Some(routing);
+        if raw.primary_just_pressed || raw.secondary_just_pressed {
+            self.floating.pressed = routing.owner.and_then(|owner| self.floating.focus_window_of(owner));
+        }
         routing
     }
 }

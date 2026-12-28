@@ -5,10 +5,24 @@
 //! - `devices`: hub が見つけた機器の一覧 (直近の報告)。
 //! - `launchpads`: 開いている Launchpad ごとの操作の状態 (受け持ち範囲 / 押している修飾 / 送った LED)。
 //!   session-only。
+//! - `held`: 押したままの鍵と CC。session-only。
+
+use std::collections::HashMap;
+
+use common::model::MidiBindInput;
 
 use crate::midi::MidiDevices;
 use crate::midi::hub::{Disabled, MidiHub};
+use crate::state::HeldPress;
 use crate::surface::launchpad::{Launchpad, Ring};
+
+/// 押したままの MIDI 入力 1 つ。
+#[derive(Debug)]
+pub struct HeldMidi {
+    /// ランチャーが受けた (撃った / 割り当てを作った)。`false` = 弾いた音 / つまみ。
+    pub taken: bool,
+    pub press: HeldPress,
+}
 
 #[derive(Default)]
 pub struct MidiState {
@@ -17,6 +31,8 @@ pub struct MidiState {
     pub disabled: Disabled,
     pub devices: MidiDevices,
     pub launchpads: Vec<Launchpad>,
+    /// 押したままの鍵と、値が [`CC_PRESSED`](crate::midi::CC_PRESSED) 以上のままの CC (チャンネル, 入力)。
+    pub held: HashMap<(u8, MidiBindInput), HeldMidi>,
     /// Launchpad の受け持ち範囲 (枠) が動いた回数と、動いた先。画面 (ランチャー帯 / Mixer の格子) は自分が最後に
     /// 見た回数と違えば、その枠が見える位置までスクロールする (`docs/plan_midi_devices_launchpad.md` Q7)。
     /// 面が 2 つあるので「立てて、誰かが消す」旗にはしない (先に見た面が消すともう片方が追えない)。枠は

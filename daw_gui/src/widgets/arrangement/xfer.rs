@@ -18,7 +18,7 @@ use super::*;
 use crate::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
 use crate::event_launcher::LauncherCellKey;
 use crate::event_tabs::TabEvent;
-use crate::view::tab_strip;
+use crate::view::{push_event, tab_strip};
 
 /// `drag::advance` の前に呼ぶ。昇格したフレームは session が消えているので、以降の
 /// continuation / release は何もしない (= 元タブのクリップは動かない)。
@@ -27,13 +27,13 @@ pub(super) fn promote(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFr
     // 昇格できる session: クリップの Move / トラックヘッダの並べ替え / ランチャーのセル。
     let (clip_move, track_ids, cells) = promotable(ui, f);
     let pending = app.ui_ephemeral.pending_tab_switch;
+    if pending.is_some() {
+        ui.push_edit(Edit::mutate(|app: &mut AppData| app.ui_ephemeral.pending_tab_switch = None));
+    }
     if clip_move.is_none() && track_ids.is_none() && cells.is_none() {
         if let Some(k) = pending {
             // 昇格できないドラッグ (範囲 / ループ / ...) 中の Ctrl+Tab: ただ切り替える。
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.ui_ephemeral.pending_tab_switch = None;
-                app.handle_event(AppEvent::Tab(TabEvent::Switch(k)));
-            }));
+            push_event(ui, AppEvent::Tab(TabEvent::Switch(k)));
         }
         return;
     }
@@ -50,12 +50,7 @@ pub(super) fn promote(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFr
         (None, None, Some(cells)) => cell_payload(app, f, &cells),
         (None, None, None) => None,
     };
-    let Some(payload) = payload else {
-        if pending.is_some() {
-            ui.push_edit(Edit::mutate(|app: &mut AppData| app.ui_ephemeral.pending_tab_switch = None));
-        }
-        return;
-    };
+    let Some(payload) = payload else { return };
     {
         let st: &mut ArrangementState = ui.widget_state(f.wid);
         st.clip_drag = None;
@@ -65,10 +60,7 @@ pub(super) fn promote(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFr
     }
     tracing::info!(target = target.0, from = app.pk().0, "arrangement drag promoted to project transfer");
     ui.begin_drag(PROJECT_XFER_DRAG_KIND, payload);
-    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-        app.ui_ephemeral.pending_tab_switch = None;
-        app.handle_event(AppEvent::Tab(TabEvent::Switch(target)));
-    }));
+    push_event(ui, AppEvent::Tab(TabEvent::Switch(target)));
 }
 
 /// いま昇格できるドラッグ (クリップの Move / トラックの並べ替え / ランチャーのセル)。
@@ -102,16 +94,8 @@ fn widget_cells_to_handler(
     cells
         .iter()
         .filter_map(|c| {
-            if let Some(k) = c.clip_key() {
-                return Some(LauncherCellKey::Track(k));
-            }
-            c.automation_clip_key().map(|k| {
-                LauncherCellKey::Lane(common::model::AutomationClipKey {
-                    track: k.track,
-                    lane: k.lane,
-                    clip: k.clip,
-                })
-            })
+            let track = c.clip_key().map(LauncherCellKey::Track);
+            track.or_else(|| c.automation_clip_key().map(LauncherCellKey::Lane))
         })
         .collect()
 }

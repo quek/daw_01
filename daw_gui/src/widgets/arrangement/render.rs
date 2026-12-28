@@ -52,17 +52,14 @@ pub(super) fn dispatch(
         f.selected_tracks.iter().fold(0xCBF2_9CE4_8422_2325_u64, |a, &x| {
             a.wrapping_mul(0x100_0000_01B3).wrapping_add(u64::from(x))
         });
-    // r.md #73: 曲げている最中の区間は cached 層が base curve を描かない (2 重線の防止)。
-    // **cached の中身が変わるので key に入れる**。 hover (`hovered_segment`) を意図的に外して
-    // あるのと対照的だが、こちらは値が変わるのが drag の開始と終了の 2 回だけなので、
-    // 「マウスを動かすたびに全体再構築」 にはならない。
-    let bend_skip = overlays.segment_bend.as_ref().map(|b| b.point);
-    let bend_skip_hash: u64 = bend_skip.map_or(0, |k| {
-        [k.clip.track, k.clip.lane, k.clip.clip, k.point_id].iter().fold(
-            0xCBF2_9CE4_8422_2325_u64,
-            |a, &x| a.wrapping_mul(0x100_0000_01B3).wrapping_add(u64::from(x)),
-        )
-    });
+    // ドラッグ中のクリップの線は cached の層が描かない (`lane_line` / `fade`)。変わるのはドラッグの始めと終わりだけ。
+    let faded = overlays.fade.map(|d| [d.clip.track_id, d.clip.clip_id]);
+    let edited_hash = overlays
+        .edited_clips
+        .iter()
+        .flat_map(|e| [e.key.track, e.key.lane, e.key.clip])
+        .chain(faded.into_iter().flatten())
+        .fold(0xCBF2_9CE4_8422_2325_u64, |a, x| a.wrapping_mul(0x100_0000_01B3).wrapping_add(u64::from(x)));
     // 線の打ち方。 Adaptive snap は線 = 吸着単位 (`GridLines::Unit`: ズームインで拍より細かい線、
     // ズームアウトで小節線の間引き)。 固定 snap はアレンジでは 2 段のまま (#100: 3 段目は
     // ピアノロール限定)。 cached 層が描くので線の集合を決める key を viewport_key に入れる。
@@ -97,7 +94,7 @@ pub(super) fn dispatch(
         // 変化で旧座標に描かれるのを correct-by-construction で防ぐ。
         // r.md #157: コードトラックとカメラの帯も lanes.y を下げるので head の帯の高さの和を入れる。
         (f.rect.x.to_bits(), f.rect.y.to_bits(), (f.view.arranger_lane_h + f.chord_rect.h + f.camera_rect.h).to_bits()),
-        bend_skip_hash,
+        edited_hash,
         grid_lines.cache_key(),
     );
 
@@ -181,9 +178,6 @@ pub(super) fn dispatch(
         // (`render_arrangement_heavy` は response を受け取らないので、
         // **response に足しただけでは強調が描けない**)。 cache キーには入れない。
         hovered_segment: response.hovered_automation_segment,
-        // r.md #73: 曲げている最中の区間 (cached 層で base curve を描かない対象)。
-        // `hovered_segment` と違い `viewport_key` に入っている (上の `bend_skip_hash`)。
-        bend_skip,
         clip_content,
         stretch_ghost_content,
         selected_clip_set,
@@ -215,15 +209,7 @@ pub(super) struct HeavyInput {
     /// r.md #73: Alt hover 中に「曲げられる区間」があるならその入射側 point。
     /// Alt 強調 (overlay 層) を出す対象を決めるためだけに使う。
     /// **`viewport_key_hash` の材料にしてはいけない** (`hovered_clip` と同じ罠)。
-    pub hovered_segment: Option<AutomationPointIdKey>,
-    /// r.md #73: Alt+ドラッグで曲げている最中の区間。cached 層はこの区間の base curve を
-    /// **描かない** (`draw_automation_lane` の `bend_skip`)。 preview だけが線になるので
-    /// 「元の形の上に preview が重なって 2 重に見える」 が原理的に起きない。
-    ///
-    /// これは `hovered_segment` と違って **`viewport_key_hash` の材料にする** (下の
-    /// `bend_skip_hash`)。 cached の中身が変わるので入れないと反映されないし、値が変わるのは
-    /// ドラッグの開始と終了の 2 回だけなので hover のような毎フレーム再構築にはならない。
-    pub bend_skip: Option<AutomationPointIdKey>,
+    pub hovered_segment: Option<AutomationPointKey>,
     pub clip_content: HashMap<ClipKey, ClipContentDraw>,
     /// r.md #68: Shift + 端 drag のときだけ入る「伸縮済みの中身」。 空のときは
     /// ゴーストも `clip_content` をそのまま描く (トリム / 移動では確定後の中身が
@@ -249,9 +235,6 @@ fn render_arrangement_heavy(
     let lanes = f.lanes;
     let ruler = f.ruler;
     let header_pane = f.header_pane;
-    // r.md #48: このフレームの色パレット。`&'a Palette` (host 寿命) なので、以降の
-    // `hctx.cached(..)` / `hctx.with_clip_rect(..)` クロージャにそのまま持ち込める。
-    let p = hctx.palette();
     // M14 Phase 77 (daw_01 #048): track_top に依存する draw を scope 単位で scissor。
     // `below_ruler` は ruler 下の領域 (= header_pane ∪ lanes)、 automation lane / reorder
     // overlay 等 header と lanes をまたぐ draw 用。 ruler / loop_band / playhead は
@@ -275,15 +258,7 @@ fn render_arrangement_heavy(
             );
             // r.md #109: オートメーションレーンの背景もグリッドより下に敷く
             // (トラック行と同じ層)。中身は下の `draw_automation_lane` がグリッドの上に描く。
-            draw_automation_lane_bodies_bg(
-                hctx,
-                &f.visible_tracks,
-                &f.tops,
-                f.view,
-                header_pane,
-                lanes,
-                f.style,
-            );
+            draw_automation_lane_bodies_bg(hctx, f);
             hctx.ui_mut().bar_beat_grid(
                 ("arr_grid", heavy.id_hash),
                 lanes,
@@ -293,47 +268,6 @@ fn render_arrangement_heavy(
                 heavy.grid_lines,
             );
             draw_clips(hctx, &f.visible_tracks, &f.tops, f.view, lanes, f.style);
-            // M14 Phase 63k (#025): fade を持つ clip に envelope を重ねる。
-            // 描画は draw_clips 後 (clip rect の上に重なる)、 selection overlay より前 (selection の
-            // 黄色 fill が上書きしない、 selection 中も fade が見える)。
-            let view_end_for_audio = f.view.start_beat + f.view.len_beats;
-            for (i, t) in f.visible_tracks.iter().enumerate() {
-                let row_top = f.tops[i];
-                // draw_clips と同じ per-track 実効行高 (culling / rect の両方)。
-                let row_h = effective_track_row_h(t, f.view.track_row_h);
-                if row_top + row_h < lanes.y || row_top > lanes.y + lanes.h {
-                    continue;
-                }
-                for c in &t.clips {
-                    if c.fades.is_empty() {
-                        continue;
-                    }
-                    let end = c.start_beat + c.len_beats;
-                    if end < f.view.start_beat || c.start_beat > view_end_for_audio {
-                        continue;
-                    }
-                    let r = clip_to_rect(row_top, row_h, c, f.view, lanes);
-                    if r.x + r.w < lanes.x || r.x > lanes.x + lanes.w {
-                        continue;
-                    }
-                    if r.w < f.style.audio_min_clip_w_for_handles_px {
-                        continue;
-                    }
-                    // r.md #38: fade は content 種別に依らず全 clip 種別に描く
-                    // (音声だけでなく映像 / 画像 / 字幕も同じ見た目)。
-                    // r.md #46: fade の色は clip の実塗り色から auto-contrast。
-                    // r.md #58: cached 層に残るのは**カーブだけ**。 掴む正方形は
-                    // hover 中の clip にだけ出すので cached 外の overlay で描く。
-                    draw_clip_fade_curves(
-                        hctx,
-                        r,
-                        content_map(c, f.view, lanes),
-                        &c.fades,
-                        clip_effective_fill(c, t.kind, f.style),
-                        f.style,
-                    );
-                }
-            }
         });
         // M14 Phase 77 (daw_01 #048): ruler scope (static、 track_top に依存しない static
         // primitive だが defensive で wrap)。
@@ -360,51 +294,8 @@ fn render_arrangement_heavy(
         // automation lane の背景 fill は header_rect.x から body_rect 終端まで
         // span するので、 単独 lanes / header_pane scope では片側が切られる。
         hctx.with_clip_rect(below_ruler, |hctx| {
-            for (i, t) in f.visible_tracks.iter().enumerate() {
-                if t.automation_lanes_collapsed || t.automation_lanes.is_empty() {
-                    continue;
-                }
-                let track_row_top = f.tops[i];
-                // viewport culling: track 領域全体 (track + lanes) が viewport 外なら skip
-                let track_total_bottom = f.tops[i + 1];
-                if track_total_bottom < lanes.y || track_row_top > lanes.y + lanes.h {
-                    continue;
-                }
-                let mut lane_y = track_row_top + effective_track_row_h(t, f.view.track_row_h);
-                // M14 Phase 63n-1 (#028) follow-up: lane 行 header は親 track と同じ indent に揃える
-                // (= 親 track の depth * indent_px)。 group 配下の track の lane が「どの track の
-                // lane か」 を視覚的に追えるようにするため (#028 user 指摘 1)。
-                let header_indent = f32::from(t.depth) * f.style.indent_px;
-                for lane in &t.automation_lanes {
-                    if !lane.visible {
-                        continue;
-                    }
-                    let lh = f32::from(lane.height_px);
-                    // lane 行 viewport culling
-                    if lane_y + lh < lanes.y || lane_y > lanes.y + lanes.h {
-                        lane_y += lh;
-                        continue;
-                    }
-                    let header_rect = Rect {
-                        x: header_pane.x + header_indent,
-                        y: lane_y,
-                        w: (header_pane.w - header_indent).max(2.0),
-                        h: lh,
-                    };
-                    let body_rect = Rect { x: lanes.x, y: lane_y, w: lanes.w, h: lh };
-                    draw_automation_lane(
-                        hctx,
-                        t.id,
-                        lane,
-                        header_rect,
-                        body_rect,
-                        f.view,
-                        f.style,
-                        lanes,
-                        heavy.bend_skip,
-                    );
-                    lane_y += lh;
-                }
+            for body in LaneLayout::of(f).on_screen() {
+                draw_automation_lane(hctx, body, &overlays.edited_clips);
             }
         });
     });
@@ -468,6 +359,10 @@ fn render_arrangement_heavy(
                 }
             }
         }
+        // 波形の上、選択の表示より下 (選んでいても見える)。線を決めるものは上の cached の層と同じなので、鍵も同じ。
+        hctx.ui_mut().heavy(("arr_fades", heavy.id_hash), |hctx| {
+            hctx.cached(heavy.viewport_key_hash, |hctx| fade::draw_lines(hctx, f, overlays.fade.map(|d| d.clip)));
+        });
     });
 
     // M14 Phase 77 (daw_01 #048): track_top に依存する overlay 群を below_ruler scope で
@@ -475,7 +370,7 @@ fn render_arrangement_heavy(
     hctx.with_clip_rect(below_ruler, |hctx| {
         // M14 Phase 96 (daw_01 #068): 連動ハイライトは selection overlay の **前** に描画
         // (選択中 member は黄塗りが上書き優先、 非選択の同グループ member が hue 強調の主役)。
-        draw_active_group_overlay(hctx, &f.visible_tracks, &f.tops, f.view, lanes, f.style);
+        draw_active_group_overlay(hctx, f);
         draw_selection_overlay(
             hctx,
             &f.visible_tracks,
@@ -487,140 +382,26 @@ fn render_arrangement_heavy(
         );
         // automation clip の選択も通常 clip と同じくリングのみ (fill は cached 側が clip 色で塗る)。
         // 選択変化で heavy cache は無効化しない (通常 clip と同 idiom)。
-        draw_automation_selection_overlay(
-            hctx,
-            &f.visible_tracks,
-            &f.tops,
-            &heavy.selected_automation_clip_set,
-            f.view,
-            lanes,
-            f.style,
-        );
+        draw_automation_selection_overlay(hctx, f, &heavy.selected_automation_clip_set);
         // 時間範囲の帯は**選択リングより後 = 手前**に描く (クリップを部分的に
         // 覆っているときに境目が見える、`docs/plan_range_selection.md` §5)。
         // ドラッグ中はプレビュー (release commit と同じ値) を、それ以外は確定した範囲を出す。
         if let Some(sel) = overlays.range_preview.as_ref().or(f.time_selection) {
             draw_time_range_overlay(hctx, &f.rows, sel, f.view, lanes, f.style);
         }
-        // r.md #58: フェードの掴む正方形は hover 中の clip (+ フェードをドラッグ中の
-        // clip) にだけ出す。 選択リングより後 = 手前に描き、 ドラッグ ghost より前に
-        // 置く (掴む対象が最前面、 ドラッグ中のプレビューはさらにその上)。
-        //
-        // `with_clip_rect(lanes, ..)` の入れ子は必須。 `push_filled_rect` は
-        // `clip_rect: None` で外側スコープの scissor に依存しており、 `below_ruler` は
-        // トラックヘッダ帯を含むため、 これが無いと左へスクロールアウトした clip の
-        // 正方形がヘッダの上に漏れる。
-        hctx.with_clip_rect(lanes, |hctx| {
-            draw_fade_handle_overlay(
-                hctx,
-                &f.visible_tracks,
-                &f.tops,
-                f.view,
-                lanes,
-                heavy.hovered_clip,
-                overlays.audio.as_ref().map(|ad| ad.key),
-                f.style,
-            );
-        });
-        // r.md #70: **静的 overlay 群 → 全ドラッグ ghost → lasso** の順に揃える。
+        // 選択の表示より手前、ドラッグの途中経過より奥。
+        fade::draw_overlay(hctx, f, heavy.hovered_clip, overlays.fade.as_ref());
+        // r.md #70: **静的 overlay 群 → 全ドラッグ ghost** の順に揃える。
         // レンダラは call order = z-order なので、 automation 面の静的 overlay (選択済 point /
         // curve handle) を ghost より後に描いていると、 掴んでいる point が静止した dot / handle に
         // 隠れる。 clip / track 並べ替え / fade と同じ「base を全部描いてから ghost」 規律へ。
         //
-        // ※ 2 ブロック目 (r.md #73 の `draw_bend_overlays`) は純粋な静的 overlay では**なく**
-        //    区間 bend の live preview を内包する。 point drag と bend drag は排他ジェスチャなので
-        //    前出ししても実害は無いが、 「静的だから前」 という理由では**ない**。
-        // M14 Phase 63n-8 (#033): selected automation points overlay (cached 外、 selection 変化のみで
-        // 全 lane 再キャッシュは走らない設計)。 base draw (cached 内) は selection 不問の通常 dot を
-        // 描く、 ここで selected な点だけを白色 + 大 dot で上書き (= base dot を完全に覆って差し替え)。
-        // 描画式は `draw_automation_lane` の point dot と同 SSoT (`body_origin_x + abs_beat * beat_to_px`、
-        // `clip_y + (1 - value_norm) * clip_h`)、 collapsed track / invisible lane は skip。
-        if !heavy.selected_automation_point_set.is_empty() {
-            let beat_to_px = f64::from(lanes.w) / f.view.len_beats.max(1e-6);
-            let r_sel = f.style.automation_point_radius_selected_px;
-            // r.md #73: dot は automation clip の面 (= lane 色 / 選択の黄 / ライトテーマの
-            // 明るいレーン) の上に乗る。 fill / border を **逆極性のペア**にして、
-            // どちらの極性の背景でも必ず一方が読めるようにする (非選択 dot と同 idiom)。
-            let (sel_dot_fill, sel_dot_border) = automation_point_selected_colors(p, f.style);
-            let pad = f.style.automation_clip_v_pad_px;
-            for (i, t) in f.visible_tracks.iter().enumerate() {
-                if t.automation_lanes_collapsed || t.automation_lanes.is_empty() {
-                    continue;
-                }
-                let row_top = f.tops[i];
-                let row_total_bottom = f.tops[i + 1];
-                if row_total_bottom < lanes.y || row_top > lanes.y + lanes.h {
-                    continue;
-                }
-                let mut lane_y = row_top + effective_track_row_h(t, f.view.track_row_h);
-                for lane in &t.automation_lanes {
-                    if !lane.visible {
-                        continue;
-                    }
-                    let lh = f32::from(lane.height_px);
-                    if lane_y + lh < lanes.y || lane_y > lanes.y + lanes.h {
-                        lane_y += lh;
-                        continue;
-                    }
-                    let clip_y = lane_y + pad;
-                    let clip_h = (lh - pad * 2.0).max(2.0);
-                    for c in &lane.clips {
-                        for (p_idx, pt) in c.points.iter().enumerate() {
-                            #[allow(clippy::cast_possible_truncation)]
-                            let key = AutomationPointKey {
-                                clip: AutomationClipKey {
-                                    track: t.id,
-                                    lane: lane.id,
-                                    clip: c.id,
-                                },
-                                point_idx: p_idx as u32,
-                            };
-                            if !heavy.selected_automation_point_set.contains(&key) {
-                                continue;
-                            }
-                            let abs_beat = c.start_beat + pt.time_beat;
-                            #[allow(clippy::cast_possible_truncation)]
-                            let px =
-                                lanes.x + ((abs_beat - f.view.start_beat) * beat_to_px) as f32;
-                            let py = clip_y + (1.0 - pt.value_norm.clamp(0.0, 1.0)) * clip_h;
-                            hctx.push_rect(RectCommand {
-                                rect: Rect {
-                                    x: px - r_sel,
-                                    y: py - r_sel,
-                                    w: r_sel * 2.0,
-                                    h: r_sel * 2.0,
-                                },
-                                fill: sel_dot_fill,
-                                border: sel_dot_border,
-                                border_width: 1.5,
-                                radius: [r_sel; 4],
-                                clip_rect: Some(Rect {
-                                    x: lanes.x,
-                                    y: lane_y,
-                                    w: lanes.w,
-                                    h: lh,
-                                }),
-                            });
-                        }
-                    }
-                    lane_y += lh;
-                }
-            }
-        }
-        // r.md #73: 中央ハンドルの描画は撤去した (ハンドルは原理的に動かない —
-        // Bezier の t=0.5 は tension に依らず常に中点)。 代わりに
-        //   (1) Alt hover 中の「曲げられる区間」の強調 (どこを掴むと何が起きるかの可視化)
-        //   (2) bend drag 中の preview 曲線
-        // を描く。 どちらも `cached` の外 — hover / preview の形は毎フレーム変わるので
-        // cache キーに混ぜると全再構築になる。
-        // ただし **「いまどの区間を曲げているか」 だけは cache キーに入っている**
-        // (`bend_skip`)。 cached 側がその区間の base curve を描かないようにするためで、
-        // 値が変わるのは drag の開始と終了の 2 回だけ (毎フレームではない)。
-        draw_bend_overlays(
+        lane_line::draw_overlays(
             hctx,
             f,
+            &overlays.edited_clips,
             heavy.hovered_segment,
-            overlays.segment_bend.as_ref(),
+            &heavy.selected_automation_point_set,
         );
         if let Some((nd, bd, td)) = overlays.clip.as_ref() {
             draw_drag_preview(
@@ -638,186 +419,16 @@ fn render_arrangement_heavy(
                 &heavy.stretch_ghost_content,
             );
             // 範囲と一緒に動く automation クリップの断片 (Move のみ、関数内で判定)。
-            draw_automation_drag_preview(hctx, nd, &f.rows, f.view, lanes, f.style, *bd, *td);
+            lane_clip_drag::draw_range_ghosts(hctx, f, nd, *bd, *td);
         }
         // §5.6: 別タブから運んできているクリップ / セル / トラックの着地プレビュー。
         if let Some(p) = heavy.xfer.as_ref() {
             xfer_ghost::draw(hctx, f, p);
         }
-        // M14 Phase 63k (#025): audio_drag ghost overlay (drag 中の dB / fade preview + label)。
-        // commit-by-release のため clip_rect_anchor + 計算済 outcome から preview rect / line を
-        // 描き直す。 cached 外なので 1 frame 1 描画 (drag 中のみ)、 release frame で session が
-        // take されてから次 frame は ghost 消滅。 base 描画 (cached 内) も同 frame 表示されるが、
-        // ghost が上に重なって最新値を user に見せる。
-        if let Some(ad) = overlays.audio {
-            draw_audio_drag_ghost(hctx, &ad, f.beat_per_px, f.style);
-        }
-        // M14 Phase 63n-2 (#028): automation_point_drag ghost (新位置の point dot を半透明で重ねる)。
-        // anchor 固定の `body_rect_anchor` / `clip_rect_anchor` で beat_to_px / y 軸を計算 (drag
-        // 中の view scroll 耐性)。 release commit と同じ式で next position を出すため SSoT を
-        // 共有 (commit と overlay が同一値で確定)。 alt は session の `last_alt` を真値とする。
-        if let Some(pd) = overlays.point {
-            let dx = pd.last_mouse.0 - pd.anchor_mouse.0;
-            let dy = pd.last_mouse.1 - pd.anchor_mouse.1;
-            let beat_to_px = f64::from(pd.body_rect_anchor.w) / f.view.len_beats.max(1e-6);
-            let raw_dt = f64::from(dx) / beat_to_px;
-            let raw_abs = pd.clip_start_beat + pd.anchor_time_beat + raw_dt;
-            let snapped_abs =
-                f.view.snap.snap_beat(raw_abs, pd.last_alt, f.zoom_x_px_per_beat);
-            let next_local =
-                (snapped_abs - pd.clip_start_beat).clamp(0.0, pd.clip_len_beats.max(0.0));
-            let next_value =
-                (pd.anchor_value_norm - dy / pd.clip_rect_anchor.h.max(1.0)).clamp(0.0, 1.0);
-            let abs_beat = pd.clip_start_beat + next_local;
-            #[allow(clippy::cast_possible_truncation)]
-            let px = pd.body_rect_anchor.x + ((abs_beat - f.view.start_beat) * beat_to_px) as f32;
-            let py = pd.clip_rect_anchor.y + (1.0 - next_value) * pd.clip_rect_anchor.h;
-            let r = f.style.automation_point_radius_px;
-            hctx.push_rect(RectCommand {
-                rect: Rect { x: px - r, y: py - r, w: r * 2.0, h: r * 2.0 },
-                fill: f.style.clip_selected_fill,
-                // 枠が乗るのは automation lane 面 (パレット自身のクローム面) と
-                // `clip_selected_fill` なので、極性固定インクではなくテーマ従属の `text`
-                // (ライトでは暗くなり、明るい lane / 黄 dot の双方で縁が立つ)。
-                border: p.text,
-                border_width: 1.5,
-                radius: [r; 4],
-                clip_rect: Some(pd.body_rect_anchor),
-            });
-        }
-        // M14 Phase 63n-3 (#028): automation_clip_drag ghost (drag 中の preview rect、 cross-lane
-        // drop 解決込み)。 fill / border / badge は MIDI clip drag preview と完全対称。
         if let Some(acd) = overlays.automation_clip.as_ref() {
-            let is_move_clone = matches!(acd.kind, ClipDragKind::Move) && acd.last_ctrl;
-            let (fill, border, badge_glyph) = if is_move_clone {
-                if acd.last_shift {
-                    (
-                        f.style.clip_clone_indep_fill,
-                        f.style.clip_clone_indep_border,
-                        Some('+'),
-                    )
-                } else {
-                    (
-                        f.style.clip_clone_linked_fill,
-                        f.style.clip_clone_linked_border,
-                        Some('⇌'),
-                    )
-                }
-            } else {
-                (f.style.clip_selected_fill, f.style.clip_selected_border, None)
-            };
-            // beat_to_px は現在フレームの lanes.w から算出 (全 lane body は幅 lanes.w で同一、
-            // for_each_visible_lane 参照)。 press 時の anchor 幅でなく現幅を使うことで drag 中の
-            // window / header resize に追従する。
-            let beat_to_px = f64::from(lanes.w) / f.view.len_beats.max(1e-6);
-            let raw_beat_delta = if beat_to_px > 1e-9 {
-                f64::from(acd.last_mouse.0 - acd.anchor_mouse.0) / beat_to_px
-            } else {
-                0.0
-            };
-            // snap pivot = anchors[0] (= 掴んだ clip)、 release commit と同 SSoT。
-            let beat_delta = compute_automation_clip_drag_beat_delta(
-                acd,
-                raw_beat_delta,
-                &f.view.snap,
-                f.zoom_x_px_per_beat,
-            );
-            let min_len = if f.view.snap.is_active(acd.last_alt) {
-                f.view
-                    .snap
-                    .beat_unit(f.zoom_x_px_per_beat)
-                    .map_or(common::model::MIN_CLIP_LEN_BEATS, |u| u.max(common::model::MIN_CLIP_LEN_BEATS))
-            } else {
-                common::model::MIN_CLIP_LEN_BEATS
-            };
-            // #071: 単一選択は cursor で cross-lane drop を preview、 複数選択は各 anchor の自 lane に
-            // 留め horizontal time-shift を preview (release commit の cross-lane policy と一致)。
-            let single = acd.anchors.len() == 1;
-            let pad = f.style.automation_clip_v_pad_px;
-            for a in &acd.anchors {
-                let (g_start, g_len) = match acd.kind {
-                    ClipDragKind::Move => ((a.start_beat + beat_delta).max(0.0), a.len_beats),
-                    ClipDragKind::ResizeRight => {
-                        (a.start_beat, (a.len_beats + beat_delta).max(min_len))
-                    }
-                    ClipDragKind::ResizeLeft => {
-                        let max_start = a.start_beat + a.len_beats - min_len;
-                        let new_start = (a.start_beat + beat_delta).clamp(0.0, max_start);
-                        let actual = new_start - a.start_beat;
-                        (new_start, (a.len_beats - actual).max(min_len))
-                    }
-                };
-                let target_body = if single && matches!(acd.kind, ClipDragKind::Move) {
-                    automation_lane_key_at_y(
-                        &f.visible_tracks,
-                        &f.tops,
-                        f.view.track_row_h,
-                        header_pane.x,
-                        header_pane.w,
-                        lanes.x,
-                        lanes.w,
-                        f.style,
-                        acd.last_mouse.1,
-                    )
-                    .map_or(a.body_rect, |(_, body)| body)
-                } else {
-                    a.body_rect
-                };
-                let g_clip_y = target_body.y + pad;
-                let g_clip_h = (target_body.h - pad * 2.0).max(2.0);
-                let (g_x, g_w) =
-                    super::span::beat_span_x(target_body.x, g_start - f.view.start_beat, g_len, beat_to_px, target_body);
-                let ghost_rect = Rect { x: g_x, y: g_clip_y, w: g_w, h: g_clip_h };
-                if ghost_rect.x + ghost_rect.w >= lanes.x && ghost_rect.x <= lanes.x + lanes.w {
-                    hctx.push_rect(RectCommand {
-                        rect: ghost_rect,
-                        fill,
-                        border,
-                        border_width: f.style.clip_selected_border_w,
-                        radius: [f.style.clip_radius; 4],
-                        clip_rect: Some(lanes),
-                    });
-                    if let Some(g) = badge_glyph
-                        && ghost_rect.w > f.style.clip_clone_badge_size + 4.0
-                        && ghost_rect.h > f.style.clip_clone_badge_size + 2.0
-                    {
-                        // r.md #73: 下地は ghost の塗り (可変) なので極性を実効背景から決める。
-                        let badge_ink = clip_ink_for(hctx.palette(), fill, f.style.bg);
-                        hctx.push_text(GlyphArea {
-                            text: Arc::from(g.to_string()),
-                            left: ghost_rect.x + 4.0,
-                            top: ghost_rect.y + 2.0,
-                            font_size: f.style.clip_clone_badge_size,
-                            line_height: f.style.clip_clone_badge_size * 1.2,
-                            color: badge_ink,
-                            clip_rect: Some(ghost_rect),
-                            ..GlyphArea::default()
-                        });
-                    }
-                }
-            }
+            acd.draw_ghosts(hctx, f);
         }
-        // M14 Phase 63n-8 (#033): lasso 矩形 overlay (drag 中のみ、 cached 外で半透明 cyan 系を描画)。
-        // anchor から last_mouse の bounding rect を style.automation_lasso_fill / border で 1 度描画。
-        // press と release が同 frame で起きる超短 click の場合、 session は release frame で take 済
-        // = `overlays.lasso = None` で overlay 不描画 (= 即時消失、 user 視点で「click だけ」 と認識される)。
-        if let Some(ls) = overlays.lasso {
-            let rect = Rect {
-                x: ls.anchor.0.min(ls.last_mouse.0),
-                y: ls.anchor.1.min(ls.last_mouse.1),
-                w: (ls.anchor.0 - ls.last_mouse.0).abs(),
-                h: (ls.anchor.1 - ls.last_mouse.1).abs(),
-            };
-            hctx.push_rect(RectCommand {
-                rect,
-                fill: f.style.automation_lasso_fill,
-                border: f.style.automation_lasso_border,
-                border_width: 1.0,
-                radius: [0.0; 4],
-                clip_rect: Some(lanes),
-            });
-        }
-    }); // end with_clip_rect(below_ruler)  for selection / drag / lasso overlays
+    }); // end with_clip_rect(below_ruler)  for selection / drag overlays
     // loop band: drag preview がある場合は preview を描く、無ければ view.loop_range
     // M14 Phase 77: loop_band は ruler 領域、 track_top 不変なので scope 外で defensive wrap。
     if let Some(range) = overlays.loop_preview.or(f.view.loop_range) {
@@ -918,185 +529,4 @@ fn render_arrangement_heavy(
             );
         });
     }
-}
-
-/// r.md #73: 曲線編集の overlay 2 種を `cached` の外に描く。
-///
-/// - **(1) hover 強調** … Alt 押下中にポインタが乗っている区間を
-///   `automation_curve_bend_hover_color` でなぞる。 入力は `cursor::hover` が確定させた
-///   `AutomationPointIdKey` 1 つだけで、 **hover のたびに `automation_segment_at` を
-///   再実行しない** (cursor 層で 1 度出した結果を key で運び、 ここでは幾何を引き直す)。
-/// - **(2) bend preview** … drag 中の `preview_curve` を `line_width × 1.5` の
-///   `automation_curve_bend_preview_color` で描く。 **その区間の base curve は cached 側が
-///   描かない** (`HeavyInput::bend_skip`) ので、 これがその区間の唯一の線になる。
-///   旧実装は base に「重ねて覆う」 つもりだったが、 曲げれば形が食い違うのだから
-///   原理的に覆いきれず、 **2 重線**として見えていた (r.md #73 の不具合報告)。
-///
-/// 形の評価は cached 側と同じ `curve::flatten_segment` を通す
-/// (= 「プレビューだけ別式」を作らない。 それが #73 の不具合の原因だった)。
-fn draw_bend_overlays(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    f: &ArrangementFrame<'_>,
-    hovered: Option<AutomationPointIdKey>,
-    bend: Option<&AutomationSegmentBendSession>,
-) {
-    // (1) hover 強調。 drag 中は preview が同じ区間を上塗りするので出さない。
-    if let Some(key) = hovered
-        && bend.is_none()
-        && let Some(seg) = resolve_bend_segment(f, key)
-    {
-        draw_segment_polyline(
-            hctx,
-            seg,
-            seg.curve,
-            f.style.automation_curve_bend_hover_color,
-            f.style.automation_curve_line_width_px * 1.5,
-        );
-    }
-    // (2) drag 中の preview。 `preview_curve` は毎フレーム逆算済 (drag.rs)。
-    if let Some(bd) = bend
-        && let Some(mut seg) = resolve_bend_segment(f, bd.point)
-    {
-        // 値と clip 描画域は press 時の anchor を使う (drag 中 model は不変なので同値だが、
-        // 縦スクロール / lane 高さ変更が同時に起きても preview が飛ばない)。
-        seg.clip_rect = bd.clip_rect_anchor;
-        seg.a_plain = bd.a_plain;
-        seg.b_plain = bd.b_plain;
-        draw_segment_polyline(
-            hctx,
-            seg,
-            bd.preview_curve,
-            f.style.automation_curve_bend_preview_color,
-            f.style.automation_curve_line_width_px * 1.5,
-        );
-    }
-}
-
-/// r.md #73: 区間 key → 描画に必要な幾何 (lane 参照 + clip 描画域 + 端点)。
-/// `automation_segment_at` と **同じ式**で x / clip_rect を出す (point dot と curve の x が
-/// ずれる既知バグ #028 user 指摘 2 の再発防止)。
-fn resolve_bend_segment<'a>(
-    f: &'a ArrangementFrame<'a>,
-    key: AutomationPointIdKey,
-) -> Option<ResolvedSegment<'a>> {
-    let (lane, clip) = find_lane_clip(&f.visible_tracks, key.clip)?;
-    let (p_prev, p_next) = curve::find_automation_segment_by_id(&f.visible_tracks, key)?;
-    let body_rect = automation_lane_body_rect(
-        &f.visible_tracks,
-        &f.tops,
-        f.view.track_row_h,
-        f.header_pane.x,
-        f.header_pane.w,
-        f.lanes.x,
-        f.lanes.w,
-        f.style,
-        key.clip.lane_key(),
-    )?;
-    let pad = f.style.automation_clip_v_pad_px;
-    let clip_rect = Rect {
-        x: body_rect.x,
-        y: body_rect.y + pad,
-        w: body_rect.w,
-        h: (body_rect.h - pad * 2.0).max(2.0),
-    };
-    let beat_to_px = f64::from(body_rect.w) / f.view.len_beats.max(1e-6);
-    #[allow(clippy::cast_possible_truncation)]
-    let x_prev = body_rect.x
-        + ((clip.start_beat + p_prev.time_beat - f.view.start_beat) * beat_to_px) as f32;
-    #[allow(clippy::cast_possible_truncation)]
-    let x_next = body_rect.x
-        + ((clip.start_beat + p_next.time_beat - f.view.start_beat) * beat_to_px) as f32;
-    // r.md #73: 強調 / preview の色は **その clip が実際に塗られている色**から導く。
-    // 塗りの決め方 (clip 色 > lane 色、disabled は減光) と、それを lane 面に合成する式は
-    // cached 側の curve と同じ `draw.rs` のヘルパを通す (2 か所で書くと極性がずれる)。
-    let (fill, _) = automation_clip_colors(lane, clip.color, f.style);
-    let eff_bg = automation_clip_eff_bg(fill, f.style);
-    Some(ResolvedSegment {
-        lane,
-        // scissor は cached 側の base curve と同じ **automation clip の矩形**
-        // (`draw_automation_lane` と同じ `automation_clip_rect`)。 lane body 全体で切ると
-        // 「base は clip で切られるのに強調だけクリップ外へはみ出す」 食い違いが出る。
-        scissor: automation_clip_rect(body_rect, f.view, clip.start_beat, clip.len_beats, f.style),
-        clip_rect,
-        eff_bg,
-        x_prev,
-        x_next,
-        a_plain: p_prev.value_plain,
-        b_plain: p_next.value_plain,
-        curve: p_next.curve,
-    })
-}
-
-/// `resolve_bend_segment` の戻り値。
-#[derive(Clone, Copy)]
-struct ResolvedSegment<'a> {
-    lane: &'a ArrangementAutomationLane,
-    /// overlay の scissor (= base curve と同じ automation clip の矩形)。
-    scissor: Rect,
-    /// 値 ↔ y の anchor (lane body に縦 padding を適用したもの)。
-    clip_rect: Rect,
-    /// この区間が乗っている面の **実効背景**。強調 / preview の色をここから導く。
-    eff_bg: Color,
-    x_prev: f32,
-    x_next: f32,
-    a_plain: f64,
-    b_plain: f64,
-    curve: common::model::AutomationCurve,
-}
-
-/// 1 区間を `curve::flatten_segment` で polyline 化して押す。
-///
-/// r.md #73: なぞる相手は **可変背景** である。レーンの塗りは lane 識別色 / テーマ /
-/// **選択状態** で変わり、選択中の automation clip の塗りは
-/// `clip_selected_fill = p.selection_warm` — 強調 / preview のトークン
-/// `automation_curve_bend_*_color` と **同じ値**である。
-///
-/// 解き方は **芯の色を面から導く** の 1 本だけ (`automation_accent_on` =
-/// `Palette::adapt_on`)。色相・彩度を保ったまま図形コントラスト 3:1 を満たす明度まで
-/// 寄せるので、`accent` と面の色が同一トークンでも芯は必ず読める。足りていれば恒等なので、
-/// ダークの非選択レーンでは従来と 1 bit も変わらない。
-///
-/// **縁取りは持たない。** 旧実装は固定色の芯が塗りに沈むのを逆極性の縁で凌ごうとしたが、
-/// それは「消える」を「芯が抜けて縁が 2 本残る」= **二重線**に変換しただけだった
-/// (r.md #73「曲げている最中に線が 2 重に見える」の実体。実ピクセルで確認)。
-/// 芯が必ず読めるようになった今、縁は可視性に寄与しないうえ **害がある** — hover 強調は
-/// base curve を上から覆う作りなので、面と同系色になった縁が base を消して縁の外側に
-/// 断片を残す (実測: 選択中クリップで芯の 1px 下に背景が覗く)。
-/// (memory `feedback_ui_indicator_contrast_on_variable_bg`)
-fn draw_segment_polyline(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    seg: ResolvedSegment<'_>,
-    curve: common::model::AutomationCurve,
-    accent: Color,
-    line_width_px: f32,
-) {
-    let map = curve::LaneValueMap::from_lane(seg.lane, seg.clip_rect);
-    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(64);
-    pts.push((seg.x_prev, map.plain_to_y(seg.a_plain)));
-    curve::flatten_segment(
-        map,
-        (seg.x_prev, seg.a_plain),
-        (seg.x_next, seg.b_plain),
-        curve,
-        2.0,
-        &mut pts,
-    );
-    if pts.len() < 2 {
-        return;
-    }
-    // 芯は「その面の上で必ず読める暖色」。面と同一トークンでも沈まない。
-    let color = automation_accent_on(hctx.palette(), seg.eff_bg, accent);
-    let segments: Vec<daw_ui_renderer::LineSegment> = pts
-        .windows(2)
-        .map(|p| daw_ui_renderer::LineSegment {
-            a: [p[0].0, p[0].1],
-            b: [p[1].0, p[1].1],
-            color,
-        })
-        .collect();
-    hctx.push_lines(daw_ui_renderer::LineBatch {
-        segments: segments.into(),
-        line_width_px,
-        clip_rect: Some(seg.scissor),
-    });
 }

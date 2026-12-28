@@ -11,6 +11,7 @@
 //! いる dropdown popup が別ソースの欄へ乗り移る (不変条件 1)。
 
 use common::model::{AutomationTarget, ModParam};
+use daw_ui_core::widgets::knob::KNOB_UNITS_PER_PX;
 use daw_ui_core::{
     Edit, MsegAction, MsegNode, ScrubCurve, ScrubableNumberFormat, ScrubableNumberStyle, Ui,
 };
@@ -20,7 +21,7 @@ use common::modulators::ModTime;
 
 use crate::app::{AppData, AppEvent, ModSourceRow};
 
-use super::preview::Series;
+use super::preview::{Series, owner_track_voices};
 use crate::view::track_inspector::{scrub_style, toggle_audio_style};
 
 use super::{
@@ -89,9 +90,9 @@ pub(super) fn mod_param_field(ui: &mut Ui<'_, AppData>, cx: &ModBodyCtx<'_>, f: 
         curve: if log.is_some() { ScrubCurve::Log } else { ScrubCurve::Linear },
         unit: f.unit,
         read_only: param_is_read_only(cx, f.sid, f.param),
-        // 対数欄は正規化領域の units_per_pixel なので、 何桁またいでも全域 250px。
+        // 対数欄は正規化領域の units_per_pixel なので、 何桁またいでもつまみと同じ幅で全域が動く。
         // 恒等 0..=1 の欄は従来の細かい感度を保つ。
-        sensitivity: if log.is_some() { 1.0 / 250.0 } else { 0.006 },
+        sensitivity: if log.is_some() { KNOB_UNITS_PER_PX } else { 0.006 },
         ..scrub_style(&cx.app.theme)
     };
     let fmt = if log.is_some() {
@@ -192,27 +193,9 @@ fn mod_rate_control(
     }
 }
 
-/// MSEG を q∈[0,1] で `n+1` 点サンプルする (描画 == 評価の SSoT、 `mseg_sample` 直呼び)。
-fn mseg_samples(c: &common::model::MsegConfig, n: usize) -> Vec<(f32, f32)> {
-    (0..=n)
-        .map(|i| {
-            let q = i as f32 / n as f32;
-            (q, common::modulators::mseg_sample(&c.points, q))
-        })
-        .collect()
-}
-
-/// MSEG breakpoint を widget の [`MsegNode`] へ写す。
-fn mseg_nodes(c: &common::model::MsegConfig) -> Vec<MsegNode> {
-    c.points
-        .iter()
-        .map(|p| MsegNode { time: p.time, value: p.value, curve: p.curve })
-        .collect()
-}
-
 /// プレビューに描く cycle_pos の範囲 (= 何ステップ/周期分を横幅いっぱいに見せるか)。
 /// **Random は 1 周期 = 1 ステップ** なので、 1 だと「a→b の 1 区間」 しか出ず坂に見える。
-/// 8 ステップ並べてランダムらしさ (Smooth で階段⇄波) を見せる。 LFO/MSEG/Steps は 1 周期で
+/// 8 ステップ並べてランダムらしさ (Smooth で階段⇄波) を見せる。 LFO / Steps は 1 周期で
 /// 1 波形/全シーケンスが収まるので 1。
 fn preview_cycles(kind: &common::model::ModSourceKind) -> f64 {
     match kind {
@@ -221,179 +204,79 @@ fn preview_cycles(kind: &common::model::ModSourceKind) -> f64 {
     }
 }
 
-/// cycle_pos の値 `cp` に対応する (beat, secs) を rate/retrig から逆算する。 preview の
-/// スクロール窓を **実際の transport 位置** で評価して「波形 == 実値」 を保つため。
-fn cp_to_pos(
-    rate: &common::model::ModRate,
-    retrig: &common::model::RetriggerMode,
-    cp: f64,
-) -> (f64, f64) {
-    use common::model::{ModRateMode, RetriggerMode};
-    match rate.mode {
-        ModRateMode::Sync => {
-            let period = rate.period_beats();
-            let anchor = match retrig {
-                RetriggerMode::FromBeat { anchor_beat } => *anchor_beat,
-                // r.md #117: プレビューは「beat 0 で 1 ノートが鳴った」 として描く。
-                RetriggerMode::FreeRun | RetriggerMode::Note => 0.0,
-            };
-            (cp * period + anchor, 0.0)
-        }
-        ModRateMode::Free => (0.0, cp / f64::from(rate.hz.max(1e-6))),
-    }
-}
-
-/// generator をプレビュー用に `n+1` 点サンプルする。
-/// - 周期波 (LFO/MSEG/Steps) は 1 周期 `[0,1]` を固定表示 (周期的なのでカーソル位置の値 =
-///   実値で常に一致する)。
-/// - **Random は非周期** (各 step が seed から決まる別値) なので、 再生位置 `cp_now` を中心に
-///   `span` ステップの窓を取って **スクロール** させる。 こうすると表示波形が常に実際に鳴って
-///   いる値そのものになり、 カーソルが実値の上に乗る (固定窓だと 8 step 超で実値とずれる)。
-fn generator_cycle_samples(
-    kind: &common::model::ModSourceKind,
-    n: usize,
-    beat: f64,
-    secs: f64,
-) -> Vec<(f32, f32)> {
-    use common::model::ModSourceKind as K;
-    let (rate, retrig) = match kind {
-        K::Lfo(c) => (c.rate, c.retrigger),
-        K::Random(c) => (c.rate, c.retrigger),
-        K::Steps(c) => (c.rate, c.retrigger),
-        K::Mseg(c) => (c.rate, c.retrigger),
-        K::Adsr(c) => return super::bodies_lfo::adsr_preview_samples(c, n),
-        K::EnvelopeFollower { .. } => return Vec::new(),
+/// generator の形: 周期位置 `from` から [`preview_cycles`] 周ぶんの `n+1` 点と、包絡が開く前に出ている値。
+///
+/// r.md #116: LFO の Delay / Fade In は起点からの経過時間で効く包絡であって、波形の形ではない。包絡が終わった後の形を
+/// 描く (Live / Bitwig の表示と同じ)。
+fn generator_shape(kind: &common::model::ModSourceKind, n: usize, from: f64) -> (Series, f32) {
+    use common::modulators::{GenParams, eval_generator};
+    let Some(retrig) = kind.retrigger() else {
+        return (Series::new(), 0.0);
     };
-    let span = preview_cycles(kind);
-    // Random だけ再生位置中心の窓 (左端 0 未満は clamp)。 周期波は 0 起点固定。
-    let win_start = if matches!(kind, K::Random(_)) {
-        let cp_now = common::modulators::cycle_pos(&rate, ModTime::new(beat, secs), &retrig);
-        (cp_now - span * 0.5).max(0.0)
-    } else {
-        0.0
+    let config = GenParams::from_config(kind, 0.0, ModTime::default(), &retrig);
+    let at = |cycle_pos: f64, elapsed_beats: f64| {
+        eval_generator(kind, GenParams { cycle_pos, elapsed_beats, ..config }).unwrap_or(0.0)
     };
-    // r.md #116: Delay / Fade In は起点からの経過拍で効く **時間包絡**であって波形の形では
-    // ない。 1 周期目をそのまま描くと包絡の途中 (Free なら拍が進まないので包絡 0 = 開始値の
-    // 直線) になるので、 包絡が終わった後の定常 1 周期を描く (Live / Bitwig の表示と同じ)。
-    // Sync は周期の整数倍だけ先へ送って位相を保つ。
-    let settle_beats = match kind {
-        K::Lfo(c) => f64::from(c.delay_beats.max(0.0) + c.fade_in_beats.max(0.0)),
-        _ => 0.0,
-    };
-    let settle_shift = match rate.mode {
-        _ if settle_beats <= 0.0 => 0.0,
-        common::model::ModRateMode::Sync => {
-            let period = rate.period_beats();
-            (settle_beats / period).ceil() * period
-        }
-        common::model::ModRateMode::Free => settle_beats,
-    };
-    (0..=n)
+    let line = (0..=n)
         .map(|i| {
             let f = i as f32 / n as f32;
-            let cp_s = win_start + f64::from(f) * span;
-            let (b, s) = cp_to_pos(&rate, &retrig, cp_s);
-            let v = common::modulators::generator_scalar(kind, ModTime::new(b + settle_shift, s))
-                .unwrap_or(0.0);
-            (f, v)
+            (f, at(from + f64::from(f) * preview_cycles(kind), f64::INFINITY))
         })
-        .collect()
+        .collect();
+    (line, at(0.0, f64::NEG_INFINITY))
 }
 
-/// MSEG の周期位置 → カーソルの 0..=1 位置 (play_mode の折り返しを含む)。
-/// 閉形式と積分位相の **どちらを渡しても同じ折り方**になるよう 1 本にしてある。
-fn mseg_cursor_phase(c: &common::model::MsegConfig, cp: f64) -> Option<f32> {
-    use common::model::MsegPlayMode;
-    let q = match c.play_mode {
-        MsegPlayMode::OneShot => cp.clamp(0.0, 1.0),
-        MsegPlayMode::Loop => cp.rem_euclid(1.0),
-        MsegPlayMode::PingPong => {
-            let t = cp.rem_euclid(2.0);
-            if t <= 1.0 { t } else { 2.0 - t }
-        }
-    };
-    #[allow(clippy::cast_possible_truncation)]
-    Some(q as f32)
+/// このソースを評価する時刻。 `Note` 起点は **鳴っているボイスごとに 1 つ** (Bitwig の per-voice 表示。鳴っていなければ
+/// 無し)、それ以外は再生位置の 1 つ。
+fn source_times(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> Vec<ModTime> {
+    if src.kind.retrigger() == Some(common::model::RetriggerMode::Note) {
+        return owner_track_voices(cx.app, src.id)
+            .map(|v| ModTime::at_note(cx.beat, cx.secs, v.on_beat, v.on_secs, v.off_secs))
+            .collect();
+    }
+    let node = cx.plan.nodes.iter().find(|n| n.source_id == src.id);
+    vec![ModTime { anchor_secs: node.map_or(0.0, |n| n.anchor_secs), ..ModTime::new(cx.beat, cx.secs) }]
 }
 
-/// r.md #117: このソースが属する track で **いま鳴っているボイス** (engine が publish した
-/// `TrackVoicesTick` の値)。 `Note` 起点のカーソルをボイスごとに描くための起点。
-pub(super) fn owner_track_voices<'a>(
-    cx: &'a ModBodyCtx<'_>,
-    sid: u32,
-) -> impl Iterator<Item = common::audio_bridge::VoiceSnapshot> + 'a {
-    let owner = cx.app.cur.song_doc.song().mod_source_owner(sid);
-    cx.app
-        .cur.transport
-        .live
-        .track_voices
-        .iter()
-        .filter(move |(t, _)| Some(*t) == owner)
-        .map(|(_, v)| *v)
-}
-
-/// generator のライブカーソル `(位相, 今の値)` と、 包絡で縮んでいる間の **「今の振幅」 の
-/// 波形** (前景の下に薄く重ねる系列)。 MSEG は play_mode の fold も反映。
+/// LFO / Random のプレビュー: `(線, 薄く重ねる系列, カーソル)`。
 ///
-/// `Note` 起点は **鳴っているボイスごとに 1 組** (Bitwig の per-voice 表示)。 起点は engine が
-/// publish したボイス表 ([`owner_track_voices`]) で、 鳴っていなければカーソル無し。 同時に
-/// 押したノートは起点が同じなので重なって見える (それが実際の値)。
-///
-/// 点の y は **実際の出力値** (`generator_scalar` = Delay / Fade In 込み) なので、 Fade In の
-/// 途中は前景の線より内側に来る。 LFO はさらにそのボイスの包絡 (`lfo_fade_env`) で縮めた
-/// 1 周期を薄く重ね、 「徐々に大きくなる」 のが形として見える。
-fn generator_cursors(
-    cx: &ModBodyCtx<'_>,
-    src: &ModSourceRow,
-    fg: &Series,
-) -> (Vec<(f32, f32)>, Vec<Series>) {
+/// - LFO は 1 周期を固定表示する (Jitter は 1 周ごとに形が違うので、いま鳴っている 1 周)。包絡 (Delay / Fade In) で
+///   縮んでいる間は、その振幅の波形を薄く重ねる。カーソルの点は **実際の出力値** で、線か薄い線の上に来る。
+/// - Random は毎回違う値なので、いま鳴っている所を中心に窓を取ってスクロールさせる。
+fn generator_preview(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> (Series, Vec<Series>, Vec<(f32, f32)>) {
     use common::model::ModSourceKind as K;
     let kind = &src.kind;
-    let (rate, retrig) = match kind {
-        K::Lfo(c) => (c.rate, c.retrigger),
-        K::Random(c) => (c.rate, c.retrigger),
-        K::Steps(c) => (c.rate, c.retrigger),
-        K::Mseg(c) => (c.rate, c.retrigger),
-        // ADSR は本体側 ([`super::bodies_lfo::adsr_voice_cursors`])、 フォロワーは周期を持たない。
-        K::EnvelopeFollower { .. } | K::Adsr(_) => return (Vec::new(), Vec::new()),
+    let (Some(rate), Some(retrig)) = (kind.rate(), kind.retrigger()) else {
+        return (Series::new(), Vec::new(), Vec::new());
     };
-    let times: Vec<ModTime> = if retrig == common::model::RetriggerMode::Note {
-        owner_track_voices(cx, src.id)
-            .map(|v| ModTime::at_note(cx.beat, cx.secs, v.on_beat, v.on_secs, v.off_secs))
-            .collect()
-    } else {
-        vec![ModTime::new(cx.beat, cx.secs)]
+    let times = source_times(cx, src);
+    let cycle = |t: ModTime| common::modulators::cycle_pos(&rate, t, &retrig);
+    let span = preview_cycles(kind);
+    // 1 周ごとに違う形は、最後に鳴ったノートのいまの所を描く。
+    let newest = times.iter().copied().max_by(|a, b| a.anchor_beat.total_cmp(&b.anchor_beat)).map_or(0.0, cycle);
+    let from = match kind {
+        K::Random(_) => (newest - span * 0.5).max(0.0),
+        K::Lfo(c) if c.jitter > 0.0 => newest.floor(),
+        _ => 0.0,
     };
+    let (line, start) = generator_shape(kind, 160, from);
     let mut cursors = Vec::with_capacity(times.len());
     let mut envelopes = Vec::new();
     for t in times {
-        let cp = common::modulators::cycle_pos(&rate, t, &retrig);
-        let q = match kind {
-            K::Mseg(c) => f64::from(mseg_cursor_phase(c, cp).unwrap_or(0.0)),
-            // Random は preview が再生位置中心のスクロール窓なので、 カーソルも同じ窓内の
-            // 相対位置 (= 常に実値の上)。 generator_cycle_samples の win_start と一致させる
-            // (窓は transport 位置で決まる。 `Note` のボイスはその窓内の相対位置)。
-            K::Random(_) => {
-                let span = preview_cycles(kind);
-                let cp_now = common::modulators::cycle_pos(&rate, ModTime::new(cx.beat, cx.secs), &retrig);
-                let win_start = (cp_now - span * 0.5).max(0.0);
-                ((cp - win_start) / span).clamp(0.0, 1.0)
-            }
-            _ => cp.rem_euclid(1.0),
+        let x = match kind {
+            K::Random(_) => ((cycle(t) - from) / span).clamp(0.0, 1.0),
+            _ => cycle(t).rem_euclid(1.0),
         };
-        let value = common::modulators::generator_scalar(kind, t).unwrap_or(0.0);
         #[allow(clippy::cast_possible_truncation)]
-        cursors.push((q as f32, value));
+        cursors.push((x as f32, common::modulators::generator_scalar(kind, t).unwrap_or(0.0)));
         if let K::Lfo(c) = kind {
             let env = common::modulators::lfo_fade_env(c, common::modulators::elapsed_beats(t, &retrig));
-            if env < 1.0
-                && let Some(&(_, start)) = fg.first()
-            {
-                envelopes.push(fg.iter().map(|&(x, v)| (x, start + (v - start) * env)).collect());
+            if env < 1.0 {
+                envelopes.push(line.iter().map(|&(x, v)| (x, start + (v - start) * env)).collect());
             }
         }
     }
-    (cursors, envelopes)
+    (line, envelopes, cursors)
 }
 
 /// 系列 `s` (x 昇順) の `x` における値 (線形補間)。 クロス変調窓のカーソルの点を線に乗せる。
@@ -481,25 +364,22 @@ pub(super) fn mod_retrigger_toggle(
     });
 }
 
-/// ソースの **周期位置** (未ラップ、 cycles)。 MSEG のカーソルと Steps の点灯段が
-/// これを引く。
+/// ソースの **周期位置** (未ラップ、 cycles)。 `Note` 起点は鳴っているノートごとに 1 つ。 MSEG のカーソルと Steps の
+/// 点灯段がこれを引く。
 ///
-/// 速さが変調されている間、 閉形式の `cycle_pos` は engine の積分位相と食い違う —
-/// カーブ / 段の形は base 値の静的表示なので正しいのに、 **カーソルと点灯段だけが嘘**
-/// になる。 変調が掛かっているソースは窓と同じ walk で積分位相を読む
-/// (`preview::cross_mod_phase`)。 掛かっていなければ従来どおり閉形式 (O(1))。
-fn source_cycle_pos(
-    cx: &ModBodyCtx<'_>,
-    src: &ModSourceRow,
-    rate: &common::model::ModRate,
-    retrig: &common::model::RetriggerMode,
-) -> f64 {
+/// 速さが変調されている間、 閉形式の `cycle_pos` は engine の積分位相と食い違うので、窓と同じ walk で積分位相を読む
+/// (`preview::cross_mod_phase`)。ノート起点の位相は、変調されていても engine も閉形式で出す。
+fn source_cycles(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> Vec<f64> {
+    let (Some(rate), Some(retrig)) = (src.kind.rate(), src.kind.retrigger()) else {
+        return Vec::new();
+    };
     if is_cross_modulated(cx, src.id)
+        && retrig != common::model::RetriggerMode::Note
         && let Some(p) = super::preview::cross_mod_phase(cx.app, cx.plan, src.id, cx.beat, cx.secs)
     {
-        return p;
+        return vec![p];
     }
-    common::modulators::cycle_pos(rate, ModTime::new(cx.beat, cx.secs), retrig)
+    source_times(cx, src).into_iter().map(|t| common::modulators::cycle_pos(&rate, t, &retrig)).collect()
 }
 
 /// このソースに変調が掛かっているか (plan の入力辺が 1 本でもあるか)。
@@ -528,9 +408,7 @@ pub(super) fn preview_series(
             .map(|x| (x, series_value_at(&fg, x)));
         (fg, vec![ghost], cursor.into_iter().collect())
     } else {
-        let fg = generator_cycle_samples(&src.kind, 160, cx.beat, cx.secs);
-        let (cursors, envelopes) = generator_cursors(cx, src, &fg);
-        (fg, envelopes, cursors)
+        generator_preview(cx, src)
     }
 }
 
@@ -618,15 +496,15 @@ pub(super) fn draw_mseg_body(
     use crate::app::ModSourceEdit as E;
     let (sid, lx) = (src.id, cx.lx);
 
-    let nodes = mseg_nodes(c);
-    let samples = mseg_samples(c, 160);
-    let phase = mseg_cursor_phase(c, source_cycle_pos(cx, src, &c.rate, &c.retrigger));
-    let resp = ui.mseg_editor(
+    let nodes: Vec<MsegNode> = c.points.iter().map(|p| MsegNode { time: p.time, value: p.value }).collect();
+    let phase = |cycle| common::modulators::mseg_phase(c.play_mode, cycle);
+    let phases: Vec<f32> = source_cycles(cx, src).into_iter().map(phase).collect();
+    let mut drag = ui.mseg_editor(
         ("inspector_mseg_canvas", sid),
         Rect { x: lx, y, w: cx.row_w, h: MOD_CANVAS_H },
         &nodes,
-        &samples,
-        phase,
+        |t| common::modulators::mseg_sample(&c.points, t),
+        &phases,
         cx.editor,
         move |act| {
             Edit::mutate(move |app: &mut AppData| {
@@ -635,14 +513,13 @@ pub(super) fn draw_mseg_body(
                         E::MsegMovePoint { index, time, value }
                     }
                     MsegAction::Add { time, value } => E::MsegAddPoint { time, value },
-                    MsegAction::SetCurve { segment, curve } => E::MsegSetCurve { segment, curve },
+                    MsegAction::Bend { segment, through } => E::MsegBend { segment, through },
                     MsegAction::Delete { index } => E::MsegRemovePoint(index),
                 };
                 app.handle_event(AppEvent::EditModSource { id: sid, edit });
             })
         },
     );
-    let mut drag = resp.dragging;
     y += MOD_CANVAS_H + 4.0;
 
     // controls: play_mode + rate(+Hz) + retrig
@@ -691,24 +568,20 @@ pub(super) fn draw_steps_body(
     use crate::app::ModSourceEdit as E;
     let (sid, lx, p) = (src.id, cx.lx, &cx.app.theme.core);
 
-    let cp = source_cycle_pos(cx, src, &c.rate, &c.retrigger);
-    let current = Some(common::modulators::steps_active_index(c, cp));
-    let resp = ui.step_grid(
+    let current: Vec<usize> =
+        source_cycles(cx, src).into_iter().map(|cp| common::modulators::steps_active_index(c, cp)).collect();
+    let mut drag = ui.step_grid(
         ("inspector_steps_grid", sid),
         Rect { x: lx, y, w: cx.row_w, h: MOD_CANVAS_H },
         &c.values,
-        current,
+        &current,
         cx.editor,
-        move |idx, v| {
+        move |steps| {
             Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::EditModSource {
-                    id: sid,
-                    edit: E::StepValue { index: idx, value: v },
-                });
+                app.handle_event(AppEvent::EditModSource { id: sid, edit: E::StepValues(steps) });
             })
         },
     );
-    let mut drag = resp.dragging;
     y += MOD_CANVAS_H + 4.0;
 
     // row A: [-][+] count + dir + rate(+Hz)
@@ -989,8 +862,10 @@ pub(super) fn draw_follower_body(
 
 #[cfg(test)]
 mod tests {
-    use super::generator_cycle_samples;
+    use super::{ModBodyCtx, generator_preview, generator_shape, series_value_at};
+    use crate::app::{AppEvent, ModSourceEdit, ModSourceKindTag};
     use common::model::{LfoConfig, LfoShape, ModRate, ModRateMode, ModSourceKind, RetriggerMode};
+    use daw_ui_renderer::Rect;
 
     /// r.md #116: Fade In / Delay を付けても、 プレビューは包絡が終わった後の定常 1 周期を
     /// 描く (Free では拍が進まないので 1 周期目を描くと包絡 0 = 開始値の直線になっていた)。
@@ -1012,10 +887,52 @@ mod tests {
             (ModRateMode::Sync, RetriggerMode::FreeRun),
             (ModRateMode::Sync, RetriggerMode::Note),
         ] {
-            let pts = generator_cycle_samples(&lfo(mode, retrig), 64, 0.0, 0.0);
+            let (pts, _) = generator_shape(&lfo(mode, retrig), 64, 0.0);
             let (lo, hi) = pts.iter().fold((1.0f32, 0.0f32), |(lo, hi), &(_, v)| (lo.min(v), hi.max(v)));
             assert!(hi - lo > 0.9, "{mode:?}/{retrig:?}: 直線になっている lo={lo} hi={hi}");
             assert!((pts[0].1 - 0.5).abs() < 0.05, "{mode:?}/{retrig:?}: 位相が保たれていない {}", pts[0].1);
+        }
+    }
+
+    /// カーソルの点 (いま出ている値) は、線か、包絡で縮んだ薄い線の上に乗る。1 周ごとに形が違う Jitter でも、包絡の開く前の
+    /// 値が波形の頭と違う形でも。
+    #[test]
+    fn the_cursor_sits_on_a_drawn_line() {
+        use ModSourceEdit as E;
+        let cases: [(&str, &[E]); 4] = [
+            ("素の LFO", &[]),
+            ("Jitter", &[E::LfoJitter(0.8)]),
+            ("Fade In", &[E::LfoFadeIn(8.0)]),
+            ("Smooth + Fade In", &[E::LfoShape(LfoShape::Square), E::LfoSmooth(0.7), E::LfoFadeIn(8.0)]),
+        ];
+        for (case, edits) in cases {
+            let mut app = crate::test_support::headless_app();
+            app.select_track(app.cur.song_doc.song().tracks[0].id);
+            app.handle_event(AppEvent::AddModSource { kind: ModSourceKindTag::Lfo });
+            let id = app.mod_source_display()[0].id;
+            for edit in edits {
+                app.handle_event(AppEvent::EditModSource { id, edit: edit.clone() });
+            }
+            let src = &app.mod_source_display()[0];
+            let plan = common::mod_graph::build_plan(app.cur.song_doc.song(), 0, |_| 0.0);
+            for i in 0..40_u32 {
+                let beat = 0.13 + f64::from(i) * 0.37;
+                let cx = ModBodyCtx {
+                    app: &app,
+                    editor: super::super::mod_editor_style(&app.theme),
+                    area: Rect { x: 0.0, y: 0.0, w: 280.0, h: 400.0 },
+                    pad: 12.0,
+                    lx: 12.0,
+                    row_w: 256.0,
+                    beat,
+                    secs: app.song_beat_to_seconds(beat),
+                    plan: &plan,
+                };
+                let (line, faint, cursors) = generator_preview(&cx, src);
+                let &[(x, value)] = &cursors[..] else { panic!("{case}: 点は 1 つ: {cursors:?}") };
+                let near = faint.last().unwrap_or(&line);
+                assert!((series_value_at(near, x) - value).abs() < 0.05, "{case} {beat} 拍: 線 {} 点 {value}", series_value_at(near, x));
+            }
         }
     }
 }

@@ -238,7 +238,7 @@ fn 閉じると押している音を全部止める() {
         vec![(false, track_id, 48, 0), (false, track_id, 50, 0), (false, track_id, 64, 0)]
     );
     assert!(app.virtual_keyboard.held.is_empty());
-    assert_eq!(app.virtual_keyboard.mouse_pitch, None);
+    assert_eq!(app.virtual_keyboard.mouse, None);
 
     // 非アクティブ化 (runner の Focus(false) が呼ぶ) も同じ。
     open(&mut app);

@@ -198,7 +198,7 @@ impl AppData {
 
     fn image_first_run_of(&self, clip: &Clip) -> Option<ShownRun<'_, ImageEvent>> {
         let events_of = ClipContent::image_events;
-        self.clip_edit_anchor(self.clip_shown_targets_of(clip, events_of)?, events_of, None)
+        self.clip_edit_anchor(clip, &self.clip_shown_targets_of(clip, events_of)?.1, events_of, None)
     }
 
     /// 選んでいる画像クリップ全部の、窓に見えている最初のひと続き。欄の値はこれを畳む (描き始めに 1 回だけ作る)。
@@ -239,6 +239,6 @@ impl AppData {
 
     fn audio_first_run_of(&self, target: ClipKey, clip: &Clip) -> Option<ShownRun<'_, AudioEvent>> {
         let anchor = (self.cur.peph.audio_editor_clip == Some(target)).then(|| self.audio_editor_anchor_event()).flatten();
-        self.clip_edit_anchor(self.audio_edit_targets_of(target, clip)?, ClipContent::audio_events, anchor)
+        self.clip_edit_anchor(clip, &self.audio_edit_targets_of(target, clip)?.1, ClipContent::audio_events, anchor)
     }
 }

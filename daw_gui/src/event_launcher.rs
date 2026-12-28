@@ -14,9 +14,8 @@
 //!
 //! ## 他の束との接点
 //!
-//! - **束 C (widget)**: `ArrangementResponse` に `pub launcher: Vec<LauncherEvent>`
-//!   を足し、`arrangement_view` で
-//!   [`crate::view::launcher_keys::dispatch_launcher_events`] へ流す。
+//! - **ランチャー帯の widget**: 押されたものを `LauncherIntent` で返し、`view::launcher_bridge` がここの
+//!   [`LauncherEvent`] にして流す。
 //! - **engine への送信**: [`LauncherAudioCommand`] を
 //!   [`AppData::send_launcher_audio`](crate::state::AppData::send_launcher_audio) が
 //!   `common::protocol::AudioCommand` へ 1:1 で写す (送信側はその 1 関数に閉じている)。
@@ -55,6 +54,15 @@ impl LauncherRow {
         match self {
             Self::Track(id) => id,
             Self::Lane(k) => k.track,
+        }
+    }
+
+    /// レーン行ならそのレーン。
+    #[must_use]
+    pub fn lane_key(self) -> Option<AutomationLaneKey> {
+        match self {
+            Self::Track(_) => None,
+            Self::Lane(k) => Some(k),
         }
     }
 }
@@ -229,6 +237,17 @@ pub struct LauncherCellMove {
 pub enum ArrangementClipRef {
     Track(ClipKey),
     Lane(AutomationClipKey),
+}
+
+impl ArrangementClipRef {
+    /// クリップが居る行。
+    #[must_use]
+    pub fn row(self) -> LauncherRow {
+        match self {
+            Self::Track(k) => LauncherRow::Track(k.track_id),
+            Self::Lane(k) => LauncherRow::Lane(k.lane_key()),
+        }
+    }
 }
 
 /// アレンジのクリップを**セルへ**落とした 1 件。
@@ -445,6 +464,18 @@ impl LauncherEvent {
             // 非編集 (表示 / 選択 / MIDI learn) は snapshot を積まないので
             // ラベルは記録されない。
             _ => crate::state::song_doc::GENERIC_UNDO_LABEL,
+        }
+    }
+
+    /// 押して撃ったものを、離したときに送るもの。`None` = 押した瞬間だけで済む操作。
+    #[must_use]
+    pub fn release(&self) -> Option<Self> {
+        match *self {
+            Self::LaunchCell { cell, .. } => Some(Self::LaunchCell { cell, pressed: false, immediate: false }),
+            Self::LaunchScene { scene_id, .. } => {
+                Some(Self::LaunchScene { scene_id, pressed: false, immediate: false })
+            }
+            _ => None,
         }
     }
 }

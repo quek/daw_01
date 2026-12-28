@@ -16,7 +16,7 @@
 //! と組むと Low + Mid + High = AP2(low)·AP2(high)(in) で振幅は平坦になる (低域に上側
 //! クロスオーバーのオールパスを掛けないと Mid + High の位相回転ぶんだけ和が凹む)。
 //!
-//! 係数は buffer 先頭で 1 回だけ、 周波数が変わったときにだけ組み直す (三角関数を
+//! 係数は周波数が動いている間だけ、 [`CONTROL`] サンプルごとに組み直す (三角関数を
 //! サンプルループに入れない)。 状態は再 compile を跨いで `adopt_state_from` で移送する
 //! (捨てると編集のたびにクリックが乗る)。 RT 規約: 確保・ロック・I/O なし。
 
@@ -25,6 +25,7 @@ use common::model::{SPLIT_FREQ_RANGE, Split, SplitBand};
 
 use crate::graph::selector_split::SelectorSplit;
 use crate::mixer::MAX_FRAMES;
+use crate::native_dsp::CONTROL;
 
 /// `Split` の variant ごとの分割器。 compile 時に `Split` から作り (`None` は分割器なし)、 RT は
 /// [`Self::output`] で k 番目の出力を読む。
@@ -145,7 +146,7 @@ pub struct BandSplit {
     state: [[BiquadState; STAGES]; 2],
     /// `[ch][band]` の出力 (MAX_FRAMES)。
     out: [[Vec<f32>; 3]; 2],
-    /// クロスオーバー周波数の per-sample ramp (automation + 変調)。 係数は buffer 終端の値で組む。
+    /// クロスオーバー周波数の per-sample ramp (automation + 変調)。
     pub low_ramp: Vec<f32>,
     pub high_ramp: Vec<f32>,
 }
@@ -206,22 +207,31 @@ impl BandSplit {
         self.hp_hi = Biquad::high_pass(sr, high, Q_BUTTERWORTH);
     }
 
-    /// `in_l/r[..n]` を 3 帯域に分ける。 周波数は `low_ramp` / `high_ramp` の buffer 終端の値
-    /// (呼び側が先に埋める)。
+    /// `in_l/r[..n]` を 3 帯域に分ける。 周波数は `low_ramp` / `high_ramp` (呼び側が先に埋める) に沿って動き、
+    /// 動いている間は [`CONTROL`] サンプルごとに係数を組み直す。
     pub fn process(&mut self, sample_rate: u32, in_l: &[f32], in_r: &[f32], n: usize) {
         let n = n.min(MAX_FRAMES).min(in_l.len()).min(in_r.len());
-        if n == 0 {
-            return;
+        let mut start = 0;
+        while start < n {
+            let at = (self.low_ramp[start], self.high_ramp[start]);
+            let still = (start..n).take_while(|&i| (self.low_ramp[i], self.high_ramp[i]) == at).count();
+            let end = (start + still.max(CONTROL)).min(n);
+            self.set_frequencies(sample_rate, at.0, at.1);
+            self.split_span(in_l, in_r, start..end);
+            start = end;
         }
-        let (low, high) = (self.low_ramp[n - 1], self.high_ramp[n - 1]);
-        self.set_frequencies(sample_rate, low, high);
+    }
+
+    fn split_span(&mut self, in_l: &[f32], in_r: &[f32], span: std::ops::Range<usize>) {
         let coeffs = [self.lp_lo, self.lp_lo, self.hp_lo, self.hp_lo, self.ap_hi, self.lp_hi, self.lp_hi, self.hp_hi, self.hp_hi];
         let [st_l, st_r] = &mut self.state;
         // L / R を同時に進める (段の番号は `STAGES` の並び)。
         let mut st: [StereoBiquad; STAGES] = std::array::from_fn(|k| StereoBiquad::load(&st_l[k], &st_r[k], &coeffs[k]));
         let [[lo_l, mid_l, top_l], [lo_r, mid_r, top_r]] = &mut self.out;
-        let (in_l, in_r, lo_l, lo_r) = (&in_l[..n], &in_r[..n], &mut lo_l[..n], &mut lo_r[..n]);
-        let (mid_l, mid_r, top_l, top_r) = (&mut mid_l[..n], &mut mid_r[..n], &mut top_l[..n], &mut top_r[..n]);
+        let n = span.len();
+        let (in_l, in_r) = (&in_l[span.clone()], &in_r[span.clone()]);
+        let [lo_l, lo_r, mid_l, mid_r, top_l, top_r] =
+            [lo_l, lo_r, mid_l, mid_r, top_l, top_r].map(|out| &mut out[span.clone()]);
         let [lp_lo1, lp_lo2, hp_lo1, hp_lo2, ap_hi, lp_hi1, lp_hi2, hp_hi1, hp_hi2] = &mut st;
         for i in 0..n {
             let x = Stereo::new(in_l[i], in_r[i]);
@@ -342,6 +352,26 @@ mod tests {
             assert!((mr[i] + sr[i] - r[i]).abs() < 1e-6);
         }
         assert!(ms.output(2).is_none());
+    }
+
+    /// 動くクロスオーバーは、buffer の長さに依らず同じ音になる (長い buffer で段にならない)。
+    #[test]
+    fn a_moving_crossover_sounds_the_same_at_any_buffer_size() {
+        let (sr, n) = (48_000u32, 1024usize);
+        let x: Vec<f32> = (0..n).map(|i| (std::f32::consts::TAU * 700.0 * i as f32 / sr as f32).sin()).collect();
+        let low = |i: usize| 200.0 * 8.0f32.powf(i as f32 / n as f32);
+        let render = |len: usize| {
+            let mut bs = BandSplit::new();
+            let mut out = Vec::new();
+            for start in (0..n).step_by(len) {
+                bs.low_ramp.iter_mut().take(len).enumerate().for_each(|(i, v)| *v = low(start + i));
+                bs.high_ramp[..len].fill(4_000.0);
+                bs.process(sr, &x[start..start + len], &x[start..start + len], len);
+                out.extend_from_slice(&bs.band(SplitBand::Low).0[..len]);
+            }
+            out
+        };
+        assert_eq!(render(n), render(CONTROL));
     }
 
     /// クロスオーバー周波数そのものでも和は平坦 (LR の -6 dB × 2 が同相で足し合う)。

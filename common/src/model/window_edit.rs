@@ -9,9 +9,27 @@
 //! みなす: つないで ([`joined_run`]) 編集し、元の片の切り口で切り直す ([`edit_run`])。 fade はひと続きの
 //! 外側の端に付き、移調 / 逆再生 / 伸縮 mode はひと続き全体を 1 つの take として掛かるので、**分割直後に
 //! 掛けても、分割前に掛けてから分割したのと同じ**になる。 表示もひと続きから読む ([`run_fade`])。
+//!
+//! fade はさらに、**窓に見えている端**に付く ([`EventFade::within`])。 端を縮めたり上書きしたりしたクリップでは、ひと続きの
+//! 端が窓の外に隠れている。 そこのランプは鳴らないので線にも出さず、fade を書くときは窓の端で切ってから付ける
+//! ([`Song::edit_clip_fades`])。
 
 use super::event_window::{event_piece, join_into, joinable};
-use super::{BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, EventFade, Song, TimedEvent, at_or_after, spans_overlap};
+use super::{BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, EventFade, FadeEdge, Song, TimedEvent, at_or_after, spans_overlap};
+
+/// `content` が時間軸を持つ event の列 (audio / video / image) を持つなら `$c.events` で `$then` を、持たないなら `$other` を
+/// 評価する。
+macro_rules! on_timed_events {
+    ($content:expr, $c:ident => $then:expr, _ => $other:expr) => {
+        match $content {
+            ClipContent::Audio($c) => $then,
+            ClipContent::Video($c) => $then,
+            ClipContent::Image($c) => $then,
+            ClipContent::Midi(_) | ClipContent::Text(_) | ClipContent::Automation(_) => $other,
+        }
+    };
+}
+pub(super) use on_timed_events;
 
 /// `ev` が窓 `(lo, hi)` (content-local 拍) に正の長さで見えているか。
 #[must_use]
@@ -33,6 +51,15 @@ pub fn sorted_by_start<E: TimedEvent>(events: &[E], targets: &[usize]) -> Vec<us
     sorted.sort_by(|&a, &b| events[a].start().total_cmp(&events[b].start()).then(a.cmp(&b)));
     sorted.dedup();
     sorted
+}
+
+/// 選んだ `targets` のうち、fade の編集と表示の相手になる片 (開始拍順)。 Audio Editor では窓 `window` に隠れた片も
+/// 選べる。 見えている片が 1 つでもあれば見えている片だけ、隠れた片だけならその片。
+#[must_use]
+pub fn fade_targets<E: TimedEvent>(events: &[E], targets: &[usize], window: (f64, f64)) -> Vec<usize> {
+    let targets = sorted_by_start(events, targets);
+    let shown: Vec<usize> = targets.iter().copied().filter(|&i| shown_in(&events[i], window)).collect();
+    if shown.is_empty() { targets } else { shown }
 }
 
 /// `targets` をひと続きの片ごとに束ねる (run、各 run は開始拍順の index)。
@@ -113,7 +140,7 @@ impl Clip {
     ///
     /// - audio / video / image: 窓に見えている event の fade を、ひと続きの片ごとに 1 つ
     ///   (`(ひと続きの先頭の event の index, ひと続きの fade)`、開始拍順)。 分割の片は切り口に掴み所を出さず、
-    ///   ひと続きの外側の端だけに出す (分割は切れ目を入れるだけ)。
+    ///   ひと続きの外側の端だけに出す (分割は切れ目を入れるだけ)。 区間はどれも窓の中に収まる ([`EventFade::within`])。
     /// - 字幕: クリップの窓全体に 1 つ ([`Clip::window_fade`]、index は 0)。
     /// - `Midi` / `Automation`: fade を持たないので空。
     ///
@@ -125,58 +152,114 @@ impl Clip {
         fn collect<E: TimedEvent>(events: &[E], window: (f64, f64)) -> Vec<(usize, EventFade)> {
             piece_runs(events, &shown_indices(events, window))
                 .iter()
-                .filter_map(|run| Some((*run.first()?, run_fade(events, run)?)))
+                .filter_map(|run| Some((*run.first()?, run_fade(events, run)?.within(window))))
                 .collect()
         }
-        let window = self.content_window();
-        match content {
-            ClipContent::Audio(c) => collect(&c.events, window),
-            ClipContent::Video(c) => collect(&c.events, window),
-            ClipContent::Image(c) => collect(&c.events, window),
-            ClipContent::Text(_) => vec![(0, self.window_fade())],
-            ClipContent::Midi(_) | ClipContent::Automation(_) => Vec::new(),
+        if let ClipContent::Text(_) = content {
+            return vec![(0, self.window_fade())];
         }
+        on_timed_events!(content, c => collect(&c.events, self.content_window()), _ => Vec::new())
+    }
+}
+
+/// ひと続き 1 つの fade の書き換え ([`Song::edit_clip_fades`])。
+struct FadeEdit {
+    run: Vec<usize>,
+    /// 書き換える前と後の、ひと続きの区間 (fade を付け直す端は、窓の端まで縮む)。
+    before: (f64, f64),
+    after: (f64, f64),
+    /// 付け直す端と、その端のランプ。
+    edges: Vec<FadeEdge>,
+    fade: EventFade,
+}
+
+impl FadeEdit {
+    /// `targets` ([`fade_targets`]) のひと続きごとに、窓に見えている fade へ `f` を掛ける。 何も変わらないひと続きは
+    /// 出さない。
+    fn plan<E: TimedEvent>(
+        events: &[E],
+        window: (f64, f64),
+        targets: &[usize],
+        f: impl Fn(EventFade) -> EventFade,
+    ) -> Vec<Self> {
+        let edit = |run: Vec<usize>| {
+            let whole = run_fade(events, &run)?;
+            let shown = whole.within(window);
+            let fade = f(shown);
+            let changed = |edge: &FadeEdge| fade.ramp(*edge) != shown.ramp(*edge) || fade.curve(*edge) != shown.curve(*edge);
+            let edges: Vec<FadeEdge> = [FadeEdge::In, FadeEdge::Out].into_iter().filter(changed).collect();
+            let (before, seen) = (whole.span(), shown.span());
+            let after = (
+                if edges.contains(&FadeEdge::In) { seen.0 } else { before.0 },
+                if edges.contains(&FadeEdge::Out) { seen.1 } else { before.1 },
+            );
+            (!edges.is_empty()).then_some(Self { run, before, after, edges, fade })
+        };
+        piece_runs(events, &fade_targets(events, targets, window)).into_iter().filter_map(edit).collect()
+    }
+
+    fn apply<E: TimedEvent>(&self, events: &mut [E]) {
+        let (Some(&first), Some(&last)) = (self.run.first(), self.run.last()) else {
+            return;
+        };
+        events[first] = event_piece(&events[first], self.after.0, events[first].end());
+        events[last] = event_piece(&events[last], events[last].start(), self.after.1);
+        edit_run(events, &self.run, |joined| {
+            let fade = self.edges.iter().fold(joined.fade(), |fade, &edge| fade.with_edge(edge, &self.fade));
+            joined.set_fade(&fade);
+        });
     }
 }
 
 impl Song {
     /// r.md #38: クリップ `key` の fade のうち `index` のもの ([`Clip::fades`] の番号) を content 種別に依らず
-    /// 書き換える。 `f` には現在の fade を渡し、戻り値の長さ / curve / ランプの張り出しを書き戻す (長さを変えるなら
-    /// [`EventFade::with_beats`])。
-    /// audio / video / image は `index` の event を含むひと続きの両端へ、字幕はクリップの窓の両端へ付く。
+    /// 書き換える ([`Self::edit_clip_fades`])。
     ///
     /// 値が変わったら `true` (`index` が窓に見えていない / fade を持たない content も `false`)。
-    pub fn set_clip_fade(&mut self, key: ClipKey, index: usize, f: impl FnOnce(EventFade) -> EventFade) -> bool {
-        fn apply<E: TimedEvent>(
-            events: &mut [E],
-            window: (f64, f64),
-            index: usize,
-            f: impl FnOnce(EventFade) -> EventFade,
-        ) -> bool {
+    pub fn set_clip_fade(&mut self, key: ClipKey, index: usize, f: impl Fn(EventFade) -> EventFade) -> bool {
+        fn run_of<E: TimedEvent>(events: &[E], window: (f64, f64), index: usize) -> Vec<usize> {
             let shown = shown_indices(events, window);
-            let run = shown.iter().position(|&i| i == index).map_or(&[][..], |at| run_around(events, &shown, at));
-            let Some(before) = run_fade(events, run) else {
-                return false;
-            };
-            let next = f(before);
-            if next != before {
-                edit_run(events, run, |joined| joined.set_fade(&next));
-            }
-            next != before
+            shown.iter().position(|&i| i == index).map_or_else(Vec::new, |at| run_around(events, &shown, at).to_vec())
         }
-        let Some((content_id, window)) = self.clip_by_key(key).map(|c| (c.content_id, c.content_window())) else {
+        let Some((clip, content)) = self.clip_by_key(key).and_then(|c| Some((c, self.clip_contents.get(&c.content_id)?))) else {
             return false;
         };
-        match self.clip_contents.get_mut(&content_id) {
-            Some(ClipContent::Audio(c)) => apply(&mut c.events, window, index, f),
-            Some(ClipContent::Video(c)) => apply(&mut c.events, window, index, f),
-            Some(ClipContent::Image(c)) => apply(&mut c.events, window, index, f),
-            Some(ClipContent::Text(_)) => self.clip_by_key_mut(key).is_some_and(|clip| {
+        let run = on_timed_events!(content, c => run_of(&c.events, clip.content_window(), index), _ => Vec::new());
+        self.edit_clip_fades(key, &run, f)
+    }
+
+    /// クリップ `key` の event `targets` の fade を、ひと続きごとに `f` で書き換える。 `f` には **窓に見えている** fade
+    /// ([`EventFade::within`]) を渡し、戻り値の長さ / curve / ランプの張り出しを書き戻す (長さを変えるなら
+    /// [`EventFade::with_beats`])。 字幕はクリップの窓の両端に 1 つだけ (`targets` は見ない)。 値が変わったら `true`。
+    ///
+    /// ひと続きの端が窓の外に隠れていれば、付け直す端を窓の端で切る (隠れた分は、端を伸ばせば戻る)。 そこがほかのクリップ
+    /// には見えているなら、先に自分だけの中身にする。
+    pub fn edit_clip_fades(&mut self, key: ClipKey, targets: &[usize], f: impl Fn(EventFade) -> EventFade) -> bool {
+        let Some(clip) = self.clip_by_key(key) else {
+            return false;
+        };
+        let (content_id, window) = (clip.content_id, clip.content_window());
+        let Some(content) = self.clip_contents.get(&content_id) else {
+            return false;
+        };
+        if let ClipContent::Text(_) = content {
+            return self.clip_by_key_mut(key).is_some_and(|clip| {
                 let next = ClipFade::of(&f(clip.window_fade()));
                 std::mem::replace(&mut clip.fade, next) != next
-            }),
-            Some(ClipContent::Midi(_) | ClipContent::Automation(_)) | None => false,
+            });
         }
+        let edits = on_timed_events!(content, c => FadeEdit::plan(&c.events, window, targets, f), _ => Vec::new());
+        if edits.is_empty() {
+            return false;
+        }
+        let cut: Vec<(f64, f64)> =
+            edits.iter().flat_map(|e| [(e.before.0, e.after.0), (e.after.1, e.before.1)]).filter(|(a, b)| a < b).collect();
+        // 同じ中身を同じ窓で見ているクリップには、これまでどおり一緒に効く。
+        let content_id = self.own_content_before_change(content_id, &cut, |_, c| c.content_window() == window);
+        if let Some(content) = self.clip_contents.get_mut(&content_id) {
+            on_timed_events!(content, c => edits.iter().for_each(|e| e.apply(&mut c.events)), _ => {});
+        }
+        true
     }
 }
 
@@ -287,7 +370,7 @@ impl Song {
             return false;
         }
         // クリップの上の content を切る口は 1 本 (audio は take が片に継がれるので、記録の写しは何もしない)。
-        self.split_clip_content_at(key, &[edge]);
+        self.cut_clip_contents(&[(key, vec![edge])]);
         true
     }
 

@@ -113,12 +113,8 @@ pub fn group_active_transform(
         // そこに当該 GroupTransform 変調を正規化領域で合成 (lane 無しでも)。
         // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は
         // song 拍で `lane.clips`、ランチャー行はセル 1 つ、停止中は既定値)。
-        let base = match group_track.automation_lanes.iter().find(
-            |l| matches!(l.target, AutomationTarget::GroupTransform(p) if p == param),
-        ) {
-            Some(lane) => rows.lane_value(group_track.id, lane, song),
-            None => f64::from(fallback),
-        };
+        let lane = group_track.automation_lanes.iter().find(|l| l.target == target);
+        let base = rows.param_value(group_track.id, lane, song, f64::from(fallback));
         common::automation::apply_modulation_with_plane(
             &target,
             base,

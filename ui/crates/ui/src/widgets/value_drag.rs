@@ -184,9 +184,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let grabbed = pointer.primary_just_pressed && pointer.pos.is_some()
             && spec.grabs
             && !self.pointer_blocked_by_modal_popup();
-        // 生の pointer で見る (他の窓や modal の下では `self.pointer` が隠れる)。
-        let raw = self.pointer_raw;
-        let button_idle = !raw.primary_pressed && !raw.primary_just_pressed && !raw.primary_just_released;
+        let button_idle = self.primary_idle();
         // 値を raw 座標へ写してから delta を足し、 値へ戻す (plateau の中は `default_value` に張り付く)。
         let base_at = |anchor: &DragAnchor, coord: f32| -> f32 {
             let scale = if anchor.ctrl { f64::from(FINE_DRAG_SCALE) } else { 1.0 };
@@ -209,7 +207,6 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let now = self.now;
         let state: &mut ValueDragState = self.widget_state(wid);
 
-        // 描かれていない間に離された (release を見ていない) drag は続けない (`take_drag_in_rect` と同じ)。
         if button_idle {
             state.anchor = None;
         }

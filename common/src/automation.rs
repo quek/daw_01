@@ -16,8 +16,8 @@
 use crate::mod_plane::ModPlaneRef;
 use crate::song_index::CoverIndex;
 use crate::model::{
-    AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationTarget,
-    ClipContent, ContentId, ModParam, ModRouting, ParamRange, Polarity, Song, TrackBuiltinParam,
+    AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint, AutomationTarget,
+    ClipContent, ContentId, ModParam, ModRouting, ParamRange, Polarity, Song, TrackBuiltinParam, Travel,
 };
 use std::collections::HashMap;
 
@@ -55,9 +55,11 @@ pub fn plain_to_norm_ranged(
     target_range(target, plugin_range).to_norm(plain) as f32
 }
 
-/// target の plain 値域と写像の種類。**正規化の唯一の表** — plain ↔ norm の変換、曲線を直線で
-/// 描いてよいか ([`norm_mapping_is_affine`])、逆写像を持つか ([`norm_mapping_is_invertible`]) は
-/// すべてここを引く。`_` を書かない網羅 match (target を足したらここが必ず落ちる)。
+/// 回転の値域 (radian)。両端は同じ向き。
+pub const ROTATION: ParamRange = ParamRange::Linear { lo: -std::f64::consts::PI, hi: std::f64::consts::PI };
+
+/// target の plain 値域と目盛の種類。**正規化の唯一の表** — plain ↔ norm の変換も、オートメーションの点の間の
+/// 補間 ([`evaluate_clip`]) もここを引く。`_` を書かない網羅 match (target を足したらここが必ず落ちる)。
 ///
 /// `plugin_range` は `PluginParam` の実 min/max (daw_gui の `plugin_params` cache が渡す)。
 /// 無ければ (audio engine 経路) `0..=1` の恒等。
@@ -66,13 +68,11 @@ pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>)
     use crate::model::{GroupTransformParam as G, ImageBuiltinParam as I, TextBuiltinParam as X};
     use TrackBuiltinParam as B;
     const UNIT: ParamRange = ParamRange::Linear { lo: 0.0, hi: 1.0 };
-    const GAIN: ParamRange = ParamRange::Linear { lo: 0.0, hi: crate::model::MAX_TRACK_GAIN as f64 };
     const BIPOLAR: ParamRange = ParamRange::Linear { lo: -1.0, hi: 1.0 };
-    const ROTATION: ParamRange = ParamRange::Linear { lo: -std::f64::consts::PI, hi: std::f64::consts::PI };
     match target {
         AutomationTarget::TrackBuiltin(b) => match b {
             // r.md #110: Parallel chain の gain / pan は track volume / pan と同じ値域。
-            B::Volume | B::SendGain { .. } | B::ChainGain { .. } | B::ParallelOutGain { .. } => GAIN,
+            B::Volume | B::SendGain { .. } | B::ChainGain { .. } | B::ParallelOutGain { .. } => ParamRange::Fader,
             B::Pan | B::ChainPan { .. } => BIPOLAR,
             B::Mute => ParamRange::Toggle,
             // r.md #151: Mix は 0 (原音) 〜 1 (エフェクト後)。
@@ -91,11 +91,11 @@ pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>)
         AutomationTarget::MasterLimiter(p) => p.range(),
         // control の表示レンジ (transport.rs SCRUB_STYLE_BPM / SCRUB_STYLE_TSIG_NUM)。
         AutomationTarget::SongTempo => ParamRange::Linear { lo: 1.0, hi: 400.0 },
-        AutomationTarget::SongTimeSigNumerator => ParamRange::Linear { lo: 1.0, hi: 32.0 },
+        AutomationTarget::SongTimeSigNumerator => ParamRange::Whole { lo: 1.0, hi: 32.0 },
         // r.md #130: 半音 (`crate::transpose::TRANSPOSE_MAX_SEMITONES` が幅の SSoT)。
         AutomationTarget::SongTranspose => {
             let max = f64::from(crate::transpose::TRANSPOSE_MAX_SEMITONES);
-            ParamRange::Linear { lo: -max, hi: max }
+            ParamRange::Whole { lo: -max, hi: max }
         }
         AutomationTarget::ImageBuiltin(p) => match p {
             I::Rotation => ROTATION,
@@ -130,12 +130,13 @@ pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>)
             | X::ShadowB
             | X::ShadowA => UNIT,
         },
-        // Group transform (§4.4): ScaleX/ScaleY は 0.1..=10 の log space。X/Y は「アンカー基準
-        // オフセット」で負 / >1 を取りうるが、正規化は画面内 0..1 の範囲でのみ正確。
+        // Group transform (§4.4): ScaleX/ScaleY は 0.1..=10 の log space。X/Y は元の位置からのずれ (画面の幅 / 高さを 1 と
+        // した割合) なので、左右・上下へ同じだけ動ける範囲を取る。
         AutomationTarget::GroupTransform(p) => match p {
             G::Rotation => ROTATION,
             G::ScaleX | G::ScaleY => ParamRange::Log { lo: 0.1, hi: 10.0 },
-            G::X | G::Y | G::AnchorX | G::AnchorY | G::Opacity => UNIT,
+            G::X | G::Y => BIPOLAR,
+            G::AnchorX | G::AnchorY | G::Opacity => UNIT,
         },
         // r.md #89: モジュレーター自身のツマミ。log か恒等かの SSoT は [`mod_param_range`]。
         AutomationTarget::ModSourceParam { param, .. } => {
@@ -206,32 +207,6 @@ pub fn mod_param_plain(param: ModParam, norm: f64) -> f64 {
     }
 }
 
-/// `plain_to_norm_ranged` が **表示窓の内側で affine** (`α·plain + β` の 1 次式) か。
-///
-/// 窓の内側なら「plain で `apply_curve` を評価してから norm へ写す」のと
-/// 「norm 値どうしを直接補間する」のは恒等に一致する (`apply_curve` は a / b に
-/// 対して affine 同変)。 **末尾の `clamp(0.0, 1.0)` は含まない** — 端点が窓の外に
-/// 出ている区間では写像が端で飽和して 1 次でなくなる。 描画側でこの述語を使うときは
-/// 端点が窓の内側であることを別途確かめること
-/// (`daw_gui/src/widgets/arrangement/curve.rs::segment_is_straight_on_screen`)。
-///
-/// 判定は [`target_range`] の `ParamRange::is_affine` (Linear だけ)。log 空間 (周波数 /
-/// ScaleX・Y / log 値域の ModSourceParam)、階段 (Mute / On / 段階式)、OFF 帯は非 affine。
-#[must_use]
-pub fn norm_mapping_is_affine(target: &AutomationTarget) -> bool {
-    target_range(target, None).is_affine()
-}
-
-/// `plain_to_norm_ranged` が **狭義単調 (= 逆写像 `norm_to_plain_ranged` を持つ)** か。
-///
-/// 画面上の点を掴んで値を逆算する直接操作 (r.md #73 の Alt+ドラッグ) は、これが true の lane
-/// でしか成立しない。判定は [`target_range`] の `ParamRange::is_invertible` (平らな帯を持つ
-/// Toggle / Stepped / LogWithOff は false)。
-#[must_use]
-pub fn norm_mapping_is_invertible(target: &AutomationTarget) -> bool {
-    target_range(target, None).is_invertible()
-}
-
 /// Normalized 0..=1 → plain (target's native unit)。`plain_to_norm` の
 /// 逆変換。`Mute` は 0.5 を閾値に 0.0 / 1.0 へ snap。
 pub fn norm_to_plain(target: &AutomationTarget, norm: f32) -> f64 {
@@ -250,133 +225,102 @@ pub fn norm_to_plain_ranged(
     target_range(target, plugin_range).from_norm(f64::from(norm))
 }
 
-/// Evaluate the curve value at `t` (clip-local beats) inside an
-/// `AutomationContent`. Returns the plain-units value (matching the
-/// `AutomationPoint::value` convention).
-///
-/// Behaviour at the edges:
-/// - empty content → `0.0` (caller should fall back to
-///   `lane.default_value`)
-/// - `t` before first point → first point's value (constant clamp)
-/// - `t` after last point → last point's value (constant clamp;
-///   the lane's default_value takes over only outside the clip itself,
-///   not inside the clip after the last point)
-///
-/// The `curve` field of an `AutomationPoint` describes the *incoming*
-/// segment (from the previous point to this one), so the segment
-/// `[points[i-1].time_beat, points[i].time_beat]` uses
-/// `points[i].curve`.
-#[inline]
-pub fn evaluate_clip(content: &AutomationContent, t: f64) -> f64 {
-    let pts = &content.points;
-    if pts.is_empty() {
-        return 0.0;
-    }
-    if pts.len() == 1 || t <= pts[0].time_beat {
-        return pts[0].value;
-    }
-    if t >= pts[pts.len() - 1].time_beat {
-        return pts[pts.len() - 1].value;
-    }
-    // Binary search for the segment containing `t`.
-    // Invariant maintained by `time_beat` sort on insert.
-    let i = pts.partition_point(|p| p.time_beat <= t);
-    // i is the index of the first point with time_beat > t, so the
-    // segment is `pts[i-1] -> pts[i]`. Both i-1 and i are in range
-    // because the early-return above ruled out the endpoint cases.
-    debug_assert!(i >= 1 && i < pts.len());
-    let prev = &pts[i - 1];
-    let next = &pts[i];
-    let span = next.time_beat - prev.time_beat;
-    if span <= 0.0 {
-        return next.value;
-    }
-    let u = ((t - prev.time_beat) / span).clamp(0.0, 1.0);
-    apply_curve(prev.value, next.value, u, next.curve)
+/// 線の 1 区間: 点と点の間、または最初の点より手前・最後の点より後ろの平らな所。
+#[derive(Debug, Clone, Copy)]
+struct Segment {
+    /// この区間が続く拍 (中身の拍。始まりを含み、終わりを含まない)。
+    start: f64,
+    end: f64,
+    travel: Travel,
+    curve: AutomationCurve,
 }
 
-/// Apply `curve` to interpolate from `a` to `b` with parameter
-/// `u ∈ [0, 1]`. The curve attribute lives on the *incoming* point so
-/// the caller passes `next.curve`.
+impl Segment {
+    /// 中身の拍 `t` がある区間。点が無ければ `None`。区間の形は、入る側 (後ろ) の点が持つ。
+    fn find(content: &AutomationContent, range: ParamRange, t: f64) -> Option<Self> {
+        // 同じ拍に並んだ点 (縦の段) は、その拍で全部過ぎている。
+        let after = content.points.partition_point(|p| p.time_beat <= t);
+        let prev = after.checked_sub(1).and_then(|i| content.points.get(i));
+        let next = content.points.get(after);
+        let (from, to) = (prev.or(next)?, next.or(prev)?);
+        Some(Self {
+            start: prev.map_or(f64::NEG_INFINITY, |p| p.time_beat),
+            end: next.map_or(f64::INFINITY, |p| p.time_beat),
+            travel: range.travel(from.value, to.value),
+            curve: to.curve,
+        })
+    }
+
+    #[inline]
+    fn covers(&self, t: f64) -> bool {
+        self.start <= t && t < self.end
+    }
+
+    #[inline]
+    fn value(&self, t: f64) -> f64 {
+        // 平らな所は、始まりか終わりが無限に遠いことがある。
+        let u = if self.travel.is_flat() { 0.0 } else { (t - self.start) / (self.end - self.start) };
+        self.travel.at(self.curve.shape(u))
+    }
+}
+
+/// `content` の線の、拍 `t` (中身の拍) での値 (plain)。点が無ければ `0.0` (呼ぶ側がレーンの既定値を使う)。
 ///
-/// `Bezier { tension }` 数式 (SSoT、 gui_01 widget もこれをミラー):
-///
-/// 2D cubic Bezier。 制御点 4 つの x 座標は固定 (`c1x = 1/3`, `c2x = 2/3`)、
-/// y 座標を `tension` で対角線から hold 方向へ離す。
-///
-/// ```text
-///   diag1 = a + (b - a) * (1/3)
-///   diag2 = a + (b - a) * (2/3)
-///   tension >= 0 (S 字):  c1y = lerp(diag1, a, tension), c2y = lerp(diag2, b, tension)
-///   tension <  0 (反転): c1y = lerp(diag1, b, |tension|), c2y = lerp(diag2, a, |tension|)
-/// ```
-///
-/// `tension = 0.0` で制御点 4 つが対角線上に乗り、 Bezier は直線 (=
-/// `Linear` と一致)。 `tension = +1.0` で制御点 y が end y で hold される
-/// 滑らかな S 字。 `tension = -1.0` で制御点 y が反対 end で hold される
-/// inverse S 字 (overshoot 系)。
-///
-/// 制御点 x が (1/3, 2/3) 固定なので Bernstein 基底で打ち消し合って
-/// `x(t) = t` に縮退、 時間軸 `u` から Bezier parameter `t` は `t = u`
-/// で即決定 (Newton iter 不要)。 RT 安全 (O(1) operations、 heap alloc
-/// / I/O なし)。 詳細は `eval_bezier` の docstring。
-///
-/// **この関数が曲線の形の唯一の実装** (r.md #73)。 再生 (daw_audio) も
-/// arrangement widget の描画も hit-test も逆算も、全部ここを呼ぶ。
-/// 画面座標で式を書き直さないこと — 「評価と描画は一致しているのに
-/// ハンドルの向きだけ逆」 という #73 の不具合はそれが原因だった。
-///
-/// `a` / `b` に対して **affine 同変**: 任意の 1 次写像 φ について
-/// `apply_curve(φ(a), φ(b), u, c) == φ(apply_curve(a, b, u, c))`。
-/// ただし `plain_to_norm_ranged` は末尾で `clamp(0, 1)` するので、
-/// **端点が表示窓の外にある区間では norm 空間の補間と一致しない**
-/// (plain 側が真、 norm 側は飽和した嘘)。
+/// 点の間は、対象の目盛 `range` ([`target_range`]。画面の縦と同じ) の上で、`curve` の形
+/// ([`AutomationCurve::shape`]) のとおりに進む。描画 (`daw_gui` の `widgets/arrangement/curve.rs`) も同じ 2 つを
+/// 呼ぶので、画面の線がそのまま鳴る。最初の点より手前と最後の点より後ろは、その点の値のまま続く (レーンの既定値に戻るのは
+/// クリップの外だけ)。
 #[inline]
-pub fn apply_curve(a: f64, b: f64, u: f64, curve: AutomationCurve) -> f64 {
-    let u = u.clamp(0.0, 1.0);
-    match curve {
-        AutomationCurve::Hold => a, // step jump happens at u = 1.0 (handled by next segment)
-        AutomationCurve::Linear => a + (b - a) * u,
-        AutomationCurve::Bezier { tension } => eval_bezier(a, b, u, f64::from(tension)),
-        AutomationCurve::Exponential { bend } => {
-            // value = a + (b - a) * u^k, where k = 2^bend.
-            //   bend == 0 → k=1 (linear)
-            //   bend == +1 → k=2 (quadratic ease-in)
-            //   bend == -1 → k=0.5 (sqrt ease-out)
-            let k = 2f64.powf(f64::from(bend));
-            a + (b - a) * u.powf(k)
+pub fn evaluate_clip(content: &AutomationContent, range: ParamRange, t: f64) -> f64 {
+    Segment::find(content, range, t).map_or(0.0, |s| s.value(t))
+}
+
+/// 線の `beat` の所に点を 1 つ足し、その index を返す (同じ拍に点があれば、その後ろ)。線は動かない。
+///
+/// 弧の一部は弧なので、曲がりを幅で分ければ済む。S 字の一部は S 字では表せないので、真ん中にも点を足して弧 2 つに
+/// 分けておく。
+pub fn add_point_on_line(content: &mut AutomationContent, range: ParamRange, beat: f64) -> usize {
+    let at = content.points.partition_point(|p| p.time_beat <= beat);
+    let value = evaluate_clip(content, range, beat);
+    let mut curve = AutomationCurve::Linear;
+    if let Some([prev, next]) = at.checked_sub(1).and_then(|before| content.points.get_mut(before..=at)) {
+        let span = next.time_beat - prev.time_beat;
+        let u = (beat - prev.time_beat) / span;
+        if u > 0.0 && matches!(next.curve, AutomationCurve::SCurve { .. }) && (u - 0.5).abs() > 1e-9 {
+            let time_beat = prev.time_beat + span * 0.5;
+            let value = range.between(prev.value, next.value, 0.5);
+            let curve;
+            (curve, next.curve) = next.curve.split(0.5);
+            let id = content.alloc_point_id();
+            content.points.insert(at, AutomationPoint { id, time_beat, value, curve });
+            return add_point_on_line(content, range, beat);
+        }
+        if u > 0.0 {
+            (curve, next.curve) = next.curve.split(u);
         }
     }
+    let id = content.alloc_point_id();
+    content.points.insert(at, AutomationPoint { id, time_beat: beat, value, curve });
+    at
 }
 
-/// Bezier curve 評価 (`apply_curve` 内で SSoT)。
-///
-/// 制御点 x = (1/3, 2/3) 固定なので、 Bernstein 基底で打ち消し合って
-/// **`x(t) = t` に縮退**する (gui_01 #033 reply で指摘された数学的観察):
-///
-/// ```text
-///   x(t) = (1-t)^3 * 0 + 3(1-t)^2*t * (1/3) + 3(1-t)*t^2 * (2/3) + t^3 * 1
-///        = (1-t)^2 * t + 2(1-t) * t^2 + t^3
-///        = t * ((1-t) + t)^2
-///        = t
-/// ```
-///
-/// よって時間軸 `u` から Bezier parameter `t` への逆算は不要 (`t = u`)。
-/// y のみ 4 制御点 Bernstein 形で評価。 RT 安全 (O(1) operations、 ヒープ
-/// alloc / I/O なし)。
-#[inline]
-fn eval_bezier(a: f64, b: f64, u: f64, tension: f64) -> f64 {
-    // tension で制御点 y を対角線 (linear) と end-hold の間で blend。
-    let diag1 = a + (b - a) * (1.0 / 3.0);
-    let diag2 = a + (b - a) * (2.0 / 3.0);
-    let mix = tension.abs().min(1.0);
-    let (target1, target2) = if tension >= 0.0 { (a, b) } else { (b, a) };
-    let c1y = diag1 * (1.0 - mix) + target1 * mix;
-    let c2y = diag2 * (1.0 - mix) + target2 * mix;
-    // x(t) = t に縮退するので t = u をそのまま使う (Newton iter 不要)。
-    let t = u;
-    let omt = 1.0 - t;
-    omt.powi(3) * a + 3.0 * omt.powi(2) * t * c1y + 3.0 * omt * t.powi(2) * c2y + t.powi(3) * b
+/// content の拍 `from`..`to` で聞こえる線だけを、両端に点を置いた点列にする (拍は `from` から数える)。中身が空なら空。
+#[must_use]
+pub fn curve_in_window(content: &AutomationContent, range: ParamRange, from: f64, to: f64) -> Vec<AutomationPoint> {
+    if content.points.is_empty() {
+        return Vec::new();
+    }
+    let mut cut = content.clone();
+    for edge in [from, to] {
+        if !cut.points.iter().any(|p| p.time_beat == edge) {
+            add_point_on_line(&mut cut, range, edge);
+        }
+    }
+    // 同じ拍に点が並ぶ所 (縦の段) では、`from` は段の後、`to` は段の前の値。
+    let first = cut.points.partition_point(|p| p.time_beat <= from) - 1;
+    let last = cut.points.partition_point(|p| p.time_beat < to);
+    let points = cut.points.get(first..=last).unwrap_or_default();
+    points.iter().map(|p| AutomationPoint { time_beat: p.time_beat - from, ..p.clone() }).collect()
 }
 
 /// Resolve `lane` at `song_beat` (song timeline). Walks the lane's
@@ -409,39 +353,52 @@ pub fn lane_value_over(
     clip_contents: &HashMap<ContentId, ClipContent>,
     beat: f64,
 ) -> f64 {
-    if !lane.enabled {
-        return lane.default_value;
-    }
     lane_value_in_clip(lane, clip_covering(clips, beat), clip_contents, beat)
 }
 
-/// [`lane_value_over`] の **`beat` を覆う clip を引き済み**の形 (値の決め方の本体)。RT は lane の clip 索引
-/// ([`crate::song_index::LaneView::arrangement_clip`]) で引いた clip を渡し、clip 列を毎サンプル舐めない。
+/// [`lane_value_over`] の **`beat` を覆う clip を引き済み**の形。RT は lane の clip 索引
+/// ([`crate::song_index::LaneView::arrangement_clip`]) で引いた clip を渡し、clip 列を舐めない。
 pub fn lane_value_in_clip(
     lane: &AutomationLane,
     clip: Option<&AutomationClip>,
     clip_contents: &HashMap<ContentId, ClipContent>,
     beat: f64,
 ) -> f64 {
-    if !lane.enabled {
-        return lane.default_value;
+    LaneReader::new(lane, clip_contents).value(clip, beat)
+}
+
+/// 1 本のレーンの値を続けて引く読み口 (値の決め方の本体)。中身と区間は、`beat` がそこを出るまで引き直さないので、音量の
+/// ように 1 サンプルずつ引いても軽い。確保なし。
+#[derive(Debug, Clone)]
+pub struct LaneReader<'a> {
+    lane: &'a AutomationLane,
+    clip_contents: &'a HashMap<ContentId, ClipContent>,
+    held: Option<(ContentId, Segment)>,
+}
+
+impl<'a> LaneReader<'a> {
+    #[must_use]
+    pub fn new(lane: &'a AutomationLane, clip_contents: &'a HashMap<ContentId, ClipContent>) -> Self {
+        Self { lane, clip_contents, held: None }
     }
-    let Some(clip) = clip else {
-        return lane.default_value;
-    };
-    let Some(content) = clip_contents.get(&clip.content_id) else {
-        return lane.default_value;
-    };
-    let ClipContent::Automation(auto) = content else {
-        return lane.default_value;
-    };
-    if auto.points.is_empty() {
-        return lane.default_value;
+
+    /// `beat` を覆う `clip` の線の値。クリップの外・点の無い中身・無効なレーンは、レーンの既定値。
+    pub fn value(&mut self, clip: Option<&AutomationClip>, beat: f64) -> f64 {
+        let Some(clip) = clip.filter(|_| self.lane.enabled) else {
+            return self.lane.default_value;
+        };
+        // r.md #44: curve 上の位置は clip 開始ではなく **content 原点** 基準
+        // (左端 trim した clip は窓の分だけ curve の先を見せる)。
+        let t = clip.song_to_content_beat(beat);
+        if !matches!(&self.held, Some((id, s)) if *id == clip.content_id && s.covers(t)) {
+            self.held = match self.clip_contents.get(&clip.content_id) {
+                Some(ClipContent::Automation(auto)) => Segment::find(auto, target_range(&self.lane.target, None), t),
+                _ => None,
+            }
+            .map(|s| (clip.content_id, s));
+        }
+        self.held.as_ref().map_or(self.lane.default_value, |(_, s)| s.value(t))
     }
-    // r.md #44: curve 上の位置は clip 開始ではなく **content 原点** 基準
-    // (左端 trim した clip は窓の分だけ curve の先を見せる)。
-    let local = clip.song_to_content_beat(beat);
-    evaluate_clip(auto, local)
 }
 
 /// `docs/plan_modulation_routing_redesign.md` §3: the summed **normalized**
@@ -454,8 +411,8 @@ pub fn lane_value_in_clip(
 ///          Unipolar => depth*s,  Bipolar => depth*(2s - 1)
 /// ```
 ///
-/// Composition happens in the normalized domain so a given `depth` means the
-/// same fraction of range across heterogeneous targets (volume `0..2`, rotation
+/// The offset is a fraction of the target's range, so a given `depth` means the
+/// same fraction across heterogeneous targets (volume `0..2`, rotation
 /// `-π..π`, image x `0..1`). `scalar` resolves a `ModRouting::source_id` to its
 /// latest value — 実体は [`crate::mod_plane::ModPlane`] (live は engine が publish
 /// した面、書き出しは焼いた sidecar)。Returns `0.0` when no routing matches.
@@ -515,12 +472,8 @@ pub fn modulation_offset_norm_over<'r>(
 
 /// `docs/plan_modulation_routing_redesign.md` §3.1: the **effective plain-units
 /// value** of a non-plugin `target` = `base` (the model value or automation
-/// curve value) with `modulation_offset_norm` added in the normalized domain:
-///
-/// ```text
-/// norm_eff  = clamp(plain_to_norm(target, base) + offset, 0..1)
-/// plain_eff = norm_to_plain(target, norm_eff)
-/// ```
+/// curve value) moved by `modulation_offset_norm` ([`ParamRange::modulated`]:
+/// on the target's own scale, except volume, which moves in amplitude).
 ///
 /// With no matching routing this returns `base` unchanged (no normalize
 /// round-trip), so unmodulated params are bit-for-bit unaffected. Used for
@@ -564,13 +517,8 @@ where
     if routings.clone().next().is_none() {
         return base;
     }
-    offset_plain(target, base, modulation_offset_norm_over(routings, scalar, depth), None)
-}
-
-/// plain 値 `base` に正規化領域のずれ `offset` を足した plain 値。
-fn offset_plain(target: &AutomationTarget, base: f64, offset: f32, plugin_range: Option<(f64, f64)>) -> f64 {
-    let norm_eff = (plain_to_norm_ranged(target, base, plugin_range) + offset).clamp(0.0, 1.0);
-    norm_to_plain_ranged(target, norm_eff, plugin_range)
+    let offset = modulation_offset_norm_over(routings, scalar, depth);
+    target_range(target, None).modulated(base, f64::from(offset))
 }
 
 /// `target` に掛かっている変調を足した今の値 (画面の「今の値」)。`target` を指す有効な routing が無ければ `None`。
@@ -587,7 +535,7 @@ pub fn modulated_value_with_plane(
         let offset = modulation_offset_norm_with(target, routings, |id| plane.scalar_opt(id), |r| {
             plane.depth(r.id).unwrap_or(r.depth)
         });
-        offset_plain(target, base, offset, plugin_range)
+        target_range(target, plugin_range).modulated(base, f64::from(offset))
     })
 }
 
@@ -609,76 +557,6 @@ pub fn apply_modulation_with_plane(
     apply_modulation_with(target, base, routings, |source_id| plane.scalar_opt(source_id), |r| {
         plane.depth(r.id).unwrap_or(r.depth)
     })
-}
-
-/// Phase 4 Step D (`docs/plan_automation.md` §6): recording 中の point 列に
-/// 新しい `(time_beat, plain_value, Linear)` を online で挿入し、 直前の
-/// point が collinear (= prev_prev → new_point の直線上にある) なら削除する
-/// helper。 RDP 風の単純化を 1 ステップずつ実行する形で、 「knob を一定
-/// 方向に滑らかに動かす」 と dense な 1/64 beat 刻みの点列が「始点 + 終点
-/// + 変曲点」 だけに収束する。
-///
-/// 戻り値: `(insert_at, removed_prev)`
-/// - `insert_at`: new_point を挿入した位置 (`points[insert_at] == new`)
-/// - `removed_prev`: collinear で prev が削除されたかどうか
-///
-/// 不変条件: 呼び出し前後で `points` は `time_beat` 昇順を保つ。 新規 point
-/// は `partition_point(|p| p.time_beat <= time_beat)` 位置に挿入される (=
-/// 同時刻 point が複数ある場合は **末尾** に追加)。
-///
-/// `epsilon` は plain 単位 (= target の native スケール) の許容誤差。 例:
-/// Volume 範囲 0..=2 なら 0.005 で 0.25% 程度、 Pan 範囲 -1..=1 でも同程度。
-///
-/// `points.len() < 2` (= 始点 or 1 点のみ) のときは collinear 判定する prev が
-/// 取れないので thinning なしで insert のみ。 `dt_full` が 0 (= prev_prev と
-/// new_point が同時刻) のときも安全側で thinning skip (= divide by 0 回避)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ThinInsertResult {
-    pub insert_at: usize,
-    pub removed_prev: bool,
-}
-
-/// r.md #73: **点を作る唯一の共有経路なので、ここで安定 id を採番する。**
-/// 旧実装は `id: 0` (未採番 sentinel) を挿していた。 v29 の id はセッション中に
-/// 採番されず、保存 → 再読込の `Song::ensure_ids` まで 0 のままだったので、
-/// 「オートメーション録音した点は全部 id 0」 という状態が実在した
-/// (`daw_gui/src/handler/tick.rs::insert_recording_point` が唯一の caller)。
-/// #73 の曲線編集は point を安定 id で指すため、この穴があると別の点が曲がる。
-///
-/// `&mut AutomationContent` を取るのは `alloc_point_id()` を呼ぶため
-/// (呼び出し側で後付けする形にすると次の caller が忘れる)。
-pub fn thin_collinear_and_insert(
-    content: &mut AutomationContent,
-    time_beat: f64,
-    plain_value: f64,
-    epsilon: f64,
-) -> ThinInsertResult {
-    let id = content.alloc_point_id();
-    let points = &mut content.points;
-    let mut insert_at = points.partition_point(|p| p.time_beat <= time_beat);
-    let mut removed_prev = false;
-    if insert_at >= 2 {
-        let prev = &points[insert_at - 1];
-        let prev_prev = &points[insert_at - 2];
-        let dt_full = time_beat - prev_prev.time_beat;
-        if dt_full > f64::EPSILON {
-            let alpha = (prev.time_beat - prev_prev.time_beat) / dt_full;
-            let interp_y = prev_prev.value + (plain_value - prev_prev.value) * alpha;
-            if (prev.value - interp_y).abs() < epsilon {
-                points.remove(insert_at - 1);
-                insert_at -= 1;
-                removed_prev = true;
-            }
-        }
-    }
-    let new_point = crate::model::AutomationPoint {
-        id,
-        time_beat,
-        value: plain_value,
-        curve: crate::model::AutomationCurve::Linear,
-    };
-    points.insert(insert_at, new_point);
-    ThinInsertResult { insert_at, removed_prev }
 }
 
 /// Phase 5 Step 5.2 (`docs/plan_automation.md` §10): evaluate the song-level
@@ -827,11 +705,7 @@ pub fn samples_to_beats(song: &Song, sample_rate: u32, target_sample: u64) -> f6
 /// Returns the *first* match — overlapping clips on the same lane are
 /// not expected in practice but are tolerated.
 pub(crate) fn clip_covering(clips: &[AutomationClip], song_beat: f64) -> Option<&AutomationClip> {
-    clips.iter().find(|c| {
-        c.length_beats > 0.0
-            && song_beat >= c.start_beat
-            && song_beat < c.start_beat + c.length_beats
-    })
+    clips.iter().find(|c| c.covers(song_beat))
 }
 
 #[cfg(test)]
@@ -841,6 +715,9 @@ mod tests {
         AutomationContent, AutomationCurve, AutomationLane, AutomationPoint,
         AutomationTarget, TrackBuiltinParam,
     };
+
+    /// 目盛が 0..=1 の等間隔の対象 (不透明度など)。
+    const UNIT: ParamRange = ParamRange::Linear { lo: 0.0, hi: 1.0 };
 
     fn pt(t: f64, v: f64, curve: AutomationCurve) -> AutomationPoint {
         AutomationPoint {
@@ -874,8 +751,8 @@ mod tests {
     #[test]
     fn empty_content_returns_zero() {
         let c = AutomationContent::default();
-        assert_eq!(evaluate_clip(&c, 0.0), 0.0);
-        assert_eq!(evaluate_clip(&c, 5.0), 0.0);
+        assert_eq!(evaluate_clip(&c, UNIT, 0.0), 0.0);
+        assert_eq!(evaluate_clip(&c, UNIT, 5.0), 0.0);
     }
 
     #[test]
@@ -884,9 +761,9 @@ mod tests {
             next_point_id: 0,
             points: vec![pt(2.0, 0.42, AutomationCurve::Linear)],
         };
-        assert_eq!(evaluate_clip(&c, 0.0), 0.42);
-        assert_eq!(evaluate_clip(&c, 2.0), 0.42);
-        assert_eq!(evaluate_clip(&c, 100.0), 0.42);
+        assert_eq!(evaluate_clip(&c, UNIT, 0.0), 0.42);
+        assert_eq!(evaluate_clip(&c, UNIT, 2.0), 0.42);
+        assert_eq!(evaluate_clip(&c, UNIT, 100.0), 0.42);
     }
 
     #[test]
@@ -898,8 +775,8 @@ mod tests {
                 pt(4.0, 1.0, AutomationCurve::Linear),
             ],
         };
-        assert!((evaluate_clip(&c, 2.0) - 0.5).abs() < 1e-9);
-        assert!((evaluate_clip(&c, 1.0) - 0.25).abs() < 1e-9);
+        assert!((evaluate_clip(&c, UNIT, 2.0) - 0.5).abs() < 1e-9);
+        assert!((evaluate_clip(&c, UNIT, 1.0) - 0.25).abs() < 1e-9);
     }
 
     #[test]
@@ -926,11 +803,17 @@ mod tests {
     #[test]
     fn group_transform_identity_and_rotation_norm() {
         use crate::model::GroupTransformParam as G;
-        // 位置 / アンカー / Opacity は 0..=1 恒等。
-        for param in [G::X, G::Y, G::AnchorX, G::AnchorY, G::Opacity] {
+        // アンカー / Opacity は 0..=1 恒等。位置は -1..=1 (0 = 動かさない = 真ん中)。
+        for param in [G::AnchorX, G::AnchorY, G::Opacity] {
             let target = AutomationTarget::GroupTransform(param);
             assert!((f64::from(plain_to_norm(&target, 0.3)) - 0.3).abs() < 1e-5);
             assert!((norm_to_plain(&target, 0.3) - 0.3).abs() < 1e-5);
+        }
+        for param in [G::X, G::Y] {
+            let target = AutomationTarget::GroupTransform(param);
+            for (plain, norm) in [(-1.0, 0.0), (0.0, 0.5), (0.3, 0.65), (1.0, 1.0)] {
+                assert!((f64::from(plain_to_norm(&target, plain)) - norm).abs() < 1e-6, "{plain}");
+            }
         }
         // Rotation は Pan idiom: 0 rad → norm 0.5、round-trip 厳密。
         let rot = AutomationTarget::GroupTransform(G::Rotation);
@@ -964,10 +847,10 @@ mod tests {
         // degenerate range (min == max) は無視して placeholder へ (0 除算回避)。
         let degen = Some((1.0, 1.0));
         assert!((f64::from(plain_to_norm_ranged(&target, 0.3, degen)) - 0.3).abs() < 1e-6);
-        // 非 PluginParam target は range を無視 (Volume は /2 のまま) = 完全回帰。
+        // 非 PluginParam target は range を無視する (音量はフェーダーの目盛のまま)。
         let vol = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
-        assert!((f64::from(plain_to_norm_ranged(&vol, 1.0, Some((0.0, 100.0)))) - 0.5).abs() < 1e-6);
-        assert!((norm_to_plain_ranged(&vol, 0.5, Some((0.0, 100.0))) - 1.0).abs() < 1e-9);
+        assert!((f64::from(plain_to_norm_ranged(&vol, 1.0, Some((0.0, 100.0)))) - 0.89).abs() < 1e-6);
+        assert!((norm_to_plain_ranged(&vol, 0.79, Some((0.0, 100.0))) - 0.5012).abs() < 1e-3, "-6 dB");
     }
 
     #[test]
@@ -1023,8 +906,8 @@ mod tests {
                 pt(4.0, 1.0, AutomationCurve::Linear),
             ],
         };
-        assert!((evaluate_clip(&c, 0.0) - 0.5).abs() < 1e-9);
-        assert!((evaluate_clip(&c, 1.99) - 0.5).abs() < 1e-9);
+        assert!((evaluate_clip(&c, UNIT, 0.0) - 0.5).abs() < 1e-9);
+        assert!((evaluate_clip(&c, UNIT, 1.99) - 0.5).abs() < 1e-9);
     }
 
     #[test]
@@ -1036,8 +919,8 @@ mod tests {
                 pt(4.0, 1.0, AutomationCurve::Linear),
             ],
         };
-        assert!((evaluate_clip(&c, 4.0) - 1.0).abs() < 1e-9);
-        assert!((evaluate_clip(&c, 100.0) - 1.0).abs() < 1e-9);
+        assert!((evaluate_clip(&c, UNIT, 4.0) - 1.0).abs() < 1e-9);
+        assert!((evaluate_clip(&c, UNIT, 100.0) - 1.0).abs() < 1e-9);
     }
 
     #[test]
@@ -1052,128 +935,86 @@ mod tests {
                 pt(4.0, 0.8, AutomationCurve::Hold),
             ],
         };
-        assert!((evaluate_clip(&c, 1.0) - 0.2).abs() < 1e-9);
-        assert!((evaluate_clip(&c, 3.99) - 0.2).abs() < 1e-9);
+        assert!((evaluate_clip(&c, UNIT, 1.0) - 0.2).abs() < 1e-9);
+        assert!((evaluate_clip(&c, UNIT, 3.99) - 0.2).abs() < 1e-9);
         // At and past t == 4.0 we clamp to the last point's value.
-        assert!((evaluate_clip(&c, 4.0) - 0.8).abs() < 1e-9);
+        assert!((evaluate_clip(&c, UNIT, 4.0) - 0.8).abs() < 1e-9);
     }
 
+    /// 2 点の間は、形の割合だけ **対象の目盛の上で** 進む。周波数なら 1 拍に同じオクターブ数ずつ動く。
     #[test]
-    fn bezier_tension_zero_is_exactly_linear() {
-        // tension=0 で制御点 4 つが対角線上に乗り、 Bezier は直線になる
-        // (SSoT: `apply_curve` Bezier コメント参照)。 数 sample 取って
-        // linear と一致を確認。
-        let c = AutomationContent {
-            next_point_id: 0,
-            points: vec![
-                pt(0.0, 0.0, AutomationCurve::Linear),
-                pt(4.0, 1.0, AutomationCurve::Bezier { tension: 0.0 }),
-            ],
+    fn values_move_along_the_scale_of_the_target() {
+        let at = |range: ParamRange, (a, b): (f64, f64), curve, beat: f64| {
+            let c = AutomationContent { next_point_id: 0, points: vec![pt(0.0, a, AutomationCurve::Linear), pt(4.0, b, curve)] };
+            evaluate_clip(&c, range, beat)
         };
-        for k in 0..=8 {
-            let t = (k as f64) / 8.0 * 4.0;
-            let expected = t / 4.0;
-            let got = evaluate_clip(&c, t);
-            assert!(
-                (got - expected).abs() < 1e-6,
-                "t={t} expected linear {expected}, got {got}"
-            );
+        let freq = ParamRange::Log { lo: 20.0, hi: 20_000.0 };
+        for (beat, hz) in [(0.0, 100.0), (1.0, 200.0), (2.0, 400.0), (3.0, 800.0), (4.0, 1600.0)] {
+            assert!((at(freq, (100.0, 1600.0), AutomationCurve::Linear, beat) - hz).abs() < 1e-9, "{beat} 拍");
+            assert!((at(freq, (1600.0, 100.0), AutomationCurve::Linear, 4.0 - beat) - hz).abs() < 1e-9, "下り {beat} 拍");
         }
+        // OFF (0) からは、目盛の左端の帯を抜けてから上がる。
+        let with_off = ParamRange::LogWithOff { lo: 20.0, hi: 2_000.0 };
+        assert_eq!(at(with_off, (0.0, 2_000.0), AutomationCurve::Linear, 0.04), 0.0);
+        assert!((at(with_off, (0.0, 2_000.0), AutomationCurve::Linear, 2.0) - with_off.from_norm(0.5)).abs() < 1e-9);
+        assert!((at(ParamRange::Quadratic { hi: 5.0 }, (0.0, 5.0), AutomationCurve::Linear, 2.0) - 1.25).abs() < 1e-12);
+        // 目盛の外の値 (画面の外に置いた字幕) も、丸めずにつなぐ。
+        assert_eq!(at(UNIT, (-1.0, 3.0), AutomationCurve::Linear, 2.0), 1.0);
+        // 曲げた区間は、上りでも下りでも同じ高さの割合を通る。
+        let bent = AutomationCurve::Arc { bend: 3.0 };
+        let w = crate::curve::arc(0.25, 3.0);
+        assert!((at(UNIT, (0.2, 0.8), bent, 1.0) - (0.2 + 0.6 * w)).abs() < 1e-12);
+        assert!((at(freq, (1600.0, 100.0), bent, 1.0) - 1600.0 * 0.0625f64.powf(w)).abs() < 1e-9);
+        assert!((at(UNIT, (0.0, 1.0), AutomationCurve::SCurve { bend: 5.0 }, 2.0) - 0.5).abs() < 1e-12);
     }
 
+    /// 曲がった線の上に点を足しても、線の途中で切り出しても、鳴る値は変わらない。足した点を消せば、元の 1 区間に戻る。
     #[test]
-    fn bezier_endpoints_exact_for_all_tensions() {
-        for tension in [-1.0, -0.5, 0.0, 0.5, 1.0] {
-            let c = AutomationContent {
-                next_point_id: 0,
-                points: vec![
-                    pt(0.0, 0.0, AutomationCurve::Linear),
-                    pt(4.0, 1.0, AutomationCurve::Bezier { tension }),
-                ],
-            };
-            assert!(
-                (evaluate_clip(&c, 0.0) - 0.0).abs() < 1e-9,
-                "tension={tension} start"
-            );
-            assert!(
-                (evaluate_clip(&c, 4.0) - 1.0).abs() < 1e-9,
-                "tension={tension} end"
-            );
+    fn cutting_a_curved_segment_keeps_its_shape() {
+        let freq = ParamRange::Log { lo: 20.0, hi: 20_000.0 };
+        let shapes = [
+            AutomationCurve::Hold,
+            AutomationCurve::Linear,
+            AutomationCurve::Arc { bend: 4.0 },
+            AutomationCurve::Arc { bend: -30.0 },
+            AutomationCurve::SCurve { bend: 3.0 },
+            AutomationCurve::SCurve { bend: -8.0 },
+        ];
+        for (range, a, b) in [(UNIT, 0.9, 0.1), (freq, 40.0, 15_000.0), (ParamRange::steps(6), 5.0, 0.0)] {
+            for curve in shapes {
+                let whole = AutomationContent {
+                    next_point_id: 3,
+                    points: vec![pt(0.1, a, AutomationCurve::Linear), pt(4.1, b, curve)],
+                };
+                let norm_at = |c: &AutomationContent, beat: f64| range.to_norm(evaluate_clip(c, range, beat));
+                for cut in [0.6, 2.1, 3.2] {
+                    let mut with_point = whole.clone();
+                    let at = add_point_on_line(&mut with_point, range, cut);
+                    assert_eq!(with_point.points[at].time_beat, cut);
+                    let window = curve_in_window(&whole, range, cut, 3.6);
+                    assert_eq!((window[0].time_beat, window[window.len() - 1].time_beat), (0.0, 3.6 - cut));
+                    let window = AutomationContent { next_point_id: 0, points: window };
+                    let mut removed = with_point.clone();
+                    removed.remove_point(at);
+                    // S 字は、真ん中にも点が足されている。
+                    if removed.points.len() > 2 {
+                        removed.remove_point(1);
+                    }
+                    for i in 0..90 {
+                        let beat = f64::from(i) / 20.0;
+                        let want = norm_at(&whole, beat);
+                        for (what, line) in [("割る", &with_point), ("割った点を消す", &removed)] {
+                            let off = (norm_at(line, beat) - want).abs();
+                            assert!(off < 1e-6, "{curve:?} を {cut} 拍で{what}と {beat} 拍で {off} ずれる");
+                        }
+                        if (cut..3.6).contains(&beat) {
+                            let off = (norm_at(&window, beat - cut) - want).abs();
+                            assert!(off < 1e-6, "{curve:?} の {cut} 拍からの窓が {beat} 拍で {off} ずれる");
+                        }
+                    }
+                }
+            }
         }
-    }
-
-    #[test]
-    fn bezier_tension_positive_makes_s_curve() {
-        // tension=+1.0 で制御点 y が end y で hold → S 字。 中点 (u=0.5) は
-        // 対称 ((y=a+b)/2 = 0.5)、 quarter 点 (u=0.25) は linear (0.25) より
-        // **小さい** (= 前半が緩い、 S 字の凹み)、 three-quarter 点 (u=0.75)
-        // は linear (0.75) より **大きい**。
-        let c = AutomationContent {
-            next_point_id: 0,
-            points: vec![
-                pt(0.0, 0.0, AutomationCurve::Linear),
-                pt(4.0, 1.0, AutomationCurve::Bezier { tension: 1.0 }),
-            ],
-        };
-        let mid = evaluate_clip(&c, 2.0);
-        assert!((mid - 0.5).abs() < 1e-6, "midpoint expected 0.5, got {mid}");
-        let q = evaluate_clip(&c, 1.0);
-        assert!(
-            q < 0.25 - 1e-3,
-            "quarter expected < 0.25 (concave), got {q}"
-        );
-        let tq = evaluate_clip(&c, 3.0);
-        assert!(
-            tq > 0.75 + 1e-3,
-            "three-quarter expected > 0.75 (convex), got {tq}"
-        );
-    }
-
-    #[test]
-    fn bezier_tension_negative_inverts_s_curve() {
-        // tension=-1.0 で制御点 y が反対 end で hold → inverse S 字。
-        // 中点で対称、 quarter 点は linear より **大きい**、 3/4 点は
-        // linear より **小さい**。
-        let c = AutomationContent {
-            next_point_id: 0,
-            points: vec![
-                pt(0.0, 0.0, AutomationCurve::Linear),
-                pt(4.0, 1.0, AutomationCurve::Bezier { tension: -1.0 }),
-            ],
-        };
-        let mid = evaluate_clip(&c, 2.0);
-        assert!((mid - 0.5).abs() < 1e-6, "midpoint expected 0.5, got {mid}");
-        let q = evaluate_clip(&c, 1.0);
-        assert!(q > 0.25 + 1e-3, "quarter expected > 0.25, got {q}");
-        let tq = evaluate_clip(&c, 3.0);
-        assert!(tq < 0.75 - 1e-3, "three-quarter expected < 0.75, got {tq}");
-    }
-
-    #[test]
-    fn exponential_bend_zero_is_linear() {
-        let c = AutomationContent {
-            next_point_id: 0,
-            points: vec![
-                pt(0.0, 0.0, AutomationCurve::Linear),
-                pt(4.0, 1.0, AutomationCurve::Exponential { bend: 0.0 }),
-            ],
-        };
-        assert!((evaluate_clip(&c, 1.0) - 0.25).abs() < 1e-9);
-        assert!((evaluate_clip(&c, 2.0) - 0.5).abs() < 1e-9);
-        assert!((evaluate_clip(&c, 3.0) - 0.75).abs() < 1e-9);
-    }
-
-    #[test]
-    fn exponential_bend_one_is_quadratic_ease_in() {
-        let c = AutomationContent {
-            next_point_id: 0,
-            points: vec![
-                pt(0.0, 0.0, AutomationCurve::Linear),
-                pt(4.0, 1.0, AutomationCurve::Exponential { bend: 1.0 }),
-            ],
-        };
-        // u = 0.5 → 0.5^2 = 0.25
-        assert!((evaluate_clip(&c, 2.0) - 0.25).abs() < 1e-9);
     }
 
     #[test]
@@ -1233,10 +1074,7 @@ mod tests {
                 color: None,
             }],
             next_clip_id: 2,
-            ..AutomationLane::new(
-                AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume),
-                0.0,
-            )
+            ..AutomationLane::new(AutomationTarget::TrackBuiltin(TrackBuiltinParam::Pan), 0.0)
         };
         // At song_beat = 10.0 (= clip-local 2.0) → 0.5.
         assert!((lane_value_at(&lane, &store, 10.0) - 0.5).abs() < 1e-9);
@@ -1270,156 +1108,6 @@ mod tests {
             )
         };
         assert!((lane_value_at(&lane, &store, 1.0) - 0.42).abs() < 1e-9);
-    }
-
-    // ---- Phase 4 Step D: thin_collinear_and_insert tests ----
-
-    /// ε は plain 単位 0.005 (Volume / Pan の Live 規定 0.5% に相当)。
-    const TEST_EPS: f64 = 0.005;
-
-    /// r.md #73: `thin_collinear_and_insert` は `&mut AutomationContent` を取るので、
-    /// テストの fixture もこの形で組む (期待値は 1 つも変えていない — thinning の
-    /// 挙動は signature 変更の前後で同一)。
-    fn content_of(points: Vec<AutomationPoint>) -> AutomationContent {
-        AutomationContent { points, next_point_id: 1 }
-    }
-
-    /// 直線的に valueを上げる drag を sim: 各 tick で linear に増える値を
-    /// 連続 insert すると、 thinning が中間点を削除して 最初と最後だけ残す。
-    #[test]
-    fn thin_linear_drag_collapses_to_endpoints() {
-        let mut c = content_of(vec![pt(0.0, 0.0, AutomationCurve::Linear)]);
-        // beat 0.0 (= start), 0.1, 0.2, ..., 1.0 で y = beat を insert
-        for i in 1..=10 {
-            let t = i as f64 / 10.0;
-            thin_collinear_and_insert(&mut c, t, t, TEST_EPS);
-        }
-        // 始点 (0,0) と直近 insert された点 (1.0, 1.0) の 2 点だけ残るはず。
-        // 中間は collinear なので毎回 prev が削除される。
-        let pts = &c.points;
-        assert_eq!(pts.len(), 2, "expected 2 points after linear thinning, got {pts:?}");
-        assert!((pts[0].time_beat - 0.0).abs() < 1e-9);
-        assert!((pts[0].value - 0.0).abs() < 1e-9);
-        assert!((pts[1].time_beat - 1.0).abs() < 1e-9);
-        assert!((pts[1].value - 1.0).abs() < 1e-9);
-    }
-
-    /// 折り返し drag (= V 字形): 上昇 → 下降 すると変曲点 (peak) が残る。
-    /// 直線部分は thin されるが、 折り返しの瞬間は collinear でないので残る。
-    #[test]
-    fn thin_v_shape_drag_keeps_inflection_point() {
-        let mut c = content_of(vec![pt(0.0, 0.0, AutomationCurve::Linear)]);
-        // 上昇: t=0.1..0.5, y=t (直線で 0→0.5)
-        for i in 1..=5 {
-            let t = i as f64 / 10.0;
-            thin_collinear_and_insert(&mut c, t, t, TEST_EPS);
-        }
-        // 下降: t=0.6..1.0, y = 1.0 - t (peak 0.5 から 0→0.0)
-        for i in 6..=10 {
-            let t = i as f64 / 10.0;
-            let y = 1.0 - t;
-            thin_collinear_and_insert(&mut c, t, y, TEST_EPS);
-        }
-        let pts = &c.points;
-        // 期待: (0,0) + (0.5, 0.5) peak + (1.0, 0.0) の 3 点に収束する想定。
-        // (0,0) と (0.5, 0.5) の間は collinear で thin、 (0.5, 0.5) は折り返し
-        // 直後の (0.6, 0.4) が collinear 検査されると prev_prev=(0,0) と new=
-        // (0.6, 0.4) を結ぶ線上に (0.5, 0.5) は乗らない → 残る。
-        assert!(
-            pts.len() >= 3,
-            "expected at least start + peak + end, got {pts:?}"
-        );
-        // peak が含まれていること (y >= 0.49 の点が 1 つ以上)
-        assert!(
-            pts.iter().any(|p| p.value > 0.49),
-            "peak point ~0.5 not found in {pts:?}"
-        );
-        // 末尾は (1.0, 0.0)
-        let last = pts.last().unwrap();
-        assert!((last.time_beat - 1.0).abs() < 1e-9);
-        assert!(last.value.abs() < 1e-9);
-    }
-
-    /// points.len() < 2 (= 始点のみ) のとき thinning skip、 普通に insert される。
-    #[test]
-    fn thin_skips_when_fewer_than_two_points() {
-        let mut c = content_of(vec![]);
-        let r = thin_collinear_and_insert(&mut c, 0.0, 0.5, TEST_EPS);
-        assert_eq!(c.points.len(), 1);
-        assert!(!r.removed_prev);
-
-        let r2 = thin_collinear_and_insert(&mut c, 0.5, 0.7, TEST_EPS);
-        assert_eq!(c.points.len(), 2);
-        assert!(!r2.removed_prev);
-    }
-
-    /// 同値連続 insert (= knob を動かさず drag): 直線 y=const なので、 中間
-    /// 点は collinear で削除される。 結果 2 点。
-    #[test]
-    fn thin_constant_value_collapses_to_two_points() {
-        let mut c = content_of(vec![]);
-        for i in 0..=10 {
-            let t = i as f64 / 10.0;
-            thin_collinear_and_insert(&mut c, t, 0.7, TEST_EPS);
-        }
-        let pts = &c.points;
-        assert_eq!(pts.len(), 2, "expected 2 endpoints after constant thinning, got {pts:?}");
-        assert!((pts[0].value - 0.7).abs() < 1e-9);
-        assert!((pts[1].value - 0.7).abs() < 1e-9);
-    }
-
-    /// ε 境界: prev の y が補間値 ± ε 外 (= ε より大きく逸脱) なら thin
-    /// されない。 ε ぎりぎり内なら thin される。
-    #[test]
-    fn thin_epsilon_boundary() {
-        // ε = 0.005、 prev=(0.5, 0.502) ← interp は 0.5、 逸脱は 0.002 < ε → thin
-        let mut c_thin = content_of(vec![
-            pt(0.0, 0.0, AutomationCurve::Linear),
-            pt(0.5, 0.502, AutomationCurve::Linear),
-        ]);
-        thin_collinear_and_insert(&mut c_thin, 1.0, 1.0, TEST_EPS);
-        assert_eq!(c_thin.points.len(), 2, "should have removed middle point");
-
-        // ε = 0.005、 prev=(0.5, 0.51) ← interp は 0.5、 逸脱は 0.01 > ε → keep
-        let mut c_keep = content_of(vec![
-            pt(0.0, 0.0, AutomationCurve::Linear),
-            pt(0.5, 0.51, AutomationCurve::Linear),
-        ]);
-        thin_collinear_and_insert(&mut c_keep, 1.0, 1.0, TEST_EPS);
-        assert_eq!(c_keep.points.len(), 3, "should NOT have removed middle point");
-    }
-
-    /// dt_full == 0 (= prev_prev と new_point が同時刻) のときは divide
-    /// by 0 を避けて thinning skip。 sort 順は保たれ、 単に末尾に append。
-    #[test]
-    fn thin_skips_when_dt_zero() {
-        let mut c = content_of(vec![
-            pt(0.5, 0.0, AutomationCurve::Linear),
-            pt(0.5, 0.3, AutomationCurve::Linear),
-        ]);
-        let r = thin_collinear_and_insert(&mut c, 0.5, 0.5, TEST_EPS);
-        assert_eq!(c.points.len(), 3);
-        assert!(!r.removed_prev);
-        // partition_point の <= 比較で末尾に挿入される
-        assert_eq!(r.insert_at, 2);
-    }
-
-    /// r.md #73: 点を作る唯一の共有経路が **必ず安定 id を採番する**。
-    /// 旧実装は `id: 0` (未採番 sentinel) のまま挿しており、 オートメーション録音した
-    /// 点は保存 → 再読込まで全部 id 0 だった (= `SetAutomationCurve` の id addressing が
-    /// 「先頭の別の点」を掴む)。
-    #[test]
-    fn thin_insert_allocates_stable_ids() {
-        let mut c = content_of(vec![]);
-        // 直線にならないよう値を振って thinning で消えないようにする。
-        thin_collinear_and_insert(&mut c, 0.0, 0.0, TEST_EPS);
-        thin_collinear_and_insert(&mut c, 1.0, 1.0, TEST_EPS);
-        thin_collinear_and_insert(&mut c, 2.0, 0.0, TEST_EPS);
-        assert_eq!(c.points.len(), 3, "3 点とも残る: {:?}", c.points);
-        let ids: Vec<u32> = c.points.iter().map(|p| p.id).collect();
-        assert!(ids.iter().all(|&id| id != 0), "id が未採番のまま: {ids:?}");
-        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2], "id が重複: {ids:?}");
-        assert!(c.next_point_id > *ids.iter().max().unwrap(), "allocator が進んでいない");
     }
 
     /// 全 `AutomationTarget` (NativeParam は 4 種の全住所、MasterLimiter を含む)。variant を足したら
@@ -1487,9 +1175,8 @@ mod tests {
         v
     }
 
-    /// F-C7 (r.md #129): 正規化の単一の表 `target_range` と 2 述語の整合を全 target で確かめる。
-    /// invertible なら往復が 1e-9 で戻り、norm は plain に対して単調非減少。affine なら中点が一致し、
-    /// Log / LogWithOff / Toggle には中点が一致しない例がある。ParallelSplitFreq は affine でない。
+    /// 全 target の目盛 ([`target_range`]) で、norm は plain に対して単調非減少。オン / オフ以外は、点の間を直線で
+    /// 結んだ値が画面でも直線に乗る (norm で等間隔に進む)。
     #[test]
     fn target_range_is_consistent_for_every_target() {
         let targets = every_target();
@@ -1500,27 +1187,17 @@ mod tests {
             let plains: Vec<f64> = (0..=20).map(|i| lo + (hi - lo) * f64::from(i) / 20.0).collect();
             let norms: Vec<f64> = plains.iter().map(|&p| r.to_norm(p)).collect();
             assert!(norms.windows(2).all(|w| w[1] >= w[0] - 1e-12), "{t:?}: norm が単調でない {norms:?}");
-            assert_eq!(norm_mapping_is_invertible(t), r.is_invertible(), "{t:?}");
-            assert_eq!(norm_mapping_is_affine(t), r.is_affine(), "{t:?}");
-            if r.is_invertible() {
-                for n in [0.1, 0.5, 0.9] {
-                    assert!((r.to_norm(r.from_norm(n)) - n).abs() < 1e-9, "{t:?}: {n} が往復しない");
+            if matches!(r, ParamRange::Toggle) {
+                continue;
+            }
+            for (a, b) in [(0.1, 0.9), (0.7, 0.2)] {
+                for w in [0.0, 0.3, 0.5, 1.0] {
+                    let on_screen = r.to_norm(r.between(r.from_norm(a), r.from_norm(b), w));
+                    assert!((on_screen - (a + (b - a) * w)).abs() < 1e-9, "{t:?}: {a}→{b} の {w} で {on_screen}");
                 }
             }
-            let mid_matches = plains.windows(3).all(|w| (r.to_norm(w[1]) - (r.to_norm(w[0]) + r.to_norm(w[2])) / 2.0).abs() < 1e-9);
-            if r.is_affine() {
-                assert!(mid_matches, "{t:?}: affine なのに中点が一致しない");
-            }
-            if matches!(r, ParamRange::Log { .. } | ParamRange::LogWithOff { .. } | ParamRange::Toggle) {
-                assert!(!mid_matches, "{t:?}: 非 affine なのに中点が全部一致した");
-            }
         }
-        let split = AutomationTarget::TrackBuiltin(TrackBuiltinParam::ParallelSplitFreq {
-            parallel_id: 1,
-            edge: crate::model::SplitEdge::LowMid,
-        });
-        assert!(!norm_mapping_is_affine(&split), "旧 `_ => true` の誤判定");
-        // Stepped は旧 Linear{0,count-1} と to_norm が同じ。
+        // 段は番号で載る (3 段の真ん中 = 半分の高さ)。
         let ratio = AutomationTarget::NativeParam {
             device_id: 1,
             param: crate::model::NativeParamId::BusComp(crate::model::BusCompParam::Ratio),
@@ -1528,43 +1205,11 @@ mod tests {
         assert!((plain_to_norm(&ratio, 1.0) - 0.5).abs() < 1e-6);
     }
 
-    /// r.md #73: `apply_curve` は a / b に対して **affine 同変**。
-    /// これが「表示窓の内側に収まる affine な target なら plain 評価と norm 評価が
-    /// 一致する」ことの根拠なので、テストで固定する (α < 0 = 上下反転も含む)。
-    #[test]
-    fn apply_curve_is_affine_equivariant() {
-        let curves = [
-            AutomationCurve::Hold,
-            AutomationCurve::Linear,
-            AutomationCurve::Bezier { tension: 0.6 },
-            AutomationCurve::Bezier { tension: -0.4 },
-            AutomationCurve::Exponential { bend: 0.7 },
-            AutomationCurve::Exponential { bend: -0.9 },
-        ];
-        // φ(v) = α v + β。 α < 0 (上下反転) も混ぜる。
-        let phis: [(f64, f64); 3] = [(2.0, -1.0), (-0.5, 3.0), (1.0, 0.0)];
-        let (a, b) = (0.2_f64, 0.8_f64);
-        for c in curves {
-            for (alpha, beta) in phis {
-                for i in 0..=10 {
-                    let u = f64::from(i) / 10.0;
-                    let lhs = apply_curve(alpha * a + beta, alpha * b + beta, u, c);
-                    let rhs = alpha * apply_curve(a, b, u, c) + beta;
-                    assert!(
-                        (lhs - rhs).abs() < 1e-12,
-                        "{c:?} α={alpha} β={beta} u={u}: {lhs} != {rhs}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// r.md #73 §3.3 (c): `plain_to_norm_ranged` は末尾で `clamp(0, 1)` するので、
-    /// **表示窓の外に出る plain 値は端に飽和して norm から復元できない**。
-    /// 「affine だから描画は 1px も変わらない」は嘘であることをテストで固定する。
+    /// `plain_to_norm_ranged` は末尾で `clamp(0, 1)` するので、**目盛の外の値は端に飽和して norm から復元できない**。
+    /// 点の間の値は、norm ではなく [`ParamRange::between`] で補間する (目盛の外へも続く)。
     #[test]
     fn plain_to_norm_saturates_outside_the_window() {
-        let t = AutomationTarget::GroupTransform(crate::model::GroupTransformParam::X);
+        let t = AutomationTarget::GroupTransform(crate::model::GroupTransformParam::AnchorX);
         // 窓の内側は恒等 (往復する)。
         let inside = plain_to_norm_ranged(&t, 0.25, None);
         assert!((f64::from(inside) - 0.25).abs() < 1e-6);
@@ -1582,8 +1227,6 @@ mod tests {
             (norm_to_plain_ranged(&t, above, None) - 1.5).abs() > 0.4,
             "飽和した norm から plain は復元できない"
         );
-        // affine 述語は「窓の内側で 1 次か」であって飽和を含まない (= X は true)。
-        assert!(norm_mapping_is_affine(&t));
     }
 
     // ---- Phase 5 Step 5.2: evaluate_song_tempo tests ----
@@ -1729,11 +1372,9 @@ mod tests {
         assert!((v - 1.0).abs() < 1e-6, "expected clamp to 1, got {v}");
     }
 
-    /// Bezier curve でも tempo eval が curve 評価結果を返すことを確認
-    /// (= curve type が変わっても evaluate_song_tempo が透過に lane_value_at
-    /// を呼んでいる、 regression 防止)。
+    /// テンポも、線の形のとおりに変わる。
     #[test]
-    fn evaluate_song_tempo_with_bezier_curve() {
+    fn evaluate_song_tempo_follows_a_bent_line() {
         use crate::model::{
             AutomationClip, AutomationContent, AutomationLane, AutomationPoint,
             AutomationTarget, ClipContent, Song,
@@ -1758,7 +1399,7 @@ mod tests {
                         id: 0,
                         time_beat: 4.0,
                         value: 180.0,
-                        curve: AutomationCurve::Bezier { tension: 0.5 },
+                        curve: AutomationCurve::SCurve { bend: 0.8 },
                     },
                 ],
             }),

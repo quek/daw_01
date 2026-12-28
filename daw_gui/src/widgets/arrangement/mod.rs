@@ -45,27 +45,32 @@ use crate::widgets::ruler_ops::{
 use crate::widgets::time_grid::{BarBeatGridStyle, GridLines, TimeGridExt, TimeRulerStyle};
 use daw_ui_core::widgets::toggle_button::ToggleButtonStyle;
 use daw_ui_core::{
-    ChannelLayout, MeterScale, SampleSlices, WaveformRenderMode, WaveformSegment, WaveformSource,
+    ChannelLayout, SampleSlices, WaveformRenderMode, WaveformSegment, WaveformSource,
     WaveformStyle, WaveformView,
 };
 
 use crate::audio_source_cache::AudioSourceBuffer;
 
 use crate::app::{
-    AppData, AppEvent, AutomationPointKeyRef, ClipEventRef, MAX_ARRANGE_LANE_H_PX,
-    MIN_ARRANGE_LANE_H_PX, MoveAutomationClipEntry, MoveAutomationPointEntry,
-    ResizeAutomationClipEntry,
+    AppData, AppEvent, AutomationClipDrop, AutomationCurveEdit, ClipEventRef, MAX_ARRANGE_LANE_H_PX,
+    MIN_ARRANGE_LANE_H_PX, MoveAutomationPointEntry, ResizeAutomationClipEntry,
 };
 
 pub(crate) mod view_build;
 mod content_build;
 use clip_drag::{AutomationDragAnchor, ClipDragAnchor, ClipDragSession};
-// r.md #73: 曲線 ↔ 画面の変換 SSoT。 **関数は glob で出さない** — `curve::eval_norm`
-// のように修飾して呼ぶ (同名の自由関数が draw / geometry と衝突しやすい)。
-// session 型だけは他の drag session と同じ名前で書けるよう名指しで import する
-// (`ArrangementState` のフィールド / `LiveSessions` / `Overlays` が並べて持つため)。
+// 曲線 ↔ 画面の変換。関数は glob で出さず `curve::line_batch` のように修飾して呼ぶ。session 型だけは他の drag session と
+// 同じ名前で書けるよう名指しで import する (`ArrangementState` のフィールド / `LiveSessions` が並べて持つため)。
 pub(crate) mod curve;
-use curve::AutomationSegmentBendSession;
+// レーン・クリップ・点・線が画面のどこにあるか。描画と当たり判定とドラッグが共有する。
+mod lane_layout;
+use lane_layout::{LaneBody, LaneLayout};
+mod lane_line;
+mod lane_clip_drag;
+use lane_clip_drag::{AutomationClipDragAnchor, AutomationClipDragSession};
+pub(crate) mod point_drag;
+use curve::SegmentBend;
+use point_drag::PointDrag;
 // 選択枠 (2 重リング `draw::selection_ring_rects`) は Mixer の格子も同じ 1 本で引く。
 pub(crate) mod draw;
 use draw::*;
@@ -92,6 +97,8 @@ mod cursor;
 // r.md #131: 無効トラックの行 (レーン帯 / ランチャーのセル) を沈める overlay。
 mod disabled_rows;
 mod drag;
+mod fade;
+use fade::*;
 mod frame;
 use frame::*;
 pub use frame::arrangement_state_id;
@@ -117,6 +124,7 @@ mod sessions;
 use sessions::*;
 mod render;
 mod release;
+mod release_lanes;
 mod run;
 pub use geometry::{pixel_snapped_scroll_beat, view_len_beats};
 pub use run::arrangement;
@@ -135,40 +143,6 @@ pub(crate) fn live_clip_key(app: &AppData, key: ClipKey) -> Option<ClipKey> {
 }
 
 
-fn widget_to_model_clip_key(k: AutomationClipKey) -> common::model::AutomationClipKey {
-    common::model::AutomationClipKey { track: k.track, lane: k.lane, clip: k.clip }
-}
-
-/// widget `AutomationPointKey` ↔ `AutomationPointKeyRef` (AppData 側の同一 id 表現)。
-pub(crate) fn point_key_to_model(k: AutomationPointKey) -> AutomationPointKeyRef {
-    AutomationPointKeyRef {
-        track_id: k.clip.track,
-        lane_id: k.clip.lane,
-        clip_id: k.clip.clip,
-        point_idx: k.point_idx,
-    }
-}
-
-pub(crate) fn point_key_from_model(k: AutomationPointKeyRef) -> AutomationPointKey {
-    AutomationPointKey {
-        clip: AutomationClipKey { track: k.track_id, lane: k.lane_id, clip: k.clip_id },
-        point_idx: k.point_idx,
-    }
-}
-
-fn widget_to_model_lane_key(k: AutomationLaneKey) -> common::model::AutomationLaneKey {
-    common::model::AutomationLaneKey { track: k.track, lane: k.lane }
-}
-
-fn widget_to_model_clip_delta(d: MoveAutomationClipDelta) -> MoveAutomationClipEntry {
-    MoveAutomationClipEntry {
-        from: widget_to_model_clip_key(d.from),
-        to_lane: widget_to_model_lane_key(d.to_lane),
-        prev_start_beat: d.prev_start_beat,
-        next_start_beat: d.next_start_beat,
-    }
-}
-
 // ============================================================
 // Public types (conversation #005 [Replied] のまま)
 // ============================================================
@@ -179,6 +153,8 @@ fn widget_to_model_clip_delta(d: MoveAutomationClipDelta) -> MoveAutomationClipE
 /// アレンジのクリップとランチャーのセルを 1 つの住所で扱う (r.md #87) 都合で
 /// 差が完全に無くなったので畳んだ。
 pub use common::model::ClipKey;
+/// オートメーションのレーン・クリップ・点の identity も、同じくモデルの型そのもの。
+pub use common::model::{AutomationClipKey, AutomationLaneKey, AutomationPointKey};
 
 /// r.md #38: clip 内 1 event 分の fade 表示情報。 content 種別 (audio / video / image /
 /// text) に依らず同じ型で扱う — 4 種とも `event_start_in_clip_beats` /
@@ -272,11 +248,8 @@ pub struct ClipView {
     /// drag handler を bind して `SetRunFadeBeats` / `SetRunFadeCurve` を
     /// 発行する。 MIDI / Automation clip は空 (fade を持たない)。
     ///
-    /// r.md #58: **カーブと掴む正方形で描画層が違う**。 カーブは曲の状態なので cached 層
-    /// (`viewport_key` は `fold_arrangement_clip_hash` 経由で fade の全パラメータを含む)、
-    /// 掴む正方形はポインタ位置の関数なので cached 外の overlay で、 **マウスが乗っている
-    /// clip (+ フェードをドラッグ中の clip) にだけ**描く。 hit zone は hover と無関係に
-    /// 常に生きている (`fade_geometry` が描画と hit-test 共通の SSoT)。
+    /// 描画・当たり判定・ドラッグは [`fade`] (`viewport_key` は `fold_arrangement_clip_hash` 経由で fade の
+    /// 全パラメータを含む)。
     ///
     /// r.md #38 以前は audio 専用フィールド (= audio の first event) 経由でしか渡らず、
     /// (a) 音声クリップにしか線が出ず、 (b) 複数 event を持つクリップでは 1 本目の
@@ -386,86 +359,14 @@ pub struct ArrangementTrack {
 // M14 Phase 63n-1 (#028): automation lane schema
 // ============================================================
 
-/// M14 Phase 63n-1 (#028): automation lane の identity (track id + lane id)。
-/// daw_01 conversation #028 で確定した key 型 (caller 側 mirror と shape 一致)。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct AutomationLaneKey {
-    pub track: u32,
-    pub lane: u32,
-}
-
-/// M14 Phase 63n-1 (#028): automation clip の identity (lane key + clip id)。
-/// `lane_key()` helper で `AutomationLaneKey` に降格できる。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct AutomationClipKey {
-    pub track: u32,
-    pub lane: u32,
-    pub clip: u32,
-}
-
-impl AutomationClipKey {
-    /// `(track, lane)` 部分を抽出 (lane 操作 EditRequest と clip 操作 EditRequest の混在 dispatch 用)。
-    #[must_use]
-    pub fn lane_key(self) -> AutomationLaneKey {
-        AutomationLaneKey { track: self.track, lane: self.lane }
-    }
-}
-
-/// M14 Phase 63n-1 (#028): automation point の identity (clip key + point index)。
-/// **point の index は同 frame 内のみ valid** (point の add / delete で再採番される)。 widget は
-/// hit-test 結果としてこの key を返し、 caller は `clip.points[point_idx]` で値を取得する。 drag 中は
-/// session 内に持ち越して frame 跨ぎで stable に追跡する設計 (Phase 63n-2 で実装)。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct AutomationPointKey {
-    pub clip: AutomationClipKey,
-    pub point_idx: u32,
-}
-
 /// point drag 中の **live 値** (caller がカーソル近くに現値を数値表示する用)。
-/// `value_norm` は drag 中の正規化値 (release commit と同じ式で算出)、 `cursor` は ghost dot の
-/// 画面座標 (caller はここから少しオフセットして readout を描く)。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct AutomationPointDragInfo {
     pub key: AutomationPointKey,
-    pub value_norm: f32,
+    /// いま離せば書き込まれる値。
+    pub value: f64,
+    /// 動かしている点の画面座標 (caller はここから少しオフセットして readout を描く)。
     pub cursor: (f32, f32),
-}
-
-/// r.md #73: automation point の **安定 id** による addressing。
-/// `AutomationPointKey` は `point_idx` (positional) なので、点の追加 / 削除で
-/// 指す先が変わる (アーキテクチャ不変条件 1)。曲線編集は press → release を跨ぐので、
-/// この経路だけは `common::model::AutomationPoint::id` で指す。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct AutomationPointIdKey {
-    pub clip: AutomationClipKey,
-    /// `AutomationPoint::id` (per-content 安定 id、`0` は未採番 sentinel)。
-    /// `0` はこの経路の対象外 (hit-test で弾く / handler で no-op)。
-    pub point_id: u32,
-}
-
-/// M14 Phase 63n-1 (#028): automation point の clip 窓ローカル座標 + 補間形状。
-/// `time_beat` は clip-local (clip start からのオフセット拍)。
-///
-/// r.md #73: **`value_plain` が曲線の真実、`value_norm` は画面への射影**。
-/// `plain_to_norm_ranged` は末尾で `clamp(0, 1)` するので、窓の外に出る値
-/// (`GroupTransform::X` / `TextBuiltin::OutlineWidth` 等) は norm から
-/// 復元できない。曲線の評価 / hit-test / 逆算は `value_plain` を使い、
-/// 点 dot の y / drag の delta / 選択矩形は `value_norm` を使う。
-/// 2 つは `view_build.rs` の同じ場所で同じ model 点から作る (再変換しない)。
-#[derive(Clone, Copy, Debug)]
-pub struct ArrangementAutomationPoint {
-    /// r.md #73: `common::model::AutomationPoint::id` (per-content 安定 id)。
-    /// 曲線編集は press → release を跨ぐので positional index では指せない
-    /// (不変条件 1)。`0` は未採番 sentinel = 曲線編集の対象外。
-    pub id: u32,
-    pub time_beat: f64,
-    /// `0.0..=1.0` 正規化 (clamp 済)。
-    pub value_norm: f32,
-    /// target のネイティブ単位。`common::automation::apply_curve` に渡す値。
-    pub value_plain: f64,
-    /// r.md #73: mirror 型 `ArrangementCurveKind` を廃止して model 直結
-    /// (アーキテクチャ不変条件 8)。
-    pub curve: common::model::AutomationCurve,
 }
 
 /// M14 Phase 63n-1 (#028): lane 内の automation clip。 MIDI / Audio clip と意味的に独立した型として
@@ -476,8 +377,8 @@ pub struct ArrangementAutomationClip {
     pub start_beat: f64,
     pub len_beats: f64,
     pub name: Arc<str>,
-    /// clip-local 座標 (clip start = 0)、 `time_beat` 昇順前提 (caller 責務)。
-    pub points: Vec<ArrangementAutomationPoint>,
+    /// 中身の点。`time_beat` だけはクリップの左端からの拍に直してある (昇順)。
+    pub points: Vec<common::model::AutomationPoint>,
     /// linked clip 識別フラグ (`[0.0, 1.0)` hue)。 M14 Phase 114 (#086): `Some(_)` で clip 名の左に
     /// link glyph を描く (audio clip と同 path)。 fill / border は `lane.color` が source で、 hue 値は
     /// 描画に使わない (リンク識別のみ。 audio clip の `share_group_color` と同方針)。
@@ -491,23 +392,19 @@ pub struct ArrangementAutomationClip {
     pub in_active_group: bool,
 }
 
+impl ArrangementAutomationClip {
+    /// 窓の中の点。窓の外の点は描かず、掴めもしない (線の形にだけ効く)。
+    pub(super) fn shown_points(&self) -> impl Iterator<Item = &common::model::AutomationPoint> {
+        self.points.iter().filter(|p| common::model::window_shows(p.time_beat, self.len_beats))
+    }
+}
+
 /// M14 Phase 63n-1 (#028): automation lane。
-///
-/// r.md #73: **`target` / `plugin_range` を widget が持つようになった** (旧 doc の
-/// 「target を持たず label / icon の表示しか扱わない」は撤回)。曲線の形を
-/// **再生と同じ plain 空間**で評価する (`common::automation::apply_curve` が唯一の
-/// 実装) ために、値 ↔ 画面 y の写像を widget 側で解決する必要があるため。
-/// この 2 つは `fold_arrangement_clip_hash` の cache key にも入る (曲線の形が
-/// 依存するので、入れないと plugin param の range が後から埋まったときに古い形が残る)。
 #[derive(Clone, Debug)]
 pub struct ArrangementAutomationLane {
     pub id: u32,
-    /// r.md #73: 曲線を **再生と同じ plain 空間**で評価するために必要
-    /// (`common::automation::{plain_to_norm_ranged, norm_to_plain_ranged}`)。
-    pub target: common::model::AutomationTarget,
-    /// `PluginParam` の実 min/max (caller の plugin_params cache 由来、
-    /// 非 PluginParam は `None`)。`plain_to_norm_ranged` にそのまま渡す。
-    pub plugin_range: Option<(f64, f64)>,
+    /// 縦の目盛 (`AppData::target_scale`)。点の間の線の形もこれで決まる。
+    pub range: common::model::ParamRange,
     pub label: Arc<str>,
     /// lane 識別色 (curve 線 + アクセント)。
     pub color: Color,
@@ -518,8 +415,8 @@ pub struct ArrangementAutomationLane {
     /// 行高さ (px、 default 60、 widget は読むだけで mutate しない)。
     /// Phase 63n-1 では splitter drag UX を入れない (#028 [Resolved] で確定)。
     pub height_px: u16,
-    /// `0.0..=1.0` の knob 表示 / curve 範囲外で表示する水平線。 plain ↔ normalized 変換は caller 責務。
-    pub default_value_norm: f32,
+    /// クリップの無い所で鳴る値 (水平線で描く)。
+    pub default_value: f64,
     pub clips: Vec<ArrangementAutomationClip>,
 }
 
@@ -722,50 +619,11 @@ pub struct ResizeClipDelta {
     pub stretch: bool,
 }
 
-/// M14 Phase 63n-2 (#028): `MoveAutomationPoints` の delta 1 件 (release 時に発火)。
-/// `point` の `point_idx` は **drag 開始時 frame の index** (= caller `clip.points` 配列の index)。
-/// caller は (1) `clip.points[delta.point.point_idx]` を `next_*` に更新、 (2) 必要に応じて
-/// `time_beat` 昇順を保つよう sort し直す (重複 time_beat を許すか tie-break するかは caller 仕様)。
-/// `prev_*` は Undoable 構築用 (caller が `Edit::with_inverse` で対称適用できる)。
-#[derive(Clone, Copy, Debug)]
-pub struct MoveAutomationPointDelta {
-    pub point: AutomationPointKey,
-    pub prev_time_beat: f64,
-    pub prev_value_norm: f32,
-    pub next_time_beat: f64,
-    pub next_value_norm: f32,
-}
-
-/// M14 Phase 63n-3 (#028): `MoveAutomationClips` / `CloneAutomationClipsLinked` /
-/// `CloneAutomationClipsIndependent` の delta 1 件 (lane 跨ぎ可、 release 時に発火)。
-/// `MoveClipDelta` と同 shape の lane 版 (caller の dispatch ロジックを 1:1 で踏襲できる)。
-/// `to_lane` は drop 先 lane key (= 同一 track 内 lane 跨ぎ + track 跨ぎ both 可)。
-#[derive(Clone, Copy, Debug)]
-pub struct MoveAutomationClipDelta {
-    pub from: AutomationClipKey,
-    pub to_lane: AutomationLaneKey,
-    pub prev_start_beat: f64,
-    pub next_start_beat: f64,
-}
-
-/// M14 Phase 63n-3 (#028): `ResizeAutomationClips` の delta 1 件 (release 時に発火)。
-/// `ResizeClipDelta` と完全同 shape。 `ResizeLeft` で `next_start != prev_start` + `next_len != prev_len`、
-/// `ResizeRight` で `next_start == prev_start` + `next_len != prev_len`。
-#[derive(Clone, Copy, Debug)]
-pub struct ResizeAutomationClipDelta {
-    pub key: AutomationClipKey,
-    pub prev_start: f64,
-    pub prev_len: f64,
-    pub next_start: f64,
-    pub next_len: f64,
-}
-
 /// 選択 modifier は全選択面 (クリップ / ノート / オートメーション / トラック / セクション /
 /// オーディオイベント) 共通なので `crate::widgets::select_modifier` が SSoT。 ここは
 /// 既存 caller 向けの re-export (`docs/plan_selection_modifiers.md` §4.2)。
 pub use crate::widgets::select_modifier::SelectModifier;
-pub(crate) use crate::widgets::select_modifier::{RangeItem, range_block, range_ordered};
-
+pub(crate) use crate::widgets::select_modifier::{RangeItem, range_block};
 
 /// r.md #63: arrangement が縦方向に積む「行」の識別子。
 ///
@@ -845,25 +703,17 @@ pub struct ArrangementResponse {
     pub reordering: Option<u32>,
     /// M10 Phase 47b: drag 中の track id (`Some` なら header volume slider drag セッションが進行中)。
     pub dragging_track_volume: Option<u32>,
-    /// M14 Phase 63n-2 (#028): 全 visible automation point の rect (caller の `context_menu_for`
-    /// 等で popup anchor として使用)。 `clip_rects` と同 semantics:
-    /// - `(AutomationPointKey, Rect)` のペアで描画順 (= 上から下、 左から右) で並ぶ
-    /// - **visible_tracks ベース**: collapsed group の子 track / collapsed automation lane / `lane.visible
-    ///   = false` の lane に属する point は含まれない
-    /// - 完全 off-screen (lane 行が viewport 外 / point が beat 範囲外) の point は除外
-    /// - rect は描画されている point dot の bounding box (= 半径 4px の正方形 = 8x8 px @ default radius)
-    ///
-    /// caller は `for (key, rect) in &resp.automation_point_rects { ui.context_menu_for(*rect,
-    /// &["Hold", "Linear", "Bezier"], ...) }` で右クリック context menu を毎 frame 呼ぶ idiom
-    /// (`clip_rects` と同 pattern、 daw_01 #028 §11.4 で確定)。 widget 自体は popup を描画しない。
-    pub automation_point_rects: Vec<(AutomationPointKey, Rect)>,
+    /// 値を打ち込んでいる点 (`editing_automation_point`) の rect。レーンに見えていなければ `None`。
+    pub editing_point_rect: Option<Rect>,
+    /// このフレームに右クリックした位置と、そこに一番近い点 (当たり判定は左クリックと同じ)。caller がメニューを開く。
+    pub automation_point_menu: Option<((f32, f32), AutomationPointKey)>,
     /// M14 Phase 63n-3 (#028): 全 visible automation clip の rect (lane body 内、 縦 padding 適用済)。
     /// caller は `for (key, rect) in &resp.automation_clip_rects { ui.context_menu_for(*rect,
     /// &["Make Unique", "Delete", ...], ...) }` で右クリック context menu を毎 frame 呼ぶ idiom
-    /// (`clip_rects` / `automation_point_rects` と同 pattern)。 collapsed group / hidden lane / 完全
+    /// (`clip_rects` と同 pattern)。 collapsed group / hidden lane / 完全
     /// off-screen の clip は除外。
     pub automation_clip_rects: Vec<(AutomationClipKey, Rect)>,
-    /// daw_01 #086: 全 visible automation lane の行 rect (= `for_each_visible_lane` の `body_rect`、
+    /// daw_01 #086: 全 visible automation lane の行 rect (= [`LaneBody::rect`]、
     /// lanes pane 内の縦 `[lane_y, lane_y + height_px)`)。 `automation_clip_rects` と同 semantics
     /// (描画順、 collapsed group / hidden lane / 完全 off-screen は除外)。 caller (daw_01) は `Z`
     /// 縦ズームで「選択 automation clip のレーンを画面いっぱいに framing」 する際の実 y 位置として使う
@@ -872,16 +722,12 @@ pub struct ArrangementResponse {
     /// M14 Phase 63n-3 (#028): drag 中の automation clip kind (`Some` なら lane 内 clip drag セッション
     /// 進行中)。 既存 `dragging` (MIDI clip 用) と直交、 同 frame 内で両方 `Some` にならない (排他)。
     pub dragging_automation_clip: Option<ClipDragKind>,
-    /// M14 Phase 63n-8 (#033): automation point の lasso 矩形 drag セッションが進行中なら `true`
-    /// (= 空き automation lane zone で drag 開始 → release までの間)。 caller の cursor / status
-    /// indicator 用。
-    pub automation_lasso_active: bool,
     /// M14 Phase 116 (daw_01 #090): ポインタが今 hover している automation lane body の key。
     /// `hovered_clip` / `hovered_zone` と同じ「毎フレーム算出の hover state」 idiom。 caller (daw_01) は
     /// widget draw とは別フェーズ (`dispatch_shortcuts` 等) で「ポインタ下が clip 領域か automation lane か」
     /// を区別できる (例: Ctrl+A の context 全選択の起点判定)。
     ///
-    /// 算出は `automation_lane_key_at_y` を widget 内部で呼ぶ。 **lane body 全域**をカバー (点 / clip が
+    /// **lane body 全域**をカバー (点 / clip が
     /// 無い空き領域でも `Some`)。 lane header 帯 (header pane 側の同じ行) も含む — Q キーの
     /// 「ポインタ下のレーンをバイパス」 が名前の上でも効くように。 track 行のヘッダは含まない。
     /// master row の lane (sentinel `MASTER_TRACK_ID`) も対象。
@@ -891,7 +737,7 @@ pub struct ArrangementResponse {
     /// 縦に別領域なので通常同時には成立しないが、 構造的に排他を保証する。
     pub hovered_automation_lane: Option<AutomationLaneKey>,
     /// r.md #91: ポインタが今乗っている automation clip (lane body 内の clip 矩形、端の
-    /// resize ハンドル込み = `automation_clip_zone_at` と同じ当たり)。`hovered_clip` と同じ
+    /// resize ハンドル込み = [`LaneLayout::clip_zone_at`] と同じ当たり)。`hovered_clip` と同じ
     /// 毎フレーム算出の hover state で、caller は共有グループの連動ハイライト源にする。
     /// `hovered_clip` とは y 領域が排他 (clip-first first-hit の else 側で算出)。
     /// **heavy cache キーに混ぜないこと** (`hovered_clip` と同じ罠)。
@@ -916,20 +762,20 @@ pub struct ArrangementResponse {
     /// 各 visible automation lane の **デフォルト値フィールド** rect
     /// (lane header 内、`automation_lane_header_layout` の `default_field_rect`)。
     /// caller (daw_01) はここに `scrubable_number_at` を overlay して default 値を
-    /// ドラッグ/数値入力で編集する (旧スライダー帯は廃止)。 `automation_point_rects`
-    /// と同 semantics (描画順 = 上から下、 hidden / collapsed / 行高不足の lane は除外)。
+    /// ドラッグ/数値入力で編集する (旧スライダー帯は廃止)。 描画順 (上から下) で、
+    /// hidden / collapsed / 行高不足の lane は除外。
     pub automation_lane_default_rects: Vec<(AutomationLaneKey, Rect)>,
     /// 各 visible automation lane の **header 全体** rect (caller が `context_menu_for` を
     /// 重ねる用。`track_header_rects` のレーン版、同 semantics)。
     pub automation_lane_header_rects: Vec<(AutomationLaneKey, Rect)>,
     /// point drag セッション進行中の live 値 (`Some` のとき caller は
-    /// `cursor` 近傍に `value_norm` を人間可読単位で表示する)。 release frame では `None`。
+    /// `cursor` 近傍に `value` を人間可読単位で表示する)。 release frame では `None`。
     pub automation_point_drag: Option<AutomationPointDragInfo>,
-    /// r.md #73: Alt 押下中にポインタが乗っている「曲げられる区間」。
+    /// r.md #73: Alt 押下中にポインタが乗っている「曲げられる区間」の、終わりの点。
     /// `hovered_clip` と同じ毎フレーム算出の hover state。
     /// **caller はこれを heavy cache キーに混ぜないこと** (マウス移動のたびに
     /// アレンジ全体が再構築される)。強調描画は overlay 層で行う。
-    pub hovered_automation_segment: Option<AutomationPointIdKey>,
+    pub hovered_automation_segment: Option<AutomationPointKey>,
     /// r.md #87: クリップランチャー帯の rect 群と、このフレームに起きた
     /// [`LauncherIntent`] の列。 **widget は発火も `Song` 編集もしない** ので、
     /// caller (束 D) がこの意図を `AppEvent` / `AudioCommand` へ翻訳する。
@@ -958,11 +804,11 @@ impl Default for ArrangementResponse {
             rows: Vec::new(),
             reordering: None,
             dragging_track_volume: None,
-            automation_point_rects: Vec::new(),
+            editing_point_rect: None,
+            automation_point_menu: None,
             automation_clip_rects: Vec::new(),
             automation_lane_rects: Vec::new(),
             dragging_automation_clip: None,
-            automation_lasso_active: false,
             hovered_automation_lane: None,
             hovered_automation_clip: None,
             hovered_section: None,
@@ -1139,15 +985,8 @@ pub struct ArrangementStyle {
     /// 重ねる (= clip 名 / fill を隠さず枠だけ強調)。 default = 2.5 で通常 `clip_border_w` (1.0) /
     /// `clip_selected_border_w` (2.0) より太くして「束ねられている」 印象を出す。
     pub share_group_active_border_w: f32,
-    // ---- M14 Phase 63k (#025): audio clip inline 編集 (fade) ----
-    // r.md #73: クリップ中央を横切る dB ハンドル線とその上下ドラッグは**撤去した**
-    // (`audio_db_*` トークン一式 / `AudioDragKind::Gain` / `AudioGripHit::GainHandleBand`)。
-    // 線は 2026-05-08 (1cd2b43) 以来 `Color::TRANSPARENT` で固定されており、実機では
-    // 一度も描かれていなかった — 「掴めるのに見えない操作子」で、しかも gain が 0 dB を
-    // 外れると掴む帯だけがクリップ中央に取り残されて線とずれる状態だった。
-    // クリップゲインの編集はトラックインスペクタの数値フィールド (`SetClipGainDb`) に一本化する。
-    /// fade 角 grip の正方形サイズ (px、 clip 上端の左右にこの size の正方形 hit zone)。 default 12.0。
-    pub audio_fade_corner_size_px: f32,
+    // ---- fade ----
+    // クリップのゲインはクリップの上では変えない (インスペクタの数値の欄だけ、`SetClipGainDb`)。
     /// fade envelope (clip の中身領域上端から fade 末尾まで) と grip の描画色。
     /// **暗い clip 色の上で使う明色側** (極性固定の `ink_on_dark` を半透明で)。
     pub audio_fade_overlay_color: Color,
@@ -1156,25 +995,11 @@ pub struct ArrangementStyle {
     /// どちらを前景にするかは clip の実塗り色の WCAG 輝度で決まる。 選ばれなかった方は
     /// 1 px の裏打ちとして敷かれるので、波形の上でも fade の縁が立つ。
     pub audio_fade_overlay_color_dark: Color,
-    /// fade envelope 線の太さ (default 1.0 px)。
-    pub audio_fade_overlay_width_px: f32,
     /// audio clip 内の **スライス区切り線** (event の trigger 境界) の前景色。
     /// r.md #48: 波形描画は `HeavyCtx::palette()` (汎用パレット) しか手元に無い一方、
     /// この色は DAW 固有トークン (`slice_divider`) なので style 経由で渡す。 裏打ちの暗線は
     /// 汎用 `scrim` を widget が直接引く (2 層で波形の上でも縁が立つ)。
     pub slice_divider_color: Color,
-    /// audio grip / handle を表示する最小 clip 幅 (これ未満では hit zone 全 disable、 描画も
-    /// skip)。 default 32.0 → ResizeLeft + ResizeRight + 中央 = 32 px 必要、 短 clip は audio
-    /// gesture 起動しない。
-    pub audio_min_clip_w_for_handles_px: f32,
-    /// fade grip の sticky direction lock を確定する閾値 (drag 累積 |dx|/|dy| のうち大きい方が
-    /// この px を超えたら方向 lock)。 default 10.0 (要望文 §3.2 と整合)。
-    pub audio_fade_sticky_threshold_px: f32,
-    /// drag 中の ghost label (`+3.2 dB` / `Curve: Exponential`) の font_size。 default 11.0
-    /// (= clip_text_size と同等)。
-    pub audio_ghost_label_size: f32,
-    /// ghost label の color。 clip / 波形の上に直接乗るので極性固定の明インク (`ink_on_dark`)。
-    pub audio_ghost_label_color: Color,
     // ---- M14 Phase 63n-1 (#028): automation lane 描画パラメータ ----
     /// automation lane 行の左 header 領域の最低幅 (px、 これ未満で label / icon / slider 帯を skip)。
     pub automation_lane_header_min_w_px: f32,
@@ -1192,20 +1017,9 @@ pub struct ArrangementStyle {
     /// r.md #73: Alt hover 中に「曲げられる区間」を強調する色
     /// (どこを掴むと何が起きるかの可視化)。
     ///
-    /// **この色だけで線を描かないこと。** なぞる相手はレーンの塗り = lane 識別色 /
-    /// テーマ / 選択状態で変わる可変背景で、**選択中の automation clip の塗りは
-    /// `clip_selected_fill` = このトークンと同じ `selection_warm`** である。
-    /// 単色でなぞるとクリップ選択中に線が塗りと同化して消える (実機で報告)。
-    /// `render::draw_segment_polyline` が `ink_for` の逆極性インクで縁取る。
+    /// なぞる相手の塗りは可変なので、描く側は `automation_accent_on` で読める明るさに寄せる。
     pub automation_curve_bend_hover_color: Color,
-    /// r.md #73: Alt+ドラッグ中の live preview 線の色 (旧
-    /// `automation_curve_param_preview_color` を改名)。 cached curve の lane.color と
-    /// 区別して「これは preview」と示す。 line_width は `automation_curve_line_width_px * 1.5`
-    /// (= hover 強調と同じ太さ)。
-    ///
-    /// **base curve に「重ねて覆う」ためではない。** 曲げれば形が食い違うので原理的に
-    /// 覆いきれず、2 重線として見えていた (実機で報告)。 掴んでいる区間の base は cached 側が
-    /// 描かない (`render::HeavyInput::bend_skip`) ので、この線がその区間の唯一の線になる。
+    /// Alt+ドラッグで曲げている区間の色 (太さは hover 強調と同じ)。
     pub automation_curve_bend_preview_color: Color,
     /// M14 Phase 63n-8 (#033): selected automation point の半径 (px)。 default 5.0 (= 通常 4.0 から +25%)。
     /// `automation_point_radius_px` より大きい値を期待 (= 視認性、 「selected の方が大きく / 明るく見える」 SSoT)。
@@ -1214,22 +1028,12 @@ pub struct ArrangementStyle {
     /// 乗る (= 背景が可変) ので、極性固定の明インク (`ink_on_dark`) で curve 色から大きく外して
     /// selected を強調する。 lane が disabled でも変えない (= selected を見失わないため)。
     pub automation_point_selected_fill: Color,
-    /// M14 Phase 63n-8 (#033): selected automation point の border。 fill と同じ `ink_on_dark` (上書き
-    /// fill と同色 + `automation_point_radius_px` の border_w で枠線扱い)、 widget 側で `border_w = 1.5`
-    /// (= 通常 1.0 から +50%) で「枠線が太い」 visual を作る。
-    pub automation_point_selected_border: Color,
-    /// M14 Phase 63n-8 (#033): lasso 矩形 (空き automation lane zone での drag) の fill (半透明)。
-    /// 既定は `accent` の 12% alpha (MIDI rect select と同じ選択の色言語)。 widget は drag 中
-    /// cached 外で overlay 描画する。
     /// **時間範囲**の帯 (半透明、クリップの上に重ねる)。
     /// `docs/plan_range_selection.md` §5 — 部分的に覆っているとき「どこからどこまでが
     /// 範囲か」 が見えるよう、クリップより手前に塗る。
     pub time_range_fill: Color,
     /// 時間範囲の左右端の縦線 (その行の中だけに引く。ルーラーまでは貫通させない)。
     pub time_range_edge: Color,
-    pub automation_lasso_fill: Color,
-    /// M14 Phase 63n-8 (#033): lasso 矩形の border。 既定は `accent` の 60% alpha + 1px。
-    pub automation_lasso_border: Color,
     /// lane 内 default_value 水平線の色 (clip ギャップ / curve 範囲外の値表示)。
     pub automation_default_line_color: Color,
     /// default_value 水平線の太さ (px)。 default 1.0。
@@ -1238,12 +1042,6 @@ pub struct ArrangementStyle {
     /// default は track 行の clip と同じ `geometry::CLIP_V_PAD_PX` (= 2.0)。 point dot
     /// (半径 4 px) は値 0 / 1 で clip 矩形から 2 px はみ出すが行の中には収まる。
     pub automation_clip_v_pad_px: f32,
-    /// M14 Phase 63n-4 (#029): lane body 空き領域の dblclick で発行する `CreateAutomationClip`
-    /// の既定長 (拍)。 default 4.0 (= 1 bar @ 4/4)。 caller は受信時に自前のポリシー (例えば「次 clip
-    /// 直前まで cap」 / 「project 既定 length」) で上書き可能、 widget は単に既定値を suggestion として
-    /// 渡すのみ。 MIDI `DoubleClickEmpty` は caller が len を決める idiom だが、 lane は zoom / snap に
-    /// 合わせた賢い default を widget 側で持てる余地があるため style 経由で expose (#029 §A 参照)。
-    pub automation_clip_default_len_beats: f64,
     /// lane header の default value 数値入力フィールドの縦幅 (px)。 default 18.0
     /// (旧スライダー帯 `automation_default_band_h` を置換、 scrubable_number_at が読める高さ)。
     pub automation_default_field_h: f32,
@@ -1405,21 +1203,12 @@ impl ArrangementStyle {
             // clip_selected_border_w (2.0) より太い 2.5。 selection の黄塗りとは別レイヤの強調。
             share_group_active_color: d.highlight_ring,
             share_group_active_border_w: 2.5,
-            // M14 Phase 63k (#025): audio clip 編集 default — Bitwig spec §3.5/§3.6 と整合。
-            // dB handle / fade envelope は波形と clip 色の上に乗るので極性固定インク。
-            // ±4 px hit 帯、 端から 24 px margin、 0.25 dB/px、 ±24 dB 範囲、 12×12 の fade grip、
-            // sticky 閾値 10 px (要望文 §3.2)。
-            audio_fade_corner_size_px: 12.0,
+            // fade の線と正方形は波形と clip 色の上に乗るので極性固定インク。
             audio_fade_overlay_color: p.ink_on_dark.with_alpha(0.65),
             audio_fade_overlay_color_dark: p.ink_on_bright.with_alpha(0.75),
-            audio_fade_overlay_width_px: 1.0,
             // 旧実装は選択色 (`selection_warm`) を借りていた。 DAW 専用トークンに分離済み
             // (値はダークで同一なので見た目は不変)。
             slice_divider_color: d.slice_divider.with_alpha(0.85),
-            audio_min_clip_w_for_handles_px: 32.0,
-            audio_fade_sticky_threshold_px: 10.0,
-            audio_ghost_label_size: 11.0,
-            audio_ghost_label_color: p.ink_on_dark,
             // M14 Phase 63n-1 (#028): automation lane defaults — Bitwig "Volume" lane の見た目に近づける。
             automation_lane_header_min_w_px: 80.0,
             automation_lane_bg: p.window_bg,
@@ -1437,17 +1226,11 @@ impl ArrangementStyle {
             // lane disabled でも色維持。
             automation_point_radius_selected_px: 5.0,
             automation_point_selected_fill: p.ink_on_dark,
-            automation_point_selected_border: p.ink_on_dark,
-            // M14 Phase 63n-8 (#033): lasso 矩形は accent で MIDI rect_select と視覚的に共通の言語、
-            // ただし fill alpha 12% で透明感を強め overlay と分かりやすく。
             time_range_fill: p.accent.with_alpha(0.18),
             time_range_edge: p.accent_line_on(p.window_bg).with_alpha(0.85),
-            automation_lasso_fill: p.accent.with_alpha(0.12),
-            automation_lasso_border: p.accent_line_on(p.window_bg).with_alpha(0.60),
             automation_default_line_color: p.grid_line.with_alpha(0.18),
             automation_default_line_width_px: 1.0,
             automation_clip_v_pad_px: geometry::CLIP_V_PAD_PX,
-            automation_clip_default_len_beats: 4.0,
             automation_default_field_h: 18.0,
             automation_lane_resize_handle_px: 4.0,
             header_resize_handle_px: 8.0,
@@ -1523,7 +1306,7 @@ pub fn effective_track_row_h(track: &ArrangementTrack, default_row_h: f32) -> f3
 
 /// r.md #63: track が **行として描く** automation lane を `(元 index, lane)` で列挙する。
 /// 「lane が行を占めるか」 の判定はここが唯一の定義で、 高さ合計 (`automation_lanes_total_h`)・
-/// 行レイアウト (`arrangement_row_layout`)・描画 / hit-test (`for_each_visible_lane`) が共有する。
+/// 行レイアウト (`arrangement_row_layout`)・描画 / hit-test ([`LaneLayout`]) が共有する。
 /// 条件を各所にコピーすると「合計高さは数えたが行は描かれない」 のような silent なズレを生む。
 pub fn visible_automation_lanes(
     track: &ArrangementTrack,
@@ -1663,82 +1446,6 @@ struct TrackReorderSession {
 // `PlayheadDragSession` は M14 Phase 69 (#041) で
 // `crate::widgets::ruler_ops` に extract (piano_roll と共有)。
 
-/// M14 Phase 63k (#025): audio_edit clip 上の inline 編集 drag session。
-/// press 時に grip 種別から `AudioDragKind` を確定、 sticky direction lock は continuation で
-/// 累積 |dx|/|dy| を比較して確定 (`locked_horizontal`)。 commit-by-release: drag 中は ghost
-/// overlay のみ、 release で 1 度だけ `SetRunFadeBeats` / `SetRunFadeCurve` を発火。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AudioDragKind {
-    /// clip 上端左角 → sticky で length / curve に分岐。
-    FadeIn,
-    /// clip 上端右角 → 同上 (length / curve)。
-    FadeOut,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct AudioDragSession {
-    /// 単一 clip の drag (multi-select 一括対応は将来拡張、 仕様 §scope 外)。
-    key: ClipKey,
-    kind: AudioDragKind,
-    /// r.md #38: drag 開始時の fade 値と **その event の識別**。
-    /// fade の commit 先は clip ではなくこの event 1 つ
-    /// (以前は clip 内全 event に broadcast されていた)。
-    anchor_fade: Option<ClipEventFade>,
-    /// drag 開始時の clip rect (release 時にも参照、 view scroll 中も安定 — track 並び替えや
-    /// scroll で「rect が動いて」 も ghost の描画位置を変えない)。
-    clip_rect_anchor: Rect,
-    /// drag 開始時の content 写像 (content-local 拍 → 画面 x)。 ghost 描画で clip rect から
-    /// event 矩形を切り出すのに使う。 **fade 長の clamp には使わない** (それは event 長 =
-    /// `anchor_fade.fade.len_beats`)。
-    ///
-    /// r.md #68: 以前は `clip_len_beats_anchor: f64` を持ち、 `clip_rect.w / clip_len` を
-    /// スケールにしていた。 それだと同じ clip の上で波形 (インセット込みの分母) と
-    /// fade (インセット無しの分母) が最大 2px ずつずれる。 写像そのものを anchor する。
-    content_map_anchor: ContentMap,
-    /// r.md #46: drag 開始時の clip 実塗り色。 ghost の fade envelope も base 描画と
-    /// 同じ auto-contrast で色を選ぶ (単層の固定色だと明るい clip 上で消える)。
-    clip_bg_anchor: Color,
-    anchor_mouse: (f32, f32),
-    /// continuation で update、 release frame は pointer.pos ≠ anchor_mouse のときのみ update
-    /// (clip_drag と同じ pattern: winit が release で press 位置に戻すケースを回避)。
-    last_mouse: (f32, f32),
-    /// fade gesture の sticky direction lock。 `None` = 未確定 (drag 距離 < threshold)、
-    /// `Some(true)` = horizontal lock (length 編集)、 `Some(false)` = vertical lock (curve 切替)。
-    /// `Gain` では常に `Some(false)` (vertical lock 固定、 横 drag は無視)。
-    locked_horizontal: Option<bool>,
-}
-
-/// M14 Phase 63n-2 (#028): lane 内 point の drag session。 release frame で `MoveAutomationPoints`
-/// を 1 件 (`vec![delta]`) 発火。 drag 中は `last_mouse` / `last_alt` を update して overlay の
-/// preview 位置を計算 (`AudioDragSession` と同 pattern)。 multi-point 同時 drag は仕様 §scope 外
-/// (将来拡張)、 ここでは単一 point に閉じる。
-#[derive(Clone, Copy, Debug)]
-struct AutomationPointDragSession {
-    /// drag 開始時の point identity (point_idx は frame 内のみ valid だが、 release frame の
-    /// caller 側 `clip.points[idx]` 解決で使う前提で保持)。
-    point: AutomationPointKey,
-    /// drag 開始時の clip-local time_beat (`prev_time_beat` の元、 release commit に乗せる)。
-    anchor_time_beat: f64,
-    /// drag 開始時の value_norm (`prev_value_norm` の元)。
-    anchor_value_norm: f32,
-    /// drag 開始時の clip rect (lane body 内、 縦 padding 適用済)。 overlay の y 軸計算 SSoT。
-    /// view scroll / lane 順序変化が起きても anchor は固定で、 release commit と一貫した値を生成。
-    clip_rect_anchor: Rect,
-    /// drag 開始時の lane body rect (= clip rect の x range parent、 beat_to_px 計算 SSoT)。
-    body_rect_anchor: Rect,
-    /// drag 開始時の clip 範囲 (clamp 用、 `time_beat` を `0.0..=clip.len_beats` に収める)。
-    clip_start_beat: f64,
-    clip_len_beats: f64,
-    anchor_mouse: (f32, f32),
-    last_mouse: (f32, f32),
-    /// drag 中の最終 alt 状態 (snap 一時無効、 `ClipDragSession.last_alt` と同 pattern)。
-    last_alt: bool,
-    /// M14 Phase 63n-8 (#033): drag 開始時の修飾キー snapshot (release 時の短 click select 分岐用)。
-    /// release frame で `start_modifiers.shift` / `.ctrl` を読んで toggle / replace を判定する
-    /// (= continuation 中の modifier 状態は使わず、 press 時の意図を SSoT として固定)。
-    start_modifiers: Modifiers,
-}
-
 /// M14 Phase 63n-5 (#030): lane 下端 splitter drag session (lane height 変更)。
 /// per-frame `SetLaneHeight` emit + release で
 /// 最終値 1 度発火) — `last_emitted_height` で同値発火を抑制し、 `anchor_height_px` (= press 時の
@@ -1794,73 +1501,6 @@ struct HeaderResizeDragSession {
     last_emitted_w: f32,
 }
 
-// r.md #73: 区間 bend の session 型 (`AutomationSegmentBendSession`) は `curve.rs` が持つ。
-// hit (`AutomationSegmentHit`) → anchor → 逆算 (`solve_bend`) がひと続きの subsystem なので、
-// session だけをここに置くと「curve の話がこのファイルにもある」状態に戻る。
-
-/// M14 Phase 63n-8 (#033): automation point の lasso (= 空き automation lane zone から drag による
-/// 矩形選択) session。 既存 MIDI rect_select (`take_drag_rect_in_rect`) は library 全 widget 共用の
-/// cyan 描画固定なので、 lasso 用に **arrangement 内部 SSoT** を別 struct 化 (color / 起動条件 / 解放
-/// 時 emit の 3 軸全てが MIDI rect_select と異なる)。 press 時の modifier snapshot を保持して release
-/// commit で next 計算分岐 (修飾なし=replace / Shift=union / Ctrl=XOR、 #033 Q2=A の zone 排他 lasso)。
-/// 起動条件 (= press の zone): lane body && !clip && !point && !lane_resize_splitter && !lane_header。
-/// release は session を take し、 lasso rect 内に **point の中心** が含まれる points を集めて next 計算。
-#[derive(Clone, Copy, Debug)]
-struct AutomationLassoSession {
-    /// drag 開始時の cursor 座標 (lasso rect の anchor、 view scroll 中も固定)。
-    anchor: (f32, f32),
-    /// drag 開始時の cursor 座標 (現在位置、 continuation frame で update)。
-    last_mouse: (f32, f32),
-    /// drag 開始時の修飾キー (release commit 時の next 計算分岐 = replace / union / XOR)。
-    /// continuation で update しない (= 「lasso 開始時に Shift だったが drag 中に離した」 場合も union)。
-    /// 既存 `take_drag_rect_in_rect` の `start_modifiers` と同 pattern。
-    start_modifiers: Modifiers,
-}
-
-/// M14 Phase 63n-3 (#028) / daw_01 #071: automation clip drag の 1 clip 分 anchor。
-/// MIDI clip の `ClipDragAnchor` の automation 版 (key 型 / lane 跨ぎ semantics が異なるため別 struct)。
-#[derive(Clone, Copy, Debug)]
-struct AutomationClipDragAnchor {
-    /// drag 対象 clip の identity (lane 跨ぎ後も不変)。
-    key: AutomationClipKey,
-    /// drag 開始時の `clip.start_beat` (release commit の `prev_start_beat`)。
-    start_beat: f64,
-    /// drag 開始時の `clip.len_beats` (release commit の `prev_len`、 Resize の min_len 計算用)。
-    len_beats: f64,
-    /// drag 開始時の所属 lane key。 単一 clip drag のみ release frame で
-    /// `automation_lane_key_at_y(last_mouse.1)` から `to_lane` を再解決し cross-lane move を許す。
-    /// 複数選択一括 move では cross-lane drop の宛先 lane が一意に定まらない (lane は track 毎に
-    /// 異種・可変高) ため各 anchor は自 lane 維持 (= horizontal time-shift)。
-    lane: AutomationLaneKey,
-    /// drag 開始時の lane body rect (= 当該 lane の body_rect、 beat_to_px 計算 + ghost rect の y/h
-    /// 計算 SSoT、 view 変動耐性)。 ghost rect は `body_rect.y + pad` から `body_rect.h - pad*2`
-    /// の縦範囲で描画 (clip rect は lane body 内 padding 適用済範囲、 cached 内描画と同 SSoT)。
-    body_rect: Rect,
-}
-
-/// M14 Phase 63n-3 (#028) / daw_01 #071: lane 内 automation clip の Move / ResizeLeft / ResizeRight
-/// drag session。 既存 `ClipDragSession` (MIDI / Audio clip) と同 pattern (anchor 群を持ち multi-select
-/// を一括 move / resize、 `last_*` で OS event 順序による modifier false 化 race を回避)。 #071 で単一
-/// clip 限定から **複数選択一括対応** に拡張: 掴んだ clip が選択集合に含まれていれば選択中の全 clip を
-/// `anchors` に積む (= MIDI clip の `selected_clips.contains(&hit)` idiom を 1:1 ミラー)。 snap pivot は
-/// `anchors[0]` (= grabbed-first 構築なので掴んだ clip)。
-#[derive(Clone, Debug)]
-struct AutomationClipDragSession {
-    kind: ClipDragKind,
-    /// 掴んだ clip (短 click demote の単一選択対象)。 `anchors[0].key` と一致 (press で grabbed-first 構築)。
-    primary: AutomationClipKey,
-    /// drag 対象の anchor 群 (grabbed-first 順、 snap pivot = `anchors[0]`)。 単一選択時は 1 要素。
-    anchors: Vec<AutomationClipDragAnchor>,
-    anchor_mouse: (f32, f32),
-    last_mouse: (f32, f32),
-    /// drag 中の最終 alt 状態 (snap 一時無効、 `ClipDragSession.last_alt` と同 pattern)。
-    last_alt: bool,
-    /// drag 中の最終 ctrl 状態 (CloneLinked 判定、 `ClipDragSession.last_ctrl` と同 pattern)。
-    last_ctrl: bool,
-    /// drag 中の最終 shift 状態 (CloneIndependent 判定、 `ClipDragSession.last_shift` と同 pattern)。
-    last_shift: bool,
-}
-
 /// **時間範囲のドラッグ session** (`docs/plan_range_selection.md` §3.1)。
 ///
 /// 起動点は 4 つ — トラックレーンの空き / クリップの本体 (ヘッダ以外) /
@@ -1891,12 +1531,10 @@ pub(crate) struct ArrangementState {
     /// M14 Phase 63j (#024): ruler plain click / drag による playhead seek セッション。
     /// `Shift` 修飾無しの ruler 内 press で開始、 release で `take()` して discard。
     playhead_drag: Option<PlayheadDragSession>,
-    /// M14 Phase 63k (#025): audio_edit grip 上の inline 編集 drag session (gain / fade)。
-    /// audio grip > clip drag の priority で起動するため、 既存 ResizeLeft/Right/Move とは
-    /// 排他的に動作する。 commit-by-release で release frame に 1 度だけ EditRequest を発火。
-    audio_drag: Option<AudioDragSession>,
+    /// fade の正方形のドラッグ (クリップの移動 / リサイズより先に掴む)。
+    fade_drag: Option<FadeDrag>,
     /// M14 Phase 63n-2 (#028): lane 内 point の drag session (release で MoveAutomationPoints 1 件)。
-    automation_point_drag: Option<AutomationPointDragSession>,
+    automation_point_drag: Option<PointDrag>,
     /// M14 Phase 63n-5 (#030): lane 下端 splitter drag session
     /// (release で `SetLaneHeight { prev: anchor, next: final }` 1 件)。
     automation_lane_resize_drag: Option<AutomationLaneResizeDragSession>,
@@ -1906,19 +1544,10 @@ pub(crate) struct ArrangementState {
     /// M14 Phase 117 (daw_01 #091): header / lanes 境界 splitter drag による header 幅 resize session。
     /// `SetHeaderW { prev, next }` を per-frame emit、 release は take 廃棄 (row resize と同 idiom)。
     header_resize_drag: Option<HeaderResizeDragSession>,
-    /// M14 Phase 63n-3 (#028): lane 内 automation clip の Move / Resize drag session
-    /// (release で `MoveAutomationClips` / `CloneAutomationClipsLinked` /
-    /// `CloneAutomationClipsIndependent` / `ResizeAutomationClips` のいずれか 1 件、
-    /// 短 click は `SelectAutomationClips` に demote)。
+    /// M14 Phase 63n-3 (#028): lane 内 automation clip の Move / Resize drag session (確定は `lane_clip_drag`)。
     automation_clip_drag: Option<AutomationClipDragSession>,
-    /// M14 Phase 63n-8 (#033): 空き automation lane zone から drag による point lasso session。
-    /// release で `SelectAutomationPoints { prev, next }` 1 件発火、 next は press 時の modifier で
-    /// replace / union / XOR を分岐 (#033 Q2=A の zone 排他 lasso)。
-    automation_lasso_drag: Option<AutomationLassoSession>,
     /// r.md #73: レーン本体の線を Alt+ドラッグして曲げる session。
-    /// release で `SetAutomationCurve { .., point_id, next }` 1 件発火、 drag 中は
-    /// `preview_curve` を毎フレーム逆算して live preview (cached 外で overlay 描画)。
-    automation_segment_bend: Option<AutomationSegmentBendSession>,
+    automation_segment_bend: Option<SegmentBend>,
     /// M14 Phase 127 (daw_01 #105): Arranger section の Move/Resize/Duplicate/範囲作成 drag session
     /// (release で `SectionEvent` の `Move` / `Resize` / `Duplicate` / `Create` のいずれか
     /// 1 件発火、 短 drag の Move は `SetPlayheadBeat` (帯ジャンプ) に demote)。
@@ -1952,79 +1581,18 @@ impl ArrangementState {
             || self.track_reorder.is_some()
             || self.track_volume_drag.is_some()
             || self.playhead_drag.is_some()
-            || self.audio_drag.is_some()
+            || self.fade_drag.is_some()
             || self.automation_point_drag.is_some()
             || self.automation_lane_resize_drag.is_some()
             || self.track_row_resize_drag.is_some()
             || self.header_resize_drag.is_some()
             || self.automation_clip_drag.is_some()
-            || self.automation_lasso_drag.is_some()
             || self.automation_segment_bend.is_some()
             || self.section_drag.is_some()
             || self.launcher.pane_width_drag.is_some()
             || self.launcher.col_width_drag.is_some()
             || self.launcher.scene_drag.is_some()
             || self.launcher.cell_drag.is_some()
-    }
-}
-
-/// M14 Phase 63k (#025): audio_drag の commit / overlay で共有する計算結果。
-/// `Gain` は dB のみ、 `FadeLength` は edge と新 length 拍数、 `FadeCurve` は edge と次 curve。
-/// `None` (= sticky direction 未確定 + drag 距離不足) は no-op (release で何も発火しない)。
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum AudioDragOutcome {
-    FadeLength { edge: FadeEdge, next_beats: f64 },
-    FadeCurve { edge: FadeEdge, next_curve: FadeCurve },
-}
-
-/// M14 Phase 63k (#025): drag delta から release commit 値を計算する pure helper (overlay と
-/// release で同一値を生成する SSoT)。 `None` 戻りは「commit すべき変化なし」 を意味し、 caller は
-/// EditRequest を発火しない。
-///
-/// - `FadeIn / FadeOut` + horizontal lock: dx を beat 単位に変換、 anchor + delta を `0..clip_len` に
-///   clamp。 anchor と等しいなら `None`。
-/// - `FadeIn / FadeOut` + vertical lock: 既存 curve.next() を返す (dy 方向は「次 / 前」 を区別せず
-///   常に順送り、 ユーザは連続 click で SCurve → Linear へ進む)。 同じ curve なら `None`。
-/// - sticky lock 未確定 (= drag 距離が threshold 未満): `None` (release で no-op、 click 相当)。
-fn compute_audio_drag_outcome(ad: &AudioDragSession, beat_per_px: f64) -> Option<AudioDragOutcome> {
-    let dx = ad.last_mouse.0 - ad.anchor_mouse.0;
-    match ad.kind {
-        AudioDragKind::FadeIn | AudioDragKind::FadeOut => {
-            let lock = ad.locked_horizontal?;
-            let anchor = ad.anchor_fade?;
-            let edge = match ad.kind {
-                AudioDragKind::FadeIn => FadeEdge::In,
-                AudioDragKind::FadeOut => FadeEdge::Out,
-            };
-            if lock {
-                // length 編集: fade_in は dx 正で増、 fade_out は dx 負で増 (event 右端から内側に伸びる)。
-                let raw_delta_beats = f64::from(dx) * beat_per_px;
-                let signed = match edge {
-                    FadeEdge::In => raw_delta_beats,
-                    FadeEdge::Out => -raw_delta_beats,
-                };
-                let prev = anchor.fade.visible_beats(edge);
-                // r.md #38: 上限は **event 長**。 音 (`audio_clip_renderer`) / 映像 / 画像 /
-                // 字幕はどれも event 長基準で fade を掛けるので、 clip 長で clamp すると
-                // clip より短い event で「絵と音が合わない範囲まで伸ばせる」 状態になる。
-                let max_beats = anchor.fade.len_beats.max(0.0);
-                let next = (prev + signed).clamp(0.0, max_beats);
-                if (next - prev).abs() < 1e-6 {
-                    None
-                } else {
-                    Some(AudioDragOutcome::FadeLength { edge, next_beats: next })
-                }
-            } else {
-                // curve 切替: dy 方向問わず常に次 curve に順送り (1 release で 1 段階)。
-                let prev_curve = anchor.fade.curve(edge);
-                let next = prev_curve.next();
-                if next == prev_curve {
-                    None
-                } else {
-                    Some(AudioDragOutcome::FadeCurve { edge, next_curve: next })
-                }
-            }
-        }
     }
 }
 
@@ -2099,25 +1667,6 @@ fn compute_clip_drag_track_delta(nd: &ClipDragSession, tops: &[f32], row_h: f32)
         .min()
         .unwrap_or(0);
     delta.min(rows - min_row)
-}
-
-/// daw_01 #071: automation clip drag の snap 適用済 beat delta (`compute_clip_drag_beat_delta` の
-/// automation 版)。 pivot = `anchors[0]` (= 掴んだ clip) の編集対象端の絶対位置を snap して差分を返す
-/// (絶対位置 snap、 overlay と release commit が共有して描画 / commit を完全一致させる)。
-fn compute_automation_clip_drag_beat_delta(
-    acd: &AutomationClipDragSession,
-    raw_beat_delta: f64,
-    snap: &SnapConfig,
-    zoom_x_px_per_beat: f32,
-) -> f64 {
-    let Some(a0) = acd.anchors.first() else {
-        return raw_beat_delta;
-    };
-    let pivot = match acd.kind {
-        ClipDragKind::Move | ClipDragKind::ResizeLeft => a0.start_beat,
-        ClipDragKind::ResizeRight => a0.start_beat + a0.len_beats,
-    };
-    snap.snap_delta_at_pivot(pivot, raw_beat_delta, acd.last_alt, zoom_x_px_per_beat)
 }
 
 /// r.md #71: section の Move drag の **落とし先** (= 移動後の帯の開始拍)。
@@ -2247,6 +1796,7 @@ fn fold_arrangement_clip_hash(tracks: &[ArrangementTrack]) -> u64 {
                 FadeCurve::Linear => 0_u64,
                 FadeCurve::Exponential => 1,
                 FadeCurve::SCurve => 2,
+                FadeCurve::Arc { bend } => 3 | (u64::from(bend.to_bits()) << 8),
             };
             h ^= c.fades.len() as u64;
             h = h.wrapping_mul(PRIME);
@@ -2284,7 +1834,7 @@ fn fold_arrangement_clip_hash(tracks: &[ArrangementTrack]) -> u64 {
             h = h.wrapping_mul(PRIME);
             h ^= u64::from(lane.height_px);
             h = h.wrapping_mul(PRIME);
-            h ^= u64::from(lane.default_value_norm.to_bits());
+            h ^= lane.default_value.to_bits();
             h = h.wrapping_mul(PRIME);
             // lane.color は描画にしか使わないが、 caller が lane の色だけ変えても再描画を保証
             h ^= u64::from(lane.color.r.to_bits());
@@ -2295,14 +1845,9 @@ fn fold_arrangement_clip_hash(tracks: &[ArrangementTrack]) -> u64 {
             h = h.wrapping_mul(PRIME);
             h ^= lane.label.len() as u64; // label の文字列内容変更は label.len() で簡易検知
             h = h.wrapping_mul(PRIME);
-            // r.md #73: 曲線の形は plain 空間で評価するので、同じ value_norm でも
-            // target / plugin_range が違えば別の形になる。 cache key に入れないと
-            // plugin param の range が後から埋まったときに古い形が残る。
-            h ^= daw_ui_core::hash_inputs(&lane.target);
-            h = h.wrapping_mul(PRIME);
-            h ^= daw_ui_core::hash_inputs(
-                lane.plugin_range.map(|(lo, hi)| (lo.to_bits(), hi.to_bits())),
-            );
+            // 目盛が変われば線の形も変わる (plugin param の範囲は後から分かることがある)。
+            let (lo, hi) = lane.range.bounds();
+            h ^= daw_ui_core::hash_inputs((std::mem::discriminant(&lane.range), lo.to_bits(), hi.to_bits()));
             h = h.wrapping_mul(PRIME);
             for ac in &lane.clips {
                 h ^= u64::from(ac.id);
@@ -2322,24 +1867,13 @@ fn fold_arrangement_clip_hash(tracks: &[ArrangementTrack]) -> u64 {
                 for p in &ac.points {
                     h ^= p.time_beat.to_bits();
                     h = h.wrapping_mul(PRIME);
-                    h ^= u64::from(p.value_norm.to_bits());
-                    h = h.wrapping_mul(PRIME);
-                    // r.md #73: 曲線の形は plain 空間で評価するので、 clamp 済の
-                    // value_norm だけでは足りない (窓の外の値は端に飽和して区別できない)。
-                    h ^= p.value_plain.to_bits();
+                    h ^= p.value.to_bits();
                     h = h.wrapping_mul(PRIME);
                     let curve_code = match p.curve {
                         common::model::AutomationCurve::Hold => 0_u64,
                         common::model::AutomationCurve::Linear => 1,
-                        common::model::AutomationCurve::Bezier { tension } => {
-                            // tension の bits を加味して 2_u64 + bits
-                            2_u64 ^ u64::from(tension.to_bits())
-                        }
-                        common::model::AutomationCurve::Exponential { bend } => {
-                            // M14 Phase 63n-7 (daw_01 #033): Exponential variant の bend bits を
-                            // 3_u64 と XOR (discriminant 衝突を防ぐ、 Bezier と独立に変化検知)。
-                            3_u64 ^ u64::from(bend.to_bits())
-                        }
+                        common::model::AutomationCurve::Arc { bend } => 2 ^ (u64::from(bend.to_bits()) << 8),
+                        common::model::AutomationCurve::SCurve { bend } => 3 ^ (u64::from(bend.to_bits()) << 8),
                     };
                     h ^= curve_code;
                     h = h.wrapping_mul(PRIME);

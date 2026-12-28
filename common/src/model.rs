@@ -43,6 +43,7 @@ mod param_address;
 mod param_range;
 mod plugin_instance;
 mod record_ops;
+mod ripple;
 mod section_ops;
 mod sections;
 mod session;
@@ -82,6 +83,7 @@ pub use native_param::*;
 pub use param_address::ParamStoreAt;
 pub use param_range::*;
 pub use plugin_instance::*;
+pub use ripple::Ripple;
 pub use section_ops::*;
 pub use track_slot::TrackSlot;
 pub use sections::*;
@@ -97,7 +99,7 @@ pub use view_state::{
     ViewState,
 };
 pub use window_edit::{
-    Crossfade, edit_run, edit_runs, joined_run, piece_runs, run_around, run_fade, shown_in, shown_indices, sorted_by_start,
+    Crossfade, edit_run, edit_runs, fade_targets, joined_run, piece_runs, run_around, run_fade, shown_in, shown_indices, sorted_by_start,
 };
 
 /// `28` ビュー状態の保存: `ProjectFile.view: Option<ViewState>` 追加。
@@ -398,7 +400,10 @@ pub use window_edit::{
 /// v55: 字幕は 1 クリップ = 1 つ ([`TextContent`] は文と見た目だけになり、fade と「読み上げない続きの片」は [`Clip::fade`] /
 /// [`Clip::continuation`] へ)。旧ファイルは読み込みの前処理 (`project::migrate_legacy_song`) が、見えている字幕ごとの
 /// クリップへ割る。旧ビルドは字幕の中身を読めない (空の字幕になる) ので版で断る。
-pub const CURRENT_VERSION: u32 = 55;
+/// v56: オートメーションと MSEG の曲線の式 ([`AutomationCurve::Arc`] / [`AutomationCurve::SCurve`]、[`MsegPoint::bend`]) と、
+/// 音量の類・グループの X / Y の目盛。旧ファイルは同じに動く弧と深さへ直して開く (`project::curve_migration`)。旧ビルドは
+/// 曲線の名前を知らず開けない。
+pub const CURRENT_VERSION: u32 = 56;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.
@@ -607,12 +612,11 @@ impl LoopRegion {
         }
     }
 
-    /// タイムライン ripple (時間の挿入 / 削除) に追従させる。 `Song` 内の時間位置に
-    /// [`Song::ripple_timeline`] が適用するのと同じ規則を、 `Song` の外に住むこの
-    /// 範囲へ適用する。
+    /// 時間を動かす編集に、セクション帯と同じ規則で付いていく (範囲が丸ごと消えたら未定義に戻る)。
     pub fn apply_ripple(&mut self, r: Ripple) {
-        r.shift(&mut self.start_beat);
-        r.shift(&mut self.end_beat);
+        if let Some((start, end)) = self.range() {
+            (self.start_beat, self.end_beat) = r.span(start, end).unwrap_or_default();
+        }
     }
 }
 
@@ -907,6 +911,11 @@ impl Default for Song {
     }
 }
 
+/// 調の変化点を拍の順に並べる。
+fn sort_scale_changes(changes: &mut [ScaleChange]) {
+    changes.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+}
+
 impl Song {
     /// Allocate a new stable track id, bumping the song-level counter.
     pub fn alloc_track_id(&mut self) -> u32 {
@@ -1028,14 +1037,14 @@ impl Song {
     /// [`Self::scale_at`] の位置 (同じ beat に重複があれば最後の 1 つ)。RT 安全 (二分探索)。
     #[must_use]
     pub fn scale_index_at(&self, beat: f64) -> Option<usize> {
-        self.scale_changes.partition_point(|c| c.beat <= beat).checked_sub(1)
+        self.scale_changes.partition_point(|c| at_or_after(beat, c.beat)).checked_sub(1)
     }
 
     /// Phase 7 B5: `scale_changes` を beat 昇順に保つ (二分探索の前提。`total_cmp` なので NaN が混じっても
     /// 順序が崩れない)。 同 beat の duplicate は許容 (上書きするかは caller 判断)。 scale_changes を
     /// 変更したあと (event 追加 / move) に呼ぶ。
     pub fn ensure_scale_changes_sorted(&mut self) {
-        self.scale_changes.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        sort_scale_changes(&mut self.scale_changes);
     }
 
     /// Re-establish the time-ascending sort invariant on every automation
@@ -1046,11 +1055,7 @@ impl Song {
     pub fn ensure_automation_points_sorted(&mut self) {
         for content in self.clip_contents.values_mut() {
             if let ClipContent::Automation(a) = content {
-                a.points.sort_by(|x, y| {
-                    x.time_beat
-                        .partial_cmp(&y.time_beat)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
+                sort_automation_points(&mut a.points);
             }
         }
     }
@@ -1084,6 +1089,11 @@ impl Song {
     /// 全オートメーションレーン (トラック + song lane) を走査する。
     pub fn all_automation_lanes(&self) -> impl Iterator<Item = &AutomationLane> {
         self.tracks.iter().flat_map(|t| t.automation_lanes.iter()).chain(self.song_lanes.iter())
+    }
+
+    /// [`Self::all_automation_lanes`] の可変版。
+    pub fn all_automation_lanes_mut(&mut self) -> impl Iterator<Item = &mut AutomationLane> {
+        self.tracks.iter_mut().flat_map(|t| t.automation_lanes.iter_mut()).chain(self.song_lanes.iter_mut())
     }
 
     /// 全レーンの [`AutomationLaneKey`] (track lane は track id、song lane は
@@ -1412,14 +1422,7 @@ impl Song {
                 continue;
             }
             for event in &mut audio.events {
-                event.event_start_in_clip_beats *= ratio;
-                event.event_length_beats *= ratio;
-                event.fade_in_beats *= ratio;
-                event.fade_out_beats *= ratio;
-                event.fade_in_lead_beats *= ratio;
-                event.fade_out_trail_beats *= ratio;
-                // take の隠れている頭と尻も同じ秒で留める (分割の片の時間写像を保つ)。
-                event.scale_take(ratio);
+                event.scale_beats(ratio);
             }
             raw_content_ids.insert(cid);
         }

@@ -74,7 +74,7 @@ pub struct LfoConfig { pub shape: LfoShape, pub rate: ModRate, pub phase: f32, p
     pub shape_amt: f32,     // Shape: 位相の曲げ 0..=1 (0.5 = そのまま)。ModParam::LfoShapeAmt
     pub steps: u8,          // Steps: 出力を n 段に量子化 (0/1 = off、最大 24)
     pub jitter: f32,        // Jitter: seed × 周期位置の決定論的乱れ (1 周 8 段、線形補間)。ModParam::LfoJitter
-    pub smooth: f32,        // Smooth: 前後 smooth×1/4 周の箱平均 (9 点)。ModParam::LfoSmooth
+    pub smooth: f32,        // Smooth: 幅 smooth×1/4 周の箱平均。ModParam::LfoSmooth
     pub seed: u64,
     pub delay_beats: f32,   // Delay: retrigger 起点 (FromBeat の anchor / FreeRun は曲頭) からこの拍数は開始値
     pub fade_in_beats: f32, // Fade In: その後この拍数で開始値 → 波形へ線形。両方 0 なら従来どおり
@@ -83,7 +83,7 @@ pub struct LfoConfig { pub shape: LfoShape, pub rate: ModRate, pub phase: f32, p
 pub enum RandomMode { Smooth, SampleHold }  // Smooth=step 間補間, SampleHold=階段
 pub struct RandomConfig { pub rate: ModRate, pub mode: RandomMode, pub seed: u64, pub retrigger: RetriggerMode }
 
-pub struct MsegPoint { pub time: f32, pub value: f32, pub curve: f32 }  // time/value 0..=1, curve -1..=1 tension
+pub struct MsegPoint { pub time: f32, pub value: f32, pub bend: f32 }  // time/value 0..=1、bend = 次の点までの弧の曲がり (common::curve、オートメーションと同じ)
 pub enum MsegPlayMode { OneShot, Loop, PingPong }
 pub struct MsegConfig { pub points: Vec<MsegPoint>, pub rate: ModRate, pub play_mode: MsegPlayMode, pub retrigger: RetriggerMode }
 
@@ -126,7 +126,7 @@ pub fn generator_scalar(kind: &ModSourceKind, song_beat: f64, song_secs: f64) ->
 - `random_eval`: `step = floor(phase_total)`; `a = splitmix64(seed ^ step) → [0,1)`;
   `SampleHold → a`; `Smooth → lerp(a, splitmix64(seed^(step+1)), frac(phase_total))`。**決定論**。
 - `mseg_eval`: `play_mode` で phase を fold (Loop=そのまま, PingPong=三角化, OneShot=clamp 0..1)
-  → points を時刻昇順で bracket → `curve` で歪ませた補間 (`apply_tension`)。
+  → points を時刻昇順で bracket → `bend` の弧で補間 (`common::curve::arc`)。
 - `steps_eval`: `n = values.len()`; `idx = direction.map(floor(phase*n), n)`; `slew==0 → values[idx]`,
   else 隣接 step と補間。
 
@@ -164,7 +164,7 @@ source rack を種別対応に拡張 (既存 follower row は据え置き):
 - **MSEG/Steps エディタ** = gui_01 `heavy()` escape hatch (ピアノロール/automation curve と同方式):
   `hctx.cached(...)` 内で `push_lines`(曲線/bar) + `push_rect`(ハンドル) + `push_text`(目盛)。
   入力: 空白ダブルクリック=点追加 (`AppData::last_click` 400ms/5px 判定)、ハンドルドラッグ=
-  time/value、segment 中央縦ドラッグ=curve(tension)、右クリック/Delete=削除 (両端固定)。
+  time/value、線の上の丸を縦ドラッグ=曲げ (線がポインタに付いてくる。ダブルクリックで直線)、右クリック/Delete=削除 (両端固定)。
   Edit は `hctx.push_edit(Edit::mutate(|app| app.handle_event(AppEvent::MsegMovePoint{..})))`。
   > ※ 実装はこの案と違う: エディタは daw-ui core の汎用 widget `Ui::mseg_editor` / `Ui::step_grid`
   > (`ui/crates/ui/src/widgets/modulator_editor.rs`) になり、空白のダブルクリックは
@@ -180,7 +180,7 @@ source rack を種別対応に拡張 (既存 follower row は据え置き):
   schedule recompile 不要だが song 保存・プレビュー反映のため既存 sync 経路に乗せる)。
   > ※ 実装では、上の event を 1 つずつ AppEvent の variant にはしなかった: 生成は `AppEvent::AddModSource { kind }`、
   > 設定の編集は `AppEvent::EditModSource { id, edit }` 1 本 (`edit` は `daw_gui/src/app_types.rs` の
-  > `ModSourceEdit`。`MsegAddPoint` / `MsegMovePoint` / `MsegSetCurve` / `MsegRemovePoint` はその variant) にまとめた
+  > `ModSourceEdit`。`MsegAddPoint` / `MsegMovePoint` / `MsegBend` / `MsegRemovePoint` はその variant) にまとめた
   > (`309ca9ec` の時点から)。`sync_song_to_plugin_host()` は arch-refactor の S3b-i (`4434efff`, 2026-07-04) で
   > なくなり、今は `edit_song()` で編集すれば frame 末の `flush_song_sync` が LoadSong などをまとめて送る pull 型
   > (`docs/plan_arch_refactor.md` §7.5「sync 一本化」)。
@@ -190,7 +190,7 @@ source rack を種別対応に拡張 (既存 follower row は据え置き):
 ## 6. テスト (TDD・決定論が核心)
 
 - `modulators.rs` 単体: 各 `*_eval` をパラメタライズドで具体値検証。LFO 各 shape の既知点、
-  MSEG bracket/tension、Steps direction、Random の **seed 再現性** (`eval(beat)==eval(beat)` かつ
+  MSEG の補間、Steps direction、Random の **seed 再現性** (`eval(beat)==eval(beat)` かつ
   seed 違いで別値) と Smooth 補間。phase の Sync/Free/FromBeat。
 - model: `ModSource` の bincode round-trip、`ensure_ids` の follower-only tap remap、
   generator kind の save/load。

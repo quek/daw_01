@@ -13,6 +13,7 @@ use crate::handler::view_model::LiveParamScope;
 use crate::state::{RenameSurface, RenameTarget};
 use crate::view::disclosure::{RevealAxis, disclosure_glyph};
 use crate::view::param_gesture::push_param_gesture;
+use common::automation::{norm_to_plain, plain_to_norm};
 use common::model::{AutomationTarget, ChainRef, TrackBuiltinParam};
 
 use super::chain_list::{BAR_W, ROW_GAP, ROW_H, draw_hidden_failures};
@@ -110,11 +111,11 @@ pub(super) fn draw_chain_row(app: &AppData, ui: &mut Ui<'_, AppData>, i: usize, 
     let gain_resp = ui.knob_at(
         ("inspector_chain_gain", i),
         Rect { x: right, y: row.y + (ROW_H - CHAIN_KNOB) * 0.5, w: CHAIN_KNOB, h: CHAIN_KNOB },
-        (live_gain * 0.5).clamp(0.0, 1.0),
-        0.5,
+        plain_to_norm(&gain_target, f64::from(live_gain)),
+        plain_to_norm(&gain_target, 1.0),
         &KnobStyle { surface: Some(p.panel_raised), ..KnobStyle::UNIPOLAR },
-        move |v| {
-            let gain = v * 2.0;
+        |v| {
+            let gain = norm_to_plain(&gain_target, v) as f32;
             Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::Device(DeviceEvent::SetChainMixer { chain_id, edit: ChainMixerEdit::Gain(gain) }));
             })

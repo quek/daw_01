@@ -35,7 +35,7 @@
 //! [`Ui::claim_wheel_in_rect`] と同じ)。
 //!
 //! 1 つの widget が自分の中に当たり判定の重なりうる点を複数持つとき (オートメーションの点 / MSEG のノードと
-//! tension handle / 映像のハンドル) も規則は同じ。[`NearestHit`] で widget の中の近い 1 つを選び、その距離で
+//! 曲げの手がかり / 映像のハンドル) も規則は同じ。[`NearestHit`] で widget の中の近い 1 つを選び、その距離で
 //! 上の 2 本を呼んで widget をまたいで取り合う。
 
 use daw_ui_renderer::Rect;
@@ -115,7 +115,7 @@ impl PointerClaims {
         self.nearest = [self.nearest[1], NearestHit::default()];
     }
 
-    /// release フレームの末尾。press の所有者は release で終わる。
+    /// release フレームの末尾 (press の所有者は release で終わる) と、[`Ui::drop_ongoing_input`]。
     pub(crate) fn end_press(&mut self) {
         self.press = None;
     }
@@ -187,13 +187,31 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         self.pointer_claims.press.map(|c| c.wid)
     }
 
-    /// `wid` が press を掴んでいたが、 **同じ press を後から別の widget が名乗った**
-    /// (= 自分の中に描かれる子 widget がドラッグを始めた)。 コンテナ系のドラッグ
-    /// (行の並べ替え等) は continuation フレームでこれを見て自分の session を捨てる —
-    /// でないと「行の中の数値欄をドラッグしたら行まで動く」 (daw_01 r.md #124)。
-    /// 所有者不在 (背景で始まった press) は「奪われた」 とはみなさない。
+    /// `wid` が掴んでいた press が、 もう `wid` のものでない: **同じ press を後から別の widget が
+    /// 名乗った** (= 自分の中に描かれる子 widget がドラッグを始めた) か、 離したのを見ないまま
+    /// ボタンが上がった ([`Self::primary_idle`])。 ドラッグ (行の並べ替え等) は continuation フレームで
+    /// これを見て自分の session を捨てる — でないと「行の中の数値欄をドラッグしたら行まで動く」
+    /// (daw_01 r.md #124)。 所有者不在 (背景で始まった press) は「奪われた」 とはみなさない。
     pub fn press_taken_from(&self, wid: WidgetId) -> bool {
-        self.press_owner().is_some_and(|o| o != wid)
+        self.primary_idle() || self.press_owner().is_some_and(|o| o != wid)
+    }
+
+    /// 前のフレームから続く、 左ボタンのドラッグは無い: ボタンは上がったままで、 このフレームに離したのでもない
+    /// (か、 [`Self::drop_ongoing_input`] が断った)。
+    ///
+    /// ドラッグの session を自分の state に持つ widget は、 これが立ったら捨てる。 描かれていない間 (窓を閉じた /
+    /// 別のタブへ移った) や浮かぶ窓の上で離されると release が届かず、 残した session は、 押していないのに
+    /// ポインタへ付いて動き、 次の click で確定する。 [`Self::pointer`] は窓や modal の下で隠れるので、 生の
+    /// pointer で見る。
+    pub fn primary_idle(&self) -> bool {
+        let raw = self.pointer_raw;
+        self.ongoing_input_dropped || !(raw.primary_pressed || raw.primary_just_pressed || raw.primary_just_released)
+    }
+
+    /// [`Self::primary_idle`] の右ボタン版。
+    pub(crate) fn secondary_idle(&self) -> bool {
+        let raw = self.pointer_raw;
+        self.ongoing_input_dropped || !(raw.secondary_pressed || raw.secondary_just_pressed || raw.secondary_just_released)
     }
 
     /// daw_01 r.md #127: このフレームに「ボタン (左 / 右) を押したまま Esc」 が来た。 drag session を
@@ -223,8 +241,14 @@ mod tests {
     use daw_ui_renderer::{Rect, Scene};
 
     use super::*;
+    use crate::edit::Edit;
     use crate::input::{FrameInput, PointerFrame};
+    use crate::theme::Palette;
     use crate::ui::UiHost;
+    use crate::widgets::knob::KnobStyle;
+    use crate::widgets::scrubable_number::{ScrubableNumberFormat, ScrubableNumberStyle};
+    use crate::widgets::split_view::Orientation;
+    use crate::widgets::xy_point::{XyAxes, XyPointStyle};
 
     const SCREEN: PhysicalSize = PhysicalSize { width: 400, height: 300 };
     const A: Rect = Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 };
@@ -282,6 +306,16 @@ mod tests {
         assert!(b.clicked && !a.clicked);
     }
 
+    /// 押したまま [`Ui::drop_ongoing_input`] を挟んだら、離しても、同じ所にある同じ id の部品の click にならない。
+    #[test]
+    fn a_press_does_not_click_after_the_input_was_dropped() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        run(&mut host, frame((10.0, 10.0), true, true, false));
+        host.frame_to_edits(&(), &mut Scene::new(), SCREEN, frame((10.0, 10.0), true, false, false), |(), ui| ui.drop_ongoing_input());
+        let (a, _) = run(&mut host, frame((10.0, 10.0), false, false, true));
+        assert!(!a.clicked);
+    }
+
     #[test]
     fn a_drag_widget_that_claims_the_press_takes_it_from_the_row_underneath() {
         let mut host: UiHost<()> = UiHost::no_redraw();
@@ -305,5 +339,62 @@ mod tests {
             });
         }
         assert!(!clicked.get(), "fader のドラッグを行の上で離しても行の click にならない");
+    }
+
+    /// 掴んだまま描かれなくなり、その間に離されたドラッグは、また描かれてもポインタに付いて動かない。掴んだままでも、
+    /// [`Ui::drop_ongoing_input`] の後の同じ id の部品は続けない。
+    #[test]
+    fn a_drag_that_cannot_go_on_does_not_follow_the_pointer() {
+        fn set(v: f32) -> Edit<f32> {
+            Edit::mutate(move |m: &mut f32| *m = v)
+        }
+        /// 掴む所と、掴んで動かすと model に値を書く widget。
+        type Case = (&'static str, (f32, f32), fn(&mut Ui<'_, f32>));
+        let cases: [Case; 6] = [
+            ("xy_point", (50.0, 25.0), |ui| {
+                ui.xy_point_at("w", A, (50.0, 25.0), XyAxes::BOTH, false, &XyPointStyle::from_palette(&Palette::dark()), |p| set(p.0));
+            }),
+            ("knob", (50.0, 25.0), |ui| {
+                ui.knob_at("w", A, 0.5, 0.5, &KnobStyle::default(), set, None);
+            }),
+            ("number", (50.0, 25.0), |ui| {
+                let style = ScrubableNumberStyle::from_palette(&Palette::dark());
+                ui.scrubable_number_at("w", A, 0.5, 0.5, ScrubableNumberFormat::Decimal(2), &style, |v| set(v as f32), None, None);
+            }),
+            ("split_view", (50.0, 25.0), |ui| ui.split_view("w", A, Orientation::Horizontal, 0.5, set, |_, _, _| {})),
+            ("scroll_area", (97.0, 3.0), |ui| {
+                let offset = ui.scroll_area("w", A, (100.0, 200.0), |_, _| {});
+                ui.push_edit(set(offset.1));
+            }),
+            ("drag_rect", (50.0, 25.0), |ui| {
+                if let Some(drag) = ui.take_drag_rect_in_rect(WidgetId::ROOT.child(b"w"), A) {
+                    ui.push_edit(set(drag.end.0));
+                }
+            }),
+        ];
+        for (name, (x, y), draw) in cases {
+            // 数値欄は右と上を足すので、縦横を同じだけ動かすと打ち消し合う。
+            let at = |d: f32, pressed, just_pressed, just_released| frame((x + d, y + d * 0.5), pressed, just_pressed, just_released);
+            for hidden in [true, false] {
+                let mut host: UiHost<f32> = UiHost::no_redraw();
+                let mut value = f32::NAN;
+                let mut run = |input, draw: &dyn Fn(&mut Ui<'_, f32>)| {
+                    host.frame(&mut value, &mut Scene::new(), SCREEN, input, |_, ui| draw(ui));
+                    value
+                };
+                let pressed = run(at(0.0, true, true, false), &draw);
+                let moved = run(at(5.0, true, false, false), &draw);
+                assert!(moved.is_finite() && moved.to_bits() != pressed.to_bits(), "{name}: 掴めている ({pressed} -> {moved})");
+                if hidden {
+                    run(at(5.0, false, false, true), &|_| {});
+                } else {
+                    run(at(10.0, true, false, false), &|ui| {
+                        ui.drop_ongoing_input();
+                        draw(ui);
+                    });
+                }
+                assert_eq!(run(at(20.0, !hidden, false, false), &draw), moved, "{name} (hidden = {hidden})");
+            }
+        }
     }
 }

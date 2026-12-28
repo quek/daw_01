@@ -17,11 +17,12 @@ use crate::state::track_preset::RowAction;
 impl AppData {
     pub(crate) fn handle_fm4_preset_event(&mut self, ev: Ev) {
         match ev {
-            Ev::Open { device_id, anchor } => {
+            Ev::Open { device_id, anchor, surface } => {
                 self.reload_fm4_presets();
                 self.cur.peph.fm4_preset.browser = Some(Browser {
                     device_id,
                     anchor,
+                    surface,
                     tab: Tab::default(),
                     query: String::new(),
                     row_action: None,
@@ -42,8 +43,9 @@ impl AppData {
             Ev::Load(key) => self.load_from_browser(|visible, _| visible.iter().position(|e| e.key == key)),
             Ev::Move(by) => {
                 self.load_from_browser(|visible, now| {
-                    let last = visible.len().checked_sub(1)?;
-                    Some(now.map_or(0, |i| i.saturating_add_signed(by as isize).min(last)))
+                    let last = visible.len().checked_sub(1)? as i32;
+                    // いまの音色が一覧に無ければ、↓ は先頭から数える。
+                    Some((now.map_or(-1, |i| i as i32) + by).clamp(0, last) as usize)
                 });
                 self.browse_fm4(|b| b.reveal = true);
             }

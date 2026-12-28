@@ -8,7 +8,9 @@
 
 use common::model::{AudioEvent, AutomationClipKey, AutomationLaneKey, MediaManifest, Note};
 
-use crate::clipboard::{AutomationClipCopy, ClipCopy, CopiedPoint, DeviceCopy, LauncherCellCopy, TracksCopy};
+use crate::clipboard::{
+    AutomationClipCopy, ClipCopy, CopiedPoint, DeviceCopy, FollowingAutomation, LauncherCellCopy, TracksCopy,
+};
 use crate::state::LauncherFocus;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,10 +48,17 @@ pub enum PasteContent {
     AutomationPoints { points: Vec<CopiedPoint>, lane: AutomationLaneKey, at: f64 },
     /// Automation Editor で開いているクリップの `at` 拍 (窓ローカル)。
     AutomationPointsIntoClip { points: Vec<CopiedPoint>, clip: AutomationClipKey, at: f64 },
-    AutomationClips { clips: Vec<AutomationClipCopy>, lane: AutomationLaneKey, at: f64 },
+    AutomationClips { clips: Vec<AutomationClipCopy>, source_project_id: u64, lane: AutomationLaneKey, at: f64 },
     /// いまインスペクタに出ているチェーン。
     Devices { devices: Vec<DeviceCopy>, dest_track: u32 },
-    Clips { clips: Vec<ClipCopy>, source_project_id: u64, media: MediaManifest, dest: ClipPasteDest, at: f64 },
+    Clips {
+        clips: Vec<ClipCopy>,
+        automation: Option<FollowingAutomation>,
+        source_project_id: u64,
+        media: MediaManifest,
+        dest: ClipPasteDest,
+        at: f64,
+    },
     LauncherCells { cells: Vec<LauncherCellCopy>, source_project_id: u64, media: MediaManifest, dest: CellPasteDest },
     /// `above` の直上 (未知の id なら末尾)。
     Tracks { payload: TracksCopy, source_project_id: u64, media: MediaManifest, above: u32 },

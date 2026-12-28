@@ -6,8 +6,8 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use common::fm4::{self, ALGORITHMS, CARRIERS, MODULATORS, OPS};
-use daw_ui_core::{Edit, Ui, WidgetId};
-use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
+use daw_ui_core::{Edit, Ui, WidgetId, polyline};
+use daw_ui_renderer::{Color, LineBatch, Rect, RectCommand};
 
 use super::{Panel, env_color};
 use super::layout::column;
@@ -63,10 +63,6 @@ pub(super) fn disc(ui: &mut Ui<'_, AppData>, (x, y): (f32, f32), r: f32, fill: C
     });
 }
 
-fn lines(points: &[(f32, f32)], color: Color, out: &mut Vec<LineSegment>) {
-    out.extend(points.windows(2).map(|p| LineSegment { a: p[0].into(), b: p[1].into(), color }));
-}
-
 /// 8 つの図を横に並べる。クリックで選ぶ。
 pub(super) fn draw_picker(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>, area: Rect) {
     let p = &app.theme.core;
@@ -116,7 +112,7 @@ fn draw_diagrams(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>, cel
                 let (a, b) = (at(algorithm, from), at(algorithm, to));
                 let len = (b.0 - a.0).hypot(b.1 - a.1).max(1.0);
                 let step = ((b.0 - a.0) / len * r, (b.1 - a.1) / len * r);
-                lines(&[(a.0 + step.0, a.1 + step.1), (b.0 - step.0, b.1 - step.1)], color(algorithm, from), &mut segments);
+                segments.extend(polyline::segments(&[(a.0 + step.0, a.1 + step.1), (b.0 - step.0, b.1 - step.1)], color(algorithm, from)));
             }
         }
     }
@@ -152,14 +148,14 @@ pub(super) fn draw_wiring(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel
             let ((ax, ay), (bx, by)) = (at(from), at(to));
             if from == to + 1 {
                 let tip = by - BADGE_R - 1.0;
-                lines(&[(ax, ay + BADGE_R), (bx, tip)], color, &mut segments);
-                lines(&[(bx - 3.0, tip - 4.0), (bx, tip), (bx + 3.0, tip - 4.0)], color, &mut segments);
+                segments.extend(polyline::segments(&[(ax, ay + BADGE_R), (bx, tip)], color));
+                segments.extend(polyline::segments(&[(bx - 3.0, tip - 4.0), (bx, tip), (bx + 3.0, tip - 4.0)], color));
             } else {
                 // 間の行を飛び越す配線は左の縁を通す (どのアルゴリズムでも元は 1 つなので重ならない)。
                 let bus = bx - BADGE_X + BUS_X;
                 let tip = bx - BADGE_R - 1.0;
-                lines(&[(ax - BADGE_R, ay), (bus, ay), (bus, by), (tip, by)], color, &mut segments);
-                lines(&[(tip - 3.0, by - 3.0), (tip, by), (tip - 3.0, by + 3.0)], color, &mut segments);
+                segments.extend(polyline::segments(&[(ax - BADGE_R, ay), (bus, ay), (bus, by), (tip, by)], color));
+                segments.extend(polyline::segments(&[(tip - 3.0, by - 3.0), (tip, by), (tip - 3.0, by + 3.0)], color));
             }
         }
     }
@@ -167,7 +163,7 @@ pub(super) fn draw_wiring(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel
     let (x, y) = at(OPS - 1);
     let color = env_color(app, OPS - 1, if panel.value(fm4::FEEDBACK) > 0.0 { 1.0 } else { 0.3 });
     let (side, top) = (x + BADGE_R + 4.0, y - BADGE_R - 5.0);
-    lines(&[(x + BADGE_R, y - 1.0), (side, y - 1.0), (side, top), (x, top), (x, y - BADGE_R)], color, &mut segments);
+    segments.extend(polyline::segments(&[(x + BADGE_R, y - 1.0), (side, y - 1.0), (side, top), (x, top), (x, y - BADGE_R)], color));
     ui.push_lines(LineBatch { segments: Arc::from(segments), line_width_px: 1.5, clip_rect: None });
 
     for (op, head) in heads.iter().enumerate() {

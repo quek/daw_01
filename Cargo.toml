@@ -186,7 +186,10 @@ too_many_lines = "allow"
 # profile は workspace 全体 (root のみ有効) なので daw_01 crate にも効く。
 [profile.dev]
 opt-level = 1
-debug = true
+# panic と backtrace のファイル名・行番号だけを残す (依存 crate にも効く)。全部入り (`true`) だと、daw_gui をリンクする
+# テストのプログラムが 1 本約 1GB になる (この設定で約 270MB。arr_widget で実測)。
+# デバッガーで変数の中身を見たいときは、`CARGO_PROFILE_DEV_DEBUG=true` を付けて打つ (その間だけ全体がビルドし直しになる)。
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3            # 依存 crate は full 最適化

@@ -494,7 +494,7 @@ impl ProcessData {
     }
 }
 
-const EMPTY_EVENT: Event = Event {
+pub const EMPTY_EVENT: Event = Event {
     kind: EventKind::NoteOn,
     _pad: [0; 3],
     time: 0,

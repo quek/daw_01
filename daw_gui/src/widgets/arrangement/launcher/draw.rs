@@ -835,7 +835,7 @@ fn cell_content(
     if area.w <= 8.0 || area.h <= inset + 4.0 {
         return;
     }
-    if !cell.curve.is_empty() {
+    if cell.line.is_some() {
         draw_cell_curve(hctx, f, area, inset, cell, fill);
         return;
     }
@@ -880,8 +880,8 @@ fn cell_content(
     }
 }
 
-/// オートメーションレーン行のセルの曲線 (正規化値の折れ線、線分は Mixer の格子と同じ
-/// [`cell_curve::curve_segments`](super::cell_curve::curve_segments))。名前の帯の下に描く。
+/// オートメーションレーン行のセルの線 (Mixer の格子と同じ [`cell_curve::cell_line`](super::cell_curve::cell_line))。
+/// 名前の帯の下に描く。
 fn draw_cell_curve(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
@@ -893,13 +893,9 @@ fn draw_cell_curve(
     let top = area.y + inset;
     let h = (area.h - inset - 2.0).max(1.0);
     let ink = clip_ink_for(hctx.palette(), fill, fill);
-    let segs = super::cell_curve::curve_segments(cell, area, top, h, ink);
-    if !segs.is_empty() {
-        hctx.push_lines(daw_ui_renderer::LineBatch {
-            segments: segs.into(),
-            line_width_px: f.style.automation_curve_line_width_px,
-            clip_rect: Some(area),
-        });
+    let width = f.style.automation_curve_line_width_px;
+    if let Some(batch) = super::cell_curve::cell_line(cell, area, (top, h), ink, width) {
+        hctx.push_lines(batch);
     }
 }
 
@@ -1167,8 +1163,7 @@ fn push_arranger_ghosts(
 ) {
     let ghosts = drops.iter().filter_map(|d| {
         let row = f.rows.iter().find(|r| r.key == d.to_row).copied()?;
-        let cell = f.launcher_view.rows.get(&d.from.row).and_then(|r| r.cells.get(&d.from.scene_id));
-        Some((row, d.to_start_beat, cell.map_or(0.0, |c| c.len_beats)))
+        Some((row, d.to_start_beat, release::cell_len_beats(f, d.from)))
     });
     push_lane_ghosts(hctx, f, ghosts, style);
 }
@@ -1196,7 +1191,7 @@ pub(super) fn push_lane_ghosts(
 /// ドラッグ中のゴーストの `(塗り, 縁)`。運び方 (移動 / リンク複製 / 独立複製) で
 /// 色が変わるのはアレンジのクリップドラッグと同じ語彙。
 #[must_use]
-pub(super) fn ghost_style(f: &ArrangementFrame<'_>, mode: ClipCopyMode) -> (Color, Color) {
+pub(in crate::widgets::arrangement) fn ghost_style(f: &ArrangementFrame<'_>, mode: ClipCopyMode) -> (Color, Color) {
     let (fill, border) = match mode {
         ClipCopyMode::Move => (f.style.clip_selected_fill, f.style.clip_selected_border),
         ClipCopyMode::CloneLinked => {

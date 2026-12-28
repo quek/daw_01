@@ -37,7 +37,7 @@ use std::ops::Range;
 
 use common::model::{AutomationTarget, Device, LoopRegion, ParamStoreAt, Song, SplitEdge, TrackBuiltinParam};
 use common::port_config::PortConfig;
-use common::process_data::EventKind;
+use common::process_data::{Event, EventKind};
 use common::song_index::{ParamStore, SongIndex};
 
 use crate::engine::{PairLease, PluginRefs};
@@ -557,6 +557,11 @@ impl<'a> ProgramCtx<'a> {
         self.mod_plane.first_sample() as f64 / f64::from(self.sample_rate.max(1))
     }
 
+    /// buffer の `frame` 番目の拍 (buffer の中のテンポは一定)。
+    pub(super) fn beat_at(&self, frame: usize) -> f64 {
+        self.playhead_beats + frame as f64 * f64::from(self.current_bpm) / (60.0 * f64::from(self.sample_rate.max(1)))
+    }
+
     /// 持ち主の lane / routing の置き場 (`song` が無ければ空)。
     #[must_use]
     pub fn owner_store(&self) -> ParamStore<'a> {
@@ -638,8 +643,7 @@ pub fn run_chain_program(
                 let parallel = ctx.song.and_then(|s| ctx.index.parallel(s, parallel_id));
                 // chain の solo は Parallel ごとに buffer 頭で 1 回だけ見る (`ChainEnd` ごとに全 chain を舐めない)。
                 rs.any_chain_solo = parallel.is_some_and(|p| p.chains.iter().any(|c| c.solo));
-                // r.md #112: 入力の分割。 帯域分割のクロスオーバーは automation / 変調 ramp の
-                // 終端値で係数を組む。
+                // r.md #112: 入力の分割。 帯域分割のクロスオーバーは automation / 変調 ramp に沿って動く。
                 match rs.split.as_mut() {
                     Some(Splitter::Frequency3(bs)) => {
                         let (low, high) = parallel.map_or(common::model::Split::DEFAULT_FREQS, |r| r.split.freqs_or_default());
@@ -1033,6 +1037,22 @@ fn fill_chain_ramps(
     );
 }
 
+/// plugin が出した `events` のノートで `dst` を置き換える (時刻順、容量の範囲で)。
+///
+/// buffer (長さ `frames`) の外の時刻は plugin の間違いなので、最後のサンプルに丸める。そのままだと、受け取る側の
+/// 待ち列でその時刻まで止まる。
+fn take_notes(dst: &mut Vec<TimedNoteEvent>, events: &[Event], frames: u32) {
+    dst.clear();
+    for ev in events {
+        let event = match ev.kind {
+            EventKind::NoteOn => NoteTransition::On { note_id: ev.note_id, key: ev.key, velocity: ev.velocity },
+            EventKind::NoteOff => NoteTransition::Off { note_id: ev.note_id, key: ev.key },
+            EventKind::ParamValue | EventKind::NoteEnd => continue,
+        };
+        insert_midi(dst, TimedNoteEvent { time: ev.time.min(frames.saturating_sub(1)), event });
+    }
+}
+
 /// 1 plugin を現在のバスへ dispatch する (v23 の port 直結規則)。戻り値 = note_out で
 /// MIDI バスを置換したか。
 #[allow(clippy::too_many_arguments)]
@@ -1129,24 +1149,15 @@ fn run_plugin(
     }
     // ---- outputs ----
     // r.md #117: plugin がボイスを閉じた通知 (`NoteEnd`) でボイス表から外す。
-    let n_out = pd.n_events_out as usize;
-    for ev in &pd.events_out[..n_out.min(pd.events_out.len())] {
+    let events = &pd.events_out[..(pd.n_events_out as usize).min(pd.events_out.len())];
+    for ev in events {
         if ev.kind == EventKind::NoteEnd {
             voices.note_end(ev.note_id, ev.key, secs0 + f64::from(ev.time) / sr);
         }
     }
     let mut replaced = false;
     if ports.has_note_output {
-        notes_out.clear();
-        for ev in &pd.events_out[..n_out.min(pd.events_out.len())] {
-            let event = match ev.kind {
-                EventKind::NoteOn => NoteTransition::On { note_id: ev.note_id, key: ev.key, velocity: ev.velocity },
-                EventKind::NoteOff => NoteTransition::Off { note_id: ev.note_id, key: ev.key },
-                EventKind::ParamValue | EventKind::NoteEnd => continue,
-            };
-            // buffer の外の時刻は plugin の間違い。そのままだと、受け取る側の待ち列でその時刻まで止まる。
-            insert_midi(notes_out, TimedNoteEvent { time: ev.time.min(ctx.frames.saturating_sub(1)), event });
-        }
+        take_notes(notes_out, events, ctx.frames);
         replaced = true;
     }
     if ports.has_audio_output {
@@ -1719,6 +1730,21 @@ mod tests {
         }
         let ids = bus.iter().map(|ev| if let NoteTransition::Off { note_id, .. } = ev.event { note_id } else { 0 });
         assert_eq!(ids.collect::<Vec<_>>(), [2, 4, 1, 3], "容量 (4) を超えた分は入れない");
+    }
+
+    #[test]
+    fn plugin_が_buffer_の外の時刻で出したノートは最後のサンプルで届く() {
+        let note = |kind, time, note_id| Event { kind, time, note_id, ..common::process_data::EMPTY_EVENT };
+        let events = [note(EventKind::NoteOff, u32::MAX, 1), note(EventKind::NoteEnd, 0, 1), note(EventKind::NoteOn, 63, 2), note(EventKind::NoteOn, 5, 3)];
+        let mut out = Vec::with_capacity(4);
+        take_notes(&mut out, &events, 64);
+        let got: Vec<_> = out
+            .iter()
+            .map(|ev| match ev.event {
+                NoteTransition::On { note_id, .. } | NoteTransition::Off { note_id, .. } => (ev.time, note_id),
+            })
+            .collect();
+        assert_eq!(got, [(5, 3), (63, 1), (63, 2)]);
     }
 
     #[test]

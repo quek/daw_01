@@ -174,8 +174,7 @@ impl AppData {
             new_event.event_start_in_clip_beats = new_start;
             // clone は src の非 0 `id` も複製する。 per-content 一意 id 不変条件
             // (invariant #1) を守るため新規採番する — さもないと同 content に同 id の
-            // event が 2 つでき (`ensure_element_ids` も既存非 0 id は再採番しないので
-            // save/reload で残存)、 id addressing が壊れる。
+            // event が 2 つでき、 id addressing が壊れる。
             new_event.id = audio.alloc_event_id();
             // 複製は元とは別の take (以後は ARA の編集を共有しない、`AudioContent::adopt_events` と同じ規則)。
             new_event.take_id = 0;
@@ -195,7 +194,7 @@ impl AppData {
 
     /// PR-D 段階 3: Audio Editor で event の clip 内位置を変更 (= 中央
     /// drag 移動)。 `event_start_in_clip_beats` を `new_start_beats`
-    /// (clamp 0..) に設定。 範囲外 / 非 audio clip / event_idx 範囲外
+    /// ([`common::model::Clip::leftmost_beat`] まで) に設定。 範囲外 / 非 audio clip / event_idx 範囲外
     /// なら no-op。 clip の窓は新 event 終端を含むよう自動拡張 ([`common::model::Song::extend_clip_to`])。
     pub(crate) fn set_audio_event_start(
         &mut self,
@@ -210,7 +209,7 @@ impl AppData {
             let Some(clip) = track.clip_by_id_mut(target.clip_id) else {
                 return false;
             };
-            let content_id = clip.content_id;
+            let (content_id, leftmost) = (clip.content_id, clip.leftmost_beat());
             let Some(common::model::ClipContent::Audio(audio)) =
                 song.clip_contents.get_mut(&content_id)
             else {
@@ -219,8 +218,7 @@ impl AppData {
             let Some(event) = audio.events.get_mut(event_idx) else {
                 return false;
             };
-            let new_start = new_start_beats.max(0.0);
-            event.event_start_in_clip_beats = new_start;
+            event.event_start_in_clip_beats = new_start_beats.max(leftmost.min(event.event_start_in_clip_beats));
             let end = event.end();
             song.extend_clip_to(target, end);
             true
@@ -272,7 +270,7 @@ impl AppData {
             let Some(clip) = track.clip_by_id_mut(target.clip_id) else {
                 return false;
             };
-            let content_id = clip.content_id;
+            let (content_id, leftmost) = (clip.content_id, clip.leftmost_beat());
             let Some(common::model::ClipContent::Audio(audio)) =
                 song.clip_contents.get_mut(&content_id)
             else {
@@ -286,7 +284,7 @@ impl AppData {
             // delta_beats > 0 で右へ、 < 0 で左へ (左端は右へ = 縮める、右端は右へ = 伸ばす)。
             match side {
                 AudioEventTrimSide::Left => {
-                    event.trim_left(delta_beats, native_frames_per_beat, total_frames, MIN_LEN_BEATS);
+                    event.trim_left(delta_beats, native_frames_per_beat, total_frames, MIN_LEN_BEATS, leftmost);
                 }
                 AudioEventTrimSide::Right => {
                     event.trim_right(delta_beats, native_frames_per_beat, total_frames, MIN_LEN_BEATS);
@@ -340,7 +338,8 @@ impl AppData {
         self.cur.media.audio_source_cache
             .insert(source_id, imported.buffer.clone());
 
-        let position = position_in_clip_beats.max(0.0);
+        let leftmost = self.cur.song_doc.song().clip_by_key(target).map_or(0.0, common::model::Clip::leftmost_beat);
+        let position = position_in_clip_beats.max(leftmost);
         let source_end_frames = imported.buffer.frames;
         let Some(Some(new_idx)) = self.edit_song(|song| {
             let content_id = song.clip_by_key(target)?.content_id;
@@ -439,16 +438,17 @@ impl AppData {
         // borrow checker: target list を先に固める。
         let targets: Vec<ClipKey> = self.selected_clip_refs();
         for target in targets {
-            let Some(shown) = self.clip_shown_targets(target, common::model::ClipContent::audio_events) else {
+            let Some((_, shown)) = self.clip_shown_targets(target, common::model::ClipContent::audio_events) else {
                 continue;
             };
-            if shown.1.is_empty() {
+            if shown.is_empty() {
                 continue;
             }
-            // 既に同じ fade なら履歴に残さない (`edit_event_runs`) が、掛かっているクリップとして数える。
-            self.edit_event_runs(shown, common::model::ClipContent::audio_events_mut, |event| {
-                event.set_edge_fade(FadeEdge::In, auto_fade_beats);
-                event.set_edge_fade(FadeEdge::Out, auto_fade_beats);
+            // 既に同じ fade なら履歴に残さないが、掛かっているクリップとして数える。
+            self.edit_song_checked(|song| {
+                song.edit_clip_fades(target, &shown, |fade| {
+                    fade.with_beats(FadeEdge::In, auto_fade_beats).with_beats(FadeEdge::Out, auto_fade_beats)
+                })
             });
             applied += 1;
         }

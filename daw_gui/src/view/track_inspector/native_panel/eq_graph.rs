@@ -53,7 +53,7 @@ pub(super) fn draw_eq_graph(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &Panel
         };
         let (band, from) = (h.band, h.pos);
         let style = handle_style(p, h.on && active);
-        let resp = ui.xy_point_at(wid(ParamSurface::Rack, key, "pt", band), rect, from, lock, h.wheel_q, &style, move |to| {
+        let resp = ui.xy_point_at(wid(ParamSurface::Rack, key, "pt", band), h.reach, from, lock, h.wheel_q, &style, move |to| {
             point_edit(id, band, axes, rect, from, to)
         });
         if resp.dragging {

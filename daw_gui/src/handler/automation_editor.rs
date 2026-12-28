@@ -7,9 +7,9 @@
 //! 対象は安定 id (`AutomationClipKey`) で持ち、クリップが消えたときの貼り替えはしない。
 //! 読む側が [`AppData::automation_editor_target`] で実在を確かめる。
 
-use common::model::{AudioEditorViewState, AutomationClipKey};
+use common::model::{AudioEditorViewState, AutomationClipKey, AutomationPointKey, window_shows};
 
-use crate::app_types::{AutomationPointKeyRef, EditSurface, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
+use crate::app_types::{EditSurface, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
 use crate::state::AppData;
 
 /// 保存された表示状態をクリップの長さに収めた `(開始拍, 長さ)`。どちらも窓ローカル拍。
@@ -63,43 +63,50 @@ impl AppData {
         self.drop_undisplayed_automation_points();
     }
 
-    /// この点はいまどこかに描かれているか: アレンジのクリップならレーンに (アレンジを畳んでいなければ)、
-    /// それ以外 (セル) は Automation Editor がタブに見えているときだけ。実在しない点は `false`。
+    /// この点はいまどこかに描かれているか: クリップの窓の中にあって、アレンジのクリップなら開いているレーンに、セルなら
+    /// Automation Editor がタブに見えているとき。実在しない点は `false`。
     #[must_use]
-    pub fn automation_point_is_displayed(&self, k: AutomationPointKeyRef) -> bool {
-        let in_arrangement = self.arrangement_shown()
-            && self
-                .cur.song_doc.song()
-                .automation_lane_by_key(k.track_id, k.lane_id)
-                .is_some_and(|l| l.clip_index_by_id(k.clip_id).is_some());
-        in_arrangement || self.automation_editor_owns_point(k)
+    pub fn automation_point_is_displayed(&self, k: AutomationPointKey) -> bool {
+        let song = self.cur.song_doc.song();
+        let Some((clip, point)) = song.automation_point(k) else { return false };
+        let lane = k.clip.lane_key();
+        let in_arrangement = || {
+            self.arrangement_shown()
+                && self.automation_lanes_expanded(lane.track)
+                && !self.is_hidden_under_collapsed_group(lane.track)
+                && !self.cur.view.look.hidden_automation_lanes.contains(&lane)
+                && !song.is_session_automation_clip(k.clip)
+        };
+        window_shows(point.time_beat - clip.content_offset_beats, clip.length_beats)
+            && (in_arrangement() || self.automation_editor_owns_point(k))
     }
 
-    /// 選択中の点が全部見えているか。[`Self::edit_surface`] の「点の面が生きているか」で、
-    /// 見えない点 (タブを隠したセル / 消えたクリップ) を Delete / Cut が消さないための門番。
+    /// 選択中の点のうち、いま見えているもの。Delete / コピー / 格子に揃える は必ずここから読む — 見えない点 (窓の外 /
+    /// タブを隠したセル / 閉じたレーン / 消えたクリップ) を黙って消さないように。
     #[must_use]
-    pub fn selected_automation_points_displayed(&self) -> bool {
-        let points = &self.cur.selection.selected_automation_points;
-        !points.is_empty() && points.iter().all(|k| self.automation_point_is_displayed(*k))
+    pub fn live_automation_points(&self) -> Vec<AutomationPointKey> {
+        let selected = self.cur.selection.selected_automation_points.iter().copied();
+        selected.filter(|k| self.automation_point_is_displayed(*k)).collect()
     }
 
-    /// どこにも描かれなくなった点を選択から外す。アレンジのクリップの点はレーンに見えて
-    /// いるので残る (セルの点だけが落ちる)。
-    fn drop_undisplayed_automation_points(&mut self) {
-        let mut points = std::mem::take(&mut self.cur.selection.selected_automation_points);
-        points.retain(|k| self.automation_point_is_displayed(*k));
-        self.cur.selection.selected_automation_points = points;
+    /// 点を選ぶ (いまの選択を置き換える)。
+    pub(crate) fn select_automation_points(&mut self, next: Vec<AutomationPointKey>) {
+        if !next.is_empty() {
+            self.cur.selection.last_edit_select = Some(EditSurface::AutomationPoints);
+        }
+        self.cur.selection.selected_automation_points = next;
+    }
+
+    /// どこにも描かれなくなった点を、選択と数値入力の対象から外す。
+    pub(crate) fn drop_undisplayed_automation_points(&mut self) {
+        self.cur.selection.selected_automation_points = self.live_automation_points();
         if self.cur.selection.selected_automation_points.is_empty()
             && self.cur.selection.last_edit_select == Some(EditSurface::AutomationPoints)
         {
             self.cur.selection.last_edit_select = None;
         }
-        // 数値入力中の点も同じ (描かれなくなれば入力欄を出す場所が無い)。
-        if let Some(k) = self.cur.peph.editing_automation_point
-            && !self.automation_point_is_displayed(k)
-        {
-            self.cur.peph.editing_automation_point = None;
-        }
+        let editing = self.cur.peph.editing_automation_point;
+        self.cur.peph.editing_automation_point = editing.filter(|k| self.automation_point_is_displayed(*k));
     }
 
     /// エディタの段のクリップのタブを素のピアノロールにする (編集面を閉じてタブを選ぶ)。
@@ -140,31 +147,7 @@ impl AppData {
         let Some(key) = self.automation_editor_target() else {
             return;
         };
-        let song = self.cur.song_doc.song();
-        let clip = song
-            .automation_lane_by_key(key.track, key.lane)
-            .and_then(|l| l.clip_by_id(key.clip));
-        let points = clip
-            .and_then(|c| song.clip_contents.get(&c.content_id))
-            .and_then(common::model::ClipContent::automation_points)
-            .unwrap_or(&[]);
-        let (from, to) = clip.map_or((0.0, 0.0), common::model::AutomationClip::content_window);
-        #[allow(clippy::cast_possible_truncation)]
-        let next: Vec<AutomationPointKeyRef> = points
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.time_beat >= from && p.time_beat <= to)
-            .map(|(i, _)| AutomationPointKeyRef {
-                track_id: key.track,
-                lane_id: key.lane,
-                clip_id: key.clip,
-                point_idx: i as u32,
-            })
-            .collect();
-        self.handle_event(crate::event::AppEvent::SelectAutomationPoints {
-            prev: self.cur.selection.selected_automation_points.clone(),
-            next,
-        });
+        self.select_automation_points(self.visible_automation_points(key));
     }
 
     /// 開いているクリップの再生位置 (窓ローカル拍にする前の、クリップの座標系の拍)。
@@ -202,10 +185,8 @@ impl AppData {
     /// この点の数値入力欄を Automation Editor が出すか (エディタの段に見えているときだけ)。
     /// そうでなければレーン側 (`arrangement_view`) が出す。
     #[must_use]
-    pub fn automation_editor_owns_point(&self, k: AutomationPointKeyRef) -> bool {
-        self.cur.view.look.panels.clip_editor_shown()
-            && self.automation_editor_target()
-                == Some(AutomationClipKey { track: k.track_id, lane: k.lane_id, clip: k.clip_id })
+    pub fn automation_editor_owns_point(&self, k: AutomationPointKey) -> bool {
+        self.cur.view.look.panels.clip_editor_shown() && self.automation_editor_target() == Some(k.clip)
     }
 
     /// ポインタ下のクリップと拍 (窓ローカル)。Automation Editor の本体の上にいるときだけ `Some`。

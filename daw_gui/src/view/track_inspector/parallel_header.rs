@@ -17,6 +17,7 @@ use crate::handler::parallel::ParallelMixerEdit;
 use crate::view::modulation::{ModBuild, PLAIN_IDENT, build_mod, push_mod_depth_bracket};
 use crate::view::native_device::ParamOwner;
 use crate::view::param_gesture::push_param_gesture;
+use common::automation::{norm_to_plain, plain_to_norm};
 use common::model::{AutomationTarget, Device, SELECTOR_FADE_RANGE, SPLIT_FREQ_RANGE, Split, SplitEdge, TrackBuiltinParam};
 
 use super::chain_list::ROW_H;
@@ -365,11 +366,11 @@ pub(super) fn draw_parallel_begin_row(
         let resp = ui.knob_at(
             ("inspector_parallel_out", i),
             Rect { x: right, y: row.y + (ROW_H - CHAIN_KNOB) * 0.5, w: CHAIN_KNOB, h: CHAIN_KNOB },
-            (live * 0.5).clamp(0.0, 1.0),
-            0.5,
+            plain_to_norm(&target, f64::from(live)),
+            plain_to_norm(&target, 1.0),
             &KnobStyle { surface: Some(p.panel_raised), ..KnobStyle::UNIPOLAR },
-            move |v| {
-                let gain = v * 2.0;
+            |v| {
+                let gain = norm_to_plain(&target, v) as f32;
                 Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::Device(DeviceEvent::SetParallelMixer { parallel_id, edit: ParallelMixerEdit::OutGain(gain) }));
                 })

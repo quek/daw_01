@@ -37,7 +37,7 @@ pub const BASELINE_LABEL: &str = "初期状態";
 /// gesture の squash 中は、後から来た具体的な名前がこれを置き換える ([`SongDoc::edit`])。
 pub const GENERIC_UNDO_LABEL: &str = "編集";
 
-/// 連続 stream 編集 (MIDI CC / BPM scrub / automation 録音等、 Begin/End
+/// 連続 stream 編集 (MIDI CC / BPM scrub 等、 Begin/End
 /// bracket を持たない編集源) の gesture を「時間ギャップ」 で区切る閾値。
 /// 最終編集からこれ以上空いたら新しい undo step を始める。
 const STREAM_GESTURE_GAP: Duration = Duration::from_secs(1);
@@ -73,7 +73,7 @@ pub enum GestureOwner {
     ParamGestures,
     /// スクラブ欄の drag / text 編集 (`BeginInspectorScrub`、`view::scrub_gesture`)。
     InspectorScrub,
-    /// group transform の scrub / preview drag (`BeginGroupTransformDrag`)。
+    /// group transform の scrub (`BeginGroupTransformDrag`) / preview で枠の drag (`BeginGroupFrameDrag`)。
     GroupTransformDrag,
     /// preview canvas 上の image PiP drag。
     ImagePipDrag,
@@ -131,8 +131,6 @@ pub enum StreamGesture {
     TransposeScrub,
     /// MIDI Learn binding 経由のハードウェア CC ストリーム。
     MidiCc,
-    /// Touch/Latch/Write mode の automation 録音 (playhead 追従の point 書込)。
-    AutomationRecord,
     /// r.md #67: カーソルキーによるノートの移動 / 音程変更。 押しっぱなしのキーリピートも
     /// 単発の連打も、 1 秒空くまでは 1 undo step に畳む (100 回押して 100 step は誤り)。
     NoteNudgeMove,
@@ -993,8 +991,7 @@ impl SongDoc {
         self.pending_label = save.label;
     }
 
-    /// Begin/End bracket を持たない連続編集源 (MIDI CC / BPM scrub /
-    /// automation 録音) 用の scope。 同一 key の編集が [`STREAM_GESTURE_GAP`]
+    /// Begin/End bracket を持たない連続編集源 (MIDI CC / BPM scrub) 用の scope。 同一 key の編集が [`STREAM_GESTURE_GAP`]
     /// 以内に連続する間は同じ gesture id を返す (= 1 burst = 1 undo step)。
     fn stream_scope(&mut self, key: StreamGesture) -> EditScope {
         let now = Instant::now();
@@ -1031,7 +1028,7 @@ impl SongDoc {
     }
 
     /// 現在 dispatch 中 event の編集を、以前の event の step (`step` = その event の [`Self::event_scope`]) の
-    /// 続きにする (S S の 2 打目)。間に別の編集や undo が挟まっていれば新しい step になる。
+    /// 続きにする (S S の 2 打目 / つまみを離した後も続くオートメーションの録音)。間に別の編集や undo が挟まっていれば新しい step になる。
     /// Begin/End bracket の最中は bracket が優先 ([`Self::use_stream_scope`] と同じ)。
     pub fn rejoin_step(&mut self, step: EditScope) {
         self.event_scope = self.ambient_gesture().map_or(step, EditScope::Gesture);

@@ -114,7 +114,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // (運んでいるクリップを別タブへ持ち込む、Q10)。
     ShortcutDef { name: "daw.tab_next", keys: &["Ctrl+Tab"], category: ShortcutCategory::File, description: "次のプロジェクトタブへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.tab_prev", keys: &["Ctrl+Shift+Tab"], category: ShortcutCategory::File, description: "前のプロジェクトタブへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.tab_close", keys: &["Ctrl+W"], category: ShortcutCategory::File, description: "プロジェクトタブを閉じる (プラグインのエディタではその窓)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.tab_close", keys: &["Ctrl+W"], category: ShortcutCategory::File, description: "プロジェクトタブを閉じる (プラグインの画面ではその画面)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "save", keys: &["Ctrl+S"], category: ShortcutCategory::File, description: "保存", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
     ShortcutDef { name: "save_as", keys: &["Ctrl+Shift+S"], category: ShortcutCategory::File, description: "名前を付けて保存", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.export_wav", keys: &["Ctrl+E"], category: ShortcutCategory::File, description: "WAV 書き出し", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
@@ -160,6 +160,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // 縦断で動かす。 キーは Live と同じ。 `Ctrl+Shift+Delete` は素の Delete と同じく
     // typing 中に食わないよう typing_only。
     ShortcutDef { name: "daw.cut_time", keys: &["Ctrl+Shift+X"], category: ShortcutCategory::Edit, description: "時間をカット: 範囲の時間を全トラックから切り取って詰める (clipboard へ)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.copy_time", keys: &["Ctrl+Shift+C"], category: ShortcutCategory::Edit, description: "時間をコピー: 範囲の時間を全トラックぶん clipboard へ写す", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.paste_time", keys: &["Ctrl+Shift+V"], category: ShortcutCategory::Edit, description: "時間を貼り付け: clipboard の時間を範囲の先頭に差し込む (以降を押し出す)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.duplicate_time", keys: &["Ctrl+Shift+D"], category: ShortcutCategory::Edit, description: "時間を複製: 範囲を直後に時間ごと複製する (以降を押し出す)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.delete_time", keys: &["Ctrl+Shift+Delete"], category: ShortcutCategory::Edit, description: "時間を削除: 範囲の時間を全トラックから取り除いて詰める", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
@@ -248,7 +249,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // 永久に発火しない (先に宣言されている nudge が全部取る)。
     // 削除 (`Delete`) と複製 (`Ctrl+D`) も同じ理由で既存 binding に合流する。
     ShortcutDef { name: ENTER, keys: &["Enter"], category: ShortcutCategory::GridView, description: "ランチャーの選択セルを撃つ (空セルはその行を停止)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
-    ShortcutDef { name: "daw.close_all_plugin_editors", keys: &["Ctrl+Shift+W"], category: ShortcutCategory::GridView, description: "開いているプラグインのエディタ窓をまとめて閉じる", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.close_all_device_windows", keys: &["Ctrl+Shift+W"], category: ShortcutCategory::GridView, description: "開いているプラグインの画面をまとめて閉じる", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
     // ----- オーディオエディタ -----
     ShortcutDef { name: "daw.duplicate_audio_event", keys: &["Ctrl+D"], category: ShortcutCategory::AudioEditor, description: "オーディオイベントを複製", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.next_audio_event", keys: &["Ctrl+]"], category: ShortcutCategory::AudioEditor, description: "次のオーディオイベントへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
@@ -303,8 +304,8 @@ fn find(name: &str) -> Option<&'static ShortcutDef> {
     SHORTCUTS.iter().find(|d| d.name == name)
 }
 
-/// プラグインのエディタ窓で押したとき、そのエディタだけを閉じるキー。本体窓の同じキーはプロジェクトタブを閉じる
-/// (どちらも「前面のものを閉じる」)。効き先が窓で変わるので [`SHORTCUTS`] の行にはしない。
+/// プラグインのエディタ窓で押したとき、そのエディタだけを閉じるキー。本体窓の同じキーは、focus のある浮かぶ画面か、
+/// 無ければプロジェクトタブを閉じる (どれも「前面のものを閉じる」)。効き先が窓で変わるので [`SHORTCUTS`] の行にはしない。
 const CLOSE_FOCUSED_EDITOR_KEY: &str = "Ctrl+W";
 
 /// プラグインのエディタ窓から転送されてきたキーの意味。
@@ -451,7 +452,7 @@ mod tests {
     /// r.md #67: 矢印バインドは **必ず typing_only**。 矢印は非 char キーなので daw-ui core の
     /// `bare_char_key` 逃がしに該当せず、 typing_only を落とすと shortcut 層が frame 頭で
     /// 消費して **全テキスト入力欄のカーソル移動と picker のリスト移動が死ぬ**
-    /// (プラグイン検索 / フォント検索の候補移動は `nav_up` / `nav_down` = 矢印)。
+    /// (プラグイン検索 / フォント検索の候補移動は `TextInputResponse::nav` = 矢印)。
     /// 同時に repeatable でないと押しっぱなしで動かない。
     #[test]
     fn arrow_bindings_are_typing_only_and_repeatable() {
@@ -491,8 +492,7 @@ mod tests {
 
     // -------- r.md #36: プラグインエディタ窓からの転送 -----------------------
 
-    /// 転送対象は Space (再生 / 停止)、Shift+Space (停止点から再開、r.md #118)、Ctrl+S (保存)、
-    /// Ctrl+Shift+W (エディタ窓を全部閉じる)、Ctrl+W (そのエディタを閉じる) の 5 つだけ。
+    /// 転送対象はここに並べたものだけ。
     ///
     /// 素の英数字キー (P / R / F / S / D / …) を足すとプラグイン自身のショートカットと
     /// 衝突する。 Home / End / Delete / Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+A / 矢印は
@@ -516,7 +516,7 @@ mod tests {
                 Shortcut("daw.play_continue"),
                 Shortcut("daw.put_shot_global"),
                 Shortcut("daw.toggle_camera_global"),
-                Shortcut("daw.close_all_plugin_editors"),
+                Shortcut("daw.close_all_device_windows"),
             ]
         );
     }

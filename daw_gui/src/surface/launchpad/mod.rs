@@ -17,6 +17,11 @@ pub mod protocol;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::model::ClipKey;
+use common::protocol::ProjectKey;
+
+use crate::event_launcher::{LauncherCellKey, LauncherEvent, LauncherRow};
+use crate::state::HeldPress;
 use protocol::{Input, Layout, cc};
 
 /// 8×8 の一辺。
@@ -163,11 +168,9 @@ pub struct Launchpad {
     pub mode: TrackMode,
     /// モードのボタンを押した瞬間 (押す前のモード, 時刻)。長押しして離したら戻す。
     mode_press: Option<(u8, TrackMode, Instant)>,
-    /// 押したまま (まだ離していない) のパッドが撃ったセル (トラック id, シーン id)。離しは **押したときの相手**
-    /// へ送る — 押したまま枠を動かしても / Session を押しても、Gate / Repeat のセルが握られたまま残らない。
-    held_pads: [[Option<(u32, u32)>; SIZE]; SIZE],
-    /// 同じく、押したままのシーンのボタンが撃ったシーンの id。
-    held_scenes: [Option<u32>; SIZE],
+    /// 押したままのパッドと、シーンのボタン。
+    held_pads: [[Option<HeldPress>; SIZE]; SIZE],
+    held_scenes: [Option<HeldPress>; SIZE],
     /// 最後に送ったもの。`None` = 本体の状態が分からない (つないだ直後) ので全部送る。
     pub sent: Option<Box<out::Out>>,
     /// 本体が最後に知らせた画面 (layout、0 = Session)。DAW モードに入れて Session を選ぶと届く (p.7)。
@@ -175,8 +178,10 @@ pub struct Launchpad {
 }
 
 /// LED / フェーダーを決めるのに要るもの。
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GridModel {
+    /// どのタブの見え方か。
+    pub project: ProjectKey,
     /// Mixer に見えているストリップの順。
     pub tracks: Vec<GridTrack>,
     /// `Song.scenes` の順。
@@ -212,6 +217,7 @@ impl GridTrack {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridCell {
+    pub clip_id: u32,
     /// LED の色 (各 0-127)。
     pub color: [u8; 3],
     pub state: CellState,
@@ -232,12 +238,12 @@ pub struct GridScene {
 }
 
 /// 押された結果、handler にしてほしいこと。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// セルを撃つ / 離す (空セルなら行を止める — MIDI Learn のパッドと同じ規則)。
-    Cell { track_id: u32, scene_id: u32, pressed: bool },
-    /// シーンを撃つ / 離す。
-    Scene { scene_id: u32, pressed: bool },
+    /// セル / シーンを撃つ、行を止める。
+    Launch(LauncherEvent),
+    /// 撃ったパッド / シーンのボタンを離した。
+    Release(HeldPress),
     /// セルを選ぶ (撃たない)。
     SelectCell { track_id: u32, scene_id: u32 },
     /// セルを消す。
@@ -246,12 +252,11 @@ pub enum Action {
     DuplicateCell { track_id: u32, scene_id: u32 },
     /// セルのノートを 1/16 へクオンタイズする。
     QuantizeCell { track_id: u32, scene_id: u32 },
-    /// トラックを選ぶ / 録音待機・ミュート・ソロを切り替える / 行を止める。
+    /// トラックを選ぶ / 録音待機・ミュート・ソロを切り替える。
     SelectTrack(u32),
     ToggleArm(u32),
     ToggleMute(u32),
     ToggleSolo(u32),
-    StopRow(u32),
     /// フェーダーを動かした (`value` 0-127)。
     Fader { kind: FaderKind, track_id: u32, value: u8 },
     Undo,
@@ -272,8 +277,8 @@ impl Launchpad {
             held: Held::default(),
             mode: TrackMode::default(),
             mode_press: None,
-            held_pads: [[None; SIZE]; SIZE],
-            held_scenes: [None; SIZE],
+            held_pads: Default::default(),
+            held_scenes: Default::default(),
             sent: None,
             layout: None,
         }
@@ -282,8 +287,11 @@ impl Launchpad {
     /// 来たものを読んで、してほしいことを返す。修飾のボタン / モード / 受け持ち範囲はここで更新する。
     pub fn input(&mut self, input: Input, model: &GridModel, now: Instant) -> Vec<Action> {
         match input {
-            Input::Pad { row, col, pressed } => self.pad(row, col, pressed, model).into_iter().collect(),
-            Input::Button { cc, pressed } => self.button(cc, pressed, model, now).into_iter().collect(),
+            Input::Pad { row, col, pressed } => self.pad(row, col, pressed, model),
+            Input::Button { cc, pressed } => match protocol::scene_row(cc) {
+                Some(row) => self.scene(row, pressed, model),
+                None => self.button(cc, pressed, model, now).into_iter().collect(),
+            },
             Input::Fader { cc, value } => self.fader(cc, value, model).into_iter().collect(),
             Input::Layout(layout) => {
                 tracing::info!(controller = %self.id, layout, "Launchpad layout");
@@ -303,28 +311,36 @@ impl Launchpad {
         }
     }
 
+    /// 押したままのものを全部離す (閉じた / 開き直した = もう離しが届かないとき)。
+    pub fn release_all(&mut self) -> Vec<HeldPress> {
+        self.held = Held::default();
+        self.held_pads.as_flattened_mut().iter_mut().chain(&mut self.held_scenes).filter_map(Option::take).collect()
+    }
+
     /// 受け持ちの `col` 列目のトラック。
     fn track_at(&self, model: &GridModel, col: usize) -> Option<u32> {
         model.tracks.get(self.ring.track + col).map(|t| t.id)
     }
 
-    fn pad(&mut self, row: usize, col: usize, pressed: bool, model: &GridModel) -> Option<Action> {
+    fn pad(&mut self, row: usize, col: usize, pressed: bool, model: &GridModel) -> Vec<Action> {
         if !pressed {
-            // 離しは押したときに撃った相手へ (撃っていなければ何もしない)。
-            let (track_id, scene_id) = self.held_pads[row][col].take()?;
-            return Some(Action::Cell { track_id, scene_id, pressed: false });
+            // 撃っていなければ何もしない。
+            return self.held_pads[row][col].take().map(Action::Release).into_iter().collect();
         }
         if self.held.session {
             // 俯瞰: 押した塊へ移る。
             let ring = Ring { track: col * SIZE, scene: row * SIZE }.clamped(model.tracks.len(), model.scenes.len());
-            return self.move_ring(ring);
+            return self.move_ring(ring).into_iter().collect();
         }
-        let track_id = self.track_at(model, col)?;
-        let scene_id = model.scenes.get(self.ring.scene + row)?.id;
+        let track = model.tracks.get(self.ring.track + col);
+        let (Some(track), Some(scene)) = (track, model.scenes.get(self.ring.scene + row)) else {
+            return Vec::new();
+        };
+        let (track_id, scene_id) = (track.id, scene.id);
         let held = self.held;
         if held.shift || held.clear || held.duplicate || held.quantise {
             // 修飾つきは押した瞬間だけ (撃たないので、離しも送らない)。
-            return Some(if held.shift {
+            return vec![if held.shift {
                 Action::SelectCell { track_id, scene_id }
             } else if held.clear {
                 Action::DeleteCell { track_id, scene_id }
@@ -332,10 +348,28 @@ impl Launchpad {
                 Action::DuplicateCell { track_id, scene_id }
             } else {
                 Action::QuantizeCell { track_id, scene_id }
-            });
+            }];
         }
-        self.held_pads[row][col] = Some((track_id, scene_id));
-        Some(Action::Cell { track_id, scene_id, pressed: true })
+        // 空セルなら行を止める (MIDI Learn のパッドと同じ規則)。
+        let event = match track.cell(scene_id) {
+            Some(&GridCell { clip_id, .. }) => {
+                let cell = LauncherCellKey::Track(ClipKey { track_id, clip_id });
+                LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }
+            }
+            None => LauncherEvent::StopRow { row: LauncherRow::Track(track_id), immediate: false },
+        };
+        launch(&mut self.held_pads[row][col], model.project, event)
+    }
+
+    fn scene(&mut self, row: usize, pressed: bool, model: &GridModel) -> Vec<Action> {
+        let slot = &mut self.held_scenes[row];
+        if !pressed {
+            return slot.take().map(Action::Release).into_iter().collect();
+        }
+        let Some(&GridScene { id: scene_id, .. }) = model.scenes.get(self.ring.scene + row) else {
+            return Vec::new();
+        };
+        launch(slot, model.project, LauncherEvent::LaunchScene { scene_id, pressed: true, immediate: false })
     }
 
     fn button(&mut self, cc: u8, pressed: bool, model: &GridModel, now: Instant) -> Option<Action> {
@@ -367,22 +401,16 @@ impl Launchpad {
                     TrackMode::RecordArm => Action::ToggleArm(track_id),
                     TrackMode::Mute => Action::ToggleMute(track_id),
                     TrackMode::Solo => Action::ToggleSolo(track_id),
-                    TrackMode::StopClip => Action::StopRow(track_id),
+                    TrackMode::StopClip => {
+                        let row = LauncherRow::Track(track_id);
+                        Action::Launch(LauncherEvent::StopRow { row, immediate: false })
+                    }
                     TrackMode::Select | TrackMode::Volume | TrackMode::Pan | TrackMode::Sends => {
                         Action::SelectTrack(track_id)
                     }
                 });
             }
-            _ => {
-                let row = protocol::scene_row(cc)?;
-                if !pressed {
-                    let scene_id = self.held_scenes[row].take()?;
-                    return Some(Action::Scene { scene_id, pressed: false });
-                }
-                let scene_id = model.scenes.get(self.ring.scene + row)?.id;
-                self.held_scenes[row] = Some(scene_id);
-                return Some(Action::Scene { scene_id, pressed: true });
-            }
+            _ => {}
         }
         None
     }
@@ -426,17 +454,32 @@ impl Launchpad {
     }
 }
 
+/// 撃つ。離しが届かないままもう一度押されたなら、前の押しはここで終わる。
+fn launch(slot: &mut Option<HeldPress>, project: ProjectKey, event: LauncherEvent) -> Vec<Action> {
+    let before = slot.replace(HeldPress::launch(project, std::slice::from_ref(&event)));
+    before.map(Action::Release).into_iter().chain([Action::Launch(event)]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const TAB: ProjectKey = ProjectKey(1);
+
+    /// 全部の位置にセルがある曲。トラックは 100 から、シーンは 1 から、クリップはシーンの番号 + 10。
     fn model(tracks: usize, scenes: usize) -> GridModel {
+        #[allow(clippy::cast_possible_truncation)]
+        let cell = |i: usize| {
+            let scene_id = 1 + i as u32;
+            (scene_id, GridCell { clip_id: 10 + scene_id, color: [1, 1, 1], state: CellState::Stopped })
+        };
         GridModel {
+            project: TAB,
             #[allow(clippy::cast_possible_truncation)]
             tracks: (0..tracks)
                 .map(|i| GridTrack {
                     id: 100 + i as u32,
-                    cells: Vec::new(),
+                    cells: (0..scenes).map(cell).collect(),
                     color: [1, 1, 1],
                     armed: false,
                     muted: false,
@@ -461,6 +504,15 @@ mod tests {
         acts
     }
 
+    fn pad(lp: &mut Launchpad, m: &GridModel, pressed: bool) -> Vec<Action> {
+        lp.input(Input::Pad { row: 0, col: 0, pressed }, m, Instant::now())
+    }
+
+    fn launch_of(track_id: u32, clip_id: u32) -> LauncherEvent {
+        let cell = LauncherCellKey::Track(ClipKey { track_id, clip_id });
+        LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }
+    }
+
     /// 枠を右下へ動かしてから押したパッドが、枠の分だけずれたセルを撃つ (枠の位置を足し忘れると、どこを
     /// 押しても左上の 8×8 が鳴る)。
     #[test]
@@ -469,8 +521,7 @@ mod tests {
         let mut lp = Launchpad::new(Arc::from("lp"));
         tap(&mut lp, &m, cc::RIGHT, 0);
         tap(&mut lp, &m, cc::DOWN, 0);
-        let acts = lp.input(Input::Pad { row: 0, col: 0, pressed: true }, &m, Instant::now());
-        assert_eq!(acts, [Action::Cell { track_id: 101, scene_id: 2, pressed: true }]);
+        assert_eq!(pad(&mut lp, &m, true), [Action::Launch(launch_of(101, 12))]);
     }
 
     /// 端で止まる (8 つ分が埋まる位置より先へは動かない)。
@@ -485,17 +536,19 @@ mod tests {
         assert_eq!(lp.ring, Ring { track: 1, scene: 0 });
     }
 
-    /// パッドを押したまま枠を動かしてから離しても、離しは押したときに撃ったセルへ届く (届かないと Gate の
-    /// セルが握られたまま鳴り続ける)。
+    /// 押している間に枠を動かしても、離しは押したときに撃ったセルへ届く (届かないと Gate のセルが握られたまま鳴り
+    /// 続ける)。離しが届かないままもう一度押したら、前に撃ったセルを離してから撃つ。
     #[test]
-    fn a_pad_release_goes_to_the_cell_it_launched_even_after_the_ring_moved() {
+    fn a_pad_lets_go_of_the_cell_it_launched_even_after_the_ring_moved() {
         let m = model(10, 10);
         let mut lp = Launchpad::new(Arc::from("lp"));
-        let now = Instant::now();
-        lp.input(Input::Pad { row: 0, col: 0, pressed: true }, &m, now);
+        let (first, second) = (launch_of(100, 11), launch_of(101, 11));
+        let let_go = |event: &LauncherEvent| Action::Release(HeldPress::launch(TAB, std::slice::from_ref(event)));
+        pad(&mut lp, &m, true);
         tap(&mut lp, &m, cc::RIGHT, 0);
-        let acts = lp.input(Input::Pad { row: 0, col: 0, pressed: false }, &m, now);
-        assert_eq!(acts, [Action::Cell { track_id: 100, scene_id: 1, pressed: false }]);
+        assert_eq!(pad(&mut lp, &m, true), [let_go(&first), Action::Launch(second.clone())]);
+        tap(&mut lp, &m, cc::RIGHT, 0);
+        assert_eq!(pad(&mut lp, &m, false), [let_go(&second)]);
     }
 
     /// 短く押すと切り替わったまま、長押しして離すと押す前へ戻る (§5.7)。

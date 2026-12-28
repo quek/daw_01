@@ -16,6 +16,7 @@ pub(super) fn hover(
     live: &LiveSessions,
     response: &mut ArrangementResponse,
 ) {
+    let layout = LaneLayout::of(f);
     if let Some((cx, cy)) = f.hover_pos
         && f.lanes.contains(cx, cy)
     {
@@ -54,35 +55,13 @@ pub(super) fn hover(
             // M14 Phase 116 (daw_01 #090): clip-first first-hit。 clip に当たらなかったときだけ
             // ポインタ下の automation lane body を公開する (`hovered_clip` と排他)。 `cx` は既に
             // `lanes.contains(cx, cy)` で lanes pane 内と確定済 (= header 帯ではなく body)。
-            response.hovered_automation_lane = automation_lane_key_at_y(
-                &f.visible_tracks,
-                &f.tops,
-                f.view.track_row_h,
-                f.header_pane.x,
-                f.header_pane.w,
-                f.lanes.x,
-                f.lanes.w,
-                f.style,
-                cy,
-            )
-            .map(|(key, _body_rect)| key);
+            response.hovered_automation_lane = layout.at_y(cy).map(|body| body.key());
             // r.md #91: lane body 内の automation clip も hover 源にする (共有グループの
-            // 連動ハイライト)。当たりは press / cursor と同じ `automation_clip_zone_at`
+            // 連動ハイライト)。当たりは press / cursor と同じ `clip_zone_at`
             // (端の resize ハンドル込み = `hovered_clip` の `clip_hit` と同じ幅)。
-            response.hovered_automation_clip = automation_clip_zone_at(
-                &f.visible_tracks,
-                &f.tops,
-                f.view.track_row_h,
-                f.view,
-                f.header_pane.x,
-                f.header_pane.w,
-                f.lanes,
-                f.style,
-                cx,
-                cy,
-                f.style.resize_handle_px,
-            )
-            .map(|(key, _kind, _clip_rect, _body_rect)| key);
+            response.hovered_automation_clip = layout
+                .clip_zone_at((cx, cy), f.style.resize_handle_px)
+                .map(|(body, clip, _)| body.clip_key(clip));
         }
     }
     // header pane 側でも同じ行なら lane を公開する (Q キーの「ポインタ下のレーン」 が
@@ -91,18 +70,7 @@ pub(super) fn hover(
         && let Some((cx, cy)) = f.hover_pos
         && f.header_pane.contains(cx, cy)
     {
-        response.hovered_automation_lane = automation_lane_key_at_y(
-            &f.visible_tracks,
-            &f.tops,
-            f.view.track_row_h,
-            f.header_pane.x,
-            f.header_pane.w,
-            f.lanes.x,
-            f.lanes.w,
-            f.style,
-            cy,
-        )
-        .map(|(key, _body_rect)| key);
+        response.hovered_automation_lane = layout.at_y(cy).map(|body| body.key());
     }
     // r.md #73: Alt 押下中に「曲げられる区間」の上にいるかを公開する
     // (overlay の強調 + カーソル形状)。 point が先に当たっていたら None
@@ -110,42 +78,11 @@ pub(super) fn hover(
     //
     // **`viewport_key` にも `fold_arrangement_clip_hash` にも入れないこと** —
     // `hovered_clip` と同じ罠 (マウスを動かすたびにアレンジ全体が再構築される)。
-    response.hovered_automation_segment = if f.pointer.modifiers.alt {
-        f.hover_pos.and_then(|(cx, cy)| {
-            if automation_point_at(
-                &f.visible_tracks,
-                &f.tops,
-                f.view.track_row_h,
-                f.view,
-                f.header_pane.x,
-                f.header_pane.w,
-                f.lanes,
-                cx,
-                cy,
-                f.style,
-                f.selected_automation_points,
-            )
-            .is_some()
-            {
-                return None;
-            }
-            curve::automation_segment_at(
-                &f.visible_tracks,
-                &f.tops,
-                f.view.track_row_h,
-                f.view,
-                f.header_pane.x,
-                f.header_pane.w,
-                f.lanes,
-                cx,
-                cy,
-                f.style,
-            )
-            .map(|h| h.point)
-        })
-    } else {
-        None
-    };
+    response.hovered_automation_segment = f
+        .hover_pos
+        .filter(|pos| f.pointer.modifiers.alt && layout.point_at(*pos, f.selected_automation_points).is_none())
+        .and_then(|pos| layout.segment_at(pos))
+        .map(|s| s.point);
     // M14 Phase 127 (daw_01 #105): Arranger section hover (arranger_rect 内、 clip / lane と y 排他)。
     if let Some((cx, cy)) = f.hover_pos
         && f.arranger_lane_h > 0.0
@@ -197,6 +134,7 @@ pub(super) fn apply(
     live: &LiveSessions,
     response: &ArrangementResponse,
 ) {
+    let layout = LaneLayout::of(f);
     // drag 中 / hover 中の clip 上 / それ以外で arrangement 内なら明示的に Default
     // にリセット (`set_cursor` を呼ばないと OS 側に前フレームの形が残る、winit は state-full)。
     // M14 Phase 63n-3 (#028): automation clip drag 中も MIDI と同じ cursor 形状 (排他で `Some` 判定)。
@@ -251,19 +189,7 @@ pub(super) fn apply(
         // = アーキテクチャ不変条件 8)。
         ui.set_cursor(CursorIcon::NsResize);
     } else if let Some((cx, cy)) = f.hover_pos
-        && (automation_lane_resize_splitter_at(
-            &f.visible_tracks,
-            &f.tops,
-            f.view.track_row_h,
-            f.header_pane.x,
-            f.header_pane.w,
-            f.lanes.x,
-            f.lanes.w,
-            f.style,
-            cx,
-            cy,
-        )
-        .is_some()
+        && (layout.splitter_at((cx, cy)).is_some()
             || track_row_resize_splitter_at(
                 &f.visible_tracks,
                 &f.tops,
@@ -284,19 +210,7 @@ pub(super) fn apply(
         // lane/row splitter (NsResize) を上で先に判定済なので角の競合は NsResize 優先。
         ui.set_cursor(CursorIcon::EwResize);
     } else if let Some((cx, cy)) = f.hover_pos
-        && let Some((_key, kind, clip_rect, _body_rect)) = automation_clip_zone_at(
-            &f.visible_tracks,
-            &f.tops,
-            f.view.track_row_h,
-            f.view,
-            f.header_pane.x,
-            f.header_pane.w,
-            f.lanes,
-            f.style,
-            cx,
-            cy,
-            f.style.resize_handle_px,
-        )
+        && let Some((body, clip, kind)) = layout.clip_zone_at((cx, cy), f.style.resize_handle_px)
     {
         // automation clip も MIDI clip と同じ規約 (r.md #109): 端で EwResize、 名前帯で
         // Move、 本体と Alt 押下中は時間範囲の I ビーム (`press_lanes::automation_clip` と
@@ -307,7 +221,7 @@ pub(super) fn apply(
         } else {
             match kind {
                 ClipDragKind::Move => {
-                    if super::press_lanes::automation_clip_in_header(clip_rect, cy, f.style) {
+                    if super::press_lanes::automation_clip_in_header(body.clip_rect(clip), cy, f.style) {
                         CursorIcon::Move
                     } else {
                         CursorIcon::Text

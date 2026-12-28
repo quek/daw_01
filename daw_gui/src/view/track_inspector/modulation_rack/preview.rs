@@ -6,9 +6,9 @@
 //! 形 — 再生位置中心の時間窓をスクロールさせる — に倒し、 変調前の形を薄く重ねて
 //! 「どれだけ振られているか」 を見せる。
 
+use common::audio_bridge::VoiceSnapshot;
 use common::automation::SongTempoCurve;
-use common::mod_graph::{MOD_TICK_FRAMES, ModPlan, ModRuntime, TickCtx};
-use common::modulators::ModTime;
+use common::mod_graph::{MOD_TICK_FRAMES, ModPlan, ModRuntime, NoteAnchor, TickCtx};
 
 use crate::app::AppData;
 
@@ -77,6 +77,18 @@ fn beat_at_window_start(tempo: &SongTempoCurve<'_>, playhead_beat: f64, back_tic
     beat.max(0.0)
 }
 
+/// r.md #117: ソース `sid` が属するトラックで **いま鳴っているボイス** (engine が publish した `TrackVoicesTick` の値)。
+pub(super) fn owner_track_voices(app: &AppData, sid: u32) -> impl Iterator<Item = VoiceSnapshot> + '_ {
+    let owner = app.cur.song_doc.song().mod_source_owner(sid);
+    app.cur.transport.live.track_voices.iter().filter(move |(track, _)| Some(*track) == owner).map(|(_, v)| *v)
+}
+
+/// [`owner_track_voices`] のうち、最後に鳴り始めたノート。
+fn newest_note(app: &AppData, sid: u32) -> Option<NoteAnchor> {
+    let newest = owner_track_voices(app, sid).max_by(|a, b| a.on_secs.total_cmp(&b.on_secs))?;
+    Some(NoteAnchor { beat: newest.on_beat, secs: newest.on_secs, release_secs: newest.off_secs })
+}
+
 /// 窓を 1 刻みずつ走らせ、 各刻みで `visit(k, &rt, beat, secs)` を呼ぶ。
 ///
 /// **評価は `mod_graph::tick` そのもの**を回す — プレビュー用に別の式を書かない
@@ -98,6 +110,12 @@ fn walk_window(
     let song = app.cur.song_doc.song();
     let mut rt = ModRuntime::default();
     rt.install(plan);
+    // ノート起点のソースは、持ち主のトラックで最後に鳴ったノートから。鳴っていなければ、曲の頭で 1 音鳴らした形を描く。
+    for (slot, node) in plan.nodes.iter().enumerate() {
+        if let Ok(slot) = u16::try_from(slot) {
+            rt.set_note_anchor(slot, Some(newest_note(app, node.source_id).unwrap_or_default()));
+        }
+    }
     // フォロワーは窓の間ずっと最後の値で止める (音は先読みできない)。
     // 値面は **id キー** なので slot は `slot_ids` から引く (位置で読まない)。
     for (slot, id) in plan.slot_ids.iter().enumerate() {
@@ -161,11 +179,8 @@ pub(super) fn cross_mod_window(
             #[allow(clippy::cast_precision_loss)]
             let x = next_point as f32 / PREVIEW_POINTS as f32;
             out.push((x, rt.value(slot)));
-            let plain = common::modulators::generator_scalar(
-                &node.kind,
-                ModTime { beat: b, secs: s, anchor_secs: node.anchor_secs, ..ModTime::default() },
-            )
-            .unwrap_or(0.0);
+            let time = rt.time_for(node, usize::from(slot), b, s);
+            let plain = common::modulators::generator_scalar(&node.kind, time).unwrap_or(0.0);
             ghost.push((x, plain));
             next_point += 1;
         }

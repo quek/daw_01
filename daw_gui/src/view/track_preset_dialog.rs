@@ -84,8 +84,8 @@ fn browse_body(app: &AppData, ui: &mut Ui<'_, AppData>, panel: Rect, d: &BrowseD
         if d.query.is_empty() {
             ui.label_at("tp_search_hint", "名前 / トラック名で検索", search.x + 8.0, search.y + 6.0, 13.0, p.text);
         }
-        if resp.nav_down || resp.nav_up {
-            ui.push_edit(send(Ev::MoveCursor(if resp.nav_down { 1 } else { -1 })));
+        if resp.nav != 0 {
+            ui.push_edit(send(Ev::MoveCursor(resp.nav)));
         }
         if resp.committed && let Some(entry) = visible.get(d.cursor) {
             ui.push_edit(send(Ev::Insert(entry.id)));

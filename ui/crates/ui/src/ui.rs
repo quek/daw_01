@@ -21,7 +21,7 @@ use daw_ui_renderer::{
 };
 
 use crate::clipboard::ClipboardProvider;
-use crate::edit::Edit;
+use crate::edit::{Edit, EditQueue};
 use crate::id::WidgetId;
 use crate::input::{DroppedFiles, FrameInput, ImeEvent, PointerFrame};
 use crate::key_grab::{GrabbedKey, KeyGrab};
@@ -35,9 +35,13 @@ use crate::widgets::drag_in_rect::{DragInRectState, DragInfo, DragKind};
 
 mod cursor;
 mod debug_overlay;
+mod focus;
 mod focused_keys;
+mod key_reader;
+pub(crate) use key_reader::KeyReader;
 mod raw_input;
 mod typography;
+use focus::Focus;
 pub use typography::DEFAULT_CONTROL_FONT_SIZE;
 use crate::widgets::drag_rect::{DragRect, DragRectState};
 
@@ -69,8 +73,8 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// [`UiHost::set_control_font_size`]、widget は [`Ui::control_font_size`] から読む。
     control_font_size: f32,
     state: HashMap<WidgetId, Box<dyn WidgetState>>,
-    /// キーボードフォーカスを持つウィジェット (`text_input` 等)。
-    focused: Option<WidgetId>,
+    /// キーを受ける widget (`text_input` 等) と窓。
+    focused: Focus,
     /// 直前の `frame()` 呼び出しでフォーカスが変化したか。
     /// `frame()` が自動で次フレーム redraw を要求するので、利用者がこの値を query する
     /// 必要は **ない** (互換性のため公開しているだけ)。
@@ -144,10 +148,9 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// を区別するために保持する。
     /// press では何も起こさず release で確定する。`docs/plan_selection_modifiers.md` §4.1。
     secondary_press_pos: Option<(f32, f32)>,
-    /// M14 Phase 57: 前フレームに `Ui::set_typing_focus(true)` が立ったか。立っていた場合、
-    /// 今フレーム冒頭の shortcut layer は `ShortcutMap::is_typing_only(name)` な name を
-    /// `pending_shortcuts` に積まず `keyboard_events`
-    /// に残し、focused widget へ届くようにする。
+    /// M14 Phase 57: 入力中か = 前フレームに `Ui::set_typing_focus(true)` が立ったか。今フレーム冒頭の shortcut layer は、
+    /// 欄のもののキー (`Self::stays_in_field`) を `pending_shortcuts` に積まず `keyboard_events` に残し、focused widget へ
+    /// 届くようにする。
     last_typing_focus: bool,
     /// 前フレームに [`Ui::pass_undo_to_app`] が呼ばれたか (立っていれば undo / redo は入力中でもアプリへ届く)。
     last_undo_to_app: bool,
@@ -158,7 +161,7 @@ pub struct UiHost<M: ?Sized + 'static> {
     ///
     /// OS フォーカスが別プロセスの窓 (= プラグインエディタ) にあるときは winit の
     /// `KeyboardInput` が来ないので、 通常の解決経路 (`shortcut_map.matches`) に乗せられない。
-    /// かといって raw な `KeyEvent` を注入すると `typing_lock` / `bare_char_key` の調停に
+    /// かといって raw な `KeyEvent` を注入すると入力中の調停 (`Self::stays_in_field`) に
     /// 掛かり、 daw_gui 側のテキスト欄にフォーカスがあると Space がそこへ入ってしまう。
     /// OS フォーカスが外にある以上 typing 判定は無意味なので、 **解決済みの shortcut 名**
     /// という一段上のレイヤに注入するのが正しい高さ。
@@ -224,7 +227,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             palette: Arc::new(Palette::dark()),
             control_font_size: DEFAULT_CONTROL_FONT_SIZE,
             state: HashMap::new(),
-            focused: None,
+            focused: Focus::default(),
             cancel_drag_requested: false,
             focus_changed_in_last_frame: false,
             last_ime_request: None,
@@ -432,11 +435,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.last_ime_request
     }
 
-    /// 現在キーボードフォーカスを持つ widget の ID。
-    pub fn focused_widget(&self) -> Option<WidgetId> {
-        self.focused
-    }
-
     /// 粗粒度描画キャッシュ (`with_widget_node` / `HeavyCtx::cached`) を全部捨てる。
     ///
     /// **GPU 資産を作り直したとき (device lost からの復旧、daw_01 r.md #42) に必ず呼ぶ。**
@@ -457,8 +455,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
     /// `f` は `(&model, &mut Ui)` を受け取り、ウィジェットを呼び出して UI を組む。
     /// 内部動作:
     /// 1. scene を積みつつ edits を収集 (build クロージャは古い model 値で 1 度だけ実行)
-    /// 2. 収集した edits を `&mut model` に apply (forward mutation のみ)。順は prelude
-    ///    ([`Ui::push_prelude_edit`](crate::edit)) → 通常 ([`Ui::push_edit`])、それぞれ push 順
+    /// 2. 収集した edits を `&mut model` に apply (forward mutation のみ)。順は prelude → 通常 ([`Ui::push_edit`]) →
+    ///    epilogue、それぞれ push 順 ([`crate::edit`])
     /// 3. **M8**: clipboard write / file dialog 同期実行 / dialog 結果クリーンアップ
     /// 4. edits / focus 変化があった場合は `redraw_request` を呼ぶ
     ///    → 次フレームで apply 後の値で再描画される (immediate-mode + Edit queue の必然対処)
@@ -523,7 +521,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             req(x, y);
         }
 
-        // 自動 redraw の発火条件: edits / focus 変化 / 持ち越した pointer の event / widget からの
+        // 自動 redraw の発火条件: edits / focus 変化 / 入力の側が次のフレームを要る / widget からの
         // request_redraw (最後だけが抑止の対象)。
         if had_edits
             || self.focus_changed_in_last_frame
@@ -540,10 +538,9 @@ impl<M: ?Sized + 'static> UiHost<M> {
     ///
     /// 挙動の特徴:
     /// - 戻り値の `Vec<Edit<M>>` は **apply されていない**。 caller が `apply` を呼ぶ責任を負う。
-    ///   並びがそのまま適用順: prelude ([`Ui::push_prelude_edit`](crate::edit)、push 順) → 通常
-    ///   ([`Ui::push_edit`]、push 順)。 caller は並べ替えずに先頭から apply すること。
+    ///   並びがそのまま適用順 (prelude → 通常 → epilogue。[`crate::edit`])。 caller は並べ替えずに先頭から apply すること。
     /// - **自動 `request_redraw` は呼ばれない**。 caller が edits 検出時と、渡した
-    ///   [`FrameInput::input_backlog`] が立っているとき (持ち越した入力が残っている) に手動で
+    ///   [`FrameInput::input_backlog`] が立っているとき (続けて次のフレームが要る) に手動で
     ///   `WindowBackend::request_redraw` を呼ぶ責任を負う。
     /// - undo/redo / clipboard write / dialog 同期実行 など `Edit` 以外の副作用は
     ///   **発火しない** (transient フィールドは累積せず冒頭で `clear()` されるので leak はないが、
@@ -582,7 +579,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     where
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
-        let mut edits: Vec<Edit<M>> = Vec::new();
+        let mut edits = EditQueue::new();
         let FrameInput { pointer, keyboard, ime, file_drop, file_hover, input_backlog: _, now } = input;
         let now = now.unwrap_or_else(std::time::Instant::now);
         let mut keyboard_events = keyboard;
@@ -631,21 +628,16 @@ impl<M: ?Sized + 'static> UiHost<M> {
 
         // M8 Phase 30 / M14 Phase 57: shortcut layer (frame 頭)。keyboard_events を
         // `shortcut_map.matches` で走査、マッチした events を取り除いて name を
-        // `pending_shortcuts` に積む。**前フレームに `set_typing_focus(true)` が立って
-        // いれば**、`ShortcutMap::is_typing_only(name)` な name は global 消費を抑制し、
+        // `pending_shortcuts` に積む。**入力中なら**、欄のもののキー (`stays_in_field`) は global 消費を抑制し、
         // `keyboard_events` に残して focused widget へ届く。
         // text_input が後で `take_keyboard_events_if_focused` で取るのは shortcut 後の残り。
         let modifiers = pointer.modifiers;
-        let typing_lock = self.last_typing_focus;
-        let undo_to_app = self.last_undo_to_app;
         // resource monitor (r.md #3): keyboard 遮断は capture_keyboard も要求する
         // (= overlay panel は pointer だけ mask、 Space 等の shortcut は background に通す)。
-        let modal_capturing_keyboard = self.open_popups.values().any(PopupOpenState::is_dialog);
+        let modal_capturing_keyboard = self.dialog_open();
         // daw_01 r.md #113: 生キー横取り (key grab) は shortcut 層より **前**。 宣言された
         // キーは shortcut にも focused widget にも渡らない ([`crate::key_grab`])。
-        let mut grabbed_keys =
-            self.key_grab
-                .take_from(&mut keyboard_events, modifiers, typing_lock || modal_capturing_keyboard);
+        let mut grabbed_keys = self.key_grab.take_from(&mut keyboard_events, modifiers, self.grab_blocked());
         // daw_01 r.md #36: 外部窓 (プラグインエディタ) から転送された shortcut を先頭に積む。
         // 解決は済んでいるので typing 調停は通さない (OS フォーカスが daw_gui の外にある間に
         // 押されたキーなので、 こちらのテキスト欄は入力対象ではない)。
@@ -673,19 +665,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
                 if ev.repeat && !self.shortcut_map.allows_repeat(name) {
                     return true;
                 }
-                // (daw_01 #056) typing 中は command 修飾 (Ctrl/Alt/Logo) を持たない printable
-                // 文字キー (英数字 / Space、Shift だけ付きも含む) に bind された shortcut を global
-                // 消費せず、text_input に文字として届ける。daw_01 は R/D/V/... を素キーに bind する
-                // ため、これを消費すると文字入力が奪われる。command 修飾付き (Ctrl+S 等) や
-                // F1-F24 / Escape 等の非テキストキーは従来どおり typing 中も global 発火する。
-                let bare_char_key = matches!(
-                    ev.physical_key,
-                    PhysicalKey::Char(_) | PhysicalKey::Digit(_) | PhysicalKey::Space
-                ) && !modifiers.ctrl
-                    && !modifiers.alt
-                    && !modifiers.logo;
-                let undo_for_app = undo_to_app && matches!(name, "undo" | "redo");
-                if typing_lock && !undo_for_app && (self.shortcut_map.is_typing_only(name) || bare_char_key) {
+                if self.stays_in_field(name, ev, modifiers) {
                     true
                 } else {
                     pending_shortcuts.push(name);
@@ -697,14 +677,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
             }
         });
 
-        // M8 Phase 31: paste shortcut が global に発火したら provider から read しておく。1 フレーム内で paste と他の
-        // shortcut が同時に発生しても、paste の取り出しは 1 度限り。入力中の paste は欄が自分で読む。
-        let pending_clipboard_paste: Option<String> =
-            if pending_shortcuts.contains(&"paste") {
-                self.clipboard.as_mut().and_then(|c| c.get_text())
-            } else {
-                None
-            };
+        // M8 Phase 31: 入力中の paste は global に発火せず、欄が自分で読む。
+        let paste_requested = pending_shortcuts.contains(&"paste");
 
         // transient outputs (`frame()` 後半で読まれる) を frame 頭でクリア。
         self.transient_clipboard_writes.clear();
@@ -770,7 +744,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             state: &mut self.state,
             scene,
             edits: &mut edits,
-            prelude_len: 0,
             pointer: effective_pointer,
             pointer_raw: pointer,
             modal_capturing,
@@ -793,6 +766,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             popup_primitives: Vec::new(),
             nested_popup_primitives: Vec::new(),
             drawing_in_popup: false,
+            drawing_in_dialog: false,
             current_popup: None,
             floating: crate::floating::FloatingFrame::default(),
             redraw_requested: &mut redraw_requested,
@@ -805,7 +779,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             text_metrics: &mut self.text_metrics,
             font_system,
             shortcut_map: &self.shortcut_map,
-            pending_clipboard_paste,
+            paste_requested,
             pending_clipboard_writes: &mut self.transient_clipboard_writes,
             clipboard: self.clipboard.as_deref_mut(),
             focus_order: &mut focus_order,
@@ -822,6 +796,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             pointer_claims: &mut self.pointer_claims,
             wheel_claims: &mut self.wheel_claims,
             drag_cancel,
+            ongoing_input_dropped: false,
             hover_blocked,
             hit_clip: None,
             _m: PhantomData,
@@ -846,7 +821,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             let focus_left = ui.take_shortcut_raw("focus_left");
             let focus_right = ui.take_shortcut_raw("focus_right");
 
-            let current = ui.focused;
+            let current = ui.focused.widget;
             let next_wid: Option<WidgetId> = if tab_next || tab_prev {
                 tab_navigate(&focus_order_snapshot, current, tab_next)
             } else if focus_up {
@@ -860,24 +835,15 @@ impl<M: ?Sized + 'static> UiHost<M> {
             } else {
                 None
             };
-            if let Some(wid) = next_wid {
-                ui.set_focus(wid);
+            if next_wid.is_some() {
+                ui.restore_focus(next_wid);
             }
         }
 
         // M7 Phase 25: popup の deferred buffer を取り出して、ui の borrow が外れたあと
         // base scene 末尾に append (z-order = 最前面) する。
         let popup_primitives = std::mem::take(&mut ui.popup_primitives);
-        // フォーカスの commit:
-        // - 誰かが set_focus / clear_focus を呼んでいたら pending_focus がそのまま反映。
-        // - そうでないとき、このフレームでクリック (release) があったら blur 扱いで
-        //   focused = None にする (= フォーカス可能でない場所がクリックされた)。
-        let prev_focused = self.focused;
-        if ui.focus_changed_this_frame {
-            self.focused = ui.pending_focus;
-        } else if pointer.primary_just_released && self.focused.is_some() {
-            self.focused = None;
-        }
+        let prev_focused = std::mem::replace(&mut self.focused, ui.commit_focus(pointer));
         self.focus_changed_in_last_frame = self.focused != prev_focused;
         // IME request の commit (フレーム内に request_ime が呼ばれていれば Some)。
         self.last_ime_request = ui.ime_request;
@@ -914,7 +880,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             // daw_01 r.md #122: press の所有者は release で終わる ([`crate::click`])。
             self.pointer_claims.end_press();
         }
-        edits
+        edits.into_apply_order()
     }
 }
 
@@ -941,11 +907,7 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     control_font_size: f32,
     state: &'a mut HashMap<WidgetId, Box<dyn WidgetState>>,
     scene: &'a mut Scene,
-    /// このフレームに積まれた Edit。先頭 [`Self::prelude_len`] 個が prelude
-    /// ([`Ui::push_prelude_edit`](crate::edit))、残りが通常 ([`Ui::push_edit`]) で、この並びが適用順。
-    pub(crate) edits: &'a mut Vec<Edit<M>>,
-    /// `edits` の先頭にある prelude の個数 (prelude は通常の Edit より先に適用される)。
-    pub(crate) prelude_len: usize,
+    pub(crate) edits: &'a mut EditQueue<M>,
     /// widget が読む pointer。`modal_capturing` 中の background 描画 (`drawing_in_popup ==
     /// false`) では `masked_pointer` に差し替わり (pos = None / 全 button false / scroll 0)、
     /// `popup_layer` の body 内 (`drawing_in_popup == true`) では `pointer_raw` に戻る。
@@ -977,11 +939,11 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     pub(crate) screen: PhysicalSize,
     /// vstack 内で次に積むウィジェットの y 位置。
     pub(crate) next_y: f32,
-    /// このフレーム開始時点でキーボードフォーカスを持つ widget。
-    focused: Option<WidgetId>,
+    /// このフレーム開始時点でキーを受けるもの。
+    focused: Focus,
     /// このフレーム内で widget が `set_focus` / `clear_focus` を呼んだ結果。
-    /// frame 終了時に `UiHost::focused` に commit される。
-    pending_focus: Option<WidgetId>,
+    /// frame 終了時に `UiHost::focused` に commit される ([`Ui::commit_focus`])。
+    pending_focus: Focus,
     /// このフレーム内で誰かがフォーカスを操作したか。
     /// クリック発生時にこれが `false` なら blur (= フォーカス可能でない場所がクリックされた)。
     focus_changed_this_frame: bool,
@@ -1011,6 +973,8 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     nested_popup_primitives: Vec<Primitive>,
     /// `popup_layer` 内で描画中フラグ。push_* が popup_buffer に積むかを切替える。
     pub(crate) drawing_in_popup: bool,
+    /// 真のモーダルの body (その中で開いた popup も) を描いているか。
+    drawing_in_dialog: bool,
     /// いま `popup_layer` の body を描いている popup の id。`Ui::popup_scroll` が
     /// 「自分自身の popup state」に scroll 量を書くために使う (id を引数で持ち回すと
     /// 呼び出し側が別 popup の id を渡せてしまう = ずれの温床)。cascade は nest するので
@@ -1031,8 +995,7 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     // ---- M8 Phase 30 shortcut ----
     /// frame 頭で `shortcut_map.matches` した name 一覧。`take_shortcut(name)` で 1 度だけ消費。
     pub(crate) pending_shortcuts: &'a mut Vec<&'static str>,
-    /// text_input 等が focus 中に呼ぶ。修飾なし shortcut の判定で使う (現状は記録のみ、
-    /// shortcut layer 自体は frame 頭で済ませる KISS 設計)。
+    /// [`Ui::set_typing_focus`] の宣言。
     pub(crate) typing_focus: &'a mut bool,
     /// [`Ui::pass_undo_to_app`] の宣言。
     pub(crate) undo_to_app: &'a mut bool,
@@ -1044,14 +1007,11 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// shortcut display_for などの query 用 (mutable は UiHost::shortcut_map_mut 経由)。
     pub(crate) shortcut_map: &'a ShortcutMap,
     // ---- M8 Phase 31 clipboard ----
-    /// frame 頭に paste shortcut が match していれば provider から read 済み。`take_clipboard_paste`
-    /// で widget が 1 度だけ取り出す。
-    pub(crate) pending_clipboard_paste: Option<String>,
+    /// このフレームに paste shortcut が global に発火し、まだ `take_clipboard_paste` で取り出していない。
+    pub(crate) paste_requested: bool,
     /// `set_clipboard_text` で積まれる write リクエスト (frame 末尾に provider.set_text)。
     pub(crate) pending_clipboard_writes: &'a mut Vec<String>,
-    /// OS clipboard provider (`read_clipboard_text` の on-demand 読み出し用)。 `None` なら
-    /// 読めない (test / provider 未設定)。 frame 頭の paste 先読みとは別経路 — 「paste」
-    /// 以外のショートカットやメニュー項目が clipboard を要るときに使う。
+    /// OS clipboard provider (`read_clipboard_text` が読む)。 `None` なら読めない (test / provider 未設定)。
     pub(crate) clipboard: Option<&'a mut (dyn ClipboardProvider + 'static)>,
     // ---- M8 Phase 30 focus traversal ----
     /// このフレームに `Ui::focusable(wid, rect)` で登録された一覧。
@@ -1097,6 +1057,8 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// daw_01 r.md #127: このフレームに「ボタンを押したまま Esc」 が来た
     /// ([`Ui::drag_cancel_requested`])。
     pub(crate) drag_cancel: bool,
+    /// [`Ui::drop_ongoing_input`] を呼んだ後か。
+    pub(crate) ongoing_input_dropped: bool,
     /// daw_01 r.md #124: ドラッグ中 (別 widget が press を掴んだまま) は hover を出さない
     /// ([`Ui::hover_pos`] / [`Ui::hovers`])。
     pub(crate) hover_blocked: bool,
@@ -1224,25 +1186,27 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         capture_keyboard: bool,
     ) {
         let wid = WidgetId::ROOT.child((b"popup", &id));
-        let prev_focus = self.pending_focus;
-        self.open_popups.insert(
-            wid,
-            // M14 Phase 95 (daw_01 #066): dismiss_on_outside_click は default true
-            // (menu / dropdown / 通常 modal の従来挙動)。modal は `Ui::modal` が毎フレーム
-            // `ModalStyle::close_on_outside_click` から同期して上書きする。
-            PopupOpenState {
-                anchor,
-                modal,
-                prev_focus,
-                owner_draws_each_frame: false,
-                capture_input,
-                capture_keyboard,
-                dismiss_on_outside_click: true,
-                scroll_offset: 0.0,
-                scroll_drag: None,
-                window: self.floating.drawing(),
-            },
-        );
+        let prev_focus = self.pending_focus.widget;
+        // M14 Phase 95 (daw_01 #066): dismiss_on_outside_click は default true
+        // (menu / dropdown / 通常 modal の従来挙動)。modal は `Ui::modal` が毎フレーム
+        // `ModalStyle::close_on_outside_click` から同期して上書きする。
+        let state = PopupOpenState {
+            anchor,
+            modal,
+            prev_focus,
+            owner_draws_each_frame: false,
+            capture_input,
+            capture_keyboard,
+            dismiss_on_outside_click: true,
+            scroll_offset: 0.0,
+            scroll_drag: None,
+            window: self.floating.drawing(),
+        };
+        if state.is_dialog() {
+            // 先に描いた背景の欄の「入力中」を取り消す: 残すと、dialog の最初の文字キーがその欄あてになって消える。
+            *self.typing_focus = false;
+        }
+        self.open_popups.insert(wid, state);
     }
 
     /// `popup_layer` の body で描画中の popup の id (body の外では `ROOT`)。 popup の中身
@@ -1271,12 +1235,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         if let Some(state) = self.open_popups.remove(&wid) {
             self.restore_focus(state.prev_focus);
         }
-    }
-
-    /// popup を閉じた後始末: 開く前の focus に戻す。
-    pub(crate) fn restore_focus(&mut self, prev: Option<WidgetId>) {
-        self.pending_focus = prev;
-        self.focus_changed_this_frame = true;
     }
 
     /// popup が現在開いているか。
@@ -1425,7 +1383,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let prev_in_popup = self.drawing_in_popup;
         let prev_clip = self.current_clip;
         let prev_popup = self.current_popup;
+        let prev_in_dialog = self.drawing_in_dialog;
         self.drawing_in_popup = true;
+        self.drawing_in_dialog |= state.is_dialog();
         self.current_clip = None;
         self.current_popup = Some(wid);
         if prev_in_popup {
@@ -1443,6 +1403,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             self.popup_primitives.append(&mut self.nested_popup_primitives);
         }
         self.drawing_in_popup = prev_in_popup;
+        self.drawing_in_dialog = prev_in_dialog;
         self.current_clip = prev_clip;
         self.current_popup = prev_popup;
         if let Some(s) = saved_pointer {
@@ -1472,25 +1433,18 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
     }
 
-    /// M14 Phase 94 (daw_01 #065): 真のモーダル中で background widget (popup body の外) の
-    /// keyboard / shortcut / focus 入力を遮断すべきか。`drawing_in_popup == true` (= modal の
-    /// body / 内部 internal traversal は別 API) では遮断しない。
+    /// M14 Phase 94 (daw_01 #065): 真のモーダル中で、その外 (背景の widget と、後ろで開いている overlay / menu の body) の
+    /// keyboard / shortcut / focus 入力を遮断すべきか (内部の internal traversal は別 API)。
     fn keyboard_blocked_by_modal(&self) -> bool {
-        self.modal_capturing_keyboard && !self.drawing_in_popup
-    }
-
-    /// エディットを Scene に積む (外部 widget extension で利用可能)。
-    /// 同じフレームの [`Ui::push_prelude_edit`](crate::edit) の Edit より後に適用される。
-    pub fn push_edit(&mut self, edit: Edit<M>) {
-        self.edits.push(edit);
+        self.modal_capturing_keyboard && !self.drawing_in_dialog
     }
 
     /// M11 Phase 52: `wid` が前フレームの描画 (= `with_widget_node` 経由) に登場していたかを返す。
     /// `text_input_at_focused` 等が「初回 show」判定に使う。
     /// frame 末尾の `scenegraph.retain(&seen)` で eviction されるため、このフレーム途中で
-    /// 呼んだとき `true` ⇔ 「前フレームに登場した」。
+    /// 呼んだとき `true` ⇔ 「前フレームに登場した」。[`Self::drop_ongoing_input`] の後は、どれも初めて出たものとして扱う。
     pub(crate) fn was_widget_visible_last_frame(&self, wid: WidgetId) -> bool {
-        self.scenegraph.contains(wid)
+        !self.ongoing_input_dropped && self.scenegraph.contains(wid)
     }
 
     /// M4 Phase 11: per-widget の描画を input_hash でキャッシュ付き実行する。
@@ -1540,30 +1494,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         };
         let commands = CachedCommands { primitives: new_primitives };
         self.scenegraph.record(wid, input_hash, commands);
-    }
-
-    /// `wid` が現在キーボードフォーカスを持っているか。
-    ///
-    /// 同フレーム内で `set_focus` が呼ばれた場合の効果も反映する (= 描画用に
-    /// 「クリックと同時にフォーカス枠を出す」ような遅延の無い見た目を作る)。
-    pub fn is_focused(&self, wid: WidgetId) -> bool {
-        self.pending_focus == Some(wid)
-    }
-
-    /// `wid` をキーボードフォーカスに設定する。
-    /// `is_focused` には即時反映され、次フレーム以降のキー入力配信もこの widget に向く。
-    pub fn set_focus(&mut self, wid: WidgetId) {
-        self.pending_focus = Some(wid);
-        self.focus_changed_this_frame = true;
-    }
-
-    /// 自身がフォーカスを持っているならクリアする。
-    /// 持っていないときは no-op (他 widget のフォーカスを誤って消さない)。
-    pub fn clear_focus_if_focused(&mut self, wid: WidgetId) {
-        if self.pending_focus == Some(wid) {
-            self.pending_focus = None;
-            self.focus_changed_this_frame = true;
-        }
     }
 
     /// 現在のフレームの primary click (左ボタン press / release transition) を消費する。
@@ -1772,10 +1702,11 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     }
 
     /// このフレームに `name` で登録した shortcut が triggered されていれば true (consume)。
-    /// 同 name で 2 度目に呼ぶと false (= 1 度限り消費)。
+    /// 同 name で 2 度目に呼ぶと false (= 1 度限り消費)。まとめて届くことのあるもの (repeatable と、標準名の `"undo"` /
+    /// `"redo"`) は [`Self::take_shortcut_count`] で受ける。
     pub fn take_shortcut(&mut self, name: &'static str) -> bool {
         // M14 Phase 94 (daw_01 #065): 真のモーダル中は background widget の shortcut を遮断。
-        // **consume しない** ことで、modal の body (`drawing_in_popup == true`) が後で同じ
+        // **consume しない** ことで、modal の body (`drawing_in_dialog == true`) が後で同じ
         // shortcut (ESC 等) を `take_shortcut` で確実に拾える。library 内部の focus traversal は
         // この guard を通さない `take_shortcut_raw` を使う。
         if self.keyboard_blocked_by_modal() {
@@ -1790,8 +1721,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 1 フレームに複数回積まれうる。 [`Self::take_shortcut`] は 1 回しか消費しないので、
     /// 押しっぱなしの適用量が **フレームレート次第で目減りする** (60fps なら repeat の
     /// 一部を取りこぼす)。 nudge のように「届いた回数ぶん適用する」 操作はこちらを使う
-    /// (daw_01 r.md #67)。 非 repeatable な shortcut でも、1 フレームに
-    /// 2 打入れば 2 を返す。
+    /// (daw_01 r.md #67)。 repeatable でない shortcut は、続けて打っても 1 フレームに 1 つずつ届く
+    /// ([`InputAccumulator`](crate::InputAccumulator)) ので [`Self::take_shortcut`] で取りこぼさない。例外は `"undo"` /
+    /// `"redo"` と [`UiHost::inject_shortcut`] の分で、まとめて届く。
     pub fn take_shortcut_count(&mut self, name: &'static str) -> usize {
         if self.keyboard_blocked_by_modal() {
             return 0;
@@ -1901,30 +1833,16 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         *self.undo_to_app = true;
     }
 
-    /// text_input 等の typing widget が focus 中に呼ぶ。修飾なし shortcut (Space 等) を
-    /// 抑制する目的だが、現状の実装は shortcut layer が frame 頭で済ませているため、
-    /// このフラグはまだ参照されていない (M9 で typing_focus を見て修飾なし shortcut を
-    /// 後から restore する path を追加予定)。
+    /// 文字の欄が focus 中に毎フレーム呼ぶ。次のフレームは「入力中」になり、文字になるキーと typing-only の shortcut
+    /// ([`ShortcutMap::set_typing_only`]) がアプリへ行かず欄に届く。
     pub fn set_typing_focus(&mut self, typing: bool) {
         // M14 Phase 94 (daw_01 #065): 真のモーダル中は background の typing 宣言を無視
-        // (次フレームの shortcut layer が typing-only shortcut を誤って残さないように)。
-        if self.keyboard_blocked_by_modal() {
+        // (次フレームの shortcut layer が typing-only shortcut を誤って残さないように)。次のフレームの話なので、
+        // このフレームに開いたものも数える。
+        if self.is_dialog_open() && !self.drawing_in_dialog {
             return;
         }
         *self.typing_focus = typing;
-    }
-
-    /// 自身を Tab / arrow focus traversal の対象として登録する。
-    /// 登場順で Tab next / Shift+Tab prev、arrow は方向別の最近傍移動。
-    ///
-    /// M14 Phase 94 (daw_01 #065): 真のモーダル中の background widget は登録しない。
-    /// これにより Tab traversal の対象が modal panel 内 (`drawing_in_popup == true`) の
-    /// widget のみになり、background へ focus が漏れない。
-    pub fn focusable(&mut self, wid: WidgetId, rect: Rect) {
-        if self.keyboard_blocked_by_modal() {
-            return;
-        }
-        self.focus_order.push((wid, rect));
     }
 
     /// 現在 focus を持っているなら 1px の青系 ring を `rect` 周囲に描画する。
@@ -1959,28 +1877,27 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     // M8 Phase 31: clipboard
     // ============================================================
 
-    /// このフレームに paste shortcut (Ctrl+V) が **global に** 発火していれば OS clipboard から
-    /// 読み出した text を返す。同フレームに 2 度目の呼び出しは None。入力中 (`set_typing_focus(true)`) の Ctrl+V は
-    /// キーのまま focus 中の widget に届くので、ここには来ない (widget が `read_clipboard_text` で読む)。
-    /// clipboard provider 未設定時 / clipboard 操作失敗時は None。
+    /// このフレームに paste shortcut (Ctrl+V) が **global に** 発火していれば clipboard の text を返す
+    /// ([`Self::read_clipboard_text`])。同フレームに 2 度目の呼び出しは None。入力中 (`set_typing_focus(true)`) の
+    /// Ctrl+V はキーのまま focus 中の widget に届くので、ここには来ない (widget が `read_clipboard_text` で読む)。
     pub fn take_clipboard_paste(&mut self) -> Option<String> {
+        if self.keyboard_blocked_by_modal() || !std::mem::take(&mut self.paste_requested) {
+            return None;
+        }
+        self.read_clipboard_text()
+    }
+
+    /// clipboard の text を読む (`paste` 以外のショートカット、メニュー項目、入力欄も使う)。
+    ///
+    /// このフレームに [`Self::set_clipboard_text`] で書いたぶんがあれば、それを返す (OS へ渡るのはフレームの末尾なので、
+    /// 書いた直後に読んでも前の中身にならないように)。 provider が無い / 読めなければ `None`。
+    pub fn read_clipboard_text(&mut self) -> Option<String> {
         // M14 Phase 94 (daw_01 #065): 真のモーダル中は background の paste 取得を遮断。
         if self.keyboard_blocked_by_modal() {
             return None;
         }
-        self.pending_clipboard_paste.take()
-    }
-
-    /// OS clipboard のテキストを **その場で** 読む (frame 頭の paste 先読みとは独立)。
-    ///
-    /// `paste` 以外のショートカット (例: "時間を貼り付け") やメニュー項目が clipboard を
-    /// 要るときに使う。 provider が無ければ `None`。 モーダル中の遮断は
-    /// [`Ui::take_clipboard_paste`] と同じ。
-    pub fn read_clipboard_text(&mut self) -> Option<String> {
-        if self.keyboard_blocked_by_modal() {
-            return None;
-        }
-        self.clipboard.as_deref_mut().and_then(ClipboardProvider::get_text)
+        let provider = self.clipboard.as_deref_mut()?;
+        self.pending_clipboard_writes.last().cloned().or_else(|| provider.get_text())
     }
 
     /// 任意の文字列を OS clipboard に書き込む (frame 末尾で provider.set_text)。
@@ -2045,7 +1962,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         bounds: Rect,
     ) -> Option<DragRect> {
         let p = self.pointer;
-        self.drag_rect_with_button(wid, bounds, p.primary_just_pressed, p.primary_just_released)
+        self.drag_rect_with_button(wid, bounds, p.primary_just_pressed, p.primary_just_released, self.primary_idle())
     }
 
     /// `take_drag_rect_in_rect` の **secondary (右) ボタン** 版 (daw_01 r.md #35)。
@@ -2068,17 +1985,19 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             bounds,
             p.secondary_just_pressed,
             p.secondary_just_released,
+            self.secondary_idle(),
         )
     }
 
     /// `take_drag_rect_in_rect` / `take_secondary_drag_rect_in_rect` の共通実装。
-    /// ボタン差は press / release の edge bool だけなので、 それを引数で受ける。
+    /// ボタン差は press / release の edge と idle ([`Self::primary_idle`]) の bool だけなので、 それを引数で受ける。
     fn drag_rect_with_button(
         &mut self,
         wid: WidgetId,
         bounds: Rect,
         just_pressed: bool,
         just_released: bool,
+        button_idle: bool,
     ) -> Option<DragRect> {
         // modal popup の下に隠れている widget は pointer 入力を消費しない (#015)。
         if self.pointer_blocked_by_modal_popup() {
@@ -2093,7 +2012,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             return None;
         }
         // daw_01 r.md #127: ボタンを押したまま Esc = 矩形ドラッグのキャンセル (何も選ばない)。
-        if self.drag_cancel {
+        if self.drag_cancel || button_idle {
             if self.state.contains_key(&wid) {
                 let state: &mut DragRectState = self.widget_state(wid);
                 state.drag_start = None;
@@ -2202,9 +2121,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
         let pointer = self.pointer;
         let modifiers = pointer.modifiers;
-        // 描かれていない間に離された (release を見ていない) session は続けない。 他の窓の上では `self.pointer` が
-        // 隠れるので、 ボタンの状態は生の pointer で見る。
-        if !self.pointer_raw.primary_pressed && !self.pointer_raw.primary_just_released && self.state.contains_key(&wid) {
+        if self.primary_idle() && self.state.contains_key(&wid) {
             let state: &mut DragInRectState = self.widget_state(wid);
             state.anchor = None;
         }
@@ -2270,7 +2187,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// アプリは `UiHost::ime_request()` でこの値を取得し、`set_ime_cursor_area` を呼ぶ。
     pub fn request_ime(&mut self, cursor_area: Rect) {
         // M14 Phase 94 (daw_01 #065): 真のモーダル中は background の focused text_input が
-        // IME 候補窓を出さないようにする (modal body 内 = drawing_in_popup では通常どおり)。
+        // IME 候補窓を出さないようにする (modal body 内 = drawing_in_dialog では通常どおり)。
         if self.keyboard_blocked_by_modal() {
             return;
         }

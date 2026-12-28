@@ -17,13 +17,7 @@
         ArrangementStyle::from_theme(&test_theme())
     }
 
-    /// r.md #73: lane の既定 target (plain 0..=2 ↔ norm 0..=1 の affine、 表示窓の内側)。
-    /// 行レイアウトのテストは曲線の形を見ないので、 どの affine target でも等価。
-    fn volume_target() -> common::model::AutomationTarget {
-        common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume)
-    }
-
-    fn clip(id: u32, start: f64, len: f64, name: &str) -> ClipView {
+    pub(super) fn clip(id: u32, start: f64, len: f64, name: &str) -> ClipView {
         ClipView {
             id,
             start_beat: start,
@@ -39,11 +33,14 @@
         }
     }
 
-    /// r.md #68: 「clip 矩形いっぱいに `clip_len` 拍が載る」 写像 (= 既存の fade 幾何
-    /// テストが前提にしていた縮尺)。 本番は `content_map` が `lanes.w / view.len_beats`
-    /// から同じ値を作る。
-    fn test_content_map(clip_rect: Rect, clip_len: f64) -> ContentMap {
-        ContentMap { origin_x: f64::from(clip_rect.x), px_per_beat: f64::from(clip_rect.w) / clip_len }
+    /// 曲の頭の近くの、最短より短いクリップの左端も掴める (曲の頭より前へは出ず、右端は動かない)。
+    #[test]
+    fn a_tiny_clip_at_the_song_start_can_be_resized() {
+        for delta in [-1.0, -0.005, 0.005, 1.0] {
+            let (start, len) = resize_preview_start_len(0.01, 0.02, ClipDragKind::ResizeLeft, delta, 1.0 / 32.0);
+            assert!(start >= 0.0 && len > 0.0, "{delta}: {start} から {len}");
+            assert!((start + len - 0.03).abs() < 1e-9, "{delta}: 右端が動いた");
+        }
     }
 
     /// r.md #68: 16:9 の test thumbnail (`start_in_content_beats` だけ可変)。
@@ -55,13 +52,6 @@
             height: 1080,
             start_in_content_beats,
         }
-    }
-
-    /// r.md #38: fade を 1 event ぶん持つ test clip helper (content 種別は問わない)。
-    fn fade_clip(id: u32, start: f64, len: f64, name: &str, fade: common::model::EventFade) -> ClipView {
-        let mut c = clip(id, start, len, name);
-        c.fades = vec![ClipEventFade { event_index: 0, fade }];
-        c
     }
 
     /// r.md #38: `EventFade` の組み立てショートハンド (event が clip 全体を覆う場合)。
@@ -99,7 +89,7 @@
         }
     }
 
-    fn track(id: u32, name: &str, clips: Vec<ClipView>) -> ArrangementTrack {
+    pub(super) fn track(id: u32, name: &str, clips: Vec<ClipView>) -> ArrangementTrack {
         ArrangementTrack {
             id,
             name: Arc::from(name),
@@ -122,7 +112,7 @@
         }
     }
 
-    fn test_view() -> ArrangementView {
+    pub(super) fn test_view() -> ArrangementView {
         ArrangementView {
             start_beat: 0.0,
             scroll_beat_raw: 0.0,
@@ -146,7 +136,7 @@
         }
     }
 
-    fn test_lanes() -> Rect {
+    pub(super) fn test_lanes() -> Rect {
         Rect { x: 0.0, y: 0.0, w: 640.0, h: 256.0 }
     }
 
@@ -225,16 +215,13 @@
         t1.automation_lanes_collapsed = false;
         t1.automation_lanes = vec![ArrangementAutomationLane {
             id: 1,
-            // r.md #73: この 4 本は行レイアウトのテストで curve を見ないので、
-            // affine な既定 target (Volume) で足りる。
-            target: volume_target(),
-            plugin_range: None,
+            range: common::model::ParamRange::Fader,
             label: Arc::from("Volume"),
             color: Color::rgb(1.0, 1.0, 1.0),
             enabled: true,
             visible: true,
             height_px: 60,
-            default_value_norm: 0.5,
+            default_value: 0.5,
             clips: Vec::new(),
         }];
         let t2 = track(2, "t2", vec![]);
@@ -253,16 +240,13 @@
         t1.automation_lanes_collapsed = true; // 既存挙動
         t1.automation_lanes = vec![ArrangementAutomationLane {
             id: 1,
-            // r.md #73: この 4 本は行レイアウトのテストで curve を見ないので、
-            // affine な既定 target (Volume) で足りる。
-            target: volume_target(),
-            plugin_range: None,
+            range: common::model::ParamRange::Fader,
             label: Arc::from("Volume"),
             color: Color::rgb(1.0, 1.0, 1.0),
             enabled: true,
             visible: true,
             height_px: 60,
-            default_value_norm: 0.5,
+            default_value: 0.5,
             clips: Vec::new(),
         }];
         let tracks = vec![t1];
@@ -279,16 +263,13 @@
         t1.automation_lanes_collapsed = false;
         t1.automation_lanes = vec![ArrangementAutomationLane {
             id: 1,
-            // r.md #73: この 4 本は行レイアウトのテストで curve を見ないので、
-            // affine な既定 target (Volume) で足りる。
-            target: volume_target(),
-            plugin_range: None,
+            range: common::model::ParamRange::Fader,
             label: Arc::from("Volume"),
             color: Color::rgb(1.0, 1.0, 1.0),
             enabled: true,
             visible: false, // hidden
             height_px: 60,
-            default_value_norm: 0.5,
+            default_value: 0.5,
             clips: Vec::new(),
         }];
         let tracks = vec![t1];
@@ -305,14 +286,13 @@
         let view = test_view();
         let lane = |id: u32, visible: bool, height_px: u16| ArrangementAutomationLane {
             id,
-            target: volume_target(),
-            plugin_range: None,
+            range: common::model::ParamRange::Fader,
             label: Arc::from("Volume"),
             color: Color::rgb(1.0, 1.0, 1.0),
             enabled: true,
             visible,
             height_px,
-            default_value_norm: 0.5,
+            default_value: 0.5,
             clips: Vec::new(),
         };
         // t1: 展開 (可視 lane 60 + 不可視 lane は行にならない)、 t2: 畳んでいるので lane 無し、
@@ -510,15 +490,6 @@
 
     // `loop_band_hit_kind_*` の test は M14 Phase 69 (#041) で
     // `crate::widgets::ruler_ops::tests` に extract (piano_roll と共有)。
-
-    #[test]
-    fn rects_intersect_basic() {
-        let a = Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 };
-        let b = Rect { x: 5.0, y: 5.0, w: 10.0, h: 10.0 };
-        let c = Rect { x: 20.0, y: 0.0, w: 10.0, h: 10.0 };
-        assert!(rects_intersect(a, b));
-        assert!(!rects_intersect(a, c));
-    }
 
     #[test]
     fn arrangement_view_default_sane() {
@@ -1521,14 +1492,13 @@
     fn fold_arrangement_clip_hash_changes_on_automation_clip_color() {
         let lane = |color: Option<Color>| ArrangementAutomationLane {
             id: 11,
-            target: volume_target(),
-            plugin_range: None,
+            range: common::model::ParamRange::Fader,
             label: Arc::from("Volume"),
             color: Color::rgb(1.0, 1.0, 1.0),
             enabled: true,
             visible: true,
             height_px: 60,
-            default_value_norm: 0.5,
+            default_value: 0.5,
             clips: vec![ArrangementAutomationClip {
                 id: 1,
                 start_beat: 0.0,
@@ -1664,224 +1634,6 @@
     // snap 適用 / alt bypass / snap OFF) は M14 Phase 69 (#041) で
     // `crate::widgets::ruler_ops::tests` に extract (piano_roll と共有)。
 
-    // -------- M14 Phase 63k (#025): audio_edit grip hit-test + drag commit -----------------------
-
-    /// audio_edit が None の clip では audio_grip_hit が常に None を返す (= MIDI / Vocal clip は
-    /// 既存挙動、 audio gesture は完全 disable)。
-    #[test]
-    fn audio_grip_hit_returns_none_when_audio_edit_is_none() {
-        let view = test_view();
-        let lanes = test_lanes();
-        let style = test_style();
-        // fade を持たない clip は中央 click でも fade 角 click でも None
-        let tracks = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "c")])];
-        // Get hit at clip middle
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &make_tops(&tracks, lanes, view), view, lanes, 80.0, 16.0, &style),
-            None,
-            "fade を持たない clip の中央は何も返さない"
-        );
-        // Get hit at top-left corner
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &make_tops(&tracks, lanes, view), view, lanes, 6.0, 6.0, &style),
-            None,
-            "fade を持たない clip は FadeCornerIn を返さない"
-        );
-    }
-
-    /// r.md #73: clip 中央には **もう掴み所が無い** (gain の上下ドラッグを撤去した)。
-    /// fade の角だけが残る。
-    #[test]
-    fn audio_grip_hit_returns_nothing_at_clip_middle() {
-        let view = test_view();
-        let lanes = test_lanes();
-        let style = test_style();
-        // clip rect = (0, 2, 160, 28)、中央 (80, 16) は旧 gain handle band の内側。
-        let tracks = vec![track(10, "t0", vec![audio_clip(100, 0.0, 4.0, "c")])];
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &make_tops(&tracks, lanes, view), view, lanes, 80.0, 16.0, &style),
-            None,
-            "clip 中央の gain 帯は撤去済み"
-        );
-    }
-
-    /// fade in 角 (r.md #46: clip 名帯の **下**、中身領域の上端左 12×12) は FadeCornerIn。
-    #[test]
-    fn audio_grip_hit_returns_fade_corner_in_at_top_left() {
-        let view = test_view();
-        let lanes = test_lanes();
-        let style = test_style();
-        let tracks = vec![track(10, "t0", vec![audio_clip(100, 0.0, 4.0, "c")])];
-        // clip rect = (0, 2, 160, 28)、名前帯 = 14px → 中身領域は y ∈ [16, 30)。
-        // 掴む正方形は (0..12, 16..28) → cx=6, cy=20。
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &make_tops(&tracks, lanes, view), view, lanes, 6.0, 20.0, &style),
-            Some((ClipKey { track_id: 10, clip_id: 100 }, AudioGripHit::FadeCornerIn { event_index: 0 }))
-        );
-        // r.md #46: 名前帯の中 (cy=6) はもう掴む場所ではない (クリップ名と重ならない)。
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &make_tops(&tracks, lanes, view), view, lanes, 6.0, 6.0, &style),
-            None,
-            "クリップ名の帯に fade の四角が食い込んではいけない"
-        );
-    }
-
-    /// fade out 角 (中身領域の上端右 12×12) は FadeCornerOut を返す。
-    #[test]
-    fn audio_grip_hit_returns_fade_corner_out_at_top_right() {
-        let view = test_view();
-        let lanes = test_lanes();
-        let style = test_style();
-        let tracks = vec![track(10, "t0", vec![audio_clip(100, 0.0, 4.0, "c")])];
-        // clip rect = (0, 2, 160, 28) → 掴む正方形は (148..160, 16..28) → cx=155, cy=20。
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &make_tops(&tracks, lanes, view), view, lanes, 155.0, 20.0, &style),
-            Some((ClipKey { track_id: 10, clip_id: 100 }, AudioGripHit::FadeCornerOut { event_index: 0 }))
-        );
-    }
-
-    /// 短 clip (`r.w < audio_min_clip_w_for_handles_px`) は audio grip 全 disable。
-    #[test]
-    fn audio_grip_hit_returns_none_for_short_clip() {
-        let view = test_view();
-        let lanes = test_lanes();
-        let style = test_style();
-        // len_beats=0.5 → w = 20px、 default min = 32 → grip disable
-        let tracks = vec![track(10, "t0", vec![audio_clip(100, 0.0, 0.5, "c")])];
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &make_tops(&tracks, lanes, view), view, lanes, 10.0, 16.0, &style),
-            None
-        );
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &make_tops(&tracks, lanes, view), view, lanes, 2.0, 6.0, &style),
-            None
-        );
-    }
-
-    /// FadeCurve.next() は Linear → Exp → SCurve → Linear の cycle。
-    #[test]
-    fn fade_curve_next_cycles() {
-        assert_eq!(FadeCurve::Linear.next(), FadeCurve::Exponential);
-        assert_eq!(FadeCurve::Exponential.next(), FadeCurve::SCurve);
-        assert_eq!(FadeCurve::SCurve.next(), FadeCurve::Linear);
-    }
-
-    // r.md #73: `compute_audio_drag_outcome` の Gain 分岐 (dy → dB、 ±range clamp) の
-    // 2 件は、クリップ中央のゲインドラッグごと撤去したので削除した。
-
-    /// compute_audio_drag_outcome: FadeIn + horizontal lock は dx 正で fade_in_beats 増加。
-    /// beat_per_px = 0.025 (= 40 px/beat), dx = +40 px → +1 beat.
-    #[test]
-    fn compute_audio_drag_outcome_fade_in_horizontal_changes_length() {
-        let ad = AudioDragSession {
-            key: ClipKey { track_id: 0, clip_id: 0 },
-            kind: AudioDragKind::FadeIn,
-            anchor_fade: Some(ClipEventFade {
-                event_index: 0,
-                fade: ev_fade(4.0, 0.5, 0.0, FadeCurve::Linear, FadeCurve::Linear),
-            }),
-            clip_rect_anchor: Rect { x: 0.0, y: 0.0, w: 160.0, h: 28.0 },
-            content_map_anchor: ContentMap { origin_x: 0.0, px_per_beat: 40.0 },
-            clip_bg_anchor: daw_ui_renderer::Color::rgb(0.1, 0.1, 0.1),
-            anchor_mouse: (0.0, 0.0),
-            last_mouse: (40.0, 0.0),
-            locked_horizontal: Some(true),
-        };
-        match compute_audio_drag_outcome(&ad, 0.025) {
-            Some(AudioDragOutcome::FadeLength { edge, next_beats }) => {
-                assert_eq!(edge, FadeEdge::In);
-                // anchor 0.5 + delta 1.0 = 1.5
-                assert!((next_beats - 1.5).abs() < 1e-6, "got {next_beats}");
-            }
-            other => panic!("expected FadeLength, got {other:?}"),
-        }
-    }
-
-    /// FadeOut + horizontal lock は dx **負** で fade_out_beats 増加 (右側から内側に伸びる)。
-    #[test]
-    fn compute_audio_drag_outcome_fade_out_horizontal_uses_negative_dx() {
-        let ad = AudioDragSession {
-            key: ClipKey { track_id: 0, clip_id: 0 },
-            kind: AudioDragKind::FadeOut,
-            anchor_fade: Some(ClipEventFade {
-                event_index: 0,
-                fade: ev_fade(4.0, 0.0, 0.5, FadeCurve::Linear, FadeCurve::Linear),
-            }),
-            clip_rect_anchor: Rect { x: 0.0, y: 0.0, w: 160.0, h: 28.0 },
-            content_map_anchor: ContentMap { origin_x: 0.0, px_per_beat: 40.0 },
-            clip_bg_anchor: daw_ui_renderer::Color::rgb(0.1, 0.1, 0.1),
-            anchor_mouse: (160.0, 0.0),
-            last_mouse: (120.0, 0.0), // dx = -40
-            locked_horizontal: Some(true),
-        };
-        match compute_audio_drag_outcome(&ad, 0.025) {
-            Some(AudioDragOutcome::FadeLength { edge, next_beats }) => {
-                assert_eq!(edge, FadeEdge::Out);
-                // dx=-40 → -40 * 0.025 = -1.0、 FadeOut signed = -(-1) = +1
-                // anchor 0.5 + 1.0 = 1.5
-                assert!((next_beats - 1.5).abs() < 1e-6, "got {next_beats}");
-            }
-            other => panic!("expected FadeLength, got {other:?}"),
-        }
-    }
-
-    /// fade length は `0..=clip_len_beats` に clamp される。
-    #[test]
-    fn compute_audio_drag_outcome_fade_length_clamps_to_clip_len() {
-        // dx = +400 px @ 0.025 beat/px = +10 beat → 0.5 + 10 = 10.5、 clamp to clip_len 4.0
-        let ad = AudioDragSession {
-            key: ClipKey { track_id: 0, clip_id: 0 },
-            kind: AudioDragKind::FadeIn,
-            anchor_fade: Some(ClipEventFade {
-                event_index: 0,
-                fade: ev_fade(4.0, 0.5, 0.0, FadeCurve::Linear, FadeCurve::Linear),
-            }),
-            clip_rect_anchor: Rect { x: 0.0, y: 0.0, w: 160.0, h: 28.0 },
-            content_map_anchor: ContentMap { origin_x: 0.0, px_per_beat: 40.0 },
-            clip_bg_anchor: daw_ui_renderer::Color::rgb(0.1, 0.1, 0.1),
-            anchor_mouse: (0.0, 0.0),
-            last_mouse: (400.0, 0.0),
-            locked_horizontal: Some(true),
-        };
-        match compute_audio_drag_outcome(&ad, 0.025) {
-            Some(AudioDragOutcome::FadeLength { next_beats, .. }) => {
-                assert!((next_beats - 4.0).abs() < 1e-6, "clamped to 4.0: got {next_beats}");
-            }
-            other => panic!("expected FadeLength, got {other:?}"),
-        }
-    }
-
-    /// r.md #38: fade length の上限は **clip 長ではなく event 長**。 音 / 映像 / 画像 /
-    /// 字幕はどれも event 長基準で fade を適用するので、 clip より短い event
-    /// (trim / split 後) では event 長で頭打ちにならないと絵と実挙動がずれる。
-    #[test]
-    fn compute_audio_drag_outcome_fade_length_clamps_to_event_len_not_clip_len() {
-        let ad = AudioDragSession {
-            key: ClipKey { track_id: 0, clip_id: 0 },
-            kind: AudioDragKind::FadeIn,
-            // clip は 4 拍だが event は先頭 1 拍だけ。
-            anchor_fade: Some(ClipEventFade {
-                event_index: 0,
-                fade: ev_fade(1.0, 0.0, 0.0, FadeCurve::Linear, FadeCurve::Linear),
-            }),
-            clip_rect_anchor: Rect { x: 0.0, y: 0.0, w: 160.0, h: 28.0 },
-            content_map_anchor: ContentMap { origin_x: 0.0, px_per_beat: 40.0 },
-            clip_bg_anchor: daw_ui_renderer::Color::rgb(0.1, 0.1, 0.1),
-            anchor_mouse: (0.0, 0.0),
-            last_mouse: (400.0, 0.0), // +10 beat 相当
-            locked_horizontal: Some(true),
-        };
-        match compute_audio_drag_outcome(&ad, 0.025) {
-            Some(AudioDragOutcome::FadeLength { next_beats, .. }) => {
-                assert!(
-                    (next_beats - 1.0).abs() < 1e-6,
-                    "event 長 1.0 で頭打ち (clip 長 4.0 ではない): got {next_beats}"
-                );
-            }
-            other => panic!("expected FadeLength, got {other:?}"),
-        }
-    }
-
     // -------- r.md #45 / #46: 可変背景 (clip 色) 上のコントラスト ----------------
 
     /// 波形色は clip の **実塗り色** から選ぶ。明るい clip では暗い波形、
@@ -1916,34 +1668,13 @@
         }
     }
 
-    /// fade の前景と裏打ちは **逆極性**。どちらの下地 (clip 色 / 波形) でも縁が立つ。
-    /// r.md #48: 極性の判定は `Palette::ink_for` なので両テーマで同じ向きになる。
-    #[test]
-    fn fade_colors_are_opposite_polarity_and_follow_clip_fill() {
-        let lum = |c: Color| daw_ui_core::color::relative_luminance(c.r, c.g, c.b);
-        for &(id, _) in crate::theme::BUILTIN_THEMES {
-            let theme = crate::theme::Theme::builtin(id).unwrap();
-            let p = &theme.core;
-            let style = ArrangementStyle::from_theme(&theme);
-            let lane_bg = style.bg;
-
-            let (fg, backing) =
-                fade_colors_for(p, &style, Color::rgb(0.10, 0.12, 0.18), lane_bg);
-            assert!(lum(fg) > lum(backing), "theme={id}: 暗 clip 上は明色の前景 + 暗い裏打ち");
-
-            let (fg2, backing2) =
-                fade_colors_for(p, &style, Color::rgb(0.95, 0.80, 0.35), lane_bg);
-            assert!(lum(fg2) < lum(backing2), "theme={id}: 明 clip 上は暗色の前景 + 明るい裏打ち");
-        }
-    }
-
     /// muted clip は fill が減光されるので、中身の色もその **減光後** の色を基準に選ぶ
     /// (`clip_effective_fill` が draw と共通の 1 本)。
     #[test]
     fn clip_effective_fill_applies_muted_dim() {
         let style = test_style();
         let base = Color::rgb(0.95, 0.80, 0.35);
-        let mut c = fade_clip(1, 0.0, 4.0, "c", ev_fade(4.0, 0.0, 0.0, FadeCurve::Linear, FadeCurve::Linear));
+        let mut c = clip(1, 0.0, 4.0, "c");
         c.color = Some(base);
         c.muted = false;
         let normal = clip_effective_fill(&c, TrackKind::Audio, &style);
@@ -1958,175 +1689,6 @@
         assert!(eff(dimmed) < eff(normal), "合成後の実効輝度が下がる");
     }
 
-    // -------- r.md #38: fade 幾何 (描画と hit-test の SSoT) ----------------------
-
-    /// fade in の線は「event 左端の **下端** (無音、 固定) → fade 末尾の **上端** (フル)」。
-    /// r.md #38 以前は上下が逆で、 固定端が上・可動端が下だった (= fade out の絵)。
-    #[test]
-    fn fade_geometry_in_anchors_at_bottom_and_handle_at_top() {
-        let style = test_style();
-        let r = Rect { x: 0.0, y: 10.0, w: 160.0, h: 28.0 };
-        let f = ClipEventFade {
-            event_index: 0,
-            fade: ev_fade(4.0, 1.0, 0.0, FadeCurve::Linear, FadeCurve::Linear),
-        };
-        let g = fade_geometry(r, test_content_map(r, 4.0), &f, FadeEdge::In, &style);
-        // r.md #46: fade は clip 名の帯を避けて中身領域 (上インセット 14px) に描く。
-        let content_top = r.y + clip_content_inset_top(&style);
-        assert!((g.anchor[0] - r.x).abs() < 1e-4, "無音端は event 左端");
-        assert!((g.anchor[1] - (r.y + r.h)).abs() < 1e-4, "無音端は下端");
-        assert!((g.handle[1] - content_top).abs() < 1e-4, "フル端は中身領域の上端");
-        // 1 拍 / 4 拍 * 160px = 40px
-        assert!((g.width_px - 40.0).abs() < 1e-3, "got {}", g.width_px);
-        assert!((g.handle[0] - 40.0).abs() < 1e-3, "掴む点は fade 末尾へ動く");
-    }
-
-    /// fade out は「fade 開始の上端 → event 右端の下端」。
-    #[test]
-    fn fade_geometry_out_anchors_at_bottom_right() {
-        let style = test_style();
-        let r = Rect { x: 0.0, y: 10.0, w: 160.0, h: 28.0 };
-        let f = ClipEventFade {
-            event_index: 0,
-            fade: ev_fade(4.0, 0.0, 1.0, FadeCurve::Linear, FadeCurve::Linear),
-        };
-        let g = fade_geometry(r, test_content_map(r, 4.0), &f, FadeEdge::Out, &style);
-        let content_top = r.y + clip_content_inset_top(&style);
-        assert!((g.anchor[0] - (r.x + r.w)).abs() < 1e-4, "無音端は event 右端");
-        assert!((g.anchor[1] - (r.y + r.h)).abs() < 1e-4, "無音端は下端");
-        assert!((g.handle[0] - 120.0).abs() < 1e-3, "フル端は右端から 40px 内側");
-        assert!((g.handle[1] - content_top).abs() < 1e-4, "フル端は中身領域の上端");
-    }
-
-    /// fade = 0 のとき掴む正方形は event の角に一致する (従来の操作感を保つ)。
-    #[test]
-    fn fade_geometry_zero_fade_keeps_handle_at_corner() {
-        let style = test_style();
-        let r = Rect { x: 5.0, y: 10.0, w: 160.0, h: 28.0 };
-        let f = ClipEventFade {
-            event_index: 0,
-            fade: ev_fade(4.0, 0.0, 0.0, FadeCurve::Linear, FadeCurve::Linear),
-        };
-        let corner = style.audio_fade_corner_size_px;
-        let g_in = fade_geometry(r, test_content_map(r, 4.0), &f, FadeEdge::In, &style);
-        assert!((g_in.handle_rect.x - r.x).abs() < 1e-4);
-        let g_out = fade_geometry(r, test_content_map(r, 4.0), &f, FadeEdge::Out, &style);
-        assert!((g_out.handle_rect.x - (r.x + r.w - corner)).abs() < 1e-4);
-    }
-
-    /// event が clip の一部しか占めない場合、 fade は **その event の矩形** を基準に描かれる。
-    #[test]
-    fn fade_geometry_uses_event_rect_not_clip_rect() {
-        let style = test_style();
-        // clip = 4 拍 / 160px、 event は 1 拍目から 2 拍ぶん (40px 〜 120px)。
-        let r = Rect { x: 0.0, y: 0.0, w: 160.0, h: 28.0 };
-        let f = ClipEventFade {
-            event_index: 0,
-            fade: common::model::EventFade {
-                start_in_clip_beats: 1.0,
-                len_beats: 2.0,
-                fade_in_beats: 0.0,
-                fade_out_beats: 0.0,
-                fade_in_curve: FadeCurve::Linear,
-                fade_out_curve: FadeCurve::Linear,
-                fade_in_lead_beats: 0.0,
-                fade_out_trail_beats: 0.0,
-            },
-        };
-        let g = fade_geometry(r, test_content_map(r, 4.0), &f, FadeEdge::In, &style);
-        assert!((g.event_rect.x - 40.0).abs() < 1e-3, "got {}", g.event_rect.x);
-        assert!((g.event_rect.w - 80.0).abs() < 1e-3, "got {}", g.event_rect.w);
-        assert!((g.anchor[0] - 40.0).abs() < 1e-3, "無音端は event 左端 (clip 左端ではない)");
-    }
-
-    /// fade_in が event 全長 / fade_out が 0 のとき、 両方の掴む正方形が
-    /// **同じ位置に重なる**。 単純な後勝ちだと退化した Out (幅 0) が常に勝ち、
-    /// 実際に伸びている In を掴めなくなるので、 幅の大きい方が勝つこと。
-    #[test]
-    fn audio_grip_hit_prefers_wider_fade_when_handles_coincide() {
-        let view = test_view();
-        let lanes = test_lanes();
-        let style = test_style();
-        // fade_in = 4 拍 (= event 全長)、 fade_out = 0 → どちらの handle も event 右上。
-        let c = fade_clip(100, 0.0, 4.0, "c", ev_fade(4.0, 4.0, 0.0, FadeCurve::Linear, FadeCurve::Linear));
-        let tracks = vec![track(10, "t0", vec![c])];
-        let tops = make_tops(&tracks, lanes, view);
-        // clip rect = (0, 2, 160, 28) → 重なった handle_rect は x ∈ [148, 160)
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &tops, view, lanes, 152.0, 20.0, &style),
-            Some((ClipKey { track_id: 10, clip_id: 100 }, AudioGripHit::FadeCornerIn { event_index: 0 })),
-            "幅のある fade in 側が掴める (幅 0 の fade out に奪われない)"
-        );
-    }
-
-    /// 掴む正方形は fade 長に追従する: fade を伸ばすと元の角では掴めず、 fade 末尾で掴める。
-    #[test]
-    fn audio_grip_hit_follows_fade_end() {
-        let view = test_view();
-        let lanes = test_lanes();
-        let style = test_style();
-        // clip = 4 拍 → w = 160px。 fade_in = 2 拍 → 80px。
-        let c = fade_clip(100, 0.0, 4.0, "c", ev_fade(4.0, 2.0, 0.0, FadeCurve::Linear, FadeCurve::Linear));
-        let tracks = vec![track(10, "t0", vec![c])];
-        let tops = make_tops(&tracks, lanes, view);
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &tops, view, lanes, 84.0, 20.0, &style),
-            Some((ClipKey { track_id: 10, clip_id: 100 }, AudioGripHit::FadeCornerIn { event_index: 0 })),
-            "fade 末尾 (80px) の正方形で掴める"
-        );
-        assert_eq!(
-            audio_grip_hit_in_lanes(&tracks, &tops, view, lanes, 6.0, 20.0, &style),
-            None,
-            "clip 左端はもう掴む場所ではない (fade 末尾へ移動した)"
-        );
-    }
-
-    /// FadeIn + vertical lock は curve 切替を返す (Linear → Exponential)。
-    #[test]
-    fn compute_audio_drag_outcome_fade_in_vertical_toggles_curve() {
-        let ad = AudioDragSession {
-            key: ClipKey { track_id: 0, clip_id: 0 },
-            kind: AudioDragKind::FadeIn,
-            anchor_fade: Some(ClipEventFade {
-                event_index: 0,
-                fade: ev_fade(4.0, 0.5, 0.0, FadeCurve::Linear, FadeCurve::Linear),
-            }),
-            clip_rect_anchor: Rect { x: 0.0, y: 0.0, w: 160.0, h: 28.0 },
-            content_map_anchor: ContentMap { origin_x: 0.0, px_per_beat: 40.0 },
-            clip_bg_anchor: daw_ui_renderer::Color::rgb(0.1, 0.1, 0.1),
-            anchor_mouse: (0.0, 0.0),
-            last_mouse: (0.0, -20.0),
-            locked_horizontal: Some(false),
-        };
-        match compute_audio_drag_outcome(&ad, 0.025) {
-            Some(AudioDragOutcome::FadeCurve { edge, next_curve }) => {
-                assert_eq!(edge, FadeEdge::In);
-                assert_eq!(next_curve, FadeCurve::Exponential);
-            }
-            other => panic!("expected FadeCurve, got {other:?}"),
-        }
-    }
-
-    /// sticky direction 未確定 (locked_horizontal = None) は no-op (None) を返す。
-    #[test]
-    fn compute_audio_drag_outcome_unlocked_returns_none() {
-        let ad = AudioDragSession {
-            key: ClipKey { track_id: 0, clip_id: 0 },
-            kind: AudioDragKind::FadeIn,
-            anchor_fade: Some(ClipEventFade {
-                event_index: 0,
-                fade: ev_fade(4.0, 0.5, 0.0, FadeCurve::Linear, FadeCurve::Linear),
-            }),
-            clip_rect_anchor: Rect { x: 0.0, y: 0.0, w: 160.0, h: 28.0 },
-            content_map_anchor: ContentMap { origin_x: 0.0, px_per_beat: 40.0 },
-            clip_bg_anchor: daw_ui_renderer::Color::rgb(0.1, 0.1, 0.1),
-            anchor_mouse: (0.0, 0.0),
-            last_mouse: (3.0, 4.0), // < threshold 10 px
-            locked_horizontal: None,
-        };
-        assert_eq!(compute_audio_drag_outcome(&ad, 0.025), None);
-    }
-
     // r.md #73: `fold_arrangement_clip_hash_changes_on_gain_db` は削除した。 gain_db は
     // dB ハンドル線を描くためだけに widget モデル (`ClipView::audio_edit`) へ渡っていた値で、
     // 線ごと撤去したので widget はもう gain を知らない = hash に混ぜる対象でもない。
@@ -2137,13 +1699,16 @@
         // そちら経由で反応しなければならない (混ぜ忘れると fade を編集しても
         // cached が再構築されず線が更新されない)。
         let before = vec![track(10, "t0", vec![audio_clip(100, 0.0, 4.0, "c")])];
-        let mut after = before.clone();
-        after[0].clips[0].fades[0].fade.fade_in_curve = FadeCurve::Exponential;
-        assert_ne!(
-            fold_arrangement_clip_hash(&before),
-            fold_arrangement_clip_hash(&after),
-            "fade_in_curve 変化で hash が変わる"
-        );
+        let curves = [FadeCurve::Linear, FadeCurve::Exponential, FadeCurve::SCurve, FadeCurve::Arc { bend: 1.0 }, FadeCurve::Arc { bend: 2.0 }];
+        let hashes: HashSet<u64> = curves
+            .into_iter()
+            .map(|curve| {
+                let mut after = before.clone();
+                after[0].clips[0].fades[0].fade.fade_in_curve = curve;
+                fold_arrangement_clip_hash(&after)
+            })
+            .collect();
+        assert_eq!(hashes.len(), curves.len(), "カーブと曲がりの量で hash が変わる");
         let mut after_len = before.clone();
         after_len[0].clips[0].fades[0].fade.fade_in_beats = 1.0;
         assert_ne!(

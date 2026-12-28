@@ -279,8 +279,7 @@ impl AppData {
         // `prune_selection_lanes` が落とす。 旧実装は positional な note index を
         // 選択に持っていた時代の名残で clear しており、undo のたびに範囲ごと消えて
         // **ピアノロールが閉じていた** (実機で報告)。
-        // (review) automation point 選択 (`point_idx` positional) は曲の編集でずれるため clear。
-        self.cur.selection.selected_automation_points.clear();
+        self.drop_undisplayed_automation_points();
         // audio_editor_clip は安定 id (`ClipKey`) なので、undo で track/clip の
         // 並びが詰まっても別 clip を指すことは無い。残る失敗は「対象そのものが
         // 消える / audio でなくなる」なので、退避した key で引き直して解決不能なら
@@ -328,8 +327,7 @@ impl AppData {
     pub(crate) fn after_undo_redo(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
         // (epoch bump / gesture chain 切断は SongDoc::undo/redo が実施済み。)
         self.drop_dead_song_refs(audio_editor_key);
-        // inline 編集中の point は index で指しているのでずれる。改名は全部取り消す (undo で対象が消えれば commit 先が
-        // 無くなり、入力欄も描かれなくなる)。
+        // 入力中の値と名前は取り消す (undo で対象が消えれば commit 先が無くなり、入力欄も描かれなくなる)。
         self.cur.peph.editing_automation_point = None;
         self.cur.cancel_inline_renames();
         self.accept_camera_screen();
@@ -677,7 +675,7 @@ impl AppData {
         self.install_song(loaded, Some(path.clone()), None, overlaps_resolved);
         if overlaps_resolved {
             self.ui_ephemeral.status_message =
-                "重なっていたクリップを解消しました (上のクリップが優先)".to_string();
+                "重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)".to_string();
         }
         self.list_sidecars_of_opened(&path);
         self.push_recent(path);
@@ -1211,6 +1209,7 @@ impl AppData {
         let Some(action) = self.ui_ephemeral.dirty_guard.take() else {
             return;
         };
+        self.end_param_recordings();
         self.action_save();
         if !self.cur.song_doc.is_dirty() {
             self.perform_guard_action(action);
@@ -1230,6 +1229,7 @@ impl AppData {
         let Some(action) = self.ui_ephemeral.dirty_guard.take() else {
             return;
         };
+        self.end_param_recordings();
         self.discard_current_autosave();
         // r.md #160: 答えは出た。このタブの plugin の中身をもう一度比べて聞き直さない。
         self.cur.pipc.unreported_check_passed = true;

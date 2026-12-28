@@ -28,7 +28,7 @@
 //! 立たない (r.md #9)。
 
 use common::model::{
-    AutomationClip, AutomationClipKey, AutomationLaneKey, Clip, ClipContent, ClipKey,
+    AutomationClip, AutomationClipKey, Clip, ClipContent, ClipKey,
     LaunchSettings, SessionAutomationClip, SessionClip, Song,
 };
 
@@ -36,6 +36,7 @@ use crate::event_launcher::{
     ArrangementClipRef, CellToArrangerDrop, ClipToCellDrop, LaunchEdit, LauncherCellKey,
     LauncherCellMove, LauncherDropMode, LauncherPane, LauncherRow,
 };
+use super::automation_clips::LaneCarrier;
 use crate::app::AppEvent;
 use crate::state::AppData;
 use crate::widgets::select_modifier::SelectModifier;
@@ -440,6 +441,8 @@ impl AppData {
             return;
         }
         let moves = moves.to_vec();
+        let rows = moves.iter().flat_map(|m| [m.from.row(), m.to_row]);
+        let mut carrier = self.lane_carrier(rows.filter_map(LauncherRow::lane_key));
         let mut made: Vec<LauncherCellKey> = Vec::new();
         self.edit_song_checked(|song| {
             // **2 パスで処理する。**
@@ -476,9 +479,14 @@ impl AppData {
                 {
                     continue;
                 }
-                let Some(payload) = clone_cell_payload(song, m.from) else {
+                let Some(mut payload) = clone_cell_payload(song, m.from) else {
                     continue;
                 };
+                if let (CellPayload::Lane(cell), Some(from), Some(to)) = (&mut payload, m.from.row().lane_key(), m.to_row.lane_key())
+                    && !carrier.carry(song, &mut cell.clip, from, to)
+                {
+                    continue;
+                }
                 if mode == LauncherDropMode::Move {
                     remove_cell(song, m.from);
                 }
@@ -512,6 +520,7 @@ impl AppData {
             song.normalize_session();
             true
         });
+        self.finish_carrying(&carrier);
         self.set_launcher_cell_selection(&made);
         self.prune_launcher_selection();
     }
@@ -528,10 +537,12 @@ impl AppData {
         }
         let drops = drops.to_vec();
         let follow = self.ui_prefs.automation_follows_clips;
+        let rows = drops.iter().flat_map(|d| [d.from.row(), d.to_row]);
+        let mut carrier = self.lane_carrier(rows.filter_map(LauncherRow::lane_key));
         let mut made: Vec<LauncherCellKey> = Vec::new();
         self.edit_song_checked(|song| {
             for d in &drops {
-                if let Some(key) = drop_one_clip_with_follow(song, d, mode, follow) {
+                if let Some(key) = drop_one_clip_with_follow(song, d, mode, follow, &mut carrier) {
                     made.push(key);
                 }
             }
@@ -541,6 +552,7 @@ impl AppData {
             song.normalize_session();
             true
         });
+        self.finish_carrying(&carrier);
         self.set_launcher_cell_selection(&made);
         self.prune_launcher_selection();
     }
@@ -559,11 +571,13 @@ impl AppData {
             return;
         }
         let drops = drops.to_vec();
+        let rows = drops.iter().flat_map(|d| [d.from.row(), d.to_row]);
+        let mut carrier = self.lane_carrier(rows.filter_map(LauncherRow::lane_key));
         let mut made: Vec<ClipKey> = Vec::new();
         let mut placed = 0usize;
         self.edit_song_checked(|song| {
             for d in &drops {
-                let Some(placed_key) = drop_one_cell_to_arranger(song, d, mode) else {
+                let Some(placed_key) = drop_one_cell_to_arranger(song, d, mode, &mut carrier) else {
                     continue;
                 };
                 if let Some(key) = placed_key {
@@ -582,6 +596,7 @@ impl AppData {
             song.normalize_session();
             true
         });
+        self.finish_carrying(&carrier);
         if !made.is_empty() {
             self.set_clip_selection(made);
         }
@@ -951,6 +966,7 @@ fn drop_one_clip_with_follow(
     d: &ClipToCellDrop,
     mode: LauncherDropMode,
     follow: bool,
+    carrier: &mut LaneCarrier,
 ) -> Option<LauncherCellKey> {
     let follow_window = match (follow, d.from, d.to_row) {
         (true, ArrangementClipRef::Track(from), LauncherRow::Track(dest))
@@ -960,7 +976,7 @@ fn drop_one_clip_with_follow(
         }
         _ => None,
     };
-    let key = drop_one_clip_to_cell(song, d, mode)?;
+    let key = drop_one_clip_to_cell(song, d, mode, carrier)?;
     if let Some((start, end)) = follow_window
         && let Some(scene) = song.scenes.get(d.to_scene_index).map(|s| s.id)
     {
@@ -981,6 +997,7 @@ fn drop_one_clip_to_cell(
     song: &mut Song,
     d: &ClipToCellDrop,
     mode: LauncherDropMode,
+    carrier: &mut LaneCarrier,
 ) -> Option<LauncherCellKey> {
     // セルを置けない行 (グループ / テンポ・拍子レーン) は **列を実体化する前**に弾く。
     if !row_accepts_cells(song, d.to_row) {
@@ -1008,10 +1025,13 @@ fn drop_one_clip_to_cell(
             LauncherCellKey::Track(ClipKey { track_id: dest_track, clip_id: id })
         }
         (ArrangementClipRef::Lane(from), LauncherRow::Lane(dest)) => {
-            let src = song
+            let mut src = song
                 .automation_lane_by_key(from.track, from.lane)
                 .and_then(|l| l.clips.iter().find(|c| c.id == from.clip))
                 .cloned()?;
+            if !carrier.carry(song, &mut src, from.lane_key(), dest) {
+                return None;
+            }
             let dest_scene = song.ensure_scene_at(d.to_scene_index);
             let lane = song.automation_lane_by_key_mut(dest.track, dest.lane)?;
             let id = lane.alloc_clip_id();
@@ -1042,6 +1062,7 @@ fn drop_one_cell_to_arranger(
     song: &mut Song,
     d: &CellToArrangerDrop,
     mode: LauncherDropMode,
+    carrier: &mut LaneCarrier,
 ) -> Option<Option<ClipKey>> {
     let start = d.to_start_beat.max(0.0);
     match (d.from, d.to_row) {
@@ -1057,15 +1078,17 @@ fn drop_one_cell_to_arranger(
             Some(Some(ClipKey { track_id: dest_track, clip_id: id }))
         }
         (LauncherCellKey::Lane(from), LauncherRow::Lane(dest)) => {
-            let src = song
+            let mut src = song
                 .automation_lane_by_key(from.track, from.lane)
                 .and_then(|l| l.session_clips.iter().find(|c| c.clip.id == from.clip))
                 .map(|c| c.clip.clone())?;
+            if !carrier.carry(song, &mut src, from.lane_key(), dest) {
+                return None;
+            }
             let lane = song.automation_lane_by_key_mut(dest.track, dest.lane)?;
-            let id = lane.alloc_clip_id();
-            lane.clips.push(AutomationClip { id, start_beat: start, ..src });
+            let clip = lane.place_clip(AutomationClip { id: 0, start_beat: start, ..src });
             if mode == LauncherDropMode::CopyIndependent {
-                fork_automation_clip_content(song, dest, id);
+                song.unshare_automation_clip(AutomationClipKey { track: dest.track, lane: dest.lane, clip });
             }
             Some(None)
         }
@@ -1074,49 +1097,13 @@ fn drop_one_cell_to_arranger(
     }
 }
 
-/// オートメーションクリップの content を fork して独立させる
-/// ([`Song::unshare_clip`] のレーン版)。
-fn fork_automation_clip_content(song: &mut Song, lane_key: AutomationLaneKey, clip_id: u32) {
-    let Some(old) = song
-        .automation_lane_by_key(lane_key.track, lane_key.lane)
-        .and_then(|l| l.clips.iter().find(|c| c.id == clip_id))
-        .map(|c| c.content_id)
-    else {
-        return;
-    };
-    let new_id = song.fork_content(old);
-    if let Some(clip) = song
-        .automation_lane_by_key_mut(lane_key.track, lane_key.lane)
-        .and_then(|l| l.clips.iter_mut().find(|c| c.id == clip_id))
-    {
-        clip.content_id = new_id;
-    }
-}
-
-/// セルの中身を **独立コピー**にする (`Ctrl+Shift` ドロップ / `Alt+D` 複製)。
-/// `content_id` を採り直して中身を複製するので、以後の編集は元と連動しない ([`Song::fork_content`] =
-/// Make Unique と同じ 1 式: audio の take は元の Melodyne の編集から始める)。
+/// セルの中身を **独立コピー**にする (`Ctrl+Shift` ドロップ / `Alt+D` 複製)。以後の編集は元と連動しない (Make Unique と
+/// 同じ 1 式: audio の take は元の Melodyne の編集から始める)。
 pub(crate) fn make_cell_content_unique(song: &mut Song, row: LauncherRow, clip_id: u32) {
-    let k = match row {
-        LauncherRow::Track(track_id) => {
-            song.unshare_clip(ClipKey { track_id, clip_id });
-            return;
-        }
-        LauncherRow::Lane(k) => k,
+    match row {
+        LauncherRow::Track(track_id) => song.unshare_clip(ClipKey { track_id, clip_id }),
+        LauncherRow::Lane(k) => song.unshare_automation_clip(AutomationClipKey { track: k.track, lane: k.lane, clip: clip_id }),
     };
-    let Some(old) = song
-        .automation_lane_by_key(k.track, k.lane)
-        .and_then(|l| l.session_clips.iter().find(|c| c.clip.id == clip_id))
-        .map(|c| c.clip.content_id)
-    else {
-        return;
-    };
-    let new_id = song.fork_content(old);
-    if let Some(l) = song.automation_lane_by_key_mut(k.track, k.lane)
-        && let Some(c) = l.session_clips.iter_mut().find(|c| c.clip.id == clip_id)
-    {
-        c.clip.content_id = new_id;
-    }
 }
 
 /// 行 `row` で `from` より右の、最初に空いている列 index。

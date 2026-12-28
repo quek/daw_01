@@ -17,8 +17,8 @@ pub use crate::device_addr::{
 /// インスペクタの chain list の行モデルは [`crate::chain_rows`] が持つ (同じく不変条件 9 で
 /// 切り出した)。
 pub use crate::chain_rows::{ChainEntry, ChainRow, ChainRowKind, NativeRowEntry, SidechainPort};
-/// ノート集合のピュアな編集ロジックは [`crate::note_ops`] が持つ (同じく不変条件 9 で切り出した)。
-pub(crate) use crate::note_ops::{copy_notes_into, duplicate_notes_into, remap_indices, resolve_note_overlaps};
+/// ノートの住所と、ノート集合のピュアな編集ロジックは [`crate::note_ops`] が持つ (同じく不変条件 9 で切り出した)。
+pub use crate::note_ops::NoteKey;
 /// 色編集の宛先は [`crate::color_target`] が持つ (同じく不変条件 9 で切り出した)。
 pub use crate::color_target::ColorPickerTarget;
 
@@ -382,16 +382,15 @@ pub enum ModSourceEdit {
         time: f32,
         value: f32,
     },
-    MsegSetCurve {
+    /// 区間 (点 `segment` → 次の点) を、`(time, value)` を通る形に曲げる。`None` = 直線へ戻す。
+    MsegBend {
         segment: usize,
-        curve: f32,
+        through: Option<(f32, f32)>,
     },
     MsegRemovePoint(usize),
     StepsCount(usize),
-    StepValue {
-        index: usize,
-        value: f32,
-    },
+    /// なぞった段と高さ (0..=1)。
+    StepValues(Vec<(usize, f32)>),
     StepsDirection(common::model::StepsDirection),
     StepsSlew(f32),
 }
@@ -406,14 +405,9 @@ pub enum ModControlDomain {
     /// 表示値 == target の model plain 値。`to_model`/`to_display` で変換
     /// (恒等 = image/group pos、回転 = deg↔rad)。
     Plain { to_model: fn(f64) -> f64, to_display: fn(f64) -> f64 },
-    /// 表示値 == target の正規化 0..=1 (knob のトラック位置 = `plain_to_norm`)。中身は
+    /// 表示値 == target の正規化 0..=1 (knob / フェーダーの位置 = `plain_to_norm`)。中身は
     /// `PluginParam` の実 min/max ([`AppData::plugin_param_range`]。それ以外の target は `None`)。
     Norm(Option<(f64, f64)>),
-    /// 表示値 == フェーダーの正規化トラック位置 0..=1 (dB taper、gui_01 #110)。
-    /// volume(amp) ↔ frac を `scale` (= フェーダーに渡すのと同じ `MeterScale`) の
-    /// dB↔frac 写像で橋渡しする。model depth は従来どおり線形 (volume/2) 空間に
-    /// 留まる (engine の `fill_track_param_ramps` がその空間で消費するため)。
-    FaderDb(daw_ui_core::MeterScale),
     /// 映像 FX param。表示は実レンジ (`min`..`max`、`log` なら対数)、
     /// model は正規化 0..=1 (映像 FX の `PluginParam` レーンは正規化で持つ。host の param 表を持つ plugin は実値なので
     /// [`Self::Plain`] を使う)。
@@ -429,11 +423,6 @@ impl ModControlDomain {
         match self {
             ModControlDomain::Plain { to_model, .. } => to_model(display),
             ModControlDomain::Norm(range) => common::automation::norm_to_plain_ranged(target, display as f32, range),
-            // frac → volume amp。 `MeterScale::frac_to_amp` に一本化 (r.md #11):
-            // 直接ドラッグ (arrangement band / mixer) と同じ変換を使い、 最下端
-            // (frac 0) で確実に無音 (amp 0) にする。 旧インライン
-            // `10^(frac_to_db/20)` は下端で −60dB の残留 gain を出していた。
-            ModControlDomain::FaderDb(scale) => f64::from(scale.frac_to_amp(display as f32)),
             // 実値 → norm (映像 FX は model==norm)。
             ModControlDomain::Ranged { min, max, log } => {
                 if log && min > 0.0 && max > 0.0 && display > 0.0 {
@@ -452,9 +441,6 @@ impl ModControlDomain {
         match self {
             ModControlDomain::Plain { to_display, .. } => to_display(model),
             ModControlDomain::Norm(range) => f64::from(common::automation::plain_to_norm_ranged(target, model, range)),
-            // volume amp → frac。 `MeterScale::amp_to_frac` に一本化 (r.md #11、
-            // volume<=0 は −∞dB = frac 下端)。
-            ModControlDomain::FaderDb(scale) => f64::from(scale.amp_to_frac(model as f32)),
             // norm (model) → 実値表示。
             ModControlDomain::Ranged { min, max, log } => {
                 let n = model.clamp(0.0, 1.0);
@@ -475,9 +461,7 @@ impl ModControlDomain {
 #[derive(Debug, Clone, Default)]
 pub struct InspectorModData {
     /// Assigned routings for this target: `(source color, reachable depth in the
-    /// control's *display* domain)`. Computed from the actual reachable value
-    /// `to_display(norm_to_plain(base_norm + depth))` so it is exact for affine
-    /// (image/group pos), unit-shifted (rotation deg↔rad) and log (scale) targets.
+    /// control's *display* domain)` = the value reached at full scalar − the base.
     pub entries: Vec<([f32; 3], f64)>,
     /// The current modulated value (base ⊕ live offset), in the control's
     /// *display* units. `None` when this target has no routings (no live tick).
@@ -487,10 +471,6 @@ pub struct InspectorModData {
     pub armed: Option<([f32; 3], f64, u32)>,
     /// Track owning the routing (`MASTER_TRACK_ID` → song-level).
     pub track_id: u32,
-    /// `plain_to_norm(target, to_model(display_base))` — the base in normalized
-    /// space, so a dragged display depth maps back to model normalized depth via
-    /// `plain_to_norm(to_model(display_base + d)) − base_norm`.
-    pub base_norm: f64,
 }
 
 /// Sidechain source picker choice: `None` = "—" (disconnected),
@@ -656,18 +636,6 @@ pub struct ClipEventRef {
     pub event: u32,
 }
 
-/// gui_01 #028: 1 point の addressing。daw_01 側は `(track_id, lane_id,
-/// clip_id, point_idx)` 4-tuple で持つ (gui_01 の `AutomationPointKey`
-/// と 1:1 対応)。`AppEvent::DeleteAutomationPoints` などの batch event
-/// で複数受ける。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AutomationPointKeyRef {
-    pub track_id: u32,
-    pub lane_id: u32,
-    pub clip_id: u32,
-    pub point_idx: u32,
-}
-
 /// 編集面 (copy / cut / delete / duplicate / zoom の対象)。
 ///
 /// 直交して共存できる選択集合 (audio event / note / automation point /
@@ -734,41 +702,36 @@ pub enum EditSurface {
     Shots,
 }
 
-/// gui_01 #028: `MoveAutomationPoints` 用の 1 point delta。`value_norm`
-/// は normalized 0..1 (widget が cursor 座標から計算した値)、handler が
-/// `lane.target` を引いて plain 単位に逆変換する。
+/// 区間の形の変更 1 つ: `point` へ至る線の形を `next` にする。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutomationCurveEdit {
+    pub point: common::model::AutomationPointKey,
+    pub next: common::model::AutomationCurve,
+}
+
+/// 点 1 つの行き先。`time_beat` はクリップの左端からの拍、`value` は対象の単位。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoveAutomationPointEntry {
-    pub key: AutomationPointKeyRef,
-    pub prev_time_beat: f64,
-    pub prev_value_norm: f32,
-    pub next_time_beat: f64,
-    pub next_value_norm: f32,
+    pub key: common::model::AutomationPointKey,
+    pub time_beat: f64,
+    pub value: f64,
 }
 
-/// gui_01 #028 (Phase 63n-3): `MoveAutomationClips` /
-/// `CloneAutomationClipsLinked` / `CloneAutomationClipsIndependent` 用
-/// の 1 clip delta。`from` source clip → `to_lane` の `next_start_beat`
-/// 位置へ移動 / 共有コピー / 独立コピー。lane 跨ぎは target 不一致でも
-/// 全 accept (Bitwig 流、`docs/plan_automation.md` §5.4)。
+/// ドラッグしたクリップ 1 つの置き先 (`AppEvent::DropAutomationClips`)。レーンの対象が違っても受け付ける
+/// (`docs/plan_automation.md` §5.4)。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MoveAutomationClipEntry {
+pub struct AutomationClipDrop {
     pub from: common::model::AutomationClipKey,
     pub to_lane: common::model::AutomationLaneKey,
-    pub prev_start_beat: f64,
-    pub next_start_beat: f64,
+    pub start_beat: f64,
 }
 
-/// gui_01 #028 (Phase 63n-3): `ResizeAutomationClips` 用の 1 clip delta。
-/// 左 edge drag は `next_start` + `next_len` 両方変動、右 edge drag は
-/// `next_len` のみ変動 (`prev_start == next_start`)。
+/// 端をドラッグしたクリップ 1 つの、新しい窓 (`AppEvent::ResizeAutomationClips`)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResizeAutomationClipEntry {
     pub key: common::model::AutomationClipKey,
-    pub prev_start: f64,
-    pub prev_len: f64,
-    pub next_start: f64,
-    pub next_len: f64,
+    pub start_beat: f64,
+    pub len_beats: f64,
 }
 
 /// 立ち絵 group transform inspector 用 snapshot（automate トグルの点灯状態）。

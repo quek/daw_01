@@ -13,12 +13,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
 }
 
 impl<M: ?Sized + 'static> Ui<'_, M> {
-    /// いま focus を持つ widget。
-    #[must_use]
-    pub fn focused_widget(&self) -> Option<crate::WidgetId> {
-        self.pending_focus
-    }
-
     /// 遮るもの (窓 / popup / モーダル) を考えない、このフレームの pointer。押している間の追跡と、「どこか他の所が
     /// 押された」の判定にだけ使う (hover / click は [`Self::pointer`])。
     #[must_use]

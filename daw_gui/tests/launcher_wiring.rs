@@ -275,6 +275,8 @@ fn midi_learn_したノートでセルを撃てる() {
         !matches!(audio_rx.try_recv(), Ok(AudioCommand::PreviewNoteOn { .. })),
         "bind に消費されたノートは音源へ流さない"
     );
+    app.handle_event(AppEvent::MidiNoteOff { channel: 9, pitch: 36 });
+    assert!(audio_rx.try_recv().is_err(), "何も撃っていないので、離しても何も送らない (鳴っている Gate のセルを止めない)");
 
     // 2 打目で発火する。
     app.handle_event(AppEvent::MidiNoteOn { channel: 9, pitch: 36, velocity: 100 });
@@ -1601,7 +1603,8 @@ fn クリップをセルへ運ぶとオートメーションが追従する() {
         let Some(ClipContent::Automation(a)) = song.clip_contents.get(&cell.clip.content_id) else {
             panic!("content が無い")
         };
-        common::automation::evaluate_clip(a, cell.clip.song_to_content_beat(t))
+        let range = common::model::ParamRange::Linear { lo: 0.0, hi: 2.0 };
+        common::automation::evaluate_clip(a, range, cell.clip.song_to_content_beat(t))
     };
     // レーン A: 窓の途中から始まるので窓全体 [0, 4) を覆う content に畳む。
     // クリップの無い区間 ([0,1) / [3,4)) はレーン既定値 1.0、[1,3) は 0.5。

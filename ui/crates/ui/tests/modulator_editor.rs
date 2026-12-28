@@ -16,22 +16,17 @@ const STEP_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 160.0, h: 100.0 };
 struct Obs {
     moves: Vec<(usize, f32, f32)>,
     adds: Vec<(f32, f32)>,
-    curves: Vec<(usize, f32)>,
+    bends: Vec<(usize, Option<(f32, f32)>)>,
     deletes: Vec<usize>,
     sets: Vec<(usize, f32)>,
 }
 
 fn nodes() -> Vec<MsegNode> {
     vec![
-        MsegNode { time: 0.0, value: 0.2, curve: 0.0 },
-        MsegNode { time: 0.5, value: 0.8, curve: 0.0 },
-        MsegNode { time: 1.0, value: 0.2, curve: 0.0 },
+        MsegNode { time: 0.0, value: 0.2 },
+        MsegNode { time: 0.5, value: 0.8 },
+        MsegNode { time: 1.0, value: 0.2 },
     ]
-}
-
-/// linear なサンプル列 (tension handle の縦位置決定用)。
-fn samples() -> Vec<(f32, f32)> {
-    vec![(0.0, 0.2), (0.5, 0.8), (1.0, 0.2)]
 }
 
 fn press(x: f32, y: f32, m: Modifiers) -> PointerFrame {
@@ -45,19 +40,28 @@ fn release(x: f32, y: f32) -> PointerFrame {
 }
 
 fn run_mseg(host: &mut UiHost<Obs>, obs: &mut Obs, p: PointerFrame) {
-    run_mseg_with(host, obs, &nodes(), &samples(), p);
+    run_mseg_with(host, obs, &nodes(), p);
 }
 
-/// `nodes` を渡す版。サンプル列は `samples` (ノードを線形に結んだ列を渡す)。
-fn run_mseg_with(host: &mut UiHost<Obs>, obs: &mut Obs, node_list: &[MsegNode], sample_list: &[(f32, f32)], p: PointerFrame) {
+/// `nodes` を直線で結んだ線の、時間 `t` での高さ。
+fn straight(nodes: &[MsegNode], t: f32) -> f32 {
+    let w = nodes.windows(2).find(|w| t <= w[1].time).expect("0..=1");
+    w[0].value + (w[1].value - w[0].value) * (t - w[0].time) / (w[1].time - w[0].time)
+}
+
+fn run_mseg_with(host: &mut UiHost<Obs>, obs: &mut Obs, nodes: &[MsegNode], p: PointerFrame) {
+    run_mseg_input(host, obs, nodes, FrameInput { pointer: p, ..Default::default() });
+}
+
+fn run_mseg_input(host: &mut UiHost<Obs>, obs: &mut Obs, nodes: &[MsegNode], input: FrameInput) {
     let mut scene = Scene::new();
     let screen = PhysicalSize { width: 200, height: 100 };
-    let edits = host.frame_to_edits(obs, &mut scene, screen, FrameInput { pointer: p, ..Default::default() }, |_obs, ui| {
-        ui.mseg_editor("t", RECT, node_list, sample_list, None, MsegEditorStyle::from_palette(ui.palette()), |act| {
+    let edits = host.frame_to_edits(obs, &mut scene, screen, input, |_obs, ui| {
+        ui.mseg_editor("t", RECT, nodes, |t| straight(nodes, t), &[], MsegEditorStyle::from_palette(ui.palette()), |act| {
             Edit::mutate(move |o: &mut Obs| match act {
                 MsegAction::Move { index, time, value } => o.moves.push((index, time, value)),
                 MsegAction::Add { time, value } => o.adds.push((time, value)),
-                MsegAction::SetCurve { segment, curve } => o.curves.push((segment, curve)),
+                MsegAction::Bend { segment, through } => o.bends.push((segment, through)),
                 MsegAction::Delete { index } => o.deletes.push(index),
             })
         });
@@ -67,30 +71,93 @@ fn run_mseg_with(host: &mut UiHost<Obs>, obs: &mut Obs, node_list: &[MsegNode], 
     }
 }
 
-#[test]
-fn mseg_node_drag_emits_move_with_clamped_coords() {
-    let mut host: UiHost<Obs> = UiHost::no_redraw();
-    let mut obs = Obs::default();
-    // node 1 は (0.5, 0.8) → px (100, 20)。 press → hold で (120, 60) へ。
-    run_mseg(&mut host, &mut obs, press(100.0, 20.0, Modifiers::default()));
-    run_mseg(&mut host, &mut obs, hold(120.0, 60.0));
-    let last = obs.moves.last().copied().expect("move emitted");
-    assert_eq!(last.0, 1, "node 1 を移動");
-    assert!((last.1 - 0.6).abs() < 1e-3, "time = 120/200 = 0.6 (got {})", last.1);
-    assert!((last.2 - 0.4).abs() < 1e-3, "value = 1 - 60/100 = 0.4 (got {})", last.2);
+/// 高さ 0.5 の 8 段 (1 段 20px)。
+fn run_steps(host: &mut UiHost<Obs>, obs: &mut Obs, input: FrameInput) {
+    let mut scene = Scene::new();
+    let screen = PhysicalSize { width: 160, height: 100 };
+    let edits = host.frame_to_edits(obs, &mut scene, screen, input, |_o, ui| {
+        ui.step_grid("s", STEP_RECT, &[0.5; 8], &[1], MsegEditorStyle::from_palette(ui.palette()), |steps| {
+            Edit::mutate(move |o: &mut Obs| o.sets.extend(steps))
+        });
+    });
+    for e in edits {
+        e.apply(obs);
+    }
 }
 
+fn close(got: (f32, f32), want: (f32, f32)) -> bool {
+    (got.0 - want.0).abs() < 1e-3 && (got.1 - want.1).abs() < 1e-3
+}
+
+/// 点の中心から外れた所を掴んでも、押しただけでは動かず、動かせば掴んだずれを保って付いてくる。
 #[test]
-fn mseg_endpoint_time_is_locked() {
+fn mseg_node_keeps_the_grab_offset() {
     let mut host: UiHost<Obs> = UiHost::no_redraw();
     let mut obs = Obs::default();
-    // node 0 は (0.0, 0.2) → px (0, 80)。 横に引きずっても time は 0 のまま。
-    run_mseg(&mut host, &mut obs, press(0.0, 80.0, Modifiers::default()));
-    run_mseg(&mut host, &mut obs, hold(60.0, 40.0));
-    let last = obs.moves.last().copied().expect("move emitted");
-    assert_eq!(last.0, 0);
-    assert!((last.1 - 0.0).abs() < 1e-6, "端点の time は固定 (got {})", last.1);
-    assert!((last.2 - 0.6).abs() < 1e-3, "value は自由 (got {})", last.2);
+    // node 1 は (0.5, 0.8) → px (100, 20)。右下へ (6, 5) ずれた所を掴む。
+    run_mseg(&mut host, &mut obs, press(106.0, 25.0, Modifiers::default()));
+    run_mseg(&mut host, &mut obs, hold(107.0, 26.0));
+    assert!(obs.moves.is_empty(), "手ぶれでは動かない: {:?}", obs.moves);
+    run_mseg(&mut host, &mut obs, hold(126.0, 65.0));
+    let (index, time, value) = obs.moves.last().copied().expect("move emitted");
+    assert_eq!(index, 1);
+    assert!(close((time, value), (0.6, 0.4)), "({time}, {value})");
+}
+
+/// 押すと離すが 1 フレームに載る短いクリックの後、ボタンを押さずに動かしても何も付いてこない。
+#[test]
+fn a_click_within_one_frame_does_not_keep_hold() {
+    let click = |x: f32, y: f32| PointerFrame { primary_just_released: true, primary_pressed: false, ..press(x, y, Modifiers::default()) };
+    let mut host: UiHost<Obs> = UiHost::no_redraw();
+    let mut obs = Obs::default();
+    // 点と、曲げの手がかり。
+    for (x, y) in [(100.0, 20.0), (50.0, 50.0)] {
+        run_mseg(&mut host, &mut obs, click(x, y));
+        run_mseg(&mut host, &mut obs, PointerFrame { pos: Some((x + 30.0, y + 30.0)), ..PointerFrame::default() });
+    }
+    assert!(obs.moves.is_empty() && obs.bends.is_empty(), "{:?} {:?}", obs.moves, obs.bends);
+    // ステップは、押した段だけが描かれる。
+    let mut steps: UiHost<Obs> = UiHost::no_redraw();
+    run_steps(&mut steps, &mut obs, FrameInput { pointer: click(10.0, 20.0), ..Default::default() });
+    run_steps(&mut steps, &mut obs, FrameInput { pointer: PointerFrame { pos: Some((90.0, 90.0)), ..PointerFrame::default() }, ..Default::default() });
+    assert_eq!(obs.sets, [(0, 0.8)]);
+}
+
+/// ドラッグ中の Esc で、押したときの点・手がかり・段へ戻る。
+#[test]
+fn escape_puts_everything_back() {
+    let esc = |x: f32, y: f32| FrameInput {
+        pointer: hold(x, y),
+        keyboard: vec![daw_ui_platform::KeyEvent {
+            state: daw_ui_platform::ElementState::Pressed,
+            text: None,
+            physical_key: daw_ui_platform::PhysicalKey::Escape,
+            repeat: false,
+        }],
+        ..Default::default()
+    };
+    let mut host: UiHost<Obs> = UiHost::no_redraw();
+    let mut obs = Obs::default();
+    for (x, y) in [(100.0, 20.0), (50.0, 50.0)] {
+        run_mseg(&mut host, &mut obs, press(x, y, Modifiers::default()));
+        run_mseg(&mut host, &mut obs, hold(x + 20.0, y + 30.0));
+        run_mseg_input(&mut host, &mut obs, &nodes(), esc(x + 20.0, y + 30.0));
+        run_mseg(&mut host, &mut obs, hold(x + 40.0, y + 10.0));
+        run_mseg(&mut host, &mut obs, release(x + 40.0, y + 10.0));
+    }
+    let (index, time, value) = *obs.moves.last().expect("move emitted");
+    assert!(index == 1 && obs.moves.len() == 2 && close((time, value), (0.5, 0.8)), "{:?}", obs.moves);
+    let (segment, through) = *obs.bends.last().expect("bend emitted");
+    assert!(segment == 0 && obs.bends.len() == 2 && close(through.expect("通る点"), (0.25, 0.5)), "{:?}", obs.bends);
+
+    let mut steps: UiHost<Obs> = UiHost::no_redraw();
+    for pointer in [press(10.0, 20.0, Modifiers::default()), hold(30.0, 20.0)] {
+        run_steps(&mut steps, &mut obs, FrameInput { pointer, ..Default::default() });
+    }
+    obs.sets.clear();
+    run_steps(&mut steps, &mut obs, esc(30.0, 20.0));
+    run_steps(&mut steps, &mut obs, FrameInput { pointer: hold(90.0, 90.0), ..Default::default() });
+    assert_eq!(obs.sets, (0..8).map(|i| (i, 0.5)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -100,129 +167,102 @@ fn mseg_double_click_empty_emits_add() {
     // 空白 (40, 40) で 2 連続 release → double-click。
     run_mseg(&mut host, &mut obs, release(40.0, 40.0));
     run_mseg(&mut host, &mut obs, release(40.0, 40.0));
-    let add = obs.adds.last().copied().expect("add emitted on dbl-click");
-    assert!((add.0 - 0.2).abs() < 1e-3, "time = 40/200 = 0.2 (got {})", add.0);
-    assert!((add.1 - 0.6).abs() < 1e-3, "value = 1 - 40/100 = 0.6 (got {})", add.1);
+    assert!(close(*obs.adds.last().expect("add emitted on dbl-click"), (0.2, 0.6)), "{:?}", obs.adds);
 }
 
+/// 区間の真ん中の手がかりは、上りでも下りでも指に付いてくる (曲げた線が指の高さを通る)。ダブルクリックで直線へ戻る。
 #[test]
-fn mseg_tension_drag_emits_set_curve() {
-    let mut host: UiHost<Obs> = UiHost::no_redraw();
-    let mut obs = Obs::default();
-    // segment 0 の tension handle は中点 (0.25, lerp(0.2,0.8,0.5)=0.5) → px (50, 50)。
-    run_mseg(&mut host, &mut obs, press(50.0, 50.0, Modifiers::default()));
-    run_mseg(&mut host, &mut obs, hold(50.0, 30.0)); // 上に 20px = 凸方向。
-    let last = obs.curves.last().copied().expect("set_curve emitted");
-    assert_eq!(last.0, 0, "segment 0");
-    // curve = anchor(0) - (30-50)*sens(3/100) = 0.6。
-    assert!((last.1 - 0.6).abs() < 1e-3, "tension = 0.6 (got {})", last.1);
-}
-
-#[test]
-fn mseg_tension_drag_falling_segment_is_not_inverted() {
-    // 下降セグメント (seg 1 = node1(0.5,0.8)→node2(1,0.2)) では apply_tension の符号が
-    // 逆なので、 widget は drag 符号を反転して「上げたら上に膨らむ」 を保つ。 上昇 seg0 で
-    // +0.6 になる drag と同じ「上 20px」 が seg1 では -0.6 になる (= どちらも上に膨らむ)。
-    let mut host: UiHost<Obs> = UiHost::no_redraw();
-    let mut obs = Obs::default();
-    // seg 1 の tension handle は中点 (0.75, lerp(0.8,0.2,0.5)=0.5) → px (150, 50)。
-    run_mseg(&mut host, &mut obs, press(150.0, 50.0, Modifiers::default()));
-    run_mseg(&mut host, &mut obs, hold(150.0, 30.0)); // 上に 20px。
-    let last = obs.curves.last().copied().expect("set_curve emitted");
-    assert_eq!(last.0, 1, "segment 1 (falling)");
-    assert!(
-        (last.1 - (-0.6)).abs() < 1e-3,
-        "下降 seg は上げると curve 負 (= 上に膨らむ)。 got {}",
-        last.1
-    );
+fn mseg_bend_handle_follows_the_finger() {
+    for (segment, x) in [(0, 50.0), (1, 150.0)] {
+        for to_y in [30.0, 65.0] {
+            let mut host: UiHost<Obs> = UiHost::no_redraw();
+            let mut obs = Obs::default();
+            // 手がかりは区間の中点 (値 0.5 = y 50)。2px 下を掴んで動かす。
+            run_mseg(&mut host, &mut obs, press(x, 52.0, Modifiers::default()));
+            run_mseg(&mut host, &mut obs, hold(x + 20.0, to_y + 2.0));
+            let (got, through) = obs.bends.last().copied().expect("bend emitted");
+            assert_eq!(got, segment);
+            assert!(close(through.expect("通る点"), (x / 200.0, 1.0 - to_y / 100.0)), "{through:?}");
+        }
+        let mut host: UiHost<Obs> = UiHost::no_redraw();
+        let mut obs = Obs::default();
+        for _ in 0..2 {
+            run_mseg(&mut host, &mut obs, press(x, 50.0, Modifiers::default()));
+            run_mseg(&mut host, &mut obs, release(x, 50.0));
+        }
+        assert_eq!(obs.bends, [(segment, None)], "ダブルクリックで直線へ");
+        assert!(obs.adds.is_empty(), "点は足さない");
+    }
 }
 
 #[test]
 fn mseg_alt_click_interior_node_emits_delete() {
     let mut host: UiHost<Obs> = UiHost::no_redraw();
     let mut obs = Obs::default();
-    let mut alt = Modifiers::default();
-    alt.alt = true;
+    let alt = Modifiers { alt: true, ..Modifiers::default() };
     // node 1 (内側) を Alt+click → Delete。
     run_mseg(&mut host, &mut obs, press(100.0, 20.0, alt));
-    assert_eq!(obs.deletes.last().copied(), Some(1), "内側ノードを削除");
+    assert_eq!(obs.deletes, [1], "内側ノードを削除");
+    run_mseg(&mut host, &mut obs, hold(140.0, 60.0));
     assert!(obs.moves.is_empty(), "Alt+click は drag を始めない");
-}
-
-#[test]
-fn mseg_alt_click_endpoint_does_not_delete() {
-    let mut host: UiHost<Obs> = UiHost::no_redraw();
-    let mut obs = Obs::default();
-    let mut alt = Modifiers::default();
-    alt.alt = true;
-    // node 0 (端点) を Alt+click → 削除されず、drag が始まる (Move 発火)。
+    // node 0 (端点) は消えない。
     run_mseg(&mut host, &mut obs, press(0.0, 80.0, alt));
-    assert!(obs.deletes.is_empty(), "端点は削除しない");
-}
-
-/// ノードを線形に結んだサンプル列 (tension handle の縦位置 = 区間の中点)。
-fn linear_samples(node_list: &[MsegNode]) -> Vec<(f32, f32)> {
-    node_list.iter().map(|n| (n.time, n.value)).collect()
+    assert_eq!(obs.deletes, [1], "端点は削除しない");
 }
 
 /// 当たり円が重なった隣り合うノードの重なりを押すと、掴むのは **近い方**。
-/// node 1 = (0.5, 0.8) → px (100, 20)、node 2 = (0.54, 0.8) → px (108, 20)、その間の tension handle は (104, 20)。
+/// node 1 = (0.5, 0.8) → px (100, 20)、node 2 = (0.54, 0.8) → px (108, 20)。間は平らなので曲げる手がかりは無い。
 #[test]
 fn mseg_press_between_close_nodes_grabs_the_nearer_node() {
-    let node_list = vec![
-        MsegNode { time: 0.0, value: 0.2, curve: 0.0 },
-        MsegNode { time: 0.5, value: 0.8, curve: 0.0 },
-        MsegNode { time: 0.54, value: 0.8, curve: 0.0 },
-        MsegNode { time: 1.0, value: 0.2, curve: 0.0 },
+    let nodes = [
+        MsegNode { time: 0.0, value: 0.2 },
+        MsegNode { time: 0.5, value: 0.8 },
+        MsegNode { time: 0.54, value: 0.8 },
+        MsegNode { time: 1.0, value: 0.2 },
     ];
-    let sample_list = linear_samples(&node_list);
-    let mut host: UiHost<Obs> = UiHost::no_redraw();
-    let mut obs = Obs::default();
-    // node 2 に 1px / tension handle に 3px / node 1 に 7px (どれも当たり円の中)。
-    run_mseg_with(&mut host, &mut obs, &node_list, &sample_list, press(107.0, 20.0, Modifiers::default()));
-    run_mseg_with(&mut host, &mut obs, &node_list, &sample_list, hold(107.0, 40.0));
-    let last = obs.moves.last().copied().expect("move emitted");
-    assert_eq!(last.0, 2, "いちばん近い node 2 を掴む (最初に当たった node 1 ではない)");
-    assert!(obs.curves.is_empty(), "tension は曲げない");
+    for (x, nearest) in [(103.0, 1), (107.0, 2)] {
+        let mut host: UiHost<Obs> = UiHost::no_redraw();
+        let mut obs = Obs::default();
+        run_mseg_with(&mut host, &mut obs, &nodes, press(x, 20.0, Modifiers::default()));
+        run_mseg_with(&mut host, &mut obs, &nodes, hold(x, 40.0));
+        assert_eq!(obs.moves.last().expect("move emitted").0, nearest);
+        assert_eq!(obs.bends.len(), 0);
+    }
 }
 
-/// ノードの当たり円に食い込んだ tension handle も、その上を押せば曲げられる (ノードを常に優先しない)。
-/// 区間 node 1 (100, 20) → node 2 (112, 30) の tension handle は (106, 25) で、両ノードから 7.8px。
+/// ノードの当たり円に食い込んだ曲げの手がかりも、その上を押せば曲げられる (ノードを常に優先しない)。
+/// 区間 node 1 (100, 20) → node 2 (112, 30) の手がかりは (106, 25) で、両ノードから 7.8px。
 #[test]
-fn mseg_press_on_a_tension_handle_inside_a_node_hit_circle_bends_the_segment() {
-    let node_list = vec![
-        MsegNode { time: 0.0, value: 0.2, curve: 0.0 },
-        MsegNode { time: 0.5, value: 0.8, curve: 0.0 },
-        MsegNode { time: 0.56, value: 0.7, curve: 0.0 },
-        MsegNode { time: 1.0, value: 0.2, curve: 0.0 },
+fn mseg_press_on_a_bend_handle_inside_a_node_hit_circle_bends_the_segment() {
+    let nodes = [
+        MsegNode { time: 0.0, value: 0.2 },
+        MsegNode { time: 0.5, value: 0.8 },
+        MsegNode { time: 0.56, value: 0.7 },
+        MsegNode { time: 1.0, value: 0.2 },
     ];
-    let sample_list = linear_samples(&node_list);
     let mut host: UiHost<Obs> = UiHost::no_redraw();
     let mut obs = Obs::default();
-    run_mseg_with(&mut host, &mut obs, &node_list, &sample_list, press(106.0, 25.0, Modifiers::default()));
-    run_mseg_with(&mut host, &mut obs, &node_list, &sample_list, hold(106.0, 15.0));
-    let last = obs.curves.last().copied().expect("set_curve emitted");
-    assert_eq!(last.0, 1, "segment 1 の tension");
+    run_mseg_with(&mut host, &mut obs, &nodes, press(106.0, 25.0, Modifiers::default()));
+    run_mseg_with(&mut host, &mut obs, &nodes, hold(106.0, 15.0));
+    assert_eq!(obs.bends.last().expect("bend emitted").0, 1);
     assert!(obs.moves.is_empty(), "ノードは動かさない");
 }
 
+/// 棒は、1 フレームに何段またいでも途中の段まで描ける (高さは通った線の上)。
 #[test]
-fn step_grid_drag_emits_set() {
+fn step_grid_paints_every_step_it_crosses() {
     let mut host: UiHost<Obs> = UiHost::no_redraw();
     let mut obs = Obs::default();
-    let values = vec![0.5_f32; 4]; // cell = 40px。
-    let mut scene = Scene::new();
-    let screen = PhysicalSize { width: 160, height: 100 };
-    // step 0 (x 0..40) の y=30 → value = 1 - 30/100 = 0.7。
-    let edits = host.frame_to_edits(&obs, &mut scene, screen, FrameInput { pointer: press(20.0, 30.0, Modifiers::default()), ..Default::default() }, |_o, ui| {
-        ui.step_grid("s", STEP_RECT, &values, Some(1), MsegEditorStyle::from_palette(ui.palette()), |idx, v| {
-            Edit::mutate(move |o: &mut Obs| o.sets.push((idx, v)))
-        });
-    });
-    for e in edits {
-        e.apply(&mut obs);
+    for pointer in [press(10.0, 90.0, Modifiers::default()), hold(150.0, 20.0), hold(70.0, 20.0)] {
+        run_steps(&mut host, &mut obs, FrameInput { pointer, ..Default::default() });
     }
-    let last = obs.sets.last().copied().expect("set emitted");
-    assert_eq!(last.0, 0, "step 0");
-    assert!((last.1 - 0.7).abs() < 1e-3, "value = 0.7 (got {})", last.1);
+    let want: Vec<(usize, f32)> = (0..8)
+        .map(|i| (i, 0.1 + 0.1 * i as f32)) // 右上へ 1 段 10% ずつ。
+        .chain([(4, 0.8), (5, 0.8), (6, 0.8), (3, 0.8)]) // 左へ戻った所は、今の高さで塗り直す。
+        .collect();
+    let got = &obs.sets;
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (g, w) in got.iter().zip(&want) {
+        assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-3, "{got:?}");
+    }
 }

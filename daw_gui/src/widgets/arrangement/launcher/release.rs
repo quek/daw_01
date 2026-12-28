@@ -1,5 +1,5 @@
-//! ランチャー帯の release 確定 — drag の結果 / ダブルクリック / 押しっぱなしの離しを
-//! [`LauncherIntent`] にして `ArrangementResponse` へ移す。
+//! ランチャー帯の release 確定 — drag の結果 / ダブルクリックを [`LauncherIntent`] にして
+//! `ArrangementResponse` へ移す。
 //!
 //! **ここでも `Song` は書かない。** 「何が起きたか」だけを返し、`AppEvent` への翻訳と
 //! `AudioCommand` の送信は caller (束 D) が行う (計画書 §3 の分担)。
@@ -18,27 +18,6 @@ pub(crate) fn commit(
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         let pending = std::mem::take(&mut state.launcher.pending_intents);
         response.launcher.intents.extend(pending);
-    }
-    // 押しっぱなしのボタンを離した = `LaunchMode::Gate` の停止契機。
-    if let Some(btn) = sessions.released_button {
-        match btn {
-            // 押下と **同じ展開**を通す (グループ行は子行へ)。片方だけ展開すると
-            // `LaunchMode::Gate` で「撃ったが止まらない子」が残る。
-            LauncherButton::Cell(cell) => {
-                for c in press::expand_group_cells(f.tracks, f.launcher_view, cell) {
-                    response
-                        .launcher
-                        .intents
-                        .push(LauncherIntent::Launch { cell: c, pressed: false, immediate: false });
-                }
-            }
-            LauncherButton::Scene(scene_id) => {
-                response
-                    .launcher
-                    .intents
-                    .push(LauncherIntent::LaunchScene { scene_id, pressed: false, immediate: false });
-            }
-        }
     }
     if let Some(sd) = sessions.released_scene_drag {
         scene_drag::commit(f, &sd, response);
@@ -146,7 +125,7 @@ fn drop_to_arranger(
 ///
 /// r.md #123: [`plan_cell_moves`] と同じ理由で **`draw::drag_overlays` のプレビューと
 /// `drop_to_arranger` の確定がこの 1 本を通る** — ゴーストが乗っている拍にそのまま落ちる。
-/// ポインタがレーンの外なら空。
+/// ポインタがレーンの外なら空。同じ行のセルは、列の順に前の終わりから続けて並べる (重ねると後のものが前を上書きする)。
 #[must_use]
 pub(super) fn plan_arranger_drops(
     f: &ArrangementFrame<'_>,
@@ -166,14 +145,23 @@ pub(super) fn plan_arranger_drops(
         return Vec::new();
     };
     let start = arranger_drop_beat(f, mx, cd.last_alt);
-    cd.cells
-        .iter()
-        .filter_map(|cell| {
-            let idx = row_index(f, cell.row)?;
-            let to = shift_row(f, idx, base_idx, anchor_idx)?;
-            Some(CellToClipDrop { from: *cell, to_row: to, to_start_beat: start })
-        })
-        .collect()
+    let mut cells: Vec<LauncherCellKey> = cd.cells.clone();
+    cells.sort_by_key(|cell| cell.scene_index);
+    let mut ends: Vec<(ArrangementRowKey, f64)> = Vec::new();
+    let mut drops = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let to = row_index(f, cell.row).and_then(|idx| shift_row(f, idx, base_idx, anchor_idx));
+        let Some(to_row) = to else { continue };
+        let to_start_beat = ends.iter().rev().find(|(row, _)| *row == to_row).map_or(start, |(_, end)| *end);
+        ends.push((to_row, to_start_beat + cell_len_beats(f, cell)));
+        drops.push(CellToClipDrop { from: cell, to_row, to_start_beat });
+    }
+    drops
+}
+
+/// セルの長さ (= アレンジへ置いたときのクリップの長さ)。
+pub(super) fn cell_len_beats(f: &ArrangementFrame<'_>, cell: LauncherCellKey) -> f64 {
+    f.launcher_view.rows.get(&cell.row).and_then(|row| row.cells.get(&cell.scene_id)).map_or(0.0, |c| c.len_beats)
 }
 
 /// 帯からアレンジのレーンの `x` へ落としたときの開始拍 (スナップ済み。`alt` = スナップしない)。
@@ -334,14 +322,9 @@ pub(super) fn plan_automation_clip_drops(
     acd: &AutomationClipDragSession,
 ) -> Vec<ClipToCellDrop> {
     let mut sources: Vec<DropSource> = acd
-        .anchors
-        .iter()
+        .anchors()
         .map(|a| DropSource {
-            // anchor の lane key は widget 内の mirror 型、行キーは common の型。
-            row: ArrangementRowKey::Lane(common::model::AutomationLaneKey {
-                track: a.lane.track,
-                lane: a.lane.lane,
-            }),
+            row: ArrangementRowKey::Lane(a.key.lane_key()),
             start_beat: a.start_beat,
             from: ArrangementClipRef::Lane(a.key),
         })

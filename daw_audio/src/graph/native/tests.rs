@@ -516,9 +516,9 @@ fn group_builtins_and_volume_follow_modulation_lanes_and_on_automation() {
     assert!(run_group(&s, &none, plane, 1).0 < -20.0, "変調で閾値が下がって潰れる");
     assert!(run_group(&s, &none, ModTickPlaneRef::default(), 1).0 > -0.5, "変調が無ければ潰れない");
 
-    // volume への変調 (正規化 0.5 − 0.5 = 0 = 無音)。
+    // volume への変調 (フェーダーの高さを 1 下げる = 無音)。
     let vol = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
-    let s = group_song(open, vec![], vec![routing(vol, -0.5)]);
+    let s = group_song(open, vec![], vec![routing(vol, -1.0)]);
     assert!(run_group(&s, &none, plane, 1).1 < 1e-4, "group の volume にも変調が効く");
     assert!(run_group(&s, &none, ModTickPlaneRef::default(), 1).1 > 0.1);
 
@@ -535,6 +535,38 @@ fn group_builtins_and_volume_follow_modulation_lanes_and_on_automation() {
     assert!(run_group(&s, &none, ModTickPlaneRef::default(), 2).0 < -20.0, "On レーンで有効になる");
     let s = group_song(deep, vec![AutomationLane::new(on, 0.0)], vec![]);
     assert_eq!(run_group(&s, &none, ModTickPlaneRef::default(), 2).0, 0.0, "On レーンで無効になる");
+}
+
+/// 変調で動く値は、書き出しの長い buffer でも段にならず、線のとおりに鳴る。
+#[test]
+fn a_moving_value_follows_its_line_within_the_buffer() {
+    let env = Env::new();
+    let n = 1024;
+    let param = NativeParamId::Comp(CompParam::Makeup);
+    let dev = comp(10, CompSettings { threshold_db: 0.0, ratio: 1.0, ..CompSettings::default() });
+    let target = AutomationTarget::NativeParam { device_id: 10, param };
+    let song = Song {
+        tracks: vec![track(|t| {
+            t.id = 1;
+            t.devices = vec![Device::Native(dev)];
+            t.mod_routings = vec![routing(target, 0.8)];
+        })],
+        ..Song::default()
+    };
+    let index = SongIndex::build(&song);
+    // buffer の間に 0 → 1 へ上がる変調 (64 サンプルごとの値)。
+    let rows: Vec<f32> = (0..=n / 64 + 1).map(|k| k as f32 * 64.0 / n as f32).collect();
+    let plane = ModTickPlaneRef::new(&[7], &rows, common::mod_graph::MOD_TICK_FRAMES);
+    let mut program = build(&song.tracks[0].devices);
+    let (mut l, mut r) = (vec![0.1; n], vec![0.1; n]);
+    run(&mut program, &mut l, &mut r, &ProgramCtx { mod_plane: plane, ..ctx(&env, &song, &index, n) });
+    let range = param.range();
+    let from = range.to_norm(f64::from(dev.param(param).expect("Makeup")));
+    for (i, y) in l.iter().enumerate() {
+        let want = range.from_norm(from + 0.8 * i as f64 / n as f64);
+        let got = f64::from(common::dsp::amp_to_db(y / 0.1));
+        assert!((got - want).abs() < 0.3, "{i} サンプル目: {got:.2} dB、線は {want:.2} dB");
+    }
 }
 
 /// T7 (K25d): Listen 中はチェーン出力 = Listen した Comp の検出信号 (SC フィルタ後)。後段の device (EQ) も

@@ -31,8 +31,6 @@ const GROUPS: usize = 4;
 const TICK: usize = 16;
 /// 1 刻みの内部サンプル数の上限 (2 倍オーバーサンプリングの、さらに倍の細かさの組)。
 const BLOCK: usize = TICK * 4;
-/// この sample rate 以上では、可聴域の外に折り返しの余地があるのでオーバーサンプリングしない。
-const NO_OVERSAMPLING_RATE: f32 = 80_000.0;
 /// 自己変調の深さ (変調指数 [rad]) がこれを越えると、普通の細かさでは 1 サンプルごとに行き来して雑音が混じる。
 const FEEDBACK_NEEDS_FINE: f32 = 1.7;
 /// エンベロープがこれを下回ったら無音とみなす (-80 dB)。
@@ -311,7 +309,7 @@ impl Synth {
 
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.sample_rate = sample_rate.max(1.0);
-        self.oversample = if self.sample_rate >= NO_OVERSAMPLING_RATE { 1 } else { 2 };
+        self.oversample = fm4::oversampling(self.sample_rate);
         self.smooth = 1.0 - (-(TICK as f32) / (SMOOTH_SECS * self.sample_rate)).exp();
         self.dc_follow = 1.0 - (-std::f32::consts::TAU * DC_CUTOFF_HZ / self.sample_rate).exp();
         self.reset();

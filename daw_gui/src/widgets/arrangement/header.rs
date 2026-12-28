@@ -7,11 +7,12 @@ use super::*;
 use daw_ui_core::{LevelMeterStyle, MeterBallistic};
 
 use crate::color_target::ColorPickerTarget;
+use crate::view::FADER_SCALE;
 use crate::view::disclosure::{RevealAxis, disclosure_glyph};
 
 /// ヘッダ右端の縦 L/R レベルメーター (通常 track / master 行の両方)。
 ///
-/// **写像はミキサーのフェーダー / メーターと同じ `MeterScale::default()` のカーブ**
+/// **写像はミキサーのフェーダー / メーターと同じ `FADER_SCALE`**
 /// (`scale_marks = false` で目盛りだけ省く) なので、 volume band の fill 位置と同じ
 /// dB が同じ高さに出る。 0dB の位置は `reference_db` の 1px 線で示す (7px 幅では数字を
 /// 置けないので、 線 1 本が「ここが 0」の唯一の手掛かり)。 弾道は widget の Peak
@@ -22,7 +23,7 @@ fn draw_header_meter(ui: &mut Ui<'_, AppData>, t: &ArrangementTrack, meter: Rect
     }
     let p = ui.palette();
     let style = LevelMeterStyle {
-        scale: Some(MeterScale::default()),
+        scale: Some(FADER_SCALE),
         scale_marks: false,
         reference_db: Some(0.0),
         reference_color: p.text,
@@ -295,7 +296,7 @@ fn draw_rows_inner(
             if hovered && !pointer.primary_pressed {
                 ui.set_cursor(CursorIcon::EwResize);
             }
-            let frac = fader_drag.unwrap_or_else(|| MeterScale::default().amp_to_frac(t.volume));
+            let frac = fader_drag.unwrap_or_else(|| header_fader::position(t.volume));
             header_fader::draw(ui, t.id, band, frac, hovered || fader_drag.is_some(), style);
         }
 

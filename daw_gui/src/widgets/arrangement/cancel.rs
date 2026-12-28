@@ -7,7 +7,7 @@
 //! 「Esc を押したのに途中の値が残る」 = キャンセルになっていない。
 //!
 //! 押しっぱなしのボタン (`launcher.held_button`) は触らない — Gate モードの「離すと停止」は
-//! 通常の release 経路に任せる (キャンセルしたいのはドラッグであってボタンの押下ではない)。
+//! `view::mouse_hold` に任せる (キャンセルしたいのはドラッグであってボタンの押下ではない)。
 //!
 //! **離したのを見られなかった session** (浮かぶ窓の上で離した / 掴んだまま別のタブへ移って、そこで離した) も
 //! ここで捨てる。残すと、押していないのに運び続け、次のクリックで確定する。
@@ -86,10 +86,9 @@ pub(super) fn dispatch(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         state.range_drag = None;
         state.loop_drag = None;
         state.track_reorder = None;
-        state.audio_drag = None;
+        state.fade_drag = None;
         state.automation_point_drag = None;
         state.automation_clip_drag = None;
-        state.automation_lasso_drag = None;
         state.automation_segment_bend = None;
         state.section_drag = None;
         state.edge_scroll_press = None;

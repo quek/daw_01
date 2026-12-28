@@ -235,7 +235,7 @@ impl App {
     fn build_ui(&mut self) {
         self.scene.clear();
         let screen = self.renderer.size();
-        let input = self.input.take_input();
+        let input = self.input.take_input(&self.ui);
         // pointer 値はドラッグ判定で使うので残すが、他は input にまとめる。
         let pointer = input.pointer;
 

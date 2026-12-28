@@ -94,7 +94,7 @@ impl BackgroundDispatcher for RecordingDispatcher {
 // ---------------------------------------------------------------------------
 
 /// VOICEVOX engine 等の child process を daw_gui の job (`crate::job`) の中に起こすための
-/// 抽象。 production は `JobHandle::spawn_std`、 test は job 無しでそのまま起こす。
+/// 抽象。 production は `JobHandle::spawn_std`、 test は起こさない。
 ///
 /// `'static` は、 lazy spawn する background thread に move するため。
 pub trait JobDispatcher: Send + Sync + 'static {
@@ -118,12 +118,12 @@ impl JobDispatcher for JobHandleDispatcher {
     }
 }
 
-/// Test 実装: job に入れずにそのまま起こす (テストでは VOICEVOX engine を spawn しないので
-/// 実際には呼ばれないが、 trait object を構築するため必要)。
+/// Test 実装: 子を起こさずに断る。声のトラックを持つ曲を流すだけで `ensure_voicevox_engine` まで届くので、起こすと
+/// PATH にある本物の VOICEVOX engine がテストの後も残る。
 pub struct NoopJobDispatcher;
 
 impl JobDispatcher for NoopJobDispatcher {
-    fn spawn_std(&self, mut cmd: std::process::Command) -> Result<std::process::Child> {
-        Ok(cmd.spawn()?)
+    fn spawn_std(&self, _cmd: std::process::Command) -> Result<std::process::Child> {
+        anyhow::bail!("テストでは子プロセスを起こさない")
     }
 }

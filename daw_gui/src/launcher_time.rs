@@ -54,8 +54,10 @@
 //! 遷移を決めているのは `daw_audio::launcher::LauncherRuntime` だけなので、
 //! 起点だけで解くと「音は Scene2 へ移ったのに絵は Scene1 を延々ループ」になる。
 
+use std::collections::HashMap;
+
 use common::model::{
-    AutomationClip, AutomationLane, Clip, LAUNCH_EPSILON_BEATS, RowPlayback, SessionAutomationClip,
+    AutomationClip, AutomationLane, AutomationTarget, Clip, LAUNCH_EPSILON_BEATS, RowPlayback, SessionAutomationClip,
     SessionClip, Song, Track,
 };
 use common::tempo_map::TempoMap;
@@ -178,6 +180,8 @@ pub struct RowTimeline<'a> {
     playhead_beat: f64,
     origin_beat: f64,
     running: &'a [RunningRow],
+    /// いまレーンへ録っているパラメータの値 ([`Self::holding`])。
+    held: Option<&'a HashMap<(u32, AutomationTarget), f64>>,
 }
 
 impl RowTimeline<'static> {
@@ -198,7 +202,13 @@ impl<'a> RowTimeline<'a> {
     /// (= フォローアクションで遷移した先まで絵が追う)。
     #[must_use]
     pub fn with_running(origin_beat: f64, playhead_beat: f64, running: &'a [RunningRow]) -> Self {
-        Self { playhead_beat, origin_beat, running }
+        Self { playhead_beat, origin_beat, running, held: None }
+    }
+
+    /// `held` (持ち主と対象) は、レーンの線でなく、いま録っている値で出す ([`Self::param_value`])。
+    #[must_use]
+    pub fn holding(self, held: &'a HashMap<(u32, AutomationTarget), f64>) -> Self {
+        Self { held: Some(held), ..self }
     }
 
     /// トラック行を解く。`None` = 何も映さない
@@ -262,6 +272,17 @@ impl<'a> RowTimeline<'a> {
             ),
             None => lane.default_value,
         }
+    }
+
+    /// パラメータの今の値: レーンがあればその値 (いま録っている最中なら、録っている値)、無ければ `fixed` (つまみの値)。
+    #[must_use]
+    pub fn param_value(&self, track_id: u32, lane: Option<&AutomationLane>, song: &Song, fixed: f64) -> f64 {
+        let Some(lane) = lane else {
+            return fixed;
+        };
+        let held = self.held.filter(|held| !held.is_empty());
+        let recorded = held.and_then(|held| held.get(&(track_id, lane.target.clone())));
+        recorded.copied().unwrap_or_else(|| self.lane_value(track_id, lane, song))
     }
 
     /// 再生位置 (拍)。

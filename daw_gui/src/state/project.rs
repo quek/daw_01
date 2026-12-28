@@ -16,7 +16,7 @@ use common::protocol::ProjectKey;
 
 use crate::app::{
     ArrLabelCache, ArrangeViewSnapshot,
-    ArrangeZoomAnchor, AutomationPointKeyRef, ClipKey, ColorPickerTarget, DEFAULT_NOTE_DURATION,
+    ArrangeZoomAnchor, ClipKey, ColorPickerTarget, DEFAULT_NOTE_DURATION,
     LoadedDeviceInfo, PendingStateRequest, PendingVocalSynthBounce,
     PluginParamsPanelCache, SendPickerState, TempoMapCache,
     TouchedParam, VocalSynthStatus, track_with,
@@ -476,11 +476,10 @@ pub struct ProjectEphemeral {
     /// song-absolute の grid で snap する必要があるため、`pianoroll_hover_beat`
     /// (clip-local snap 済) とは別に保持する。grid 外 / 非 piano-roll は `None`。
     pub pianoroll_hover_beat_song_raw: Option<f64>,
-    /// ピアノロール grid 上のポインタ直下の note index (= clip 内 notes Vec の
-    /// index、`selected_notes` と同空間)。`q` キーで「選択が無ければカーソル直下 note を
+    /// ピアノロール grid 上のポインタ直下の note。`q` キーで「選択が無ければカーソル直下 note を
     /// mute」する対象解決に使う。`piano_roll` widget が `note_hit` で毎フレーム更新、
     /// grid 外 / note 外 / 非 piano-roll は `None`。
-    pub pianoroll_hover_note: Option<u32>,
+    pub pianoroll_hover_note: Option<crate::note_ops::NoteKey>,
     /// r.md #119: ピアノロール grid 上のポインタの鍵盤行 (MIDI pitch)。 Ctrl+A の 1 段目
     /// (その行の全ノート) が見る。 `piano_roll` widget が毎フレーム更新、 grid 外は `None`。
     pub pianoroll_hover_pitch: Option<u8>,
@@ -488,7 +487,7 @@ pub struct ProjectEphemeral {
     /// `arrangement_view` が当該 point の rect に `text_input_at_focused`
     /// overlay を出す)。session-only / Undo・save 対象外。点をダブルクリック
     /// で `Some`、 確定 (Enter) / blur / Esc で `None`。
-    pub editing_automation_point: Option<AutomationPointKeyRef>,
+    pub editing_automation_point: Option<common::model::AutomationPointKey>,
     /// gui_01 #028 §7.3: 最後にユーザーが触った parameter。`A` キー
     /// shortcut で「対応 lane を所有 track に追加」 する source。
     /// session-only (起動 None、Undo / save 対象外)。
@@ -892,8 +891,9 @@ impl ProjectState {
                 metronome_enabled_pre_recording: None,
                 midi_learn_target: None,
                 active_param_gestures: std::collections::HashMap::new(),
-                latched_param_gestures: std::collections::HashSet::new(),
-                recording_last_beat: std::collections::HashMap::new(),
+                param_recordings: std::collections::HashMap::new(),
+                automation_step: None,
+                automation_seek: None,
                 last_sent_recording_lanes: std::collections::HashSet::new(),
                 preview_note: None,
                 nudge_audition: None,

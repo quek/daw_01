@@ -1,50 +1,45 @@
 //! モジュレーター用グラフィカルエディタ (daw_01 / Bitwig 同等)。
 //!
-//! 3 つの widget を提供する。すべて **model 非依存** (no-Clone 不変条件を守り、
-//! 描画用のサンプル列とノード座標を受け取り、編集は `*Action` を返す closure 経由で
-//! 1 要素だけ書き換える):
+//! 3 つの widget を提供する。すべて **model 非依存** (no-Clone 不変条件を守り、線の式とノード座標を受け取り、
+//! 編集は `*Action` を返す closure 経由で 1 要素だけ書き換える):
 //!
-//! - [`Ui::mseg_editor`] — 多段エンベロープ (MSEG) のカーブキャンバス。ノードを
-//!   time+value でドラッグ、空白ダブルクリックで点追加、セグメント中央の縦ドラッグで
-//!   tension、Alt+クリック / 右クリック / Delete で削除、ライブ位相カーソル重畳。
-//! - [`Ui::step_grid`] — ステップシーケンサのバーグリッド。ドラッグで値を描画、
-//!   走査中ステップをハイライト。
-//! - [`Ui::signal_preview`] — 読み取り専用の波形プレビュー (LFO / Random 用)。
-//!   ポリライン + 位相カーソル。
+//! - [`Ui::mseg_editor`] — 多段エンベロープ (MSEG) のカーブキャンバス。ノードを time+value でドラッグ、空白の
+//!   ダブルクリックで点追加、区間の真ん中の手がかりを上下にドラッグして曲げ、ダブルクリックで直線へ戻す、
+//!   Alt+クリック / 右クリック / Delete で削除、ライブ位相カーソル重畳。
+//! - [`Ui::step_grid`] — ステップシーケンサのバーグリッド。ドラッグで値を描画、走査中ステップをハイライト。
+//!   (どちらも、ドラッグ中の Esc で押す前に戻る)
+//! - [`Ui::signal_preview`] — 読み取り専用の波形プレビュー (LFO / Random 用)。ポリライン + 位相カーソル。
 //!
-//! **描画は呼び出し側が用意した `samples` (データ空間 `[0,1]×[0,1]` のポリライン) を
-//! そのまま px へ写すだけ**。MSEG なら `common::modulators::mseg_sample`、LFO/Random
-//! なら `generator_scalar` を 1 周期サンプルした列を渡す。これで「描画 == 評価」が
-//! 構造的に保証される (SSoT、drift ゼロ)。
+//! **線の式は呼び出し側のもの**: MSEG は評価と同じ関数 (`value_at`) を、LFO / Random は評価を 1 周期サンプルした列を
+//! 渡す。曲げも「この点を通す」とだけ伝え、曲がりの量は呼び出し側が解く。描いた線と鳴る値が、別の式にならない。
 
 use std::hash::Hash;
-use std::sync::Arc;
 
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
 use crate::click::NearestHit;
 use crate::edit::Edit;
 use crate::id::WidgetId;
+use crate::polyline;
 use crate::scenegraph::hash_inputs;
 use crate::theme::{Palette, WaveformInk};
 use crate::ui::Ui;
+use crate::widgets::xy_point::{PointGrab, XyAxes};
 
-/// MSEG の 1 ブレークポイント (描画 / hit-test 用の plain コピー)。`curve` は
-/// 「この点から次の点へ向かうセグメント」の tension (-1..=1)。
+/// MSEG の 1 ブレークポイント (描画 / hit-test 用の plain コピー)。
 #[derive(Debug, Clone, Copy)]
 pub struct MsegNode {
     pub time: f32,
     pub value: f32,
-    pub curve: f32,
 }
 
 /// `mseg_editor` がこのフレームに検出した編集操作 (高々 1 つ)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MsegAction {
-    /// ノード `index` を time/value へ移動 (両端は time 固定)。
+    /// ノード `index` を time/value へ移動 (両端の時間を固定し、隣のノードとの順を保つのは呼び出し側)。
     Move { index: usize, time: f32, value: f32 },
-    /// セグメント `segment` (点 `segment`→`segment+1`) の tension を設定。
-    SetCurve { segment: usize, curve: f32 },
+    /// 区間 `segment` (点 `segment`→`segment+1`) を、`(time, value)` を通る形に曲げる。`None` = 直線へ戻す。
+    Bend { segment: usize, through: Option<(f32, f32)> },
     /// 空白ダブルクリックで time/value に点追加。
     Add { time: f32, value: f32 },
     /// 内側ノード `index` を削除。
@@ -61,7 +56,7 @@ pub struct MsegEditorStyle {
     pub node_hover_color: Color,
     pub node_drag_color: Color,
     pub node_radius_px: f32,
-    pub tension_color: Color,
+    pub bend_color: Color,
     pub cursor_color: Color,
 }
 
@@ -83,34 +78,46 @@ impl MsegEditorStyle {
             // このエディタ自身の背景 `bg` = `inset_bg`。
             node_drag_color: p.waveform_for(p.inset_bg, WaveformInk::Peak),
             node_radius_px: 5.0,
-            tension_color: p.selection_warm.with_alpha(0.7),
+            bend_color: p.selection_warm.with_alpha(0.7),
             cursor_color: p.selection_warm.with_alpha(0.85),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MsegEditorResponse {
-    pub hovered: bool,
-    /// ノード or tension をドラッグ中 (caller の sync 抑制エッジ用)。
-    pub dragging: bool,
-}
-
-/// `mseg_editor` の当たり判定の候補。
+/// `mseg_editor` で掴めるもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MsegHit {
-    /// セグメント `segment` の tension handle。
-    Tension(usize),
+    /// 区間 `segment` を曲げる手がかり。
+    Bend(usize),
     /// ノード `index`。
     Node(usize),
 }
 
+impl MsegHit {
+    /// この物があるために要るノードの、いちばん後ろの番号。
+    fn last_node(self) -> usize {
+        match self {
+            Self::Node(i) => i,
+            Self::Bend(seg) => seg + 1,
+        }
+    }
+}
+
+/// 押してからこれだけ動くまでは、クリックの手ぶれとして何も動かさない (px)。
+const DRAG_SLOP_PX: f32 = 3.0;
+
+/// 掴んで動かしている途中。
+#[derive(Debug, Clone, Copy)]
+struct MsegDrag {
+    what: MsegHit,
+    grab: PointGrab,
+    pressed: (f32, f32),
+    moved: bool,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct MsegEditorState {
-    /// ドラッグ中のノード index。
-    node_drag: Option<usize>,
-    /// tension ドラッグ: (segment, 開始時 curve, 開始時 mouse_y)。
-    curve_drag: Option<(usize, f32, f32)>,
+    drag: Option<MsegDrag>,
 }
 
 /// 時間 / 値の 0..=1 を写す範囲。`rect` の四辺を点の半径 + 1px だけ空け、端 (0 / 1) の線と点が枠で欠けたり
@@ -131,57 +138,20 @@ fn from_px(plot: Rect, x: f32, y: f32) -> (f32, f32) {
     (((x - plot.x) / plot.w.max(1.0)).clamp(0.0, 1.0), (1.0 - (y - plot.y) / plot.h.max(1.0)).clamp(0.0, 1.0))
 }
 
-/// 時間 / 値の列を `plot` に写した折れ線。
-fn polyline(plot: Rect, samples: &[(f32, f32)], color: Color) -> Arc<[LineSegment]> {
-    samples
-        .windows(2)
-        .map(|w| {
-            let ((ax, ay), (bx, by)) = (to_px(plot, w[0].0, w[0].1), to_px(plot, w[1].0, w[1].1));
-            LineSegment { a: [ax, ay], b: [bx, by], color }
-        })
-        .collect()
-}
-
-/// `samples` (x 昇順のポリライン) を x で線形補間して y を返す。tension handle の
-/// 縦位置をカーブ上に乗せるため。
-fn sample_y_at(samples: &[(f32, f32)], x: f32) -> f32 {
-    match samples {
-        [] => 0.0,
-        [only] => only.1,
-        _ => {
-            if x <= samples[0].0 {
-                return samples[0].1;
-            }
-            let last = samples[samples.len() - 1];
-            if x >= last.0 {
-                return last.1;
-            }
-            for w in samples.windows(2) {
-                if x >= w[0].0 && x <= w[1].0 {
-                    let span = (w[1].0 - w[0].0).max(f32::MIN_POSITIVE);
-                    let t = (x - w[0].0) / span;
-                    return w[0].1 + (w[1].1 - w[0].1) * t;
-                }
-            }
-            last.1
-        }
-    }
-}
-
 impl<'a, M: ?Sized + 'static> Ui<'a, M> {
-    /// MSEG カーブエディタ。詳細は module doc。`on_action` はこのフレームに 1 度だけ
-    /// 検出した操作に対し呼ばれ、戻り `Edit` が push される。
+    /// MSEG カーブエディタ。詳細は module doc。`value_at` は時間 (0..=1) での線の高さ。`on_action` はこのフレームに
+    /// 1 度だけ検出した操作に対し呼ばれ、戻り `Edit` が push される。戻り値はドラッグ中か (undo を束ねる)。
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn mseg_editor<F>(
         &mut self,
         id: impl Hash,
         rect: Rect,
         nodes: &[MsegNode],
-        samples: &[(f32, f32)],
-        phase: Option<f32>,
+        value_at: impl Fn(f32) -> f32,
+        phases: &[f32],
         style: MsegEditorStyle,
         on_action: F,
-    ) -> MsegEditorResponse
+    ) -> bool
     where
         F: FnOnce(MsegAction) -> Edit<M>,
     {
@@ -189,29 +159,28 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let plot = plot_rect(rect, &style);
         let pointer = self.pointer;
         let n = nodes.len();
-        let mut response = MsegEditorResponse {
-            hovered: self.hovers(rect),
-            dragging: false,
-        };
 
-        let tension_handle_px = |seg: usize| -> (f32, f32) {
-            let mt = f32::midpoint(nodes[seg].time, nodes[seg + 1].time);
-            to_px(plot, mt, sample_y_at(samples, mt))
-        };
+        // 曲げの手がかり (区間番号と、線の上の真ん中の px)。幅や高さの無い区間は曲げようがないので持たない。
+        let bends: Vec<(usize, (f32, f32))> = nodes
+            .windows(2)
+            .enumerate()
+            .filter(|(_, w)| w[1].time - w[0].time >= 1e-3 && (w[1].value - w[0].value).abs() * plot.h >= 1.0)
+            .map(|(seg, w)| {
+                let mid = f32::midpoint(w[0].time, w[1].time);
+                (seg, to_px(plot, mid, value_at(mid)))
+            })
+            .collect();
 
-        // --- hit-test: tension handle (各セグメント中点、radius*2.2) とノード (radius*2) ---
-        // 当たり円は甘めに取るので短いセグメントではノードと tension handle / 隣のノードどうしが重なる。
-        // 当たったもののうち **近い 1 つ** を選ぶ ([`crate::click`]、描画順 = tension handle の上にノードなので、
-        // 同じ距離ならノード)。水平に潰れたセグメントは tension が見えないので候補にしない。
+        // --- hit-test: 曲げの手がかり (radius*2.2) とノード (radius*2) ---
+        // 当たり円は甘めに取るので、短い区間ではノードと手がかり / 隣のノードどうしが重なる。当たったもののうち
+        // **近い 1 つ** を選ぶ ([`crate::click`]、描画順 = 手がかりの上にノードなので、同じ距離ならノード)。
         let hit: Option<(MsegHit, f32)> = pointer.pos.and_then(|(px, py)| {
-            let tensions = (0..n.saturating_sub(1))
-                .filter(|&seg| (nodes[seg + 1].time - nodes[seg].time).abs() >= 1e-3)
-                .map(|seg| (MsegHit::Tension(seg), tension_handle_px(seg), style.node_radius_px * 2.2));
+            let handles = bends.iter().map(|&(seg, at)| (MsegHit::Bend(seg), at, style.node_radius_px * 2.2));
             let node_hits = nodes
                 .iter()
                 .enumerate()
                 .map(|(i, nd)| (MsegHit::Node(i), to_px(plot, nd.time, nd.value), style.node_radius_px * 2.0));
-            tensions
+            handles
                 .chain(node_hits)
                 .map(|(h, (hx, hy), r)| (h, (px - hx).hypot(py - hy), r))
                 .filter(|&(_, d, r)| d <= r)
@@ -219,109 +188,91 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 .collect::<NearestHit<_>>()
                 .best()
         });
-        // hover (強調 / 右クリック・Delete の削除先 / ダブルクリックの除外) は、当たり判定の重なる別の widget とも
+        // hover (強調 / 右クリック・Delete の削除先 / ダブルクリックの先) は、当たり判定の重なる別の widget とも
         // 近さで取り合う。
         let hovered = hit.filter(|&(_, d)| self.nearest_under_pointer(wid, d)).map(|(h, _)| h);
-        let hovered_node = match hovered {
-            Some(MsegHit::Node(i)) => Some(i),
-            _ => None,
-        };
-        let hovered_tension = match hovered {
-            Some(MsegHit::Tension(seg)) => Some(seg),
-            _ => None,
-        };
         // press も近さを添えて名乗り (r.md #122 / [`crate::click`])、より近い widget に奪われたら session を捨てる。
         let pressed = pointer.primary_just_pressed && hit.is_some_and(|(_, d)| self.claim_press_at(wid, d));
         let taken = !pressed && self.press_taken_from(wid);
 
-        // --- drag state 更新 + action 抽出 (scope を分けて借用を early release) ---
+        // --- drag state 更新 + action 抽出 ---
         let mut action: Option<MsegAction> = None;
-        {
-            let st: &mut MsegEditorState = self.widget_state(wid);
-            if taken {
-                st.node_drag = None;
-                st.curve_drag = None;
-            }
-            // press: Alt+ノード = 削除、ノード = drag開始、tension = curve drag開始。
-            match hit.filter(|_| pressed).map(|(h, _)| h) {
-                Some(MsegHit::Node(idx)) if pointer.modifiers.alt && idx > 0 && idx + 1 < n => {
-                    action = Some(MsegAction::Delete { index: idx });
+        let inner = |index: usize| index > 0 && index + 1 < n;
+        // 掴んだ物を `at` (px) へ動かす操作。
+        let put = |what: MsegHit, at: (f32, f32)| {
+            let (time, value) = from_px(plot, at.0, at.1);
+            match what {
+                MsegHit::Node(index) => MsegAction::Move { index, time, value },
+                MsegHit::Bend(segment) => {
+                    let mid = f32::midpoint(nodes[segment].time, nodes[segment + 1].time);
+                    MsegAction::Bend { segment, through: Some((mid, value)) }
                 }
-                Some(MsegHit::Node(idx)) => st.node_drag = Some(idx),
-                Some(MsegHit::Tension(seg)) => {
-                    st.curve_drag = Some((seg, nodes[seg].curve, pointer.pos.map_or(0.0, |p| p.1)));
+            }
+        };
+        let (idle, cancel) = (self.primary_idle(), self.drag_cancel_requested());
+        let st: &mut MsegEditorState = self.widget_state(wid);
+        // 奪われた / 知らない間に離された / 掴んだ物が無くなった (caller が点を削除した)。
+        if taken || idle || st.drag.is_some_and(|d| d.what.last_node() >= n) {
+            st.drag = None;
+        }
+        // press: Alt+ノード = 削除、それ以外は掴む。
+        if let (true, Some((what, _)), Some(finger)) = (pressed, hit, pointer.pos) {
+            let at = match what {
+                MsegHit::Node(i) => to_px(plot, nodes[i].time, nodes[i].value),
+                MsegHit::Bend(seg) => bends.iter().find(|b| b.0 == seg).map_or(finger, |b| b.1),
+            };
+            match what {
+                MsegHit::Node(index) if pointer.modifiers.alt && inner(index) => {
+                    action = Some(MsegAction::Delete { index });
                 }
-                None => {}
-            }
-            if pointer.primary_just_released {
-                st.node_drag = None;
-                st.curve_drag = None;
-            }
-            // stale clear (caller が点を削除して len が縮んだ)。
-            if let Some(idx) = st.node_drag
-                && idx >= n
-            {
-                st.node_drag = None;
-            }
-            if let Some((seg, _, _)) = st.curve_drag
-                && seg + 1 >= n
-            {
-                st.curve_drag = None;
-            }
-
-            // node drag → Move (両端 time 固定、中間は隣接間 clamp で単調維持)。
-            if let Some(idx) = st.node_drag
-                && idx < n
-                && let Some((px, py)) = pointer.pos
-            {
-                response.dragging = true;
-                let (raw_t, value) = from_px(plot, px, py);
-                let time = if idx == 0 {
-                    0.0
-                } else if idx == n - 1 {
-                    1.0
-                } else {
-                    let lo = nodes[idx - 1].time + 1e-3;
-                    let hi = nodes[idx + 1].time - 1e-3;
-                    raw_t.clamp(lo.min(hi), hi.max(lo))
-                };
-                action = Some(MsegAction::Move { index: idx, time, value });
-            }
-            // tension drag → SetCurve。 `apply_tension` は補間パラメータ t を歪めるため、
-            // 同じ curve 値でも **上昇セグメントは上に、 下降セグメントは下に** 膨らむ
-            // (符号が逆)。 そこで segment の傾きで drag の符号を反転し、 「上げたら必ず
-            // 上に膨らむ」 を上り/下りに依らず一貫させる (Bitwig と同じ)。
-            if action.is_none()
-                && let Some((seg, anchor_curve, anchor_y)) = st.curve_drag
-                && let Some((_, py)) = pointer.pos
-            {
-                response.dragging = true;
-                let sens = 3.0 / plot.h.max(1.0);
-                let rising = nodes[seg + 1].value >= nodes[seg].value;
-                let dir = if rising { 1.0 } else { -1.0 };
-                let curve = (anchor_curve - (py - anchor_y) * sens * dir).clamp(-1.0, 1.0);
-                action = Some(MsegAction::SetCurve { segment: seg, curve });
+                _ => {
+                    let grab = PointGrab::new(at, finger, pointer.modifiers.ctrl);
+                    st.drag = Some(MsegDrag { what, grab, pressed: finger, moved: false });
+                }
             }
         }
+        if cancel && let Some(d) = st.drag.take().filter(|d| d.moved) {
+            action = Some(put(d.what, d.grab.start));
+        }
+        if let (Some(d), Some(finger)) = (st.drag.as_mut(), pointer.pos) {
+            d.moved |= (finger.0 - d.pressed.0).hypot(finger.1 - d.pressed.1) > DRAG_SLOP_PX;
+            if d.moved {
+                let from = d.grab.at;
+                let inside = |v: f32, lo: f32, len: f32| v.clamp(lo, lo + len.max(0.0));
+                d.grab.drag_to(finger, pointer.modifiers.ctrl, |to| {
+                    (inside(to.0, plot.x, plot.w), inside(to.1, plot.y, plot.h))
+                });
+                if XyAxes::moved(from, d.grab.at) != XyAxes::default() {
+                    action = Some(put(d.what, d.grab.at));
+                }
+            }
+        }
+        // 押すと離すが 1 フレームに載る短いクリックもあるので、離した片付けは最後。
+        if pointer.primary_just_released {
+            st.drag = None;
+        }
+        let dragged = st.drag.map(|d| d.what);
 
-        // --- 空白ダブルクリックで点追加 (ノード上は除外) ---
+        // --- ダブルクリック: 曲げの手がかりなら直線へ、空白なら点を足す ---
         if action.is_none()
-            && hovered_node.is_none()
+            && !matches!(hovered, Some(MsegHit::Node(_)))
             && let Some((px, py)) = self.take_double_click_in_rect(rect)
         {
             let (time, value) = from_px(plot, px, py);
-            action = Some(MsegAction::Add { time, value });
+            action = Some(match hovered {
+                Some(MsegHit::Bend(segment)) => MsegAction::Bend { segment, through: None },
+                _ => MsegAction::Add { time, value },
+            });
         }
         // --- 右クリック or Delete キーで hover 中の内側ノード削除 ---
         // (両端は不可。context_menu は `FnOnce` on_action を再利用できないため、削除は
         //  Alt+クリック / 右クリック / Delete をすべて単一の `on_action` 経路に集約する。)
         if action.is_none()
-            && let Some(idx) = hovered_node
-            && idx > 0
-            && idx + 1 < n
+            && let Some(MsegHit::Node(index)) = hovered
+            && inner(index)
             && (self.take_secondary_press_in_rect(rect).is_some() || self.take_shortcut("delete"))
         {
-            action = Some(MsegAction::Delete { index: idx });
+            action = Some(MsegAction::Delete { index });
         }
 
         if let Some(act) = action {
@@ -330,31 +281,30 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
 
         // --- 描画 (cached widget node) ---
-        let node_bits: Vec<u32> = nodes
-            .iter()
-            .flat_map(|nd| [nd.time.to_bits(), nd.value.to_bits(), nd.curve.to_bits()])
-            .collect();
-        let sample_bits: Vec<u32> = samples
-            .iter()
-            .flat_map(|&(x, y)| [x.to_bits(), y.to_bits()])
-            .collect();
-        let drag_tag = self
-            .widget_state::<MsegEditorState>(wid)
-            .node_drag
-            .map_or(u32::MAX, |i| i as u32);
+        let mut line: Vec<(f32, f32)> = nodes.first().map(|nd| to_px(plot, nd.time, nd.value)).into_iter().collect();
+        for w in nodes.windows(2) {
+            let (a, b) = (to_px(plot, w[0].time, w[0].value), to_px(plot, w[1].time, w[1].value));
+            #[allow(clippy::cast_possible_truncation)]
+            let y_at = |u: f64| to_px(plot, 0.0, value_at(w[0].time + (w[1].time - w[0].time) * u as f32)).1;
+            polyline::flatten(y_at, a, b, &mut line);
+        }
+        let bits = |points: &[(f32, f32)]| -> Vec<u32> { points.iter().flat_map(|p| [p.0.to_bits(), p.1.to_bits()]).collect() };
+        let tag = |hit: Option<MsegHit>| match hit {
+            Some(MsegHit::Node(i)) => (1_u8, i),
+            Some(MsegHit::Bend(seg)) => (2, seg),
+            None => (0, 0),
+        };
         let input_hash = hash_inputs((
             b"mseg_editor",
             (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits()),
-            node_bits,
-            sample_bits,
-            (drag_tag, hovered_node.map_or(u32::MAX, |i| i as u32)),
-            (hovered_tension.map_or(u32::MAX, |i| i as u32), phase.map_or(u32::MAX, f32::to_bits)),
+            bits(&line),
+            nodes.iter().map(|nd| nd.time.to_bits()).collect::<Vec<u32>>(),
+            (tag(dragged), tag(hovered)),
+            phases.iter().map(|p| p.to_bits()).collect::<Vec<u32>>(),
         ));
 
-        let nodes_owned: Vec<MsegNode> = nodes.to_vec();
-        let samples_owned: Vec<(f32, f32)> = samples.to_vec();
-        self.with_widget_node(wid, input_hash, move |ui| {
-            // 背景 + grid (0/.25/.5/.75/1 横線、中央縦線)。
+        self.with_widget_node(wid, input_hash, |ui| {
+            // 背景 + grid (0/.25/.5/.75/1 横線)。
             ui.push_rect(RectCommand {
                 rect,
                 fill: style.bg,
@@ -370,124 +320,91 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             }
             ui.push_lines(LineBatch { segments: grid.into(), line_width_px: 1.0, clip_rect: Some(rect) });
 
-            // カーブ (samples を px 化)。
-            if samples_owned.len() >= 2 {
+            if line.len() >= 2 {
                 ui.push_lines(LineBatch {
-                    segments: polyline(plot, &samples_owned, style.line_color),
+                    segments: polyline::segments(&line, style.line_color).collect(),
                     line_width_px: style.line_width_px.max(1.0),
                     clip_rect: Some(rect),
                 });
             }
 
-            // tension handle (各セグメント中点の小ダイヤ)。
-            for seg in 0..nodes_owned.len().saturating_sub(1) {
-                if (nodes_owned[seg + 1].time - nodes_owned[seg].time).abs() < 1e-3 {
-                    continue;
-                }
-                let mt = f32::midpoint(nodes_owned[seg].time, nodes_owned[seg + 1].time);
-                let my = sample_y_at(&samples_owned, mt);
-                let (hx, hy) = to_px(plot, mt, my);
-                let r = style.node_radius_px * 0.6;
-                ui.push_rect(RectCommand {
-                    rect: Rect { x: hx - r, y: hy - r, w: r * 2.0, h: r * 2.0 },
-                    fill: style.tension_color,
-                    border: Color::TRANSPARENT,
-                    border_width: 0.0,
-                    radius: [r; 4],
-                    clip_rect: Some(rect),
-                });
-            }
-
-            // ノード (角丸円)。
-            for (i, nd) in nodes_owned.iter().enumerate() {
-                let (nx, ny) = to_px(plot, nd.time, nd.value);
-                let r = style.node_radius_px;
-                let fill = if Some(i as u32) == Some(drag_tag) {
+            let ink = |what: MsegHit, idle: Color| {
+                if Some(what) == dragged {
                     style.node_drag_color
-                } else if Some(i) == hovered_node {
+                } else if Some(what) == hovered {
                     style.node_hover_color
                 } else {
-                    style.node_color
-                };
-                ui.push_rect(RectCommand {
-                    rect: Rect { x: nx - r, y: ny - r, w: r * 2.0, h: r * 2.0 },
-                    fill,
-                    border: Color::TRANSPARENT,
-                    border_width: 0.0,
-                    radius: [r; 4],
-                    clip_rect: None,
-                });
+                    idle
+                }
+            };
+            for &(seg, at) in &bends {
+                ui.push_rect(dot(at, style.node_radius_px * 0.6, ink(MsegHit::Bend(seg), style.bend_color), Some(rect)));
+            }
+            for (i, nd) in nodes.iter().enumerate() {
+                let at = to_px(plot, nd.time, nd.value);
+                ui.push_rect(dot(at, style.node_radius_px, ink(MsegHit::Node(i), style.node_color), None));
             }
 
-            // ライブ位相カーソル (縦線)。
-            if let Some(ph) = phase {
-                let cx = plot.x + ph.clamp(0.0, 1.0) * plot.w;
-                ui.push_lines(LineBatch {
-                    segments: vec![LineSegment {
-                        a: [cx, rect.y],
-                        b: [cx, rect.y + rect.h],
-                        color: style.cursor_color,
-                    }]
-                    .into(),
-                    line_width_px: 1.5,
-                    clip_rect: Some(rect),
-                });
-            }
+            // ライブ位相カーソル (縦線。鳴っているノートごとに 1 本)。
+            draw_cursor_lines(ui, rect, plot, phases.iter().copied(), &style);
         });
 
-        response
+        dragged.is_some()
     }
 
-    /// ステップシーケンサのバーグリッド。ドラッグで各ステップ値を描画する
-    /// (Bitwig 流 click-drag draw)。`current` は走査中ステップ (ライブ playhead)。
+    /// ステップシーケンサのバーグリッド。ドラッグでなぞった段の高さを描く (Bitwig 流 click-drag draw)。`current` は
+    /// 走査中のステップ (ライブ playhead。鳴っているノートごとに 1 つ)。`on_set` はこのフレームに通った段と高さを受け取る。
+    /// 戻り値はドラッグ中か (undo を束ねる)。
     #[allow(clippy::too_many_arguments)]
     pub fn step_grid<F>(
         &mut self,
         id: impl Hash,
         rect: Rect,
         values: &[f32],
-        current: Option<usize>,
+        current: &[usize],
         style: MsegEditorStyle,
         on_set: F,
-    ) -> MsegEditorResponse
+    ) -> bool
     where
-        F: FnOnce(usize, f32) -> Edit<M>,
+        F: FnOnce(Vec<(usize, f32)>) -> Edit<M>,
     {
         let wid = WidgetId::ROOT.child((b"step_grid", &id));
         let pointer = self.pointer;
         let n = values.len();
-        let mut response = MsegEditorResponse { hovered: self.hovers(rect), dragging: false };
         if n == 0 {
-            return response;
+            return false;
         }
         let cell = rect.w / n as f32;
 
-        let mut set: Option<(usize, f32)> = None;
+        let mut set: Vec<(usize, f32)> = Vec::new();
         let pressed_inside = pointer.primary_just_pressed
             && pointer.pos.is_some_and(|(px, py)| rect.contains(px, py));
         // 塗り始めた press の所有者を名乗る (r.md #122 / [`crate::click`])。
         if pressed_inside {
             self.claim_press(wid);
         }
-        {
-            let st: &mut StepGridState = self.widget_state(wid);
-            if pressed_inside {
-                st.painting = true;
-            }
-            if pointer.primary_just_released {
-                st.painting = false;
-            }
-            if st.painting
-                && let Some((px, py)) = pointer.pos
-            {
-                response.dragging = true;
-                let idx = (((px - rect.x) / cell.max(1.0)) as usize).min(n - 1);
-                let value = (1.0 - (py - rect.y) / rect.h.max(1.0)).clamp(0.0, 1.0);
-                set = Some((idx, value));
-            }
+        let (idle, cancel) = (self.primary_idle(), self.drag_cancel_requested());
+        let st: &mut StepGridState = self.widget_state(wid);
+        if idle {
+            st.painting = None;
         }
-        if let Some((idx, value)) = set {
-            let edit = on_set(idx, value);
+        if pressed_inside && let Some(at) = pointer.pos {
+            st.painting = Some((at, values.to_vec()));
+        }
+        if cancel && let Some((_, before)) = st.painting.take() {
+            set = before.into_iter().enumerate().collect();
+        }
+        if let (Some((from, _)), Some(to)) = (st.painting.as_mut(), pointer.pos) {
+            set = steps_between(rect, n, *from, to);
+            *from = to;
+        }
+        // 押すと離すが 1 フレームに載る短いクリックもあるので、離した片付けは最後。
+        if pointer.primary_just_released {
+            st.painting = None;
+        }
+        let painting = st.painting.is_some();
+        if !set.is_empty() {
+            let edit = on_set(set);
             self.push_edit(edit);
         }
 
@@ -496,10 +413,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             b"step_grid",
             (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits()),
             value_bits,
-            current.map_or(u32::MAX, |i| i as u32),
+            current,
         ));
-        let values_owned: Vec<f32> = values.to_vec();
-        self.with_widget_node(wid, input_hash, move |ui| {
+        self.with_widget_node(wid, input_hash, |ui| {
             let p = ui.palette();
             ui.push_rect(RectCommand {
                 rect,
@@ -509,11 +425,11 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 radius: [3.0; 4],
                 clip_rect: None,
             });
-            for (i, &v) in values_owned.iter().enumerate() {
+            for (i, &v) in values.iter().enumerate() {
                 let x = rect.x + i as f32 * cell;
                 let bar_h = v.clamp(0.0, 1.0) * rect.h;
                 // 走査中ステップは背景を明るく。
-                if Some(i) == current {
+                if current.contains(&i) {
                     ui.push_rect(RectCommand {
                         rect: Rect { x, y: rect.y, w: cell, h: rect.h },
                         fill: p.selection_warm.with_alpha(0.16),
@@ -525,7 +441,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 }
                 ui.push_rect(RectCommand {
                     rect: Rect { x: x + 1.0, y: rect.y + rect.h - bar_h, w: (cell - 2.0).max(1.0), h: bar_h },
-                    fill: if Some(i) == current { style.node_hover_color } else { style.line_color },
+                    fill: if current.contains(&i) { style.node_hover_color } else { style.line_color },
                     border: Color::TRANSPARENT,
                     border_width: 0.0,
                     radius: [1.0; 4],
@@ -533,7 +449,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 });
             }
         });
-        response
+        painting
     }
 
     /// 読み取り専用の波形プレビュー (LFO / Random)。`samples` をポリラインで描き、
@@ -570,10 +486,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             references.len(),
             cursors.len(),
         ));
-        let samples_owned: Vec<(f32, f32)> = samples.to_vec();
-        let references_owned: Vec<Vec<(f32, f32)>> = references.iter().map(|r| r.to_vec()).collect();
-        let cursors_owned: Vec<(f32, f32)> = cursors.to_vec();
-        self.with_widget_node(wid, input_hash, move |ui| {
+        self.with_widget_node(wid, input_hash, |ui| {
             ui.push_rect(RectCommand {
                 rect,
                 fill: style.bg,
@@ -592,48 +505,72 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             });
             // 比較用の系列は前景の **下** に、 同じインクの薄い版で先に描く。
             let faint = Color { a: style.line_color.a * 0.3, ..style.line_color };
-            for reference in references_owned.iter().filter(|r| r.len() >= 2) {
+            let series = references.iter().map(|r| (*r, faint)).chain([(samples, style.line_color)]);
+            for (samples, color) in series.filter(|(samples, _)| samples.len() >= 2) {
+                let line: Vec<(f32, f32)> = samples.iter().map(|&(t, v)| to_px(plot, t, v)).collect();
                 ui.push_lines(LineBatch {
-                    segments: polyline(plot, reference, faint),
-                    line_width_px: style.line_width_px.max(1.0),
-                    clip_rect: Some(rect),
-                });
-            }
-            if samples_owned.len() >= 2 {
-                ui.push_lines(LineBatch {
-                    segments: polyline(plot, &samples_owned, style.line_color),
+                    segments: polyline::segments(&line, color).collect(),
                     line_width_px: style.line_width_px.max(1.0),
                     clip_rect: Some(rect),
                 });
             }
             // カーソルは複数 (ノートごとの現在値など)。 縦線 + 値の点を 1 つずつ描く。
-            if !cursors_owned.is_empty() {
-                let segs: Vec<LineSegment> = cursors_owned
-                    .iter()
-                    .map(|(x, _)| {
-                        let cx = plot.x + x.clamp(0.0, 1.0) * plot.w;
-                        LineSegment { a: [cx, rect.y], b: [cx, rect.y + rect.h], color: style.cursor_color }
-                    })
-                    .collect();
-                ui.push_lines(LineBatch { segments: segs.into(), line_width_px: 1.5, clip_rect: Some(rect) });
-                let r = style.node_radius_px.max(2.0);
-                for (x, y) in &cursors_owned {
-                    let (cx, cy) = to_px(plot, x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
-                    ui.push_rect(RectCommand {
-                        rect: Rect { x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r },
-                        fill: style.cursor_color,
-                        border: Color::TRANSPARENT,
-                        border_width: 0.0,
-                        radius: [r; 4],
-                        clip_rect: Some(rect),
-                    });
-                }
+            draw_cursor_lines(ui, rect, plot, cursors.iter().map(|c| c.0), &style);
+            for &(x, y) in cursors {
+                let at = to_px(plot, x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+                ui.push_rect(dot(at, style.node_radius_px.max(2.0), style.cursor_color, Some(rect)));
             }
         });
     }
 }
 
+/// 位相 (0..=1) ごとの縦線。
+fn draw_cursor_lines<M: ?Sized + 'static>(
+    ui: &mut Ui<'_, M>,
+    rect: Rect,
+    plot: Rect,
+    phases: impl Iterator<Item = f32>,
+    style: &MsegEditorStyle,
+) {
+    let line = |phase: f32| {
+        let x = plot.x + phase.clamp(0.0, 1.0) * plot.w;
+        LineSegment { a: [x, rect.y], b: [x, rect.y + rect.h], color: style.cursor_color }
+    };
+    let segments: std::sync::Arc<[LineSegment]> = phases.map(line).collect();
+    if !segments.is_empty() {
+        ui.push_lines(LineBatch { segments, line_width_px: 1.5, clip_rect: Some(rect) });
+    }
+}
+
+fn dot((x, y): (f32, f32), r: f32, fill: Color, clip_rect: Option<Rect>) -> RectCommand {
+    RectCommand {
+        rect: Rect { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0 },
+        fill,
+        border: Color::TRANSPARENT,
+        border_width: 0.0,
+        radius: [r; 4],
+        clip_rect,
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct StepGridState {
-    painting: bool,
+    /// なぞっている間の、前のフレームのポインタと、押す前の高さ (Esc で戻す)。
+    painting: Option<((f32, f32), Vec<f32>)>,
+}
+
+/// `from` から `to` へなぞった線が通る段と、そこでの高さ (0..=1)。1 フレームに何段またいでも抜けない。`from` の段は
+/// 前のフレームで描いてあるので、`to` が別の段なら含めない。
+fn steps_between(rect: Rect, n: usize, from: (f32, f32), to: (f32, f32)) -> Vec<(usize, f32)> {
+    let cell = rect.w / n as f32;
+    let step = |x: f32| (((x - rect.x) / cell.max(1.0)) as usize).min(n - 1);
+    let height = |y: f32| (1.0 - (y - rect.y) / rect.h.max(1.0)).clamp(0.0, 1.0);
+    let (first, last) = (step(from.0), step(to.0));
+    let crossed = |i: usize| {
+        let x = rect.x + (i as f32 + 0.5) * cell;
+        let t = ((x - from.0) / (to.0 - from.0)).clamp(0.0, 1.0);
+        (i, height(from.1 + (to.1 - from.1) * t))
+    };
+    let between = first.min(last) + 1..first.max(last);
+    between.map(crossed).chain([(last, height(to.1))]).collect()
 }

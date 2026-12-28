@@ -9,7 +9,7 @@
 //! (`d = 1` が直前に書いた値)。素のディレイ (`y[n] = x[n-L]`) も 2 乗算オールパスの
 //! `v[n-L]` も、同じ「読んでから書く」順で書ける。
 
-use common::dsp::flush_denormal;
+use common::dsp::{catmull_rom, flush_denormal};
 
 /// 1 ch ぶんの遅延リング。
 pub struct Ring {
@@ -100,16 +100,6 @@ impl Ring {
         self.push(v);
         y
     }
-}
-
-/// Catmull-Rom (= Lagrange 3 次) の 4 点補間。`t` は `p1`→`p2` の位置 (0..=1)。
-#[inline]
-#[must_use]
-fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
-    let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
-    let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
-    let c = -0.5 * p0 + 0.5 * p2;
-    ((a * t + b) * t + c) * t + p1
 }
 
 /// 1 極ローパス 1 サンプル: `y += (x - y) * a`。`a = 1` で素通し。

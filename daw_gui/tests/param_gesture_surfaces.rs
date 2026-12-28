@@ -13,6 +13,7 @@
 //! 4. マスターパネルのフェーダー (`ScrubGesture::MasterGain`) も undo +1 で、掴んだままパネルが消えたら閉じる。
 //! 5. インスペクタの「ミキサー」の帯 (音量 / パン / センド / マスターの音量) は、同じ値を描くミキサー・マスターパネルが
 //!    出ていても途切れず undo +1。
+//! 6. ドラッグ中に Ctrl+Tab を押したフレームの値は、替える前のタブに入る。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,12 +29,13 @@ use daw_gui::app::{AppData, AppEvent, ModSourceKindTag, ParamSurface};
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
 use daw_gui::event::StripSection;
 use daw_gui::event_device::DeviceEvent;
+use daw_gui::event_tabs::TabEvent;
 use daw_gui::view::native_device::{CurveAxes, CurveBand, EqCurveSource, curve_handles};
 use daw_gui::view::root::INSPECTOR_DEFAULT_W;
 use daw_gui::view::track_inspector::native_panel::layout;
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
-use daw_ui_platform::PhysicalSize;
+use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::{Rect, Scene};
 
 const W: u32 = 1280;
@@ -70,9 +72,13 @@ fn builtin(app: &AppData, owner: u32, kind: NativeKind) -> u64 {
 
 /// 1 フレーム回す (runner と同じ順: build_root → sweep)。edit は `app` に適用される。
 fn run(host: &mut UiHost<AppData>, app: &mut AppData, pointer: PointerFrame) -> Scene {
+    run_with_keys(host, app, pointer, Vec::new())
+}
+
+fn run_with_keys(host: &mut UiHost<AppData>, app: &mut AppData, pointer: PointerFrame, keyboard: Vec<KeyEvent>) -> Scene {
     let mut scene = Scene::new();
     let screen = PhysicalSize { width: W, height: H };
-    host.frame(app, &mut scene, screen, FrameInput { pointer, ..FrameInput::default() }, |app, ui| {
+    host.frame(app, &mut scene, screen, FrameInput { pointer, keyboard, ..FrameInput::default() }, |app, ui| {
         daw_gui::view::root::build_root(app, ui, screen);
     });
     daw_gui::view::scrub_gesture::sweep(app);
@@ -220,16 +226,8 @@ fn mixer_帯と_rack_par_に同じ_thr_を描いても_mixer_のドラッグは�
     assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "1 ドラッグ = 1 undo step");
 }
 
-#[test]
-fn mixer_が見えている状態でアレンジのヘッダ音量を動かしても途切れず_undo_は_1_step() {
-    let mut app = build_app();
-    let mut host = UiHost::no_redraw();
-    let track = first_track(&app);
-    let target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
-
-    // ヘッダの音量帯 (arrangement::header の `track_volume_band_track` 色の帯)。最初のトラック行。
-    let scene = settle(&mut host, &mut app);
-    assert!(first_strip_x(&scene) < f32::MAX, "Mixer の strip が見えている前提");
+/// 最初のトラックのヘッダの音量帯 (arrangement::header の `track_volume_band_track` 色の帯) の中央。
+fn header_volume_band(app: &AppData, scene: &Scene) -> (f32, f32) {
     let band_color = app.theme.core.scrim.with_alpha(0.45);
     let band = scene
         .iter_rects()
@@ -237,7 +235,19 @@ fn mixer_が見えている状態でアレンジのヘッダ音量を動かし�
         .min_by(|a, b| a.rect.y.total_cmp(&b.rect.y))
         .expect("アレンジのヘッダに音量帯が描かれる")
         .rect;
-    let at = (band.x + band.w * 0.5, band.y + band.h * 0.5);
+    (band.x + band.w * 0.5, band.y + band.h * 0.5)
+}
+
+#[test]
+fn mixer_が見えている状態でアレンジのヘッダ音量を動かしても途切れず_undo_は_1_step() {
+    let mut app = build_app();
+    let mut host = UiHost::no_redraw();
+    let track = first_track(&app);
+    let target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
+
+    let scene = settle(&mut host, &mut app);
+    assert!(first_strip_x(&scene) < f32::MAX, "Mixer の strip が見えている前提");
+    let at = header_volume_band(&app, &scene);
 
     let before = app.cur.song_doc.song().tracks[0].volume;
     let depth = app.cur.song_doc.undo_depth();
@@ -250,6 +260,34 @@ fn mixer_が見えている状態でアレンジのヘッダ音量を動かし�
     let after = app.cur.song_doc.song().tracks[0].volume;
     assert!(after < before, "左へ引いたので音量が下がる: {before} → {after}");
     assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "1 ドラッグ = 1 undo step");
+}
+
+/// タブを替えるキーはアレンジより先に読まれるが、同じフレームの動きは替える前のタブに入る。
+#[test]
+fn ドラッグ中に_ctrl_tab_を押したフレームの動きは替える前のタブに入る() {
+    let mut app = build_app();
+    let mut host = UiHost::no_redraw();
+    *host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
+    let a = app.pk();
+    app.handle_event(AppEvent::Tab(TabEvent::New));
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(a)));
+    let scene = settle(&mut host, &mut app);
+    let at = header_volume_band(&app, &scene);
+    let volume = |app: &AppData| app.cur.song_doc.song().tracks[0].volume;
+
+    let ctrl = Modifiers { ctrl: true, ..Modifiers::default() };
+    let hold_with_ctrl = |dx: f32| PointerFrame { modifiers: ctrl, ..hold((at.0 + dx, at.1)) };
+    run(&mut host, &mut app, press(at));
+    run(&mut host, &mut app, hold_with_ctrl(-STEP));
+    let before = volume(&app);
+    let tab = KeyEvent { physical_key: PhysicalKey::Tab, state: ElementState::Pressed, repeat: false, text: None };
+    run_with_keys(&mut host, &mut app, hold_with_ctrl(-4.0 * STEP), vec![tab]);
+    assert_ne!(app.pk(), a, "タブは替わった");
+    assert!(!app.cur.song_doc.is_dirty(), "替えた先の、同じ番号のトラックは動かない");
+
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(a)));
+    let after = volume(&app);
+    assert!(after < before, "最後の動きは替える前のタブに入る: {before} → {after}");
 }
 
 /// 数値欄はドラッグが閾値を越えた **そのフレームに** 最初の値を出す (press では出さない)。
@@ -474,6 +512,37 @@ fn eq_点のホイール_q_は最初の_notch_から_undo_1_step() {
     assert_eq!(owner_of(&app, track, &target), None, "窓が閉じたら gesture も閉じる");
     assert_ne!(q(&app), q_before, "ホイールで Q が変わる");
     assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "窓の中のホイールは 1 undo step");
+}
+
+/// EQ の点は値と一緒に止まる: 帯域と ±15 dB の範囲の先まで引いても、点だけが指に付いて行かない。
+#[test]
+fn eq_の点は値の範囲の端で値と一緒に止まる() {
+    let mut app = build_app();
+    let mut host = UiHost::no_redraw();
+    let eq = builtin(&app, first_track(&app), NativeKind::Eq);
+    app.handle_event(AppEvent::Device(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(eq))));
+    let scene = settle(&mut host, &mut app);
+    let graph = layout::curve_rect(rack_panel_rect(inspector_glyph(&scene, "EQ"), NativeKind::Eq));
+    let point = |app: &AppData, band: EqBand| {
+        let dev = *app.cur.song_doc.song().native_by_id(eq).expect("EQ");
+        let src = EqCurveSource::from_params(&dev.params).expect("EQ");
+        let handles = curve_handles(&src, &CurveAxes::for_source(&src), graph);
+        handles.into_iter().find(|h| h.band == CurveBand::Eq(band)).expect("点").pos
+    };
+    for band in EqBand::BY_FREQ {
+        for to in [(graph.x + graph.w, graph.y), (graph.x, graph.y + graph.h)] {
+            let from = point(&app, band);
+            run(&mut host, &mut app, press(from));
+            run(&mut host, &mut app, hold(to));
+            let scene = run(&mut host, &mut app, hold(to));
+            let value = point(&app, band);
+            assert!((value.0 - from.0).abs() > 10.0, "{band:?} の値が動いた");
+            let drawn = |r: Rect| (r.w - 9.0).abs() < 0.01 && (r.x + 4.5 - value.0).hypot(r.y + 4.5 - value.1) < 0.5;
+            assert!(scene.iter_rects().any(|r| drawn(r.rect)), "{band:?} の点が値の所 {value:?} に無い");
+            run(&mut host, &mut app, release(to));
+            run(&mut host, &mut app, hover(to));
+        }
+    }
 }
 
 #[test]

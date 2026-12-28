@@ -831,8 +831,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                 // undo snapshot + redo 破棄 + 不要な plugin-host 再同期が走る
                 // (ui/CLAUDE.md の Move 4px jitter 閾値ガイド、 review)。
                 let dbeats = (dx as f64) * beats_per_px;
-                let original_start = event.event_start_in_clip_beats;
-                let new_start = (original_start + dbeats).max(0.0);
+                let new_start = event.event_start_in_clip_beats + dbeats;
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::SetAudioEventStart {
                         clip: target,
@@ -943,7 +942,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             app.handle_event(AppEvent::AddAudioEventFromFile {
                 clip: target,
                 path,
-                position_in_clip_beats: pos_beats.max(0.0),
+                position_in_clip_beats: pos_beats,
             });
         }));
     }

@@ -12,13 +12,13 @@
 
 use common::audio_bridge::NativeReadout;
 use common::device_scope_bridge::DeviceScopeBridgeHandle;
-use common::model::{AutomationTarget, NativeDevice, NativeKind, NativeParamId, NativeParams};
+use common::model::NativeDevice;
 
 use super::DelayLine;
 use super::mix::pour;
 use super::program::{ChainProgram, ProgramCtx};
 use crate::mixer::MAX_FRAMES;
-use crate::native_dsp::{BlockAt, NativeBlock, NativeDsp, native_latency};
+use crate::native_dsp::{BlockAt, CONTROL, NativeBlock, NativeDsp, native_latency};
 
 /// bypass を切り替えたときの crossfade の長さ (ms)。
 pub const NATIVE_BYPASS_FADE_MS: f32 = 5.0;
@@ -133,8 +133,6 @@ pub struct NativeScratch {
     pub listen: Option<ListenBuf>,
     /// 遅れのある device の原音: bypass 中の素通しと切り替えの crossfade を、鳴っている音と揃える。
     dry_delay: Option<DelayLine>,
-    /// LFO が動かす値のサンプルごとの列 (Auto Filter だけ)。
-    main: Option<Vec<f32>>,
     /// 直前 buffer の表示用の値。処理していなければ GR 0。
     pub readout: NativeReadout,
     /// 表示用の値を publish するか (`NativeKind::has_readout`。面の容量は曲が要る数から決まるので枠は無い)。
@@ -156,7 +154,6 @@ impl NativeScratch {
             sc: None,
             listen: kind.accepts_listen().then(ListenBuf::new),
             dry_delay: (latency > 0).then(|| DelayLine::new(latency)),
-            main: (kind == NativeKind::AutoFilter).then(|| vec![0.0; MAX_FRAMES]),
             readout: NativeReadout::default(),
             meter: kind.has_readout(),
         }
@@ -222,17 +219,16 @@ impl ScopeSink for DeviceScopeBridgeHandle {
     }
 }
 
-/// `ChainOp::Native` 1 つを現在のバスへ適用する (audio 置換・MIDI 素通し)。
+/// `ChainOp::Native` 1 つを現在のバスへ適用する (audio 置換・MIDI 素通し)。device が無い / 種類違いは素通し、GR 0。
 ///
-/// 1. device を引く (無い / 種類違いは素通し、GR 0)
-/// 2. 値を解決する (レーン → 変調、block-rate)
-/// 3. crossfade を進める (落ち着いた bypass はここで抜ける。OFF → ON は DSP を無音から再開)
-/// 4. SC を解決する / 5. Listen / 6. DSP / 7. フェード中なら dry と混ぜる / 8. 表示用の値 / 9. scope
+/// 値がレーンか変調で動く間は [`CONTROL`] サンプルずつ解き直す (buffer ごとの値では、大きな buffer や書き出しで段に
+/// なって聞こえる)。区切りは曲の中のサンプル位置で数える (buffer の大きさで音が変わらないように)。動かない device は
+/// buffer をまとめて 1 回。区間の中の順は [`NativeScratch::run_span`]。
 #[allow(clippy::too_many_arguments)]
 pub fn run_native(
     ns: &mut NativeScratch,
     native_slot: u32,
-    dry: (&mut [f32], &mut [f32]),
+    (dry_l, dry_r): (&mut [f32], &mut [f32]),
     listen_pending: &mut Option<u32>,
     track_id: u32,
     bus_l: &mut [f32],
@@ -240,118 +236,130 @@ pub fn run_native(
     n: usize,
     ctx: &ProgramCtx<'_>,
 ) {
-    let n = n.min(bus_l.len()).min(bus_r.len());
+    let n = n.min(bus_l.len()).min(bus_r.len()).min(dry_l.len()).min(dry_r.len());
     let Some(dev) =
         ctx.song.and_then(|s| ctx.index.native_in(s, ctx.owner, ns.device_id)).filter(|d| d.kind() == ns.dsp.kind())
     else {
         ns.readout = NativeReadout::default();
         return;
     };
-    let v = resolve_values(ctx, dev, track_id);
-    let active = !v.bypassed;
-    #[allow(clippy::cast_precision_loss)]
-    let sample_rate = ctx.sample_rate as f32;
-    let (from, to) = ns.fade.advance(active, n, sample_rate);
-    let (dry_l, dry_r) = dry;
-    let room = dry_l.len() >= n && dry_r.len() >= n;
-    let fading = (from != 1.0 || to != 1.0) && room;
-    if (fading || ns.dry_delay.is_some()) && room {
-        dry_l[..n].copy_from_slice(&bus_l[..n]);
-        dry_r[..n].copy_from_slice(&bus_r[..n]);
-        if let Some(line) = &mut ns.dry_delay {
-            line.step_in_place(&mut dry_l[..n], &mut dry_r[..n]);
+    let moves = crate::automation::native_values_move(ctx.owner_store(), ctx.rows, dev.id);
+    #[allow(clippy::cast_possible_truncation)]
+    let offset = (ctx.mod_plane.first_sample() % CONTROL as u64) as usize;
+    let mut shown: Option<NativeReadout> = None;
+    let mut start = 0;
+    while start < n {
+        let end = if moves { (start + CONTROL - (offset + start) % CONTROL).min(n) } else { n };
+        let v = resolve_values(ctx, dev, track_id, start);
+        if !v.bypassed && ns.listens(ctx) {
+            *listen_pending = Some(native_slot);
         }
+        let bus = (&mut bus_l[start..end], &mut bus_r[start..end]);
+        let now = ns.run_span(&v, start, bus, (&mut dry_l[start..end], &mut dry_r[start..end]), ctx);
+        shown = Some(shown.map_or(now, |s| s.merged(now)));
+        start = end;
     }
-    if from == 0.0 && to == 0.0 {
-        if ns.dry_delay.is_some() && room {
-            bus_l[..n].copy_from_slice(&dry_l[..n]);
-            bus_r[..n].copy_from_slice(&dry_r[..n]);
-        }
-        ns.readout = NativeReadout::default();
-        write_scope(ctx, ns.device_id, bus_l, bus_r, n);
-        return;
+    ns.readout = shown.unwrap_or_default();
+    write_scope(ctx, ns.device_id, bus_l, bus_r, n);
+}
+
+impl NativeScratch {
+    /// SC Listen の対象か。
+    fn listens(&self, ctx: &ProgramCtx<'_>) -> bool {
+        self.dsp.kind().accepts_listen() && ctx.native.sc_listen == self.device_id
     }
-    if from == 0.0 {
-        ns.dsp.reset();
-    }
-    let NativeScratch { device_id, dsp, sc_mode, sc, listen, main, readout, .. } = ns;
-    let sidechain = match *sc_mode {
-        ScMode::None => None,
-        ScMode::Staged => sc.as_ref().map(|s| s.signal(n)),
-        // 長さ 0 = 全サンプル 0 とみなす (`NativeBlock::sidechain`)。
-        ScMode::Silent => Some((&[][..], &[][..])),
-    };
-    let listen_out = if active && dsp.kind().accepts_listen() && ctx.native.sc_listen == *device_id {
-        listen.as_mut().map(|b| (&mut b.l[..], &mut b.r[..]))
-    } else {
-        None
-    };
-    if listen_out.is_some() {
-        *listen_pending = Some(native_slot);
-    }
-    let at = BlockAt {
-        playing: ctx.playing,
-        beat: ctx.playhead_beats,
-        secs: ctx.buffer_secs(),
-        first_sample: ctx.mod_plane.first_sample(),
-        // id は連番なので、混ぜないと隣の device と同じ乱数の並びになる。
-        seed: common::modulators::reseed(*device_id),
-        main: main.as_mut().and_then(|buf| fill_main(ctx, dev, &v.params, track_id, buf)),
-    };
-    let shown = dsp.process(
-        &v.params,
-        NativeBlock { l: bus_l, r: bus_r, n, sample_rate, bpm: ctx.current_bpm, sidechain, listen_out, at },
-    );
-    if fading {
+
+    /// buffer の `start` から `bus` の長さぶんを、値 `v` で処理する。戻り値 = 表示用の値。
+    ///
+    /// 1. crossfade を進める (落ち着いた bypass はここで抜ける。OFF → ON は DSP を無音から再開)
+    /// 2. SC を解決する / 3. Listen / 4. DSP / 5. フェード中なら dry と混ぜる
+    fn run_span(
+        &mut self,
+        v: &NativeDevice,
+        start: usize,
+        (bus_l, bus_r): (&mut [f32], &mut [f32]),
+        (dry_l, dry_r): (&mut [f32], &mut [f32]),
+        ctx: &ProgramCtx<'_>,
+    ) -> NativeReadout {
+        let n = bus_l.len();
+        let end = start + n;
+        let active = !v.bypassed;
+        let listens = self.listens(ctx);
         #[allow(clippy::cast_precision_loss)]
-        let inv = 1.0 / n as f32;
-        for i in 0..n {
-            #[allow(clippy::cast_precision_loss)]
-            let w = from + (to - from) * ((i + 1) as f32 * inv);
-            bus_l[i] = dry_l[i] + (bus_l[i] - dry_l[i]) * w;
-            bus_r[i] = dry_r[i] + (bus_r[i] - dry_r[i]) * w;
+        let sample_rate = ctx.sample_rate as f32;
+        let (from, to) = self.fade.advance(active, n, sample_rate);
+        let fading = from != 1.0 || to != 1.0;
+        if fading || self.dry_delay.is_some() {
+            dry_l.copy_from_slice(bus_l);
+            dry_r.copy_from_slice(bus_r);
+            if let Some(line) = &mut self.dry_delay {
+                line.step_in_place(dry_l, dry_r);
+            }
         }
+        let listen = self.listen.as_mut().filter(|_| listens).map(|b| (&mut b.l[start..end], &mut b.r[start..end]));
+        let listen_out = match listen {
+            // buffer の途中で OFF になっている区間は、素通しの音を聴かせる。
+            Some((l, r)) if !active => {
+                l.copy_from_slice(bus_l);
+                r.copy_from_slice(bus_r);
+                None
+            }
+            out => out,
+        };
+        if from == 0.0 && to == 0.0 {
+            if self.dry_delay.is_some() {
+                bus_l.copy_from_slice(dry_l);
+                bus_r.copy_from_slice(dry_r);
+            }
+            return NativeReadout::default();
+        }
+        if from == 0.0 {
+            self.dsp.reset();
+        }
+        let sidechain = match self.sc_mode {
+            ScMode::None => None,
+            ScMode::Staged => self.sc.as_ref().map(|s| s.signal(end)),
+            // 長さ 0 = 全サンプル 0 とみなす (`NativeBlock::sidechain`)。
+            ScMode::Silent => Some((&[][..], &[][..])),
+        };
+        let from_start = |s: &'_ [f32]| start.min(s.len());
+        let at = BlockAt {
+            playing: ctx.playing,
+            beat: ctx.beat_at(start),
+            secs: ctx.buffer_secs() + start as f64 / f64::from(ctx.sample_rate.max(1)),
+            first_sample: ctx.mod_plane.first_sample() + start as u64,
+            // id は連番なので、混ぜないと隣の device と同じ乱数の並びになる。
+            seed: common::modulators::reseed(self.device_id),
+        };
+        let shown = self.dsp.process(
+            &v.params,
+            NativeBlock {
+                l: bus_l,
+                r: bus_r,
+                n,
+                sample_rate,
+                bpm: ctx.current_bpm,
+                sidechain: sidechain.map(|(l, r)| (&l[from_start(l)..], &r[from_start(r)..])),
+                listen_out,
+                at,
+            },
+        );
+        if fading {
+            #[allow(clippy::cast_precision_loss)]
+            let inv = 1.0 / n as f32;
+            for i in 0..n {
+                #[allow(clippy::cast_precision_loss)]
+                let w = from + (to - from) * ((i + 1) as f32 * inv);
+                bus_l[i] = dry_l[i] + (bus_l[i] - dry_l[i]) * w;
+                bus_r[i] = dry_r[i] + (bus_r[i] - dry_r[i]) * w;
+            }
+        }
+        if active { shown } else { NativeReadout::default() }
     }
-    *readout = if active { shown } else { NativeReadout::default() };
-    write_scope(ctx, *device_id, bus_l, bus_r, n);
 }
 
-/// Auto Filter のカットオフ (種類によっては別の値) を動かすオートメーションと変調を、サンプルごとに解く。
-/// buffer ごとの値では、大きな buffer で段になって聞こえる。動かすものが無ければ `None`。
-fn fill_main<'a>(
-    ctx: &ProgramCtx<'_>,
-    dev: &NativeDevice,
-    live: &NativeParams,
-    owner: u32,
-    buf: &'a mut [f32],
-) -> Option<&'a [f32]> {
-    let (NativeParams::AutoFilter(s), Some(song)) = (live, ctx.song) else { return None };
-    let param = NativeParamId::AutoFilter(s.kind.main_param());
-    let target = AutomationTarget::NativeParam { device_id: dev.id, param };
-    let store = ctx.owner_store();
-    if store.enabled_lane(&target).is_none() && store.routings_for(&target).is_empty() {
-        return None;
-    }
-    crate::automation::fill_target_ramp(
-        song,
-        owner,
-        store,
-        ctx.rows,
-        ctx.sample_rate,
-        f64::from(ctx.current_bpm),
-        ctx.playhead_beats,
-        ctx.frames,
-        target,
-        dev.param(param)?,
-        buf,
-        ctx.recording_lanes,
-        ctx.mod_plane,
-    );
-    Some(buf)
-}
-
-/// この buffer で効く値。store が空なら静的な値そのまま (§8.8-5: 解決を省く)。
-fn resolve_values(ctx: &ProgramCtx<'_>, dev: &NativeDevice, owner: u32) -> NativeDevice {
+/// buffer の `start` サンプル目で効く値。store が空なら静的な値そのまま (§8.8-5: 解決を省く)。
+fn resolve_values(ctx: &ProgramCtx<'_>, dev: &NativeDevice, owner: u32, start: usize) -> NativeDevice {
     let store = ctx.owner_store();
     let Some(song) = ctx.song else { return *dev };
     if store.lanes.is_empty() && store.routings.is_empty() {
@@ -363,7 +371,8 @@ fn resolve_values(ctx: &ProgramCtx<'_>, dev: &NativeDevice, owner: u32) -> Nativ
         dev,
         owner,
         ctx.rows,
-        ctx.playhead_beats,
+        start as u32,
+        ctx.beat_at(start),
         ctx.recording_lanes,
         ctx.mod_plane,
     )

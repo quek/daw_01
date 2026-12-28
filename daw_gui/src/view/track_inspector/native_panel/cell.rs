@@ -99,7 +99,7 @@ pub(super) fn section_label(
 
 /// 段階式パラメータの小さなセレクタ (`Pat [Stereo]`)。押すと次の段へ (末尾で先頭に戻る)。
 ///
-/// 値は [`NativeParamId`] のまま (`ParamRange::Stepped`) なので、オートメーション・変調・
+/// 値は [`NativeParamId`] のまま (段の番号、`ParamRange::steps`) なので、オートメーション・変調・
 /// MIDI Learn の的としては連続パラメータと同じ。ここは**見せ方だけ**が違う。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn selector(

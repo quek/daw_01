@@ -39,7 +39,7 @@ pub(super) struct StretchPreview {
 pub(super) enum GhostEdit {
     /// Shift + 端 drag。
     Stretch(StretchPreview),
-    /// 右へ伸ばす trim: 窓が `prev` から `next` (content-local 拍) へ動く ([`ClipContent::follow_window`])。
+    /// 端を外へ伸ばす trim: 窓が `prev` から `next` (content-local 拍) へ動く ([`ClipContent::follow_window`])。
     Trim { prev: (f64, f64), next: (f64, f64) },
 }
 
@@ -119,7 +119,7 @@ pub(super) fn build_clip_content(
     map
 }
 
-/// **確定後の中身が base と変わる端 drag** (time-stretch / 隠れた take の尻を見せる伸ばし) だけ差し替わるゴーストの中身。
+/// **確定後の中身が base と変わる端 drag** (time-stretch / 隠れた take の頭や尻を見せる伸ばし) だけ差し替わるゴーストの中身。
 ///
 /// r.md #68: ゴーストは base の中身を「別のスケールで」 描くのではなく、
 /// **確定後の中身そのもの** を描く。 それ以外のトリム / 移動では確定後の中身は base と
@@ -150,7 +150,7 @@ pub(super) fn build_stretch_ghost_content(
             min_len,
         );
         let factor = stretch_factor(nd, a, new_len);
-        if factor.is_none() && (nd.kind != ClipDragKind::ResizeRight || new_len <= a.len_beats) {
+        if factor.is_none() && new_len <= a.len_beats {
             continue;
         }
         // **base と定義域を揃える**。 ゴーストの窓の起点は描画側が `visible_tracks` から引いた
@@ -176,10 +176,10 @@ pub(super) fn build_stretch_ghost_content(
         };
         let edit = match factor {
             Some(factor) => GhostEdit::Stretch(StretchPreview { new_start, factor }),
-            None => GhostEdit::Trim {
-                prev: mc.content_window(),
-                next: (mc.content_offset_beats, mc.content_offset_beats + new_len),
-            },
+            None => {
+                let head = mc.content_offset_beats + (new_start - a.start_beat);
+                GhostEdit::Trim { prev: mc.content_window(), next: (head, head + new_len) }
+            }
         };
         if let Some(content) = build_one(app, tempo_map, mc, Some(edit), &mut spans) {
             map.insert(a.key, content);

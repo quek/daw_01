@@ -1,6 +1,5 @@
 //! 本体の中に出しているプラグインエディタの絵 (runner が毎フレーム書く。`crate::editor_link`)。
 
-use common::protocol::DeviceAddr;
 use daw_ui_renderer::TextureHandle;
 
 /// X 窓 1 枚の絵。
@@ -41,15 +40,10 @@ pub struct EditorInput {
     pub pressed: Option<u32>,
     /// 押しているボタン (evdev の番号)。
     pub buttons: Vec<u32>,
-    /// キーを受けるエディタの X 窓。
-    pub key_focus: Option<u32>,
     /// このフレームにエディタへ送る入力 (フレームの終わりに、キーの focus の後で送る)。
     pub outbox: Vec<editor_wire::ToShell>,
     /// このフレームに変わった、左右以外のボタン (evdev の番号、押したか)。UI は扱わないので runner が書く。
     pub others: Vec<(u32, bool)>,
     /// 最後のホイールが、目盛りの無いもの (タッチパッドなど) だった (runner が書く)。
     pub smooth_wheel: bool,
-    /// 開いたばかりで、絵が出たらキーを受けさせるエディタ (自分の窓が開いたときと同じ。
-    /// 開く側が書く)。
-    pub focus_on_open: Option<DeviceAddr>,
 }

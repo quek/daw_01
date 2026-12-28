@@ -86,12 +86,7 @@ pub(crate) fn propagate_automation_clip_color(
         .map(|c| c.content_id);
     match content_id {
         Some(cid) if cid != 0 => {
-            let lanes = song
-                .tracks
-                .iter_mut()
-                .flat_map(|t| t.automation_lanes.iter_mut())
-                .chain(song.song_lanes.iter_mut());
-            for lane in lanes {
+            for lane in song.all_automation_lanes_mut() {
                 for clip in lane.all_clips_mut().filter(|c| c.content_id == cid) {
                     clip.color = color;
                 }

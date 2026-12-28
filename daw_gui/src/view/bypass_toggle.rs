@@ -110,14 +110,11 @@ fn dispatch_toggle_mute(
             });
         }));
     } else if is_pianoroll_active && app.cur.peph.audio_editor_clip.is_none() {
-        // note 群は packed note id (`selected_notes` / `pianoroll_hover_note` は
-        // 表示中全クリップに跨る packed id)。所属クリップは handler が decode するので、
-        // ここで単一 anchor clip に縛らない (複数クリップ同時 mute を保つ)。
-        let notes: Vec<u32> = if !app.selected_note_ids().is_empty() {
-            app.selected_note_ids()
-        } else {
-            app.cur.peph.pianoroll_hover_note.into_iter().collect()
-        };
+        // 選択は表示中の全クリップに跨るので、単一の anchor clip に縛らない (複数クリップ同時 mute を保つ)。
+        let mut notes = app.selected_note_ids();
+        if notes.is_empty() {
+            notes.extend(app.cur.peph.pianoroll_hover_note);
+        }
         if !notes.is_empty() {
             let new_muted = !app.all_notes_muted(&notes);
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {

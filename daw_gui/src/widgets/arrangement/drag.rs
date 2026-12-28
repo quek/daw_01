@@ -63,7 +63,6 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     let ctrl_now = f.pointer.modifiers.ctrl;
     let shift_now = f.pointer.modifiers.shift;
     let is_release = f.pointer.primary_just_released;
-    let sticky_threshold = f.style.audio_fade_sticky_threshold_px;
     let state: &mut ArrangementState = ui.widget_state(f.wid);
     if let Some(ref mut nd) = state.clip_drag {
         if accept_release_pos(
@@ -137,42 +136,11 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     {
         pd.last_mouse_x = px;
     }
-    // M14 Phase 63k (#025): audio_drag continuation で last_mouse + sticky direction lock を update。
-    // - last_mouse: continuation で常に update、 release frame は pointer.pos == anchor_mouse の
-    //   ときのみ skip (winit が release で press 位置に戻すケースを回避、 clip_drag と同 pattern)。
-    // - locked_horizontal: 未確定 (`None`) のとき、 累積 |dx| / |dy| のうちどちらかが
-    //   `audio_fade_sticky_threshold_px` を超えたら方向 lock。 一度 lock されたら release まで
-    //   切替不可 (要望文 §3.2: sticky direction)。
-    //   **巻き戻し判定の外** (session が生きていれば毎フレーム走る)。
-    if let Some(ref mut ad) = state.audio_drag {
-        if accept_release_pos(
-            is_release,
-            RewindAxes::BothExact { cur: (px, py), anchor: ad.anchor_mouse },
-        ) {
-            ad.last_mouse = (px, py);
-        }
-        if ad.locked_horizontal.is_none() {
-            let dx = (ad.last_mouse.0 - ad.anchor_mouse.0).abs();
-            let dy = (ad.last_mouse.1 - ad.anchor_mouse.1).abs();
-            if dx >= sticky_threshold || dy >= sticky_threshold {
-                ad.locked_horizontal = Some(dx >= dy);
-            }
-        }
+    if let Some(fade) = state.fade_drag.as_mut() {
+        fade.follow((px, py), is_release);
     }
-    // M14 Phase 63n-2 (#028): automation_point_drag continuation で last_mouse + last_alt を update。
-    // release frame は last_mouse は pointer.pos != anchor_mouse のときのみ update (clip_drag と
-    // 同 pattern: winit が release で press 位置に戻すケースを回避)、 last_alt は release では
-    // 保持 (ModifiersChanged が MouseInput より先に届く race を回避)。
-    if let Some(ref mut ad) = state.automation_point_drag {
-        if accept_release_pos(
-            is_release,
-            RewindAxes::BothExact { cur: (px, py), anchor: ad.anchor_mouse },
-        ) {
-            ad.last_mouse = (px, py);
-        }
-        if !is_release {
-            ad.last_alt = alt_now;
-        }
+    if let Some(pd) = state.automation_point_drag.as_mut() {
+        pd.follow((px, py), alt_now, is_release);
     }
     // M14 Phase 63n-5 (#030): automation_lane_resize_drag continuation で last_mouse_y を update
     // (release frame は release block で処理 = **巻き戻し判定なし**)。
@@ -212,57 +180,9 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
             acd.last_shift = shift_now;
         }
     }
-    // M14 Phase 63n-8 (#033): automation_lasso_drag continuation で last_mouse を update。
-    // `start_modifiers` は press 時固定 (= 「lasso 開始時に Shift だったが drag 中に離した」 でも
-    // union 動作、 既存 `DragRectState.start_modifiers` と同 idiom)。 release frame の last_mouse
-    // は release pos が anchor と異なる場合のみ update (clip_drag と同 pattern)。
-    if let Some(ref mut ls) = state.automation_lasso_drag
-        && accept_release_pos(
-            is_release,
-            RewindAxes::BothExact { cur: (px, py), anchor: ls.anchor },
-        )
-    {
-        ls.last_mouse = (px, py);
-    }
-    // r.md #73: 区間 bend の continuation。 release frame は last_mouse_y を anchor と
-    // 異なるときだけ更新する (既存 OS event 順序 race 回避 pattern)。
-    // `preview_curve` は毎 frame **逆算** で作り直す (= live preview の SSoT、 release で
-    // final 値として使う。 **巻き戻し判定の外**)。 解けない frame は直前値を維持する。
-    //
-    // 感度定数は使わない — 「掴んだ場所が指に付いてくる」を成立させるため、 指の移動 px
-    // ぶんだけ動かした目標値から curve を解く。 逆算は区間の符号付き高さ `(b - a)` で割るので
-    // 上り / 下りの符号は構造的に正しくなる (定数 `dir` を掛ける小細工は不要)。
-    if let Some(ref mut bd) = state.automation_segment_bend {
-        if accept_release_pos(is_release, RewindAxes::Y { cur: py, anchor: bd.anchor_mouse_y }) {
-            bd.last_mouse_y = py;
-        }
-        // **まだ 1px も動いていないフレームでは preview を触らない。**
-        // 触ると Alt+クリックしただけ (= 動かしていない) で curve が書き換わる:
-        // Hold / Linear 区間の `start_curve` は `Exponential { bend: 0.0 }` なので、
-        // dy = 0 で解いても `Exponential { bend: 0.0 }` が返り、 `anchor_curve`
-        // (= Linear) と異なるため release の no-op 判定をすり抜けてしまう。
-        // 既に Exponential / Bezier の区間でも、 逆算の丸めで最下位ビットがずれて
-        // 同じことが起きる。 「最初の 1px で直線化してから曲がる」 は仕様どおり。
-        let moved = (bd.last_mouse_y - bd.anchor_mouse_y).abs() > f32::EPSILON;
-        // lane は毎 frame 引き直す (session に target を持たせない = `Copy` を保つ)。
-        if moved
-            && let Some((lane, _clip)) = find_lane_clip(&f.visible_tracks, bd.point.clip)
-        {
-            let map = curve::LaneValueMap::from_lane(lane, bd.clip_rect_anchor);
-            let dy = bd.last_mouse_y - bd.anchor_mouse_y;
-            let target_norm =
-                (bd.anchor_value_norm - dy / bd.clip_rect_anchor.h.max(1.0)).clamp(0.0, 1.0);
-            if let Some(next) = curve::solve_bend(
-                map,
-                bd.a_plain,
-                bd.b_plain,
-                bd.grab_u,
-                bd.start_curve,
-                target_norm,
-            ) {
-                bd.preview_curve = next;
-            }
-        }
+    // r.md #73: 形はここで作り直す (離す前の見た目も、離したときの確定もこれ)。
+    if let Some(segment) = state.automation_segment_bend.as_mut() {
+        segment.bend.follow(py, is_release);
     }
 }
 
@@ -270,7 +190,7 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 ///
 /// drag 中、pointer が lanes 端の hot-zone に入ったら view を自動スクロールし、掴んでいる対象が
 /// カーソルに追従し続ける (実 DAW 標準)。横 (beat) と縦 (track_top) の両軸。relative-delta で
-/// 位置を決める session (clip / section / automation point/clip / lasso / 時間範囲) は実
+/// 位置を決める session (clip / section / automation point/clip / 時間範囲) は実
 /// スクロール px ぶん anchor を逆方向に shift して追従させる (= content space delta)。track 並べ
 /// 替え (live 行 top 再解決) と ruler の loop/playhead (絶対 px→beat 再解決) は anchor shift 不要。
 /// カーソルを端で止めたままでもスクロール継続するよう `request_redraw` で次フレームを確保する。
@@ -395,8 +315,8 @@ pub(super) fn arrangement_edge_scroll_axes(state: &ArrangementState) -> Option<(
             ClipDragKind::ResizeLeft | ClipDragKind::ResizeRight => (true, false),
         });
     }
-    if state.automation_lasso_drag.is_some() || state.range_drag.is_some() {
-        return Some((true, true)); // automation 範囲選択 / 時間範囲のドラッグは両軸。
+    if state.range_drag.is_some() {
+        return Some((true, true)); // 時間範囲のドラッグは両軸。
     }
     if state.track_reorder.is_some() {
         return Some((false, true)); // track 並べ替えは縦のみ (横は indent 相対)。
@@ -409,7 +329,7 @@ pub(super) fn arrangement_edge_scroll_axes(state: &ArrangementState) -> Option<(
 
 /// active drag session の anchor を実スクロール px ぶん逆方向に shift して、掴んでいる
 /// 対象がカーソルに追従し続けるようにする (= content space delta)。相対 delta で位置を決める session
-/// (clip / section / automation point/clip / lasso) のみ対象。時間範囲のドラッグは掴んだ拍が絶対値
+/// (clip / section / automation point/clip) のみ対象。時間範囲のドラッグは掴んだ拍が絶対値
 /// なので、掴んだ行の画面 y だけ shift する。track 並べ替え (live 行 top 再解決) と
 /// ruler の loop/playhead (絶対 px→beat 再解決) は自動追従するので shift しない。`dy` は縦スクロール
 /// 非対象 session では 0 が渡る (= 無害)。
@@ -429,10 +349,6 @@ fn arrangement_compensate_anchor(state: &mut ArrangementState, dx: f32, dy: f32)
     }
     if let Some(acd) = state.automation_clip_drag.as_mut() {
         acd.anchor_mouse.0 -= dx;
-    }
-    if let Some(ls) = state.automation_lasso_drag.as_mut() {
-        ls.anchor.0 -= dx;
-        ls.anchor.1 -= dy;
     }
 }
 

@@ -12,11 +12,10 @@ use super::*;
 
 /// Maximum linear amplitude for a track's [`Track::volume`], the master gain,
 /// and (matching this range) each [`Send::gain`]. `1.0` = unity (0 dB), `2.0`
-/// = +6.02 dB — the top of the mixer fader's `MeterScale` (+6 dB, Ardour's
-/// default fader ceiling) and the divisor the automation layer already uses to
-/// normalize `Volume` / `SendGain` (`plain / 2.0`). Single source of truth for
-/// every volume / gain clamp (track volume, master gain, send gain) so a fader
-/// pushed to its visual top no longer snaps back to unity (r.md #11).
+/// = +6.02 dB — the top of the fader's scale ([`crate::fader`], Ardour's default
+/// fader ceiling). Single source of truth for every volume / gain clamp (track
+/// volume, master gain, send gain) so a fader pushed to its visual top no longer
+/// snaps back to unity (r.md #11).
 pub const MAX_TRACK_GAIN: f32 = 2.0;
 
 /// 未命名のトラック / シーン ([`Track::name`] / [`Scene::name`] が空) の表示名 = 並び順の番号

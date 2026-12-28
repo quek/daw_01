@@ -54,6 +54,9 @@ pub struct SnapConfig {
     pub time_sig: (u8, u8),
 }
 
+/// 押して離すまでの移動 (px) がこれ未満なら、動かしたのではなくクリックの手ぶれ。
+pub const CLICK_SLOP_PX: f32 = 4.0;
+
 /// `Adaptive` の zoom 閾値。`zoom_x * unit >= MIN_VISIBLE_GRID_PX` を満たす最も細かい unit を選ぶ。
 const MIN_VISIBLE_GRID_PX: f64 = 12.0;
 /// `Adaptive` の梯子で小節を倍にしていく上限 (bar × 2^16)。これより粗くはならない。
@@ -167,6 +170,9 @@ impl SnapConfig {
     /// 位置を grid に吸着させ、その差分を返す。複数選択は全 anchor にこの差分を足す
     /// (anchor 0 が grid に乗り、相対関係は保たれる)。delta 自体を丸めると、既に grid から
     /// ずれた anchor は離してもずれたまま残る (ui/CLAUDE.md「絶対位置 snap」)。
+    ///
+    /// 吸着が効いている間は、押した所から [`CLICK_SLOP_PX`] 動くまで元のまま: クリックしただけ・元の所へ戻しただけで、
+    /// grid から外れた物を寄せない。吸着が無ければ、どんなに小さな動きもそのまま効く。
     #[must_use]
     pub fn snap_delta_at_pivot(
         &self,
@@ -175,6 +181,10 @@ impl SnapConfig {
         alt_pressed: bool,
         zoom_x_px_per_beat: f32,
     ) -> f64 {
+        let moved_px = raw_delta * f64::from(zoom_x_px_per_beat);
+        if self.is_active(alt_pressed) && moved_px.abs() < f64::from(CLICK_SLOP_PX) {
+            return 0.0;
+        }
         self.snap_beat(pivot + raw_delta, alt_pressed, zoom_x_px_per_beat) - pivot
     }
 }

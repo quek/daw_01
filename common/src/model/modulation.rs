@@ -557,7 +557,7 @@ pub struct LfoConfig {
     #[serde(default)]
     pub jitter: f32,
     /// Smooth (Live: "softens any sharp changes in the output, including those from applied
-    /// jitter"): 周期位置の前後 `smooth × 1/4 周` の平均。 0 = off。 `ModParam::LfoSmooth`。
+    /// jitter"): 周期位置を中心にした幅 `smooth × 1/4 周` の平均。 0 = off。 `ModParam::LfoSmooth`。
     #[serde(default)]
     pub smooth: f32,
     /// Jitter の乱数列の seed (作成時に採番、 保存)。
@@ -651,14 +651,13 @@ impl Default for RandomConfig {
     }
 }
 
-/// MSEG の 1 ブレークポイント。 `time`/`value` は 0..=1、 `time` は単調増加で
-/// `points[0].time == 0.0`。 `curve` は次セグメントへの tension (-1..=1、 0=linear、
-/// +=凸、 -=凹)。
+/// MSEG の 1 ブレークポイント。`time` / `value` は 0..=1、`time` は単調増加で `points[0].time == 0.0`。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct MsegPoint {
     pub time: f32,
     pub value: f32,
-    pub curve: f32,
+    /// 次の点までの弧の曲がり ([`crate::curve::arc`]。オートメーションの弧と同じ量)。`0` で直線。
+    pub bend: f32,
 }
 
 /// MSEG の 1 周の再生モード (per-note sustain はタイムライン文脈で無効なので除外)。
@@ -694,17 +693,17 @@ impl Default for MsegConfig {
                 MsegPoint {
                     time: 0.0,
                     value: 0.0,
-                    curve: 0.0,
+                    bend: 0.0,
                 },
                 MsegPoint {
                     time: 0.5,
                     value: 1.0,
-                    curve: 0.0,
+                    bend: 0.0,
                 },
                 MsegPoint {
                     time: 1.0,
                     value: 0.0,
-                    curve: 0.0,
+                    bend: 0.0,
                 },
             ],
             rate: ModRate::default(),
