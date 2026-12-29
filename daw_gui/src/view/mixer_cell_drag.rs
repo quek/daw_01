@@ -47,9 +47,10 @@ pub(super) fn press(
 }
 
 /// 格子の上を運んでいる間は着地先にゴーストを出し、離したら確定する。動かさずに離したら選ぶ。列を全部描いた後に呼ぶ
-/// (列の画面の位置は横スクロールの外で分かる)。
-pub(super) fn land(ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, place: GridPlace) {
+/// (列の画面の位置は横スクロールの外で分かる)。`pane` = Mixer の面。
+pub(super) fn land(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, place: GridPlace, pane: Rect) {
     let Some(cd) = carry::current(ui) else { return };
+    carry::set_over_mixer(ui, pane.contains(cd.last_mouse.0, cd.last_mouse.1));
     let released = ui.pointer().primary_just_released;
     if !cd.moved() {
         if released && cd.pane == LauncherPane::Mixer {
@@ -62,9 +63,11 @@ pub(super) fn land(ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerCol
     let (x, y) = cd.last_mouse;
     let Some(at) = place.slot_at(view, columns, x, y) else { return };
     let rows: Vec<ArrangementRowKey> = columns.rows().map(arrangement_row_key).collect();
-    let takes = |row| view.cols.get(&row_of(row)).is_some_and(|c| c.takes_cells);
     #[allow(clippy::cast_possible_truncation)]
-    let moves = carry::plan_moves(&cd, &rows, (arrangement_row_key(at.row), at.scene_index as u32), takes);
+    let moves = carry::plan_moves(app, &cd, &rows, (arrangement_row_key(at.row), at.scene_index as u32));
+    if released {
+        carry::explain_refusal(app, ui, &cd, arrangement_row_key(at.row));
+    }
     if moves.is_empty() {
         return;
     }

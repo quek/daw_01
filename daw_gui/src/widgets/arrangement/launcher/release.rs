@@ -5,9 +5,12 @@
 //! `AudioCommand` の送信は caller (束 D) が行う (計画書 §3 の分担)。
 
 use super::*;
+use crate::handler::launcher_carry::CarryInto;
+use crate::view::launcher_bridge::row_of;
 
 /// `run.rs` の最後の方で呼ぶ。press が積んだ意図の回収も含めてここが唯一の出口。
 pub(crate) fn commit(
+    app: &AppData,
     ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
     sessions: LauncherSessions,
@@ -23,7 +26,7 @@ pub(crate) fn commit(
         scene_drag::commit(f, &sd, response);
     }
     if let Some(cd) = sessions.released_cell_drag {
-        commit_cell_drag(f, &cd, response);
+        commit_cell_drag(app, ui, f, &cd, response);
     }
     hovered_cell(f, response);
     double_click(ui, f, response);
@@ -82,6 +85,8 @@ fn double_click(
 // ============================================================
 
 fn commit_cell_drag(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
     cd: &CellDragSession,
     response: &mut ArrangementResponse,
@@ -95,7 +100,12 @@ fn commit_cell_drag(
         return;
     }
     let mode = cd.mode();
-    let intent = match cell_landing(f, cd) {
+    let (x, y) = cd.last_mouse;
+    let over = layout::drop_cell_at(f, x, y).map(|c| c.row);
+    if let Some(to) = over.or_else(|| arrangement_row_at_y(f, y).filter(|_| f.lanes.contains(x, y))) {
+        carry::explain_refusal(app, ui, cd, to);
+    }
+    let intent = match cell_landing(app, f, cd) {
         CellLanding::Cells(moves) => LauncherIntent::MoveCells { moves, mode },
         CellLanding::Arranger(drops) => LauncherIntent::DropCellsToArranger { drops, mode },
         CellLanding::Nowhere => return,
@@ -113,22 +123,23 @@ pub(super) enum CellLanding {
     Nowhere,
 }
 
-pub(super) fn cell_landing(f: &ArrangementFrame<'_>, cd: &CellDragSession) -> CellLanding {
-    let moves = plan_cell_moves(f, cd);
+pub(super) fn cell_landing(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession) -> CellLanding {
+    let moves = plan_cell_moves(app, f, cd);
     if !moves.is_empty() {
         return CellLanding::Cells(moves);
     }
-    let drops = plan_arranger_drops(f, cd);
+    let drops = plan_arranger_drops(app, f, cd);
     if drops.is_empty() { CellLanding::Nowhere } else { CellLanding::Arranger(drops) }
 }
 
 /// アレンジのレーンへ運んでいるセルの **着地先** (行 + スナップ済の開始拍)。
 ///
-/// r.md #123: ゴーストが乗っている拍にそのまま落ちる ([`cell_landing`])。ポインタがレーンの外なら空。種類の違う行と
-/// マスターの行に当たる分は運ばない。
+/// r.md #123: ゴーストが乗っている拍にそのまま落ちる ([`cell_landing`])。ポインタがレーンの外なら空。置けない行 (種類違い /
+/// グループ / マスター) に当たる分は運ばない。
 /// 同じ行のセルは、列の順に前の終わりから続けて並べる (重ねると後のものが前を上書きする)。
 #[must_use]
 fn plan_arranger_drops(
+    app: &AppData,
     f: &ArrangementFrame<'_>,
     cd: &CellDragSession,
 ) -> Vec<CellToClipDrop> {
@@ -152,7 +163,7 @@ fn plan_arranger_drops(
     let mut drops = Vec::with_capacity(cells.len());
     for cell in cells {
         let to = row_index(f, cell.row).and_then(|idx| shift_row(f, idx, base_idx, anchor_idx));
-        let Some(to_row) = to.filter(|&to| carry::same_kind(cell.row, to) && to != ArrangementRowKey::Track(MASTER_TRACK_ID)) else {
+        let Some(to_row) = to.filter(|&to| app.can_carry(row_of(cell.row), row_of(to), CarryInto::Arranger)) else {
             continue;
         };
         let to_start_beat = ends.iter().rev().find(|(row, _)| *row == to_row).map_or(start, |(_, end)| *end);
@@ -175,13 +186,13 @@ pub(super) fn arranger_drop_beat(f: &ArrangementFrame<'_>, x: f32, alt: bool) ->
 }
 
 /// 運んでいるセルを帯の格子で離したときの着地先 ([`carry::plan_moves`])。
-fn plan_cell_moves(f: &ArrangementFrame<'_>, cd: &CellDragSession) -> Vec<LauncherCellMove> {
+fn plan_cell_moves(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession) -> Vec<LauncherCellMove> {
     let (mx, my) = cd.last_mouse;
     let Some(target) = layout::drop_cell_at(f, mx, my) else {
         return Vec::new();
     };
     let rows: Vec<ArrangementRowKey> = f.rows.iter().map(|r| r.key).collect();
-    carry::plan_moves(cd, &rows, (target.row, target.scene_index), |row| layout::row_takes_cells(f, row))
+    carry::plan_moves(app, cd, &rows, (target.row, target.scene_index))
 }
 
 // ============================================================

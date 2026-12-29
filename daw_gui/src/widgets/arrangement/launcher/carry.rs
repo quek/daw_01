@@ -2,13 +2,15 @@
 //! どちらで掴んでも、帯・格子・アレンジのレーンのどこへでも落とせる。面は「ポインタの下の行き先」を解いて、着地を
 //! 描き ([`mark_landed`])、離したフレームに確定する。
 //!
-//! 進める・捨てるのは [`begin_frame`] だけ (面ごとに、描く前に呼ぶ)。どの面にも着地しない所のゴーストとカーソルは
+//! 進める・捨てるのは [`begin_frame`] だけ (面ごとに描く前と、[`end_frame`] が呼ぶ)。どの面にも着地しない所のゴーストとカーソルは
 //! [`end_frame`] (root が、全部の面の後に呼ぶ)。
 
 use daw_ui_core::WidgetId;
 use daw_ui_platform::Modifiers;
 
 use super::*;
+use crate::handler::launcher_carry::{CarryInto, settle};
+use crate::view::launcher_bridge::row_of;
 
 /// 掴んだセル (移動 / 複製 / アレンジへの持ち出し)。
 #[derive(Clone, Debug)]
@@ -31,6 +33,8 @@ pub(crate) struct CellDragSession {
     held: Modifiers,
     /// このフレームに、どれかの面が着地を描いたか。
     landed: bool,
+    /// ポインタが Mixer の上か (Mixer が書く。[`set_over_mixer`])。
+    pub over_mixer: bool,
 }
 
 /// [`CellDragSession::begin`] の、掴んだ面の側の分。
@@ -90,6 +94,8 @@ pub fn begin_frame(app: &AppData, ui: &mut Ui<'_, AppData>) {
 
 /// 全部の面の後に 1 回: 運んでいる間のカーソルと、どの面にも着地しない所のゴースト。
 pub fn end_frame(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    // 掴んだ後にどの面も描かれなくなっても、離しと Esc で終える。
+    begin_frame(app, ui);
     let released = ui.pointer().primary_just_released;
     let Some(d) = slot(ui).as_mut().filter(|_| !released) else {
         return;
@@ -131,7 +137,7 @@ pub(crate) fn grab(project: common::protocol::ProjectKey, ui: &mut Ui<'_, AppDat
     ui.claim_press(g.owner);
     let Grab { owner, pane, primary, cells, size } = g;
     let held = pointer.modifiers;
-    *slot(ui) = Some(CellDragSession { project, owner, pane, primary, cells, size, anchor_mouse: pos, last_mouse: pos, held, landed: false });
+    *slot(ui) = Some(CellDragSession { project, owner, pane, primary, cells, size, anchor_mouse: pos, last_mouse: pos, held, landed: false, over_mixer: pane == LauncherPane::Mixer });
 }
 
 /// いまの掴み (離したフレームも含む。離したかは `primary_just_released`)。
@@ -144,6 +150,13 @@ pub(crate) fn current(ui: &mut Ui<'_, AppData>) -> Option<CellDragSession> {
 pub(crate) fn mark_landed(ui: &mut Ui<'_, AppData>) {
     if let Some(d) = slot(ui) {
         d.landed = true;
+    }
+}
+
+/// ポインタが Mixer の上か。Mixer を描くたびに書く。
+pub(crate) fn set_over_mixer(ui: &mut Ui<'_, AppData>, over: bool) {
+    if let Some(d) = slot(ui) {
+        d.over_mixer = over;
     }
 }
 
@@ -177,22 +190,22 @@ pub(crate) fn grab_set(
     out
 }
 
-/// 格子のセル `target` の上で離したときの着地先。面は `rows` = 自分の行の並びと `takes` = セルを持てる行かだけを渡す。
+/// 格子のセル `target` の上で離したときの着地先。面は `rows` = 自分の行の並びだけを渡す。
 ///
-/// 掴んだセルが指した所へ行き、残りは相対の位置を保つ。1 件ずつ種類 (トラック / レーン) と `takes` を見て、置けない分は
-/// 運ばない (元の所に残る)。掴んだセル自身が置けないなら空。最初のシーンより手前へはみ出すときは、全体をまとめて止める
-/// (1 件ずつ詰めると、別々のセルが同じ所に重なって消える)。
+/// 掴んだセルが指した所へ行き、残りは相対の位置を保つ。置けない分と、残るセルに重なる分は運ばない (元の所に残る。
+/// 判断は `handler::launcher_carry`)。掴んだセル自身が置けないなら空。最初のシーンより手前へはみ出すときは、全体をまとめて
+/// 止める (1 件ずつ詰めると、別々のセルが同じ所に重なって消える)。
 ///
 /// **見た目 (ゴースト) と確定の両方がこの 1 本を通る。**
 #[must_use]
 pub(crate) fn plan_moves(
+    app: &AppData,
     cd: &CellDragSession,
     rows: &[ArrangementRowKey],
     target: (ArrangementRowKey, u32),
-    takes: impl Fn(ArrangementRowKey) -> bool,
 ) -> Vec<LauncherCellMove> {
     let index_of = |row: ArrangementRowKey| rows.iter().position(|r| *r == row);
-    let accepts = |from: ArrangementRowKey, to: ArrangementRowKey| same_kind(from, to) && takes(to);
+    let accepts = |from, to| app.can_carry(row_of(from), row_of(to), CarryInto::Cells);
     let (Some(base), Some(anchor)) = (index_of(target.0), index_of(cd.primary.row)) else {
         return Vec::new();
     };
@@ -204,17 +217,22 @@ pub(crate) fn plan_moves(
     let land = |cell: &LauncherCellKey| {
         let to_row = *rows.get((index_of(cell.row)? + base).checked_sub(anchor)?)?;
         let to_scene_index = u32::try_from(i64::from(cell.scene_index) + shift).ok()?;
-        let stays = to_row == cell.row && to_scene_index == cell.scene_index;
-        (!stays && accepts(cell.row, to_row)).then_some(LauncherCellMove { from: *cell, to_row, to_scene_index })
+        accepts(cell.row, to_row).then_some((to_row, to_scene_index))
     };
-    cd.cells.iter().filter_map(land).collect()
+    let slots: Vec<_> = cd.cells.iter().map(|c| ((c.row, c.scene_index), land(c))).collect();
+    let lands = settle(&slots);
+    let mut moves = Vec::with_capacity(slots.len());
+    for ((from, (_, to)), lands) in cd.cells.iter().zip(slots).zip(lands) {
+        if let Some((to_row, to_scene_index)) = to.filter(|_| lands) {
+            moves.push(LauncherCellMove { from: *from, to_row, to_scene_index });
+        }
+    }
+    moves
 }
 
-/// トラックの行どうし / レーンの行どうしか (種類の違う行には置けない。handler の `row_accepts` と同じ規則)。
-#[must_use]
-pub(super) fn same_kind(a: ArrangementRowKey, b: ArrangementRowKey) -> bool {
-    matches!(
-        (a, b),
-        (ArrangementRowKey::Track(_), ArrangementRowKey::Track(_)) | (ArrangementRowKey::Lane(_), ArrangementRowKey::Lane(_))
-    )
+/// 運んだものを `to` (指した行) で離したのに、値の範囲が分からないレーンのせいで運べない分があれば、理由を知らせる。
+pub(crate) fn explain_refusal(app: &AppData, ui: &mut Ui<'_, AppData>, cd: &CellDragSession, to: ArrangementRowKey) {
+    if cd.cells.iter().any(|c| app.lacks_scale_between(row_of(c.row), row_of(to))) {
+        ui.push_edit(Edit::mutate(AppData::say_unknown_scale));
+    }
 }

@@ -95,7 +95,7 @@ pub(crate) fn dispatch(
             .is_none_or(|b| b.rem_euclid(1.0) < 0.5),
     };
     let song = app.cur.song_doc.song();
-    let cell_drag = sessions.live_cell_drag.as_ref().filter(|cd| cd.moved()).map(|cd| (cd, release::cell_landing(f, cd)));
+    let cell_drag = sessions.live_cell_drag.as_ref().filter(|cd| cd.moved()).map(|cd| (cd, release::cell_landing(app, f, cd)));
     if cell_drag.as_ref().is_some_and(|(_, l)| !matches!(l, CellLanding::Nowhere)) {
         carry::mark_landed(ui);
     }

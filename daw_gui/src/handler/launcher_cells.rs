@@ -37,6 +37,7 @@ use crate::event_launcher::{
     LauncherCellMove, LauncherDropMode, LauncherPane, LauncherRow,
 };
 use super::automation_clips::LaneCarrier;
+use super::launcher_carry::CarryInto;
 use crate::app::AppEvent;
 use crate::state::AppData;
 use crate::widgets::select_modifier::SelectModifier;
@@ -463,17 +464,17 @@ impl AppData {
     /// 列を実体化する。行を跨いだ移動は **切り貼り** (元の行から消して先の行へ
     /// 置く) で、id は落とし先の行で採り直す (id 空間が行ごとなので)。
     pub fn move_launcher_cells(&mut self, moves: &[LauncherCellMove], mode: LauncherDropMode) {
+        let moves = self.settled_moves(moves);
         if moves.is_empty() {
             return;
         }
-        let moves = moves.to_vec();
         let rows = moves.iter().flat_map(|m| [m.from.row(), m.to_row]);
         let mut carrier = self.lane_carrier(rows.filter_map(LauncherRow::lane_key));
         let mut made: Vec<LauncherCellKey> = Vec::new();
         self.edit_song_checked(|song| {
             // **2 パスで処理する。**
             //
-            // 1 パス目で受理できる move を選び、その場で中身を [`CellPayload`] へ
+            // 1 パス目で中身を [`CellPayload`] へ
             // 退避する (`Move` なら元セルを抜き取る)。2 パス目は退避した中身だけを
             // 置くので **`song` のセル置き場を一切読まない**。
             //
@@ -486,25 +487,6 @@ impl AppData {
             // 左送りで再発するので、「置く側が読まない」形にして構造的に潰す。
             let mut pending: Vec<(LauncherCellMove, u32, CellPayload)> = Vec::new();
             for m in &moves {
-                let Some(from_scene) = scene_of(song, m.from) else {
-                    continue; // 元セルが消えている。
-                };
-                // 掴んだ場所へそのまま落とした = 何も起きない。ここで弾かないと
-                // 「id を採り直して置き直す」だけの編集で undo 履歴と `*` が付く。
-                if m.from.row() == m.to_row
-                    && song.scenes.get(m.to_scene_index).map(|s| s.id) == Some(from_scene)
-                {
-                    continue;
-                }
-                // 種別が合わない drop (MIDI セル → オートメーションレーン行) と、
-                // そもそもセルを置けない行への drop は **列を実体化する前**に弾く
-                // (後で弾くと空の列だけが残る)。抜き取りより先に弾くのも必須 —
-                // 置けない先へ運ぼうとして元セルだけ消えると、セルが宙に消える。
-                if !row_accepts(matches!(m.from, LauncherCellKey::Track(_)), m.to_row)
-                    || !row_accepts_cells(song, m.to_row)
-                {
-                    continue;
-                }
                 let Some(mut payload) = clone_cell_payload(song, m.from) else {
                     continue;
                 };
@@ -546,7 +528,6 @@ impl AppData {
             song.normalize_session();
             true
         });
-        self.finish_carrying(&carrier);
         self.set_launcher_cell_selection(&made);
         self.prune_launcher_selection();
     }
@@ -561,7 +542,7 @@ impl AppData {
         if drops.is_empty() {
             return;
         }
-        let drops = drops.to_vec();
+        let drops = self.carriable(drops, CarryInto::Cells, |d| (d.from.row(), d.to_row));
         let follow = self.ui_prefs.automation_follows_clips;
         let rows = drops.iter().flat_map(|d| [d.from.row(), d.to_row]);
         let mut carrier = self.lane_carrier(rows.filter_map(LauncherRow::lane_key));
@@ -578,7 +559,6 @@ impl AppData {
             song.normalize_session();
             true
         });
-        self.finish_carrying(&carrier);
         self.set_launcher_cell_selection(&made);
         self.prune_launcher_selection();
     }
@@ -596,7 +576,7 @@ impl AppData {
         if drops.is_empty() {
             return;
         }
-        let drops = drops.to_vec();
+        let drops = self.carriable(drops, CarryInto::Arranger, |d| (d.from.row(), d.to_row));
         let rows = drops.iter().flat_map(|d| [d.from.row(), d.to_row]);
         let mut carrier = self.lane_carrier(rows.filter_map(LauncherRow::lane_key));
         let mut made: Vec<ClipKey> = Vec::new();
@@ -622,7 +602,6 @@ impl AppData {
             song.normalize_session();
             true
         });
-        self.finish_carrying(&carrier);
         if !made.is_empty() {
             self.set_clip_selection(made);
         }

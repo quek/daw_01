@@ -970,3 +970,78 @@ fn 帯のダブルクリックは格子に当たらない() {
     g.click((strip.0 + 10.0, top + CELL_H * 1.5), Modifiers::default());
     assert_eq!(g.sent(), [(1, false)], "その後は止まる");
 }
+
+/// まとめて運ぶとき、行き先が無くて残るセルの場所には、一緒に運んだ別のセルを置かない (置くと残ったセルが消える)。
+/// 運べる分だけが動き、ゴーストもその分だけ出る。
+#[test]
+fn 残るセルの場所には置かない() {
+    for (modifiers, moved) in [(Modifiers::default(), true), (CTRL, false)] {
+        let mut g = Grid::open();
+        g.app.edit_song(|song| {
+            let bright = song.tracks[1].session_clips[0].clone();
+            song.tracks[3].put_session_clip(common::model::SessionClip { scene_id: 2, ..bright });
+        });
+        let before = cells(&[(2, 0, "Bright"), (3, 1, "Dark"), (4, 1, "Bright")]);
+        assert_eq!(g.cells(), before);
+        g.select_both();
+        g.click(g.at(3, 1, 40.0), CTRL);
+        // 1 列右へ: 右端 (T4) は行き先が無く、T3 はその場所に当たる。動けるのは T2 だけ。
+        g.press(g.at(2, 1, 40.0), Modifiers::default());
+        let to = g.at(3, 1, 40.0);
+        let scene = g.hold(to, modifiers);
+        assert_eq!(g.ghosts(&scene, !moved).len(), 1);
+        g.release(to);
+        let mut want = before;
+        want[0] = (3, 0, "Bright".into());
+        if !moved {
+            want.insert(0, (2, 0, "Bright".into()));
+        }
+        assert_eq!(g.cells(), want);
+    }
+}
+
+/// アレンジのグループの行には置けない (鳴らないクリップになる)。セルは元の所に残る。
+#[test]
+fn グループの行へは運べない() {
+    let mut g = Grid::open();
+    g.app.edit_song(|song| song.track_by_id_mut(2).unwrap().parent_group_id = Some(1));
+    let before = g.cells();
+    g.app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+    let y = g.arranger_y("T1");
+    let pane = g.app.cur.peph.launcher_pane_rect;
+    let to = (pane.x + pane.w + 40.0, y);
+    g.press(g.at(2, 1, 40.0), Modifiers::default());
+    let scene = g.hold(to, Modifiers::default());
+    assert!(matches!(g.ghosts(&scene, false)[..], [r] if r.w < 80.0), "カーソルに付くだけ");
+    g.release(to);
+    assert_eq!(g.cells(), before);
+    assert!(g.app.cur.song_doc.song().tracks.iter().all(|t| t.clips.is_empty()));
+}
+
+/// 運んでいる間にアレンジも Mixer も画面から消えても、離せば (Esc でも) 掴みは終わる。
+#[test]
+fn 面が消えても掴みは終わる() {
+    for esc in [false, true] {
+        let mut g = Grid::open();
+        let panels = &mut g.app.cur.view.look.panels;
+        (panels.arrangement_collapsed, panels.editor_open) = (true, true);
+        g.frame(PointerFrame::default());
+        let strip = strip_tops(&g.frame(PointerFrame::default()))[0];
+        let from = (strip.0 + 80.0 + 40.0, strip.1 - mixer_launcher::head_height(&g.app) + CELL_H * 0.5);
+        g.press(from, Modifiers::default());
+        let to = (from.0 + 30.0, from.1 + 30.0);
+        g.hold(to, Modifiers::default());
+        g.app.cur.view.look.panels.mixer_open = false;
+        let scene = g.hold(to, Modifiers::default());
+        assert_eq!(g.ghosts(&scene, false).len(), 1, "前提: 運んでいる");
+        let scene = if esc {
+            let key = KeyEvent { physical_key: PhysicalKey::Escape, state: ElementState::Pressed, repeat: false, text: None };
+            let pointer = PointerFrame { pos: Some(to), primary_pressed: true, ..PointerFrame::default() };
+            g.input(FrameInput { pointer, keyboard: vec![key], ..FrameInput::default() })
+        } else {
+            g.release(to);
+            g.frame(PointerFrame { pos: Some(to), ..PointerFrame::default() })
+        };
+        assert!(g.ghosts(&scene, false).is_empty(), "Esc: {esc}");
+    }
+}

@@ -281,7 +281,8 @@ pub(super) fn promote_to_os_file_drag(app: &AppData, ui: &mut Ui<'_, AppData>, f
             }
             // セルのクリップも同じ id 空間 (`Track::clip_by_id` がセルも引く)。
             (_, Some(d)) => {
-                if !d.moved() {
+                // Mixer の上にいる間は切り替えない (OS のドラッグの間はホイールが届かず、運びながら格子を送れない)。
+                if !d.moved() || d.over_mixer {
                     return;
                 }
                 d.cells.iter().filter_map(|c| c.clip_key()).collect()

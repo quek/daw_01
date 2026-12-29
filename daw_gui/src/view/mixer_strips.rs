@@ -383,7 +383,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     };
     let whole = ml::GridPlace { grid: scroll_rect, master, ..place };
     ml::mirror_pointer(app, ui, &lview, &cols, place, whole);
-    crate::view::mixer_cell_drag::land(ui, &lview, &cols, place);
+    crate::view::mixer_cell_drag::land(app, ui, &lview, &cols, place, area);
     ml::draw_rings(app, ui, &lview, &cols, place);
     let scene_x = master.x + master.w;
     let scene_col = Rect { x: scene_x, y: area.y, w: area.x + area.w - scene_x, h: launcher_head };
