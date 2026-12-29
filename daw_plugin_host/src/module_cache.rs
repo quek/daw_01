@@ -35,10 +35,8 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::version::clap_version_is_compatible;
 use libloading::{Library, Symbol};
-use vst3::Steinberg::{FUnknown, IPluginFactory, IPluginFactory3, IPluginFactory3Trait};
-use vst3::{ComPtr, ComWrapper};
+use vst3::{ComPtr, Steinberg::IPluginFactory};
 
-use crate::vst3_host::Vst3HostApp;
 use crate::vst3_scan::resolve_vst3_dso;
 
 /// module exit (`ModuleExit`) の形。引数なしで `bool` を返す。
@@ -103,16 +101,14 @@ impl Drop for Vst3Dso {
 
 /// 読み込み済みの VST3 モジュール。
 ///
-/// 畳む順は [`Drop`] が契約: run loop の登録を外す → `factory` → `dso` (module exit → `dlclose`)。後ろの 2 つは SDK の
-/// デストラクタと同じ順。
+/// フィールドは **drop 順が契約**: `factory` (`Option`、Drop で先に落とす) → `dso` (module exit →
+/// `dlclose`)。SDK のデストラクタと同じ順。
 pub struct Vst3Module {
     /// 解決後の DSO 実体のパス (bundle ではない)。cache の鍵と同じ。
     path: PathBuf,
     /// `GetPluginFactory()` の戻り。`Drop` で `dso` より先に release する。
     factory: Option<ComPtr<IPluginFactory>>,
     dso: Option<Vst3Dso>,
-    /// factory に渡した context。参照を数えずに持つプラグインもあるので、`dso` より後まで残す。
-    context: ComWrapper<Vst3HostApp>,
 }
 
 impl Vst3Module {
@@ -120,18 +116,8 @@ impl Vst3Module {
     fn load(dso_path: &Path) -> Result<Self> {
         let dso = Vst3Dso::open(dso_path)?;
         let factory = dso.factory()?;
-        let context = ComWrapper::new(Vst3HostApp::new());
-        // 登録を回す人がいない所 (`--probe-vst3` / `--ara-selftest` / `--load-bench`) では渡さない: 渡すと JUCE は自前の
-        // message thread を止め、メッセージが誰にも配られなくなる。
-        if crate::run_loop::is_entered()
-            && let Some(factory) = factory.cast::<IPluginFactory3>()
-        {
-            let context = context.to_com_ptr::<FUnknown>().context("host context has no FUnknown")?;
-            // SAFETY: どちらも生きている。戻り値は見ない (SDK の `PluginFactory::setHostContext` と同じ。使わないだけ)。
-            unsafe { factory.setHostContext(context.as_ptr()) };
-        }
         tracing::info!(path = %dso_path.display(), "VST3 module loaded (module entry + factory)");
-        Ok(Self { path: dso_path.to_path_buf(), factory: Some(factory), dso: Some(dso), context })
+        Ok(Self { path: dso_path.to_path_buf(), factory: Some(factory), dso: Some(dso) })
     }
 
     /// このモジュールの唯一の factory。全インスタンスがこれを共有する。
@@ -143,17 +129,10 @@ impl Vst3Module {
     pub fn path(&self) -> &Path {
         &self.path
     }
-
-    /// [`Self::context`] から取った run loop への登録の持ち主。
-    pub fn run_loop_owner(&self) -> crate::run_loop::Owner {
-        self.context.run_loop_owner()
-    }
 }
 
 impl Drop for Vst3Module {
     fn drop(&mut self) {
-        // 解除し忘れた登録を、コードが消える前に外す (handler の release は DSO の中を呼ぶ)。
-        crate::run_loop::purge(self.run_loop_owner());
         // SDK のデストラクタの順: factory を release してから module exit、最後に unload。
         self.factory = None;
         if self.dso.take().is_some() {

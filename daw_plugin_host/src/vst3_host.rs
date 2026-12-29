@@ -5,8 +5,8 @@
 
 //! Host-side VST3 COM objects exposed to plugins.
 //!
-//! - `Vst3HostApp` — the context (`IHostApplication` + `Linux::IRunLoop`) handed to `IPluginFactory3::setHostContext`
-//!   and to `IComponent::initialize` / `IEditController::initialize`.
+//! - `Vst3HostApp` — the context (`IHostApplication` + `Linux::IRunLoop`) handed to `IComponent::initialize`
+//!   / `IEditController::initialize`.
 //! - `Vst3ComponentHandler` — receives `beginEdit` / `performEdit` / `endEdit`
 //!   / `restartComponent` from the controller. MVP: log-and-return-OK.
 //! - `Vst3PlugFrame` — receives `resizeView` from the editor's `IPlugView`
@@ -36,14 +36,14 @@ use crate::vst3_controller_feed::ControllerFeed;
 
 // --- IHostApplication ------------------------------------------------------
 
-/// ホストの context。モジュールに 1 つ (`IPluginFactory3::setHostContext`) と、instance に 1 つ (`initialize`) 作る。
+/// ホストの context (`initialize` に渡す。instance に 1 つ)。
 ///
 /// Linux には共通の event loop が無いので、エディタを閉じている間に main thread で動くには、プラグインはここから
-/// `Linux::IRunLoop` を取る (`IPlugFrame` の run loop はエディタを開いている間だけ)。規格の口は factory の方 (VST3 SDK 3.7.9
-/// から。Steinberg の "Provide a RunLoop on Linux") で、JUCE はそちらを、Renoise Redux は `initialize` の方を見る。
-/// モジュールの方の登録はモジュールを畳むまで残る: 解除せずに消えた instance へも、同じ DSO がある間は配られる
-/// (SDK の見本のホストと同じ。解除はプラグインの責任)。
-/// 無いと、Redux は閉じている間に遅れの変更 (`kLatencyChanged`) を知らせてこなかった (2026-12-29、1.4.5)。
+/// `Linux::IRunLoop` を取る (`IPlugFrame` の run loop はエディタを開いている間だけ)。無いと、Renoise Redux は閉じている間に
+/// 遅れの変更 (`kLatencyChanged`) を知らせてこなかった (2026-12-29、1.4.5)。
+///
+/// 規格のもう 1 つの口 `IPluginFactory3::setHostContext` (VST3 SDK 3.7.9 から) には渡していない: JUCE はそれを受けると自前の
+/// message thread を止めて全 instance の仕事を plugin-main に載せるので、1 本の固まりや重い処理がほかへ及ぶ。
 pub struct Vst3HostApp {
     /// この番地が登録の持ち主の印になる ([`Self::run_loop_owner`]) ので、大きさ 0 にしない。
     _address: u8,

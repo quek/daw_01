@@ -109,11 +109,6 @@ impl Entered {
     }
 }
 
-/// このスレッドが登録を回しているか ([`enter`] の間)。
-pub fn is_entered() -> bool {
-    with(|_| ()).is_some()
-}
-
 fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> Option<R> {
     REGISTRY.with(|r| r.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }

@@ -1450,11 +1450,10 @@ impl LoadedPlugin for Vst3Plugin {
         supported
     }
 
-    /// モジュールの context の登録は同じ DSO の別の instance と共有だが、固まったスレッドと同じロックを使いうるので一緒に捨てる。
+    /// `IPlugFrame` の登録は捨てない: JUCE は同じ DSO の全 instance の fd を 1 つの run loop にまとめて載せるので、
+    /// 生き残った instance まで止まる。
     fn abandon(&mut self) {
-        for owner in [self._host_app.run_loop_owner(), self.plug_frame.run_loop_owner(), self._module.run_loop_owner()] {
-            crate::run_loop::abandon(owner);
-        }
+        crate::run_loop::abandon(self._host_app.run_loop_owner());
     }
 
     /// エディタが開いている間、発音側の値を画面へ返す。
