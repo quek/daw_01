@@ -965,6 +965,7 @@ impl ProjectState {
                 next_audio_take_id: 1,
                 audio_rec_region: None,
                 deferred_audio_takes: Vec::new(),
+                rows_to_return: Vec::new(),
                 unwritten_takes: Vec::new(),
             },
             // r.md #87: ランチャーの一時状態 (フォーカス / hover / MIDI bind)。

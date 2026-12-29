@@ -49,6 +49,8 @@ pub struct ParamRecording {
     moved: bool,
     /// 絵のパラメータなら、値を読むクリップ。録っている間に別の絵を選んでも、掴んだ絵の値を書く。
     picture: Option<u32>,
+    /// 書いているレーンの行を、もうアレンジへ返したか (録っている間に撃ったセルは、人の操作なのでそのまま)。
+    returned: bool,
     pass: Option<RecordingPass>,
 }
 
@@ -214,6 +216,7 @@ impl AppData {
                 rest: lane.map(|l| l.default_value).or(value),
                 moved: false,
                 picture,
+                returned: false,
                 pass: None,
             };
             self.cur.recording.param_recordings.insert(key, start);
@@ -402,7 +405,7 @@ impl AppData {
             return Some(last);
         }
         self.write_played(key, &mut last, &spans, value);
-        here.pass = last.pass;
+        (here.pass, here.returned) = (last.pass, last.returned);
         Some(here)
     }
 
@@ -420,6 +423,14 @@ impl AppData {
                 self.write_recorded_line(key, rest, from, to, &mut last.pass);
             }
             from_value = value;
+        }
+        if !last.returned
+            && last.pass.is_some()
+            && let Some((track, Some(lane))) = self.recording_lane(key)
+        {
+            let lane = AutomationLaneKey { track, lane: lane.id };
+            self.return_recorded_lane(lane);
+            last.returned = true;
         }
     }
 
@@ -680,6 +691,34 @@ mod tests {
 
     fn lane(app: &AppData) -> &AutomationLane {
         app.cur.song_doc.song().tracks[0].automation_lanes.iter().find(|l| l.target == volume()).expect("レーン")
+    }
+
+    /// ランチャーが握ったレーンへ録ると、書き始めにアレンジへ返る (掴んだだけでは返らない)。録っている間に人が変えた分は戻さない。
+    #[test]
+    fn 録り始めたレーンはアレンジへ返る() {
+        use common::model::RowPlayback;
+        let mut app = holding_the_fader(RecordingMode::Touch);
+        let track = app.cur.song_doc.song().tracks[0].id;
+        let launch = |app: &mut AppData, launcher| {
+            app.edit_song(|song| {
+                let lanes = &mut song.tracks[0].automation_lanes;
+                if lanes.iter().all(|l| l.target != volume()) {
+                    song.push_lane(track, AutomationLane::new(volume(), at_height(0.5))).unwrap();
+                }
+                let lane = song.tracks[0].automation_lanes.iter_mut().find(|l| l.target == volume()).unwrap();
+                lane.launcher = launcher;
+            });
+        };
+        launch(&mut app, RowPlayback::LauncherStopped);
+        app.record_automation_tick(0.5);
+        app.record_automation_tick(1.0);
+        assert_eq!(lane(&app).launcher, RowPlayback::LauncherStopped, "まだ動かしていない");
+        play(&mut app, (1.0, 2.0), |b| 0.5 + (b - 1.0) * 0.3);
+        assert_eq!(lane(&app).launcher, RowPlayback::Arranger);
+        launch(&mut app, RowPlayback::LauncherStopped);
+        app.recordings_follow_seek(0.0);
+        play(&mut app, (0.0, 1.0), |b| 0.8 - b * 0.3);
+        assert_eq!(lane(&app).launcher, RowPlayback::LauncherStopped, "録っている間に人が変えた");
     }
 
     /// 録った線の `beat` での高さ。

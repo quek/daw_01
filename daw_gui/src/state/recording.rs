@@ -127,6 +127,8 @@ pub struct RecordingState {
     /// r.md #130: 値は移調込みで **送った鍵盤**。消音はこれを止める (弾いた pitch から移調し直すと、
     /// 押している間に移調が変わったとき別の鍵盤を止めにいく)。範囲外で送らなかった音は載せない。
     pub monitor_notes: std::collections::HashMap<(u32, u8), u8>,
+    /// カウントインが明けて録音が始まったら、アレンジへ返す行 (`AppData::return_rows_on_record`)。session-only。
+    pub rows_to_return: Vec<crate::event_launcher::LauncherRow>,
     /// Phase 7 B4 Step C (2026-05-13): count-in 開始前の metronome_enabled
     /// 状態 snapshot。 count-in 中だけ強制 ON にし、録音セッションのクローズで
     /// 元の値へ戻す (= user の「click off」 設定を尊重しつつ count-in 中は

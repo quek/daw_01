@@ -300,7 +300,9 @@ pub enum LauncherAudioCommand {
     /// `immediate` = 量子化を待たず今すぐ (r.md #126 の Alt+click)。
     StopRow { row: LauncherRow, immediate: bool },
     StopAllRows { immediate: bool },
-    SwitchRowToArranger { row: LauncherRow },
+    SwitchRowToArranger { row: LauncherRow, when: common::protocol::ArrangerReturn },
+    /// カウントインの間に、録音の開始で返すはずの行のセルを撃った: 返すのをやめる。
+    CancelReturnOnRecord { row: LauncherRow },
     SwitchAllToArranger,
 }
 

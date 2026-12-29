@@ -35,8 +35,11 @@ pub fn request(cmd: &AudioCommand) -> Option<LaunchRequest> {
             LaunchRequest::StopRow { key: RowKey::lane(track_id, lane_id), immediate }
         }
         AudioCommand::StopAllRows { immediate, .. } => LaunchRequest::StopAll { immediate },
-        AudioCommand::SwitchRowToArranger { track_id, lane_id, .. } => {
-            LaunchRequest::RowToArranger { key: RowKey::lane(track_id, lane_id) }
+        AudioCommand::SwitchRowToArranger { track_id, lane_id, when, .. } => {
+            LaunchRequest::RowToArranger { key: RowKey::lane(track_id, lane_id), when }
+        }
+        AudioCommand::CancelReturnOnRecord { track_id, lane_id, .. } => {
+            LaunchRequest::CancelReturnOnRecord { key: RowKey::lane(track_id, lane_id) }
         }
         AudioCommand::SwitchAllToArranger { .. } => LaunchRequest::AllToArranger,
         _ => return None,

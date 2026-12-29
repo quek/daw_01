@@ -18,7 +18,8 @@
 //! `edit_song_checked` を使うのは「同じセルをもう一度撃った」ときに **空の
 //! undo step を積まない**ため (押すたびに履歴が伸びると undo が使い物にならない)。
 
-use common::model::{ClipKey, LaunchQuantize, RowPlayback, MASTER_TRACK_ID};
+use common::model::{AutomationLaneKey, ClipKey, LaunchQuantize, RowPlayback, MASTER_TRACK_ID};
+use common::protocol::ArrangerReturn;
 
 use crate::event_launcher::{
     LauncherAudioCommand, LauncherCellKey, LauncherEvent, LauncherRow,
@@ -227,9 +228,13 @@ impl AppData {
                 A::StopRow { project: self.pk(), track_id, lane_id, immediate }
             }
             LauncherAudioCommand::StopAllRows { immediate } => A::StopAllRows { project: self.pk(), immediate },
-            LauncherAudioCommand::SwitchRowToArranger { row } => {
+            LauncherAudioCommand::SwitchRowToArranger { row, when } => {
                 let (track_id, lane_id) = Self::launcher_row_ids(row);
-                A::SwitchRowToArranger { project: self.pk(), track_id, lane_id }
+                A::SwitchRowToArranger { project: self.pk(), track_id, lane_id, when }
+            }
+            LauncherAudioCommand::CancelReturnOnRecord { row } => {
+                let (track_id, lane_id) = Self::launcher_row_ids(row);
+                A::CancelReturnOnRecord { project: self.pk(), track_id, lane_id }
             }
             LauncherAudioCommand::SwitchAllToArranger => A::SwitchAllToArranger { project: self.pk() },
         };
@@ -351,6 +356,12 @@ impl AppData {
     /// 行の主導権を書く。再生状態なので undo にも `*` にも入れない
     /// (`edit_playback`、計画書 §1.3)。戻り値 = 実際に書き換わったか。
     fn set_row_playback(&mut self, row: LauncherRow, next: RowPlayback) -> bool {
+        // 録音の開始を待つ間に撃ったセルは、自動で返すのより優先する。
+        let waiting = &mut self.cur.recording.rows_to_return;
+        if matches!(next, RowPlayback::Launcher { .. }) && let Some(i) = waiting.iter().position(|r| *r == row) {
+            waiting.remove(i);
+            self.send_launcher_audio(LauncherAudioCommand::CancelReturnOnRecord { row });
+        }
         self.edit_playback(|song| match row {
             LauncherRow::Track(id) => song.track_by_id_mut(id).is_some_and(|t| {
                 let changed = t.launcher != next;
@@ -715,9 +726,36 @@ impl AppData {
         let mut switches = Vec::new();
         for row in self.rows_driven_by(row) {
             self.set_row_playback(row, RowPlayback::Arranger);
-            switches.push(LauncherAudioCommand::SwitchRowToArranger { row });
+            switches.push(LauncherAudioCommand::SwitchRowToArranger { row, when: ArrangerReturn::Quantized });
         }
         self.send_launches(false, switches);
+    }
+
+    /// アレンジへ録る行 `rows` を、録音の開始でアレンジへ返す (録ったクリップが、止めた後の再生で鳴るように)。
+    /// 頼んだ行だけで、グループの子孫へは広げない。`counts_in` ならカウントイン明けに engine が返し、`Song` は録音が
+    /// 始まったのを見てから書く ([`Self::settle_returned_rows`])。
+    pub(crate) fn return_rows_on_record(&mut self, rows: Vec<LauncherRow>, counts_in: bool) {
+        let switches =
+            rows.iter().map(|&row| LauncherAudioCommand::SwitchRowToArranger { row, when: ArrangerReturn::OnRecord });
+        self.send_launches(false, switches.collect());
+        self.cur.recording.rows_to_return = rows;
+        if !counts_in {
+            self.settle_returned_rows();
+        }
+    }
+
+    /// 録音が始まった: engine が返した行を `Song` にも書く。
+    pub(crate) fn settle_returned_rows(&mut self) {
+        for row in std::mem::take(&mut self.cur.recording.rows_to_return) {
+            self.set_row_playback(row, RowPlayback::Arranger);
+        }
+    }
+
+    /// オートメーションをアレンジのレーンへ録り始めた: その行を今すぐアレンジへ返す。
+    pub(crate) fn return_recorded_lane(&mut self, lane: AutomationLaneKey) {
+        let row = LauncherRow::Lane(lane);
+        self.set_row_playback(row, RowPlayback::Arranger);
+        self.send_launcher_audio(LauncherAudioCommand::SwitchRowToArranger { row, when: ArrangerReturn::Now });
     }
 
     /// 全行をアレンジ主導へ戻す (帯の返す列の上端)。

@@ -418,6 +418,10 @@ impl ProjectRt {
             }
             (true, PlaybackCommand::Stop) => {
                 self.playing = false;
+                if shared.preroll_remaining_samples.load(Ordering::Acquire) > 0 {
+                    // count-in で止めた: 先に計画した録音の頭で行を返していても、録音は始まっていない。`Song` へ戻す。
+                    self.launcher.arm_reseed();
+                }
                 self.pipe.priming = 0;
                 // count-in は「再生中」の一形態なので、止めたら一緒に捨てる。
                 shared.preroll_remaining_samples.store(0, Ordering::Release);
@@ -724,8 +728,8 @@ impl ProjectRt {
             let elapsed = self.shared.preroll_total_samples.load(Ordering::Acquire).saturating_sub(preroll);
             let left = preroll.saturating_sub(n as u64);
             self.shared.preroll_remaining_samples.store(left, Ordering::Release);
-            // count-in 中のローンチ操作は溜めない。
-            self.launcher.clear_requests();
+            // count-in 中のローンチ操作は溜めない (録音の開始で返す行だけは預かる)。
+            self.launcher.hold_through_count_in();
             let (beat, bpm) = (self.playhead_beats, song.map_or(120.0, |s| s.bpm).max(1.0));
             let s = &mut self.pipe.slots[slot_index(seq)];
             (s.click, s.click_at, s.preroll, s.bpm) = (true, elapsed, preroll, bpm);
@@ -798,6 +802,9 @@ impl ProjectRt {
         // r.md #87: 行ごとの時間軸。r.md #161: フォローアクションの on/off は「聴き方」(Song の外)。
         let span = crate::launcher::runtime::BufferSpan::new(self.playhead_beats, bpm, sample_rate, n as u32);
         self.launcher.set_follow_enabled(self.shared.follow_actions_enabled.load(Ordering::Acquire));
+        if !(playing && self.shared.recording_requested.load(Ordering::Acquire)) {
+            self.launcher.drop_returns_on_record();
+        }
         self.launcher.update(song, &self.song_index, span, song.global_launch_quantize, self.was_playing);
         self.was_playing = playing;
         self.pipe.slots[i].index = Some(Arc::clone(&self.song_index));

@@ -100,20 +100,25 @@ impl AppData {
             let samples = self.beat_to_engine_samples(start);
             self.send_audio(AudioCommand::SeekTo { project: self.pk(), samples });
         }
+        let play = match from {
+            PlayFrom::Continue => AudioCommand::PlayContinue { project: self.pk() },
+            PlayFrom::Home => AudioCommand::Play { project: self.pk() },
+        };
         if let Some(preroll_samples) = record {
             // 録音の開始は Play より先に届ける必要がある (engine は届いた順に
             // 消費するので、逆順だと 1 バッファぶん曲が進んでから count-in / 録音に
             // 入る)。 count-in 無し (`0`) でも必ず送る — engine はこれで
             // 「録音中」を知り、曲末 auto-stop の抑止と `recording_live` の
             // publish を始める。オーディオ入力の録音の書き先も一緒に渡す (r.md #156)。
-            self.send_start_recording(preroll_samples);
+            self.send_atomic(|app| {
+                app.send_start_recording(preroll_samples);
+                app.send_audio(play);
+            });
+        } else {
+            // r.md #118: 停止位置からの再開はセッションのセルも頭出しせず続きから鳴らす
+            // (engine は `PlayContinue` で launcher の再シードを飛ばす)。
+            self.send_audio(play);
         }
-        // r.md #118: 停止位置からの再開はセッションのセルも頭出しせず続きから鳴らす
-        // (engine は `PlayContinue` で launcher の再シードを飛ばす)。
-        self.send_audio(match from {
-            PlayFrom::Continue => AudioCommand::PlayContinue { project: self.pk() },
-            PlayFrom::Home => AudioCommand::Play { project: self.pk() },
-        });
         // r.md #50: 走り出すたびに積算ラウドネス一式をリセットする
         // (Cubase の "Reset on Start" 相当)。曲を頭から通せば「この曲の
         // ラウドネス」がそのまま出る、という grill-me の決定。

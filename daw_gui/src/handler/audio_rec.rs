@@ -25,6 +25,7 @@ use common::model::{AudioSourceId, AudioSourcePath, InputRules, MonitorMode, Rec
 use common::protocol::AudioCommand;
 
 use crate::event_audio_rec::AudioRecEvent;
+use crate::event_launcher::LauncherRow;
 use crate::media_dest::{MediaDest, MediaPool};
 use crate::state::*;
 
@@ -219,9 +220,13 @@ impl AppData {
     /// 録音の開始を engine へ送る。録音待機でオーディオ入力のトラックがあれば、**先に** その書き先を渡す
     /// (`StartAudioTakes` → `StartRecording` の順。engine は届いた順に消費する)。
     /// **`StartRecording` を送るのはここだけ** (パンチイン / 停止からの録音 / 読み込み待ち明けの録音)。
+    /// 録るトラックは、録音の開始でアレンジへ返す。止まった所から始めるなら、続く `Play` と同じ `send_atomic` の中で呼ぶ
+    /// (engine は、再生していない間に届いた「返す」を捨てる)。
     pub(crate) fn send_start_recording(&mut self, preroll_samples: u64) {
-        self.request_audio_takes();
+        let mut tracks = self.midi_armed_track_ids();
+        tracks.extend(self.request_audio_takes());
         self.send_audio(AudioCommand::StartRecording { project: self.pk(), preroll_samples });
+        self.return_rows_on_record(tracks.into_iter().map(LauncherRow::Track).collect(), preroll_samples > 0);
     }
 
     /// 録音待機でオーディオ入力のトラックごとに WAV の書き先を決め、engine に録音を頼む。
@@ -229,7 +234,8 @@ impl AppData {
     /// 録るのは、音声入力がそのトラックで **効く** ものだけ (`common::model::InputRules::effective_input`。インスペクタの
     /// 入力の帯・engine のモニターと同じ規則): 画像を置いた / グループのバスやリターンになったトラックは、音声入力を
     /// 保存したまま待機していても録らない (無音のクリップを作らない)。外したトラックは status に名前を出す。
-    fn request_audio_takes(&mut self) {
+    /// 戻り値 = 実際に録るトラック。
+    fn request_audio_takes(&mut self) -> Vec<u32> {
         let song = self.cur.song_doc.song();
         let rules = InputRules::new(song);
         let mut wanted: Vec<(u32, String, TrackInput)> = Vec::new();
@@ -266,14 +272,15 @@ impl AppData {
             self.ui_ephemeral.status_message = skipped.join(" ・ ");
         }
         if takes.is_empty() {
-            return;
+            return Vec::new();
         }
+        let track_ids: Vec<u32> = tracks.iter().map(|t| t.track_id).collect();
         let rec = &mut self.cur.recording;
         let take_id = rec.next_audio_take_id;
         rec.next_audio_take_id = take_id.wrapping_add(1);
         rec.audio_rec_region = Some(LiveTakeRegion {
             take_id,
-            track_ids: tracks.iter().map(|t| t.track_id).collect(),
+            track_ids: track_ids.clone(),
             span: None,
             peaks: Vec::new(),
         });
@@ -285,6 +292,7 @@ impl AppData {
             wait_until: None,
         });
         self.send_audio(AudioCommand::StartAudioTakes { project: self.pk(), request: AudioTakeRequest { take_id, takes } });
+        track_ids
     }
 
     /// 書き出し / 焼き込みの間預かっていた結果を、終わっていればクリップにする。

@@ -460,6 +460,17 @@ impl WorkerPoolSpec {
     }
 }
 
+/// 行の主導権をアレンジへ返す拍 ([`AudioCommand::SwitchRowToArranger`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::Decode)]
+pub enum ArrangerReturn {
+    /// 次のグローバル量子化の境界 (停止中はその場)。
+    Quantized,
+    /// 量子化を待たず今すぐ。
+    Now,
+    /// アレンジへの録音が始まる所で、量子化を待たず。カウントインの間は預かり、録音が始まらなければ捨てる。
+    OnRecord,
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub enum AudioCommand {
@@ -824,7 +835,9 @@ pub enum AudioCommand {
     StopAllRows { project: ProjectKey, immediate: bool },
     /// r.md #87: 1 行の主導権をアレンジへ返す
     /// ([`RowPlayback::Arranger`](crate::model::RowPlayback))。
-    SwitchRowToArranger { project: ProjectKey, track_id: u32, lane_id: u32 },
+    SwitchRowToArranger { project: ProjectKey, track_id: u32, lane_id: u32, when: ArrangerReturn },
+    /// [`ArrangerReturn::OnRecord`] で頼んだ行を、録音が始まる前に取り消す (カウントインの間に、その行のセルを撃った)。
+    CancelReturnOnRecord { project: ProjectKey, track_id: u32, lane_id: u32 },
     /// r.md #87: 全行の主導権をアレンジへ返す。
     SwitchAllToArranger { project: ProjectKey },
     /// r.md #161: クリップと列のフォローアクションを全体で効かせるか (Live の Enable Follow Actions Globally)。
@@ -931,6 +944,7 @@ impl AudioCommand {
             | StopRow { project, .. }
             | StopAllRows { project, .. }
             | SwitchRowToArranger { project, .. }
+            | CancelReturnOnRecord { project, .. }
             | SwitchAllToArranger { project }
             | SetFollowActionsEnabled { project, .. }
             | PreviewSequence { project, .. }

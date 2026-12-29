@@ -28,6 +28,9 @@ impl AppData {
         self.with_project(project, |app| {
             app.cur.transport.preroll_remaining = preroll;
             app.cur.recording.live = recording_live;
+            if recording_live {
+                app.settle_returned_rows();
+            }
             let stopped = app.cur.transport.is_playing && !playing;
             app.cur.transport.is_playing = playing;
             app.on_tick(samples, beat, stopped);

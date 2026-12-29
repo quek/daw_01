@@ -9,6 +9,7 @@
 //! RT 規約: すべて事前確保。`update` の中で確保・ロック・I/O・`format!` を行わない。
 
 use common::model::{FollowAction, FollowActionKind, LaunchMode, LaunchQuantize, RowPlayback, Song};
+use common::protocol::ArrangerReturn;
 use common::song_index::SongIndex;
 
 use super::follow::{self, FollowOutcome};
@@ -82,8 +83,16 @@ pub enum LaunchRequest {
     StopRow { key: RowKey, immediate: bool },
     StopAll { immediate: bool },
     /// 1 行の主導権をアレンジへ返す。
-    RowToArranger { key: RowKey },
+    RowToArranger { key: RowKey, when: ArrangerReturn },
+    /// 預かっている [`ArrangerReturn::OnRecord`] を 1 行ぶん取り消す ([`LauncherRuntime::push_request`] がその場で効かせる)。
+    CancelReturnOnRecord { key: RowKey },
     AllToArranger,
+}
+
+impl LaunchRequest {
+    fn returns_on_record(&self) -> bool {
+        matches!(self, Self::RowToArranger { when: ArrangerReturn::OnRecord, .. })
+    }
 }
 
 /// 予約の中身。行ごとに高々 1 件で、新しい発火が前の予約を置き換える。
@@ -338,6 +347,11 @@ impl LauncherRuntime {
 
     /// GUI からの操作を積む。RT から呼ばれる (`pump_commands`) ので、溢れたら捨てる。
     pub fn push_request(&mut self, req: LaunchRequest) {
+        if let LaunchRequest::CancelReturnOnRecord { key } = req {
+            let returns = LaunchRequest::RowToArranger { key, when: ArrangerReturn::OnRecord };
+            self.inbox.retain(|r| *r != returns);
+            return;
+        }
         if self.inbox.len() < self.inbox.capacity() {
             self.inbox.push(req);
         }
@@ -375,6 +389,16 @@ impl LauncherRuntime {
     /// 全部同時に発火し、`INBOX_CAP` を超えた分は無言で消える。
     pub fn clear_requests(&mut self) {
         self.inbox.clear();
+    }
+
+    /// count-in のブロック (`update` を呼ばない): 録音の開始で返す行だけを預かり、ほかは [`Self::clear_requests`] と同じく捨てる。
+    pub fn hold_through_count_in(&mut self) {
+        self.inbox.retain(LaunchRequest::returns_on_record);
+    }
+
+    /// 録音の開始で返す行を捨てる (始まる前に録音をやめた)。
+    pub fn drop_returns_on_record(&mut self) {
+        self.inbox.retain(|r| !r.returns_on_record());
     }
 
     /// **音を出す行 (トラックの行) を即座に無音へ落とし、予定を全部捨てる。**
@@ -762,9 +786,15 @@ impl LauncherRuntime {
                 let at = if immediate { now_at } else { release_at };
                 self.queue_all(QueueTarget::Stop, at);
             }
-            LaunchRequest::RowToArranger { key } => {
-                self.queue(song.index, key, QueueTarget::Arranger, release_at, false);
+            LaunchRequest::RowToArranger { key, when } => {
+                let at = match when {
+                    ArrangerReturn::Quantized => release_at,
+                    ArrangerReturn::Now | ArrangerReturn::OnRecord => now_at,
+                };
+                self.queue(song.index, key, QueueTarget::Arranger, at, false);
             }
+            // `push_request` で済んでいて、ここには来ない。
+            LaunchRequest::CancelReturnOnRecord { .. } => {}
             LaunchRequest::AllToArranger => self.queue_all(QueueTarget::Arranger, release_at),
         }
     }
@@ -2551,7 +2581,7 @@ mod tests {
     fn 停止中のアレンジ復帰と停止はその場で効く() {
         let song = two_rows();
         let reqs = [
-            (LaunchRequest::RowToArranger { key: RowKey::track(1) }, RowPhase::Arranger),
+            (LaunchRequest::RowToArranger { key: RowKey::track(1), when: ArrangerReturn::Quantized }, RowPhase::Arranger),
             (LaunchRequest::AllToArranger, RowPhase::Arranger),
             (LaunchRequest::StopRow { key: RowKey::track(1), immediate: false }, RowPhase::Silent),
             (LaunchRequest::StopAll { immediate: false }, RowPhase::Silent),
