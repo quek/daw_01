@@ -19,7 +19,18 @@ impl AppData {
     /// audio_editor で event を選択中ならその event、 さもなくば窓に見えている片
     /// (ひと続きは 1 つの take として逆にする、`handler::clip_window`)。 聞こえる立ち上がりが変わるので、切れ目のある音は
     /// 探し直す。
+    ///
+    /// 端を縮めたクリップでは、先に窓の端で切って、見えている所だけを裏返す (隠した所の音が見えている所へ来ない)。
     pub(crate) fn set_clip_audio_event_reversed(&mut self, targets: &[ClipKey], reversed: bool) {
+        let turns = |&key: &ClipKey| {
+            let (content, events) = self.audio_edit_targets(key)?;
+            let all = self.cur.song_doc.song().clip_contents.get(&content)?.audio_events()?;
+            Some(events.iter().any(|&i| all[i].reversed != reversed))
+        };
+        let turned: Vec<ClipKey> = targets.iter().copied().filter(|key| turns(key) == Some(true)).collect();
+        if self.edit_song_checked(|song| song.cut_audio_at_windows(&turned)) {
+            self.narrow_audio_event_selection();
+        }
         if self.mutate_audio_event_mapping(targets, |e| e.reversed != reversed, |e| e.reversed = reversed) {
             for &target in targets {
                 self.detect_onsets_for_clip(target, |e| !e.onsets.is_empty());

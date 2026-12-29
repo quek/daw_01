@@ -55,6 +55,7 @@ mod reconcile_slot_diff;
 mod record_transport;
 mod render_wait;
 mod rescue;
+mod reverse_trimmed;
 mod select_all_tiers;
 mod shutdown_sequence;
 mod song_refs;

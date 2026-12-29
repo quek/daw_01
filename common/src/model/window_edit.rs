@@ -342,7 +342,7 @@ impl Song {
         Crossfade { applied: true, changed: true }
     }
 
-    /// 中身 `content_id` を窓 `window` で見るクリップの右端に、fade が付いた: テンポで止まっていたなら、そこを新しい右端に
+    /// 中身 `content_id` を窓 `window` で見るクリップの右端に、fade か切れ目が付いた: テンポで止まっていたなら、そこを新しい右端に
     /// する ([`Clip::tempo_stop`])。
     fn forget_tempo_stop(&mut self, content_id: super::ContentId, window: (f64, f64)) {
         for clip in self.tracks.iter_mut().flat_map(super::Track::all_clips_mut) {
@@ -403,6 +403,23 @@ impl Song {
         audio.events.iter().filter(|e| shown_in(*e, window)).any(|e| {
             if at_end { at_or_after(e.end(), edge) } else { at_or_after(edge, e.start()) }
         })
+    }
+
+    /// クリップ `keys` の窓の両端を跨ぐ audio の片を、端で切る (切れ目を入れるだけで、どのクリップの音も変わらない)。 切ったら
+    /// `true`。 逆再生のように片の全体を並べ替える編集を、見えている所だけに掛けるための前準備。
+    pub fn cut_audio_at_windows(&mut self, keys: &[ClipKey]) -> bool {
+        let mut cut = false;
+        for &key in keys {
+            cut |= self.cut_at_window_edge(key, false);
+            if self.cut_at_window_edge(key, true) {
+                cut = true;
+                // テンポで止まっていた右端を、いまの所に決める (隠れた分は、この後の編集が掛からない別の片になる)。
+                if let Some((content_id, window)) = self.clip_by_key(key).map(|c| (c.content_id, c.content_window())) {
+                    self.forget_tempo_stop(content_id, window);
+                }
+            }
+        }
+        cut
     }
 
     /// クリップ `key` の窓の端 (`at_end` = 末尾、`false` = 先頭) を跨ぐ audio の片を端で切る。 切ったら `true`。
