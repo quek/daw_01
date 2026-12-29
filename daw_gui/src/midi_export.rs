@@ -247,7 +247,6 @@ mod tests {
             duration_beats: dur,
             pitch,
             velocity: vel,
-            lyric: None,
             muted: false,
             probability: 100,
         }

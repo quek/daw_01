@@ -14,9 +14,8 @@
 
 use std::ops::Range;
 
-use crate::model::Note;
 use crate::plugin_metadata::NoteMetadata;
-use crate::voicevox::{self, NotePlacement, SingQuery};
+use crate::voicevox::{self, NotePlacement, SingQuery, SungNote};
 use crate::voicevox_frame_query::PhraseCut;
 
 /// 塊 (= 1 クエリ) の既定の長さ (秒)。短いほど、塊ごとの音量のばらつきが大きい (0.27.0 で 60 秒 0.72 dB / 30 秒
@@ -59,7 +58,7 @@ pub struct Phrase {
     /// 落ちる note を残すと [`crate::voicevox::carry_vowel_after`] が
     /// query に載らない note の母音まで数えてしまい、`emit_sing_query` 側の
     /// 持ち越し母音の連鎖とずれる (= キャッシュキーの楽譜と実際に歌われた歌詞が食い違う)。
-    pub notes: Vec<Note>,
+    pub notes: Vec<SungNote>,
     /// `notes` と同じ index の安定 note_id (`plugin_metadata::sing_note_id`)。歌い継いだ note
     /// ([`take_breaths`]) は、どの片も元の note の id を持つ。
     pub note_ids: Vec<u32>,
@@ -123,17 +122,12 @@ fn end_beat(e: &NoteMetadata) -> f64 {
     e.start_beat + e.duration_beats
 }
 
-fn to_note(e: &NoteMetadata) -> Note {
-    Note {
-        id: 0,
+fn to_note(e: &NoteMetadata) -> SungNote {
+    SungNote {
         start_beat: e.start_beat,
         duration_beats: e.duration_beats,
         pitch: e.pitch,
-        velocity: e.velocity,
-        lyric: (!e.lyric.is_empty()).then(|| e.lyric.clone()),
-        muted: false,
-        // 歌唱は事前合成なので確率の対象外 (`Note::probability`)。
-        probability: crate::model::FULL_NOTE_PROBABILITY,
+        lyric: e.lyric.clone(),
     }
 }
 
@@ -153,7 +147,7 @@ pub fn split_into_phrases(entries: &[NoteMetadata], bpm: f32) -> Vec<Phrase> {
 
     let mut out: Vec<Phrase> = Vec::new();
     for (speaker_id, group) in by_speaker {
-        let notes: Vec<Note> = group.iter().map(|e| to_note(e)).collect();
+        let notes: Vec<SungNote> = group.iter().map(|e| to_note(e)).collect();
 
         // 「どの note が載るか」「どこで隙間ゼロか」の SSoT。端 rest は全 placement に
         // 一律で足されるだけなのでフレーズ境界には影響しない
@@ -269,7 +263,7 @@ fn phrase_from(
     // 絞るたびに基準 note が変わり得るので不動点まで回す (各回で必ず 1 件以上減るので停止する。現実の
     // 入力では 1 回目で確定する)。
     let notes = loop {
-        let notes: Vec<Note> = part.iter().map(to_note).collect();
+        let notes: Vec<SungNote> = part.iter().map(to_note).collect();
         let local = voicevox::place_sing_notes(&notes, bpm, 0);
         if local.len() == notes.len() {
             break notes;
@@ -368,7 +362,7 @@ pub fn build_chunk_query(phrases: &[Phrase], bpm: f32) -> ChunkQuery {
     let pad = PHRASE_PAD_FRAMES;
     let (base, carry_in) = phrases.first().map_or((0.0, None), |p| (p.start_beat, p.carry_in));
 
-    let mut chunk_notes: Vec<Note> = Vec::new();
+    let mut chunk_notes: Vec<SungNote> = Vec::new();
     let mut placements: Vec<NotePlacement> = Vec::new();
     let mut phrase_windows: Vec<Range<i64>> = Vec::with_capacity(phrases.len());
     let mut note_base = 0usize;
@@ -436,16 +430,12 @@ mod tests {
         }
     }
 
-    fn note(start: f64, dur: f64, lyric: &str) -> Note {
-        Note {
-            id: 0,
+    fn note(start: f64, dur: f64, lyric: &str) -> SungNote {
+        SungNote {
             start_beat: start,
             duration_beats: dur,
             pitch: 60,
-            velocity: 100,
-            lyric: Some(lyric.to_string()),
-            muted: false,
-            probability: 100,
+            lyric: lyric.to_string(),
         }
     }
 
@@ -678,7 +668,7 @@ mod tests {
     fn a_long_note_is_held_over() {
         let ph = split_into_phrases(&[meta(7, 1, 3061, 0.0, 80.0, "さ")], 120.0);
         let sung: Vec<(Option<&str>, Option<char>, u32)> =
-            ph.iter().map(|p| (p.notes[0].lyric.as_deref(), p.carry_in, p.note_ids[0])).collect();
+            ph.iter().map(|p| (Some(p.notes[0].lyric.as_str()), p.carry_in, p.note_ids[0])).collect();
         assert_eq!(sung, [(Some("さ"), None, 7), (Some("ー"), Some('あ'), 7), (Some("ー"), Some('あ'), 7)]);
     }
 

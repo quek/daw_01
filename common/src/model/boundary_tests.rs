@@ -370,7 +370,6 @@ fn one_note_song(clip_start: f64, clip_len: f64, offset: f64, at: f64, len: f64)
         duration_beats: len,
         pitch: 60,
         velocity: 100,
-        lyric: None,
         muted: false,
         probability: 100,
     };

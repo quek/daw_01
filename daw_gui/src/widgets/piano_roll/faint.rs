@@ -5,7 +5,7 @@
 //! セルは曲の時間軸に居ないので、どちらも出さない。
 
 use super::draw::{clip_to, row_backdrops};
-use super::view_build::{TrackLook, widget_note};
+use super::view_build::{SungLabels, TrackLook, sung_labels, widget_note};
 use super::*;
 use daw_ui_core::widgets::heavy::HeavyCtx;
 use crate::app::AppData;
@@ -19,7 +19,7 @@ const NARROW: f32 = 4.0;
 const EDGE_W: f32 = 1.5;
 
 /// `shown` と同じトラックの、開いていないクリップの、画面に掛かるノート。`start_beat` 昇順。
-pub(super) fn build(app: &AppData, shown: &[ClipKey], view: PianoRollView, target_track: u32) -> Vec<Note> {
+pub(super) fn build(app: &AppData, shown: &[ClipKey], view: PianoRollView, target_track: u32, labels: &mut SungLabels) -> Vec<Note> {
     let song = app.cur.song_doc.song();
     let mut out = Vec::new();
     if shown.iter().any(|key| song.is_session_clip(*key)) {
@@ -41,7 +41,8 @@ pub(super) fn build(app: &AppData, shown: &[ClipKey], view: PianoRollView, targe
                 start <= view.start_beat + view.len_beats && start + n.note.duration_beats >= view.start_beat
             };
             let notes = NoteRef::in_clip(song, key).filter(|n| on_screen(n) && !n.is_hidden());
-            out.extend(notes.map(|n| widget_note(&look, &n, false)));
+            let lyrics = sung_labels(labels, song, clip.content_id);
+            out.extend(notes.map(|n| widget_note(&look, &n, lyrics.get(&n.key.note).cloned(), false)));
         }
     }
     out.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));

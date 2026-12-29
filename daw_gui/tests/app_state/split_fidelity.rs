@@ -152,18 +152,17 @@ fn 読み上げは最初の片だけが読み_動かしても読み直さず_glu
 
 #[test]
 fn 歌唱の片を動かしても隠れている前後のノートを歌わない() {
-    let note = |id: u32, start: f64, len: f64, lyric: &str| Note {
+    let note = |id: u32, start: f64, len: f64| Note {
         id,
         start_beat: start,
         duration_beats: len,
         pitch: 64,
         velocity: 100,
-        lyric: Some(lyric.into()),
         muted: false,
         probability: 100,
     };
-    let notes = vec![note(1, 0.0, 3.0, "あ"), note(2, 4.0, 2.0, "い"), note(3, 6.0, 2.0, "う")];
-    let (mut app, mut rx) = vocal_app(ClipContent::Midi(MidiContent { notes, next_note_id: 4, ..Default::default() }), 8.0);
+    let notes = vec![note(1, 0.0, 3.0), note(2, 4.0, 2.0), note(3, 6.0, 2.0)];
+    let (mut app, mut rx) = vocal_app(ClipContent::Midi(MidiContent { notes, next_note_id: 4, lyric_text: "あーいう".into(), ..Default::default() }), 8.0);
     let mut last = Default::default();
     let sung = |entries: &[NoteMetadata]| {
         let mut v: Vec<(f64, f64, String)> =
@@ -174,7 +173,7 @@ fn 歌唱の片を動かしても隠れている前後のノートを歌わな�
     let before = sung(&synced(&mut app, &mut rx, &mut last).0);
     assert_eq!(before.len(), 3);
 
-    // 2 拍ごとに割り (跨ぐ「あ」は「あ」+「ー」)、拍 4〜8 の片を拍 12 へ。 残った片は「あ」「ー」、
+    // 2 拍ごとに割り (跨ぐ「あ」の後ろは、本文の次の字「ー」)、拍 4〜8 の片を拍 12 へ。 残った片は「あ」「ー」、
     // 動かした片は「い」「う」だけを動かした先で歌う (content は共有したまま、窓の外は歌わない)。
     split_clip_on_grid(&mut app);
     app.handle_event(AppEvent::Range(RangeEvent::Move {
@@ -191,14 +190,12 @@ fn 歌唱の片を動かしても隠れている前後のノートを歌わな�
     );
 }
 
-/// 声の違う隣のクリップへ移したノートは、移った先の声で 1 回だけ歌い、歌詞の字も一緒に移る。
+/// 声の違う隣のクリップへ移したノートは、移った先の声で 1 回だけ歌い、移った先の本文を前から歌う。
 #[test]
 fn 隣のクリップへ移したノートは移った先の声で_1_回だけ歌う() {
     let sung = |text: &str| {
         let note = |id: u32| Note { id, start_beat: f64::from(id - 1), duration_beats: 1.0, pitch: 64, ..Note::default() };
-        let mut content = MidiContent { notes: vec![note(1), note(2)], next_note_id: 3, lyric_text: text.into(), ..Default::default() };
-        common::lyric_text::apply(&mut content);
-        ClipContent::Midi(content)
+        ClipContent::Midi(MidiContent { notes: vec![note(1), note(2)], next_note_id: 3, lyric_text: text.into(), ..Default::default() })
     };
     let (mut app, mut rx) = vocal_app(sung("あい"), 4.0);
     app.edit_song(|song| {
@@ -214,7 +211,7 @@ fn 隣のクリップへ移したノートは移った先の声で_1_回だけ�
     let mut entries: Vec<(f64, String, u32)> =
         synced(&mut app, &mut rx, &mut last).0.iter().map(|e| (e.start_beat, e.lyric.clone(), e.speaker_id)).collect();
     entries.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert_eq!(entries, [(1.0, "あ".into(), 3001), (4.0, "う".into(), 3002), (4.5, "え".into(), 3002), (5.0, "え".into(), 3002)]);
+    assert_eq!(entries, [(1.0, "あ".into(), 3001), (4.0, "う".into(), 3002), (4.5, "え".into(), 3002), (5.0, String::new(), 3002)]);
     let texts: Vec<&str> = app.cur.song_doc.song().tracks[0]
         .clips
         .iter()
@@ -223,7 +220,7 @@ fn 隣のクリップへ移したノートは移った先の声で_1_回だけ�
             _ => "",
         })
         .collect();
-    assert_eq!(texts, ["あい", "うえ"], "本文は変えず、かなを前から流し直す");
+    assert_eq!(texts, ["あい", "うえ"], "本文は変えない");
 }
 
 /// オーディオエディタで割った片: 端 trim は **窓だけ** を動かす (見えている音は動かず、伸ばし戻すと隠れて

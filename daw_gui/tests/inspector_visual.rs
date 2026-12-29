@@ -193,7 +193,7 @@ fn place(app: &mut AppData, track: u32, start: f64, len: f64, content: ClipConte
     ClipKey { track_id: track, clip_id }
 }
 
-fn notes(pitches: &[u8], lyrics: Option<&[&str]>) -> ClipContent {
+fn notes(pitches: &[u8], lyrics: &str) -> ClipContent {
     let notes = pitches
         .iter()
         .enumerate()
@@ -203,11 +203,10 @@ fn notes(pitches: &[u8], lyrics: Option<&[&str]>) -> ClipContent {
             duration_beats: 0.9,
             pitch,
             velocity: 100,
-            lyric: lyrics.map(|l| l[i].to_string()),
             ..Note::default()
         })
         .collect();
-    ClipContent::Midi(MidiContent { notes, next_note_id: pitches.len() as u32 + 1, ..Default::default() })
+    ClipContent::Midi(MidiContent { notes, next_note_id: pitches.len() as u32 + 1, lyric_text: lyrics.into(), ..Default::default() })
 }
 
 /// 曲全体の device id (Parallel の chain も含む)。
@@ -262,7 +261,7 @@ fn populate(app: &mut AppData) -> Project {
     // 1. MIDI トラック (既定の 1 本目): 組み込みの Comp / EQ に、内蔵の Reverb / Delay を足す。
     let synth = app.cur.song_doc.song().tracks[0].id;
     rename(app, synth, "Synth");
-    let synth_clip = place(app, synth, 0.0, 8.0, notes(&[60, 64, 67, 72, 67, 64, 60, 55], None), "Lead");
+    let synth_clip = place(app, synth, 0.0, 8.0, notes(&[60, 64, 67, 72, 67, 64, 60, 55], ""), "Lead");
     let synth_reverb = add_native(app, ChainRef::Track(synth), NativeKind::Reverb);
     add_native(app, ChainRef::Track(synth), NativeKind::Delay);
     let synth_eq = app.cur.song_doc.song().builtin_native(synth, NativeKind::Eq).expect("組み込み EQ").id;
@@ -282,7 +281,7 @@ fn populate(app: &mut AppData) -> Project {
         vocal,
         0.0,
         8.0,
-        notes(&[60, 62, 64, 65, 67, 69, 71, 72], Some(&["ど", "れ", "み", "ふぁ", "そ", "ら", "し", "ど"])),
+        notes(&[60, 62, 64, 65, 67, 69, 71, 72], "どれみふぁそらしど"),
         "Verse",
     );
     let singer = |name: &str, styles: &[(u32, &str)]| VoiceVoxSinger {
@@ -701,7 +700,7 @@ fn capture_review_fixes(r: &mut OffscreenRenderer) {
     // 1. 2 つのクリップ: タイトル「2 クリップ」、2 行目に種類とトラック。歌声の声は 2 つとも同じなので出ている。
     shot(r, "s4_1_two_vocal_clips", &[&vocab::n_clips(2), vocab::SUB_VOICE, vocab::FIELD_CHARACTER], |h| {
         let vocal = h.project.vocal;
-        let second = place(&mut h.app, vocal, 8.0, 8.0, notes(&[60, 62], Some(&["ら", "ら"])), "Chorus");
+        let second = place(&mut h.app, vocal, 8.0, 8.0, notes(&[60, 62], "らら"), "Chorus");
         h.select_clip(h.project.vocal_clip);
         h.app.handle_event(AppEvent::SelectClip { target: second, additive: true });
     });

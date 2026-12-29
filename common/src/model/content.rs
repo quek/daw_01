@@ -668,8 +668,8 @@ pub struct MidiContent {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub next_note_id: u32,
     /// `docs/plan_daw_screen_mv.md` P5: 歌詞の本文 (漢字かな交じり、表示の正本)。書式は
-    /// [`crate::lyric_text`] (1 行 = 1 フレーズ、ルビ `明日(あした)`、メリスマ `ー`)。空 = 本文なし
-    /// (ノートのかな歌詞だけで歌う、従来どおり)。
+    /// [`crate::lyric_text`] (1 行 = 1 フレーズ、ルビ `明日(あした)`、メリスマ `ー`)。どのノートがどの字を
+    /// 歌うかは、ここから都度求める ([`crate::lyric_text::Alignment::sung`])。空 = 本文なし。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lyric_text: String,
     /// 本文の漢字の読み (ルビの無い漢字の並び → ひらがな)。VOICEVOX の `/audio_query` から取った値を
@@ -1402,8 +1402,7 @@ impl MouthMap {
 
 /// A free-time note inside a clip. `start_beat` is relative to the clip
 /// start; `duration_beats` is the note length. `pitch` is a MIDI key
-/// (0..=127), `velocity` is 0..=127. `lyric` is attached for VOICEVOX
-/// singing synthesis and is `None` for purely instrumental tracks.
+/// (0..=127), `velocity` is 0..=127. 歌う字は持たない ([`MidiContent::lyric_text`])。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct Note {
     /// v29: content 内で安定な note id (`MidiContent.next_note_id` 採番、`0`
@@ -1416,8 +1415,6 @@ pub struct Note {
     pub duration_beats: f64,
     pub pitch: u8,
     pub velocity: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lyric: Option<String>,
     /// note 単位のミュート。`true` でこの note を再生・書き出しから除外し
     /// (歌唱 note も含む)、piano roll は dim + 斜線ハッチで「ミュート中」を表示する。`q`
     /// ショートカット (選択 note / カーソル直下 note を toggle) が読み書きする。linked clip は
@@ -1457,7 +1454,6 @@ impl Default for Note {
             duration_beats: 0.0,
             pitch: 0,
             velocity: 0,
-            lyric: None,
             muted: false,
             probability: FULL_NOTE_PROBABILITY,
         }

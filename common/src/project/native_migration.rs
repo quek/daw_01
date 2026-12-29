@@ -478,7 +478,7 @@ mod tests {
     fn script_load_path_resolves_the_same_as_file_load() {
         let file = crate::project::load_project(fixture_path()).unwrap().song;
         let mut value = fixture_song_value();
-        crate::project::migrate_legacy_song(&mut value);
+        crate::project::migrate_legacy_song(&mut value, None);
         let mut script: Song = serde_json::from_value(value).unwrap();
         script.ensure_ids();
         for (a, b) in script.tracks.iter().zip(&file.tracks) {

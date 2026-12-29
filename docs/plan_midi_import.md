@@ -109,7 +109,7 @@ Format 2 (sequentially independent patterns) は各パターンを**時間軸に
 
 ### 3.6 歌詞 (VOICEVOX 歌唱に直結)
 
-Lyric meta (FF 05) を `Note.lyric` に取り込む。`@` で始まる行 (KAR のメタ行) と空文字は捨て、
+Lyric meta (FF 05) をノートに対応させ、つないで歌詞の本文にする (歌詞の無いノートは「ー」、歌い出しの前は「ら」)。`@` で始まる行 (KAR のメタ行) と空文字は捨て、
 行区切りの `/` `\` は先頭から剥がす。
 
 - **Text meta (FF 01) は「ファイルが .kar だと自称しているとき」だけ歌詞に昇格させる**

@@ -570,8 +570,8 @@ fn 鍵盤を押している間はカーソルキーで動かさない() {
     assert!(takes(&app)[0].2.contains(&(1.0, 1.0, 1.0)), "離せば動く: {:?}", takes(&app));
 }
 
-/// 歌詞の本文のあるクリップへ録ったノートも、描いたノートと同じく本文を前から歌う。本文も手で直したかなも変わらず、取り消しは 1 回で
-/// かなごと戻る。本文の無いクリップでは、歌詞なしのまま。
+/// 歌詞の本文のあるクリップへ録ったノートも、描いたノートと同じく本文を前から歌う。本文は変わらず、取り消しは 1 回で
+/// 戻る。本文の無いクリップでは、歌詞なしのまま。
 #[test]
 fn 録ったノートも歌詞の本文を前から歌う() {
     use common::model::{ClipContent, ClipKey, MidiContent, Note};
@@ -580,20 +580,25 @@ fn 録ったノートも歌詞の本文を前から歌う() {
         let ClipContent::Midi(c) = &song.clip_contents[&song.tracks[0].clips[0].content_id] else { panic!("midi") };
         let mut notes: Vec<&Note> = c.notes.iter().collect();
         notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
-        (c.lyric_text.clone(), notes.iter().map(|n| n.lyric.as_deref().unwrap_or("_")).collect::<Vec<_>>().join("・"))
+        let al = common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
+        let sung = al.sung();
+        let kana = notes.iter().map(|n| match sung[&n.id] {
+            common::lyric_text::Sung::Kana(kana) => kana,
+            _ => "_",
+        });
+        (c.lyric_text.clone(), kana.collect::<Vec<_>>().join("・"))
     };
     let content = |text: &str| {
-        let notes = (1..).zip(["しゃ", "く", "ら"]).map(|(id, kana)| Note {
+        let notes = (1..=3).map(|id| Note {
             id,
             start_beat: f64::from(id - 1),
             duration_beats: 1.0,
             pitch: 60,
-            lyric: Some(kana.into()),
             ..Note::default()
         });
         MidiContent { notes: notes.collect(), next_note_id: 4, lyric_text: text.into(), ..Default::default() }
     };
-    for (text, during, after) in [("さくら", "しゃ・く・ら・ら", "しゃ・く・ら・ら・_"), ("", "しゃ・く・_・ら", "しゃ・く・_・ら・_")] {
+    for (text, during, after) in [("さくら", "さ・く・ら・_", "さ・く・ら・_・_"), ("", "_・_・_・_", "_・_・_・_・_")] {
         let mut app = app_recording_into(vec![(0.0, 8.0, content(text))]);
         let start = kana(&app);
         key_down(&mut app, 1.5, 64);
@@ -608,16 +613,16 @@ fn 録ったノートも歌詞の本文を前から歌う() {
         assert_eq!((kana(&app), takes(&app)[0].2.len()), (start, 3), "取り消しは 1 回");
     }
 
-    // 録っている間に録った音を描いたノートで上書きしても、手で直しても、そのまま正しい。
+    // 録っている間に録った音を描いたノートで上書きしても、本文を直しても、そのまま正しい。
     let mut app = app_recording_into(vec![(0.0, 8.0, content("さくら"))]);
     let clip = ClipKey { track_id: app.cur.song_doc.song().tracks[0].id, clip_id: 1 };
     key_down(&mut app, 0.5, 64);
     key_up(&mut app, 0.75, 64);
     app.handle_event(AppEvent::PlaceNotes(daw_gui::app::NotePlacement::drawing(clip, 0.5, 0.25, 64, false)));
-    assert_eq!(kana(&app).1, "しゃ・く・ら・ら");
-    app.handle_event(AppEvent::SetNoteLyrics(vec![(daw_gui::app::NoteKey { clip, note: 2 }, Some("らん".into()))]));
+    assert_eq!(kana(&app).1, "さ・く・ら・_");
+    app.handle_event(AppEvent::Lyrics(daw_gui::event_lyrics::LyricEvent::SetClipText { clip, text: "さくらさ".into() }));
     app.handle_event(AppEvent::ToggleMidiRecording);
-    assert_eq!(kana(&app), ("さくら".into(), "しゃ・く・らん・ら".into()));
+    assert_eq!(kana(&app), ("さくらさ".into(), "さ・く・ら・さ".into()));
 }
 
 /// 焼き始め (Bounce / オーディオの Glue) で録音は終わり、再生は続く。押したままの音は焼き始めた所までの長さになり、焼くのは録り終えた

@@ -277,35 +277,6 @@ impl AppData {
         });
     }
 
-    /// gui_01 #017 (M14 Phase 59): piano_roll widget が L キー → Enter
-    /// commit で発行する歌詞分配 batch を適用する。 各 entry は `(ノート, Option<String>)`
-    /// (所属クリップごとに分けて書く)。 widget 側で空文字列
-    /// は `None` に正規化済み (= 歌詞削除)。
-    pub(crate) fn set_note_lyrics(&mut self, updates: &[(NoteKey, Option<String>)]) {
-        // r.md #64: ロック中トラックの note は編集不可 (歌詞編集は選択ノートから起動するので通常ここへ
-        // 来ないが、選択したまま L でロックすると stale な選択が残る)。`for_each_note_clip_group` が
-        // ロック中クリップの entry を落とす。
-        let normalised = updates.iter().map(|(key, lyric)| {
-            (*key, lyric.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string))
-        });
-        self.for_each_note_clip_group(normalised, |app, r, items| {
-            app.edit_song_checked(|song| {
-                let Some(c) = super::lyric_text::midi_content_mut(song, r) else { return false };
-                // `docs/plan_daw_screen_mv.md` P5: 歌詞の本文があれば、直したかなを本文へ書き戻す (本文が正本)。
-                let kana: Vec<(u32, String)> =
-                    items.iter().filter_map(|(id, lyric)| Some((*id, lyric.clone()?))).collect();
-                let mut changed = common::lyric_text::write_back_all(c, &kana);
-                edit_notes(&mut c.notes, items, |n, lyric| {
-                    changed |= n.lyric != lyric;
-                    n.lyric = lyric;
-                });
-                changed
-            });
-        });
-        // 本文が変わると、助詞の「は」「へ」を聞いた文節も変わりうる。
-        self.request_lyric_readings();
-    }
-
 }
 
 impl AppData {
@@ -418,21 +389,6 @@ mod tests {
         assert_eq!(pitches(&app, a)[1], 63, "選んでいないノートは動かさない");
         assert_ne!(pitches(&app, b)[0], 61, "2 つ目のクリップの選んだノートも寄る");
         assert_eq!(app.selected_note_ids().len(), 2, "寄せた後も選んだまま");
-    }
-
-    /// 歌詞の分配 (L → Enter) はノートの所属クリップへ書く (以前は 2 つ目のクリップのノートへの歌詞が黙って捨てられて
-    /// いた)。
-    #[test]
-    fn 歌詞はクリップを跨いでも所属クリップのノートへ書く() {
-        let (mut app, a, b) = app_selecting_across_two_clips();
-        let lyric = |app: &AppData, key: ClipKey| {
-            let song = app.cur.song_doc.song();
-            song.clip_notes(song.clip_by_key(key).expect("clip"))[0].lyric.clone()
-        };
-        let updates = [(a, "あ"), (b, "い")].map(|(clip, l)| (NoteKey { clip, note: 1 }, Some(l.to_string())));
-        app.handle_event(AppEvent::SetNoteLyrics(updates.to_vec()));
-        assert_eq!(lyric(&app, a).as_deref(), Some("あ"));
-        assert_eq!(lyric(&app, b).as_deref(), Some("い"), "2 つ目のクリップのノートにも書く");
     }
 
     /// コピーはクリップを跨ぐ選択を全部運び、曲の上の並び (8 拍差) を保つ。

@@ -550,7 +550,6 @@ mod tests {
                     duration_beats,
                     pitch,
                     velocity: 100,
-                    lyric: None,
                     muted: false,
                     probability: 100,
                 }],
@@ -663,7 +662,6 @@ mod tests {
                 duration_beats: 1.0,
                 pitch: 64,
                 velocity: 100,
-                lyric: None,
                 muted: false,
                 probability: 100,
             });
@@ -731,7 +729,6 @@ mod tests {
                     duration_beats: 0.25,
                     pitch: 48,
                     velocity: 100,
-                    lyric: None,
                     muted: false,
                     probability: 100,
                 },
@@ -757,7 +754,6 @@ mod tests {
             duration_beats: 1.0,
             pitch: 64,
             velocity: 100,
-            lyric: None,
             muted: false,
             probability: 100,
         });
@@ -821,7 +817,6 @@ mod tests {
             duration_beats: 0.5,
             pitch: 64,
             velocity: 100,
-            lyric: None,
             muted: false,
             probability: 100,
         });
@@ -907,7 +902,6 @@ mod tests {
                 duration_beats: 1.0,
                 pitch: 64,
                 velocity: 100,
-                lyric: None,
                 muted: false,
                 probability: 100,
             });
@@ -1238,7 +1232,6 @@ mod tests {
                 duration_beats: 1.0,
                 pitch: 64,
                 velocity: 100,
-                lyric: None,
                 muted: false,
                 probability: 100,
             });
@@ -1282,7 +1275,6 @@ mod tests {
                 duration_beats: 1.0,
                 pitch: 64,
                 velocity: 100,
-                lyric: None,
                 muted: false,
                 probability: 100,
             });
@@ -1355,7 +1347,6 @@ mod tests {
                         duration_beats: 1.0,
                         pitch: 60,
                         velocity: 100,
-                        lyric: None,
                         muted: false,
                         probability: 100,
                     },
@@ -1365,7 +1356,6 @@ mod tests {
                         duration_beats: 1.0,
                         pitch: 60,
                         velocity: 100,
-                        lyric: None,
                         muted: false,
                         probability: 100,
                     },

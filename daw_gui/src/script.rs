@@ -296,7 +296,7 @@ fn daw_load_song_from_object(
         JsError::from_native(JsNativeError::error().with_message(format!("song JSON parse: {e}")))
     })?;
     // 旧構造を現行へ移してから deserialize する (ファイル load 経路と同じ前処理)。
-    common::project::migrate_legacy_song(&mut value);
+    common::project::migrate_legacy_song(&mut value, None);
     let mut song: Song = serde_json::from_value(value).map_err(|e| {
         JsError::from_native(JsNativeError::error().with_message(format!("song deserialize: {e}")))
     })?;
@@ -854,7 +854,7 @@ fn daw_app_load_song_json(
     let mut value: serde_json::Value = serde_json::from_str(&json)
         .map_err(|e| js_native(format!("appLoadSongJson: parse: {e}")))?;
     // 旧構造を現行へ移してから deserialize する (ファイル load 経路と同じ前処理)。
-    common::project::migrate_legacy_song(&mut value);
+    common::project::migrate_legacy_song(&mut value, None);
     let mut song: Song = serde_json::from_value(value)
         .map_err(|e| js_native(format!("appLoadSongJson: deserialize: {e}")))?;
     song.ensure_ids();

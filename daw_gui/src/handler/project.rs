@@ -13,6 +13,11 @@ use common::model::Song;
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, PluginCommand};
 
+/// 読み込みで歌い方の変わったノートの数 (`LoadedProject::lyrics_changed`) の知らせ。
+pub(super) fn lyrics_changed_note(changed: usize) -> Option<String> {
+    (changed > 0).then(|| format!("歌詞を本文にまとめました。{changed} 個のノートは、書いてあったかなと歌い方が変わります"))
+}
+
 impl AppData {
     /// **Song スコープ状態の破棄チョークポイント。**
     ///
@@ -669,11 +674,14 @@ impl AppData {
         tracing::info!(path = %path.display(), "loaded project");
         // 重なっていたクリップを上書き規則で解消していたら、中身が変わって
         // いるので正直に `*` を立てる (`docs/plan_range_selection.md` §6.4)。
-        let overlaps_resolved = loaded.overlaps_resolved;
+        let (overlaps_resolved, lyrics_changed) = (loaded.overlaps_resolved, loaded.lyrics_changed);
         // 置き換えられる Untitled (pristine) が未保存の間に持っていた autosave / 置き場を片付ける。
         self.install_song(loaded, Some(path.clone()), None, overlaps_resolved);
-        if overlaps_resolved {
-            self.set_status_beside_takes("重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)".into());
+        let overlaps = "重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)";
+        let mut notes: Vec<String> = overlaps_resolved.then(|| overlaps.into()).into_iter().collect();
+        notes.extend(lyrics_changed_note(lyrics_changed));
+        if !notes.is_empty() {
+            self.set_status_beside_takes(notes.join(" — "));
         }
         self.list_sidecars_of_opened(&path);
         self.push_recent(path);
@@ -738,8 +746,6 @@ impl AppData {
         self.flush_song_sync();
         // r.md #165: 待つもの (plugin の応答 / asset decode) が何も無ければ、ここで一覧が確定する。
         self.settle_load_report();
-        // 歌詞の本文に、まだ聞いていない読み (漢字 / 助詞の「は」「へ」) があれば聞く。
-        self.request_lyric_readings();
         self.report_unfinished_takes_of_cur();
     }
 

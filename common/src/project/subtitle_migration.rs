@@ -347,7 +347,7 @@ mod tests {
         value["tracks"][0]["session_clips"] = cells.into();
         value["clip_contents"] = contents;
         value["clip_content_names"] = json!({ "1": "字幕" });
-        crate::project::migrate_legacy_song(&mut value);
+        crate::project::migrate_legacy_song(&mut value, None);
         let once = value.clone();
         migrate_subtitles_to_clips(&mut value);
         assert_eq!(value, once, "2 度通しても変わらない");

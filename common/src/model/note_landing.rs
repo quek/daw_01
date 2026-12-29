@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::lyric_text::reflow;
 
 use super::note_overlap::end_of;
 use super::note_room::{ClipRoom, Span};
@@ -266,8 +265,8 @@ impl Song {
     /// - 同じ中身の同じノートを何度動かそうとしても、効くのは先に来た 1 つ。写しは、行き先まで同じものだけ 1 つになる。
     /// - 同じ高さで重なったら、いま置いた方が残る ([`resolve_visible_overlaps`])。
     /// - 窓が広がるのは、いま置いたノートのためだけ。高さだけ・短くするだけでは広がらない。
-    /// - 隣のクリップへ移るノートは、置いた時点のコードの記録も一緒に移る。歌詞の本文はどのクリップも変えず、かなを本文から
-    ///   流し直す ([`crate::lyric_text::reflow`]。本文の無いクリップでは、ノートのかなのまま)。
+    /// - 隣のクリップへ移るノートは、置いた時点のコードの記録も一緒に移る。歌詞の本文はどのクリップも変えない
+    ///   (移った先の本文を前から歌う。[`crate::lyric_text`])。
     pub fn plan_note_landing(&self, wants: &[NoteWant], range: Option<&RangeCopy>) -> Result<NoteLanding, NoteBlocked> {
         let mut homes = Homes::new(self);
         let found = self.find_sources(wants, &mut homes);
@@ -460,7 +459,6 @@ impl Song {
         }
         for (id, content) in &mut after {
             resolve_visible_overlaps(&mut content.notes, &written[id], &self.content_windows(*id, &landing.windows));
-            reflow(self.clip_contents.get(id).and_then(ClipContent::notes).unwrap_or_default(), content);
         }
         let alive: HashSet<(ContentId, u32)> =
             after.iter().flat_map(|(id, c)| c.notes.iter().map(move |n| (*id, n.id))).collect();
@@ -596,7 +594,7 @@ impl Song {
     }
 
     /// クリップ `key` の中身のノートを、窓も持ち主も変えずに書き換える (クオンタイズ・消す・結合)。`f` は書いたノートの id を
-    /// 返し (`None` = 何も変えない)、同じ高さで重なったらそちらが残る。歌詞の本文は変えず、残ったノートへかなを流し直す。
+    /// 返し (`None` = 何も変えない)、同じ高さで重なったらそちらが残る。歌詞の本文は変えない。
     /// 書いたら `true`。
     pub fn rewrite_notes(&mut self, key: ClipKey, f: impl FnOnce(&mut Vec<Note>) -> Option<Vec<u32>>) -> bool {
         let Some(id) = self.clip_by_key(key).map(|c| c.content_id) else { return false };
@@ -604,7 +602,6 @@ impl Song {
         let mut content = content.clone();
         let Some(written) = f(&mut content.notes) else { return false };
         resolve_visible_overlaps(&mut content.notes, &written, &self.content_windows(id, &[]));
-        reflow(self.clip_contents.get(&id).and_then(ClipContent::notes).unwrap_or_default(), &mut content);
         self.clip_contents.insert(id, ClipContent::Midi(content));
         true
     }
