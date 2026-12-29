@@ -249,18 +249,20 @@ impl BufferSpan {
         self.start_beat + f64::from(self.frames) * self.beats_per_frame
     }
 
-    /// song 拍 → buffer 内 frame (`[0, frames]` にクランプ)。
+    /// song 拍 → その拍以降で最初の buffer 内 frame (`[0, frames]` にクランプ)。アレンジの音やノートと同じ丸め
+    /// ([`common::timing::boundary_frame`])。切り捨てると発火拍の手前の frame になり、そこから撃った行はその buffer の
+    /// 残りが全部無音になる ([`RowPhase::effective_beat`])。
     #[must_use]
     fn frame_of(self, beat: f64) -> u32 {
         if !is_positive(self.beats_per_frame) {
             return 0;
         }
-        let f = (beat - self.start_beat) / self.beats_per_frame;
+        let f = common::timing::boundary_frame(beat - self.start_beat, 1.0 / self.beats_per_frame);
         if !f.is_finite() || f <= 0.0 {
             return 0;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let f = f.floor() as u64;
+        let f = f as u64;
         u32::try_from(f).unwrap_or(self.frames).min(self.frames)
     }
 }
