@@ -412,7 +412,7 @@ fn values_changed_by_the_plugin_reach_the_daw_and_the_modulation() {
         unsafe { model.handler().restartComponent(RestartFlags_::kParamValuesChanged) };
     }
     std::iter::from_fn(|| notes.try_recv().ok()).for_each(|n| host.handle_notify(n));
-    host.run_due_rescans();
+    host.run_due_rescans(Instant::now());
     assert_eq!(sent(), [[(0, 0.75)]]);
     assert_eq!(block(&host, &wobble), 0.875);
     assert_eq!(block(&host, &[]), 0.75);

@@ -39,7 +39,7 @@
 use std::any::Any;
 use std::cell::UnsafeCell;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use anyhow::Result;
@@ -516,14 +516,10 @@ pub trait AudioProcessorHalf: Send + Any {
     /// `out` (capacity-preserving drain).
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>);
 
-    /// Drain plugin-emitted PARAM_GESTURE_BEGIN param ids. Default no-op.
-    fn drain_out_param_touches_into(&mut self, _out: &mut Vec<u32>) {}
-
-    /// Drain plugin-emitted PARAM_VALUE `(param_id, value)`. Default no-op.
-    fn drain_out_param_values_into(&mut self, _out: &mut Vec<(u32, f64)>) {}
-
-    /// Drain plugin-emitted PARAM_GESTURE_END param ids. Default no-op.
-    fn drain_out_param_releases_into(&mut self, _out: &mut Vec<u32>) {}
+    /// 直前の `process()` が出した param の event。
+    fn out_params(&self) -> OutParams<'_> {
+        OutParams::default()
+    }
 
     /// r.md #160: 直前の `process()` が出した値の event を、ユーザーが窓の中で変えたものと判定したか
     /// (読むと降りる。判定の正本は `crate::user_edit`)。値を audio thread から出すのは CLAP だけ。
@@ -593,6 +589,29 @@ impl From<bool> for Processing {
     }
 }
 
+/// 1 回の `process()` が出した param の event。
+#[derive(Clone, Copy, Default)]
+pub struct OutParams<'a> {
+    /// 掴まれた param。
+    pub touches: &'a [u32],
+    pub values: &'a [OutValue],
+    /// 離された param。
+    pub releases: &'a [u32],
+}
+
+#[derive(Clone, Copy)]
+pub struct OutValue {
+    pub id: u32,
+    pub value: f64,
+    /// 読み取り専用 (メーター)。次の値がすぐ来るので、落としても聞き直さない。
+    pub meter: bool,
+}
+
+/// [`AudioHalf::lost`]。
+const NOTHING_LOST: u8 = 0;
+const LOST: u8 = 1;
+const LOST_TOLD: u8 = 2;
+
 /// Shared cell that owns the [`AudioProcessorHalf`] allocation. The worker
 /// registry and the main half ([`LoadedPlugin::audio_half`]) each hold an
 /// `Arc`; the allocation therefore outlives any stale registry snapshot
@@ -602,6 +621,8 @@ pub struct AudioHalf {
     inner: UnsafeCell<Box<dyn AudioProcessorHalf>>,
     /// worker が処理させ始めた回数 + 処理させ終えた回数 (奇数 = いま処理している)。
     blocks: AtomicU64,
+    /// param の値を daw_gui へ送り切れなかったか、それを plugin-main に知らせたか。
+    lost: AtomicU8,
 }
 
 // SAFETY: the inner Box is only dereferenced through `get()`, whose
@@ -615,6 +636,7 @@ impl AudioHalf {
         Arc::new(Self {
             inner: UnsafeCell::new(inner),
             blocks: AtomicU64::new(0),
+            lost: AtomicU8::new(NOTHING_LOST),
         })
     }
 
@@ -625,6 +647,21 @@ impl AudioHalf {
 
     pub fn blocks(&self) -> u64 {
         self.blocks.load(Ordering::Acquire)
+    }
+
+    /// 値を送り切れなかった (worker)。`tell` = 知らせを送り、送れたかを返す。知らせは、聞き直すまで 1 つだけ。
+    pub fn report_lost_values(&self, lost: bool, tell: impl FnOnce() -> bool) {
+        if lost {
+            let _ = self.lost.compare_exchange(NOTHING_LOST, LOST, Ordering::AcqRel, Ordering::Relaxed);
+        }
+        if self.lost.load(Ordering::Relaxed) == LOST && tell() {
+            self.lost.store(LOST_TOLD, Ordering::Release);
+        }
+    }
+
+    /// これから値を聞き直す (plugin-main)。
+    pub fn forget_lost_values(&self) {
+        self.lost.store(NOTHING_LOST, Ordering::Release);
     }
 
     /// # Safety

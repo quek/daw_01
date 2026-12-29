@@ -314,6 +314,7 @@ impl PluginHost {
                 self.requery_latency_and_emit(device);
             }
             HostNotify::ParamsRescan(device, what) => self.note_rescan(device, what),
+            HostNotify::ParamValuesLost(device) => self.note_values_lost(device, std::time::Instant::now()),
             HostNotify::KeyNamesChanged(device) => {
                 self.emit_key_names(device);
             }

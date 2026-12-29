@@ -1,18 +1,53 @@
 //! param の値か一覧が変わったと知らされたときの聞き直し。続けて来る知らせは、周回の終わりに 1 回へまとめる。
 
+use std::time::{Duration, Instant};
+
 use common::protocol::{DeviceAddr, PluginEvent};
 
 use crate::PluginHost;
 use crate::host_notify::Rescan;
 
+/// 送り切れなかった値の聞き直しの間隔。毎 block あふれるプラグインで、聞き直し続けない。
+const LOST_INTERVAL: Duration = Duration::from_millis(100);
+
+/// 送り切れなかった値の聞き直し。
+#[derive(Default)]
+pub(crate) struct LostValues {
+    due: Option<Instant>,
+    last: Option<Instant>,
+}
+
 impl PluginHost {
+    pub(crate) fn note_values_lost(&mut self, device: DeviceAddr, now: Instant) {
+        if let Some(LostValues { due, last }) = self.instances.get_mut(&device).map(|rec| &mut rec.lost_values) {
+            due.get_or_insert(last.map_or(now, |last| now.max(last + LOST_INTERVAL)));
+        }
+    }
+
+    /// 次に聞き直す時刻。
+    pub(crate) fn next_rescan(&self) -> Option<Instant> {
+        self.instances.values().filter_map(|rec| rec.lost_values.due).min()
+    }
+
+    fn take_lost_values(&mut self, now: Instant) {
+        for (device, rec) in &mut self.instances {
+            if rec.lost_values.due.take_if(|due| *due <= now).is_some() {
+                tracing::debug!(?device, "param の値を送り切れなかったので、聞き直す");
+                rec.lost_values.last = Some(now);
+                rec.plugin.audio_half().forget_lost_values();
+                rec.rescan = rec.rescan.max(Some(Rescan::Values));
+            }
+        }
+    }
+
     pub(crate) fn note_rescan(&mut self, device: DeviceAddr, what: Rescan) {
         if let Some(rec) = self.instances.get_mut(&device) {
             rec.rescan = rec.rescan.max(Some(what));
         }
     }
 
-    pub(crate) fn run_due_rescans(&mut self) {
+    pub(crate) fn run_due_rescans(&mut self, now: Instant) {
+        self.take_lost_values(now);
         let rendering = self.rendering;
         let due: Vec<_> = self
             .instances

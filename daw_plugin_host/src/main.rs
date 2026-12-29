@@ -18,6 +18,7 @@ mod plugin_paths;
 mod plugin_scan;
 mod vst3_scan;
 mod clap_host;
+mod clap_out_events;
 mod clap_notes;
 #[cfg(test)]
 mod clap_notes_tests;
@@ -169,6 +170,7 @@ struct InstanceRecord {
     waiting: Option<unprocessed_edits::Waiting>,
     /// param を聞き直すよう知らされた。
     rescan: Option<Rescan>,
+    lost_values: param_rescan::LostValues,
     /// 一覧の param が、変調を畳む表と食い違った。
     refit_params: bool,
 }
@@ -515,6 +517,7 @@ impl PluginHost {
                     &self.session.metrics_shmem_id,
                     &self.registry,
                     self.evt_tx.clone(),
+                    self.notify_tx.clone(),
                 ) {
                     Ok(pool) => self.worker_pool = Some(pool),
                     Err(e) => {
@@ -949,6 +952,7 @@ impl PluginHost {
             carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
             waiting: None,
             rescan: None,
+            lost_values: param_rescan::LostValues::default(),
             refit_params: false,
         };
         let entry = rec.registry_entry(device);

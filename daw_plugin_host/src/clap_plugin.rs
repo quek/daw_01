@@ -16,11 +16,10 @@ use anyhow::{Context, Result};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
-    CLAP_CORE_EVENT_SPACE_ID, clap_event_header, clap_input_events, clap_output_events,
+    CLAP_CORE_EVENT_SPACE_ID, clap_event_header, clap_input_events,
 };
 use clap_sys::events::{
-    CLAP_EVENT_DONT_RECORD, CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END,
-    CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_TRANSPORT, CLAP_TRANSPORT_HAS_BEATS_TIMELINE,
+    CLAP_EVENT_TRANSPORT, CLAP_TRANSPORT_HAS_BEATS_TIMELINE,
     CLAP_TRANSPORT_HAS_SECONDS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO,
     CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_LOOP_ACTIVE, CLAP_TRANSPORT_IS_PLAYING,
     clap_event_param_mod, clap_event_param_value, clap_event_transport,
@@ -51,13 +50,14 @@ use crate::clap_notes::{self, InNote};
 use crate::out_notes::OutNotes;
 use crate::audio_thread::as_audio_thread;
 use crate::clap_host::Host;
-use crate::clap_params::{self, ClapParamFeed, ClapParamMeta, PARAM_EVENTS_CAP};
+use crate::clap_out_events::{ClapOutParams, OutEventCollector};
+use crate::clap_params::{self, ClapParamFeed, PARAM_EVENTS_CAP};
 use crate::clap_ports::{
     GetExtFn, query_extra_port_channels, query_output_channel_count, query_port_channel_count,
 };
 use crate::module_cache::{ClapModule, ModuleCache};
 use crate::plugin_instance::{
-    AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, LoadedPlugin, Processing,
+    AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, LoadedPlugin, OutParams, Processing,
     ResizableProbe, TimedNoteEvent,
 };
 use crate::process_scaffold::{
@@ -108,13 +108,8 @@ pub struct ClapAudioHalf {
     /// Notes / param gestures emitted by the plugin during the previous
     /// `process()` (drained by the process server).
     collected_out_notes: OutNotes,
-    collected_out_param_touches: Vec<u32>,
-    collected_out_param_values: Vec<(u32, f64)>,
-    collected_out_param_releases: Vec<u32>,
-    /// r.md #160: 直前の `process()` が、記録してよい (`CLAP_EVENT_DONT_RECORD` でない)・読み取り専用でない
-    /// param の値を出したか。collector が立て、[`AudioProcessorHalf::take_out_user_edit`] が判定に使う。
-    out_value_edited: bool,
-    /// r.md #160: 上をユーザーの変更と判定した印 (worker が読むと降りる)。
+    out_params: ClapOutParams,
+    /// r.md #160: 直前の `process()` の値の event をユーザーの変更と判定した印 (worker が読むと降りる)。
     collected_user_edit: bool,
     /// r.md #160: エディタ窓が開いている間 (`HostCallbacks::editor_session` の写し)。
     editor_session: crate::user_edit::EditorSession,
@@ -150,6 +145,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
         aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
         transport: &crate::plugin_instance::TransportContext,
     ) -> Result<bool> {
+        self.out_params.begin();
         self.wake()?;
         if self.ara_idle {
             // region の無い ARA instance は呼ばずに無音を返す (`AudioProcessorHalf::set_ara_idle`)。
@@ -258,21 +254,8 @@ impl AudioProcessorHalf for ClapAudioHalf {
             size: Some(in_events_size),
             get: Some(in_events_get),
         };
-        self.collected_out_param_touches.clear();
-        self.collected_out_param_values.clear();
-        self.collected_out_param_releases.clear();
-        let mut out_collector = OutEventCollector {
-            notes: std::ptr::from_mut(&mut self.collected_out_notes),
-            param_touches: std::ptr::from_mut(&mut self.collected_out_param_touches),
-            param_values: std::ptr::from_mut(&mut self.collected_out_param_values),
-            param_releases: std::ptr::from_mut(&mut self.collected_out_param_releases),
-            param_meta: std::ptr::from_ref(&self.params.meta),
-            value_edited: std::ptr::from_mut(&mut self.out_value_edited),
-        };
-        let out_events = clap_output_events {
-            ctx: std::ptr::from_mut(&mut out_collector) as *mut c_void,
-            try_push: Some(collect_out_note_try_push),
-        };
+        let mut collector = OutEventCollector { notes: &mut self.collected_out_notes, params: &mut self.out_params };
+        let out_events = collector.as_clap();
 
         let (audio_inputs, audio_inputs_count) = if self.process_input_bufs.is_empty() {
             (std::ptr::null(), 0)
@@ -306,14 +289,10 @@ impl AudioProcessorHalf for ClapAudioHalf {
 
         let process = unsafe { (*self.plugin).process }.context("plugin.process is null")?;
         let status = as_audio_thread(|| unsafe { process(self.plugin, &process_ctx) });
-        self.params.track_plugin_edits(
-            &self.collected_out_param_touches,
-            &self.collected_out_param_values,
-            &self.collected_out_param_releases,
-        );
+        self.params.track_plugin_edits(self.out_params.get());
         // r.md #160: 値を出しただけではユーザーの変更と限らない (内部の変調 / host の書き込みへの反応)。
         // 窓が開いていて直前に入力があったときだけ数える。atomic の読み書きと `Instant::now()` だけ。
-        if std::mem::take(&mut self.out_value_edited) && self.editor_session.should_report() {
+        if self.out_params.take_edited() && self.editor_session.should_report() {
             self.collected_user_edit = true;
         }
         Ok(status != CLAP_PROCESS_ERROR)
@@ -344,16 +323,8 @@ impl AudioProcessorHalf for ClapAudioHalf {
         self.collected_out_notes.drain_into(out);
     }
 
-    fn drain_out_param_touches_into(&mut self, out: &mut Vec<u32>) {
-        out.append(&mut self.collected_out_param_touches);
-    }
-
-    fn drain_out_param_values_into(&mut self, out: &mut Vec<(u32, f64)>) {
-        out.append(&mut self.collected_out_param_values);
-    }
-
-    fn drain_out_param_releases_into(&mut self, out: &mut Vec<u32>) {
-        out.append(&mut self.collected_out_param_releases);
+    fn out_params(&self) -> OutParams<'_> {
+        self.out_params.get()
     }
 
     fn take_out_user_edit(&mut self) -> bool {
@@ -651,10 +622,7 @@ impl ClapPlugin {
             ara_idle: false,
             event_order: Vec::with_capacity(common::process_data::MAX_EVENTS + 2 * PARAM_EVENTS_CAP),
             collected_out_notes: OutNotes::new(),
-            collected_out_param_touches: Vec::with_capacity(64),
-            collected_out_param_values: Vec::with_capacity(256),
-            collected_out_param_releases: Vec::with_capacity(64),
-            out_value_edited: false,
+            out_params: ClapOutParams::new(&infos),
             collected_user_edit: false,
             editor_session: host.callbacks.editor_session.clone(),
             wants_process: Arc::clone(&host.wants_process),
@@ -918,6 +886,7 @@ impl LoadedPlugin for ClapPlugin {
         // SAFETY: 呼ぶ側が worker から外してある。
         let half = unsafe { self.audio.get_as::<ClapAudioHalf>() };
         half.params.refit(&clap_param_rows(self.plugin, self.params_ext, params));
+        half.out_params = ClapOutParams::new(params);
         self.param_board = Arc::clone(&half.params.board);
         self.param_shape = clap_params::shape(params).collect();
     }
@@ -1436,109 +1405,6 @@ unsafe extern "C" fn stream_read(
     };
     cursor.pos += n;
     n as i64
-}
-
-// ====================================================================
-// out_events collector
-// ====================================================================
-
-/// ctx for `out_events.try_push` — gathers note transitions and
-/// plugin-initiated parameter gestures / value changes into the audio
-/// half's pre-allocated vectors. Built on the stack at the top of every
-/// `process()`; the raw pointers are valid for the FFI call's duration.
-struct OutEventCollector {
-    notes: *mut OutNotes,
-    param_touches: *mut Vec<u32>,
-    param_values: *mut Vec<(u32, f64)>,
-    param_releases: *mut Vec<u32>,
-    /// r.md #160: 読み取り専用の param を見分ける (`ClapParamFeed::meta`)。
-    param_meta: *const process_scaffold::ParamMap<ClapParamMeta>,
-    /// r.md #160: 記録してよい・読み取り専用でない値が来たら立てる (`ClapAudioHalf::out_value_edited`)。
-    value_edited: *mut bool,
-}
-
-/// `try_push` callback shared by all CLAP plugins. Unknown types are
-/// accepted (return `true`) but not recorded.
-unsafe extern "C" fn collect_out_note_try_push(
-    list: *const clap_output_events,
-    event: *const clap_event_header,
-) -> bool {
-    if list.is_null() || event.is_null() {
-        return false;
-    }
-    let ctx = unsafe { (*list).ctx } as *mut OutEventCollector;
-    if ctx.is_null() {
-        return true;
-    }
-    let collector = unsafe { &*ctx };
-    let header = unsafe { &*event };
-    if header.space_id != CLAP_CORE_EVENT_SPACE_ID {
-        return true;
-    }
-    match header.type_ {
-        t if t == CLAP_EVENT_PARAM_GESTURE_BEGIN => {
-            // `clap_event_param_gesture` は header 直後に param_id (u32)。
-            // FFI 安全: size 検証してから raw offset を deref (OOB 防御)。
-            const REQUIRED: u32 =
-                (std::mem::size_of::<clap_event_header>() + std::mem::size_of::<u32>()) as u32;
-            if header.size < REQUIRED {
-                return true;
-            }
-            let param_id = unsafe {
-                let body = event as *const u8;
-                let id_ptr = body.add(std::mem::size_of::<clap_event_header>()) as *const u32;
-                *id_ptr
-            };
-            if !collector.param_touches.is_null() {
-                let out = unsafe { &mut *collector.param_touches };
-                if out.len() < out.capacity() {
-                    out.push(param_id);
-                }
-            }
-        }
-        t if t == CLAP_EVENT_PARAM_GESTURE_END => {
-            const REQUIRED: u32 =
-                (std::mem::size_of::<clap_event_header>() + std::mem::size_of::<u32>()) as u32;
-            if header.size < REQUIRED {
-                return true;
-            }
-            let param_id = unsafe {
-                let body = event as *const u8;
-                let id_ptr = body.add(std::mem::size_of::<clap_event_header>()) as *const u32;
-                *id_ptr
-            };
-            if !collector.param_releases.is_null() {
-                let out = unsafe { &mut *collector.param_releases };
-                if out.len() < out.capacity() {
-                    out.push(param_id);
-                }
-            }
-        }
-        t if t == CLAP_EVENT_PARAM_VALUE => {
-            if header.size < std::mem::size_of::<clap_event_param_value>() as u32 {
-                return true;
-            }
-            let pv = unsafe { &*(event as *const clap_event_param_value) };
-            if !collector.param_values.is_null() {
-                let out = unsafe { &mut *collector.param_values };
-                if out.len() < out.capacity() {
-                    out.push((pv.param_id, pv.value));
-                }
-            }
-            // r.md #160: MIDI CC で動いた値 (`events.h` の CLAP_EVENT_DONT_RECORD: "useful when a parameter
-            // changes because of a MIDI CC") とメーターは、中身の変更に数えない。
-            let recordable = header.flags & CLAP_EVENT_DONT_RECORD == 0;
-            let readonly = !collector.param_meta.is_null()
-                && unsafe { &*collector.param_meta }.get(&pv.param_id).is_some_and(|m| m.readonly);
-            if recordable && !readonly && !collector.value_edited.is_null() {
-                unsafe { *collector.value_edited = true };
-            }
-        }
-        // SAFETY: プラグインが渡した core event。`notes` は `process()` の間だけ生きる collector の持ち物。
-        _ if !collector.notes.is_null() => unsafe { clap_notes::collect(event, &mut *collector.notes) },
-        _ => {}
-    }
-    true
 }
 
 // ====================================================================

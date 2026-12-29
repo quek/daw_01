@@ -11,7 +11,7 @@ use clap_sys::events::{
 
 use common::protocol::{PluginParamInfo, plugin_param_flags as flags};
 
-use crate::plugin_instance::{ParamEventKind, TimedParamEvent};
+use crate::plugin_instance::{OutParams, OutValue, ParamEventKind, TimedParamEvent};
 use crate::param_board::ParamBoard;
 use crate::param_fold::{FoldedParam, ModLedger};
 use crate::process_scaffold::{GestureHold, ParamMap};
@@ -329,11 +329,11 @@ impl ClapParamFeed {
     /// を変調側へ反映する。値は非 modulatable param を畳む基準値になり (でないと次の刻みで「古い基準値 +
     /// 変調」に戻される)、gesture の間は変調を止める。同じ buffer の中の順序は失われているので
     /// begin → 値 → end の順に当てる (クリック 1 回で 3 つが同じ buffer に来ても掴みっぱなしにならない)。
-    pub fn track_plugin_edits(&mut self, touches: &[u32], values: &[(u32, f64)], releases: &[u32]) {
+    pub fn track_plugin_edits(&mut self, OutParams { touches, values, releases }: OutParams<'_>) {
         for &id in touches {
             self.gestures.begin(id);
         }
-        for &(id, value) in values {
+        for &OutValue { id, value, .. } in values {
             if let Some(meta) = self.meta.get_mut(&id) {
                 meta.fold.base = value;
                 self.board.forget(meta.fold.row);
@@ -359,6 +359,11 @@ mod tests {
     type Written = Vec<(u32, f64)>;
 
     /// 1 buffer ぶんの変調 (offset +0.1 = 1.0 plain) を積み、書いた値 / amount を返す。
+    fn edit(h: &mut ClapParamFeed, touches: &[u32], values: &[(u32, f64)], releases: &[u32]) {
+        let values: Vec<_> = values.iter().map(|&(id, value)| OutValue { id, value, meter: false }).collect();
+        h.track_plugin_edits(OutParams { touches, values: &values, releases });
+    }
+
     fn modulate(h: &mut ClapParamFeed) -> (Written, Written) {
         let (values, mods) = queue(h, &[1, 2].map(|id| TimedParamEvent::global(0, id, 0.1, ParamEventKind::Mod)));
         (values, mods.into_iter().map(|(id, _, amount)| (id, amount)).collect())
@@ -439,13 +444,13 @@ mod tests {
         assert_eq!(mods, vec![(2, 1.0)], "掴む前: modulatable は param_mod");
 
         // ユーザーが窓で両方のノブを掴んで 7 へ動かした (プラグインの出力 event)。
-        h.track_plugin_edits(&[1, 2], &[(1, 7.0), (2, 7.0)], &[]);
+        edit(&mut h, &[1, 2], &[(1, 7.0), (2, 7.0)], &[]);
         let (values, mods) = modulate(&mut h);
         assert!(values.is_empty(), "掴んでいる間は絶対値で上書きしない: {values:?}");
         assert_eq!(mods, vec![(2, 0.0)], "掴んでいる間の modulatable は変調 0 (手の値をそのまま鳴らす)");
 
         // 離した。
-        h.track_plugin_edits(&[], &[], &[1, 2]);
+        edit(&mut h, &[], &[], &[1, 2]);
         let (values, mods) = modulate(&mut h);
         assert_eq!(values, vec![(1, 8.0)], "離した後: 新しい基準値 7 + 変調 1");
         assert_eq!(mods, vec![(2, 1.0)], "離した後: modulatable の変調が戻る");
@@ -455,7 +460,7 @@ mod tests {
     #[test]
     fn gesture_within_one_buffer_does_not_stick() {
         let mut h = feed();
-        h.track_plugin_edits(&[1], &[(1, 5.0)], &[1]);
+        edit(&mut h, &[1], &[(1, 5.0)], &[1]);
         let (values, _) = modulate(&mut h);
         assert_eq!(values, vec![(1, 6.0)]);
     }

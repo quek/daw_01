@@ -1,11 +1,15 @@
 //! 動いている間に param の一覧を変えるプラグインで、daw_gui の一覧・値と、変調を畳む表が新しくなることを確かめる。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use clap_sys::events::{CLAP_EVENT_PARAM_VALUE, clap_event_param_value};
+use clap_sys::events::{
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_VALUE,
+    clap_event_header, clap_event_note, clap_event_param_gesture, clap_event_param_value,
+};
 use clap_sys::ext::params::{
     CLAP_EXT_PARAMS, CLAP_PARAM_RESCAN_ALL, clap_host_params, clap_param_info, clap_param_info_flags, clap_plugin_params,
 };
@@ -61,7 +65,7 @@ impl Bench {
         while let Ok(n) = self.notes.try_recv() {
             self.host.handle_notify(n);
         }
-        self.host.run_due_rescans();
+        self.host.run_due_rescans(Instant::now());
     }
 
     /// daw_gui へ送った一覧と値。
@@ -228,5 +232,115 @@ fn a_clap_that_changes_its_parameters_is_modulated_in_the_new_range() {
     assert_eq!(values(), [0.625, 62.5, 6.25]);
     bench.block(&[]);
     assert_eq!(values(), [0.5, 50.0, 5.0]);
+    bench.host.shutdown();
+}
+
+fn header<T>(type_: u16) -> clap_event_header {
+    clap_event_header { size: size_of::<T>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 }
+}
+
+fn gesture(type_: u16, param_id: u32) -> clap_event_param_gesture {
+    clap_event_param_gesture { header: header::<clap_event_param_gesture>(type_), param_id }
+}
+
+fn new_value(param_id: u32, value: f64) -> clap_event_param_value {
+    let header = header::<clap_event_param_value>(CLAP_EVENT_PARAM_VALUE);
+    clap_event_param_value { header, param_id, cookie: std::ptr::null_mut(), note_id: -1, port_index: -1, channel: -1, key: -1, value }
+}
+
+thread_local! {
+    /// 受け取ったと答えられた、param の event とノートの数。
+    static TAKEN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// 値だけを出す (掴む・離すは出さない)。
+    static VALUES_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+
+const KNOWN: u32 = 3_000;
+const UNKNOWN: u32 = 1_000;
+
+/// 全 param を掴み、値を 2 度ずつ出し、離す。一覧に無い param の値と、ノートも大量に出す。
+unsafe extern "C" fn flood(_: *const clap_plugin, process: *const clap_process) -> clap_process_status {
+    let out = unsafe { &*(*process).out_events };
+    let push = |event: &clap_event_header| usize::from(unsafe { out.try_push.unwrap()(out, event) });
+    let mut params = 0;
+    for id in 0..KNOWN {
+        params += push(&new_value(id, 0.0).header) + push(&new_value(id, 1.0).header);
+        if !VALUES_ONLY.get() {
+            params += push(&gesture(CLAP_EVENT_PARAM_GESTURE_BEGIN, id).header);
+            params += push(&gesture(CLAP_EVENT_PARAM_GESTURE_END, id).header);
+        }
+    }
+    params += (0..UNKNOWN).map(|i| push(&new_value(KNOWN + i, 1.0).header)).sum::<usize>();
+    let note = |i: i32| clap_event_note {
+        header: header::<clap_event_note>(CLAP_EVENT_NOTE_ON),
+        note_id: i,
+        port_index: 0,
+        channel: 0,
+        key: 60,
+        velocity: 1.0,
+    };
+    TAKEN.set((params, (0..1_000).map(|i| push(&note(i).header)).sum()));
+    KNOBS.with_borrow_mut(|k| k.iter_mut().for_each(|k| k.value = 1.0));
+    CLAP_PROCESS_CONTINUE
+}
+
+/// 1 回にどれだけ出しても、受け取ったと答えた分は全部受け取っている。daw_gui へ送り切れなかった値は、聞き直して届く。
+#[test]
+fn a_clap_that_floods_its_output_loses_nothing_it_was_told_was_taken() {
+    static FLOOD: clap_plugin = clap_plugin { process: Some(flood), get_extension: Some(extension), ..PLUGIN };
+    KNOBS.set(vec![Knob { max: 1.0, flags: 0, value: 0.0 }; KNOWN as usize]);
+    let module = clap_module(&FLOOD);
+    let mut bench = Bench::new(7_863);
+    bench.host.modules.seed(Path::new(PATH), None, Some(&module));
+    bench.load(PluginFormat::Clap, "fake.clap");
+    let audio = bench.host.instances[&bench.device].plugin.audio_half();
+    // SAFETY: worker は居ない。
+    let half = unsafe { audio.get() };
+
+    bench.block(&[]);
+    let mut notes = Vec::new();
+    half.drain_out_notes_into(&mut notes);
+    let sent = crate::process_server::take_param_events(half, bench.device);
+    let (mut touched, mut released, mut known, mut unknown) = (0, 0, 0, 0);
+    for event in sent {
+        match event {
+            PluginEvent::PluginParamTouched { .. } => touched += 1,
+            PluginEvent::PluginParamGestureEnd { .. } => released += 1,
+            PluginEvent::PluginParamValueChanged { param_id, value, .. } => {
+                assert_eq!(value, 1.0, "最後の値");
+                *if param_id < KNOWN { &mut known } else { &mut unknown } += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((touched, released, known), (KNOWN, KNOWN, KNOWN));
+    assert!((1..UNKNOWN).contains(&unknown), "前提: 一覧に無い分はあふれる");
+    // 値は 2 つずつを 1 つにまとめる。
+    assert_eq!(TAKEN.get(), ((4 * KNOWN + unknown) as usize, notes.len()));
+    assert!((1..1_000).contains(&notes.len()), "前提: ノートもあふれる");
+
+    // worker の道は、全部は載らない。
+    VALUES_ONLY.set(true);
+    let all: Values = (0..KNOWN).map(|id| (id, 1.0)).collect();
+    let flood = |bench: &Bench| {
+        bench.block(&[]);
+        let (evt_tx, notify_tx) = (bench.host.evt_tx.clone(), bench.host.notify_tx.clone());
+        crate::process_server::send_param_events_like_a_worker(&audio, bench.device, evt_tx, notify_tx);
+    };
+    bench.told();
+    flood(&bench);
+    flood(&bench);
+    assert_eq!(bench.notes.len(), 1, "聞き直すまで、頼むのは 1 度");
+    bench.turn();
+    assert!(bench.told().1 == [all.clone()]);
+    // 続けてあふれても、間を空けて聞き直す。
+    flood(&bench);
+    bench.turn();
+    assert!(bench.told().1.is_empty());
+    let due = bench.host.next_rescan().expect("そのときに起きる");
+    assert!(due > Instant::now() && due < Instant::now() + Duration::from_secs(1));
+    bench.host.run_due_rescans(due);
+    assert!(bench.told().1 == [all]);
+    assert_eq!(bench.host.next_rescan(), None);
     bench.host.shutdown();
 }
