@@ -204,9 +204,11 @@ impl VoiceTable {
     /// plugin の `NoteEnd`: ボイスを表から外す。`end_secs` 以降に鳴らし直した同じノートは、終わった方ではないので残す。
     pub fn note_end(&mut self, note_id: u32, key: u8, end_secs: f64) {
         let held = &self.voices[..self.len];
+        // `i32` に収まらない番号 (試聴) は、番号なしで渡って番号なしで返る。
+        let same = |x: &Voice| x.note_id == note_id || note_id == NOTE_ID_NONE && i32::try_from(x.note_id).is_err();
         let idx = held
             .iter()
-            .position(|x| x.note_id == note_id && x.key == key)
+            .position(|x| same(x) && x.key == key)
             .or_else(|| held.iter().position(|x| x.off_secs.is_some() && x.key == key))
             .filter(|&i| held[i].on_secs < end_secs);
         if let Some(i) = idx {

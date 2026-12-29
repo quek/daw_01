@@ -51,11 +51,8 @@ pub use crate::engine_shared::*;
 /// [`DeviceRt::projects`] はこの容量で事前確保し、RT で伸びない。
 pub const MAX_PROJECTS: usize = common::audio_bridge::MAX_PROJECTS;
 
-/// 鍵盤プレビュー note の `note_id`。 sequencer が振る `sing_note_id` /
-/// `talk_event_id` (= `[0, 1 << 28)` ∪ high band) のどちらとも衝突しない sentinel。
-/// CLAP/VST3 は `note_id` を無視し、 builtin は key 一致で発音/停止するので、
-/// on/off で同値であれば voice 対応が取れる。
-pub(crate) const PREVIEW_NOTE_ID: u32 = common::process_data::NOTE_ID_NONE;
+/// 鍵盤プレビュー note の `note_id`。on / off で同じ値なので、voice の対応が取れる。
+pub(crate) use common::process_data::NOTE_ID_PREVIEW as PREVIEW_NOTE_ID;
 
 /// IPC 受信ループから audio thread へ渡す軽量コマンド。毎 buffer 頭の
 /// `pump_commands` で drain される。project 宛のものは `project` で

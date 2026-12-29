@@ -635,7 +635,7 @@ pub trait VocalSynth {
     /// **再合成はトリガしない** (順序だけを変える)。
     fn set_priority_beats(&mut self, playhead_beats: f64);
 
-    /// 鍵盤プレビュー (`note_id == NOTE_ID_NONE` の note-on) が鳴らす `key` の 1 音を、歌手 `singer_id`
+    /// 鍵盤プレビュー (`note_id == NOTE_ID_PREVIEW` の note-on) が鳴らす `key` の 1 音を、歌手 `singer_id`
     /// (`0` = 既定) で用意する。既に持っていれば合成しない。歌の合成 (世代・進捗) には関わらない。
     fn prepare_key_preview(&mut self, key: u8, singer_id: u32);
 
