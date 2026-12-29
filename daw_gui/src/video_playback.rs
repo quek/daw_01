@@ -770,20 +770,16 @@ mod tests {
     #[test]
     fn active_sources_at_applies_scurve_fade_out() {
         // 8-beat event with fade_out=2 beats. clip ends at beat 12,
-        // playhead at 11 → 1 beat remaining → SCurve mid → 0.5.
+        // playhead at 11.5 → 残り 1/4。S 字は 0.1464 (真ん中はどの曲線も近いので、外して見る)。
         let mut song = song_with_video_clip(120.0, 1);
         let cid = song.tracks[0].clips[0].content_id;
         if let Some(ClipContent::Video(c)) = song.clip_contents.get_mut(&cid) {
             c.events[0].fade_out_beats = 2.0;
             c.events[0].fade_out_curve = common::model::FadeCurve::SCurve;
         }
-        let active = VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::preview(11.0));
+        let active = VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::preview(11.5));
         assert_eq!(active.len(), 1);
-        assert!(
-            (active[0].alpha - 0.5).abs() < 1e-3,
-            "scurve fade-out midpoint should be 0.5, got {}",
-            active[0].alpha
-        );
+        assert!((active[0].alpha - 0.146_447).abs() < 1e-3, "got {}", active[0].alpha);
     }
 
     #[test]
