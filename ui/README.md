@@ -5,7 +5,7 @@ Rust DAW シェル UI 向けの GUI ライブラリ (実装中)。
 - Rust Edition 2024
 - ユーザの Model 型に `Clone`/`PartialEq`/`Hash`/`Default` を要求しない
 - Hybrid アーキテクチャ: 即時モード API + 内部 scenegraph + `heavy()` 脱出口
-- winit + 自前 wgpu パイプライン + glyphon + taffy
+- winit + 自前 wgpu パイプライン + glyphon
 
 ## 構成
 

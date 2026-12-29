@@ -83,7 +83,6 @@ IPC の形・イベントの流れ) の目安にとどめ、実装はベスト�
 | MIDI 入力 / SMF 読み書き | `midir::MidiInput` (`daw_gui/src/midi/hub.rs`)、`midly` (`daw_gui/src/midi_import.rs` / `midi_export.rs`) |
 | gui_01 ボタン / フェーダー / ノブ | `Ui::button_at(id, label, rect, on_click)`, `fader_at`, `knob_at`, `text_input_at`, `checkbox_at` |
 | gui_01 カスタム描画 | `Ui::heavy(id, |hctx| { hctx.cached(viewport_key, |hctx| { hctx.push_rect/text/lines(...) }) })` |
-| gui_01 レイアウト | `LayoutPass::new() → leaf / flex / compute_at → rect(node)` (taffy flexbox ラッパー) |
 | gui_01 入力 | `Ui::pointer() → PointerFrame { pos, primary_just_pressed/released, scroll_delta, modifiers }` |
 | background → UI スレッド通知 (daw_gui) | `AppEventSender::send_event(event)` (`daw_gui/src/app_event_sender.rs`。mpsc + winit 0.31 の `EventLoopProxy::wake_up`。`AppEvent` は `daw_gui/src/event.rs`) |
 | VOICEVOX 歌唱 | `/sing_frame_audio_query`, `/frame_synthesis` (テンションは 0.27 から。音量の作り直しに `/sing_frame_volume`) |

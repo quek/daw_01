@@ -47,7 +47,7 @@ gui_01 (daw-ui) は **`ui/`** に置いてある同梱プロジェクトなの�
 - daw-ui の使い方の実例: `daw_gui/src/view/`。DAW 固有 widget (arrangement / piano_roll) は
   `daw_gui/src/widgets/` にある (CLAUDE.md 不変条件 8)
 - gui_01 のコア: `ui/crates/{platform,renderer,ui}/src/` — Widget API、scene 構造、
-  HeavyCtx、LayoutPass の挙動を確認
+  HeavyCtx の挙動を確認
 - 前作 sing_like_coding (作者ローカルの別リポジトリ) — IPC / CLAP ホスト / オーディオエンジン
 
 ### 4. 調査
@@ -76,7 +76,7 @@ Agent に分ける (各 agent には読む場所と問いを名指しする)。
 - `cpal` のスレッドモデルと制約
 - `winit 0.31` の `ApplicationHandler` / event loop / `EventLoopProxy::wake_up` (user event は無い。daw_gui は `AppEventSender`)
 - `wgpu 29` の Surface / SurfaceConfiguration / RenderPass
-- gui_01 (daw-ui) の `Ui` / `UiHost` / `HeavyCtx` / `LayoutPass` API
+- gui_01 (daw-ui) の `Ui` / `UiHost` / `HeavyCtx` API
 - X11 / Wayland (`x11rb` / `smithay` / `smithay-client-toolkit`) の該当 API シグネチャ
 - VOICEVOX Engine の HTTP API 仕様
 - Rust 側のベストプラクティスとサンプル

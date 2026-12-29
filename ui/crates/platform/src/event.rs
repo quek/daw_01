@@ -1,7 +1,6 @@
 //! 中立イベント型。winit / baseview のどちらでも、外部プラットフォーム層がここに変換する。
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 /// 物理ピクセル単位のサイズ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,12 +181,6 @@ pub enum AppEvent {
     ImeCommit(String),
     /// フォーカス変更。
     Focus(bool),
-    /// 描画要求 (vsync / OS 起因)。
-    Redraw,
-    /// 経過時間 (アニメーション等で使う)。
-    Tick(Duration),
-    /// ウィンドウクローズ要求。
-    CloseRequested,
     /// OS の drag (ファイル) が窓に入った (drop 候補の表示用)。`pos` は窓内の位置で、
     /// 渡さない backend / 時点では `None`。
     FileDragEntered { pos: Option<PhysicalPosition> },

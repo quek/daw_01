@@ -17,7 +17,7 @@ Cargo workspace (Edition 2024)。
 ```
 crates/platform/  (daw-ui-platform) -- winit 抽象、WindowBackend trait + 中立 AppEvent
 crates/renderer/  (daw-ui-renderer) -- wgpu パイプライン (rect / glyph / line)
-crates/ui/        (daw-ui-core)     -- Ui<'a, M> / Edit<M> / widgets / LayoutPass
+crates/ui/        (daw-ui-core)     -- Ui<'a, M> / Edit<M> / widgets
 ```
 
 ## Development Workflow
@@ -84,7 +84,7 @@ cargo test -p daw-ui-core --test no_clone_required   # trybuild (no-Clone 制約
 - **deprecated な API を新規コードで使わない**
 
 ### 外部 API の挙動を先に理解する (上乗せ)
-- wgpu / winit / glyphon / taffy はバージョン間で breaking change が多い。**該当バージョン** の
+- wgpu / winit / glyphon はバージョン間で breaking change が多い。**該当バージョン** の
   ドキュメント・examples を確認してから書く (後述「既知の罠」と
   [docs/known_traps.md](docs/known_traps.md) も参照)
 
@@ -101,7 +101,6 @@ cargo test -p daw-ui-core --test no_clone_required   # trybuild (no-Clone 制約
 ### 新しく入れた抽象は次の機会に使う
 - 新しい API / 抽象 (型/トレイト/モジュール) を入れた直後のタスクでは、その抽象を実用するのが既定
 - 「KISS で見送る」と判断する場合は、なぜ今ここで使わないかを **明示的に書く**
-- 例: `LayoutPass` の Phase 5 で `Padding` / `Gap` / `flex_grow` を入れたら、Phase 6 (mixer 拡張) では使う
 
 ### 使う側に boilerplate を強要しない
 - ユーザに同じ workaround を書かせる API は **設計欠陥のシグナル**。利用者全員が同じ boilerplate を書く状況になっていたら、ライブラリで吸収すべき
@@ -114,7 +113,7 @@ cargo test -p daw-ui-core --test no_clone_required   # trybuild (no-Clone 制約
 - クリック・キーバインドは「動いた / 動いてない」が見えないので、一時的な `eprintln!` を該当層に
   仕込んで切り分ける (daw-ui core / platform は `tracing` に依存しない。手順は root の `.claude/skills/debug-ui/SKILL.md`)
 
-## 既知の罠 (winit / wgpu / glyphon / taffy)
+## 既知の罠 (winit / wgpu / glyphon)
 
 実ビルド/動作で踏んだ落とし穴。新規実装で再発させない。**低頻度のもの (line pipeline の
 sub-pixel quad / wgpu 29.x の offscreen・uniform / text_input のタイポグラフィ) は
@@ -138,10 +137,6 @@ sub-pixel quad / wgpu 29.x の offscreen・uniform / text_input のタイポグ�
   2. **吸着が無ければ (Alt / トグルが切)、1 の閾値は無い** (Resize はどんなに小さな動きも効く)
   3. **Move の 4px 未満は click** (選択)。トグルが切でも同じで、Alt を押している間だけ skip する (raw 微調整の明示意図)。Resize は click にしない (resize handle 上の click は意味がない)
 - **隣接 resize widget の共有境界は in-rect 優先 (後勝ち + 外側拡張ハンドルは内側を奪う)**: clip / note のように左右端 resize ハンドルを rect の **内外 ±handle_px** に張る widget は、 隣接要素 (`A.right == B.left`、 連続同音 note / 接触 clip) があると B の左端外側ハンドル `[B.left-px, B.left)` が **A の rect 内部に食い込む**。 hit-test を「visible 走査で match ごとに後勝ち上書き」 で書くと、 cursor が A の rect 内 (`A.right-px ≤ cx < A.right`) でも後ろの B が常に勝ち **A の右端を一切掴めない**。 **正しい設計**: match を「rect 内部 (in-rect)」 と「外側拡張のみ (outer)」 の 2 tier に分け **in-rect を outer に無条件優先** (同 tier は resize edge への水平距離が近い方、 同距離は後勝ち)。 各 widget が「自分の rect 側ハンドル px を所有」 し、 共有境界は半開区間で後者 (B) 内側になる。 piano_roll は `note_hit` / `note_hover_cursor` 共有の internal `note_hit_in` で実装済 (hover カーソルが指す要素 = drag で掴む要素 を構造保証)。 **arrangement の `clip_hit` も同じ in-rect 優先ループ**。 今後 左右端 resize ハンドルを内外に張る新 widget を足すときは、 この 2 tier (in-rect 無条件優先 / 同 tier は edge 距離) を最初から踏襲する。
-
-### taffy 0.10
-- **`Dimension::auto()` の flex 親に `flex_basis: 0` の grow-only 子** を入れると fit-content = 0px に潰れて `flex_grow` の比例分配が起きない。`LayoutPass::flex` は親の size を `Dimension::percent(1.0)` で「親の利用可能領域いっぱい」にしてこれを回避している。
-- **`FlexDirection` / `NodeId` は `taffy::prelude` 経由でしか pub されていない**。`pub use taffy::{...}` ではなく `pub use taffy::prelude::{FlexDirection, NodeId}`。
 
 ### glyphon (cosmic-text)
 - テキスト幅は `Ui::measure_text` (`crates/ui/src/text_metrics.rs`、cosmic-text で glyphon と同じ shape) で測る。`UiHost::frame` は measure 用の `FontSystem` を自前で持ち、daw_gui は renderer 所有のものを `UiHost::frame_with_fonts` で注入する (measure と raster で同じ font DB を使うため)。

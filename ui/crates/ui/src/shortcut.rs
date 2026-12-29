@@ -252,8 +252,6 @@ impl ShortcutMap {
         m.bind("enter", "Enter");
         m.bind("tab_next", "Tab");
         m.bind("tab_prev", "Shift+Tab");
-        // M9 Phase 43: debug overlay toggle
-        m.bind("debug_overlay_toggle", "Ctrl+F1");
         m
     }
 
