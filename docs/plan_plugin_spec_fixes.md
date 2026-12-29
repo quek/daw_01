@@ -124,7 +124,8 @@ CLAP が `CLAP_PROCESS_ERROR` を返した回 (49) も「処理していない�
 
 わかっている危険 (直さない): `setHostContext` を渡すと、JUCE の message thread は始めから plugin-main になる。`process()` の中で message thread の
 仕事を待つプラグインがあると、plugin-main で `process()` を回す所 (`clean_state::ring_out`) で止まる。エディタを 1 度開いた後は前から
-同じで、そういうプラグインは見つかっていない。止まったときは 42 の知らせで分かる。
+同じで、そういうプラグインは見つかっていない。止まったときは 42 の知らせで分かる。33 で、`process()` の中に居る間はタイマーなども配らなくなった
+ので、再生中に待ち合うプラグインも同じく固まる (わざとの制限。理由は `daw_plugin_host/src/process_watch.rs` の頭)。
 
 ### 束 10: まだ無い機能
 
