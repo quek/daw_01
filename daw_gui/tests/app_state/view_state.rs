@@ -281,3 +281,12 @@ fn クリップを動かす_伸縮する_とピアノロールの左端が付い
     app.handle_event(AppEvent::SetClipSelection(vec![CLIP_A]));
     assert_eq!(head(&app), 0.0, "左端は曲の頭");
 }
+
+/// 表示の状態を持たない古い曲を開いても、ステップ入力は切から始まる。
+#[test]
+fn step_input_starts_off_even_without_a_saved_view() {
+    let (mut app, _rx) = build_app();
+    app.cur.recording.step_input = true;
+    app.restore_view_state(None, common::model::LoopRegion::default(), Vec::new());
+    assert!(!app.cur.recording.step_input);
+}

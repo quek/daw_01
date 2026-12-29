@@ -13,7 +13,7 @@ const LOG_RETAIN_DAYS: usize = 7;
 /// - **常に** 日次ローテーションのファイル `<log_dir>/<process_name>.YYYY-MM-DD`
 ///   に出力する (UTC 日付を tracing-appender が付与)。 書き込みは non-blocking
 ///   (背景スレッド) なので呼び出し側はディスクを待たない。
-/// - **debug ビルドのみ** stdout にも出す (`cargo run` + ログ grep の動線を維持)。
+/// - **debug ビルドのみ** stdout にも出す (`make run` + ログ grep の動線を維持)。
 ///   release では stdout layer は付かない。
 ///
 /// ファイル appender の構築は失敗しうる (read-only FS / 権限 / 容量不足 等) ので **panic させず** `None` に縮退する: その場合ファイル layer は付かず、

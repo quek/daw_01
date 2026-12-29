@@ -182,6 +182,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
         editor_panel::draw(app, ui, tiers.editor);
     }
     crate::widgets::piano_roll::lyric_strip::close_if_unseen(app, ui);
+    crate::view::lyric_sheet_tab::close_if_unseen(app, ui);
     right_column::draw_handles(ui, &tiers);
 
     // r.md #50: マスターパネル (右端フル高)。段の後に描くのは、
@@ -1237,6 +1238,9 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
             ui.push_edit(Edit::mutate(|app: &mut AppData| {
                 app.cur.peph.editing_automation_point = None;
             }));
+        } else if app.has_waiting_lyric() {
+            // 焼き込みが終わるのを待っている歌詞。後から勝手に曲へ入らないよう、ほかの何よりも先に取り消せる。
+            push_event(ui, AppEvent::Lyrics(crate::event_lyrics::LyricEvent::DropWaiting));
         } else if tab1_shown && app.cur.peph.audio_editor_clip.is_some() {
             ui.push_edit(Edit::mutate(|app: &mut AppData| {
                 app.handle_event(AppEvent::CloseAudioEditor)

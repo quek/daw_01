@@ -2,7 +2,8 @@
 //! セルを列の並び順に、縦に並べる。見出しの下に歌詞の本文を 1 行 = 1 フレーズの入力欄で並べる。行の右に読み
 //! (ノートへ流れるかな) を出し、合わないところ (読みの取得待ち / ノートが足りない / ノートが余る) に印を付ける。
 //!
-//! 入力欄は 1 行ずつ (本文の 1 行 = 1 フレーズ)。Enter / 外クリックで確定し、空にして確定するとその行を
+//! 入力欄は 1 行ずつ (本文の 1 行 = 1 フレーズ)。Enter / 外クリックで確定し (確定する前に保存・終了・タブの切り替えをしても、
+//! 打った字は曲に入る。`handler::lyric_edit`)、空にして確定するとその行を
 //! 消す。末尾の空欄に書くと行を足す。行を分ける (Alt / Ctrl / Shift + Enter)・前の行につなぐ (行の頭の Backspace)・
 //! 複数の行を貼るのも、歌詞の帯と同じ (書き換えの計算は `common::lyric_lines`)。確定は `LyricEvent::SetClipText` (本文の正本は
 //! `MidiContent::lyric_text`、ノートとの対応は `common::lyric_text`)。リンクしたクリップは中身を共有する
@@ -19,6 +20,7 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::event_lyrics::LyricEvent;
+use crate::handler::lyric_edit::LyricEdit;
 use crate::view::track_inspector::vocab::scene_title;
 
 const PAD: f32 = 6.0;
@@ -50,19 +52,12 @@ struct Row<'a> {
     place: LinePlace,
     /// 本文の行の番号と字 (まだ無い行なら `None`)。
     line: Option<(usize, &'a str)>,
-    /// 欄の id。
-    key: RowKey,
+    /// 欄の鍵 ([`LineKeys`])。
+    key: u64,
+    /// 分けた所に開いた、まだ無い行か。
+    blank: bool,
     /// このフレームに、カーソルをここに置いて開く。
     open_at: Option<usize>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum RowKey {
-    Line(u64),
-    /// 分けた所に開いた、まだ無い行。
-    Blank,
-    /// 末尾に足す行。
-    End,
 }
 
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
@@ -84,10 +79,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
 
     let sheets: Vec<(Sheet<'_>, Vec<Row<'_>>)> = sheets_of(song, track).into_iter().map(|s| {
         let id = keys_id(app, &s);
-        let keys = ui.widget_state::<LineKeys>(id).keys.clone();
-        let mut keys = keys.into_iter().map(RowKey::Line).chain([RowKey::Blank]);
-        let focused = keys.find(|key| ui.is_focused(text_input_wid(row_id(app, &s, *key))));
-        let rows = ui.widget_state::<LineKeys>(id).rows(&s.content.lyric_text, focused);
+        let keys = ui.widget_state::<LineKeys>(id).all();
+        let focused = keys.into_iter().find(|key| ui.is_focused(text_input_wid(row_id(app, &s, *key))));
+        let rows = ui.widget_state::<LineKeys>(id).rows(&s.content.lyric_text, focused, typing_in(app, s.clip));
         (s, rows)
     }).collect();
     let body = Rect { x: area.x, y: area.y + HEADER_H, w: area.w, h: (area.h - HEADER_H).max(1.0) };
@@ -165,9 +159,47 @@ fn keys_id(app: &AppData, s: &Sheet<'_>) -> WidgetId {
     WidgetId::ROOT.child(("lyric_sheet_line_keys", app.pk(), s.clip))
 }
 
+/// クリップ `clip` の欄で打っていれば、その欄。
+fn typing_in(app: &AppData, clip: ClipKey) -> Option<&LyricEdit> {
+    app.cur.peph.lyric_sheet.iter().find(|e| e.clip == clip)
+}
+
+/// このフレームに描いた欄。
+#[derive(Default)]
+struct Drawn {
+    /// 打っている欄を描いた。
+    typing: bool,
+    /// focus のある欄と、前のフレームのそれ。
+    focused: Option<WidgetId>,
+    last_focused: Option<WidgetId>,
+}
+
+fn drawn_id() -> WidgetId {
+    WidgetId::ROOT.child(b"lyric_sheet_drawn")
+}
+
+fn send(ui: &mut Ui<'_, AppData>, ev: LyricEvent) {
+    ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(ev))));
+}
+
+/// 打っている欄が、このフレームに描かれなかったら (エディタを閉じた・別のタブやトラックにした)、打った字を書いて閉じる。focus と欄の中の
+/// 文も捨てる (残すと、また描いたときに、もう 1 度書かれる)。root がエディタの段の後に呼ぶ。
+pub(crate) fn close_if_unseen(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    let drawn = ui.widget_state::<Drawn>(drawn_id());
+    let (typing, focused) = (std::mem::take(&mut drawn.typing), drawn.focused.take());
+    let last = std::mem::replace(&mut drawn.last_focused, focused);
+    if let Some(gone) = last.filter(|last| focused != Some(*last) && ui.is_focused(*last)) {
+        ui.clear_focus_if_focused(gone);
+        ui.remove_widget_state(gone);
+    }
+    if let Some(edit) = app.cur.peph.lyric_sheet.first().filter(|_| !typing) {
+        send(ui, LyricEvent::SheetClosed { clip: edit.clip, key: edit.serial, write: true });
+    }
+}
+
 /// 欄の id。
-fn row_id(app: &AppData, s: &Sheet<'_>, key: RowKey) -> impl std::hash::Hash + Copy + use<> {
-    ("lyric_sheet_line", app.pk(), s.clip, key)
+fn row_id(app: &AppData, s: &Sheet<'_>, key: u64) -> impl std::hash::Hash + Copy + use<> {
+    ("lyric_sheet_line", app.pk(), s.clip, key, app.cur.peph.lyric_sheet_ended)
 }
 
 /// このフレームに開く欄の、並びの中での上端。
@@ -207,7 +239,7 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, rows: &[Ro
             let (before, after) = (raw_lines(&c.lyric_text), raw_lines(&step.text));
             if after.len() < before.len() {
                 removed = row.line.map(|(n, _)| n);
-            } else if after.len() > before.len() && row.key == RowKey::Blank {
+            } else if after.len() > before.len() && row.blank {
                 inserted = Some((i, after[i].to_string()));
             }
             if let Some(open) = step.open {
@@ -217,8 +249,7 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, rows: &[Ro
                 (removed, inserted) = (None, None);
             }
             if step.text != c.lyric_text {
-                let (clip, text) = (s.clip, step.text);
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(LyricEvent::SetClipText { clip, text }))));
+                send(ui, LyricEvent::SetClipText { clip: s.clip, text: step.text });
             }
         }
         if let (LinePlace::Line(start), Some(_)) = (row.place, row.line) {
@@ -248,111 +279,200 @@ struct Written {
 fn draw_row(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, row: &Row<'_>, rect: Rect) -> Option<Written> {
     let text = &s.content.lyric_text;
     let line = row.line.map_or("", |(_, line)| line);
+    let typing = app.cur.peph.lyric_sheet.iter().find(|e| (e.clip, e.serial) == (s.clip, row.key));
+    // いま曲に書けなければ、Enter でも欄を離れず、理由を出す。
+    let refused = app.lyric_must_wait(s.clip);
+    // 途中で曲に書いた欄は、写しの方が正しい所を指す (本文が空になると、手前に空の行があったかは本文から分からない)。
+    let place = typing.and_then(|e| e.place_in(text)).unwrap_or(row.place);
+    let waiting = if typing.is_some() { None } else { app.waiting_lyric(s.clip, place) };
     // 長い行の一部を直す欄なので、クリックで全選択せず、その位置にカーソルを置く。Enter で確定して抜ける。分けた直後の Ctrl+Z は、
     // 分けたことに効く。
     let style = TextInputStyle {
         select_all_on_focus: false,
-        blur_on_enter: true,
+        blur_on_enter: !refused,
         undo_to_app_until_edited: true,
-        line_of_text: Some(LineOfText { first: lyric_lines::is_first(text, row.place) }),
+        line_of_text: (!refused).then(|| LineOfText { first: lyric_lines::is_first(text, place) }),
         ..ui.text_input_style()
     };
     let id = row_id(app, s, row.key);
     if let Some(caret) = row.open_at {
         ui.focus_text_input(id, caret);
     }
-    let resp = ui.text_input_at(id, rect, line, &style, |_| Edit::mutate(|_: &mut AppData| {}));
-    if row.key == RowKey::Blank && resp.line.is_none() && !ui.is_focused(text_input_wid(id)) {
+    let (clip, key) = (s.clip, row.key);
+    let resp = ui.text_input_at(id, rect, typing.or(waiting).map_or(line, |e| e.shown(line)), &style, move |text| {
+        Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(LyricEvent::SheetTyped { clip, key, place, text })))
+    });
+    let focused = ui.is_focused(text_input_wid(id));
+    if row.blank && resp.line.is_none() && !focused && !refused {
         ui.widget_state::<LineKeys>(keys_id(app, s)).blank = None;
+    }
+    let drawn = ui.widget_state::<Drawn>(drawn_id());
+    drawn.typing |= typing.is_some();
+    if focused {
+        drawn.focused = Some(text_input_wid(id));
+    }
+    if waiting.is_some() && focused {
+        send(ui, LyricEvent::SheetReturned { clip, key, place });
+    } else if !focused && (resp.focused || typing.is_some()) {
+        // 書くのは下 (Esc なら書かない)。いま書けなければ、書けるようになるまで打った字を残す。
+        send(ui, LyricEvent::SheetClosed { clip, key, write: refused && resp.committed_text.is_some() });
+    }
+    if refused {
+        if focused && resp.committed_text.is_some() {
+            send(ui, LyricEvent::Refused { clip });
+        }
+        return None;
     }
     let typed = resp.committed_text?;
     let step = match resp.line {
         None => {
-            let (text, _) = lyric_lines::write_line(text, row.place, &typed);
-            return resp.retyped.then_some(Written { text, open: None });
+            let (text, _) = lyric_lines::retype_line(text, place, &typed);
+            // 打っている途中で保存していれば、開いたときの文に戻していても書く。
+            return (resp.retyped || typing.is_some()).then_some(Written { text, open: None });
         }
-        Some(LineStep::Split { at }) => lyric_lines::split_line(text, row.place, &typed, at),
-        Some(LineStep::JoinPrevious) => lyric_lines::join_line(text, row.place, &typed)?,
-        Some(LineStep::Pasted { at }) => lyric_lines::paste_lines(text, row.place, &typed, at),
+        Some(LineStep::Split { at }) => lyric_lines::split_line(text, place, &typed, at),
+        Some(LineStep::JoinPrevious) => lyric_lines::join_line(text, place, &typed)?,
+        Some(LineStep::Pasted { at }) => lyric_lines::paste_lines(text, place, &typed, at),
     };
     let LineEdit { text, open, caret } = step;
     Some(Written { text, open: Some((open, caret)) })
 }
 
-/// 本文の行を、行の増減で番号がずれても見分ける鍵。行の入力欄の id に使う: 番号のままだと、ある行を空にして (行が消える)
-/// 下の行を押したとき、押した行の欄が、その番号に来た別の行の欄になる。
-#[derive(Default)]
+/// 欄を、行の増減で番号がずれても見分ける鍵。欄の id に使う: 番号のままだと、ある行を空にして (行が消える) 下の行を押したとき、
+/// 押した行の欄が、その番号に来た別の行の欄になる。まだ無い行の欄も鍵を持ち、打っている途中で曲に書いて行になっても
+/// ([`Self::hold`])、同じ欄のまま続く。
 struct LineKeys {
     lines: Vec<String>,
+    /// `lines` の鍵。
     keys: Vec<u64>,
+    /// 末尾に足す行の鍵。
+    end: u64,
     next: u64,
     /// 次に描くときに開く行と、その中のカーソル。
     opening: Option<(LinePlace, usize)>,
-    /// 行の間に開いている、まだ無い行の場所 ([`LinePlace::New`] の位置)。
-    blank: Option<usize>,
+    /// 行の間に開いている、まだ無い行の場所 ([`LinePlace::New`] の位置) と鍵。
+    blank: Option<(usize, u64)>,
     /// 最後に開いた行の鍵と、そのときのカーソル。
     opened: Option<(u64, usize)>,
 }
 
+impl Default for LineKeys {
+    fn default() -> Self {
+        Self { lines: Vec::new(), keys: Vec::new(), end: 0, next: 1, opening: None, blank: None, opened: None }
+    }
+}
+
 impl LineKeys {
-    /// 本文 `text` の欄の並び。開く行があれば、ここで決めて忘れる。`focused` = 編集中の欄。
-    fn rows<'a>(&mut self, text: &'a str, focused: Option<RowKey>) -> Vec<Row<'a>> {
+    /// 出ている欄の鍵。
+    fn all(&self) -> Vec<u64> {
+        self.keys.iter().copied().chain(self.blank.map(|b| b.1)).chain([self.end]).collect()
+    }
+
+    fn fresh(&mut self) -> u64 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    /// 本文 `text` の欄の並び。開く行があれば、ここで決めて忘れる。`focused` = 編集中の欄、`typing` = 打っている欄。
+    fn rows<'a>(&mut self, text: &'a str, focused: Option<u64>, typing: Option<&LyricEdit>) -> Vec<Row<'a>> {
         let lines = raw_lines(text);
         if self.opening.is_none() && self.lines != lines {
-            self.follow(text, &lines, focused);
+            match typing.and_then(|e| Some((e.serial, e.place_in(text)?))) {
+                Some((key, place)) => self.hold(text, &lines, key, place),
+                None => self.follow(text, &lines, focused),
+            }
         }
         let keys = self.of(&lines).to_vec();
         let mut start = 0;
         let mut rows: Vec<Row<'a>> = Vec::with_capacity(lines.len() + 2);
         for (i, (line, key)) in lines.into_iter().zip(keys).enumerate() {
-            rows.push(Row { place: LinePlace::Line(start), line: Some((i, line)), key: RowKey::Line(key), open_at: None });
+            rows.push(Row { place: LinePlace::Line(start), line: Some((i, line)), key, blank: false, open_at: None });
             start += line.len() + 1;
         }
-        let opening = self.opening.take();
-        if let Some((LinePlace::New(at), _)) = opening {
-            self.blank = Some(at);
+        // 終わりの行の下 (終わりが空の行でも、それを埋めない)。
+        let end = LinePlace::New(start);
+        let opening = self.opening.take().map(|(place, caret)| match place {
+            LinePlace::New(at) if at >= text.len() => (end, caret),
+            LinePlace::New(at) => {
+                self.blank = Some((at, self.fresh()));
+                (place, caret)
+            }
+            LinePlace::Line(_) => (place, caret),
+        });
+        let gap = self.blank.and_then(|(at, key)| Some((at, key, rows.iter().position(|r| r.place == LinePlace::Line(at))?)));
+        self.blank = gap.map(|(at, key, _)| (at, key));
+        if let Some((at, key, i)) = gap {
+            rows.insert(i, Row { place: LinePlace::New(at), line: None, key, blank: true, open_at: None });
         }
-        let gap = self.blank.filter(|&at| at < text.len()).and_then(|at| Some((at, rows.iter().position(|r| r.place == LinePlace::Line(at))?)));
-        self.blank = gap.map(|(at, _)| at);
-        if let Some((at, i)) = gap {
-            rows.insert(i, Row { place: LinePlace::New(at), line: None, key: RowKey::Blank, open_at: None });
-        }
-        rows.push(Row { place: LinePlace::New(text.len()), line: None, key: RowKey::End, open_at: None });
+        rows.push(Row { place: end, line: None, key: self.end, blank: false, open_at: None });
         if let Some((place, caret)) = opening
             && let Some(row) = rows.iter_mut().find(|r| r.place == place)
         {
             row.open_at = Some(caret);
-            if let RowKey::Line(key) = row.key {
-                self.opened = Some((key, caret));
+            if row.line.is_some() {
+                self.opened = Some((row.key, caret));
             }
         }
         rows
     }
 
+    /// 打っている欄 `key` を閉じないまま本文が `text` に変わった (途中で曲に書いた・取り消した) とき、欄を行 `place` に付ける。
+    fn hold(&mut self, text: &str, lines: &[&str], key: u64, place: LinePlace) {
+        let was = self.keys.iter().position(|k| *k == key);
+        self.blank = None;
+        match place {
+            LinePlace::Line(at) => {
+                let i = text[..lyric_lines::line_at(text, at).start].matches('\n').count();
+                if self.end == key {
+                    self.end = self.fresh();
+                }
+                if was.is_none() && self.lines.len() + 1 == lines.len() {
+                    // まだ無い行の欄が、行になった。
+                    self.insert(i, lines[i].to_string());
+                }
+                self.of(lines);
+                if let Some(moved) = self.keys.iter().position(|k| *k == key) {
+                    self.keys[moved] = self.fresh();
+                }
+                if let Some(slot) = self.keys.get_mut(i) {
+                    *slot = key;
+                }
+            }
+            LinePlace::New(at) => {
+                // 空にした行が消えた。
+                if let Some(i) = was {
+                    self.remove(i);
+                }
+                self.of(lines);
+                if at < text.len() {
+                    self.blank = Some((at, key));
+                } else {
+                    self.end = key;
+                }
+            }
+        }
+    }
+
     /// 欄の外で本文が `text` に変わった (分けた・つないだ・足した直後の取り消しなど) とき、編集中の欄が消えるなら、同じ所を開き直す。
-    fn follow(&mut self, text: &str, lines: &[&str], focused: Option<RowKey>) {
+    fn follow(&mut self, text: &str, lines: &[&str], focused: Option<u64>) {
         let old = self.lines.join("\n");
         let blank = self.blank.take();
-        let (place, caret) = match focused {
-            Some(RowKey::Blank) => {
-                let Some(at) = blank else { return };
-                (LinePlace::New(at), 0)
+        let Some(key) = focused else { return };
+        let (place, caret) = if let Some((at, _)) = blank.filter(|b| b.1 == key) {
+            (LinePlace::New(at), 0)
+        } else {
+            let Some(i) = self.keys.iter().position(|k| *k == key) else { return };
+            self.of(lines);
+            if self.keys.contains(&key) {
+                return;
             }
-            Some(RowKey::Line(key)) => {
-                let Some(i) = self.keys.iter().position(|k| *k == key) else { return };
-                self.of(lines);
-                if self.keys.contains(&key) {
-                    return;
-                }
-                let start = old.split('\n').take(i).map(|l| l.len() + 1).sum();
-                (LinePlace::Line(start), self.opened.filter(|o| o.0 == key).map_or(0, |o| o.1))
-            }
-            Some(RowKey::End) | None => return,
+            let start = old.split('\n').take(i).map(|l| l.len() + 1).sum();
+            (LinePlace::Line(start), self.opened.filter(|o| o.0 == key).map_or(0, |o| o.1))
         };
         let (place, caret) = lyric_lines::follow(&old, text, place, caret);
-        match place {
+        match (place, blank) {
             // 空の行の欄は、場所が動いても同じ欄。
-            LinePlace::New(at) if blank.is_some() && at < text.len() => self.blank = Some(at),
+            (LinePlace::New(at), Some((_, key))) if at < text.len() => self.blank = Some((at, key)),
             _ => self.opening = Some((place, caret)),
         }
     }
@@ -381,9 +501,9 @@ impl LineKeys {
 
     /// 行 `i` に `line` を足す本文を送った ([`Self::remove`] と同じく、届く前に合わせる)。
     fn insert(&mut self, i: usize, line: String) {
+        let key = self.fresh();
         self.lines.insert(i, line);
-        self.keys.insert(i, self.next);
-        self.next += 1;
+        self.keys.insert(i, key);
     }
 }
 

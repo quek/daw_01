@@ -30,7 +30,7 @@ pub(super) const KEYBOARD_W: f32 = 56.0;
 pub(super) const VEL_LANE_H: f32 = 60.0;
 /// ruler 領域の高さ (px)。
 pub(super) const RULER_H: f32 = 20.0;
-/// 上部 Snap toolbar の高さ (px)。
+/// 上部 Snap toolbar の 1 段の高さ (px)。
 pub(super) const TOOLBAR_H: f32 = 24.0;
 /// r.md #157: ルーラー直下のコード帯の高さ (px)。曲にコードが 1 つも無ければ 0 (帯を出さない)。
 pub(super) const CHORD_LANE_H: f32 = 18.0;
@@ -98,13 +98,14 @@ pub(super) fn build(
     area: Rect,
     measure_names: impl FnOnce(&KeyNames, f32) -> f32,
 ) -> BuiltPianoRoll {
-    // 上部 24 px を Snap toolbar に。残りを widget 本体 (body) に渡す。
-    let toolbar_rect = Rect { x: area.x, y: area.y, w: area.w, h: TOOLBAR_H };
+    // 上部を Snap toolbar に。残りを widget 本体 (body) に渡す。
+    let toolbar_h = super::toolbar::height(app, area.w).min(area.h);
+    let toolbar_rect = Rect { h: toolbar_h, ..area };
     let body_full = Rect {
         x: area.x,
-        y: area.y + TOOLBAR_H,
+        y: area.y + toolbar_h,
         w: area.w,
-        h: (area.h - TOOLBAR_H).max(0.0),
+        h: area.h - toolbar_h,
     };
 
     // 選択された MIDI クリップを全部同時表示。対象 (target) = 新規ノート所属先・凡例の強調行。

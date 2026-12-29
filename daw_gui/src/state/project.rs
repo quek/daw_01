@@ -592,6 +592,12 @@ pub struct ProjectEphemeral {
     pub pianoroll_focus_clip: Option<ClipKey>,
     /// ピアノロールの歌詞の帯。session-only / Undo 対象外。
     pub lyric_strip: crate::handler::lyric_edit::LyricStrip,
+    /// 歌詞タブで打っている欄 (打つまでは入らない)。`serial` は欄の鍵。
+    pub lyric_sheet: Vec<crate::handler::lyric_edit::LyricEdit>,
+    /// 欄を抜けて、曲に書けるのを待っている字 (打った順。`handler::lyric_edit`)。
+    pub lyric_waiting: Vec<crate::handler::lyric_edit::LyricEdit>,
+    /// 歌詞タブの欄を、欄の外から終わらせた回数。欄の id に入れて、替わったら新しい欄として始める。
+    pub lyric_sheet_ended: u64,
     /// カーソルキーで動かし続けているノート (`handler::note_nudge`)。session-only / Undo 対象外。
     pub nudge_run: Option<crate::handler::note_nudge::NudgeRun>,
     /// Audio Editor 内のマウス hover 位置を **content-local** 拍 (content 原点 = 0。左端を trim した
@@ -640,7 +646,7 @@ pub struct ProjectEphemeral {
     /// 描画時に毎フレーム書き込む。0 は「未測定」フラグ扱い (auto-fit を skip)。
     pub last_pianoroll_grid_size: (f32, f32),
     /// piano_roll がまだ一度も描画されていない (= `last_pianoroll_grid_size` 未測定)
-    /// 状態で auto-fit が要求された場合に立つフラグ。 初回描画で grid_size が
+    /// 状態か、グリッドが小さすぎる間に auto-fit が要求された場合に立つフラグ。 合わせられる grid_size が
     /// 確定したフレームの Edit 内で消費 → `fit_piano_roll_to_clip` を再実行する。
     /// これが無いと「Piano Roll タブ未表示で clip を選択 → タブを開いても fit
     /// されない、 2 回目以降のみ fit」 という初回 fit 喪失バグになる。
@@ -947,7 +953,8 @@ impl ProjectState {
                 preview_note: None,
                 nudge_audition: None,
                 drag_audition: None,
-                step_cursor: None,
+                step_input: false,
+                step_run: None,
                 step_size_beats: DEFAULT_NOTE_DURATION,
                 snap_live_input: false,
                 audio_takes: Vec::new(),
@@ -1069,6 +1076,9 @@ impl ProjectState {
                 automation_editor_px_per_beat: None,
                 pianoroll_focus_clip: None,
                 lyric_strip: Default::default(),
+                lyric_sheet: Vec::new(),
+                lyric_waiting: Vec::new(),
+                lyric_sheet_ended: 0,
                 nudge_run: None,
                 audio_editor_hover_beat_in_clip: None,
                 audio_editor_zoom_x: 0.0,

@@ -70,7 +70,7 @@ pub use ipc::{DeviceParamKey, IpcState};
 pub use voicevox::VoicevoxState;
 pub use media::MediaState;
 pub use recording::{
-    DragAuditionState, HeldPreview, NoteDragAudition, ParamSurface, RecordingState, UnwrittenTake,
+    DragAuditionState, HeldPreview, NoteDragAudition, ParamSurface, RecordingState, UnwrittenTake, StepRun,
 };
 pub use ui_prefs::{SettingsCategory, UiPrefs};
 pub use ui_ephemeral::{ModRackHover, ScrubGesture, UiEphemeral};

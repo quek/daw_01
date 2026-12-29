@@ -957,7 +957,7 @@ impl AppData {
             if let Some(tid) = self.time_selection_home_track() {
                 self.select_track(tid);
             }
-            self.cur.recording.step_cursor = None;
+            self.cur.recording.step_run = None;
             return;
         }
         self.apply_clip_range(&[target], true);
@@ -988,7 +988,7 @@ impl AppData {
     fn apply_clip_range(&mut self, targets: &[ClipKey], jump_view: bool) {
         let next = clip_range(self.cur.song_doc.song(), targets);
         self.set_time_selection(next);
-        self.cur.recording.step_cursor = None;
+        self.cur.recording.step_run = None;
         if jump_view
             && let Some(p) = self.selected_clip_ref()
             && !self.cur.view.look.piano_roll_views.contains_key(&p)
@@ -1012,7 +1012,7 @@ impl AppData {
             return;
         }
         let (grid_w, grid_h) = self.cur.peph.last_pianoroll_grid_size;
-        if grid_w < 16.0 || grid_h < 16.0 {
+        if !super::pianoroll_open::can_fit_pianoroll((grid_w, grid_h)) {
             self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown, to_range: true });
             return;
         }
@@ -1089,7 +1089,7 @@ impl AppData {
             return;
         }
         let (grid_w, grid_h) = self.cur.peph.last_pianoroll_grid_size;
-        if grid_w < 16.0 || grid_h < 16.0 {
+        if !super::pianoroll_open::can_fit_pianoroll((grid_w, grid_h)) {
             self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown, to_range: false });
             return;
         }

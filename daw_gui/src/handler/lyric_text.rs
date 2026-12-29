@@ -14,7 +14,15 @@ impl AppData {
             LyricEvent::OpenEdit { clip, place, caret } => self.open_lyric_edit(clip, place, caret),
             LyricEvent::OpenEditAtSelection => self.open_lyric_edit_at_selection(),
             LyricEvent::Typed { serial, text } => self.lyric_typed(serial, text),
-            LyricEvent::FinishEdit(finish) => self.finish_lyric_edit(finish),
+            LyricEvent::FinishEdit { serial, how } => self.finish_lyric_edit(serial, how),
+            LyricEvent::Returned { serial } => self.return_to_lyric_edit(serial),
+            LyricEvent::SheetTyped { clip, key, place, text } => self.lyric_sheet_typed(clip, key, place, text),
+            LyricEvent::SheetClosed { clip, key, write } => self.close_lyric_sheet(clip, key, write),
+            LyricEvent::SheetReturned { clip, key, place } => self.return_to_lyric_sheet(clip, key, place),
+            LyricEvent::Refused { clip } => {
+                self.refuse_lyric_write(clip);
+            }
+            LyricEvent::DropWaiting => self.drop_waiting_lyric(),
             LyricEvent::ReadingsLoaded { readings, queried, answered, .. } => self.apply_lyric_readings(&readings, &queried, answered),
             LyricEvent::SetSubtitleTrack { clips, track } => {
                 for clip in clips {
@@ -27,9 +35,13 @@ impl AppData {
     /// クリップ `clip` の本文を `text` にする。読みの分からない漢字があれば VOICEVOX に聞く
     /// (届くまで、その漢字から先は歌わない)。ロック中トラックは変えない。
     pub(super) fn set_clip_lyric_text(&mut self, clip: ClipKey, text: String) {
-        if self.reject_write_if_pianoroll_locked(clip) {
-            return;
+        if !self.reject_write_if_pianoroll_locked(clip) {
+            self.put_lyric_text(clip, text);
         }
+    }
+
+    /// [`Self::set_clip_lyric_text`] の、書いてよいと分かっているときの中身。
+    pub(super) fn put_lyric_text(&mut self, clip: ClipKey, text: String) {
         self.edit_song_checked(|song| {
             midi_content_mut(song, clip).is_some_and(|c| {
                 let changed = c.lyric_text != text;
@@ -236,7 +248,8 @@ mod tests {
             ("割る", "さ・く・ら・_", |app| split(app, 0.5)),
             ("ステップ入力", "さ・く・ら・_", |app| {
                 app.handle_event(AppEvent::SetClipSelection(vec![A]));
-                (app.cur.recording.step_size_beats, app.cur.recording.step_cursor) = (0.25, Some((A, 1.5)));
+                app.cur.recording.step_input = true;
+                (app.cur.recording.step_size_beats, app.cur.recording.step_run) = (0.25, Some(crate::state::StepRun::starting_at(A, 1.5)));
                 app.step_input_note_on(64, 100);
             }),
             ("結合", "さ・く", |app| {
@@ -595,5 +608,32 @@ mod tests {
         app.voicevox.lyric_reading_inflight.clear();
         app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
         assert!(app.voicevox.lyric_reading_inflight.contains_key("雪"));
+    }
+
+    /// 2 つのタブが同じ漢字を待っているとき、聞いていない側の描画も、自分の読みが届いてから始まる。頼むのが、先のタブに答えが届く
+    /// 前でも後でも。
+    #[test]
+    fn ほかのタブが聞いた漢字の読みも_届いてから描き始める() {
+        for render_first in [true, false] {
+            let mut app = app_with(sung("雪", 2, 60), sung("", 0, 62));
+            let song = app.cur.song_doc.song().clone();
+            app.request_lyric_readings();
+            let asked = arrives(&app);
+            app.handle_event(AppEvent::Tab(crate::event_tabs::TabEvent::New));
+            app.edit_song(|s| *s = song);
+            app.request_lyric_readings();
+            if render_first {
+                app.begin_loudness_analysis(None);
+                assert!(app.cur.transport.pending_render.is_some(), "前提: 読みを待つ");
+            }
+            app.handle_event(asked);
+            if !render_first {
+                app.begin_loudness_analysis(None);
+            }
+            assert!(!app.offline_render_busy() && app.cur.transport.pending_render.is_some(), "まだ始めない ({render_first})");
+            app.handle_event(arrives(&app));
+            assert!(app.offline_render_busy(), "届いたら始める ({render_first}): {}", app.ui_ephemeral.status_message);
+            assert_eq!(lyrics(&app, A).1, "ゆ・き");
+        }
     }
 }

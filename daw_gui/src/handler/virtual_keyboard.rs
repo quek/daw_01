@@ -49,7 +49,7 @@ impl AppData {
             if armed {
                 self.record_midi_note_on_tracks(&[track_id], pitch, velocity);
             }
-        } else if !self.cur.recording.requested {
+        } else {
             self.step_input_note_on(pitch, velocity);
         }
         held

@@ -1811,3 +1811,102 @@ fn quantize_button_snaps_selected_notes() {
     let start = clip_notes(&app, 1, 1)[0].start_beat;
     assert!((start - 1.3).abs() > 1e-9, "Quantize で動く (start = {start})");
 }
+
+/// グリッドが小さすぎて表示を合わせられない間は、予約を持ったまま待つ (描き続けない)。大きさが戻れば合わせ、開くクリップが
+/// 替わっていれば捨てる。
+#[test]
+fn 小さいグリッドでは_表示合わせを待つ間に描き続けない() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let notes = || vec![mk_note(60, 2.0, 1.0, 100)];
+    let small = Rect { h: 60.0, ..WIDGET_RECT };
+    let view = |app: &AppData| app.cur.view.look.piano_roll_views[&ClipKey { track_id: 1, clip_id: 10 }];
+    let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
+    let redraws = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&redraws);
+    let mut host = UiHost::<AppData>::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut frames = |app: &mut AppData, rect: Rect| {
+        redraws.store(0, Ordering::SeqCst);
+        for _ in 0..5 {
+            host.set_palette(app.theme.core.clone());
+            host.frame(app, &mut Scene::new(), screen, FrameInput::default(), |app, ui| {
+                let _ = piano_roll(app, ui, rect);
+            });
+        }
+        redraws.load(Ordering::SeqCst)
+    };
+
+    let (mut fitted, _a, _p) = build_app();
+    setup_clip(&mut fitted, 1, 10, notes());
+    frames(&mut fitted, WIDGET_RECT);
+    let before = view(&fitted);
+    fitted.handle_event(AppEvent::FitPianoRollToClip);
+
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, notes());
+    frames(&mut app, small);
+    assert_eq!(frames(&mut app, small), 0, "前提: 予約が無ければ止まる");
+    app.handle_event(AppEvent::FitPianoRollToClip);
+    assert_eq!(frames(&mut app, small), 0, "予約を待つ間も止まる");
+    assert_eq!(view(&app), before, "待つ間は合わせない");
+    frames(&mut app, WIDGET_RECT);
+    assert!(view(&app) == view(&fitted) && view(&app) != before, "大きさが戻れば合わせる");
+
+    frames(&mut app, small);
+    app.handle_event(AppEvent::FitPianoRollToClip);
+    app.cur.peph.pending_pianoroll_fit.as_mut().expect("予約").shown.clear();
+    frames(&mut app, small);
+    assert!(app.cur.peph.pending_pianoroll_fit.is_none(), "開くクリップが替わったら、小さい間でも捨てる");
+}
+
+/// ステップ入力のスイッチを押すと、次に書く所に印が出る。書かない間 (切・再生中) は出ない。
+#[test]
+fn ステップ入力のスイッチと次に書く所の印() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
+    app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: 1, clip_id: 10 }]));
+    app.cur.recording.step_size_beats = 1.0;
+    let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
+    let mut host = UiHost::<AppData>::no_redraw();
+    let mut frame = |app: &mut AppData, pointer: PointerFrame| {
+        let mut scene = Scene::new();
+        host.set_palette(app.theme.core.clone());
+        host.frame(app, &mut scene, screen, FrameInput { pointer, ..FrameInput::default() }, |app, ui| {
+            let _ = piano_roll(app, ui, WIDGET_RECT);
+        });
+        scene
+    };
+    // 印の線の左端 (幅 2px の、録音の色の縦線)。
+    let mark = |app: &AppData, scene: &Scene| {
+        let red = app.theme.daw.record;
+        scene.primitives.iter().find_map(|p| match p {
+            daw_ui_renderer::Primitive::Rect(r) if r.fill == red && r.rect.w == 2.0 => Some(r.rect.x),
+            _ => None,
+        })
+    };
+    for _ in 0..3 {
+        frame(&mut app, PointerFrame::default());
+    }
+    let scene = frame(&mut app, PointerFrame::default());
+    assert_eq!(mark(&app, &scene), None, "切");
+    let at = scene.primitives.iter().find_map(|p| match p {
+        daw_ui_renderer::Primitive::Glyph(g) if &*g.text == "Step Input" => Some((g.left + 2.0, g.top + 2.0)),
+        _ => None,
+    });
+    let pointer = PointerFrame { pos: Some(at.expect("スイッチ")), ..PointerFrame::default() };
+    frame(&mut app, PointerFrame { primary_just_pressed: true, primary_pressed: true, ..pointer });
+    frame(&mut app, PointerFrame { primary_just_released: true, ..pointer });
+    assert!(app.cur.recording.step_input);
+    let scene = frame(&mut app, PointerFrame::default());
+    let first = mark(&app, &scene).expect("次に書く所");
+    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 });
+    let scene = frame(&mut app, PointerFrame::default());
+    let px_per_beat = app.piano_roll_view_state().zoom_x;
+    assert!((mark(&app, &scene).expect("進む") - first - px_per_beat).abs() < 0.5);
+    app.cur.transport.is_playing = true;
+    let scene = frame(&mut app, PointerFrame::default());
+    assert_eq!(mark(&app, &scene), None, "再生中");
+}

@@ -59,8 +59,8 @@ bash scripts/preflight_no_running_app.sh verify-app
 make run   # run_in_background: true。パイプを付けない
 ```
 - `run_in_background: true` で起動 (フォアグラウンド blocking 不可)。`make run` は §2 と同じ preflight →
-  `make build` (3 exe) → `cargo run -p daw_gui` の順に回る。`--features script` 付きの起動 (§6) と `make run` を
-  行き来すると、初回はそれぞれビルドが走る (daw_gui 自身の feature が違うため)。
+  `make build` (3 exe) → `target/debug/daw_gui` の起動、の順に回る。`--features script` 付きの起動 (§6) は feature が
+  違うので、コードを変えるたびに daw_gui を別にビルドする。
 - ログの読み先は `~/.local/share/daw_01/logs/<daw_gui|daw_audio|daw_plugin_host>.YYYY-MM-DD`
   (プロセスごとの日次ファイル。日付は UTC、ANSI 無し、同じ日の前回起動分も入っている)。
   background task の出力 (debug ビルドは子プロセスも同じ stdout に出る。ANSI 付き) も読める。

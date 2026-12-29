@@ -97,16 +97,11 @@ impl AppData {
 
     /// トラック `track_id` で弾いた音が **行く先** (どのコードへ寄せるか)。
     ///
-    /// - 録音中 / 録音を待っている間: playhead (録る位置。待っている間はモニターだけ)。
-    /// - 録音を要求していない間に、ステップ入力の先のトラック ([`Self::step_input_cursor`]): アレンジのクリップなら
+    /// - ステップ入力で書く間、その先のトラック ([`Self::step_input_cursor`]): アレンジのクリップなら
     ///   書く位置 (窓へ戻したカーソル) のコード、ランチャーのセルなら寄せない (曲の位置を持たないので、書いた音のまま
     ///   鳴る — モニターも書く音も弾いた音)。
-    /// - それ以外 (書かれない録音待機トラックのモニター): playhead。
+    /// - それ以外 (録音中・録音待ち・書かれないトラックのモニター): playhead。
     pub(crate) fn live_input_landing(&self, track_id: u32) -> InputLanding {
-        let rec = &self.cur.recording;
-        if rec.live || rec.requested {
-            return InputLanding::Playhead;
-        }
         let Some((key, cursor)) = self.step_input_cursor().filter(|(k, _)| k.track_id == track_id) else {
             return InputLanding::Playhead;
         };

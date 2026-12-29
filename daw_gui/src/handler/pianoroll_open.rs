@@ -44,12 +44,24 @@ pub(crate) fn clip_range(song: &Song, clips: &[ClipKey]) -> Option<TimeSelection
     if lanes.is_empty() { None } else { TimeSelection::new(start, end, lanes) }
 }
 
+/// 大きさ `(幅, 高さ)` (px) のグリッドに表示を合わせられるか (測る前は 0)。
+pub(super) fn can_fit_pianoroll((w, h): (f32, f32)) -> bool {
+    w >= 16.0 && h >= 16.0
+}
+
 impl AppData {
     /// 歌詞の帯が出入りすると、グリッドの高さが変わる。測り直してからもう 1 度合わせるよう予約する。
     pub(super) fn refit_when_lyric_strip_moves(&mut self, shown: &[ClipKey], to_range: bool) {
         if self.cur.peph.lyric_strip.measured_with_vocal != self.lyric_strip_track(shown).is_some() {
             self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown: shown.to_vec(), to_range });
         }
+    }
+
+    /// 予約を、大きさ `grid` のグリッドに `shown` を出しているこのフレームで片付けるか (合わせるか、開くクリップが替わったので捨てる)。
+    /// 小さすぎて合わせられない間は、持ったまま待つ (片付けようとすると予約し直しになり、毎フレーム描き続ける)。
+    pub(crate) fn pianoroll_fit_is_due(&self, grid: (f32, f32), shown: &[ClipKey]) -> bool {
+        let pending = self.cur.peph.pending_pianoroll_fit.as_ref();
+        pending.is_some_and(|fit| can_fit_pianoroll(grid) || fit.shown != shown)
     }
 
     /// 予約してあった表示合わせを、グリッドの大きさを測った後に行う。
