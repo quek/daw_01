@@ -83,6 +83,8 @@ pub struct Pipeline {
     opened: u64,
     flush_next: bool,
     clear_next: bool,
+    /// 次のブロックで、鳴りかけのクリックを捨てる ([`BlockSlot::drop_click`])。
+    drop_click_next: bool,
     fade_in_next: bool,
     /// `(トラックの id, ノート)`。
     previews_next: Vec<(u32, NoteTransition)>,
@@ -122,6 +124,7 @@ impl Pipeline {
             opened: 0,
             flush_next: false,
             clear_next: false,
+            drop_click_next: false,
             fade_in_next: false,
             previews_next: Vec::with_capacity(MAX_PREVIEWS),
             hot: Vec::with_capacity(MAX_HOT),
@@ -318,6 +321,7 @@ impl ProjectRt {
             return;
         }
         pipe.clear_next |= s.clear_ledger;
+        pipe.drop_click_next |= s.drop_click;
         // 鍵盤のノートは、まだ走っていないと分かる物は全部、走ったかもしれない物は Off だけ (On を二度鳴らさない)。
         for &(track_id, ev) in s.previews.iter().chain(s.live_notes.notes()) {
             let fresh = s.live.held.iter().any(|h| h.track_id == track_id);
@@ -392,6 +396,7 @@ impl ProjectRt {
         }
         if seek != NO_PENDING_SEEK {
             shared.playhead.store(seek, Ordering::Release);
+            self.pipe.drop_click_next = true;
             self.prime();
         }
         match (self.playing, desired) {
@@ -707,6 +712,7 @@ impl ProjectRt {
             s.latency = self.cached_schedule.master_latency_samples;
             s.beats_per_bar = i64::from(song.map_or(4, |s| s.time_sig.0).max(1));
             (s.flush_notes, s.clear_ledger) = (flush, clear);
+            s.drop_click = std::mem::take(&mut self.pipe.drop_click_next);
             s.l[..n].fill(0.0);
             s.r[..n].fill(0.0);
         }

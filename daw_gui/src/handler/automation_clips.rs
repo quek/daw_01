@@ -779,6 +779,35 @@ mod tests {
         assert!(lane(&app, &unknown).session_clips.is_empty());
     }
 
+    /// まとめて運ぶうちの 1 つが、値の範囲の分からないレーンへ行けずに残るとき、その場所に別のセルを置かない。
+    #[test]
+    fn a_cell_left_behind_is_not_overwritten() {
+        let (mut app, _) = app_with_a_curve();
+        let unknown = add_unknown_lane(&mut app);
+        let (volume, pan, there) = (key(&app, &VOLUME), key(&app, &PAN), key(&app, &unknown));
+        app.edit_song(|song| {
+            let scene_id = song.ensure_scene_at(0);
+            let cell = song.tracks[0].automation_lanes[0].clips[0].clone();
+            for (lane, id) in [(volume, 50), (pan, 51)] {
+                song.automation_lane_by_key_mut(lane.track, lane.lane).unwrap().put_session_clip(SessionAutomationClip {
+                    scene_id,
+                    clip: AutomationClip { id, ..cell.clone() },
+                    launch: LaunchSettings::default(),
+                });
+            }
+        });
+        let before = app.cur.song_doc.song().clone();
+        let step = |lane: AutomationLaneKey, clip_id, to| LauncherCellMove {
+            from: LauncherCellKey::Lane(AutomationClipKey { track: lane.track, lane: lane.lane, clip: clip_id }),
+            to_row: LauncherRow::Lane(to),
+            to_scene_index: 0,
+        };
+        let moves = vec![step(volume, 50, pan), step(pan, 51, there)];
+        app.handle_event(AppEvent::Launcher(LauncherEvent::MoveCells { moves, mode: LauncherDropMode::Move }));
+        assert_eq!(*app.cur.song_doc.song(), before);
+        assert!(app.ui_ephemeral.status_message.contains("値の範囲が分からず"), "理由を知らせる");
+    }
+
     /// 新しいクリップは押した所を含む格子のマスから始まり、前後のクリップを避ける。押した所が埋まっていれば何もしない。
     #[test]
     fn a_new_clip_fits_the_gap() {

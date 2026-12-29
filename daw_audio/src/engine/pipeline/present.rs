@@ -69,8 +69,8 @@ impl ProjectRt {
             }
         }
         let click = metronome && s.click;
-        if !click || s.fade_in {
-            // 止まった・跳んだ所で、鳴りかけのクリックを捨てる (次に鳴らすときに続きが出ないように)。
+        if !click || s.drop_click {
+            // 止まった・シークした所で、鳴りかけのクリックを捨てる (次に鳴らすときに続きが出ないように)。
             self.metronome.reset();
         }
         if click {

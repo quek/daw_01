@@ -75,6 +75,7 @@ pub mod launcher;
 /// ランチャーのセルのループ範囲 (ルーラーの帯 / ノートを外に置いたときの自動の伸長)。
 mod launcher_cell_loop;
 /// r.md #87: ランチャーのセル CRUD とローンチ設定。
+pub(crate) mod launcher_carry;
 pub mod launcher_cells;
 /// r.md #87: クリップをセルへ運ぶときのオートメーション追従 (`plan_range_selection.md` §5)。
 pub mod launcher_cells_automation;
@@ -82,6 +83,7 @@ pub mod launcher_cells_automation;
 pub mod launcher_clipboard;
 /// 列 (シーン) を丸ごとアレンジへ置く (見出しのドラッグ)。
 pub mod launcher_scene_drop;
+pub mod launcher_scenes;
 /// r.md #165: 開いたときに読み込めなかったものの一覧を確定する口 (記録は `state::load_report`)。
 pub mod load_report;
 pub mod loudness;

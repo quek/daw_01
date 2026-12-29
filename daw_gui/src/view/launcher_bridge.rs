@@ -73,6 +73,9 @@ pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arrangeme
         .hovered_cell
         .map(|k| LauncherFocus { row: row_of(k.row), scene_index: k.scene_index as usize });
     mirror_hover(app, ui, LauncherPane::Band, hover);
+    let on_head = !ui.has_open_popups()
+        && ui.hover_pos().is_some_and(|(x, y)| resp.launcher.scene_rects.iter().any(|(_, _, r)| r.contains(x, y)));
+    mirror_scene_hover(app, ui, LauncherPane::Band, on_head);
     let events: Vec<LauncherEvent> = resp.launcher.intents.iter().filter_map(convert).collect();
     let press = HeldPress::launch(app.pk(), &events);
     for ev in events {
@@ -91,8 +94,15 @@ pub(super) fn mirror_hover(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Launch
     }
 }
 
+/// 面 `pane` のシーンの見出しにポインタが乗っているかを `AppData` へ移す ([`mirror_hover`] と同じ)。
+pub(super) fn mirror_scene_hover(app: &AppData, ui: &mut Ui<'_, AppData>, pane: LauncherPane, on_head: bool) {
+    if on_head != app.cur.launcher.hover_scenes[pane as usize] {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.launcher.hover_scenes[pane as usize] = on_head));
+    }
+}
+
 /// intent 1 件を `LauncherEvent` へ。`None` = このフレームでは何もしない。
-fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
+pub(super) fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
     Some(match intent {
         LauncherIntent::Launch { cell, immediate } => match cell_of(*cell) {
             Some(c) => LauncherEvent::LaunchCell { cell: c, pressed: true, immediate: *immediate },
@@ -194,10 +204,9 @@ fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
                 mode: drop_mode_of(*mode),
             }
         }
-        LauncherIntent::ReorderScene { scene_id, to_index } => LauncherEvent::MoveScene {
-            scene_id: *scene_id,
-            to_index: *to_index as usize,
-        },
+        LauncherIntent::ReorderScenes { scene_ids, gap } => {
+            LauncherEvent::MoveScenes { scene_ids: scene_ids.clone(), gap: *gap as usize }
+        }
     })
 }
 
@@ -378,37 +387,40 @@ fn scene_menu_edit(idx: usize, scene_id: u32, rect: Rect, surface: RenameSurface
 /// (track / clip の rename と同 idiom)。これが無いと「列を右クリックしても何も出ない /
 /// 名前を変えられない」になる。
 pub(crate) fn scene_overlays(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
-    for (scene_id, index, rect) in &resp.launcher.scene_rects {
-        let scene_id = *scene_id;
-        let index = *index as usize;
-        let rect = *rect;
-        // まだ実体化していない列 (プレースホルダ) は名前も色も持てないので、
-        // メニューは「ここに列を作る」意味を持つ Insert だけにする。
-        if scene_id == 0 {
-            ui.context_menu_for(rect, PLACEHOLDER_MENU, move |idx, ui| {
-                if idx == 0 {
-                    // **押した列に**生やす (末尾追加だと「列 5 を右クリックしたのに
-                    // 列 1 が生える」)。
-                    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(index)));
-                    }));
-                }
-            });
-            continue;
-        }
-        scene_menu(app, ui, scene_id, rect, RenameSurface::Header);
+    for &(scene_id, index, rect) in &resp.launcher.scene_rects {
+        scene_menu(app, ui, (scene_id, index as usize), rect, RenameSurface::Header);
     }
 }
 
-/// 実体のある列 (シーン) 1 つの右クリックメニューと、rename 中の inline text input。ランチャー帯 (`Header`) と
+/// シーンの見出し 1 つ (`scene` = id と表示 index。まだ実体の無い列は id 0) の右クリックメニューと、rename 中の inline text input。ランチャー帯 (`Header`) と
 /// Mixer の格子 (`Mixer`) がこの 1 本を使う。入力欄は rename を始めた面にだけ出す — 両方に同じ列の入力欄を出すと、
 /// 片方の欄の中を押しただけでもう片方が「外を押された」と確定してしまう。
-pub(crate) fn scene_menu(app: &AppData, ui: &mut Ui<'_, AppData>, scene_id: u32, rect: Rect, surface: RenameSurface) {
-    ui.context_menu_for(rect, SCENE_MENU, move |idx, ui| {
+pub(crate) fn scene_menu(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    (scene_id, index): (u32, usize),
+    rect: Rect,
+    surface: RenameSurface,
+) {
+    // id は座標ではなくシーンから作る (まだ実体の無い列は番号)。座標で作ると、開いたまま行を送ったとき、同じ場所へ来た
+    // 別のシーンのメニューになる。
+    let menu = (b"scene_menu", surface, scene_id, if scene_id == 0 { index } else { 0 });
+    let open_at = ui.take_secondary_click_in_rect(rect);
+    // まだ実体の無い列は名前も色も持てないので、項目は「ここに列を作る」だけ。**押した位置に**生やす
+    // (末尾追加だと「列 5 を右クリックしたのに列 1 が生える」)。
+    if scene_id == 0 {
+        ui.context_menu_at(menu, open_at, PLACEHOLDER_MENU, move |_, ui| {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(index)));
+            }));
+        });
+        return;
+    }
+    ui.context_menu_at(menu, open_at, SCENE_MENU, move |idx, ui| {
         ui.push_edit(scene_menu_edit(idx, scene_id, rect, surface));
     });
     // 見出しの上に重ねる (Enter でも外クリックでも確定)。
-    let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 1.0, w: rect.w - 4.0, h: 20.0 };
+    let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 1.0, w: rect.w - 4.0, h: 20.0_f32.min(rect.h - 2.0) };
     crate::view::rename_input::draw(app, ui, RenameTarget::Scene(scene_id), surface, input_rect);
 }
 

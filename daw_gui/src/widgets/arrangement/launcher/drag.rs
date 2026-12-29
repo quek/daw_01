@@ -56,17 +56,8 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     if is_release {
         return;
     }
-    if let Some(d) = s.cell_drag.as_mut() {
-        d.last_mouse = pos;
-        d.last_ctrl = m.ctrl;
-        d.last_shift = m.shift;
-        d.last_alt = m.alt;
-    }
     if let Some(d) = s.scene_drag.as_mut() {
-        d.last_mouse = pos;
-        d.last_ctrl = m.ctrl;
-        d.last_shift = m.shift;
-        d.last_alt = m.alt;
+        d.follow(pos, m);
     }
 }
 
@@ -183,6 +174,7 @@ fn scroll_scenes(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 /// session の overlay 用スナップショットと release take。
 pub(crate) fn take(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> LauncherSessions {
     let released = f.pointer.primary_just_released;
+    let cell_drag = carry::current(ui);
     // 浮かぶ窓の上や別のタブで離しても、押した見た目を残さない。
     let button_up = !ui.raw_pointer().primary_pressed;
     let state: &mut ArrangementState = ui.widget_state(f.wid);
@@ -191,13 +183,13 @@ pub(crate) fn take(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> Launch
         s.held_button = None;
     }
     let mut out = LauncherSessions {
-        live_cell_drag: s.cell_drag.clone(),
+        released_cell_drag: cell_drag.clone().filter(|_| released),
+        live_cell_drag: cell_drag,
         live_scene_drag: s.scene_drag,
         live_held_button: s.held_button,
         ..LauncherSessions::default()
     };
     if released {
-        out.released_cell_drag = s.cell_drag.take();
         out.released_scene_drag = s.scene_drag.take();
         // 幅 / 列幅は per-frame で最終値まで書き終わっているので take して捨てるだけ
         // (アレンジの `header_resize_drag` / `track_row_resize_drag` と同 idiom)。

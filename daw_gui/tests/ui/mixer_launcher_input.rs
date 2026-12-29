@@ -6,9 +6,9 @@ use common::protocol::AudioCommand;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use daw_gui::app::AppData;
-use daw_gui::event_launcher::{LauncherPane, LauncherRow};
-use daw_gui::state::LauncherFocus;
-use daw_gui::view::mixer_launcher::{BUTTON_ROW_H, CELL_H, DEFAULT_ROWS};
+use daw_gui::event_launcher::{LauncherEvent, LauncherPane, LauncherRow};
+use daw_gui::state::{LauncherFocus, RenameSurface, RenameTarget};
+use daw_gui::view::mixer_launcher::{self, BAND_H, BUTTON_ROW_H, CELL_H, DEFAULT_ROWS};
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{ClipboardProvider, FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalSize};
@@ -155,31 +155,48 @@ fn 空セルの記号は行を止め本体は位置を選ぶ() {
 }
 
 /// 格子の下の段の ■ は、アレンジが鳴らしている行にも出て、押した瞬間に止める。その右の ▶| はアレンジへ返す。右端は全部。
-/// 段は格子を閉じても同じ所 (ストリップの上) にある。
+/// 格子を閉じると段ごと無くなり、同じ所を押しても止まらない。
 #[test]
 fn 格子の下の段で止めて返せる() {
     let mut g = Grid::open();
-    for open in [true, false] {
-        g.app.cur.view.look.mixer_launcher_open = open;
-        g.frame(PointerFrame::default());
-        assert_eq!(g.playback(1), RowPlayback::Arranger);
-        let (x, y) = (g.origin.0 + 80.0 + 4.0, g.buttons_y());
-        g.press((x + 20.0, y), Modifiers::default());
-        assert_eq!(g.playback(1), RowPlayback::LauncherStopped);
-        g.release((x + 20.0, y));
-        assert_eq!(g.sent(), [(2, false)], "1 回の押しで 1 度だけ");
-        g.press((x + 60.0, y), Modifiers::default());
-        assert_eq!(g.playback(1), RowPlayback::Arranger, "返す");
-        g.release((x + 60.0, y));
+    assert_eq!(g.playback(1), RowPlayback::Arranger);
+    let (x, y) = (g.origin.0 + 80.0 + 4.0, g.buttons_y());
+    g.press((x + 20.0, y), Modifiers::default());
+    assert_eq!(g.playback(1), RowPlayback::LauncherStopped);
+    g.release((x + 20.0, y));
+    assert_eq!(g.sent(), [(2, false)], "1 回の押しで 1 度だけ");
+    g.press((x + 60.0, y), Modifiers::default());
+    assert_eq!(g.playback(1), RowPlayback::Arranger, "返す");
+    g.release((x + 60.0, y));
 
-        g.press((g.scene_x + 20.0, y), ALT);
-        assert_eq!(g.sent(), [(0, true)]);
-        g.release((g.scene_x + 20.0, y));
-        assert!((0..4).all(|t| g.playback(t) == RowPlayback::LauncherStopped));
-        g.press((g.scene_x + 60.0, y), Modifiers::default());
-        g.release((g.scene_x + 60.0, y));
-        assert!((0..4).all(|t| g.playback(t) == RowPlayback::Arranger), "全部を返す");
+    g.press((g.scene_x + 20.0, y), ALT);
+    assert_eq!(g.sent(), [(0, true)]);
+    g.release((g.scene_x + 20.0, y));
+    assert!((0..4).all(|t| g.playback(t) == RowPlayback::LauncherStopped));
+    g.press((g.scene_x + 60.0, y), Modifiers::default());
+    g.release((g.scene_x + 60.0, y));
+    assert!((0..4).all(|t| g.playback(t) == RowPlayback::Arranger), "全部を返す");
+
+    // 閉じる。ストリップは動かず、その上には開閉の帯だけが残る。段の高さのどこを押しても止まらない。
+    let strips = strip_tops(&g.frame(PointerFrame::default()));
+    g.app.cur.view.look.mixer_launcher_open = false;
+    let closed = strip_tops(&g.frame(PointerFrame::default()));
+    assert_eq!(closed[..4], strips[..4], "ストリップの位置");
+    assert_eq!(mixer_launcher::head_height(&g.app), BAND_H);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    for y in (0..(strips[0].1 as u32)).step_by(4) {
+        for x in [x + 20.0, g.scene_x + 20.0] {
+            #[allow(clippy::cast_precision_loss)]
+            let pos = (x, y as f32);
+            g.press(pos, Modifiers::default());
+            g.release(pos);
+            if g.app.cur.view.look.mixer_launcher_open {
+                assert!(pos.1 > strips[0].1 - BAND_H, "開くのは帯だけ: {pos:?}");
+                g.app.cur.view.look.mixer_launcher_open = false;
+            }
+        }
     }
+    assert_eq!(g.sent(), []);
 }
 
 /// グループの列はまとめセル: ▶ は子を一斉に撃ち (押している間は握る)、空の列なら子を止める。グループに残っている自分の
@@ -482,4 +499,549 @@ fn 無効な子のセルしか無い列のまとめセルは止める記号() {
     g.press((x, y), Modifiers::default());
     g.release((x, y));
     assert_eq!(g.playback(1), RowPlayback::LauncherStopped, "■ なので、グループ自身の行も止める");
+}
+
+impl Grid {
+    /// 上から `row` 行目のシーンの見出しの、名前の上の点。
+    fn head(&self, row: usize) -> (f32, f32) {
+        (self.scene_x + 50.0, self.at(0, row, 0.0).1)
+    }
+
+    fn scene_ids(&self) -> Vec<u32> {
+        self.app.cur.song_doc.song().scenes.iter().map(|s| s.id).collect()
+    }
+
+    fn drag_to(&mut self, pos: (f32, f32)) -> Scene {
+        self.frame(PointerFrame { pos: Some(pos), primary_pressed: true, ..PointerFrame::default() })
+    }
+}
+
+/// シーンの見出しは、クリックで選ぶ (Ctrl で足す)。選んだシーンは `Delete` で消える。
+#[test]
+fn シーンの見出しで選んで消せる() {
+    let mut g = Grid::open();
+    for (row, modifiers) in [(0, Modifiers::default()), (1, CTRL)] {
+        let pos = g.head(row);
+        g.press(pos, modifiers);
+        g.release(pos);
+    }
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 2]);
+    // ▶ は撃つだけで、選択は動かさない。
+    let play = (g.scene_x + 12.0, g.head(2).1);
+    g.press(play, Modifiers::default());
+    g.release(play);
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 2]);
+    let pos = g.head(1);
+    g.key_at(pos, PhysicalKey::Delete, Modifiers::default());
+    assert_eq!(g.scene_ids(), [3]);
+}
+
+/// 見出しは縦に引いて並べ替える。`Esc` で取り消し、Mixer の外で離しても何も起きない。
+#[test]
+fn シーンの見出しを引いて並べ替える() {
+    let mut g = Grid::open();
+    // 2 番目の見出しの、下の境目寄り。
+    let (from, to) = (g.head(0), (g.head(1).0, g.head(1).1 + CELL_H * 0.3));
+    let esc = KeyEvent { physical_key: PhysicalKey::Escape, state: ElementState::Pressed, repeat: false, text: None };
+    let held = PointerFrame { pos: Some(to), primary_pressed: true, ..PointerFrame::default() };
+
+    g.press(from, Modifiers::default());
+    g.drag_to(to);
+    g.input(FrameInput { pointer: held, keyboard: vec![esc], ..FrameInput::default() });
+    g.release(to);
+    assert_eq!(g.scene_ids(), [1, 2, 3], "Esc");
+
+    g.press(from, Modifiers::default());
+    let outside = (to.0, g.origin.1 - 60.0);
+    g.drag_to(outside);
+    g.release(outside);
+    assert_eq!(g.scene_ids(), [1, 2, 3], "Mixer の外");
+    assert!(g.app.cur.selection.selected_scene_ids.is_empty(), "運んだものは選ばない");
+
+    g.press(from, Modifiers::default());
+    let line_color = daw_gui::widgets::arrangement::ArrangementStyle::from_theme(&g.app.theme).reorder_drop_indicator;
+    let scene = g.drag_to(to);
+    let line = scene.iter_rects().find(|r| r.fill == line_color && r.rect.h == 2.0 && r.rect.w > 300.0).expect("着地の線");
+    assert!((line.rect.y + 1.0 - (g.origin.1 + 2.0 * CELL_H)).abs() < 1.0, "{:?}", line.rect);
+    g.release(to);
+    assert_eq!(g.scene_ids(), [2, 1, 3], "線の出た所 (2 と 3 の間) に入る");
+}
+
+/// まだ無いシーンの行にも見出しが出て、右クリックでその行までシーンが生える。クリックしても選べない。
+#[test]
+fn 空きの行の見出しからシーンを足せる() {
+    let mut g = Grid::open();
+    let pos = g.head(5);
+    g.press(pos, Modifiers::default());
+    g.release(pos);
+    assert!(g.app.cur.selection.selected_scene_ids.is_empty());
+    g.frame(PointerFrame { pos: Some(pos), secondary_just_pressed: true, secondary_pressed: true, ..PointerFrame::default() });
+    g.frame(PointerFrame { pos: Some(pos), secondary_just_released: true, ..PointerFrame::default() });
+    let scene = g.frame(PointerFrame { pos: Some(pos), ..PointerFrame::default() });
+    let item = scene.iter_popup_glyphs().find(|t| &*t.text == "シーンを追加").map(|t| (t.left + 4.0, t.top + 4.0)).expect("メニュー");
+    g.press(item, Modifiers::default());
+    g.release(item);
+    assert_eq!(g.scene_ids().len(), 6);
+}
+
+/// 格子の上では、縦のホイールは最後のシーンの先まで行を送り、横のホイールと Shift+ホイールは列を送る。
+#[test]
+fn 格子の上のホイールは縦にも横にも効く() {
+    let mut g = Grid::open();
+    g.app.edit_song(|song| {
+        for id in 10..40 {
+            song.tracks.push(common::model::Track { id, name: format!("T{id}"), ..common::model::Track::default() });
+        }
+        song.ids.next_track_id = 40;
+    });
+    let pos = g.at(1, 2, 40.0);
+    let mut wheel = |scroll_delta: (f32, f32), shift: bool| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        g.frame(PointerFrame { pos: Some(pos), scroll_delta, modifiers, ..PointerFrame::default() });
+        let look = &g.app.cur.view.look;
+        (look.mixer_launcher_scroll, look.mixer_scroll_x)
+    };
+    assert_eq!(wheel((0.0, -5.0 * CELL_H), false), (5, 0.0));
+    assert_eq!(wheel((-30.0, 0.0), false), (5, 30.0));
+    assert_eq!(wheel((0.5, -40.0), true), (5, 70.0), "Shift のときも大きい方の軸");
+    // タッチパッドで横に送る間の縦のぶれは行を送らず、縦に送る間の横のぶれは列を送らない。
+    for _ in 0..20 {
+        wheel((-3.0, -2.0), false);
+    }
+    assert_eq!(wheel((0.0, 0.0), false), (5, 130.0));
+    // 1 行に満たない縦の動きは溜まって 1 行になる。
+    let slow: Vec<usize> = (0..4).map(|_| wheel((1.0, -CELL_H * 0.25), false).0).collect();
+    assert_eq!(slow, [5, 5, 5, 6]);
+    assert_eq!(wheel((0.0, 0.0), false).1, 130.0);
+    assert_eq!(wheel((0.0, -100_000.0), false), (512 - DEFAULT_ROWS as usize, 130.0));
+}
+
+impl Grid {
+    fn right_click(&mut self, pos: (f32, f32)) {
+        self.frame(PointerFrame { pos: Some(pos), secondary_just_pressed: true, secondary_pressed: true, ..PointerFrame::default() });
+        self.frame(PointerFrame { pos: Some(pos), secondary_just_released: true, ..PointerFrame::default() });
+    }
+
+    /// 開いているメニューの項目 `label` の点。
+    fn menu_item(&mut self, label: &str) -> Option<(f32, f32)> {
+        let scene = self.frame(PointerFrame::default());
+        scene.iter_popup_glyphs().find(|t| &*t.text == label).map(|t| (t.left + 4.0, t.top + 4.0))
+    }
+
+    fn click(&mut self, pos: (f32, f32), modifiers: Modifiers) {
+        self.press(pos, modifiers);
+        self.release(pos);
+    }
+
+    /// `pos` を掴んで `to` まで運んで離す。
+    fn carry(&mut self, pos: (f32, f32), to: (f32, f32)) {
+        self.press(pos, Modifiers::default());
+        self.drag_to(to);
+        self.release(to);
+    }
+
+    /// 4 番以降のシーンを `last` 番まで足す。
+    fn add_scenes(&mut self, last: u32) {
+        self.app.edit_song(|song| {
+            while song.scenes.len() < last as usize {
+                song.push_scene();
+            }
+        });
+    }
+}
+
+/// 見出しのメニューを開いている間に行がずれても、同じ場所へ来た別のシーンには効かない。
+#[test]
+fn 見出しのメニューは開いたシーンにだけ効く() {
+    let mut g = Grid::open();
+    g.add_scenes(12);
+    let pos = g.head(1);
+    g.right_click(pos);
+    assert!(g.menu_item("削除").is_some(), "前提: メニューが開く");
+    g.app.cur.view.look.mixer_launcher_scroll = 3;
+    g.frame(PointerFrame::default());
+    if let Some(item) = g.menu_item("削除") {
+        g.click(item, Modifiers::default());
+    }
+    assert!((3..=12).all(|id| g.scene_ids().contains(&id)), "別のシーンが消えた: {:?}", g.scene_ids());
+}
+
+/// シーンを選んでいれば Ctrl+A は全部のシーンを選び (ポインタがアレンジの上でも)、Esc は選択を外し、F2 はそのシーンの
+/// 改名になる。
+#[test]
+fn 選んだシーンに全選択と取り消しと改名が効く() {
+    let mut g = Grid::open();
+    let head = g.head(1);
+    for over in [head, (head.0, g.origin.1 - 60.0)] {
+        g.click(head, Modifiers::default());
+        g.key_at(over, PhysicalKey::Char('A'), CTRL);
+        assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 2, 3]);
+        assert!(g.app.cur.selection.time.is_none(), "アレンジの範囲は張らない");
+        g.key_at(over, PhysicalKey::Escape, Modifiers::default());
+        assert!(g.app.cur.selection.selected_scene_ids.is_empty());
+        g.key_at(over, PhysicalKey::Delete, Modifiers::default());
+        assert_eq!(g.scene_ids(), [1, 2, 3], "外した後の Delete は消さない");
+    }
+    // 見出しがスクロールで隠れていても、見える所まで送って入力欄を出す。
+    g.add_scenes(20);
+    g.click(head, Modifiers::default());
+    g.app.cur.view.look.mixer_launcher_scroll = 10;
+    g.key_at(head, PhysicalKey::F(2), Modifiers::default());
+    let renaming = g.app.cur.peph.inline_rename.as_ref().map(|r| (r.target, r.surface));
+    assert_eq!(renaming, Some((RenameTarget::Scene(2), RenameSurface::Mixer)));
+    g.frame(PointerFrame::default());
+    assert!(g.app.cur.view.look.mixer_launcher_scroll <= 1);
+}
+
+/// 格子の下で離すと、見えている下の端に入る (画面の外の行へは入らない)。選んだものの 1 つを掴めば、選んだ全部を並び順の
+/// まま運ぶ。選んでいないものを掴めばそれだけ。
+#[test]
+fn 見出しは選んだ全部を見えている端まで運ぶ() {
+    let mut g = Grid::open();
+    g.add_scenes(12);
+    let below = (g.scene_x + 50.0, g.buttons_y() + 100.0);
+    g.carry(g.head(0), below);
+    assert_eq!(g.scene_ids(), [2, 3, 4, 5, 6, 7, 8, 1, 9, 10, 11, 12], "見えている 8 行の下の端");
+
+    let (third, fifth) = (g.head(2), g.head(4));
+    g.click(fifth, Modifiers::default());
+    g.click(third, CTRL);
+    g.carry(fifth, (third.0, g.head(0).1 - CELL_H * 0.4));
+    assert_eq!(g.scene_ids(), [4, 6, 2, 3, 5, 7, 8, 1, 9, 10, 11, 12], "選んだ順でなく並びの順");
+    g.app.handle_event(daw_gui::app::AppEvent::Undo);
+    assert_eq!(g.scene_ids()[..3], [2, 3, 4], "1 回で戻る");
+
+    g.carry(g.head(0), (third.0, g.head(1).1 + CELL_H * 0.4));
+    assert_eq!(g.scene_ids()[..3], [3, 2, 4], "選んでいないものはそれだけ");
+}
+
+impl Grid {
+    /// 鳴らせるセルの `(トラック, シーン, 名前)` (トラックの順、シーンの順)。
+    fn cells(&self) -> Vec<(u32, u32, String)> {
+        let song = self.app.cur.song_doc.song();
+        let scenes = &song.scenes;
+        let of_track = |t: &common::model::Track| {
+            let at = |scene_id| scenes.iter().position(|s| s.id == scene_id).expect("scene") as u32;
+            let mut cells: Vec<_> = t.session_clips.iter().map(|c| (t.id, at(c.scene_id), song.clip_content_names[&c.clip.content_id].clone())).collect();
+            cells.sort();
+            cells
+        };
+        song.tracks.iter().flat_map(of_track).collect()
+    }
+
+    /// 格子の 2 つのセル (トラック 2 の 1 行目と、トラック 3 の 2 行目) を選ぶ。
+    fn select_both(&mut self) {
+        for (pos, modifiers) in [(self.at(1, 0, 40.0), Modifiers::default()), (self.at(2, 1, 40.0), CTRL)] {
+            self.press(pos, modifiers);
+            self.release(pos);
+        }
+        assert_eq!(self.app.cur.selection.selected_launcher_cells.len(), 2);
+    }
+
+    fn hold(&mut self, pos: (f32, f32), modifiers: Modifiers) -> Scene {
+        self.frame(PointerFrame { pos: Some(pos), primary_pressed: true, modifiers, ..PointerFrame::default() })
+    }
+
+    /// `mode` のゴーストの塗りの矩形。
+    fn ghosts(&self, scene: &Scene, linked: bool) -> Vec<daw_ui_renderer::Rect> {
+        let s = daw_gui::widgets::arrangement::ArrangementStyle::from_theme(&self.app.theme);
+        let border = if linked { s.clip_clone_linked_border } else { s.clip_selected_border };
+        scene.iter_rects().filter(|r| r.border == border && r.fill.a > 0.0 && r.fill.a < 1.0).map(|r| r.rect).collect()
+    }
+
+    /// アレンジの、トラック `name` の行の縦の中央。
+    fn arranger_y(&mut self, name: &str) -> f32 {
+        let scene = self.frame(PointerFrame::default());
+        scene.iter_glyphs().filter(|g| &*g.text == name).map(|g| g.top + 6.0).min_by(f32::total_cmp).expect("アレンジの見出し")
+    }
+}
+
+fn cells(want: &[(u32, u32, &str)]) -> Vec<(u32, u32, String)> {
+    want.iter().map(|(t, s, n)| (*t, *s, (*n).to_string())).collect()
+}
+
+/// 選んだセルをまとめて運ぶ (相対の位置を保つ)。運んでいる間は落ちるセル全部にゴーストが出る。
+#[test]
+fn 選んだセルをまとめて運ぶ() {
+    let mut g = Grid::open();
+    g.select_both();
+    g.press(g.at(1, 0, 40.0), Modifiers::default());
+    let to = g.at(2, 1, 60.0);
+    let scene = g.hold(to, Modifiers::default());
+    let ghosts = g.ghosts(&scene, false);
+    // 列の間隔はストリップ 80px + すき間 4px。
+    let want = [(2.0, 1.0), (3.0, 2.0)].map(|(col, row)| (g.origin.0 + col * 84.0 + 1.0, g.origin.1 + row * CELL_H + 1.0));
+    assert_eq!(ghosts.iter().map(|r| (r.x, r.y)).collect::<Vec<_>>(), want, "ゴースト");
+    g.release(to);
+    assert_eq!(g.cells(), cells(&[(3, 1, "Bright"), (4, 2, "Dark")]));
+
+    // 端からはみ出す分は落とさずに残す (右隣のトラックが無い)。上端では、全体をまとめて止める。
+    let to = g.at(3, 0, 60.0);
+    g.press(g.at(2, 1, 40.0), Modifiers::default());
+    g.hold(to, Modifiers::default());
+    g.release(to);
+    assert_eq!(g.cells(), cells(&[(4, 0, "Bright"), (4, 2, "Dark")]));
+}
+
+/// 上のシーンへはみ出すとき、1 件ずつ詰めると別々のセルが重なって消える。
+#[test]
+fn 最初のシーンより上へは全体をまとめて止める() {
+    let mut g = Grid::open();
+    g.app.edit_song(|song| {
+        let clip = common::model::Clip { id: 9, content_id: 2, length_beats: 4.0, ..common::model::Clip::default() };
+        song.track_by_id_mut(2).unwrap().put_session_clip(common::model::SessionClip {
+            scene_id: 2,
+            clip,
+            launch: common::model::LaunchSettings::default(),
+        });
+    });
+    for (row, modifiers) in [(0, Modifiers::default()), (1, CTRL)] {
+        let pos = g.at(1, row, 40.0);
+        g.press(pos, modifiers);
+        g.release(pos);
+    }
+    let to = g.at(1, 0, 60.0);
+    g.press(g.at(1, 1, 40.0), Modifiers::default());
+    g.hold(to, Modifiers::default());
+    g.release(to);
+    assert_eq!(g.cells(), cells(&[(2, 0, "Bright"), (2, 1, "Dark"), (3, 1, "Dark")]));
+}
+
+/// 運び方は、離す直前まで押していた修飾キーで決まる。`Esc` で取り消す。元のセルがスクロールで隠れても運び続ける。
+#[test]
+fn 運ぶ途中の修飾と取り消しとスクロール() {
+    let mut g = Grid::open();
+    let before = g.cells();
+    let (from, to) = (g.at(1, 0, 40.0), g.at(3, 2, 40.0));
+
+    g.press(from, Modifiers::default());
+    g.hold(to, Modifiers::default());
+    let esc = KeyEvent { physical_key: PhysicalKey::Escape, state: ElementState::Pressed, repeat: false, text: None };
+    let held = PointerFrame { pos: Some(to), primary_pressed: true, ..PointerFrame::default() };
+    let scene = g.input(FrameInput { pointer: held, keyboard: vec![esc], ..FrameInput::default() });
+    assert!(g.ghosts(&scene, false).is_empty());
+    g.release(to);
+    assert_eq!(g.cells(), before, "Esc");
+
+    g.press(from, Modifiers::default());
+    let scene = g.hold(to, CTRL);
+    assert_eq!((g.ghosts(&scene, false).len(), g.ghosts(&scene, true).len()), (0, 1), "色でリンク複製と分かる");
+    g.release(to);
+    assert_eq!(g.cells(), cells(&[(2, 0, "Bright"), (3, 1, "Dark"), (4, 2, "Bright")]), "途中から Ctrl = リンク複製");
+
+    g.press(from, Modifiers::default());
+    g.app.cur.view.look.mixer_launcher_scroll = 3;
+    g.hold(to, Modifiers::default());
+    g.release(to);
+    assert_eq!(g.cells(), cells(&[(3, 1, "Dark"), (4, 2, "Bright"), (4, 5, "Bright")]), "元のセルは隠れている");
+}
+
+/// 格子の外 (ストリップの上) では、カーソルに付くゴーストだけが出て、離しても何も起きない。
+#[test]
+fn 置けない所ではゴーストがカーソルに付くだけ() {
+    let mut g = Grid::open();
+    let before = g.cells();
+    let to = (g.origin.0 + 200.0, g.buttons_y() + 120.0);
+    g.press(g.at(1, 0, 40.0), Modifiers::default());
+    let scene = g.hold(to, Modifiers::default());
+    let ghosts = g.ghosts(&scene, false);
+    assert!(matches!(ghosts[..], [r] if r.contains(to.0, to.1)), "{ghosts:?}");
+    g.release(to);
+    assert_eq!(g.cells(), before);
+    assert!(g.app.cur.selection.selected_launcher_cells.is_empty(), "運んだものは選ばない");
+}
+
+/// Mixer のセルは、アレンジのレーンと、ランチャー帯のセルへも運べる (掴みは面をまたいで 1 つ)。
+#[test]
+fn 格子のセルをアレンジと帯へ運ぶ() {
+    let mut g = Grid::open();
+    g.app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+    let y = g.arranger_y("T1");
+    let pane = g.app.cur.peph.launcher_pane_rect;
+    let to = (pane.x + pane.w + 40.0, y);
+    g.press(g.at(1, 0, 40.0), Modifiers::default());
+    let scene = g.hold(to, Modifiers::default());
+    assert_eq!(g.ghosts(&scene, false).len(), 1);
+    g.release(to);
+    let song = g.app.cur.song_doc.song();
+    assert_eq!((song.tracks[0].clips.len(), g.cells()), (1, cells(&[(3, 1, "Dark")])));
+
+    // 帯の 1 列目 (停止列の右)。
+    let to = (pane.x + 60.0, y);
+    g.press(g.at(2, 1, 40.0), Modifiers::default());
+    g.hold(to, Modifiers::default());
+    g.release(to);
+    assert_eq!(g.cells(), cells(&[(1, 0, "Dark")]));
+
+    // 帯から格子へ。
+    g.press(to, Modifiers::default());
+    let to = g.at(3, 2, 40.0);
+    g.hold(to, Modifiers::default());
+    g.release(to);
+    assert_eq!(g.cells(), cells(&[(4, 2, "Dark")]));
+}
+
+/// アレンジの空きをクリックすると、ランチャーの選択 (シーンもセルも) は外れ、続く Ctrl+A はアレンジの全選択になる。
+#[test]
+fn アレンジの空きのクリックでランチャーの選択は外れる() {
+    for scenes in [true, false] {
+        let mut g = Grid::open();
+        if scenes {
+            g.click(g.head(1), Modifiers::default());
+        } else {
+            g.select_both();
+        }
+        g.app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+        // 全選択の相手になるアレンジのクリップ (T2 に 1 つ)。
+        g.app.edit_song(|song| {
+            let clip = song.tracks[1].session_clips.first().or(song.tracks[2].session_clips.first()).expect("セル").clip.clone();
+            song.place_clip(2, common::model::Clip { id: 0, start_beat: 0.0, ..clip });
+        });
+        let y = g.arranger_y("T1");
+        let pane = g.app.cur.peph.launcher_pane_rect;
+        let empty = (pane.x + pane.w + 40.0, y);
+        g.click(empty, Modifiers::default());
+        let selection = &g.app.cur.selection;
+        assert!(selection.selected_scene_ids.is_empty() && selection.selected_launcher_cells.is_empty());
+        g.key_at(empty, PhysicalKey::Delete, Modifiers::default());
+        g.key_at(empty, PhysicalKey::Char('A'), CTRL);
+        assert!(g.app.cur.selection.selected_scene_ids.is_empty() && g.app.cur.selection.time.is_some(), "アレンジの全選択");
+        g.key_at(empty, PhysicalKey::Delete, Modifiers::default());
+        assert_eq!(g.scene_ids(), [1, 2, 3]);
+        assert!(!g.cells().is_empty(), "セルは残る");
+        assert!(g.app.cur.song_doc.song().tracks[1].clips.is_empty(), "消えるのはアレンジのクリップ");
+    }
+}
+
+/// 選択が空でも、ポインタが見出しの上なら Ctrl+A は全部のシーン。複製を取り消したら、消えたシーンは選択に残らない。
+#[test]
+fn 見出しの上の全選択と複製の取り消し() {
+    let mut g = Grid::open();
+    let head = g.head(1);
+    g.click(head, Modifiers::default());
+    g.key_at(head, PhysicalKey::Delete, Modifiers::default());
+    assert_eq!(g.scene_ids(), [1, 3]);
+    g.key_at(head, PhysicalKey::Char('A'), CTRL);
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 3], "消した直後");
+    g.key_at(head, PhysicalKey::Escape, Modifiers::default());
+    g.key_at(head, PhysicalKey::Char('A'), CTRL);
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 3], "Esc の後");
+
+    let duplicate = LauncherEvent::DuplicateScenes { scene_ids: vec![1], unique: false };
+    g.app.handle_event(daw_gui::app::AppEvent::Launcher(duplicate));
+    assert_eq!(g.app.cur.selection.selected_scene_ids.len(), 1);
+    g.app.handle_event(daw_gui::app::AppEvent::Undo);
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [0_u32; 0]);
+}
+
+/// セルを選んだままそのシーンの見出しを動かすと、焦点もセルに付いて行く (Enter は空きになった元の位置の行を止めない)。
+#[test]
+fn 見出しを動かすと焦点も付いて行く() {
+    let mut g = Grid::open();
+    g.click(g.at(1, 0, 40.0), Modifiers::default());
+    let cell = g.app.cur.selection.selected_launcher_cells.clone();
+    assert_eq!(cell.len(), 1);
+    let below = g.head(2);
+    g.carry(g.head(0), (below.0, below.1 + CELL_H * 0.4));
+    assert_eq!(g.scene_ids(), [2, 3, 1]);
+    assert_eq!(g.app.cur.launcher.focus.map(|f| f.scene_index), Some(2));
+    g.key_at((1.0, 1.0), PhysicalKey::Enter, Modifiers::default());
+    assert_eq!(g.sent(), [], "行を止めない");
+    assert!(matches!(g.playback(1), RowPlayback::Launcher { .. }), "{:?}", g.playback(1));
+}
+
+/// 段が上へ伸びられないときの帯のダブルクリックは、開いた格子のセルに当たらない。その後のクリックは普通に効く。
+#[test]
+fn 帯のダブルクリックは格子に当たらない() {
+    let mut g = Grid::open();
+    g.app.cur.view.look.panels.arrangement_collapsed = true;
+    let strip = strip_tops(&g.frame(PointerFrame::default()))[0];
+    let top = strip.1 - mixer_launcher::head_height(&g.app);
+    for dx in [10.0, 50.0] {
+        g.app.cur.view.look.mixer_launcher_open = false;
+        g.frame(PointerFrame::default());
+        let pos = (strip.0 + dx, top + BAND_H * 0.5);
+        g.click(pos, Modifiers::default());
+        assert!(g.app.cur.view.look.mixer_launcher_open, "前提: 帯で開く");
+        g.click(pos, Modifiers::default());
+        assert_eq!((g.sent(), g.app.cur.launcher.focus), (vec![], None), "2 回目");
+        assert!(g.app.cur.song_doc.song().tracks[0].session_clips.is_empty());
+    }
+    g.click((strip.0 + 10.0, top + CELL_H * 1.5), Modifiers::default());
+    assert_eq!(g.sent(), [(1, false)], "その後は止まる");
+}
+
+/// まとめて運ぶとき、行き先が無くて残るセルの場所には、一緒に運んだ別のセルを置かない (置くと残ったセルが消える)。
+/// 運べる分だけが動き、ゴーストもその分だけ出る。
+#[test]
+fn 残るセルの場所には置かない() {
+    for (modifiers, moved) in [(Modifiers::default(), true), (CTRL, false)] {
+        let mut g = Grid::open();
+        g.app.edit_song(|song| {
+            let bright = song.tracks[1].session_clips[0].clone();
+            song.tracks[3].put_session_clip(common::model::SessionClip { scene_id: 2, ..bright });
+        });
+        let before = cells(&[(2, 0, "Bright"), (3, 1, "Dark"), (4, 1, "Bright")]);
+        assert_eq!(g.cells(), before);
+        g.select_both();
+        g.click(g.at(3, 1, 40.0), CTRL);
+        // 1 列右へ: 右端 (T4) は行き先が無く、T3 はその場所に当たる。動けるのは T2 だけ。
+        g.press(g.at(2, 1, 40.0), Modifiers::default());
+        let to = g.at(3, 1, 40.0);
+        let scene = g.hold(to, modifiers);
+        assert_eq!(g.ghosts(&scene, !moved).len(), 1);
+        g.release(to);
+        let mut want = before;
+        want[0] = (3, 0, "Bright".into());
+        if !moved {
+            want.insert(0, (2, 0, "Bright".into()));
+        }
+        assert_eq!(g.cells(), want);
+    }
+}
+
+/// アレンジのグループの行には置けない (鳴らないクリップになる)。セルは元の所に残る。
+#[test]
+fn グループの行へは運べない() {
+    let mut g = Grid::open();
+    g.app.edit_song(|song| song.track_by_id_mut(2).unwrap().parent_group_id = Some(1));
+    let before = g.cells();
+    g.app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+    let y = g.arranger_y("T1");
+    let pane = g.app.cur.peph.launcher_pane_rect;
+    let to = (pane.x + pane.w + 40.0, y);
+    g.press(g.at(2, 1, 40.0), Modifiers::default());
+    let scene = g.hold(to, Modifiers::default());
+    assert!(matches!(g.ghosts(&scene, false)[..], [r] if r.w < 80.0), "カーソルに付くだけ");
+    g.release(to);
+    assert_eq!(g.cells(), before);
+    assert!(g.app.cur.song_doc.song().tracks.iter().all(|t| t.clips.is_empty()));
+}
+
+/// 運んでいる間にアレンジも Mixer も画面から消えても、離せば (Esc でも) 掴みは終わる。
+#[test]
+fn 面が消えても掴みは終わる() {
+    for esc in [false, true] {
+        let mut g = Grid::open();
+        let panels = &mut g.app.cur.view.look.panels;
+        (panels.arrangement_collapsed, panels.editor_open) = (true, true);
+        g.frame(PointerFrame::default());
+        let strip = strip_tops(&g.frame(PointerFrame::default()))[0];
+        let from = (strip.0 + 80.0 + 40.0, strip.1 - mixer_launcher::head_height(&g.app) + CELL_H * 0.5);
+        g.press(from, Modifiers::default());
+        let to = (from.0 + 30.0, from.1 + 30.0);
+        g.hold(to, Modifiers::default());
+        g.app.cur.view.look.panels.mixer_open = false;
+        let scene = g.hold(to, Modifiers::default());
+        assert_eq!(g.ghosts(&scene, false).len(), 1, "前提: 運んでいる");
+        let scene = if esc {
+            let key = KeyEvent { physical_key: PhysicalKey::Escape, state: ElementState::Pressed, repeat: false, text: None };
+            let pointer = PointerFrame { pos: Some(to), primary_pressed: true, ..PointerFrame::default() };
+            g.input(FrameInput { pointer, keyboard: vec![key], ..FrameInput::default() })
+        } else {
+            g.release(to);
+            g.frame(PointerFrame { pos: Some(to), ..PointerFrame::default() })
+        };
+        assert!(g.ghosts(&scene, false).is_empty(), "Esc: {esc}");
+    }
 }

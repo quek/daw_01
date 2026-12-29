@@ -258,3 +258,25 @@ fn 一番低い音も見え_ミュートしたノートは薄い() {
     assert!(heard >= 40, "ノートが見えない ({heard})");
     assert!((8..heard / 2 + 8).contains(&muted), "ミュートしたノートの濃さ {muted} (鳴るノート {heard})");
 }
+
+/// 絵のセルの名前の地は、選択・走行の枠と再生位置の線を隠さない (先に敷く)。
+#[test]
+fn 絵のセルの名前の地は枠より下() {
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    let picture = renderer.create_texture(16, 9);
+    let mut app = app("dark", song(true, true), picture);
+    let id = app.cur.song_doc.song().tracks[3].id;
+    let clip = app.cur.song_doc.song().tracks[3].session_clips[0].clip.id;
+    let row = LauncherRowSnapshot { state: LAUNCHER_STATE_PLAYING, playing_clip_id: clip, queued_clip_id: 0, queued_at_beat: 0.0, progress: 0.4, launch_beat: 0.0 };
+    app.cur.launcher.running = vec![(u64::from(id) << 32, row)];
+    let modifier = daw_gui::widgets::select_modifier::SelectModifier::Single;
+    let (row, pane) = (daw_gui::event_launcher::LauncherRow::Track(id), daw_gui::event_launcher::LauncherPane::Mixer);
+    app.handle_event(daw_gui::app::AppEvent::Launcher(daw_gui::event_launcher::LauncherEvent::SelectSlot { row, scene_index: 0, modifier, pane }));
+    let (scene, _) = render(&mut renderer, &app, "dark_face_plate");
+    let strip = strip_tops(&scene)[3];
+    let top = strip.1 - HEAD_H - DEFAULT_ROWS as f32 * CELL_H;
+    let rects: Vec<_> = scene.iter_rects().filter(|r| r.rect.x >= strip.0 && r.rect.x < strip.0 + STRIP_WIDTH && r.rect.y >= top && r.rect.y + r.rect.h <= top + CELL_H).collect();
+    let plate = rects.iter().rposition(|r| (r.fill.a - 0.85).abs() < 0.001).expect("名前の地");
+    let rings: Vec<usize> = (0..rects.len()).filter(|&i| rects[i].fill.a == 0.0 && rects[i].border_width >= 2.0).collect();
+    assert!(rings.len() >= 2 && rings.iter().all(|&i| i > plate), "地 {plate} / 枠 {rings:?}");
+}
