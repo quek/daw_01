@@ -149,6 +149,27 @@ impl DelayState {
         self.ring_l.capacity()
     }
 
+    /// `NativeDsp::ring_frames`。
+    pub(super) fn ring_frames(&self) -> u64 {
+        if self.cached.is_none() {
+            return 0;
+        }
+        let c = &self.coeffs;
+        // 1 回の繰り返しの間隔と、そこで掛かる利得。Ping-Pong は L → R の 1 往復で 1 回掛かる。
+        let (period, gain) = if c.pattern.is_ping_pong() {
+            (c.target_l + c.target_r, c.feedback)
+        } else {
+            (c.target_l.max(c.target_r), c.feedback + c.cross)
+        };
+        if c.freeze || gain >= 1.0 {
+            return u64::MAX;
+        }
+        let repeats = if gain > 0.0 { (0.001_f32.ln() / gain.ln()).ceil() } else { 0.0 };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let frames = (f64::from(period) * f64::from(repeats + 1.0)) as u64;
+        frames
+    }
+
     pub(super) fn process(&mut self, s: &DelaySettings, b: NativeBlock<'_>) -> f32 {
         let n = block_len(b.l, b.r, b.n);
         if n == 0 || b.sample_rate <= 0.0 {
@@ -315,6 +336,32 @@ mod tests {
             mix_pct: 100.0,
             ..DelaySettings::default()
         }
+    }
+
+    /// 答える響きの長さの後には、-60 dB を超える繰り返しは残っていない。長すぎもしない (実際の倍まで。左右で時間が違えば長めに答える)。
+    #[test]
+    fn the_ring_covers_every_audible_repeat() {
+        let base = DelaySettings { time_l_ms: 10.0, time_r_ms: 15.0, link: false, ..transparent() };
+        for (feedback_pct, cross_pct, pattern) in
+            [(0.0, 0.0, DelayPattern::Mono), (50.0, 0.0, DelayPattern::Stereo), (40.0, 30.0, DelayPattern::Stereo), (80.0, 0.0, DelayPattern::PingL)]
+        {
+            let s = DelaySettings { feedback_pct, cross_pct, pattern, ..base };
+            let mut ring = 0;
+            let mut last = 0;
+            // 左右で時間が違うので、どちらに入れた音も見る。
+            for into_right in [false, true] {
+                let mut st = DelayState::new(SR);
+                let (l, r) = impulse(&mut st, &s, 96_000, into_right);
+                let heard = l.iter().zip(&r).rposition(|(l, r)| l.abs().max(r.abs()) >= 0.001);
+                last = last.max(heard.unwrap_or(0) as u64);
+                ring = st.ring_frames();
+            }
+            assert!((last..=2 * last).contains(&ring), "{pattern:?} fb {feedback_pct}: 最後 {last}、答え {ring}");
+        }
+        let mut st = DelayState::new(SR);
+        assert_eq!(st.ring_frames(), 0, "まだ鳴らしていない");
+        let _ = impulse(&mut st, &DelaySettings { feedback_pct: 100.0, ..base }, 64, false);
+        assert_eq!(st.ring_frames(), u64::MAX);
     }
 
     /// 先頭にインパルスを入れて `frames` サンプル流し、(L, R) を返す。

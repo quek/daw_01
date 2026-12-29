@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use anyhow::{Context, Result};
-use common::protocol::RenderMode;
+use common::protocol::{RenderMode, TailLength};
 use crate::module_cache::{ModuleCache, Vst3Module};
 use crate::vst3_scan::{c_array_to_string, tuid_to_hex, utf16_buf_to_string};
 use vst3::{
@@ -1186,6 +1186,14 @@ impl LoadedPlugin for Vst3Plugin {
         // `setupProcessing` completed (Setup Done). We invoke right after
         // our `activate()`, so we're safely past the barrier.
         unsafe { self.audio.getLatencySamples() }
+    }
+
+    fn query_tail(&self) -> TailLength {
+        // `ivstaudioprocessor.h`: `kNoTail` = 0、`kInfiniteTail` = `kMaxInt32u`。
+        match unsafe { self.audio.getTailSamples() } {
+            u32::MAX => TailLength::Endless,
+            frames => TailLength::Frames(frames),
+        }
     }
 
     fn editor_touch(&self) -> u64 {

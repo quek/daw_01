@@ -102,7 +102,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
-use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState};
+use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::host_notify::{HostNotify, NotifySender, RestartKind};
@@ -440,16 +440,21 @@ impl PluginHost {
         let _ = self.evt_tx.send(evt);
     }
 
-    /// `device` の plugin latency を再 query して `PluginLatencyChanged`
+    /// `device` の plugin latency と響きの長さを再 query して `PluginLatencyChanged` / `PluginTailChanged`
     /// を emit する (activate 直後 / 載ったままの plugin の言い直し / restart / reinit / CLAP latency.changed
     /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。
     fn requery_latency_and_emit(&mut self, device: DeviceAddr) {
         let Some(rec) = self.instances.get_mut(&device) else {
             return;
         };
-        let (samples, from_song) = (rec.plugin.query_latency(), rec.plugin.plays_from_song());
-        tracing::info!(?device, samples, from_song, "plugin reported latency");
+        let (samples, from_song, tail) = (rec.plugin.query_latency(), rec.plugin.plays_from_song(), rec.plugin.query_tail());
+        self.emit_latency(device, samples, from_song, tail);
+    }
+
+    fn emit_latency(&self, device: DeviceAddr, samples: u32, from_song: bool, tail: TailLength) {
+        tracing::info!(?device, samples, from_song, ?tail, "plugin reported latency and tail");
         self.emit(PluginEvent::PluginLatencyChanged { device, samples, from_song });
+        self.emit(PluginEvent::PluginTailChanged { device, tail });
     }
 
     /// `device` の plugin が registry に載っているか (= worker が走らせる)。初期化し直しに失敗した物は外れたまま残る。
@@ -921,7 +926,7 @@ impl PluginHost {
         let aux_output_count = plugin.aux_output_port_count().min(u8::MAX as usize) as u8;
         let aux_input_count = plugin.aux_input_port_count().min(u8::MAX as usize) as u8;
         let ports = plugin.port_config();
-        let (latency_samples, from_song) = (plugin.query_latency(), plugin.plays_from_song());
+        let (latency_samples, from_song, tail) = (plugin.query_latency(), plugin.plays_from_song(), plugin.query_tail());
         let params = plugin.enumerate_params();
         // 埋め込み GUI の有無はここで聞かない (VST3 では `createView` = エディタ実体の
         // 生成で、1 本あたり +130 MiB / +860 ms)。plugin DB が SSoT。
@@ -984,12 +989,7 @@ impl PluginHost {
             n_params = params.len(),
             "plugin load timing"
         );
-        tracing::info!(?device, samples = latency_samples, from_song, "plugin reported latency");
-        self.emit(PluginEvent::PluginLatencyChanged {
-            device,
-            samples: latency_samples,
-            from_song,
-        });
+        self.emit_latency(device, latency_samples, from_song, tail);
         if !params.is_empty() {
             tracing::info!(?device, count = params.len(), "plugin enumerated params");
         }
@@ -1367,7 +1367,7 @@ mod tests {
         set_silence(&mut host, a);
         assert_eq!(host.instances[&a].token, first);
         let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
-        assert!(matches!(said[..], [PluginEvent::SlotPluginLoaded { .. }, PluginEvent::PluginLatencyChanged { .. }]), "{said:?}");
+        assert!(matches!(said[..], [PluginEvent::SlotPluginLoaded { .. }, PluginEvent::PluginLatencyChanged { .. }, PluginEvent::PluginTailChanged { .. }]), "{said:?}");
 
         host.wedged.push(first);
         set_silence(&mut host, a);

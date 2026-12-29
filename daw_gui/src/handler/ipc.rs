@@ -261,6 +261,9 @@ impl AppData {
             PluginEvent::PluginLatencyChanged { device: DeviceAddr { device_id, .. }, samples, from_song } => {
                 self.on_plugin_latency_changed(device_id, samples, from_song);
             }
+            PluginEvent::PluginTailChanged { device: DeviceAddr { device_id, .. }, tail } => {
+                self.set_device_tail(device_id, tail);
+            }
             PluginEvent::PluginParamList {
                 device: DeviceAddr { device_id, .. },
                 params,

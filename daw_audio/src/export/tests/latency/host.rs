@@ -211,6 +211,13 @@ impl Host {
         self.hung.store(true, Ordering::Release);
     }
 
+    /// `[0, beats)` 拍と、その後の響きを描く。遅れは engine に知らせず、響きの長さとして `tails` を答える。
+    pub(crate) fn render_ringing(&self, song: &Song, beats: f64, tails: crate::graph::DeviceTails) -> StereoCapture {
+        self.project.device_latencies.store(Arc::new(DeviceLatencies::new()));
+        self.project.device_tails.store(Arc::new(tails));
+        render_span(&self.engine, &self.project, song, RenderSpan::RangeCold { start_beat: 0.0, end_beat: beats }, true)
+    }
+
     /// [`Self::render`] の、失敗を返す形。
     pub(super) fn try_render(&self, song: &Song, scope: RenderScope, beats: f64, block: usize) -> Result<StereoCapture> {
         let span = RenderSpan::RangeWarm { start_beat: 0.0, end_beat: beats };

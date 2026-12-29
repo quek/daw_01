@@ -189,6 +189,16 @@ impl ReverbState {
         self.pre.capacity()
     }
 
+    /// `NativeDsp::ring_frames`。
+    pub(super) fn ring_frames(&self) -> u64 {
+        match &self.cached {
+            None => 0,
+            Some((s, _)) if s.freeze => u64::MAX,
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Some((s, sample_rate)) => ((s.decay_s + s.predelay_ms / 1000.0) * sample_rate) as u64,
+        }
+    }
+
     pub(super) fn process(&mut self, s: &ReverbSettings, b: NativeBlock<'_>) -> f32 {
         let n = block_len(b.l, b.r, b.n);
         if n == 0 || b.sample_rate <= 0.0 {
@@ -405,6 +415,16 @@ mod tests {
         };
         let (short, long) = (tail(0.5), tail(8.0));
         assert!(long > short * 4.0, "T60 8s の尾 {long} が 0.5s の尾 {short} より十分大きくない");
+    }
+
+    /// 答える響きの長さの後には、-60 dB を超える音は残っていない。
+    #[test]
+    fn the_ring_covers_the_audible_tail() {
+        let s = ReverbSettings { mix_pct: 100.0, decay_s: 1.0, predelay_ms: 100.0, ..ReverbSettings::default() };
+        let mut st = ReverbState::new(SR);
+        let (l, r) = impulse(&mut st, &s, 144_000);
+        let last = l.iter().zip(&r).rposition(|(l, r)| l.abs().max(r.abs()) >= 0.001).expect("鳴る") as u64;
+        assert!(st.ring_frames() >= last && st.ring_frames() < u64::MAX, "最後 {last}、答え {}", st.ring_frames());
     }
 
     #[test]

@@ -47,7 +47,7 @@ use bincode::{Decode, Encode};
 use common::model::TalkParams;
 use common::plugin_db::BUILTIN_ID_VOICEVOX;
 use common::plugin_metadata::{NoteMetadata, TalkMetadata};
-use common::protocol::{RenderMode, VocalSynthProgress};
+use common::protocol::{RenderMode, TailLength, VocalSynthProgress};
 use common::voicevox_engine_info::EngineInfo;
 use common::voicevox_phrase::{MAX_CHUNK_SECS, MIN_CHUNK_SECS};
 use crate::builtin::voicevox_key_preview::{KeyPreviewPlayer, KeyPreviewWorker, SharedKeyBank};
@@ -666,6 +666,10 @@ impl LoadedPlugin for VoicevoxBuiltin {
 
     fn query_latency(&mut self) -> u32 {
         0
+    }
+
+    fn query_tail(&self) -> TailLength {
+        TailLength::Frames(0)
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {

@@ -133,6 +133,16 @@ impl NativeDsp {
         }
     }
 
+    /// 最後に処理した値で、入力が止んだ後に -60 dB まで下がる長さ (サンプル。下がらなければ `u64::MAX`)。
+    #[must_use]
+    pub fn ring_frames(&self) -> u64 {
+        match self {
+            Self::Reverb(st) => st.ring_frames(),
+            Self::Delay(st) => st.ring_frames(),
+            Self::Comp(_) | Self::Eq(_) | Self::BusComp(_) | Self::ToneEq(_) | Self::AutoFilter(_) => 0,
+        }
+    }
+
     /// `params` で 1 buffer を処理し、この buffer の表示用の値を返す。GR を持たない種類は GR 0。
     /// `params` の種類が自分と違えば素通しして GR 0 (構造の変更は song と schedule が同じ便で届くので
     /// 通常は起きない、防御用)。

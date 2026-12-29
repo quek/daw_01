@@ -38,13 +38,14 @@ use clap_sys::ext::render::{
     CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME, clap_plugin_render,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
+use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
-use common::protocol::RenderMode;
+use common::protocol::{RenderMode, TailLength};
 
 use crate::clap_notes::{self, InNote};
 use crate::out_notes::OutNotes;
@@ -867,6 +868,23 @@ impl LoadedPlugin for ClapPlugin {
             return 0;
         };
         unsafe { get(self.plugin) }
+    }
+
+    /// `clap.tail` の `get` [main-thread, audio-thread]。`INT32_MAX` 以上は終わらない。
+    fn query_tail(&self) -> TailLength {
+        // SAFETY: plugin は生きていて、拡張の表は plugin と同じだけ生きる。
+        let get = unsafe {
+            (*self.plugin)
+                .get_extension
+                .map(|get_ext| get_ext(self.plugin, CLAP_EXT_TAIL.as_ptr()).cast::<clap_plugin_tail>())
+                .and_then(|ext| ext.as_ref())
+                .and_then(|ext| ext.get)
+        };
+        match get.map(|get| unsafe { get(self.plugin) }) {
+            None => TailLength::Unknown,
+            Some(frames) if frames >= i32::MAX as u32 => TailLength::Endless,
+            Some(frames) => TailLength::Frames(frames),
+        }
     }
 
     fn enumerate_params(&self) -> Vec<common::protocol::PluginParamInfo> {

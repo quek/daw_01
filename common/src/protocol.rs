@@ -135,6 +135,18 @@ pub enum RenderMode {
     Offline,
 }
 
+/// 入力が止んだ後に、プラグインの音が続く長さ (プラグインの答え)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode)]
+pub enum TailLength {
+    /// 答えない (LV2 に口は無く、CLAP では任意の拡張)。
+    #[default]
+    Unknown,
+    /// サンプル数。0 = 続かない。
+    Frames(u32),
+    /// 終わらない。
+    Endless,
+}
+
 /// `ExportWav` の用途。WAV の隣に書く sidecar と、範囲の後の余韻を描くかが決まる。
 ///
 /// sidecar は動画側が live の shmem 平面を読めないぶんを焼いたもの: `.modenv` = 変調エンベロープ
@@ -536,6 +548,9 @@ pub enum AudioCommand {
     ///
     /// `from_song` = 届く音やノートではなく、曲の位置から自分で音を作る (VOICEVOX / ARA)。
     SetDeviceLatency { project: ProjectKey, device_id: u64, samples: u32, from_song: bool },
+    /// プラグインが答えた響きの長さ ([`Self::SetDeviceLatency`] と同じく実行時の観測値)。書き出しと焼き込みが、曲の後を
+    /// いつまで描くかに使う。device が消えたら `Unknown` を送って entry を畳む。
+    SetDeviceTail { project: ProjectKey, device_id: u64, tail: TailLength },
     /// r.md #131: **host への読み込みがまだ確定しておらず、確定までトラックを止める device** の全集合 (置き換え、
     /// 空 = 無し)。
     ///
@@ -885,6 +900,7 @@ impl AudioCommand {
             | SetLoop { project, .. }
             | SetMasterGain { project, .. }
             | SetDeviceLatency { project, .. }
+            | SetDeviceTail { project, .. }
             | SetLoadingDevices { project, .. }
             | ExportWav { project, .. }
             | AnalyzeLoudness { project, .. }
@@ -1464,6 +1480,9 @@ pub enum PluginEvent {
     /// これを [`AudioCommand::SetDeviceLatency`] としてそのまま engine へ中継し、
     /// engine が PDC を再計算する (集計も保存もしない — r.md #9)。
     PluginLatencyChanged { device: DeviceAddr, samples: u32, from_song: bool },
+    /// プラグインが答えた響きの長さ。[`Self::PluginLatencyChanged`] の直後に必ず続き、daw_gui は
+    /// [`AudioCommand::SetDeviceTail`] へ中継する。
+    PluginTailChanged { device: DeviceAddr, tail: TailLength },
     /// Plugin の parameter 一覧。 activate 完了直後に 1 度、 rescan 要求で
     /// 再送。
     /// **埋め込み GUI の有無はここに載せない。** それは plugin の**クラス**の性質で、
@@ -1532,6 +1551,7 @@ impl PluginEvent {
             | SlotPluginShmemReleased { device }
             | SlotPluginUnloaded { device }
             | PluginLatencyChanged { device, .. }
+            | PluginTailChanged { device, .. }
             | PluginParamList { device, .. }
             | PluginKeyNames { device, .. }
             | PluginParamTouched { device, .. }

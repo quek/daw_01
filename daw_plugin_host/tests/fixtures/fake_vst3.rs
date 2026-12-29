@@ -116,6 +116,8 @@ pub struct Model {
     pub page: Cell<u8>,
     /// `process()` ごとの frame 数。
     pub blocks: RefCell<Vec<int32>>,
+    /// `getTailSamples` の答え。
+    pub tail: Cell<uint32>,
     /// `setupProcessing` に届いた `processMode` と、`process()` の `processMode` が食い違った回数。
     pub modes: RefCell<Vec<int32>>,
     pub mode_mismatches: Cell<usize>,
@@ -313,7 +315,7 @@ impl<I> IAudioProcessorTrait for Fake<I> {
     }
 
     unsafe fn getTailSamples(&self) -> uint32 {
-        0
+        self.model.tail.get()
     }
 }
 

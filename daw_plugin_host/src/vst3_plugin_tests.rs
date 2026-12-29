@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use common::plugin_format::PluginFormat;
-use common::protocol::{DeviceAddr, PluginCommand, ProjectKey, SlotState};
+use common::protocol::{DeviceAddr, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength};
 use fake_vst3::{Editor, FakeClass, FakeComponent, FakeController, FakeFactory, FakePlugin, FakeView, Model, as_factory, cid};
 use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
 use vst3::Steinberg::Vst::{IComponentHandlerTrait, IHostApplication, RestartFlags_};
@@ -453,4 +453,34 @@ fn a_render_is_announced_through_setup_processing() {
     host.handle_command(PluginCommand::SetRenderMode(RenderMode::Realtime));
     assert_eq!(model.modes.borrow().len(), 3, "変わらなければ動かし直さない");
     assert_eq!(model.mode_mismatches.get(), 0);
+}
+
+/// 響きの長さは、描く前の初期化のたびに聞き直す (つまみで変わる)。
+#[test]
+fn the_tail_length_is_asked_again_before_a_render() {
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    let model = Model::with_params(1);
+    let (mut host, mut events) = crate::tests::test_host();
+    let module = split_module(&model);
+    host.modules.seed(path, Some(&module), None);
+    let device = DeviceAddr::new(ProjectKey(1), 7_822);
+    let mut tails = |host: &mut crate::PluginHost, command| {
+        host.handle_command(command);
+        let said = std::iter::from_fn(|| events.try_recv().ok());
+        said.filter_map(|e| if let PluginEvent::PluginTailChanged { tail, .. } = e { Some(tail) } else { None }).collect::<Vec<_>>()
+    };
+    let load = PluginCommand::SetSlotPlugin {
+        device,
+        format: PluginFormat::Vst3,
+        path: path.to_path_buf(),
+        plugin_id: String::new(),
+        initial_state: None,
+        controller_state: None,
+        generation: 1,
+    };
+    model.tail.set(48_000);
+    assert_eq!(tails(&mut host, load), [TailLength::Frames(48_000)]);
+    model.tail.set(u32::MAX);
+    let reinit = PluginCommand::ReinitAllPlugins { project: Some(ProjectKey(1)), request: 1 };
+    assert_eq!(tails(&mut host, reinit), [TailLength::Endless]);
 }

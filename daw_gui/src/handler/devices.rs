@@ -497,6 +497,7 @@ impl AppData {
         self.cur.pvv.priority_sent.remove(&device_id);
         // 消えた device の PDC 寄与も畳む (0 = entry を落とす)。
         self.set_device_latency(device_id, 0, false);
+        self.set_device_tail(device_id, common::protocol::TailLength::Unknown);
     }
 
     /// r.md #71 (プラグインのコピー / 移動): device 単位の帳簿から 1 台分を落とす。
@@ -535,6 +536,11 @@ impl AppData {
     /// (集計の実装を GUI と engine に二重に持たない)。
     pub(crate) fn on_plugin_latency_changed(&mut self, device_id: u64, samples: u32, from_song: bool) {
         self.set_device_latency(device_id, samples, from_song);
+    }
+
+    /// プラグインが答えた響きの長さを、そのまま engine へ中継する。
+    pub(crate) fn set_device_tail(&mut self, device_id: u64, tail: common::protocol::TailLength) {
+        self.send_audio(AudioCommand::SetDeviceTail { project: self.pk(), device_id, tail });
     }
 
     /// `AudioCommand::SetDeviceLatency` を送る唯一の口。

@@ -45,7 +45,7 @@ use anyhow::Result;
 
 use common::plugin_format::PluginFormat;
 use common::plugin_metadata::{NoteMetadata, TalkMetadata};
-use common::protocol::{DeviceAddr, PluginParamInfo, RenderMode};
+use common::protocol::{DeviceAddr, PluginParamInfo, RenderMode, TailLength};
 
 use crate::builtin;
 use crate::clap_plugin::ClapPlugin;
@@ -750,6 +750,11 @@ pub trait LoadedPlugin: Send {
     /// PDC: query the plugin's reported processing latency in samples.
     /// Requires the plugin to be active.
     fn query_latency(&mut self) -> u32;
+
+    /// 入力が止んだ後に音が続く長さ。active のときに聞く。
+    fn query_tail(&self) -> TailLength {
+        TailLength::Unknown
+    }
 
     /// Enumerate every parameter the plugin exposes (plugin-main thread).
     /// r.md #138: 鍵盤ごとの名前 ([`crate::key_names::normalize`] で整えたもの)。

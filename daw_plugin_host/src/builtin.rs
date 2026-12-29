@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use common::plugin_db::{BUILTIN_ID_FM4, BUILTIN_ID_SILENCE, BUILTIN_ID_VOICEVOX};
-use common::protocol::RenderMode;
+use common::protocol::{RenderMode, TailLength};
 
 use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, AuxInputBuf, HostCallbacks, LoadedPlugin, TimedNoteEvent,
@@ -209,6 +209,10 @@ impl LoadedPlugin for Silence {
 
     fn query_latency(&mut self) -> u32 {
         0
+    }
+
+    fn query_tail(&self) -> TailLength {
+        TailLength::Frames(0)
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {

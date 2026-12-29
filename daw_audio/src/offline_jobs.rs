@@ -103,12 +103,12 @@ pub fn export_wav(
             // the determinate overlay updates smoothly without
             // flooding the IPC pipe, PLUS a 250 ms wall-clock
             // heartbeat. The heartbeat fires even when `done` is
-            // unchanged — during the tail-silence walk `done` is
+            // unchanged — while the tail rings out `done` is
             // pinned at `total`, so without an unconditional
             // heartbeat the GUI would get no message for the whole
             // tail and its no-progress watchdog could false-fire on a
             // heavy/slow tail. 250 ms throttle bounds the plateau to
-            // ~4 msgs/s (≈40 over the 10 s tail cap), not a flood.
+            // ~4 msgs/s (≈120 over the 30 s tail cap), not a flood.
             let mut last_sent: Option<u64> = None;
             let mut last_at = std::time::Instant::now();
             let mut report = move |done: u64, total: u64| {
