@@ -84,6 +84,18 @@ pub fn write_line(text: &str, place: LinePlace, new: &str) -> (String, usize) {
     }
 }
 
+/// 欄で確定した文 `typed` を `place` に書いた本文と、書いた後の行。空のままの行 (連の区切り) は、打って消しただけなので残す。字のある行を
+/// 空にしたら、その行は消え、同じ所のまだ無い行を指す。
+#[must_use]
+pub fn retype_line(text: &str, place: LinePlace, typed: &str) -> (String, LinePlace) {
+    let blank = |line: &str| line.trim().is_empty();
+    if matches!(place, LinePlace::Line(_)) && blank(typed) && blank(line_text(text, place)) {
+        return (text.to_string(), place);
+    }
+    let (text, start) = write_line(text, place, typed);
+    (text, if blank(typed) { LinePlace::New(start) } else { LinePlace::Line(start) })
+}
+
 /// 行 `wrote` を書いて本文が `delta` byte 伸びたときの、ほかの行 `place` の行き先。
 #[must_use]
 pub fn after_write(place: LinePlace, wrote: LinePlace, delta: isize) -> LinePlace {

@@ -10,6 +10,7 @@ use daw_ui_renderer::{Primitive, Scene};
 
 use crate::app::{ClipKey, NoteKey};
 
+mod lyric_reopen;
 mod lyric_wait;
 
 const SCREEN: PhysicalSize = PhysicalSize { width: 1600, height: 900 };

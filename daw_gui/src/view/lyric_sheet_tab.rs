@@ -164,6 +164,16 @@ fn typing_in(app: &AppData, clip: ClipKey) -> Option<&LyricEdit> {
     app.cur.peph.lyric_sheet.iter().find(|e| e.clip == clip && !e.is_left())
 }
 
+/// このフレームに描いた欄。
+#[derive(Default)]
+struct Drawn {
+    /// 打っている欄を描いた。
+    typing: bool,
+    /// focus のある欄と、前のフレームのそれ。
+    focused: Option<WidgetId>,
+    last_focused: Option<WidgetId>,
+}
+
 fn drawn_id() -> WidgetId {
     WidgetId::ROOT.child(b"lyric_sheet_drawn")
 }
@@ -172,18 +182,24 @@ fn send(ui: &mut Ui<'_, AppData>, ev: LyricEvent) {
     ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(ev))));
 }
 
-/// 打っている欄が、このフレームに描かれなかったら (エディタを閉じた・別のタブやトラックにした)、打った字を書いて閉じる。
-/// root がエディタの段の後に呼ぶ。
+/// 打っている欄が、このフレームに描かれなかったら (エディタを閉じた・別のタブやトラックにした)、打った字を書いて閉じる。focus と欄の中の
+/// 文も捨てる (残すと、また描いたときに、もう 1 度書かれる)。root がエディタの段の後に呼ぶ。
 pub(crate) fn close_if_unseen(app: &AppData, ui: &mut Ui<'_, AppData>) {
-    let drawn = std::mem::take(ui.widget_state::<bool>(drawn_id()));
-    if let Some(edit) = app.cur.peph.lyric_sheet.iter().find(|e| !drawn && !e.is_left()) {
+    let drawn = ui.widget_state::<Drawn>(drawn_id());
+    let (typing, focused) = (std::mem::take(&mut drawn.typing), drawn.focused.take());
+    let last = std::mem::replace(&mut drawn.last_focused, focused);
+    if let Some(gone) = last.filter(|last| focused != Some(*last) && ui.is_focused(*last)) {
+        ui.clear_focus_if_focused(gone);
+        ui.remove_widget_state(gone);
+    }
+    if let Some(edit) = app.cur.peph.lyric_sheet.iter().find(|e| !typing && !e.is_left()) {
         send(ui, LyricEvent::SheetClosed { clip: edit.clip, key: edit.serial, write: true });
     }
 }
 
 /// 欄の id。
 fn row_id(app: &AppData, s: &Sheet<'_>, key: u64) -> impl std::hash::Hash + Copy + use<> {
-    ("lyric_sheet_line", app.pk(), s.clip, key)
+    ("lyric_sheet_line", app.pk(), s.clip, key, app.cur.peph.lyric_sheet_ended)
 }
 
 /// このフレームに開く欄の、並びの中での上端。
@@ -290,8 +306,10 @@ fn draw_row(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, row: &Row<'_
     if row.blank && resp.line.is_none() && !focused && !refused {
         ui.widget_state::<LineKeys>(keys_id(app, s)).blank = None;
     }
-    if typing.is_some() && !left {
-        *ui.widget_state::<bool>(drawn_id()) = true;
+    let drawn = ui.widget_state::<Drawn>(drawn_id());
+    drawn.typing |= typing.is_some() && !left;
+    if focused {
+        drawn.focused = Some(text_input_wid(id));
     }
     if left && focused {
         send(ui, LyricEvent::SheetReturned { clip, key });
@@ -308,7 +326,7 @@ fn draw_row(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, row: &Row<'_
     let typed = resp.committed_text?;
     let step = match resp.line {
         None => {
-            let (text, _) = lyric_lines::write_line(text, place, &typed);
+            let (text, _) = lyric_lines::retype_line(text, place, &typed);
             // 打っている途中で保存していれば、開いたときの文に戻していても書く。
             return (resp.retyped || typing.is_some()).then_some(Written { text, open: None });
         }

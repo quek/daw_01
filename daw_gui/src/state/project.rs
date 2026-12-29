@@ -590,6 +590,8 @@ pub struct ProjectEphemeral {
     pub lyric_strip: crate::handler::lyric_edit::LyricStrip,
     /// 歌詞タブで打っている欄 (1 つまで。打つまでは入らない) と、曲に書けるのを待っている欄。`serial` は欄の鍵。
     pub lyric_sheet: Vec<crate::handler::lyric_edit::LyricEdit>,
+    /// 歌詞タブの欄を、欄の外から終わらせた回数。欄の id に入れて、替わったら新しい欄として始める。
+    pub lyric_sheet_ended: u64,
     /// カーソルキーで動かし続けているノート (`handler::note_nudge`)。session-only / Undo 対象外。
     pub nudge_run: Option<crate::handler::note_nudge::NudgeRun>,
     /// Audio Editor 内のマウス hover 位置を **content-local** 拍 (content 原点 = 0。左端を trim した
@@ -1068,6 +1070,7 @@ impl ProjectState {
                 pianoroll_focus_clip: None,
                 lyric_strip: Default::default(),
                 lyric_sheet: Vec::new(),
+                lyric_sheet_ended: 0,
                 nudge_run: None,
                 audio_editor_hover_beat_in_clip: None,
                 audio_editor_zoom_x: 0.0,

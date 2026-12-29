@@ -344,7 +344,7 @@ impl AppData {
         match finish {
             LyricFinish::Cancel => {}
             LyricFinish::Write(typed) => {
-                let (text, _) = lyric_lines::write_line(text, edit.place, &typed);
+                let (text, _) = lyric_lines::retype_line(text, edit.place, &typed);
                 self.set_clip_lyric_text(edit.clip, text);
             }
             LyricFinish::Step { typed, step } => {
@@ -359,10 +359,11 @@ impl AppData {
                 }
             }
             LyricFinish::Neighbor { typed, back, steps } => {
-                let (LinePlace::Line(at) | LinePlace::New(at)) = edit.place;
-                let (text, start) = typed.as_deref().map_or_else(|| (text.clone(), at), |typed| lyric_lines::write_line(text, edit.place, typed));
+                let unwritten = || (text.clone(), edit.place);
+                let (text, place) = typed.as_deref().map_or_else(unwritten, |typed| lyric_lines::retype_line(text, edit.place, typed));
+                let (LinePlace::Line(start) | LinePlace::New(start)) = place;
                 // 書いた行が残っていなければ、その位置には次の行が来ている。
-                let gone = typed.as_deref().map_or(matches!(edit.place, LinePlace::New(_)), |typed| typed.trim().is_empty());
+                let gone = matches!(place, LinePlace::New(_));
                 if typed.is_some() {
                     self.set_clip_lyric_text(edit.clip, text);
                 }
@@ -412,6 +413,31 @@ impl AppData {
     /// [`Self::write_typed_lyric`] の、曲を描く前に呼ぶもの。進行中の Bounce が焼き終えたクリップには書かない (焼いた音が捨てられる)。
     pub(crate) fn write_typed_lyric_to_render(&mut self) {
         self.write_lyrics(|app, edit| !app.is_baked_and_waiting(edit.clip));
+    }
+
+    /// 編集履歴の行 `index` へ動く前に呼ぶ: 打ちかけの字を曲に書いて (取り消した側に残り、やり直せる)、欄を終える。続けると、動いた先の
+    /// 本文に書き戻される。やり直す側へ動くなら書かない (書くと、そこが消える)。
+    pub(super) fn end_lyric_fields_before_jump(&mut self, index: usize) {
+        if self.offline_render_busy() {
+            return;
+        }
+        let typed = self.lyric_edits().find_map(|e| e.typed.clone()).filter(|t| !t.trim().is_empty());
+        if index <= self.cur.song_doc.history_current() {
+            self.write_typed_lyric();
+        } else if let Some(typed) = typed {
+            self.ui_ephemeral.status_message = format!("打った歌詞「{typed}」は、やり直したので曲に入れていません");
+        }
+        let ends = |app: &Self, edit: &LyricEdit| !edit.is_left() && !app.lyric_must_wait(edit.clip);
+        if self.cur.peph.lyric_strip.edit.as_ref().is_some_and(|e| ends(self, e)) {
+            self.cur.peph.lyric_strip.edit = None;
+        }
+        let sheet = std::mem::take(&mut self.cur.peph.lyric_sheet);
+        let had = sheet.len();
+        let kept: Vec<LyricEdit> = sheet.into_iter().filter(|e| !ends(self, e)).collect();
+        if kept.len() < had {
+            self.cur.peph.lyric_sheet_ended += 1;
+        }
+        self.cur.peph.lyric_sheet = kept;
     }
 
     /// 画面を離れる (別のプロジェクトのタブへ移る) ので、欄をすべて閉じる。いま書けない字は、書けるようになってから書く。
@@ -489,7 +515,7 @@ impl AppData {
             return Wrote::Gone;
         }
         let (clip, place, content) = (edit.clip, edit.place, content_of(song, edit.clip));
-        let (text, start) = lyric_lines::write_line(&edit.body, place, &typed);
+        let (text, wrote) = lyric_lines::retype_line(&edit.body, place, &typed);
         // 変わっていなければ書かない (書くと漢字の読みを聞き直し、読みを待つ書き出しが始まらない)。
         if text != edit.body {
             self.set_clip_lyric_text(clip, text.clone());
@@ -500,8 +526,7 @@ impl AppData {
             return Wrote::Refused;
         }
         let old = std::mem::replace(&mut edits[i].body, text.clone());
-        // 空にした行は消えるので、同じ所の、まだ無い行になる。
-        edits[i].place = if typed.trim().is_empty() { LinePlace::New(start) } else { LinePlace::Line(start) };
+        edits[i].place = wrote;
         edits[i].shown = None;
         // 同じ行を指す欄は動かさない (自分の番で、行の字が変わったと分かる)。
         let line = matches!(place, LinePlace::Line(_)).then_some(place);
