@@ -1041,6 +1041,22 @@ impl LoadedPlugin for Vst3Plugin {
         enumerate_vst3_params(&self.controller)
     }
 
+    fn param_table_fits(&self, params: &[common::protocol::PluginParamInfo]) -> bool {
+        self.param_board.ids().eq(params.iter().map(|p| p.id))
+    }
+
+    fn refit_param_table(&mut self, _params: &[common::protocol::PluginParamInfo]) {
+        let values = vst3_param_values(&self.controller);
+        let feed = Arc::new(self.controller_feed.refitted(values.iter().map(|v| v.0)));
+        self.component_handler.set_feed(Arc::clone(&feed));
+        // SAFETY: 呼ぶ側が worker から外してある。
+        let half = unsafe { self.audio_half.get_as::<Vst3AudioHalf>() };
+        half.params.refit(&values, Arc::clone(&feed));
+        half.out_param_changes = ComWrapper::new(Vst3OutParamChanges::new(Arc::clone(&feed)));
+        self.param_board = Arc::clone(&half.params.board);
+        self.controller_feed = feed;
+    }
+
     fn ask_param_values(&self) -> Vec<(u32, f64)> {
         self.param_board.ask(|id| Some(unsafe { self.controller.getParamNormalized(id) }))
     }

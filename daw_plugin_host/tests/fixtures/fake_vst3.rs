@@ -142,6 +142,9 @@ pub struct Model {
     pub nags: Cell<bool>,
     /// 次の `setActive(true)` の遅れを、発音側の param 0 の 1000 倍にする。
     pub latency_from_param: Cell<bool>,
+    /// 全 param の名前と、段の数。
+    pub title: Cell<&'static str>,
+    pub steps: Cell<int32>,
     /// ホストから受けた `IComponentHandler`。
     pub handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
@@ -379,7 +382,12 @@ impl<I> IEditControllerTrait for Fake<I> {
     }
 
     unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
-        unsafe { (*info).id = index as ParamID };
+        let info = unsafe { &mut *info };
+        info.id = index as ParamID;
+        info.stepCount = self.model.steps.get();
+        for (to, from) in info.title.iter_mut().zip(self.model.title.get().encode_utf16().chain([0])) {
+            *to = from;
+        }
         kResultOk
     }
 

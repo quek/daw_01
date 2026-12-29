@@ -36,6 +36,7 @@
 //! module docs 参照)。`AudioHalf::get` はこの契約を `unsafe fn` の
 //! Safety 節として要求する。
 
+use std::any::Any;
 use std::cell::UnsafeCell;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -487,7 +488,7 @@ pub struct PluginTimeline {
 /// 渡す。main half ([`LoadedPlugin`]) からは lifecycle hook (`on_activate`
 /// / `on_deactivate` / `set_processing`) のみ、**quiesced window 内で**
 /// 呼ばれる。
-pub trait AudioProcessorHalf: Send {
+pub trait AudioProcessorHalf: Send + Any {
     /// Runs one buffer. `events` / `param_events` must be sorted by
     /// ascending `time` (CLAP requirement, also honoured for VST3).
     /// `false` = プラグインが処理に失敗したと答えた (CLAP の `CLAP_PROCESS_ERROR`。出力は使わない)。audio thread なので、
@@ -637,6 +638,17 @@ impl AudioHalf {
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn get(&self) -> &mut (dyn AudioProcessorHalf + 'static) {
         unsafe { &mut **self.inner.get() }
+    }
+
+    /// main half が、自分の作った audio half を元の型で取る。
+    ///
+    /// # Safety
+    ///
+    /// [`Self::get`] と同じ。
+    #[allow(clippy::mut_from_ref)]
+    pub unsafe fn get_as<T: AudioProcessorHalf>(&self) -> &mut T {
+        let half: &mut dyn Any = unsafe { self.get() };
+        half.downcast_mut().expect("自分の作った audio half")
     }
 }
 
@@ -797,6 +809,14 @@ pub trait LoadedPlugin: Send {
     fn enumerate_params(&self) -> Vec<PluginParamInfo> {
         Vec::new()
     }
+
+    /// 変調を畳む表が、一覧 `params` に合っているか (id と、畳み方に関わる項目)。[main-thread]
+    fn param_table_fits(&self, _params: &[PluginParamInfo]) -> bool {
+        true
+    }
+
+    /// 変調を畳む表を `params` に合わせる。残る param の基準値と、掛かっている変調は引き継ぐ。Quiesced window のみ。
+    fn refit_param_table(&mut self, _params: &[PluginParamInfo]) {}
 
     /// 全 param の今の値を聞き直す (変調を畳む前、[`PluginParamInfo`] と同じ単位)。変調を畳む基準値もこれに合わせる。
     /// 値を Song が持つ内蔵の plugin は空。[main-thread]

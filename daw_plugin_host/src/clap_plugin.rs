@@ -51,7 +51,7 @@ use crate::clap_notes::{self, InNote};
 use crate::out_notes::OutNotes;
 use crate::audio_thread::as_audio_thread;
 use crate::clap_host::Host;
-use crate::clap_params::{ClapParamFeed, ClapParamMeta, PARAM_EVENTS_CAP};
+use crate::clap_params::{self, ClapParamFeed, ClapParamMeta, PARAM_EVENTS_CAP};
 use crate::clap_ports::{
     GetExtFn, query_extra_port_channels, query_output_channel_count, query_port_channel_count,
 };
@@ -462,6 +462,8 @@ pub struct ClapPlugin {
     latency_ext: Option<*const clap_plugin_latency>,
     params_ext: Option<*const clap_plugin_params>,
     param_board: Arc<crate::param_board::ParamBoard>,
+    /// 変調を畳む表を作ったときの一覧。
+    param_shape: Vec<clap_params::ClapParamShape>,
     /// Audio half (shared with the worker registry via `audio_half()`).
     audio: Arc<AudioHalf>,
     /// 共有モジュール (`entry.init` + factory)。**最後に宣言** して最後に drop する —
@@ -612,20 +614,7 @@ impl ClapPlugin {
         // thread, before the instance is ever published) so process() never
         // allocates.
         let infos = enumerate_clap_params(plugin_ptr, params_ext);
-        let params: Vec<_> = infos.iter().map(|info| {
-            use common::protocol::plugin_param_flags as f;
-            let has = |flag| info.flags & flag != 0;
-            let value = clap_param_value(plugin_ptr, params_ext, info.id).unwrap_or(info.default_value);
-            let range = (info.min_value, info.max_value);
-            let meta = ClapParamMeta::new(
-                value,
-                range,
-                has(f::MODULATABLE),
-                has(f::MODULATABLE_PER_NOTE_ID),
-                has(f::READONLY),
-            );
-            (info.id, meta, has(f::STEPPED))
-        }).collect();
+        let params = clap_param_rows(plugin_ptr, params_ext, &infos);
         let params = ClapParamFeed::new(&params);
         let param_board = Arc::clone(&params.board);
 
@@ -692,6 +681,7 @@ impl ClapPlugin {
             latency_ext,
             params_ext,
             param_board,
+            param_shape: clap_params::shape(&infos).collect(),
             audio,
             _module: module,
         }))
@@ -918,6 +908,18 @@ impl LoadedPlugin for ClapPlugin {
 
     fn enumerate_params(&self) -> Vec<common::protocol::PluginParamInfo> {
         enumerate_clap_params(self.plugin, self.params_ext)
+    }
+
+    fn param_table_fits(&self, params: &[common::protocol::PluginParamInfo]) -> bool {
+        clap_params::shape(params).eq(self.param_shape.iter().copied())
+    }
+
+    fn refit_param_table(&mut self, params: &[common::protocol::PluginParamInfo]) {
+        // SAFETY: 呼ぶ側が worker から外してある。
+        let half = unsafe { self.audio.get_as::<ClapAudioHalf>() };
+        half.params.refit(&clap_param_rows(self.plugin, self.params_ext, params));
+        self.param_board = Arc::clone(&half.params.board);
+        self.param_shape = clap_params::shape(params).collect();
     }
 
     fn ask_param_values(&self) -> Vec<(u32, f64)> {
@@ -1289,6 +1291,18 @@ fn clap_param_value(plugin: *const clap_plugin, params: Option<*const clap_plugi
     let get = unsafe { &*params? }.get_value?;
     let mut value = 0.0;
     (unsafe { get(plugin, id, &raw mut value) } && value.is_finite()).then_some(value)
+}
+
+/// 一覧に今の値を添えて、変調を畳む表の行にする (plugin-main thread)。
+fn clap_param_rows(
+    plugin: *const clap_plugin,
+    params: Option<*const clap_plugin_params>,
+    infos: &[common::protocol::PluginParamInfo],
+) -> Vec<clap_params::ClapParamRow> {
+    let row = |info: &common::protocol::PluginParamInfo| {
+        clap_params::row(info, clap_param_value(plugin, params, info.id).unwrap_or(info.default_value))
+    };
+    infos.iter().map(row).collect()
 }
 
 /// Enumerate every parameter the plugin exposes via `clap_plugin_params`.

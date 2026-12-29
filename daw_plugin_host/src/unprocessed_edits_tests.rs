@@ -152,6 +152,11 @@ unsafe extern "C" fn create_plugin(_: *const clap_plugin_factory, host: *const c
     CREATED.get()
 }
 
+/// 最後に作った plugin に渡した host。
+pub(crate) fn clap_host() -> *const clap_host {
+    HOST.get()
+}
+
 /// `plugin` を返す CLAP (id は `fake.clap`)。このスレッドで 1 つだけ。
 pub(crate) fn clap_module(plugin: &'static clap_plugin) -> Arc<ClapModule> {
     CREATED.set(plugin);

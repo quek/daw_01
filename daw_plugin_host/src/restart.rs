@@ -151,10 +151,12 @@ impl Restarts {
 impl PluginHost {
     pub(crate) fn note_restart(&mut self, device: DeviceAddr, kind: RestartKind, at: Instant, now: Instant) {
         use vst3::Steinberg::Vst::RestartFlags_ as Flags;
-        if let RestartKind::Vst3(flags) = kind
-            && flags & Flags::kParamValuesChanged != 0
-        {
-            self.note_rescan(device, Rescan::Values);
+        if let RestartKind::Vst3(flags) = kind {
+            if flags & Flags::kParamTitlesChanged != 0 {
+                self.note_rescan(device, Rescan::List);
+            } else if flags & Flags::kParamValuesChanged != 0 {
+                self.note_rescan(device, Rescan::Values);
+            }
         }
         let Some(rec) = self.instances.get_mut(&device) else { return };
         match kind {

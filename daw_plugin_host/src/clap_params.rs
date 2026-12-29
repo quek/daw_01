@@ -1,12 +1,15 @@
 //! CLAP へ渡す param の event (automation / 変調) の組み立て。`process()` の中で回る = 確保は
 //! [`ClapParamFeed::new`] だけ。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use clap_sys::events::{
     CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD, CLAP_EVENT_PARAM_VALUE, clap_event_header, clap_event_param_mod,
     clap_event_param_value,
 };
+
+use common::protocol::{PluginParamInfo, plugin_param_flags as flags};
 
 use crate::plugin_instance::{ParamEventKind, TimedParamEvent};
 use crate::param_board::ParamBoard;
@@ -37,6 +40,30 @@ pub struct ClapParamMeta {
     global_on: bool,
     /// r.md #160: `CLAP_PARAM_IS_READONLY` — plugin が出すだけの値 (メーター)。値が動いても中身の変更ではない。
     pub readonly: bool,
+}
+
+/// 表の 1 行: id、覚え書き、段で動くか。
+pub type ClapParamRow = (u32, ClapParamMeta, bool);
+
+/// 表の作りを決める項目 (id、範囲、扱い)。名前などが変わっても、表はそのまま使える。
+pub type ClapParamShape = (u32, u64, u64, u32);
+
+pub fn shape(params: &[PluginParamInfo]) -> impl Iterator<Item = ClapParamShape> {
+    const HOW: u32 = flags::MODULATABLE | flags::MODULATABLE_PER_NOTE_ID | flags::READONLY | flags::STEPPED;
+    params.iter().map(|p| (p.id, p.min_value.to_bits(), p.max_value.to_bits(), p.flags & HOW))
+}
+
+/// `value` = 今の値。
+pub fn row(info: &PluginParamInfo, value: f64) -> ClapParamRow {
+    let has = |flag| info.flags & flag != 0;
+    let range = (info.min_value, info.max_value);
+    let meta = ClapParamMeta::new(value, range, has(flags::MODULATABLE), has(flags::MODULATABLE_PER_NOTE_ID), has(flags::READONLY));
+    (info.id, meta, has(flags::STEPPED))
+}
+
+/// 渡した値と答えを同じとみなす幅。段で動く param は、段に丸めた値を答えてよい。
+fn tolerance(&(id, meta, stepped): &ClapParamRow) -> (u32, f64) {
+    (id, if stepped { 0.5 } else { (meta.max - meta.min) * 1e-4 })
 }
 
 impl ClapParamMeta {
@@ -117,10 +144,7 @@ fn param_mod(time: u32, param_id: u32, note_id: i32, amount: f64) -> clap_event_
 }
 
 impl ClapParamFeed {
-    /// `params` = (id, 覚え書き, 段で動くか)。
-    pub fn new(params: &[(u32, ClapParamMeta, bool)]) -> Self {
-        // 段で動く param は、段に丸めた値を答えてよい。
-        let same = |&(id, meta, stepped): &(u32, ClapParamMeta, bool)| (id, if stepped { 0.5 } else { (meta.max - meta.min) * 1e-4 });
+    pub fn new(params: &[ClapParamRow]) -> Self {
         let meta = params.iter().enumerate().map(|(row, &(id, mut meta, _))| {
             meta.fold.row = row;
             (id, meta)
@@ -133,8 +157,25 @@ impl ClapParamFeed {
             per_note_on: false,
             gestures: GestureHold::default(),
             // 変調を畳んで渡した値が、そのまま `get_value` の答えになる。
-            board: Arc::new(ParamBoard::new(params.iter().map(same), true)),
+            board: Arc::new(ParamBoard::new(params.iter().map(tolerance), true)),
         }
+    }
+
+    /// 表を `params` に合わせる。範囲と変調の受け方が同じ param は、基準値と変調を引き継ぐ (`process()` の来ない間に呼ぶ)。
+    pub fn refit(&mut self, params: &[ClapParamRow]) {
+        let old = std::mem::take(&mut self.meta);
+        let units = |m: &ClapParamMeta| (m.min.to_bits(), m.max.to_bits(), m.modulatable);
+        let mut kept = HashSet::new();
+        for (row, &(id, mut meta, _)) in params.iter().enumerate() {
+            if let Some(m) = old.get(&id).filter(|m| units(m) == units(&meta)) {
+                kept.insert(id);
+                meta = ClapParamMeta { per_note: meta.per_note, readonly: meta.readonly, ..*m };
+            }
+            meta.fold.row = row;
+            self.meta.insert(id, meta);
+        }
+        self.ledger.retain(|id| kept.contains(&id));
+        self.board = Arc::new(self.board.refitted(params.iter().map(tolerance), |id| kept.contains(&id)));
     }
 
     /// `ParamEventKind::Mod` 1 件を CLAP の event に変換して積む。 modulatable param には

@@ -32,6 +32,18 @@ impl ControllerFeed {
         Self { index, slots, pending: AtomicBool::new(false) }
     }
 
+    /// 新しい並びの枠。まだ返していない値は引き継ぐ (`process()` の来ない間に作る)。
+    pub fn refitted(&self, ids: impl Iterator<Item = u32>) -> Self {
+        let next = Self::new(ids);
+        for (id, slot) in &self.slots {
+            let bits = slot.load(Ordering::Relaxed);
+            if bits != NONE {
+                next.set(*id, f64::from_bits(bits));
+            }
+        }
+        next
+    }
+
     /// RT 安全。知らない param と有限でない値は捨てる。
     pub fn set(&self, id: u32, value: f64) {
         if let Some(&i) = self.index.get(&id)

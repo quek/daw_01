@@ -42,6 +42,9 @@ mod out_notes;
 mod plugin_env;
 mod param_board;
 mod param_fold;
+mod param_rescan;
+#[cfg(test)]
+mod param_rescan_tests;
 mod plugin_instance;
 mod plugin_thread;
 mod process_scaffold;
@@ -166,6 +169,8 @@ struct InstanceRecord {
     waiting: Option<unprocessed_edits::Waiting>,
     /// param を聞き直すよう知らされた。
     rescan: Option<Rescan>,
+    /// 一覧の param が、変調を畳む表と食い違った。
+    refit_params: bool,
 }
 
 impl InstanceRecord {
@@ -485,44 +490,6 @@ impl PluginHost {
         tracing::error!(error = ?e, ?device, "plugin を初期化し直せない。外したままにする");
         self.emit(PluginEvent::PluginLatencyChanged { device, samples: 0, from_song: false });
         self.emit(PluginEvent::SlotPluginLost { device, reason: format!("初期化し直しに失敗しました: {e:#}") });
-    }
-
-    /// param の値か一覧が変わったと知らされた。続けて来る知らせは、周回の終わりに 1 回へまとめる ([`Self::run_due_rescans`])。
-    fn note_rescan(&mut self, device: DeviceAddr, what: Rescan) {
-        if let Some(rec) = self.instances.get_mut(&device) {
-            rec.rescan = rec.rescan.max(Some(what));
-        }
-    }
-
-    fn run_due_rescans(&mut self) {
-        let due: Vec<_> = self.instances.iter_mut().filter_map(|(&d, rec)| Some((d, rec.rescan.take()?))).collect();
-        for (device, what) in due {
-            if what == Rescan::List {
-                self.emit_param_list(device);
-            }
-            self.refresh_param_values(device);
-        }
-    }
-
-    /// 全 param の今の値を聞き直し、変調の基準値と daw_gui の控えを合わせる (読み込み・初期化し直し・知らせの後)。
-    fn refresh_param_values(&self, device: DeviceAddr) {
-        let Some(rec) = self.instances.get(&device) else { return };
-        let values = rec.plugin.ask_param_values();
-        if !values.is_empty() {
-            self.emit(PluginEvent::PluginParamValues { device, values });
-        }
-    }
-
-    /// param 一覧を (再) 送信する (activate 直後 / CLAP params.rescan)。
-    fn emit_param_list(&mut self, device: DeviceAddr) {
-        let Some(rec) = self.instances.get_mut(&device) else {
-            return;
-        };
-        let params = rec.plugin.enumerate_params();
-        if !params.is_empty() {
-            tracing::info!(?device, count = params.len(), "plugin enumerated params");
-        }
-        self.emit(PluginEvent::PluginParamList { device, params });
     }
 
     // ----------------------------------------------------------------
@@ -947,7 +914,11 @@ impl PluginHost {
         let aux_input_count = plugin.aux_input_port_count().min(u8::MAX as usize) as u8;
         let ports = plugin.port_config();
         let (latency_samples, from_song, tail) = (plugin.query_latency(), plugin.plays_from_song(), plugin.query_tail());
+        // 設定を読み込んで param が増えていれば、表もそれに合わせる (まだ worker に渡していない)。
         let params = plugin.enumerate_params();
+        if !plugin.param_table_fits(&params) {
+            plugin.refit_param_table(&params);
+        }
         // 埋め込み GUI の有無はここで聞かない (VST3 では `createView` = エディタ実体の
         // 生成で、1 本あたり +130 MiB / +860 ms)。plugin DB が SSoT。
         let query_ms = t_query.elapsed().as_millis();
@@ -978,6 +949,7 @@ impl PluginHost {
             carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
             waiting: None,
             rescan: None,
+            refit_params: false,
         };
         let entry = rec.registry_entry(device);
         if rebuild {
