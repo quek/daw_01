@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use daw_gui::app::AppData;
 use daw_gui::event_launcher::{LauncherPane, LauncherRow};
 use daw_gui::state::{LauncherFocus, RenameSurface, RenameTarget};
-use daw_gui::view::mixer_launcher::{BUTTON_ROW_H, CELL_H, DEFAULT_ROWS};
+use daw_gui::view::mixer_launcher::{self, BAND_H, BUTTON_ROW_H, CELL_H, DEFAULT_ROWS};
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{ClipboardProvider, FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalSize};
@@ -155,31 +155,48 @@ fn 空セルの記号は行を止め本体は位置を選ぶ() {
 }
 
 /// 格子の下の段の ■ は、アレンジが鳴らしている行にも出て、押した瞬間に止める。その右の ▶| はアレンジへ返す。右端は全部。
-/// 段は格子を閉じても同じ所 (ストリップの上) にある。
+/// 格子を閉じると段ごと無くなり、同じ所を押しても止まらない。
 #[test]
 fn 格子の下の段で止めて返せる() {
     let mut g = Grid::open();
-    for open in [true, false] {
-        g.app.cur.view.look.mixer_launcher_open = open;
-        g.frame(PointerFrame::default());
-        assert_eq!(g.playback(1), RowPlayback::Arranger);
-        let (x, y) = (g.origin.0 + 80.0 + 4.0, g.buttons_y());
-        g.press((x + 20.0, y), Modifiers::default());
-        assert_eq!(g.playback(1), RowPlayback::LauncherStopped);
-        g.release((x + 20.0, y));
-        assert_eq!(g.sent(), [(2, false)], "1 回の押しで 1 度だけ");
-        g.press((x + 60.0, y), Modifiers::default());
-        assert_eq!(g.playback(1), RowPlayback::Arranger, "返す");
-        g.release((x + 60.0, y));
+    assert_eq!(g.playback(1), RowPlayback::Arranger);
+    let (x, y) = (g.origin.0 + 80.0 + 4.0, g.buttons_y());
+    g.press((x + 20.0, y), Modifiers::default());
+    assert_eq!(g.playback(1), RowPlayback::LauncherStopped);
+    g.release((x + 20.0, y));
+    assert_eq!(g.sent(), [(2, false)], "1 回の押しで 1 度だけ");
+    g.press((x + 60.0, y), Modifiers::default());
+    assert_eq!(g.playback(1), RowPlayback::Arranger, "返す");
+    g.release((x + 60.0, y));
 
-        g.press((g.scene_x + 20.0, y), ALT);
-        assert_eq!(g.sent(), [(0, true)]);
-        g.release((g.scene_x + 20.0, y));
-        assert!((0..4).all(|t| g.playback(t) == RowPlayback::LauncherStopped));
-        g.press((g.scene_x + 60.0, y), Modifiers::default());
-        g.release((g.scene_x + 60.0, y));
-        assert!((0..4).all(|t| g.playback(t) == RowPlayback::Arranger), "全部を返す");
+    g.press((g.scene_x + 20.0, y), ALT);
+    assert_eq!(g.sent(), [(0, true)]);
+    g.release((g.scene_x + 20.0, y));
+    assert!((0..4).all(|t| g.playback(t) == RowPlayback::LauncherStopped));
+    g.press((g.scene_x + 60.0, y), Modifiers::default());
+    g.release((g.scene_x + 60.0, y));
+    assert!((0..4).all(|t| g.playback(t) == RowPlayback::Arranger), "全部を返す");
+
+    // 閉じる。ストリップは動かず、その上には開閉の帯だけが残る。段の高さのどこを押しても止まらない。
+    let strips = strip_tops(&g.frame(PointerFrame::default()));
+    g.app.cur.view.look.mixer_launcher_open = false;
+    let closed = strip_tops(&g.frame(PointerFrame::default()));
+    assert_eq!(closed[..4], strips[..4], "ストリップの位置");
+    assert_eq!(mixer_launcher::head_height(&g.app), BAND_H);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    for y in (0..(strips[0].1 as u32)).step_by(4) {
+        for x in [x + 20.0, g.scene_x + 20.0] {
+            #[allow(clippy::cast_precision_loss)]
+            let pos = (x, y as f32);
+            g.press(pos, Modifiers::default());
+            g.release(pos);
+            if g.app.cur.view.look.mixer_launcher_open {
+                assert!(pos.1 > strips[0].1 - BAND_H, "開くのは帯だけ: {pos:?}");
+                g.app.cur.view.look.mixer_launcher_open = false;
+            }
+        }
     }
+    assert_eq!(g.sent(), []);
 }
 
 /// グループの列はまとめセル: ▶ は子を一斉に撃ち (押している間は握る)、空の列なら子を止める。グループに残っている自分の

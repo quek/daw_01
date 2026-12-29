@@ -180,7 +180,7 @@ pub(crate) fn style_send_prepost(theme: &Theme) -> ToggleButtonStyle {
 pub fn extra_head_height(app: &AppData) -> f32 {
     // 常設の帯の分は段の高さの記憶に入っている。
     use crate::view::mixer_launcher as ml;
-    extra_head_height_without_launcher(app) + ml::grid_height(app) + ml::BUTTON_ROW_H
+    extra_head_height_without_launcher(app) + ml::fold_height(app)
 }
 
 /// [`extra_head_height`] のうち、ストリップ自身が積むもの (EQ / Comp の帯と Sends 帯。Mixer の格子を除く)。

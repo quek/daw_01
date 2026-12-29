@@ -5,7 +5,8 @@
 //! ```text
 //! | ▶ セル | ▶ レーン | ▶ セル | … | ▶ レーン | ▶ シーン |   ← 格子 (開いているときだけ。多いシーンは格子の中で縦スクロール)
 //! |═══════════════════════════════════════════════|   ← 境目 (ドラッグで格子とフェーダーの高さを分け合う)
-//! | 鳴っている名前 ■ | … |        | …  |     | ■ 全停止 |   ← 常設の帯 (クリックで格子の開閉、全トラック一括)
+//! | ■ ▶| | ■ ▶| | ■ ▶| | … | ■ ▶| | 全部の ■ ▶| |   ← ボタンの段 (止める / アレンジへ返す。格子と一緒に開閉する)
+//! | 鳴っている名前 | … |        | …  |     |        |   ← 常設の帯 (クリックで格子とボタンの段の開閉)
 //! | strip | (空き) | strip | …    | (空き)              (ここから下が既存のストリップ)
 //! ```
 //!
@@ -13,8 +14,8 @@
 //!   しない) は `view::mixer_columns` の 1 本 (r.md #164)。セルのビューはランチャー帯と同じ組み立て
 //!   (`launcher::build::track_cell_view` / `lane_cell_view`)。
 //!
-//! - 開閉は EQ / Comp の帯と同じ規則 (`docs/plan_channel_strip.md` §4): 開いた格子の高さぶん Mixer の段を上へ
-//!   伸ばす (`view::right_column` が [`grid_height`] を足す)。フェーダーの位置と長さは開閉で変わらない。
+//! - 開閉は EQ / Comp の帯と同じ規則 (`docs/plan_channel_strip.md` §4): 開いた格子とボタンの段の高さぶん Mixer の段を
+//!   上へ伸ばす (`view::right_column` が [`fold_height`] を足す)。閉じると常設の帯だけが残る。フェーダーの位置と長さは開閉で変わらない。
 //! - 境目のドラッグは **Mixer の段の上端を動かさず**、格子とフェーダーで高さを分け合う: 格子が伸びたぶんだけ
 //!   Mixer の段の高さの記憶 (`PanelLayout::mixer_frac`) を縮めて、上へ足す量の増加を打ち消す。
 //! - 操作はランチャー帯と同じ `LauncherEvent` を出す (同じセル / 同じ選択 / 同じ編集面)。
@@ -45,7 +46,7 @@ pub const CELL_H: f32 = 20.0;
 pub const BAND_H: f32 = 20.0;
 /// 右端のシーンの列の幅 (px、ストリップ 1 本と同じ)。
 pub const SCENE_COL_W: f32 = 80.0;
-/// 格子の下の、止める ■ と返す ▶| の段の高さ (px)。格子を閉じても出る。
+/// 格子の下の、止める ■ と返す ▶| の段の、開いているときの高さ (px)。いまの高さは [`buttons_height`]。
 pub const BUTTON_ROW_H: f32 = 20.0;
 /// 2 つのボタンの間 (px)。
 const BUTTON_GAP: f32 = 2.0;
@@ -59,7 +60,7 @@ const MIN_STRIP_ROOM: f32 = 220.0;
 /// 受け持ち枠の線の太さ (px)。
 const RING_W: f32 = 2.0;
 
-/// 開いている格子の高さ (閉じていれば 0)。Mixer の段を上へ伸ばす量 (`view::right_column` が使う)。
+/// 開いている格子の高さ (閉じていれば 0)。
 #[must_use]
 pub fn grid_height(app: &AppData) -> f32 {
     if app.cur.view.look.mixer_launcher_open {
@@ -71,10 +72,22 @@ pub fn grid_height(app: &AppData) -> f32 {
     }
 }
 
+/// ボタンの段の高さ (格子を閉じていれば 0 — 段ごと無くなり、押せる所も残らない)。
+#[must_use]
+pub fn buttons_height(app: &AppData) -> f32 {
+    if app.cur.view.look.mixer_launcher_open { BUTTON_ROW_H } else { 0.0 }
+}
+
+/// 格子と一緒に開閉する高さ (格子 + ボタンの段)。Mixer の段を上へ伸ばす量 (`mixer_strips::extra_head_height`)。
+#[must_use]
+pub fn fold_height(app: &AppData) -> f32 {
+    grid_height(app) + buttons_height(app)
+}
+
 /// ストリップの上に積む高さ (格子 + ボタンの段 + 常設の帯)。
 #[must_use]
 pub fn head_height(app: &AppData) -> f32 {
-    grid_height(app) + BUTTON_ROW_H + BAND_H
+    fold_height(app) + BAND_H
 }
 
 /// 1 フレーム分の見え方。
@@ -343,11 +356,14 @@ pub fn draw_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col
             draw_cell(app, ui, view, (row, cv), scene_id, i, Rect { x, y, w, h: CELL_H }, clip);
         }
     }
-    draw_row_buttons(ui, view, cv, row, Rect { x, y: top + grid_h, w, h: BUTTON_ROW_H }, clip);
-    draw_band(app, ui, view, cv, row, Rect { x, y: top + grid_h + BUTTON_ROW_H, w, h: BAND_H }, clip);
+    let buttons_h = buttons_height(app);
+    if buttons_h > 0.0 {
+        draw_row_buttons(ui, view, cv, row, Rect { x, y: top + grid_h, w, h: buttons_h }, clip);
+    }
+    draw_band(app, ui, view, cv, row, Rect { x, y: top + fold_height(app), w, h: BAND_H }, clip);
     if cv.disabled {
         // ストリップと同じ暗幕と斜線 (操作はそのまま効く)。
-        crate::view::mixer_strips::push_disabled_shade(app, ui, Rect { x, y: top, w, h: grid_h + BUTTON_ROW_H + BAND_H });
+        crate::view::mixer_strips::push_disabled_shade(app, ui, Rect { x, y: top, w, h: head_height(app) });
     }
 }
 
@@ -614,8 +630,8 @@ pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>
     send(ui, LauncherEvent::MoveCells { moves, mode });
 }
 
-/// ボタンの段の 1 列分: ■ (行を止める) と ▶| (アレンジへ返す) を半分ずつ。段はシーンと一緒にスクロールせず、格子を
-/// 閉じても出る。ランチャーが握れない行には出さない。■ はアレンジの行でも効く (止めればアレンジのクリップが黙る)。
+/// ボタンの段の 1 列分: ■ (行を止める) と ▶| (アレンジへ返す) を半分ずつ。段はシーンと一緒にスクロールせず、格子と
+/// 一緒に開閉する。ランチャーが握れない行には出さない。■ はアレンジの行でも効く (止めればアレンジのクリップが黙る)。
 fn draw_row_buttons(ui: &mut Ui<'_, AppData>, view: &View<'_>, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
     if !col.launchable {
         return;
@@ -674,7 +690,7 @@ fn draw_button_pair(
     }
 }
 
-/// 常設の帯 1 本: いま鳴っているクリップの名前と進み。クリックで格子の開閉。
+/// 常設の帯 1 本: いま鳴っているクリップの名前と進み。クリックで格子とボタンの段の開閉。
 fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
     let p = &app.theme.core;
     let r = Rect { x: slot.x, y: slot.y + 1.0, w: slot.w, h: slot.h - 2.0 };
@@ -766,7 +782,7 @@ pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column
         return;
     }
     let boundary = d.handle_origin.1 + HANDLE_H * 0.5;
-    let room = (pane.h - BUTTON_ROW_H - BAND_H - MIN_STRIP_ROOM - crate::view::mixer_strips::extra_head_height_without_launcher(app)).max(CELL_H);
+    let room = (pane.h - buttons_height(app) - BAND_H - MIN_STRIP_ROOM - crate::view::mixer_strips::extra_head_height_without_launcher(app)).max(CELL_H);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let max_rows = ((room / CELL_H).floor() as u32).clamp(1, MAX_ROWS);
     let now = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS);

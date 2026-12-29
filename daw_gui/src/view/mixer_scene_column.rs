@@ -8,7 +8,7 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::AppData;
 use crate::event_launcher::LauncherEvent;
 use crate::state::RenameSurface;
-use crate::view::mixer_launcher::{self as ml, BUTTON_ROW_H, CELL_H, View};
+use crate::view::mixer_launcher::{self as ml, CELL_H, View};
 use crate::widgets::arrangement::launcher::LauncherSceneView;
 use crate::widgets::arrangement::launcher::cell_face::INLINE_NAME_FONT;
 use crate::widgets::arrangement::launcher::scene_head::{self, SceneDragSession};
@@ -18,7 +18,7 @@ fn drag_wid() -> WidgetId {
     WidgetId::ROOT.child(b"mixer_scene_drag")
 }
 
-/// `rect` = 列 (格子 + ボタンの段 + 帯の高さ)、`pane` = Mixer の面。
+/// `rect` = 列 (`ml::head_height` の高さ)、`pane` = Mixer の面。
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, rect: Rect, pane: Rect) {
     let grid = Rect { h: ml::grid_height(app), ..rect };
     fill(ui, rect, app.theme.core.panel);
@@ -28,8 +28,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, rect: Rect
             head(app, ui, view, i, grid);
         }
         drag(ui, view, grid, pane);
+        ml::draw_all_buttons(ui, view, Rect { y: rect.y + grid.h, h: ml::buttons_height(app), ..rect });
     }
-    ml::draw_all_buttons(ui, view, Rect { y: rect.y + grid.h, h: BUTTON_ROW_H, ..rect });
 }
 
 fn fill(ui: &mut Ui<'_, AppData>, rect: Rect, fill: Color) {
