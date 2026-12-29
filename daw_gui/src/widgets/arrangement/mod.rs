@@ -641,6 +641,17 @@ pub enum ArrangementRowKey {
     Lane(common::model::AutomationLaneKey),
 }
 
+impl ArrangementRowKey {
+    /// 範囲選択でのこの行。
+    #[must_use]
+    pub fn lane_ref(self) -> common::model::LaneRef {
+        match self {
+            Self::Track(id) => common::model::LaneRef::Track(id),
+            Self::Lane(key) => common::model::LaneRef::Automation(key),
+        }
+    }
+}
+
 /// r.md #63: widget がこのフレームにレイアウトした行 1 つ。
 ///
 /// `content_top` は **content 空間** (= `ui_prefs.arrange_track_top` と同じ原点、

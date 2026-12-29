@@ -204,27 +204,22 @@ pub(super) fn commit_releases(
             // 掛かっていないとき (= 導出が空) にその範囲がハイライトされたまま
             // 消せない。
             let had_range = f.time_selection.is_some();
-            // r.md #35: clip click を全選択面共通の `SelectModifier` に統一
-            // (`docs/plan_selection_modifiers.md` §3)。 無修飾 = Single / Ctrl = Toggle /
-            // Shift = RangeFromAnchor (= 可視 track 行 × 時間の長方形ブロック)。
-            // 旧実装の Shift = Union は **到達不能な dead code** だった (press 側 gate が
-            // Shift を marquee (#75) に渡し、 その marquee は 0 サイズ矩形で何も拾わなかった)。
             // modifier は session の careful-update 値 (release frame の生読みは
             // ModifiersChanged 先行 race で Single に化ける)。
             //
-            // アンカーは `SelectionState.clip_anchor` が所有する (SSoT)。 widget へ引数で
+            // 起点は `SelectionState::range_anchor` が所有する (SSoT)。 widget へ引数で
             // 流さず **Edit closure 内で apply 時に読む**、 = 同 frame の他 Edit と順序が付き、
             // 「選択集合の末尾」 のような派生値に依存しない。
             let hit = clip_hit(visible_tracks, press_tops, view, lanes, cx, cy, style.resize_handle_px);
             if let Some((hit_key, _)) = hit {
-                // 選択の SSoT は時間範囲 1 本なので、修飾キーの意味は 2 つだけ:
-                // 無修飾 = そのクリップの占有区間へ張り直す / Ctrl・Shift = 外接まで広げる。
-                // Live 実機と同じく、離れた 2 クリップを拾うと**間のクリップも入る**
-                // (`docs/plan_range_selection.md` §3)。
-                let additive = click_ctrl || click_shift;
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SelectClip { target: hit_key, additive });
-                }));
+                // 無修飾 = そのクリップの占有区間へ張り直す / Ctrl = 外接まで広げる (離れた 2 クリップを拾うと、間の
+                // クリップも入る) / Shift = 起点からそこまでの長方形 (`docs/plan_range_selection.md` §3)。
+                let event = if click_shift {
+                    AppEvent::SelectRangeTo(crate::state::RangeEnd::Clip(hit_key))
+                } else {
+                    AppEvent::SelectClip { target: hit_key, additive: click_ctrl }
+                };
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
                 response.selection_changed = true;
             } else if had_range {
                 // 空きレーンの短 click → 選択クリア。
@@ -268,10 +263,7 @@ pub(super) fn commit_releases(
                 if top + row.height <= y0 || top >= y1 {
                     continue;
                 }
-                lane_refs.push(match row.key {
-                    ArrangementRowKey::Track(id) => common::model::LaneRef::Track(id),
-                    ArrangementRowKey::Lane(key) => common::model::LaneRef::Automation(key),
-                });
+                lane_refs.push(row.key.lane_ref());
             }
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::SetTimeSelection {

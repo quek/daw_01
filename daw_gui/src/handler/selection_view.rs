@@ -943,6 +943,7 @@ impl AppData {
             return;
         };
         let (start, end) = clip.song_window();
+        self.cur.selection.range_anchor = Some(RangeEnd::Clip(target));
         // ピアノロールを触っていて、クリップの範囲を持っていない: いまの相手のクリップに足す。
         if additive && !self.cur.selection.opened.clips.is_empty() {
             let mut targets = self.selected_clip_refs();

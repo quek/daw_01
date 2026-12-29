@@ -952,6 +952,7 @@ impl AppData {
             AppEvent::SelectClip { target, additive } => {
                 self.select_clip(target, additive);
             }
+            AppEvent::SelectRangeTo(to) => self.select_range_to(to),
             AppEvent::SetClipSelection(targets) => {
                 self.set_clip_selection(targets);
             }
@@ -997,9 +998,11 @@ impl AppData {
                 self.select_note(note, additive);
             }
             AppEvent::PressFaintNote { note, additive } => {
-                let target = self.pianoroll_target_clip();
+                // 押しただけでは起点を動かさない (離したときの Shift が使う)。
+                let (target, anchor) = (self.pianoroll_target_clip(), self.live_range_anchor());
                 self.select_note(note, additive);
                 self.cur.peph.pianoroll_focus_clip = target;
+                self.cur.selection.range_anchor = anchor;
             }
             AppEvent::ClearNoteSelection => self.clear_note_selection(),
             AppEvent::DrawNote { key, at, len, pitch, alt } => self.draw_note(key, at, len, pitch, alt),
@@ -1579,6 +1582,9 @@ impl AppData {
             }
             AppEvent::SelectAudioEditorEvent(idx) => {
                 self.set_audio_event_selection(&idx.into_iter().collect::<Vec<usize>>());
+                if let Some(idx) = idx {
+                    self.anchor_audio_event(idx);
+                }
                 if !self.selected_audio_event_indices().is_empty() {
                     self.cur.selection.last_edit_select = Some(EditSurface::AudioEvents);
                 }

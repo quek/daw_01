@@ -1910,3 +1910,45 @@ fn ステップ入力のスイッチと次に書く所の印() {
     let scene = frame(&mut app, PointerFrame::default());
     assert_eq!(mark(&app, &scene), None, "再生中");
 }
+
+fn click_with(host: &mut UiHost<AppData>, app: &mut AppData, (beat, pitch): (f64, u8), m: Modifiers) {
+    drive_pointer(host, app, press(beat_x(beat), pitch_y(pitch), m));
+    drive_pointer(host, app, release(beat_x(beat), pitch_y(pitch), m));
+}
+
+/// Shift+クリックは、起点のノートと押したノートを対角にした長方形を選ぶ。間の音程のノートも入り、近い方を押すと縮む。
+/// Ctrl+クリックは起点も動かす。
+#[test]
+fn ノートの_shift_クリックは起点からの長方形() {
+    let (mut app, _a, _p) = build_app();
+    let notes = [(60, 1.0), (62, 2.0), (64, 3.0), (72, 3.0), (67, 6.0)];
+    setup_clip(&mut app, 1, 10, notes.map(|(pitch, start)| mk_note(pitch, start, 0.8, 100)).to_vec());
+    let mut host = UiHost::<AppData>::no_redraw();
+    let shift = modifiers(false, true, false);
+    let mut pick = |app: &mut AppData, note: usize, m| {
+        let (pitch, start) = notes[note - 1];
+        click_with(&mut host, app, (start + 0.4, pitch), m);
+        app.selected_note_ids().iter().map(|n| n.note).collect::<Vec<_>>()
+    };
+    assert_eq!(pick(&mut app, 1, no_mods()), [1]);
+    assert_eq!(pick(&mut app, 5, shift), [1, 2, 3, 5], "間の音程は入り、上の 72 は入らない");
+    assert_eq!(pick(&mut app, 3, shift), [1, 2, 3], "近い方を押すと縮む");
+    assert_eq!(pick(&mut app, 2, shift), [1, 2]);
+    assert_eq!(pick(&mut app, 3, no_mods()), [3]);
+    assert_eq!(pick(&mut app, 5, modifiers(true, false, false)), [3, 5], "Ctrl は間の音程を入れない");
+    assert_eq!(pick(&mut app, 4, shift), [4, 5], "起点は Ctrl で押した物");
+    app.handle_event(AppEvent::SetNoteSelection(Vec::new()));
+    assert_eq!(pick(&mut app, 1, shift), [1], "選択を外した後は、素のクリックと同じ");
+}
+
+/// 開いていないクリップの薄いノートを Shift+クリックしても、起点から選ぶ。
+#[test]
+fn 薄いノートの_shift_クリックも起点から選ぶ() {
+    let left = vec![mk_note(64, 1.0, 1.0, 100), mk_note(62, 2.0, 1.0, 100)];
+    let mut app = app_with_a_closed_neighbour(left, vec![mk_note(60, 1.0, 1.0, 100), mk_note(72, 1.0, 1.0, 100)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    click_with(&mut host, &mut app, (5.5, 60), no_mods());
+    click_with(&mut host, &mut app, (1.5, 64), modifiers(false, true, false));
+    let got: std::collections::BTreeSet<_> = app.selected_note_ids().iter().map(|n| (n.clip.clip_id, n.note)).collect();
+    assert_eq!(got.into_iter().collect::<Vec<_>>(), [(20, 1), (21, 1), (21, 2)]);
+}

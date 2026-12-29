@@ -613,10 +613,7 @@ impl AppData {
             return;
         };
         let index_of = |row: &crate::widgets::arrangement::ArrangementRow| -> Option<usize> {
-            let lane = match row.key {
-                crate::widgets::arrangement::ArrangementRowKey::Track(id) => LaneRef::Track(id),
-                crate::widgets::arrangement::ArrangementRowKey::Lane(k) => LaneRef::Automation(k),
-            };
+            let lane = row.key.lane_ref();
             sel.lanes.iter().position(|l| *l == lane)
         };
         let included: Vec<usize> = rows
@@ -632,10 +629,7 @@ impl AppData {
         let Some(next) = next.filter(|i| *i < rows.len()) else {
             return;
         };
-        let lane = match rows[next].key {
-            crate::widgets::arrangement::ArrangementRowKey::Track(id) => LaneRef::Track(id),
-            crate::widgets::arrangement::ArrangementRowKey::Lane(k) => LaneRef::Automation(k),
-        };
+        let lane = rows[next].key.lane_ref();
         if !sel.lanes.contains(&lane) {
             sel.lanes.push(lane);
         }

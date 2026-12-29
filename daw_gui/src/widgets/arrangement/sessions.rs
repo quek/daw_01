@@ -361,10 +361,7 @@ pub(super) fn overlays(
             if top + row.height <= y0 || top >= y1 {
                 continue;
             }
-            lanes.push(match row.key {
-                ArrangementRowKey::Track(id) => common::model::LaneRef::Track(id),
-                ArrangementRowKey::Lane(key) => common::model::LaneRef::Automation(key),
-            });
+            lanes.push(row.key.lane_ref());
         }
         common::model::TimeSelection {
             start_beat: a.min(b).max(0.0),

@@ -221,17 +221,14 @@ impl AppData {
         pitch_lo: u8,
         pitch_hi: u8,
     ) {
-        let (lo, hi) = if pitch_lo <= pitch_hi { (pitch_lo, pitch_hi) } else { (pitch_hi, pitch_lo) };
-        let shown = self.shown_pianoroll_clips();
-        let rows = shown.iter().flat_map(|&clip| (lo..=hi).map(move |pitch| (clip, pitch)));
-        let lanes = key_track_lanes(self.cur.song_doc.song(), rows);
+        let lanes = self.key_rows_between(pitch_lo, pitch_hi);
         // 幅ゼロのドラッグ (= ただのクリック) はノート選択の解除。
         self.set_note_range(TimeSelection::new(start_beat, end_beat, lanes));
     }
 
     /// 1 つのノートをクリックで選ぶ (`docs/plan_range_selection.md` §1)。
     ///
-    /// `additive` (Ctrl・Shift+クリック) ならその鍵盤行を範囲に足し、時間を外接まで広げる
+    /// `additive` (Ctrl+クリック) ならその鍵盤行を範囲に足し、時間を外接まで広げる
     /// (アレンジャーの Ctrl+クリックと同じ規則)。 そうでなければそのノートだけ。描く・貼る先もそのクリップになる。
     pub(crate) fn select_note(&mut self, key: NoteKey, additive: bool) {
         let song = self.cur.song_doc.song();
@@ -242,6 +239,7 @@ impl AppData {
         // 広げる前に見る (広げた範囲に、もう選んでいない隠れたノートが入ることがある)。
         let mut hidden: Vec<NoteKey> = self.selected_notes().filter(NoteRef::is_hidden).map(|n| n.key).collect();
         self.cur.peph.pianoroll_focus_clip = Some(key.clip);
+        self.cur.selection.range_anchor = Some(RangeEnd::Note(key));
         if additive && let Some(sel) = self.cur.selection.time.as_mut().filter(|sel| is_note_range(sel)) {
             sel.extend(next.start_beat, next.end_beat, next.lanes);
             self.open_selected_note_clips();

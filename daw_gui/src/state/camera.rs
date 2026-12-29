@@ -295,12 +295,13 @@ impl ScreenState {
             && self.pianoroll_focus_clip == cur.peph.pianoroll_focus_clip
     }
 
-    /// 選択が `now` と同じに見えるか。最後に触った面 (`last_edit_select`、キーの宛先) は見た目でないので比べない。
+    /// 選択が `now` と同じに見えるか。最後に触った面 (キーの宛先) と、Shift+クリックの起点は、見た目でないので比べない。
     fn shows_selection_of(&self, now: &SelectionState) -> bool {
-        let last_edit_select = now.last_edit_select;
+        let hidden = |s: &SelectionState| (s.last_edit_select, s.range_anchor);
+        let (last_edit_select, range_anchor) = hidden(now);
         self.selection == *now
-            || (self.selection.last_edit_select != last_edit_select
-                && SelectionState { last_edit_select, ..self.selection.clone() } == *now)
+            || (hidden(&self.selection) != hidden(now)
+                && SelectionState { last_edit_select, range_anchor, ..self.selection.clone() } == *now)
     }
 
     /// 画面へ書き戻す。[`Self::capture`] と対 (分解しているので、片方に足し忘れるとコンパイルで分かる)。

@@ -1217,11 +1217,7 @@ pub(super) fn draw_time_range_overlay<M: ?Sized + 'static>(
         return;
     }
     for row in rows {
-        let covered = match row.key {
-            ArrangementRowKey::Track(id) => sel.has_lane(common::model::LaneRef::Track(id)),
-            ArrangementRowKey::Lane(key) => sel.has_lane(common::model::LaneRef::Automation(key)),
-        };
-        if !covered {
+        if !sel.has_lane(row.key.lane_ref()) {
             continue;
         }
         let top = lanes.y - view.track_top + row.content_top;
