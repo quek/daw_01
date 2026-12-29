@@ -455,6 +455,20 @@ impl AppData {
         self.cur.recording.cell_takes.at(self.cur.song_doc.song(), track, scene_index).map(|t| self.view_of_take(t))
     }
 
+    /// 行の状態が届いた: 録っている行の予約から、終わる拍を控える (engine が決めた拍。GUI では求め直さない)。
+    pub(crate) fn note_cell_take_ends(&mut self) {
+        let rows = &self.cur.launcher.running;
+        for take in self.cur.recording.cell_takes.active_mut() {
+            let key = u64::from(take.clip.track_id) << 32;
+            let recording = |r: &&(u64, common::audio_bridge::LauncherRowSnapshot)| {
+                r.0 == key && r.1.state == common::audio_bridge::LAUNCHER_STATE_RECORDING && r.1.playing_clip_id == take.clip.clip_id
+            };
+            if let Some((_, row)) = rows.iter().find(recording) {
+                take.ends_at = (row.queued_clip_id != 0).then_some(row.queued_at_beat - row.launch_beat);
+            }
+        }
+    }
+
     pub(crate) fn view_of_take(&self, take: &CellTake) -> CellTakeView {
         use common::audio_bridge::LAUNCHER_STATE_RECORDING;
         let clip_id = take.clip.clip_id;
@@ -469,15 +483,10 @@ impl AppData {
             Some(CellTakeEnd::Looped { length_beats } | CellTakeEnd::Closed { length_beats }) => length_beats,
             _ => take.beat_at(common::mono_time::now_ns(), self.take_bpm()).unwrap_or(0.0),
         };
-        // 終わったという知らせは、区切りが聞こえてから少し遅れて届く。終わりが決まっている間は、印の届いた小節より先へ数えない (絵が
-        // 縮んでから普通のセルに替わる)。
-        let ending = take.finishing || row.is_none_or(|r| r.queued_clip_id != 0);
-        let mut bars = bars_up_to(beat, self.take_bar());
-        if ending {
-            bars = bars.min(bars_up_to(take.last_mark_beat(), self.take_bar()));
-        }
+        // 終わったという知らせは、区切りが聞こえてから少し遅れて届く。その間に終わりより先へ数えると、絵が縮んでから普通のセルに替わる。
+        let beat = take.ends_at.map_or(beat, |end| beat.min(end));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let bars = bars as u32;
+        let bars = bars_up_to(beat, self.take_bar()) as u32;
         CellTakeView { take: take.id, phase: if ends { TakePhase::Finishing } else { TakePhase::Recording }, bars: Some(bars) }
     }
 

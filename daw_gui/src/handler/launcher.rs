@@ -768,6 +768,7 @@ impl AppData {
         rows: Vec<(u64, common::audio_bridge::LauncherRowSnapshot)>,
     ) {
         self.cur.launcher.running = rows;
+        self.note_cell_take_ends();
     }
 
     /// クリップ編集面が出すプレイヘッド拍 (ピアノロールの軸へは [`Self::pianoroll_playhead_beat`])。

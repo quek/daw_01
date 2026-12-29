@@ -215,29 +215,35 @@ fn a_press_on_an_empty_armed_slot_records_until_pressed_again() {
     assert!(b.app.cur.recording.cell_takes.iter().next().is_none());
 }
 
-/// 終わりの区切りを過ぎても、終わりの知らせが届くまで小節数は増えない。録り続けている間は増える。
+/// 小節の頭を過ぎてから録り終えを押しても小節数は戻らず、終わりの区切りを過ぎても、終わりの知らせが届くまで増えない。
 #[test]
 fn the_bar_count_stays_at_the_end_until_the_cell_is_placed() {
+    use common::audio_bridge::{LAUNCHER_STATE_PLAYING, LAUNCHER_STATE_RECORDING, LauncherRowSnapshot};
     let mut b = bench(1);
     b.play();
     b.press(1, 0);
-    let id = b.take();
-    // 4 拍目の印から 1/10 拍過ぎた。
-    let end = common::mono_time::now_ns() - BEAT / 10;
-    let marks = (0..=4).map(|i| CellTakeMark { beat: i as f64, frame: i * 24_000, heard_ns: end - (4 - i) * BEAT }).collect();
-    let progress = Box::new(CellTakeProgress { take_id: id, from: 0, marks, peaks: vec![] });
-    b.app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project: b.app.pk(), progress }));
-    b.app.cur.launcher.running = vec![(1 << 32, common::audio_bridge::LauncherRowSnapshot {
-        state: common::audio_bridge::LAUNCHER_STATE_RECORDING,
-        playing_clip_id: b.app.cur.recording.cell_takes.get(id).unwrap().clip.clip_id,
-        queued_clip_id: 0,
-        queued_at_beat: 0.0,
-        progress: 0.0,
-        launch_beat: 0.0,
-    })];
+    let (id, clip) = (b.take(), b.app.cur.recording.cell_takes.iter().last().unwrap().clip.clip_id);
+    // 曲の 16 拍目から録り始め、`beats` 拍と 1/10 が聞こえた。行には `queued` 拍の予約がある。
+    let heard = |b: &mut Bench, beats: u64, state: u32, queued: Option<f64>| {
+        let end = common::mono_time::now_ns() - BEAT / 10;
+        let marks = (0..=beats).map(|i| CellTakeMark { beat: i as f64, frame: i * 24_000, heard_ns: end - (beats - i) * BEAT }).collect();
+        let progress = Box::new(CellTakeProgress { take_id: id, from: 0, marks, peaks: vec![] });
+        b.app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project: b.app.pk(), progress }));
+        let queued_clip_id = if queued.is_some() { clip } else { 0 };
+        let queued_at_beat = queued.unwrap_or(0.0);
+        let row = LauncherRowSnapshot { state, playing_clip_id: clip, queued_clip_id, queued_at_beat, progress: 0.0, launch_beat: 16.0 };
+        b.app.on_launcher_rows_tick(vec![(1 << 32, row)]);
+    };
+    heard(&mut b, 4, LAUNCHER_STATE_RECORDING, None);
     assert_eq!(b.view(1, 0), Some((TakePhase::Recording, Some(2))));
     b.press_later(1, 0);
-    assert_eq!(b.view(1, 0), Some((TakePhase::Finishing, Some(1))));
+    assert_eq!(b.view(1, 0), Some((TakePhase::Finishing, Some(2))), "押した直後");
+    heard(&mut b, 4, LAUNCHER_STATE_RECORDING, Some(24.0));
+    assert_eq!(b.view(1, 0), Some((TakePhase::Finishing, Some(2))), "終わりが決まった");
+    heard(&mut b, 8, LAUNCHER_STATE_RECORDING, Some(24.0));
+    assert_eq!(b.view(1, 0), Some((TakePhase::Finishing, Some(2))), "区切りを過ぎた");
+    heard(&mut b, 8, LAUNCHER_STATE_PLAYING, None);
+    assert_eq!(b.view(1, 0), Some((TakePhase::Finishing, Some(2))), "行はもうループしている");
 }
 
 /// 頭で押さえていた音は頭から、区切りで押さえていた音は終わりまで。頭より前に離した音と、区切りの後の音は入らない。

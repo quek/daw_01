@@ -66,7 +66,9 @@ if (!loopback) save();
 daw.sleepMs(300);
 daw.pressSlot(1, 0);
 check(takes()[0].phase === "Finishing", "終わり待ちにならない: " + daw.cellTakesJson());
-tickUntil(() => takes().length === 0, 8000, "ループに移らない");
+const bars = new Set();
+tickUntil(() => { takes().forEach((t) => bars.add(t.bars)); return takes().length === 0; }, 8000, "ループに移らない");
+check(JSON.stringify([...bars]) === "[1]", "終わりを待つ間に小節数が動く: " + JSON.stringify([...bars]));
 
 const cell = cells()[0];
 const status = JSON.parse(daw.audioRecStateJson()).status;
