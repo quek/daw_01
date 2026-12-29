@@ -57,6 +57,7 @@ use crate::vst3_parts::{Vst3Parts, select_audio_class, set_controller_state};
 use crate::gui_param_edits::{self, GuiParamEdits};
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{MAX_EDITS_PER_BUFFER, ParamFold, Vst3InParamChanges};
+use crate::out_notes::OutNotes;
 use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, component_state, controller_state, restore_controller_state}};
 
 // ====================================================================
@@ -95,7 +96,7 @@ pub struct Vst3AudioHalf {
     /// Scratch buffer for input events fed to the plugin this tick.
     in_event_buffer: Vec<Event>,
     /// Events the plugin emitted during the previous `process()`.
-    collected_out_notes: Vec<TimedNoteEvent>,
+    collected_out_notes: OutNotes,
     /// Reusable host-side COM objects fed to the plugin every `process()`
     /// (no per-buffer heap alloc). These are Rust-owned vtables — their
     /// Drop never calls into the plugin DSO.
@@ -167,7 +168,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
             self.in_event_buffer.push(encode_event(te));
         }
         self.in_event_list.set_events(&self.in_event_buffer);
-        self.collected_out_notes.clear();
+        self.collected_out_notes.begin();
 
         // --- Parameter changes: GUI edits (r.md #4: controller `performEdit`, queued by
         // `Vst3ComponentHandler` on the UI thread) + automation / modulation.
@@ -349,7 +350,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
     }
 
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>) {
-        out.append(&mut self.collected_out_notes);
+        self.collected_out_notes.drain_into(out);
     }
 
     fn set_param_bases(&mut self, values: &[(u32, f64)]) {
@@ -397,6 +398,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
 
     fn set_processing(&mut self, on: bool) {
         self.processing = on;
+        self.collected_out_notes.forget_sounding();
     }
 }
 
@@ -583,7 +585,7 @@ impl Vst3Plugin {
             process_input_bufs: Vec::new(),
             process_output_bufs: Vec::new(),
             in_event_buffer: Vec::with_capacity(256),
-            collected_out_notes: Vec::with_capacity(256),
+            collected_out_notes: OutNotes::new(),
             in_event_list: ComWrapper::new(Vst3InEventList::new()),
             out_event_list: ComWrapper::new(Vst3OutEventList::new()),
             in_param_changes: ComWrapper::new(Vst3InParamChanges::new()),
@@ -1633,35 +1635,4 @@ fn event_type0_zero() -> Event__type0 {
     // Zero-init is safe as a starting point since `std::ptr::write` fills
     // the chosen variant before the plugin reads it.
     unsafe { std::mem::zeroed() }
-}
-
-/// Decode a VST3 Event coming back from the plugin's output event list into
-/// our format-agnostic `TimedNoteEvent`. Unknown types are dropped silently.
-pub(crate) fn decode_event(ev: &Event) -> Option<TimedNoteEvent> {
-    let ty = ev.r#type as u32;
-    if ty == vst3_enums::EVENT_NOTE_ON {
-        let note: &NoteOnEvent = unsafe { &*(&ev.__field0 as *const _ as *const NoteOnEvent) };
-        // `-1` (番号なし。JUCE 製は全部これ) は `NOTE_ID_NONE` へ (`0` は有効な番号)。
-        let note_id = u32::try_from(note.noteId).unwrap_or(common::process_data::NOTE_ID_NONE);
-        Some(TimedNoteEvent {
-            time: ev.sampleOffset.max(0) as u32,
-            event: NoteTransition::On {
-                note_id,
-                key: note.pitch.clamp(0, 127) as u8,
-                velocity: note.velocity as f64,
-            },
-        })
-    } else if ty == vst3_enums::EVENT_NOTE_OFF {
-        let note: &NoteOffEvent = unsafe { &*(&ev.__field0 as *const _ as *const NoteOffEvent) };
-        let note_id = u32::try_from(note.noteId).unwrap_or(common::process_data::NOTE_ID_NONE);
-        Some(TimedNoteEvent {
-            time: ev.sampleOffset.max(0) as u32,
-            event: NoteTransition::Off {
-                note_id,
-                key: note.pitch.clamp(0, 127) as u8,
-            },
-        })
-    } else {
-        None
-    }
 }
