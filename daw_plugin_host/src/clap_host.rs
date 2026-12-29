@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency};
 use clap_sys::ext::note_name::{CLAP_EXT_NOTE_NAME, clap_host_note_name};
+use clap_sys::ext::note_ports::{CLAP_EXT_NOTE_PORTS, clap_host_note_ports};
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_VALUES,
     clap_host_params, clap_param_clear_flags, clap_param_rescan_flags};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_host_state};
@@ -47,6 +48,7 @@ pub struct Host {
     pub clap_latency: clap_host_latency,
     pub clap_params: clap_host_params,
     pub clap_note_name: clap_host_note_name,
+    pub clap_note_ports: clap_host_note_ports,
     pub clap_state: clap_host_state,
     /// プラグインの GUI の fd / タイマーを plugin-main の run loop に載せる口 (`crate::run_loop`)。
     pub clap_posix_fd: clap_sys::ext::posix_fd_support::clap_host_posix_fd_support,
@@ -96,6 +98,7 @@ impl Host {
             clap_note_name: clap_host_note_name {
                 changed: Some(note_name_changed),
             },
+            clap_note_ports: crate::clap_notes::HOST_NOTE_PORTS,
             clap_state: clap_host_state {
                 mark_dirty: Some(state_mark_dirty),
             },
@@ -182,6 +185,9 @@ unsafe extern "C" fn get_extension(
     }
     if id_cstr == CLAP_EXT_NOTE_NAME {
         return std::ptr::from_ref(&this.clap_note_name) as *const c_void;
+    }
+    if id_cstr == CLAP_EXT_NOTE_PORTS {
+        return std::ptr::from_ref(&this.clap_note_ports) as *const c_void;
     }
     if id_cstr == CLAP_EXT_STATE {
         return std::ptr::from_ref(&this.clap_state) as *const c_void;

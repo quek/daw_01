@@ -314,8 +314,8 @@ fn split_plugin(model: &Rc<Model>) -> Vst3Plugin {
     plugin
 }
 
-fn process(plugin: &Vst3Plugin, frames: u32) {
-    let transport = TransportContext {
+pub(crate) fn stopped() -> TransportContext {
+    TransportContext {
         bpm: 120.0,
         sample_rate: 48_000,
         song_pos_beats: 0.0,
@@ -327,10 +327,13 @@ fn process(plugin: &Vst3Plugin, frames: u32) {
         loop_end_beats: 0.0,
         row: common::process_data::RowTransport::default(),
         pin_to_song: false,
-    };
+    }
+}
+
+fn process(plugin: &Vst3Plugin, frames: u32) {
     let half = plugin.audio_half();
     // SAFETY: registry に出していない = 排他。
-    unsafe { half.get() }.process(frames, &[], &[], &[], &[], &transport).unwrap();
+    unsafe { half.get() }.process(frames, &[], &[], &[], &[], &stopped()).unwrap();
 }
 
 /// 窓で `id` を `value` に動かす。

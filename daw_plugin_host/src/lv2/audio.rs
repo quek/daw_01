@@ -19,6 +19,7 @@ use anyhow::Result;
 use lv2_sys::{LV2_Atom, LV2_Atom_Event, LV2_Atom_Sequence, LV2_Descriptor, LV2_Handle, LV2_URID};
 
 use crate::audio_thread::as_audio_thread;
+use crate::out_notes::OutNotes;
 use crate::plugin_instance::{
     AudioProcessorHalf, AuxInputBuf, NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent, TransportContext,
 };
@@ -211,7 +212,7 @@ pub struct Lv2AudioHalf {
     /// CV ポート (入力は無音、出力は捨てる)。`(port, buffer)`。
     cv: Vec<(u32, Vec<f32>)>,
     atoms: Vec<AtomBuf>,
-    collected_out_notes: Vec<TimedNoteEvent>,
+    collected_out_notes: OutNotes,
     transport: TransportTracker,
     position: [u8; POSITION_BODY_MAX],
     ui: Option<UiSide>,
@@ -272,7 +273,7 @@ impl Lv2AudioHalf {
             side_chain: [Vec::new()],
             cv,
             atoms,
-            collected_out_notes: Vec::with_capacity(512),
+            collected_out_notes: OutNotes::new(),
             transport: TransportTracker::default(),
             position: [0; POSITION_BODY_MAX],
             ui,
@@ -483,7 +484,7 @@ impl Lv2AudioHalf {
     }
 
     fn read_notes(&mut self, frames: u32) {
-        self.collected_out_notes.clear();
+        self.collected_out_notes.begin();
         let Some(port) = self.layout.midi_out else {
             return;
         };
@@ -493,18 +494,9 @@ impl Lv2AudioHalf {
             return;
         };
         buf.for_each_event(&urids, |t, type_, body| {
-            if type_ != urids.midi_event || body.len() < 3 || out.len() == out.capacity() {
-                return;
+            if type_ == urids.midi_event {
+                out.midi(u32::try_from(t.max(0)).unwrap_or(0).min(frames.saturating_sub(1)), 0, body);
             }
-            let time = u32::try_from(t.max(0)).unwrap_or(0).min(frames.saturating_sub(1));
-            let note_id = common::process_data::NOTE_ID_NONE;
-            let (status, key, vel) = (body[0] & 0xf0, body[1] & 0x7f, body[2] & 0x7f);
-            let event = match status {
-                0x90 if vel > 0 => NoteTransition::On { note_id, key, velocity: f64::from(vel) / 127.0 },
-                0x80 | 0x90 => NoteTransition::Off { note_id, key },
-                _ => return,
-            };
-            out.push(TimedNoteEvent { time, event });
         });
     }
 
@@ -549,7 +541,7 @@ impl AudioProcessorHalf for Lv2AudioHalf {
     }
 
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>) {
-        out.append(&mut self.collected_out_notes);
+        self.collected_out_notes.drain_into(out);
     }
 
     /// buffer を確保して全ポートを繋ぎ、`run(0)` で出力の制御ポート (latency 等) を埋める (`lv2.h` `run`: 「when
@@ -573,5 +565,6 @@ impl AudioProcessorHalf for Lv2AudioHalf {
 
     fn set_processing(&mut self, on: bool) {
         self.processing = on;
+        self.collected_out_notes.forget_sounding();
     }
 }

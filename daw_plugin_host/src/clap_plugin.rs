@@ -16,9 +16,7 @@ use anyhow::{Context, Result};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_END, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON,
-    clap_event_header,
-    clap_event_note, clap_input_events, clap_output_events,
+    CLAP_CORE_EVENT_SPACE_ID, clap_event_header, clap_input_events, clap_output_events,
 };
 use clap_sys::events::{
     CLAP_EVENT_DONT_RECORD, CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END,
@@ -48,6 +46,8 @@ use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use common::protocol::RenderMode;
 
+use crate::clap_notes::{self, InNote};
+use crate::out_notes::OutNotes;
 use crate::audio_thread::as_audio_thread;
 use crate::clap_host::Host;
 use crate::clap_params::{ClapParamFeed, ClapParamMeta, PARAM_EVENTS_CAP};
@@ -56,7 +56,7 @@ use crate::clap_ports::{
 };
 use crate::module_cache::{ClapModule, ModuleCache};
 use crate::plugin_instance::{
-    AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, LoadedPlugin, NoteTransition,
+    AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, LoadedPlugin,
     ResizableProbe, TimedNoteEvent,
 };
 use crate::process_scaffold::{
@@ -94,7 +94,9 @@ pub struct ClapAudioHalf {
     process_input_bufs: Vec<clap_audio_buffer>,
     process_output_bufs: Vec<clap_audio_buffer>,
     /// Pre-allocated input note event buffer; filled per call.
-    pending_events: Vec<clap_event_note>,
+    pending_events: Vec<InNote>,
+    /// ノートを MIDI で渡す ([`clap_notes::takes_only_midi`]、activate のたびに読み直す)。
+    notes_as_midi: bool,
     /// 入力の param event (automation / 変調)。
     params: ClapParamFeed,
     /// [`AudioProcessorHalf::set_ara_idle`]。
@@ -104,7 +106,7 @@ pub struct ClapAudioHalf {
     event_order: Vec<EventOrderRef>,
     /// Notes / param gestures emitted by the plugin during the previous
     /// `process()` (drained by the process server).
-    collected_out_notes: Vec<TimedNoteEvent>,
+    collected_out_notes: OutNotes,
     collected_out_param_touches: Vec<u32>,
     collected_out_param_values: Vec<(u32, f64)>,
     collected_out_param_releases: Vec<u32>,
@@ -146,17 +148,9 @@ impl AudioProcessorHalf for ClapAudioHalf {
         self.wants_process.store(false, Ordering::Release);
 
         self.pending_events.clear();
-        for ev in events {
-            // r.md #117: `End` は出力側 (plugin → host) 専用。 入力に混ざっても送らない。
-            if matches!(ev.event, NoteTransition::End { .. }) {
-                continue;
-            }
-            let mut e = encode_note(ev.event);
-            e.header.time = ev.time;
-            self.pending_events.push(e);
-        }
+        self.pending_events.extend(events.iter().filter_map(|ev| InNote::encode(ev, self.notes_as_midi)));
         self.params.queue(param_events, frames);
-        self.collected_out_notes.clear();
+        self.collected_out_notes.begin();
 
         // Copy inputs / aux inputs into pre-allocated planar buffers and
         // refresh channel pointers (format-independent scaffold).
@@ -217,7 +211,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
         self.event_order.clear();
         for (idx, e) in self.pending_events.iter().enumerate() {
             self.event_order.push(EventOrderRef {
-                time: e.header.time,
+                time: e.header().time,
                 stream: EventStream::Note,
                 idx: idx as u32,
             });
@@ -333,7 +327,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
     }
 
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>) {
-        out.append(&mut self.collected_out_notes);
+        self.collected_out_notes.drain_into(out);
     }
 
     fn drain_out_param_touches_into(&mut self, out: &mut Vec<u32>) {
@@ -367,6 +361,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
     fn on_activate(&mut self, _sample_rate: f64, max_frames: u32) {
         let mf = max_frames as usize;
         self.params.gestures.clear();
+        self.notes_as_midi = clap_notes::takes_only_midi(self.plugin);
         (self.input_buffers, self.input_ptrs) = alloc_planar(self.input_channels as usize, mf);
         (self.output_buffers, self.output_ptrs) = alloc_planar(self.output_channels as usize, mf);
         (self.aux_input_buffers, self.aux_input_ptrs) =
@@ -390,6 +385,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
 
     fn set_processing(&mut self, on: bool) {
         self.processing = on;
+        self.collected_out_notes.forget_sounding();
     }
 }
 
@@ -634,10 +630,11 @@ impl ClapPlugin {
             // Capacity sized so 64 events from the song plus MIDI FX
             // expansion never allocate on the audio thread.
             pending_events: Vec::with_capacity(256),
+            notes_as_midi: false,
             params,
             ara_idle: false,
             event_order: Vec::with_capacity(common::process_data::MAX_EVENTS + 2 * PARAM_EVENTS_CAP),
-            collected_out_notes: Vec::with_capacity(256),
+            collected_out_notes: OutNotes::new(),
             collected_out_param_touches: Vec::with_capacity(64),
             collected_out_param_values: Vec::with_capacity(256),
             collected_out_param_releases: Vec::with_capacity(64),
@@ -758,15 +755,16 @@ impl LoadedPlugin for ClapPlugin {
     fn activate(&mut self, sample_rate: f64, min_frames: u32, max_frames: u32) -> Result<()> {
         anyhow::ensure!(!self.active, "plugin already active");
         let activate = unsafe { (*self.plugin).activate }.context("plugin.activate is null")?;
+        // activate の前に呼ぶ: note port は止まっている間に読む (`note-ports.h`)。
+        // SAFETY: quiesced window (install / reinit / ARA setup — the entry
+        // is detached from the registry at every call site).
+        unsafe { self.audio_half_mut().on_activate(sample_rate, max_frames) };
         anyhow::ensure!(
             unsafe { activate(self.plugin, sample_rate, min_frames, max_frames) },
             "plugin.activate returned false"
         );
         self.active = true;
         self.last_activate = Some((sample_rate, min_frames, max_frames));
-        // SAFETY: quiesced window (install / reinit / ARA setup — the entry
-        // is detached from the registry at every call site).
-        unsafe { self.audio_half_mut().on_activate(sample_rate, max_frames) };
         let ara_idle = crate::ara::is_idle(self.ara_bound, self.ara.as_ref());
         // SAFETY: 上の `on_activate` と同じ quiesced window。
         unsafe { self.audio_half_mut().set_ara_idle(ara_idle) };
@@ -1389,7 +1387,7 @@ unsafe extern "C" fn stream_read(
 /// half's pre-allocated vectors. Built on the stack at the top of every
 /// `process()`; the raw pointers are valid for the FFI call's duration.
 struct OutEventCollector {
-    notes: *mut Vec<TimedNoteEvent>,
+    notes: *mut OutNotes,
     param_touches: *mut Vec<u32>,
     param_values: *mut Vec<(u32, f64)>,
     param_releases: *mut Vec<u32>,
@@ -1418,61 +1416,6 @@ unsafe extern "C" fn collect_out_note_try_push(
         return true;
     }
     match header.type_ {
-        t if t == CLAP_EVENT_NOTE_ON => {
-            // FFI 安全: malformed event に備えて size 検証 → deref。
-            if header.size < std::mem::size_of::<clap_event_note>() as u32 {
-                return true;
-            }
-            let note = unsafe { &*(event as *const clap_event_note) };
-            // `-1` (未指定 / plugin 自発のノート) は `NOTE_ID_NONE` へ (`0` は有効な id)。
-            let note_id = u32::try_from(note.note_id).unwrap_or(common::process_data::NOTE_ID_NONE);
-            let transition = NoteTransition::On {
-                note_id,
-                key: note.key.clamp(0, 127) as u8,
-                velocity: note.velocity,
-            };
-            if !collector.notes.is_null() {
-                let out = unsafe { &mut *collector.notes };
-                // RT 安全: 事前確保 capacity を超える push は drop。
-                if out.len() < out.capacity() {
-                    out.push(TimedNoteEvent { time: header.time, event: transition });
-                }
-            }
-        }
-        t if t == CLAP_EVENT_NOTE_OFF => {
-            if header.size < std::mem::size_of::<clap_event_note>() as u32 {
-                return true;
-            }
-            let note = unsafe { &*(event as *const clap_event_note) };
-            // `-1` (未指定 / plugin 自発のノート) は `NOTE_ID_NONE` へ (`0` は有効な id)。
-            let note_id = u32::try_from(note.note_id).unwrap_or(common::process_data::NOTE_ID_NONE);
-            let transition = NoteTransition::Off {
-                note_id,
-                key: note.key.clamp(0, 127) as u8,
-            };
-            if !collector.notes.is_null() {
-                let out = unsafe { &mut *collector.notes };
-                if out.len() < out.capacity() {
-                    out.push(TimedNoteEvent { time: header.time, event: transition });
-                }
-            }
-        }
-        t if t == CLAP_EVENT_NOTE_END => {
-            // r.md #117: plugin がボイスを閉じた。 engine の per-note ボイス表がこれで外す。
-            if header.size < std::mem::size_of::<clap_event_note>() as u32 {
-                return true;
-            }
-            let note = unsafe { &*(event as *const clap_event_note) };
-            // `-1` (未指定 / plugin 自発のノート) は `NOTE_ID_NONE` へ (`0` は有効な id)。
-            let note_id = u32::try_from(note.note_id).unwrap_or(common::process_data::NOTE_ID_NONE);
-            let transition = NoteTransition::End { note_id, key: note.key.clamp(0, 127) as u8 };
-            if !collector.notes.is_null() {
-                let out = unsafe { &mut *collector.notes };
-                if out.len() < out.capacity() {
-                    out.push(TimedNoteEvent { time: header.time, event: transition });
-                }
-            }
-        }
         t if t == CLAP_EVENT_PARAM_GESTURE_BEGIN => {
             // `clap_event_param_gesture` は header 直後に param_id (u32)。
             // FFI 安全: size 検証してから raw offset を deref (OOB 防御)。
@@ -1531,6 +1474,8 @@ unsafe extern "C" fn collect_out_note_try_push(
                 unsafe { *collector.value_edited = true };
             }
         }
+        // SAFETY: プラグインが渡した core event。`notes` は `process()` の間だけ生きる collector の持ち物。
+        _ if !collector.notes.is_null() => unsafe { clap_notes::collect(event, &mut *collector.notes) },
         _ => {}
     }
     true
@@ -1615,7 +1560,7 @@ struct EventOrderRef {
 /// `clap_input_events.ctx` が `*const Self` を指す。`process()` 呼び出しの
 /// 間だけ存続する短命オブジェクト。
 struct EventListView<'a> {
-    notes: &'a [clap_event_note],
+    notes: &'a [InNote],
     params: &'a [clap_event_param_value],
     param_mods: &'a [clap_event_param_mod],
     /// Time-sorted merge order over the three streams. Built per `process()`.
@@ -1644,38 +1589,9 @@ unsafe extern "C" fn in_events_get(
         return std::ptr::null();
     };
     match r.stream {
-        EventStream::Note => std::ptr::from_ref(&view.notes[r.idx as usize].header),
+        EventStream::Note => std::ptr::from_ref(view.notes[r.idx as usize].header()),
         EventStream::Param => std::ptr::from_ref(&view.params[r.idx as usize].header),
         EventStream::ParamMod => std::ptr::from_ref(&view.param_mods[r.idx as usize].header),
-    }
-}
-
-fn encode_note(transition: NoteTransition) -> clap_event_note {
-    // `note_id` を CLAP `clap_event_note.note_id` に詰める。i32 で `-1`
-    // (= "未指定") が sentinel。
-    let (type_, key, velocity, note_id) = match transition {
-        NoteTransition::On { note_id, key, velocity } => {
-            let nid = if note_id <= i32::MAX as u32 { note_id as i32 } else { -1 };
-            (CLAP_EVENT_NOTE_ON, key, velocity, nid)
-        }
-        NoteTransition::Off { note_id, key } | NoteTransition::End { note_id, key } => {
-            let nid = if note_id <= i32::MAX as u32 { note_id as i32 } else { -1 };
-            (CLAP_EVENT_NOTE_OFF, key, 0.0, nid)
-        }
-    };
-    clap_event_note {
-        header: clap_event_header {
-            size: std::mem::size_of::<clap_event_note>() as u32,
-            time: 0,
-            space_id: CLAP_CORE_EVENT_SPACE_ID,
-            type_,
-            flags: 0,
-        },
-        note_id,
-        port_index: 0,
-        channel: 0,
-        key: key as i16,
-        velocity,
     }
 }
 

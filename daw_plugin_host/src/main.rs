@@ -18,6 +18,9 @@ mod plugin_paths;
 mod plugin_scan;
 mod vst3_scan;
 mod clap_host;
+mod clap_notes;
+#[cfg(test)]
+mod clap_notes_tests;
 mod clap_params;
 mod clap_plugin;
 mod clap_ports;
@@ -35,6 +38,7 @@ mod editor_window;
 mod loop_wake;
 mod main_loop;
 mod os_loop;
+mod out_notes;
 mod plugin_env;
 mod plugin_instance;
 mod plugin_thread;

@@ -52,6 +52,8 @@ fn saved(host: &mut PluginHost) -> Vec<u8> {
 
 // 窓の値 (`pending`) を、`process()` の中でだけ本体へ移す CLAP (LSP の作り)。param は 1 つ (id 0)、設定は本体の値。
 thread_local! {
+    /// [`clap_module`] が作らせる plugin。
+    static CREATED: Cell<*const clap_plugin> = const { Cell::new(std::ptr::null()) };
     static HOST: Cell<*const clap_host> = const { Cell::new(std::ptr::null()) };
     static PENDING: Cell<Option<f64>> = const { Cell::new(None) };
     static VALUE: Cell<f64> = const { Cell::new(0.0) };
@@ -121,7 +123,8 @@ static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
     features: std::ptr::null(),
 };
 
-static PLUGIN: clap_plugin = clap_plugin {
+/// 何もしない CLAP。要る所だけ差し替えて使う。
+pub(crate) const PLUGIN: clap_plugin = clap_plugin {
     desc: &raw const DESCRIPTOR,
     plugin_data: std::ptr::null_mut(),
     init: Some(yes),
@@ -131,8 +134,8 @@ static PLUGIN: clap_plugin = clap_plugin {
     start_processing: Some(yes),
     stop_processing: Some(nothing),
     reset: Some(nothing),
-    process: Some(clap_process_block),
-    get_extension: Some(clap_extension),
+    process: None,
+    get_extension: None,
     on_main_thread: Some(nothing),
 };
 
@@ -146,10 +149,12 @@ unsafe extern "C" fn plugin_descriptor(_: *const clap_plugin_factory, _: u32) ->
 
 unsafe extern "C" fn create_plugin(_: *const clap_plugin_factory, host: *const clap_host, _: *const c_char) -> *const clap_plugin {
     HOST.set(host);
-    &raw const PLUGIN
+    CREATED.get()
 }
 
-fn clap_module() -> Arc<ClapModule> {
+/// `plugin` を返す CLAP (id は `fake.clap`)。このスレッドで 1 つだけ。
+pub(crate) fn clap_module(plugin: &'static clap_plugin) -> Arc<ClapModule> {
+    CREATED.set(plugin);
     static FACTORY: clap_plugin_factory = clap_plugin_factory {
         get_plugin_count: Some(plugin_count),
         get_plugin_descriptor: Some(plugin_descriptor),
@@ -158,6 +163,8 @@ fn clap_module() -> Arc<ClapModule> {
     static ENTRY: clap_plugin_entry = clap_plugin_entry { clap_version: CLAP_VERSION, init: None, deinit: None, get_factory: None };
     ClapModule::from_factory(&raw const ENTRY, &raw const FACTORY)
 }
+
+static LSP_LIKE: clap_plugin = clap_plugin { process: Some(clap_process_block), get_extension: Some(clap_extension), ..PLUGIN };
 
 /// 窓の値を動かして、処理を頼む。
 fn turn_clap(value: f64) {
@@ -187,7 +194,7 @@ fn saving_includes_an_unprocessed_vst3_edit() {
 #[test]
 fn saving_includes_an_unprocessed_clap_edit() {
     let mut test = test_host();
-    let module = clap_module();
+    let module = clap_module(&LSP_LIKE);
     test.0.modules.seed(Path::new(PATH), None, Some(&module));
     load(&mut test, device(7_802), PluginFormat::Clap, "fake.clap");
     let mut host = test.0;
@@ -200,7 +207,7 @@ fn saving_includes_an_unprocessed_clap_edit() {
 #[test]
 fn an_edit_reaches_the_plugin_and_the_gui_without_processing() {
     let mut test = test_host();
-    let module = clap_module();
+    let module = clap_module(&LSP_LIKE);
     test.0.modules.seed(Path::new(PATH), None, Some(&module));
     const DEVICE: DeviceAddr = device(7_803);
     load(&mut test, DEVICE, PluginFormat::Clap, "fake.clap");
