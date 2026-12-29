@@ -5,7 +5,7 @@ use common::model::RowPlayback;
 use common::protocol::AudioCommand;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use daw_gui::app::AppData;
+use daw_gui::app::{AppData, AppEvent};
 use daw_gui::event_launcher::{LauncherEvent, LauncherPane, LauncherRow};
 use daw_gui::state::{LauncherFocus, RenameSurface, RenameTarget};
 use daw_gui::view::mixer_launcher::{self, BAND_H, BUTTON_ROW_H, CELL_H, DEFAULT_ROWS};
@@ -14,7 +14,7 @@ use daw_ui_core::{ClipboardProvider, FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::Scene;
 
-use crate::mixer_launcher_visual::{H, HEAD_H, W, build_app_with_audio, strip_tops};
+use crate::mixer_launcher_visual::{H, HEAD_H, W, build_app_with_audio, build_app_with_lanes, strip_tops};
 
 pub(crate) struct Grid {
     pub(crate) app: AppData,
@@ -565,6 +565,90 @@ fn シーンの見出しを引いて並べ替える() {
     assert!((line.rect.y + 1.0 - (g.origin.1 + 2.0 * CELL_H)).abs() < 1.0, "{:?}", line.rect);
     g.release(to);
     assert_eq!(g.scene_ids(), [2, 1, 3], "線の出た所 (2 と 3 の間) に入る");
+}
+
+/// 境目を掴んで格子の高さを変えている途中の Esc で、行数も段の高さも掴む前に戻る。押したまま動かしても、離しても変わらない。
+#[test]
+fn 境目のドラッグは_esc_で元に戻る() {
+    let mut g = Grid::open();
+    let size = |g: &Grid| (g.app.ui_prefs.mixer_launcher_rows, g.app.cur.view.look.panels.mixer_frac);
+    let before = size(&g);
+    let x = g.origin.0 + 50.0;
+    let y = g.origin.1 + f32::from(DEFAULT_ROWS as u8) * CELL_H;
+    let (up, down) = ((x, y - 3.0 * CELL_H), (x, y - CELL_H));
+    g.press((x, y), Modifiers::default());
+    g.hold(up, Modifiers::default());
+    g.hold(up, Modifiers::default());
+    assert_ne!(size(&g), before, "前提: 境目を掴んで行数を減らした");
+    let key = KeyEvent { physical_key: PhysicalKey::Escape, state: ElementState::Pressed, repeat: false, text: None };
+    let pointer = PointerFrame { pos: Some(up), primary_pressed: true, ..PointerFrame::default() };
+    g.input(FrameInput { pointer, keyboard: vec![key], ..FrameInput::default() });
+    assert_eq!(size(&g), before, "Esc で戻る");
+    g.hold(down, Modifiers::default());
+    g.hold(down, Modifiers::default());
+    g.release(down);
+    assert_eq!(size(&g), before, "取り消した後は、離すまで動かない");
+    // 次のドラッグは普通に効く。
+    g.press((x, y), Modifiers::default());
+    g.hold(up, Modifiers::default());
+    g.release(up);
+    assert_ne!(size(&g), before);
+}
+
+/// Tab は、ポインタが Mixer の上なら格子を開閉し、アレンジの上なら帯の表示を替える。
+#[test]
+fn mixer_の上の_tab_は格子を開閉する() {
+    let mut g = Grid::open();
+    let shown = |g: &Grid| (g.app.cur.view.look.mixer_launcher_open, g.app.cur.view.look.launcher_layout);
+    let (open, layout) = shown(&g);
+    let on_mixer = g.at(1, 1, 40.0);
+    g.key_at(on_mixer, PhysicalKey::Tab, Modifiers::default());
+    assert_eq!(shown(&g), (!open, layout));
+    g.key_at((on_mixer.0, H as f32 - 60.0), PhysicalKey::Tab, Modifiers::default());
+    assert_eq!(shown(&g), (open, layout), "閉じた後も、Mixer のどこの上でも開く");
+    g.key_at((on_mixer.0, 200.0), PhysicalKey::Tab, Modifiers::default());
+    assert_eq!(shown(&g), (open, layout.cycle()), "アレンジの上");
+}
+
+/// 表示メニューの項目は、Mixer の段が閉じていれば段ごと開いて格子を見せ、見えていれば格子だけを閉じる。
+#[test]
+fn メニューからの開閉は見えていなければ段ごと開く() {
+    let mut g = Grid::open();
+    let mut toggle = |mixer: bool, grid: bool| {
+        g.app.cur.view.look.panels.mixer_open = mixer;
+        g.app.cur.view.look.mixer_launcher_open = grid;
+        g.app.handle_event(AppEvent::Launcher(LauncherEvent::ToggleMixerGrid));
+        (g.app.cur.view.look.panels.mixer_open, g.app.cur.view.look.mixer_launcher_open)
+    };
+    assert_eq!(toggle(true, true), (true, false));
+    assert_eq!(toggle(true, false), (true, true));
+    assert_eq!(toggle(false, true), (true, true));
+    assert_eq!(toggle(false, false), (true, true));
+}
+
+/// Mixer のレーンの列の名前の右クリックで、アレンジのレーンの見出しと同じメニューが出て、そのレーンに効く。
+#[test]
+fn レーンの名前の右クリックで色を揃えられる() {
+    let mut g = Grid::open();
+    g.app = build_app_with_lanes("dark");
+    g.app.edit_song(|song| {
+        let lanes = song.tracks.iter_mut().flat_map(|t| &mut t.automation_lanes).chain(&mut song.song_lanes);
+        lanes.flat_map(|l| l.all_clips_mut()).for_each(|c| c.color = Some([1.0, 0.0, 0.0]));
+    });
+    let colored = |app: &AppData| {
+        let song = app.cur.song_doc.song();
+        [&song.tracks[1].automation_lanes[0], &song.song_lanes[0]].map(|l| l.session_clips[0].clip.color.is_some())
+    };
+    assert_eq!(colored(&g.app), [true, true], "前提");
+    let scene = g.frame(PointerFrame::default());
+    // 名前はアレンジの見出しにも出るので、格子より下のもの。一番左がトラックのレーン。
+    let bottom = g.buttons_y();
+    let names = scene.iter_glyphs().filter(|t| &*t.text == "Volume" && t.top > bottom).map(|t| (t.left + 4.0, t.top + 4.0));
+    let name = names.min_by(|a, b| a.0.total_cmp(&b.0)).expect("レーンの名前");
+    g.right_click(name);
+    let item = g.menu_item("クリップ色をレーンに揃える").expect("メニュー");
+    g.click(item, Modifiers::default());
+    assert_eq!(colored(&g.app), [false, true], "右クリックしたレーンだけ");
 }
 
 /// まだ無いシーンの行にも見出しが出て、右クリックでその行までシーンが生える。クリックしても選べない。
@@ -1388,7 +1472,6 @@ fn レーンを開いていても隣のトラックへ運ぶ() {
 /// 入る。レーンを開いていても、隣のトラックのセルは隣へ入る。元のタブは変わらない。
 #[test]
 fn 格子のセルを別のタブへ運ぶ() {
-    use daw_gui::app::AppEvent;
     use daw_gui::event_tabs::TabEvent;
     for (collapsed, by_key) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut g = Grid::open();

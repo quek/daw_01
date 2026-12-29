@@ -652,7 +652,7 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col: &Col
     let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| r.contains(x, y) && clip.contains(x, y));
     if ui.primary_click(WidgetId::ROOT.child((b"mixer_launcher_band", row)), inside).clicked {
         *ui.widget_state(band_toggle_id()) = BandToggle::Toggled;
-        ui.push_edit(Edit::mutate(|app: &mut AppData| app.cur.view.look.mixer_launcher_open = !app.cur.view.look.mixer_launcher_open));
+        crate::view::push_event(ui, crate::app::AppEvent::Launcher(LauncherEvent::ToggleMixerGrid));
     }
 }
 
@@ -749,7 +749,16 @@ pub fn forget_boundary_drag(ui: &mut Ui<'_, AppData>) {
     let _ = ui.resize_handle(BOUNDARY_ID, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Orientation::Vertical);
 }
 
-/// 格子とボタンの段の境目のドラッグ (Q6)。格子の高さを 1 行単位で変え、伸ばしたぶんだけ Mixer の段の高さの記憶を
+/// 境目を掴んだときの行数と段の高さの割合。
+#[derive(Clone, Copy)]
+struct BoundaryGrab {
+    rows: u32,
+    frac: f32,
+    /// Esc で取り消した。離すまで何もしない。
+    cancelled: bool,
+}
+
+/// 格子とボタンの段の境目のドラッグ (Q6)。Esc で掴む前に戻る。格子の高さを 1 行単位で変え、伸ばしたぶんだけ Mixer の段の高さの記憶を
 /// 縮めて段の上端を動かさない (= フェーダーが縮む)。`pane` = Mixer の面、`column_h` = 右カラムの高さ (段の高さの
 /// 割合の分母)。
 pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column_h: f32) {
@@ -769,7 +778,25 @@ pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column
     let max_rows = ((room / CELL_H).floor() as u32).clamp(1, MAX_ROWS);
     let now = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS);
     // 余地が足りなくても、掴んだときの行数までは戻せる (掴んでいる間に減らした後でも)。
-    let grabbed = *ui.widget_state::<Option<u32>>(grabbed_id).get_or_insert(now);
+    let frac = app.cur.view.look.panels.mixer_frac;
+    let cancel = ui.drag_cancel_requested();
+    let grab = ui.widget_state::<Option<BoundaryGrab>>(grabbed_id).get_or_insert(BoundaryGrab { rows: now, frac, cancelled: false });
+    let BoundaryGrab { rows: grabbed, frac, cancelled } = *grab;
+    grab.cancelled |= cancel;
+    if d.released {
+        // 次のフレームにもう押し直していることがある。
+        ui.remove_widget_state(grabbed_id);
+    }
+    if cancelled {
+        return;
+    }
+    if cancel {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            app.ui_prefs.mixer_launcher_rows = grabbed;
+            app.cur.view.look.panels.mixer_frac = frac;
+        }));
+        return;
+    }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let rows = (((boundary - pane.y) / CELL_H).round().max(1.0) as u32).min(max_rows.max(grabbed));
     let released = d.released;

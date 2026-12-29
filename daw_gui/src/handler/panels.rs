@@ -23,6 +23,14 @@ impl AppData {
         self.unfold_arrangement_if_alone();
     }
 
+    /// Mixer の格子を開閉する。Mixer の段が閉じていて格子が見えていなければ、段ごと開く (`toggle_editor_tab` と同じ
+    /// 「見えていれば閉じる」)。
+    pub(crate) fn toggle_mixer_grid(&mut self) {
+        let shown = self.launcher_pane_shown(LauncherPane::Mixer);
+        self.cur.view.look.mixer_launcher_open = !shown;
+        self.cur.view.look.panels.mixer_open = true;
+    }
+
     /// `Alt+B`: エディタの段を開閉する (開くと前に見ていたタブ)。
     pub(crate) fn toggle_editor_panel(&mut self) {
         self.cur.view.look.panels.editor_open = !self.cur.view.look.panels.editor_open;

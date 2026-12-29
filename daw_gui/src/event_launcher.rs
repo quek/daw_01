@@ -351,6 +351,8 @@ pub enum LauncherEvent {
     SetLayout(common::model::LauncherLayout),
     /// `Tab` / View メニュー: 両方 → ランチャーのみ → アレンジのみ。
     CycleLayout,
+    /// Mixer の格子を開閉する (Mixer の上の `Tab` / View メニュー / 格子の下の名前の帯のクリック)。
+    ToggleMixerGrid,
 
     // ---- 選択とフォーカス ---------------------------------------------
     /// セル本体クリック = 選択 (修飾キーは既存のクリップ規約どおり)。`pane` = クリックした面

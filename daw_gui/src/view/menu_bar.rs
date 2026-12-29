@@ -39,6 +39,7 @@ fn event_item<'a>(
 /// `draw` の中に直接書かないのは `add_launcher_layout_items` と同じ理由 (不変条件 9)。
 fn add_panel_items<'a>(m: &mut daw_ui_core::widgets::menu::MenuBuilder<'a, AppData>) {
     event_item(m, "ミキサー", "daw.toggle_mixer_panel", AppEvent::ToggleMixerPanel);
+    event_item(m, "ミキサーのセッションビュー", "", AppEvent::Launcher(LauncherEvent::ToggleMixerGrid));
     event_item(m, "エディタ", "daw.toggle_editor_panel", AppEvent::ToggleEditorPanel);
     event_item(m, "アレンジを畳む", "daw.toggle_arrangement_collapsed", AppEvent::ToggleArrangementCollapsed);
     // Global Sampler / MIDI Capture (`docs/plan_global_sampler.md`): エディタの段の
