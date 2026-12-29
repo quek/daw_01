@@ -178,7 +178,9 @@ pub(crate) fn style_send_prepost(theme: &Theme) -> ToggleButtonStyle {
 /// strip の geometry を知っているのはこの module だけなので、算出もここに置く。
 #[must_use]
 pub fn extra_head_height(app: &AppData) -> f32 {
-    extra_head_height_without_launcher(app) + crate::view::mixer_launcher::grid_height(app)
+    // 常設の帯の分は段の高さの記憶に入っている。
+    use crate::view::mixer_launcher as ml;
+    extra_head_height_without_launcher(app) + ml::grid_height(app) + ml::BUTTON_ROW_H
 }
 
 /// [`extra_head_height`] のうち、ストリップ自身が積むもの (EQ / Comp の帯と Sends 帯。Mixer の格子を除く)。

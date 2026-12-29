@@ -25,6 +25,8 @@ use crate::gpu;
 
 pub(crate) const W: u32 = 1280;
 pub(crate) const H: u32 = 900;
+/// 格子とストリップの間 (ボタンの段 + 常設の帯)。
+pub(crate) const HEAD_H: f32 = daw_gui::view::mixer_launcher::BUTTON_ROW_H + daw_gui::view::mixer_launcher::BAND_H;
 /// `view/mixer_columns.rs` の strip 幅 (`STRIP_WIDTH`、crate の外からは見えない)。
 const STRIP_WIDTH: f32 = 80.0;
 
@@ -127,7 +129,7 @@ fn 格子を開いてもストリップは動かず_セルはストリップの�
         // 格子は帯の上: セル 1 (トラック 2 = 2 本目のストリップ / シーン 1 = 格子の 1 行目)。
         let grid_rows = daw_gui::view::mixer_launcher::DEFAULT_ROWS as f32;
         let row_h = daw_gui::view::mixer_launcher::CELL_H;
-        let band_h = daw_gui::view::mixer_launcher::BAND_H;
+        let band_h = HEAD_H;
         let strip_top = after[1].1;
         let grid_top = strip_top - band_h - grid_rows * row_h;
         let bright = px(&rgba, after[1].0 + STRIP_WIDTH * 0.75, grid_top + row_h * 0.5 + 4.0);
@@ -188,7 +190,7 @@ fn 空セルを選ぶと選択と同じ枠が出る() {
     let Some(mut renderer) = gpu::open(W, H) else { return };
     let grid_rows = daw_gui::view::mixer_launcher::DEFAULT_ROWS as f32;
     let row_h = daw_gui::view::mixer_launcher::CELL_H;
-    let band_h = daw_gui::view::mixer_launcher::BAND_H;
+    let band_h = HEAD_H;
     for theme in ["dark", "light"] {
         let mut app = build_app(theme);
         app.cur.view.look.mixer_launcher_open = true;
@@ -357,7 +359,7 @@ fn 開いているレーンはトラックの右隣とシーンの列の左隣�
     let Some(mut renderer) = gpu::open(W, H) else { return };
     let grid_rows = daw_gui::view::mixer_launcher::DEFAULT_ROWS as f32;
     let row_h = daw_gui::view::mixer_launcher::CELL_H;
-    let band_h = daw_gui::view::mixer_launcher::BAND_H;
+    let band_h = HEAD_H;
     for theme in ["dark", "light"] {
         let mut app = build_app_with_lanes(theme);
         let (open, rgba) = render(&mut renderer, &app, &format!("{theme}_lanes"));

@@ -44,6 +44,10 @@ pub const CELL_H: f32 = 20.0;
 pub const BAND_H: f32 = 20.0;
 /// 右端のシーンの列の幅 (px、ストリップ 1 本と同じ)。
 pub const SCENE_COL_W: f32 = 80.0;
+/// 格子の下の、止める ■ と返す ▶| の段の高さ (px)。格子を閉じても出る。
+pub const BUTTON_ROW_H: f32 = 20.0;
+/// 2 つのボタンの間 (px)。
+const BUTTON_GAP: f32 = 2.0;
 /// 境目のつかみ代の高さ (px)。
 const HANDLE_H: f32 = 6.0;
 /// 格子の行数の既定 (Launchpad の 8×8 と同じ) と上限。
@@ -51,11 +55,9 @@ pub const DEFAULT_ROWS: u32 = 8;
 pub const MAX_ROWS: u32 = 64;
 /// 格子を伸ばしても、ストリップ (フェーダー) に必ず残す高さ (px)。
 const MIN_STRIP_ROOM: f32 = 220.0;
-/// 常設の帯の ■ と、シーンの列の ▶ の幅 (px)。
+/// シーンの列の ▶ の幅 (px)。
 const BUTTON_W: f32 = 16.0;
 const FONT: f32 = 10.0;
-/// 避ける場所が無い ([`pressed`] / [`hovered`] の `avoid`)。
-const NOWHERE: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 /// 受け持ち枠の線の太さ (px)。
 const RING_W: f32 = 2.0;
 
@@ -71,10 +73,10 @@ pub fn grid_height(app: &AppData) -> f32 {
     }
 }
 
-/// ストリップの上に積む高さ (格子 + 常設の帯)。
+/// ストリップの上に積む高さ (格子 + ボタンの段 + 常設の帯)。
 #[must_use]
 pub fn head_height(app: &AppData) -> f32 {
-    grid_height(app) + BAND_H
+    grid_height(app) + BUTTON_ROW_H + BAND_H
 }
 
 /// 1 フレーム分の見え方。
@@ -95,7 +97,7 @@ pub struct View {
     pub handle: Rect,
 }
 
-/// 格子と常設の帯の境目のつかみ代 (格子が閉じていれば幅 0)。`pane` = Mixer の面。
+/// 格子とボタンの段の境目のつかみ代 (格子が閉じていれば幅 0)。`pane` = Mixer の面。
 #[must_use]
 pub fn boundary_rect(app: &AppData, pane: Rect) -> Rect {
     let grid_h = grid_height(app);
@@ -342,7 +344,8 @@ pub fn draw_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: Mi
             draw_cell(app, ui, view, (row, cv), scene_id, i, Rect { x, y, w, h: CELL_H });
         }
     }
-    draw_band(app, ui, view, cv, row, Rect { x, y: top + grid_h, w, h: BAND_H }, clip);
+    draw_row_buttons(ui, view, cv, row, Rect { x, y: top + grid_h, w, h: BUTTON_ROW_H }, clip);
+    draw_band(app, ui, view, cv, row, Rect { x, y: top + grid_h + BUTTON_ROW_H, w, h: BAND_H }, clip);
 }
 
 fn draw_cell(
@@ -584,40 +587,84 @@ pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, co
     send(ui, LauncherEvent::MoveCells { moves, mode });
 }
 
-/// 常設の帯 1 本: いま鳴っているクリップの名前と進み、右端に ■ (行を止める)。帯のクリックで格子の開閉。
+/// ボタンの段の 1 列分: ■ (行を止める) と ▶| (アレンジへ返す) を半分ずつ。段はシーンと一緒にスクロールせず、格子を
+/// 閉じても出る。ランチャーが握れない行には出さない。■ はアレンジの行でも効く (止めればアレンジのクリップが黙る)。
+fn draw_row_buttons(ui: &mut Ui<'_, AppData>, view: &View, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
+    if !col.launchable {
+        return;
+    }
+    let queued = |id: u32| view.blink && col.live.queued.is_some_and(|(q, _)| q == id);
+    let look = ButtonsLook {
+        stop_blink: queued(common::audio_bridge::LAUNCHER_QUEUED_STOP),
+        return_lit: col.live.playback.is_launcher(),
+        return_blink: queued(common::audio_bridge::LAUNCHER_QUEUED_ARRANGER),
+    };
+    let immediate = ui.pointer().modifiers.alt;
+    let events = [LauncherEvent::StopRow { row, immediate }, LauncherEvent::RowToArranger { row }];
+    draw_button_pair(ui, view, WidgetId::ROOT.child((b"mixer_launcher_row_buttons", row)), slot, clip, look, events);
+}
+
+/// [`draw_button_pair`] の光り方。
+#[derive(Clone, Copy, Default)]
+struct ButtonsLook {
+    stop_blink: bool,
+    return_lit: bool,
+    return_blink: bool,
+}
+
+/// ■ と ▶| を `slot` に半分ずつ並べ、押した瞬間に `[止める, 返す]` を送る。境目のつかみ代の上では取らない。
+fn draw_button_pair(
+    ui: &mut Ui<'_, AppData>,
+    view: &View,
+    id: WidgetId,
+    slot: Rect,
+    clip: Rect,
+    look: ButtonsLook,
+    [stop, back]: [LauncherEvent; 2],
+) {
+    let p = ui.palette();
+    let r = Rect { y: slot.y + 1.0, h: slot.h - 2.0, ..slot };
+    let w = ((r.w - BUTTON_GAP) * 0.5).max(0.0);
+    let left = Rect { w, ..r };
+    let right = Rect { x: r.x + r.w - w, w, ..r };
+    for (i, (r, event)) in [(left, stop), (right, back)].into_iter().enumerate() {
+        let hit = r.intersect(clip);
+        let over = hovered(ui, hit, view.handle);
+        let bg = if over { p.control } else { p.header };
+        push_box(ui, r, bg, p.border, clip);
+        ui.heavy((id, i), |hctx| {
+            hctx.with_clip_rect(clip, |hctx| {
+                if i == 0 {
+                    parts::push_stop_button(hctx, r, bg, over, look.stop_blink);
+                } else {
+                    parts::push_return_button(hctx, &view.style, r, bg, over, look.return_lit, look.return_blink);
+                }
+            });
+        });
+        if pressed(ui, id.child(i), hit, view.handle) {
+            send(ui, event);
+        }
+    }
+}
+
+/// 常設の帯 1 本: いま鳴っているクリップの名前と進み。クリックで格子の開閉。
 fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
     let p = &app.theme.core;
     let r = Rect { x: slot.x, y: slot.y + 1.0, w: slot.w, h: slot.h - 2.0 };
     let playing = col.live.playback.playing_clip_id().and_then(|id| col.cells.values().find(|c| c.clip_id == id));
-    let stop = Rect { x: r.x + r.w - BUTTON_W, w: BUTTON_W, ..r };
-    let body = Rect { w: (r.w - BUTTON_W).max(0.0), ..r };
     match playing {
         Some(c) => {
-            push_box(ui, body, c.color, Color::TRANSPARENT, clip);
+            push_box(ui, r, c.color, Color::TRANSPARENT, clip);
             let ink = p.ink_for(c.color);
-            let text = Rect { x: body.x + 4.0, w: (body.w - 4.0).max(0.0), ..body };
+            let text = Rect { x: r.x + 4.0, w: (r.w - 4.0).max(0.0), ..r };
             ui.label_at_clipped(("mixer_launcher_band", row), &cell_label(view, c), text_row(text), FONT, ink);
             if let Some(t) = col.live.progress {
-                push_progress(app, ui, body, c.color, t, clip);
+                push_progress(app, ui, r, c.color, t, clip);
             }
         }
-        None => push_box(ui, body, p.header, p.border, clip),
+        None => push_box(ui, r, p.header, p.border, clip),
     }
-    // ■: 握れる行に常に出す (帯と同じ)。アレンジの行でも、止めればアレンジのクリップが黙る。止める予約の間は点滅。
-    if col.launchable {
-        let stop_queued = col.live.queued.is_some_and(|(id, _)| id == common::audio_bridge::LAUNCHER_QUEUED_STOP);
-        let id = WidgetId::ROOT.child((b"mixer_launcher_stop", row));
-        let hit = stop.intersect(clip);
-        let over = hovered(ui, hit, NOWHERE);
-        ui.heavy(("mixer_launcher_stop", row), |hctx| {
-            hctx.with_clip_rect(clip, |hctx| parts::push_stop_button(hctx, stop, p.panel, over, stop_queued && view.blink));
-        });
-        if pressed(ui, id, hit, NOWHERE) {
-            let immediate = ui.pointer().modifiers.alt;
-            send(ui, LauncherEvent::StopRow { row, immediate });
-        }
-    }
-    let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| body.contains(x, y) && clip.contains(x, y));
+    let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| r.contains(x, y) && clip.contains(x, y));
     if ui.primary_click(WidgetId::ROOT.child((b"mixer_launcher_band", row)), inside).clicked {
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.cur.view.look.mixer_launcher_open = !app.cur.view.look.mixer_launcher_open));
     }
@@ -642,7 +689,7 @@ pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, grid: Re
     }
 }
 
-/// 右端のシーンの列 (横スクロールしない): 格子の行ごとに ▶ + 名前、帯の段に ■ (全部止める)。
+/// 右端のシーンの列 (横スクロールしない): 格子の行ごとに ▶ + 名前、ボタンの段に ■ (全部止める) と ▶| (全部返す)。
 pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, rect: Rect) {
     let p = &app.theme.core;
     ui.push_rect(RectCommand { rect, fill: p.panel, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
@@ -666,17 +713,12 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
             crate::view::launcher_bridge::scene_menu(app, ui, scene.id, r, crate::state::RenameSurface::Mixer);
         }
     }
-    let band = Rect { x: rect.x + 2.0, y: rect.y + grid_h + 1.0, w: rect.w - 4.0, h: BAND_H - 2.0 };
-    push_box(ui, band, p.header, p.border, rect);
-    let square = Rect { x: band.x + 2.0, w: band.h, ..band };
-    let over = hovered(ui, band, NOWHERE);
-    ui.heavy("mixer_launcher_stop_all", |hctx| parts::push_stop_button(hctx, square, p.header, over, false));
-    let label = Rect { x: square.x + square.w, w: (band.w - square.w - 2.0).max(0.0), ..band };
-    ui.label_at_clipped("mixer_launcher_stop_all", "全停止", text_row(label), FONT, p.text);
-    if pressed(ui, WidgetId::ROOT.child(b"mixer_launcher_stop_all"), band, NOWHERE) {
-        let immediate = ui.pointer().modifiers.alt;
-        send(ui, LauncherEvent::StopAllRows { immediate });
-    }
+    // 同じ段に、全部止める ■ と全部をアレンジへ返す ▶|。
+    let slot = Rect { x: rect.x + 2.0, y: rect.y + grid_h, w: rect.w - 4.0, h: BUTTON_ROW_H };
+    let immediate = ui.pointer().modifiers.alt;
+    let events = [LauncherEvent::StopAllRows { immediate }, LauncherEvent::AllToArranger];
+    let id = WidgetId::ROOT.child(b"mixer_launcher_all_buttons");
+    draw_button_pair(ui, view, id, slot, rect, ButtonsLook::default(), events);
 }
 
 /// 格子の境目の `resize_handle` の id。
@@ -688,7 +730,7 @@ pub fn forget_boundary_drag(ui: &mut Ui<'_, AppData>) {
     let _ = ui.resize_handle(BOUNDARY_ID, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Orientation::Vertical);
 }
 
-/// 格子と常設の帯の境目のドラッグ (Q6)。格子の高さを 1 行単位で変え、伸ばしたぶんだけ Mixer の段の高さの記憶を
+/// 格子とボタンの段の境目のドラッグ (Q6)。格子の高さを 1 行単位で変え、伸ばしたぶんだけ Mixer の段の高さの記憶を
 /// 縮めて段の上端を動かさない (= フェーダーが縮む)。`pane` = Mixer の面、`column_h` = 右カラムの高さ (段の高さの
 /// 割合の分母)。
 pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column_h: f32) {
@@ -701,7 +743,7 @@ pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column
         return;
     }
     let boundary = d.handle_origin.1 + HANDLE_H * 0.5;
-    let room = (pane.h - BAND_H - MIN_STRIP_ROOM - crate::view::mixer_strips::extra_head_height_without_launcher(app)).max(CELL_H);
+    let room = (pane.h - BUTTON_ROW_H - BAND_H - MIN_STRIP_ROOM - crate::view::mixer_strips::extra_head_height_without_launcher(app)).max(CELL_H);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let max_rows = ((room / CELL_H).floor() as u32).clamp(1, MAX_ROWS);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

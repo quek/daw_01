@@ -281,3 +281,17 @@ pub(crate) fn push_stop_button(hctx: &mut HeavyCtx<'_, '_, AppData>, r: Rect, bg
     let p = hctx.palette();
     push_stop_glyph(hctx, square_in(r, 8.0), interactive_indicator(p, bg, hover, blink).on_chrome(p));
 }
+
+/// アレンジへ返す ▶| のボタン。`lit` = ランチャーが握っている (押して意味がある) ので点灯、`blink` = 返す予約の点滅。
+pub(crate) fn push_return_button(
+    hctx: &mut HeavyCtx<'_, '_, AppData>,
+    style: &ArrangementStyle,
+    r: Rect,
+    bg: Color,
+    hover: bool,
+    lit: bool,
+    blink: bool,
+) {
+    let p = hctx.palette();
+    push_return_glyph(hctx, square_in(r, 10.0), interactive_indicator(p, bg, hover, blink).on_chrome(p), lit, style);
+}

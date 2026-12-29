@@ -408,19 +408,11 @@ fn row_return_button(
     height: f32,
     view: &LauncherRowView,
 ) {
-    let l = &f.launcher;
-    let p = hctx.palette();
     let ret_queued =
         f.launcher_view.queued.get(&row_key).copied().is_some_and(QueuedView::is_arranger);
-    let ret_rect = Rect { x: l.return_col.x, y: top, w: l.return_col.w, h: height };
-    let ret_ind = interactive_indicator(
-        p,
-        f.style.header_bg,
-        fb.hover == Some(press::Zone::RowReturn(row_key)),
-        ret_queued && fb.blink,
-    )
-    .on_chrome(p);
-    push_return_glyph(hctx, square_in(ret_rect, 10.0), ret_ind, view.launcher_owns(), f.style);
+    let ret_rect = Rect { x: f.launcher.return_col.x, y: top, w: f.launcher.return_col.w, h: height };
+    let over = fb.hover == Some(press::Zone::RowReturn(row_key));
+    push_return_button(hctx, f.style, ret_rect, f.style.header_bg, over, view.launcher_owns(), ret_queued && fb.blink);
 }
 
 /// 畳んだ帯に残す「アレンジへ返す」列 (グローバル + 各行)。格子は無いので行の下端線と

@@ -8,13 +8,13 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use daw_gui::app::AppData;
 use daw_gui::event_launcher::LauncherRow;
 use daw_gui::state::LauncherFocus;
-use daw_gui::view::mixer_launcher::{BAND_H, CELL_H, DEFAULT_ROWS};
+use daw_gui::view::mixer_launcher::{BUTTON_ROW_H, CELL_H, DEFAULT_ROWS};
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{ClipboardProvider, FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::Scene;
 
-use crate::mixer_launcher_visual::{H, W, build_app_with_audio, strip_tops};
+use crate::mixer_launcher_visual::{H, HEAD_H, W, build_app_with_audio, strip_tops};
 
 struct Grid {
     app: AppData,
@@ -54,7 +54,7 @@ impl Grid {
         let strips = strip_tops(&scene);
         #[allow(clippy::cast_precision_loss)]
         let grid_h = DEFAULT_ROWS as f32 * CELL_H;
-        g.origin = (strips[0].0, strips[0].1 - BAND_H - grid_h);
+        g.origin = (strips[0].0, strips[0].1 - HEAD_H - grid_h);
         g.scene_x = strips.last().expect("シーンの列").0;
         g.sent();
         g
@@ -87,11 +87,11 @@ impl Grid {
         (self.origin.0 + col as f32 * 80.0 + dx, self.origin.1 + (row as f32 + 0.5) * CELL_H)
     }
 
-    /// 常設の帯 (格子の下) の高さ。
-    fn band_y(&self) -> f32 {
+    /// ボタンの段 (格子のすぐ下) の y。
+    fn buttons_y(&self) -> f32 {
         #[allow(clippy::cast_precision_loss)]
         let grid_h = DEFAULT_ROWS as f32 * CELL_H;
-        self.origin.1 + grid_h + BAND_H * 0.5
+        self.origin.1 + grid_h + BUTTON_ROW_H * 0.5
     }
 
     fn press(&mut self, pos: (f32, f32), modifiers: Modifiers) {
@@ -154,19 +154,32 @@ fn 空セルの記号は行を止め本体は位置を選ぶ() {
     assert_eq!(g.sent(), [], "本体は止めない");
 }
 
-/// 常設の帯の ■ は、アレンジが鳴らしている行にも出て、押した瞬間に止める。全停止も押した瞬間。
+/// 格子の下の段の ■ は、アレンジが鳴らしている行にも出て、押した瞬間に止める。その右の ▶| はアレンジへ返す。右端は全部。
+/// 段は格子を閉じても同じ所 (ストリップの上) にある。
 #[test]
-fn 帯の止めるボタンは押した瞬間に効く() {
+fn 格子の下の段で止めて返せる() {
     let mut g = Grid::open();
-    assert_eq!(g.playback(1), RowPlayback::Arranger);
-    let stop = (g.origin.0 + 80.0 + 72.0, g.band_y());
-    g.press(stop, Modifiers::default());
-    assert_eq!(g.sent(), [(2, false)]);
-    g.release(stop);
-    assert_eq!(g.sent(), [], "離しても 2 度は送らない");
-    let all = (g.scene_x + 40.0, g.band_y());
-    g.press(all, ALT);
-    assert_eq!(g.sent(), [(0, true)]);
+    for open in [true, false] {
+        g.app.cur.view.look.mixer_launcher_open = open;
+        g.frame(PointerFrame::default());
+        assert_eq!(g.playback(1), RowPlayback::Arranger);
+        let (x, y) = (g.origin.0 + 80.0 + 4.0, g.buttons_y());
+        g.press((x + 20.0, y), Modifiers::default());
+        assert_eq!(g.playback(1), RowPlayback::LauncherStopped);
+        g.release((x + 20.0, y));
+        assert_eq!(g.sent(), [(2, false)], "1 回の押しで 1 度だけ");
+        g.press((x + 60.0, y), Modifiers::default());
+        assert_eq!(g.playback(1), RowPlayback::Arranger, "返す");
+        g.release((x + 60.0, y));
+
+        g.press((g.scene_x + 20.0, y), ALT);
+        assert_eq!(g.sent(), [(0, true)]);
+        g.release((g.scene_x + 20.0, y));
+        assert!((0..4).all(|t| g.playback(t) == RowPlayback::LauncherStopped));
+        g.press((g.scene_x + 60.0, y), Modifiers::default());
+        g.release((g.scene_x + 60.0, y));
+        assert!((0..4).all(|t| g.playback(t) == RowPlayback::Arranger), "全部を返す");
+    }
 }
 
 /// 格子の下の境目 (高さを変えるつかみ代) の上では、いちばん下の行の空セルを押したことにならない。
@@ -224,7 +237,7 @@ fn 列へのキーは格子の上でも効く() {
     let solo = |g: &Grid, i: usize| g.app.cur.song_doc.song().tracks[i].solo;
     g.key_at(g.at(2, 4, 50.0), PhysicalKey::Char('S'), Modifiers::default());
     assert!(solo(&g, 2), "格子の上");
-    let strip = (g.origin.0 + 80.0 + 40.0, g.band_y() + 60.0);
+    let strip = (g.origin.0 + 80.0 + 40.0, g.buttons_y() + 80.0);
     g.key_at(strip, PhysicalKey::Char('S'), Modifiers::default());
     assert!(solo(&g, 1), "ストリップの上");
     g.app.apply_select_tracks(1, SelectModifier::Single, &[1, 2, 3, 4]);
