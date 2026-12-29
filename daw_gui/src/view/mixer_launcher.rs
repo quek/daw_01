@@ -28,13 +28,14 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::{AppData, AppEvent};
 use crate::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use crate::handler::launcher::LauncherRowLive;
-use crate::state::HeldPress;
+use crate::state::{HeldPress, LauncherFocus};
 use crate::view::mixer_columns::{MixerColumn, MixerColumns};
 use crate::view::track_color;
 use crate::view::{icons, mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
-use crate::widgets::arrangement::launcher::LauncherCellView;
-use crate::widgets::arrangement::launcher::build::{CellShares, lane_cell_view, track_cell_view};
+use crate::widgets::arrangement::launcher::build::{CellShares, group_columns, lane_cell_view, track_cell_view};
+use crate::widgets::arrangement::launcher::parts::{self, CellTouch};
+use crate::widgets::arrangement::launcher::{GroupColumns, LauncherCellView};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// 格子 1 行 (シーン 1 つ) の高さ (px)。
@@ -43,6 +44,10 @@ pub const CELL_H: f32 = 20.0;
 pub const BAND_H: f32 = 20.0;
 /// 右端のシーンの列の幅 (px、ストリップ 1 本と同じ)。
 pub const SCENE_COL_W: f32 = 80.0;
+/// 格子の下の、止める ■ と返す ▶| の段の高さ (px)。格子を閉じても出る。
+pub const BUTTON_ROW_H: f32 = 20.0;
+/// 2 つのボタンの間 (px)。
+const BUTTON_GAP: f32 = 2.0;
 /// 境目のつかみ代の高さ (px)。
 const HANDLE_H: f32 = 6.0;
 /// 格子の行数の既定 (Launchpad の 8×8 と同じ) と上限。
@@ -50,8 +55,8 @@ pub const DEFAULT_ROWS: u32 = 8;
 pub const MAX_ROWS: u32 = 64;
 /// 格子を伸ばしても、ストリップ (フェーダー) に必ず残す高さ (px)。
 const MIN_STRIP_ROOM: f32 = 220.0;
-/// ▶ の幅 (px)。
-const LAUNCH_W: f32 = 16.0;
+/// シーンの列の ▶ の幅 (px)。
+const BUTTON_W: f32 = 16.0;
 const FONT: f32 = 10.0;
 /// 受け持ち枠の線の太さ (px)。
 const RING_W: f32 = 2.0;
@@ -68,10 +73,10 @@ pub fn grid_height(app: &AppData) -> f32 {
     }
 }
 
-/// ストリップの上に積む高さ (格子 + 常設の帯)。
+/// ストリップの上に積む高さ (格子 + ボタンの段 + 常設の帯)。
 #[must_use]
 pub fn head_height(app: &AppData) -> f32 {
-    grid_height(app) + BAND_H
+    grid_height(app) + BUTTON_ROW_H + BAND_H
 }
 
 /// 1 フレーム分の見え方。
@@ -82,17 +87,19 @@ pub struct View {
     first_row: usize,
     /// 見えている行数。
     rows: usize,
+    /// `rows` のうち、段の中に丸ごと見えている行数。
+    visible_rows: usize,
     blink: bool,
     /// 共有セルの印 (名前の左の `⇌` / 連動ハイライト)・曲線の太さ・選択の枠。アレンジ / ランチャー帯と同じトークン。
     style: ArrangementStyle,
     /// 選択と同じ枠を描くキーボードの焦点 (`AppData::launcher_focus_ring`。空セルの上だけ描く)。
-    focus: Option<crate::state::LauncherFocus>,
+    focus: Option<LauncherFocus>,
     /// 境目のつかみ代 ([`boundary_rect`])。セルの ▶ / ドラッグはここで press を取らない (後勝ちの press の
     /// 取り合いで、セルを撃つのと境目のドラッグが両方始まらないように)。
     pub handle: Rect,
 }
 
-/// 格子と常設の帯の境目のつかみ代 (格子が閉じていれば幅 0)。`pane` = Mixer の面。
+/// 格子とボタンの段の境目のつかみ代 (格子が閉じていれば幅 0)。`pane` = Mixer の面。
 #[must_use]
 pub fn boundary_rect(app: &AppData, pane: Rect) -> Rect {
     let grid_h = grid_height(app);
@@ -114,6 +121,12 @@ struct ColView {
     live: LauncherRowLive,
     /// 自分のセルを持てる行か (純粋なグループトラックは持たない、`row_accepts_cells`)。
     takes_cells: bool,
+    /// ランチャーが握れる行か (テンポ / 拍子のレーンは握れない)。止める ■ を出す条件で、純粋なグループにも出る。
+    launchable: bool,
+    /// 録音待機のトラックか (空セルの記号が ● になる)。
+    armed: bool,
+    /// 純粋なグループなら、まとめセルの縞。自分のセルは (残っていても) 出さない。
+    group: Option<GroupColumns>,
 }
 
 /// 縦スクロールの下限 (最初に見える行の最大): 最後のシーンの下に、少なくとも 1 行の空きの行が見えるところまで
@@ -122,9 +135,9 @@ fn max_first_row(scenes: usize, rows: usize) -> usize {
     (scenes + 1).saturating_sub(rows)
 }
 
-/// `columns` = 並べている列 (トラック / レーン / マスターのレーン)。
+/// `columns` = 並べている列 (トラック / レーン / マスターのレーン)、`pane_h` = Mixer の段の、格子が見える高さ (横スクロールバーを除く)。
 #[must_use]
-pub fn build(app: &AppData, columns: &MixerColumns) -> View {
+pub fn build(app: &AppData, columns: &MixerColumns, pane_h: f32) -> View {
     let song = app.cur.song_doc.song();
     let scenes: Vec<SceneView> = song
         .scenes
@@ -138,7 +151,10 @@ pub fn build(app: &AppData, columns: &MixerColumns) -> View {
         .collect();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let rows = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS) as usize;
-    let first_row = app.cur.view.look.mixer_launcher_scroll.min(max_first_row(scenes.len(), rows));
+    // 段が格子より低いときは、丸ごと見えている行だけを数える (数えないと、隠れた行までスクロールできない)。
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let visible_rows = ((pane_h / CELL_H).max(1.0) as usize).min(rows);
+    let first_row = app.cur.view.look.mixer_launcher_scroll.min(max_first_row(scenes.len(), visible_rows));
     // 組むセルは毎フレーム描くものだけ: 開いていれば見えている行、閉じていれば帯に出す鳴っているセル。
     let shown: Vec<u32> = if app.cur.view.look.mixer_launcher_open {
         scenes.iter().skip(first_row).take(rows).map(|s| s.id).collect()
@@ -158,7 +174,7 @@ pub fn build(app: &AppData, columns: &MixerColumns) -> View {
     let blink = app.cur.transport.playhead_beat.is_none_or(|b| b.rem_euclid(1.0) < 0.5);
     let style = ArrangementStyle::from_theme(&app.theme);
     let focus = app.launcher_focus_ring();
-    View { scenes, cols, first_row, rows, blink, style, focus, handle: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    View { scenes, cols, first_row, rows, visible_rows, blink, style, focus, handle: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 }
 
 /// [`col_view`] が列ごとに引く、1 フレームに 1 度だけ組むもの。
@@ -179,21 +195,27 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
     let keep = |scene_id: u32, clip_id: u32, playing: Option<u32>| {
         ctx.shown.contains(&scene_id) || playing == Some(clip_id)
     };
-    let (live, cells) = match row {
+    let (live, cells, launchable, armed, group) = match row {
         LauncherRow::Track(id) => {
             let t = song.track_by_id(id)?;
-            let live = app.launcher_row_live(id, 0, t.launcher, |cid| {
-                t.session_clip_by_id(cid).map(|sc| (sc.clip.length_beats, sc.launch.looping))
-            });
+            let group = song.track_is_pure_group(id).then(|| group_columns(song, id, ctx.disabled));
+            let live = if group.is_some() {
+                app.group_row_live(id)
+            } else {
+                app.launcher_row_live(id, 0, t.launcher, |cid| {
+                    t.session_clip_by_id(cid).map(|sc| (sc.clip.length_beats, sc.launch.looping))
+                })
+            };
             let playing = live.playback.playing_clip_id();
             let enabled = !ctx.disabled.contains(&id);
             let cells = t
                 .session_clips
                 .iter()
+                .filter(|_| group.is_none())
                 .filter(|sc| keep(sc.scene_id, sc.clip.id, playing))
                 .map(|sc| (sc.scene_id, track_cell_view(app, t, sc, enabled, ctx.shares)))
                 .collect();
-            (live, cells)
+            (live, cells, true, t.armed, group)
         }
         LauncherRow::Lane(k) => {
             let lane = song.automation_lane_by_key(k.track, k.lane)?;
@@ -207,27 +229,52 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
                 .filter(|sc| keep(sc.scene_id, sc.clip.id, playing))
                 .map(|sc| (sc.scene_id, lane_cell_view(app, lane, sc, ctx.shares)))
                 .collect();
-            (live, cells)
+            (live, cells, lane.target.accepts_launcher_cells(), false, None)
         }
     };
     let takes_cells = crate::handler::launcher_cells::row_accepts_cells(song, row);
-    Some(ColView { cells, live, takes_cells })
+    Some(ColView { cells, live, takes_cells, launchable, armed, group })
 }
 
 fn send(ui: &mut Ui<'_, AppData>, ev: LauncherEvent) {
     push_event(ui, AppEvent::Launcher(ev));
 }
 
-/// ▶ の press。押したら `launch` を撃って、離しを預ける (`view::mouse_hold`)。`avoid` (境目のつかみ代) の上では
-/// 取らない。
-fn press_launch(app: &AppData, ui: &mut Ui<'_, AppData>, id: WidgetId, rect: Rect, avoid: Rect, launch: LauncherEvent) {
+/// ボタンや空セルの press: このフレームに `rect` の上で押したか (`avoid` = 境目のつかみ代の上では取らない)。
+/// 離したときでなく押した瞬間に効かせる (ランチャー帯と同じ)。
+fn pressed(ui: &mut Ui<'_, AppData>, id: WidgetId, rect: Rect, avoid: Rect) -> bool {
     let pointer = ui.pointer();
-    let inside = !ui.has_open_popups()
-        && pointer.pos.is_some_and(|(x, y)| rect.contains(x, y) && !avoid.contains(x, y));
-    if !(pointer.primary_just_pressed && inside) {
+    let inside = pointer.pos.is_some_and(|(x, y)| rect.contains(x, y) && !avoid.contains(x, y));
+    let hit = pointer.primary_just_pressed && inside && !ui.has_open_popups();
+    if hit {
+        ui.claim_press(id);
+    }
+    hit
+}
+
+/// `rect` に乗っているか (popup の下・ドラッグの通り道・境目のつかみ代の上は光らない = 押せる場所だけ光る)。
+fn hovered(ui: &Ui<'_, AppData>, rect: Rect, avoid: Rect) -> bool {
+    !ui.has_open_popups() && ui.hover_pos().is_some_and(|(x, y)| rect.contains(x, y) && !avoid.contains(x, y))
+}
+
+/// `rect` のうち、境目のつかみ代 `handle` より上の部分 (境目のダブルクリックで最後の行のセルを作らない / 開かない)。
+fn above(rect: Rect, handle: Rect) -> Rect {
+    if handle.h <= 0.0 || handle.y >= rect.y + rect.h || handle.y + handle.h <= rect.y {
+        return rect;
+    }
+    Rect { h: (handle.y - rect.y).max(0.0), ..rect }
+}
+
+/// `id` の記号を押したままか。
+fn holding(ui: &Ui<'_, AppData>, id: WidgetId) -> bool {
+    ui.pointer().primary_pressed && ui.press_owner() == Some(id)
+}
+
+/// ▶ の press。押したら `launch` を撃って、離しを預ける (`view::mouse_hold`)。
+fn press_launch(app: &AppData, ui: &mut Ui<'_, AppData>, id: WidgetId, rect: Rect, avoid: Rect, launch: LauncherEvent) {
+    if !pressed(ui, id, rect, avoid) {
         return;
     }
-    ui.claim_press(id);
     let press = HeldPress::launch(app.pk(), std::slice::from_ref(&launch));
     send(ui, launch);
     mouse_hold::hold(ui, press);
@@ -318,7 +365,8 @@ pub fn draw_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: Mi
             draw_cell(app, ui, view, (row, cv), scene_id, i, Rect { x, y, w, h: CELL_H });
         }
     }
-    draw_band(app, ui, view, cv, row, Rect { x, y: top + grid_h, w, h: BAND_H }, clip);
+    draw_row_buttons(ui, view, cv, row, Rect { x, y: top + grid_h, w, h: BUTTON_ROW_H }, clip);
+    draw_band(app, ui, view, cv, row, Rect { x, y: top + grid_h + BUTTON_ROW_H, w, h: BAND_H }, clip);
 }
 
 fn draw_cell(
@@ -334,26 +382,39 @@ fn draw_cell(
     let r = Rect { x: slot.x + 1.0, y: slot.y + 1.0, w: slot.w - 2.0, h: slot.h - 2.0 };
     // 部品の id は表示位置で作る (空きの行はシーンの id が無い = 0 で重なる)。
     let wid = WidgetId::ROOT.child((b"mixer_launcher_cell", row, scene_index));
+    // 記号 (▶ / ■ / ●) の押せる範囲と、その右の本体。帯のセルと同じ分け方。
+    let launch = parts::launch_hit_rect(r, &view.style);
+    let body = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
+    let play_id = wid.child(b"play");
+    let touch = CellTouch {
+        launch_hover: hovered(ui, launch, view.handle),
+        body_hover: hovered(ui, body, view.handle),
+        held: holding(ui, play_id),
+    };
     let Some(cell) = col.cells.get(&scene_id).filter(|_| scene_id != 0) else {
-        // 空セル: 押した瞬間にその位置を選ぶ (選択集合は空で焦点がここへ。ランチャー帯の空セルと同じく、掴む実体が無いので
-        // drag と区別せず押したときに、押した時点の修飾で — セルの click と同じ意味)。ダブルクリックで作る。
+        ui.push_rect(RectCommand { rect: slot, fill: p.window_bg, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
+        if let Some(group) = &col.group {
+            let column = group.get(&scene_id);
+            let name = view.scenes.get(scene_index).map_or("", |s| s.name.as_str());
+            let name_w = ui.measure_text(name, FONT);
+            let mut ink = None;
+            ui.heavy(("mixer_launcher_group", row, scene_index), |hctx| {
+                ink = parts::push_group_cell(hctx, &view.style, r, p.window_bg, column, touch, name_w);
+            });
+            if let Some(ink) = ink {
+                let label = Rect { w: (body.w - 2.0).max(0.0), ..body };
+                ui.label_at_clipped(("mixer_launcher_name", row, scene_index), name, text_row(label), FONT, ink);
+            }
+        } else if col.launchable {
+            ui.heavy(("mixer_launcher_empty", row, scene_index), |hctx| {
+                parts::push_empty_cell(hctx, &view.style, r, p.window_bg, col.armed, touch);
+            });
+        }
         // 焦点が居れば選択と同じ枠。
-        push_box(ui, r, p.window_bg, p.border, r);
-        if view.focus == Some(crate::state::LauncherFocus { row, scene_index }) {
+        if view.focus == Some(LauncherFocus { row, scene_index }) {
             push_selection_ring(ui, view, r);
         }
-        let pointer = ui.pointer();
-        if pointer.primary_just_pressed && !ui.has_open_popups() && pointer.pos.is_some_and(|(x, y)| r.contains(x, y)) {
-            ui.claim_press(wid);
-            let modifier = SelectModifier::from_modifiers(pointer.modifiers.shift, pointer.modifiers.ctrl);
-            send(ui, LauncherEvent::SelectSlot { row, scene_index, modifier, pane: LauncherPane::Mixer });
-        }
-        if col.takes_cells && !ui.has_open_popups() && ui.take_double_click_in_rect(r).is_some() {
-            send(ui, LauncherEvent::CreateCell { row, scene_index });
-        }
-        if col.takes_cells {
-            crate::view::launcher_bridge::cell_menu(app, ui, None, row, scene_index, r, crate::state::RenameSurface::Mixer);
-        }
+        empty_cell_input(app, ui, view, (row, col), (play_id, wid), (scene_id, scene_index), [r, launch, body]);
         return;
     };
     let key = crate::handler::launcher_cells::cell_key_in_row(row, cell.clip_id);
@@ -361,11 +422,11 @@ fn draw_cell(
     push_box(ui, r, fill, Color::TRANSPARENT, r);
     let ink = p.ink_for(fill);
     push_curve(ui, view, cell, r, ink);
-    let launch = Rect { w: LAUNCH_W.min(r.w), ..r };
     let queued = col.live.queued.is_some_and(|(id, _)| id == cell.clip_id);
-    // ▶: 予約中は点滅 (押しても変化が無いと「押せていない」としか読めない)。
-    let glyph_color = if queued && view.blink { p.meter_green } else { ink };
-    ui.push_lines(icons::play_triangle(launch, glyph_color, Some(r)));
+    // ▶: 予約中は点滅 (押しても変化が無いと「押せていない」としか読めない)。乗せた / 押した / 点滅の見せ方は帯と同じ。
+    ui.heavy(("mixer_launcher_play", row, scene_index), |hctx| {
+        parts::push_cell_launch(hctx, &view.style, r, fill, cell.follow, touch, queued && view.blink);
+    });
     let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w - 2.0).max(0.0), ..r };
     ui.label_at_clipped(("mixer_launcher_name", row, scene_index), &cell_label(view, cell), text_row(label), FONT, ink);
     // r.md #91: 共有グループの連動ハイライト (ランチャー帯と同じ印・同じ順 = 走行 / 選択の枠より前)。
@@ -386,8 +447,7 @@ fn draw_cell(
     // 右クリック = ランチャー帯と同じメニュー。
     let immediate = ui.pointer().modifiers.alt;
     let play = LauncherEvent::LaunchCell { cell: key, pressed: true, immediate };
-    press_launch(app, ui, wid.child(b"play"), launch, view.handle, play);
-    let body = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
+    press_launch(app, ui, play_id, launch, view.handle, play);
     // 境目のつかみ代の上で押したなら、ドラッグを始めない (始まった後は掴んだまま続ける)。
     let pointer = ui.pointer();
     let on_handle = pointer.primary_just_pressed && pointer.pos.is_some_and(|(x, y)| view.handle.contains(x, y));
@@ -397,10 +457,44 @@ fn draw_cell(
     {
         ui.widget_state::<CellDrag>(drag_wid()).active = Some((key, d));
     }
-    if !ui.has_open_popups() && ui.take_double_click_in_rect(body).is_some() {
+    if !ui.has_open_popups() && ui.take_double_click_in_rect(above(body, view.handle)).is_some() {
         send(ui, LauncherEvent::OpenCellEditor(key));
     }
     crate::view::launcher_bridge::cell_menu(app, ui, Some(key), row, scene_index, r, crate::state::RenameSurface::Mixer);
+}
+
+/// 空セルとまとめセルの入力。記号 = その行を止める (まとめセルは子孫を一斉に撃つ)、本体 = 位置を選ぶ (ダブルクリックで作る)。どちらも押した瞬間に、押した時点の
+/// 修飾で (掴む実体が無いので drag と区別しない)。ランチャーが握れない行には何もしない。`[r, launch, body]` = セル・記号の押せる範囲・その右。
+fn empty_cell_input(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    view: &View,
+    (row, col): (LauncherRow, &ColView),
+    (play_id, body_id): (WidgetId, WidgetId),
+    (scene_id, scene_index): (u32, usize),
+    [r, launch, body]: [Rect; 3],
+) {
+    if !col.launchable {
+        return;
+    }
+    let m = ui.pointer().modifiers;
+    if let (Some(_), LauncherRow::Track(group)) = (&col.group, row) {
+        let play = LauncherEvent::LaunchGroup { group, scene_id, pressed: true, immediate: m.alt };
+        press_launch(app, ui, play_id, launch, view.handle, play);
+    } else if pressed(ui, play_id, launch, view.handle) {
+        send(ui, LauncherEvent::StopRow { row, immediate: m.alt });
+    }
+    if pressed(ui, body_id, body, view.handle) {
+        let modifier = SelectModifier::from_modifiers(m.shift, m.ctrl);
+        send(ui, LauncherEvent::SelectSlot { row, scene_index, modifier, pane: LauncherPane::Mixer });
+    }
+    if !col.takes_cells {
+        return;
+    }
+    if !ui.has_open_popups() && ui.take_double_click_in_rect(above(body, view.handle)).is_some() {
+        send(ui, LauncherEvent::CreateCell { row, scene_index });
+    }
+    crate::view::launcher_bridge::cell_menu(app, ui, None, row, scene_index, r, crate::state::RenameSurface::Mixer);
 }
 
 /// このフレームに掴んでいるセル (掴んだセル, ドラッグ)。行き先は全部の列を描いた後で決める
@@ -408,6 +502,9 @@ fn draw_cell(
 #[derive(Default)]
 struct CellDrag {
     active: Option<(LauncherCellKey, daw_ui_core::DragInfo)>,
+    /// ボタンを押していた最後のフレームの修飾キー。離したフレームはこちらを使う (Ctrl をボタンと同時に離しても、
+    /// Ctrl+クリックのまま。ランチャー帯の `update_sessions` と同じ)。
+    held_modifiers: daw_ui_platform::Modifiers,
 }
 
 fn drag_wid() -> WidgetId {
@@ -443,6 +540,44 @@ impl GridPlace {
         }
         None
     }
+
+    /// 画面の点 `(x, y)` にあるセルの位置と、その升目 (セルの間に隙間は無い)。
+    fn slot_at(self, view: &View, columns: &MixerColumns, x: f32, y: f32) -> Option<GridSlot> {
+        let (col, clip) = self.column_at(columns, x, y)?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let line = ((y - clip.y) / CELL_H).floor().max(0.0) as usize;
+        #[allow(clippy::cast_precision_loss)]
+        let rect = Rect { x: col.x, y: clip.y + line as f32 * CELL_H, w: col.w, h: CELL_H };
+        Some(GridSlot { at: LauncherFocus { row: col.row, scene_index: view.first_row + line }, rect, clip })
+    }
+}
+
+/// [`GridPlace::slot_at`] の答え。
+struct GridSlot {
+    at: LauncherFocus,
+    rect: Rect,
+    /// 升目を切る格子 (見えている範囲)。
+    clip: Rect,
+}
+
+/// ポインタの下の列とセルを `AppData` へ移す (貼り付け先・`Ctrl+A`・矢印・`S`・同じ中身の強調が読む)。`whole` =
+/// 縦を Mixer の全体に広げた [`GridPlace`] (ストリップの上も列に数える)。
+pub fn mirror_pointer(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, columns: &MixerColumns, place: GridPlace, whole: GridPlace) {
+    let pos = ui.hover_pos();
+    // 境目のつかみ代の上はセルでない (押しても境目が取る)。popup の下も同じ。
+    let on_cell = pos.filter(|&(x, y)| !ui.has_open_popups() && !view.handle.contains(x, y));
+    // ランチャーが握れない行 (テンポ / 拍子のレーン) にセルは無い。
+    let slot = on_cell
+        .and_then(|(x, y)| place.slot_at(view, columns, x, y))
+        .filter(|s| view.cols.get(&s.at.row).is_some_and(|c| c.launchable));
+    crate::view::launcher_bridge::mirror_hover(app, ui, LauncherPane::Mixer, slot.map(|s| s.at));
+    let column = pos
+        .and_then(|(x, y)| whole.column_at(columns, x, y))
+        .map(|(c, _)| c.row.track_id())
+        .filter(|id| *id != common::model::MASTER_TRACK_ID);
+    if app.cur.peph.mixer_hovered_column != column {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.peph.mixer_hovered_column = column));
+    }
 }
 
 /// 掴んでいるセルの行き先を決める: 動かさずに離した = 選ぶ、動かして離した = 運ぶ (ランチャー帯と同じ修飾:
@@ -450,38 +585,38 @@ impl GridPlace {
 /// 同じ種類の列 (トラックのセルはトラックの列、レーンのセルはレーンの列) で、セルを持てる列だけ
 /// (handler の `move_launcher_cells` も同じ規則で弾く。置けない列に枠を出すと「落とせそうに見えて何も起きない」)。
 pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, columns: &MixerColumns, place: GridPlace) {
-    let Some((from, d)) = ui.widget_state::<CellDrag>(drag_wid()).active.take() else {
+    let state = ui.widget_state::<CellDrag>(drag_wid());
+    let Some((from, d)) = state.active.take() else {
         return;
     };
     let released = d.kind == daw_ui_core::DragKind::Released;
+    if !released {
+        state.held_modifiers = d.modifiers;
+    }
+    let held = state.held_modifiers;
     if d.delta.0.hypot(d.delta.1) < DRAG_SLOP {
         if released {
-            let m = d.start_modifiers;
-            let modifier = SelectModifier::from_modifiers(m.shift, m.ctrl);
+            let modifier = SelectModifier::from_modifiers(held.shift, held.ctrl);
             send(ui, LauncherEvent::SelectCell { cell: from, modifier, pane: LauncherPane::Mixer });
         }
         return;
     }
     let (x, y) = d.current;
-    let Some((col, grid)) = place.column_at(columns, x, y) else {
+    let Some(GridSlot { at, rect: ghost, clip }) = place.slot_at(view, columns, x, y) else {
         return;
     };
-    let same_kind = crate::handler::launcher_cells::row_accepts(matches!(from, LauncherCellKey::Track(_)), col.row);
-    if !same_kind || !view.cols.get(&col.row).is_some_and(|c| c.takes_cells) {
+    let same_kind = crate::handler::launcher_cells::row_accepts(matches!(from, LauncherCellKey::Track(_)), at.row);
+    if !same_kind || !view.cols.get(&at.row).is_some_and(|c| c.takes_cells) {
         return;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let to_scene_index = view.first_row + ((y - grid.y) / CELL_H).floor().max(0.0) as usize;
     if !released {
-        #[allow(clippy::cast_precision_loss)]
-        let ghost = Rect { x: col.x, y: grid.y + (to_scene_index - view.first_row) as f32 * CELL_H, w: col.w, h: CELL_H };
         ui.push_rect(RectCommand {
             rect: ghost,
             fill: Color::TRANSPARENT,
             border: app.theme.core.accent_line_on(app.theme.core.panel),
             border_width: 2.0,
             radius: [3.0; 4],
-            clip_rect: Some(grid),
+            clip_rect: Some(clip),
         });
         return;
     }
@@ -491,39 +626,88 @@ pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, co
         (true, false) => crate::event_launcher::LauncherDropMode::CopyLinked,
         _ => crate::event_launcher::LauncherDropMode::Move,
     };
-    let moves = vec![crate::event_launcher::LauncherCellMove { from, to_row: col.row, to_scene_index }];
+    let moves = vec![crate::event_launcher::LauncherCellMove { from, to_row: at.row, to_scene_index: at.scene_index }];
     send(ui, LauncherEvent::MoveCells { moves, mode });
 }
 
-/// 常設の帯 1 本: いま鳴っているクリップの名前と進み、右端に ■ (行を止める)。帯のクリックで格子の開閉。
+/// ボタンの段の 1 列分: ■ (行を止める) と ▶| (アレンジへ返す) を半分ずつ。段はシーンと一緒にスクロールせず、格子を
+/// 閉じても出る。ランチャーが握れない行には出さない。■ はアレンジの行でも効く (止めればアレンジのクリップが黙る)。
+fn draw_row_buttons(ui: &mut Ui<'_, AppData>, view: &View, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
+    if !col.launchable {
+        return;
+    }
+    let queued = |id: u32| view.blink && col.live.queued.is_some_and(|(q, _)| q == id);
+    let look = ButtonsLook {
+        stop_blink: queued(common::audio_bridge::LAUNCHER_QUEUED_STOP),
+        return_lit: col.live.playback.is_launcher(),
+        return_blink: queued(common::audio_bridge::LAUNCHER_QUEUED_ARRANGER),
+    };
+    let immediate = ui.pointer().modifiers.alt;
+    let events = [LauncherEvent::StopRow { row, immediate }, LauncherEvent::RowToArranger { row }];
+    draw_button_pair(ui, view, WidgetId::ROOT.child((b"mixer_launcher_row_buttons", row)), slot, clip, look, events);
+}
+
+/// [`draw_button_pair`] の光り方。
+#[derive(Clone, Copy, Default)]
+struct ButtonsLook {
+    stop_blink: bool,
+    return_lit: bool,
+    return_blink: bool,
+}
+
+/// ■ と ▶| を `slot` に半分ずつ並べ、押した瞬間に `[止める, 返す]` を送る。境目のつかみ代の上では取らない。
+fn draw_button_pair(
+    ui: &mut Ui<'_, AppData>,
+    view: &View,
+    id: WidgetId,
+    slot: Rect,
+    clip: Rect,
+    look: ButtonsLook,
+    [stop, back]: [LauncherEvent; 2],
+) {
+    let p = ui.palette();
+    let r = Rect { y: slot.y + 1.0, h: slot.h - 2.0, ..slot };
+    let w = ((r.w - BUTTON_GAP) * 0.5).max(0.0);
+    let left = Rect { w, ..r };
+    let right = Rect { x: r.x + r.w - w, w, ..r };
+    for (i, (r, event)) in [(left, stop), (right, back)].into_iter().enumerate() {
+        let hit = r.intersect(clip);
+        let over = hovered(ui, hit, view.handle);
+        let bg = if over { p.control } else { p.header };
+        push_box(ui, r, bg, p.border, clip);
+        ui.heavy((id, i), |hctx| {
+            hctx.with_clip_rect(clip, |hctx| {
+                if i == 0 {
+                    parts::push_stop_button(hctx, r, bg, over, look.stop_blink);
+                } else {
+                    parts::push_return_button(hctx, &view.style, r, bg, over, look.return_lit, look.return_blink);
+                }
+            });
+        });
+        if pressed(ui, id.child(i), hit, view.handle) {
+            send(ui, event);
+        }
+    }
+}
+
+/// 常設の帯 1 本: いま鳴っているクリップの名前と進み。クリックで格子の開閉。
 fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
     let p = &app.theme.core;
     let r = Rect { x: slot.x, y: slot.y + 1.0, w: slot.w, h: slot.h - 2.0 };
     let playing = col.live.playback.playing_clip_id().and_then(|id| col.cells.values().find(|c| c.clip_id == id));
-    let stop = Rect { x: r.x + r.w - LAUNCH_W, w: LAUNCH_W, ..r };
-    let body = Rect { w: (r.w - LAUNCH_W).max(0.0), ..r };
     match playing {
         Some(c) => {
-            push_box(ui, body, c.color, Color::TRANSPARENT, clip);
+            push_box(ui, r, c.color, Color::TRANSPARENT, clip);
             let ink = p.ink_for(c.color);
-            let text = Rect { x: body.x + 4.0, w: (body.w - 4.0).max(0.0), ..body };
+            let text = Rect { x: r.x + 4.0, w: (r.w - 4.0).max(0.0), ..r };
             ui.label_at_clipped(("mixer_launcher_band", row), &cell_label(view, c), text_row(text), FONT, ink);
             if let Some(t) = col.live.progress {
-                push_progress(app, ui, body, c.color, t, clip);
+                push_progress(app, ui, r, c.color, t, clip);
             }
         }
-        None => push_box(ui, body, p.header, p.border, clip),
+        None => push_box(ui, r, p.header, p.border, clip),
     }
-    // ■: ランチャーが握っている行だけ (アレンジ主導の行を止めると、鳴っていたアレンジまで黙る)。
-    if col.live.playback.is_launcher() {
-        push_box(ui, icons::stop_square(stop), icons::symbol_ink(p, p.panel), Color::TRANSPARENT, clip);
-        let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| stop.contains(x, y) && clip.contains(x, y));
-        if ui.primary_click(WidgetId::ROOT.child((b"mixer_launcher_stop", row)), inside).clicked {
-            let immediate = ui.pointer().modifiers.alt;
-            send(ui, LauncherEvent::StopRow { row, immediate });
-        }
-    }
-    let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| body.contains(x, y) && clip.contains(x, y));
+    let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| r.contains(x, y) && clip.contains(x, y));
     if ui.primary_click(WidgetId::ROOT.child((b"mixer_launcher_band", row)), inside).clicked {
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.cur.view.look.mixer_launcher_open = !app.cur.view.look.mixer_launcher_open));
     }
@@ -532,7 +716,7 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView
 /// 格子の上のホイール = 行 (シーン) のスクロール。ストリップの横スクロールより先に呼ぶ (先に取らないと横へ流れる)。
 /// 縦に動かせないとき (シーンが格子に収まっている) はホイールを取らない (ストリップの横スクロールへ渡す)。
 pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, grid: Rect) {
-    let max_first = max_first_row(view.scenes.len(), view.rows);
+    let max_first = max_first_row(view.scenes.len(), view.visible_rows);
     if grid.h <= 0.0 || max_first == 0 {
         return;
     }
@@ -548,7 +732,7 @@ pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, grid: Re
     }
 }
 
-/// 右端のシーンの列 (横スクロールしない): 格子の行ごとに ▶ + 名前、帯の段に ■ (全部止める)。
+/// 右端のシーンの列 (横スクロールしない): 格子の行ごとに ▶ + 名前、ボタンの段に ■ (全部止める) と ▶| (全部返す)。
 pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, rect: Rect) {
     let p = &app.theme.core;
     ui.push_rect(RectCommand { rect, fill: p.panel, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
@@ -560,7 +744,7 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
             let r = Rect { x: rect.x + 2.0, y: y + 1.0, w: rect.w - 4.0, h: CELL_H - 2.0 };
             push_box(ui, r, scene.color, Color::TRANSPARENT, rect);
             let ink = p.ink_for(scene.color);
-            let launch = Rect { w: LAUNCH_W, ..r };
+            let launch = Rect { w: BUTTON_W, ..r };
             ui.push_lines(icons::play_triangle(launch, ink, Some(r)));
             let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
             ui.label_at_clipped(("mixer_launcher_scene_name", scene.id), &scene.name, text_row(label), FONT, ink);
@@ -572,17 +756,16 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
             crate::view::launcher_bridge::scene_menu(app, ui, scene.id, r, crate::state::RenameSurface::Mixer);
         }
     }
-    let band = Rect { x: rect.x + 2.0, y: rect.y + grid_h + 1.0, w: rect.w - 4.0, h: BAND_H - 2.0 };
-    push_box(ui, band, p.header, p.border, rect);
-    let square = Rect { x: band.x + 2.0, w: band.h, ..band };
-    push_box(ui, icons::stop_square(square), icons::symbol_ink(p, p.header), Color::TRANSPARENT, band);
-    let label = Rect { x: square.x + square.w, w: (band.w - square.w - 2.0).max(0.0), ..band };
-    ui.label_at_clipped("mixer_launcher_stop_all", "全停止", text_row(label), FONT, p.text);
-    let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| band.contains(x, y));
-    if ui.primary_click(WidgetId::ROOT.child(b"mixer_launcher_stop_all"), inside).clicked {
-        let immediate = ui.pointer().modifiers.alt;
-        send(ui, LauncherEvent::StopAllRows { immediate });
-    }
+    // 同じ段に、全部止める ■ と全部をアレンジへ返す ▶|。
+    let slot = Rect { x: rect.x + 2.0, y: rect.y + grid_h, w: rect.w - 4.0, h: BUTTON_ROW_H };
+    let immediate = ui.pointer().modifiers.alt;
+    let events = [LauncherEvent::StopAllRows { immediate }, LauncherEvent::AllToArranger];
+    let id = WidgetId::ROOT.child(b"mixer_launcher_all_buttons");
+    draw_button_pair(ui, view, id, slot, rect, ButtonsLook::default(), events);
+    // 記号だけでは列のボタンと見分けにくいので、全部に効くことを吹き出しで言う。
+    let half = Rect { w: slot.w * 0.5, ..slot };
+    crate::view::hint::show(ui, half, "全部のトラックを止める");
+    crate::view::hint::show(ui, Rect { x: slot.x + half.w, ..half }, "全部のトラックをアレンジに戻す");
 }
 
 /// 格子の境目の `resize_handle` の id。
@@ -594,25 +777,29 @@ pub fn forget_boundary_drag(ui: &mut Ui<'_, AppData>) {
     let _ = ui.resize_handle(BOUNDARY_ID, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Orientation::Vertical);
 }
 
-/// 格子と常設の帯の境目のドラッグ (Q6)。格子の高さを 1 行単位で変え、伸ばしたぶんだけ Mixer の段の高さの記憶を
+/// 格子とボタンの段の境目のドラッグ (Q6)。格子の高さを 1 行単位で変え、伸ばしたぶんだけ Mixer の段の高さの記憶を
 /// 縮めて段の上端を動かさない (= フェーダーが縮む)。`pane` = Mixer の面、`column_h` = 右カラムの高さ (段の高さの
 /// 割合の分母)。
 pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column_h: f32) {
     let handle = boundary_rect(app, pane);
+    let grabbed_id = WidgetId::ROOT.child(b"mixer_launcher_boundary_grabbed");
     // 格子が閉じていても (幅 0 の rect で) 呼ぶ — 掴んだまま格子が閉じても、離しを見て掴みを終える。
     let Some(d) = ui.resize_handle(BOUNDARY_ID, handle, Orientation::Vertical) else {
+        ui.remove_widget_state(grabbed_id);
         return;
     };
     if handle.w <= 0.0 || column_h <= 0.0 {
         return;
     }
     let boundary = d.handle_origin.1 + HANDLE_H * 0.5;
-    let room = (pane.h - BAND_H - MIN_STRIP_ROOM - crate::view::mixer_strips::extra_head_height_without_launcher(app)).max(CELL_H);
+    let room = (pane.h - BUTTON_ROW_H - BAND_H - MIN_STRIP_ROOM - crate::view::mixer_strips::extra_head_height_without_launcher(app)).max(CELL_H);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let max_rows = ((room / CELL_H).floor() as u32).clamp(1, MAX_ROWS);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let rows = (((boundary - pane.y) / CELL_H).round().max(1.0) as u32).min(max_rows);
     let now = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS);
+    // 余地が足りなくても、掴んだときの行数までは戻せる (掴んでいる間に減らした後でも)。
+    let grabbed = *ui.widget_state::<Option<u32>>(grabbed_id).get_or_insert(now);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let rows = (((boundary - pane.y) / CELL_H).round().max(1.0) as u32).min(max_rows.max(grabbed));
     let released = d.released;
     if rows == now && !released {
         return;
@@ -701,7 +888,7 @@ pub fn follow_ring(
 /// 格子の行 `first..last` (シーンの表示位置) が見えるまで縦にスクロールする。
 fn reveal_rows(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, first: usize, last: usize) {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let next = daw_ui_core::reveal_offset(view.first_row as f32, view.rows as f32, first as f32, last as f32) as usize;
+    let next = daw_ui_core::reveal_offset(view.first_row as f32, view.visible_rows as f32, first as f32, last as f32) as usize;
     if next != app.cur.view.look.mixer_launcher_scroll {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.look.mixer_launcher_scroll = next));
     }

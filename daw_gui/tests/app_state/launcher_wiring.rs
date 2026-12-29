@@ -16,6 +16,7 @@ use daw_gui::dispatcher::{
 use daw_gui::event_launcher::{
     LaunchEdit, LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow,
 };
+use daw_gui::event_midi::MidiEvent;
 use daw_gui::state::LauncherFocus;
 use daw_gui::widgets::select_modifier::SelectModifier;
 
@@ -2140,4 +2141,145 @@ fn 範囲選択はクリックした面の並びで解く_マスターのレー�
         sorted(vec![master, tracks[0], tracks[1]]),
         "帯: 一番上のマスターのレーンから T2 まで = マスター / T1 / T2"
     );
+}
+
+/// まとめセルを撃つと、孫まで含む子孫のセルを 1 つに括って撃ち、その列が空の子孫は止める。入れ子のグループ自身・
+/// 無関係な行・無効なトラックには触らない。停止中に撃った Toggle のセルも、先に鳴り出したほかのセルに釣られて止まらない。
+#[test]
+fn まとめセルは子孫を一斉に撃ち空の子は止める() {
+    let (mut app, mut audio_rx, _p) = build_app();
+    seed(&mut app, 7, 2);
+    let (a, b) = (put_cell(&mut app, 2, 0), put_cell(&mut app, 4, 0));
+    put_cell(&mut app, 6, 0);
+    app.edit_song(|song| {
+        // 1 = グループ (2 / 3 = グループ (4) / 5 = 空 / 6 = 無効)、7 = 無関係。
+        for (id, parent) in [(2, 1), (3, 1), (4, 3), (5, 1), (6, 1)] {
+            song.track_by_id_mut(id).unwrap().parent_group_id = Some(parent);
+        }
+        song.track_by_id_mut(6).unwrap().enabled = false;
+        for t in [2, 4] {
+            song.track_by_id_mut(t).unwrap().session_clips[0].launch.mode = common::model::LaunchMode::Toggle;
+        }
+    });
+    // 前に撃って止めた後の形 (engine の走行状態は停止で消えない)。
+    for cell in [a, b] {
+        app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }));
+    }
+    app.cur.transport.is_playing = false;
+    while audio_rx.try_recv().is_ok() {}
+
+    let scene_id = app.cur.song_doc.song().scenes[0].id;
+    let fire = LauncherEvent::LaunchGroup { group: 1, scene_id, pressed: true, immediate: true };
+    app.handle_event(AppEvent::Launcher(fire));
+    for cell in [a, b] {
+        assert_eq!(app.cur.song_doc.song().track_by_id(cell.row().track_id()).unwrap().launcher, RowPlayback::Launcher { clip_id: cell.clip_id() });
+    }
+    assert_eq!(launcher_of(&app, 5), RowPlayback::LauncherStopped, "空の子は止まる");
+    for id in [1, 3, 6, 7] {
+        assert_eq!(launcher_of(&app, id), RowPlayback::Arranger, "行 {id} は触らない");
+    }
+    let sent: Vec<AudioCommand> = std::iter::from_fn(|| audio_rx.try_recv().ok()).collect();
+    let at = |f: &dyn Fn(&AudioCommand) -> bool| sent.iter().enumerate().filter(|(_, c)| f(c)).map(|(i, _)| i).collect::<Vec<_>>();
+    let begin = at(&|c| matches!(c, AudioCommand::BeginAtomic { .. }));
+    let end = at(&|c| matches!(c, AudioCommand::EndAtomic { .. }));
+    assert_eq!((begin.len(), end.len()), (1, 1), "1 つの括り: {sent:?}");
+    let play = at(&|c| matches!(c, AudioCommand::Play { .. }));
+    let fired = at(&|c| {
+        matches!(
+            c,
+            AudioCommand::LaunchCell { pressed: true, immediate: true, .. } | AudioCommand::StopRow { immediate: true, .. }
+        )
+    });
+    assert_eq!(fired.len(), 3, "2 つ撃って 1 つ止める。Alt は空の子にも効く: {sent:?}");
+    assert!(play.len() == 1 && begin[0] < play[0] && play[0] < fired[0] && fired[2] < end[0], "{sent:?}");
+
+    // グループの行の ■・返す・Enter も同じ範囲に、1 つに括って効く。グループの返すボタンは、子をランチャーが握る間だけ灯る。
+    assert!(app.group_row_live(1).playback.is_launcher());
+    app.handle_event(AppEvent::Launcher(LauncherEvent::RowToArranger { row: LauncherRow::Track(1) }));
+    assert!([2, 4, 5].iter().all(|id| launcher_of(&app, *id) == RowPlayback::Arranger));
+    assert!(!app.group_row_live(1).playback.is_launcher());
+    while audio_rx.try_recv().is_ok() {}
+    app.handle_event(AppEvent::Launcher(LauncherEvent::StopRow { row: LauncherRow::Track(1), immediate: true }));
+    assert!([2, 4, 5].iter().all(|id| launcher_of(&app, *id) == RowPlayback::LauncherStopped));
+    // グループ自身の行 (入れ子も) も止まる・返る — 画像や字幕のクリップと、グループになる前のセルを持ちうる。
+    assert!([1, 3].iter().all(|id| launcher_of(&app, *id) == RowPlayback::LauncherStopped));
+    assert!([6, 7].iter().all(|id| launcher_of(&app, *id) == RowPlayback::Arranger));
+    let sent: Vec<AudioCommand> = std::iter::from_fn(|| audio_rx.try_recv().ok()).collect();
+    let stops = sent.iter().filter(|c| matches!(c, AudioCommand::StopRow { immediate: true, .. })).count();
+    assert_eq!(stops, 5, "{sent:?}");
+    assert!(matches!(sent.first(), Some(AudioCommand::BeginAtomic { .. })), "{sent:?}");
+    assert!(matches!(sent.last(), Some(AudioCommand::EndAtomic { .. })), "{sent:?}");
+
+    // セルの無い列 = 全部止めるだけ。再生は始めない。
+    app.cur.transport.is_playing = false;
+    let fire = LauncherEvent::LaunchGroup { group: 1, scene_id: 0, pressed: true, immediate: false };
+    app.handle_event(AppEvent::Launcher(LauncherEvent::RowToArranger { row: LauncherRow::Track(1) }));
+    app.handle_event(AppEvent::Launcher(fire));
+    assert!([1, 2, 3, 4, 5].iter().all(|id| launcher_of(&app, *id) == RowPlayback::LauncherStopped));
+    // シーンや「全部止める」が握ったのがグループ自身の行だけでも、返すボタンは灯り、押せば返る。
+    for id in [2, 4, 5] {
+        app.handle_event(AppEvent::Launcher(LauncherEvent::RowToArranger { row: LauncherRow::Track(id) }));
+    }
+    assert!(app.group_row_live(1).playback.is_launcher());
+    app.handle_event(AppEvent::Launcher(LauncherEvent::RowToArranger { row: LauncherRow::Track(1) }));
+    assert!([1, 2, 3, 4, 5].iter().all(|id| launcher_of(&app, *id) == RowPlayback::Arranger));
+    assert!(!std::iter::from_fn(|| audio_rx.try_recv().ok()).any(|c| matches!(c, AudioCommand::Play { .. })));
+}
+
+/// グループの行の Enter と、割り当てたパッドは、まとめセルの記号を押したのと同じ: 子のセルのある列は一斉に撃ち、無い列は止める。
+/// グループになる前のセル (見えない) は撃たず、範囲選択にも入らない。
+#[test]
+fn グループの行の_enter_とパッドはまとめセルを撃つ() {
+    use common::model::{BindingTarget, MidiBindInput, MidiBinding};
+    let (mut app, _rx, _p) = build_app();
+    seed(&mut app, 3, 2);
+    let hidden = put_cell(&mut app, 1, 0);
+    let (a, b) = (put_cell(&mut app, 2, 0), put_cell(&mut app, 3, 0));
+    app.edit_song(|song| {
+        for id in [2, 3] {
+            song.track_by_id_mut(id).unwrap().parent_group_id = Some(1);
+        }
+    });
+    let scenes: Vec<u32> = app.cur.song_doc.song().scenes.iter().map(|s| s.id).collect();
+    for (note, scene_id) in [(1, scenes[0]), (2, scenes[1])] {
+        let target = BindingTarget::LaunchCell { track_id: 1, scene_id };
+        let binding = MidiBinding { channel: 0, input: MidiBindInput::Note(note), legacy_controller: None, target };
+        app.edit_song(|song| song.midi_bindings.push(binding));
+    }
+    app.handle_event(AppEvent::Midi(MidiEvent::ControllerConnected("lp".into())));
+    app.sync_surfaces();
+    let on = |app: &mut AppData, scene_index: usize, pad: &str| match pad {
+        "割り当てたパッド" => {
+            app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 1 + scene_index as u8, velocity: 100 });
+        }
+        "Launchpad" => {
+            // 左上が 81、1 段下が 71。
+            let bytes = vec![0x90, 81 - 10 * scene_index as u8, 100];
+            app.handle_event(AppEvent::Midi(MidiEvent::ControllerInput { controller: "lp".into(), bytes }));
+        }
+        _ => {
+            app.select_launcher_slot(LauncherFocus { row: LauncherRow::Track(1), scene_index }, SelectModifier::Single, LauncherPane::Band);
+            app.launch_focused_cell();
+        }
+    };
+    for pad in ["Enter", "割り当てたパッド", "Launchpad"] {
+        on(&mut app, 0, pad);
+        for cell in [a, b] {
+            assert_eq!(launcher_of(&app, cell.row().track_id()), RowPlayback::Launcher { clip_id: cell.clip_id() }, "{pad}");
+        }
+        assert_ne!(launcher_of(&app, 1), RowPlayback::Launcher { clip_id: hidden.clip_id() }, "{pad}: 見えないセル");
+        on(&mut app, 1, pad);
+        assert!([1, 2, 3].iter().all(|id| launcher_of(&app, *id) == RowPlayback::LauncherStopped), "{pad}: 空の列は止める");
+    }
+
+    let at = |track, scene_index| LauncherFocus { row: LauncherRow::Track(track), scene_index };
+    app.select_launcher_slot(at(1, 0), SelectModifier::Single, LauncherPane::Band);
+    app.select_launcher_slot(at(3, 1), SelectModifier::RangeFromAnchor, LauncherPane::Band);
+    assert_eq!(app.cur.selection.selected_launcher_cells, [a, b], "見えないセルは範囲に入らない");
+
+    // 畳んで見えなくなった行の焦点は、Enter で撃たない。
+    app.select_launcher_slot(at(2, 0), SelectModifier::Single, LauncherPane::Band);
+    app.cur.view.look.collapsed_groups.insert(1);
+    app.launch_focused_cell();
+    assert_eq!(launcher_of(&app, 2), RowPlayback::LauncherStopped);
 }

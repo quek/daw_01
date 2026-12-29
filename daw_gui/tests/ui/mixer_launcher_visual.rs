@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use common::protocol::PluginCommand;
+use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use daw_gui::app::{AppData, AppEvent};
@@ -23,13 +23,20 @@ use daw_ui_renderer::{OffscreenRenderer, Scene};
 
 use crate::gpu;
 
-const W: u32 = 1280;
-const H: u32 = 900;
+pub(crate) const W: u32 = 1280;
+pub(crate) const H: u32 = 900;
+/// 格子とストリップの間 (ボタンの段 + 常設の帯)。
+pub(crate) const HEAD_H: f32 = daw_gui::view::mixer_launcher::BUTTON_ROW_H + daw_gui::view::mixer_launcher::BAND_H;
 /// `view/mixer_columns.rs` の strip 幅 (`STRIP_WIDTH`、crate の外からは見えない)。
 const STRIP_WIDTH: f32 = 80.0;
 
 fn build_app(theme: &str) -> AppData {
-    let (audio_tx, _audio_rx) = mpsc::unbounded_channel();
+    build_app_with_audio(theme).0
+}
+
+/// [`build_app`] と、engine へ送った命令の受け口 (`mixer_launcher_input` が見る)。
+pub(crate) fn build_app_with_audio(theme: &str) -> (AppData, UnboundedReceiver<AudioCommand>) {
+    let (audio_tx, audio_rx) = mpsc::unbounded_channel();
     let (plugin_tx, plugin_rx): (_, UnboundedReceiver<PluginCommand>) = mpsc::unbounded_channel();
     let event_dispatcher: Arc<dyn BackgroundDispatcher> = RecordingDispatcher::new();
     let job_dispatcher: Arc<dyn JobDispatcher> = Arc::new(NoopJobDispatcher);
@@ -59,7 +66,7 @@ fn build_app(theme: &str) -> AppData {
     song.ensure_clip_contents();
     app.cur.song_doc.replace_song(song);
     app.cur.view.look.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
-    app
+    (app, audio_rx)
 }
 
 fn render(renderer: &mut OffscreenRenderer, app: &AppData, name: &str) -> (Scene, Vec<u8>) {
@@ -81,7 +88,7 @@ fn render(renderer: &mut OffscreenRenderer, app: &AppData, name: &str) -> (Scene
 }
 
 /// ストリップの背景 (幅 80px、背の高い矩形) の上端。左から順に。
-fn strip_tops(scene: &Scene) -> Vec<(f32, f32)> {
+pub(crate) fn strip_tops(scene: &Scene) -> Vec<(f32, f32)> {
     let mut v: Vec<(f32, f32)> = scene
         .iter_rects()
         .filter(|r| (r.rect.w - STRIP_WIDTH).abs() < 0.01 && r.rect.h > 100.0)
@@ -122,7 +129,7 @@ fn 格子を開いてもストリップは動かず_セルはストリップの�
         // 格子は帯の上: セル 1 (トラック 2 = 2 本目のストリップ / シーン 1 = 格子の 1 行目)。
         let grid_rows = daw_gui::view::mixer_launcher::DEFAULT_ROWS as f32;
         let row_h = daw_gui::view::mixer_launcher::CELL_H;
-        let band_h = daw_gui::view::mixer_launcher::BAND_H;
+        let band_h = HEAD_H;
         let strip_top = after[1].1;
         let grid_top = strip_top - band_h - grid_rows * row_h;
         let bright = px(&rgba, after[1].0 + STRIP_WIDTH * 0.75, grid_top + row_h * 0.5 + 4.0);
@@ -183,7 +190,7 @@ fn 空セルを選ぶと選択と同じ枠が出る() {
     let Some(mut renderer) = gpu::open(W, H) else { return };
     let grid_rows = daw_gui::view::mixer_launcher::DEFAULT_ROWS as f32;
     let row_h = daw_gui::view::mixer_launcher::CELL_H;
-    let band_h = daw_gui::view::mixer_launcher::BAND_H;
+    let band_h = HEAD_H;
     for theme in ["dark", "light"] {
         let mut app = build_app(theme);
         app.cur.view.look.mixer_launcher_open = true;
@@ -352,7 +359,7 @@ fn 開いているレーンはトラックの右隣とシーンの列の左隣�
     let Some(mut renderer) = gpu::open(W, H) else { return };
     let grid_rows = daw_gui::view::mixer_launcher::DEFAULT_ROWS as f32;
     let row_h = daw_gui::view::mixer_launcher::CELL_H;
-    let band_h = daw_gui::view::mixer_launcher::BAND_H;
+    let band_h = HEAD_H;
     for theme in ["dark", "light"] {
         let mut app = build_app_with_lanes(theme);
         let (open, rgba) = render(&mut renderer, &app, &format!("{theme}_lanes"));
@@ -414,5 +421,38 @@ fn 開いているレーンはトラックの右隣とシーンの列の左隣�
         );
         let xs = |v: &[(f32, f32)]| v.iter().take(4).map(|p| p.0).collect::<Vec<_>>();
         assert_eq!(xs(&grid_closed), xs(&folded), "[{theme}] 格子を畳んだらストリップはレーンの無いときと同じく詰める");
+    }
+}
+
+/// グループの列のまとめセルは、子のセルの色を曲の順に横縞で重ねる (子が 1 つなら 1 色)。
+#[test]
+fn まとめセルは子の色の縞になる() {
+    use daw_gui::view::mixer_launcher::{CELL_H, DEFAULT_ROWS};
+    let Some(mut renderer) = gpu::open(W, H) else { return };
+    for theme in ["dark", "light"] {
+        let mut app = build_app(theme);
+        app.cur.view.look.mixer_launcher_open = true;
+        app.edit_song(|song| {
+            for id in [2, 3] {
+                song.track_by_id_mut(id).unwrap().parent_group_id = Some(1);
+            }
+            // 子 2 (黄) と子 3 (暗い青) を同じシーン 1 に並べ、シーン 3 には子 3 だけ。
+            let dark = song.track_by_id(3).unwrap().session_clips[0].clone();
+            let cells = &mut song.track_by_id_mut(3).unwrap().session_clips;
+            cells[0].scene_id = 1;
+            let mut other = dark;
+            other.scene_id = 3;
+            other.clip.id = 9;
+            cells.push(other);
+        });
+        let (scene, rgba) = render(&mut renderer, &app, &format!("{theme}_group"));
+        let (x, top) = strip_tops(&scene)[0];
+        #[allow(clippy::cast_precision_loss)]
+        let row = |i: u32| top - HEAD_H - (DEFAULT_ROWS - i) as f32 * CELL_H;
+        let right = x + STRIP_WIDTH - 6.0;
+        let (upper, lower) = (luma(px(&rgba, right, row(0) + 5.0)), luma(px(&rgba, right, row(0) + 15.0)));
+        assert!(upper > lower + 60.0, "[{theme}] 上が黄、下が暗い青: {upper} / {lower}");
+        let (upper, lower) = (px(&rgba, right, row(2) + 5.0), px(&rgba, right, row(2) + 15.0));
+        assert_eq!(upper, lower, "[{theme}] 1 色");
     }
 }

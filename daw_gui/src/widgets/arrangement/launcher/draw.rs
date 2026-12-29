@@ -14,30 +14,8 @@
 
 use super::*;
 
-use daw_ui_core::color::composite_over;
-use daw_ui_core::theme::Palette;
-
 use super::cell_curve::cell_content_map;
-use crate::view::icons;
-
-/// 可変背景の上に置く標識の材料。
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Indicator {
-    /// 敷くチップ (半透明)。
-    pub chip: Color,
-    /// チップを敷いた**あと**の実効背景。この上に置くものは全部ここを基準に色を選ぶ。
-    pub eff_bg: Color,
-    /// 記号のインク。
-    pub ink: Color,
-}
-
-impl Indicator {
-    /// クローム面 (停止列 / 見出し / 空セル) に置く標識: インクを [`icons::symbol_ink`] にする。
-    #[must_use]
-    pub(super) fn on_chrome(self, p: &Palette) -> Self {
-        Self { ink: icons::symbol_ink(p, self.eff_bg), ..self }
-    }
-}
+use super::parts::*;
 
 /// このフレームのポインタ状態 (どこに乗っているか / 何を押しているか)。
 ///
@@ -64,69 +42,15 @@ impl LauncherFeedback {
         self.held == Some(btn)
     }
 
-    /// セルの ▶ に乗っているか。
+    /// セル `key` の上のポインタの状態。
     #[must_use]
-    fn hovers_cell_launch(self, key: LauncherCellKey) -> bool {
-        self.hover == Some(press::Zone::CellLaunch(key))
+    fn touch(self, key: LauncherCellKey) -> CellTouch {
+        CellTouch {
+            launch_hover: self.hover == Some(press::Zone::CellLaunch(key)),
+            body_hover: self.hover == Some(press::Zone::CellBody(key)),
+            held: self.is_held(LauncherButton::Cell(key)),
+        }
     }
-
-    /// セル本体 (▶ を除く) に乗っているか。
-    #[must_use]
-    fn hovers_cell_body(self, key: LauncherCellKey) -> bool {
-        self.hover == Some(press::Zone::CellBody(key))
-    }
-}
-
-/// ボタンの「押されている / 乗っている」を、可変背景の上でも沈まない形で出す。
-///
-/// **チップの濃さだけで表す。** 記号の色や大きさを変えると、クリップ色によって
-/// 見え方が反転する (明るい塗りの上では濃くしたつもりが薄く見える)。チップは
-/// [`Palette::scrim`] の重ね塗りなので、どの塗りの上でも「押すほど沈む」向きが
-/// 保たれる。
-#[must_use]
-fn interactive_indicator(p: &Palette, bg: Color, hovered: bool, held: bool) -> Indicator {
-    let base = indicator_on(p, bg);
-    if !hovered && !held {
-        return base;
-    }
-    // 押下 = チップ 2 枚重ね / hover = 1.5 枚相当。合成後の実効背景から
-    // インクを引き直すので、濃くしてもコントラストは保たれる。
-    let extra = if held { p.scrim } else { p.scrim.with_alpha(p.scrim.a * 0.5) };
-    let eff_bg = composite_over(extra, base.eff_bg);
-    Indicator { chip: base.chip, eff_bg, ink: p.adapt_on(eff_bg, p.ink_for(eff_bg)) }
-}
-
-/// セルのボタン (▶ / ■ / ●) の材料。**平常時はチップを敷かない** (`chip` は透明、
-/// 実効背景 = 塗りそのもの) — 枠が無いので中身のノート / 波形がボタンの裏まで
-/// 通り、Bitwig のセルと同じ見え方になる。hover / 押下のときだけ
-/// [`interactive_indicator`] に倒してチップで沈める (押せた / 乗っているの
-/// フィードバックはチップの濃さで表す規則のまま)。
-///
-/// インクは塗りから直接 [`Palette::adapt_on`] で寄せるので、どの塗りでも沈まない
-/// (`tests::セルの標識はどの塗りの上でも読める` がチップ有り / 無しの両方を測る)。
-#[must_use]
-pub(super) fn bare_indicator(p: &Palette, bg: Color, hovered: bool, held: bool) -> Indicator {
-    if hovered || held {
-        return interactive_indicator(p, bg, hovered, held);
-    }
-    Indicator { chip: Color::TRANSPARENT, eff_bg: bg, ink: p.adapt_on(bg, p.ink_for(bg)) }
-}
-
-/// 可変背景 `bg` の上に標識を置くための材料を作る。
-///
-/// チップ (`Palette::scrim`) を 1 枚敷いて背景を正規化し、**その合成結果から**
-/// インクを決める。呼び出し側が明暗を選ばないので、明るいクリップ色でも暗い
-/// クリップ色でも記号が沈まない。
-///
-/// **極性 2 択 (`ink_for`) だけでは足りない。** 半透明チップを明るい面に敷くと
-/// 実効背景が明暗の境目付近に来ることがあり、そこでは 2 択のどちらを選んでも
-/// 3:1 に届かない (ライトテーマのレーン色で実測 2.54:1)。極性を選んだうえで
-/// [`Palette::adapt_on`] で必要なぶんだけ明度を寄せる。
-#[must_use]
-pub(super) fn indicator_on(p: &Palette, bg: Color) -> Indicator {
-    let chip = p.scrim;
-    let eff_bg = composite_over(chip, bg);
-    Indicator { chip, eff_bg, ink: p.adapt_on(eff_bg, p.ink_for(eff_bg)) }
 }
 
 /// ランチャー帯を描き、`response.launcher` の rect 群を埋める。
@@ -364,37 +288,6 @@ fn draw_scene_head(
     }
 }
 
-/// 予約の残り拍を小さく出す (`anchor` の下端に右寄せ)。
-///
-/// 高さが足りない行では **何も描かない** — 潰れた数字を出すより、点滅だけで
-/// 「待っている」を伝えるほうが読み違えが少ない。
-fn push_countdown(hctx: &mut HeavyCtx<'_, '_, AppData>, anchor: Rect, bg: Color, text: &str) {
-    const FONT: f32 = 9.0;
-    if anchor.h < FONT * 2.2 || anchor.w < FONT * 1.5 {
-        return;
-    }
-    let ind = indicator_on(hctx.palette(), bg);
-    #[allow(clippy::cast_precision_loss)]
-    let w = (text.chars().count() as f32 * FONT * 0.62).min(anchor.w - 2.0);
-    let chip = Rect {
-        x: anchor.x + anchor.w - w - 1.0,
-        y: anchor.y + anchor.h - FONT * 1.3 - 1.0,
-        w,
-        h: FONT * 1.3,
-    };
-    push_rounded(hctx, chip, ind.chip, Color::TRANSPARENT, 2.0);
-    hctx.push_text(GlyphArea {
-        text: text.into(),
-        left: chip.x,
-        top: chip.y,
-        font_size: FONT,
-        line_height: FONT * 1.3,
-        color: ind.ink,
-        clip_rect: Some(chip),
-        ..GlyphArea::default()
-    });
-}
-
 // ============================================================
 // 格子 (行 × 列)
 // ============================================================
@@ -474,22 +367,14 @@ fn row_buttons(
     view: &LauncherRowView,
 ) {
     let l = &f.launcher;
-    let p = hctx.palette();
-    let bg = f.style.header_bg;
     // この行に「止める」/「アレンジへ返す」の予約が入っているか。予約中は点滅させる
     // — 量子化が 1 小節なら押してから最大 1 小節ぶん何も起きないので、押せたことが
     // その場で見えないと「効いていない」としか読めない。
     let queued = f.launcher_view.queued.get(&row_key).copied();
     let stop_queued = queued.is_some_and(QueuedView::is_stop);
     let stop_rect = Rect { x: l.stop_col.x, y: top, w: l.stop_col.w, h: height };
-    let stop_ind = interactive_indicator(
-        p,
-        bg,
-        fb.hover == Some(press::Zone::RowStop(row_key)),
-        stop_queued && fb.blink,
-    )
-    .on_chrome(p);
-    push_stop_glyph(hctx, square_in(stop_rect, 8.0), stop_ind);
+    let over = fb.hover == Some(press::Zone::RowStop(row_key));
+    push_stop_button(hctx, stop_rect, f.style.header_bg, over, stop_queued && fb.blink);
     row_return_button(hctx, f, fb, row_key, top, height, view);
     // **残り拍の数字はここに出さない。** 停止列 / 返す列は 16px しか無く、
     // `2.3` (9px フォントで約 17px) が必ず切れる。数字は `row_cells` が
@@ -523,19 +408,11 @@ fn row_return_button(
     height: f32,
     view: &LauncherRowView,
 ) {
-    let l = &f.launcher;
-    let p = hctx.palette();
     let ret_queued =
         f.launcher_view.queued.get(&row_key).copied().is_some_and(QueuedView::is_arranger);
-    let ret_rect = Rect { x: l.return_col.x, y: top, w: l.return_col.w, h: height };
-    let ret_ind = interactive_indicator(
-        p,
-        f.style.header_bg,
-        fb.hover == Some(press::Zone::RowReturn(row_key)),
-        ret_queued && fb.blink,
-    )
-    .on_chrome(p);
-    push_return_glyph(hctx, square_in(ret_rect, 10.0), ret_ind, view.launcher_owns(), f.style);
+    let ret_rect = Rect { x: f.launcher.return_col.x, y: top, w: f.launcher.return_col.w, h: height };
+    let over = fb.hover == Some(press::Zone::RowReturn(row_key));
+    push_return_button(hctx, f.style, ret_rect, f.style.header_bg, over, view.launcher_owns(), ret_queued && fb.blink);
 }
 
 /// 畳んだ帯に残す「アレンジへ返す」列 (グローバル + 各行)。格子は無いので行の下端線と
@@ -599,7 +476,7 @@ fn row_cells(
         if takes_cells && hit.w > 1.0 && hit.h > 1.0 {
             out.cell_rects.push((key, hit));
         }
-        let cell = (!view.group && key.scene_id != 0).then(|| view.cells.get(&key.scene_id)).flatten();
+        let cell = (view.group.is_none() && key.scene_id != 0).then(|| view.cells.get(&key.scene_id)).flatten();
         if let Some(cell) = cell {
             let is_playing = playing == Some(cell.clip_id);
             let d = CellDraw {
@@ -612,10 +489,10 @@ fn row_cells(
             draw_filled_cell(hctx, app, tempo_map, f, fb, d, cell);
             continue;
         }
-        if view.group {
-            draw_group_cell(hctx, f, fb, r, key, i);
+        if let Some(group) = &view.group {
+            draw_group_cell(hctx, f, fb.touch(key), r, group.get(&key.scene_id), i);
         } else {
-            draw_empty_cell(hctx, f, fb, r, key, view.armed);
+            push_empty_cell(hctx, f.style, r, f.style.bg, view.armed, fb.touch(key));
         }
         // キーボードの焦点は選択と同じ枠 (焦点と選択は 1 つ)。クリップのあるセルは選択集合の枠が受け持つので、
         // ここで描くのは空セルとまとめセル (= 選択集合に入らない位置) だけ。
@@ -645,45 +522,6 @@ fn queued_for_cell(
 // セル
 // ============================================================
 
-/// 空セル。アーム中の行なら録音の丸、非アームなら停止の四角 (Bitwig)。
-fn draw_empty_cell(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    f: &ArrangementFrame<'_>,
-    fb: LauncherFeedback,
-    r: Rect,
-    key: LauncherCellKey,
-    armed: bool,
-) {
-    let p = hctx.palette();
-    let bg = f.style.bg;
-    // 本体に乗っているだけでも薄く起こす (「ここは押せる場所です」を示す面)。
-    // **記号の上と本体では濃さを変える** — 押して起きることが違うので
-    // (記号 = その行を止める / 本体 = 焦点を移すだけ)、同じ見た目にしない。
-    let body_hover = fb.hovers_cell_body(key);
-    let base = if body_hover { 0.40 } else { 0.25 };
-    push_rounded(hctx, r, p.control.with_alpha(base), Color::TRANSPARENT, 0.0);
-    let btn = layout::launch_button_rect(r, f.style);
-    let btn_ind = bare_indicator(
-        p,
-        composite_over(p.control.with_alpha(base), bg),
-        fb.hovers_cell_launch(key),
-        fb.is_held(LauncherButton::Cell(key)),
-    )
-    .on_chrome(p);
-    push_launch_hover_wash(hctx, fb, key, r, f.style, btn_ind);
-    push_chip(hctx, btn, btn_ind);
-    let s = (btn.w * 0.6).max(3.0);
-    let inner = Rect { x: btn.x + (btn.w - s) * 0.5, y: btn.y + (btn.h - s) * 0.5, w: s, h: s };
-    if armed {
-        // 録音の丸。**赤は「アーム」の意味色なので、面から離れる明度へ寄せて必ず立たせる**
-        // (`adapt_on` は色相を保つので赤のままコントラストだけが上がる)。
-        let dot = p.adapt_on(btn_ind.eff_bg, p.meter_red);
-        push_rounded(hctx, inner, dot, Color::TRANSPARENT, s * 0.5);
-    } else {
-        push_rounded(hctx, inner, btn_ind.ink, Color::TRANSPARENT, 0.0);
-    }
-}
-
 /// [`draw_filled_cell`] に渡す「このセルの今の状態」。
 ///
 /// 個別引数で並べると 10 個を超えて、呼び出し側で順番を取り違えても型が同じ
@@ -710,7 +548,7 @@ fn draw_filled_cell(
     d: CellDraw,
     cell: &LauncherCellView,
 ) {
-    let (r, key) = (d.rect, d.key);
+    let (r, key, touch) = (d.rect, d.key, fb.touch(d.key));
     let fill = if cell.muted { muted_dim_fill(cell.color) } else { cell.color };
     push_rounded(hctx, r, fill, f.style.clip_border, CELL_RADIUS);
     let btn = layout::launch_button_rect(r, f.style);
@@ -755,14 +593,7 @@ fn draw_filled_cell(
     // そちらは数字だけ出して行の停止 / 返すボタン側を点滅させる。
     let blink_queued =
         d.queued.is_some_and(|q| !q.is_stop() && !q.is_arranger()) && fb.blink;
-    let ind = bare_indicator(
-        hctx.palette(),
-        fill,
-        fb.hovers_cell_launch(key),
-        fb.is_held(LauncherButton::Cell(key)) || blink_queued,
-    );
-    push_launch_hover_wash(hctx, fb, key, r, f.style, ind);
-    push_launch_glyph(hctx, btn, ind, cell.follow);
+    push_cell_launch(hctx, f.style, r, fill, cell.follow, touch, blink_queued);
     // 残り拍 (発火まで)。セル右端に置く = ラベルの右、進捗バーの上。
     if let Some(q) = d.queued {
         push_countdown(hctx, Rect { h: (r.h - PROGRESS_BAR_H).max(0.0), ..r }, fill, &q.label());
@@ -899,185 +730,26 @@ fn draw_cell_curve(
     }
 }
 
-/// グループトラック行の「まとめセル」。子行のセル色を縞にして重ね、シーン名を載せる。
-/// まとめセルを描くのは自分のクリップを鳴らさない group だけ
-/// ([`Song::track_is_pure_group`](common::model::Song::track_is_pure_group)) なので、行の意味が衝突しない。
+/// グループトラック行の「まとめセル」。子孫のセルの色を縞にして重ね、シーン名を載せる。
 fn draw_group_cell(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
-    fb: LauncherFeedback,
+    touch: CellTouch,
     r: Rect,
-    key: LauncherCellKey,
+    column: Option<&GroupColumn>,
     col: usize,
 ) {
-    let ArrangementRowKey::Track(group_id) = key.row else {
+    let name = f.launcher_view.scenes.get(col).map(|s| &s.name);
+    let name_w = name.map_or(0.0, |n| hctx.ui_mut().measure_text(n, f.style.clip_text_size));
+    let Some(ink) = push_group_cell(hctx, f.style, r, f.style.bg, column, touch, name_w) else {
         return;
     };
-    if key.scene_id == 0 {
-        // 実体の無い列 = 空セルと同じ見た目 (押すと子行が一斉停止するので、
-        // 「押せるのに何も見えない」状態を作らない)。
-        draw_empty_cell(hctx, f, fb, r, key, false);
-        return;
-    }
-    let stripes: Vec<Color> = f
-        .tracks
-        .iter()
-        .filter(|t| press::is_group_descendant(f.tracks, t.id, group_id))
-        .filter_map(|t| {
-            f.launcher_view
-                .rows
-                .get(&ArrangementRowKey::Track(t.id))
-                .and_then(|row| row.cells.get(&key.scene_id))
-                .map(|c| c.color)
-        })
-        .collect();
-    if stripes.is_empty() {
-        // 子が誰もこの列にセルを持たない = 押すと一斉停止。空セルとして描く。
-        draw_empty_cell(hctx, f, fb, r, key, false);
-        return;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let sh = r.h / stripes.len() as f32;
-    for (i, c) in stripes.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
-        let y = r.y + i as f32 * sh;
-        push_filled_rect(hctx, Rect { x: r.x, y, w: r.w, h: sh }, *c);
-    }
-    let base = stripes[0];
     let btn = layout::launch_button_rect(r, f.style);
-    // **まとめセルも押せる場所なので、押せるように見せる。** 以前はここだけ
-    // `indicator_on` (= フィードバック無し) で描いていたので、押下中も hover 中も
-    // 画面が 1px も変わらなかった (量子化 1 小節なら最大 1 小節「押せていない」
-    // ようにしか見えず、連打で二重発火する)。ボタンは通常セルと同じ ▶ 矩形
-    // (`zone_at` が `launch_button_rect` で本体と分ける) なので判定は `CellLaunch(key)`。
-    let ind = bare_indicator(
-        hctx.palette(),
-        base,
-        fb.hovers_cell_launch(key),
-        fb.is_held(LauncherButton::Cell(key)),
-    );
-    push_launch_hover_wash(hctx, fb, key, r, f.style, ind);
-    push_launch_glyph(hctx, btn, ind, false);
-    let label = Rect {
-        x: btn.x + btn.w + 2.0,
-        y: r.y,
-        w: (r.w - (btn.x + btn.w + 2.0 - r.x) - 1.0).max(0.0),
-        h: r.h,
-    };
-    if let Some(scene) = f.launcher_view.scenes.get(col) {
-        let text_color = clip_text_color_for(hctx.palette(), f.style, base, f.style.bg);
-        draw_clip_label(hctx, label, &scene.name, false, text_color, f.style);
+    let x = btn.x + btn.w + 2.0;
+    let label = Rect { x, w: (r.x + r.w - x - 1.0).max(0.0), ..r };
+    if let Some(name) = name {
+        draw_clip_label(hctx, label, name, false, ink, f.style);
     }
-}
-
-// ============================================================
-// 標識 (すべて「チップ + そこから導いたインク」)
-// ============================================================
-
-/// `r` の中央に一辺 `size` の正方形を取る。
-fn square_in(r: Rect, size: f32) -> Rect {
-    let s = size.min(r.w - 2.0).min(r.h - 2.0).max(3.0);
-    Rect { x: r.x + (r.w - s) * 0.5, y: r.y + (r.h - s) * 0.5, w: s, h: s }
-}
-
-pub(super) fn push_rounded(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    r: Rect,
-    fill: Color,
-    border: Color,
-    radius: f32,
-) {
-    hctx.push_rect(RectCommand {
-        rect: r,
-        fill,
-        border,
-        border_width: if border.a > 0.0 { 1.0 } else { 0.0 },
-        radius: [radius; 4],
-        clip_rect: None,
-    });
-}
-
-/// 標識のチップ。透明 ([`bare_indicator`] の平常時) なら何も積まない。
-fn push_chip(hctx: &mut HeavyCtx<'_, '_, AppData>, btn: Rect, ind: Indicator) {
-    if ind.chip.a > 0.0 {
-        push_rounded(hctx, btn, ind.chip, Color::TRANSPARENT, 2.0);
-    }
-}
-
-/// ▶ (発火)。`striped` でボタン矩形に斜線を重ねる = フォローアクションが設定されている印
-/// (Live と同じ視覚言語)。
-/// r.md #143: セルの ▶ の押せる範囲 ([`layout::launch_hit_rect`]) に乗っている間、その範囲を薄く起こす
-/// (記号より広い範囲が押せることを見せる)。色は記号のインク (背景に対してコントラストが保証された色) を薄めたもの。
-fn push_launch_hover_wash(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    fb: LauncherFeedback,
-    key: LauncherCellKey,
-    cell: Rect,
-    style: &ArrangementStyle,
-    ind: Indicator,
-) {
-    if fb.hovers_cell_launch(key) {
-        push_rounded(hctx, layout::launch_hit_rect(cell, style), ind.ink.with_alpha(0.16), Color::TRANSPARENT, CELL_RADIUS);
-    }
-}
-
-fn push_launch_glyph(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    btn: Rect,
-    ind: Indicator,
-    striped: bool,
-) {
-    push_chip(hctx, btn, ind);
-    if striped {
-        push_muted_hatch(hctx, btn, btn, ind.ink.with_alpha(0.55), 3.0, 1.0);
-    }
-    hctx.push_lines(icons::play_triangle(btn, ind.ink, None));
-}
-
-/// ■ (Stop Clips)。**グリフではなく矩形で描く** — 記号の有無をフォントに依存させると、
-/// フォールバックが無い環境で「見えないのに押せるボタン」になる
-/// (`arrangement/header.rs` が `▽` / `▷` で踏んだのと同じ罠)。
-fn push_stop_glyph(hctx: &mut HeavyCtx<'_, '_, AppData>, btn: Rect, ind: Indicator) {
-    push_rounded(hctx, btn, ind.chip, Color::TRANSPARENT, 2.0);
-    push_rounded(hctx, icons::stop_square(btn), ind.ink, Color::TRANSPARENT, 0.0);
-}
-
-/// ▶| (Switch Playback to Arranger)。`lit` でランチャー主導の行を強調する。
-fn push_return_glyph(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    btn: Rect,
-    ind: Indicator,
-    lit: bool,
-    style: &ArrangementStyle,
-) {
-    push_rounded(hctx, btn, ind.chip, Color::TRANSPARENT, 2.0);
-    // 点灯色も **チップを敷いたあとの実効背景**から寄せる (チップの半透明色を
-    // そのまま背景として渡すと、明るい面の上で寄せ足りずに沈む)。
-    let p = hctx.palette();
-    let accent =
-        if lit { p.adapt_on(ind.eff_bg, style.playhead_color) } else { ind.ink };
-    hctx.push_lines(icons::play_triangle(Rect { w: btn.w - 3.0, ..btn }, accent, None));
-    // 右端の縦棒で「アレンジ (右) へ返す」を表す。
-    push_rounded(
-        hctx,
-        Rect { x: btn.x + btn.w - 3.0, y: btn.y + 2.0, w: 1.5, h: (btn.h - 4.0).max(1.0) },
-        accent,
-        Color::TRANSPARENT,
-        0.0,
-    );
-}
-
-/// 走行中セルの進捗バー (セル下端)。
-///
-/// 溝はチップ、伸びる側は再生の意味色を **チップから導いた明度**に寄せる
-/// (`adapt_on` は色相を保つので緑のまま、コントラストだけが上がる)。
-fn push_progress(hctx: &mut HeavyCtx<'_, '_, AppData>, cell: Rect, fill: Color, t: f32) {
-    let Some(s) = super::progress::progress_shapes(hctx.palette(), cell, fill, t) else {
-        return;
-    };
-    push_rounded(hctx, s.groove, s.groove_color, Color::TRANSPARENT, 1.0);
-    push_rounded(hctx, s.bar, s.color, Color::TRANSPARENT, 1.0);
-    push_filled_rect(hctx, s.playhead, s.color);
 }
 
 // ============================================================

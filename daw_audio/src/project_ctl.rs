@@ -919,7 +919,7 @@ pub fn handle_project_command(
         }
         AudioCommand::SetMetronomeEnabled { enabled, .. } => {
             // GUI が transport bar の metronome toggle を切り替え。 audio thread は
-            // 次 buffer から `render_metronome` の有効無効を切り替える。
+            // 次 buffer から `Metronome::render` の有効無効を切り替える。
             shared.metronome_enabled.store(enabled, Ordering::Release);
         }
         // 鍵盤レーン click のプレビュー (gui_01 #055)。居ないトラック宛ては、描くときに誰も拾わない。

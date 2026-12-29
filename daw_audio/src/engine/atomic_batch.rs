@@ -6,8 +6,10 @@
 //! buffer に割れることはない (以前は transport を受信スレッドが共有面の atomic へ、ランチャー操作を
 //! ring へ別々に書いていて、間に 1 buffer 挟まると片方だけ先に効いた)。
 //!
-//! 揃わないのは 2 つだけ: ランチャー操作が枠 ([`ATOMIC_BATCH_LAUNCHES`]) を超えた括り (続きは次の
-//! 1 件になる) と、窓の間 (凍結中) の project 宛て (transport は窓が閉じるまで預かり、ランチャー
+//! ランチャー操作が枠 ([`ATOMIC_BATCH_LAUNCHES`]) を超えた括りは何件かに分かれるが、閉じたときにひと続きで積む
+//! ([`EngineCommandSender::send_all`]) ので、同じ buffer で効く。
+//!
+//! 揃わないのは、窓の間 (凍結中) の project 宛てだけ (transport は窓が閉じるまで預かり、ランチャー
 //! 操作は他のコマンドと同じく捨てる — `DeviceRt::apply_atomic`)。
 
 use std::sync::atomic::Ordering;
@@ -18,8 +20,8 @@ use super::{EngineCommand, EngineCommandSender, PlaybackCommand};
 use crate::engine_shared::ProjectShared;
 use crate::launcher::LaunchRequest;
 
-/// 1 つのまとまりに載るランチャー操作の数。GUI が送るのは `f` で 2 件
-/// (`LaunchCellFrom` + `RephaseLauncherRows`)、1 つの MIDI 入力に割り当てた操作でその件数ぶん。
+/// 1 つのまとまりに載るランチャー操作の数。GUI が送るのは多くが 2 件以下 (`f` の `LaunchCellFrom` +
+/// `RephaseLauncherRows` など)。グループを撃つ操作と 1 つの MIDI 入力への割り当ては、行や割り当ての数だけになる。
 pub const ATOMIC_BATCH_LAUNCHES: usize = 8;
 
 /// まとまりに積む 1 件。
@@ -86,10 +88,11 @@ impl AtomicBatch {
 
 /// recv loop 側の送り口 (project ごと)。transport 要求とランチャー操作を [`AtomicBatch`] にして
 /// command ring へ積む。`AudioCommand::BeginAtomic` 〜 `EndAtomic` の間は溜めて、閉じたときに
-/// 1 件で積む。括りの外では 1 件ずつそのまま積む。
+/// ひと続きで積む。括りの外では 1 件ずつそのまま積む。
 #[derive(Debug, Default)]
 pub struct BatchGate {
-    open: Option<AtomicBatch>,
+    /// 開いている括り。最後の 1 件に溜めていく。
+    open: Option<Vec<AtomicBatch>>,
 }
 
 impl BatchGate {
@@ -97,27 +100,24 @@ impl BatchGate {
     /// 開きっぱなしの括りが transport 要求を飲み込み続けないように。
     pub fn begin(&mut self, project: ProjectKey, tx: &mut EngineCommandSender) {
         self.end(project, tx);
-        self.open = Some(AtomicBatch::default());
+        self.open = Some(vec![AtomicBatch::default()]);
     }
 
-    /// 括りを閉じ、溜めた分を 1 件で積む。
+    /// 括りを閉じ、溜めた分をひと続きで積む。
     pub fn end(&mut self, project: ProjectKey, tx: &mut EngineCommandSender) {
-        if let Some(batch) = self.open.take()
-            && !batch.is_empty()
-        {
-            tx.send(EngineCommand::Atomic { project, batch });
-        }
+        let batches = self.open.take().unwrap_or_default().into_iter().filter(|b| !b.is_empty());
+        tx.send_all(batches.map(|batch| EngineCommand::Atomic { project, batch }).collect());
     }
 
     /// 1 件送る。括りが開いていれば溜める。ランチャー操作が枠 ([`ATOMIC_BATCH_LAUNCHES`]) を
-    /// 超えたら、そこまでを積んで続きを新しいまとまりにする (割れるが、順序は保つ)。
+    /// 超えたら、続きを新しいまとまりにする (順序は保つ)。
     pub fn submit(&mut self, project: ProjectKey, tx: &mut EngineCommandSender, item: BatchItem) {
-        let Some(batch) = &mut self.open else {
+        let Some(batches) = &mut self.open else {
             tx.send(EngineCommand::Atomic { project, batch: AtomicBatch::of(item) });
             return;
         };
-        if let Err(item) = batch.push(item) {
-            tx.send(EngineCommand::Atomic { project, batch: std::mem::replace(batch, AtomicBatch::of(item)) });
+        if let Err(item) = batches.last_mut().map_or(Err(item), |batch| batch.push(item)) {
+            batches.push(AtomicBatch::of(item));
         }
     }
 }
@@ -177,7 +177,7 @@ mod tests {
     }
 
     /// 閉じられなかった括りは、次の括りが開くときに流れる (transport 要求を飲み込んだままに
-    /// しない)。枠を超えたランチャー操作は、順序を保って次のまとまりへ続く。
+    /// しない)。枠を超えたランチャー操作は、順序を保って次のまとまりへ続き、閉じたときに全部がいっぺんに出る。
     #[test]
     fn 閉じ忘れと枠あふれでも要求を失わない() {
         let (mut tx, mut rx) = EngineCommandSender::channel();
@@ -196,6 +196,7 @@ mod tests {
         for req in &reqs {
             gate.submit(KEY, &mut tx, BatchItem::Launch(*req));
         }
+        assert!(drain(&mut rx).is_empty(), "閉じる前に一部が出た");
         gate.end(KEY, &mut tx);
         let got: Vec<LaunchRequest> = drain(&mut rx).iter().flat_map(|b| b.launches().collect::<Vec<_>>()).collect();
         assert_eq!(got, reqs);

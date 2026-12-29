@@ -221,14 +221,16 @@ pub(crate) fn paste_from_clipboard(
         // r.md #87: 貼り先は **ポインタが乗っているセル** (行 × 列)。
         // ランチャーの上にポインタが無ければ貼らない (アレンジの paste と
         // 同じ規約 — 再生ヘッドや先頭列への fallback はしない)。
-        P::LauncherCells(cells) => app.cur.launcher.hover.map(|dest| PasteContent::LauncherCells {
+        P::LauncherCells(cells) => app.cur.launcher.hovered().map(|(_, dest)| PasteContent::LauncherCells {
             cells: crate::clipboard::sanitize_launcher_cells(cells),
             source_project_id,
             media,
             dest: CellPasteDest::Cell(dest),
         }),
         P::Tracks(payload) => {
-            let above = if is_pianoroll_active { None } else { peph.arrange_hovered_track };
+            // アレンジならポインタの下の行の上、Mixer なら下の列の左。
+            let hovered = peph.arrange_hovered_track.or(peph.mixer_hovered_column);
+            let above = if is_pianoroll_active { None } else { hovered };
             above.map(|above| PasteContent::Tracks {
                 payload: crate::clipboard::sanitize_tracks(payload),
                 source_project_id,

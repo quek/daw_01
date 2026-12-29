@@ -43,6 +43,8 @@ pub(super) mod draw;
 pub(crate) mod progress;
 pub(super) mod drag;
 pub(super) mod layout;
+/// セルとボタンの見た目の部品 (Mixer の格子も使う)。
+pub(crate) mod parts;
 pub(super) mod press;
 pub(super) mod release;
 pub(super) mod reveal;
@@ -270,12 +272,12 @@ pub enum LauncherIntent {
     /// **空セル (`cell.clip_id == 0`) は「その行を止める」** (計画書 Q11)。アーム中の
     /// 行なら録音開始として解釈してよい (表示も ● になっている)。
     ///
-    /// **グループ行 (まとめセルの行) は widget 側で子行へ展開済み** — この列挙に
-    /// `row = Track(純粋な group の id)` が来ることは無い (自分のクリップを鳴らさないので、
-    /// まとめセルは「子を一斉に」の意味しか持たない)。パラアウトを展開した楽器兼バスは
-    /// 子を持つが自分のセルの行なので、その id はそのまま来る。
+    /// **グループ行 (まとめセルの行) は [`Self::LaunchGroup`]** で、ここには来ない。パラアウトを
+    /// 展開した楽器兼バスは子を持つが自分のセルの行なので、その id はそのまま来る。
     /// `immediate` = Alt+click (r.md #126): 量子化を待たず今すぐ撃つ。
     Launch { cell: LauncherCellKey, immediate: bool },
+    /// グループ行のまとめセルの ▶ を押した (子孫への展開は handler — `LauncherEvent::LaunchGroup`)。
+    LaunchGroup { group: u32, scene_id: u32, immediate: bool },
     /// シーン見出しの ▶ を押した (その列を一斉発火。離しは `view::mouse_hold`)。
     LaunchScene { scene_id: u32, immediate: bool },
     /// 行の Stop Clips (停止列)。 `immediate` = Alt+click (r.md #126): 量子化を待たず
@@ -427,8 +429,8 @@ pub(super) struct LauncherRowView {
     pub armed: bool,
     /// 自分のクリップを鳴らさないグループ行
     /// ([`Song::track_is_pure_group`](common::model::Song::track_is_pure_group))。まとめセルを描く。
-    /// パラアウトを展開した楽器兼バスは子を持つが `false` (自分のセルを描く)。
-    pub group: bool,
+    /// パラアウトを展開した楽器兼バスは子を持つが `None` (自分のセルを描く)。
+    pub group: Option<GroupColumns>,
     /// この行を **ランチャーが握れるか** (= engine が行として登録するか)。
     ///
     /// `false` はマスターのトラック行とテンポ / 拍子レーン行
@@ -449,6 +451,18 @@ pub(super) struct LauncherRowView {
     pub takes_cells: bool,
     /// 列 id → セル。空セルはキーが無い。
     pub cells: HashMap<u32, LauncherCellView>,
+}
+
+/// まとめセル: 列 id → その列の見え方 (子孫のセルが 1 つも無い列は載らない)。
+pub(crate) type GroupColumns = HashMap<u32, GroupColumn>;
+
+/// グループの行の、1 つの列のまとめセル。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GroupColumn {
+    /// 子孫のセルの色 (曲の並び順。無効なトラックは灰色)。
+    pub stripes: Vec<Color>,
+    /// 撃つセルがある (▶)。`false` = 無効なトラックのセルしか無いので、押すと止める (■)。
+    pub launches: bool,
 }
 
 impl LauncherRowView {

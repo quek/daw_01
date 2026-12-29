@@ -189,108 +189,6 @@ fn 実シーンの右にプレースホルダ列が並ぶ() {
 }
 
 // ============================================================
-// グループ行のまとめセル
-// ============================================================
-
-/// グループ行のまとめセルを撃つと、**子行それぞれのセル**へ展開される。
-/// 子が空セルでも 1 件出す (空セル = その行を止める、計画書 Q11)。
-#[test]
-fn グループ行のまとめセルは子行へ展開される() {
-    let base = ArrangementTrack {
-        id: 0,
-        name: Arc::from("t"),
-        muted: false,
-        solo: false,
-        armed: false,
-        disabled: false,
-        clips: Vec::new(),
-        volume: 1.0,
-        peak: (0.0, 0.0),
-        parent_id: None,
-        depth: 0,
-        collapsed: false,
-        automation_lanes_collapsed: true,
-        automation_lanes: Vec::new(),
-        row_h: None,
-        kind: TrackKind::Audio,
-        color: None,
-        marks: Default::default(),
-    };
-    let tracks = vec![
-        ArrangementTrack { id: 10, ..base.clone() },              // グループ
-        ArrangementTrack { id: 11, parent_id: Some(10), depth: 1, ..base.clone() },
-        ArrangementTrack { id: 12, parent_id: Some(11), depth: 2, ..base.clone() }, // 孫
-        ArrangementTrack { id: 13, ..base },                      // 無関係
-    ];
-    let mut view = view_with_scenes(2);
-    let group_row = LauncherRowView {
-        playback: RowPlayback::Arranger,
-        armed: false,
-        group: true,
-        launchable: true,
-        takes_cells: false,
-        cells: HashMap::new(),
-    };
-    view.rows.insert(ArrangementRowKey::Track(10), group_row);
-    // 子 11 は 2 列目 (scene id 2) にセルを持ち、孫 12 は空。
-    let mut child = HashMap::new();
-    child.insert(
-        2,
-        LauncherCellView {
-            clip_id: 99,
-            name: Arc::from("Kick"),
-            color: Color::rgb(0.3, 0.4, 0.6),
-            muted: false,
-            linked: false,
-            in_active_group: false,
-            follow: false,
-            content_offset_beats: 0.0,
-            len_beats: 4.0,
-            looping: true,
-            line: None,
-            thumbnail: None,
-        },
-    );
-    view.rows.insert(
-        ArrangementRowKey::Track(11),
-        LauncherRowView {
-            playback: RowPlayback::Arranger,
-            armed: false,
-            group: false,
-            launchable: true,
-            takes_cells: true,
-            cells: child,
-        },
-    );
-    view.rows.insert(
-        ArrangementRowKey::Track(12),
-        LauncherRowView {
-            playback: RowPlayback::Arranger,
-            armed: false,
-            group: false,
-            launchable: true,
-            takes_cells: true,
-            cells: HashMap::new(),
-        },
-    );
-
-    let cell = layout::cell_key(&view, ArrangementRowKey::Track(10), 1);
-    let expanded = press::expand_group_cells(&tracks, &view, cell);
-    let rows: Vec<ArrangementRowKey> = expanded.iter().map(|c| c.row).collect();
-    assert_eq!(
-        rows,
-        vec![ArrangementRowKey::Track(11), ArrangementRowKey::Track(12)],
-        "子と孫の 2 行 (無関係な 13 は入らない)"
-    );
-    assert_eq!(expanded[0].clip_id, 99, "子はセルを持つので発火");
-    assert_eq!(expanded[1].clip_id, 0, "孫は空セル = その行を止める");
-
-    // グループでない行はそのまま 1 件 (展開しない)。
-    let plain = layout::cell_key(&view, ArrangementRowKey::Track(11), 1);
-    assert_eq!(press::expand_group_cells(&tracks, &view, plain), vec![plain]);
-}
-
-// ============================================================
 // 標識のコントラスト
 // ============================================================
 
@@ -320,9 +218,9 @@ fn セルの標識はどの塗りの上でも読める() {
         // チップ有り (進捗 / 数字 / hover 中のボタン) と、チップ無し (平常時のセルの
         // ボタン = 塗りの上に直置き) の両方。
         for (kind, ind) in [
-            ("チップ有り", draw::indicator_on(&p, bg)),
-            ("チップ無し", draw::bare_indicator(&p, bg, false, false)),
-            ("クローム面", draw::indicator_on(&p, bg).on_chrome(&p)),
+            ("チップ有り", parts::indicator_on(&p, bg)),
+            ("チップ無し", parts::bare_indicator(&p, bg, false, false)),
+            ("クローム面", parts::indicator_on(&p, bg).on_chrome(&p)),
         ] {
             let ratio = contrast_ratio(ind.ink, ind.eff_bg);
             assert!(
@@ -341,7 +239,7 @@ fn 進捗バーはどの塗りの上でも溝と区別できる() {
     const MIN: f32 = 3.0;
     let p = Palette::dark();
     for (name, bg) in cell_backgrounds() {
-        let ind = draw::indicator_on(&p, bg);
+        let ind = parts::indicator_on(&p, bg);
         let bar = p.adapt_on(ind.eff_bg, p.meter_green);
         let ratio = contrast_ratio(bar, ind.eff_bg);
         assert!(
@@ -414,7 +312,7 @@ fn パラアウトを展開した行は自分のセルを描く() {
 
     let built = super::super::view_build::build(&app, Rect::new(0.0, 0.0, 1200.0, 600.0));
     let row = &built.launcher.rows[&ArrangementRowKey::Track(src)];
-    assert!(!row.group, "まとめセルの行になった (自分のセルが描かれない)");
+    assert!(row.group.is_none(), "まとめセルの行になった (自分のセルが描かれない)");
     assert!(row.takes_cells);
     assert!(row.cells.contains_key(&scene_id));
 }

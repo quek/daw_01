@@ -864,7 +864,7 @@ impl PluginHost {
         let mf = self.session.max_frames;
         let t_activate = Instant::now();
         if let Err(e) = plugin
-            .activate(sr, 64, mf)
+            .activate(sr, plugin_instance::MIN_BLOCK_FRAMES, mf)
             .and_then(|()| plugin.start_processing())
         {
             tracing::error!(error = ?e, ?device, "activate/start_processing failed; not publishing");

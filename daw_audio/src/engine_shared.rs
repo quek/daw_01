@@ -447,7 +447,7 @@ pub struct ProjectShared {
     /// `NO_PENDING_SEEK` = 要求なし。多重要求は last-wins。
     pub pending_seek: AtomicU64,
     /// メトロノーム on/off。 GUI が `AudioCommand::SetMetronomeEnabled` で更新、
-    /// audio thread が `render_metronome` で読む。 false なら click 生成を
+    /// audio thread が `Metronome::render` で読む。 false なら click 生成を
     /// skip (= 無音)。 起動時 default false。
     pub metronome_enabled: AtomicBool,
     /// device_id → `PluginEntry` のミラー (export / notify 用)。RT へは

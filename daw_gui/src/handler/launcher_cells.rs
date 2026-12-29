@@ -321,7 +321,7 @@ impl AppData {
         Some(
             rows[ra.min(rb)..=ra.max(rb)]
                 .iter()
-                .flat_map(|&row| scene_ids.iter().filter_map(move |&s| self.cell_in_row_at_scene(row, s)))
+                .flat_map(|&row| scene_ids.iter().filter_map(move |&s| self.shown_cell_in_row(row, s)))
                 .collect(),
         )
     }

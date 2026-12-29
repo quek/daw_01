@@ -8,19 +8,19 @@
 /// decay の業界標準 idiom)。
 ///
 /// パラメータ default: decay 40 ms / amplitude peak 0.25 (-12 dB) / freq
-/// downbeat 880 Hz 他 440 Hz。 すべて `render_metronome` で hardcode。
-pub struct ClickVoice {
+/// downbeat 880 Hz 他 440 Hz。 すべて `Metronome::render` で hardcode。
+struct ClickVoice {
     /// remaining samples until envelope reaches 0 (= voice expires)
-    pub samples_remaining: u32,
+    samples_remaining: u32,
     /// total decay length in samples (envelope = remaining / decay_total)
-    pub decay_samples: u32,
+    decay_samples: u32,
     /// oscillator frequency (Hz)
-    pub freq: f32,
+    freq: f32,
     /// phase accumulator (radians, 0..=TAU)
-    pub phase: f32,
-    /// 次 buffer 内で voice を再開する sample offset (= trigger frame)。
-    /// 0 なら buffer の最初から再開 (= 前 buffer から続いている voice)。
-    pub start_offset: u32,
+    phase: f32,
+    /// voice を始める (再開する) frame。0 ならブロックの頭から (= 前のブロックから続いている voice)。ブロックの長さ以上なら、
+    /// 次のブロックで始まる。
+    start_offset: u32,
 }
 
 /// click の拍グリッド (= 「拍 ↔ 曲 sample 位置」の写像)。
@@ -77,79 +77,88 @@ impl ClickGrid<'_> {
     }
 }
 
-/// メトロノーム click を 1 buffer 分 master_l/r に重ねる。 buffer 範囲内の
-/// 全 beat 境界を `grid` で求めて click voice を trigger、
-/// 既存 voice が decay 中なら overwrite (= 短 decay 1 voice の業界標準
-/// idiom)。 voice の sample 生成は sine + linear envelope decay で hardcode
-/// (decay 40 ms / amp peak 0.25 = -12 dB / freq downbeat 880 Hz, 他 440 Hz)。
-/// stereo は同 sample を L/R に均等 mix (= mono click)。
+/// click を鳴らす窓 = 1 ブロックが占める曲の位置 `[start, end)` [sample]。
 ///
-/// `buffer_start_samples` は **符号付き**: r.md #39 で PDC 補償 (= master に届く音の
-/// 遅延ぶん click も遅らせる) を入れたため、曲頭付近では負の位置を取る。負の間は
-/// beat 境界を跨がないので click は鳴らず、position 0 を含む buffer で 1 回だけ
-/// 鳴る (`u64` の saturating clamp だと曲頭で beat 0 を毎 buffer 再 trigger して
-/// しまうため、ここは必ず符号付きで計算する)。
+/// `end` は **次のブロックの `start` と同じ求め方で**渡す: 隣り合う窓が必ずつながるので、拍は抜けも二度鳴りもしない。
+/// 「頭 + 実フレーム数」で決めると、テンポ表の換算が実際の進みと違う所 (変調で動くテンポ、1/16 拍より細かい段) で、窓が
+/// 重なったり離れたりする。
 ///
-/// RT 安全: heap 確保なし、 浮動小数演算・`TempoMap` の O(1) table lookup・sin() のみ。
-/// sample_rate = 0 / bpm <= 0 / tsig_num < 1 で no-op (defensive)。
-///
-/// 同 buffer 内に 2 個以上 beat 境界が含まれる場合 (= 高速 tempo / 大 buffer)、
-/// 後の trigger が voice を overwrite し前の voice の残響は失われる。 通常
-/// 使用範囲 (~600 BPM @ 11.6 ms buffer = 1.16 beat/buffer) では起きない。
-#[allow(clippy::too_many_arguments)]
-pub fn render_metronome(
-    voice: &mut Option<ClickVoice>,
-    master_l: &mut [f32],
-    master_r: &mut [f32],
-    frames: usize,
-    buffer_start_samples: i64,
-    sample_rate: u32,
-    grid: &ClickGrid<'_>,
-    tsig_num: i64,
-) {
-    if frames == 0 || tsig_num < 1 || !grid.is_valid(sample_rate) {
-        return;
-    }
-    let buffer_start = buffer_start_samples as f64;
-    let buffer_end = buffer_start + frames as f64;
-    // この buffer 内に含まれる beat 境界を順次 trigger。 連続なら最後の trigger が
-    // voice を overwrite (KISS: 同 buffer 多重 voice なし)。
-    //
-    // 探索開始は `ceil` ではなく **`floor`**: tempo map の beat↔sample 往復は補間
-    // 誤差を持つので、境界ちょうどの buffer で `ceil` を使うと 1 拍まるごと取りこぼす
-    // ことがある。1 拍手前から始めて `>= buffer_start` で弾けば取りこぼさない
-    // (余分な反復は高々 1 回)。
-    let mut beat_index = grid
-        .beat_at(buffer_start, sample_rate)
-        .floor()
-        .max(0.0) as i64;
-    loop {
-        let boundary_sample = grid.sample_at(beat_index as f64, sample_rate);
-        if boundary_sample >= buffer_end {
-            break;
+/// 位置は **符号付き**: r.md #39 で PDC 補償 (= master に届く音の遅延ぶん click も遅らせる) を入れたため、曲頭付近では負の
+/// 値を取る。負の間は拍境界を跨がないので click は鳴らず、位置 0 を含む窓で 1 回だけ鳴る。
+#[derive(Debug, Clone, Copy)]
+pub struct ClickWindow {
+    pub start: f64,
+    pub end: f64,
+}
+
+/// メトロノーム: 鳴っている click と、直前に鳴らした窓の終わり。
+#[derive(Default)]
+pub struct Metronome {
+    voice: Option<ClickVoice>,
+    /// 直前の窓の終わり。次の窓がここから続くなら、拍はもう数えてある。
+    until: f64,
+}
+
+impl Metronome {
+    /// 1 ブロック (`master_l` の長さ) ぶんの click を重ねる。`window` の中の全ての拍で click voice を trigger し、既存 voice が
+    /// decay 中なら overwrite する (= 短 decay 1 voice の業界標準 idiom)。
+    ///
+    /// RT 安全: heap 確保なし、 浮動小数演算・`TempoMap` の O(1) table lookup・sin() のみ。
+    /// sample_rate = 0 / bpm <= 0 / tsig_num < 1 で no-op (defensive)。
+    ///
+    /// 同じブロックに 2 個以上の拍が含まれる場合 (= 高速 tempo / 大 buffer)、後の trigger が voice を overwrite し
+    /// 前の voice の残響は失われる。 通常使用範囲 (~600 BPM @ 11.6 ms buffer = 1.16 beat/buffer) では起きない。
+    pub fn render(
+        &mut self,
+        master_l: &mut [f32],
+        master_r: &mut [f32],
+        window: ClickWindow,
+        sample_rate: u32,
+        grid: &ClickGrid<'_>,
+        tsig_num: i64,
+    ) {
+        let frames = master_l.len().min(master_r.len());
+        if frames == 0 || tsig_num < 1 || !grid.is_valid(sample_rate) || window.end <= window.start {
+            return;
         }
-        if boundary_sample >= buffer_start {
-            let buf_offset = (boundary_sample - buffer_start).floor() as u32;
-            if (buf_offset as usize) < frames {
-                let downbeat = beat_index.rem_euclid(tsig_num) == 0;
-                let decay = ((sample_rate as f32) * 0.04) as u32;
-                let freq = if downbeat { 880.0 } else { 440.0 };
-                *voice = Some(ClickVoice {
-                    samples_remaining: decay.max(1),
-                    decay_samples: decay.max(1),
-                    freq,
+        // 位置が跳んだ後の頭は、拍を丸めた sample なので、拍の直後 (1 sample 未満) から始まる窓もその拍を鳴らす。続きの窓は、
+        // 前の窓が数えた所から。
+        let joined = (window.start - self.until).abs() < 1.0;
+        let from = if joined { self.until } else { window.start - 1.0 };
+        self.until = window.end;
+        let counts = |at: f64| if joined { at >= from } else { at > from };
+        let frames_per_sample = frames as f64 / (window.end - window.start);
+        // 探索開始は `ceil` ではなく **`floor`**: tempo map の beat↔sample 往復は補間
+        // 誤差を持つので、境界ちょうどの buffer で `ceil` を使うと 1 拍まるごと取りこぼす
+        // ことがある。1 拍手前から始めて弾けば取りこぼさない (余分な反復は高々 1 回)。
+        let mut beat_index = grid.beat_at(from, sample_rate).floor().max(0.0) as i64;
+        loop {
+            let at = grid.sample_at(beat_index as f64, sample_rate);
+            if at >= window.end {
+                break;
+            }
+            if counts(at) {
+                // ノートと音声と同じ丸め (境界以降で最初の frame)。最後の frame を過ぎたら、次のブロックの頭で鳴る。
+                let offset = common::timing::boundary_frame(at - window.start, frames_per_sample).max(0.0);
+                let decay = (((sample_rate as f32) * 0.04) as u32).max(1);
+                self.voice = Some(ClickVoice {
+                    samples_remaining: decay,
+                    decay_samples: decay,
+                    freq: if beat_index.rem_euclid(tsig_num) == 0 { 880.0 } else { 440.0 },
                     phase: 0.0,
-                    start_offset: buf_offset,
+                    start_offset: offset as u32,
                 });
             }
+            beat_index += 1;
         }
-        beat_index += 1;
+        self.mix(master_l, master_r, frames, sample_rate);
     }
-    // active voice の sample 生成 + mix。 start_offset から frames 末まで
-    // sine + linear envelope decay。 voice 終端で None に戻す。
-    if let Some(v) = voice.as_mut() {
+
+    /// 鳴っている voice の sample 生成 + mix (sine + linear envelope decay、stereo は同 sample を L/R に均等 mix)。
+    fn mix(&mut self, master_l: &mut [f32], master_r: &mut [f32], frames: usize, sample_rate: u32) {
+        let Some(v) = self.voice.as_mut() else { return };
         let mut i = v.start_offset as usize;
-        v.start_offset = 0;
+        v.start_offset = v.start_offset.saturating_sub(frames as u32);
         let two_pi = std::f32::consts::TAU;
         let amp_peak: f32 = 0.25;
         let freq_per_sr = v.freq / sample_rate as f32;
@@ -166,7 +175,7 @@ pub fn render_metronome(
             i += 1;
         }
         if v.samples_remaining == 0 {
-            *voice = None;
+            self.voice = None;
         }
     }
 }
@@ -180,23 +189,24 @@ mod tests {
 
     /// 1 buffer 描画して L/R を返す (定テンポ grid)。
     fn render_at(
-        voice: &mut Option<ClickVoice>,
+        m: &mut Metronome,
         pos: i64,
         frames: usize,
     ) -> (Vec<f32>, Vec<f32>) {
-        render_on(voice, pos, frames, &ClickGrid::Fixed { bpm: BPM })
+        render_on(m, pos, frames, &ClickGrid::Fixed { bpm: BPM })
     }
 
     /// 1 buffer 描画して L/R を返す (grid 指定)。
     fn render_on(
-        voice: &mut Option<ClickVoice>,
+        m: &mut Metronome,
         pos: i64,
         frames: usize,
         grid: &ClickGrid<'_>,
     ) -> (Vec<f32>, Vec<f32>) {
         let mut l = vec![0.0f32; frames];
         let mut r = vec![0.0f32; frames];
-        render_metronome(voice, &mut l, &mut r, frames, pos, SR, grid, 4);
+        let start = pos as f64;
+        m.render(&mut l, &mut r, ClickWindow { start, end: start + frames as f64 }, SR, grid, 4);
         (l, r)
     }
 
@@ -207,7 +217,7 @@ mod tests {
 
     #[test]
     fn click_starts_exactly_at_the_beat_boundary() {
-        let mut v = None;
+        let mut v = Metronome::default();
         // 拍 1 の境界 = 24 000 sample → buffer [23 900, 24 412) の offset 100。
         let (l, r) = render_at(&mut v, 23_900, 512);
         assert_eq!(energy(&l, 0..100), 0.0, "境界より前は無音");
@@ -220,12 +230,12 @@ mod tests {
         // r.md #39: PDC 補償で click の参照位置は曲頭付近で負になる。負の間は拍境界を
         // 跨がないので無音、0 を含む buffer で 1 拍目が 1 回だけ鳴る。u64 の 0 クランプ
         // だと負の buffer 全部が「境界 0 を含む」と誤判定して毎 buffer 再 trigger する。
-        let mut v = None;
+        let mut v = Metronome::default();
         let mut start = -5_120i64;
         while start < 0 {
             let (l, _) = render_at(&mut v, start, 512);
             assert_eq!(energy(&l, 0..512), 0.0, "start={start} は拍境界を跨がない");
-            assert!(v.is_none(), "start={start} で voice が立ってはいけない");
+            assert!(v.voice.is_none(), "start={start} で voice が立ってはいけない");
             start += 512;
         }
         let (l, _) = render_at(&mut v, 0, 512);
@@ -290,12 +300,12 @@ mod tests {
 
         // 真の拍位置を含む buffer で鳴り、旧グリッド位置の buffer では鳴らない。
         let at = beat33.floor() as i64;
-        let mut v = None;
+        let mut v = Metronome::default();
         let (l, _) = render_on(&mut v, at - 100, 512, &grid);
         assert_eq!(energy(&l, 0..100), 0.0, "真の拍より前は無音");
         assert!(energy(&l, 100..512) > 0.0, "真の拍で click");
 
-        let mut v2 = None;
+        let mut v2 = Metronome::default();
         let (l2, _) = render_on(&mut v2, naive.floor() as i64, 512, &grid);
         assert_eq!(
             energy(&l2, 0..512),
@@ -311,9 +321,9 @@ mod tests {
         let map = common::tempo_map::TempoMap::from_song(&song);
         for beat in [1i64, 2, 7] {
             let pos = beat * 24_000; // 120BPM @48k
-            let mut a = None;
+            let mut a = Metronome::default();
             let (la, _) = render_on(&mut a, pos - 50, 512, &ClickGrid::Song(&map));
-            let mut b = None;
+            let mut b = Metronome::default();
             let (lb, _) = render_at(&mut b, pos - 50, 512);
             assert_eq!(energy(&la, 0..50), 0.0, "beat={beat}");
             assert!(energy(&la, 50..512) > 0.0, "beat={beat}");
@@ -325,11 +335,11 @@ mod tests {
     fn pdc_compensation_shifts_the_click_later_by_the_same_amount() {
         // 参照位置を latency 分だけ手前にする = buffer 内で同じだけ遅れて鳴る
         // (= 遅延プラグインを通った track の音と揃う)。
-        let mut plain = None;
+        let mut plain = Metronome::default();
         let (l0, _) = render_at(&mut plain, 24_000, 512);
         assert!(energy(&l0, 0..512) > 0.0, "補償なしは buffer 先頭で鳴る");
 
-        let mut compensated = None;
+        let mut compensated = Metronome::default();
         let (l1, _) = render_at(&mut compensated, 24_000 - 200, 512);
         assert_eq!(energy(&l1, 0..200), 0.0, "補償量ぶん遅れる");
         assert!(energy(&l1, 200..512) > 0.0);

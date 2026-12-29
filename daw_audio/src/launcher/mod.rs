@@ -191,10 +191,10 @@ impl RowPhase {
             Self::Silent => None,
             Self::Cell { launch_beat, loop_len, cell_start_beat, looping, .. } => {
                 // 発火拍ちょうどの frame は、frame → 拍 の丸めで `d` が
-                // **ごくわずかに負**になることがある (`switch_frame` は floor)。
+                // **ごくわずかに負**になることがある。
                 // そこで `None` を返すと、その buffer の残り全部が無音として
                 // 捨てられる (`emit_phase` は最初の `None` で打ち切る) ので、
-                // 1 frame ぶんの下振れは「撃った瞬間」として吸収する。
+                // 丸めの誤差ぶんの下振れは「撃った瞬間」として吸収する。
                 let d = (beat - launch_beat).max(0.0);
                 if !d.is_finite() || beat - launch_beat < -LAUNCH_EPSILON_BEATS
                     || !is_positive(loop_len)
