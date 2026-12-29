@@ -9,6 +9,7 @@ use crate::plugin_instance::{
     TransportContext,
 };
 
+use super::ui::UiInfo;
 use super::{Lv2Plugin, Lv2World};
 
 const EPIANO: &str = "http://drobilla.net/plugins/mda/EPiano";
@@ -181,4 +182,33 @@ fn dropped_modulation_returns_the_port_to_its_value() {
     assert_eq!(control(&p), 0.75);
     process(&p, &[], &[], &[]);
     assert_eq!(control(&p), 0.25);
+}
+
+/// `files` (名前と、`@prefix` の後の中身) の LV2 の bundle を作る。
+fn bundle(files: &[(&str, &str)]) -> tempfile::TempDir {
+    const PREFIXES: &str = "@prefix lv2: <http://lv2plug.in/ns/lv2core#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . \
+        @prefix ui: <http://lv2plug.in/ns/extensions/ui#> . @prefix doap: <http://usefulinc.com/ns/doap#> . ";
+    let dir = tempfile::tempdir().unwrap();
+    for (name, body) in files {
+        std::fs::write(dir.path().join(name), format!("{PREFIXES}\n{body}")).unwrap();
+    }
+    dir
+}
+
+/// UI の必須の feature と大きさの固定は、manifest ではなく UI の `rdfs:seeAlso` の先に書いてあっても読む (JUCE の LV2)。
+#[test]
+fn ui_features_are_read_from_the_files_the_ui_points_to() {
+    let dir = bundle(&[
+        (
+            "manifest.ttl",
+            "<urn:t:p> a lv2:Plugin ; lv2:binary <p.so> ; rdfs:seeAlso <p.ttl> . \
+             <urn:t:ui> a ui:X11UI ; lv2:binary <ui.so> ; rdfs:seeAlso <ui.ttl> .",
+        ),
+        ("p.ttl", "<urn:t:p> doap:name \"T\" ; ui:ui <urn:t:ui> ."),
+        ("ui.ttl", "<urn:t:ui> lv2:requiredFeature <urn:t:unknown> ; lv2:optionalFeature ui:noUserResize ."),
+    ]);
+    let world = Lv2World::of_bundle(dir.path());
+    let ui = UiInfo::find(&world, world.find_plugin("urn:t:p", dir.path()).unwrap()).unwrap();
+    assert!(!ui.usable(), "持っていない feature を必須にする UI は開けない");
+    assert!(!ui.resizable());
 }

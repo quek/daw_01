@@ -9,7 +9,7 @@
 
 #![allow(non_camel_case_types)]
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 
 use lv2_sys::{LV2_Descriptor, LV2_Feature, LV2_Handle, LV2_URID_Map, LV2_URID_Unmap};
 
@@ -91,6 +91,8 @@ unsafe extern "C" {
     pub fn lilv_world_set_option(world: *mut LilvWorld, uri: *const c_char, value: *const LilvNode);
     pub fn lilv_world_load_all(world: *mut LilvWorld);
     pub fn lilv_world_load_bundle(world: *mut LilvWorld, bundle_uri: *const LilvNode);
+    /// `rdfs:seeAlso` の先を読む。戻り値 = 読んだファイルの数 (-1 = 失敗)。
+    pub fn lilv_world_load_resource(world: *mut LilvWorld, resource: *const LilvNode) -> c_int;
     pub fn lilv_world_get_all_plugins(world: *const LilvWorld) -> *const LilvPlugins;
     pub fn lilv_world_find_nodes(
         world: *mut LilvWorld,

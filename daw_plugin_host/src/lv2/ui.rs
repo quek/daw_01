@@ -97,6 +97,8 @@ impl UiInfo {
 
     fn read(world: &Lv2World, ui: *const ffi::LilvUI) -> Option<Self> {
         let uri_node = unsafe { ffi::lilv_ui_get_uri(ui) };
+        // JUCE の LV2 は、UI の feature を UI の `rdfs:seeAlso` の先 (`ui.ttl`) に書く。
+        world.load_resource(uri_node);
         let uri = CString::new(node_string(uri_node)).ok()?;
         let bundle = dir_with_slash(&node_path(unsafe { ffi::lilv_ui_get_bundle_uri(ui) })?);
         let binary = node_path(unsafe { ffi::lilv_ui_get_binary_uri(ui) })?;
@@ -112,6 +114,11 @@ impl UiInfo {
     /// 開ける (このホストが満たさない必須 feature が無い)。
     pub fn usable(&self) -> bool {
         self.unsupported.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn resizable(&self) -> bool {
+        self.resizable
     }
 }
 

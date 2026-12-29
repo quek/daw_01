@@ -56,8 +56,21 @@ impl Lv2World {
             unsafe { ffi::lilv_world_set_option(raw, ffi::LILV_OPTION_LV2_PATH.as_ptr(), node.as_ptr()) };
         }
         unsafe { ffi::lilv_world_load_all(raw) };
+        Ok(Self::new(world))
+    }
+
+    fn new(world: WorldPtr) -> Self {
         let urid = UridMapper::new();
-        Ok(Self { nodes: Nodes::new(raw), urids: Urids::new(&urid), urid, world })
+        Self { nodes: Nodes::new(world.0), urids: Urids::new(&urid), urid, world }
+    }
+
+    /// `bundle` だけを読んだ world (この機械の LV2 も、仕様の bundle も読まない)。
+    #[cfg(test)]
+    pub(super) fn of_bundle(bundle: &Path) -> Self {
+        let this = Self::new(WorldPtr(unsafe { ffi::lilv_world_new() }));
+        let node = this.new_dir_uri(bundle).unwrap();
+        unsafe { ffi::lilv_world_load_bundle(this.raw(), node.as_ptr()) };
+        this
     }
 
     pub fn raw(&self) -> *mut LilvWorld {
@@ -109,6 +122,13 @@ impl Lv2World {
     /// `<subject> <predicate> ?o` の ?o を文字列で (`lilv_world_find_nodes`)。
     pub fn objects(&self, subject: *const LilvNode, predicate: *const LilvNode) -> Vec<String> {
         take_node_strings(unsafe { ffi::lilv_world_find_nodes(self.raw(), subject, predicate, std::ptr::null()) })
+    }
+
+    /// `resource` の `rdfs:seeAlso` の先を読み足す。lilv が自分で読むのはプラグインの分だけ (UI の分は頼まれるまで読まない)。
+    ///
+    /// 読んだものは戻さない (`lilv_world_unload_resource`): 同じファイルをプラグインも指していると、そちらの記述まで消える。
+    pub fn load_resource(&self, resource: *const LilvNode) {
+        unsafe { ffi::lilv_world_load_resource(self.raw(), resource) };
     }
 
     /// プラグインの名前 (`doap:name`)。無ければ `fallback` (URI)。
