@@ -268,7 +268,7 @@ pub(super) fn build<'a>(
 /// 差分があるときだけ `push_edit` する。
 ///
 /// **lanes 高さを式で再導出しないこと** — `area.h - RULER_H` で再導出して Arranger 帯 18px を
-/// 引き忘れたのが r.md #63 の症状 (`daw_gui/tests/arrange_fit_layout.rs` が回帰テスト)。
+/// 引き忘れたのが r.md #63 の症状 (`daw_gui/tests/ui/arrange_fit_layout.rs` が回帰テスト)。
 /// lanes サイズは rect 分割した `f.lanes` そのもの (= 描画 / hit-test が scissor に使う矩形と
 /// 同一)。 行の一覧も同様にモデルから再導出せず、 widget が積んだ行そのものを渡す。
 pub(super) fn mirror_layout(

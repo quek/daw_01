@@ -1,5 +1,5 @@
 // 鳴らした直後・再生中に焼いても、音源の余韻が焼いた音に入らないことを測る (Bounce 2 種と Glue)。
-// harness: daw_gui/tests/fm4_smoke.rs (書き出した WAV の比較はそちら)。
+// harness: daw_gui/tests/launch/fm4_smoke.rs (書き出した WAV の比較はそちら)。
 //
 // 焼いた結果を <output>.<焼き方>.<始め方>.wav へ書き出す。始め方は
 //   clean    読み込んだだけで、まだ鳴らしていない

@@ -1,5 +1,5 @@
 // M-5: 内蔵 device (r.md #129) を実プロセス (daw_audio) で鳴らして確かめる。
-// harness: daw_gui/tests/native_chain_smoke.rs (2 kHz のサイン波 WAV を書いて --arg wav= / dir= で渡す)。
+// harness: daw_gui/tests/launch/native_chain_smoke.rs (2 kHz のサイン波 WAV を書いて --arg wav= / dir= で渡す)。
 //
 // flow:
 //   1. 大きいクリップ 1 本のトラックを load し、組み込み Comp を thr -40 / ratio 10 にする (触ると自動で ON)。

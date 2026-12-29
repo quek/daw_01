@@ -1,6 +1,6 @@
 // PDC integration test: 実 VST3 (MCenter) をロードして 2 track 間の
 // 位相揃いを WAV 出力で検証する。 daw_gui --script で headless 実行。
-// harness: daw_gui/tests/pdc_real_vst3.rs (音源の WAV を書いて --arg wav= / frames= / sr= /
+// harness: daw_gui/tests/real/pdc_real_vst3.rs (音源の WAV を書いて --arg wav= / frames= / sr= /
 // plugin= / latency= と --output で渡し、書き出しの判定もそちらが持つ)。
 //
 // MCenter のデフォルト latency は **4096 sample** (Reaper の "FX: Track 6"

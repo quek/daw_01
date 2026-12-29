@@ -2,7 +2,7 @@
 //! 挿入位置 / 組み込みのガード / コピーと番号 / 束縛の運搬 / トラック複製 / Par の開閉と保存 /
 //! サイドチェインの配線と循環の除外 / picker / スペクトラム要求。
 //!
-//! `Q` の宛先 (R-10) は view の dispatch を通すので `tests/native_rack_visual.rs`。
+//! `Q` の宛先 (R-10) は view の dispatch を通すので `tests/ui/native_rack_visual.rs`。
 
 use std::sync::Arc;
 

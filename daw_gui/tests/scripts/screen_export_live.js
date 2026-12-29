@@ -1,6 +1,6 @@
 // 画面の書き出しで、メーター・GR・スペクトラムが音に合わせて動く (`docs/plan_daw_screen_mv.md` §5.4、P11)。
 // `daw_gui --script <this> --gui --mute --arg out=<dir> --arg wav=<wav>` で実行 (窓が要る)。絵の検査は
-// tests/screen_export_camera.rs。
+// tests/wayland/screen_export_camera.rs。
 const { out, wav } = daw.scriptArgs;
 const event = {
   id: 1, source_id: 1, event_start_in_clip_beats: 0, event_length_beats: 8, source_start_frames: 0, source_end_frames: 192000,

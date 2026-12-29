@@ -1,5 +1,5 @@
 // カメラのショットに従う画面の書き出し (`docs/plan_daw_screen_mv.md` §5、P9)。
-// `daw_gui --script <this> --gui --mute --arg out=<dir>` で実行 (窓が要る)。絵の検査は tests/screen_export_camera.rs。
+// `daw_gui --script <this> --gui --mute --arg out=<dir>` で実行 (窓が要る)。絵の検査は tests/wayland/screen_export_camera.rs。
 function check(cond, msg, extra) {
   if (!cond) throw new Error(`screen_export_camera FAILED: ${msg} — ${JSON.stringify(extra)}`);
 }

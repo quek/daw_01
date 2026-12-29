@@ -1,5 +1,5 @@
 // 列 (シーン) をアレンジへ落とした後の音が、その列を撃ったときの音と同じかを、書き出して比べる。
-// harness: daw_gui/tests/launcher_scene_drop_smoke.rs (音源の WAV を --arg wav= で渡し、書き出した
+// harness: daw_gui/tests/launch/launcher_scene_drop_smoke.rs (音源の WAV を --arg wav= で渡し、書き出した
 // <output>.<case>.scene.wav (撃った状態) と <output>.<case>.arranger.wav (落としてアレンジ主導へ返した状態) を突き合わせる)。
 //
 // どの case も、列の長さを決める 8 拍の無音のセルと、確かめたいセルを 1 つ持つ (120 BPM、列は 1 本):

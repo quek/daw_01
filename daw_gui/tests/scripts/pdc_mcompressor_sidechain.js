@@ -1,6 +1,6 @@
 // PR4 sidechain integration smoke: MCompressor (Track 2) の aux 入力へ Track 1 を
 // sidechain としてつないだ状態で書き出しが最後まで走り、両 track の音が master に届くこと。
-// harness: daw_gui/tests/sidechain_real_vst3.rs (trigger / bass の WAV を書いて --arg で渡し、
+// harness: daw_gui/tests/real/sidechain_real_vst3.rs (trigger / bass の WAV を書いて --arg で渡し、
 // 書き出しの判定もそちらが持つ)。
 //
 // MCompressor は既定で external sidechain を検出に使わない (= internal detection) ので、

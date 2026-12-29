@@ -26,28 +26,10 @@ TEST_PKG_NAMES := common daw_gui daw_audio daw_plugin_host editor_shell editor_w
 TEST_PKGS := $(patsubst %,-p %,$(TEST_PKG_NAMES))
 TEST_PKGS_NO_GUI := $(patsubst %,-p %,$(filter-out daw_gui,$(TEST_PKG_NAMES)))
 
-# ---- daw_gui を起動しない test target (test-nolaunch 用) ----
-# **手書きの列挙にしない。** 判定基準は 1 つだけ:
-#   grep -l CARGO_BIN_EXE_daw_gui daw_gui/tests/*.rs
-# これに当たる target は daw_gui 本体を `--script` で subprocess 起動し、daw_audio /
-# daw_plugin_host まで spawn する。名前は基準ではない
-# (pdc_real_vst3 / sidechain_real_vst3 は smoke が付かないのに起動し、arr_widget /
-# pr_widget / font_picker は起動しない)。ここは grep -L (= 当たらない側) で反転して取る。
-# **手で列挙しないこと。** 列挙にするとテストが増減した瞬間に静かにズレる。
-DAW_GUI_SAFE_TESTS := $(patsubst %,--test %,$(basename $(notdir \
-    $(shell grep -L CARGO_BIN_EXE_daw_gui daw_gui/tests/*.rs 2>/dev/null))))
-# **ディレクトリ形式の test target** (`tests/<name>/main.rs` = 複数モジュールを 1 バイナリに
-# 統合したもの、現状 app_state) は上の glob に映らない。しかも target 名はファイル名では
-# なく **ディレクトリ名** なので、単に glob を足すだけでは `main` という存在しない target を
-# 渡してしまう。ここを落とすと `make test-nolaunch` が該当バイナリを**黙って丸ごと素通り**
-# する (2026-08-27 に発覚: app_state の 94 件が一度も回っていなかった。`make test` は
-# `--test` 列を渡さないので影響を受けず、差分に気付けなかった)。
-# 判定基準は同じく CARGO_BIN_EXE_daw_gui だが、対象は main.rs 単体ではなく
-# **ディレクトリ配下すべて** (サブモジュール側が起動しうる)。
-DAW_GUI_SAFE_TESTS += $(shell for d in daw_gui/tests/*/; do \
-    [ -f "$$d/main.rs" ] || continue; \
-    grep -rq CARGO_BIN_EXE_daw_gui "$$d" || echo "--test $$(basename $$d)"; \
-  done 2>/dev/null)
+# daw_gui を起動しない test target (test-nolaunch 用)。daw_gui のテストのプログラムは app_state / ui / launch / real /
+# wayland の 5 本で、起動するのは後ろの 3 本。本数と、この 2 本が起動しないことは `make arch-lint` が見る
+# (scripts/test_targets.py)。
+DAW_GUI_SAFE_TESTS := --test app_state --test ui
 
 help:
 	@echo "daw_01 makefile targets (cargo ラッパー):"
@@ -141,7 +123,7 @@ test-wayland: preflight-same-build gates build
 	@$(BACKGROUND) $(BASH) "$(CURDIR)/scripts/test_wayland.sh"
 
 # 起動を伴わない検証だけを回す。`make test` が前提条件で止まる状況 (この repo の debug の DAW が
-# 起動中) でも安全に通せる。対象 target は上の DAW_GUI_SAFE_TESTS が基準から導く。
+# 起動中) でも安全に通せる。対象 target は上の DAW_GUI_SAFE_TESTS。
 test-nolaunch: gates test-rt
 	$(BACKGROUND) cargo test $(TEST_PKGS_NO_GUI)
 	$(BACKGROUND) cargo test -p daw_gui --features daw_gui/script --lib --bins $(DAW_GUI_SAFE_TESTS)

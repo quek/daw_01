@@ -1,5 +1,5 @@
 // 鳴っている FM4 の中身 (ボイスごとのエンベロープと、最後に弾いた音の音色) が画面の側に届く。
-// harness: daw_gui/tests/fm4_smoke.rs
+// harness: daw_gui/tests/launch/fm4_smoke.rs
 
 function fail(msg) {
   throw new Error("fm4_view.js: " + msg);
