@@ -259,6 +259,11 @@ impl PropValues<'_> {
             if self.patch.confirms(i, value, shown, prop) {
                 return;
             }
+            // 変調の掛かったまま保存した状態を戻すと、変調を足した値を言う。控えてある元の値に直す。
+            if self.patch.restoring && shown.is_finite() {
+                self.patch.touch(slot);
+                return;
+            }
             // こちらが聞いた答えなら、動かしたのではない。
             let by_hand = self.ui_open && !(self.from_plugin && self.patch.is_asking());
             self.patch.moved(i, value, by_hand);
@@ -688,6 +693,7 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         }
         self.read_props();
         self.patch.clock += u64::from(frames);
+        self.patch.restoring = false;
         self.read_notes(frames);
         self.forward_atoms_to_ui();
         self.publish_outputs();

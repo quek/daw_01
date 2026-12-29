@@ -192,6 +192,8 @@ pub struct PatchSide {
     ask: bool,
     /// 今の値を聞いた buffer (`clock`)。
     asked_at: u64,
+    /// 状態を戻してから、まだ最初の buffer を終えていない。
+    pub restoring: bool,
 }
 
 impl PatchSide {
@@ -207,6 +209,7 @@ impl PatchSide {
             hand_frames: 0,
             ask: props > 0,
             asked_at: u64::MAX,
+            restoring: false,
         }
     }
 
@@ -222,6 +225,7 @@ impl PatchSide {
             (self.ports..self.ports + self.sent.len()).for_each(|slot| self.touch(slot as u32));
         }
         self.ask = !self.sent.is_empty();
+        self.restoring = true;
     }
 
     /// いまの `run` で、今の値を聞いた。

@@ -319,6 +319,25 @@ fn values_come_back_with_the_state() {
     assert_eq!(resent.process(&[], &[]), [(resent.urid("cutoff"), 40.0)]);
 }
 
+/// 変調の掛かったまま保存した状態には、変調を足した値が入る。JUCE は読み込みの後にそれを言うが、元の値は書き換わらず、
+/// プラグインの方を直す。
+#[test]
+fn a_value_saved_while_modulated_comes_back_unmodulated() {
+    let mut b = Bench::new(&[("cutoff", CUTOFF)], true);
+    b.start();
+    b.process(&[(b.id("cutoff"), 40.0, Value)], &[]);
+    b.process(&[(b.id("cutoff"), 0.25, Mod)], &[]);
+    let saved = b.plugin.state_save().unwrap().unwrap();
+
+    let mut again = Bench::new(&[("cutoff", CUTOFF)], true);
+    again.plugin.state_load(&saved).unwrap();
+    again.start();
+    again.plugin_says("cutoff", 65.0);
+    again.process(&[], &[]);
+    assert_eq!(again.value("cutoff"), Some(40.0));
+    assert_eq!(again.process(&[], &[]), [(again.urid("cutoff"), 40.0)]);
+}
+
 /// 一度に入りきらない値は次の buffer へ回り、note は落ちない。
 #[test]
 fn many_values_are_spread_over_buffers_and_leave_room_for_notes() {
