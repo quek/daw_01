@@ -140,6 +140,8 @@ pub struct Model {
     pub activations: Cell<usize>,
     /// `setActive(true)` のたびに `kLatencyChanged` を知らせる。
     pub nags: Cell<bool>,
+    /// 次の `setActive(true)` の遅れを、発音側の param 0 の 1000 倍にする。
+    pub latency_from_param: Cell<bool>,
     /// ホストから受けた `IComponentHandler`。
     pub handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
@@ -276,6 +278,9 @@ impl<I> IComponentTrait for Fake<I> {
 
     unsafe fn setActive(&self, state: TBool) -> tresult {
         if state != 0 {
+            if self.model.latency_from_param.get() {
+                self.model.next_latency.set((self.model.dsp.borrow()[0] * 1000.0) as uint32);
+            }
             self.model.latency.set(self.model.next_latency.get());
             self.model.activations.update(|n| n + 1);
             if self.model.nags.get() {

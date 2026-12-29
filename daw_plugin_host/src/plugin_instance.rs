@@ -811,6 +811,11 @@ pub trait LoadedPlugin: Send {
         None
     }
 
+    /// ユーザーがエディタの窓で param を掴んでいるか (activate し直すと、その印が消える)。
+    fn holds_param(&self) -> bool {
+        false
+    }
+
     /// [`Self::unprocessed_edits`] のうち、別スレッドの仕事 (LV2 の worker) が終わるのを待っている物か。block の数では
     /// 終わらない。
     fn edits_wait_for_worker(&self) -> bool {

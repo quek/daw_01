@@ -153,7 +153,7 @@ impl PluginHost {
 
     /// worker から外して処理させ、溜まった編集を届ける。別スレッドの仕事が終わるのは `deadline` まで待つ。返すのは、その間に
     /// plugin が出した event と、届け終えたか。
-    fn flush_edits(&mut self, device: DeviceAddr, deadline: Instant) -> (Vec<PluginEvent>, bool) {
+    pub(crate) fn flush_edits(&mut self, device: DeviceAddr, deadline: Instant) -> (Vec<PluginEvent>, bool) {
         let mut events = Vec::new();
         if self.instances.get(&device).and_then(|rec| rec.waiting.as_ref()).is_some_and(|w| w.stuck) {
             return (events, false);
@@ -207,6 +207,7 @@ impl PluginHost {
                 }
             }
             audio.set_ara_idle(ara_idle);
+            rec.restarts.edits_delivered();
         }
         self.republish(device, entry);
         (events, taken)

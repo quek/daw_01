@@ -426,13 +426,18 @@ impl PluginHost {
 
     /// `device` の plugin latency と響きの長さを再 query して `PluginLatencyChanged` / `PluginTailChanged`
     /// を emit する (activate 直後 / 載ったままの plugin の言い直し / restart / reinit / CLAP latency.changed
-    /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。遅れが前に聞いた値と違えば `true`。
+    /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。遅れが前に聞いた値と違えば `true`。初期化に失敗して
+    /// 外したままの plugin は鳴らないので、窓から知らせてきても 0 のまま。
     fn requery_latency_and_emit(&mut self, device: DeviceAddr) -> bool {
+        if !self.is_attached(device) {
+            return false;
+        }
         let Some(rec) = self.instances.get_mut(&device) else {
             return false;
         };
         let (samples, from_song, tail) = (rec.plugin.query_latency(), rec.plugin.plays_from_song(), rec.plugin.query_tail());
         let changed = std::mem::replace(&mut rec.latency, samples) != samples;
+        rec.restarts.latency_asked();
         self.emit_latency(device, samples, from_song, tail);
         changed
     }
@@ -523,6 +528,7 @@ impl PluginHost {
             PluginCommand::SetRenderMode(mode) => self.set_render_mode(mode),
             PluginCommand::ReleaseFromBake { request } => {
                 self.set_render_mode(common::protocol::RenderMode::Realtime);
+                self.settle_restarts_after_render();
                 self.emit(PluginEvent::BakeReleased { request });
             }
             PluginCommand::ReinitAllPlugins { project, request } => self.reinit_all_plugins(project, request),

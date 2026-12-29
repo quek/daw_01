@@ -1257,6 +1257,10 @@ impl LoadedPlugin for Vst3Plugin {
         (self.processing && self.gui_param_edits.has_pending()).then_some(0)
     }
 
+    fn holds_param(&self) -> bool {
+        self.gui_param_edits.gestures.any_held()
+    }
+
     fn blocks_to_take_edits(&self) -> u64 {
         gui_param_edits::BLOCKS_TO_TAKE_ALL
     }
