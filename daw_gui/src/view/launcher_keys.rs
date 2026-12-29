@@ -170,6 +170,7 @@ pub(crate) fn select_all_cells_if_launcher(
     }
     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
         app.set_launcher_cell_selection(&cells);
+        app.focus_hovered_launcher_pane();
     }));
     true
 }

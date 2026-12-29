@@ -165,6 +165,7 @@ impl AppData {
         });
         let n = made.len();
         self.set_launcher_cell_selection(&made);
+        self.focus_hovered_launcher_pane();
         if !same_project {
             self.decode_imported_media(media);
         }

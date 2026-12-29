@@ -361,9 +361,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
         });
     }
     let place = ml::GridPlace {
-        grid: Rect { x: scroll_x, y: area.y, w: scroll_w, h: grid_h },
+        // 段が格子より低いときは見えている所まで (その下はエディタ)。
+        grid: Rect { x: scroll_x, y: area.y, w: scroll_w, h: grid_h.min(area.h) },
         origin_x: scroll_x - scroll_off.get(),
-        master: Rect { h: grid_h, ..master },
+        master: Rect { h: grid_h.min(area.h), ..master },
         master_origin_x: master.x - master_off.get(),
     };
     let whole = ml::GridPlace { grid: scroll_rect, master, ..place };

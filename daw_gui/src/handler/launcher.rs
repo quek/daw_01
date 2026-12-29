@@ -1081,12 +1081,20 @@ impl AppData {
     /// 焦点の位置 (矢印の起点 / `Enter` が撃つ所 / 選択と同じ枠を描く所)。焦点と選択は 1 つなので、**クリップのあるセルの
     /// 上の焦点は、そのセルが選択に入っている間だけ**有効 — Ctrl+click で外した / 列を消して位置がずれた後に、選んで
     /// いないセルを見えない焦点のまま `Enter` で撃たない。無効なら最後に選んだセルの位置 (無ければ `None`)。
-    /// 空セル (と、まとめセルを持つグループの行) の上の焦点は、選択集合が空でも有効。
+    /// 空セル (と、まとめセルを持つグループの行) の上の焦点は、選択集合が空でも有効。ただし最後に選んだ面がランチャーの
+    /// 間だけ (ほかの面を選んだ後は枠も出ていない)。
     #[must_use]
     pub fn launcher_focus(&self) -> Option<LauncherFocus> {
         let selected = &self.cur.selection.selected_launcher_cells;
         match self.cur.launcher.focus {
-            Some(f) if self.launcher_cell_at(f).is_none_or(|c| selected.contains(&c)) => Some(f),
+            Some(f)
+                if self.launcher_cell_at(f).map_or_else(
+                    || self.cur.selection.last_edit_select == Some(crate::app::EditSurface::LauncherCells),
+                    |c| selected.contains(&c),
+                ) =>
+            {
+                Some(f)
+            }
             _ => selected.last().and_then(|&c| self.launcher_slot_of(c)),
         }
     }
@@ -1107,6 +1115,14 @@ impl AppData {
     pub fn launcher_slot_of(&self, cell: LauncherCellKey) -> Option<LauncherFocus> {
         let scene_index = self.scene_of_cell(cell).and_then(|id| self.cur.song_doc.song().scene_index(id))?;
         Some(LauncherFocus { row: cell.row(), scene_index })
+    }
+
+    /// ポインタのあるランチャーの面を、焦点を最後に置いた面にする (ポインタの下のセルを相手にするキーの直後に、矢印の
+    /// 向きと F2 の入力欄をその面に合わせる)。
+    pub(crate) fn focus_hovered_launcher_pane(&mut self) {
+        if let Some((pane, _)) = self.cur.launcher.hovered() {
+            self.cur.launcher.focus_pane = pane;
+        }
     }
 
     /// 矢印キーを受ける面: 焦点を最後に置いた面 (焦点が無ければポインタのある面) が見えていればその面、見えていなければもう片方の見えている面

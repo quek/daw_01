@@ -252,6 +252,14 @@ fn hovered(ui: &Ui<'_, AppData>, rect: Rect, avoid: Rect) -> bool {
     !ui.has_open_popups() && ui.hover_pos().is_some_and(|(x, y)| rect.contains(x, y) && !avoid.contains(x, y))
 }
 
+/// `rect` のうち、境目のつかみ代 `handle` より上の部分 (境目のダブルクリックで最後の行のセルを作らない / 開かない)。
+fn above(rect: Rect, handle: Rect) -> Rect {
+    if handle.h <= 0.0 || handle.y >= rect.y + rect.h || handle.y + handle.h <= rect.y {
+        return rect;
+    }
+    Rect { h: (handle.y - rect.y).max(0.0), ..rect }
+}
+
 /// `id` の記号を押したままか。
 fn holding(ui: &Ui<'_, AppData>, id: WidgetId) -> bool {
     ui.pointer().primary_pressed && ui.press_owner() == Some(id)
@@ -444,7 +452,7 @@ fn draw_cell(
     {
         ui.widget_state::<CellDrag>(drag_wid()).active = Some((key, d));
     }
-    if !ui.has_open_popups() && ui.take_double_click_in_rect(body).is_some() {
+    if !ui.has_open_popups() && ui.take_double_click_in_rect(above(body, view.handle)).is_some() {
         send(ui, LauncherEvent::OpenCellEditor(key));
     }
     crate::view::launcher_bridge::cell_menu(app, ui, Some(key), row, scene_index, r, crate::state::RenameSurface::Mixer);
@@ -478,7 +486,7 @@ fn empty_cell_input(
     if !col.takes_cells {
         return;
     }
-    if !ui.has_open_popups() && ui.take_double_click_in_rect(body).is_some() {
+    if !ui.has_open_popups() && ui.take_double_click_in_rect(above(body, view.handle)).is_some() {
         send(ui, LauncherEvent::CreateCell { row, scene_index });
     }
     crate::view::launcher_bridge::cell_menu(app, ui, None, row, scene_index, r, crate::state::RenameSurface::Mixer);
@@ -489,6 +497,9 @@ fn empty_cell_input(
 #[derive(Default)]
 struct CellDrag {
     active: Option<(LauncherCellKey, daw_ui_core::DragInfo)>,
+    /// ボタンを押していた最後のフレームの修飾キー。離したフレームはこちらを使う (Ctrl をボタンと同時に離しても、
+    /// Ctrl+クリックのまま。ランチャー帯の `update_sessions` と同じ)。
+    held_modifiers: daw_ui_platform::Modifiers,
 }
 
 fn drag_wid() -> WidgetId {
@@ -569,14 +580,18 @@ pub fn mirror_pointer(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, colu
 /// 同じ種類の列 (トラックのセルはトラックの列、レーンのセルはレーンの列) で、セルを持てる列だけ
 /// (handler の `move_launcher_cells` も同じ規則で弾く。置けない列に枠を出すと「落とせそうに見えて何も起きない」)。
 pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, columns: &MixerColumns, place: GridPlace) {
-    let Some((from, d)) = ui.widget_state::<CellDrag>(drag_wid()).active.take() else {
+    let state = ui.widget_state::<CellDrag>(drag_wid());
+    let Some((from, d)) = state.active.take() else {
         return;
     };
     let released = d.kind == daw_ui_core::DragKind::Released;
+    if !released {
+        state.held_modifiers = d.modifiers;
+    }
+    let held = state.held_modifiers;
     if d.delta.0.hypot(d.delta.1) < DRAG_SLOP {
         if released {
-            let m = d.modifiers;
-            let modifier = SelectModifier::from_modifiers(m.shift, m.ctrl);
+            let modifier = SelectModifier::from_modifiers(held.shift, held.ctrl);
             send(ui, LauncherEvent::SelectCell { cell: from, modifier, pane: LauncherPane::Mixer });
         }
         return;

@@ -6,7 +6,7 @@ use common::protocol::AudioCommand;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use daw_gui::app::AppData;
-use daw_gui::event_launcher::LauncherRow;
+use daw_gui::event_launcher::{LauncherPane, LauncherRow};
 use daw_gui::state::LauncherFocus;
 use daw_gui::view::mixer_launcher::{BUTTON_ROW_H, CELL_H, DEFAULT_ROWS};
 use daw_gui::widgets::select_modifier::SelectModifier;
@@ -246,6 +246,68 @@ fn 境目の上では空セルより境目が先() {
     }
     assert_eq!(g.sent(), []);
     assert_eq!(g.app.cur.launcher.focus, None);
+    // 続けて 2 度押しても、最後の行のセルは作られない (セルの真ん中なら作られる)。
+    let cells = |g: &Grid| g.app.cur.song_doc.song().tracks[0].session_clips.len();
+    let (x, middle) = g.at(0, last, 50.0);
+    for (y, made) in [(middle + CELL_H * 0.5 - 1.5, 0), (middle - 3.0, 1)] {
+        for _ in 0..2 {
+            g.press((x, y), Modifiers::default());
+            g.release((x, y));
+        }
+        assert_eq!(cells(&g), made);
+    }
+}
+
+/// Mixer の段が格子より低いとき、段からはみ出した見えないボタンとセルは、下のエディタの上で効かない。
+#[test]
+fn 段からはみ出した格子は押せない() {
+    // シーンの列を上から下まで押して送られた命令と、T1 の列で乗れたセルの一番下のシーン。
+    let sweep = |editor: bool| {
+        let mut g = Grid::open();
+        let panels = &mut g.app.cur.view.look.panels;
+        (panels.editor_open, panels.editor_frac) = (editor, 0.95);
+        g.frame(PointerFrame::default());
+        let mut deepest = None;
+        #[allow(clippy::cast_precision_loss)]
+        for y in (120..H - 20).step_by(6).map(|y| y as f32) {
+            g.press((g.scene_x + 20.0, y), Modifiers::default());
+            g.release((g.scene_x + 20.0, y));
+            g.frame(PointerFrame { pos: Some((g.origin.0 + 50.0, y)), ..PointerFrame::default() });
+            deepest = deepest.max(g.app.cur.launcher.hover[LauncherPane::Mixer as usize].map(|f| f.scene_index));
+        }
+        (g.sent().iter().filter(|(track, _)| *track == 0).count(), deepest)
+    };
+    let (stops, deepest) = sweep(false);
+    assert!(stops > 0 && deepest == Some(DEFAULT_ROWS as usize - 1), "段が高ければ全部に届く: {stops} / {deepest:?}");
+    let (stops, deepest) = sweep(true);
+    assert_eq!(stops, 0, "見えない「全部止める」が効いた");
+    assert!(deepest.is_some_and(|d| d < 4), "見えないセルに乗った: {deepest:?}");
+}
+
+/// Ctrl+クリックは、Ctrl をボタンと同時に離しても選択に足す。
+#[test]
+fn ctrl_をボタンと同時に離しても選択に足す() {
+    let mut g = Grid::open();
+    let (a, b) = (g.at(1, 0, 50.0), g.at(2, 1, 50.0));
+    g.press(a, Modifiers::default());
+    g.release(a);
+    g.press(b, CTRL);
+    g.release(b);
+    assert_eq!(g.app.cur.selection.selected_launcher_cells.len(), 2);
+}
+
+/// ほかの面を選んで枠が消えた後の古い焦点を、格子の上の Enter は使わない。
+#[test]
+fn 枠の消えた焦点を_enter_は使わない() {
+    let mut g = Grid::open();
+    let empty = g.at(0, 4, 50.0);
+    g.press(empty, Modifiers::default());
+    g.release(empty);
+    g.key_at(g.at(2, 5, 50.0), PhysicalKey::Enter, Modifiers::default());
+    assert_eq!(g.sent(), [(1, false)], "枠があるうちは効く");
+    g.app.cur.selection.last_edit_select = Some(daw_gui::app::EditSurface::AutomationPoints);
+    g.key_at(g.at(2, 5, 50.0), PhysicalKey::Enter, Modifiers::default());
+    assert_eq!(g.sent(), []);
 }
 
 /// ポインタの下のセルは Mixer の格子でも `Ctrl+V` の貼り先になり、`Ctrl+A` はセルを全部選ぶ (アレンジの範囲を張ると、
@@ -257,7 +319,10 @@ fn 格子の上の貼り付けと全選択はセルに効く() {
     g.press(yellow, Modifiers::default());
     g.release(yellow);
     g.key_at(yellow, PhysicalKey::Char('C'), CTRL);
+    // 直前に触った面が帯でも、貼った後の矢印と F2 は貼った面 (Mixer) に合わせる。
+    g.app.cur.launcher.focus_pane = LauncherPane::Band;
     g.key_at(g.at(3, 2, 50.0), PhysicalKey::Char('V'), CTRL);
+    assert_eq!(g.app.cur.launcher.focus_pane, LauncherPane::Mixer);
     assert!(g.app.cell_in_row_at_scene(LauncherRow::Track(4), 3).is_some(), "ポインタの下 (T4 / シーン 3) に入る");
 
     // 空セルを選ぶと、選んだセルは無くなる。

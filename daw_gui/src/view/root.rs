@@ -167,8 +167,10 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     }
     if tiers.mixer.h > 0.0 {
         // Mixer の格子の境目のドラッグは段の高さの割合を書くので、分母の右カラムの高さを渡す。段の外 (下の境目 /
-        // エディタ) へはみ出して描かない (段が格子と帯より低いと、シーンの列や枠がはみ出す)。
-        ui.with_clip_rect(tiers.mixer, |ui| mixer_strips::draw(app, ui, tiers.mixer, right_rect.h));
+        // エディタ) へはみ出して描かず、押せもしない (段が格子と帯より低いと、シーンの列や枠がはみ出す)。
+        ui.with_clip_rect(tiers.mixer, |ui| {
+            ui.with_hit_clip(tiers.mixer, |ui| mixer_strips::draw(app, ui, tiers.mixer, right_rect.h));
+        });
     } else {
         // 格子の境目を掴んだまま Mixer が閉じても、離しを見て掴みを終える。
         crate::view::mixer_launcher::forget_boundary_drag(ui);
