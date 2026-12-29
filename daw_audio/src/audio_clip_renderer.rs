@@ -704,10 +704,11 @@ fn render_uses_engine(ev: &RenderedEvent, shift: i32) -> bool {
         && (ev.stretch_mode == StretchMode::Stretch || ev.formant_semitones != 0.0 || ev.follows_chords || shift != 0)
 }
 
-/// 元の速さで鳴る Stretch でも、エンジンで音色か音程を変えるか。コードに追従する event は、移動量が 0 と 0 以外を行き来しても
+/// 元の速さで鳴る Stretch でも、エンジンで音色か音程を変えるか。音程は event と移調の合計で見る (移調した曲で録った音は、録った
+/// とおりに鳴るように逆の音程を持つ)。コードに追従する event は、移動量が 0 と 0 以外を行き来しても
 /// 途切れないように、いつもエンジンを通す ([`render_uses_engine`])。
 fn changes_tone(ev: &RenderedEvent, shift: i32) -> bool {
-    ev.pitch_semitones != 0.0 || ev.formant_semitones != 0.0 || ev.follows_chords || shift != 0
+    ev.pitch_semitones + shift as f32 != 0.0 || ev.formant_semitones != 0.0 || ev.follows_chords
 }
 
 /// 接する 2 つの発音を同時発音として数える隙間 (拍)。前の event の終わりと後ろの event の頭が同じ buffer に落ちると、

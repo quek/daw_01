@@ -154,3 +154,19 @@ fn 音を変えるクリップは元のテンポでもエンジンを通る() {
         assert!(render(&Scene::new(event, Arc::clone(&src)).song(), &src, 6.0, 512, 0) != plain, "{what}");
     }
 }
+
+/// 移調した曲で録ったクリップは逆の音程を持つ。打ち消し合っている間は素材のまま鳴り、移調を外せば音程が変わる。
+#[test]
+fn 音程と移調が打ち消し合えば_素材のまま鳴る() {
+    let src = tone(ENGINE_SR, 4);
+    let plain = render(&Scene::new(whole(&src, StretchMode::Raw), Arc::clone(&src)).song(), &src, 6.0, 512, 0);
+    let recorded = AudioEvent { pitch_semitones: -2.0, ..whole(&src, StretchMode::Stretch) };
+    let play = |transpose, event: &AudioEvent| {
+        let mut scene = Scene::new(event.clone(), Arc::clone(&src));
+        scene.transpose = transpose;
+        render(&scene.song(), &src, 6.0, 512, transpose)
+    };
+    assert!(play(2, &recorded) == plain, "打ち消し合う");
+    assert!(play(0, &recorded) != plain, "移調なし");
+    assert!(play(2, &AudioEvent { formant_semitones: 1.0, ..recorded }) != plain, "フォルマント");
+}
