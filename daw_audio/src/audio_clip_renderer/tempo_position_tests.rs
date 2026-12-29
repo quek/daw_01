@@ -16,7 +16,7 @@ fn long_source() -> Arc<AudioSourceBuffer> {
 fn long_source_at(sample_rate: u32) -> Arc<AudioSourceBuffer> {
     let plane = (0..FRAMES).map(|i| i as f32 / FRAMES as f32).collect();
     let ones = vec![1.0; FRAMES as usize];
-    Arc::new(AudioSourceBuffer { origin: ORIGIN.into(), sample_rate, channels: 2, frames: FRAMES, samples: vec![plane, ones] })
+    Arc::new(AudioSourceBuffer::decoded(ORIGIN.into(), sample_rate, vec![plane, ones]))
 }
 
 /// 読んでいる素材の位置 (左 = 位置、右 = 1 なので、fade によらない)。鳴っていなければ 0。
@@ -617,7 +617,7 @@ fn エンジンを通す片も_素材の飛ぶ継ぎ目で前の音を引きず�
         (std::f64::consts::TAU * hz * i as f64 / f64::from(ENGINE_SR)).sin() as f32 * 0.5
     };
     let plane: Vec<f32> = (0..FRAMES).map(tone).collect();
-    let src = Arc::new(AudioSourceBuffer { origin: ORIGIN.into(), sample_rate: ENGINE_SR, channels: 1, frames: FRAMES, samples: vec![plane] });
+    let src = Arc::new(AudioSourceBuffer::decoded(ORIGIN.into(), ENGINE_SR, vec![plane]));
     let mut song = Scene::new(AudioEvent { formant_semitones: 3.0, ..long_event(StretchMode::Raw) }, Arc::clone(&src)).song();
     let back = song.split_clip(CLIP, &[4.0])[1];
     settle(&mut song);
@@ -690,7 +690,7 @@ fn エンジンを通すスライスは_テンポの段をまたいで先読み�
     let onset = 385_200_u64; // 拍 5.35
     let plane: Vec<f32> =
         (0..FRAMES).map(|i| if i < onset { 0.0 } else { (std::f64::consts::TAU * 1_000.0 * (i - onset) as f64 / 48_000.0).sin() as f32 }).collect();
-    let src = Arc::new(AudioSourceBuffer { origin: ORIGIN.into(), sample_rate: ENGINE_SR, channels: 1, frames: FRAMES, samples: vec![plane] });
+    let src = Arc::new(AudioSourceBuffer::decoded(ORIGIN.into(), ENGINE_SR, vec![plane]));
     let event = AudioEvent { onsets: vec![0, onset, 500_000], formant_semitones: 3.0, ..long_event(StretchMode::Slice) };
     let song = song(&event, &src, (60.0, 180.0), true);
     let map = TempoMap::from_song(&song);

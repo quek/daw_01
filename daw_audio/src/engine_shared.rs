@@ -480,6 +480,9 @@ pub struct ProjectShared {
     /// (差し替えを recv loop の housekeeping が検出して送り直す)。 Empty until imports
     /// start landing.
     pub audio_clip_renderer: ArcSwap<AudioClipRenderer>,
+    /// 録音しながら鳴らしている素材 (`docs/plan_session_cell_recording.md` §4.4)。`audio_clip_renderer` を組むときに、
+    /// decode 済みの素材より先に引く。書くのは recv loop だけ。
+    pub recording_sources: ArcSwap<crate::recording_sources::RecordingSources>,
     /// Monotonic schedule version, bumped on every `LoadSong`. The background
     /// decode worker stamps each job with the generation at dispatch and only
     /// publishes its fully-decoded renderer if this is still current, so a slow
@@ -610,6 +613,7 @@ impl ProjectShared {
             plugin_refs: ArcSwap::from_pointee(HashMap::new()),
             preview_sequence: ArcSwapOption::empty(),
             audio_clip_renderer: ArcSwap::from_pointee(AudioClipRenderer::empty()),
+            recording_sources: ArcSwap::default(),
             schedule_generation: AtomicU64::new(0),
             loaded_project_id: AtomicU64::new(0),
             last_published_generation: std::sync::Mutex::new(0),

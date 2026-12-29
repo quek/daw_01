@@ -799,9 +799,11 @@ fn render_loop(
             .load() // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
             .as_ref()
             .map(|a| (**a).clone());
+        let recordings = project.recording_sources.load_full(); // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
         if crate::audio_clip_renderer::has_undecoded_sources(
             song,
             prev_ref,
+            &recordings,
             project_dir.as_deref(),
         ) {
             // publish の口は `publish_audio_clip_schedule` 一本 (SSoT)。生 store
@@ -814,6 +816,7 @@ fn render_loop(
             let full = crate::audio_clip_renderer::compile_audio_schedule(
                 song,
                 Some(prev_ref),
+                &recordings,
                 project_dir.as_deref(),
                 sample_rate,
                 true,
@@ -1383,7 +1386,7 @@ pub(crate) mod tests {
     }
 
     /// compile の入力 (報告 latency / 読み込み中の device) を載せた `project` で書き出す。
-    fn render_mix_in(engine: &EngineShared, project: &ProjectShared, song: &Song, start_beat: f64, end_beat: f64) -> StereoCapture {
+    pub(crate) fn render_mix_in(engine: &EngineShared, project: &ProjectShared, song: &Song, start_beat: f64, end_beat: f64) -> StereoCapture {
         render_span(engine, project, song, RenderSpan::RangeWarm { start_beat, end_beat }, false)
     }
 

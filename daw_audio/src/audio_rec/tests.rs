@@ -4,6 +4,7 @@
 //! デバイスのどのフレームの音かをそのまま読める。
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use common::audio_take::{AudioTakeRequest, AudioTakeSpec, AudioTakesFinished};
 use common::model::TrackInput;
@@ -13,7 +14,7 @@ use super::*;
 const BLOCK: usize = 128;
 const SR: u32 = 48_000;
 
-fn sample(ch: u16, device_frame: u64) -> f32 {
+pub(super) fn sample(ch: u16, device_frame: u64) -> f32 {
     device_frame as f32 + f32::from(ch) * 0.5
 }
 
@@ -86,7 +87,7 @@ impl Rig {
     }
 }
 
-fn read_wav(path: &std::path::Path) -> (hound::WavSpec, Vec<f32>) {
+pub(super) fn read_wav(path: &std::path::Path) -> (hound::WavSpec, Vec<f32>) {
     let mut r = hound::WavReader::open(path).unwrap();
     (r.spec(), r.samples::<f32>().map(Result::unwrap).collect())
 }
@@ -298,4 +299,32 @@ fn 書けなくなった録音は_そこまでの音が残る() {
     for (i, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
         assert_eq!(*frame, [sample(0, i as u64), sample(1, i as u64)], "frame {i}");
     }
+}
+
+/// 途中で書けなくなったトラックは、録っている間に 1 度だけ知らせる。ほかのトラックは録り続ける。
+#[test]
+fn 書けなくなったら録っている間に_1_度だけ知らせる() {
+    let good = TempWav::new("beside_full");
+    let spec = |track_id: u32, path: PathBuf| AudioTakeSpec { track_id, input: TrackInput::AudioMono { channel: 0 }, path };
+    let mut rig = Rig::new(vec![spec(1, "/dev/full".into()), spec(2, good.0.clone())], 0);
+    let until = Instant::now() + std::time::Duration::from_secs(20);
+    let (mut blocks, mut failures, mut beside) = (0_u64, Vec::new(), 0);
+    // 知らせの後も、隣のトラックの山が何度か届くまで録る。
+    while beside < 5 {
+        assert!(Instant::now() < until, "知らせ {failures:?}、その後に届いた隣の山 {beside} 回");
+        rig.callback(true, blocks * BLOCK as u64);
+        blocks += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        while let Ok(event) = rig.done.try_recv() {
+            let AudioEvent::AudioTakeProgress { progress, .. } = event else { panic!("録っている間に終わった: {event:?}") };
+            beside += usize::from(!failures.is_empty() && progress.tracks.iter().any(|t| t.track_id == 2));
+            failures.extend(progress.failures);
+        }
+    }
+    rig.ctl.request_stop();
+    rig.callback(false, 0);
+    let takes = rig.finished().takes;
+    assert_eq!(failures.iter().map(|f| f.track_id).collect::<Vec<_>>(), [1]);
+    assert_eq!(takes[0].error.as_ref(), Some(&failures[0].error));
+    assert_eq!((takes[1].frames, &takes[1].error), (blocks * BLOCK as u64, &None));
 }

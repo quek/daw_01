@@ -71,6 +71,16 @@ pub struct AudioTakeProgress {
     /// 前の便から増えた区間 ([`AudioTakesFinished::segments`] と同じ物)。
     pub new_segments: Vec<AudioTakeSegment>,
     pub tracks: Vec<AudioTakePeaks>,
+    /// 前の便の後で WAV に書けなくなったトラック (1 本につき 1 度だけ)。ほかのトラックは録り続けている。
+    pub failures: Vec<AudioTakeFailure>,
+}
+
+/// トラック 1 本が、ここから先を録れなくなった。
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct AudioTakeFailure {
+    pub track_id: u32,
+    /// 理由。録り終えたときの [`AudioTakeResult::error`] と同じ文。
+    pub error: String,
 }
 
 /// トラック 1 本ぶんの、前の便から増えた山。
