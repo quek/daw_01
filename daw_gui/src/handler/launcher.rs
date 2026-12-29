@@ -24,7 +24,8 @@ use common::protocol::{ArrangerReturn, CellPress};
 use crate::event_launcher::{
     LauncherAudioCommand, LauncherCellKey, LauncherEvent, LauncherRow,
 };
-use crate::state::{AppData, HeldPress, LauncherFocus, PlayFrom, PlayRequest};
+use crate::state::cell_take::TakePlace;
+use crate::state::{AppData, LauncherFocus, PlayFrom, PlayRequest};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// engine が publish した行の状態 → 主導権。`LAUNCHER_STATE_ARRANGER` と未知の値 (= 世代違いの子プロセス) は
@@ -32,9 +33,10 @@ use crate::widgets::select_modifier::SelectModifier;
 /// 書くと、どれか 1 本だけ状態の追加に追従しない)。
 #[must_use]
 pub fn playback_of_snapshot(snap: &common::audio_bridge::LauncherRowSnapshot) -> RowPlayback {
-    use common::audio_bridge::{LAUNCHER_STATE_PLAYING, LAUNCHER_STATE_STOPPED};
+    use common::audio_bridge::{LAUNCHER_STATE_PLAYING, LAUNCHER_STATE_RECORDING, LAUNCHER_STATE_STOPPED};
     match snap.state {
-        LAUNCHER_STATE_PLAYING => RowPlayback::Launcher { clip_id: snap.playing_clip_id },
+        // 録っているセルが行を握っている。
+        LAUNCHER_STATE_PLAYING | LAUNCHER_STATE_RECORDING => RowPlayback::Launcher { clip_id: snap.playing_clip_id },
         LAUNCHER_STATE_STOPPED => RowPlayback::LauncherStopped,
         _ => RowPlayback::Arranger,
     }
@@ -143,52 +145,6 @@ impl AppData {
         (!targets.is_empty()).then(|| targets.into_iter().filter_map(|t| self.launcher_event_of(t)).collect())
     }
 
-    /// 割り当て先を、いまの曲で撃つものに解く。行 / セルが消えていれば `None`
-    /// (パッドの物理位置は残るので、消えた宛先で落ちてはいけない)。
-    fn launcher_event_of(&self, target: common::model::BindingTarget) -> Option<LauncherEvent> {
-        use common::model::BindingTarget as T;
-        use LauncherEvent as E;
-        Some(match target {
-            T::LaunchCell { track_id, scene_id } => {
-                let row = LauncherRow::Track(track_id);
-                if self.cur.song_doc.song().track_is_pure_group(track_id) {
-                    self.cur.song_doc.song().scene_index(scene_id)?;
-                    return Some(E::LaunchGroup { group: track_id, scene_id, pressed: true, immediate: false });
-                }
-                if let Some(cell) = self.cell_in_row_at_scene(row, scene_id) {
-                    return Some(E::LaunchCell { cell, pressed: true, immediate: false });
-                }
-                // **列が実在して、そこが空セル**のときだけ停止 (Q11)。
-                // 列ごと消えている割り当ては何もしない — 「消した列のパッドを
-                // 押したら関係ない行が止まる」のは事故でしかない。
-                self.cur.song_doc.song().scene_index(scene_id)?;
-                E::StopRow { row, immediate: false }
-            }
-            T::LaunchScene { scene_id } => E::LaunchScene { scene_id, pressed: true, immediate: false },
-            T::StopLauncherRow { track_id } => E::StopRow { row: LauncherRow::Track(track_id), immediate: false },
-            T::StopAllLauncherRows => E::StopAllRows { immediate: false },
-            T::SwitchRowToArranger { track_id } => E::RowToArranger { row: LauncherRow::Track(track_id) },
-            T::SwitchAllToArranger => E::AllToArranger,
-            // r.md #161: 押すたびに切り替える (トランスポートのボタンと同じ口)。
-            T::ToggleFollowActions => E::SetFollowActionsEnabled(!self.follow_actions_enabled()),
-            _ => return None,
-        })
-    }
-
-    /// 1 つの押しで撃つものを全部撃つ。同じ buffer で効かせる: 別々に届くと、停止中に押した 2 つ目以降のセルが
-    /// 再生開始に乗り遅れ、次の量子化境界まで鳴らない。
-    pub(crate) fn launch(&mut self, events: Vec<LauncherEvent>) -> HeldPress {
-        let press = HeldPress::launch(self.cur.key, &events);
-        if !events.is_empty() {
-            self.send_atomic(|app| {
-                for event in events {
-                    app.handle_launcher_event(event);
-                }
-            });
-        }
-        press
-    }
-
     /// ランチャー操作を engine へ送る **唯一の口**。
     ///
     /// 行 ([`LauncherRow`]) を protocol の宛先 `(track_id, lane_id)` へ直す。
@@ -236,6 +192,13 @@ impl AppData {
                 A::SetRowRecording { project: self.pk(), track_id: track, recording }
             }
             LauncherAudioCommand::SwitchAllToArranger => A::SwitchAllToArranger { project: self.pk() },
+            // 再生の始まりを待っている録音は、始まるときに予約する (`start_transport`)。
+            LauncherAudioCommand::RecordCell { take } => {
+                if !self.cur.recording.cell_takes.get(take).is_some_and(|t| t.reserved) {
+                    return;
+                }
+                A::RecordCell { project: self.pk(), take_id: take }
+            }
         };
         self.send_audio(a);
     }
@@ -249,9 +212,11 @@ impl AppData {
         use LauncherEvent as E;
         match ev {
             // ---- 発火 ----
+            E::PressSlot { row, scene_index, immediate } => self.press_slot(row, scene_index, immediate),
             E::LaunchCell { cell, pressed, immediate } => self.launch_cell(cell, pressed, immediate),
+            E::LaunchBeyond { group, scene_index, immediate } => self.launch_beyond(group, scene_index, immediate),
             E::LaunchGroup { group, scene_id, pressed, immediate } => {
-                self.launch_group(group, scene_id, pressed, immediate);
+                self.launch_group(group, TakePlace::Scene(scene_id), pressed, immediate);
             }
             E::PlayFromCellBeat { cell, phase_beats } => self.play_from_cell_beat(cell, phase_beats),
             E::LaunchScene { scene_id, pressed, immediate } => {
@@ -356,6 +321,7 @@ impl AppData {
     pub(super) fn set_row_playback(&mut self, row: LauncherRow, next: RowPlayback) -> bool {
         if let LauncherRow::Track(track) = row {
             self.recorded_row_was_set(track, matches!(next, RowPlayback::Launcher { .. }));
+            self.cur.recording.cell_takes.disown_row(track);
         }
         self.forget_queued_cell(row, next);
         self.edit_playback(|song| match row {
@@ -392,24 +358,31 @@ impl AppData {
 
     /// グループ `group` のまとめセルを撃つ / 離す ([`LauncherEvent::LaunchGroup`])。子孫ごとの解釈は 1 つずつ撃ったときと
     /// 同じで、engine へは 1 つに括って送る (停止中に撃っても全部が同じ拍から鳴る)。無効なトラックは触らない。
-    pub fn launch_group(&mut self, group: u32, scene_id: u32, pressed: bool, immediate: bool) {
+    pub fn launch_group(&mut self, group: u32, place: TakePlace, pressed: bool, immediate: bool) {
         let rows = self.group_launch_rows(group);
-        // 撃つセルが 1 つも無い列は「全部止める」(まとめセルの ■)。再生は始めない。
-        if !rows.iter().any(|r| self.cell_in_row_at_scene(*r, scene_id).is_some()) {
+        let cell_at = |app: &Self, row| match place {
+            TakePlace::Scene(scene_id) => app.cell_in_row_at_scene(row, scene_id),
+            TakePlace::Beyond(_) => None,
+        };
+        // 撃つものが 1 つも無い列は「全部止める」(まとめセルの ■)。再生は始めない。
+        if !rows.iter().any(|r| cell_at(self, *r).is_some() || self.take_in_row_at(*r, place).is_some()) {
             if pressed {
                 self.stop_launcher_row(LauncherRow::Track(group), immediate);
             }
             return;
         }
-        let mut launches = Vec::new();
+        let (mut launches, mut takes) = (Vec::new(), Vec::new());
         for row in rows {
-            if let Some(cell) = self.cell_in_row_at_scene(row, scene_id) {
+            if let Some(take) = self.take_in_row_at(row, place) {
+                takes.extend(pressed.then_some(take));
+            } else if let Some(cell) = cell_at(self, row) {
                 launches.extend(self.press_cell(cell, pressed, immediate));
             } else if pressed {
                 self.set_row_playback(row, RowPlayback::LauncherStopped);
                 launches.push(LauncherAudioCommand::StopRow { row, immediate });
             }
         }
+        launches.extend(self.continue_cell_takes(&takes));
         self.send_launches(pressed, launches);
     }
 
@@ -421,7 +394,7 @@ impl AppData {
     /// 行 `row` を止める / 返す操作が効く行。純粋なグループなら子孫の全部に、グループ自身 (入れ子のグループも) を足す:
     /// グループも画像・映像・字幕のクリップと、グループになる前のセルを持ち、シーンや「全部止める」はその行も握る。
     /// ほかはその行だけ。
-    fn rows_driven_by(&self, row: LauncherRow) -> Vec<LauncherRow> {
+    pub(super) fn rows_driven_by(&self, row: LauncherRow) -> Vec<LauncherRow> {
         let song = self.cur.song_doc.song();
         match row {
             LauncherRow::Track(group) if song.track_is_pure_group(group) => song
@@ -483,7 +456,8 @@ impl AppData {
         // Gate の離しは **その行がまだこのセルを起点にしているとき**だけ止める。
         // 間に別のセルを撃った行を止めてしまうと、engine (`release_cell` の
         // `held_clip_id` ガード) と `Song` が食い違い、停止 → 再生で音が変わる。
-        let holds_this = self.row_playback(row) == RowPlayback::Launcher { clip_id };
+        // 録音が行を受け持っているときも同じ (始まりで握りが外れる)。
+        let holds_this = self.row_playback(row) == RowPlayback::Launcher { clip_id } && !self.row_is_taken(row);
         let next = match (mode, pressed) {
             (LaunchMode::Gate, false) if holds_this => Some(RowPlayback::LauncherStopped),
             (LaunchMode::Gate, false) => None,
@@ -617,6 +591,7 @@ impl AppData {
     /// 制御になる)。列にセルが無い行が「アレンジのまま鳴り続ける」ことは無い —
     /// 撃った直後にアレンジの音とセルの音が混ざるのを避けるため。
     pub fn launch_scene(&mut self, scene_id: u32, pressed: bool, immediate: bool) {
+        let mut takes = Vec::new();
         if pressed {
             let mut plan: Vec<(LauncherRow, RowPlayback)> = Vec::new();
             // シーンを撃つと **全行がランチャーへ移る** (Bitwig: triggering a scene
@@ -625,6 +600,11 @@ impl AppData {
             // 直後にアレンジの音とセルの音が混ざって鳴る。
             // r.md #131: 無効トラックの行は触らない (engine の列の発火も掴まない)。
             for row in self.all_launcher_rows().into_iter().filter(|r| self.launcher_row_enabled(*r)) {
+                // この列へ録っている行は、録り終えてループへ移る。
+                if let Some(take) = self.take_in_row_at(row, TakePlace::Scene(scene_id)) {
+                    takes.push(take);
+                    continue;
+                }
                 let next = match self.cell_in_row_at_scene(row, scene_id) {
                     Some(cell) => RowPlayback::Launcher { clip_id: cell.clip_id() },
                     None => RowPlayback::LauncherStopped,
@@ -635,16 +615,14 @@ impl AppData {
             for (row, next) in plan {
                 self.set_row_playback(row, next);
             }
-            // 列の連鎖の起点も同時に確定する (行の起点と対、§1.4)。実体の無い列
-            // (`scene_id == 0` = 全行停止) は「起点なし」なのでそのまま 0 が入る。
+            // 列の連鎖の起点も同時に確定する (行の起点と対、§1.4)。
             self.set_last_launched_scene(scene_id);
         } else {
             self.release_scene(scene_id);
         }
-        // 実体の無い列 (`scene_id == 0`) を撃つのは「全行停止」なので、**これで
-        // 再生を始めない** — 止めるつもりの操作が再生の開始になってしまう。
-        let launch = LauncherAudioCommand::LaunchScene { scene_id, pressed, immediate };
-        self.send_launches(pressed && scene_id != 0, vec![launch]);
+        let mut launches = vec![LauncherAudioCommand::LaunchScene { scene_id, pressed, immediate }];
+        launches.extend(self.continue_cell_takes(&takes));
+        self.send_launches(pressed, launches);
     }
 
     /// 列の **離し**。engine の `release_scene` → `release_cell` と同じ解釈を
@@ -675,6 +653,7 @@ impl AppData {
         };
         self.launch_settings_of(cell).map(|s| s.mode) == Some(common::model::LaunchMode::Gate)
             && self.row_playback(row) == (RowPlayback::Launcher { clip_id: cell.clip_id() })
+            && !self.row_is_taken(row)
     }
 
     /// 停止中にセル / シーンを撃ったら、その操作自体が再生の開始になる
@@ -746,7 +725,7 @@ impl AppData {
     /// 移った先は engine の走行状態にしか無く、ここへ書いてはいけない — 書くと
     /// 「何秒鳴らしてから書き出したか」で出力が変わり、Q9 の再現性が壊れる
     /// (計画書 §1.4、`Song::last_launched_scene_id` の doc)。
-    fn set_last_launched_scene(&mut self, scene_id: u32) -> bool {
+    pub(super) fn set_last_launched_scene(&mut self, scene_id: u32) -> bool {
         self.edit_playback(|song| {
             if song.last_launched_scene_id == scene_id {
                 return false;
@@ -1137,35 +1116,6 @@ impl AppData {
             .flatten()
     }
 
-    /// `Enter`: フォーカス中のセルを撃つ。空セルならその行を止める (= 空セルは停止。実体の無いプレースホルダ列とその右も
-    /// 同じ空セル — 帯の ■ と同じく、止めるのに要るのは行だけ)。グループの行は、まとめセルの記号を押したのと同じ。
-    /// 行を畳んで焦点がどの面にも見えていない間は、何もしない。
-    ///
-    /// キーボードには「離す」が無いので **押下だけ**を送る。`Gate` のセルは
-    /// 離すまで鳴り続けるが、これは Live のキーボード発火と同じ扱い。
-    pub fn launch_focused_cell(&mut self) {
-        let Some(focus) = self.launcher_focus() else {
-            return;
-        };
-        use crate::event_launcher::LauncherPane;
-        let shown = [LauncherPane::Band, LauncherPane::Mixer]
-            .into_iter()
-            .any(|p| self.launcher_pane_shown(p) && self.launcher_rows_in(p).contains(&focus.row));
-        if !shown {
-            return;
-        }
-        let song = self.cur.song_doc.song();
-        match (self.launcher_cell_at(focus), focus.row) {
-            (Some(cell), _) => self.launch_cell(cell, true, false),
-            (None, LauncherRow::Track(group)) if song.track_is_pure_group(group) => {
-                // 実体の無い列 (0) には子のセルも無いので、止める。
-                let scene_id = song.scenes.get(focus.scene_index).map_or(0, |s| s.id);
-                self.launch_group(group, scene_id, true, false);
-            }
-            (None, row) => self.stop_launcher_row(row, false),
-        }
-    }
-
     // ------------------------------------------------------------------
     // 列 (シーン) の CRUD
     // ------------------------------------------------------------------
@@ -1260,6 +1210,8 @@ impl AppData {
                 let clip_id = self.running_playback(row).playing_clip_id()?;
                 Some(crate::handler::launcher_cells::cell_key_in_row(row, clip_id))
             })
+            // 録っているセルは、まだ曲に無い。
+            .filter(|cell| self.launch_settings_of(*cell).is_some())
             .collect();
         if sources.is_empty() {
             self.ui_ephemeral.status_message =

@@ -354,7 +354,7 @@ impl AppData {
             self.ui_ephemeral.status_message = "MIDI Capture: 選択範囲にノートがありません".into();
             return;
         };
-        let dest = crate::handler::media::existing_import_track(song, target);
+        let dest = self.open_import_track(target);
         let start_beat = self.import_start_beat(target, target_beat);
         let cell_index = crate::handler::media::import_cell_index(target, 0);
         // r.md #159 Q2: 最寄りのコード音 / スケールで追従するトラックのアレンジへ置くなら、置く位置のコードへ寄せた音を

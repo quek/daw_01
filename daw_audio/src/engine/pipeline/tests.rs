@@ -17,6 +17,7 @@ use common::worker_bridge::WorkerBridgeHandle;
 
 mod bypass;
 mod cell_laps;
+mod cell_takes;
 mod loop_edges;
 mod loop_turns;
 mod recorded_cells;

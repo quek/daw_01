@@ -122,7 +122,7 @@ impl AppData {
     ///    もう無い / セルを持てない行なら、一番下に新規トラックを作る側へ倒す。
     ///  - NewTrack / NoHint: 1 件ごとに新規 track を作り、同じ拍 / 同じシーンで縦に並べる。
     pub(crate) fn begin_placement(&self, target: ImportTrackTarget, target_beat: Option<f64>) -> ImportPlacement {
-        let fixed_dest = existing_import_track(self.cur.song_doc.song(), target);
+        let fixed_dest = self.open_import_track(target);
         ImportPlacement {
             target,
             fixed_dest,

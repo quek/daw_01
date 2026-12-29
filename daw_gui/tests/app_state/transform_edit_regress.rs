@@ -151,16 +151,16 @@ fn recording_into_a_lyric_clip_sends_the_song_once_at_the_end() {
         };
         sent(&mut app);
         play(&mut app, 0.5);
-        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 });
+        app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 64, velocity: 100 });
         let on = sent(&mut app);
         play(&mut app, 0.75);
-        app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 64 });
+        app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 64 });
         assert_eq!(on + sent(&mut app), during, "本文「{text}」");
         if during == 0 {
             app.cur.pvv.voicevox_metadata_sent.clear();
             app.sync_vocal_metadata();
             assert_eq!(sent(&mut app), 1, "送り直しは待たせない");
-            app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 65, velocity: 100 });
+            app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 65, velocity: 100 });
             assert_eq!(sent(&mut app), 0);
         }
         app.handle_event(AppEvent::ToggleMidiRecording);

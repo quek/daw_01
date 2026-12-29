@@ -121,6 +121,8 @@ impl AppData {
             // r.md #156: オーディオ入力の録音を engine が書き終えた (handler::audio_rec)。
             AudioEvent::AudioTakesFinished { result, .. } => self.handle_audio_takes_finished(*result),
             AudioEvent::AudioTakeProgress { progress, .. } => self.handle_audio_take_progress(*progress),
+            AudioEvent::CellTakeProgress { progress, .. } => self.on_cell_take_progress(*progress),
+            AudioEvent::CellTakeFinished { result, .. } => self.on_cell_take_finished(*result),
             // 起こし直す前の plugin host の物・載せ直す前の物についての知らせは、もう関係ない。
             AudioEvent::PluginUnresponsive { device, token }
                 if self.cur.pipc.loaded_devices.get(&device.device_id).is_none_or(|loaded| loaded.token != token) => {}

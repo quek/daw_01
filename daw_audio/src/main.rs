@@ -571,6 +571,7 @@ async fn recv_loop(
             }
             AudioCommand::CloseProject { project } => {
                 project_ctl::close_project(project, &mut projects, &rl.engine_shared, &mut rl.project_tx);
+                rl.rec.cut_cells(project, None);
             }
             AudioCommand::SetScopeProject { project } => {
                 rl.engine_shared.scope_project.store(project.0, Ordering::Release);
@@ -701,6 +702,14 @@ async fn recv_loop(
                 let take = rl.rec.start(project, request, rl.session_sample_rate, rl.out_tx.clone());
                 ctl.set_audio_take(take, rl.session_sample_rate, &phase_tables);
             }
+            // セルへの録音の準備。予約の操作より先に描画側へ着く (`EngineCommand::CellTake`)。
+            AudioCommand::StartCellTake { project, request } => {
+                tracing::info!(project = project.0, take = request.take_id, "received StartCellTake");
+                if let Some(take) = rl.rec.start_cell(project, &request, rl.session_sample_rate, rl.out_tx.clone()) {
+                    rl.cmd_tx.send(engine::EngineCommand::CellTake { project, take });
+                }
+            }
+            AudioCommand::CutCellTake { project, take_id } => rl.rec.cut_cells(project, Some(take_id)),
             // それ以外は全部 project 宛 (`AudioCommand::project` が SSoT)。閉じた
             // タブへの遅延 command は捨てる。
             cmd => {

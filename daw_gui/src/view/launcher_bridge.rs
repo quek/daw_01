@@ -15,7 +15,7 @@ use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ImportTrackTarget};
-use crate::state::{HeldPress, LauncherFocus, RenameSurface, RenameTarget};
+use crate::state::{LauncherFocus, RenameSurface, RenameTarget};
 use crate::view::clip_menu::{self, ClipMenuTarget};
 use crate::view::session_drop::CellPoint;
 use crate::view::{mouse_hold, push_event};
@@ -78,7 +78,7 @@ pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arrangeme
         && ui.hover_pos().is_some_and(|(x, y)| resp.launcher.scene_rects.iter().any(|(_, _, r)| r.contains(x, y)));
     mirror_scene_hover(app, ui, LauncherPane::Band, on_head);
     let events: Vec<LauncherEvent> = resp.launcher.intents.iter().filter_map(convert).collect();
-    let press = HeldPress::launch(app.pk(), &events);
+    let press = app.held_press(&events);
     for ev in events {
         push_event(ui, AppEvent::Launcher(ev));
     }
@@ -102,19 +102,33 @@ pub(super) fn mirror_scene_hover(app: &AppData, ui: &mut Ui<'_, AppData>, pane: 
     }
 }
 
+/// 表示順で `scene_index` 番目のシーンの ▶。`scene_id` が 0 なら、まだ無い列。
+pub(super) fn launch_scene_event(scene_id: u32, scene_index: usize, immediate: bool) -> LauncherEvent {
+    match scene_id {
+        0 => LauncherEvent::LaunchBeyond { group: None, scene_index, immediate },
+        _ => LauncherEvent::LaunchScene { scene_id, pressed: true, immediate },
+    }
+}
+
+/// グループ `group` のまとめセルの ▶ ([`launch_scene_event`] と同じ)。
+pub(super) fn launch_group_event(group: u32, scene_id: u32, scene_index: usize, immediate: bool) -> LauncherEvent {
+    match scene_id {
+        0 => LauncherEvent::LaunchBeyond { group: Some(group), scene_index, immediate },
+        _ => LauncherEvent::LaunchGroup { group, scene_id, pressed: true, immediate },
+    }
+}
+
 /// intent 1 件を `LauncherEvent` へ。`None` = このフレームでは何もしない。
 pub(super) fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
     Some(match intent {
-        LauncherIntent::Launch { cell, immediate } => match cell_of(*cell) {
-            Some(c) => LauncherEvent::LaunchCell { cell: c, pressed: true, immediate: *immediate },
-            // 空セルの ▶ は「その行を止める」 (計画書 Q11)。
-            None => LauncherEvent::StopRow { row: row_of(cell.row), immediate: *immediate },
-        },
-        LauncherIntent::LaunchGroup { group, scene_id, immediate } => {
-            LauncherEvent::LaunchGroup { group: *group, scene_id: *scene_id, pressed: true, immediate: *immediate }
+        LauncherIntent::Launch { cell, immediate } => {
+            LauncherEvent::PressSlot { row: row_of(cell.row), scene_index: cell.scene_index as usize, immediate: *immediate }
         }
-        LauncherIntent::LaunchScene { scene_id, immediate } => {
-            LauncherEvent::LaunchScene { scene_id: *scene_id, pressed: true, immediate: *immediate }
+        LauncherIntent::LaunchGroup { group, scene_id, scene_index, immediate } => {
+            launch_group_event(*group, *scene_id, *scene_index as usize, *immediate)
+        }
+        LauncherIntent::LaunchScene { scene_id, scene_index, immediate } => {
+            launch_scene_event(*scene_id, *scene_index as usize, *immediate)
         }
         LauncherIntent::StopRow { row, immediate } => {
             LauncherEvent::StopRow { row: row_of(*row), immediate: *immediate }
@@ -234,7 +248,7 @@ pub(crate) fn cell_drop_target(
     resp: &ArrangementResponse,
     pos: (f32, f32),
 ) -> Option<ImportTrackTarget> {
-    cell_point(app, resp, pos)?.import_target(app.cur.song_doc.song())
+    cell_point(app, resp, pos)?.import_target(app)
 }
 
 /// 帯の格子の上の点が指す行・シーン・トラックの境目。格子の外 (停止列 / 返す列 / 見出し / つかみ代) は `None`。

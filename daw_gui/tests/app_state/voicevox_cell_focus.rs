@@ -293,7 +293,7 @@ fn 録っている歌を焼くと_録り終えた長さで合成を頼む() {
     app.handle_event(AppEvent::ToggleTrackArmed(1));
     app.handle_event(AppEvent::ToggleMidiRecording);
     tick(&mut app, 1.0);
-    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 64, velocity: 100 });
     tick(&mut app, 3.0);
     drain(&mut rx);
     let bounce = |app: &mut AppData| app.handle_event(AppEvent::BounceClipInPlace(common::model::ClipKey { track_id: 1, clip_id: 1 }));
@@ -320,7 +320,7 @@ fn 録っている歌を焼くと_録り終えた長さで合成を頼む() {
 
     app.handle_event(AppEvent::ToggleMidiRecording);
     tick(&mut app, 4.0);
-    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 67, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 67, velocity: 100 });
     tick(&mut app, 5.5);
     let ready = |app: &AppData| {
         let device = common::protocol::DeviceAddr { project: app.pk(), device_id: 5 };

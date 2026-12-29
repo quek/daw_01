@@ -20,8 +20,7 @@ use crate::widgets::arrangement::launcher::carry::{ghost_rect, ghost_style};
 
 /// Mixer の列を全部描いた後に呼ぶ。`place` = 格子 (段から見えている所)、`pane` = Mixer の面。
 pub(super) fn run(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, place: GridPlace, pane: Rect) {
-    let song = app.cur.song_doc.song();
-    let target = |pos| point(app, view, columns, place, pos).and_then(|at| at.import_target(song));
+    let target = |pos| point(app, view, columns, place, pos).and_then(|at| at.import_target(app));
     if let Some(drop) = ui.take_file_drop_in_rect(pane)
         && let Some(target) = target(drop.position)
     {

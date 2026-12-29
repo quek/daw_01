@@ -297,6 +297,7 @@ impl AppData {
 
     /// 書き出し / 焼き込みの間預かっていた結果を、終わっていればクリップにする。
     fn place_deferred_takes(&mut self) {
+        self.place_finished_cell_takes();
         if self.offline_render_busy() {
             return;
         }
@@ -495,6 +496,7 @@ impl AppData {
     fn salvage_recordings(&mut self) {
         self.cur.recording.audio_rec_region = None;
         self.place_deferred_takes();
+        self.salvage_cell_takes();
         // 書き出しの間預かっている結果は、いつもの道でクリップになる。
         let deferred = &self.cur.recording.deferred_audio_takes;
         let is_lost = |t: &&PendingAudioTake| !deferred.iter().any(|r| r.take_id == t.take_id);
@@ -553,24 +555,35 @@ impl AppData {
             // 長い映像は閉じるのに時間が掛かる。終了シーケンスが待つのと同じだけ待つ。
             let until = Some(Instant::now() + crate::shutdown::DRAIN_TIMEOUT);
             self.cur.recording.audio_takes.iter_mut().for_each(|t| t.wait_until = until);
+            self.cur.recording.cell_takes.iter_mut().for_each(|t| t.wait_until = until);
         }
     }
 
     /// このタブを閉じる / 終了する前: 録音中なら止め、録った音がクリップになるのを待つ。`true` = まだ待つ
-    /// ([`TAKE_LIMIT`] まで)。待ち切れなかった録音はファイルのまま残し、場所を知らせる。
+    /// ([`TAKE_LIMIT`] まで)。待ち切れなかった録音はファイルのまま残し、場所を知らせる。セルへの録音は、台帳にある所までを
+    /// セルにする ([`Self::settle_overdue_cell_takes`])。
     pub(crate) fn stop_recording_before_closing(&mut self, leaving: Leaving) -> bool {
-        if self.cur.recording.requested {
+        // 1 度止めたセルの録音は、期限を持っている。
+        let cells = self.cur.recording.cell_takes.active().any(|t| t.wait_until.is_none());
+        if self.cur.recording.requested || cells {
             self.stop();
         }
-        if leaving != Leaving::CloseTab && !self.cur.recording.audio_takes.is_empty() {
+        let waits = !self.cur.recording.audio_takes.is_empty() || self.cur.recording.cell_takes.iter().next().is_some();
+        if leaving != Leaving::CloseTab && waits {
             self.stop_exports_holding_takes(leaving);
         }
         let until = Instant::now() + TAKE_LIMIT;
         for take in &mut self.cur.recording.audio_takes {
             take.wait_until.get_or_insert(until);
         }
+        for take in self.cur.recording.cell_takes.iter_mut() {
+            take.wait_until.get_or_insert(until);
+        }
+        self.settle_overdue_cell_takes();
         // 焼き込みは閉じるときに中止する (`close_tab_now`)。録った音が終わりを待っているなら、先に中止して置く。
-        if !self.cur.recording.deferred_audio_takes.is_empty() && !self.export_or_analysis_busy() {
+        let deferred = !self.cur.recording.deferred_audio_takes.is_empty()
+            || self.cur.recording.cell_takes.iter().any(|t| !t.active());
+        if deferred && !self.export_or_analysis_busy() {
             self.cancel_glue_bake("録音をクリップにするため、Glue の焼き込みを中止しました");
             self.abort_bounce();
             self.place_deferred_takes();
@@ -595,6 +608,7 @@ impl AppData {
             if app.cur.pipc.guard_pending_action.is_none() {
                 return;
             }
+            app.settle_overdue_cell_takes();
             app.place_deferred_takes();
             // ほかのことを聞いている間は残す (`request_guarded_action` が捨てる)。
             let asking = app.ui_ephemeral.dirty_guard.is_some() || app.ui_ephemeral.guard_after_save.is_some();

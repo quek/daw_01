@@ -361,7 +361,8 @@ pub(crate) fn plan_moves(
     let shift = (i64::from(target.1) - i64::from(cd.primary.scene_index)).max(-first);
     let mut land = |cell: &LauncherCellKey| {
         let to_row = out.row(app, &aim, cell.row)?;
-        Some((to_row, u32::try_from(i64::from(cell.scene_index) + shift).ok()?))
+        let scene = u32::try_from(i64::from(cell.scene_index) + shift).ok()?;
+        (!app.cell_is_recording(row_of(to_row), scene as usize)).then_some((to_row, scene))
     };
     let slots: Vec<_> = cd.cells.iter().map(|c| ((c.row, c.scene_index), land(c))).collect();
     let lands = settle(&slots);

@@ -145,3 +145,16 @@ fn bytes_arg(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     }
     Ok(out)
 }
+
+/// `daw.midiNote(pitch, on)` — MIDI 機器の鍵を今 (`true`) 押した / 離した。
+pub(super) fn daw_midi_note(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let pitch = <u8 as boa_engine::value::TryFromJs>::try_from_js(args.get_or_undefined(0), ctx)?;
+    let on = args.get_or_undefined(1).to_boolean();
+    let at_ns = common::mono_time::now_ns();
+    let event = match on {
+        true => AppEvent::MidiNoteOn { at_ns, channel: 0, pitch, velocity: 100 },
+        false => AppEvent::MidiNoteOff { at_ns, channel: 0, pitch },
+    };
+    with_app(move |app, _side, _io| app.handle_event(event));
+    Ok(JsValue::undefined())
+}

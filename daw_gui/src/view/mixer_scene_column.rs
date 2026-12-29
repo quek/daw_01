@@ -61,7 +61,7 @@ fn head(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, index: usize, 
         scene_head::push_scene_head(hctx, r, scene, &view.style, touch, INLINE_NAME_FONT);
     });
     let m = ui.pointer().modifiers;
-    let play = LauncherEvent::LaunchScene { scene_id: scene.id, pressed: true, immediate: m.alt };
+    let play = crate::view::launcher_bridge::launch_scene_event(scene.id, index, m.alt);
     ml::press_launch(app, ui, play_id, launch, view.handle, play);
     // ▶ の外 = 選ぶ / 運ぶ (まだ無いシーンは掴めない)。
     let over_launch = |pos: Option<(f32, f32)>| pos.is_some_and(|(x, y)| launch.contains(x, y));

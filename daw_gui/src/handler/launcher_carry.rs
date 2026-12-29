@@ -200,7 +200,8 @@ impl AppData {
         let slot = |m: &LauncherCellMove| {
             let to = LauncherFocus { row: m.to_row, scene_index: m.to_scene_index };
             // 元のセルが消えていれば外す。
-            Some((*m, (self.launcher_slot_of(m.from)?, can.contains(m).then_some(to))))
+            let open = can.contains(m) && !self.cell_is_recording(m.to_row, m.to_scene_index);
+            Some((*m, (self.launcher_slot_of(m.from)?, open.then_some(to))))
         };
         let (moves, slots): (Vec<_>, Vec<_>) = moves.iter().filter_map(slot).unzip();
         moves.into_iter().zip(settle(&slots)).filter(|(_, lands)| *lands).map(|(m, _)| m).collect()

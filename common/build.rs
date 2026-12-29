@@ -70,6 +70,8 @@ const WIRE_SOURCES: &[&str] = &[
     "src/loudness_report.rs",
     // r.md #156: オーディオ入力の録音の指示と結果 (StartAudioTakes / AudioTakesFinished)。
     "src/audio_take.rs",
+    // セルへの録音の指示・途中経過・結果 (StartCellTake / CellTakeProgress / CellTakeFinished)。
+    "src/cell_take.rs",
     // Song.scale_changes が持つ型 (Scale / KeySignature 等) の定義。model.rs から
     // 参照され `LoadSong` の wire に載るのに未登録だった (r.md #54 レビューで発覚)。
     "src/scale.rs",

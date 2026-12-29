@@ -34,6 +34,8 @@ pub(super) fn release(held: HeldInputs, proxy: &AppEventSender) {
 
 pub(super) fn dispatch(msg: &[u8], held: &mut HeldInputs, proxy: &AppEventSender) {
     let Some(&status) = msg.first() else { return };
+    // 弾いた時刻もここで取る (event loop の遅延を載せない)。
+    let at_ns = common::mono_time::now_ns();
     let kind = status & 0xF0;
     let channel = status & 0x0F;
     match kind {
@@ -54,10 +56,10 @@ pub(super) fn dispatch(msg: &[u8], held: &mut HeldInputs, proxy: &AppEventSender
             // 「ch 10 のノート 36」 のように channel 込みで指すため)。
             let event = if velocity == 0 {
                 held.remove(&(channel, MidiBindInput::Note(pitch)));
-                AppEvent::MidiNoteOff { channel, pitch }
+                AppEvent::MidiNoteOff { at_ns, channel, pitch }
             } else {
                 held.insert((channel, MidiBindInput::Note(pitch)));
-                AppEvent::MidiNoteOn { channel, pitch, velocity }
+                AppEvent::MidiNoteOn { at_ns, channel, pitch, velocity }
             };
             let _ = proxy.send_event(event);
         }
@@ -70,7 +72,7 @@ pub(super) fn dispatch(msg: &[u8], held: &mut HeldInputs, proxy: &AppEventSender
                 pitch,
                 velocity: None,
             }));
-            let _ = proxy.send_event(AppEvent::MidiNoteOff { channel, pitch });
+            let _ = proxy.send_event(AppEvent::MidiNoteOff { at_ns, channel, pitch });
         }
         // Phase 7 B1-M Step 1 (2026-05-13): MIDI Control Change (CC)。 status
         // 0xB0..0xBF (= channel 0..15)、 data[0] = controller# (0..127)、
@@ -129,7 +131,7 @@ mod tests {
             let (mut played, mut captured) = (Vec::new(), Vec::new());
             while let Some(ev) = rx.try_recv() {
                 match ev {
-                    AppEvent::MidiNoteOff { channel, pitch } => played.push((channel, pitch)),
+                    AppEvent::MidiNoteOff { channel, pitch, .. } => played.push((channel, pitch)),
                     AppEvent::Sampler(SamplerEvent::MidiCaptured { channel, pitch, velocity: None, .. }) => {
                         captured.push((channel, pitch));
                     }

@@ -44,6 +44,7 @@ impl AppData {
             return held;
         };
         self.monitor_note_on_track(track_id, pitch, velocity);
+        self.record_cell_note_on(&[track_id], pitch, velocity, common::mono_time::now_ns());
         if self.cur.recording.live {
             let armed = self.midi_armed_track_ids().contains(&track_id);
             if armed {

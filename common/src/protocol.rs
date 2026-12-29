@@ -825,6 +825,17 @@ pub enum AudioCommand {
     /// 録音が実際に始まった (`recording_live`) ところから `StopRecording` まで、各トラックの入力 ch を書く。
     /// 終わったら `AudioEvent::AudioTakesFinished` を返す (録音が始まる前に取り消されても返す)。
     StartAudioTakes { project: ProjectKey, request: crate::audio_take::AudioTakeRequest },
+    /// セルへの録音の準備 (`docs/plan_session_cell_recording.md`)。[`RecordCell`](Self::RecordCell) より前に送る。終わったら
+    /// (始まらずに終わっても) `AudioEvent::CellTakeFinished` を必ず 1 回返す。
+    StartCellTake { project: ProjectKey, request: crate::cell_take::CellTakeRequest },
+    /// 録音 `take_id` の行に、次の小節の頭から録る予約を置く。もう始まっていれば、始まりから数えて次の小節の区切りで終えて
+    /// ループに移る予約。終わりが決まっていれば何もしない。ほかのランチャーの操作と同じく、後から来た操作が前の予約を置き換える。
+    RecordCell { project: ProjectKey, take_id: u64 },
+    /// 録音 `take_id` が始まっていなければやめる。もう始まっていれば [`RecordCell`](Self::RecordCell) と同じ (GUI の見ている状態は
+    /// 少し遅れるので、始まったかは engine が決める)。
+    CancelCellTake { project: ProjectKey, take_id: u64 },
+    /// 録音 `take_id` を、聞こえている所で今すぐ閉じる (書き出し・タブを閉じる)。
+    CutCellTake { project: ProjectKey, take_id: u64 },
     /// Stand up the per-buffer plugin process worker pool ([`WorkerPoolSpec`]、plugin host にも同じものを送る)。
     /// pool はデバイス全体で 1 つ (全 project が共有)。
     OpenWorkerPool(WorkerPoolSpec),
@@ -999,6 +1010,10 @@ impl AudioCommand {
             | StartRecording { project }
             | StopRecording { project }
             | StartAudioTakes { project, .. }
+            | StartCellTake { project, .. }
+            | RecordCell { project, .. }
+            | CancelCellTake { project, .. }
+            | CutCellTake { project, .. }
             | OpenPluginShmem { project, .. }
             | ClosePluginShmem { project, .. }
             | LaunchCell { project, .. }
@@ -1140,6 +1155,10 @@ pub enum AudioEvent {
     AudioTakesFinished { project: ProjectKey, result: Box<crate::audio_take::AudioTakesFinished> },
     /// r.md #156: 録音中の途中経過 (レーンに伸びていく波形の山。録っている間、増えた分だけ届く)。
     AudioTakeProgress { project: ProjectKey, progress: Box<crate::audio_take::AudioTakeProgress> },
+    /// セルへの録音の途中経過 (印が増えたとき)。
+    CellTakeProgress { project: ProjectKey, progress: Box<crate::cell_take::CellTakeProgress> },
+    /// セルへの録音 1 つが終わった (`AudioCommand::StartCellTake` の返事)。
+    CellTakeFinished { project: ProjectKey, result: Box<crate::cell_take::CellTakeFinished> },
     /// (v29, `docs/plan_arch_refactor.md` §4) worker dispatch が
     /// `DISPATCH_TIMEOUT_MS` 内に完了せず、該当 device を quarantine した
     /// (以後 mix から外して無音バイパス)。 GUI は該当デバイスを可視化し、
@@ -1166,7 +1185,9 @@ impl AudioEvent {
             | BounceClipFxComplete { project, .. }
             | BakeAwaitsPlugins { project, .. }
             | AudioTakesFinished { project, .. }
-            | AudioTakeProgress { project, .. } => Some(*project),
+            | AudioTakeProgress { project, .. }
+            | CellTakeProgress { project, .. }
+            | CellTakeFinished { project, .. } => Some(*project),
             PluginUnresponsive { device, .. } => Some(device.project),
             Hello { .. }
             | DeviceInfo(_)

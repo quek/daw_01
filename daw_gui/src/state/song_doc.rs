@@ -532,6 +532,18 @@ impl SongDoc {
         Some(changed)
     }
 
+    /// これから録るセル (`docs/plan_session_cell_recording.md` §3.1) の clip id と content id を、採番器から先に払い出す。セルが曲に
+    /// 入るのは録り終えてからなので、中身は変わらず、undo も `*` も子プロセス sync も動かさない。番号は undo で戻らないので、
+    /// 録っている間のどの編集とも重ならない。トラックが無い / 書き出し中なら `None`。
+    pub fn alloc_cell_ids(&mut self, track_id: u32) -> Option<(u32, common::model::ContentId)> {
+        if self.export_lock {
+            self.rejection = Some("書き出し中は編集できません");
+            return None;
+        }
+        let clip = self.song.track_by_id_mut(track_id)?.alloc_clip_id();
+        Some((clip, self.song.alloc_content_id()))
+    }
+
     /// 文書の履歴が進んだ: dirty / 派生キャッシュ用の `edit_epoch` と、子プロセス
     /// sync 用の `sync_epoch` を一緒に進める (後者は前者の上位集合)。
     fn bump_edit_epoch(&mut self) {

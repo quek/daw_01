@@ -24,6 +24,7 @@ mod host;
 mod launcher;
 mod lyrics;
 mod midi;
+mod cell_takes;
 mod native_device;
 mod offline;
 mod plugins;
@@ -113,6 +114,9 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("settingsJson", settings::daw_settings_json, 0),
     // ----- MIDI 機器 / Launchpad (`docs/plan_midi_devices_launchpad.md`) -----
     ("midiJson", midi::daw_midi_json, 0),
+    ("midiNote", midi::daw_midi_note, 2),
+    ("pressSlot", cell_takes::daw_press_slot, 2),
+    ("cellTakesJson", cell_takes::daw_cell_takes_json, 0),
     ("midiAttachVirtualController", midi::daw_midi_attach_virtual_controller, 1),
     ("midiControllerInput", midi::daw_midi_controller_input, 2),
     ("midiSetInputEnabled", midi::daw_midi_set_input_enabled, 2),

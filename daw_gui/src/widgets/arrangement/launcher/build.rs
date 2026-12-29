@@ -46,6 +46,7 @@ pub(in crate::widgets::arrangement) fn build(
             launchable: false,
             takes_cells: false,
             cells: HashMap::new(),
+            takes: TakeViews::new(),
         },
     );
     for lane in master_lanes {
@@ -64,7 +65,7 @@ pub(in crate::widgets::arrangement) fn build(
         // まとめセルを描くのは **純粋な group だけ**。パラアウトを展開した楽器兼バスは子を持つが
         // 自分の楽器を鳴らすので、普通のトラックと同じく自分のセルを描く (`row_accepts_cells` と
         // 同じ 1 本の判定)。その下に普通の子トラックを入れても、親行からのまとめ発火は無い。
-        let group = song.track_is_pure_group(t.id).then(|| group_columns(song, t.id, &disabled));
+        let group = song.track_is_pure_group(t.id).then(|| group_columns(app, t.id, &disabled));
         let cells: HashMap<u32, LauncherCellView> = mt
             .session_clips
             .iter()
@@ -79,6 +80,7 @@ pub(in crate::widgets::arrangement) fn build(
                 launchable: true,
                 takes_cells: row_accepts_cells(song, LauncherRow::Track(t.id)),
                 cells,
+                takes: app.cell_take_views(t.id),
             },
         );
         for lane in &t.automation_lanes {
@@ -142,7 +144,8 @@ fn launchpad_rings(app: &AppData) -> (Vec<LauncherRingView>, Option<LauncherRing
 }
 
 /// グループ `group` のまとめセル。帯と Mixer の格子が共有する 1 本。`disabled` = 実効的に無効なトラック (灰色)。
-pub(crate) fn group_columns(song: &common::model::Song, group: u32, disabled: &HashSet<u32>) -> GroupColumns {
+pub(crate) fn group_columns(app: &AppData, group: u32, disabled: &HashSet<u32>) -> GroupColumns {
+    let song = app.cur.song_doc.song();
     let mut out = GroupColumns::new();
     for t in song.group_cell_tracks(group) {
         for sc in &t.session_clips {
@@ -152,6 +155,9 @@ pub(crate) fn group_columns(song: &common::model::Song, group: u32, disabled: &H
     }
     for sc in song.group_launch_tracks(group).flat_map(|t| &t.session_clips) {
         out.entry(sc.scene_id).or_default().launches = true;
+    }
+    for scene_id in app.recorded_scenes_under(group) {
+        out.entry(scene_id).or_default().launches = true;
     }
     out
 }
@@ -245,6 +251,7 @@ fn lane_row(
         launchable: ml.target.accepts_launcher_cells(),
         takes_cells: row_accepts_cells(song, LauncherRow::Lane(key)),
         cells,
+        takes: TakeViews::new(),
     }
 }
 

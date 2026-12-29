@@ -281,6 +281,51 @@ fn 絵のセルの名前の地は枠より下() {
     assert!(rings.len() >= 2 && rings.iter().all(|&i| i > plate), "地 {plate} / 枠 {rings:?}");
 }
 
+/// 録音中のセルの 3 つの状態が、帯と Mixer で同じ絵になる: 録音中は赤い地と小節数、始まり待ちは赤い枠だけ、終わり待ちは点滅。
+#[test]
+fn 録音中のセルは帯と_mixer_で同じに見える() {
+    use common::cell_take::{CellTakeMark, CellTakeProgress};
+    use common::protocol::AudioEvent;
+    use daw_gui::app::AppEvent;
+    use daw_gui::event_launcher::{LauncherEvent, LauncherRow};
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    for theme in ["dark", "light"] {
+        let (mut app, _rx) = build_app_with_audio(theme);
+        app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+        app.cur.view.look.mixer_launcher_open = true;
+        let project = app.pk();
+        for track in [1, 2] {
+            app.handle_event(AppEvent::ToggleTrackArmed(track));
+        }
+        app.handle_event(AppEvent::Tick { project, samples: 0, beat: 0.0, preroll: 0, playing: true, recording_live: false });
+        // トラック 1 = 録音中 (後で終わり待ち)、2 = 始まり待ち。
+        for (track, scene_index) in [(1, 0), (2, 1)] {
+            app.handle_event(AppEvent::Launcher(LauncherEvent::PressSlot { row: LauncherRow::Track(track), scene_index, immediate: false }));
+        }
+        // 120 BPM で 3 拍前に始まった (1 小節目の途中)。
+        let heard_ns = common::mono_time::now_ns() - 1_500_000_000;
+        let take_id = app.cur.recording.cell_takes.iter().next().expect("録音がある").id;
+        let progress = Box::new(CellTakeProgress { take_id, from: 0, marks: vec![CellTakeMark { beat: 0.0, frame: 0, heard_ns }] });
+        app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project, progress }));
+        let red = app.theme.core.meter_red;
+        let mut faces = |app: &AppData, name: &str| {
+            let (scene, _) = render(&mut renderer, app, &format!("{theme}_face_take_{name}"));
+            let cell = |w: f32, h: f32| w > 30.0 && h > 10.0;
+            let filled = scene.iter_rects().filter(|r| cell(r.rect.w, r.rect.h) && r.fill == red).count();
+            let framed = scene.iter_rects().filter(|r| cell(r.rect.w, r.rect.h) && r.border_width > 0.0 && r.border.r > r.border.g + 0.2 && r.border.r > r.border.b + 0.2);
+            let bars = scene.iter_glyphs().filter(|g| shown(g) && &*g.text == "1" && g.font_size == 9.0).count();
+            (filled, framed.count(), bars)
+        };
+        // どれも帯と Mixer に 1 つずつ: (赤い地, 始まり待ちの枠, 小節数)。
+        for (finishing, beat, want) in [(false, 0.75, (2, 2, 2)), (false, 0.25, (2, 2, 2)), (true, 0.75, (2, 2, 2)), (true, 0.25, (0, 2, 2))] {
+            app.cur.recording.cell_takes.get_mut(take_id).expect("録音がある").finishing = finishing;
+            app.cur.transport.playhead_beat = Some(beat);
+            let got = faces(&app, &format!("{finishing}_{beat}"));
+            assert_eq!(got, want, "[{theme}] 終わり待ち {finishing}, {beat} 拍");
+        }
+    }
+}
+
 /// セルの波形は、割った片の頭を決めたのと同じ曲の基本のテンポで描く (曲のテンポのカーブで絵が伸び縮みしない)。
 #[test]
 fn 元の速さのセルの波形は_曲のテンポのカーブで変わらない() {

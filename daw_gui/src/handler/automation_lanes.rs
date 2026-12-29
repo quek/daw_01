@@ -454,6 +454,7 @@ impl AppData {
             app.cur.transport.preroll_remaining = 0;
             app.cur.transport.pending_play = None;
             app.cur.transport.pending_play_cell_from = None;
+            app.drop_unreserved_cell_takes();
             app.close_recording_session();
             app.cur.recording.ended_by_render = false;
             app.silence_monitor_notes();

@@ -901,7 +901,9 @@ pub fn handle_project_command(
         | AudioCommand::StopAllRows { .. }
         | AudioCommand::SwitchRowToArranger { .. }
         | AudioCommand::SetRowRecording { .. }
-        | AudioCommand::SwitchAllToArranger { .. }) => {
+        | AudioCommand::SwitchAllToArranger { .. }
+        | AudioCommand::RecordCell { .. }
+        | AudioCommand::CancelCellTake { .. }) => {
             if let Some(req) = launcher::ipc::request(&cmd) {
                 ctl.atomic.submit(key, cmd_tx, BatchItem::Launch(req));
             }

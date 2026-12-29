@@ -218,7 +218,7 @@ pub(crate) fn dispatch(
             claim.session = true;
         }
         Zone::SceneLaunch { scene_id, index } => {
-            s.pending_intents.push(LauncherIntent::LaunchScene { scene_id, immediate: alt });
+            s.pending_intents.push(LauncherIntent::LaunchScene { scene_id, scene_index: index, immediate: alt });
             s.held_button = Some(LauncherButton::Scene(index));
             claim.session = true;
         }
@@ -230,10 +230,10 @@ pub(crate) fn dispatch(
             // 記号 (▶ / ■ / まとめセルの ▶) は撃つ / 止めるだけのボタンで、選択 (= 焦点、焦点と選択は 1 つ) は
             // 動かさない — 中身のあるセルの ▶ と同じ。選んだセルを残したまま別の行を止められる。位置を選ぶのは
             // 記号の外の本体 (`Zone::CellBody`)。
-            // 空セルの分は `launcher_bridge` が「その行を止める」に倒す。Alt = 量子化を待たずに今すぐ。
+            // 何が起きるか (撃つ / 録る / 止める) は `AppData::press_slot`。Alt = 量子化を待たずに今すぐ。
             let intent = match cell.row {
                 ArrangementRowKey::Track(group) if f.launcher_view.rows.get(&cell.row).is_some_and(|r| r.group.is_some()) => {
-                    LauncherIntent::LaunchGroup { group, scene_id: cell.scene_id, immediate: alt }
+                    LauncherIntent::LaunchGroup { group, scene_id: cell.scene_id, scene_index: cell.scene_index, immediate: alt }
                 }
                 _ => LauncherIntent::Launch { cell, immediate: alt },
             };
