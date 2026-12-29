@@ -6,7 +6,8 @@
 
 - **`common::logging::init_tracing`** が、`tracing_appender::non_blocking` + 日次ローテーションで
   `AppDirs::production()/logs/<process>.YYYY-MM-DD` に**常時**出力する (背景スレッド書き込み = 呼び出し側はディスクを
-  待たない)。debug ビルドはこれに加え stdout layer も付ける (`make run` + ログ grep の動線)。
+  待たない)。検証用の起動 (`--script` / `--smoke-test` / `--background`) は、子も含めて `logs_check/` に書く
+  (人の起動のログに混ぜない。置き場は環境変数 `DAW01_LOG_DIR` でも指せる)。debug ビルドはこれに加え stdout layer も付ける (`make run` + ログ grep の動線)。
 - 返り値の `WorkerGuard` を各 `main` が保持し続ける (drop でログ欠落するため)。ファイルを開けないときは panic せず
   `None` に縮退する。
 - オーディオ RT スレッドはログを出さないので、音への影響は無い。

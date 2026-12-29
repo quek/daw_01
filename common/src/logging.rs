@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
@@ -65,14 +65,24 @@ pub fn init_tracing(process_name: &str, log_dir: &Path) -> Option<WorkerGuard> {
     guard
 }
 
-/// production 用の一行ヘルパ。 ログ先を [`AppDirs`](crate::app_dirs::AppDirs) の
-/// SSoT (`~/.local/share/daw_01/logs/`) から解決し、 解決できない極端な環境では
-/// temp 配下へフォールバックして [`init_tracing`] を呼ぶ。 各プロセスの `main`
-/// 冒頭で `let _guard = common::logging::init_tracing_for("daw_gui");` のように使う。
+/// ログの置き場を指す環境変数。検証用の daw_gui が、起こした子を同じ置き場へ向けるのに使う。
+pub const LOG_DIR_ENV: &str = "DAW01_LOG_DIR";
+
+/// ログの置き場。[`LOG_DIR_ENV`] があればそれ、無ければ [`AppDirs`](crate::app_dirs::AppDirs) の `logs/` (検証用の起動は
+/// `logs_check/`)。どちらも決まらない極端な環境では temp の下。
+#[must_use]
+pub fn log_dir(verification: bool) -> PathBuf {
+    if let Some(dir) = std::env::var_os(LOG_DIR_ENV).filter(|d| !d.is_empty()) {
+        return dir.into();
+    }
+    let dirs = crate::app_dirs::AppDirs::production()
+        .unwrap_or_else(|| crate::app_dirs::AppDirs::under(std::env::temp_dir().join("daw_01")));
+    if verification { dirs.check_logs_dir() } else { dirs.logs_dir() }
+}
+
+/// 子プロセスの `main` 冒頭で使う一行ヘルパ ([`init_tracing`] を [`log_dir`] へ)。
+/// `let _guard = common::logging::init_tracing_for("daw_audio");`。
 #[must_use = "WorkerGuard はプログラム全体で保持しないとログが失われる"]
 pub fn init_tracing_for(process_name: &str) -> Option<WorkerGuard> {
-    let log_dir = crate::app_dirs::AppDirs::production()
-        .map(|d| d.logs_dir())
-        .unwrap_or_else(|| std::env::temp_dir().join("daw_01").join("logs"));
-    init_tracing(process_name, &log_dir)
+    init_tracing(process_name, &log_dir(false))
 }

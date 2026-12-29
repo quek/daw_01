@@ -10,7 +10,8 @@ use std::sync::{Mutex, PoisonError};
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// `tests/scripts/<script>` を走らせる。`configure` で引数を足す。失敗したら script の stdout / stderr を付けて panic する。
-pub fn run_with(script: &str, configure: impl FnOnce(&mut Command)) {
+/// 返り値は stdout (3 プロセスのログ)。
+pub fn run_with(script: &str, configure: impl FnOnce(&mut Command)) -> String {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts").join(script);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_daw_gui"));
@@ -24,16 +25,17 @@ pub fn run_with(script: &str, configure: impl FnOnce(&mut Command)) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// [`run_with`] に `--arg k=v ...` を渡す。
 pub fn run(script: &str, args: &[(&str, String)]) {
-    run_with(script, |cmd| add_args(cmd, args));
+    let _ = run_with(script, |cmd| add_args(cmd, args));
 }
 
 /// [`run`] に `--output <output>` も渡す。
 pub fn run_to(script: &str, output: &Path, args: &[(&str, String)]) {
-    run_with(script, |cmd| {
+    let _ = run_with(script, |cmd| {
         cmd.arg("--output").arg(output);
         add_args(cmd, args);
     });

@@ -52,6 +52,8 @@ struct CliArgs {
     /// `--background`: 人の起動と同じ形 (single-instance・保存先とも) のまま背景で走らせ、実機の MIDI 機器も開かない。
     /// 私設の compositor の中で本体の窓を検査するテスト用。
     background: bool,
+    /// 知らない引数。解釈はログの初期化より先なので、集めておいて後で知らせる。
+    unknown: Vec<String>,
 }
 
 fn parse_args() -> Result<CliArgs> {
@@ -65,6 +67,7 @@ fn parse_args() -> Result<CliArgs> {
     let mut mute = false;
     let mut realtime = false;
     let mut background = false;
+    let mut unknown = Vec::new();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -122,7 +125,7 @@ fn parse_args() -> Result<CliArgs> {
                 std::process::exit(0);
             }
             _ => {
-                tracing::warn!(arg = %args[i], "ignoring unknown argument");
+                unknown.push(args[i].clone());
             }
         }
         i += 1;
@@ -152,6 +155,7 @@ fn parse_args() -> Result<CliArgs> {
         mute,
         realtime,
         background,
+        unknown,
     })
 }
 
@@ -178,14 +182,23 @@ fn main() -> Result<std::process::ExitCode> {
     // 終了シグナルを通常の終了シーケンスへ流す。mask は後から作るスレッドへ引き継がれるので、
     // **どのスレッドよりも先に** (ログの書き手のスレッドより前に) 入れる。
     let signals = daw_gui::session_end::block_termination_signals();
-    let _log_guard = daw_gui::session_end::hold_log_guard(common::logging::init_tracing_for("daw_gui"));
+    let cli = parse_args()?;
+    // 人が使う起動だけが、ログを `logs/` に残す。
+    let interactive = cli.script.is_none() && cli.smoke_test.is_none() && !cli.smoke_test_text;
+    if !interactive || cli.background {
+        daw_gui::background_run::mark_verification();
+    }
+    let log_dir = common::logging::log_dir(daw_gui::background_run::is_verification());
+    let _log_guard = daw_gui::session_end::hold_log_guard(common::logging::init_tracing("daw_gui", &log_dir));
     tracing::info!("daw_gui starting");
+    for arg in &cli.unknown {
+        tracing::warn!(%arg, "ignoring unknown argument");
+    }
     if let Err(e) = signals {
         tracing::warn!(error = %e, "termination signals are not handled; they will kill daw_gui immediately");
     }
     common::shmem::reclaim_orphans();
 
-    let cli = parse_args()?;
     if cli.script.is_some() && !cli.gui {
         daw_gui::display_backend::mark_headless();
     }
@@ -210,7 +223,6 @@ fn main() -> Result<std::process::ExitCode> {
     // 前面化して即終了する。 --script (WAV 書き出し) / --smoke-test[-text] (CI
     // 検証) は対象外 — 開発インスタンスを開いたまま並行実行できる必要があるため。
     // bootstrap_subprocess (子プロセス起動 / audio device open) より前に弾く。
-    let interactive = cli.script.is_none() && cli.smoke_test.is_none() && !cli.smoke_test_text;
     let mut singleton = if interactive {
         match daw_gui::single_instance::acquire() {
             Ok(daw_gui::single_instance::SingleInstance::AlreadyRunning) => {
@@ -237,9 +249,6 @@ fn main() -> Result<std::process::ExitCode> {
     };
     if profile.background {
         daw_gui::background_run::lower_priority();
-    }
-    if !interactive || profile.background {
-        daw_gui::background_run::mark_verification();
     }
 
     // per-user データ root。検証用の起動 (`--script` / `--smoke-test[-text]`) はユーザーが使って
