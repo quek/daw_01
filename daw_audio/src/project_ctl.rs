@@ -22,7 +22,7 @@ use crate::engine::{
     self, BatchGate, BatchItem, EngineCommand, EngineCommandSender, EngineShared, PluginEntry,
     ProjectDelivery, ProjectRt, ProjectShared, RecordingLanes, RtBundle,
 };
-use crate::graph::{Schedule, compile_schedule};
+use crate::graph::{Schedule, compile_schedule, silent_schedule};
 use crate::launcher::LauncherGrowth;
 use crate::mod_plan_publish::{ModPhaseTableBuilder, ModPlanPublisher};
 use crate::mod_tick::FollowerMaps;
@@ -489,24 +489,15 @@ impl ProjectCtl {
     ) {
         self.shared.song.store(song.clone());
         let schedule = (topology != Topology::Unchanged).then(|| {
-            let mut sched = match song.as_deref() {
-                // compile 失敗は empty schedule (silent master) に fallback —
+            let mut sched = song.as_deref().map_or_else(Schedule::empty, |s| {
+                let latencies = self.shared.device_latencies.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop の compile)
+                let loading = self.shared.loading_devices.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop の compile)
                 // 壊れた graph は謎の音ではなく無音として聴こえる方が診断しやすい。
-                Some(s) => match compile_schedule(
-                    s,
-                    &self.shared.device_latencies.load(), // arch-lint: allow-arcswap-load (off-RT: recv loop の compile)
-                    &self.shared.loading_devices.load(), // arch-lint: allow-arcswap-load (off-RT: recv loop の compile)
-                    sample_rate,
-                    common::protocol::RenderScope::Mix,
-                ) {
-                    Ok(sc) => sc,
-                    Err(e) => {
-                        tracing::warn!(?e, project = self.shared.key.0, "graph compile failed; master goes silent");
-                        Schedule::empty()
-                    }
-                },
-                None => Schedule::empty(),
-            };
+                compile_schedule(s, &latencies, &loading, sample_rate, common::protocol::RenderScope::Mix).unwrap_or_else(|e| {
+                    tracing::warn!(?e, project = self.shared.key.0, "graph compile failed; tracks go silent");
+                    silent_schedule(s, &latencies, &loading, sample_rate)
+                })
+            });
             sched.hold_recorded(&self.recording_lanes);
             self.publisher.native_meters = u32::try_from(sched.native_meter_count()).unwrap_or(u32::MAX);
             self.publisher.follower_keys.clone_from(&sched.follower_keys);
@@ -1044,6 +1035,8 @@ fn load_song(
             .device_latencies
             .store(Arc::new(crate::graph::DeviceLatencies::new()));
         shared.device_tails.store(Arc::default());
+        // 試聴の残りのノートも track_id で行き先を持つ。
+        shared.preview_sequence.store(None);
     }
     let project_dir_g = shared.project_dir.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
     let project_dir: Option<std::path::PathBuf> =
@@ -1190,6 +1183,7 @@ fn set_loading_devices(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::protocol::PreviewNote;
 
     fn empty_bundle() -> RtBundle {
         RtBundle {
@@ -1285,9 +1279,10 @@ mod tests {
         assert_eq!(Arc::strong_count(&old_renderer), 1, "housekeeping (off-thread) が捨てる");
     }
 
-    /// 曲より先に届いた遅れの報告は、初めての曲には使う。別の曲に替わったら捨てる。
+    /// 曲より先に届いた遅れの報告は、初めての曲には使う。別の曲に替わったら、試聴の残りと
+    /// 一緒に捨てる。
     #[test]
-    fn 曲より先に届いた報告は初めての曲に使い_別の曲では捨てる() {
+    fn 曲より先に届いた報告は初めての曲に使い_別の曲では試聴ごと捨てる() {
         let engine = EngineShared::new();
         let bridge = AudioBridgeHandle::create(&format!("daw01_test_ctl_early_{}", std::process::id())).unwrap();
         let (mut project_tx, _project_rx) = rtrb::RingBuffer::new(4);
@@ -1306,6 +1301,19 @@ mod tests {
             kept.push(**ctl.shared.device_latencies.load() != crate::graph::DeviceLatencies::new()); // arch-lint: allow-arcswap-load (test)
         }
         assert_eq!(kept, [true, true, true, false]);
+
+        let preview = AudioCommand::PreviewSequence {
+            project,
+            track_id: 1,
+            notes: vec![PreviewNote { offset_frames: 0, duration_frames: 48_000, pitch: 60, velocity: 100 }],
+        };
+        let songs = [8, 9].map(|project_id| AudioCommand::LoadSong { project, song: common::model::Song { project_id, ..Default::default() } });
+        let mut playing = Vec::new();
+        for cmd in std::iter::once(preview).chain(songs) {
+            handle_project_command(ctl, cmd, 48_000, &mut cmd_tx, &decode_tx, &phase_tables);
+            playing.push(ctl.shared.preview_sequence.load().is_some()); // arch-lint: allow-arcswap-load (test)
+        }
+        assert_eq!(playing, [true, true, false], "試聴は編集では続き、別の曲では止まる");
     }
 
     /// transport 要求とランチャー操作は command ring で audio thread へ渡る。括りの中身は閉じたときの 1 件に
@@ -1347,6 +1355,52 @@ mod tests {
         got[0].store_transport(&ctl.shared);
         assert_eq!(ctl.shared.pending_seek.load(Ordering::Acquire), 4_800);
         assert_eq!(ctl.shared.playback.load(Ordering::Acquire), engine::PlaybackCommand::Play as u8);
+    }
+
+    /// 配線の壊れた曲 (居ない親・送りの循環) が届いた間は無音になるだけで、直った便で、鳴っていたノートを離せる。
+    #[test]
+    fn 組めない配線を挟んでも鳴っていたノートを離せる() {
+        use crate::graph::program::TrackRole;
+        use common::model::{Device, PluginInstance, Send, Song, Track};
+        let engine = EngineShared::new();
+        let bridge = AudioBridgeHandle::create(&format!("daw01_test_ctl_broken_{}", std::process::id())).unwrap();
+        let (mut project_tx, mut project_rx) = rtrb::RingBuffer::new(4);
+        let mut projects = HashMap::new();
+        let project = ProjectKey(1);
+        assert!(open_project(project, &mut projects, &engine, &bridge, &mut project_tx));
+        let Ok(ProjectDelivery::Open(mut rt)) = project_rx.pop() else { panic!("Open 便") };
+        let ctl = projects.get_mut(&project).expect("ctl");
+        let phase_tables = ModPhaseTableBuilder::spawn();
+        let (mut cmd_tx, _cmd_rx) = EngineCommandSender::channel();
+        let (decode_tx, _decode_rx) = std::sync::mpsc::channel();
+        let ports = common::port_config::PortConfig { has_note_input: true, has_audio_output: true, ..Default::default() };
+        let synth = PluginInstance { id: 21, ..PluginInstance::with_ports("test.synth".into(), common::plugin_format::PluginFormat::Clap, ports) };
+        let good = Song {
+            project_id: 7,
+            tracks: vec![Track { id: 1, devices: vec![Device::Plugin(synth)], ..Track::default() }, Track { id: 2, ..Track::default() }],
+            ..Song::default()
+        };
+        let mut orphan = good.clone();
+        orphan.tracks[1].parent_group_id = Some(99);
+        let mut looped = good.clone();
+        for (from, to) in [(0, 2), (1, 1)] {
+            looped.tracks[from].sends.push(Send { id: 1, dest_track_id: to, gain: 1.0, mode: Default::default(), enabled: true });
+        }
+        let mut load = |ctl: &mut ProjectCtl, rt: &mut ProjectRt, song: &Song| {
+            handle_project_command(ctl, AudioCommand::LoadSong { project, song: song.clone() }, 48_000, &mut cmd_tx, &decode_tx, &phase_tables);
+            rt.refresh_bundle();
+        };
+        for broken in [orphan, looped] {
+            load(ctl, &mut rt, &good);
+            rt.cached_schedule.track_programs[0].note_inputs[0].voices.note_on(99, 62, 0, 0.0, 0.0, 1.0);
+            load(ctl, &mut rt, &broken);
+            assert!(rt.cached_schedule.track_programs.iter().all(|p| p.role == TrackRole::Disabled));
+            assert_eq!(rt.cached_schedule.track_programs.len(), 2);
+            load(ctl, &mut rt, &good);
+            let mut left = Vec::new();
+            rt.cached_schedule.track_programs[0].note_inputs[0].voices.hear(0, 1.0, |v| left.push(v.note_id));
+            assert_eq!(left, [99]);
+        }
     }
 
     /// r.md #131: 読み込み中の device の表 (`SetLoadingDevices`) は compile の入力。曲より先に届いた表も `LoadSong` の

@@ -299,6 +299,7 @@ impl AppData {
             }
         }
         // ここで `key` は parked。engine / host 側の実体を畳んでから捨てる。
+        self.stop_midi_capture_preview_of(key);
         self.with_project(key, |app| {
             app.stop();
             app.silence_monitor_notes();

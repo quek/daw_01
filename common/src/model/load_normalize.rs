@@ -4,6 +4,7 @@
 //!
 //! wire に載らないロジックだけを持つ (`common/build.rs` の `WIRE_SOURCES` 対象外)。
 
+use super::id_reassign::{Reassign, reassign};
 use super::*;
 
 /// 0 でない乱数の識別子 (プロジェクトの同一性 [`Song::project_id`] / GUI の文書の開き方の識別子)。
@@ -243,10 +244,7 @@ impl Song {
         }
     }
 
-    /// Re-assign stable ids to all tracks / clips after loading an older
-    /// project file (or any save predating the id schema). Idempotent:
-    /// records that already have non-zero ids are left untouched, and
-    /// `next_*_id` counters are bumped above the highest seen id.
+    /// 未採番 (`0`) と重複の安定 id を採り直す (`id_reassign`)。冪等: 正しい id は触らず、counter は使用中の最大より上へ上げる。
     ///
     /// sentinel track の id を振り直したときの参照の張り替えは
     /// `patch_remapped_track_refs` が担う。
@@ -281,127 +279,30 @@ impl Song {
             }
         }
 
-        // Pass 1: assign fresh ids to sentinel tracks, recording the
-        // (old_id → new_id) remap so refs can be patched in pass 2.
-        let mut id_remap: std::collections::HashMap<u32, u32> =
-            std::collections::HashMap::new();
+        // Pass 1: 未採番 (0) と重複の id を採り直す (`id_reassign`)。参照は先に出た方に残り、device と変調は持ち主の中の
+        // 参照も付いていく。トラックの 0 は「最初のトラック」を指す参照があったので、0 → 新 id を控えて Pass 2 で貼り替える。
+        let mut ids = Reassign::new(self.ids.next_track_id, self.tracks.iter().map(|t| t.id));
+        let mut id_remap: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
         for track in &mut self.tracks {
-            if track.id == 0 {
-                let new_id = self.ids.next_track_id.max(1);
-                self.ids.next_track_id = new_id + 1;
-                id_remap.insert(0, new_id);
-                track.id = new_id;
-            } else if track.id >= self.ids.next_track_id {
-                self.ids.next_track_id = track.id + 1;
+            let unassigned = track.id == 0;
+            ids.settle(&mut track.id);
+            if unassigned {
+                id_remap.insert(0, track.id);
             }
             track.ensure_clip_ids();
             track.ensure_lane_ids();
         }
-        if self.ids.next_track_id == 0 {
-            self.ids.next_track_id = 1;
-        }
+        self.ids.next_track_id = ids.counter();
 
-        // Phase 5: song-level lane の id も同様に採番。 sentinel (0) のみ
-        // 上書き、 既存非 0 id は触らず counter を bump するだけ。
-        // (review) id_remap guard より **前** に置く — sentinel track が無い通常
-        // ロードでも lane / mod_source の採番・counter 正規化は必要。
-        for lane in &mut self.song_lanes {
-            if lane.id == 0 {
-                let new_id = self.ids.next_song_lane_id.max(1);
-                self.ids.next_song_lane_id = new_id + 1;
-                lane.id = new_id;
-            } else if lane.id >= self.ids.next_song_lane_id {
-                self.ids.next_song_lane_id = lane.id + 1;
-            }
-            // lane 内 clip ids も担保。**`AutomationLane::ensure_clip_ids` を通す** —
-            // ベタ書きすると `clips` しか見ず、ランチャーのセル (`session_clips`) が
-            // 採番・重複解消・`next_clip_id` の bump から漏れる (同じ id のセルが
-            // 2 つできると `RowPlayback` がどちらを指すか決まらない)。
-            lane.ensure_clip_ids();
-        }
-        if self.ids.next_song_lane_id == 0 {
-            self.ids.next_song_lane_id = 1;
-        }
+        let lane_ids: Vec<u32> = self.song_lanes.iter().map(|l| l.id).collect();
+        reassign(&mut self.ids.next_song_lane_id, lane_ids.into_iter(), self.song_lanes.iter_mut().map(|l| &mut l.id));
+        self.song_lanes.iter_mut().for_each(AutomationLane::ensure_clip_ids);
 
-        // docs/plan_modulation.md §8: mod_source id も song_lanes と同様に採番。
-        // sentinel (0) のみ上書き、 既存非 0 id は触らず counter を bump する。
-        for ms in &mut self.mod_sources {
-            if ms.id == 0 {
-                let new_id = self.ids.next_mod_source_id.max(1);
-                self.ids.next_mod_source_id = new_id + 1;
-                ms.id = new_id;
-            } else if ms.id >= self.ids.next_mod_source_id {
-                self.ids.next_mod_source_id = ms.id + 1;
-            }
-        }
-        if self.ids.next_mod_source_id == 0 {
-            self.ids.next_mod_source_id = 1;
-        }
+        let source_ids: Vec<u32> = self.mod_sources.iter().map(|m| m.id).collect();
+        reassign(&mut self.ids.next_mod_source_id, source_ids.into_iter(), self.mod_sources.iter_mut().map(|m| &mut m.id));
 
-        // r.md #89: ModRouting id も同 idiom で採番する。sentinel (0) と **重複 id** を
-        // 上書きする — 重複を放置すると `ModRoutingDepth { routing_id }` がどちらの
-        // 変調を指すか決まらない (device id と同じ理由)。
-        {
-            let mut next = self.ids.next_mod_routing_id;
-            let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
-            let mut assign = |r: &mut ModRouting| {
-                if r.id == 0 || !seen.insert(r.id) {
-                    let new_id = next.max(1);
-                    next = new_id + 1;
-                    r.id = new_id;
-                    seen.insert(r.id);
-                } else if r.id >= next {
-                    next = r.id + 1;
-                }
-            };
-            for track in &mut self.tracks {
-                for r in &mut track.mod_routings {
-                    assign(r);
-                }
-            }
-            for r in &mut self.song_mod_routings {
-                assign(r);
-            }
-            self.ids.next_mod_routing_id = next.max(1);
-        }
-
-        // v29: device 安定 id (`PluginInstance::id`) を採番する。 track devices
-        // と master_fx_chain が Song-global の `next_device_id` を共有。
-        // sentinel (0) と **重複 id** を上書きし、 それ以外は counter を bump する
-        // だけ (他 allocator と同 idiom)。 r.md #110: Parallel / chain の id も同じ空間で
-        // 同じ規則 (`for_each_node_id_mut` が plugin / parallel / chain を全部訪問する)。
-        {
-            // 0 に採番する前に「既存の最大 id + 1」まで押し上げる。counter が遅れているファイルで、
-            // 先に訪問した 0 へ振った id が後ろの実在 device と衝突すると、そちらが「重複」として
-            // 振り直され、その device を指す PluginParam レーンが外れる。
-            let mut max_id = 0u64;
-            let mut see = |id: u64| max_id = max_id.max(id);
-            for track in &self.tracks {
-                for_each_node_id(&track.devices, &mut see);
-            }
-            for_each_node_id(&self.master_fx_chain, &mut see);
-            let mut next = self.ids.next_device_id.max(max_id.saturating_add(1));
-            let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
-            let mut alloc = |id: &mut u64| {
-                // 0 (未採番) と **既出 id** は必ず新採番する。 r.md #71
-                // (プラグインのコピー / 移動): 重複を放置すると plugin host の
-                // dedup (同 device_id + 同 plugin_id) が 2 device を 1 instance へ
-                // silent に merge する (音は出るので気付けない)。
-                if *id == 0 || !seen.insert(*id) {
-                    let new_id = next.max(1);
-                    next = new_id + 1;
-                    *id = new_id;
-                    seen.insert(*id);
-                } else if *id >= next {
-                    next = *id + 1;
-                }
-            };
-            for track in &mut self.tracks {
-                for_each_node_id_mut(&mut track.devices, &mut alloc);
-            }
-            for_each_node_id_mut(&mut self.master_fx_chain, &mut alloc);
-            self.ids.next_device_id = next.max(1);
-        }
+        self.reassign_mod_routing_ids();
+        self.reassign_device_ids();
 
         // v29: send 安定 id (`Send::id`) を per-track 採番する。
         for track in &mut self.tracks {

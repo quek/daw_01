@@ -152,8 +152,8 @@ mod tests {
             let secs = k as f64 / 750.0;
             let ctx = TickCtx { beat: secs * 2.0, secs, bpm: 120.0, dt_beats: 2.0 / 750.0, dt_secs: 1.0 / 750.0, tick_index: k };
             let lane = |owner, target: &AutomationTarget| song.param_stores(owner)?.0.iter().find(|l| l.target == *target).map(|l| l.default_value);
-            tick(&plan, &mut whole, None, ctx, lane);
-            tick(&sub, &mut part, None, ctx, lane);
+            tick(&plan, &mut whole, ctx, lane);
+            tick(&sub, &mut part, ctx, lane);
             for (new, &id) in (0u16..).zip(&sub.slot_ids) {
                 let old = plan.slot_of(id).expect("元の slot");
                 assert_eq!((part.value(new), part.phase(new)), (whole.value(old), whole.phase(old)), "刻み {k} ソース {id}");

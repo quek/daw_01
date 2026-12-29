@@ -219,6 +219,23 @@ pub fn compile_schedule(
     Ok(schedule)
 }
 
+/// 配線が壊れていて [`compile_schedule`] できない曲の代わり: 全トラックを実行しない形 (無音)。鳴っていたノートを、直って
+/// 戻ったときに離せるよう、トラックとノートの受け口は残す (空の `Schedule` だとボイス表ごと失う)。
+pub fn silent_schedule(
+    song: &Song,
+    device_latencies: &DeviceLatencies,
+    loading_devices: &LoadingDevices,
+    sample_rate: u32,
+) -> Schedule {
+    let mut song = song.clone();
+    for track in &mut song.tracks {
+        (track.enabled, track.parent_group_id) = (false, None);
+    }
+    // 無効なトラックは辺を張らないので、居ない親も循環も残らない。
+    compile_schedule(&song, device_latencies, loading_devices, sample_rate, RenderScope::Mix)
+        .unwrap_or_else(|_| Schedule::empty())
+}
+
 /// compile する master の fx chain: scope が master を通さないなら空 (op も latency も出さない)。
 fn master_chain(song: &Song, scope: RenderScope) -> &[common::model::Device] {
     if scope.master() { &song.master_fx_chain } else { &[] }

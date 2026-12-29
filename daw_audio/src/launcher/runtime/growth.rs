@@ -10,6 +10,7 @@ use super::*;
 #[derive(Debug, Default)]
 pub struct LauncherGrowth {
     pub(super) rows: Vec<RowRuntime>,
+    pub(super) recorded_tracks: Vec<u32>,
     pub(super) table: RowSourceTable,
     /// 描き溜めるブロックごとの写し。
     pub(crate) blocks: Vec<LauncherBlock>,
@@ -27,6 +28,7 @@ impl LauncherGrowth {
     pub fn with_capacity(rows: usize, groups: usize) -> Self {
         Self {
             rows: Vec::with_capacity(rows),
+            recorded_tracks: Vec::with_capacity(rows),
             table: RowSourceTable::with_capacity(rows, groups),
             blocks: (0..crate::graph::render_graph::BLOCK_SLOTS).map(|_| LauncherBlock::with_capacity(rows, groups)).collect(),
         }
@@ -43,6 +45,8 @@ impl LauncherRuntime {
         if growth.rows.capacity() > self.rows.capacity() {
             growth.rows.append(&mut self.rows);
             std::mem::swap(&mut self.rows, &mut growth.rows);
+            growth.recorded_tracks.append(&mut self.recorded_tracks);
+            std::mem::swap(&mut self.recorded_tracks, &mut growth.recorded_tracks);
         }
         let (rows, groups) = self.table.capacity();
         let (new_rows, new_groups) = growth.table.capacity();

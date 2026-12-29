@@ -140,18 +140,27 @@ impl VoiceTable {
         self.len += 1;
     }
 
-    /// note-off: `(note_id, key)` で引き、 無ければ `key` だけで (id を知らない送り手への保険。
-    /// 停止時の flush も note-on と同じ id を運ぶ)。
-    /// 押していない (既に離した) ものには効かない。
+    /// plugin に渡した note-off。押していない (既に離した) ものには効かない。
     pub fn note_off(&mut self, note_id: u32, key: u8, off_secs: f64) {
-        let held = &self.voices[..self.len];
-        let idx = held
-            .iter()
-            .position(|x| x.off_secs.is_none() && x.note_id == note_id && x.key == key)
-            .or_else(|| held.iter().position(|x| x.off_secs.is_none() && x.key == key));
-        if let Some(i) = idx {
-            (self.voices[i].off_secs, self.voices[i].just_off) = (Some(off_secs), true);
+        self.release(note_id, key, |v| (v.off_secs, v.just_off) = (Some(off_secs), true));
+    }
+
+    /// note-off が離すボイスへ `mark` を当て、当てたかを返す。`(note_id, key)` で押しているものを引く。番号の無い
+    /// note-off (CLAP の wildcard) だけは、本人が居なければその鍵で押している全部。番号付きで見つからない note-off は、
+    /// この plugin に届かなかったノートの物なので、同じ鍵の別のノートを離さない。
+    fn release(&mut self, note_id: u32, key: u8, mut mark: impl FnMut(&mut Voice)) -> bool {
+        let voices = &mut self.voices[..self.len];
+        let held = |v: &Voice| v.off_secs.is_none() && v.key == key;
+        if let Some(v) = voices.iter_mut().find(|v| held(v) && v.note_id == note_id) {
+            mark(v);
+            return true;
         }
+        let mut any = false;
+        for v in voices.iter_mut().filter(|v| note_id == NOTE_ID_NONE && held(v)) {
+            mark(v);
+            any = true;
+        }
+        any
     }
 
     /// plugin に渡す buffer の頭 (ノートを積む前)。届いていない note-off と、経路が変わってもう来ない note-off を `off` へ
@@ -192,12 +201,7 @@ impl VoiceTable {
         }
         for ev in events {
             let NoteTransition::Off { note_id, key } = ev.event else { continue };
-            // 番号の無い note-off は、その鍵の全ノート (CLAP の wildcard)。
-            let ends = |v: &Voice| v.off_secs.is_none() && v.key == key && (v.note_id == note_id || note_id == NOTE_ID_NONE);
-            for v in self.voices[..self.len].iter_mut().filter(|v| ends(v)) {
-                (v.off_secs, v.unheard) = (Some(now_secs), true);
-                self.any_unheard = true;
-            }
+            self.any_unheard |= self.release(note_id, key, |v| (v.off_secs, v.unheard) = (Some(now_secs), true));
         }
     }
 
@@ -228,7 +232,7 @@ impl VoiceTable {
         let idx = held
             .iter()
             .position(|x| same(x) && x.key == key)
-            .or_else(|| held.iter().position(|x| x.off_secs.is_some() && x.key == key))
+            .or_else(|| held.iter().position(|x| note_id == NOTE_ID_NONE && x.off_secs.is_some() && x.key == key))
             .filter(|&i| held[i].on_secs < end_secs);
         if let Some(i) = idx {
             self.remove_at(i);
@@ -275,10 +279,10 @@ mod tests {
         t.note_on(1, 60, 0, 1.0, 0.5, 1.0);
         assert_eq!(t.len(), 2);
         assert_eq!(t.iter().find(|v| v.note_id == 1).unwrap().on_beat, 1.0);
-        // note-off は起点を残して off_secs を記録。 flush (note_id 0) は key で引く。
-        t.note_off(0, 64, 1.0);
+        // note-off は起点を残して off_secs を記録。 番号が無ければ key で引く。
+        t.note_off(NOTE_ID_NONE, 64, 1.0);
         assert_eq!(t.iter().find(|v| v.note_id == 2).unwrap().off_secs, Some(1.0));
-        t.note_off(0, 64, 2.0);
+        t.note_off(NOTE_ID_NONE, 64, 2.0);
         assert_eq!(t.iter().find(|v| v.note_id == 2).unwrap().off_secs, Some(1.0), "離した後は上書きしない");
         // NoteEnd で消える。 余韻の期限でも消える。
         t.note_end(2, 64, 0.25);
@@ -290,6 +294,40 @@ mod tests {
         assert_eq!(t.len(), 1, "期限ちょうどは残る");
         t.expire(3.0 + VOICE_TAIL_SECS + 0.01);
         assert!(t.is_empty());
+    }
+
+    /// 番号付きの note-off は、番号の違う同じ鍵のノートを離さない。番号の無いものは、本人が居れば本人だけ、居なければ
+    /// その鍵の全部を離す。
+    #[test]
+    fn a_note_off_releases_only_the_notes_it_names() {
+        let table = |ids: &[u32]| {
+            let mut t = VoiceTable::new(7, true);
+            for &id in ids {
+                t.note_on(id, 60, 0, 0.0, 0.0, 1.0);
+            }
+            t
+        };
+        let held = |t: &VoiceTable| t.iter().filter(|v| v.off_secs.is_none()).map(|v| v.note_id).collect::<Vec<_>>();
+        let skipped = |t: &mut VoiceTable, note_id| {
+            t.skip(0, 2.0, &[TimedNoteEvent { time: 0, event: NoteTransition::Off { note_id, key: 60 } }]);
+            let mut sent = Vec::new();
+            t.hear(0, 3.0, |v| sent.push(v.note_id));
+            sent
+        };
+
+        // 1 は plugin が先に閉じた。後から来た 1 の note-off も終わりの報告も、押している 2 に当たらない。
+        let mut t = table(&[1, 2]);
+        t.note_end(1, 60, 0.5);
+        t.note_off(1, 60, 1.0);
+        assert_eq!(held(&t), [2]);
+        assert_eq!(skipped(&mut t, 2), [2], "渡さない間に来た 2 の note-off は覚えている");
+        t.note_end(1, 60, 3.5);
+        assert_eq!(t.len(), 1, "番号の違う終わりの報告は、離した 2 を外さない");
+
+        assert_eq!(skipped(&mut table(&[2, NOTE_ID_NONE]), NOTE_ID_NONE), [NOTE_ID_NONE]);
+        let mut t = table(&[1, 2]);
+        t.note_off(NOTE_ID_NONE, 60, 1.0);
+        assert!(held(&t).is_empty());
     }
 
     /// 処理されなかった buffer の note-off は、次の buffer の頭で送り直す (送れた分は繰り返さない)。
