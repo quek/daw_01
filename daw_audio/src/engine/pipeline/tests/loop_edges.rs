@@ -2,7 +2,8 @@
 
 use super::loop_turns::{play_to_split, set_loop};
 use super::*;
-use crate::device::input::DeviceIo;
+use crate::device::input::{DeviceIo, InputBlock};
+use common::audio_device::ChannelRange;
 use common::model::{MonitorMode, TrackInput};
 
 /// `n` フレームのコールバック 1 回。
@@ -62,6 +63,31 @@ fn 割れた回の途中で閉じても手は残らない() {
     while p.project().in_flight() {
         assert!(Instant::now() < until, "手が留まったまま");
         std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ループの端で割れた回でも、モニターの音は入力の同じ位置から出る。
+#[test]
+fn 直列でも割れた回のモニターは入力とそろう() {
+    let dir = bounce_temp_dir("edges_monitor");
+    for runners in [None, Some(2)] {
+        let mut p = monitoring(&format!("edges_monitor_{}", runners.is_some()), &dir, runners);
+        let mut gain = None;
+        for turn in 0..60_usize {
+            #[allow(clippy::cast_precision_loss)]
+            let input: Vec<f32> = (0..N).map(|k| 0.1 + 0.000_01 * (turn * N + k) as f32).collect();
+            let block = InputBlock::new(&input, N, N, ChannelRange { first: 0, count: 1 }, (turn * N) as u64);
+            callback_of(&mut p, N, DeviceIo { input: block, ..DeviceIo::NONE });
+            std::thread::sleep(Duration::from_millis(1));
+            if turn < 20 {
+                continue;
+            }
+            for (k, ((got, _), sent)) in p.output().zip(&input).enumerate() {
+                let g = *gain.get_or_insert(got / sent);
+                assert!(g > 0.1 && (got / sent - g).abs() < 1e-3, "{runners:?}: {turn} 回目の {k} が {got} (入力 {sent}、倍率 {g})");
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

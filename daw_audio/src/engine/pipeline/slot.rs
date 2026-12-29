@@ -102,6 +102,8 @@ pub(super) struct BlockSlot {
     pub(super) rest: usize,
     /// 末尾の後の、同じ回の残り (frames)。`0` = 回の最後のブロック。
     pub(super) left: usize,
+    /// その場で描くとき (pool が無い) の、この回の入力の中の位置。
+    pub(super) input_at: usize,
     /// このブロックで曲末に着いて止まる。
     pub(super) ends: bool,
     /// `ends` のとき: 走り出した位置がもう曲末かその後ろだった (`ProjectTelemetry::stopped_past_end`)。
@@ -152,6 +154,7 @@ impl BlockSlot {
             jumped: 0.0,
             rest: 0,
             left: 0,
+            input_at: 0,
             ends: false,
             past_end: false,
             flush_notes: false,
