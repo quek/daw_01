@@ -553,7 +553,8 @@ impl Lv2AudioHalf {
     /// 変わった property の値を、`patch:Message` を受ける atom 入力の頭に積む。note の分を空けておき、残りは次の buffer へ。
     fn write_props(&mut self) {
         let Some(port) = self.layout.patch_in else { return };
-        self.patch.paused = self.ui_is_open() && crate::user_edit::is_button_down();
+        let window = self.ui.as_ref().map_or(0, |ui| ui.link.window.load(Ordering::Acquire));
+        self.patch.paused = crate::user_edit::is_window_pressed(window);
         if self.patch.paused {
             return;
         }

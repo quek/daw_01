@@ -395,7 +395,7 @@ impl Shell {
         ptr.frame(self);
         // 親が drag を持っていったので、本物の release は plugin_host に届かない。押下の状態を戻す。
         self.link
-            .send(crate::ShellEvent::EditorPointer { down: false });
+            .send(crate::ShellEvent::EditorPointer { down: false, window: None });
     }
 
     fn handoff_for(&self, source: &WlDataSource) -> Option<&Handoff> {

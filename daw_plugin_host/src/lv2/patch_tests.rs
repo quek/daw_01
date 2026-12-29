@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char, c_void};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lv2_sys::{LV2_Handle, LV2_State_Interface};
@@ -79,6 +80,8 @@ struct Told {
 struct Bench {
     plugin: Lv2Plugin,
     told: Arc<Told>,
+    /// 開いているエディタの窓。
+    window: Arc<AtomicU64>,
     u: Urids,
 }
 
@@ -113,13 +116,14 @@ impl Bench {
             on_params_rescan: Arc::new(move |what| rescan.rescans.lock().unwrap().push(what)),
             ..HostCallbacks::noop()
         };
+        let window = Arc::clone(&callbacks.editor_window_id);
         let format = LoadAudioFormat { sample_rate: 48_000.0, max_frames: FRAMES };
         let plugin = Lv2Plugin::load(world, bundle.path(), URI, format, callbacks).unwrap();
         plugin.replace_extension_data(if keeps_state { stateful } else { stateless });
         plugin.replace_run(connect, run);
         let u = plugin.urids();
         SEQUENCE.set(u.atom_sequence);
-        Self { plugin, told, u }
+        Self { plugin, told, window, u }
     }
 
     fn start(&mut self) {
@@ -357,13 +361,16 @@ fn a_modulated_value_can_be_moved_in_the_window() {
     let mut b = Bench::new(&[("cutoff", CUTOFF)], true);
     b.start();
     b.plugin.ui_link().unwrap().pretend_open();
+    b.window.store(7, Ordering::Relaxed);
     let (cutoff, urid) = (b.id("cutoff"), b.urid("cutoff"));
     assert_eq!(b.process(&[(cutoff, 0.1, Mod)], &[]), [(urid, 30.0)]);
-    crate::user_edit::note_button(true);
+    crate::user_edit::note_pressed_window(Some(8));
+    assert_eq!(b.process(&[(cutoff, 0.15, Mod)], &[]), [(urid, 35.0)], "別のプラグインの窓");
+    crate::user_edit::note_pressed_window(Some(7));
     assert_eq!(b.process(&[(cutoff, 0.2, Mod)], &[]), []);
     b.plugin_says("cutoff", 60.0);
     assert_eq!(b.process(&[(cutoff, 0.3, Mod)], &[]), []);
-    crate::user_edit::note_button(false);
+    crate::user_edit::note_pressed_window(None);
     b.plugin.idle();
     assert_eq!(*b.told.by_hand.lock().unwrap(), [(cutoff, 60.0)]);
     let hand_buffers = 48_000 * 3 / 10 / FRAMES + 1;

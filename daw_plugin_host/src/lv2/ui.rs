@@ -143,6 +143,8 @@ pub struct DspLink {
     /// DSP → UI の atom (同じ形)。UI が開いている間だけ積む。
     pub to_ui: rtrb::Producer<u8>,
     pub ui_open: Arc<AtomicBool>,
+    /// 開いているエディタの窓 (`HostCallbacks::editor_window_id`)。
+    pub window: Arc<AtomicU64>,
     /// UI が開いている間に、プラグインが `state:StateChanged` を出した。
     pub state_changed: Arc<AtomicBool>,
     /// `from_ui` から取り出した atom を、いまの `run` に渡している。
@@ -183,6 +185,7 @@ impl UiLink {
         let ui_open = Arc::new(AtomicBool::new(false));
         let state_changed = Arc::new(AtomicBool::new(false));
         let taking = Arc::new(AtomicBool::new(false));
+        let window = Arc::clone(&callbacks.editor_window_id);
         let last_sent = (0..layout.ports.len()).map(|_| Cell::new(f32::NAN)).collect();
         let link = Box::new(Self {
             layout,
@@ -199,7 +202,7 @@ impl UiLink {
             last_sent,
             sizer: RefCell::new(None),
         });
-        (link, DspLink { gestures, from_ui, to_ui, ui_open, state_changed, taking }, ring_bytes)
+        (link, DspLink { gestures, from_ui, to_ui, ui_open, window, state_changed, taking }, ring_bytes)
     }
 
     /// 読み直したポート構成に替える (UI は開いていない)。

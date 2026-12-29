@@ -184,7 +184,8 @@ impl Shell {
             self.note_press(button);
         }
         if button == editor_wire::BTN_LEFT {
-            self.link.send(crate::ShellEvent::EditorPointer { down: state == ButtonState::Pressed });
+            let window = self.pointer_target.as_ref().map(|t| t.window_id());
+            self.link.send(crate::ShellEvent::EditorPointer { down: state == ButtonState::Pressed, window });
         }
         let ptr = self.seat.get_pointer().expect("入れ子の pointer");
         let ev = ButtonEvent {
