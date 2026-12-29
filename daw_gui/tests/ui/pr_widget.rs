@@ -1902,7 +1902,7 @@ fn ステップ入力のスイッチと次に書く所の印() {
     assert!(app.cur.recording.step_input);
     let scene = frame(&mut app, PointerFrame::default());
     let first = mark(&app, &scene).expect("次に書く所");
-    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 64, velocity: 100 });
     let scene = frame(&mut app, PointerFrame::default());
     let px_per_beat = app.piano_roll_view_state().zoom_x;
     assert!((mark(&app, &scene).expect("進む") - first - px_per_beat).abs() < 0.5);

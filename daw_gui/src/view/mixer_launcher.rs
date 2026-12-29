@@ -29,7 +29,7 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::{AppData, AppEvent};
 use crate::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use crate::handler::launcher::LauncherRowLive;
-use crate::state::{HeldPress, LauncherFocus};
+use crate::state::LauncherFocus;
 use crate::view::mixer_columns::{MixerColumn, MixerColumns, STRIP_GAP, STRIP_WIDTH};
 use crate::view::{mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
@@ -134,6 +134,8 @@ pub(super) struct ColView {
     armed: bool,
     /// 純粋なグループなら、まとめセルの縞。自分のセルは (残っていても) 出さない。
     group: Option<GroupColumns>,
+    /// 録音中の場所。
+    takes: crate::widgets::arrangement::launcher::TakeViews,
     /// 実効的に無効なトラックの列か (列を丸ごと沈める)。
     disabled: bool,
 }
@@ -200,7 +202,7 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
     let (live, cells, launchable, armed, group) = match row {
         LauncherRow::Track(id) => {
             let t = song.track_by_id(id)?;
-            let group = song.track_is_pure_group(id).then(|| group_columns(song, id, ctx.disabled));
+            let group = song.track_is_pure_group(id).then(|| group_columns(app, id, ctx.disabled));
             let live = if group.is_some() {
                 app.group_row_live(id)
             } else {
@@ -236,7 +238,11 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
     };
     let takes_cells = crate::handler::launcher_cells::row_accepts_cells(song, row);
     let disabled = ctx.disabled.contains(&row.track_id());
-    Some(ColView { cells, live, takes_cells, launchable, armed, group, disabled })
+    let takes = match row {
+        LauncherRow::Track(id) => app.cell_take_views(id),
+        LauncherRow::Lane(_) => Default::default(),
+    };
+    Some(ColView { cells, live, takes_cells, launchable, armed, group, takes, disabled })
 }
 
 pub(super) fn send(ui: &mut Ui<'_, AppData>, ev: LauncherEvent) {
@@ -278,7 +284,7 @@ pub(super) fn press_launch(app: &AppData, ui: &mut Ui<'_, AppData>, id: WidgetId
     if !pressed(ui, id, rect, avoid) {
         return;
     }
-    let press = HeldPress::launch(app.pk(), std::slice::from_ref(&launch));
+    let press = app.held_press(std::slice::from_ref(&launch));
     send(ui, launch);
     mouse_hold::hold(ui, press);
 }
@@ -394,7 +400,12 @@ fn draw_cell(
     };
     let Some(cell) = col.cells.get(&scene_id).filter(|_| scene_id != 0) else {
         ui.push_rect(RectCommand { rect: slot, fill: p.window_bg, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
-        if let Some(group) = &col.group {
+        let stripes = col.group.as_ref().and_then(|g| g.get(&scene_id)).is_some_and(|c| !c.stripes.is_empty());
+        if let Some(take) = col.takes.get(&scene_index).copied().filter(|_| !stripes) {
+            ui.heavy(("mixer_launcher_take", row, scene_index), |hctx| {
+                parts::push_take_cell(hctx, &view.style, r, p.window_bg, take, touch, view.blink);
+            });
+        } else if let Some(group) = &col.group {
             let column = group.get(&scene_id);
             let name = view.scenes.get(scene_index).map_or("", |s| &*s.name);
             let name_w = ui.measure_text(name, FONT);
@@ -447,7 +458,7 @@ fn draw_cell(
     // 入力: ▶ = 撃つ (離すまで握る)、本体 = 選ぶ / ドラッグで運ぶ、本体のダブルクリック = エディタを開く、
     // 右クリック = ランチャー帯と同じメニュー。
     let immediate = ui.pointer().modifiers.alt;
-    let play = LauncherEvent::LaunchCell { cell: key, pressed: true, immediate };
+    let play = LauncherEvent::PressSlot { row, scene_index, immediate };
     press_launch(app, ui, play_id, launch, view.handle, play);
     crate::view::mixer_cell_drag::press(app, ui, view, columns, (row, scene_index, cell.clip_id), body);
     if !ui.has_open_popups() && ui.take_double_click_in_rect(above(body, view.handle)).is_some() {
@@ -456,7 +467,7 @@ fn draw_cell(
     crate::view::launcher_bridge::cell_menu(app, ui, Some(key), row, scene_index, r, crate::state::RenameSurface::Mixer);
 }
 
-/// 空セルとまとめセルの入力。記号 = その行を止める (まとめセルは子孫を一斉に撃つ)、本体 = 位置を選ぶ (ダブルクリックで作る)。どちらも押した瞬間に、押した時点の
+/// 空セルとまとめセルの入力。記号 = 録音待機なら録り、ほかは行を止める (まとめセルは子孫を一斉に撃つ)、本体 = 位置を選ぶ (ダブルクリックで作る)。どちらも押した瞬間に、押した時点の
 /// 修飾で (掴む実体が無いので drag と区別しない)。ランチャーが握れない行には何もしない。`[r, launch, body]` = セル・記号の押せる範囲・その右。
 fn empty_cell_input(
     app: &AppData,
@@ -472,16 +483,16 @@ fn empty_cell_input(
     }
     let m = ui.pointer().modifiers;
     if let (Some(_), LauncherRow::Track(group)) = (&col.group, row) {
-        let play = LauncherEvent::LaunchGroup { group, scene_id, pressed: true, immediate: m.alt };
+        let play = crate::view::launcher_bridge::launch_group_event(group, scene_id, scene_index, m.alt);
         press_launch(app, ui, play_id, launch, view.handle, play);
-    } else if pressed(ui, play_id, launch, view.handle) {
-        send(ui, LauncherEvent::StopRow { row, immediate: m.alt });
+    } else {
+        press_launch(app, ui, play_id, launch, view.handle, LauncherEvent::PressSlot { row, scene_index, immediate: m.alt });
     }
     if pressed(ui, body_id, body, view.handle) {
         let modifier = SelectModifier::from_modifiers(m.shift, m.ctrl);
         send(ui, LauncherEvent::SelectSlot { row, scene_index, modifier, pane: LauncherPane::Mixer });
     }
-    if !col.takes_cells {
+    if !col.takes_cells || col.takes.contains_key(&scene_index) {
         return;
     }
     if !ui.has_open_popups() && ui.take_double_click_in_rect(above(body, view.handle)).is_some() {

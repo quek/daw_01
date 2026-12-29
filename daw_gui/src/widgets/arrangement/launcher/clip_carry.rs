@@ -90,7 +90,9 @@ impl ClipCarry {
         let mut push = |from, span, to_row, after: usize| {
             #[allow(clippy::cast_possible_truncation)]
             let to_scene_index = target.1.saturating_add(after as u32);
-            out.items.push(ClipToCellDrop { from, span, to_row, to_scene_index });
+            if !app.cell_is_recording(crate::view::launcher_bridge::row_of(to_row), to_scene_index as usize) {
+                out.items.push(ClipToCellDrop { from, span, to_row, to_scene_index });
+            }
         };
         for row in rows {
             let Some(&(_, to)) = sources.iter().find(|(s, _)| s.from.row() == *row) else { continue };

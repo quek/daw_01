@@ -122,6 +122,7 @@ impl AppData {
             .iter()
             .filter_map(|cc| Some((*rows.get(base_row + cc.row_offset as usize)?, cc)))
             .filter(|(row, cc)| self.can_put_copy(cc.is_lane(), *row, CarryInto::Cells))
+            .filter(|(row, cc)| !self.cell_is_recording(*row, dest.scene_index + cc.scene_offset as usize))
             .collect();
         self.edit_song_checked(|song| {
             // 別プロジェクトからなら媒体を先に取り込む (content の source_id を張り替える)。

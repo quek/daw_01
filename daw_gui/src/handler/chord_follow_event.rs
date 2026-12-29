@@ -569,14 +569,14 @@ mod tests {
         app.cur.transport.playhead_beat = Some(0.0);
         // Am の上の D (62) は同距離の C / E のうち上の E へ寄って聞こえる。
         assert_eq!(app.preview_key(track_id, 62), Some(64));
-        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 62, velocity: 100 });
+        app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 62, velocity: 100 });
         // F (65) も Am の上では E へ寄る (同じ音)。
         app.cur.transport.playhead_beat = Some(0.5);
-        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 65, velocity: 100 });
+        app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 65, velocity: 100 });
         app.cur.transport.playhead_beat = Some(1.0);
-        app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 62 });
+        app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 62 });
         app.cur.transport.playhead_beat = Some(3.0); // F の箱へ (F の上なら D は寄らない)
-        app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 65 });
+        app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 65 });
         let song = app.cur.song_doc.song();
         let clip = song.track_by_id(track_id).and_then(|t| t.clips.first()).expect("録ったクリップ");
         let notes = song.clip_notes(clip);
@@ -703,8 +703,8 @@ mod tests {
         // MIDI 入力: カーソル 3.0 (拍 11 = F の箱) で D (62) → C (60)。
         app.cur.recording.step_run = Some(crate::state::StepRun::starting_at(crate::app::ClipKey { track_id, clip_id: clips[1] }, 3.0));
         monitored(&mut rx);
-        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 62, velocity: 100 });
-        app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 62 });
+        app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 62, velocity: 100 });
+        app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 62 });
         let note = written_at(&app, clips[1], 3.0);
         assert_eq!((monitored(&mut rx), note.pitch), (vec![60], 60), "MIDI 入力: モニター = 書いた音");
         assert_eq!(app.clip_sounding_keys(track_id, clips[1]).expect("keys").key(&note), Some(60), "再生も同じ");
@@ -731,8 +731,8 @@ mod tests {
         app.set_launcher_cell_selection(&[crate::event_launcher::LauncherCellKey::Track(cell)]);
         assert_eq!(app.selected_clip_ref(), Some(cell));
         app.cur.recording.step_run = Some(crate::state::StepRun::starting_at(cell, 1.0));
-        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 62, velocity: 100 });
-        app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 62 });
+        app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 62, velocity: 100 });
+        app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 62 });
         assert_eq!((monitored(&mut rx), written_at(&app, cell_id, 1.0).pitch), (vec![62], 62), "セルは弾いた音");
     }
 

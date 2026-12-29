@@ -982,6 +982,7 @@ impl ProjectState {
                 recorded_rows: Vec::new(),
                 fired_before_recording: Vec::new(),
                 unwritten_takes: Vec::new(),
+                cell_takes: crate::state::cell_take::CellTakes::default(),
             },
             // r.md #87: ランチャーの一時状態 (フォーカス / hover / MIDI bind)。
             launcher: LauncherUiState::default(),

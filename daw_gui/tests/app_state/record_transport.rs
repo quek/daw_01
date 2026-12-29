@@ -275,6 +275,7 @@ fn count_in_中の入力は記録されない() {
     tick(&mut app, true, false, 0);
 
     app.handle_event(AppEvent::MidiNoteOn {
+        at_ns: 0,
         channel: 0,
         pitch: 60,
         velocity: 100,
@@ -288,6 +289,7 @@ fn count_in_中の入力は記録されない() {
     // count-in 明け。
     tick(&mut app, true, true, samples_at_beat(4.0));
     app.handle_event(AppEvent::MidiNoteOn {
+        at_ns: 0,
         channel: 0,
         pitch: 60,
         velocity: 100,
@@ -311,23 +313,25 @@ fn 同位置同ピッチでも_note_off_は正しいノートを確定する() {
 
     // 1 本目: beat 0 で on → beat 1 で off。
     app.handle_event(AppEvent::MidiNoteOn {
+        at_ns: 0,
         channel: 0,
         pitch: 60,
         velocity: 100,
     });
     tick(&mut app, true, true, samples_at_beat(1.0));
-    app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 60 });
+    app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 60 });
 
     // 2 本目: 同じ beat 0 へ戻して on → beat 3 で off (= オーバーダブ)。
     // 再生中はプレイヘッドが Tick 追従なので、巻き戻した Tick を届ければよい。
     tick(&mut app, true, true, samples_at_beat(0.0));
     app.handle_event(AppEvent::MidiNoteOn {
+        at_ns: 0,
         channel: 0,
         pitch: 60,
         velocity: 100,
     });
     tick(&mut app, true, true, samples_at_beat(3.0));
-    app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 60 });
+    app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 60 });
 
     let notes = recorded_notes(&app);
     assert_eq!(notes.len(), 2, "オーバーダブは重ねたまま残す");
@@ -349,9 +353,9 @@ fn take_の最中のツマミと数値欄は_take_を割らない() {
     let base_volume = app.cur.song_doc.song().tracks[0].volume;
     let note = |app: &mut AppData, pitch: u8, from: f64, to: f64| {
         tick(app, true, true, samples_at_beat(from));
-        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch, velocity: 100 });
+        app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch, velocity: 100 });
         tick(app, true, true, samples_at_beat(to));
-        app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch });
+        app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch });
     };
     let volume = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
 
@@ -392,6 +396,7 @@ fn 録音待機トラックは停止中でも弾いた音を鳴らす() {
     let _ = drain(&mut audio_rx);
 
     app.handle_event(AppEvent::MidiNoteOn {
+        at_ns: 0,
         channel: 0,
         pitch: 60,
         velocity: 90,
@@ -407,7 +412,7 @@ fn 録音待機トラックは停止中でも弾いた音を鳴らす() {
         "停止中でもモニターへ流す: {sent:?}"
     );
 
-    app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 60 });
+    app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 60 });
     let sent = drain(&mut audio_rx);
     assert!(
         sent.contains(&AudioCommand::PreviewNoteOff {
@@ -420,6 +425,7 @@ fn 録音待機トラックは停止中でも弾いた音を鳴らす() {
 
     // arm を外したら、押しっぱなしでも消音する (note-off はもう届かない)。
     app.handle_event(AppEvent::MidiNoteOn {
+        at_ns: 0,
         channel: 0,
         pitch: 62,
         velocity: 90,
@@ -462,12 +468,12 @@ fn app_recording_into(clips: Vec<(f64, f64, common::model::MidiContent)>) -> App
 
 fn key_down(app: &mut AppData, at: f64, pitch: u8) {
     tick(app, true, true, samples_at_beat(at));
-    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch, velocity: 100 });
 }
 
 fn key_up(app: &mut AppData, at: f64, pitch: u8) {
     tick(app, true, true, samples_at_beat(at));
-    app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch });
+    app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch });
 }
 
 /// クリップごとの `(始まり, 長さ, (曲の拍, 長さ, 鳴る長さ) のノート)`。
@@ -671,10 +677,10 @@ fn 焼き始めると録音を終え_押したままの音はそこまでの長�
         let clip_id = app.cur.song_doc.song().tracks[0].clips[0].id;
         app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: ids[0], clip_id }]));
         tick(&mut app, true, false, samples_at_beat(4.0));
-        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 65, velocity: 100 });
+        app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 65, velocity: 100 });
         assert_eq!(held(&app), [(1.0, 2.0, 2.0)], "{what}: 弾き続けても書かない");
         tick(&mut app, false, false, samples_at_beat(5.0));
-        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 67, velocity: 100 });
+        app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 67, velocity: 100 });
         assert_eq!(held(&app).len(), 2, "{what}: 止めたらステップ入力");
         app.handle_event(AppEvent::Undo);
         app.handle_event(AppEvent::Undo);
@@ -942,8 +948,8 @@ fn 走り出す前に焼き始めても_弾いた音をステップ入力に回�
         }
 
         let play_note = |app: &mut AppData| {
-            app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 });
-            app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 64 });
+            app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 64, velocity: 100 });
+            app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 64 });
             let song = app.cur.song_doc.song();
             song.clip_notes(song.clip_by_key(midi).unwrap()).len()
         };
@@ -965,8 +971,8 @@ fn 弾いただけでは曲を変えず_ステップ入力は入れて止まっ�
     type Play = fn(bool) -> AppEvent;
     let inputs: [(&str, Play); 2] = [
         ("MIDI デバイス", |on| match on {
-            true => AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 },
-            false => AppEvent::MidiNoteOff { channel: 0, pitch: 64 },
+            true => AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 64, velocity: 100 },
+            false => AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 64 },
         }),
         ("仮想鍵盤", |on| AppEvent::VirtualKeyboard(VirtualKeyboardEvent::MousePitch(on.then_some(64)))),
     ];

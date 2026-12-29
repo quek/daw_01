@@ -26,6 +26,8 @@ pub(crate) enum InputLanding {
     At(f64),
     /// コードへ寄せない (ランチャーのセルへのステップ入力)。
     Unsnapped,
+    /// セルへの録音: コードへは寄せないが、Snap Live Input は効く。
+    Cell,
 }
 
 impl AppData {
@@ -83,16 +85,20 @@ impl AppData {
         match self.live_input_landing(track_id) {
             InputLanding::Playhead => {
                 let beat = self.preview_beat();
-                let pitch = if self.cur.recording.live && self.cur.recording.snap_live_input {
-                    self.cur.song_doc.song().scale_at(beat).map_or(pitch, |sc| sc.snap(pitch))
-                } else {
-                    pitch
-                };
+                let pitch = if self.cur.recording.live { self.snapped_live_input(pitch) } else { pitch };
                 self.live_input_key_at(track_id, pitch, beat)
             }
             InputLanding::At(beat) => self.live_input_key_at(track_id, pitch, beat),
+            InputLanding::Cell => self.snapped_live_input(pitch),
             InputLanding::Unsnapped => pitch,
         }
+    }
+
+    /// Snap Live Input が入っていれば、弾いた音をキーのスケールへ寄せる。
+    fn snapped_live_input(&self, pitch: u8) -> u8 {
+        let song = self.cur.song_doc.song();
+        let scale = self.cur.recording.snap_live_input.then(|| song.scale_at(self.preview_beat())).flatten();
+        scale.map_or(pitch, |sc| sc.snap(pitch))
     }
 
     /// トラック `track_id` で弾いた音が **行く先** (どのコードへ寄せるか)。
@@ -100,8 +106,12 @@ impl AppData {
     /// - ステップ入力で書く間、その先のトラック ([`Self::step_input_cursor`]): アレンジのクリップなら
     ///   書く位置 (窓へ戻したカーソル) のコード、ランチャーのセルなら寄せない (曲の位置を持たないので、書いた音のまま
     ///   鳴る — モニターも書く音も弾いた音)。
+    /// - セルへ録っているトラック: コードへは寄せない (同じ理由)。
     /// - それ以外 (録音中・録音待ち・書かれないトラックのモニター): playhead。
     pub(crate) fn live_input_landing(&self, track_id: u32) -> InputLanding {
+        if self.cur.recording.cell_takes.records_track(track_id) {
+            return InputLanding::Cell;
+        }
         let Some((key, cursor)) = self.step_input_cursor().filter(|(k, _)| k.track_id == track_id) else {
             return InputLanding::Playhead;
         };
@@ -267,9 +277,9 @@ mod tests {
         // MIDI 入力モニター: 押した瞬間の鍵盤で鳴らし、移調が変わってから離しても同じ鍵盤を止める。
         app.edit_song(|song| song.tracks.iter_mut().for_each(|t| t.armed = t.id == t1));
         drain(&mut rx);
-        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 60, velocity: 100 });
+        app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 60, velocity: 100 });
         app.edit_song(|song| song.song_lanes.clear());
-        app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 60 });
+        app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch: 60 });
         let keys: Vec<(bool, u8)> = drain(&mut rx)
             .into_iter()
             .filter_map(|c| match c {

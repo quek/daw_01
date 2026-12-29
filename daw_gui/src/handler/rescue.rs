@@ -52,7 +52,7 @@ impl AppData {
     /// 未保存の全タブの控えを書き始める。
     fn autosave_unsaved_tabs(&mut self) {
         self.for_each_tab(|app| {
-            if app.cur.song_doc.is_dirty() {
+            if app.has_unsaved_work() {
                 app.write_autosave();
             }
         });
@@ -109,6 +109,16 @@ impl AppData {
                 Some(AppEvent::Audio(AudioEvent::AudioTakeProgress { project, progress })) => {
                     self.with_project(project, |app| app.handle_audio_take_progress(*progress));
                 }
+                Some(AppEvent::Audio(AudioEvent::CellTakeProgress { project, progress })) => {
+                    self.with_project(project, |app| app.on_cell_take_progress(*progress));
+                }
+                Some(AppEvent::Audio(AudioEvent::CellTakeFinished { project, result })) => {
+                    self.with_project(project, |app| {
+                        app.on_cell_take_finished(*result);
+                        app.stop_recording_before_closing(Leaving::EventLoopLost);
+                    });
+                    changed = true;
+                }
                 Some(AppEvent::Audio(AudioEvent::ChildDisconnected)) => {
                     let _ = self.salvage_recordings_of_lost_engine();
                     changed = true;
@@ -119,6 +129,8 @@ impl AppData {
                 }
                 None => {
                     tracing::warn!("gave up waiting for the plugin states and recordings before exiting");
+                    self.for_each_tab(Self::salvage_cell_takes);
+                    changed = true;
                     break;
                 }
                 Some(_) => {}

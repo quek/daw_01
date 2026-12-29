@@ -62,7 +62,8 @@ impl AppData {
 
     /// 録る行の一覧を `tracks` (トラック、オーディオか) に揃え、増えた行と減った行を engine へ伝える。
     fn set_recorded_tracks(&mut self, tracks: Vec<(u32, bool)>) {
-        let (rows, fired) = (&mut self.cur.recording.recorded_rows, &self.cur.recording.fired_before_recording);
+        let recording = &mut self.cur.recording;
+        let (rows, fired) = (&mut recording.recorded_rows, &recording.fired_before_recording);
         let mut changes = Vec::new();
         rows.retain(|r| {
             let stays = tracks.contains(&(r.track, r.audio));
@@ -73,7 +74,8 @@ impl AppData {
         });
         for (track, audio) in tracks {
             if !rows.iter().any(|r| r.track == track) {
-                let returning = !fired.contains(&track);
+                // セルへ録っている行は、録ったセルが受け持つ。
+                let returning = !fired.contains(&track) && !recording.cell_takes.records_track(track);
                 rows.push(RecordedRow { track, audio, returning });
                 let recording = if returning { RowRecording::Return } else { RowRecording::Stay };
                 changes.push(LauncherAudioCommand::SetRowRecording { track, recording });

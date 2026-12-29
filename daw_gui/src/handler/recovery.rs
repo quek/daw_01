@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 impl AppData {
     /// 未保存のまま 60 秒経っていれば autosave する (`pub` は integration test が間隔を進めて呼ぶため)。
     pub fn maybe_autosave(&mut self) {
-        if !self.cur.song_doc.is_dirty() {
+        if !self.has_unsaved_work() {
             return;
         }
         if self.cur.song_doc.last_autosave.elapsed() < std::time::Duration::from_secs(60) {
@@ -66,6 +66,7 @@ impl AppData {
         let mut song = self.song_to_save();
         crate::app_types::stamp_plugin_names(&self.ipc.plugin_db, &mut song);
         let project_dir = self.project_dir();
+        self.put_cell_takes_in_autosave(&mut song);
         let release = self.cur.recording.takes_written_with(&song, project_dir.as_deref());
         crate::autosave_writer::AutosaveContent { song, view, release }
     }

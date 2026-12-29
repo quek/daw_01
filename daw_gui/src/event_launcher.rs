@@ -303,6 +303,8 @@ pub enum LauncherAudioCommand {
     /// トラックの行を、いまの録音でアレンジへ録るか。
     SetRowRecording { track: u32, recording: common::protocol::RowRecording },
     SwitchAllToArranger,
+    /// セルへの録音 `take` の予約: 始まっていなければ次の小節の頭で始め、始まっていれば次の区切りで終えてループに移る。
+    RecordCell { take: u64 },
 }
 
 /// ランチャーの GUI イベント。 発生源は 4 つ — ランチャー widget (束 C) /
@@ -312,12 +314,17 @@ pub enum LauncherAudioCommand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LauncherEvent {
     // ---- 発火 (計画書 §3.1 / §5) --------------------------------------
+    /// 行 `row` の、表示順で `scene_index` 番目の場所を押した (まだ無い列も)。セルがあれば撃ち、録音待機のトラックの空セルなら
+    /// 録り、ほかの空セルなら行を止める (`AppData::press_slot`)。セルを撃ったときの離しは [`Self::LaunchCell`]
+    /// (`AppData::held_press`)。
+    PressSlot { row: LauncherRow, scene_index: usize, immediate: bool },
+    /// 表示順で `scene_index` 番目の、まだ無い列のシーンか、グループ `group` のまとめセルを撃つ (`AppData::launch_beyond`)。
+    LaunchBeyond { group: Option<u32>, scene_index: usize, immediate: bool },
     /// セルを撃つ / 離す。`Song` 側は「ユーザーが最後に撃った状態」だけを
     /// 書き換える (走行位置は engine が持つ、計画書 §1.4)。
     /// `immediate` = 量子化を待たず今すぐ (r.md #126: ▶ の Alt+click)。
     LaunchCell { cell: LauncherCellKey, pressed: bool, immediate: bool },
-    /// グループ `group` のまとめセルを撃つ / 離す: 列 `scene_id` にある子孫のセルを一斉に撃ち、その列が空の子孫は止める
-    /// (`scene_id == 0` = 実体の無い列なら全部止める)。
+    /// グループ `group` のまとめセルを撃つ / 離す: 列 `scene_id` にある子孫のセルを一斉に撃ち、その列が空の子孫は止める。
     LaunchGroup { group: u32, scene_id: u32, pressed: bool, immediate: bool },
     /// ピアノロールの `f` = **全体をセル内の拍 `phase_beats` から再生**。
     /// 3 つを同時に行う:
@@ -384,7 +391,7 @@ pub enum LauncherEvent {
     /// 読み替えは焦点を置いた面が決める ([`LauncherPane::row_scene_delta`])。`extend` = Shift (Shift+click と
     /// 同じ規則で範囲を広げる)。
     MoveFocus { dx: i32, dy: i32, extend: bool },
-    /// `Enter`: フォーカス中のセルを撃つ (空セルならその行を止める)。
+    /// `Enter`: フォーカス中の場所を押す (`AppData::press_slot`)。
     LaunchFocused,
 
     // ---- 列 (シーン) の CRUD (計画書 §6) ------------------------------
@@ -448,7 +455,9 @@ impl LauncherEvent {
         match self {
             // 再生状態だけを書く event は undo step を積まない (`edit_playback`)。
             // ラベルは match の網羅性のためだけに残す。
-            E::LaunchCell { .. }
+            E::PressSlot { .. }
+            | E::LaunchBeyond { .. }
+            | E::LaunchCell { .. }
             | E::LaunchGroup { .. }
             | E::PlayFromCellBeat { .. }
             | E::LaunchScene { .. }

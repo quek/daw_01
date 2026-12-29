@@ -20,7 +20,8 @@ pub enum MidiEvent {
     /// つまみに割り当てたパラメータまで 0 になる。
     ControlLost { channel: u8, controller: u8 },
     /// 弾いていた 1 音を終える (MIDI 鍵盤 / 仮想鍵盤を離した)。`chord` = 和音の取り込みにも入れた音 (MIDI 鍵盤だけ)。
-    EndPlayedNote { pitch: u8, chord: bool },
+    /// `at_ns` = 離した時刻 (`None` = いま)。
+    EndPlayedNote { pitch: u8, chord: bool, at_ns: Option<u64> },
     /// 設定画面: 入力デバイスの ON / OFF。
     SetInputEnabled { name: String, enabled: bool },
     /// 設定画面: コントローラーをセッションの操作に使うか。

@@ -7,6 +7,7 @@ use super::*;
 use daw_ui_core::color::composite_over;
 use daw_ui_core::theme::{Palette, contrast_ratio};
 
+use crate::handler::cell_takes::{CellTakeView, TakePhase};
 use crate::view::icons;
 
 pub(crate) use super::layout::launch_hit_rect;
@@ -293,6 +294,40 @@ pub(crate) fn push_empty_cell(
     } else {
         push_rounded(hctx, inner, ind.ink, Color::TRANSPARENT, 0.0);
     }
+}
+
+/// 録音中のセル (`docs/plan_session_cell_recording.md` §6.3)。始まり待ちは赤い枠と ● が点滅、録音中は赤い地に ● と今の小節数、
+/// 終わり待ちはその地が点滅。`ground` = セルの後ろの面の色。
+pub(crate) fn push_take_cell(
+    hctx: &mut HeavyCtx<'_, '_, AppData>,
+    style: &ArrangementStyle,
+    r: Rect,
+    ground: Color,
+    take: CellTakeView,
+    touch: CellTouch,
+    blink: bool,
+) {
+    let p = hctx.palette();
+    let waiting = take.phase == TakePhase::Waiting;
+    let bg = match take.phase {
+        TakePhase::Waiting => composite_over(p.control.with_alpha(0.25), ground),
+        TakePhase::Finishing if blink => composite_over(p.scrim, p.meter_red),
+        TakePhase::Recording | TakePhase::Finishing => p.meter_red,
+    };
+    // 面の上で沈まない赤 (枠と始まり待ちの ●)。点滅の暗い側も消し切らず、押せる場所を残す。
+    let red = p.adapt_on(bg, p.meter_red).with_alpha(if blink { 1.0 } else { 0.35 });
+    push_rounded(hctx, r, bg, if waiting { red } else { Color::TRANSPARENT }, CELL_RADIUS);
+    let btn = super::layout::launch_button_rect(r, style);
+    let ind = bare_indicator(p, bg, touch.launch_hover, touch.held);
+    push_launch_hover_wash(hctx, touch, r, style, ind);
+    push_chip(hctx, btn, ind);
+    let dot = square_in(btn, (btn.w * 0.6).max(3.0));
+    push_rounded(hctx, dot, if waiting { red } else { ind.ink }, Color::TRANSPARENT, dot.w * 0.5);
+    let Some(bars) = take.bars else { return };
+    // 右下 (1 行ぶんの高さしか無ければ、上下の中央)。
+    let h = (COUNTDOWN_H + 4.0).min(r.h);
+    let label = Rect { x: r.x + 2.0, y: r.y + r.h - h, w: (r.w - 4.0).max(0.0), h };
+    push_countdown_inline(hctx, label, strong_ink(p, bg), &bars.to_string());
 }
 
 /// クリップのあるセルの ▶。`fill` = セルの塗り、`striped` = フォローアクションが設定されている、`blink` = 発火待ちの

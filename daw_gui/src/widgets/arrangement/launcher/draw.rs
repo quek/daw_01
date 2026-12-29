@@ -443,7 +443,9 @@ fn row_cells(
         // 行まで伸びる。そこを右クリックするとセルのメニューが出る
         // (`head_row` の `scene_rects` が同じ理由で既にクリップ済)。
         let hit = r.intersect(l.grid);
-        if takes_cells && hit.w > 1.0 && hit.h > 1.0 {
+        let take = view.takes.get(&i).copied();
+        // 録っている場所はまだ曲に無いので、メニューも出さない。
+        if takes_cells && take.is_none() && hit.w > 1.0 && hit.h > 1.0 {
             out.cell_rects.push((key, hit));
         }
         let cell = (view.group.is_none() && key.scene_id != 0).then(|| view.cells.get(&key.scene_id)).flatten();
@@ -470,7 +472,10 @@ fn row_cells(
             draw_filled_cell(hctx, &face, d, cell);
             continue;
         }
-        if let Some(group) = &view.group {
+        let stripes = view.group.as_ref().and_then(|g| g.get(&key.scene_id)).is_some_and(|c| !c.stripes.is_empty());
+        if let Some(take) = take.filter(|_| !stripes) {
+            push_take_cell(hctx, f.style, r, f.style.bg, take, fb.touch(key), fb.blink);
+        } else if let Some(group) = &view.group {
             draw_group_cell(hctx, f, fb.touch(key), r, group.get(&key.scene_id), i);
         } else {
             push_empty_cell(hctx, f.style, r, f.style.bg, view.armed, fb.touch(key));

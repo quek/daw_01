@@ -218,6 +218,8 @@ pub struct RecordingState {
     pub deferred_audio_takes: Vec<common::audio_take::AudioTakesFinished>,
     /// クリップになったが、控えにも保存にもまだ書けていないかもしれない録音。session-only。
     pub unwritten_takes: Vec<UnwrittenTake>,
+    /// セルへの録音の台帳。session-only。
+    pub cell_takes: crate::state::cell_take::CellTakes,
 }
 
 /// クリップになった録音の、録っていたときの名前 (`common::audio_take::UNFINISHED_TAKE_SUFFIX`)。中身は普通の名前と同じ。
@@ -233,7 +235,8 @@ impl RecordingState {
     #[must_use]
     pub fn is_unsettled(&self) -> bool {
         let now = std::time::Instant::now();
-        self.requested || self.audio_takes.iter().any(|t| t.wait_until.is_none_or(|until| now < until))
+        let waits = |until: Option<std::time::Instant>| until.is_none_or(|until| now < until);
+        self.requested || self.audio_takes.iter().any(|t| waits(t.wait_until)) || self.cell_takes.iter().any(|t| waits(t.wait_until))
     }
 
     /// `song` を書けたら消してよい、[`UnwrittenTake`] のファイル。`song` の参照は `project_dir` で解決し、そこに実体が無ければ

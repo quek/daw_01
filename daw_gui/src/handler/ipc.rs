@@ -121,8 +121,8 @@ impl AppData {
             // r.md #156: オーディオ入力の録音を engine が書き終えた (handler::audio_rec)。
             AudioEvent::AudioTakesFinished { result, .. } => self.handle_audio_takes_finished(*result),
             AudioEvent::AudioTakeProgress { progress, .. } => self.handle_audio_take_progress(*progress),
-            // まだ録り始める口が無いので来ない (`docs/plan_session_cell_recording.md` §10 の 4)。
-            AudioEvent::CellTakeProgress { .. } | AudioEvent::CellTakeFinished { .. } => {}
+            AudioEvent::CellTakeProgress { progress, .. } => self.on_cell_take_progress(*progress),
+            AudioEvent::CellTakeFinished { result, .. } => self.on_cell_take_finished(*result),
             AudioEvent::PluginUnresponsive { device: DeviceAddr { device_id, .. } } => {
                 // (v29 §4) dispatch timeout → 該当 device は quarantine 済み (解除は respawn / 再ロード)。
                 self.on_plugin_silenced(device_id, PluginProblem::Unresponsive);

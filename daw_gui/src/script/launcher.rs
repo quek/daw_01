@@ -50,7 +50,7 @@ pub(super) fn daw_app_all_to_arranger(_this: &JsValue, _args: &[JsValue], _ctx: 
 
 /// `daw.launcherStateJson()` → `{ followActionsEnabled, hasFollowActions, rows: [{ trackId, laneId, state,
 /// playingClipId, launchBeat }] }`。`followActionsEnabled` は GUI の表示値、`rows` は engine の telemetry 面
-/// (GUI の poller と同じ面。`state` は `LAUNCHER_STATE_*` = 0 アレンジ / 1 再生中 / 2 停止)。
+/// (GUI の poller と同じ面。`state` は `common::audio_bridge::LAUNCHER_STATE_*`)。
 pub(super) fn daw_launcher_state_json(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     let json = with_app(|app, _side, io| {
         let mut rows = Vec::new();

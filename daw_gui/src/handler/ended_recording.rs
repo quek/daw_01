@@ -49,13 +49,15 @@ impl AppData {
     }
 
     fn end_recording_for_render(&mut self, why: &'static str) {
-        let recording = self.cur.recording.requested;
+        let recording = self.cur.recording.requested || self.cur.recording.cell_takes.any_active();
+        let cells_wait = !self.unreserved_cell_takes().is_empty();
         let transport = &mut self.cur.transport;
         // 読み込み待ちで預かった録音は、まだ始まっていない: 再生ごとやめる (録音なしの再生だけが後から走り出さないように)。
-        let waiting = transport.waits_to_record();
+        let waiting = transport.waits_to_record() || cells_wait;
         if waiting {
             (transport.pending_play, transport.pending_play_cell_from) = (None, None);
         }
+        self.cut_cell_takes();
         self.close_recording_session();
         if !recording {
             return;

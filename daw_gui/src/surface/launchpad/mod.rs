@@ -336,12 +336,18 @@ impl Launchpad {
             return self.move_ring(ring).into_iter().collect();
         }
         let track = model.tracks.get(self.ring.track + col);
-        let (Some(track), Some(scene)) = (track, model.scenes.get(self.ring.scene + row)) else {
-            return Vec::new();
-        };
-        let (track_id, scene_id) = (track.id, scene.id);
+        let Some(track) = track else { return Vec::new() };
+        let (track_id, scene_index) = (track.id, self.ring.scene + row);
         let held = self.held;
-        if held.shift || held.clear || held.duplicate || held.quantise {
+        let modified = held.shift || held.clear || held.duplicate || held.quantise;
+        let Some(&GridScene { id: scene_id, .. }) = model.scenes.get(scene_index) else {
+            // まだ無い列: 自分のセルを持つトラックなら、ほかの面の同じ場所と同じ (録音待機なら録り始める)。
+            if track.group || modified {
+                return Vec::new();
+            }
+            return launch(&mut self.held_pads[row][col], model.project, press_slot(track_id, scene_index), None);
+        };
+        if modified {
             // 修飾つきは押した瞬間だけ (撃たないので、離しも送らない)。
             return vec![if held.shift {
                 Action::SelectCell { track_id, scene_id }
@@ -353,16 +359,17 @@ impl Launchpad {
                 Action::QuantizeCell { track_id, scene_id }
             }];
         }
-        // 空セルなら行を止める (MIDI Learn のパッドと同じ規則)。
-        let event = match track.cell(scene_id) {
-            Some(_) if track.group => LauncherEvent::LaunchGroup { group: track_id, scene_id, pressed: true, immediate: false },
-            Some(&GridCell { clip_id, .. }) => {
-                let cell = LauncherCellKey::Track(ClipKey { track_id, clip_id });
-                LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }
+        let (event, release) = match track.cell(scene_id) {
+            Some(_) if track.group => {
+                let event = LauncherEvent::LaunchGroup { group: track_id, scene_id, pressed: true, immediate: false };
+                let release = event.release();
+                (event, release)
             }
-            None => LauncherEvent::StopRow { row: LauncherRow::Track(track_id), immediate: false },
+            None if track.group => (LauncherEvent::StopRow { row: LauncherRow::Track(track_id), immediate: false }, None),
+            // 空セルなら録るか、行を止める (`AppData::press_slot`)。
+            cell => (press_slot(track_id, scene_index), cell.map(|c| release_cell(track_id, c.clip_id))),
         };
-        launch(&mut self.held_pads[row][col], model.project, event)
+        launch(&mut self.held_pads[row][col], model.project, event, release)
     }
 
     fn scene(&mut self, row: usize, pressed: bool, model: &GridModel) -> Vec<Action> {
@@ -373,7 +380,9 @@ impl Launchpad {
         let Some(&GridScene { id: scene_id, .. }) = model.scenes.get(self.ring.scene + row) else {
             return Vec::new();
         };
-        launch(slot, model.project, LauncherEvent::LaunchScene { scene_id, pressed: true, immediate: false })
+        let event = LauncherEvent::LaunchScene { scene_id, pressed: true, immediate: false };
+        let release = event.release();
+        launch(slot, model.project, event, release)
     }
 
     fn button(&mut self, cc: u8, pressed: bool, model: &GridModel, now: Instant) -> Option<Action> {
@@ -458,9 +467,20 @@ impl Launchpad {
     }
 }
 
+/// トラックの、表示順で `scene_index` 番目の場所を押す。
+fn press_slot(track_id: u32, scene_index: usize) -> LauncherEvent {
+    LauncherEvent::PressSlot { row: LauncherRow::Track(track_id), scene_index, immediate: false }
+}
+
+/// 撃ったセルの離し。
+fn release_cell(track_id: u32, clip_id: u32) -> LauncherEvent {
+    let cell = LauncherCellKey::Track(ClipKey { track_id, clip_id });
+    LauncherEvent::LaunchCell { cell, pressed: false, immediate: false }
+}
+
 /// 撃つ。離しが届かないままもう一度押されたなら、前の押しはここで終わる。
-fn launch(slot: &mut Option<HeldPress>, project: ProjectKey, event: LauncherEvent) -> Vec<Action> {
-    let before = slot.replace(HeldPress::launch(project, std::slice::from_ref(&event)));
+fn launch(slot: &mut Option<HeldPress>, project: ProjectKey, event: LauncherEvent, release: Option<LauncherEvent>) -> Vec<Action> {
+    let before = slot.replace(HeldPress::launcher(project, release));
     before.map(Action::Release).into_iter().chain([Action::Launch(event)]).collect()
 }
 
@@ -513,11 +533,6 @@ mod tests {
         lp.input(Input::Pad { row: 0, col: 0, pressed }, m, Instant::now())
     }
 
-    fn launch_of(track_id: u32, clip_id: u32) -> LauncherEvent {
-        let cell = LauncherCellKey::Track(ClipKey { track_id, clip_id });
-        LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }
-    }
-
     /// 枠を右下へ動かしてから押したパッドが、枠の分だけずれたセルを撃つ (枠の位置を足し忘れると、どこを
     /// 押しても左上の 8×8 が鳴る)。
     #[test]
@@ -526,7 +541,7 @@ mod tests {
         let mut lp = Launchpad::new(Arc::from("lp"));
         tap(&mut lp, &m, cc::RIGHT, 0);
         tap(&mut lp, &m, cc::DOWN, 0);
-        assert_eq!(pad(&mut lp, &m, true), [Action::Launch(launch_of(101, 12))]);
+        assert_eq!(pad(&mut lp, &m, true), [Action::Launch(press_slot(101, 1))]);
     }
 
     /// 端で止まる (8 つ分が埋まる位置より先へは動かない)。
@@ -547,13 +562,12 @@ mod tests {
     fn a_pad_lets_go_of_the_cell_it_launched_even_after_the_ring_moved() {
         let m = model(10, 10);
         let mut lp = Launchpad::new(Arc::from("lp"));
-        let (first, second) = (launch_of(100, 11), launch_of(101, 11));
-        let let_go = |event: &LauncherEvent| Action::Release(HeldPress::launch(TAB, std::slice::from_ref(event)));
+        let let_go = |track| Action::Release(HeldPress::launcher(TAB, [release_cell(track, 11)]));
         pad(&mut lp, &m, true);
         tap(&mut lp, &m, cc::RIGHT, 0);
-        assert_eq!(pad(&mut lp, &m, true), [let_go(&first), Action::Launch(second.clone())]);
+        assert_eq!(pad(&mut lp, &m, true), [let_go(100), Action::Launch(press_slot(101, 0))]);
         tap(&mut lp, &m, cc::RIGHT, 0);
-        assert_eq!(pad(&mut lp, &m, false), [let_go(&second)]);
+        assert_eq!(pad(&mut lp, &m, false), [let_go(101)]);
     }
 
     /// 短く押すと切り替わったまま、長押しして離すと押す前へ戻る (§5.7)。
