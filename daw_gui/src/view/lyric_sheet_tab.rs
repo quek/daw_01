@@ -12,7 +12,7 @@ use std::collections::hash_map::Entry;
 
 use common::lyric_text::{Alignment, UnitKind};
 use common::model::{Clip, ClipContent, ContentId, MidiContent, Song, Track};
-use daw_ui_core::{Edit, TextInputStyle, Ui};
+use daw_ui_core::{Edit, TextInputStyle, Ui, WidgetId};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ClipKey};
@@ -143,6 +143,9 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, at: Rect) 
     ui.label_at(("lyric_sheet_heading", s.clip.clip_id), &heading, at.x, at.y + 6.0, FONT, if bad { p.text_error } else { p.text });
     let mut y = at.y + HEADING_H;
     let lines = raw_lines(&c.lyric_text);
+    let keys_id = WidgetId::ROOT.child(("lyric_sheet_line_keys", app.pk(), s.clip));
+    let keys = ui.widget_state::<LineKeys>(keys_id).of(&lines).to_vec();
+    let mut removed = None;
     let input_w = (at.w * 0.55).max(120.0);
     let mut start = 0usize;
     for i in 0..=lines.len() {
@@ -151,12 +154,14 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, at: Rect) 
         let rect = Rect { x: at.x + NUM_W, y: y + 2.0, w: input_w, h: ROW_H - 4.0 };
         // 長い行の一部を直す欄なので、クリックで全選択せず、その位置にカーソルを置く。Enter で確定して抜ける。
         let style = TextInputStyle { select_all_on_focus: false, blur_on_enter: true, ..ui.text_input_style() };
-        let resp = ui.text_input_at(("lyric_sheet_line", app.pk(), s.clip, i), rect, line, &style, |_| Edit::mutate(|_: &mut AppData| {}));
+        let resp = ui.text_input_at(("lyric_sheet_line", app.pk(), s.clip, keys.get(i)), rect, line, &style, |_| Edit::mutate(|_: &mut AppData| {}));
         if (resp.committed || resp.blurred)
+            && resp.retyped
             && let Some(new) = resp.committed_text
             && new != line
         {
             let text = replace_line(&lines, i, &new);
+            removed = (raw_lines(&text).len() < lines.len()).then_some(i);
             let clip = s.clip;
             ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(LyricEvent::SetClipText { clip, text }))));
         }
@@ -169,7 +174,43 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, at: Rect) 
         start += line.len() + 1;
         y += ROW_H;
     }
+    if let Some(i) = removed {
+        ui.widget_state::<LineKeys>(keys_id).remove(i);
+    }
     y
+}
+
+/// 本文の行を、行の増減で番号がずれても見分ける鍵。行の入力欄の id に使う: 番号のままだと、ある行を空にして (行が消える)
+/// 下の行を押したとき、押した行の欄が、その番号に来た別の行の欄になる。
+#[derive(Default)]
+struct LineKeys {
+    lines: Vec<String>,
+    keys: Vec<u64>,
+    next: u64,
+}
+
+impl LineKeys {
+    /// 今の行 `lines` の鍵。行の数が同じなら、中身が変わっても同じ行とみなす。増減したら、頭と尻の同じ行の鍵を残す。
+    fn of(&mut self, lines: &[&str]) -> &[u64] {
+        if self.lines.len() != lines.len() {
+            let max = self.lines.len().min(lines.len());
+            let head = self.lines.iter().zip(lines).take_while(|(a, b)| a == *b).count();
+            let tail = self.lines.iter().rev().zip(lines.iter().rev()).take(max - head).take_while(|(a, b)| a == *b).count();
+            let first = self.next;
+            self.next += (lines.len() - head - tail) as u64;
+            self.keys.splice(head..self.lines.len() - tail, first..self.next);
+        }
+        if self.lines != lines {
+            self.lines = lines.iter().map(|l| (*l).to_string()).collect();
+        }
+        &self.keys
+    }
+
+    /// 行 `i` を消す本文を送った (届く前に合わせておくので、同じ字の行が並んでいても取り違えない)。
+    fn remove(&mut self, i: usize) {
+        self.lines.remove(i);
+        self.keys.remove(i);
+    }
 }
 
 /// 本文の行 `i` を `new` に替えた本文 (`i` が末尾の次なら足す。空にした行は消す)。

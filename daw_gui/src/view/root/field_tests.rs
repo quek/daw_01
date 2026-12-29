@@ -132,3 +132,37 @@ fn 打っている途中の_esc_は欄だけを取り消す() {
     s.key(PhysicalKey::Escape);
     assert!(s.app.selected_note_ids().is_empty(), "打っていなければ、選択を外す");
 }
+
+/// 歌詞タブで行を空にしてすぐ下の行を押すと、上の行が消えて行が詰まる。押した行がそのまま開き、ほかの行は変わらない。
+#[test]
+fn 行を空にして次の行を押しても_ほかの行は変わらない() {
+    let open_second = || {
+        let mut s = Screen::vocal("あさ\nひる\nよる", 6, EditorTab::Lyrics);
+        s.click_text("あさ");
+        s.key(PhysicalKey::End);
+        s.key(PhysicalKey::Backspace);
+        s.key(PhysicalKey::Backspace);
+        s.click_text("ひる");
+        assert_eq!(s.lyric_text(), "ひる\nよる", "空にした行は消える");
+        s
+    };
+    let mut s = open_second();
+    s.click_away();
+    assert_eq!(s.lyric_text(), "ひる\nよる", "触っただけ");
+
+    let mut s = open_second();
+    s.key(PhysicalKey::End);
+    s.key(PhysicalKey::Char('X'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "ひるx\nよる", "打った字は、押した行に入る");
+}
+
+/// 歌詞タブの欄を開いたまま取り消しで本文が戻ったら、触っただけの欄はその取り消しを打ち消さない。
+#[test]
+fn 触っただけの欄は_ほかで変わった歌詞を戻さない() {
+    let mut s = Screen::vocal("あさ\nひる", 4, EditorTab::Lyrics);
+    s.click_text("ひる");
+    s.app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::SetClipText { clip: CLIP, text: "あさ\nよる".into() }));
+    s.click_away();
+    assert_eq!(s.lyric_text(), "あさ\nよる");
+}
