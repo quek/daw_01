@@ -3,12 +3,17 @@
 //! 読むだけで落ちるプラグインや、戻ってこないプラグインがある。`--scan-plugins` は自分では読まず、`--scan-files` で起こした子に
 //! ファイルの並びを渡す。子は 1 つ読むごとに答えるので、子が落ちるか [`LIMIT`] を過ぎれば、どのファイルのせいかが分かる。その
 //! ファイルを飛ばして、続きから起こし直す。
+//!
+//! 子は自分の process group の主なので、親が片付ける間もなく死ぬと、プラグインが起こした孫が残る。子は、親だけが書き口を持つ
+//! stdin が閉じたら、自分の group ごと終わる ([`end_with_parent`])。
 
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -63,7 +68,12 @@ pub(crate) fn read_all(files: Vec<Candidate>, limit: Duration) -> Result<Vec<(Ca
 /// 子プロセス 1 つ。落とすと、プラグインが起こした子孫ごと殺す。
 struct Reader {
     child: Child,
-    lines: mpsc::Receiver<String>,
+    /// 開いている間、子は続ける。
+    _alive: Option<ChildStdin>,
+    /// 何番目のファイルの答えかと、その中身。
+    answers: mpsc::Receiver<(usize, String)>,
+    /// 次に答える番のファイル。
+    turn: usize,
 }
 
 impl Reader {
@@ -84,12 +94,13 @@ impl Reader {
         if let Some(stdout) = child.stdout.take() {
             std::thread::spawn(move || forward_answers(stdout, &tx));
         }
-        if let Some(mut stdin) = child.stdin.take() {
+        let mut stdin = child.stdin.take();
+        if let Some(stdin) = &mut stdin {
             // 子がもう死んでいれば届かない。それは `next` で分かる。
             let files: Vec<_> = files.iter().map(|c| (c.format, &c.path, &c.file)).collect();
-            let _ = stdin.write_all(&serde_json::to_vec(&files)?);
+            let _ = stdin.write_all(format!("{}\n", serde_json::to_string(&files)?).as_bytes());
         }
-        Ok(Self { child, lines: rx })
+        Ok(Self { child, _alive: stdin, answers: rx, turn: 0 })
     }
 
     /// 次のファイルの答え。
@@ -99,8 +110,13 @@ impl Reader {
         loop {
             // 終わったかを先に見る: 終わる前に書いた分は、もうパイプにある。
             let exited = child_group::has_exited(&self.child).unwrap_or(true);
-            match self.lines.recv_timeout(if exited { DRAIN } else { POLL }) {
-                Ok(line) => return serde_json::from_str(&line).unwrap_or_else(|e| Err(ScanProblem::Failed(e.to_string()))),
+            match self.answers.recv_timeout(if exited { DRAIN } else { POLL }) {
+                Ok((turn, answer)) if turn == self.turn => {
+                    self.turn += 1;
+                    return serde_json::from_str(&answer).unwrap_or_else(|e| Err(ScanProblem::Failed(e.to_string())));
+                }
+                // このファイルの答えが、プラグインの書いた物に紛れて失われた。
+                Ok(_) => return Err(ScanProblem::Crashed),
                 Err(_) if exited => return Err(ScanProblem::Crashed),
                 Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(POLL),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -121,12 +137,13 @@ impl Drop for Reader {
     }
 }
 
-fn forward_answers(stdout: ChildStdout, tx: &mpsc::Sender<String>) {
+fn forward_answers(stdout: ChildStdout, tx: &mpsc::Sender<(usize, String)>) {
     let mut lines = BufReader::new(stdout);
     let mut line = Vec::new();
     while matches!(lines.read_until(b'\n', &mut line), Ok(1..)) {
-        if let Some(answer) = String::from_utf8_lossy(&line).strip_prefix(MARK)
-            && tx.send(answer.to_owned()).is_err()
+        if let Some((turn, answer)) = String::from_utf8_lossy(&line).strip_prefix(MARK).and_then(|rest| rest.split_once(' '))
+            && let Ok(turn) = turn.parse()
+            && tx.send((turn, answer.to_owned())).is_err()
         {
             break;
         }
@@ -134,22 +151,50 @@ fn forward_answers(stdout: ChildStdout, tx: &mpsc::Sender<String>) {
     }
 }
 
-/// 子の側 ([`MODE`]): stdin のファイルを順に読み、1 つごとに答える。
-pub(crate) fn run() -> Result<()> {
+/// 子の側 ([`MODE`]): 読むファイルを受け取り、以後は親が居なくなれば終わるようにする。`main` のスレッドで呼ぶ。
+pub(crate) fn receive_files() -> Result<Vec<Candidate>> {
+    // プラグインが stdin を読んでも、親とのパイプに触れないように。
+    let mut parent = BufReader::new(File::from(std::io::stdin().as_fd().try_clone_to_owned()?));
+    let nothing = File::open("/dev/null")?;
+    // SAFETY: 開いている fd を 0 番へ写すだけ。
+    anyhow::ensure!(unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&nothing), 0) } == 0, "dup2");
     let mut files = String::new();
-    std::io::stdin().read_to_string(&mut files)?;
+    parent.read_line(&mut files)?;
+    end_with_parent(parent)?;
     let files: Vec<(PluginFormat, PathBuf, PathBuf)> = serde_json::from_str(&files)?;
-    for (format, path, file) in files {
-        let file = Candidate { format, path, file };
+    Ok(files.into_iter().map(|(format, path, file)| Candidate { format, path, file }).collect())
+}
+
+/// 親が死ぬか、この子を手放したら、プラグインが起こした子孫ごと終わる。
+fn end_with_parent(mut parent: impl Read + Send + 'static) -> Result<()> {
+    std::thread::Builder::new().name("parent-watch".into()).spawn(move || {
+        while matches!(parent.read(&mut [0; 64]), Ok(1..)) {}
+        // SAFETY: signal を送るだけ。`child_group::enter` を通っていなければ、group は起こした側の物なので触らない。
+        unsafe {
+            if libc::getpgrp() == libc::getpid() {
+                libc::kill(0, libc::SIGKILL);
+            }
+        }
+    })?;
+    // 親の死で SIGKILL が来ると ([`child_group::enter`])、上の片付けより先に、この子だけが死ぬ。設定したのは exec したスレッド。
+    // SAFETY: 引数は定数。
+    anyhow::ensure!(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, 0) } == 0, "prctl");
+    Ok(())
+}
+
+/// 子の側: 順に読み、1 つごとに答える。
+pub(crate) fn run(files: Vec<Candidate>) -> Result<()> {
+    for (turn, file) in files.into_iter().enumerate() {
         let read = std::panic::catch_unwind(|| crate::plugin_scan::read_file(&file));
         let outcome: Outcome = match read {
             Ok(Ok(entries)) => Ok(entries),
             Ok(Err(e)) => Err(ScanProblem::Failed(format!("{e:#}"))),
             Err(_) => Err(ScanProblem::Failed("panic".into())),
         };
-        // プラグインが改行で終わらない物を書いていても、行の頭から始める。
+        // プラグインが改行で終わらない物を書いていても、行の頭から始める。ほかのスレッドが間に書かないように、1 度に書く。
+        let answer = format!("\n{MARK}{turn} {}\n", serde_json::to_string(&outcome)?);
         let mut stdout = std::io::stdout().lock();
-        writeln!(stdout, "\n{MARK}{}", serde_json::to_string(&outcome)?)?;
+        stdout.write_all(answer.as_bytes())?;
         stdout.flush()?;
     }
     Ok(())

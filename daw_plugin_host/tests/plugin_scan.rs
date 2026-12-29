@@ -1,7 +1,9 @@
 //! `--scan-plugins` を、その場でコンパイルした小さなプラグインで回す。
 
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use common::plugin_db::{PluginDatabase, SCAN_ONLY_ENV_PATHS};
 use common::plugin_format::PluginFormat;
@@ -90,12 +92,46 @@ fn files_that_crash_or_hang_do_not_hide_the_rest() {
     assert_eq!([*crashed, *hung, *also_crashed], [&ScanProblem::Crashed, &ScanProblem::Hung, &ScanProblem::Crashed]);
     assert!(db.unreadable().iter().all(|u| u.is_unchanged()));
     // 固まったプラグインが起こしたプロセスも残らない (作業フォルダで見分ける)。
-    let here = std::fs::read_dir("/proc").unwrap().flatten().filter(|p| std::fs::read_link(p.path().join("cwd")).is_ok_and(|cwd| cwd == dir));
-    assert_eq!(here.count(), 0);
+    assert_eq!(running_in(dir), Vec::<String>::new());
 
     // 飛ばすよう頼まれたファイルには触らない。
     let skip: Vec<String> = db.unreadable().iter().flat_map(|u| ["--skip".into(), u.path.display().to_string()]).collect();
     let again = scan_with(dir, &clap, "", &skip.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(read(&again), ["test.a", "test.c", "test.e"]);
     assert!(again.unreadable().is_empty());
+}
+
+/// `dir` を作業フォルダにして動いているプロセス。
+fn running_in(dir: &Path) -> Vec<String> {
+    let here = std::fs::read_dir("/proc").unwrap().flatten().filter(|p| std::fs::read_link(p.path().join("cwd")).is_ok_and(|cwd| cwd == dir));
+    here.map(|p| std::fs::read_to_string(p.path().join("comm")).unwrap_or_default().trim().to_string()).collect()
+}
+
+/// 走査の最中に DAW を閉じても (走査の group ごと終える)、走査だけが突然死んでも、プラグインが起こした孫まで残らない。
+#[test]
+fn nothing_is_left_when_the_scan_itself_is_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../daw_gui/tests/fixtures/odd_clap.c");
+    cc(&source, &dir.path().join("clap/sleeps.clap"), &["-DID=\"test.sleeps\"", "-DSLEEPS"]);
+    for whole_group in [true, false] {
+        let here = dir.path().join(whole_group.to_string());
+        std::fs::create_dir(&here).unwrap();
+        let mut host = Command::new(env!("CARGO_BIN_EXE_daw_plugin_host"));
+        host.arg("--scan-plugins").env("XDG_DATA_HOME", dir.path()).env(SCAN_ONLY_ENV_PATHS, "1").current_dir(&here);
+        host.env("CLAP_PATH", dir.path().join("clap")).env("VST3_PATH", "").env_remove("LV2_PATH");
+        let mut host = host.process_group(0).stdout(Stdio::null()).spawn().unwrap();
+        let until = |what: &str, done: &dyn Fn(&[String]) -> bool| {
+            let started = Instant::now();
+            while !done(&running_in(&here)) {
+                assert!(started.elapsed() < Duration::from_secs(10), "{what}: {:?}", running_in(&here));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("孫が起きる", &|running| running.iter().any(|name| name == "sleep"));
+        let pid = libc::pid_t::try_from(host.id()).unwrap();
+        // SAFETY: まだ回収していない、自分の子とその group に signal を送るだけ。
+        unsafe { libc::kill(if whole_group { -pid } else { pid }, libc::SIGKILL) };
+        host.wait().unwrap();
+        until("全部終わる", &|running| running.is_empty());
+    }
 }

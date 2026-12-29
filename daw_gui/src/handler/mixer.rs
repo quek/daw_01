@@ -8,6 +8,7 @@ use crate::event_device::DeviceEvent;
 use std::sync::{Arc};
 use common::model::{InstrumentSource, MAX_TRACK_GAIN, SendMode, Song};
 use common::protocol::AudioCommand;
+use common::unreadable_plugin::UnreadablePlugin;
 use daw_ui_core::DOUBLE_CLICK_INTERVAL;
 
 fn send_mut(song: &mut Song, track_id: u32, send_id: u32) -> Option<&mut common::model::Send> {
@@ -262,7 +263,7 @@ impl AppData {
 
     // -------- Plugin DB rescan --------------------------------------------
 
-    /// プラグインを探し直す。`retry_unreadable` = 前に読めなかったファイルが変わっていなくても、もう一度読む。
+    /// プラグインを探し直す。`retry_unreadable` = 前に読めなかったファイルが変わっていなくても、もう一度、長めに待って読む。
     pub(crate) fn begin_rescan(&mut self, retry_unreadable: bool) {
         if self.ipc.is_rescanning {
             return;
@@ -276,7 +277,7 @@ impl AppData {
         let old = self.ipc.plugin_db.clone().unwrap_or_default();
         let known = old.unreadable().iter().filter(|u| !retry_unreadable && u.is_unchanged());
         let skip: Vec<std::path::PathBuf> = known.map(|u| u.path.clone()).collect();
-        std::thread::spawn(move || match crate::subprocess::scan_plugins(&*job, &skip) {
+        std::thread::spawn(move || match crate::subprocess::scan_plugins(&*job, &skip, retry_unreadable) {
             Some(mut db) => {
                 db.inherit_unreadable(&old, &skip);
                 // VST3 / CLAP とも descriptor からは port 構成が分からない
@@ -294,7 +295,7 @@ impl AppData {
                             e.format,
                             common::plugin_format::PluginFormat::Vst3
                                 | common::plugin_format::PluginFormat::Clap
-                        )
+                        ) && !skip.contains(&e.path)
                     })
                     .map(|(i, _)| i)
                     .collect();
@@ -345,17 +346,18 @@ impl AppData {
             self.ui_ephemeral.status_message = "プラグインを探せませんでした (前の一覧のまま使います)".into();
             return;
         };
-        if let Some(note) = unreadable_note(new_db.unreadable()) {
+        if let Some(note) = unreadable_note(&new_db) {
             self.ui_ephemeral.status_message = note;
         }
         let new_db = match self.ipc.plugin_db.as_deref() {
             // 検証用の起動の走査は一部の場所しか見ないので、見なかった分は今の一覧のまま残す。
             Some(old) if crate::background_run::is_verification() => {
-                let now_unreadable = |path: &std::path::Path| new_db.unreadable().iter().any(|u| u.path == path);
-                let unseen = old.entries().iter().filter(|e| new_db.find_by_id(&e.id).is_none() && !now_unreadable(&e.path));
+                let unseen = old.entries().iter().filter(|e| new_db.find_by_id(&e.id).is_none());
                 let entries = new_db.entries().iter().chain(unseen).cloned().collect();
+                let seen = |u: &UnreadablePlugin| new_db.is_unreadable(&u.path) || new_db.still_lists(u);
+                let unread = new_db.unreadable().iter().chain(old.unreadable().iter().filter(|u| !seen(u))).cloned().collect();
                 common::plugin_db::PluginDatabase::new(entries, None, common::plugin_db::PORT_PROBE_VERSION)
-                    .with_unreadable(new_db.unreadable().to_vec())
+                    .with_unreadable(unread)
             }
             _ => new_db,
         };
@@ -774,8 +776,9 @@ impl AppData {
 }
 
 /// 読めなかったプラグインの、画面下の 1 行。
-fn unreadable_note(unreadable: &[common::unreadable_plugin::UnreadablePlugin]) -> Option<String> {
-    let each: Vec<String> = unreadable.iter().map(|u| format!("{} ({})", u.name(), u.problem.why())).collect();
+fn unreadable_note(db: &common::plugin_db::PluginDatabase) -> Option<String> {
+    let kept = |u: &UnreadablePlugin| if db.still_lists(u) { "。前に読めたときの内容で使います" } else { "" };
+    let each: Vec<String> = db.unreadable().iter().map(|u| format!("{} ({}{})", u.name(), u.problem.why(), kept(u))).collect();
     (!each.is_empty()).then(|| format!("読めなかったプラグイン: {}", each.join("、")))
 }
 

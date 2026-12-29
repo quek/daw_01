@@ -129,13 +129,18 @@ pub fn probe_plugin_ports(
 /// `std::thread` から呼ぶ)。プラグインの実ロードは **このサブプロセス** が行い、GUI プロセスは
 /// dlopen しない (arch-refactor S5-3。probe subprocess と同じ crash 隔離)。timeout / spawn 失敗 /
 /// 異常終了 / JSON parse 失敗はすべて `None` を返す (呼び元は builtin fallback で退行しない)。`skip` のファイルは読まない。
-pub fn scan_plugins(job: &dyn JobDispatcher, skip: &[PathBuf]) -> Option<common::plugin_db::PluginDatabase> {
+/// `patient` = 1 つのファイルを長く待つ (初回の準備に時間のかかるプラグインを、ユーザーが頼んで読み直すとき)。
+pub fn scan_plugins(job: &dyn JobDispatcher, skip: &[PathBuf], patient: bool) -> Option<common::plugin_db::PluginDatabase> {
+    const PATIENT_LIMIT: Duration = Duration::from_secs(120);
     // 固まるファイルは 1 つずつ走査の側が見切る (`daw_plugin_host::scan_worker::LIMIT`)。ここは、走査ごと戻らないときの上限。
-    const TIMEOUT: Duration = Duration::from_secs(600);
+    let timeout = Duration::from_secs(if patient { 3600 } else { 600 });
     let mut cmd = plugin_host_command().ok()?;
     cmd.arg("--scan-plugins");
     for path in skip {
         cmd.arg("--skip").arg(path);
+    }
+    if patient {
+        cmd.args(["--limit-ms", &PATIENT_LIMIT.as_millis().to_string()]);
     }
     if crate::background_run::is_verification() {
         cmd.env(common::plugin_db::SCAN_ONLY_ENV_PATHS, "1");
@@ -143,7 +148,7 @@ pub fn scan_plugins(job: &dyn JobDispatcher, skip: &[PathBuf]) -> Option<common:
     // stdout を並行 drain して読む。 旧実装は wait 完了後に read していたため、
     // plugin DB JSON が pipe buffer を超える (プラグイン多数の) 環境で子が write で
     // block → timeout まで cold-start が deadlock していた (H1)。
-    let out = run_capture_stdout(cmd, TIMEOUT, "plugin scan", job)?;
+    let out = run_capture_stdout(cmd, timeout, "plugin scan", job)?;
     // scan は最後に DB を 1 行 JSON で出す。 雑音行を弾いて JSON 行を探す (probe と同 idiom)。
     out.lines()
         .find_map(|line| serde_json::from_str::<common::plugin_db::PluginDatabase>(line).ok())

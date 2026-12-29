@@ -194,7 +194,7 @@ impl PluginDatabase {
     }
 
     /// 前の一覧 `old` から、読めなかったファイルのことを引き継ぐ: 今回は読まずに飛ばした `skipped` と、前は読めていたファイルの
-    /// 中の id。
+    /// 中身。使えていたプラグインを、1 度読めなかっただけで無くさない (その時だけ遅かったのかもしれない)。
     pub fn inherit_unreadable(&mut self, old: &Self, skipped: &[PathBuf]) {
         for u in &mut self.unreadable {
             u.ids = match old.unreadable.iter().find(|o| o.path == u.path) {
@@ -203,6 +203,24 @@ impl PluginDatabase {
             };
         }
         self.unreadable.extend(old.unreadable.iter().filter(|o| skipped.contains(&o.path)).cloned());
+        let kept = old.entries.iter().filter(|e| self.is_unreadable(&e.path) && self.find_by_id(&e.id).is_none());
+        // 古い版の調べた結果は、今の版の調べ (呼び側) が答えなければ残るので、調べていないときの値にしておく。
+        let unprobed = old.port_probe_version < PORT_PROBE_VERSION;
+        let kept: Vec<_> = kept.map(|e| PluginEntry { has_embedded_gui: e.has_embedded_gui || unprobed, ..e.clone() }).collect();
+        self.entries.extend(kept);
+        self.rebuild_index();
+    }
+
+    /// 最後に探したとき、`path` を読めなかったか。前に読めていれば、その中身は一覧に残っている。
+    #[must_use]
+    pub fn is_unreadable(&self, path: &Path) -> bool {
+        self.unreadable.iter().any(|u| u.path == path)
+    }
+
+    /// 読めなかった `u` の中身が、前の走査から一覧に残っているか。
+    #[must_use]
+    pub fn still_lists(&self, u: &UnreadablePlugin) -> bool {
+        self.entries.iter().any(|e| e.path == u.path)
     }
 
     /// 全 entry (builtin を注入済みなら builtin が先頭)。
@@ -568,6 +586,48 @@ mod tests {
         let entry: PluginEntry = serde_json::from_str(json).expect("v4 cache entry");
         assert!(entry.has_embedded_gui, "未 probe の entry は楽観的に GUI あり扱い");
         assert!(!entry.has_audio_input, "他の bool は従来どおり false 既定");
+    }
+
+    /// 前に読めていたファイルは、1 度読めなくても、読めるまで使える。そのために起動のたびに探し直さない。消えたファイルは外す。
+    #[test]
+    fn a_plugin_that_could_be_read_before_stays_usable() {
+        use crate::unreadable_plugin::{FileStamp, ScanProblem};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("slow.clap");
+        std::fs::write(&file, "").unwrap();
+        let entry = |name: &str| PluginEntry { id: "slow".into(), name: name.into(), path: file.clone(), ..builtin_descriptors()[0].clone() };
+        let entry = |name: &str| PluginEntry { format: PluginFormat::Clap, has_embedded_gui: false, ..entry(name) };
+        let hung = || UnreadablePlugin {
+            format: PluginFormat::Clap,
+            path: file.clone(),
+            file: file.clone(),
+            stamp: FileStamp::of(&file),
+            problem: ScanProblem::Hung,
+            ids: Vec::new(),
+        };
+        let scanned = |entries, unreadable| PluginDatabase::new(entries, None, PORT_PROBE_VERSION).with_unreadable(unreadable);
+
+        let old = PluginDatabase::new(vec![entry("before")], None, PORT_PROBE_VERSION - 1);
+        let mut first = scanned(vec![], vec![hung()]);
+        first.inherit_unreadable(&old, &[]);
+        assert!(first.find_by_id("slow").is_some_and(|e| e.has_embedded_gui), "古い版が「窓が無い」と読んでいても、開ける");
+        assert!(!first.needs_port_probe());
+        // 次の自動の走査は飛ばす。
+        let mut second = scanned(vec![], vec![]);
+        second.inherit_unreadable(&first, std::slice::from_ref(&file));
+        assert!(second.find_by_id("slow").is_some() && second.still_lists(&second.unreadable()[0]));
+        assert!(!second.needs_port_probe());
+
+        let mut read = scanned(vec![entry("after")], vec![]);
+        read.inherit_unreadable(&second, &[]);
+        assert_eq!(read.entries().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["after"]);
+        assert!(read.unreadable().is_empty());
+
+        std::fs::remove_file(&file).unwrap();
+        assert!(second.needs_port_probe());
+        let mut gone = scanned(vec![], vec![]);
+        gone.inherit_unreadable(&second, &[]);
+        assert!(gone.entries().is_empty() && gone.unreadable().is_empty());
     }
 
     #[test]

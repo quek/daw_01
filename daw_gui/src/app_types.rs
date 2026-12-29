@@ -200,8 +200,8 @@ impl PluginPickEntry {
         rest.sort_by_key(|e| e.name.to_lowercase());
         let mut v: Vec<Self> = common::model::NativeKind::ALL.into_iter().map(Self::native_entry).collect();
         v.append(&mut rest);
-        let unreadable = db.map(common::plugin_db::PluginDatabase::unreadable).unwrap_or_default();
-        let mut unreadable: Vec<Self> = unreadable.iter().map(Self::unreadable_entry).collect();
+        let unreadable = db.into_iter().flat_map(|db| db.unreadable().iter().filter(|u| !db.still_lists(u)));
+        let mut unreadable: Vec<Self> = unreadable.map(Self::unreadable_entry).collect();
         unreadable.sort_by_key(|e| e.name.to_lowercase());
         v.append(&mut unreadable);
         v

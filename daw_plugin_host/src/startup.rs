@@ -81,7 +81,8 @@ pub(crate) async fn run(early: Early) -> Result<()> {
     }
 
     if arg(1).as_deref() == Some(scan_worker::MODE) {
-        return std::thread::spawn(scan_worker::run).join().unwrap_or_else(|_| Err(anyhow::anyhow!("scan worker panicked")));
+        let files = scan_worker::receive_files()?;
+        return std::thread::spawn(move || scan_worker::run(files)).join().unwrap_or_else(|_| Err(anyhow::anyhow!("scan worker panicked")));
     }
 
     // one-shot ARA bring-up self-test (r.md #5)。 Loads a plug-in and runs

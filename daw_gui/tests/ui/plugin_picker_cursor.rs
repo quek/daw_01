@@ -168,6 +168,30 @@ fn the_list_follows_the_cursor() {
     assert!(rows.contains(&name), "{name} が見えていない: {rows:?}");
 }
 
+/// 前の走査で読めていた物は、今回読めなくても、普通の行のまま選べる。
+#[test]
+fn a_plugin_that_was_readable_before_stays_in_the_list() {
+    let (mut app, _audio, _plugin) = build_app(1);
+    let old = Arc::clone(app.ipc.plugin_db.as_ref().unwrap());
+    let slow = old.entries().last().unwrap().clone();
+    let hung = UnreadablePlugin {
+        format: slow.format,
+        path: slow.path.clone(),
+        file: slow.path.clone(),
+        stamp: None,
+        problem: ScanProblem::Hung,
+        ids: Vec::new(),
+    };
+    let mut again = PluginDatabase::default().with_unreadable(vec![hung]);
+    again.inherit_unreadable(&old, &[]);
+    *app.ipc.rescan_result.lock().unwrap() = Some(again);
+    app.handle_event(AppEvent::PluginDbRescanCompleted);
+    assert!(app.ui_ephemeral.status_message.contains("前に読めたときの内容で使います"), "{}", app.ui_ephemeral.status_message);
+    let path = slow.path.to_string_lossy();
+    let listed = app.ui_ephemeral.plugin_picker_entries.iter().filter(|e| e.id == slow.id || e.id == path);
+    assert_eq!(listed.map(|e| e.unreadable).collect::<Vec<_>>(), [None]);
+}
+
 /// 探したときに読めなかった物は、種別で絞っていても一覧の最後に理由と並び、Enter を押しても載らず、閉じない。
 #[test]
 fn an_unreadable_plugin_is_listed_last_and_cannot_be_chosen() {
