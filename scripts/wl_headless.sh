@@ -58,7 +58,9 @@ export XDG_RUNTIME_DIR="$dir"
 # アプリのデータ (window_state.json / recovery / 設定 / plugin DB) も私設に隔離する。daw_gui を起こす検証が
 # ユーザーの autosave や窓の位置を上書きしない (2026-12-13 に実際に上書きした)。
 export XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache"
-mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+# 一時フォルダも: 途中で kill した daw_gui は、起動ごとの一時フォルダ (`IsolatedAppDirs`) を自分で消せない。
+export TMPDIR="$dir/tmp"
+mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$TMPDIR"
 export PIPEWIRE_RUNTIME_DIR="${PIPEWIRE_RUNTIME_DIR:-$orig_runtime}"
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER="${DAW01_WL_RENDERER:-pixman}"
 if [ -n "${DAW01_TEST_LAVAPIPE_ICD:-}" ]; then
