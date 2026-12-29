@@ -65,7 +65,7 @@ impl PluginHost {
 
     /// `process()` から抜けない plugin の record を、worker が使っている audio half / shmem / 計測枠を壊さずに
     /// 手放す (plugin_host が立て直されるまで残る)。daw_gui からは消えたように見せる。
-    pub(crate) fn abandon_stuck_device(&mut self, device: DeviceAddr, rec: InstanceRecord, emit_unloaded: bool) {
+    pub(crate) fn abandon_stuck_device(&mut self, device: DeviceAddr, mut rec: InstanceRecord, emit_unloaded: bool) {
         editor_keys::with_router(|r| r.unregister_editor(device));
         if let Some(editor) = rec.editor.as_ref() {
             // 窓は壊さない (gui_destroy を通らずに plugin の子窓を消すことになる)。隠すだけ。
@@ -78,6 +78,7 @@ impl PluginHost {
         if emit_unloaded {
             self.emit(PluginEvent::SlotPluginUnloaded { device });
         }
+        rec.plugin.abandon();
         std::mem::forget(rec);
     }
 }

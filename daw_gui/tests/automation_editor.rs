@@ -927,6 +927,8 @@ fn escは数値入力を取り消してから閉じる() {
     assert_eq!(app.cur.peph.editing_automation_point, None, "入力の取り消し");
     assert_eq!(app.automation_editor_target(), Some(CELL), "エディタは開いたまま");
 
+    // 欄の消えた画面が 1 度描かれてから、次の Esc が来る。
+    drive_root_with(&mut host, &mut app, Vec::new());
     press_escape(&mut host, &mut app);
     assert_eq!(app.automation_editor_target(), None);
     assert!(app.cur.view.look.panels.clip_editor_shown(), "エディタの段はクリップのタブのまま (Piano Roll へ戻る)");
