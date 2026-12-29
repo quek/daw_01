@@ -36,6 +36,7 @@ mod editor_dnd;
 mod editor_focus;
 mod editor_window;
 mod loop_wake;
+mod main_callback;
 mod main_loop;
 mod os_loop;
 mod out_notes;
@@ -164,6 +165,8 @@ struct InstanceRecord {
     carried_touch: u64,
     /// 窓での編集が処理を待っている。
     waiting: Option<unprocessed_edits::Waiting>,
+    /// 頼まれた `on_main_thread()`。
+    callback: main_callback::MainCallback,
     /// param を聞き直すよう知らされた。
     rescan: Option<Rescan>,
 }
@@ -977,6 +980,7 @@ impl PluginHost {
             // 設定を戻せなかったら、窓で触った中身はこの実体に無い。
             carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
             waiting: None,
+            callback: Default::default(),
             rescan: None,
         };
         let entry = rec.registry_entry(device);

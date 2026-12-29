@@ -304,10 +304,8 @@ impl PluginHost {
                 self.note_restart(device, kind, at, std::time::Instant::now());
             }
             HostNotify::MainThreadCallback(device) => {
-                // CLAP `request_callback` → `on_main_thread()` (この thread =
-                // CLAP main-thread)。
                 if let Some(rec) = self.instances.get_mut(&device) {
-                    rec.plugin.on_main_thread();
+                    rec.callback.want();
                 }
             }
             HostNotify::LatencyChanged(device) => {

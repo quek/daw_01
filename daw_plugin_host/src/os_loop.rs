@@ -59,6 +59,7 @@ pub(crate) fn wait_and_dispatch(host: &mut PluginHost, inbox: &loop_wake::Inbox,
         .into_iter()
         .filter_map(thread_timer::ThreadTimer::deadline)
         .chain(host.next_restart())
+        .chain(host.next_callback())
         .min();
     pump_os(Some(inbox), deadline);
     let now = Instant::now();

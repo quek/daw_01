@@ -51,9 +51,7 @@ pub(crate) fn plugin_main_loop(
     // editor shell の喪失 / session の compositor の喪失) あるが、**後始末は loop の直後 1 箇所**に集約する。
     let exit_reason = 'main: loop {
         // 命令より前に届いていた知らせ (焼き込みの最後の block で頼まれた作り直しなど) を、先に受け取っておく。
-        while let Ok(n) = notify_rx.try_recv() {
-            host.handle_notify(n);
-        }
+        host.take_notifies(&mut notify_rx);
         loop {
             let msg = match cmd_rx.try_recv() {
                 Ok(m) => m,
@@ -65,9 +63,9 @@ pub(crate) fn plugin_main_loop(
                 HostMsg::Cmd(cmd) => host.handle_command(cmd),
             }
             if host.bake_released.is_some() {
-                while let Ok(n) = notify_rx.try_recv() {
-                    host.handle_notify(n);
-                }
+                // 2 回目は、頼まれた `on_main_thread()` の中で頼んだ分。
+                host.take_notifies(&mut notify_rx);
+                host.take_notifies(&mut notify_rx);
                 host.finish_bake_release();
             }
             if !host.wedged.is_empty() {
@@ -77,9 +75,7 @@ pub(crate) fn plugin_main_loop(
 
         // plugin 発の非同期要求 (resize / close / show / restart /
         // main-thread callback / latency / rescan) を drain。
-        while let Ok(n) = notify_rx.try_recv() {
-            host.handle_notify(n);
-        }
+        host.take_notifies(&mut notify_rx);
         host.run_due_restarts(std::time::Instant::now());
         host.run_due_rescans();
 
@@ -154,6 +150,18 @@ pub(crate) fn plugin_main_loop(
     }
     tracing::info!(reason = exit_reason, wedged, "plugin-main thread exiting");
     if wedged { MainLoopExit::Wedged } else { MainLoopExit::Normal }
+}
+
+impl PluginHost {
+    /// いま積まれている要求を処理する。処理の中で plugin がまた頼んだ分は次の周に回す (積むと待ちが起きる —
+    /// [`NotifySender::send`])。空になるまで回すと、頼み続ける plugin 1 つで周回が止まる。
+    fn take_notifies(&mut self, rx: &mut tmpsc::UnboundedReceiver<HostNotify>) {
+        for _ in 0..rx.len() {
+            let Ok(n) = rx.try_recv() else { break };
+            self.handle_notify(n);
+        }
+        self.run_due_callbacks(std::time::Instant::now());
+    }
 }
 
 /// [`plugin_main_loop`] が「worker が plugin の `process()` から戻らない」で抜けるときの理由。
