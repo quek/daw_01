@@ -23,7 +23,8 @@ use vst3::Steinberg::{
 };
 
 use crate::plugin_instance::{ParamEventKind, TimedParamEvent};
-use crate::process_scaffold::{GestureHold, ModLedger, ParamMap, fold_mod_offset};
+use crate::param_fold::{FoldedParam, ModLedger};
+use crate::process_scaffold::{GestureHold, ParamMap};
 use crate::vst3_controller_feed::ControllerFeed;
 
 /// 窓の編集のうち 1 buffer に載せる param の数。残りは次の buffer へ回る (`GuiParamEdits::take_into`)。
@@ -217,19 +218,11 @@ impl IParameterChangesTrait for Vst3InParamChanges {
     }
 }
 
-/// 変調を畳む基準値と、最後に変調が来た buffer の番号。
-struct ParamBase {
-    value: f64,
-    mod_epoch: u64,
-    /// 最後に絶対値を渡した buffer。
-    value_epoch: u64,
-}
-
 /// VST3 には変調の口が無いので、変調 (正規化 offset) を基準値に畳んだ値の列にして渡す。確保は作るときと
 /// [`Self::set_bases`] だけ。
 pub struct ParamFold {
-    /// param ごとの、変調を畳む前の値 (normalized)。知らない param は足さない (RT で確保しない)。
-    bases: ParamMap<ParamBase>,
+    /// normalized。知らない param は足さない (RT で確保しない)。
+    params: ParamMap<FoldedParam>,
     mods: ModLedger,
     folded: Vec<TimedParamEvent>,
     /// 画面側へ返す値 (変調を畳む前)。
@@ -240,7 +233,7 @@ impl ParamFold {
     pub fn new(feed: Arc<ControllerFeed>) -> Self {
         use common::process_data::{MAX_PARAM_MODS, MAX_RT_EVENT_BUFFER};
         Self {
-            bases: ParamMap::default(),
+            params: ParamMap::default(),
             mods: ModLedger::default(),
             // 届いた event + 窓の編集 + 外れた変調を戻す分 (`ModLedger` が覚える数まで)。
             folded: Vec::with_capacity(MAX_RT_EVENT_BUFFER + MAX_EDITS_PER_BUFFER + 2 * MAX_PARAM_MODS),
@@ -249,8 +242,7 @@ impl ParamFold {
     }
 
     pub fn set_bases(&mut self, values: &[(u32, f64)]) {
-        let base = |value: f64| ParamBase { value: value.clamp(0.0, 1.0), mod_epoch: 0, value_epoch: 0 };
-        self.bases.extend(values.iter().map(|&(id, value)| (id, base(value))));
+        self.params.extend(values.iter().map(|&(id, value)| (id, FoldedParam::new(value.clamp(0.0, 1.0)))));
     }
 
     /// 画面側へ渡した値が DSP へ書かれうるとき、[`Self::fold`] の後に呼ぶ: 変調の掛かっている param は返さない (変調前の
@@ -268,58 +260,61 @@ impl ParamFold {
         events: &[TimedParamEvent],
         gestures: &GestureHold,
     ) -> &[TimedParamEvent] {
-        let Self { bases, mods, folded, feed } = self;
-        let value_at = |time, id, value| TimedParamEvent::global(time, id, value, ParamEventKind::Value);
+        let Self { params, mods, folded, feed } = self;
+        let point = |time, id, value| TimedParamEvent::global(time, id, value, ParamEventKind::Value);
+        // r.md #117: VST3 にはノート単位の param 変調が無い (global だけ効く)。
+        let global = |e: &&TimedParamEvent| e.kind == ParamEventKind::Value || e.note_id < 0;
         let epoch = mods.begin();
         folded.clear();
-        for &(id, value) in edits {
-            if let Some(base) = bases.get_mut(&id) {
-                (base.value, base.value_epoch) = (value, epoch);
+        for ev in events.iter().filter(global).filter(|e| e.kind == ParamEventKind::Mod) {
+            if let Some(p) = params.get_mut(&ev.param_id) {
+                p.mark(ev.param_id, mods);
             }
-            folded.push(value_at(0, id, value));
+        }
+        // 変調が来なくなった param を元の値に戻す (プラグインは最後に畳んだ値を持ち続ける)。窓で掴まれていても同じ
+        // (基準値 = 手の値)。1 回きりなので先頭に置く (`Vst3InParamChanges` は param の数が上限を超えると後ろを捨てる)。
+        mods.settle(|id, epoch| {
+            let Some(p) = params.get_mut(&id) else { return false };
+            if p.is_modulated(epoch) {
+                return true;
+            }
+            p.place(epoch, 0, folded.len());
+            folded.push(point(0, id, p.base));
+            false
+        });
+        for &(id, _) in edits {
             feed.forget(id);
         }
-        for ev in events {
-            // r.md #117: VST3 にはノート単位の param 変調が無い (global だけ効く)。
-            if ev.kind == ParamEventKind::Mod && ev.note_id >= 0 {
+        let edits = edits.iter().map(|&(id, value)| point(0, id, value));
+        for ev in edits.chain(events.iter().filter(global).copied()) {
+            let Some(p) = params.get_mut(&ev.param_id) else {
+                // 知らない param の変調は、足す相手の値が分からない。
+                if ev.kind == ParamEventKind::Value {
+                    folded.push(ev);
+                }
+                continue;
+            };
+            let held = gestures.is_held(ev.param_id);
+            // 基準値は **時刻順に 1 件ずつ**進める (buffer 末の値を全刻みに使わない)。
+            match ev.kind {
+                ParamEventKind::Value => p.base = ev.value,
+                ParamEventKind::Mod => p.set_offset(ev.value),
+            }
+            // r.md #140: ユーザーが窓で掴んでいる間は畳んだ値を書かない (手の値が届く)。
+            if held && ev.kind == ParamEventKind::Mod {
                 continue;
             }
-            let base = bases.get_mut(&ev.param_id);
-            match ev.kind {
-                // 基準値は **時刻順に 1 件ずつ**進める (buffer 末の値を全刻みに使わない)。
-                ParamEventKind::Value => {
-                    if let Some(base) = base {
-                        (base.value, base.value_epoch) = (ev.value, epoch);
-                    }
-                    folded.push(*ev);
-                    feed.set(ev.param_id, ev.value);
-                }
-                ParamEventKind::Mod => {
-                    let base = base.map_or(0.0, |base| {
-                        mods.mark(ev.param_id, &mut base.mod_epoch);
-                        base.value
-                    });
-                    // r.md #140: ユーザーが窓で掴んでいる間は畳んだ値を書かない (手の値が届く)。
-                    if !gestures.is_held(ev.param_id) {
-                        folded.push(value_at(ev.time, ev.param_id, fold_mod_offset(base, ev.value, 0.0, 1.0)));
-                    }
-                }
+            let ev = point(ev.time, ev.param_id, p.value(epoch, held, (0.0, 1.0)));
+            let at = p.place(epoch, ev.time, folded.len());
+            if at == folded.len() {
+                folded.push(ev);
+            } else {
+                folded[at] = ev;
             }
         }
-        // 変調が来なくなった param を元の値に戻す (プラグインは最後に畳んだ値を持ち続ける)。この buffer で絶対値を渡した
-        // param はもう戻っている。窓で掴まれていても同じ (基準値 = 手の値)。
-        let sent = folded.len();
-        mods.settle(|id, epoch| {
-            let Some(base) = bases.get(&id) else { return false };
-            let still = base.mod_epoch == epoch;
-            if !still && base.value_epoch != epoch {
-                folded.push(value_at(0, id, base.value));
-            }
-            still
-        });
-        // 1 回きりなので先頭に置く (`Vst3InParamChanges` は param の数が上限を超えると後ろを捨てる)。
-        let released = folded.len() - sent;
-        folded.rotate_right(released);
+        for ev in events.iter().filter(|e| e.kind == ParamEventKind::Value) {
+            feed.set(ev.param_id, ev.value);
+        }
         folded
     }
 }
@@ -345,7 +340,23 @@ mod tests {
             ev(512, 0.125, ParamEventKind::Mod),
         ];
         let got: Vec<_> = p.fold(&[], &events, &GestureHold::default()).iter().map(|e| (e.time, e.value)).collect();
-        assert_eq!(got, [(0, 0.25), (0, 0.375), (512, 0.75), (512, 0.875)]);
+        assert_eq!(got, [(0, 0.375), (512, 0.875)]);
+    }
+
+    /// 動くレーンに、buffer の頭で 1 度だけ届く一定の変調を掛ける: どの点もレーン + 変調。次の buffer で変調が後の刻みから
+    /// 変わっても、それまでは前の量が掛かる。
+    #[test]
+    fn a_steady_modulation_covers_every_point_of_a_moving_lane() {
+        let mut p = ParamFold::new(Arc::new(ControllerFeed::new(std::iter::empty())));
+        p.set_bases(&[(1, 0.0)]);
+        let ev = |time, value, kind| TimedParamEvent::global(time, 1, value, kind);
+        let lane = |time, value| ev(time, value, ParamEventKind::Value);
+        let hold = GestureHold::default();
+        let mut got = |events: &[TimedParamEvent]| p.fold(&[], events, &hold).iter().map(|e| (e.time, e.value)).collect::<Vec<_>>();
+        let first = [lane(0, 0.25), ev(0, 0.5, ParamEventKind::Mod), lane(64, 0.3125), lane(128, 0.375)];
+        assert_eq!(got(&first), [(0, 0.75), (64, 0.8125), (128, 0.875)]);
+        let next = [lane(0, 0.375), lane(64, 0.25), ev(64, 0.25, ParamEventKind::Mod)];
+        assert_eq!(got(&next), [(0, 0.875), (64, 0.5)]);
     }
 
     /// 変調の割り当てを消したら、読み込んだ state / automation / 窓の編集で決まった元の値へ 1 回だけ戻す。

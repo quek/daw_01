@@ -295,63 +295,6 @@ impl GestureHold {
     }
 }
 
-/// 変調中の param の台帳。engine は変調中の param を毎 buffer 送ってくるので、来なくなった param = 変調が外れた。
-/// プラグインに残った最後の変調を戻すために使う。
-///
-/// 印 (`seen` = 最後に変調が来た buffer の番号) は param ごとの表の側に置き、変調の event を捌くときに引いた行へ
-/// そのまま書く (台帳のために引き直さない)。変調が無い間の費用は空の列を 1 回見るだけ。
-pub struct ModLedger {
-    epoch: u64,
-    /// 直前の buffer で変調が来ていた param (`seen` がその番号)。
-    active: Vec<u32>,
-}
-
-impl Default for ModLedger {
-    fn default() -> Self {
-        // 1 buffer に届く param は `MAX_PARAM_MODS` 以下。直前の分と今の分が同時に居る。
-        Self { epoch: 1, active: Vec::with_capacity(2 * common::process_data::MAX_PARAM_MODS) }
-    }
-}
-
-impl ModLedger {
-    /// buffer の頭。`seen` の初期値 0 はどの buffer の番号にも、その 1 つ前にも一致しない。
-    pub fn begin(&mut self) -> u64 {
-        self.epoch += 1;
-        self.epoch
-    }
-
-    /// 今の buffer の番号。
-    pub fn epoch(&self) -> u64 {
-        self.epoch
-    }
-
-    /// `param_id` に変調が来た。
-    #[inline]
-    pub fn mark(&mut self, param_id: u32, seen: &mut u64) {
-        if *seen != self.epoch {
-            if *seen + 1 != self.epoch {
-                self.active.push(param_id);
-            }
-            *seen = self.epoch;
-        }
-    }
-
-    /// buffer の event を捌き終えた後。`still(param, 今の番号)` は「今の buffer でも来たか」を返し、来ていなければ
-    /// 変調を外す。
-    pub fn settle(&mut self, mut still: impl FnMut(u32, u64) -> bool) {
-        let epoch = self.epoch;
-        self.active.retain(|&id| still(id, epoch));
-    }
-}
-
-/// Mod offset を絶対値へ畳む: `clamp(base + offset_scaled, min, max)`。
-/// CLAP 非 modulatable param は plain 単位 (`offset·(max−min)`)、VST3 は
-/// normalized (`min=0, max=1, offset_scaled == offset`)。
-#[inline]
-pub fn fold_mod_offset(base: f64, offset_scaled: f64, min: f64, max: f64) -> f64 {
-    (base + offset_scaled).clamp(min, max)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,12 +414,5 @@ mod tests {
         assert!(TransportBlock::derive(&c, 48_000.0).cycle_active);
         c.loop_end_beats = 4.0;
         assert!(!TransportBlock::derive(&c, 48_000.0).cycle_active);
-    }
-
-    #[test]
-    fn fold_clamps_into_range() {
-        assert_eq!(fold_mod_offset(0.9, 0.5, 0.0, 1.0), 1.0);
-        assert_eq!(fold_mod_offset(0.5, -1.0, 0.0, 1.0), 0.0);
-        assert_eq!(fold_mod_offset(10.0, 5.0, 0.0, 20.0), 15.0);
     }
 }

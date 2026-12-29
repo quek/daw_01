@@ -40,6 +40,7 @@ mod main_loop;
 mod os_loop;
 mod out_notes;
 mod plugin_env;
+mod param_fold;
 mod plugin_instance;
 mod plugin_thread;
 mod process_scaffold;

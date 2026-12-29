@@ -223,6 +223,17 @@ fn dropped_modulation_returns_the_port_to_its_value() {
     assert_eq!(control(&p), 0.25);
 }
 
+/// 動くレーンに、buffer の頭で 1 度だけ届く一定の変調を掛けても、変調が残る (制御ポートは最後の値が勝つ)。
+#[test]
+fn a_steady_modulation_survives_a_moving_lane() {
+    let mut p = load(EPIANO, 48_000.0);
+    start(&mut p, 48_000.0);
+    let lane = |time, value| TimedParamEvent::global(time, EPIANO_DECAY, value, ParamEventKind::Value);
+    let wobble = TimedParamEvent::global(0, EPIANO_DECAY, 0.5, ParamEventKind::Mod);
+    process(&p, &[], &[lane(0, 0.125), wobble, lane(64, 0.25)], &[]);
+    assert_eq!(unsafe { p.audio_half_mut() }.control_port(EPIANO_DECAY), 0.75);
+}
+
 /// `files` (名前と、`@prefix` の後の中身) の LV2 の bundle を作る。
 fn bundle(files: &[(&str, &str)]) -> tempfile::TempDir {
     const PREFIXES: &str = "@prefix lv2: <http://lv2plug.in/ns/lv2core#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . \

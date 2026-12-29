@@ -163,7 +163,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
 
         self.pending_events.clear();
         self.pending_events.extend(events.iter().filter_map(|ev| InNote::encode(ev, self.notes_as_midi)));
-        self.params.queue(param_events, frames);
+        self.params.queue(param_events);
         self.collected_out_notes.begin();
 
         // Copy inputs / aux inputs into pre-allocated planar buffers and
