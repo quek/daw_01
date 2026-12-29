@@ -202,15 +202,15 @@ fn グループの列はまとめセルで子を撃つ() {
     g.press(symbol, Modifiers::default());
     g.release(symbol);
     assert_eq!(g.playback(2), RowPlayback::LauncherStopped);
-    assert_eq!(g.playback(1), RowPlayback::Arranger, "残ったセルを撃たない");
+    assert_eq!(g.playback(1), RowPlayback::LauncherStopped, "残ったセルを撃たず、グループ自身の行も止める");
 
-    // 下の段の返すボタンと ■ も子に効く。1 本目の右の列 (グループ) のボタン。
+    // 下の段の返すボタンと ■ も、子とグループ自身に効く。1 本目の右の列 (グループ) のボタン。
     let (x, y) = (g.origin.0 + 80.0 + 4.0, g.buttons_y());
     for (dx, want) in [(60.0, RowPlayback::Arranger), (20.0, RowPlayback::LauncherStopped)] {
         g.press((x + dx, y), Modifiers::default());
         g.release((x + dx, y));
-        assert_eq!([g.playback(2), g.playback(3)], [want; 2]);
-        assert_eq!([g.playback(0), g.playback(1)], [RowPlayback::Arranger; 2], "ほかの行とグループ自身は触らない");
+        assert_eq!([g.playback(1), g.playback(2), g.playback(3)], [want; 3]);
+        assert_eq!(g.playback(0), RowPlayback::Arranger, "ほかの行は触らない");
     }
 
     let body = g.at(1, 0, 50.0);

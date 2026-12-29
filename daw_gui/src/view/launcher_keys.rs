@@ -159,7 +159,7 @@ pub(crate) fn select_all_cells_if_launcher(
         .flat_map(|row| {
             scene_ids
                 .iter()
-                .filter_map(move |s| app.cell_in_row_at_scene(row, *s))
+                .filter_map(move |s| app.shown_cell_in_row(row, *s))
                 .collect::<Vec<_>>()
         })
         .collect();
