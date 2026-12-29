@@ -391,6 +391,7 @@ fn values_changed_by_the_plugin_reach_the_daw_and_the_modulation() {
         plugin_id: String::new(),
         initial_state: Some(0.5f64.to_le_bytes().to_vec()),
         controller_state: None,
+        param_keys: vec![],
         generation: 1,
     });
     let mut sent = || -> Vec<_> {
@@ -412,7 +413,7 @@ fn values_changed_by_the_plugin_reach_the_daw_and_the_modulation() {
         unsafe { model.handler().restartComponent(RestartFlags_::kParamValuesChanged) };
     }
     std::iter::from_fn(|| notes.try_recv().ok()).for_each(|n| host.handle_notify(n));
-    host.run_due_rescans();
+    host.run_due_rescans(Instant::now());
     assert_eq!(sent(), [[(0, 0.75)]]);
     assert_eq!(block(&host, &wobble), 0.875);
     assert_eq!(block(&host, &[]), 0.75);
@@ -437,6 +438,7 @@ fn the_controllers_own_state_is_saved_and_restored() {
             plugin_id: String::new(),
             initial_state,
             controller_state,
+            param_keys: vec![],
             generation: 1,
         });
         host
@@ -481,6 +483,7 @@ fn a_render_is_announced_through_setup_processing() {
         plugin_id: String::new(),
         initial_state: None,
         controller_state: None,
+        param_keys: vec![],
         generation: 1,
     });
     let play = |host: &crate::PluginHost| {
@@ -561,6 +564,7 @@ fn the_tail_length_is_asked_again_before_a_render() {
         plugin_id: String::new(),
         initial_state: None,
         controller_state: None,
+        param_keys: vec![],
         generation: 1,
     };
     model.tail.set(48_000);
@@ -611,6 +615,7 @@ fn host_of_a_latent_plugin(model: &Rc<Model>, device_id: u64) -> (crate::PluginH
         plugin_id: String::new(),
         initial_state: None,
         controller_state: None,
+        param_keys: vec![],
         generation: 1,
     });
     let model = Rc::clone(model);

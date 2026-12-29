@@ -191,6 +191,9 @@ pub struct PluginEntry {
     pub life: crate::graph::bypass::LifeCell,
     /// `AudioEvent::PluginUnresponsive` を送ったか (notify thread の dedup)。
     pub unresponsive_notified: AtomicBool,
+    /// 応答を待つ長さ (音の中身を見るテストが、偽の plugin host の遅れで落ちないように)。
+    #[cfg(test)]
+    pub timeout_ms: AtomicU32,
     /// daw_audio 側の shmem mapping を entry の寿命に束ねる (旧 `Box::leak`
     /// の解消 — plan §4)。entry が map から外れ、全 snapshot (RT bundle /
     /// mirror / export guard) が死ぬと off-thread で unmap される。
@@ -214,6 +217,8 @@ impl PluginEntry {
             missed: AtomicBool::new(false),
             life: Default::default(),
             unresponsive_notified: AtomicBool::new(false),
+            #[cfg(test)]
+            timeout_ms: AtomicU32::new(common::plugin_ref::DISPATCH_TIMEOUT_MS),
             _handle: Some(handle),
         }
     }
@@ -234,6 +239,8 @@ impl PluginEntry {
             missed: AtomicBool::new(false),
             life: Default::default(),
             unresponsive_notified: AtomicBool::new(false),
+            #[cfg(test)]
+            timeout_ms: AtomicU32::new(common::plugin_ref::DISPATCH_TIMEOUT_MS),
             _handle: None,
         }
     }

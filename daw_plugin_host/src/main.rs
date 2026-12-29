@@ -18,6 +18,7 @@ mod plugin_paths;
 mod plugin_scan;
 mod vst3_scan;
 mod clap_host;
+mod clap_out_events;
 mod clap_notes;
 #[cfg(test)]
 mod clap_notes_tests;
@@ -42,6 +43,9 @@ mod out_notes;
 mod plugin_env;
 mod param_board;
 mod param_fold;
+mod param_rescan;
+#[cfg(test)]
+mod param_rescan_tests;
 mod plugin_instance;
 mod plugin_thread;
 mod process_scaffold;
@@ -102,6 +106,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
+use common::model::ParamKey;
 use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
 use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength};
@@ -166,6 +171,9 @@ struct InstanceRecord {
     waiting: Option<unprocessed_edits::Waiting>,
     /// param を聞き直すよう知らされた。
     rescan: Option<Rescan>,
+    lost_values: param_rescan::LostValues,
+    /// 一覧の param が、変調を畳む表と食い違った。
+    refit_params: bool,
 }
 
 impl InstanceRecord {
@@ -487,44 +495,6 @@ impl PluginHost {
         self.emit(PluginEvent::SlotPluginLost { device, reason: format!("初期化し直しに失敗しました: {e:#}") });
     }
 
-    /// param の値か一覧が変わったと知らされた。続けて来る知らせは、周回の終わりに 1 回へまとめる ([`Self::run_due_rescans`])。
-    fn note_rescan(&mut self, device: DeviceAddr, what: Rescan) {
-        if let Some(rec) = self.instances.get_mut(&device) {
-            rec.rescan = rec.rescan.max(Some(what));
-        }
-    }
-
-    fn run_due_rescans(&mut self) {
-        let due: Vec<_> = self.instances.iter_mut().filter_map(|(&d, rec)| Some((d, rec.rescan.take()?))).collect();
-        for (device, what) in due {
-            if what == Rescan::List {
-                self.emit_param_list(device);
-            }
-            self.refresh_param_values(device);
-        }
-    }
-
-    /// 全 param の今の値を聞き直し、変調の基準値と daw_gui の控えを合わせる (読み込み・初期化し直し・知らせの後)。
-    fn refresh_param_values(&self, device: DeviceAddr) {
-        let Some(rec) = self.instances.get(&device) else { return };
-        let values = rec.plugin.ask_param_values();
-        if !values.is_empty() {
-            self.emit(PluginEvent::PluginParamValues { device, values });
-        }
-    }
-
-    /// param 一覧を (再) 送信する (activate 直後 / CLAP params.rescan)。
-    fn emit_param_list(&mut self, device: DeviceAddr) {
-        let Some(rec) = self.instances.get_mut(&device) else {
-            return;
-        };
-        let params = rec.plugin.enumerate_params();
-        if !params.is_empty() {
-            tracing::info!(?device, count = params.len(), "plugin enumerated params");
-        }
-        self.emit(PluginEvent::PluginParamList { device, params });
-    }
-
     // ----------------------------------------------------------------
     // command handlers
     // ----------------------------------------------------------------
@@ -548,6 +518,7 @@ impl PluginHost {
                     &self.session.metrics_shmem_id,
                     &self.registry,
                     self.evt_tx.clone(),
+                    self.notify_tx.clone(),
                 ) {
                     Ok(pool) => self.worker_pool = Some(pool),
                     Err(e) => {
@@ -583,6 +554,7 @@ impl PluginHost {
                 plugin_id,
                 initial_state,
                 controller_state,
+                param_keys,
                 generation,
             } => {
                 self.set_slot_plugin(
@@ -592,6 +564,7 @@ impl PluginHost {
                     &plugin_id,
                     initial_state,
                     controller_state,
+                    param_keys,
                     generation,
                 );
             }
@@ -765,6 +738,7 @@ impl PluginHost {
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
+        param_keys: Vec<ParamKey>,
         generation: u64,
     ) {
         // Defensive dedup against picker double-fire / 同プロジェクト 2 度目
@@ -808,6 +782,8 @@ impl PluginHost {
             return;
         }
 
+        // 番号は、設定を戻せたかによらず、いまの実体の物を続ける (daw_gui はその番号で参照している)。
+        let param_keys = self.instances.get(&device).filter(|_| rebuild).map_or(param_keys, |rec| rec.plugin.param_keys());
         let kept = self.instances.get(&device).filter(|rec| rebuild && rec.unrestored().is_none());
         let controller_state = kept.and_then(|rec| rec.plugin.controller_state_save()).or(controller_state);
         let kept = kept.and_then(|rec| {
@@ -844,6 +820,9 @@ impl PluginHost {
             }
         };
         let load_ms = t_load.elapsed().as_millis();
+        if !param_keys.is_empty() {
+            plugin.restore_param_keys(&param_keys);
+        }
         // (r.md #5 ARA2) Bind ARA before the first state load / activate /
         // GUI creation, as the ARA spec requires.
         let t_ara = Instant::now();
@@ -947,7 +926,11 @@ impl PluginHost {
         let aux_input_count = plugin.aux_input_port_count().min(u8::MAX as usize) as u8;
         let ports = plugin.port_config();
         let (latency_samples, from_song, tail) = (plugin.query_latency(), plugin.plays_from_song(), plugin.query_tail());
+        // 設定を読み込んで param が増えていれば、表もそれに合わせる (まだ worker に渡していない)。
         let params = plugin.enumerate_params();
+        if !plugin.param_table_fits(&params) {
+            plugin.refit_param_table(&params);
+        }
         // 埋め込み GUI の有無はここで聞かない (VST3 では `createView` = エディタ実体の
         // 生成で、1 本あたり +130 MiB / +860 ms)。plugin DB が SSoT。
         let query_ms = t_query.elapsed().as_millis();
@@ -978,6 +961,8 @@ impl PluginHost {
             carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
             waiting: None,
             rescan: None,
+            lost_values: param_rescan::LostValues::default(),
+            refit_params: false,
         };
         let entry = rec.registry_entry(device);
         if rebuild {
@@ -1234,6 +1219,7 @@ impl PluginHost {
                 device_id: device.device_id,
                 data,
                 controller_state: rec.plugin.controller_state_save(),
+                param_keys: rec.plugin.param_keys(),
                 ara_archive: rec.ara_archive(),
                 error,
                 editor_touch,
@@ -1358,6 +1344,7 @@ mod tests {
             plugin_id: common::plugin_db::BUILTIN_ID_SILENCE.to_string(),
             initial_state: None,
             controller_state: None,
+            param_keys: vec![],
             generation: 1,
         });
     }

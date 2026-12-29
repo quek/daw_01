@@ -28,6 +28,7 @@
 
 use bincode::{Decode, Encode};
 
+use crate::model::ParamKey;
 use crate::plugin_format::PluginFormat;
 
 /// r.md #36: プラグインエディタ窓 ↔ daw_gui 間で運ぶキーの組み合わせ。
@@ -339,6 +340,8 @@ pub struct SlotState {
     /// VST3 の画面側だけの設定 (`PluginInstance::controller_state`)。空 = 無くなった。`None` = 取れなかった (理由は host の
     /// ログ) か、画面側が別になっていない plugin で、前に保存した物を残す。
     pub controller_state: Option<Vec<u8>>,
+    /// `PluginInstance::param_keys`。空 = 控える物が無い。
+    pub param_keys: Vec<ParamKey>,
     /// (r.md #5 ARA2) ARA document archive for this device, if it is an ARA
     /// plug-in with a live session. Collected alongside `data` on project save
     /// and stored into `PluginInstance.ara_archive` (its table of contents into
@@ -1274,6 +1277,8 @@ pub enum PluginCommand {
         initial_state: Option<Vec<u8>>,
         /// `PluginInstance::controller_state`。
         controller_state: Option<Vec<u8>>,
+        /// `PluginInstance::param_keys`。
+        param_keys: Vec<ParamKey>,
         generation: u64,
     },
     /// Remove the plugin instance for `device` if any.
@@ -1833,6 +1838,7 @@ mod tests {
         dev.state = Some(vec![0xAB; 4 * 1024 * 1024].into());
         dev.controller_state = Some(vec![0xEF; 4 * 1024 * 1024].into());
         dev.ara_archive = Some(vec![0xCD; 4 * 1024 * 1024].into());
+        dev.param_keys = (0..8_000).map(|i| (i, format!("port_symbol_{i}"))).collect();
         song.tracks.push(Track {
             id: 1,
             devices: vec![dev.into()],
@@ -1889,6 +1895,7 @@ mod tests {
             plugin_id: "test.synth".into(),
             initial_state: Some(vec![1, 2, 3]),
             controller_state: Some(vec![4]),
+            param_keys: vec![(3, "gain".into())],
             generation: 9,
         };
         assert_eq!(roundtrip(&msg), msg);
@@ -1937,6 +1944,7 @@ mod tests {
                     device_id: 1,
                     data: Some(vec![1, 2, 3, 4]),
                     controller_state: Some(vec![5]),
+                    param_keys: vec![(3, "gain".into())],
                     ara_archive: None,
                     error: None,
                     editor_touch: 3,
@@ -1946,6 +1954,7 @@ mod tests {
                     device_id: 9,
                     data: None,
                     controller_state: None,
+                    param_keys: vec![],
                     ara_archive: None,
                     error: Some("state save failed".to_string()),
                     editor_touch: 0,

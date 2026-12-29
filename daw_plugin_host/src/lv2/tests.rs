@@ -121,6 +121,44 @@ fn effect_processes_the_input() {
     assert_eq!(process(&p, &[], &[], &[]), (0.0, 0.0), "no input = silence");
 }
 
+/// 曲を保存した後でプラグインのポートの並びが変わっても (ここでは、対応を入れ替えて同じことを起こす)、曲の番号は同じ名前の
+/// つまみを動かす。一覧・今の値・窓からの知らせも、曲の番号で言う。sample rate が変わっても続く。
+#[test]
+fn a_saved_param_number_follows_the_symbol_when_the_ports_move() {
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut callbacks = HostCallbacks::noop();
+    let sink = Arc::clone(&told);
+    callbacks.on_param_value = Arc::new(move |id, v| sink.lock().unwrap().push((id, v)));
+    let mut p = load_with(&env_path("DAW01_TEST_LV2_X42").join("fil4.lv2"), FIL4, 48_000.0, callbacks);
+    let first = p.param_keys();
+    let listed = p.enumerate_params();
+    assert!(first.iter().map(|k| k.0).eq(listed.iter().map(|i| i.id)), "控えの無い曲の番号");
+    let ((a, a_name), (b, b_name)) = (first[0].clone(), first[1].clone());
+    let mut saved = first.clone();
+    (saved[0].1, saved[1].1) = (b_name, a_name);
+    p.restore_param_keys(&saved);
+    assert_eq!(p.param_keys(), saved);
+
+    let moved = p.enumerate_params();
+    let info = |list: &[common::protocol::PluginParamInfo], id| list.iter().find(|i| i.id == id).unwrap().clone();
+    assert_eq!((info(&moved, a).name, info(&moved, b).name), (info(&listed, b).name, info(&listed, a).name));
+    let target = info(&moved, a);
+    for sample_rate in [48_000.0, 44_100.0] {
+        start(&mut p, sample_rate);
+        for value in [target.max_value, target.min_value] {
+            process(&p, &[], &[TimedParamEvent::global(0, a, value, ParamEventKind::Value)], &[]);
+            // `a` は、いまの並びでは index `b` のポート。
+            assert_eq!(p.control_value(b).map(f64::from), Some(value));
+            assert!(p.ask_param_values().contains(&(a, value)));
+        }
+        p.stop_processing();
+        p.deactivate();
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    p.ui_link().expect("UI がある").ui_writes_float(b, target.max_value as f32);
+    assert_eq!(*told.lock().unwrap(), [(a, target.max_value)]);
+}
+
 #[test]
 fn state_round_trip_restores_params_and_survives_a_sample_rate_change() {
     let mut a = load(EPIANO, 48_000.0);

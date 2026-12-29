@@ -335,12 +335,18 @@ impl AppData {
         self.enqueue_state_request(PendingStateRequest::UnreportedCheck);
     }
 
+    /// 待っている間だけの知らせ `note` を status から外す。ほかの知らせの後ろに並べてあれば、そちらは残す。
+    pub(crate) fn withdraw_status(&mut self, note: &str) {
+        let status = &mut self.ui_ephemeral.status_message;
+        if let Some(rest) = status.strip_suffix(note) {
+            status.truncate(rest.trim_end_matches(" — ").len());
+        }
+    }
+
     /// `PendingStateRequest::UnreportedCheck` の応答。基準と違えば未保存にする (続く再評価が確認モーダルを出す)。
     /// 同じなら、この閉じる / 終了の間はもう比べない。
     pub(crate) fn finish_unreported_check(&mut self, states: &[SlotState]) {
-        if self.ui_ephemeral.status_message == CHECKING_PLUGIN_STATE {
-            self.ui_ephemeral.status_message.clear();
-        }
+        self.withdraw_status(CHECKING_PLUGIN_STATE);
         if !self.note_unreported_changes(states) {
             self.cur.pipc.unreported_check_passed = true;
         }
@@ -375,9 +381,7 @@ impl AppData {
     pub(crate) fn settle_aborted_plugin_state_request(&mut self, dropped: PendingStateRequest, why: NoAnswer) {
         match dropped {
             PendingStateRequest::UnreportedCheck => {
-                if self.ui_ephemeral.status_message == CHECKING_PLUGIN_STATE {
-                    self.ui_ephemeral.status_message.clear();
-                }
+                self.withdraw_status(CHECKING_PLUGIN_STATE);
                 self.count_as_changed();
             }
             PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
@@ -495,7 +499,7 @@ mod tests {
 
     /// 入力の印が `editor_touch` の state。
     fn touched(device_id: u64, data: &[u8], editor_touch: u64) -> SlotState {
-        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch, window_edits: Default::default() }
+        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, editor_touch, window_edits: Default::default() }
     }
 
     /// `states` を保存した直後 (それが基準で、手が届いた device は無い)。
