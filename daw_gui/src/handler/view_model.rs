@@ -706,29 +706,17 @@ impl AppData {
         mut f: impl FnMut(&mut common::model::AudioEvent),
     ) {
         let song = self.cur.song_doc.song();
-        // クリップの窓の中の平均テンポで測る (テンポカーブのある曲でも、窓ちょうどの event の終わりが合う)。
-        let secs_per_beat = song.clip_by_key(target).filter(|c| c.length_beats > 0.0).map_or_else(
-            || 60.0 / f64::from(song.bpm.max(1.0)),
-            |c| {
-                let (a, b) = c.song_window();
-                let at = |beat| common::automation::beats_to_samples(song, 1_000_000, beat);
-                #[allow(clippy::cast_precision_loss)]
-                let micros = at(b).saturating_sub(at(a)) as f64;
-                micros / 1e6 / c.length_beats
-            },
-        );
-        let native_fpb: std::collections::HashMap<common::model::AudioSourceId, f64> = song
-            .media
-            .audio_sources
-            .iter()
-            .map(|(&id, s)| (id, f64::from(s.sample_rate) * secs_per_beat))
-            .collect();
+        let Some(clip) = song.clip_by_key(target).cloned() else { return };
+        let tempo = common::tempo_map::TempoMap::from_song(song);
+        let rates: std::collections::HashMap<common::model::AudioSourceId, f64> =
+            song.media.audio_sources.iter().map(|(&id, s)| (id, f64::from(s.sample_rate))).collect();
         self.mutate_audio_events_in_clip(target, |e| {
             if !changes(e) {
                 return;
             }
-            if let Some(&fpb) = native_fpb.get(&e.source_id) {
-                e.rebase_take(fpb);
+            if let Some(&rate) = rates.get(&e.source_id) {
+                let head = clip.content_to_song_beat(e.take_start_in_clip_beats());
+                e.rebase_take(&|a, b| tempo.seconds_between(head + a, head + b) * rate);
             }
             f(e);
         });

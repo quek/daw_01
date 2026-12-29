@@ -183,30 +183,18 @@ pub struct WaveSpan {
     pub head: bool,
 }
 
-/// 拍 ↔ tempo の写像。 描画が engine と同じ tempo 追従を得るための唯一の口。
+/// 波形の描画が使うテンポ。
 ///
-/// engine は buffer ごとにテンポカーブ ([`crate::automation::evaluate_song_tempo`] と同じ規則) から
-/// `current_bpm` を解き、 `samples_per_beat` を作り直す
-/// (`daw_audio::engine` / `audio_clip_renderer::render_audio_events`)。
-/// このため **native rate 再生** (`Raw` 全体と `Slice` の slice 本体) は
-/// 「1 拍あたりの source 消費量」 が `current_bpm` に反比例して変わる。
-/// 一方 trigger / grain の **配置** は `tempo_follow_ratio` で `current_bpm` が
-/// 約分されるので `nominal_bpm` (= compile 時 `song.bpm`) だけで決まる。
+/// **元の速さで鳴る所** (`Raw` 全体と `Slice` の中身) は流れた時間で素材を進むので、テンポカーブのある曲では拍に対して曲がる。engine と
+/// 同じ表 ([`crate::tempo_map::TempoMap::seconds_between`]) で求める。trigger や伸縮の **配置** は拍で決まり、`nominal_bpm`
+/// (= compile 時の `song.bpm`) だけを使う。
 ///
-/// スカラー bpm を渡していた旧 API はこの区別ができず、 SongTempo automation を
-/// 持つ曲で「描いた波形と鳴る音がずれる」 (r.md #41 の不変条件の破れ) ため、
-/// 描画側もこの型を経由する。 SongTempo lane が無ければ `Constant` 相当で
-/// 従来と完全に同じ (曲線評価コストも掛からない)。
-///
-/// **既知の限界**: engine は automation の上に song modulation
-/// (LFO / MSEG → `SongTempo`) を重ねるが、 modulator の位相は audio thread が
-/// 持つので GUI からは再現できない。 変調中の tempo は automation 値で近似する。
-#[derive(Debug, Clone)]
+/// **既知の限界**: engine は automation の上に song modulation (LFO / MSEG → `SongTempo`) を重ねるが、変調の位相は audio thread が
+/// 持つので GUI からは再現できない。変調中のテンポは automation の値で近似する。
 pub struct TempoMap<'a> {
-    /// compile 時 (`song.bpm`) 基準の nominal bpm。 `stretch_ratio` / trigger 配置に使う。
     nominal_bpm: f64,
-    /// SongTempo automation を持つ song のテンポカーブ (`None` = 定数 tempo)。
-    curve: Option<crate::automation::SongTempoCurve<'a>>,
+    /// テンポカーブのある曲と、その表 (元の速さで鳴る所を初めて写すときに作る)。
+    curve: Option<(&'a crate::model::Song, std::cell::OnceCell<crate::tempo_map::TempoMap>)>,
 }
 
 impl<'a> TempoMap<'a> {
@@ -216,12 +204,11 @@ impl<'a> TempoMap<'a> {
         Self { nominal_bpm: f64::from(bpm), curve: None }
     }
 
-    /// song から構築する。 有効な `SongTempo` lane がある場合だけ曲線評価を有効にする
-    /// (無い曲では曲線を 1 度も評価しない。lane と clip の索引は構築時に 1 度だけ作る)。
+    /// song から構築する。
     #[must_use]
     pub fn from_song(song: &'a crate::model::Song) -> Self {
-        let curve = crate::automation::SongTempoCurve::of(song);
-        Self { nominal_bpm: f64::from(song.bpm), curve: curve.is_automated().then_some(curve) }
+        let curve = crate::tempo_map::has_tempo_automation(song).then(|| (song, std::cell::OnceCell::new()));
+        Self { nominal_bpm: f64::from(song.bpm), curve }
     }
 
     /// compile 時基準の bpm (= `RenderedEvent.nominal_bpm`)。
@@ -237,12 +224,12 @@ impl<'a> TempoMap<'a> {
         self.curve.is_none()
     }
 
-    /// song 絶対拍 `beat` での実効 bpm (= engine の `current_bpm`)。
+    /// 曲の拍 `from` から `to` まで鳴らしたときに流れる秒数。
     #[must_use]
-    pub fn bpm_at(&self, beat: f64) -> f64 {
+    pub fn seconds_between(&self, from: f64, to: f64) -> f64 {
         match &self.curve {
-            Some(curve) => f64::from(curve.at(beat)),
-            None => self.nominal_bpm,
+            Some((song, map)) => map.get_or_init(|| crate::tempo_map::TempoMap::from_song(song)).seconds_between(from, to),
+            None => (to - from) * 60.0 / self.nominal_bpm,
         }
     }
 }
@@ -330,17 +317,12 @@ fn push_wave_span(
 /// **native rate** (= 実時間で source を消費する) 区間を span 列にする。
 /// `Raw` の全体と `Slice` の slice 本体が使う共通経路。
 ///
-/// engine は `event_local`(出力 sample) を **その buffer の** `samples_per_beat`
-/// (= `current_bpm` 由来) で作り、 `source_pos = event_local × read_stride` に
-/// 再 anchor する (`repitch_source_pos` の不連続分岐 / `slice_sample_at`)。
-/// 展開すると 1 拍あたりの消費量は `source_sr × 60 / current_bpm × pitch` で、
-/// **tempo automation があると拍に対して非線形**になる。 定数 tempo なら
-/// 閉形式 1 span、 曲線なら拍を細かく刻んだ区分線形 span 列で表す
-/// (最初の 1 本だけ `head = true`)。
+/// 素材は流れた時間で進むので、**テンポカーブがあると拍に対して曲がる**。 定数 tempo なら閉形式 1 span、 曲線なら拍を細かく
+/// 刻んだ区分線形 span 列で表す (最初の 1 本だけ `head = true`)。
 ///
 /// - `t0` / `t_limit`: event-local の開始拍 / 上限拍 (次 trigger or event 長)
 /// - `p0` / `p_limit`: 開始時の `pos_in_event` / 到達したら鳴り止む `pos_in_event`
-/// - `fpb_at`: event-local 拍 `t` における「1 拍あたり消費 source frame」
+/// - `native`: event-local 拍 `a` から `b` までに進む source frame
 #[allow(clippy::too_many_arguments)]
 fn push_native_rate_spans(
     out: &mut Vec<WaveSpan>,
@@ -352,18 +334,20 @@ fn push_native_rate_spans(
     t_limit: f64,
     p0: f64,
     p_limit: f64,
-    fpb_at: &dyn Fn(f64) -> f64,
+    native: &dyn Fn(f64, f64) -> f64,
 ) {
-    /// tempo 曲線を区分線形化する刻み (拍)。 1/8 拍は 120 BPM で 62 ms 相当。
-    const STEP_BEATS: f64 = 1.0 / 8.0;
+    /// tempo 曲線を区分線形化する刻み (拍)。折れ線が実際の位置から `MAX_ERROR` (source frame) より離れない、いちばん長いもの。
+    const MAX_STEP_BEATS: f64 = 2.0;
+    const MIN_STEP_BEATS: f64 = 1.0 / 2048.0;
+    const MAX_ERROR: f64 = 32.0;
     /// 1 区間あたりの分割上限 (退化入力でループが伸びないための防御)。
-    const MAX_PIECES: usize = 512;
+    const MAX_PIECES: usize = 32_768;
 
     if t_limit <= t0 || p_limit <= p0 {
         return;
     }
     if constant_tempo {
-        let fpb = fpb_at(t0);
+        let fpb = native(t0, t0 + 1.0);
         if !fpb.is_finite() || fpb <= 0.0 {
             return;
         }
@@ -384,18 +368,24 @@ fn push_native_rate_spans(
     let mut t = t0;
     let mut p = p0;
     let mut head = true;
+    let mut step = MAX_STEP_BEATS;
     for _ in 0..MAX_PIECES {
         if t >= t_limit || p >= p_limit {
             break;
         }
-        let mut t_next = (t + STEP_BEATS).min(t_limit);
-        let fpb = fpb_at(t_next);
-        if !fpb.is_finite() || fpb <= 0.0 {
+        let mut t_next = (t + step).min(t_limit);
+        let mut p_next = p0 + native(t0, t_next);
+        let bends = |t_next: f64, p_next: f64| {
+            [0.25, 0.5, 0.75].iter().any(|f| (p0 + native(t0, t + (t_next - t) * f) - (p + (p_next - p) * f)).abs() > MAX_ERROR)
+        };
+        while t_next - t > MIN_STEP_BEATS && bends(t_next, p_next) {
+            t_next = (t + t_next) * 0.5;
+            p_next = p0 + native(t0, t_next);
+        }
+        step = ((t_next - t) * 2.0).clamp(MIN_STEP_BEATS, MAX_STEP_BEATS);
+        if !p_next.is_finite() || p_next <= p {
             break;
         }
-        // engine は「event 頭からの拍差 × その時点の 1 拍あたり消費量」 で
-        // source 位置を再 anchor する (積分ではない)。 同じ式で端点を作る。
-        let mut p_next = p0 + (t_next - t0) * fpb;
         if p_next >= p_limit {
             // 鳴り止む位置を区間内で線形に解いて最後の 1 本にする。
             if p_next > p {
@@ -507,8 +497,7 @@ fn warp_wave_spans(
 ///   残りは無音 (= gap)
 ///
 /// slice 本体は native rate なので tempo automation で 1 拍あたりの消費量が
-/// 変わる。 `read_fpb_at` (event-local 拍 → 1 拍あたり消費 frame) 経由で
-/// [`push_native_rate_spans`] に委ねる。
+/// 変わる。 `native` (event-local 拍の区間 → 消費 frame) 経由で [`push_native_rate_spans`] に委ねる。
 #[allow(clippy::too_many_arguments)]
 fn slice_wave_spans(
     out: &mut Vec<WaveSpan>,
@@ -517,7 +506,7 @@ fn slice_wave_spans(
     window: u64,
     len_beats: f64,
     place_fpb: f64,
-    read_fpb_at: &dyn Fn(f64) -> f64,
+    native: &dyn Fn(f64, f64) -> f64,
     constant_tempo: bool,
 ) {
     // compile (`compile_audio_schedule`) と同じ sort + dedup。 既に厳密増加なら借用のまま。
@@ -557,7 +546,7 @@ fn slice_wave_spans(
             next_trigger_beat.min(len_beats),
             o_f,
             src_end,
-            read_fpb_at,
+            native,
         );
     }
 }
@@ -569,7 +558,7 @@ fn slice_wave_spans(
 ///
 /// mode ごとの内訳 (`nominal_fpb = source_sr × 60 / nominal_bpm`、
 /// `stretch =` [`stretch_ratio_for`]、 `pitch =` [`pitch_factor`]):
-/// - `Raw`: 1 拍あたり `source_sr × 60 / current_bpm × pitch` frame 消費
+/// - `Raw`: 流れた 1 秒あたり `source_sr × pitch` frame 消費
 ///   (伸縮に追従しない = **実時間** で source を消費するので tempo に依存する)
 /// - `Repitch`: 1 span、 `nominal_fpb × stretch × pitch` (tape 式、 tempo 不変)
 /// - `Stretch`: warp marker が 2 本以上なら marker 区間ごとの区分線形、 無ければ
@@ -697,8 +686,8 @@ fn take_wave_spans(
     let stretch = stretch_ratio_for(window, source_sample_rate, len_beats, nominal_bpm as f32);
     let pitch = pitch_factor(event.pitch_semitones);
     let constant_tempo = tempo.is_constant();
-    // native rate 側は event-local 拍 t 時点の **current_bpm** で決まる。
-    let read_fpb_at = |t: f64| src_sr * 60.0 / tempo.bpm_at(event_start_beat + t) * pitch;
+    // 元の速さで鳴る側は、流れた時間で決まる。
+    let native = |a: f64, b: f64| tempo.seconds_between(event_start_beat + a, event_start_beat + b) * src_sr * pitch;
     // 1 拍あたり `fpb` frame 進む単一 span (窓を超える分は push_wave_span が切る)。
     let uniform = |out: &mut Vec<WaveSpan>, fpb: f64| {
         if fpb.is_finite() && fpb > 0.0 {
@@ -730,7 +719,7 @@ fn take_wave_spans(
             len_beats,
             0.0,
             window as f64,
-            &read_fpb_at,
+            &native,
         ),
         StretchMode::Repitch => uniform(out, nominal_fpb * stretch * pitch),
         StretchMode::Stretch => {
@@ -758,7 +747,7 @@ fn take_wave_spans(
                     len_beats,
                     0.0,
                     window as f64,
-                    &read_fpb_at,
+                    &native,
                 );
             } else {
                 slice_wave_spans(
@@ -768,7 +757,7 @@ fn take_wave_spans(
                     window,
                     len_beats,
                     place_fpb,
-                    &read_fpb_at,
+                    &native,
                     constant_tempo,
                 );
             }
@@ -1319,12 +1308,12 @@ mod tests {
         let plain = crate::model::Song { bpm: 100.0, ..crate::model::Song::default() };
         let t = TempoMap::from_song(&plain);
         assert!(t.is_constant());
-        assert!((t.bpm_at(3.0) - 100.0).abs() < 1e-9);
+        assert!((t.seconds_between(1.0, 3.0) - 1.2).abs() < 1e-9);
 
         let song = song_with_tempo_ramp(60.0, 60.0, 8.0);
         let t = TempoMap::from_song(&song);
         assert!(!t.is_constant(), "SongTempo lane があれば曲線評価");
-        assert!((t.bpm_at(1.0) - 60.0).abs() < 1e-6, "got {}", t.bpm_at(1.0));
+        assert!((t.seconds_between(1.0, 3.0) - 2.0).abs() < 1e-6);
         // nominal は compile 基準 (song.bpm) のまま = 配置計算に使う。
         assert!((t.nominal_bpm() - 120.0).abs() < 1e-9);
 

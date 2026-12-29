@@ -1166,6 +1166,46 @@ fn ノートはトラックの並びではなく持ち主に付いていく() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 止めた所そのものから再生し直しても、止める前の位置の続きにはならない。
+#[test]
+fn 止めた所から音程を変えて再生し直すと_新しい速さの位置から鳴る() {
+    use common::model::{Clip, ClipContent, Track};
+    const FRAMES: u32 = SR * 4;
+    const AT: usize = 40 * N;
+    let dir = bounce_temp_dir("pipeline_raw_replay");
+    let (mut song, _) = busy_song(&dir);
+    write_position_wav(&dir, FRAMES);
+    song.mod_sources.clear();
+    let clip = Clip { length_beats: 4.0, ..song.tracks[0].clips[0].clone() };
+    song.tracks = vec![Track { id: 1, clips: vec![clip.clone()], ..Track::default() }];
+    let none = DeviceLatencies::new();
+    let mut p = player("raw_replay", &dir, &song, &none, None);
+    p.record(AT / N);
+    p.shared.playback.store(PlaybackCommand::Stop as u8, Ordering::Release);
+    p.run(4);
+    let Some(ClipContent::Audio(audio)) = song.clip_contents.get_mut(&clip.content_id) else { panic!("audio") };
+    audio.events[0].pitch_semitones = 12.0;
+    (p.send)(AudioCommand::LoadSong { project: KEY, song });
+    p.run(4);
+    p.shared.pending_seek.store(AT as u64, Ordering::Release);
+    p.run(4);
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    let heard = p.listen(12);
+    let (i, pos) = (10 * N, f64::from(heard[10 * N].0) * f64::from(FRAMES));
+    assert!((pos - (2 * (AT + i)) as f64).abs() < 8.0, "素材の {} の代わりに {pos} が鳴った", 2 * (AT + i));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `busy_song` の素材を、値 = 読んでいる位置 (`/ frames`) の音に差し替える。
+fn write_position_wav(dir: &std::path::Path, frames: u32) {
+    let spec = hound::WavSpec { channels: 2, sample_rate: SR, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+    let mut wav = hound::WavWriter::create(dir.join("source.wav"), spec).unwrap();
+    for i in 0..frames * 2 {
+        wav.write_sample((i / 2) as f32 / frames as f32).unwrap();
+    }
+    wav.finalize().unwrap();
+}
+
 /// テンポのカーブがある曲でも、Raw のクリップは素材を元の速さのまま鳴らす: 再生と書き出し、アレンジとセル、曲の頭からと
 /// 途中から。旧実装は位置を「拍 × いまのテンポ」で出し直していて、刻みごとに跳んでいた。
 #[test]
@@ -1174,13 +1214,7 @@ fn テンポが動く曲の_raw_は再生でも書き出しでも元の速さで
     const FRAMES: u32 = SR * 2;
     let dir = bounce_temp_dir("pipeline_raw_tempo");
     let (mut song, _) = busy_song(&dir);
-    // 値 = 読んでいる位置。
-    let spec = hound::WavSpec { channels: 2, sample_rate: SR, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
-    let mut wav = hound::WavWriter::create(dir.join("source.wav"), spec).unwrap();
-    for i in 0..FRAMES * 2 {
-        wav.write_sample((i / 2) as f32 / FRAMES as f32).unwrap();
-    }
-    wav.finalize().unwrap();
+    write_position_wav(&dir, FRAMES);
     let clip = Clip { length_beats: 4.0, ..song.tracks[0].clips[0].clone() };
     song.mod_sources.clear();
     // セルが小節の頭を待たずに鳴る。

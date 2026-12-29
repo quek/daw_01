@@ -27,6 +27,7 @@ use common::model::{
     clamp_semitones, same_beat, FORMANT_SEMITONES_LIMIT, PITCH_SEMITONES_LIMIT,
 };
 
+use crate::buffer_tempo::BufferTempo;
 use crate::pitch_map::PitchMap;
 use crate::stretch_engine::StretchEngine;
 
@@ -818,7 +819,7 @@ pub fn render_audio_events<'p>(
     track_l: &mut [f32],
     track_r: &mut [f32],
     playhead_beats: f64,
-    current_bpm: f32,
+    tempo: impl Into<BufferTempo>,
     sample_rate: u32,
     frames: u32,
     // r.md #130: この行の移調量 (半音、追従しないトラックは 0)。**長さと位置を変えずに**音程だけを動かす —
@@ -829,16 +830,15 @@ pub fn render_audio_events<'p>(
     state: &mut ClipRenderState<'_>,
 ) {
     let pitch: PitchMap<'p> = pitch.into();
-    if frames == 0 || current_bpm <= 0.0 || sample_rate == 0 {
+    let tempo: BufferTempo = tempo.into();
+    if frames == 0 || tempo.head_bpm() <= 0.0 || sample_rate == 0 {
         return;
     }
     // pool 争奪の解決用 (同 buffer 内で 2 発音が同じエンジンを掴まないように)。
     *state.render_seq = state.render_seq.wrapping_add(1);
     let render_seq = *state.render_seq;
     let n = frames as usize;
-    let samples_per_beat = f64::from(sample_rate) * 60.0 / f64::from(current_bpm);
-    let buf_end_beats =
-        playhead_beats + f64::from(frames) / samples_per_beat;
+    let buf_end_beats = playhead_beats + tempo.beats(f64::from(frames), sample_rate);
 
     let Some(events) = renderer.track_events.get(track_idx) else {
         return;
@@ -870,7 +870,7 @@ pub fn render_audio_events<'p>(
 
         // Compute the beat-domain overlap of [event.start_beat, event.end_beat)
         // with the buffer's beat range, then convert to per-buffer sample
-        // offsets using `samples_per_beat` (= current_bpm based)。
+        // offsets using `tempo`。
         //
         // r.md #44: さらに **clip の窓** (`gate_*`) とも交差させる。 event の
         // 時間写像 (`event.start_beat` 起点) は動かさないので、窓の内側だけが
@@ -885,7 +885,7 @@ pub fn render_audio_events<'p>(
         }
         // 範囲の両端も event の起点も同じ規則 (`boundary_frame`) で frame に写す。切り捨てると buffer 末尾まで続く
         // 音の最後の 1 sample が書かれずに残り (buffer 周期のクリック)、起点は誤差の符号で 1 sample 前後する。
-        let frame = |beat: f64| common::timing::boundary_frame(beat - playhead_beats, samples_per_beat);
+        let frame = |beat: f64| tempo.boundary(beat - playhead_beats, sample_rate);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let buf_off_start = frame(render_start_beat).max(0.0) as usize;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -895,46 +895,6 @@ pub fn render_audio_events<'p>(
             continue;
         }
 
-        // Phase 5 follow-up (audio clip tempo follow) / r.md #6: source 進度 =
-        // 手動 stretch_ratio × tempo 追従比 (current_bpm / nominal_bpm)。 この 2 つを
-        // 掛けると clip は拍数固定のまま tempo に追従して伸縮する (= MIDI 流)。
-        // Repitch / Slice は instant bpm を使う (= pitch / slice trigger の追随性優先)。
-        // Stretch は **beat 領域**で写像するのでここは通らない (下記
-        // `src_frames_per_beat` — tempo に依らない量なので LP smoothing 自体が不要に
-        // なった。 r.md #40 で granular を退役させたときに smoothed bpm 経路ごと撤去)。
-        // nominal_bpm は per-event の compile時 song.bpm なので、 base bpm を変えても
-        // 追従する (= 旧実装の Stretch は current/song.bpm 駆動で追従しなかった)。
-        let nominal_bpm = f64::from(event.nominal_bpm);
-        let follow_instant =
-            tempo_follow_ratio(event.stretch_ratio, f64::from(current_bpm), nominal_bpm);
-        // 「出力 sample → source frame」 の **時間軸** 換算 (= SR 比)。 退化値
-        // (0 / 負 / NaN) は 1.0 に倒す defensive (source が止まって drone 化しない)。
-        // ※ この下の mode 別合成 (time_stride / read_stride) は、 波形描画側の
-        // `common::audio_render::event_wave_spans` と同じ写像でなければならない
-        // (= 描いた波形と鳴る音が一致する条件)。 片方だけ変えると
-        // 下の `wave_span_binding_tests` (実レンダリング出力と span 列の突き合わせ)
-        // が落ちる。
-        let time_stride = if event.sr_ratio > 0.0 { event.sr_ratio } else { 1.0 };
-        // source を **読む** 速度 = 時間軸 × ピッチ軸。 slice はこれを slice の
-        // 内部読み出しにだけ使い、 配置には `time_stride` を使うので、 移調しても
-        // 長さが変わらない。
-        let read_stride = if event.pitch_factor > 0.0 {
-            time_stride * event.pitch_factor
-        } else {
-            time_stride
-        };
-        let effective_pitch_ratio = match event.stretch_mode {
-            // Repitch (tape 式) は clip 長 stretch + tempo 追従が再生速度に乗る
-            // (= pitch も一緒に変わる、 vinyl 流)。 Raw は stretch_ratio / tempo を
-            // 無視 (= 時間操作しない定義、 native rate で trim/cut) が、 ピッチ指定は
-            // tape として効く (= Ableton Warp-off + Transpose 相当)。
-            StretchMode::Repitch => read_stride * follow_instant,
-            _ => read_stride,
-        };
-
-        // beat-domain fade を per-buffer の current_bpm で sample 換算する (tempo 変化で
-        // fade duration もスケールする)。 ランプの端は take の頭から数える。
-        let ramps = FadeRamps::new(event, samples_per_beat);
         // **時間写像の起点** (= take の頭) の buffer 内 sample offset (playhead_beats 基準)。
         // source の読み出し・slice の trigger・fade は全部ここからの sample 数 (`event_local`) で
         // 決まるので、分割の片は分割前と同じ位置で同じ音を読む。 通常 |.| <
@@ -974,32 +934,82 @@ pub fn render_audio_events<'p>(
         if first_i >= buf_off_end {
             continue;
         }
-        // 拍を今のテンポで写した、take の頭からの sample 数 (fade と、拍から位置が決まる読み方に使う)。
-        #[allow(clippy::cast_sign_loss)]
-        let beat_el_start = (first_i as i64 - event_start_offset_in_buf) as u64;
+        // 鳴らす区間の平均のテンポ。
+        let samples_per_beat = tempo.samples_per_beat(first_i, buf_off_end, sample_rate);
+        let current_bpm = tempo.bpm(first_i, buf_off_end, sample_rate);
         // この buffer の先頭出力サンプルに対応する take-local beat。 playhead_beats は engine が
         // 積分した真の拍位置なので、buffer を跨いでも tempo が変わっても連続。
-        let first_beat = playhead_beats + first_i as f64 / samples_per_beat - event.origin_beat;
+        let first_beat = playhead_beats + tempo.beats(first_i as f64, sample_rate) - event.origin_beat;
+        // 拍を区間のテンポで写した、take の頭からの sample 数 (fade と、拍から位置が決まる読み方に使う)。
+        let beat_el_start = tempo.elapsed(first_beat, (first_i as i64).saturating_sub(event_start_offset_in_buf), samples_per_beat);
+
+        // Phase 5 follow-up (audio clip tempo follow) / r.md #6: source 進度 =
+        // 手動 stretch_ratio × tempo 追従比 (current_bpm / nominal_bpm)。 この 2 つを
+        // 掛けると clip は拍数固定のまま tempo に追従して伸縮する (= MIDI 流)。
+        // Repitch / Slice は instant bpm を使う (= pitch / slice trigger の追随性優先)。
+        // Stretch は **beat 領域**で写像するのでここは通らない (下記
+        // `src_frames_per_beat` — tempo に依らない量なので LP smoothing 自体が不要に
+        // なった。 r.md #40 で granular を退役させたときに smoothed bpm 経路ごと撤去)。
+        // nominal_bpm は per-event の compile時 song.bpm なので、 base bpm を変えても
+        // 追従する (= 旧実装の Stretch は current/song.bpm 駆動で追従しなかった)。
+        let nominal_bpm = f64::from(event.nominal_bpm);
+        let follow_instant =
+            tempo_follow_ratio(event.stretch_ratio, current_bpm, nominal_bpm);
+        // 「出力 sample → source frame」 の **時間軸** 換算 (= SR 比)。 退化値
+        // (0 / 負 / NaN) は 1.0 に倒す defensive (source が止まって drone 化しない)。
+        // ※ この下の mode 別合成 (time_stride / read_stride) は、 波形描画側の
+        // `common::audio_render::event_wave_spans` と同じ写像でなければならない
+        // (= 描いた波形と鳴る音が一致する条件)。 片方だけ変えると
+        // 下の `wave_span_binding_tests` (実レンダリング出力と span 列の突き合わせ)
+        // が落ちる。
+        let time_stride = if event.sr_ratio > 0.0 { event.sr_ratio } else { 1.0 };
+        // source を **読む** 速度 = 時間軸 × ピッチ軸。 slice はこれを slice の
+        // 内部読み出しにだけ使い、 配置には `time_stride` を使うので、 移調しても
+        // 長さが変わらない。
+        let read_stride = if event.pitch_factor > 0.0 {
+            time_stride * event.pitch_factor
+        } else {
+            time_stride
+        };
+        let effective_pitch_ratio = match event.stretch_mode {
+            // Repitch (tape 式) は clip 長 stretch + tempo 追従が再生速度に乗る
+            // (= pitch も一緒に変わる、 vinyl 流)。 Raw は stretch_ratio / tempo を
+            // 無視 (= 時間操作しない定義、 native rate で trim/cut) が、 ピッチ指定は
+            // tape として効く (= Ableton Warp-off + Transpose 相当)。
+            StretchMode::Repitch => read_stride * follow_instant,
+            _ => read_stride,
+        };
+
+        // beat-domain fade を区間の平均のテンポで sample 換算する (tempo 変化で
+        // fade duration もスケールする)。 ランプの端は take の頭から数える。
+        let ramps = FadeRamps::new(event, samples_per_beat);
         let timeline = event.plays_at_native_rate().then_some(Timeline {
             tempo: &renderer.tempo,
             origin: event.origin_beat + row.song_beat_offset,
             sample_rate,
             samples_per_beat,
-            detached: row.cell_clip_id != 0,
+            cell: row.cell_clip_id != 0,
         });
         let span = TakeSpan {
             key: event.stream_key,
             beat: first_beat,
             beat_el: beat_el_start,
             frames: buf_off_end - first_i,
+            beats: tempo.beats(buf_off_end as f64, sample_rate) - tempo.beats(first_i as f64, sample_rate),
             samples_per_beat,
+            cell: row.cell_clip_id != 0,
             timeline,
         };
         // take の頭から鳴らした sample 数 (テンポが一定なら `beat_el_start` と同じ)。
         let (cursor, el_start) = place_take(state.repitch_accum, &span, render_seq);
         let beat_el = |el: u64| (el + beat_el_start).saturating_sub(el_start);
-        // tape の読み始めの位置: 元の速さで鳴るなら鳴らした数、伸び縮みするなら拍から。
+        // tape の読み始めを数える sample 数: 元の速さで鳴るなら鳴らした数、伸び縮みするなら拍から。
         let anchor_el = |el: u64| if timeline.is_some() { el } else { beat_el(el) };
+        // 伸び縮みする tape の速さは刻みごとに変わる。分割の片と分割前とで、同じ sample を同じ速さで進める。
+        let follow_at = |el: u64| {
+            let bpm = tempo.bpm_at(first_i as f64 + el.saturating_sub(el_start) as f64);
+            tempo_follow_ratio(event.stretch_ratio, bpm, nominal_bpm)
+        };
         let count = (buf_off_end - first_i).min(state.event_l.len()).min(state.event_r.len());
 
         // r.md #40: この event に割り当てられたスペクトルエンジン。
@@ -1033,6 +1043,11 @@ pub fn render_audio_events<'p>(
         } else {
             effective_pitch_ratio
         };
+        let tape_step = |el: u64| match event.stretch_mode {
+            StretchMode::Stretch => time_stride * follow_at(el),
+            StretchMode::Repitch => read_stride * follow_at(el),
+            _ => tape_ratio,
+        };
         // take の頭から `el` sample 目の素の出力。stretch_mode ごとに source sample 取得経路を分岐する。
         // - Raw / Repitch: 直接 source を読む (linear interp、 Repitch は比に tempo_ratio 込み)
         // - Slice: transient slicing。 onset (event.onsets) を slice trigger に tempo 追従再生
@@ -1060,8 +1075,8 @@ pub fn render_audio_events<'p>(
             }
             tape_sample_at(
                 el,
-                anchor_el(el),
-                tape_ratio,
+                anchor_el(el) as f64 * tape_ratio,
+                tape_step(el),
                 l_plane,
                 r_plane,
                 start,
@@ -1254,9 +1269,9 @@ fn stretch_u_of(
 }
 
 /// tape 系 (Raw / Repitch、および engine 不在で degrade した Stretch) の
-/// 1 サンプル読み出し。 `ratio` は「出力 1 sample あたり進む source frame 数」。
+/// 1 サンプル読み出し。 `step` は「この 1 sample で進む source frame 数」。
 ///
-/// 位置は [`TapeCursor::tape_pos`] (続きなら積分、続きでなければ `anchor_el` から)。`state` が無ければ毎回 `anchor_el` から。
+/// 位置は [`TapeCursor::tape_pos`] (続きなら積分、続きでなければ `anchor`)。`state` が無ければ毎回 `anchor`。
 ///
 /// 範囲外 (負 / source 窓外 / buffer 外) は `(0.0, 0.0)`。
 /// RT 安全: 確保なし・panic なし。
@@ -1264,8 +1279,8 @@ fn stretch_u_of(
 #[allow(clippy::too_many_arguments)]
 fn tape_sample_at(
     el: u64,
-    anchor_el: u64,
-    ratio: f64,
+    anchor: f64,
+    step: f64,
     l_plane: &[f32],
     r_plane: &[f32],
     source_start: u64,
@@ -1276,8 +1291,8 @@ fn tape_sample_at(
     state: Option<&mut TapeCursor>,
 ) -> (f32, f32) {
     let source_pos = match state {
-        Some(state) => state.tape_pos(el, anchor_el, ratio),
-        None => anchor_el as f64 * ratio,
+        Some(state) => state.tape_pos(el, anchor, step),
+        None => anchor,
     };
     let source_pos = if reversed {
         source_len as f64 - 1.0 - source_pos
@@ -2682,18 +2697,18 @@ mod render_tests {
     fn repitch_integrates_position_continuously_across_tempo_change() {
         let mut state = TapeCursor::IDLE;
         for el in 0..4u64 {
-            let p = state.tape_pos(el, el, 1.0);
+            let p = state.tape_pos(el, el as f64, 1.0);
             assert!((p - el as f64).abs() < 1e-9, "ratio 1.0 で 位置 == event_local");
         }
         // event_local 4 で ratio が 2.0 に変化 (tempo automation)。 連続なので 3.0 + 2.0 = 5.0。
         // 旧実装の `event_local × ratio` なら 4×2 = 8.0 に跳ぶ (= click)。
-        let p4 = state.tape_pos(4, 4, 2.0);
+        let p4 = state.tape_pos(4, 8.0, 2.0);
         assert!((p4 - 5.0).abs() < 1e-9, "連続積分 3.0+2.0=5.0 で跳ばない、 got {p4}");
-        let p5 = state.tape_pos(5, 5, 2.0);
+        let p5 = state.tape_pos(5, 10.0, 2.0);
         assert!((p5 - 7.0).abs() < 1e-9, "5.0+2.0=7.0");
 
         // seek (event_local 不連続) → 現 ratio で再 anchor (event_local × ratio)。
-        let p_seek = state.tape_pos(100, 100, 2.0);
+        let p_seek = state.tape_pos(100, 200.0, 2.0);
         assert!((p_seek - 200.0).abs() < 1e-9, "seek は現 ratio で再 anchor 100×2=200");
     }
 
@@ -2701,7 +2716,7 @@ mod render_tests {
     fn repitch_constant_ratio_matches_legacy_formula() {
         let mut state = TapeCursor::IDLE;
         for el in 0..10u64 {
-            let p = state.tape_pos(el, el, 1.5);
+            let p = state.tape_pos(el, el as f64 * 1.5, 1.5);
             assert!(
                 (p - el as f64 * 1.5).abs() < 1e-9,
                 "constant ratio は el×1.5、 got {p} at el={el}"
@@ -2878,7 +2893,10 @@ mod wave_span_binding_tests {
         }];
         let mut sources = HashMap::new();
         sources.insert(1u32, Arc::new(buffer));
-        let renderer = AudioClipRenderer::new(schedule, sources);
+        let mut renderer = AudioClipRenderer::new(schedule, sources);
+        if let Some(song) = tempo_song {
+            renderer.tempo = common::tempo_map::TempoMap::from_song(song);
+        }
         let n_engines = renderer.engines_per_track.first().copied().unwrap_or(0);
         let mut engines: Vec<StretchEngine> = (0..n_engines)
             .map(|_| StretchEngine::new(ENGINE_SR).expect("stretch engine"))
@@ -2896,7 +2914,8 @@ mod wave_span_binding_tests {
                 Some(curve) => curve.at(playhead_beats),
                 None => BPM,
             };
-            let frames = 512usize;
+            // テンポが動く曲は、engine がテンポを変える刻みごとに鳴らす。
+            let frames = if tempo_curve.is_some() { common::mod_graph::MOD_TICK_FRAMES as usize } else { 512 };
             let mut l = vec![0.0f32; frames];
             let mut rr = vec![0.0f32; frames];
             r.marks.push((playhead_beats, r.out.len()));
@@ -3456,6 +3475,8 @@ mod wave_span_binding_tests {
 
 #[cfg(test)]
 mod split_fidelity_tests;
+#[cfg(test)]
+mod tempo_position_tests;
 
 /// `AudioSourceId` は **Song スコープの名前** (project ごとに 1 から再採番) な
 /// ので、decode 済みバッファの再利用を id 一致だけで判断してはいけない。

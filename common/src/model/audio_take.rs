@@ -107,16 +107,16 @@ impl AudioEvent {
     }
 
     /// take を **見えている窓だけに詰め直す** (take の頭 / 尻を 0 にし、時間写像の起点を窓の頭へ移す)。
-    /// `native_fpb` は source を native rate で読む 1 拍あたりの frame (Raw / slice 本体の読み速度、
-    /// `source_sr * 60 / bpm`)。
+    /// `native(a, b)` は、take の頭からの拍 `a` から `b` までに、元の速さで進む frame (Raw / slice 本体の読み。テンポカーブのある曲では
+    /// 拍に比例しない)。
     ///
     /// 分割の片は take (分割する前の event) の写像をそのまま使うので、写像の起点は片の外 (take の頭) に
     /// ある。 そのまま **移調 / 逆再生 / 伸縮 mode** を変えると、効き始めが take の頭になり、片の見えている
     /// 頭の音が別の場所へ跳ぶ (逆再生なら前の片の音を逆に読む)。 これらを変える直前にこれを呼ぶと、
     /// 片自身の頭を起点に効く (分割していない event に掛けたのと同じ)。 見えている窓の source 区間は
     /// 今の写像で求める (その mode が窓の頭と尻で読んでいる位置) ので、詰め直した直後の音は変わらない
-    /// (テンポ曲線や stretch した slice の途中などの近似を除く — 直後に写像そのものを変える前提の操作)。
-    pub fn rebase_take(&mut self, native_fpb: f64) {
+    /// (stretch した slice の途中などの近似を除く — 直後に写像そのものを変える前提の操作)。
+    pub fn rebase_take(&mut self, native: &dyn Fn(f64, f64) -> f64) {
         if self.take_head_beats == 0.0 && self.take_tail_beats == 0.0 {
             return;
         }
@@ -124,8 +124,8 @@ impl AudioEvent {
         let window = self.source_window_frames();
         #[allow(clippy::cast_precision_loss)]
         let win = window as f64;
-        let p0 = self.read_pos_at(head, native_fpb).clamp(0.0, win);
-        let p1 = self.read_pos_at(head + self.event_length_beats, native_fpb).clamp(p0, win);
+        let p0 = self.read_pos_at(head, native).clamp(0.0, win);
+        let p1 = self.read_pos_at(head + self.event_length_beats, native).clamp(p0, win);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (shift, end) = (p0.round() as u64, (p1.round() as u64).min(window));
         let new_window = end.saturating_sub(shift).max(1).min(window.saturating_sub(shift).max(1));
@@ -152,12 +152,12 @@ impl AudioEvent {
     }
 
     /// take-local 拍 `beat` でこの event が読んでいる source 位置 (読み位置 = source 窓の頭から、
-    /// 逆再生は読む向きの座標)。 一定テンポ (nominal) での写像 — `rebase_take` の窓の端を決めるため。
-    fn read_pos_at(&self, beat: f64, native_fpb: f64) -> f64 {
-        let rate = self.take_frames_per_beat(native_fpb);
+    /// 逆再生は読む向きの座標)。 `rebase_take` の窓の端を決めるため。
+    fn read_pos_at(&self, beat: f64, native: &dyn Fn(f64, f64) -> f64) -> f64 {
+        let rate = self.take_frames_per_beat(native(0.0, 1.0));
         let pitch = crate::audio_render::pitch_factor(self.pitch_semitones);
         match self.stretch_mode {
-            StretchMode::Raw => beat * native_fpb * pitch,
+            StretchMode::Raw => native(0.0, beat) * pitch,
             StretchMode::Repitch => beat * rate * pitch,
             StretchMode::Stretch => {
                 let mut markers = self.beat_markers.clone();
@@ -175,10 +175,10 @@ impl AudioEvent {
                 match onsets.iter().rposition(|&o| trigger(o) <= beat) {
                     #[allow(clippy::cast_precision_loss)]
                     Some(k) => {
-                        let read = onsets[k] as f64 + (beat - trigger(onsets[k])) * native_fpb * pitch;
+                        let read = onsets[k] as f64 + native(trigger(onsets[k]), beat) * pitch;
                         onsets.get(k + 1).map_or(read, |&next| read.min(next as f64))
                     }
-                    None if onsets.is_empty() => beat * native_fpb * pitch,
+                    None if onsets.is_empty() => native(0.0, beat) * pitch,
                     None => beat * rate,
                 }
             }

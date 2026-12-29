@@ -309,6 +309,61 @@ fn オーディオエディタの片の_trim_は窓を動かし_移調は片の�
     assert_eq!(events(&app)[2], last, "選んでいない片は変わらない");
 }
 
+/// テンポが動く曲でも、元の速さで鳴るクリップの後ろの片を移調・逆再生・伸縮に変えたとき、片の頭が指す素材は動かない。
+#[test]
+fn テンポが動く曲の後ろの片は_写像を変えても頭が跳ばない() {
+    use common::model::{AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint, AutomationTarget};
+    let mut app = audio_app();
+    app.edit_song(|song| {
+        for content in song.clip_contents.values_mut() {
+            for e in content.audio_events_mut().into_iter().flatten() {
+                e.stretch_mode = StretchMode::Raw;
+            }
+        }
+        let point = |id, time_beat, value| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Hold };
+        let points = vec![point(1, 0.0, 240.0), point(2, 1.3, 120.0)];
+        let content_id = song.alloc_content(ClipContent::Automation(AutomationContent { points, next_point_id: 3 }), String::new());
+        let mut lane = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) };
+        lane.clips.push(AutomationClip {
+            id: 1,
+            name: String::new(),
+            start_beat: 0.0,
+            length_beats: 8.0,
+            content_id,
+            content_offset_beats: 0.0,
+            color: None,
+        });
+        song.song_lanes.push(lane);
+    });
+    app.cur.view.arrange_snap_choice = GRID_2_BEATS;
+    app.cur.view.arrange_snap_enabled = true;
+    app.cur.peph.arrangement_hover_clip = Some(CLIP);
+    app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Clips, at: SplitAt::Grid }));
+    let target = sorted_clip_keys(&app)[1];
+    let head = |app: &AppData, at: f64| {
+        let song = app.cur.song_doc.song();
+        let piece = audio_events(app, target)[1].clone();
+        let sr = song.media.audio_sources[&piece.source_id].sample_rate;
+        let mut spans = Vec::new();
+        event_wave_spans(&piece, sr, &TempoMap::from_song(song), 2.0, &mut spans);
+        (source_frame_at_beat(&spans, at).expect("鳴っている"), piece.source_start_frames as f64 + (1.3 / 4.0 + 0.7 / 2.0) * f64::from(sr))
+    };
+    // 拍 2 までに流れるのは 1.3 / 4 + 0.7 / 2 秒。
+    let (want, by_time) = head(&app, 0.0);
+    assert!((want - by_time).abs() < 32.0, "前提: {want} / {by_time}");
+    let (tail, _) = head(&app, 1.999);
+    for (what, edit, at) in [
+        ("移調", AppEvent::SetClipPitchSemitones { target, semitones: 5.0 }, want),
+        ("逆再生", AppEvent::SetClipReversed { target, reversed: true }, tail),
+        ("伸縮", AppEvent::BroadcastDiscreteClipEdit { targets: vec![target], edit: daw_gui::event::DiscreteClipEdit::StretchMode(StretchMode::Repitch) }, want),
+    ] {
+        app.handle_event(edit);
+        let (got, _) = head(&app, 0.0);
+        assert!((got - at).abs() < 100.0, "{what}: 片の頭が {at} から {got} へ動いた");
+        app.handle_event(AppEvent::Undo);
+    }
+}
+
 /// 字幕の「ここから読む」: 続きの片を普通の読み上げに戻すと、その片の窓の頭から読み、後ろの片は続きのまま。
 /// 1 回の undo で戻り、同じトグルで続きの片に戻せる (ノートの歌詞を「ー」に書き換えられるのと同じ対称性)。
 #[test]

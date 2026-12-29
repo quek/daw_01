@@ -804,8 +804,7 @@ impl ProjectRt {
         self.pipe.slots[i].launcher.rows.copy_from(self.launcher.rows());
         self.run_mod_ticks(song, seq, n as u32, bpm, sample_rate);
         self.mod_tick.snapshot_into(&mut self.pipe.slots[i].mods);
-        #[allow(clippy::cast_possible_truncation)]
-        let mean_bpm = self.mod_tick.mean_bpm(self.pipe.slots[i].playhead, n as u32, sample_rate).map_or(bpm, |b| b as f32);
+        let tempo = self.mod_tick.buffer_tempo(bpm, self.pipe.slots[i].playhead, n as u32, sample_rate);
         self.silence_idle_rows(i);
         self.hold_live_tracks(song, i, ctx.scope.is_some());
         if self.pipe.pool().is_none() {
@@ -839,7 +838,7 @@ impl ProjectRt {
                 any_solo: false,
                 recording_lanes: &*Arc::as_ptr(&self.recording_lanes),
                 current_bpm: bpm,
-                mean_bpm,
+                tempo,
                 playhead_beats: s.beat,
                 loop_region: self.loop_region,
                 mod_plane: s.mods.plane(&*Arc::as_ptr(&self.mod_tick.plan)),
@@ -980,8 +979,8 @@ impl ProjectRt {
             } else {
                 None
             };
-            // テンポが動く曲は**鳴っている拍**で判定する。sample の端はテンポ表で換算した値で、表は変調を含まず
-            // 1/16 拍より細かい段差も丸めるので、指定した拍から外れる。
+            // テンポが動く曲は**鳴っている拍**で判定する。sample の端はテンポ表で換算した値で、表は変調を含まず、
+            // 段差も刻みの途中で変わるとみなすので、指定した拍から外れる。
             let end = self.mod_tick.mark_at(new_ph, sample_rate).map(|m| m.beat);
             let rendered_beat = end.filter(|_| self.tempo_map.varies());
             let (loop_end, song_end) = match rendered_beat {

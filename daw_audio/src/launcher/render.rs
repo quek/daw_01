@@ -16,6 +16,7 @@ use common::model::{ClipContent, ContentId, Song};
 use common::song_index::{LaneView, SongIndex};
 
 use super::{RowPhase, RowTimeSource, for_each_segment};
+use crate::buffer_tempo::BufferTempo;
 use crate::audio_clip_renderer::{AudioClipRenderer, ClipRenderState, RowSource, render_audio_events};
 use crate::note_ledger::NoteLedger;
 use crate::pitch_map::PitchMap;
@@ -122,7 +123,7 @@ pub fn render_row_audio<'p>(
     track_l: &mut [f32],
     track_r: &mut [f32],
     playhead_beats: f64,
-    current_bpm: f32,
+    tempo: impl Into<BufferTempo>,
     sample_rate: u32,
     frames: u32,
     // r.md #130 / #157: この行の鳴らす音の写像 (追従 → 移調)。
@@ -130,7 +131,9 @@ pub fn render_row_audio<'p>(
     state: &mut ClipRenderState<'_>,
 ) {
     let pitch: PitchMap<'p> = pitch.into();
-    let bpf = beats_per_frame(current_bpm, sample_rate);
+    let tempo: BufferTempo = tempo.into();
+    // 切れ目は、セルを撃つ frame とノートに揃えて、頭のテンポで決める。区間の中は、流れるとおりのテンポで進む。
+    let bpf = beats_per_frame(tempo.head_bpm(), sample_rate);
     let n = frames as usize;
     for_each_segment(src, playhead_beats, bpf, frames, |seg| {
         let (a, b) = (seg.start_frame as usize, (seg.end_frame as usize).min(n));
@@ -151,8 +154,9 @@ pub fn render_row_audio<'p>(
             RowSource { cell_clip_id: seg.cell_clip_id, song_beat_offset },
             &mut track_l[a..b],
             &mut track_r[a..b],
-            seg.beat,
-            current_bpm,
+            // アレンジの拍は、曲の拍そのもの。
+            if seg.cell_clip_id == 0 { playhead_beats + tempo.beats(f64::from(seg.start_frame), sample_rate) } else { seg.beat },
+            tempo.starting_at(seg.start_frame),
             sample_rate,
             seg_frames,
             seg_pitch,
