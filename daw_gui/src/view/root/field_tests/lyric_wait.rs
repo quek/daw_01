@@ -541,3 +541,99 @@ fn 待っている間に別のクリップを開く() {
     let Some(ClipContent::Midi(c)) = s.app.cur.song_doc.song().content_by_key(cell) else { panic!("midi") };
     assert_eq!(c.lyric_text, "xせる");
 }
+
+/// [`CLIP`] を 2 つの片に割って、後ろの片を返す。
+fn split_in_two(s: &mut Screen) -> ClipKey {
+    let rest = ClipKey { clip_id: 12, ..CLIP };
+    s.app.edit_song(|song| {
+        let clips = &mut song.tracks[0].clips;
+        clips[0].length_beats = 2.0;
+        let second = Clip { id: rest.clip_id, start_beat: 2.0, length_beats: 2.0, content_offset_beats: 2.0, ..clips[0].clone() };
+        clips.push(second);
+    });
+    s.settle();
+    rest
+}
+
+fn text_of(s: &Screen, clip: ClipKey) -> String {
+    let Some(ClipContent::Midi(c)) = s.app.cur.song_doc.song().content_by_key(clip) else { panic!("midi") };
+    c.lyric_text.clone()
+}
+
+/// 何行も待っている間に元のクリップが焼かれて、同じ中身の別の片へ書くときも、どの行も自分の行に入る。
+#[test]
+fn 待っている行は_別の片へ書くときも_自分の行に入る() {
+    let dir = tempfile::tempdir().unwrap();
+    // 打つ順と、最後の行を帯の欄に戻しておくか。
+    for (order, back) in [(["あさ", "よる", "ひる"], false), (["あさ", "よる", "ひる"], true), (["よる", "ひる", "あさ"], true)] {
+        let mut s = screen(dir.path(), "あさ\nひる\nよる", EditorTab::Lyrics);
+        let rest = split_in_two(&mut s);
+        s.bake(&[CLIP], BounceMode::InPlace);
+        s.app.show_editor_tab(EditorTab::Lyrics);
+        s.settle();
+        for line in order {
+            s.click_row(line);
+            s.key(PhysicalKey::Home);
+            s.key(PhysicalKey::Char('X'));
+        }
+        s.click_away();
+        if back {
+            let serial = s.app.cur.peph.lyric_waiting.last().expect("待っている").serial;
+            s.app.show_editor_tab(EditorTab::Clip);
+            s.app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::Returned { clip: CLIP, serial }));
+        }
+        s.baked();
+        assert_eq!((text_of(&s, rest).as_str(), s.waiting()), ("xあさ\nxひる\nxよる", false), "{order:?} {back} {}", s.status());
+    }
+}
+
+/// 帯の空の行で空白だけを打っても、次に押した行の欄が開く。
+#[test]
+fn 空の行に空白を打ってから押した行が開く() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = screen(dir.path(), "あ\n\nい\nう\nえ", EditorTab::Clip);
+    s.app.open_lyric_edit(CLIP, common::lyric_lines::LinePlace::Line(4), 0);
+    s.settle();
+    s.compose(ImeEvent::Commit(" ".into()));
+    s.click_strip("え");
+    let edit = s.app.cur.peph.lyric_strip.edit.as_ref().expect("欄");
+    let line = common::lyric_lines::line_text(&s.lyric_text(), edit.place).to_string();
+    assert_eq!((s.lyric_text().as_str(), line.as_str()), ("あ\n\nい\nう\nえ", "え"));
+}
+
+/// 同じ中身のクリップが別のトラックにもあるとき、ロックで待っている字は、そちらで別の行を直しても見えたままで、そちらの帯で続きを打てる。
+#[test]
+fn 待っている字はリンクしたクリップからも見えて続きを打てる() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = screen(dir.path(), "あさ\nひる", EditorTab::Lyrics);
+    let other = with_second_track(&mut s);
+    s.app.edit_song(|song| {
+        let content_id = song.clip_by_key(CLIP).unwrap().content_id;
+        song.clip_by_key_mut(other).unwrap().content_id = content_id;
+        let mut voice = song.tracks[0].devices[0].clone();
+        let common::model::Device::Plugin(p) = &mut voice else { panic!("VOICEVOX") };
+        p.id = song.alloc_device_id();
+        song.tracks[1].devices.push(voice);
+    });
+    s.settle();
+    s.click_row("あさ");
+    s.key(PhysicalKey::Home);
+    s.key(PhysicalKey::Char('X'));
+    s.app.cur.view.locked_pr_tracks.insert(CLIP.track_id);
+    s.click_away();
+    assert!(s.waiting(), "{}", s.status());
+
+    s.app.open_lyric_edit(other, common::lyric_lines::LinePlace::Line("あさ\n".len()), 0);
+    s.app.show_editor_tab(EditorTab::Clip);
+    s.settle();
+    s.key(PhysicalKey::Char('Y'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!((text_of(&s, other).as_str(), s.waiting()), ("あさ\nyひる", true), "{}", s.status());
+    s.app.handle_event(AppEvent::SetPianoRollTargetClip(other));
+    s.settle();
+    s.click_text("xあさ");
+    s.key(PhysicalKey::End);
+    s.key(PhysicalKey::Char('Z'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!((text_of(&s, other).as_str(), s.waiting()), ("xあさz\nyひる", false), "{}", s.status());
+}

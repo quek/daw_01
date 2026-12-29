@@ -23,8 +23,6 @@ pub struct LyricStrip {
     pub edit: Option<LyricEdit>,
     /// 欄を開いた回数 ([`LyricEdit::serial`] の元)。
     opened: u64,
-    /// `last_pianoroll_grid_size` を測ったとき、帯を出すクリップを開いていたか。
-    pub measured_with_vocal: bool,
 }
 
 /// 開いている入力欄。または、欄を抜けて曲に書けるのを待っている字。
@@ -221,9 +219,12 @@ impl AppData {
         self.cur.pipc.bounce_batch.as_ref().zip(content).is_some_and(|(batch, id)| batch.has_baked(id))
     }
 
-    /// 取り消し・やり直しで本文が変わった後、開いている欄を同じ行に付いて行かせる。
+    /// 本文が変わった後 (取り消し・やり直し・ほかの行を書いた)、開いている欄と待っている字を、同じ行に付いて行かせる。
     pub(super) fn follow_lyric_edit(&mut self) {
-        let homes: Vec<Option<ClipKey>> = self.cur.peph.lyric_waiting.iter().map(|e| self.lyric_home(e)).collect();
+        let home_of = |edits: &[LyricEdit]| -> Vec<Option<ClipKey>> { edits.iter().map(|e| self.lyric_home(e)).collect() };
+        let peph = &self.cur.peph;
+        let (homes, sheet_homes) = (home_of(&peph.lyric_waiting), home_of(&peph.lyric_sheet));
+        let strip_home = peph.lyric_strip.edit.as_ref().and_then(|e| self.lyric_home(e));
         let song = self.cur.song_doc.song();
         // 待っている字の行が変わっていたら、書くときに分かるように、動かさない。
         for (edit, home) in self.cur.peph.lyric_waiting.iter_mut().zip(homes) {
@@ -231,15 +232,15 @@ impl AppData {
                 edit.follow(&c.lyric_text);
             }
         }
-        for edit in &mut self.cur.peph.lyric_sheet {
-            let Some(c) = midi(song, edit.clip).filter(|c| c.lyric_text != edit.body) else { continue };
+        for (edit, home) in self.cur.peph.lyric_sheet.iter_mut().zip(sheet_homes) {
+            let Some(c) = home.and_then(|home| midi(song, home)).filter(|c| c.lyric_text != edit.body) else { continue };
             if !edit.follow(&c.lyric_text) {
                 (edit.place, _) = lyric_lines::follow(&edit.body, &c.lyric_text, edit.place, 0);
                 edit.body.clone_from(&c.lyric_text);
             }
         }
         let Some(mut edit) = self.cur.peph.lyric_strip.edit.take() else { return };
-        if let Some(c) = midi(self.cur.song_doc.song(), edit.clip).filter(|c| c.lyric_text != edit.body) {
+        if let Some(c) = strip_home.and_then(|home| midi(self.cur.song_doc.song(), home)).filter(|c| c.lyric_text != edit.body) {
             let new = c.lyric_text.as_str();
             let (place, caret) = lyric_lines::follow(&edit.body, new, edit.place, edit.caret);
             // 行の中身が替わったら、カーソルを置き直す。
@@ -340,11 +341,11 @@ impl AppData {
         }
     }
 
-    /// 待っている字 `serial` を帯で押した。続きを打てる欄にする。
-    pub(super) fn return_to_lyric_edit(&mut self, serial: u64) {
+    /// 待っている字 `serial` を、クリップ `clip` の帯で押した。続きを打てる欄にする (同じ中身の別のクリップで打った字でも)。
+    pub(super) fn return_to_lyric_edit(&mut self, clip: ClipKey, serial: u64) {
         let waiting = &mut self.cur.peph.lyric_waiting;
         let Some(i) = waiting.iter().position(|e| e.serial == serial) else { return };
-        let edit = waiting.remove(i);
+        let edit = LyricEdit { clip, ..waiting.remove(i) };
         if let Some(open) = self.cur.peph.lyric_strip.edit.replace(edit) {
             self.let_go_of_lyric(open);
         }
@@ -410,6 +411,11 @@ impl AppData {
         edit.clip = home.unwrap_or(edit.clip);
         let Some(c) = midi(self.cur.song_doc.song(), edit.clip) else { return };
         let text = &c.lyric_text;
+        // 欄を開いた後で、書き先の本文が変わっている。
+        if *text != edit.body && !edit.follow(text) {
+            self.say_line_is_gone(finish.into_typed());
+            return;
+        }
         match finish {
             LyricFinish::Cancel => {}
             LyricFinish::Write(typed) => {
@@ -559,9 +565,8 @@ impl AppData {
             match self.write_typed(&mut edits, i, which) {
                 Wrote::Done => edits[i].typed = None,
                 Wrote::Gone if i < waiting => {
-                    if let Some(typed) = edits[i].typed.take().filter(|t| !t.trim().is_empty()) {
-                        self.ui_ephemeral.status_message = format!("打った歌詞「{typed}」は、書く行が無くなったので曲に入れていません");
-                    }
+                    let typed = edits[i].typed.take();
+                    self.say_line_is_gone(typed);
                 }
                 Wrote::Gone | Wrote::Refused => {}
             }
@@ -571,6 +576,12 @@ impl AppData {
         peph.lyric_strip.edit = edits.split_off(waiting).pop();
         edits.retain(|e| e.typed.is_some());
         peph.lyric_waiting = edits;
+    }
+
+    fn say_line_is_gone(&mut self, typed: Option<String>) {
+        if let Some(typed) = typed.filter(|t| !t.trim().is_empty()) {
+            self.ui_ephemeral.status_message = format!("打った歌詞「{typed}」は、書く行が無くなったので曲に入れていません");
+        }
     }
 
     /// `edits[i]` で打った文を曲に書き、書いた後の行を指させる。同じ本文のほかの欄も、ずれた分だけ動かす。
@@ -603,7 +614,9 @@ impl AppData {
         // 同じ行を指す欄は動かさない (自分の番で、行の字が変わったと分かる)。
         let line = matches!(place, LinePlace::Line(_)).then_some(place);
         let others = edits.iter_mut().enumerate().filter(|(j, _)| *j != i).map(|(_, e)| e);
-        for other in others.filter(|e| e.body == old && Some(e.place) != line && content_of(song, e.clip) == content) {
+        // 書き先で比べる: 欄を開いたクリップは、もう焼かれて歌詞を持たないことがある。
+        let here = |e: &LyricEdit| self.lyric_home(e).and_then(|home| content_of(song, home)) == content;
+        for other in others.filter(|e| e.body == old && Some(e.place) != line && here(e)) {
             let delta = text.len().cast_signed() - old.len().cast_signed();
             // 1 つしか無い行が消えたら、その下も本文の頭になる。
             let emptied = text.is_empty() && place == LinePlace::Line(0);
