@@ -976,7 +976,7 @@ impl ProjectRt {
                     let tail = end.filter(|_| self.tempo_map.varies());
                     let tail = tail.unwrap_or_else(|| self.tempo_map.samples_to_beat(new_ph, sample_rate));
                     new_ph = start;
-                    self.wrap_to(song, start, head_beat, tail, sample_rate);
+                    self.wrap_to(song, start, tail, bpm, sample_rate);
                 } else {
                     self.playing = false;
                     self.pipe.ended = true;

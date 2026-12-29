@@ -15,6 +15,7 @@ use common::model::{
 use common::protocol::AudioCommand;
 use common::worker_bridge::WorkerBridgeHandle;
 
+mod loop_edges;
 mod loop_turns;
 
 const SR: u32 = 48_000;

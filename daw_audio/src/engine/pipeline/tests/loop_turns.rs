@@ -14,7 +14,7 @@ fn looping(tag: &str, dir: &std::path::Path, runners: Option<u32>, edit: impl Fn
 }
 
 /// `from` 拍から `to` 拍までをループして、頭から鳴らす。
-fn set_loop(p: &mut Player, from: f64, to: f64) {
+pub(super) fn set_loop(p: &mut Player, from: f64, to: f64) {
     p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: from, end_beat: to };
     p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
 }
