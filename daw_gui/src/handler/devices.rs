@@ -677,6 +677,7 @@ impl AppData {
                 self.open_device_window(device_id);
             }
             let route = self.editor_route(device_id, in_main);
+            self.cur.pipc.plugin_state_baseline.note_window_opened(device_id);
             self.cur.pipc.open_plugin_guis.insert(device_id, OpenEditor { title: title.clone(), route, in_main });
             self.send_plugin(PluginCommand::OpenSlotGuiEmbedded {
                 device: self.dev(device_id),
@@ -1141,6 +1142,7 @@ impl AppData {
         // も別途適用する。
         // r.md #160: どの種類の応答でも、エディタ窓へ入力が届いた device を控える (閉じるときに比べる対象)。
         self.cur.pipc.plugin_state_baseline.observe_touches(&states);
+        self.cur.pipc.plugin_state_baseline.note_answered(self.cur.pipc.open_plugin_guis.keys().copied());
         let write_back = PluginStateWriteBack::new(&states, self.cur.pipc.plugin_state_baseline.unrestored());
         self.cur.song_doc.write_back_plugin_state(|song| write_back.apply(song));
         write_back.warn_missing(self.cur.song_doc.song());
@@ -1171,6 +1173,8 @@ impl AppData {
             // 自動保存は、触った変更を取れなかったことだけを、変更ごとに 1 回知らせる。
             .filter(|s| !autosave || self.cur.song_doc.plugin_edits.wants_autosave(s.device_id))
             .collect();
+        // 保存は、自分の知らせと並べて出す。
+        let mut notes = Vec::new();
         if !failed.is_empty() {
             let mut msg = format!("Plugin state 保存失敗 ({} 件): ", failed.len());
             for (i, s) in failed.iter().take(3).enumerate() {
@@ -1186,14 +1190,14 @@ impl AppData {
                 msg.push_str(&format!(" ... +{}", failed.len() - 3));
             }
             tracing::error!(failed_count = failed.len(), %msg, "plugin state save failures");
-            self.ui_ephemeral.status_message = msg;
+            self.ui_ephemeral.status_message.clone_from(&msg);
+            notes.push(msg);
         }
         if autosave {
             // 受け取りの途中の物 (`WindowEdits::Left`) は、次の回に取り直す。
             let broken = states.iter().filter(|s| s.error.is_some()).map(|s| s.device_id).collect();
             self.cur.song_doc.plugin_edits.give_up(plugin_edits, &broken);
         }
-        let failed = !failed.is_empty();
         let Some(req) = self.cur.pipc.pending_state_queue.pop_front() else {
             return;
         };
@@ -1217,12 +1221,11 @@ impl AppData {
                     snapshot.unwrap_or_else(|| Box::new(self.song_to_save()));
                 write_back.apply(&mut snapshot);
                 if let Some(names) = self.late_plugin_names(&states) {
-                    let late = format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください");
-                    let status = &mut self.ui_ephemeral.status_message;
-                    *status = if failed { format!("{status} / {late}") } else { late };
+                    notes.push(format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください"));
                 }
                 let digest = PluginStateDigest::of(&states);
-                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest, old: None };
+                let old = self.lost_settings(&path);
+                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest, old, notes };
                 self.finish_save(snapshot, path, snap_epoch, Some(saved));
             }
             PendingStateRequest::Baseline => self.finish_plugin_state_baseline(&states),

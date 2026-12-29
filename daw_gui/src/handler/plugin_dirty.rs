@@ -32,7 +32,6 @@ use common::protocol::{SlotState, WindowEdits};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
 use crate::handler::last_settings::{NoAnswer, OldSettings};
-#[cfg(doc)]
 use crate::handler::hold_over::QuitHold;
 #[cfg(doc)]
 use crate::state::plugin_edits::PluginEdits;
@@ -74,8 +73,10 @@ pub(crate) struct SavedPluginState {
     /// その `RequestAllStates` を送った時点の [`PluginEdits::last`] (`missed` のほかは、ここまでがファイルに入った)。
     pub through_edits: u64,
     pub digest: PluginStateDigest,
-    /// 答えを受け取れず、最後に受け取った設定で書いた。
+    /// 答えを受け取れず、最後に受け取った設定で書いた。host が落ちる前の変更を失った物も含む。
     pub old: Option<OldSettings>,
+    /// 設定を入れられなかった plugin の知らせ。
+    pub notes: Vec<String>,
 }
 
 /// host が値を書き続ける plugin (param にオートメーションのクリップか変調が掛かっている)。state が再生位置で
@@ -114,6 +115,12 @@ pub struct PluginStateBaseline {
     /// いま出ている state の要求を送った後で、daw_gui が値を書いた device。その値が応答の state に入っている
     /// 保証は無いので、保存の応答では `reached` から降ろさない。
     written_since_request: HashSet<u64>,
+    /// host に載せたことのある device。`known` に無ければ、まだ一度も答えを受け取れていない。
+    loaded: HashSet<u64>,
+    /// 最後に答えを受け取った後で、窓が開いていた device。
+    windows: HashSet<u64>,
+    /// host が落ちたときに、受け取っていない変更があった (かもしれない) device。保存がそれを知らせて降ろす。
+    lost: HashSet<u64>,
     /// 読み込みで設定を戻せず、その後ユーザーの手が届いていない device。plugin の中は既定の値なので、曲の設定に書き戻さない。
     unrestored: HashSet<u64>,
 }
@@ -130,6 +137,16 @@ impl PluginStateBaseline {
         }
     }
 
+    /// `device_id` の窓を開く。
+    pub(crate) fn note_window_opened(&mut self, device_id: u64) {
+        self.windows.insert(device_id);
+    }
+
+    /// 答えを受け取った。`open` = いま開いている窓 (この先の変更は、まだ受け取っていない)。
+    pub(crate) fn note_answered(&mut self, open: impl Iterator<Item = u64>) {
+        self.windows = open.collect();
+    }
+
     /// daw_gui が plugin の値を書いた。
     fn note_written(&mut self, device_id: u64) {
         self.reached.insert(device_id);
@@ -139,6 +156,7 @@ impl PluginStateBaseline {
 
     /// plugin を host に載せた。`restored` = 曲の設定を戻せた。
     pub(crate) fn note_loaded(&mut self, device_id: u64, restored: bool) {
+        self.loaded.insert(device_id);
         if restored {
             self.unrestored.remove(&device_id);
         } else {
@@ -163,16 +181,17 @@ impl PluginStateBaseline {
         self.known.0.extend(saved.0);
     }
 
-    /// 変わったとみなす device: 基準があり、**基準の後でユーザーの手が届いていて** (`reached`)、state の bytes が違うか、
-    /// state を取れなかった (変わったか分からない) もの。
+    /// 変わったとみなす device: **基準の後でユーザーの手が届いていて** (`reached`)、基準と state の bytes が違うか、
+    /// state を取れなかった (変わったか分からない — 基準が無くても、`skip` でも同じ) もの。
     /// bytes だけでは比べない — 触っていなくても取るたびに bytes が変わる plugin が多い (module doc の B)。
     /// `skip` の device は比べない。片方にしか無い device は数えない — device の増減は Song の編集で、
     /// そちらの dirty が見ている。
     fn changed_since_baseline(&self, states: &[SlotState], skip: &HashSet<u64>) -> Vec<u64> {
         let now = PluginStateDigest::of(states);
-        let differs = |id: &u64| self.known.0.get(id).is_some_and(|saved| now.0.get(id) != Some(saved));
-        let compared = |id: &u64| self.reached.contains(id) && !skip.contains(id);
-        let mut ids: Vec<u64> = states.iter().map(|s| s.device_id).filter(|id| compared(id) && differs(id)).collect();
+        let unread = missed_devices(states);
+        let differs = |id: &u64| !skip.contains(id) && self.known.0.get(id).is_some_and(|saved| now.0.get(id) != Some(saved));
+        let changed = |id: &u64| self.reached.contains(id) && (unread.contains(id) || differs(id));
+        let mut ids: Vec<u64> = states.iter().map(|s| s.device_id).filter(changed).collect();
         ids.sort_unstable();
         ids
     }
@@ -237,6 +256,8 @@ impl AppData {
             || self.export_or_analysis_busy()
             || self.ipc.plugin_tx.is_none()
             || self.cur.pipc.pending_state_queue.iter().any(|r| matches!(r, PendingStateRequest::Baseline))
+            // 答えない plugin が、「保存せず閉じる」の答えを待たせないように。
+            || !self.save_guard_idle()
         {
             return;
         }
@@ -250,7 +271,12 @@ impl AppData {
     /// `PendingStateRequest::Baseline` の応答。基準の無い device の分だけ足す — 既に基準のある device を
     /// 上書きすると、その間の報告の無い変更が基準に溶けて見えなくなる。
     pub(crate) fn finish_plugin_state_baseline(&mut self, states: &[SlotState]) {
-        self.cur.pipc.plugin_state_baseline.known.add_missing(PluginStateDigest::of(states));
+        let baseline = &mut self.cur.pipc.plugin_state_baseline;
+        baseline.known.add_missing(PluginStateDigest::of(states));
+        if !baseline.due {
+            // 設定を持たない (答えに居ない) 物には、確かめることが無い。
+            baseline.loaded.retain(|id| states.iter().any(|s| s.device_id == *id));
+        }
     }
 
     /// 保存が plugin から取った state をファイルに書いた。以後はそれが基準。
@@ -338,7 +364,6 @@ impl AppData {
     }
 
     /// state の往復を破棄した (host が応答しない / 居なくなった) ときの、ここが積んだ要求の後始末。
-    /// `dropped` = 破棄した待ち行列。
     ///
     /// - 比較 (`UnreportedCheck`): 確かめられなかったので **変わったものとして扱う** (未保存にする)。終了は
     ///   確認モーダルに戻り、「保存せず終了」で抜けられる。黙って閉じて失うより聞く。
@@ -347,34 +372,71 @@ impl AppData {
     /// - 復元: 置き換わる作業を残せないので復元しない (候補は残る)。
     /// - 保存: 最後に受け取った設定で書く ([`AppData::save_with_last_settings`])。
     /// - autosave: 取り直せなかった state のまま書く (何も残さないより、Song の編集だけでも残す)。
-    pub(crate) fn settle_aborted_plugin_state_requests(&mut self, dropped: &[PendingStateRequest], why: NoAnswer) {
-        for req in dropped {
-            match req {
-                PendingStateRequest::UnreportedCheck => {
-                    if self.ui_ephemeral.status_message == CHECKING_PLUGIN_STATE {
-                        self.ui_ephemeral.status_message.clear();
-                    }
-                    self.count_as_changed();
+    pub(crate) fn settle_aborted_plugin_state_request(&mut self, dropped: PendingStateRequest, why: NoAnswer) {
+        match dropped {
+            PendingStateRequest::UnreportedCheck => {
+                if self.ui_ephemeral.status_message == CHECKING_PLUGIN_STATE {
+                    self.ui_ephemeral.status_message.clear();
                 }
-                PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
-                PendingStateRequest::Autosave => self.autosave_without_settings(),
-                PendingStateRequest::RestoreRecovery(path) => self.report_recovery_failure(
-                    path.clone(),
-                    "復元",
-                    &anyhow::anyhow!("プラグインが応答しないため、今の作業を控えに残せません"),
-                ),
-                PendingStateRequest::Save { path, .. } => self.save_with_last_settings(path.clone(), why),
-                _ => {}
+                self.count_as_changed();
             }
+            PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
+            PendingStateRequest::Autosave => self.autosave_without_settings(),
+            PendingStateRequest::RestoreRecovery(path) => self.report_recovery_failure(
+                path,
+                "復元",
+                &anyhow::anyhow!("プラグインが応答しないため、今の作業を控えに残せません"),
+            ),
+            PendingStateRequest::Save { path, .. } => self.save_with_last_settings(path, why),
+            _ => {}
         }
     }
 
-    /// 確かめられなかった plugin (基準のある物) を、変わったものとして数える。
+    /// 確かめられなかった plugin (host に載ったことのある物) を、変わったものとして数える。
     pub(crate) fn count_as_changed(&mut self) {
-        let known = &self.cur.pipc.plugin_state_baseline.known.0;
-        let compared: Vec<u64> =
-            self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|id| known.contains_key(id)).collect();
-        compared.into_iter().for_each(|id| self.cur.song_doc.plugin_edits.note(id));
+        let baseline = &self.cur.pipc.plugin_state_baseline;
+        let unsure = |id: &u64| baseline.known.0.contains_key(id) || baseline.loaded.contains(id);
+        let ids: Vec<u64> = self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(unsure).collect();
+        ids.into_iter().for_each(|id| self.cur.song_doc.plugin_edits.note(id));
+    }
+
+    /// plugin host が落ちた。受け取っていなかった変更は、もう戻らない: 起こし直した後も未保存のまま残し、次の保存で知らせる。
+    /// 戻り値 = いま出す知らせ。
+    pub(crate) fn note_changes_lost_with_host(&mut self) -> Option<String> {
+        let doc = &self.cur.song_doc;
+        let windows = &self.cur.pipc.plugin_state_baseline.windows;
+        let lost = |id: &u64| doc.plugin_edits.is_stale(*id) || windows.contains(id);
+        let ids: Vec<u64> = doc.song().all_plugins().map(|p| p.id).filter(lost).collect();
+        let discarded = Self::discarded_on_quit(&self.cur);
+        for &id in &ids {
+            self.cur.song_doc.plugin_edits.note(id);
+        }
+        if discarded {
+            // 捨てると答えた曲のことなので、聞き直さない。
+            self.cur.pipc.quit_hold = QuitHold::Discarded { content: self.cur.song_doc.content_mark() };
+        }
+        let baseline = &mut self.cur.pipc.plugin_state_baseline;
+        baseline.windows.clear();
+        baseline.lost.extend(ids);
+        self.lost_plugin_names().map(|names| format!("{names}: 落ちる直前の変更は、失われたかもしれません"))
+    }
+
+    fn lost_plugin_names(&self) -> Option<String> {
+        let lost = &self.cur.pipc.plugin_state_baseline.lost;
+        self.joined_names(self.cur.song_doc.song().all_plugins().filter(|p| lost.contains(&p.id)))
+    }
+
+    /// 保存に、host が落ちる前の変更が入っていないなら、その記録。
+    pub(crate) fn lost_settings(&self, path: &std::path::Path) -> Option<OldSettings> {
+        let lost = &self.cur.pipc.plugin_state_baseline.lost;
+        let plugins = self.cur.song_doc.song().all_plugins().filter(|p| lost.contains(&p.id));
+        let plugins: Vec<String> = plugins.map(|p| self.resolve_name(p)).collect();
+        (!plugins.is_empty()).then(|| OldSettings::new(path, plugins, NoAnswer::Lost))
+    }
+
+    /// 失った変更のことを、保存が知らせた。
+    pub(crate) fn forget_lost_settings(&mut self) {
+        self.cur.pipc.plugin_state_baseline.lost.clear();
     }
 
     // ---- autosave -------------------------------------------------------------

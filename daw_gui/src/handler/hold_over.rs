@@ -28,6 +28,9 @@ pub(crate) enum QuitHold {
     Failed,
     /// 「保存して終了」で保存したが、最新の設定は入っていない。もう聞かずに終わり、次の起動で知らせる。
     SavedWithOldSettings(OldSettings),
+    /// 「保存せず終了」と答えた。`content` = そのときの中身の印 (その後に変えたら、もう一度聞く)。未保存の印と控えは、
+    /// 本当に終わるときに捨てる ([`AppData::drop_discarded_docs`]) — ほかのタブの確認で取りやめるかもしれない。
+    Discarded { content: (u64, u64) },
 }
 
 /// 持ち越しのために設定を取り直す回数の上限 (取り直すたびに変わる・受け取りの途中の plugin)。
@@ -51,6 +54,27 @@ impl AppData {
     #[must_use]
     pub(crate) fn is_held_over(ps: &ProjectState) -> bool {
         matches!(ps.pipc.quit_hold, QuitHold::Held { .. }) && ps.song_doc.file_path.is_none() && ps.song_doc.is_dirty()
+    }
+
+    /// この終了の確認の中で「保存せず終了」と答えたタブか。
+    pub(crate) fn discarded_on_quit(ps: &ProjectState) -> bool {
+        matches!(ps.pipc.quit_hold, QuitHold::Discarded { content } if content == ps.song_doc.content_mark())
+    }
+
+    /// 終了の確認に、もう答えたタブか。
+    #[must_use]
+    pub(crate) fn answered_on_quit(ps: &ProjectState) -> bool {
+        Self::discarded_on_quit(ps) || Self::saved_with_old_settings(ps).is_some()
+    }
+
+    /// 「保存せず終了」と答えたタブの、未保存の印と控えを捨てる。ここから先は、終わるのを取りやめない。
+    pub(crate) fn drop_discarded_docs(&mut self) {
+        self.for_each_tab(|app| {
+            if Self::discarded_on_quit(&app.cur) {
+                app.discard_current_autosave();
+                app.cur.song_doc.mark_saved();
+            }
+        });
     }
 
     /// 「保存して終了」で保存し終えていて、終了の前にもう聞かないタブか。
@@ -131,22 +155,34 @@ impl AppData {
         {
             tracing::warn!(error = ?e, "failed to write the held-over list");
         }
-        self.write_quit_notes();
+        if !self.write_quit_notes(req) {
+            return false;
+        }
         if !ids.is_empty() {
             tracing::info!(count = ids.len(), "held unsaved projects over to the next launch");
         }
         true
     }
 
-    /// 設定が古いまま保存して終わる曲を、次の起動で知らせるために書く。
-    fn write_quit_notes(&mut self) {
-        let mut notes = Vec::new();
-        self.for_each_tab(|app| notes.extend(Self::saved_with_old_settings(&app.cur).map(OldSettings::on_next_launch)));
-        if let Some(dir) = self.ui_prefs.app_dirs.as_ref().map(|d| d.recovery_dir())
-            && let Err(e) = common::recovery::write_quit_notes(&dir, &notes)
-        {
-            tracing::warn!(error = ?e, ?notes, "failed to write the notes for the next launch");
-        }
+    /// 設定が古いまま保存して終わる曲を、次の起動で知らせるために書く。書けなければ、いま知らせて聞き直し、`false`。
+    fn write_quit_notes(&mut self, req: QuitRequest) -> bool {
+        let old = |ps: &ProjectState| Self::saved_with_old_settings(ps).map(OldSettings::on_next_launch);
+        let notes: Vec<(ProjectKey, String)> =
+            self.tabs.order.iter().filter_map(|&key| Some((key, old(self.tab(key)?)?))).collect();
+        let dir = self.ui_prefs.app_dirs.as_ref().map(|d| d.recovery_dir());
+        let texts: Vec<String> = notes.iter().map(|(_, text)| text.clone()).collect();
+        let written = match dir {
+            Some(dir) => common::recovery::write_quit_notes(&dir, &texts).map_err(|e| format!("{e:#}")),
+            None => Err("データフォルダがありません".into()),
+        };
+        let (Err(error), Some(&(key, _))) = (written, notes.first()) else { return true };
+        tracing::warn!(%error, ?notes, "failed to write the notes for the next launch; telling now");
+        self.switch_tab(key);
+        self.cur.pipc.quit_hold = QuitHold::Failed;
+        self.count_as_changed();
+        self.ui_ephemeral.status_message = format!("次の起動では知らせられません ({error}): {}", texts.join(" — "));
+        self.request_guarded_action(DirtyGuardAction::Quit(req));
+        false
     }
 
     /// アクティブなタブの中身を、その文書の recovery file へ呼んだスレッドで書き切る。

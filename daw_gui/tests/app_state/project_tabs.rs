@@ -330,14 +330,14 @@ fn quit_cancel_on_the_second_tab_keeps_everything() {
 
     app.handle_event(AppEvent::Quit(QuitRequest::USER));
     assert_eq!(app.pk(), a);
-    app.handle_event(AppEvent::DirtyGuardDiscard); // A の変更は捨てる
+    app.handle_event(AppEvent::DirtyGuardDiscard); // A は「保存せず終了」
     assert_eq!(app.pk(), b);
     app.handle_event(AppEvent::DirtyGuardCancel);
 
     assert!(app.ui_ephemeral.dirty_guard.is_none(), "確認の窓は閉じる");
     assert!(!app.shutdown.is_shutting_down(), "cancel stops the quit");
     assert_eq!(app.tabs.order, vec![a, b], "終了を取り消してもタブは畳まれない");
-    assert!(!app.tab(a).unwrap().song_doc.is_dirty(), "A の変更は捨てられた");
+    assert!(app.tab(a).unwrap().song_doc.is_dirty(), "取り消したので、A の変更も未保存のまま残る");
     assert!(app.cur.song_doc.is_dirty(), "B keeps its edits");
 }
 

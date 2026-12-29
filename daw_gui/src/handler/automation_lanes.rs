@@ -485,8 +485,11 @@ impl AppData {
                 }
             }
             ChildKind::PluginHost => {
+                let mut lost: Vec<String> = Vec::new();
                 // 帳簿は全タブぶん落とす (host が消えた = どのタブの instance も無い)。
                 self.for_each_tab(|app| {
+                    let told = app.note_changes_lost_with_host();
+                    lost.extend(told.filter(|told| !lost.contains(told)));
                     app.forget_open_editors();
                     // r.md #165: 開いた直後なら、応答待ちだった plugin が落ちた原因の候補 (復旧後に読み込めれば一覧に出ない)。
                     let cur = &mut app.cur;
@@ -507,6 +510,7 @@ impl AppData {
                     app.give_up_on_states(std::time::Instant::now());
                     told.extend(Some(std::mem::take(&mut app.ui_ephemeral.status_message)).filter(|t| !t.is_empty()));
                 });
+                told.extend(lost);
                 // 焼き終えた plugin を戻す返事も、もう来ない。
                 self.send_audio(common::protocol::AudioCommand::BakePluginsReleased { request: self.ipc.bake_request });
                 tracing::warn!("daw_plugin_host child disconnected");
