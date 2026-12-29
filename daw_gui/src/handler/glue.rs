@@ -626,7 +626,7 @@ impl AppData {
         let placed = self.edit_song(move |song| {
             song.track_by_id(track_id)?;
             // 焼き込み結果は範囲ちょうどに見える 1 event (窓は先頭から)。tail の持ち方と
-            // Raw 固定の理由は `Song::add_baked_audio` (bounce と共通の SSoT) が持つ。
+            // 鳴らし方は `Song::add_baked_audio` (bounce と共通の SSoT) が決める。
             let (source_id, content) = song.add_baked_audio(wav, window, 0.0, after_instrument);
             let event = content.events.first().cloned()?;
             let content_id = song.alloc_content(ClipContent::Audio(content), name);

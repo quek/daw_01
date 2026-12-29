@@ -25,6 +25,15 @@ pub fn has_tempo_automation(song: &Song) -> bool {
     crate::automation::has_song_tempo_automation(song)
 }
 
+/// テンポ宛の変調があるか。
+#[must_use]
+pub fn has_tempo_modulation(song: &Song) -> bool {
+    song
+        .song_mod_routings
+        .iter()
+        .any(|r| r.enabled && r.target == crate::model::AutomationTarget::SongTempo)
+}
+
 /// Song beat → song 秒の便宜関数。 `SongTempo` automation lane があれば
 /// [`TempoMap`] を積分して写像し、 無ければ constant-bpm 換算の高速経路
 /// (table 構築なし)。 per-frame 呼び出し想定 — automation を持つ曲のみ
@@ -106,10 +115,7 @@ impl TempoMap {
         }
         let tail_bpm = f64::from(curve.at(end_beat));
         let automated = curve.is_automated();
-        let modulated = song
-            .song_mod_routings
-            .iter()
-            .any(|r| r.enabled && r.target == crate::model::AutomationTarget::SongTempo);
+        let modulated = has_tempo_modulation(song);
         let max_secs_per_beat = marks.windows(2).map(|w| secs_per_beat(w[0], w[1])).fold(60.0 / tail_bpm, f64::max);
         Self { marks, tail_bpm, automated, modulated, max_secs_per_beat }
     }

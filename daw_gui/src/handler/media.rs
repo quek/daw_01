@@ -4,6 +4,7 @@
 use crate::state::*;
 use crate::app_types::*;
 use std::path::PathBuf;
+use common::model::natural_span::NaturalSpan;
 use common::model::{AudioContent, AudioEvent, Clip, ClipContent, TrackSlot};
 use crate::handler::import_files::{ImportPlacement, ImportReport, MidiTally};
 use crate::import_audio;
@@ -146,9 +147,6 @@ impl AppData {
         p: &mut ImportPlacement,
         imported: import_audio::ImportedAudio,
     ) -> bool {
-        let bpm = self.cur.song_doc.song().bpm;
-        let length_beats =
-            frames_to_beats(imported.buffer.frames, imported.buffer.sample_rate, bpm);
         let fixed_dest = p.fixed_dest;
         let slot = p.slot;
         let track_name = imported.display_name.clone();
@@ -156,25 +154,30 @@ impl AppData {
         // 落とし先の列 (表示順 index)。`song` を要らないので閉包の外で解く
         // (edit_song の閉包の中に入れるとネストが 1 段深くなる)。
         let cell_index = p.cell_index();
+        let span = {
+            let start = cell_index.is_none().then_some(next_start_beat);
+            self.cur.song_doc.song().imported_span(start, imported.buffer.sample_rate, imported.buffer.frames)
+        };
+        let length_beats = span.length_beats;
         let Some((source_id, new_track_id)) = self.edit_song(|song| {
             let source_id = song.alloc_audio_source_id();
             song.media.audio_sources.insert(source_id, imported.source);
 
-            // r.md #87: セルへ落としたファイルは小節にフィットさせる
-            // (`cell_place_len` の doc)。
-            let (place_len, stretch_mode) =
-                cell_place_len(cell_index.is_some(), length_beats, song.time_sig);
+            // r.md #87: セルへ落としたファイルは小節にフィットさせる (`fit_cell` の doc)。
+            let (event_len, clip_len) =
+                if cell_index.is_some() { fit_cell(&span, song.time_sig) } else { (length_beats, length_beats) };
 
             // v29: 新規 content の単一 event なので id=1 / allocator は 2 から。
             let event = AudioEvent {
                 id: 1,
                 source_id,
                 event_start_in_clip_beats: 0.0,
-                // 素材全体 (`source_*_frames`) を `place_len` 拍に写す。
-                event_length_beats: place_len,
+                // 素材全体 (`source_*_frames`) を `event_len` 拍に写す。
+                event_length_beats: event_len,
                 source_start_frames: 0,
                 source_end_frames: imported.buffer.frames,
-                stretch_mode,
+                stretch_mode: span.stretch_mode,
+                beat_markers: span.markers.clone(),
                 ..AudioEvent::default()
             };
             let content_id = song.alloc_content(
@@ -189,7 +192,7 @@ impl AppData {
             let dest = fixed_dest.unwrap_or_else(|| new_import_track(song, slot, track_name));
             // r.md #87: ランチャーのセルへ落としたときは **arrangement ではなく
             // その行のセル**に置く。
-            let clip = Clip { start_beat: next_start_beat, length_beats: place_len, content_id, ..Clip::default() };
+            let clip = Clip { start_beat: next_start_beat, length_beats: clip_len, content_id, ..Clip::default() };
             place_imported_clip(song, dest, cell_index, clip);
             (source_id, fixed_dest.is_none().then_some(dest))
         }) else {
@@ -294,8 +297,9 @@ impl AppData {
 
             // 3) Video clip + (音声があれば) 対の音声 clip を 1 undo step で置く。
             let audio_pair = imported.audio.zip(audio_source_id).map(|(audio, id)| {
-                let len = frames_to_beats(audio.buffer.frames, audio.buffer.sample_rate, bpm);
-                PairedAudio { source_id: id, frames: audio.buffer.frames, length_beats: len }
+                let start = at.cell_index().is_none().then_some(at.next_start_beat);
+                let span = self.cur.song_doc.song().imported_span(start, audio.buffer.sample_rate, audio.buffer.frames);
+                PairedAudio { source_id: id, frames: audio.buffer.frames, span }
             });
             let placement = VideoPlacement {
                 dest_track: at.fixed_dest,
@@ -859,28 +863,15 @@ pub(crate) fn place_imported_clip(
     }
 }
 
-/// セルへ落とすときの長さと伸縮モード。
+/// セルへ落とすときの `(音の長さ, セルの長さ)` (拍)。
 ///
-/// **セルの長さ = ループ長**なので、素材の実長 (端数拍) のままだとループが小節から
-/// ずれて曲と合わない。いちばん近い小節数へ丸め、その長さへ time-stretch する
-/// (`source_*_frames` は動かさないので中身は全部鳴る)。端数が無ければ `Raw` の
-/// まま無加工。アレンジのレーンへ落としたときは実長のまま (従来どおり)。
+/// **セルの長さ = ループ長**なので、素材の実長 (端数拍) のままだとループが小節からずれて曲と合わない。いちばん近い小節数へ
+/// 丸め、テンポに付いて来る音はその長さへ time-stretch する (`source_*_frames` は動かさないので中身は全部鳴る)。元の速さの
+/// まま鳴らす短い音は伸ばさず、セルの残りは無音にする。
 #[must_use]
-fn cell_place_len(
-    into_cell: bool,
-    natural_beats: f64,
-    time_sig: (u8, u8),
-) -> (f64, common::model::StretchMode) {
-    if !into_cell {
-        return (natural_beats, common::model::StretchMode::Raw);
-    }
-    let fit = fit_to_bars(natural_beats, time_sig);
-    let mode = if (fit - natural_beats).abs() > 1e-6 {
-        common::model::StretchMode::Stretch
-    } else {
-        common::model::StretchMode::Raw
-    };
-    (fit, mode)
+fn fit_cell(span: &NaturalSpan, time_sig: (u8, u8)) -> (f64, f64) {
+    let bars = fit_to_bars(span.length_beats, time_sig);
+    if span.stretch_mode == common::model::StretchMode::Raw { (span.length_beats, bars) } else { (bars, bars) }
 }
 
 /// 素材の長さ (拍) を **いちばん近い小節数** に丸める (最低 1 小節)。
@@ -909,7 +900,7 @@ struct VideoToPlace {
 struct PairedAudio {
     source_id: common::model::AudioSourceId,
     frames: u64,
-    length_beats: f64,
+    span: NaturalSpan,
 }
 
 /// video を置く行 / 列と、次に作るトラックの位置。
@@ -970,9 +961,11 @@ fn place_video_pair(
                 id: 1,
                 source_id: audio.source_id,
                 event_start_in_clip_beats: 0.0,
-                event_length_beats: audio.length_beats,
+                event_length_beats: audio.span.length_beats,
                 source_start_frames: 0,
                 source_end_frames: audio.frames,
+                stretch_mode: audio.span.stretch_mode,
+                beat_markers: audio.span.markers.clone(),
                 ..AudioEvent::default()
             }],
             next_event_id: 2,
@@ -988,7 +981,7 @@ fn place_video_pair(
     // セルは対で同じ長さにして位相を揃える (セルの長さ = ループ 1 周)。
     // アレンジでは各自の自然長 (従来どおり)。
     let audio_place_len =
-        if placement.cell_idx.is_some() { video.length_beats } else { audio.length_beats };
+        if placement.cell_idx.is_some() { video.length_beats } else { audio.span.length_beats };
     place_imported_clip(song, audio_track, placement.cell_idx, clip(audio_place_len, a_content_id));
     Some(audio_track)
 }

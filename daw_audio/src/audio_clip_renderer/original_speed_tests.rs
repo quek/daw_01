@@ -72,7 +72,7 @@ fn テンポのカーブの上で録った音は_そのままなら_raw_と違�
     let curve = [(0.0, 90.0, Linear), (4.0, 150.0, Linear), (6.3, 150.0, Linear), (6.3, 100.0, Hold), (16.0, 100.0, Linear)];
     let mut raw = Scene { tempo: Some((90.0, 150.0)), ..Scene::new(whole(&src, StretchMode::Raw), Arc::clone(&src)) }.song();
     set_tempo(&mut raw, &curve);
-    let span = raw.natural_span(0.0, ENGINE_SR, 0, src.frames);
+    let span = raw.natural_span(Some(0.0), ENGINE_SR, 0, src.frames);
     assert!(span.markers.len() >= 3, "前提: カーブの上なので印が付く");
     let clip = &mut raw.tracks[0].clips[0];
     clip.length_beats = span.length_beats;

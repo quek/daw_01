@@ -255,9 +255,6 @@ impl AppData {
                 return;
             }
         };
-        let bpm = self.cur.song_doc.song().bpm;
-        let length_beats =
-            frames_to_beats(imported.buffer.frames, imported.buffer.sample_rate, bpm);
         let display_name = imported.display_name.clone();
 
         let Some(source_id) = self.edit_song(|song| {
@@ -273,6 +270,14 @@ impl AppData {
         let leftmost = self.cur.song_doc.song().clip_by_key(target).map_or(0.0, common::model::Clip::leftmost_beat);
         let position = position_in_clip_beats.max(leftmost);
         let source_end_frames = imported.buffer.frames;
+        let span = {
+            let song = self.cur.song_doc.song();
+            // セル (アレンジのクリップではない) は、曲のどこで鳴るか決まらない。
+            let clip = song.track_by_id(target.track_id).and_then(|t| t.clips.iter().find(|c| c.id == target.clip_id));
+            let start = clip.map(|c| c.content_to_song_beat(position));
+            song.imported_span(start, imported.buffer.sample_rate, source_end_frames)
+        };
+        let length_beats = span.length_beats;
         let Some(Some(new_idx)) = self.edit_song(|song| {
             let content_id = song.clip_by_key(target)?.content_id;
             let Some(common::model::ClipContent::Audio(audio)) =
@@ -286,6 +291,8 @@ impl AppData {
                 event_length_beats: length_beats,
                 source_start_frames: 0,
                 source_end_frames,
+                stretch_mode: span.stretch_mode,
+                beat_markers: span.markers.clone(),
                 ..AudioEvent::default()
             };
             // 安定 id を採番する (`AudioEvent::default()` は 0 sentinel)。 波形の描画の

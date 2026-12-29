@@ -22,47 +22,72 @@ pub const NATURAL_TOLERANCE_SECS: f64 = 0.001;
 impl StretchMode {
     /// 新しく置く音声クリップの既定: テンポに付いて来る。元のテンポで鳴っている間は、音に手を加えない。
     pub const NEW_CLIP: Self = Self::Stretch;
-
-    /// 取り込んだ `length_beats` 拍の音の既定。短い音は元の速さのまま ([`FOLLOWS_TEMPO_FROM_BARS`])。
-    #[must_use]
-    pub fn for_import(length_beats: f64, time_sig: (u8, u8)) -> Self {
-        let bars = length_beats / beats_per_bar(time_sig);
-        if bars < FOLLOWS_TEMPO_FROM_BARS - BAR_SLACK { Self::Raw } else { Self::NEW_CLIP }
-    }
 }
 
-/// 曲の上で実時間で鳴った音の、拍での姿。
+/// 曲の上で実時間で鳴った音の、拍での姿と、新しく置くときの鳴らし方。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NaturalSpan {
     pub length_beats: f64,
+    /// 既定は [`StretchMode::NEW_CLIP`]。テンポを変調で揺らす曲では、どの拍で鳴ったかを後から求められないので、元の速さのまま。
+    pub stretch_mode: StretchMode,
     /// 音の頭からの拍と素材の位置。直線で足りれば (テンポが一定なら) 空。
     pub markers: Vec<BeatMarker>,
 }
 
+impl NaturalSpan {
+    fn straight(length_beats: f64) -> Self {
+        Self { length_beats, stretch_mode: StretchMode::NEW_CLIP, markers: Vec::new() }
+    }
+
+    /// 元の速さのまま鳴らす。
+    fn raw(self) -> Self {
+        Self { stretch_mode: StretchMode::Raw, markers: Vec::new(), ..self }
+    }
+
+    /// 短い音は元の速さのまま ([`FOLLOWS_TEMPO_FROM_BARS`])。
+    fn for_import(self, time_sig: (u8, u8)) -> Self {
+        let bars = self.length_beats / beats_per_bar(time_sig);
+        if bars < FOLLOWS_TEMPO_FROM_BARS - BAR_SLACK { self.raw() } else { self }
+    }
+}
+
 impl Song {
-    /// 素材の `source_start` から `frames` フレームを、曲の `start_beat` から実時間で鳴らしたときの姿。
+    /// 取り込んだファイル (`frames` フレーム) を曲の `start_beat` (`None` = ランチャーのセル) に置くときの、長さと鳴らし方。
+    /// **取り込みの既定を決める唯一の口** — アレンジ・ランチャー帯・Mixer のセル・オーディオエディタ・動画の対の音声が全部ここを通る。
     #[must_use]
-    pub fn natural_span(&self, start_beat: f64, sample_rate: u32, source_start: u64, frames: u64) -> NaturalSpan {
+    pub fn imported_span(&self, start_beat: Option<f64>, sample_rate: u32, frames: u64) -> NaturalSpan {
+        self.natural_span(start_beat, sample_rate, 0, frames).for_import(self.time_sig)
+    }
+
+    /// 素材の `source_start` から `frames` フレームを、曲の `start_beat` から実時間で鳴らしたときの姿。`None` はランチャーのセル:
+    /// 曲のどこで鳴るか決まらないので、曲の基本のテンポで測る。
+    #[must_use]
+    pub fn natural_span(&self, start_beat: Option<f64>, sample_rate: u32, source_start: u64, frames: u64) -> NaturalSpan {
         if sample_rate == 0 {
-            return NaturalSpan { length_beats: 0.0, markers: Vec::new() };
+            return NaturalSpan::straight(0.0);
         }
         let sr = f64::from(sample_rate);
         #[allow(clippy::cast_precision_loss)]
         let secs = frames as f64 / sr;
-        if !crate::tempo_map::has_tempo_automation(self) {
-            return NaturalSpan { length_beats: secs * f64::from(self.bpm) / 60.0, markers: Vec::new() };
-        }
+        let at_base = || NaturalSpan::straight(secs * f64::from(self.bpm.max(1.0)) / 60.0);
+        let modulated = crate::tempo_map::has_tempo_modulation(self);
+        let Some(start_beat) = start_beat.filter(|_| crate::tempo_map::has_tempo_automation(self)) else {
+            return if modulated { at_base().raw() } else { at_base() };
+        };
         let tempo = TempoMap::from_song(self);
         let end = tempo.seconds_to_beat(tempo.beat_to_seconds(start_beat) + secs);
         let nodes = tempo.marks_between(start_beat, end).chain([end]).map(|beat| (beat - start_beat, tempo.seconds_between(start_beat, beat)));
         let marks = straight_marks(std::iter::once((0.0, 0.0)).chain(nodes), MARKER_TOLERANCE_SECS);
         let length_beats = end - start_beat;
+        if modulated {
+            return NaturalSpan::straight(length_beats).raw();
+        }
         if marks.len() <= 2 {
-            return NaturalSpan { length_beats, markers: Vec::new() };
+            return NaturalSpan::straight(length_beats);
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let marker = |(locked_beat, at): (f64, f64)| BeatMarker { source_frame: source_start + (at * sr).round() as u64, locked_beat };
-        NaturalSpan { length_beats, markers: marks.into_iter().map(marker).collect() }
+        NaturalSpan { markers: marks.into_iter().map(marker).collect(), ..NaturalSpan::straight(length_beats) }
     }
 }
 
@@ -153,7 +178,7 @@ mod tests {
             let curved = song(points);
             let tempo = TempoMap::from_song(&curved);
             let (start, frames, from) = (1.5, 480_000, 1_000);
-            let span = curved.natural_span(start, SR, from, frames);
+            let span = curved.natural_span(Some(start), SR, from, frames);
             assert!((3..120).contains(&span.markers.len()), "{}", span.markers.len());
             for i in 0..=1_000 {
                 let beat = span.length_beats * f64::from(i) / 1_000.0;
@@ -172,18 +197,38 @@ mod tests {
 
     #[test]
     fn テンポが一定なら印は要らない() {
-        let plain = Song { bpm: 120.0, ..Song::default() }.natural_span(3.0, SR, 0, 36_000);
-        assert_eq!(plain, NaturalSpan { length_beats: 1.5, markers: Vec::new() });
-        let flat = song(&[(0.0, 90.0), (32.0, 90.0)]).natural_span(4.0, SR, 0, 96_000);
+        let plain = Song { bpm: 120.0, ..Song::default() }.natural_span(Some(3.0), SR, 0, 36_000);
+        assert_eq!(plain, NaturalSpan::straight(1.5));
+        let flat = song(&[(0.0, 90.0), (32.0, 90.0)]).natural_span(Some(4.0), SR, 0, 96_000);
         assert!((flat.length_beats - 3.0).abs() < 1e-9 && flat.markers.is_empty(), "{flat:?}");
+    }
+
+    /// セルは曲の基本のテンポで測る。変調で揺れるテンポの上の音は、どの拍で鳴ったか分からないので、元の速さのまま。
+    #[test]
+    fn セルと_テンポを変調する曲() {
+        let mut song = song(&[(0.0, 60.0), (32.0, 180.0)]);
+        assert_eq!(song.natural_span(None, SR, 0, 96_000), NaturalSpan::straight(4.0));
+        let before = song.natural_span(Some(2.0), SR, 0, 480_000);
+        assert!(before.stretch_mode == StretchMode::Stretch && !before.markers.is_empty());
+        song.song_mod_routings.push(crate::model::ModRouting {
+            id: 1,
+            target: AutomationTarget::SongTempo,
+            source_id: 1,
+            depth: 0.2,
+            polarity: Default::default(),
+            enabled: true,
+        });
+        let raw = song.natural_span(Some(2.0), SR, 0, 480_000);
+        assert_eq!((raw.stretch_mode, raw.length_beats, raw.markers.len()), (StretchMode::Raw, before.length_beats, 0));
+        assert_eq!(song.imported_span(None, SR, 480_000).stretch_mode, StretchMode::Raw);
     }
 
     #[test]
     fn 取り込んだ音は_1_小節からテンポに付いて来る() {
-        let mode = |beats| StretchMode::for_import(beats, (4, 4));
+        let mode = |beats| NaturalSpan::straight(beats).for_import((4, 4)).stretch_mode;
         let short = [mode(0.5), mode(3.5)];
         assert_eq!(short, [StretchMode::Raw; 2]);
         assert_eq!([mode(3.999), mode(4.0), mode(30.0)], [StretchMode::Stretch; 3]);
-        assert_eq!(StretchMode::for_import(3.0, (3, 4)), StretchMode::Stretch);
+        assert_eq!(NaturalSpan::straight(3.0).for_import((3, 4)).stretch_mode, StretchMode::Stretch);
     }
 }

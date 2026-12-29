@@ -1,5 +1,6 @@
 //! オーディオ入力の録音 (r.md #156) を Song に置く。
 
+use super::natural_span::NaturalSpan;
 use super::*;
 use crate::audio_take::AudioTakeSegment;
 
@@ -22,9 +23,8 @@ impl Song {
     /// クリップ 1 つになり、録った順に [`Track::place_clip`] で置く — 掛かる既存クリップは上書き規則で削れるので、
     /// ループ録音は後の周が前の周を上書きする (音は同じ WAV に全部残っている)。
     ///
-    /// **`stretch_mode` は `Raw`。** 録った音は「そのときのテンポで鳴っていた実時間の波形」なので、焼き込みと
-    /// 同じ理由 ([`Self::add_baked_audio`]) でテンポ追従を通さない。クリップの長さは録った実時間をテンポ
-    /// (オートメーション込み) で拍へ直す。後から追従させられるよう `original_bpm` は入れておく。
+    /// 録った音は「そのときのテンポで鳴っていた実時間の波形」なので、長さと拍の印は [`Self::natural_span`] で決める:
+    /// 録ったときのテンポのままなら録れた音がそのまま鳴り、テンポを変えれば付いて来る。
     pub fn place_recorded_take(
         &mut self,
         track_id: u32,
@@ -34,17 +34,15 @@ impl Song {
     ) -> Option<AudioSourceId> {
         self.track_by_id(track_id)?;
         let sr = wav.sample_rate;
-        // (曲の開始拍, 長さ (拍), WAV の区間)。空の区間は捨てる。
-        let windows: Vec<(f64, f64, u64, u64)> = segments
+        // (曲の開始拍, 拍での姿, WAV の区間)。空の区間は捨てる。
+        let windows: Vec<(f64, NaturalSpan, u64, u64)> = segments
             .iter()
             .enumerate()
             .filter_map(|(i, seg)| {
                 let from = seg.file_frame.min(wav.frames);
                 let to = segments.get(i + 1).map_or(wav.frames, |next| next.file_frame.min(wav.frames));
-                let start_sample = crate::automation::beats_to_samples(self, sr, seg.start_beat);
-                let end_beat = crate::automation::samples_to_beats(self, sr, start_sample + to.saturating_sub(from));
-                let length = end_beat - seg.start_beat;
-                (to > from && length > 0.0).then_some((seg.start_beat, length, from, to))
+                let span = self.natural_span(Some(seg.start_beat), sr, from, to.saturating_sub(from));
+                (to > from && span.length_beats > 0.0).then_some((seg.start_beat, span, from, to))
             })
             .collect();
         if windows.is_empty() {
@@ -62,7 +60,8 @@ impl Song {
                 root_key: None,
             },
         );
-        for (start_beat, length_beats, from, to) in windows {
+        for (start_beat, span, from, to) in windows {
+            let length_beats = span.length_beats;
             let event = AudioEvent {
                 // 新規 content の単一 event なので id=1 / allocator は 2 から。
                 id: 1,
@@ -71,7 +70,8 @@ impl Song {
                 event_length_beats: length_beats,
                 source_start_frames: from,
                 source_end_frames: to,
-                stretch_mode: StretchMode::Raw,
+                stretch_mode: span.stretch_mode,
+                beat_markers: span.markers,
                 ..AudioEvent::default()
             };
             let content = ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 });
@@ -120,6 +120,42 @@ mod tests {
         assert_eq!(clips(&song, id), [(4.0, 1.5, 0, 36_000)]);
         let s = &song.media.audio_sources[&source];
         assert_eq!((s.channels, s.frames, s.sample_rate, s.original_bpm), (1, 36_000, 48_000, Some(120.0)));
+    }
+
+    /// 録ったクリップはテンポに付いて来る。テンポの動く所で録れば、どの拍で鳴ったかの印が付く。
+    #[test]
+    fn 録音と焼き込みはテンポに付いて来る() {
+        let (mut song, id) = song_with_track();
+        let segs = [AudioTakeSegment { file_frame: 0, start_beat: 4.0 }, AudioTakeSegment { file_frame: 240_000, start_beat: 40.0 }];
+        let events = |song: &Song| -> Vec<AudioEvent> {
+            let clips = &song.track_by_id(id).unwrap().clips;
+            clips.iter().map(|c| song.clip_contents[&c.content_id].audio_events().unwrap()[0].clone()).collect()
+        };
+        let mut plain = song.clone();
+        plain.place_recorded_take(id, wav(480_000), &segs, "In").unwrap();
+        assert!(events(&plain).iter().all(|e| e.stretch_mode == StretchMode::Stretch && e.beat_markers.is_empty()));
+
+        let points = [(0.0, 120.0), (16.0, 60.0)].map(|(time_beat, value)| AutomationPoint {
+            id: 1,
+            time_beat,
+            value,
+            curve: AutomationCurve::Linear,
+        });
+        let content = ClipContent::Automation(AutomationContent { points: points.to_vec(), next_point_id: 2 });
+        let content_id = song.alloc_content(content, String::new());
+        let mut lane = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) };
+        lane.clips.push(AutomationClip { id: 1, length_beats: 64.0, content_id, ..AutomationClip::default() });
+        song.song_lanes.push(lane);
+        song.place_recorded_take(id, wav(480_000), &segs, "In").unwrap();
+        let recorded = events(&song);
+        // 1 つ目はテンポの下がる所、2 つ目はその先の一定の所。
+        assert!(recorded[0].beat_markers.len() > 2 && recorded[1].beat_markers.is_empty(), "{recorded:?}");
+        let baked = BakedWav { path: AudioSourcePath::Generated { id: 1 }, sample_rate: 48_000, frames: 480_000 };
+        let (_, baked) = song.add_baked_audio(baked, (4.0, 8.0), 0.0, false);
+        let baked = &baked.events[0];
+        assert_eq!((baked.stretch_mode, baked.event_length_beats), (StretchMode::Stretch, 4.0));
+        assert!(baked.take_tail_beats > 1.0 && baked.beat_markers.len() > 2);
+        assert_eq!(baked.beat_markers.first().map(|m| (m.source_frame, m.locked_beat)), Some((0, 0.0)));
     }
 
     /// ループ録音 (2 拍のループを 1 周半): 後の周が前の周の頭を上書きし、前の周の残りが後ろに残る。

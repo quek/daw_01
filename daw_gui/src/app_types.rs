@@ -1468,13 +1468,6 @@ fn secs_to_beats(secs: f64, bpm: f32) -> f64 {
     if bpm <= 0.0 { 0.0 } else { secs * f64::from(bpm) / 60.0 }
 }
 
-pub(crate) fn frames_to_beats(frames: u64, sample_rate: u32, bpm: f32) -> f64 {
-    if sample_rate == 0 {
-        return 0.0;
-    }
-    secs_to_beats(frames as f64 / f64::from(sample_rate), bpm)
-}
-
 /// `docs/plan_video.md`: μs duration → project beats. Used by
 /// `action_import_video` to set the visual length of the auto-created
 /// video clip to its native duration at the project's current tempo.
