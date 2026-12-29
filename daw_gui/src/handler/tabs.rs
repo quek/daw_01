@@ -224,6 +224,9 @@ impl AppData {
             return;
         }
         self.reset_unreported_checks();
+        for key in &keys {
+            self.with_project(*key, Self::write_lyric_before_closing);
+        }
         self.continue_close_tabs(keys);
     }
 

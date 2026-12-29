@@ -121,7 +121,7 @@ fn drawn_id() -> WidgetId {
 /// root がエディタの段の後に呼ぶ。
 pub(crate) fn close_if_unseen(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let drawn = std::mem::take(ui.widget_state::<bool>(drawn_id()));
-    let Some(edit) = app.cur.peph.lyric_strip.edit.as_ref().filter(|_| !drawn) else { return };
+    let Some(edit) = app.cur.peph.lyric_strip.edit.as_ref().filter(|e| !drawn && !e.is_left()) else { return };
     finish(ui, edit.typed.clone().map_or(LyricFinish::Cancel, LyricFinish::Write));
 }
 
@@ -277,17 +277,19 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
     let id = ("lyric_strip_field", app.pk(), edit.serial);
     let wid = text_input_wid(id);
     let strip = strip_id(app);
-    if ui.widget_state::<StripState>(strip).focused.replace(edit.serial) != Some(edit.serial) {
+    if ui.widget_state::<StripState>(strip).focused.replace(edit.serial) != Some(edit.serial) && !edit.is_left() {
         ui.focus_text_input(id, edit.caret);
     }
+    // いま曲に書けなければ、Enter でも Tab でも欄を離れず、理由を出す。
+    let refused = app.lyric_must_wait(edit.clip);
     // 行の一部を直す欄なので、クリックで全選択しない。閉じた直後と次の行を打つ前の Ctrl+Z は、いま書いたことに効く。
     let style = TextInputStyle {
         font_size: FONT_PX,
         pad_x: layout::PAD,
         select_all_on_focus: false,
-        blur_on_enter: true,
+        blur_on_enter: !refused,
         undo_to_app_until_edited: true,
-        line_of_text: Some(LineOfText { first: lyric_lines::is_first(text, edit.place) }),
+        line_of_text: (!refused).then(|| LineOfText { first: lyric_lines::is_first(text, edit.place) }),
     };
     let mods = ui.pointer().modifiers;
     // 描画が遅いと、続けて押した分が 1 フレームにまとまる。
@@ -301,7 +303,7 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
     let typed = std::rc::Rc::new(std::cell::RefCell::new(edit.typed.clone()));
     let (serial, now) = (edit.serial, std::rc::Rc::clone(&typed));
     let resp = inline_field::draw(ui, InlineField::Lyric, rect, |ui| {
-        ui.text_input_at(id, rect, line, &style, move |new| {
+        ui.text_input_at(id, rect, edit.shown(line), &style, move |new| {
             *now.borrow_mut() = Some(new.clone());
             Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(LyricEvent::Typed { serial, text: new })))
         })
@@ -312,15 +314,26 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
     } else if let Some(typed) = resp.committed_text {
         // 打っている途中で保存していれば、開いたときの文ではなく、曲に書いた文と比べる。
         if typed == line {
+            ui.clear_focus_if_focused(wid);
             finish(ui, LyricFinish::Cancel);
+            return (rect, None);
+        }
+        if ui.is_focused(wid) {
+            send(ui, LyricEvent::Refused { clip: edit.clip });
             return (rect, None);
         }
         let (new, _) = lyric_lines::write_line(text, edit.place, &typed);
         finish(ui, LyricFinish::Write(typed));
-        return (rect, Some(new.len().cast_signed() - text.len().cast_signed()));
+        return (rect, (!refused).then(|| new.len().cast_signed() - text.len().cast_signed()));
+    } else if tabs > 0 && refused {
+        send(ui, LyricEvent::Refused { clip: edit.clip });
     } else if tabs > 0 {
         ui.clear_focus_if_focused(wid);
         finish(ui, LyricFinish::Neighbor { typed, back: mods.shift, steps: tabs });
+    } else if edit.is_left() {
+        if ui.is_focused(wid) {
+            send(ui, LyricEvent::Returned { serial });
+        }
     } else if !ui.is_focused(wid) {
         // Esc。
         finish(ui, LyricFinish::Cancel);
@@ -363,11 +376,8 @@ fn press(
         let wrote_here = |target: &Target| wrote.filter(|w| w.0 == target.content);
         let pressed = hit.map(|(target, ..)| target).filter(|t| !(t.empty && wrote_here(t).is_some())).map(|mut target| {
             if let Some((_, wrote_at, delta)) = wrote_here(&target)
-                && let LinePlace::Line(edited) | LinePlace::New(edited) = wrote_at
-                && let LinePlace::Line(at) = &mut target.place
-                && (*at > edited || *at == edited && matches!(wrote_at, LinePlace::New(_)))
             {
-                *at = at.saturating_add_signed(delta);
+                target.place = lyric_lines::after_write(target.place, wrote_at, delta);
             }
             target
         });

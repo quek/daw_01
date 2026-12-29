@@ -84,6 +84,20 @@ pub fn write_line(text: &str, place: LinePlace, new: &str) -> (String, usize) {
     }
 }
 
+/// 行 `wrote` を書いて本文が `delta` byte 伸びたときの、ほかの行 `place` の行き先。
+#[must_use]
+pub fn after_write(place: LinePlace, wrote: LinePlace, delta: isize) -> LinePlace {
+    let (LinePlace::Line(edited) | LinePlace::New(edited)) = wrote;
+    let moved = |at: usize| {
+        let below = at > edited || at == edited && matches!(wrote, LinePlace::New(_));
+        if below { at.saturating_add_signed(delta) } else { at }
+    };
+    match place {
+        LinePlace::Line(at) => LinePlace::Line(moved(at)),
+        LinePlace::New(at) => LinePlace::New(moved(at)),
+    }
+}
+
 /// 打ちかけの行 `typed` を `at` で 2 行に分ける。分けた片方が空なら、本文には書かず、空の行をそこに開く。
 #[must_use]
 pub fn split_line(text: &str, place: LinePlace, typed: &str, at: usize) -> LineEdit {

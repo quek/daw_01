@@ -51,6 +51,11 @@ impl BounceBatch {
         self.baked.iter().map(|b| b.clip.out_path.as_path())
     }
 
+    /// `content` のクリップを焼き終えて、置くのを待っているか。
+    pub(crate) fn has_baked(&self, content: common::model::ContentId) -> bool {
+        self.baked.iter().any(|b| b.clip.clip.content_id == content)
+    }
+
     /// 終わった数 (焼けなかったものを含む)。
     fn done(&self) -> usize {
         self.baked.len() + self.failed.len()

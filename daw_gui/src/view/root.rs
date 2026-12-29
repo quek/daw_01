@@ -1230,6 +1230,9 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
             ui.push_edit(Edit::mutate(|app: &mut AppData| {
                 app.cur.peph.editing_automation_point = None;
             }));
+        } else if app.has_left_lyric() {
+            // 焼き込みが終わるのを待っている歌詞。後から勝手に曲へ入らないよう、ほかの何よりも先に取り消せる。
+            push_event(ui, AppEvent::Lyrics(crate::event_lyrics::LyricEvent::DropLeft));
         } else if tab1_shown && app.cur.peph.audio_editor_clip.is_some() {
             ui.push_edit(Edit::mutate(|app: &mut AppData| {
                 app.handle_event(AppEvent::CloseAudioEditor)

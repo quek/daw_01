@@ -423,6 +423,7 @@ impl AppData {
         // 副作用が全部済んだここで出す。
         self.with_project(project, |app| {
             if outermost {
+                app.write_left_lyrics();
                 app.resume_lipsync();
                 app.resume_lyric_readings();
                 app.resume_after_plugin_loads();

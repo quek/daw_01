@@ -21,10 +21,18 @@ pub enum LyricEvent {
     Typed { serial: u64, text: String },
     /// 歌詞の帯の欄を閉じる。
     FinishEdit(LyricFinish),
+    /// 曲に書けるのを待っている帯の欄を押して、続きを打ち始めた。
+    Returned { serial: u64 },
     /// 歌詞タブの、クリップ `clip` の行 `place` の欄 `key` で打っている文。
     SheetTyped { clip: ClipKey, key: u64, place: LinePlace, text: String },
     /// 歌詞タブの欄 `key` を抜けた。`write` なら、打った文を曲に書く (欄が自分で書いた・取り消したときは `false`)。
     SheetClosed { clip: ClipKey, key: u64, write: bool },
+    /// 曲に書けるのを待っている歌詞タブの欄 `key` を押して、続きを打ち始めた。
+    SheetReturned { clip: ClipKey, key: u64 },
+    /// クリップ `clip` の歌詞をいまは書けないので、欄を離れなかった (理由を出す)。
+    Refused { clip: ClipKey },
+    /// 曲に書けるのを待っている字のうち、最後に打ったものを捨てる (Esc)。
+    DropLeft,
     /// 字幕クリップ `clips` を歌詞の字幕にする (`Some(歌声トラック)`) / 本文の字幕に戻す (`None`)。
     SetSubtitleTrack { clips: Vec<ClipKey>, track: Option<u32> },
     /// VOICEVOX から漢字の読みが届いた `(漢字の並び, ひらがな)`。発注したタブへ配る。

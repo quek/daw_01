@@ -15,8 +15,14 @@ impl AppData {
             LyricEvent::OpenEditAtSelection => self.open_lyric_edit_at_selection(),
             LyricEvent::Typed { serial, text } => self.lyric_typed(serial, text),
             LyricEvent::FinishEdit(finish) => self.finish_lyric_edit(finish),
+            LyricEvent::Returned { serial } => self.return_to_lyric_edit(serial),
             LyricEvent::SheetTyped { clip, key, place, text } => self.lyric_sheet_typed(clip, key, place, text),
             LyricEvent::SheetClosed { clip, key, write } => self.close_lyric_sheet(clip, key, write),
+            LyricEvent::SheetReturned { clip, key } => self.return_to_lyric_sheet(clip, key),
+            LyricEvent::Refused { clip } => {
+                self.refuse_lyric_write(clip);
+            }
+            LyricEvent::DropLeft => self.drop_left_lyric(),
             LyricEvent::ReadingsLoaded { readings, queried, answered, .. } => self.apply_lyric_readings(&readings, &queried, answered),
             LyricEvent::SetSubtitleTrack { clips, track } => {
                 for clip in clips {

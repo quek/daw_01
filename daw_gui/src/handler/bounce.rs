@@ -317,7 +317,7 @@ impl AppData {
     /// 合成を待っている間に、Bounce する歌が変わったか (歌詞を直した・ノートを動かした・漢字の読みが届いた)。歌詞の欄に打ちかけの字もここで
     /// 曲に書く。
     pub(crate) fn sung_changed_since_asked(&mut self, device_id: u64) -> bool {
-        self.write_typed_lyric();
+        self.write_typed_lyric_to_render();
         self.sync_vocal_metadata();
         let Some(asked) = &self.cur.pipc.pending_vocal_synth_bounce else { return false };
         asked.sung.as_ref() != self.cur.pvv.voicevox_metadata_sent.get(&device_id)

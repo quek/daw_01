@@ -52,6 +52,7 @@ impl AppData {
         self.clear_pending_guards();
         // r.md #160: 新しい終了の確認。plugin の中身の比較は全タブでやり直す。
         self.reset_unreported_checks();
+        self.for_each_tab(Self::write_lyric_before_closing);
         // `docs/plan_project_tabs.md` Q9: 未保存タブを 1 つずつ確認してから終了する。
         self.continue_quit(req);
     }

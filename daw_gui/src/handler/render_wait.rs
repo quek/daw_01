@@ -201,7 +201,7 @@ impl AppData {
     ///
     /// 描く間は曲に書けないので、歌詞の欄に打ちかけの字もここで書いておく。
     pub(crate) fn refuse_render(&mut self, what: &str) -> bool {
-        self.write_typed_lyric();
+        self.write_typed_lyric_to_render();
         // ほかのタブが聞いていた漢字の読みを、このタブではまだ聞いていないことがある (聞けば、入口がそれを待つ)。
         self.resume_lyric_readings();
         let busy = if let Some(render) = &self.cur.transport.pending_render {
