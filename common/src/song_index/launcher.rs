@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::params::position;
 use super::{SongIndex, id_positions, lookup};
-use crate::model::{MASTER_TRACK_ID, ParamStoreAt, RowPlayback, SessionAutomationClip, SessionClip, Song};
+use crate::model::{LaunchQuantize, MASTER_TRACK_ID, ParamStoreAt, RowPlayback, SessionAutomationClip, SessionClip, Song};
 
 /// 1 行のセル列の索引。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -79,11 +79,11 @@ impl<'a> SessionCells<'a> {
         lookup(&self.index.by_scene, scene_id)
     }
 
-    /// 位置 `pos` のセルの長さ (拍)。
-    fn length_at(self, pos: usize) -> Option<f64> {
+    /// 位置 `pos` のセルの長さ (拍) と、セル自身の量子化。
+    fn timing_at(self, pos: usize) -> Option<(f64, LaunchQuantize)> {
         match self.cells {
-            CellSlice::Track(v) => v.get(pos).map(|c| c.clip.length_beats),
-            CellSlice::Lane(v) => v.get(pos).map(|c| c.clip.length_beats),
+            CellSlice::Track(v) => v.get(pos).map(|c| (c.clip.length_beats, c.launch.quantize)),
+            CellSlice::Lane(v) => v.get(pos).map(|c| (c.clip.length_beats, c.launch.quantize)),
         }
     }
 }
@@ -114,9 +114,31 @@ pub(super) struct LauncherIndex {
     rows: Vec<((u32, u32), RowAt)>,
     /// `((track id, lane id), 行の位置)` を鍵順に (同じ鍵は先頭だけ)。
     row_pos: Vec<((u32, u32), u32)>,
-    /// `(scene id, その列のセルの最長の長さ)` を id 順に。数えるのは行ごとにその列の先頭のセル
-    /// (`find_by_scene` と同じ)、畳み込みは 0 から行の並び順。セルが 1 つも無い列は載せない。
-    scenes: Vec<(u32, f64)>,
+    /// `(scene id, その列のセル)` を id 順に。数えるのは行ごとにその列の先頭のセル (`find_by_scene` と同じ)。セルが 1 つも
+    /// 無い列は載せない。
+    scenes: Vec<(u32, SceneCells)>,
+}
+
+/// 1 つの列にあるセルのまとめ。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SceneCells {
+    /// 最も長いセルの長さ (拍)。
+    pub longest: f64,
+    /// 自分の量子化を持つセルの、その粒度 (拍、重複なし)。
+    pub grids: Vec<f64>,
+    /// 自分の量子化を持たないセル (グローバルに従う / 量子化しない) がある。
+    pub ungridded: bool,
+}
+
+impl SceneCells {
+    fn add(&mut self, length_beats: f64, grid: Option<f64>) {
+        self.longest = self.longest.max(length_beats);
+        match grid {
+            Some(g) if self.grids.contains(&g) => {}
+            Some(g) => self.grids.push(g),
+            None => self.ungridded = true,
+        }
+    }
 }
 
 impl LauncherIndex {
@@ -145,17 +167,17 @@ impl LauncherIndex {
         }
         let row_pos = id_positions(rows.iter().map(|(key, _)| *key));
 
-        let mut longest: HashMap<u32, f64> = HashMap::new();
+        let mut scenes: HashMap<u32, SceneCells> = HashMap::new();
         for &(_, at) in &rows {
             let Some(cells) = index.cells_at(song, at) else { continue };
             for &(scene_id, pos) in &cells.index.by_scene {
-                if let Some(len) = cells.length_at(pos as usize) {
-                    let e = longest.entry(scene_id).or_insert(0.0);
-                    *e = e.max(len);
+                if let Some((len, quantize)) = cells.timing_at(pos as usize) {
+                    let grid = quantize.beats(song.time_sig).filter(|g| g.is_finite() && *g > 0.0);
+                    scenes.entry(scene_id).or_default().add(len, grid);
                 }
             }
         }
-        let mut scenes: Vec<(u32, f64)> = longest.into_iter().collect();
+        let mut scenes: Vec<(u32, SceneCells)> = scenes.into_iter().collect();
         scenes.sort_unstable_by_key(|(id, _)| *id);
         Self { rows, row_pos, scenes }
     }
@@ -225,7 +247,13 @@ impl SongIndex {
     /// 列 `scene_id` のセルのうち最も長いものの長さ (拍)。`None` = その列にセルを持つ行が無い。
     #[must_use]
     pub fn scene_longest(&self, scene_id: u32) -> Option<f64> {
+        self.scene_cells(scene_id).map(|c| c.longest)
+    }
+
+    /// 列 `scene_id` のセルのまとめ。`None` = その列にセルを持つ行が無い。
+    #[must_use]
+    pub fn scene_cells(&self, scene_id: u32) -> Option<&SceneCells> {
         let scenes = &self.launcher.scenes;
-        scenes.binary_search_by_key(&scene_id, |&(id, _)| id).ok().map(|i| scenes[i].1)
+        scenes.binary_search_by_key(&scene_id, |&(id, _)| id).ok().map(|i| &scenes[i].1)
     }
 }
