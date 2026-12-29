@@ -631,7 +631,7 @@ pub struct InspectorTitle {
     - 字幕デバイスの行に Par が無い。
     - 帯を畳むと、入力中のセリフが確定する (§6-5)。
   - `cargo test -p daw_gui --lib recordable_inputs`
-  - `cargo test -p daw_gui --test clip_rename_smoke`: daw_gui を `--script` で起動する target (CLAUDE.md の判定基準に当たる)。窓なしで音も出ないので、許可なしで回してよい。
+  - `cargo test -p daw_gui --test app_state clip_rename::`: 改名と名前を消す操作。daw_gui は起動しない。
   - `cargo test -p daw_gui --test app_state` の split_fidelity (`split_fidelity.rs:519-` は `inspector_audio_event_summary` を読む)
 - `make arch-lint`: 新しいファイルの budget と、`draw_talk` / `draw_audio_event_section` の関数長が下がっていること。
 
