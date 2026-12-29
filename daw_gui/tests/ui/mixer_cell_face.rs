@@ -330,14 +330,18 @@ fn 録音中のセルは帯と_mixer_で同じに見える() {
 /// カウントインの間は、始まり待ちのセルが拍で点滅し、残りの小節数が出る。
 #[test]
 fn 録音中のセルの中身は左から伸び_カウントイン中は残りの小節数が出る() {
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    ["dark", "light"].into_iter().for_each(|theme| check_takes_in_progress(&mut renderer, theme));
+}
+
+fn check_takes_in_progress(renderer: &mut OffscreenRenderer, theme: &str) {
     use common::cell_take::{CellTakeMark, CellTakeProgress};
     use common::model::{AudioSourcePath, TrackInput};
     use common::protocol::AudioEvent;
     use daw_gui::app::AppEvent;
     use daw_gui::event_launcher::{LauncherEvent, LauncherRow};
     use daw_gui::state::cell_take::TakeAudio;
-    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
-    let (mut app, _rx) = build_app_with_audio("dark");
+    let (mut app, _rx) = build_app_with_audio(theme);
     app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
     app.cur.view.look.mixer_launcher_open = true;
     let project = app.pk();
@@ -353,7 +357,7 @@ fn 録音中のセルの中身は左から伸び_カウントイン中は残り�
     app.cur.recording.count_in_bars = 2;
     let frames_per_beat = u64::from(app.ipc.sample_rate) / 2;
     let mut waiting = |app: &AppData| {
-        let (scene, _) = render(&mut renderer, app, "dark_face_take_count_in");
+        let (scene, _) = render(renderer, app, &format!("{theme}_face_take_count_in"));
         let frames = scene.iter_rects().filter(|r| r.rect.w > 30.0 && r.rect.h > 10.0 && r.border_width > 0.0 && r.border.r > r.border.g + 0.2 && r.border.r > r.border.b + 0.2);
         let alphas: Vec<f32> = frames.map(|r| r.border.a).collect();
         (alphas, scene.iter_glyphs().filter(|g| shown(g) && &*g.text == "2" && g.font_size == 9.0).count())
@@ -383,7 +387,7 @@ fn 録音中のセルの中身は左から伸び_カウントイン中は残り�
             path: AudioSourcePath::Absolute("take.wav".into()),
             sample_rate: SR,
             pitch_semitones: 0.0,
-            peaks: vec![200; (beats * 24_000.0 / 512.0) as usize],
+            peaks: (0..(beats * 24_000.0 / 512.0) as usize).map(|k| 255 - (k * 9 % 200) as u8).collect(),
         });
         for (pitch, beat) in [(60, 0.0), (64, 1.0), (67, 2.0)].into_iter().filter(|_| !played) {
             let at = |b: f64| heard_ns + (b * 0.5e9) as u64;
@@ -391,7 +395,7 @@ fn 録音中のセルの中身は左から伸び_カウントイン中は残り�
             app.handle_event(AppEvent::MidiNoteOff { at_ns: at(beat + 0.5), channel: 0, pitch });
         }
         played = true;
-        let (scene, _) = render(&mut renderer, &app, &format!("dark_face_take_content_{beats}"));
+        let (scene, _) = render(renderer, &app, &format!("{theme}_face_take_content_{beats}"));
         let red = app.theme.core.meter_red;
         let cells: Vec<_> = scene.iter_rects().filter(|r| r.rect.w > 30.0 && r.rect.h > 10.0 && r.fill == red).map(|r| r.rect).collect();
         assert_eq!(cells.len(), 4, "{beats} 拍: 赤いセル");
