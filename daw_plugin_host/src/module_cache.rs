@@ -28,15 +28,17 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use anyhow::{Context, Result};
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::version::clap_version_is_compatible;
 use libloading::{Library, Symbol};
-use vst3::{ComPtr, Steinberg::IPluginFactory};
+use vst3::{ComPtr, ComWrapper, Steinberg::IPluginFactory};
 
+use crate::plugin_instance::HostCallbacks;
+use crate::vst3_host::{Vst3HostApp, Vst3PlugFrame};
 use crate::vst3_scan::resolve_vst3_dso;
 
 /// module exit (`ModuleExit`) の形。引数なしで `bool` を返す。
@@ -101,14 +103,22 @@ impl Drop for Vst3Dso {
 
 /// 読み込み済みの VST3 モジュール。
 ///
-/// フィールドは **drop 順が契約**: `factory` (`Option`、Drop で先に落とす) → `dso` (module exit →
-/// `dlclose`)。SDK のデストラクタと同じ順。
+/// 畳む順が契約 ([`Drop`]): run loop の登録 → `factory` → `dso` (module exit → `dlclose`)。後ろの 2 つは SDK の
+/// デストラクタと同じ順。ホストの側の物 (`context` / `frames`) は DSO より長く生きる (module exit がまだ触りうる)。
+///
+/// **run loop の登録の持ち主は DSO に 1 つ**: JUCE と VSTGUI は、同じ DSO の全 instance の fd を、どれか 1 枚のエディタから
+/// 取った run loop にまとめて載せる。エディタや instance ごとに外すと、残ったエディタまで止まる。
 pub struct Vst3Module {
     /// 解決後の DSO 実体のパス (bundle ではない)。cache の鍵と同じ。
     path: PathBuf,
     /// `GetPluginFactory()` の戻り。`Drop` で `dso` より先に release する。
     factory: Option<ComPtr<IPluginFactory>>,
     dso: Option<Vst3Dso>,
+    /// この番地が、run loop の登録の持ち主の印。
+    context: ComWrapper<Vst3HostApp>,
+    /// この DSO のエディタに渡した `IPlugFrame`。JUCE 8.0.1 以前は、エディタを閉じた後も、そこから取った `IRunLoop` を参照を
+    /// 持たずに覚えていて、次のエディタを開くときに呼ぶ。instance が消えても DSO を畳むまで残す。
+    frames: Mutex<Vec<ComWrapper<Vst3PlugFrame>>>,
 }
 
 impl Vst3Module {
@@ -117,7 +127,30 @@ impl Vst3Module {
         let dso = Vst3Dso::open(dso_path)?;
         let factory = dso.factory()?;
         tracing::info!(path = %dso_path.display(), "VST3 module loaded (module entry + factory)");
-        Ok(Self { path: dso_path.to_path_buf(), factory: Some(factory), dso: Some(dso) })
+        Ok(Self::new(dso_path, factory, Some(dso)))
+    }
+
+    fn new(dso_path: &Path, factory: ComPtr<IPluginFactory>, dso: Option<Vst3Dso>) -> Self {
+        Self {
+            path: dso_path.to_path_buf(),
+            factory: Some(factory),
+            dso,
+            context: ComWrapper::new(Vst3HostApp::new()),
+            frames: Mutex::default(),
+        }
+    }
+
+    /// DSO を読まずに、テストの factory から作る。
+    #[cfg(test)]
+    pub(crate) fn from_factory(factory: ComPtr<IPluginFactory>) -> Arc<Self> {
+        Arc::new(Self::new(Path::new("fake.vst3"), factory, None))
+    }
+
+    /// instance 1 つのエディタに渡す `IPlugFrame`。
+    pub fn plug_frame(&self, callbacks: HostCallbacks) -> ComWrapper<Vst3PlugFrame> {
+        let frame = ComWrapper::new(Vst3PlugFrame::new(callbacks, self.context.run_loop_owner()));
+        self.frames.lock().unwrap_or_else(PoisonError::into_inner).push(frame.clone());
+        frame
     }
 
     /// このモジュールの唯一の factory。全インスタンスがこれを共有する。
@@ -133,6 +166,8 @@ impl Vst3Module {
 
 impl Drop for Vst3Module {
     fn drop(&mut self) {
+        // 解除し忘れた登録を、handler のコードが消える前に外す。
+        crate::run_loop::purge(self.context.run_loop_owner());
         // SDK のデストラクタの順: factory を release してから module exit、最後に unload。
         self.factory = None;
         if self.dso.take().is_some() {

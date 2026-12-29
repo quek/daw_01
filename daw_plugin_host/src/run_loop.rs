@@ -32,8 +32,8 @@ use clap_sys::plugin::clap_plugin;
 use vst3::ComPtr;
 use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, ITimerHandler, ITimerHandlerTrait};
 
-/// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: その instance の `IPlugFrame` か、ホストの
-/// context (`Vst3HostApp`) の番地)。
+/// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: ホストの context (`Vst3HostApp`) の番地。`IPlugFrame` の
+/// 分は DSO の context、`initialize` の分は instance の context)。
 /// [`purge`] の鍵。
 pub type Owner = usize;
 
@@ -60,6 +60,18 @@ struct FdEntry {
     target: FdTarget,
     /// `POLLHUP` / `POLLERR` を知らせ済み (module doc)。`modify_fd` で戻る。
     errored: bool,
+}
+
+impl FdEntry {
+    /// `owner` が `target` で `fd` に掛けた登録か。
+    fn is(&self, owner: Owner, fd: i32, target: &FdTarget) -> bool {
+        self.owner == owner
+            && self.fd == fd
+            && match (&self.target, target) {
+                (FdTarget::Vst3(a), FdTarget::Vst3(b)) => a.as_ptr() == b.as_ptr(),
+                _ => true,
+            }
+    }
 }
 
 struct TimerEntry {
@@ -144,19 +156,20 @@ fn take_timers(r: &mut Registry, keep: impl Fn(&TimerEntry) -> bool) -> Vec<Time
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Registered {
     Yes,
-    /// 負の fd / 同じ持ち主の同じ fd の二重登録。
+    /// 負の fd / 同じ持ち主の同じ fd (VST3 は同じ handler の同じ fd) の二重登録。
     InvalidArgument,
     /// 受け付けられない (plugin-main の外など — [`with_registering`] がログに残す)。
     Refused,
 }
 
-/// CLAP `register_fd` / VST3 `registerEventHandler`。同じ持ち主の同じ fd は 1 つまで (CLAP の規定)。
+/// CLAP `register_fd` / VST3 `registerEventHandler`。同じ持ち主の同じ fd は 1 つまで (CLAP の規定)。VST3 の持ち主は
+/// DSO なので、別の handler なら同じ fd を受ける (エディタごとの handler が 1 本の接続を見る)。
 pub fn register_fd(owner: Owner, fd: i32, flags: u32, target: FdTarget) -> Registered {
     if fd < 0 {
         return Registered::InvalidArgument;
     }
     with_registering("fd registration", owner, |r| {
-        if r.fds.iter().any(|e| e.owner == owner && e.fd == fd) {
+        if r.fds.iter().any(|e| e.is(owner, fd, &target)) {
             return Registered::InvalidArgument;
         }
         tracing::debug!(owner = format!("{owner:#x}"), fd, flags, "run loop: fd registered");
@@ -312,7 +325,7 @@ pub fn dispatch(polled: &[libc::pollfd], now: Instant) {
     }
     drop(closed);
     for (owner, fd, flags, target) in ready {
-        let still = with(|r| r.fds.iter().any(|e| e.owner == owner && e.fd == fd)).unwrap_or(false);
+        let still = with(|r| r.fds.iter().any(|e| e.is(owner, fd, &target))).unwrap_or(false);
         if !still {
             continue;
         }

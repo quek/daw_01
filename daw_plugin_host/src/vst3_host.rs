@@ -489,17 +489,18 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
 
 pub struct Vst3PlugFrame {
     callbacks: HostCallbacks,
+    run_loop_owner: crate::run_loop::Owner,
 }
 
 impl Vst3PlugFrame {
-    pub fn new(callbacks: HostCallbacks) -> Self {
-        Self { callbacks }
+    /// `run_loop_owner` = ここから取った run loop に登録された fd / タイマーの持ち主 (DSO に 1 つ、
+    /// [`crate::module_cache::Vst3Module`])。
+    pub fn new(callbacks: HostCallbacks, run_loop_owner: crate::run_loop::Owner) -> Self {
+        Self { callbacks, run_loop_owner }
     }
 
-    /// この frame (= この instance の view) が `IRunLoop` で登録した fd / タイマーの持ち主
-    /// (`crate::run_loop::Owner`) = この frame の番地 (`ComWrapper` の heap の中で動かない)。
-    pub fn run_loop_owner(&self) -> crate::run_loop::Owner {
-        std::ptr::from_ref(self) as usize
+    fn run_loop_owner(&self) -> crate::run_loop::Owner {
+        self.run_loop_owner
     }
 }
 
@@ -507,13 +508,6 @@ impl Vst3PlugFrame {
 /// provide this interface to the plug-in as additional interface on the IPlugFrame")。
 impl Class for Vst3PlugFrame {
     type Interfaces = (IPlugFrame, vst3::Steinberg::Linux::IRunLoop);
-}
-
-/// 解除し忘れた fd / タイマーを run loop から外す (view の後に frame が落ちる)。
-impl Drop for Vst3PlugFrame {
-    fn drop(&mut self) {
-        crate::run_loop::purge(self.run_loop_owner());
-    }
 }
 
 /// `Linux::IRunLoop` (SDK editorhost の `platform/linux/runloop.cpp` と同じ役)。登録簿は [`crate::run_loop`]。

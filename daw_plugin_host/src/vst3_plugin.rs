@@ -561,7 +561,7 @@ impl Vst3Plugin {
             callbacks.clone(),
             gui_param_edits.clone(),
         ));
-        let plug_frame = ComWrapper::new(Vst3PlugFrame::new(callbacks.clone()));
+        let plug_frame = module.plug_frame(callbacks.clone());
 
         // initialize(component, IHostApplication*)
         let host_app_ptr: *mut FUnknown = host_app
@@ -1450,8 +1450,7 @@ impl LoadedPlugin for Vst3Plugin {
         supported
     }
 
-    /// `IPlugFrame` の登録は捨てない: JUCE は同じ DSO の全 instance の fd を 1 つの run loop にまとめて載せるので、
-    /// 生き残った instance まで止まる。
+    /// DSO の分の登録 (`Vst3Module`) は捨てない: 生き残った instance まで止まる。
     fn abandon(&mut self) {
         crate::run_loop::abandon(self._host_app.run_loop_owner());
     }
@@ -1622,10 +1621,8 @@ impl LoadedPlugin for Vst3Plugin {
                 }
                 self.gui_attached.set(false);
             }
-            // view が `IRunLoop` で登録した fd / タイマーを外す (解除し忘れた view のコールバックを、消えた
-            // view へ配らない)。**view を release する前に**: handler が view の持ち物で参照数を持たない実装
-            // (固定値を返す addRef / release) だと、view が消えた後の handler の release は解放済みの vtable を呼ぶ。
-            crate::run_loop::purge(self.plug_frame.run_loop_owner());
+            // view が `IRunLoop` で登録した fd / タイマーはここで外さない: ほかの instance の分も混ざっている
+            // (`Vst3Module` の doc)。外すのはプラグイン自身で、残りは DSO を畳むときに外す。
             // view ComPtr drops -> release.
             drop(view);
         }

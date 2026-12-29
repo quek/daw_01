@@ -78,6 +78,8 @@ mod vst3_events;
 mod vst3_host;
 mod vst3_params;
 mod vst3_plugin;
+#[cfg(test)]
+mod vst3_plugin_tests;
 mod vst3_stream;
 mod vst3_units;
 mod wsl_quirks;
