@@ -13,8 +13,10 @@ pub struct PluginEdits {
     /// 保存したファイルに入っていない変更のある device と、その最後の変更の番号。
     unsaved: HashMap<u64, u64>,
     /// live の Song の state blob (`PluginInstance::state`) に入っていない変更のある device と、その最後の変更の番号。
-    /// autosave は live を書くので、これがあれば先に取り直す。
+    /// autosave は live を書くので、これがあれば先に取り直す ([`Self::any_wants_autosave`])。
     stale: HashMap<u64, u64>,
+    /// `stale` のうち、自動保存から取り直しても取れなかった変更。同じ変更のために、もう一度は取り直さない。
+    given_up: HashMap<u64, u64>,
 }
 
 impl PluginEdits {
@@ -25,7 +27,8 @@ impl PluginEdits {
         self.stale.insert(device_id, self.last);
     }
 
-    /// 番号 `through` を控えて送った `RequestAllStates` の応答に、もう入っている変更。
+    /// 番号 `through` を控えて送った `RequestAllStates` の応答で分かった変更 (応答に入っているか、入らなかった
+    /// = その device は `missed`)。
     pub fn note_included(&mut self, device_id: u64, through: u64) {
         self.unsaved.entry(device_id).or_insert(through);
         self.stale.entry(device_id).or_insert(through);
@@ -47,6 +50,22 @@ impl PluginEdits {
         settle(&mut self.stale, through, missed);
     }
 
+    /// 自動保存の取り直しが `missed` の分を取れなかった。
+    pub fn give_up(&mut self, through: u64, missed: &HashSet<u64>) {
+        let stale = missed.iter().filter_map(|id| Some((*id, *self.stale.get(id)?)));
+        self.given_up.extend(stale.filter(|(_, at)| *at <= through));
+    }
+
+    /// 自動保存で取り直す変更が `device_id` にあるか。
+    pub fn wants_autosave(&self, device_id: u64) -> bool {
+        self.stale.get(&device_id).is_some_and(|at| self.given_up.get(&device_id) != Some(at))
+    }
+
+    /// [`Self::wants_autosave`] の device があるか。
+    pub fn any_wants_autosave(&self) -> bool {
+        self.stale.keys().any(|id| self.wants_autosave(*id))
+    }
+
     /// 今の中身を、全部保存済みとみなす。
     pub fn mark_all_saved(&mut self) {
         self.unsaved.clear();
@@ -56,6 +75,7 @@ impl PluginEdits {
     pub fn clear(&mut self) {
         self.unsaved.clear();
         self.stale.clear();
+        self.given_up.clear();
     }
 
     pub fn any_unsaved(&self) -> bool {
@@ -66,8 +86,9 @@ impl PluginEdits {
         self.unsaved.contains_key(&device_id)
     }
 
-    pub fn any_stale(&self) -> bool {
-        !self.stale.is_empty()
+    /// live の Song の blob に入っていない変更があるか。
+    pub fn is_stale(&self, device_id: u64) -> bool {
+        self.stale.contains_key(&device_id)
     }
 }
 

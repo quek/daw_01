@@ -405,7 +405,13 @@ impl AppData {
     /// 子を起こし直し、録音中だった音を拾う。`planned`: 子が落ちたのではなく、こちらが起こし直す
     /// ([`Self::restart_audio_child`])。戻り値は、録音の知らせ (無ければ空)。
     fn recover_child(&mut self, kind: common::protocol::ChildKind, planned: bool) -> String {
-        self.replace_child(kind, planned);
+        let mut told = Vec::new();
+        self.replace_child(kind, planned, &mut told);
+        if !told.is_empty() {
+            // 長いと端で切れるので、保存がどうなったかを先に出す。
+            let restarted = std::mem::replace(&mut self.ui_ephemeral.status_message, told.join(" — "));
+            self.append_status(&restarted);
+        }
         if kind == common::protocol::ChildKind::Audio && !self.shutdown.is_shutting_down() {
             self.salvage_recordings_of_lost_engine()
         } else {
@@ -413,7 +419,8 @@ impl AppData {
         }
     }
 
-    fn replace_child(&mut self, kind: common::protocol::ChildKind, planned: bool) {
+    /// `told` = 子の返事を諦めた後始末の知らせ (status は、起こし直した結果で置き換わる)。
+    fn replace_child(&mut self, kind: common::protocol::ChildKind, planned: bool, told: &mut Vec<String>) {
         use common::protocol::ChildKind;
         // (r.md #61) 終了シーケンス中の切断は crash ではなく **こちらが頼んだ
         // 結果**。ここで respawn すると「終了しようとしているのに子が生き返る」。
@@ -484,11 +491,14 @@ impl AppData {
                 // 諦めた場合は status_message がその旨を伝える)。host に頼む前に解決できなかったもの
                 // (この PC に無い / plugin の一覧が無い) は host と関係なく読み込めないので残す。
                 self.for_each_tab(|app| app.cur.pipc.failed_plugin_loads.retain(|_, problem| problem.is_unresolved()));
-                // plugin state 取得待ちの round-trip はもう完了しない
-                // (host 消滅で AllStatesReceived が来ない)。 stale な queue / 保留ガードを
-                // 破棄して GUI の恒久ロックを防ぐ。 hang watchdog (`abort_state_roundtrip`)
-                // と同じ脱出処理に一本化する。
-                self.for_each_tab(AppData::abort_state_roundtrip);
+                // plugin の設定を待っている往復は、もう完了しない。
+                self.for_each_tab(|app| {
+                    app.ui_ephemeral.status_message.clear();
+                    app.give_up_on_states(std::time::Instant::now());
+                    told.extend(Some(std::mem::take(&mut app.ui_ephemeral.status_message)).filter(|t| !t.is_empty()));
+                });
+                // 焼き終えた plugin を戻す返事も、もう来ない。
+                self.send_audio(common::protocol::AudioCommand::BakePluginsReleased { request: self.ipc.bake_request });
                 tracing::warn!("daw_plugin_host child disconnected");
             }
         }
@@ -531,7 +541,7 @@ impl AppData {
         }
 
         // (r.md #61) **入口のガードをもう一度評価する**。この関数の途中で
-        // `abort_state_roundtrip` が「保留していた終了意図を聞き直す」経路
+        // `give_up_on_states` が「保留していた終了意図を聞き直す」経路
         // (project.rs) を通り、clean な project なら `begin_shutdown` まで
         // **同期的に**走り切ることがある。入口のガードは「この関数の実行中に
         // phase は変わらない」を前提にしていたが、そこが崩れる。

@@ -34,6 +34,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::atomic::Ordering;
 
 use common::model::{AutomationTarget, Device, LoopRegion, ParamStoreAt, Song, SplitEdge, TrackBuiltinParam};
 use common::port_config::PortConfig;
@@ -67,6 +68,9 @@ pub enum ChainOp {
         voice_slot: u32,
         /// 出た音の遅延 (曲の位置から音を作る plugin。他は、届くものの方を遅らせる)。
         delay: Option<Delay>,
+        /// 処理できなかった回に、素通しの音を plugin の遅れの分だけ遅らせる線 (他の道は、その分遅らせてある)。`delay` とは
+        /// 同時に置かれない。
+        dry: Option<Delay>,
         /// 届く音の遅れ (plugin へは、その音の位置を渡す)。
         at: u32,
     },
@@ -149,6 +153,8 @@ pub enum LineKey {
     Bus(u64),
     /// plugin から出た音 (`ChainOp::Plugin::delay`)。
     Out(u64),
+    /// 処理できなかった plugin の素通しの音 (`ChainOp::Plugin::dry`)。
+    Through(u64),
     /// device の port へ届ける鍵 (`ChainOp::Key`)。
     Key(u64, u8),
     AfterInstrument,
@@ -321,13 +327,12 @@ pub struct NoteInput {
     pub voices: VoiceTable,
     /// 受け取るノートの遅延。ノートを受けない / 流れてこない plugin は `None`。
     pub delay: Option<NoteDelay>,
-    pub life: Life,
 }
 
 impl NoteInput {
     /// `dispatched` = この program がその plugin を走らせる ([`VoiceTable::dispatched`])。
     pub fn new(device_id: u64, dispatched: bool, delay: Option<NoteDelay>) -> Self {
-        Self { voices: VoiceTable::new(device_id, dispatched), delay, life: Life::default() }
+        Self { voices: VoiceTable::new(device_id, dispatched), delay }
     }
 
     /// 流れている `notes` のうち、この buffer で受け取るもの。
@@ -630,22 +635,22 @@ pub fn run_chain_program(
     let mut midi_replaced = false;
     for op in &ops[start..end] {
         match op {
-            ChainOp::Plugin { device_id, ports, voice_slot, delay: out, at } => {
-                let Some(NoteInput { voices, delay, life }) = note_inputs.get_mut(*voice_slot as usize) else { continue };
+            ChainOp::Plugin { device_id, ports, voice_slot, delay: out, dry, at } => {
+                let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) else { continue };
                 let notes = NoteInput::due(delay, *path, midi_a, n);
-                let out = out.and_then(|d| d.line(delay_lines));
-                if run_plugin(*device_id, *at, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, life, *path, out) {
+                let (out, dry) = match out {
+                    Some(out) => (out.line(delay_lines), None),
+                    None => (None, dry.and_then(|d| d.line(delay_lines))),
+                };
+                if run_plugin(*device_id, *at, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path, out, dry) {
                     std::mem::swap(midi_a, midi_b);
                     midi_replaced = true;
                     *path = path_through(*path, *device_id);
                 }
             }
             ChainOp::Bypassed { device_id, voice_slot, rings } => {
-                if let Some(NoteInput { voices, delay, life }) = note_inputs.get_mut(*voice_slot as usize) {
-                    if !rings {
-                        *life = Life::Resting;
-                    }
-                    super::bypass::ring_out(*device_id, voices, life, NoteInput::due(delay, *path, midi_a, n), *path, ctx);
+                if let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) {
+                    super::bypass::ring_out(*device_id, voices, *rings, NoteInput::due(delay, *path, midi_a, n), *path, ctx);
                 }
             }
             ChainOp::DelayAudio(delay) => delay.run(delay_lines, &mut bus_l[..n], &mut bus_r[..n]),
@@ -1101,6 +1106,27 @@ pub(super) fn usable_plugin<'a>(ctx: &ProgramCtx<'a>, device_id: u64) -> Option<
     super::execute::pair_usable(ws, entry).then_some((&**entry, lease, ws))
 }
 
+/// 走らせない plugin のパラアウトを黙らせる (前の回の音を、読む側がまた足す)。隔離した plugin の pd には触らない (読む側も
+/// 読まない)。
+pub(super) fn mute_aux_outs(ctx: &ProgramCtx<'_>, device_id: u64) {
+    if let Some(entry) = attached(ctx, device_id) {
+        entry.plugin_ref.data_mut().aux_out_active.fill(0);
+    }
+}
+
+/// 載っていて、隔離していない plugin。
+fn attached<'a>(ctx: &ProgramCtx<'a>, device_id: u64) -> Option<&'a PluginEntry> {
+    ctx.plugin_refs.get(&device_id).map(|e| &**e).filter(|e| !e.quarantined.load(Ordering::Acquire))
+}
+
+/// plugin が処理しなかった回: バスの音を `dry` で遅らせて素通しにする。
+fn pass_through(bus_l: &mut [f32], bus_r: &mut [f32], out_delay: Option<&mut DelayLine>, dry: Option<&mut DelayLine>) {
+    pour(None, out_delay, bus_l.len(), |_, _, _| {});
+    if let Some(dry) = dry {
+        dry.step_in_place(bus_l, bus_r);
+    }
+}
+
 /// 1 plugin を現在のバスへ dispatch する (v23 の port 直結規則)。戻り値 = note_out で
 /// MIDI バスを置換したか。
 #[allow(clippy::too_many_arguments)]
@@ -1116,9 +1142,9 @@ fn run_plugin(
     n: usize,
     ctx: &ProgramCtx<'_>,
     voices: &mut VoiceTable,
-    life: &mut Life,
     note_path: u64,
     out_delay: Option<&mut DelayLine>,
+    dry: Option<&mut DelayLine>,
 ) -> bool {
     // ノートの起点 (per-note 変調) は、届くノートの所の時刻で数える。
     let note_time = |frame: u32| ctx.transport(lag, frame).note_time();
@@ -1129,7 +1155,12 @@ fn run_plugin(
     voices.ahead = (now.0 - here.0, now.1 - here.1);
     let Some((entry, lease, ws)) = usable_plugin(ctx, device_id) else {
         voices.skip(note_path, secs0, notes);
-        pour(None, out_delay, n, |_, _, _| {});
+        // 載っているのに依頼できなかった (依頼口がどれも塞がっている)。
+        if let Some(entry) = attached(ctx, device_id) {
+            entry.missed.store(true, Ordering::Release);
+        }
+        mute_aux_outs(ctx, device_id);
+        pass_through(&mut bus_l[..n], &mut bus_r[..n], out_delay, dry);
         return false;
     };
     let pd = entry.plugin_ref.data_mut();
@@ -1138,7 +1169,7 @@ fn run_plugin(
     pd.sample_rate = ctx.sample_rate;
     super::execute::set_pd_transport(pd, ctx.song, &ctx.plugin_transport(lag));
     // バイパスを、鳴り止む前に解いた。押したままのノートは、そのまま続ける。
-    if matches!(life, Life::Ringing { .. }) && !voices.holds() {
+    if matches!(entry.life.get(), Life::Ringing { .. }) && !voices.holds() {
         pd.run = RUN_FRESH;
     }
     // ---- inputs: device の port を持つものだけ現在のバスを渡す ----
@@ -1190,11 +1221,15 @@ fn run_plugin(
         pd.buffer_in[1][..n].copy_from_slice(&bus_r[..n]);
     }
     if !super::execute::dispatch_bounded(lease, ws, entry) {
+        entry.missed.store(true, Ordering::Release);
         voices.unheard();
-        pour(None, out_delay, n, |_, _, _| {});
+        pass_through(&mut bus_l[..n], &mut bus_r[..n], out_delay, dry);
         return false;
     }
-    *life = Life::Playing;
+    if let Some(dry) = dry {
+        dry.feed(&bus_l[..n], &bus_r[..n]);
+    }
+    entry.life.set(Life::Playing);
     // ---- outputs ----
     // r.md #117: plugin がボイスを閉じた通知 (`NoteEnd`) でボイス表から外す。
     let events = &pd.events_out[..(pd.n_events_out as usize).min(pd.events_out.len())];
@@ -1451,7 +1486,8 @@ mod tests {
         assert_eq!(bus.0, delayed, "音源の chain (latency 4) に揃えて 4 sample 遅れる");
     }
 
-    /// `AfterInstrument`: 焼いた音は遅延を揃えてバスへ足され、手前の段 (gain 0.5 の Parallel) を通らない。
+    /// `AfterInstrument`: 焼いた音は遅延を揃えてバスへ足され、手前の段 (gain 0.5 の Parallel) を通らない。走らせる口の無い
+    /// 音源の素通しも、同じだけ遅れる。
     #[test]
     fn after_instrument_audio_skips_the_devices_before_it() {
         let song = song_with(vec![parallel(10, vec![ParallelChain { gain: 0.5, ..chain(11, vec![hybrid(5)]) }])]);
@@ -1461,7 +1497,7 @@ mod tests {
         r[..8].fill(20.0);
         let mut bus = ramp(8);
         run_block(&mut program, &song, NativeIo::default(), 8, &mut bus, &mut Vec::with_capacity(MAX_EVENTS));
-        let want = |k: f32, baked: f32| (0..8).map(|i| k * i as f32 + if i < 2 { 0.0 } else { baked }).collect::<Vec<_>>();
+        let want = |k: f32, baked: f32| (0..8).map(|i| if i < 2 { 0.0 } else { k * (i - 2) as f32 + baked }).collect::<Vec<_>>();
         assert_eq!(bus, (want(0.5, 10.0), want(-0.5, 20.0)));
     }
 

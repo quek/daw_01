@@ -102,7 +102,7 @@ impl AppData {
                 self.on_loudness_complete(report, error, cancelled);
             }
             AudioEvent::BakeAwaitsPlugins { request, .. } => self.reinit_plugins_for_bake(request),
-            AudioEvent::BakeReleasesPlugins { request, .. } => self.release_plugins_from_bake(request),
+            AudioEvent::BakeReleasesPlugins { request } => self.release_plugins_from_bake(request),
             AudioEvent::BounceClipFxComplete {
                 path,
                 source_track,
@@ -196,6 +196,7 @@ impl AppData {
                 // ことはない)。
                 self.fire_pending_loudness_analysis();
             }
+            PluginEvent::BakeReleased { request } => self.send_audio(AudioCommand::BakePluginsReleased { request }),
             PluginEvent::DevicesReinitDone { request, .. } => {
                 self.send_audio(AudioCommand::BakePluginsReady { project: self.pk(), request });
             }
@@ -237,6 +238,9 @@ impl AppData {
             }
             PluginEvent::SlotPluginLost { device: DeviceAddr { device_id, .. }, reason } => {
                 self.on_plugin_silenced(device_id, PluginProblem::Lost(reason));
+            }
+            PluginEvent::PluginStateNotCarried { device: DeviceAddr { device_id, .. }, reason } => {
+                self.on_plugin_state_not_carried(device_id, &reason);
             }
             PluginEvent::AllPluginStates { request, entries, .. } => {
                 self.on_all_states_from_child(request, entries);

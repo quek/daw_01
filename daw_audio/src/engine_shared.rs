@@ -183,6 +183,10 @@ pub struct PluginEntry {
     /// あり、入力を書くと並行 process と race する。plugin_host respawn /
     /// SetSlotPlugin 再ロード (= 新 entry) で解除。
     pub quarantined: AtomicBool,
+    /// 鳴らすはずのブロックを処理しなかった (外れている・失敗した)。書き出しが下ろして見る。
+    pub missed: AtomicBool,
+    /// 溜めた音があるか (`crate::graph::bypass`)。
+    pub life: crate::graph::bypass::LifeCell,
     /// `AudioEvent::PluginUnresponsive` を送ったか (notify thread の dedup)。
     pub unresponsive_notified: AtomicBool,
     /// daw_audio 側の shmem mapping を entry の寿命に束ねる (旧 `Box::leak`
@@ -205,6 +209,8 @@ impl PluginEntry {
                 process_data: handle.ptr(),
             },
             quarantined: AtomicBool::new(false),
+            missed: AtomicBool::new(false),
+            life: Default::default(),
             unresponsive_notified: AtomicBool::new(false),
             _handle: Some(handle),
         }
@@ -223,6 +229,8 @@ impl PluginEntry {
                 process_data,
             },
             quarantined: AtomicBool::new(false),
+            missed: AtomicBool::new(false),
+            life: Default::default(),
             unresponsive_notified: AtomicBool::new(false),
             _handle: None,
         }
@@ -651,6 +659,8 @@ pub struct EngineShared {
     pub export_cancel: AtomicBool,
     /// 焼く plugin を初期化し終えた、と最後に知らされた番号 (`AudioCommand::BakePluginsReady`)。
     pub bake_ready: AtomicU64,
+    /// 焼いた plugin を実時間の処理に戻し終えた、と最後に知らされた番号 (`AudioCommand::BakePluginsReleased`)。
+    pub bake_released: AtomicU64,
     /// CPAL callback が buffer を処理している間 `true` (`EngineRt::process_buffer` の頭で立て、抜けるときに下ろす)。
     ///
     /// 書き出しとの排他は Dekker 型: callback は **これを立ててから** `export_running` を読み、書き出しは
@@ -680,6 +690,7 @@ impl EngineShared {
             export_running: AtomicBool::new(false),
             export_cancel: AtomicBool::new(false),
             bake_ready: AtomicU64::new(0),
+            bake_released: AtomicU64::new(0),
             live_rendering: AtomicBool::new(false),
             rt_join_failed: AtomicBool::new(false),
             rt_warned: AtomicBool::new(false),

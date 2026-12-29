@@ -1133,10 +1133,8 @@ impl AppData {
             return;
         }
         let project = self.cur.key;
-        self.cur.pipc.awaited_state_request = None;
-        // in-flight だった round-trip の応答が来た。 watchdog の deadline を
-        // 解除する。 この後 queue に後続があれば dispatch_front_state_request が再武装する。
-        self.cur.pipc.state_request_sent_at = None;
+        // この後 queue に後続があれば、次の往復が待ち始める。
+        self.cur.pipc.forget_state_request();
         // live song と undo / redo の全 Song の plugin state を最新化する (= Deferred の Undo snapshot が最新 knob を
         // 捕まえ、履歴ジャンプでどの state から載せ直しても最新の値で載るため — `SongDoc::write_back_plugin_state`)。
         // Save の serialize 対象は live ではなく凍結 snapshot なので、 下の match 内で snapshot 側に
@@ -1151,6 +1149,13 @@ impl AppData {
         let plugin_edits = self.cur.pipc.state_request_plugin_edits;
         let missed = missed_devices(&states);
         self.cur.song_doc.plugin_edits.mark_written_back(plugin_edits, &missed);
+        let request = self.cur.pipc.pending_state_queue.front();
+        let autosave = matches!(request, Some(PendingStateRequest::Autosave));
+        if autosave || matches!(request, Some(PendingStateRequest::Save { .. })) {
+            // 変更を報告しない plugin も、触った後の設定を取れなければ、変わったかもしれない。
+            let unread: Vec<SlotState> = states.iter().filter(|s| missed.contains(&s.device_id)).cloned().collect();
+            self.note_unreported_changes(&unread);
+        }
         // Phase 6 review (silent corruption fix): plugin_host 側で
         // `state_save()` が `Err` を返したエントリは `SlotState.error`
         // 経由で報告される。 旧コードはこれを `.ok().flatten()` で握り
@@ -1163,6 +1168,8 @@ impl AppData {
         let failed: Vec<&SlotState> = states
             .iter()
             .filter(|s| s.error.is_some())
+            // 自動保存は、触った変更を取れなかったことだけを、変更ごとに 1 回知らせる。
+            .filter(|s| !autosave || self.cur.song_doc.plugin_edits.wants_autosave(s.device_id))
             .collect();
         if !failed.is_empty() {
             let mut msg = format!("Plugin state 保存失敗 ({} 件): ", failed.len());
@@ -1181,6 +1188,12 @@ impl AppData {
             tracing::error!(failed_count = failed.len(), %msg, "plugin state save failures");
             self.ui_ephemeral.status_message = msg;
         }
+        if autosave {
+            // 受け取りの途中の物 (`WindowEdits::Left`) は、次の回に取り直す。
+            let broken = states.iter().filter(|s| s.error.is_some()).map(|s| s.device_id).collect();
+            self.cur.song_doc.plugin_edits.give_up(plugin_edits, &broken);
+        }
+        let failed = !failed.is_empty();
         let Some(req) = self.cur.pipc.pending_state_queue.pop_front() else {
             return;
         };
@@ -1203,15 +1216,13 @@ impl AppData {
                 let mut snapshot =
                     snapshot.unwrap_or_else(|| Box::new(self.song_to_save()));
                 write_back.apply(&mut snapshot);
-                // 変更を報告しない plugin も、触った後の設定を取れなければ、変わったかもしれない。
-                let unread: Vec<SlotState> = states.iter().filter(|s| missed.contains(&s.device_id)).cloned().collect();
-                self.note_unreported_changes(&unread);
-                if let Some(names) = self.unsaved_plugin_names(&missed) {
-                    self.ui_ephemeral.status_message =
-                        format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください");
+                if let Some(names) = self.late_plugin_names(&states) {
+                    let late = format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください");
+                    let status = &mut self.ui_ephemeral.status_message;
+                    *status = if failed { format!("{status} / {late}") } else { late };
                 }
                 let digest = PluginStateDigest::of(&states);
-                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest };
+                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest, old: None };
                 self.finish_save(snapshot, path, snap_epoch, Some(saved));
             }
             PendingStateRequest::Baseline => self.finish_plugin_state_baseline(&states),

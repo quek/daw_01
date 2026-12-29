@@ -149,7 +149,12 @@ unsafe extern "C" fn tap_save(
     } else if let Some(save) = unsafe { (*tap.iface).save } {
         tap.status.set(unsafe { save(tap.handle, store, state, flags, features) });
     }
-    tap.status.get()
+    // 失敗を返すと、lilv はもう保存した分まで捨てる (`lilv_state_new_from_instance`)。`NO_PROPERTY` は、値の無い物が
+    // あるだけ ([`check`])。
+    match tap.status.get() {
+        lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_PROPERTY => lv2_sys::LV2_State_Status_LV2_STATE_SUCCESS,
+        status => status,
+    }
 }
 
 unsafe extern "C" fn tap_restore(

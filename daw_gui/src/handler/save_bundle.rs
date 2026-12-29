@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 use common::model::Song;
 
+use crate::app_types::DirtyGuardAction;
+use crate::handler::hold_over::QuitHold;
 use crate::handler::plugin_dirty::SavedPluginState;
 use crate::media_bundle::{self, TransferFailure};
 use crate::state::*;
@@ -197,12 +199,13 @@ impl AppData {
         }
         // r.md #160: plugin の中身は、state を取り直す要求を送った時点までがファイルに入った。往復の間に
         // 報告された変更は入っている保証が無いので降ろさない (下の再保存 loop / 次の保存が確定する)。
-        let mut plugins_missed = false;
+        let (mut plugins_missed, mut old) = (false, None);
         match plugin_state {
             Some(saved) => {
                 let edits = &mut self.cur.song_doc.plugin_edits;
                 edits.mark_saved(saved.through_edits, &saved.missed);
                 plugins_missed = saved.missed.iter().any(|&id| edits.is_unsaved(id));
+                old = saved.old;
                 self.rebase_plugin_state_on_save(saved.digest);
             }
             None => self.cur.song_doc.plugin_edits.mark_all_saved(),
@@ -231,6 +234,12 @@ impl AppData {
         }
         // 運べなかった媒体は、 掃除の報告より優先して出す (文書が未保存のまま残る理由)。
         Self::report_transfer_failures(&failures, &mut self.ui_ephemeral.status_message);
+        if let Some(old) = &old {
+            if failures.is_empty() {
+                self.ui_ephemeral.status_message.clear();
+            }
+            self.append_status(&old.on_screen());
+        }
         // PR6: migration (直上の normalize) で audio_sources の path が
         // `Absolute(import_cache)` → `ProjectRelative(samples/)` に書き換わり、
         // project_dir も新たに確定した (file_path は上で path に設定済)。
@@ -247,7 +256,14 @@ impl AppData {
         // を実行する。 save 成功が分かるこの場所で判定するので、 失敗時の無限
         // 再保存ループに陥らない。
         if self.guard_waits_for_cur() {
-            if !failures.is_empty() || plugins_missed {
+            let quits = matches!(&self.ui_ephemeral.guard_after_save, Some(g) if matches!(g.action, DirtyGuardAction::Quit(_)));
+            if let Some(old) = old.filter(|_| failures.is_empty() && quits) {
+                // 待っても取れないので、終われなくしない。設定が古いことは次の起動で知らせる。
+                self.cur.pipc.quit_hold = QuitHold::SavedWithOldSettings(old);
+                if let Some(guard) = self.ui_ephemeral.guard_after_save.take() {
+                    self.perform_guard_action(guard.action);
+                }
+            } else if !failures.is_empty() || plugins_missed {
                 // 媒体を運び切れなかった・plugin の設定が取れなかった: 保留操作 (終了 / タブを閉じる) を実行すると、 bundle に入っていないまま気付かずに終わる。
                 // 再保存しても同じ理由で失敗し続けるので、 保存失敗と同じく保留を捨てる。
                 self.drop_guard_of_cur();

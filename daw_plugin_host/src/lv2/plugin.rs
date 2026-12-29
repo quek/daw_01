@@ -294,6 +294,7 @@ impl Lv2Plugin {
         let (saved, failed) = self.save_state_string()?;
         if let Some(reason) = failed {
             tracing::warn!(plugin = %self.name, %reason, "LV2 state was only partly carried over to the new instance");
+            (self.callbacks.on_state_not_carried)(reason);
         }
         // `lv2:sampleRate` のポートの範囲は sample rate の倍数 — 新しい rate で読み直す。
         let layout = Arc::new(PortLayout::read(&self.world, self.plugin, format.sample_rate)?);
