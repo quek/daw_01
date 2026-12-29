@@ -786,6 +786,7 @@ impl AppData {
         }
         self.cur.recording.requested = false;
         self.cur.recording.live = false;
+        self.cur.recording.fired_before_recording.clear();
         // 読み込み待ちで預かった再生は、録音なしで走らせる (残すと、Rec が消えたまま後から録音が始まる)。
         self.cur.transport.pending_play_record = None;
         // 押しっぱなしのノートは、ここで長さを確定する。放置すると仮の長さ

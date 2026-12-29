@@ -406,6 +406,8 @@ impl AppData {
         // モニターで鳴らしている held は reinit が黙らせるので、こちらは
         // 台帳だけ畳む (残すと次の note-off で存在しない音を止めにいく)。
         self.cur.recording.monitor_notes.clear();
+        // 試聴の列は transport と関わりなく進むので、残すとマスターが戻った後に続きが鳴る。
+        self.stop_midi_capture_preview();
         self.send_audio(AudioCommand::Panic);
         self.cur.transport.panic_reinit_due = Some(std::time::Instant::now());
         self.cur.transport.panic_release_pending = true;
