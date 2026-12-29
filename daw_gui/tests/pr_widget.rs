@@ -264,7 +264,7 @@ fn 頭より左の空きへ動かすとクリップが伸びて画面は動か�
     });
     let key = ClipKey { track_id: 2, clip_id: 20 };
     app.handle_event(AppEvent::SetClipSelection(vec![key]));
-    app.cur.peph.pending_pianoroll_fit = false;
+    app.cur.peph.pending_pianoroll_fit = None;
     // 覚えていない表示位置はクリップの頭 (8) から。画面の左端を 1 小節目へ。
     app.handle_event(AppEvent::SetPianoRollScrollX(-8.0));
     let clip = |app: &AppData| app.cur.song_doc.song().clip_by_key(key).expect("clip").clone();
@@ -289,7 +289,7 @@ fn 隣のクリップへ動かすとその中へ移って隣も開く() {
     });
     let (right, left) = (ClipKey { track_id: 2, clip_id: 20 }, ClipKey { track_id: 2, clip_id: 21 });
     app.handle_event(AppEvent::SetClipSelection(vec![right]));
-    app.cur.peph.pending_pianoroll_fit = false;
+    app.cur.peph.pending_pianoroll_fit = None;
     app.handle_event(AppEvent::SetPianoRollScrollX(-4.0));
     drag_edge(&mut app, 4.5, 3.5, 60, no_mods());
     assert_spans(&app, 2, 20, &[(2.0, 1.0)]);
@@ -331,7 +331,7 @@ fn app_with_a_closed_neighbour(left: Vec<Note>, right: Vec<Note>) -> AppData {
         song.tracks[1].clips.push(Clip { id: 21, start_beat: 0.0, length_beats: 4.0, content_id, ..Clip::default() });
     });
     app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: 2, clip_id: 20 }]));
-    app.cur.peph.pending_pianoroll_fit = false;
+    app.cur.peph.pending_pianoroll_fit = None;
     app.handle_event(AppEvent::SetPianoRollScrollX(-4.0));
     app
 }
@@ -520,7 +520,7 @@ fn 割った片を両方開いていてもノートを動かせる() {
         let keys = [10, 11].map(|clip_id| ClipKey { track_id: 1, clip_id });
         app.handle_event(AppEvent::SetClipSelection(keys.to_vec()));
         assert_eq!(app.shown_pianoroll_clips(), keys);
-        app.cur.peph.pending_pianoroll_fit = false;
+        app.cur.peph.pending_pianoroll_fit = None;
         app.cur.view.look.multi_clip_view_key = keys.to_vec();
         app.cur.view.look.multi_clip_view = common::model::PianoRollViewState::default();
         app
@@ -545,7 +545,7 @@ fn 左端のノートを縦に引いても画面は横へ流れない() {
     let mut app = app_with_two_clips(Vec::new(), vec![mk_note(60, 0.0, 1.0, 100)], false);
     app.edit_song(|song| song.tracks[1].clips[0].start_beat = 8.0);
     app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: 2, clip_id: 20 }]));
-    app.cur.peph.pending_pianoroll_fit = false;
+    app.cur.peph.pending_pianoroll_fit = None;
     let mut host = UiHost::<AppData>::no_redraw();
     let (x, m) = (GRID_X + 15.0, no_mods());
     drive_pointer(&mut host, &mut app, press(x, pitch_y(60), m));
@@ -812,7 +812,7 @@ fn app_with_two_clips(first: Vec<Note>, second: Vec<Note>, linked: bool) -> AppD
     app.handle_event(AppEvent::SetClipSelection(keys.to_vec()));
     assert_eq!(app.shown_pianoroll_clips(), keys, "2 つとも表示する");
     // 複数表示の自動フィットを止め、px → 拍の換算を既定のズームに固定する。
-    app.cur.peph.pending_pianoroll_fit = false;
+    app.cur.peph.pending_pianoroll_fit = None;
     app.cur.view.look.multi_clip_view_key = keys.to_vec();
     app.cur.view.look.multi_clip_view = common::model::PianoRollViewState::default();
     let all = keys.map(|key| NoteKey::in_clip(key, clip_notes(&app, key.track_id, key.clip_id).iter().map(|n| n.id)));
@@ -1459,7 +1459,7 @@ fn open_cell(app: &mut AppData, notes: Vec<Note>) -> ClipKey {
     let key = ClipKey { track_id: 1, clip_id: clip.id };
     app.cur.view.look.piano_roll_views.insert(key, common::model::PianoRollViewState::default());
     // 初めて開いたセルの auto-fit (grid の実寸待ち) を取り消す — px → 拍の換算を既定ズームに固定する。
-    app.cur.peph.pending_pianoroll_fit = false;
+    app.cur.peph.pending_pianoroll_fit = None;
     key
 }
 

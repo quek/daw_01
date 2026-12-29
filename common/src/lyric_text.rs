@@ -468,7 +468,7 @@ impl Alignment {
     }
 
     /// かたまり `(行, かたまり)` ごとに、そのモーラを受けたノートの id (ノートの時刻順)。
-    /// カラオケの塗り (`lyric_karaoke`) とピアノロールの漢字が共通に使う。
+    /// カラオケの塗り (`lyric_karaoke`) とピアノロールの歌詞の帯が共通に使う。
     #[must_use]
     pub fn unit_notes(&self) -> BTreeMap<(usize, usize), Vec<u32>> {
         let mut out: BTreeMap<(usize, usize), Vec<u32>> = BTreeMap::new();

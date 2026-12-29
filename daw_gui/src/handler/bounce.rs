@@ -300,16 +300,27 @@ impl AppData {
         }
         // 合成は録り終えた曲で頼む (焼き始めてから録り終えると、合成した歌が古くなる)。
         self.end_recording_for_bake();
-        self.cur.pipc.pending_vocal_synth_bounce = Some(PendingVocalSynthBounce { target });
+        self.cur.pipc.pending_vocal_synth_bounce = Some(PendingVocalSynthBounce { target, sung: None });
         // r.md #27: bounce は合成完了 (`VocalSynthReady`) を待つので、metadata が
         // 前回送信と不変でも必ず再送して synth 世代を進める。差分キャッシュを迂回
         // するため該当 device の entry を落としてから flush する (= 直前の合成が
         // engine 未起動等で失敗していても bounce で確実に再試行される)。
         self.cur.pvv.voicevox_metadata_sent.remove(&device_id);
         self.sync_vocal_metadata();
+        let sung = self.cur.pvv.voicevox_metadata_sent.get(&device_id).cloned();
+        self.cur.pipc.pending_vocal_synth_bounce = Some(PendingVocalSynthBounce { target, sung });
         self.await_vocal_synth(&[device_id]);
         self.ui_ephemeral.status_message = format!("Bounce: 歌唱を合成中...{}", self.bounce_progress());
         Ok(())
+    }
+
+    /// 合成を待っている間に、Bounce する歌が変わったか (歌詞を直した・ノートを動かした・漢字の読みが届いた)。帯に打ちかけの字もここで
+    /// 曲に書く。
+    pub(crate) fn sung_changed_since_asked(&mut self, device_id: u64) -> bool {
+        self.write_typed_lyric();
+        self.sync_vocal_metadata();
+        let Some(asked) = &self.cur.pipc.pending_vocal_synth_bounce else { return false };
+        asked.sung.as_ref() != self.cur.pvv.voicevox_metadata_sent.get(&device_id)
     }
 
     /// bounce 完了/失敗時に、 `start_clip_bounce` が `LoadSong(isolated)` で退避させた

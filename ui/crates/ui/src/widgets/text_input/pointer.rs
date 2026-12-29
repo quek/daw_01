@@ -24,7 +24,7 @@ const DRAG_SCROLL_PX: (f32, f32) = (1.0, 18.0);
 const DRAG_SCROLL_PER_PX: f32 = 0.2;
 
 impl<M: ?Sized + 'static> Ui<'_, M> {
-    /// 欄のマウス操作: focus の取得と、カーソル / 選択 (`mouse_selection` に置く)。
+    /// 欄のマウス操作: focus の取得と、カーソル / 選択 (`placed_selection` に置く)。
     ///
     /// 全選択する欄 (`select_all_on_focus`) が focus を持っていない間は、クリック (release) で focus を取るだけ。
     /// それ以外は押した所にカーソルを置き、ドラッグで選択を伸ばす。Shift を押していれば今の選択を伸ばし、
@@ -64,7 +64,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                 (DragSelect::Char(anchor), (anchor, caret))
             };
             state.drag = Some(drag);
-            state.mouse_selection = Some(selection);
+            state.placed_selection = Some(selection);
             self.set_focus(wid);
         } else {
             self.text_input_drag(wid, text, rect, style, x);
@@ -94,10 +94,10 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let scrolled = state.scroll_x.to_bits() != before.to_bits();
         let rel = in_view.clamp(0.0, visible_w) + state.scroll_x;
         match drag {
-            DragSelect::Char(anchor) => state.mouse_selection = Some((anchor, state.layout.nearest(rel))),
+            DragSelect::Char(anchor) => state.placed_selection = Some((anchor, state.layout.nearest(rel))),
             DragSelect::Word(lo, hi) => {
                 let (start, end) = word_range(&state.layout.text, state.layout.char_at(rel));
-                state.mouse_selection = Some(if start < lo { (hi, start) } else { (lo, end.max(hi)) });
+                state.placed_selection = Some(if start < lo { (hi, start) } else { (lo, end.max(hi)) });
             }
             DragSelect::Line => {}
         }

@@ -2,6 +2,7 @@
 //!
 //! 普段は選択から求める。ノートの面 (選ぶ・動かす・描く・空白のクリック) が範囲を書くと、範囲はそのノートの所だけに
 //! なるので、そのとき出ていたクリップを [`PianorollOpened`] に覚えて出し続ける。アレンジ・セルの面で選び直すと空に戻る。
+use crate::state::project::PendingFit;
 use crate::app_types::EditSurface;
 use crate::state::*;
 use common::model::{ClipKey, LaneRef, PianoRollViewState, Song, TimeSelection};
@@ -44,6 +45,19 @@ pub(crate) fn clip_range(song: &Song, clips: &[ClipKey]) -> Option<TimeSelection
 }
 
 impl AppData {
+    /// 歌詞の帯が出入りすると、グリッドの高さが変わる。測り直してからもう 1 度合わせるよう予約する。
+    pub(super) fn refit_when_lyric_strip_moves(&mut self, shown: &[ClipKey], to_range: bool) {
+        if self.cur.peph.lyric_strip.measured_with_vocal != self.lyric_strip_track(shown).is_some() {
+            self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown: shown.to_vec(), to_range });
+        }
+    }
+
+    /// 予約してあった表示合わせを、グリッドの大きさを測った後に行う。
+    pub(crate) fn run_pending_piano_roll_fit(&mut self) {
+        let Some(fit) = self.cur.peph.pending_pianoroll_fit.take().filter(|fit| fit.shown == self.shown_pianoroll_clips()) else { return };
+        if fit.to_range { self.fit_piano_roll_to_range() } else { self.fit_piano_roll_to_clip() }
+    }
+
     /// ピアノロールに同時表示する MIDI クリップ群。**何を出すかの答えはこの 1 つ** — 開いているクリップ
     /// ([`PianorollOpened`]) が残っていれば開いた順に、無ければ選択から ([`Self::clips_to_open`])。
     #[must_use]
@@ -103,16 +117,33 @@ impl AppData {
     /// `None` = ノートの選択だけを外す (空白のクリック)。面はノートのままなので、続けて押した Delete や D には相手が無い
     /// (クリップの範囲へ戻すと、クリップが消えたり増えたりする)。
     pub(crate) fn set_note_range(&mut self, next: Option<TimeSelection>) {
-        let shown = self.shown_pianoroll_clips();
-        let opened = &mut self.cur.selection.opened;
-        if !shown.iter().any(|key| opened.clips.contains(key)) {
-            *opened = PianorollOpened { clips: shown.clone(), viewed: shown };
-        }
+        self.keep_opened_clips();
         self.cur.selection.time = next;
         self.cur.selection.hidden_note = None;
         self.follow_time_selection();
         self.cur.selection.last_edit_select = Some(EditSurface::Notes);
         self.open_selected_note_clips();
+    }
+
+    /// いま出ているクリップを、選択が替わっても開いたままにする。
+    fn keep_opened_clips(&mut self) {
+        let shown = self.shown_pianoroll_clips();
+        let opened = &mut self.cur.selection.opened;
+        if !shown.iter().any(|key| opened.clips.contains(key)) {
+            *opened = PianorollOpened { clips: shown.clone(), viewed: shown };
+        }
+    }
+
+    /// クリップ `clip` を、出ているクリップに足して開く (選択と、描く先のクリップは変えない)。
+    pub(super) fn open_in_piano_roll(&mut self, clip: ClipKey) {
+        let shown = self.shown_pianoroll_clips();
+        if shown.contains(&clip) {
+            return;
+        }
+        let target = self.pianoroll_target_in(&shown);
+        self.keep_opened_clips();
+        self.cur.selection.opened.clips.push(clip);
+        self.cur.peph.pianoroll_focus_clip = target;
     }
 
     /// 選んでいるノートのクリップを、開いているクリップの末尾へ足す。

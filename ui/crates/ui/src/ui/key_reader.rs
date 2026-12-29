@@ -9,6 +9,7 @@ use daw_ui_platform::{KeyEvent, Modifiers, PhysicalKey};
 
 use super::UiHost;
 use crate::popup::PopupOpenState;
+use crate::widgets::text_input::{is_paste, splits_line};
 
 /// 押したキーを読む所の、読み方。続けて押したキーを 1 フレームにいくつ載せられるかが決まる。
 ///
@@ -35,9 +36,31 @@ impl<M: ?Sized + 'static> UiHost<M> {
                 let counted = self.shortcut_map.allows_repeat(name) || is_undo(name);
                 if counted { KeyReader::Counted } else { KeyReader::Single }
             }
+            // 複数行の文の 1 行なら、行をつなぐ / 足すキーの後は、次に開く欄へ届く。
+            name if self.last_typing_focus && self.last_typing_line.is_some() => match ev.physical_key {
+                PhysicalKey::Backspace => if self.joins_line(ev) { KeyReader::Single } else { KeyReader::Counted },
+                _ if is_paste(ev, modifiers, name) => KeyReader::Single,
+                key => in_field(key),
+            },
             _ if self.last_typing_focus => in_field(ev.physical_key),
             _ => KeyReader::InOrder,
         }
+    }
+
+    /// 次のフレームで `ev` が、行の頭の Backspace として前の行につなぐか (続きのキーは、つないだ先の欄が読む)。
+    pub(crate) fn joins_line(&self, ev: &KeyEvent) -> bool {
+        self.last_typing_focus && self.last_typing_line == Some(true) && ev.physical_key == PhysicalKey::Backspace && !ev.repeat
+    }
+
+    /// 複数行の文の 1 行を打っていて、`key` が行をつなぐ・分けることのあるキーか。押しっぱなしで行を越えさせない。
+    pub(crate) fn joins_or_splits_lines(&self, key: PhysicalKey, modifiers: Modifiers) -> bool {
+        self.last_typing_focus
+            && self.last_typing_line.is_some()
+            && match key {
+                PhysicalKey::Backspace => true,
+                PhysicalKey::Enter | PhysicalKey::NumpadEnter => splits_line(modifiers),
+                _ => false,
+            }
     }
 
     /// 鍵盤のキーの横取り ([`crate::key_grab`]) を止めるか (入力中 / 真のモーダル中)。

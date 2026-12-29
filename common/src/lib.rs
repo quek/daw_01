@@ -32,6 +32,7 @@ pub mod mod_graph;
 pub mod mod_plane;
 pub mod lyric_from_notes;
 pub mod lyric_karaoke;
+pub mod lyric_lines;
 pub mod lyric_text;
 pub mod mod_sidecar;
 pub mod vis_sidecar;

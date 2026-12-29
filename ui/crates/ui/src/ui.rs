@@ -156,6 +156,9 @@ pub struct UiHost<M: ?Sized + 'static> {
     last_typing_focus: bool,
     /// 前フレームに [`Ui::pass_undo_to_app`] が呼ばれたか (立っていれば undo / redo は入力中でもアプリへ届く)。
     last_undo_to_app: bool,
+    /// 前フレームに打っていた欄が複数行の文の 1 行なら ([`crate::TextInputStyle::line_of_text`])、Backspace で前の行につなぐ所
+    /// (行の頭) にカーソルがあるか。
+    last_typing_line: Option<bool>,
     /// 直近の打鍵が shortcut として消費されたキー。文字キーなら、押しっぱなしの repeat を入力欄へ渡さない
     /// (shortcut が開いた入力欄に、そのキー自身が連打で入るのを防ぐ)。次の打鍵で更新する。
     shortcut_held_key: Option<PhysicalKey>,
@@ -259,6 +262,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             last_pointer_pos: None,
             last_typing_focus: false,
             last_undo_to_app: false,
+            last_typing_line: None,
             shortcut_held_key: None,
             injected_shortcuts: Vec::new(),
             text_metrics: TextMetrics::new(),
@@ -726,6 +730,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         let mut redraw_requested = false;
         let mut typing_focus = false;
         let mut undo_to_app = false;
+        let mut typing_line = None;
         let mut focus_order: Vec<(WidgetId, Rect)> = Vec::new();
 
         // M14 Phase 94 (daw_01 #065): 「真のモーダル」。`capture_input == true` な modal popup が
@@ -782,6 +787,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             was_typing: self.last_typing_focus,
             typing_focus: &mut typing_focus,
             undo_to_app: &mut undo_to_app,
+            typing_line: &mut typing_line,
             text_metrics: &mut self.text_metrics,
             font_system,
             shortcut_map: &self.shortcut_map,
@@ -860,6 +866,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // のために、今フレームに `Ui::set_typing_focus(true)` が立ったかを記録。
         self.last_typing_focus = typing_focus;
         self.last_undo_to_app = undo_to_app;
+        self.last_typing_line = typing_line;
         // ui が drop して scene の borrow が外れた後で、popup buffer を Scene の popup pass 用
         // フィールドに移す (renderer は base pass の後に popup pass で再描画する設計、
         // pipeline 順 rect→line→glyph 起因の z-order 問題を解消)。
@@ -1009,6 +1016,8 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     pub(crate) typing_focus: &'a mut bool,
     /// [`Ui::pass_undo_to_app`] の宣言。
     pub(crate) undo_to_app: &'a mut bool,
+    /// 打っている欄が複数行の文の 1 行なら、前の行につなぐ所にカーソルがあるか (その欄が毎フレーム宣言する)。
+    pub(crate) typing_line: &'a mut Option<bool>,
     /// M14 Phase 58: text shape による実 advance 計算器 (`Ui::measure_text` 経由でアクセス)。
     pub(crate) text_metrics: &'a mut TextMetrics,
     /// 測定用 FontSystem (frame ごとに注入される)。`Ui::measure_text` が `text_metrics` と
