@@ -98,6 +98,8 @@ pub struct PluginPickEntry {
     pub format_label: String,
     /// 名乗っている種別 (1 つ以上、表示順)。種別タグの表示と絞り込み用。
     pub categories: Vec<PluginCategory>,
+    /// 探したときに読めなかった理由。選んでも載らない (種別も分からない)。
+    pub unreadable: Option<&'static str>,
 }
 
 /// 統合プラグインピッカー (`docs/plan_unified_plugin_picker.md`) の種別。種別タグの表示と絞り込みに使う
@@ -190,7 +192,7 @@ pub fn track_with(f: impl FnOnce(&mut Track)) -> Track {
 
 impl PluginPickEntry {
     /// r.md #110 / #129 (Q8): ピッカーの全項目 = 内蔵の全種 (`NativeKind::ALL` の固定順で先頭) +
-    /// 「Parallel」と DB の plugin (名前順)。 起動時と DB 再走査の両方がこれを通る (SSoT)。
+    /// 「Parallel」と DB の plugin (名前順) + 読めなかった物 (名前順)。 起動時と DB 再走査の両方がこれを通る (SSoT)。
     /// DB が無い環境 (`None`) でも内蔵と Parallel は出る (追加は DB を引かない)。
     pub(crate) fn build_all(db: Option<&common::plugin_db::PluginDatabase>) -> Vec<Self> {
         let mut rest: Vec<Self> = db.map(|db| db.entries().iter().map(Self::from_db_entry).collect()).unwrap_or_default();
@@ -198,7 +200,23 @@ impl PluginPickEntry {
         rest.sort_by_key(|e| e.name.to_lowercase());
         let mut v: Vec<Self> = common::model::NativeKind::ALL.into_iter().map(Self::native_entry).collect();
         v.append(&mut rest);
+        let unreadable = db.into_iter().flat_map(|db| db.unreadable().iter().filter(|u| !db.still_lists(u)));
+        let mut unreadable: Vec<Self> = unreadable.map(Self::unreadable_entry).collect();
+        unreadable.sort_by_key(|e| e.name.to_lowercase());
+        v.append(&mut unreadable);
         v
+    }
+
+    fn unreadable_entry(u: &common::unreadable_plugin::UnreadablePlugin) -> Self {
+        Self {
+            id: u.path.to_string_lossy().into_owned(),
+            name: u.name(),
+            vendor: String::new(),
+            features: Vec::new(),
+            format_label: u.format.as_str().to_string(),
+            categories: Vec::new(),
+            unreadable: Some(u.problem.why()),
+        }
     }
 
     /// 内蔵 device 1 種 (`NativeKind::picker_id`)。
@@ -210,6 +228,7 @@ impl PluginPickEntry {
             features: vec!["audio-effect".to_string(), "native".to_string()],
             format_label: "builtin".to_string(),
             categories: vec![PluginCategory::Native],
+            unreadable: None,
         }
     }
 
@@ -223,6 +242,7 @@ impl PluginPickEntry {
             features: vec!["audio-effect".to_string(), "parallel".to_string()],
             format_label: "builtin".to_string(),
             categories: vec![PluginCategory::Fx],
+            unreadable: None,
         }
     }
 
@@ -238,6 +258,7 @@ impl PluginPickEntry {
             features: e.features.clone(),
             format_label: e.format.as_str().to_string(),
             categories: PluginCategory::of_entry(e),
+            unreadable: None,
         }
     }
 }

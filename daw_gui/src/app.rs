@@ -314,7 +314,7 @@ impl AppData {
             app.settings_page_shown();
         }
         // cache が旧 port-probe 版 (PluginEntry の 3 bool 未取得) なら、
-        // 起動時に 1 回だけ自動で再 probe (rescan) して port 構成を埋める。 production
+        // 起動時に 1 回だけ自動で再 probe (rescan) して port 構成を埋める。読めなかったファイルが入れ替わったときも探し直す。 production
         // (app_dirs=Some) のみ — test は app_dirs=None、検証用の起動は頼まれずに走査しない。
         if app.ui_prefs.app_dirs.is_some()
             && !crate::background_run::is_verification()
@@ -323,8 +323,8 @@ impl AppData {
                 .as_ref()
                 .is_some_and(|db| db.needs_port_probe())
         {
-            tracing::info!("plugin cache predates port-probe; auto-rescanning to fill port info");
-            app.begin_rescan();
+            tracing::info!("plugin cache predates port-probe, or an unreadable plugin file changed; auto-rescanning");
+            app.begin_rescan(false);
         }
         // `docs/plan_project_tabs.md` §5.2: 最初のタブの engine slot を作り、scope
         // (マスターメーター / Global Sampler) と poller の重い面をそこへ向ける。
@@ -1071,7 +1071,7 @@ impl AppData {
                 self.cur.media.load_progress_label = "プラグインを走査中";
             }
             AppEvent::RescanPluginDb => {
-                self.begin_rescan();
+                self.begin_rescan(true);
             }
             AppEvent::PluginDbRescanCompleted => {
                 self.finish_rescan();

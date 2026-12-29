@@ -46,6 +46,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::editor_dnd::DndRelay;
 use crate::editor_focus::{self, EditorFocus};
 use crate::plugin_instance::EditorSizer;
+use crate::process_watch::{Gate, Reach};
 
 const RESIZE_TARGET: &str = "editor_resize";
 
@@ -102,6 +103,10 @@ struct EditorShared {
     geometry_changed_at: Cell<Option<Instant>>,
     /// [`plugin_requested_resize`] の最中 (再入を断る)。
     in_plugin_resize: Cell<bool>,
+    /// プラグインのコードへ、いま入ってよいか。
+    gate: RefCell<Gate>,
+    /// 大きさが変わったことを、まだ知らせていない (`process()` から戻るのを待っている)。
+    owes_size: Cell<bool>,
     resizable: Cell<bool>,
     mapped: Cell<bool>,
     /// `DestroyNotify` を見た (プラグインや WM に壊された)。
@@ -550,6 +555,8 @@ impl EditorWindow {
             close_requested: Cell::new(false),
             geometry_changed_at: Cell::new(None),
             in_plugin_resize: Cell::new(false),
+            gate: RefCell::default(),
+            owes_size: Cell::new(false),
             resizable: Cell::new(resizable),
             mapped: Cell::new(false),
             destroyed: Cell::new(false),
@@ -568,8 +575,9 @@ impl EditorWindow {
     }
 
     /// プラグインとのサイズ交渉口を差し込む (**attach の前に** — VST3 の `attached` は内側から
-    /// `IPlugFrame::resizeView` を呼びうる)。
-    pub fn attach_sizer(&mut self, sizer: Box<dyn EditorSizer>) {
+    /// `IPlugFrame::resizeView` を呼びうる)。`gate` = そのプラグインへ入ってよいか。
+    pub fn attach_sizer(&mut self, sizer: Box<dyn EditorSizer>, gate: Gate) {
+        self.shared.gate.replace(gate);
         let ptr: *const dyn EditorSizer = &*sizer;
         self.sizer = Some(sizer);
         self.shared.sizer.set(Some(ptr));
@@ -725,6 +733,7 @@ pub fn plugin_requested_resize(window: u64, width: u32, height: u32) -> PluginRe
     set_size_hints(&x, shared.window, want, shared.resizable.get(), sizer.resize_hints(), None);
     x.resize(shared.window, want.0, want.1);
     shared.size.set(want);
+    shared.owes_size.set(false);
     shared.geometry_changed_at.set(Some(Instant::now()));
     sizer.notify_client_size(want.0, want.1);
     shared.in_plugin_resize.set(false);
@@ -806,10 +815,19 @@ pub fn poll_fd() -> Option<std::os::fd::RawFd> {
 }
 
 /// 位置 / サイズの送り待ちが落ち着く時刻 (plugin-main がその時刻に起きて [`EditorWindow::take_geometry_change`] を
-/// 見る)。
+/// 見る) か、待たせている大きさの知らせを見直す時刻。
 pub fn next_deadline() -> Option<Instant> {
     let x = x11_if_connected()?;
-    x.editors.borrow().iter().filter_map(|e| e.geometry_changed_at.get()).map(|at| at + GEOMETRY_SETTLE).min()
+    let now = Instant::now();
+    let owed = |e: &&Rc<EditorShared>| e.owes_size.get();
+    let recheck = |e: &Rc<EditorShared>| match e.gate.borrow().reach() {
+        Reach::Open => Some(now),
+        Reach::Held(recheck) => Some(now + recheck),
+        Reach::Gone => None,
+    };
+    let editors = x.editors.borrow();
+    let settled = editors.iter().filter_map(|e| e.geometry_changed_at.get()).map(|at| at + GEOMETRY_SETTLE);
+    settled.chain(editors.iter().filter(owed).filter_map(recheck)).min()
 }
 
 /// X server に 2 往復する。Xwayland は、届いた要求と Wayland の event を処理した後、次に待ちに入る所で絵を出す。1 往復目の
@@ -852,6 +870,10 @@ pub fn dispatch_events() -> bool {
     for event in events {
         handle_event(&x, event);
     }
+    let owing: Vec<_> = x.editors.borrow().iter().filter(|e| e.owes_size.get()).cloned().collect();
+    for shared in owing {
+        tell_size(&x, &shared);
+    }
     let _ = x.conn.flush();
     any
 }
@@ -860,7 +882,7 @@ fn handle_event(x: &X11, event: Event) {
     match event {
         Event::ConfigureNotify(e) => {
             if let Some(shared) = x.find(e.window) {
-                on_configure(x, &shared, (u32::from(e.width), u32::from(e.height)));
+                on_configure(&shared, (u32::from(e.width), u32::from(e.height)));
             }
         }
         Event::ClientMessage(e) => {
@@ -995,8 +1017,9 @@ fn fit_within(offered: (u32, u32), first: (u32, u32), constrain: impl Fn(u32, u3
     if second.0 <= offered.0 && second.1 <= offered.1 { second } else { shrunk }
 }
 
-/// 窓のサイズが変わった (WM のドラッグ / こちらの `configure`)。矯正して、プラグインへ通知する。
-fn on_configure(x: &X11, shared: &EditorShared, now: (u32, u32)) {
+/// 窓のサイズが変わった (WM のドラッグ / こちらの `configure`)。プラグインへは、届いた分を配り終えてから 1 回知らせる
+/// ([`tell_size`])。
+fn on_configure(shared: &EditorShared, now: (u32, u32)) {
     shared.geometry_changed_at.set(Some(Instant::now()));
     if now == shared.size.get() {
         // 位置だけ変わった。
@@ -1007,7 +1030,17 @@ fn on_configure(x: &X11, shared: &EditorShared, now: (u32, u32)) {
         // プラグイン起点 (`plugin_requested_resize` が通知まで済ませる)。
         return;
     }
+    shared.owes_size.set(true);
+}
+
+/// 変わった大きさを矯正して、プラグインへ通知する。`process()` の中に居れば、戻るまで待たせる (その間に変われば最後の 1 つ)。
+fn tell_size(x: &X11, shared: &EditorShared) {
+    if shared.gate.borrow().reach() != Reach::Open {
+        return;
+    }
+    shared.owes_size.set(false);
     let Some(sizer) = shared.sizer() else { return };
+    let now = shared.size.get();
     let mut constrained = sizer.constrain_client_size(now.0, now.1);
     if crate::shell_link::mode() == crate::shell_link::EditorShellMode::Nested {
         // 入れ子では compositor が渡す大きさ (タイル / 画面の端) が上限。

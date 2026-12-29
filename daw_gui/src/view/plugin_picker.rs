@@ -7,7 +7,7 @@ use daw_ui_core::{Edit, ListViewStyle, ModalStyle, Ui};
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::Rect;
 
-use crate::app::{AppData, AppEvent, PluginCategory};
+use crate::app::{AppData, AppEvent, PluginCategory, PluginPickEntry};
 
 const PANEL_W: f32 = 560.0;
 const PANEL_H: f32 = 460.0;
@@ -23,6 +23,20 @@ fn tag_color(category: PluginCategory, theme: &crate::theme::Theme) -> daw_ui_re
         PluginCategory::MidiFx => theme.daw.tag_midi,
         PluginCategory::Video => theme.daw.tag_video,
     }
+}
+
+/// 候補を確定する。探したときに読めなかった物は、選んでも載らない。
+fn choose(ui: &mut Ui<'_, AppData>, target: &PluginPickEntry) {
+    if target.unreadable.is_some() {
+        return;
+    }
+    let id = target.id.clone();
+    // 修飾キー: Ctrl=開いたまま連続追加 / Shift=GUI を開かない。
+    let m = ui.pointer().modifiers;
+    let (keep_open, open_gui) = (m.ctrl, !m.shift);
+    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+        app.handle_event(AppEvent::SelectPluginFromDb { id, keep_open, open_gui })
+    }));
 }
 
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
@@ -130,14 +144,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             if search_resp.committed
                 && let Some(target) = app.ui_ephemeral.plugin_picker_visible.get(app.ui_ephemeral.plugin_picker_cursor)
             {
-                let id = target.id.clone();
-                // 修飾キー: Ctrl=開いたまま連続追加 / Shift=GUI を開かない。
-                let m = ui.pointer().modifiers;
-                let keep_open = m.ctrl;
-                let open_gui = !m.shift;
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SelectPluginFromDb { id, keep_open, open_gui })
-                }));
+                choose(ui, target);
             }
 
             // 一覧 (検索ボックスの下)
@@ -190,9 +197,14 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     // accent) なので、 本文は極性固定インクではなく `p.text` でよい。
                     let (name_color, vendor_color, format_color) = if is_selected {
                         (p.ink_on_accent(), p.ink_on_accent(), p.ink_on_accent())
+                    } else if entry.unreadable.is_some() {
+                        (p.text_dim, p.text_dim, p.text_dim)
                     } else {
                         (p.text, p.text, app.theme.daw.tag_format)
                     };
+                    if let Some(why) = entry.unreadable {
+                        ui.label_at(("pp_row_unreadable", i), why, row_rect.x + row_rect.w - 290.0, row_rect.y + 6.0, 10.0, vendor_color);
+                    }
                     ui.label_at(
                         ("pp_row_name", i),
                         &entry.name,
@@ -230,14 +242,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             if let Some(idx) = resp.clicked
                 && let Some(target) = visible.get(idx)
             {
-                let id = target.id.clone();
-                // 修飾キー: Ctrl=開いたまま連続追加 / Shift=GUI を開かない。
-                let m = ui.pointer().modifiers;
-                let keep_open = m.ctrl;
-                let open_gui = !m.shift;
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SelectPluginFromDb { id, keep_open, open_gui })
-                }));
+                choose(ui, target);
             }
         },
     );

@@ -756,6 +756,7 @@ struct DispatchGuard<'a> {
     channel: &'a WorkerChannel,
     idx: usize,
     request: u64,
+    watch: &'a crate::process_watch::ProcessWatch,
     /// `process()` が成功し、出力を共有メモリへ書いた。
     processed: bool,
     done: &'a NamedEvent,
@@ -763,6 +764,7 @@ struct DispatchGuard<'a> {
 
 impl Drop for DispatchGuard<'_> {
     fn drop(&mut self) {
+        self.watch.leave();
         // dispatch-critical section を閉じる。 ここから先 audio half に
         // 触れないので、 plugin-main が entry を drop しても safe。
         self.dispatch.exit(self.idx);
@@ -1008,9 +1010,11 @@ fn run_worker(
             channel,
             idx: idx as usize,
             request,
+            watch: entry.audio.watch(),
             processed: false,
             done,
         };
+        guard.watch.enter();
 
         // SAFETY: dispatch-critical section 内 (`dispatch.enter` 済)。
         // plugin-main は registry から外して quiesce するまでこの audio

@@ -24,7 +24,7 @@ impl PluginHost {
         }
     }
 
-    /// 次に聞き直す時刻。
+    /// 送り切れなかった値を、次に聞き直す時刻。
     pub(crate) fn next_rescan(&self) -> Option<Instant> {
         self.instances.values().filter_map(|rec| rec.lost_values.due).min()
     }
@@ -49,13 +49,14 @@ impl PluginHost {
     pub(crate) fn run_due_rescans(&mut self, now: Instant) {
         self.take_lost_values(now);
         let rendering = self.rendering;
-        let due: Vec<_> = self
-            .instances
-            .iter_mut()
-            .filter(|(_, rec)| rec.rescan.is_some() || (rec.refit_params && !rendering))
-            .map(|(&d, rec)| (d, rec.rescan.take()))
-            .collect();
-        for (device, what) in due {
+        for device in self.instances.keys().copied().collect::<Vec<_>>() {
+            // 前の 1 つに聞いている間に次の block へ入りうるので、聞く直前に見る。
+            let Some(rec) = self.instances.get_mut(&device) else { continue };
+            let is_due = rec.rescan.is_some() || (rec.refit_params && !rendering);
+            if !is_due || !rec.is_reachable() {
+                continue;
+            }
+            let what = rec.rescan.take();
             if what == Some(Rescan::List) {
                 self.emit_param_list(device);
             }

@@ -87,7 +87,7 @@ pub(crate) fn editor_selftest(
     // open_gui と同じ順序 (attach の直前に差し込む) を保つ — 再現環境が本番と
     // 違う順序で動くと切り分けの意味が無くなる。
     if let Some(sizer) = plugin.gui_sizer() {
-        editor.attach_sizer(sizer);
+        editor.attach_sizer(sizer, crate::process_watch::Gate::of(plugin.audio_half().watch()));
     }
     plugin.gui_set_parent(editor.window_id())?;
     pump_pending_messages();
