@@ -68,6 +68,6 @@ mod tests {
         );
 
         // launcher 以外は素通り (recv_loop の他の arm が処理する)。
-        assert_eq!(request(&AudioCommand::Play { project: ProjectKey(4) }), None);
+        assert_eq!(request(&AudioCommand::Play { project: ProjectKey(4), preroll_samples: 0 }), None);
     }
 }

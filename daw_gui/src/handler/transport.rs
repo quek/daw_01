@@ -25,22 +25,21 @@ impl AppData {
     /// (`start_recording`) も同じ [`Self::start_transport`] を通るので、書き出し中の拒否・
     /// 読み込み待ちの queue・ホームの確定が録音でも同じように効く。
     pub(crate) fn play(&mut self) -> PlayOutcome {
-        self.start_transport(None, PlayFrom::Home)
+        self.start_transport(PlayRequest::plain(PlayFrom::Home))
     }
 
-    /// [`Self::play`] の本体。 `record` が `Some(preroll_samples)` なら
-    /// 「録音として走り出す」 (`0` = count-in 無し) で、録音の開始だけがこれを使う。
+    /// [`Self::play`] の本体。
     ///
     /// 録音の開始を `play()` の外から送らないのが要点 — 別々に送ると、
-    /// `StartRecording` が届く前の 1 バッファだけ曲が進んでから count-in / 録音に
+    /// `StartRecording` が届く前の 1 バッファだけ曲が進んでから録音に
     /// 入る、という取りこぼしが生まれる。ここなら送信順が保証される。
     ///
-    /// `from` は走り出す位置 (r.md #121): `Home` = ホームへ頭出ししてから (Space / Rec)、
+    /// `request.from` は走り出す位置 (r.md #121): `Home` = ホームへ頭出ししてから (Space / Rec)、
     /// `Continue` = いま見えているプレイヘッドから。 頭出しで位置が変わる
     /// ときだけ engine へ `SeekTo` を送ってから `Play` を送る (停止中の engine のカーソルは
     /// 見えているプレイヘッドと同じ位置で凍っている — 止まった瞬間の Tick と明示 seek が
     /// 両者を揃える)。
-    pub(crate) fn start_transport(&mut self, record: Option<u64>, from: PlayFrom) -> PlayOutcome {
+    pub(crate) fn start_transport(&mut self, request: PlayRequest) -> PlayOutcome {
         // export 中は再生を禁止する。音声 freewheel フェーズの realtime play は
         // offline render と競合し、書き出される音声を壊しうる（映像フェーズは
         // 独立だが、 混乱を避けて export 全体で一律に止める）。標準 WAV export も
@@ -59,7 +58,7 @@ impl AppData {
         // 画像 / 動画サムネイルの decode 中 (= GPU 再初期化後の再読込を含む) は
         // 待たせない。
         if self.audio_decode_pending() {
-            self.queue_play(record, from);
+            self.queue_play(request);
             self.ui_ephemeral.status_message = "プロジェクト読込中...".into();
             return PlayOutcome::Queued;
         }
@@ -70,7 +69,7 @@ impl AppData {
         // Without this the just-loaded tracks render silent for the
         // first few buffers / first loop.
         if !self.cur.pipc.pending_plugin_loads.is_empty() {
-            self.queue_play(record, from);
+            self.queue_play(request);
             self.ui_ephemeral.status_message = format!(
                 "プラグイン読み込み中... (残 {})",
                 self.cur.pipc.pending_plugin_loads.len()
@@ -87,7 +86,7 @@ impl AppData {
         // 変わるときだけ `SeekTo` を先に送る (engine は buffer 頭で seek → play の順に消費)。
         let playhead = self.cur.transport.playhead_beat.unwrap_or(0.0);
         let home = *self.cur.transport.home_beat.get_or_insert(playhead);
-        let start = match from {
+        let start = match request.from {
             PlayFrom::Home => home,
             PlayFrom::Continue => playhead,
         };
@@ -96,18 +95,17 @@ impl AppData {
             let samples = self.beat_to_engine_samples(start);
             self.send_audio(AudioCommand::SeekTo { project: self.pk(), samples });
         }
-        let play = match from {
+        let play = match request.from {
             PlayFrom::Continue => AudioCommand::PlayContinue { project: self.pk() },
-            PlayFrom::Home => AudioCommand::Play { project: self.pk() },
+            PlayFrom::Home => AudioCommand::Play { project: self.pk(), preroll_samples: request.count_in },
         };
-        if let Some(preroll_samples) = record {
+        if request.record {
             // 録音の開始は Play より先に届ける必要がある (engine は届いた順に
-            // 消費するので、逆順だと 1 バッファぶん曲が進んでから count-in / 録音に
-            // 入る)。 count-in 無し (`0`) でも必ず送る — engine はこれで
+            // 消費するので、逆順だと 1 バッファぶん曲が進んでから録音に入る)。 engine はこれで
             // 「録音中」を知り、曲末 auto-stop の抑止と `recording_live` の
             // publish を始める。オーディオ入力の録音の書き先も一緒に渡す (r.md #156)。
             self.send_atomic(|app| {
-                app.send_start_recording(preroll_samples);
+                app.send_start_recording();
                 app.send_audio(play);
             });
         } else {
@@ -130,11 +128,10 @@ impl AppData {
 
     /// 読み込みが揃うまで再生を預かる。録音を預かっている間の再生 (Space・セルの発火) は、録音のまま待つ — 録音なしに
     /// 置き換えると、Rec が点いたまま何も録れない。
-    fn queue_play(&mut self, record: Option<u64>, from: PlayFrom) {
+    fn queue_play(&mut self, request: PlayRequest) {
         let transport = &mut self.cur.transport;
-        let recording = transport.pending_play.is_some() && transport.pending_play_record.is_some();
-        if record.is_some() || !recording {
-            (transport.pending_play, transport.pending_play_record) = (Some(from), record);
+        if request.record || !transport.waits_to_record() {
+            transport.pending_play = Some(request);
         }
         transport.pending_play_cell_from = None;
     }
@@ -162,15 +159,14 @@ impl AppData {
     /// event の終わりに `resume_after_plugin_loads` が呼ぶ)。 queue 時に「録音だったか /
     /// count-in が何拍か」を復元するので、録音開始が queue されても録音のまま再開する。
     pub(crate) fn fire_pending_play(&mut self) {
-        let Some(from) = self.cur.transport.pending_play.take() else { return };
-        let record = self.cur.transport.pending_play_record.take();
+        let Some(request) = self.cur.transport.pending_play.take() else { return };
         let Some((cell, phase_beats)) = self.cur.transport.pending_play_cell_from.take() else {
-            self.start_transport(record, from);
+            self.start_transport(request);
             return;
         };
         // 「セルをこの拍から」は `Play` の後に、同じ buffer で
         // (`TransportState::pending_play_cell_from` の doc)。
-        self.send_atomic(|app| match app.start_transport(record, from) {
+        self.send_atomic(|app| match app.start_transport(request) {
             PlayOutcome::Started => app.send_play_from_cell(cell, phase_beats),
             // まだ揃っていない (queue し直した): 次の再発火まで持ち越す。
             PlayOutcome::Queued => app.cur.transport.pending_play_cell_from = Some((cell, phase_beats)),
@@ -224,7 +220,7 @@ impl AppData {
         if self.cur.transport.is_playing {
             return;
         }
-        self.start_transport(None, PlayFrom::Continue);
+        self.start_transport(PlayRequest::plain(PlayFrom::Continue));
     }
 
     /// `Home` キー (r.md #10): 位置導出のトグル。 プレイヘッドが最後 (時間的に
@@ -340,7 +336,6 @@ impl AppData {
     /// 止めた後に読み込みが確定して (応答 / 失敗 / 読み込み中の device を消す undo) 勝手に走り出さないように。
     pub(crate) fn stop(&mut self) {
         self.cur.transport.pending_play = None;
-        self.cur.transport.pending_play_record = None;
         self.cur.transport.pending_play_cell_from = None;
         self.end_param_recordings();
         self.send_audio(AudioCommand::Stop { project: self.pk() });
@@ -503,7 +498,7 @@ impl AppData {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::PlayFrom;
+    use crate::state::{PlayFrom, PlayRequest};
     use crate::test_support::headless_app;
 
     /// r.md #121 / #118: Stop はプレイヘッドを **止まった位置に留める**。 Space はホーム
@@ -557,7 +552,7 @@ mod tests {
         app.cur.transport.playhead_beat = Some(7.0);
         app.cur.pipc.pending_plugin_loads.insert(1, crate::state::PendingLoad::undecided(1));
         app.play_continue();
-        assert_eq!(app.cur.transport.pending_play, Some(PlayFrom::Continue));
+        assert_eq!(app.cur.transport.pending_play, Some(PlayRequest::plain(PlayFrom::Continue)));
         app.cur.pipc.pending_plugin_loads.clear();
         app.fire_pending_play();
         assert_eq!(app.cur.transport.pending_play, None);

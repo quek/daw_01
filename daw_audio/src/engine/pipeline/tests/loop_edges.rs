@@ -151,10 +151,8 @@ fn count_in_の終わりの拍は曲の頭で鳴らない() {
     let dir = bounce_temp_dir("edges_click_countin");
     let mut p = player("edges_click_countin", &dir, &silent(&dir, 130.0, &[]), &DeviceLatencies::new(), None);
     let beats = (8.0 * 60.0 * f64::from(SR) / 130.0_f64).round() as u64;
-    p.run(4);
-    p.shared.preroll_total_samples.store(beats, Ordering::Release);
-    p.shared.preroll_remaining_samples.store(beats, Ordering::Release);
     play_clicks(&mut p, 2.5);
+    p.shared.pending_count_in.store(beats, Ordering::Release);
     let clicks = clicks_while(&mut p, |p| p.project().playhead_beats < 2.9);
     assert_eq!(clicks.len(), 8, "{clicks:?}");
     let _ = std::fs::remove_dir_all(&dir);

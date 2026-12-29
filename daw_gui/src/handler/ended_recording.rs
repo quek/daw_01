@@ -52,7 +52,7 @@ impl AppData {
         let recording = self.cur.recording.requested;
         let transport = &mut self.cur.transport;
         // 読み込み待ちで預かった録音は、まだ始まっていない: 再生ごとやめる (録音なしの再生だけが後から走り出さないように)。
-        let waiting = transport.pending_play_record.is_some();
+        let waiting = transport.waits_to_record();
         if waiting {
             (transport.pending_play, transport.pending_play_cell_from) = (None, None);
         }

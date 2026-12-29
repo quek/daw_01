@@ -82,7 +82,7 @@ fn group_lifecycle_keeps_instrument_loaded_after_ungroup() {
     app.handle_event(AppEvent::Play);
     let audio_msgs = drain(&mut audio_rx);
     assert!(
-        audio_msgs.iter().any(|m| matches!(m, AudioCommand::Play { project: _ })),
+        audio_msgs.iter().any(|m| matches!(m, AudioCommand::Play { .. })),
         "Play should send Play to audio: {:?}",
         audio_msgs
     );

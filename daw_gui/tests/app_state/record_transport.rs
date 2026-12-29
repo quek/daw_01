@@ -107,16 +107,16 @@ fn rec_単独開始は_count_in_の後に_play_を送る() {
         .expect("StartRecording が送られていない");
     let play_at = sent
         .iter()
-        .position(|c| matches!(c, AudioCommand::Play { project: _ }))
+        .position(|c| matches!(c, AudioCommand::Play { .. }))
         .expect("Play が送られていない");
     assert!(
         start_at < play_at,
-        "count-in は Play より先に届く必要がある (逆だと 1 バッファぶん曲が進んでから count-in に入る): {sent:?}"
+        "録音の開始は Play より先に届く必要がある (逆だと 1 バッファぶん曲が進んでから録音に入る): {sent:?}"
     );
     // 4/4 の 1 小節 = 4 拍 = 120BPM/48kHz で 96000 samples。
     assert_eq!(
-        sent[start_at],
-        AudioCommand::StartRecording {
+        sent[play_at],
+        AudioCommand::Play {
             project: app.pk(),
             preroll_samples: 96_000
         }
@@ -143,19 +143,11 @@ fn count_in_無しでも_start_recording_を送る() {
     let sent = drain(&mut audio_rx);
     let start_at = sent
         .iter()
-        .position(|c| {
-            matches!(
-                c,
-                AudioCommand::StartRecording {
-                    project: _,
-                    preroll_samples: 0
-                }
-            )
-        })
+        .position(|c| matches!(c, AudioCommand::StartRecording { .. }))
         .unwrap_or_else(|| panic!("count-in 0 でも StartRecording を送る: {sent:?}"));
     let play_at = sent
         .iter()
-        .position(|c| matches!(c, AudioCommand::Play { project: _ }))
+        .position(|c| matches!(c, AudioCommand::Play { .. }))
         .expect("Play が送られていない");
     assert!(start_at < play_at, "録音の開始は Play より先: {sent:?}");
 }
@@ -174,7 +166,7 @@ fn 録音待機が無ければ何も始まらない() {
     assert!(!app.cur.recording.requested);
     let sent = drain(&mut audio_rx);
     assert!(
-        !sent.iter().any(|c| matches!(c, AudioCommand::Play { project: _ })),
+        !sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })),
         "録音先が無いのに再生だけ始めない: {sent:?}"
     );
     assert!(app.ui_ephemeral.status_message.contains("録音待機"));
@@ -197,16 +189,13 @@ fn 再生中の_rec_はパンチインで_count_in_を使わない() {
     let sent = drain(&mut audio_rx);
     assert_eq!(
         sent.iter()
-            .filter(|c| matches!(c, AudioCommand::Play { project: _ }))
+            .filter(|c| matches!(c, AudioCommand::Play { .. }))
             .count(),
         0,
         "既に走っている transport へ Play を再送しない: {sent:?}"
     );
     assert!(
-        sent.contains(&AudioCommand::StartRecording {
-            project: app.pk(),
-            preroll_samples: 0
-        }),
+        sent.contains(&AudioCommand::StartRecording { project: app.pk() }),
         "パンチインは count-in 無しで録音を開始する: {sent:?}"
     );
     assert_eq!(app.cur.transport.home_beat, home_before, "パンチインはホームを動かさない");
@@ -227,8 +216,9 @@ fn rec_再押下は録音だけ終えて再生を続ける() {
     assert!(!app.cur.recording.requested, "Rec は消灯する");
     let sent = drain(&mut audio_rx);
     assert!(
-        sent.contains(&AudioCommand::StopRecording { project: app.pk() }),
-        "engine の録音セッションを閉じる: {sent:?}"
+        sent.contains(&AudioCommand::StopRecording { project: app.pk() })
+            && sent.contains(&AudioCommand::CancelCountIn { project: app.pk() }),
+        "engine の録音セッションを閉じ、数えている途中なら打ち切る: {sent:?}"
     );
     assert!(
         !sent.contains(&AudioCommand::Stop { project: app.pk() }),
@@ -742,12 +732,12 @@ fn 読み込み待ちの録音をやめたら_後から録音は始まらない(
     arm_first_track(&mut app);
     app.handle_event(AppEvent::ToggleMidiRecording);
     // 読み込み待ちの形にする。
-    app.cur.transport.pending_play = Some(daw_gui::state::transport::PlayFrom::Home);
-    app.cur.transport.pending_play_record = Some(0);
+    app.cur.transport.pending_play =
+        Some(daw_gui::state::PlayRequest { from: daw_gui::state::PlayFrom::Home, record: true, count_in: 48_000 });
     drain(&mut audio_rx);
     app.handle_event(AppEvent::ToggleMidiRecording);
     let sent = drain(&mut audio_rx);
-    assert!(sent.iter().any(|m| matches!(m, AudioCommand::Play { .. })), "預かった再生は走る: {sent:?}");
+    assert!(sent.iter().any(|m| matches!(m, AudioCommand::Play { preroll_samples: 0, .. })), "預かった再生は数えずに走る: {sent:?}");
     assert!(!sent.iter().any(|m| matches!(m, AudioCommand::StartRecording { .. })), "{sent:?}");
 }
 
@@ -761,7 +751,7 @@ fn 読み込み待ちの録音は_space_を押しても録音のまま() {
     app.handle_event(AppEvent::ToggleMidiRecording);
     app.handle_event(AppEvent::PlayToggle);
     assert!(app.cur.recording.requested);
-    assert!(app.cur.transport.pending_play_record.is_some());
+    assert!(app.cur.transport.waits_to_record());
     drain(&mut audio_rx);
 }
 

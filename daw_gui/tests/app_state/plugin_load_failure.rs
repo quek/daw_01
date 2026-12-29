@@ -63,7 +63,7 @@ fn load_failure_releases_single_pending_and_flushes_play() {
     assert!(
         !audio_msgs_before_failure
             .iter()
-            .any(|m| matches!(m, AudioCommand::Play { project: _ })),
+            .any(|m| matches!(m, AudioCommand::Play { .. })),
         "Play should be queued, not sent yet: {audio_msgs_before_failure:?}"
     );
     assert!(app.cur.transport.pending_play.is_some(), "pending_play should be set while waiting");
@@ -89,7 +89,7 @@ fn load_failure_releases_single_pending_and_flushes_play() {
     assert!(
         audio_msgs_after_failure
             .iter()
-            .any(|m| matches!(m, AudioCommand::Play { project: _ })),
+            .any(|m| matches!(m, AudioCommand::Play { .. })),
         "Play should be flushed to audio: {audio_msgs_after_failure:?}"
     );
     assert!(
@@ -159,7 +159,7 @@ fn load_failure_keeps_other_pending_unaffected() {
     assert!(!app.cur.transport.is_playing, "is_playing should still be false");
     let audio_msgs = drain(&mut audio_rx);
     assert!(
-        !audio_msgs.iter().any(|m| matches!(m, AudioCommand::Play { project: _ })),
+        !audio_msgs.iter().any(|m| matches!(m, AudioCommand::Play { .. })),
         "Play should NOT yet be flushed: {audio_msgs:?}"
     );
     // status_message は失敗内容 + 残数表示。

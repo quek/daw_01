@@ -24,7 +24,7 @@ use common::protocol::{ArrangerReturn, CellPress, RowRecording};
 use crate::event_launcher::{
     LauncherAudioCommand, LauncherCellKey, LauncherEvent, LauncherRow,
 };
-use crate::state::{AppData, HeldPress, LauncherFocus};
+use crate::state::{AppData, HeldPress, LauncherFocus, PlayFrom, PlayRequest};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// engine が publish した行の状態 → 主導権。`LAUNCHER_STATE_ARRANGER` と未知の値 (= 世代違いの子プロセス) は
@@ -362,7 +362,7 @@ impl AppData {
             r.returning = false;
             self.send_launcher_audio(LauncherAudioCommand::SetRowRecording { track, recording: RowRecording::Stay });
         }
-        if let (LauncherRow::Track(track), RowPlayback::Launcher { .. }, Some(_)) = (row, next, self.cur.transport.pending_play_record) {
+        if let (LauncherRow::Track(track), RowPlayback::Launcher { .. }, true) = (row, next, self.cur.transport.waits_to_record()) {
             self.cur.recording.fired_before_recording.push(track);
         }
         self.edit_playback(|song| match row {
@@ -698,7 +698,7 @@ impl AppData {
     /// 「どこで止めたか」で鳴り出す拍が変わり、Space の頭出しと食い違う。
     fn ensure_transport_rolling(&mut self) {
         if !self.cur.transport.is_playing {
-            self.start_transport(None, crate::state::PlayFrom::Home);
+            self.start_transport(PlayRequest::plain(PlayFrom::Home));
         }
     }
 
