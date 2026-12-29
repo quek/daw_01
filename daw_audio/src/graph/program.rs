@@ -327,13 +327,12 @@ pub struct NoteInput {
     pub voices: VoiceTable,
     /// 受け取るノートの遅延。ノートを受けない / 流れてこない plugin は `None`。
     pub delay: Option<NoteDelay>,
-    pub life: Life,
 }
 
 impl NoteInput {
     /// `dispatched` = この program がその plugin を走らせる ([`VoiceTable::dispatched`])。
     pub fn new(device_id: u64, dispatched: bool, delay: Option<NoteDelay>) -> Self {
-        Self { voices: VoiceTable::new(device_id, dispatched), delay, life: Life::default() }
+        Self { voices: VoiceTable::new(device_id, dispatched), delay }
     }
 
     /// 流れている `notes` のうち、この buffer で受け取るもの。
@@ -637,24 +636,21 @@ pub fn run_chain_program(
     for op in &ops[start..end] {
         match op {
             ChainOp::Plugin { device_id, ports, voice_slot, delay: out, dry, at } => {
-                let Some(NoteInput { voices, delay, life }) = note_inputs.get_mut(*voice_slot as usize) else { continue };
+                let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) else { continue };
                 let notes = NoteInput::due(delay, *path, midi_a, n);
                 let (out, dry) = match out {
                     Some(out) => (out.line(delay_lines), None),
                     None => (None, dry.and_then(|d| d.line(delay_lines))),
                 };
-                if run_plugin(*device_id, *at, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, life, *path, out, dry) {
+                if run_plugin(*device_id, *at, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path, out, dry) {
                     std::mem::swap(midi_a, midi_b);
                     midi_replaced = true;
                     *path = path_through(*path, *device_id);
                 }
             }
             ChainOp::Bypassed { device_id, voice_slot, rings } => {
-                if let Some(NoteInput { voices, delay, life }) = note_inputs.get_mut(*voice_slot as usize) {
-                    if !rings {
-                        *life = Life::Resting;
-                    }
-                    super::bypass::ring_out(*device_id, voices, life, NoteInput::due(delay, *path, midi_a, n), *path, ctx);
+                if let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) {
+                    super::bypass::ring_out(*device_id, voices, *rings, NoteInput::due(delay, *path, midi_a, n), *path, ctx);
                 }
             }
             ChainOp::DelayAudio(delay) => delay.run(delay_lines, &mut bus_l[..n], &mut bus_r[..n]),
@@ -1146,7 +1142,6 @@ fn run_plugin(
     n: usize,
     ctx: &ProgramCtx<'_>,
     voices: &mut VoiceTable,
-    life: &mut Life,
     note_path: u64,
     out_delay: Option<&mut DelayLine>,
     dry: Option<&mut DelayLine>,
@@ -1174,7 +1169,7 @@ fn run_plugin(
     pd.sample_rate = ctx.sample_rate;
     super::execute::set_pd_transport(pd, ctx.song, &ctx.plugin_transport(lag));
     // バイパスを、鳴り止む前に解いた。押したままのノートは、そのまま続ける。
-    if matches!(life, Life::Ringing { .. }) && !voices.holds() {
+    if matches!(entry.life.get(), Life::Ringing { .. }) && !voices.holds() {
         pd.run = RUN_FRESH;
     }
     // ---- inputs: device の port を持つものだけ現在のバスを渡す ----
@@ -1234,7 +1229,7 @@ fn run_plugin(
     if let Some(dry) = dry {
         dry.feed(&bus_l[..n], &bus_r[..n]);
     }
-    *life = Life::Playing;
+    entry.life.set(Life::Playing);
     // ---- outputs ----
     // r.md #117: plugin がボイスを閉じた通知 (`NoteEnd`) でボイス表から外す。
     let events = &pd.events_out[..(pd.n_events_out as usize).min(pd.events_out.len())];

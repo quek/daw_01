@@ -97,17 +97,15 @@ fn 鳴り止んだら休ませ_解いても古い音は鳴らない() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 押したままのノートは、バイパスの間も鳴り続けている。解いたら、そのまま続ける。
-#[test]
-fn 押したままのノートはバイパスを解いても続く() {
-    let dir = bounce_temp_dir("bypass_held");
-    let mut song = bar_song(&dir, 120.0, &[], false);
+/// `beats` 拍のノート 1 つを受ける楽器の曲。
+fn one_note(dir: &std::path::Path, beats: f64) -> Song {
+    let mut song = bar_song(dir, 120.0, &[], false);
     let mut midi = MidiContent::default();
     let id = midi.alloc_note_id();
     midi.notes.push(Note {
         id,
         start_beat: 0.0,
-        duration_beats: 1.5,
+        duration_beats: beats,
         pitch: 60,
         velocity: 100,
         muted: false,
@@ -116,7 +114,15 @@ fn 押したままのノートはバイパスを解いても続く() {
     let content = song.alloc_content(ClipContent::Midi(midi), String::new());
     keep_one_clip(&mut song);
     song.tracks[0].clips[0].content_id = content;
-    let song = with_plugin(song, SYNTH);
+    song.tracks[0].clips[0].length_beats = 64.0;
+    with_plugin(song, SYNTH)
+}
+
+/// 押したままのノートは、バイパスの間も鳴り続けている。解いたら、そのまま続ける。
+#[test]
+fn 押したままのノートはバイパスを解いても続く() {
+    let dir = bounce_temp_dir("bypass_held");
+    let song = one_note(&dir, 1.5);
     let host = Host::start(&song, &DeviceLatencies::new());
     let mut p = player_with("bypass_held", &dir, &song, &DeviceLatencies::new(), None, Some(&host));
     p.run(4);
@@ -134,6 +140,48 @@ fn 押したままのノートはバイパスを解いても続く() {
     p.listen(quarter);
     bypass(&mut p, &song, false);
     p.listen(2);
+    assert_eq!(host.asked(ID), [RUN_FRESH]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 押したままのノートがある間は、音が出ていなくても休ませない (アルペジエータなど)。離してから数える。
+#[test]
+fn 押したままのノートがある間は_無音でも休ませない() {
+    let dir = bounce_temp_dir("bypass_held_quiet");
+    let song = one_note(&dir, 16.0);
+    let host = Host::start(&song, &DeviceLatencies::new());
+    let mut p = player_with("bypass_held_quiet", &dir, &song, &DeviceLatencies::new(), None, Some(&host));
+    p.run(4);
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    p.listen(BLOCKS_PER_SEC / 4);
+    bypass(&mut p, &song, true);
+    // 偽の楽器が鳴るのは、ノートの頭と終わりの 1 サンプルだけ。離すのは 8 秒の所。
+    assert_eq!(peak(&p.listen(BLOCKS_PER_SEC * 7)), 0.0, "前提: 無音");
+    assert!(host.asked(ID).is_empty());
+    p.listen(BLOCKS_PER_SEC * 5);
+    assert!(host.asked(ID).is_empty(), "離してから 5 秒は待つ");
+    p.listen(BLOCKS_PER_SEC * 2);
+    assert_eq!(host.asked(ID), [RUN_REST]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 焼き込みの間は、ほかのトラックが曲から外れる。戻ってから解いても、溜めた音は捨てさせる。
+#[test]
+fn 曲から外れていた間も_溜めた音のことを忘れない() {
+    let dir = bounce_temp_dir("bypass_isolated");
+    let (mut p, host, song) = half_a_second_in("bypass_isolated", &dir, true);
+    bypass(&mut p, &song, true);
+    p.listen(4);
+    let mut other = song.clone();
+    other.tracks[0].id += 1;
+    other.tracks[0].devices.clear();
+    (p.send)(AudioCommand::LoadSong { project: KEY, song: other });
+    p.listen(4);
+    p.shared.pending_seek.store(u64::from(SR) * 6, Ordering::Release);
+    bypass(&mut p, &song, true);
+    p.listen(4);
+    bypass(&mut p, &song, false);
+    assert_eq!(peak(&p.listen(BLOCKS_PER_SEC * 3 / 2)), 0.0);
     assert_eq!(host.asked(ID), [RUN_FRESH]);
     let _ = std::fs::remove_dir_all(&dir);
 }

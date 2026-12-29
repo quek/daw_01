@@ -690,3 +690,24 @@ fn decay_falls_straight_in_decibels_over_its_time() {
         }
     }
 }
+
+/// 休ませたら (バイパスを、鳴り止む前に解いたとき) 離したノートの余韻を残さない。
+#[test]
+fn resting_drops_the_release_tail() {
+    use crate::plugin_instance::LoadedPlugin;
+    let mut fm4 = super::Fm4::new(None);
+    fm4.activate(f64::from(SR), 1, 512).unwrap();
+    let half = fm4.audio_half();
+    // SAFETY: このスレッドだけが触る。
+    let half = unsafe { half.get() };
+    let mut p = pure_sine();
+    p.push(set(fm4::op_param(0, OpParam::Release), 100.0));
+    let heard = |half: &mut dyn crate::plugin_instance::AudioProcessorHalf, notes: &[TimedNoteEvent], p: &[TimedParamEvent]| {
+        half.process(512, notes, p, &[], &[], &crate::vst3_plugin_tests::stopped()).unwrap();
+        half.output_buffer(0).unwrap().iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    };
+    heard(half, &[on(0, 1, 69), off(400, 1, 69)], &p);
+    assert!(heard(half, &[], &[]) > 0.1, "前提: 余韻がある");
+    half.rest();
+    assert_eq!(heard(half, &[], &[]), 0.0);
+}

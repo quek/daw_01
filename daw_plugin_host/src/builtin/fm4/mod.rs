@@ -58,6 +58,10 @@ impl AudioProcessorHalf for Fm4AudioHalf {
         self.out.clear();
         self.out.resize(max_frames as usize, 0.0);
     }
+
+    fn rest(&mut self) {
+        self.synth.reset();
+    }
 }
 
 pub struct Fm4 {

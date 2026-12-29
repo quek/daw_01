@@ -316,7 +316,7 @@ impl Synth {
     }
 
     /// 鳴っている音を全部捨てる (値は残す)。
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.groups = [Group::default(); GROUPS];
         self.voices = [FREE_VOICE; VOICES];
         self.halfband = Halfband::new();

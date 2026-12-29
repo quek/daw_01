@@ -1001,6 +1001,10 @@ fn run_worker(
             plugin.rest();
             if pd.run == common::process_data::RUN_REST {
                 guard.processed = true;
+                // もう呼ばれない。負荷の表示に、最後の回の時間を残さない。
+                if let Some(plane) = snapshot.metrics.as_deref() {
+                    plane.set_us(entry.metric_slot, 0);
+                }
                 continue;
             }
         }
@@ -1494,6 +1498,8 @@ mod tests {
         let [wake, done] = ["w", "d"].map(|k| Arc::new(NamedEvent::create(&format!("{tag}_{k}")).expect("event")));
         let shutdown = Arc::new(AtomicBool::new(false));
         let registry = PluginRegistry::default();
+        let _metrics = MetricsBridgeHandle::create(&format!("{tag}_m")).expect("metrics bridge");
+        registry.attach_metrics(&format!("{tag}_m")).expect("attach");
         let inbox = registry.attach_workers(1).pop().expect("inbox");
         let half = ToneHalf::default();
         let ToneHalf(fails, rests, blocks) = half.clone();
@@ -1515,11 +1521,19 @@ mod tests {
         fails.store(false, Ordering::SeqCst);
         assert_eq!(run(), DispatchOutcome::Done);
         let before = blocks.load(Ordering::SeqCst);
+        let load = |set: Option<u32>| {
+            let snap = registry.snapshot();
+            let (plane, slot) = (snap.metrics.as_deref().expect("計測面"), snap.get(&TOKEN).expect("entry").metric_slot);
+            set.into_iter().for_each(|us| plane.set_us(slot, us));
+            plane.us(slot)
+        };
+        load(Some(900));
         for (run_kind, rested, processed) in [(RUN_REST, 1, 0), (RUN_FRESH, 2, 1), (RUN_PROCESS, 2, 2)] {
             // SAFETY: 依頼の間でないので、触るのはこのスレッドだけ。
             unsafe { (*pd_ptr).run = run_kind };
             assert_eq!(run(), DispatchOutcome::Done);
             assert_eq!((rests.load(Ordering::SeqCst), blocks.load(Ordering::SeqCst) - before), (rested, processed));
+            assert!(run_kind != RUN_REST || load(None) == 0, "休んだプラグインは負荷にならない");
         }
         let _detached = registry_remove(&registry, TOKEN);
         assert_eq!(run(), DispatchOutcome::Skipped, "外れている");

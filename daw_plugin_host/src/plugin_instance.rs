@@ -525,7 +525,8 @@ pub trait AudioProcessorHalf: Send {
     /// 返す — 判定は「state の取り直しごとに 1 回」しか立たないので、落とすと未保存の印が立たない。
     fn retry_out_user_edit(&mut self) {}
 
-    /// 溜めた音を捨てさせ、処理を止めたと伝える (audio thread)。次の `process()` が起こす。LV2 と builtin には、この口が無い。
+    /// 溜めた音を捨てさせ、処理を止めたと伝える (audio thread)。次の `process()` が起こす。LV2 には、この口が無い。builtin は、
+    /// 溜めた音のある物だけが持つ。
     fn rest(&mut self) {}
 
     /// [`Self::rest`] で休んでいる (処理を止めたとは、もう伝えてある)。
