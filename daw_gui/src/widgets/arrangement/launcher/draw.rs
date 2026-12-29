@@ -14,7 +14,7 @@
 
 use super::*;
 
-use super::cell_curve::cell_content_map;
+use super::cell_face::{CellBody, CellDraw, CellFace, draw_filled_cell, queued_for_cell};
 use super::parts::*;
 
 /// このフレームのポインタ状態 (どこに乗っているか / 何を押しているか)。
@@ -481,12 +481,23 @@ fn row_cells(
             let is_playing = playing == Some(cell.clip_id);
             let d = CellDraw {
                 rect: r,
-                key,
+                clip: key.clip_key(),
+                touch: fb.touch(key),
                 playing: is_playing,
                 progress: if is_playing { progress } else { None },
                 queued: queued_for_cell(queued, cell.clip_id, is_playing),
+                selected: is_cell_selected(f, key),
             };
-            draw_filled_cell(hctx, app, tempo_map, f, fb, d, cell);
+            let face = CellFace {
+                app,
+                tempo_map,
+                style: f.style,
+                grid: l.grid,
+                ground: f.style.bg,
+                blink: fb.blink,
+                body: CellBody::BelowName,
+            };
+            draw_filled_cell(hctx, &face, d, cell);
             continue;
         }
         if let Some(group) = &view.group {
@@ -502,142 +513,9 @@ fn row_cells(
     }
 }
 
-/// このセルに残り拍を出すか。
-///
-/// 発火予約は **そのセル自身**に、停止 / アレンジへ返す予約は **いま鳴っている
-/// セル** (= これから止まる当のもの) に出す。後者を行の停止列に出さないのは、
-/// 16px の列では数字が必ず切れるため (`row_buttons` の doc)。
-#[must_use]
-fn queued_for_cell(
-    queued: Option<QueuedView>,
-    clip_id: u32,
-    is_playing: bool,
-) -> Option<QueuedView> {
-    queued.filter(|q| {
-        if q.is_stop() || q.is_arranger() { is_playing } else { q.clip_id == clip_id }
-    })
-}
-
 // ============================================================
 // セル
 // ============================================================
-
-/// [`draw_filled_cell`] に渡す「このセルの今の状態」。
-///
-/// 個別引数で並べると 10 個を超えて、呼び出し側で順番を取り違えても型が同じ
-/// (`bool` が 2 つ) ので気付けない。
-#[derive(Clone, Copy)]
-struct CellDraw {
-    rect: Rect,
-    key: LauncherCellKey,
-    /// 走行中 (engine が握って鳴らしている)。
-    playing: bool,
-    /// 走行中セルの進捗 `0..1`。
-    progress: Option<f32>,
-    /// **このセル**の発火予約 (量子化境界待ち)。
-    queued: Option<QueuedView>,
-}
-
-/// クリップのあるセル。
-fn draw_filled_cell(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    app: &AppData,
-    tempo_map: &common::audio_render::TempoMap,
-    f: &ArrangementFrame<'_>,
-    fb: LauncherFeedback,
-    d: CellDraw,
-    cell: &LauncherCellView,
-) {
-    let (r, key, touch) = (d.rect, d.key, fb.touch(d.key));
-    let fill = if cell.muted { muted_dim_fill(cell.color) } else { cell.color };
-    push_rounded(hctx, r, fill, f.style.clip_border, CELL_RADIUS);
-    let btn = layout::launch_button_rect(r, f.style);
-    let label = Rect {
-        x: btn.x + btn.w + 2.0,
-        y: r.y,
-        w: (r.w - (btn.x + btn.w + 2.0 - r.x) - 1.0).max(0.0),
-        h: r.h,
-    };
-    // 中身 (サムネイル / 波形 / MIDI / 曲線) は **セル全幅** に描く (▶ の裏まで通す)。
-    // ▶ にチップを敷かないので、中身が ▶ の右だけに寄っていると左端に不自然な
-    // 空白が残る (Bitwig のセルは ▶ の裏にもノートが見える)。縦は名前帯の下から
-    // (アレンジのクリップと同じ `clip_content_inset_top`)。
-    let map = cell_content_map(r, cell);
-    // r.md #94: video / image のサムネイルはアレンジのクリップと同じ順 — fill の上 (名前の帯はその直後)、
-    // muted ハッチとラベルの **下** (`draw_video_clip`)。 波形 / MIDI はハッチの上に
-    // 描く (アレンジでも content パスがハッチの上に来る) ので、ハッチはこの間に挟む。
-    if let (Some(thumb), Some(map)) = (cell.thumbnail, map) {
-        draw_thumbnail_tiles(hctx, r, r.intersect(f.launcher.grid), map, thumb);
-        draw_name_plate(hctx, r, r.intersect(f.launcher.grid), label, (fill, f.style.bg), f.style);
-    }
-    if cell.muted {
-        push_muted_hatch(
-            hctx,
-            r,
-            r.intersect(f.launcher.grid),
-            f.style.clip_muted_hatch_color,
-            f.style.clip_muted_hatch_spacing_px,
-            f.style.clip_muted_hatch_width_px,
-        );
-    }
-    if let Some(map) = map {
-        cell_content(hctx, app, tempo_map, f, key, cell, r, map, fill);
-    }
-    let text_color = clip_text_color_for(hctx.palette(), f.style, fill, f.style.bg);
-    draw_clip_label(hctx, label, &cell.name, cell.linked, text_color, f.style);
-    // ▶ は hover / 押下 / **発火待ちの点滅** を同じチップ 1 枚で表す。
-    // 予約中の点滅が無いと、量子化 1 小節で押した直後は画面が 1px も変わらず
-    // 「押せていない」としか読めない (実際は engine が既に受け取っている)。
-    // ▶ を点滅させるのは **このセルの発火予約**だけ。停止 / 返す予約で ▶ を
-    // 点滅させると「もうすぐ鳴る」に読めてしまう (実際は止まる) ので、
-    // そちらは数字だけ出して行の停止 / 返すボタン側を点滅させる。
-    let blink_queued =
-        d.queued.is_some_and(|q| !q.is_stop() && !q.is_arranger()) && fb.blink;
-    push_cell_launch(hctx, f.style, r, fill, cell.follow, touch, blink_queued);
-    // 残り拍 (発火まで)。セル右端に置く = ラベルの右、進捗バーの上。
-    if let Some(q) = d.queued {
-        push_countdown(hctx, Rect { h: (r.h - PROGRESS_BAR_H).max(0.0), ..r }, fill, &q.label());
-    }
-    let selected = is_cell_selected(f, key);
-    // r.md #91: 共有グループの連動ハイライト。アレンジの `draw_active_group_overlay` と
-    // 同じ語彙 (明るい中立枠) を、同じ style トークンで重ねる — 面が違っても
-    // 「同じ content を共有している」印は 1 つ。走行リング / 選択リングより **前** に描く
-    // (選択中の member は選択枠が優先、非選択の member がこの強調の主役 = アレンジと同じ順)。
-    if cell.linked && cell.in_active_group {
-        push_active_group_overlay(hctx, r, f.style, Some(f.launcher.grid));
-    }
-    if d.playing {
-        // **走行中の印は縁**。進捗バーは束 B が `audio_bridge` で位置を publish する
-        // まで出ないので、これが無いと「どのセルが鳴っているか」が一切見えない。
-        // 色は再生の意味色を実塗り色から寄せる (`adapt_on` は色相を保つ)。
-        //
-        // **選択枠と同じ矩形には描かない。** `push_selection_ring` は外 2px + 内 2px で
-        // `r` の縁を完全に覆うので、同じ矩形に描くと選択中のセルでは走行中リングが
-        // 1px も残らず、「選択した停止セル」と見分けが付かなくなる。選択と走行は
-        // 直交する状態なので、走行側を選択枠の内側へ寄せて両方残す。
-        let inset = if selected { f.style.clip_selected_border_w * 2.0 } else { 0.0 };
-        let ring_rect =
-            Rect { x: r.x + inset, y: r.y + inset, w: r.w - inset * 2.0, h: r.h - inset * 2.0 };
-        let p = hctx.palette();
-        let ring = p.adapt_on(fill, p.meter_green);
-        if ring_rect.w > 2.0 && ring_rect.h > 2.0 {
-            hctx.push_rect(RectCommand {
-                rect: ring_rect,
-                fill: Color::TRANSPARENT,
-                border: ring,
-                border_width: 2.0,
-                radius: [(CELL_RADIUS - inset).max(0.0); 4],
-                clip_rect: Some(f.launcher.grid),
-            });
-        }
-    }
-    if let Some(t) = d.progress {
-        push_progress(hctx, r, fill, t);
-    }
-    if selected {
-        push_selection_ring(hctx, r, f.style, CELL_RADIUS, Some(f.launcher.grid));
-    }
-}
 
 /// セルが選択集合に入っているか。
 ///
@@ -646,88 +524,6 @@ fn draw_filled_cell(
 /// 覗かない (`LauncherView::selected` の doc)。
 fn is_cell_selected(f: &ArrangementFrame<'_>, key: LauncherCellKey) -> bool {
     key.model_key().is_some_and(|k| f.launcher_view.selected.contains(&k))
-}
-
-/// セルの中身のミニ表示 (行が低いときは何も描かない = 名前だけになる)。
-/// サムネイルは含まない (`draw_filled_cell` が muted ハッチの下に描く)。
-#[allow(clippy::too_many_arguments)]
-fn cell_content(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    app: &AppData,
-    tempo_map: &common::audio_render::TempoMap,
-    f: &ArrangementFrame<'_>,
-    key: LauncherCellKey,
-    cell: &LauncherCellView,
-    area: Rect,
-    map: ContentMap,
-    fill: Color,
-) {
-    let inset = clip_content_inset_top(f.style);
-    if area.w <= 8.0 || area.h <= inset + 4.0 {
-        return;
-    }
-    if cell.line.is_some() {
-        draw_cell_curve(hctx, f, area, inset, cell, fill);
-        return;
-    }
-    let Some(clip_key) = key.clip_key() else {
-        return;
-    };
-    let Some(mc) = app
-        .cur.song_doc
-        .song()
-        .tracks
-        .iter()
-        .find(|t| t.id == clip_key.track_id)
-        .and_then(|t| t.session_clip_by_id(clip_key.clip_id))
-    else {
-        return;
-    };
-    let mut spans = Vec::new();
-    let Some(content) = content_build::build_one(app, tempo_map, &mc.clip, None, &mut spans) else {
-        return;
-    };
-    match content {
-        ClipContentDraw::Audio { events } => {
-            draw_clip_waveform_inner(
-                hctx,
-                clip_key,
-                area,
-                map,
-                &events,
-                false,
-                f.launcher.grid,
-                inset,
-                fill,
-                f.style,
-                // アレンジ側の同一クリップと LOD 状態を共有しないための弁別子
-                // (同じ id で 2 度描くと pyramid が毎フレーム作り直される)。
-                "launcher_cell_wf",
-            );
-        }
-        ClipContentDraw::Midi { notes } => {
-            draw_clip_midi_inner(hctx, area, &notes, map, fill, f.style, f.launcher.grid.x, inset);
-        }
-    }
-}
-
-/// オートメーションレーン行のセルの線 (Mixer の格子と同じ [`cell_curve::cell_line`](super::cell_curve::cell_line))。
-/// 名前の帯の下に描く。
-fn draw_cell_curve(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    f: &ArrangementFrame<'_>,
-    area: Rect,
-    inset: f32,
-    cell: &LauncherCellView,
-    fill: Color,
-) {
-    let top = area.y + inset;
-    let h = (area.h - inset - 2.0).max(1.0);
-    let ink = clip_ink_for(hctx.palette(), fill, fill);
-    let width = f.style.automation_curve_line_width_px;
-    if let Some(batch) = super::cell_curve::cell_line(cell, area, (top, h), ink, width) {
-        hctx.push_lines(batch);
-    }
 }
 
 /// グループトラック行の「まとめセル」。子孫のセルの色を縞にして重ね、シーン名を載せる。

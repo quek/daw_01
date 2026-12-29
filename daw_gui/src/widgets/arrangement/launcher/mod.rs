@@ -36,8 +36,10 @@ pub(super) const ZERO_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 
 /// セルのビューの組み立て (Mixer の格子も使う)。
 pub(crate) mod build;
-/// セルの中身の写像と曲線 (Mixer の格子も使う)。
-pub(crate) mod cell_curve;
+/// セルの中身の写像と曲線。
+mod cell_curve;
+/// クリップのあるセルの描き方 (Mixer の格子も使う)。
+pub(crate) mod cell_face;
 pub(super) mod draw;
 /// 走行中セルの再生位置の見せ方 (Mixer の格子も使う)。
 pub(crate) mod progress;
@@ -579,7 +581,7 @@ pub(super) struct LauncherRingView {
 /// そこを無表示にすると「押せていないのでは」としか見えないので、予約中の
 /// セルは点滅し、発火までの残り拍を数字で出す。
 #[derive(Clone, Copy, Debug)]
-pub(super) struct QueuedView {
+pub(crate) struct QueuedView {
     /// 予約されたセルの `clip.id`。`LAUNCHER_QUEUED_STOP` / `_ARRANGER` は
     /// セルではなく「行を止める / アレンジへ返す」の予約 (停止列 / 返す列が光る)。
     pub clip_id: u32,

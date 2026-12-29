@@ -395,9 +395,9 @@ pub(super) fn draw_clip_waveform_inner<M: ?Sized + 'static>(
     // 波形色をここからの auto-contrast で選ぶ。
     clip_bg: Color,
     style: &ArrangementStyle,
-    // waveform widget の id 弁別子。 base 描画 (content path) は `"audio_clip_wf"`、 drag ghost は
-    // 別 tag を渡す。 `hctx.waveform_segments` は id ごとに LOD 状態を持つので、 同一 (track, clip)
-    // の波形を 1 フレームで 2 度描く (元 clip + ghost) 場合に同 id だと state 衝突 → LOD が毎フレーム再構築される。
+    // waveform widget の id 弁別子。 base 描画 (content path) は `"audio_clip_wf"`、 drag ghost や別の面は
+    // 別 tag を渡す。 波形の線は id ごとに覚えるので、 同一 (track, clip) の波形を 1 フレームで 2 度描く
+    // (元 clip + ghost) 場合に同 id だと、 毎フレーム組み直しになる。
     wf_id_tag: &'static str,
 ) {
     use daw_ui_renderer::{LineBatch, LineSegment};
@@ -632,7 +632,9 @@ pub(super) fn draw_clip_midi_inner<M: ?Sized + 'static>(
     let min_p = min_pitch.saturating_sub(pad);
     let max_p = max_pitch.saturating_add(pad).min(127);
     let pitch_span = (i32::from(max_p) - i32::from(min_p)).max(1) as f32;
-    let row_h = (view_rect.h / pitch_span).max(1.0);
+    // 位置は音域の全部が収まる間隔で取る (低い行で 1px に切り上げた高さで並べると、低い音が下へはみ出して消える)。
+    let step = view_rect.h / pitch_span;
+    let row_h = step.max(1.0);
     let effective_bg = daw_ui_core::color::composite_over(clip_bg, style.bg);
     // r.md #48: ノートが乗るのはユーザー着色の clip = 可変背景なので、テーマ従属の `text`
     // ではなく極性固定インク (`ink_for`)。 ライトテーマでも「明 clip には暗ノート」 が保たれる。
@@ -646,7 +648,7 @@ pub(super) fn draw_clip_midi_inner<M: ?Sized + 'static>(
             continue;
         }
         let row_from_top = (i32::from(max_p) - i32::from(n.pitch)).clamp(0, pitch_span as i32) as f32;
-        let ny = view_rect.y + row_from_top * row_h;
+        let ny = view_rect.y + row_from_top * step;
         if ny + row_h <= view_rect.y || ny >= view_rect.y + view_rect.h {
             continue;
         }
