@@ -808,6 +808,7 @@ impl AppData {
         }
         // engine 側の count-in と曲末 auto-stop の抑止を解除する。
         self.send_audio(AudioCommand::StopRecording { project: self.pk() });
+        self.end_recorded_rows();
         // 録音 take の undo bracket を閉じる。
         self.cur.song_doc.end_gesture(crate::state::GestureOwner::RecordingTake);
     }

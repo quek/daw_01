@@ -83,6 +83,8 @@ pub mod launcher_cells;
 pub mod launcher_cells_automation;
 /// r.md #87: ランチャーのセルの copy / cut / paste。
 pub mod launcher_clipboard;
+/// アレンジへ録る行を、録音の始まりでアレンジへ返す。
+mod launcher_recording;
 /// 列 (シーン) を丸ごとアレンジへ置く (見出しのドラッグ)。
 pub mod launcher_scene_drop;
 pub mod launcher_scenes;

@@ -299,6 +299,13 @@ mod tests {
         app.handle_event(AppEvent::DrawNote { key: A, at: 3.0, len: 0.5, pitch: 64, alt: false });
         shift_click(&mut app, RangeEnd::Note(NoteKey { clip: A, note: 2 }));
         assert_eq!(app.selected_note_ids().len(), 2, "描いたノートから");
+
+        // ピアノロールの D: 起点だったノートの写しから。
+        app.select_note(NoteKey { clip: A, note: 1 }, false);
+        app.duplicate_selected_notes();
+        let copy = app.selected_note_ids();
+        assert_eq!(copy.len(), 1);
+        assert_eq!(app.live_range_anchor(), copy.first().map(|key| RangeEnd::Note(*key)), "写したノートから");
     }
 
     /// クリップの中のノートを触った後の、アレンジの Shift+クリックは、触っていたクリップから。

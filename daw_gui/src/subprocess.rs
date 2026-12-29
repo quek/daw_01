@@ -79,10 +79,19 @@ fn run_capture_stdout(
 /// 終わった子の stdout を読み切るのを待つ上限 (孫がパイプを握っているときだけ、ここまで待つ)。
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
+/// 同じディレクトリの子の起動の共通部分。検証用の起動では、子のログも人の起動の置き場から分ける。
+fn sibling_command(name: &str) -> Result<std::process::Command> {
+    let mut cmd = std::process::Command::new(resolve_sibling_binary(name)?);
+    if crate::background_run::is_verification() {
+        cmd.env(common::logging::LOG_DIR_ENV, common::logging::log_dir(true));
+    }
+    Ok(cmd)
+}
+
 /// daw_plugin_host の起動の共通部分。常駐・走査・probe のどれも必ずここから作る (プラグインを読み込むので、検証用の起動では
 /// ユーザーの画面から切り離す)。
 fn plugin_host_command() -> Result<std::process::Command> {
-    let mut cmd = std::process::Command::new(resolve_sibling_binary("daw_plugin_host")?);
+    let mut cmd = sibling_command("daw_plugin_host")?;
     if crate::background_run::is_verification() {
         crate::background_run::detach_plugin_host_from_session(&mut cmd);
     }
@@ -161,7 +170,7 @@ where
 {
     let mut cmd = match name {
         "daw_plugin_host" => Command::from(plugin_host_command()?),
-        _ => Command::new(resolve_sibling_binary(name)?),
+        _ => Command::from(sibling_command(name)?),
     };
     tracing::info!(binary = %cmd.as_std().get_program().display(), "spawning child process");
     cmd.args(args);

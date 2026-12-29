@@ -1135,79 +1135,8 @@ dependencies = [
  "criterion",
  "daw-ui-platform",
  "daw-ui-renderer",
- "taffy",
  "trybuild",
  "unicode-segmentation",
-]
-
-[[package]]
-name = "daw-ui-example-automation"
-version = "0.1.0"
-dependencies = [
- "daw-ui-core",
- "daw-ui-platform",
- "daw-ui-renderer",
- "winit",
-]
-
-[[package]]
-name = "daw-ui-example-embedded-host"
-version = "0.1.0"
-dependencies = [
- "daw-ui-platform",
- "daw-ui-renderer",
- "png",
- "raw-window-handle",
-]
-
-[[package]]
-name = "daw-ui-example-mixer"
-version = "0.1.0"
-dependencies = [
- "daw-ui-core",
- "daw-ui-platform",
- "daw-ui-renderer",
- "winit",
-]
-
-[[package]]
-name = "daw-ui-example-sample-edit-ops"
-version = "0.1.0"
-dependencies = [
- "daw-ui-core",
- "daw-ui-platform",
- "daw-ui-renderer",
- "winit",
-]
-
-[[package]]
-name = "daw-ui-example-sample-editor"
-version = "0.1.0"
-dependencies = [
- "daw-ui-core",
- "daw-ui-platform",
- "daw-ui-renderer",
- "winit",
-]
-
-[[package]]
-name = "daw-ui-example-text-input-ime"
-version = "0.1.0"
-dependencies = [
- "daw-ui-core",
- "daw-ui-platform",
- "daw-ui-renderer",
- "winit",
-]
-
-[[package]]
-name = "daw-ui-example-waveform-validation"
-version = "0.1.0"
-dependencies = [
- "daw-ui-core",
- "daw-ui-platform",
- "daw-ui-renderer",
- "winit",
 ]
 
 [[package]]
@@ -1959,12 +1888,6 @@ checksum = "fdf242682df893b86f33a73828fb09ca4b2d3bb6cc95249707fc684d27484b91"
 dependencies = [
  "bitflags 2.11.1",
 ]
-
-[[package]]
-name = "grid"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b40ca9252762c466af32d0b1002e91e4e1bc5398f77455e55474deb466355ff5"
 
 [[package]]
 name = "h2"
@@ -4871,18 +4794,6 @@ dependencies = [
  "pkg-config",
  "toml",
  "version-compare",
-]
-
-[[package]]
-name = "taffy"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aea22054047c16c3f34d3ac473a2170be1424b1115b2a3adcf28cfb067c88859"
-dependencies = [
- "arrayvec",
- "grid",
- "serde",
- "slotmap",
 ]
 
 [[package]]

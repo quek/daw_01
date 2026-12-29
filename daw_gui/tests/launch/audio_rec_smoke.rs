@@ -164,6 +164,14 @@ fn 録っている間に焼き始めると録音はそこで終わってクリ�
     run_stage("bake", &[("dir", &js_path(dir.path())), ("wav", &js_path(&wav)), ("wavFrames", &FRAMES.to_string())]);
 }
 
+/// ランチャーが受け持つトラック (止めている / セルを鳴らしている) へ count-in 付きで録ると、録音の始まりで録るトラックだけが
+/// アレンジへ返り、止めてから再生すると、録ったオーディオも音符も鳴る (script が見る)。
+#[test]
+fn 録音を始めたトラックはアレンジへ返り録ったクリップが鳴る() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    run_stage("returns", &[("dir", &js_path(dir.path()))]);
+}
+
 /// 録音の位置の補正: 曲の `CLICK` フレーム目で鳴らしたクリックを LOOPBACK (出力が「入力レイテンシ + 出力
 /// レイテンシ」遅れて入力に戻る) で録ると、録れた WAV の同じフレームにクリックがある。先読みの on / off と、
 /// デバイスの 1 回が engine の作業場 (1024 フレーム) より大きい場合も同じ。

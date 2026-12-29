@@ -34,7 +34,6 @@ use crate::widgets::WidgetState;
 use crate::widgets::drag_in_rect::{DragInRectState, DragInfo, DragKind};
 
 mod cursor;
-mod debug_overlay;
 mod focus;
 mod focused_keys;
 mod key_reader;
@@ -133,14 +132,6 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// 今フレームに `Ui::warp_cursor` で要求された cursor 位置 (物理 px、last call wins)。
     /// `frame()` 末尾で `set_cursor_pos_request` callback に flush され、None にリセットされる。
     transient_cursor_pos: Option<(f32, f32)>,
-    /// M9 Phase 43: 直近フレームの統計 (debug overlay 表示用)。`frame_to_edits` 末尾で更新。
-    /// frame_ms は app 側で計測 (window backend / render pipeline により取得方法が違うため、
-    /// library は frame_ms を track せず `Ui::debug_overlay(rect, frame_ms)` の引数で受ける)。
-    last_frame_stats: FrameStats,
-    /// M9 Phase 43: working buffer (frame_to_edits の冒頭で 0 リセット、widget 描画でインクリメント、
-    /// 末尾で `last_frame_stats` に転記)。
-    current_cache_hits: u32,
-    current_cache_misses: u32,
     /// ダブルクリックの検出。閾値の default は 400ms / 5px。
     double_click: crate::double_click::DoubleClickTracker,
     /// daw_01 r.md #35: 右ボタン press 位置。release frame に「移動したか」を判定して
@@ -179,7 +170,7 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// `FontSystem` は持たず、frame ごとに注入されたもので測る (daw_gui の runner は
     /// `frame_with_fonts` で renderer 所有のものを渡す。下の `owned_font_system` 参照)。
     text_metrics: TextMetrics,
-    /// 通常 (headless / example) パス用の measure FontSystem。renderer を持つ runner は
+    /// 通常 (headless) パス用の measure FontSystem。renderer を持つ runner は
     /// `frame_with_fonts` で renderer 所有の FontSystem を注入するので、このフィールドは
     /// None のまま (= 二重ロードしない)。`frame` / `frame_to_edits` を直接使う caller の
     /// ときだけ初回 measure 時に lazy 生成する。
@@ -193,35 +184,6 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// daw_01 r.md #129: ホイールを自分で使う矩形 (`[前フレーム, 今フレーム]`)。詳細は [`crate::wheel`]。
     wheel_claims: [Vec<Rect>; 2],
     _m: PhantomData<fn(&mut M)>,
-}
-
-/// `Ui::debug_overlay` で表示する 1 frame 分の統計 (M9 Phase 43)。
-///
-/// `UiHost::last_frame_stats()` で取得できる。`frame_ms` は library が計測しないため
-/// 含めない (app 側で `Instant` で測定し、`Ui::debug_overlay(rect, frame_ms)` の引数で渡す)。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct FrameStats {
-    /// 直近フレームに `with_widget_node` で cache hit した回数 (= 描画スキップ数)。
-    pub cache_hits: u32,
-    /// 直近フレームに `with_widget_node` で cache miss して draw_fn を実行した回数。
-    pub cache_misses: u32,
-    /// 直近フレームに登場した widget の数 (`seen_widgets` の末尾サイズ)。
-    pub widget_count: u32,
-    /// frame 末尾の scenegraph entry 数 (eviction 後)。`widget_count` と通常一致。
-    pub scenegraph_size: u32,
-}
-
-impl FrameStats {
-    /// cache hit 率 (`hits / (hits + misses)`、totalが 0 なら 0.0)。
-    #[must_use]
-    pub fn cache_hit_rate(&self) -> f32 {
-        let total = self.cache_hits + self.cache_misses;
-        if total == 0 {
-            0.0
-        } else {
-            self.cache_hits as f32 / total as f32
-        }
-    }
 }
 
 impl<M: ?Sized + 'static> UiHost<M> {
@@ -251,9 +213,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             transient_cursor_pos: None,
             set_cursor_request: None,
             set_cursor_pos_request: None,
-            last_frame_stats: FrameStats::default(),
-            current_cache_hits: 0,
-            current_cache_misses: 0,
             double_click: crate::double_click::DoubleClickTracker::new(
                 crate::double_click::DOUBLE_CLICK_INTERVAL,
                 5.0,
@@ -307,16 +266,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.double_click.set_threshold(std::time::Duration::from_millis(ms), px);
     }
 
-    /// M9 Phase 43: 直近フレームの統計 (debug overlay 用)。
-    ///
-    /// `frame_to_edits` 末尾で更新されるので、frame closure 外から read できる。
-    /// frame closure 内では「前 frame の stats」が見える (= `Ui::debug_overlay` で
-    /// 描画する内容)。
-    #[must_use]
-    pub fn last_frame_stats(&self) -> FrameStats {
-        self.last_frame_stats
-    }
-
     /// M8 Phase 30: shortcut map を完全に置き換える (preference の serialize/deserialize 用)。
     #[must_use]
     pub fn with_shortcut_map(mut self, map: ShortcutMap) -> Self {
@@ -361,7 +310,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     }
 
     /// `WindowBackend` を持つ window から、自動的に `request_redraw` を呼ぶ UiHost を
-    /// 構築する。**通常の example はこれを使う**:
+    /// 構築する。**通常はこれを使う**:
     /// ```ignore
     /// let window = Arc::new(winit_window);
     /// let ui = UiHost::with_window(window.clone());
@@ -428,13 +377,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
         !self.open_popups.is_empty()
     }
 
-    /// 直前の `frame()` 呼び出しでフォーカスが変化したか。
-    /// `frame()` が自動で `redraw_request` を呼ぶので、利用者がこの値を query して
-    /// 再描画する必要は **ない** (互換性のため公開しているだけ)。
-    pub fn focus_changed_in_last_frame(&self) -> bool {
-        self.focus_changed_in_last_frame
-    }
-
     /// 直前の `frame()` で focused widget が要求した IME 候補ウィンドウ位置 (Rect)。
     /// `Some` ならアプリは `WindowBackend::set_ime_allowed(true)` +
     /// `set_ime_cursor_area(rect)` を呼ぶ。`None` なら IME を無効化する。
@@ -477,7 +419,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     ) where
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
-        // 通常 (headless / example) パス: measure 用 FontSystem を UiHost が lazy 所有する。
+        // 通常 (headless) パス: measure 用 FontSystem を UiHost が lazy 所有する。
         let mut font_system = self.owned_font_system.take().unwrap_or_else(daw_ui_renderer::fonts::new_font_system);
         self.frame_with_fonts(model, scene, screen, input, &mut font_system, f);
         self.owned_font_system = Some(font_system);
@@ -691,10 +633,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.transient_clipboard_writes.clear();
         self.cursor_state.begin_frame();
         self.transient_cursor_pos = None;
-        // M9 Phase 43: cache stats を frame 頭でリセット。with_widget_node 内で increment、
-        // 末尾で `last_frame_stats` に転記。
-        self.current_cache_hits = 0;
-        self.current_cache_misses = 0;
 
         let crate::double_click::DoubleClicks {
             press: mut pending_double_click_press,
@@ -797,9 +735,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             focus_order: &mut focus_order,
             cursor_state: &mut self.cursor_state,
             pending_cursor_pos: &mut self.transient_cursor_pos,
-            cache_hits: &mut self.current_cache_hits,
-            cache_misses: &mut self.current_cache_misses,
-            last_frame_stats: self.last_frame_stats,
             pending_double_click: &mut pending_double_click,
             pending_double_click_press: &mut pending_double_click_press,
             pending_triple_click_press,
@@ -877,13 +812,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.text_metrics.end_frame();
         // M8 Phase 30: 次フレーム用に focusable 一覧を保存。
         self.last_focusable = focus_order_snapshot;
-        // M9 Phase 43: frame stats を確定 (debug overlay は次フレームでこれを read)。
-        self.last_frame_stats = FrameStats {
-            cache_hits: self.current_cache_hits,
-            cache_misses: self.current_cache_misses,
-            widget_count: u32::try_from(self.seen_widgets.len()).unwrap_or(u32::MAX),
-            scenegraph_size: u32::try_from(self.scenegraph.len()).unwrap_or(u32::MAX),
-        };
         // r.md #71 (プラグインのコピー / 移動): **どこにも落とさなかった drag は
         // release フレームの末尾で捨てる**。 host 側に置くことで「取り消し忘れ」の
         // 分岐が view から構造的に無くなる。 落とし先の view はこの同じフレームの
@@ -1043,13 +971,6 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// このフレーム末尾に OS に warp させる cursor 位置 (物理 px、last call wins)。
     /// `Ui::warp_cursor` で書き、`UiHost::frame` 末尾で `set_cursor_pos_request` callback に流す。
     pub(crate) pending_cursor_pos: &'a mut Option<(f32, f32)>,
-    // ---- M9 Phase 43 debug stats ----
-    /// このフレームで `with_widget_node` cache hit した回数 (描画スキップ数)。
-    pub(crate) cache_hits: &'a mut u32,
-    /// このフレームで `with_widget_node` cache miss して draw_fn を実行した回数。
-    pub(crate) cache_misses: &'a mut u32,
-    /// 直近フレームの統計 (debug_overlay 表示用、Copy 値)。
-    pub(crate) last_frame_stats: FrameStats,
     // ---- M9 P1-4 double-click ----
     /// このフレームで double-click が判定されていれば release 位置 (primary_just_released
     /// の座標)。`take_double_click_in_rect(rect)` が rect.contains で 1 度だけ消費する。
@@ -1501,10 +1422,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                     .primitives
                     .extend(cached.primitives.iter().cloned());
             }
-            *self.cache_hits += 1;
             return;
         }
-        *self.cache_misses += 1;
 
         // miss → draw_fn を実行して scene / popup 末尾の差分を新規 commands として記録。
         let p0 = if self.drawing_in_popup {
@@ -1779,8 +1698,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     ///
     /// 測る `cosmic_text::FontSystem` は frame ごとに注入される。daw_gui の runner は
     /// `UiHost::frame_with_fonts` で renderer 所有のもの (`Renderer::font_system_mut`) を渡すので、
-    /// 描画と同じ instance で測る。`UiHost::frame` / `frame_to_edits` を直接使う headless /
-    /// example では `UiHost` が別 instance を lazy 生成して持つ (同じ system fonts を読むので
+    /// 描画と同じ instance で測る。`UiHost::frame` / `frame_to_edits` を直接使う headless
+    /// では `UiHost` が別 instance を lazy 生成して持つ (同じ system fonts を読むので
     /// shape 結果は一致する。キャッシュは別)。
     pub fn measure_text(&mut self, text: &str, font_size: f32) -> f32 {
         self.text_metrics.measure_advance(&mut *self.font_system, text, font_size)

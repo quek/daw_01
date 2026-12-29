@@ -38,7 +38,7 @@ use crate::event_launcher::{
 };
 use super::automation_clips::LaneCarrier;
 use super::launcher_carry::CarryInto;
-use super::launcher_cells_automation::{carry_track_automation_to_cells, lane_window_clip, put_lane_cell};
+use super::launcher_cells_automation::{carry_track_automation_to_cells, lane_pieces, put_lane_cell, window_clip};
 use crate::app::AppEvent;
 use crate::state::AppData;
 use crate::widgets::select_modifier::SelectModifier;
@@ -1011,10 +1011,12 @@ impl<'a> CellFill<'a> {
             (ArrangementClipRef::Track(from), LauncherRow::Track(dest)) => self.drop_track_clip(song, d, from, dest),
             (ArrangementClipRef::Lane(from), LauncherRow::Lane(dest)) => {
                 let from = from.lane_key();
-                let mut clip = lane_window_clip(song, from, d.span)?;
-                if !self.carrier.carry(song, &mut clip, from, dest) {
+                // 行き先の目盛に直してから畳む (クリップの無い区間は、行き先のレーンの既定値になる)。
+                let mut pieces = lane_pieces(song, from, d.span);
+                if !pieces.iter_mut().all(|clip| self.carrier.carry(song, clip, from, dest)) {
                     return None;
                 }
+                let clip = window_clip(song, dest, d.span, pieces)?;
                 let scene = song.ensure_scene_at(d.to_scene_index);
                 put_lane_cell(song, (from, d.span), (dest, scene), clip, self.mode)
             }

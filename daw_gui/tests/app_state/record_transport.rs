@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use common::protocol::{AudioCommand, PluginCommand};
+use common::protocol::{AudioCommand, PluginCommand, RowRecording};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use daw_gui::app::{AppData, AppEvent};
@@ -1001,4 +1001,151 @@ fn 弾いただけでは曲を変えず_ステップ入力は入れて止まっ�
         app.handle_event(AppEvent::New);
         assert!(!app.cur.recording.step_input, "新しいタブは切から");
     }
+}
+
+/// トラックの行を録るかを伝える command の (トラック, どう録るか)。
+fn row_recordings(sent: &[AudioCommand]) -> Vec<(u32, RowRecording)> {
+    let of = |c: &AudioCommand| match c {
+        AudioCommand::SetRowRecording { track_id, recording, .. } => Some((*track_id, *recording)),
+        _ => None,
+    };
+    sent.iter().filter_map(of).collect()
+}
+
+/// 録るトラックだけが、録音の始まりでアレンジへ返る。count-in の間は `Song` もそのままで、明けたのを見てから書く。止めても戻らない。
+/// 編集ではないので、undo にも `*` にも入らない。
+#[test]
+fn 録るトラックは録音の始まりでアレンジへ返る() {
+    use common::model::{RowPlayback, Track};
+    for bars in [0, 1] {
+        let (mut app, mut audio_rx, _p) = build_app();
+        app.edit_song(|song| {
+            let id = song.alloc_track_id();
+            song.tracks.push(Track { id, ..Track::default() });
+            song.tracks.iter_mut().for_each(|t| t.launcher = RowPlayback::LauncherStopped);
+        });
+        let armed = arm_first_track(&mut app);
+        app.handle_event(AppEvent::SetCountInBars(bars));
+        let rows = |app: &AppData| -> Vec<bool> {
+            app.cur.song_doc.song().tracks.iter().map(|t| t.launcher == RowPlayback::Arranger).collect()
+        };
+        let mut want = vec![false; app.cur.song_doc.song().tracks.len()];
+        let _ = drain(&mut audio_rx);
+
+        app.handle_event(AppEvent::ToggleMidiRecording);
+
+        let sent = drain(&mut audio_rx);
+        assert_eq!(row_recordings(&sent), [(armed, RowRecording::Return)], "{bars} 小節");
+        // 再生していない間に届いた「返す」は engine が捨てるので、`Play` と同じ括りに入っている。
+        let at = |f: fn(&AudioCommand) -> bool| sent.iter().position(f).unwrap();
+        let begin = at(|c| matches!(c, AudioCommand::BeginAtomic { .. }));
+        let back = at(|c| matches!(c, AudioCommand::SetRowRecording { .. }));
+        let play = at(|c| matches!(c, AudioCommand::Play { .. }));
+        let end = at(|c| matches!(c, AudioCommand::EndAtomic { .. }));
+        assert!(begin < back && back < play && play < end, "{sent:?}");
+        if bars > 0 {
+            tick(&mut app, true, false, 0);
+            assert_eq!(rows(&app), want, "count-in の間に変わった");
+        }
+        tick(&mut app, true, true, 1_000);
+        want[0] = true;
+        assert_eq!(rows(&app), want, "{bars} 小節: 録音が始まった");
+        app.handle_event(AppEvent::Stop);
+        tick(&mut app, false, false, 2_000);
+        assert_eq!(rows(&app), want, "{bars} 小節: 止めた後");
+    }
+}
+
+/// count-in を取り消したら、返さない。
+#[test]
+fn count_in_で止めたら受け持ちは変わらない() {
+    use common::model::RowPlayback;
+    let (mut app, _audio_rx, _p) = build_app();
+    app.edit_song(|song| song.tracks[0].launcher = RowPlayback::LauncherStopped);
+    arm_first_track(&mut app);
+    app.handle_event(AppEvent::SetCountInBars(1));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    tick(&mut app, true, false, 0);
+    app.handle_event(AppEvent::Stop);
+    tick(&mut app, false, false, 0);
+    assert_eq!(app.cur.song_doc.song().tracks[0].launcher, RowPlayback::LauncherStopped);
+    assert!(app.cur.recording.recorded_rows.is_empty());
+}
+
+/// count-in の間に撃ったセルと、録音中に撃ったセルは、自動で返すのより優先する。
+#[test]
+fn 録音の始まりを待つ間に撃ったセルは鳴らしたままにする() {
+    use common::model::{Clip, ClipContent, LaunchSettings, MidiContent, RowPlayback, SessionClip};
+    use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent};
+    let (mut app, mut audio_rx, _p) = build_app();
+    let track_id = arm_first_track(&mut app);
+    let scene_id = app
+        .edit_song(|song| {
+            let scene_id = song.push_scene();
+            let content_id = song.alloc_content(ClipContent::Midi(MidiContent::default()), String::new());
+            let clip = Clip { id: 77, length_beats: 4.0, content_id, ..Clip::default() };
+            song.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+            song.tracks[0].launcher = RowPlayback::LauncherStopped;
+            scene_id
+        })
+        .unwrap();
+    assert!(scene_id > 0);
+    app.handle_event(AppEvent::SetCountInBars(1));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    tick(&mut app, true, false, 0);
+    let _ = drain(&mut audio_rx);
+    let cell = LauncherCellKey::Track(common::model::ClipKey { track_id, clip_id: 77 });
+    let fire = AppEvent::Launcher(LauncherEvent::LaunchCell { cell, pressed: true, immediate: false });
+    let playing = RowPlayback::Launcher { clip_id: 77 };
+    app.handle_event(fire.clone());
+    let sent = drain(&mut audio_rx);
+    assert_eq!(row_recordings(&sent), [(track_id, RowRecording::Stay)]);
+    tick(&mut app, true, true, 1_000);
+    assert_eq!(app.cur.song_doc.song().tracks[0].launcher, playing, "count-in の間に撃った");
+    tick(&mut app, true, true, 2_000);
+    assert!(app.cur.recording.requested, "録音は続く");
+    assert_eq!(app.cur.song_doc.song().tracks[0].launcher, playing);
+}
+
+/// カウントインの間の待機の入り切りは、録音の始まりに返す行に効く。録音中に待機を入れたトラックは、その時点で返る。待機を外しても、
+/// 返った行はそのまま。
+#[test]
+fn 録音待機の入り切りは返す行に効く() {
+    use common::model::{RowPlayback, Track};
+    let (mut app, mut audio_rx, _p) = build_app();
+    let ids = app
+        .edit_song(|song| {
+            for _ in 0..2 {
+                let id = song.alloc_track_id();
+                song.tracks.push(Track { id, ..Track::default() });
+            }
+            song.tracks.iter_mut().for_each(|t| t.launcher = RowPlayback::LauncherStopped);
+            song.tracks.iter().map(|t| t.id).collect::<Vec<_>>()
+        })
+        .unwrap();
+    let [a, b, late] = ids[..3] else { panic!("3 本") };
+    arm_first_track(&mut app);
+    app.handle_event(AppEvent::SetCountInBars(1));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    let returned = |app: &AppData| -> Vec<bool> {
+        ids.iter().map(|&id| app.cur.song_doc.song().track_by_id(id).unwrap().launcher == RowPlayback::Arranger).collect()
+    };
+    let mut step = |app: &mut AppData, toggled: &[u32], live: bool| {
+        let _ = drain(&mut audio_rx);
+        toggled.iter().for_each(|&id| app.handle_event(AppEvent::ToggleTrackArmed(id)));
+        tick(app, true, live, if live { 1_000 } else { 0 });
+        row_recordings(&drain(&mut audio_rx))
+    };
+    assert_eq!(step(&mut app, &[], false), [], "変わらなければ送らない");
+    assert_eq!(step(&mut app, &[a, b], false), [(a, RowRecording::Off), (b, RowRecording::Return)], "count-in の間");
+    assert_eq!(returned(&app)[..3], [false; 3], "まだ返さない");
+    assert_eq!(step(&mut app, &[], true), []);
+    assert_eq!(returned(&app)[..3], [false, true, false], "録音の始まり");
+    assert_eq!(step(&mut app, &[late], true), [(late, RowRecording::Return)], "録音中");
+    assert_eq!(returned(&app)[..3], [false, true, true]);
+    assert_eq!(step(&mut app, &[late], true), [(late, RowRecording::Off)]);
+    assert_eq!(returned(&app)[..3], [false, true, true], "外しても戻らない");
+    let _ = drain(&mut audio_rx);
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    assert_eq!(row_recordings(&drain(&mut audio_rx)), [(b, RowRecording::Off)], "録音を閉じた");
 }

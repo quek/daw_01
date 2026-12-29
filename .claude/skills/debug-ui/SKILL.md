@@ -2,7 +2,7 @@
 name: debug-ui
 description: |
   daw-ui ライブラリ (ui/) の入力取り込み・widget・Edit の 3 層で、クリック・ドラッグ・キーバインド・
-  focus・IME が期待どおり動かないときの切り分け手順 (ui/crates/examples で再現して追う)。
+  focus・IME が期待どおり動かないときの切り分け手順 (headless の widget テストか daw_gui で再現して追う)。
   「クリックが効かない」「ドラッグが反応しない」「Ctrl+key が拾われない」「focus が外れる」
   「IME 候補が変な位置に出る」等、可視フィードバックでは原因が特定できないときに発動。
   daw_gui アプリのショートカット・AppEvent・handler の配線で消えているなら debug-gui。
@@ -58,19 +58,19 @@ GUI のイベント (クリック / ドラッグ / キー / focus / IME) が動�
 |---|---|
 | 3. Edit | `crates/ui/src/ui.rs` の `UiHost::frame_with_fonts` の apply ループ、または widget が `push_edit` する直前 (発行条件の値も出す) |
 | 2. widget | 該当 widget の press / hit-test の判定箇所 (例: `fader.rs` の `primary_just_pressed` の分岐) |
-| 1. 入力取り込み | `crates/platform/src/winit_backend.rs` の `window_event` (`PointerButton` / `ModifiersChanged`)、または `InputAccumulator::apply` 冒頭 (event がフレームに載る所) |
+| 1. 入力取り込み | `daw_gui/src/view/runner.rs` の `window_event` (`PointerButton` / `ModifiersChanged`)、または `InputAccumulator::apply` 冒頭 (event がフレームに載る所) |
 
 ### 3. 再ビルドを明示
 
 ```bash
-cargo run --bin mixer                   # 例: mixer で再現させる
-# または
-cargo build -p daw-ui-example-mixer && ./target/debug/mixer
+# 窓なし: `UiHost::no_redraw` に `FrameInput` を渡すテストで再現させる
+cargo test -p daw-ui-core --lib <widget> -- --nocapture
+# 窓あり: 3 exe を揃えて daw_gui で再現させる
+make build
 ```
 
-`cargo clippy` / `cargo check` / `cargo test` だけでは **exe が更新されない**。
-古いバイナリで検証すると「直したはずなのに動かない」になるので必ず `cargo run --bin <name>` か
-`cargo build -p <package>` を明示 (素の `cargo build` は workspace 全体をビルドする)。
+`cargo clippy` / `cargo check` / `cargo test` だけでは **daw_gui の exe が更新されない**。
+古いバイナリで検証すると「直したはずなのに動かない」になるので、窓で見る前に必ず `make build`。
 
 ### 4. 操作 → ログを確認
 
@@ -90,7 +90,7 @@ grep -E "\[edit\]|\[fader\]|\[winit\]|\[input\]" output.log
 | `[input]` は出るが widget の press 判定 trace が出ない | `InputAccumulator::apply` の match に無いボタン (中ボタンなど) / widget が hit-test に失敗 (`pointer.pos = None` / rect.contains が false) | match にボタンを足す、`primary` 限定の判定を見直す。`pos` が None なら `PointerMoved` がまだ来ていない (窓に入った直後)。rect がずれているなら layout を疑う |
 | widget は press 判定通るが Edit が出ない | `(displayed_value - value).abs() > f32::EPSILON` を満たしていない / on_change closure が呼ばれていない | drag 中の値計算が止まっていないか、`drag_anchor` が None になっていないか |
 | Edit は出るが画面が更新されない | 自動 `request_redraw` が効かない構築 (`UiHost::no_redraw()` / `set_redraw_suppressed(true)` の間) / `frame_to_edits` を使っていて caller が apply か `request_redraw` を落としている | `UiHost::frame` は Edit / focus 変化があれば自動で `request_redraw` する。`UiHost::with_window` で構築しているか、抑止していないかを確認 (ui/CLAUDE.md「immediate-mode + Edit queue」参照) |
-| Ctrl+drag が効かない | `pointer.modifiers.ctrl` が false / `WindowEvent::ModifiersChanged` が拾えていない | winit_backend の ModifiersChanged 分岐を確認、winit 0.30 の `mods.state().control_key()` を使っているか |
+| Ctrl+drag が効かない | `pointer.modifiers.ctrl` が false / `WindowEvent::ModifiersChanged` が拾えていない | `daw_gui/src/view/runner.rs` の `ModifiersChanged` の分岐と、`winit_backend.rs` の `map_modifiers` を確認 |
 | ダブルクリックが反応しない | `last_click` が None のまま / 距離 / 時間しきい値外 | `Instant::now()` の duration、`hypot` の閾値、thumb_rect.contains が両方の press で true か |
 | focus が外れて keyboard が拾われない | クリック先が誰も `set_focus` を呼ばない widget なので blur した | text_input 等の focus を持つ widget が pending_focus 経由で同フレーム反映できているか確認 |
 | IME 候補ウィンドウが変な位置 | `set_ime_cursor_area` が古い座標で呼ばれている / focus 変化時に再要求していない | `UiHost::ime_request()` の Some/None 切替差分が App 側で正しく拾われているか |
@@ -104,13 +104,13 @@ grep -E "\[edit\]|\[fader\]|\[winit\]|\[input\]" output.log
 eprintln!("[fader] press pos={:?}", pointer.pos);
 ```
 
-`crates/examples/` の中なら release ビルドでも残しても影響少ないが、`crates/ui/` / `crates/renderer/` / `crates/platform/` には残さない (ライブラリ呼び出し側に流れる)。
+`crates/ui/` / `crates/renderer/` / `crates/platform/` には残さない (ライブラリ呼び出し側に流れる)。
 
 ## gui_01 固有のハマりどころ
 
 ui/CLAUDE.md「既知の罠」と一部重複するが、デバッグ視点で再掲:
 
-- **convenience method の widget は cursor + next_y で full-width 配置**: `Ui::button` 等は `cursor.w - pad*2` で横幅 100% を取る。右側に別領域 (例: mixer のチャンネルストリップ) を置くと視覚的に重なる。`button_at` で rect 限定するか、ストリップの y を下にずらす。
+- **convenience method の widget は cursor + next_y で full-width 配置**: `Ui::button` 等は `cursor.w - pad*2` で横幅 100% を取る。右側に別領域 を置くと視覚的に重なる。`button_at` で rect 限定するか、ストリップの y を下にずらす。
 - **click は press の所有者で決まる**: button / checkbox 等は `ui.primary_click(wid, inside)` を毎フレーム呼び、press も release も自分の上だったときだけ `clicked` になる。同じ press を後に描いた widget が `primary_click` / `claim_press` で名乗ると所有者が上書きされ、先の widget の click は成立しない。`rect 内 && primary_just_released` を直接読む判定は、別 widget で始めたドラッグの終わりまで click に化ける (ui/CLAUDE.md の `Ui::primary_click` の節)。
 - **focus の即時反映**: `set_focus` 呼び出しは `pending_focus` 経由で同フレーム内に `is_focused()` に反映される。前フレームの focused widget を見るには `UiHost::focused_widget()` 経由。
 - **Ctrl mid-drag toggle で値 jump**: drag 中に Ctrl 状態が変わったら anchor を `(現在 py, 現在 value, 現在 ctrl)` に張り直す。さもなくば cumulative-from-anchor delta が一気にスケール変わって jump する (Phase 4d)。
@@ -118,4 +118,5 @@ ui/CLAUDE.md「既知の罠」と一部重複するが、デバッグ視点で�
 ## 参考実装
 
 - `crates/ui/src/widgets/fader.rs::tests` — UiHost::frame 経由での挙動テストの様式
-- `crates/platform/src/winit_backend.rs` — winit Event の取り込み、modifier 処理、focus-click workaround
+- `daw_gui/src/view/runner.rs` — winit の event の取り込み。中立の `AppEvent` への変換 (`map_*`) は
+  `crates/platform/src/winit_backend.rs`
