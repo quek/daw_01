@@ -278,6 +278,16 @@ impl GestureHold {
         (callbacks.on_param_gesture_end)(param_id);
     }
 
+    /// 窓を閉じた。離した知らせを省く plugin があるので、掴んだままの物を離す。
+    pub fn release_all(&self, callbacks: &HostCallbacks) {
+        for s in &self.slots {
+            let key = s.load(std::sync::atomic::Ordering::Acquire);
+            if let Some(param_id) = key.checked_sub(1).and_then(|id| u32::try_from(id).ok()) {
+                self.release(callbacks, param_id);
+            }
+        }
+    }
+
     pub fn is_held(&self, param_id: u32) -> bool {
         let key = u64::from(param_id) + 1;
         self.slots.iter().any(|s| s.load(std::sync::atomic::Ordering::Acquire) == key)

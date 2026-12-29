@@ -64,6 +64,12 @@ pub(crate) fn plugin_main_loop(
                 HostMsg::Shutdown => break 'main "Shutdown",
                 HostMsg::Cmd(cmd) => host.handle_command(cmd),
             }
+            if host.bake_released.is_some() {
+                while let Ok(n) = notify_rx.try_recv() {
+                    host.handle_notify(n);
+                }
+                host.finish_bake_release();
+            }
             if !host.wedged.is_empty() {
                 break 'main WEDGED_REASON;
             }

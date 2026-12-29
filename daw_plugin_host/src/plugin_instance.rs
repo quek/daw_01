@@ -599,7 +599,7 @@ impl From<bool> for Processing {
 /// the quiesce protocol (module docs).
 pub struct AudioHalf {
     inner: UnsafeCell<Box<dyn AudioProcessorHalf>>,
-    /// worker が処理させた block の数。
+    /// worker が処理させ始めた回数 + 処理させ終えた回数 (奇数 = いま処理している)。
     blocks: AtomicU64,
 }
 
@@ -617,7 +617,7 @@ impl AudioHalf {
         })
     }
 
-    /// worker が 1 block 処理させた。
+    /// worker が 1 block の処理を始める直前と、終えた直後に呼ぶ。
     pub fn count_block(&self) {
         self.blocks.fetch_add(1, Ordering::Release);
     }

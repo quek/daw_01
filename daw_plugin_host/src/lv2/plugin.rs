@@ -725,6 +725,9 @@ impl LoadedPlugin for Lv2Plugin {
         self.callbacks.editor_window_id.store(0, std::sync::atomic::Ordering::Release);
         self.ui = None;
         self.ui_lib = None;
+        if let Some(link) = &self.ui_link {
+            link.gestures.release_all(&self.callbacks);
+        }
         self.callbacks.editor_session.close();
     }
 

@@ -1504,6 +1504,7 @@ impl LoadedPlugin for Vst3Plugin {
             // view ComPtr drops -> release.
             drop(view);
         }
+        self.gui_param_edits.gestures.release_all(&self.callbacks);
         // `removed()` の中で確定した編集 (入力途中の数値欄) まで数えてから閉じる。
         self.editor_session.close();
     }
