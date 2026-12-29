@@ -10,7 +10,7 @@ use crate::app_types::*;
 use crate::event::*;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use common::model::{ParamKey, Song};
+use common::model::{ParamKey, PluginInstance, Song};
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, PluginCommand};
 
@@ -882,7 +882,9 @@ impl AppData {
                 // (開いたときと同じ扱い)。降ろす側 (`RemoveDevice`) は DB が要らないので、それとは関係なく済ませる。
                 SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state, controller_state, param_keys } => {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
-                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, initial_state, controller_state, param_keys));
+                    let wired = self.cur.song_doc.song().plugin_by_id(device_id).map_or(0, PluginInstance::wired_aux_inputs);
+                    let id = &plugin_id_str;
+                    loads.extend(self.prepare_set_slot_plugin(device_id, id, initial_state, controller_state, param_keys, wired));
                 }
             }
         }
@@ -1026,8 +1028,10 @@ impl AppData {
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
         param_keys: Vec<ParamKey>,
+        wired_inputs: u8,
     ) -> bool {
-        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state, controller_state, param_keys) else {
+        let cmd = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state, controller_state, param_keys, wired_inputs);
+        let Some(cmd) = cmd else {
             return false;
         };
         self.send_plugin(cmd);
@@ -1044,6 +1048,7 @@ impl AppData {
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
         param_keys: Vec<ParamKey>,
+        wired_inputs: u8,
     ) -> Option<PluginCommand> {
         // v29: 安定 device id でアドレスする。 0 (未採番) は ensure_ids 前の
         // song が漏れてきた設計バグなので error に出して skip。
@@ -1072,7 +1077,7 @@ impl AppData {
         let path = entry.path.clone();
         let resolved_id = entry.id.clone();
         let generation = self.track_pending_load(device_id);
-        let wired_inputs = self.wired_inputs_to_send(device_id);
+        self.cur.pipc.sent_wired_inputs.insert(device_id, wired_inputs);
         Some(PluginCommand::SetSlotPlugin {
             device: self.dev(device_id),
             format,
@@ -1095,7 +1100,10 @@ impl AppData {
             return false;
         }
         let bytes = |blob: &Option<std::sync::Arc<[u8]>>| blob.as_deref().map(<[u8]>::to_vec);
-        self.send_set_slot_plugin(inst.id, &inst.plugin_id, bytes(&inst.state), bytes(&inst.controller_state), inst.param_keys.to_vec())
+        let (state, controller_state) = (bytes(&inst.state), bytes(&inst.controller_state));
+        // 配線も `inst` から読む (曲を開くときは、まだ前の曲が据わっている)。
+        let wired = inst.wired_aux_inputs();
+        self.send_set_slot_plugin(inst.id, &inst.plugin_id, state, controller_state, inst.param_keys.to_vec(), wired)
     }
 
     pub(crate) fn restore_plugin_from_song(&mut self, song: &Song) {

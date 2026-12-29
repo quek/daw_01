@@ -605,7 +605,7 @@ impl AppData {
             load_error: self.cur.pipc.failed_plugin_loads.get(&p.id).map(PluginProblem::inspector_text),
             bypassed: p.bypassed,
             aux_input_count: p.aux_input_count,
-            sc_wired: p.aux_inputs.iter().any(Option::is_some),
+            sc_wired: p.aux_inputs.iter().take(p.aux_input_count.into()).any(Option::is_some),
             aux_output_count: p.aux_output_count,
             aux_out_wired: crate::handler::view_model::wired_aux_outputs(p),
         }

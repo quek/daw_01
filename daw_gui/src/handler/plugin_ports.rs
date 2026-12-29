@@ -13,27 +13,25 @@ use crate::app_types::port_config_of;
 use crate::state::AppData;
 use crate::handler::devices::is_hybrid_instrument;
 
-/// instance が報告した口を `p` に写す。instance から分からない分は、保存された写しと DB から決める
-/// ([`PortConfig::resolve`])。
-pub(crate) fn write_ports(p: &mut PluginInstance, ports: PluginPorts, db_entry: Option<&PluginEntry>) {
+/// instance が報告した口を `p` に写す。
+fn write_ports(p: &mut PluginInstance, ports: PluginPorts, db_entry: Option<&PluginEntry>) {
     p.aux_output_count = ports.aux_output_count;
     p.aux_input_count = ports.aux_input_count;
-    p.ports = ports.config.unwrap_or_else(|| PortConfig::resolve(p.ports, db_entry.map(port_config_of)));
+    write_port_config(p, ports.config, db_entry);
+}
+
+/// 読み込んだ instance の port 構成 `config` を `p` に写す。保存された写しは port の調べが失敗していた頃の値で固まることが
+/// あり、そのままだと note が届かない楽器になる (Renoise Redux) ので、instance から分からないときだけ、写しと DB から決める
+/// ([`PortConfig::resolve`])。
+pub(crate) fn write_port_config(p: &mut PluginInstance, config: Option<PortConfig>, db_entry: Option<&PluginEntry>) {
+    p.ports = config.unwrap_or_else(|| PortConfig::resolve(p.ports, db_entry.map(port_config_of)));
     if let Some(e) = db_entry {
         p.hybrid_instrument = is_hybrid_instrument(e, p.ports);
     }
 }
 
 impl AppData {
-    /// `device_id` の読み込みを頼むときに載せる、つながっているサイドチェインの口。後の変化は
-    /// [`Self::sync_wired_inputs`] が、ここで控えた値との差を送る。
-    pub(crate) fn wired_inputs_to_send(&mut self, device_id: u64) -> u8 {
-        let wired = self.cur.song_doc.song().plugin_by_id(device_id).map_or(0, PluginInstance::wired_aux_inputs);
-        self.cur.pipc.sent_wired_inputs.insert(device_id, wired);
-        wired
-    }
-
-    /// 読み込みを頼んだ plugin のうち、サイドチェインの配線が変わった物を host へ伝える。
+    /// 読み込みを頼んだ plugin のうち、サイドチェインの配線が、頼んだときから変わった物を host へ伝える。
     pub(crate) fn sync_wired_inputs(&mut self) {
         let sent = &mut self.cur.pipc.sent_wired_inputs;
         if sent.is_empty() {
@@ -65,10 +63,15 @@ impl AppData {
         // 待つ間に降りた・別の plugin に替わった device の分は、読み込みの確定が書く。
         let due: Vec<(u64, String, PluginPorts)> =
             due.into_iter().filter_map(|(id, ports)| Some((id, loaded.get(&id)?.plugin_id_str.clone(), ports))).collect();
+        self.write_ports_of(&due);
+    }
+
+    /// host の報告した口 (device id、plugin の id、口) を曲へ写す。`None` = 曲を書き換えられない (書き出し中)。
+    pub(crate) fn write_ports_of(&mut self, told: &[(u64, String, PluginPorts)]) -> Option<bool> {
         let db = self.ipc.plugin_db.clone();
         let changed = self.write_derived_song(|song| {
             let mut changed = false;
-            for (device_id, plugin_id, ports) in &due {
+            for (device_id, plugin_id, ports) in told {
                 let Some(p) = song.plugin_by_id_mut(*device_id).filter(|p| p.plugin_id == *plugin_id) else { continue };
                 let before = (p.aux_output_count, p.aux_input_count, p.ports, p.hybrid_instrument);
                 write_ports(p, *ports, db.as_ref().and_then(|db| db.find_by_id(plugin_id)));
@@ -79,5 +82,6 @@ impl AppData {
         if changed == Some(true) {
             self.cur.song_doc.derived_content_changed();
         }
+        changed
     }
 }
