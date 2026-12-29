@@ -204,7 +204,7 @@ pub fn modify_fd(owner: Owner, fd: i32, flags: u32) -> bool {
     with(|r| match r.fds.iter_mut().find(|e| e.owner == owner && e.fd == fd) {
         Some(e) => {
             e.flags = flags;
-            e.errored = false;
+            (e.errored, e.held) = (false, false);
             true
         }
         None => false,
@@ -338,9 +338,10 @@ pub fn dispatch(polled: &[libc::pollfd], now: Instant) {
         });
         let mut ready: Vec<(Owner, i32, u32, FdTarget)> = Vec::new();
         for e in r.fds.iter_mut().filter(|e| !e.errored) {
-            let Some(p) = polled.iter().find(|p| p.fd == e.fd && p.revents != 0) else { continue };
-            e.held = e.gate.reach() != Reach::Open;
-            if e.held {
+            let Some(p) = polled.iter().find(|p| p.fd == e.fd) else { continue };
+            // 待たせている間に、プラグインがほかの所で読み終えていることもある。
+            e.held = p.revents != 0 && e.gate.reach() != Reach::Open;
+            if p.revents == 0 || e.held {
                 continue;
             }
             let mut flags = 0;
@@ -384,21 +385,15 @@ pub fn dispatch(polled: &[libc::pollfd], now: Instant) {
         }
     }
 
-    let due: Vec<(Owner, u64, TimerTarget)> = with(|r| {
-        let mut due = Vec::new();
-        for t in &mut r.timers {
-            if t.next <= now && t.gate.reach() == Reach::Open {
-                // 寝過ごした分を連打しない (次の期限は今から数える)。
-                t.next = now + t.period;
-                due.push((t.owner, t.id, t.target.clone()));
-            }
-        }
-        due
-    })
-    .unwrap_or_default();
-    for (owner, id, target) in due {
-        let still = with(|r| r.timers.iter().any(|t| t.owner == owner && t.id == id && t.gate.reach() == Reach::Open)).unwrap_or(false);
-        if !still {
+    let due = with(|r| r.timers.iter().filter(|t| t.next <= now).map(|t| (t.owner, t.id, t.target.clone())).collect::<Vec<_>>());
+    for (owner, id, target) in due.unwrap_or_default() {
+        let ticks = with(|r| {
+            let t = r.timers.iter_mut().find(|t| t.owner == owner && t.id == id && t.gate.reach() == Reach::Open)?;
+            // 寝過ごした分を連打しない (次の期限は今から数える)。
+            t.next = now + t.period;
+            Some(())
+        });
+        if ticks.flatten().is_none() {
             continue;
         }
         match target {
@@ -470,5 +465,56 @@ mod tests {
         assert!(!unregister_timer(1, a), "purge で消えている");
         assert!(unregister_timer(2, b));
         assert!(next_deadline().is_none());
+    }
+
+    fn poll_and_dispatch() {
+        let mut fds = Vec::new();
+        append_pollfds(&mut fds);
+        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 0) };
+        dispatch(&fds, Instant::now());
+    }
+
+    #[test]
+    fn an_fd_read_elsewhere_while_held_does_not_keep_the_loop_awake() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        let _entered = enter();
+        let watch = std::sync::Arc::new(crate::process_watch::ProcessWatch::default());
+        let (mut rx, mut tx) = std::io::pipe().unwrap();
+        register_fd(1, &Gate::of(&watch), rx.as_raw_fd(), CLAP_POSIX_FD_READ, FdTarget::Clap { plugin: no_plugin });
+        tx.write_all(&[1]).unwrap();
+        watch.enter();
+        poll_and_dispatch();
+        assert!(next_deadline().is_some(), "待たせている");
+        rx.read_exact(&mut [0]).unwrap();
+        watch.leave();
+        poll_and_dispatch();
+        assert!(next_deadline().is_none());
+    }
+
+    #[test]
+    fn a_tick_is_not_lost_when_the_plugin_goes_back_into_process() {
+        thread_local! {
+            static WATCH: std::sync::Arc<crate::process_watch::ProcessWatch> = Default::default();
+            static TICKS: std::cell::RefCell<Vec<Owner>> = Default::default();
+        }
+        fn tick(owner: Owner) -> *const clap_plugin {
+            TICKS.with_borrow_mut(|t| t.push(owner));
+            if owner == 1 {
+                WATCH.with(|w| w.enter());
+            }
+            std::ptr::null()
+        }
+        let _entered = enter();
+        let gate = WATCH.with(Gate::of);
+        for owner in [1, 2] {
+            register_timer(owner, &gate, 1000, TimerTarget::Clap { plugin: tick }).unwrap();
+        }
+        let due = Instant::now() + std::time::Duration::from_secs(2);
+        dispatch(&[], due);
+        assert_eq!(TICKS.take(), [1]);
+        WATCH.with(|w| w.leave());
+        dispatch(&[], due);
+        assert_eq!(TICKS.take(), [2]);
     }
 }

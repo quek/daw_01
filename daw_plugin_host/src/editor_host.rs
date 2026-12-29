@@ -32,6 +32,10 @@ impl PluginHost {
             tracing::warn!(?device, "editor shell is disabled; not opening the editor");
             return Ok(None);
         }
+        if self.instances.get(&device).is_some_and(|rec| !rec.plugin.audio_half().watch().settle_or_give_up()) {
+            tracing::warn!(?device, "plugin is stuck in process(); not opening the editor");
+            return Ok(None);
+        }
         let Some(rec) = self.instances.get_mut(&device) else {
             return Ok(None);
         };
@@ -204,6 +208,10 @@ impl PluginHost {
     pub(crate) fn resize_slot_gui(&mut self, device: DeviceAddr, width: u32, height: u32) {
         let Some(rec) = self.instances.get(&device) else { return };
         let Some(editor) = rec.editor.as_ref() else { return };
+        if !rec.plugin.audio_half().watch().settle_or_give_up() {
+            tracing::warn!(?device, "plugin is stuck in process(); its editor is not resized");
+            return;
+        }
         let asked = (width.max(1), height.max(1));
         let size = rec.plugin.gui_sizer().and_then(|sizer| {
             let probe = sizer.can_resize();
@@ -240,8 +248,8 @@ impl PluginHost {
             self.emit(PluginEvent::SlotGuiGeometry { device, geometry });
         }
         // r.md #138: 窓が閉じると取り直しの poll が止まるので、最後の 1 回をここで取る。
-        if self.instances.get(&device).is_some_and(|rec| rec.editor.is_some()) {
-            self.refresh_key_names(device);
+        if self.instances.get(&device).is_some_and(|rec| rec.editor.is_some() && rec.plugin.audio_half().watch().settle_or_give_up()) {
+            self.send_key_names(device, false);
         }
         if let Some(rec) = self.instances.get_mut(&device) {
             let _ = rec.plugin.gui_hide();
@@ -305,15 +313,19 @@ impl PluginHost {
             }
             HostNotify::MainThreadCallback(device) => {
                 if let Some(rec) = self.instances.get_mut(&device) {
-                    rec.callback.want();
+                    rec.owed.callback = true;
                 }
             }
             HostNotify::LatencyChanged(device) => {
-                self.requery_latency_and_emit(device);
+                if let Some(rec) = self.instances.get_mut(&device) {
+                    rec.owed.latency = true;
+                }
             }
             HostNotify::ParamsRescan(device, what) => self.note_rescan(device, what),
             HostNotify::KeyNamesChanged(device) => {
-                self.emit_key_names(device);
+                if let Some(rec) = self.instances.get_mut(&device) {
+                    rec.owed.key_names = Some(true);
+                }
             }
         }
     }

@@ -59,21 +59,22 @@ pub(crate) fn wait_and_dispatch(host: &mut PluginHost, inbox: &loop_wake::Inbox,
         .into_iter()
         .filter_map(thread_timer::ThreadTimer::deadline)
         .chain(host.next_restart())
-        .chain(host.next_callback())
+        .chain(host.next_owed())
         .min();
     pump_os(Some(inbox), deadline);
     let now = Instant::now();
     if timers.ara.take_due(now) {
         // (r.md #5 ARA2) Pump every ARA document's deferred analysis.
-        host.notify_ara_model_updates();
+        host.owe_ara_updates();
     }
     if timers.key_names.take_due(now) {
-        host.poll_key_names();
+        host.owe_key_names_of_open_editors();
     }
     // 両方が同じ周回に来ても 1 回 (どちらも「周期の仕事を 1 回」)。
     if timers.idle_fast.take_due(now) | timers.idle_slow.take_due(now) {
-        host.idle_plugins();
+        host.owe_idle();
     }
+    host.run_owed(now, true);
 }
 
 /// 待たずに 1 回、届いているものを配る (エディタ窓の X11 の event と、プラグインが登録した fd /

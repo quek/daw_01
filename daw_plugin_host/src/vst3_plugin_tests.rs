@@ -839,6 +839,7 @@ fn a_plugin_that_is_out_of_the_chain_reports_no_latency() {
     model.say_latency_changed();
     assert_eq!(run(&mut host, start), (None, 0));
     host.handle_notify(crate::host_notify::HostNotify::LatencyChanged(device));
+    host.run_owed(start, true);
     assert_eq!(run(&mut host, start), (None, 0), "CLAP の知らせ");
     host.shutdown();
 }

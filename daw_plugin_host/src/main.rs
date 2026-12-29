@@ -36,9 +36,9 @@ mod editor_dnd;
 mod editor_focus;
 mod editor_window;
 mod loop_wake;
-mod main_callback;
 mod main_loop;
 mod os_loop;
+mod owed;
 mod out_notes;
 mod plugin_env;
 mod param_board;
@@ -166,8 +166,8 @@ struct InstanceRecord {
     carried_touch: u64,
     /// 窓での編集が処理を待っている。
     waiting: Option<unprocessed_edits::Waiting>,
-    /// 頼まれた `on_main_thread()`。
-    callback: main_callback::MainCallback,
+    /// `process()` の中に居ない間にする仕事。
+    owed: owed::Owed,
     /// param を聞き直すよう知らされた。
     rescan: Option<Rescan>,
 }
@@ -187,7 +187,7 @@ impl InstanceRecord {
     }
 
     /// `process()` から戻らないので、今の設定を聞けない。
-    fn unanswered_state(&self, device_id: u64) -> SlotState {
+    fn unanswered_state(&self, device_id: u64, window_edits: WindowEdits) -> SlotState {
         SlotState {
             device_id,
             data: None,
@@ -195,7 +195,7 @@ impl InstanceRecord {
             ara_archive: None,
             error: Some("応答していません".into()),
             editor_touch: self.editor_touch(),
-            window_edits: WindowEdits::Left,
+            window_edits,
         }
     }
 
@@ -512,7 +512,7 @@ impl PluginHost {
     }
 
     fn run_due_rescans(&mut self) {
-        let due: Vec<_> = self.instances.iter_mut().filter_map(|(&d, rec)| Some((d, rec.rescan.take()?))).collect();
+        let due: Vec<_> = self.instances.iter_mut().filter(|(_, rec)| rec.rescan.is_some() && rec.is_reachable()).filter_map(|(&d, rec)| Some((d, rec.rescan.take()?))).collect();
         for (device, what) in due {
             if what == Rescan::List {
                 self.emit_param_list(device);
@@ -647,7 +647,11 @@ impl PluginHost {
                 let entries = self.collect_all_states(project);
                 self.emit(PluginEvent::AllPluginStates { project, request, entries });
             }
-            PluginCommand::RefreshKeyNames { device } => self.refresh_key_names(device),
+            PluginCommand::RefreshKeyNames { device } => {
+                if let Some(rec) = self.instances.get_mut(&device) {
+                    rec.owed.key_names.get_or_insert(false);
+                }
+            }
             PluginCommand::OpenSlotGuiEmbedded {
                 device,
                 title,
@@ -760,6 +764,9 @@ impl PluginHost {
             }
             PluginCommand::UpdateAraRegions { device, regions } => {
                 match self.instances.get(&device) {
+                    Some(rec) if !rec.plugin.audio_half().watch().settle_or_give_up() => {
+                        tracing::warn!(?device, "plugin is stuck in process(); ARA regions not updated");
+                    }
                     Some(rec) => {
                         rec.plugin.update_ara_regions(&regions);
                         tracing::info!(?device, n = regions.len(), "ARA regions updated");
@@ -994,7 +1001,7 @@ impl PluginHost {
             // 設定を戻せなかったら、窓で触った中身はこの実体に無い。
             carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
             waiting: None,
-            callback: Default::default(),
+            owed: Default::default(),
             rescan: None,
         };
         let entry = rec.registry_entry(device);
@@ -1181,16 +1188,27 @@ impl PluginHost {
                 events.into_iter().for_each(|e| self.emit(e));
             }
         }
+        // 固まっている plugin に伝えるのは、戻ってきてから。
+        let stuck = |(&d, rec): (&DeviceAddr, &InstanceRecord)| (!rec.plugin.audio_half().watch().settle_or_give_up()).then_some(d);
+        let stuck: Vec<DeviceAddr> = self.instances.iter().filter_map(stuck).collect();
         self.rendering = mode == common::protocol::RenderMode::Offline;
         process_watch::set_rendering(self.rendering);
-        let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
-        let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
-        // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
-        // 無いので、ここで戻す。
-        if mode == common::protocol::RenderMode::Realtime {
-            restart.into_iter().for_each(|device| _ = self.reactivate_attached(device));
+        for (device, rec) in &mut self.instances {
+            rec.owed.render_mode = stuck.contains(device).then_some(mode);
+        }
+        for device in self.instances.keys().copied().filter(|d| !stuck.contains(d)).collect::<Vec<_>>() {
+            self.apply_render_mode(device, mode);
         }
         tracing::info!(?mode, "render mode broadcast to all plugins");
+    }
+
+    fn apply_render_mode(&mut self, device: DeviceAddr, mode: common::protocol::RenderMode) {
+        let restart = self.instances.get_mut(&device).is_some_and(|rec| rec.plugin.set_render_mode(mode));
+        // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
+        // 無いので、ここで戻す。
+        if restart && mode == common::protocol::RenderMode::Realtime {
+            _ = self.reactivate_attached(device);
+        }
     }
 
     /// bounce / 曲全体の WAV 書き出しの前に、直前に渡された歌を描き終えるのを待ち、`VocalSynthReady` を返す
@@ -1231,7 +1249,7 @@ impl PluginHost {
             };
             if !rec.plugin.audio_half().watch().settle_or_give_up() {
                 tracing::error!(?device, plugin = rec.plugin.name(), "plugin is stuck in process(); its state is not asked");
-                out.push(rec.unanswered_state(device.device_id));
+                out.push(rec.unanswered_state(device.device_id, window_edits.get(&device).copied().unwrap_or_default()));
                 continue;
             }
             // r.md #160: state を集める前に読む — 集めている最中の入力は次の応答に載せる。
@@ -1282,7 +1300,7 @@ impl PluginHost {
         self.instances.values().map(|r| r.plugin.idle_rate()).fold(watch, Ord::max)
     }
 
-    /// 周期の仕事を要る instance の `idle()` を呼ぶ。
+    /// 周期の仕事を要る instance の `idle()` を、時刻を待たずに呼ぶ。
     pub(crate) fn idle_plugins(&mut self) {
         for rec in self.instances.values_mut() {
             if rec.plugin.idle_rate() != plugin_instance::IdleRate::None && rec.plugin.audio_half().watch().settle() {
@@ -1290,12 +1308,6 @@ impl PluginHost {
             }
         }
         self.flush_stalled_edits();
-    }
-
-    fn notify_ara_model_updates(&mut self) {
-        for rec in self.instances.values().filter(|rec| rec.plugin.has_ara_session() && rec.plugin.audio_half().watch().settle()) {
-            rec.plugin.notify_ara_model_updates();
-        }
     }
 
     /// process 終了時の teardown。worker pool を先に閉じてから plugin を

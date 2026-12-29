@@ -63,9 +63,7 @@ pub(crate) fn plugin_main_loop(
                 HostMsg::Cmd(cmd) => host.handle_command(cmd),
             }
             if host.bake_released.is_some() {
-                // 2 回目は、頼まれた `on_main_thread()` の中で頼んだ分。
-                host.take_notifies(&mut notify_rx);
-                host.take_notifies(&mut notify_rx);
+                host.take_all_notifies(&mut notify_rx);
                 host.finish_bake_release();
             }
             if !host.wedged.is_empty() {
@@ -160,8 +158,21 @@ impl PluginHost {
             let Ok(n) = rx.try_recv() else { break };
             self.handle_notify(n);
         }
-        self.run_due_callbacks(std::time::Instant::now());
+        self.run_owed(std::time::Instant::now(), true);
     }
+
+    /// 頼まれた `on_main_thread()` の中でまた頼んだ分まで処理する。頼み続ける plugin があるので、[`Self::MAX_CHAIN`] 段まで。
+    pub(crate) fn take_all_notifies(&mut self, rx: &mut tmpsc::UnboundedReceiver<HostNotify>) {
+        for _ in 0..Self::MAX_CHAIN {
+            self.take_notifies(rx);
+            self.run_owed(std::time::Instant::now(), false);
+            if rx.is_empty() {
+                break;
+            }
+        }
+    }
+
+    const MAX_CHAIN: usize = 16;
 }
 
 /// [`plugin_main_loop`] が「worker が plugin の `process()` から戻らない」で抜けるときの理由。

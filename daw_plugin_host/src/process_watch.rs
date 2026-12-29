@@ -4,6 +4,9 @@
 //! 設定の保存など) へ入ると、plugin-main ごと止まる。worker が `process()` に入った時刻を残し、plugin-main はこちらから呼ぶ
 //! 前にそれを見て、中に居れば出てくるまで待たせる ([`ProcessWatch::reach`])。長さで見切ってから止めるのでは、見切るまでの間に
 //! 来たタイマー 1 つで止まる。
+//!
+//! 引き換えに、再生中の `process()` の中で main thread の仕事 (`on_main_thread()` やタイマー) の終わりを待つ plugin は、待ち合った
+//! まま固まる (書き出しの間だけは [`GIVEN_UP`] まで配る)。音を作るスレッドで main thread を待つのは規格の外で、見つかっていない。
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,7 +18,7 @@ use std::time::{Duration, Instant};
 const FRESH: Duration = Duration::from_millis(1);
 /// daw_audio が待つのを諦める長さ。ここまで戻らなければ、もう鳴っていない。
 const GIVEN_UP: Duration = Duration::from_millis(common::plugin_ref::DISPATCH_TIMEOUT_MS as u64);
-/// 周期の仕事が、block の終わりを待つ長さ。重いだけの plugin の block より長く取る。
+/// [`ProcessWatch::settle`] が、block の終わりを待つ長さ。重いだけの plugin の block より長く取る。
 const PATIENCE: Duration = Duration::from_millis(100);
 /// 出てきたかを見る間隔。入ったままの長さに合わせて延ばす。
 const RECHECK_MIN: Duration = Duration::from_millis(1);
@@ -88,7 +91,7 @@ impl ProcessWatch {
         if open { Reach::Open } else { Reach::Held((inside / 2).clamp(RECHECK_MIN, RECHECK_MAX)) }
     }
 
-    /// 周期の仕事のために、いま処理している block が終わるのを待つ。`false` = 終わらないので、この回は飛ばす。固まった plugin で
+    /// 待っても短い仕事のために、いま処理している block が終わるのを待つ。`false` = 終わらないので、この回は飛ばす。固まった plugin で
     /// 待つのは最初の 1 回だけ。
     pub fn settle(&self) -> bool {
         self.wait_for_block(PATIENCE)

@@ -21,27 +21,12 @@ impl PluginHost {
         self.send_key_names(device, true);
     }
 
-    /// 取り直して、前回送った内容から変わっていたら送る。
-    pub(crate) fn refresh_key_names(&mut self, device: DeviceAddr) {
-        self.send_key_names(device, false);
-    }
-
-    /// エディタ窓が開いている instance の名前を取り直す ([`POLL_MS`] ごと)。
-    pub(crate) fn poll_key_names(&mut self) {
-        let open: Vec<DeviceAddr> =
-            self.instances.iter().filter(|(_, rec)| rec.editor.is_some()).map(|(&d, _)| d).collect();
-        for device in open {
-            if self.instances[&device].plugin.audio_half().watch().settle() {
-                self.refresh_key_names(device);
-            }
-        }
-    }
-
     pub(crate) fn has_open_editor(&self) -> bool {
         self.instances.values().any(|rec| rec.editor.is_some())
     }
 
-    fn send_key_names(&mut self, device: DeviceAddr, even_if_unchanged: bool) {
+    /// 取り直して、前回送った内容から変わっていたら送る。
+    pub(crate) fn send_key_names(&mut self, device: DeviceAddr, even_if_unchanged: bool) {
         let Some(rec) = self.instances.get_mut(&device) else {
             return;
         };
