@@ -587,7 +587,16 @@ fn 格子の上のホイールは縦にも横にも効く() {
     assert_eq!(wheel((0.0, -5.0 * CELL_H), false), (5, 0.0));
     assert_eq!(wheel((-30.0, 0.0), false), (5, 30.0));
     assert_eq!(wheel((0.0, -40.0), true), (5, 70.0));
-    assert_eq!(wheel((0.0, -100_000.0), false), (512 - DEFAULT_ROWS as usize, 70.0));
+    // タッチパッドで横に送る間の縦のぶれは行を送らず、縦に送る間の横のぶれは列を送らない。
+    for _ in 0..20 {
+        wheel((-3.0, -2.0), false);
+    }
+    assert_eq!(wheel((0.0, 0.0), false), (5, 130.0));
+    // 1 行に満たない縦の動きは溜まって 1 行になる。
+    let slow: Vec<usize> = (0..4).map(|_| wheel((1.0, -CELL_H * 0.25), false).0).collect();
+    assert_eq!(slow, [5, 5, 5, 6]);
+    assert_eq!(wheel((0.0, 0.0), false).1, 130.0);
+    assert_eq!(wheel((0.0, -100_000.0), false), (512 - DEFAULT_ROWS as usize, 130.0));
 }
 
 impl Grid {

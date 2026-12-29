@@ -699,7 +699,8 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col: &Col
 }
 
 /// 格子の上のホイール: 縦 = 行 (シーン) のスクロール、横 (横ホイール / Shift+ホイール) = 列。ストリップの横スクロールより
-/// 先に呼ぶ (先に取らないと縦も横へ流れる)。戻り値 = 列を動かす量 (px、ホイールの向き。呼び手が横スクロールへ足す)。
+/// 先に呼ぶ (先に取らないと縦も横へ流れる)。縦横の大きい方だけを使い (タッチパッドで横に送る間の縦のぶれで行を流さない)、
+/// 1 行に満たない縦の量は次へ持ち越す。戻り値 = 列を動かす量 (px、ホイールの向き。呼び手が横スクロールへ足す)。
 pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, grid: Rect) -> f32 {
     if grid.h <= 0.0 {
         return 0.0;
@@ -707,12 +708,18 @@ pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, grid
     let shift = ui.pointer().modifiers.shift;
     let (dx, dy) = match ui.take_scroll_in_rect(grid) {
         (0.0, dy) if shift => (dy, 0.0),
-        (dx, _) if shift => (dx, 0.0),
-        d => d,
+        (dx, dy) if shift || dx.abs() > dy.abs() => (dx, 0.0),
+        (_, dy) => (0.0, dy),
     };
+    #[derive(Default)]
+    struct Rest(f32);
+    let rest = &mut ui.widget_state::<Rest>(WidgetId::ROOT.child(b"mixer_launcher_wheel_rest")).0;
     if dy != 0.0 {
+        // 向きを変えたら、前の向きの残りは捨てる。
+        let sum = if *rest * dy < 0.0 { dy } else { *rest + dy };
+        *rest = sum % CELL_H;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let step = (dy / CELL_H).round().abs().max(1.0) as usize;
+        let step = (sum / CELL_H).abs() as usize;
         let max_first = max_first_row(view.scenes.len(), view.visible_rows);
         let first = if dy > 0.0 { view.first_row.saturating_sub(step) } else { (view.first_row + step).min(max_first) };
         if first != app.cur.view.look.mixer_launcher_scroll {
