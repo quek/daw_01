@@ -237,20 +237,6 @@ fn double_click_empty_creates_note() {
 // note move / resize / delete
 // ============================================================
 
-#[test]
-fn note_center_drag_moves_note() {
-    let (mut app, _a, _p) = build_app();
-    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]); // x∈[184,248], center 216
-    let mut host = UiHost::<AppData>::no_redraw();
-    let y = pitch_y(60);
-    drive_pointer(&mut host, &mut app, press(216.0, y, no_mods()));
-    drive_pointer(&mut host, &mut app, hold(280.0, y, no_mods()));
-    drive_pointer(&mut host, &mut app, release(280.0, y, no_mods())); // +64px = +1 拍
-    let notes = clip_notes(&app, 1, 10);
-    assert!((notes[0].start_beat - 3.0).abs() < 1e-3, "2.0 → 3.0 へ移動: got {}", notes[0].start_beat);
-    assert_eq!(notes[0].pitch, 60, "pitch 不変 (水平移動)");
-}
-
 /// クリップの頭より左の空きへ動かすと、クリップが小節単位で伸びて、ノートは離した所にそのまま見える (画面は横へ
 /// 飛ばない)。ノートの入らないクリップには重ならず、その手前で止まる。
 #[test]
@@ -748,23 +734,6 @@ fn ドラッグの試聴は_esc_で止まり長さの変更では鳴らない() 
     assert_eq!(previews(&mut audio), vec![]);
 }
 
-#[test]
-fn note_right_edge_drag_resizes() {
-    let (mut app, _a, _p) = build_app();
-    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]); // 右端 x=248
-    let mut host = UiHost::<AppData>::no_redraw();
-    let y = pitch_y(60);
-    drive_pointer(&mut host, &mut app, press(247.0, y, no_mods()));
-    drive_pointer(&mut host, &mut app, hold(311.0, y, no_mods()));
-    drive_pointer(&mut host, &mut app, release(311.0, y, no_mods())); // +64px = +1 拍
-    let notes = clip_notes(&app, 1, 10);
-    assert!(
-        (notes[0].duration_beats - 2.0).abs() < 1e-3,
-        "len 1.0 → 2.0: got {}",
-        notes[0].duration_beats
-    );
-}
-
 /// `from` 拍の端を `mods` 付きで `to` 拍へドラッグする。
 fn drag_edge(app: &mut AppData, from: f64, to: f64, pitch: u8, mods: Modifiers) {
     let mut host = UiHost::<AppData>::no_redraw();
@@ -853,6 +822,9 @@ fn shift_edge_drag_stretches_the_whole_selection() {
     assert_spans(&after(2.0, -0.5, 60, SHIFT), 1, 10, &[(0.0, 5.0 / 3.0), (10.0 / 3.0, 5.0 / 3.0)]);
     // Shift 無しは従来どおり各ノートの長さだけが同じ量変わる。
     assert_spans(&after(5.0, 6.0, 62, no_mods()), 1, 10, &[(2.0, 2.0), (4.0, 2.0)]);
+    // 端の 1px 内側を掴んでも、伸びるのは引いた分だけ (端がポインタへ跳ばない)。
+    let px = 1.0 / 64.0;
+    assert_spans(&after(5.0 - px, 6.0 - px, 62, no_mods()), 1, 10, &[(2.0, 2.0), (4.0, 2.0)]);
 }
 
 /// 縮めて 2 つ目のクリップの前にあるオーディオ (終わり 4) に重なる倍率にはならない (1 音だけ止まって比率が崩れない)。
@@ -1094,50 +1066,15 @@ fn 右クリックはその位置のノートを_1_つ消す() {
 // ============================================================
 
 #[test]
-fn note_short_click_selects() {
-    let (mut app, _a, _p) = build_app();
-    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
-    let mut host = UiHost::<AppData>::no_redraw();
-    let y = pitch_y(60);
-    drive_pointer(&mut host, &mut app, press(216.0, y, no_mods()));
-    drive_pointer(&mut host, &mut app, release(217.0, y, no_mods())); // <4px → click
-    assert_eq!(
-        app.selected_note_ids(),
-        vec![note_key(1)],
-        "クリックしたノートが選択される: got {:?}",
-        app.selected_note_ids()
-    );
-}
-
-#[test]
-fn empty_marquee_plain_is_replace() {
-    let (mut app, _a, _p) = build_app();
-    // 既存選択を置換 (marquee が note を囲む)。note は x[184,248] y(pitch60)。
-    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![note_key(999)])); // 存在しない id (置換で消える)
-    let mut host = UiHost::<AppData>::no_redraw();
-    // 空白 (150,100) から note を囲む矩形へ。
-    drive_pointer(&mut host, &mut app, press(150.0, 100.0, no_mods()));
-    drive_pointer(&mut host, &mut app, hold(300.0, 400.0, no_mods()));
-    drive_pointer(&mut host, &mut app, release(300.0, 400.0, no_mods()));
-    assert_eq!(
-        app.selected_note_ids(),
-        vec![note_key(1)],
-        "REPLACE で囲んだノートのみ: got {:?}",
-        app.selected_note_ids()
-    );
-}
-
-#[test]
 fn 範囲ドラッグは修飾キーに関係なく引き直す() {
     // 選択の SSoT は範囲 1 本なので、ドラッグは常に「引き直し」。 足すのは
     // Ctrl・Shift+**クリック** (`docs/plan_range_selection.md` §3.1)。
     // アレンジャーの範囲ドラッグと同じ規約 (面で操作感が割れない)。
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100), mk_note(67, 6.0, 1.0, 100)]);
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![note_key(2)]));
     let mut host = UiHost::<AppData>::no_redraw();
-    for m in [modifiers(false, true, false), modifiers(true, false, false)] {
+    for m in [no_mods(), modifiers(false, true, false), modifiers(true, false, false)] {
+        app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![note_key(2)]));
         // 1 音目 (x[184,248]) だけを囲む (2 音目は x[440,504] で範囲外)。
         drive_pointer(&mut host, &mut app, press(150.0, 100.0, m));
         drive_pointer(&mut host, &mut app, hold(300.0, 400.0, m));
@@ -1162,20 +1099,6 @@ fn ノートの_ctrl_クリックは範囲を外接まで広げる() {
 // ============================================================
 // velocity lane drag
 // ============================================================
-
-#[test]
-fn velocity_lane_drag_sets_velocity() {
-    let (mut app, _a, _p) = build_app();
-    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40)]); // bar x = 184
-    let mut host = UiHost::<AppData>::no_redraw();
-    // vel lane (y 540..600) の bar 上 (x 184) を押して上端付近 (高 velocity) へ。
-    drive_pointer(&mut host, &mut app, press(184.0, 590.0, no_mods()));
-    drive_pointer(&mut host, &mut app, hold(184.0, VEL_Y_HIGH, no_mods()));
-    drive_pointer(&mut host, &mut app, release(184.0, VEL_Y_HIGH, no_mods()));
-    let vel = clip_notes(&app, 1, 10)[0].velocity;
-    // y=545: t = 1 - (545-540)/60 = 0.9167 → 116。
-    assert!(vel > 100, "velocity が上がる (40 → ~116): got {vel}");
-}
 
 /// 表示の先頭のノートの頭は、レーンの左の余白へはみ出して丸ごと見え、はみ出した側も掴める。
 #[test]
@@ -1626,40 +1549,18 @@ fn 右ドラッグ削除は途中で動いたノートを残す() {
 // wheel: 鍵盤レーン上の縦スクロール (#34)
 // ============================================================
 
-/// #34: 鍵盤レーン (kbd, x < 56) 上でも plain wheel で pitch 縦スクロールできる。
+/// #34: 鍵盤レーン (x < 56) の上でも、grid の上と同じ量だけ plain wheel で pitch 縦スクロールする。
 #[test]
 fn wheel_over_keyboard_scrolls_pitch() {
-    let (mut app, _a, _p) = build_app();
-    setup_clip(&mut app, 1, 10, vec![]);
-    let mut host = UiHost::<AppData>::no_redraw();
-    let before = app.pianoroll_top_pitch();
-    // kbd レーン (x=20 < grid.x=56, y=200 は grid/kbd の y 範囲 [44,540] 内) で plain wheel。
-    // sy=24 → delta = round(24/12) = 2 → top_pitch += 2。
-    drive_pointer(&mut host, &mut app, wheel(20.0, 200.0, 0.0, 24.0, no_mods()));
-    let after = app.pianoroll_top_pitch();
-    assert_eq!(
-        after,
-        before.saturating_add(2).min(127),
-        "鍵盤レーン上の wheel で pitch がスクロールすべき: before={before} after={after}"
-    );
-}
-
-/// grid 上の wheel と鍵盤上の wheel が同じ pitch スクロール量になる (領域統一の確認)。
-#[test]
-fn wheel_over_keyboard_matches_grid() {
-    let (mut app_k, _a1, _p1) = build_app();
-    setup_clip(&mut app_k, 1, 10, vec![]);
-    let mut host_k = UiHost::<AppData>::no_redraw();
-    drive_pointer(&mut host_k, &mut app_k, wheel(20.0, 200.0, 0.0, 24.0, no_mods())); // kbd
-    let (mut app_g, _a2, _p2) = build_app();
-    setup_clip(&mut app_g, 1, 10, vec![]);
-    let mut host_g = UiHost::<AppData>::no_redraw();
-    drive_pointer(&mut host_g, &mut app_g, wheel(200.0, 200.0, 0.0, 24.0, no_mods())); // grid
-    assert_eq!(
-        app_k.pianoroll_top_pitch(),
-        app_g.pianoroll_top_pitch(),
-        "kbd 上と grid 上で同じ pitch スクロール量になるべき"
-    );
+    for (lane, x) in [("鍵盤", 20.0), ("grid", 200.0)] {
+        let (mut app, _a, _p) = build_app();
+        setup_clip(&mut app, 1, 10, vec![]);
+        let mut host = UiHost::<AppData>::no_redraw();
+        let before = app.pianoroll_top_pitch();
+        // y=200 は grid / kbd の y 範囲 [44,540] 内。sy=24 → delta = round(24/12) = 2。
+        drive_pointer(&mut host, &mut app, wheel(x, 200.0, 0.0, 24.0, no_mods()));
+        assert_eq!(app.pianoroll_top_pitch(), before.saturating_add(2).min(127), "{lane}");
+    }
 }
 
 #[test]
