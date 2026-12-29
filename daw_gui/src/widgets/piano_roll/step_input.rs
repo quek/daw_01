@@ -7,8 +7,6 @@ use super::*;
 use crate::app::{AppData, AppEvent};
 use crate::view::hint;
 
-pub(super) const TOGGLE_W: f32 = 78.0;
-
 pub(super) fn draw_toggle(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, style: &ToggleButtonStyle) {
     let style = ToggleButtonStyle { on_color: app.theme.daw.record, ..*style };
     ui.toggle_button_at("pr_step_input", "Step Input", rect, app.cur.recording.step_input, &style, |_| {

@@ -249,7 +249,7 @@ mod tests {
             ("ステップ入力", "さ・く・ら・_", |app| {
                 app.handle_event(AppEvent::SetClipSelection(vec![A]));
                 app.cur.recording.step_input = true;
-                (app.cur.recording.step_size_beats, app.cur.recording.step_cursor) = (0.25, Some((A, 1.5)));
+                (app.cur.recording.step_size_beats, app.cur.recording.step_run) = (0.25, Some(crate::state::StepRun::starting_at(A, 1.5)));
                 app.step_input_note_on(64, 100);
             }),
             ("結合", "さ・く", |app| {

@@ -182,9 +182,8 @@ pub struct RecordingState {
     /// ステップ入力のスイッチ (ピアノロールの上の Step Input)。入っていて、止まっている間だけ書く (`AppData::step_input_cursor`)。曲にも
     /// 設定にも残さず、いつも切から始める: 入れたままにして、後から弾いた音で知らないうちに曲が変わらないように。
     pub step_input: bool,
-    /// ステップ入力で次に書く所 (書いているクリップと、その中身の拍)。`None` や別のクリップなら、窓の頭から
-    /// (`AppData::step_input_cursor`)。
-    pub step_cursor: Option<(ClipKey, f64)>,
+    /// ステップ入力で続けて書いているもの。`None` や別のクリップなら、窓の頭から (`AppData::step_input_cursor`)。
+    pub step_run: Option<StepRun>,
     pub step_size_beats: f64,
     /// Phase 7 B5 (`docs/plan_scale.html` §5.2): Snap Live Input toggle。 ON
     /// のとき MIDI 録音中の note_on pitch を `Song.scale_at(playhead).snap(pitch)`
@@ -252,5 +251,36 @@ impl RecordingState {
     /// 録音のファイルのうち、どの曲にもまだ書けていないもの: 結果を待っているものと、控えに載るまで残しているもの。
     pub fn held_files(&self) -> impl Iterator<Item = &std::path::PathBuf> {
         self.take_files().chain(self.unwritten_takes.iter().map(|t| &t.file).filter(|f| f.exists()))
+    }
+}
+
+/// ステップ入力で、1 つのクリップに続けて書いたノート。次に書く所は、いま曲に在る最後のノートの後ろ: 取り消せば戻り、やり直せば進む。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepRun {
+    pub clip: ClipKey,
+    /// 書き始めた所 (中身の拍)。
+    start: f64,
+    /// 書いたノートの id と、その次に書く所。
+    written: Vec<(u32, f64)>,
+}
+
+impl StepRun {
+    pub fn starting_at(clip: ClipKey, start: f64) -> Self {
+        Self { clip, start, written: Vec::new() }
+    }
+
+    fn alive(&self, notes: &[common::model::Note]) -> usize {
+        self.written.iter().rposition(|(id, _)| notes.iter().any(|n| n.id == *id)).map_or(0, |i| i + 1)
+    }
+
+    /// 次に書く所。`notes` = クリップのいまのノート。
+    pub fn next(&self, notes: &[common::model::Note]) -> f64 {
+        self.alive(notes).checked_sub(1).map_or(self.start, |i| self.written[i].1)
+    }
+
+    /// ノート `id` を書いて `next` へ進む。取り消したものは忘れる (`notes` = 書く前のノート。同じ id が、また使われる)。
+    pub fn wrote(&mut self, notes: &[common::model::Note], id: u32, next: f64) {
+        self.written.truncate(self.alive(notes));
+        self.written.push((id, next));
     }
 }

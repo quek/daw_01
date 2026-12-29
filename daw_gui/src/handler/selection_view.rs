@@ -957,7 +957,7 @@ impl AppData {
             if let Some(tid) = self.time_selection_home_track() {
                 self.select_track(tid);
             }
-            self.cur.recording.step_cursor = None;
+            self.cur.recording.step_run = None;
             return;
         }
         self.apply_clip_range(&[target], true);
@@ -988,7 +988,7 @@ impl AppData {
     fn apply_clip_range(&mut self, targets: &[ClipKey], jump_view: bool) {
         let next = clip_range(self.cur.song_doc.song(), targets);
         self.set_time_selection(next);
-        self.cur.recording.step_cursor = None;
+        self.cur.recording.step_run = None;
         if jump_view
             && let Some(p) = self.selected_clip_ref()
             && !self.cur.view.look.piano_roll_views.contains_key(&p)

@@ -69,6 +69,8 @@ impl AppData {
     /// パッドで撃ったノートがトラックの音源も鳴らしてしまうと、セルを 1 つ撃つ
     /// たびに余計な音が出る。Learn 待ちのときも同じくここで消費する。
     pub(crate) fn handle_midi_note_on(&mut self, channel: u8, pitch: u8, velocity: u8) {
+        // 同じ演奏が 2 つの入力から届いたか (モニターと録音は、それぞれの台帳で 1 回に畳む)。
+        let again = self.midi.held.get(&(channel, MidiBindInput::Note(pitch))).is_some_and(|h| !h.taken && h.press.project == self.cur.key);
         if self.press_midi(channel, MidiBindInput::Note(pitch)) {
             return;
         }
@@ -77,7 +79,7 @@ impl AppData {
         self.monitor_note_on(pitch, velocity);
         if self.cur.recording.live {
             self.record_midi_note_on(pitch, velocity);
-        } else {
+        } else if !again {
             self.step_input_note_on(pitch, velocity);
         }
     }
@@ -423,13 +425,18 @@ impl AppData {
         rec.step_input && !recording && !transport.is_playing && transport.pending_play.is_none()
     }
 
-    /// ステップ入力の書き先 (書かない間は `None`): 選んでいるクリップと、その中で次に書く拍 (中身の拍)。窓の中を進み、書き先が替わったときと
-    /// 窓の終わりまで来たときは、窓の頭から。書く位置とモニターの寄せる位置 (`AppData::live_input_landing`) が同じこれを
-    /// 通す (戻し方をずらさない)。
+    /// ステップ入力の書き先 (書かない間は `None`): 貼り付けと同じ、ピアノロールの対象のクリップ (凡例で選ぶ) と、その中で次に書く拍
+    /// (中身の拍)。窓の中を進み、書き先が替わったときと窓の終わりまで来たときは、窓の頭から。書く位置とモニターの寄せる位置
+    /// (`AppData::live_input_landing`) が同じこれを通す (戻し方をずらさない)。
     pub(crate) fn step_input_cursor(&self) -> Option<(crate::app::ClipKey, f64)> {
-        let target = self.selected_clip_ref().filter(|_| self.step_input_active())?;
-        let (start, end) = self.cur.song_doc.song().clip_by_key(target)?.content_window();
-        let next = self.cur.recording.step_cursor.filter(|(key, _)| *key == target).map(|(_, beat)| beat);
+        if !self.step_input_active() {
+            return None;
+        }
+        let target = self.pianoroll_target_clip()?;
+        let song = self.cur.song_doc.song();
+        let clip = song.clip_by_key(target)?;
+        let (start, end) = clip.content_window();
+        let next = self.cur.recording.step_run.as_ref().filter(|run| run.clip == target).map(|run| run.next(song.clip_notes(clip)));
         let next = next.filter(|beat| *beat >= start && *beat + common::model::MIN_NOTE_LEN_BEATS <= end);
         Some((target, next.unwrap_or(start)))
     }
@@ -437,6 +444,9 @@ impl AppData {
     /// ステップ入力: [`Self::step_input_cursor`] へ決まった長さのノートを 1 つ書き、その分だけ進む。書かない間は何もしない。
     pub(crate) fn step_input_note_on(&mut self, pitch: u8, velocity: u8) {
         let Some((target, cursor)) = self.step_input_cursor() else {
+            if self.step_input_active() {
+                self.ui_ephemeral.status_message = "ステップ入力: ノートを書くクリップを開いていません".into();
+            }
             return;
         };
         // r.md #64: ロック中トラックへはステップ入力でも書けない (鉛筆 / 貼り付けと同じ扱い)。
@@ -450,8 +460,13 @@ impl AppData {
         // 書いた音のまま = 聴いた音 = 書いた音 = 再生の音。
         let pitch = self.live_input_key(target.track_id, pitch);
         let note = common::model::Note { start_beat: cursor, duration_beats: step, pitch, velocity, ..Default::default() };
-        if self.write_step_note(target, note) {
-            self.cur.recording.step_cursor = Some((target, cursor + step));
+        let song = self.cur.song_doc.song();
+        let before = song.clip_by_key(target).map(|clip| song.clip_notes(clip).to_vec()).unwrap_or_default();
+        if let Some(id) = self.write_step_note(target, note) {
+            let run = self.cur.recording.step_run.take().filter(|run| run.clip == target);
+            let mut run = run.unwrap_or_else(|| crate::state::StepRun::starting_at(target, cursor));
+            run.wrote(&before, id, cursor + step);
+            self.cur.recording.step_run = Some(run);
         }
     }
 
@@ -845,5 +860,77 @@ mod tests {
         app.step_input_note_on(65, 100);
         let length = app.cur.song_doc.song().clip_by_key(b).expect("clip").length_beats;
         assert_eq!((notes(&app, b).len(), length), (2, 0.02));
+    }
+
+    /// トラック 1 と 2 に、4 拍の空の MIDI クリップを 1 つずつ (トラック 1 の方が早い)。両方を開き、ステップ入力を入れる。
+    fn two_open_clips() -> (crate::app::AppData, [ClipKey; 2]) {
+        let mut app = crate::test_support::headless_app();
+        app.edit_song(|song| {
+            song.tracks.clear();
+            for id in [1, 2] {
+                let content_id = song.alloc_content(ClipContent::Midi(MidiContent { next_note_id: 1, ..Default::default() }), String::new());
+                let clip = Clip { id: 1, start_beat: f64::from(id), length_beats: 4.0, content_id, ..Clip::default() };
+                song.tracks.push(Track { id, clips: vec![clip], next_clip_id: 2, ..Track::default() });
+            }
+        });
+        let keys = [1, 2].map(|track_id| ClipKey { track_id, clip_id: 1 });
+        app.set_clip_selection(keys.to_vec());
+        app.cur.recording.step_input = true;
+        app.cur.recording.step_size_beats = 1.0;
+        (app, keys)
+    }
+
+    fn step_notes(app: &crate::app::AppData, key: ClipKey) -> Vec<(f64, u8)> {
+        let song = app.cur.song_doc.song();
+        song.clip_notes(song.clip_by_key(key).expect("clip")).iter().map(|n| (n.start_beat, n.pitch)).collect()
+    }
+
+    /// 書く先は凡例で選んだ対象。書けるクリップを開いていなければ、理由を出す。
+    #[test]
+    fn ステップ入力は凡例で選んだクリップへ書く() {
+        let (mut app, [a, b]) = two_open_clips();
+        app.handle_event(crate::app::AppEvent::SetPianoRollTargetClip(b));
+        for pitch in [60, 62] {
+            app.step_input_note_on(pitch, 100);
+        }
+        assert_eq!((step_notes(&app, a), step_notes(&app, b)), (vec![], vec![(0.0, 60), (1.0, 62)]));
+        app.set_clip_selection(Vec::new());
+        app.step_input_note_on(64, 100);
+        assert!(app.ui_ephemeral.status_message.contains("クリップを開いていません"), "{}", app.ui_ephemeral.status_message);
+    }
+
+    /// 取り消すと書く所も戻り、やり直すと進む。
+    #[test]
+    fn ステップ入力を取り消すと_次に書く所も戻る() {
+        let (mut app, [a, _]) = two_open_clips();
+        let play = |app: &mut crate::app::AppData, pitch| {
+            app.handle_event(crate::app::AppEvent::MidiNoteOn { channel: 0, pitch, velocity: 100 });
+            app.handle_event(crate::app::AppEvent::MidiNoteOff { channel: 0, pitch });
+        };
+        for pitch in [60, 62, 64] {
+            play(&mut app, pitch);
+        }
+        app.undo();
+        app.undo();
+        play(&mut app, 65);
+        assert_eq!(step_notes(&app, a), [(0.0, 60), (1.0, 65)]);
+        app.undo();
+        app.redo();
+        play(&mut app, 67);
+        assert_eq!(step_notes(&app, a), [(0.0, 60), (1.0, 65), (2.0, 67)]);
+        app.undo();
+        app.undo();
+        app.undo();
+        assert_eq!(app.step_input_cursor(), Some((a, 0.0)));
+    }
+
+    /// 同じ演奏が 2 つの MIDI 入力から届いても、1 つだけ書く。
+    #[test]
+    fn 二つの入力から届いた同じ音は_1_つだけ書く() {
+        let (mut app, [a, _]) = two_open_clips();
+        for pitch in [60, 60, 62, 62] {
+            app.handle_event(crate::app::AppEvent::MidiNoteOn { channel: 0, pitch, velocity: 100 });
+        }
+        assert_eq!(step_notes(&app, a), [(0.0, 60), (1.0, 62)]);
     }
 }

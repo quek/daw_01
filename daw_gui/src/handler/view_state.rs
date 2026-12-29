@@ -227,6 +227,8 @@ impl AppData {
         self.cur.view.look.open_rack_panels.clear();
         // r.md #158: インスペクタの帯の開閉も同じ (旧ファイルは「帯は全部開・詳細は閉」で開く)。
         self.cur.view.look.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
+        // ステップ入力は、いつも切から始める。
+        self.cur.recording.step_input = false;
         self.set_loop_region(loop_region);
         // 消えたレーンのキーは捨てる (`automation_lane_row_overrides` と同じ)。
         self.cur.view.look.hidden_automation_lanes = hidden_automation_lanes
@@ -287,7 +289,6 @@ impl AppData {
         self.cur.view.look.piano_roll_chord_guide = v.piano_roll_chord_guide;
         self.cur.view.look.piano_roll_lane = v.piano_roll_lane;
         self.cur.recording.snap_live_input = v.snap_live_input;
-        self.cur.recording.step_input = false;
         self.restore_chord_tools_view(v.chord_tools);
         // r.md #87: ランチャー帯。負の値 / NaN は「未設定」へ潰し、widget の既定幅に任せる
         // (壊れた保存値で帯が消える / 画面外へ飛ぶのを防ぐ)。

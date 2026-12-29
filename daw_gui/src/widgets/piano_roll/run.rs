@@ -1,5 +1,5 @@
 //! S4c Phase B-E: piano_roll widget の本体 (`piano_roll()` エントリ — view 構築 → press/drag/
-//! release state machine → heavy 描画 → 旧 `piano_roll_view` の toolbar / legend / wheel /
+//! release state machine → heavy 描画 → 旧 `piano_roll_view` の legend / wheel /
 //! hover mirror 駆動)。型・helper は `use super::*` で親から継承する。
 //!
 //! 旧 `ui/` 汎用 widget の `make_edit` 翻訳層を撤去し、各 interaction site が
@@ -13,13 +13,13 @@ use daw_ui_core::{ButtonTextAlign, SCROLLBAR_W, ToggleButtonStyle};
 
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::theme::Palette;
-use crate::view::snap::{self, SNAP_LABELS};
+use crate::view::snap;
 use crate::view::track_color;
 use crate::widgets::select_modifier::SelectModifier;
 
 /// Snap toolbar / legend の小さめトグル (標準の角丸 6px・14px 文字より 1 段小さい)。
 /// 色は毎フレームのパレットから引く (r.md #48: `const` はテーマ切替に追従できない)。
-fn snap_toggle_style(p: &Palette) -> ToggleButtonStyle {
+pub(super) fn snap_toggle_style(p: &Palette) -> ToggleButtonStyle {
     ToggleButtonStyle { radius: 3.0, font_size: 12.0, ..ToggleButtonStyle::from_palette(p) }
 }
 
@@ -36,7 +36,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         let built = view_build::build(app, area, |names, font_px| {
             names.iter().map(|n| ui.measure_text(n, font_px)).fold(0.0, f32::max)
         });
-        draw_snap_toolbar(app, ui, built.toolbar_rect);
+        toolbar::draw(app, ui, built.toolbar_rect);
         let Some(content) = built.content else {
             // 表示する MIDI クリップが無い (未選択 or 非 MIDI のみ) → placeholder。
             ui.panel("pr_bg_empty", built.body_full, p.panel, 0.0);
@@ -1438,114 +1438,8 @@ fn fold_piano_roll_note_hash(notes: &[Note]) -> u64 {
 }
 
 // ============================================================
-// Snap toolbar / 複数表示 legend (旧 piano_roll_view から吸収)
+// 複数表示 legend (旧 piano_roll_view から吸収)
 // ============================================================
-
-/// 上部 24 px の Snap toolbar を描画。
-/// 配置: [Snap toggle][snap unit dropdown][Fit] [Fold][Snap on Draw]。
-/// Fold / Snap on Draw は Phase 7 B5 (Scale &amp; Root)。
-fn draw_snap_toolbar(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
-    let p = &*app.theme.core;
-    let toggle_style = snap_toggle_style(p);
-    ui.panel("pr_toolbar_bg", rect, p.header, 0.0);
-
-    let pad = 6.0;
-    let h = 18.0;
-    let y = rect.y + (rect.h - h) * 0.5;
-
-    let toggle_w = 60.0;
-    let dropdown_w = 90.0;
-    let fit_w = 50.0;
-    // "Quantize" = 8 字 * 12 * 0.527 = 50.6px + 余白。
-    let quantize_w = 66.0;
-    let fold_w = 50.0;
-    let snap_draw_w = 100.0;
-
-    let mut x = rect.x + pad;
-
-    ui.toggle_button_at(
-        "pr_snap_toggle",
-        "Snap",
-        Rect { x, y, w: toggle_w, h },
-        app.cur.view.pianoroll_snap_enabled,
-        &toggle_style,
-        |new| {
-            Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::SetPianoRollSnapEnabled(new));
-            })
-        },
-    );
-    x += toggle_w + pad;
-
-    if let Some(idx) = ui.dropdown(
-        "pr_snap_unit",
-        Rect { x, y, w: dropdown_w, h },
-        SNAP_LABELS,
-        app.cur.view.pianoroll_snap_choice as usize,
-    ) {
-        let new = idx as u8;
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::SetPianoRollSnapChoice(new));
-        }));
-    }
-    x += dropdown_w + pad;
-
-    // 選択ノートの始まりを左の分割へ寄せる (Ctrl+U と同じ。スナップ OFF でも選んでいる分割)。
-    ui.button_at("pr_quantize", "Quantize", Rect { x, y, w: quantize_w, h }, || {
-        Edit::mutate(|app: &mut AppData| {
-            if let Some(grid_beats) = app.note_quantize_grid() {
-                app.handle_event(AppEvent::QuantizeSelectedNotes { grid_beats });
-            }
-        })
-    });
-    x += quantize_w + pad;
-
-    ui.button_at("pr_fit", "Fit", Rect { x, y, w: fit_w, h }, || {
-        Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::FitPianoRollToClip);
-        })
-    });
-    x += fit_w + pad * 2.0;
-
-    // Phase 7 B5 (`docs/plan_scale.html` §4.4): Fold to Scale toggle。
-    // ON で out-of-scale 行を非表示 (Ableton K キー Fold to Scale 相当)。
-    // Song.scale_changes が空のときも toggle 自体は active 化できるが、
-    // PianoRollView.scale = None なので visual には影響しない。
-    ui.toggle_button_at(
-        "pr_fold_to_scale",
-        "Fold",
-        Rect { x, y, w: fold_w, h },
-        app.cur.view.look.piano_roll_fold,
-        &toggle_style,
-        |_| {
-            Edit::mutate(|app: &mut AppData| {
-                app.handle_event(AppEvent::ToggleFoldToScale);
-            })
-        },
-    );
-    x += fold_w + pad;
-
-    // Phase 7 B5 (`docs/plan_scale.html` §5.1): Snap on Draw toggle。
-    // ON で note 追加時の pitch を Song.scale_at(beat).snap(pitch) で
-    // in-scale に寄せる (Highlight mode 前提、 Fold mode は widget 側で
-    // 既に in-scale)。
-    ui.toggle_button_at(
-        "pr_snap_on_draw",
-        "Snap Draw",
-        Rect { x, y, w: snap_draw_w, h },
-        app.cur.view.snap_on_draw,
-        &toggle_style,
-        |_| {
-            Edit::mutate(|app: &mut AppData| {
-                app.handle_event(AppEvent::ToggleSnapOnDraw);
-            })
-        },
-    );
-    x += snap_draw_w + pad;
-    harmony::draw_toggle(app, ui, Rect { x, y, w: 60.0, h }, &toggle_style);
-    x += 60.0 + pad;
-    step_input::draw_toggle(app, ui, Rect { x, y, w: step_input::TOGGLE_W, h }, &toggle_style);
-}
 
 /// 2 つ以上のトラックを出しているとき、右側へ出す凡例パネル。各行 = **1 トラック** = [色 swatch][トラック名][L ロック]。
 /// トラック行クリックで対象 (target) をそのトラックの (表示中) クリップへ切替、L トグルでそのトラックの

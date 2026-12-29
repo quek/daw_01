@@ -191,9 +191,9 @@ impl AppData {
 
     /// クリップ `key` の窓の中に、ステップ入力のノート (中身の拍) を 1 つ書き、選ぶ。クリップの外へ置く操作ではないので、
     /// 終わりを越える長さは切り、クリップを伸ばさない。
-    pub(crate) fn write_step_note(&mut self, key: ClipKey, mut note: Note) -> bool {
+    pub(crate) fn write_step_note(&mut self, key: ClipKey, mut note: Note) -> Option<u32> {
         let song = self.cur.song_doc.song();
-        let Some(clip) = song.clip_by_key(key) else { return false };
+        let clip = song.clip_by_key(key)?;
         // 長さを `NoteWant::len` で言うと、最短の長さまで戻されて、ごく短いクリップが伸びる。
         note.duration_beats = note.duration_beats.min(clip.content_window().1 - note.start_beat);
         let want = NoteWant {
@@ -204,7 +204,7 @@ impl AppData {
         };
         let landing = song.plan_note_landing(&[want], None);
         let placed = self.land(landing).unwrap_or_default();
-        self.select_placed(&placed)
+        self.select_placed(&placed).then(|| placed[0].to.note)
     }
 
     /// ノート群を対象クリップ ([`Self::pianoroll_target_clip`]) の拍 `at` に貼り、選ぶ。`notes` は最早 = 0 に正規化済みで、
