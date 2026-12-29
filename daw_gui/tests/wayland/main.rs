@@ -7,6 +7,7 @@ mod wl_support;
 mod screen_export_support;
 
 mod editor_in_main;
+mod export_tail;
 mod screen_export_camera;
 mod screen_export_editor;
 mod screen_fx;

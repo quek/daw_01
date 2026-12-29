@@ -92,8 +92,7 @@ fn an_exported_master_effect_changes_the_ui_and_not_the_overlay() {
     let diff = |name: &str, kind: &str, (x, y, w, h): (usize, usize, usize, usize)| {
         let frames = |name: &str| {
             let all = screen_export_support::frames(&out.join(format!("{name}{kind}.mp4")), &format!("crop={w}:{h}:{x}:{y}"), w * h);
-            assert_eq!(all.len(), 5, "{name}{kind}");
-            all
+            screen_export_support::drawn(all, 5, 10)
         };
         let (off, on) = (frames("off"), frames(name));
         [0, 4].map(|n| screen_export_support::changed(&off[n], &on[n]) as f64 / (w * h) as f64)

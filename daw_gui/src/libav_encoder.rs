@@ -69,6 +69,8 @@ pub struct LibavEncoder {
     venc_time_base: ffi::AVRational,
     video_stream_time_base: ffi::AVRational,
     next_pts: i64,
+    /// 最後に encode したコマ ([`Self::repeat_video`])。
+    last_frame: Option<AVFrame>,
     audio: Option<AudioEnc>,
     finished: bool,
     /// NVENC を選んだときの、プロセスで 1 つのセッションの印 ([`NvencSession`])。`venc` より後に宣言して、
@@ -212,6 +214,7 @@ impl LibavEncoder {
             venc_time_base: video_time_base,
             video_stream_time_base,
             next_pts: 0,
+            last_frame: None,
             audio: audio_enc,
             finished: false,
             _nvenc: nvenc,
@@ -233,9 +236,22 @@ impl LibavEncoder {
         }
 
         let frame = self.build_video_frame(rgba)?;
+        self.encode_video(frame)
+    }
+
+    /// 最後のコマを、もう 1 コマ続ける (まだ 1 コマも渡していなければ何もしない)。
+    pub fn repeat_video(&mut self) -> Result<(), String> {
+        let Some(mut frame) = self.last_frame.take() else { return Ok(()) };
+        frame.set_pts(self.next_pts);
+        self.next_pts += 1;
+        self.encode_video(frame)
+    }
+
+    fn encode_video(&mut self, frame: AVFrame) -> Result<(), String> {
         self.venc
             .send_frame(Some(&frame))
             .map_err(|e| format!("video send_frame: {e:?}"))?;
+        self.last_frame = Some(frame);
         drain_stream(
             &mut self.venc,
             &mut self.out,

@@ -233,6 +233,13 @@ impl CompositePool {
         }
     }
 
+    /// [`Self::acquire`] で払い出した面を、次の [`Self::end_cycle`] まで使い回しも evict もしない。
+    pub(crate) fn keep(&mut self, handle: TextureHandle) {
+        if let Some(t) = self.targets.iter_mut().find(|t| t.handle == handle) {
+            t.in_use = true;
+        }
+    }
+
     /// 1 render cycle (= `render()` / `render_to_rgba()` 1 回) の末尾で呼ぶ。 全 target の in-use を
     /// 解除し、 この cycle で未使用だった target の `idle_cycles` を加算、 `MAX_IDLE_CYCLES` 超過分は
     /// store から destroy して pool から外す。
