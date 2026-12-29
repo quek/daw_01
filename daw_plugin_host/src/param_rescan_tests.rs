@@ -270,6 +270,28 @@ fn a_clap_that_changes_its_parameters_is_modulated_in_the_new_range() {
     bench.host.shutdown();
 }
 
+/// 変調の掛かった CLAP のつまみの範囲だけが変わっても、変調込みの値を元の値と取り違えない。
+#[test]
+fn a_modulated_clap_parameter_keeps_its_own_value_when_only_the_range_changes() {
+    KNOBS.set(vec![Knob { max: 1.0, flags: 0, value: 0.5 }]);
+    let module = clap_module(&KNOBS_PLUGIN);
+    let mut bench = Bench::new(7_874);
+    bench.host.modules.seed(Path::new(PATH), None, Some(&module));
+    bench.load(PluginFormat::Clap, "fake.clap");
+    bench.block(&[wobble(0, 0.125)]);
+    assert_eq!(values(), [0.625]);
+
+    KNOBS.set(vec![Knob { max: 2.0, flags: 0, value: 0.625 }]);
+    rescan_all();
+    bench.turn();
+    assert_eq!(bench.told().1, [[(0, 0.5)]]);
+    bench.block(&[wobble(0, 0.125)]);
+    assert_eq!(values(), [0.75]);
+    bench.block(&[]);
+    assert_eq!(values(), [0.5]);
+    bench.host.shutdown();
+}
+
 fn header<T>(type_: u16) -> clap_event_header {
     clap_event_header { size: size_of::<T>() as u32, time: 0, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 }
 }

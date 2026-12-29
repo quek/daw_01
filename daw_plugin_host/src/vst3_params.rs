@@ -258,7 +258,7 @@ impl ParamFold {
         };
         self.params = values.iter().enumerate().map(row).collect();
         self.mods.retain(|id| self.params.contains_key(&id));
-        self.board = Arc::new(self.board.refitted(values.iter().map(|v| (v.0, TOLERANCE)), |_| true));
+        self.board = Arc::new(self.board.refitted(values.iter().map(|v| (v.0, TOLERANCE))));
         self.feed = feed;
     }
 
