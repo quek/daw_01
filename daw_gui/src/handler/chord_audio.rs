@@ -54,10 +54,10 @@ fn detect_request(song: &Song, cache: &AudioSourceCache, clip: &Clip, ev: &Audio
 
 impl AppData {
     /// オーディオクリップ `clips` (`(track id, clip id)`) の音源のコードを検出する (MIDI クリップは無視)。
-    /// `place` なら結果を帯にも置く。同じ音源を検出中なら重ねて走らせない (置き先だけ足す)。
-    pub(crate) fn detect_audio_clips(&mut self, clips: &[(u32, u32)], place: bool) {
+    /// 結果は帯にも置く。同じ音源を検出中なら重ねて走らせない (置き先だけ足す)。
+    pub(crate) fn detect_audio_clips(&mut self, clips: &[(u32, u32)]) {
         let opts = self.cur.chord_tools.view.detect.sanitized();
-        let mut requests: Vec<(DetectRequest, Option<(u32, u32)>)> = Vec::new();
+        let mut requests: Vec<(DetectRequest, (u32, u32))> = Vec::new();
         let mut missing = 0usize;
         let song = self.cur.song_doc.song();
         for &(track_id, clip_id) in clips {
@@ -68,14 +68,14 @@ impl AppData {
             let mut seen: HashSet<AudioSourceId> = HashSet::new();
             for ev in events.iter().filter(|e| detectable(e) && seen.insert(e.source_id)) {
                 match detect_request(song, &self.cur.media.audio_source_cache, clip, ev, &opts) {
-                    Some(r) => requests.push((r, place.then_some((track_id, clip_id)))),
+                    Some(r) => requests.push((r, (track_id, clip_id))),
                     None => missing += 1,
                 }
             }
         }
         let mut ordered = 0usize;
         for (r, place_on) in requests {
-            ordered += usize::from(self.order_detection(r, place_on, opts));
+            ordered += usize::from(self.order_detection(r, Some(place_on), opts));
         }
         self.start_queued_detections();
         if ordered > 0 {

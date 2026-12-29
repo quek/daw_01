@@ -362,7 +362,7 @@ fn テンポが動く曲の後ろの片は_写像を変えても頭が跳ばな�
     let (tail, _) = head(&app, 1.999);
     for (what, edit, at) in [
         ("移調", AppEvent::SetClipPitchSemitones { targets: vec![target], semitones: 5.0 }, want),
-        ("逆再生", AppEvent::SetClipReversed { target, reversed: true }, tail),
+        ("逆再生", AppEvent::ToggleClipReversed(target), tail),
         ("伸縮", AppEvent::BroadcastDiscreteClipEdit { targets: vec![target], edit: daw_gui::event::DiscreteClipEdit::StretchMode(StretchMode::Repitch) }, want),
     ] {
         app.handle_event(edit);
@@ -638,7 +638,7 @@ fn split_events_in_audio_editor(app: &mut AppData) {
 fn ひと続きの片への_inspector_編集は分割前に掛けてから割ったのと同じ() {
     let edit = |app: &mut AppData| {
         set_fades(app, ClipBandKind::Audio, 3.0, 1.5);
-        app.handle_event(AppEvent::SetClipReversed { target: CLIP, reversed: true });
+        app.handle_event(AppEvent::ToggleClipReversed(CLIP));
         app.handle_event(AppEvent::SetClipGainDb { target: CLIP, gain_db: -4.0 });
     };
     let mut before = audio_app();

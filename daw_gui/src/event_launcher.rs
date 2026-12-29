@@ -388,9 +388,8 @@ pub enum LauncherEvent {
     LaunchFocused,
 
     // ---- 列 (シーン) の CRUD (計画書 §6) ------------------------------
-    AddScene,
     /// 表示順 `index` の位置に列を実体化する (プレースホルダ列の右クリック)。
-    /// 末尾追加 (`AddScene`) だと「列 5 を右クリックしたのに列 1 が生える」。
+    /// 末尾に足すと「列 5 を右クリックしたのに列 1 が生える」。
     AddSceneAt(usize),
     DeleteScenes(Vec<u32>),
     /// r.md #108: 列を丸ごと複製する (名前 / 色 / フォローアクション + 全行のセル)。
@@ -455,7 +454,7 @@ impl LauncherEvent {
             | E::LaunchFocused => "セルを撃つ",
             E::StopRow { .. } | E::StopAllRows { .. } => "ランチャーを止める",
             E::RowToArranger { .. } | E::AllToArranger => "アレンジに戻す",
-            E::AddScene | E::AddSceneAt(..) | E::CaptureScene => "シーン追加",
+            E::AddSceneAt(..) | E::CaptureScene => "シーン追加",
             E::DeleteScenes(..) => "シーン削除",
             E::DuplicateScenes { .. } => "シーン複製",
             E::MoveScenes { .. } => "シーン並べ替え",

@@ -695,7 +695,7 @@ fn リンクした片を移調しても_どこから見ても頭の素材は変�
         }
         let Some((from, mut copy, then)) = copied else { continue };
         let Some(now) = world.doc.song.clip_contents.get(&copy.content_id).cloned() else { continue };
-        copy.fit_raw_heads(&then, &now);
+        copy.fit_raw_heads(&then, &now, &MediaRemap::default());
         copy.start_beat = 64.0;
         let id = world.doc.song.place_clip(TRACK, Clip { id: 0, ..copy }).expect("貼れる");
         world.settle();
@@ -817,7 +817,7 @@ fn 対の映像と音声は_同じ編集を重ねてもずれない() {
                             let mut copy = s.clip_by_key(k).expect("対").clone();
                             s.raw_head_carrier().carry(k, &mut copy);
                             let content = s.clip_contents[&copy.content_id].clone();
-                            copy.fit_raw_heads(&content, &content);
+                            copy.fit_raw_heads(&content, &content, &MediaRemap::default());
                             let track = s.track_by_id_mut(k.track_id).expect("トラック");
                             track.clips.push(Clip { id: new, start_beat: far, ..copy });
                             track.next_clip_id = new + 1;

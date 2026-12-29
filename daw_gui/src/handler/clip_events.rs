@@ -17,9 +17,14 @@ impl AppData {
 
     /// `AudioEvent.reversed` を更新 (`docs/plan_audio_clip.md` §3.8)。
     /// audio_editor で event を選択中ならその event、 さもなくば窓に見えている片
-    /// (ひと続きは 1 つの take として逆にする、`handler::clip_window`)。
+    /// (ひと続きは 1 つの take として逆にする、`handler::clip_window`)。 聞こえる立ち上がりが変わるので、切れ目のある音は
+    /// 探し直す。
     pub(crate) fn set_clip_audio_event_reversed(&mut self, targets: &[ClipKey], reversed: bool) {
-        self.mutate_audio_event_mapping(targets, |e| e.reversed != reversed, |e| e.reversed = reversed);
+        if self.mutate_audio_event_mapping(targets, |e| e.reversed != reversed, |e| e.reversed = reversed) {
+            for &target in targets {
+                self.detect_onsets_for_clip(target, |e| !e.onsets.is_empty());
+            }
+        }
     }
 
     /// `targets` の clip が **全て** muted なら `true` (空なら `false`)。`q` の
@@ -101,7 +106,7 @@ impl AppData {
         // 走らせ slice の trigger 位置を埋める (検出済 / 非 Slice は何もしない)。
         if mode == common::model::StretchMode::Slice {
             for &target in targets {
-                self.detect_onsets_for_clip(target);
+                self.detect_onsets_for_clip(target, |e| e.onsets.is_empty());
             }
         }
     }
@@ -183,33 +188,24 @@ impl AppData {
     }
 
     /// B1 (r.md #8): Slice 切替時に GUI decoded buffer から transient を検出して
-    /// `AudioEvent.onsets` (= slice trigger 位置、 `source_start_frames` 起点 0
-    /// base、 `slice_sample_at` の contract に一致) を埋める。 既に onsets を持つ
-    /// event は前回検出 / 将来の user 編集を尊重して skip。 OFF-RT (buffer を 1 回
+    /// `AudioEvent.onsets` (= slice trigger 位置、 `slice_sample_at` の contract に一致) を埋める。 探すのは `wants` の
+    /// event だけ (Slice 切替では、前に見つけた切れ目を残す)。 OFF-RT (buffer を 1 回
     /// scan)。 buffer 未 decode の event は skip (= 空 onsets で Raw 等価のまま)。
-    pub(crate) fn detect_onsets_for_clip(&mut self, target: ClipKey) {
+    fn detect_onsets_for_clip(&mut self, target: ClipKey, wants: impl Fn(&common::model::AudioEvent) -> bool) {
         let Some((content_id, targets)) = self.audio_edit_targets(target) else {
             return;
         };
-        // Phase A: 検出対象 (onsets 空) のひと続きの片と source range を集める (immutable borrow)。
+        // Phase A: 検出対象のひと続きの片と source range を集める (immutable borrow)。
         let Some(runs) = self.audio_runs(content_id, &targets) else {
             return;
         };
 
         // Phase B: decoded buffer を mono downmix して OFF-RT 検出。
         let mut results: Vec<(Vec<usize>, Vec<u64>)> = Vec::new();
-        for (run, e) in runs.into_iter().filter(|(_, e)| e.onsets.is_empty()) {
-            let Some(buf) = self.cur.media.audio_source_cache.get(e.source_id) else {
-                continue;
-            };
-            let mono = buf.downmix_mono(
-                e.source_start_frames.min(buf.frames) as usize,
-                e.source_end_frames.min(buf.frames) as usize,
-            );
-            if mono.is_empty() {
-                continue;
+        for (run, e) in runs.into_iter().filter(|(_, e)| wants(e)) {
+            if let Some(onsets) = self.heard_onsets(&e) {
+                results.push((run, onsets));
             }
-            results.push((run, common::onset::detect_onsets(&mono, buf.sample_rate, 0.5)));
         }
         if results.is_empty() {
             return;
@@ -223,6 +219,19 @@ impl AppData {
                 }
             }
         });
+    }
+
+    /// `e` の素材の窓を、鳴らす向きに読んだときの立ち上がり (読み始めからの frame)。 buffer 未 decode なら `None`。
+    fn heard_onsets(&self, e: &common::model::AudioEvent) -> Option<Vec<u64>> {
+        let buf = self.cur.media.audio_source_cache.get(e.source_id)?;
+        let mut mono = buf.downmix_mono(
+            e.source_start_frames.min(buf.frames) as usize,
+            e.source_end_frames.min(buf.frames) as usize,
+        );
+        if e.reversed {
+            mono.reverse();
+        }
+        (!mono.is_empty()).then(|| common::onset::detect_onsets(&mono, buf.sample_rate, 0.5))
     }
 
     pub(crate) fn set_clip_audio_event_gain_db(&mut self, target: ClipKey, gain_db: f32) {

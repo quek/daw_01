@@ -24,12 +24,14 @@ impl AppData {
         // dirty が立つ)。`set_track_volume` と同じ形: 実際に変わったときだけ
         // epoch を bump し (drag 途中の crash でも autosave に乗る)、engine へは
         // 軽量 IPC で即座に届ける (LoadSong の同期待ちでフェーダーが遅れない)。
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let changed = (song.master_gain - clamped).abs() > f32::EPSILON;
             song.master_gain = clamped;
             changed
         });
-        self.send_audio(AudioCommand::SetMasterGain { project: self.pk(), gain: clamped });
+        if changed {
+            self.send_audio(AudioCommand::SetMasterGain { project: self.pk(), gain: clamped });
+        }
     }
 
     // -------- Plugin picker -----------------------------------------------
@@ -415,7 +417,7 @@ impl AppData {
         // SetSongBpmFromScrub と同 idiom: 値が実際に変わったときだけ dirty を立てて
         // autosave に乗せる (= edit_song_checked が changed のときだけ epoch を bump、
         // drag 途中 crash でも保存)。
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let Some(t) = song.tracks.iter_mut().find(|t| t.id == track_id) else {
                 return false;
             };
@@ -423,8 +425,9 @@ impl AppData {
             t.volume = v;
             changed
         });
-        let msg = AudioCommand::SetTrackVolume { project: self.pk(), track: track_id, volume: v };
-        self.send_audio(msg);
+        if changed {
+            self.send_audio(AudioCommand::SetTrackVolume { project: self.pk(), track: track_id, volume: v });
+        }
         // gui_01 #028 §7.3: knob 操作で last-touched param を更新。
         // `A` キー shortcut の source になる。
         let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume);
@@ -437,7 +440,7 @@ impl AppData {
         if !self.cur.song_doc.song().tracks.iter().any(|t| t.id == track_id) {
             return;
         }
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let Some(t) = song.tracks.iter_mut().find(|t| t.id == track_id) else {
                 return false;
             };
@@ -445,8 +448,9 @@ impl AppData {
             t.pan = p;
             changed
         });
-        let msg = AudioCommand::SetTrackPan { project: self.pk(), track: track_id, pan: p };
-        self.send_audio(msg);
+        if changed {
+            self.send_audio(AudioCommand::SetTrackPan { project: self.pk(), track: track_id, pan: p });
+        }
         let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Pan);
         self.note_param_written(track_id, target, "Pan".to_string());
     }
@@ -570,7 +574,7 @@ impl AppData {
             return;
         };
         // 値が変わったときだけ dirty (edit_song_checked が epoch を bump)。
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let Some(send) = send_mut(song, track_id, send_id) else {
                 return false;
             };
@@ -578,12 +582,14 @@ impl AppData {
             send.gain = g;
             changed
         });
-        self.send_audio(AudioCommand::SetSendGain {
-            project: self.pk(),
-            track: track_id,
-            send_id,
-            gain: g,
-        });
+        if changed {
+            self.send_audio(AudioCommand::SetSendGain {
+                project: self.pk(),
+                track: track_id,
+                send_id,
+                gain: g,
+            });
+        }
         let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::SendGain { send_id, legacy_send_idx: None });
         self.note_param_written(track_id, target, format!("Send {}", position + 1));
     }
@@ -602,7 +608,7 @@ impl AppData {
         if self.send_position(track_id, send_id).is_none() {
             return;
         }
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let Some(send) = send_mut(song, track_id, send_id) else {
                 return false;
             };
@@ -610,12 +616,14 @@ impl AppData {
             send.enabled = enabled;
             changed
         });
-        self.send_audio(AudioCommand::SetSendEnabled {
-            project: self.pk(),
-            track: track_id,
-            send_id,
-            enabled,
-        });
+        if changed {
+            self.send_audio(AudioCommand::SetSendEnabled {
+                project: self.pk(),
+                track: track_id,
+                send_id,
+                enabled,
+            });
+        }
     }
 
     /// センドの並びの中の位置 (表示名の番号用)。 無ければ `None`。

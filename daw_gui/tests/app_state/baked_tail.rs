@@ -52,7 +52,7 @@ fn extending_the_clip_reveals_the_tail_and_no_more() {
 #[test]
 fn reversing_a_baked_clip_reverses_only_what_is_visible() {
     let mut app = app_with_baked_clip();
-    app.handle_event(AppEvent::SetClipReversed { target: CLIP, reversed: true });
+    app.handle_event(AppEvent::ToggleClipReversed(CLIP));
     let e = event(&app);
     assert!(e.reversed);
     assert_eq!((e.source_start_frames, e.source_end_frames, e.event_length_beats), (0, 96_000, 4.0));

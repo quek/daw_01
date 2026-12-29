@@ -1062,6 +1062,8 @@ pub fn render_audio_events<'p>(
             StretchMode::Repitch => read_stride * follow_at(el),
             _ => tape_ratio,
         };
+        // 拍の印に付いて伸び縮みしている間は、素の出力も印の所を読む (エンジンへ替わるときと、エンジンが無いとき)。
+        let follows_marks = event.stretch_mode == StretchMode::Stretch && event.beat_markers.len() >= 2 && !at_original_speed;
         // take の頭から `el` sample 目の素の出力。stretch_mode ごとに source sample 取得経路を分岐する。
         // - Raw / Repitch: 直接 source を読む (linear interp、 Repitch は比に tempo_ratio 込み)
         // - Slice: transient slicing。 onset (event.onsets) を slice trigger に tempo 追従再生
@@ -1108,9 +1110,14 @@ pub fn render_audio_events<'p>(
                     since,
                 );
             }
+            let (anchor, position) = if follows_marks {
+                (stretch_map(el), None)
+            } else {
+                (anchor_el(el) as f64 * tape_ratio + event.natural.unwrap_or(raw_at), position)
+            };
             tape_sample_at(
                 el,
-                anchor_el(el) as f64 * tape_ratio + event.natural.unwrap_or(raw_at),
+                anchor,
                 tape_step(el),
                 l_plane,
                 r_plane,
@@ -1150,7 +1157,7 @@ pub fn render_audio_events<'p>(
                         true,
                         el_start,
                         time_stride,
-                        stretch_map,
+                        &stretch_map,
                         |u| {
                             source_frame_lerp(
                                 l_plane,

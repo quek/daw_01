@@ -320,15 +320,20 @@ fn raw_を含まない曲は_編集を重ねても錨が入る前と同じ() {
     assert!(remapped > 5_000, "{remapped}");
 }
 
-/// Slice に替えた後の、切れ目探し (`detect_onsets_for_clip` と同じ口。素材の 9,000 frame ごとに立ち上がりがある)。
+/// Slice に替えた後の、切れ目探し (`detect_onsets_for_clip` と同じ口。素材の 9,000 frame ごとに立ち上がりがある)。切れ目は、鳴らす向きに
+/// 読んだ位置。
 fn detect_onsets(song: &mut Song, key: ClipKey) {
     let clip = song.clip_by_key(key).unwrap().clone();
     let Some(ClipContent::Audio(a)) = song.clip_contents.get_mut(&clip.content_id) else { panic!("audio") };
     let shown = shown_indices(&a.events, clip.content_window());
     edit_runs(&mut a.events, &shown, |e| {
         if e.stretch_mode == StretchMode::Slice && e.onsets.is_empty() {
-            let grid = (e.source_start_frames.next_multiple_of(9_000)..e.source_end_frames).step_by(9_000).map(|f| f - e.source_start_frames);
-            e.onsets = std::iter::once(0).chain(grid.filter(|&o| o > 0)).collect();
+            let grid = (e.source_start_frames.next_multiple_of(9_000)..e.source_end_frames).step_by(9_000);
+            let read = |f| if e.reversed { e.source_end_frames - 1 - f } else { f - e.source_start_frames };
+            let mut onsets: Vec<u64> = std::iter::once(0).chain(grid.map(read)).collect();
+            onsets.sort_unstable();
+            onsets.dedup();
+            e.onsets = onsets;
         }
     });
 }
@@ -370,7 +375,6 @@ fn assert_raw_heard_the_same(what: &str, was: &Song, now: &Song) {
 ///   切れ目は移調する前の間隔で並んだ。いまは続きまで鳴らすので、移調してから割った片と同じに、鳴っている所を逆に・その間隔で鳴らす。
 /// - クリップの途中で素材が鳴り終わる音の Slice への切り替え (main は、残った素材をクリップの終わりまで引き伸ばして並べた。いまは鳴って
 ///   いた間隔のまま並べ、足りない所は無音)。
-/// - 逆再生の音の Slice への切り替え (main からの不具合: 切れ目を、素材の頭からの位置のまま、読む向きの位置として並べている)。
 /// - 続きの片から始まるクリップの音を、頭から見せているリンク先で移調したとき (main は、続きの片から始まるクリップの頭の素材が、移調した
 ///   分だけ飛んだ。いまは、どのリンク先も自分の頭の素材を保つ)。
 /// - 一部だけを Slice にした中身の BPM の変更 (main は Raw の片の拍を変えず、頭の素材が飛んだ)。代わりに、変える前の自分と比べる。
@@ -497,7 +501,7 @@ fn raw_の音は_main_と同じ時刻に同じ素材で鳴る() {
                     turned += 1;
                     log += &format!(" / 逆 @{}", clip.id);
                 }
-                6 if raw && !runs_out && !keeps_more && !shown.iter().any(|&i| events[i].reversed) => {
+                6 if raw && !runs_out && !keeps_more => {
                     remap(1, 0.0);
                     slices += 1;
                     log += &format!(" / Slice @{}", clip.id);

@@ -701,12 +701,10 @@ impl AppData {
         targets: &[ClipKey],
         changes: impl Fn(&common::model::AudioEvent) -> bool,
         f: impl Fn(&mut common::model::AudioEvent),
-    ) {
+    ) -> bool {
         let targets: Vec<(ClipKey, Vec<usize>)> =
             targets.iter().filter_map(|&key| Some((key, self.audio_edit_targets(key)?.1))).collect();
-        if !targets.is_empty() {
-            self.edit_song_checked(|song| song.remap_audio_events(&targets, changes, f));
-        }
+        !targets.is_empty() && self.edit_song_checked(|song| song.remap_audio_events(&targets, changes, f))
     }
 
     /// B12-manual (r.md #8): `audio_editor_clip` の `event_idx` 番目 AudioEvent の

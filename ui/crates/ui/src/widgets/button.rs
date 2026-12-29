@@ -202,25 +202,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
         click
     }
-
-    /// vstack カーソル位置に 1 行ボタンを追加 (幅は cursor 幅 - padding)。
-    pub fn button(
-        &mut self,
-        id: impl std::hash::Hash,
-        text: &str,
-        on_click: impl FnOnce() -> Edit<M>,
-    ) {
-        let pad = 8.0;
-        let h = 32.0;
-        let rect = Rect {
-            x: self.cursor.x + pad,
-            y: self.cursor.y + self.next_y,
-            w: self.cursor.w - pad * 2.0,
-            h,
-        };
-        self.button_at(id, text, rect, on_click);
-        self.next_y += h + pad;
-    }
 }
 
 #[cfg(test)]

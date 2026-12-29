@@ -261,7 +261,6 @@ fn black_colors() -> (Palette, DawColors) {
     // 明るい緑の塗り (選択行 / menu hover) の上の文字。ダークの暗インク (濃いグレー) では緑の上で沈むので純黒。
     c.ink_on_bright = srgb(0.0, 0.0, 0.0);
     c.border_focus = srgb(0.180, 0.800, 0.400);
-    c.focus_ring = srgb(0.450, 0.900, 0.600);
     c.marquee_fill = srgba(0.180, 0.800, 0.400, 0.18);
     c.marquee_border = srgba(0.300, 0.880, 0.500, 0.85);
     c.scrub_drag_bg = srgb(0.090, 0.290, 0.160);
@@ -322,7 +321,6 @@ fn pastel_colors() -> (Palette, DawColors) {
     c.loop_band = srgb(0.290, 0.545, 0.780);
     c.marquee_fill = srgba(0.910, 0.451, 0.635, 0.18);
     c.marquee_border = srgba(0.780, 0.290, 0.490, 0.85);
-    c.focus_ring = srgb(0.780, 0.349, 0.557);
     // 標識の裏打ちチップ (ランチャーの ■ / ▶) も灰色でなくプラムに。
     c.scrim = plum.with_alpha(0.50);
     // グリッド / スクロールバー / つまみ / 暗転: ライトの寒色インクを紫へ。

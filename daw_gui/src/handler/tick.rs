@@ -209,7 +209,8 @@ impl AppData {
     /// Raw のクリップが変わったら、`edit_song` の epoch bump を runner の frame flush (`flush_song_sync`) が 1 frame 1 回の
     /// `LoadSong` へ束ねて送る (source 不変なので decode 再利用で軽い)。 変わらなければ軽い `SetSongBpm` だけを送る。
     pub(crate) fn set_song_bpm(&mut self, bpm: f32) {
-        if !self.edit_song(|song| song.set_bpm(bpm)).unwrap_or(false) {
+        // `None` = 編集を断られた (書き出し中)。engine にも送らない。
+        if self.edit_song(|song| song.set_bpm(bpm)) == Some(false) {
             self.send_audio(AudioCommand::SetSongBpm { project: self.pk(), bpm });
         }
     }

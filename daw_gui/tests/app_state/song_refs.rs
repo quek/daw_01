@@ -13,6 +13,7 @@ use common::protocol::AudioCommand;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use daw_gui::app::{AppData, AppEvent};
+use daw_gui::app_types::TouchedParam;
 use daw_gui::event_device::DeviceEvent;
 use daw_gui::event_native::NativeEdit;
 
@@ -231,10 +232,11 @@ fn a_key_on_an_unresolvable_target_adds_nothing() {
     let eq = app.cur.song_doc.song().builtin_native(t0, NativeKind::Eq).expect("eq").id;
     app.cur.song_doc.mark_saved();
     let depth = app.cur.song_doc.undo_depth();
-    app.handle_event(AppEvent::TouchParam {
+    app.cur.peph.last_touched_param = Some(TouchedParam {
         track_id: t0,
         target: AutomationTarget::NativeParam { device_id: eq, param: thr() },
         display_name: "Comp: Thr".into(),
+        touched_at: std::time::Instant::now(),
     });
     app.handle_event(AppEvent::AddAutomationFromLastTouched);
     assert_eq!(app.cur.song_doc.undo_depth(), depth);

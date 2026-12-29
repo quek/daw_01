@@ -52,7 +52,6 @@ impl AppData {
                 song.place_chords(chords.into_iter().map(|c| ChordEvent { id: 0, start_beat: at + c.start_beat, ..c }))
             }
             ChordTrackEvent::Move { ids, delta } => song.move_chords(&ids, delta),
-            ChordTrackEvent::Resize { id, start, len } => song.resize_chord(id, start, len),
             ChordTrackEvent::SetSpans { spans } => set_chord_spans(song, &spans),
             ChordTrackEvent::Duplicate { ids, delta } => !song.duplicate_chords(&ids, delta).is_empty(),
             ChordTrackEvent::Delete { ids } => song.delete_chords(&ids),
