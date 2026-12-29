@@ -259,6 +259,11 @@ pub fn abandon(owner: Owner) {
     std::mem::forget(removed);
 }
 
+/// `owner` の登録の数 (fd とタイマー)。
+pub fn count(owner: Owner) -> usize {
+    with(|r| r.fds.iter().filter(|e| e.owner == owner).count() + r.timers.iter().filter(|t| t.owner == owner).count()).unwrap_or(0)
+}
+
 /// 落とすと `owner` の登録を全部外す ([`purge`])。プラグインの参照より **先に** 落とすこと: 解除し忘れた handler の
 /// release は、プラグインのコードを呼ぶ。
 pub struct Registrations(Owner);

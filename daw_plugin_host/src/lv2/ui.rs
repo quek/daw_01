@@ -74,7 +74,7 @@ pub struct UiInfo {
     bundle: CString,
     binary: PathBuf,
     /// `ui:noUserResize` を名乗らない。
-    resizable: bool,
+    pub(super) resizable: bool,
     /// このホストが満たさない `lv2:requiredFeature` (空なら開ける)。
     unsupported: Vec<String>,
 }
@@ -82,6 +82,9 @@ pub struct UiInfo {
 impl UiInfo {
     /// 埋め込める (X11 の) UI を探す。
     pub fn find(world: &Lv2World, plugin: *const LilvPlugin) -> Option<Self> {
+        // JUCE の LV2 は、UI の feature を UI の `rdfs:seeAlso` の先 (`ui.ttl`) に書く。種別やバイナリもそこにありうるので、
+        // UI の一覧を引く前に読む。
+        world.load_resources(plugin, world.nodes.ui);
         let uis = unsafe { ffi::lilv_plugin_get_uis(plugin) };
         let all = unsafe { ffi::collect(uis.cast_const(), ffi::lilv_uis_begin, ffi::lilv_uis_is_end, ffi::lilv_uis_get, ffi::lilv_uis_next) };
         let found = all.into_iter().find_map(|ui| {
@@ -97,8 +100,6 @@ impl UiInfo {
 
     fn read(world: &Lv2World, ui: *const ffi::LilvUI) -> Option<Self> {
         let uri_node = unsafe { ffi::lilv_ui_get_uri(ui) };
-        // JUCE の LV2 は、UI の feature を UI の `rdfs:seeAlso` の先 (`ui.ttl`) に書く。
-        world.load_resource(uri_node);
         let uri = CString::new(node_string(uri_node)).ok()?;
         let bundle = dir_with_slash(&node_path(unsafe { ffi::lilv_ui_get_bundle_uri(ui) })?);
         let binary = node_path(unsafe { ffi::lilv_ui_get_binary_uri(ui) })?;
@@ -114,11 +115,6 @@ impl UiInfo {
     /// 開ける (このホストが満たさない必須 feature が無い)。
     pub fn usable(&self) -> bool {
         self.unsupported.is_empty()
-    }
-
-    #[cfg(test)]
-    pub(super) fn resizable(&self) -> bool {
-        self.resizable
     }
 }
 

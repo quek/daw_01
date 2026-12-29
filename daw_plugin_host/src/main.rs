@@ -78,6 +78,7 @@ mod vst3_enums;
 mod vst3_events;
 mod vst3_host;
 mod vst3_params;
+mod vst3_parts;
 mod vst3_plugin;
 #[cfg(test)]
 mod vst3_plugin_tests;

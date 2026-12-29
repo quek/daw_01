@@ -137,6 +137,7 @@ unsafe extern "C" {
 
     // --- plugin ------------------------------------------------------------------------------
     pub fn lilv_plugin_get_uri(plugin: *const LilvPlugin) -> *const LilvNode;
+    pub fn lilv_plugin_get_value(plugin: *const LilvPlugin, predicate: *const LilvNode) -> *mut LilvNodes;
     pub fn lilv_plugin_get_name(plugin: *const LilvPlugin) -> *mut LilvNode;
     pub fn lilv_plugin_get_author_name(plugin: *const LilvPlugin) -> *mut LilvNode;
     pub fn lilv_plugin_get_project(plugin: *const LilvPlugin) -> *mut LilvNode;

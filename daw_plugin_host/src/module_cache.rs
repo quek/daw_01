@@ -39,7 +39,8 @@ use vst3::Steinberg::{FUnknown, IPluginFactory, IPluginFactory3, IPluginFactory3
 use vst3::{ComPtr, ComWrapper};
 
 use crate::plugin_instance::HostCallbacks;
-use crate::vst3_host::{Vst3HostApp, Vst3PlugFrame, Vst3ProbeHostApp};
+use crate::run_loop::Registrations;
+use crate::vst3_host::{Vst3HostApp, Vst3PlugFrame};
 use crate::vst3_scan::resolve_vst3_dso;
 
 /// module exit (`ModuleExit`) の形。引数なしで `bool` を返す。
@@ -104,22 +105,27 @@ impl Drop for Vst3Dso {
 
 /// 読み込み済みの VST3 モジュール。
 ///
-/// 畳む順が契約 ([`Drop`]): run loop の登録 → `factory` → `dso` (module exit → `dlclose`)。後ろの 2 つは SDK の
-/// デストラクタと同じ順。ホストの側の物 (`context` / `frames`) は DSO より長く生きる (module exit がまだ触りうる)。
+/// 畳む順が契約で、フィールドの順がそれ: run loop の登録 → `factory` → `dso` (module exit → `dlclose`)。後ろの 2 つは SDK の
+/// デストラクタと同じ順。ホストの側の物 (`host_app` / `context` / `frames`) は DSO より長く生きる (module exit がまだ触りうる)。
 ///
 /// **run loop の登録の持ち主は DSO に 1 つ**: JUCE と VSTGUI は、同じ DSO の全 instance の fd を、どれか 1 枚のエディタから
 /// 取った run loop にまとめて載せる。エディタや instance ごとに外すと、残ったエディタまで止まる。
 pub struct Vst3Module {
-    /// 解決後の DSO 実体のパス (bundle ではない)。cache の鍵と同じ。
-    path: PathBuf,
-    /// `GetPluginFactory()` の戻り。`Drop` で `dso` より先に release する。
-    factory: Option<ComPtr<IPluginFactory>>,
-    dso: Option<Vst3Dso>,
-    /// `setHostContext` に渡す context。この番地が、run loop の登録の持ち主の印。
-    context: ComWrapper<Vst3HostApp>,
+    /// 解除し忘れた登録を、handler のコードが消える前に外す。
+    _run_loop: Registrations,
+    /// `GetPluginFactory()` の戻り。
+    factory: ComPtr<IPluginFactory>,
+    /// テストの factory から作ったときだけ `None`。
+    _dso: Option<Vst3Dso>,
+    /// この番地が、run loop の登録の持ち主の印。
+    host_app: ComWrapper<Vst3HostApp>,
+    /// `setHostContext` に渡した context。参照を持たずに覚えるプラグインのため、DSO を畳むまで残す。
+    _context: Option<ComPtr<FUnknown>>,
     /// この DSO のエディタに渡した `IPlugFrame`。JUCE 8.0.1 以前は、エディタを閉じた後も、そこから取った `IRunLoop` を参照を
     /// 持たずに覚えていて、次のエディタを開くときに呼ぶ。instance が消えても DSO を畳むまで残す。
     frames: Mutex<Vec<ComWrapper<Vst3PlugFrame>>>,
+    /// 解決後の DSO 実体のパス (bundle ではない)。cache の鍵と同じ。
+    path: PathBuf,
 }
 
 impl Vst3Module {
@@ -132,9 +138,17 @@ impl Vst3Module {
     }
 
     fn new(dso_path: &Path, factory: ComPtr<IPluginFactory>, dso: Option<Vst3Dso>) -> Self {
-        let context = ComWrapper::new(Vst3HostApp::new());
-        set_host_context(&factory, &context);
-        Self { path: dso_path.to_path_buf(), factory: Some(factory), dso, context, frames: Mutex::default() }
+        let host_app = ComWrapper::new(Vst3HostApp::new());
+        let context = set_host_context(&factory, &host_app);
+        Self {
+            _run_loop: Registrations::of(host_app.run_loop_owner()),
+            factory,
+            _dso: dso,
+            host_app,
+            _context: context,
+            frames: Mutex::default(),
+            path: dso_path.to_path_buf(),
+        }
     }
 
     /// DSO を読まずに、テストの factory から作る。
@@ -143,17 +157,21 @@ impl Vst3Module {
         Arc::new(Self::new(Path::new("fake.vst3"), factory, None))
     }
 
-    /// instance 1 つのエディタに渡す `IPlugFrame`。
-    pub fn plug_frame(&self, callbacks: HostCallbacks) -> ComWrapper<Vst3PlugFrame> {
-        let frame = ComWrapper::new(Vst3PlugFrame::new(callbacks, self.context.run_loop_owner()));
+    /// instance 1 つのエディタに渡す `IPlugFrame`。instance が消えるときに [`Vst3PlugFrame::detach`] する。
+    pub fn plug_frame(&self, callbacks: &Arc<HostCallbacks>) -> ComWrapper<Vst3PlugFrame> {
+        let frame = ComWrapper::new(Vst3PlugFrame::new(Arc::clone(callbacks), self.host_app.run_loop_owner()));
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).push(frame.clone());
         frame
     }
 
     /// このモジュールの唯一の factory。全インスタンスがこれを共有する。
     pub fn factory(&self) -> &ComPtr<IPluginFactory> {
-        // `Drop` の中以外では必ず `Some` (`load` が `Some` で構築する)。
-        self.factory.as_ref().expect("factory taken outside Drop")
+        &self.factory
+    }
+
+    /// この DSO が run loop に載せている fd とタイマーの数 (エディタが外し忘れた物を、ログで見るため)。
+    pub fn registrations(&self) -> usize {
+        crate::run_loop::count(self.host_app.run_loop_owner())
     }
 
     pub fn path(&self) -> &Path {
@@ -167,31 +185,22 @@ impl Vst3Module {
 /// 渡さないと、VSTGUI 4.15 はエディタを開いた所で落ち、JUCE はエディタを 1 度開いて閉じると全 instance の裏の仕事が
 /// 止まる。代わりに JUCE は、始めから全 instance の仕事を plugin-main に載せる (自前の message thread を止める) ので、
 /// 1 本の重い処理がほかへ及ぶ。エディタを 1 度開いた後は、渡さなくても同じ。
-fn set_host_context(factory: &ComPtr<IPluginFactory>, context: &ComWrapper<Vst3HostApp>) {
-    let Some(factory) = factory.cast::<IPluginFactory3>() else { return };
-    // 登録を回す人がいない所 (走査・ベンチ) では、run loop を持たない context を渡す (`Vst3ProbeHostApp` の doc)。
-    let context = if crate::run_loop::is_running() {
-        context.to_com_ptr::<FUnknown>()
-    } else {
-        ComWrapper::new(Vst3ProbeHostApp).to_com_ptr::<FUnknown>()
-    };
-    let Some(context) = context else { return };
+///
+/// 戻り値 = 渡した context。
+fn set_host_context(factory: &ComPtr<IPluginFactory>, host_app: &ComWrapper<Vst3HostApp>) -> Option<ComPtr<FUnknown>> {
+    let factory = factory.cast::<IPluginFactory3>()?;
+    let context = Vst3HostApp::context(host_app)?;
     // SAFETY: 生きた context。残すプラグインは参照を持つ。
     let res = unsafe { factory.setHostContext(context.as_ptr()) };
     if res != kResultOk {
         tracing::debug!(res = format!("{res:#x}"), "IPluginFactory3::setHostContext non-OK (continuing)");
     }
+    Some(context)
 }
 
 impl Drop for Vst3Module {
     fn drop(&mut self) {
-        // 解除し忘れた登録を、handler のコードが消える前に外す。
-        crate::run_loop::purge(self.context.run_loop_owner());
-        // SDK のデストラクタの順: factory を release してから module exit、最後に unload。
-        self.factory = None;
-        if self.dso.take().is_some() {
-            tracing::info!(path = %self.path.display(), "VST3 module unloaded (module exit + unload)");
-        }
+        tracing::info!(path = %self.path.display(), "VST3 module unloading (module exit + unload)");
     }
 }
 

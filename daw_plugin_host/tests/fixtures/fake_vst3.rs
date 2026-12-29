@@ -1,23 +1,23 @@
 //! 検査のための小さな VST3 の部品 (音は出さない)。`examples` の cdylib (`editor_vst3.rs`) と、daw_plugin_host の
 //! 単体テストの両方が読む。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
 use std::marker::PhantomData;
-use std::sync::Mutex;
 
 use vst3::Steinberg::Vst::{
     BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentTrait, IConnectionPoint,
     IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IoMode, MediaType, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo,
     SpeakerArrangement, String128, TChar,
 };
+use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
 use vst3::Steinberg::{
-    FIDString, FUnknown, IBStream, IPlugView, IPluginBaseTrait, IPluginFactory, IPluginFactory2Trait, IPluginFactory3,
-    IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PClassInfoW, PFactoryInfo, TBool, TUID, int32,
-    kInvalidArgument, kNoInterface, kNotImplemented, kResultFalse, kResultOk, tresult, uint32,
+    FIDString, FUnknown, IBStream, IPlugFrame, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2Trait, IPluginFactory3,
+    IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PClassInfoW, PFactoryInfo, TBool, TUID, ViewRect, char16, int16, int32,
+    kInvalidArgument, kNoInterface, kNotImplemented, kResultFalse, kResultOk, kResultTrue, tresult, uint32,
 };
 use vst3::com_scrape_types::{InterfaceList, MakeHeader};
-use vst3::{Class, ComPtr, ComWrapper};
+use vst3::{Class, ComPtr, ComRef, ComWrapper};
 
 /// factory が出すクラス 1 つ。
 pub struct FakeClass {
@@ -35,12 +35,12 @@ pub const fn cid(c: u8) -> TUID {
 pub struct FakeFactory {
     classes: Vec<FakeClass>,
     /// `setHostContext` で受けた context (呼ばれた順)。
-    pub contexts: Mutex<Vec<Option<ComPtr<FUnknown>>>>,
+    pub contexts: RefCell<Vec<Option<ComPtr<FUnknown>>>>,
 }
 
 impl FakeFactory {
     pub fn new(classes: Vec<FakeClass>) -> ComWrapper<Self> {
-        ComWrapper::new(Self { classes, contexts: Mutex::default() })
+        ComWrapper::new(Self { classes, contexts: RefCell::default() })
     }
 }
 
@@ -100,7 +100,7 @@ impl IPluginFactory3Trait for FakeFactory {
 
     unsafe fn setHostContext(&self, context: *mut FUnknown) -> tresult {
         let context = unsafe { vst3::ComRef::from_raw(context) }.map(|c| c.to_com_ptr());
-        self.contexts.lock().unwrap().push(context);
+        self.contexts.borrow_mut().push(context);
         kResultOk
     }
 }
@@ -108,9 +108,9 @@ impl IPluginFactory3Trait for FakeFactory {
 /// プラグインの物。`I` = 名乗る interface の組。
 pub struct Fake<I> {
     /// `getControllerClassId` の答え (controller が別のクラスのとき)。
-    pub controller: Option<TUID>,
+    controller: Option<TUID>,
     /// `createView` の答え。引数は `IConnectionPoint::connect` 済みか。
-    pub view: Box<dyn Fn(bool) -> Option<ComPtr<IPlugView>>>,
+    view: Box<dyn Fn(bool) -> Option<ComPtr<IPlugView>>>,
     connected: Cell<bool>,
     interfaces: PhantomData<I>,
 }
@@ -292,5 +292,121 @@ impl<I> IEditControllerTrait for Fake<I> {
 
     unsafe fn createView(&self, _name: FIDString) -> *mut IPlugView {
         (self.view)(self.connected.get()).map_or(std::ptr::null_mut(), ComPtr::into_raw)
+    }
+}
+
+/// [`FakeView`] の中身。
+pub trait Editor {
+    /// 開いている間 [`Self::tick`] を呼ぶ間隔 (ミリ秒)。0 = 呼ばない。
+    const TICK_MS: u64 = 0;
+
+    fn attached(&self, _parent: *mut c_void, _run_loop: &ComPtr<IRunLoop>) {}
+
+    fn removed(&self) {}
+
+    fn size(&self) -> (i32, i32) {
+        (320, 240)
+    }
+
+    fn on_size(&self, _size: (i32, i32)) {}
+
+    fn tick(&self, _frame: &ComPtr<IPlugFrame>) {}
+}
+
+/// `E` の `IPlugView`。plugin-main だけが触る (`IRunLoop` のコールバックも同じスレッド)。
+pub struct FakeView<E> {
+    editor: E,
+    frame: RefCell<Option<ComPtr<IPlugFrame>>>,
+    /// `attached` で frame から取った run loop (`removed` のときには、frame はもう外れている)。
+    run_loop: RefCell<Option<ComPtr<IRunLoop>>>,
+    /// 自分 (`registerTimer` に渡す)。
+    timer: Cell<*mut ITimerHandler>,
+}
+
+impl<E: Editor + 'static> FakeView<E> {
+    pub fn create(editor: E) -> ComPtr<IPlugView> {
+        let this = Self { editor, frame: RefCell::default(), run_loop: RefCell::default(), timer: Cell::new(std::ptr::null_mut()) };
+        let this = ComWrapper::new(this);
+        this.timer.set(this.as_com_ref::<ITimerHandler>().unwrap().as_ptr());
+        this.to_com_ptr::<IPlugView>().unwrap()
+    }
+}
+
+impl<E: Editor + 'static> Class for FakeView<E> {
+    type Interfaces = (IPlugView, ITimerHandler);
+}
+
+impl<E: Editor + 'static> ITimerHandlerTrait for FakeView<E> {
+    unsafe fn onTimer(&self) {
+        let frame = self.frame.borrow().clone();
+        if let Some(frame) = frame {
+            self.editor.tick(&frame);
+        }
+    }
+}
+
+impl<E: Editor + 'static> IPlugViewTrait for FakeView<E> {
+    unsafe fn isPlatformTypeSupported(&self, _type: FIDString) -> tresult {
+        kResultTrue
+    }
+
+    unsafe fn attached(&self, parent: *mut c_void, _type: FIDString) -> tresult {
+        let run_loop = self.frame.borrow().as_ref().and_then(ComPtr::cast::<IRunLoop>).expect("IPlugFrame から IRunLoop を取れる");
+        self.editor.attached(parent, &run_loop);
+        if E::TICK_MS > 0 {
+            unsafe { run_loop.registerTimer(self.timer.get(), E::TICK_MS) };
+        }
+        *self.run_loop.borrow_mut() = Some(run_loop);
+        kResultTrue
+    }
+
+    unsafe fn removed(&self) -> tresult {
+        let run_loop = self.run_loop.take();
+        if let Some(l) = run_loop.filter(|_| E::TICK_MS > 0) {
+            unsafe { l.unregisterTimer(self.timer.get()) };
+        }
+        self.editor.removed();
+        kResultTrue
+    }
+
+    unsafe fn onWheel(&self, _distance: f32) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn onKeyDown(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn onKeyUp(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
+        let (right, bottom) = self.editor.size();
+        unsafe { *size = ViewRect { left: 0, top: 0, right, bottom } };
+        kResultTrue
+    }
+
+    unsafe fn onSize(&self, new_size: *mut ViewRect) -> tresult {
+        let r = unsafe { *new_size };
+        self.editor.on_size((r.right - r.left, r.bottom - r.top));
+        kResultTrue
+    }
+
+    unsafe fn onFocus(&self, _state: TBool) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
+        *self.frame.borrow_mut() = unsafe { ComRef::from_raw(frame) }.map(|f| f.to_com_ptr());
+        kResultTrue
+    }
+
+    unsafe fn canResize(&self) -> tresult {
+        kResultTrue
+    }
+
+    unsafe fn checkSizeConstraint(&self, _rect: *mut ViewRect) -> tresult {
+        kResultTrue
     }
 }

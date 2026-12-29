@@ -26,16 +26,16 @@ use common::protocol::RenderMode;
 use crate::module_cache::{ModuleCache, Vst3Module};
 use crate::vst3_scan::{c_array_to_string, tuid_to_hex, utf16_buf_to_string};
 use vst3::{
-    ComPtr, ComRef, ComWrapper, Interface,
+    ComPtr, ComRef, ComWrapper, 
     Steinberg::{
-        FUnknown, IBStream, IPlugView, IPlugViewContentScaleSupport,
-        IPlugViewContentScaleSupportTrait, IPlugViewTrait, IPluginBaseTrait, IPluginFactory,
-        IPluginFactoryTrait, PClassInfo, TUID, ViewRect, kNotImplemented, kResultOk, kResultTrue,
+        IBStream, IPlugView, IPlugViewContentScaleSupport,
+        IPlugViewContentScaleSupportTrait, IPlugViewTrait, IPluginFactory,
+        ViewRect, kNotImplemented, kResultOk, kResultTrue,
         Vst::{
             AudioBusBuffers, AudioBusBuffers__type0, BusDirection, BusInfo,
             Event, Event__type0, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent,
-            IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController,
-            IEditControllerTrait, IEventList, IParameterChanges, NoteOffEvent,
+            IComponentTrait, IEditController,
+            IComponentHandler, IEditControllerTrait, IEventList, IParameterChanges, NoteOffEvent,
             NoteOnEvent, ParameterInfo, ParameterInfo_::ParameterFlags_, ProcessContext,
             ProcessData, ProcessSetup,
             SpeakerArr, SpeakerArrangement,
@@ -52,7 +52,8 @@ use crate::process_scaffold::{
     copy_input_planar, refresh_ptrs, refresh_ptrs_ports,
 };
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
-use crate::vst3_host::{Vst3ComponentHandler, Vst3HostApp, Vst3PlugFrame, Vst3ProbeHostApp};
+use crate::vst3_host::{Vst3ComponentHandler, Vst3PlugFrame};
+use crate::vst3_parts::{Vst3Parts, select_audio_class, set_controller_state};
 use crate::gui_param_edits::GuiParamEditQueue;
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{ParamFold, Vst3InParamChanges};
@@ -410,11 +411,12 @@ impl AudioProcessorHalf for Vst3AudioHalf {
 /// (which calls back into the DSO) must run before the `Library` Drop
 /// unloads the DSO.
 pub struct Vst3Plugin {
-    /// `_host_app` から取った run loop への登録。どの ComPtr より先に落とす。
-    _run_loop: crate::run_loop::Registrations,
     id: String,
     name: String,
     path: PathBuf,
+
+    /// `terminate` と、つないだ口の後始末を持つ。下の ComPtr より先に落とす。
+    parts: Vst3Parts,
 
     // ComPtrs into the plugin. Drop runs `Release()` which calls into
     // the DSO — must precede `_library` drop below.
@@ -425,12 +427,7 @@ pub struct Vst3Plugin {
     controller: ComPtr<IEditController>,
 
     // Host-side classes given to the plugin. Held to keep them alive.
-    _host_app: ComWrapper<Vst3HostApp>,
     component_handler: ComWrapper<Vst3ComponentHandler>,
-
-    /// Whether controller is a separate instance that needs `terminate` on
-    /// drop. `false` for single-component plugins.
-    controller_separate: bool,
 
     /// ARA session bound to this instance, if any.
     ara: Option<crate::ara::session::AraSession>,
@@ -457,8 +454,9 @@ pub struct Vst3Plugin {
 
     // --- GUI state -----------------------------------------------------
     view: Option<ComPtr<IPlugView>>,
-    /// Plug-frame used to relay resize requests back to the host.
-    plug_frame: ComWrapper<Vst3PlugFrame>,
+    /// エディタを初めて開くときに作る ([`Vst3Module::plug_frame`])。
+    plug_frame: Option<ComWrapper<Vst3PlugFrame>>,
+    callbacks: Arc<HostCallbacks>,
     gui_attached: std::cell::Cell<bool>,
     /// r.md #65: `view` の生ポインタをエディタ窓の event の処理へ貸してよいか。
     /// `gui_create_embedded` で立て、**`gui_destroy` の先頭**で落とす。
@@ -502,40 +500,8 @@ impl Vst3Plugin {
         let dso_path = module.path().to_path_buf();
         let factory = module.factory();
 
-        // Scan class infos for Audio Module Class entries. `target_id` is
-        // matched as a 32-hex-digit UUID against the class CID; anything
-        // else means "first Audio Module Class wins".
-        let count = unsafe { factory.countClasses() };
-        tracing::info!(path = %dso_path.display(), count, "VST3 classes in factory");
-        let is_uuid =
-            target_id.len() == 32 && target_id.chars().all(|c| c.is_ascii_hexdigit());
-        let mut selected: Option<(i32, PClassInfo)> = None;
-        for i in 0..count {
-            let mut info = std::mem::MaybeUninit::<PClassInfo>::zeroed();
-            let res = unsafe { factory.getClassInfo(i, info.as_mut_ptr()) };
-            if res != kResultOk {
-                continue;
-            }
-            let info = unsafe { info.assume_init() };
-            let category = c_array_to_string(&info.category);
-            let name = c_array_to_string(&info.name);
-            let cid_hex = tuid_to_hex(&info.cid);
-            tracing::info!(index = i, %name, %category, %cid_hex, "VST3 class");
-            if category != "Audio Module Class" {
-                continue;
-            }
-            let matches_target = !is_uuid || cid_hex.eq_ignore_ascii_case(target_id);
-            if matches_target && selected.is_none() {
-                selected = Some((i, info));
-            }
-        }
-        let Some((_index, class_info)) = selected else {
-            anyhow::bail!(
-                "no matching Audio Module Class in {} (target_id = '{}')",
-                dso_path.display(),
-                target_id
-            );
-        };
+        let class_info =
+            select_audio_class(factory, target_id).with_context(|| format!("VST3 module {}", dso_path.display()))?;
         let class_name = c_array_to_string(&class_info.name);
         let class_cid = class_info.cid;
         let class_cid_hex = tuid_to_hex(&class_cid);
@@ -547,58 +513,22 @@ impl Vst3Plugin {
             target_id.to_string()
         };
 
-        // Create the component.
-        let component = create_instance::<IComponent>(factory, &class_cid)
-            .context("factory.createInstance for IComponent failed")?;
-
-        // Build the host objects.
-        let host_app = ComWrapper::new(Vst3HostApp::new());
         // 途中で失敗しても、DSO (`module`) が消える前に落ちる。
-        let run_loop = crate::run_loop::Registrations::of(host_app.run_loop_owner());
+        let mut parts = Vst3Parts::open(factory, &class_cid)?;
+        let component = parts.component().clone();
         // r.md #4: the GUI→DSP parameter-edit bridge.
         let gui_param_edits = Arc::new(GuiParamEditQueue::new());
         let component_handler = ComWrapper::new(Vst3ComponentHandler::new(
             callbacks.clone(),
             gui_param_edits.clone(),
         ));
-        let plug_frame = module.plug_frame(callbacks.clone());
-
-        // initialize(component, IHostApplication*)
-        let context = host_app.to_com_ptr::<FUnknown>().context("host_app has no FUnknown")?;
-        let init_res = unsafe { component.initialize(context.as_ptr()) };
-        anyhow::ensure!(
-            init_res == kResultOk,
-            "IComponent::initialize returned {:#x}",
-            init_res
-        );
-
         // Cast to IAudioProcessor.
         let audio = component
             .cast::<IAudioProcessor>()
             .context("component does not implement IAudioProcessor")?;
 
-        let (controller, controller_separate) =
-            open_controller(factory, &component, &class_cid, &context, Some(host_app.run_loop_owner()))?;
-
-        // Wire up the component handler.
-        let handler_ptr = component_handler
-            .to_com_ptr::<vst3::Steinberg::Vst::IComponentHandler>()
-            .context("component_handler has no IComponentHandler")?
-            .into_raw();
-        let set_res = unsafe { controller.setComponentHandler(handler_ptr) };
-        let _ = unsafe {
-            ComPtr::<vst3::Steinberg::Vst::IComponentHandler>::from_raw(handler_ptr)
-        };
-        if set_res != kResultOk {
-            tracing::warn!(res = format!("{set_res:#x}"), "setComponentHandler non-OK (continuing)");
-        }
-
-        // For plugins with a separate IEditController, tie component and
-        // controller together (connection points + state priming).
-        if controller_separate {
-            connect_component_and_controller(&component, &controller);
-            transfer_component_state(&component, &controller);
-        }
+        let handler = component_handler.to_com_ptr::<IComponentHandler>().context("component_handler has no IComponentHandler")?;
+        let controller = parts.open_controller(factory, &handler)?;
 
         log_all_buses(&component);
 
@@ -666,20 +596,18 @@ impl Vst3Plugin {
             offline: Arc::clone(&offline),
             process_context: unsafe { std::mem::zeroed() },
             ara_idle: false,
-            controller_is_processor: !controller_separate,
+            controller_is_processor: !parts.is_separate(),
         }));
 
         Ok(Self {
-            _run_loop: run_loop,
             id: display_id,
             name: class_name,
             path: path.to_path_buf(),
+            parts,
             component,
             audio,
             controller,
-            _host_app: host_app,
             component_handler,
-            controller_separate,
             ara: None,
             ara_bound: false,
             last_activate: None,
@@ -693,11 +621,12 @@ impl Vst3Plugin {
             process_status_err,
             offline,
             view: None,
-            plug_frame,
+            plug_frame: None,
             gui_attached: std::cell::Cell::new(false),
             view_alive: Arc::new(AtomicBool::new(false)),
             editor_window_id: Arc::clone(&callbacks.editor_window_id),
             editor_session: callbacks.editor_session.clone(),
+            callbacks: Arc::new(callbacks),
             audio_half,
             _module: module,
         })
@@ -829,115 +758,6 @@ fn extra_bus_channels(component: &ComPtr<IComponent>, dir: BusDirection) -> Vec<
     extra
 }
 
-/// controller を取る: 別のクラスなら作って `initialize` し (`true`)、そうでなければ component 自身 (`false`)。
-///
-/// `run_loop_owner` = `context` の run loop の登録の持ち主。`initialize` が失敗したら、controller が消える前に外す。
-fn open_controller(
-    factory: &ComPtr<IPluginFactory>,
-    component: &ComPtr<IComponent>,
-    class_cid: &TUID,
-    context: &ComPtr<FUnknown>,
-    run_loop_owner: Option<crate::run_loop::Owner>,
-) -> Result<(ComPtr<IEditController>, bool)> {
-    let mut cid: TUID = [0; 16];
-    if unsafe { component.getControllerClassId(&mut cid) } == kResultOk && cid != *class_cid {
-        let controller =
-            create_instance::<IEditController>(factory, &cid).context("failed to create IEditController")?;
-        let init = unsafe { controller.initialize(context.as_ptr()) };
-        if init != kResultOk {
-            if let Some(owner) = run_loop_owner {
-                crate::run_loop::purge(owner);
-            }
-            anyhow::bail!("IEditController::initialize -> {init:#x}");
-        }
-        return Ok((controller, true));
-    }
-    let controller = component.cast::<IEditController>().context("could not obtain IEditController from component")?;
-    Ok((controller, false))
-}
-
-/// Connect the component's and controller's `IConnectionPoint` interfaces
-/// in both directions (best-effort).
-fn connect_component_and_controller(
-    component: &ComPtr<IComponent>,
-    controller: &ComPtr<IEditController>,
-) {
-    let Some(comp_cp) = component.cast::<IConnectionPoint>() else {
-        tracing::debug!("component does not implement IConnectionPoint; skipping connect");
-        return;
-    };
-    let Some(ctrl_cp) = controller.cast::<IConnectionPoint>() else {
-        tracing::debug!("controller does not implement IConnectionPoint; skipping connect");
-        return;
-    };
-    let r1 = unsafe { comp_cp.connect(ctrl_cp.as_ptr()) };
-    let r2 = unsafe { ctrl_cp.connect(comp_cp.as_ptr()) };
-    if r1 != kResultOk || r2 != kResultOk {
-        tracing::warn!(
-            comp_to_ctrl = format!("{r1:#x}"),
-            ctrl_to_comp = format!("{r2:#x}"),
-            "IConnectionPoint::connect non-OK (continuing)"
-        );
-    } else {
-        tracing::debug!("VST3 component <-> controller connection points wired");
-    }
-}
-
-/// Stream the component's serialized state into the controller via
-/// `IEditController::setComponentState` (best-effort).
-fn transfer_component_state(
-    component: &ComPtr<IComponent>,
-    controller: &ComPtr<IEditController>,
-) {
-    match component_state(component) {
-        Ok(Some(state)) => set_controller_state(controller, &state),
-        Ok(None) => {}
-        Err(e) => tracing::debug!(error = %e, "no component state yet; skipping setComponentState"),
-    }
-}
-
-/// component の state (`IComponent::getState` の byte 列) を controller へ渡す (best-effort)。
-fn set_controller_state(controller: &ComPtr<IEditController>, bytes: &[u8]) {
-    let read = ComWrapper::new(Vst3ReadStream::new(bytes));
-    let Some(read_ibstream) = read.to_com_ptr::<IBStream>() else {
-        tracing::warn!("Vst3ReadStream has no IBStream; cannot transfer component state");
-        return;
-    };
-    let read_raw = read_ibstream.into_raw();
-    let set_res = unsafe { controller.setComponentState(read_raw) };
-    let _ = unsafe { ComPtr::<IBStream>::from_raw(read_raw) };
-    if set_res != kResultOk && set_res != kNotImplemented {
-        tracing::warn!(
-            res = format!("{set_res:#x}"),
-            "IEditController::setComponentState non-OK (continuing)"
-        );
-    } else {
-        tracing::debug!(
-            bytes = bytes.len(),
-            "VST3 controller primed with component state"
-        );
-    }
-}
-
-fn create_instance<I: Interface>(
-    factory: &ComPtr<IPluginFactory>,
-    cid: &TUID,
-) -> Option<ComPtr<I>> {
-    let mut obj: *mut c_void = std::ptr::null_mut();
-    let iid_guid = I::IID;
-    let res = unsafe {
-        factory.createInstance(
-            cid.as_ptr() as *const _,
-            iid_guid.as_ptr() as *const _,
-            &mut obj,
-        )
-    };
-    if res != kResultOk || obj.is_null() {
-        return None;
-    }
-    unsafe { ComPtr::<I>::from_raw(obj as *mut I) }
-}
-
 /// 全 param の今の値 (normalized、plugin-main thread)。
 fn vst3_param_values(controller: &ComPtr<IEditController>) -> Vec<(u32, f64)> {
     enumerate_vst3_params(controller)
@@ -1032,60 +852,21 @@ pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::
 
 /// [`probe_ports`] の、DSO を読んだ後。
 pub(crate) fn probe_factory(factory: &ComPtr<IPluginFactory>, target_id: &str) -> Result<common::port_config::PluginProbe> {
-    let count = unsafe { factory.countClasses() };
-    let is_uuid =
-        target_id.len() == 32 && target_id.chars().all(|c| c.is_ascii_hexdigit());
-    let mut class_cid: Option<TUID> = None;
-    for i in 0..count {
-        let mut info = std::mem::MaybeUninit::<PClassInfo>::zeroed();
-        if unsafe { factory.getClassInfo(i, info.as_mut_ptr()) } != kResultOk {
-            continue;
-        }
-        let info = unsafe { info.assume_init() };
-        if c_array_to_string(&info.category) != "Audio Module Class" {
-            continue;
-        }
-        let cid_hex = tuid_to_hex(&info.cid);
-        if (!is_uuid || cid_hex.eq_ignore_ascii_case(target_id)) && class_cid.is_none() {
-            class_cid = Some(info.cid);
-        }
-    }
-    let class_cid = class_cid.context("no matching Audio Module Class")?;
+    let class_info = select_audio_class(factory, target_id)?;
+    let mut parts = Vst3Parts::open(factory, &class_info.cid)?;
+    let ports = vst3_port_config(parts.component());
 
-    let component = create_instance::<IComponent>(factory, &class_cid)
-        .context("createInstance(IComponent) failed")?;
-    // 登録を回す人がいないので、run loop を持たない context を渡す。
-    let host_app = ComWrapper::new(Vst3ProbeHostApp);
-    let context = host_app.to_com_ptr::<FUnknown>().context("host_app has no FUnknown")?;
-    let init_res = unsafe { component.initialize(context.as_ptr()) };
-    anyhow::ensure!(init_res == kResultOk, "initialize returned {:#x}", init_res);
-
-    let ports = vst3_port_config(&component);
-
-    // 埋め込みエディタの有無。controller が取れなければ「無し」。JUCE の `createView` は、component とつなぐまで null を返す。
-    let has_embedded_gui = match open_controller(factory, &component, &class_cid, &context, None) {
-        Ok((controller, separate)) => {
-            if separate {
-                connect_component_and_controller(&component, &controller);
-                transfer_component_state(&component, &controller);
-            }
-            let supported = view_supports_embedding(&controller);
-            if separate {
-                let _ = unsafe { controller.terminate() };
-            }
-            supported
-        }
+    // controller が取れなければ、エディタは無し。
+    let handler = ComWrapper::new(Vst3ComponentHandler::new(HostCallbacks::noop(), Arc::new(GuiParamEditQueue::new())));
+    let handler = handler.to_com_ptr::<IComponentHandler>().context("component_handler has no IComponentHandler")?;
+    let has_embedded_gui = match parts.open_controller(factory, &handler) {
+        Ok(controller) => view_supports_embedding(&controller),
         Err(e) => {
             tracing::warn!(error = %e, "VST3 probe: no controller");
             false
         }
     };
-    let _ = unsafe { component.terminate() };
-
-    Ok(common::port_config::PluginProbe {
-        ports,
-        has_embedded_gui,
-    })
+    Ok(common::port_config::PluginProbe { ports, has_embedded_gui })
 }
 
 /// `IEditController::createView("editor")` して X11 の窓に埋め込めるか聞き、view を捨てる。
@@ -1131,13 +912,8 @@ impl Drop for Vst3Plugin {
                 self.component.setActive(0);
             }
         }
-        if self.controller_separate {
-            unsafe {
-                let _ = self.controller.terminate();
-            }
-        }
-        unsafe {
-            let _ = self.component.terminate();
+        if let Some(frame) = &self.plug_frame {
+            frame.detach();
         }
         tracing::info!(name = %self.name, path = %self.path.display(), "VST3 plugin destroyed");
     }
@@ -1434,7 +1210,7 @@ impl LoadedPlugin for Vst3Plugin {
         );
         // controller は component の state を自分では知らない (`ivsteditcontroller.h`: host が渡す)。渡さないと窓のつまみも
         // `getParamNormalized` も既定値のまま。
-        if self.controller_separate {
+        if self.parts.is_separate() {
             set_controller_state(&self.controller, data);
         }
         // SAFETY: state の読み込みは publish 前 (`LoadedPlugin::state_load`)。
@@ -1466,7 +1242,7 @@ impl LoadedPlugin for Vst3Plugin {
 
     /// DSO の分の登録 (`Vst3Module`) は捨てない: 生き残った instance まで止まる。
     fn abandon(&mut self) {
-        crate::run_loop::abandon(self._host_app.run_loop_owner());
+        crate::run_loop::abandon(self.parts.run_loop_owner());
     }
 
     /// エディタが開いている間、発音側の値を画面へ返す。
@@ -1509,18 +1285,14 @@ impl LoadedPlugin for Vst3Plugin {
             "VST3 isPlatformTypeSupported(X11EmbedWindowID)"
         );
         // Attach the plug-frame so resize requests get routed back.
-        let frame_ptr = self
-            .plug_frame
-            .to_com_ptr::<vst3::Steinberg::IPlugFrame>()
-            .context("plug_frame has no IPlugFrame")?
-            .into_raw();
-        let set_frame_res = unsafe { view.setFrame(frame_ptr) };
+        let frame = self.plug_frame.get_or_insert_with(|| self._module.plug_frame(&self.callbacks));
+        let frame = frame.to_com_ptr::<vst3::Steinberg::IPlugFrame>().context("plug_frame has no IPlugFrame")?;
+        let set_frame_res = unsafe { view.setFrame(frame.as_ptr()) };
         tracing::info!(
             plugin = %self.name,
             res = format!("{set_frame_res:#x}"),
             "VST3 setFrame"
         );
-        let _ = unsafe { ComPtr::<vst3::Steinberg::IPlugFrame>::from_raw(frame_ptr) };
         self.view = Some(view);
         // r.md #65: ここから `gui_destroy` までの間だけ、エディタ窓は view の
         // 生ポインタを借りてよい。
@@ -1637,6 +1409,7 @@ impl LoadedPlugin for Vst3Plugin {
             }
             // view が `IRunLoop` で登録した fd / タイマーはここで外さない: ほかの instance の分も混ざっている
             // (`Vst3Module` の doc)。外すのはプラグイン自身で、残りは DSO を畳むときに外す。
+            tracing::info!(plugin = %self.name, registrations = self._module.registrations(), "VST3 editor closed");
             // view ComPtr drops -> release.
             drop(view);
         }

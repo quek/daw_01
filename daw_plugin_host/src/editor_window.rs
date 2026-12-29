@@ -37,14 +37,14 @@ use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, Gravity, PropMode,
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, FocusInEvent, Gravity, PropMode,
     Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use crate::editor_dnd::DndRelay;
-use crate::editor_focus::{self, EditorFocus, FocusEvent};
+use crate::editor_focus::{self, EditorFocus};
 use crate::plugin_instance::EditorSizer;
 
 const RESIZE_TARGET: &str = "editor_resize";
@@ -554,7 +554,7 @@ impl EditorWindow {
             mapped: Cell::new(false),
             destroyed: Cell::new(false),
             position,
-            focus: EditorFocus::default(),
+            focus: EditorFocus::new(window, x.focus_atoms),
         });
         x.editors.borrow_mut().push(Rc::clone(&shared));
         x.watch(true);
@@ -636,7 +636,7 @@ impl EditorWindow {
     }
 
     pub fn show_and_focus(&self) {
-        self.shared.focus.announce(&self.x11.conn, self.x11.focus_atoms, self.shared.window);
+        self.shared.focus.announce(&self.x11.conn);
         let _ = self.x11.conn.map_window(self.shared.window);
         self.shared.mapped.set(true);
         self.x11.request_activate(self.shared.window);
@@ -919,8 +919,8 @@ fn handle_event(x: &X11, event: Event) {
                 crate::user_edit::note_mouse_input();
             }
         }
-        Event::FocusIn(e) => on_focus(x, &FocusEvent { window: e.event, gained: true, detail: e.detail, mode: e.mode }),
-        Event::FocusOut(e) => on_focus(x, &FocusEvent { window: e.event, gained: false, detail: e.detail, mode: e.mode }),
+        Event::FocusIn(e) => on_focus(x, &e, true),
+        Event::FocusOut(e) => on_focus(x, &e, false),
         // 掴んだキー (`set_key_grabs`) は、focus がプラグインの view にあってもこの接続へ来る。
         Event::KeyPress(e) if x.find(e.event).is_some() => on_grabbed_key_press(x, e.event, e.detail, u16::from(e.state)),
         Event::KeyRelease(e) => x.held_keys.borrow_mut().retain(|&k| k != e.detail),
@@ -936,10 +936,10 @@ fn handle_event(x: &X11, event: Event) {
     }
 }
 
-fn on_focus(x: &X11, e: &FocusEvent) {
-    let editor = x.editors.borrow().iter().find(|s| s.focus.watches(s.window, e.window)).cloned();
+fn on_focus(x: &X11, e: &FocusInEvent, gained: bool) {
+    let editor = x.editors.borrow().iter().find(|s| s.focus.watches(e.event)).cloned();
     if let Some(shared) = editor.filter(|s| !s.destroyed.get()) {
-        shared.focus.handle(&x.conn, x.focus_atoms, shared.window, e);
+        shared.focus.handle(&x.conn, e, gained);
     }
 }
 

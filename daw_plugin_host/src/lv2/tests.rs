@@ -196,22 +196,22 @@ fn bundle(files: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
-/// UI の必須の feature と大きさの固定は、manifest ではなく UI の `rdfs:seeAlso` の先に書いてあっても読む (JUCE の LV2)。
+/// UI の種別・必須の feature・大きさの固定は、manifest ではなく UI の `rdfs:seeAlso` の先に書いてあっても読む (JUCE の LV2)。
 #[test]
 fn ui_features_are_read_from_the_files_the_ui_points_to() {
     let dir = bundle(&[
         (
             "manifest.ttl",
             "<urn:t:p> a lv2:Plugin ; lv2:binary <p.so> ; rdfs:seeAlso <p.ttl> . \
-             <urn:t:ui> a ui:X11UI ; lv2:binary <ui.so> ; rdfs:seeAlso <ui.ttl> .",
+             <urn:t:ui> rdfs:seeAlso <ui.ttl> .",
         ),
         ("p.ttl", "<urn:t:p> doap:name \"T\" ; ui:ui <urn:t:ui> ."),
-        ("ui.ttl", "<urn:t:ui> lv2:requiredFeature <urn:t:unknown> ; lv2:optionalFeature ui:noUserResize ."),
+        ("ui.ttl", "<urn:t:ui> a ui:X11UI ; lv2:binary <ui.so> ; lv2:requiredFeature <urn:t:unknown> ; lv2:optionalFeature ui:noUserResize ."),
     ]);
     let world = Lv2World::of_bundle(dir.path());
     let ui = UiInfo::find(&world, world.find_plugin("urn:t:p", dir.path()).unwrap()).unwrap();
     assert!(!ui.usable(), "持っていない feature を必須にする UI は開けない");
-    assert!(!ui.resizable());
+    assert!(!ui.resizable);
 }
 
 /// 仕様の bundle (`lv2core.lv2`) が探索パスに無くても、音声入力も持つ楽器を楽器と読む (LV2 版の Surge XT)。

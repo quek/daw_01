@@ -15,10 +15,11 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use com_scrape_types::Class;
 use vst3::Steinberg::{
+    FUnknown,
     FIDString, IPlugFrame, IPlugFrameTrait, IPlugView, TUID, ViewRect, kInvalidArgument,
     kNotImplemented, kResultFalse, kResultOk, kResultTrue, tresult, TBool,
     Vst::{
@@ -28,7 +29,7 @@ use vst3::Steinberg::{
     },
 };
 use vst3::Steinberg::Vst::IAttributeList_::AttrID;
-use vst3::{ComWrapper, Interface};
+use vst3::{ComPtr, ComWrapper, Interface};
 
 use crate::plugin_instance::HostCallbacks;
 use crate::gui_param_edits::GuiParamEditQueue;
@@ -119,9 +120,16 @@ impl IHostApplicationTrait for Vst3HostApp {
     }
 }
 
-/// `Vst3HostApp` から `Linux::IRunLoop` を除いたもの。登録を回す人がいない走査 (`--probe-vst3`) で渡す: 取れるのに必ず
-/// 断る run loop は、無いのと違う道にプラグインを入れうる。
-pub struct Vst3ProbeHostApp;
+impl Vst3HostApp {
+    /// プラグインに渡す context。登録を回す人がいない所 (走査・ベンチ) では、run loop を持たない方を渡す。
+    pub fn context(this: &ComWrapper<Self>) -> Option<ComPtr<FUnknown>> {
+        if crate::run_loop::is_running() { this.to_com_ptr() } else { ComWrapper::new(Vst3ProbeHostApp).to_com_ptr() }
+    }
+}
+
+/// `Vst3HostApp` から `Linux::IRunLoop` を除いたもの ([`Vst3HostApp::context`])。取れるのに必ず断る run loop は、無いのと
+/// 違う道にプラグインを入れうる。
+struct Vst3ProbeHostApp;
 
 impl Class for Vst3ProbeHostApp {
     type Interfaces = (IHostApplication,);
@@ -486,15 +494,22 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
 // --- IPlugFrame ------------------------------------------------------------
 
 pub struct Vst3PlugFrame {
-    callbacks: HostCallbacks,
+    /// instance が消えたら `None` ([`Self::detach`])。
+    callbacks: Mutex<Option<Arc<HostCallbacks>>>,
     run_loop_owner: crate::run_loop::Owner,
 }
 
 impl Vst3PlugFrame {
     /// `run_loop_owner` = ここから取った run loop に登録された fd / タイマーの持ち主 (DSO に 1 つ、
     /// [`crate::module_cache::Vst3Module`])。
-    pub fn new(callbacks: HostCallbacks, run_loop_owner: crate::run_loop::Owner) -> Self {
-        Self { callbacks, run_loop_owner }
+    pub fn new(callbacks: Arc<HostCallbacks>, run_loop_owner: crate::run_loop::Owner) -> Self {
+        Self { callbacks: Mutex::new(Some(callbacks)), run_loop_owner }
+    }
+
+    /// instance から切り離す。この物はプラグインが覚えていて残るが、以後の `resizeView` は、同じ場所に載り直した別の
+    /// プラグインへ届かない。
+    pub fn detach(&self) {
+        self.callbacks.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 
     fn run_loop_owner(&self) -> crate::run_loop::Owner {
@@ -597,7 +612,10 @@ impl IPlugFrameTrait for Vst3PlugFrame {
             return kInvalidArgument;
         }
         use crate::editor_window::PluginResizeOutcome;
-        let window = self.callbacks.editor_window_id.load(Ordering::Acquire);
+        // 借用を手放してから使う (`plugin_resize` の中から、もう一度ここへ来うる)。
+        let callbacks = self.callbacks.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let Some(callbacks) = callbacks else { return kResultFalse };
+        let window = callbacks.editor_window_id.load(Ordering::Acquire);
         // r.md #65: **この経路が無記録だったせいで**、実ログから「Redux が
         // `resizeView` を呼んでいない」のか「呼んだがホストが握りつぶした」のかを
         // 区別できなかった。常設の info ログにする (発火はユーザーの resize 操作時だけ)。
@@ -608,7 +626,7 @@ impl IPlugFrameTrait for Vst3PlugFrame {
             editor_window_id = format!("{window:#x}"),
             "VST3 IPlugFrame::resizeView"
         );
-        let outcome = self.callbacks.plugin_resize(w, h);
+        let outcome = callbacks.plugin_resize(w, h);
         let res = match outcome {
             PluginResizeOutcome::Applied => kResultTrue,
             // 再入拒否 (非同期経路へは積まれていない — `HostCallbacks::plugin_resize`)。
@@ -647,45 +665,5 @@ mod tests {
         let mut got = Vec::with_capacity(4);
         edits.drain_latest(&mut got);
         assert_eq!(got, [(2, 0.5), (1, 0.75)]);
-    }
-}
-
-#[cfg(test)]
-mod host_app_tests {
-    use super::*;
-    use std::sync::atomic::AtomicU32;
-    use std::time::{Duration, Instant};
-    use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
-
-    struct Timer(Arc<AtomicU32>);
-
-    impl Class for Timer {
-        type Interfaces = (ITimerHandler,);
-    }
-
-    impl ITimerHandlerTrait for Timer {
-        unsafe fn onTimer(&self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    /// `IPlugFrame` が無くても (エディタを開かなくても)、ホストの context から取った run loop でタイマーが回る。
-    #[test]
-    fn ホストの_context_から取った_run_loop_でタイマーが回る() {
-        let _entered = crate::run_loop::enter();
-        let context = ComWrapper::new(Vst3HostApp::new());
-        let host = context.to_com_ptr::<IHostApplication>().unwrap();
-        let run_loop = host.cast::<IRunLoop>().expect("IRunLoop を取れる");
-        let fired = Arc::new(AtomicU32::new(0));
-        let timer = ComWrapper::new(Timer(Arc::clone(&fired))).to_com_ptr::<ITimerHandler>().unwrap();
-        assert_eq!(unsafe { run_loop.registerTimer(timer.as_ptr(), 10) }, kResultTrue);
-        let later = Instant::now() + Duration::from_millis(20);
-        crate::run_loop::dispatch(&[], later);
-        assert_eq!(fired.load(Ordering::Relaxed), 1);
-
-        // 持ち主の印を落とすと、もう回らない。
-        drop(crate::run_loop::Registrations::of(context.run_loop_owner()));
-        crate::run_loop::dispatch(&[], later + Duration::from_secs(1));
-        assert_eq!(fired.load(Ordering::Relaxed), 1);
     }
 }

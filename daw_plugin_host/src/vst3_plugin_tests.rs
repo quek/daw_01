@@ -4,20 +4,17 @@
 #[allow(dead_code)]
 mod fake_vst3;
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use fake_vst3::{FakeClass, FakeComponent, FakeController, FakeFactory, FakePlugin, as_factory, cid};
+use fake_vst3::{Editor, FakeClass, FakeComponent, FakeController, FakeFactory, FakePlugin, FakeView, as_factory, cid};
 use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
 use vst3::Steinberg::Vst::IHostApplication;
-use vst3::Steinberg::{
-    FIDString, FUnknown, IPlugFrame, IPlugView, IPlugViewTrait, TBool, ViewRect, char16, int16, kNotImplemented, kResultFalse, kResultTrue,
-    tresult,
-};
-use vst3::{Class, ComPtr, ComRef, ComWrapper};
+use vst3::Steinberg::{FUnknown, kResultTrue};
+use vst3::{Class, ComPtr, ComWrapper};
 
 use crate::module_cache::Vst3Module;
 use crate::plugin_instance::{HostCallbacks, LoadedPlugin};
@@ -56,74 +53,12 @@ struct SharedLoop {
     registered: Cell<bool>,
 }
 
-struct View {
-    shared: Rc<SharedLoop>,
-    frame: RefCell<Option<ComPtr<IPlugFrame>>>,
-}
-
-impl Class for View {
-    type Interfaces = (IPlugView,);
-}
-
-impl View {
-    fn run_loop(&self) -> Option<ComPtr<IRunLoop>> {
-        self.frame.borrow().as_ref()?.cast::<IRunLoop>()
-    }
-}
-
-impl IPlugViewTrait for View {
-    unsafe fn isPlatformTypeSupported(&self, _type: FIDString) -> tresult {
-        kResultTrue
-    }
-
-    unsafe fn attached(&self, _parent: *mut c_void, _type: FIDString) -> tresult {
-        if !self.shared.registered.replace(true) {
-            let handler = ComWrapper::new(self.shared.timer.clone()).to_com_ptr::<ITimerHandler>().unwrap();
-            return unsafe { self.run_loop().unwrap().registerTimer(handler.as_ptr(), 10) };
+impl Editor for Rc<SharedLoop> {
+    fn attached(&self, _parent: *mut c_void, run_loop: &ComPtr<IRunLoop>) {
+        if !self.registered.replace(true) {
+            let handler = ComWrapper::new(self.timer.clone()).to_com_ptr::<ITimerHandler>().unwrap();
+            assert_eq!(unsafe { run_loop.registerTimer(handler.as_ptr(), 10) }, kResultTrue);
         }
-        kResultTrue
-    }
-
-    unsafe fn removed(&self) -> tresult {
-        kResultTrue
-    }
-
-    unsafe fn onWheel(&self, _distance: f32) -> tresult {
-        kResultFalse
-    }
-
-    unsafe fn onKeyDown(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
-        kResultFalse
-    }
-
-    unsafe fn onKeyUp(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
-        kResultFalse
-    }
-
-    unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
-        unsafe { *size = ViewRect { left: 0, top: 0, right: 320, bottom: 240 } };
-        kResultTrue
-    }
-
-    unsafe fn onSize(&self, _new_size: *mut ViewRect) -> tresult {
-        kResultTrue
-    }
-
-    unsafe fn onFocus(&self, _state: TBool) -> tresult {
-        kNotImplemented
-    }
-
-    unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
-        *self.frame.borrow_mut() = unsafe { ComRef::from_raw(frame) }.map(|f| f.to_com_ptr());
-        kResultTrue
-    }
-
-    unsafe fn canResize(&self) -> tresult {
-        kResultTrue
-    }
-
-    unsafe fn checkSizeConstraint(&self, _rect: *mut ViewRect) -> tresult {
-        kResultTrue
     }
 }
 
@@ -135,9 +70,7 @@ fn plugin_class(shared: &Rc<SharedLoop>) -> FakeClass {
     let shared = Rc::clone(shared);
     let create = move || {
         let shared = Rc::clone(&shared);
-        FakePlugin::unknown(None, move |_| {
-            ComWrapper::new(View { shared: Rc::clone(&shared), frame: RefCell::default() }).to_com_ptr::<IPlugView>()
-        })
+        FakePlugin::unknown(None, move |_| Some(FakeView::create(Rc::clone(&shared))))
     };
     class(b'P', "Audio Module Class", create)
 }
@@ -177,7 +110,7 @@ fn the_factory_gets_a_host_context_whose_run_loop_works_without_an_editor() {
     let _entered = crate::run_loop::enter();
     let factory = FakeFactory::new(Vec::new());
     let module = Vst3Module::from_factory(as_factory(&factory));
-    let contexts = factory.contexts.lock().unwrap().clone();
+    let contexts = factory.contexts.borrow().clone();
     let [Some(context)] = &contexts[..] else { panic!("setHostContext は 1 回: {}", contexts.len()) };
     assert!(context.cast::<IHostApplication>().is_some());
     let run_loop = context.cast::<IRunLoop>().expect("IRunLoop を取れる");
@@ -194,7 +127,7 @@ fn the_factory_gets_a_host_context_whose_run_loop_works_without_an_editor() {
 fn a_scan_gets_a_host_context_without_a_run_loop() {
     let factory = FakeFactory::new(Vec::new());
     let _module = Vst3Module::from_factory(as_factory(&factory));
-    let contexts = factory.contexts.lock().unwrap().clone();
+    let contexts = factory.contexts.borrow().clone();
     let [Some(context)] = &contexts[..] else { panic!("setHostContext は 1 回: {}", contexts.len()) };
     assert!(context.cast::<IHostApplication>().is_some());
     assert!(context.cast::<IRunLoop>().is_none());
@@ -204,10 +137,7 @@ fn a_scan_gets_a_host_context_without_a_run_loop() {
 /// エディタも見つける。
 #[test]
 fn a_scan_finds_the_editor_of_a_separate_controller() {
-    let view = |connected: bool| {
-        let view = View { shared: Rc::default(), frame: RefCell::default() };
-        connected.then(|| ComWrapper::new(view).to_com_ptr::<IPlugView>()).flatten()
-    };
+    let view = |connected: bool| connected.then(|| FakeView::create(Rc::<SharedLoop>::default()));
     let factory = FakeFactory::new(vec![
         class(b'P', "Audio Module Class", || FakeComponent::unknown(Some(cid(b'C')), |_| None)),
         class(b'C', "Component Controller Class", move || FakeController::unknown(None, view)),

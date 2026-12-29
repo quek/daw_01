@@ -124,11 +124,25 @@ impl Lv2World {
         take_node_strings(unsafe { ffi::lilv_world_find_nodes(self.raw(), subject, predicate, std::ptr::null()) })
     }
 
-    /// `resource` の `rdfs:seeAlso` の先を読み足す。lilv が自分で読むのはプラグインの分だけ (UI の分は頼まれるまで読まない)。
+    /// `<plugin> <predicate> ?o` の ?o ごとに、その `rdfs:seeAlso` の先を読み足す。lilv が自分で読むのはプラグインの分だけ
+    /// (UI の分は頼まれるまで読まない)。
     ///
     /// 読んだものは戻さない (`lilv_world_unload_resource`): 同じファイルをプラグインも指していると、そちらの記述まで消える。
-    pub fn load_resource(&self, resource: *const LilvNode) {
-        unsafe { ffi::lilv_world_load_resource(self.raw(), resource) };
+    pub fn load_resources(&self, plugin: *const LilvPlugin, predicate: *const LilvNode) {
+        // プラグイン自身の記述がまだなら、これが読む (`lilv_world_find_nodes` は読まない)。
+        let nodes = unsafe { ffi::lilv_plugin_get_value(plugin, predicate) };
+        if nodes.is_null() {
+            return;
+        }
+        let all = unsafe {
+            ffi::collect(nodes.cast_const(), ffi::lilv_nodes_begin, ffi::lilv_nodes_is_end, ffi::lilv_nodes_get, ffi::lilv_nodes_next)
+        };
+        for n in all {
+            if unsafe { ffi::lilv_world_load_resource(self.raw(), n) } < 0 {
+                tracing::warn!(resource = %node_string(n), "LV2: rdfs:seeAlso の先を読めない");
+            }
+        }
+        unsafe { ffi::lilv_nodes_free(nodes) };
     }
 
     /// プラグインの名前 (`doap:name`)。無ければ `fallback` (URI)。
@@ -281,6 +295,7 @@ nodes! {
     time_position = lv2_sys::LV2_TIME__Position,
     minimum_size = lv2_sys::LV2_RESIZE_PORT__minimumSize,
     instrument_plugin = lv2_sys::LV2_CORE__InstrumentPlugin,
+    ui = lv2_sys::LV2_UI__ui,
     x11_ui = lv2_sys::LV2_UI__X11UI,
     worker_schedule = lv2_sys::LV2_WORKER__schedule,
     worker_interface = lv2_sys::LV2_WORKER__interface,
