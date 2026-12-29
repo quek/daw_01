@@ -67,7 +67,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
-use common::protocol::{AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState};
+use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::host_notify::{HostNotify, NotifySender, RestartKind};
@@ -148,9 +148,27 @@ struct InstanceRecord {
     restarts: RestartWindowTracker,
     /// r.md #138: 最後に daw_gui へ送った鍵盤ごとの名前 (取り直しの変化検出用)。
     key_names: Vec<common::protocol::KeyName>,
+    /// 作り直す前の実体の、最新の ARA アーカイブ。document を組むまでの間だけ持つ。daw_gui が渡すアーカイブは最後に
+    /// 保存した時点の物で、その後の Melodyne の編集を持たない。
+    unbuilt_ara: Option<AraArchive>,
+    /// 作り直す前の実体の [`Self::editor_touch`]。
+    carried_touch: u64,
 }
 
 impl InstanceRecord {
+    /// エディタ窓へ届いた最後の入力の印 (`SlotState::editor_touch`)。
+    fn editor_touch(&self) -> u64 {
+        match self.plugin.editor_touch() {
+            0 => self.carried_touch,
+            mark => mark,
+        }
+    }
+
+    /// 今の ARA の状態。
+    fn ara_archive(&self) -> Option<AraArchive> {
+        self.unbuilt_ara.clone().or_else(|| self.plugin.store_ara_archive())
+    }
+
     /// worker の registry に載せる項目。
     fn registry_entry(&self, device: DeviceAddr) -> PluginEntry {
         PluginEntry {
@@ -861,6 +879,8 @@ impl PluginHost {
         let query_ms = t_query.elapsed().as_millis();
         let t_publish = Instant::now();
 
+        // 作り直すときの、まだ残っている元の実体。
+        let replaced = self.instances.get(&device).filter(|_| rebuild);
         let rec = InstanceRecord {
             plugin,
             editor: None,
@@ -876,6 +896,9 @@ impl PluginHost {
             token,
             restarts: RestartWindowTracker::default(),
             key_names: Vec::new(),
+            // まだ何も載せていない document の空のアーカイブで、保存した物を隠さない。
+            unbuilt_ara: replaced.and_then(InstanceRecord::ara_archive).filter(|a| !a.ids.is_empty()),
+            carried_touch: replaced.map_or(0, InstanceRecord::editor_touch),
         };
         let entry = rec.registry_entry(device);
         if rebuild {
@@ -1135,7 +1158,7 @@ impl PluginHost {
                 continue;
             };
             // r.md #160: state を集める前に読む — 集めている最中の入力は次の応答に載せる。
-            let editor_touch = rec.plugin.editor_touch();
+            let editor_touch = rec.editor_touch();
             let (data, error) = match rec.plugin.state_save() {
                 Ok(s) => (s, None),
                 Err(e) => {
@@ -1152,7 +1175,7 @@ impl PluginHost {
             out.push(SlotState {
                 device_id: device.device_id,
                 data,
-                ara_archive: rec.plugin.store_ara_archive(),
+                ara_archive: rec.ara_archive(),
                 error,
                 editor_touch,
             });
@@ -1285,6 +1308,11 @@ mod tests {
         let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
         assert!(matches!(said[..], [PluginEvent::SlotPluginLoaded { .. }, PluginEvent::PluginLatencyChanged { .. }]), "{said:?}");
 
+        // 窓を触り、保存した後に Melodyne を編集した実体。
+        let ara = AraArchive { bytes: b"edited".to_vec(), ids: vec!["m1".into()] };
+        crate::builtin::SEED.set(crate::builtin::Seed { touch: 3, ara: Some(ara.clone()) });
+        host.teardown_device(a, false);
+        set_silence(&mut host, a);
         host.instances.get_mut(&a).unwrap().plugin.state_load(b"knob").unwrap();
         // 初期化し直しに失敗して外れてから、`refuse` 回の activate が失敗する。戻り値 = (実体が同じか, 載っているか, 失敗と知らせたか)。
         let mut reload_after = |refuse: u32| {
@@ -1303,6 +1331,8 @@ mod tests {
         assert_eq!(reload_after(0), (true, true, false), "同じ実体を初期化し直す");
         assert_eq!(reload_after(1), (false, true, false), "作り直す");
         assert_eq!(reload_after(2), (true, false, true), "作り直しも失敗したら、元の実体を残す");
+        let state = host.collect_all_states(a.project).remove(0);
+        assert_eq!((state.editor_touch, state.ara_archive), (3, Some(ara)), "窓を触った印と、最新の ARA の編集も失わない");
     }
 
     /// `docs/plan_project_tabs.md` §4: 同じ `device_id` でも project が違えば別 instance。

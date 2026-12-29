@@ -125,6 +125,8 @@ pub struct Silence {
     /// 持ち主のいない設定 (読んだ物をそのまま保存する)。
     #[cfg(test)]
     state: Option<Vec<u8>>,
+    #[cfg(test)]
+    seed: Seed,
     audio: Arc<AudioHalf>,
 }
 
@@ -134,6 +136,8 @@ impl Silence {
             activated: false,
             #[cfg(test)]
             state: None,
+            #[cfg(test)]
+            seed: SEED.take(),
             audio: AudioHalf::new(Box::new(SilenceAudioHalf {
                 out_l: Vec::new(),
                 out_r: Vec::new(),
@@ -146,6 +150,16 @@ impl Silence {
 thread_local! {
     /// この thread で、[`Silence`] の activate があと何回失敗するか。
     pub(crate) static REFUSE_ACTIVATE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// この thread で次に作る [`Silence`] 1 つの、利用者が触った跡。
+    pub(crate) static SEED: std::cell::RefCell<Seed> = std::cell::RefCell::default();
+}
+
+/// 利用者が触った跡 (窓へ届いた入力の印と、ARA の編集)。
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Seed {
+    pub touch: u64,
+    pub ara: Option<common::protocol::AraArchive>,
 }
 
 impl LoadedPlugin for Silence {
@@ -211,6 +225,16 @@ impl LoadedPlugin for Silence {
             self.state = Some(_data.to_vec());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn editor_touch(&self) -> u64 {
+        self.seed.touch
+    }
+
+    #[cfg(test)]
+    fn store_ara_archive(&self) -> Option<common::protocol::AraArchive> {
+        self.seed.ara.clone()
     }
 
     // --- Embedded GUI (none) ----------------------------------------

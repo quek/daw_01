@@ -144,9 +144,8 @@ fn last_input_stamp() -> u64 {
     LAST_MOUSE_MS.load(Ordering::Relaxed).max(LAST_KEY_MS.load(Ordering::Relaxed))
 }
 
-/// 新しい入力の印。同じ instance が前に出した値と重ならない。instance の作り直しやこのプロセスの起動し直しを
-/// またいでも重ならないようにしてある (起動時刻の ms に通し番号を足す) が、daw_gui は載せ直した instance を
-/// `0` から数え直すので、それに頼ってはいない。
+/// 新しい入力の印。前に出したどの値とも、instance の作り直しやこのプロセスの起動し直しをまたいでも重ならない (起動時刻の
+/// ms に通し番号を足す)。daw_gui は前に受け取った印と違うかだけを見る。
 fn next_touch() -> u64 {
     static BASE: OnceLock<u64> = OnceLock::new();
     static SEQ: AtomicU64 = AtomicU64::new(1);

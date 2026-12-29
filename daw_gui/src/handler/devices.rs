@@ -207,7 +207,7 @@ impl AppData {
             self.ui_ephemeral.status_message = msg;
         }
         // r.md #160: この device の「閉じるときに比べる基準」はまだ無い (読み込みが全部確定したら取る)。
-        self.mark_plugin_state_baseline_due(device_id);
+        self.mark_plugin_state_baseline_due();
         // device 単位での load 状態 cache。 reconcile の device-level diff
         // (Undo で plugin 構成が変化した場合の同期) と、 track 削除前の
         // `ClosePluginShmem` の対象確認 (use-after-free deadlock 防止) に使う。
