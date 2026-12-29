@@ -1365,10 +1365,22 @@ mod tests {
     /// LFO は表に合う。
     #[test]
     fn 位相表が届いてもセルで動くlfoだけは跳ばない() {
+        for param in [ModParam::Rate, ModParam::RateDiv] {
+            cell_driven_lfo_ignores_the_table(param);
+        }
+    }
+
+    fn cell_driven_lfo_ignores_the_table(param: ModParam) {
         let mut song = note_driven_song();
-        // LFO 1 はセルだけが、LFO 2 は LFO 3 だけが動かす。
+        // LFO 1 はセルだけが (音符の長さの段なら、LFO 3 も)、LFO 2 は LFO 3 だけが動かす。
         song.tracks[0].mod_routings.retain(|r| r.source_id == 3);
-        let mut lane = AutomationLane::new(AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 2.0);
+        if param == ModParam::RateDiv {
+            song.mod_sources[0].kind.rate_mut().expect("LFO").mode = common::model::ModRateMode::Sync;
+            let mut by_lfo = song.tracks[0].mod_routings[0].clone();
+            (by_lfo.id, by_lfo.target) = (9, AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate });
+            song.tracks[0].mod_routings.push(by_lfo);
+        }
+        let mut lane = AutomationLane::new(AutomationTarget::ModSourceParam { source_id: 1, param }, 2.0);
         let scene_id = song.push_scene();
         let clip = curve_clip(&mut song, 1, 4.0, &[(0.0, 5.0)]);
         lane.put_session_clip(SessionAutomationClip { scene_id, clip, launch: LaunchSettings::default() });
@@ -1401,13 +1413,48 @@ mod tests {
             }
             out
         };
-        let ([by_cell, tabled], [_, seeded]) = (run(None), run(Some(u64::MAX)));
+        let ([_, tabled], [by_cell, seeded]) = (run(None), run(Some(u64::MAX)));
         let [kept, joined] = run(Some(80_500));
         assert_same(&by_cell, &kept);
         // 届いた buffer の頭の刻みは、もう前の buffer が評価してある。
         let after = 10_500 + 128..;
         assert_same(&tabled[after.clone()], &joined[after.clone()]);
         assert!(tabled[after.clone()].iter().zip(&seeded[after]).any(|(a, b)| (a - b).abs() > 0.05), "前提: 表が無いとずれる");
+    }
+
+    /// 位相表が届いても、ノートで動く変調の深さは素の値へ落ちない (表はノート無しで焼いてある)。
+    #[test]
+    fn 位相表が届いてもノートで動く深さは途切れない() {
+        let mut song = note_driven_song();
+        let routing = |id, source_id, target| ModRouting { id, source_id, target, depth: 0.5, polarity: Polarity::Bipolar, enabled: true };
+        song.tracks[0].mod_routings.extend([
+            routing(8, 3, AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume)),
+            routing(9, 4, AutomationTarget::ModRoutingDepth { routing_id: 8 }),
+        ]);
+        let index = SongIndex::build(&song);
+        let mut scratch = [TrackScratch::new()];
+        scratch[0].state.latest.anchor = Some(NoteAnchor { beat: 0.3, secs: 0.15, release_secs: None });
+        let run = |arrives: bool| {
+            let mut r = runner(&song, &index);
+            assert!(r.plan.needs_table(), "前提: 位相表に載る");
+            let mut out = Vec::new();
+            for block in 20..40_u64 {
+                if arrives && block == 30 {
+                    let table = r.table.clone();
+                    r.set_table(table);
+                }
+                let inputs = TickInputs { scratch: &scratch, ..TickInputs::default() };
+                if r.mark_at(block * 700, SR).is_none() {
+                    r.locate(&song, &index, block * 700, (block * 700) as f64 / f64::from(SR) * 2.0, SR);
+                }
+                r.run_buffer(&song, &index, &RowSourceTable::default(), block * 700, 700, SR, inputs);
+                out.extend((0..700).map(|f| r.plane().depth_at_frame(8, f).expect("深さの行")));
+            }
+            out
+        };
+        let want = run(false);
+        assert!(want.iter().any(|d| (d - want[0]).abs() > 0.01), "前提: ノートで深さが動く");
+        assert_same(&want, &run(true));
     }
 
     /// 区間割りは buffer 頭が刻みの途中でも、以降の境界が絶対位置に揃う。

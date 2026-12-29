@@ -1,7 +1,7 @@
 //! 再生を続けたまま計画や位相表を替えるときの、走行状態の引き継ぎ。
 
 use super::{LaneSlot, ModEdge, ModPlan, ModRuntime, ModTier, PlanLane};
-use crate::model::{ModParam, ModRateMode, ModRouting};
+use crate::model::{ModParam, ModRateMode, ModRouting, ModSourceKind};
 
 /// 1 刻みの**頭**での、1 つのソースの走行状態 (周期位置、1 刻み前の出力)。
 pub type SlotHead = (f64, f32);
@@ -32,19 +32,22 @@ impl ModRuntime {
     }
 
     /// 位相表 (アレンジの線のとおりに鳴らした位相) と違って鳴っているソースを調べる。`off` = そのレーンが、いまアレンジの線
-    /// でなく鳴っている (セル・停止中の行・録音中のつまみ)。`tempo` = テンポ宛の変調。
+    /// でなく鳴っている (セル・停止中の行・録音中のつまみ)。`tempo` = テンポ宛の変調。音やノートで動くソースも、表とは違う。
     ///
     /// ソースの値を通して伝わる (輪もあるので、増えなくなるまで回す)。RT 安全: 確保済みの表への代入だけ。
     pub fn detach<'a>(&mut self, plan: &ModPlan, off: impl Fn(&PlanLane) -> bool, tempo: impl Iterator<Item = &'a ModRouting>) {
         let Detached { phase, value, depth } = &mut self.detached;
         phase.fill(false);
-        value.fill(false);
+        // 表は音もノートも無しで焼いてあるので、それで動くソースの出力は表に無い。
+        for (value, node) in value.iter_mut().zip(&plan.nodes) {
+            *value = matches!(node.kind, ModSourceKind::EnvelopeFollower { .. }) || node.kind.is_per_note();
+        }
         depth.fill(false);
         for lane in plan.lanes.iter().filter(|l| off(l)) {
             match lane.to {
                 LaneSlot::Param { slot, param } => {
                     value[usize::from(slot)] = true;
-                    phase[usize::from(slot)] |= param == ModParam::Rate;
+                    phase[usize::from(slot)] |= matches!(param, ModParam::Rate | ModParam::RateDiv);
                 }
                 LaneSlot::Depth(group) => depth[group] = true,
             }
