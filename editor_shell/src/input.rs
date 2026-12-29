@@ -145,10 +145,14 @@ impl Shell {
         }
         self.pointer_source = source;
         self.pointer_target = target;
-        if let Some(xid) = self.pointer_target.as_ref().map(|t| t.window_id())
-            && self.is_toplevel(xid)
-        {
-            self.last_toplevel = Some(xid);
+        let Some(x11) = self.pointer_target.clone() else { return };
+        if self.is_toplevel(x11.window_id()) {
+            self.last_toplevel = Some(x11.window_id());
+        }
+        // Xwayland は、pointer の下の X 窓を X の重なり順で選ぶ。エディタはどれも screen の中央に重なっているので、
+        // 上げないと別のエディタに届く。
+        if let Some(Err(e)) = self.xwm.as_mut().map(|wm| wm.raise_window(&x11)) {
+            warn!(%e, "X 窓を上げられない");
         }
     }
 
