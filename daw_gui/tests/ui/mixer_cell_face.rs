@@ -305,7 +305,7 @@ fn 録音中のセルは帯と_mixer_で同じに見える() {
         // 120 BPM で 3 拍前に始まった (1 小節目の途中)。
         let heard_ns = common::mono_time::now_ns() - 1_500_000_000;
         let take_id = app.cur.recording.cell_takes.iter().next().expect("録音がある").id;
-        let progress = Box::new(CellTakeProgress { take_id, from: 0, marks: vec![CellTakeMark { beat: 0.0, frame: 0, heard_ns }] });
+        let progress = Box::new(CellTakeProgress { take_id, from: 0, marks: vec![CellTakeMark { beat: 0.0, frame: 0, heard_ns }], peaks: vec![] });
         app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project, progress }));
         let red = app.theme.core.meter_red;
         let mut faces = |app: &AppData, name: &str| {

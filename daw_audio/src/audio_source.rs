@@ -93,7 +93,6 @@ unsafe impl Sync for TakeMemory {}
 
 impl TakeMemory {
     /// `frames` フレームぶんを借りる (off-RT)。取れなければ、録音を始められない理由を返す (process は落とさない)。
-    #[cfg_attr(not(test), expect(dead_code, reason = "セルへのオーディオの録音 (plan_session_cell_recording §10 の 5) が使う"))]
     pub fn allocate(sample_rate: u32, channels: u16, frames: u64) -> std::result::Result<(Arc<Self>, TakeMemoryWriter), String> {
         let denied = || format!("録音のためのメモリを確保できません ({channels} ch、{frames} フレーム)");
         let capacity = usize::try_from(frames).map_err(|_| denied())?;
@@ -151,11 +150,6 @@ pub struct TakeMemoryWriter {
 impl TakeMemoryWriter {
     pub fn memory(&self) -> &Arc<TakeMemory> {
         &self.memory
-    }
-
-    /// 上限まで書いた (この先は [`append`](Self::append) が捨てる)。
-    pub fn is_full(&self) -> bool {
-        self.written == self.memory.capacity
     }
 
     /// ch が交互に並ぶ音を続きに書いて公開し、書いたフレーム数を返す。上限を超える分と、1 フレームに満たない
@@ -219,9 +213,7 @@ mod tests {
     fn 上限を超えた分は打ち切る() {
         let (memory, mut writer) = TakeMemory::allocate(48_000, 2, 10).unwrap();
         assert_eq!(writer.append(stereo(0, 7)), 7);
-        assert!(!writer.is_full());
         assert_eq!(writer.append(stereo(7, 20)), 3);
-        assert!(writer.is_full());
         assert_eq!(writer.append(stereo(20, 30)), 0);
         assert_eq!(memory.plane(0), (0..10).map(|i| i as f32).collect::<Vec<_>>());
         assert_eq!(memory.plane(1).len(), 10);

@@ -31,7 +31,7 @@ impl Rig {
         let (tx, rx) = rtrb::RingBuffer::new(SR as usize * 2);
         let dropped = Arc::new(AtomicU64::new(0));
         let lane = TakeLane { left: 0, right: 1, stereo: true, tx, gap: 0, dropped: Arc::clone(&dropped) };
-        assert!(hub.take_tx.push(TakeSet { ctl: Arc::clone(&ctl), lanes: vec![lane], next: NOT_SET }).is_ok());
+        assert!(hub.take_tx.push(TapTake::Arrange(TakeSet { ctl: Arc::clone(&ctl), lanes: vec![lane], next: NOT_SET })).is_ok());
         let take = MemoryTake::new(9, path.to_path_buf(), rx, dropped, writer);
         Self { tap, ctl, take, heard: AudioSourceBuffer::recording(path.to_path_buf(), memory), device_frame: 0 }
     }
@@ -93,7 +93,7 @@ fn 録りながら読めて_遅れても位置がずれず_wav_と同じ中身�
     written += rig.take.drain();
     rig.assert_heard(7_001);
     assert_eq!(written, 7_001);
-    assert_eq!(rig.take.take_peaks().unwrap().peaks.len(), 7_001 / common::audio_take::TAKE_PEAK_FRAMES as usize);
+    assert_eq!(rig.take.take_peaks().unwrap().len(), 7_001 / common::audio_take::TAKE_PEAK_FRAMES as usize);
 
     let result = rig.take.finish();
     assert_eq!((result.track_id, result.frames, result.dropped_frames, result.error), (9, 7_001, 0, None));
@@ -107,12 +107,10 @@ fn 上限で打ち切っても_そこまでの音は両方に残る() {
     let mut rig = Rig::new(&wav.0, 1_000);
     rig.callbacks(6);
     rig.take.drain();
-    assert!(!rig.take.is_full());
     for _ in 0..5 {
         rig.callbacks(4);
         rig.take.drain();
     }
-    assert!(rig.take.is_full());
     rig.assert_heard(1_000);
     let result = rig.take.finish();
     assert_eq!((result.frames, result.error), (1_000, None));

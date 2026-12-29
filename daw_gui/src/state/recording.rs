@@ -262,7 +262,8 @@ impl RecordingState {
 
     /// 結果を待っている録音のファイル。
     pub fn take_files(&self) -> impl Iterator<Item = &std::path::PathBuf> {
-        self.audio_takes.iter().flat_map(|t| &t.tracks).map(|p| &p.file)
+        let cells = self.cell_takes.iter().filter_map(|t| t.audio.as_ref()).map(|a| &a.file);
+        self.audio_takes.iter().flat_map(|t| &t.tracks).map(|p| &p.file).chain(cells)
     }
 
     /// 録音のファイルのうち、どの曲にもまだ書けていないもの: 結果を待っているものと、控えに載るまで残しているもの。

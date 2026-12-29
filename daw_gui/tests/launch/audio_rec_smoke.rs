@@ -39,12 +39,12 @@ fn run_stage(stage: &str, args: &[(&str, &str)]) {
 }
 
 /// script に渡すパス (JS の文字列の中で `\` が要らない形)。
-fn js_path(path: &Path) -> String {
+pub(crate) fn js_path(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
 /// `dir` の下 (保存したプロジェクトの bundle) から、録音の WAV (`*_rec_*.wav`) を全部探す。
-fn find_takes(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn find_takes(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -74,7 +74,7 @@ fn read_take(dir: &Path) -> (hound::WavSpec, Vec<f32>) {
 
 /// 16-bit PCM mono の WAV を書く (`frames` フレームのうち `click` フレーム目だけ 0.5、他は無音)。
 /// 先頭のフレームがのこぎり波のどこかを ch 0 から決め、そこから先の全フレーム・全 ch が続きであること。
-fn assert_ramp(samples: &[f32]) {
+pub(crate) fn assert_ramp(samples: &[f32]) {
     let phase = (0..RAMP_PERIOD).find(|&p| samples[0] == ramp_sample(0, p)).expect("先頭が RAMP の値でない");
     for (i, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
         let want = [ramp_sample(0, phase + i as u64), ramp_sample(1, phase + i as u64)];
@@ -82,7 +82,7 @@ fn assert_ramp(samples: &[f32]) {
     }
 }
 
-fn write_click_wav(path: &Path, frames: u32, click: u32) {
+pub(crate) fn write_click_wav(path: &Path, frames: u32, click: u32) {
     let spec =
         hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
     let mut w = hound::WavWriter::create(path, spec).unwrap();
@@ -205,4 +205,27 @@ fn 録音の位置は入出力のレイテンシと先読みを補正する() {
             assert!((level - 0.5).abs() < 0.01, "{case} ch {ch}: クリックの大きさ {level}");
         }
     }
+}
+
+/// 移調している曲で録っても、置いたクリップは聞こえたとおりの高さで鳴る (のこぎり波の周期が、書き出した音でも変わらない)。
+#[test]
+fn 移調している曲で録った音は聞こえたとおりの高さで鳴る() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    run_stage("transposed", &[("dir", &js_path(dir.path()))]);
+    let mut wav = hound::WavReader::open(dir.path().join("export.wav")).unwrap();
+    let scale = match wav.spec().sample_format {
+        hound::SampleFormat::Float => 1.0,
+        hound::SampleFormat::Int => 1.0 / (1_i64 << (wav.spec().bits_per_sample - 1)) as f32,
+    };
+    let samples: Vec<f32> = match wav.spec().sample_format {
+        hound::SampleFormat::Float => wav.samples::<f32>().map(Result::unwrap).collect(),
+        hound::SampleFormat::Int => wav.samples::<i32>().map(|s| s.unwrap() as f32 * scale).collect(),
+    };
+    let left: Vec<f32> = samples.as_chunks::<2>().0.iter().map(|f| f[0]).collect();
+    // 移調を通ると波形も崩れるので、周期は自己相関が一番高いずれで測る。
+    let body = &left[10_000..34_000];
+    let alike = |lag: usize| body.iter().zip(&left[10_000 + lag..]).map(|(a, b)| f64::from(a * b)).sum::<f64>();
+    let period = (600..1_400).max_by(|&a, &b| alike(a).total_cmp(&alike(b))).unwrap();
+    assert!(alike(period) > 100.0, "音が無い");
+    assert_eq!(period as u64, RAMP_PERIOD, "録った音の周期で鳴る");
 }

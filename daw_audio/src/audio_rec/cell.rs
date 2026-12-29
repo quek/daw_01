@@ -1,22 +1,29 @@
 //! セルへの録音 1 つの共有面 ([`CellTakeCtl`]) と、結果を GUI へ返すスレッド (`docs/plan_session_cell_recording.md` §4.5 / §4.6)。
 //!
 //! いつ始まりいつ終わるかは描画側 (`crate::launcher` の録音の台帳) が決め、出した音に合わせて印を打つ。録音ごとのスレッドが
-//! それを読んで `AudioEvent::CellTakeProgress` にし、終わったら `CellTakeFinished` を必ず 1 回返す。
+//! それを読んで `AudioEvent::CellTakeProgress` にし、終わったら `CellTakeFinished` を必ず 1 回返す。オーディオの録音では、同じ
+//! スレッドが取り込んだ音をメモリへ移す ([`MemoryTake`])。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use common::cell_take::{CellTakeEnd, CellTakeFinished, CellTakeMark, CellTakeProgress, CellTakeRequest};
+use common::audio_take::AudioTakeResult;
+use common::cell_take::{CellTakeAudio, CellTakeEnd, CellTakeFinished, CellTakeMark, CellTakeProgress, CellTakeRequest};
 use common::protocol::{AudioEvent, ProjectKey};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::RecHub;
+use super::cell_capture::{CellSet, TakeSpans};
+use super::memory_take::MemoryTake;
+use super::{RecHub, TakeLane, TapTake};
+use crate::audio_source::TakeMemory;
 use crate::device::clock::{DeviceClock, ns_per_frame};
 
 /// 印を読む間隔。
 const POLL: Duration = Duration::from_millis(10);
-/// 閉じるよう頼んでから、描画側の返事をこれだけ待つ (デバイスが止まっていると来ない)。
+/// 波形の山を GUI へ送る間隔。
+const PEAKS_EVERY: Duration = Duration::from_millis(100);
+/// 閉じるよう頼んでから描画側の返事を、終わってから残りの取り込みを、これだけ待つ (デバイスが止まっていると来ない)。
 const ABANDON_AFTER: Duration = Duration::from_secs(1);
 /// 最後の印が聞こえてから、その前に弾いた音が GUI に届くまで待つ間。
 const LAST_NOTES: Duration = Duration::from_millis(30);
@@ -54,6 +61,8 @@ pub struct CellTakeCtl {
     /// 終わり方 ([`encode_end`])。`0` = まだ。
     end: AtomicU64,
     length_bits: AtomicU64,
+    /// オーディオの録音の、取り込む範囲。
+    pub audio: Option<TakeSpans>,
 }
 
 impl CellTakeCtl {
@@ -70,6 +79,7 @@ impl CellTakeCtl {
             read: AtomicU64::new(0),
             end: AtomicU64::new(0),
             length_bits: AtomicU64::new(0),
+            audio: request.audio.as_ref().map(|_| TakeSpans::new()),
         }
     }
 
@@ -117,7 +127,7 @@ impl CellTakeCtl {
         self.written.load(Ordering::Acquire)
     }
 
-    /// 終わった (描画側が 1 回だけ呼ぶ。印を全部置いてから)。
+    /// 終わった (描画側が 1 回だけ呼ぶ。印と取り込む範囲を全部置いてから)。
     pub fn finish(&self, end: CellTakeEnd) {
         let (code, length) = match end {
             CellTakeEnd::Looped { length_beats } => (1, length_beats),
@@ -161,28 +171,73 @@ pub fn timed(marks: &[HeardMark], sample_rate: u32) -> Vec<CellTakeMark> {
     marks.iter().enumerate().map(time).collect()
 }
 
+/// 始めた録音。
+pub struct StartedCell {
+    /// 描画側へ届ける共有面。
+    pub ctl: Arc<CellTakeCtl>,
+    /// 録りながら鳴らすメモリ。仮のセルの載った曲が届く前に、素材の表へ置く。
+    pub memory: Option<Arc<TakeMemory>>,
+}
+
 impl RecHub {
-    /// `StartCellTake`: 結果を返すスレッドを起こす。戻り値は描画側へ届ける共有面。起こせなければ、その場で断りの返事をする。
+    /// `StartCellTake`: 結果を返すスレッドを起こし、オーディオなら取り込み口を tap へ届ける。始められなければ、その場で断りの
+    /// 返事をする。
     pub fn start_cell(
         &mut self,
         project: ProjectKey,
         request: &CellTakeRequest,
         sample_rate: u32,
         out_tx: UnboundedSender<AudioEvent>,
-    ) -> Option<Arc<CellTakeCtl>> {
+    ) -> Option<StartedCell> {
         let ctl = Arc::new(CellTakeCtl::new(project, request));
-        let spawned = std::thread::Builder::new().name("cell-take".into()).spawn({
-            let (ctl, out_tx) = (Arc::clone(&ctl), out_tx.clone());
-            move || run(&ctl, sample_rate, &out_tx)
+        let started = self.open_audio(&ctl, request.audio.as_ref(), sample_rate).and_then(|audio| {
+            let memory = audio.as_ref().map(|(_, memory)| Arc::clone(memory));
+            let spawned = std::thread::Builder::new().name("cell-take".into()).spawn({
+                let (ctl, out_tx) = (Arc::clone(&ctl), out_tx.clone());
+                move || run(&ctl, audio.map(|(take, _)| take), sample_rate, &out_tx)
+            });
+            spawned.map(|_| memory).map_err(|e| format!("録音のスレッドを作れません: {e}"))
         });
-        if let Err(e) = spawned {
-            tracing::error!(error = ?e, "failed to spawn cell take thread");
-            let result = CellTakeFinished { take_id: request.take_id, end: CellTakeEnd::Refused, marks: Vec::new() };
-            let _ = out_tx.send(AudioEvent::CellTakeFinished { project, result: Box::new(result) });
-            return None;
+        match started {
+            Ok(memory) => {
+                self.cells.push(Arc::clone(&ctl));
+                Some(StartedCell { ctl, memory })
+            }
+            Err(error) => {
+                tracing::error!(%error, "cannot start a cell take");
+                if let Some(spans) = &ctl.audio {
+                    spans.abandon();
+                }
+                let refused = |a: &CellTakeAudio| AudioTakeResult {
+                    track_id: request.track_id,
+                    path: a.path.clone(),
+                    frames: 0,
+                    dropped_frames: 0,
+                    error: Some(error.clone()),
+                };
+                let wav = request.audio.as_ref().map(refused);
+                let result = CellTakeFinished { take_id: request.take_id, end: CellTakeEnd::Refused, marks: Vec::new(), wav };
+                let _ = out_tx.send(AudioEvent::CellTakeFinished { project, result: Box::new(result) });
+                None
+            }
         }
-        self.cells.push(Arc::clone(&ctl));
-        Some(ctl)
+    }
+
+    /// 上限の長さのメモリを借り、取り込み口を tap へ届ける (使うのは録った長さぶんだけ: [`TakeMemory`])。
+    fn open_audio(
+        &mut self,
+        ctl: &Arc<CellTakeCtl>,
+        audio: Option<&CellTakeAudio>,
+        sample_rate: u32,
+    ) -> Result<Option<(MemoryTake, Arc<TakeMemory>)>, String> {
+        let Some(audio) = audio else { return Ok(None) };
+        let (lane, rx) = TakeLane::open(audio.input, sample_rate).ok_or("オーディオ入力ではありません")?;
+        let frames = u64::from(self.cell_secs) * u64::from(sample_rate);
+        let (memory, writer) = TakeMemory::allocate(sample_rate, audio.input.file_channels(), frames)?;
+        let dropped = Arc::clone(&lane.dropped);
+        let set = CellSet { ctl: Arc::clone(ctl), lane, next: 0 };
+        self.take_tx.push(TapTake::Cell(set)).map_err(|_| "同時に録れる数を超えました")?;
+        Ok(Some((MemoryTake::new(ctl.track_id, audio.path.clone(), rx, dropped, writer), memory)))
     }
 
     /// project `project` の録音を閉じる (`take_id` = `None` なら全部)。
@@ -200,31 +255,46 @@ impl RecHub {
     }
 }
 
-/// 終わるまで印を送り続け、結果を返す。
-fn run(ctl: &CellTakeCtl, sample_rate: u32, out_tx: &UnboundedSender<AudioEvent>) {
+/// 終わるまで印と波形の山を送り続け、結果を返す。
+fn run(ctl: &CellTakeCtl, mut audio: Option<MemoryTake>, sample_rate: u32, out_tx: &UnboundedSender<AudioEvent>) {
     let project = ctl.project;
     let mut marks = Vec::new();
-    let mut cut_since: Option<Instant> = None;
+    let mut waiting: Option<Instant> = None;
+    let mut peaked = Instant::now();
     let end = loop {
-        // 「終わった」を読んでから印を取り出す (逆順だと、最後の印を取りこぼす)。
+        // 「終わった」「取り込み終えた」を読んでから取り出す (逆順だと、最後の分を取りこぼす)。
         let end = ctl.end();
+        let captured = ctl.audio.as_ref().is_none_or(TakeSpans::is_captured);
         let known = marks.len();
         ctl.drain_marks(&mut marks);
-        if let Some(end) = end {
+        if audio.as_mut().is_some_and(|take| take.drain() > 0) {
+            // 遅延補償の大きい曲では、終わりの後もしばらく音が届く。
+            waiting = None;
+        }
+        if let Some(end) = end.filter(|_| captured) {
             break end;
         }
-        if marks.len() > known {
-            let from = known.saturating_sub(1);
+        let peaks = audio.as_mut().filter(|_| peaked.elapsed() > PEAKS_EVERY).and_then(MemoryTake::take_peaks);
+        if marks.len() > known || peaks.is_some() {
+            let from = if marks.len() > known { known.saturating_sub(1) } else { known };
             let new = timed(&marks, sample_rate).split_off(from);
-            let progress = CellTakeProgress { take_id: ctl.take_id, from: from as u32, marks: new };
+            if peaks.is_some() {
+                peaked = Instant::now();
+            }
+            let progress = CellTakeProgress { take_id: ctl.take_id, from: from as u32, marks: new, peaks: peaks.unwrap_or_default() };
             let _ = out_tx.send(AudioEvent::CellTakeProgress { project, progress: Box::new(progress) });
         }
-        if ctl.is_cut() && cut_since.get_or_insert_with(Instant::now).elapsed() > ABANDON_AFTER {
-            // デバイスが止まっていて、描画側が閉じられない。分かっている所まで。
-            break marks.last().map_or(CellTakeEnd::Withdrawn, |m| CellTakeEnd::Closed { length_beats: m.beat });
+        if (end.is_some() || ctl.is_cut()) && waiting.get_or_insert_with(Instant::now).elapsed() > ABANDON_AFTER {
+            // デバイスが止まっていて、描画側が閉じられない / 残りが届かない。分かっている所まで。
+            if let Some(spans) = &ctl.audio {
+                spans.abandon();
+            }
+            let heard = || marks.last().map_or(CellTakeEnd::Withdrawn, |m| CellTakeEnd::Closed { length_beats: m.beat });
+            break end.unwrap_or_else(heard);
         }
         std::thread::sleep(POLL);
     };
+    let wav = audio.map(MemoryTake::finish);
     let marks = timed(&marks, sample_rate);
     if let Some(last) = marks.last() {
         // 出し終えても、聞こえるのは出力のレイテンシと遅延補償の後。それまでに弾いた音も、この録音に入る。
@@ -233,7 +303,7 @@ fn run(ctl: &CellTakeCtl, sample_rate: u32, out_tx: &UnboundedSender<AudioEvent>
             std::thread::sleep((hearing + LAST_NOTES).min(MAX_HEARING));
         }
     }
-    let result = CellTakeFinished { take_id: ctl.take_id, end, marks };
+    let result = CellTakeFinished { take_id: ctl.take_id, end, marks, wav };
     let _ = out_tx.send(AudioEvent::CellTakeFinished { project, result: Box::new(result) });
 }
 
@@ -243,6 +313,10 @@ mod tests {
 
     fn hub() -> RecHub {
         super::super::channel().0
+    }
+
+    fn request(take_id: u64) -> CellTakeRequest {
+        CellTakeRequest { take_id, track_id: 1, clip_id: 2, audio: None }
     }
 
     fn next(rx: &mut tokio::sync::mpsc::UnboundedReceiver<AudioEvent>) -> AudioEvent {
@@ -262,7 +336,7 @@ mod tests {
         let mut hub = hub();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let project = ProjectKey(3);
-        let ctl = hub.start_cell(project, &CellTakeRequest { take_id: 9, track_id: 1, clip_id: 2 }, 48_000, tx).unwrap();
+        let ctl = hub.start_cell(project, &request(9), 48_000, tx).unwrap().ctl;
         let mark = |beat: f64| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let frame = (beat * 24_000.0) as u64;
@@ -295,7 +369,7 @@ mod tests {
     fn 終わりは聞こえてから届く() {
         let mut hub = hub();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let ctl = hub.start_cell(ProjectKey(3), &CellTakeRequest { take_id: 9, track_id: 1, clip_id: 2 }, 48_000, tx).unwrap();
+        let ctl = hub.start_cell(ProjectKey(3), &request(9), 48_000, tx).unwrap().ctl;
         #[allow(clippy::cast_precision_loss)]
         let clock = DeviceClock { zero_ns: common::mono_time::now_ns() as f64, epoch: 1 };
         for (beat, frame) in [(0.0, 0), (1.0, 9_600)] {
@@ -310,13 +384,25 @@ mod tests {
         assert!(common::mono_time::now_ns() >= result.marks[1].heard_ns);
     }
 
+    /// 録れない頼みには、その場で理由を返す。
+    #[test]
+    fn 始められなければ理由を返す() {
+        let mut hub = hub();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let audio = Some(CellTakeAudio { source_id: 1, input: common::model::TrackInput::Midi, path: "/nowhere/take.wav".into() });
+        assert!(hub.start_cell(ProjectKey(3), &CellTakeRequest { audio, ..request(9) }, 48_000, tx).is_none());
+        let AudioEvent::CellTakeFinished { result, .. } = next(&mut rx) else { panic!() };
+        assert_eq!(result.end, CellTakeEnd::Refused);
+        assert!(result.wav.unwrap().error.is_some());
+    }
+
     /// デバイスが止まっていて描画側から返事が無くても、閉じる頼みには分かっている所までで返事をする。
     #[test]
     fn 描画側の返事が無くても閉じる() {
         let mut hub = hub();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let project = ProjectKey(3);
-        let _held = hub.start_cell(project, &CellTakeRequest { take_id: 9, track_id: 1, clip_id: 2 }, 48_000, tx);
+        let _held = hub.start_cell(project, &request(9), 48_000, tx);
         hub.cut_cells(project, None);
         let AudioEvent::CellTakeFinished { result, .. } = next(&mut rx) else { panic!() };
         assert_eq!(result.end, CellTakeEnd::Withdrawn);

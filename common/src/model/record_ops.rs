@@ -24,12 +24,14 @@ impl Song {
     /// ループ録音は後の周が前の周を上書きする (音は同じ WAV に全部残っている)。
     ///
     /// 録った音は「そのときのテンポで鳴っていた実時間の波形」なので、長さと拍の印は [`Self::natural_span`] で決める:
-    /// 録ったときのテンポのままなら録れた音がそのまま鳴り、テンポを変えれば付いて来る。
+    /// 録ったときのテンポのままなら録れた音がそのまま鳴り、テンポを変えれば付いて来る。`pitch_semitones` = event の音程 (録ったときの
+    /// 移調を打ち消す分)。
     pub fn place_recorded_take(
         &mut self,
         track_id: u32,
         wav: RecordedWav,
         segments: &[AudioTakeSegment],
+        pitch_semitones: f32,
         name: &str,
     ) -> Option<AudioSourceId> {
         self.track_by_id(track_id)?;
@@ -71,6 +73,8 @@ impl Song {
                 source_start_frames: from,
                 source_end_frames: to,
                 stretch_mode: span.stretch_mode,
+                // 元の速さのまま置く音 (テンポを変調で揺らす曲) では、音程を変えると速さも変わるので付けない。
+                pitch_semitones: if span.stretch_mode == StretchMode::Stretch { pitch_semitones } else { 0.0 },
                 beat_markers: span.markers,
                 ..AudioEvent::default()
             };
@@ -116,7 +120,7 @@ mod tests {
     fn 録音は_wav_の長さぶんのクリップになる() {
         let (mut song, id) = song_with_track();
         let seg = [AudioTakeSegment { file_frame: 0, start_beat: 4.0 }];
-        let source = song.place_recorded_take(id, wav(36_000), &seg, "In 録音").unwrap();
+        let source = song.place_recorded_take(id, wav(36_000), &seg, 0.0, "In 録音").unwrap();
         assert_eq!(clips(&song, id), [(4.0, 1.5, 0, 36_000)]);
         let s = &song.media.audio_sources[&source];
         assert_eq!((s.channels, s.frames, s.sample_rate, s.original_bpm), (1, 36_000, 48_000, Some(120.0)));
@@ -132,7 +136,7 @@ mod tests {
             clips.iter().map(|c| song.clip_contents[&c.content_id].audio_events().unwrap()[0].clone()).collect()
         };
         let mut plain = song.clone();
-        plain.place_recorded_take(id, wav(480_000), &segs, "In").unwrap();
+        plain.place_recorded_take(id, wav(480_000), &segs, 0.0, "In").unwrap();
         assert!(events(&plain).iter().all(|e| e.stretch_mode == StretchMode::Stretch && e.beat_markers.is_empty()));
 
         let points = [(0.0, 120.0), (16.0, 60.0)].map(|(time_beat, value)| AutomationPoint {
@@ -146,7 +150,7 @@ mod tests {
         let mut lane = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) };
         lane.clips.push(AutomationClip { id: 1, length_beats: 64.0, content_id, ..AutomationClip::default() });
         song.song_lanes.push(lane);
-        song.place_recorded_take(id, wav(480_000), &segs, "In").unwrap();
+        song.place_recorded_take(id, wav(480_000), &segs, 0.0, "In").unwrap();
         let recorded = events(&song);
         // 1 つ目はテンポの下がる所、2 つ目はその先の一定の所。
         assert!(recorded[0].beat_markers.len() > 2 && recorded[1].beat_markers.is_empty(), "{recorded:?}");
@@ -166,7 +170,7 @@ mod tests {
             AudioTakeSegment { file_frame: 0, start_beat: 8.0 },
             AudioTakeSegment { file_frame: 48_000, start_beat: 8.0 },
         ];
-        song.place_recorded_take(id, wav(72_000), &segs, "In 録音").unwrap();
+        song.place_recorded_take(id, wav(72_000), &segs, 0.0, "In 録音").unwrap();
         // 1 周目 [8, 10) のうち、2 周目 [8, 9) に掛からない後ろ半分が残る (content の窓が 1 拍ずれる)。
         let track = song.track_by_id(id).unwrap();
         let mut windows: Vec<(f64, f64, f64)> =
@@ -179,9 +183,9 @@ mod tests {
     fn 置ける区間が無ければ何も変えない() {
         let (mut song, id) = song_with_track();
         let before = song.clone();
-        assert_eq!(song.place_recorded_take(id, wav(0), &[AudioTakeSegment { file_frame: 0, start_beat: 0.0 }], ""), None);
-        assert_eq!(song.place_recorded_take(id, wav(100), &[], ""), None);
-        assert_eq!(song.place_recorded_take(id + 99, wav(100), &[AudioTakeSegment { file_frame: 0, start_beat: 0.0 }], ""), None);
+        assert_eq!(song.place_recorded_take(id, wav(0), &[AudioTakeSegment { file_frame: 0, start_beat: 0.0 }], 0.0, ""), None);
+        assert_eq!(song.place_recorded_take(id, wav(100), &[], 0.0, ""), None);
+        assert_eq!(song.place_recorded_take(id + 99, wav(100), &[AudioTakeSegment { file_frame: 0, start_beat: 0.0 }], 0.0, ""), None);
         assert_eq!(song, before);
     }
 }

@@ -22,7 +22,7 @@ use crate::test_support::headless_app_with_data_root;
 const SEGMENT: AudioTakeSegment = AudioTakeSegment { file_frame: 0, start_beat: 8.0 };
 /// ヘッダに書かれた長さと、実際に入っている長さ (frames)。
 const FLUSHED: u32 = 4_800;
-const WRITTEN: u32 = 7_200;
+pub(crate) const WRITTEN: u32 = 7_200;
 
 struct Bench {
     tmp: tempfile::TempDir,
@@ -175,7 +175,7 @@ fn recorded_frames(app: &AppData) -> Vec<u64> {
 }
 
 /// 録っている途中の WAV: ヘッダは最後の flush のままで、その後に書けた分も入っている。
-fn write_partial(path: &Path) {
+pub(crate) fn write_partial(path: &Path) {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: 48_000,

@@ -112,13 +112,15 @@ struct Heard {
     /// 続きが出るはずのデバイスのフレーム。
     next_out: u64,
     clock: DeviceClock,
-    /// 出したフレームが聞こえるまでの遅れ (始まりの値で固定。途中で変えると、録れた長さが変わる)。
+    /// 出したフレームが聞こえるまでの遅れと、それと同時に鳴った音が入力に届くまで (始まりの値で固定。途中で変えると、録れた長さが
+    /// 変わる)。
     late: u64,
+    input_late: u64,
     /// 最後に打った印の拍・聞こえるフレームと、そこの速さ。
     mark: Option<(f64, u64)>,
     beats_per_frame: f64,
-    /// 次に印を打つ小節の頭。
-    next_bar: f64,
+    /// 次に印を打つ拍の頭。
+    next_mark: f64,
 }
 
 /// 計画したブロックの中の、録音 1 つの範囲。
@@ -130,7 +132,6 @@ struct Span {
     /// `from` の、録音の始まりからの拍。
     beat: f64,
     beats_per_frame: f64,
-    bar: f64,
 }
 
 /// ブロックの中で起きた切り替えの前の値。
@@ -171,6 +172,8 @@ pub struct HeardPiece {
     pub out_frame: u64,
     /// 渡ってから聞こえるまで (出力のレイテンシと、曲の遅延補償)。
     pub late: u64,
+    /// 入力のレイテンシ。
+    pub input_late: u64,
     pub clock: DeviceClock,
     pub sample_rate: u32,
 }
@@ -267,17 +270,17 @@ impl Heard {
             self.mark_here(ctl);
         }
         if !self.started {
-            (self.started, self.late, self.next_bar) = (true, piece.late, 0.0);
+            (self.started, self.late, self.input_late, self.next_mark) = (true, piece.late, piece.input_late, 0.0);
         }
         (self.beat, self.next_out, self.clock) = (beat, out, piece.clock);
         let strays = self.mark.is_none_or(|(marked_beat, marked_at)| {
             let straight = marked_at as f64 + (beat - marked_beat) / self.beats_per_frame;
             ((out + self.late) as f64 - straight).abs() > STRAY_SECS * f64::from(piece.sample_rate)
         });
-        if jumped || beat + BAR_EPS >= self.next_bar || strays {
+        if jumped || beat + BAR_EPS >= self.next_mark || strays {
             self.mark_here(ctl);
-            while self.next_bar <= beat + BAR_EPS {
-                self.next_bar += span.bar;
+            while self.next_mark <= beat + BAR_EPS {
+                self.next_mark += 1.0;
             }
         }
         self.beats_per_frame = span.beats_per_frame;
@@ -350,7 +353,7 @@ impl LauncherRuntime {
             };
             let beat = span.start_beat + f64::from(range.from) * span.beats_per_frame - range.start;
             let beats_per_frame = span.beats_per_frame;
-            block.spans.push(Span { take_id: e.ctl.take_id, from: range.from, to: range.to, beat, beats_per_frame, bar: range.bar });
+            block.spans.push(Span { take_id: e.ctl.take_id, from: range.from, to: range.to, beat, beats_per_frame });
         }
     }
 
@@ -385,7 +388,12 @@ impl LauncherRuntime {
             let (lo, hi) = (span.from.max(from), span.to.min(to));
             let Some(at) = self.takes.position(span.take_id).filter(|_| lo < hi) else { continue };
             if let Some(Entry { ctl, heard, .. }) = &mut self.takes.entries[at] {
-                heard.advance(ctl, span, (lo, hi), piece.out_frame + u64::from(lo - from), &piece);
+                let out = piece.out_frame + u64::from(lo - from);
+                heard.advance(ctl, span, (lo, hi), out, &piece);
+                if let Some(spans) = &ctl.audio {
+                    let at = out + heard.late + heard.input_late;
+                    spans.add(at, at + u64::from(hi - lo));
+                }
             }
         }
     }

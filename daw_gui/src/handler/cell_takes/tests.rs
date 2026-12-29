@@ -14,6 +14,8 @@ use crate::widgets::select_modifier::SelectModifier;
 
 use super::TakePhase;
 
+mod audio;
+
 /// 120 BPM の 1 拍 (ns)。
 const BEAT: u64 = 500_000_000;
 /// 録音の頭が聞こえた時刻。
@@ -26,8 +28,11 @@ struct Bench {
 
 /// MIDI で録れるトラック 1・2 と、`scenes` 個の列。
 fn bench(scenes: usize) -> Bench {
+    bench_of(crate::test_support::headless_app(), scenes)
+}
+
+fn bench_of(mut app: AppData, scenes: usize) -> Bench {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut app = crate::test_support::headless_app();
     app.ipc.audio_tx = Some(tx);
     app.edit_song(|song| {
         song.tracks.clear();
@@ -88,13 +93,13 @@ impl Bench {
     /// 録り始めて `beats` 拍まで聞こえた。
     fn heard(&mut self, take_id: u64, beats: u64) {
         let marks = marks(beats);
-        let progress = Box::new(CellTakeProgress { take_id, from: 0, marks });
+        let progress = Box::new(CellTakeProgress { take_id, from: 0, marks, peaks: vec![] });
         self.app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project: self.app.pk(), progress }));
     }
 
     fn finish(&mut self, take_id: u64, end: CellTakeEnd, beats: u64) {
         let marks = if end == CellTakeEnd::Withdrawn { Vec::new() } else { marks(beats) };
-        let result = Box::new(CellTakeFinished { take_id, end, marks });
+        let result = Box::new(CellTakeFinished { take_id, end, marks, wav: None });
         self.app.handle_event(AppEvent::Audio(AudioEvent::CellTakeFinished { project: self.app.pk(), result }));
     }
 
@@ -600,7 +605,7 @@ fn the_autosave_carries_a_take_in_progress() {
     assert!(!b.app.has_unsaved_work(), "まだ何も弾いていない");
     let now = common::mono_time::now_ns();
     let marks = vec![CellTakeMark { beat: 0.0, frame: 0, heard_ns: now - 5 * BEAT }];
-    let progress = Box::new(CellTakeProgress { take_id: id, from: 0, marks });
+    let progress = Box::new(CellTakeProgress { take_id: id, from: 0, marks, peaks: vec![] });
     b.app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project: b.app.pk(), progress }));
     b.app.handle_event(AppEvent::MidiNoteOn { at_ns: now - 2 * BEAT, channel: 0, pitch: 60, velocity: 100 });
     assert!(b.app.has_unsaved_work());
@@ -651,7 +656,7 @@ fn losing_the_engine_keeps_the_held_chord() {
     let take_id = b.take();
     let now = common::mono_time::now_ns();
     let marks = vec![CellTakeMark { beat: 0.0, frame: 0, heard_ns: now - 3 * BEAT }];
-    let progress = Box::new(CellTakeProgress { take_id, from: 0, marks });
+    let progress = Box::new(CellTakeProgress { take_id, from: 0, marks, peaks: vec![] });
     b.app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project: b.app.pk(), progress }));
     for (pitch, ago) in [(60, 2 * BEAT), (64, 2 * BEAT - 5_000_000)] {
         b.app.handle_event(AppEvent::MidiNoteOn { at_ns: now - ago, channel: 0, pitch, velocity: 100 });

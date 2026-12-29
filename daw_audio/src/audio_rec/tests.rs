@@ -87,7 +87,7 @@ impl Rig {
     }
 }
 
-pub(super) fn read_wav(path: &std::path::Path) -> (hound::WavSpec, Vec<f32>) {
+pub(crate) fn read_wav(path: &std::path::Path) -> (hound::WavSpec, Vec<f32>) {
     let mut r = hound::WavReader::open(path).unwrap();
     (r.spec(), r.samples::<f32>().map(Result::unwrap).collect())
 }

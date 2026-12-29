@@ -464,6 +464,20 @@ fn recv_loop_housekeeping(
     }
 }
 
+/// セルへの録音 `request` を始める: 録りながら鳴らすメモリを素材の表に置き、実体を描画側へ渡す。
+fn start_cell_take(
+    rl: &mut RecvLoop,
+    ctl: Option<&ProjectCtl>,
+    project: ProjectKey,
+    request: &common::cell_take::CellTakeRequest,
+) {
+    let Some(started) = rl.rec.start_cell(project, request, rl.session_sample_rate, rl.out_tx.clone()) else { return };
+    if let (Some(ctl), Some(audio), Some(memory)) = (ctl, &request.audio, started.memory) {
+        ctl.add_recording(audio.source_id, request, memory);
+    }
+    rl.cmd_tx.send(engine::EngineCommand::CellTake { project, take: started.ctl });
+}
+
 async fn recv_loop(
     mut pipe: ReadHalf<ChildStream>,
     mut rl: RecvLoop,
@@ -705,9 +719,7 @@ async fn recv_loop(
             // セルへの録音の準備。予約の操作より先に描画側へ着く (`EngineCommand::CellTake`)。
             AudioCommand::StartCellTake { project, request } => {
                 tracing::info!(project = project.0, take = request.take_id, "received StartCellTake");
-                if let Some(take) = rl.rec.start_cell(project, &request, rl.session_sample_rate, rl.out_tx.clone()) {
-                    rl.cmd_tx.send(engine::EngineCommand::CellTake { project, take });
-                }
+                start_cell_take(&mut rl, projects.get(&project), project, &request);
             }
             AudioCommand::CutCellTake { project, take_id } => rl.rec.cut_cells(project, Some(take_id)),
             // それ以外は全部 project 宛 (`AudioCommand::project` が SSoT)。閉じた

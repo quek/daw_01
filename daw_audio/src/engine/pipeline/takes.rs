@@ -19,6 +19,7 @@ impl ProjectRt {
             frames,
             out_frame: io.out_frame + at as u64,
             late: u64::from(io.output_latency_frames) + u64::from(slot.latency),
+            input_late: u64::from(io.input_latency_frames),
             clock: io.clock,
             sample_rate,
         };

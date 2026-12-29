@@ -6,11 +6,14 @@
 //! ここにあるのは台帳と、曲を受け取って曲を返す関数だけ。IPC と編集の口は `handler::cell_takes`。
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use common::cell_take::{CellTakeEnd, CellTakeFinished, CellTakeMark, CellTakeProgress, MAX_CELL_TAKE_SECS};
+use common::cell_take::{CellTakeAudio, CellTakeEnd, CellTakeFinished, CellTakeMark, CellTakeProgress, MAX_CELL_TAKE_SECS};
+use common::model::natural_span::NATURAL_TOLERANCE_SECS;
 use common::model::{
-    Clip, ClipContent, ClipKey, ContentId, FULL_NOTE_PROBABILITY, LaunchSettings, MIN_NOTE_LEN_BEATS, MidiContent, Note, SessionClip, Song,
+    AudioContent, AudioEvent, AudioSource, AudioSourceId, AudioSourcePath, Clip, ClipContent, ClipKey, ContentId, FULL_NOTE_PROBABILITY,
+    LaunchSettings, MIN_NOTE_LEN_BEATS, MidiContent, Note, RecordedWav, SessionClip, Song, StretchMode, TrackInput,
 };
 
 /// 始める押しのすぐ後の 2 回目を無視する間 (ダブルクリックやパッドの 2 度打ちで消えない)。
@@ -57,6 +60,32 @@ struct PlayedNote {
     holders: Vec<u8>,
 }
 
+/// オーディオ入力の録音。音は engine が持つ。
+#[derive(Debug, Clone)]
+pub struct TakeAudio {
+    /// 出来上がるセルの素材。id は始めるときに曲の採番器から払い出してある。
+    pub source: AudioSourceId,
+    /// 録り始めたときのトラックの入力。
+    pub input: TrackInput,
+    /// engine が書くファイル (絶対パス)。セルになったときに `path` の名前へ変える。
+    pub file: PathBuf,
+    /// 曲に記録する形 (bundle 相対。未保存なら絶対)。
+    pub path: AudioSourcePath,
+    /// デバイスのサンプルレート = ファイルのレート。
+    pub sample_rate: u32,
+    /// event に付ける音程 (`AppData::recorded_pitch`)。
+    pub pitch_semitones: f32,
+    /// 録れている波形の山 ([`common::audio_take::TAKE_PEAK_FRAMES`] フレームごと)。
+    pub peaks: Vec<u8>,
+}
+
+impl TakeAudio {
+    /// 上限まで録ったときのフレーム数。
+    fn max_frames(&self) -> u64 {
+        u64::from(MAX_CELL_TAKE_SECS) * u64::from(self.sample_rate)
+    }
+}
+
 /// 録音 1 つ。
 #[derive(Debug, Clone)]
 pub struct CellTake {
@@ -65,6 +94,8 @@ pub struct CellTake {
     pub clip: ClipKey,
     pub content: ContentId,
     pub place: TakePlace,
+    /// オーディオ入力を録っている (`None` = MIDI)。
+    pub audio: Option<TakeAudio>,
     /// 始める押しの時刻。
     pub pressed_at: Instant,
     /// engine に実体 (`StartCellTake`) を届けた。
@@ -118,12 +149,13 @@ pub fn bars_up_to(beats: f64, bar: f64) -> f64 {
 
 impl CellTake {
     #[must_use]
-    pub fn new(id: u64, clip: ClipKey, content: ContentId, place: TakePlace, bpm: f64) -> Self {
+    pub fn new(id: u64, clip: ClipKey, content: ContentId, place: TakePlace, audio: Option<TakeAudio>, bpm: f64) -> Self {
         Self {
             id,
             clip,
             content,
             place,
+            audio,
             pressed_at: Instant::now(),
             announced: false,
             reserved: false,
@@ -210,6 +242,56 @@ impl CellTake {
         MidiContent { notes: self.notes(until, bpm), next_note_id, ..Default::default() }
     }
 
+    /// engine への録り方の指示。
+    #[must_use]
+    pub fn audio_request(&self) -> Option<CellTakeAudio> {
+        self.audio.as_ref().map(|a| CellTakeAudio { source_id: a.source, input: a.input, path: a.file.clone() })
+    }
+
+    /// 1 拍のフレーム数。曲の基本のテンポ `bpm` のまま録れていればそのテンポで、録っている間に違うテンポで鳴ったら、録れた全体の
+    /// 平均で決める (周の頭と終わりが合う)。
+    fn frames_per_beat(&self, audio: &TakeAudio, bpm: f64) -> f64 {
+        let rate = f64::from(audio.sample_rate);
+        let steady = rate * 60.0 / bpm;
+        #[allow(clippy::cast_precision_loss)]
+        let last = self.marks.last().map(|m| (m.beat, m.frame as f64));
+        match last {
+            Some((beat, frame)) if (beat * steady - frame).abs() > NATURAL_TOLERANCE_SECS * rate => frame / beat,
+            _ => steady,
+        }
+    }
+
+    /// 録音の頭から `frames` フレームの中身。短くてもテンポに付いてくる。仮のセルも出来上がりも、長さのほかは同じになる (替わる瞬間に
+    /// 読む位置が跳ばない)。
+    fn audio_content(&self, audio: &TakeAudio, frames: u64, bpm: f64) -> AudioContent {
+        #[allow(clippy::cast_precision_loss)]
+        let event = AudioEvent {
+            id: 1,
+            source_id: audio.source,
+            source_end_frames: frames,
+            event_length_beats: frames as f64 / self.frames_per_beat(audio, bpm),
+            stretch_mode: StretchMode::NEW_CLIP,
+            pitch_semitones: audio.pitch_semitones,
+            ..AudioEvent::default()
+        };
+        AudioContent { events: vec![event], next_event_id: 2 }
+    }
+
+    /// 仮のセルの中身 (上限の長さ)。
+    fn provisional(&self, bpm: f64) -> ClipContent {
+        match &self.audio {
+            Some(audio) => ClipContent::Audio(self.audio_content(audio, audio.max_frames(), bpm)),
+            None => ClipContent::Midi(self.content(self.room, bpm)),
+        }
+    }
+
+    /// 録れた `frames` フレームが何拍か (MIDI の録音なら 0)。
+    #[must_use]
+    pub fn beats_of(&self, frames: u64, bpm: f64) -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        self.audio.as_ref().map_or(0.0, |audio| frames as f64 / self.frames_per_beat(audio, bpm))
+    }
+
     /// 最後の印と、最後に離した時刻 (まだ押さえている音があれば、今 `now`) の遅い方の拍。engine の終わりの知らせが来ないときに、
     /// ここまで録れたとみなす。
     #[must_use]
@@ -241,7 +323,7 @@ pub struct CellTakes {
     /// 仮のセルの中身が変わったかもしれない。
     touched: bool,
     /// engine へ送った仮のセルの中身。
-    sent: Vec<(u64, MidiContent)>,
+    sent: Vec<(u64, ClipContent)>,
 }
 
 impl CellTakes {
@@ -306,10 +388,16 @@ impl CellTakes {
         self.active().find(|t| t.clip.track_id == track && t.place == place)
     }
 
-    /// このトラックの MIDI をセルに録っている (始まり待ち・終わり待ちを含む)。
+    /// このトラックをセルに録っている (始まり待ち・終わり待ちを含む)。
     #[must_use]
     pub fn records_track(&self, track: u32) -> bool {
         self.active().any(|t| t.clip.track_id == track)
+    }
+
+    /// このトラックの MIDI をセルに録っている (始まり待ち・終わり待ちを含む)。
+    #[must_use]
+    pub fn records_midi(&self, track: u32) -> bool {
+        self.active().any(|t| t.clip.track_id == track && t.audio.is_none())
     }
 
     // -------- 行への最後の操作 (§3.3) --------
@@ -334,7 +422,7 @@ impl CellTakes {
     /// トラック `track` で、鍵 `key` を時刻 `ns` に弾いた。`pitch` = 書く音程。別の鍵が同じ音程に寄って押されたままなら、
     /// 新しい音を書かずにその音を一緒に押さえる (アレンジの録音と同じ)。
     pub fn note_on(&mut self, track: u32, key: u8, pitch: u8, velocity: u8, ns: u64) {
-        for take in self.takes.iter_mut().filter(|t| t.active() && t.clip.track_id == track) {
+        for take in self.takes.iter_mut().filter(|t| t.active() && t.clip.track_id == track && t.audio.is_none()) {
             let mut held = take.notes.iter_mut().rev().filter(|n| n.off_ns.is_none());
             if let Some(n) = held.find(|n| n.pitch == pitch) {
                 if !n.holders.contains(&key) {
@@ -364,6 +452,9 @@ impl CellTakes {
         let Some(take) = self.takes.iter_mut().find(|t| t.id == progress.take_id && t.active()) else { return };
         take.marks.truncate(progress.from as usize);
         take.marks.extend(progress.marks);
+        if let Some(audio) = &mut take.audio {
+            audio.peaks.extend(progress.peaks);
+        }
         self.touched = true;
     }
 
@@ -374,7 +465,7 @@ impl CellTakes {
         if !std::mem::take(&mut self.touched) {
             return false;
         }
-        let now: Vec<_> = self.active().map(|t| (t.id, t.content(t.room, bpm))).collect();
+        let now: Vec<_> = self.active().map(|t| (t.id, t.provisional(bpm))).collect();
         let changed = now != self.sent;
         self.sent = now;
         changed
@@ -387,7 +478,19 @@ impl CellTakes {
             let Some(track) = song.track_by_id_mut(take.clip.track_id) else { continue };
             let clip = Clip { id: take.clip.clip_id, length_beats: take.room, content_id: take.content, ..Clip::default() };
             track.session_clips.push(SessionClip { scene_id: 0, clip, launch: LaunchSettings::default() });
-            song.clip_contents.insert(take.content, ClipContent::Midi(content.clone()));
+            song.clip_contents.insert(take.content, content.clone());
+            if let Some(audio) = &take.audio {
+                // engine は録音中のメモリを鳴らすので、ファイルは読まない。
+                let source = AudioSource {
+                    path: audio.path.clone(),
+                    sample_rate: audio.sample_rate,
+                    channels: audio.input.file_channels(),
+                    frames: audio.max_frames(),
+                    original_bpm: None,
+                    root_key: None,
+                };
+                song.media.audio_sources.insert(audio.source, source);
+            }
         }
     }
 
@@ -454,14 +557,34 @@ fn has_cell(song: &Song, track: u32, scene: u32) -> bool {
 }
 
 /// 録音 `take` を `cut` で終えたセルとして `song` に置く (列が無ければ作る)。普通の終わり・途中で閉じた終わり・控え・
-/// engine の異常終了が、同じここを通る。トラックが無ければ何もしない。戻り値 = 置いた列の位置。
-pub fn insert_take(song: &mut Song, take: &CellTake, cut: TakeCut, bpm: f64) -> Option<usize> {
+/// engine の異常終了が、同じここを通る。`wav` = オーディオの録音のファイル。トラックが無ければ何もしない。戻り値 = 置いた列の位置。
+pub fn insert_take(song: &mut Song, take: &CellTake, cut: TakeCut, wav: Option<&RecordedWav>, bpm: f64) -> Option<usize> {
     let track_id = take.clip.track_id;
+    let content = match (&take.audio, wav) {
+        (Some(audio), Some(wav)) => ClipContent::Audio(take.audio_content(audio, wav.frames, bpm)),
+        (Some(_), None) => return None,
+        (None, _) => ClipContent::Midi(take.content(cut.recorded.min(cut.length), bpm)),
+    };
     let (speaker_id, singer_name, style_name) =
         crate::handler::clips::inherited_voice(song.track_by_id(track_id)?, &song.clip_contents);
     let index = take.place.index(song)?;
     let scene_id = song.ensure_scene_at(index);
-    song.clip_contents.insert(take.content, ClipContent::Midi(take.content(cut.recorded.min(cut.length), bpm)));
+    song.clip_contents.insert(take.content, content);
+    if let (Some(audio), Some(wav)) = (&take.audio, wav) {
+        #[allow(clippy::cast_possible_truncation)]
+        let played_at = (f64::from(wav.sample_rate) * 60.0 / take.frames_per_beat(audio, bpm)) as f32;
+        let source = AudioSource {
+            path: wav.path.clone(),
+            sample_rate: wav.sample_rate,
+            channels: wav.channels,
+            frames: wav.frames,
+            original_bpm: Some(played_at),
+            root_key: None,
+        };
+        song.media.audio_sources.insert(audio.source, source);
+        let name = song.track_by_id(track_id).map_or_else(String::new, |t| format!("{} 録音", t.name));
+        song.set_content_name(take.content, name);
+    }
     let clip = Clip {
         id: take.clip.clip_id,
         length_beats: cut.length,

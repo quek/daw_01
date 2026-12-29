@@ -576,6 +576,13 @@ impl ProjectCtl {
         self.republish(sample_rate, phase_tables);
     }
 
+    /// 録りながら鳴らすメモリを、素材 `source` の音として置く。仮のセルの載った曲が届く前に呼ぶ。
+    pub fn add_recording(&self, source: common::model::AudioSourceId, request: &common::cell_take::CellTakeRequest, memory: Arc<crate::audio_source::TakeMemory>) {
+        let cell = common::model::ClipKey { track_id: request.track_id, clip_id: request.clip_id };
+        let table = self.shared.recording_sources.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
+        self.shared.recording_sources.store(Arc::new(table.with(source, cell, memory)));
+    }
+
     /// 載っている plugin の登録を全部外す (plugin host が居なくなった)。
     pub fn forget_plugins(&mut self, sample_rate: u32, phase_tables: &ModPhaseTableBuilder) {
         self.shared.plugin_refs.store(Arc::default());

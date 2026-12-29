@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::audio_take::{
-    AudioTakeProgress, AudioTakeRequest, AudioTakeSegment, AudioTakeSpec, AudioTakesFinished, TAKE_PEAK_FRAMES,
+    AudioTakeProgress, AudioTakeRequest, AudioTakeResult, AudioTakeSegment, AudioTakeSpec, AudioTakesFinished, TAKE_PEAK_FRAMES,
 };
 pub use common::model::RecordableInputs;
 use common::model::{AudioSourceId, AudioSourcePath, InputRules, MonitorMode, RecordedWav, Song, TrackInput};
@@ -81,6 +81,8 @@ pub struct PendingTakeTrack {
     /// Song に記録する形 (bundle 相対。未保存なら絶対)。
     pub source_path: AudioSourcePath,
     pub channels: u16,
+    /// event に付ける音程 (`AppData::recorded_pitch`)。
+    pub pitch_semitones: f32,
     /// 途中経過で届いた長さ (フレーム)。ここまでの折り返しと seek は [`PendingAudioTake::segments`] に全部ある。
     pub known_frames: u64,
     /// WAV に書けなくなった (録っている間の知らせに並べる)。
@@ -91,10 +93,44 @@ pub struct PendingTakeTrack {
 struct FinishedTake {
     track_id: u32,
     wav: RecordedWav,
+    pitch_semitones: f32,
     name: String,
     file: PathBuf,
     /// 録っていたときの名前 ([`AppData::settle_take`])。
     kept_name: Option<PathBuf>,
+}
+
+/// 曲から参照できる場所に置いた録音のファイル ([`AppData::settle_recorded`])。
+pub(super) struct SettledTake {
+    /// 曲に記録する形。
+    pub path: AudioSourcePath,
+    pub file: PathBuf,
+    /// 録っていたときの名前 ([`AppData::settle_take`])。
+    pub kept_name: Option<PathBuf>,
+    /// 普通の名前にできず、録った場所のファイルを使う理由。
+    pub error: Option<String>,
+}
+
+/// 録音のファイル `file` に入っているフレーム数 (`None` = 読めない) と、書き終わらなかった理由。`result` = engine の結果。1 フレームも
+/// 録れていないファイルは消す。
+pub(super) fn recorded_frames(file: &std::path::Path, result: Option<&AudioTakeResult>) -> (Option<u64>, Option<String>) {
+    let error = result.map_or_else(|| Some("音声エンジンが書き終えませんでした".to_string()), |r| r.error.clone());
+    let frames = match (result, &error) {
+        (Some(result), None) => Ok(result.frames),
+        // 書き終わらなかった: ファイルに入っている所まで。
+        _ => common::audio_take::recover_take(file),
+    };
+    let frames = frames.inspect_err(|e| tracing::error!(error = %e, path = %file.display(), "cannot read an unfinished audio take"));
+    if matches!(frames, Ok(0)) {
+        let _ = std::fs::remove_file(file);
+    }
+    (frames.ok(), error)
+}
+
+/// 取りこぼした `frames` フレームを無音で埋めたことの知らせ。
+pub(super) fn dropped_note(frames: u64, sample_rate: u32) -> String {
+    let ms = frames * 1000 / u64::from(sample_rate.max(1));
+    format!("録音の一部を取りこぼしました (約 {ms} ms 無音になっています。ディスクへの書き込みが間に合っていません)")
 }
 
 /// 曲を手放す理由 ([`AppData::stop_recording_before_closing`])。録音が、曲を編集できない描画の終わりを待っているときに、どの描画を
@@ -258,7 +294,15 @@ impl AppData {
             }
             // 置き場が使えなければ `reserve_take_path` が理由を status に出している。
             let Some((file, source_path)) = self.reserve_take_path(&name) else { continue };
-            tracks.push(PendingTakeTrack { track_id, file: file.clone(), source_path, channels: input.file_channels(), known_frames: 0, failed: false });
+            tracks.push(PendingTakeTrack {
+                track_id,
+                file: file.clone(),
+                source_path,
+                channels: input.file_channels(),
+                pitch_semitones: self.recorded_pitch(track_id),
+                known_frames: 0,
+                failed: false,
+            });
             takes.push(AudioTakeSpec { track_id, input, path: file });
         }
         let mut skipped = Vec::new();
@@ -392,23 +436,14 @@ impl AppData {
         let mut dropped_frames = 0_u64;
         for p in &pending.tracks {
             let take = result.takes.iter().find(|take| p.track_id == take.track_id && p.file == take.path);
-            let error = match take {
-                Some(take) => take.error.clone(),
-                None => Some("音声エンジンが書き終えませんでした".into()),
-            };
-            let frames = match (take, &error) {
-                (Some(take), None) => Ok(take.frames),
-                // 書き終わらなかった: ファイルに入っている所まで。
-                _ => common::audio_take::recover_take(&p.file),
-            };
+            let (frames, error) = recorded_frames(&p.file, take);
             errors.extend(error);
-            let Ok(frames) = frames.inspect_err(|e| tracing::error!(error = %e, path = %p.file.display(), "cannot read an unfinished audio take")) else {
+            let Some(frames) = frames else {
                 left.push(p.file.clone());
                 continue;
             };
-            // 何も録れなかった (count-in 中の取り消し / 最初から書けなかった) ファイルは残さない。
+            // 何も録れなかった (count-in 中の取り消し / 最初から書けなかった)。
             if frames == 0 {
-                let _ = std::fs::remove_file(&p.file);
                 continue;
             }
             // 曲のどこで録ったか分からない (始まりの知らせが届く前に engine が居なくなった)。
@@ -416,16 +451,8 @@ impl AppData {
                 left.push(p.file.clone());
                 continue;
             }
-            // 普通の名前にする。録っている間に別のフォルダへ Save As していれば、新しいフォルダへ置く。置けなければ、録った
-            // 場所のファイルを使う。
-            let mut file = p.file.clone();
-            let (path, kept_name) = match self.settle_take(&mut file, &p.source_path) {
-                Ok(kept_name) => (p.source_path.clone(), kept_name),
-                Err(e) => {
-                    not_moved.push(e);
-                    (AudioSourcePath::Absolute(file.clone()), None)
-                }
-            };
+            let SettledTake { path, file, kept_name, error } = self.settle_recorded(&p.file, &p.source_path);
+            not_moved.extend(error);
             dropped_frames += take.map_or(0, |t| t.dropped_frames);
             let name = song.track_by_id(p.track_id).map_or_else(String::new, |t| format!("{} 録音", t.name));
             let wav = RecordedWav {
@@ -434,7 +461,7 @@ impl AppData {
                 channels: p.channels,
                 frames,
             };
-            wavs.push(FinishedTake { track_id: p.track_id, wav, name, file, kept_name });
+            wavs.push(FinishedTake { track_id: p.track_id, wav, pitch_semitones: p.pitch_semitones, name, file, kept_name });
         }
 
         // 録音の step は MIDI の録音 (`GestureOwner::RecordingTake`) とは別 — engine の書き終わりは録音を閉じた
@@ -442,7 +469,7 @@ impl AppData {
         let gesture = self.cur.song_doc.enter_own_gesture("オーディオを録音");
         let segments = &result.segments;
         let place = |song: &mut Song| -> Vec<Option<AudioSourceId>> {
-            wavs.iter().map(|t| song.place_recorded_take(t.track_id, t.wav.clone(), segments, &t.name)).collect()
+            wavs.iter().map(|t| song.place_recorded_take(t.track_id, t.wav.clone(), segments, t.pitch_semitones, &t.name)).collect()
         };
         // 1 本も録れていなければ、空の undo step を積まない。
         let placed = if wavs.is_empty() { None } else { self.edit_song(place) }.unwrap_or_default();
@@ -473,12 +500,20 @@ impl AppData {
         } else if let Some(e) = not_moved.first() {
             self.ui_ephemeral.status_message = format!("録音は元の場所のファイルを使っています ({} 本): {e}", not_moved.len());
         } else if dropped_frames > 0 {
-            let ms = dropped_frames * 1000 / u64::from(result.sample_rate.max(1));
-            self.ui_ephemeral.status_message =
-                format!("録音の一部を取りこぼしました (約 {ms} ms 無音になっています。ディスクへの書き込みが間に合っていません)");
+            self.ui_ephemeral.status_message = dropped_note(dropped_frames, result.sample_rate);
         } else if result.segments_dropped > 0 {
             self.ui_ephemeral.status_message =
                 "録音中の折り返しが多すぎて、後ろの周がクリップに分かれていません".into();
+        }
+    }
+
+    /// 録ったファイル `file` を、曲に記録するパス `path` の普通の名前にする。録っている間に別のフォルダへ Save As していれば、新しい
+    /// フォルダへ置く。置けなければ、録った場所のファイルを使う。
+    pub(super) fn settle_recorded(&self, file: &std::path::Path, path: &AudioSourcePath) -> SettledTake {
+        let mut file = file.to_path_buf();
+        match self.settle_take(&mut file, path) {
+            Ok(kept_name) => SettledTake { path: path.clone(), file, kept_name, error: None },
+            Err(e) => SettledTake { path: AudioSourcePath::Absolute(file.clone()), file, kept_name: None, error: Some(e) },
         }
     }
 
@@ -709,4 +744,4 @@ impl AppData {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

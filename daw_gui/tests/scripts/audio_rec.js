@@ -19,6 +19,7 @@
 //            ほかのタブで焼いたときも同じ
 //   returns  ランチャーが止めている / セルを鳴らしているトラックへ count-in 付きで録る: 録音の始まりで録るトラックだけが
 //            アレンジへ返り、止めてから再生すると録ったクリップが鳴る
+//   transposed 移調 +2 の曲で録って書き出す (録ったとおりの高さで鳴ることは Rust 側が見る)
 //
 // 共通の引数: dir=<書いてよいフォルダ>、renderAhead=0|1 (先読み。省略 = 環境設定のまま)、
 // bufferFrames=<合成デバイスのバッファ長。省略 = 既定>、sampleRate=<合成デバイスのレート。省略 = 48000>
@@ -728,6 +729,22 @@ function stageReturns() {
   }
 }
 
+// ---- 段 "transposed" --------------------------------------------------------------
+function stageTransposed() {
+  openSynthetic("ramp");
+  const rec = { bpm: 120.0, time_sig: [4, 4], length_beats: 16.0, tracks: [track(1, "Rec", [])], next_track_id: 2, transpose: 2 };
+  daw.appLoadSongJson(JSON.stringify(rec));
+  daw.sleepMs(500);
+  daw.setTrackInput(1, "stereo", 0);
+  daw.setTrackMonitor(1, "off");
+  daw.toggleTrackArmed(1);
+  daw.sleepMs(300);
+  recordFor(1500);
+  check(song().transpose === 2, "前提: 移調している曲");
+  daw.sleepMs(500);
+  daw.exportWavRange(daw.scriptArgs.dir + "/export.wav", 0.0, 2.0, 60000);
+}
+
 const stages = {
   old: stageOld,
   ramp: stageRamp,
@@ -737,6 +754,7 @@ const stages = {
   cutoff: stageCutoff,
   bake: stageBake,
   returns: stageReturns,
+  transposed: stageTransposed,
 };
 const stage = stages[daw.scriptArgs.stage];
 check(stage !== undefined, "unknown stage: " + daw.scriptArgs.stage);

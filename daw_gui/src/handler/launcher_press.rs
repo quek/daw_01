@@ -3,7 +3,7 @@
 //! 画面の ▶ / ■ / ●・Enter・MIDI の割り当て・Launchpad のパッドは、どれも場所を [`AppData::press_slot`] へ渡す。何が起きるかは
 //! [`AppData::slot_press`] だけが決める。
 
-use common::model::{InputRules, RowPlayback};
+use common::model::{InputRules, RowPlayback, TrackInput};
 
 use crate::event_launcher::{LauncherAudioCommand, LauncherCellKey, LauncherEvent, LauncherRow};
 use crate::state::cell_take::TakePlace;
@@ -16,8 +16,8 @@ enum SlotPress {
     Take(u64),
     /// セルを撃つ。
     Cell(LauncherCellKey),
-    /// 録音を始める。
-    Record(u32),
+    /// トラックのこの入力の録音を始める。
+    Record(u32, TrackInput),
     /// 録音待機なのに録れないトラック: 行を止めず、理由を出す。
     Refuse(String),
     /// 行を止める。
@@ -36,20 +36,25 @@ impl AppData {
             return SlotPress::Cell(cell);
         }
         let LauncherRow::Track(id) = row else { return SlotPress::Stop };
-        let Some(track) = song.track_by_id(id).filter(|t| t.armed) else { return SlotPress::Stop };
-        if !crate::handler::launcher_cells::row_accepts_cells(song, row) {
+        if !song.track_by_id(id).is_some_and(|t| t.armed) || !crate::handler::launcher_cells::row_accepts_cells(song, row) {
             return SlotPress::Stop;
         }
-        let why = if !song.track_effectively_enabled(id) {
-            "無効なトラックには録音できません"
-        } else {
-            match InputRules::new(song).effective_input(track) {
-                Some(input) if input.is_midi() => return SlotPress::Record(id),
-                Some(_) => "オーディオのセルへの録音は、まだできません",
-                None => "このトラックでは録れないため録音しません",
-            }
-        };
-        SlotPress::Refuse(format!("{why}: {}", song.track_display_name(id)))
+        self.cell_record_input(id).map_or_else(SlotPress::Refuse, |input| SlotPress::Record(id, input))
+    }
+
+    /// 録音待機のトラック `id` の空セルに録れる入力。録れなければ、その理由。
+    fn cell_record_input(&self, id: u32) -> Result<TrackInput, String> {
+        let song = self.cur.song_doc.song();
+        let name = song.track_display_name(id);
+        if !song.track_effectively_enabled(id) {
+            return Err(format!("無効なトラックには録音できません: {name}"));
+        }
+        let input = song.track_by_id(id).and_then(|t| InputRules::new(song).effective_input(t));
+        let input = input.ok_or_else(|| format!("このトラックでは録れないため録音しません: {name}"))?;
+        if !self.track_input_available(input) {
+            return Err(format!("入力がデバイスに無いため録音しません: {name} ({})", input.label()));
+        }
+        Ok(input)
     }
 
     /// セルの場所を押した。離しは [`Self::held_press`]。`immediate` は、撃つ・止めるときだけ効く (録音の始まりと終わりは、いつも
@@ -58,7 +63,7 @@ impl AppData {
         match self.slot_press(row, scene_index) {
             SlotPress::Take(id) => self.press_cell_take(id),
             SlotPress::Cell(cell) => self.launch_cell(cell, true, immediate),
-            SlotPress::Record(track) => self.start_cell_take(track, scene_index),
+            SlotPress::Record(track, input) => self.start_cell_take(track, scene_index, input),
             SlotPress::Refuse(why) => self.ui_ephemeral.status_message = why,
             SlotPress::Stop => self.stop_launcher_row(row, immediate),
         }
