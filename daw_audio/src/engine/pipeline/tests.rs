@@ -397,7 +397,7 @@ fn 描き溜めた折返しは止めたら無かったことになる() {
     p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: 0.0, end_beat: 1.0 };
     p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
     let until = Instant::now() + Duration::from_secs(5);
-    while p.project().launcher.jumped_beats() == 0.0 {
+    while p.project().launcher.jump_mark() == 0.0 {
         assert!(Instant::now() < until, "折り返さない");
         p.run(1);
     }
@@ -405,7 +405,7 @@ fn 描き溜めた折返しは止めたら無かったことになる() {
     assert!(heard > p.shared.playhead.load(Ordering::Acquire), "前提: 折返しはまだ聞こえていない");
     p.shared.playback.store(PlaybackCommand::Stop as u8, Ordering::Release);
     p.run(8);
-    assert_eq!(p.project().launcher.jumped_beats(), 0.0);
+    assert_eq!(p.project().launcher.jump_mark(), 0.0);
     assert_eq!(p.shared.playhead.load(Ordering::Acquire), heard + N as u64);
     let _ = std::fs::remove_dir_all(&dir);
 }

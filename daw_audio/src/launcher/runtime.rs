@@ -559,12 +559,6 @@ impl LauncherRuntime {
         self.has_cells
     }
 
-    /// 起点から後にトランスポートが跳んだ量の累計 (拍)。
-    #[must_use]
-    pub fn jumped_beats(&self) -> f64 {
-        self.jumped_beats
-    }
-
     // ---- 内部 ---------------------------------------------------------------
 
     /// 鳴っているセルを **`Song` の現在値へ合わせ直す** (毎 buffer)。
