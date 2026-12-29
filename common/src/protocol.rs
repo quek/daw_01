@@ -138,7 +138,7 @@ pub enum RenderMode {
 /// 入力が止んだ後に、プラグインの音が続く長さ (プラグインの答え)。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode)]
 pub enum TailLength {
-    /// 答えない (LV2 に口は無く、CLAP では任意の拡張)。
+    /// 答えない (LV2 に口は無く、CLAP では任意の拡張。VST3 は、答えない物も 0 を返す)。
     #[default]
     Unknown,
     /// サンプル数。0 = 続かない。
@@ -638,7 +638,7 @@ pub enum AudioCommand {
         /// 描く plugin が無いのですぐ描く。
         clean_start: Option<u64>,
     },
-    /// [`AudioEvent::BakeAwaitsPlugins`] への返事: plugin を初期化し終えた。`request` は echo (違う番号は効かない)。
+    /// [`AudioEvent::BakeAwaitsPlugins`] / [`AudioEvent::BakeReleasesPlugins`] への返事: plugin の用意が済んだ。`request` は echo (違う番号は効かない)。
     BakePluginsReady { project: ProjectKey, request: u64 },
     /// Reposition the audio engine's playhead. `samples` is the absolute
     /// frame offset at the engine sample rate. Takes effect on the next
@@ -1077,6 +1077,9 @@ pub enum AudioEvent {
     /// 焼き込みが live を止め、plugin の初期化を待っている (`AudioCommand::BounceClipFxOnline::clean_start` の echo)。
     /// 止めてから初期化するので、再生中に焼いても、初期化した後の音源に live のノートが届かない。
     BakeAwaitsPlugins { project: ProjectKey, request: u64 },
+    /// 焼き終えて、plugin が実時間の処理に戻るのを待っている (`request` は [`Self::BakeAwaitsPlugins`] と同じ番号。返事も同じ)。
+    /// 戻すときに声の消える plugin があるので、live はその後で再開する。
+    BakeReleasesPlugins { project: ProjectKey, request: u64 },
     /// Offline plugin-FX bounce finished (or failed).
     BounceClipFxComplete {
         project: ProjectKey,
@@ -1113,6 +1116,7 @@ impl AudioEvent {
             | LoudnessAnalysisComplete { project, .. }
             | BounceClipFxComplete { project, .. }
             | BakeAwaitsPlugins { project, .. }
+            | BakeReleasesPlugins { project, .. }
             | AudioTakesFinished { project, .. }
             | AudioTakeProgress { project, .. } => Some(*project),
             PluginUnresponsive { device } => Some(device.project),

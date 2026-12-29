@@ -102,6 +102,7 @@ impl AppData {
                 self.on_loudness_complete(report, error, cancelled);
             }
             AudioEvent::BakeAwaitsPlugins { request, .. } => self.reinit_plugins_for_bake(request),
+            AudioEvent::BakeReleasesPlugins { request, .. } => self.release_plugins_from_bake(request),
             AudioEvent::BounceClipFxComplete {
                 path,
                 source_track,

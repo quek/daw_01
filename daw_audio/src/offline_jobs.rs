@@ -278,11 +278,14 @@ pub fn analyze_loudness(
 /// 済むのを待ってから頼んでくる。落ちたときは daw_gui が中止するので、時間切れになるのは host が固まったとき。
 const CLEAN_PLUGINS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// `request` 番の初期化が済む (`AudioCommand::BakePluginsReady`) まで待つ。中止と時間切れは `Err`。
-fn wait_for_clean_plugins(engine_shared: &EngineShared, request: u64, timeout: std::time::Duration) -> anyhow::Result<()> {
+/// 焼いた plugin が実時間の処理に戻るのを待つ上限。過ぎたら、そのまま live を再開する。
+const RELEASE_PLUGINS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `request` 番の用意が済む (`AudioCommand::BakePluginsReady`) まで待つ。中止 (`cancellable` のとき) と時間切れは `Err`。
+fn wait_for_plugins(engine_shared: &EngineShared, request: u64, timeout: std::time::Duration, cancellable: bool) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + timeout;
     while engine_shared.bake_ready.load(Ordering::Acquire) != request {
-        if engine_shared.export_cancel.load(Ordering::Acquire) {
+        if cancellable && engine_shared.export_cancel.load(Ordering::Acquire) {
             anyhow::bail!("中止しました");
         }
         if std::time::Instant::now() >= deadline {
@@ -352,7 +355,7 @@ pub fn bounce_clip_fx(
             let clean = clean_start.map_or(Ok(()), |request| {
                 export::wait_for_live_exit(&engine_shared_clone)?;
                 let _ = out_tx_clone.send(AudioEvent::BakeAwaitsPlugins { project: key, request });
-                wait_for_clean_plugins(&engine_shared_clone, request, CLEAN_PLUGINS_TIMEOUT)
+                wait_for_plugins(&engine_shared_clone, request, CLEAN_PLUGINS_TIMEOUT, true)
             });
             let result = clean.and_then(|()| {
                 export::run_export(
@@ -370,6 +373,13 @@ pub fn bounce_clip_fx(
                     |_, _, _| {},
                 )
             });
+            if let Some(request) = clean_start {
+                engine_shared_release.bake_ready.store(0, Ordering::Release);
+                let _ = out_tx_clone.send(AudioEvent::BakeReleasesPlugins { project: key, request });
+                if let Err(e) = wait_for_plugins(&engine_shared_release, request, RELEASE_PLUGINS_TIMEOUT, false) {
+                    tracing::warn!(error = ?e, "resuming live playback before the baked plugins are back in realtime mode");
+                }
+            }
             // Release the engine reservation on every path.
             engine_shared_release
                 .export_running
@@ -398,5 +408,40 @@ pub fn bounce_clip_fx(
         // No thread will release the reservation we took above.
         engine_shared.export_running.store(false, Ordering::Release);
         let _ = out_tx.send(failed(path, format!("failed to spawn bounce thread: {e}")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 焼いた後、プラグインが実時間の処理に戻るまで live を再開しない (戻すときに声の消えるプラグインがある)。
+    #[test]
+    fn live_resumes_only_after_the_baked_plugins_are_back() {
+        let dir = export::tests::bounce_temp_dir("bake_release");
+        let engine = Arc::new(EngineShared::new());
+        let project = Arc::new(ProjectShared::new(ProjectKey(1), 0));
+        project.song.store(Some(Arc::new(common::model::Song::default())));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let scope = common::protocol::RenderScope::Mix;
+        bounce_clip_fx(&engine, &project, 48_000, &tx, dir.join("out.wav"), 1, 1, 0.0, 1.0, true, scope, Some(3));
+        let running = || engine.export_running.load(Ordering::Acquire);
+        let mut seen = Vec::new();
+        loop {
+            match rx.blocking_recv().expect("焼き込みの知らせ") {
+                AudioEvent::BakeAwaitsPlugins { request, .. } => seen.push(("初期化", request)),
+                AudioEvent::BakeReleasesPlugins { request, .. } => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    seen.push(("戻す", request));
+                }
+                AudioEvent::BounceClipFxComplete { error, .. } => break assert_eq!(error, None),
+                _ => continue,
+            }
+            assert!(running(), "{seen:?}");
+            engine.bake_ready.store(3, Ordering::Release);
+        }
+        assert!(!running());
+        assert_eq!(seen, [("初期化", 3), ("戻す", 3)]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
