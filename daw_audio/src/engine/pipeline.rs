@@ -279,7 +279,7 @@ impl ProjectRt {
             playhead,
             beat: self.playhead_beats,
             playing: self.playing,
-            preroll: self.shared.preroll_remaining_samples.load(Ordering::Acquire),
+            preroll: self.count_in.left,
             recording_live: false,
         }
         .publish(telemetry);
@@ -349,9 +349,9 @@ impl ProjectRt {
         self.launcher.rewind_to(jumped);
         self.pipe.rest = rest;
         self.mod_tick.request_locate();
-        // 録音をやめていれば、count-in もそこで終わり。
-        if preroll > 0 && self.shared.recording_requested.load(Ordering::Acquire) {
-            self.shared.preroll_remaining_samples.store(preroll, Ordering::Release);
+        // 打ち切った count-in には戻らない。
+        if self.count_in.total > 0 {
+            self.count_in.left = preroll;
         }
         // 捨てたブロックで鳴り始めたかもしれない音を止める。
         self.pipe.flush_next = true;
@@ -371,7 +371,7 @@ impl ProjectRt {
     #[must_use]
     pub fn is_rolling(&self) -> bool {
         self.playing
-            || self.shared.preroll_remaining_samples.load(Ordering::Acquire) > 0
+            || self.count_in.left > 0
             || (self.pipe.play..self.pipe.next).any(|q| {
                 let s = self.pipe.slot(q);
                 s.playing && !s.is_cancelled()
@@ -392,6 +392,10 @@ impl ProjectRt {
         let shared = Arc::clone(&self.shared);
         let desired = PlaybackCommand::from_u8(shared.playback.load(Ordering::Acquire));
         let seek = shared.pending_seek.swap(NO_PENDING_SEEK, Ordering::AcqRel);
+        let count_in = shared.pending_count_in.swap(NO_PENDING_COUNT_IN, Ordering::AcqRel);
+        if count_in == 0 {
+            self.count_in = CountIn::default();
+        }
         let stop = desired == PlaybackCommand::Stop && (self.playing || self.pipe.ended);
         if seek != NO_PENDING_SEEK || stop {
             self.rewind(true);
@@ -408,6 +412,8 @@ impl ProjectRt {
             (false, _) if self.pipe.ended => {}
             (false, cmd @ (PlaybackCommand::Play | PlaybackCommand::PlayContinue)) => {
                 self.playing = true;
+                let total = if count_in == NO_PENDING_COUNT_IN { 0 } else { count_in };
+                self.count_in = CountIn { total, left: total };
                 // r.md #87 §1.4: 再生の起点は **ユーザーが最後に撃った状態**。r.md #118: 「停止位置から続ける」 は
                 // 撃ち直さない — 走行状態は停止中も残っている。
                 if cmd == PlaybackCommand::Play {
@@ -424,8 +430,7 @@ impl ProjectRt {
                 self.playing = false;
                 self.pipe.priming = 0;
                 // count-in は「再生中」の一形態なので、止めたら一緒に捨てる。
-                shared.preroll_remaining_samples.store(0, Ordering::Release);
-                shared.preroll_total_samples.store(0, Ordering::Release);
+                self.count_in = CountIn::default();
             }
             _ => {}
         }
@@ -691,7 +696,7 @@ impl ProjectRt {
         let song_arc = self.cached_song.clone();
         let song = song_arc.as_deref();
         let playhead = self.shared.playhead.load(Ordering::Acquire);
-        let preroll = self.shared.preroll_remaining_samples.load(Ordering::Acquire);
+        let preroll = self.count_in.left;
         let playing = self.playing;
         let counting_in = preroll > 0 && playing;
         // count-in のブロックも、出発する位置の拍を持つ。
@@ -734,9 +739,8 @@ impl ProjectRt {
 
         // Phase 7 B4 Step C: count-in — 曲は描かずクリックだけ。Stop が届いていればここには来ない。
         if counting_in {
-            let elapsed = self.shared.preroll_total_samples.load(Ordering::Acquire).saturating_sub(preroll);
-            let left = preroll.saturating_sub(n as u64);
-            self.shared.preroll_remaining_samples.store(left, Ordering::Release);
+            let elapsed = self.count_in.total.saturating_sub(preroll);
+            self.count_in.left = preroll.saturating_sub(n as u64);
             // count-in 中のローンチ操作は溜めない (録音の開始で返す行だけは預かる)。
             self.launcher.hold_through_count_in();
             let (beat, bpm) = (self.playhead_beats, song.map_or(120.0, |s| s.bpm).max(1.0));

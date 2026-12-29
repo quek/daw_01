@@ -9,7 +9,7 @@
 // 検証するのは「engine が transport 状態の所有者になっている」こと:
 //  1. Play で `playing` が立ち、プレイヘッドが進む。
 //  2. Stop で `playing` が落ちる。
-//  3. StartRecording{preroll} で count-in に入り、その間 `recordingLive` は
+//  3. StartRecording と Play{preroll} で count-in に入り、その間 `recordingLive` は
 //     false。明けると `recordingLive` が立つ。
 //  4. count-in 中に Stop すると preroll ごと捨てられて **曲は鳴り出さない**
 //     (旧実装は preroll だけ 0 にして Play を残していたので、取り消したのに
@@ -71,8 +71,8 @@ check(!stopped.playing, "Stop で playing=false になるはず", "stop", stoppe
 
 // ---- 3. count-in 中は録音実体が立たない --------------------------------
 // 48kHz で 0.5 秒ぶんの preroll。
-daw.startRecording(24000);
-daw.play();
+daw.startRecording();
+daw.play(24000);
 daw.sleepMs(200);
 const countIn = daw.transportState();
 check(countIn.playing, "count-in 中も transport は走るはず", "countIn", countIn);
@@ -122,8 +122,8 @@ const afterStop = daw.transportState();
 check(!afterStop.playing, "Stop で止まるはず", "afterStop", afterStop);
 
 // ---- 4. count-in 中の停止は「取り消し」で、曲が鳴り出さない ------------
-daw.startRecording(48000); // 1 秒
-daw.play();
+daw.startRecording();
+daw.play(48000); // 1 秒
 daw.sleepMs(200);
 const countIn2 = daw.transportState();
 check(

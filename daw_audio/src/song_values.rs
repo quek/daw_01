@@ -185,7 +185,7 @@ mod tests {
         assert!(apply(&AudioCommand::SetTrackMuted { project: common::protocol::ProjectKey(1), track: 99, muted: true }, &mut song));
         assert!(!song.tracks[0].muted);
         // 値のみ更新でないコマンドは扱わない。
-        assert!(!apply(&AudioCommand::Play { project: common::protocol::ProjectKey(1) }, &mut song));
+        assert!(!apply(&AudioCommand::Play { project: common::protocol::ProjectKey(1), preroll_samples: 0 }, &mut song));
     }
 
 

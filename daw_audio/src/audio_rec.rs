@@ -150,6 +150,9 @@ pub struct TakeDrive {
     next_playhead: u64,
     next_out: u64,
     latency: u32,
+    /// 最後の区間の頭を後ろへずらした量 ([`TakeBlock::pdc`])。終わりも同じだけ後ろまで取り込む — 足さないと、最後の区間が
+    /// この分だけ短い。
+    pdc: u32,
 }
 
 impl TakeDrive {
@@ -176,7 +179,8 @@ impl TakeDrive {
                 ctl.end.store(0, Ordering::Release);
             }
             Phase::Rolling => {
-                ctl.end.store(self.next_out.saturating_add(u64::from(self.latency)), Ordering::Release);
+                let late = u64::from(self.latency) + u64::from(self.pdc);
+                ctl.end.store(self.next_out.saturating_add(late), Ordering::Release);
             }
             Phase::Idle | Phase::Closed => return,
         }
@@ -196,7 +200,7 @@ impl TakeDrive {
         match self.phase {
             Phase::Armed if block.live => {
                 self.origin = block.out_frame;
-                self.latency = block.latency;
+                (self.latency, self.pdc) = (block.latency, block.pdc);
                 ctl.push_segment(u64::from(block.pdc), block.beat);
                 ctl.start.store(block.out_frame.saturating_add(u64::from(block.latency)), Ordering::Release);
                 self.phase = Phase::Rolling;
@@ -211,6 +215,7 @@ impl TakeDrive {
                 // 曲の位置かデバイスの時計が飛んだ (ループの折り返し / seek / 描画が止まっていた): 新しい区間。
                 if block.playhead != self.next_playhead || block.out_frame != self.next_out {
                     ctl.push_segment(block.out_frame - self.origin + u64::from(block.pdc), block.beat);
+                    self.pdc = block.pdc;
                 }
                 self.next_playhead = block.playhead + frames;
                 self.next_out = block.out_frame + frames;

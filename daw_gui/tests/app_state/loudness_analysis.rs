@@ -124,7 +124,7 @@ fn 走査中は再生と編集を受け付けない() {
     app.handle_event(AppEvent::Play);
     assert!(!app.cur.transport.is_playing, "解析中に再生が始まっている");
     assert!(
-        !drain(&mut audio_rx).contains(&AudioCommand::Play { project: app.pk() }),
+        !drain(&mut audio_rx).contains(&AudioCommand::Play { project: app.pk(), preroll_samples: 0 }),
         "解析中に Play が engine へ飛んでいる"
     );
 
