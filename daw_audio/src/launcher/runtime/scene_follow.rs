@@ -20,6 +20,8 @@ pub(super) struct SceneRun {
     /// `at` を導いたときの列の設定。`Song` 側で変わったら走行中でも張り直す
     /// ([`LauncherRuntime::resync_scene_follow`]、行の `armed_follow` と対)。
     pub(super) armed: FollowAction,
+    /// `at` の発火がセルを鳴らしうるか (行の `follow_leads` と対)。
+    pub(super) leads: bool,
 }
 
 impl SceneRun {
@@ -37,6 +39,7 @@ impl SceneRun {
             time_beats: 4.0,
             multiplier: 1,
         },
+        leads: false,
     };
 }
 
@@ -74,6 +77,7 @@ impl LauncherRuntime {
             at: follow::due_beat(&follow, base, longest).unwrap_or(f64::INFINITY),
             longest,
             base,
+            leads: follow::may_start_cell(&follow),
             armed: follow,
         };
     }
@@ -92,6 +96,7 @@ impl LauncherRuntime {
             return;
         }
         self.scene.armed = scene.follow.clone();
+        self.scene.leads = follow::may_start_cell(&scene.follow);
         self.scene.at =
             follow::next_due_beat(&scene.follow, self.scene.base, self.scene.longest, now)
                 .unwrap_or(f64::INFINITY);
@@ -131,6 +136,7 @@ impl LauncherRuntime {
                 // 再武装は **初回と同じ長さ** (その列の最長セル) で張る。
                 let longest = self.scene.longest;
                 self.scene.base = fire;
+                self.scene.leads = follow::leads_somewhere(&follow, &self.occupied[..n], pos, scene_pos);
                 self.scene.at =
                     follow::due_beat(&follow, fire, longest).unwrap_or(f64::INFINITY);
             }

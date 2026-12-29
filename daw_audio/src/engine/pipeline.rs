@@ -86,8 +86,6 @@ pub struct Pipeline {
     audition: Vec<(u32, NoteTransition)>,
     /// 計画では曲末に着いて止まったが、まだ聞こえていない。
     ended: bool,
-    /// 再生 / seek で位置を置いてから、まだ 1 ブロックも進めていない。
-    just_placed: bool,
 }
 
 impl Pipeline {
@@ -116,7 +114,6 @@ impl Pipeline {
             audition_frames: 0,
             audition: Vec::with_capacity(MAX_PREVIEWS),
             ended: false,
-            just_placed: false,
         }
     }
 
@@ -397,9 +394,7 @@ impl ProjectRt {
         }
     }
 
-    /// 再生 / seek で位置を置いた。
     fn prime(&mut self) {
-        self.pipe.just_placed = true;
         self.pipe.priming = u64::from(self.last_sample_rate) * PRIME_MS / 1000;
     }
 
@@ -692,7 +687,6 @@ impl ProjectRt {
             *s.cancelled.get_mut() = false;
             (s.frames, s.playing, s.playhead, s.preroll, s.opened) = (n, playing, playhead, 0, opened);
             (s.click, s.ends, s.last, s.fade_out, s.fade_in, s.rendered) = (false, false, false, false, fade_in, false);
-            s.starts_past_end = false;
             (s.due, s.tempo_epoch, s.jumped) = (due, tempo_epoch, self.launcher.jumped_beats());
             s.latency = self.cached_schedule.master_latency_samples;
             s.beats_per_bar = i64::from(song.map_or(4, |s| s.time_sig.0).max(1));
@@ -945,7 +939,7 @@ impl ProjectRt {
         let mut new_ph = playhead;
         if self.playing {
             new_ph = playhead + n as u64;
-            let just_placed = std::mem::take(&mut self.pipe.just_placed);
+            let head_beat = self.playhead_beats;
             let region = self.loop_region;
             let bounds = self.song_bounds.samples;
             let loop_bounds = if region.enabled {
@@ -968,8 +962,8 @@ impl ProjectRt {
             } else if let Some(end) = end {
                 self.playhead_beats = end;
             }
-            // r.md #87: ランチャーが鳴っている / 鳴り出すのを待っている間は曲末で止めない。
-            let keep = self.shared.recording_requested.load(Ordering::Acquire) || self.launcher.any_cell_playing_or_queued();
+            // r.md #87: ランチャーが鳴っている / この先鳴り出す間は曲末で止めない。
+            let keep = self.shared.recording_requested.load(Ordering::Acquire) || self.launcher.any_cell_playing_or_due();
             if reached_transport_end(keep, loop_end, song_end) {
                 self.pipe.flush_next = true;
                 if let Some((start, _)) = loop_bounds {
@@ -982,8 +976,17 @@ impl ProjectRt {
                 } else {
                     self.playing = false;
                     self.pipe.ended = true;
+                    let past_end = match rendered_beat {
+                        Some(_) => self.song_bounds.reached_at_beat(head_beat, region, false).1,
+                        None => ended_at(bounds, playhead),
+                    };
+                    if past_end && self.pipe.run.is_some_and(|r| r.0 == playhead) {
+                        // 走り出した最初のブロックで止まる。画面には走ったことが出ないので、位置も動かさない (動かすと、再生を
+                        // 押すたびに画面の位置から 1 ブロックずつ離れる)。
+                        (new_ph, self.playhead_beats) = (playhead, head_beat);
+                    }
                     let s = self.pipe.slot_mut(seq);
-                    (s.ends, s.starts_past_end) = (true, just_placed && ended_at(bounds, playhead));
+                    (s.ends, s.past_end) = (true, past_end);
                 }
             }
             self.shared.playhead.store(new_ph, Ordering::Release);

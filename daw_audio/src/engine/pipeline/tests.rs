@@ -395,7 +395,7 @@ fn 描き溜めた折返しは止めたら無かったことになる() {
 /// 待っているセルが無くなれば今までどおり曲末で止まる。
 #[test]
 fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
-    use common::model::{Clip, SessionClip};
+    use common::model::{Clip, FollowAction, FollowActionKind, SessionClip};
     const BLOCKS_PER_BEAT: u64 = 24_000 / N as u64;
     let dir = bounce_temp_dir("pipeline_waiting_cell");
     let (mut song, latencies) = busy_song(&dir);
@@ -410,11 +410,21 @@ fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
         s
     };
     let cell = RowPlayback::Launcher { clip_id: 7 };
+    // 0.5 拍のワンショットが 4 拍から鳴り、1 拍後にフォローで鳴り直す (その間、鳴っている行は無い)。
+    let mut follow = with(cell, false);
+    let launch = &mut follow.tracks[0].session_clips[0];
+    launch.clip.length_beats = 0.5;
+    launch.launch.follow = FollowAction { enabled: true, a: FollowActionKind::PlayAgain, multiplier: 2, ..FollowAction::default() };
+    // 行き先の列が消えているフォローは、鳴り直しの所まで待って止まる。
+    let mut nowhere = follow.clone();
+    nowhere.tracks[0].session_clips[0].launch.follow.a = FollowActionKind::Jump { scene_id: 99 };
     // (曲, 始める拍, 止まる拍。None = 止まらない)
     let cases = [
         ("曲末の後ろから", with(cell, true), 2.5, None),
         ("曲末の手前から", with(cell, true), 1.5, None),
         ("ワンショット", with(cell, false), 2.5, Some(5)),
+        ("フォローで鳴り直す", follow, 2.5, None),
+        ("行き先の無いフォロー", nowhere, 2.5, Some(5)),
         ("止めた行だけ", with(RowPlayback::LauncherStopped, true), 2.5, Some(2)),
         ("アレンジだけ", with(RowPlayback::Arranger, true), 2.5, Some(2)),
         ("アレンジだけ、手前から", with(RowPlayback::Arranger, true), 1.5, Some(2)),
@@ -426,19 +436,26 @@ fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
             p.shared.pending_seek.store((from * 24_000.0) as u64, Ordering::Release);
             p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
             let (mut stopped, mut past_end, mut peak) = (None, false, 0.0_f32);
-            for _ in 0..5 * BLOCKS_PER_BEAT {
-                p.run(1);
+            for _ in 0..7 * BLOCKS_PER_BEAT / 2 {
+                p.callback();
+                if runners.is_some() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 let at = p.bridge.find_project(KEY).unwrap();
                 if stopped.is_none() && p.shared.playback.load(Ordering::Acquire) == PlaybackCommand::Stop as u8 {
                     stopped = Some((at.playhead_beat() + 1e-6) as u64);
                 }
-                past_end |= at.take_started_past_end();
+                past_end |= at.take_stopped_past_end();
                 if at.playhead_beat() > 4.1 {
-                    peak = p.dev.master_l[..N].iter().fold(peak, |m, x| m.max(x.abs()));
+                    peak = peak.max(common::meter::compute_block_peak(&p.dev.master_l[..N]));
                 }
             }
             assert_eq!(stopped, *stops, "{what} (runner {runners:?}): 止まった拍");
-            assert_eq!(past_end, *from > 2.0 && *stops == Some(2), "{what} (runner {runners:?}): すぐ止まった知らせ");
+            if *stops == Some(2) && *from > 2.0 {
+                let at = p.bridge.find_project(KEY).unwrap().playhead_samples();
+                assert_eq!(at, (from * 24_000.0) as u64, "{what} (runner {runners:?}): 走り出さずに止まったら動かない");
+            }
+            assert_eq!(past_end, *from > 2.0 && stops.is_some(), "{what} (runner {runners:?}): 曲末以降で止まった知らせ");
             assert_eq!(peak > 0.05, song.tracks[0].launcher == cell, "{what} (runner {runners:?}): セルの音 {peak}");
         }
     }

@@ -98,8 +98,9 @@ pub struct ProjectTelemetry {
     /// GUI が preroll ミラーの 0 を見て自前で導出すると、`StartRecording` 送信直後に
     /// 届いた stale な Tick (まだ preroll が立つ前の 0) で count-in を丸ごと飛ばす。
     pub recording_live: AtomicU32,
-    /// 再生 / seek で置いた位置が曲末かその後ろで、鳴らすセルも無いので、すぐ止まった (0/1)。daw_gui が読んで下ろす。
-    pub started_past_end: AtomicU32,
+    /// 曲末を通り過ぎたからではなく、位置が初めから曲末かその後ろで、鳴らすセルも無いので止まった (0/1)。daw_gui が読んで
+    /// 下ろす。
+    pub stopped_past_end: AtomicU32,
     /// 絵を撮りながらの書き出し (`WavExportKind::Video` の `paced`) で、WAV の頭からここ (秒、`f64::to_bits`) まで描いてよい。
     /// 書くのは daw_gui。
     pub export_limit: AtomicU64,
@@ -166,7 +167,7 @@ impl ProjectTelemetry {
         self.preroll_remaining_samples.store(0, Ordering::Release);
         self.playing.store(0, Ordering::Release);
         self.recording_live.store(0, Ordering::Release);
-        self.started_past_end.store(0, Ordering::Release);
+        self.stopped_past_end.store(0, Ordering::Release);
     }
 
     /// daw_gui: 絵を撮りながらの書き出しを始める前に呼ぶ (許すまで先へ進ませない)。
@@ -263,14 +264,14 @@ impl ProjectTelemetry {
         self.recording_live.load(Ordering::Acquire) != 0
     }
 
-    /// 曲末より後ろに置かれて、すぐ止まった (audio thread)。
-    pub fn report_started_past_end(&self) {
-        self.started_past_end.store(1, Ordering::Release);
+    /// [`Self::stopped_past_end`] を立てる (audio thread)。
+    pub fn report_stopped_past_end(&self) {
+        self.stopped_past_end.store(1, Ordering::Release);
     }
 
-    /// [`Self::report_started_past_end`] があったか (読んだら下ろす。読み手は GUI の poller だけ)。
-    pub fn take_started_past_end(&self) -> bool {
-        self.started_past_end.swap(0, Ordering::AcqRel) != 0
+    /// [`Self::stopped_past_end`] を読んで下ろす (読み手は GUI の poller だけ)。
+    pub fn take_stopped_past_end(&self) -> bool {
+        self.stopped_past_end.swap(0, Ordering::AcqRel) != 0
     }
 }
 

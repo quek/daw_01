@@ -694,19 +694,19 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
             // 観測する。
             let mut send_failed = false;
             for (key, slot) in bridge.live_projects() {
-                if proxy
-                    .send_event(AppEvent::Tick {
-                        project: key,
-                        samples: slot.playhead_samples(),
-                        beat: slot.playhead_beat(),
-                        preroll: slot.preroll_remaining(),
-                        playing: slot.playing(),
-                        recording_live: slot.recording_live(),
-                    })
-                    .is_err()
-                    || (slot.take_started_past_end() && proxy.send_event(AppEvent::StartedPastSongEnd { project: key }).is_err())
-                {
-                    send_failed = true;
+                let tick = AppEvent::Tick {
+                    project: key,
+                    samples: slot.playhead_samples(),
+                    beat: slot.playhead_beat(),
+                    preroll: slot.preroll_remaining(),
+                    playing: slot.playing(),
+                    recording_live: slot.recording_live(),
+                };
+                send_failed = proxy.send_event(tick).is_err();
+                if slot.take_stopped_past_end() {
+                    send_failed |= proxy.send_event(AppEvent::StoppedPastSongEnd { project: key }).is_err();
+                }
+                if send_failed {
                     break;
                 }
             }

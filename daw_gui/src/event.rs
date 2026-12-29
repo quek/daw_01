@@ -795,9 +795,8 @@ pub enum AppEvent {
         playing: bool,
         recording_live: bool,
     },
-    /// 再生 / seek で置いた位置が曲末かその後ろで、鳴らすセルも無いので、engine がすぐ止まった
-    /// (`ProjectTelemetry::started_past_end`)。
-    StartedPastSongEnd { project: common::protocol::ProjectKey },
+    /// 再生位置が曲末以降なので engine が止まった (`ProjectTelemetry::stopped_past_end`)。
+    StoppedPastSongEnd { project: common::protocol::ProjectKey },
     /// r.md #50: テレメトリスレッドの `MasterAnalyzer` が 1 ティックぶん解析した
     /// マスターメーターの表示状態。`Box` なのは variant を巨大にしないため
     /// (`AppEvent` は全 variant が最大サイズに揃うので、配列を直載せすると

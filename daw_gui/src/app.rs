@@ -1168,7 +1168,7 @@ impl AppData {
             AppEvent::SetMasterGain(amp) => {
                 self.set_master_gain(amp);
             }
-            AppEvent::StartedPastSongEnd { project } => {
+            AppEvent::StoppedPastSongEnd { project } => {
                 if project == self.pk() {
                     self.ui_ephemeral.status_message = "再生位置が曲の終わり以降なので、再生を止めました".into();
                 }

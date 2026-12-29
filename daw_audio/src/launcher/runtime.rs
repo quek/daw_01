@@ -126,6 +126,9 @@ struct RowRuntime {
     /// 走行中でも張り直す — 鳴っているセルにインスペクタで「次のセル」を付けても、
     /// 撃ち直すまで一度も発火しなかった。
     armed_follow: FollowAction,
+    /// `follow_at` の発火がセルを鳴らしうるか ([`LauncherRuntime::any_cell_playing_or_due`])。張ったときは設定だけで決め、
+    /// 発火して何も起きなかったら、行き先が解けるかで決め直す。
+    follow_leads: bool,
     /// ワンショットが終わる song 拍 (`INFINITY` = ループする / 鳴っていない)。
     end_at: f64,
     /// [`LaunchMode::Gate`] / [`LaunchMode::Repeat`] で押されているセル (0 = なし)。
@@ -149,6 +152,7 @@ impl RowRuntime {
             follow_clip_id: 0,
             follow_at: f64::INFINITY,
             armed_follow: FollowAction::default(),
+            follow_leads: false,
             end_at: f64::INFINITY,
             held_clip_id: 0,
             repeating: false,
@@ -436,18 +440,23 @@ impl LauncherRuntime {
         shift(&mut self.scene.at);
     }
 
-    /// セルを鳴らしている行か、鳴り出すのを待っている行が 1 つでもあるか。
+    /// セルが鳴っているか、この先セルが鳴り出す予定があるか。
     ///
     /// **曲末オートストップの抑止**に使う (`reached_transport_end`)。セルは
     /// アレンジの曲末と無関係に回るので、ここが `true` の間は「曲が終わった」を
     /// 停止の理由にしない。停止 (`Silent`) やアレンジ主導の行、止める予約 / アレンジへ返す予約は数えない。
     ///
-    /// 待っている行も数えるのは、再生の始まりではどのセルも量子化の境目への予約 (`seed_row`) だから: 数えないと、曲末より
-    /// 後ろから再生したときに、境目へ着く前に止まってセルが鳴らない。
+    /// 予定も数えるのは、鳴っている行の無い間があるから: 再生の始まりでは、どのセルも量子化の境目への予約
+    /// (`seed_row`)。ワンショットが鳴り終わってからフォローアクションが次のセルを鳴らすまでも、鳴っている行は無い。
     #[must_use]
-    pub fn any_cell_playing_or_queued(&self) -> bool {
-        let queued = |r: &RowRuntime| r.queued.is_some_and(|q| matches!(q.target, QueueTarget::Cell(_)));
-        self.rows.iter().any(|r| matches!(r.phase, RowPhase::Cell { .. }) || queued(r))
+    pub fn any_cell_playing_or_due(&self) -> bool {
+        let follows = |at: f64, leads: bool| self.follow_enabled && at.is_finite() && leads;
+        let sounds = |r: &RowRuntime| {
+            matches!(r.phase, RowPhase::Cell { .. })
+                || matches!(r.queued, Some(Queued { target: QueueTarget::Cell(_), .. }))
+                || follows(r.follow_at, r.follow_leads)
+        };
+        follows(self.scene.at, self.scene.leads) || self.rows.iter().any(sounds)
     }
 
     /// フォローアクションの乱数を引く拍 = song 拍 `fire` から跳びを除いた走行拍
@@ -1149,6 +1158,7 @@ impl LauncherRuntime {
                 if let Some(at) = follow::due_beat(&cell.follow, fire, cell.length_beats) {
                     self.rows[idx].follow_clip_id = clip_id;
                     self.rows[idx].follow_at = at;
+                    self.rows[idx].follow_leads = follow::leads_somewhere(&cell.follow, &self.occupied[..n], from, scene_pos);
                 }
                 phase
             }
@@ -1351,6 +1361,7 @@ fn arm_timers(row: &mut RowRuntime, cells: &RowCells<'_>) {
         return;
     };
     row.armed_follow = c.follow.clone();
+    row.follow_leads = follow::may_start_cell(&c.follow);
     if let Some(at) = follow::due_beat(&c.follow, launch_beat, loop_len) {
         row.follow_clip_id = clip_id;
         row.follow_at = at;
@@ -1361,6 +1372,7 @@ fn arm_timers(row: &mut RowRuntime, cells: &RowCells<'_>) {
 /// 起点 `launch_beat` から周期を刻んで `now` 以降で最初の発火へ (過去へ張ると暴発する)。
 fn rearm_follow(row: &mut RowRuntime, cell: &CellRef, now: f64) {
     row.armed_follow = cell.follow.clone();
+    row.follow_leads = follow::may_start_cell(&cell.follow);
     row.follow_clip_id = 0;
     row.follow_at = f64::INFINITY;
     let RowPhase::Cell { clip_id, launch_beat, loop_len, .. } = row.phase else {
