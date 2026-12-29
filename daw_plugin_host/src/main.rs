@@ -34,6 +34,7 @@ mod editor_window;
 mod loop_wake;
 mod main_loop;
 mod os_loop;
+mod plugin_env;
 mod plugin_instance;
 mod plugin_thread;
 mod process_scaffold;
