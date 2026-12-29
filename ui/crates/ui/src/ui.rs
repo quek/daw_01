@@ -779,6 +779,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             file_hover,
             now,
             pending_shortcuts: &mut pending_shortcuts,
+            was_typing: self.last_typing_focus,
             typing_focus: &mut typing_focus,
             undo_to_app: &mut undo_to_app,
             text_metrics: &mut self.text_metrics,
@@ -1002,6 +1003,8 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     // ---- M8 Phase 30 shortcut ----
     /// frame 頭で `shortcut_map.matches` した name 一覧。`take_shortcut(name)` で 1 度だけ消費。
     pub(crate) pending_shortcuts: &'a mut Vec<&'static str>,
+    /// 前のフレームに入力中だったか (このフレームのキーは、頭で focus を持つ欄のもの)。
+    pub(crate) was_typing: bool,
     /// [`Ui::set_typing_focus`] の宣言。
     pub(crate) typing_focus: &'a mut bool,
     /// [`Ui::pass_undo_to_app`] の宣言。

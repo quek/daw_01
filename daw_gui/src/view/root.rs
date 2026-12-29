@@ -114,6 +114,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     if shown.replace(document).is_some_and(|last| last != document) {
         ui.drop_ongoing_input();
     }
+    give_escape_to_field(app, ui);
     transport::draw(app, ui, transport_rect);
 
     // inspector を左カラムにフル高さで配置し、 その右 (右カラム) を上から アレンジ / Mixer / エディタ の段に
@@ -1191,39 +1192,41 @@ fn dispatch_close_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
     }
 }
 
-/// `Esc` の振り分け (`dispatch_shortcuts` の末尾を切り出したもの)。
-fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
-    // rename (track header / clip rect の inline text_input) と Audio Editor
-    // (エディタの段) は同時には開かないので順番でも実用 OK。
-    // plugin picker / send picker が開いている間は escape を消費しない
-    // (= track_picker / plugin_picker の modal が close_on_escape で閉じる)。
-    //
-    // piano_roll の歌詞 inline 編集中も escape を消費しない。 この
-    // `dispatch_shortcuts` は `editor_panel::draw` (= piano_roll widget) より前に走るため、
-    // ここで `take_shortcut("escape")` を消費すると widget の歌詞キャンセルハンドラ
-    // (piano_roll.rs) に escape が届かず、 代わりに下の選択解除 branch が走って編集中
-    // clip が deselect → MIDI エディタが空表示になってしまう。 編集中はここで消費せず
-    // widget に委ねる (widget が `take_shortcut("escape")` で歌詞編集を cancel する)。
-    // 条件は piano_roll widget が実際に走る状況 (クリップのタブ + Audio Editor 非表示) に
-    // 一致させる (`app.cur.peph.piano_roll_lyric_editing` 単独だと stale-true で誤委譲しうる)。
-    // クリップのタブが見えていないエディタは閉じない (見えないものを閉じて Esc を食うと、
-    // 仮想鍵盤や選択解除が 1 回遅れる)。
-    let tab1_shown = app.cur.view.look.panels.clip_editor_shown();
-    let pianoroll_lyric_editing = tab1_shown
+/// Esc を自分で受ける画面が開いているか (開いている間、`Esc` の振り分けは手を出さない)。
+fn escape_is_taken(app: &AppData) -> bool {
+    // ピアノロールの歌詞の欄は、ピアノロールが Esc を取って閉じる。印だけが残っていることがあるので、ピアノロールが実際に
+    // 出ているときに限る (クリップのタブで、Audio Editor も Automation Editor も出ていない)。
+    let pianoroll_lyric_editing = app.cur.view.look.panels.clip_editor_shown()
         && app.cur.peph.audio_editor_clip.is_none()
         && app.automation_editor_target().is_none()
         && app.cur.peph.piano_roll_lyric_editing;
-    if !app.ui_ephemeral.is_plugin_picker_open
-        && app.cur.peph.font_picker.is_none()
-        && app.cur.peph.send_picker.is_none()
-        && app.ui_ephemeral.track_preset_dialog.is_none()
-        && !pianoroll_lyric_editing
-        // r.md #157: コードのポップアップは自分で Esc を取って閉じる (`view::chord_popup`)。
-        && app.cur.peph.chord_band.popup.is_none()
-        // 音色の一覧と保存の画面も同じ (`view::fm4::preset`)。
-        && !app.cur.peph.fm4_preset.is_open()
-        && ui.take_shortcut("escape")
-    {
+    // plugin picker / font picker / send picker / トラックプリセットは modal が close_on_escape で閉じる。
+    app.ui_ephemeral.is_plugin_picker_open
+        || app.cur.peph.font_picker.is_some()
+        || app.cur.peph.send_picker.is_some()
+        || app.ui_ephemeral.track_preset_dialog.is_some()
+        || pianoroll_lyric_editing
+        // r.md #157: コードのポップアップ (`view::chord_popup`)。
+        || app.cur.peph.chord_band.popup.is_some()
+        // 音色の一覧と保存の画面 (`view::fm4::preset`)。
+        || app.cur.peph.fm4_preset.is_open()
+}
+
+/// 打っている欄があれば、Esc をその欄の取り消しに使う (選択解除や窓を閉じるのは、もう 1 回押したとき)。どの欄よりも先に呼ぶ。
+/// 改名と点の値の欄は、編集中の状態を持つ [`dispatch_escape_key`] が閉じる。
+fn give_escape_to_field(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    let closed_by_state = app.cur.inline_rename_active() || app.cur.peph.editing_automation_point.is_some();
+    if !closed_by_state && !escape_is_taken(app) && !app.loudness_in_progress() {
+        ui.hand_escape_to_field();
+    }
+}
+
+/// `Esc` の振り分け (`dispatch_shortcuts` の末尾を切り出したもの)。
+fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    // クリップのタブが見えていないエディタは閉じない (見えないものを閉じて Esc を食うと、
+    // 仮想鍵盤や選択解除が 1 回遅れる)。
+    let tab1_shown = app.cur.view.look.panels.clip_editor_shown();
+    if !escape_is_taken(app) && ui.take_shortcut("escape") {
         if app.cur.inline_rename_active() {
             // どの rename でも Esc は取消だけ (入力欄が画面外に出て自分では Esc を受けられないものも、ここで解く)。
             ui.push_edit(Edit::mutate(|app: &mut AppData| app.cur.cancel_inline_renames()));
@@ -1311,6 +1314,8 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
     }
 }
 
+#[cfg(test)]
+mod field_tests;
 #[cfg(test)]
 mod undo_event_tests;
 
