@@ -12,6 +12,7 @@ use common::audio_bridge::AudioBridgeHandle;
 use common::metrics_bridge::MetricsBridgeHandle;
 use common::scope_bridge::ScopeBridgeHandle;
 
+use crate::device::clock::ClockFit;
 use crate::device::input::{DeviceIo, InputBlock};
 use crate::engine::{self, DeviceRt, SharedState};
 
@@ -35,6 +36,8 @@ pub(crate) struct OutputRenderer {
     declick_released_at: Option<u64>,
     // resource monitor (r.md #3): DSP load average の EMA 状態。
     dsp_load_ema: f32,
+    /// コールバックの時刻から当てる、デバイスのフレームの時刻。
+    clock: ClockFit,
     // r.md #49: アイドル park に入るまでの連続無音サンプル数。
     idle_park_samples: u64,
 }
@@ -74,6 +77,7 @@ impl OutputRenderer {
             declick_t: None,
             declick_released_at: None,
             dsp_load_ema: 0.0,
+            clock: ClockFit::new(session_sample_rate),
             idle_park_samples: sr64 * engine::IDLE_PARK_DELAY_SECS,
         }
     }
@@ -85,6 +89,7 @@ impl OutputRenderer {
         // resource monitor (r.md #3): 描く処理全体の時間を測る。 plugin 処理は worker pool でブロッキング同期
         // されるため、 この区間に plugin 負荷が含まれる。 `Instant::now()` は RT 許容。
         let cb_start = std::time::Instant::now();
+        let cb_ns = common::mono_time::now_ns();
         let channels = self.channels;
         let sr = self.session_sample_rate;
         let frames = (data.len() / channels).min(common::process_data::MAX_FRAMES);
@@ -94,6 +99,7 @@ impl OutputRenderer {
             out_frame: input.device_frame(),
             input_latency_frames: self.shared.input_latency_frames.load(Ordering::Relaxed),
             output_latency_frames: self.shared.output_latency_frames.load(Ordering::Relaxed),
+            clock: self.clock.observe(cb_ns, input.device_frame(), frames),
         };
         self.local.process_buffer(&self.bridge, &self.scope, &self.device_scope, sr, frames, io);
         self.metrics.set_render_ahead(self.local.is_ahead());

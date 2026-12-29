@@ -4,10 +4,12 @@
 //! - backend 2 種 ([`system`] = OS 標準 / [`synthetic`] = 合成): 自分の形式の buffer を
 //!   f32 に直して [`callback`] (engine の入口。全 backend 共通) を呼ぶだけ。
 //! - [`input`]: RT でデバイスの入力 ch の音を読む口 (録音の取り出しと、描画の中のモニター)。
+//! - [`clock`]: デバイスのフレームと時刻の対応 (録音の印)。
 //! - [`monitor`]: 別デバイスの入力を渡す ring。
 //! - [`enumerate`]: この PC のデバイスの列挙 (開かない)。
 
 pub mod callback;
+pub mod clock;
 pub mod control;
 pub mod enumerate;
 pub mod input;

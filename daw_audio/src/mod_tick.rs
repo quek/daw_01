@@ -789,7 +789,7 @@ impl LaneClock<'_> {
         }
         let phase = phase_at_frame(self.rows.store_rows(at).lane(view.pos), self.prev_frame);
         let beat = match phase {
-            RowPhase::Arranger | RowPhase::Silent => self.beat,
+            RowPhase::Arranger | RowPhase::Silent | RowPhase::Recording { .. } => self.beat,
             // 張り直した直後の刻みの境界は、撃った拍より手前にありうる。
             RowPhase::Cell { launch_beat, .. } => self.prev_beat.max(launch_beat),
         };

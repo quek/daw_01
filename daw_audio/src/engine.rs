@@ -69,6 +69,9 @@ pub enum EngineCommand {
     /// [`common::model::LaunchSettings`]) が要るので、IPC スレッドでは解決せず audio thread の
     /// [`crate::launcher::LauncherRuntime`] へそのまま積む。
     Atomic { project: ProjectKey, batch: AtomicBatch },
+    /// セルへの録音 1 つ。予約の操作 ([`LaunchRequest::Record`](crate::launcher::LaunchRequest)) と同じ ring を通すので、必ず
+    /// 先に着く。
+    CellTake { project: ProjectKey, take: Arc<crate::audio_rec::cell::CellTakeCtl> },
     /// 鍵盤レーン click のプレビュー note-on (gui_01 #055)。`velocity` は normalized 0..=1。
     /// 流すのは [`ProjectRt::push_preview`]。
     PreviewNoteOn {
@@ -1750,6 +1753,7 @@ mod multi_project_tests {
                     out_frame: k * N as u64,
                     input_latency_frames: 0,
                     output_latency_frames: 0,
+                    ..DeviceIo::NONE
                 };
                 r.dev.process_buffer(&r.bridge, &r.scope, &r.device_scope, 48_000, N, io);
             }

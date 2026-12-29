@@ -11,17 +11,24 @@ struct ShownRow {
     key: RowKey,
     phase: RowPhase,
     queued: Option<(QueueTarget, f64)>,
+    /// セルへ録っている行の、録り始めた拍。
+    recording_since: f64,
 }
 
 impl ShownRow {
-    fn of(r: &RowRuntime) -> Self {
-        Self { key: r.key, phase: r.phase, queued: r.queued.map(|q| (q.target, q.at_beat)) }
+    fn of(r: &RowRuntime, takes: &CellTakes) -> Self {
+        let recording_since = match r.phase {
+            RowPhase::Recording { clip_id } => takes.start_beat(r.key, clip_id).unwrap_or_default(),
+            _ => 0.0,
+        };
+        Self { key: r.key, phase: r.phase, queued: r.queued.map(|q| (q.target, q.at_beat)), recording_since }
     }
 
     fn snapshot(&self, beat: f64) -> ab::LauncherRowSnapshot {
         let (state, playing_clip_id, progress, launch_beat) = match self.phase {
             RowPhase::Arranger => (ab::LAUNCHER_STATE_ARRANGER, 0, 0.0, 0.0),
             RowPhase::Silent => (ab::LAUNCHER_STATE_STOPPED, 0, 0.0, 0.0),
+            RowPhase::Recording { clip_id } => (ab::LAUNCHER_STATE_RECORDING, clip_id, 0.0, self.recording_since),
             RowPhase::Cell { clip_id, loop_len, cell_start_beat, launch_beat, .. } => {
                 let p = match self.phase.effective_beat(beat) {
                     Some(b) if loop_len > 0.0 => {
@@ -38,7 +45,7 @@ impl ShownRow {
             }
         };
         let queued_clip_id = match self.queued.map(|q| q.0) {
-            Some(QueueTarget::Cell(id)) => id,
+            Some(QueueTarget::Cell(id) | QueueTarget::Record(id) | QueueTarget::FinishRecord(id)) => id,
             Some(QueueTarget::Stop) => ab::LAUNCHER_QUEUED_STOP,
             Some(QueueTarget::Arranger) => ab::LAUNCHER_QUEUED_ARRANGER,
             None => 0,
@@ -83,11 +90,11 @@ impl LauncherRuntime {
     pub fn snapshot_shown(&self, block: &mut LauncherBlock) {
         block.shown.clear();
         let room = block.shown.capacity();
-        block.shown.extend(self.rows.iter().take(room).map(ShownRow::of));
+        block.shown.extend(self.rows.iter().take(room).map(|r| ShownRow::of(r, &self.takes)));
     }
 
     /// 拍 `beat` での今の行の状態を、[`LauncherBlock::publish`] と同じ値で。
     pub fn shown_rows(&self, beat: f64) -> impl Iterator<Item = (u64, ab::LauncherRowSnapshot)> + '_ {
-        self.rows.iter().map(ShownRow::of).map(move |row| (row.key.packed(), row.snapshot(beat)))
+        self.rows.iter().map(|r| ShownRow::of(r, &self.takes)).map(move |row| (row.key.packed(), row.snapshot(beat)))
     }
 }

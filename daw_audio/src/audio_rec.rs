@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use common::audio_take::{AudioTakeRequest, AudioTakeSegment};
 use common::protocol::{AudioEvent, ProjectKey};
 
+pub mod cell;
 pub mod writer;
 
 #[cfg(test)]
@@ -385,6 +386,8 @@ impl RecorderTap {
 pub struct RecHub {
     take_tx: rtrb::Producer<TakeSet>,
     retired_rx: rtrb::Consumer<TakeSet>,
+    /// 動いているセルの録音。描画側 (RT) が手放すときに最後の参照にならないよう、ここが最後まで持つ。
+    cells: Vec<Arc<cell::CellTakeCtl>>,
 }
 
 /// recv loop の口と、デバイスのコールバックへ差し込む tap。
@@ -393,7 +396,7 @@ pub fn channel() -> (RecHub, RecorderTap) {
     let (take_tx, incoming) = rtrb::RingBuffer::new(MAX_ACTIVE_SETS);
     let (retired, retired_rx) = rtrb::RingBuffer::new(MAX_ACTIVE_SETS * 2);
     let tap = RecorderTap { incoming, retired, active: Vec::with_capacity(MAX_ACTIVE_SETS), last_end: 0 };
-    (RecHub { take_tx, retired_rx }, tap)
+    (RecHub { take_tx, retired_rx, cells: Vec::new() }, tap)
 }
 
 impl RecHub {
@@ -433,5 +436,6 @@ impl RecHub {
         while let Ok(set) = self.retired_rx.pop() {
             drop(set);
         }
+        self.release_cells();
     }
 }

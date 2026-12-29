@@ -218,7 +218,7 @@ pub fn read_lane(reader: &mut LaneReader<'_>, view: LaneView<'_>, phase: RowPhas
 pub fn read_curve(reader: &mut LaneReader<'_>, view: LaneView<'_>, phase: RowPhase, beat: f64) -> Option<f64> {
     let (clip, beat) = match phase {
         RowPhase::Arranger => (view.arrangement_clip(beat), beat),
-        RowPhase::Silent => (None, beat),
+        RowPhase::Silent | RowPhase::Recording { .. } => (None, beat),
         // セルは、行の実効拍で引く。
         RowPhase::Cell { clip_id, .. } => match phase.effective_beat(beat) {
             Some(eff) => (view.cell(clip_id).map(|c| &c.clip).filter(|c| c.covers(eff)), eff),

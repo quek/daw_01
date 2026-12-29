@@ -107,13 +107,21 @@ pub struct DeviceIo<'a> {
     /// 開いているデバイスの入力 / 出力レイテンシ (frames、`AudioDeviceInfo` と同じ値)。
     pub input_latency_frames: u32,
     pub output_latency_frames: u32,
+    /// `out_frame` と時刻の対応。
+    pub clock: super::clock::DeviceClock,
 }
 
 #[cfg(test)]
 impl DeviceIo<'static> {
     /// 入力もデバイスも無い描画 (検査用)。
     pub const NONE: DeviceIo<'static> =
-        DeviceIo { input: InputBlock::EMPTY, out_frame: 0, input_latency_frames: 0, output_latency_frames: 0 };
+        DeviceIo {
+            input: InputBlock::EMPTY,
+            out_frame: 0,
+            input_latency_frames: 0,
+            output_latency_frames: 0,
+            clock: super::clock::DeviceClock { zero_ns: 0.0, epoch: 0 },
+        };
 }
 
 #[cfg(test)]

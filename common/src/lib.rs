@@ -8,6 +8,7 @@ pub mod audio_render;
 /// r.md #156: オーディオ入力の録音の wire 型。
 pub mod audio_take;
 pub mod automation;
+pub mod cell_take;
 pub mod chord_detect;
 pub mod chord_follow;
 pub mod chord_name;
@@ -28,6 +29,7 @@ pub mod loudness;
 pub mod loudness_report;
 pub mod meter;
 pub mod metrics_bridge;
+pub mod mono_time;
 pub mod mod_graph;
 pub mod mod_plane;
 pub mod lyric_from_notes;

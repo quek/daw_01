@@ -11,6 +11,7 @@
 mod loop_edge;
 mod present;
 mod slot;
+mod takes;
 mod turn;
 
 use self::slot::{BlockSlot, slot_index};
@@ -275,6 +276,7 @@ impl ProjectRt {
         self.cancel_all();
         self.skip_cancelled();
         // r.md #87: 書き出し中に届いたローンチ操作は捨てる。溜めておくと、書き出し明けに全部同時に発火する。
+        self.launcher.close_takes();
         self.launcher.clear_requests();
         let playhead = self.shared.playhead.load(Ordering::Acquire);
         // r.md #156: 進行中のオーディオ入力の録音を閉じる。
@@ -315,6 +317,7 @@ impl ProjectRt {
         let first = if keep { self.keep_turn(head) } else { Some(head) };
         let Some(first) = first else { return };
         let waiting = self.pipe.previews_next.len();
+        self.undo_takes(first);
         for seq in first..self.pipe.next {
             self.cancel_block(seq);
         }
@@ -440,6 +443,7 @@ impl ProjectRt {
             }
             (true, PlaybackCommand::Stop) => {
                 self.playing = false;
+                self.launcher.close_takes();
                 self.pipe.priming = 0;
                 // count-in は「再生中」の一形態なので、止めたら一緒に捨てる。
                 self.count_in = CountIn::default();
@@ -731,6 +735,7 @@ impl ProjectRt {
             s.live.held.clear();
             s.live.monitored.clear();
             s.scope.clear();
+            s.takes.clear();
             s.scope_watch = self.device_scope_watch;
             *s.cancelled.get_mut() = false;
             (s.frames, s.playing, s.playhead, s.preroll, s.opened) = (n, playing, playhead, 0, opened);
@@ -829,7 +834,9 @@ impl ProjectRt {
         self.launcher.set_follow_enabled(self.shared.follow_actions_enabled.load(Ordering::Acquire));
         let recording = playing && self.shared.recording_requested.load(Ordering::Acquire);
         self.launcher.hold_recorded_rows(song, &self.song_index, recording, &self.recording_lanes);
+        self.launcher.begin_takes(span, playing, seq, sample_rate);
         self.launcher.update(song, &self.song_index, span, song.global_launch_quantize, self.was_playing);
+        self.launcher.snapshot_takes(&mut self.pipe.slots[i].takes);
         self.was_playing = playing;
         self.pipe.slots[i].index = Some(Arc::clone(&self.song_index));
         self.pipe.slots[i].jumped = self.launcher.jump_mark();
@@ -1150,6 +1157,7 @@ impl ProjectRt {
             let k = (s.frames - offset).min(n - done);
             add_into(&mut out_l[done..done + k], &s.l[offset..offset + k]);
             add_into(&mut out_r[done..done + k], &s.r[offset..offset + k]);
+            self.hear_takes(ctx.io, seq, (offset, k), done, sample_rate);
             done += k;
             self.pipe.offset += k;
             if self.pipe.offset == self.pipe.slot(seq).frames {
@@ -1165,6 +1173,7 @@ impl ProjectRt {
             self.pipe.resume_at = done;
         }
         self.skip_cancelled();
+        self.launcher.report_takes(self.pipe.play);
         while self.pipe.turns() < ahead && self.plan_block(&mut ctx, sample_rate, n, 0) {}
         let coming = self.pipe.play + u64::from(self.pipe.offset > 0);
         self.step_audition(&mut ctx, coming, n);

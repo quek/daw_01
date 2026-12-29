@@ -33,6 +33,9 @@ pub const LAUNCHER_STATE_ARRANGER: u32 = 0;
 pub const LAUNCHER_STATE_PLAYING: u32 = 1;
 /// ランチャーが握っているが無音 (Stop Clips)。
 pub const LAUNCHER_STATE_STOPPED: u32 = 2;
+/// ランチャーが握っていて、セルへ録っている (行は無音)。`playing_clip_id` = 録っているセル、`launch_beat` = 録り始めた拍。
+/// 終わりの予約があれば `queued_clip_id` も同じセル。始まりを待つ間は、前の状態のまま `queued_clip_id` が録るセル。
+pub const LAUNCHER_STATE_RECORDING: u32 = 3;
 
 /// [`LauncherRowSnapshot::queued_clip_id`] が「停止の予約」を表す値。
 /// `clip.id` は 1 から採番されるので実 id と衝突しない。
