@@ -913,9 +913,11 @@ pub enum BounceMode {
 }
 
 /// 歌唱 bounce の合成待ち (`PrepareVocalSynth` → `VocalSynthReady`)。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PendingVocalSynthBounce {
     pub target: ClipKey,
+    /// 合成を頼んだ歌。待つ間に変わったら、頼み直す。
+    pub sung: Option<crate::state::SungMetadata>,
 }
 
 /// `Z` キーの段階ズームが復元用に積む arrangement の view 状態スナップショット。

@@ -1,4 +1,4 @@
-//! 他の部品の上に重ねる入力欄 (改名 / オートメーションの点の値) が、自分の上の pointer を独り占めする仕組み。
+//! 他の部品の上に重ねる入力欄 (改名 / オートメーションの点の値 / 歌詞の帯の行) が、自分の上の pointer を独り占めする仕組み。
 //!
 //! 欄はアレンジ・Mixer・ランチャーの **後** に描くので、そのままだと先に描いた部品も同じ press を読み、欄の中を
 //! ドラッグして文字を選ぶとクリップが動き、ダブルクリックで単語を選ぶとエディタが開く。daw-ui の floating region
@@ -14,6 +14,7 @@ use crate::app::AppData;
 pub(crate) enum InlineField {
     Rename,
     AutomationValue,
+    Lyric,
 }
 
 #[derive(Default)]

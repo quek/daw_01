@@ -1,6 +1,7 @@
 //! handler::selection_view — clip/note 選択 + view state + arrange follow/zoom + ノート編集の口
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+use crate::state::project::PendingFit;
 use super::note_selection::group_by_rep;
 use super::pianoroll_open::{clip_range, is_note_range, key_track_clips};
 use crate::state::*;
@@ -1012,9 +1013,10 @@ impl AppData {
         }
         let (grid_w, grid_h) = self.cur.peph.last_pianoroll_grid_size;
         if grid_w < 16.0 || grid_h < 16.0 {
-            self.cur.peph.pending_pianoroll_fit = true;
+            self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown, to_range: true });
             return;
         }
+        self.refit_when_lyric_strip_moves(&shown, true);
         // 横: 範囲そのもの (前後に 1 拍の余白)。
         let multi = shown.len() >= 2;
         let origin = self.pianoroll_origin_in(&shown);
@@ -1088,9 +1090,10 @@ impl AppData {
         }
         let (grid_w, grid_h) = self.cur.peph.last_pianoroll_grid_size;
         if grid_w < 16.0 || grid_h < 16.0 {
-            self.cur.peph.pending_pianoroll_fit = true;
+            self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown, to_range: false });
             return;
         }
+        self.refit_when_lyric_strip_moves(&shown, false);
         let multi = shown.len() >= 2;
         let origin = self.pianoroll_origin_in(&shown);
 

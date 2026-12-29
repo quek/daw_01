@@ -5,7 +5,7 @@
 
 use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey};
 
-use super::TextInputState;
+use super::{LineOfText, LineStep, TextInputState};
 use crate::id::WidgetId;
 use crate::input::ImeEvent;
 use crate::text_edit::EditKind;
@@ -43,6 +43,16 @@ impl Command {
     }
 }
 
+/// `key` が欄への貼り付けか。
+pub(crate) fn is_paste(key: &KeyEvent, mods: Modifiers, shortcut: Option<&str>) -> bool {
+    Command::of(key, mods, shortcut) == Some(Command::Paste)
+}
+
+/// Enter で行を分ける修飾キーか。
+pub(crate) fn splits_line(mods: Modifiers) -> bool {
+    mods.alt || mods.ctrl || mods.shift
+}
+
 /// 1 フレームのキー / IME 入力の結果。意味は [`super::TextInputResponse`] の同名の field。
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
@@ -53,6 +63,7 @@ pub(super) struct KeyOutcome {
     pub(super) escaped: bool,
     pub(super) nav: i32,
     pub(super) typed: bool,
+    pub(super) line: Option<LineStep>,
 }
 
 /// 1 行の欄に入れられる形にする: 改行・タブなどの制御文字を捨てる。空白に置き換えないのは、歌詞の欄が 1 文字を
@@ -61,9 +72,15 @@ fn single_line(pasted: &str) -> String {
     pasted.chars().filter(|c| !c.is_control()).collect()
 }
 
+/// 複数行の文の 1 行へ貼る形にする: 改行 (`\n` に揃える) を残し、ほかの制御文字と、前後の改行を捨てる。
+fn lines_of(pasted: &str) -> String {
+    let kept: String = pasted.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|&c| c == '\n' || !c.is_control()).collect();
+    kept.trim_matches('\n').to_string()
+}
+
 impl<M: ?Sized + 'static> Ui<'_, M> {
     /// focus 中の欄に届いたキー / IME 入力を処理する。
-    pub(super) fn text_input_keys(&mut self, wid: WidgetId) -> KeyOutcome {
+    pub(super) fn text_input_keys(&mut self, wid: WidgetId, line: Option<LineOfText>) -> KeyOutcome {
         let ime = self.take_ime_events_if_focused(wid);
         let keys = self.take_keyboard_events_if_focused(wid);
         if ime.is_empty() && keys.is_empty() {
@@ -86,15 +103,19 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let state: &mut TextInputState = self.widget_state(wid);
         out.changed |= state.apply_ime(ime);
         for (key, command) in keys {
+            // 欄は focus を放す。続きのキーは次に開く欄のもの (フレームを分けるのは `KeyReader`)。
+            if out.line.is_some() {
+                break;
+            }
             if let Some(command) = command {
-                if let Some(text) = state.apply_command(command, clipboard.as_deref(), &mut out) {
+                if let Some(text) = state.apply_command(command, clipboard.as_deref(), line, &mut out) {
                     // 同じフレームの「コピー → 貼り付け」は、いまコピーした文を貼る。
                     clipboard = Some(text.clone());
                     copied = Some(text);
                 }
                 continue;
             }
-            state.apply_key(&key, mods, &mut out);
+            state.apply_key(&key, mods, line, &mut out);
         }
         if let Some(text) = copied {
             self.set_clipboard_text(text);
@@ -130,7 +151,13 @@ impl TextInputState {
     }
 
     /// 編集操作を実行する。clipboard に書く文があれば返す。
-    fn apply_command(&mut self, command: Command, clipboard: Option<&str>, out: &mut KeyOutcome) -> Option<String> {
+    fn apply_command(
+        &mut self,
+        command: Command,
+        clipboard: Option<&str>,
+        line: Option<LineOfText>,
+        out: &mut KeyOutcome,
+    ) -> Option<String> {
         let ed = &mut self.editor;
         // 変換中の文字はカーソルの所に浮いているので、下の文を履歴で動かさない。
         let composing = !self.preedit.is_empty();
@@ -146,20 +173,38 @@ impl TextInputState {
             }
             Command::Paste => {
                 // 読めない / 空の clipboard では何もしない (選択を消さない)。
-                let text = single_line(clipboard?);
+                let text = if line.is_some() { lines_of(clipboard?) } else { single_line(clipboard?) };
                 if !text.is_empty() {
                     out.changed |= ed.insert(&text, EditKind::Other);
+                }
+                if text.contains('\n') {
+                    out.line = Some(LineStep::Pasted { at: ed.cursor() });
                 }
             }
         }
         None
     }
 
-    fn apply_key(&mut self, key: &KeyEvent, mods: Modifiers, out: &mut KeyOutcome) {
+    /// Backspace が、前の行につなぐ所 (最初でない行の頭) にカーソルがあるか。
+    pub(super) fn joins_previous(&self, line: LineOfText) -> bool {
+        !line.first && self.editor.selection() == (0, 0)
+    }
+
+    fn apply_key(&mut self, key: &KeyEvent, mods: Modifiers, line: Option<LineOfText>, out: &mut KeyOutcome) {
         // 変換を確定する / 取り消すキーは入力方式が使い、ここには届かない。だから変換の直後に届いた Enter も、欄の確定。
         let composing = !self.preedit.is_empty();
+        let joins = line.is_some_and(|line| self.joins_previous(line));
         let ed = &mut self.editor;
         match key.physical_key {
+            PhysicalKey::Enter | PhysicalKey::NumpadEnter if line.is_some() && splits_line(mods) => {
+                if !composing && !key.repeat {
+                    out.changed |= ed.insert("", EditKind::Other);
+                    out.line = Some(LineStep::Split { at: ed.cursor() });
+                }
+            }
+            PhysicalKey::Backspace if joins => {
+                out.line = (!composing && !key.repeat).then_some(LineStep::JoinPrevious);
+            }
             // 長押しのリピートは確定にしない (確定で出た確認を、見る前に通してしまう)。
             PhysicalKey::Enter | PhysicalKey::NumpadEnter => out.committed |= !composing && !key.repeat,
             PhysicalKey::Escape => out.escaped |= !composing,

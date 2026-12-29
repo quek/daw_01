@@ -331,6 +331,7 @@ impl AppData {
     pub(crate) fn after_undo_redo(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
         // (epoch bump / gesture chain 切断は SongDoc::undo/redo が実施済み。)
         self.drop_dead_song_refs(audio_editor_key);
+        self.follow_lyric_edit();
         // 入力中の値と名前は取り消す (undo で対象が消えれば commit 先が無くなり、入力欄も描かれなくなる)。
         self.cur.peph.editing_automation_point = None;
         self.cur.cancel_inline_renames();

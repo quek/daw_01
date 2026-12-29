@@ -134,6 +134,8 @@ pub mod section_event;
 pub mod sc_listen;
 pub mod device_mix;
 pub mod follow_global;
+/// 歌詞の帯の入力欄。
+pub mod lyric_edit;
 pub mod lyric_text;
 pub mod select_all;
 pub mod selection_view;

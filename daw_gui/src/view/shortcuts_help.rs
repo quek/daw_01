@@ -101,6 +101,8 @@ static MOUSE_GESTURES: &[MouseGestureDef] = &[
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "Shift+ドラッグ (端)", description: "選択ノート全体を伸縮 (反対側の端は固定。Alt で吸着なし)" },
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "ドラッグ (下部レーン)", description: "ベロシティ / 発音確率を変更 (レーン左で切り替え)" },
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "ダブルクリック (下部レーン)", description: "ベロシティ / 発音確率を既定値に戻す" },
+    MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "クリック (歌詞の帯)", description: "歌詞の行を直す (Tab で次の行、行の頭の Backspace で前の行につなぐ)" },
+    MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "Shift+Enter (歌詞の欄)", description: "行を分ける (Alt / Ctrl+Enter も同じ)" },
     // オートメーション
     MouseGestureDef { category: MouseCategory::Automation, gesture: "ダブルクリック (帯 / セル)", description: "Automation Editor で開く" },
     MouseGestureDef { category: MouseCategory::Automation, gesture: "ダブルクリック (空き)", description: "ポイントを追加" },

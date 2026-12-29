@@ -315,21 +315,16 @@ pub struct ProjectVoicevox {
     /// Transform 等の非 vocal 編集で VOICEVOX 合成が走る問題の修正)。差分検出で送信を
     /// 抑える `sync_ara_documents` の `ara_doc_cache` と同 idiom。device (re)load 時に
     /// 該当 entry を破棄して初回 seed 合成を保証する (`SlotPluginLoadedFromChild`)。
-    pub voicevox_metadata_sent: std::collections::HashMap<
-        u64,
-        (
-            f32,
-            f32,
-            Vec<common::plugin_metadata::NoteMetadata>,
-            Vec<common::plugin_metadata::TalkMetadata>,
-        ),
-    >,
+    pub voicevox_metadata_sent: std::collections::HashMap<u64, SungMetadata>,
     /// r.md #75: builtin VOICEVOX device ごとに、最後に `SetVocalSynthPriority` で送った
     /// 再生ヘッド位置 (拍)。1 拍以上動いたときだけ再送するための記憶 (= トランスポート中
     /// でも IPC は数 Hz 以下に収まる)。**再合成はトリガしない**軽量ヒントなので、
     /// `voicevox_metadata_sent` (再送デデュープ) とは別に持つ。
     pub priority_sent: std::collections::HashMap<u64, f64>,
 }
+
+/// builtin VOICEVOX device 1 つの歌唱 / 読み上げの入力 `(bpm, chunk_secs, notes, talk)`。
+pub type SungMetadata = (f32, f32, Vec<common::plugin_metadata::NoteMetadata>, Vec<common::plugin_metadata::TalkMetadata>);
 
 /// 旧 `UiPrefs` の per-project 部分 = `ViewState` として `.daw` に保存されるもの +
 /// session-only だが Song スコープの id で引くもの。
@@ -377,6 +372,15 @@ pub struct ProjectView {
         std::collections::HashMap<u64, common::model::EditorWindowGeometry>,
     /// 本体の中に出したプラグインエディタの見え方 (device_id ごと)。`ViewState.plugin_editor_panels` で保存する。
     pub plugin_editor_panels: std::collections::HashMap<u64, common::model::EditorPanelPlace>,
+}
+
+/// 予約した、ピアノロールの表示合わせ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingFit {
+    /// 予約したときに開いていたクリップ。
+    pub shown: Vec<ClipKey>,
+    /// 選んだ範囲に合わせる (`false` = クリップ全体)。
+    pub to_range: bool,
 }
 
 /// 旧 `UiEphemeral` の per-project 部分 (hover / rename / スクラブ / テクスチャキャッシュ等、
@@ -582,6 +586,8 @@ pub struct ProjectEphemeral {
     /// 表示集合に居ない値は [`AppData::pianoroll_target_clip`] が無視するので stale で
     /// 壊れない。 `None` なら、出ている並びの先頭が対象になる。
     pub pianoroll_focus_clip: Option<ClipKey>,
+    /// ピアノロールの歌詞の帯。session-only / Undo 対象外。
+    pub lyric_strip: crate::handler::lyric_edit::LyricStrip,
     /// カーソルキーで動かし続けているノート (`handler::note_nudge`)。session-only / Undo 対象外。
     pub nudge_run: Option<crate::handler::note_nudge::NudgeRun>,
     /// Audio Editor 内のマウス hover 位置を **content-local** 拍 (content 原点 = 0。左端を trim した
@@ -634,7 +640,8 @@ pub struct ProjectEphemeral {
     /// 確定したフレームの Edit 内で消費 → `fit_piano_roll_to_clip` を再実行する。
     /// これが無いと「Piano Roll タブ未表示で clip を選択 → タブを開いても fit
     /// されない、 2 回目以降のみ fit」 という初回 fit 喪失バグになる。
-    pub pending_pianoroll_fit: bool,
+    /// 描くまでに開くクリップが替わったら捨てる (替わった先の、覚えてある表示を上書きしない)。
+    pub pending_pianoroll_fit: Option<PendingFit>,
     /// r.md #63: arrangement widget が分割した **`lanes` Rect の実寸** (px)。
     /// ruler と Arranger (section) 帯を除いた、 track 行が実際に描かれ scissor される領域。
     /// `last_pianoroll_grid_size` と同じ「レイアウト SSoT が返した実 rect を記録する」 idiom で、
@@ -1056,6 +1063,7 @@ impl ProjectState {
                 automation_editor_hover_beat: None,
                 automation_editor_px_per_beat: None,
                 pianoroll_focus_clip: None,
+                lyric_strip: Default::default(),
                 nudge_run: None,
                 audio_editor_hover_beat_in_clip: None,
                 audio_editor_zoom_x: 0.0,
@@ -1066,7 +1074,7 @@ impl ProjectState {
                 inspector_scroll_floor: None,
                 rack_panel_heights: std::collections::HashMap::new(),
                 last_pianoroll_grid_size: (0.0, 0.0),
-                pending_pianoroll_fit: false,
+                pending_pianoroll_fit: None,
                 last_arrange_lanes_size: (0.0, 0.0),
                 last_arrange_rows: Vec::new(),
                 open_sidechain_panel: None,
