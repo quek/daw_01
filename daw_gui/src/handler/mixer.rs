@@ -270,6 +270,8 @@ impl AppData {
         let slot = Arc::clone(&self.ipc.rescan_result);
         let proxy = self.ipc.event_proxy.clone();
         let job = Arc::clone(&self.ipc.child_job);
+        // 検証用の起動では隔離 root の下 (ユーザーの控えを書き換えない)。
+        let cache = self.ui_prefs.app_dirs.as_ref().map(common::app_dirs::AppDirs::plugin_database);
         std::thread::spawn(move || match crate::subprocess::scan_plugins(&*job) {
             Some(mut db) => {
                 // VST3 / CLAP とも descriptor からは port 構成が分からない
@@ -309,7 +311,7 @@ impl AppData {
                 }
                 // probe 済みを示す版を立てる (起動時の自動再 probe 判定用)。
                 db.set_port_probe_version(common::plugin_db::PORT_PROBE_VERSION);
-                if let Some(cache) = common::plugin_db::default_cache_path()
+                if let Some(cache) = cache
                     && let Err(e) = db.save_to_file(&cache)
                 {
                     tracing::warn!(

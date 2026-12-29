@@ -81,8 +81,8 @@ pub fn prepare(xwayland_dir: Option<PathBuf>) -> Result<Prepared, Unavailable> {
     })
 }
 
-/// 接続 B を張る。daw_gui は plugin_host の WAYLAND_DISPLAY を外し、元の値を `DAW01_PARENT_WAYLAND_DISPLAY` で渡す
-/// (プラグインが Wayland に直接出ないように。§9.4)。無ければ WAYLAND_DISPLAY (手で起こしたとき)。
+/// 接続 B を張る。検証用の起動の daw_gui は、WAYLAND_DISPLAY につながらない名前を入れ、元の値を `DAW01_PARENT_WAYLAND_DISPLAY`
+/// で渡す (プラグインがユーザーの画面に出ないように。`daw_gui::background_run`)。無ければ WAYLAND_DISPLAY。
 fn connect_parent() -> Result<Connection, String> {
     let Some(name) = std::env::var_os("DAW01_PARENT_WAYLAND_DISPLAY") else {
         return Connection::connect_to_env().map_err(|e| e.to_string());
