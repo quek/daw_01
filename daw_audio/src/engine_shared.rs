@@ -112,7 +112,7 @@ pub fn buffer_is_idle(
 /// - **録音中** — 録音は曲の後ろへ素材を継ぎ足す操作でもあり、最後のクリップの
 ///   末尾で勝手に止まると曲の続きを録れない (参照 DAW 5 製品とも曲末で録音を
 ///   止めない)。
-/// - **ランチャーが鳴っている** (r.md #87) — セルはアレンジのクリップの外側で
+/// - **ランチャーが鳴っている / この先鳴り出す** (r.md #87) — セルはアレンジのクリップの外側で
 ///   自分の時間軸を回すので、「アレンジの曲末」は再生をやめる理由にならない。
 ///   ここを見落とすと、アレンジが空の曲でセルを撃った瞬間に曲末判定が立ち、
 ///   **1 小節ほど鳴ってから勝手に停止する** (= ループしないように見える。
@@ -120,13 +120,13 @@ pub fn buffer_is_idle(
 ///   という紛らわしい症状になる)。
 #[must_use]
 pub fn reached_transport_end(
-    keep_rolling: bool,
+    keep_rolling: impl FnOnce() -> bool,
     loop_end_reached: Option<bool>,
     song_has_ended: bool,
 ) -> bool {
     match loop_end_reached {
         Some(reached) => reached,
-        None => !keep_rolling && song_has_ended,
+        None => song_has_ended && !keep_rolling(),
     }
 }
 
@@ -747,7 +747,7 @@ mod idle_park_tests {
         ];
         for (keep_rolling, loop_end, playhead, ended, expect) in cases {
             assert_eq!(
-                reached_transport_end(keep_rolling, loop_end.map(|end: u64| playhead >= end), ended),
+                reached_transport_end(|| keep_rolling, loop_end.map(|end: u64| playhead >= end), ended),
                 expect,
                 "keep_rolling={keep_rolling} loop_end={loop_end:?} ph={playhead} ended={ended}"
             );

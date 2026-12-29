@@ -98,6 +98,9 @@ pub struct ProjectTelemetry {
     /// GUI が preroll ミラーの 0 を見て自前で導出すると、`StartRecording` 送信直後に
     /// 届いた stale な Tick (まだ preroll が立つ前の 0) で count-in を丸ごと飛ばす。
     pub recording_live: AtomicU32,
+    /// 曲末を通り過ぎたからではなく、位置が初めから曲末かその後ろで、鳴らすセルも無いので止まった (0/1)。daw_gui が読んで
+    /// 下ろす。
+    pub stopped_past_end: AtomicU32,
     /// 絵を撮りながらの書き出し (`WavExportKind::Video` の `paced`) で、WAV の頭からここ (秒、`f64::to_bits`) まで描いてよい。
     /// 書くのは daw_gui。
     pub export_limit: AtomicU64,
@@ -164,6 +167,7 @@ impl ProjectTelemetry {
         self.preroll_remaining_samples.store(0, Ordering::Release);
         self.playing.store(0, Ordering::Release);
         self.recording_live.store(0, Ordering::Release);
+        self.stopped_past_end.store(0, Ordering::Release);
     }
 
     /// daw_gui: 絵を撮りながらの書き出しを始める前に呼ぶ (許すまで先へ進ませない)。
@@ -259,6 +263,16 @@ impl ProjectTelemetry {
     pub fn recording_live(&self) -> bool {
         self.recording_live.load(Ordering::Acquire) != 0
     }
+
+    /// [`Self::stopped_past_end`] を立てる (audio thread)。
+    pub fn report_stopped_past_end(&self) {
+        self.stopped_past_end.store(1, Ordering::Release);
+    }
+
+    /// [`Self::stopped_past_end`] を読んで下ろす (読み手は GUI の poller だけ)。
+    pub fn take_stopped_past_end(&self) -> bool {
+        self.stopped_past_end.swap(0, Ordering::AcqRel) != 0
+    }
 }
 
 /// Owning handle to the audio shared memory region.
@@ -266,6 +280,8 @@ pub struct AudioBridgeHandle {
     shmem: NamedShmem,
     /// この region の os_id。伸びる面の名前 ([`plane_shmem_id`]) の起点。
     os_id: String,
+    /// 何代目の daw_audio の面か ([`Self::begin_generation`])。使うのは daw_gui だけ。
+    generation: AtomicU64,
 }
 
 impl AudioBridgeHandle {
@@ -273,7 +289,7 @@ impl AudioBridgeHandle {
         let shmem = NamedShmem::create(os_id, AudioBridge::SIZE)?;
         // Zero-initialize so every slot starts free (`project_key == 0`) and silent.
         unsafe { std::ptr::write_bytes(shmem.as_ptr(), 0, AudioBridge::SIZE) };
-        let handle = Self { shmem, os_id: os_id.to_owned() };
+        let handle = Self { shmem, os_id: os_id.to_owned(), generation: AtomicU64::new(0) };
         for slot in &handle.bridge().projects {
             slot.reset();
         }
@@ -282,7 +298,7 @@ impl AudioBridgeHandle {
 
     pub fn open(os_id: &str) -> Result<Self> {
         let shmem = NamedShmem::open(os_id, AudioBridge::SIZE)?;
-        Ok(Self { shmem, os_id: os_id.to_owned() })
+        Ok(Self { shmem, os_id: os_id.to_owned(), generation: AtomicU64::new(0) })
     }
 
     /// この region の os_id ([`TelemetryPlane`] の名前の起点)。
@@ -297,6 +313,18 @@ impl AudioBridgeHandle {
 
     pub fn bridge(&self) -> &AudioBridge {
         unsafe { &*self.ptr() }
+    }
+
+    /// 何代目の daw_audio の面か。面の値より **先に** 読むと、値がその代かそれより後のものだと言える。
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// 前の daw_audio が終わった (次を起こす前か、もう起こさないとき)。残った値を全 slot から消し、代を進める。
+    pub fn begin_generation(&self) {
+        self.bridge().projects.iter().for_each(ProjectTelemetry::reset);
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// writer (daw_audio, off-RT): `key` 用の空き slot を claim する。面を reset して
@@ -388,6 +416,11 @@ mod tests {
         h.project(a).set_master_limiter_gr_db(-2.5);
         assert_eq!(h.find_project(ProjectKey(7)).unwrap().playhead_samples(), 4800);
         assert_eq!(h.live_projects().count(), 2);
+        // daw_audio を起こし直す: slot は残り、前の代の値は残らない。
+        h.begin_generation();
+        assert_eq!(h.generation(), 1);
+        assert_eq!(h.live_projects().count(), 2);
+        assert!(!h.project(a).playing());
 
         h.release_project_slot(a);
         assert!(h.find_project(ProjectKey(7)).is_none());

@@ -276,6 +276,8 @@ pub struct LauncherRuntime {
     table: RowSourceTable,
     /// [`common::model::launch_group`] へ渡す作業領域 (事前確保)。
     occupied: Vec<bool>,
+    /// 列のフォローアクションをたどるときの作業領域 (たどった列、容量 [`MAX_SCENES`])。
+    scene_walk: Vec<usize>,
     scene: SceneRun,
     /// 直近の `Song` snapshot の `last_launched_scene_id`。行の
     /// [`RowRuntime::seeded`] と同じ役割 (列版の差分検出)。
@@ -321,6 +323,7 @@ impl LauncherRuntime {
             inbox: Vec::with_capacity(INBOX_CAP),
             table: growth.table,
             occupied: vec![false; MAX_SCENES],
+            scene_walk: Vec::with_capacity(MAX_SCENES),
             scene: SceneRun::NONE,
             seeded_scene: 0,
             last_project_id: 0,
@@ -434,16 +437,39 @@ impl LauncherRuntime {
             shift(&mut row.end_at);
         }
         shift(&mut self.scene.at);
+        shift(&mut self.scene.base);
     }
 
-    /// セルを鳴らしている行が 1 つでもあるか。
+    /// セルが鳴っているか、この先セルが鳴り出す予定があるか。
     ///
     /// **曲末オートストップの抑止**に使う (`reached_transport_end`)。セルは
     /// アレンジの曲末と無関係に回るので、ここが `true` の間は「曲が終わった」を
-    /// 停止の理由にしない。停止 (`Silent`) やアレンジ主導の行は数えない。
+    /// 停止の理由にしない。停止 (`Silent`) やアレンジ主導の行、止める予約 / アレンジへ返す予約は数えない。
+    ///
+    /// 予定も数えるのは、鳴っている行の無い間があるから: 再生の始まりでは、どのセルも量子化の境目への予約
+    /// (`seed_row`)。ワンショットが鳴り終わってからフォローアクションが次のセルを鳴らすまでも、鳴っている行は無い。
+    /// 行き先にセルの無いフォロー (空の列どうしを回るだけ、など) は数えない — 数えると無音のまま止まらない。
+    ///
+    /// RT 安全: 確保無し。行き先を調べるのは、鳴っている行も予約も無いときだけ。
     #[must_use]
-    pub fn any_cell_playing(&self) -> bool {
-        self.rows.iter().any(|r| matches!(r.phase, RowPhase::Cell { .. }))
+    pub fn any_cell_playing_or_due(&mut self, song: &Song, index: &SongIndex) -> bool {
+        let song = SongRef { song, index };
+        let sounds = |r: &RowRuntime| {
+            matches!(r.phase, RowPhase::Cell { .. }) || matches!(r.queued, Some(Queued { target: QueueTarget::Cell(_), .. }))
+        };
+        self.rows.iter().any(sounds) || (self.follow_enabled && (self.scene_follow_starts_cell(song) || self.row_follow_starts_cell(song)))
+    }
+
+    /// ワンショットが鳴り終わった行のフォローアクションが、この先セルを鳴らしうるか。
+    fn row_follow_starts_cell(&mut self, song: SongRef<'_>) -> bool {
+        let Self { rows, occupied, .. } = self;
+        rows.iter().filter(|r| r.follow_at.is_finite()).any(|r| {
+            let Some((cells, _)) = row_of(song, r.key) else { return false };
+            let Some(cell) = cells.find_by_clip(r.follow_clip_id) else { return false };
+            let n = fill_row_occupancy(occupied, &song, &cells);
+            let from = song.index.scene_pos(cell.scene_id).unwrap_or(0);
+            follow::destinations(&cell.follow, &occupied[..n], from, |id| song.index.scene_pos(id)).any(|to| occupied[..n].get(to) != Some(&false))
+        })
     }
 
     /// フォローアクションの乱数を引く拍 = song 拍 `fire` から跳びを除いた走行拍
@@ -1901,6 +1927,53 @@ mod tests {
         step(&mut rt, &song, 3.99);
         assert_eq!(rt.rows().track_row(0).tail.cell_clip_id(), Some(11), "次の列へ行かない");
         assert_eq!(rt.rows().track_row(1).tail, RowPhase::Silent);
+    }
+
+    /// 折り返した後に列のフォロー設定を変えても、周期は折り返した先の拍で数え続ける。
+    #[test]
+    fn 折り返した後に設定を変えても列のフォローアクションは遅れない() {
+        let mut song = two_rows();
+        song.scenes[0].follow = FollowAction { enabled: true, linked: false, a: FollowActionKind::Next, chance_a: 100, ..FollowAction::default() };
+        let mut rt = LauncherRuntime::for_song(&song);
+        step(&mut rt, &song, 0.0);
+        rt.push_request(LaunchRequest::Scene { scene_id: 1, pressed: true, immediate: false });
+        step(&mut rt, &song, 0.0);
+        step(&mut rt, &song, 3.0);
+        rt.on_transport_jump(-2.0); // 拍 3 → 1。4 拍の周期は拍 2 で終わる。
+        song.scenes[0].follow.b = FollowActionKind::Stop;
+        step(&mut rt, &song, 1.0);
+        step(&mut rt, &song, 1.99);
+        assert_eq!(rt.rows().track_row(0).tail.cell_clip_id(), Some(11), "列 2 へ移る");
+    }
+
+    /// 列のフォローアクションが無音のまま回るだけなら曲末で止め、空の列をたどった先でもセルが鳴るなら止めない。
+    #[test]
+    fn 列のフォローアクションは_行き着く先にセルがあるときだけ鳴り出す予定に数える() {
+        let goes = |to| FollowActionKind::Jump { scene_id: to };
+        let follow = |a, b, chance_a| FollowAction { enabled: true, linked: false, a, b, chance_a, ..FollowAction::default() };
+        let always = |a| follow(a, FollowActionKind::NoAction, 100);
+        let linked = FollowAction { linked: true, ..always(goes(1)) };
+        // 列 1 だけにセルがあり、空の列 3 を撃つ。(列 3 の設定, 列 4 の設定, 数えるか)
+        let cases = [
+            (always(FollowActionKind::PlayAgain), always(goes(1)), false),
+            (always(goes(4)), always(goes(3)), false),
+            (always(goes(4)), always(goes(1)), true),
+            (follow(goes(4), goes(1), 90), always(goes(3)), true),
+            // 空の列は長さを持たないので、Linked のフォローは発火しない。
+            (always(goes(4)), linked, false),
+            (always(goes(1)), FollowAction::default(), true),
+        ];
+        for (k, (third, fourth, counts)) in cases.into_iter().enumerate() {
+            let mut song = two_rows();
+            song.tracks[0].session_clips.pop();
+            song.scenes.extend([Scene::new(3), Scene::new(4)]);
+            (song.scenes[2].follow, song.scenes[3].follow) = (third, fourth);
+            let mut rt = LauncherRuntime::for_song(&song);
+            step(&mut rt, &song, 0.0);
+            rt.push_request(LaunchRequest::Scene { scene_id: 3, pressed: true, immediate: false });
+            step(&mut rt, &song, 0.0);
+            assert_eq!(rt.any_cell_playing_or_due(&song, &SongIndex::build(&song)), counts, "{k}");
+        }
     }
 
     /// r.md #161: 全体 off の間はクリップのフォローアクションが発火せず、セルは撃った位相のまま回り続ける。

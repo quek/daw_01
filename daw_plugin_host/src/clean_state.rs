@@ -33,6 +33,13 @@ pub(crate) unsafe fn restore(
     // SAFETY: 呼び側の契約 (quiesced window)。
     let audio = unsafe { half.get() };
     as_audio_thread(|| ring_out(audio, sample_rate, max_frames, transport, DECAYED_SECS + latency_secs, limit));
+    reactivate(plugin, sample_rate, max_frames)
+}
+
+/// `plugin` を activate し直す (いま active でなくてもよい)。設定は残る。`Err` = activate できなかった (音は出せない)。
+///
+/// plugin-main thread で、worker が触っていないときに呼ぶ。
+pub(crate) fn reactivate(plugin: &mut dyn LoadedPlugin, sample_rate: f64, max_frames: u32) -> Result<()> {
     plugin.stop_processing();
     plugin.deactivate();
     plugin.activate(sample_rate, 64, max_frames)?;

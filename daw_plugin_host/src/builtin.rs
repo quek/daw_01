@@ -122,6 +122,9 @@ impl AudioProcessorHalf for SilenceAudioHalf {
 /// reference implementation for future builtins.
 pub struct Silence {
     activated: bool,
+    /// 持ち主のいない設定 (読んだ物をそのまま保存する)。
+    #[cfg(test)]
+    state: Option<Vec<u8>>,
     audio: Arc<AudioHalf>,
 }
 
@@ -129,12 +132,20 @@ impl Silence {
     fn new() -> Self {
         Self {
             activated: false,
+            #[cfg(test)]
+            state: None,
             audio: AudioHalf::new(Box::new(SilenceAudioHalf {
                 out_l: Vec::new(),
                 out_r: Vec::new(),
             })),
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// この thread で、[`Silence`] の activate があと何回失敗するか。
+    pub(crate) static REFUSE_ACTIVATE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl LoadedPlugin for Silence {
@@ -156,6 +167,11 @@ impl LoadedPlugin for Silence {
         _min_frames: u32,
         max_frames: u32,
     ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(left) = REFUSE_ACTIVATE.get().checked_sub(1) {
+            REFUSE_ACTIVATE.set(left);
+            anyhow::bail!("activate を断った");
+        }
         // SAFETY: quiesced window (install / reinit call sites).
         unsafe { self.audio.get().on_activate(sample_rate, max_frames) };
         self.activated = true;
@@ -182,11 +198,18 @@ impl LoadedPlugin for Silence {
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {
+        #[cfg(test)]
+        return Ok(self.state.clone());
         // Stateless.
+        #[cfg(not(test))]
         Ok(None)
     }
 
     fn state_load(&mut self, _data: &[u8]) -> Result<()> {
+        #[cfg(test)]
+        {
+            self.state = Some(_data.to_vec());
+        }
         Ok(())
     }
 

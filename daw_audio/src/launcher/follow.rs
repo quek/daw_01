@@ -101,6 +101,26 @@ pub fn resolve(
     apply(kind, occupied, from, scene_pos, seed, step)
 }
 
+/// 抽選で選ばれうる種類。
+fn drawn(action: &FollowAction) -> impl Iterator<Item = FollowActionKind> {
+    let (a, b) = (action.chance_a > 0, action.chance_a < 100);
+    [(a, action.a), (b, action.b)].into_iter().filter(|x| action.enabled && x.0).map(|x| x.1)
+}
+
+/// 発火したとき、移りうる列。
+pub fn destinations(
+    action: &FollowAction,
+    occupied: &[bool],
+    from: usize,
+    scene_pos: impl Fn(u32) -> Option<usize> + Copy,
+) -> impl Iterator<Item = usize> {
+    // 塊の中から引く種類 (Any / Other) は代表の 1 つ。塊の列にはどれもセルがあるので、「セルのある列へ移りうるか」は変わらない。
+    drawn(action).filter_map(move |kind| match apply(kind, occupied, from, scene_pos, 0, 0) {
+        FollowOutcome::Go(to) => Some(to),
+        FollowOutcome::Keep | FollowOutcome::Stop => None,
+    })
+}
+
 /// 選ばれた 1 種を列 index へ落とす。
 fn apply(
     kind: FollowActionKind,

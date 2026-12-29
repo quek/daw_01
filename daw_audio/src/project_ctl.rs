@@ -1028,11 +1028,11 @@ fn load_song(
     // 保持される)。Song 内の id (track / device / audio_source /
     // ModSource …) はどれも project ごとに 1 から再採番されるので、
     // 変わった瞬間に **それらを key にした状態は全部無効** になる。
-    let project_switched = shared
-        .loaded_project_id
-        .swap(song.project_id, Ordering::AcqRel)
-        != song.project_id;
-    if project_switched {
+    let previous = shared.loaded_project_id.swap(song.project_id, Ordering::AcqRel);
+    let project_switched = previous != song.project_id;
+    // 初めての曲 (0) では捨てない: 先に届いている登録と遅れの報告は、この曲の物 (engine を起こし直したとき、plugin host の
+    // 返事は曲より先に着きうる)。
+    if project_switched && previous != 0 {
         tracing::info!(
             project = shared.key.0,
             project_id = song.project_id,
@@ -1294,6 +1294,29 @@ mod tests {
         assert_eq!(Arc::strong_count(&old_renderer), 2, "旧 renderer は RT ではなく recycle ring が持っている");
         ctl.housekeeping(sr, &phase_tables, None);
         assert_eq!(Arc::strong_count(&old_renderer), 1, "housekeeping (off-thread) が捨てる");
+    }
+
+    /// 曲より先に届いた遅れの報告は、初めての曲には使う。別の曲に替わったら捨てる。
+    #[test]
+    fn 曲より先に届いた報告は初めての曲に使い_別の曲では捨てる() {
+        let engine = EngineShared::new();
+        let bridge = AudioBridgeHandle::create(&format!("daw01_test_ctl_early_{}", std::process::id())).unwrap();
+        let (mut project_tx, _project_rx) = rtrb::RingBuffer::new(4);
+        let mut projects = HashMap::new();
+        let project = ProjectKey(1);
+        assert!(open_project(project, &mut projects, &engine, &bridge, &mut project_tx));
+        let ctl = projects.get_mut(&project).expect("ctl");
+        let phase_tables = ModPhaseTableBuilder::spawn();
+        let (mut cmd_tx, _cmd_rx) = EngineCommandSender::channel();
+        let (decode_tx, _decode_rx) = std::sync::mpsc::channel();
+        let early = AudioCommand::SetDeviceLatency { project, device_id: 5, samples: 64, from_song: false };
+        let songs = [7, 7, 8].map(|project_id| AudioCommand::LoadSong { project, song: common::model::Song { project_id, ..Default::default() } });
+        let mut kept = Vec::new();
+        for cmd in std::iter::once(early).chain(songs) {
+            handle_project_command(ctl, cmd, 48_000, &mut cmd_tx, &decode_tx, &phase_tables);
+            kept.push(**ctl.shared.device_latencies.load() != crate::graph::DeviceLatencies::new()); // arch-lint: allow-arcswap-load (test)
+        }
+        assert_eq!(kept, [true, true, true, false]);
     }
 
     /// transport 要求とランチャー操作は command ring で audio thread へ渡る。括りの中身は閉じたときの 1 件に

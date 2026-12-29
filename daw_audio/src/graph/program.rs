@@ -1143,7 +1143,11 @@ fn run_plugin(
     });
     // ノートの起点 (per-note 変調) は、届くノートの所の時刻で数える。
     let note_time = |frame: u32| ctx.transport(lag, frame).note_time();
-    let (_, secs0) = note_time(0);
+    let secs0 = note_time(0).1;
+    // 終わりで測る: 折り返しや seek がこのブロックの途中へ届くなら、その後に鳴り始めるノートの軸に合わせる。
+    let last = ctx.frames.saturating_sub(1);
+    let (here, now) = (note_time(last), ctx.transport(0, last).note_time());
+    voices.ahead = (now.0 - here.0, now.1 - here.1);
     let Some((entry, lease, ws)) = usable else {
         voices.skip(note_path, secs0, notes);
         pour(None, out_delay, n, |_, _, _| {});

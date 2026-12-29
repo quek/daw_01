@@ -114,8 +114,9 @@ impl Runner {
         // poll thread が毎 tick 送る。ここに入れ忘れると、停止中でも窓がアクティブな
         // 限り無条件再描画が 30fps で走り続け、#49 の省電力が事実上無効になる。
         // `DeviceSpectrumTick` (r.md #129) も同じ poll thread の tick (中身はダイジェストで指紋に入る)。
+        let polled = if let AppEvent::Telemetry { event, .. } = &event { event } else { &event };
         let is_tick = matches!(
-            event,
+            polled,
             AppEvent::Tick { .. }
                 | AppEvent::ModScalarsTick { .. }
                 | AppEvent::TrackVoicesTick { .. }

@@ -733,6 +733,9 @@ impl AppData {
             self.select_track(r.track_id);
         }
         self.resize_track_peak_display();
+        // 次のフレームを待たずに曲を届ける (engine は曲が替わると、それまでの plugin の登録と遅れの報告を
+        // 前の曲の物として捨てるので、plugin host の返事より先に)。
+        self.flush_song_sync();
         // r.md #165: 待つもの (plugin の応答 / asset decode) が何も無ければ、ここで一覧が確定する。
         self.settle_load_report();
         // 歌詞の本文に、まだ聞いていない読み (漢字 / 助詞の「は」「へ」) があれば聞く。
@@ -825,8 +828,8 @@ impl AppData {
     /// host にあるが Song に無い device は `RemoveSlotPlugin`、 Song にあるが
     /// host に無い / `plugin_id_str` が違う device は `SetSlotPlugin`。
     /// plugin_host の SetSlotPlugin handler は同 device に同 plugin_id を置く
-    /// dedup logic を持つので、 一致 device に改めて送信しても no-op
-    /// (`SlotPluginLoaded` を再 emit するだけ)。
+    /// dedup logic を持つので、 一致 device に改めて送信しても載せ直さない
+    /// (`SlotPluginLoaded` と遅れの報告を言い直すだけ)。
     ///
     /// plugin の **state** は `Song.PluginInstance::state` を
     /// `initial_state` として渡す。 host から降ろす編集 (削除 / 無効化 / 移動の deferred) と

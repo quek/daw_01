@@ -10,7 +10,11 @@
 
 use std::path::Path;
 
-fn run(extra: &[&str]) {
+#[allow(dead_code)]
+mod real_vst3_support;
+use real_vst3_support as rv;
+
+fn switch_device(extra: &[&str]) {
     let exe = env!("CARGO_BIN_EXE_daw_gui");
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("scripts").join("audio_device_switch.js");
 
@@ -29,12 +33,20 @@ fn run(extra: &[&str]) {
 
 #[test]
 fn audio_device_switch_via_script() {
-    run(&[]);
+    switch_device(&[]);
 }
 
 /// 実物の既定の出力デバイスを、本番と同じ条件で開く。
 #[test]
 #[ignore = "make test-real-audio"]
 fn audio_device_switch_on_the_real_device() {
-    run(&["--realtime", "--arg", "real=1"]);
+    switch_device(&["--realtime", "--arg", "real=1"]);
+}
+
+/// 起こし直した engine へ、読み込んだままの plugin の遅れの報告が届き直す (レートが同じ・違う・書き出しの後、2 つのタブとも)。
+#[test]
+fn plugin_latency_reaches_the_restarted_engine() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = dir.path().join("out.wav");
+    rv::run_script(env!("CARGO_BIN_EXE_daw_gui"), "device_switch_reports.js", &out, &[]);
 }

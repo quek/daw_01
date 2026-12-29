@@ -601,7 +601,7 @@ struct PlaneTicks {
 }
 
 impl PlaneTicks {
-    /// `false` = event loop が閉じた。面が開けない tick (engine がまだ作っていない / 開けない) は面の値を
+    /// `send` で流す。`false` = event loop が閉じた。面が開けない tick (engine がまだ作っていない / 開けない) は面の値を
     /// 送らない (GUI は前回値を保つ) — 面に依らない tick を巻き添えで止めない。
     fn send(
         &mut self,
@@ -609,9 +609,8 @@ impl PlaneTicks {
         project: common::protocol::ProjectKey,
         active: &common::audio_bridge::ProjectTelemetry,
         elapsed: f32,
-        proxy: &AppEventSender,
+        send: impl Fn(AppEvent) -> bool,
     ) -> bool {
-        let send = |event| proxy.send_event(event).is_ok();
         let plane_id = active.plane_id();
         if self.plane.as_ref().map_or(0, common::audio_bridge::TelemetryPlane::id) != plane_id {
             self.plane = (plane_id != 0)
@@ -693,19 +692,23 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
             // 「録音してよいか」は engine が所有する事実。GUI は他の telemetry と同じ面で
             // 観測する。
             let mut send_failed = false;
+            // 面の値より先に読む ([`AudioBridgeHandle::generation`])。
+            let generation = bridge.generation();
+            let send = |event| proxy.send_event(AppEvent::Telemetry { generation, event: Box::new(event) }).is_ok();
             for (key, slot) in bridge.live_projects() {
-                if proxy
-                    .send_event(AppEvent::Tick {
-                        project: key,
-                        samples: slot.playhead_samples(),
-                        beat: slot.playhead_beat(),
-                        preroll: slot.preroll_remaining(),
-                        playing: slot.playing(),
-                        recording_live: slot.recording_live(),
-                    })
-                    .is_err()
-                {
-                    send_failed = true;
+                let tick = AppEvent::Tick {
+                    project: key,
+                    samples: slot.playhead_samples(),
+                    beat: slot.playhead_beat(),
+                    preroll: slot.preroll_remaining(),
+                    playing: slot.playing(),
+                    recording_live: slot.recording_live(),
+                };
+                send_failed = !send(tick);
+                if slot.take_stopped_past_end() {
+                    send_failed |= !send(AppEvent::StoppedPastSongEnd { project: key });
+                }
+                if send_failed {
                     break;
                 }
             }
@@ -760,7 +763,7 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
                     break;
                 }
             }
-            if !plane_ticks.send(&bridge, active_key, active, elapsed, &proxy) {
+            if !plane_ticks.send(&bridge, active_key, active, elapsed, send) {
                 break;
             }
             // r.md #129 (Q14): EQ Par のスペクトラム。解析はマスターのスペクトラムと同じ設定で回す。

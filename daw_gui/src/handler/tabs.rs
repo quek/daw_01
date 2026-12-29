@@ -368,13 +368,12 @@ impl AppData {
             }
             self.with_project(key, |app| {
                 // state restore: plugin slots は restore_plugin_from_song で SetSlotPlugin
-                // 再送、 project_dir + LoadSong は次の frame flush (`last_synced_epoch` を
-                // 巻き戻して必ず送らせる)。
+                // 再送、 project_dir + LoadSong は最後の flush (`last_synced_epoch` を巻き戻して必ず送らせる)。
                 let song_snapshot = app.cur.song_doc.song().clone();
                 app.restore_plugin_from_song(&song_snapshot);
                 app.cur.pipc.last_synced_epoch = 0;
                 if matches!(kind, ChildKind::Audio) {
-                    // r.md #131: 新しい engine は「読み込み中の device」を知らない。送った記憶を捨て、次の frame flush が
+                    // r.md #131: 新しい engine は「読み込み中の device」を知らない。送った記憶を捨て、最後の flush が
                     // LoadSong より先に送り直す。
                     app.cur.pipc.last_sent_loading_devices.clear();
                 }
@@ -384,7 +383,7 @@ impl AppData {
                 if matches!(kind, ChildKind::Audio) {
                     app.set_loop_region(app.cur.transport.loop_region);
                     // r.md #129 (§10.14 / §10.18): SC Listen と device scope の watch も session state。
-                    // Listen は OpenProject の後・LoadSong (次の frame flush) の前に再送し、watch は
+                    // Listen は OpenProject の後・LoadSong (最後の flush) の前に再送し、watch は
                     // 送信済みの記憶を捨てて次のフレームの差分送信に任せる。
                     app.set_sc_listen(app.cur.peph.sc_listen_device);
                     // r.md #151: Δ (差分試聴) も session state (立っているときだけ送り直す)。
@@ -399,6 +398,16 @@ impl AppData {
                     app.cur.peph.device_scopes_sent.clear();
                     // r.md #157: 再生中のコードの試聴も session state (次の tick の差分送信に任せる)。
                     app.cur.chord_tools.sent_playback = None;
+                    // メトロノームも session state。
+                    app.handle_event(crate::event::AppEvent::SetMetronomeEnabled(app.cur.transport.metronome_enabled));
+                }
+                app.flush_song_sync();
+                // 再生位置も (新しい engine は曲の頭に居る。`play` は位置が変わるときしか seek しない)。
+                if matches!(kind, ChildKind::Audio)
+                    && let Some(beat) = app.cur.transport.playhead_beat
+                {
+                    let samples = app.beat_to_engine_samples(beat);
+                    app.send_audio(AudioCommand::SeekTo { project: key, samples });
                 }
             });
         }

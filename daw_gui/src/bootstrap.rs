@@ -202,6 +202,8 @@ pub struct ChildSupervisor {
     /// `AppData::audio_device.config` で、これは「次に起こす daw_audio へ渡す写し」
     /// ([`Self::set_device_config`])。crash からの respawn も同じデバイスを開き直す。
     device_config: std::sync::Mutex<AudioDeviceConfig>,
+    /// 起こし直す daw_audio の代を進める ([`AudioBridgeHandle::begin_generation`])。
+    pub bridge: Arc<AudioBridgeHandle>,
     /// [`RunProfile::background`]。起こし直す子にも同じ条件を渡す。
     background: bool,
     /// r.md #156: 今の audio pipe loop の「こちらが終わらせるところ」flag (`audio_pipe_loop` の `retiring`)。
@@ -462,6 +464,9 @@ impl ChildSupervisor {
                 ChildKind::PluginHost => retire_child(&self.rt_handle, kind, c),
             }
         }
+        if kind == ChildKind::Audio {
+            self.bridge.begin_generation();
+        }
         let device_config = self.device_config.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
         let pipe = common::ipc::endpoint(self.pid, kind)?;
@@ -692,6 +697,7 @@ pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfi
         job: job.clone(),
         session: std::sync::Mutex::new(session.clone()),
         device_config: std::sync::Mutex::new(device_config),
+        bridge: Arc::clone(&bridge),
         background: profile.background,
         audio_retiring: std::sync::Mutex::new(audio_retiring),
         n_runners,

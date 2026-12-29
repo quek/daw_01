@@ -409,14 +409,15 @@ impl AppData {
     /// ロードに失敗した device をユーザーの明示操作で再 load する
     /// (インスペクタの Rack の、失敗した plugin 行の「再読込」ボタン)。
     ///
-    /// 失敗した device は plugin_host に instance が無いまま song に残るので、
+    /// 失敗した device は、鳴らせる instance が plugin_host に無いまま song に残るので、
     /// 放置するとそのセッション中ずっと無音で、 復旧手段が「project を開き
     /// 直す」しか無かった。 **自動リトライはしない** — plugin 側の恒常的な
     /// 失敗 (プラグインのファイルの欠損 / activate 失敗) で無限ループになるため、 再試行の
     /// トリガーは常にユーザーの意思。
     ///
     /// 保存済み state (`PluginInstance.state`) 込みで送るので、 一時的な
-    /// 失敗 (shmem 名衝突など) から復帰したときは音色も復元される。
+    /// 失敗 (shmem 名衝突など) から復帰したときは音色も復元される。初期化し直しに失敗した instance が host に
+    /// 残っていれば、host はその instance の設定 (保存した後の変更を含む) を使う。
     pub(crate) fn reload_device(&mut self, device_id: u64) {
         let song = self.cur.song_doc.song();
         let Some(inst) = song.plugin_by_id(device_id).cloned() else {

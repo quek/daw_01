@@ -9,6 +9,10 @@ use common::model::SendMode;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEvent {
+    /// daw_audio の共有面から poller が読んだ値 (`event` = [`AppEvent::Tick`] など)。daw_audio を起こし直す間 UI スレッドは
+    /// 止まっていて、その間に積まれた前の daw_audio の値が後から届く。`generation` (`AudioBridgeHandle::generation`) が
+    /// いまの代でなければ捨てる。
+    Telemetry { generation: u64, event: Box<AppEvent> },
     /// daw_audio からの protocol event (旧 1:1 bridge / *FromChild を廃した
     /// direct-wrap)。 `crate::handler::ipc::dispatch_audio_event` が処理する。
     Audio(common::protocol::AudioEvent),
@@ -795,6 +799,8 @@ pub enum AppEvent {
         playing: bool,
         recording_live: bool,
     },
+    /// 再生位置が曲末以降なので engine が止まった (`ProjectTelemetry::stopped_past_end`)。
+    StoppedPastSongEnd { project: common::protocol::ProjectKey },
     /// r.md #50: テレメトリスレッドの `MasterAnalyzer` が 1 ティックぶん解析した
     /// マスターメーターの表示状態。`Box` なのは variant を巨大にしないため
     /// (`AppEvent` は全 variant が最大サイズに揃うので、配列を直載せすると

@@ -73,7 +73,7 @@ use tokio::sync::mpsc as tmpsc;
 use crate::host_notify::{HostNotify, NotifySender, RestartKind};
 use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, TransportContext, load_plugin};
 use crate::process_server::{
-    METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_insert, registry_release_metric_slot,
+    METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_holds, registry_insert, registry_release_metric_slot,
     registry_remove,
 };
 
@@ -148,6 +148,21 @@ struct InstanceRecord {
     restarts: RestartWindowTracker,
     /// r.md #138: 最後に daw_gui へ送った鍵盤ごとの名前 (取り直しの変化検出用)。
     key_names: Vec<common::protocol::KeyName>,
+}
+
+impl InstanceRecord {
+    /// worker の registry に載せる項目。
+    fn registry_entry(&self, device: DeviceAddr) -> PluginEntry {
+        PluginEntry {
+            device,
+            audio: self.plugin.audio_half(),
+            process_data: self.shmem.ptr(),
+            err_logged: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            metric_slot: METRIC_SLOT_UNASSIGNED,
+            // r.md #87: ARA を bind した instance は musical timeline を song に固定する。
+            transport_pinned_to_song: self.plugin.has_ara_session(),
+        }
+    }
 }
 
 /// 開いているプロジェクト (= タブ) ごとの状態。`SetProjectDir` で upsert、
@@ -368,7 +383,7 @@ impl PluginHost {
     }
 
     /// `device` の plugin latency を再 query して `PluginLatencyChanged`
-    /// を emit する (activate 直後 / restart / reinit / CLAP latency.changed
+    /// を emit する (activate 直後 / 載ったままの plugin の言い直し / restart / reinit / CLAP latency.changed
     /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。
     fn requery_latency_and_emit(&mut self, device: DeviceAddr) {
         let Some(rec) = self.instances.get_mut(&device) else {
@@ -379,8 +394,25 @@ impl PluginHost {
         self.emit(PluginEvent::PluginLatencyChanged { device, samples, from_song });
     }
 
-    /// 前の plugin を片付けた後で、新しい plugin の読み込みに失敗した。device は空なので、前の plugin の遅れも取り消す。
-    fn emit_load_failed_empty(&self, device: DeviceAddr, plugin_id: &str, reason: String, generation: u64) {
+    /// `device` の plugin が registry に載っているか (= worker が走らせる)。初期化し直しに失敗した物は外れたまま残る。
+    fn is_attached(&self, device: DeviceAddr) -> bool {
+        self.instances.get(&device).is_some_and(|rec| registry_holds(&self.registry, rec.token))
+    }
+
+    /// 外れたままの plugin をもう一度初期化して、registry に載せる。
+    fn revive(&mut self, device: DeviceAddr) -> bool {
+        let Some(rec) = self.instances.get_mut(&device) else { return false };
+        if let Err(e) = clean_state::reactivate(&mut *rec.plugin, f64::from(self.session.sample_rate), self.session.max_frames) {
+            tracing::error!(error = ?e, ?device, "外れた plugin の初期化にまた失敗した。作り直す");
+            return false;
+        }
+        let entry = rec.registry_entry(device);
+        registry_insert(&self.registry, rec.token, entry);
+        true
+    }
+
+    /// 読み込みに失敗し、鳴らせる plugin が device に居ない (前の plugin を片付けた後か、activate し直せないとき)。前の plugin の遅れも取り消す。
+    fn emit_load_failed_silent(&self, device: DeviceAddr, plugin_id: &str, reason: String, generation: u64) {
         self.emit(PluginEvent::PluginLatencyChanged { device, samples: 0, from_song: false });
         self.emit(PluginEvent::SlotPluginLoadFailed { device, plugin_id: plugin_id.to_string(), reason, generation });
     }
@@ -657,10 +689,15 @@ impl PluginHost {
         // Defensive dedup against picker double-fire / 同プロジェクト 2 度目
         // LoadSong: 同じ plugin id が既にこの device に居るなら reload せず、
         // ただし daw_gui の `pending_plugin_loads` を解放するため
-        // `SlotPluginLoaded` は必ず再 emit する (generation echo 付き)。
-        if let Some(rec) = self.instances.get_mut(&device)
-            && rec.requested_id == plugin_id
-        {
+        // `SlotPluginLoaded` は必ず再 emit する (generation echo 付き)。遅れも言い直す: 起こし直した daw_audio
+        // (オーディオデバイスの切り替え / crash) は何も知らない。param の一覧と鍵盤の名前は daw_gui が持ち続けている。
+        //
+        // 初期化し直しに失敗して registry から外れたままなら、もう一度初期化する。それも失敗したら作り直す。どちらでも
+        // 設定は元の実体の物 (`initial_state` は最後に保存した時点の物で、その後のつまみの変更を持たない)。
+        let same = self.instances.get(&device).is_some_and(|rec| rec.requested_id == plugin_id);
+        let revived = same && (self.is_attached(device) || self.revive(device));
+        let rebuild = same && !revived;
+        if revived && let Some(rec) = self.instances.get(&device) {
             tracing::info!(
                 ?device,
                 id = %plugin_id,
@@ -680,8 +717,19 @@ impl PluginHost {
                 generation,
             };
             self.emit(evt);
+            self.requery_latency_and_emit(device);
             return;
         }
+
+        let kept = self.instances.get(&device).filter(|rec| rebuild && rec.state_load_error.is_none());
+        let kept = kept.and_then(|rec| match rec.plugin.state_save() {
+            Ok(state) => state,
+            Err(e) => {
+                tracing::error!(error = ?e, ?device, "外れた plugin の設定を取れない。保存済みの設定で作り直す");
+                None
+            }
+        });
+        let initial_state = kept.or(initial_state);
 
         // (1) 新 plugin の instantiate。失敗 ⇒ 旧 plugin は touch せず早期
         //     return (旧 plugin が居れば継続再生)。
@@ -743,8 +791,11 @@ impl PluginHost {
         //     落とす (= 旧へ書いて新を読む窓が閉じる)。 差し替える ARA document の状態は取っておく。
         let state_ms = t_state.elapsed().as_millis();
         let t_teardown = Instant::now();
-        self.keep_ara_document(device);
-        self.teardown_device(device, false);
+        // 作り直すときは、新しい方が鳴らせると決まるまで元の実体を残す (外れているので並んでいてよい)。
+        if !rebuild {
+            self.keep_ara_document(device);
+            self.teardown_device(device, false);
+        }
         let teardown_ms = t_teardown.elapsed().as_millis();
 
         // (3) activate + start_processing。v29: 失敗した plugin は registry
@@ -760,7 +811,7 @@ impl PluginHost {
         {
             tracing::error!(error = ?e, ?device, "activate/start_processing failed; not publishing");
             teardown_plugin(plugin);
-            self.emit_load_failed_empty(device, plugin_id, format!("activate failed: {e:#}"), generation);
+            self.emit_load_failed_silent(device, plugin_id, format!("activate failed: {e:#}"), generation);
             return;
         }
 
@@ -789,7 +840,7 @@ impl PluginHost {
             Err(e) => {
                 tracing::error!(error = ?e, ?device, %shmem_id, "failed to create ProcessData shmem");
                 teardown_plugin(plugin);
-                self.emit_load_failed_empty(device, plugin_id, format!("shmem create failed: {e}"), generation);
+                self.emit_load_failed_silent(device, plugin_id, format!("shmem create failed: {e}"), generation);
                 return;
             }
         };
@@ -807,46 +858,32 @@ impl PluginHost {
         let params = plugin.enumerate_params();
         // 埋め込み GUI の有無はここで聞かない (VST3 では `createView` = エディタ実体の
         // 生成で、1 本あたり +130 MiB / +860 ms)。plugin DB が SSoT。
-        let audio = plugin.audio_half();
-        let pd_ptr = shmem.ptr();
-        // r.md #87: ARA を bind した instance は musical timeline を song に
-        // 固定する (`PluginEntry::transport_pinned_to_song`)。判定は
-        // `self.instances` へ move する前に取る。
-        let transport_pinned_to_song = plugin.has_ara_session();
         let query_ms = t_query.elapsed().as_millis();
         let t_publish = Instant::now();
 
-        self.instances.insert(
-            device,
-            InstanceRecord {
-                plugin,
-                editor: None,
-                requested_id: plugin_id.to_string(),
-                loaded_id: loaded_id.clone(),
-                name: loaded_name.clone(),
-                aux_output_count,
-                aux_input_count,
-                ports,
-                state_load_error: state_load_error.clone(),
-                shmem,
-                shmem_id: shmem_id.clone(),
-                token,
-                restarts: RestartWindowTracker::default(),
-                key_names: Vec::new(),
-            },
-        );
-        registry_insert(
-            &self.registry,
+        let rec = InstanceRecord {
+            plugin,
+            editor: None,
+            requested_id: plugin_id.to_string(),
+            loaded_id: loaded_id.clone(),
+            name: loaded_name.clone(),
+            aux_output_count,
+            aux_input_count,
+            ports,
+            state_load_error: state_load_error.clone(),
+            shmem,
+            shmem_id: shmem_id.clone(),
             token,
-            PluginEntry {
-                device,
-                audio,
-                process_data: pd_ptr,
-                err_logged: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                metric_slot: METRIC_SLOT_UNASSIGNED,
-                transport_pinned_to_song,
-            },
-        );
+            restarts: RestartWindowTracker::default(),
+            key_names: Vec::new(),
+        };
+        let entry = rec.registry_entry(device);
+        if rebuild {
+            self.keep_ara_document(device);
+            self.teardown_device(device, false);
+        }
+        self.instances.insert(device, rec);
+        registry_insert(&self.registry, token, entry);
 
         self.emit(PluginEvent::SlotPluginLoaded {
             device,
@@ -953,7 +990,7 @@ impl PluginHost {
         // Safety contract: registry detach → quiesce → mutate (this thread)
         // → republish。
         device_ids.sort_unstable();
-        let saved: HashMap<InstanceToken, PluginEntry> = device_ids
+        let mut saved: HashMap<InstanceToken, PluginEntry> = device_ids
             .iter()
             .filter_map(|d| {
                 let token = self.instances.get(d)?.token;
@@ -973,32 +1010,24 @@ impl PluginHost {
                 continue;
             };
             let token = rec.token;
+            // 前に失敗して外れたままの物は起こさない (daw_gui は「読み込めなかった」と思っている。起こすのは再読込)。
+            let Some(entry) = saved.remove(&token) else { continue };
             if stuck.contains(&token) {
                 // `process()` から抜けないので触れずにそのまま戻す。
-                if let Some(entry) = saved.get(&token) {
-                    restored.insert(token, entry.clone());
-                }
+                restored.insert(token, entry);
                 continue;
             }
             // SAFETY: `ProcessData` は record の shmem が生きている間有効。読むだけ。
             let transport =
                 TransportContext::from_process_data(unsafe { &*rec.shmem.ptr() }, rec.plugin.has_ara_session());
             // SAFETY: 上で registry から外し、quiesce で worker が抜けている。
-            let ok = match unsafe { clean_state::restore(&mut *rec.plugin, sr, mf, transport, limit) } {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::error!(error = ?e, ?device, "reinit: activate/start failed; leaving detached");
-                    false
-                }
-            };
-            if ok {
-                reinitialised.push(*device);
-                // 成功したものだけ republish (v29: 失敗 plugin をゾンビ
-                // publish しない — worker は無音バイパス)。
-                if let Some(entry) = saved.get(&token) {
-                    restored.insert(token, entry.clone());
-                }
+            if let Err(e) = unsafe { clean_state::restore(&mut *rec.plugin, sr, mf, transport, limit) } {
+                // 失敗した plugin は publish しない (ゾンビ防止 — worker は無音バイパス)。
+                tracing::error!(error = ?e, ?device, "reinit: activate/start failed; leaving detached");
+                continue;
             }
+            reinitialised.push(*device);
+            restored.insert(token, entry);
         }
         // 外した分だけ戻す (`registry_restore_all` で丸ごと置き換えると、project 限定の
         // reinit で他タブの entry が消える)。
@@ -1059,41 +1088,17 @@ impl PluginHost {
             );
             return;
         }
-        let Ok(saved) = self.detach_and_quiesce(device) else { return };
-        let published = saved.is_some();
-        let sr = f64::from(self.session.sample_rate);
-        let mf = self.session.max_frames;
-        let mut ok = false;
-        if published {
-            if let Some(rec) = self.instances.get_mut(&device) {
-                rec.plugin.stop_processing();
-                rec.plugin.deactivate();
-                ok = match rec
-                    .plugin
-                    .activate(sr, 64, mf)
-                    .and_then(|()| rec.plugin.start_processing())
-                {
-                    Ok(()) => true,
-                    Err(e) => {
-                        tracing::error!(error = ?e, ?device, "restart reinit: activate/start failed");
-                        false
-                    }
-                };
-                if ok {
-                    rec.plugin.reset();
-                }
-            }
-            tracing::info!(?device, ?kind, "plugin restart: reinitialised");
+        // registry に居ない (初期化し直しに失敗して外れたまま) なら対象外。
+        let Ok(Some(entry)) = self.detach_and_quiesce(device) else { return };
+        let Some(rec) = self.instances.get_mut(&device) else { return };
+        if let Err(e) = clean_state::reactivate(&mut *rec.plugin, f64::from(self.session.sample_rate), self.session.max_frames) {
+            // 失敗した plugin は republish しない (ゾンビ防止)。
+            tracing::error!(error = ?e, ?device, "restart reinit: activate/start failed; leaving detached");
+            return;
         }
-        // registry 未掲載 (published=false) なら reinit 対象外 — 何もしない
-        // (旧実装と同義)。失敗した plugin は republish しない (ゾンビ防止)。
-        if ok && let Some(entry) = saved {
-            self.republish(device, entry);
-        }
-        // latency query は active な plugin にしか許されないので成功時のみ。
-        if ok {
-            self.requery_latency_and_emit(device);
-        }
+        tracing::info!(?device, ?kind, "plugin restart: reinitialised");
+        self.republish(device, entry);
+        self.requery_latency_and_emit(device);
     }
 
     /// bounce / 曲全体の WAV 書き出しの前に、直前に渡された歌を描き終えるのを待ち、`VocalSynthReady` を返す
@@ -1263,6 +1268,41 @@ mod tests {
             initial_state: None,
             generation: 1,
         });
+    }
+
+    /// 載ったままの plugin は載せ直さず、遅れを言い直す。初期化し直しに失敗して registry から外れたままなら、
+    /// 初期化し直すか作り直す。保存した後のつまみの変更は、どこで失敗しても失わない。
+    #[test]
+    fn 載ったままの_plugin_は言い直し_外れたままなら設定を保って載せ直す() {
+        let (mut host, mut evt_rx) = test_host();
+        // 共有メモリの名前は pid と device id と連番。並んで走る他のテストの host と重ねない。
+        let a = DeviceAddr::new(ProjectKey(1), 7_701);
+        set_silence(&mut host, a);
+        let first = host.instances[&a].token;
+        while evt_rx.try_recv().is_ok() {}
+        set_silence(&mut host, a);
+        assert_eq!(host.instances[&a].token, first);
+        let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
+        assert!(matches!(said[..], [PluginEvent::SlotPluginLoaded { .. }, PluginEvent::PluginLatencyChanged { .. }]), "{said:?}");
+
+        host.instances.get_mut(&a).unwrap().plugin.state_load(b"knob").unwrap();
+        // 初期化し直しに失敗して外れてから、`refuse` 回の activate が失敗する。戻り値 = (実体が同じか, 載っているか, 失敗と知らせたか)。
+        let mut reload_after = |refuse: u32| {
+            crate::builtin::REFUSE_ACTIVATE.set(1);
+            host.reinit_plugins(vec![a]);
+            assert!(!host.is_attached(a), "前提: 外れた");
+            while evt_rx.try_recv().is_ok() {}
+            let before = host.instances[&a].token;
+            crate::builtin::REFUSE_ACTIVATE.set(refuse);
+            set_silence(&mut host, a);
+            let rec = &host.instances[&a];
+            assert_eq!(rec.plugin.state_save().unwrap().as_deref(), Some(&b"knob"[..]), "保存した後の変更 ({refuse})");
+            let failed = std::iter::from_fn(|| evt_rx.try_recv().ok()).any(|e| matches!(e, PluginEvent::SlotPluginLoadFailed { .. }));
+            (rec.token == before, host.is_attached(a), failed)
+        };
+        assert_eq!(reload_after(0), (true, true, false), "同じ実体を初期化し直す");
+        assert_eq!(reload_after(1), (false, true, false), "作り直す");
+        assert_eq!(reload_after(2), (true, false, true), "作り直しも失敗したら、元の実体を残す");
     }
 
     /// `docs/plan_project_tabs.md` §4: 同じ `device_id` でも project が違えば別 instance。

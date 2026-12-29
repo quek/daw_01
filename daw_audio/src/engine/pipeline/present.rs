@@ -85,6 +85,9 @@ impl ProjectRt {
         }
         if s.ends {
             self.pipe.ended = false;
+            if s.past_end {
+                telemetry.report_stopped_past_end();
+            }
             // 聞こえた所で止める。その間に押された Play は残す必要が無い (もう曲末)。
             self.shared.playback.store(PlaybackCommand::Stop as u8, Ordering::Release);
         }

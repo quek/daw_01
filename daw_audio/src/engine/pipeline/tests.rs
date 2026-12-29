@@ -391,6 +391,136 @@ fn 描き溜めた折返しは止めたら無かったことになる() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 曲末 (2 拍) より後ろや直前から再生しても、鳴り出すのを待っているセルがあれば、量子化の境目 (4 拍) まで止まらない。
+/// 待っているセルが無くなれば今までどおり曲末で止まる。
+#[test]
+fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
+    use common::model::{Clip, FollowAction, FollowActionKind, SessionClip};
+    const BLOCKS_PER_BEAT: u64 = 24_000 / N as u64;
+    let dir = bounce_temp_dir("pipeline_waiting_cell");
+    let (mut song, latencies) = busy_song(&dir);
+    assert_eq!((song.bpm, song.time_sig), (120.0, (4, 4)), "前提");
+    let scene_id = song.push_scene();
+    let clip = Clip { id: 7, start_beat: 0.0, length_beats: 1.0, ..song.tracks[0].clips[0].clone() };
+    song.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+    let with = |row: RowPlayback, looping: bool| {
+        let mut s = song.clone();
+        s.tracks[0].session_clips[0].launch.looping = looping;
+        s.tracks[0].launcher = row;
+        s
+    };
+    let cell = RowPlayback::Launcher { clip_id: 7 };
+    // 0.5 拍のワンショットが 4 拍から鳴り、1 拍後にフォローで鳴り直す (その間、鳴っている行は無い)。
+    let mut follow = with(cell, false);
+    let launch = &mut follow.tracks[0].session_clips[0];
+    launch.clip.length_beats = 0.5;
+    launch.launch.follow = FollowAction { enabled: true, a: FollowActionKind::PlayAgain, multiplier: 2, ..FollowAction::default() };
+    // 行き先の列が消えているフォローは、待たずに止まる。
+    let mut nowhere = follow.clone();
+    nowhere.tracks[0].session_clips[0].launch.follow.a = FollowActionKind::Jump { scene_id: 99 };
+    // (曲, 始める拍, 止まる拍。None = 止まらない)
+    let cases = [
+        ("曲末の後ろから", with(cell, true), 2.5, None),
+        ("曲末の手前から", with(cell, true), 1.5, None),
+        ("ワンショット", with(cell, false), 2.5, Some(5)),
+        ("フォローで鳴り直す", follow, 2.5, None),
+        ("行き先の無いフォロー", nowhere, 2.5, Some(4)),
+        ("止めた行だけ", with(RowPlayback::LauncherStopped, true), 2.5, Some(2)),
+        ("アレンジだけ", with(RowPlayback::Arranger, true), 2.5, Some(2)),
+        ("アレンジだけ、手前から", with(RowPlayback::Arranger, true), 1.5, Some(2)),
+        ("曲の中から、ワンショット", with(cell, false), 1.5, Some(5)),
+    ];
+    for (k, (what, song, from, stops)) in cases.iter().enumerate() {
+        for runners in [None, Some(2)] {
+            let mut p = player(&format!("waiting_{k}_{}", runners.is_some()), &dir, song, &latencies, runners);
+            p.run(4);
+            p.shared.pending_seek.store((from * 24_000.0) as u64, Ordering::Release);
+            p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+            let (mut stopped, mut past_end, mut peak) = (None, false, 0.0_f32);
+            for _ in 0..4 * BLOCKS_PER_BEAT {
+                p.callback();
+                if runners.is_some() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let at = p.bridge.find_project(KEY).unwrap();
+                if stopped.is_none() && p.shared.playback.load(Ordering::Acquire) == PlaybackCommand::Stop as u8 {
+                    stopped = Some((at.playhead_beat() + 1e-6) as u64);
+                }
+                past_end |= at.take_stopped_past_end();
+                if at.playhead_beat() > 4.1 {
+                    peak = peak.max(common::meter::compute_block_peak(&p.dev.master_l[..N]));
+                }
+            }
+            assert_eq!(stopped, *stops, "{what} (runner {runners:?}): 止まった拍");
+            if *stops == Some(2) && *from > 2.0 {
+                let at = p.bridge.find_project(KEY).unwrap().playhead_samples();
+                assert_eq!(at, (from * 24_000.0) as u64, "{what} (runner {runners:?}): 走り出さずに止まったら動かない");
+            }
+            assert_eq!(past_end, *from > 2.0 && stops.is_some(), "{what} (runner {runners:?}): 曲末以降で止まった知らせ");
+            assert_eq!(peak > 0.05, song.tracks[0].launcher == cell, "{what} (runner {runners:?}): セルの音 {peak}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 「走り出した位置が曲末以降だったか」は、再生中のテンポの編集でも、テンポに変調が掛かって表と実際の拍がずれる曲でも変わらない。
+#[test]
+fn 曲末以降から走り出したかはテンポが動いても変わらない() {
+    use common::model::{AutomationTarget, Clip, ModRouting, ModSource, ModSourceKind, Polarity, SessionClip, StepsConfig};
+    let dir = bounce_temp_dir("pipeline_past_end_tempo");
+    let (song, latencies) = busy_song(&dir);
+    // 止まるまで回す。戻り値 = 曲末以降で止まったという知らせが出たか。
+    let until_stop = |p: &mut Player, at: &mut dyn FnMut(&mut Player)| {
+        for k in 0..2_000 {
+            at(p);
+            p.callback();
+            if k > 0 && p.shared.playback.load(Ordering::Acquire) == PlaybackCommand::Stop as u8 {
+                p.run(4);
+                return p.bridge.find_project(KEY).unwrap().take_stopped_past_end();
+            }
+        }
+        panic!("止まらない");
+    };
+
+    // 曲の中から走り、曲末 (2 拍) の後ろの 4 拍からワンショットが鳴る。その間 (3 拍) にテンポを変える。
+    let mut shot = song.clone();
+    let scene_id = shot.push_scene();
+    let clip = Clip { id: 7, start_beat: 0.0, length_beats: 1.0, ..shot.tracks[0].clips[0].clone() };
+    shot.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings { looping: false, ..LaunchSettings::default() } });
+    shot.tracks[0].launcher = RowPlayback::Launcher { clip_id: 7 };
+    let mut p = player("past_end_edit", &dir, &shot, &latencies, None);
+    p.run(4);
+    p.shared.pending_seek.store(36_000, Ordering::Release); // 1.5 拍
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    let edited = Song { bpm: 100.0, ..shot };
+    let sent = std::cell::Cell::new(false);
+    let mut edit = |p: &mut Player| {
+        if !sent.get() && p.bridge.find_project(KEY).unwrap().playhead_beat() > 3.0 {
+            (p.send)(AudioCommand::LoadSong { project: KEY, song: edited.clone() });
+            sent.set(true);
+        }
+    };
+    assert!(!until_stop(&mut p, &mut edit), "曲の中から走り出した");
+    assert!(sent.get() && p.bridge.find_project(KEY).unwrap().playhead_beat() > 4.9, "前提: 編集した後にワンショットが鳴り終えた");
+
+    // 変調で速くなる曲を最後まで鳴らし、止まった所から続ける。
+    let mut fast = song;
+    let steps = StepsConfig { values: vec![1.0], ..StepsConfig::default() };
+    fast.mod_sources.push(ModSource { id: 90, owner_track_id: common::model::MASTER_TRACK_ID, color: [1.0; 3], kind: ModSourceKind::Steps(steps), enabled: true });
+    let target = AutomationTarget::SongTempo;
+    fast.song_mod_routings.push(ModRouting { id: 91, target, source_id: 90, depth: 0.1, polarity: Polarity::Unipolar, enabled: true });
+    let mut p = player("past_end_fast", &dir, &fast, &latencies, None);
+    p.run(4);
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    assert!(!until_stop(&mut p, &mut |_| {}), "頭から走り出した");
+    let stopped = p.bridge.find_project(KEY).unwrap().playhead_samples();
+    assert!(stopped < 47_000, "前提: 表の曲末 (48000) より手前で止まる: {stopped}");
+    p.shared.playback.store(PlaybackCommand::PlayContinue as u8, Ordering::Release);
+    assert!(until_stop(&mut p, &mut |_| {}), "曲末から走り出した");
+    assert_eq!(p.bridge.find_project(KEY).unwrap().playhead_samples(), stopped, "走り出さずに止まったら動かない");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// ブロック `k` の前にすること。
 type Act = fn(&mut Player, &Song, usize);
 
@@ -691,6 +821,86 @@ fn 遅れのある所のプラグインには音の位置が渡る() {
             };
             assert!((late[k].beat - want.beat).abs() < 1e-6, "{what}: ブロック {k} {:?} (正しくは {want:?})", late[k]);
             assert_eq!(Seen { beat: 0.0, ..late[k] }, Seen { beat: 0.0, ..want }, "{what}: ブロック {k}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 画面へ出すボイスの起点は、画面の再生位置の軸にある: 遅れて鳴る音源 (遅れた鍵を待つ) でも、再生位置から起点を引いたものが、
+/// 鳴り始めてからの時間になる。
+#[test]
+fn 画面のボイスの起点は遅れて鳴る音源でも再生位置に揃う() {
+    use common::model::{AudioTap, AuxInputRoute, Clip, ClipContent, Device, MidiContent, Note, PluginInstance, TapPoint, TapSource, Track};
+    use common::port_config::PortConfig;
+    const BLOCKS: usize = 200;
+    const LATE: usize = 3;
+    let dir = bounce_temp_dir("pipeline_voice_origin");
+    let ports = PortConfig { has_note_input: true, has_audio_output: true, ..PortConfig::default() };
+    let key = AudioTap::new(TapSource::Track(2), TapPoint::PostFader);
+    let synth = PluginInstance {
+        id: FX,
+        aux_inputs: vec![Some(AuxInputRoute { tap: key })],
+        ..PluginInstance::with_ports("p".into(), common::plugin_format::PluginFormat::Clap, ports)
+    };
+    // トラック 3 は、遅れるトラック 2 を鍵にする楽器だけ。
+    let mut song = late_group(&dir, Track { id: 3, devices: vec![Device::Plugin(synth)], ..Track::default() });
+    song.tracks.iter_mut().for_each(|t| t.parent_group_id = None);
+    let mut midi = MidiContent::default();
+    for (start_beat, duration_beats) in [(0.15, 0.3), (0.6, 2.0)] {
+        let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
+        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60, velocity: 100, lyric: None, muted: false, probability });
+    }
+    let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+    song.place_clip(3, Clip { length_beats: 4.0, content_id, ..Clip::default() });
+    song.enforce_edit_invariants();
+
+    // ブロックごとの、鳴っているボイスの (押してからの拍, 押してからの秒, 離してからの秒)。`None` = 途中で折り返したブロック
+    // (画面の再生位置は末尾の位置なので、折り返した先になる)。
+    let ages = |tag: &str, latency: usize, act: Act| {
+        let latencies = [(9004, latency as u32)].into();
+        let host = Host::start(&song, &latencies);
+        let mut p = player_with(tag, &dir, &song, &latencies, None, Some(&host));
+        p.run(4);
+        p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+        let (mut peaks, mut voices, mut out, mut last) = (Vec::new(), Vec::new(), Vec::new(), 0);
+        for k in 0..BLOCKS {
+            act(&mut p, &song, k);
+            let end = p.callback();
+            let (secs, wrapped) = (end as f64 / f64::from(SR), end < last);
+            last = end;
+            let slot = p.bridge.find_project(KEY).unwrap();
+            let plane = common::audio_bridge::TelemetryPlane::open(p.bridge.os_id(), slot.plane_id()).unwrap();
+            assert!(plane.read_tracks(&mut peaks, &mut voices));
+            let age = |v: &common::audio_bridge::VoiceSnapshot| [slot.playhead_beat() - v.on_beat, secs - v.on_secs, v.off_secs.map_or(-1.0, |x| secs - x)];
+            out.push((!wrapped).then(|| voices.iter().filter(|v| v.0 == 3).map(|v| age(&v.1)).collect::<Vec<_>>()));
+        }
+        out
+    };
+    for (i, (what, act)) in transport_acts().into_iter().enumerate().filter(|a| matches!(a.1.0, "通し" | "ループ" | "seek" | "編集")) {
+        let now = ages(&format!("voice_{i}a"), 0, act);
+        let late = ages(&format!("voice_{i}b"), LATE * N, act);
+        // ブロックの長さで割り切れない遅れ: 位置の飛びがブロックの途中に届く。
+        let odd = ages(&format!("voice_{i}c"), LATE * N + 200, act);
+        assert!(now.iter().flatten().flatten().any(|a| a[2] >= 0.0), "前提: {what}: 離したノートもある");
+        for (k, (now, late)) in now.iter().zip(&late[LATE..]).enumerate() {
+            let (Some(now), Some(late)) = (now, late) else { continue };
+            let same = now.len() == late.len() && now.iter().flatten().zip(late.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6);
+            assert!(same, "{what}: ブロック {k} {late:?} (正しくは {now:?})");
+        }
+        // 位置揃えの残り (1 ブロック未満) だけ、押してからの拍と秒がずれる。
+        let (beats, secs) = (N as f64 / 24_000.0, N as f64 / f64::from(SR));
+        let near = |(a, b): (&[f64; 3], &[f64; 3])| {
+            let released = a[2] < 0.0 || b[2] < 0.0 || (a[2] - b[2]).abs() <= secs;
+            (a[0] - b[0]).abs() <= beats && (a[1] - b[1]).abs() <= secs && released
+        };
+        for (k, (now, odd)) in now.iter().zip(&odd[LATE..]).enumerate() {
+            let (Some(now), Some(odd)) = (now, odd) else { continue };
+            // 鳴り始めと消え際は、どちらかの本数が 1 ブロック先に変わる。
+            if now.len() != odd.len() {
+                continue;
+            }
+            let same = now.iter().zip(odd).all(near);
+            assert!(same, "{what}: 半端な遅れのブロック {k} {odd:?} (正しくは {now:?} の近く)");
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

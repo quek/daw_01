@@ -143,6 +143,38 @@ impl LauncherRuntime {
         }
     }
 
+    /// 列のフォローアクションが、この先セルを鳴らしうるか。空の列へ移っても、その列のフォローが続きを決めるので、
+    /// セルのある列に行き着くかをたどる。
+    pub(super) fn scene_follow_starts_cell(&mut self, song: SongRef<'_>) -> bool {
+        if !self.scene.at.is_finite() {
+            return false;
+        }
+        let n = self.fill_scene_occupancy(song);
+        let Some(from) = song.index.scene_pos(self.scene.scene_id).filter(|&p| p < n) else { return false };
+        let Self { occupied, scene_walk: walk, .. } = self;
+        let occupied = &occupied[..n];
+        walk.clear();
+        walk.push(from);
+        let mut next = 0;
+        while let Some(&at) = walk.get(next) {
+            next += 1;
+            let Some(follow) = song.scenes.get(at).map(|s| &s.follow) else { continue };
+            // 移った先の空の列が発火するのは、時間を指定したときだけ (Linked は列の長さから決まる)。
+            if at != from && follow::due_beat(follow, 0.0, 0.0).is_none() {
+                continue;
+            }
+            for to in follow::destinations(follow, occupied, at, |id| song.index.scene_pos(id)) {
+                match occupied.get(to) {
+                    Some(false) if walk.contains(&to) => {}
+                    Some(false) => walk.push(to),
+                    // `None` = 上限 ([`MAX_SCENES`]) の先の列。中を見ていないので、鳴る方に倒す。
+                    Some(true) | None => return true,
+                }
+            }
+        }
+        false
+    }
+
     /// 「その列にどれかの行のセルがあるか」を作業領域へ埋め、有効長を返す。
     ///
     /// 数える行はランチャーの行の集合そのもの ([`SongIndex::scene_longest`]) — マスター行

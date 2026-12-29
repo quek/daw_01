@@ -108,13 +108,10 @@ impl TrackOut {
     pub fn capture_meters(&mut self, program: &crate::graph::ChainProgram) {
         capture_readouts(&mut self.readouts, program);
         self.voices.clear();
-        let voices = program.note_inputs.iter().map(|i| &i.voices).find(|vt| vt.dispatched).into_iter().flat_map(|vt| vt.iter());
-        let room = self.voices.capacity();
-        self.voices.extend(voices.take(room).map(|v| common::audio_bridge::VoiceSnapshot {
-            on_beat: v.on_beat,
-            on_secs: v.on_secs,
-            off_secs: v.off_secs,
-        }));
+        if let Some(input) = program.note_inputs.iter().find(|i| i.voices.dispatched) {
+            let room = self.voices.capacity();
+            self.voices.extend(input.voices.shown().take(room));
+        }
     }
 }
 
