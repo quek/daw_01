@@ -52,16 +52,14 @@ use crate::audio_thread::as_audio_thread;
 use crate::clap_host::Host;
 use crate::clap_out_events::{ClapOutParams, OutEventCollector};
 use crate::clap_params::{self, ClapParamFeed, PARAM_EVENTS_CAP};
-use crate::clap_ports::{
-    GetExtFn, query_extra_port_channels, query_output_channel_count, query_port_channel_count,
-};
+use crate::clap_ports::{GetExtFn, query_audio_ports};
 use crate::module_cache::{ClapModule, ModuleCache};
 use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, LoadedPlugin, OutParams, Processing,
     ResizableProbe, TimedNoteEvent,
 };
 use crate::process_scaffold::{
-    self, TransportBlock, alloc_planar, alloc_planar_ports, copy_aux_inputs_planar,
+    self, AudioPorts, TransportBlock, alloc_planar, alloc_planar_ports, copy_aux_inputs_planar,
     copy_input_planar, refresh_ptrs, refresh_ptrs_ports,
 };
 
@@ -78,10 +76,7 @@ pub struct ClapAudioHalf {
     /// (master lives on the main half; this copy is updated via
     /// `set_processing` inside quiesced windows).
     processing: Processing,
-    input_channels: u32,
-    output_channels: u32,
-    aux_input_channels: Vec<u32>,
-    aux_output_channels: Vec<u32>,
+    ports: AudioPorts,
     input_buffers: Vec<Vec<f32>>,
     input_ptrs: Vec<*mut f32>,
     output_buffers: Vec<Vec<f32>>,
@@ -176,40 +171,40 @@ impl AudioProcessorHalf for ClapAudioHalf {
         // ports (pre-allocated Vec reuse; no RT alloc).
         self.process_input_bufs.clear();
         // 後続の port があれば 0ch の先頭も渡す (添字 = 宣言順を保つ)。
-        if self.input_channels > 0 || !self.aux_input_channels.is_empty() {
+        if self.ports.input > 0 || !self.ports.aux_in.is_empty() {
             self.process_input_bufs.push(clap_audio_buffer {
                 data32: self.input_ptrs.as_mut_ptr(),
                 data64: std::ptr::null_mut(),
-                channel_count: self.input_channels,
+                channel_count: self.ports.input,
                 latency: 0,
                 constant_mask: 0,
             });
         }
-        for port_idx in 0..self.aux_input_channels.len() {
+        for port_idx in 0..self.ports.aux_in.len() {
             self.process_input_bufs.push(clap_audio_buffer {
                 data32: self.aux_input_ptrs[port_idx].as_mut_ptr(),
                 data64: std::ptr::null_mut(),
-                channel_count: self.aux_input_channels[port_idx],
+                channel_count: self.ports.aux_in[port_idx],
                 latency: 0,
                 constant_mask: 0,
             });
         }
         self.process_output_bufs.clear();
         // 後続の port があれば 0ch の先頭も渡す (添字 = 宣言順を保つ)。
-        if self.output_channels > 0 || !self.aux_output_channels.is_empty() {
+        if self.ports.output > 0 || !self.ports.aux_out.is_empty() {
             self.process_output_bufs.push(clap_audio_buffer {
                 data32: self.output_ptrs.as_mut_ptr(),
                 data64: std::ptr::null_mut(),
-                channel_count: self.output_channels,
+                channel_count: self.ports.output,
                 latency: 0,
                 constant_mask: 0,
             });
         }
-        for port_idx in 0..self.aux_output_channels.len() {
+        for port_idx in 0..self.ports.aux_out.len() {
             self.process_output_bufs.push(clap_audio_buffer {
                 data32: self.aux_output_ptrs[port_idx].as_mut_ptr(),
                 data64: std::ptr::null_mut(),
-                channel_count: self.aux_output_channels[port_idx],
+                channel_count: self.ports.aux_out[port_idx],
                 latency: 0,
                 constant_mask: 0,
             });
@@ -302,21 +297,9 @@ impl AudioProcessorHalf for ClapAudioHalf {
         self.output_buffers.get(channel).map(Vec::as_slice)
     }
 
-    /// パラアウト: **Port 0 is the plugin's MAIN output bus**; ports `1..`
-    /// are its `is_main=false` aux buses. Single-output plugins report no
-    /// paraout ports at all.
+    /// パラアウト: ports `1..` are the plugin's `is_main=false` aux buses.
     fn aux_output_buffer(&self, port: usize, channel: usize) -> Option<&[f32]> {
-        if self.aux_output_channels.is_empty() {
-            return None;
-        }
-        if port == 0 {
-            self.output_buffers.get(channel).map(Vec::as_slice)
-        } else {
-            self.aux_output_buffers
-                .get(port - 1)
-                .and_then(|p| p.get(channel))
-                .map(Vec::as_slice)
-        }
+        self.aux_output_buffers.get(port.checked_sub(1)?)?.get(channel).map(Vec::as_slice)
     }
 
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>) {
@@ -347,14 +330,14 @@ impl AudioProcessorHalf for ClapAudioHalf {
         let mf = max_frames as usize;
         self.params.gestures.clear();
         self.notes_as_midi = clap_notes::takes_only_midi(self.plugin);
-        (self.input_buffers, self.input_ptrs) = alloc_planar(self.input_channels as usize, mf);
-        (self.output_buffers, self.output_ptrs) = alloc_planar(self.output_channels as usize, mf);
+        (self.input_buffers, self.input_ptrs) = alloc_planar(self.ports.input as usize, mf);
+        (self.output_buffers, self.output_ptrs) = alloc_planar(self.ports.output as usize, mf);
         (self.aux_input_buffers, self.aux_input_ptrs) =
-            alloc_planar_ports(&self.aux_input_channels, mf);
+            alloc_planar_ports(&self.ports.aux_in, mf);
         (self.aux_output_buffers, self.aux_output_ptrs) =
-            alloc_planar_ports(&self.aux_output_channels, mf);
-        self.process_input_bufs = Vec::with_capacity(1 + self.aux_input_channels.len());
-        self.process_output_bufs = Vec::with_capacity(1 + self.aux_output_channels.len());
+            alloc_planar_ports(&self.ports.aux_out, mf);
+        self.process_input_bufs = Vec::with_capacity(1 + self.ports.aux_in.len());
+        self.process_output_bufs = Vec::with_capacity(1 + self.ports.aux_out.len());
     }
 
     fn on_deactivate(&mut self) {
@@ -419,10 +402,8 @@ pub struct ClapPlugin {
     /// Processing gate の SSoT (audio half の同名 flag は quiesced window で
     /// 同期される defensive copy)。
     processing: bool,
-    /// パラアウト port 数 (audio half の bus 構成から load 時に確定)。
-    paraout_port_count: usize,
-    /// r.md #110: sidechain 候補 (`is_main=false` audio 入力 port) 数。
-    aux_input_port_count: usize,
+    /// 最後に activate したときの音の口 (audio half が同じ物を持つ)。
+    ports: AudioPorts,
     gui_ext: Option<*const clap_plugin_gui>,
     gui_created: bool,
     /// r.md #65: `plugin` / `gui_ext` の生ポインタをエディタ窓の event の処理へ
@@ -536,17 +517,6 @@ impl ClapPlugin {
         tracing::info!(%name, index, "plugin initialized");
         log_audio_ports(plugin_ptr, get_ext);
         log_note_ports(plugin_ptr, get_ext);
-        let input_channels = query_port_channel_count(plugin_ptr, get_ext, true);
-        let output_channels = query_output_channel_count(plugin_ptr, get_ext);
-        let aux_input_channels = query_extra_port_channels(plugin_ptr, get_ext, true);
-        let aux_output_channels = query_extra_port_channels(plugin_ptr, get_ext, false);
-        tracing::info!(
-            input_channels,
-            output_channels,
-            aux_input_count = aux_input_channels.len(),
-            aux_output_count = aux_output_channels.len(),
-            "plugin audio channel count"
-        );
 
         // Look up optional extensions.
         let gui_ptr =
@@ -589,21 +559,10 @@ impl ClapPlugin {
         let params = ClapParamFeed::new(&params);
         let param_board = Arc::clone(&params.board);
 
-        // パラアウト port 数 = 1 (main) + aux bus 数 (multi-out のみ)。
-        let paraout_port_count = if aux_output_channels.is_empty() {
-            0
-        } else {
-            (1 + aux_output_channels.len()).min(common::process_data::MAX_AUX_OUT)
-        };
-        let aux_input_port_count = aux_input_channels.len().min(common::process_data::MAX_AUX_IN);
-
         let audio = AudioHalf::new(Box::new(ClapAudioHalf {
             plugin: plugin_ptr,
             processing: Processing::Stopped,
-            input_channels,
-            output_channels,
-            aux_input_channels,
-            aux_output_channels,
+            ports: AudioPorts::default(),
             input_buffers: Vec::new(),
             input_ptrs: Vec::new(),
             output_buffers: Vec::new(),
@@ -640,8 +599,7 @@ impl ClapPlugin {
             path: path.to_path_buf(),
             active: false,
             processing: false,
-            paraout_port_count,
-            aux_input_port_count,
+            ports: AudioPorts::default(),
             gui_ext,
             gui_created: false,
             gui_alive: Arc::new(AtomicBool::new(false)),
@@ -741,14 +699,21 @@ impl LoadedPlugin for ClapPlugin {
     fn activate(&mut self, sample_rate: f64, min_frames: u32, max_frames: u32) -> Result<()> {
         anyhow::ensure!(!self.active, "plugin already active");
         let activate = unsafe { (*self.plugin).activate }.context("plugin.activate is null")?;
+        // ここから先に口が変わったら、動かし直して数え直す。
+        self.host.set_active(true);
+        let get_ext = unsafe { (*self.plugin).get_extension }.context("clap_plugin::get_extension is null")?;
+        self.ports = query_audio_ports(self.plugin, get_ext);
+        tracing::info!(name = %self.name, ports = ?self.ports, "plugin audio ports");
+        // SAFETY: 下の `on_activate` と同じ quiesced window。
+        unsafe { self.audio.get_as::<ClapAudioHalf>() }.ports = self.ports.clone();
         // activate の前に呼ぶ: note port は止まっている間に読む (`note-ports.h`)。
         // SAFETY: quiesced window (install / reinit / ARA setup — the entry
         // is detached from the registry at every call site).
         unsafe { self.audio_half_mut().on_activate(sample_rate, max_frames) };
-        anyhow::ensure!(
-            unsafe { activate(self.plugin, sample_rate, min_frames, max_frames) },
-            "plugin.activate returned false"
-        );
+        if !unsafe { activate(self.plugin, sample_rate, min_frames, max_frames) } {
+            self.host.set_active(false);
+            anyhow::bail!("plugin.activate returned false");
+        }
         self.active = true;
         self.last_activate = Some((sample_rate, min_frames, max_frames));
         let ara_idle = crate::ara::is_idle(self.ara_bound, self.ara.as_ref());
@@ -766,6 +731,7 @@ impl LoadedPlugin for ClapPlugin {
             unsafe { deact(self.plugin) };
         }
         self.active = false;
+        self.host.set_active(false);
         // SAFETY: quiesced window (same call sites as `activate`).
         unsafe { self.audio_half_mut().on_deactivate() };
     }
@@ -950,11 +916,11 @@ impl LoadedPlugin for ClapPlugin {
     }
 
     fn aux_output_port_count(&self) -> usize {
-        self.paraout_port_count
+        self.ports.aux_output_count()
     }
 
     fn aux_input_port_count(&self) -> usize {
-        self.aux_input_port_count
+        self.ports.aux_input_count()
     }
 
     fn port_config(&self) -> Option<common::port_config::PortConfig> {

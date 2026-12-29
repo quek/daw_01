@@ -7,6 +7,7 @@ use crate::app_types::*;
 use crate::handler::device_guard::{self, DeviceOp};
 use crate::handler::history::PluginStateWriteBack;
 use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState, missed_devices};
+use crate::handler::plugin_ports::write_ports;
 use common::model::InstrumentSource;
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, EditorRoute, PluginCommand, SlotState};
@@ -56,19 +57,12 @@ fn reloaded_instance(
     prev: Option<&common::model::PluginInstance>,
     device_id: u64,
     plugin_id: String,
-    aux_output_count: u8,
-    aux_input_count: u8,
-    instance_ports: Option<common::port_config::PortConfig>,
+    instance_ports: common::port_config::PluginPorts,
     db_entry: Option<&common::plugin_db::PluginEntry>,
 ) -> common::model::PluginInstance {
-    use common::port_config::PortConfig;
-    // 読み込んだ instance が報告した port 構成が正。保存された写し (と plugin DB) は、
-    // instance から分からないときの代わりでしかない — 写しは port の調べが失敗していた頃の値で
-    // 固まることがあり、そのままだと note が届かない楽器になる (Renoise Redux で実際に起きた)。
-    let ports = |existing: PortConfig| instance_ports.unwrap_or_else(|| PortConfig::resolve(existing, db_entry.map(port_config_of)));
-    let base = match prev {
+    let mut next = match prev {
         Some(p) => {
-            let mut next = common::model::PluginInstance { ports: ports(p.ports), ..p.clone() };
+            let mut next = p.clone();
             // 別の plugin に替わったら、前のものの音色の名前と、param の値・番号は意味が無い。
             if next.plugin_id != plugin_id {
                 next.plugin_id = plugin_id;
@@ -82,11 +76,15 @@ fn reloaded_instance(
         None => common::model::PluginInstance::with_ports(
             plugin_id,
             PluginFormat::Clap,
-            ports(PortConfig::default()),
+            common::port_config::PortConfig::default(),
         ),
     };
-    let hybrid_instrument = db_entry.map_or(base.hybrid_instrument, |e| is_hybrid_instrument(e, base.ports));
-    common::model::PluginInstance { id: device_id, aux_output_count, aux_input_count, hybrid_instrument, ..base }
+    next.id = device_id;
+    // 読み込んだ instance が報告した port 構成が正。保存された写し (と plugin DB) は、
+    // instance から分からないときの代わりでしかない — 写しは port の調べが失敗していた頃の値で
+    // 固まることがあり、そのままだと note が届かない楽器になる (Renoise Redux で実際に起きた)。
+    write_ports(&mut next, instance_ports, db_entry);
+    next
 }
 
 impl AppData {
@@ -148,15 +146,8 @@ impl AppData {
         // ユーザーには「設定が復元されなかった」 ことを status_message で
         // 知らせて、 必要なら再 load / preset 適用してもらう。
         state_load_error: Option<String>,
-        // パラアウト (docs/plan_paraout.md): plugin が宣言した aux 出力ポート数。
-        // 再構築する PluginInstance に焼き込み、インスペクタの「パラアウト展開」
-        // / ルーティング行が使う。
-        aux_output_count: u8,
-        // r.md #110: plugin が宣言した aux 入力ポート数 (SC 制御の表示 gate)。
-        aux_input_count: u8,
-        // 読み込んだ instance が実際に持つ port 構成。保存された写しより優先する
-        // (`reloaded_instance`)。`None` は instance からは分からない (builtin など)。
-        instance_ports: Option<common::port_config::PortConfig>,
+        // 読み込んだ instance が実際に持つ口。保存された写しより優先する (`reloaded_instance`)。
+        instance_ports: common::port_config::PluginPorts,
         // v29 世代 guard: `SetSlotPlugin` に載せた要求世代の echo。
         generation: u64,
     ) {
@@ -263,8 +254,6 @@ impl AppData {
                     Some(&*slot),
                     device_id,
                     id.clone(),
-                    aux_output_count,
-                    aux_input_count,
                     instance_ports,
                     db_entry,
                 );
@@ -280,10 +269,13 @@ impl AppData {
             // 書き出し中で Song を書き換えられない (device の所在は上の `coords` で確かめてある)。instance の
             // 再構築と finalize はしないが、読み込み自体は確定している (host に載り、engine に登録を送った) ので
             // 応答待ちからは外す — 外さないと r.md #131 の「読み込み中」が残り、このトラックが鳴らないままになる。
+            // 口だけは、書き出しが終わったら写す。
+            self.cur.pipc.ports_due.insert(device_id, instance_ports);
             self.cur.pipc.pending_plugin_loads.remove(&device_id);
             self.settle_loading_device(device_id);
             return;
         }
+        self.cur.pipc.ports_due.remove(&device_id);
 
         // ユーザーが手動追加した plugin の load 完了 finalize:
         // (1) daw_audio へ LoadSong を再送して新 plugin を signal path に入れる。
@@ -925,28 +917,16 @@ impl AppData {
         }
         // 子の名前は説明的な派生名として焼く。元が未命名ならいまの表示名 (番号) を使う (r.md #133)。
         let src_name = self.cur.song_doc.song().track_display_name(track_id).into_owned();
-        // Snapshot the current routes + the set of live track ids so the loop
-        // below can keep valid existing routes without re-borrowing `self.cur.song_doc.song()`
-        // while it allocates ids / inserts tracks.
-        let existing: Vec<Option<u32>> = (0..count)
-            .map(|port| {
-                inst.aux_outputs
-                    .get(port)
-                    .and_then(|o| o.as_ref())
-                    .map(|r| r.dest_track)
-            })
-            .collect();
+        // いま無い口 (`count` より後ろ) の配線も残す: 口が戻ればまた鳴る。
+        let mut routes = inst.aux_outputs.clone();
+        routes.resize(routes.len().max(count), None);
         let live_ids: std::collections::HashSet<u32> =
             self.cur.song_doc.song().tracks.iter().map(|t| t.id).collect();
 
-        let mut routes: Vec<Option<common::model::AuxOutputRoute>> = vec![None; count];
         let mut new_children: Vec<common::model::Track> = Vec::new();
-        for (port, existing_dest) in existing.iter().enumerate() {
+        for (port, route) in routes.iter_mut().enumerate().take(count) {
             // Keep an already-wired route if its destination still exists.
-            if let Some(dest) = existing_dest
-                && live_ids.contains(dest)
-            {
-                routes[port] = Some(common::model::AuxOutputRoute::to_track(*dest));
+            if route.as_ref().is_some_and(|r| live_ids.contains(&r.dest_track)) {
                 continue;
             }
             let Some(child_id) = self.edit_song(|song| song.alloc_track_id()) else {
@@ -958,7 +938,7 @@ impl AppData {
                 t.name = name;
                 t.parent_group_id = Some(track_id);
             }));
-            routes[port] = Some(common::model::AuxOutputRoute::to_track(child_id));
+            *route = Some(common::model::AuxOutputRoute::to_track(child_id));
         }
 
         // Insert the new children right after the source track so they appear
@@ -973,10 +953,11 @@ impl AppData {
         }
 
         // Wire the source plugin's aux outputs to the (new or kept) children.
-        self.edit_song(move |song| {
-            if let Some(inst) = song.plugin_by_id_mut(device_id) {
-                inst.aux_outputs = routes;
-            }
+        self.edit_song_checked(move |song| {
+            let Some(inst) = song.plugin_by_id_mut(device_id) else { return false };
+            let changed = inst.aux_outputs != routes;
+            inst.aux_outputs = routes;
+            changed
         });
 
         self.resize_track_peak_display();

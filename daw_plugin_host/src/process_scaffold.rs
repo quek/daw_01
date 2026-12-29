@@ -14,6 +14,33 @@ use std::collections::HashMap;
 use crate::plugin_instance::{AuxInputBuf, HostCallbacks, TransportContext};
 
 // ====================================================================
+// 音の口
+// ====================================================================
+
+/// プラグインが宣言している音の口の channel 数。口は止まっている間に変わりうるので、activate のたびに数え直す。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudioPorts {
+    /// main (0 = 無い)。
+    pub input: u32,
+    pub output: u32,
+    /// main より後ろの口を、宣言順に全部 (host が配線できる数で切り詰めない)。
+    pub aux_in: Vec<u32>,
+    pub aux_out: Vec<u32>,
+}
+
+impl AudioPorts {
+    /// パラアウトの口の数 (main も数える。main しか無ければ 0)。
+    pub fn aux_output_count(&self) -> usize {
+        if self.aux_out.is_empty() { 0 } else { (1 + self.aux_out.len()).min(common::process_data::MAX_AUX_OUT) }
+    }
+
+    /// 配線できるサイドチェインの口の数。
+    pub fn aux_input_count(&self) -> usize {
+        self.aux_in.len().min(common::process_data::MAX_AUX_IN)
+    }
+}
+
+// ====================================================================
 // planar buffer copy (入力 copy / aux 入力 copy / pointer refresh)
 // ====================================================================
 

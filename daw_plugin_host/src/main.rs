@@ -48,6 +48,8 @@ mod param_rescan;
 mod param_rescan_tests;
 mod plugin_instance;
 mod plugin_thread;
+#[cfg(test)]
+mod port_changes_tests;
 mod process_scaffold;
 mod process_server;
 mod startup;
@@ -138,14 +140,12 @@ struct InstanceRecord {
     /// GUI が要求した plugin id 文字列 (dedup キー — picker double-fire /
     /// 同プロジェクト 2 度目 LoadSong の再 emit 判定)。
     requested_id: String,
-    /// 実際にロードされた descriptor id / 表示名 / パラアウト数 (dedup
+    /// 実際にロードされた descriptor id / 表示名 (dedup
     /// 再 emit 用キャッシュ)。
     loaded_id: String,
     name: String,
-    aux_output_count: u8,
-    aux_input_count: u8,
-    /// instance が実際に持つ port 構成 (`PluginInstance::port_config`。再 emit 用キャッシュ)。
-    ports: Option<common::port_config::PortConfig>,
+    /// 最後に daw_gui へ報告した口。
+    ports: common::port_config::PluginPorts,
     /// 読み込んだときに saved state を戻せなかった理由 (再 emit 用キャッシュ)。再 emit は state を戻し直さないので、
     /// 戻せなかった事実を言い直す — 言わないと、後の要求の応答だけを受理する daw_gui には「戻せた」と届く。
     state_load_error: Option<String>,
@@ -772,9 +772,9 @@ impl PluginHost {
                 token: rec.token,
                 // 同 plugin の re-emit path。state_load は呼び直さないので、読み込んだときの結果を言い直す。
                 state_load_error: rec.unrestored().cloned(),
-                aux_output_count: rec.aux_output_count,
-                aux_input_count: rec.aux_input_count,
-                ports: rec.ports,
+                aux_output_count: rec.ports.aux_output_count,
+                aux_input_count: rec.ports.aux_input_count,
+                ports: rec.ports.config,
                 generation,
             };
             self.emit(evt);
@@ -922,9 +922,7 @@ impl PluginHost {
         let t_query = Instant::now();
         let loaded_id = plugin.id().to_string();
         let loaded_name = plugin.name().to_string();
-        let aux_output_count = plugin.aux_output_port_count().min(u8::MAX as usize) as u8;
-        let aux_input_count = plugin.aux_input_port_count().min(u8::MAX as usize) as u8;
-        let ports = plugin.port_config();
+        let ports = plugin.ports();
         let (latency_samples, from_song, tail) = (plugin.query_latency(), plugin.plays_from_song(), plugin.query_tail());
         // 設定を読み込んで param が増えていれば、表もそれに合わせる (まだ worker に渡していない)。
         let params = plugin.enumerate_params();
@@ -945,8 +943,6 @@ impl PluginHost {
             requested_id: plugin_id.to_string(),
             loaded_id: loaded_id.clone(),
             name: loaded_name.clone(),
-            aux_output_count,
-            aux_input_count,
             ports,
             state_load_error: state_load_error.clone(),
             shmem,
@@ -979,9 +975,9 @@ impl PluginHost {
             shmem_id,
             token,
             state_load_error,
-            aux_output_count,
-            aux_input_count,
-            ports,
+            aux_output_count: ports.aux_output_count,
+            aux_input_count: ports.aux_input_count,
+            ports: ports.config,
             generation,
         });
         tracing::info!(

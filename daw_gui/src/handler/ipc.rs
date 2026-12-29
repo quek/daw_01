@@ -10,6 +10,7 @@
 use crate::app_types::*;
 use crate::state::*;
 use common::protocol::{AudioCommand, AudioEvent, ChildKind, DeviceAddr, PluginCommand, PluginEvent};
+use common::port_config::PluginPorts;
 
 impl AppData {
     /// daw_audio の `AudioEvent` を既存ハンドラへ接続する (旧 `audio_event_to_app`
@@ -222,11 +223,12 @@ impl AppData {
                     shmem_id,
                     token,
                     state_load_error,
-                    aux_output_count,
-                    aux_input_count,
-                    ports,
+                    PluginPorts { aux_output_count, aux_input_count, config: ports },
                     generation,
                 );
+            }
+            PluginEvent::PluginPortsChanged { device: DeviceAddr { device_id, .. }, ports } => {
+                self.cur.pipc.ports_due.insert(device_id, ports);
             }
             PluginEvent::SlotPluginLoadFailed {
                 device: DeviceAddr { device_id, .. },

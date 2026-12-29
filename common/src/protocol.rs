@@ -1488,6 +1488,8 @@ pub enum PluginEvent {
         ports: Option<crate::port_config::PortConfig>,
         generation: u64,
     },
+    /// 載っている plugin の音・ノートの口が変わった (プラグインは止まっている間に口を増減できる。activate のたびに数え直す)。
+    PluginPortsChanged { device: DeviceAddr, ports: crate::port_config::PluginPorts },
     /// `SetSlotPlugin` の load が失敗した。 song の slot は touch されない。
     SlotPluginLoadFailed {
         device: DeviceAddr,
@@ -1615,6 +1617,7 @@ impl PluginEvent {
             EditorKey { device, .. }
             | VocalSynthReady { device, .. }
             | SlotPluginLoaded { device, .. }
+            | PluginPortsChanged { device, .. }
             | SlotPluginLoadFailed { device, .. }
             | SlotPluginLost { device, .. }
             | PluginStateNotCarried { device, .. }

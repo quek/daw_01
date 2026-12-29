@@ -29,28 +29,28 @@ use crate::vst3_plugin_tests::fake_vst3::Model;
 use crate::vst3_plugin_tests::{split_module, stopped};
 
 /// 実在する file (読み込みは path を確かめる)。中身は読まない。
-const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+pub(crate) const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
 
 type Values = Vec<(u32, f64)>;
 
-struct Bench {
-    host: PluginHost,
-    events: UnboundedReceiver<PluginEvent>,
+pub(crate) struct Bench {
+    pub(crate) host: PluginHost,
+    pub(crate) events: UnboundedReceiver<PluginEvent>,
     notes: UnboundedReceiver<HostNotify>,
-    device: DeviceAddr,
+    pub(crate) device: DeviceAddr,
 }
 
 impl Bench {
-    fn new(device_id: u64) -> Self {
+    pub(crate) fn new(device_id: u64) -> Self {
         let (host, events, notes) = test_host_with_notify();
         Self { host, events, notes, device: DeviceAddr::new(ProjectKey(1), device_id) }
     }
 
-    fn load(&mut self, format: PluginFormat, plugin_id: &str) {
+    pub(crate) fn load(&mut self, format: PluginFormat, plugin_id: &str) {
         self.load_with(format, plugin_id, None);
     }
 
-    fn load_with(&mut self, format: PluginFormat, plugin_id: &str, initial_state: Option<Vec<u8>>) {
+    pub(crate) fn load_with(&mut self, format: PluginFormat, plugin_id: &str, initial_state: Option<Vec<u8>>) {
         self.host.handle_command(PluginCommand::SetSlotPlugin {
             device: self.device,
             format,
@@ -66,7 +66,7 @@ impl Bench {
     }
 
     /// plugin-main の 1 周: 頼みを受けて、聞き直す。
-    fn turn(&mut self) {
+    pub(crate) fn turn(&mut self) {
         while let Ok(n) = self.notes.try_recv() {
             self.host.handle_notify(n);
         }
@@ -86,7 +86,7 @@ impl Bench {
         told
     }
 
-    fn block(&self, params: &[TimedParamEvent]) {
+    pub(crate) fn block(&self, params: &[TimedParamEvent]) {
         let half = self.host.instances[&self.device].plugin.audio_half();
         // SAFETY: worker は居ない。
         crate::audio_thread::as_audio_thread(|| unsafe { half.get() }.process(64, &[], params, &[], &[], &stopped())).unwrap();

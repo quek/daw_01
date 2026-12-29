@@ -49,7 +49,7 @@ use crate::plugin_instance::{
     Processing, ResizableProbe, TimedNoteEvent,
 };
 use crate::process_scaffold::{
-    self, TransportBlock, alloc_planar, alloc_planar_ports, copy_aux_inputs_planar,
+    self, AudioPorts, TransportBlock, alloc_planar, alloc_planar_ports, copy_aux_inputs_planar,
     copy_input_planar, refresh_ptrs, refresh_ptrs_ports,
 };
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
@@ -78,13 +78,9 @@ pub struct Vst3AudioHalf {
     /// Defensive gate mirroring the main half's `processing` flag.
     processing: Processing,
     sample_rate: f64,
-    input_channels: u32,
-    output_channels: u32,
-    aux_input_channels: Vec<u32>,
-    /// Extra (non-main) output buses' channel counts (bus 1..N). VST3
-    /// requires `numOutputs` == total output bus count; multi-output synths
+    /// VST3 requires `numOutputs` == total output bus count; multi-output synths
     /// (Surge XT) otherwise mismatch and emit no main output.
-    extra_output_channels: Vec<u32>,
+    ports: AudioPorts,
     input_buffers: Vec<Vec<f32>>,
     input_ptrs: Vec<*mut f32>,
     output_buffers: Vec<Vec<f32>>,
@@ -229,18 +225,18 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         // --- Assemble AudioBusBuffers (main + aux inputs / main + extras).
         self.process_input_bufs.clear();
         // 後続の port があれば 0ch の先頭も渡す (添字 = 宣言順を保つ)。
-        if self.input_channels > 0 || !self.aux_input_channels.is_empty() {
+        if self.ports.input > 0 || !self.ports.aux_in.is_empty() {
             self.process_input_bufs.push(AudioBusBuffers {
-                numChannels: self.input_channels as i32,
+                numChannels: self.ports.input as i32,
                 silenceFlags: 0,
                 __field0: AudioBusBuffers__type0 {
                     channelBuffers32: self.input_ptrs.as_mut_ptr(),
                 },
             });
         }
-        for bus_idx in 0..self.aux_input_channels.len() {
+        for bus_idx in 0..self.ports.aux_in.len() {
             self.process_input_bufs.push(AudioBusBuffers {
-                numChannels: self.aux_input_channels[bus_idx] as i32,
+                numChannels: self.ports.aux_in[bus_idx] as i32,
                 silenceFlags: 0,
                 __field0: AudioBusBuffers__type0 {
                     channelBuffers32: self.aux_input_ptrs[bus_idx].as_mut_ptr(),
@@ -249,18 +245,18 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         }
         self.process_output_bufs.clear();
         // 後続の port があれば 0ch の先頭も渡す (添字 = 宣言順を保つ)。
-        if self.output_channels > 0 || !self.extra_output_channels.is_empty() {
+        if self.ports.output > 0 || !self.ports.aux_out.is_empty() {
             self.process_output_bufs.push(AudioBusBuffers {
-                numChannels: self.output_channels as i32,
+                numChannels: self.ports.output as i32,
                 silenceFlags: 0,
                 __field0: AudioBusBuffers__type0 {
                     channelBuffers32: self.output_ptrs.as_mut_ptr(),
                 },
             });
         }
-        for bus_idx in 0..self.extra_output_channels.len() {
+        for bus_idx in 0..self.ports.aux_out.len() {
             self.process_output_bufs.push(AudioBusBuffers {
-                numChannels: self.extra_output_channels[bus_idx] as i32,
+                numChannels: self.ports.aux_out[bus_idx] as i32,
                 silenceFlags: 0,
                 __field0: AudioBusBuffers__type0 {
                     channelBuffers32: self.extra_output_ptrs[bus_idx].as_mut_ptr(),
@@ -358,20 +354,9 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         self.output_buffers.get(channel).map(|v| v.as_slice())
     }
 
-    /// パラアウト: **Port 0 is the MAIN output bus**; ports `1..` are the
-    /// extra (non-main) buses. Single-output plugins report no ports.
+    /// パラアウト: ports `1..` are the extra (non-main) buses.
     fn aux_output_buffer(&self, port: usize, channel: usize) -> Option<&[f32]> {
-        if self.extra_output_channels.is_empty() {
-            return None;
-        }
-        if port == 0 {
-            self.output_buffers.get(channel).map(|v| v.as_slice())
-        } else {
-            self.extra_output_buffers
-                .get(port - 1)
-                .and_then(|bus| bus.get(channel))
-                .map(|v| v.as_slice())
-        }
+        self.extra_output_buffers.get(port.checked_sub(1)?)?.get(channel).map(Vec::as_slice)
     }
 
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>) {
@@ -390,14 +375,14 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         let mf = max_frames as usize;
         self.sample_rate = sample_rate;
         self.gui_param_edits.gestures.clear();
-        (self.input_buffers, self.input_ptrs) = alloc_planar(self.input_channels as usize, mf);
-        (self.output_buffers, self.output_ptrs) = alloc_planar(self.output_channels as usize, mf);
+        (self.input_buffers, self.input_ptrs) = alloc_planar(self.ports.input as usize, mf);
+        (self.output_buffers, self.output_ptrs) = alloc_planar(self.ports.output as usize, mf);
         (self.aux_input_buffers, self.aux_input_ptrs) =
-            alloc_planar_ports(&self.aux_input_channels, mf);
+            alloc_planar_ports(&self.ports.aux_in, mf);
         (self.extra_output_buffers, self.extra_output_ptrs) =
-            alloc_planar_ports(&self.extra_output_channels, mf);
-        self.process_input_bufs = Vec::with_capacity(1 + self.aux_input_channels.len());
-        self.process_output_bufs = Vec::with_capacity(1 + self.extra_output_channels.len());
+            alloc_planar_ports(&self.ports.aux_out, mf);
+        self.process_input_bufs = Vec::with_capacity(1 + self.ports.aux_in.len());
+        self.process_output_bufs = Vec::with_capacity(1 + self.ports.aux_out.len());
         // Prime the transport block so the very first `process()` already
         // sees `kPlaying` — some plugins (SynthMaster 3) refuse to output
         // anything when `processContext` is null or lacks `kPlaying`.
@@ -475,10 +460,8 @@ pub struct Vst3Plugin {
 
     active: bool,
     processing: bool,
-    /// パラアウト port 数 (bus 構成から load 時に確定)。
-    paraout_port_count: usize,
-    /// r.md #110: sidechain 候補 (`is_main=false` audio 入力 bus) 数。
-    aux_input_port_count: usize,
+    /// 最後に activate したときの音の口 (audio half が同じ物を持つ)。
+    ports: AudioPorts,
 
     /// Cross-half shared diagnostics (audio half stores, this half drains).
     gui_param_edits: Arc<GuiParamEdits>,
@@ -572,18 +555,6 @@ impl Vst3Plugin {
 
         log_all_buses(&component);
 
-        let input_channels = main_audio_bus_channel_count(&component, vst3_enums::INPUT);
-        let output_channels = main_audio_bus_channel_count(&component, vst3_enums::OUTPUT);
-        let aux_input_channels = extra_bus_channels(&component, vst3_enums::INPUT);
-        let extra_output_channels = extra_bus_channels(&component, vst3_enums::OUTPUT);
-        tracing::info!(
-            input_channels,
-            output_channels,
-            aux_input_count = aux_input_channels.len(),
-            extra_output_bus_count = extra_output_channels.len(),
-            "VST3 audio bus channel counts"
-        );
-
         // Seed the modulation base cache with every param's current value
         // (normalized) so the audio-thread fold never allocates.
         let values = vst3_param_values(&controller);
@@ -591,14 +562,6 @@ impl Vst3Plugin {
         component_handler.bind(Arc::clone(&controller_feed), controller.clone());
         let params = ParamFold::new(&values, !parts.is_separate(), Arc::clone(&controller_feed));
         let param_board = Arc::clone(&params.board);
-
-        // パラアウト port 数 = 1 (main) + extra bus 数 (multi-out のみ)。
-        let paraout_port_count = if extra_output_channels.is_empty() {
-            0
-        } else {
-            (1 + extra_output_channels.len()).min(common::process_data::MAX_AUX_OUT)
-        };
-        let aux_input_port_count = aux_input_channels.len().min(common::process_data::MAX_AUX_IN);
 
         let param_pool_overflowed = Arc::new(AtomicBool::new(false));
         let process_status_err = Arc::new(AtomicI32::new(kResultOk));
@@ -608,10 +571,7 @@ impl Vst3Plugin {
             audio_raw: audio.as_ptr(),
             processing: Processing::Stopped,
             sample_rate: 0.0,
-            input_channels,
-            output_channels,
-            aux_input_channels,
-            extra_output_channels,
+            ports: AudioPorts::default(),
             input_buffers: Vec::new(),
             input_ptrs: Vec::new(),
             output_buffers: Vec::new(),
@@ -653,8 +613,7 @@ impl Vst3Plugin {
             last_activate: None,
             active: false,
             processing: false,
-            paraout_port_count,
-            aux_input_port_count,
+            ports: AudioPorts::default(),
             gui_param_edits,
             controller_feed,
             param_board,
@@ -799,6 +758,15 @@ fn extra_bus_channels(component: &ComPtr<IComponent>, dir: BusDirection) -> Vec<
         extra.push(if res == kResultOk { info.channelCount.max(0) as u32 } else { 0 });
     }
     extra
+}
+
+fn audio_ports(component: &ComPtr<IComponent>) -> AudioPorts {
+    AudioPorts {
+        input: main_audio_bus_channel_count(component, vst3_enums::INPUT),
+        output: main_audio_bus_channel_count(component, vst3_enums::OUTPUT),
+        aux_in: extra_bus_channels(component, vst3_enums::INPUT),
+        aux_out: extra_bus_channels(component, vst3_enums::OUTPUT),
+    }
 }
 
 /// 全 param の今の値 (normalized、plugin-main thread)。
@@ -1186,7 +1154,11 @@ impl LoadedPlugin for Vst3Plugin {
         );
 
         // 5. Allocate the audio half's process buffers + prime its
-        // transport block.
+        // transport block. 口は、並びの交渉まで済んだいまの物を数える。
+        self.ports = audio_ports(&self.component);
+        tracing::info!(name = %self.name, ports = ?self.ports, "VST3 audio buses");
+        // SAFETY: 下の `on_activate` と同じ quiesced window。
+        unsafe { self.audio_half.get_as::<Vst3AudioHalf>() }.ports = self.ports.clone();
         // SAFETY: quiesced window (install / reinit / ARA setup call sites).
         unsafe { self.audio_half_mut().on_activate(sample_rate, max_frames) };
         let ara_idle = crate::ara::is_idle(self.ara_bound, self.ara.as_ref());
@@ -1340,11 +1312,11 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn aux_output_port_count(&self) -> usize {
-        self.paraout_port_count
+        self.ports.aux_output_count()
     }
 
     fn aux_input_port_count(&self) -> usize {
-        self.aux_input_port_count
+        self.ports.aux_input_count()
     }
 
     fn port_config(&self) -> Option<common::port_config::PortConfig> {

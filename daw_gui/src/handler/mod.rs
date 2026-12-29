@@ -113,6 +113,7 @@ mod range_anchor;
 /// 右カラムの段 (アレンジ / Mixer / エディタ) の開閉。
 pub mod panels;
 pub mod plugin_dirty;
+pub mod plugin_ports;
 pub mod project;
 pub mod save_as;
 pub mod parallel;

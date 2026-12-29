@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use common::protocol::DeviceAddr;
+use common::protocol::{DeviceAddr, PluginEvent};
 
 use crate::host_notify::{Rescan, RestartKind};
 use crate::unprocessed_edits::block_taking_edits;
@@ -203,6 +203,12 @@ impl PluginHost {
 
     /// activate し直して registry に戻した plugin に、そのたびに聞き直すもの。
     pub(crate) fn ask_after_activation(&mut self, device: DeviceAddr) {
+        if let Some(rec) = self.instances.get_mut(&device) {
+            let ports = rec.plugin.ports();
+            if std::mem::replace(&mut rec.ports, ports) != ports {
+                self.emit(PluginEvent::PluginPortsChanged { device, ports });
+            }
+        }
         self.requery_latency_and_emit(device);
         self.refresh_param_values(device);
     }
@@ -269,7 +275,7 @@ impl PluginHost {
 
 #[cfg(test)]
 mod tests {
-    use common::protocol::{PluginEvent, ProjectKey};
+    use common::protocol::ProjectKey;
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
