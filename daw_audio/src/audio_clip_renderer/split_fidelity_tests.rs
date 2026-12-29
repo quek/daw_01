@@ -861,7 +861,7 @@ fn 片の引き継ぎと_fade_ランプは_audio_thread_で確保しない() {
     split(&mut song, Split::Clips, &CUTS, 5.5);
     let mut cached = HashMap::new();
     cached.insert(1u32, Arc::clone(&src));
-    let renderer = compile_audio_schedule(&song, Some(&AudioClipRenderer::new(Vec::new(), cached)), None, ENGINE_SR, false);
+    let renderer = compile_audio_schedule(&song, Some(&AudioClipRenderer::new(Vec::new(), cached)), &RecordingSources::default(), None, ENGINE_SR, false);
     assert_eq!(renderer.engines_per_track.first().copied(), Some(1), "片は重ならないのでエンジンは 1 基");
     let mut engines = vec![StretchEngine::new(ENGINE_SR).expect("engine")];
     let mut accum = vec![TapeCursor::IDLE; MAX_TAPE_STREAMS_PER_TRACK];

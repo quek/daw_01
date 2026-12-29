@@ -76,7 +76,7 @@ fn play(p: &mut Player, edits: &[(f64, &Song)]) -> Vec<f32> {
 }
 
 /// 仮のセルを鳴らしている途中で本物のセルの曲が届いても (その後で編集しても)、始めから普通のファイルのセルとして鳴らした
-/// 音と同じ。decode は 1 度も頼まれない。書き出しも、録音中の表から・本物になった後のどちらでも、再生と同じ音になる。
+/// 音と同じ。decode は 1 度も頼まれない。書き出しも、録音中・本物になった後のどちらでも、再生と同じ音になる。
 #[test]
 fn 録ったセルは本物に替わっても書き出しても同じ音で鳴る() {
     let (dir, file_dir) = (bounce_temp_dir("pipeline_recorded"), bounce_temp_dir("pipeline_recorded_file"));
@@ -93,7 +93,7 @@ fn 録ったセルは本物に替わっても書き出しても同じ音で鳴�
 
     let before = Song { tracks: vec![Track { id: 1, ..Track::default() }], project_id: 1, ..Song::default() };
     let mut p = player("recorded", &dir, &before, &DeviceLatencies::new(), None);
-    let (memory, mut writer) = TakeMemory::allocate(SR, 1, 1_800 * u64::from(SR)).unwrap();
+    let (memory, mut writer) = TakeMemory::allocate(SR, 1, BAR as u64 + 2).unwrap();
     writer.append((0..BAR + 2).map(recorded));
     p.shared.recording_sources.store(Arc::new(RecordingSources::default().with(SOURCE, CELL, memory)));
     (p.send)(load(&temp));
@@ -107,6 +107,37 @@ fn 録ったセルは本物に替わっても書き出しても同じ音で鳴�
     assert_same("書き出し", &written.l[FADE..], &want[FADE..]);
     assert!(p.decodes.try_recv().is_err(), "録ったファイルを decode しに行く");
     for dir in [dir, file_dir] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// ほかの素材を読む worker と、録音中に保存先を変えた後の書き出しは、描画を組み直す。そのときも録音中のメモリを使い、
+/// 書きかけのファイルを読みに行かない。
+#[test]
+fn 組み直しても録音中のメモリから鳴る() {
+    let (dir, moved) = (bounce_temp_dir("pipeline_recorded_again"), bounce_temp_dir("pipeline_recorded_moved"));
+    let mut temp = song(0, 3_600.0, "samples/take.unfinished.wav");
+    // いつまでも読めない素材。
+    let other = song(5, 4.0, "samples/missing.wav").media.audio_sources.remove(&SOURCE).unwrap();
+    temp.media.audio_sources.insert(SOURCE + 1, other);
+    let mut p = player("recorded_again", &dir, &Song { project_id: 1, ..Song::default() }, &DeviceLatencies::new(), None);
+    let (memory, mut writer) = TakeMemory::allocate(SR, 1, BAR as u64 + 2).unwrap();
+    writer.append((0..BAR + 2).map(recorded));
+    p.shared.recording_sources.store(Arc::new(RecordingSources::default().with(SOURCE, CELL, memory)));
+    (p.send)(load(&temp));
+
+    // 引き継げる描画が無くても、worker は表から引く。
+    p.shared.audio_clip_renderer.store(Arc::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(p.decodes.try_recv().expect("読めない素材の分")).ok().unwrap();
+    drop(tx);
+    crate::project_ctl::decode_worker_loop(rx, SR);
+    assert!(has_source(&p), "decode の worker");
+
+    (p.send)(AudioCommand::SetProjectDir { project: KEY, dir: Some(moved.clone()) });
+    let written = render_mix_in(&EngineShared::new(), &p.shared, &temp, 0.0, 3.9);
+    assert_same("書き出し", &written.l[FADE..], &(FADE..BAR).map(recorded).collect::<Vec<_>>());
+    for dir in [dir, moved] {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

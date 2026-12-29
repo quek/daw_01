@@ -312,7 +312,7 @@ impl Default for AudioClipRenderer {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 1 PR6: schedule compilation + WAV decode + render loop
+// Phase 1 PR6: schedule compilation + render loop
 // ---------------------------------------------------------------------------
 
 /// Build an `AudioClipRenderer` snapshot from the current Song. Walks

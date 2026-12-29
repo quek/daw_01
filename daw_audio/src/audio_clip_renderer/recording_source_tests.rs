@@ -10,8 +10,10 @@ const SR: u32 = 48_000;
 const CELL: u32 = 7;
 const SOURCE: AudioSourceId = 3;
 const BLOCK: usize = 256;
-/// 録音の上限 (30 分)。
+/// 録音の上限 (30 分)。仮のセルの長さ。
 const LIMIT: u64 = 30 * 60 * SR as u64;
+/// 実際に借りる長さ (`rt-assert` の確保は 0 を全部書くので、上限ぶんは借りない)。
+const BORROWED: u64 = 3 * SR as u64;
 
 /// 録った音 (ch, フレーム)。1 フレームずれても値が変わる。
 fn recorded(ch: usize, i: usize) -> f32 {
@@ -135,7 +137,7 @@ fn 録音中のメモリから鳴らして本物のセルに替えても音が�
         let (mut row, mut want) = (Row::new(bpm, transpose.0), Vec::new());
         (0..blocks).for_each(|_| row.next(&whole, &mut want));
 
-        let (memory, mut writer) = TakeMemory::allocate(SR, 2, LIMIT).unwrap();
+        let (memory, mut writer) = TakeMemory::allocate(SR, 2, BORROWED).unwrap();
         let mut table = RecordingSources::default().with(SOURCE, CELL, memory);
         let mut renderer = compile(&temp, &AudioClipRenderer::empty(), &table);
         table = table.settled(&temp).expect("仮のセルが載った");
@@ -168,7 +170,7 @@ fn 録音中のメモリから鳴らして本物のセルに替えても音が�
 /// まだ録れていない所は無音で、後から届けば、その先は届いた音が正しい位置で鳴る。
 #[test]
 fn 録れていない所は無音() {
-    let (memory, mut writer) = TakeMemory::allocate(SR, 2, LIMIT).unwrap();
+    let (memory, mut writer) = TakeMemory::allocate(SR, 2, BORROWED).unwrap();
     let table = RecordingSources::default().with(SOURCE, CELL, memory);
     let renderer = compile(&song(120.0, (0, 0), 0, LIMIT, "/take.unfinished.wav"), &AudioClipRenderer::empty(), &table);
     let (mut row, mut heard) = (Row::new(120.0, 0), Vec::new());
