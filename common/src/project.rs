@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::model::{
+    LoadRepairs,
     AutomationLaneKey, AuxInputRoute, CURRENT_VERSION, LoopRegion, MASTER_TRACK_ID, ProjectFile,
     Song, ViewState,
 };
@@ -39,11 +40,9 @@ pub struct LoadedProject {
     /// [`ViewState::hidden_automation_lanes`]、v36 以前は `AutomationLane.visible == false`
     /// (Song 側に居た) からの移行値。`loop_region` と同じ理由で `view` に畳み込まない。
     pub hidden_automation_lanes: Vec<AutomationLaneKey>,
-    /// 読み込み時に**クリップの重なりを解消したか**
-    /// (`docs/plan_range_selection.md` §6.4)。 `true` なら中身が変わっているので
-    /// 開いた時点で `*` (未保存) を立てる。 冪等なので、そのまま保存して開き直せば
-    /// 二度目は `false`。
-    pub overlaps_resolved: bool,
+    /// 読み込みで中身を直したもの (`docs/plan_range_selection.md` §6.4)。空でなければ開いた時点で `*` (未保存) を立てる。
+    /// 冪等なので、そのまま保存して開き直せば二度目は空。
+    pub repairs: LoadRepairs,
     /// v58 までの曲の、ノートごとのかなを歌詞の本文へ移して、歌い方の変わったノートの数 ([`migrate_content_lyrics`])。
     pub lyrics_changed: usize,
 }
@@ -1003,7 +1002,7 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     // automation-point sort invariants. Idempotent — safe if a caller
     // (e.g. `daw_gui::app::open_project`) re-runs it. 外から指される id 空間の番号が
     // 上限に近すぎるファイルはここで拒む (理由は日本語でそのまま Open 失敗の表示に出る)。
-    let overlaps_resolved = song.normalize_after_load()?;
+    let repairs = song.normalize_after_load()?;
     if project.version < OWN_PARAM_VALUES_VERSION {
         song.adopt_lane_values();
     }
@@ -1015,7 +1014,7 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
         let clips = song.tracks.iter_mut().flat_map(crate::model::Track::all_clips_mut);
         clips.filter(|c| c.auto_lipsync).for_each(|c| c.lipsync_gen = 0);
     }
-    Ok(LoadedProject { song, view, loop_region, hidden_automation_lanes, overlaps_resolved, lyrics_changed })
+    Ok(LoadedProject { song, view, loop_region, hidden_automation_lanes, repairs, lyrics_changed })
 }
 
 #[cfg(test)]
@@ -1632,7 +1631,7 @@ mod tests {
         write_project_with_version(&path, &song, 47);
         assert!(!std::fs::read_to_string(&path).unwrap().contains("\"lineage\""), "v47 のファイルは系統の鍵を持たない");
         let loaded = load_project(&path).unwrap();
-        assert!(!loaded.overlaps_resolved, "開いただけで `*` にしない");
+        assert!(loaded.repairs.is_empty(), "開いただけで `*` にしない");
         let opened = loaded.song;
         assert!(opened.audio_chords.is_empty(), "旧い検出結果は測り直す");
         assert!(opened.tracks[0].clips[0].chord_basis.is_empty(), "記録なし = 置いたまま");
@@ -1640,7 +1639,7 @@ mod tests {
         assert!(opened.chords.iter().all(|c| c.id != 0 && c.lineage == c.id), "旧い箱は自分の id が系統になる");
         save(&path, &opened).unwrap();
         let again = load_project(&path).unwrap();
-        assert!(!again.overlaps_resolved);
+        assert!(again.repairs.is_empty());
         // (使っていない音源は保存の GC で消えるので、比べるのはトラックとコード。)
         assert_eq!((&again.song.tracks, &again.song.chords), (&opened.tracks, &opened.chords), "開き直しても同じ");
     }

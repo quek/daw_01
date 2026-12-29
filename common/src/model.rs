@@ -88,7 +88,7 @@ pub use event_window::{TimedEvent, event_piece, join_pieces, split_pieces};
 pub use device::*;
 pub use id_headroom::IdSpaceExhausted;
 pub use ids::*;
-pub use load_normalize::{fresh_nonzero_id, sanitize_device_ranges};
+pub use load_normalize::{LoadRepairs, fresh_nonzero_id, sanitize_device_ranges};
 pub use midi_bind::*;
 pub use modulation::*;
 pub use native::*;

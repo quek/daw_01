@@ -18,6 +18,13 @@ pub(super) fn lyrics_changed_note(changed: usize) -> Option<String> {
     (changed > 0).then(|| format!("歌詞を本文にまとめました。{changed} 個のノートは、書いてあったかなと歌い方が変わります"))
 }
 
+/// 読み込みで親なしにしたトラック (`LoadRepairs::orphans`) の知らせ。名前は先頭の 1 本だけ出す。
+pub(super) fn orphans_note(orphans: &[String]) -> Option<String> {
+    let first = orphans.first()?;
+    let more = if orphans.len() > 1 { format!(" ほか {} 本", orphans.len() - 1) } else { String::new() };
+    Some(format!("居ないグループに入っていたトラックを、グループの外へ出しました ({first}{more})"))
+}
+
 impl AppData {
     /// **Song スコープ状態の破棄チョークポイント。**
     ///
@@ -676,13 +683,13 @@ impl AppData {
     /// 読み込んだプロジェクトを **アクティブなタブ** に据える (現在の中身は破棄)。
     pub(crate) fn install_loaded_project(&mut self, path: PathBuf, loaded: common::project::LoadedProject) {
         tracing::info!(path = %path.display(), "loaded project");
-        // 重なっていたクリップを上書き規則で解消していたら、中身が変わって
-        // いるので正直に `*` を立てる (`docs/plan_range_selection.md` §6.4)。
-        let (overlaps_resolved, lyrics_changed) = (loaded.overlaps_resolved, loaded.lyrics_changed);
+        // 読み込みで中身を直していたら、正直に `*` を立てる (`docs/plan_range_selection.md` §6.4)。
+        let (repairs, lyrics_changed) = (loaded.repairs.clone(), loaded.lyrics_changed);
         // 置き換えられる Untitled (pristine) が未保存の間に持っていた autosave / 置き場を片付ける。
-        self.install_song(loaded, Some(path.clone()), None, overlaps_resolved);
+        self.install_song(loaded, Some(path.clone()), None, !repairs.is_empty());
         let overlaps = "重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)";
-        let mut notes: Vec<String> = overlaps_resolved.then(|| overlaps.into()).into_iter().collect();
+        let mut notes: Vec<String> = repairs.overlaps.then(|| overlaps.into()).into_iter().collect();
+        notes.extend(orphans_note(&repairs.orphans));
         notes.extend(lyrics_changed_note(lyrics_changed));
         if !notes.is_empty() {
             self.set_status_beside_takes(notes.join(" — "));

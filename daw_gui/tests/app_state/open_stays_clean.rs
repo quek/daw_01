@@ -6,7 +6,7 @@
 //! `PluginLatencyChanged` を必ず送ってくる (`daw_plugin_host/src/main.rs`)。
 //! この報告が Song の編集として扱われると、開いた直後に epoch が進み `*` が付く。
 
-use common::model::{MASTER_TRACK_ID, PluginInstance};
+use common::model::{MASTER_TRACK_ID, PluginInstance, Track};
 use common::model::Device;
 use common::plugin_format::PluginFormat;
 use common::port_config::PortConfig;
@@ -339,4 +339,25 @@ fn opening_a_v38_strip_project_stays_clean() {
 
     app.handle_event(AppEvent::Tab(daw_gui::event_tabs::TabEvent::New));
     assert!(!app.cur.song_doc.is_dirty(), "新規タブも clean");
+}
+
+/// 居ないトラックを親に指すトラックは、開くときに master 直下へ出し、知らせて `*` を付ける。ファイルには書かない。
+#[test]
+fn opening_a_track_whose_group_is_missing_moves_it_out_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("proj.daw");
+    let (mut app, _audio_rx, _plugin_rx, _dispatcher) = support::build_app();
+    let mut song = app.cur.song_doc.song().clone();
+    let track = |id: u32, name: &str, parent| Track { id, name: name.into(), parent_group_id: parent, ..Track::default() };
+    song.tracks = vec![track(1, "Drums", None), track(2, "Kick", Some(1)), track(3, "Vox", Some(99))];
+    common::project::save(&proj, &song).expect("write project file");
+    let saved = std::fs::read(&proj).unwrap();
+
+    app.handle_event(AppEvent::OpenRecent(proj.clone()));
+    let parents: Vec<_> = app.cur.song_doc.song().tracks.iter().map(|t| t.parent_group_id).collect();
+    assert_eq!(parents, [None, Some(1), None]);
+    let status = &app.ui_ephemeral.status_message;
+    assert!(status.contains("(Vox)"), "{status}");
+    assert!(app.cur.song_doc.is_dirty());
+    assert_eq!(std::fs::read(&proj).unwrap(), saved);
 }

@@ -260,7 +260,7 @@ mod tests {
         song.ids.next_audio_source_id = 1;
         song.ids.next_section_id = 1;
 
-        assert_eq!(song.normalize_after_load(), Ok(false));
+        assert_eq!(song.normalize_after_load(), Ok(LoadRepairs::default()));
         assert_eq!(song.alloc_content_id(), 8, "名前だけ残る中身の id を再利用しない");
         assert_eq!(song.alloc_audio_source_id(), 6, "event が指す (pool に無い) 素材の id を再利用しない");
         assert_eq!(song.alloc_section_id(), 5);
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(a.alloc_event_id(), 10, "take が指す (消えた) event の id を再利用しない");
 
         let once = song.clone();
-        assert_eq!(song.normalize_after_load(), Ok(false));
+        assert_eq!(song.normalize_after_load(), Ok(LoadRepairs::default()));
         assert_eq!(song, once, "2 回目の正規化で Song が変わると『開いただけで *』になる");
     }
 
@@ -289,7 +289,7 @@ mod tests {
             song.tracks[0].clips.push(Clip { content_id, start_beat: start, length_beats: 4.0, ..Clip::default() });
         }
 
-        assert_eq!(song.normalize_after_load(), Ok(false));
+        assert_eq!(song.normalize_after_load(), Ok(LoadRepairs::default()));
         let Some(ClipContent::Midi(m)) = song.clip_contents.get_mut(&1) else { panic!("midi content") };
         assert_eq!(m.notes.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 2]);
         assert_eq!((m.alloc_note_id(), m.alloc_note_id()), (3, 4), "詰め直した後は重ならない id を出し続ける");
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!((song.alloc_section_id(), song.alloc_section_id()), (3, 4));
 
         let once = song.clone();
-        assert_eq!(song.normalize_after_load(), Ok(false));
+        assert_eq!(song.normalize_after_load(), Ok(LoadRepairs::default()));
         assert_eq!(song, once, "詰め直しは 1 度だけ (2 回目は何も変えない)");
     }
 
@@ -348,11 +348,11 @@ mod tests {
         song.tracks[0].next_clip_id = u32::MAX;
         song.ids.next_scene_id = u32::MAX;
         song.ids.next_mod_routing_id = u32::MAX;
-        assert_eq!(song.normalize_after_load(), Ok(false));
+        assert_eq!(song.normalize_after_load(), Ok(LoadRepairs::default()));
         let t = &song.tracks[0];
         assert_eq!((t.next_send_id, t.next_clip_id, song.ids.next_scene_id, song.ids.next_mod_routing_id), (1, 1, 1, 1));
         let once = song.clone();
-        assert_eq!(song.normalize_after_load(), Ok(false));
+        assert_eq!(song.normalize_after_load(), Ok(LoadRepairs::default()));
         assert_eq!(song, once, "冪等");
 
         let mut song = Song::default();
@@ -360,7 +360,7 @@ mod tests {
         song.ids.next_track_id = u32::MAX;
         let target = BindingTarget::TrackVolume(u32::MAX - 1);
         song.midi_bindings.push(MidiBinding { channel: 0, input: MidiBindInput::ControlChange(1), legacy_controller: None, target });
-        assert_eq!(song.normalize_after_load(), Ok(false), "トラックが 1 本も無ければトラックの番号も戻す");
+        assert_eq!(song.normalize_after_load(), Ok(LoadRepairs::default()), "トラックが 1 本も無ければトラックの番号も戻す");
         assert_eq!(song.ids.next_track_id, 1);
         assert!(song.midi_bindings.is_empty(), "消えたトラックを指す割り当ては、番号を戻す前に掃除される");
 

@@ -7,6 +7,22 @@
 use super::id_reassign::{Reassign, reassign};
 use super::*;
 
+/// [`Song::normalize_after_load`] が中身を直したもの (空でなければ、開いた時点で `*` を立てる)。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadRepairs {
+    /// クリップの重なりを解消したか。
+    pub overlaps: bool,
+    /// 居ないトラックを親に指していたので、親なし (master 直下) にしたトラックの表示名。
+    pub orphans: Vec<String>,
+}
+
+impl LoadRepairs {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.overlaps && self.orphans.is_empty()
+    }
+}
+
 /// 0 でない乱数の識別子 (プロジェクトの同一性 [`Song::project_id`] / GUI の文書の開き方の識別子)。
 #[must_use]
 pub fn fresh_nonzero_id() -> u64 {
@@ -118,13 +134,11 @@ impl Song {
     /// ids, and sort order — so `project::load`'s return value is always
     /// self-consistent regardless of how the file was produced. Idempotent.
     ///
-    /// 返り値は **クリップの重なりを解消したか** (= 開いた時点で `*` を立てるべきか)。
-    /// それ以外の正規化はすべて冪等な no-op になるよう作られているので、
-    /// 「開いただけで `*`」 が立つ理由はここ 1 つに絞られる。
+    /// 返り値は **知らせて `*` を立てる直し** (クリップの重なりと、居ない親)。直した曲を保存して開き直せば空。
     ///
     /// `Err` は外から指される id 空間の番号が上限に近すぎるファイル (このアプリは作らない) で、読み込みを拒む
     /// ([`Self::ensure_id_headroom`])。
-    pub fn normalize_after_load(&mut self) -> Result<bool, IdSpaceExhausted> {
+    pub fn normalize_after_load(&mut self) -> Result<LoadRepairs, IdSpaceExhausted> {
         self.ensure_project_id();
         self.sanitize_ranges();
         self.camera.sanitize();
@@ -136,6 +150,7 @@ impl Song {
         self.ensure_source_ids();
         self.ensure_ids();
         self.ensure_midi_binding_inputs();
+        let orphans = self.release_orphans();
         // r.md #89 / #129: dangling な信号経路 / lane / routing / MIDI binding を掃除する。id 採番と組み込みの
         // 正規化の後 (track id の remap / routing id / device id が確定してから解決する) でなければならない。
         self.prune_dangling_refs();
@@ -152,8 +167,22 @@ impl Song {
         self.normalize_chord_basis();
         self.ensure_automation_points_sorted();
         // 重なり解消は id 採番の後 (分割断片に id を振るため)。
-        let resolved = self.resolve_clip_overlaps();
-        Ok(resolved)
+        Ok(LoadRepairs { overlaps: self.resolve_clip_overlaps(), orphans })
+    }
+
+    /// 居ないトラックを親に指すトラックを、親なし (master 直下) にする。残すと engine が schedule を組めず
+    /// (`GraphError::DanglingReference`)、曲全体が無音になる。編集の口は作らないので、相手は手で直したファイル。
+    /// 戻り値 = 直したトラックの表示名。
+    fn release_orphans(&mut self) -> Vec<String> {
+        let ids: std::collections::HashSet<u32> = self.tracks.iter().map(|t| t.id).collect();
+        let mut orphans = Vec::new();
+        for (i, t) in self.tracks.iter_mut().enumerate() {
+            if t.parent_group_id.is_some_and(|p| !ids.contains(&p)) {
+                t.parent_group_id = None;
+                orphans.push(t.display_name(i).into_owned());
+            }
+        }
+        orphans
     }
 
     /// v53 までのファイル: 値を持つだけのレーンにあった内蔵シンセ / 映像効果の値を device へ移す
