@@ -24,6 +24,8 @@ pub(crate) struct Seen {
     pub frames: u32,
     pub playing: bool,
     pub beat: f64,
+    /// 曲の頭からのサンプル数。
+    pub sample: i64,
     /// 鳴らしているセル (0 = アレンジ)。
     pub cell: u32,
     pub bpm: f32,
@@ -203,7 +205,7 @@ impl Host {
                     let param = events.iter().rfind(|e| e.kind == EventKind::ParamValue).map(|e| e.value);
                     let mods = pd.param_mods_head as usize..(pd.param_mods_head + pd.n_param_mods) as usize;
                     let note_mod = mods.map(|i| pd.param_mods[i % pd.param_mods.len()]).rfind(|m| m.note_id >= 0).map(|m| m.value);
-                    let now = Seen { frames: pd.frames, playing: pd.playing != 0, beat: pd.row.pos_beats, cell: pd.row.cell_clip_id, bpm: pd.bpm, loop_end: pd.loop_end_beats, param, note_mod };
+                    let now = Seen { frames: pd.frames, playing: pd.playing != 0, beat: pd.row.pos_beats, sample: pd.song_pos_samples, cell: pd.row.cell_clip_id, bpm: pd.bpm, loop_end: pd.loop_end_beats, param, note_mod };
                     seen.lock().unwrap().entry(token.0).or_default().push(now);
                     fake.process();
                     ch.complete(req, true, &done);

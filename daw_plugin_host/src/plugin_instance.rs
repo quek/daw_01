@@ -154,9 +154,8 @@ pub struct HostCallbacks {
     /// CLAP `clap_host_latency.changed` — latency 再 query +
     /// `PluginLatencyChanged` 再 emit の要求。
     pub on_latency_changed: Arc<dyn Fn() + Send + Sync>,
-    /// CLAP `clap_host_params.rescan` — param 一覧再送 (`PluginParamList`)
-    /// の要求。
-    pub on_params_rescan: Arc<dyn Fn() + Send + Sync>,
+    /// CLAP `clap_host_params.rescan`: param の値か一覧の聞き直しの要求。
+    pub on_params_rescan: Arc<dyn Fn(crate::host_notify::Rescan) + Send + Sync>,
     /// r.md #138: CLAP `clap_host_note_name.changed` / VST3
     /// `IUnitHandler::notifyProgramListChange` — 鍵盤の名前を取り直して
     /// `PluginKeyNames` を再送する要求。
@@ -337,7 +336,7 @@ impl HostCallbacks {
             on_state_not_carried: Arc::new(|_| {}),
             on_request_callback: Arc::new(|| {}),
             on_latency_changed: Arc::new(|| {}),
-            on_params_rescan: Arc::new(|| {}),
+            on_params_rescan: Arc::new(|_| {}),
             on_key_names_changed: Arc::new(|| {}),
             on_param_gesture_begin: Arc::new(|_| {}),
             on_param_value: Arc::new(|_, _| {}),
@@ -380,16 +379,16 @@ impl HostCallbacks {
 ///
 /// 曲の再生位置は `song_pos_beats` 一本 (= daw_audio が tempo automation を
 /// 積分した累積拍位置)。r.md #87 以降はこれと別に**行の時間軸** (`row`) が
-/// 載る — plugin が musical time として見るのはそちら。sample / seconds / bar 表現は
-/// [`crate::process_scaffold::TransportBlock`] がここから導出する
-/// (`ProcessData::steady_time` は engine が設定しない = 常に 0 なので
-/// sample 由来の位置は運ばない)。
+/// 載る — plugin が musical time として見るのはそちら。seconds / bar 表現は
+/// [`crate::process_scaffold::TransportBlock`] がここから導出する。
 #[derive(Debug, Clone, Copy)]
 pub struct TransportContext {
     pub bpm: f32,
     pub sample_rate: u32,
     /// 累積拍位置 (= daw_audio が tempo automation を積分した真の song 位置)。
     pub song_pos_beats: f64,
+    /// 同じ所の、曲の頭からのサンプル数 ([`common::process_data::ProcessData::song_pos_samples`])。
+    pub song_pos_samples: i64,
     pub tsig_num: u16,
     pub tsig_denom: u16,
     pub is_playing: bool,
@@ -420,6 +419,7 @@ impl TransportContext {
             bpm: pd.bpm.max(1.0),
             sample_rate: pd.sample_rate.max(1),
             song_pos_beats: pd.song_pos_beats,
+            song_pos_samples: pd.song_pos_samples,
             tsig_num: pd.tsig_num.max(1),
             tsig_denom: pd.tsig_denom.max(1),
             is_playing: pd.playing != 0,
@@ -446,6 +446,7 @@ impl TransportContext {
         if self.pin_to_song || self.row.is_arrangement() {
             return PluginTimeline {
                 pos_beats: if self.pin_to_song { self.song_pos_beats } else { self.row.pos_beats },
+                pos_samples: Some(self.song_pos_samples),
                 loop_start_beats: self.loop_start_beats,
                 loop_end_beats: self.loop_end_beats,
                 is_looping: self.is_looping,
@@ -453,6 +454,7 @@ impl TransportContext {
         }
         PluginTimeline {
             pos_beats: self.row.pos_beats,
+            pos_samples: None,
             loop_start_beats: self.row.loop_start_beats,
             loop_end_beats: self.row.loop_end_beats,
             // ワンショットのセルはループを名乗らない (窓が 0/0)。
@@ -466,6 +468,8 @@ impl TransportContext {
 #[derive(Debug, Clone, Copy)]
 pub struct PluginTimeline {
     pub pos_beats: f64,
+    /// 時間軸の頭からのサンプル数。セルの行では `None` (engine が積み上げているのは曲の時刻だけなので、いまのテンポで拍から出す)。
+    pub pos_samples: Option<i64>,
     pub loop_start_beats: f64,
     pub loop_end_beats: f64,
     /// user がループを有効にしているか (CLAP `IS_LOOPING` / VST3 `kCycleActive`
@@ -566,10 +570,6 @@ pub trait AudioProcessorHalf: Send {
         false
     }
 
-    /// param の今の値 (変調を畳む基準値、変調を外したときに戻す値) を入れ直す。読み込んだ state の値が既定値と違う
-    /// ので、main half が読み込みのたびに渡す。Quiesced window / publish 前のみ。
-    fn set_param_bases(&mut self, _values: &[(u32, f64)]) {}
-
     /// Mirror of the main half's processing gate (defensive check inside
     /// `process()`). Quiesced window のみ。
     fn set_processing(&mut self, _on: bool) {}
@@ -599,7 +599,7 @@ impl From<bool> for Processing {
 /// the quiesce protocol (module docs).
 pub struct AudioHalf {
     inner: UnsafeCell<Box<dyn AudioProcessorHalf>>,
-    /// worker が処理させた block の数。
+    /// worker が処理させ始めた回数 + 処理させ終えた回数 (奇数 = いま処理している)。
     blocks: AtomicU64,
 }
 
@@ -617,7 +617,7 @@ impl AudioHalf {
         })
     }
 
-    /// worker が 1 block 処理させた。
+    /// worker が 1 block の処理を始める直前と、終えた直後に呼ぶ。
     pub fn count_block(&self) {
         self.blocks.fetch_add(1, Ordering::Release);
     }
@@ -795,6 +795,12 @@ pub trait LoadedPlugin: Send {
     }
 
     fn enumerate_params(&self) -> Vec<PluginParamInfo> {
+        Vec::new()
+    }
+
+    /// 全 param の今の値を聞き直す (変調を畳む前、[`PluginParamInfo`] と同じ単位)。変調を畳む基準値もこれに合わせる。
+    /// 値を Song が持つ内蔵の plugin は空。[main-thread]
+    fn ask_param_values(&self) -> Vec<(u32, f64)> {
         Vec::new()
     }
 

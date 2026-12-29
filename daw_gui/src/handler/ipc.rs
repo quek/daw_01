@@ -275,6 +275,12 @@ impl AppData {
             } => {
                 self.cur.pipc.plugin_params.insert(device_id, params);
             }
+            PluginEvent::PluginParamValues { device: DeviceAddr { device_id, .. }, values } => {
+                for (param_id, value) in values {
+                    self.cur.pipc.plugin_param_values.insert(DeviceParamKey { device_id, param_id }, value);
+                }
+                self.forget_plugin_params_panel(device_id);
+            }
             PluginEvent::PluginKeyNames { device: DeviceAddr { device_id, .. }, names } => {
                 match crate::widgets::piano_roll::KeyNames::from_wire(names) {
                     Some(k) => {
@@ -311,6 +317,7 @@ impl AppData {
                 }
                 // Phase 4 Step C-3: plugin GUI knob の最新値を `(device_id, param_id)` cache に保存。
                 self.cur.pipc.plugin_param_values.insert(key, value);
+                self.forget_plugin_params_panel(device_id);
                 self.plugin_window_value_arrived(device_id, param_id);
             }
             PluginEvent::PluginParamGestureEnd { device: DeviceAddr { device_id, .. }, param_id } => {

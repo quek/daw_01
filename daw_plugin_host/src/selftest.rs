@@ -252,6 +252,7 @@ fn ara_render_concurrency_test(plugin: &dyn LoadedPlugin, step: &dyn Fn(&str)) {
                 // into `row.pos_beats` (r.md #87). ARA regions sit on the song
                 // timeline, so this harness always drives an arranger row.
                 song_pos_beats,
+                song_pos_samples: playhead as i64,
                 tsig_num: 4,
                 tsig_denom: 4,
                 is_playing: true,

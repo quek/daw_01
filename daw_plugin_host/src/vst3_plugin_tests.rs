@@ -19,7 +19,7 @@ use vst3::Steinberg::{FUnknown, kResultTrue};
 use vst3::{Class, ComPtr, ComWrapper};
 
 use crate::module_cache::Vst3Module;
-use crate::plugin_instance::{HostCallbacks, LoadedPlugin, TransportContext};
+use crate::plugin_instance::{HostCallbacks, LoadedPlugin, ParamEventKind, TimedParamEvent, TransportContext};
 use crate::vst3_plugin::{Vst3Plugin, probe_factory};
 
 /// 期限が来た回数だけ数えるタイマー。
@@ -319,6 +319,7 @@ pub(crate) fn stopped() -> TransportContext {
         bpm: 120.0,
         sample_rate: 48_000,
         song_pos_beats: 0.0,
+        song_pos_samples: 0,
         tsig_num: 4,
         tsig_denom: 4,
         is_playing: false,
@@ -371,6 +372,51 @@ fn a_preset_change_is_not_undone_by_an_edit_made_before_it() {
     plugin.state_load(&saved).unwrap();
     process(&plugin, 64);
     assert_eq!(*model.dsp.borrow(), [0.3, 0.3]);
+}
+
+/// 読み込みの後と、値がまとめて変わったと知らされた後に、全 param の今の値を 1 度だけ送る。変調の中心と、変調を外した後の
+/// 値も新しい値になる。
+#[test]
+fn values_changed_by_the_plugin_reach_the_daw_and_the_modulation() {
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    let device = DeviceAddr::new(ProjectKey(1), 7_851);
+    let model = Model::with_params(1);
+    let (mut host, mut events, mut notes) = crate::tests::test_host_with_notify();
+    let module = split_module(&model);
+    host.modules.seed(path, Some(&module), None);
+    host.handle_command(PluginCommand::SetSlotPlugin {
+        device,
+        format: PluginFormat::Vst3,
+        path: path.to_path_buf(),
+        plugin_id: String::new(),
+        initial_state: Some(0.5f64.to_le_bytes().to_vec()),
+        controller_state: None,
+        generation: 1,
+    });
+    let mut sent = || -> Vec<_> {
+        let told = std::iter::from_fn(|| events.try_recv().ok());
+        told.filter_map(|e| if let PluginEvent::PluginParamValues { values, .. } = e { Some(values) } else { None }).collect()
+    };
+    assert_eq!(sent(), [[(0, 0.5)]]);
+
+    let wobble = [TimedParamEvent::global(0, 0, 0.125, ParamEventKind::Mod)];
+    let block = |host: &crate::PluginHost, params: &[TimedParamEvent]| {
+        let half = host.instances[&device].plugin.audio_half();
+        // SAFETY: worker は居ない。
+        unsafe { half.get() }.process(64, &[], params, &[], &[], &stopped()).unwrap();
+        model.dsp.borrow()[0]
+    };
+    assert_eq!(block(&host, &wobble), 0.625);
+    model.ui.borrow_mut()[0] = 0.75;
+    for _ in 0..3 {
+        unsafe { model.handler().restartComponent(RestartFlags_::kParamValuesChanged) };
+    }
+    std::iter::from_fn(|| notes.try_recv().ok()).for_each(|n| host.handle_notify(n));
+    host.run_due_rescans();
+    assert_eq!(sent(), [[(0, 0.75)]]);
+    assert_eq!(block(&host, &wobble), 0.875);
+    assert_eq!(block(&host, &[]), 0.75);
+    host.shutdown();
 }
 
 /// 画面側だけが持つ設定 (開いているページ) は、発音側の設定と別に集まり、発音側の設定を戻した後に戻る。1 つの物が両方を
@@ -592,6 +638,7 @@ fn host_of_a_latent_plugin(model: &Rc<Model>, device_id: u64) -> (crate::PluginH
 /// worker が 1 block 処理させたのと同じ。
 fn play_block(host: &mut crate::PluginHost, device_id: u64) {
     let half = host.instances[&DeviceAddr::new(ProjectKey(1), device_id)].plugin.audio_half();
+    half.count_block();
     // SAFETY: worker は居ない。
     unsafe { half.get() }.process(64, &[], &[], &[], &[], &stopped()).unwrap();
     half.count_block();
@@ -617,6 +664,17 @@ fn a_latency_that_follows_an_edit_is_asked_after_the_edit_arrives() {
     play_block(&mut host, 7_842);
     assert_eq!(run(&mut host, start), (Some(200), 1));
 
+    // 編集を受け取った block が、まだ処理の途中。
+    edit(0.4);
+    let half = host.instances[&DeviceAddr::new(ProjectKey(1), 7_842)].plugin.audio_half();
+    half.count_block();
+    // SAFETY: worker は居ない。
+    unsafe { half.get() }.process(64, &[], &[], &[], &[], &stopped()).unwrap();
+    assert_eq!(run(&mut host, start), (None, 0), "処理し終えていない");
+    assert!(host.next_restart().is_some());
+    half.count_block();
+    assert_eq!(run(&mut host, start), (Some(400), 1));
+
     // 鳴っていない。
     edit(0.3);
     assert_eq!(run(&mut host, start), (None, 0));
@@ -641,6 +699,14 @@ fn a_restart_for_the_latency_waits_until_the_knob_is_released() {
     assert_eq!(host.next_restart(), None, "離した知らせで起きる");
     unsafe { model.handler().endEdit(0) };
     assert_eq!(run(&mut host, start), (Some(200), 1));
+
+    // 離した知らせの来ないまま、窓が閉じた。
+    unsafe { model.handler().beginEdit(0) };
+    model.next_latency.set(300);
+    model.say_latency_changed();
+    assert_eq!(run(&mut host, start).1, 0);
+    host.close_slot_gui(DeviceAddr::new(ProjectKey(1), 7_843));
+    assert_eq!(run(&mut host, start), (Some(300), 1));
     host.shutdown();
 }
 
@@ -679,8 +745,29 @@ fn a_restart_asked_while_baking_is_done_before_playback_resumes() {
     model.say_latency_changed();
     assert_eq!(run(&mut host, Instant::now()), (None, 0), "描いている間は触らない");
     host.handle_command(PluginCommand::ReleaseFromBake { request: 5 });
+    host.finish_bake_release();
     assert_eq!((model.activations.get() - before, model.latency.get()), (1, 200));
     assert_eq!(host.next_restart(), None);
+    host.shutdown();
+}
+
+/// 描いている間に渡らなかった編集は、描き終わりの作り直しより先に渡る (編集の後の遅れを聞く)。
+#[test]
+fn an_edit_left_over_from_a_render_arrives_before_the_latency_is_asked() {
+    use common::protocol::RenderMode;
+    let model = Model::with_params(1);
+    model.latency_from_param.set(true);
+    let (mut host, _module, mut run) = host_of_a_latent_plugin(&model, 7_848);
+    let device = DeviceAddr::new(ProjectKey(1), 7_848);
+    run(&mut host, Instant::now());
+    host.handle_command(PluginCommand::SetRenderMode(RenderMode::Offline));
+    host.handle_command(PluginCommand::ReinitDevices { project: ProjectKey(1), device_ids: vec![7_848], request: 1 });
+    turn(&model, 0, 0.2);
+    model.say_latency_changed();
+    run(&mut host, Instant::now());
+    host.handle_command(PluginCommand::SetRenderMode(RenderMode::Realtime));
+    run(&mut host, Instant::now());
+    assert_eq!(host.instances[&device].latency, 200);
     host.shutdown();
 }
 

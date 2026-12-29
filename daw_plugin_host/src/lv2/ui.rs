@@ -153,7 +153,7 @@ pub struct DspLink {
 pub struct UiLink {
     layout: Arc<PortLayout>,
     shared: Arc<ControlShared>,
-    gestures: Arc<GestureHold>,
+    pub gestures: Arc<GestureHold>,
     to_dsp: UnsafeCell<rtrb::Producer<u8>>,
     from_dsp: UnsafeCell<rtrb::Consumer<u8>>,
     ui_open: Arc<AtomicBool>,

@@ -31,6 +31,8 @@ impl AppData {
         let start = Instant::now();
         let deadline = start + RESCUE_LIMIT;
         let closing = self.any_tab_mut(|app| !app.save_guard_idle());
+        // 捨てると答えたタブは、もう取りやめられない。
+        self.drop_discarded_docs();
         // 途中だった「閉じる / 終了」を、state の応答で再開させない。
         self.clear_pending_guards();
         self.for_each_tab(|app| {

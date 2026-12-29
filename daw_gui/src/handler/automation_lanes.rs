@@ -289,6 +289,11 @@ impl AppData {
             .clone()
     }
 
+    /// plugin の値が変わった: 次に出すときに組み直す。
+    pub(crate) fn forget_plugin_params_panel(&self, device_id: u64) {
+        self.cur.peph.plugin_params_panels.borrow_mut().panels.remove(&device_id);
+    }
+
     /// [`Self::inspector_plugin_params`] の中身 (カーソルトラックの gate を除く)。
     fn build_plugin_params_inspector(&self, device_id: u64) -> Option<PluginParamsInspector> {
         use common::model::AutomationTarget;
@@ -296,7 +301,7 @@ impl AppData {
         if device.ports.is_video() {
             return None; // 映像 device: 映像 FX は専用セクション (video_fx)、字幕は Par を持たない (r.md #158)。
         }
-        // param 行: lane default_value (無ければ device の持つ値、それも無ければ info.default_value)。 HIDDEN は出さない。レーンは param id で 1 回だけ引ける形にする
+        // param 行: lane default_value (無ければ device の持つ値か plugin の答えた値、それも無ければ info.default_value)。 HIDDEN は出さない。レーンは param id で 1 回だけ引ける形にする
         // (param ごとにレーン列を探さない。同じ target のレーンが複数あれば先頭)。
         let lanes = self.cur.song_doc.song().param_stores(track_id).map_or(&[][..], |(l, _)| l);
         let mut lane_defaults: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
@@ -311,7 +316,11 @@ impl AppData {
         let params: Vec<PluginParamRow> = infos
             .iter()
             .filter(|p| p.flags & common::protocol::plugin_param_flags::HIDDEN == 0)
-            .map(|p| plugin_param_row(p, lane_defaults.get(&p.id).or_else(|| device.param_values.get(&p.id)).copied()))
+            .map(|p| {
+                let known = |id| self.cur.pipc.plugin_param_values.get(&DeviceParamKey { device_id, param_id: id });
+                let value = lane_defaults.get(&p.id).or_else(|| device.param_values.get(&p.id)).or_else(|| known(p.id));
+                plugin_param_row(p, value.copied())
+            })
             .collect();
         // param が 1 つも無い device (VOICEVOX / Silence) は汎用パネルを出さない (VOICEVOX の Par は口パク先の欄
         // `device_panel::lipsync` だけ。Silence は Par を持たない)。
@@ -359,6 +368,7 @@ impl AppData {
             self.write_param_lane_default(track_id, target.clone(), value);
             // GUI の無い plugin は自分から値を報告しない。録音・`A` キーが今の値を読めるように書いておく。
             self.cur.pipc.plugin_param_values.insert(DeviceParamKey { device_id, param_id }, value);
+            self.forget_plugin_params_panel(device_id);
         }
         // r.md #160: undo で Song だけが戻っても plugin の値は動いたまま残るので、閉じるときに state を比べる。
         self.note_plugin_value_written(device_id);
@@ -475,8 +485,11 @@ impl AppData {
                 }
             }
             ChildKind::PluginHost => {
+                let mut lost: Vec<String> = Vec::new();
                 // 帳簿は全タブぶん落とす (host が消えた = どのタブの instance も無い)。
                 self.for_each_tab(|app| {
+                    let told = app.note_changes_lost_with_host();
+                    lost.extend(told.filter(|told| !lost.contains(told)));
                     app.forget_open_editors();
                     // r.md #165: 開いた直後なら、応答待ちだった plugin が落ちた原因の候補 (復旧後に読み込めれば一覧に出ない)。
                     let cur = &mut app.cur;
@@ -497,6 +510,7 @@ impl AppData {
                     app.give_up_on_states(std::time::Instant::now());
                     told.extend(Some(std::mem::take(&mut app.ui_ephemeral.status_message)).filter(|t| !t.is_empty()));
                 });
+                told.extend(lost);
                 // 焼き終えた plugin を戻す返事も、もう来ない。
                 self.send_audio(common::protocol::AudioCommand::BakePluginsReleased { request: self.ipc.bake_request });
                 tracing::warn!("daw_plugin_host child disconnected");
@@ -676,7 +690,7 @@ impl AppData {
 
 }
 
-/// plugin の Par の 1 param 行。`value` = レーンか device の持つ値、無ければ plugin の既定値。
+/// plugin の Par の 1 param 行。`value` = レーン・device の持つ値・plugin の答えた値、無ければ plugin の既定値。
 fn plugin_param_row(p: &common::protocol::PluginParamInfo, value: Option<f64>) -> PluginParamRow {
     use common::protocol::plugin_param_flags as F;
     PluginParamRow {
@@ -695,7 +709,7 @@ fn plugin_param_row(p: &common::protocol::PluginParamInfo, value: Option<f64>) -
 mod plugin_params_panel_tests {
     use common::model::{Device, PluginInstance, Track};
     use common::plugin_format::PluginFormat;
-    use common::protocol::PluginParamInfo;
+    use common::protocol::{PluginEvent, PluginParamInfo};
 
     /// plugin の Par の param 行は世代キャッシュから引くが、host の param 表の到着・値の編集 (レーン既定値)・
     /// plugin DB の差し替え・カーソルトラックの切り替えの後は必ず今の内容になる。
@@ -725,6 +739,15 @@ mod plugin_params_panel_tests {
         app.cur.pipc.plugin_params.insert(device_id, vec![cutoff]);
         let panel = app.inspector_plugin_params(device_id).expect("param 表が届いたら出る");
         assert_eq!(panel.params[0].value_real, 50.0);
+        let target = common::model::AutomationTarget::PluginParam { device_id, param_id: 7, legacy_device_index: None };
+        assert_eq!(app.lane_default_for_target(track_id, &target), 50.0, "今の値を知らなければ、param の既定値");
+
+        // plugin が、既定と違う値を持っていた。
+        let device = common::protocol::DeviceAddr::new(app.cur.key, device_id);
+        app.dispatch_plugin_event(PluginEvent::PluginParamValues { device, values: vec![(7, 30.0)] });
+        assert_eq!(app.inspector_plugin_params(device_id).expect("panel").params[0].value_real, 30.0);
+        assert_eq!(app.lane_default_for_target(track_id, &target), 30.0);
+        assert!(app.cur.peph.last_touched_param.is_none(), "ユーザーは触っていない");
 
         app.set_plugin_param(device_id, 7, 25.0);
         let panel = app.inspector_plugin_params(device_id).expect("panel");

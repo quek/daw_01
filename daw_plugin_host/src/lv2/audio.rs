@@ -23,7 +23,8 @@ use crate::out_notes::OutNotes;
 use crate::plugin_instance::{
     AudioProcessorHalf, AuxInputBuf, NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent, TransportContext,
 };
-use crate::process_scaffold::{ModLedger, alloc_planar, copy_aux_inputs_planar, copy_input_planar, fold_mod_offset};
+use crate::param_fold::{FoldedParam, ModLedger};
+use crate::process_scaffold::{alloc_planar, copy_aux_inputs_planar, copy_input_planar};
 
 use super::packet;
 use super::ports::{PortKind, PortLayout};
@@ -200,11 +201,9 @@ pub struct Lv2AudioHalf {
     time_urids: TimeUrids,
     /// 制御ポートの実体 (index = ポートの index)。確保は 1 回だけ (プラグインはこのアドレスを握る)。
     control: Box<[f32]>,
-    /// param の基準値 (変調を畳む前の値)。index = ポートの index。
-    base: Box<[f32]>,
-    /// 変調中の param と、その印 (最後に変調が来た buffer の番号、index = ポートの index)。
+    /// 変調を畳む前の値と、いまの変調。index = ポートの index。
+    params: Box<[FoldedParam]>,
     mods: ModLedger,
-    mod_seen: Box<[u64]>,
     audio_in: Vec<Vec<f32>>,
     audio_out: Vec<Vec<f32>>,
     /// sidechain (aux 入力 port 0) の ch ごとの buffer (`copy_aux_inputs_planar` の形に合わせて port の列)。
@@ -241,8 +240,7 @@ impl Lv2AudioHalf {
         ui: Option<(DspLink, usize)>,
     ) -> Self {
         let control: Box<[f32]> = (0..layout.ports.len()).map(|i| shared.get(i as u32).unwrap_or(0.0)).collect();
-        let base = control.clone();
-        let mod_seen = vec![0; control.len()].into_boxed_slice();
+        let params = control.iter().map(|&v| FoldedParam::new(f64::from(v), 0)).collect();
         let mut atoms = Vec::new();
         let mut cv = Vec::new();
         for p in &layout.ports {
@@ -265,9 +263,8 @@ impl Lv2AudioHalf {
             urids,
             time_urids,
             control,
-            base,
+            params,
             mods: ModLedger::default(),
-            mod_seen,
             audio_in: Vec::new(),
             audio_out: Vec::new(),
             side_chain: [Vec::new()],
@@ -342,7 +339,7 @@ impl Lv2AudioHalf {
             for &i in &self.layout.control_inputs {
                 if let Some(v) = self.shared.get(i) {
                     self.control[i as usize] = v;
-                    self.base[i as usize] = v;
+                    self.params[i as usize].base = f64::from(v);
                 }
             }
         }
@@ -363,47 +360,44 @@ impl Lv2AudioHalf {
         };
         #[allow(clippy::cast_possible_truncation)]
         let v = (value as f32).clamp(min, max);
-        self.base[port as usize] = v;
-        self.control[port as usize] = v;
+        self.params[port as usize].base = f64::from(v);
         self.shared.store(port, v);
     }
 
+    #[allow(clippy::cast_possible_truncation)]
     /// param の event を制御ポートへ (LV2 の制御ポートは block 単位 — 同じ buffer の後の event が勝つ)。
     fn apply_params(&mut self, param_events: &[TimedParamEvent]) {
-        self.mods.begin();
-        for ev in param_events {
-            match ev.kind {
-                ParamEventKind::Value => self.set_base(ev.param_id, ev.value),
-                // 変調 (正規化 offset) は基準値に畳む。LV2 の制御ポートに非破壊の変調の口は無い。UI で掴んでいる間は
-                // 畳まない (手で動かしている値をそのまま鳴らす — r.md #140)。
-                ParamEventKind::Mod if ev.note_id < 0 => {
-                    let Some((min, max)) = self.layout.param_range(ev.param_id) else {
-                        continue;
-                    };
-                    let i = ev.param_id as usize;
-                    self.mods.mark(ev.param_id, &mut self.mod_seen[i]);
-                    if self.held_in_ui(ev.param_id) {
-                        continue;
-                    }
-                    let v = fold_mod_offset(f64::from(self.base[i]), ev.value * f64::from(max - min), f64::from(min), f64::from(max));
-                    #[allow(clippy::cast_possible_truncation)]
-                    {
-                        self.control[i] = v as f32;
-                    }
-                }
-                ParamEventKind::Mod => {}
-            }
+        let epoch = self.mods.begin();
+        let is_mod = |e: &&TimedParamEvent| e.kind == ParamEventKind::Mod && e.note_id < 0;
+        for ev in param_events.iter().filter(is_mod).filter(|e| self.layout.param_range(e.param_id).is_some()) {
+            self.params[ev.param_id as usize].mark(ev.param_id, &mut self.mods);
         }
         // 変調が来なくなった param は基準値に戻す (`control` は最後に畳んだ値のまま)。
-        let Self { mods, mod_seen, control, base, .. } = self;
+        let Self { mods, params, control, .. } = self;
         mods.settle(|port, epoch| {
-            let i = port as usize;
-            let still = mod_seen[i] == epoch;
-            if !still {
-                control[i] = base[i];
+            let p = &params[port as usize];
+            if !p.is_modulated(epoch) {
+                control[port as usize] = p.base as f32;
             }
-            still
+            p.is_modulated(epoch)
         });
+        for ev in param_events.iter().filter(|e| e.kind == ParamEventKind::Value || is_mod(e)) {
+            let Some((min, max)) = self.layout.param_range(ev.param_id).map(|(min, max)| (f64::from(min), f64::from(max))) else {
+                continue;
+            };
+            let i = ev.param_id as usize;
+            let held = self.held_in_ui(ev.param_id);
+            match ev.kind {
+                ParamEventKind::Value => self.set_base(ev.param_id, ev.value),
+                // 変調は正規化 offset。LV2 の制御ポートに非破壊の変調の口は無いので、基準値に畳む。
+                ParamEventKind::Mod => self.params[i].set_offset(ev.value * (max - min)),
+            }
+            // UI で掴んでいる間は畳まない (手で動かしている値をそのまま鳴らす — r.md #140)。
+            if held && ev.kind == ParamEventKind::Mod {
+                continue;
+            }
+            self.control[i] = self.params[i].value(epoch, held, (min, max)) as f32;
+        }
     }
 
     fn held_in_ui(&self, port: u32) -> bool {

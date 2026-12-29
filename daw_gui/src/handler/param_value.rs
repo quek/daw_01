@@ -190,9 +190,14 @@ impl AppData {
     }
 
     /// 新しいレーンの `default_value` (plain)。`target_plain_value` が値を出せない住所は
-    /// 種類ごとの常識値 ([`fallback_plain`]: model の既定値)。
+    /// 種類ごとの常識値 ([`fallback_plain`]: model の既定値。plugin は param 表の既定値)。
     pub(crate) fn lane_default_for_target(&self, owner: u32, target: &AutomationTarget) -> f64 {
-        self.target_plain_value(owner, target).unwrap_or_else(|| fallback_plain(target))
+        self.target_plain_value(owner, target).unwrap_or_else(|| match target {
+            AutomationTarget::PluginParam { device_id, param_id, .. } => {
+                self.plugin_param_info(*device_id, *param_id).map_or(0.0, |p| p.default_value)
+            }
+            _ => fallback_plain(target),
+        })
     }
 }
 
