@@ -469,8 +469,8 @@ mod tests {
     fn validate_rejects_mostly_black() {
         // 40,000 画素のうち 1,200 (3%) だけが、全部違う明るい色。
         let mut bgra = vec![0u8; 200 * 200 * 4];
-        for (i, px) in bgra.chunks_exact_mut(4).take(1200).enumerate() {
-            px.copy_from_slice(&[255, 128 + (i / 256) as u8, (i % 256) as u8, 255]);
+        for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().take(1200).enumerate() {
+            *px = [255, 128 + (i / 256) as u8, (i % 256) as u8, 255];
         }
         let err = validate_pixels(&CapturedFrame { width: 200, height: 200, bgra }, &TESTSRC_THRESHOLDS)
             .expect_err("mostly black must fail");

@@ -1184,7 +1184,8 @@
         let before = vec![t];
         assert_eq!(fold_arrangement_clip_hash(&before), fold_arrangement_clip_hash(&before.clone()), "同じ中身なら同じ");
 
-        let changes: [(&str, fn(&mut ArrangementTrack)); 7] = [
+        type Change = fn(&mut ArrangementTrack);
+        let changes: [(&str, Change); 7] = [
             ("位置", |t| t.clips[0].start_beat = 4.0),
             ("長さ", |t| t.clips[0].len_beats = 6.0),
             ("id の入れ替え", |t| (t.clips[0].id, t.clips[1].id) = (101, 100)),
