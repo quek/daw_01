@@ -36,7 +36,9 @@ tickUntil(() => takes()[0].bars === 2, 4000, "2 小節目にならない");
 daw.pressSlot(1, 1);
 check(takes()[0].phase === "Finishing", "終わり待ちにならない: " + daw.cellTakesJson());
 const clip = takes()[0].clip;
-tickUntil(() => takes().length === 0, 4000, "ループに移らない");
+const bars = new Set();
+tickUntil(() => { takes().forEach((t) => bars.add(t.bars)); return takes().length === 0; }, 4000, "ループに移らない");
+check(JSON.stringify([...bars]) === "[2]", "終わりを待つ間に小節数が動く: " + JSON.stringify([...bars]));
 
 const made = cells(0);
 check(made.length === 1 && made[0].clip.id === clip && made[0].clip.length_beats === 8, "セル: " + JSON.stringify(made));

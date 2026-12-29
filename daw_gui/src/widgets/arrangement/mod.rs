@@ -76,6 +76,7 @@ pub(crate) mod draw;
 use draw::*;
 // クリップの中身 (波形 / ノート) の描画。
 mod clip_content;
+mod take_wave;
 use clip_content::*;
 // r.md #94: video / image のサムネイル敷き詰め (アレンジのクリップとランチャーの
 // セルの共通経路)。 `draw.rs` から分離 (ファイル budget)。

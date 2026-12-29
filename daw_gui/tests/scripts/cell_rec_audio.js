@@ -1,7 +1,8 @@
 // オーディオのセルへの録音を実プロセスで一周させる (`tests/launch/cell_rec_smoke.rs`)。デバイスは合成デバイスだけ。音は出ない。
 //
 // 引数: device=ramp|loopback (入力)、wav=<loopback で鳴らす WAV。2 秒>、dir=<保存先>
-//   ramp      録る → 小節の区切りでループ → 録ったセルが鳴る → 途中で止めた録音も残る → 保存して開き直しても鳴る
+//   ramp      録りながら別の場所へ保存 → 小節の区切りでループ → 録ったセルが鳴る → 途中で止めた録音も、デバイスを替えた録音も
+//             残る → 保存して開き直しても鳴る
 //   loopback  鳴らしたクリックを録る (録れた位置は Rust 側が見る)
 
 function check(cond, msg) {
@@ -18,6 +19,12 @@ function tickUntil(cond, ms, what) {
     if (cond()) return;
   }
   throw new Error("cell rec audio FAILED: " + what + " takes=" + daw.cellTakesJson() + " transport=" + JSON.stringify(daw.transportState()));
+}
+
+const saved = daw.scriptArgs.dir + "/proj/cell.daw";
+function save() {
+  daw.appSaveAs(saved);
+  tickUntil(() => { const t = JSON.parse(daw.tabsJson()).find((t) => t.active); return t.path !== null && !t.dirty; }, 8000, "保存できない");
 }
 
 const loopback = daw.scriptArgs.device === "loopback";
@@ -55,10 +62,13 @@ if (loopback) {
 daw.pressSlot(1, 0);
 check(takes().length === 1, "録音が始まらない: " + JSON.parse(daw.audioRecStateJson()).status);
 tickUntil(() => takes()[0].phase === "Recording", 8000, "録り始めない");
+if (!loopback) save();
 daw.sleepMs(300);
 daw.pressSlot(1, 0);
 check(takes()[0].phase === "Finishing", "終わり待ちにならない: " + daw.cellTakesJson());
-tickUntil(() => takes().length === 0, 8000, "ループに移らない");
+const bars = new Set();
+tickUntil(() => { takes().forEach((t) => bars.add(t.bars)); return takes().length === 0; }, 8000, "ループに移らない");
+check(JSON.stringify([...bars]) === "[1]", "終わりを待つ間に小節数が動く: " + JSON.stringify([...bars]));
 
 const cell = cells()[0];
 const status = JSON.parse(daw.audioRecStateJson()).status;
@@ -79,15 +89,21 @@ if (!loopback) {
   daw.appStop();
   tickUntil(() => takes().length === 0, 8000, "止めても終わらない");
   check(cells().length === 2 && cells()[1].clip.length_beats === 4, "止めたセル: " + JSON.stringify(cells()));
+  // 列 3 へ録っている途中でデバイスを替える (daw_audio を起こし直す) と、ファイルに書けた所までが残る。
+  daw.pressSlot(1, 2);
+  tickUntil(() => takes().length === 1 && takes()[0].phase === "Recording", 8000, "3 本目が始まらない");
+  daw.sleepMs(1500);
+  const next = daw.setAudioDevice({ driver: "synthetic", device: "ramp", sampleRate: 44100 });
+  check(next !== null && next.sampleRate === 44100, "デバイスを替えられない: " + JSON.stringify(next));
+  tickUntil(() => takes().length === 0, 8000, "デバイスを替えても終わらない");
+  check(cells().length === 3 && cells()[2].clip.length_beats === 4, "デバイスを替えたセル: " + JSON.stringify(cells()));
 }
 
-const saved = daw.scriptArgs.dir + "/proj/cell.daw";
-daw.appSaveAs(saved);
-tickUntil(() => { const t = JSON.parse(daw.tabsJson()).find((t) => t.active); return t.path !== null && !t.dirty; }, 8000, "保存できない");
+save();
 if (!loopback) {
   daw.appOpenProject(saved);
   daw.sleepMs(1000);
-  check(cells().length === 2, "開き直した曲: " + JSON.stringify(cells()));
+  check(cells().length === 3, "開き直した曲: " + JSON.stringify(cells()));
   daw.pressSlot(1, 0);
   tickUntil(() => daw.transportState().playing, 4000, "セルを撃っても再生が始まらない");
   daw.sleepMs(500);

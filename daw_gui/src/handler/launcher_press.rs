@@ -35,11 +35,22 @@ impl AppData {
         if let Some(cell) = self.launcher_cell_at(LauncherFocus { row, scene_index }) {
             return SlotPress::Cell(cell);
         }
+        self.empty_press(row)
+    }
+
+    /// 行 `row` の空の場所を押すと起きること。
+    fn empty_press(&self, row: LauncherRow) -> SlotPress {
+        let song = self.cur.song_doc.song();
         let LauncherRow::Track(id) = row else { return SlotPress::Stop };
         if !song.track_by_id(id).is_some_and(|t| t.armed) || !crate::handler::launcher_cells::row_accepts_cells(song, row) {
             return SlotPress::Stop;
         }
         self.cell_record_input(id).map_or_else(SlotPress::Refuse, |input| SlotPress::Record(id, input))
+    }
+
+    /// トラック `id` の空の場所を押すと録音が始まるか (Launchpad の空きパッドの赤)。
+    pub(super) fn empty_cell_records(&self, id: u32) -> bool {
+        matches!(self.empty_press(LauncherRow::Track(id)), SlotPress::Record(..))
     }
 
     /// 録音待機のトラック `id` の空セルに録れる入力。録れなければ、その理由。

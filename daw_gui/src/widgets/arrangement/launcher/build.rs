@@ -136,7 +136,7 @@ fn launchpad_rings(app: &AppData) -> (Vec<LauncherRingView>, Option<LauncherRing
         LauncherRingView {
             tracks: tracks.iter().skip(ring.track).take(size).copied().collect(),
             first_scene: ring.scene,
-            scenes: scene_count.saturating_sub(ring.scene).min(size),
+            scenes: scene_count.min(size),
         }
     };
     let rings = app.midi.launchpads.iter().map(|lp| view(lp.ring)).collect();

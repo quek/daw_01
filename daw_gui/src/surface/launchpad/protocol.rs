@@ -19,6 +19,8 @@ const MAX_SPECS_PER_SYSEX: usize = 100;
 
 /// パレットの番号 (p.11-13 と p.16 の例で色名が書かれているもの)。
 pub mod palette {
+    /// 赤 (p.12 の例 1: 05h)。
+    pub const RED: u8 = 0x05;
     /// 明るい緑 (p.13 の例: 15h = 明るい緑 / 17h = 暗い緑)。
     pub const GREEN: u8 = 0x15;
     /// 水色 (p.13 の例 25h = turquoise、p.16 の音量フェーダーの例も 25h)。

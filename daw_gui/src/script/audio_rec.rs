@@ -111,7 +111,7 @@ pub(super) fn daw_app_save(_this: &JsValue, _args: &[JsValue], _ctx: &mut Contex
     Ok(JsValue::undefined())
 }
 
-/// `daw.appTick()` — engine が publish している transport を GUI に観測させる (`AppEvent::Tick`。GUI では
+/// `daw.appTick()` — engine が publish している transport とランチャーの行を GUI に観測させる (`Tick` と `LauncherRowsTick`。GUI では
 /// テレメトリの poller が 33ms ごとに送る)。これで `transport.is_playing` / `recording.live` が更新され、
 /// 止まったのを見て録音が閉じる。
 pub(super) fn daw_app_tick(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
@@ -126,6 +126,7 @@ pub(super) fn daw_app_tick(_this: &JsValue, _args: &[JsValue], _ctx: &mut Contex
             playing: b.playing(),
             recording_live: b.recording_live(),
         });
+        app.handle_event(AppEvent::LauncherRowsTick { project, rows: super::launcher::published_rows(io, project) });
     });
     Ok(JsValue::undefined())
 }

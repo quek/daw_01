@@ -10,26 +10,17 @@
 //!
 //! レーンには既存のクリップ (どんな色でもありうる) があるので、録音の赤の半透明の面に加えて、明暗 2 本の枠
 //! (選択枠と同じ `push_selection_ring`) を重ねる — 赤いクリップや明るいクリップの上でも区間の端が読める。
-//! 波形も同じ明暗の組で描く (明るい本体の上下に暗い縁)。
+//! 波形 ([`push_take_wave`]) も同じ明暗の組で描く (明るい本体の上下に暗い縁)。
 
 use common::audio_take::TAKE_PEAK_FRAMES;
 use common::automation::beats_to_samples;
 
 use super::super::launcher::layout::row_screen_top;
+use super::super::take_wave::{WaveMap, push_take_wave};
 use super::super::*;
 
 /// 帯の面の不透明度 (下のクリップと波形が透けて見える程度)。
 const FILL_ALPHA: f32 = 0.35;
-/// 波形の振れ幅 (行の高さに対する割合)。
-const WAVE_HEIGHT: f32 = 0.9;
-
-/// 波形の横の位置決め: 帯の左端が WAV の `frame0` で、右へ 1px ごとに `frames_per_px` 進む。
-#[derive(Clone, Copy)]
-struct WaveMap {
-    frame0: f64,
-    frames_per_px: f64,
-}
-
 pub(super) fn draw(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame<'_>) {
     let Some(region) = app.cur.recording.audio_rec_region.as_ref() else { return };
     let Some((start, end)) = region.span else { return };
@@ -66,38 +57,17 @@ pub(super) fn draw(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame
                 let r = Rect { x: x0, y: top, w: x1 - x0, h: row.height };
                 push_filled_rect(hctx, r, fill);
                 let peaks = region.peaks.iter().find(|(id, _)| *id == track_id).map(|(_, p)| p.as_slice());
-                if let (Some(map), Some(peaks)) = (map, peaks) {
-                    push_wave(hctx, f, r, map, peaks);
+                // 山が帯の終わりより先まである = 区間が前の周のまま (折り返した直後)。新しい区間が届くまで描かない。
+                let bucket = f64::from(TAKE_PEAK_FRAMES);
+                let fits = |map: &WaveMap, n: usize| n as f64 * bucket <= map.frame0 + map.frames_per_px * f64::from(r.w) + bucket;
+                if let (Some(map), Some(peaks)) = (map, peaks)
+                    && fits(&map, peaks.len())
+                {
+                    let colors = (f.style.clip_selected_border, Some(f.style.clip_selected_border_inner));
+                    push_take_wave(hctx, colors, r, f.lanes, map, peaks);
                 }
                 push_selection_ring(hctx, r, f.style, 0.0, None);
             }
         });
     });
-}
-
-/// 帯 `r` の中に、画面の 1px ごとに 1 本の縦線で波形を描く (見えている範囲だけ)。
-fn push_wave(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>, r: Rect, map: WaveMap, peaks: &[u8]) {
-    let bucket = f64::from(TAKE_PEAK_FRAMES);
-    // 山が帯の終わりより先まである = 区間が前の周のまま (折り返した直後)。新しい区間が届くまで描かない。
-    if peaks.len() as f64 * bucket > map.frame0 + map.frames_per_px * f64::from(r.w) + bucket {
-        return;
-    }
-    let (light, dark) = (f.style.clip_selected_border, f.style.clip_selected_border_inner);
-    let mid = r.y + r.h * 0.5;
-    let half = r.h * 0.5 * WAVE_HEIGHT;
-    let right = (r.x + r.w).min(f.lanes.x + f.lanes.w);
-    let mut x = r.x.max(f.lanes.x).floor();
-    while x < right {
-        let from = map.frame0 + f64::from((x - r.x).max(0.0)) * map.frames_per_px;
-        let k0 = (from / bucket) as usize;
-        if k0 >= peaks.len() {
-            break;
-        }
-        let k1 = (((from + map.frames_per_px) / bucket).ceil() as usize).clamp(k0 + 1, peaks.len());
-        let peak = peaks[k0..k1].iter().copied().max().unwrap_or(0);
-        let h = (f32::from(peak) / 255.0 * half).max(0.5);
-        push_filled_rect(hctx, Rect { x, y: mid - h - 1.0, w: 1.0, h: h * 2.0 + 2.0 }, dark);
-        push_filled_rect(hctx, Rect { x, y: mid - h, w: 1.0, h: h * 2.0 }, light);
-        x += 1.0;
-    }
 }

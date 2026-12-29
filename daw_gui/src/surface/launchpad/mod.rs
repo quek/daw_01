@@ -14,6 +14,7 @@
 pub mod out;
 pub mod protocol;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,7 @@ use common::model::ClipKey;
 use common::protocol::ProjectKey;
 
 use crate::event_launcher::{LauncherCellKey, LauncherEvent, LauncherRow};
+use crate::handler::cell_takes::TakePhase;
 use crate::state::HeldPress;
 use protocol::{Input, Layout, cc};
 
@@ -41,10 +43,10 @@ pub struct Ring {
 }
 
 impl Ring {
-    /// 曲のトラック数 / シーン数に収める (8 つ分が埋まる位置まで。足りなければ 0)。
+    /// 曲のトラック数 / シーン数に収める (8 つ分が埋まる位置まで。足りなければ 0)。シーンは、録れるように次の空き列まで。
     #[must_use]
     pub fn clamped(self, tracks: usize, scenes: usize) -> Self {
-        Self { track: self.track.min(tracks.saturating_sub(SIZE)), scene: self.scene.min(scenes.saturating_sub(SIZE)) }
+        Self { track: self.track.min(tracks.saturating_sub(SIZE)), scene: self.scene.min((scenes + 1).saturating_sub(SIZE)) }
     }
 }
 
@@ -197,13 +199,17 @@ pub struct GridTrack {
     pub group: bool,
     /// (シーンの id, セル)。
     pub cells: Vec<(u32, GridCell)>,
+    /// 録音中の場所 (表示順の列の位置。まだ無い列も)。
+    pub takes: HashMap<usize, TakePhase>,
+    /// 空の場所を押すと録音が始まる。
+    pub records: bool,
     /// トラックの色 (各 0-127)。
     pub color: [u8; 3],
     pub armed: bool,
     pub muted: bool,
     pub soloed: bool,
     pub selected: bool,
-    /// ランチャーのセルが鳴っている (Stop Clip で止められる)。
+    /// ランチャーのセルが鳴っているか録音中 (Stop Clip で止められる)。
     pub launcher_playing: bool,
     /// フェーダーの位置 (0-127): 音量 / パン / 先頭の送り (送りが無ければ `None`)。
     pub volume: u8,
@@ -341,11 +347,15 @@ impl Launchpad {
         let held = self.held;
         let modified = held.shift || held.clear || held.duplicate || held.quantise;
         let Some(&GridScene { id: scene_id, .. }) = model.scenes.get(scene_index) else {
-            // まだ無い列: 自分のセルを持つトラックなら、ほかの面の同じ場所と同じ (録音待機なら録り始める)。
-            if track.group || modified {
+            // まだ無い列: ほかの面の同じ場所と同じ (録音待機なら録り始める)。
+            if modified {
                 return Vec::new();
             }
-            return launch(&mut self.held_pads[row][col], model.project, press_slot(track_id, scene_index), None);
+            let event = match track.group {
+                true => LauncherEvent::LaunchBeyond { group: Some(track_id), scene_index, immediate: false },
+                false => press_slot(track_id, scene_index),
+            };
+            return launch(&mut self.held_pads[row][col], model.project, event, None);
         };
         if modified {
             // 修飾つきは押した瞬間だけ (撃たないので、離しも送らない)。
@@ -360,12 +370,12 @@ impl Launchpad {
             }];
         }
         let (event, release) = match track.cell(scene_id) {
-            Some(_) if track.group => {
+            // 撃つものが無い列では、子を止める (`AppData::launch_group`)。
+            _ if track.group => {
                 let event = LauncherEvent::LaunchGroup { group: track_id, scene_id, pressed: true, immediate: false };
                 let release = event.release();
                 (event, release)
             }
-            None if track.group => (LauncherEvent::StopRow { row: LauncherRow::Track(track_id), immediate: false }, None),
             // 空セルなら録るか、行を止める (`AppData::press_slot`)。
             cell => (press_slot(track_id, scene_index), cell.map(|c| release_cell(track_id, c.clip_id))),
         };
@@ -377,10 +387,11 @@ impl Launchpad {
         if !pressed {
             return slot.take().map(Action::Release).into_iter().collect();
         }
-        let Some(&GridScene { id: scene_id, .. }) = model.scenes.get(self.ring.scene + row) else {
-            return Vec::new();
+        let scene_index = self.ring.scene + row;
+        let event = match model.scenes.get(scene_index) {
+            Some(scene) => LauncherEvent::LaunchScene { scene_id: scene.id, pressed: true, immediate: false },
+            None => LauncherEvent::LaunchBeyond { group: None, scene_index, immediate: false },
         };
-        let event = LauncherEvent::LaunchScene { scene_id, pressed: true, immediate: false };
         let release = event.release();
         launch(slot, model.project, event, release)
     }
@@ -505,6 +516,8 @@ mod tests {
                     id: 100 + i as u32,
                     group: false,
                     cells: (0..scenes).map(cell).collect(),
+                    takes: HashMap::new(),
+                    records: false,
                     color: [1, 1, 1],
                     armed: false,
                     muted: false,
@@ -554,6 +567,18 @@ mod tests {
             tap(&mut lp, &m, cc::DOWN, 0);
         }
         assert_eq!(lp.ring, Ring { track: 1, scene: 0 });
+    }
+
+    /// 下へは次の空き列まで動け、下の矢印は動ける間だけ点く。
+    #[test]
+    fn ring_reaches_the_next_empty_scene() {
+        let m = model(8, 8);
+        let mut lp = Launchpad::new(Arc::from("lp"));
+        let down = |lp: &Launchpad| out::frame(&m, lp.ring, lp.held, lp.mode).leds[usize::from(cc::DOWN)] != protocol::Led::Off;
+        assert!(down(&lp));
+        tap(&mut lp, &m, cc::DOWN, 0);
+        tap(&mut lp, &m, cc::DOWN, 0);
+        assert_eq!((lp.ring.scene, down(&lp)), (1, false));
     }
 
     /// 押している間に枠を動かしても、離しは押したときに撃ったセルへ届く (届かないと Gate のセルが握られたまま鳴り
