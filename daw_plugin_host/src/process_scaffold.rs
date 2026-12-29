@@ -147,9 +147,9 @@ pub struct TransportBlock {
     pub pos_seconds: f64,
     /// 同じ位置の sample 表現 (= seconds × sample_rate。ブロックの頭はサンプルの境目なので、拍から戻すときの誤差を四捨五入で落とす)。曲の頭より前 (遅れのある所の、鳴り始める前) は負。
     pub pos_samples: i64,
-    /// 現在の小節 index (floor(beats / tsig_num))。
+    /// 現在の小節 index。
     pub bar_number: f64,
-    /// 小節頭の拍位置。
+    /// 小節頭の拍位置 (曲の拍 = 四分音符)。
     pub bar_start_beats: f64,
     pub tsig_num: u16,
     pub tsig_denom: u16,
@@ -170,9 +170,9 @@ impl TransportBlock {
         let pos_beats = sanitize_pos(tl.pos_beats);
         let pos_seconds = sanitize_pos(pos_beats * 60.0 / bpm);
         let pos_samples = (pos_seconds * sample_rate.max(0.0)).round() as i64;
-        let tsig_num = t.tsig_num.max(1);
-        let bar_number = (pos_beats / f64::from(tsig_num)).floor();
-        let bar_start_beats = bar_number * f64::from(tsig_num);
+        let bar_beats = common::note_value::beats_per_bar((t.tsig_num, t.tsig_denom));
+        let bar_number = (pos_beats / bar_beats).floor();
+        let bar_start_beats = bar_number * bar_beats;
         let loop_start_beats = sanitize_pos(tl.loop_start_beats);
         let loop_end_beats = sanitize_pos(tl.loop_end_beats);
         Self {
@@ -182,7 +182,7 @@ impl TransportBlock {
             pos_samples,
             bar_number,
             bar_start_beats,
-            tsig_num,
+            tsig_num: t.tsig_num.max(1),
             tsig_denom: t.tsig_denom.max(1),
             is_playing: t.is_playing,
             cycle_active: tl.is_looping && loop_end_beats > loop_start_beats,
@@ -385,6 +385,18 @@ mod tests {
         assert_eq!(b.bar_number, 249.0);
         assert_eq!(b.bar_start_beats, 996.0);
         assert!(!b.cycle_active);
+    }
+
+    /// 小節の長さは、拍子の分母も見る (曲の拍は四分音符)。
+    #[test]
+    fn bars_are_counted_in_quarter_notes() {
+        for (sig, beat, bar, start) in [((6, 8), 3.0, 1.0, 3.0), ((7, 8), 8.0, 2.0, 7.0), ((2, 2), 3.0, 0.0, 0.0)] {
+            let mut c = ctx();
+            (c.tsig_num, c.tsig_denom) = sig;
+            c.row.pos_beats = beat;
+            let b = TransportBlock::derive(&c, 48_000.0);
+            assert_eq!((b.bar_number, b.bar_start_beats), (bar, start), "{sig:?}");
+        }
     }
 
     /// 遅れのある所の plugin には、曲の頭の音が届くまで負の位置が渡る。小節は 0 へ向けて切らず、下へ丸める。サンプルは、拍から

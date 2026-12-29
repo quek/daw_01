@@ -111,14 +111,17 @@ fn write_position(tb: &TransportBlock, u: &TimeUrids, out: &mut [u8; POSITION_BO
     // LV2_Atom_Object_Body: id (0 = blank) / otype。
     w.u32(0);
     w.u32(u.position);
+    // 拍は `beatUnit` の音符で数える (`time.ttl`)。曲の拍は四分音符。テンポだけは四分音符の速さのまま渡す (Ardour と同じ。
+    // JUCE と LSP は、受けた値を曲のテンポとして使う)。
+    let units = f64::from(tb.tsig_denom) / 4.0;
     #[allow(clippy::cast_possible_truncation)]
-    let bar_beat = (tb.pos_beats - tb.bar_start_beats) as f32;
+    let bar_beat = ((tb.pos_beats - tb.bar_start_beats) * units) as f32;
     w.prop(u.frame, u.atom_long, &tb.pos_samples.to_ne_bytes());
     w.prop(u.speed, u.atom_float, &(if tb.is_playing { 1.0f32 } else { 0.0 }).to_ne_bytes());
     #[allow(clippy::cast_possible_truncation)]
     w.prop(u.bar, u.atom_long, &(tb.bar_number as i64).to_ne_bytes());
     w.prop(u.bar_beat, u.atom_float, &bar_beat.to_ne_bytes());
-    w.prop(u.beat, u.atom_double, &tb.pos_beats.to_ne_bytes());
+    w.prop(u.beat, u.atom_double, &(tb.pos_beats * units).to_ne_bytes());
     w.prop(u.beat_unit, u.atom_int, &i32::from(tb.tsig_denom).to_ne_bytes());
     w.prop(u.beats_per_bar, u.atom_float, &f32::from(tb.tsig_num).to_ne_bytes());
     #[allow(clippy::cast_possible_truncation)]
@@ -168,6 +171,21 @@ mod tests {
             row: common::process_data::RowTransport { pos_beats, ..Default::default() },
             pin_to_song: false,
         }
+    }
+
+    /// 拍は `beatUnit` の音符で数える: 6/8 の 4 拍目 (四分音符) は、2 小節目の 3 つ目の八分音符。
+    #[test]
+    fn beats_are_counted_in_the_beat_unit() {
+        let m = UridMapper::new();
+        let u = TimeUrids::new(&m, &Urids::new(&m));
+        let mut out = [0u8; POSITION_BODY_MAX];
+        let c = TransportContext { tsig_num: 6, tsig_denom: 8, ..ctx(4.0, true, 120.0) };
+        write_position(&TransportBlock::derive(&c, 48_000.0), &u, &mut out);
+        // 頭の 8 byte の後に、値が 8 byte の property (24 byte ずつ) が並ぶ。
+        let value = |i: usize| -> [u8; 8] { out[8 + 24 * i + 16..][..8].try_into().unwrap() };
+        assert_eq!(i64::from_ne_bytes(value(2)), 1, "bar");
+        assert_eq!(f32::from_ne_bytes(value(3)[..4].try_into().unwrap()), 2.0, "barBeat");
+        assert_eq!(f64::from_ne_bytes(value(4)), 8.0, "beat");
     }
 
     /// 送るのは「連続していない」buffer だけ (module doc の規則を、実際に進む位置で確かめる)。
