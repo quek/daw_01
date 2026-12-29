@@ -257,6 +257,12 @@ impl Lv2Plugin {
         unsafe { (*self.instance.raw).lv2_descriptor = Box::leak(Box::new(descriptor)) };
     }
 
+    /// 作り直した実体に `saved` を戻せなかった後にする。
+    #[cfg(test)]
+    pub(super) fn leave_unrestored(&mut self, saved: &[u8]) {
+        self.unrestored = Some(CString::new(saved).unwrap());
+    }
+
     /// 直近の `run` に渡した制御ポートの値。
     #[cfg(test)]
     pub(super) fn dsp_value(&self, port: u32) -> f32 {
@@ -495,6 +501,9 @@ impl LoadedPlugin for Lv2Plugin {
         let f = self.instance.format;
         if f.sample_rate != sample_rate || f.max_frames < max_frames {
             self.reinstantiate(LoadAudioFormat { sample_rate, max_frames })?;
+        } else if let Some(kept) = self.unrestored.clone() {
+            // 前の作り直しで戻せなかった設定のまま鳴らさない (失敗すれば、呼び側が新しい実体で作り直す)。
+            self.restore_state_string(&kept)?;
         }
         {
             let _gate = self.instance.instantiation_lock();

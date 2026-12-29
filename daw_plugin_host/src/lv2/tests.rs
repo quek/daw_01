@@ -321,6 +321,26 @@ fn a_failed_state_save_or_restore_is_an_error() {
     p.state_load(&saved).unwrap();
 }
 
+/// 作り直しで戻せなかった設定は、起こし直すときにもう一度戻す。戻せた後は、今の値を保存する。
+#[test]
+fn a_state_that_could_not_be_restored_is_tried_again_on_revival() {
+    let decay = |value| [TimedParamEvent::global(0, EPIANO_DECAY, value, ParamEventKind::Value)];
+    let mut before = load(EPIANO, 48_000.0);
+    start(&mut before, 48_000.0);
+    process(&before, &[], &decay(0.25), &[]);
+    let saved = before.state_save().unwrap().unwrap();
+
+    let mut p = load(EPIANO, 48_000.0);
+    p.leave_unrestored(&saved);
+    assert_eq!(p.state_save().unwrap().unwrap(), saved, "戻せないうちは前の設定を保存する");
+    start(&mut p, 48_000.0);
+    assert_eq!(p.control_value(EPIANO_DECAY), Some(0.25));
+    process(&p, &[], &decay(0.75), &[]);
+    let mut again = load(EPIANO, 48_000.0);
+    again.state_load(&p.state_save().unwrap().unwrap()).unwrap();
+    assert_eq!(again.control_value(EPIANO_DECAY), Some(0.75));
+}
+
 /// 毎回の `run` で `state:StateChanged` を 1 つ出すプラグイン。
 struct Notifier {
     out: *mut c_void,
