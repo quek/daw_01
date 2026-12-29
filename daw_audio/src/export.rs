@@ -543,7 +543,7 @@ pub fn run_loudness_analysis(
 /// PDC は export でも有効なので (`compile_schedule` は live と共通)、`master_buffer[P]`
 /// に載っているのは曲位置 `P - master_latency` の音。素通しで書くと wav 全体が
 /// `master_latency` ぶん後ろへずれ、書き出した stem を同じ project の元位置へ貼り戻すと
-/// 二重にずれて聞こえる (`daw_gui/tests/pdc_real_vst3.rs` が実 VST3 でこの症状を記述)。
+/// 二重にずれて聞こえる (`daw_gui/tests/real/pdc_real_vst3.rs` が実 VST3 でこの症状を記述)。
 ///
 /// 3 つ全部をずらすのが要点:
 /// - `write_start`: 書き始めを遅らせる = 先頭の遅延ぶんを捨てる → `wav[0]` が曲位置 `write_start`

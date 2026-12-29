@@ -1,5 +1,5 @@
 // 画面の書き出しで、内蔵シンセ FM4 の図が音に合わせて動く (`docs/plan_daw_screen_mv.md` §5.4)。
-// `daw_gui --script <this> --gui --mute --arg out=<dir>` で実行 (窓が要る)。絵の検査は tests/screen_export_camera.rs。
+// `daw_gui --script <this> --gui --mute --arg out=<dir>` で実行 (窓が要る)。絵の検査は tests/wayland/screen_export_camera.rs。
 const { out } = daw.scriptArgs;
 const FM4 = "builtin://daw_01.fm4";
 const ports = { has_note_input: true, has_note_output: false, has_audio_input: false, has_audio_output: true };

@@ -1,5 +1,5 @@
 // 発音中の楽器をバイパスし、その間にノートが終わってから戻す。鳴りっぱなしにならない。
-// harness: daw_gui/tests/fm4_smoke.rs
+// harness: daw_gui/tests/launch/fm4_smoke.rs
 
 function fail(msg) {
   throw new Error("bypass_stuck_note.js: " + msg);

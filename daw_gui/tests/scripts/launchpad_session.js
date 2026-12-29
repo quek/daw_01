@@ -1,5 +1,5 @@
 // Launchpad Pro MK3 でセッションを操作する (`docs/plan_midi_devices_launchpad.md`)。
-// harness: daw_gui/tests/launchpad_session_smoke.rs (`daw_gui --script` で headless 実行、exit code 0 で pass)。
+// harness: daw_gui/tests/launch/launchpad_session_smoke.rs (`daw_gui --script` で headless 実行、exit code 0 で pass)。
 //
 // 窓の無い起動は実機の MIDI 機器を開かないので、`midiAttachVirtualController` でつないだことにして、
 // Launchpad の DAW ポートから届くのと同じバイト列を `midiControllerInput` で入れる。LED は送る代わりに

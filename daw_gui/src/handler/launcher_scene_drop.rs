@@ -1,7 +1,7 @@
 //! handler::launcher_scene_drop — 列 (シーン) を丸ごとアレンジへ置く (見出しのドラッグ)。
 //!
 //! アレンジのクリップはループしないので、短いループのセルは **中身を共有したクリップを繰り返して** 列の長さまで置く。
-//! 音声・ノート・オートメーションは、その列を撃ったときと同じに鳴る (`tests/launcher_scene_drop_smoke.rs`)。違って
+//! 音声・ノート・オートメーションは、その列を撃ったときと同じに鳴る (`tests/launch/launcher_scene_drop_smoke.rs`)。違って
 //! 聞こえるものは `docs/plan_rmd_87_clip_launcher.md` §3.3-b。
 
 use common::model::{AutomationLaneKey, ClipKey, ClipWindow, MIN_CLIP_LEN_BEATS, Song};

@@ -1,4 +1,4 @@
-// マスターの映像効果を DAW の画面にかける (`docs/plan_daw_screen_mv.md` §6)。`daw_gui/tests/screen_fx.rs` が曲を作り、絵を見る。
+// マスターの映像効果を DAW の画面にかける (`docs/plan_daw_screen_mv.md` §6)。`daw_gui/tests/wayland/screen_fx.rs` が曲を作り、絵を見る。
 // `--arg out=<dir> --arg export=off,master,group` = その曲を画面ごとと、映像だけで書き出す / `--arg out=<dir> --arg live=1` = 手元の画面。
 const args = daw.scriptArgs;
 function open(name) {

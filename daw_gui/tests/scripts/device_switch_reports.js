@@ -1,6 +1,6 @@
 // daw_audio を起こし直しても (オーディオデバイスの切り替え)、読み込んだままの plugin の遅れの報告が新しい engine へ届き直す。
 // 届かないと、遅れの補正 (PDC) が切り替えた後だけ効かない。daw_gui --script で headless 実行。
-// harness: daw_gui/tests/audio_device_smoke.rs
+// harness: daw_gui/tests/launch/audio_device_smoke.rs
 
 const FM4 = "builtin://daw_01.fm4";
 const ports = { has_note_input: true, has_note_output: false, has_audio_input: false, has_audio_output: true };

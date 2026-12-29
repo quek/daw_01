@@ -1,5 +1,5 @@
 // LV2 の音源 (MDA ePiano) を MIDI トラックに挿し、書き出しに鳴るかを見る。
-// daw_gui --script で headless 実行。harness: daw_gui/tests/lv2_real.rs (bundle / uri を --arg で渡し、
+// daw_gui --script で headless 実行。harness: daw_gui/tests/real/lv2_real.rs (bundle / uri を --arg で渡し、
 // 書き出した WAV の判定もそちらが持つ)。
 //
 // 通る経路: song の device (format Lv2) → plugin_host の LV2 ホスト (lilv で instantiate) → daw_audio の

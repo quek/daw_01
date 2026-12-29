@@ -1,5 +1,5 @@
 // r.md #161: フォローアクションの全体 on/off を、daw_audio の再生と書き出しまで通して確かめる。
-// harness: daw_gui/tests/follow_global_smoke.rs (440 Hz / 880 Hz のサイン波 WAV を書いて --arg low= / high= /
+// harness: daw_gui/tests/launch/follow_global_smoke.rs (440 Hz / 880 Hz のサイン波 WAV を書いて --arg low= / high= /
 // dir= で渡し、書き出した WAV の区間ごとの音程を測る)。
 //
 // 行 1 にセルが 2 つ: A (440 Hz、4 拍、フォローアクション = 1 周したら「次」) と B (880 Hz、4 拍、なし)。
