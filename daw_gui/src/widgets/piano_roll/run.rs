@@ -98,7 +98,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         let with_vocal = lyric_track.is_some();
         if app.cur.peph.last_pianoroll_grid_size != grid_size
             || app.cur.peph.lyric_strip.measured_with_vocal != with_vocal
-            || app.cur.peph.pending_pianoroll_fit.is_some()
+            || app.pianoroll_fit_is_due(grid_size, &shown)
         {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 app.cur.peph.lyric_strip.measured_with_vocal = with_vocal;

@@ -1012,7 +1012,7 @@ impl AppData {
             return;
         }
         let (grid_w, grid_h) = self.cur.peph.last_pianoroll_grid_size;
-        if grid_w < 16.0 || grid_h < 16.0 {
+        if !super::pianoroll_open::can_fit_pianoroll((grid_w, grid_h)) {
             self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown, to_range: true });
             return;
         }
@@ -1089,7 +1089,7 @@ impl AppData {
             return;
         }
         let (grid_w, grid_h) = self.cur.peph.last_pianoroll_grid_size;
-        if grid_w < 16.0 || grid_h < 16.0 {
+        if !super::pianoroll_open::can_fit_pianoroll((grid_w, grid_h)) {
             self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown, to_range: false });
             return;
         }

@@ -638,7 +638,7 @@ pub struct ProjectEphemeral {
     /// 描画時に毎フレーム書き込む。0 は「未測定」フラグ扱い (auto-fit を skip)。
     pub last_pianoroll_grid_size: (f32, f32),
     /// piano_roll がまだ一度も描画されていない (= `last_pianoroll_grid_size` 未測定)
-    /// 状態で auto-fit が要求された場合に立つフラグ。 初回描画で grid_size が
+    /// 状態か、グリッドが小さすぎる間に auto-fit が要求された場合に立つフラグ。 合わせられる grid_size が
     /// 確定したフレームの Edit 内で消費 → `fit_piano_roll_to_clip` を再実行する。
     /// これが無いと「Piano Roll タブ未表示で clip を選択 → タブを開いても fit
     /// されない、 2 回目以降のみ fit」 という初回 fit 喪失バグになる。
