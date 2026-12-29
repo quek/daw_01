@@ -19,7 +19,7 @@
 //! (スペクトル方式、 pitch / formant を直交して持つ)、 `Slice` は
 //! `audio_clip_renderer.rs` の `slice_sample_at` が担う。
 
-use crate::model::{AudioEvent, BeatMarker, FadeCurve, StretchMode, at_or_after, cuts_span, same_beat};
+use crate::model::{BeatMarker, FadeCurve, StretchMode, at_or_after, cuts_span, same_beat};
 
 /// Fade envelope at frame offset `t` (frames since fade start). Output
 /// is in `0..=1`. `fade_len == 0` or `t >= fade_len` で 1.0 (= 完全
@@ -911,42 +911,54 @@ pub fn warp_source_frame(event_beat: f64, markers: &[BeatMarker]) -> Option<f64>
     }
 }
 
-/// B12 (r.md #8): `onsets` (読み始めからの frame) を beat grid に snap した warp markers に変換する (auto-warp の core)。
-/// 各 onset が**いま鳴っている**拍 (`e` の印の並び。印が無ければ均等) を `1/grid` に量子化 (grid=4 で 16th note) して pin する。
-/// 先頭 / 末尾 (印の並びと take の重なりの端) の anchor は動かさず、 `locked_beat` が厳密増加するよう間引く (warp の monotonic 前提)。
-/// 退化入力 (窓 / grid / 長さ 0) や transient が全て grid 上で潰れる場合は anchor 2 件のみ。 純関数 (off-RT)。
-pub fn warp_markers_from_onsets(e: &AudioEvent, onsets: &[u64], grid: u32) -> Vec<BeatMarker> {
-    let (source_start, source_len) = (e.source_start_frames, e.source_window_frames());
-    let end_beat = e.take_length_beats().max(0.0);
-    let mut now = e.beat_markers.clone();
-    now.sort_by(|a, b| a.locked_beat.total_cmp(&b.locked_beat));
-    if now.len() < 2 {
-        let anchor = |source_frame, locked_beat| BeatMarker { source_frame, locked_beat };
-        now = vec![anchor(source_start, 0.0), anchor(source_start.saturating_add(source_len), end_beat)];
+/// B12 (r.md #8): onset (source frame) を beat grid に snap した warp markers に
+/// 変換する (auto-warp の core)。 各 onset の uniform 配置 beat
+/// (`onset / source_len × length_beats`) を `1/grid` に量子化 (grid=4 で 16th note)
+/// し source↔beat を pin する。 先頭 (beat 0) / 末尾 (`length_beats`) の anchor を
+/// 必ず含め、 `locked_beat` が厳密増加するよう間引く (warp の monotonic 前提)。 退化
+/// 入力 (source_len / grid / length 0) や transient が全て grid 上で潰れる場合は
+/// anchor 2 件のみ → caller は「warp 不要 = uniform」 とみなせる。 純関数 (off-RT)。
+pub fn warp_markers_from_onsets(
+    onsets: &[u64],
+    source_start: u64,
+    source_len: u64,
+    length_beats: f64,
+    grid: u32,
+) -> Vec<BeatMarker> {
+    let end_frame = source_start.saturating_add(source_len);
+    let end_beat = length_beats.max(0.0);
+    let mut markers = vec![BeatMarker {
+        source_frame: source_start,
+        locked_beat: 0.0,
+    }];
+    if source_len == 0 || length_beats <= 0.0 || grid == 0 {
+        markers.push(BeatMarker {
+            source_frame: end_frame,
+            locked_beat: end_beat,
+        });
+        return markers;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let anchor = |beat: f64| warp_source_frame(beat, &now).map(|f| BeatMarker { source_frame: f.round() as u64, locked_beat: beat });
-    let (Some(first), Some(last)) = (anchor(now[0].locked_beat.max(0.0)), anchor(now[now.len() - 1].locked_beat.min(end_beat))) else { return now };
     let g = f64::from(grid);
-    let mut markers = vec![first];
-    for &onset in onsets.iter().filter(|&&o| o > 0 && o < source_len) {
-        let source_frame = source_start + onset;
-        let Some(beat) = warp_beat(source_frame, &now) else { continue };
-        let snapped = (beat * g).round() / g;
-        if snapped > markers[markers.len() - 1].locked_beat + 1e-6 && snapped < last.locked_beat - 1e-6 {
-            markers.push(BeatMarker { source_frame, locked_beat: snapped });
+    let mut last_beat = 0.0_f64;
+    for &onset_rel in onsets {
+        if onset_rel == 0 || onset_rel >= source_len {
+            continue;
+        }
+        let b_uniform = onset_rel as f64 / source_len as f64 * length_beats;
+        let b_snapped = (b_uniform * g).round() / g;
+        if b_snapped > last_beat + 1e-6 && b_snapped < end_beat - 1e-6 {
+            markers.push(BeatMarker {
+                source_frame: source_start + onset_rel,
+                locked_beat: b_snapped,
+            });
+            last_beat = b_snapped;
         }
     }
-    markers.push(last);
+    markers.push(BeatMarker {
+        source_frame: end_frame,
+        locked_beat: end_beat,
+    });
     markers
-}
-
-/// [`warp_source_frame`] の逆: `frame` が鳴る拍 (frame も増えていく区間から。印の外は `None`)。
-#[allow(clippy::cast_precision_loss)]
-fn warp_beat(frame: u64, markers: &[BeatMarker]) -> Option<f64> {
-    let (a, b) = markers.windows(2).map(|w| (&w[0], &w[1])).find(|(a, b)| (a.source_frame..b.source_frame).contains(&frame))?;
-    let at = (frame - a.source_frame) as f64 / (b.source_frame - a.source_frame) as f64;
-    Some(a.locked_beat + at * (b.locked_beat - a.locked_beat))
 }
 
 /// 手動 warp marker 編集の許容下限ギャップ (locked_beat)。 `warp_source_frame` は
@@ -1576,7 +1588,7 @@ mod tests {
         // source_len=48000, length_beats=4, grid=4 (16th)。 onset 12000 → beat 1.0、
         // 18500 → ≈1.54 → snap 1.5、 30000 → beat 2.5。
         let onsets = [0u64, 12_000, 18_500, 30_000];
-        let m = warp_markers_from_onsets(&warped_event(0, 48_000, Vec::new()), &onsets, 4);
+        let m = warp_markers_from_onsets(&onsets, 0, 48_000, 4.0, 4);
         let beats: Vec<f64> = m.iter().map(|x| x.locked_beat).collect();
         assert_eq!(m.first().unwrap().locked_beat, 0.0);
         assert_eq!(m.last().unwrap().locked_beat, 4.0);
@@ -1589,33 +1601,15 @@ mod tests {
         assert!(m.iter().any(|x| (x.locked_beat - 2.5).abs() < 1e-9 && x.source_frame == 30_000));
     }
 
-    /// 4 拍の take。
-    fn warped_event(source_start_frames: u64, window: u64, beat_markers: Vec<BeatMarker>) -> AudioEvent {
-        let source_end_frames = source_start_frames + window;
-        AudioEvent { source_start_frames, source_end_frames, event_length_beats: 4.0, beat_markers, ..AudioEvent::default() }
-    }
-
-    /// 印のある音 (テンポの動く所で録った音) は、いま鳴っている拍から寄せる。合っている音は動かない。
-    #[test]
-    fn warp_markers_start_from_the_current_beats() {
-        let bm = |source_frame, locked_beat| BeatMarker { source_frame, locked_beat };
-        // 素材の半分が拍 1、残り半分が 3 拍ぶん。
-        let e = warped_event(0, 48_000, vec![bm(0, 0.0), bm(24_000, 1.0), bm(48_000, 4.0)]);
-        // 拍 0.5 / 1.0 (ちょうど) と、拍 2.05 (2 へ寄る)。
-        let m = warp_markers_from_onsets(&e, &[0, 12_000, 24_000, 32_400], 4);
-        let got: Vec<(u64, f64)> = m.iter().map(|m| (m.source_frame, m.locked_beat)).collect();
-        assert_eq!(got, vec![(0, 0.0), (12_000, 0.5), (24_000, 1.0), (32_400, 2.0), (48_000, 4.0)]);
-    }
-
     #[test]
     fn warp_markers_from_onsets_degenerate_is_anchors_only() {
         // transient 無し (onset[0]=0 のみ) → anchor 2 件 (caller は uniform とみなす)。
-        let m = warp_markers_from_onsets(&warped_event(100, 48_000, Vec::new()), &[0], 4);
+        let m = warp_markers_from_onsets(&[0], 100, 48_000, 4.0, 4);
         assert_eq!(m.len(), 2);
         assert_eq!(m[0].source_frame, 100);
         assert_eq!(m[1].source_frame, 48_100);
         // 退化入力 (source_len 0) も anchor 2 件。
-        assert_eq!(warp_markers_from_onsets(&warped_event(0, 0, Vec::new()), &[1, 2], 4).len(), 2);
+        assert_eq!(warp_markers_from_onsets(&[1, 2], 0, 0, 4.0, 4).len(), 2);
     }
 
     // ---- fade_envelope ----

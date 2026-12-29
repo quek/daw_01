@@ -111,58 +111,58 @@ impl AppData {
         }
     }
 
-    /// B12 (r.md #8): 選択 audio clip の transient を検出し、いま鳴っている拍から beat grid (16th) に snap
-    /// した warp markers を生成する (auto-warp、 Ableton 流)。 onset は B1 と同じ検出、 grid 整列は純関数
-    /// `warp_markers_from_onsets`。 warp が効くよう該当 event を `Stretch` mode に切替える (鳴っている所は変えない)。
-    /// transient が無い event は触らない。 OFF-RT。 buffer 未 decode の event は skip。
+    /// B12 (r.md #8): 選択 audio clip の transient を検出し beat grid (16th) に snap
+    /// した warp markers を生成する (auto-warp、 Ableton 流)。 onset は B1 と同じ
+    /// `detect_onsets`、 grid 整列は純関数 `warp_markers_from_onsets`。 warp が効くよう
+    /// 該当 event を `Stretch` mode に切替える。 transient が無い event は触らない。 OFF-RT。 buffer 未 decode の event は skip。
     pub(crate) fn auto_warp_clip(&mut self, target: ClipKey) {
-        use common::model::{AudioEvent, StretchMode};
         let Some((content_id, targets)) = self.audio_edit_targets(target) else {
             return;
         };
-        // Phase A: 窓の中でひと続きの片ごとに、立ち上がりの素材の位置 (OFF-RT)。 warp marker の拍は take の座標なので、
-        // ひと続きの片には take 全体で 1 組を掛けて片同士で揃える。
+        // Phase A: 窓の中でひと続きの片ごとに、source range + **take** の配置 beat 長 (immutable borrow)。
+        // warp marker の拍は take の座標なので、ひと続きの片には take 全体で 1 組を掛けて片同士で揃える。
         let Some(runs) = self.audio_runs(content_id, &targets) else {
             return;
         };
-        // 読み始めからの frame ↔ 素材の frame。
-        let frame_at = |e: &AudioEvent, onset: u64| if e.reversed { (e.source_end_frames - 1).checked_sub(onset) } else { Some(e.source_start_frames + onset) };
-        let onset_at = |e: &AudioEvent, frame: u64| if e.reversed { (e.source_end_frames - 1).checked_sub(frame) } else { frame.checked_sub(e.source_start_frames) };
+
+        // Phase B: onset 検出 → grid snap warp markers (OFF-RT)。
+        let mut results: Vec<(Vec<usize>, Vec<common::model::BeatMarker>)> = Vec::new();
         let mut heard = false;
-        let mut hits: Vec<(Vec<usize>, Vec<u64>)> = Vec::new();
-        for (run, e) in runs.into_iter().filter(|(_, e)| e.take_length_beats() > 0.0) {
-            let Some(onsets) = self.heard_onsets(&e) else { continue };
+        for (run, e) in runs {
+            let Some(buf) = self.cur.media.audio_source_cache.get(e.source_id) else {
+                continue;
+            };
+            let (start, end, length_beats) = (e.source_start_frames, e.source_end_frames, e.take_length_beats());
+            let source_len = end.saturating_sub(start);
+            let mono = buf.downmix_mono(start.min(buf.frames) as usize, end.min(buf.frames) as usize);
+            if mono.is_empty() || source_len == 0 || length_beats <= 0.0 {
+                continue;
+            }
+            let onsets = common::onset::detect_onsets(&mono, buf.sample_rate, 0.5);
+            let markers = common::audio_render::warp_markers_from_onsets(&onsets, start, source_len, length_beats, 4);
             heard = true;
-            let frames: Vec<u64> = onsets.into_iter().filter(|&o| o > 0).filter_map(|o| frame_at(&e, o)).collect();
-            if !frames.is_empty() {
-                hits.push((run, frames));
+            // anchor 2 件のみ = transient 無し → いまの並びのまま (テンポの動く所で録った音の印も消さない)。
+            if markers.len() > 2 {
+                results.push((run, markers));
             }
         }
-        if hits.is_empty() {
+        if results.is_empty() {
             if heard {
                 self.ui_ephemeral.status_message = "Auto-Warp: 0 event を beat grid に整列".to_string();
             }
             return;
         }
 
-        // Phase B: Stretch mode へ (いま鳴っている並びが印になる) → grid snap + engine 再 sync。
-        let warped = hits.len();
+        // Phase C: 書き戻し (warp 有効な take は Stretch mode へ) + engine 再 sync。
+        let warped = results.len();
         let changed = self.edit_song(move |song| {
-            let all: Vec<usize> = hits.iter().flat_map(|(run, _)| run.iter().copied()).collect();
-            song.remap_audio_events(&[(target, all)], |e| e.stretch_mode != StretchMode::Stretch, |e| e.stretch_mode = StretchMode::Stretch);
-            let content_id = song.clip_by_key(target).map_or(content_id, |c| c.content_id);
             let Some(common::model::ClipContent::Audio(a)) = song.clip_contents.get_mut(&content_id) else {
                 return false;
             };
-            for (run, frames) in hits {
-                common::model::edit_run(&mut a.events, &run, |e| {
-                    let mut onsets: Vec<u64> = frames.iter().filter_map(|&f| onset_at(e, f)).collect();
-                    onsets.sort_unstable();
-                    let markers = common::audio_render::warp_markers_from_onsets(e, &onsets, 4);
-                    // anchor 2 件のみ = 窓に transient 無し → いまの並びのまま (テンポの動く所で録った音の印も消さない)。
-                    if markers.len() > 2 {
-                        e.beat_markers = markers;
-                    }
+            for (run, markers) in results {
+                common::model::edit_run(&mut a.events, &run, |ev| {
+                    ev.stretch_mode = common::model::StretchMode::Stretch;
+                    ev.beat_markers = markers;
                 });
             }
             true
