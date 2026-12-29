@@ -7,7 +7,7 @@
 //! 制御ポートの値は 2 か所に持つ:
 //! - `control` — プラグインが `run` で読み書きする実体 (audio thread だけが触る)。
 //! - [`ControlShared`] — main thread (state の保存 / 復元、latency の問い合わせ、UI への通知) との受け渡し用の
-//!   atomic の写し。audio thread は param の基準値と出力ポートの値をここへ書き、main thread が復元で書いた値は
+//!   atomic の写し。audio thread は param の基準値と出力ポートの値をここへ書き、main thread が書いた値 (復元・UI の操作) は
 //!   `dirty` を見て次の `process` の頭で `control` へ取り込む。どちらもロックも確保もしない。
 //!
 //! `run` 中の RT 制約: このファイルの `process` は確保・ロック・I/O をしない (buffer は `on_activate` で確保済み)。
@@ -76,7 +76,7 @@ impl ControlShared {
         }
     }
 
-    /// main thread から入力ポートの値を変える (state の復元)。
+    /// main thread から入力ポートの値を変える (state の復元・UI の操作)。
     pub fn set_from_main(&self, port: u32, value: f32) {
         self.store(port, value);
         self.dirty.store(true, Ordering::Release);
@@ -183,8 +183,6 @@ impl AtomBuf {
 /// UI との口と、その読み出しの置き場 (UI を持つプラグインだけ)。
 struct UiSide {
     link: DspLink,
-    /// UI の編集を取り出す置き場 (確保済み。全 param が 1 buffer に来ても落ちない数)。
-    edits: Vec<(u32, f64)>,
     /// UI → DSP の atom を 1 つ読み出す置き場 (ring と同じ大きさ + 8 byte — `packet::read_port_atom`)。
     atom: Vec<u64>,
 }
@@ -255,7 +253,6 @@ impl Lv2AudioHalf {
         }
         let ui = ui.map(|(link, ring_bytes)| UiSide {
             link,
-            edits: Vec::with_capacity(layout.ports.len()),
             atom: vec![0; ring_bytes.div_ceil(8) + 1],
         });
         Self {
@@ -361,24 +358,7 @@ impl Lv2AudioHalf {
         }
     }
 
-    /// プラグインの UI で動かした値 (VST3 の performEdit と同じく、automation より先に入れる)。
-    fn apply_ui_edits(&mut self) {
-        let Some(ui) = &mut self.ui else {
-            return;
-        };
-        // 置き場を一時的に借りる (空の Vec と入れ替えるだけで確保しない)。
-        let mut edits = std::mem::take(&mut ui.edits);
-        edits.clear();
-        ui.link.edits.drain_latest(&mut edits);
-        for &(port, value) in &edits {
-            self.set_base(port, value);
-        }
-        if let Some(ui) = &mut self.ui {
-            ui.edits = edits;
-        }
-    }
-
-    /// 入力の制御ポートの基準値を決める (UI の編集 / automation の値)。写しにも書く (保存・UI へ戻す値)。
+    /// 入力の制御ポートの基準値を決める (automation の値)。写しにも書く (保存・UI へ戻す値)。
     fn set_base(&mut self, port: u32, value: f64) {
         let Some((min, max)) = self.layout.param_range(port) else {
             return;
@@ -428,8 +408,13 @@ impl Lv2AudioHalf {
         });
     }
 
+    #[cfg(test)]
+    pub(super) fn control_of(&self, port: u32) -> f32 {
+        self.control[port as usize]
+    }
+
     fn held_in_ui(&self, port: u32) -> bool {
-        self.ui.as_ref().is_some_and(|u| u.link.edits.gestures.is_held(port))
+        self.ui.as_ref().is_some_and(|u| u.link.gestures.is_held(port))
     }
 
     /// transport が連続していなければ `time:Position` を、それを受ける atom 入力の頭 (frame 0) に積む
@@ -549,7 +534,6 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         anyhow::ensure!(frames <= self.max_frames, "LV2: {frames} frames exceed the activated block length");
         let n = frames as usize;
         self.prepare_run();
-        self.apply_ui_edits();
         self.apply_params(param_events);
         copy_input_planar(&mut self.audio_in, input_audio, n);
         copy_aux_inputs_planar(&mut self.side_chain, aux_inputs, n);

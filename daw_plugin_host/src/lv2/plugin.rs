@@ -247,6 +247,13 @@ impl Lv2Plugin {
         self.shared.get(port)
     }
 
+    /// 直近の `run` に渡した制御ポートの値。
+    #[cfg(test)]
+    pub(super) fn dsp_value(&self, port: u32) -> f32 {
+        // SAFETY: 検査は registry に出していない = 排他。
+        unsafe { self.audio_half_mut() }.control_of(port)
+    }
+
     #[cfg(test)]
     pub(super) fn ui_link(&self) -> Option<&UiLink> {
         self.ui_link.as_deref()
@@ -481,9 +488,6 @@ impl LoadedPlugin for Lv2Plugin {
             self.call_deactivate();
         }
         self.active = false;
-        if self.ui_link.as_ref().is_some_and(|l| l.take_edit_overflow()) {
-            tracing::warn!(plugin = %self.name, "LV2 UI parameter edits overflowed the queue; some were dropped");
-        }
     }
 
     fn start_processing(&mut self) -> Result<()> {

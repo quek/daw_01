@@ -165,10 +165,14 @@ fn ui_control_write_reaches_dsp_and_daw() {
     assert_ne!(p.control_value(param.id), Some(target));
 
     p.ui_link().expect("fil4 has an X11 UI").ui_writes_float(param.id, target);
-    assert_ne!(p.control_value(param.id), Some(target), "DSP takes it on the next process(), not before");
+    // バイパス中は process() が来ない: それでも、保存する値と UI へ戻す値はもう新しい。
+    assert_eq!(p.control_value(param.id), Some(target));
+    let saved = p.state_save().unwrap().unwrap();
     let silence = vec![0.0f32; FRAMES as usize];
     process(&p, &[], &[], &[&silence, &silence]);
     assert_eq!(p.control_value(param.id), Some(target));
+    assert_eq!(p.dsp_value(param.id), target);
+    assert_eq!(p.state_save().unwrap().unwrap(), saved);
     assert_eq!(*seen.lock().unwrap(), vec![(param.id, f64::from(target))]);
 }
 

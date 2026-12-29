@@ -29,8 +29,8 @@ use lv2_sys::{
 };
 
 use crate::editor_window::PluginResizeOutcome;
-use crate::gui_param_edits::GuiParamEditQueue;
 use crate::plugin_instance::{EditorSizer, HostCallbacks, ResizableProbe, ResizeHints};
+use crate::process_scaffold::GestureHold;
 
 use super::audio::ControlShared;
 use super::features::{OPTIONS_END, feature, null_terminated, option, uri_in};
@@ -133,7 +133,8 @@ unsafe extern "C" fn x11_only(container: *const c_char, ui_type: *const c_char) 
 
 /// audio half の側の口。
 pub struct DspLink {
-    pub edits: Arc<GuiParamEditQueue>,
+    /// UI で掴んでいる param (この間は変調を畳まない — r.md #140)。
+    pub gestures: Arc<GestureHold>,
     /// UI → DSP の atom (`packet::write_port_atom` の形)。
     pub from_ui: rtrb::Consumer<u8>,
     /// DSP → UI の atom (同じ形)。UI が開いている間だけ積む。
@@ -145,7 +146,7 @@ pub struct DspLink {
 pub struct UiLink {
     layout: Arc<PortLayout>,
     shared: Arc<ControlShared>,
-    edits: Arc<GuiParamEditQueue>,
+    gestures: Arc<GestureHold>,
     to_dsp: UnsafeCell<rtrb::Producer<u8>>,
     from_dsp: UnsafeCell<rtrb::Consumer<u8>>,
     ui_open: Arc<AtomicBool>,
@@ -167,7 +168,7 @@ impl UiLink {
         event_transfer: LV2_URID,
     ) -> (Box<Self>, DspLink, usize) {
         let ring_bytes = (layout.max_atom_capacity() * 2 + 64).max(4096);
-        let edits = Arc::new(GuiParamEditQueue::new());
+        let gestures = Arc::new(GestureHold::default());
         let (to_dsp, from_ui) = rtrb::RingBuffer::<u8>::new(ring_bytes);
         let (to_ui, from_dsp) = rtrb::RingBuffer::<u8>::new(ring_bytes);
         let ui_open = Arc::new(AtomicBool::new(false));
@@ -175,7 +176,7 @@ impl UiLink {
         let link = Box::new(Self {
             layout,
             shared,
-            edits: Arc::clone(&edits),
+            gestures: Arc::clone(&gestures),
             to_dsp: UnsafeCell::new(to_dsp),
             from_dsp: UnsafeCell::new(from_dsp),
             ui_open: Arc::clone(&ui_open),
@@ -185,17 +186,12 @@ impl UiLink {
             last_sent,
             sizer: RefCell::new(None),
         });
-        (link, DspLink { edits, from_ui, to_ui, ui_open }, ring_bytes)
+        (link, DspLink { gestures, from_ui, to_ui, ui_open }, ring_bytes)
     }
 
     /// sample rate の変更で読み直したポート構成に替える (UI は閉じてある)。
     pub fn set_layout(&mut self, layout: Arc<PortLayout>) {
         self.layout = layout;
-    }
-
-    /// UI の編集の ring が溢れたか (読むと降りる。audio thread の外でログに出す)。
-    pub fn take_edit_overflow(&self) -> bool {
-        self.edits.take_overflowed()
     }
 
     fn handle(&self) -> *mut c_void {
@@ -208,7 +204,8 @@ impl UiLink {
         unsafe { write_function(self.handle(), port, 4, 0, std::ptr::from_ref(&value).cast()) };
     }
 
-    /// UI からの制御ポートへの書き込み (`write_function` の protocol 0)。
+    /// UI からの制御ポートへの書き込み (`write_function` の protocol 0)。保存する値・UI へ戻す値・次の `run` に渡す値は
+    /// 1 つの写し ([`ControlShared`]) なので、`run` が回っていなくても (バイパス中) ここで全部が新しくなる。
     fn write_control(&self, port: u32, value: f32) {
         let Some((min, max)) = self.layout.param_range(port) else {
             return;
@@ -217,7 +214,9 @@ impl UiLink {
         if let Some(slot) = self.last_sent.get(port as usize) {
             slot.set(v);
         }
-        self.edits.perform_edit(&self.callbacks, port, f64::from(v), "lv2 ui write");
+        self.shared.set_from_main(port, v);
+        (self.callbacks.on_param_value)(port, f64::from(v));
+        self.callbacks.report_user_change("lv2 ui write");
     }
 
     /// UI からの atom のメッセージ (`write_function` の `atom:eventTransfer`。`buffer` は `LV2_Atom` + 本体)。
@@ -619,8 +618,10 @@ unsafe extern "C" fn touch(handle: *mut c_void, port: u32, grabbed: bool) {
         return;
     }
     if grabbed {
-        link.edits.begin_edit(&link.callbacks, port);
+        link.gestures.begin(port);
+        (link.callbacks.on_param_gesture_begin)(port);
     } else {
-        link.edits.end_edit(&link.callbacks, port);
+        link.gestures.end(port);
+        (link.callbacks.on_param_gesture_end)(port);
     }
 }
