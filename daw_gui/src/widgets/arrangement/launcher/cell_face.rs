@@ -97,7 +97,7 @@ pub(crate) fn draw_filled_cell(
     let label = Rect { x, w: (r.x + r.w - x - 1.0).max(0.0), ..r };
     match face.body {
         CellBody::BelowName => body_below_name(hctx, face, d, cell, fill, label),
-        CellBody::BehindName => body_behind_name(hctx, face, d, cell, fill),
+        CellBody::BehindName => body_behind_name(hctx, face, d, cell, fill, label),
     }
     // ▶ は hover / 押下 / **発火待ちの点滅** を同じチップ 1 枚で表す。
     // 予約中の点滅が無いと、量子化 1 小節で押した直後は画面が 1px も変わらず
@@ -208,13 +208,14 @@ fn veil_alpha(p: &Palette, solid: Color, ink: Color) -> f32 {
     alpha
 }
 
-/// 中身をセルの高さいっぱいに描いて塗りの膜で沈める ([`CellBody::BehindName`])。名前は [`push_inline_name`]。
+/// 中身をセルの高さいっぱいに描いて塗りの膜で沈める ([`CellBody::BehindName`])。名前 (場所は `label`) は [`push_inline_name`]。
 fn body_behind_name(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     face: &CellFace<'_>,
     d: CellDraw,
     cell: &LauncherCellView,
     fill: Color,
+    label: Rect,
 ) {
     let r = d.rect;
     let visible = r.intersect(face.grid);
@@ -227,8 +228,30 @@ fn body_behind_name(
         let waveform = cell_content(hctx, face, d.clip, cell, r, map, fill, 0.0);
         let veil = veil_alpha(hctx.palette(), solid, ink).max(if waveform { WAVEFORM_VEIL_ALPHA } else { 0.0 });
         push_rounded(hctx, r, solid.with_alpha(veil), Color::TRANSPARENT, CELL_RADIUS);
+        // 絵は何色でも来るので、名前の幅だけ地を敷く (枠と再生位置の線はこの上)。
+        let row = inline_name_row(label);
+        let text = inline_name(face, cell);
+        if cell.thumbnail.is_some() && !text.is_empty() && row.w >= INLINE_NAME_MIN_W {
+            let w = (hctx.ui_mut().measure_text(&text, INLINE_NAME_FONT) + 2.0).min(row.w);
+            push_rounded(hctx, Rect { x: row.x - 1.0, w: w + 1.0, ..row }, solid.with_alpha(0.85), Color::TRANSPARENT, 2.0);
+        }
     }
     push_cell_hatch(hctx, face, r, cell.muted);
+}
+
+/// 1 行のセルに書く名前 (共有なら左に印)。
+fn inline_name(face: &CellFace<'_>, cell: &LauncherCellView) -> Arc<str> {
+    if cell.linked {
+        Arc::from(format!("{}{}", face.style.share_group_link_glyph, cell.name))
+    } else {
+        cell.name.clone()
+    }
+}
+
+/// 名前の場所 `label` の、縦中央の 1 行。
+fn inline_name_row(label: Rect) -> Rect {
+    let h = INLINE_NAME_FONT * 1.2;
+    Rect { y: label.y + (label.h - h) * 0.5, h, ..label }
 }
 
 /// 1 行のセルの名前 ([`CellBody::BehindName`])。残り拍は名前の右端に出し、狭くて両方は入らないセルでは数字だけにする。
@@ -249,24 +272,13 @@ fn push_inline_name(
     if label.w < INLINE_NAME_MIN_W {
         return;
     }
-    let text: Arc<str> = if cell.linked {
-        Arc::from(format!("{}{}", face.style.share_group_link_glyph, cell.name))
-    } else {
-        cell.name.clone()
-    };
-    let line_h = INLINE_NAME_FONT * 1.2;
-    let row = Rect { y: label.y + (label.h - line_h) * 0.5, h: line_h, ..label };
-    // 絵は何色でも来るので、名前の幅だけ地を敷く。
-    if cell.thumbnail.is_some() && !text.is_empty() {
-        let w = (hctx.ui_mut().measure_text(&text, INLINE_NAME_FONT) + 2.0).min(row.w);
-        push_rounded(hctx, Rect { x: row.x - 1.0, w: w + 1.0, ..row }, solid.with_alpha(0.85), Color::TRANSPARENT, 2.0);
-    }
+    let row = inline_name_row(label);
     hctx.push_text(GlyphArea {
-        text,
+        text: inline_name(face, cell),
         left: row.x,
         top: row.y,
         font_size: INLINE_NAME_FONT,
-        line_height: line_h,
+        line_height: row.h,
         color: ink,
         clip_rect: Some(row),
         ..GlyphArea::default()
