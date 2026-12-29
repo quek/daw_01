@@ -289,6 +289,54 @@ fn autosave_が設定を取り直すのは_変更ごとに_1_回() {
     daw_gui::autosave_writer::writer().wait_idle();
 }
 
+/// 一度も保存していない曲は、聞かずに持ち越して終わる。窓で変えた設定を取れなければ (host が答えないときも)、
+/// 保存済みの曲と同じく聞く。
+#[test]
+fn 持ち越して終わるのは_窓で変えた設定を取れたときだけ() {
+    // (窓での変更の報告, 応答。`None` = 答えない), 聞くか
+    let cases = [
+        ((true, Some((false, 0))), false),
+        ((false, Some((true, 0))), false),
+        ((true, Some((true, 0))), true),
+        ((false, Some((true, TOUCHED))), true),
+        ((true, None), true),
+        ((false, None), true),
+    ];
+    for ((edited, answer), asks) in cases {
+        let data = tempfile::tempdir().unwrap();
+        let (mut app, _plugin_rx, device_id) = plugin_just_loaded();
+        app.ui_prefs.app_dirs = Some(common::app_dirs::AppDirs::under(data.path().to_path_buf()));
+        respond(&mut app, device_id, &[1]);
+        if edited {
+            plugin_edited(&mut app, device_id);
+        }
+        app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        match answer {
+            Some((failed, touch)) => respond_with(&mut app, &[(device_id, failed, touch)]),
+            None => app.poll_state_roundtrip_watchdog(Instant::now() + Duration::from_secs(120)),
+        }
+        let case = format!("{edited} {answer:?}: {}", app.ui_ephemeral.status_message);
+        assert_eq!(app.shutdown.is_shutting_down(), !asks, "{case}");
+        assert_eq!(app.ui_ephemeral.dirty_guard.is_some(), asks, "{case}");
+        assert_eq!(app.ui_ephemeral.status_message.contains("持ち越せません"), asks, "{case}");
+    }
+    daw_gui::autosave_writer::writer().wait_idle();
+}
+
+/// 作り直しで引き継げなかった設定は、プラグインの名前を出して知らせる。続けて起きたら並べる。
+#[test]
+fn 作り直しで設定を引き継げなければ知らせる() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _plugin_rx, device_id) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
+    app.ui_ephemeral.status_message = "前の知らせ".into();
+    for reason in ["理由 1", "理由 2"] {
+        let device = app.dev(device_id);
+        app.handle_event(AppEvent::Plugin(PluginEvent::PluginStateNotCarried { device, reason: reason.into() }));
+    }
+    let status = &app.ui_ephemeral.status_message;
+    assert!(status.contains("理由 1") && status.contains("理由 2") && !status.contains("前の知らせ"), "{status}");
+}
+
 #[test]
 fn 消した_device_宛ての遅れた報告は未保存にしない() {
     let dir = tempfile::tempdir().unwrap();

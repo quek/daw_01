@@ -1460,6 +1460,8 @@ pub enum PluginEvent {
     /// 載っていた plugin を初期化し直せず、外した (音は出ない)。設定を持った instance は host に残り、同じ plugin の
     /// `SetSlotPlugin` でもう一度起こす。初期化を頼んだもの (`ReinitAllPlugins` / `ReinitDevices`) なら、完了の返事より先に届く。
     SlotPluginLost { device: DeviceAddr, reason: String },
+    /// 作り直した plugin に、直前の設定を全部は引き継げなかった (取り出しに失敗した。前に保存した・読み込んだ設定で補う)。
+    PluginStateNotCarried { device: DeviceAddr, reason: String },
     /// Reply to `RequestAllStates { project, request }`: one entry per loaded device of that project.
     /// `request` は要求の番号をそのまま返す。
     AllPluginStates { project: ProjectKey, request: u64, entries: Vec<SlotState> },
@@ -1571,6 +1573,7 @@ impl PluginEvent {
             | SlotPluginLoaded { device, .. }
             | SlotPluginLoadFailed { device, .. }
             | SlotPluginLost { device, .. }
+            | PluginStateNotCarried { device, .. }
             | SlotGuiGeometry { device, .. }
             | SlotGuiResizeRefused { device }
             | SlotGuiClosed { device }

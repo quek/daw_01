@@ -83,7 +83,7 @@ impl AudioProcessorHalf for SilenceAudioHalf {
         _input_audio: &[&[f32]],
         _aux_inputs: &[AuxInputBuf<'_>],
         _transport: &crate::plugin_instance::TransportContext,
-    ) -> Result<i32> {
+    ) -> Result<bool> {
         // Capacity was sized at on_activate(); zero-fill the live window.
         let n_l = (frames as usize).min(self.out_l.len());
         for v in &mut self.out_l[..n_l] {
@@ -93,7 +93,7 @@ impl AudioProcessorHalf for SilenceAudioHalf {
         for v in &mut self.out_r[..n_r] {
             *v = 0.0;
         }
-        Ok(0)
+        Ok(true)
     }
 
     fn output_buffer(&self, channel: usize) -> Option<&[f32]> {
@@ -150,6 +150,8 @@ impl Silence {
 thread_local! {
     /// この thread で、[`Silence`] の activate があと何回失敗するか。
     pub(crate) static REFUSE_ACTIVATE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// この thread の [`Silence`] は、設定を返せない。
+    pub(crate) static REFUSE_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// この thread の [`Silence`] は、設定を戻せない。
     pub(crate) static REFUSE_STATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// この thread で次に作る [`Silence`] 1 つの、利用者が触った跡。
@@ -219,7 +221,10 @@ impl LoadedPlugin for Silence {
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {
         #[cfg(test)]
-        return Ok(self.state.clone());
+        {
+            anyhow::ensure!(!REFUSE_SAVE.get(), "設定を返せない");
+            Ok(self.state.clone())
+        }
         // Stateless.
         #[cfg(not(test))]
         Ok(None)

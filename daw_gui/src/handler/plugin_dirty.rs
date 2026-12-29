@@ -31,6 +31,7 @@ use common::model::{AutomationTarget, Song};
 use common::protocol::{SlotState, WindowEdits};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
+use crate::handler::hold_over::QuitHold;
 #[cfg(doc)]
 use crate::state::plugin_edits::PluginEdits;
 use crate::state::AppData;
@@ -190,6 +191,17 @@ impl AppData {
         }
     }
 
+    /// `PluginEvent::PluginStateNotCarried`: 作り直しで、直前の設定が一部失われた。続けて起きたら、並べて知らせる。
+    pub(crate) fn on_plugin_state_not_carried(&mut self, device_id: u64, reason: &str) {
+        const LOST: &str = "作り直したときに、直前の設定を全部は引き継げませんでした";
+        let Some(plugin) = self.cur.song_doc.plugin_by_id(device_id) else { return };
+        let note = format!("プラグイン {}: {LOST} ({reason})", self.resolve_name(plugin));
+        if !self.ui_ephemeral.status_message.contains(LOST) {
+            self.ui_ephemeral.status_message.clear();
+        }
+        self.append_status(&note);
+    }
+
     /// 応答を集める直前に host が受け取らせた窓での編集を、報告された変更として数える。
     pub(crate) fn note_window_edits(&mut self, states: &[SlotState]) {
         let through = self.cur.pipc.state_request_plugin_edits;
@@ -244,12 +256,21 @@ impl AppData {
         self.cur.pipc.unreported_check_passed = true;
     }
 
+    /// 変更が live の Song にまだ入っていない plugin の名前。
+    pub(crate) fn stale_plugin_names(&self) -> Option<String> {
+        let doc = &self.cur.song_doc;
+        self.joined_names(doc.song().all_plugins().filter(|p| doc.plugin_edits.is_stale(p.id)))
+    }
+
+    fn joined_names<'a>(&self, plugins: impl Iterator<Item = &'a common::model::PluginInstance>) -> Option<String> {
+        let names: Vec<String> = plugins.map(|p| self.resolve_name(p)).collect();
+        (!names.is_empty()).then(|| names.join("、"))
+    }
+
     /// 窓での変更をまだ受け取っておらず、保存に入らない plugin の名前 (設定を返せなかった物は、失敗として別に知らせる)。
     pub(crate) fn late_plugin_names(&self, states: &[SlotState]) -> Option<String> {
         let late = |id: u64| states.iter().any(|s| s.device_id == id && s.error.is_none() && s.window_edits == WindowEdits::Left);
-        let left = self.cur.song_doc.song().all_plugins().filter(|p| late(p.id));
-        let names: Vec<String> = left.map(|p| self.resolve_name(p)).collect();
-        (!names.is_empty()).then(|| names.join("、"))
+        self.joined_names(self.cur.song_doc.song().all_plugins().filter(|p| late(p.id)))
     }
 
     /// daw_gui が plugin の値を書いた (インスペクタのツマミ / レーンの既定値)。Song の編集なので未保存の印は
@@ -331,13 +352,17 @@ impl AppData {
                     if self.ui_ephemeral.status_message == CHECKING_PLUGIN_STATE {
                         self.ui_ephemeral.status_message.clear();
                     }
-                    let known = &self.cur.pipc.plugin_state_baseline.known.0;
-                    let compared: Vec<u64> =
-                        self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|id| known.contains_key(id)).collect();
-                    compared.into_iter().for_each(|id| self.cur.song_doc.plugin_edits.note(id));
+                    self.count_as_changed();
                 }
                 PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
-                PendingStateRequest::Autosave => self.finish_plugin_state_for_autosave(),
+                PendingStateRequest::Autosave => {
+                    // 持ち越して終わるために頼んだ物は、比較と同じに扱う (黙って終わらずに聞く)。
+                    if self.cur.pipc.quit_hold == QuitHold::Held {
+                        self.count_as_changed();
+                        self.refuse_hold_over_without_settings();
+                    }
+                    self.finish_plugin_state_for_autosave();
+                }
                 PendingStateRequest::RestoreRecovery(path) => self.report_recovery_failure(
                     path.clone(),
                     "復元",
@@ -346,6 +371,14 @@ impl AppData {
                 _ => {}
             }
         }
+    }
+
+    /// 確かめられなかった plugin (基準のある物) を、変わったものとして数える。
+    fn count_as_changed(&mut self) {
+        let known = &self.cur.pipc.plugin_state_baseline.known.0;
+        let compared: Vec<u64> =
+            self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|id| known.contains_key(id)).collect();
+        compared.into_iter().for_each(|id| self.cur.song_doc.plugin_edits.note(id));
     }
 
     // ---- autosave -------------------------------------------------------------

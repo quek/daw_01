@@ -43,7 +43,7 @@ use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_fact
 use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
-use clap_sys::process::clap_process;
+use clap_sys::process::{CLAP_PROCESS_ERROR, clap_process};
 use clap_sys::stream::{clap_istream, clap_ostream};
 use common::protocol::{RenderMode, TailLength};
 
@@ -149,14 +149,14 @@ impl AudioProcessorHalf for ClapAudioHalf {
         input_audio: &[&[f32]],
         aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
         transport: &crate::plugin_instance::TransportContext,
-    ) -> Result<i32> {
+    ) -> Result<bool> {
         self.wake()?;
         if self.ara_idle {
             // region の無い ARA instance は呼ばずに無音を返す (`AudioProcessorHalf::set_ara_idle`)。
             let n = frames as usize;
             process_scaffold::silence_planar(&mut self.output_buffers, n);
             process_scaffold::silence_planar_ports(&mut self.aux_output_buffers, n);
-            return Ok(clap_sys::process::CLAP_PROCESS_CONTINUE);
+            return Ok(true);
         }
         // 呼ぶ前に降ろす: `process()` の中からまた頼まれた分は、次の回の物。
         self.wants_process.store(false, Ordering::Release);
@@ -316,7 +316,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
         if std::mem::take(&mut self.out_value_edited) && self.editor_session.should_report() {
             self.collected_user_edit = true;
         }
-        Ok(status)
+        Ok(status != CLAP_PROCESS_ERROR)
     }
 
     fn output_buffer(&self, channel: usize) -> Option<&[f32]> {

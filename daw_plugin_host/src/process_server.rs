@@ -1099,7 +1099,13 @@ fn run_worker(
             )
         }));
         let process_ok = match process_result {
-            Ok(Ok(_)) => true,
+            Ok(Ok(true)) => true,
+            Ok(Ok(false)) => {
+                if !entry.err_logged.swap(true, Ordering::Relaxed) {
+                    tracing::error!(?device, "plugin.process() returned an error status (suppressing repeats)");
+                }
+                false
+            }
             Ok(Err(e)) => {
                 // per-entry one-shot (v29): 落ち続ける plugin が毎 buffer
                 // format+log で RT thread を汚さない。
@@ -1441,8 +1447,8 @@ mod tests {
             _input_audio: &[&[f32]],
             _aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
             _transport: &crate::plugin_instance::TransportContext,
-        ) -> Result<i32> {
-            Ok(0)
+        ) -> Result<bool> {
+            Ok(true)
         }
         fn output_buffer(&self, _channel: usize) -> Option<&[f32]> {
             None
@@ -1473,10 +1479,10 @@ mod tests {
             _input_audio: &[&[f32]],
             _aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
             _transport: &crate::plugin_instance::TransportContext,
-        ) -> Result<i32> {
+        ) -> Result<bool> {
             anyhow::ensure!(!self.0.load(Ordering::SeqCst), "失敗");
             self.2.fetch_add(1, Ordering::SeqCst);
-            Ok(0)
+            Ok(true)
         }
         fn rest(&mut self) {
             self.1.fetch_add(1, Ordering::SeqCst);

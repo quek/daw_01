@@ -86,8 +86,9 @@ impl PluginEdits {
         self.unsaved.contains_key(&device_id)
     }
 
-    pub fn any_stale(&self) -> bool {
-        !self.stale.is_empty()
+    /// live の Song の blob に入っていない変更があるか。
+    pub fn is_stale(&self, device_id: u64) -> bool {
+        self.stale.contains_key(&device_id)
     }
 }
 

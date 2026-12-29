@@ -23,7 +23,7 @@ pub(crate) enum QuitHold {
     Undecided,
     /// 保存を聞かずに次の起動へ持ち越す。
     Held,
-    /// 持ち越しを書けなかった。このタブは確認モーダルで聞く。
+    /// 持ち越しを書けなかった・プラグインの設定を取れなかった。このタブは確認モーダルで聞く。
     Failed,
 }
 
@@ -50,7 +50,7 @@ impl AppData {
     /// 終了の確認の中で、未保存の Untitled に当たった ([`Self::request_guarded_action`])。聞かずに持ち越すと
     /// 決めて終了を続ける。plugin があれば、先に state を取り直す (保存と同じ — 窓の中の変更は Song に入って
     /// おらず、変更を報告しない plugin もある)。応答の後で待ち行列の再評価がここへ戻る。取り直しは 1 回の
-    /// 終了につき 1 度だけで、host が応答しなければ今ある中身で書く。
+    /// 終了につき 1 度だけで、窓で変えた設定を取れなければ、保存済みのプロジェクトと同じく聞く。
     pub(crate) fn hold_over_on_quit(&mut self, action: DirtyGuardAction) {
         let first = self.cur.pipc.quit_hold == QuitHold::Undecided;
         self.cur.pipc.quit_hold = QuitHold::Held;
@@ -63,7 +63,19 @@ impl AppData {
         if self.ui_ephemeral.status_message == FETCHING_PLUGIN_STATE {
             self.ui_ephemeral.status_message.clear();
         }
-        self.perform_guard_action(action);
+        if self.refuse_hold_over_without_settings() {
+            self.request_guarded_action(action);
+        } else {
+            self.perform_guard_action(action);
+        }
+    }
+
+    /// 窓で変えた設定を取れていない plugin があれば、このタブは持ち越さずに聞く。戻り値 = 持ち越さないか。
+    pub(crate) fn refuse_hold_over_without_settings(&mut self) -> bool {
+        let Some(names) = self.stale_plugin_names() else { return false };
+        self.cur.pipc.quit_hold = QuitHold::Failed;
+        self.ui_ephemeral.status_message = format!("次回の起動へ持ち越せません: {names} の、今の設定を取れません");
+        true
     }
 
     /// 新しい終了の確認を始める: 前回の持ち越しの扱いを全タブで忘れる。

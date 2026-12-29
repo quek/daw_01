@@ -1151,7 +1151,13 @@ impl AppData {
         let plugin_edits = self.cur.pipc.state_request_plugin_edits;
         let missed = missed_devices(&states);
         self.cur.song_doc.plugin_edits.mark_written_back(plugin_edits, &missed);
-        let autosave = matches!(self.cur.pipc.pending_state_queue.front(), Some(PendingStateRequest::Autosave));
+        let request = self.cur.pipc.pending_state_queue.front();
+        let autosave = matches!(request, Some(PendingStateRequest::Autosave));
+        if autosave || matches!(request, Some(PendingStateRequest::Save { .. })) {
+            // 変更を報告しない plugin も、触った後の設定を取れなければ、変わったかもしれない。
+            let unread: Vec<SlotState> = states.iter().filter(|s| missed.contains(&s.device_id)).cloned().collect();
+            self.note_unreported_changes(&unread);
+        }
         // Phase 6 review (silent corruption fix): plugin_host 側で
         // `state_save()` が `Err` を返したエントリは `SlotState.error`
         // 経由で報告される。 旧コードはこれを `.ok().flatten()` で握り
@@ -1210,9 +1216,6 @@ impl AppData {
                 let mut snapshot =
                     snapshot.unwrap_or_else(|| Box::new(self.song_to_save()));
                 write_back.apply(&mut snapshot);
-                // 変更を報告しない plugin も、触った後の設定を取れなければ、変わったかもしれない。
-                let unread: Vec<SlotState> = states.iter().filter(|s| missed.contains(&s.device_id)).cloned().collect();
-                self.note_unreported_changes(&unread);
                 if let Some(names) = self.late_plugin_names(&states) {
                     let late = format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください");
                     let status = &mut self.ui_ephemeral.status_message;

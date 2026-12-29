@@ -35,13 +35,13 @@ impl AudioProcessorHalf for Fm4AudioHalf {
         _input_audio: &[&[f32]],
         _aux_inputs: &[AuxInputBuf<'_>],
         _transport: &TransportContext,
-    ) -> Result<i32> {
+    ) -> Result<bool> {
         let n = (frames as usize).min(self.out.len());
         self.synth.process(&mut self.out[..n], events, param_events);
         if let Some((bridge, device)) = &self.view {
             bridge.publish(device.project, device.device_id, || self.synth.view());
         }
-        Ok(0)
+        Ok(true)
     }
 
     fn output_buffer(&self, channel: usize) -> Option<&[f32]> {

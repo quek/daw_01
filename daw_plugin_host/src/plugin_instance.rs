@@ -145,6 +145,8 @@ pub struct HostCallbacks {
     /// 要求。plugin-main の quiesced-reinit 経路 (per-plugin cooldown 付き)
     /// へ配線される。
     pub on_request_restart: Arc<dyn Fn() + Send + Sync>,
+    /// 作り直した instance に、直前の設定を全部は引き継げなかった (理由)。
+    pub on_state_not_carried: Arc<dyn Fn(String) + Send + Sync>,
     /// CLAP `clap_host.request_callback` — plugin-main thread で
     /// [`LoadedPlugin::on_main_thread`] を 1 回呼ぶ要求 (JUCE 系の
     /// main-thread task 駆動)。
@@ -332,6 +334,7 @@ impl HostCallbacks {
             on_request_hide: Arc::new(|| {}),
             on_restart_component: Arc::new(|_| {}),
             on_request_restart: Arc::new(|| {}),
+            on_state_not_carried: Arc::new(|_| {}),
             on_request_callback: Arc::new(|| {}),
             on_latency_changed: Arc::new(|| {}),
             on_params_rescan: Arc::new(|| {}),
@@ -483,6 +486,8 @@ pub struct PluginTimeline {
 pub trait AudioProcessorHalf: Send {
     /// Runs one buffer. `events` / `param_events` must be sorted by
     /// ascending `time` (CLAP requirement, also honoured for VST3).
+    /// `false` = プラグインが処理に失敗したと答えた (CLAP の `CLAP_PROCESS_ERROR`。出力は使わない)。audio thread なので、
+    /// 確保の要る `Err` にはしない。
     fn process(
         &mut self,
         frames: u32,
@@ -491,7 +496,7 @@ pub trait AudioProcessorHalf: Send {
         input_audio: &[&[f32]],
         aux_inputs: &[AuxInputBuf<'_>],
         transport: &TransportContext,
-    ) -> Result<i32>;
+    ) -> Result<bool>;
 
     /// Planar output. `None` means "no such channel".
     fn output_buffer(&self, channel: usize) -> Option<&[f32]>;

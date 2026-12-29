@@ -284,6 +284,8 @@ struct PluginHost {
     wedged: Vec<InstanceToken>,
     /// 書き出し / 焼き込みの最中 (`PluginCommand::SetRenderMode`)。
     rendering: bool,
+    /// 描いている間に plugin が頼んだ作り直し。描き終えてから行う (途中で外すと、その音が抜ける)。
+    deferred_restarts: Vec<(DeviceAddr, RestartKind)>,
     /// 開いているプロジェクト (= タブ) の帳簿。instance は `DeviceAddr.project` で
     /// 帰属するので、ここには project 単位の情報だけ。
     projects: HashMap<ProjectKey, ProjectCtx>,
@@ -317,6 +319,7 @@ impl PluginHost {
             worker_pool: None,
             wedged: Vec::new(),
             rendering: false,
+            deferred_restarts: Vec::new(),
             projects: HashMap::new(),
             ara_states: ara::states::AraStates::default(),
         }
@@ -364,6 +367,10 @@ impl PluginHost {
                 Arc::new(move || {
                     tx.send(HostNotify::Restart(device, RestartKind::Full));
                 })
+            },
+            on_state_not_carried: {
+                let tx = self.evt_tx.clone();
+                Arc::new(move |reason| _ = tx.send(PluginEvent::PluginStateNotCarried { device, reason }))
             },
             on_request_callback: {
                 let tx = notify(&self.notify_tx);
@@ -792,12 +799,13 @@ impl PluginHost {
 
         let kept = self.instances.get(&device).filter(|rec| rebuild && rec.unrestored().is_none());
         let controller_state = kept.and_then(|rec| rec.plugin.controller_state_save()).or(controller_state);
-        let kept = kept.and_then(|rec| match rec.plugin.state_save() {
-            Ok(state) => state,
-            Err(e) => {
-                tracing::error!(error = ?e, ?device, "外れた plugin の設定を取れない。保存済みの設定で作り直す");
-                None
+        let kept = kept.and_then(|rec| {
+            let (state, failed) = rec.plugin.state_save_partial().unwrap_or_else(|e| (None, Some(format!("{e:#}"))));
+            if let Some(reason) = failed {
+                tracing::error!(%reason, ?device, "外れた plugin の設定を全部は取れない。取れない分は保存済みの設定で作り直す");
+                self.emit(PluginEvent::PluginStateNotCarried { device, reason });
             }
+            state
         });
         let initial_state = kept.or(initial_state);
 
@@ -1125,6 +1133,12 @@ impl PluginHost {
     /// plugin 発 restart (CLAP `request_restart` / VST3 `restartComponent`)
     /// の実行部。cooldown 超過は無視 + warn。
     fn handle_restart(&mut self, device: DeviceAddr, kind: RestartKind) {
+        if self.rendering {
+            if !self.deferred_restarts.contains(&(device, kind)) {
+                self.deferred_restarts.push((device, kind));
+            }
+            return;
+        }
         // VST3 RestartFlags の反応:
         //   kReloadComponent=1 / kIoChanged=2 → full reinit。
         //   kLatencyChanged=8 → latency 再 query のみ (deactivate→activate
@@ -1177,6 +1191,9 @@ impl PluginHost {
         // 無いので、ここで戻す。
         if mode == common::protocol::RenderMode::Realtime {
             restart.into_iter().for_each(|device| _ = self.reactivate_attached(device));
+            for (device, kind) in std::mem::take(&mut self.deferred_restarts) {
+                self.handle_restart(device, kind);
+            }
         }
         tracing::info!(?mode, "render mode broadcast to all plugins");
     }
@@ -1377,6 +1394,29 @@ mod tests {
         });
     }
 
+    /// 描いている間に plugin が頼んだ作り直しは、描き終えてから 1 回だけ行う (途中で外すと、その音が抜ける)。
+    #[test]
+    fn 描いている間の作り直しは_描き終えてから行う() {
+        use common::protocol::RenderMode;
+        let (mut host, mut evt_rx) = test_host();
+        let a = DeviceAddr::new(ProjectKey(1), 7_702);
+        set_silence(&mut host, a);
+        let mut restarts = move || {
+            let said = std::iter::from_fn(|| evt_rx.try_recv().ok());
+            said.filter(|e| matches!(e, PluginEvent::PluginLatencyChanged { .. })).count()
+        };
+        restarts();
+        host.handle_command(PluginCommand::SetRenderMode(RenderMode::Offline));
+        host.handle_restart(a, RestartKind::Full);
+        host.handle_restart(a, RestartKind::Full);
+        assert_eq!(restarts(), 0);
+        host.handle_command(PluginCommand::SetRenderMode(RenderMode::Realtime));
+        assert_eq!(restarts(), 1);
+        host.handle_command(PluginCommand::SetRenderMode(RenderMode::Realtime));
+        assert_eq!(restarts(), 0);
+        host.shutdown();
+    }
+
     /// 載ったままの plugin は載せ直さず、遅れを言い直す。初期化し直しに失敗して registry から外れたままなら、
     /// 初期化し直すか作り直す。保存した後のつまみの変更は、どこで失敗しても失わない。
     #[test]
@@ -1438,6 +1478,20 @@ mod tests {
         crate::builtin::REFUSE_STATE.set(false);
         assert!(host.is_attached(a) && host.instances[&a].state_load_error.is_some(), "前提: 作り直して、戻せなかった");
         assert_eq!(host.collect_all_states(a.project).remove(0).editor_touch, 0);
+
+        // 外れた実体が設定を返せなければ、保存済みの設定で作り直し、引き継げなかったと知らせる。
+        host.teardown_device(a, false);
+        set_silence(&mut host, a);
+        crate::builtin::REFUSE_ACTIVATE.set(1);
+        host.reinit_plugins(vec![a]);
+        while evt_rx.try_recv().is_ok() {}
+        crate::builtin::REFUSE_ACTIVATE.set(1);
+        crate::builtin::REFUSE_SAVE.set(true);
+        set_silence(&mut host, a);
+        crate::builtin::REFUSE_SAVE.set(false);
+        assert!(host.is_attached(a), "前提: 作り直した");
+        let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
+        assert!(said.iter().any(|e| matches!(e, PluginEvent::PluginStateNotCarried { device, .. } if *device == a)), "{said:?}");
     }
 
     /// `docs/plan_project_tabs.md` §4: 同じ `device_id` でも project が違えば別 instance。

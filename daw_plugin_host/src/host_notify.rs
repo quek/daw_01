@@ -31,7 +31,7 @@ pub(crate) enum HostNotify {
     KeyNamesChanged(DeviceAddr),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RestartKind {
     Full,
     Vst3(i32),

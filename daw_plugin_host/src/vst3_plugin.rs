@@ -160,14 +160,14 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         input_audio: &[&[f32]],
         aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
         transport: &crate::plugin_instance::TransportContext,
-    ) -> Result<i32> {
+    ) -> Result<bool> {
         self.wake()?;
         if self.ara_idle {
             // region の無い ARA instance は呼ばずに無音を返す (`AudioProcessorHalf::set_ara_idle`)。
             let n = frames as usize;
             process_scaffold::silence_planar(&mut self.output_buffers, n);
             process_scaffold::silence_planar_ports(&mut self.extra_output_buffers, n);
-            return Ok(kResultOk);
+            return Ok(true);
         }
 
         // --- Copy inputs / aux inputs and refresh channel pointers
@@ -348,7 +348,9 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         // Drain collected events before the ComPtrs drop.
         self.out_event_list.drain_into(&mut self.collected_out_notes);
 
-        Ok(status)
+        // `kResultOk` 以外でも出力は使う: VST3 には「使うな」の決まりが無く (`ivstaudioprocessor.h` の `process`)、音を
+        // 書いたうえで別の値を返すプラグインを黙らせないため。
+        Ok(true)
     }
 
     fn output_buffer(&self, channel: usize) -> Option<&[f32]> {
