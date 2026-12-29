@@ -333,7 +333,7 @@ pub struct LiveTracks {
 pub struct HeldJob {
     pub track_id: u32,
     pub job: u32,
-    /// デバイス入力をモニターしている = 出す回の入力が届くまで走らせない。`false` = 1 ブロック前に走らせる。
+    /// デバイス入力をモニターしている = 出す回の入力が届くまで走らせない。`false` = 1 回前に走らせる。
     pub monitor: bool,
 }
 

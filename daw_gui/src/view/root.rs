@@ -167,11 +167,16 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     }
     if tiers.mixer.h > 0.0 {
         // Mixer の格子の境目のドラッグは段の高さの割合を書くので、分母の右カラムの高さを渡す。段の外 (下の境目 /
-        // エディタ) へはみ出して描かない (段が格子と帯より低いと、シーンの列や枠がはみ出す)。
-        ui.with_clip_rect(tiers.mixer, |ui| mixer_strips::draw(app, ui, tiers.mixer, right_rect.h));
+        // エディタ) へはみ出して描かず、押せもしない (段が格子と帯より低いと、シーンの列や枠がはみ出す)。
+        ui.with_clip_rect(tiers.mixer, |ui| {
+            ui.with_hit_clip(tiers.mixer, |ui| mixer_strips::draw(app, ui, tiers.mixer, right_rect.h));
+        });
     } else {
         // 格子の境目を掴んだまま Mixer が閉じても、離しを見て掴みを終える。
         crate::view::mixer_launcher::forget_boundary_drag(ui);
+        if !app.mixer_pointer_state_is_clear() {
+            ui.push_edit(Edit::mutate(|app: &mut AppData| app.clear_mixer_pointer_state()));
+        }
     }
     if tiers.editor.h > 0.0 {
         editor_panel::draw(app, ui, tiers.editor);
@@ -871,7 +876,10 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
             }
         }));
     }
-    if ui.take_shortcut("daw.fit_view") {
+    // Mixer の格子の上の X は受けるだけで何もしない (見ていないアレンジのズームを動かさない)。
+    let on_mixer_grid = mixer_active
+        && ui.pointer().pos.is_some_and(|(_, y)| y < mixer_rect.y + crate::view::mixer_launcher::grid_height(app));
+    if ui.take_shortcut("daw.fit_view") && !on_mixer_grid {
         // ポインタがランチャー帯 (セッションビュー) の上なら帯の全体表示 (全シーンを列幅に
         // 収め、 行も lanes 高に収める)。 `R` の Arranger 判定と同じ「ポインタ位置の rect」 流儀。
         // 帯が畳まれている (格子が零 rect) ときは帯の上でもアレンジ側へ倒す。
@@ -945,8 +953,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     //   (`pianoroll_target_clip` = 新規ノートの所属先・凡例の強調行) の所属 track。
     //   時間範囲選択から引くと、 ノートを選んだ瞬間 (レーンが KeyTrack に変わる) や
     //   ランチャーセル編集中に None になって効かない。
-    // - mixer (= pointer が Mixer の段の上): マウス直下のストリップ
-    //   (`mixer_hovered_track`)。 master strip / strip 外は None で no-op。
+    // - mixer (= pointer が Mixer の段の上): マウス直下の列
+    //   (`mixer_hovered_column`。 格子とレーンの列の上も)。 master / 列の外は None で no-op。
     // - inspector (= pointer がインスペクタの上): 表示中のトラック
     //   (`inspector_track_id` = タイトルに出ているトラック)。
     // - それ以外 (= pointer がアレンジ上): マウス直下のトラック
@@ -967,7 +975,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
                     .map(|t| t.id)
             }
         } else if mixer_active {
-            app.cur.peph.mixer_hovered_track
+            app.cur.peph.mixer_hovered_column
         } else if pointer_in(inspector_rect) {
             app.inspector_track_id(&app.inspector_selection())
         } else {

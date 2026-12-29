@@ -178,7 +178,9 @@ pub(crate) fn style_send_prepost(theme: &Theme) -> ToggleButtonStyle {
 /// strip の geometry を知っているのはこの module だけなので、算出もここに置く。
 #[must_use]
 pub fn extra_head_height(app: &AppData) -> f32 {
-    extra_head_height_without_launcher(app) + crate::view::mixer_launcher::grid_height(app)
+    // 常設の帯の分は段の高さの記憶に入っている。
+    use crate::view::mixer_launcher as ml;
+    extra_head_height_without_launcher(app) + ml::grid_height(app) + ml::BUTTON_ROW_H
 }
 
 /// [`extra_head_height`] のうち、ストリップ自身が積むもの (EQ / Comp の帯と Sends 帯。Mixer の格子を除く)。
@@ -256,10 +258,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     // 横 scrollbar は scroll_area が **rect の下端**に重ねて描くので、 その分
     // strip を短くしておく (詰めないとメーターの下端が隠れる)。 出る条件は
     // scroll_area の `need_h` と同じ。
-    let strip_h = area.h - launcher_head - if content_w > scroll_w { SCROLLBAR_W } else { 0.0 };
+    let bar_h = if content_w > scroll_w { SCROLLBAR_W } else { 0.0 };
+    let strip_h = area.h - launcher_head - bar_h;
     // 格子と帯もストリップと同じ横スクロールに載せる (列がストリップと揃う)。
     let scroll_rect = Rect { x: scroll_x, y: area.y, w: scroll_w, h: area.h };
-    let mut lview = ml::build(app, &cols);
+    let mut lview = ml::build(app, &cols, area.h - bar_h);
     lview.handle = ml::boundary_rect(app, area);
     let grid_h = ml::grid_height(app);
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
@@ -359,11 +362,14 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
         });
     }
     let place = ml::GridPlace {
-        grid: Rect { x: scroll_x, y: area.y, w: scroll_w, h: grid_h },
+        // 段が格子より低いときは見えている所まで (その下はエディタ)。
+        grid: Rect { x: scroll_x, y: area.y, w: scroll_w, h: grid_h.min(area.h) },
         origin_x: scroll_x - scroll_off.get(),
-        master: Rect { h: grid_h, ..master },
+        master: Rect { h: grid_h.min(area.h), ..master },
         master_origin_x: master.x - master_off.get(),
     };
+    let whole = ml::GridPlace { grid: scroll_rect, master, ..place };
+    ml::mirror_pointer(app, ui, &lview, &cols, place, whole);
     ml::finish_cell_drag(app, ui, &lview, &cols, place);
     ml::draw_rings(app, ui, &lview, &cols, place);
     let scene_x = master.x + master.w;
@@ -381,7 +387,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     }
 
     // 算出した hover track を AppData に反映 (変化時のみ Edit、
-    // arrange_hovered_track と同じ diff-guard)。 dispatch_shortcuts が S キーで読む。
+    // arrange_hovered_track と同じ diff-guard)。 `Q` (`view::bypass_toggle`) が読む。
     if app.cur.peph.mixer_hovered_track != hovered_strip {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.cur.peph.mixer_hovered_track = hovered_strip;

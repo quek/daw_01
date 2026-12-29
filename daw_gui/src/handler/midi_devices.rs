@@ -143,19 +143,19 @@ impl AppData {
                 }
             }
             Action::DeleteCell { track_id, scene_id } => {
-                if let Some(cell) = self.cell_in_row_at_scene(LauncherRow::Track(track_id), scene_id) {
+                if let Some(cell) = self.shown_cell_in_row(LauncherRow::Track(track_id), scene_id) {
                     self.handle_event(AppEvent::Launcher(LauncherEvent::DeleteCells(vec![cell])));
                 }
             }
             Action::DuplicateCell { track_id, scene_id } => {
-                if let Some(cell) = self.cell_in_row_at_scene(LauncherRow::Track(track_id), scene_id) {
+                if let Some(cell) = self.shown_cell_in_row(LauncherRow::Track(track_id), scene_id) {
                     // ランチャーの Ctrl+D と同じ (同じ行の次の空きシーンへ、リンク複製)。
                     self.handle_event(AppEvent::Launcher(LauncherEvent::DuplicateCells { cells: vec![cell], unique: false }));
                 }
             }
             Action::QuantizeCell { track_id, scene_id } => {
                 if let Some(crate::event_launcher::LauncherCellKey::Track(key)) =
-                    self.cell_in_row_at_scene(LauncherRow::Track(track_id), scene_id)
+                    self.shown_cell_in_row(LauncherRow::Track(track_id), scene_id)
                 {
                     self.quantize_clip_notes(key, SURFACE_QUANTIZE_GRID);
                 }
@@ -257,6 +257,30 @@ impl AppData {
             let gain = param(TrackBuiltinParam::SendGain { send_id: s.id, legacy_send_idx: None }, s.gain);
             gain_to_fader(gain)
         });
+        let group = self.cur.song_doc.song().track_is_pure_group(t.id);
+        GridTrack {
+            id: t.id,
+            group,
+            cells: if group { self.surface_group_cells(t.id) } else { self.surface_cells(t, enabled) },
+            color: led_rgb(track_color::to_renderer(track_color::effective_track_color(t))),
+            armed: t.armed,
+            muted: t.muted,
+            soloed: t.solo,
+            selected: self.cur.selection.selected_track_ids.contains(&t.id),
+            launcher_playing: if group {
+                self.group_is_playing_cells(t.id)
+            } else {
+                self.launcher_row_live(t.id, 0, t.launcher, |_| None).playback.playing_clip_id().is_some()
+            },
+            volume: gain_to_fader(param(TrackBuiltinParam::Volume, t.volume)),
+            pan: pan_to_fader(param(TrackBuiltinParam::Pan, t.pan)),
+            send,
+        }
+    }
+
+    /// トラックのセル (`enabled` = 無効トラックでない)。
+    fn surface_cells(&self, t: &common::model::Track, enabled: bool) -> Vec<(u32, GridCell)> {
+        use crate::view::track_color;
         // 鳴っているセル / 予約はランチャー帯・Mixer の格子と同じ 1 本で決める (進捗は LED に出さない)。
         let live = self.launcher_row_live(t.id, 0, t.launcher, |_| None);
         let playing = live.playback.playing_clip_id();
@@ -273,19 +297,24 @@ impl AppData {
             };
             (sc.scene_id, GridCell { clip_id: sc.clip.id, color: led_rgb(color), state })
         };
-        GridTrack {
-            id: t.id,
-            cells: t.session_clips.iter().map(cell).collect(),
-            color: led_rgb(track_color::to_renderer(track_color::effective_track_color(t))),
-            armed: t.armed,
-            muted: t.muted,
-            soloed: t.solo,
-            selected: self.cur.selection.selected_track_ids.contains(&t.id),
-            launcher_playing: playing.is_some(),
-            volume: gain_to_fader(param(TrackBuiltinParam::Volume, t.volume)),
-            pan: pan_to_fader(param(TrackBuiltinParam::Pan, t.pan)),
-            send,
+        t.session_clips.iter().map(cell).collect()
+    }
+
+    /// グループのまとめセル: 子のセルのある列に 1 つずつ。色は上から最初の子の色、鳴っている子・待っている子が 1 つでも
+    /// あればその状態。
+    fn surface_group_cells(&self, group: u32) -> Vec<(u32, GridCell)> {
+        let song = self.cur.song_doc.song();
+        let mut out: Vec<(u32, GridCell)> = Vec::new();
+        for t in song.group_cell_tracks(group) {
+            let enabled = song.track_effectively_enabled(t.id);
+            for (scene_id, cell) in self.surface_cells(t, enabled) {
+                match out.iter_mut().find(|(s, _)| *s == scene_id) {
+                    Some((_, c)) => c.state = c.state.max(cell.state),
+                    None => out.push((scene_id, cell)),
+                }
+            }
         }
+        out
     }
 
     /// LED / フェーダーに出るものの指紋 (変わっていなければ揃え直さない)。曲の中身は編集の epoch、走行状態は

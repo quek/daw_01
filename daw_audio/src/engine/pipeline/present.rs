@@ -27,7 +27,7 @@ impl ProjectRt {
         let s = &self.pipe.slots[i];
         let (playhead, end_playhead) =
             (self.slot_sample(s, s.playhead, s.beat), self.slot_sample(s, s.end_playhead, s.end_beat));
-        // 録音したブロックか。止めた後に残した最後の 1 ブロックは、停止がもう見えていても録音のうち (曲の位置もその
+        // 録音したブロックか。止めた後に残した最後の 1 回は、停止がもう見えていても録音のうち (曲の位置もその
         // 末尾で止まる)。
         let last = s.last && self.pipe.recorded;
         let recording = self.shared.recording_requested.load(Ordering::Acquire) || last;
@@ -70,18 +70,27 @@ impl ProjectRt {
         }
         if metronome && s.click {
             // r.md #39: クリックの参照位置から master の PDC 遅延を引く (負になりうるので符号付き)。count-in も同じ。
-            let at = if s.preroll > 0 { s.click_at } else { playhead };
-            let click = at as i64 - i64::from(s.latency);
+            let (start, end) = if s.preroll == 0 && self.tempo_map.varies() {
+                // テンポが動く曲は、鳴っている拍の位置から。sample の位置を表で拍に戻すと、表が丸めた分だけノートや
+                // ループの端とずれる。
+                let at = |beat| self.tempo_map.beat_to_seconds(beat) * f64::from(sample_rate);
+                (at(s.beat), at(s.tail_beat))
+            } else {
+                let at = if s.preroll > 0 { s.click_at } else { playhead } as f64;
+                (at, at + n as f64)
+            };
+            let late = f64::from(s.latency);
+            let window = ClickWindow { start: start - late, end: end - late };
             let grid = if s.preroll > 0 {
                 // count-in は曲の tempo map ではなく定テンポ。
                 crate::metronome::ClickGrid::Fixed { bpm: s.bpm }
             } else {
                 crate::metronome::ClickGrid::Song(&self.tempo_map)
             };
-            render_metronome(&mut self.metronome_voice, &mut s.l[..n], &mut s.r[..n], n, click, sample_rate, &grid, s.beats_per_bar);
+            self.metronome.render(&mut s.l[..n], &mut s.r[..n], window, sample_rate, &grid, s.beats_per_bar);
         }
-        if s.fade_out {
-            s.fade_tail(0, sample_rate);
+        if let Some((at, len)) = s.fade_out {
+            s.fade_tail(0, at, len);
         }
         if s.ends {
             self.pipe.ended = false;

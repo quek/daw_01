@@ -37,7 +37,7 @@ use crate::audio_rec::{TakeBlock, TakeCtl, TakeDrive};
 use crate::graph::input_stage::InputStage;
 use crate::graph::{DeviceScopeTap, NativeIo, Schedule};
 use crate::launcher::LauncherGrowth;
-use crate::metronome::{ClickVoice, render_metronome};
+use crate::metronome::{ClickWindow, Metronome};
 use crate::mixer::TrackScratch;
 use crate::mod_plan_publish::ModPlanDelivery;
 use crate::mod_tick::FollowerMaps;
@@ -124,6 +124,19 @@ impl EngineCommandSender {
         }
         if let Err(rtrb::PushError::Full(cmd)) = self.tx.push(cmd) {
             self.backlog.push_back(cmd);
+        }
+    }
+
+    /// `cmds` をひと続きで送る。RT には全部がいっぺんに見えるので、同じ buffer で効く (ring に空きが無く backlog に回った
+    /// ときを除く)。
+    pub fn send_all(&mut self, cmds: Vec<EngineCommand>) {
+        self.flush();
+        if self.backlog.is_empty()
+            && let Ok(chunk) = self.tx.write_chunk_uninit(cmds.len())
+        {
+            chunk.fill_from_iter(cmds);
+        } else {
+            self.backlog.extend(cmds);
         }
     }
 
@@ -364,9 +377,8 @@ pub struct ProjectRt {
     /// 直近の buffer の sample rate (`0` = まだ描いていない)。bundle の差し替え ([`Self::install_bundle`]) で
     /// テンポの写像が替わったとき、再生位置を引き直すのに使う (r.md #147)。
     last_sample_rate: u32,
-    /// metronome click voice 状態 (mono single-voice)。 `Some` なら active
-    /// (= まだ decay 中)。 詳細は `crate::metronome`。
-    pub metronome_voice: Option<ClickVoice>,
+    /// メトロノームの状態 (`crate::metronome`)。
+    pub metronome: Metronome,
     /// SPSC carrying freshly off-thread-built [`RtBundle`]s from the receive
     /// loop to the audio thread. The audio thread `pop`s the newest
     /// (wait-free, no alloc — the value moves out of the pre-allocated ring
@@ -499,7 +511,7 @@ impl ProjectRt {
             playhead_beats: 0.0,
             last_known_playhead: u64::MAX,
             last_sample_rate: 0,
-            metronome_voice: None,
+            metronome: Metronome::default(),
             bundle_rx,
             bundle_recycle_tx,
             cached_schedule: Schedule::empty(),
@@ -1897,7 +1909,7 @@ mod multi_project_tests {
     }
 
     /// テンポは刻みごとに変わるので、鳴っている拍はテンポ表とわずかにずれる。
-    /// 折り返しは表ではなく鳴っている拍で判定するので、端を越えた最初の buffer で巻き戻る。
+    /// 折り返しは表ではなく鳴っている拍で判定するので、端で巻き戻り、同じ buffer の残りは始まりから続く。
     #[test]
     fn 段差テンポの曲のループは鳴っている拍で折り返す() {
         let mut r = rig("tempo_step");
@@ -1914,7 +1926,7 @@ mod multi_project_tests {
             let now = r.dev.projects[0].playhead_beats;
             if now < last {
                 assert!(last < 9.0, "ひとつ前の buffer で端を越えていた: {last}");
-                assert!((now - 8.0).abs() < 1e-3, "拍 8 へ戻る: {now}");
+                assert!(now > 8.0 - 1e-3 && now < 8.02, "拍 8 へ戻って続く: {now}");
                 return;
             }
             last = now;

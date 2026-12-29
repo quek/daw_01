@@ -7,6 +7,7 @@
 use common::model::EditorTab;
 
 use crate::app::AppData;
+use crate::event_launcher::LauncherPane;
 
 impl AppData {
     /// エディタの段を開いて `tab` を見せる (閉じていれば開く。Mixer はそのまま)。
@@ -80,7 +81,7 @@ impl AppData {
             && empty(peph.chord_band.lane.rect)
             && peph.arrange_hover_content.is_none()
             && peph.arrange_hovered_automation_lane.is_none()
-            && self.cur.launcher.hover.is_none()
+            && self.cur.launcher.hover[LauncherPane::Band as usize].is_none()
     }
 
     /// アレンジを描かない (畳んでいる) 間、アレンジの widget が毎フレーム書き直していた状態を空にする。描かなければ
@@ -103,7 +104,27 @@ impl AppData {
         peph.chord_band.lane = crate::state::chord_band::ChordLaneGeom::default();
         peph.arrange_hover_content = None;
         peph.arrange_hovered_automation_lane = None;
-        self.cur.launcher.hover = None;
+        self.cur.launcher.hover[LauncherPane::Band as usize] = None;
+    }
+
+    /// Mixer が毎フレーム書き直す「ポインタ直下の状態」が、全部空か。
+    #[must_use]
+    pub(crate) fn mixer_pointer_state_is_clear(&self) -> bool {
+        let peph = &self.cur.peph;
+        peph.mixer_hovered_track.is_none()
+            && peph.mixer_hovered_column.is_none()
+            && peph.mixer_hovered_native.is_none()
+            && self.cur.launcher.hover[LauncherPane::Mixer as usize].is_none()
+    }
+
+    /// Mixer を描かない (閉じている) 間、Mixer のポインタ直下の状態を空にする ([`Self::clear_arrangement_pointer_state`] と
+    /// 同じ理由)。
+    pub(crate) fn clear_mixer_pointer_state(&mut self) {
+        let peph = &mut self.cur.peph;
+        peph.mixer_hovered_track = None;
+        peph.mixer_hovered_column = None;
+        peph.mixer_hovered_native = None;
+        self.cur.launcher.hover[LauncherPane::Mixer as usize] = None;
     }
 
     /// アレンジにしか出ないもの (範囲 / アレンジのクリップと点 / セクション / コード) が見えているか。
@@ -115,15 +136,13 @@ impl AppData {
     /// ランチャーのセル / シーンが見えているか (アレンジのランチャー帯か、Mixer の格子)。
     #[must_use]
     pub(crate) fn launcher_cells_shown(&self) -> bool {
-        use crate::event_launcher::LauncherPane;
         self.launcher_pane_shown(LauncherPane::Band) || self.launcher_pane_shown(LauncherPane::Mixer)
     }
 
     /// 面 `pane` にセルが見えているか。帯はアレンジの段が出ていて「アレンジのみ」でないとき (アレンジのみの帯は
     /// つかみ代と返す列だけで、セルの格子を描かない)、Mixer の格子は Mixer の段が出ていて格子を開いているとき。
     #[must_use]
-    pub(crate) fn launcher_pane_shown(&self, pane: crate::event_launcher::LauncherPane) -> bool {
-        use crate::event_launcher::LauncherPane;
+    pub(crate) fn launcher_pane_shown(&self, pane: LauncherPane) -> bool {
         match pane {
             LauncherPane::Band => {
                 self.arrangement_shown() && self.cur.view.look.launcher_layout != common::model::LauncherLayout::ArrangerOnly

@@ -563,7 +563,7 @@ pub fn song_tempo_in_clip(song: &Song, lane: Option<(&AutomationLane, Option<&Au
 /// 有効な SongTempo オートメーションレーンを持つか。
 ///
 /// 持たない曲では拍↔サンプルが線形なので、[`beats_to_samples`] /
-/// [`samples_to_beats`] の 1/64 拍刻み積分 (= `O(拍数)`) を丸ごと省ける。
+/// [`samples_to_beats`] の積分 (= `O(拍数)`) を丸ごと省ける。
 /// ルーラードラッグのように **毎フレーム** 換算する呼び出し元があるので、
 /// この早期パスは実用上必須 (長い曲では 1 回あたり数万反復になる)。
 #[must_use]
@@ -575,34 +575,20 @@ pub fn has_song_tempo_automation(song: &Song) -> bool {
 /// 何個目に当たるかを返す。 constant-bpm なら `target_beat * 60*SR/bpm` に一致。
 /// オフライン書き出し (WAV / 動画) が、 tempo automation を持つ曲を **再生と同じ
 /// 尺** で焼くために使う (live engine は buffer 毎に integrate する。 これはその
-/// オフライン等価)。 1/64 拍刻みで数値積分する **off-RT 専用** (audio callback から
-/// 呼ばない — ループ回数が target_beat に比例する)。
+/// オフライン等価)。 呼ぶたびに [`crate::tempo_map::TempoMap`] を作る **off-RT 専用** (audio callback から呼ばない)。
 #[must_use]
 pub fn beats_to_samples(song: &Song, sample_rate: u32, target_beat: f64) -> u64 {
     if target_beat.is_nan() || target_beat <= 0.0 || sample_rate == 0 {
         return 0;
     }
-    // 壊れた値で下の積分が終わらなくならないように、曲の長さの上限で止める。
+    // 壊れた値は、曲の長さの上限で止める。
     let target_beat = target_beat.min(crate::timing::MAX_SONG_BEATS);
-    let sr = f64::from(sample_rate);
     // テンポカーブが無ければ線形 (積分と厳密に一致する閉形式)。
-    let curve = SongTempoCurve::of(song);
-    if !curve.is_automated() {
+    if !has_song_tempo_automation(song) {
         let bpm = f64::from(song.bpm.clamp(1.0, 1000.0));
-        return (target_beat * 60.0 * sr / bpm).round() as u64;
+        return (target_beat * 60.0 * f64::from(sample_rate) / bpm).round() as u64;
     }
-    let mut beat = 0.0_f64;
-    let mut samples = 0.0_f64;
-    const STEP: f64 = 1.0 / 64.0;
-    while beat < target_beat {
-        let dbeat = STEP.min(target_beat - beat);
-        // 刻みの真ん中のテンポで足す (頭のテンポだと、上がり坂でいつも長めに、下り坂で短めになる)。
-        // テンポは [1, 1000] に clamp 済 (0 除算なし)。
-        let bpm = f64::from(curve.at(beat + dbeat * 0.5));
-        samples += dbeat * 60.0 * sr / bpm;
-        beat += dbeat;
-    }
-    samples.round() as u64
+    crate::tempo_map::TempoMap::from_song(song).beat_to_samples(target_beat, sample_rate)
 }
 
 /// [`beats_to_samples`] の逆: 出力 sample `target_sample` の song beat 位置を、
@@ -613,26 +599,12 @@ pub fn samples_to_beats(song: &Song, sample_rate: u32, target_sample: u64) -> f6
     if target_sample == 0 || sample_rate == 0 {
         return 0.0;
     }
-    let sr = f64::from(sample_rate);
-    let target = target_sample as f64;
     // テンポカーブが無ければ線形 ([`beats_to_samples`] と同じ早期パス)。
-    let curve = SongTempoCurve::of(song);
-    if !curve.is_automated() {
+    if !has_song_tempo_automation(song) {
         let bpm = f64::from(song.bpm.clamp(1.0, 1000.0));
-        return target * bpm / (60.0 * sr);
+        return target_sample as f64 * bpm / (60.0 * f64::from(sample_rate));
     }
-    let mut beat = 0.0_f64;
-    let mut samples = 0.0_f64;
-    let chunk = (sr / 64.0).max(1.0);
-    while samples < target {
-        let dsamp = chunk.min(target - samples);
-        // 刻みの真ん中のテンポ ([`beats_to_samples`] と同じ規則)。
-        let half = dsamp * 0.5 * f64::from(curve.at(beat)) / (60.0 * sr);
-        let bpm = f64::from(curve.at(beat + half));
-        beat += dsamp * bpm / (60.0 * sr);
-        samples += dsamp;
-    }
-    beat
+    crate::tempo_map::TempoMap::from_song(song).samples_to_beat(target_sample, sample_rate)
 }
 
 /// Find the `AutomationClip` whose half-open range

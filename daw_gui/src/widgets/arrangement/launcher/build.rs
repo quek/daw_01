@@ -54,7 +54,7 @@ pub(in crate::widgets::arrangement) fn build(
         LauncherRowView {
             playback: RowPlayback::Arranger,
             armed: false,
-            group: false,
+            group: None,
             // マスターのトラック行はセルも主導権も持たない。
             launchable: false,
             takes_cells: false,
@@ -69,6 +69,7 @@ pub(in crate::widgets::arrangement) fn build(
         rows.insert(ArrangementRowKey::Lane(key), lane_row(app, ml, key, shares));
     }
 
+    let disabled = app.disabled_track_ids();
     for t in tracks {
         let Some(mt) = song.tracks.iter().find(|mt| mt.id == t.id) else {
             continue;
@@ -76,7 +77,7 @@ pub(in crate::widgets::arrangement) fn build(
         // まとめセルを描くのは **純粋な group だけ**。パラアウトを展開した楽器兼バスは子を持つが
         // 自分の楽器を鳴らすので、普通のトラックと同じく自分のセルを描く (`row_accepts_cells` と
         // 同じ 1 本の判定)。その下に普通の子トラックを入れても、親行からのまとめ発火は無い。
-        let group = song.track_is_pure_group(t.id);
+        let group = song.track_is_pure_group(t.id).then(|| group_columns(song, t.id, &disabled));
         let cells: HashMap<u32, LauncherCellView> = mt
             .session_clips
             .iter()
@@ -153,6 +154,29 @@ fn launchpad_rings(app: &AppData) -> (Vec<LauncherRingView>, Option<LauncherRing
     (rings, Some(view(app.midi.ring_reveal)))
 }
 
+/// グループ `group` のまとめセル。帯と Mixer の格子が共有する 1 本。`disabled` = 実効的に無効なトラック (灰色)。
+pub(crate) fn group_columns(song: &common::model::Song, group: u32, disabled: &HashSet<u32>) -> GroupColumns {
+    let mut out = GroupColumns::new();
+    for t in song.group_cell_tracks(group) {
+        for sc in &t.session_clips {
+            let column = out.entry(sc.scene_id).or_default();
+            column.stripes.push(track_cell_color(t, sc, !disabled.contains(&t.id)));
+        }
+    }
+    for sc in song.group_launch_tracks(group).flat_map(|t| &t.session_clips) {
+        out.entry(sc.scene_id).or_default().launches = true;
+    }
+    out
+}
+
+/// トラックのセルの塗り (無効なトラックは灰色)。
+fn track_cell_color(track: &common::model::Track, sc: &common::model::SessionClip, enabled: bool) -> Color {
+    crate::widgets::arrangement::view_build::clip_color_for(
+        track_color::to_renderer(track_color::effective_clip_color(track, &sc.clip)),
+        enabled,
+    )
+}
+
 /// トラック行のセル 1 個のビュー。ランチャー帯 ([`build`]) と Mixer の格子 (`view::mixer_launcher`) が
 /// 共有する 1 本 (面ごとに組むと、名前・色・共有マークのどれかが片方だけ古い式で残る)。
 /// `enabled` = トラックが実効的に有効か (r.md #142: 無効トラックのセルはアレンジのクリップと同じく灰色)。
@@ -167,10 +191,7 @@ pub(crate) fn track_cell_view(
     LauncherCellView {
         clip_id: sc.clip.id,
         name: crate::widgets::arrangement::view_build::clip_display_label(&sc.clip, song),
-        color: crate::widgets::arrangement::view_build::clip_color_for(
-            track_color::to_renderer(track_color::effective_clip_color(track, &sc.clip)),
-            enabled,
-        ),
+        color: track_cell_color(track, sc, enabled),
         muted: sc.clip.muted,
         linked: is_shared(shares.refcounts, sc.clip.content_id),
         in_active_group: shares.active_groups.contains(&sc.clip.content_id),
@@ -232,7 +253,7 @@ fn lane_row(
         playback: ml.launcher,
         // レーン行は録音アームを持たない (空セルは常に停止 ■)。
         armed: false,
-        group: false,
+        group: None,
         // テンポ / 拍子レーンだけ `false` (engine の `for_each_launcher_row` と同じ 1 本)。
         launchable: ml.target.accepts_launcher_cells(),
         takes_cells: row_accepts_cells(song, LauncherRow::Lane(key)),
@@ -267,9 +288,13 @@ fn apply_running(
             ArrangementRowKey::Track(id) => (*id, 0),
             ArrangementRowKey::Lane(k) => (k.track, k.lane),
         };
-        let live = app.launcher_row_live(track_id, lane_id, row.playback, |id| {
-            row.cells.values().find(|c| c.clip_id == id).map(|c| (c.len_beats, c.looping))
-        });
+        let live = if row.group.is_some() {
+            app.group_row_live(track_id)
+        } else {
+            app.launcher_row_live(track_id, lane_id, row.playback, |id| {
+                row.cells.values().find(|c| c.clip_id == id).map(|c| (c.len_beats, c.looping))
+            })
+        };
         row.playback = live.playback;
         if let Some((clip_id, remaining_beats)) = live.queued {
             queued.insert(*key, QueuedView { clip_id, remaining_beats });

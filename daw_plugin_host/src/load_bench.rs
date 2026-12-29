@@ -182,7 +182,7 @@ fn load_bench(
         let state_ms = ts.elapsed().as_secs_f64() * 1000.0;
 
         let t1 = Instant::now();
-        plugin.activate(48_000.0, 64, max_frames)?;
+        plugin.activate(48_000.0, crate::plugin_instance::MIN_BLOCK_FRAMES, max_frames)?;
         plugin.start_processing()?;
         let activate_ms = t1.elapsed().as_secs_f64() * 1000.0;
 

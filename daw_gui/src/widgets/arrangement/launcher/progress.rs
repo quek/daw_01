@@ -1,4 +1,4 @@
-//! 走行中セルの再生位置の見せ方 (下端の溝 + 伸びるバー + セルを横切る縦線)。ランチャー帯 (`draw::push_progress`)
+//! 走行中セルの再生位置の見せ方 (下端の溝 + 伸びるバー + セルを横切る縦線)。ランチャー帯 (`parts::push_progress`)
 //! と Mixer の格子 (`view::mixer_launcher`) が **この 1 本**で形と色を決める (面ごとに書くと、片方だけ見えにくくなる)。
 
 use daw_ui_core::theme::Palette;
@@ -23,7 +23,7 @@ pub(crate) struct ProgressShapes {
 /// 色は実塗り色から寄せるので、どの塗りの上でもコントラストが立つ (`feedback_ui_indicator_contrast_on_variable_bg`)。
 #[must_use]
 pub(crate) fn progress_shapes(p: &Palette, cell: Rect, fill: Color, t: f32) -> Option<ProgressShapes> {
-    let ind = super::draw::indicator_on(p, fill);
+    let ind = super::parts::indicator_on(p, fill);
     let groove = Rect {
         x: cell.x + 1.0,
         y: cell.y + cell.h - PROGRESS_BAR_H - 1.0,

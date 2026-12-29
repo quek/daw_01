@@ -314,6 +314,9 @@ pub enum LauncherEvent {
     /// 書き換える (走行位置は engine が持つ、計画書 §1.4)。
     /// `immediate` = 量子化を待たず今すぐ (r.md #126: ▶ の Alt+click)。
     LaunchCell { cell: LauncherCellKey, pressed: bool, immediate: bool },
+    /// グループ `group` のまとめセルを撃つ / 離す: 列 `scene_id` にある子孫のセルを一斉に撃ち、その列が空の子孫は止める
+    /// (`scene_id == 0` = 実体の無い列なら全部止める)。
+    LaunchGroup { group: u32, scene_id: u32, pressed: bool, immediate: bool },
     /// ピアノロールの `f` = **全体をセル内の拍 `phase_beats` から再生**。
     /// 3 つを同時に行う:
     /// - `cell` をその拍から撃つ ([`LauncherAudioCommand::LaunchCellFrom`]。`Song` 側は
@@ -369,10 +372,10 @@ pub enum LauncherEvent {
     ///
     /// [`AppData::select_launcher_slot`]: crate::app::AppData::select_launcher_slot
     SelectSlot { row: LauncherRow, scene_index: usize, modifier: SelectModifier, pane: LauncherPane },
-    /// ポインタが乗っているセル (widget が毎フレーム更新、`None` = 帯の外)。
+    /// 面 `pane` でポインタが乗っているセル (描いた面が毎フレーム更新、`None` = その面の外)。
     /// **貼り付け先の解決**に使う — arrangement の `arrange_hovered_track` +
     /// `arrangement_hover_beat` と同じ役割。
-    SetHover(Option<(LauncherRow, usize)>),
+    SetHover { pane: LauncherPane, at: Option<(LauncherRow, usize)> },
     /// 矢印キー = 選択 (と焦点) を隣の位置へ移す。`dx` / `dy` は **画面の向き** (右 / 下が正) で、(行, シーン) への
     /// 読み替えは焦点を置いた面が決める ([`LauncherPane::row_scene_delta`])。`extend` = Shift (Shift+click と
     /// 同じ規則で範囲を広げる)。
@@ -442,6 +445,7 @@ impl LauncherEvent {
             // 再生状態だけを書く event は undo step を積まない (`edit_playback`)。
             // ラベルは match の網羅性のためだけに残す。
             E::LaunchCell { .. }
+            | E::LaunchGroup { .. }
             | E::PlayFromCellBeat { .. }
             | E::LaunchScene { .. }
             | E::LaunchFocused => "セルを撃つ",
@@ -475,6 +479,9 @@ impl LauncherEvent {
     pub fn release(&self) -> Option<Self> {
         match *self {
             Self::LaunchCell { cell, .. } => Some(Self::LaunchCell { cell, pressed: false, immediate: false }),
+            Self::LaunchGroup { group, scene_id, .. } => {
+                Some(Self::LaunchGroup { group, scene_id, pressed: false, immediate: false })
+            }
             Self::LaunchScene { scene_id, .. } => {
                 Some(Self::LaunchScene { scene_id, pressed: false, immediate: false })
             }

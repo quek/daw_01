@@ -193,6 +193,8 @@ pub struct GridModel {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridTrack {
     pub id: u32,
+    /// 純粋なグループ (セルはまとめセル — 撃つと子を一斉に撃つ。編集の対象にはならない)。
+    pub group: bool,
     /// (シーンの id, セル)。
     pub cells: Vec<(u32, GridCell)>,
     /// トラックの色 (各 0-127)。
@@ -223,12 +225,13 @@ pub struct GridCell {
     pub state: CellState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 並びは、まとめセルに出す優先の低い順。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CellState {
     Stopped,
+    Playing,
     /// 撃って、量子化の境界を待っている。
     Queued,
-    Playing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,6 +355,7 @@ impl Launchpad {
         }
         // 空セルなら行を止める (MIDI Learn のパッドと同じ規則)。
         let event = match track.cell(scene_id) {
+            Some(_) if track.group => LauncherEvent::LaunchGroup { group: track_id, scene_id, pressed: true, immediate: false },
             Some(&GridCell { clip_id, .. }) => {
                 let cell = LauncherCellKey::Track(ClipKey { track_id, clip_id });
                 LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }
@@ -479,6 +483,7 @@ mod tests {
             tracks: (0..tracks)
                 .map(|i| GridTrack {
                     id: 100 + i as u32,
+                    group: false,
                     cells: (0..scenes).map(cell).collect(),
                     color: [1, 1, 1],
                     armed: false,

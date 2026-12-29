@@ -140,7 +140,7 @@ pub struct BlockIo<'a> {
     pub events: BlockEvents<'a>,
     /// 立つと、残りの job は何もせず通過する (Stop / seek で捨てた描き溜め)。
     pub cancelled: Option<&'a AtomicBool>,
-    /// 出す時刻の順番 (待ち行列を選ぶ)。
+    /// 出す時刻の順番 = デバイスの回 (待ち行列を選ぶ)。同じ回に出すブロックは同じ値。
     pub due: u32,
     /// 続けて流すブロックの slot (`None` = 1 ブロックだけの描画)。
     pub next_slot: Option<usize>,

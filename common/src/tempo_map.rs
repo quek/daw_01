@@ -274,8 +274,6 @@ mod tests {
     }
 
     /// 表はクリップの終端と、曲末より先へ伸びたテンポカーブの終端まで積分する (音声の書き出しと同じ尺になる)。
-    /// 許容差は 10 ms: 2 つの積分は刻みと公式が違い、このランプの 200 拍で約 4 ms 離れる
-    /// (表がカーブの途中で切れて外挿に落ちると 14 秒離れる)。
     #[test]
     fn table_covers_clips_and_tempo_curve_beyond_length_beats() {
         let mut song = ramp_song(120.0, 60.0, 200.0);
@@ -285,10 +283,10 @@ mod tests {
             ..Default::default()
         });
         let map = TempoMap::from_song(&song);
-        for beat in [64.0, 100.0, 200.0] {
-            let table = map.beat_to_samples(beat, 48_000) as f64;
-            let integrated = crate::automation::beats_to_samples(&song, 48_000, beat) as f64;
-            assert!((table - integrated).abs() < 480.0, "beat {beat}: table {table} / integrated {integrated}");
+        for beat in [64.0_f64, 100.0, 200.0] {
+            // ∫ 60 / (120 - 0.3 b) db。
+            let want = 200.0 * (120.0 / (120.0 - 0.3 * beat)).ln();
+            assert!((map.beat_to_seconds(beat) - want).abs() < 1e-3, "beat {beat}: {} / {want}", map.beat_to_seconds(beat));
         }
     }
 

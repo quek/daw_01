@@ -113,7 +113,10 @@ pub(crate) fn begin(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) -> Tier
         // 境目が無いフレームも (空の rect で) 呼ぶ — ドラッグの途中で段が閉じて境目が消えても離しを見て掴みを
         // 終える。呼ばないと掴みが残り、次に境目が出たとき押していないのに付いてくる。
         let hit = handle.map_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, |h| hit_rect(h, rect));
-        let Some(d) = ui.resize_handle(HANDLE_IDS[i], hit, Orientation::Vertical) else {
+        let drag = ui.resize_handle(HANDLE_IDS[i], hit, Orientation::Vertical);
+        // 当たり判定は隣の段に少し食い込む。境目のダブルクリックを、下にあるセルに渡さない。
+        let _ = ui.take_double_click_in_rect(hit);
+        let Some(d) = drag else {
             continue;
         };
         let Some(handle) = handle.filter(|_| !d.released) else {

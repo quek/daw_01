@@ -451,6 +451,7 @@ pub(crate) fn active_share_groups(
         && sel.selected_automation_clips.is_empty()
         && sel.selected_launcher_cells.is_empty()
         && app.cur.peph.arrange_hover_content.is_none()
+        && app.cur.launcher.hovered().is_none()
     {
         return HashSet::new();
     }
@@ -484,7 +485,8 @@ pub(crate) fn active_share_groups(
             add(cid);
         }
     }
-    for cell in &sel.selected_launcher_cells {
+    let hovered_cell = app.cur.launcher.hovered().and_then(|(_, at)| app.launcher_cell_at(at));
+    for cell in sel.selected_launcher_cells.iter().chain(&hovered_cell) {
         let cid = match *cell {
             crate::event_launcher::LauncherCellKey::Track(k) => track_clip_content(k),
             crate::event_launcher::LauncherCellKey::Lane(k) => lane_clip_content(k),

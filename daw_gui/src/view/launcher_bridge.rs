@@ -68,17 +68,11 @@ pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arrangeme
     // 配線を落とすと「セルをコピーできるのに貼れない」「セルを選ぶまで矢印も
     // Enter も効かない」になる (widget は `hovered_cell` を計算していたのに、
     // それを受け取る口が誰も呼ばれていなかった)。
-    // 変化したフレームだけ Edit を積む (毎フレーム mutate しない、hovered clip と同じ作法)。
     let hover = resp
         .launcher
         .hovered_cell
         .map(|k| LauncherFocus { row: row_of(k.row), scene_index: k.scene_index as usize });
-    if hover != app.cur.launcher.hover {
-        let at = hover.map(|f| (f.row, f.scene_index));
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Launcher(LauncherEvent::SetHover(at)));
-        }));
-    }
+    mirror_hover(app, ui, LauncherPane::Band, hover);
     let events: Vec<LauncherEvent> = resp.launcher.intents.iter().filter_map(convert).collect();
     let press = HeldPress::launch(app.pk(), &events);
     for ev in events {
@@ -89,14 +83,25 @@ pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arrangeme
     }
 }
 
+/// 面 `pane` のポインタの下のセルを `AppData` へ移す。変化したフレームだけ Edit を積む (毎フレーム mutate しない)。
+pub(super) fn mirror_hover(app: &AppData, ui: &mut Ui<'_, AppData>, pane: LauncherPane, hover: Option<LauncherFocus>) {
+    if hover != app.cur.launcher.hover[pane as usize] {
+        let at = hover.map(|f| (f.row, f.scene_index));
+        push_event(ui, AppEvent::Launcher(LauncherEvent::SetHover { pane, at }));
+    }
+}
+
 /// intent 1 件を `LauncherEvent` へ。`None` = このフレームでは何もしない。
 fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
     Some(match intent {
         LauncherIntent::Launch { cell, immediate } => match cell_of(*cell) {
             Some(c) => LauncherEvent::LaunchCell { cell: c, pressed: true, immediate: *immediate },
             // 空セルの ▶ は「その行を止める」 (計画書 Q11)。
-            None => LauncherEvent::StopRow { row: row_of(cell.row), immediate: false },
+            None => LauncherEvent::StopRow { row: row_of(cell.row), immediate: *immediate },
         },
+        LauncherIntent::LaunchGroup { group, scene_id, immediate } => {
+            LauncherEvent::LaunchGroup { group: *group, scene_id: *scene_id, pressed: true, immediate: *immediate }
+        }
         LauncherIntent::LaunchScene { scene_id, immediate } => {
             LauncherEvent::LaunchScene { scene_id: *scene_id, pressed: true, immediate: *immediate }
         }
