@@ -7,7 +7,7 @@
 use common::process_data::{EventKind, ProcessData, RUN_REST};
 
 use super::execute::{dispatch_bounded, set_pd_transport};
-use super::program::{ProgramCtx, usable_plugin};
+use super::program::{ProgramCtx, mute_aux_outs, usable_plugin};
 use super::voices::VoiceTable;
 use crate::sequencer::TimedNoteEvent;
 
@@ -35,11 +35,11 @@ pub(super) fn ring_out(device_id: u64, voices: &mut VoiceTable, life: &mut Life,
     let now = ctx.buffer_secs();
     voices.skip(path, now, notes);
     let (frames, quiet) = match *life {
-        Life::Resting => return,
+        Life::Resting => return mute_aux_outs(ctx, device_id),
         Life::Playing => (0, 0),
         Life::Ringing { frames, quiet } => (frames, quiet),
     };
-    let Some((entry, lease, ws)) = usable_plugin(ctx, device_id) else { return };
+    let Some((entry, lease, ws)) = usable_plugin(ctx, device_id) else { return mute_aux_outs(ctx, device_id) };
     let pd = entry.plugin_ref.data_mut();
     pd.prepare();
     pd.frames = ctx.frames;
@@ -73,6 +73,7 @@ pub(super) fn ring_out(device_id: u64, voices: &mut VoiceTable, life: &mut Life,
         }
     }
     *life = Life::Ringing { frames: frames + n, quiet: if is_silent(pd) { quiet + n } else { 0 } };
+    pd.aux_out_active.fill(0);
 }
 
 /// 直前のブロックの出力が、パラアウトも含めて無音か。

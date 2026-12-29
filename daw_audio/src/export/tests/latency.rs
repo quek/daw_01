@@ -963,33 +963,6 @@ fn バイパスした楽器のパラアウトは黙る() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 外れている (作り直しの間・作り直しに失敗した) プラグインの器には、最後に鳴らした音が残っている。
-#[test]
-fn 外れたプラグインの前の音は_パラアウトも含めて使わない() {
-    let dir = bounce_temp_dir("pdc_away_plugin");
-    let mut s = Scene::new(&dir);
-    let out = s.track(vec![]);
-    let Device::Plugin(kit) = multi_out(0, &[None, Some(out)]) else { unreachable!() };
-    let kit_track = s.audio_track(vec![Device::Plugin(PluginInstance { ports: HYBRID, ..kit })]);
-    s.edit(kit_track).volume = 0.0;
-    let effect = s.audio_track(vec![fx(0)]);
-    s.song.enforce_edit_invariants();
-    let host = Host::start(&s.song, &DeviceLatencies::new());
-    let play = |song: &Song| host.render(song, RenderScope::Mix, 0.5, MAX_FRAMES);
-    assert!(peak(&play(&s.song)) > 0.01, "前提: 鳴っている");
-    host.set_away(true);
-    let away = play(&s.song);
-    // エフェクトは素通し (応答しなくなって外されたときと同じ)、パラアウトは黙る。
-    let mut dry = s.song.clone();
-    dry.for_each_plugin_mut(&mut |p| p.bypassed = true);
-    assert_eq!(mismatch(&play(&dry), &away), None);
-    dry.tracks.iter_mut().find(|t| t.id == effect).unwrap().volume = 0.0;
-    assert_eq!(peak(&play(&dry)), 0.0, "前提: 聞こえるのは素通しのトラックだけ");
-    host.set_away(false);
-    assert!(peak(&play(&s.song)) > 0.01, "戻れば鳴る");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// 描いている間に応答しなくなった plugin は外される。その音が抜けたものを、出来上がりとして返さない。
 #[test]
 fn 描いている間に応答しなくなった_plugin_があれば失敗する() {
@@ -1001,5 +974,21 @@ fn 描いている間に応答しなくなった_plugin_があれば失敗する
     host.hang();
     let error = host.try_render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES).err().expect("失敗する").to_string();
     assert!(error.contains("応答しなくなりました"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 描いている間に処理しなくなった plugin (外れた・エラーを返した) があれば、その音が抜けた物を出来上がりにしない。
+#[test]
+fn 描いている間に処理しなかった_plugin_があれば失敗する() {
+    let dir = bounce_temp_dir("pdc_away_plugin");
+    let mut s = Scene::new(&dir);
+    s.audio_track(vec![fx(0)]);
+    s.song.enforce_edit_invariants();
+    let host = Host::start(&s.song, &DeviceLatencies::new());
+    host.set_away(true);
+    let error = host.try_render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES).err().expect("失敗する").to_string();
+    assert!(error.contains("処理できなくなりました"), "{error}");
+    host.set_away(false);
+    assert!(peak(&host.render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES)) > 0.01, "戻れば描ける");
     let _ = std::fs::remove_dir_all(&dir);
 }

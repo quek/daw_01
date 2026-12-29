@@ -183,6 +183,8 @@ pub struct PluginEntry {
     /// あり、入力を書くと並行 process と race する。plugin_host respawn /
     /// SetSlotPlugin 再ロード (= 新 entry) で解除。
     pub quarantined: AtomicBool,
+    /// 鳴らすはずのブロックを処理しなかった (外れている・失敗した)。書き出しが下ろして見る。
+    pub missed: AtomicBool,
     /// `AudioEvent::PluginUnresponsive` を送ったか (notify thread の dedup)。
     pub unresponsive_notified: AtomicBool,
     /// daw_audio 側の shmem mapping を entry の寿命に束ねる (旧 `Box::leak`
@@ -205,6 +207,7 @@ impl PluginEntry {
                 process_data: handle.ptr(),
             },
             quarantined: AtomicBool::new(false),
+            missed: AtomicBool::new(false),
             unresponsive_notified: AtomicBool::new(false),
             _handle: Some(handle),
         }
@@ -223,6 +226,7 @@ impl PluginEntry {
                 process_data,
             },
             quarantined: AtomicBool::new(false),
+            missed: AtomicBool::new(false),
             unresponsive_notified: AtomicBool::new(false),
             _handle: None,
         }
