@@ -979,11 +979,10 @@ impl ProjectRt {
                 } else {
                     self.playing = false;
                     self.pipe.ended = true;
-                    let past_end = match rendered_beat {
-                        Some(_) => self.song_bounds.reached_at_beat(head_beat, region, false).1,
-                        None => ended_at(bounds, playhead),
-                    };
-                    if past_end && self.pipe.run.is_some_and(|r| r.0 == playhead) {
+                    // 走り出した位置 (続けて再生している区間の頭)。
+                    let start = self.pipe.run.map_or(playhead, |r| r.0);
+                    let past_end = ended_at(bounds, start);
+                    if past_end && start == playhead {
                         // 走り出した最初のブロックで止まる。画面には走ったことが出ないので、位置も動かさない (動かすと、再生を
                         // 押すたびに画面の位置から 1 ブロックずつ離れる)。
                         (new_ph, self.playhead_beats) = (playhead, head_beat);

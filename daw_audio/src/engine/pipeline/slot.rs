@@ -97,7 +97,7 @@ pub(super) struct BlockSlot {
     pub(super) jumped: f64,
     /// このブロックで曲末に着いて止まる。
     pub(super) ends: bool,
-    /// `ends` のとき: ブロックの頭がもう曲末かその後ろだった (`ProjectTelemetry::stopped_past_end`)。
+    /// `ends` のとき: 走り出した位置がもう曲末かその後ろだった (`ProjectTelemetry::stopped_past_end`)。
     pub(super) past_end: bool,
     pub(super) flush_notes: bool,
     pub(super) clear_ledger: bool,

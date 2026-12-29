@@ -428,6 +428,7 @@ fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
         ("止めた行だけ", with(RowPlayback::LauncherStopped, true), 2.5, Some(2)),
         ("アレンジだけ", with(RowPlayback::Arranger, true), 2.5, Some(2)),
         ("アレンジだけ、手前から", with(RowPlayback::Arranger, true), 1.5, Some(2)),
+        ("曲の中から、ワンショット", with(cell, false), 1.5, Some(5)),
     ];
     for (k, (what, song, from, stops)) in cases.iter().enumerate() {
         for runners in [None, Some(2)] {
@@ -436,7 +437,7 @@ fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
             p.shared.pending_seek.store((from * 24_000.0) as u64, Ordering::Release);
             p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
             let (mut stopped, mut past_end, mut peak) = (None, false, 0.0_f32);
-            for _ in 0..7 * BLOCKS_PER_BEAT / 2 {
+            for _ in 0..4 * BLOCKS_PER_BEAT {
                 p.callback();
                 if runners.is_some() {
                     std::thread::sleep(Duration::from_millis(1));
