@@ -1,16 +1,24 @@
 //! 実物の LV2 (MDA / x42、`nix develop` が `DAW01_TEST_LV2_MDA` / `DAW01_TEST_LV2_X42` で渡す) を、本番と同じ経路
 //! (`Lv2Plugin::load` → `state_load` → `activate` → audio half の `process`) で動かす。
 
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use lv2_sys::{LV2_Atom_Object, LV2_Atom_Sequence, LV2_Descriptor, LV2_Handle};
 
 use crate::plugin_instance::{
+    AudioProcessorHalf as _,
     HostCallbacks, LoadAudioFormat, LoadedPlugin, NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent,
     TransportContext,
 };
 
+use super::audio::{ControlShared, Lv2AudioHalf, RtInstance};
 use super::ports::{PortLayout, db_features};
-use super::ui::UiInfo;
+use super::time::TimeUrids;
+use super::ui::{UiInfo, UiLink};
+use super::world::Urids;
 use super::{Lv2Plugin, Lv2World};
 
 const EPIANO: &str = "http://drobilla.net/plugins/mda/EPiano";
@@ -255,4 +263,91 @@ fn an_instrument_with_an_audio_input_is_an_instrument_without_the_spec_bundle() 
     let layout = PortLayout::read(&world, plugin, 48_000.0).unwrap();
     assert!(layout.port_config().has_audio_input);
     assert_eq!(db_features(&world, plugin, &layout), ["instrument"]);
+}
+
+/// 毎回の `run` で `state:StateChanged` を 1 つ出すプラグイン。
+struct Notifier {
+    out: *mut c_void,
+    urids: Urids,
+}
+
+unsafe extern "C" fn notifier_connect(handle: LV2_Handle, _port: u32, data: *mut c_void) {
+    unsafe { (*handle.cast::<Notifier>()).out = data };
+}
+
+unsafe extern "C" fn notifier_run(handle: LV2_Handle, _frames: u32) {
+    let me = unsafe { &*handle.cast::<Notifier>() };
+    let u = me.urids;
+    let object = std::mem::size_of::<LV2_Atom_Object>() as u32;
+    // Sequence の本体 (unit, pad) + event の時刻 + Object 全体。
+    let words: [u32; 10] = [8 + 8 + object, u.atom_sequence, 0, 0, 0, 0, object - 8, u.atom_object, 0, u.state_changed];
+    const { assert!(std::mem::size_of::<LV2_Atom_Sequence>() == 16) };
+    unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), me.out.cast::<u32>(), words.len()) };
+}
+
+/// UI が開いている間の `state:StateChanged` は、ユーザーの変更として伝わる (JUCE 製の UI は `write_function` を通さない)。
+#[test]
+fn a_state_change_the_plugin_announces_while_its_ui_is_open_is_reported() {
+    let dir = bundle(&[
+        ("manifest.ttl", "<urn:t:p> a lv2:Plugin ; lv2:binary <p.so> ; rdfs:seeAlso <p.ttl> ."),
+        (
+            "p.ttl",
+            "<urn:t:p> doap:name \"T\" ; lv2:port [ a <http://lv2plug.in/ns/ext/atom#AtomPort> , lv2:OutputPort ; \
+             lv2:index 0 ; lv2:symbol \"o\" ; lv2:name \"o\" ] .",
+        ),
+    ]);
+    let world = Lv2World::of_bundle(dir.path());
+    let layout = Arc::new(PortLayout::read(&world, world.find_plugin("urn:t:p", dir.path()).unwrap(), 48_000.0).unwrap());
+    let shared = ControlShared::new(&layout);
+    let reports = Arc::new(AtomicU32::new(0));
+    let mut callbacks = HostCallbacks::noop();
+    let seen = Arc::clone(&reports);
+    callbacks.on_state_changed = Arc::new(move || _ = seen.fetch_add(1, Ordering::Relaxed));
+    let session = callbacks.editor_session.clone();
+    let (link, dsp, ring) = UiLink::new(Arc::clone(&layout), Arc::clone(&shared), callbacks, world.urids.event_transfer);
+    let ui_open = Arc::clone(&dsp.ui_open);
+
+    let descriptor = LV2_Descriptor {
+        URI: c"urn:t:p".as_ptr(),
+        instantiate: None,
+        connect_port: Some(notifier_connect),
+        activate: None,
+        run: Some(notifier_run),
+        deactivate: None,
+        cleanup: None,
+        extension_data: None,
+    };
+    let mut plugin = Notifier { out: std::ptr::null_mut(), urids: world.urids };
+    let inst = RtInstance { descriptor: &raw const descriptor, handle: (&raw mut plugin).cast() };
+    let time = TimeUrids::new(world.urid(), &world.urids);
+    let mut half = Lv2AudioHalf::new(inst, None, layout, shared, world.urids, time, Some((dsp, ring)));
+    half.on_activate(48_000.0, FRAMES);
+    half.set_processing(true);
+    let mut run_and_look = || {
+        half.process(FRAMES, &[], &[], &[], &[], &transport()).unwrap();
+        link.report_state_changes();
+        reports.load(Ordering::Relaxed)
+    };
+
+    let _input = crate::user_edit::lock_input_for_test();
+    session.open();
+    crate::user_edit::note_mouse_input();
+    assert_eq!(run_and_look(), 0, "UI が開く前");
+    ui_open.store(true, Ordering::Release);
+    assert_eq!(run_and_look(), 1);
+}
+
+/// 窓に触ったことが、閉じる前の比較 (daw_gui の `plugin_dirty`) へ届く。
+#[test]
+fn input_in_the_editor_marks_the_instance_as_touched() {
+    let world = Arc::new(Lv2World::load_all().unwrap());
+    let format = LoadAudioFormat { sample_rate: 48_000.0, max_frames: FRAMES };
+    let callbacks = HostCallbacks::noop();
+    let session = callbacks.editor_session.clone();
+    let p = Lv2Plugin::load(world, &env_path("DAW01_TEST_LV2_MDA"), EPIANO, format, callbacks).unwrap();
+    let _input = crate::user_edit::lock_input_for_test();
+    session.open();
+    assert_eq!(p.editor_touch(), 0);
+    crate::user_edit::note_mouse_input();
+    assert_ne!(p.editor_touch(), 0);
 }

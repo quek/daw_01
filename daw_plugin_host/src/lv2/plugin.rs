@@ -251,7 +251,7 @@ impl Lv2Plugin {
     #[cfg(test)]
     pub(super) fn dsp_value(&self, port: u32) -> f32 {
         // SAFETY: 検査は registry に出していない = 排他。
-        unsafe { self.audio_half_mut() }.control_of(port)
+        unsafe { self.audio_half_mut() }.control_port(port)
     }
 
     #[cfg(test)]
@@ -555,6 +555,10 @@ impl LoadedPlugin for Lv2Plugin {
 
     fn enumerate_params(&self) -> Vec<PluginParamInfo> {
         self.layout.params()
+    }
+
+    fn editor_touch(&self) -> u64 {
+        self.callbacks.editor_session.touch()
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {

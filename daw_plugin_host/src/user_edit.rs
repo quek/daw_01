@@ -235,6 +235,13 @@ impl EditorSession {
     }
 }
 
+/// 入力の時刻はプロセス全体の static なので、それを書く検査は同時に走らせない。
+#[cfg(test)]
+pub fn lock_input_for_test() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +249,7 @@ mod tests {
     /// 窓が閉じている / 入力が無い間の報告は、ユーザーの変更にしない (開いただけ・再生しただけで `*` にしない)。
     #[test]
     fn a_report_counts_only_while_the_editor_is_open_and_input_was_recent() {
+        let _input = lock_input_for_test();
         let session = EditorSession::default();
         LAST_MOUSE_MS.store(0, Ordering::Relaxed);
         LAST_KEY_MS.store(0, Ordering::Relaxed);

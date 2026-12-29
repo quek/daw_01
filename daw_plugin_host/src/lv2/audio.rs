@@ -405,11 +405,6 @@ impl Lv2AudioHalf {
         });
     }
 
-    #[cfg(test)]
-    pub(super) fn control_of(&self, port: u32) -> f32 {
-        self.control[port as usize]
-    }
-
     fn held_in_ui(&self, port: u32) -> bool {
         self.ui.as_ref().is_some_and(|u| u.link.gestures.is_held(port))
     }
@@ -442,7 +437,8 @@ impl Lv2AudioHalf {
         }
     }
 
-    /// atom 出力の event を UI へ (UI が開いている間だけ。入らなければ捨てる — 次の buffer がまた送る)。
+    /// atom 出力の event を UI へ (UI が開いている間だけ。入らなければ捨てる — 次の buffer がまた送る)。param の外の状態が
+    /// 変わったという知らせ (`state:StateChanged`) は、ホストも見る。
     fn forward_atoms_to_ui(&mut self) {
         let Some(ui) = &mut self.ui else {
             return;
@@ -455,6 +451,9 @@ impl Lv2AudioHalf {
         for a in self.atoms.iter_mut().filter(|a| !a.input) {
             let port = a.port;
             a.for_each_event(&urids, |_, type_, body| {
+                if type_ == urids.atom_object && body.get(4..8) == Some(&urids.state_changed.to_ne_bytes()) {
+                    ui.link.state_changed.store(true, Ordering::Release);
+                }
                 let _ = packet::write_port_atom(to_ui, port, type_, body);
             });
         }

@@ -330,6 +330,7 @@ pub struct Urids {
     pub atom_object: LV2_URID,
     pub event_transfer: LV2_URID,
     pub midi_event: LV2_URID,
+    pub state_changed: LV2_URID,
 }
 
 impl Urids {
@@ -345,6 +346,7 @@ impl Urids {
             atom_object: m.map_bytes(lv2_sys::LV2_ATOM__Object),
             event_transfer: m.map_bytes(lv2_sys::LV2_ATOM__eventTransfer),
             midi_event: m.map_bytes(lv2_sys::LV2_MIDI__MidiEvent),
+            state_changed: m.map_bytes(lv2_sys::LV2_STATE__StateChanged),
         }
     }
 }

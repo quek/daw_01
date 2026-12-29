@@ -140,6 +140,8 @@ pub struct DspLink {
     /// DSP → UI の atom (同じ形)。UI が開いている間だけ積む。
     pub to_ui: rtrb::Producer<u8>,
     pub ui_open: Arc<AtomicBool>,
+    /// UI が開いている間に、プラグインが `state:StateChanged` を出した。
+    pub state_changed: Arc<AtomicBool>,
 }
 
 /// main half の側の口 (`write_function` の controller / `ui:resize` 等の handle が指す先。`Box` でアドレスを固定)。
@@ -150,6 +152,7 @@ pub struct UiLink {
     to_dsp: UnsafeCell<rtrb::Producer<u8>>,
     from_dsp: UnsafeCell<rtrb::Consumer<u8>>,
     ui_open: Arc<AtomicBool>,
+    state_changed: Arc<AtomicBool>,
     callbacks: HostCallbacks,
     event_transfer: LV2_URID,
     /// ring の大きさ (UI 側の読み出しの置き場も同じ大きさにする)。
@@ -172,6 +175,7 @@ impl UiLink {
         let (to_dsp, from_ui) = rtrb::RingBuffer::<u8>::new(ring_bytes);
         let (to_ui, from_dsp) = rtrb::RingBuffer::<u8>::new(ring_bytes);
         let ui_open = Arc::new(AtomicBool::new(false));
+        let state_changed = Arc::new(AtomicBool::new(false));
         let last_sent = (0..layout.ports.len()).map(|_| Cell::new(f32::NAN)).collect();
         let link = Box::new(Self {
             layout,
@@ -180,13 +184,14 @@ impl UiLink {
             to_dsp: UnsafeCell::new(to_dsp),
             from_dsp: UnsafeCell::new(from_dsp),
             ui_open: Arc::clone(&ui_open),
+            state_changed: Arc::clone(&state_changed),
             callbacks,
             event_transfer,
             ring_bytes,
             last_sent,
             sizer: RefCell::new(None),
         });
-        (link, DspLink { gestures, from_ui, to_ui, ui_open }, ring_bytes)
+        (link, DspLink { gestures, from_ui, to_ui, ui_open, state_changed }, ring_bytes)
     }
 
     /// sample rate の変更で読み直したポート構成に替える (UI は閉じてある)。
@@ -219,6 +224,14 @@ impl UiLink {
             (self.callbacks.on_param_value)(port, f64::from(v));
         }
         self.callbacks.report_user_change("lv2 ui write");
+    }
+
+    /// プラグインが `state:StateChanged` を出していたら伝える。JUCE 製の UI は `write_function` を通さずに状態を変えるので、
+    /// これでしか分からない。
+    pub(super) fn report_state_changes(&self) {
+        if self.state_changed.swap(false, Ordering::Acquire) {
+            self.callbacks.report_user_change("lv2 state:StateChanged");
+        }
     }
 
     /// UI からの atom のメッセージ (`write_function` の `atom:eventTransfer`。`buffer` は `LV2_Atom` + 本体)。
@@ -482,6 +495,7 @@ impl UiInstance {
             c.set(f32::NAN);
         }
         ui.notify_controls();
+        link.state_changed.store(false, Ordering::Relaxed);
         link.ui_open.store(true, Ordering::Release);
         tracing::info!(
             ui = ?ui.lib.info_uri,
@@ -511,6 +525,7 @@ impl UiInstance {
     pub fn tick(&mut self) {
         self.forward_atoms();
         self.notify_controls();
+        self.link().report_state_changes();
         if self.closed {
             return;
         }
