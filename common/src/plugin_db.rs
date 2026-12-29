@@ -115,7 +115,8 @@ impl PluginEntry {
 /// 6 → 7: 走査のパスを、symlink を解いた実体から「探索ルートの形のまま」にした
 /// (`daw_plugin_host::plugin_paths` の `existing_unique`。nix の profile では実体のパスが世代ごとに変わる)。
 /// 同時に、symlink の `.clap` を走査が飛ばしていたのを直したので、走査し直して両方を DB に反映する。
-pub const PORT_PROBE_VERSION: u32 = 7;
+/// 7 → 8: 走査の読み方を直した。VST3 の controller が別のクラスのとき (JUCE など) に「エディタ無し」と読んでいた。
+pub const PORT_PROBE_VERSION: u32 = 8;
 
 /// [`PluginEntry::has_embedded_gui`] の serde 既定 (= 未 probe は楽観的に「GUI あり」)。
 fn default_true() -> bool {

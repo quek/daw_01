@@ -10,18 +10,18 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use fake_vst3::{FakeClass, FakeFactory, FakePlugin, as_factory, cid};
+use fake_vst3::{FakeClass, FakeComponent, FakeController, FakeFactory, FakePlugin, as_factory, cid};
 use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
 use vst3::Steinberg::Vst::IHostApplication;
 use vst3::Steinberg::{
-    FIDString, IPlugFrame, IPlugView, IPlugViewTrait, TBool, ViewRect, char16, int16, kNotImplemented, kResultFalse, kResultTrue,
+    FIDString, FUnknown, IPlugFrame, IPlugView, IPlugViewTrait, TBool, ViewRect, char16, int16, kNotImplemented, kResultFalse, kResultTrue,
     tresult,
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper};
 
 use crate::module_cache::Vst3Module;
 use crate::plugin_instance::{HostCallbacks, LoadedPlugin};
-use crate::vst3_plugin::Vst3Plugin;
+use crate::vst3_plugin::{Vst3Plugin, probe_factory};
 
 /// 期限が来た回数だけ数えるタイマー。
 #[derive(Clone, Default)]
@@ -127,15 +127,19 @@ impl IPlugViewTrait for View {
     }
 }
 
+fn class(id: u8, category: &'static str, create: impl Fn() -> ComPtr<FUnknown> + 'static) -> FakeClass {
+    FakeClass { cid: cid(id), category, name: "Fake", create: Box::new(create) }
+}
+
 fn plugin_class(shared: &Rc<SharedLoop>) -> FakeClass {
     let shared = Rc::clone(shared);
     let create = move || {
         let shared = Rc::clone(&shared);
-        FakePlugin::unknown(move || {
+        FakePlugin::unknown(None, move |_| {
             ComWrapper::new(View { shared: Rc::clone(&shared), frame: RefCell::default() }).to_com_ptr::<IPlugView>()
         })
     };
-    FakeClass { cid: cid(b'P'), category: "Audio Module Class", name: "Fake", create: Box::new(create) }
+    class(b'P', "Audio Module Class", create)
 }
 
 fn load(module: &std::sync::Arc<Vst3Module>) -> Vst3Plugin {
@@ -194,4 +198,19 @@ fn a_scan_gets_a_host_context_without_a_run_loop() {
     let [Some(context)] = &contexts[..] else { panic!("setHostContext は 1 回: {}", contexts.len()) };
     assert!(context.cast::<IHostApplication>().is_some());
     assert!(context.cast::<IRunLoop>().is_none());
+}
+
+/// 走査は、controller が別のクラスで、component とつなぐまで `createView` が null を返すプラグイン (JUCE) の
+/// エディタも見つける。
+#[test]
+fn a_scan_finds_the_editor_of_a_separate_controller() {
+    let view = |connected: bool| {
+        let view = View { shared: Rc::default(), frame: RefCell::default() };
+        connected.then(|| ComWrapper::new(view).to_com_ptr::<IPlugView>()).flatten()
+    };
+    let factory = FakeFactory::new(vec![
+        class(b'P', "Audio Module Class", || FakeComponent::unknown(Some(cid(b'C')), |_| None)),
+        class(b'C', "Component Controller Class", move || FakeController::unknown(None, view)),
+    ]);
+    assert!(probe_factory(&as_factory(&factory), "").unwrap().has_embedded_gui);
 }

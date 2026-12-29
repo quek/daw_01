@@ -188,7 +188,7 @@ extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
         cid: cid(id),
         category: "Audio Module Class",
         name,
-        create: Box::new(move || FakePlugin::unknown(create)),
+        create: Box::new(move || FakePlugin::unknown(None, move |_| create())),
     };
     as_factory(&FakeFactory::new(vec![class(b'R', "Resize", View::create)])).into_raw()
 }

@@ -564,12 +564,8 @@ impl Vst3Plugin {
         let plug_frame = module.plug_frame(callbacks.clone());
 
         // initialize(component, IHostApplication*)
-        let host_app_ptr: *mut FUnknown = host_app
-            .to_com_ptr::<FUnknown>()
-            .context("host_app has no FUnknown")?
-            .into_raw();
-        let init_res = unsafe { component.initialize(host_app_ptr) };
-        let _ = unsafe { ComPtr::<FUnknown>::from_raw(host_app_ptr) };
+        let context = host_app.to_com_ptr::<FUnknown>().context("host_app has no FUnknown")?;
+        let init_res = unsafe { component.initialize(context.as_ptr()) };
         anyhow::ensure!(
             init_res == kResultOk,
             "IComponent::initialize returned {:#x}",
@@ -581,29 +577,8 @@ impl Vst3Plugin {
             .cast::<IAudioProcessor>()
             .context("component does not implement IAudioProcessor")?;
 
-        // Resolve controller (same instance or a separate one).
-        let mut ctrl_cid: TUID = [0; 16];
-        let ctrl_res = unsafe { component.getControllerClassId(&mut ctrl_cid as *mut TUID) };
-        let (controller, controller_separate) = if ctrl_res == kResultOk && ctrl_cid != class_cid {
-            let c = create_instance::<IEditController>(factory, &ctrl_cid)
-                .context("failed to create IEditController")?;
-            let host_app_ptr2: *mut FUnknown = host_app
-                .to_com_ptr::<FUnknown>()
-                .context("host_app has no FUnknown (2)")?
-                .into_raw();
-            let init = unsafe { c.initialize(host_app_ptr2) };
-            let _ = unsafe { ComPtr::<FUnknown>::from_raw(host_app_ptr2) };
-            if init != kResultOk {
-                // `c` が消えるより先に、`initialize` の中の登録を外す。
-                drop(run_loop);
-                anyhow::bail!("IEditController::initialize -> {init:#x}");
-            }
-            (c, true)
-        } else if let Some(c) = component.cast::<IEditController>() {
-            (c, false)
-        } else {
-            anyhow::bail!("could not obtain IEditController from component");
-        };
+        let (controller, controller_separate) =
+            open_controller(factory, &component, &class_cid, &context, Some(host_app.run_loop_owner()))?;
 
         // Wire up the component handler.
         let handler_ptr = component_handler
@@ -854,6 +829,33 @@ fn extra_bus_channels(component: &ComPtr<IComponent>, dir: BusDirection) -> Vec<
     extra
 }
 
+/// controller を取る: 別のクラスなら作って `initialize` し (`true`)、そうでなければ component 自身 (`false`)。
+///
+/// `run_loop_owner` = `context` の run loop の登録の持ち主。`initialize` が失敗したら、controller が消える前に外す。
+fn open_controller(
+    factory: &ComPtr<IPluginFactory>,
+    component: &ComPtr<IComponent>,
+    class_cid: &TUID,
+    context: &ComPtr<FUnknown>,
+    run_loop_owner: Option<crate::run_loop::Owner>,
+) -> Result<(ComPtr<IEditController>, bool)> {
+    let mut cid: TUID = [0; 16];
+    if unsafe { component.getControllerClassId(&mut cid) } == kResultOk && cid != *class_cid {
+        let controller =
+            create_instance::<IEditController>(factory, &cid).context("failed to create IEditController")?;
+        let init = unsafe { controller.initialize(context.as_ptr()) };
+        if init != kResultOk {
+            if let Some(owner) = run_loop_owner {
+                crate::run_loop::purge(owner);
+            }
+            anyhow::bail!("IEditController::initialize -> {init:#x}");
+        }
+        return Ok((controller, true));
+    }
+    let controller = component.cast::<IEditController>().context("could not obtain IEditController from component")?;
+    Ok((controller, false))
+}
+
 /// Connect the component's and controller's `IConnectionPoint` interfaces
 /// in both directions (best-effort).
 fn connect_component_and_controller(
@@ -1025,9 +1027,11 @@ pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::
     // 使い捨てプロセスなので cache はここだけの寿命。DSO の読み方 (`dlopen` →
     // `ModuleEntry` → `GetPluginFactory`、畳むときは逆順) の SSoT を `ModuleCache` に寄せる。
     let mut modules = ModuleCache::default();
-    let module = modules.vst3(path)?;
-    let factory = module.factory();
+    probe_factory(modules.vst3(path)?.factory(), target_id)
+}
 
+/// [`probe_ports`] の、DSO を読んだ後。
+pub(crate) fn probe_factory(factory: &ComPtr<IPluginFactory>, target_id: &str) -> Result<common::port_config::PluginProbe> {
     let count = unsafe { factory.countClasses() };
     let is_uuid =
         target_id.len() == 32 && target_id.chars().all(|c| c.is_ascii_hexdigit());
@@ -1052,20 +1056,30 @@ pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::
         .context("createInstance(IComponent) failed")?;
     // 登録を回す人がいないので、run loop を持たない context を渡す。
     let host_app = ComWrapper::new(Vst3ProbeHostApp);
-    let host_app_ptr: *mut FUnknown = host_app
-        .to_com_ptr::<FUnknown>()
-        .context("host_app has no FUnknown")?
-        .into_raw();
-    let init_res = unsafe { component.initialize(host_app_ptr) };
-    let _ = unsafe { ComPtr::<FUnknown>::from_raw(host_app_ptr) };
+    let context = host_app.to_com_ptr::<FUnknown>().context("host_app has no FUnknown")?;
+    let init_res = unsafe { component.initialize(context.as_ptr()) };
     anyhow::ensure!(init_res == kResultOk, "initialize returned {:#x}", init_res);
 
     let ports = vst3_port_config(&component);
 
-    // 埋め込みエディタの有無。controller が取れなければ「無し」。
-    let has_embedded_gui = component
-        .cast::<IEditController>()
-        .is_some_and(|controller| view_supports_embedding(&controller));
+    // 埋め込みエディタの有無。controller が取れなければ「無し」。JUCE の `createView` は、component とつなぐまで null を返す。
+    let has_embedded_gui = match open_controller(factory, &component, &class_cid, &context, None) {
+        Ok((controller, separate)) => {
+            if separate {
+                connect_component_and_controller(&component, &controller);
+                transfer_component_state(&component, &controller);
+            }
+            let supported = view_supports_embedding(&controller);
+            if separate {
+                let _ = unsafe { controller.terminate() };
+            }
+            supported
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "VST3 probe: no controller");
+            false
+        }
+    };
     let _ = unsafe { component.terminate() };
 
     Ok(common::port_config::PluginProbe {

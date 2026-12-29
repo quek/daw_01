@@ -1,12 +1,14 @@
 //! 検査のための小さな VST3 の部品 (音は出さない)。`examples` の cdylib (`editor_vst3.rs`) と、daw_plugin_host の
 //! 単体テストの両方が読む。
 
+use std::cell::Cell;
 use std::ffi::{c_char, c_void};
+use std::marker::PhantomData;
 use std::sync::Mutex;
 
 use vst3::Steinberg::Vst::{
-    BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentTrait, IEditController,
-    IEditControllerTrait, IoMode, MediaType, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo,
+    BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentTrait, IConnectionPoint,
+    IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IoMode, MediaType, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo,
     SpeakerArrangement, String128, TChar,
 };
 use vst3::Steinberg::{
@@ -14,6 +16,7 @@ use vst3::Steinberg::{
     IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PClassInfoW, PFactoryInfo, TBool, TUID, int32,
     kInvalidArgument, kNoInterface, kNotImplemented, kResultFalse, kResultOk, tresult, uint32,
 };
+use vst3::com_scrape_types::{InterfaceList, MakeHeader};
 use vst3::{Class, ComPtr, ComWrapper};
 
 /// factory が出すクラス 1 つ。
@@ -102,22 +105,53 @@ impl IPluginFactory3Trait for FakeFactory {
     }
 }
 
-/// 処理と画面が 1 つの物になったプラグイン。`view` = `createView` の答え。
-pub struct FakePlugin {
-    pub view: Box<dyn Fn() -> Option<ComPtr<IPlugView>>>,
+/// プラグインの物。`I` = 名乗る interface の組。
+pub struct Fake<I> {
+    /// `getControllerClassId` の答え (controller が別のクラスのとき)。
+    pub controller: Option<TUID>,
+    /// `createView` の答え。引数は `IConnectionPoint::connect` 済みか。
+    pub view: Box<dyn Fn(bool) -> Option<ComPtr<IPlugView>>>,
+    connected: Cell<bool>,
+    interfaces: PhantomData<I>,
 }
 
-impl FakePlugin {
-    pub fn unknown(view: impl Fn() -> Option<ComPtr<IPlugView>> + 'static) -> ComPtr<FUnknown> {
-        ComWrapper::new(Self { view: Box::new(view) }).to_com_ptr::<FUnknown>().unwrap()
+/// 処理と画面が 1 つの物になったプラグイン。
+pub type FakePlugin = Fake<(IComponent, IAudioProcessor, IEditController)>;
+/// 処理だけの物と、画面だけの物。
+pub type FakeComponent = Fake<(IComponent, IAudioProcessor, IConnectionPoint)>;
+pub type FakeController = Fake<(IEditController, IConnectionPoint)>;
+
+impl<I> Fake<I>
+where
+    I: InterfaceList + MakeHeader<Self, ComWrapper<Self>> + 'static,
+{
+    pub fn unknown(controller: Option<TUID>, view: impl Fn(bool) -> Option<ComPtr<IPlugView>> + 'static) -> ComPtr<FUnknown> {
+        let this = Self { controller, view: Box::new(view), connected: Cell::new(false), interfaces: PhantomData };
+        ComWrapper::new(this).to_com_ptr::<FUnknown>().unwrap()
     }
 }
 
-impl Class for FakePlugin {
-    type Interfaces = (IComponent, IAudioProcessor, IEditController);
+impl<I: InterfaceList + 'static> Class for Fake<I> {
+    type Interfaces = I;
 }
 
-impl IPluginBaseTrait for FakePlugin {
+impl<I> IConnectionPointTrait for Fake<I> {
+    unsafe fn connect(&self, _other: *mut IConnectionPoint) -> tresult {
+        self.connected.set(true);
+        kResultOk
+    }
+
+    unsafe fn disconnect(&self, _other: *mut IConnectionPoint) -> tresult {
+        self.connected.set(false);
+        kResultOk
+    }
+
+    unsafe fn notify(&self, _message: *mut IMessage) -> tresult {
+        kResultOk
+    }
+}
+
+impl<I> IPluginBaseTrait for Fake<I> {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
         kResultOk
     }
@@ -127,9 +161,11 @@ impl IPluginBaseTrait for FakePlugin {
     }
 }
 
-impl IComponentTrait for FakePlugin {
-    unsafe fn getControllerClassId(&self, _class_id: *mut TUID) -> tresult {
-        kNotImplemented
+impl<I> IComponentTrait for Fake<I> {
+    unsafe fn getControllerClassId(&self, class_id: *mut TUID) -> tresult {
+        let Some(cid) = self.controller else { return kNotImplemented };
+        unsafe { *class_id = cid };
+        kResultOk
     }
 
     unsafe fn setIoMode(&self, _mode: IoMode) -> tresult {
@@ -165,7 +201,7 @@ impl IComponentTrait for FakePlugin {
     }
 }
 
-impl IAudioProcessorTrait for FakePlugin {
+impl<I> IAudioProcessorTrait for Fake<I> {
     unsafe fn setBusArrangements(
         &self,
         _inputs: *mut SpeakerArrangement,
@@ -205,7 +241,7 @@ impl IAudioProcessorTrait for FakePlugin {
     }
 }
 
-impl IEditControllerTrait for FakePlugin {
+impl<I> IEditControllerTrait for Fake<I> {
     unsafe fn setComponentState(&self, _state: *mut IBStream) -> tresult {
         kResultOk
     }
@@ -255,6 +291,6 @@ impl IEditControllerTrait for FakePlugin {
     }
 
     unsafe fn createView(&self, _name: FIDString) -> *mut IPlugView {
-        (self.view)().map_or(std::ptr::null_mut(), ComPtr::into_raw)
+        (self.view)(self.connected.get()).map_or(std::ptr::null_mut(), ComPtr::into_raw)
     }
 }
