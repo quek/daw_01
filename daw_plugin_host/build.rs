@@ -11,9 +11,9 @@ fn main() {
     }
     link_libstdcxx();
     // 無くても動く (実行時にも警告する)。理由は `src/plugin_env.rs`。
-    println!("cargo:rerun-if-env-changed=DAW01_LIBJACK");
-    if std::env::var_os("DAW01_LIBJACK").is_none_or(|path| path.is_empty()) {
-        println!("cargo:warning=DAW01_LIBJACK が無い: libjack.so.0 を探すプラグイン (Renoise Redux) が落ちうる。`direnv exec . make build` でビルドし直す");
+    println!("cargo:rerun-if-env-changed=DAW01_PLUGIN_LIBS");
+    if std::env::var_os("DAW01_PLUGIN_LIBS").is_none_or(|paths| paths.is_empty()) {
+        println!("cargo:warning=DAW01_PLUGIN_LIBS が無い: libjack などを探すプラグイン (Renoise Redux) が落ちる・固まることがある。`direnv exec . make build` でビルドし直す");
     }
 }
 
