@@ -148,3 +148,31 @@ fn 進行役だけでも割れた回を描き切る() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 拍ごとに、テンポ表の格子 (1/16 拍) から外れた所でテンポが変わる曲でも、クリックは拍ごとに 1 度だけ鳴る。
+#[test]
+fn テンポが格子から外れて変わってもクリックは拍ごとに_1_度だけ鳴る() {
+    let dir = bounce_temp_dir("turns_click");
+    for shift in [0.0, 0.004, 0.008, 0.012, 0.016, 0.02] {
+        let mut tempo = vec![(0.0, 120.0)];
+        for beat in 1..16 {
+            let beat = f64::from(beat);
+            let (low, high) = if beat % 2.0 == 1.0 { (90.0, 240.0) } else { (240.0, 90.0) };
+            tempo.extend([(beat - 0.03 + shift, low), (beat - 0.029 + shift, high)]);
+        }
+        let mut song = bar_song(&dir, 120.0, &tempo, false);
+        song.tracks[0].muted = true;
+        let mut p = player(&format!("turns_click_{shift}"), &dir, &song, &DeviceLatencies::new(), None);
+        p.run(4);
+        p.shared.metronome_enabled.store(true, Ordering::Release);
+        p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+        let mut out = Vec::new();
+        while p.project().playhead_beats < 11.5 {
+            p.callback();
+            out.extend(p.output().map(|(l, _)| l));
+        }
+        let clicks: Vec<usize> = onsets(&out).into_iter().map(|x| x.0).collect();
+        assert_eq!(clicks.len(), 12, "{shift}: 拍 0〜11 で 1 度ずつ {clicks:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

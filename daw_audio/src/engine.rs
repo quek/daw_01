@@ -37,7 +37,7 @@ use crate::audio_rec::{TakeBlock, TakeCtl, TakeDrive};
 use crate::graph::input_stage::InputStage;
 use crate::graph::{DeviceScopeTap, NativeIo, Schedule};
 use crate::launcher::LauncherGrowth;
-use crate::metronome::{ClickVoice, render_metronome};
+use crate::metronome::{ClickWindow, Metronome};
 use crate::mixer::TrackScratch;
 use crate::mod_plan_publish::ModPlanDelivery;
 use crate::mod_tick::FollowerMaps;
@@ -377,9 +377,8 @@ pub struct ProjectRt {
     /// 直近の buffer の sample rate (`0` = まだ描いていない)。bundle の差し替え ([`Self::install_bundle`]) で
     /// テンポの写像が替わったとき、再生位置を引き直すのに使う (r.md #147)。
     last_sample_rate: u32,
-    /// metronome click voice 状態 (mono single-voice)。 `Some` なら active
-    /// (= まだ decay 中)。 詳細は `crate::metronome`。
-    pub metronome_voice: Option<ClickVoice>,
+    /// メトロノームの状態 (`crate::metronome`)。
+    pub metronome: Metronome,
     /// SPSC carrying freshly off-thread-built [`RtBundle`]s from the receive
     /// loop to the audio thread. The audio thread `pop`s the newest
     /// (wait-free, no alloc — the value moves out of the pre-allocated ring
@@ -512,7 +511,7 @@ impl ProjectRt {
             playhead_beats: 0.0,
             last_known_playhead: u64::MAX,
             last_sample_rate: 0,
-            metronome_voice: None,
+            metronome: Metronome::default(),
             bundle_rx,
             bundle_recycle_tx,
             cached_schedule: Schedule::empty(),

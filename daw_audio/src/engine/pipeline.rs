@@ -964,6 +964,7 @@ impl ProjectRt {
             } else if let Some(end) = end {
                 self.playhead_beats = end;
             }
+            self.pipe.slot_mut(seq).tail_beat = self.playhead_beats;
             // r.md #87: ランチャーが鳴っている / この先鳴り出す間は曲末で止めない。
             let keep = || {
                 self.shared.recording_requested.load(Ordering::Acquire)

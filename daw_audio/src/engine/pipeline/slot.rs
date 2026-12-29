@@ -85,6 +85,8 @@ pub(super) struct BlockSlot {
     /// 末尾の位置 (ループの折返しを含む) = 画面へ出す位置。
     pub(super) end_playhead: u64,
     pub(super) end_beat: f64,
+    /// 末尾まで描いた拍 (折り返す前)。次に続くブロックの `beat` と同じ値。
+    pub(super) tail_beat: f64,
     pub(super) preroll: u64,
     pub(super) bpm: f32,
     /// クリックを鳴らす。`click_at` = 頭の位置 (count-in は数え始めから、再生中は曲の位置)。
@@ -139,6 +141,7 @@ impl BlockSlot {
             beat: 0.0,
             end_playhead: 0,
             end_beat: 0.0,
+            tail_beat: 0.0,
             preroll: 0,
             bpm: 120.0,
             click: false,

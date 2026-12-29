@@ -70,23 +70,24 @@ impl ProjectRt {
         }
         if metronome && s.click {
             // r.md #39: クリックの参照位置から master の PDC 遅延を引く (負になりうるので符号付き)。count-in も同じ。
-            let at = if s.preroll > 0 {
-                s.click_at as f64
-            } else if self.tempo_map.varies() {
+            let (start, end) = if s.preroll == 0 && self.tempo_map.varies() {
                 // テンポが動く曲は、鳴っている拍の位置から。sample の位置を表で拍に戻すと、表が丸めた分だけノートや
                 // ループの端とずれる。
-                self.tempo_map.beat_to_seconds(s.beat) * f64::from(sample_rate)
+                let at = |beat| self.tempo_map.beat_to_seconds(beat) * f64::from(sample_rate);
+                (at(s.beat), at(s.tail_beat))
             } else {
-                playhead as f64
+                let at = if s.preroll > 0 { s.click_at } else { playhead } as f64;
+                (at, at + n as f64)
             };
-            let click = at - f64::from(s.latency);
+            let late = f64::from(s.latency);
+            let window = ClickWindow { start: start - late, end: end - late };
             let grid = if s.preroll > 0 {
                 // count-in は曲の tempo map ではなく定テンポ。
                 crate::metronome::ClickGrid::Fixed { bpm: s.bpm }
             } else {
                 crate::metronome::ClickGrid::Song(&self.tempo_map)
             };
-            render_metronome(&mut self.metronome_voice, &mut s.l[..n], &mut s.r[..n], n, click, sample_rate, &grid, s.beats_per_bar);
+            self.metronome.render(&mut s.l[..n], &mut s.r[..n], window, sample_rate, &grid, s.beats_per_bar);
         }
         if let Some((at, len)) = s.fade_out {
             s.fade_tail(0, at, len);
