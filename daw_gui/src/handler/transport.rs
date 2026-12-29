@@ -1,8 +1,9 @@
 //! handler::transport — 再生 / 停止 / loop / panic / seek
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+use crate::event_launcher::LauncherRow;
 use crate::state::*;
-use common::model::same_span;
+use common::model::{RowPlayback, same_span};
 use common::protocol::AudioCommand;
 
 /// [`AppData::play`] の結果。 録音開始が「本当に走り出したか」で分岐する
@@ -134,6 +135,15 @@ impl AppData {
             transport.pending_play = Some(request);
         }
         transport.pending_play_cell_from = None;
+    }
+
+    /// 行 `row` の主導権を `next` に書いた: 預かっている「セルをこの拍から」が同じ行の別のもの (停止・アレンジ・別のセル) に
+    /// 替わったら忘れる。残すと、止めたセルが読み込みの後に鳴り出す。預かった再生そのものは残す。
+    pub(super) fn forget_queued_cell(&mut self, row: LauncherRow, next: RowPlayback) {
+        let queued = &mut self.cur.transport.pending_play_cell_from;
+        if queued.is_some_and(|(cell, _)| cell.row() == row && next != RowPlayback::Launcher { clip_id: cell.clip_id() }) {
+            *queued = None;
+        }
     }
 
     /// `f` が送る transport の要求 (seek / Play) とランチャーの操作を、engine の **同じ buffer で**

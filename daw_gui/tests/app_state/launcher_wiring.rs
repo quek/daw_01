@@ -1177,6 +1177,27 @@ fn 読み込み待ちの間に途中から撃つと位相付き発火は_play_�
     assert_eq!(sent.iter().filter(|c| is_launch(c)).count(), 2, "発火と他行の揃えを 1 回ずつ: {sent:?}");
 }
 
+/// 読み込み待ちの間に途中から撃ったセルを、待つ間に止めるかアレンジへ返したら、読み込みの後に鳴り出さない (再生は始まる)。
+#[test]
+fn 読み込み待ちの間に撃って止めたセルは読み込みの後に鳴り出さない() {
+    let (mut app, mut audio_rx, _p) = build_app();
+    seed(&mut app, 1, 1);
+    let cell = put_cell(&mut app, 1, 0);
+    let row = cell.row();
+    for end in [LauncherEvent::StopRow { row, immediate: false }, LauncherEvent::RowToArranger { row }] {
+        app.cur.pipc.pending_plugin_loads.insert(99, daw_gui::state::PendingLoad::undecided(1));
+        app.handle_event(AppEvent::Launcher(LauncherEvent::PlayFromCellBeat { cell, phase_beats: 1.5 }));
+        app.handle_event(AppEvent::Launcher(end));
+        while audio_rx.try_recv().is_ok() {}
+        app.cur.pipc.pending_plugin_loads.clear();
+        let q = app.global_launch_quantize();
+        app.handle_event(AppEvent::Launcher(LauncherEvent::SetGlobalQuantize(q)));
+        let sent: Vec<_> = std::iter::from_fn(|| audio_rx.try_recv().ok()).collect();
+        assert!(sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })), "{sent:?}");
+        assert!(!sent.iter().any(|c| matches!(c, AudioCommand::LaunchCellFrom { .. })), "{sent:?}");
+    }
+}
+
 /// 同じ buffer で効かせたい要求 (transport + 発火、頭出し + 他行の揃え) は **1 つの括り** で送る
 /// (`AudioCommand::BeginAtomic`)。括りの外へ漏れた分は、engine で別の buffer に割れうる。
 #[test]
