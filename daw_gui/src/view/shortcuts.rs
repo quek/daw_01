@@ -79,7 +79,7 @@ pub struct ShortcutDef {
     ///
     /// 立てるべきなのは「テキスト編集中は編集側の意味になるキー」:
     /// Ctrl+A / Delete / Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+Z / Ctrl+Y、 Home / End / **矢印** のような
-    /// 非 char のカーソル移動キー、 素キーの mode-toggle (`L` = 歌詞編集)。
+    /// 非 char のカーソル移動キー、 素キー (`L`)。
     ///
     /// 非 char キー (矢印 / Home / End) は core の `bare_char_key` 判定に該当しないので、
     /// ここを立て忘れると **入力欄のカーソル移動が丸ごと死ぬ**。

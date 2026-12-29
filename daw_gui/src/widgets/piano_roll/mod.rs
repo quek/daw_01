@@ -650,7 +650,6 @@ impl PianoRollStyle {
             // M14 Phase 59: MAX cap (実 font_size = note_h * 0.75 で note 高さスケール)。
             // 旧 9.0 固定 → 24.0 max にして zoom in 時の readable 化。
             lyric_font_px: 24.0,
-            // M14 Phase 59 / daw_01 #017: 歌詞編集 (L キー) shortcut。caller が `bind("L")` する想定。
             // M13 Phase 55: ruler 領域 (`view.ruler_h > 0` のときのみ描画)
             ruler_bg: p.header,
             ruler_label_color: p.text_dim,

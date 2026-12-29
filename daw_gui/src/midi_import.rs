@@ -24,7 +24,8 @@ use std::path::Path;
 
 use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
-use common::lyric_from_notes::{KanaNote, sort_as_sung, text_from_notes};
+use common::lyric_from_notes::{KanaNote, fit_notes, sort_as_sung, text_from_notes};
+use common::lyric_text::sing_kana_brackets;
 use common::model::{Note, at_or_after, same_beat};
 
 /// D&D / file dialog が受け付ける MIDI 拡張子の SSoT。`rmi` (RMID) は midly が
@@ -146,6 +147,8 @@ pub struct ParsedTrack {
     pub notes: Vec<Note>,
     /// 歌詞の本文 (歌詞の無いトラックは空)。
     pub lyric_text: String,
+    /// 1 ノートに 2 音以上あって、頭の音だけにした歌詞の数 (1 音 = 1 ノートでしか歌えない)。
+    pub lyrics_cut: usize,
 }
 
 impl ParsedTrack {
@@ -768,7 +771,7 @@ fn build_parsed_tracks(raw: &RawTrack, basis: &TimeBasis<'_>) -> Vec<ParsedTrack
             });
             // 同一ピッチが時間的に重ならないモデル不変条件を満たす (SMF は重なりを許す)。
             truncate_same_pitch_overlaps(&mut notes);
-            let lyric_text = lyric_text_of(&notes, |id| raws[id as usize - 1].lyric.clone());
+            let (lyric_text, lyrics_cut) = lyric_text_of(&notes, |id| raws[id as usize - 1].lyric.clone());
             for (i, note) in notes.iter_mut().enumerate() {
                 note.id = i as u32 + 1;
             }
@@ -778,23 +781,35 @@ fn build_parsed_tracks(raw: &RawTrack, basis: &TimeBasis<'_>) -> Vec<ParsedTrack
                 channel_split,
                 notes,
                 lyric_text,
+                lyrics_cut,
             }
         })
         .collect()
 }
 
-/// ノートに付いた歌詞 (`lyric_of(id)`) をつないだ本文。歌詞の無いノートは前の音を伸ばす (歌い出しの前は「ら」)。
-fn lyric_text_of(notes: &[Note], lyric_of: impl Fn(u32) -> Option<String>) -> String {
+/// ノートに付いた歌詞 (`lyric_of(id)`) をつないだ本文と、1 ノートに 2 音以上あって頭だけにした歌詞の数。歌詞の無いノートは、前の
+/// 歌詞の残りの音を歌い、残りが無ければ伸ばす (歌い出しの前は「ら」)。
+fn lyric_text_of(notes: &[Note], lyric_of: impl Fn(u32) -> Option<String>) -> (String, usize) {
     let mut kana: Vec<KanaNote> = notes
         .iter()
         .map(|n| KanaNote { start_beat: n.start_beat, duration_beats: n.duration_beats, pitch: n.pitch, lyric: lyric_of(n.id) })
         .collect();
     sort_as_sung(&mut kana);
-    let Some(first) = kana.iter().position(|n| n.lyric.is_some()) else { return String::new() };
-    for (i, note) in kana.iter_mut().enumerate().filter(|(_, n)| n.lyric.is_none()) {
-        note.lyric = Some(if i < first { "ら" } else { "ー" }.to_string());
+    // 歌える字の無い歌詞 (「-」など) は、歌詞の無いノートと同じ。
+    kana.iter_mut().for_each(|n| n.lyric = n.lyric.take().filter(|l| fit_notes(l, 1).is_some()));
+    let starts: Vec<usize> = (0..kana.len()).filter(|&i| kana[i].lyric.is_some()).collect();
+    let Some(&first) = starts.first() else { return (String::new(), 0) };
+    let hold = |notes: &mut [KanaNote], c: &str| notes.iter_mut().for_each(|n| n.lyric = Some(c.to_string()));
+    hold(&mut kana[..first], "ら");
+    let mut cut = 0;
+    for (k, &at) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).copied().unwrap_or(kana.len());
+        let Some((text, used, shortened)) = kana[at].lyric.as_deref().and_then(|l| fit_notes(l, end - at)) else { continue };
+        kana[at].lyric = Some(text);
+        cut += usize::from(shortened);
+        hold(&mut kana[(at + used).min(end)..end], "ー");
     }
-    text_from_notes(&kana, str::to_string)
+    (sing_kana_brackets(&text_from_notes(&kana, str::to_string)), cut)
 }
 
 /// 同一ピッチのノートが時間的に重ならないモデル不変条件を、**start 昇順に並んだ
@@ -1139,6 +1154,24 @@ mod tests {
         events.push(eot());
         let parsed = parse(&build_smf(Format::SingleTrack, Timing::Metrical(u15::from(480u16)), vec![events]));
         assert_eq!(parsed.tracks[0].lyric_text, "らさーくー");
+    }
+
+    /// どの歌詞も自分のノートに残る: 1 ノートに収まらない音は削り、歌詞の無いノートは前の歌詞の残りの音を歌う。伸ばす印は「ー」、
+    /// 括弧の中も歌う。
+    #[test]
+    fn 取り込んだ歌詞は後ろへずれない() {
+        let text = |lyrics: &[&str]| {
+            let notes: Vec<Note> = (1..).zip(lyrics).map(|(id, _)| Note { id, start_beat: f64::from(id), duration_beats: 1.0, pitch: 60, ..Note::default() }).collect();
+            lyric_text_of(&notes, |id| Some(lyrics[id as usize - 1]).filter(|l| !l.is_empty()).map(str::to_string))
+        };
+        let same = |s: &str| (s.to_string(), 0);
+        assert_eq!(text(&["さん", "ぽ", "み", "ち"]), ("さぽみち".to_string(), 1));
+        assert_eq!(text(&["さん", "", "", "ぽ"]), same("さんーぽ"));
+        assert_eq!(text(&["雪", "", "が", ""]), same("雪がー"));
+        assert_eq!(text(&["か", "-", "き", "_", "は"]), same("かーきーは"));
+        assert_eq!(text(&["ゆ", "め", "(ラ", "ラ)", "を"]), same("ゆめ (ララ)を"));
+        assert_eq!(text(&["ゆ", "め（", "ラ", "ラ）", "を"]), same("ゆめ （ララ）を"));
+        assert_eq!(text(&["ぼ", "く", "", "", "は"]), same("ぼくーーは"));
     }
 
     #[test]

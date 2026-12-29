@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use crate::lyric_from_notes::{KanaNote, read_as_written, sort_as_sung, sung_mora, text_from_notes};
-use crate::lyric_text::{Sung, align};
+use crate::lyric_text::{Sung, align, sing_kana_brackets};
 use crate::model::{MidiContent, Note};
 
 /// 曲の全部の中身を移す ([`migrate_content_lyrics`])。返り値は歌い方の変わったノートの数。
@@ -13,7 +13,8 @@ pub(super) fn migrate_note_lyrics(song: &mut Value) -> usize {
 }
 
 /// 1 つの中身の、ノートのかなを本文へ移す (旧形だけを見るので冪等)。本文があればそれが原本で、本文の足りないノートのかなだけを
-/// 後ろへ足す。返り値は、移して歌い方の変わったノートの数 (1 ノートに 2 音以上、かなで書けない字、本文と違うかな)。
+/// 後ろへ足す。返り値は、移して歌い方の変わったノートの数 (1 ノートに 2 音以上、かなで書けない字、本文と違うかな、読みの
+/// 分からない漢字から先に書いてあったかな)。
 pub fn migrate_content_lyrics(content: &mut Value) -> usize {
     let Some(notes) = content.get_mut("notes").and_then(Value::as_array_mut) else { return 0 };
     let mut kana: Vec<KanaNote> = Vec::with_capacity(notes.len());
@@ -34,14 +35,25 @@ pub fn migrate_content_lyrics(content: &mut Value) -> usize {
     let mut midi = MidiContent {
         // 並べた順の番号を id にする (この頃の id は、まだ振られていないことがある)。
         notes: kana.iter().zip(1..).map(|(n, id)| Note { id, start_beat: n.start_beat, pitch: n.pitch, ..Note::default() }).collect(),
-        lyric_text: content.get("lyric_text").and_then(Value::as_str).unwrap_or_default().to_string(),
+        // かなの直後の括弧は、この頃はルビでなく、中も歌った。
+        lyric_text: sing_kana_brackets(content.get("lyric_text").and_then(Value::as_str).unwrap_or_default()),
         lyric_readings: content.get("lyric_readings").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default(),
         ..MidiContent::default()
     };
     let al = align(&midi.lyric_text, &midi.lyric_readings, &midi.notes);
     if al.unresolved.is_none() {
-        let rest = text_from_notes(&kana[al.pairs.len()..], sung_mora);
-        read_as_written(&rest, &mut midi.lyric_readings);
+        let rest = &kana[al.pairs.len()..];
+        let mut text = text_from_notes(rest, sung_mora);
+        if !read_as_written(&text, &mut midi.lyric_readings) {
+            // カタカナは字のまま歌う。
+            text = text_from_notes(rest, |kana| match sung_mora(kana).as_str() {
+                "は" => "ハ".into(),
+                "へ" => "ヘ".into(),
+                "う" => "ウ".into(),
+                mora => mora.into(),
+            });
+        }
+        let rest = text;
         if !midi.lyric_text.is_empty() && !rest.is_empty() {
             midi.lyric_text.push('\n');
         }
@@ -53,8 +65,8 @@ pub fn migrate_content_lyrics(content: &mut Value) -> usize {
         let was = n.lyric.as_deref().unwrap_or_default().trim();
         match sung.get(&id) {
             Some(Sung::Kana(now)) => crate::voicevox::sings_same(was, now),
-            Some(Sung::NoLyric) => was.is_empty(),
-            Some(Sung::Waiting) | None => false,
+            Some(Sung::NoLyric | Sung::Waiting) => was.is_empty(),
+            None => false,
         }
     };
     let changed = kana.iter().zip(1..).filter(|&n| !same(n)).count();
@@ -138,5 +150,12 @@ mod tests {
         assert_eq!(migrated(content(&some("ゆ・き・わ・は・な"), "雪は", r())), ("雪は\nはな".into(), "ゆ・き・わ・は・な".into(), 0), "足りない分を足す");
         assert_eq!(migrated(content(&some("す・き・わ"), "雪は", r())), ("雪は".into(), "ゆ・き・わ".into(), 1), "本文が原本");
         assert_eq!(migrated(content(&some("あ・ゆ・き"), "あ雪", serde_json::json!({}))), ("あ雪".into(), "あ・…・…".into(), 2), "読みが無い");
+        let none = || serde_json::json!({});
+        assert_eq!(migrated(content(&[Some("あ"), None, None], "あ雪", none())), ("あ雪".into(), "あ・…・…".into(), 0), "かなの無いノートは数えない");
+        assert_eq!(migrated(content(&some("は・れ・こ・ー"), "ハレコー", none())), ("ハレコー".into(), "ハ・レ・コ・ー".into(), 0), "カタカナも同じ音");
+        let echo = "ね・え・ね・え・き・み";
+        assert_eq!(migrated(content(&some(echo), "ねえ(ねえ) きみ", none())), ("ねえ (ねえ) きみ".into(), echo.into(), 0), "括弧の中も歌った");
+        let kimi = || serde_json::json!({"きみは": "きみわ"});
+        assert_eq!(migrated(content(&some("き・み・わ・き・み・は"), "きみは", kimi())), ("きみは\nきみハ".into(), "き・み・わ・き・み・ハ".into(), 0), "同じ文節を違う音で歌う");
     }
 }

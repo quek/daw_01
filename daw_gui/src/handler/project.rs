@@ -675,13 +675,16 @@ impl AppData {
         if overlaps_resolved {
             self.set_status_beside_takes("重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)".into());
         }
-        if lyrics_changed > 0 {
-            self.set_status_beside_takes(format!(
-                "歌詞を本文にまとめました。{lyrics_changed} 個のノートは、書いてあったかなをそのまま歌えません (1 つのノートに書けるのは 1 音)"
-            ));
-        }
+        self.tell_lyrics_changed(lyrics_changed);
         self.list_sidecars_of_opened(&path);
         self.push_recent(path);
+    }
+
+    /// 読み込みで歌い方の変わったノートの数 (`LoadedProject::lyrics_changed`) を帯に出す。
+    pub(crate) fn tell_lyrics_changed(&mut self, changed: usize) {
+        if changed > 0 {
+            self.set_status_beside_takes(format!("歌詞を本文にまとめました。{changed} 個のノートは、書いてあったかなと歌い方が変わります"));
+        }
     }
 
     /// 読み込んだ曲を今のタブに据える (Open と復元の共通部)。`file_path` は据えた後の保存先 (無ければ未保存)、

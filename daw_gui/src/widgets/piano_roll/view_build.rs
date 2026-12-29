@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use common::lyric_text::Sung;
-use common::model::{Clip, ClipContent, Song, Track};
+use common::model::{Clip, ClipContent, ContentId, MidiContent, Song, Track};
 use daw_ui_renderer::{Color, Rect};
 
 use crate::app::{AppData, ClipKey, NoteKey};
@@ -153,7 +153,8 @@ pub(super) fn build(
     };
 
     // dim は **トラック基準** (対象クリップのトラック以外を淡色)。
-    let notes = build_widget_notes(app, &shown, Some(target.track_id));
+    let mut labels = SungLabels::new();
+    let notes = build_widget_notes(app, &shown, Some(target.track_id), &mut labels);
     // 表示状態は 1 回だけ引く (accessor はそれぞれ表示中クリップの一覧を作り直す)。
     let pr_view = app.piano_roll_view_state();
     let zoom_x = pr_view.zoom_x.max(4.0);
@@ -211,7 +212,7 @@ pub(super) fn build(
         toolbar_rect,
         body_full,
         content: Some(PrContent {
-            faint: super::faint::build(app, &shown, view, target.track_id),
+            faint: super::faint::build(app, &shown, view, target.track_id, &mut labels),
             notes,
             view,
             style,
@@ -266,12 +267,19 @@ impl TrackLook {
     }
 }
 
-/// クリップ `clip` のノートに書く字 (id → 歌うかな。読みの分からない漢字から先は「…」)。
-pub(super) fn sung_labels(song: &Song, clip: ClipKey) -> HashMap<u32, Arc<str>> {
-    let Some(ClipContent::Midi(c)) = song.content_by_key(clip) else { return HashMap::new() };
-    if c.lyric_text.is_empty() {
-        return HashMap::new();
-    }
+/// 中身ごとの、ノートに書く字 (id → 歌うかな。読みの分からない漢字から先は「…」)。1 フレームの間、中身ごとに 1 回だけ求める (割った
+/// 片は何十個でも同じ中身を見る)。
+pub(super) type SungLabels = HashMap<ContentId, HashMap<u32, Arc<str>>>;
+
+/// 中身 `content` のノートに書く字。
+pub(super) fn sung_labels<'a>(cache: &'a mut SungLabels, song: &Song, content: ContentId) -> &'a HashMap<u32, Arc<str>> {
+    cache.entry(content).or_insert_with(|| match song.clip_contents.get(&content) {
+        Some(ClipContent::Midi(c)) if !c.lyric_text.is_empty() => labels_of(c),
+        _ => HashMap::new(),
+    })
+}
+
+fn labels_of(c: &MidiContent) -> HashMap<u32, Arc<str>> {
     let al = common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
     let label = |(id, sung)| match sung {
         Sung::Kana(kana) => Some((id, Arc::from(kana))),
@@ -306,7 +314,7 @@ pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, lyric: Option<Arc<
 /// ノートもトラック色)、非対象 _トラック_ のノートは `dimmed`、ロック中トラックのノートは `locked`
 /// (widget 側で hit-test 除外)。窓の外に隠れたノートは、そこに別のクリップがあれば出さない (そのクリップのノートだけを
 /// 見せる)。直接クリックして選んだ 1 つは除く。
-pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track: Option<u32>) -> Vec<Note> {
+pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track: Option<u32>, labels: &mut SungLabels) -> Vec<Note> {
     let mut out: Vec<Note> = Vec::new();
     let homes = app.note_homes(shown);
     let song = app.cur.song_doc.song();
@@ -317,7 +325,8 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
         };
         let look = TrackLook::of(app, shown, track, target_track);
         let is_cell = song.is_session_clip(r);
-        let lyrics = sung_labels(song, r);
+        let Some(content) = song.clip_by_key(r).map(|c| c.content_id) else { continue };
+        let lyrics = sung_labels(labels, song, content);
         for at in NoteRef::in_clip(song, r).filter(|at| homes.of(at) == at.key) {
             let inert = !app.is_note_workable(&at);
             if inert && !is_cell {

@@ -132,8 +132,11 @@ fn give_ruby(text: &str, units: &mut Vec<LyricUnit>, ruby: Range<usize>) {
         at = end;
     }
     let mut first = units.len() - 1;
-    // 続いている (間に空白もルビも無い) かたまりか。
-    let joins = |units: &[LyricUnit], k: usize| units[k].ruby.is_none() && units[k].base.end == units[k + 1].base.start;
+    // 続いている (間に空白・句読点もルビも無い) かたまりか。
+    let joins = |units: &[LyricUnit], k: usize| {
+        let u = &units[k];
+        u.kind != UnitKind::Skip && u.ruby.is_none() && u.base.end == units[k + 1].base.start
+    };
     while units.len() - first < morae.len() && first > 0 && joins(units, first - 1) {
         first -= 1;
         if units[first].kind == UnitKind::Kanji {
@@ -166,7 +169,7 @@ fn parse_ruby(chars: &[(usize, char)], k: usize, line_end: usize) -> (Option<Ran
     (Some(inner_start..chars[c].0), c + 1)
 }
 
-fn is_prolonged(ch: char) -> bool {
+pub(crate) fn is_prolonged(ch: char) -> bool {
     matches!(ch, 'ー' | 'ｰ' | '〜' | '～')
 }
 
@@ -195,6 +198,21 @@ pub fn to_hiragana(s: &str) -> String {
         .collect()
 }
 
+/// 本文 `text` の、かなの直後のルビになる括弧の前に空白を入れて、括弧の中も歌うようにする (版 58 までの本文と、取り込んだ歌詞の
+/// 括弧は、ルビのつもりで書いたものではない)。
+#[must_use]
+pub fn sing_kana_brackets(text: &str) -> String {
+    let mut out = text.to_string();
+    let units: Vec<LyricUnit> = parse(text).into_iter().flat_map(|l| l.units).collect();
+    for u in units.iter().rev().filter(|u| u.ruby.is_some() && text[u.base.clone()].ends_with(|c| is_kana(c) || is_prolonged(c))) {
+        // 1 音ずつ付いたルビは、最後のかなの直後にだけ括弧がある。
+        if text[u.base.end..].starts_with(['(', '（']) {
+            out.insert(u.base.end, ' ');
+        }
+    }
+    out
+}
+
 /// 本文の 1 行 `line` から、ルビを除いた表示の字。
 #[must_use]
 pub fn without_ruby(line: &str) -> String {
@@ -214,7 +232,8 @@ pub struct MoraSlot {
 #[must_use]
 pub fn unit_morae(text: &str, u: &LyricUnit, readings: &BTreeMap<String, String>) -> Option<Vec<String>> {
     if let Some(ruby) = &u.ruby {
-        return Some(crate::voicevox::split_into_morae(&text[ruby.clone()]));
+        let written = text[ruby.clone()].replace(is_prolonged, "ー");
+        return Some(crate::voicevox::split_into_morae(&written));
     }
     match u.kind {
         UnitKind::Skip => Some(Vec::new()),
@@ -305,7 +324,7 @@ fn spoken_form(text: &str, u: &LyricUnit) -> Option<(char, &'static str)> {
 /// 行を空白・句読点で切った並びのうち [`spoken_form`] のあるかなを含むもの: `(VOICEVOX に聞く文 = 読みの表の鍵, かたまりの番号)`。
 /// ルビは外して漢字のまま、`ー` は除いて聞く (発音は文の形で決まる)。
 pub(crate) fn phrases_to_hear(text: &str, line: &LyricLine) -> Vec<(String, Vec<usize>)> {
-    let ids: Vec<usize> = (0..line.units.len()).filter(|&k| line.units[k].kind != UnitKind::Melisma).collect();
+    let ids: Vec<usize> = (0..line.units.len()).filter(|&k| !text[line.units[k].base.clone()].starts_with(is_prolonged)).collect();
     ids.split(|&k| line.units[k].kind == UnitKind::Skip)
         .filter(|run| run.iter().any(|&k| spoken_form(text, &line.units[k]).is_some()))
         .map(|run| (run.iter().map(|&k| &text[line.units[k].base.clone()]).collect(), run.to_vec()))
@@ -703,6 +722,10 @@ mod tests {
             ("らー(あ)", "らあ", "ら|ー"),
             ("きょう(きょお)は(ハ)", "きょおハ", "きょ|う|は"),
             ("雪(ハ)", "ハ", "雪"),
+            // 句読点と空白の手前までは戻らない。
+            ("ねえ、きみ(おまえさん)", "ねえおまえさん", "ね|え|きみ"),
+            ("あ い(いいい)", "あいいい", "あ|い"),
+            ("ら(ら〜)", "らー", "ら"),
             // 空白を挟んだ括弧と、かなでない括弧は、ルビではなく歌う字。
             ("ら (らら)", "ららら", "ら|ら|ら"),
             ("ら(雪)", "らゆき", "ら|雪"),
@@ -713,5 +736,6 @@ mod tests {
         // 送り仮名のルビは、漢字の読みを聞く文にも、発音を聞く文にも入らない。
         assert_eq!(missing_readings("迷う(お)", &BTreeMap::new()).iter().map(ReadingQuery::text).collect::<Vec<_>>(), ["迷う"]);
         assert_eq!(missing_readings("きみは(わ)", &BTreeMap::new()), []);
+        assert_eq!(sung("ねー(え)きみは", &readings(&[("ねきみは", "ねきみわ")])), "ねえきみわ");
     }
 }

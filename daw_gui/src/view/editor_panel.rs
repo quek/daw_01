@@ -41,8 +41,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             } else if audio_editor_open {
                 audio_editor::draw(app, ui, pane);
             } else {
-                // 旧 lyric panel は piano_roll widget の L キー編集 (gui_01 #017)
-                // で代替されたので削除。 Piano Roll タブの全幅を使う。
                 let _ = crate::widgets::piano_roll::piano_roll(app, ui, pane);
             }
         });

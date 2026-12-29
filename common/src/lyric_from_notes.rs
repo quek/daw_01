@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::lyric_text::{is_kana, parse, phrases_to_hear, to_hiragana};
+use crate::lyric_text::{UnitKind, is_kana, is_prolonged, parse, phrases_to_hear, sing_kana_brackets, to_hiragana, unit_morae};
 use crate::voicevox::{is_small_kana, split_into_morae};
 
 /// かなを持つノート 1 つ。
@@ -40,9 +40,10 @@ pub fn text_from_notes(notes: &[KanaNote], write: impl Fn(&str) -> String) -> St
     for n in &notes[..sung] {
         let piece = write(&kana(n));
         let rest = n.start_beat - end;
-        let word = |c: char| c.is_alphanumeric() && !is_kana(c);
-        // 小書きのかなは前の字と 1 音に、かなでない字は前の字と 1 語になるので、くっつけない。
-        let sticks = !text.is_empty() && piece.starts_with(is_small_kana) || text.ends_with(word) && piece.starts_with(word);
+        let word = |c: char| c.is_alphanumeric() && !is_kana(c) && !is_prolonged(c);
+        // 小書きのかなは前の字と 1 音に、括弧は前の字のルビに、かなでない字は前の字と 1 語になるので、くっつけない。
+        let joins_last = |c: char| is_small_kana(c) || matches!(c, '(' | '（');
+        let sticks = !text.is_empty() && piece.starts_with(joins_last) || text.ends_with(word) && piece.starts_with(word);
         if rest >= LINE_REST_BEATS - EPS_BEATS {
             text.push('\n');
         } else if rest >= WORD_REST_BEATS - EPS_BEATS || sticks {
@@ -65,15 +66,47 @@ pub fn sung_mora(lyric: &str) -> String {
     split_into_morae(&kana).swap_remove(0)
 }
 
-/// 本文 `text` の「は」「へ」「う」を字のとおりに歌うよう、それを含む文節の読みを字のまま `readings` に入れる (もう入っている
-/// 文節は変えない)。入れておけば VOICEVOX に聞かない。文節を書き換えれば聞くので、発音どおり (わ / え / お) になる。
-pub fn read_as_written(text: &str, readings: &mut BTreeMap<String, String>) {
+/// 本文 `text` の「は」「へ」「う」を字のとおりに歌うよう、それを含む文節の読みを字のまま `readings` に入れる。入れておけば
+/// VOICEVOX に聞かない。文節を書き換えれば聞くので、発音どおり (わ / え / お) になる。同じ文節に違う読みがもう入っていれば変えず、
+/// `false`。
+pub fn read_as_written(text: &str, readings: &mut BTreeMap<String, String>) -> bool {
+    let mut all = true;
     for line in parse(text) {
         for (phrase, _) in phrases_to_hear(text, &line) {
             let written = to_hiragana(&phrase);
-            readings.entry(phrase).or_insert(written);
+            all &= *readings.entry(phrase).or_insert_with(|| written.clone()) == written;
         }
     }
+    all
+}
+
+/// 取り込んだ歌詞 `lyric` (歌詞の付いたノート 1 つ) を、そのノートと、続く歌詞の無いノートの `notes` 個で歌う: `(本文に書く字, 使った
+/// ノートの数, 書ききれずに削ったか)`。1 音 = 1 ノートに合わせないと、後ろの歌詞が全部ずれる。読みの分からない漢字は、残りのノートを
+/// 全部使うとみなす。歌える字が無ければ (伸ばす印の「-」など) `None`。
+#[must_use]
+pub fn fit_notes(lyric: &str, notes: usize) -> Option<(String, usize, bool)> {
+    let text = sing_kana_brackets(lyric);
+    let units: Vec<_> = parse(&text).into_iter().flat_map(|l| l.units).collect();
+    let morae: Vec<Option<usize>> = units.iter().map(|u| unit_morae(&text, u, &BTreeMap::new()).map(|m| m.len())).collect();
+    let known: usize = morae.iter().flatten().sum();
+    let mut unread = morae.iter().filter(|m| m.is_none()).count();
+    if known + unread == 0 {
+        return None;
+    }
+    let mut spare = notes.saturating_sub(known + unread);
+    let mut used = 0;
+    for (u, morae) in units.iter().zip(morae) {
+        let takes = morae.unwrap_or_else(|| {
+            unread -= 1;
+            1 + if unread == 0 { std::mem::take(&mut spare) } else { 0 }
+        });
+        // 1 つのルビは途中で切れないので、頭のかたまりはそのまま残す。
+        if u.kind != UnitKind::Skip && used > 0 && used + takes > notes {
+            return Some((text[..u.base.start].to_string(), used, true));
+        }
+        used += takes;
+    }
+    Some((text, used, false))
 }
 
 #[cfg(test)]

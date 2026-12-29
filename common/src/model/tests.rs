@@ -1148,7 +1148,8 @@ fn current_version_is_pinned() {
     // v55: 字幕は 1 クリップ = 1 つ (`project::subtitle_migration` が版に依存せず移す)。
     // v56: 曲線の式と目盛 (旧ファイルは `project::curve_migration` が同じに動く弧へ直す)。
     // v57: 速さの段のレーン (旧ファイルには存在しない)。
-    // v59: `Clip.tempo_stop` (serde default の無しで読める)。
+    // v58: `Clip.tempo_stop` (serde default の無しで読める)。
+    // v59: 歌詞は本文だけ (旧ファイルのノートごとのかなは `project::lyric_migration` が本文へ移す)。
     assert_eq!(CURRENT_VERSION, 59);
 }
 

@@ -723,6 +723,7 @@ impl AppData {
         let mut created_tracks = 0usize;
         let mut placed_clips = 0usize;
         let mut notes_total = 0usize;
+        let mut lyrics_cut = 0usize;
         let mut dropped_events = 0usize;
         let mut tempo_adopted = false;
 
@@ -799,6 +800,7 @@ impl AppData {
                     song_end = song_end.max(start_beat + length_beats);
                     placed_clips += 1;
                     notes_total += ptrack.notes.len();
+                    lyrics_cut += ptrack.lyrics_cut;
                 }
             }
             // 取り込みが曲の長さを超えたら伸ばす (後でクリップを消しても曲長は保つ)。
@@ -822,6 +824,9 @@ impl AppData {
             msg.push_str(&format!(
                 "、CC / ピッチベンド等 {dropped_events} イベントは非対応のため破棄"
             ));
+        }
+        if lyrics_cut > 0 {
+            msg.push_str(&format!("、1 つのノートに 2 音以上あった歌詞 {lyrics_cut} 個は頭の音だけ"));
         }
         if created_tracks > 0 {
             msg.push_str("、新規トラックには音源が入っていません");

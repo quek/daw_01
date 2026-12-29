@@ -383,12 +383,12 @@ pub fn kana_vowel(ch: char) -> Option<char> {
     }
 }
 
-/// ノートのかな `a` と `b` が同じ音を歌うか (書き方の違いは見ない: 空は「ら」、「らー」は「ら」)。
+/// ノートのかな `a` と `b` が同じ音を歌うか (書き方の違いは見ない: 空は「ら」、「らー」は「ら」、「ラ」は「ら」)。
 pub(crate) fn sings_same(a: &str, b: &str) -> bool {
     let sound = |raw| {
         // 直前の音に無い字を持ち越しにして、裸の「ー」どうしだけを同じにする。
         let mut carried = Some('ー');
-        resolve_sing_lyric(raw, &mut carried)
+        crate::lyric_text::to_hiragana(&resolve_sing_lyric(raw, &mut carried))
     };
     sound(a) == sound(b)
 }
