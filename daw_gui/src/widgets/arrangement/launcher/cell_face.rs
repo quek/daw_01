@@ -23,6 +23,8 @@ pub(crate) enum CellBody {
 /// [`CellBody::BehindName`] の中身を沈める膜の濃さの範囲と、上の名前に残すコントラスト。
 const VEIL_ALPHA: std::ops::RangeInclusive<f32> = 0.55..=0.9;
 const VEIL_CONTRAST: f32 = 4.5;
+/// 波形の膜の濃さの下限。波形はセルの高さいっぱいを塗るので、線の細いノートと同じ濃さの膜では名前より目立つ。
+const WAVEFORM_VEIL_ALPHA: f32 = 0.8;
 /// [`CellBody::BehindName`] の名前の大きさ (px)。
 pub(crate) const INLINE_NAME_FONT: f32 = 10.0;
 /// これより狭い場所に名前は書かない (1 文字も読めない)。
@@ -95,7 +97,7 @@ pub(crate) fn draw_filled_cell(
     let label = Rect { x, w: (r.x + r.w - x - 1.0).max(0.0), ..r };
     match face.body {
         CellBody::BelowName => body_below_name(hctx, face, d, cell, fill, label),
-        CellBody::BehindName => body_behind_name(hctx, face, d, cell, fill, label),
+        CellBody::BehindName => body_behind_name(hctx, face, d, cell, fill),
     }
     // ▶ は hover / 押下 / **発火待ちの点滅** を同じチップ 1 枚で表す。
     // 予約中の点滅が無いと、量子化 1 小節で押した直後は画面が 1px も変わらず
@@ -121,6 +123,18 @@ pub(crate) fn draw_filled_cell(
     if d.selected {
         push_selection_ring(hctx, r, style, CELL_RADIUS, Some(face.grid));
     }
+    // 1 行のセルは、枠を重ねると名前の高さが残らない: 名前と残り拍は枠の上に書く。
+    if face.body == CellBody::BehindName {
+        push_inline_name(hctx, face, d, cell, solid, label);
+    }
+}
+
+/// 走行中の枠の太さ (px)。
+const PLAYING_RING_W: f32 = 2.0;
+
+/// セルの縁を、選択と走行の枠が内側へ占める幅。
+fn rim_width(style: &ArrangementStyle, playing: bool, selected: bool) -> f32 {
+    (if selected { style.clip_selected_border_w * 2.0 } else { 0.0 }) + (if playing { PLAYING_RING_W } else { 0.0 })
 }
 
 /// **走行中の印は縁**。色は再生の意味色を実塗り色から寄せる (`adapt_on` は色相を保つ)。
@@ -130,7 +144,7 @@ pub(crate) fn draw_filled_cell(
 /// 1px も残らず、「選択した停止セル」と見分けが付かなくなる。選択と走行は
 /// 直交する状態なので、走行側を選択枠の内側へ寄せて両方残す。
 fn push_playing_ring(hctx: &mut HeavyCtx<'_, '_, AppData>, face: &CellFace<'_>, r: Rect, solid: Color, selected: bool) {
-    let inset = if selected { face.style.clip_selected_border_w * 2.0 } else { 0.0 };
+    let inset = rim_width(face.style, false, selected);
     let ring = Rect { x: r.x + inset, y: r.y + inset, w: r.w - inset * 2.0, h: r.h - inset * 2.0 };
     if ring.w <= 2.0 || ring.h <= 2.0 {
         return;
@@ -140,7 +154,7 @@ fn push_playing_ring(hctx: &mut HeavyCtx<'_, '_, AppData>, face: &CellFace<'_>, 
         rect: ring,
         fill: Color::TRANSPARENT,
         border: p.adapt_on(solid, p.meter_green),
-        border_width: 2.0,
+        border_width: PLAYING_RING_W,
         radius: [(CELL_RADIUS - inset).max(0.0); 4],
         clip_rect: Some(face.grid),
     });
@@ -177,7 +191,8 @@ fn body_below_name(
     draw_clip_label(hctx, label, &cell.name, cell.linked, ink, style);
     // 残り拍 (発火まで)。セル右端に置く = ラベルの右、進捗バーの上。
     if let Some(q) = d.queued {
-        let anchor = Rect { h: (r.h - PROGRESS_BAR_H).max(0.0), ..r };
+        let rim = rim_width(style, d.playing, d.selected);
+        let anchor = Rect { w: (r.w - rim).max(0.0), h: (r.h - PROGRESS_BAR_H).max(0.0), ..r };
         push_countdown(hctx, anchor, composite_over(fill, face.ground), &q.label());
     }
 }
@@ -193,17 +208,15 @@ fn veil_alpha(p: &Palette, solid: Color, ink: Color) -> f32 {
     alpha
 }
 
-/// 中身をセルの高さいっぱいに描いて塗りの膜で沈め、上に名前を重ねる ([`CellBody::BehindName`])。残り拍は名前の右端に出し、
-/// 狭くて両方は入らないセルでは数字だけにする。
+/// 中身をセルの高さいっぱいに描いて塗りの膜で沈める ([`CellBody::BehindName`])。名前は [`push_inline_name`]。
 fn body_behind_name(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     face: &CellFace<'_>,
     d: CellDraw,
     cell: &LauncherCellView,
     fill: Color,
-    label: Rect,
 ) {
-    let (r, style) = (d.rect, face.style);
+    let r = d.rect;
     let visible = r.intersect(face.grid);
     let solid = composite_over(fill, face.ground);
     let ink = strong_ink(hctx.palette(), solid);
@@ -211,10 +224,24 @@ fn body_behind_name(
         if let Some(thumb) = cell.thumbnail {
             draw_thumbnail_tiles(hctx, r, visible, map, thumb);
         }
-        cell_content(hctx, face, d.clip, cell, r, map, fill, 0.0);
-        push_rounded(hctx, r, solid.with_alpha(veil_alpha(hctx.palette(), solid, ink)), Color::TRANSPARENT, CELL_RADIUS);
+        let waveform = cell_content(hctx, face, d.clip, cell, r, map, fill, 0.0);
+        let veil = veil_alpha(hctx.palette(), solid, ink).max(if waveform { WAVEFORM_VEIL_ALPHA } else { 0.0 });
+        push_rounded(hctx, r, solid.with_alpha(veil), Color::TRANSPARENT, CELL_RADIUS);
     }
     push_cell_hatch(hctx, face, r, cell.muted);
+}
+
+/// 1 行のセルの名前 ([`CellBody::BehindName`])。残り拍は名前の右端に出し、狭くて両方は入らないセルでは数字だけにする。
+/// `solid` = 画面に出る塗りの色。
+fn push_inline_name(
+    hctx: &mut HeavyCtx<'_, '_, AppData>,
+    face: &CellFace<'_>,
+    d: CellDraw,
+    cell: &LauncherCellView,
+    solid: Color,
+    label: Rect,
+) {
+    let ink = strong_ink(hctx.palette(), solid);
     let label = match d.queued {
         Some(q) => push_countdown_inline(hctx, label, ink, &q.label()),
         None => label,
@@ -223,7 +250,7 @@ fn body_behind_name(
         return;
     }
     let text: Arc<str> = if cell.linked {
-        Arc::from(format!("{}{}", style.share_group_link_glyph, cell.name))
+        Arc::from(format!("{}{}", face.style.share_group_link_glyph, cell.name))
     } else {
         cell.name.clone()
     };
@@ -257,7 +284,7 @@ fn push_cell_hatch(hctx: &mut HeavyCtx<'_, '_, AppData>, face: &CellFace<'_>, r:
 }
 
 /// セルの中身のミニ表示 (`inset` = 上に空ける名前の帯の高さ。行が低いときは何も描かない = 名前だけになる)。
-/// サムネイルは含まない (重ねる順が違うので呼び出し側が描く)。
+/// サムネイルは含まない (重ねる順が違うので呼び出し側が描く)。戻り値 = 描いたのは波形か。
 #[allow(clippy::too_many_arguments)]
 fn cell_content(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
@@ -268,29 +295,31 @@ fn cell_content(
     map: ContentMap,
     fill: Color,
     inset: f32,
-) {
+) -> bool {
     if area.w <= 8.0 || area.h <= inset + 4.0 {
-        return;
+        return false;
     }
     let style = face.style;
     if cell.line.is_some() {
-        let band = (area.y + inset, (area.h - inset - 2.0).max(1.0));
+        // 値が上限・下限に張り付いた線が、セルの枠に重ならないように空ける。
+        let top = inset.max(2.0);
+        let band = (area.y + top, (area.h - top - 2.0).max(1.0));
         let ink = clip_ink_for(hctx.palette(), fill, face.ground);
         if let Some(batch) = cell_line(cell, area, band, ink, style.automation_curve_line_width_px) {
             hctx.push_lines(batch);
         }
-        return;
+        return false;
     }
     let Some(clip_key) = clip else {
-        return;
+        return false;
     };
     let song = face.app.cur.song_doc.song();
     let Some(sc) = song.track_by_id(clip_key.track_id).and_then(|t| t.session_clip_by_id(clip_key.clip_id)) else {
-        return;
+        return false;
     };
     let mut spans = Vec::new();
     let Some(content) = content_build::build_one(face.app, face.tempo_map, &sc.clip, None, &mut spans) else {
-        return;
+        return false;
     };
     match content {
         ClipContentDraw::Audio { events } => {
@@ -301,9 +330,11 @@ fn cell_content(
                 CellBody::BehindName => "mixer_cell_wf",
             };
             draw_clip_waveform_inner(hctx, clip_key, area, map, &events, false, face.grid, inset, fill, style, id);
+            true
         }
         ClipContentDraw::Midi { notes } => {
             draw_clip_midi_inner(hctx, area, &notes, map, fill, style, face.grid.x, inset);
+            false
         }
     }
 }
