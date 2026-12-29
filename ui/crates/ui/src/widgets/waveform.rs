@@ -263,6 +263,12 @@ pub(crate) struct WaveformPyramid {
     levels: Vec<MinMaxLevel>,
 }
 
+/// 波形の LOD ピラミッドを、描く側でなく **素材の持ち主**が持つための器。サンプルの隣に 1 つ置いて
+/// [`Ui::waveform_segments_with_lod`] に渡すと、同じ素材を何か所に描いても全サンプルを読むのは 1 度で済む。
+/// 素材と一緒に捨てられるので、溜まり続けない。
+#[derive(Debug, Default)]
+pub struct WaveformLod(std::sync::Mutex<WaveformPyramid>);
+
 impl WaveformPyramid {
     /// 必要なら LOD を再構築 or インクリメンタル拡張する。
     ///
@@ -1100,6 +1106,31 @@ fn segments_input_hash(
     h
 }
 
+/// `source` に合わせたピラミッドで `f` を呼ぶ。置き場所は `lod`、無ければ `wid` の widget_state。
+fn with_pyramid<M: ?Sized + 'static, R>(
+    ui: &mut Ui<'_, M>,
+    wid: WidgetId,
+    lod: Option<&WaveformLod>,
+    source: &WaveformSource<'_>,
+    f: impl FnOnce(&WaveformPyramid) -> R,
+) -> R {
+    let mut held;
+    let pyramid: &mut WaveformPyramid = match lod {
+        Some(lod) => {
+            // 伸ばしている途中で panic した中身は半端なので、空から作り直す。
+            held = lod.0.lock().unwrap_or_else(|poisoned| {
+                let mut half = poisoned.into_inner();
+                *half = WaveformPyramid::default();
+                half
+            });
+            &mut held
+        }
+        None => ui.widget_state(wid),
+    };
+    pyramid.ensure_built(source);
+    f(pyramid)
+}
+
 /// カリング済み 1 区間の線分を `lines` に積む (push はしない)。
 ///
 /// 区間ごとに `LineBatch` を push すると renderer 側で
@@ -1112,7 +1143,7 @@ fn segments_input_hash(
 /// (samples_per_pixel < 1.0 = ピラミッド無意味な領域)。
 fn build_waveform_segment<'a, M: ?Sized + 'static>(
     ui: &mut Ui<'a, M>,
-    wid: WidgetId,
+    (wid, lod): (WidgetId, Option<&WaveformLod>),
     source: &WaveformSource<'_>,
     seg: &WaveformSegment,
     style: WaveformStyle,
@@ -1127,14 +1158,10 @@ fn build_waveform_segment<'a, M: ?Sized + 'static>(
             build_sample_polyline_segments(source, rect, view, style)
         }
         WaveformRenderMode::PeakLines => {
-            let pyramid: &mut WaveformPyramid = ui.widget_state(wid);
-            pyramid.ensure_built(source);
-            build_peak_segments(pyramid, source, rect, view, style)
+            with_pyramid(ui, wid, lod, source, |p| build_peak_segments(p, source, rect, view, style))
         }
         WaveformRenderMode::RmsBars => {
-            let pyramid: &mut WaveformPyramid = ui.widget_state(wid);
-            pyramid.ensure_built(source);
-            build_rms_bar_segments(pyramid, source, rect, view, style)
+            with_pyramid(ui, wid, lod, source, |p| build_rms_bar_segments(p, source, rect, view, style))
         }
         WaveformRenderMode::Auto => unreachable!("resolve_render_mode で除去済"),
     };
@@ -1190,9 +1217,31 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         segments: &[WaveformSegment],
         style: WaveformStyle,
     ) -> WaveformResponse {
-        let wid = WidgetId::ROOT.child((b"waveform", &id));
+        self.waveform_at(WidgetId::ROOT.child((b"waveform", &id)), None, source, segments, style)
+    }
 
-        // pyramid は wid 経由の widget_state で持つので、closure 内で取り直す。
+    /// [`Self::waveform_segments`] の、LOD ピラミッドに呼び出し側の `lod` を使う版。`lod` は `source` の素材に 1 つ
+    /// (違う素材で使い回すと、描くたびに作り直しになる)。
+    pub fn waveform_segments_with_lod<'s>(
+        &mut self,
+        id: impl Hash,
+        lod: &WaveformLod,
+        source: WaveformSource<'s>,
+        segments: &[WaveformSegment],
+        style: WaveformStyle,
+    ) -> WaveformResponse {
+        self.waveform_at(WidgetId::ROOT.child((b"waveform", &id)), Some(lod), source, segments, style)
+    }
+
+    fn waveform_at<'s>(
+        &mut self,
+        wid: WidgetId,
+        lod: Option<&WaveformLod>,
+        source: WaveformSource<'s>,
+        segments: &[WaveformSegment],
+        style: WaveformStyle,
+    ) -> WaveformResponse {
+        // lod が無ければ pyramid は wid 経由の widget_state で持つので、closure 内で取り直す。
         // source / style は closure 内で borrow / Copy。
         let input_hash = segments_input_hash(&source, segments, style);
         self.with_widget_node(wid, input_hash, |ui| {
@@ -1206,7 +1255,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 let Some(seg) = cull_segment(seg, clip) else {
                     continue;
                 };
-                build_waveform_segment(ui, wid, &source, &seg, style, &mut lines);
+                build_waveform_segment(ui, (wid, lod), &source, &seg, style, &mut lines);
                 bbox = Some(match bbox {
                     None => seg.rect,
                     Some(b) => {
@@ -1597,5 +1646,29 @@ mod tests {
 
         let reference = build_full(&SampleSlices::Planar(&planes2), 20_000);
         assert_pyramid_eq(&reference, &p);
+    }
+
+    /// 同じ `lod` を渡した波形は、別の id でも、全サンプルを読むのは最初の 1 度だけ。
+    #[test]
+    fn a_shared_lod_is_built_once() {
+        let samples = deterministic_samples(20_000, 0);
+        let silence = vec![0.0; 20_000];
+        let lod = WaveformLod::default();
+        let mut host: crate::UiHost<()> = crate::UiHost::no_redraw();
+        let screen = daw_ui_platform::PhysicalSize { width: 200, height: 100 };
+        let mut draw = |id: u32, samples: &[f32], lod: &WaveformLod| {
+            let mut scene = daw_ui_renderer::Scene::new();
+            host.frame_to_edits(&(), &mut scene, screen, crate::FrameInput::default(), |(), ui| {
+                let source = WaveformSource { samples: SampleSlices::Mono(samples), valid_len: 20_000, generation: 1, sample_rate: 48_000 };
+                let view = WaveformView { len_samples: 20_000, ..WaveformView::default() };
+                let seg = WaveformSegment { rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 }, view };
+                ui.waveform_segments_with_lod(id, lod, source, &[seg], WaveformStyle::from_palette(&Palette::dark()));
+            });
+            scene.iter_lines().flat_map(|b| b.segments.iter().map(|s| (s.a, s.b)).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        let first = draw(1, &samples, &lod);
+        // 中身を読み直していれば、無音の平らな線になる。
+        assert_eq!(first, draw(2, &silence, &lod));
+        assert_ne!(first, draw(3, &silence, &WaveformLod::default()));
     }
 }

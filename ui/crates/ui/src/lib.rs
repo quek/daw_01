@@ -101,6 +101,6 @@ pub use widgets::toggle_button::{
 };
 pub use widgets::xy_point::{XyAxes, XyPointResponse, XyPointStyle};
 pub use widgets::waveform::{
-    ChannelLayout, SampleSlices, WaveformHit, WaveformRenderMode, WaveformResponse,
+    ChannelLayout, SampleSlices, WaveformHit, WaveformLod, WaveformRenderMode, WaveformResponse,
     WaveformSegment, WaveformSource, WaveformStyle, WaveformView,
 };
