@@ -53,20 +53,6 @@ impl PluginStateDigest {
         Self(states.iter().filter(|s| s.error.is_none()).map(|s| (s.device_id, hash(s))).collect())
     }
 
-    /// 両方にある device のうち、**基準の後でユーザーの手が届いていて** (`reached`) state の bytes も違うもの。
-    /// bytes だけでは比べない — 触っていなくても取るたびに bytes が変わる plugin が多い (module doc の B)。
-    /// `skip` の device は比べない。片方にしか無い device は数えない — device の増減は Song の編集で、
-    /// そちらの dirty が見ている。
-    fn differing(&self, baseline: &Self, reached: &HashSet<u64>, skip: &HashSet<u64>) -> Vec<u64> {
-        let differs = |(id, hash): (&u64, &u64)| {
-            let compared = reached.contains(id) && !skip.contains(id);
-            (compared && baseline.0.get(id).is_some_and(|b| b != hash)).then_some(*id)
-        };
-        let mut ids: Vec<u64> = self.0.iter().filter_map(differs).collect();
-        ids.sort_unstable();
-        ids
-    }
-
     /// `other` にしか無い device を足す (既にある device の指紋は変えない)。
     fn add_missing(&mut self, other: Self) {
         for (id, hash) in other.0 {
@@ -155,8 +141,18 @@ impl PluginStateBaseline {
         self.known.0.extend(saved.0);
     }
 
+    /// 変わったとみなす device: 基準があり、**基準の後でユーザーの手が届いていて** (`reached`)、state の bytes が違うか、
+    /// state を取れなかった (変わったか分からない) もの。
+    /// bytes だけでは比べない — 触っていなくても取るたびに bytes が変わる plugin が多い (module doc の B)。
+    /// `skip` の device は比べない。片方にしか無い device は数えない — device の増減は Song の編集で、
+    /// そちらの dirty が見ている。
     fn changed_since_baseline(&self, states: &[SlotState], skip: &HashSet<u64>) -> Vec<u64> {
-        PluginStateDigest::of(states).differing(&self.known, &self.reached, skip)
+        let now = PluginStateDigest::of(states);
+        let differs = |id: &u64| self.known.0.get(id).is_some_and(|saved| now.0.get(id) != Some(saved));
+        let compared = |id: &u64| self.reached.contains(id) && !skip.contains(id);
+        let mut ids: Vec<u64> = states.iter().map(|s| s.device_id).filter(|id| compared(id) && differs(id)).collect();
+        ids.sort_unstable();
+        ids
     }
 }
 
@@ -361,7 +357,7 @@ mod tests {
         baseline.changed_since_baseline(now, &skip.iter().copied().collect())
     }
 
-    /// 比べるのは両方にある device だけ。取得に失敗した device は比べない。
+    /// 比べるのは両方にある device だけ。取得に失敗した device は、触っていれば変わったものとして扱う。
     #[test]
     fn digest_compares_only_devices_present_on_both_sides() {
         let mut baseline = saved(&[state(1, b"a"), state(2, b"b")]);
@@ -370,8 +366,11 @@ mod tests {
         assert_eq!(changed(&mut baseline, &now, &[]), [2]);
         assert!(changed(&mut baseline, &now, &[2]).is_empty(), "host が値を書き続ける device");
         assert!(changed(&mut baseline, &[touched(1, b"a", 7), touched(3, b"new", 7)], &[]).is_empty(), "増えた device");
-        let failed = SlotState { error: Some("save failed".into()), data: None, ..touched(2, b"", 7) };
-        assert!(changed(&mut baseline, &[touched(1, b"a", 7), failed], &[]).is_empty(), "取れなかった device");
+        let failed = |id| SlotState { error: Some("save failed".into()), data: None, ..touched(id, b"", 7) };
+        let now = [failed(1), failed(2), failed(3)];
+        assert_eq!(changed(&mut baseline, &now, &[2]), [1], "触った device の state を取れなければ、変わったものとして聞く");
+        let mut untouched = saved(&[touched(1, b"a", 7)]);
+        assert!(changed(&mut untouched, &[failed(1)], &[]).is_empty(), "触っていない device");
     }
 
     /// bytes が違っても、基準の後でユーザーの手が届いていない device は変更に数えない (触っていなくても
@@ -441,10 +440,8 @@ mod tests {
     /// 後から足した plugin の基準を取るとき、既にある device の基準は動かさない。
     #[test]
     fn a_later_baseline_does_not_overwrite_known_devices() {
-        let mut known = PluginStateDigest::of(&[state(1, b"at load")]);
-        known.add_missing(PluginStateDigest::of(&[state(1, b"touched since"), state(2, b"new")]));
-        let (reached, none) = (HashSet::from([1, 2]), HashSet::new());
-        assert_eq!(PluginStateDigest::of(&[state(1, b"touched since")]).differing(&known, &reached, &none), [1]);
-        assert!(PluginStateDigest::of(&[state(2, b"new")]).differing(&known, &reached, &none).is_empty());
+        let mut baseline = saved(&[state(1, b"at load")]);
+        baseline.known.add_missing(PluginStateDigest::of(&[state(1, b"touched since"), state(2, b"new")]));
+        assert_eq!(changed(&mut baseline, &[touched(1, b"touched since", 7), touched(2, b"new", 7)], &[]), [1]);
     }
 }

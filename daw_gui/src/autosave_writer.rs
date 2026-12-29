@@ -14,7 +14,7 @@
 //! process で 1 つなのは、守る対象 (path ごとのファイル) が process で共有だから (タブごとに持つと別のタブの文書を閉じる
 //! 削除と順序付けられない)。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::Instant;
@@ -26,8 +26,35 @@ use common::model::{Song, ViewState};
 struct State {
     /// path ごとの世代。削除と改名で 1 進む。worker は仕事を出した時点の値と比べる。
     generation: HashMap<PathBuf, u64>,
-    /// 書いている最中の path (同じ path へ 2 本目を出さない)。
-    in_flight: HashSet<PathBuf>,
+    /// 書いている最中の path (同じ path へ 2 本目を出さない) と、その間に頼まれた分。worker が書き終わったら続けて書く
+    /// (最後に頼まれたものだけ)。
+    in_flight: HashMap<PathBuf, Option<Job>>,
+}
+
+/// 書く中身 ([`crate::state::AppData::autosave_content`])。
+#[derive(Default)]
+pub struct AutosaveContent {
+    pub song: Song,
+    pub view: ViewState,
+    /// 公開したら消すファイル (控えに載るまで残しておく録音の名前。[`crate::state::UnwrittenTake`])。
+    pub release: Vec<PathBuf>,
+}
+
+/// 1 回ぶんの書き出し。
+struct Job {
+    /// 頼まれた時点の `path` の世代。
+    generation: u64,
+    content: AutosaveContent,
+}
+
+impl State {
+    /// `path` にこれまで頼まれた書き込みを、公開させない。
+    fn supersede(&mut self, path: &Path) {
+        *self.generation.entry(path.to_path_buf()).or_insert(0) += 1;
+        if let Some(next) = self.in_flight.get_mut(path) {
+            *next = None;
+        }
+    }
 }
 
 pub struct AutosaveWriter {
@@ -48,10 +75,34 @@ pub fn writer() -> &'static AutosaveWriter {
 struct InFlight {
     writer: &'static AutosaveWriter,
     path: PathBuf,
+    /// もう外した ([`Self::next`])。直後に始まった別の書き込みの印を、drop で外さない。
+    cleared: bool,
+}
+
+impl InFlight {
+    fn new(writer: &'static AutosaveWriter, path: PathBuf) -> Self {
+        Self { writer, path, cleared: false }
+    }
+
+    /// 書いている間に頼まれた分。無ければ、同じ鍵の中で印を外す (外す直前に頼まれた分を取りこぼさない)。
+    fn next(&mut self) -> Option<Job> {
+        let mut st = self.writer.lock();
+        let job = st.in_flight.get_mut(&self.path).and_then(Option::take);
+        if job.is_none() {
+            st.in_flight.remove(&self.path);
+            self.cleared = true;
+            self.writer.idle.notify_all();
+        }
+        job
+    }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
+        if self.cleared {
+            return;
+        }
+        // [`Self::next`] を通らずに終わった ([`AutosaveWriter::write_now`] / panic)。
         self.writer.lock().in_flight.remove(&self.path);
         self.writer.idle.notify_all();
     }
@@ -67,24 +118,29 @@ impl AutosaveWriter {
         st.generation.get(path).copied().unwrap_or(0)
     }
 
-    /// `song` / `view` を `path` へ書く仕事を worker に出す。同じ `path` を書いている最中なら出さずに `false`
-    /// (次の機会に書く)。結果はログに出す (UI へは返さない — 失敗しても次の 60 秒でもう一度書く)。
-    pub fn spawn_write(&'static self, path: PathBuf, song: Song, view: ViewState) -> bool {
-        let generation = {
+    /// `content` を `path` へ書く仕事を worker に出す。同じ `path` を書いている最中なら、終わってから書く。`false` = 出せなかった。
+    /// 結果はログに出す (UI へは返さない — 失敗しても次の 60 秒でもう一度書く)。
+    pub fn spawn_write(&'static self, path: PathBuf, content: AutosaveContent) -> bool {
+        let first = {
             let mut st = self.lock();
-            if !st.in_flight.insert(path.clone()) {
-                tracing::debug!(path = %path.display(), "autosave still writing; will retry later");
-                return false;
+            let job = Job { generation: Self::generation_of(&st, &path), content };
+            if let Some(next) = st.in_flight.get_mut(&path) {
+                *next = Some(job);
+                return true;
             }
-            Self::generation_of(&st, &path)
+            st.in_flight.insert(path.clone(), None);
+            job
         };
-        let guard = InFlight { writer: self, path: path.clone() };
+        let mut mark = InFlight::new(self, path);
         let spawned = std::thread::Builder::new().name("autosave".into()).spawn(move || {
-            let _guard = guard;
-            match self.write_unless_removed(&path, generation, song, &view) {
-                Ok(true) => tracing::info!(path = %path.display(), "autosaved"),
-                Ok(false) => tracing::info!(path = %path.display(), "autosave dropped (removed while writing)"),
-                Err(e) => tracing::warn!(error = ?e, path = %path.display(), "autosave failed"),
+            let mut next = Some(first);
+            while let Some(job) = next {
+                match self.write_unless_removed(&mark.path, job) {
+                    Ok(true) => tracing::info!(path = %mark.path.display(), "autosaved"),
+                    Ok(false) => tracing::info!(path = %mark.path.display(), "autosave dropped (removed while writing)"),
+                    Err(e) => tracing::warn!(error = ?e, path = %mark.path.display(), "autosave failed"),
+                }
+                next = mark.next();
             }
         });
         // thread を作れなかった (資源切れ): 渡した印は閉包と一緒に戻らず drop 済みなので、書いている最中の記録も外れている。
@@ -95,26 +151,28 @@ impl AutosaveWriter {
         true
     }
 
-    /// `song` / `view` を `path` へ、呼んだスレッドで書き切る (終了時の持ち越し: 書けたかを呼び出し側が見て、
-    /// 書けなければユーザーに聞く)。同じ `path` を書いている最中なら、それが終わるのを待ってから書く。
-    pub fn write_now(&'static self, path: &Path, song: Song, view: &ViewState) -> anyhow::Result<()> {
+    /// `content` を `path` へ、呼んだスレッドで書き切る (終了時の持ち越し: 書けたかを呼び出し側が見て、
+    /// 書けなければユーザーに聞く)。同じ `path` を書いている最中なら、それが終わるのを待ってから書く (その次に
+    /// 頼まれていた分は、この中身より古いので捨てる)。
+    pub fn write_now(&'static self, path: &Path, content: AutosaveContent) -> anyhow::Result<()> {
         let generation = {
             let mut st = self.lock();
-            while st.in_flight.contains(path) {
+            while let Some(next) = st.in_flight.get_mut(path) {
+                *next = None;
                 st = self.idle.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
-            st.in_flight.insert(path.to_path_buf());
+            st.in_flight.insert(path.to_path_buf(), None);
             Self::generation_of(&st, path)
         };
-        let _guard = InFlight { writer: self, path: path.to_path_buf() };
-        anyhow::ensure!(self.write_unless_removed(path, generation, song, view)?, "removed while writing");
+        let _mark = InFlight::new(self, path.to_path_buf());
+        anyhow::ensure!(self.write_unless_removed(path, Job { generation, content })?, "removed while writing");
         Ok(())
     }
 
-    /// serialize → 一時ファイルへ書いて確定 (鍵の外) → 鍵の中で世代を照合して公開。公開したら `Ok(true)`、
+    /// serialize → 一時ファイルへ書いて確定 (鍵の外) → 鍵の中で世代を照合して公開。公開したら `release` を消して `Ok(true)`、
     /// 書いている間に消された (世代が進んだ) なら公開せずに `Ok(false)` (一時ファイルは drop で消える)。
-    fn write_unless_removed(&self, path: &Path, generation: u64, song: Song, view: &ViewState) -> anyhow::Result<bool> {
-        let json = common::project::serialize_project(song, Some(view))?;
+    fn write_unless_removed(&self, path: &Path, Job { generation, content }: Job) -> anyhow::Result<bool> {
+        let json = common::project::serialize_project(content.song, Some(&content.view))?;
         let pending = PendingFile::new(path);
         std::fs::write(pending.path(), json.as_bytes())?;
         pending.sync()?;
@@ -124,6 +182,7 @@ impl AutosaveWriter {
         }
         pending.publish_replace()?;
         drop(st);
+        crate::unsaved_place::remove_files(&content.release, "take name kept until the autosave");
         Ok(true)
     }
 
@@ -131,7 +190,7 @@ impl AutosaveWriter {
     /// 無い。消したら `Ok(true)`、もともと無ければ `Ok(false)`。
     pub fn remove(&self, path: &Path) -> std::io::Result<bool> {
         let mut st = self.lock();
-        *st.generation.entry(path.to_path_buf()).or_insert(0) += 1;
+        st.supersede(path);
         match std::fs::remove_file(path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -144,7 +203,7 @@ impl AutosaveWriter {
     pub fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         let mut st = self.lock();
         for path in [from, to] {
-            *st.generation.entry(path.to_path_buf()).or_insert(0) += 1;
+            st.supersede(path);
         }
         std::fs::rename(from, to)
     }
@@ -176,7 +235,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for i in 0..20 {
             let path = dir.path().join(format!("p{i}.autosave.daw"));
-            assert!(writer().spawn_write(path.clone(), Song::default(), ViewState::default()));
+            assert!(writer().spawn_write(path.clone(), AutosaveContent::default()));
             writer().remove(&path).unwrap();
             writer().wait_idle();
             assert!(!path.exists(), "消した後に書き戻した: {}", path.display());
@@ -185,19 +244,19 @@ mod tests {
         for i in 0..20 {
             let (from, to) = (dir.path().join(format!("f{i}.autosave.daw")), dir.path().join(format!("t{i}.autosave.daw")));
             std::fs::write(&from, b"renamed").unwrap();
-            assert!(writer().spawn_write(to.clone(), Song::default(), ViewState::default()));
+            assert!(writer().spawn_write(to.clone(), AutosaveContent::default()));
             writer().rename(&from, &to).unwrap();
             writer().wait_idle();
             assert_eq!(std::fs::read(&to).unwrap(), b"renamed");
 
-            assert!(writer().spawn_write(to.clone(), Song::default(), ViewState::default()));
+            assert!(writer().spawn_write(to.clone(), AutosaveContent::default()));
             writer().rename(&to, &from).unwrap();
             writer().wait_idle();
             assert!(!to.exists(), "改名した後に元の名前へ書き戻した");
         }
         // 消していなければ書く。
         let kept = dir.path().join("kept.autosave.daw");
-        assert!(writer().spawn_write(kept.clone(), Song::default(), ViewState::default()));
+        assert!(writer().spawn_write(kept.clone(), AutosaveContent::default()));
         writer().wait_idle();
         assert!(common::project::load_project(&kept).is_ok());
         let partials = std::fs::read_dir(dir.path())
@@ -205,5 +264,19 @@ mod tests {
             .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(common::atomic_file::PARTIAL_SUFFIX))
             .count();
         assert_eq!(partials, 0, "一時ファイルを残した");
+    }
+
+    /// 書いている最中に頼まれた分も、書き終わったら書く (最後に頼まれた中身が残る)。
+    #[test]
+    fn 書いている最中に頼んだ分も書く() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..20 {
+            let path = dir.path().join(format!("p{i}.autosave.daw"));
+            for bpm in [101.0, 102.0, 103.0] {
+                assert!(writer().spawn_write(path.clone(), AutosaveContent { song: Song { bpm, ..Song::default() }, ..AutosaveContent::default() }));
+            }
+            writer().wait_idle();
+            assert_eq!(common::project::load_project(&path).unwrap().song.bpm, 103.0);
+        }
     }
 }

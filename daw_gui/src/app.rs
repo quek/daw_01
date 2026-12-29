@@ -276,6 +276,7 @@ impl AppData {
             },
             // r.md #61: 起動直後は `Running`。終了要求で `Draining` に入る。
             shutdown: crate::shutdown::ShutdownState::default(),
+            event_depth: 0,
             // r.md #50: メーター設定の初期値は app_config から。`active` は
             // 「パネルが描かれているか」で、view が毎フレーム同期する。
             meter_control: std::sync::Arc::new(std::sync::Mutex::new(
@@ -366,6 +367,17 @@ impl AppData {
     /// 操作名は、ここで開いて閉じる event の scope (`SongDoc::begin_event` / `end_event`)
     /// が決める。view から handler を直に呼んだ編集は操作名を持たない別 step になる。
     pub fn handle_event(&mut self, event: AppEvent) {
+        self.event_depth += 1;
+        self.handle_event_nested(event);
+        self.event_depth -= 1;
+        // どのタブへ配った event でも、元のタブへ戻った後に 1 回だけ。訪問中 (`Self::release` など、訪ねた先で event を出す
+        // ものを含む) に回すと、聞く相手のタブを前に出しても訪問の終わりに元のタブへ戻され、別の曲の上で聞くことになる。
+        if self.event_depth == 0 && self.tabs.visiting_from.is_none() && !self.shutdown.is_shutting_down() {
+            self.resume_guards_after_takes();
+        }
+    }
+
+    fn handle_event_nested(&mut self, event: AppEvent) {
         // (r.md #61) 終了シーケンス中は **全 event を捨てる**。
         //
         // `Draining` は「子プロセスの teardown を待つ間もイベントループが回り
@@ -418,7 +430,6 @@ impl AppData {
         });
         if outermost {
             self.resume_renders_in_other_tabs(project);
-            self.resume_guards_after_takes();
         }
         // edit_song が export 中拒否を予約していたら status に表示する
         // (song 凍結の単一保証点は SongDoc::edit、 旧 allow-list gate の置換)。

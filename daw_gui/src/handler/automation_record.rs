@@ -449,7 +449,7 @@ impl AppData {
 
     /// ループで回っている範囲。範囲が決まっていなければ、engine はクリップのある所を回る
     /// (`common::timing::effective_loop_bounds`)。
-    fn looped_span(&self) -> Option<(f64, f64)> {
+    pub(super) fn looped_span(&self) -> Option<(f64, f64)> {
         let region = self.cur.transport.loop_region;
         if !region.enabled {
             None

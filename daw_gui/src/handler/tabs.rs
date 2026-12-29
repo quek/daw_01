@@ -17,6 +17,7 @@ use common::protocol::{AudioCommand, ProjectKey};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
 use crate::event_tabs::TabEvent;
+use crate::handler::audio_rec::Leaving;
 use crate::shutdown::QuitRequest;
 use crate::state::{AppData, ProjectState};
 
@@ -337,7 +338,7 @@ impl AppData {
     pub(crate) fn continue_quit(&mut self, req: QuitRequest) {
         // 録音は全タブ一度に止める (1 つずつ聞いている間、残りが録り続けないように)。
         self.for_each_tab(|app| {
-            app.stop_recording_before_closing();
+            app.stop_recording_before_closing(Leaving::Quit);
         });
         for key in self.tabs.order.clone() {
             if self.tab_blocks_quit(key) {

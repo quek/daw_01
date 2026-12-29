@@ -398,6 +398,10 @@ impl ScriptHost {
             let names: Vec<&str> = stragglers.iter().map(|k| k.as_str()).collect();
             tracing::warn!(?names, "script mode: children did not exit in time");
         }
+        // 書きかけの控えと、書けた後に消すファイルを、途中で打ち切らない (GUI では `AppData::on_shutdown` が待つ)。
+        if !crate::autosave_writer::writer().wait_idle_until(std::time::Instant::now() + crate::shutdown::DRAIN_TIMEOUT) {
+            tracing::warn!("script mode: the autosave writer did not finish in time");
+        }
         drop(supervisor);
         // 上で `wait_for_children_exit` 済み。二重に待たせない。
         bootstrap.shutdown(true);

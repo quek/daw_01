@@ -314,10 +314,21 @@ fn remove_place(dirs: &AppDirs, id: DocId, lock: PlaceLock) {
 }
 
 fn remove_logged(path: &Path, removed: io::Result<()>) {
+    log_removal(path, removed, "unsaved media place");
+}
+
+/// `files` を消す。無ければ何もせず、消せなければログに出す。`what` はログの文言。
+pub(crate) fn remove_files(files: &[PathBuf], what: &str) {
+    for file in files {
+        log_removal(file, fs::remove_file(file), what);
+    }
+}
+
+fn log_removal(path: &Path, removed: io::Result<()>, what: &str) {
     match removed {
-        Ok(()) => tracing::info!(path = %path.display(), "removed (unsaved media place)"),
+        Ok(()) => tracing::info!(path = %path.display(), "removed ({what})"),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => tracing::warn!(error = %e, path = %path.display(), "failed to remove (unsaved media place)"),
+        Err(e) => tracing::warn!(error = %e, path = %path.display(), "failed to remove ({what})"),
     }
 }
 
