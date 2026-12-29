@@ -393,9 +393,10 @@ impl ClipCopy {
 
     /// `song` へ貼るクリップ (id は 0 = 置く側が採番、content は `content_id`)。clipboard から戻す口はここだけ。
     /// `same_project` (同じ id 空間、`AppData::paste_source`) でなければコードの記録を捨てる ([`Self::chord_basis`])。
-    /// `media` は、content を取り込んだときに素材の id を張り替えた表。
+    /// `media` は、content を取り込んだときに素材の id を張り替えた表。`room` は次に貼るクリップまでの拍 (セルは `None`、
+    /// [`Clip::fit_to_content`])。
     #[must_use]
-    pub fn to_clip(&self, song: &Song, start_beat: f64, content_id: ContentId, same_project: bool, media: &MediaRemap) -> Clip {
+    pub fn to_clip(&self, song: &Song, start_beat: f64, content_id: ContentId, same_project: bool, media: &MediaRemap, room: Option<f64>) -> Clip {
         let mut clip = Clip {
             id: 0,
             start_beat,
@@ -421,7 +422,7 @@ impl ClipCopy {
             raw_heads: self.raw_heads.clone(),
         };
         if let Some(now) = song.clip_contents.get(&content_id) {
-            clip.fit_raw_heads(&self.content, now, media);
+            clip.fit_to_content(&self.content, now, media, room);
         }
         clip
     }

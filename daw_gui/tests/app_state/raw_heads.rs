@@ -543,3 +543,67 @@ fn 素材の_id_が替わる曲へ貼っても_頭の素材は変わらない() 
     to.paste_launcher_cells(payload, 0, LauncherFocus { row, scene_index: 0 }, &cells.media);
     check_head(&to, "セル", &to.cur.song_doc.song().tracks[0].session_clips[0].clip.clone());
 }
+
+/// 写してから曲のテンポを変えて貼ると、同じ中身を見せている元のクリップ・セルと同じ窓・同じ頭になる。
+#[test]
+fn 写した後に_bpm_を変えて貼っても_元と同じ長さと頭になる() {
+    use daw_gui::event_launcher::{
+        ArrangementClipRef, ClipToCellDrop, LauncherCellKey, LauncherDropMode, LauncherEvent, LauncherPane, LauncherRow,
+    };
+    use daw_gui::state::LauncherFocus;
+    use daw_gui::widgets::select_modifier::SelectModifier;
+    let row = LauncherRow::Track(TRACK);
+    for bpm in [60.0, 97.0, 240.0] {
+        let mut app = app(StretchMode::Raw);
+        app.edit_song(|song| {
+            song.song_lanes.clear();
+            song.split_clip(CLIP, &[4.0]);
+        });
+        let back = ClipKey { track_id: TRACK, clip_id: at(&app, 4.0).id };
+        let clip = copied(&mut app, 4.0);
+        app.copy_tracks(vec![TRACK]);
+        let track = ClipboardEnvelope::from_json(&app.ui_ephemeral.pending_clipboard_write.take().expect("写し")).expect("写し");
+        let time = app.cur.song_doc.song().copy_time_range(0.0, 8.0).expect("写し");
+        let drop = ClipToCellDrop { from: ArrangementClipRef::Track(back), span: (4.0, 8.0), to_row: row, to_scene_index: 0 };
+        app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells { drops: vec![drop], mode: LauncherDropMode::CopyLinked }));
+        let clip_id = app.cur.song_doc.song().tracks[0].session_clips[0].clip.id;
+        let cell = LauncherCellKey::Track(ClipKey { track_id: TRACK, clip_id });
+        app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell { cell, modifier: SelectModifier::Single, pane: LauncherPane::Band }));
+        let cells = ClipboardEnvelope::from_json(&app.copy_launcher_cells_clip().expect("写せる").0).expect("写し");
+
+        app.handle_event(AppEvent::SetSongBpmFromScrub(bpm));
+        let assert_same = |app: &AppData, what: &str, got: &Clip, want: &Clip| {
+            assert_eq!(got.content_id, want.content_id, "前提: {what} は中身を共有する");
+            let window = |c: &Clip| (c.length_beats, c.content_offset_beats);
+            let ((l, o), (want_l, want_o)) = (window(got), window(want));
+            assert!((l - want_l).abs() < 1e-6 && (o - want_o).abs() < 1e-6, "{what} {bpm} BPM: {:?} / {:?}", (l, o), (want_l, want_o));
+            close(&format!("{what} {bpm} BPM"), head(app, got), head(app, want));
+        };
+        let (front, back) = (at(&app, 0.0), at(&app, 4.0));
+        close("前提: 元の後ろの片", head(&app, &back), 296_000.0);
+
+        paste(&mut app, clip, true, 40.0);
+        assert_same(&app, "クリップ", &at(&app, 40.0), &back);
+
+        app.edit_song(|song| song.paste_time_range(80.0, &time));
+        assert_same(&app, "時間の前の片", &at(&app, 80.0), &front);
+        // 空けた時間 (写した範囲の長さ) からは、はみ出さない。
+        let want = Clip { length_beats: back.length_beats.min(4.0), ..back.clone() };
+        assert_same(&app, "時間の後ろの片", &at(&app, 84.0), &want);
+
+        let ClipboardPayload::LauncherCells(payload) = cells.payload else { panic!("セルの写し") };
+        let pid = app.cur.song_doc.song().project_id;
+        app.paste_launcher_cells(payload, pid, LauncherFocus { row, scene_index: 1 }, &cells.media);
+        let of = |i: usize| app.cur.song_doc.song().tracks[0].session_clips[i].clip.clone();
+        assert_same(&app, "セル", &of(1), &of(0));
+
+        // 新しいトラックは上に入る。
+        paste(&mut app, track, true, 0.0);
+        let song = app.cur.song_doc.song();
+        let pasted = song.tracks.iter().find(|t| t.id != TRACK && t.clips.len() == 2).expect("貼ったトラック");
+        for want in [&front, &back] {
+            let got = pasted.clips.iter().find(|c| (c.start_beat - want.start_beat).abs() < 1e-6).expect("片");
+            assert_same(&app, "トラック", got, want);
+        }
+    }
+}

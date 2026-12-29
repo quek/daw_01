@@ -940,7 +940,7 @@ impl Clip {
     /// 頭から読む)。
     ///
     /// 別の曲へ貼ると素材の id も替わっているので、`media` (写した時の id → いまの id) を通して比べる。
-    pub fn fit_raw_heads(&mut self, copied: &ClipContent, now: &ClipContent, media: &MediaRemap) {
+    pub(super) fn fit_raw_heads(&mut self, copied: &ClipContent, now: &ClipContent, media: &MediaRemap) {
         let of = |content| Events::of(content, &MediaPools::default());
         let (Some(copied), Some(now)) = (of(copied), of(now)) else { return };
         self.raw_heads.retain_mut(|h| {
