@@ -154,6 +154,8 @@ pub struct Lv2Plugin {
     callbacks: HostCallbacks,
     /// 最後にホストへ知らせた latency (`idle` が latency ポートの変化を見張る — LV2 には変化の通知が無い)。
     reported_latency: u32,
+    /// instantiate し直した後に戻せなかった状態。保存にはこれを返す。
+    unrestored: Option<CString>,
 }
 
 // SAFETY: lilv の world / plugin / instance は plugin-main スレッドからだけ呼ぶ (main half は plugin-main が所有する)。
@@ -227,6 +229,7 @@ impl Lv2Plugin {
             processing: false,
             callbacks,
             reported_latency: 0,
+            unrestored: None,
         };
         me.load_default_state();
         Ok(me)
@@ -245,6 +248,13 @@ impl Lv2Plugin {
     #[cfg(test)]
     pub(super) fn control_value(&self, port: u32) -> Option<f32> {
         self.shared.get(port)
+    }
+
+    /// インスタンスの `extension_data` を差し替える (worker と UI は使わないプラグインで)。
+    #[cfg(test)]
+    pub(super) fn replace_extension_data(&self, f: unsafe extern "C" fn(*const c_char) -> *const c_void) {
+        let descriptor = lv2_sys::LV2_Descriptor { extension_data: Some(f), ..*self.instance.descriptor() };
+        unsafe { (*self.instance.raw).lv2_descriptor = Box::leak(Box::new(descriptor)) };
     }
 
     /// 直近の `run` に渡した制御ポートの値。
@@ -280,7 +290,11 @@ impl Lv2Plugin {
         }
         let ranges_changed = layout.ports.iter().any(|p| p.sample_rate_relative);
         self.layout = layout;
-        self.restore_state_string(&saved)?;
+        if let Err(e) = self.restore_state_string(&saved) {
+            // 既定のままになった中身で、曲の設定を上書きしない。
+            self.unrestored = Some(saved);
+            return Err(e);
+        }
         if ranges_changed {
             // param の範囲が変わった — daw_gui に param 一覧を取り直させる (CLAP の `params.rescan` と同じ口)。
             (self.callbacks.on_params_rescan)();
@@ -296,13 +310,16 @@ impl Lv2Plugin {
 
     /// lilv の state を Turtle の文字列で。
     fn save_state_string(&self) -> Result<CString> {
+        if let Some(kept) = &self.unrestored {
+            return Ok(kept.clone());
+        }
         let urid = self.world.urid();
         let ctx = self.port_value_ctx();
         let flags = (lv2_sys::LV2_State_Flags::LV2_STATE_IS_POD | lv2_sys::LV2_State_Flags::LV2_STATE_IS_PORTABLE).0;
-        let state = unsafe {
+        let (state, status) = super::state::with_status(self.instance.rt(), |instance| unsafe {
             ffi::lilv_state_new_from_instance(
                 self.plugin,
-                self.instance.raw,
+                instance,
                 urid.map_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),
@@ -313,8 +330,12 @@ impl Lv2Plugin {
                 flags,
                 self.instance.features.main_thread_ptr(),
             )
-        };
+        });
         anyhow::ensure!(!state.is_null(), "lilv_state_new_from_instance failed");
+        if let Err(e) = super::state::check("save", status) {
+            unsafe { ffi::lilv_state_free(state) };
+            return Err(e);
+        }
         let s = unsafe {
             ffi::lilv_state_to_string(self.world.raw(), urid.map_ptr(), urid.unmap_ptr(), state, STATE_URI.as_ptr(), std::ptr::null())
         };
@@ -329,7 +350,8 @@ impl Lv2Plugin {
         let urid = self.world.urid();
         let state = unsafe { ffi::lilv_state_new_from_string(self.world.raw(), urid.map_ptr(), turtle.as_ptr()) };
         anyhow::ensure!(!state.is_null(), "not a valid LV2 state (lilv_state_new_from_string failed)");
-        self.restore_state(state);
+        self.restore_state(state)?;
+        self.unrestored = None;
         Ok(())
     }
 
@@ -348,25 +370,33 @@ impl Lv2Plugin {
             tracing::warn!(plugin = %self.name, "plugin uses state:loadDefaultState but has no default state");
             return;
         }
-        self.restore_state(state);
-        tracing::info!(plugin = %self.name, "LV2 default state restored");
+        match self.restore_state(state) {
+            Ok(()) => tracing::info!(plugin = %self.name, "LV2 default state restored"),
+            Err(e) => tracing::warn!(plugin = %self.name, error = %e, "LV2 default state not restored"),
+        }
     }
 
-    /// `state` を復元して free する (Instantiation class — worker の gate を持つ)。
-    fn restore_state(&mut self, state: *mut ffi::LilvState) {
+    /// `state` を復元して free する (Instantiation class — worker の gate を持つ)。失敗しても、制御ポートの値は入っている。
+    fn restore_state(&mut self, state: *mut ffi::LilvState) -> Result<()> {
         let ctx = self.port_value_ctx();
         let _gate = self.instance.instantiation_lock();
-        unsafe {
+        let ((), status) = super::state::with_status(self.instance.rt(), |instance| unsafe {
             ffi::lilv_state_restore(
                 state,
-                self.instance.raw,
+                instance,
                 Some(set_port_value),
                 std::ptr::from_ref(&ctx).cast_mut().cast::<c_void>(),
                 0,
                 self.instance.features.main_thread_ptr(),
             );
             ffi::lilv_state_free(state);
+        });
+        if status == lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_PROPERTY {
+            // 前の版が保存していない値があるだけ (その値は既定のまま)。
+            tracing::info!(plugin = %self.name, "LV2 state has no value for some properties");
+            return Ok(());
         }
+        super::state::check("restore", status)
     }
 
     fn call_activate(&self) {

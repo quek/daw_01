@@ -265,6 +265,49 @@ fn an_instrument_with_an_audio_input_is_an_instrument_without_the_spec_bundle() 
     assert_eq!(db_features(&world, plugin, &layout), ["instrument"]);
 }
 
+/// [`fail_state`] の save / restore が返す status。
+static STATE_STATUS: AtomicU32 = AtomicU32::new(lv2_sys::LV2_State_Status_LV2_STATE_SUCCESS);
+
+/// `p` の state の save / restore を、[`STATE_STATUS`] を返すだけの物に差し替える。
+fn fail_state(p: &Lv2Plugin) {
+    unsafe extern "C" fn save(
+        _: LV2_Handle,
+        _: lv2_sys::LV2_State_Store_Function,
+        _: lv2_sys::LV2_State_Handle,
+        _: u32,
+        _: *const *const lv2_sys::LV2_Feature,
+    ) -> u32 {
+        STATE_STATUS.load(Ordering::Relaxed)
+    }
+    unsafe extern "C" fn restore(
+        _: LV2_Handle,
+        _: lv2_sys::LV2_State_Retrieve_Function,
+        _: lv2_sys::LV2_State_Handle,
+        _: u32,
+        _: *const *const lv2_sys::LV2_Feature,
+    ) -> u32 {
+        STATE_STATUS.load(Ordering::Relaxed)
+    }
+    unsafe extern "C" fn extension(_: *const std::ffi::c_char) -> *const c_void {
+        static STATE: lv2_sys::LV2_State_Interface = lv2_sys::LV2_State_Interface { save: Some(save), restore: Some(restore) };
+        (&raw const STATE).cast()
+    }
+    p.replace_extension_data(extension);
+}
+
+/// save / restore の失敗は失敗として返る (曲の前の設定を残すのは daw_gui)。前の版に無い値があるだけなら失敗にしない。
+#[test]
+fn a_failed_state_save_or_restore_is_an_error() {
+    let mut p = load(EPIANO, 48_000.0);
+    fail_state(&p);
+    let saved = p.state_save().unwrap().unwrap();
+    STATE_STATUS.store(lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_FEATURE, Ordering::Relaxed);
+    assert!(p.state_save().is_err());
+    assert!(p.state_load(&saved).is_err());
+    STATE_STATUS.store(lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_PROPERTY, Ordering::Relaxed);
+    p.state_load(&saved).unwrap();
+}
+
 /// 毎回の `run` で `state:StateChanged` を 1 つ出すプラグイン。
 struct Notifier {
     out: *mut c_void,
