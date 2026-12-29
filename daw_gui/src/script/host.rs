@@ -553,6 +553,7 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
         PluginEvent::SlotPluginLoaded { .. }
         | PluginEvent::SlotPluginShmemReleased { .. }
         | PluginEvent::SlotPluginLoadFailed { .. }
+        | PluginEvent::SlotPluginLost { .. }
         | PluginEvent::AllPluginStates { .. }
         | PluginEvent::PluginStateChanged { .. }
         // 焼き込みの前の初期化が済んだ返事 (通さないと Bounce / Glue が描き始めない)。

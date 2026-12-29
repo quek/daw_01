@@ -172,6 +172,7 @@ pub fn export_wav(
                     (Some(format!("{e:#}")), false)
                 }
             };
+            crate::notify_quarantined_devices(&engine_shared_release, &out_tx_clone);
             let _ = out_tx_clone.send(AudioEvent::ExportWavComplete {
                 project: key,
                 error: error_msg,
@@ -263,6 +264,7 @@ pub fn analyze_loudness(
                     }
                 }
             };
+            crate::notify_quarantined_devices(&engine_shared_release, &out_tx_clone);
             let _ = out_tx_clone.send(event);
         })
     {
@@ -381,6 +383,7 @@ pub fn bounce_clip_fx(
                     (Some(format!("{e:#}")), 0)
                 }
             };
+            crate::notify_quarantined_devices(&engine_shared_release, &out_tx_clone);
             let _ = out_tx_clone.send(AudioEvent::BounceClipFxComplete {
                 project: key,
                 path: path_for_complete,

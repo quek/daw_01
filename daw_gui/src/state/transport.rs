@@ -80,8 +80,8 @@ pub struct VideoExportOpts {
 pub struct ScreenExportRequest {
     pub project: common::protocol::ProjectKey,
     pub path: std::path::PathBuf,
-    /// 前段が書いた音声 (隣に sidecar)。`None` = 映像だけ。
-    pub audio_wav: Option<std::path::PathBuf>,
+    /// 前段が書いた音声 (隣に sidecar)。
+    pub audio_wav: std::path::PathBuf,
     pub range_beats: Option<(f64, f64)>,
     pub opts: VideoExportOpts,
     /// 映るプラグインエディタの絵。

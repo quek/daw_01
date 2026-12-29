@@ -89,7 +89,7 @@ pub(super) struct ScreenExport {
     song: Song,
     project_dir: Option<PathBuf>,
     output: PathBuf,
-    audio_wav: Option<PathBuf>,
+    audio_wav: PathBuf,
     out: (u32, u32),
     framerate: f32,
     total_frames: u64,
@@ -100,8 +100,8 @@ pub(super) struct ScreenExport {
     shot: Option<Option<u32>>,
     /// 1 周の間は手元の値、それ以外は書き出しの値。
     moment: Moment,
-    /// 音から測る表示値 (`None` = 音の無い書き出し)。
-    replay: Option<LiveReplay>,
+    /// 音から測る表示値。
+    replay: LiveReplay,
     /// 書き出しの前の画面 (終わったら戻す)。
     screen: WholeScreen,
     /// 始めたときの文書 (`SongDoc::id_session`)。書き出し中に曲が差し替わったのを見分ける。
@@ -127,21 +127,20 @@ impl ScreenExport {
             common::timing::song_end_beat(&song),
         );
         // 出力のファイルを作る前に、読むものを確かめる。
-        let replay =
-            req.audio_wav.as_deref().map(|wav| LiveReplay::open(wav, app.ui_prefs.meter_settings)).transpose()?;
+        let replay = LiveReplay::open(&req.audio_wav, app.ui_prefs.meter_settings)?;
         let encoder = EncoderWorker::spawn(
             &req.path,
             out,
             framerate,
             (crate::render_video::DEFAULT_VIDEO_BITRATE, crate::render_video::DEFAULT_AUDIO_BITRATE),
-            req.audio_wav.as_deref(),
+            Some(&req.audio_wav),
         )?;
         let ready = ReadyImages {
             whole: overlay.map(|c| c.share_images(renderer)).unwrap_or_default(),
             first: app.cur.peph.image_texture_cache.clone(),
         };
         let layers =
-            VideoLayers::new(&song, project_dir.as_deref(), req.audio_wav.as_deref(), start_beat, ready, renderer);
+            VideoLayers::new(&song, project_dir.as_deref(), Some(&req.audio_wav), start_beat, ready, renderer);
         let total_frames = crate::render_video::frame_count(layers.window_seconds(end_beat), framerate);
         let mut ui = UiHost::<AppData>::no_redraw();
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
@@ -193,11 +192,8 @@ impl ScreenExport {
         app.cur.transport.playhead_beat = Some(beat);
         // 出力の頭を時計の起点に置く: 点滅などの位相が、書き出すたびに変わらない。
         app.ui_ephemeral.frame_now = app.ui_ephemeral.anim_epoch + Duration::from_secs_f64(secs);
-        if let Some(replay) = &mut self.replay {
-            let shown =
-                Shown { live: &mut app.cur.transport.live, launcher_rows: &mut app.cur.launcher.running };
-            replay.advance(secs, &self.song, shown).map_err(|e| format!("frame {}: {e}", self.next_frame))?;
-        }
+        let shown = Shown { live: &mut app.cur.transport.live, launcher_rows: &mut app.cur.launcher.running };
+        self.replay.advance(secs, &self.song, shown).map_err(|e| format!("frame {}: {e}", self.next_frame))?;
         // 画面に出している絵ではなく、音と一緒に撮った絵を映す。
         app.ui_ephemeral.editor_panels = self.editors.at(self.next_frame, renderer)?;
         let id = self.song.camera.shot_at(beat).map(|s| s.id);
@@ -297,7 +293,7 @@ impl ScreenExport {
         let cancel = app.tab(project).and_then(|ps| ps.transport.export_cancel.clone()).unwrap_or_default();
         let worker = std::thread::spawn(move || {
             let result = match result {
-                Ok(()) => encoder.finish(wav.as_deref(), &cancel).map(|()| output),
+                Ok(()) => encoder.finish(Some(&wav), &cancel).map(|()| output),
                 Err(e) => {
                     drop(encoder);
                     Err(e)

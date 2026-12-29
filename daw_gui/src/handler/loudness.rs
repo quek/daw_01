@@ -38,7 +38,7 @@ impl AppData {
         // 走査は engine の `export_running` を書き出しと共有する。二重起動は
         // engine 側でも弾かれるが、GUI 側でも状態を壊さないようここで止める
         // (「測り直す」など、ピッカーを経由しない経路の唯一の防波堤)。
-        if self.refuse_render_while_another("ラウドネス解析") {
+        if self.refuse_render("ラウドネス解析") {
             return;
         }
         if self.ipc.audio_tx.is_none() {

@@ -26,6 +26,11 @@ impl PluginHost {
     ) {
         let Ok(saved) = self.detach_and_quiesce(device) else { return };
         let published = saved.is_some();
+        // 作り直した実体なら、daw_gui が渡す保存した時点の物でなく、作り直す前の最新の状態から組む。
+        let unbuilt = self.instances.get_mut(&device).and_then(|rec| rec.unbuilt_ara.take());
+        let unbuilt = unbuilt.map(|a| (a.bytes, a.ids.into_iter().map(AraArchiveEntry::stored).collect::<Vec<_>>()));
+        let (archive, archive_ids) =
+            unbuilt.as_ref().map_or((archive, archive_ids), |(bytes, ids)| (Some(bytes.as_slice()), ids.as_slice()));
         let starts = self.resolve_ara_starts(device, clips, if archive.is_some() { archive_ids } else { &[] });
         let archive = archive.map(|bytes| crate::ara::SavedArchive { bytes, ids: archive_ids });
         let edit = crate::ara::AraEdit { clips, bpm, time_sig, archive, starts: &starts };
@@ -73,6 +78,7 @@ impl PluginHost {
             if published {
                 rec.plugin.stop_processing();
             }
+            rec.unbuilt_ara = None;
             rec.plugin.clear_ara();
             if published && let Err(e) = rec.plugin.start_processing() {
                 tracing::error!(error = ?e, ?device, "ClearAraDocument: start_processing failed");

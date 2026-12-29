@@ -158,11 +158,6 @@ impl AppData {
         }
     }
 
-    /// 撮っている最中に daw_plugin_host が落ちた (絵の続きはもう来ない)。
-    pub(crate) fn abort_capture_on_host_loss(&mut self) -> bool {
-        self.editor_capture().is_some() && self.abort_audio_export("プラグインのプロセスが落ちたため、書き出しを中止しました".into())
-    }
-
     /// 完了の知らせに足す、映らなかったエディタ。
     pub(crate) fn missing_editors_note(&self, reel: &EditorReel) -> Option<String> {
         let name = |d: &DeviceAddr| self.plugin_node(d.device_id).map(|(p, _)| self.resolve_name(p));
