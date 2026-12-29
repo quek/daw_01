@@ -89,6 +89,9 @@ impl ClickGrid<'_> {
 pub struct ClickWindow {
     pub start: f64,
     pub end: f64,
+    /// この窓の後で位置が跳ぶ (ループの折返し / count-in の終わり)。終わりの拍は跳んだ先の物なので鳴らさない。窓の終わりは
+    /// 1 sample 未満だけ切り上がっていることがある。
+    pub cut: bool,
 }
 
 /// メトロノーム: 鳴っている click と、直前に鳴らした窓の終わり。
@@ -100,6 +103,12 @@ pub struct Metronome {
 }
 
 impl Metronome {
+    /// 鳴っている click を捨てる。次の窓は、前の続きとみなさない。
+    pub fn reset(&mut self) {
+        self.voice = None;
+        self.until = f64::NEG_INFINITY;
+    }
+
     /// 1 ブロック (`master_l` の長さ) ぶんの click を重ねる。`window` の中の全ての拍で click voice を trigger し、既存 voice が
     /// decay 中なら overwrite する (= 短 decay 1 voice の業界標準 idiom)。
     ///
@@ -125,7 +134,8 @@ impl Metronome {
         // 前の窓が数えた所から。
         let joined = (window.start - self.until).abs() < 1.0;
         let from = if joined { self.until } else { window.start - 1.0 };
-        self.until = window.end;
+        let end = if window.cut { window.end - 1.0 } else { window.end };
+        self.until = if window.cut { f64::NEG_INFINITY } else { end };
         let counts = |at: f64| if joined { at >= from } else { at > from };
         let frames_per_sample = frames as f64 / (window.end - window.start);
         // 探索開始は `ceil` ではなく **`floor`**: tempo map の beat↔sample 往復は補間
@@ -134,7 +144,7 @@ impl Metronome {
         let mut beat_index = grid.beat_at(from, sample_rate).floor().max(0.0) as i64;
         loop {
             let at = grid.sample_at(beat_index as f64, sample_rate);
-            if at >= window.end {
+            if at >= end {
                 break;
             }
             if counts(at) {
@@ -206,7 +216,7 @@ mod tests {
         let mut l = vec![0.0f32; frames];
         let mut r = vec![0.0f32; frames];
         let start = pos as f64;
-        m.render(&mut l, &mut r, ClickWindow { start, end: start + frames as f64 }, SR, grid, 4);
+        m.render(&mut l, &mut r, ClickWindow { start, end: start + frames as f64, cut: false }, SR, grid, 4);
         (l, r)
     }
 

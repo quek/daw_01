@@ -702,6 +702,8 @@ impl ProjectRt {
             (s.click, s.ends, s.last, s.fade_out, s.fade_in, s.rendered) = (false, false, false, None, fade_in, false);
             (s.due, s.tempo_epoch, s.jumped) = (due, tempo_epoch, self.launcher.jumped_beats());
             (s.rest, s.left, s.input_at) = (rest, room - n, at);
+            // count-in の次は曲の位置へ跳ぶ。
+            s.cut = counting_in && n == to_song;
             s.latency = self.cached_schedule.master_latency_samples;
             s.beats_per_bar = i64::from(song.map_or(4, |s| s.time_sig.0).max(1));
             (s.flush_notes, s.clear_ledger) = (flush, clear);
@@ -748,7 +750,7 @@ impl ProjectRt {
         {
             let s = self.pipe.slot_mut(seq);
             (s.beat, s.bpm) = (beat, bpm);
-            (s.click, s.click_at) = (playing, playhead);
+            s.click = playing;
         }
         let run = self.pipe.run.filter(|r| r.next == playhead);
         let run = run.unwrap_or_else(|| Run { start: playhead, next: playhead, past_end: self.at_song_end(playhead, beat) });
@@ -983,6 +985,7 @@ impl ProjectRt {
                     let tail = end.filter(|_| self.tempo_map.varies());
                     let tail = tail.unwrap_or_else(|| self.tempo_map.samples_to_beat(new_ph, sample_rate));
                     new_ph = start;
+                    self.pipe.slot_mut(seq).cut = true;
                     self.wrap_to(song, start, tail, bpm, sample_rate);
                 } else {
                     self.playing = false;

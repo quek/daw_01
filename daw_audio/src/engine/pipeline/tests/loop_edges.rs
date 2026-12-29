@@ -6,9 +6,36 @@ use crate::device::input::{DeviceIo, InputBlock};
 use common::audio_device::ChannelRange;
 use common::model::{MonitorMode, TrackInput};
 
+/// 音の出ない曲 (クリックだけを聞く)。
+fn silent(dir: &std::path::Path, bpm: f32, tempo: &[(f64, f64)]) -> Song {
+    let mut song = bar_song(dir, bpm, tempo, false);
+    song.tracks[0].muted = true;
+    song
+}
+
 /// `n` フレームのコールバック 1 回。
 fn callback_of(p: &mut Player, n: usize, io: DeviceIo<'_>) {
     p.dev.process_buffer(&p.bridge, &p.scope, &p.device_scope, SR, n, io);
+}
+
+/// メトロノームを入れて `beat` 拍から鳴らす。
+fn play_clicks(p: &mut Player, beat: f64) {
+    p.run(4);
+    p.shared.metronome_enabled.store(true, Ordering::Release);
+    let at = p.project().tempo_map.beat_to_samples(beat, SR);
+    p.shared.pending_seek.store(at, Ordering::Release);
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+}
+
+/// `more` の間鳴らして聞こえたクリックの位置。
+fn clicks_while(p: &mut Player, mut more: impl FnMut(&mut Player) -> bool) -> Vec<usize> {
+    let mut out = Vec::new();
+    while more(p) {
+        p.callback();
+        out.extend(p.output().map(|(l, _)| l));
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    onsets(&out).into_iter().map(|x| x.0).collect()
 }
 
 /// 1 回より短いループは割らずに端を越えて描く。セルの時計は、越えて描いた分も進む。
@@ -88,6 +115,84 @@ fn 直列でも割れた回のモニターは入力とそろう() {
                 assert!(g > 0.1 && (got / sent - g).abs() < 1e-3, "{runners:?}: {turn} 回目の {k} が {got} (入力 {sent}、倍率 {g})");
             }
         }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ループの終わりちょうどの拍は、折り返した先 (拍の外) で鳴らない。
+#[test]
+fn ループの終わりの拍のクリックは鳴らない() {
+    let dir = bounce_temp_dir("edges_click_loop");
+    for (bpm, tempo) in [(120.0, &[(0.0, 150.0), (4.0, 170.0), (8.0, 230.0), (16.0, 240.0)][..]), (62.5, &[][..]), (133.0, &[][..])] {
+        let mut p = player(&format!("edges_click_loop_{bpm}"), &dir, &silent(&dir, bpm, tempo), &DeviceLatencies::new(), None);
+        p.run(4);
+        p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: 2.5, end_beat: 8.0 };
+        play_clicks(&mut p, 2.5);
+        let (mut laps, mut last) = (0, 0);
+        let clicks = clicks_while(&mut p, |p| {
+            let at = p.shared.playhead.load(Ordering::Acquire);
+            laps += usize::from(at < last);
+            last = at;
+            laps < 6 || p.project().playhead_beats < 2.9
+        });
+        assert_eq!(clicks.len(), 5 * 6, "{bpm}: 1 周に拍 3〜7 の 5 回 {clicks:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// count-in の長さが 1 サンプル未満だけ切り上がるテンポでも、曲の頭 (拍の外) に余計なクリックが入らない。
+#[test]
+fn count_in_の終わりの拍は曲の頭で鳴らない() {
+    let dir = bounce_temp_dir("edges_click_countin");
+    let mut p = player("edges_click_countin", &dir, &silent(&dir, 130.0, &[]), &DeviceLatencies::new(), None);
+    let beats = (8.0 * 60.0 * f64::from(SR) / 130.0_f64).round() as u64;
+    p.run(4);
+    p.shared.preroll_total_samples.store(beats, Ordering::Release);
+    p.shared.preroll_remaining_samples.store(beats, Ordering::Release);
+    play_clicks(&mut p, 2.5);
+    let clicks = clicks_while(&mut p, |p| p.project().playhead_beats < 2.9);
+    assert_eq!(clicks.len(), 8, "{clicks:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 再生中にテンポを変えても、描き溜めの間のクリックは抜けず、二度鳴りもしない。
+#[test]
+fn テンポを変えてもクリックは拍ごとに_1_度だけ鳴る() {
+    let dir = bounce_temp_dir("edges_click_bpm");
+    for bpms in [[100.0, 60.0, 90.0, 50.0, 80.0, 45.0], [150.0, 230.0, 160.0, 300.0, 200.0, 290.0]] {
+        let mut p = player(&format!("edges_click_bpm_{}", bpms[0]), &dir, &silent(&dir, 120.0, &[]), &DeviceLatencies::new(), Some(2));
+        play_clicks(&mut p, 0.0);
+        let mut next = 0;
+        let clicks = clicks_while(&mut p, |p| {
+            let beat = p.project().playhead_beats;
+            // 描き溜めが次の拍を跨いだ所で変える。
+            if next < bpms.len() && beat > 1.02 + next as f64 {
+                (p.send)(AudioCommand::LoadSong { project: KEY, song: silent(&dir, bpms[next], &[]) });
+                next += 1;
+            }
+            p.bridge.find_project(KEY).unwrap().playhead_beat() < 7.9
+        });
+        assert_eq!((next, clicks.len()), (bpms.len(), 8), "{bpms:?}: 拍 0〜7 {clicks:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 止めたときに鳴りかけだったクリックの残りは、次の再生で鳴らない。
+#[test]
+fn 止めたクリックの残りは次の再生で鳴らない() {
+    let dir = bounce_temp_dir("edges_click_stop");
+    for runners in [None, Some(2)] {
+        let mut p = player(&format!("edges_click_stop_{}", runners.is_some()), &dir, &silent(&dir, 120.0, &[]), &DeviceLatencies::new(), runners);
+        play_clicks(&mut p, 0.0);
+        let mut last = p.callback();
+        while p.output().all(|x| x.0 == 0.0) {
+            last = p.next_heard(last);
+        }
+        p.shared.playback.store(PlaybackCommand::Stop as u8, Ordering::Release);
+        p.run(10);
+        play_clicks(&mut p, 0.5);
+        let loudest = (0..30).flat_map(|_| { p.run(1); p.output().map(|x| x.0.abs()).collect::<Vec<_>>() }).fold(0.0, f32::max);
+        assert_eq!(loudest, 0.0, "{runners:?}: 前のクリックの続き");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
