@@ -109,8 +109,12 @@
           export FFMPEG_BINDING_PATH="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs"
           export FFMPEG_BIN_DIR="${ffmpeg.bin}/bin"
           export PATH="$FFMPEG_BIN_DIR:$PATH"
-          # daw_plugin_host がプラグインのために読んでおく libjack (exe に場所を焼く。daw_plugin_host/src/plugin_env.rs)。
-          export DAW01_LIBJACK="${pkgs.pipewire.jack}/lib/libjack.so.0"
+          # daw_plugin_host がプラグインのために読んでおくライブラリ (exe に場所を焼く。daw_plugin_host/src/plugin_env.rs)。
+          export DAW01_PLUGIN_LIBS="${pkgs.lib.concatStringsSep ":" [
+            "${pkgs.pipewire.jack}/lib/libjack.so.0"
+            "${pkgs.lib.getLib pkgs.libmpg123}/lib/libmpg123.so.0"
+            "${pkgs.lib.getLib pkgs.fontconfig}/lib/libfontconfig.so.1"
+          ]}"
           # LV2 のホストのテスト (daw_plugin_host `lv2::tests`) が読む実物の LV2 bundle (MDA: 音源 + エフェクト、UI 無し)。
           export DAW01_TEST_LV2_MDA="${pkgs.mda_lv2}/lib/lv2/mda.lv2"
           # x42 (transport を読むステップシーケンサ / worker を使う畳み込み / X11 の UI)。bundle の親ディレクトリ。
