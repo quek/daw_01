@@ -12,14 +12,14 @@ mod lipsync_fingerprint_tests {
 
     const MOUTH_TRACK_ID: u32 = 2;
 
-    fn note(pitch: u8, vel: u8, start: f64, dur: f64, lyric: &str) -> Note {
+    fn note(pitch: u8, vel: u8, start: f64, dur: f64) -> Note {
         Note {
             id: 0,
             start_beat: start,
             duration_beats: dur,
             pitch,
             velocity: vel,
-            lyric: Some(lyric.to_string()),
+            lyric: None,
             muted: false,
             probability: 100,
         }
@@ -33,8 +33,9 @@ mod lipsync_fingerprint_tests {
         song.clip_contents.insert(
             cid,
             ClipContent::Midi(MidiContent {
-                notes: vec![note(60, 100, 0.0, 1.0, "ら")],
+                notes: vec![note(60, 100, 0.0, 1.0)],
                 next_note_id: 2,
+                lyric_text: "ら".into(),
                 ..Default::default()
             }),
         );
@@ -108,7 +109,9 @@ mod lipsync_fingerprint_tests {
         let song = base_song();
         let before = fp(&song);
         let mut edited = song.clone();
-        first_note(&mut edited, |n| n.lyric = Some("み".to_string()));
+        for content in edited.clip_contents.values_mut().filter_map(ClipContent::midi_mut) {
+            content.lyric_text = "み".into();
+        }
         assert_ne!(fp(&edited), before);
     }
 

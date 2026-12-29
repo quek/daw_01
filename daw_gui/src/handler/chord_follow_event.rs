@@ -216,10 +216,7 @@ fn freeze_clips(song: &mut Song, targets: &[FreezeTarget], verify: bool) -> (boo
         song.unshare_clip(key);
         let Some(content_id) = song.clip_by_key(key).map(|c| c.content_id) else { continue };
         let Some(content) = song.clip_contents.get_mut(&content_id).and_then(|c| c.midi_mut()) else { continue };
-        let was = content.notes.clone();
         apply_freeze(&mut content.notes, &changes);
-        // 同時に始まる音の上下が入れ替わると、歌う順も替わる。
-        common::lyric_text::reflow(&was, content);
     }
     (true, refused)
 }
@@ -410,9 +407,9 @@ mod tests {
         }
     }
 
-    /// 同時に始まる 2 音の上下が確定で入れ替わったら、歌詞の本文を前から流し直す (同時に始まる音は高い方が先に歌う)。
+    /// 同時に始まる 2 音の上下が確定で入れ替わったら、歌う字も入れ替わる (同時に始まる音は高い方が先に歌う)。
     #[test]
-    fn freezing_that_swaps_simultaneous_notes_reflows_the_lyrics() {
+    fn freezing_that_swaps_simultaneous_notes_swaps_what_they_sing() {
         let mut app = crate::test_support::headless_app();
         let (_, melody) = piano_and_melody(&mut app, ChordFollow::Parallel);
         app.edit_song(|song| {
@@ -426,12 +423,16 @@ mod tests {
             let content = song.clip_contents.get_mut(&content_id).and_then(ClipContent::midi_mut).expect("midi");
             content.notes.push(Note { id: 5, duration_beats: 1.0, pitch: 77, ..Note::default() });
             content.lyric_text = "さくらんぼ".into();
-            common::lyric_text::apply(content);
         });
         let sung = |app: &AppData| {
             let song = app.cur.song_doc.song();
-            let notes = song.clip_notes(&song.tracks[1].clips[0]);
-            [5, 1, 2].map(|id| notes.iter().find(|n| n.id == id).and_then(|n| n.lyric.clone()).unwrap_or_default())
+            let ClipContent::Midi(c) = &song.clip_contents[&song.tracks[1].clips[0].content_id] else { panic!("midi") };
+            let al = common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
+            let sung = al.sung();
+            [5, 1, 2].map(|id| match sung[&id] {
+                common::lyric_text::Sung::Kana(kana) => kana.to_string(),
+                _ => String::new(),
+            })
         };
         assert_eq!((sounding(&app, melody)[0], sounding(&app, melody)[4]), (78, 77), "前提: 鳴る音では 1 番が上");
         assert_eq!(sung(&app), ["さ", "く", "ら"], "前提: 書いた音では 5 番が上");

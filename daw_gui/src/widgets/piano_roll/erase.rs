@@ -43,24 +43,21 @@ pub(super) fn run(
     resize_handle_px: f32,
 ) {
     let pointer = ui.pointer();
-    // 張れるのはグリッドの上だけ (鍵盤 / ルーラー / velocity / コード帯は対象外)。 歌詞の入力中・
-    // 左ボタンのドラッグ中・ popup が開いている間 (その press は popup を閉じるためのもの) は張らない。
+    // 張れるのはグリッドの上だけ (鍵盤 / ルーラー / velocity / コード帯は対象外)。 左ボタンのドラッグ中・ popup が開いている間 (その press は popup を閉じるためのもの) は張らない。
     let may_start = !pointer.primary_pressed && !ui.has_open_popups();
     let press = if may_start { ui.take_secondary_press_in_rect(grid) } else { None };
     let released = pointer.secondary_just_released;
     let state: &mut PianoRollState = ui.widget_state(wid);
-    let lyric_editing = state.lyric_editing.is_some();
     // 離したのを受け取れなかった (浮動窓の上で離した / 離したフレームにピアノロールが描かれなかった)。
     // 残すと、ボタンを押していないホバーで消し続ける。
     let missed_release = !pointer.secondary_pressed && !released;
-    // 右ドラッグ中に左の編集 (移動 / velocity / 作成) や歌詞の入力 (L) が始まったら、そちらに譲る
+    // 右ドラッグ中に左の編集 (移動 / velocity / 作成) が始まったら、そちらに譲る
     // (続けると、いま編集しているノートまで通り道に入って消える)。
-    if missed_release || pointer.primary_just_pressed || lyric_editing {
+    if missed_release || pointer.primary_just_pressed {
         state.erase = None;
     }
     if let Some(p) = press
         && state.erase.is_none()
-        && !lyric_editing
     {
         let hit = note_hit(notes, view, grid, p.0, p.1, resize_handle_px).map(|(id, _)| id);
         let passed = notes.iter().filter(|n| Some(n.id) == hit && !n.style.inert).map(|n| (n.id, n.place())).collect();

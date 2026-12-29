@@ -872,8 +872,7 @@ mod tests {
     use super::super::voicevox_fake_engine::FakeEngine;
     use super::super::voicevox_synth::EngineLink;
     use super::*;
-    use common::model::Note;
-    use common::voicevox::build_sing_query;
+    use common::voicevox::{SungNote, build_sing_query};
 
     const SR: u32 = 48_000;
     const BPM: f32 = 120.0;
@@ -882,16 +881,12 @@ mod tests {
         SynthJob { bpm: BPM, chunk_secs: 60.0, entries, talk, generation: 1, submitted: Instant::now() }
     }
 
-    fn note(start: f64, dur: f64) -> Note {
-        Note {
-            id: 0,
+    fn note(start: f64, dur: f64) -> SungNote {
+        SungNote {
             start_beat: start,
             duration_beats: dur,
             pitch: 60,
-            velocity: 100,
-            lyric: Some("ら".into()),
-            muted: false,
-            probability: 100,
+            lyric: "ら".into(),
         }
     }
 
@@ -1202,17 +1197,13 @@ mod tests {
         let render = |query: FrameQuery| engine.sing(0, DEFAULT_SINGER_ID, || Ok(query)).expect("synth");
 
         // (a) 全体 1 クエリ + 全体合成 (2 回)。
-        let notes: Vec<Note> = entries
+        let notes: Vec<SungNote> = entries
             .iter()
-            .map(|e| Note {
-                id: 0,
+            .map(|e| SungNote {
                 start_beat: e.start_beat,
                 duration_beats: e.duration_beats,
                 pitch: e.pitch,
-                velocity: e.velocity,
-                lyric: Some(e.lyric.clone()),
-                muted: false,
-                probability: 100,
+                lyric: e.lyric.clone(),
             })
             .collect();
         let whole_score = build_sing_query(&notes, 120.0);

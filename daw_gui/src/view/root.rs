@@ -1194,18 +1194,11 @@ fn dispatch_close_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
 
 /// Esc を自分で受ける画面が開いているか (開いている間、`Esc` の振り分けは手を出さない)。
 fn escape_is_taken(app: &AppData) -> bool {
-    // ピアノロールの歌詞の欄は、ピアノロールが Esc を取って閉じる。印だけが残っていることがあるので、ピアノロールが実際に
-    // 出ているときに限る (クリップのタブで、Audio Editor も Automation Editor も出ていない)。
-    let pianoroll_lyric_editing = app.cur.view.look.panels.clip_editor_shown()
-        && app.cur.peph.audio_editor_clip.is_none()
-        && app.automation_editor_target().is_none()
-        && app.cur.peph.piano_roll_lyric_editing;
     // plugin picker / font picker / send picker / トラックプリセットは modal が close_on_escape で閉じる。
     app.ui_ephemeral.is_plugin_picker_open
         || app.cur.peph.font_picker.is_some()
         || app.cur.peph.send_picker.is_some()
         || app.ui_ephemeral.track_preset_dialog.is_some()
-        || pianoroll_lyric_editing
         // r.md #157: コードのポップアップ (`view::chord_popup`)。
         || app.cur.peph.chord_band.popup.is_some()
         // 音色の一覧と保存の画面 (`view::fm4::preset`)。
@@ -1726,51 +1719,21 @@ mod tests {
         assert!((note_start(&app) - 4.0).abs() < 1e-9, "選択が無ければ動かない");
     }
 
-    /// piano_roll の歌詞 inline 編集中の Esc は global の `dispatch_shortcuts`
-    /// で消費されず piano_roll widget に委ねられる。 ここで消費 (選択解除) されると
-    /// 編集中 clip が deselect → MIDI エディタが空表示になる回帰を防ぐ。
     #[test]
-    fn escape_during_lyric_edit_is_not_consumed_by_global_dispatch() {
-        // 選択は範囲からの導出なので、ダミー id ではなく **実在するノート** を選ぶ。
-        let mut app = app_with_selected_note(4.0);
-        app.show_editor_tab(common::model::EditorTab::Clip); // クリップのタブ (Piano Roll)
-        app.cur.peph.piano_roll_lyric_editing = true; // 歌詞編集中
-        dispatch_escape(&mut app);
-        assert_eq!(
-            app.selected_note_ids(),
-            vec![SELECTED_NOTE],
-            "歌詞編集中の Esc は global dispatch で消費されず note 選択は維持される",
-        );
-    }
-
-    /// 対の保証: 歌詞編集中でなければ Esc は従来どおり global dispatch が消費して
-    /// note 選択を解除する (既存挙動を壊していない)。
-    #[test]
-    fn escape_clears_note_selection_when_not_lyric_editing() {
+    fn escape_clears_note_selection() {
         let mut app = app_with_selected_note(4.0);
         app.show_editor_tab(common::model::EditorTab::Clip);
-        app.cur.peph.piano_roll_lyric_editing = false; // 非編集
         dispatch_escape(&mut app);
-        assert!(
-            app.selected_note_ids().is_empty(),
-            "非編集時の Esc は従来どおり note 選択を解除する",
-        );
+        assert!(app.selected_note_ids().is_empty());
     }
 
-    /// Audio Editor が開いている間は piano_roll widget が走らないので、 歌詞フラグが
-    /// stale-true でも委譲してはならない (= Esc が宙に浮く)。 ガードの
-    /// `audio_editor_clip.is_none()` 項が効いて、 Esc は従来どおり Audio Editor を閉じる。
     #[test]
-    fn escape_closes_audio_editor_even_if_lyric_flag_is_stale() {
+    fn escape_closes_audio_editor() {
         let mut app = build_app();
         app.show_editor_tab(common::model::EditorTab::Clip);
-        app.cur.peph.piano_roll_lyric_editing = true; // stale-true を想定
         app.cur.peph.audio_editor_clip = Some(ClipKey { track_id: 0, clip_id: 0 });
         dispatch_escape(&mut app);
-        assert!(
-            app.cur.peph.audio_editor_clip.is_none(),
-            "Audio Editor 表示中の Esc は歌詞フラグに関わらず Audio Editor を閉じる",
-        );
+        assert!(app.cur.peph.audio_editor_clip.is_none());
     }
 
     /// resource monitor (r.md #3) 詳細パネルが開いている間の Esc はパネルを

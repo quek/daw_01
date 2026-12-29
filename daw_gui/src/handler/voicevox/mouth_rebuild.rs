@@ -785,8 +785,7 @@ mod mouth_cell_tests {
 
         let mut lyric = cell_song();
         let cid = lyric.track_by_id(4).unwrap().session_clips[0].clip.content_id;
-        lyric.clip_contents.get_mut(&cid).unwrap().notes_mut().unwrap()[0].lyric =
-            Some("い".into());
+        lyric.clip_contents.get_mut(&cid).unwrap().midi_mut().unwrap().lyric_text = "い".into();
         assert_ne!(fp(&lyric), baseline, "セルの歌詞");
 
         let mut quantize = cell_song();

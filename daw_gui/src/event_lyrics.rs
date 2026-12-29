@@ -9,7 +9,7 @@ use crate::app::ClipKey;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LyricEvent {
-    /// 歌声クリップの歌詞の本文を置き換え、ノートへ流し込む (読みの分からない漢字は VOICEVOX に聞く)。
+    /// 歌声クリップの歌詞の本文を置き換える (読みの分からない漢字は VOICEVOX に聞く)。
     SetClipText { clip: ClipKey, text: String },
     /// 字幕クリップ `clips` を歌詞の字幕にする (`Some(歌声トラック)`) / 本文の字幕に戻す (`None`)。
     SetSubtitleTrack { clips: Vec<ClipKey>, track: Option<u32> },

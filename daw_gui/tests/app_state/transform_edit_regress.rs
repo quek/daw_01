@@ -21,14 +21,14 @@ use super::support::{build_app, drain};
 const VOCAL_ID: u32 = 100;
 const VOCAL_DEVICE_ID: u64 = 5;
 
-fn note(pitch: u8, start: f64, dur: f64, lyric: &str) -> Note {
+fn note(pitch: u8, start: f64, dur: f64) -> Note {
     Note {
         id: 0,
         start_beat: start,
         duration_beats: dur,
         pitch,
         velocity: 100,
-        lyric: Some(lyric.to_string()),
+        lyric: None,
         muted: false,
         probability: 100,
     }
@@ -44,8 +44,9 @@ fn add_loaded_vocal_track(app: &mut daw_gui::app::AppData) {
         song.clip_contents.insert(
             cid,
             ClipContent::Midi(MidiContent {
-                notes: vec![note(60, 0.0, 1.0, "ら"), note(62, 1.0, 1.0, "ら")],
+                notes: vec![note(60, 0.0, 1.0), note(62, 1.0, 1.0)],
                 next_note_id: 3,
+                lyric_text: "らら".into(),
                 ..Default::default()
             }),
         );

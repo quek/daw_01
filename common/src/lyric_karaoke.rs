@@ -1,6 +1,6 @@
 //! 歌詞の字幕 (カラオケ、`docs/plan_daw_screen_mv.md` P7): 歌声クリップの本文から、いま出す 1 行
 //! (= 1 フレーズ) と、そのうち歌い終えた文字数 (wipe の位置) を出す。本文とノートの対応は
-//! [`crate::lyric_text::align`] (流し込み・歌詞タブ・ピアノロールの漢字と同じ 1 本)。
+//! [`crate::lyric_text::align`] (歌・歌詞タブ・ピアノロールの漢字と同じ 1 本)。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

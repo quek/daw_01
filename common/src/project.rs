@@ -9,8 +9,11 @@ use crate::model::{
 };
 
 mod curve_migration;
+mod lyric_migration;
 mod native_migration;
 mod subtitle_migration;
+
+pub use lyric_migration::migrate_content_lyrics;
 
 /// v39 (r.md #129): 旧 strip を持つトラック 1 本 (JSON) を組み込み native へ移す
 /// (クリップボードの旧形式 `TracksCopy` も使う)。
@@ -41,6 +44,8 @@ pub struct LoadedProject {
     /// 開いた時点で `*` (未保存) を立てる。 冪等なので、そのまま保存して開き直せば
     /// 二度目は `false`。
     pub overlaps_resolved: bool,
+    /// v58 までの曲の、ノートごとのかなを歌詞の本文へ移して、歌い方の変わったノートの数 ([`migrate_content_lyrics`])。
+    pub lyrics_changed: usize,
 }
 
 /// Oldest project-file version `load` will accept. Versions below this
@@ -524,7 +529,8 @@ fn migrate_legacy_clip_content(value: &mut serde_json::Value) {
 /// 旧 sidechain / 3-split device chain / per-clip インライン content (v5 notes / v19 name) / untagged な content
 /// (v29 まで) / content ごとの複製の記録 (v42) / strip / 時間軸を持つ字幕 (v54 まで) を現行構造へ移す。1 箇所に集約することで load 経路ごとの
 /// migration 漏れ (= 旧データ欠落) を防ぐ。どれも旧形だけを見るので冪等 (版に依らず通す)。
-pub fn migrate_legacy_song(song: &mut serde_json::Value) {
+/// 返り値は、歌詞の持ち方を変えて歌い方の変わったノートの数 ([`migrate_content_lyrics`])。
+pub fn migrate_legacy_song(song: &mut serde_json::Value) -> usize {
     migrate_legacy_sidechain_to_aux(song);
     migrate_legacy_device_chains(song);
     migrate_legacy_clip_content(song);
@@ -538,6 +544,8 @@ pub fn migrate_legacy_song(song: &mut serde_json::Value) {
     native_migration::migrate_strips_to_native(song);
     // v55: 字幕を 1 クリップ = 1 字幕へ。content の `type` と `ids` を読む。
     subtitle_migration::migrate_subtitles_to_clips(song);
+    // v59: ノートのかなを歌詞の本文へ。
+    lyric_migration::migrate_note_lyrics(song)
 }
 
 /// deserialize 前に旧 .daw のフラットな media source マップ (`audio_sources` / `video_sources` /
@@ -913,8 +921,9 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     migrate_vocal_source_to_clips(&mut value);
     migrate_view_panels(&mut value);
     // 旧構造を deserialize 前に現行構造へ移す (全 load 経路共通の SSoT)。
+    let mut lyrics_changed = 0;
     if let Some(song) = value.get_mut("song") {
-        migrate_legacy_song(song);
+        lyrics_changed = migrate_legacy_song(song);
         // 直線は旧いものも今のものも同じ形で書いてあるので、版で見分ける。
         if file_version < u64::from(CURVE_VERSION) {
             curve_migration::migrate_curves(song);
@@ -1000,7 +1009,7 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     if project.version < OVERLAY_GAPS_KEPT_VERSION {
         song.ensure_overlay_event_coverage();
     }
-    Ok(LoadedProject { song, view, loop_region, hidden_automation_lanes, overlaps_resolved })
+    Ok(LoadedProject { song, view, loop_region, hidden_automation_lanes, overlaps_resolved, lyrics_changed })
 }
 
 #[cfg(test)]
@@ -2081,7 +2090,7 @@ mod tests {
                         duration_beats: 1.0,
                         pitch: 60,
                         velocity: 100,
-                        lyric: Some("こ".into()),
+                        lyric: None,
                         muted: false,
                         probability: 100,
                     },
@@ -2091,11 +2100,12 @@ mod tests {
                         duration_beats: 0.5,
                         pitch: 62,
                         velocity: 100,
-                        lyric: Some("ん".into()),
+                        lyric: None,
                         muted: false,
                         probability: 100,
                     },
                 ],
+                lyric_text: "こん".into(),
                 ..Default::default()
             }),
         );

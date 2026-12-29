@@ -1084,7 +1084,7 @@ mod tests {
     }
 
     /// クリップ表示名の導出優先順位: Text 本文 → 明示名 (rename) →
-    /// ノート歌詞 (start_beat 順) → 無名 (空)。 明示名は歌詞より優先される
+    /// 歌詞の本文 → 無名 (空)。 明示名は歌詞より優先される
     /// (ユーザーが付けた名前は常に表示、 歌詞は無名クリップの既定表示)。
     #[test]
     fn clip_display_label_priority() {
@@ -1094,22 +1094,16 @@ mod tests {
 
         let mut song = Song::default();
 
-        // content 1: MIDI clip、 歌詞付きノート (start_beat 逆順で挿入して
-        // ソートを検証)。
+        // content 1: 歌詞の本文のある MIDI clip。
         song.clip_contents.insert(
             1,
             ClipContent::Midi(MidiContent {
-                notes: vec![
-                    Note { start_beat: 1.0, lyric: Some("か".into()), ..Note::default() },
-                    Note { start_beat: 0.0, lyric: Some("こんに".into()), ..Note::default() },
-                    Note { start_beat: 2.0, lyric: None, ..Note::default() },
-                ],
+                lyric_text: "雪降(ゆきふ)る\n街(まち)".into(),
                 ..Default::default()
             }),
         );
         let midi_clip = Clip { id: 1, content_id: 1, ..Clip::default() };
-        // start_beat 順: 0.0 "こんに" → 1.0 "か"。 名前無しなので歌詞を表示。
-        assert_eq!(&*clip_display_label(&midi_clip, &song), "こんにか");
+        assert_eq!(&*clip_display_label(&midi_clip, &song), "雪降る 街", "名前が無いので、歌詞をルビ抜きで");
 
         // content 2: Text clip → 本文を表示 (名前 == 本文)。
         song.clip_contents.insert(2, ClipContent::Text(TextContent { text: "Hello".into(), ..TextContent::default() }));
@@ -1128,13 +1122,13 @@ mod tests {
         assert_eq!(&*clip_display_label(&midi_clip, &song), "Bell");
         // 明示名を消せば再び歌詞に戻る (名前は content_id 単位の共有名)。
         song.clip_content_names.remove(&1);
-        assert_eq!(&*clip_display_label(&midi_clip, &song), "こんにか");
+        assert_eq!(&*clip_display_label(&midi_clip, &song), "雪降る 街");
 
         // content 3: 歌詞も本文も無い MIDI → content_name (無ければ空)。
         song.clip_contents.insert(
             3,
             ClipContent::Midi(MidiContent {
-                notes: vec![Note { start_beat: 0.0, lyric: None, ..Note::default() }],
+                notes: vec![Note::default()],
                 ..Default::default()
             }),
         );

@@ -1,6 +1,6 @@
 //! 歌詞の本文の漢字をノートの上に添える (`docs/plan_daw_screen_mv.md` P6)。ノートの中のかなは今までどおり
 //! (`draw::draw_lyrics`)、その上に「漢字 (読み)」を、その漢字の読みが流れた最初から最後のノートの幅で描く。
-//! 対応は `common::lyric_text::align` (歌詞タブ / 流し込みと同じ)。
+//! 対応は `common::lyric_text::align` (歌詞タブと同じ)。
 
 use std::collections::HashMap;
 

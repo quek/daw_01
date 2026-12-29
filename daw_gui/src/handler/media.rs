@@ -774,6 +774,7 @@ impl AppData {
                         ClipContent::Midi(common::model::MidiContent {
                             next_note_id: ptrack.notes.len() as u32 + 1,
                             notes: ptrack.notes.clone(),
+                            lyric_text: ptrack.lyric_text.clone(),
                             ..Default::default()
                         }),
                         content_name,
@@ -809,6 +810,7 @@ impl AppData {
             return;
         }
         self.resize_track_peak_display();
+        self.request_lyric_readings();
 
         let mut msg = format!(
             "MIDI import 完了: {placed_clips} トラック / {notes_total} ノート"

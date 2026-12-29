@@ -12,7 +12,6 @@
 
 use std::time::Duration;
 
-use crate::model::Note;
 
 // ---------------------------------------------------------------------------
 // Config
@@ -137,6 +136,16 @@ pub struct SingQuery {
     pub carry_out: Option<char>,
 }
 
+/// 合成へ渡すノート 1 つ。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SungNote {
+    pub start_beat: f64,
+    pub duration_beats: f64,
+    pub pitch: u8,
+    /// 歌う 1 音のかな。`ー` は前の音を伸ばし、空なら「ら」。
+    pub lyric: String,
+}
+
 /// query に載せる note の最短 (frame)。
 ///
 /// 1 frame の note か休符の次に子音が来ると、エンジンは子音の長さを 0 に丸めて音素の数と合わなくなり、**楽譜全体を 500 で
@@ -147,7 +156,7 @@ const MIN_NOTE_FRAMES: i64 = 2;
 pub(crate) const MIN_REST_FRAMES: i64 = 3;
 
 /// query に載る (= 実際に歌われる) note か。長さ 0 / pitch 0 は VOICEVOX に渡せない。
-fn is_sung(n: &Note) -> bool {
+fn is_sung(n: &SungNote) -> bool {
     n.duration_beats > 0.0 && n.pitch > 0
 }
 
@@ -190,7 +199,7 @@ fn rest_entry(id: &str, frames: i64) -> String {
 ///
 /// 残差は VOICEVOX の 93.75fps 分解能そのもの (±0.5 frame = ±5.33ms、バイアス 0) で、
 /// これは VOICEVOX 本体エディタと同じ精度。
-pub fn build_sing_query(notes: &[Note], bpm: f32) -> SingQuery {
+pub fn build_sing_query(notes: &[SungNote], bpm: f32) -> SingQuery {
     build_sing_query_with(notes, bpm, None)
 }
 
@@ -206,7 +215,7 @@ pub fn build_sing_query(notes: &[Note], bpm: f32) -> SingQuery {
 /// 直前 note の母音へ解決されるので、フレーズに割ったときはこれを引き継がないと
 /// 先頭が裸の「ー」であるフレーズが fallback の「あ」になり **歌詞が変わる**。
 #[must_use]
-pub fn build_sing_query_with(notes: &[Note], bpm: f32, carry_in: Option<char>) -> SingQuery {
+pub fn build_sing_query_with(notes: &[SungNote], bpm: f32, carry_in: Option<char>) -> SingQuery {
     let placements = place_sing_notes(notes, bpm, i64::from(REST_FRAMES));
     emit_sing_query(notes, &placements, i64::from(REST_FRAMES), carry_in)
 }
@@ -222,10 +231,10 @@ pub fn build_sing_query_with(notes: &[Note], bpm: f32, carry_in: Option<char>) -
 /// [`crate::voicevox_phrase::build_chunk_query`] の共通前段。3 者が同じ
 /// 「どの note が載るか」「どこで隙間ゼロか」を見るための SSoT。
 #[must_use]
-pub fn place_sing_notes(notes: &[Note], bpm: f32, edge_rest_frames: i64) -> Vec<NotePlacement> {
+pub fn place_sing_notes(notes: &[SungNote], bpm: f32, edge_rest_frames: i64) -> Vec<NotePlacement> {
     // Sort notes by start_beat — `ClipContent.notes` is unordered by contract, and this
     // builder requires monotonic timing. 安定ソートなので同時刻は入力順を保つ。
-    let mut sorted: Vec<(usize, &Note)> = notes
+    let mut sorted: Vec<(usize, &SungNote)> = notes
         .iter()
         .enumerate()
         .filter(|(_, n)| is_sung(n))
@@ -282,7 +291,7 @@ pub fn place_sing_notes(notes: &[Note], bpm: f32, edge_rest_frames: i64) -> Vec<
 ///
 /// 戻り値の [`SingQuery::carry_out`] は末尾時点の持ち越し母音。
 pub(crate) fn emit_sing_query(
-    notes: &[Note],
+    notes: &[SungNote],
     placements: &[NotePlacement],
     edge_rest_frames: i64,
     carry_in: Option<char>,
@@ -306,7 +315,7 @@ pub(crate) fn emit_sing_query(
         }
         // 長音符「ー」は VOICEVOX の sing 合成が単独歌詞として弾く (400
         // `lyricが不正です: ー`)。直前の母音へ解決してから流す。
-        let lyric = resolve_sing_lyric(notes[p.index].lyric.as_deref(), &mut carried_vowel);
+        let lyric = resolve_sing_lyric(notes[p.index].lyric.as_str(), &mut carried_vowel);
         parts.push(format!(
             r#"{{"id":"note{}","key":{},"frame_length":{},"lyric":{}}}"#,
             i,
@@ -332,22 +341,21 @@ pub(crate) fn emit_sing_query(
 ///
 /// `notes` は **query に載る順** (= `place_sing_notes` が返した順) であること。
 #[must_use]
-pub fn carry_vowel_after(notes: &[Note], carry_in: Option<char>) -> Option<char> {
+pub fn carry_vowel_after(notes: &[SungNote], carry_in: Option<char>) -> Option<char> {
     let mut carried = carry_in;
     for n in notes {
         // 戻り値は捨てる (別実装にしない — 解決規則の SSoT は resolve_sing_lyric)。
-        let _ = resolve_sing_lyric(n.lyric.as_deref(), &mut carried);
+        let _ = resolve_sing_lyric(n.lyric.as_str(), &mut carried);
     }
     carried
 }
 
 /// 長音符 (prolonged sound mark、全角 U+30FC)。 歌詞に置くと「直前の母音を伸ばす」
-/// (`resolve_sing_lyric`)。 歌詞の本文の無いクリップでノートを割ったときの、後ろの片の
-/// 歌詞もこれ (`MidiContent::split_notes`)。
+/// (`resolve_sing_lyric`)。
 pub const PROLONGED_SOUND_MARK: char = 'ー';
 
 /// 長音符 (prolonged sound mark)。全角 `ー` (U+30FC) と半角 `ｰ` (U+FF70)。
-fn is_prolongation(ch: char) -> bool {
+pub(crate) fn is_prolongation(ch: char) -> bool {
     matches!(ch, PROLONGED_SOUND_MARK | 'ｰ')
 }
 
@@ -375,6 +383,16 @@ pub fn kana_vowel(ch: char) -> Option<char> {
     }
 }
 
+/// ノートのかな `a` と `b` が同じ音を歌うか (書き方の違いは見ない: 空は「ら」、「らー」は「ら」)。
+pub(crate) fn sings_same(a: &str, b: &str) -> bool {
+    let sound = |raw| {
+        // 直前の音に無い字を持ち越しにして、裸の「ー」どうしだけを同じにする。
+        let mut carried = Some('ー');
+        resolve_sing_lyric(raw, &mut carried)
+    };
+    sound(a) == sound(b)
+}
+
 /// 歌唱クエリ用に 1 note の歌詞を解決する (歌詞の無い note は「ら」)。VOICEVOX の `sing_frame_audio_query` は
 /// 各 note の歌詞に有効な 1 モーラを要求し、1 つでも違えば**楽譜全体を 400 で弾く**。だから歌詞に紛れた空白と改行は落とし、
 /// 裸の長音符「ー」は発声可能な仮名へ変換する:
@@ -384,9 +402,9 @@ pub fn kana_vowel(ch: char) -> Option<char> {
 /// - 通常の歌詞 → そのまま流し、末尾仮名を伸ばしたときの音を憶える。
 /// - 歌詞中に「ー」が混じる 1 note (例: `らー`) → 長音符を落として実仮名部分を返す
 ///   (その note 自身の frame_length が伸ばしを表現するので、母音の再掲は不要)。
-fn resolve_sing_lyric(raw: Option<&str>, carried: &mut Option<char>) -> String {
+fn resolve_sing_lyric(raw: &str, carried: &mut Option<char>) -> String {
     let lyric: String =
-        raw.unwrap_or_default().chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect();
+        raw.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect();
     if lyric.is_empty() {
         *carried = Some('あ');
         return "ら".to_string();
@@ -469,8 +487,7 @@ pub(crate) fn is_small_kana(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Note;
-    use serde_json::Value;
+        use serde_json::Value;
 
     fn parse_query(q: &SingQuery) -> Vec<(Option<i64>, i64, String)> {
         let v: Value = serde_json::from_str(&q.json).expect("query is not valid JSON");
@@ -489,7 +506,7 @@ mod tests {
 
     #[test]
     fn empty_clip_yields_two_rests() {
-        let notes: Vec<Note> = Vec::new();
+        let notes: Vec<SungNote> = Vec::new();
         let q = build_sing_query(&notes, 120.0);
         let entries = parse_query(&q);
         assert_eq!(entries.len(), 2);
@@ -498,15 +515,11 @@ mod tests {
 
     #[test]
     fn single_note_emits_rest_note_rest() {
-        let notes = vec![Note {
-            id: 0,
+        let notes = vec![SungNote {
             start_beat: 0.0,
             duration_beats: 1.0,
             pitch: 60,
-            velocity: 100,
-            lyric: Some("ら".into()),
-            muted: false,
-            probability: 100,
+            lyric: "ら".into(),
         }];
         let q = build_sing_query(&notes, 120.0);
         let entries = parse_query(&q);
@@ -520,25 +533,17 @@ mod tests {
     #[test]
     fn gap_between_notes_emits_rest_in_between() {
         let notes = vec![
-            Note {
-                id: 0,
+            SungNote {
                 start_beat: 0.0,
                 duration_beats: 1.0,
                 pitch: 60,
-                velocity: 100,
-                lyric: Some("こ".into()),
-                muted: false,
-                probability: 100,
+                lyric: "こ".into(),
             },
-            Note {
-                id: 0,
+            SungNote {
                 start_beat: 2.0,
                 duration_beats: 1.0,
                 pitch: 62,
-                velocity: 100,
-                lyric: Some("ん".into()),
-                muted: false,
-                probability: 100,
+                lyric: "ん".into(),
             },
         ];
         let q = build_sing_query(&notes, 120.0);
@@ -554,25 +559,17 @@ mod tests {
     #[test]
     fn touching_notes_emit_no_extra_rest() {
         let notes = vec![
-            Note {
-                id: 0,
+            SungNote {
                 start_beat: 0.0,
                 duration_beats: 1.0,
                 pitch: 60,
-                velocity: 100,
-                lyric: Some("こ".into()),
-                muted: false,
-                probability: 100,
+                lyric: "こ".into(),
             },
-            Note {
-                id: 0,
+            SungNote {
                 start_beat: 1.0,
                 duration_beats: 1.0,
                 pitch: 62,
-                velocity: 100,
-                lyric: Some("ん".into()),
-                muted: false,
-                probability: 100,
+                lyric: "ん".into(),
             },
         ];
         let q = build_sing_query(&notes, 120.0);
@@ -585,15 +582,11 @@ mod tests {
 
     #[test]
     fn lyric_with_quotes_is_escaped() {
-        let notes = vec![Note {
-            id: 0,
+        let notes = vec![SungNote {
             start_beat: 0.0,
             duration_beats: 1.0,
             pitch: 60,
-            velocity: 100,
-            lyric: Some("\"a\"".into()),
-            muted: false,
-            probability: 100,
+            lyric: "\"a\"".into(),
         }];
         let q = build_sing_query(&notes, 120.0);
         // Must remain valid JSON despite embedded quotes.
@@ -601,16 +594,12 @@ mod tests {
     }
 
     /// 歌詞ヘルパ: pitch/duration は固定で lyric だけ変えて query を作る。
-    fn note_with_lyric(start_beat: f64, lyric: &str) -> Note {
-        Note {
-            id: 0,
+    fn note_with_lyric(start_beat: f64, lyric: &str) -> SungNote {
+        SungNote {
             start_beat,
             duration_beats: 1.0,
             pitch: 60,
-            velocity: 100,
-            lyric: Some(lyric.into()),
-            muted: false,
-            probability: 100,
+            lyric: lyric.into(),
         }
     }
 
@@ -677,7 +666,7 @@ mod tests {
     #[test]
     fn stray_characters_never_reach_the_query() {
         let notes = [" さ", "し\r\n", " ", "\"", "\\"].iter().enumerate();
-        let notes: Vec<Note> = notes.map(|(i, l)| note_with_lyric(i as f64, l)).collect();
+        let notes: Vec<SungNote> = notes.map(|(i, l)| note_with_lyric(i as f64, l)).collect();
         let entries = parse_query(&build_sing_query(&notes, 120.0));
         let lyrics: Vec<&str> = entries.iter().map(|e| e.2.as_str()).collect();
         assert_eq!(lyrics, ["", "さ", "し", "ら", "\"", "\\", ""]);
@@ -686,25 +675,17 @@ mod tests {
     #[test]
     fn unsorted_notes_are_sorted_before_emitting() {
         let notes = vec![
-            Note {
-                id: 0,
+            SungNote {
                 start_beat: 2.0,
                 duration_beats: 1.0,
                 pitch: 64,
-                velocity: 100,
-                lyric: Some("に".into()),
-                muted: false,
-                probability: 100,
+                lyric: "に".into(),
             },
-            Note {
-                id: 0,
+            SungNote {
                 start_beat: 0.0,
                 duration_beats: 1.0,
                 pitch: 60,
-                velocity: 100,
-                lyric: Some("こ".into()),
-                muted: false,
-                probability: 100,
+                lyric: "こ".into(),
             },
         ];
         let q = build_sing_query(&notes, 120.0);
@@ -717,16 +698,12 @@ mod tests {
     // ---- 絶対 frame 位置 (r.md #39) -----------------------------------------
 
     /// pitch/lyric 固定で位置と長さだけ変える helper。
-    fn note_at(start_beat: f64, duration_beats: f64) -> Note {
-        Note {
-            id: 0,
+    fn note_at(start_beat: f64, duration_beats: f64) -> SungNote {
+        SungNote {
             start_beat,
             duration_beats,
             pitch: 60,
-            velocity: 100,
-            lyric: Some("ら".into()),
-            muted: false,
-            probability: 100,
+            lyric: "ら".into(),
         }
     }
 
@@ -745,7 +722,7 @@ mod tests {
         // 旧実装は `seconds_to_frames` の `.max(1.0)` が先頭 note の位置 0 を 1 に
         // 化けさせ、2 音目以降が丸ごと 1 frame (10.7ms) 早まっていた (r.md #39 原因 1)。
         // 位置は絶対 frame へ丸めるだけなので、誤差は ±0.5 frame・バイアス 0 になる。
-        let notes: Vec<Note> = (0..4).map(|i| note_at(f64::from(i), 1.0)).collect();
+        let notes: Vec<SungNote> = (0..4).map(|i| note_at(f64::from(i), 1.0)).collect();
         let q = build_sing_query(&notes, 120.0);
         assert_eq!(starts(&q), vec![(0, 10), (1, 57), (2, 104), (3, 151)]);
         // 隙間ゼロで続くので、各 note の終端は次の開始と一致する (= 1 フレーズ)。
@@ -766,7 +743,7 @@ mod tests {
     fn rests_between_notes_do_not_accumulate_error() {
         // 休符を挟んでも誤差が積み上がらない (旧実装は休符ごとに更にずれた)。
         let starts_beats = [0.0, 1.5, 3.0, 4.5];
-        let notes: Vec<Note> = starts_beats.iter().map(|&s| note_at(s, 1.0)).collect();
+        let notes: Vec<SungNote> = starts_beats.iter().map(|&s| note_at(s, 1.0)).collect();
         let q = build_sing_query(&notes, 120.0);
         for p in &q.notes {
             let ideal = ideal_frame(starts_beats[p.index], 0.0, 120.0);
@@ -837,7 +814,7 @@ mod tests {
     fn rounding_never_opens_a_gap_between_touching_notes() {
         let third = 1.0 / 3.0;
         for bpm in 60..=200u8 {
-            let notes: Vec<Note> = (0..96).map(|i| note_at(f64::from(i) * third, third)).collect();
+            let notes: Vec<SungNote> = (0..96).map(|i| note_at(f64::from(i) * third, third)).collect();
             let placed = place_sing_notes(&notes, f32::from(bpm), 0);
             assert_eq!(placed.len(), notes.len());
             assert!(placed.windows(2).all(|w| w[0].end_frame == w[1].start_frame), "BPM {bpm}");

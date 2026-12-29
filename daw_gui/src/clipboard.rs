@@ -597,6 +597,7 @@ impl ClipboardEnvelope {
             return None;
         }
         migrate_legacy_tracks(&mut value);
+        migrate_legacy_lyrics(&mut value);
         let params = legacy_device_params(&value);
         let mut envelope: Self = serde_json::from_value(value).ok()?;
         if let ClipboardPayload::Devices(copy) = &mut envelope.payload {
@@ -616,6 +617,19 @@ fn fits_f32(value: &serde_json::Value) -> bool {
         serde_json::Value::Array(a) => a.iter().all(fits_f32),
         serde_json::Value::Object(o) => o.values().all(fits_f32),
         _ => true,
+    }
+}
+
+/// v58 までのビルドで写したクリップの、ノートごとのかなを歌詞の本文へ移す (クリップの中身は、どの payload でも `notes` を持つ
+/// 入れ物)。ノートだけの写しのかなは捨てる (貼った先の本文を歌う)。
+fn migrate_legacy_lyrics(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(a) => a.iter_mut().for_each(migrate_legacy_lyrics),
+        serde_json::Value::Object(o) if o.get("notes").is_some_and(serde_json::Value::is_array) => {
+            common::project::migrate_content_lyrics(value);
+        }
+        serde_json::Value::Object(o) => o.values_mut().for_each(migrate_legacy_lyrics),
+        _ => {}
     }
 }
 

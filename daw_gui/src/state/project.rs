@@ -542,17 +542,6 @@ pub struct ProjectEphemeral {
     /// 使う。 `None` = clip 領域 / lane 外。 1 フレーム遅延だが pointer は
     /// 瞬間移動しないので実用上問題なし (= `arrange_hover_content` と同 idiom)。
     pub arrange_hovered_automation_lane: Option<common::model::AutomationLaneKey>,
-    /// piano_roll widget が歌詞 inline 編集 (gui_01 #017、 note 上の L キー編集) の
-    /// text_input overlay を出している間 `true`。 widget 内部状態 (`PianoRollState`) の
-    /// session-only ミラーで、 `piano_roll` widget が毎フレーム `resp.lyric_editing`
-    /// から更新する (project save には含めない)。
-    ///
-    /// 用途は root.rs の Esc dispatch との調停。 `dispatch_shortcuts` は
-    /// piano_roll widget より前に走って `take_shortcut("escape")` を消費するため、
-    /// このミラーが立っている間は Esc を消費せず widget に委ねる (widget 側が歌詞編集を
-    /// キャンセルする)。 ミラーは 1 frame 遅延だが、 編集モードは L 押下〜Esc 押下まで
-    /// 複数フレーム持続するので調停に支障はない。
-    pub piano_roll_lyric_editing: bool,
     /// r.md #67: ピアノロールの note grid の表示範囲 `(拍数, 半音数)`。
     /// `piano_roll` widget が毎フレーム mirror する session-only 値 (project save に含めない)。
     ///
@@ -1052,7 +1041,6 @@ impl ProjectState {
                 home_toggle_at_first: false,
                 arrange_hover_content: None,
                 arrange_hovered_automation_lane: None,
-                piano_roll_lyric_editing: false,
                 pianoroll_viewport: None,
                 audio_editor_clip: None,
                 automation_editor_clip: None,

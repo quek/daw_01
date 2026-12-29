@@ -48,11 +48,12 @@ fn sing_content(song: &mut common::model::Song, lyric: &str) -> common::model::C
                 duration_beats: 1.0,
                 pitch: 60,
                 velocity: 100,
-                lyric: Some(lyric.to_string()),
+                lyric: None,
                 muted: false,
                 probability: 100,
             }],
             next_note_id: 2,
+            lyric_text: lyric.into(),
             ..Default::default()
         }),
     );

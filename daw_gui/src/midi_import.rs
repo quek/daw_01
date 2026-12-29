@@ -16,7 +16,7 @@
 //! - 1 SMF track に複数 channel が混在したら channel ごとに分割する
 //!   (`Note` に channel が無いので、分割しないと別楽器が 1 content に混ざる)
 //! - 同一ピッチの重なりはモデル不変条件 (`resolve_note_overlaps`) で解消する
-//! - Lyric / Text meta は `Note.lyric` へ (VOICEVOX 歌唱にそのまま使える)
+//! - Lyric / Text meta は歌詞の本文へ (VOICEVOX 歌唱にそのまま使える)。歌詞の付いていないノートは前の音を伸ばす (「ー」)
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -24,6 +24,7 @@ use std::path::Path;
 
 use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
+use common::lyric_from_notes::{KanaNote, sort_as_sung, text_from_notes};
 use common::model::{Note, at_or_after, same_beat};
 
 /// D&D / file dialog が受け付ける MIDI 拡張子の SSoT。`rmi` (RMID) は midly が
@@ -143,15 +144,15 @@ pub struct ParsedTrack {
     /// content-local 拍 (SMF tick 0 起点)。start 昇順、id は 1 から採番済み、
     /// 同一ピッチの重なりは解消済み。
     pub notes: Vec<Note>,
+    /// 歌詞の本文 (歌詞の無いトラックは空)。
+    pub lyric_text: String,
 }
 
 impl ParsedTrack {
     /// このトラックのノートが 1 つでも歌詞を持つか (clip 名を付けるかの判断に使う)。
     #[must_use]
     pub fn has_lyrics(&self) -> bool {
-        self.notes
-            .iter()
-            .any(|n| n.lyric.as_deref().is_some_and(|l| !l.is_empty()))
+        !self.lyric_text.is_empty()
     }
 
     /// 最初のノートの開始拍 / 最後のノートの終端拍 (content-local)。
@@ -740,18 +741,20 @@ fn build_parsed_tracks(raw: &RawTrack, basis: &TimeBasis<'_>) -> Vec<ParsedTrack
         .map(|(channel, raws)| {
             let mut notes: Vec<Note> = raws
                 .iter()
-                .map(|r| {
+                .zip(1..)
+                .map(|(r, id)| {
                     let start_beat = basis.beat(r.on_tick);
                     // Off が On と同 tick のノートは 1 tick 分の最小長にする
                     // (長さ 0 のノートはモデル上「鳴らない」)。
                     let min_dur = (basis.beat(r.on_tick + 1) - start_beat).max(f64::EPSILON);
                     Note {
-                        id: 0,
+                        // 下で振り直すまで、`raws` の何番目か。
+                        id,
                         start_beat,
                         duration_beats: (basis.beat(r.off_tick) - start_beat).max(min_dur),
                         pitch: r.pitch.min(127),
                         velocity: r.velocity.min(127),
-                        lyric: r.lyric.clone(),
+                        lyric: None,
                         muted: false,
                         // SMF に発音確率は無い (r.md #163: 書き出しにも載せない)。
                         probability: common::model::FULL_NOTE_PROBABILITY,
@@ -765,6 +768,7 @@ fn build_parsed_tracks(raw: &RawTrack, basis: &TimeBasis<'_>) -> Vec<ParsedTrack
             });
             // 同一ピッチが時間的に重ならないモデル不変条件を満たす (SMF は重なりを許す)。
             truncate_same_pitch_overlaps(&mut notes);
+            let lyric_text = lyric_text_of(&notes, |id| raws[id as usize - 1].lyric.clone());
             for (i, note) in notes.iter_mut().enumerate() {
                 note.id = i as u32 + 1;
             }
@@ -773,9 +777,24 @@ fn build_parsed_tracks(raw: &RawTrack, basis: &TimeBasis<'_>) -> Vec<ParsedTrack
                 channel,
                 channel_split,
                 notes,
+                lyric_text,
             }
         })
         .collect()
+}
+
+/// ノートに付いた歌詞 (`lyric_of(id)`) をつないだ本文。歌詞の無いノートは前の音を伸ばす (歌い出しの前は「ら」)。
+fn lyric_text_of(notes: &[Note], lyric_of: impl Fn(u32) -> Option<String>) -> String {
+    let mut kana: Vec<KanaNote> = notes
+        .iter()
+        .map(|n| KanaNote { start_beat: n.start_beat, duration_beats: n.duration_beats, pitch: n.pitch, lyric: lyric_of(n.id) })
+        .collect();
+    sort_as_sung(&mut kana);
+    let Some(first) = kana.iter().position(|n| n.lyric.is_some()) else { return String::new() };
+    for (i, note) in kana.iter_mut().enumerate().filter(|(_, n)| n.lyric.is_none()) {
+        note.lyric = Some(if i < first { "ら" } else { "ー" }.to_string());
+    }
+    text_from_notes(&kana, str::to_string)
 }
 
 /// 同一ピッチのノートが時間的に重ならないモデル不変条件を、**start 昇順に並んだ
@@ -1106,13 +1125,20 @@ mod tests {
             ]],
         );
         let parsed = parse(&bytes);
-        let notes = &parsed.tracks[0].notes;
-        assert_eq!(notes[0].lyric.as_deref(), Some("か"));
-        assert_eq!(
-            notes[1].lyric.as_deref(),
-            Some("い"),
-            "Shift-JIS の歌詞もデコードする"
-        );
+        assert_eq!(parsed.tracks[0].lyric_text, "かい", "Shift-JIS の歌詞もデコードする");
+    }
+
+    /// 歌詞の付いていないノートは前の音を伸ばす。歌い出しの前のノートは「ら」。
+    #[test]
+    fn 歌詞の無いノートは前の音を伸ばす() {
+        let mut events = vec![];
+        for (key, lyric) in [(60, None), (62, Some("さ")), (64, None), (65, Some("く")), (67, None)] {
+            events.extend(lyric.map(|l: &'static str| meta(0, MetaMessage::Lyric(l.as_bytes()))));
+            events.extend([note_on(0, 0, key, 100), note_off(480, 0, key)]);
+        }
+        events.push(eot());
+        let parsed = parse(&build_smf(Format::SingleTrack, Timing::Metrical(u15::from(480u16)), vec![events]));
+        assert_eq!(parsed.tracks[0].lyric_text, "らさーくー");
     }
 
     #[test]
@@ -1151,19 +1177,8 @@ mod tests {
         let parsed = parse(&bytes);
         let melody = parsed.tracks.iter().find(|t| t.channel == 0).unwrap();
         let drums = parsed.tracks.iter().find(|t| t.channel == 9).unwrap();
-        assert_eq!(
-            melody
-                .notes
-                .iter()
-                .filter_map(|n| n.lyric.as_deref())
-                .collect::<Vec<_>>(),
-            vec!["sa", "ku", "ra"],
-            "歌詞はメロディ channel に付く"
-        );
-        assert!(
-            drums.notes.iter().all(|n| n.lyric.is_none()),
-            "ドラム channel には付かない"
-        );
+        assert_eq!(melody.lyric_text, "sa ku ra", "歌詞はメロディ channel に付く");
+        assert_eq!(drums.lyric_text, "", "ドラム channel には付かない");
     }
 
     #[test]
@@ -1190,9 +1205,7 @@ mod tests {
             ],
         );
         let parsed = parse(&bytes);
-        let notes = &parsed.tracks[0].notes;
-        assert_eq!(notes[0].lyric.as_deref(), Some("do"));
-        assert_eq!(notes[1].lyric.as_deref(), Some("re"));
+        assert_eq!(parsed.tracks[0].lyric_text, "do re");
     }
 
     /// `.kar` と自称していないファイルの Text meta (著作権表示 / 制作者名 / 区間名) は
@@ -1218,12 +1231,7 @@ mod tests {
             ],
         );
         let parsed = parse(&bytes);
-        assert!(
-            parsed.tracks[0].notes.iter().all(|n| n.lyric.is_none()),
-            "Text meta は歌詞にならない: {:?}",
-            parsed.tracks[0].notes[0].lyric
-        );
-        assert!(!parsed.tracks[0].has_lyrics());
+        assert_eq!(parsed.tracks[0].lyric_text, "", "Text meta は歌詞にならない");
     }
 
     /// 歌詞 meta が音の頭より数 tick **後ろ**に置かれたファイル (打ち込み由来では
@@ -1235,18 +1243,16 @@ mod tests {
             Timing::Metrical(u15::from(480u16)),
             vec![vec![
                 note_on(0, 0, 60, 100),
-                meta(2, MetaMessage::Lyric(b"L1")),
+                meta(2, MetaMessage::Lyric(b"ka")),
                 note_off(478, 0, 60),
                 note_on(0, 0, 62, 100),
-                meta(2, MetaMessage::Lyric(b"L2")),
+                meta(2, MetaMessage::Lyric(b"ki")),
                 note_off(478, 0, 62),
                 eot(),
             ]],
         );
         let parsed = parse(&bytes);
-        let notes = &parsed.tracks[0].notes;
-        assert_eq!(notes[0].lyric.as_deref(), Some("L1"));
-        assert_eq!(notes[1].lyric.as_deref(), Some("L2"));
+        assert_eq!(parsed.tracks[0].lyric_text, "ka ki");
     }
 
     /// クオンタイズされていない (humanize された) メロディでも歌のパートとして
@@ -1280,15 +1286,8 @@ mod tests {
         let parsed = parse(&bytes);
         let melody = parsed.tracks.iter().find(|t| t.channel == 3).unwrap();
         let bass = parsed.tracks.iter().find(|t| t.channel == 1).unwrap();
-        assert_eq!(
-            melody.notes.iter().filter(|n| n.lyric.is_some()).count(),
-            4,
-            "歌詞は humanize されたメロディに付く"
-        );
-        assert!(
-            bass.notes.iter().all(|n| n.lyric.is_none()),
-            "ベースには付かない"
-        );
+        assert_eq!(melody.lyric_text, "la la la la", "歌詞は humanize されたメロディに付く");
+        assert_eq!(bass.lyric_text, "", "ベースには付かない");
     }
 
     /// 歌詞専用 track の歌詞は、SMF の並び順で先頭の音符 track (= ドラム) ではなく
@@ -1327,9 +1326,7 @@ mod tests {
         let parsed = parse(&bytes);
         let melody = parsed.tracks.iter().find(|t| t.channel == 0).unwrap();
         let drums = parsed.tracks.iter().find(|t| t.channel == 9).unwrap();
-        assert_eq!(melody.notes[0].lyric.as_deref(), Some("do"));
-        assert_eq!(melody.notes[1].lyric.as_deref(), Some("re"));
-        assert!(drums.notes.iter().all(|n| n.lyric.is_none()));
+        assert_eq!((melody.lyric_text.as_str(), drums.lyric_text.as_str()), ("do re", ""));
     }
 
     /// 壊れた delta で非現実的な長さになったファイルは取り込まない

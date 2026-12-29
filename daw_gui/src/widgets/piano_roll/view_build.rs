@@ -13,7 +13,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use common::model::{Clip, Track};
+use common::lyric_text::Sung;
+use common::model::{Clip, ClipContent, Song, Track};
 use daw_ui_renderer::{Color, Rect};
 
 use crate::app::{AppData, ClipKey, NoteKey};
@@ -265,8 +266,23 @@ impl TrackLook {
     }
 }
 
+/// クリップ `clip` のノートに書く字 (id → 歌うかな。読みの分からない漢字から先は「…」)。
+pub(super) fn sung_labels(song: &Song, clip: ClipKey) -> HashMap<u32, Arc<str>> {
+    let Some(ClipContent::Midi(c)) = song.content_by_key(clip) else { return HashMap::new() };
+    if c.lyric_text.is_empty() {
+        return HashMap::new();
+    }
+    let al = common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
+    let label = |(id, sung)| match sung {
+        Sung::Kana(kana) => Some((id, Arc::from(kana))),
+        Sung::Waiting => Some((id, Arc::from("…"))),
+        Sung::NoLyric => None,
+    };
+    al.sung().into_iter().filter_map(label).collect()
+}
+
 /// `at` を画面のノートにする。`inert` = 直接クリックして選ぶことしかできない。
-pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, inert: bool) -> Note {
+pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, lyric: Option<Arc<str>>, inert: bool) -> Note {
     let n = at.note;
     Note {
         id: at.key,
@@ -275,7 +291,7 @@ pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, inert: bool) -> No
         len_beats: n.duration_beats,
         pitch: n.pitch,
         velocity: n.velocity,
-        lyric: n.lyric.as_deref().filter(|s| !s.is_empty()).map(Arc::from),
+        lyric,
         muted: n.muted || at.clip.muted,
         sounding: at.clip.windowed_note_len(n),
         probability: look.probability_applies.then_some(n.probability),
@@ -301,6 +317,7 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
         };
         let look = TrackLook::of(app, shown, track, target_track);
         let is_cell = song.is_session_clip(r);
+        let lyrics = sung_labels(song, r);
         for at in NoteRef::in_clip(song, r).filter(|at| homes.of(at) == at.key) {
             let inert = !app.is_note_workable(&at);
             if inert && !is_cell {
@@ -311,7 +328,7 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
                     continue;
                 }
             }
-            out.push(widget_note(&look, &at, inert));
+            out.push(widget_note(&look, &at, lyrics.get(&at.key.note).cloned(), inert));
         }
     }
     // widget の `note_hit` は note が start_beat 昇順ソート済を仮定する。

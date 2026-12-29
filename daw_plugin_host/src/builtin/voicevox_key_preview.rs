@@ -20,10 +20,9 @@ use std::thread::JoinHandle;
 
 use arc_swap::ArcSwapOption;
 
-use common::model::Note;
 use common::process_data::NOTE_ID_NONE;
 use common::voicevox::{
-    OUTPUT_SAMPLE_RATE, REST_FRAMES, build_sing_query, frames_to_samples, singer_or_default,
+    OUTPUT_SAMPLE_RATE, REST_FRAMES, SungNote, build_sing_query, frames_to_samples, singer_or_default,
 };
 use common::voicevox_cache::key_for_key_preview;
 use common::voicevox_engine_info::EngineInfo;
@@ -273,16 +272,12 @@ fn publish(bank: &ArcSwapOption<KeyBank>, rt_epoch: &AtomicU64, keys: &KeySlots)
 
 /// 1 音だけの楽譜 (`/sing_frame_audio_query` の body)。歌の query と同じ builder を通す。
 fn key_preview_score(key: u8) -> String {
-    let note = Note {
-        id: 0,
+    let note = SungNote {
         start_beat: 0.0,
         // bpm 60 で組むので、拍の長さ = 秒。
         duration_beats: KEY_PREVIEW_SECS,
         pitch: key,
-        velocity: 100,
-        lyric: Some(KEY_PREVIEW_LYRIC.to_string()),
-        muted: false,
-        probability: common::model::FULL_NOTE_PROBABILITY,
+        lyric: KEY_PREVIEW_LYRIC.to_string(),
     };
     build_sing_query(&[note], 60.0).json
 }

@@ -501,8 +501,6 @@ impl AppData {
             let local_start = playhead - clip_origin;
             let written = self.edit_song(|song| {
                 let content = midi_content_in_clip_mut(song, key)?;
-                // 歌詞の本文があれば、描いたノートと同じく本文を前から歌う (`docs/plan_note_ownership.md` §3)。
-                let sung = (!content.lyric_text.is_empty()).then(|| content.notes.clone());
                 // v29: 録音で入る note も allocator で安定 id を採番。
                 let note_id = content.alloc_note_id();
                 content.notes.push(common::model::Note {
@@ -515,10 +513,8 @@ impl AppData {
                     muted: false,
                     probability: common::model::FULL_NOTE_PROBABILITY,
                 });
-                if let Some(was) = &sung {
-                    common::lyric_text::reflow(was, content);
-                }
-                Some((note_id, sung.is_some()))
+                // 歌詞の本文があれば、録った分だけ後ろのノートの歌う字もずれる (`docs/plan_note_ownership.md` §3)。
+                Some((note_id, !content.lyric_text.is_empty()))
             });
             // r.md #51: 採番した id を控える。 note_off はこの id でノートを
             // 確定するので、同じ位置に同じ高さのノートが複数あっても取り違えない

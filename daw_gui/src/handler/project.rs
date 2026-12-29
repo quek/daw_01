@@ -669,11 +669,16 @@ impl AppData {
         tracing::info!(path = %path.display(), "loaded project");
         // 重なっていたクリップを上書き規則で解消していたら、中身が変わって
         // いるので正直に `*` を立てる (`docs/plan_range_selection.md` §6.4)。
-        let overlaps_resolved = loaded.overlaps_resolved;
+        let (overlaps_resolved, lyrics_changed) = (loaded.overlaps_resolved, loaded.lyrics_changed);
         // 置き換えられる Untitled (pristine) が未保存の間に持っていた autosave / 置き場を片付ける。
         self.install_song(loaded, Some(path.clone()), None, overlaps_resolved);
         if overlaps_resolved {
             self.set_status_beside_takes("重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)".into());
+        }
+        if lyrics_changed > 0 {
+            self.set_status_beside_takes(format!(
+                "歌詞を本文にまとめました。{lyrics_changed} 個のノートは、書いてあったかなをそのまま歌えません (1 つのノートに書けるのは 1 音)"
+            ));
         }
         self.list_sidecars_of_opened(&path);
         self.push_recent(path);
