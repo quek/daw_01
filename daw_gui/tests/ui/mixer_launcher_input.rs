@@ -376,3 +376,62 @@ fn 閉じた_mixer_の列は宛先に残らない() {
     g.frame(PointerFrame { pos: Some((2.0, 2.0)), ..PointerFrame::default() });
     assert!(g.app.cur.launcher.hovered().is_none() && g.app.cur.peph.mixer_hovered_column.is_none());
 }
+
+/// Mixer の段が低くて格子が 8 行見えなくても、境目を押しただけでは行数は減らず、ホイールで最後のシーンまで届く。段の上の
+/// 境目のダブルクリックは、その下のセルに届かない。
+#[test]
+fn 段が低くても行数は減らず最後のシーンまで届く() {
+    let mut g = Grid::open();
+    // 段の高さを、格子の 8 行より少し低くする。
+    let panels = &mut g.app.cur.view.look.panels;
+    (panels.editor_open, panels.editor_frac, panels.mixer_frac) = (true, 0.6, 0.05);
+    g.frame(PointerFrame::default());
+    let rows = g.app.ui_prefs.mixer_launcher_rows;
+    // 段の上端は、セルに乗れる一番上。
+    let x = g.origin.0 + 50.0;
+    let hover = |g: &mut Grid, y: f32| {
+        g.frame(PointerFrame { pos: Some((x, y)), ..PointerFrame::default() });
+        g.frame(PointerFrame { pos: Some((x, y)), ..PointerFrame::default() });
+        g.app.cur.launcher.hover[LauncherPane::Mixer as usize].map(|f| f.scene_index)
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let ys: Vec<f32> = (0..H).map(|y| y as f32).filter(|y| hover(&mut g, *y).is_some()).collect();
+    let (top, bottom) = (ys[0], ys[ys.len() - 1]);
+    assert!(bottom - top < f32::from(DEFAULT_ROWS as u8) * CELL_H, "前提: 格子が段からはみ出している");
+    let made = |g: &Grid| g.app.cur.song_doc.song().tracks[0].session_clips.len();
+    for _ in 0..2 {
+        g.press((x, top + 1.0), Modifiers::default());
+        g.release((x, top + 1.0));
+    }
+    assert_eq!(made(&g), 0, "段の境目のダブルクリックでセルができた");
+
+    let mid = (top + bottom) * 0.5;
+    for _ in 0..30 {
+        g.frame(PointerFrame { pos: Some((x, mid)), scroll_delta: (0.0, -CELL_H), ..PointerFrame::default() });
+    }
+    let last = hover(&mut g, bottom - CELL_H).expect("セルの上");
+    let scenes = g.app.cur.song_doc.song().scenes.len();
+    assert!(last + 1 >= scenes, "{last} 行目まで ({scenes} シーン)");
+    assert_eq!(g.app.ui_prefs.mixer_launcher_rows, rows);
+}
+
+/// 段が狭くてフェーダーの場所が足りなくなっていても、格子の下の境目を押しただけなら行数は変わらない。
+#[test]
+fn 境目を押しただけでは行数は変わらない() {
+    let mut g = Grid::open();
+    let panels = &mut g.app.cur.view.look.panels;
+    (panels.editor_open, panels.editor_frac, panels.mixer_frac) = (true, 0.4, 0.2);
+    g.frame(PointerFrame::default());
+    let rows = g.app.ui_prefs.mixer_launcher_rows;
+    let x = g.origin.0 + 50.0;
+    let mut pressed = 0;
+    #[allow(clippy::cast_precision_loss)]
+    for y in (100..H - 10).step_by(2).map(|y| y as f32) {
+        // つかみ代の上かどうかは、カーソルの形でなく「押しても何も変わらない」ことを全部の高さで見る。
+        g.press((x, y), Modifiers::default());
+        g.release((x, y));
+        pressed += 1;
+        assert_eq!(g.app.ui_prefs.mixer_launcher_rows, rows, "y = {y}");
+    }
+    assert!(pressed > 100);
+}

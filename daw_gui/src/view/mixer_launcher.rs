@@ -87,6 +87,8 @@ pub struct View {
     first_row: usize,
     /// 見えている行数。
     rows: usize,
+    /// `rows` のうち、段の中に丸ごと見えている行数。
+    visible_rows: usize,
     blink: bool,
     /// 共有セルの印 (名前の左の `⇌` / 連動ハイライト)・曲線の太さ・選択の枠。アレンジ / ランチャー帯と同じトークン。
     style: ArrangementStyle,
@@ -133,9 +135,9 @@ fn max_first_row(scenes: usize, rows: usize) -> usize {
     (scenes + 1).saturating_sub(rows)
 }
 
-/// `columns` = 並べている列 (トラック / レーン / マスターのレーン)。
+/// `columns` = 並べている列 (トラック / レーン / マスターのレーン)、`pane_h` = Mixer の段の高さ。
 #[must_use]
-pub fn build(app: &AppData, columns: &MixerColumns) -> View {
+pub fn build(app: &AppData, columns: &MixerColumns, pane_h: f32) -> View {
     let song = app.cur.song_doc.song();
     let scenes: Vec<SceneView> = song
         .scenes
@@ -149,7 +151,10 @@ pub fn build(app: &AppData, columns: &MixerColumns) -> View {
         .collect();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let rows = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS) as usize;
-    let first_row = app.cur.view.look.mixer_launcher_scroll.min(max_first_row(scenes.len(), rows));
+    // 段が格子より低いときは、丸ごと見えている行だけを数える (数えないと、隠れた行までスクロールできない)。
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let visible_rows = ((pane_h / CELL_H).max(1.0) as usize).min(rows);
+    let first_row = app.cur.view.look.mixer_launcher_scroll.min(max_first_row(scenes.len(), visible_rows));
     // 組むセルは毎フレーム描くものだけ: 開いていれば見えている行、閉じていれば帯に出す鳴っているセル。
     let shown: Vec<u32> = if app.cur.view.look.mixer_launcher_open {
         scenes.iter().skip(first_row).take(rows).map(|s| s.id).collect()
@@ -169,7 +174,7 @@ pub fn build(app: &AppData, columns: &MixerColumns) -> View {
     let blink = app.cur.transport.playhead_beat.is_none_or(|b| b.rem_euclid(1.0) < 0.5);
     let style = ArrangementStyle::from_theme(&app.theme);
     let focus = app.launcher_focus_ring();
-    View { scenes, cols, first_row, rows, blink, style, focus, handle: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    View { scenes, cols, first_row, rows, visible_rows, blink, style, focus, handle: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 }
 
 /// [`col_view`] が列ごとに引く、1 フレームに 1 度だけ組むもの。
@@ -711,7 +716,7 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView
 /// 格子の上のホイール = 行 (シーン) のスクロール。ストリップの横スクロールより先に呼ぶ (先に取らないと横へ流れる)。
 /// 縦に動かせないとき (シーンが格子に収まっている) はホイールを取らない (ストリップの横スクロールへ渡す)。
 pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, grid: Rect) {
-    let max_first = max_first_row(view.scenes.len(), view.rows);
+    let max_first = max_first_row(view.scenes.len(), view.visible_rows);
     if grid.h <= 0.0 || max_first == 0 {
         return;
     }
@@ -788,9 +793,9 @@ pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column
     let room = (pane.h - BUTTON_ROW_H - BAND_H - MIN_STRIP_ROOM - crate::view::mixer_strips::extra_head_height_without_launcher(app)).max(CELL_H);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let max_rows = ((room / CELL_H).floor() as u32).clamp(1, MAX_ROWS);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let rows = (((boundary - pane.y) / CELL_H).round().max(1.0) as u32).min(max_rows);
     let now = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let rows = (((boundary - pane.y) / CELL_H).round().max(1.0) as u32).min(max_rows.max(now));
     let released = d.released;
     if rows == now && !released {
         return;
@@ -879,7 +884,7 @@ pub fn follow_ring(
 /// 格子の行 `first..last` (シーンの表示位置) が見えるまで縦にスクロールする。
 fn reveal_rows(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, first: usize, last: usize) {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let next = daw_ui_core::reveal_offset(view.first_row as f32, view.rows as f32, first as f32, last as f32) as usize;
+    let next = daw_ui_core::reveal_offset(view.first_row as f32, view.visible_rows as f32, first as f32, last as f32) as usize;
     if next != app.cur.view.look.mixer_launcher_scroll {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.look.mixer_launcher_scroll = next));
     }

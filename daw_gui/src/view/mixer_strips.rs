@@ -261,7 +261,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     let strip_h = area.h - launcher_head - if content_w > scroll_w { SCROLLBAR_W } else { 0.0 };
     // 格子と帯もストリップと同じ横スクロールに載せる (列がストリップと揃う)。
     let scroll_rect = Rect { x: scroll_x, y: area.y, w: scroll_w, h: area.h };
-    let mut lview = ml::build(app, &cols);
+    let mut lview = ml::build(app, &cols, area.h);
     lview.handle = ml::boundary_rect(app, area);
     let grid_h = ml::grid_height(app);
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
