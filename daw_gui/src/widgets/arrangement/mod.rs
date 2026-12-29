@@ -1598,17 +1598,20 @@ impl ArrangementState {
 /// 絶対位置 snap で計算した clip drag の beat delta (overlay と release commit で共有)。
 /// anchor 0 の編集対象端 (Move=start / ResizeRight=end / ResizeLeft=start) の絶対位置を
 /// snap → その差分を全 anchor に適用 (相対関係維持 + anchor 0 が grid に着地)。
-/// anchors が空のときは raw を返す (defensive)。
+/// オートメーションだけの範囲を動かすときは anchors が空なので、掴んだオートメーションクリップを anchor 0 とみなす。
 fn compute_clip_drag_beat_delta(
     nd: &ClipDragSession,
     raw_beat_delta: f64,
     snap: &SnapConfig,
     zoom_x_px_per_beat: f32,
 ) -> f64 {
-    let delta = nd.anchors.first().map_or(raw_beat_delta, |a0| {
+    let lanes = &nd.automation_anchors;
+    let lane = lanes.iter().find(|a| nd.grabbed == ArrangementClipRef::Lane(a.key)).or(lanes.first());
+    let anchor = nd.anchors.first().map(|a| (a.start_beat, a.len_beats)).or(lane.map(|a| (a.start_beat, a.len_beats)));
+    let delta = anchor.map_or(raw_beat_delta, |(start_beat, len_beats)| {
         let pivot = match nd.kind {
-            ClipDragKind::Move | ClipDragKind::ResizeLeft => a0.start_beat,
-            ClipDragKind::ResizeRight => a0.start_beat + a0.len_beats,
+            ClipDragKind::Move | ClipDragKind::ResizeLeft => start_beat,
+            ClipDragKind::ResizeRight => start_beat + len_beats,
         };
         snap.snap_delta_at_pivot(pivot, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat)
     });

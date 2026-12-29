@@ -9,6 +9,7 @@
 //! RT 規約: すべて事前確保。`update` の中で確保・ロック・I/O・`format!` を行わない。
 
 use common::model::{FollowAction, FollowActionKind, LaunchMode, LaunchQuantize, RowPlayback, Song};
+use common::protocol::{ArrangerReturn, RowRecording};
 use common::song_index::SongIndex;
 
 use super::follow::{self, FollowOutcome};
@@ -82,7 +83,9 @@ pub enum LaunchRequest {
     StopRow { key: RowKey, immediate: bool },
     StopAll { immediate: bool },
     /// 1 行の主導権をアレンジへ返す。
-    RowToArranger { key: RowKey },
+    RowToArranger { key: RowKey, when: ArrangerReturn },
+    /// トラックの行をアレンジへ録るか。録音が始まるまで 1 行に 1 つだけ預かる ([`LauncherRuntime::push_request`])。
+    Recording { key: RowKey, recording: RowRecording },
     AllToArranger,
 }
 
@@ -132,6 +135,8 @@ struct RowRuntime {
     held_clip_id: u32,
     /// [`LaunchMode::Repeat`] で押しっぱなし。
     repeating: bool,
+    /// いまアレンジへ録っている ([`LauncherRuntime::hold_recorded_rows`])。人の操作では動くが、フォローアクションでは動かない。
+    recorded: bool,
     /// **直近の `Song` snapshot でこの行に書かれていた主導権。**
     ///
     /// `Song` 側の値が変わったこと ([`LauncherRuntime::sync_saved_rows`]) を
@@ -152,6 +157,7 @@ impl RowRuntime {
             end_at: f64::INFINITY,
             held_clip_id: 0,
             repeating: false,
+            recorded: false,
             // 新しく現れた行は「アレンジだった」ところから差分を取る (= `Song` が
             // ランチャー主導なら、その行は現れた瞬間に撃ち直される)。
             seeded: RowPlayback::Arranger,
@@ -337,10 +343,18 @@ impl LauncherRuntime {
     }
 
     /// GUI からの操作を積む。RT から呼ばれる (`pump_commands`) ので、溢れたら捨てる。
-    pub fn push_request(&mut self, req: LaunchRequest) {
+    ///
+    /// 戻り値 = 先に描いた分は、もう鳴らしてはいけない (始まらなかった録音で返した行を、元へ戻した)。
+    pub fn push_request(&mut self, req: LaunchRequest) -> bool {
+        match req {
+            LaunchRequest::Recording { key, recording: RowRecording::Off } => return self.stop_recording(key),
+            LaunchRequest::Recording { key, .. } => self.drop_waiting_recording(key),
+            _ => {}
+        }
         if self.inbox.len() < self.inbox.capacity() {
             self.inbox.push(req);
         }
+        false
     }
 
     /// 次の `update` で `Song` の [`RowPlayback`] から撃ち直す (再生開始 /
@@ -375,6 +389,11 @@ impl LauncherRuntime {
     /// 全部同時に発火し、`INBOX_CAP` を超えた分は無言で消える。
     pub fn clear_requests(&mut self) {
         self.inbox.clear();
+    }
+
+    /// count-in のブロック (`update` を呼ばない): 録音の開始を待つものだけを預かり、ほかは [`Self::clear_requests`] と同じく捨てる。
+    pub fn hold_through_count_in(&mut self) {
+        self.inbox.retain(|r| matches!(r, LaunchRequest::Recording { .. }));
     }
 
     /// **音を出す行 (トラックの行) を即座に無音へ落とし、予定を全部捨てる。**
@@ -760,12 +779,24 @@ impl LauncherRuntime {
             }
             LaunchRequest::StopAll { immediate } => {
                 let at = if immediate { now_at } else { release_at };
-                self.queue_all(QueueTarget::Stop, at);
+                self.queue_all(QueueTarget::Stop, at, true);
             }
-            LaunchRequest::RowToArranger { key } => {
-                self.queue(song.index, key, QueueTarget::Arranger, release_at, false);
+            LaunchRequest::RowToArranger { key, when } => {
+                let at = match when {
+                    ArrangerReturn::Quantized => release_at,
+                    ArrangerReturn::Now => now_at,
+                };
+                self.queue(song.index, key, QueueTarget::Arranger, at, false);
             }
-            LaunchRequest::AllToArranger => self.queue_all(QueueTarget::Arranger, release_at),
+            LaunchRequest::Recording { key, recording } => {
+                if let Some(idx) = self.row_idx(song.index, key) {
+                    self.rows[idx].recorded = true;
+                }
+                if recording == RowRecording::Return {
+                    self.queue(song.index, key, QueueTarget::Arranger, now_at, false);
+                }
+            }
+            LaunchRequest::AllToArranger => self.queue_all(QueueTarget::Arranger, release_at, true),
         }
     }
 
@@ -860,6 +891,9 @@ impl LauncherRuntime {
                 None => (QueueTarget::Stop, stop_at, false, (0, false)),
             };
             first = first.min(at);
+            if row.recorded && !user_press {
+                return;
+            }
             row.queued = Some(Queued { target, at_beat: at, legato, from_repeat: false, start_phase: 0.0 });
             if user_press {
                 (row.held_clip_id, row.repeating) = held;
@@ -895,7 +929,13 @@ impl LauncherRuntime {
     /// 予約を置く (行ごとに高々 1 件、新しい発火が前を置き換える)。
     fn queue(&mut self, index: &SongIndex, key: RowKey, target: QueueTarget, at: f64, legato: bool) {
         if let Some(idx) = self.row_idx(index, key) {
-            self.rows[idx].queued = Some(Queued { target, at_beat: at, legato, from_repeat: false, start_phase: 0.0 });
+            let row = &mut self.rows[idx];
+            row.queued = Some(Queued { target, at_beat: at, legato, from_repeat: false, start_phase: 0.0 });
+            if target == QueueTarget::Arranger {
+                // もうセルを握っていない。残すと、押したままのセルを離したときに Gate の停止が返した行を止める。
+                row.held_clip_id = 0;
+                row.repeating = false;
+            }
         }
     }
 
@@ -980,9 +1020,10 @@ impl LauncherRuntime {
 
     /// **全行**の予約を置き換える (全停止 / 全行アレンジ復帰)。列の連鎖も一緒に
     /// 解除する — 走行状態のリセットは行と列で 1 つの操作 ([`Self::disarm_scene`])。
-    fn queue_all(&mut self, target: QueueTarget, at: f64) {
+    /// `by_user` でなければ (フォローアクション)、録っている行には触らない。
+    fn queue_all(&mut self, target: QueueTarget, at: f64, by_user: bool) {
         self.disarm_scene();
-        for row in &mut self.rows {
+        for row in self.rows.iter_mut().filter(|row| by_user || !row.recorded) {
             row.queued = Some(Queued {
                 target,
                 at_beat: at,
@@ -1153,8 +1194,8 @@ impl LauncherRuntime {
             // 追う対象が消えた。鳴っていれば `resync_cells` が既に無音へ落としている。
             return phase;
         };
-        if !self.follow_enabled {
-            // 全体 off ([`Self::set_follow_enabled`]): 発火を見送り、時計だけ同じ格子の次の周期へ送る。
+        if !self.follow_enabled || self.rows[idx].recorded {
+            // 全体 off ([`Self::set_follow_enabled`]) か、録っている行: 発火を見送り、時計だけ同じ格子の次の周期へ送る。
             if let Some(at) = follow::next_due_beat(&cell.follow, due, cell.length_beats, fire) {
                 self.rows[idx].follow_clip_id = clip_id;
                 self.rows[idx].follow_at = at;
@@ -1651,6 +1692,115 @@ mod tests {
             beat += 0.25;
         }
         out
+    }
+
+    /// 録っている行 (アレンジへ返した行と、書いているレーン) は、シーンとクリップのフォローアクションでは動かず、人の操作では動く。
+    /// 録り終えれば、また付いて行く。`▶|` で返しただけの行は、録っていなければ今までどおり付いて行く。
+    #[test]
+    fn 録っている行はフォローアクションでは動かない() {
+        use crate::engine_shared::RecordingLanes;
+        use common::model::{AutomationLane, AutomationTarget, TrackBuiltinParam};
+        let volume = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
+        let lanes: RecordingLanes = std::iter::once((1, volume.clone())).collect();
+        let row = RowKey::track(1);
+        for (follow, by_scene) in [(FollowActionKind::Next, true), (FollowActionKind::Stop, true), (FollowActionKind::Next, false)] {
+            let mut song = chained_song();
+            song.scenes[0].follow.a = follow;
+            song.scenes[0].follow.enabled = by_scene;
+            if !by_scene {
+                song.tracks[0].session_clips[0].launch.follow = FollowAction { enabled: true, a: follow, ..FollowAction::default() };
+            }
+            let lane_of = AutomationLane { id: 5, ..AutomationLane::new(volume.clone(), 1.0) };
+            song.tracks[0].automation_lanes.push(lane_of);
+            // `from` 拍から `to` 拍まで進めた後の、行 `row` とレーンの行。`recording` = 録っているか。
+            let walk = |rt: &mut LauncherRuntime, recording: bool, from: f64, to: f64| {
+                let index = SongIndex::build(&song);
+                let written = if recording { lanes.clone() } else { RecordingLanes::default() };
+                let mut beat = from;
+                while beat < to {
+                    rt.hold_recorded_rows(&song, &index, recording, &written);
+                    step(rt, &song, beat);
+                    beat += 0.01;
+                }
+                let rows = rt.rows().track_rows(0);
+                (rows.track.tail, rows.lanes[0].tail)
+            };
+            let returns = |when| LaunchRequest::RowToArranger { key: row, when };
+            let recording = |recording| LaunchRequest::Recording { key: row, recording };
+            let start = |reqs: &[LaunchRequest]| {
+                let mut rt = LauncherRuntime::for_song(&song);
+                step(&mut rt, &song, 0.0);
+                for r in reqs {
+                    rt.push_request(*r);
+                }
+                rt
+            };
+            let what = format!("{follow:?} シーン {by_scene}");
+
+            let mut rt = start(&[recording(RowRecording::Return)]);
+            assert_eq!(walk(&mut rt, true, 0.02, 5.0), (RowPhase::Arranger, RowPhase::Arranger), "{what}");
+            press(&mut rt, 1, 10, true);
+            assert_eq!(walk(&mut rt, true, 5.0, 9.5).0.cell_clip_id(), Some(10), "{what}: 人が撃ったセルのまま");
+            let after = walk(&mut rt, false, 9.5, 14.0).0;
+            if !by_scene {
+                assert_eq!(after.cell_clip_id(), Some(11), "{what}: 録り終えたら動く");
+            }
+
+            // カウントインの間に人が撃った行も、録っている行。
+            let mut rt = start(&[recording(RowRecording::Return), recording(RowRecording::Stay)]);
+            assert_eq!(walk(&mut rt, true, 0.02, 5.0).0.cell_clip_id(), Some(10), "{what}: 撃ったセルのまま");
+
+            let mut rt = start(&[returns(ArrangerReturn::Quantized)]);
+            let moved = walk(&mut rt, false, 0.02, 5.0);
+            let want = match (by_scene, follow) {
+                (true, FollowActionKind::Next) => Some(11),
+                _ => None,
+            };
+            assert_eq!(moved.0.cell_clip_id(), want, "{what}: 録っていない行");
+            assert_eq!(moved.1, if by_scene { RowPhase::Silent } else { RowPhase::Arranger }, "{what}: 録っていないレーン");
+        }
+    }
+
+    /// 押さえたセルの行がアレンジへ返ったら、離しても行は止まらない (Gate) / 撃ち直さない (Repeat)。返り方と、離すのが返る境界の前か
+    /// 後かに依らない。
+    #[test]
+    fn アレンジへ返った行は握っていたセルを離しても動かない() {
+        use crate::engine_shared::RecordingLanes;
+        let row = RowKey::track(1);
+        let ways = [
+            LaunchRequest::RowToArranger { key: row, when: ArrangerReturn::Quantized },
+            LaunchRequest::RowToArranger { key: row, when: ArrangerReturn::Now },
+            LaunchRequest::Recording { key: row, recording: RowRecording::Return },
+        ];
+        for (mode, way, release_at) in [LaunchMode::Gate, LaunchMode::Repeat]
+            .into_iter()
+            .flat_map(|m| ways.into_iter().flat_map(move |w| [2.2, 5.0].map(|at| (m, w, at))))
+        {
+            let mut song = two_rows();
+            song.tracks[0].session_clips[0].launch.mode = mode;
+            let index = SongIndex::build(&song);
+            let mut rt = LauncherRuntime::for_song(&song);
+            let bar = LaunchQuantize::Bars(1);
+            let go = |rt: &mut LauncherRuntime, beat: f64| {
+                rt.hold_recorded_rows(&song, &index, true, &RecordingLanes::default());
+                rt.update(&song, &index, span_at(beat), bar, true);
+            };
+            go(&mut rt, 0.0);
+            press(&mut rt, 1, 10, true);
+            go(&mut rt, 0.0);
+            assert_eq!(rt.rows().track_row(0).tail.cell_clip_id(), Some(10), "前提: 鳴っている");
+            rt.push_request(way);
+            let (mut beat, mut released) = (2.0, false);
+            while beat < 12.0 {
+                if beat >= release_at && !released {
+                    press(&mut rt, 1, 10, false);
+                    released = true;
+                }
+                go(&mut rt, beat);
+                beat += 0.01;
+            }
+            assert_eq!(rt.rows().track_row(0).tail, RowPhase::Arranger, "{mode:?} / {way:?} / {release_at} 拍で離す");
+        }
     }
 
     /// **書き出しはシーンの連鎖を再現する** (Q9 / §2.5)。`export.rs` は
@@ -2551,7 +2701,7 @@ mod tests {
     fn 停止中のアレンジ復帰と停止はその場で効く() {
         let song = two_rows();
         let reqs = [
-            (LaunchRequest::RowToArranger { key: RowKey::track(1) }, RowPhase::Arranger),
+            (LaunchRequest::RowToArranger { key: RowKey::track(1), when: ArrangerReturn::Quantized }, RowPhase::Arranger),
             (LaunchRequest::AllToArranger, RowPhase::Arranger),
             (LaunchRequest::StopRow { key: RowKey::track(1), immediate: false }, RowPhase::Silent),
             (LaunchRequest::StopAll { immediate: false }, RowPhase::Silent),

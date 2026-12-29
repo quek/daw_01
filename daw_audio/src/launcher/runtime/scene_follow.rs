@@ -135,7 +135,7 @@ impl LauncherRuntime {
                     follow::due_beat(&follow, fire, longest).unwrap_or(f64::INFINITY);
             }
             // `queue_all` が列の連鎖も解除する。
-            FollowOutcome::Stop => self.queue_all(QueueTarget::Stop, fire),
+            FollowOutcome::Stop => self.queue_all(QueueTarget::Stop, fire, false),
             FollowOutcome::Go(idx) => match song.scenes.get(idx).map(|s| s.id) {
                 Some(id) => self.launch_scene(song, FireAt::Chain { fire }, id, span.start_beat),
                 None => self.disarm_scene(),

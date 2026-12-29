@@ -893,6 +893,7 @@ pub fn handle_project_command(
         | AudioCommand::StopRow { .. }
         | AudioCommand::StopAllRows { .. }
         | AudioCommand::SwitchRowToArranger { .. }
+        | AudioCommand::SetRowRecording { .. }
         | AudioCommand::SwitchAllToArranger { .. }) => {
             if let Some(req) = launcher::ipc::request(&cmd) {
                 ctl.atomic.submit(key, cmd_tx, BatchItem::Launch(req));

@@ -10,6 +10,8 @@ use common::model::MASTER_TRACK_ID;
 use common::song_index::SongIndex;
 
 use super::*;
+use crate::automation::is_recording;
+use crate::engine_shared::RecordingLanes;
 
 impl LauncherRuntime {
     /// 走行状態の行を索引の行の並び (先頭から器の容量ぶん) に揃える: 残った行は走行状態を保って並べ替え、
@@ -59,6 +61,41 @@ impl LauncherRuntime {
         index
             .launcher_row_pos(key.track_id, key.lane_id)
             .filter(|&i| self.rows.get(i).is_some_and(|r| r.key == key))
+    }
+
+    /// 録音の始まりまで預かっている、行 `key` の [`LaunchRequest::Recording`] を捨てる。
+    pub(super) fn drop_waiting_recording(&mut self, key: RowKey) {
+        self.inbox.retain(|r| !matches!(r, LaunchRequest::Recording { key: k, .. } if *k == key));
+    }
+
+    /// 行 `key` をもう録らない。`Song` に書かれる前に返していた (録音は始まらなかった) なら、次の [`Self::sync_saved_rows`] で
+    /// `Song` の供給元へ戻す。戻り値 = 戻す行だったか。
+    pub(super) fn stop_recording(&mut self, key: RowKey) -> bool {
+        self.drop_waiting_recording(key);
+        let Some(row) = self.rows.iter_mut().find(|r| r.key == key) else { return false };
+        row.recorded = false;
+        let returned = row.phase == RowPhase::Arranger && row.queued.is_none() && row.seeded != RowPlayback::Arranger;
+        if returned {
+            row.seeded = RowPlayback::Arranger;
+        }
+        returned
+    }
+
+    /// 毎 buffer、[`Self::update`] の前に: いま録っている行 ([`RowRuntime::recorded`]) を合わせる。トラックの行は、録音の開始に届いた
+    /// 印を `recording` の間だけ残す。レーンの行は `lanes` (いま書いているレーン) にあるもの。録っていなければ、開始を待つ操作も捨てる。
+    pub fn hold_recorded_rows(&mut self, song: &Song, index: &SongIndex, recording: bool, lanes: &RecordingLanes) {
+        if !recording {
+            self.inbox.retain(|r| !matches!(r, LaunchRequest::Recording { .. }));
+        }
+        for row in &mut self.rows {
+            let RowKey { track_id, lane_id } = row.key;
+            row.recorded = if lane_id == 0 {
+                recording && row.recorded
+            } else {
+                let lane = || index.store(song, index.store_at(track_id)?).lane_by_id(lane_id);
+                !lanes.is_empty() && lane().is_some_and(|l| is_recording(lanes, track_id, &l.lane.target))
+            };
+        }
     }
 
     /// `build_table` の 1 行: `key` が走行状態の `cursor` 番目の行ならその index を返してカーソルを進める

@@ -489,6 +489,26 @@ impl WorkerPoolSpec {
     }
 }
 
+/// 行の主導権をアレンジへ返す拍 ([`AudioCommand::SwitchRowToArranger`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::Decode)]
+pub enum ArrangerReturn {
+    /// 次のグローバル量子化の境界 (停止中はその場)。
+    Quantized,
+    /// 量子化を待たず今すぐ。
+    Now,
+}
+
+/// トラックの行をアレンジへ録るか ([`AudioCommand::SetRowRecording`])。録っている間、行はフォローアクションでは動かない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::Decode)]
+pub enum RowRecording {
+    /// 録る。録音が始まる所 (もう始まっていれば今) で、量子化を待たずアレンジへ返す。始まらなければ返さない。
+    Return,
+    /// 録るが、アレンジへは返さない (録音の始まりを待つ間に、その行のセルを撃った)。
+    Stay,
+    /// 録らない。`Song` に書かれる前に engine だけが返していたら、`Song` の供給元へ戻す。
+    Off,
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub enum AudioCommand {
@@ -856,7 +876,9 @@ pub enum AudioCommand {
     StopAllRows { project: ProjectKey, immediate: bool },
     /// r.md #87: 1 行の主導権をアレンジへ返す
     /// ([`RowPlayback::Arranger`](crate::model::RowPlayback))。
-    SwitchRowToArranger { project: ProjectKey, track_id: u32, lane_id: u32 },
+    SwitchRowToArranger { project: ProjectKey, track_id: u32, lane_id: u32, when: ArrangerReturn },
+    /// トラックの行を、いまの録音でアレンジへ録るかを伝える。録音が終われば、どの行も録っていないことになる。
+    SetRowRecording { project: ProjectKey, track_id: u32, recording: RowRecording },
     /// r.md #87: 全行の主導権をアレンジへ返す。
     SwitchAllToArranger { project: ProjectKey },
     /// r.md #161: クリップと列のフォローアクションを全体で効かせるか (Live の Enable Follow Actions Globally)。
@@ -964,6 +986,7 @@ impl AudioCommand {
             | StopRow { project, .. }
             | StopAllRows { project, .. }
             | SwitchRowToArranger { project, .. }
+            | SetRowRecording { project, .. }
             | SwitchAllToArranger { project }
             | SetFollowActionsEnabled { project, .. }
             | PreviewSequence { project, .. }

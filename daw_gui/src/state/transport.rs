@@ -220,6 +220,12 @@ pub struct TransportState {
 }
 
 impl TransportState {
+    /// 曲が進んでいるか。カウントインの間は再生中でも、曲の位置は止まっている。
+    #[must_use]
+    pub fn song_advances(&self) -> bool {
+        self.is_playing && self.preroll_remaining == 0
+    }
+
     /// 動画のファイルを書いている途中か (中止を伝えた後の、閉じて消すまでを含む)。
     #[must_use]
     pub fn is_writing_video(&self) -> bool {

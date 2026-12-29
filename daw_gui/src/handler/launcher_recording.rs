@@ -1,0 +1,67 @@
+//! アレンジへ録る行を、録音の始まりでランチャーからアレンジへ返す。
+
+use common::model::{AutomationLaneKey, RowPlayback};
+use common::protocol::{ArrangerReturn, RowRecording};
+
+use crate::event_launcher::{LauncherAudioCommand, LauncherRow};
+use crate::state::{AppData, RecordedRow};
+
+impl AppData {
+    /// 録音の開始を送った: `audio` (オーディオ入力から録るトラック) と録音待機の MIDI のトラックを、録音の始まりで
+    /// アレンジへ返す (録ったクリップが、止めた後の再生で鳴るように)。返すのは録る行だけで、グループの子孫へは広げない。
+    pub(crate) fn start_recorded_rows(&mut self, audio: Vec<u32>) {
+        self.cur.recording.recorded_rows.clear();
+        self.set_recorded_tracks(audio.into_iter().map(|track| (track, true)).chain(self.midi_recorded_tracks()).collect());
+    }
+
+    /// 録音中の 1 刻み: MIDI は打鍵ごとに今の録音待機のトラックへ録るので、録る行も今の待機に合わせる。録音が始まっていれば、
+    /// engine が返した行を `Song` にも書く (カウントインの間は元のまま)。
+    pub(crate) fn sync_recorded_rows(&mut self) {
+        let audio = self.cur.recording.recorded_rows.iter().filter(|r| r.audio).map(|r| (r.track, true));
+        self.set_recorded_tracks(audio.chain(self.midi_recorded_tracks()).collect());
+        if !self.cur.recording.live {
+            return;
+        }
+        let rows = &mut self.cur.recording.recorded_rows;
+        let returned: Vec<u32> = rows.iter_mut().filter_map(|r| std::mem::take(&mut r.returning).then_some(r.track)).collect();
+        for track in returned {
+            self.set_row_playback(LauncherRow::Track(track), RowPlayback::Arranger);
+        }
+    }
+
+    /// 録音を閉じた: どの行ももう録っていない。始まる前に閉じたなら、engine だけが先に返していた行も元へ戻る。
+    pub(crate) fn end_recorded_rows(&mut self) {
+        self.set_recorded_tracks(Vec::new());
+    }
+
+    fn midi_recorded_tracks(&self) -> impl Iterator<Item = (u32, bool)> + use<> {
+        self.midi_armed_track_ids().into_iter().map(|track| (track, false))
+    }
+
+    /// 録る行の一覧を `tracks` (トラック、オーディオか) に揃え、増えた行と減った行を engine へ伝える。
+    fn set_recorded_tracks(&mut self, tracks: Vec<(u32, bool)>) {
+        let rows = &mut self.cur.recording.recorded_rows;
+        let mut changes = Vec::new();
+        rows.retain(|r| {
+            let stays = tracks.contains(&(r.track, r.audio));
+            if !stays {
+                changes.push(LauncherAudioCommand::SetRowRecording { track: r.track, recording: RowRecording::Off });
+            }
+            stays
+        });
+        for (track, audio) in tracks {
+            if !rows.iter().any(|r| r.track == track) {
+                rows.push(RecordedRow { track, audio, returning: true });
+                changes.push(LauncherAudioCommand::SetRowRecording { track, recording: RowRecording::Return });
+            }
+        }
+        self.send_launches(false, changes);
+    }
+
+    /// オートメーションをアレンジのレーンへ録り始めた: その行を今すぐアレンジへ返す。
+    pub(crate) fn return_recorded_lane(&mut self, lane: AutomationLaneKey) {
+        let row = LauncherRow::Lane(lane);
+        self.set_row_playback(row, RowPlayback::Arranger);
+        self.send_launcher_audio(LauncherAudioCommand::SwitchRowToArranger { row, when: ArrangerReturn::Now });
+    }
+}

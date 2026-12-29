@@ -346,7 +346,8 @@ impl ProjectRt {
         self.launcher.on_transport_jump(jumped - self.launcher.jumped_beats());
         self.pipe.rest = rest;
         self.mod_tick.request_locate();
-        if preroll > 0 {
+        // 録音をやめていれば、count-in もそこで終わり。
+        if preroll > 0 && self.shared.recording_requested.load(Ordering::Acquire) {
             self.shared.preroll_remaining_samples.store(preroll, Ordering::Release);
         }
         // 捨てたブロックで鳴り始めたかもしれない音を止める。
@@ -424,6 +425,13 @@ impl ProjectRt {
                 shared.preroll_total_samples.store(0, Ordering::Release);
             }
             _ => {}
+        }
+    }
+
+    /// ランチャーの操作を積む。
+    pub(super) fn push_launch(&mut self, req: crate::launcher::runtime::LaunchRequest) {
+        if self.launcher.push_request(req) {
+            self.rewind(true);
         }
     }
 
@@ -724,8 +732,8 @@ impl ProjectRt {
             let elapsed = self.shared.preroll_total_samples.load(Ordering::Acquire).saturating_sub(preroll);
             let left = preroll.saturating_sub(n as u64);
             self.shared.preroll_remaining_samples.store(left, Ordering::Release);
-            // count-in 中のローンチ操作は溜めない。
-            self.launcher.clear_requests();
+            // count-in 中のローンチ操作は溜めない (録音の開始で返す行だけは預かる)。
+            self.launcher.hold_through_count_in();
             let (beat, bpm) = (self.playhead_beats, song.map_or(120.0, |s| s.bpm).max(1.0));
             let s = &mut self.pipe.slots[slot_index(seq)];
             (s.click, s.click_at, s.preroll, s.bpm) = (true, elapsed, preroll, bpm);
@@ -798,6 +806,8 @@ impl ProjectRt {
         // r.md #87: 行ごとの時間軸。r.md #161: フォローアクションの on/off は「聴き方」(Song の外)。
         let span = crate::launcher::runtime::BufferSpan::new(self.playhead_beats, bpm, sample_rate, n as u32);
         self.launcher.set_follow_enabled(self.shared.follow_actions_enabled.load(Ordering::Acquire));
+        let recording = playing && self.shared.recording_requested.load(Ordering::Acquire);
+        self.launcher.hold_recorded_rows(song, &self.song_index, recording, &self.recording_lanes);
         self.launcher.update(song, &self.song_index, span, song.global_launch_quantize, self.was_playing);
         self.was_playing = playing;
         self.pipe.slots[i].index = Some(Arc::clone(&self.song_index));
