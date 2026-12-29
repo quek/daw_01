@@ -72,6 +72,9 @@ pub struct Pipeline {
     rest: usize,
     /// 回の途中で間に合わなかった: 残りのブロックを、次の回の同じ所から出す (回の頭とのそろいを保つ)。
     resume_at: usize,
+    /// 下の bit から順に、次から [`ProjectRt::await_block`] を呼ぶ 1 度ごとに、間に合わなかったことにするか。
+    #[cfg(test)]
+    late: std::sync::atomic::AtomicU32,
     /// 次に計画するブロックは、前のブロックと辺でつながらない。
     fresh: bool,
     /// 流しているブロックが使う rig。
@@ -119,6 +122,8 @@ impl Pipeline {
             offset: 0,
             rest: 0,
             resume_at: 0,
+            #[cfg(test)]
+            late: std::sync::atomic::AtomicU32::new(0),
             fresh: true,
             rig: None,
             pending: None,
@@ -157,6 +162,13 @@ impl Pipeline {
 
     fn is_done(&self, lane: usize, seq: u64) -> bool {
         self.pool().is_none_or(|p| p.is_done(lane, slot_index(seq)))
+    }
+
+    #[cfg(test)]
+    fn told_late(&self) -> bool {
+        let bits = self.late.load(Ordering::Relaxed);
+        self.late.store(bits >> 1, Ordering::Relaxed);
+        bits & 1 == 1
     }
 
     /// テンポの写像が替わって、再生位置を `from` から `to` へ引き直した。流し済みのブロックの位置は古い写像の値
@@ -1197,6 +1209,10 @@ impl ProjectRt {
     fn await_block(&self, ctx: &DeviceCtx<'_>, seq: u64) -> bool {
         let lane = self.lane();
         let Some(pool) = self.pipe.pool() else { return true };
+        #[cfg(test)]
+        if self.pipe.told_late() {
+            return false;
+        }
         // 先読みしないときは最後まで待つ (進みが止まれば pool が見捨てる)。
         let until = ctx.render_ahead.then_some(ctx.deadline);
         pool.help(lane, slot_index(seq), self.pipe.slot(seq).due, ctx.spin, until) == Waited::Done
