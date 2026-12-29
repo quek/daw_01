@@ -135,7 +135,7 @@ fn max_first_row(scenes: usize, rows: usize) -> usize {
     (scenes + 1).saturating_sub(rows)
 }
 
-/// `columns` = 並べている列 (トラック / レーン / マスターのレーン)、`pane_h` = Mixer の段の高さ。
+/// `columns` = 並べている列 (トラック / レーン / マスターのレーン)、`pane_h` = Mixer の段の、格子が見える高さ (横スクロールバーを除く)。
 #[must_use]
 pub fn build(app: &AppData, columns: &MixerColumns, pane_h: f32) -> View {
     let song = app.cur.song_doc.song();
@@ -782,8 +782,10 @@ pub fn forget_boundary_drag(ui: &mut Ui<'_, AppData>) {
 /// 割合の分母)。
 pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column_h: f32) {
     let handle = boundary_rect(app, pane);
+    let grabbed_id = WidgetId::ROOT.child(b"mixer_launcher_boundary_grabbed");
     // 格子が閉じていても (幅 0 の rect で) 呼ぶ — 掴んだまま格子が閉じても、離しを見て掴みを終える。
     let Some(d) = ui.resize_handle(BOUNDARY_ID, handle, Orientation::Vertical) else {
+        ui.remove_widget_state(grabbed_id);
         return;
     };
     if handle.w <= 0.0 || column_h <= 0.0 {
@@ -794,8 +796,10 @@ pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let max_rows = ((room / CELL_H).floor() as u32).clamp(1, MAX_ROWS);
     let now = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS);
+    // 余地が足りなくても、掴んだときの行数までは戻せる (掴んでいる間に減らした後でも)。
+    let grabbed = *ui.widget_state::<Option<u32>>(grabbed_id).get_or_insert(now);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let rows = (((boundary - pane.y) / CELL_H).round().max(1.0) as u32).min(max_rows.max(now));
+    let rows = (((boundary - pane.y) / CELL_H).round().max(1.0) as u32).min(max_rows.max(grabbed));
     let released = d.released;
     if rows == now && !released {
         return;

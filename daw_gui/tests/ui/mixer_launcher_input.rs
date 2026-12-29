@@ -435,3 +435,28 @@ fn 境目を押しただけでは行数は変わらない() {
     }
     assert!(pressed > 100);
 }
+
+/// 境目を掴んだまま上げて、同じドラッグの中で元の所まで戻せば、段が狭くても元の行数に戻る。
+#[test]
+fn 境目を同じドラッグの中で戻せば行数も戻る() {
+    let mut g = Grid::open();
+    let panels = &mut g.app.cur.view.look.panels;
+    (panels.editor_open, panels.editor_frac, panels.mixer_frac) = (true, 0.4, 0.25);
+    g.frame(PointerFrame::default());
+    let rows = g.app.ui_prefs.mixer_launcher_rows;
+    let x = g.origin.0 + 50.0;
+    let held = |y: f32| PointerFrame { pos: Some((x, y)), primary_pressed: true, ..PointerFrame::default() };
+    let mut moved = 0;
+    #[allow(clippy::cast_precision_loss)]
+    for y in (100..H - 10).step_by(2).map(|y| y as f32) {
+        g.press((x, y), Modifiers::default());
+        g.frame(held(y - 4.0 * CELL_H));
+        g.frame(held(y - 4.0 * CELL_H));
+        moved += usize::from(g.app.ui_prefs.mixer_launcher_rows < rows);
+        g.frame(held(y));
+        g.frame(held(y));
+        g.release((x, y));
+        assert_eq!(g.app.ui_prefs.mixer_launcher_rows, rows, "y = {y}");
+    }
+    assert!(moved > 0, "前提: 境目を掴んで行数を減らした");
+}
