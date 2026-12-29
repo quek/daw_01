@@ -50,6 +50,7 @@ use common::protocol::{DeviceAddr, PluginParamInfo, RenderMode, TailLength};
 use crate::builtin;
 use crate::clap_plugin::ClapPlugin;
 use crate::module_cache::ModuleCache;
+use crate::process_watch::ProcessWatch;
 use crate::vst3_plugin::Vst3Plugin;
 
 /// One MIDI-style transition pushed into the next `process()` call.
@@ -601,6 +602,7 @@ pub struct AudioHalf {
     inner: UnsafeCell<Box<dyn AudioProcessorHalf>>,
     /// worker が処理させ始めた回数 + 処理させ終えた回数 (奇数 = いま処理している)。
     blocks: AtomicU64,
+    watch: Arc<ProcessWatch>,
 }
 
 // SAFETY: the inner Box is only dereferenced through `get()`, whose
@@ -611,10 +613,17 @@ unsafe impl Sync for AudioHalf {}
 
 impl AudioHalf {
     pub fn new(inner: Box<dyn AudioProcessorHalf>) -> Arc<Self> {
-        Arc::new(Self {
-            inner: UnsafeCell::new(inner),
-            blocks: AtomicU64::new(0),
-        })
+        Self::watched(inner, Arc::default())
+    }
+
+    /// `watch` を run loop の登録と分け合う instance。
+    pub fn watched(inner: Box<dyn AudioProcessorHalf>, watch: Arc<ProcessWatch>) -> Arc<Self> {
+        Arc::new(Self { inner: UnsafeCell::new(inner), blocks: AtomicU64::new(0), watch })
+    }
+
+    /// `process()` から戻っているか。
+    pub fn watch(&self) -> &ProcessWatch {
+        &self.watch
     }
 
     /// worker が 1 block の処理を始める直前と、終えた直後に呼ぶ。

@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use common::protocol::DeviceAddr;
 
-use crate::PluginHost;
+use crate::process_watch::Reach;
+use crate::{InstanceRecord, PluginHost};
 
 const GAP: Duration = Duration::from_millis(2);
 
@@ -24,15 +25,25 @@ impl MainCallback {
         self.wanted = true;
     }
 
+}
+
+impl InstanceRecord {
     /// 次に呼ぶ時刻 (`None` = 頼まれていない)。
-    fn due(&self, now: Instant) -> Option<Instant> {
-        self.wanted.then(|| self.ran.map_or(now, |ran| ran + GAP))
+    fn callback_due(&self, now: Instant) -> Option<Instant> {
+        if !self.callback.wanted {
+            return None;
+        }
+        match self.plugin.audio_half().watch().reach() {
+            Reach::Open => Some(self.callback.ran.map_or(now, |ran| ran + GAP)),
+            Reach::Held(recheck) => Some(now + recheck),
+            Reach::Gone => None,
+        }
     }
 }
 
 impl PluginHost {
     pub(crate) fn run_due_callbacks(&mut self, now: Instant) {
-        let due = |(&d, rec): (&DeviceAddr, &crate::InstanceRecord)| (rec.callback.due(now)? <= now).then_some(d);
+        let due = |(&d, rec): (&DeviceAddr, &InstanceRecord)| (rec.callback_due(now)? <= now).then_some(d);
         for device in self.instances.iter().filter_map(due).collect::<Vec<_>>() {
             let Some(rec) = self.instances.get_mut(&device) else { continue };
             rec.callback.wanted = false;
@@ -44,6 +55,6 @@ impl PluginHost {
     /// 頼まれた `on_main_thread()` を次に呼ぶ時刻。
     pub(crate) fn next_callback(&self) -> Option<Instant> {
         let now = Instant::now();
-        self.instances.values().filter_map(|rec| rec.callback.due(now)).min()
+        self.instances.values().filter_map(|rec| rec.callback_due(now)).min()
     }
 }

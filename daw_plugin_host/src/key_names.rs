@@ -31,7 +31,9 @@ impl PluginHost {
         let open: Vec<DeviceAddr> =
             self.instances.iter().filter(|(_, rec)| rec.editor.is_some()).map(|(&d, _)| d).collect();
         for device in open {
-            self.refresh_key_names(device);
+            if self.instances[&device].plugin.audio_half().watch().settle() {
+                self.refresh_key_names(device);
+            }
         }
     }
 

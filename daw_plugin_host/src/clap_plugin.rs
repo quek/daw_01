@@ -637,7 +637,7 @@ impl ClapPlugin {
         };
         let aux_input_port_count = aux_input_channels.len().min(common::process_data::MAX_AUX_IN);
 
-        let audio = AudioHalf::new(Box::new(ClapAudioHalf {
+        let half = ClapAudioHalf {
             plugin: plugin_ptr,
             processing: Processing::Stopped,
             input_channels,
@@ -669,7 +669,8 @@ impl ClapPlugin {
             collected_user_edit: false,
             editor_session: host.callbacks.editor_session.clone(),
             wants_process: Arc::clone(&host.wants_process),
-        }));
+        };
+        let audio = AudioHalf::watched(Box::new(half), Arc::clone(&host.watch));
 
         Ok(Some(Self {
             entry: entry_ptr,
@@ -798,6 +799,10 @@ impl LoadedPlugin for ClapPlugin {
         unsafe { self.audio_half_mut().set_ara_idle(ara_idle) };
         tracing::info!(sample_rate, max_frames, "plugin activated");
         Ok(())
+    }
+
+    fn abandon(&mut self) {
+        crate::run_loop::abandon(self.host.run_loop_owner());
     }
 
     fn deactivate(&mut self) {

@@ -18,6 +18,7 @@ use clap_sys::version::CLAP_VERSION;
 use crate::host_notify::Rescan;
 use crate::audio_thread::is_audio_thread;
 use crate::plugin_instance::HostCallbacks;
+use crate::process_watch::{Gate, ProcessWatch};
 
 /// エディタを埋め込む窓の種類 (CLAP `gui.h`: `CLAP_WINDOW_API_X11` = X11 の Window id)。
 /// エディタ窓は daw_plugin_host が作る top-level (`crate::editor_window`)。
@@ -60,6 +61,9 @@ pub struct Host {
     /// この host を渡して作った plugin (`create_plugin` の戻りを [`Self::set_plugin`] で入れる)。run loop が
     /// fd / タイマーを配る相手を、持ち主 (= この host の番地) から引くのに使う。
     plugin: Cell<*const clap_plugin>,
+    pub watch: Arc<ProcessWatch>,
+    /// 登録した fd / タイマーを配ってよいか。
+    gate: Gate,
     /// この host を作ったスレッド = この plugin の main thread (読み込みも走査も、作ったスレッドが main-thread の関数を呼ぶ)。
     main_thread: libc::pthread_t,
 }
@@ -67,6 +71,7 @@ pub struct Host {
 impl Host {
     /// plugin の main thread から呼ぶ。
     pub fn new(callbacks: HostCallbacks) -> Box<Self> {
+        let watch = Arc::<ProcessWatch>::default();
         let mut host = Box::new(Self {
             clap: clap_host {
                 clap_version: CLAP_VERSION,
@@ -118,6 +123,8 @@ impl Host {
             callbacks,
             wants_process: Arc::default(),
             plugin: Cell::new(std::ptr::null()),
+            gate: Gate::of(&watch),
+            watch,
             main_thread: this_thread(),
         });
         // Point host_data at the Box's heap allocation so the extension
@@ -229,9 +236,10 @@ mod gui_loop {
     }
 
     pub(super) unsafe extern "C" fn register_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
-        owner(host).is_some_and(|o| {
-            run_loop::register_fd(o, fd, flags, FdTarget::Clap { plugin: plugin_of }) == run_loop::Registered::Yes
-        })
+        // SAFETY: 同上。
+        let Some(host) = (unsafe { Host::from_clap(host) }) else { return false };
+        let target = FdTarget::Clap { plugin: plugin_of };
+        run_loop::register_fd(host.run_loop_owner(), &host.gate, fd, flags, target) == run_loop::Registered::Yes
     }
 
     pub(super) unsafe extern "C" fn modify_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
@@ -243,11 +251,13 @@ mod gui_loop {
     }
 
     pub(super) unsafe extern "C" fn register_timer(host: *const clap_host, period_ms: u32, timer_id: *mut clap_id) -> bool {
-        let Some(o) = owner(host) else { return false };
+        // SAFETY: 同上。
+        let Some(host) = (unsafe { Host::from_clap(host) }) else { return false };
+        let o = host.run_loop_owner();
         if timer_id.is_null() {
             return false;
         }
-        let Some(id) = run_loop::register_timer(o, u64::from(period_ms), TimerTarget::Clap { plugin: plugin_of }) else {
+        let Some(id) = run_loop::register_timer(o, &host.gate, u64::from(period_ms), TimerTarget::Clap { plugin: plugin_of }) else {
             return false;
         };
         let Ok(id) = clap_id::try_from(id) else {

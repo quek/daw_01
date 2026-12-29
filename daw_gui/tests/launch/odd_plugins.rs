@@ -35,3 +35,8 @@ fn the_rest_keeps_working_beside(behaviour: &str) {
 fn a_plugin_that_keeps_asking_for_its_main_thread_callback_does_not_stop_the_rest() {
     the_rest_keeps_working_beside("CALLS_AGAIN");
 }
+
+#[test]
+fn a_plugin_stuck_in_process_does_not_stop_the_rest() {
+    the_rest_keeps_working_beside("STUCK");
+}

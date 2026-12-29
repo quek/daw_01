@@ -47,6 +47,7 @@ mod plugin_instance;
 mod plugin_thread;
 mod process_scaffold;
 mod process_server;
+mod process_watch;
 mod startup;
 /// 実物のプラグインを読み込むテストを、ユーザーの画面から切り離す。環境変数を書き換えてよいのはスレッドが 1 本の間だけなので、
 /// テストのスレッドができる前 (`main` より前) に行う。
@@ -105,7 +106,7 @@ use std::time::Instant;
 use anyhow::Result;
 use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
-use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength};
+use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength, WindowEdits};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::host_notify::{HostNotify, NotifySender, Rescan, RestartKind};
@@ -182,6 +183,19 @@ impl InstanceRecord {
         match self.plugin.editor_touch() {
             0 => self.carried_touch,
             mark => mark,
+        }
+    }
+
+    /// `process()` から戻らないので、今の設定を聞けない。
+    fn unanswered_state(&self, device_id: u64) -> SlotState {
+        SlotState {
+            device_id,
+            data: None,
+            controller_state: None,
+            ara_archive: None,
+            error: Some("応答していません".into()),
+            editor_touch: self.editor_touch(),
+            window_edits: WindowEdits::Left,
         }
     }
 
@@ -1168,6 +1182,7 @@ impl PluginHost {
             }
         }
         self.rendering = mode == common::protocol::RenderMode::Offline;
+        process_watch::set_rendering(self.rendering);
         let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
         let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
         // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
@@ -1214,6 +1229,11 @@ impl PluginHost {
             let Some(rec) = self.instances.get_mut(&device) else {
                 continue;
             };
+            if !rec.plugin.audio_half().watch().settle_or_give_up() {
+                tracing::error!(?device, plugin = rec.plugin.name(), "plugin is stuck in process(); its state is not asked");
+                out.push(rec.unanswered_state(device.device_id));
+                continue;
+            }
             // r.md #160: state を集める前に読む — 集めている最中の入力は次の応答に載せる。
             let editor_touch = rec.editor_touch();
             let (data, error) = match rec.plugin.state_save_partial() {
@@ -1265,7 +1285,7 @@ impl PluginHost {
     /// 周期の仕事を要る instance の `idle()` を呼ぶ。
     pub(crate) fn idle_plugins(&mut self) {
         for rec in self.instances.values_mut() {
-            if rec.plugin.idle_rate() != plugin_instance::IdleRate::None {
+            if rec.plugin.idle_rate() != plugin_instance::IdleRate::None && rec.plugin.audio_half().watch().settle() {
                 rec.plugin.idle();
             }
         }
@@ -1273,7 +1293,7 @@ impl PluginHost {
     }
 
     fn notify_ara_model_updates(&mut self) {
-        for rec in self.instances.values_mut() {
+        for rec in self.instances.values().filter(|rec| rec.plugin.has_ara_session() && rec.plugin.audio_half().watch().settle()) {
             rec.plugin.notify_ara_model_updates();
         }
     }
