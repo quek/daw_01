@@ -37,6 +37,7 @@ mod modulation_id_hygiene;
 mod native_edit;
 mod native_rack;
 mod note_nudge_lock;
+mod onset_edits;
 mod open_stays_clean;
 mod overlay_edges;
 mod parallel;
