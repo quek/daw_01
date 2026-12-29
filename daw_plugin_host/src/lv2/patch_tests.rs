@@ -191,6 +191,43 @@ fn numeric_properties_are_listed_and_the_rest_is_not() {
     assert_eq!(b.value("cutoff"), Some(20.0));
 }
 
+/// 挿した直後の値は、書いてある既定値。その値を送るときも、1 度は届ける。どの既定値も下限なら、書いていないのと同じ。
+#[test]
+fn a_fresh_plugin_has_its_written_defaults_unless_they_say_nothing() {
+    let zero = "rdfs:range atom:Float ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1";
+    let missing = "rdfs:range atom:Float ; lv2:minimum 0 ; lv2:maximum 1";
+    let mut told = Bench::new(&[("cutoff", CUTOFF), ("zero", zero), ("missing", missing)], true);
+    told.start();
+    assert_eq!([told.value("cutoff"), told.value("zero"), told.value("missing")], [Some(20.0), Some(0.0), None]);
+    assert_eq!(told.process(&[(told.id("cutoff"), 0.1, Mod)], &[]), [(told.urid("cutoff"), 30.0)]);
+    assert_eq!(told.process(&[(told.id("cutoff"), 0.1, Mod), (told.id("zero"), 0.0, Value)], &[]), [(told.urid("zero"), 0.0)]);
+
+    let mut silent = Bench::new(&[("a", zero), ("b", zero)], true);
+    silent.start();
+    assert_eq!((silent.value("a"), silent.process(&[(silent.id("a"), 0.5, Mod)], &[])), (None, vec![]));
+    assert_eq!(silent.process(&[(silent.id("a"), 0.0, Value)], &[]), [(silent.urid("a"), 0.0)]);
+}
+
+/// 窓で動かしたつまみは、前の値を知らなくても、動かしたと伝わる。聞いた答えは、窓が開いていても、動かしたのではない。
+#[test]
+fn the_first_move_in_the_window_counts() {
+    let zero = "rdfs:range atom:Float ; lv2:minimum 0 ; lv2:maximum 1";
+    let told = "rdfs:range atom:Float ; lv2:default 0.5 ; lv2:minimum 0 ; lv2:maximum 1";
+    let mut b = Bench::new(&[("a", zero), ("b", zero), ("told", told)], true);
+    b.start();
+    b.plugin.ui_link().unwrap().pretend_open();
+    b.plugin_says("a", 0.25);
+    b.process(&[], &[]);
+    // 分かっていた値と同じ知らせは、動かしたのではない。
+    b.plugin_says("told", 0.5);
+    b.process(&[], &[]);
+    b.plugin_says("b", 0.5);
+    b.process(&[], &[]);
+    b.plugin.idle();
+    assert_eq!(*b.told.by_hand.lock().unwrap(), [(b.id("b"), 0.5)]);
+    assert_eq!(b.value("a"), Some(0.25));
+}
+
 /// レーンの値と変調は、どの型の property にも、その型の `patch:Set` で届く。変調が終われば、レーンの値に戻る。
 #[test]
 fn lanes_and_modulation_reach_the_property() {

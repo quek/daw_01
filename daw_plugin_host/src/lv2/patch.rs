@@ -6,8 +6,8 @@
 //! property は、ポートの後ろに続く番号 (slot) を持つ。値の写し・基準値・変調はポートと同じ表に入り、違うのは届け方だけ:
 //! - ホスト → プラグイン: 変わった値を `patch:Set` で、`patch:Message` を受ける atom 入力の頭に積む ([`PatchSide`])。
 //! - プラグイン → ホスト: atom 出力の `patch:Set` / `patch:Put`。挿した・読み込んだ後に `patch:Get` で今の値を聞くが、JUCE は
-//!   答えない。答えの無い値は、曲の状態に控えた値 (`super::state`) を使い、それも無ければ「分からない」(NaN) として、
-//!   変調を掛けない (既定値から掛けると、つまみが飛ぶ)。
+//!   答えない。答えの無い値は、挿した直後なら TTL の既定値 ([`PropInfo::fresh`])、状態を戻した後なら曲に控えた値
+//!   (`super::state`) を使い、それも無ければ「分からない」(NaN) として、変調を掛けない (違う値から掛けると、つまみが飛ぶ)。
 
 use common::protocol::{PluginParamInfo, plugin_param_flags};
 use lv2_sys::LV2_URID;
@@ -31,7 +31,9 @@ pub struct PropInfo {
     ty: LV2_URID,
     pub min: f32,
     pub max: f32,
-    pub default: f32,
+    default: f32,
+    /// 挿した直後の値 (NaN = 分からない)。
+    pub fresh: f32,
     pub stepped: bool,
     not_on_gui: bool,
     pub value_text: ValueText,
@@ -45,6 +47,10 @@ impl PropInfo {
         world.for_each_object(uri, world.nodes.patch_writable, |p| props.extend(Self::read(world, p)));
         // 並びは RDF の都合で決まるので、毎回同じになるようにする。
         props.sort_by(|a, b| a.uri.cmp(&b.uri));
+        // どれも下限なら、書いていないのと同じ (Surge XT は 775 個とも 0 と書くが、音は鳴る)。
+        if props.iter().all(|p| p.fresh == p.min) {
+            props.iter_mut().for_each(|p| p.fresh = f32::NAN);
+        }
         props
     }
 
@@ -61,6 +67,7 @@ impl PropInfo {
         let toggle = ty == u.atom_bool;
         let min = number(nodes.minimum).or(toggle.then_some(0.0))?;
         let max = number(nodes.maximum).or(toggle.then_some(1.0)).filter(|&max| max > min)?;
+        let default = number(nodes.default).map(|v| v.clamp(min, max));
         let marks = world.objects(node, nodes.port_property);
         let is = |uri: &[u8]| marks.iter().any(|m| super::features::uri_in(&[uri], m));
         let steps: [&[u8]; 3] = [lv2_sys::LV2_CORE__integer, lv2_sys::LV2_CORE__toggled, lv2_sys::LV2_CORE__enumeration];
@@ -71,7 +78,8 @@ impl PropInfo {
             ty,
             min,
             max,
-            default: number(nodes.default).unwrap_or(min).clamp(min, max),
+            default: default.unwrap_or(min),
+            fresh: default.unwrap_or(f32::NAN),
             stepped: u.is_whole(ty) || steps.into_iter().any(is),
             not_on_gui: is(lv2_sys::LV2_PORT_PROPS__notOnGUI),
             value_text: ValueText::read(world, node),
@@ -168,7 +176,8 @@ pub fn for_each_value(u: &Urids, body: &[u8], mut f: impl FnMut(LV2_URID, f32)) 
 /// audio half が持つ、property の送り側。番号は property の並び (slot − ポートの数)。
 pub struct PatchSide {
     ports: usize,
-    /// プラグインが持っているはずの値 (NaN = 分からない)。
+    /// プラグインと最後に一致した値 (送ったか、知らされた)。NaN = まだ無い。推した値は入れない: 外れていると、同じ値を送っても
+    /// 届かない。
     pub sent: Box<[f32]>,
     /// 最後に送った buffer (`clock`)。
     sent_at: Box<[u64]>,
@@ -181,15 +190,15 @@ pub struct PatchSide {
     pub clock: u64,
     hand_frames: u64,
     ask: bool,
+    /// 今の値を聞いた buffer (`clock`)。
+    asked_at: u64,
 }
 
 impl PatchSide {
-    /// `known` = TTL の既定値。自分の状態を持つプラグインでは、この後に「分からない」へ替える ([`Self::restart`])。
-    pub fn new(ports: usize, known: &[f32]) -> Self {
-        let props = known.len();
+    pub fn new(ports: usize, props: usize) -> Self {
         Self {
             ports,
-            sent: known.into(),
+            sent: vec![f32::NAN; props].into(),
             sent_at: vec![u64::MAX; props].into(),
             to_send: Vec::with_capacity(props),
             queued: vec![false; props].into(),
@@ -197,6 +206,7 @@ impl PatchSide {
             clock: 0,
             hand_frames: 0,
             ask: props > 0,
+            asked_at: u64::MAX,
         }
     }
 
@@ -205,14 +215,18 @@ impl PatchSide {
         self.hand_frames = (sample_rate * HAND_SECONDS) as u64;
     }
 
-    /// 状態を戻した。`known` = 戻った値 (NaN = 分からない)。`resend` = プラグインは自分では戻さないので、送る。
-    pub fn restart(&mut self, known: &[f32], resend: bool) {
-        self.sent.copy_from_slice(known);
+    /// 状態を戻した。`resend` = プラグインは自分では戻さないので、送る。
+    pub fn restart(&mut self, resend: bool) {
+        self.sent.fill(f32::NAN);
         if resend {
-            self.sent.fill(f32::NAN);
-            (self.ports..self.ports + known.len()).for_each(|slot| self.touch(slot as u32));
+            (self.ports..self.ports + self.sent.len()).for_each(|slot| self.touch(slot as u32));
         }
-        self.ask = !known.is_empty();
+        self.ask = !self.sent.is_empty();
+    }
+
+    /// いまの `run` で、今の値を聞いた。
+    pub fn is_asking(&self) -> bool {
+        self.asked_at == self.clock
     }
 
     /// まだ送っていない値がある。
@@ -237,6 +251,15 @@ impl PatchSide {
         (answer && self.sent_at[i] == self.clock) || (value - self.sent[i]).abs() <= (prop.max - prop.min) * ECHO
     }
 
+    /// まだ一致を確かめていない値 `shown` (既定値か控え) が、知らせの値と同じだった。
+    pub fn confirms(&mut self, i: usize, value: f32, shown: f32, prop: &PropInfo) -> bool {
+        let same = self.sent[i].is_nan() && (value - shown).abs() <= (prop.max - prop.min) * ECHO;
+        if same {
+            self.sent[i] = value;
+        }
+        same
+    }
+
     /// プラグインの側で `value` に変わった。`by_hand` = 窓が開いている。
     pub fn moved(&mut self, i: usize, value: f32, by_hand: bool) {
         self.sent[i] = value;
@@ -251,6 +274,9 @@ impl PatchSide {
             let mut get = [0; 8];
             get[4..].copy_from_slice(&u.patch_get.to_ne_bytes());
             self.ask = !push(&get);
+            if !self.ask {
+                self.asked_at = self.clock;
+            }
         }
         let Self { ports, sent, sent_at, to_send, queued, clock, .. } = self;
         let mut full = false;

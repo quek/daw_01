@@ -70,7 +70,7 @@ impl ControlShared {
                 PortKind::Control { default, .. } => AtomicU32::new(default.to_bits()),
                 _ => AtomicU32::new(0),
             })
-            .chain(layout.props.iter().map(|p| AtomicU32::new(p.default.to_bits())))
+            .chain(layout.props.iter().map(|p| AtomicU32::new(p.fresh.to_bits())))
             .collect();
         Arc::new(Self {
             values,
@@ -255,8 +255,12 @@ impl PropValues<'_> {
             if self.patch.is_queued(i) || self.patch.is_echo(i, value, prop, self.from_plugin) {
                 return;
             }
-            // 分からなかった値が分かっただけなら、動かしたのではない。
-            let by_hand = self.ui_open && self.patch.sent[i].is_finite();
+            let shown = self.params[slot as usize].base as f32;
+            if self.patch.confirms(i, value, shown, prop) {
+                return;
+            }
+            // こちらが聞いた答えなら、動かしたのではない。
+            let by_hand = self.ui_open && !(self.from_plugin && self.patch.is_asking());
             self.patch.moved(i, value, by_hand);
             self.params[slot as usize].base = f64::from(value);
             self.control[slot as usize] = value;
@@ -320,7 +324,7 @@ impl Lv2AudioHalf {
     ) -> Self {
         let control: Box<[f32]> = (0..layout.slot_count()).map(|i| shared.get(i as u32).unwrap_or(0.0)).collect();
         let params = control.iter().map(|&v| FoldedParam::new(f64::from(v), 0)).collect();
-        let patch = PatchSide::new(layout.ports.len(), &control[layout.ports.len()..]);
+        let patch = PatchSide::new(layout.ports.len(), layout.props.len());
         let mut atoms = Vec::new();
         let mut cv = Vec::new();
         for p in &layout.ports {
@@ -376,7 +380,7 @@ impl Lv2AudioHalf {
             self.control[slot] = value;
             self.params[slot].base = f64::from(value);
         }
-        self.patch.restart(&self.control[ports..], resend);
+        self.patch.restart(resend);
     }
 
     /// param の番号を決め直した `layout` に替える (ポートの並びは同じ)。publish 前のみ。

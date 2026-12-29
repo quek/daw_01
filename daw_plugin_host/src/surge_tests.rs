@@ -196,3 +196,34 @@ fn an_lv2_property_moves_the_sound_and_is_known_after_reopening() {
     let quiet = peak(&b, None);
     assert!(quiet < floor, "変調を外しても鳴っている ({quiet})");
 }
+
+/// 挿した直後の LV2 の値とみなす物 (TTL の既定値) が、本当の値: それを送っても、プラグインの状態は変わらない。
+#[test]
+fn an_lv2_starts_from_the_values_its_description_tells() {
+    let _main = main_thread();
+    let bundle = clap_path().parent().unwrap().with_file_name("lv2").join("Surge XT Effects.lv2");
+    let world = std::sync::Arc::new(Lv2World::load_all().unwrap());
+    let format = LoadAudioFormat { sample_rate: 48_000.0, max_frames: FRAMES };
+    let uri = "https://surge-synth-team.org//plugins/Surge_XT_Effects";
+    // TTL の小数は 6 桁に丸めてあるので、丸めずに書ける値だけを見る。
+    let exact = |values: Vec<(u32, f64)>| values.into_iter().filter(|(_, v)| (v * 32.0).fract() == 0.0).collect::<Vec<_>>();
+    let state_after = |change: &dyn Fn(f64) -> Option<f64>| {
+        let mut p = Lv2Plugin::load(world.clone(), &bundle, uri, format, HostCallbacks::noop()).unwrap();
+        p.activate(48_000.0, 32, FRAMES).unwrap();
+        p.start_processing().unwrap();
+        let values = exact(p.ask_param_values());
+        assert!(values.iter().filter(|(_, v)| *v == 0.5).count() == 4 && values.len() > 50, "{values:?}");
+        for (id, value) in values {
+            if let Some(value) = change(value) {
+                process(&p, &[TimedParamEvent::global(0, id, value, ParamEventKind::Value)]);
+            }
+        }
+        process(&p, &[]);
+        // プラグイン自身の状態だけ (後ろは、こちらの控え)。
+        let state = String::from_utf8(p.state_save().unwrap().unwrap()).unwrap();
+        state.split("StateString> \"").nth(1).unwrap().split('"').next().unwrap().to_owned()
+    };
+    let untouched = state_after(&|_| None);
+    assert_eq!(state_after(&Some), untouched);
+    assert_ne!(state_after(&|v| Some(if v == 0.5 { 0.6 } else { v })), untouched, "前提: 送った値は届く");
+}
