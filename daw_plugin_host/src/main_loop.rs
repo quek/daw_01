@@ -9,7 +9,7 @@ use crate::host_notify::{HostNotify, NotifySender};
 use crate::os_loop::{self, wait_and_dispatch};
 use crate::plugin_thread::MainLoopExit;
 use crate::shell_link::{CatchUp, ShellLink};
-use crate::{HostMsg, PluginHost, editor_keys, editor_window, loop_wake, run_loop, wsl_quirks};
+use crate::{HostMsg, PluginHost, editor_keys, editor_window, loop_wake, main_watch, run_loop, wsl_quirks};
 
 pub(crate) fn plugin_main_loop(
     session: AudioSession,
@@ -40,6 +40,7 @@ pub(crate) fn plugin_main_loop(
     // プラグインの GL の GUI を閉じた後、終わるスレッドで落ちないように (`wsl_quirks` の module doc)。GUI を開く
     // 経路 (ここと `--editor-selftest`) だけ — 使い捨ての probe / scan は GUI を開かない。
     wsl_quirks::pin_wsl_d3d12();
+    let _watching = main_watch::start(evt_tx.clone());
     let mut host = PluginHost::new(session, evt_tx, notify_tx);
 
     tracing::info!("plugin-main thread running");
@@ -51,9 +52,7 @@ pub(crate) fn plugin_main_loop(
     // editor shell の喪失 / session の compositor の喪失) あるが、**後始末は loop の直後 1 箇所**に集約する。
     let exit_reason = 'main: loop {
         // 命令より前に届いていた知らせ (焼き込みの最後の block で頼まれた作り直しなど) を、先に受け取っておく。
-        while let Ok(n) = notify_rx.try_recv() {
-            host.handle_notify(n);
-        }
+        host.take_notifies(&mut notify_rx);
         loop {
             let msg = match cmd_rx.try_recv() {
                 Ok(m) => m,
@@ -62,12 +61,13 @@ pub(crate) fn plugin_main_loop(
             };
             match msg {
                 HostMsg::Shutdown => break 'main "Shutdown",
-                HostMsg::Cmd(cmd) => host.handle_command(cmd),
+                HostMsg::Cmd(cmd) => {
+                    let _call = main_watch::calling(main_watch::device_of(&cmd));
+                    host.handle_command(cmd);
+                }
             }
             if host.bake_released.is_some() {
-                while let Ok(n) = notify_rx.try_recv() {
-                    host.handle_notify(n);
-                }
+                host.take_all_notifies(&mut notify_rx);
                 host.finish_bake_release();
             }
             if !host.wedged.is_empty() {
@@ -77,9 +77,7 @@ pub(crate) fn plugin_main_loop(
 
         // plugin 発の非同期要求 (resize / close / show / restart /
         // main-thread callback / latency / rescan) を drain。
-        while let Ok(n) = notify_rx.try_recv() {
-            host.handle_notify(n);
-        }
+        host.take_notifies(&mut notify_rx);
         host.run_due_restarts(std::time::Instant::now());
         host.run_due_rescans(std::time::Instant::now());
 
@@ -156,6 +154,31 @@ pub(crate) fn plugin_main_loop(
     if wedged { MainLoopExit::Wedged } else { MainLoopExit::Normal }
 }
 
+impl PluginHost {
+    /// いま積まれている要求を処理する。処理の中で plugin がまた頼んだ分は次の周に回す (積むと待ちが起きる —
+    /// [`NotifySender::send`])。空になるまで回すと、頼み続ける plugin 1 つで周回が止まる。
+    fn take_notifies(&mut self, rx: &mut tmpsc::UnboundedReceiver<HostNotify>) {
+        for _ in 0..rx.len() {
+            let Ok(n) = rx.try_recv() else { break };
+            self.handle_notify(n);
+        }
+        self.run_owed(std::time::Instant::now(), true);
+    }
+
+    /// 頼まれた `on_main_thread()` の中でまた頼んだ分まで処理する。頼み続ける plugin があるので、[`Self::MAX_CHAIN`] 段まで。
+    pub(crate) fn take_all_notifies(&mut self, rx: &mut tmpsc::UnboundedReceiver<HostNotify>) {
+        for _ in 0..Self::MAX_CHAIN {
+            self.take_notifies(rx);
+            self.run_owed(std::time::Instant::now(), false);
+            if rx.is_empty() {
+                break;
+            }
+        }
+    }
+
+    const MAX_CHAIN: usize = 16;
+}
+
 /// [`plugin_main_loop`] が「worker が plugin の `process()` から戻らない」で抜けるときの理由。
 const WEDGED_REASON: &str = "worker wedged in plugin process()";
 
@@ -171,7 +194,10 @@ const SESSION_LOST_REASON: &str = "session compositor lost";
 ///
 /// ほかの命令は捨て、窓の event もプラグインの fd / タイマーも回さない — 画面はもう無く、触らせても固まる機会が増えるだけ。
 fn answer_state_requests(host: &mut PluginHost, cmd_rx: &mpsc::Receiver<HostMsg>) {
-    while let Ok(HostMsg::Cmd(cmd)) = cmd_rx.recv() {
+    loop {
+        let waiting = main_watch::asleep();
+        let Ok(HostMsg::Cmd(cmd)) = cmd_rx.recv() else { return };
+        drop(waiting);
         if matches!(cmd, PluginCommand::RequestAllStates { .. }) {
             host.handle_command(cmd);
         }

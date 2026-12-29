@@ -21,7 +21,9 @@ use tokio::io::ReadHalf;
 
 mod audio_clip_renderer;
 mod audio_rec;
+mod audio_source;
 mod audio_worker;
+mod buffer_tempo;
 mod automation;
 /// r.md #157: 再生中のコードの試聴 (コードトラックを試聴トラックのノート源にする)。
 mod chord_audition;
@@ -49,6 +51,7 @@ mod offline_jobs;
 mod output_render;
 mod pitch_map;
 mod project_ctl;
+mod recording_sources;
 mod sampler;
 mod sequencer;
 mod song_values;
@@ -366,6 +369,7 @@ fn notify_quarantined_devices(
             );
             let _ = out_tx.send(AudioEvent::PluginUnresponsive {
                 device: DeviceAddr::new(*key, *id),
+                token: entry.plugin_ref.token,
             });
         }
     }
@@ -629,6 +633,9 @@ async fn recv_loop(
             AudioCommand::CloseWorkerPool => {
                 rl.engine_shared.worker.store(None);
                 rl.device_publisher.publish(&rl.engine_shared);
+                for ctl in projects.values_mut() {
+                    ctl.forget_plugins(rl.session_sample_rate, &phase_tables);
+                }
             }
             // Global Sampler (`docs/plan_global_sampler.md` §3.2): リングの open と試聴。
             cmd @ (AudioCommand::OpenSamplerRing { .. }

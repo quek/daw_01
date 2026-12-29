@@ -22,8 +22,6 @@ pub enum ChordTrackEvent {
     PlaceMany { at: f64, chords: Vec<ChordEvent> },
     /// 選んだ箱をまとめて `delta` 拍ずらす。
     Move { ids: Vec<u32>, delta: f64 },
-    /// 箱 1 つの範囲を変える (端のドラッグ)。
-    Resize { id: u32, start: f64, len: f64 },
     /// 箱の範囲をまとめて変える `(id, start, len)` (境界の連動ドラッグ / Shift の比例伸縮)。1 undo step。
     SetSpans { spans: Vec<(u32, f64, f64)> },
     /// 選んだ箱を `delta` 拍ずらした位置に複製する。
@@ -50,7 +48,7 @@ impl ChordTrackEvent {
             Self::Place { .. } => "コード作成",
             Self::PlaceMany { .. } => "コード貼り付け",
             Self::Move { .. } => "コード移動",
-            Self::Resize { .. } | Self::SetSpans { .. } => "コード長さ変更",
+            Self::SetSpans { .. } => "コード長さ変更",
             Self::Duplicate { .. } => "コード複製",
             Self::Delete { .. } => "コード削除",
             Self::SetChord { .. } | Self::Recast { .. } => "コード変更",
@@ -119,15 +117,11 @@ pub enum ChordToolEvent {
     /// MIDI クリップ `clips` (`(track id, clip id)`) のノートからコードを検出して帯に置く
     /// (クリップ → 帯のドラッグ / コードを抽出)。`window_beats` は 1 コードとして見る長さ。
     ExtractFromClips { clips: Vec<(u32, u32)>, window_beats: f64 },
-    /// オーディオクリップ `clips` (`(track id, clip id)`) の音源からコードを検出する (off-thread)。
-    /// 結果は `SetAudioChords` で保存し、`place` なら帯にも置く (クリップ → 帯のドロップ /
-    /// 「コードを抽出…」)。MIDI クリップは無視する (MIDI は `ExtractFromClips`)。
-    DetectAudioClips { clips: Vec<(u32, u32)>, place: bool },
     /// MIDI ファイル `path` のノートからコードを検出し、拍 `at` を tick 0 として帯に置く
     /// (ファイルマネージャから帯へのドロップ)。
     ImportMidiFile { path: std::path::PathBuf, at: f64 },
     /// クリップ `clips` からコードを抽出して帯に置く: MIDI はノートから (`ExtractFromClips`、窓は検出の設定)、
-    /// オーディオは音源から (`DetectAudioClips { place: true }`)。種類の混ざったドロップもこれ 1 つで撃てる。
+    /// オーディオは音源から (off-thread。結果は `SetAudioChords` で保存し、帯にも置く)。種類の混ざったドロップもこれ 1 つで撃てる。
     ExtractChords { clips: Vec<(u32, u32)> },
     /// 「コードを抽出…」のダイアログを開く (対象のクリップ)。設定を変えて「抽出」で `ExtractChords`。
     OpenExtractDialog { clips: Vec<(u32, u32)> },
@@ -149,7 +143,7 @@ impl ChordToolEvent {
     #[must_use]
     pub fn undo_label(&self) -> &'static str {
         match self {
-            Self::SetAudioChords { .. } | Self::DetectAudioClips { .. } => "オーディオのコード検出",
+            Self::SetAudioChords { .. } => "オーディオのコード検出",
             Self::ChordsToClip { .. } => "コードをノートに変換",
             Self::ExtractFromClips { .. } => "コードを抽出",
             Self::ImportMidiFile { .. } => "MIDI ファイルからコードを読み込む",

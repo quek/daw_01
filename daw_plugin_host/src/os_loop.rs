@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use crate::{PluginHost, editor_window, loop_wake, run_loop, thread_timer};
+use crate::{PluginHost, editor_window, loop_wake, main_watch, run_loop, thread_timer};
 
 /// plugin-main 自身の周期 timer の一揃い。どれも要るときだけ回す ([`Self::sync`] — 止まっている timer は
 /// plugin-main を起こさない)。
@@ -59,21 +59,23 @@ pub(crate) fn wait_and_dispatch(host: &mut PluginHost, inbox: &loop_wake::Inbox,
         .into_iter()
         .filter_map(thread_timer::ThreadTimer::deadline)
         .chain(host.next_restart())
+        .chain(host.next_owed())
         .chain(host.next_rescan())
         .min();
     pump_os(Some(inbox), deadline);
     let now = Instant::now();
     if timers.ara.take_due(now) {
         // (r.md #5 ARA2) Pump every ARA document's deferred analysis.
-        host.notify_ara_model_updates();
+        host.owe_ara_updates();
     }
     if timers.key_names.take_due(now) {
-        host.poll_key_names();
+        host.owe_key_names_of_open_editors();
     }
     // 両方が同じ周回に来ても 1 回 (どちらも「周期の仕事を 1 回」)。
     if timers.idle_fast.take_due(now) | timers.idle_slow.take_due(now) {
-        host.idle_plugins();
+        host.owe_idle();
     }
+    host.run_owed(now, true);
 }
 
 /// 待たずに 1 回、届いているものを配る (エディタ窓の X11 の event と、プラグインが登録した fd /
@@ -110,7 +112,10 @@ fn pump_os(inbox: Option<&loop_wake::Inbox>, deadline: Option<Instant>) {
     };
     let n = libc::nfds_t::try_from(fds.len()).unwrap_or(0);
     // SAFETY: 長さ `n` の有効な pollfd 配列。EINTR は「何か来た」と同じく呼び側の loop の頭で見直す。
-    unsafe { libc::poll(fds.as_mut_ptr(), n, timeout_ms) };
+    unsafe {
+        let _asleep = main_watch::asleep();
+        libc::poll(fds.as_mut_ptr(), n, timeout_ms)
+    };
     if let Some(inbox) = inbox
         && fds[0].revents & libc::POLLIN != 0
     {

@@ -78,7 +78,10 @@ struct Fragments {
     midi_notes: Vec<Note>,
     /// r.md #159: 仮の id → 元のクリップの、そのノートの置いた時点のコードの記録 (系統ごと)。
     midi_basis: Vec<common::model::NoteChordBasis>,
+    /// id は集めた順の仮の通し番号。
     video_events: Vec<common::model::VideoEvent>,
+    /// 映像の片の、見えている頭の素材 (仮の id)。
+    video_heads: Vec<common::model::RawHead>,
     image_events: Vec<common::model::ImageEvent>,
     /// まとめた歌詞の本文と読みの表 (`docs/plan_note_ownership.md` §3)。
     lyrics: (String, BTreeMap<String, String>),
@@ -123,6 +126,7 @@ fn glue_kind_of(song: &Song, refs: &[ClipKey]) -> Option<GlueKind> {
 fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Fragments {
     let mut frags = Fragments::default();
     let mut parts: Vec<JoinPart<'_>> = Vec::new();
+    let mut carrier = song.raw_head_carrier();
     for r in refs {
         let Some(clip) = song.clip_by_key(*r) else {
             continue;
@@ -146,9 +150,17 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
                     frags.midi_notes.push(Note { id, start_beat: note.start_beat + shift, duration_beats: dur, ..note.clone() });
                 }
             }
-            ClipContent::Video(video) => frags
-                .video_events
-                .extend(video.events.iter().filter_map(|ev| crop_event(ev, win_start, win_end, shift))),
+            ClipContent::Video(video) => {
+                let mut copy = clip.clone();
+                carrier.carry(*r, &mut copy);
+                for ev in &video.events {
+                    let Some(piece) = crop_event(ev, win_start, win_end, shift) else { continue };
+                    let id = u32::try_from(frags.video_events.len()).unwrap_or(u32::MAX).saturating_add(1);
+                    let head = copy.raw_heads.iter().find(|h| h.event == ev.id);
+                    frags.video_heads.extend(head.map(|h| common::model::RawHead { event: id, beat: h.beat + shift, ..*h }));
+                    frags.video_events.push(common::model::VideoEvent { id, ..piece });
+                }
+            }
             ClipContent::Image(image) => frags
                 .image_events
                 .extend(image.events.iter().filter_map(|ev| crop_event(ev, win_start, win_end, shift))),
@@ -160,24 +172,37 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
     frags
 }
 
-/// MIDI / 映像 / 画像の結合 content と、結合したクリップの記録 (r.md #159: 元のクリップの置いた時点のコードを系統ごと、
-/// 振り直した note id へ写したもの)。
+/// 結合した中身と、それを見せるクリップが持つもの。
+struct Merged {
+    content: ClipContent,
+    /// r.md #159: 元のクリップの置いた時点のコードを系統ごと、振り直した note id へ写したもの。
+    chord_basis: common::model::ClipChordBasis,
+    /// 映像の片の、頭の素材。
+    raw_heads: Vec<common::model::RawHead>,
+}
+
+/// MIDI / 映像 / 画像の結合。
 ///
 /// 時間軸を持つ event は、分割で切り出したまま隣り合っている片を元の 1 つへつなぐ
-/// ([`join_pieces`]、分割の逆)。 分割した片同士を Glue すると分割前の 1 つに戻る。
-fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::model::ClipChordBasis) {
-    fn joined<E: TimedEvent>(mut events: Vec<E>) -> Vec<E> {
-        join_pieces(&mut events);
-        events
-    }
+/// ([`join_pieces`]、分割の逆)。 分割した片同士を Glue すると分割前の 1 つに戻る。映像は、テンポの違う所へ運んで素材が続かなく
+/// なった片をつながず、それぞれの頭の素材を持たせる。
+fn merged_content(kind: GlueKind, frags: Fragments) -> Merged {
     let mut basis = common::model::ClipChordBasis::default();
+    let mut raw_heads = frags.video_heads;
     let content = match kind {
-        GlueKind::Video => ClipContent::Video(common::model::VideoContent {
-            events: joined(frags.video_events),
-        }),
-        GlueKind::Image => ClipContent::Image(common::model::ImageContent {
-            events: joined(frags.image_events),
-        }),
+        GlueKind::Video => {
+            let mut events = frags.video_events;
+            let next_event_id = u32::try_from(events.len()).unwrap_or(u32::MAX).saturating_add(1);
+            let breaks = |h: &common::model::RawHead| h.place == common::model::RawPlace::Carried { follows: false };
+            join_pieces(&mut events, |next| !raw_heads.iter().any(|h| h.event == next.id && breaks(h)));
+            raw_heads.retain(|h| events.iter().any(|e| e.id == h.event));
+            ClipContent::Video(common::model::VideoContent { events, next_event_id })
+        }
+        GlueKind::Image => {
+            let mut events = frags.image_events;
+            join_pieces(&mut events, |_| true);
+            ClipContent::Image(common::model::ImageContent { events })
+        }
         // 音声は焼き込み (`place_baked_glue_clip`)、字幕は [`join_subtitles`] なので、ここへ来るのは MIDI だけ。
         GlueKind::Midi | GlueKind::Audio | GlueKind::Text => {
             let mut notes = frags.midi_notes;
@@ -201,7 +226,7 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
             ClipContent::Midi(MidiContent { next_note_id: notes.len() as u32 + 1, notes, lyric_text, lyric_readings })
         }
     };
-    (content, basis)
+    Merged { content, chord_basis: basis, raw_heads }
 }
 
 /// `track_id` の範囲 `[a, b)` で隣り合う **同じ字幕** (文と見た目) を 1 つのクリップへつなぎ、つないだクリップを返す
@@ -626,7 +651,7 @@ impl AppData {
         let placed = self.edit_song(move |song| {
             song.track_by_id(track_id)?;
             // 焼き込み結果は範囲ちょうどに見える 1 event (窓は先頭から)。tail の持ち方と
-            // Raw 固定の理由は `Song::add_baked_audio` (bounce と共通の SSoT) が持つ。
+            // 鳴らし方は `Song::add_baked_audio` (bounce と共通の SSoT) が決める。
             let (source_id, content) = song.add_baked_audio(wav, window, 0.0, after_instrument);
             let event = content.events.first().cloned()?;
             let content_id = song.alloc_content(ClipContent::Audio(content), name);
@@ -670,7 +695,7 @@ impl AppData {
             .and_then(|r| song.clip_by_key(*r))
             .map(|c| song.content_name(c.content_id).to_string())
             .unwrap_or_default();
-        let (new_content, chord_basis) = merged_content(kind, collect_fragments(song, refs, start));
+        let Merged { content: new_content, chord_basis, raw_heads } = merged_content(kind, collect_fragments(song, refs, start));
         // merged clip は最初 (= 最も早い) の source clip の声 / mute を採用
         // (複数声混在時のポリシー)。 source 削除前に capture する。
         let meta = refs.first().and_then(|r| song.clip_by_key(*r)).map(|c| {
@@ -695,6 +720,7 @@ impl AppData {
                 style_name,
                 talk,
                 chord_basis,
+                raw_heads,
                 ..Clip::default()
             };
             let clip_id = song.place_clip(track_id, clip)?;

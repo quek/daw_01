@@ -204,7 +204,6 @@ FN-NESTING | daw_gui/src/handler/automation.rs::AppData::paste_clips_at         
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxAudioHalf[AudioProcessorHalf]::process | 7/27 | FFI/状態機械。未起票
 FN-NESTING | daw_plugin_host/src/editor_host.rs::PluginHost::poll_editor_close_requests            | 7/12   | FFI/状態機械。未起票 (main.rs から移動しただけ)
-FN-NESTING | daw_plugin_host/src/plugin_scan.rs::scan_system                                       | 7/7    | FFI/状態機械。未起票
 
 # 6. daw_audio のオーディオグラフ構築 / バッファ合成。
 #    `for track` → `for device` → `for port` → `for frame` と下がる。RT 制約
@@ -234,7 +233,6 @@ FN-NESTING | common/src/project.rs::migrate_legacy_clip_content | 7/3 | モデ�
 #    immediate-mode の widget は「入力判定 → 状態更新 → 描画」を 1 関数に持つので、
 #    `if hover` → `if drag` → `for item` → `if 選択` と下がる。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FN-NESTING | ui/crates/ui/src/widgets/reorderable_list.rs::Ui::reorderable_list_core                | 8/85 | daw-ui core。未起票
 FN-NESTING | ui/crates/renderer/src/pipelines/glyph.rs::GlyphPipeline::prepare_renderer             | 8/11  | daw-ui core。未起票
 FN-NESTING | ui/crates/renderer/src/device.rs::Renderer::acquire_frame                              | 7/20  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/list_view.rs::Ui::list_view                                   | 7/18  | daw-ui core。未起票

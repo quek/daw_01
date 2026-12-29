@@ -35,6 +35,7 @@
 
 use std::sync::Arc;
 
+use crate::buffer_tempo::BufferTempo;
 use common::mod_graph::{
     LaneSlot, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, PlanLane, Reseed, SlotHead, TempoSource, TickCtx,
 };
@@ -336,6 +337,12 @@ impl ModTickRunner {
         let mark = if i == self.marks.len() { self.next_mark } else { *self.marks.get(i)? };
         let rem = (sample % u64::from(MOD_TICK_FRAMES)) as f64 / f64::from(sample_rate.max(1));
         Some(PhaseMark { beat: mark.beat + rem * mark.bpm / 60.0, secs: mark.secs + rem, bpm: mark.bpm })
+    }
+
+    /// 評価済みの buffer (`first` から `frames`、頭のテンポ `bpm`) の、拍とサンプルの対応。
+    #[must_use]
+    pub fn buffer_tempo(&self, bpm: f32, first: u64, frames: u32, sample_rate: u32) -> BufferTempo {
+        BufferTempo::of_ticks(bpm, first, frames, sample_rate, |at| Some(self.mark_at(at, sample_rate)?.bpm))
     }
 
     /// 値面に載せる slot 数 (= plan の node 数)。

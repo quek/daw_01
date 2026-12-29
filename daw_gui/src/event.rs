@@ -302,15 +302,6 @@ pub enum AppEvent {
     /// 既に独立 clip の場合は status_message で通知。MIDI clip 用
     /// `MakeClipUnique(ClipKey)` と同 idiom の lane 版。
     MakeAutomationClipUnique(common::model::AutomationClipKey),
-    /// gui_01 #028 §7.3: parameter touch 通知。inspector の knob drag /
-    /// plugin GUI の knob 操作 (Phase 2+ で IPC 経由) で発火し、
-    /// `last_touched_param` を更新。`A` キー shortcut の source になる。
-    /// session-only / Undo 不要。
-    TouchParam {
-        track_id: u32,
-        target: common::model::AutomationTarget,
-        display_name: String,
-    },
     /// `A` キー shortcut。`last_touched_param` の lane を該当 track に
     /// 追加。既に同 target の lane があれば visible = true で復活、なけ
     /// れば新規作成 (default = 現在の plain 値)。`expanded_automation_tracks`
@@ -397,8 +388,7 @@ pub enum AppEvent {
     SetCountInBars(u8),
     /// Phase 4 Step B (`docs/plan_automation.md` §6): mixer / inspector /
     /// plugin GUI で parameter knob の drag が **開始** した瞬間に発火。
-    /// `active_param_gestures` に insert + `last_touched_param` を更新
-    /// (= 既存 `TouchParam` の subsume)。 録音モードなら、ここから動きをレーンに書く (`handler::automation_record`)。
+    /// `active_param_gestures` に insert + `last_touched_param` (`A` キーの source) を更新。 録音モードなら、ここから動きをレーンに書く (`handler::automation_record`)。
     /// session-only / Undo 対象外 (= mutation は全て session field)。
     /// r.md #129 (§7.6): 所有者は面つき。名前は handler が `automation_target_label` で作る。
     ParamGestureBegin {
@@ -460,11 +450,11 @@ pub enum AppEvent {
     DuplicateTracksUnique(Vec<u32>),
     /// inline 改名 (トラック / セクション / クリップ / Parallel・chain / 列見出し、`handler/rename.rs`)。
     /// 始めると `target` の描画位置 (`surface` の面) に入力欄を重ね、確定するまで Song には書かない。
-    /// `RenameTextChanged` / `CommitRename` / `CancelRename` は `target` を編集中のときだけ効く。
+    /// `RenameTextChanged` / `CommitRename` は `target` を編集中のときだけ効く。取り消しは
+    /// `ProjectState::cancel_inline_renames`。
     BeginRename { target: crate::state::RenameTarget, surface: crate::state::RenameSurface },
     RenameTextChanged { target: crate::state::RenameTarget, text: String },
     CommitRename(crate::state::RenameTarget),
-    CancelRename(crate::state::RenameTarget),
     /// セクション帯の色変更 (color_picker の live drag で発火)。 SetTrackColor と
     /// 同様、 非 undoable で各 arm が snapshot_for_color_edit を呼ぶ。
     SetSectionColor { id: u32, color: [f32; 3] },
@@ -586,10 +576,6 @@ pub enum AppEvent {
         stretch: bool,
     },
     CreateClip { track: u32, start_beat: f64 },
-    /// ランチャーのセル削除 (`AppData::delete_selected_clip` →
-    /// `AppData::delete_launcher_cells`)。名前に反してアレンジのクリップは
-    /// 触らない — アレンジ側は範囲操作 (`DeleteTimeSelection`) で消える。
-    DeleteSelectedClip,
     /// 範囲がアクティブなときの Delete: 範囲の境界で分割し、範囲部分だけを消す
     /// (`docs/plan_range_selection.md` §8)。時間は詰めない。
     DeleteTimeSelection,
@@ -1322,12 +1308,6 @@ pub enum AppEvent {
     ChordTool(crate::event_chord::ChordToolEvent),
 
     // -------- Audio event field edits (Phase 2 PR1) ------------------------
-    /// Toggle `AudioEvent.reversed` for every event in the selected
-    /// audio clip. Non-audio clips no-op. `docs/plan_audio_clip.md`
-    /// §3.8: Reverse は destructive ではなく、 再生時に source を逆方向
-    /// 走査する flag。
-    SetClipReversed { target: ClipKey, reversed: bool },
-
     /// 複数 clip の mute を一括設定 (= `q` ショートカットで選択 clip / カーソル
     /// 直下 clip を toggle した結果)。各 target の `Clip.muted` に `muted` を設定する。
     SetClipsMuted { targets: Vec<ClipKey>, muted: bool },
@@ -1355,12 +1335,12 @@ pub enum AppEvent {
 
     // ---- Audio event 数値 field 編集 (Phase 2 PR2) ----------------------
     /// scrubable_number の on_change が発火する programmatic な
-    /// field 設定 (drag 中 per-frame / text commit)。 全 event に broadcast
-    /// (`SetClipReversed` 等と同じ semantics)。 非 undoable (= drag stroke
+    /// field 設定 (drag 中 per-frame / text commit)。 全 event に broadcast。 非 undoable (= drag stroke
     /// を `Begin/EndInspectorScrub` で 1 undo step に bracket)。
     SetClipGainDb { target: ClipKey, gain_db: f32 },
     SetClipPan { target: ClipKey, pan: f32 },
-    SetClipPitchSemitones { target: ClipKey, semitones: f32 },
+    /// 選んだクリップ全部を 1 つの編集で (分割の片どうしの続きが切れないように)。
+    SetClipPitchSemitones { targets: Vec<ClipKey>, semitones: f32 },
     /// r.md #40: スペクトル包絡 (フォルマント) の移調量。 音程とは独立に
     /// 「声質」 だけを動かす。
     SetClipFormantSemitones { target: ClipKey, semitones: f32 },
@@ -1407,9 +1387,7 @@ pub enum AppEvent {
 
     /// `target` clip の first event の `reversed` を反転 (= 右クリック
     /// メニュー「Reverse」 用 toggle、 `docs/plan_audio_clip.md` §3.8)。
-    /// Inspector でも同 field は編集できるが、 メニューから 1 操作で
-    /// 切り替えられる UX を提供。 内部的には現値を読んで
-    /// `SetClipReversed` を呼ぶのと等価で、 全 event に broadcast。
+    /// Reverse は destructive ではなく、 再生時に source を逆方向に走査する flag。 全 event に broadcast。
     ToggleClipReversed(ClipKey),
 
     /// Bounce In Place (素材の音、 `docs/plan_audio_clip.md` §3.8)。
@@ -1663,7 +1641,6 @@ impl AppEvent {
             E::CreateClip { .. } => "クリップ作成",
             E::AddTextClipAt { .. } => "テキストクリップ追加",
             E::ResizeClip { .. } => "クリップ長さ変更",
-            E::DeleteSelectedClip => "セル削除",
             E::DeleteTimeSelection => "範囲の削除",
             E::MakeClipUnique(..) => "クリップを独立化",
             // ラベルの SSoT はサブ enum 側 (`Launcher` と同じ)。
@@ -1680,7 +1657,7 @@ impl AppEvent {
             E::SetAutomationLaneColor { .. } => "レーン色変更",
             E::ResetAutomationLaneClipColors { .. } => "クリップ色リセット",
             E::SetClipsMuted { .. } => "クリップミュート",
-            E::SetClipReversed { .. } | E::ToggleClipReversed(..) => "クリップ逆再生",
+            E::ToggleClipReversed(..) => "クリップ逆再生",
             E::SetClipGainDb { .. } => "クリップゲイン変更",
             E::SetClipPan { .. } => "クリップパン変更",
             E::SetClipPitchSemitones { .. } => "クリップピッチ変更",

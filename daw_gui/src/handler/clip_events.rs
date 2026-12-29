@@ -17,9 +17,14 @@ impl AppData {
 
     /// `AudioEvent.reversed` を更新 (`docs/plan_audio_clip.md` §3.8)。
     /// audio_editor で event を選択中ならその event、 さもなくば窓に見えている片
-    /// (ひと続きは 1 つの take として逆にする、`handler::clip_window`)。
-    pub(crate) fn set_clip_audio_event_reversed(&mut self, target: ClipKey, reversed: bool) {
-        self.mutate_audio_event_mapping_in_clip(target, |e| e.reversed != reversed, |e| e.reversed = reversed);
+    /// (ひと続きは 1 つの take として逆にする、`handler::clip_window`)。 聞こえる立ち上がりが変わるので、切れ目のある音は
+    /// 探し直す。
+    pub(crate) fn set_clip_audio_event_reversed(&mut self, targets: &[ClipKey], reversed: bool) {
+        if self.mutate_audio_event_mapping(targets, |e| e.reversed != reversed, |e| e.reversed = reversed) {
+            for &target in targets {
+                self.detect_onsets_for_clip(target, |e| !e.onsets.is_empty());
+            }
+        }
     }
 
     /// `targets` の clip が **全て** muted なら `true` (空なら `false`)。`q` の
@@ -93,22 +98,23 @@ impl AppData {
     /// 再計算が走る。 Phase 1 で再生に効くのは Raw / Repitch のみ。
     pub(crate) fn set_clip_audio_event_stretch_mode(
         &mut self,
-        target: ClipKey,
+        targets: &[ClipKey],
         mode: common::model::StretchMode,
     ) {
-        self.mutate_audio_event_mapping_in_clip(target, |e| e.stretch_mode != mode, |e| e.stretch_mode = mode);
+        self.mutate_audio_event_mapping(targets, |e| e.stretch_mode != mode, |e| e.stretch_mode = mode);
         // B1 (r.md #8): Slice へ切替時、 onsets 未検出の event に transient 検出を
         // 走らせ slice の trigger 位置を埋める (検出済 / 非 Slice は何もしない)。
         if mode == common::model::StretchMode::Slice {
-            self.detect_onsets_for_clip(target);
+            for &target in targets {
+                self.detect_onsets_for_clip(target, |e| e.onsets.is_empty());
+            }
         }
     }
 
     /// B12 (r.md #8): 選択 audio clip の transient を検出し beat grid (16th) に snap
     /// した warp markers を生成する (auto-warp、 Ableton 流)。 onset は B1 と同じ
     /// `detect_onsets`、 grid 整列は純関数 `warp_markers_from_onsets`。 warp が効くよう
-    /// 該当 event を `Stretch` mode に切替える。 transient が無い event は markers 空
-    /// (= uniform stretch のまま)。 OFF-RT。 buffer 未 decode の event は skip。
+    /// 該当 event を `Stretch` mode に切替える。 transient が無い event は触らない。 OFF-RT。 buffer 未 decode の event は skip。
     pub(crate) fn auto_warp_clip(&mut self, target: ClipKey) {
         let Some((content_id, targets)) = self.audio_edit_targets(target) else {
             return;
@@ -121,6 +127,7 @@ impl AppData {
 
         // Phase B: onset 検出 → grid snap warp markers (OFF-RT)。
         let mut results: Vec<(Vec<usize>, Vec<common::model::BeatMarker>)> = Vec::new();
+        let mut heard = false;
         for (run, e) in runs {
             let Some(buf) = self.cur.media.audio_source_cache.get(e.source_id) else {
                 continue;
@@ -133,24 +140,28 @@ impl AppData {
             }
             let onsets = common::onset::detect_onsets(&mono, buf.sample_rate, 0.5);
             let markers = common::audio_render::warp_markers_from_onsets(&onsets, start, source_len, length_beats, 4);
-            // anchor 2 件のみ = transient 無し → 空で uniform stretch を維持。
-            results.push((run, if markers.len() > 2 { markers } else { Vec::new() }));
+            heard = true;
+            // anchor 2 件のみ = transient 無し → いまの並びのまま (テンポの動く所で録った音の印も消さない)。
+            if markers.len() > 2 {
+                results.push((run, markers));
+            }
         }
         if results.is_empty() {
+            if heard {
+                self.ui_ephemeral.status_message = "Auto-Warp: 0 event を beat grid に整列".to_string();
+            }
             return;
         }
 
         // Phase C: 書き戻し (warp 有効な take は Stretch mode へ) + engine 再 sync。
-        let warped = results.iter().filter(|(_, m)| !m.is_empty()).count();
+        let warped = results.len();
         let changed = self.edit_song(move |song| {
             let Some(common::model::ClipContent::Audio(a)) = song.clip_contents.get_mut(&content_id) else {
                 return false;
             };
             for (run, markers) in results {
                 common::model::edit_run(&mut a.events, &run, |ev| {
-                    if !markers.is_empty() {
-                        ev.stretch_mode = common::model::StretchMode::Stretch;
-                    }
+                    ev.stretch_mode = common::model::StretchMode::Stretch;
                     ev.beat_markers = markers;
                 });
             }
@@ -177,33 +188,24 @@ impl AppData {
     }
 
     /// B1 (r.md #8): Slice 切替時に GUI decoded buffer から transient を検出して
-    /// `AudioEvent.onsets` (= slice trigger 位置、 `source_start_frames` 起点 0
-    /// base、 `slice_sample_at` の contract に一致) を埋める。 既に onsets を持つ
-    /// event は前回検出 / 将来の user 編集を尊重して skip。 OFF-RT (buffer を 1 回
+    /// `AudioEvent.onsets` (= slice trigger 位置、 `slice_sample_at` の contract に一致) を埋める。 探すのは `wants` の
+    /// event だけ (Slice 切替では、前に見つけた切れ目を残す)。 OFF-RT (buffer を 1 回
     /// scan)。 buffer 未 decode の event は skip (= 空 onsets で Raw 等価のまま)。
-    pub(crate) fn detect_onsets_for_clip(&mut self, target: ClipKey) {
+    fn detect_onsets_for_clip(&mut self, target: ClipKey, wants: impl Fn(&common::model::AudioEvent) -> bool) {
         let Some((content_id, targets)) = self.audio_edit_targets(target) else {
             return;
         };
-        // Phase A: 検出対象 (onsets 空) のひと続きの片と source range を集める (immutable borrow)。
+        // Phase A: 検出対象のひと続きの片と source range を集める (immutable borrow)。
         let Some(runs) = self.audio_runs(content_id, &targets) else {
             return;
         };
 
         // Phase B: decoded buffer を mono downmix して OFF-RT 検出。
         let mut results: Vec<(Vec<usize>, Vec<u64>)> = Vec::new();
-        for (run, e) in runs.into_iter().filter(|(_, e)| e.onsets.is_empty()) {
-            let Some(buf) = self.cur.media.audio_source_cache.get(e.source_id) else {
-                continue;
-            };
-            let mono = buf.downmix_mono(
-                e.source_start_frames.min(buf.frames) as usize,
-                e.source_end_frames.min(buf.frames) as usize,
-            );
-            if mono.is_empty() {
-                continue;
+        for (run, e) in runs.into_iter().filter(|(_, e)| wants(e)) {
+            if let Some(onsets) = self.heard_onsets(&e) {
+                results.push((run, onsets));
             }
-            results.push((run, common::onset::detect_onsets(&mono, buf.sample_rate, 0.5)));
         }
         if results.is_empty() {
             return;
@@ -219,6 +221,19 @@ impl AppData {
         });
     }
 
+    /// `e` の素材の窓を、鳴らす向きに読んだときの立ち上がり (読み始めからの frame)。 buffer 未 decode なら `None`。
+    fn heard_onsets(&self, e: &common::model::AudioEvent) -> Option<Vec<u64>> {
+        let buf = self.cur.media.audio_source_cache.get(e.source_id)?;
+        let mut mono = buf.downmix_mono(
+            e.source_start_frames.min(buf.frames) as usize,
+            e.source_end_frames.min(buf.frames) as usize,
+        );
+        if e.reversed {
+            mono.reverse();
+        }
+        (!mono.is_empty()).then(|| common::onset::detect_onsets(&mono, buf.sample_rate, 0.5))
+    }
+
     pub(crate) fn set_clip_audio_event_gain_db(&mut self, target: ClipKey, gain_db: f32) {
         let gain_db = gain_db.clamp(*EVENT_GAIN_DB.start(), *EVENT_GAIN_DB.end());
         self.mutate_audio_events_in_clip(target, |e| e.gain_db = gain_db);
@@ -229,13 +244,13 @@ impl AppData {
         self.mutate_audio_events_in_clip(target, |e| e.pan = pan);
     }
 
-    pub(crate) fn set_clip_audio_event_pitch_semitones(&mut self, target: ClipKey, semitones: f32) {
+    pub(crate) fn set_clip_audio_event_pitch_semitones(&mut self, targets: &[ClipKey], semitones: f32) {
         // 範囲の SSoT は `common::model::PITCH_SEMITONES_LIMIT`
         // (inspector の range / 貼り付け sanitize も同じ定数を引く)。
         let semitones =
             common::model::clamp_semitones(semitones, common::model::PITCH_SEMITONES_LIMIT);
-        self.mutate_audio_event_mapping_in_clip(
-            target,
+        self.mutate_audio_event_mapping(
+            targets,
             |e| e.pitch_semitones != semitones,
             |e| e.pitch_semitones = semitones,
         );
@@ -281,14 +296,17 @@ impl AppData {
     /// 1 イベント = 1 undo snapshot (is_undoable)、 ここで per-clip setter を
     /// ループする。 各 setter は variant-safe なので種別違いは no-op。
     pub(crate) fn broadcast_discrete_clip_edit(&mut self, targets: &[ClipKey], edit: DiscreteClipEdit) {
+        // 時間写像を変える編集は、全部のクリップを 1 度に。
+        match edit {
+            DiscreteClipEdit::Reversed(v) => return self.set_clip_audio_event_reversed(targets, v),
+            DiscreteClipEdit::StretchMode(m) => return self.set_clip_audio_event_stretch_mode(targets, m),
+            _ => {}
+        }
         for &t in targets {
             match edit {
-                DiscreteClipEdit::Reversed(v) => self.set_clip_audio_event_reversed(t, v),
                 // inspector の "Mute" トグルも clip-level `Clip.muted` に一本化。
                 DiscreteClipEdit::Muted(v) => self.set_clip_muted(t, v),
-                DiscreteClipEdit::StretchMode(m) => {
-                    self.set_clip_audio_event_stretch_mode(t, m);
-                }
+                DiscreteClipEdit::Reversed(_) | DiscreteClipEdit::StretchMode(_) => {}
                 DiscreteClipEdit::FadeCurve(kind, edge, c) => self.edit_clip_fades(t, kind, |f| f.with_curve(edge, c)),
                 DiscreteClipEdit::ImageNativeAspect => self.restore_clip_image_aspect(t),
                 DiscreteClipEdit::ImageFlipH(v) => self.set_clip_image_event_flip_h(t, v),
@@ -325,7 +343,7 @@ impl AppData {
         self.mutate_image_events_in_clip(target, |e| {
             let Some(&size) = sizes.get(&e.source_id) else { return };
             // 画面に収めた形 = 元の縦横比での (幅, 高さ)。それを今の幅へ揃える。
-            let (_, _, fit_w, fit_h) = crate::app_types::aspect_fit_pip_rect(res, size);
+            let (_, _, fit_w, fit_h) = crate::aspect_fit::image_box(res, size);
             let scale = if e.w > 0.0 { (e.w / fit_w).min(1.0 / fit_w.max(fit_h)) } else { 1.0 };
             let (w, h) = (fit_w * scale, fit_h * scale);
             e.x = (e.x + (e.w - w) * 0.5).clamp(0.0, 1.0 - w);

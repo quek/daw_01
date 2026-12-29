@@ -335,7 +335,7 @@ fn build_frame_scene<R: ExportCanvas>(
             .map(|(h, _, _)| *h)
             .expect("just inserted");
         canvas.upload_texture_bgra(texture, bgra);
-        let dest = crate::group_compose::aspect_fit_norm(canvas_size, (width as f32, height as f32));
+        let dest = crate::aspect_fit::aspect_fit_norm(canvas_size, (width as f32, height as f32));
         buckets.entry(layer.owning_track_id).or_default().push(CompositeItem::Quad {
             texture,
             dest,

@@ -1,8 +1,8 @@
-//! `Ui::waveform` の性能ベンチ。
+//! `Ui::waveform_segments` の性能ベンチ。
 //!
 //! M2 DoD:
 //! - LOD 初回構築 (1 widget): 5.76M サンプル (1 分 × 48kHz × stereo) で < 50ms
-//! - LOD 再利用 (1 widget, `generation` 一致時): `Ui::waveform` 呼び出し < 100µs
+//! - LOD 再利用 (1 widget, `generation` 一致時): `Ui::waveform_segments` 呼び出し < 100µs
 //!
 //! DAW は波形を **複数同時表示** するので 1 widget の数値だけでは不十分。
 //! N widgets (典型 8〜64) で 1 フレーム内に収まることを確認する。
@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use daw_ui_core::{
-    SampleSlices, UiHost, WaveformSource, WaveformStyle, WaveformView,
+    SampleSlices, UiHost, WaveformSegment, WaveformSource, WaveformStyle, WaveformView,
 };
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::{Rect, Scene};
@@ -60,21 +60,23 @@ fn render_n_waveforms(
                 w: RECT_W,
                 h: row_h - 4.0,
             };
-            let resp = ui.waveform(
+            let resp = ui.waveform_segments(
                 ("track", i),
-                rect,
                 WaveformSource {
                     samples: SampleSlices::Planar(planes),
                     valid_len: planes[0].len(),
                     generation,
                     sample_rate: SAMPLE_RATE,
                 },
-                WaveformView {
-                    start_sample: 0,
-                    len_samples: planes[0].len() as u64,
-                    vertical_gain: 1.0,
-                    reversed: false,
-                },
+                &[WaveformSegment {
+                    rect,
+                    view: WaveformView {
+                        start_sample: 0,
+                        len_samples: planes[0].len() as u64,
+                        vertical_gain: 1.0,
+                        reversed: false,
+                    },
+                }],
                 WaveformStyle::from_palette(ui.palette()),
             );
             black_box(resp);

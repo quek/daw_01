@@ -20,6 +20,7 @@ mod cell_laps;
 mod cell_takes;
 mod loop_edges;
 mod loop_turns;
+mod recorded_cells;
 
 const SR: u32 = 48_000;
 const N: usize = 256;
@@ -34,6 +35,8 @@ struct Player {
     device_scope: DeviceScopeBridgeHandle,
     /// project への command (本番の受信ループと同じ口)。
     send: Box<dyn FnMut(AudioCommand)>,
+    /// decode の worker へ頼んだ仕事 (worker は居ない)。
+    decodes: std::sync::mpsc::Receiver<crate::project_ctl::DecodeJob>,
     // 生かしておくだけ (落とすと RT 側の受け口が閉じる)。
     _keep: Box<dyn std::any::Any>,
 }
@@ -85,7 +88,7 @@ fn player_with(
         device_tx.push(DeviceBundle { worker: host.lend(&ctl.shared), sampler: None }).ok().unwrap();
     }
     ctl.shared.project_dir.store(Some(Arc::new(dir.to_path_buf())));
-    let full = crate::audio_clip_renderer::compile_audio_schedule(song, None, Some(dir), SR, true);
+    let full = crate::audio_clip_renderer::compile_audio_schedule(song, None, &crate::recording_sources::RecordingSources::default(), Some(dir), SR, true);
     publish_audio_clip_schedule(&ctl.shared, 0, full, SR);
     let phase_tables = ModPhaseTableBuilder::spawn();
     let (decode_tx, decode_rx) = std::sync::mpsc::channel();
@@ -103,7 +106,8 @@ fn player_with(
         scope: common::scope_bridge::ScopeBridgeHandle::create(&format!("daw01_test_pipe_sc_{tag}_{pid}")).unwrap(),
         device_scope: DeviceScopeBridgeHandle::create(&format!("daw01_test_pipe_ds_{tag}_{pid}")).unwrap(),
         send,
-        _keep: Box::new((project_tx, project_recycle_rx, device_tx, device_recycle_rx, decode_rx)),
+        decodes: decode_rx,
+        _keep: Box::new((project_tx, project_recycle_rx, device_tx, device_recycle_rx)),
     }
 }
 
@@ -1229,6 +1233,103 @@ fn ノートはトラックの並びではなく持ち主に付いていく() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 止めた所そのものから再生し直しても、止める前の位置の続きにはならない。
+#[test]
+fn 止めた所から音程を変えて再生し直すと_新しい速さの位置から鳴る() {
+    use common::model::{Clip, ClipContent, Track};
+    const FRAMES: u32 = SR * 4;
+    const AT: usize = 40 * N;
+    let dir = bounce_temp_dir("pipeline_raw_replay");
+    let (mut song, _) = busy_song(&dir);
+    write_position_wav(&dir, FRAMES);
+    song.mod_sources.clear();
+    let clip = Clip { length_beats: 4.0, ..song.tracks[0].clips[0].clone() };
+    song.tracks = vec![Track { id: 1, clips: vec![clip.clone()], ..Track::default() }];
+    let none = DeviceLatencies::new();
+    let mut p = player("raw_replay", &dir, &song, &none, None);
+    p.record(AT / N);
+    p.shared.playback.store(PlaybackCommand::Stop as u8, Ordering::Release);
+    p.run(4);
+    let Some(ClipContent::Audio(audio)) = song.clip_contents.get_mut(&clip.content_id) else { panic!("audio") };
+    audio.events[0].pitch_semitones = 12.0;
+    (p.send)(AudioCommand::LoadSong { project: KEY, song });
+    p.run(4);
+    p.shared.pending_seek.store(AT as u64, Ordering::Release);
+    p.run(4);
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    let heard = p.listen(12);
+    let (i, pos) = (10 * N, f64::from(heard[10 * N].0) * f64::from(FRAMES));
+    assert!((pos - (2 * (AT + i)) as f64).abs() < 8.0, "素材の {} の代わりに {pos} が鳴った", 2 * (AT + i));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `busy_song` の素材を、値 = 読んでいる位置 (`/ frames`) の音に差し替える。
+fn write_position_wav(dir: &std::path::Path, frames: u32) {
+    let spec = hound::WavSpec { channels: 2, sample_rate: SR, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+    let mut wav = hound::WavWriter::create(dir.join("source.wav"), spec).unwrap();
+    for i in 0..frames * 2 {
+        wav.write_sample((i / 2) as f32 / frames as f32).unwrap();
+    }
+    wav.finalize().unwrap();
+}
+
+/// テンポのカーブがある曲でも、Raw のクリップは素材を元の速さのまま鳴らす: 再生と書き出し、アレンジとセル、曲の頭からと
+/// 途中から。旧実装は位置を「拍 × いまのテンポ」で出し直していて、刻みごとに跳んでいた。
+#[test]
+fn テンポが動く曲の_raw_は再生でも書き出しでも元の速さで鳴る() {
+    use common::model::{Clip, SessionClip, Track};
+    const FRAMES: u32 = SR * 2;
+    let dir = bounce_temp_dir("pipeline_raw_tempo");
+    let (mut song, _) = busy_song(&dir);
+    write_position_wav(&dir, FRAMES);
+    let clip = Clip { length_beats: 4.0, ..song.tracks[0].clips[0].clone() };
+    song.mod_sources.clear();
+    // セルが小節の頭を待たずに鳴る。
+    song.global_launch_quantize = common::model::LaunchQuantize::Off;
+    let mut tempo = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) };
+    tempo.clips.push(curve_clip(&mut song, 1, 4.0, &[(0.0, 70.0), (2.0, 160.0), (2.0, 90.0), (4.0, 140.0)]));
+    song.song_lanes.push(tempo);
+    let mut cell_song = song.clone();
+    song.tracks = vec![Track { id: 1, clips: vec![clip.clone()], ..Track::default() }];
+    let scene_id = cell_song.push_scene();
+    let cell = SessionClip { scene_id, clip: Clip { id: 7, start_beat: 0.0, ..clip }, launch: LaunchSettings::default() };
+    cell_song.tracks = vec![Track { id: 1, session_clips: vec![cell], launcher: RowPlayback::Launcher { clip_id: 7 }, ..Track::default() }];
+
+    let none = DeviceLatencies::new();
+    // 1 sample ごとに素材も 1 sample 進む。鳴り始めは素材の `from` sample 目。
+    let check = |what: &str, heard: &[f32], from: usize| {
+        let pos: Vec<f64> = heard.iter().map(|v| f64::from(*v) * f64::from(FRAMES)).collect();
+        assert!(pos.len() > 20_000 && pos[pos.len() - 1] > 20_000.0, "{what}: 前提: 鳴っている");
+        let jump = pos.windows(2).position(|w| (w[1] - w[0] - 1.0).abs() > 0.1);
+        assert_eq!(jump.map(|i| (i, pos[i], pos[i + 1])), None, "{what}: 跳んだ所");
+        assert!((pos[0] - from as f64).abs() < 8.0, "{what}: 素材の {from} の代わりに {} が鳴った", pos[0]);
+    };
+    // 再生だけは、始めに音を立ち上げる。
+    const FADE: usize = 4 * N;
+    const MIDDLE: usize = 40_000;
+    for (row, song) in [("アレンジ", &song), ("セル", &cell_song)] {
+        let mut song = song.clone();
+        song.enforce_edit_invariants();
+        let map = common::tempo_map::TempoMap::from_song(&song);
+        let beat = |sample: usize| map.samples_to_beat(sample as u64, SR);
+        let written = render_mix_with(&EngineShared::new(), &none, &song, 0.0, beat(90_000));
+        check(&format!("{row} 書き出し"), &written.l[1..], 1);
+        let written = render_mix_with(&EngineShared::new(), &none, &song, beat(MIDDLE), beat(90_000));
+        check(&format!("{row} 途中から書き出し"), &written.l, MIDDLE);
+        // 止まっている所から再生すると、セルは頭から鳴る。
+        for from in [0, MIDDLE] {
+            let mut p = player("raw_tempo", &dir, &song, &none, None);
+            p.run(4);
+            p.shared.pending_seek.store(from as u64, Ordering::Release);
+            p.run(4);
+            p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+            let heard: Vec<f32> = p.listen((90_000 - from) / N).into_iter().map(|(l, _)| l).collect();
+            check(&format!("{row} {from} から再生"), &heard[FADE..], if row == "セル" { FADE } else { from + FADE });
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 1 小節の頭ごとに短い音が 1 つ鳴る曲 (2 小節目 = 拍 4..8 をループする)。`cell` ならセルが、でなければアレンジのクリップが鳴らす。
 /// 次の小節の頭には別の (負の) 音があり、ループの端を越えて描くと聞こえる。
 fn bar_song(dir: &std::path::Path, bpm: f32, tempo: &[(f64, f64)], cell: bool) -> Song {
@@ -1357,6 +1458,107 @@ fn 曲のループを何周してもセルとクリックとアレンジの頭�
             let want = period.unwrap_or(gaps[0]);
             assert!(gaps.iter().all(|g| *g == want), "{what}: 1 周の長さ {gaps:?} ({want} のはず)");
         }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 曲のループの端で折り返した残りは、アレンジの Raw のクリップならループの始まりの位置から読み直し、セルなら自分の周のまま
+/// 続きを読む。どちらも折り返しのほかでは途切れない。
+#[test]
+fn ループの端で折り返しても_raw_のクリップとセルは正しい位置を読む() {
+    use common::model::{Clip, SessionClip, Track};
+    const FRAMES: u32 = SR * 10;
+    const FADE: usize = 4 * N;
+    let dir = bounce_temp_dir("pipeline_raw_loop");
+    let (mut base, _) = busy_song(&dir);
+    write_position_wav(&dir, FRAMES);
+    base.mod_sources.clear();
+    let clip = Clip { start_beat: 0.0, length_beats: 12.0, ..base.tracks[0].clips[0].clone() };
+    let Some(common::model::ClipContent::Audio(audio)) = base.clip_contents.get_mut(&clip.content_id) else { panic!("audio") };
+    (audio.events[0].event_length_beats, audio.events[0].source_end_frames) = (12.0, u64::from(FRAMES));
+    type Case = (&'static str, f32, &'static [(f64, f64)]);
+    let cases: [Case; 4] = [
+        ("一定", 133.0, &[]),
+        ("坂", 120.0, &[(0.0, 100.0), (4.0, 170.0), (8.0, 230.0), (16.0, 240.0)]),
+        ("段", 120.0, &[(0.0, 150.0), (5.33, 150.0), (5.33, 90.0), (16.0, 90.0)]),
+        ("端のすぐ前の段", 120.0, &[(0.0, 90.0), (7.99, 90.0), (7.99, 240.0), (16.0, 240.0)]),
+    ];
+    for (name, bpm, tempo) in cases {
+        for cell in [false, true] {
+            let mut song = Song { bpm, ..base.clone() };
+            song.tracks = vec![Track { id: 1, ..Track::default() }];
+            if cell {
+                // 曲のループ (4 拍) と周がそろわない長さ。
+                let scene_id = song.push_scene();
+                let clip = Clip { id: 7, length_beats: 3.0, ..clip.clone() };
+                song.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+                song.tracks[0].launcher = RowPlayback::Launcher { clip_id: 7 };
+            } else {
+                song.tracks[0].clips = vec![clip.clone()];
+            }
+            if !tempo.is_empty() {
+                let mut lane = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, f64::from(bpm)) };
+                lane.clips.push(curve_clip(&mut song, 1, 16.0, tempo));
+                song.song_lanes.push(lane);
+            }
+            song.enforce_edit_invariants();
+            for runners in [None, Some(2)] {
+                let what = format!("{name} セル {cell} runner {runners:?}");
+                let tag = format!("raw_loop_{bpm}_{}_{cell}_{}", tempo.len(), runners.is_some());
+                let mut p = player(&tag, &dir, &song, &DeviceLatencies::new(), runners);
+                p.run(4);
+                p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: 4.0, end_beat: 8.0 };
+                let map = common::tempo_map::TempoMap::from_song(&song);
+                let start = map.beat_to_samples(4.0, SR);
+                p.shared.pending_seek.store(start, Ordering::Release);
+                p.run(4);
+                p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+                let (mut pos, mut last) = (Vec::new(), start);
+                while pos.len() < 6 * SR as usize {
+                    last = p.next_heard(last);
+                    pos.extend(p.output().map(|(l, _)| f64::from(l) * f64::from(FRAMES)));
+                }
+                let pos = &pos[FADE..];
+                let from = if cell { 0.0 } else { start as f64 };
+                assert!((pos[0] - from - FADE as f64).abs() < 4.0, "{what}: {} から鳴った", pos[0]);
+                let breaks: Vec<(usize, f64)> =
+                    (1..pos.len()).filter(|&i| (pos[i] - pos[i - 1] - 1.0).abs() > 0.1).map(|i| (i, pos[i])).collect();
+                assert!(breaks.len() >= 2, "{what}: 前提: 折り返した {breaks:?}");
+                assert!(breaks.iter().all(|(_, at)| (at - from).abs() < 2.0), "{what}: {from} でない所へ跳んだ {breaks:?}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// テンポの段差の拍で、クリック・Raw のクリップ・テンポの表 (書き出しの範囲と再生位置の換算) が同じサンプルを指す。
+#[test]
+fn 段差の拍でクリックとクリップと換算はそろう() {
+    let dir = bounce_temp_dir("pipeline_step_grid");
+    // 拍 4 と 8 の頭に音があり、クリックは拍ごと。段差は拍 4 の頭と、拍の格子に無い所。
+    let song = bar_song(&dir, 120.0, &[(0.0, 100.0), (4.0, 100.0), (4.0, 170.0), (6.3, 170.0), (6.3, 80.0), (16.0, 80.0)], false);
+    let heard = |click: bool| {
+        let mut song = song.clone();
+        song.tracks[0].muted = click;
+        let mut p = player(&format!("step_{click}"), &dir, &song, &DeviceLatencies::new(), None);
+        p.run(4);
+        p.shared.metronome_enabled.store(click, Ordering::Release);
+        p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+        let (mut out, mut last) = (Vec::new(), 0);
+        while out.len() < 6 * SR as usize {
+            last = p.next_heard(last);
+            out.extend(p.output().map(|(l, _)| l));
+        }
+        onsets(&out).into_iter().map(|x| x.0).collect::<Vec<_>>()
+    };
+    let (clips, clicks) = (heard(false), heard(true));
+    for (i, beat) in [4.0, 8.0].into_iter().enumerate() {
+        let at = common::automation::beats_to_samples(&song, SR, beat);
+        assert!((common::automation::samples_to_beats(&song, SR, at) - beat).abs() < 1e-4, "往復 {beat}");
+        // テンポは刻み (64 サンプル) ごとに変わる。
+        assert!((clips[i] as u64).abs_diff(at) < 64, "拍 {beat}: クリップ {} / 換算 {at}", clips[i]);
+        let click = clicks.iter().copied().min_by_key(|c| c.abs_diff(clips[i])).unwrap();
+        assert!(click.abs_diff(clips[i]) < 64 + 16, "拍 {beat}: クリック {click} / クリップ {}", clips[i]);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

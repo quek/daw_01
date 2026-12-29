@@ -46,6 +46,8 @@ const BUNDLE_RECYCLE_CAP: usize = 64;
 pub struct DecodeJob {
     pub project: Arc<ProjectShared>,
     pub song: Arc<common::model::Song>,
+    /// `song` が届いた時点の表。今の表ではその後の曲で外れているかもしれず、書きかけの WAV を読みに行ってしまう。
+    pub recordings: Arc<crate::recording_sources::RecordingSources>,
     pub project_dir: Option<std::path::PathBuf>,
     pub generation: u64,
 }
@@ -74,6 +76,7 @@ pub fn decode_worker_loop(rx: std::sync::mpsc::Receiver<DecodeJob>, session_samp
             let full = audio_clip_renderer::compile_audio_schedule(
                 &job.song,
                 Some(prev_ref),
+                &job.recordings,
                 job.project_dir.as_deref(),
                 session_sample_rate,
                 true,
@@ -573,6 +576,12 @@ impl ProjectCtl {
         self.republish(sample_rate, phase_tables);
     }
 
+    /// 載っている plugin の登録を全部外す (plugin host が居なくなった)。
+    pub fn forget_plugins(&mut self, sample_rate: u32, phase_tables: &ModPhaseTableBuilder) {
+        self.shared.plugin_refs.store(Arc::default());
+        self.republish(sample_rate, phase_tables);
+    }
+
     /// 現在の song をそのまま値のみ bundle で送り直す (mirror が変わったとき)。
     pub fn republish(
         &mut self,
@@ -1037,6 +1046,8 @@ fn load_song(
         shared.device_tails.store(Arc::default());
         // 試聴の残りのノートも track_id で行き先を持つ。
         shared.preview_sequence.store(None);
+        // 録音中の素材も id で引く。
+        shared.recording_sources.store(Arc::default());
     }
     let project_dir_g = shared.project_dir.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
     let project_dir: Option<std::path::PathBuf> =
@@ -1051,11 +1062,13 @@ fn load_song(
     // decode and never block the receive loop. Sources not yet
     // decoded are left out — their events stay silent until the
     // worker fills them in.
+    let recordings = shared.recording_sources.load_full(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
     let prev = shared.audio_clip_renderer.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
     let prev_ref: &audio_clip_renderer::AudioClipRenderer = &prev;
     let partial = audio_clip_renderer::compile_audio_schedule(
         &song,
         Some(prev_ref),
+        &recordings,
         project_dir.as_deref(),
         session_sample_rate,
         false,
@@ -1064,9 +1077,13 @@ fn load_song(
     // パス) 一致で行う。 r.md #40 側: publish が stretch engine pool の
     // 配送も担うので session SR が要る。
     let needs_decode =
-        audio_clip_renderer::has_undecoded_sources(&song, &partial, project_dir.as_deref());
+        audio_clip_renderer::has_undecoded_sources(&song, &partial, &recordings, project_dir.as_deref());
     drop(prev);
     publish_audio_clip_schedule(&shared, generation, partial, session_sample_rate);
+    // 本物のセルになった録音は、いま組んだ描画がメモリを引き継いだので表から外してよい。
+    if let Some(next) = recordings.settled(&song) {
+        shared.recording_sources.store(Arc::new(next));
+    }
     // topology publish: routing schedule + tempo map を off-thread
     // で compile して RT へ wait-free 配送 (shared.song もここで更新)。
     ctl.publish_bundle(
@@ -1084,6 +1101,7 @@ fn load_song(
         let _ = decode_tx.send(DecodeJob {
             project: shared,
             song,
+            recordings,
             project_dir,
             generation,
         });

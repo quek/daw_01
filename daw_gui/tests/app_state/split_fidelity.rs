@@ -260,9 +260,10 @@ fn オーディオエディタの片の_trim_は窓を動かし_移調は片の�
         song.clip_contents[&clip.content_id].audio_events().expect("audio").to_vec()
     };
     // その event が見えている拍 `local` で読む source frame (描画と engine が共有する写像)。
-    let reads = |ev: &AudioEvent, local: f64| {
+    let reads = |app: &AppData, ev: &AudioEvent, local: f64| {
         let mut spans = Vec::new();
-        event_wave_spans(ev, 48_000, &TempoMap::constant(120.0), ev.event_start_in_clip_beats, &mut spans);
+        let anchor = app.cur.song_doc.song().clip_by_key(CLIP).expect("clip").raw_anchor(ev);
+        event_wave_spans(ev, 48_000, &TempoMap::constant(120.0), ev.event_start_in_clip_beats, anchor, &mut spans);
         source_frame_at_beat(&spans, local).expect("鳴っている")
     };
     let whole = events(&app)[0].clone();
@@ -284,7 +285,7 @@ fn オーディオエディタの片の_trim_は窓を動かし_移調は片の�
     let first = events(&app)[0].clone();
     assert_eq!((first.event_start_in_clip_beats, first.event_length_beats), (0.0, 2.0));
     for local in [0.25, 1.25, 1.75] {
-        let (got, want) = (reads(&first, local), reads(&whole, local));
+        let (got, want) = (reads(&app, &first, local), reads(&app, &whole, local));
         assert!((got - want).abs() <= 2.0, "伸ばし戻した片の拍 {local}: {got} / 分割前 {want}");
     }
     // 最後の片 [4, 6) の左端を 1 拍内側へ → 見えている頭は分割前の拍 5 の音。 右端を take の外 (素材の続き)
@@ -293,22 +294,82 @@ fn オーディオエディタの片の_trim_は窓を動かし_移調は片の�
     trim(&mut app, 2, Right, 1.0);
     let last = events(&app)[2].clone();
     assert_eq!((last.event_start_in_clip_beats, last.event_length_beats), (5.0, 2.0));
-    assert!((reads(&last, 0.1) - reads(&whole, 5.1)).abs() <= 2.0, "左 trim は窓だけを動かす");
-    let rate = (reads(&whole, 5.5) - reads(&whole, 5.0)) / 0.5;
-    assert!((reads(&last, 1.5) - (reads(&whole, 5.0) + rate * 1.5)).abs() <= 2.0, "take の外は同じ伸縮率で続く");
+    assert!((reads(&app, &last, 0.1) - reads(&app, &whole, 5.1)).abs() <= 2.0, "左 trim は窓だけを動かす");
+    let rate = (reads(&app, &whole, 5.5) - reads(&app, &whole, 5.0)) / 0.5;
+    assert!((reads(&app, &last, 1.5) - (reads(&app, &whole, 5.0) + rate * 1.5)).abs() <= 2.0, "take の外は同じ伸縮率で続く");
 
     // 真ん中の片 [2, 4) だけを +12 半音: 片の頭の音は変わらず、そこから 2 倍速で読む。
     app.handle_event(AppEvent::SetAudioEditorEventSelection(vec![1]));
     let middle_before = events(&app)[1].clone();
-    app.handle_event(AppEvent::SetClipPitchSemitones { target: CLIP, semitones: 12.0 });
+    app.handle_event(AppEvent::SetClipPitchSemitones { targets: vec![CLIP], semitones: 12.0 });
     let pitched = events(&app)[1].clone();
     assert_eq!(pitched.pitch_semitones, 12.0);
-    assert!((reads(&pitched, 0.0) - reads(&middle_before, 0.0)).abs() <= 2.0, "片の頭の音は移調で跳ばない");
+    assert!((reads(&app, &pitched, 0.0) - reads(&app, &middle_before, 0.0)).abs() <= 2.0, "片の頭の音は移調で跳ばない");
     let speed =
-        (reads(&pitched, 0.5) - reads(&pitched, 0.0)) / (reads(&middle_before, 0.5) - reads(&middle_before, 0.0));
+        (reads(&app, &pitched, 0.5) - reads(&app, &pitched, 0.0)) / (reads(&app, &middle_before, 0.5) - reads(&app, &middle_before, 0.0));
     assert!((speed - 2.0).abs() < 0.01, "片の頭から 2 倍速で読む: {speed}");
-    assert_eq!(events(&app)[0], first, "選んでいない片は変わらない");
+    // 同じ take の片は、読む素材の範囲を揃えて持つ (最後の片を take の外まで伸ばした分だけ、最初の片の範囲も広がる)。鳴る音は変わらない。
+    let front = events(&app)[0].clone();
+    assert_eq!((front.event_start_in_clip_beats, front.event_length_beats), (0.0, 2.0));
+    for local in [0.25, 1.25, 1.75] {
+        assert!((reads(&app, &front, local) - reads(&app, &first, local)).abs() <= 2.0, "選んでいない片の拍 {local} は変わらない");
+    }
     assert_eq!(events(&app)[2], last, "選んでいない片は変わらない");
+}
+
+/// テンポが動く曲でも、元の速さで鳴るクリップの後ろの片を移調・逆再生・伸縮に変えたとき、片の頭が指す素材は動かない。
+#[test]
+fn テンポが動く曲の後ろの片は_写像を変えても頭が跳ばない() {
+    use common::model::{AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint, AutomationTarget};
+    let mut app = audio_app();
+    app.edit_song(|song| {
+        for content in song.clip_contents.values_mut() {
+            for e in content.audio_events_mut().into_iter().flatten() {
+                e.stretch_mode = StretchMode::Raw;
+            }
+        }
+        let point = |id, time_beat, value| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Hold };
+        let points = vec![point(1, 0.0, 240.0), point(2, 1.3, 120.0)];
+        let content_id = song.alloc_content(ClipContent::Automation(AutomationContent { points, next_point_id: 3 }), String::new());
+        let mut lane = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) };
+        lane.clips.push(AutomationClip {
+            id: 1,
+            name: String::new(),
+            start_beat: 0.0,
+            length_beats: 8.0,
+            content_id,
+            content_offset_beats: 0.0,
+            color: None,
+        });
+        song.song_lanes.push(lane);
+    });
+    app.cur.view.arrange_snap_choice = GRID_2_BEATS;
+    app.cur.view.arrange_snap_enabled = true;
+    app.cur.peph.arrangement_hover_clip = Some(CLIP);
+    app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Clips, at: SplitAt::Grid }));
+    let target = sorted_clip_keys(&app)[1];
+    let head = |app: &AppData, at: f64| {
+        let song = app.cur.song_doc.song();
+        let piece = audio_events(app, target)[1].clone();
+        let sr = song.media.audio_sources[&piece.source_id].sample_rate;
+        let mut spans = Vec::new();
+        event_wave_spans(&piece, sr, &TempoMap::from_song(song), 2.0, song.clip_by_key(target).expect("片").raw_anchor(&piece), &mut spans);
+        (source_frame_at_beat(&spans, at).expect("鳴っている"), piece.source_start_frames as f64 + (1.3 / 4.0 + 0.7 / 2.0) * f64::from(sr))
+    };
+    // 拍 2 までに流れるのは 1.3 / 4 + 0.7 / 2 秒。
+    let (want, by_time) = head(&app, 0.0);
+    assert!((want - by_time).abs() < 32.0, "前提: {want} / {by_time}");
+    let (tail, _) = head(&app, 1.999);
+    for (what, edit, at) in [
+        ("移調", AppEvent::SetClipPitchSemitones { targets: vec![target], semitones: 5.0 }, want),
+        ("逆再生", AppEvent::ToggleClipReversed(target), tail),
+        ("伸縮", AppEvent::BroadcastDiscreteClipEdit { targets: vec![target], edit: daw_gui::event::DiscreteClipEdit::StretchMode(StretchMode::Repitch) }, want),
+    ] {
+        app.handle_event(edit);
+        let (got, _) = head(&app, 0.0);
+        assert!((got - at).abs() < 100.0, "{what}: 片の頭が {at} から {got} へ動いた");
+        app.handle_event(AppEvent::Undo);
+    }
 }
 
 /// 字幕の「ここから読む」: 続きの片を普通の読み上げに戻すと、その片の窓の頭から読み、後ろの片は続きのまま。
@@ -365,7 +426,7 @@ fn 分割した字幕クリップの_rename_はそのクリップの文だけを
     app.handle_event(begin(pieces[1]));
     let initial = app.cur.peph.inline_rename.as_ref().map(|r| r.text.as_str());
     assert_eq!(initial, Some("よろしく"), "rename の初期値はそのクリップの文");
-    app.handle_event(AppEvent::CancelRename(RenameTarget::Clip(pieces[1])));
+    app.cur.cancel_inline_renames();
 
     rename(&mut app, pieces[1], LINE);
     assert_eq!(texts(&app), [LINE; 4], "別の片と同じ文へ戻す rename も効く");
@@ -577,7 +638,7 @@ fn split_events_in_audio_editor(app: &mut AppData) {
 fn ひと続きの片への_inspector_編集は分割前に掛けてから割ったのと同じ() {
     let edit = |app: &mut AppData| {
         set_fades(app, ClipBandKind::Audio, 3.0, 1.5);
-        app.handle_event(AppEvent::SetClipReversed { target: CLIP, reversed: true });
+        app.handle_event(AppEvent::ToggleClipReversed(CLIP));
         app.handle_event(AppEvent::SetClipGainDb { target: CLIP, gain_db: -4.0 });
     };
     let mut before = audio_app();
@@ -615,7 +676,7 @@ fn 分割したクリップへの編集と_auto_fade_crossfade_は反対側の�
 
     // 2 つ目のクリップの gain / 移調だけ。
     app.handle_event(AppEvent::SetClipGainDb { target: keys[1], gain_db: -9.0 });
-    app.handle_event(AppEvent::SetClipPitchSemitones { target: keys[1], semitones: 5.0 });
+    app.handle_event(AppEvent::SetClipPitchSemitones { targets: vec![keys[1]], semitones: 5.0 });
     let now = audio_events(&app, keys[0]);
     assert_eq!((now[1].gain_db, now[1].pitch_semitones), (-9.0, 5.0));
     for i in [0, 2, 3] {

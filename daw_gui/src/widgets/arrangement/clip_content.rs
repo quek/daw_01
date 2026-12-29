@@ -122,7 +122,6 @@ pub(super) fn draw_clip_waveform_inner<M: ?Sized + 'static>(
     let wstyle = WaveformStyle {
         fg,
         fg_clipped,
-        fill: None,
         baseline: None,
         channel_layout: ChannelLayout::Overlay,
         render_mode: WaveformRenderMode::Auto,

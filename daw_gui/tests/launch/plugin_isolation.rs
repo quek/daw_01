@@ -113,7 +113,7 @@ fn plugins_in_a_verification_run_cannot_reach_the_user_session() {
     // 一覧の控えは無いが、走査は頼んだ 1 度だけ。入れてあるプラグイン (`~/.clap`) は読まない。
     let mut loaded: Vec<_> = std::fs::read_to_string(&out).unwrap().lines().map(str::to_owned).collect();
     loaded.sort();
-    assert_eq!(loaded, ["--probe-clap", "--scan-plugins", "resident"]);
+    assert_eq!(loaded, ["--probe-clap", "--scan-files", "resident"]);
     assert_eq!(*reached.lock().unwrap(), BTreeSet::new());
     assert!(!opened.exists(), "ブラウザを開かない");
     assert!(!dir.join("data/daw_01/plugin_database.json").exists(), "ユーザーの控えを書き換えない");

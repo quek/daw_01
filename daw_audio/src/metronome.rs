@@ -80,7 +80,7 @@ impl ClickGrid<'_> {
 /// click を鳴らす窓 = 1 ブロックが占める曲の位置 `[start, end)` [sample]。
 ///
 /// `end` は **次のブロックの `start` と同じ求め方で**渡す: 隣り合う窓が必ずつながるので、拍は抜けも二度鳴りもしない。
-/// 「頭 + 実フレーム数」で決めると、テンポ表の換算が実際の進みと違う所 (変調で動くテンポ、1/16 拍より細かい段) で、窓が
+/// 「頭 + 実フレーム数」で決めると、テンポ表の換算が実際の進みと違う所 (変調で動くテンポ、刻みの途中の段差) で、窓が
 /// 重なったり離れたりする。
 ///
 /// 位置は **符号付き**: r.md #39 で PDC 補償 (= master に届く音の遅延ぶん click も遅らせる) を入れたため、曲頭付近では負の
@@ -112,7 +112,7 @@ impl Metronome {
     /// 1 ブロック (`master_l` の長さ) ぶんの click を重ねる。`window` の中の全ての拍で click voice を trigger し、既存 voice が
     /// decay 中なら overwrite する (= 短 decay 1 voice の業界標準 idiom)。
     ///
-    /// RT 安全: heap 確保なし、 浮動小数演算・`TempoMap` の O(1) table lookup・sin() のみ。
+    /// RT 安全: heap 確保なし、 浮動小数演算・`TempoMap` の表引き・sin() のみ。
     /// sample_rate = 0 / bpm <= 0 / tsig_num < 1 で no-op (defensive)。
     ///
     /// 同じブロックに 2 個以上の拍が含まれる場合 (= 高速 tempo / 大 buffer)、後の trigger が voice を overwrite し

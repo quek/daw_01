@@ -251,7 +251,6 @@ impl AppData {
             E::LaunchFocused => self.launch_focused_cell(),
 
             // ---- 列 (シーン) ----
-            E::AddScene => self.add_scene(),
             E::AddSceneAt(index) => self.add_scene_at(index),
             E::DeleteScenes(ids) => self.delete_scenes(&ids),
             E::DuplicateScenes { scene_ids, unique } => self.duplicate_scenes(&scene_ids, unique),
@@ -1120,11 +1119,6 @@ impl AppData {
     // ------------------------------------------------------------------
     // 列 (シーン) の CRUD
     // ------------------------------------------------------------------
-
-    /// 末尾に列を 1 つ足す。
-    pub fn add_scene(&mut self) {
-        self.edit_song(|song| song.push_scene());
-    }
 
     /// 列を削除する。**その列のセルも一緒に消える** (`normalize_session` が
     /// 孤児セルを捨てる規則と同じことを、削除の場で明示的に行う)。

@@ -4,8 +4,7 @@
 //! - 内部で `scroll_area` を呼び、`offset` に応じて表示 row 範囲のみ row callback を実行
 //!   (range skip による軽量 virtualization)
 //! - `row` callback は `&mut Ui<'_, M>` を受ける (M9 P1-5 menu item の `&mut Ui` 採用方針と一貫)
-//! - drag-reorder は **本 widget には内蔵しない** (track_inspector 等で必要になったら別 widget
-//!   `Ui::reorderable_list` を新設する)
+//! - drag-reorder は **本 widget には内蔵しない** (`drag_list` が持つ)
 //!
 //! plugin_picker (daw_01 #007) の置換用、modal の body 内で使うのが想定 use case。
 
@@ -139,7 +138,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                     // LINE_HEIGHT_PX=40 は行高の倍数にならない) 先頭 / 末尾の行が
                     // viewport の外へ数 px はみ出し、 clip されて **見えていないのに
                     // クリックできる** 行ができる (検索ボックス下端の click で不可視の
-                    // プラグインがロードされる)。 reorderable_list と同じガード。
+                    // プラグインがロードされる)。
                     let inside = pointer.pos.is_some_and(|(px, py)| {
                         rect.contains(px, py)
                             && px < rect.x + row_visible_w

@@ -23,6 +23,7 @@ mod launchpad_session_smoke;
 mod loudness_analysis_smoke;
 mod native_chain_smoke;
 mod note_overlap_smoke;
+mod odd_plugins;
 mod plugin_isolation;
 mod project_tabs_smoke;
 mod scale_smoke;

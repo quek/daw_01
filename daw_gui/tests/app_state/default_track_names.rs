@@ -131,7 +131,7 @@ fn 別の改名を始めると前の改名は確定し古い入力欄の確定�
 #[test]
 fn 改名中の列を消すと改名が降りる() {
     let (mut app, _a, _p, _d) = support::build_app();
-    app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
+    app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(0)));
     let scene = app.cur.song_doc.song().scenes[0].id;
     app.handle_event(begin_rename(RenameTarget::Scene(scene)));
     assert!(app.cur.inline_rename_active(), "前提: 改名中");
@@ -148,13 +148,13 @@ fn 改名は空か自動名の番号で確定すると未命名に戻りトラ�
 
     app.handle_event(begin_rename(RenameTarget::Track(id)));
     assert_eq!(rename_text(&app), "2", "未命名の入力欄の初期値は表示中の番号");
-    app.handle_event(AppEvent::CancelRename(RenameTarget::Track(id)));
+    app.cur.cancel_inline_renames();
 
     rename_track(&mut app, id, " Bass ");
     assert_eq!(name(&app).as_deref(), Some("Bass"));
     app.handle_event(begin_rename(RenameTarget::Track(id)));
     assert_eq!(rename_text(&app), "Bass", "名前付きの初期値はその名前");
-    app.handle_event(AppEvent::CancelRename(RenameTarget::Track(id)));
+    app.cur.cancel_inline_renames();
 
     rename_track(&mut app, id, "2");
     assert_eq!(name(&app).as_deref(), Some(""), "いまの位置の番号を確定すると未命名に戻る");
@@ -168,13 +168,12 @@ fn 改名は空か自動名の番号で確定すると未命名に戻りトラ�
     rename_track(&mut app, id, "5");
     assert!(!app.cur.song_doc.is_dirty(), "同じ名前の確定は編集を積まない");
 
-    app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
-    app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
+    app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(1)));
     let scene = app.cur.song_doc.song().scenes[1].id;
     let scene_name = |app: &AppData| app.cur.song_doc.song().scenes[1].name.clone();
     app.handle_event(begin_rename(RenameTarget::Scene(scene)));
     assert_eq!(rename_text(&app), "2", "列の初期値も番号");
-    app.handle_event(AppEvent::CancelRename(RenameTarget::Scene(scene)));
+    app.cur.cancel_inline_renames();
     rename_scene(&mut app, scene, "サビ");
     assert_eq!(scene_name(&app), "サビ");
     rename_scene(&mut app, scene, "2");

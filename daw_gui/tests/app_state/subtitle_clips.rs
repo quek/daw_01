@@ -113,7 +113,7 @@ fn 範囲のコピーは_fade_と続きの印を運ぶ() {
     let copied = &copied[0];
     let fade = ClipFade { in_beats: 4.0, in_lead_beats: 1.0, ..ClipFade::default() };
     assert_eq!((copied.length_beats, copied.fade, copied.continuation), (5.0, fade, true));
-    let pasted = copied.to_clip(0.0, 7, true);
+    let pasted = copied.to_clip(app.cur.song_doc.song(), 0.0, 7, true, &common::model::MediaRemap::default());
     assert_eq!((pasted.fade, pasted.continuation), (fade, true));
 }
 

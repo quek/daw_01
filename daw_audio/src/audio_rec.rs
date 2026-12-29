@@ -21,8 +21,13 @@ use common::audio_take::{AudioTakeRequest, AudioTakeSegment};
 use common::protocol::{AudioEvent, ProjectKey};
 
 pub mod cell;
+#[cfg_attr(not(test), expect(dead_code, reason = "セルへのオーディオの録音 (plan_session_cell_recording §10 の 5) が使う"))]
+pub mod memory_take;
+mod take_wav;
 pub mod writer;
 
+#[cfg(test)]
+mod memory_take_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 

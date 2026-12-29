@@ -14,13 +14,13 @@ use std::sync::Arc;
 use common::model::AudioSourceId;
 
 /// Decoded sample buffer. Planar storage (`samples[ch][frame]`).
-/// Mirror of `daw_audio::audio_clip_renderer::AudioSourceBuffer` —
+/// GUI-side counterpart of `daw_audio::audio_source::AudioSourceBuffer` —
 /// kept as a separate type because the two crates decode
 /// independently and don't share the buffer over IPC.
 #[derive(Debug)]
 pub struct AudioSourceBuffer {
     /// **このバッファの同一性**: decode 元の解決済み絶対パス。
-    /// `daw_audio::audio_clip_renderer::AudioSourceBuffer::origin` と同じ規約。
+    /// `daw_audio::audio_source::AudioSourceBuffer::origin` と同じ規約。
     ///
     /// [`AudioSourceCache`] の key である `AudioSourceId` は **Song スコープの
     /// 名前**でしかない (`IdAllocators::next_audio_source_id` は project ごとに

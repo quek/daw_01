@@ -275,6 +275,7 @@ fn stage_keys(sched: &mut Schedule, outs: &mut [TrackOut], song: &Song, index: &
         any_solo: false,
         recording_lanes: &rec,
         current_bpm: 120.0,
+        tempo: 120.0.into(),
         playhead_beats: 0.0,
         loop_region: LoopRegion::default(),
         mod_plane: ModTickPlaneRef::default(),
@@ -727,7 +728,7 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
         // PreFx tap (自トラック Pre-FX を読む Comp 21) を持つ track の全体。
         crate::graph::process_track_owned(
             1, &song.tracks[1], &mut run, &mut scratch[1], p, &refs, None, None, SR, n as u32, true, Some(song), index, false, false,
-            &rec, 120.0, b as f64, LoopRegion::default(), ModTickPlaneRef::default().into(), TrackRows::default(), io, 0,
+            &rec, 120.0, 120.0.into(), b as f64, LoopRegion::default(), ModTickPlaneRef::default().into(), TrackRows::default(), io, 0,
             crate::graph::step::BlockEvents::default(),
         );
     };

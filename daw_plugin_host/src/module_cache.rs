@@ -38,6 +38,7 @@ use libloading::{Library, Symbol};
 use vst3::Steinberg::{FUnknown, IPluginFactory, IPluginFactory3, IPluginFactory3Trait, kResultOk};
 use vst3::{ComPtr, ComWrapper};
 
+use crate::process_watch::{Gate, ProcessWatch};
 use crate::run_loop::Registrations;
 use crate::vst3_host::{Vst3HostApp, Vst3PlugFrame};
 use crate::vst3_scan::resolve_vst3_dso;
@@ -125,6 +126,8 @@ pub struct Vst3Module {
     /// この DSO のエディタに渡した `IPlugFrame`。JUCE 8.0.1 以前は、エディタを閉じた後も、そこから取った `IRunLoop` を参照を
     /// 持たずに覚えていて、次のエディタを開くときに呼ぶ。instance が消えても DSO を畳むまで残す。
     frames: Mutex<Vec<ComWrapper<Vst3PlugFrame>>>,
+    /// `host_app` と `frames` から取った run loop への登録を配ってよいか。instance が分け合う ([`Gate`])。
+    gate: Gate,
     /// 解決後の DSO 実体のパス (bundle ではない)。cache の鍵と同じ。
     path: PathBuf,
 }
@@ -139,7 +142,8 @@ impl Vst3Module {
     }
 
     fn new(dso_path: &Path, factory: ComPtr<IPluginFactory>, dso: Option<Vst3Dso>) -> Self {
-        let host_app = ComWrapper::new(Vst3HostApp::new());
+        let gate = Gate::default();
+        let host_app = ComWrapper::new(Vst3HostApp::new(gate.clone()));
         let context = set_host_context(&factory, &host_app);
         Self {
             _run_loop: Registrations::of(host_app.run_loop_owner()),
@@ -148,6 +152,7 @@ impl Vst3Module {
             host_app,
             _context: context,
             frames: Mutex::default(),
+            gate,
             path: dso_path.to_path_buf(),
         }
     }
@@ -158,9 +163,14 @@ impl Vst3Module {
         Arc::new(Self::new(Path::new("fake.vst3"), factory, None))
     }
 
+    /// この DSO の instance が 1 つ増えた。
+    pub fn joined_by(&self, watch: &Arc<ProcessWatch>) {
+        self.gate.join(watch);
+    }
+
     /// instance 1 つのエディタに渡す `IPlugFrame`。
     pub fn plug_frame(&self) -> ComWrapper<Vst3PlugFrame> {
-        let frame = ComWrapper::new(Vst3PlugFrame::default());
+        let frame = ComWrapper::new(Vst3PlugFrame::new(self.gate.clone()));
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).push(frame.clone());
         frame
     }

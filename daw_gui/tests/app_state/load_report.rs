@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, Clip, ClipContent, Device, PluginInstance};
 use common::plugin_format::PluginFormat;
 use common::protocol::{PluginEvent, SlotState};
+use common::unreadable_plugin::{ScanProblem, UnreadablePlugin};
 
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::dispatcher::RecordingDispatcher;
@@ -163,6 +164,41 @@ fn unreadable_plugins_and_files_are_listed_once_loading_settles() {
     assert!(app.cur.load_report.ready().is_none() && !app.cur.load_report.is_collecting(), "閉じたら記録は捨てる");
 }
 
+/// 入っているのに探すときに読めなかったプラグインは、「入っていません」ではなくその理由で出る。1 度も読めていないファイルは
+/// 名前で、前に読めていたファイルは中の id で見分ける。
+#[test]
+fn a_plugin_that_crashed_the_scan_is_listed_with_that_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let proj = save_project(dir.path(), true);
+    let unreadable = |name: &str, ids: Vec<String>, problem| UnreadablePlugin {
+        format: PluginFormat::Vst3,
+        path: format!("/fake/{name}.vst3").into(),
+        file: format!("/fake/{name}.vst3").into(),
+        stamp: None,
+        problem,
+        ids,
+    };
+    for (found, why) in [
+        (unreadable("Gone Synth", vec![], ScanProblem::Crashed), "探す途中で落ちました"),
+        (unreadable("bundle", vec!["5653544753594E".into()], ScanProblem::Hung), "探す途中で固まりました"),
+        (unreadable("Gone Synth", vec!["other".into()], ScanProblem::Crashed), "この PC に入っていません"),
+    ] {
+        let (mut app, _a, _p, dispatcher) = support::build_app();
+        let db = support::make_plugin_db().as_ref().clone().with_unreadable(vec![found]);
+        *app.ipc.rescan_result.lock().unwrap() = Some(db);
+        app.handle_event(AppEvent::PluginDbRescanCompleted);
+        app.handle_event(AppEvent::OpenRecent(proj.clone()));
+        finish_asset_decode(&mut app, &dispatcher);
+        let (synth_track, _) = device_on(&app, "Synth");
+        fake_plugin_loaded(&mut app, synth_track, 0, "test.synth");
+        let (fx_track, _) = device_on(&app, "Broken FX");
+        fake_plugin_loaded(&mut app, fx_track, 0, "test.fx");
+        let list = app.cur.load_report.ready().expect("一覧");
+        let rows: Vec<_> = list.plugins.iter().map(|r| (r.what.as_str(), r.why)).collect();
+        assert_eq!(rows, [("Gone Synth", why)]);
+    }
+}
+
 #[test]
 fn nothing_is_shown_when_everything_loads() {
     let dir = tempfile::tempdir().unwrap();
@@ -187,7 +223,7 @@ fn saving_writes_plugin_names_into_the_file() {
 
     app.handle_event(AppEvent::Save);
     let request = app.awaited_state_request();
-    let entries = vec![SlotState { device_id: synth, data: Some(vec![1]), controller_state: None, param_keys: vec![], ara_archive: None, error: None, editor_touch: 0, window_edits: Default::default() }];
+    let entries = vec![SlotState { device_id: synth, data: Some(vec![1]), controller_state: None, param_keys: vec![], ara_archive: None, error: None, unanswered: false, editor_touch: 0, window_edits: Default::default() }];
     app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project: app.pk(), request, entries }));
     assert!(!app.cur.song_doc.is_dirty(), "saved: {}", app.ui_ephemeral.status_message);
 

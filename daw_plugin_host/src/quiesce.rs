@@ -78,6 +78,7 @@ impl PluginHost {
         if emit_unloaded {
             self.emit(PluginEvent::SlotPluginUnloaded { device });
         }
+        rec.plugin.audio_half().watch().abandon();
         rec.plugin.abandon();
         std::mem::forget(rec);
     }

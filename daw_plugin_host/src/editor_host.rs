@@ -32,6 +32,10 @@ impl PluginHost {
             tracing::warn!(?device, "editor shell is disabled; not opening the editor");
             return Ok(None);
         }
+        if self.instances.get(&device).is_some_and(|rec| !rec.plugin.audio_half().watch().settle_or_give_up()) {
+            tracing::warn!(?device, "plugin is stuck in process(); not opening the editor");
+            return Ok(None);
+        }
         let Some(rec) = self.instances.get_mut(&device) else {
             return Ok(None);
         };
@@ -109,7 +113,7 @@ impl PluginHost {
         //   (`iplugview.h`: *"in this call the plug-in could call a
         //   IPlugFrame::resizeView ()!"*)。
         if let Some(sizer) = plugin.gui_sizer() {
-            editor.attach_sizer(sizer);
+            editor.attach_sizer(sizer, crate::process_watch::Gate::of(plugin.audio_half().watch()));
         }
 
         if let Err(e) = plugin.gui_set_parent(editor.window_id()) {
@@ -120,7 +124,9 @@ impl PluginHost {
         }
 
         // Some plugins post themselves an internal "finish init" message
-        // from inside set_parent — pump once before show.
+        // from inside set_parent — pump once before show. 鳴っている最中に開くと `process()` の中に居て何も配られないので、
+        // その block の終わりを待つ。
+        plugin.audio_half().watch().settle();
         pump_pending_messages();
 
         match plugin.gui_show() {
@@ -204,6 +210,10 @@ impl PluginHost {
     pub(crate) fn resize_slot_gui(&mut self, device: DeviceAddr, width: u32, height: u32) {
         let Some(rec) = self.instances.get(&device) else { return };
         let Some(editor) = rec.editor.as_ref() else { return };
+        if !rec.plugin.audio_half().watch().settle_or_give_up() {
+            tracing::warn!(?device, "plugin is stuck in process(); its editor is not resized");
+            return;
+        }
         let asked = (width.max(1), height.max(1));
         let size = rec.plugin.gui_sizer().and_then(|sizer| {
             let probe = sizer.can_resize();
@@ -228,6 +238,7 @@ impl PluginHost {
     /// (`gui_hide` → `gui_destroy`) BEFORE destroying the container window,
     /// then notify daw_gui. Idempotent.
     pub(crate) fn close_slot_gui(&mut self, device: DeviceAddr) {
+        let _call = crate::main_watch::calling(Some(device));
         // r.md #65: 窓を壊す前に最後のジオメトリを送る (次回 open で復元する)。
         // rect が変わるたびにも送っているが、閉じる直前の 1 発が「最後に見た形」を確定させる。
         // **表示していない窓の分は送らない** (`persistable_geometry` が None)。
@@ -240,8 +251,8 @@ impl PluginHost {
             self.emit(PluginEvent::SlotGuiGeometry { device, geometry });
         }
         // r.md #138: 窓が閉じると取り直しの poll が止まるので、最後の 1 回をここで取る。
-        if self.instances.get(&device).is_some_and(|rec| rec.editor.is_some()) {
-            self.refresh_key_names(device);
+        if self.instances.get(&device).is_some_and(|rec| rec.editor.is_some() && rec.plugin.audio_half().watch().settle_or_give_up()) {
+            self.send_key_names(device, false);
         }
         if let Some(rec) = self.instances.get_mut(&device) {
             let _ = rec.plugin.gui_hide();
@@ -270,17 +281,8 @@ impl PluginHost {
             // 以外のスレッドから CLAP `request_resize` (= `[thread-safe]`) が来た、の 2 つ。
             // **同じ関数へ合流させる**ので、経路が 2 本でも実装は 1 本 (SSoT)。
             HostNotify::Resize(device, w, h) => {
-                let Some(rec) = self.instances.get(&device) else {
-                    return;
-                };
-                let Some(win) = rec.editor.as_ref() else {
-                    // GUI 未 open。窓が無いので何もできない (次の open が
-                    // プラグインの `get_size` を読んで正しいサイズで作る)。
-                    return;
-                };
-                let outcome = editor_window::plugin_requested_resize(win.window_id(), w, h);
-                if outcome != editor_window::PluginResizeOutcome::Applied {
-                    tracing::debug!(?device, w, h, ?outcome, "deferred plugin resize not applied");
+                if let Some(rec) = self.instances.get_mut(&device) {
+                    rec.owed.resize = Some((w, h));
                 }
             }
             HostNotify::Closed(device) => {
@@ -304,19 +306,21 @@ impl PluginHost {
                 self.note_restart(device, kind, at, std::time::Instant::now());
             }
             HostNotify::MainThreadCallback(device) => {
-                // CLAP `request_callback` → `on_main_thread()` (この thread =
-                // CLAP main-thread)。
                 if let Some(rec) = self.instances.get_mut(&device) {
-                    rec.plugin.on_main_thread();
+                    rec.owed.callback = true;
                 }
             }
             HostNotify::LatencyChanged(device) => {
-                self.requery_latency_and_emit(device);
+                if let Some(rec) = self.instances.get_mut(&device) {
+                    rec.owed.latency = true;
+                }
             }
             HostNotify::ParamsRescan(device, what) => self.note_rescan(device, what),
             HostNotify::ParamValuesLost(device) => self.note_values_lost(device, std::time::Instant::now()),
             HostNotify::KeyNamesChanged(device) => {
-                self.emit_key_names(device);
+                if let Some(rec) = self.instances.get_mut(&device) {
+                    rec.owed.key_names = Some(true);
+                }
             }
         }
     }

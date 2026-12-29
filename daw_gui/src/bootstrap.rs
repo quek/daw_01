@@ -162,7 +162,7 @@ pub struct RespawnedAudio {
 }
 
 /// `respawn_plugin` の結果。 呼び出し側 (AppData) は `tx` を差し替え、
-/// 生存側 daw_audio へ `CloseWorkerPool` + `OpenWorkerPool(pool)` を送る。
+/// 生存側 daw_audio へ `OpenWorkerPool(pool)` を送る (`CloseWorkerPool` は host が居なくなった時点で送ってある)。
 pub struct RespawnedPlugin {
     pub tx: UnboundedSender<PluginCommand>,
     pub pool: WorkerPoolSpec,
@@ -209,6 +209,8 @@ pub struct ChildSupervisor {
     /// r.md #156: 今の audio pipe loop の「こちらが終わらせるところ」flag (`audio_pipe_loop` の `retiring`)。
     /// respawn のたびに新しい loop 用の flag へ差し替える。
     audio_retiring: std::sync::Mutex<Arc<std::sync::atomic::AtomicBool>>,
+    /// 同じ物の、plugin host の分。立てた後は、その host の知らせも捨てる。
+    plugin_retiring: std::sync::Mutex<Arc<std::sync::atomic::AtomicBool>>,
     n_runners: u32,
     worker_bridge_shmem_id: String,
     /// worker pool の現世代 (event 名 + keep-alive)。
@@ -342,6 +344,16 @@ impl ChildSupervisor {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
+    /// 固まっている daw_plugin_host を、待たずに終わらせる (起こし直す直前に呼ぶ。`ChildDisconnected` は合成されない)。
+    pub fn kill_plugin_host(&self) {
+        self.plugin_retiring.lock().unwrap_or_else(|e| e.into_inner()).store(true, std::sync::atomic::Ordering::Release);
+        if let Some(child) = self.plugin_child.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            && let Err(e) = child.start_kill()
+        {
+            tracing::warn!(error = ?e, "failed to kill the stuck daw_plugin_host");
+        }
+    }
+
     /// daw_audio を再起動する。 新しい daw_audio が開いたデバイスのレートを採用して
     /// session を再構築し (`docs/plan_arch_refactor.md` §3)、 新世代の
     /// worker pool を open した上で送信 channel を返す。
@@ -416,11 +428,16 @@ impl ChildSupervisor {
 
         let (tx, rx) = unbounded_channel::<PluginCommand>();
         let incoming_tx = self.incoming_tx.clone();
+        let retiring = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // 前の host は、もう何を言っても古い。
+        std::mem::replace(&mut *self.plugin_retiring.lock().unwrap_or_else(|e| e.into_inner()), Arc::clone(&retiring))
+            .store(true, std::sync::atomic::Ordering::Release);
         self.rt_handle.spawn(plugin_pipe_loop(
             server,
             rx,
             incoming_tx,
             Arc::clone(&self.shutting_down),
+            retiring,
         ));
 
         if let Ok(mut guard) = self.plugin_child.lock() {
@@ -681,11 +698,13 @@ pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfi
         Arc::clone(&shutting_down),
         Arc::clone(&audio_retiring),
     ));
+    let plugin_retiring = Arc::new(std::sync::atomic::AtomicBool::new(false));
     rt.spawn(plugin_pipe_loop(
         plugin_server,
         plugin_rx,
         incoming_tx.clone(),
         Arc::clone(&shutting_down),
+        Arc::clone(&plugin_retiring),
     ));
 
     let plugin_db =
@@ -700,6 +719,7 @@ pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfi
         bridge: Arc::clone(&bridge),
         background: profile.background,
         audio_retiring: std::sync::Mutex::new(audio_retiring),
+        plugin_retiring: std::sync::Mutex::new(plugin_retiring),
         n_runners,
         worker_bridge_shmem_id: worker_bridge_shmem_id.clone(),
         pool: std::sync::Mutex::new(pool_state),
@@ -1069,6 +1089,7 @@ async fn plugin_pipe_loop(
     mut rx: UnboundedReceiver<PluginCommand>,
     incoming_tx: UnboundedSender<ChildEvent>,
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
+    retiring: Arc<std::sync::atomic::AtomicBool>,
 ) {
     // read_msg / write_msg (wire.rs の read_exact / write_all) は
     // cancellation-unsafe。旧構造の `select! { read_msg, rx.recv()=>write_msg }`
@@ -1087,9 +1108,11 @@ async fn plugin_pipe_loop(
         false
     });
     let reader_incoming = incoming_tx.clone();
+    let reader_retiring = Arc::clone(&retiring);
     let mut reader = tokio::spawn(async move {
         loop {
             match read_msg::<_, PluginEvent>(&mut read_half).await {
+                Ok(_) if reader_retiring.load(std::sync::atomic::Ordering::Acquire) => {}
                 Ok(m) => {
                     if reader_incoming.send(ChildEvent::Plugin(m)).is_err() {
                         tracing::info!("incoming receiver dropped; pipe loop exiting");
@@ -1113,7 +1136,10 @@ async fn plugin_pipe_loop(
             r.unwrap_or(true)
         }
     };
-    if disconnected && !shutting_down.load(std::sync::atomic::Ordering::Acquire) {
+    if disconnected
+        && !shutting_down.load(std::sync::atomic::Ordering::Acquire)
+        && !retiring.load(std::sync::atomic::Ordering::Acquire)
+    {
         let _ = incoming_tx.send(ChildEvent::Plugin(PluginEvent::ChildDisconnected));
     }
     tracing::info!("plugin pipe loop ended");
@@ -1154,7 +1180,7 @@ fn load_or_build_plugin_db(
         }
         // 実ロードによる scan は plugin-host の `--scan-plugins` 使い捨てプロセスが行う
         // (GUI プロセスは dlopen しない、S5-3)。失敗時は builtin のみで起動する。
-        match crate::subprocess::scan_plugins(job) {
+        match crate::subprocess::scan_plugins(job, &[], false) {
             Some(db) => {
                 if let Err(e) = db.save_to_file(&cache) {
                     tracing::warn!(error = ?e, "failed to write plugin cache");

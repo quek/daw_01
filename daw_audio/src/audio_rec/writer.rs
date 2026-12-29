@@ -3,24 +3,23 @@
 //! 録音 1 回につき 1 スレッド (録音が終わったら結果を GUI へ返して消える)。ファイルを作るのも、書くのも、
 //! 閉じるのもここ — RT (描画側 / tap) は I/O をしない。
 
-use std::fs::File;
-use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use common::audio_take::{AudioTakePeaks, AudioTakeProgress, AudioTakeResult, AudioTakesFinished, TAKE_PEAK_FRAMES};
+use common::audio_take::{AudioTakeFailure, AudioTakePeaks, AudioTakeProgress, AudioTakeResult, AudioTakesFinished};
 use common::protocol::AudioEvent;
 
 use super::TakeCtl;
+use super::take_wav::{PeakMeter, TakeWav};
 
 /// ring を読む間隔。
-const POLL: Duration = Duration::from_millis(10);
+pub(super) const POLL: Duration = Duration::from_millis(10);
 /// 録音中の波形の山を GUI へ送る間隔。
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// WAV のヘッダを書き直す間隔 (途中で落ちても、ここまでは読めるファイルが残る)。
-const FLUSH_EVERY: Duration = Duration::from_secs(1);
+pub(super) const FLUSH_EVERY: Duration = Duration::from_secs(1);
 /// 録音の終わりを頼まれてから、取り込みがこれだけ進まなければ待つのをやめる
 /// (stream が止まっている。入出力のレイテンシぶんの取り込みは数十 ms で済む)。
 const ABANDON_AFTER: Duration = Duration::from_secs(1);
@@ -28,17 +27,11 @@ const ABANDON_AFTER: Duration = Duration::from_secs(1);
 /// 書き先 1 つ (トラック 1 本)。
 pub struct TakeFile {
     track_id: u32,
-    path: PathBuf,
     channels: u16,
     rx: rtrb::Consumer<f32>,
     dropped: Arc<AtomicU64>,
-    wav: Option<hound::WavWriter<BufWriter<File>>>,
-    frames: u64,
-    error: Option<String>,
-    /// 録音中の波形: 作りかけの山 (ここまでの最大と、溜めたフレーム数) と、まだ GUI へ送っていない山。
-    peak: f32,
-    peak_frames: u32,
-    new_peaks: Vec<u8>,
+    wav: TakeWav,
+    peaks: PeakMeter,
 }
 
 impl TakeFile {
@@ -49,114 +42,46 @@ impl TakeFile {
         rx: rtrb::Consumer<f32>,
         dropped: Arc<AtomicU64>,
     ) -> Self {
-        Self {
-            track_id,
-            path,
-            channels,
-            rx,
-            dropped,
-            wav: None,
-            frames: 0,
-            error: None,
-            peak: 0.0,
-            peak_frames: 0,
-            new_peaks: Vec::new(),
-        }
+        let (wav, peaks) = (TakeWav::new(path, channels), PeakMeter::new(usize::from(channels)));
+        Self { track_id, channels, rx, dropped, wav, peaks }
     }
 
     pub(super) fn open(&mut self, sample_rate: u32) {
-        let spec = hound::WavSpec {
-            channels: self.channels,
-            sample_rate,
-            bits_per_sample: 32,
-            sample_format: hound::SampleFormat::Float,
-        };
-        let made = self
-            .path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .map_err(|e| e.to_string())
-            .and_then(|()| hound::WavWriter::create(&self.path, spec).map_err(|e| e.to_string()));
-        match made {
-            Ok(wav) => self.wav = Some(wav),
-            Err(e) => self.fail(e),
-        }
+        self.wav.open(sample_rate);
     }
 
-    /// 書けなくなった: 以後は ring を読み捨てる (tap を詰まらせない)。
-    fn fail(&mut self, error: String) {
-        tracing::error!(path = %self.path.display(), %error, "audio take: write failed");
-        self.wav = None;
-        self.error.get_or_insert(error);
-    }
-
-    /// ring に溜まっている分を書く。書いたフレーム数を返す。
+    /// ring に溜まっている分を書き、読んだフレーム数を返す。書けなくなった後は読み捨てる (tap を詰まらせない)。
     pub(super) fn drain(&mut self) -> u64 {
         let ch = usize::from(self.channels.max(1));
+        // 読むのは必ずフレーム単位。
         let n = self.rx.slots() / ch * ch;
         let Ok(chunk) = self.rx.read_chunk(n) else { return 0 };
-        let mut failed = None;
-        if let Some(wav) = self.wav.as_mut() {
-            let (a, b) = chunk.as_slices();
-            // 読むのは必ずフレーム単位 (`n` は ch 数の倍数) なので、`i` を ch 数で割った余りがフレームの中の ch。
-            for (i, &s) in a.iter().chain(b).enumerate() {
-                if let Err(e) = wav.write_sample(s) {
-                    failed = Some(e.to_string());
-                    break;
-                }
-                self.peak = self.peak.max(s.abs());
-                if (i + 1) % ch != 0 {
-                    continue;
-                }
-                self.peak_frames += 1;
-                if self.peak_frames == TAKE_PEAK_FRAMES {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    self.new_peaks.push((self.peak.clamp(0.0, 1.0) * 255.0).round() as u8);
-                    self.peak = 0.0;
-                    self.peak_frames = 0;
-                }
-            }
+        let (a, b) = chunk.as_slices();
+        let samples = || a.iter().chain(b).copied();
+        if self.wav.write(samples()) {
+            self.peaks.feed(samples());
         }
         chunk.commit_all();
-        if let Some(e) = failed {
-            self.fail(e);
-            return 0;
-        }
-        let frames = (n / ch) as u64;
-        if self.wav.is_some() {
-            self.frames += frames;
-        }
-        frames
+        (n / ch) as u64
     }
 
     /// 前に取り出してから増えた山 (無ければ `None`)。
     pub(super) fn take_peaks(&mut self) -> Option<AudioTakePeaks> {
-        (!self.new_peaks.is_empty())
-            .then(|| AudioTakePeaks { track_id: self.track_id, peaks: std::mem::take(&mut self.new_peaks) })
+        self.peaks.take().map(|peaks| AudioTakePeaks { track_id: self.track_id, peaks })
+    }
+
+    /// 前に取り出した後で書けなくなっていれば、その理由。
+    fn take_failure(&mut self) -> Option<AudioTakeFailure> {
+        self.wav.take_failure().map(|error| AudioTakeFailure { track_id: self.track_id, error })
     }
 
     fn flush(&mut self) {
-        if let Some(Err(e)) = self.wav.as_mut().map(hound::WavWriter::flush) {
-            self.fail(e.to_string());
-        }
+        self.wav.flush();
     }
 
-    /// WAV を閉じて結果にする。1 フレームも録らなかったファイルは消す。書けなくなったファイルは残す — そこまでの音が
-    /// 入っている (`common::audio_take::recover_take`)。
-    fn finish(mut self) -> AudioTakeResult {
-        if let Some(Err(e)) = self.wav.take().map(hound::WavWriter::finalize) {
-            self.fail(e.to_string());
-        }
-        if self.frames == 0 && self.error.is_none() {
-            let _ = std::fs::remove_file(&self.path);
-        }
-        AudioTakeResult {
-            track_id: self.track_id,
-            path: self.path,
-            frames: self.frames,
-            dropped_frames: self.dropped.load(Ordering::Relaxed),
-            error: self.error,
-        }
+    /// WAV を閉じて結果にする。
+    fn finish(self) -> AudioTakeResult {
+        self.wav.finish(self.track_id, self.dropped.load(Ordering::Relaxed))
     }
 }
 
@@ -189,8 +114,8 @@ pub(super) fn spawn(
     }
 }
 
-/// 取り込みが終わるまで ring を WAV へ書き続け、結果を組む。録っている間は、波形の山と区間を小刻みに
-/// `out_tx` へ送る (増えていなければ送らない)。
+/// 取り込みが終わるまで ring を WAV へ書き続け、結果を組む。録っている間は、波形の山と区間と、書けなくなったトラックを
+/// 小刻みに `out_tx` へ送る (増えていなければ送らない)。
 fn run(
     ctl: &TakeCtl,
     mut files: Vec<TakeFile>,
@@ -227,8 +152,9 @@ fn run(
             let new_segments = ctl.segments_from(sent_segments);
             sent_segments += new_segments.len();
             let tracks: Vec<AudioTakePeaks> = files.iter_mut().filter_map(TakeFile::take_peaks).collect();
-            if !new_segments.is_empty() || !tracks.is_empty() {
-                let progress = AudioTakeProgress { take_id: ctl.take_id, sample_rate, new_segments, tracks };
+            let failures: Vec<AudioTakeFailure> = files.iter_mut().filter_map(TakeFile::take_failure).collect();
+            if !new_segments.is_empty() || !tracks.is_empty() || !failures.is_empty() {
+                let progress = AudioTakeProgress { take_id: ctl.take_id, sample_rate, new_segments, tracks, failures };
                 let _ = out_tx
                     .send(AudioEvent::AudioTakeProgress { project: ctl.project, progress: Box::new(progress) });
             }

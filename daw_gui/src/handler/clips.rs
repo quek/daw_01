@@ -112,22 +112,6 @@ impl AppData {
         self.set_single_clip_selection(r);
         self.select_track(r.track_id);
     }
-
-    /// ランチャー (セッション) のセルを削除する (`Delete` / `Ctrl+X`)。
-    ///
-    /// アレンジのクリップは**範囲操作**で消える (`remove_time_selection`)。
-    /// セルはグリッドに時間軸が無く範囲では表せないので、唯一のオブジェクト選択
-    /// (`selected_launcher_cells`) をそのまま対象にする。
-    ///
-    /// 実処理は [`AppData::delete_launcher_cells`] 1 本へ委譲する — トラック行の
-    /// セルとレーン行のセルで消し方が割れていると、両方を選んだ `Delete` が
-    /// 片方しか消さない (以前はここがトラック行のセルしか見ていなかった)。
-    /// 対象面の解決は呼び側が済ませている前提なので、ここでは面タグを見ない
-    /// [`AppData::live_launcher_cells`] を使う。
-    pub(crate) fn delete_selected_clip(&mut self) {
-        let cells = self.live_launcher_cells();
-        self.delete_launcher_cells(&cells);
-    }
 }
 
 type ClipContents = std::collections::HashMap<common::model::ContentId, ClipContent>;

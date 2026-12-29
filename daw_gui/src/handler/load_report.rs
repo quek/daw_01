@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use common::model::{Song, SourceRef};
+use common::unreadable_plugin::ScanProblem;
 
 use crate::state::load_report::{Collected, MediaProblem, ProblemList, ProblemRow};
 use crate::state::*;
@@ -58,16 +59,20 @@ impl AppData {
                 // DB から名前を引けないときは、何を探せばよいかが分かるように形式と id を添える (ファイルにも名前が
                 // 無い古いファイルでは名前の欄が id そのものなので、形式だけ)。
                 let detail = match &problem {
-                    PluginProblem::NotInstalled | PluginProblem::NoPluginList if inst.name.is_empty() => {
+                    PluginProblem::NotInstalled | PluginProblem::Unreadable(ScanProblem::Crashed | ScanProblem::Hung) | PluginProblem::NoPluginList
+                        if inst.name.is_empty() => {
                         inst.format.as_str().to_string()
                     }
-                    PluginProblem::NotInstalled | PluginProblem::NoPluginList => {
+                    PluginProblem::NotInstalled | PluginProblem::Unreadable(ScanProblem::Crashed | ScanProblem::Hung) | PluginProblem::NoPluginList => {
                         format!("{} {}", inst.format.as_str(), inst.plugin_id)
                     }
-                    PluginProblem::LoadFailed(reason) | PluginProblem::Lost(reason) | PluginProblem::StateNotRestored(reason) => {
+                    PluginProblem::Unreadable(ScanProblem::Failed(reason))
+                    | PluginProblem::LoadFailed(reason)
+                    | PluginProblem::Lost(reason)
+                    | PluginProblem::StateNotRestored(reason) => {
                         reason.clone()
                     }
-                    PluginProblem::Unresponsive | PluginProblem::HostCrashed | PluginProblem::HostStopped => String::new(),
+                    PluginProblem::Unresponsive | PluginProblem::Stuck { .. } | PluginProblem::HostCrashed | PluginProblem::HostStopped => String::new(),
                 };
                 Some(ProblemRow {
                     place: song.track_display_name(track).into_owned(),

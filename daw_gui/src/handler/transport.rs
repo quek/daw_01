@@ -72,10 +72,7 @@ impl AppData {
         // first few buffers / first loop.
         if !self.cur.pipc.pending_plugin_loads.is_empty() {
             self.queue_play(request);
-            self.ui_ephemeral.status_message = format!(
-                "プラグイン読み込み中... (残 {})",
-                self.cur.pipc.pending_plugin_loads.len()
-            );
+            self.ui_ephemeral.status_message = self.loading_note();
             return PlayOutcome::Queued;
         }
         // ensure-synced (docs/plan_arch_refactor.md §7.5): 同 frame 内に編集があって
@@ -337,10 +334,7 @@ impl AppData {
         };
         self.cur.pipc.pending_plugin_loads.insert(device_id, load);
         if self.cur.transport.pending_play.is_some() {
-            self.ui_ephemeral.status_message = format!(
-                "プラグイン読み込み中... (残 {})",
-                self.cur.pipc.pending_plugin_loads.len()
-            );
+            self.ui_ephemeral.status_message = self.loading_note();
         }
         generation
     }

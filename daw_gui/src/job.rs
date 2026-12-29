@@ -19,7 +19,7 @@
 //! **fork したスレッド**で (prctl(2): "the parent thread"、親プロセスではない)、VOICEVOX のように使い捨ての
 //! スレッドから起こすと、そのスレッドが終わった瞬間に子も殺される。だから spawn は job が持つ **専用の
 //! spawner スレッド** で行い、そのスレッドは job を閉じるまで終わらない。子はそれぞれ自分の process group を
-//! 作り ([`enter_job`])、閉じるときはその group ごと SIGKILL する (子孫も、group を抜けていなければ死ぬ)。
+//! 作り ([`common::child_group::enter`])、閉じるときはその group ごと SIGKILL する (子孫も、group を抜けていなければ死ぬ)。
 //! **daw_gui が crash したとき (と、後片付けを飛ばして終えたとき `session_end::terminate_now`) に死ぬのは子だけ**: PDEATHSIG は子孫に届かないので、子が起こした子孫 (プラグインの
 //! helper、VOICEVOX のエディタが起こしたエンジン) は残りうる (子孫まで殺すには cgroup が要る — docs/linux.md)。
 
@@ -29,6 +29,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 
 use anyhow::{Context, Result};
+use common::child_group::kill_group;
 
 type Reply<T> = mpsc::SyncSender<std::io::Result<T>>;
 
@@ -56,39 +57,6 @@ struct Member {
     pid: libc::pid_t,
     /// 子が終わったかを pid の再利用と無関係に見る口 (終わると読めるようになる — pidfd_open(2))。
     pidfd: OwnedFd,
-}
-
-/// [`JobHandle::spawn_std`] の子が終わったか。**回収しない** ([`kill_with_descendants`] が後で要る)。
-pub fn has_exited(child: &std::process::Child) -> std::io::Result<bool> {
-    // SAFETY: siginfo_t は全 0 が有効な値。
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    // SAFETY: `WNOWAIT` = 回収せずに見るだけ、`WNOHANG` = 待たない。
-    let res = unsafe {
-        libc::waitid(libc::P_PID, child.id(), &raw mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
-    };
-    if res != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: waitid が埋めた (まだ終わっていなければ 0 のまま)。
-    Ok(unsafe { info.si_pid() } != 0)
-}
-
-/// [`JobHandle::spawn_std`] の、まだ回収していない子を、子孫 (子の process group を抜けていないもの) ごと殺して回収する。
-/// 子がもう終わっていれば残った子孫だけ。
-///
-/// `child` は回収前であること: 回収するまで pid = pgid が別のプロセスの番号になることは無い。
-pub fn kill_with_descendants(child: &mut std::process::Child) {
-    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-        kill_group(pid);
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// 子の process group ([`enter_job`] で主 = 子) ごと SIGKILL。`pid` がまだその子の番号である間だけ呼ぶ。
-fn kill_group(pid: libc::pid_t) {
-    // SAFETY: signal を送るだけ。
-    unsafe { libc::kill(-pid, libc::SIGKILL) };
 }
 
 impl Member {
@@ -215,19 +183,19 @@ impl Live {
 
 /// spawner スレッド: 依頼を順に spawn する。job が閉じる (送り口が落ちる) まで終わらない。
 ///
-/// 子はどれも fork の後・exec の前に [`enter_job`] を通り、stdin は持たない (端末の前面に居ない process group
+/// 子はどれも fork の後・exec の前に [`common::child_group::enter`] を通り、stdin は持たない (端末の前面に居ない process group
 /// が端末を読むと SIGTTIN で止まる。子はどれも stdin を使わない)。
 fn serve(rx: &mpsc::Receiver<Request>) {
     let parent = libc::pid_t::try_from(std::process::id()).unwrap_or(libc::pid_t::MAX);
     let mut empty: libc::sigset_t = unsafe { std::mem::zeroed() };
     // SAFETY: 局所の sigset_t を空にするだけ。
     unsafe { libc::sigemptyset(&raw mut empty) };
-    let enter = move || enter_job(parent, &empty);
+    let enter = move || common::child_group::enter(parent, &empty);
     while let Ok(request) = rx.recv() {
         match request {
             Request::Std(mut cmd, reply) => {
                 cmd.stdin(std::process::Stdio::null());
-                // SAFETY: closure は async-signal-safe な呼び出しだけ ([`enter_job`])。
+                // SAFETY: closure は async-signal-safe な呼び出しだけ ([`common::child_group::enter`])。
                 unsafe { cmd.pre_exec(enter) };
                 let _ = reply.send(cmd.spawn());
             }
@@ -240,34 +208,6 @@ fn serve(rx: &mpsc::Receiver<Request>) {
             }
         }
     }
-}
-
-/// fork の後、exec の前に子の中で走る (**async-signal-safe な system call だけ**: prctl / getppid / setpgid /
-/// sigprocmask / _exit)。
-///
-/// 1. 親 (このスレッドではなく daw_gui — spawner スレッドは job が閉じるまで生きる) が死んだら SIGKILL。prctl の
-///    前に親が死んでいたら signal は来ない (prctl(2)) ので、もう親が替わっていれば自分で終わる。
-/// 2. 自分の process group を作る: 端末の Ctrl+C / 端末を閉じた SIGHUP は前面の group (= daw_gui だけ) に届き、
-///    daw_gui の終了シーケンスが子を順に畳む。job を閉じるときは group ごと (子孫も) 殺せる。
-/// 3. signal mask を空に戻す: daw_gui は終了シグナルを block している (`session_end`) が、std はそれを子へ
-///    引き継ぐので、戻さないと子と孫が SIGTERM を永久に受け取らない。
-fn enter_job(parent: libc::pid_t, empty: &libc::sigset_t) -> std::io::Result<()> {
-    // SAFETY: どれも async-signal-safe な system call。引数は局所変数か定数。
-    unsafe {
-        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if libc::getppid() != parent {
-            libc::_exit(1);
-        }
-        if libc::setpgid(0, 0) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if libc::sigprocmask(libc::SIG_SETMASK, empty, std::ptr::null_mut()) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    Ok(())
 }
 
 /// pidfd_open(2) (kernel 5.3 以降 — docs/linux.md)。

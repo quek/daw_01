@@ -325,3 +325,35 @@ fn 録音中のセルは帯と_mixer_で同じに見える() {
         }
     }
 }
+
+/// セルの波形は、割った片の頭を決めたのと同じ曲の基本のテンポで描く (曲のテンポのカーブで絵が伸び縮みしない)。
+#[test]
+fn 元の速さのセルの波形は_曲のテンポのカーブで変わらない() {
+    use common::model::{AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint, AutomationTarget, ClipKey, StretchMode};
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    let picture = renderer.create_texture(16, 9);
+    let mut shot = |curve: bool| {
+        let mut app = app("dark", song(true, false), picture);
+        app.edit_song(|song| {
+            for content in song.clip_contents.values_mut() {
+                if let ClipContent::Audio(a) = content {
+                    a.events[0].stretch_mode = StretchMode::Raw;
+                }
+            }
+            if curve {
+                let points = [(1, 0.0, 120.0), (2, 4.0, 40.0)].map(|(id, time_beat, value)| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Hold });
+                let content_id = song.alloc_content(ClipContent::Automation(AutomationContent { points: points.to_vec(), next_point_id: 3 }), String::new());
+                let clips = vec![AutomationClip { id: 1, length_beats: 64.0, content_id, ..AutomationClip::default() }];
+                song.song_lanes.push(AutomationLane { id: 1, clips, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) });
+            }
+        });
+        app.edit_song(|song| {
+            let track_id = song.tracks[1].id;
+            let keys: Vec<ClipKey> = song.tracks[1].session_clips.iter().map(|c| ClipKey { track_id, clip_id: c.clip.id }).collect();
+            song.cut_clip_contents(&keys.into_iter().map(|key| (key, vec![6.0])).collect::<Vec<_>>());
+        });
+        let shot = Shot::take(&mut renderer, &app, if curve { "dark_face_raw_curve" } else { "dark_face_raw_flat" });
+        (0..3).map(|row| shot.body(1, row, 20, 76)).collect::<Vec<_>>()
+    };
+    assert!(shot(true) == shot(false));
+}

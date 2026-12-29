@@ -123,7 +123,10 @@ impl AppData {
             AudioEvent::AudioTakeProgress { progress, .. } => self.handle_audio_take_progress(*progress),
             AudioEvent::CellTakeProgress { progress, .. } => self.on_cell_take_progress(*progress),
             AudioEvent::CellTakeFinished { result, .. } => self.on_cell_take_finished(*result),
-            AudioEvent::PluginUnresponsive { device: DeviceAddr { device_id, .. } } => {
+            // 起こし直す前の plugin host の物・載せ直す前の物についての知らせは、もう関係ない。
+            AudioEvent::PluginUnresponsive { device, token }
+                if self.cur.pipc.loaded_devices.get(&device.device_id).is_none_or(|loaded| loaded.token != token) => {}
+            AudioEvent::PluginUnresponsive { device: DeviceAddr { device_id, .. }, .. } => {
                 // (v29 §4) dispatch timeout → 該当 device は quarantine 済み (解除は respawn / 再ロード)。
                 self.on_plugin_silenced(device_id, PluginProblem::Unresponsive);
             }
@@ -157,15 +160,7 @@ impl AppData {
                 self.activity.plugin_host_active = active;
                 self.sync_app_active_with_audio();
             }
-            PluginEvent::ChildDisconnected => {
-                // r.md #49: 落ちたプロセスの窓はもうアクティブではない。エディタが
-                // アクティブなまま crash した場合、報告者が消えて true のまま固着し、
-                // 二度と省電力に入れなくなる。
-                self.activity.plugin_host_active = false;
-                crate::os_file_drag::set_editor_pointer(false);
-                self.sync_app_active_with_audio();
-                self.handle_child_disconnected(ChildKind::PluginHost);
-            }
+            PluginEvent::ChildDisconnected => self.handle_child_disconnected(ChildKind::PluginHost),
             // `docs/plan_project_tabs.md` §5.1: Panic (`ReinitAllPlugins { project: None, .. }`) の完了は **デバイス全体** の
             // 事実なので `project` が無く、`target_project` の配送に乗らない (いま見えているタブに着弾する)。撃ったタブは
             // ここで master を戻すので、全タブを見る。**待っている書き出し / 解析は始めない** — 待っているのは自分が
@@ -247,6 +242,9 @@ impl AppData {
             PluginEvent::AllPluginStates { request, entries, .. } => {
                 self.on_all_states_from_child(request, entries);
             }
+            PluginEvent::PluginStatesSoFar { request, entries, .. } => self.on_states_so_far(request, entries),
+            PluginEvent::PluginHostStuck { device } => self.on_plugin_host_stuck(device),
+            PluginEvent::PluginHostBack => self.on_plugin_host_back(),
             PluginEvent::SlotGuiGeometry {
                 device: DeviceAddr { device_id, .. },
                 geometry,

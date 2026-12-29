@@ -54,7 +54,7 @@ fn write_song(dir: &Path, name: &str, ring: bool, fade_beats: f64) {
     let sound = AudioEvent { id: 1, source_id: 1, event_length_beats: 4.0, source_end_frames: 96_000, ..AudioEvent::default() };
     song.clip_contents.insert(1, ClipContent::Audio(AudioContent { events: vec![sound], next_event_id: 2 }));
     let picture = VideoEvent { source_id: 1, event_length_beats: 4.0, source_end_micros: 2_000_000, fade_in_beats: fade_beats, fade_out_beats: fade_beats, ..VideoEvent::default() };
-    song.clip_contents.insert(2, ClipContent::Video(VideoContent { events: vec![picture] }));
+    song.clip_contents.insert(2, ClipContent::Video(VideoContent::of(vec![picture])));
     song.tracks = [1, 2]
         .map(|id| Track {
             id,

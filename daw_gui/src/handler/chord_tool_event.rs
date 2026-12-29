@@ -29,7 +29,6 @@ impl AppData {
                     common::chord_detect::DetectOptions { auto_length: false, window_beats, ..detect },
                 );
             }
-            ChordToolEvent::DetectAudioClips { clips, place } => self.detect_audio_clips(&clips, place),
             ChordToolEvent::ImportMidiFile { path, at } => {
                 self.import_midi_chords(&path, at);
             }
@@ -83,7 +82,7 @@ impl AppData {
             self.extract_midi_chords(&midi, self.cur.chord_tools.view.detect);
         }
         if !audio.is_empty() {
-            self.detect_audio_clips(&audio, true);
+            self.detect_audio_clips(&audio);
         }
     }
 

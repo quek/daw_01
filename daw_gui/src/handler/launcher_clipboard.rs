@@ -211,12 +211,13 @@ fn paste_one(
                     id
                 }
             };
+            let clip = c.to_clip(song, 0.0, content_id, same_project, media_remap);
             let launch = pasted_launch(song, &cc.launch, same_project);
             let track = song.track_by_id_mut(track_id)?;
             let id = track.alloc_clip_id();
             track.put_session_clip(common::model::SessionClip {
                 scene_id,
-                clip: Clip { id, ..c.to_clip(0.0, content_id, same_project) },
+                clip: Clip { id, ..clip },
                 launch,
             });
             Some(LauncherCellKey::Track(common::model::ClipKey { track_id, clip_id: id }))
@@ -250,7 +251,9 @@ fn track_cell_payload(song: &common::model::Song, k: ClipKey) -> Option<Launcher
     // 写しから content を作る貼り付けは、audio の take を元の編集から始める (`AudioEvent::take_origins`)。
     let content = song.clip_contents.get(&c.clip.content_id)?.copied_from(song.project_id, c.clip.content_id);
     let name = song.clip_content_names.get(&c.clip.content_id).cloned();
-    Some(LauncherCellPayload::Track(Box::new(ClipCopy::of(&c.clip, content, name, 0, 0.0))))
+    let mut clip = c.clip.clone();
+    song.raw_head_carrier().carry(k, &mut clip);
+    Some(LauncherCellPayload::Track(Box::new(ClipCopy::of(&clip, content, name, 0, 0.0))))
 }
 
 /// オートメーションレーン行のセル → clipboard 表現 (`copy_automation_clips_clip` と同じ規則)。

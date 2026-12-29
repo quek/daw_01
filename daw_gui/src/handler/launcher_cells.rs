@@ -916,7 +916,7 @@ fn create_cell_in(
 /// (`put_session_clip` が落とし先の既存セルを捨てるので、置きながら読むと
 /// まだ動かしていない元セルを潰す)。
 enum CellPayload {
-    Track(SessionClip),
+    Track(Box<SessionClip>),
     Lane(SessionAutomationClip),
 }
 
@@ -927,7 +927,7 @@ fn clone_cell_payload(song: &Song, cell: LauncherCellKey) -> Option<CellPayload>
         LauncherCellKey::Track(k) => song
             .track_by_id(k.track_id)
             .and_then(|t| t.session_clip_by_id(k.clip_id))
-            .map(|c| CellPayload::Track(c.clone())),
+            .map(|c| CellPayload::Track(Box::new(c.clone()))),
         LauncherCellKey::Lane(k) => song
             .automation_lane_by_key(k.track, k.lane)
             .and_then(|l| l.session_clips.iter().find(|c| c.clip.id == k.clip))
@@ -958,7 +958,7 @@ fn place_cell(
             cell.scene_id = dest_scene;
             cell.clip.id = id;
             cell.clip.start_beat = 0.0;
-            track.put_session_clip(cell);
+            track.put_session_clip(*cell);
             Some(id)
         }
         (LauncherRow::Lane(k), CellPayload::Lane(mut cell)) => {

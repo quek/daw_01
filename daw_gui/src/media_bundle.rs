@@ -557,12 +557,10 @@ mod tests {
         );
         add(
             &mut song,
-            ClipContent::Video(VideoContent {
-                events: video_ids
+            ClipContent::Video(VideoContent::of(video_ids
                     .iter()
                     .map(|&source_id| VideoEvent { source_id, ..Default::default() })
-                    .collect(),
-            }),
+                    .collect())),
         );
         add(
             &mut song,

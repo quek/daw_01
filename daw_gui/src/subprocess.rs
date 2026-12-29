@@ -24,7 +24,7 @@ use crate::dispatcher::JobDispatcher;
 /// パイプは閉じないことがある。読み取りは [`DRAIN_GRACE`] で見切り、残った孫は殺す。
 ///
 /// 子は `job` (daw_gui の job — `crate::job`) の中に起こす。入れないと daw_gui を閉じても子が残り、
-/// scan / probe を最後まで続けてしまう (scan は最長 `TIMEOUT` = 120 s)。job が閉じた後 (終了処理) は
+/// scan / probe を最後まで続けてしまう (scan は最長 `TIMEOUT` = 10 分)。job が閉じた後 (終了処理) は
 /// 起こさずに `None` を返す。
 fn run_capture_stdout(
     mut cmd: std::process::Command,
@@ -54,13 +54,13 @@ fn run_capture_stdout(
     });
     let start = Instant::now();
     let exited = loop {
-        match crate::job::has_exited(&child) {
+        match common::child_group::has_exited(&child) {
             Ok(false) if start.elapsed() <= timeout => std::thread::sleep(Duration::from_millis(10)),
             result => break matches!(result, Ok(true)),
         }
     };
     // 残っている孫も片付ける (パイプが閉じて、読むスレッドも終わる)。
-    crate::job::kill_with_descendants(&mut child);
+    common::child_group::kill_with_descendants(&mut child);
     if !exited {
         tracing::warn!(label, "child process timed out");
     }
@@ -128,19 +128,27 @@ pub fn probe_plugin_ports(
 /// (builtin + CLAP + VST3 の enumerated descriptors) を得る。**sync** (cold-start / rescan の
 /// `std::thread` から呼ぶ)。プラグインの実ロードは **このサブプロセス** が行い、GUI プロセスは
 /// dlopen しない (arch-refactor S5-3。probe subprocess と同じ crash 隔離)。timeout / spawn 失敗 /
-/// 異常終了 / JSON parse 失敗はすべて `None` を返す (呼び元は builtin fallback で退行しない)。
-pub fn scan_plugins(job: &dyn JobDispatcher) -> Option<common::plugin_db::PluginDatabase> {
-    // scan は多数のプラグインを load するので probe より長い timeout。
-    const TIMEOUT: Duration = Duration::from_secs(120);
+/// 異常終了 / JSON parse 失敗はすべて `None` を返す (呼び元は builtin fallback で退行しない)。`skip` のファイルは読まない。
+/// `patient` = 1 つのファイルを長く待つ (初回の準備に時間のかかるプラグインを、ユーザーが頼んで読み直すとき)。
+pub fn scan_plugins(job: &dyn JobDispatcher, skip: &[PathBuf], patient: bool) -> Option<common::plugin_db::PluginDatabase> {
+    const PATIENT_LIMIT: Duration = Duration::from_secs(120);
+    // 固まるファイルは 1 つずつ走査の側が見切る (`daw_plugin_host::scan_worker::LIMIT`)。ここは、走査ごと戻らないときの上限。
+    let timeout = Duration::from_secs(if patient { 3600 } else { 600 });
     let mut cmd = plugin_host_command().ok()?;
-    cmd.args(["--scan-plugins"]);
+    cmd.arg("--scan-plugins");
+    for path in skip {
+        cmd.arg("--skip").arg(path);
+    }
+    if patient {
+        cmd.args(["--limit-ms", &PATIENT_LIMIT.as_millis().to_string()]);
+    }
     if crate::background_run::is_verification() {
         cmd.env(common::plugin_db::SCAN_ONLY_ENV_PATHS, "1");
     }
     // stdout を並行 drain して読む。 旧実装は wait 完了後に read していたため、
     // plugin DB JSON が pipe buffer を超える (プラグイン多数の) 環境で子が write で
     // block → timeout まで cold-start が deadlock していた (H1)。
-    let out = run_capture_stdout(cmd, TIMEOUT, "plugin scan", job)?;
+    let out = run_capture_stdout(cmd, timeout, "plugin scan", job)?;
     // scan は最後に DB を 1 行 JSON で出す。 雑音行を弾いて JSON 行を探す (probe と同 idiom)。
     out.lines()
         .find_map(|line| serde_json::from_str::<common::plugin_db::PluginDatabase>(line).ok())

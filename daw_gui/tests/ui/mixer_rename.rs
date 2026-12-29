@@ -232,7 +232,7 @@ fn f2_はカーソルのある面で改名を始める() {
     let over_mixer = PointerFrame { pos: Some(name), ..PointerFrame::default() };
     run(&mut host, &mut app, over_mixer, key(PhysicalKey::F(2)));
     assert_eq!(renaming(&app), Some((id, RenameSurface::Mixer)), "Mixer の上の F2");
-    app.handle_event(AppEvent::CancelRename(RenameTarget::Track(id)));
+    app.cur.cancel_inline_renames();
     idle(&mut host, &mut app);
 
     let over_arrangement = PointerFrame { pos: Some((2.0, 2.0)), ..PointerFrame::default() };

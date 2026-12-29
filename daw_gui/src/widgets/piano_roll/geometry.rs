@@ -215,7 +215,7 @@ pub(super) fn note_geometry_to_rect(
 }
 
 /// 内部 helper: cursor 位置がこの note のどの zone (Move / ResizeLeft / ResizeRight)
-/// に該当するかを返す。`note_hit` / `note_hover_cursor` から共通で呼ばれる。
+/// に該当するかを返す。
 ///
 /// 判定範囲 (x 方向): note rect の左右 edge から **内外** ±`edge` px (= 8px 幅のハンドル帯)。
 /// y 方向は note rect 内のみ (拡張なし、隣接 pitch との衝突回避)。
@@ -267,9 +267,8 @@ pub(super) fn note_zone_at(
     (cx < main.x + main.w || matches!(kind, NoteDragKind::ResizeRight)).then_some(kind)
 }
 
-/// visible note slice に対する hit-test 本体。`note_hit` (visible 絞り込み後) と
-/// `note_hover_cursor` が共有し、「drag で掴む note」と「hover カーソルが指す note」を
-/// 構造的に一致させる (SSoT)。
+/// visible note slice に対する hit-test 本体。`note_hit` (visible 絞り込み後) と `note_drag::grab` が共有する。
+/// hover カーソルも `grab` から決めるので、カーソルが指す note と drag で掴む note は一致する (SSoT)。
 ///
 /// 隣接 note (A.right == B.left) では両者の resize ハンドル帯が共有境界付近で重なる。
 /// このとき **cursor が rect 内部に在る note (in-rect) を、外側拡張ハンドル

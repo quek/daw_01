@@ -694,44 +694,17 @@ impl AppData {
         }
     }
 
-    /// **時間写像を変える編集** (移調 / 逆再生 / 伸縮 mode) を [`Self::mutate_audio_events_in_clip`] と
-    /// 同じ対象へ掛ける。 値が変わるひと続きは先に take を見えている窓へ詰め直す
-    /// ([`common::model::AudioEvent::rebase_take`]) — 分割の片の写像の起点は窓の外 (分割前の頭) に
-    /// あるので、詰め直さずに変えると窓の頭の音が跳ぶ (逆再生なら隣の片の音を逆に読む)。 詰め直すと
-    /// 分割していない event に掛けたのと同じく、窓に見えているひと続きの頭を起点に効く。
-    pub(crate) fn mutate_audio_event_mapping_in_clip(
+    /// **時間写像を変える編集** (移調 / 逆再生 / 伸縮 mode) を、クリップ `targets` 全部の
+    /// [`Self::mutate_audio_events_in_clip`] と同じ対象へ、1 つの編集で掛ける ([`common::model::Song::remap_audio_events`])。
+    pub(crate) fn mutate_audio_event_mapping(
         &mut self,
-        target: ClipKey,
+        targets: &[ClipKey],
         changes: impl Fn(&common::model::AudioEvent) -> bool,
-        mut f: impl FnMut(&mut common::model::AudioEvent),
-    ) {
-        let song = self.cur.song_doc.song();
-        // クリップの窓の中の平均テンポで測る (テンポカーブのある曲でも、窓ちょうどの event の終わりが合う)。
-        let secs_per_beat = song.clip_by_key(target).filter(|c| c.length_beats > 0.0).map_or_else(
-            || 60.0 / f64::from(song.bpm.max(1.0)),
-            |c| {
-                let (a, b) = c.song_window();
-                let at = |beat| common::automation::beats_to_samples(song, 1_000_000, beat);
-                #[allow(clippy::cast_precision_loss)]
-                let micros = at(b).saturating_sub(at(a)) as f64;
-                micros / 1e6 / c.length_beats
-            },
-        );
-        let native_fpb: std::collections::HashMap<common::model::AudioSourceId, f64> = song
-            .media
-            .audio_sources
-            .iter()
-            .map(|(&id, s)| (id, f64::from(s.sample_rate) * secs_per_beat))
-            .collect();
-        self.mutate_audio_events_in_clip(target, |e| {
-            if !changes(e) {
-                return;
-            }
-            if let Some(&fpb) = native_fpb.get(&e.source_id) {
-                e.rebase_take(fpb);
-            }
-            f(e);
-        });
+        f: impl Fn(&mut common::model::AudioEvent),
+    ) -> bool {
+        let targets: Vec<(ClipKey, Vec<usize>)> =
+            targets.iter().filter_map(|&key| Some((key, self.audio_edit_targets(key)?.1))).collect();
+        !targets.is_empty() && self.edit_song_checked(|song| song.remap_audio_events(&targets, changes, f))
     }
 
     /// B12-manual (r.md #8): `audio_editor_clip` の `event_idx` 番目 AudioEvent の
@@ -836,14 +809,14 @@ impl AppData {
 
     /// `song_epoch` 世代キャッシュの [`common::tempo_map::TempoMap`]。テンポカーブが
     /// 無い曲は `None` (= 呼び側は `song.bpm` の定数換算を使う)。
-    pub(crate) fn tempo_map_cached(&self) -> std::cell::Ref<'_, Option<common::tempo_map::TempoMap>> {
+    pub(crate) fn tempo_map_cached(&self) -> std::cell::Ref<'_, Option<std::rc::Rc<common::tempo_map::TempoMap>>> {
         let song = self.cur.song_doc.song();
         let epoch = self.cur.song_doc.edit_epoch();
         {
             let mut cache = self.cur.peph.tempo_map_cache.borrow_mut();
             if !cache.built || cache.epoch != epoch {
                 cache.map = common::tempo_map::has_tempo_automation(song)
-                    .then(|| common::tempo_map::TempoMap::from_song(song));
+                    .then(|| std::rc::Rc::new(common::tempo_map::TempoMap::from_song(song)));
                 cache.epoch = epoch;
                 cache.built = true;
             }
@@ -851,6 +824,15 @@ impl AppData {
         std::cell::Ref::map(self.cur.peph.tempo_map_cache.borrow(), |c| &c.map)
     }
 
+    /// 波形を描く側のテンポの写像 (表は [`Self::tempo_map_cached`])。
+    pub(crate) fn wave_tempo(&self) -> common::audio_render::TempoMap<'static> {
+        common::audio_render::TempoMap::with_table(self.cur.song_doc.song().bpm, self.tempo_map_cached().clone())
+    }
+
+    /// [`Self::wave_tempo`] の、ランチャーのセルの波形の分。曲のどこで鳴るか決まらないので、割った片の頭と同じテンポで描く。
+    pub(crate) fn cell_wave_tempo(&self) -> common::audio_render::TempoMap<'static> {
+        common::model::RawTempos::for_cells(self.cur.song_doc.song().bpm, self.tempo_map_cached().as_deref())
+    }
 
     /// D3/D4: arrangement build 用ラベルキャッシュ ([`ArrLabelCache`])。 `song_epoch`
     /// が進んでいれば全 track 名 + content ラベルを 1 度だけ作り直し、 通常フレームは

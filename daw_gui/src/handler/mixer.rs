@@ -8,6 +8,7 @@ use crate::event_device::DeviceEvent;
 use std::sync::{Arc};
 use common::model::{InstrumentSource, MAX_TRACK_GAIN, SendMode, Song};
 use common::protocol::AudioCommand;
+use common::unreadable_plugin::UnreadablePlugin;
 use daw_ui_core::DOUBLE_CLICK_INTERVAL;
 
 fn send_mut(song: &mut Song, track_id: u32, send_id: u32) -> Option<&mut common::model::Send> {
@@ -23,12 +24,14 @@ impl AppData {
         // dirty が立つ)。`set_track_volume` と同じ形: 実際に変わったときだけ
         // epoch を bump し (drag 途中の crash でも autosave に乗る)、engine へは
         // 軽量 IPC で即座に届ける (LoadSong の同期待ちでフェーダーが遅れない)。
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let changed = (song.master_gain - clamped).abs() > f32::EPSILON;
             song.master_gain = clamped;
             changed
         });
-        self.send_audio(AudioCommand::SetMasterGain { project: self.pk(), gain: clamped });
+        if changed {
+            self.send_audio(AudioCommand::SetMasterGain { project: self.pk(), gain: clamped });
+        }
     }
 
     // -------- Plugin picker -----------------------------------------------
@@ -127,7 +130,7 @@ impl AppData {
             self.cur.pipc
                 .pending_added_plugin_finalize
                 .insert(device_id, open_gui);
-            self.send_set_slot_plugin(device_id, &entry_id, None, None, Vec::new());
+            self.send_set_slot_plugin(device_id, &entry_id, (entry_format, ""), None, None, Vec::new());
         }
 
         // マスターの映像効果は、挿しただけでは手元に出ない。見る手を知らせる。
@@ -262,7 +265,8 @@ impl AppData {
 
     // -------- Plugin DB rescan --------------------------------------------
 
-    pub(crate) fn begin_rescan(&mut self) {
+    /// プラグインを探し直す。`retry_unreadable` = 前に読めなかったファイルが変わっていなくても、もう一度、長めに待って読む。
+    pub(crate) fn begin_rescan(&mut self, retry_unreadable: bool) {
         if self.ipc.is_rescanning {
             return;
         }
@@ -272,8 +276,12 @@ impl AppData {
         let job = Arc::clone(&self.ipc.child_job);
         // 検証用の起動の走査は一部の場所しか見ないので、控えに書かない。
         let cache = (!crate::background_run::is_verification()).then(common::plugin_db::default_cache_path).flatten();
-        std::thread::spawn(move || match crate::subprocess::scan_plugins(&*job) {
+        let old = self.ipc.plugin_db.clone().unwrap_or_default();
+        let known = old.unreadable().iter().filter(|u| !retry_unreadable && u.is_unchanged());
+        let skip: Vec<std::path::PathBuf> = known.map(|u| u.path.clone()).collect();
+        std::thread::spawn(move || match crate::subprocess::scan_plugins(&*job, &skip, retry_unreadable) {
             Some(mut db) => {
+                db.inherit_unreadable(&old, &skip);
                 // VST3 / CLAP とも descriptor からは port 構成が分からない
                 // (VST3 は category tag 無し、 CLAP は feature に note 出力の有無が無い)。
                 // 各プラグインを使い捨て probe プロセスで起動して note in/out・audio out
@@ -289,7 +297,7 @@ impl AppData {
                             e.format,
                             common::plugin_format::PluginFormat::Vst3
                                 | common::plugin_format::PluginFormat::Clap
-                        )
+                        ) && !skip.contains(&e.path)
                     })
                     .map(|(i, _)| i)
                     .collect();
@@ -337,14 +345,21 @@ impl AppData {
         // 走査進捗 overlay を消す (Phase B)。
         self.cur.media.load_progress = None;
         let Some(new_db) = self.ipc.rescan_result.lock().ok().and_then(|mut g| g.take()) else {
+            self.ui_ephemeral.status_message = "プラグインを探せませんでした (前の一覧のまま使います)".into();
             return;
         };
+        if let Some(note) = unreadable_note(&new_db) {
+            self.ui_ephemeral.status_message = note;
+        }
         let new_db = match self.ipc.plugin_db.as_deref() {
             // 検証用の起動の走査は一部の場所しか見ないので、見なかった分は今の一覧のまま残す。
             Some(old) if crate::background_run::is_verification() => {
                 let unseen = old.entries().iter().filter(|e| new_db.find_by_id(&e.id).is_none());
                 let entries = new_db.entries().iter().chain(unseen).cloned().collect();
+                let seen = |u: &UnreadablePlugin| new_db.is_unreadable(&u.path) || new_db.still_lists(u);
+                let unread = new_db.unreadable().iter().chain(old.unreadable().iter().filter(|u| !seen(u))).cloned().collect();
                 common::plugin_db::PluginDatabase::new(entries, None, common::plugin_db::PORT_PROBE_VERSION)
+                    .with_unreadable(unread)
             }
             _ => new_db,
         };
@@ -402,7 +417,7 @@ impl AppData {
         // SetSongBpmFromScrub と同 idiom: 値が実際に変わったときだけ dirty を立てて
         // autosave に乗せる (= edit_song_checked が changed のときだけ epoch を bump、
         // drag 途中 crash でも保存)。
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let Some(t) = song.tracks.iter_mut().find(|t| t.id == track_id) else {
                 return false;
             };
@@ -410,8 +425,9 @@ impl AppData {
             t.volume = v;
             changed
         });
-        let msg = AudioCommand::SetTrackVolume { project: self.pk(), track: track_id, volume: v };
-        self.send_audio(msg);
+        if changed {
+            self.send_audio(AudioCommand::SetTrackVolume { project: self.pk(), track: track_id, volume: v });
+        }
         // gui_01 #028 §7.3: knob 操作で last-touched param を更新。
         // `A` キー shortcut の source になる。
         let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume);
@@ -424,7 +440,7 @@ impl AppData {
         if !self.cur.song_doc.song().tracks.iter().any(|t| t.id == track_id) {
             return;
         }
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let Some(t) = song.tracks.iter_mut().find(|t| t.id == track_id) else {
                 return false;
             };
@@ -432,8 +448,9 @@ impl AppData {
             t.pan = p;
             changed
         });
-        let msg = AudioCommand::SetTrackPan { project: self.pk(), track: track_id, pan: p };
-        self.send_audio(msg);
+        if changed {
+            self.send_audio(AudioCommand::SetTrackPan { project: self.pk(), track: track_id, pan: p });
+        }
         let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Pan);
         self.note_param_written(track_id, target, "Pan".to_string());
     }
@@ -557,7 +574,7 @@ impl AppData {
             return;
         };
         // 値が変わったときだけ dirty (edit_song_checked が epoch を bump)。
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let Some(send) = send_mut(song, track_id, send_id) else {
                 return false;
             };
@@ -565,12 +582,14 @@ impl AppData {
             send.gain = g;
             changed
         });
-        self.send_audio(AudioCommand::SetSendGain {
-            project: self.pk(),
-            track: track_id,
-            send_id,
-            gain: g,
-        });
+        if changed {
+            self.send_audio(AudioCommand::SetSendGain {
+                project: self.pk(),
+                track: track_id,
+                send_id,
+                gain: g,
+            });
+        }
         let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::SendGain { send_id, legacy_send_idx: None });
         self.note_param_written(track_id, target, format!("Send {}", position + 1));
     }
@@ -589,7 +608,7 @@ impl AppData {
         if self.send_position(track_id, send_id).is_none() {
             return;
         }
-        self.edit_song_checked(|song| {
+        let changed = self.edit_song_checked(|song| {
             let Some(send) = send_mut(song, track_id, send_id) else {
                 return false;
             };
@@ -597,12 +616,14 @@ impl AppData {
             send.enabled = enabled;
             changed
         });
-        self.send_audio(AudioCommand::SetSendEnabled {
-            project: self.pk(),
-            track: track_id,
-            send_id,
-            enabled,
-        });
+        if changed {
+            self.send_audio(AudioCommand::SetSendEnabled {
+                project: self.pk(),
+                track: track_id,
+                send_id,
+                enabled,
+            });
+        }
     }
 
     /// センドの並びの中の位置 (表示名の番号用)。 無ければ `None`。
@@ -734,11 +755,12 @@ impl AppData {
             .iter()
             .filter(|e| {
                 !master
+                    || e.unreadable.is_some()
                     || (e.categories.iter().any(|c| matches!(c, PluginCategory::Fx | PluginCategory::Video | PluginCategory::Native))
                         // master の映像 device は画面にかける shader だけ (配置・可視化・字幕は master では何もしない)。
                         && (!e.categories.contains(&PluginCategory::Video) || crate::video_fx::shader_def(&e.id).is_some()))
             })
-            .filter(|e| category.is_none_or(|want| e.categories.iter().any(|c| c.matches_filter(want))))
+            .filter(|e| e.unreadable.is_some() || category.is_none_or(|want| e.categories.iter().any(|c| c.matches_filter(want))))
             .filter(|e| {
                 query.is_empty()
                     || crate::fuzzy::subsequence_match(&e.name, query)
@@ -759,6 +781,13 @@ impl AppData {
         crate::app::resolve_plugin_name(&self.ipc.plugin_db, inst)
     }
 
+}
+
+/// 読めなかったプラグインの、画面下の 1 行。
+fn unreadable_note(db: &common::plugin_db::PluginDatabase) -> Option<String> {
+    let kept = |u: &UnreadablePlugin| if db.still_lists(u) { "。前に読めたときの内容で使います" } else { "" };
+    let each: Vec<String> = db.unreadable().iter().map(|u| format!("{} ({}{})", u.name(), u.problem.why(), kept(u))).collect();
+    (!each.is_empty()).then(|| format!("読めなかったプラグイン: {}", each.join("、")))
 }
 
 /// probe subprocess が持ち帰った capability を DB entry へ写す。

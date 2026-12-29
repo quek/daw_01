@@ -291,7 +291,7 @@ function stageRamp() {
   check(c.source.sample_rate === SR && c.source.channels === 2, "素材の形式: " + JSON.stringify(c.source));
   check(c.source.frames > SR && c.source.frames < SR * 4, "録れた長さ: " + c.source.frames);
   check(
-    c.event.source_start_frames === 0 && c.event.source_end_frames === c.source.frames && c.event.stretch_mode === "Raw",
+    c.event.source_start_frames === 0 && c.event.source_end_frames === c.source.frames && c.event.stretch_mode === "Stretch",
     "event: " + JSON.stringify(c.event),
   );
   check(

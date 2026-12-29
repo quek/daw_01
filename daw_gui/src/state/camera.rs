@@ -138,7 +138,7 @@ pub struct ScreenLook {
     /// ピアノロールの表示状態を **クリップごと** (`ClipKey`) に記憶する
     /// (Ableton Live / Bitwig 流)。 旧来のフラットな `pianoroll_zoom_x` 等は撤去し、
     /// `selected_clip` (= 現在ピアノロールで開いているクリップの `ClipKey`) で引く
-    /// accessor (`pianoroll_zoom_x()` / `pianoroll_zoom_y()` / `pianoroll_top_pitch()` /
+    /// accessor (`pianoroll_zoom_x()` / `pianoroll_top_pitch()` /
     /// `pianoroll_scroll_beat()`) に一本化した (= 重複所有を作らない、 SSoT)。 entry が
     /// 無い (= 初回選択) クリップは `select_clip` が `fit_piano_roll_to_clip` で埋める。
     /// `ViewState.piano_roll_views` として永続化される。
