@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use fake_vst3::{FakeClass, FakeFactory, FakePlugin, as_factory, cid};
 use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
+use vst3::Steinberg::Vst::IHostApplication;
 use vst3::Steinberg::{
     FIDString, IPlugFrame, IPlugView, IPlugViewTrait, TBool, ViewRect, char16, int16, kNotImplemented, kResultFalse, kResultTrue,
     tresult,
@@ -164,4 +165,33 @@ fn closing_one_editor_keeps_the_run_loop_of_the_other() {
     drop(b);
     drop(module);
     assert!(!shared.timer.fires(), "DSO を畳んだ後");
+}
+
+/// class を作る前に `setHostContext` で受けた context の run loop が、エディタを開かなくても回る。DSO を畳むと止まる。
+#[test]
+fn the_factory_gets_a_host_context_whose_run_loop_works_without_an_editor() {
+    let _entered = crate::run_loop::enter();
+    let factory = FakeFactory::new(Vec::new());
+    let module = Vst3Module::from_factory(as_factory(&factory));
+    let contexts = factory.contexts.lock().unwrap().clone();
+    let [Some(context)] = &contexts[..] else { panic!("setHostContext は 1 回: {}", contexts.len()) };
+    assert!(context.cast::<IHostApplication>().is_some());
+    let run_loop = context.cast::<IRunLoop>().expect("IRunLoop を取れる");
+    let timer = Timer::default();
+    let handler = ComWrapper::new(timer.clone()).to_com_ptr::<ITimerHandler>().unwrap();
+    assert_eq!(unsafe { run_loop.registerTimer(handler.as_ptr(), 10) }, kResultTrue);
+    assert!(timer.fires());
+    drop(module);
+    assert!(!timer.fires(), "DSO を畳んだ後");
+}
+
+/// 登録を回す人がいない走査では、run loop を持たない context を渡す。
+#[test]
+fn a_scan_gets_a_host_context_without_a_run_loop() {
+    let factory = FakeFactory::new(Vec::new());
+    let _module = Vst3Module::from_factory(as_factory(&factory));
+    let contexts = factory.contexts.lock().unwrap().clone();
+    let [Some(context)] = &contexts[..] else { panic!("setHostContext は 1 回: {}", contexts.len()) };
+    assert!(context.cast::<IHostApplication>().is_some());
+    assert!(context.cast::<IRunLoop>().is_none());
 }

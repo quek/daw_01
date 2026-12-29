@@ -6,7 +6,7 @@
 //! Host-side VST3 COM objects exposed to plugins.
 //!
 //! - `Vst3HostApp` — the context (`IHostApplication` + `Linux::IRunLoop`) handed to `IComponent::initialize`
-//!   / `IEditController::initialize`.
+//!   / `IEditController::initialize` and `IPluginFactory3::setHostContext`.
 //! - `Vst3ComponentHandler` — receives `beginEdit` / `performEdit` / `endEdit`
 //!   / `restartComponent` from the controller. MVP: log-and-return-OK.
 //! - `Vst3PlugFrame` — receives `resizeView` from the editor's `IPlugView`
@@ -36,14 +36,12 @@ use crate::vst3_controller_feed::ControllerFeed;
 
 // --- IHostApplication ------------------------------------------------------
 
-/// ホストの context (`initialize` に渡す。instance に 1 つ)。
+/// ホストの context。`initialize` に渡すもの (instance に 1 つ) と、`IPluginFactory3::setHostContext` に渡すもの (DSO に
+/// 1 つ、[`crate::module_cache::Vst3Module`])。
 ///
 /// Linux には共通の event loop が無いので、エディタを閉じている間に main thread で動くには、プラグインはここから
-/// `Linux::IRunLoop` を取る (`IPlugFrame` の run loop はエディタを開いている間だけ)。無いと、Renoise Redux は閉じている間に
-/// 遅れの変更 (`kLatencyChanged`) を知らせてこなかった (2026-12-29、1.4.5)。
-///
-/// 規格のもう 1 つの口 `IPluginFactory3::setHostContext` (VST3 SDK 3.7.9 から) には渡していない: JUCE はそれを受けると自前の
-/// message thread を止めて全 instance の仕事を plugin-main に載せるので、1 本の固まりや重い処理がほかへ及ぶ。
+/// `Linux::IRunLoop` を取る。規格の口は `setHostContext` だけだが、Renoise Redux は `initialize` の方しか見ず、そこに無いと
+/// 閉じている間に遅れの変更 (`kLatencyChanged`) を知らせてこなかった (2026-12-29、1.4.5)。
 pub struct Vst3HostApp {
     /// この番地が登録の持ち主の印になる ([`Self::run_loop_owner`]) ので、大きさ 0 にしない。
     _address: u8,

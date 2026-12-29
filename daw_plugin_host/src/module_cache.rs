@@ -35,10 +35,11 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::version::clap_version_is_compatible;
 use libloading::{Library, Symbol};
-use vst3::{ComPtr, ComWrapper, Steinberg::IPluginFactory};
+use vst3::Steinberg::{FUnknown, IPluginFactory, IPluginFactory3, IPluginFactory3Trait, kResultOk};
+use vst3::{ComPtr, ComWrapper};
 
 use crate::plugin_instance::HostCallbacks;
-use crate::vst3_host::{Vst3HostApp, Vst3PlugFrame};
+use crate::vst3_host::{Vst3HostApp, Vst3PlugFrame, Vst3ProbeHostApp};
 use crate::vst3_scan::resolve_vst3_dso;
 
 /// module exit (`ModuleExit`) の形。引数なしで `bool` を返す。
@@ -114,7 +115,7 @@ pub struct Vst3Module {
     /// `GetPluginFactory()` の戻り。`Drop` で `dso` より先に release する。
     factory: Option<ComPtr<IPluginFactory>>,
     dso: Option<Vst3Dso>,
-    /// この番地が、run loop の登録の持ち主の印。
+    /// `setHostContext` に渡す context。この番地が、run loop の登録の持ち主の印。
     context: ComWrapper<Vst3HostApp>,
     /// この DSO のエディタに渡した `IPlugFrame`。JUCE 8.0.1 以前は、エディタを閉じた後も、そこから取った `IRunLoop` を参照を
     /// 持たずに覚えていて、次のエディタを開くときに呼ぶ。instance が消えても DSO を畳むまで残す。
@@ -131,13 +132,9 @@ impl Vst3Module {
     }
 
     fn new(dso_path: &Path, factory: ComPtr<IPluginFactory>, dso: Option<Vst3Dso>) -> Self {
-        Self {
-            path: dso_path.to_path_buf(),
-            factory: Some(factory),
-            dso,
-            context: ComWrapper::new(Vst3HostApp::new()),
-            frames: Mutex::default(),
-        }
+        let context = ComWrapper::new(Vst3HostApp::new());
+        set_host_context(&factory, &context);
+        Self { path: dso_path.to_path_buf(), factory: Some(factory), dso, context, frames: Mutex::default() }
     }
 
     /// DSO を読まずに、テストの factory から作る。
@@ -161,6 +158,28 @@ impl Vst3Module {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+/// エディタを閉じている間も使える run loop を、class を作る前に渡す (`IPluginFactory3`、VST3 SDK 3.7.9 から。
+/// `iplugview.h` の "Linux specific")。
+///
+/// 渡さないと、VSTGUI 4.15 はエディタを開いた所で落ち、JUCE はエディタを 1 度開いて閉じると全 instance の裏の仕事が
+/// 止まる。代わりに JUCE は、始めから全 instance の仕事を plugin-main に載せる (自前の message thread を止める) ので、
+/// 1 本の重い処理がほかへ及ぶ。エディタを 1 度開いた後は、渡さなくても同じ。
+fn set_host_context(factory: &ComPtr<IPluginFactory>, context: &ComWrapper<Vst3HostApp>) {
+    let Some(factory) = factory.cast::<IPluginFactory3>() else { return };
+    // 登録を回す人がいない所 (走査・ベンチ) では、run loop を持たない context を渡す (`Vst3ProbeHostApp` の doc)。
+    let context = if crate::run_loop::is_running() {
+        context.to_com_ptr::<FUnknown>()
+    } else {
+        ComWrapper::new(Vst3ProbeHostApp).to_com_ptr::<FUnknown>()
+    };
+    let Some(context) = context else { return };
+    // SAFETY: 生きた context。残すプラグインは参照を持つ。
+    let res = unsafe { factory.setHostContext(context.as_ptr()) };
+    if res != kResultOk {
+        tracing::debug!(res = format!("{res:#x}"), "IPluginFactory3::setHostContext non-OK (continuing)");
     }
 }
 

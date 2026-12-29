@@ -121,6 +121,11 @@ impl Entered {
     }
 }
 
+/// このスレッドで登録を受け付けているか ([`enter`] の間)。
+pub fn is_running() -> bool {
+    with(|_| ()).is_some()
+}
+
 fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> Option<R> {
     REGISTRY.with(|r| r.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
