@@ -905,8 +905,7 @@ impl Drop for Vst3Plugin {
         // r.md #65: **`gui_destroy` を通す**。手書きで `removed()` だけ呼ぶと
         // (a) `view_alive` / `editor_window_id` が落ちず、`InstanceRecord` の drop 順
         // (plugin → editor) の隙間で `Vst3Sizer` が「alive なのに dangling」な
-        // `*mut IPlugView` を指し、(b) `setFrame(nullptr)` → `removed()` の順序も
-        // 踏めない。CLAP 側 (`ClapPlugin::drop`) と同じく契約を 1 箇所に集約する。
+        // `*mut IPlugView` を指し、(b) 閉じる順も踏めない。CLAP 側 (`ClapPlugin::drop`) と同じく契約を 1 箇所に集約する。
         LoadedPlugin::gui_destroy(self);
         self.component_handler.unbind();
         if self.processing {
@@ -918,9 +917,6 @@ impl Drop for Vst3Plugin {
             unsafe {
                 self.component.setActive(0);
             }
-        }
-        if let Some(frame) = &self.plug_frame {
-            frame.detach();
         }
         tracing::info!(name = %self.name, path = %self.path.display(), "VST3 plugin destroyed");
     }
@@ -1306,7 +1302,8 @@ impl LoadedPlugin for Vst3Plugin {
             "VST3 isPlatformTypeSupported(X11EmbedWindowID)"
         );
         // Attach the plug-frame so resize requests get routed back.
-        let frame = self.plug_frame.get_or_insert_with(|| self._module.plug_frame(&self.callbacks));
+        let frame = self.plug_frame.get_or_insert_with(|| self._module.plug_frame());
+        frame.open(&self.callbacks);
         let frame = frame.to_com_ptr::<vst3::Steinberg::IPlugFrame>().context("plug_frame has no IPlugFrame")?;
         let set_frame_res = unsafe { view.setFrame(frame.as_ptr()) };
         tracing::info!(
@@ -1418,18 +1415,19 @@ impl LoadedPlugin for Vst3Plugin {
         self.view_alive.store(false, Ordering::Release);
         self.editor_window_id.store(0, Ordering::Release);
         if let Some(view) = self.view.take() {
-            if self.gui_attached.get() {
-                unsafe {
-                    // editorhost `WindowController::closePlugView` と同じ順:
-                    // frame を外してから `removed()`。逆だと `removed()` の中から
-                    // 飛んでくる resizeView が、もう窓を持たない frame に届く。
-                    let _ = view.setFrame(std::ptr::null_mut());
+            // `removed()` の中から来る resizeView を断る。
+            if let Some(frame) = &self.plug_frame {
+                frame.close();
+            }
+            // JUCE のホストと同じ順 (`juce_VST3PluginFormat.cpp` の `~VST3PluginWindow`)。SDK の editorhost は逆だが、JUCE
+            // 6.0〜8.0.1 は `removed()` の中で frame から run loop を引いて登録を外すので、先に frame を外すと外せない。
+            unsafe {
+                if self.gui_attached.replace(false) {
                     let _ = view.removed();
                 }
-                self.gui_attached.set(false);
+                let _ = view.setFrame(std::ptr::null_mut());
             }
-            // view が `IRunLoop` で登録した fd / タイマーはここで外さない: ほかの instance の分も混ざっている
-            // (`Vst3Module` の doc)。外すのはプラグイン自身で、残りは DSO を畳むときに外す。
+            self._module.editor_closed();
             tracing::info!(plugin = %self.name, registrations = self._module.registrations(), "VST3 editor closed");
             // view ComPtr drops -> release.
             drop(view);

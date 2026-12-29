@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use common::plugin_format::PluginFormat;
 use common::protocol::{DeviceAddr, PluginCommand, ProjectKey, SlotState};
 use fake_vst3::{Editor, FakeClass, FakeComponent, FakeController, FakeFactory, FakePlugin, FakeView, Model, as_factory, cid};
-use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
+use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
 use vst3::Steinberg::Vst::{IComponentHandlerTrait, IHostApplication, RestartFlags_};
 use vst3::Steinberg::{FUnknown, kResultTrue};
 use vst3::{Class, ComPtr, ComWrapper};
@@ -104,6 +104,148 @@ fn closing_one_editor_keeps_the_run_loop_of_the_other() {
     drop(b);
     drop(module);
     assert!(!shared.timer.fires(), "DSO を畳んだ後");
+}
+
+/// 1 byte 書いてある pipe の読む側。誰も読まない限り、読めるまま。
+struct ReadyPipe([i32; 2]);
+
+impl ReadyPipe {
+    fn new() -> Self {
+        let mut fds = [0; 2];
+        unsafe {
+            assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+            assert_eq!(libc::write(fds[1], [0u8].as_ptr().cast(), 1), 1);
+        }
+        Self(fds)
+    }
+}
+
+impl Drop for ReadyPipe {
+    fn drop(&mut self) {
+        for fd in self.0 {
+            unsafe { libc::close(fd) };
+        }
+    }
+}
+
+/// run loop を何周か回し、poll がすぐ返った回数を返す。
+fn turn_run_loop() -> usize {
+    (0..3)
+        .filter(|_| {
+            let mut fds = Vec::new();
+            crate::run_loop::append_pollfds(&mut fds);
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 0) } > 0;
+            crate::run_loop::dispatch(&fds, Instant::now());
+            ready
+        })
+        .count()
+}
+
+/// JUCE 6.0 の作り: view 自身が handler で、`removed()` のときに frame から引いて外す。frame が無ければ何も読まない。
+struct ViewHandler {
+    pipe: Rc<ReadyPipe>,
+    called: Rc<Cell<u32>>,
+}
+
+impl Editor for ViewHandler {
+    fn fd(&self) -> Option<i32> {
+        Some(self.pipe.0[0])
+    }
+
+    fn on_fd(&self) {
+        self.called.set(self.called.get() + 1);
+    }
+}
+
+#[derive(Default)]
+struct FdCounter(Rc<Cell<u32>>);
+
+impl Class for FdCounter {
+    type Interfaces = (IEventHandler,);
+}
+
+impl IEventHandlerTrait for FdCounter {
+    unsafe fn onFDIsSet(&self, _fd: i32) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+/// JUCE 6.1 の作り: 同じ DSO の view が 1 つの handler を分け合い、どの view の frame にも載せる。外すのは `removed()` のときの
+/// frame からだけ。本物は、最後の view と一緒に (ホストの参照に関係なく) handler を消す。
+struct SharedHandler {
+    pipe: Rc<ReadyPipe>,
+    handler: ComPtr<IEventHandler>,
+}
+
+impl Editor for SharedHandler {
+    fn attached(&self, _parent: *mut c_void, run_loop: &ComPtr<IRunLoop>) {
+        assert_eq!(unsafe { run_loop.registerEventHandler(self.handler.as_ptr(), self.pipe.0[0]) }, kResultTrue);
+    }
+
+    fn removed(&self, frame: Option<&ComPtr<IRunLoop>>) {
+        if let Some(run_loop) = frame {
+            unsafe { run_loop.unregisterEventHandler(self.handler.as_ptr()) };
+        }
+    }
+}
+
+/// `removed()` のときに frame から run loop を引いて登録を外すプラグインでも、2 枚の片方を閉じると残りは動き続け、最後の
+/// 1 枚を閉じると登録が残らない (残ると、消えた handler を呼ぶか、誰も読まない fd で run loop が空回りする)。
+#[test]
+fn closing_the_last_editor_leaves_no_registration() {
+    let _entered = crate::run_loop::enter();
+    let pipe = Rc::new(ReadyPipe::new());
+    let called = Rc::new(Cell::new(0));
+    let view_handler = {
+        let (pipe, called) = (Rc::clone(&pipe), Rc::clone(&called));
+        move |_: bool| Some(FakeView::create(ViewHandler { pipe: Rc::clone(&pipe), called: Rc::clone(&called) }))
+    };
+    let shared_handler = {
+        let handler = ComWrapper::new(FdCounter(Rc::clone(&called))).to_com_ptr::<IEventHandler>().unwrap();
+        let pipe = Rc::clone(&pipe);
+        move |_: bool| Some(FakeView::create(SharedHandler { pipe: Rc::clone(&pipe), handler: handler.clone() }))
+    };
+    for create in [
+        class(b'P', "Audio Module Class", move || FakePlugin::unknown(None, view_handler.clone())),
+        class(b'P', "Audio Module Class", move || FakePlugin::unknown(None, shared_handler.clone())),
+    ] {
+        let module = Vst3Module::from_factory(as_factory(&FakeFactory::new(vec![create])));
+        let (mut a, mut b) = (load(&module), load(&module));
+        // どちらを先に閉じても、開き直しても同じ。
+        for first in [true, false] {
+            open_editor(&mut a);
+            open_editor(&mut b);
+            let (x, y) = if first { (&mut a, &mut b) } else { (&mut b, &mut a) };
+            x.gui_destroy();
+            called.set(0);
+            turn_run_loop();
+            assert!(called.get() >= 3, "残した 1 枚へ届く: {}", called.get());
+            y.gui_destroy();
+            assert_eq!(module.registrations(), 0);
+            called.set(0);
+            assert_eq!((turn_run_loop(), called.get()), (0, 0), "閉じた後に空回りしない");
+        }
+    }
+}
+
+/// 最後のエディタが外し忘れた登録は、閉じるときに外れる。`setHostContext` の run loop への登録は残る。
+#[test]
+fn closing_the_last_editor_keeps_the_registrations_of_the_factory_context() {
+    let _entered = crate::run_loop::enter();
+    let shared = Rc::new(SharedLoop::default());
+    let factory = FakeFactory::new(vec![plugin_class(&shared)]);
+    let module = Vst3Module::from_factory(as_factory(&factory));
+    let run_loop = factory.contexts.borrow()[0].as_ref().unwrap().cast::<IRunLoop>().unwrap();
+    let background = Timer::default();
+    let handler = ComWrapper::new(background.clone()).to_com_ptr::<ITimerHandler>().unwrap();
+    unsafe { run_loop.registerTimer(handler.as_ptr(), 10) };
+    let mut plugin = load(&module);
+    open_editor(&mut plugin);
+    assert_eq!(module.registrations(), 2);
+    plugin.gui_destroy();
+    assert_eq!(module.registrations(), 1);
+    assert!(background.fires());
+    assert!(!shared.timer.fires());
 }
 
 /// class を作る前に `setHostContext` で受けた context の run loop が、エディタを開かなくても回る。DSO を畳むと止まる。

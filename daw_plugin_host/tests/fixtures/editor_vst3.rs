@@ -58,7 +58,7 @@ impl Editor for Resize {
         self.ui.replace(Some(Ui::open(parent, self.size.get(), EventMask::NO_EVENT)));
     }
 
-    fn removed(&self) {
+    fn removed(&self, _frame: Option<&ComPtr<IRunLoop>>) {
         self.ui.take();
     }
 
@@ -96,7 +96,7 @@ impl Editor for Focus {
         self.0.replace(Some(Ui::open(parent, self.size(), events)));
     }
 
-    fn removed(&self) {
+    fn removed(&self, _frame: Option<&ComPtr<IRunLoop>>) {
         self.0.take();
     }
 

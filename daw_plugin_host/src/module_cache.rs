@@ -38,7 +38,6 @@ use libloading::{Library, Symbol};
 use vst3::Steinberg::{FUnknown, IPluginFactory, IPluginFactory3, IPluginFactory3Trait, kResultOk};
 use vst3::{ComPtr, ComWrapper};
 
-use crate::plugin_instance::HostCallbacks;
 use crate::run_loop::Registrations;
 use crate::vst3_host::{Vst3HostApp, Vst3PlugFrame};
 use crate::vst3_scan::resolve_vst3_dso;
@@ -105,19 +104,21 @@ impl Drop for Vst3Dso {
 
 /// 読み込み済みの VST3 モジュール。
 ///
-/// 畳む順が契約で、フィールドの順がそれ: run loop の登録 → `factory` → `dso` (module exit → `dlclose`)。後ろの 2 つは SDK の
+/// 畳む順が契約で、`Drop` とフィールドの順がそれ: run loop の登録 → `factory` → `dso` (module exit → `dlclose`)。後ろの 2 つは SDK の
 /// デストラクタと同じ順。ホストの側の物 (`host_app` / `context` / `frames`) は DSO より長く生きる (module exit がまだ触りうる)。
 ///
-/// **run loop の登録の持ち主は DSO に 1 つ**: JUCE と VSTGUI は、同じ DSO の全 instance の fd を、どれか 1 枚のエディタから
-/// 取った run loop にまとめて載せる。エディタや instance ごとに外すと、残ったエディタまで止まる。
+/// **エディタの run loop の登録は、外し忘れても、その DSO の最後のエディタが閉じるまで残す** ([`Self::editor_closed`]):
+/// VSTGUI は同じ DSO の全 instance の fd を、最初に開いたエディタから取った run loop にまとめて載せる。閉じるたびに
+/// 外すと、残ったエディタまで止まる。持ち主は frame ごとに分ける: JUCE 6.1 は全部のエディタの frame に同じ handler を
+/// 載せ、閉じる 1 枚の frame からだけ外す。`setHostContext` の context への登録は、エディタと関係なく DSO を畳むまで残る。
 pub struct Vst3Module {
-    /// 解除し忘れた登録を、handler のコードが消える前に外す。
+    /// `setHostContext` の context への登録を、handler のコードが消える前に外す。
     _run_loop: Registrations,
     /// `GetPluginFactory()` の戻り。
     factory: ComPtr<IPluginFactory>,
     /// テストの factory から作ったときだけ `None`。
     _dso: Option<Vst3Dso>,
-    /// この番地が、run loop の登録の持ち主の印。
+    /// `setHostContext` に渡した物。
     host_app: ComWrapper<Vst3HostApp>,
     /// `setHostContext` に渡した context。参照を持たずに覚えるプラグインのため、DSO を畳むまで残す。
     _context: Option<ComPtr<FUnknown>>,
@@ -157,11 +158,28 @@ impl Vst3Module {
         Arc::new(Self::new(Path::new("fake.vst3"), factory, None))
     }
 
-    /// instance 1 つのエディタに渡す `IPlugFrame`。instance が消えるときに [`Vst3PlugFrame::detach`] する。
-    pub fn plug_frame(&self, callbacks: &Arc<HostCallbacks>) -> ComWrapper<Vst3PlugFrame> {
-        let frame = ComWrapper::new(Vst3PlugFrame::new(Arc::clone(callbacks), self.host_app.run_loop_owner()));
+    /// instance 1 つのエディタに渡す `IPlugFrame`。
+    pub fn plug_frame(&self) -> ComWrapper<Vst3PlugFrame> {
+        let frame = ComWrapper::new(Vst3PlugFrame::default());
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).push(frame.clone());
         frame
+    }
+
+    /// エディタを 1 枚閉じた。その DSO の最後の 1 枚なら、frame から取った run loop に残った登録を外す。view を release する
+    /// **前に** 呼ぶ: JUCE 6.1 は handler を、ホストの参照に関係なく最後の view と一緒に消す。
+    pub fn editor_closed(&self) {
+        if !self.frames().iter().any(|f| f.is_open()) {
+            self.purge_frames();
+        }
+    }
+
+    fn purge_frames(&self) {
+        // 外した handler の release がここへ戻ってきうるので、借用を手放してから。
+        self.frames().iter().for_each(|f| crate::run_loop::purge(f.run_loop_owner()));
+    }
+
+    fn frames(&self) -> Vec<ComWrapper<Vst3PlugFrame>> {
+        self.frames.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// このモジュールの唯一の factory。全インスタンスがこれを共有する。
@@ -171,7 +189,9 @@ impl Vst3Module {
 
     /// この DSO が run loop に載せている fd とタイマーの数 (エディタが外し忘れた物を、ログで見るため)。
     pub fn registrations(&self) -> usize {
-        crate::run_loop::count(self.host_app.run_loop_owner())
+        let frames = self.frames();
+        let owners = frames.iter().map(|f| f.run_loop_owner()).chain([self.host_app.run_loop_owner()]);
+        owners.map(crate::run_loop::count).sum()
     }
 
     pub fn path(&self) -> &Path {
@@ -200,6 +220,7 @@ fn set_host_context(factory: &ComPtr<IPluginFactory>, host_app: &ComWrapper<Vst3
 
 impl Drop for Vst3Module {
     fn drop(&mut self) {
+        self.purge_frames();
         tracing::info!(path = %self.path.display(), "VST3 module unloading (module exit + unload)");
     }
 }

@@ -510,27 +510,31 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
 
 // --- IPlugFrame ------------------------------------------------------------
 
+#[derive(Default)]
 pub struct Vst3PlugFrame {
-    /// instance が消えたら `None` ([`Self::detach`])。
+    /// エディタが開いている間だけ `Some` ([`Self::open`])。
     callbacks: Mutex<Option<Arc<HostCallbacks>>>,
-    run_loop_owner: crate::run_loop::Owner,
 }
 
 impl Vst3PlugFrame {
-    /// `run_loop_owner` = ここから取った run loop に登録された fd / タイマーの持ち主 (DSO に 1 つ、
-    /// [`crate::module_cache::Vst3Module`])。
-    pub fn new(callbacks: Arc<HostCallbacks>, run_loop_owner: crate::run_loop::Owner) -> Self {
-        Self { callbacks: Mutex::new(Some(callbacks)), run_loop_owner }
+    /// エディタを開く。`resizeView` を `callbacks` の窓へ届ける。
+    pub fn open(&self, callbacks: &Arc<HostCallbacks>) {
+        *self.callbacks.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(callbacks));
     }
 
-    /// instance から切り離す。この物はプラグインが覚えていて残るが、以後の `resizeView` は、同じ場所に載り直した別の
-    /// プラグインへ届かない。
-    pub fn detach(&self) {
+    /// エディタを閉じ始める。この物はプラグインが覚えていて残るが、以後の `resizeView` は断る (閉じる途中の頼みも、
+    /// 同じ場所に載り直した別のプラグインの窓へ届かない)。
+    pub fn close(&self) {
         self.callbacks.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 
-    fn run_loop_owner(&self) -> crate::run_loop::Owner {
-        self.run_loop_owner
+    pub fn is_open(&self) -> bool {
+        self.callbacks.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
+    /// ここから取った run loop に登録された fd / タイマーの持ち主 ([`crate::run_loop::Owner`])。
+    pub fn run_loop_owner(&self) -> crate::run_loop::Owner {
+        std::ptr::from_ref(self) as usize
     }
 }
 

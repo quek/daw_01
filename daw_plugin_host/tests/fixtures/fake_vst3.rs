@@ -11,7 +11,7 @@ use vst3::Steinberg::Vst::{
     IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IParamValueQueueTrait, IParameterChangesTrait, IoMode, MediaType, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo,
     SpeakerArrangement, String128, TChar,
 };
-use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
+use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
 use vst3::Steinberg::{
     FIDString, FUnknown, IBStream, IBStreamTrait, IPlugFrame, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2Trait, IPluginFactory3,
     IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PClassInfoW, PFactoryInfo, TBool, TUID, ViewRect, char16, int16, int32,
@@ -379,7 +379,15 @@ pub trait Editor {
 
     fn attached(&self, _parent: *mut c_void, _run_loop: &ComPtr<IRunLoop>) {}
 
-    fn removed(&self) {}
+    /// `frame` = まだ設定されている frame の run loop。
+    fn removed(&self, _frame: Option<&ComPtr<IRunLoop>>) {}
+
+    /// view 自身が `IEventHandler` になって見る fd (JUCE 6.0 の作り)。
+    fn fd(&self) -> Option<i32> {
+        None
+    }
+
+    fn on_fd(&self) {}
 
     fn size(&self) -> (i32, i32) {
         (320, 240)
@@ -398,19 +406,31 @@ pub struct FakeView<E> {
     run_loop: RefCell<Option<ComPtr<IRunLoop>>>,
     /// 自分 (`registerTimer` に渡す)。
     timer: Cell<*mut ITimerHandler>,
+    event: Cell<*mut IEventHandler>,
 }
 
 impl<E: Editor + 'static> FakeView<E> {
     pub fn create(editor: E) -> ComPtr<IPlugView> {
-        let this = Self { editor, frame: RefCell::default(), run_loop: RefCell::default(), timer: Cell::new(std::ptr::null_mut()) };
+        let this = Self { editor, frame: RefCell::default(), run_loop: RefCell::default(), timer: Cell::new(std::ptr::null_mut()), event: Cell::new(std::ptr::null_mut()) };
         let this = ComWrapper::new(this);
+        this.event.set(this.as_com_ref::<IEventHandler>().unwrap().as_ptr());
         this.timer.set(this.as_com_ref::<ITimerHandler>().unwrap().as_ptr());
         this.to_com_ptr::<IPlugView>().unwrap()
+    }
+
+    fn frame_run_loop(&self) -> Option<ComPtr<IRunLoop>> {
+        self.frame.borrow().as_ref().and_then(ComPtr::cast::<IRunLoop>)
     }
 }
 
 impl<E: Editor + 'static> Class for FakeView<E> {
-    type Interfaces = (IPlugView, ITimerHandler);
+    type Interfaces = (IPlugView, ITimerHandler, IEventHandler);
+}
+
+impl<E: Editor + 'static> IEventHandlerTrait for FakeView<E> {
+    unsafe fn onFDIsSet(&self, _fd: int32) {
+        self.editor.on_fd();
+    }
 }
 
 impl<E: Editor + 'static> ITimerHandlerTrait for FakeView<E> {
@@ -428,8 +448,11 @@ impl<E: Editor + 'static> IPlugViewTrait for FakeView<E> {
     }
 
     unsafe fn attached(&self, parent: *mut c_void, _type: FIDString) -> tresult {
-        let run_loop = self.frame.borrow().as_ref().and_then(ComPtr::cast::<IRunLoop>).expect("IPlugFrame から IRunLoop を取れる");
+        let run_loop = self.frame_run_loop().expect("IPlugFrame から IRunLoop を取れる");
         self.editor.attached(parent, &run_loop);
+        if let Some(fd) = self.editor.fd() {
+            unsafe { run_loop.registerEventHandler(self.event.get(), fd) };
+        }
         if E::TICK_MS > 0 {
             unsafe { run_loop.registerTimer(self.timer.get(), E::TICK_MS) };
         }
@@ -442,7 +465,11 @@ impl<E: Editor + 'static> IPlugViewTrait for FakeView<E> {
         if let Some(l) = run_loop.filter(|_| E::TICK_MS > 0) {
             unsafe { l.unregisterTimer(self.timer.get()) };
         }
-        self.editor.removed();
+        let frame = self.frame_run_loop();
+        if let Some(l) = frame.as_ref().filter(|_| self.editor.fd().is_some()) {
+            unsafe { l.unregisterEventHandler(self.event.get()) };
+        }
+        self.editor.removed(frame.as_ref());
         kResultTrue
     }
 

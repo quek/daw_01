@@ -32,8 +32,8 @@ use clap_sys::plugin::clap_plugin;
 use vst3::ComPtr;
 use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, ITimerHandler, ITimerHandlerTrait};
 
-/// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: ホストの context (`Vst3HostApp`) の番地。`IPlugFrame` の
-/// 分は DSO の context、`initialize` の分は instance の context)。
+/// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: 登録した `IRunLoop` を実装する物の番地 = エディタの
+/// `IPlugFrame`、DSO の context、instance の context のどれか)。
 /// [`purge`] の鍵。
 pub type Owner = usize;
 
@@ -167,8 +167,8 @@ pub enum Registered {
     Refused,
 }
 
-/// CLAP `register_fd` / VST3 `registerEventHandler`。同じ持ち主の同じ fd は 1 つまで (CLAP の規定)。VST3 の持ち主は
-/// DSO なので、別の handler なら同じ fd を受ける (エディタごとの handler が 1 本の接続を見る)。
+/// CLAP `register_fd` / VST3 `registerEventHandler`。同じ持ち主の同じ fd は 1 つまで (CLAP の規定)。VST3 は、別の
+/// handler なら同じ fd を受ける。
 pub fn register_fd(owner: Owner, fd: i32, flags: u32, target: FdTarget) -> Registered {
     if fd < 0 {
         return Registered::InvalidArgument;
