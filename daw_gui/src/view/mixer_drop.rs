@@ -13,7 +13,7 @@ use crate::clipboard::ClipboardPayload;
 use crate::event_launcher::LauncherRow;
 use crate::view::mixer_columns::{MixerColumns, STRIP_WIDTH};
 use crate::view::mixer_launcher::{CELL_H, GridPlace, View};
-use crate::view::session_drop::{self, CellPoint};
+use crate::view::session_drop::{self, CellPoint, CellSlot};
 use crate::view::track_gap;
 use crate::widgets::arrangement::ClipCopyMode;
 use crate::widgets::arrangement::launcher::carry::{ghost_rect, ghost_style};
@@ -96,12 +96,14 @@ fn transfer(
         return;
     }
     let (fill, border) = ghost_style(&view.style, ClipCopyMode::CloneIndependent);
-    let slots = at
-        .and_then(|at| Some((at.row?, at.scene_index)))
-        .map(|at| session_drop::transfer_slots(app.cur.song_doc.song(), &rows, at, &cells))
-        .unwrap_or_default();
-    for &(row, scene) in &slots {
-        if let Some((r, clip)) = place.rect_of(view, columns, row, scene as usize) {
+    let slots: Vec<(CellSlot, u32)> =
+        at.map(|at| session_drop::transfer_slots(app, &rows, at, &cells)).unwrap_or_default().into_iter().flatten().collect();
+    for &(slot, scene) in &slots {
+        let r = match slot {
+            CellSlot::Row(row) => place.rect_of(view, columns, row, scene as usize),
+            CellSlot::NewTrack(n) => Some(place.new_track_rect(view, columns, n, scene as usize)),
+        };
+        if let Some((r, clip)) = r {
             let r = Rect { x: r.x + 1.0, y: r.y + 1.0, w: r.w - 2.0, h: r.h - 2.0 };
             ui.push_rect(ghost_rect(r, fill, border, Some(clip)));
         }

@@ -243,6 +243,6 @@ fn take_project_transfer_drop_on_launcher(
     tracing::info!(?pos, ?at, project = app.pk().0, "project transfer dropped on launcher");
     // レーン行はその親トラックの上。
     session_drop::drop_tracks(app, ui, &p, at.row.map(|r| r.track_id()));
-    let rows: Vec<LauncherRow> = resp.launcher.row_bands.iter().map(|(k, _)| crate::view::launcher_bridge::row_of(*k)).collect();
+    let rows: Vec<LauncherRow> = resp.rows.iter().map(|r| crate::view::launcher_bridge::row_of(r.key)).collect();
     session_drop::drop_cells(app, ui, &p, &rows, at);
 }

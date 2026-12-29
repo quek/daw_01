@@ -11,7 +11,7 @@ use daw_ui_core::{Edit, Ui};
 
 use crate::app::{AppData, AppEvent};
 use crate::app_types::{ImportTrackTarget, ProjectTransferPayload};
-use crate::clipboard::{ClipboardPayload, LauncherCellCopy, cells_from_clips};
+use crate::clipboard::{ClipboardPayload, LauncherCellCopy, LauncherCellPayload, cells_from_clips, dense_ranks};
 use crate::event_clipboard::{CellPasteDest, ClipboardEvent, PasteContent, PasteOrigin};
 use crate::event_launcher::LauncherRow;
 use crate::event_sampler::SamplerEvent;
@@ -50,21 +50,9 @@ impl CellPoint {
     }
 }
 
-/// 落としたファイルを種類ごとの取り込みへ分ける (MIDI → 映像 → 画像 → 残りは音声。音声は中身で見分けるので、
-/// 拡張子で分かるものを先に抜く)。`target_beat` = アレンジの拍 (セル行きでは使われない)。
+/// 落としたファイルを取り込む。`target_beat` = アレンジの拍 (セル行きでは使われない)。
 pub(crate) fn import_files(ui: &mut Ui<'_, AppData>, paths: Vec<PathBuf>, target: ImportTrackTarget, target_beat: Option<f64>) {
-    let (midi, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| crate::midi_import::looks_like_midi(p));
-    let (video, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|p| crate::import_video::looks_like_video(p));
-    let (image, audio): (Vec<_>, Vec<_>) = rest.into_iter().partition(|p| crate::import_image::is_supported_extension(p));
-    let events = [
-        (!audio.is_empty()).then(|| AppEvent::ImportAudio { paths: audio, target, target_beat }),
-        (!video.is_empty()).then(|| AppEvent::ImportVideo { paths: video, target, target_beat }),
-        (!image.is_empty()).then(|| AppEvent::ImportImage { paths: image, target, target_beat }),
-        (!midi.is_empty()).then(|| AppEvent::ImportMidi { paths: midi, target, target_beat }),
-    ];
-    for event in events.into_iter().flatten() {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
-    }
+    crate::view::push_event(ui, AppEvent::ImportFiles { paths, target, target_beat });
 }
 
 /// Sampler / MIDI Capture の範囲を運んでいるか。
@@ -117,80 +105,91 @@ pub(crate) fn transfer_cells(p: &ProjectTransferPayload) -> Option<Vec<LauncherC
     }
 }
 
-/// 運んできたセル群の着地先 `(行, シーン)`: 指した所を原点に、面の行の並び `rows` で相対位置を足す。セルを持てない行に
-/// 当たる分は落とさない。ゴーストの分 ([`drop_cells`] と同じ規則)。
+/// 運んできたセル 1 つの行き先の行。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CellSlot {
+    Row(LauncherRow),
+    /// 最後のトラックの先に作る、何本目かの新しいトラック。
+    NewTrack(usize),
+}
+
+/// `rows` のうち、トラックの行だけ (`track`) かレーンの行だけの並びと、その中での `at` の位置。レーンの上のトラックは
+/// その持ち主、トラックの上のレーンは次に並ぶレーン。
+///
+/// 運ぶセルの行差は、この並びで数える — 全部の行で数えると、レーンを開いているかどうかで相手の行がずれる。
+fn same_kind(rows: &[LauncherRow], track: bool, at: LauncherRow) -> Option<(Vec<LauncherRow>, usize)> {
+    let at_row = rows.iter().position(|r| *r == at)?;
+    let (index, kind): (Vec<usize>, Vec<LauncherRow>) =
+        rows.iter().copied().enumerate().filter(|(_, r)| r.lane_key().is_none() == track).unzip();
+    let base = if track {
+        kind.iter().position(|r| r.track_id() == at.track_id())?
+    } else {
+        index.iter().position(|i| *i >= at_row)?
+    };
+    Some((kind, base))
+}
+
+/// 運び始める面の行の並び `rows` で、`base` の行から見た `row` の行差 ([`same_kind`])。
+pub(crate) fn carried_row_offset(rows: &[LauncherRow], base: LauncherRow, row: LauncherRow) -> Option<i64> {
+    let (kind, from) = same_kind(rows, row.lane_key().is_none(), base)?;
+    Some(kind.iter().position(|r| *r == row)? as i64 - from as i64)
+}
+
+/// 運んできたセル群 `cells` それぞれの着地先 `(行, シーン)`: 指した所を原点に、面の行の並び `rows` で相対位置を足す
+/// (`None` = 置けないので落とす)。行の無い余白なら、要る本数の新しいトラックを作る (レーンのセルは置けない)。境目は見ない
+/// (境目に新しいトラックを作るのはファイルと範囲だけ)。ゴーストと貼る側 ([`drop_cells`]) が、同じここを通る。
+///
+/// 指した行がセルを持てなくても、ほかの行に載る分は置く。
 pub(crate) fn transfer_slots(
-    song: &Song,
-    rows: &[LauncherRow],
-    (row, scene_index): (LauncherRow, u32),
-    cells: &[LauncherCellCopy],
-) -> Vec<(LauncherRow, u32)> {
-    let Some(base) = rows.iter().position(|r| *r == row) else {
-        return Vec::new();
-    };
-    let land = |c: &LauncherCellCopy| {
-        let row = *rows.get(usize::try_from(base as i64 + c.row_offset).ok()?)?;
-        let scene = u32::try_from(i64::from(scene_index) + c.scene_offset).ok()?;
-        row_accepts_cells(song, row).then_some((row, scene))
-    };
-    cells.iter().filter_map(land).collect()
-}
-
-/// 運んできたクリップ / セルを、指した所のセルへ貼る。行の無い余白なら一番後ろに新しいトラックを作り、その行に載る分だけ
-/// 置く。境目は見ない (新しいトラックになるのはファイルと範囲だけ)。
-///
-/// 指した行がセルを持てなくても、ほかの行に載る分は置く — ゴーストもその行にだけ出ている。
-pub(crate) fn drop_cells(app: &AppData, ui: &mut Ui<'_, AppData>, p: &ProjectTransferPayload, rows: &[LauncherRow], at: CellPoint) {
-    let Some(cells) = transfer_cells(p) else { return };
-    let cells = crate::clipboard::sanitize_launcher_cells(cells);
-    let source_project_id = app.paste_source(p.envelope.source());
-    let media = p.envelope.media.clone();
-    let scene_index = at.scene_index as usize;
-    let (cells, dest) = match at.row {
-        None => {
-            let cells: Vec<_> = cells.into_iter().filter(|c| c.row_offset == 0).collect();
-            (cells, CellPasteDest::NewTrack { scene_index })
-        }
-        Some(row) => {
-            let Some((cells, row)) = retarget_cells(app, rows, row, cells) else { return };
-            (cells, CellPasteDest::Cell(LauncherFocus { row, scene_index }))
-        }
-    };
-    if !cells.is_empty() {
-        ui.push_edit(paste_from_tab(PasteContent::LauncherCells { cells, source_project_id, media, dest }));
-    }
-}
-
-/// 面の**表示行**で解いた着地先を、`paste_launcher_cells` が使う **曲の全行 (`all_launcher_rows`) の相対 index** へ翻訳
-/// する。
-///
-/// payload の `row_offset` は「元タブの表示行の差」(`widgets::arrangement::xfer`)。指した行から表示行で各セルの着地行を
-/// 決め ([`transfer_slots`] と同じ規則)、その行を全行の並びで数え直す。行き先の行が画面に無い / セルを置けないセルは
-/// 落とす。戻り値は `(書き換えた写し, 貼り付けの基準行)`。
-fn retarget_cells(
     app: &AppData,
     rows: &[LauncherRow],
-    pointed: LauncherRow,
-    cells: Vec<LauncherCellCopy>,
-) -> Option<(Vec<LauncherCellCopy>, LauncherRow)> {
-    let base = rows.iter().position(|r| *r == pointed)?;
-    let song = app.cur.song_doc.song();
-    let all = app.all_launcher_rows();
-    // 表示行 → 全行の index (セルを置けない行は `None`)。
-    let all_index_of = |visible: i64| -> Option<usize> {
-        let row = *rows.get(usize::try_from(visible).ok()?)?;
-        row_accepts_cells(song, row).then(|| all.iter().position(|r| *r == row)).flatten()
+    at: CellPoint,
+    cells: &[LauncherCellCopy],
+) -> Vec<Option<(CellSlot, u32)>> {
+    let is_track = |c: &LauncherCellCopy| matches!(c.cell, LauncherCellPayload::Track(_));
+    let scene_of = |c: &LauncherCellCopy| u32::try_from(i64::from(at.scene_index) + c.scene_offset).ok();
+    let Some(pointed) = at.row else {
+        let tracks: Vec<i64> = cells.iter().filter(|c| is_track(c)).map(|c| c.row_offset).collect();
+        let mut ranks = dense_ranks(&tracks).into_iter();
+        let mut land = |c| Some((CellSlot::NewTrack(ranks.next()?), scene_of(c)?));
+        return cells.iter().map(|c| if is_track(c) { land(c) } else { None }).collect();
     };
-    // 基準行 = 一番上の着地行 (指した行がセルを置けないこともあるので、置ける行の中から採る)。
-    let placed: Vec<(usize, LauncherCellCopy)> =
-        cells.into_iter().filter_map(|c| all_index_of(base as i64 + c.row_offset).map(|i| (i, c))).collect();
-    let anchor = placed.iter().map(|(i, _)| *i).min()?;
-    let out = placed
-        .into_iter()
-        .map(|(i, mut c)| {
-            c.row_offset = i as i64 - anchor as i64;
-            c
-        })
-        .collect();
-    Some((out, *all.get(anchor)?))
+    let tracks = same_kind(rows, true, pointed);
+    // 指した列のトラックがレーンを開いていなければ、別のトラックのレーンへは入れない。
+    let lanes = same_kind(rows, false, pointed).filter(|(lanes, base)| lanes[*base].track_id() == pointed.track_id());
+    let land = |c: &LauncherCellCopy| {
+        let (kind, base) = if is_track(c) { &tracks } else { &lanes }.as_ref()?;
+        let row = *kind.get(usize::try_from(*base as i64 + c.row_offset).ok()?)?;
+        app.can_put_cell(is_track(c), row).then_some((CellSlot::Row(row), scene_of(c)?))
+    };
+    cells.iter().map(land).collect()
+}
+
+/// 運んできたクリップ / セルを、指した所のセルへ貼る ([`transfer_slots`] の通りに)。
+pub(crate) fn drop_cells(app: &AppData, ui: &mut Ui<'_, AppData>, p: &ProjectTransferPayload, rows: &[LauncherRow], at: CellPoint) {
+    let Some(cells) = transfer_cells(p) else { return };
+    let slots = transfer_slots(app, rows, at, &cells);
+    // 貼る側は曲の全部の行で数えるので、着地先をその並びの index に直す。
+    let all = app.all_launcher_rows();
+    let index_of = |slot: CellSlot| match slot {
+        CellSlot::Row(row) => all.iter().position(|r| *r == row),
+        CellSlot::NewTrack(n) => Some(n),
+    };
+    let mut placed: Vec<(usize, LauncherCellCopy)> =
+        cells.into_iter().zip(slots).filter_map(|(c, slot)| Some((index_of(slot?.0)?, c))).collect();
+    let (Some(first), Some(last)) = (placed.iter().map(|(i, _)| *i).min(), placed.iter().map(|(i, _)| *i).max()) else {
+        return;
+    };
+    placed.iter_mut().for_each(|(i, c)| c.row_offset = (*i - first) as i64);
+    let cells = crate::clipboard::sanitize_launcher_cells(placed.into_iter().map(|(_, c)| c).collect());
+    let scene_index = at.scene_index as usize;
+    let dest = match at.row {
+        None => CellPasteDest::NewTracks { count: last + 1, scene_index },
+        Some(_) => CellPasteDest::Cell(LauncherFocus { row: all[first], scene_index }),
+    };
+    if !cells.is_empty() {
+        let source_project_id = app.paste_source(p.envelope.source());
+        let media = p.envelope.media.clone();
+        ui.push_edit(paste_from_tab(PasteContent::LauncherCells { cells, source_project_id, media, dest }));
+    }
 }

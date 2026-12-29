@@ -17,13 +17,13 @@ use crate::app_types::ProjectTransferPayload;
 use crate::clipboard::{ClipboardPayload, LauncherCellCopy};
 use crate::event_launcher::LauncherRow;
 use crate::view::launcher_bridge::row_of;
-use crate::view::session_drop;
+use crate::view::session_drop::{self, CellPoint, CellSlot};
 
 /// 帯の描画パスから毎フレーム呼ぶ (payload が無ければ何もしない)。
 pub(super) fn overlays(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
+    app: &AppData,
     f: &ArrangementFrame<'_>,
-    song: &common::model::Song,
     p: &ProjectTransferPayload,
 ) {
     let Some(pos) = f.pointer.pos else { return };
@@ -38,27 +38,38 @@ pub(super) fn overlays(
     let Some(cells) = session_drop::transfer_cells(p) else { return };
     let style = ghost_style(f.style, ClipCopyMode::CloneIndependent);
     // 格子の上なら着地スロット、外なら (停止列 / 見出し / つかみ代) カーソル追従ゴースト。
-    let slots = target_slots(f, song, pos, &cells);
+    let slots = target_slots(app, f, pos, &cells);
     if slots.is_empty() {
         cursor_ghost(hctx, f, pos, style);
-    } else {
-        push_slot_ghosts(hctx, f, &slots, style);
+        return;
     }
+    let mut on_rows = Vec::new();
+    for &(slot, scene) in &slots {
+        match slot {
+            CellSlot::Row(row) => on_rows.push((arrangement_row_key(row), scene)),
+            CellSlot::NewTrack(n) => new_track_ghost(hctx, f, (n, scene), style),
+        }
+    }
+    push_slot_ghosts(hctx, f, &on_rows, style);
 }
 
 /// ポインタの (行, 列) を原点に、各セルの相対位置を足した着地スロット群。
-fn target_slots(
-    f: &ArrangementFrame<'_>,
-    song: &common::model::Song,
-    pos: (f32, f32),
-    cells: &[LauncherCellCopy],
-) -> Vec<(ArrangementRowKey, u32)> {
-    let Some((row, scene)) = super::xfer_slot_at(f, pos) else {
+fn target_slots(app: &AppData, f: &ArrangementFrame<'_>, pos: (f32, f32), cells: &[LauncherCellCopy]) -> Vec<(CellSlot, u32)> {
+    let Some((row, scene_index)) = super::xfer_slot_at(f, pos) else {
         return Vec::new();
     };
     let rows: Vec<LauncherRow> = f.rows.iter().map(|r| row_of(r.key)).collect();
-    let slots = session_drop::transfer_slots(song, &rows, (row_of(row), scene), cells);
-    slots.into_iter().map(|(row, scene)| (arrangement_row_key(row), scene)).collect()
+    let at = CellPoint { row: row.map(row_of), scene_index, gap: None };
+    session_drop::transfer_slots(app, &rows, at, cells).into_iter().flatten().collect()
+}
+
+/// 最後の行の下に作る `n` 本目のトラックの、シーン `scene` のゴースト。
+fn new_track_ghost(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>, (n, scene): (usize, u32), (fill, border): (Color, Color)) {
+    let bottom = f.rows.last().map_or(f.launcher.grid.y, |r| layout::row_screen_top(f, r) + r.height);
+    let row_h = f.view.track_row_h;
+    #[allow(clippy::cast_precision_loss)]
+    let r = layout::cell_rect(&f.launcher, bottom + n as f32 * row_h, row_h, scene as usize);
+    hctx.with_clip_rect(f.launcher.grid, |hctx| push_rounded(hctx, r, fill, border, CELL_RADIUS));
 }
 
 /// 落ちる先が無い (格子の外) ときにカーソルへ付くゴースト。

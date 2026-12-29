@@ -658,7 +658,7 @@ mod tests {
             let id = app.cur.song_doc.unsaved.id();
             let dest = app.media_dest(MediaPool::Samples, "Sampler").unwrap();
             let captured = crate::handler::sampler::materialize_capture("Sampler_x", &[[0.5, 0.5]; 4_800], 48_000, &dest).unwrap();
-            let mut placement = app.begin_audio_placement(ImportTrackTarget::NoHint, None).unwrap();
+            let mut placement = app.begin_placement(ImportTrackTarget::NoHint, None);
             assert!(app.place_imported_audio(&mut placement, captured));
             let daw = tmp.path().join("p").join("p.daw");
             let blocker = touch(daw.with_file_name("samples"));

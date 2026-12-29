@@ -483,9 +483,9 @@ fn セルへの_drop_は曲の長さとテンポの始まりを動かさない()
             delta: u28::new(delta),
             kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::new(us))),
         };
-        // 4 拍後にテンポが変わる = テンポのカーブを取り込む SMF。
+        // 曲より長い所でテンポが変わる = テンポのカーブを取り込む SMF。
         track.insert(0, tempo(500_000, 0));
-        let mid = write_midi(src.path(), "tempo.mid", vec![vec![tempo(500_000, 0), tempo(400_000, 4 * u32::from(PPQ)), eot()], track]);
+        let mid = write_midi(src.path(), "tempo.mid", vec![vec![tempo(500_000, 0), tempo(400_000, 100 * u32::from(PPQ)), eot()], track]);
         app.edit_song(|song| song.length_beats = 32.0);
         app.cur.transport.playhead_beat = playhead;
         let track_id = app.cur.song_doc.song().tracks[0].id;
@@ -500,4 +500,62 @@ fn セルへの_drop_は曲の長さとテンポの始まりを動かさない()
         let tempo = song.song_lanes.iter().find(|l| l.target == common::model::AutomationTarget::SongTempo).expect("テンポのレーン");
         assert_eq!(tempo.clips[0].start_beat, 0.0);
     }
+}
+
+/// 1 つのファイルの中のトラックは、弾き始めが違ってもセルでは同じ窓 (同じ頭・同じ長さ) になる。撃つと揃って鳴り始めるので、
+/// 窓がずれるとトラックどうしがずれる。
+#[test]
+fn セルへの_drop_はトラックどうしの頭を揃える() {
+    let (mut app, src, _a, _p) = build_app();
+    let mid = write_midi(src.path(), "two.mid", vec![one_note_track(4.0, 1.0, 60), one_note_track(13.0, 1.0, 67)]);
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+    let target = ImportTrackTarget::LauncherCell { track_id, scene_index: 0 };
+    app.handle_event(AppEvent::ImportMidi { paths: vec![mid], target, target_beat: None });
+    let song = app.cur.song_doc.song();
+    let windows: Vec<_> = song.tracks[..2].iter().map(|t| (t.session_clips[0].clip.content_offset_beats, t.session_clips[0].clip.length_beats)).collect();
+    assert_eq!(windows, [(4.0, 12.0); 2]);
+}
+
+/// 種類の違うファイルをまとめて落としても、1 つの並びとして 1 ファイルずつ次の場所へ入る (後の種類が前を消さない)。
+/// 取り消しは 1 回。
+#[test]
+fn 種類の違うファイルをまとめて落とす() {
+    let files = |dir: &Path| {
+        let wav = |name: &str| {
+            let path = dir.join(name);
+            let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+            let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+            // 中身が同じだと同じ素材になる。
+            (0..48_000).for_each(|i| wav.write_sample((i % (90 + name.len())) as i16).unwrap());
+            wav.finalize().unwrap();
+            path
+        };
+        let mid = |name: &str| write_midi(dir, name, vec![one_note_track(0.0, 1.0, 60)]);
+        vec![wav("a.wav"), mid("b.mid"), mid("cc.mid"), wav("ddd.wav")]
+    };
+    let names = |song: &common::model::Song, ids: Vec<u32>| -> Vec<String> { ids.iter().map(|id| song.clip_content_names[id].clone()).collect() };
+
+    let (mut app, src, _a, _p) = build_app();
+    let before = app.cur.song_doc.song().clone();
+    let track_id = before.tracks[0].id;
+    let target = ImportTrackTarget::LauncherCell { track_id, scene_index: 1 };
+    app.handle_event(AppEvent::ImportFiles { paths: files(src.path()), target, target_beat: None });
+    let song = app.cur.song_doc.song();
+    let mut cells: Vec<_> = song.tracks[0].session_clips.iter().map(|c| (song.scene_index(c.scene_id).unwrap(), c.clip.content_id)).collect();
+    cells.sort_unstable();
+    assert_eq!(cells.iter().map(|c| c.0).collect::<Vec<_>>(), [1, 2, 3, 4], "{}", app.ui_ephemeral.status_message);
+    assert_eq!(names(song, cells.iter().map(|c| c.1).collect()), ["a", "b", "cc", "ddd"]);
+    assert_eq!(song.tracks.len(), before.tracks.len());
+    app.handle_event(AppEvent::Undo);
+    assert!(app.cur.song_doc.song().tracks.iter().all(|t| t.session_clips.is_empty()), "取り消しは 1 回");
+    assert_eq!(app.cur.song_doc.song().scenes, before.scenes);
+
+    // アレンジの既存トラックでも重ならない。
+    let (mut app, src, _a, _p) = build_app();
+    app.handle_event(AppEvent::ImportFiles { paths: files(src.path()), target: ImportTrackTarget::Track(track_id), target_beat: Some(4.0) });
+    let song = app.cur.song_doc.song();
+    let mut clips: Vec<_> = song.tracks[0].clips.iter().map(|c| (c.start_beat, c.content_id)).collect();
+    clips.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(names(song, clips.iter().map(|c| c.1).collect()), ["a", "ddd", "b"], "2 つ目の MIDI は、いままで通り下の新しいトラック");
+    assert_eq!(clips[0].0, 4.0);
 }

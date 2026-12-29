@@ -30,7 +30,7 @@ use crate::app::{AppData, AppEvent};
 use crate::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use crate::handler::launcher::LauncherRowLive;
 use crate::state::{HeldPress, LauncherFocus};
-use crate::view::mixer_columns::{MixerColumn, MixerColumns};
+use crate::view::mixer_columns::{MixerColumn, MixerColumns, STRIP_GAP, STRIP_WIDTH};
 use crate::view::{mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
 use crate::widgets::arrangement::launcher::build::{CellShares, group_columns, lane_cell_view, track_cell_view};
@@ -527,6 +527,14 @@ impl GridPlace {
         };
         let y = clip.y + (scene_index as f32 - view.first_row as f32) * CELL_H;
         Some((Rect { x: origin + col.x, y, w: col.w, h: CELL_H }, clip))
+    }
+
+    /// 最後の列の右に作る `n` 本目のトラックの、上から `scene_index` 番目のセルの升目と、それを切る格子。
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn new_track_rect(self, view: &View<'_>, columns: &MixerColumns, n: usize, scene_index: usize) -> (Rect, Rect) {
+        let x = self.origin_x + columns.gap_line_x(columns.track_count()) + STRIP_GAP * 0.5 + n as f32 * (STRIP_WIDTH + STRIP_GAP);
+        let y = self.grid.y + (scene_index as f32 - view.first_row as f32) * CELL_H;
+        (Rect { x, y, w: STRIP_WIDTH, h: CELL_H }, self.grid)
     }
 
     /// 画面の点 `(x, y)` にあるセルの位置 (セルの間に隙間は無い)。

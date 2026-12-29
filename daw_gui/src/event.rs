@@ -1159,6 +1159,15 @@ pub enum AppEvent {
         target_beat: Option<f64>,
     },
 
+    /// ファイルを画面へ落とした (種類は混ざっていてよい)。1 つの並びとして数え、1 ファイルずつ次の場所へ置く
+    /// (`handler::import_files`)。
+    ImportFiles {
+        paths: Vec<PathBuf>,
+        target: ImportTrackTarget,
+        /// drop した拍 (snap 済み)。セル行きでは使わない。
+        target_beat: Option<f64>,
+    },
+
     /// File menu → "Import Audio..." entry. Opens an `rfd` file picker
     /// (multi-select, WAV filter), then forwards the chosen paths to
     /// `AppEvent::ImportAudio`. The dialog itself is `rfd`'s native
@@ -1812,6 +1821,7 @@ impl AppEvent {
 
             // ---- メディア読み込み ----
             // ファイルダイアログから選んだときも同じ読み込み (`handler::file_dialog`)。
+            E::ImportFiles { .. } => "ファイルを取り込む",
             E::ImportAudio { .. } | E::FileDialogResult { kind: FileDialogKind::ImportAudio, .. } => {
                 "オーディオ読み込み"
             }

@@ -234,10 +234,7 @@ impl AppData {
                 return;
             }
         };
-        let Some(mut placement) = self.begin_audio_placement(target, target_beat)
-        else {
-            return;
-        };
+        let mut placement = self.begin_placement(target, target_beat);
         if self.place_imported_audio(&mut placement, imported) {
             self.ui_ephemeral.status_message = format!("Sampler: {name} を配置しました");
         }

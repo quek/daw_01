@@ -1189,6 +1189,46 @@ fn 別のタブから運んで格子に落とす() {
     }
 }
 
+/// 別のタブから運ぶ 2 トラック分のセルは、相手がオートメーションのレーンを開いていても、隣のトラックに入る (レーンを行に
+/// 数えない)。最後の列の右では、要る本数の新しいトラックになる。どちらもゴーストの出た通りに落ち、取り消しは 1 回。
+#[test]
+fn 別のタブの複数トラックのセルを落とす() {
+    use daw_gui::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
+    enum To {
+        Mixer,
+        Band,
+        PastLast,
+    }
+    for to in [To::Mixer, To::Band, To::PastLast] {
+        let mut g = Grid::open();
+        g.select_both();
+        let (json, _) = g.app.copy_launcher_cells_clip().expect("コピーできる");
+        let mut envelope = daw_gui::clipboard::ClipboardEnvelope::from_json(&json).expect("写し");
+        envelope.source_project_id = u64::MAX;
+        let lane = serde_json::json!({ "id": 1, "target": { "TrackBuiltin": "Volume" }, "default_value": 1.0 });
+        g.app.edit_song(|song| song.track_by_id_mut(1).unwrap().automation_lanes.push(serde_json::from_value(lane).unwrap()));
+        g.app.cur.view.look.expanded_automation_tracks.insert(1);
+        g.app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+        let y = g.arranger_y("T1");
+        let grid = g.app.cur.peph.launcher_pane_rect;
+        let original = cells(&[(2, 0, "Bright"), (3, 1, "Dark")]);
+        let (pos, added) = match to {
+            To::Mixer => (g.at(0, 2, 40.0), [(1, 2, "Bright"), (2, 3, "Dark")]),
+            To::Band => ((grid.x + 40.0, y), [(1, 0, "Bright"), (2, 1, "Dark")]),
+            To::PastLast => ((g.scene_x - 100.0, g.at(0, 2, 0.0).1), [(5, 2, "Bright"), (6, 3, "Dark")]),
+        };
+        let payload = ProjectTransferPayload { envelope, grab_beat_offset: 0.0, grab_track_offset: 0 };
+        let scene = g.hold_payload(PROJECT_XFER_DRAG_KIND, payload, pos);
+        assert_eq!(independent_ghosts(&g, &scene), 2);
+        g.release(pos);
+        let mut want = [original.clone(), cells(&added)].concat();
+        want.sort();
+        assert_eq!(g.cells(), want);
+        g.app.handle_event(daw_gui::app::AppEvent::Undo);
+        assert_eq!((g.cells(), g.track_names().len()), (original, 4));
+    }
+}
+
 /// 独立した写しのゴーストの数。
 fn independent_ghosts(g: &Grid, scene: &Scene) -> usize {
     let s = daw_gui::widgets::arrangement::ArrangementStyle::from_theme(&g.app.theme);
