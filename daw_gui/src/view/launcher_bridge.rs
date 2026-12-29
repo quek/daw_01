@@ -17,6 +17,7 @@ use daw_ui_renderer::Rect;
 use crate::app::{AppData, AppEvent, ImportTrackTarget};
 use crate::state::{HeldPress, LauncherFocus, RenameSurface, RenameTarget};
 use crate::view::clip_menu::{self, ClipMenuTarget};
+use crate::view::session_drop::CellPoint;
 use crate::view::{mouse_hold, push_event};
 use crate::event_launcher::{
     ArrangementClipRef as EvClipRef, CellToArrangerDrop as EvCellToArranger,
@@ -232,54 +233,18 @@ pub(crate) fn cell_drop_target(
     resp: &ArrangementResponse,
     pos: (f32, f32),
 ) -> Option<ImportTrackTarget> {
-    let grid = resp.launcher.grid_rect;
-    if grid.w <= 0.0 || !grid.contains(pos.0, pos.1) {
-        // 停止列 / 返す列 / 見出し行 / つかみ代の上に落ちた。格子ではないので
-        // **セルにもアレンジにも置かない** (帯の上に落としたものがアレンジの
-        // 拍 0 へ飛ぶ方が事故が大きい)。
-        return None;
-    }
-    let (row, scene_index) = cell_slot_at(resp, pos)?;
-    // 行の境目はその位置に新しいトラック (アレンジのレーンと同じ判定、`view::track_gap`)。
-    if let Some((slot, _)) = crate::view::track_gap::launcher_gap_at(app, resp, pos.1) {
-        return Some(ImportTrackTarget::NewTrack { slot, scene_index: Some(scene_index) });
-    }
-    match row {
-        Some(ArrangementRowKey::Track(track_id)) => {
-            // グループ行 / マスター行はセルを持てない (置いても鳴らない)。
-            let row = LauncherRow::Track(track_id);
-            crate::handler::launcher_cells::row_accepts_cells(app.cur.song_doc.song(), row)
-                .then_some(ImportTrackTarget::LauncherCell { track_id, scene_index })
-        }
-        // オートメーションレーン行にはオーディオ / 画像 / MIDI を置けない。
-        Some(ArrangementRowKey::Lane(_)) => None,
-        None => Some(ImportTrackTarget::NewTrack {
-            slot: common::model::TrackSlot::Bottom,
-            scene_index: Some(scene_index),
-        }),
-    }
+    cell_point(app, resp, pos)?.import_target(app.cur.song_doc.song())
 }
 
-/// 帯の格子の上の点 → `(行, 列)`。行が `None` なら **行が 1 つも無い下の余白**
-/// (呼ぶ側が「一番下に新しいトラックを作る」を選ぶ)。格子の外 (停止列 / 返す列 /
-/// 見出し / つかみ代) は `None`。
+/// 帯の格子の上の点が指す行・シーン・トラックの境目。格子の外 (停止列 / 返す列 / 見出し / つかみ代) は `None`。
 ///
-/// 落とし先の解決 ([`cell_drop_target`]) と、別タブからの持ち込み
-/// (`view::capture_drop`) が **この 1 本**を共有する — 列の解き方 (セルの rect に
-/// 当たらない隙間でも列は決まる) と行の解き方 (`row_bands` = セルを置けない行も
-/// 含む y 帯) を 2 箇所に書くと、ゴーストと着地が静かに食い違う。
-pub(crate) fn cell_slot_at(
-    resp: &ArrangementResponse,
-    pos: (f32, f32),
-) -> Option<(Option<ArrangementRowKey>, u32)> {
+/// ファイルの落とし先 ([`cell_drop_target`]) と、別タブからの持ち込み (`view::capture_drop`) が **この 1 本**を共有する
+/// — 列の解き方 (セルの rect に当たらない隙間でも列は決まる) と行の解き方 (`row_bands` = セルを置けない行も含む y 帯) を
+/// 2 箇所に書くと、ゴーストと着地が静かに食い違う。
+pub(crate) fn cell_point(app: &AppData, resp: &ArrangementResponse, pos: (f32, f32)) -> Option<CellPoint> {
     let grid = resp.launcher.grid_rect;
-    if grid.w <= 0.0 || !grid.contains(pos.0, pos.1) {
-        return None;
-    }
-    // 列は**セルの rect に当たらなくても**解く (列と列の 2px の隙間、行が 1 つも
-    // 無い下の余白、行と行の隙間 — どこに落ちても列は決まる)。
     let col_w = resp.launcher.col_w;
-    if col_w <= 0.0 {
+    if grid.w <= 0.0 || col_w <= 0.0 || !grid.contains(pos.0, pos.1) {
         return None;
     }
     let rel = (pos.0 - grid.x) / col_w + resp.launcher.scroll_scene;
@@ -288,15 +253,9 @@ pub(crate) fn cell_slot_at(
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let scene_index = rel.floor() as u32;
-    // 行は「その y を含む行の帯」から引く。**行が 1 つも無い下の余白**のときだけ
-    // `None` (アレンジ側の `NEW_TRACK_BOTTOM` と同じ約束を、ランチャーの語彙で持つ)。
-    let row = resp
-        .launcher
-        .row_bands
-        .iter()
-        .find(|(_, r)| pos.1 >= r.y && pos.1 < r.y + r.h)
-        .map(|(k, _)| *k);
-    Some((row, scene_index))
+    let row = resp.launcher.row_bands.iter().find(|(_, r)| pos.1 >= r.y && pos.1 < r.y + r.h).map(|(k, _)| row_of(*k));
+    let gap = crate::view::track_gap::launcher_gap_at(app, resp, pos.1).map(|(slot, _)| slot);
+    Some(CellPoint { row, scene_index, gap })
 }
 
 /// 空セルの右クリックメニュー (トラック行)。

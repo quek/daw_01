@@ -126,7 +126,7 @@ pub(crate) fn dispatch(
         grid_rows(hctx, app, &tempo_map, f, fb, out);
         drag_overlays(hctx, f, song, sessions, cell_drag, clip_drag, automation_clip_drag);
         if let Some(p) = xfer.as_ref() {
-            super::xfer::overlays(hctx, f, p);
+            super::xfer::overlays(hctx, f, song, p);
         }
     });
 }

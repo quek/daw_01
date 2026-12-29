@@ -6,19 +6,24 @@
 //! 乗るため) ので、アレンジのパスで積んだゴーストは帯の背景とセルに上書きされる。
 //! だから帯の分はこのモジュールが帯自身の描画パスから描く。
 //!
-//! 着地先の解き方は落とす側 (`view::capture_drop`) と同じ規則。
+//! 着地先の解き方は落とす側と同じ 1 本 (`view::session_drop`)。
 
+use super::build::arrangement_row_key;
 use super::carry::ghost_style;
 use super::draw::push_slot_ghosts;
 use super::parts::push_rounded;
 use super::*;
 use crate::app_types::ProjectTransferPayload;
-use crate::clipboard::{ClipboardPayload, LauncherCellCopy, cells_from_clips};
+use crate::clipboard::{ClipboardPayload, LauncherCellCopy};
+use crate::event_launcher::LauncherRow;
+use crate::view::launcher_bridge::row_of;
+use crate::view::session_drop;
 
 /// 帯の描画パスから毎フレーム呼ぶ (payload が無ければ何もしない)。
 pub(super) fn overlays(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
+    song: &common::model::Song,
     p: &ProjectTransferPayload,
 ) {
     let Some(pos) = f.pointer.pos else { return };
@@ -30,15 +35,10 @@ pub(super) fn overlays(
         track_insert_line(hctx, f, pos);
         return;
     }
-    // payload をセルの並びに正規化する (クリップ → セル、セル → そのまま)。
-    let cells: Vec<LauncherCellCopy> = match &p.envelope.payload {
-        ClipboardPayload::Clips(clips) => cells_from_clips(clips),
-        ClipboardPayload::LauncherCells(cells) => cells.clone(),
-        _ => return,
-    };
+    let Some(cells) = session_drop::transfer_cells(p) else { return };
     let style = ghost_style(f.style, ClipCopyMode::CloneIndependent);
     // 格子の上なら着地スロット、外なら (停止列 / 見出し / つかみ代) カーソル追従ゴースト。
-    let slots = target_slots(f, pos, &cells);
+    let slots = target_slots(f, song, pos, &cells);
     if slots.is_empty() {
         cursor_ghost(hctx, f, pos, style);
     } else {
@@ -49,29 +49,16 @@ pub(super) fn overlays(
 /// ポインタの (行, 列) を原点に、各セルの相対位置を足した着地スロット群。
 fn target_slots(
     f: &ArrangementFrame<'_>,
+    song: &common::model::Song,
     pos: (f32, f32),
     cells: &[LauncherCellCopy],
 ) -> Vec<(ArrangementRowKey, u32)> {
-    let Some((row, col)) = super::xfer_slot_at(f, pos) else {
+    let Some((row, scene)) = super::xfer_slot_at(f, pos) else {
         return Vec::new();
     };
-    let Some(row_i) = f.rows.iter().position(|r| r.key == row) else {
-        return Vec::new();
-    };
-    cells
-        .iter()
-        .filter_map(|c| {
-            let ri = usize::try_from(row_i as i64 + c.row_offset).ok()?;
-            let key = f.rows.get(ri)?.key;
-            // 落とす側 (`cell_drop_target` → `row_accepts_cells`) が拒否する行には出さない
-            // (マスター行 / グループ行 / セルを持てないレーン行)。
-            if !layout::row_takes_cells(f, key) {
-                return None;
-            }
-            let ci = u32::try_from(i64::from(col) + c.scene_offset).ok()?;
-            Some((key, ci))
-        })
-        .collect()
+    let rows: Vec<LauncherRow> = f.rows.iter().map(|r| row_of(r.key)).collect();
+    let slots = session_drop::transfer_slots(song, &rows, (row_of(row), scene), cells);
+    slots.into_iter().map(|(row, scene)| (arrangement_row_key(row), scene)).collect()
 }
 
 /// 落ちる先が無い (格子の外) ときにカーソルへ付くゴースト。

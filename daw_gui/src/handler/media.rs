@@ -143,16 +143,22 @@ impl AppData {
         } else {
             existing_import_track(song, target)
         };
-        // drag&drop の drop 位置 (`target_beat`) を最優先、 無ければ playhead。
-        let start_beat_seed: f64 =
-            target_beat.unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0));
         Some(AudioPlacement {
             target,
             fixed_dest,
             slot: target.new_track_slot(),
-            next_start_beat: start_beat_seed.max(0.0),
+            next_start_beat: self.import_start_beat(target, target_beat),
             cell_offset: 0,
         })
+    }
+
+    /// 取り込みの開始拍: drop の位置 (`target_beat`)、無ければ playhead。セル行きは 0 — セルは曲の時間の上に無いので、
+    /// 帯の横の位置や playhead を拍と読むと、曲の長さやテンポの原点がそこまで動く。
+    pub(crate) fn import_start_beat(&self, target: ImportTrackTarget, target_beat: Option<f64>) -> f64 {
+        if import_cell_index(target, 0).is_some() {
+            return 0.0;
+        }
+        target_beat.or(self.cur.transport.playhead_beat).unwrap_or(0.0).max(0.0)
     }
 
     /// 取り込み済みの 1 件を置く (ファイル取り込みと Global Sampler の切り出しが
@@ -267,13 +273,10 @@ impl AppData {
 
         let dest_track = existing_import_track(self.cur.song_doc.song(), target);
 
-        // drag&drop の drop 位置 (`target_beat`) を最優先、 無ければ playhead。
-        let start_beat_seed: f64 =
-            target_beat.unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0));
         let bpm = self.cur.song_doc.song().bpm;
         let mut imported_ok = 0usize;
         let mut errors: Vec<String> = Vec::new();
-        let mut next_start_beat = start_beat_seed.max(0.0);
+        let mut next_start_beat = self.import_start_beat(target, target_beat);
         // 既存のセルへの drop で 2 本目以降を右の列へ送る量 (audio / image import と同じ役割)。
         let mut cell_offset = 0usize;
         // 次に作るトラックの位置。既存行へ落としたら対の音声トラックをその直下に挿す。
@@ -427,16 +430,11 @@ impl AppData {
         // track を作って貼る (r.md #31: 以前は arrangement 先頭 index 0 への insert だった)。
         let dest_track = existing_import_track(self.cur.song_doc.song(), target);
 
-        // drag&drop の drop 位置 (`target_beat`) を最優先。 無いとき (dialog 経由)
-        // は従来挙動: 既存 track に貼るときは playhead を seed に順送り配置
-        // (複数枚を重ねない)、 新規 track 経路は各画像が自分の track を持つので
-        // beat 0 始まり。
-        let mut next_start_beat = match target_beat {
-            Some(b) => b.max(0.0),
-            None if dest_track.is_some() => {
-                self.cur.transport.playhead_beat.unwrap_or(0.0).max(0.0)
-            }
-            None => 0.0_f64,
+        // 位置情報なし (dialog 経由) で新規 track を作るときだけ beat 0 始まり (各画像が自分の track を持つ)。
+        let mut next_start_beat = if target_beat.is_none() && dest_track.is_none() {
+            0.0
+        } else {
+            self.import_start_beat(target, target_beat)
         };
         let image_clip_length_beats = (self.cur.song_doc.song().length_beats * 0.5).max(8.0);
 
@@ -673,10 +671,9 @@ impl AppData {
             return;
         }
 
-        // drop 位置 (無ければ playhead) が SMF tick 0 の置き場所。
-        let drop_beat = target_beat
-            .unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0))
-            .max(0.0);
+        // SMF tick 0 の置き場所。
+        let drop_beat = self.import_start_beat(target, target_beat);
+        let into_cell = import_cell_index(target, 0).is_some();
         let song_is_empty = song_has_no_clips(self.cur.song_doc.song());
         let anchor = existing_import_track(self.cur.song_doc.song(), target);
 
@@ -797,7 +794,9 @@ impl AppData {
                         ..Clip::default()
                     };
                     place_imported_clip(song, dest, import_cell_index(target, 0), clip);
-                    song_end = song_end.max(start_beat + length_beats);
+                    if !into_cell {
+                        song_end = song_end.max(start_beat + length_beats);
+                    }
                     placed_clips += 1;
                     notes_total += ptrack.notes.len();
                     lyrics_cut += ptrack.lyrics_cut;

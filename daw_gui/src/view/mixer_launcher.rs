@@ -531,10 +531,15 @@ impl GridPlace {
 
     /// 画面の点 `(x, y)` にあるセルの位置 (セルの間に隙間は無い)。
     pub(super) fn slot_at(self, view: &View<'_>, columns: &MixerColumns, x: f32, y: f32) -> Option<LauncherFocus> {
-        let (col, clip) = self.column_at(columns, x, y)?;
+        let (col, _) = self.column_at(columns, x, y)?;
+        Some(LauncherFocus { row: col.row, scene_index: self.scene_at(view, y) })
+    }
+
+    /// 格子の `y` にある行のシーンの位置 (まだ無いシーンも含む)。
+    pub(super) fn scene_at(self, view: &View<'_>, y: f32) -> usize {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let line = ((y - clip.y) / CELL_H).floor().max(0.0) as usize;
-        Some(LauncherFocus { row: col.row, scene_index: view.first_row + line })
+        let line = ((y - self.grid.y) / CELL_H).floor().max(0.0) as usize;
+        view.first_row + line
     }
 }
 

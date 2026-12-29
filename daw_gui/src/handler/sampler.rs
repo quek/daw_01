@@ -351,9 +351,7 @@ impl AppData {
             return;
         };
         let dest = crate::handler::media::existing_import_track(song, target);
-        let start_beat = target_beat
-            .unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0))
-            .max(0.0);
+        let start_beat = self.import_start_beat(target, target_beat);
         let cell_index = crate::handler::media::import_cell_index(target, 0);
         // r.md #159 Q2: 最寄りのコード音 / スケールで追従するトラックのアレンジへ置くなら、置く位置のコードへ寄せた音を
         // 書く (書いたノートに記録は無いので、再生は書いた音のまま)。セル / 新しいトラックは弾いた音のまま。
@@ -378,7 +376,9 @@ impl AppData {
             });
             let clip = common::model::Clip { start_beat, length_beats, content_id, ..Default::default() };
             crate::handler::media::place_imported_clip(song, dest, cell_index, clip);
-            song.length_beats = song.length_beats.max(start_beat + length_beats);
+            if cell_index.is_none() {
+                song.length_beats = song.length_beats.max(start_beat + length_beats);
+            }
         });
         if applied.is_some() {
             self.resize_track_peak_display();

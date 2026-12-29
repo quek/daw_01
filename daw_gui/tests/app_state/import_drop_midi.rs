@@ -471,3 +471,33 @@ fn 既存セルへの_drop_はそのトラックのセルに置く() {
     assert_eq!(song.tracks[1].session_clips.len(), 1, "2 本目は直下の新規トラック");
     assert_eq!(song.tracks[1].session_clips[0].scene_id, scene, "同じ列");
 }
+
+/// セルは曲の時間の上に無い: 落とした横の位置 (右へスクロールした帯なら大きな拍) や再生位置で、曲の長さもテンポの
+/// 始まりも動かない。
+#[test]
+fn セルへの_drop_は曲の長さとテンポの始まりを動かさない() {
+    for (target_beat, playhead) in [(Some(400.0), None), (None, Some(400.0))] {
+        let (mut app, src, _a, _p) = build_app();
+        let mut track = one_note_track(4.0, 1.0, 60);
+        let tempo = |us: u32, delta: u32| TrackEvent {
+            delta: u28::new(delta),
+            kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::new(us))),
+        };
+        // 4 拍後にテンポが変わる = テンポのカーブを取り込む SMF。
+        track.insert(0, tempo(500_000, 0));
+        let mid = write_midi(src.path(), "tempo.mid", vec![vec![tempo(500_000, 0), tempo(400_000, 4 * u32::from(PPQ)), eot()], track]);
+        app.edit_song(|song| song.length_beats = 32.0);
+        app.cur.transport.playhead_beat = playhead;
+        let track_id = app.cur.song_doc.song().tracks[0].id;
+        app.handle_event(AppEvent::ImportMidi {
+            paths: vec![mid],
+            target: ImportTrackTarget::LauncherCell { track_id, scene_index: 0 },
+            target_beat,
+        });
+        let song = app.cur.song_doc.song();
+        assert_eq!(song.tracks[0].session_clips.len(), 1, "{}", app.ui_ephemeral.status_message);
+        assert_eq!(song.length_beats, 32.0);
+        let tempo = song.song_lanes.iter().find(|l| l.target == common::model::AutomationTarget::SongTempo).expect("テンポのレーン");
+        assert_eq!(tempo.clips[0].start_beat, 0.0);
+    }
+}
