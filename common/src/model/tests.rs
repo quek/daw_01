@@ -2063,25 +2063,44 @@ fn rescale_leaves_non_raw_modes_untouched() {
     }
 }
 
+/// 伸縮する音と混ざった中身では、Raw の音だけが、置いた拍から同じ秒だけ鳴る長さになる。クリップの長さとほかの音は変わらない。
 #[test]
-fn rescale_skips_mixed_mode_content() {
-    // Raw と Stretch が混在する content は「全 event が Raw」でないので
-    // content / clip ともに据え置き (event 単位でなく clip 単位の判定)。
-    let (mut song, cid) = rescale_song(
-        vec![
-            rescale_event(StretchMode::Raw, 0.0, 2.0),
-            rescale_event(StretchMode::Stretch, 2.0, 2.0),
-        ],
-        0.0,
-        4.0,
-    );
-    song.rescale_raw_clips_for_bpm(120.0, 240.0);
-    let ClipContent::Audio(a) = &song.clip_contents[&cid] else {
-        panic!("audio");
+fn rescale_in_mixed_content_moves_only_the_raw_sounds() {
+    let events = vec![rescale_event(StretchMode::Raw, 1.0, 0.5), rescale_event(StretchMode::Stretch, 0.0, 4.0)];
+    let (mut song, cid) = rescale_song(events, 0.0, 4.0);
+    let original = song.clone();
+    assert!(song.rescale_raw_clips_for_bpm(120.0, 180.0));
+    let events = song.clip_contents[&cid].audio_events().expect("audio");
+    assert_eq!((events[0].event_start_in_clip_beats, events[0].event_length_beats), (1.0, 0.75));
+    assert_eq!(events[1], original.clip_contents[&cid].audio_events().expect("audio")[1]);
+    assert_eq!(song.tracks, original.tracks);
+}
+
+/// セルの長さ (ループ) は BPM を変えても変わらず、中の Raw の音は、割ってあっても、置いた拍から同じ秒だけ鳴る。
+#[test]
+fn rescale_keeps_the_length_of_cells() {
+    let piece = |id, start, len, head, tail| AudioEvent {
+        id,
+        take_id: 1,
+        take_head_beats: head,
+        take_tail_beats: tail,
+        fade_in_beats: 0.0,
+        fade_out_beats: 0.0,
+        ..rescale_event(StretchMode::Raw, start, len)
     };
-    assert_eq!(a.events[0].event_length_beats, 2.0);
-    assert_eq!(a.events[1].event_length_beats, 2.0);
-    assert_eq!(song.tracks[0].clips[0].length_beats, 4.0);
+    // 拍 0 と拍 2 の音。拍 2 の音は 2 つに割れている。
+    let (mut song, cid) = rescale_song(vec![piece(1, 0.0, 0.5, 0.0, 0.0), piece(2, 2.0, 0.5, 0.0, 0.5), piece(3, 2.5, 0.5, 0.5, 0.0)], 0.0, 4.0);
+    let clip = song.tracks[0].clips.pop().unwrap();
+    song.tracks[0].put_session_clip(SessionClip { scene_id: 1, clip, launch: LaunchSettings::default() });
+    let original = song.clone();
+    for (bpm, want) in [(60.0, [(0.0, 0.25), (2.0, 0.25), (2.25, 0.25)]), (180.0, [(0.0, 0.75), (2.0, 0.75), (2.75, 0.75)])] {
+        song.rescale_raw_clips_for_bpm(120.0, bpm);
+        let got: Vec<_> = song.clip_contents[&cid].audio_events().unwrap().iter().map(|e| (e.event_start_in_clip_beats, e.event_length_beats)).collect();
+        assert_eq!(got, want, "{bpm}");
+        assert_eq!(song.tracks[0].session_clips[0].clip.length_beats, 4.0);
+        song.rescale_raw_clips_for_bpm(bpm, 120.0);
+        assert_eq!(song.clip_contents, original.clip_contents);
+    }
 }
 
 #[test]
@@ -2272,16 +2291,16 @@ fn a_stopped_clip_grows_into_free_room_at_the_next_tempo_change() {
     assert_eq!(raw_len(&song), (6.0, 0.0));
 }
 
-/// セルは止まらない。止まったクリップをセルへ置くと、見えている長さがセルの長さになる。
+/// アレンジのクリップと中身を分け合うセルも、長さは変わらない。止まったクリップをセルへ置くと、見えている長さがセルの長さになる。
 #[test]
-fn cells_do_not_stop_and_drop_the_hidden_length() {
+fn cells_keep_their_length_and_drop_the_hidden_length() {
     let mut song = raw_before(5.0);
     let cell = |clip| SessionClip { scene_id: 1, clip, launch: LaunchSettings::default() };
     let clip = Clip { id: 9, ..song.tracks[0].clips[0].clone() };
     song.tracks[0].put_session_clip(cell(clip));
     song.rescale_raw_clips_for_bpm(120.0, 240.0);
     let c = &song.tracks[0].session_clips[0].clip;
-    assert_eq!((c.length_beats, c.tempo_hidden_beats()), (8.0, 0.0));
+    assert_eq!((c.length_beats, c.tempo_hidden_beats()), (4.0, 0.0));
     let stopped = Clip { id: 9, ..song.tracks[0].clips[0].clone() };
     song.tracks[0].put_session_clip(cell(stopped));
     let c = &song.tracks[0].session_clips[0].clip;

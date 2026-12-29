@@ -186,6 +186,12 @@ fn 取り込んだ音の既定は長さで決まる() {
     assert_eq!(drop(None), [(Raw, 0.5, 0.5), (Stretch, 4.0, 4.0), (Stretch, 5.0, 5.0)]);
     assert_eq!(drop(Some(0)), [(Raw, 0.5, 4.0), (Stretch, 4.0, 4.0), (Stretch, 4.0, 4.0)]);
     assert_eq!(app.cur.song_doc.song().tracks.len(), before + 6);
+    // 曲の BPM を変えても、セルのループは小節の長さのまま。短い音は同じ秒だけ鳴る。
+    app.handle_event(AppEvent::SetSongBpmFromScrub(180.0));
+    let song = app.cur.song_doc.song();
+    let cells = song.tracks.iter().flat_map(|t| &t.session_clips).map(|c| &c.clip);
+    let shape = |c: &common::model::Clip| (song.clip_contents[&c.content_id].audio_events().expect("audio")[0].event_length_beats, c.length_beats);
+    assert_eq!(cells.map(shape).collect::<Vec<_>>(), [(0.75, 4.0), (4.0, 4.0), (4.0, 4.0)]);
 }
 
 /// 既存 track への drop (audio) → その track に貼るだけ。新規 track は作らない。
