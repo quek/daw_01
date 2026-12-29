@@ -72,16 +72,25 @@ impl ModEnvSidecar {
     /// `<= beat` (step / sample-and-hold, matching the live block-rate plane)。
     /// `out` は `ids` を持った値面になる (空の sidecar では空の面)。
     pub fn sample_at(&self, beat: f64, out: &mut ModPlane) {
+        self.fill(self.beats.partition_point(|b| f64::from(*b) <= beat), out);
+    }
+
+    /// `end` 拍より手前の、最後の行の値 (`end` ちょうどの行は、LFO などが次の周の頭へ跳んでいる)。行の拍は積み上げた値を
+    /// f32 に丸めてあるので、`end` と見分けのつかない隣の値までは `end` ちょうどとみなす。
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn sample_before(&self, end: f64, out: &mut ModPlane) {
+        let end = (end as f32).next_down();
+        self.fill(self.beats.partition_point(|b| *b < end), out);
+    }
+
+    /// 先頭から `rows` 行の、最後の行の値で `out` を満たす (0 行なら最初の行)。
+    fn fill(&self, rows: usize, out: &mut ModPlane) {
         out.clear();
         if self.is_empty() {
             return;
         }
         let n = self.ids.len();
-        // last index with beats[idx] <= beat (clamp to first row before start).
-        let idx = self
-            .beats
-            .partition_point(|b| f64::from(*b) <= beat)
-            .saturating_sub(1);
+        let idx = rows.saturating_sub(1);
         let start = idx * n;
         let Some(row) = self.scalars.get(start..start + n) else {
             return;
@@ -179,6 +188,29 @@ mod tests {
         assert_eq!((out.scalar(7), out.scalar(3)), (0.3, 0.4));
         s.sample_at(99.0, &mut out); // past end → last row
         assert_eq!((out.scalar(7), out.scalar(3)), (0.5, 0.6));
+    }
+
+    /// 48 kHz・120 BPM・64 拍は 1024 サンプルの倍数なので、終わりちょうど (次の周の頭) の行がある。止める絵はその手前を引く。
+    #[test]
+    fn 終わりの手前の値は次の周へ跳ばない() {
+        use crate::model::LfoShape;
+        const STEPS: [f32; 4] = [1.0, 0.7, 0.4, 0.0];
+        let mut s = ModEnvSidecar::new(vec![1, 2]);
+        let mut beat = 0.0_f64;
+        while beat < 66.0 {
+            let phase = (beat / 4.0).fract();
+            let saw = crate::modulators::lfo_shape_value(LfoShape::SawDown, phase);
+            s.push(beat as f32, &[saw, STEPS[(phase * 4.0) as usize]]);
+            beat += 1024.0 / 48_000.0 * 2.0;
+        }
+        let mut out = ModPlane::default();
+        s.sample_at(64.0, &mut out);
+        assert!(out.scalar(1) > 0.99 && out.scalar(2) == 1.0, "前提: ちょうどの行は次の周の頭");
+        s.sample_before(64.0, &mut out);
+        assert!((0.0..0.02).contains(&out.scalar(1)), "消えきる手前の値: {}", out.scalar(1));
+        assert_eq!(out.scalar(2), 0.0, "最後の段のまま");
+        s.sample_before(0.0, &mut out);
+        assert!(out.scalar(1) > 0.99, "行が無ければ最初の行");
     }
 
     #[test]

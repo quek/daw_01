@@ -176,7 +176,8 @@ fn lyric_line_at(song: &Song, rows: &RowTimeline<'_>, track_id: u32) -> Option<c
         let common::model::ClipContent::Midi(content) = song.clip_contents.get(&clip.content_id)? else {
             return None;
         };
-        common::lyric_karaoke::karaoke_at(clip, content, clip.song_to_content_beat(b))
+        let sung_to = scan.settled(b, clip.start_beat + clip.length_beats);
+        common::lyric_karaoke::karaoke_at(clip, content, clip.song_to_content_beat(b), clip.song_to_content_beat(sung_to))
     };
     let clips = scan.clips.iter().filter(inside).chain(scan.clips.iter().filter(|c| !inside(c) && near(c)));
     let mut lines: Vec<_> = clips.filter_map(|clip| Some((clip, line(clip)?))).collect();
@@ -421,6 +422,12 @@ mod tests {
         assert_eq!(before[1], Some(("えお".into(), 0.0)), "前提: 割る前は先に出る");
         song.tracks.last_mut().unwrap().clips = pieces;
         assert_eq!(beats.map(|b| line(&song, b)), before);
+
+        // 書き出しの最後に止めて映す絵は、行を替えずに、窓の終わりまで歌った所を塗る。
+        let held = |song: &Song, beat, end| lyric_line_at(song, &RowTimeline::preview(beat).settling_at(end), singer).map(|k| (k.text, k.sung_chars));
+        assert_eq!(line(&song, 4.4), Some(("えお".into(), 0.9)), "前提: 描いた最後のコマは塗り残す");
+        assert_eq!(held(&song, 4.4, 4.5), Some(("えお".into(), 1.0)));
+        assert_eq!(held(&song, 2.3, 2.5), Some(("あいう".into(), 2.5)));
 
         // 後ろから割って並びが前後した短い片: 間の片を飛ばして先の行を出さない。
         let piece = |id, start: f64, end: f64| Clip { id, start_beat: start, length_beats: end - start, content_offset_beats: start, content_id: sung, ..Clip::default() };
