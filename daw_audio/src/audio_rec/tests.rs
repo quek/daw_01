@@ -13,7 +13,7 @@ use super::*;
 const BLOCK: usize = 128;
 const SR: u32 = 48_000;
 
-fn sample(ch: u16, device_frame: u64) -> f32 {
+pub(super) fn sample(ch: u16, device_frame: u64) -> f32 {
     device_frame as f32 + f32::from(ch) * 0.5
 }
 
@@ -86,7 +86,7 @@ impl Rig {
     }
 }
 
-fn read_wav(path: &std::path::Path) -> (hound::WavSpec, Vec<f32>) {
+pub(super) fn read_wav(path: &std::path::Path) -> (hound::WavSpec, Vec<f32>) {
     let mut r = hound::WavReader::open(path).unwrap();
     (r.spec(), r.samples::<f32>().map(Result::unwrap).collect())
 }

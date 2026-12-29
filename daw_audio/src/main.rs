@@ -21,6 +21,7 @@ use tokio::io::ReadHalf;
 
 mod audio_clip_renderer;
 mod audio_rec;
+mod audio_source;
 mod audio_worker;
 mod buffer_tempo;
 mod automation;
@@ -50,6 +51,7 @@ mod offline_jobs;
 mod output_render;
 mod pitch_map;
 mod project_ctl;
+mod recording_sources;
 mod sampler;
 mod sequencer;
 mod song_values;

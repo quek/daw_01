@@ -18,6 +18,7 @@ use common::worker_bridge::WorkerBridgeHandle;
 mod bypass;
 mod loop_edges;
 mod loop_turns;
+mod recorded_cells;
 
 const SR: u32 = 48_000;
 const N: usize = 256;
@@ -32,6 +33,8 @@ struct Player {
     device_scope: DeviceScopeBridgeHandle,
     /// project への command (本番の受信ループと同じ口)。
     send: Box<dyn FnMut(AudioCommand)>,
+    /// decode の worker へ頼んだ仕事 (worker は居ない)。
+    decodes: std::sync::mpsc::Receiver<crate::project_ctl::DecodeJob>,
     // 生かしておくだけ (落とすと RT 側の受け口が閉じる)。
     _keep: Box<dyn std::any::Any>,
 }
@@ -81,7 +84,7 @@ fn player_with(
         device_tx.push(DeviceBundle { worker: host.lend(&ctl.shared), sampler: None }).ok().unwrap();
     }
     ctl.shared.project_dir.store(Some(Arc::new(dir.to_path_buf())));
-    let full = crate::audio_clip_renderer::compile_audio_schedule(song, None, Some(dir), SR, true);
+    let full = crate::audio_clip_renderer::compile_audio_schedule(song, None, &crate::recording_sources::RecordingSources::default(), Some(dir), SR, true);
     publish_audio_clip_schedule(&ctl.shared, 0, full, SR);
     let phase_tables = ModPhaseTableBuilder::spawn();
     let (decode_tx, decode_rx) = std::sync::mpsc::channel();
@@ -99,7 +102,8 @@ fn player_with(
         scope: common::scope_bridge::ScopeBridgeHandle::create(&format!("daw01_test_pipe_sc_{tag}_{pid}")).unwrap(),
         device_scope: DeviceScopeBridgeHandle::create(&format!("daw01_test_pipe_ds_{tag}_{pid}")).unwrap(),
         send,
-        _keep: Box::new((project_tx, project_recycle_rx, device_tx, device_recycle_rx, decode_rx)),
+        decodes: decode_rx,
+        _keep: Box::new((project_tx, project_recycle_rx, device_tx, device_recycle_rx)),
     }
 }
 

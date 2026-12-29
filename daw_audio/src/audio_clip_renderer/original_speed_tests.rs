@@ -9,13 +9,13 @@ use common::model::{AudioEvent, AutomationCurve, AutomationPoint, BeatMarker};
 fn tone(sample_rate: u32, secs: u32) -> Arc<AudioSourceBuffer> {
     let frames = u64::from(sample_rate * secs);
     let plane = |hz: f64| (0..frames).map(|i| (std::f64::consts::TAU * hz * i as f64 / f64::from(sample_rate)).sin() as f32 * 0.5).collect();
-    Arc::new(AudioSourceBuffer { origin: ORIGIN.into(), sample_rate, channels: 2, frames, samples: vec![plane(311.3), plane(457.7)] })
+    Arc::new(AudioSourceBuffer::decoded(ORIGIN.into(), sample_rate, vec![plane(311.3), plane(457.7)]))
 }
 
 /// `src` の全体を、120 BPM の曲に元の長さで置いた event。
 fn whole(src: &AudioSourceBuffer, mode: StretchMode) -> AudioEvent {
-    let beats = src.frames as f64 / f64::from(src.sample_rate) * 2.0;
-    AudioEvent { source_end_frames: src.frames, event_length_beats: beats, stretch_mode: mode, ..AudioEvent::default() }
+    let beats = src.frames() as f64 / f64::from(src.sample_rate) * 2.0;
+    AudioEvent { source_end_frames: src.frames(), event_length_beats: beats, stretch_mode: mode, ..AudioEvent::default() }
 }
 
 /// 曲のテンポを、点を結ぶカーブにする (曲には坂が 1 本ある)。
@@ -72,7 +72,7 @@ fn テンポのカーブの上で録った音は_そのままなら_raw_と違�
     let curve = [(0.0, 90.0, Linear), (4.0, 150.0, Linear), (6.3, 150.0, Linear), (6.3, 100.0, Hold), (16.0, 100.0, Linear)];
     let mut raw = Scene { tempo: Some((90.0, 150.0)), ..Scene::new(whole(&src, StretchMode::Raw), Arc::clone(&src)) }.song();
     set_tempo(&mut raw, &curve);
-    let span = raw.natural_span(Some(0.0), ENGINE_SR, 0, src.frames);
+    let span = raw.natural_span(Some(0.0), ENGINE_SR, 0, src.frames());
     assert!(span.markers.len() >= 3, "前提: カーブの上なので印が付く");
     let clip = &mut raw.tracks[0].clips[0];
     clip.length_beats = span.length_beats;
@@ -98,7 +98,7 @@ fn ゆるい坂の上で録った印の無い音も_raw_と違わない() {
     set_tempo(&mut raw, &[(0.0, 120.0, Linear), (64.0, 124.0, Linear)]);
     let clip = &mut raw.tracks[0].clips[0];
     clip.start_beat = 8.0;
-    let span = raw.natural_span(Some(8.0), ENGINE_SR, 0, src.frames);
+    let span = raw.natural_span(Some(8.0), ENGINE_SR, 0, src.frames());
     assert!(span.markers.is_empty() && span.stretch_mode == StretchMode::Stretch, "前提: 印は付かない {span:?}");
     raw.tracks[0].clips[0].length_beats = span.length_beats;
     event_of(&mut raw).event_length_beats = span.length_beats;
@@ -139,7 +139,7 @@ fn テンポが元から外れて戻る所は途切れない() {
         let at = common::tempo_map::TempoMap::from_song(&song).beat_to_samples(10.0, ENGINE_SR) as usize;
         let heard = &out[at * 2..at * 2 + 2_000];
         let want = (10.0 * 24_000.0) as usize;
-        let plain = |i: usize| heard.iter().step_by(2).enumerate().all(|(k, v)| (src.samples[0][i + k] - v).abs() < 1e-6);
+        let plain = |i: usize| heard.iter().step_by(2).enumerate().all(|(k, v)| (src.plane(0)[i + k] - v).abs() < 1e-6);
         assert!((want - 100..want + 100).any(plain), "戻った後は素通し ({away})");
     }
 }
@@ -169,7 +169,7 @@ fn 音を変えるクリップは元のテンポでもエンジンを通る() {
     for (what, event) in [
         ("音程", AudioEvent { pitch_semitones: 2.0, ..base.clone() }),
         ("フォルマント", AudioEvent { formant_semitones: 2.0, ..base.clone() }),
-        ("印", AudioEvent { beat_markers: vec![mark(0, 0.0), mark(60_000, 2.0), mark(src.frames, 8.0)], ..base }),
+        ("印", AudioEvent { beat_markers: vec![mark(0, 0.0), mark(60_000, 2.0), mark(src.frames(), 8.0)], ..base }),
     ] {
         assert!(render(&Scene::new(event, Arc::clone(&src)).song(), &src, 6.0, 512, 0) != plain, "{what}");
     }

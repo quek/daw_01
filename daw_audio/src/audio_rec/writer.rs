@@ -15,11 +15,11 @@ use super::TakeCtl;
 use super::take_wav::{PeakMeter, TakeWav};
 
 /// ring を読む間隔。
-const POLL: Duration = Duration::from_millis(10);
+pub(super) const POLL: Duration = Duration::from_millis(10);
 /// 録音中の波形の山を GUI へ送る間隔。
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// WAV のヘッダを書き直す間隔 (途中で落ちても、ここまでは読めるファイルが残る)。
-const FLUSH_EVERY: Duration = Duration::from_secs(1);
+pub(super) const FLUSH_EVERY: Duration = Duration::from_secs(1);
 /// 録音の終わりを頼まれてから、取り込みがこれだけ進まなければ待つのをやめる
 /// (stream が止まっている。入出力のレイテンシぶんの取り込みは数十 ms で済む)。
 const ABANDON_AFTER: Duration = Duration::from_secs(1);
