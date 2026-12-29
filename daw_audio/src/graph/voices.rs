@@ -34,6 +34,8 @@ pub struct Voice {
     pub velocity: f32,
     /// note-off を plugin にまだ送れていない。
     unheard: bool,
+    /// note-off をこのブロックで送った ([`VoiceTable::unheard`])。
+    just_off: bool,
     /// 追加順 (奪う候補 = 最小)。
     seq: u64,
 }
@@ -79,6 +81,7 @@ const EMPTY_VOICE: Voice = Voice {
     off_secs: None,
     velocity: 0.0,
     unheard: false,
+    just_off: false,
     seq: 0,
 };
 
@@ -122,7 +125,7 @@ impl VoiceTable {
     /// note-on: 同じ `note_id` が居れば置き換え (再トリガ)、 満杯なら最古を捨てる (離し終えたものから。
     /// 押しているノートを捨てると、届いていない note-off を覚えられない)。
     pub fn note_on(&mut self, note_id: u32, key: u8, channel: u8, on_beat: f64, on_secs: f64, velocity: f32) {
-        let v = Voice { note_id, key, channel, on_beat, on_secs, off_secs: None, velocity, unheard: false, seq: self.next_seq };
+        let v = Voice { note_id, key, channel, on_beat, on_secs, off_secs: None, velocity, unheard: false, just_off: false, seq: self.next_seq };
         self.next_seq = self.next_seq.wrapping_add(1);
         if let Some(i) = self.voices[..self.len].iter().position(|x| x.note_id == note_id && x.key == key) {
             self.voices[i] = v;
@@ -147,7 +150,7 @@ impl VoiceTable {
             .position(|x| x.off_secs.is_none() && x.note_id == note_id && x.key == key)
             .or_else(|| held.iter().position(|x| x.off_secs.is_none() && x.key == key));
         if let Some(i) = idx {
-            self.voices[i].off_secs = Some(off_secs);
+            (self.voices[i].off_secs, self.voices[i].just_off) = (Some(off_secs), true);
         }
     }
 
@@ -158,12 +161,23 @@ impl VoiceTable {
             self.lose_all(now_secs);
             self.heard_path = path;
         }
+        for v in &mut self.voices[..self.len] {
+            v.just_off = false;
+        }
         if std::mem::take(&mut self.any_unheard) {
             for v in self.voices[..self.len].iter_mut().filter(|v| v.unheard) {
-                v.unheard = false;
+                (v.unheard, v.just_off) = (false, true);
                 v.off_secs = Some(now_secs);
                 off(v);
             }
+        }
+    }
+
+    /// 渡した buffer を plugin が処理しなかった。その中の note-off は、次に渡す buffer の頭で送り直す。
+    pub fn unheard(&mut self) {
+        for v in self.voices[..self.len].iter_mut().filter(|v| v.just_off) {
+            v.unheard = true;
+            self.any_unheard = true;
         }
     }
 
@@ -271,6 +285,27 @@ mod tests {
         assert_eq!(t.len(), 1, "期限ちょうどは残る");
         t.expire(3.0 + VOICE_TAIL_SECS + 0.01);
         assert!(t.is_empty());
+    }
+
+    /// 処理されなかった buffer の note-off は、次の buffer の頭で送り直す (送れた分は繰り返さない)。
+    #[test]
+    fn the_note_offs_of_an_unprocessed_buffer_are_sent_again() {
+        let mut t = VoiceTable::new(7, true);
+        let sent = |t: &mut VoiceTable, now| {
+            let mut sent = Vec::<u8>::new();
+            t.hear(0, now, |v| sent.push(v.key));
+            sent
+        };
+        t.note_on(1, 60, 0, 0.0, 0.0, 1.0);
+        t.note_on(2, 64, 0, 0.0, 0.0, 1.0);
+        t.note_off(1, 60, 1.0);
+        assert!(sent(&mut t, 2.0).is_empty());
+        t.note_off(2, 64, 2.0);
+        t.unheard();
+        assert_eq!(sent(&mut t, 3.0), [64]);
+        t.unheard();
+        assert_eq!(sent(&mut t, 4.0), [64], "続けて処理されない");
+        assert!(sent(&mut t, 5.0).is_empty());
     }
 
     #[test]

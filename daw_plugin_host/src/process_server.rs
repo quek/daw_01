@@ -736,6 +736,8 @@ struct DispatchGuard<'a> {
     channel: &'a WorkerChannel,
     idx: usize,
     request: u64,
+    /// `process()` が成功し、出力を共有メモリへ書いた。
+    processed: bool,
     done: &'a NamedEvent,
 }
 
@@ -744,7 +746,7 @@ impl Drop for DispatchGuard<'_> {
         // dispatch-critical section を閉じる。 ここから先 audio half に
         // 触れないので、 plugin-main が entry を drop しても safe。
         self.dispatch.exit(self.idx);
-        self.channel.complete(self.request, self.done);
+        self.channel.complete(self.request, self.processed, self.done);
     }
 }
 
@@ -975,17 +977,18 @@ fn run_worker(
             missing.count.store(missing.count.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
             missing.last.store(token.0, Ordering::Relaxed);
             dispatch.exit(idx as usize);
-            channel.complete(request, done);
+            channel.complete(request, false, done);
             continue;
         };
         let device = entry.device;
 
         // teardown (exit / 完了の書き込み) を `Drop` に集約。
-        let _guard = DispatchGuard {
+        let mut guard = DispatchGuard {
             dispatch: &dispatch,
             channel,
             idx: idx as usize,
             request,
+            processed: false,
             done,
         };
 
@@ -1066,9 +1069,6 @@ fn run_worker(
         });
         // Reset aux_in_active for the next buffer (stale routing 防止)。
         pd.aux_in_active.fill(0);
-        // パラアウト: clear aux_out_active up front (失敗 buffer の stale
-        // flag 防止)。
-        pd.aux_out_active.fill(0);
 
         let transport = crate::plugin_instance::TransportContext::from_process_data(
             pd,
@@ -1194,9 +1194,10 @@ fn run_worker(
                 };
                 pd.n_events_out += 1;
             }
+            guard.processed = true;
         }
 
-        // dispatch-critical section teardown は `_guard` の Drop。
+        // dispatch-critical section teardown は `guard` の Drop。
     }
     tracing::info!(worker_idx = idx, "plugin worker exiting");
 }
@@ -1447,6 +1448,63 @@ mod tests {
             metric_slot: METRIC_SLOT_UNASSIGNED,
             transport_pinned_to_song: false,
         }
+    }
+
+    /// 0.5 を出す half。`true` の間は失敗する。
+    struct ToneHalf(Arc<AtomicBool>);
+    impl crate::plugin_instance::AudioProcessorHalf for ToneHalf {
+        fn process(
+            &mut self,
+            _frames: u32,
+            _events: &[TimedNoteEvent],
+            _param_events: &[crate::plugin_instance::TimedParamEvent],
+            _input_audio: &[&[f32]],
+            _aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
+            _transport: &crate::plugin_instance::TransportContext,
+        ) -> Result<i32> {
+            anyhow::ensure!(!self.0.load(Ordering::SeqCst), "失敗");
+            Ok(0)
+        }
+        fn output_buffer(&self, _channel: usize) -> Option<&[f32]> {
+            Some(&[0.5; 64])
+        }
+        fn drain_out_notes_into(&mut self, _out: &mut Vec<TimedNoteEvent>) {}
+    }
+
+    /// 失敗した回と、registry に居ない回は「処理していない」と答える (audio 側が前の回の音を使わない)。
+    #[test]
+    fn a_failed_or_missing_plugin_is_answered_as_unprocessed() {
+        use common::plugin_ref::DispatchOutcome;
+        const TOKEN: InstanceToken = InstanceToken(5);
+        let tag = format!("daw01_test_ps_worker_{}", std::process::id());
+        let bridge = Arc::new(WorkerBridgeHandle::create(&tag).expect("bridge"));
+        let [wake, done] = ["w", "d"].map(|k| Arc::new(NamedEvent::create(&format!("{tag}_{k}")).expect("event")));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let registry = PluginRegistry::default();
+        let inbox = registry.attach_workers(1).pop().expect("inbox");
+        let fails = Arc::new(AtomicBool::new(false));
+        let mut pd = Box::new(common::process_data::ProcessData::empty());
+        pd.frames = 64;
+        let entry = PluginEntry { audio: AudioHalf::new(Box::new(ToneHalf(Arc::clone(&fails)))), process_data: &raw mut *pd, ..null_entry(5) };
+        registry_insert(&registry, TOKEN, entry);
+        let worker = {
+            let (bridge, shutdown, wake, done) = (Arc::clone(&bridge), Arc::clone(&shutdown), Arc::clone(&wake), Arc::clone(&done));
+            std::thread::spawn(move || {
+                run_worker(0, 1, bridge, shutdown, inbox, Arc::new(DispatchCounter::new()), &wake, &done, Arc::new(WorkerOutbox::default()));
+            })
+        };
+        let run = || bridge.bridge().channels[0].dispatch(1, TOKEN, &wake, &done, Duration::ZERO, 5_000);
+        assert_eq!(run(), DispatchOutcome::Done);
+        fails.store(true, Ordering::SeqCst);
+        assert_eq!(run(), DispatchOutcome::Skipped, "失敗した");
+        fails.store(false, Ordering::SeqCst);
+        assert_eq!(run(), DispatchOutcome::Done);
+        let _detached = registry_remove(&registry, TOKEN);
+        assert_eq!(run(), DispatchOutcome::Skipped, "外れている");
+        shutdown.store(true, Ordering::SeqCst);
+        wake.set();
+        worker.join().unwrap();
+        assert_eq!(pd.buffer_out[0][0], 0.5, "前提: 最後に成功した回の音は残っている");
     }
 
     /// `docs/plan_unbounded_tracks.md` §4: 旧実装の枠 (512) を超える 600 instance が全部計測枠を持ち、

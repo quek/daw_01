@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::os_event::NamedEvent;
 
+/// [`spawn_host`] が処理しないプラグイン。
+const AWAY: u64 = u64::MAX;
+
 /// 1 組の (wake, done)。名前の持ち主として作る (テストごと・作るごとに別の名前)。
 struct Events {
     wake: NamedEvent,
@@ -39,7 +42,7 @@ fn spawn_host(
             }
             seen.push(token.0);
             last = r;
-            ch.complete(r, &ev.done);
+            ch.complete(r, token.0 != AWAY, &ev.done);
         }
         seen
     })
@@ -106,4 +109,17 @@ fn 完了しなければ_timeout_で返る() {
     assert_eq!(ch.dispatch(1, InstanceToken(1), &ev.wake, &ev.done, Duration::from_millis(5), 30), DispatchOutcome::TimedOut);
     assert!(t0.elapsed() >= Duration::from_millis(30) && t0.elapsed() < Duration::from_millis(500));
     assert_eq!(ch.audio_parked.load(Ordering::SeqCst), 0, "寝ている印を残した");
+}
+
+/// 処理しなかった回は、その回だけ「処理していない」と分かる。
+#[test]
+fn an_unprocessed_request_is_told_apart() {
+    let ch = Arc::new(WorkerChannel::new());
+    let ev = Arc::new(Events::new());
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let host = spawn_host(Arc::clone(&ch), Arc::clone(&ev), 1, Duration::ZERO, Duration::ZERO, Arc::clone(&shutdown));
+    for (token, outcome) in [(1, DispatchOutcome::Done), (AWAY, DispatchOutcome::Skipped), (1, DispatchOutcome::Done)] {
+        assert_eq!(ch.dispatch(1, InstanceToken(token), &ev.wake, &ev.done, Duration::ZERO, 2_000), outcome);
+    }
+    stop(host, &shutdown, &ev);
 }

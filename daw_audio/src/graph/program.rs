@@ -1178,6 +1178,7 @@ fn run_plugin(
         pd.buffer_in[1][..n].copy_from_slice(&bus_r[..n]);
     }
     if !super::execute::dispatch_bounded(lease, ws, entry) {
+        voices.unheard();
         pour(None, out_delay, n, |_, _, _| {});
         return false;
     }

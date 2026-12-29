@@ -347,15 +347,14 @@ impl ProcessData {
         }
     }
 
-    /// Reset event counts and silence input/output buffers headers. Called
-    /// before each dispatch so stale events from a previous buffer don't
-    /// leak through.
+    /// event の数と「書いた aux 出力」の印を戻す。依頼の前に毎回呼ぶ (プラグインが処理しなかった回に、前の回の物を読まない)。
     pub fn prepare(&mut self) {
         self.n_events_in = 0;
         self.n_events_out = 0;
         self.n_param_mods = 0;
         self.param_mods_head = 0;
         self.param_mods_dropped = 0;
+        self.aux_out_active.fill(0);
     }
 
     /// Push a NoteOn into `events_in`. Silently truncates if the buffer is

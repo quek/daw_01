@@ -118,6 +118,8 @@ pub(crate) struct Host {
     seen: SeenLog,
     /// 依頼に答えない。
     hung: Arc<AtomicBool>,
+    /// 処理せずに答える (プラグインが外れている)。
+    away: Arc<AtomicBool>,
     /// `Fake::pd` の先。
     _pds: Vec<Box<ProcessData>>,
 }
@@ -159,9 +161,9 @@ impl Host {
         project.device_latencies.store(Arc::new(latencies.clone()));
 
         let (stop, seen) = (Arc::new(AtomicBool::new(false)), SeenLog::default());
-        let hung = Arc::new(AtomicBool::new(false));
+        let (hung, away) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let thread = {
-            let (stop, seen, hung) = (Arc::clone(&stop), Arc::clone(&seen), Arc::clone(&hung));
+            let (stop, seen, hung, away) = (Arc::clone(&stop), Arc::clone(&seen), Arc::clone(&hung), Arc::clone(&away));
             let bridge = WorkerBridgeHandle::open(&tag).expect("bridge");
             let (wake, done) = (NamedEvent::open(&wake_name).expect("wake"), NamedEvent::open(&done_name).expect("done"));
             std::thread::spawn(move || {
@@ -170,6 +172,10 @@ impl Host {
                 while let Some((req, token)) = ch.wait_request(GEN, last, &wake, std::time::Duration::from_micros(50), &stop) {
                     last = req;
                     if hung.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    if away.load(Ordering::Acquire) {
+                        ch.complete(req, false, &done);
                         continue;
                     }
                     let fake = fakes.get_mut(&token.0).expect("曲の plugin");
@@ -182,12 +188,12 @@ impl Host {
                     let now = Seen { frames: pd.frames, playing: pd.playing != 0, beat: pd.row.pos_beats, cell: pd.row.cell_clip_id, bpm: pd.bpm, loop_end: pd.loop_end_beats, param, note_mod };
                     seen.lock().unwrap().entry(token.0).or_default().push(now);
                     fake.process();
-                    ch.complete(req, &done);
+                    ch.complete(req, true, &done);
                 }
             })
         };
         let wake = NamedEvent::open(&wake_name).expect("wake");
-        Self { engine, project, stop, wake, thread: Some(thread), seen, hung, _pds: pds }
+        Self { engine, project, stop, wake, thread: Some(thread), seen, hung, away, _pds: pds }
     }
 
     /// 依頼口と plugin を、別の engine の project へ貸す。
@@ -209,6 +215,11 @@ impl Host {
     /// これから先の依頼に答えない。
     pub(super) fn hang(&self) {
         self.hung.store(true, Ordering::Release);
+    }
+
+    /// プラグインを外す / 戻す。
+    pub(super) fn set_away(&self, away: bool) {
+        self.away.store(away, Ordering::Release);
     }
 
     /// `[0, beats)` 拍と、その後の響きを描く。遅れは engine に知らせず、響きの長さとして `tails` を答える。
