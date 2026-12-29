@@ -662,6 +662,12 @@ mod tests {
             assert_eq!(key_frames(&ui, &[press(k), press(k), press(a)]), [vec![k, k], vec![a]]);
         }
         assert_eq!(key_frames(&ui, &[ctrl(true), press(s), press(s), press(v)]), [vec![s], vec![s], vec![v]]);
+        // 複数行の文の 1 行: つなぐ / 足すかもしれないキーの後は、次に開く欄へ。
+        let line_of_text = Some(crate::LineOfText { first: false });
+        let ui = typing_host(&TextInputStyle { line_of_text, ..TextInputStyle::default() });
+        let back = PhysicalKey::Backspace;
+        assert_eq!(key_frames(&ui, &[press(back), press(back), press(a)]), [vec![back, back], vec![a]]);
+        assert_eq!(key_frames(&ui, &[ctrl(true), press(v), press(v)]), [vec![v], vec![v]]);
     }
 
     /// 打つ前の欄がアプリへ譲る undo / redo は、受け手が回数で読む (IME が作る押しっぱなしの繰り返しで遅れない)。

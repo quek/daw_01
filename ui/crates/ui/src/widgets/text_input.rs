@@ -9,6 +9,7 @@
 //! - **shortcut**: 元に戻す / やり直し (欄の中だけの履歴。focus を取るたびに空から始まる)、全選択、
 //!   カット / コピー / ペースト (Shift+Delete / Ctrl+Insert / Shift+Insert も)
 //! - **IME preedit/commit** は選択を消して差し込む
+//! - **複数行の文の 1 行** ([`TextInputStyle::line_of_text`]): 行を分ける・つなぐ・まとめて貼る操作を [`LineStep`] で返す
 //!
 //! 文の変更と履歴は [`crate::text_edit::TextEditor`]、文字と x の対応は [`crate::caret_stops::CaretStops`] が持つ。
 //! shortcut layer との衝突 (piano_roll / arrangement の `take_shortcut("delete")` 等) は `Ui::set_typing_focus(true)`
@@ -30,6 +31,7 @@ mod keys;
 mod pointer;
 
 use keys::KeyOutcome;
+pub(crate) use keys::is_paste;
 use pointer::DragSelect;
 
 /// text_input の永続状態。
@@ -55,8 +57,8 @@ pub(crate) struct TextInputState {
     /// rect で clip するので、 これが無いと欄からはみ出した入力が単に見えなくなる。
     /// focus を失ったら 0 に戻して先頭から見せる。
     scroll_x: f32,
-    /// マウスで決めた選択 `(anchor, cursor)`。欄に入れるのは [`Ui::text_input_sync_focus`]。
-    mouse_selection: Option<(usize, usize)>,
+    /// マウスか [`Ui::focus_text_input`] が決めた選択 `(anchor, cursor)`。欄に入れるのは [`Ui::text_input_sync_focus`]。
+    placed_selection: Option<(usize, usize)>,
     /// 押したままドラッグして選択を伸ばしている間の、伸ばし方。
     drag: Option<DragSelect>,
     /// いま見せている文の、文字の境目と x (文が変わるまで使い回す)。
@@ -100,11 +102,32 @@ pub struct TextInputStyle {
     /// まだ何も打っていない間の Ctrl+Z / Ctrl+Y をアプリへ渡すか。確定すると次の欄が続けて開く欄 (歌詞 / コード) で、
     /// いま確定したものをすぐ取り消せるようにする。1 文字でも打てば欄の中だけの履歴に効く。
     pub undo_to_app_until_edited: bool,
+    /// 複数行の文の 1 行を受け持つ欄か。行をまたぐ操作は [`TextInputResponse::line`] で返す。
+    pub line_of_text: Option<LineOfText>,
+}
+
+/// [`TextInputStyle::line_of_text`] の欄の、文の中での場所。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineOfText {
+    /// 前の行が無いか (行の頭の Backspace は何もしない)。
+    pub first: bool,
+}
+
+/// 複数行の文の 1 行を受け持つ欄での、行をまたぐ操作。返したフレームの [`TextInputResponse::committed_text`] が今の文で、欄は
+/// focus を放している (次に開く行は caller が [`Ui::focus_text_input`] で決める)。位置は文の中の byte。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineStep {
+    /// Alt / Ctrl / Shift + Enter: `at` で 2 行に分ける。
+    Split { at: usize },
+    /// 行の頭の Backspace: 前の行につなぐ。
+    JoinPrevious,
+    /// 複数行の貼り付け: 文は改行 (`\n`) を含み、カーソルは `at`。
+    Pasted { at: usize },
 }
 
 impl Default for TextInputStyle {
     fn default() -> Self {
-        Self { font_size: 14.0, pad_x: 8.0, select_all_on_focus: true, blur_on_enter: false, undo_to_app_until_edited: false }
+        Self { font_size: 14.0, pad_x: 8.0, select_all_on_focus: true, blur_on_enter: false, undo_to_app_until_edited: false, line_of_text: None }
     }
 }
 
@@ -162,6 +185,8 @@ pub struct TextInputResponse {
     /// 問わない。キーの解放と修飾キー単独は数えない)。
     /// 「打っている間はカーソルを隠す」([`Ui::hide_cursor_until_pointer_moves`]) の合図に使う。
     pub typed: bool,
+    /// このフレームの、行をまたぐ操作 ([`TextInputStyle::line_of_text`] の欄だけ)。`committed` / `blurred` は立たない。
+    pub line: Option<LineStep>,
 }
 
 /// [`Ui::text_input_at`] / [`Ui::text_input_at_focused`] に `id` で描く欄の widget id
@@ -172,7 +197,16 @@ pub fn text_input_wid(id: impl Hash) -> WidgetId {
 }
 
 impl<M: ?Sized + 'static> Ui<'_, M> {
-    /// focus を取ったフレームなら編集モデルを `text` で始めて全選択し、マウスで決めた選択があれば入れる
+    /// [`Self::text_input_at`] に `id` で描く欄の編集を、カーソルを文の `caret` (byte) に置いて始める。欄を描く前に呼ぶ。
+    pub fn focus_text_input(&mut self, id: impl Hash, caret: usize) {
+        let wid = text_input_wid(id);
+        self.set_focus(wid);
+        let state: &mut TextInputState = self.widget_state(wid);
+        state.last_focused = false;
+        state.placed_selection = Some((caret, caret));
+    }
+
+    /// focus を取ったフレームなら編集モデルを `text` で始めて全選択し、決めてある選択があれば入れる
     /// (変換中は動かさない)。
     ///
     /// `undo_to_app_until_edited` の欄は、打つまでは `text` の変化も追う: アプリ側の undo で値が戻ったのに古い文を
@@ -188,7 +222,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             state.opened_text = text.to_string();
             state.preedit.clear();
         }
-        if let Some((anchor, cursor)) = state.mouse_selection.take()
+        if let Some((anchor, cursor)) = state.placed_selection.take()
             && state.preedit.is_empty()
         {
             state.editor.select(anchor, cursor);
@@ -259,11 +293,11 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // focus 中は編集モデル (uncontrolled)、そうでなければ `text` 引数 (controlled) を見せる。
         let keys = if was_focused {
             self.text_input_sync_focus(wid, text, style);
-            self.text_input_keys(wid)
+            self.text_input_keys(wid, style.line_of_text)
         } else {
             KeyOutcome::default()
         };
-        if keys.escaped || (keys.committed && style.blur_on_enter) {
+        if keys.escaped || keys.line.is_some() || (keys.committed && style.blur_on_enter) {
             self.clear_focus_if_focused(wid);
         }
         // 次フレームの gained_focus / `lost_focus_elsewhere` の基準 = この呼び出しの終わりに focus を持っているか。
@@ -282,7 +316,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // 届いた IME の確定を反映済み)。
         let state: &mut TextInputState = self.widget_state(wid);
         let committed_text =
-            (keys.committed || blurred || lost_focus_elsewhere).then(|| state.editor.text().to_string());
+            (keys.committed || keys.line.is_some() || blurred || lost_focus_elsewhere).then(|| state.editor.text().to_string());
         let retyped = committed_text.as_ref().is_some_and(|t| *t != state.opened_text);
         if keys.changed {
             let edit = on_change(state.editor.text().to_string());
@@ -297,6 +331,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             blurred: blurred || lost_focus_elsewhere,
             nav: keys.nav,
             typed: keys.typed,
+            line: keys.line,
         }
     }
 
@@ -334,6 +369,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         self.request_ime(caret_rect(rect, *style, origin + caret_x));
         // M8 Phase 30: typing 中フラグを立てて、修飾なし shortcut の global 発動を抑制可能に。
         self.set_typing_focus(true);
+        *self.typing_line |= style.line_of_text.is_some();
         let state: &mut TextInputState = self.widget_state(wid);
         state.layout = layout;
         if style.undo_to_app_until_edited && preedit_len == 0 && state.editor.is_untouched() {
@@ -537,7 +573,7 @@ mod tests {
     use daw_ui_platform::PhysicalSize;
     use daw_ui_renderer::{Rect, Scene};
 
-    use super::{TextInputResponse, TextInputStyle};
+    use super::{LineOfText, LineStep, TextInputResponse, TextInputStyle};
     use crate::edit::Edit;
     use super::text_input_wid;
     use crate::id::WidgetId;
@@ -1602,6 +1638,10 @@ mod tests {
         text: String,
         /// 欄が消費せず、アプリの shortcut として届いたもの。
         leaked: Vec<&'static str>,
+        /// 直近のフレームの応答。
+        resp: TextInputResponse,
+        /// 次のフレームで、カーソルをここに置いて始める。
+        open_at: Option<usize>,
     }
 
     const CTRL: Modifiers = Modifiers { ctrl: true, shift: false, alt: false, logo: false };
@@ -1614,7 +1654,7 @@ mod tests {
             let clipboard: Arc<Mutex<Option<String>>> = Arc::default();
             let host = UiHost::no_redraw().with_clipboard(MemClipboard { text: clipboard.clone() });
             let rect = Rect { x: 10.0, y: 10.0, w: 200.0, h: 28.0 };
-            let mut f = Self { host, scene: Scene::new(), clipboard, rect, style: TextInputStyle { select_all_on_focus: false, ..TextInputStyle::default() }, initial: initial.into(), text: initial.into(), leaked: Vec::new() };
+            let mut f = Self { host, scene: Scene::new(), clipboard, rect, style: TextInputStyle { select_all_on_focus: false, ..TextInputStyle::default() }, initial: initial.into(), text: initial.into(), leaked: Vec::new(), resp: TextInputResponse::default(), open_at: None };
             f.frame(FrameInput::default());
             f.key(PhysicalKey::End, Modifiers::default());
             f
@@ -1625,15 +1665,21 @@ mod tests {
             let style = self.style;
             let changed: Arc<Mutex<Option<String>>> = Arc::default();
             let mut leaked = Vec::new();
+            let mut resp = TextInputResponse::default();
+            let open_at = self.open_at.take();
             self.host.frame(&mut (), &mut self.scene, PhysicalSize { width: 800, height: 600 }, input, |(), ui| {
                 let out = changed.clone();
-                ui.text_input_at_focused("f", self.rect, &self.initial, &style, move |new| {
+                if let Some(caret) = open_at {
+                    ui.focus_text_input("f", caret);
+                }
+                resp = ui.text_input_at_focused("f", self.rect, &self.initial, &style, move |new| {
                     *out.lock().unwrap() = Some(new);
                     Edit::mutate(|()| {})
                 });
                 leaked.extend(["undo", "redo", "copy", "paste", "cut", "select_all", "delete"].into_iter().filter(|n| ui.take_shortcut(n)));
             });
             self.leaked.extend(leaked);
+            self.resp = resp;
             if let Some(new) = changed.lock().unwrap().take() {
                 self.text = new;
             }
@@ -1823,6 +1869,76 @@ mod tests {
         f.key(PhysicalKey::Delete, SHIFT);
         assert_eq!(f.text, "");
         assert_eq!(f.clipboard.lock().unwrap().as_deref(), Some("xP"));
+    }
+
+    /// 複数行の文の 1 行を受け持つ欄: 行をまたぐ操作を、そのときの文とカーソルの位置で 1 回だけ返し、focus を放す。
+    #[test]
+    fn a_line_of_text_reports_split_join_and_multi_line_paste() {
+        let line = |first| {
+            let mut f = Field::new("abcd");
+            f.style.line_of_text = Some(LineOfText { first });
+            f.frame(FrameInput::default());
+            f
+        };
+        let left = |f: &mut Field, mods| (0..2).for_each(|_| f.key(PhysicalKey::ArrowLeft, mods));
+        let end = |f: &mut Field| {
+            let got = (f.resp.line, f.resp.committed_text.clone());
+            assert!(!f.resp.committed && !f.resp.blurred);
+            f.frame(FrameInput::default());
+            assert!(!f.resp.focused && f.resp.committed_text.is_none(), "もう一度確定しない");
+            got
+        };
+        let alt = Modifiers { alt: true, ..Modifiers::default() };
+        for mods in [CTRL, SHIFT, alt] {
+            let mut f = line(true);
+            left(&mut f, Modifiers::default());
+            f.key(PhysicalKey::Enter, mods);
+            assert_eq!(end(&mut f), (Some(LineStep::Split { at: 2 }), Some("abcd".into())), "{mods:?}");
+        }
+        let mut f = line(true);
+        left(&mut f, SHIFT);
+        f.key(PhysicalKey::Enter, SHIFT);
+        assert_eq!(end(&mut f), (Some(LineStep::Split { at: 2 }), Some("ab".into())), "選んだ字は消える");
+
+        let mut f = line(false);
+        left(&mut f, Modifiers::default());
+        f.key(PhysicalKey::Backspace, Modifiers::default());
+        assert_eq!((f.resp.line, f.text.as_str()), (None, "acd"));
+        f.key(PhysicalKey::Backspace, Modifiers::default());
+        f.key(PhysicalKey::Backspace, Modifiers::default());
+        assert_eq!(end(&mut f), (Some(LineStep::JoinPrevious), Some("cd".into())));
+        let mut f = line(true);
+        f.key(PhysicalKey::Home, Modifiers::default());
+        f.key(PhysicalKey::Backspace, Modifiers::default());
+        assert_eq!((f.resp.line, f.resp.focused), (None, true), "前の行が無い");
+
+        for (pasted, line_step, text) in [
+            ("X\r\n\r\nY\tZ\n", Some(LineStep::Pasted { at: 7 }), "abX\n\nYZcd"),
+            ("\nX\n", None, "abXcd"),
+        ] {
+            let mut f = line(true);
+            left(&mut f, Modifiers::default());
+            *f.clipboard.lock().unwrap() = Some(pasted.into());
+            f.ctrl('V');
+            assert_eq!((f.resp.line, f.text.as_str()), (line_step, text));
+            assert_eq!(f.resp.committed_text.as_deref(), line_step.map(|_| text));
+        }
+
+        // 変換中は入力方式のもの。
+        let mut f = line(true);
+        f.frame(FrameInput { ime: vec![ImeEvent::Preedit { text: "あ".into(), cursor: None }], ..FrameInput::default() });
+        f.key(PhysicalKey::Enter, SHIFT);
+        assert_eq!((f.resp.line, f.resp.focused), (None, true));
+    }
+
+    #[test]
+    fn a_field_can_open_with_the_caret_placed() {
+        let mut f = Field::new("雪の夜");
+        f.type_str("x");
+        f.open_at = Some("雪の".len());
+        f.frame(FrameInput::default());
+        f.type_str("い");
+        assert_eq!(f.text, "雪のい夜", "打ちかけの文は残らない");
     }
 
     #[test]

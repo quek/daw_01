@@ -9,6 +9,7 @@ use daw_ui_platform::{KeyEvent, Modifiers, PhysicalKey};
 
 use super::UiHost;
 use crate::popup::PopupOpenState;
+use crate::widgets::text_input::is_paste;
 
 /// 押したキーを読む所の、読み方。続けて押したキーを 1 フレームにいくつ載せられるかが決まる。
 ///
@@ -35,6 +36,12 @@ impl<M: ?Sized + 'static> UiHost<M> {
                 let counted = self.shortcut_map.allows_repeat(name) || is_undo(name);
                 if counted { KeyReader::Counted } else { KeyReader::Single }
             }
+            // 複数行の文の 1 行なら、行をつなぐ / 足すキーの後は、次に開く欄へ届く。
+            name if self.last_typing_focus && self.last_typing_line => match ev.physical_key {
+                PhysicalKey::Backspace => KeyReader::Counted,
+                _ if is_paste(ev, modifiers, name) => KeyReader::Single,
+                key => in_field(key),
+            },
             _ if self.last_typing_focus => in_field(ev.physical_key),
             _ => KeyReader::InOrder,
         }

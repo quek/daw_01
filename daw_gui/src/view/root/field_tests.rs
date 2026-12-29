@@ -5,7 +5,7 @@ use super::*;
 use common::model::{Clip, ClipContent, Device, EditorTab, MidiContent, Note, PluginInstance};
 use common::port_config::PortConfig;
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
-use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey};
+use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, Modifiers};
 use daw_ui_renderer::{Primitive, Scene};
 
 use crate::app::{ClipKey, NoteKey};
@@ -89,9 +89,14 @@ impl Screen {
     }
 
     fn key(&mut self, physical_key: PhysicalKey) {
+        self.key_with(physical_key, Modifiers::default());
+    }
+
+    fn key_with(&mut self, physical_key: PhysicalKey, modifiers: Modifiers) {
         let text = if let PhysicalKey::Char(c) = physical_key { Some(c.to_ascii_lowercase().to_string()) } else { None };
         let key = KeyEvent { state: ElementState::Pressed, text, physical_key, repeat: false };
-        self.frame(FrameInput { keyboard: vec![key], ..FrameInput::default() });
+        let pointer = PointerFrame { modifiers, ..PointerFrame::default() };
+        self.frame(FrameInput { keyboard: vec![key], pointer, ..FrameInput::default() });
         self.frame(FrameInput::default());
     }
 
@@ -165,4 +170,46 @@ fn 触っただけの欄は_ほかで変わった歌詞を戻さない() {
     s.app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::SetClipText { clip: CLIP, text: "あさ\nよる".into() }));
     s.click_away();
     assert_eq!(s.lyric_text(), "あさ\nよる");
+}
+
+/// 歌詞タブの欄で行を分ける・つなぐ・足す。続けて打った字は、移った先の行に入る。
+#[test]
+fn 歌詞タブの行を分けてつなぐ() {
+    const SHIFT: Modifiers = Modifiers { ctrl: false, shift: true, alt: false, logo: false };
+    const CTRL: Modifiers = Modifiers { ctrl: true, shift: false, alt: false, logo: false };
+    const ALT: Modifiers = Modifiers { ctrl: false, shift: false, alt: true, logo: false };
+    let x = PhysicalKey::Char('X');
+    for split in [SHIFT, CTRL, ALT] {
+        let mut s = Screen::vocal("あさ\nひる\nよる", 6, EditorTab::Lyrics);
+        s.click_text("ひる");
+        s.key(PhysicalKey::Home);
+        s.key(PhysicalKey::ArrowRight);
+        s.key_with(PhysicalKey::Enter, split);
+        assert_eq!(s.lyric_text(), "あさ\nひ\nる\nよる");
+        s.key(x);
+        s.key(PhysicalKey::ArrowLeft);
+        s.key(PhysicalKey::Backspace);
+        assert_eq!(s.lyric_text(), "あさ\nひxる\nよる", "打った字ごとつなぐ");
+        s.key(PhysicalKey::Enter);
+        // 行の終わりで分けると、空の行が次に開く。打たなければ残らない。
+        for (typed, want) in [(false, "あさ\nひxる\nよる"), (true, "あさ\nひxる\nx\nよる")] {
+            s.click_text("ひxる");
+            s.key(PhysicalKey::End);
+            s.key_with(PhysicalKey::Enter, split);
+            if typed {
+                s.key(x);
+            }
+            s.click_away();
+            assert_eq!(s.lyric_text(), want);
+        }
+    }
+    // 分けた直後の取り消しは、分けたことに効く。
+    let mut s = Screen::vocal("あさ\nひる", 4, EditorTab::Lyrics);
+    s.click_text("ひる");
+    s.key(PhysicalKey::Home);
+    s.key(PhysicalKey::ArrowRight);
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    assert_eq!(s.lyric_text(), "あさ\nひ\nる");
+    s.key_with(PhysicalKey::Char('Z'), CTRL);
+    assert_eq!(s.lyric_text(), "あさ\nひる");
 }
