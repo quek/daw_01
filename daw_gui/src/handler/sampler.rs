@@ -321,7 +321,7 @@ impl AppData {
         self.send_audio(AudioCommand::PreviewSequence { project: self.pk(), track_id, notes });
     }
 
-    fn stop_midi_capture_preview(&mut self) {
+    pub(crate) fn stop_midi_capture_preview(&mut self) {
         if let Some((project, _)) = self.midi_capture.preview.take() {
             self.send_audio(AudioCommand::PreviewSequenceStop { project });
         }
@@ -556,6 +556,15 @@ mod tests {
         app.new_tab().expect("2 つ目のタブ");
         app.close_tab_now(first);
         assert_eq!(stopped(&mut rx), [first]);
+        assert!(app.midi_capture.preview.is_none());
+    }
+
+    /// パニックは試聴も止める (マスターが戻った後に続きが鳴らない)。
+    #[test]
+    fn パニックで試聴も止まる() {
+        let (mut app, mut rx) = auditioning();
+        app.panic();
+        assert_eq!(stopped(&mut rx), [app.pk()]);
         assert!(app.midi_capture.preview.is_none());
     }
 
