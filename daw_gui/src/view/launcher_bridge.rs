@@ -285,8 +285,11 @@ pub(crate) fn cell_slot_at(
     Some((row, scene_index))
 }
 
-/// 空セルの右クリックメニュー。
-const EMPTY_CELL_MENU: &[&str] = &["空のクリップを作る"];
+/// 空セルの右クリックメニュー (トラック行)。
+const EMPTY_CELL_MENU: &[&str] = &["空のクリップを作る", "Text クリップ"];
+
+/// 空セルの右クリックメニュー (オートメーションレーン行 — 置けるのはオートメーションだけ)。
+const EMPTY_LANE_CELL_MENU: &[&str] = &["空のクリップを作る"];
 
 /// セルの右クリックメニューと改名の入力欄を重ねる (widget は rect を返すだけ)。
 pub(crate) fn cell_overlays(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
@@ -309,8 +312,15 @@ pub(crate) fn cell_menu(
     surface: RenameSurface,
 ) {
     let Some(cell) = cell else {
-        ui.context_menu_for(rect, EMPTY_CELL_MENU, move |idx, ui| {
-            ui.push_edit(empty_cell_menu_edit(idx, row, scene_index));
+        let items = match row {
+            LauncherRow::Track(_) => EMPTY_CELL_MENU,
+            LauncherRow::Lane(_) => EMPTY_LANE_CELL_MENU,
+        };
+        let pane = LauncherPane::of_surface(surface);
+        // id は座標ではなく位置から作る (開いている間に面が動いても、別のセルのメニューにならない)。
+        let open_at = ui.take_secondary_click_in_rect(rect);
+        ui.context_menu_at((b"empty_cell_menu", surface, row, scene_index), open_at, items, move |idx, ui| {
+            ui.push_edit(empty_cell_menu_edit(idx, row, scene_index, pane));
         });
         return;
     };
@@ -321,12 +331,18 @@ pub(crate) fn cell_menu(
     clip_menu::draw_rename_input(app, ui, target, surface, input);
 }
 
-/// [`EMPTY_CELL_MENU`] の選択 → 適用する編集。
-fn empty_cell_menu_edit(idx: usize, row: LauncherRow, scene_index: usize) -> Edit<AppData> {
+/// [`EMPTY_CELL_MENU`] / [`EMPTY_LANE_CELL_MENU`] の選択 → 適用する編集。右クリックは焦点を動かさないので、先にその位置を
+/// 選ぶ (作ったセルの選択は、最後に触った面に付く)。
+fn empty_cell_menu_edit(idx: usize, row: LauncherRow, scene_index: usize, pane: LauncherPane) -> Edit<AppData> {
     Edit::mutate(move |app: &mut AppData| {
-        if idx == 0 {
-            app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row, scene_index }));
-        }
+        let create = match idx {
+            0 => LauncherEvent::CreateCell { row, scene_index },
+            1 => LauncherEvent::CreateTextCell { row, scene_index },
+            _ => return,
+        };
+        let modifier = SelectModifier::Single;
+        app.handle_event(AppEvent::Launcher(LauncherEvent::SelectSlot { row, scene_index, modifier, pane }));
+        app.handle_event(AppEvent::Launcher(create));
     })
 }
 

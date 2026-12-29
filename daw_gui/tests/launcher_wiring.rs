@@ -938,6 +938,54 @@ fn 置けないセル作成は列も未保存マークも増やさない() {
     assert!(!app.cur.song_doc.is_dirty());
 }
 
+/// 空セルの「Text クリップ」: まだ無い列に作ると列ごとでき、選ばれてインスペクタに出て、取り消し 1 回で列ごと戻る。
+/// オートメーションの行には作れない (列も増えない)。
+#[test]
+fn テキストのセルは選ばれて_1_回の取り消しで列ごと戻る() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 1, 0);
+    let lane = open_lane(&mut app, 1);
+    app.cur.song_doc.mark_saved();
+    app.handle_event(AppEvent::Launcher(LauncherEvent::CreateTextCell { row: lane, scene_index: 1 }));
+    assert!(app.cur.song_doc.song().scenes.is_empty() && !app.cur.song_doc.is_dirty(), "置けない行では何も起きない");
+
+    let row = LauncherRow::Track(1);
+    select_slot(&mut app, row, 1, SelectModifier::Single, LauncherPane::Band);
+    app.handle_event(AppEvent::Launcher(LauncherEvent::CreateTextCell { row, scene_index: 1 }));
+    let cell = cell_at(&app, 1, 1).expect("空の列にもセルができる");
+    assert_eq!(app.cur.selection.selected_launcher_cells, vec![cell]);
+    let shown = app.inspector_selection();
+    assert!(shown.from_cells && shown.single());
+    let clip = shown.rep().expect("インスペクタに出る").clip;
+    let text = |app: &AppData, id| app.cur.song_doc.song().clip_contents[&id].text().cloned();
+    let (cell_text, len) = (text(&app, clip.content_id), clip.length_beats);
+    assert_eq!(len, 4.0, "長さは空セルの新規と同じ 1 小節");
+
+    app.handle_event(AppEvent::Undo);
+    let song = app.cur.song_doc.song();
+    assert!(song.scenes.is_empty() && song.tracks[0].session_clips.is_empty());
+
+    app.handle_event(AppEvent::AddTextClipAt { track: 1, start_beat: 0.0 });
+    let arranged = app.cur.song_doc.song().tracks[0].clips[0].content_id;
+    assert!(cell_text.is_some() && cell_text == text(&app, arranged), "中身はアレンジの Text クリップと同じ");
+
+    // アレンジ → セル → アレンジへ写しても、中身が付いてくる。
+    use daw_gui::event_launcher::{ArrangementClipRef, CellToArrangerDrop, ClipToCellDrop, LauncherDropMode};
+    let clip_id = app.cur.song_doc.song().tracks[0].clips[0].id;
+    let from = ArrangementClipRef::Track(common::model::ClipKey { track_id: 1, clip_id });
+    let mode = LauncherDropMode::CopyIndependent;
+    let drops = vec![ClipToCellDrop { from, to_row: row, to_scene_index: 0 }];
+    app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells { drops, mode }));
+    let from = cell_at(&app, 1, 0).expect("セルに写る");
+    let drops = vec![CellToArrangerDrop { from, to_row: row, to_start_beat: 8.0 }];
+    app.handle_event(AppEvent::Launcher(LauncherEvent::DropCellsToArranger { drops, mode }));
+    let track = &app.cur.song_doc.song().tracks[0];
+    let copies = [track.session_clips[0].clip.content_id, track.clips.iter().find(|c| c.start_beat == 8.0).expect("アレンジに写る").content_id];
+    for id in copies {
+        assert!(id != arranged && text(&app, id) == cell_text);
+    }
+}
+
 /// 掴んだセルをそのままの位置へ落としても、曲は変わらない。
 #[test]
 fn 同じ場所へのドロップは未保存マークを立てない() {

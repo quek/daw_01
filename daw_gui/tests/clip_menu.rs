@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
-use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent, LauncherRow};
+use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use daw_gui::state::{RenameSurface, RenameTarget};
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, PhysicalSize};
@@ -88,7 +88,12 @@ impl Rig {
         // 左のインスペクタにも同じ名前が出るので、一番右のもの。
         let named = scene.iter_glyphs().filter(|g| g.text.contains(name));
         let g = named.max_by(|a, b| a.left.total_cmp(&b.left)).unwrap_or_else(|| panic!("{name} が見えない"));
-        let pos = Some((g.left + 4.0, g.top + 4.0));
+        self.open_at((g.left + 4.0, g.top + 4.0))
+    }
+
+    /// `at` を右クリックし、出たメニューの項目を上から返す。
+    fn open_at(&mut self, at: (f32, f32)) -> Vec<(String, (f32, f32))> {
+        let pos = Some(at);
         self.frame(PointerFrame { pos, secondary_just_pressed: true, secondary_pressed: true, ..PointerFrame::default() });
         self.frame(PointerFrame { pos, secondary_just_released: true, ..PointerFrame::default() });
         let scene = self.idle();
@@ -97,6 +102,10 @@ impl Rig {
 
     fn choose(&mut self, name: &str, item: &str) {
         let items = self.open(name);
+        self.choose_from(&items, item);
+    }
+
+    fn choose_from(&mut self, items: &[(String, (f32, f32))], item: &str) {
         let pos = Some(items.iter().find(|i| i.0 == item).unwrap_or_else(|| panic!("{item} が無い: {items:?}")).1);
         self.frame(PointerFrame { pos, ..PointerFrame::default() });
         self.frame(PointerFrame { pos, primary_just_pressed: true, primary_pressed: true, ..PointerFrame::default() });
@@ -128,6 +137,34 @@ fn 共通の項目は両方に出てアレンジ専用の項目はセルに出�
     assert_eq!(names(rig.open("cell-a")), CELL);
     let mut rig = Rig::new();
     assert_eq!(names(rig.open("arr-a")), ARRANGED);
+}
+
+/// 空セルの「Text クリップ」は、帯でも Mixer の格子でも押した位置にセルを作り、選んで、押した面を焦点の面にする。
+#[test]
+fn 空セルのメニューからテキストのセルを作る() {
+    for pane in [LauncherPane::Band, LauncherPane::Mixer] {
+        let mut rig = Rig::new();
+        // Mixer を開くとアレンジの行が隠れるので、見る面だけ出す。
+        rig.app.cur.view.look.panels.mixer_open = pane == LauncherPane::Mixer;
+        rig.app.cur.view.look.mixer_launcher_open = pane == LauncherPane::Mixer;
+        rig.app.cur.launcher.focus_pane = pane.other();
+        // 2 つのセルの名前の並び (帯は横、格子は縦) を延ばした先が、3 列目の空セル。
+        let scene = rig.idle();
+        let at = |name| scene.iter_glyphs().filter(move |g| g.text.contains(name)).map(|g| (g.left, g.top)).collect::<Vec<_>>();
+        let mut pairs = at("cell-a").into_iter().flat_map(|a| at("cell-b").into_iter().map(move |b| (a, b)));
+        let (a, b) = pairs
+            .find(|(a, b)| if pane == LauncherPane::Band { a.1 == b.1 } else { a.0 == b.0 })
+            .unwrap_or_else(|| panic!("{pane:?} にセルが見えない"));
+        let items = rig.open_at((2.0 * b.0 - a.0 + 4.0, 2.0 * b.1 - a.1 + 4.0));
+        rig.choose_from(&items, "Text クリップ");
+
+        let song = rig.app.cur.song_doc.song();
+        let cell = song.tracks[0].session_clip(song.scenes[2].id).expect("3 列目にできる");
+        assert_eq!(song.clip_contents[&cell.clip.content_id].text().map(|t| t.text.as_str()), Some("Title"));
+        let key = LauncherCellKey::Track(ClipKey { track_id: rig.track, clip_id: cell.clip.id });
+        assert_eq!(rig.app.cur.selection.selected_launcher_cells, vec![key]);
+        assert_eq!(rig.app.cur.launcher.focus_pane, pane);
+    }
 }
 
 /// 別のクリップを選んでいても、選択の外を右クリックしたらそのクリップにだけ効く。

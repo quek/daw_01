@@ -399,9 +399,11 @@ pub enum LauncherEvent {
     SetSceneFollow { scene_ids: Vec<u32>, edit: LaunchEdit },
 
     // ---- セルの CRUD (計画書 §6) --------------------------------------
-    /// 空セルに空クリップを作る (ダブルクリック / ペースト先の実体化)。
+    /// 空セルに空クリップを作る (ダブルクリック / 右クリック)。
     /// プレースホルダ列なら `Song::ensure_scene_at` で列も実体化する。
     CreateCell { row: LauncherRow, scene_index: usize },
+    /// 空セルに Text クリップを作る (トラック行だけ)。列の実体化は [`Self::CreateCell`] と同じ。
+    CreateTextCell { row: LauncherRow, scene_index: usize },
     DeleteCells(Vec<LauncherCellKey>),
     /// `unique = false` でリンク複製 (content 共有) / `true` で独立複製。
     /// 複製先は同じ行の **右隣の空き列**。
@@ -451,6 +453,7 @@ impl LauncherEvent {
             E::MoveScene { .. } => "シーン並べ替え",
             E::SetSceneColor { .. } => "シーン色変更",
             E::CreateCell { .. } => "セル作成",
+            E::CreateTextCell { .. } => "テキストクリップ追加",
             E::DeleteCells(..) => "セル削除",
             E::DuplicateCells { .. } => "セル複製",
             E::MoveCells { .. } => "セル移動",

@@ -189,6 +189,30 @@ fn 選んだセルが合成順序ヒントの座標を決める() {
     );
 }
 
+/// 歌うトラックに作った Text のセルは、アレンジの後ろの自分の区間で読み上げる。声は歌手を引き継がず既定の話者
+/// (歌手の番号を読み上げへ渡すと engine に断られる)。
+#[test]
+fn テキストのセルは自分の区間で読み上げる() {
+    let (mut app, mut rx) = app_with_vocal_cell();
+    app.edit_song(|song| song.tracks[0].clips[0].speaker_id = 3001);
+    app.handle_event(AppEvent::Launcher(daw_gui::event_launcher::LauncherEvent::CreateTextCell {
+        row: LauncherRow::Track(1),
+        scene_index: 1,
+    }));
+    app.sync_vocal_metadata();
+    let spoken: Vec<_> = drain(&mut rx)
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginCommand::SetBuiltinPluginNoteMetadata { talk, .. } => Some(talk),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let [talk] = spoken.as_slice() else { panic!("読み上げは 1 つ: {spoken:?}") };
+    assert!(talk.cell_base_beat > 32.0 && talk.start_beat == talk.cell_base_beat, "{talk:?}");
+    assert_eq!(talk.speaker_id, common::voicevox::DEFAULT_TALK_SPEAKER_ID);
+}
+
 /// 行がセルを鳴らしていれば、選択に頼らずその座標で送る (アレンジの clip は
 /// そもそも鳴らない行なので、playhead を送る意味が無い)。
 #[test]
