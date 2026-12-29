@@ -660,7 +660,8 @@ fn playhead_survives_the_restart_while_old_ticks_are_still_queued() {
     let project = app.pk();
     let tick = |generation, beat: f64, playing| {
         let samples = (beat * 24_000.0) as u64;
-        AppEvent::Tick { generation, project, samples, beat, preroll: 0, playing, recording_live: false }
+        let event = Box::new(AppEvent::Tick { project, samples, beat, preroll: 0, playing, recording_live: false });
+        AppEvent::Telemetry { generation, event }
     };
     app.handle_event(tick(0, 8.0, true));
     app.ipc.audio_generation = 1;
@@ -893,7 +894,7 @@ mod release_after_a_switch {
         let tick = |app: &mut AppData, beat: f64| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let samples = (beat * 24_000.0) as u64;
-            app.handle_event(AppEvent::Tick { generation: 0, project: a, samples, beat, preroll: 0, playing: true, recording_live: true });
+            app.handle_event(AppEvent::Tick { project: a, samples, beat, preroll: 0, playing: true, recording_live: true });
         };
         tick(&mut app, 1.0);
         app.handle_event(note(0, 60, true));

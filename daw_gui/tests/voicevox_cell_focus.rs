@@ -264,7 +264,7 @@ fn 録っている歌を焼くと_録り終えた長さで合成を頼む() {
     let (mut app, mut rx) = app_with_vocal_cell();
     let tick = |app: &mut AppData, beat: f64| {
         let (project, samples) = (app.pk(), (beat * 24_000.0) as u64);
-        app.handle_event(AppEvent::Tick { generation: 0, project, samples, beat, preroll: 0, playing: true, recording_live: true });
+        app.handle_event(AppEvent::Tick { project, samples, beat, preroll: 0, playing: true, recording_live: true });
     };
     app.handle_event(AppEvent::ToggleTrackArmed(1));
     app.handle_event(AppEvent::ToggleMidiRecording);

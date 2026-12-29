@@ -118,8 +118,6 @@ pub struct ProjectTelemetry {
 /// per-plugin の `ProcessData` shmem + `WorkerBridge` dispatch が運ぶ。
 #[repr(C)]
 pub struct AudioBridge {
-    /// 何代目の daw_audio の面か ([`AudioBridgeHandle::begin_generation`])。書くのは daw_gui。
-    pub generation: AtomicU64,
     pub projects: [ProjectTelemetry; MAX_PROJECTS],
 }
 
@@ -282,6 +280,8 @@ pub struct AudioBridgeHandle {
     shmem: NamedShmem,
     /// この region の os_id。伸びる面の名前 ([`plane_shmem_id`]) の起点。
     os_id: String,
+    /// 何代目の daw_audio の面か ([`Self::begin_generation`])。使うのは daw_gui だけ。
+    generation: AtomicU64,
 }
 
 impl AudioBridgeHandle {
@@ -289,7 +289,7 @@ impl AudioBridgeHandle {
         let shmem = NamedShmem::create(os_id, AudioBridge::SIZE)?;
         // Zero-initialize so every slot starts free (`project_key == 0`) and silent.
         unsafe { std::ptr::write_bytes(shmem.as_ptr(), 0, AudioBridge::SIZE) };
-        let handle = Self { shmem, os_id: os_id.to_owned() };
+        let handle = Self { shmem, os_id: os_id.to_owned(), generation: AtomicU64::new(0) };
         for slot in &handle.bridge().projects {
             slot.reset();
         }
@@ -298,7 +298,7 @@ impl AudioBridgeHandle {
 
     pub fn open(os_id: &str) -> Result<Self> {
         let shmem = NamedShmem::open(os_id, AudioBridge::SIZE)?;
-        Ok(Self { shmem, os_id: os_id.to_owned() })
+        Ok(Self { shmem, os_id: os_id.to_owned(), generation: AtomicU64::new(0) })
     }
 
     /// この region の os_id ([`TelemetryPlane`] の名前の起点)。
@@ -318,13 +318,13 @@ impl AudioBridgeHandle {
     /// 何代目の daw_audio の面か。面の値より **先に** 読むと、値がその代かそれより後のものだと言える。
     #[must_use]
     pub fn generation(&self) -> u64 {
-        self.bridge().generation.load(Ordering::Acquire)
+        self.generation.load(Ordering::Acquire)
     }
 
-    /// daw_gui: 前の daw_audio が終わってから、次を起こす前に呼ぶ。前の代の値を全 slot から消し、代を進めて返す。
-    pub fn begin_generation(&self) -> u64 {
+    /// 前の daw_audio が終わった (次を起こす前か、もう起こさないとき)。残った値を全 slot から消し、代を進める。
+    pub fn begin_generation(&self) {
         self.bridge().projects.iter().for_each(ProjectTelemetry::reset);
-        self.bridge().generation.fetch_add(1, Ordering::AcqRel) + 1
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// writer (daw_audio, off-RT): `key` 用の空き slot を claim する。面を reset して
@@ -417,7 +417,8 @@ mod tests {
         assert_eq!(h.find_project(ProjectKey(7)).unwrap().playhead_samples(), 4800);
         assert_eq!(h.live_projects().count(), 2);
         // daw_audio を起こし直す: slot は残り、前の代の値は残らない。
-        assert_eq!((h.generation(), h.begin_generation(), h.generation()), (0, 1, 1));
+        h.begin_generation();
+        assert_eq!(h.generation(), 1);
         assert_eq!(h.live_projects().count(), 2);
         assert!(!h.project(a).playing());
 

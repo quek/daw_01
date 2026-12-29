@@ -458,6 +458,12 @@ impl AppData {
         match kind {
             ChildKind::Audio => {
                 self.ipc.audio_tx = None;
+                // 落ちた daw_audio の面には「再生中」が残る。起こし直さずに終わる道もあるので、ここで消す
+                // (こちらが起こし直すときは、まだ書いているかもしれない。終わるのを待つ `respawn_audio` が消す)。
+                if let Some(supervisor) = self.ipc.supervisor.as_ref().filter(|_| !planned) {
+                    supervisor.bridge.begin_generation();
+                    self.ipc.audio_generation = supervisor.bridge.generation();
+                }
                 // 音声 render 中の crash なら ExportWavComplete が永遠に来ない。
                 // export を強制終了して overlay / 入力 gate を解除する（解除しないと
                 // GUI が永久ロックする）。AudioRender 中でなければ no-op。中止した
@@ -581,7 +587,6 @@ impl AppData {
         let respawn_result: anyhow::Result<()> = match kind {
             ChildKind::Audio => supervisor.respawn_audio().map(|r| {
                 self.ipc.audio_tx = Some(r.tx);
-                self.ipc.audio_generation = r.generation;
                 // 新しい daw_audio は既定値から始まるので、PC ごとの設定と窓のアクティブ状態を送り直す
                 // (dedup の記憶を消さないと、変化が無い限り二度と送られない)。
                 self.send_render_ahead();
@@ -611,6 +616,8 @@ impl AppData {
                 self.send_audio(common::protocol::AudioCommand::OpenWorkerPool(r.pool));
             }),
         };
+        // 失敗しても揃える (揃えないと、以後の `Tick` が全部捨てられ、`on_tick` に載っている見張りも止まる)。
+        self.ipc.audio_generation = supervisor.bridge.generation();
         match respawn_result {
             Ok(()) => {
                 // `docs/plan_project_tabs.md` §5.1: 新しい子プロセスは **どのタブも**

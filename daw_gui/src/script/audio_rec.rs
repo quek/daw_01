@@ -119,7 +119,6 @@ pub(super) fn daw_app_tick(_this: &JsValue, _args: &[JsValue], _ctx: &mut Contex
         let project = app.pk();
         let Some(b) = io.bridge.find_project(project) else { return };
         app.handle_event(AppEvent::Tick {
-            generation: io.bridge.generation(),
             project,
             samples: b.playhead_samples(),
             beat: b.playhead_beat(),

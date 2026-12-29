@@ -64,7 +64,6 @@ fn arm_first_track(app: &mut AppData) -> u32 {
 /// engine からの Tick を 1 回模す (playhead は拍でなくサンプル)。
 fn tick(app: &mut AppData, playing: bool, recording_live: bool, samples: u64) {
     app.handle_event(AppEvent::Tick {
-        generation: 0,
         project: app.pk(),
         samples,
         // engine は sample と一緒にその位置の拍を publish する (120 BPM / 48kHz)。
@@ -850,7 +849,7 @@ fn 描き始めると_ほかのタブの録音も終える() {
         }
         assert!(!app.cur.holds_offline_render(), "{what}");
         assert!(app.ui_ephemeral.status_message.ends_with(&note), "{what}: 終わりの文 {}", app.ui_ephemeral.status_message);
-        app.handle_event(AppEvent::Tick { generation: 0, project: song_tab, samples: 0, beat: 0.0, preroll: 0, playing: true, recording_live: false });
+        app.handle_event(AppEvent::Tick { project: song_tab, samples: 0, beat: 0.0, preroll: 0, playing: true, recording_live: false });
         app.ui_ephemeral.status_message = "次の文".into();
         app.handle_event(AppEvent::Undo);
         assert!(!app.ui_ephemeral.status_message.contains(&note), "{what}: 知らせは 1 回だけ残る");

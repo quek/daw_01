@@ -397,6 +397,11 @@ impl AppData {
             tracing::debug!(?event, "event dropped during shutdown");
             return;
         }
+        let event = match event {
+            AppEvent::Telemetry { generation, .. } if generation != self.ipc.audio_generation => return,
+            AppEvent::Telemetry { event, .. } => *event,
+            event => event,
+        };
         // `docs/plan_project_tabs.md` §5.1: 子プロセスからの event が **アクティブでない
         // タブ** 宛なら、そのタブを一時的に `cur` へ swap して同じ handler を回す
         // (undo scope / export gate もそのタブのものが効く)。閉じたタブ宛 (遅延 event) は捨てる。
@@ -483,6 +488,8 @@ impl AppData {
         }
 
         match event {
+            // 中身は入口 (`handle_event_nested`) で取り出してある。
+            AppEvent::Telemetry { .. } => {}
             // 子プロセス (daw_audio / daw_plugin_host) からの protocol event は
             // direct-wrap で丸ごと届く。 variant ごとの既存処理接続は
             // handler::ipc の dispatch_* が担う (旧 1:1 bridge / *FromChild を置換)。
@@ -1185,9 +1192,7 @@ impl AppData {
                     self.ui_ephemeral.status_message = "再生位置が曲の終わり以降なので、再生を止めました".into();
                 }
             }
-            // 起こし直す前の daw_audio の Tick は、起こし直した後に届く (UI スレッドが止まっている間も poller が積む)。
-            AppEvent::Tick { generation, .. } if generation != self.ipc.audio_generation => {}
-            AppEvent::Tick { generation: _, project, samples, beat, preroll, playing, recording_live } => {
+            AppEvent::Tick { project, samples, beat, preroll, playing, recording_live } => {
                 self.on_transport_tick(project, samples, beat, preroll, playing, recording_live);
             }
             // r.md #50: マスターメーターの表示状態は解析器が丸ごと作るので、

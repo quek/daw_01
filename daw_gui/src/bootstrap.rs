@@ -159,8 +159,6 @@ pub struct RespawnedAudio {
     pub pool: WorkerPoolSpec,
     /// r.md #156: 新しい daw_audio が開いたデバイス。
     pub device_info: AudioDeviceInfo,
-    /// 新しい daw_audio の代 ([`AudioBridgeHandle::generation`])。
-    pub generation: u64,
 }
 
 /// `respawn_plugin` の結果。 呼び出し側 (AppData) は `tx` を差し替え、
@@ -205,7 +203,7 @@ pub struct ChildSupervisor {
     /// ([`Self::set_device_config`])。crash からの respawn も同じデバイスを開き直す。
     device_config: std::sync::Mutex<AudioDeviceConfig>,
     /// 起こし直す daw_audio の代を進める ([`AudioBridgeHandle::begin_generation`])。
-    bridge: Arc<AudioBridgeHandle>,
+    pub bridge: Arc<AudioBridgeHandle>,
     /// [`RunProfile::background`]。起こし直す子にも同じ条件を渡す。
     background: bool,
     /// r.md #156: 今の audio pipe loop の「こちらが終わらせるところ」flag (`audio_pipe_loop` の `retiring`)。
@@ -391,7 +389,6 @@ impl ChildSupervisor {
             sample_rate: session.sample_rate,
             pool,
             device_info,
-            generation: self.bridge.generation(),
         })
     }
 
