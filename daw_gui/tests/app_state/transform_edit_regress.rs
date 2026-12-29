@@ -143,7 +143,7 @@ fn recording_into_a_lyric_clip_sends_the_song_once_at_the_end() {
             let project = app.pk();
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let samples = (beat * 24_000.0) as u64;
-            app.handle_event(AppEvent::Tick { project, samples, beat, preroll: 0, playing: true, recording_live: true });
+            app.handle_event(AppEvent::Tick { generation: 0, project, samples, beat, preroll: 0, playing: true, recording_live: true });
         };
         let mut sent = |app: &mut daw_gui::app::AppData| {
             app.flush_song_sync();

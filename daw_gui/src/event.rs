@@ -784,6 +784,8 @@ pub enum AppEvent {
     /// r.md #50: マスターのピークはここに載らない。計測は `MasterMeterTick` の
     /// 解析器 1 か所が持つ (同じ音の値を 2 経路に複製しない)。
     Tick {
+        /// 値を出した daw_audio の代 (`AudioBridgeHandle::generation`)。
+        generation: u64,
         /// どのタブの engine slot か (`docs/plan_project_tabs.md` §2.5)。poller は開いている
         /// 全 slot ぶん送り、`handle_event` が `with_project` で該当タブへ配る。
         project: common::protocol::ProjectKey,

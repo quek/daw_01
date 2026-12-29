@@ -652,6 +652,25 @@ fn restarted_engine_gets_the_metronome_the_song_and_the_playhead() {
     }
 }
 
+/// 再生中に daw_audio を起こし直しても、画面の再生位置は動かない。前の daw_audio の Tick は起こし直した後に届き、新しい
+/// daw_audio は、送り直した位置へ動くまで曲の頭を知らせる。
+#[test]
+fn playhead_survives_the_restart_while_old_ticks_are_still_queued() {
+    let (mut app, _audio_rx, _plugin_rx, _d) = support::build_app();
+    let project = app.pk();
+    let tick = |generation, beat: f64, playing| {
+        let samples = (beat * 24_000.0) as u64;
+        AppEvent::Tick { generation, project, samples, beat, preroll: 0, playing, recording_live: false }
+    };
+    app.handle_event(tick(0, 8.0, true));
+    app.ipc.audio_generation = 1;
+    app.cur.transport.is_playing = false;
+    app.restore_tabs_after_respawn(common::protocol::ChildKind::Audio);
+    app.handle_event(tick(0, 8.0, true));
+    app.handle_event(tick(1, 0.0, false));
+    assert_eq!((app.cur.transport.is_playing, app.cur.transport.playhead_beat), (false, Some(8.0)));
+}
+
 /// §5.5: 押したままタブを替えて離す。離しは押したときのタブへ届き、替えた先のタブには何も起きない。
 mod release_after_a_switch {
     use common::model::{BindingTarget, LaunchMode, LauncherLayout, MidiBindInput, MidiBinding, PanelLayout};
@@ -874,7 +893,7 @@ mod release_after_a_switch {
         let tick = |app: &mut AppData, beat: f64| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let samples = (beat * 24_000.0) as u64;
-            app.handle_event(AppEvent::Tick { project: a, samples, beat, preroll: 0, playing: true, recording_live: true });
+            app.handle_event(AppEvent::Tick { generation: 0, project: a, samples, beat, preroll: 0, playing: true, recording_live: true });
         };
         tick(&mut app, 1.0);
         app.handle_event(note(0, 60, true));

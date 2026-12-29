@@ -581,6 +581,7 @@ impl AppData {
         let respawn_result: anyhow::Result<()> = match kind {
             ChildKind::Audio => supervisor.respawn_audio().map(|r| {
                 self.ipc.audio_tx = Some(r.tx);
+                self.ipc.audio_generation = r.generation;
                 // 新しい daw_audio は既定値から始まるので、PC ごとの設定と窓のアクティブ状態を送り直す
                 // (dedup の記憶を消さないと、変化が無い限り二度と送られない)。
                 self.send_render_ahead();

@@ -70,6 +70,9 @@ pub struct IpcState {
     /// デバイス実レート、 `bootstrap.sample_rate`)。 拍↔sample 変換 (seek / export
     /// range / clip 尺) はこの値を使い、 engine と一致させる。 session-only。
     pub sample_rate: u32,
+    /// いまの daw_audio の代 (`AudioBridgeHandle::generation`)。前の代の [`AppEvent::Tick`](crate::event::AppEvent::Tick) を
+    /// 捨てるのに使う。
+    pub audio_generation: u64,
     /// 直近の child 切断時刻 (kind 別)。短時間に閾値以上切断したら crash-loop と
     /// 判断して自動 respawn を止める (= 落ちるプラグインを抱えたプロジェクトで
     /// respawn→reload→再 crash の無限ループに陥り GUI が固まるのを防ぐ)。session-only。

@@ -108,6 +108,7 @@ impl Bench {
 
     fn tick_tab(&mut self, project: ProjectKey) {
         self.app.handle_event(AppEvent::Tick {
+            generation: 0,
             project,
             samples: 0,
             beat: 0.0,

@@ -118,6 +118,8 @@ pub struct ProjectTelemetry {
 /// per-plugin の `ProcessData` shmem + `WorkerBridge` dispatch が運ぶ。
 #[repr(C)]
 pub struct AudioBridge {
+    /// 何代目の daw_audio の面か ([`AudioBridgeHandle::begin_generation`])。書くのは daw_gui。
+    pub generation: AtomicU64,
     pub projects: [ProjectTelemetry; MAX_PROJECTS],
 }
 
@@ -313,15 +315,26 @@ impl AudioBridgeHandle {
         unsafe { &*self.ptr() }
     }
 
+    /// 何代目の daw_audio の面か。面の値より **先に** 読むと、値がその代かそれより後のものだと言える。
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.bridge().generation.load(Ordering::Acquire)
+    }
+
+    /// daw_gui: 前の daw_audio が終わってから、次を起こす前に呼ぶ。前の代の値を全 slot から消し、代を進めて返す。
+    pub fn begin_generation(&self) -> u64 {
+        self.bridge().projects.iter().for_each(ProjectTelemetry::reset);
+        self.bridge().generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
     /// writer (daw_audio, off-RT): `key` 用の空き slot を claim する。面を reset して
     /// から `project_key` を **最後に** publish するので、読み手が key で見つけた時点で
-    /// 中身は「何も鳴っていない」状態。満杯なら `None`。同じ key の slot が
-    /// もう在れば、落ちた前の daw_audio が残した物なので、reset して同じ slot を返す (残った `playing` を読み手に見せない)。
+    /// 中身は「何も鳴っていない」状態。満杯なら `None`。同じ key を 2 度 claim すると
+    /// 既存 slot を返す (respawn 後の再構築で冪等)。
     pub fn claim_project_slot(&self, key: ProjectKey) -> Option<usize> {
         debug_assert!(key.is_some(), "ProjectKey::NONE は空きスロットの印なので claim 不可");
         let slots = &self.bridge().projects;
         if let Some(i) = slots.iter().position(|s| s.key() == key) {
-            slots[i].reset();
             return Some(i);
         }
         for (i, s) in slots.iter().enumerate() {
@@ -403,8 +416,9 @@ mod tests {
         h.project(a).set_master_limiter_gr_db(-2.5);
         assert_eq!(h.find_project(ProjectKey(7)).unwrap().playhead_samples(), 4800);
         assert_eq!(h.live_projects().count(), 2);
-        // 落ちた daw_audio の後を継ぐ: 走っていた印は残らない。
-        assert_eq!(h.claim_project_slot(ProjectKey(7)), Some(a));
+        // daw_audio を起こし直す: slot は残り、前の代の値は残らない。
+        assert_eq!((h.generation(), h.begin_generation(), h.generation()), (0, 1, 1));
+        assert_eq!(h.live_projects().count(), 2);
         assert!(!h.project(a).playing());
 
         h.release_project_slot(a);

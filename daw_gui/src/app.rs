@@ -156,6 +156,7 @@ impl AppData {
             tabs: Tabs::new(first_key),
             ipc: IpcState {
                 sample_rate,
+                audio_generation: 0,
                 metrics: common::metrics_bridge::ResourceMetrics::default(),
                 shm: crate::state::ipc::ShmHandles::default(),
                 plugin_us: std::collections::HashMap::new(),
@@ -1173,7 +1174,9 @@ impl AppData {
                     self.ui_ephemeral.status_message = "再生位置が曲の終わり以降なので、再生を止めました".into();
                 }
             }
-            AppEvent::Tick { project, samples, beat, preroll, playing, recording_live } => {
+            // 起こし直す前の daw_audio の Tick は、起こし直した後に届く (UI スレッドが止まっている間も poller が積む)。
+            AppEvent::Tick { generation, .. } if generation != self.ipc.audio_generation => {}
+            AppEvent::Tick { generation: _, project, samples, beat, preroll, playing, recording_live } => {
                 self.on_transport_tick(project, samples, beat, preroll, playing, recording_live);
             }
             // r.md #50: マスターメーターの表示状態は解析器が丸ごと作るので、

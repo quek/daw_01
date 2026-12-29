@@ -693,8 +693,10 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
             // 「録音してよいか」は engine が所有する事実。GUI は他の telemetry と同じ面で
             // 観測する。
             let mut send_failed = false;
+            let generation = bridge.generation();
             for (key, slot) in bridge.live_projects() {
                 let tick = AppEvent::Tick {
+                    generation,
                     project: key,
                     samples: slot.playhead_samples(),
                     beat: slot.playhead_beat(),

@@ -159,6 +159,8 @@ pub struct RespawnedAudio {
     pub pool: WorkerPoolSpec,
     /// r.md #156: 新しい daw_audio が開いたデバイス。
     pub device_info: AudioDeviceInfo,
+    /// 新しい daw_audio の代 ([`AudioBridgeHandle::generation`])。
+    pub generation: u64,
 }
 
 /// `respawn_plugin` の結果。 呼び出し側 (AppData) は `tx` を差し替え、
@@ -202,6 +204,8 @@ pub struct ChildSupervisor {
     /// `AppData::audio_device.config` で、これは「次に起こす daw_audio へ渡す写し」
     /// ([`Self::set_device_config`])。crash からの respawn も同じデバイスを開き直す。
     device_config: std::sync::Mutex<AudioDeviceConfig>,
+    /// 起こし直す daw_audio の代を進める ([`AudioBridgeHandle::begin_generation`])。
+    bridge: Arc<AudioBridgeHandle>,
     /// [`RunProfile::background`]。起こし直す子にも同じ条件を渡す。
     background: bool,
     /// r.md #156: 今の audio pipe loop の「こちらが終わらせるところ」flag (`audio_pipe_loop` の `retiring`)。
@@ -387,6 +391,7 @@ impl ChildSupervisor {
             sample_rate: session.sample_rate,
             pool,
             device_info,
+            generation: self.bridge.generation(),
         })
     }
 
@@ -461,6 +466,9 @@ impl ChildSupervisor {
                 ChildKind::Audio => retire_child_and_wait(&self.rt_handle, c),
                 ChildKind::PluginHost => retire_child(&self.rt_handle, kind, c),
             }
+        }
+        if kind == ChildKind::Audio {
+            self.bridge.begin_generation();
         }
         let device_config = self.device_config.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
@@ -692,6 +700,7 @@ pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfi
         job: job.clone(),
         session: std::sync::Mutex::new(session.clone()),
         device_config: std::sync::Mutex::new(device_config),
+        bridge: Arc::clone(&bridge),
         background: profile.background,
         audio_retiring: std::sync::Mutex::new(audio_retiring),
         n_runners,
