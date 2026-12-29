@@ -75,7 +75,7 @@ pub(crate) fn plugin_main_loop(
         // main-thread callback / latency / rescan) を drain。
         host.take_notifies(&mut notify_rx);
         host.run_due_restarts(std::time::Instant::now());
-        host.run_due_rescans();
+        host.run_due_rescans(std::time::Instant::now());
 
         if let Some(s) = &mut shell
             && let Some(lost) = s.poll()

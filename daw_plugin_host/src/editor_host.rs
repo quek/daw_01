@@ -315,6 +315,7 @@ impl PluginHost {
                 }
             }
             HostNotify::ParamsRescan(device, what) => self.note_rescan(device, what),
+            HostNotify::ParamValuesLost(device) => self.note_values_lost(device, std::time::Instant::now()),
             HostNotify::KeyNamesChanged(device) => {
                 if let Some(rec) = self.instances.get_mut(&device) {
                     rec.owed.key_names = Some(true);

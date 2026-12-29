@@ -41,8 +41,8 @@ pub(crate) struct Waiting {
 /// [`PluginHost::settle_edits`] が、編集を受け取り終えるのを待っている plugin。`blocks` は `AudioHalf::blocks` の数え方。
 struct Settling {
     device: DeviceAddr,
-    /// 編集が残っているのを最後に見た時点の数。受け取った block の処理は、これより多く数えられたら終わっている。
-    pending_at: u64,
+    /// 編集を受け取った block ([`block_taking_edits`])。
+    taking: Option<u64>,
     /// 頼み続ける plugin でも、ここまで数えられたら見始める前の編集は受け取っている。
     enough: u64,
     /// 最後に見た数と、それに変わった時刻。
@@ -50,6 +50,14 @@ struct Settling {
     moved: Instant,
     /// 別スレッドの仕事を待っている (`LoadedPlugin::edits_wait_for_worker`)。
     worker: bool,
+}
+
+/// 編集は `process()` の頭で受け取られる。残っていないと分かった後も、受け取ったかもしれない block がまだ処理の途中なら、
+/// その数え (`AudioHalf::blocks`) を返す。`before` = 前に見たときの答え。`pending` は `blocks` より先に読む (逆だと、残って
+/// いるのを見る前に終わった block を、受け取った block と取り違える)。
+pub(crate) fn block_taking_edits(pending: bool, blocks: u64, before: Option<u64>) -> Option<u64> {
+    let processing = blocks % 2 == 1;
+    (!pending && processing && before.is_none_or(|seen| seen == blocks)).then_some(blocks)
 }
 
 impl PluginHost {
@@ -84,24 +92,22 @@ impl PluginHost {
         for (&device, rec) in self.instances.iter().filter(|(d, _)| d.project == project) {
             if rec.plugin.unprocessed_edits().is_some() {
                 let blocks = rec.plugin.audio_half().blocks();
-                let enough = blocks + rec.plugin.blocks_to_take_edits();
-                waiting.push(Settling { device, pending_at: blocks, enough, blocks, moved: Instant::now(), worker: false });
+                // 1 block を、始めと終わりで 2 つ数える。
+                let enough = blocks + 2 * rec.plugin.blocks_to_take_edits();
+                waiting.push(Settling { device, enough, taking: None, blocks, moved: Instant::now(), worker: false });
             }
         }
         loop {
             waiting.retain_mut(|s| {
                 let Some(rec) = self.instances.get(&s.device) else { return false };
-                // この順で読む: 逆だと、残っているのを見る前に終わった block を、受け取った block と取り違える。
                 let pending = rec.plugin.unprocessed_edits().is_some();
                 s.worker = rec.plugin.edits_wait_for_worker();
                 let blocks = rec.plugin.audio_half().blocks();
                 if blocks != s.blocks {
                     (s.blocks, s.moved) = (blocks, Instant::now());
                 }
-                if pending {
-                    s.pending_at = blocks;
-                }
-                (pending || blocks <= s.pending_at) && (s.worker || blocks < s.enough)
+                s.taking = block_taking_edits(pending, blocks, s.taking);
+                (pending || s.taking.is_some()) && (s.worker || blocks < s.enough)
             });
             let given_up = |s: &Settling| s.worker && Instant::now() >= deadline;
             let stalled = |s: &Settling| s.moved.elapsed() >= stalled_after;

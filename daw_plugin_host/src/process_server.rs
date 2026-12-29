@@ -60,6 +60,7 @@ use common::process_data::{Event, EventKind};
 use common::protocol::{PluginEvent, WorkerPoolSpec};
 use common::worker_bridge::{MAX_WORKERS, WorkerBridgeHandle, WorkerChannel};
 
+use crate::host_notify::{HostNotify, NotifySender};
 use crate::plugin_instance::{AudioHalf, NoteTransition, TimedNoteEvent};
 
 /// Per-plugin process-server entry (`InstanceToken` keyed, flat)。
@@ -469,6 +470,8 @@ enum RtParamKind {
     Release,
     /// r.md #160: この buffer の値の出力 event がユーザーの変更と判定された (`param_id` / `value` は使わない)。
     Edited,
+    /// 値が ring に入り切らなかった (`param_id` / `value` は使わない)。
+    Lost,
 }
 
 /// RT worker → drain thread に運ぶ param event 1 件 (`Copy`、 heap なし)。
@@ -524,7 +527,9 @@ impl ParamEventRing {
     fn push(&self, ev: RtParamEvent) -> bool {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) >= self.cap {
+        // 値は聞き直せるが、ほかの知らせは取り返せないので、その分をいつも空けておく。
+        let cap = if matches!(ev.kind, RtParamKind::Value) { self.cap - self.cap / 4 } else { self.cap };
+        if tail.wrapping_sub(head) >= cap {
             return false;
         }
         // SAFETY: この slot は head..tail の外 = consumer が読まない領域。
@@ -574,9 +579,9 @@ impl Default for ParamEventRing {
     }
 }
 
-/// `RtParamEvent` を wire 用 [`PluginEvent`] へ変換 (drain thread = 非RT)。
-fn rt_param_to_event(ev: RtParamEvent) -> PluginEvent {
-    match ev.kind {
+/// `RtParamEvent` を wire 用 [`PluginEvent`] へ変換 (drain thread = 非RT)。`None` = daw_gui でなく plugin-main 宛て。
+fn rt_param_to_event(ev: RtParamEvent) -> Option<PluginEvent> {
+    Some(match ev.kind {
         RtParamKind::Touch => PluginEvent::PluginParamTouched {
             device: ev.device,
             param_id: ev.param_id,
@@ -594,57 +599,67 @@ fn rt_param_to_event(ev: RtParamEvent) -> PluginEvent {
             param_id: ev.param_id,
         },
         RtParamKind::Edited => PluginEvent::PluginStateChanged { device: ev.device },
-    }
+        RtParamKind::Lost => return None,
+    })
 }
 
-/// [`drain_param_events`] の置き場。worker は 1 つを使い回す (RT で確保しない)。
-struct ParamScratch {
-    touches: Vec<u32>,
-    values: Vec<(u32, f64)>,
-    releases: Vec<u32>,
-}
-
-impl ParamScratch {
-    fn new() -> Self {
-        Self { touches: Vec::with_capacity(64), values: Vec::with_capacity(common::process_data::MAX_EVENTS), releases: Vec::with_capacity(64) }
-    }
-}
-
-/// 直前の `process()` が出した param の event を `push` へ渡す (RT)。`push` は入ったかを返す。
+/// 直前の `process()` が出した param の event を `push` へ渡す (RT)。`push` は入ったかを返す。戻り値 = 入らなかった値がある。
 fn drain_param_events(
     half: &mut dyn crate::plugin_instance::AudioProcessorHalf,
     device: DeviceAddr,
-    scratch: &mut ParamScratch,
     mut push: impl FnMut(RtParamEvent) -> bool,
-) {
-    let ParamScratch { touches, values, releases } = scratch;
-    half.drain_out_param_touches_into(touches);
-    half.drain_out_param_values_into(values);
-    half.drain_out_param_releases_into(releases);
-    // r.md #160: 値より先に積む (ring が満杯に近いとき、「未保存」の印の方を残す)。積めなければ次の
-    // buffer でもう一度 (値の event と違い、落とすと取り返せない)。
+) -> bool {
+    // r.md #160: 値より先に積む。積めなければ次の buffer でもう一度。
     if half.take_out_user_edit() && !push(RtParamEvent { kind: RtParamKind::Edited, device, param_id: 0, value: 0.0 }) {
         half.retry_out_user_edit();
     }
-    for param_id in touches.drain(..) {
+    let crate::plugin_instance::OutParams { touches, values, releases } = half.out_params();
+    for &param_id in touches {
         push(RtParamEvent { kind: RtParamKind::Touch, device, param_id, value: 0.0 });
     }
-    for (param_id, value) in values.drain(..) {
-        push(RtParamEvent { kind: RtParamKind::Value, device, param_id, value });
+    let mut lost = false;
+    for v in values {
+        lost |= !push(RtParamEvent { kind: RtParamKind::Value, device, param_id: v.id, value: v.value }) && !v.meter;
     }
-    for param_id in releases.drain(..) {
+    for &param_id in releases {
         push(RtParamEvent { kind: RtParamKind::Release, device, param_id, value: 0.0 });
     }
+    lost
+}
+
+/// 直前の `process()` が出した param の event を ring へ積む (worker)。値が入り切らなければ、plugin-main に聞き直させる。
+fn forward_param_events(
+    half: &mut dyn crate::plugin_instance::AudioProcessorHalf,
+    audio: &AudioHalf,
+    device: DeviceAddr,
+    ring: &ParamEventRing,
+) {
+    let lost = drain_param_events(half, device, |ev| ring.push(ev));
+    audio.report_lost_values(lost, || ring.push(RtParamEvent { kind: RtParamKind::Lost, device, param_id: 0, value: 0.0 }));
 }
 
 /// 直前の `process()` が出した param の event (plugin-main が自分で処理させたとき。worker は ring で送る)。
 pub(crate) fn take_param_events(half: &mut dyn crate::plugin_instance::AudioProcessorHalf, device: DeviceAddr) -> Vec<PluginEvent> {
     let mut out = Vec::new();
-    drain_param_events(half, device, &mut ParamScratch::new(), |ev| {
-        out.push(rt_param_to_event(ev));
+    drain_param_events(half, device, |ev| {
+        out.extend(rt_param_to_event(ev));
         true
     });
     out
+}
+
+/// 直前の `process()` が出した param の event を、worker の ring と drain thread を通して送る。
+#[cfg(test)]
+pub(crate) fn send_param_events_like_a_worker(
+    audio: &AudioHalf,
+    device: DeviceAddr,
+    evt_tx: tokio::sync::mpsc::UnboundedSender<PluginEvent>,
+    notify_tx: NotifySender,
+) {
+    let outbox = Arc::new(WorkerOutbox::default());
+    // SAFETY: worker の居ない host のテストから呼ぶ。
+    forward_param_events(unsafe { audio.get() }, audio, device, &outbox.params);
+    run_param_drain(vec![outbox], evt_tx, notify_tx, Arc::new(AtomicBool::new(true)));
 }
 
 /// drain thread 本体: 全 worker ring を poll し、 拾った param event を
@@ -664,8 +679,13 @@ pub(crate) fn take_param_events(half: &mut dyn crate::plugin_instance::AudioProc
 fn run_param_drain(
     outboxes: Vec<Arc<WorkerOutbox>>,
     evt_tx: tokio::sync::mpsc::UnboundedSender<PluginEvent>,
+    notify_tx: NotifySender,
     drain_quit: Arc<AtomicBool>,
 ) {
+    let deliver = |ev: RtParamEvent| match rt_param_to_event(ev) {
+        Some(event) => drop(evt_tx.send(event)),
+        None => notify_tx.send(HostNotify::ParamValuesLost(ev.device)),
+    };
     const PARAM_DRAIN_MIN_MS: u64 = 2;
     const PARAM_DRAIN_MAX_MS: u64 = 32;
     const MISSING_REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -692,7 +712,7 @@ fn run_param_drain(
         for out in &outboxes {
             while let Some(ev) = out.params.pop() {
                 any = true;
-                let _ = evt_tx.send(rt_param_to_event(ev));
+                deliver(ev);
             }
         }
         if last_report.elapsed() >= MISSING_REPORT_INTERVAL {
@@ -713,7 +733,7 @@ fn run_param_drain(
             // join した worker の push はここで拾い切る。
             for out in &outboxes {
                 while let Some(ev) = out.params.pop() {
-                    let _ = evt_tx.send(rt_param_to_event(ev));
+                    deliver(ev);
                 }
             }
             report_missing(&mut reported);
@@ -776,6 +796,7 @@ impl WorkerPool {
         metrics_shmem_id: &str,
         registry: &PluginRegistry,
         evt_tx: tokio::sync::mpsc::UnboundedSender<PluginEvent>,
+        notify_tx: NotifySender,
     ) -> Result<Self> {
         spec.validate()?;
         // host の worker は pair ごとに 1 本 (audio 側の runner の数 + 予備)。
@@ -826,7 +847,7 @@ impl WorkerPool {
         pool.drain_thread = Some(
             std::thread::Builder::new()
                 .name("plugin-param-drain".into())
-                .spawn(move || run_param_drain(drain_outboxes, evt_tx, drain_quit_w))?,
+                .spawn(move || run_param_drain(drain_outboxes, evt_tx, notify_tx, drain_quit_w))?,
         );
 
         tracing::info!(n_workers, "plugin worker pool started");
@@ -957,7 +978,6 @@ fn run_worker(
     let mut param_events_in: Vec<crate::plugin_instance::TimedParamEvent> =
         Vec::with_capacity(common::process_data::MAX_RT_EVENT_BUFFER);
     let mut events_out: Vec<TimedNoteEvent> = Vec::with_capacity(common::process_data::MAX_EVENTS);
-    let mut param_scratch = ParamScratch::new();
     let Some(channel) = bridge.bridge().channels.get(idx as usize) else { return };
     // 直前に終えた依頼と、次の依頼を回って待つ時間 (直前の buffer 周期から)。
     let mut last = channel.host_start(generation);
@@ -1145,7 +1165,7 @@ fn run_worker(
         if answered {
             // param の event は per-worker の SPSC ring へ (alloc/lock/syscall なし、 満杯時 drop)。失敗と答えた回の分も読む:
             // 使えないのは音の buffer だけで、つまみを離した知らせを落とすと「掴んだまま」になる。
-            drain_param_events(plugin, device, &mut param_scratch, |ev| outbox.params.push(ev));
+            forward_param_events(plugin, &entry.audio, device, &outbox.params);
         }
         if process_ok {
             // Copy output audio into the shmem.
@@ -1297,7 +1317,7 @@ mod tests {
             value: 0.25,
         };
         match rt_param_to_event(ev) {
-            PluginEvent::PluginParamValueChanged { device, param_id, value } => {
+            Some(PluginEvent::PluginParamValueChanged { device, param_id, value }) => {
                 assert_eq!(device, addr);
                 assert_eq!(param_id, 7);
                 assert_eq!(value, 0.25);
@@ -1497,8 +1517,9 @@ mod tests {
             self.2.fetch_add(1, Ordering::SeqCst);
             Ok(!self.3.load(Ordering::SeqCst))
         }
-        fn drain_out_param_releases_into(&mut self, out: &mut Vec<u32>) {
-            out.extend(self.3.load(Ordering::SeqCst).then_some(7));
+        fn out_params(&self) -> crate::plugin_instance::OutParams<'_> {
+            let releases = if self.3.load(Ordering::SeqCst) { &[7][..] } else { &[] };
+            crate::plugin_instance::OutParams { releases, ..Default::default() }
         }
         fn rest(&mut self) {
             self.1.fetch_add(1, Ordering::SeqCst);

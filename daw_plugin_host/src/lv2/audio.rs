@@ -286,6 +286,11 @@ impl Lv2AudioHalf {
         self.layout = layout;
     }
 
+    /// param の番号を決め直した `layout` に替える (ポートの並びは同じ)。publish 前のみ。
+    pub fn set_layout(&mut self, layout: Arc<PortLayout>) {
+        self.layout = layout;
+    }
+
     /// 全ポートを buffer に繋ぐ (`lv2.h`: `run` の前に全ポートを `connect_port` する。任意接続の型を知らないポートは
     /// NULL)。`on_activate` で buffer を確保した後だけ呼ぶ。
     fn connect_all(&mut self) {
@@ -369,8 +374,8 @@ impl Lv2AudioHalf {
     fn apply_params(&mut self, param_events: &[TimedParamEvent]) {
         let epoch = self.mods.begin();
         let is_mod = |e: &&TimedParamEvent| e.kind == ParamEventKind::Mod && e.note_id < 0;
-        for ev in param_events.iter().filter(is_mod).filter(|e| self.layout.param_range(e.param_id).is_some()) {
-            self.params[ev.param_id as usize].mark(ev.param_id, &mut self.mods);
+        for port in param_events.iter().filter(is_mod).filter_map(|e| self.layout.ids.port(e.param_id)) {
+            self.params[port as usize].mark(port, &mut self.mods);
         }
         // 変調が来なくなった param は基準値に戻す (`control` は最後に畳んだ値のまま)。
         let Self { mods, params, control, .. } = self;
@@ -382,13 +387,14 @@ impl Lv2AudioHalf {
             p.is_modulated(epoch)
         });
         for ev in param_events.iter().filter(|e| e.kind == ParamEventKind::Value || is_mod(e)) {
-            let Some((min, max)) = self.layout.param_range(ev.param_id).map(|(min, max)| (f64::from(min), f64::from(max))) else {
+            let Some(port) = self.layout.ids.port(ev.param_id) else { continue };
+            let Some((min, max)) = self.layout.param_range(port).map(|(min, max)| (f64::from(min), f64::from(max))) else {
                 continue;
             };
-            let i = ev.param_id as usize;
+            let i = port as usize;
             let held = self.held_in_ui(ev.param_id);
             match ev.kind {
-                ParamEventKind::Value => self.set_base(ev.param_id, ev.value),
+                ParamEventKind::Value => self.set_base(port, ev.value),
                 // 変調は正規化 offset。LV2 の制御ポートに非破壊の変調の口は無いので、基準値に畳む。
                 ParamEventKind::Mod => self.params[i].set_offset(ev.value * (max - min)),
             }
@@ -400,8 +406,8 @@ impl Lv2AudioHalf {
         }
     }
 
-    fn held_in_ui(&self, port: u32) -> bool {
-        self.ui.as_ref().is_some_and(|u| u.link.gestures.is_held(port))
+    fn held_in_ui(&self, param_id: u32) -> bool {
+        self.ui.as_ref().is_some_and(|u| u.link.gestures.is_held(param_id))
     }
 
     /// transport が連続していなければ `time:Position` を、それを受ける atom 入力の頭 (frame 0) に積む

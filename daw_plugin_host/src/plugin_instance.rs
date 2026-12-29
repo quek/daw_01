@@ -36,13 +36,15 @@
 //! module docs 参照)。`AudioHalf::get` はこの契約を `unsafe fn` の
 //! Safety 節として要求する。
 
+use std::any::Any;
 use std::cell::UnsafeCell;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 
+use common::model::ParamKey;
 use common::plugin_format::PluginFormat;
 use common::plugin_metadata::{NoteMetadata, TalkMetadata};
 use common::protocol::{DeviceAddr, PluginParamInfo, RenderMode, TailLength};
@@ -488,7 +490,7 @@ pub struct PluginTimeline {
 /// 渡す。main half ([`LoadedPlugin`]) からは lifecycle hook (`on_activate`
 /// / `on_deactivate` / `set_processing`) のみ、**quiesced window 内で**
 /// 呼ばれる。
-pub trait AudioProcessorHalf: Send {
+pub trait AudioProcessorHalf: Send + Any {
     /// Runs one buffer. `events` / `param_events` must be sorted by
     /// ascending `time` (CLAP requirement, also honoured for VST3).
     /// `false` = プラグインが処理に失敗したと答えた (CLAP の `CLAP_PROCESS_ERROR`。出力は使わない)。audio thread なので、
@@ -516,14 +518,10 @@ pub trait AudioProcessorHalf: Send {
     /// `out` (capacity-preserving drain).
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>);
 
-    /// Drain plugin-emitted PARAM_GESTURE_BEGIN param ids. Default no-op.
-    fn drain_out_param_touches_into(&mut self, _out: &mut Vec<u32>) {}
-
-    /// Drain plugin-emitted PARAM_VALUE `(param_id, value)`. Default no-op.
-    fn drain_out_param_values_into(&mut self, _out: &mut Vec<(u32, f64)>) {}
-
-    /// Drain plugin-emitted PARAM_GESTURE_END param ids. Default no-op.
-    fn drain_out_param_releases_into(&mut self, _out: &mut Vec<u32>) {}
+    /// 直前の `process()` が出した param の event。
+    fn out_params(&self) -> OutParams<'_> {
+        OutParams::default()
+    }
 
     /// r.md #160: 直前の `process()` が出した値の event を、ユーザーが窓の中で変えたものと判定したか
     /// (読むと降りる。判定の正本は `crate::user_edit`)。値を audio thread から出すのは CLAP だけ。
@@ -593,6 +591,29 @@ impl From<bool> for Processing {
     }
 }
 
+/// 1 回の `process()` が出した param の event。
+#[derive(Clone, Copy, Default)]
+pub struct OutParams<'a> {
+    /// 掴まれた param。
+    pub touches: &'a [u32],
+    pub values: &'a [OutValue],
+    /// 離された param。
+    pub releases: &'a [u32],
+}
+
+#[derive(Clone, Copy)]
+pub struct OutValue {
+    pub id: u32,
+    pub value: f64,
+    /// 読み取り専用 (メーター)。次の値がすぐ来るので、落としても聞き直さない。
+    pub meter: bool,
+}
+
+/// [`AudioHalf::lost`]。
+const NOTHING_LOST: u8 = 0;
+const LOST: u8 = 1;
+const LOST_TOLD: u8 = 2;
+
 /// Shared cell that owns the [`AudioProcessorHalf`] allocation. The worker
 /// registry and the main half ([`LoadedPlugin::audio_half`]) each hold an
 /// `Arc`; the allocation therefore outlives any stale registry snapshot
@@ -603,6 +624,8 @@ pub struct AudioHalf {
     /// worker が処理させ始めた回数 + 処理させ終えた回数 (奇数 = いま処理している)。
     blocks: AtomicU64,
     watch: Arc<ProcessWatch>,
+    /// param の値を daw_gui へ送り切れなかったか、それを plugin-main に知らせたか。
+    lost: AtomicU8,
 }
 
 // SAFETY: the inner Box is only dereferenced through `get()`, whose
@@ -618,7 +641,12 @@ impl AudioHalf {
 
     /// `watch` を run loop の登録と分け合う instance。
     pub fn watched(inner: Box<dyn AudioProcessorHalf>, watch: Arc<ProcessWatch>) -> Arc<Self> {
-        Arc::new(Self { inner: UnsafeCell::new(inner), blocks: AtomicU64::new(0), watch })
+        Arc::new(Self {
+            inner: UnsafeCell::new(inner),
+            blocks: AtomicU64::new(0),
+            watch,
+            lost: AtomicU8::new(NOTHING_LOST),
+        })
     }
 
     /// `process()` から戻っているか。
@@ -635,6 +663,21 @@ impl AudioHalf {
         self.blocks.load(Ordering::Acquire)
     }
 
+    /// 値を送り切れなかった (worker)。`tell` = 知らせを送り、送れたかを返す。知らせは、聞き直すまで 1 つだけ。
+    pub fn report_lost_values(&self, lost: bool, tell: impl FnOnce() -> bool) {
+        if lost {
+            let _ = self.lost.compare_exchange(NOTHING_LOST, LOST, Ordering::AcqRel, Ordering::Relaxed);
+        }
+        if self.lost.load(Ordering::Relaxed) == LOST && tell() {
+            self.lost.store(LOST_TOLD, Ordering::Release);
+        }
+    }
+
+    /// これから値を聞き直す (plugin-main)。
+    pub fn forget_lost_values(&self) {
+        self.lost.store(NOTHING_LOST, Ordering::Release);
+    }
+
     /// # Safety
     ///
     /// The caller must hold dynamically exclusive access per the module-doc
@@ -646,6 +689,17 @@ impl AudioHalf {
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn get(&self) -> &mut (dyn AudioProcessorHalf + 'static) {
         unsafe { &mut **self.inner.get() }
+    }
+
+    /// main half が、自分の作った audio half を元の型で取る。
+    ///
+    /// # Safety
+    ///
+    /// [`Self::get`] と同じ。
+    #[allow(clippy::mut_from_ref)]
+    pub unsafe fn get_as<T: AudioProcessorHalf>(&self) -> &mut T {
+        let half: &mut dyn Any = unsafe { self.get() };
+        half.downcast_mut().expect("自分の作った audio half")
     }
 }
 
@@ -806,6 +860,22 @@ pub trait LoadedPlugin: Send {
     fn enumerate_params(&self) -> Vec<PluginParamInfo> {
         Vec::new()
     }
+
+    /// 曲に保存する、param の番号と名前の対応 (`PluginInstance::param_keys`)。番号の変わらない形式では空。[main-thread]
+    fn param_keys(&self) -> Vec<ParamKey> {
+        Vec::new()
+    }
+
+    /// 保存した対応 ([`Self::param_keys`]) で、param の番号を決め直す。worker に渡す前に呼ぶ。[main-thread]
+    fn restore_param_keys(&mut self, _keys: &[ParamKey]) {}
+
+    /// 変調を畳む表が、一覧 `params` に合っているか (id と、畳み方に関わる項目)。[main-thread]
+    fn param_table_fits(&self, _params: &[PluginParamInfo]) -> bool {
+        true
+    }
+
+    /// 変調を畳む表を `params` に合わせる。残る param の基準値と、掛かっている変調は引き継ぐ。Quiesced window のみ。
+    fn refit_param_table(&mut self, _params: &[PluginParamInfo]) {}
 
     /// 全 param の今の値を聞き直す (変調を畳む前、[`PluginParamInfo`] と同じ単位)。変調を畳む基準値もこれに合わせる。
     /// 値を Song が持つ内蔵の plugin は空。[main-thread]

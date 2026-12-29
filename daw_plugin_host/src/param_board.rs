@@ -6,10 +6,15 @@
 //!
 //! [`FoldedParam::base`]: crate::param_fold::FoldedParam::base
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// 値が無い枠 (NaN の 1 つなので、有限の値とは重ならない)。
 const NONE: u64 = u64::MAX;
+
+fn copy(bits: &AtomicU64) -> AtomicU64 {
+    AtomicU64::new(bits.load(Ordering::Relaxed))
+}
 
 /// 1 つの buffer で渡した値の範囲。
 struct Sent {
@@ -22,6 +27,10 @@ struct Sent {
 impl Sent {
     fn new() -> Self {
         Self { at: AtomicU64::new(0), low: AtomicU64::new(0), high: AtomicU64::new(0) }
+    }
+
+    fn copy(&self) -> Self {
+        Self { at: copy(&self.at), low: copy(&self.low), high: copy(&self.high) }
     }
 
     fn holds(&self, now: u64, value: f64, tolerance: f64) -> bool {
@@ -63,6 +72,25 @@ impl ParamBoard {
             sent: [Sent::new(), Sent::new()],
         };
         Self { rows: params.map(row).collect(), has_fresh: AtomicBool::new(false), now: AtomicU64::new(0), echoes }
+    }
+
+    /// 新しい並びの表。`kept` の param は、途中の値と控えを引き継ぐ (`process()` の来ない間に作る)。
+    pub fn refitted(&self, params: impl Iterator<Item = (u32, f64)>, kept: impl Fn(u32) -> bool) -> Self {
+        let mut next = Self::new(params, self.echoes);
+        let old: HashMap<u32, &Row> = self.rows.iter().map(|row| (row.id, row)).collect();
+        for row in next.rows.iter_mut().filter(|row| kept(row.id)) {
+            if let Some(old) = old.get(&row.id) {
+                (row.fresh, row.base) = (copy(&old.fresh), copy(&old.base));
+                row.sent = [old.sent[0].copy(), old.sent[1].copy()];
+            }
+        }
+        next.has_fresh = AtomicBool::new(self.has_fresh.load(Ordering::Acquire));
+        next.now = copy(&self.now);
+        next
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = u32> {
+        self.rows.iter().map(|row| row.id)
     }
 
     /// 全 param の今の値を `get` で聞き、変わった分を `process()` へ渡す (plugin-main)。戻り値の値は、変調を畳む前。

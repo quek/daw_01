@@ -202,7 +202,7 @@ impl UiLink {
         (link, DspLink { gestures, from_ui, to_ui, ui_open, state_changed, taking }, ring_bytes)
     }
 
-    /// sample rate の変更で読み直したポート構成に替える (UI は閉じてある)。
+    /// 読み直したポート構成に替える (UI は開いていない)。
     pub fn set_layout(&mut self, layout: Arc<PortLayout>) {
         self.layout = layout;
     }
@@ -236,8 +236,8 @@ impl UiLink {
             slot.set(v);
         }
         self.shared.set_from_main(port, v);
-        if self.layout.param_range(port).is_some() {
-            (self.callbacks.on_param_value)(port, f64::from(v));
+        if let Some(id) = self.layout.ids.of(port) {
+            (self.callbacks.on_param_value)(id, f64::from(v));
         }
         self.callbacks.report_user_change("lv2 ui write");
     }
@@ -655,12 +655,10 @@ unsafe extern "C" fn port_index(handle: *mut c_void, symbol: *const c_char) -> u
 /// `ui:touch`: ユーザーがその param を掴んだ / 離した (VST3 の beginEdit / endEdit と同じ口)。
 unsafe extern "C" fn touch(handle: *mut c_void, port: u32, grabbed: bool) {
     let Some(link) = link_from(handle) else { return };
-    if link.layout.param_range(port).is_none() {
-        return;
-    }
+    let Some(id) = link.layout.ids.of(port) else { return };
     if grabbed {
-        link.gestures.grab(&link.callbacks, port);
+        link.gestures.grab(&link.callbacks, id);
     } else {
-        link.gestures.release(&link.callbacks, port);
+        link.gestures.release(&link.callbacks, id);
     }
 }

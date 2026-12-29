@@ -40,6 +40,7 @@ fn load((host, events): &mut (PluginHost, UnboundedReceiver<PluginEvent>), devic
         plugin_id: plugin_id.to_string(),
         initial_state: None,
         controller_state: None,
+        param_keys: vec![],
         generation: 1,
     });
     let said: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
@@ -152,6 +153,11 @@ unsafe extern "C" fn create_plugin(_: *const clap_plugin_factory, host: *const c
     CREATED.get()
 }
 
+/// 最後に作った plugin に渡した host。
+pub(crate) fn clap_host() -> *const clap_host {
+    HOST.get()
+}
+
 /// `plugin` を返す CLAP (id は `fake.clap`)。このスレッドで 1 つだけ。
 pub(crate) fn clap_module(plugin: &'static clap_plugin) -> Arc<ClapModule> {
     CREATED.set(plugin);
@@ -256,6 +262,38 @@ fn saving_waits_until_a_playing_vst3_has_taken_every_edit() {
     worker.join().unwrap();
     assert!(saved == 0.75f64.to_le_bytes().repeat(PARAMS));
     assert_eq!(*model.blocks.borrow(), [64, 64], "並びから外して処理させない");
+}
+
+/// 編集を受け取った block の処理が終わるまで、取り出さない。
+#[test]
+fn saving_waits_for_the_end_of_the_block_that_took_the_edit() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut test = test_host();
+    let model = Model::with_params(1);
+    let module = split_module(&model);
+    test.0.modules.seed(Path::new(PATH), Some(&module), None);
+    const DEVICE: DeviceAddr = device(7_808);
+    load(&mut test, DEVICE, PluginFormat::Vst3, "");
+    let mut host = test.0;
+    turn(&model, 0, 0.75);
+    let half = host.instances[&DEVICE].plugin.audio_half();
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let finished = std::sync::Arc::clone(&done);
+    let worker = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        half.count_block();
+        // SAFETY: この間 plugin-main は `settle_edits` で待っていて、plugin にも `model` にも触らない。
+        let audio = unsafe { half.get() };
+        crate::audio_thread::as_audio_thread(|| audio.process(64, &[], &[], &[], &[], &stopped())).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        finished.store(true, Ordering::Release);
+        half.count_block();
+    });
+    let saved = saved(&mut host);
+    let waited = done.load(Ordering::Acquire);
+    worker.join().unwrap();
+    assert!(waited, "処理の途中で取り出した");
+    assert_eq!(saved, 0.75f64.to_le_bytes());
 }
 
 /// [`saving_includes_an_unprocessed_vst3_edit`] の CLAP の側。

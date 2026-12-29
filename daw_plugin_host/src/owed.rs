@@ -104,7 +104,7 @@ impl PluginHost {
     pub(crate) fn next_owed(&self) -> Option<Instant> {
         let now = Instant::now();
         let next = |rec: &InstanceRecord| {
-            let due = rec.owed.due(now).or(rec.rescan.map(|_| now))?;
+            let due = rec.owed.due(now).or((rec.rescan.is_some() || (rec.refit_params && !self.rendering)).then_some(now))?;
             match rec.plugin.audio_half().watch().reach() {
                 Reach::Open => Some(due),
                 Reach::Held(recheck) => Some(due.max(now + recheck)),
@@ -195,6 +195,7 @@ mod tests {
             plugin_id: "fake.clap".into(),
             initial_state: None,
             controller_state: None,
+            param_keys: vec![],
             generation: 1,
         });
         assert!(host.is_attached(device), "前提: 載った");
@@ -205,7 +206,7 @@ mod tests {
     /// 焼き込みを終える前は、`on_main_thread()` の中で頼み直した分も、間を空けずに済ませる。
     #[test]
     fn everything_asked_in_a_chain_is_done_before_playback_resumes() {
-        let (mut host, mut notes) = host_with(DeviceAddr::new(ProjectKey(1), 7_861));
+        let (mut host, mut notes) = host_with(DeviceAddr::new(ProjectKey(1), 7_871));
         CHAIN.set(2);
         unsafe { ((*HOST.get()).request_callback.unwrap())(HOST.get()) };
         host.handle_command(PluginCommand::ReleaseFromBake { request: 1 });
@@ -220,7 +221,7 @@ mod tests {
     /// 固まった plugin へは、何を頼まれても入らない。戻ってきたら、溜まった分を行う。
     #[test]
     fn a_plugin_stuck_in_process_is_not_entered_until_it_comes_out() {
-        let device = DeviceAddr::new(ProjectKey(1), 7_862);
+        let device = DeviceAddr::new(ProjectKey(1), 7_872);
         let (mut host, _notes) = host_with(device);
         let half = host.instances[&device].plugin.audio_half();
         half.watch().enter();
@@ -236,7 +237,7 @@ mod tests {
         host.handle_command(PluginCommand::SetRenderMode(RenderMode::Realtime));
         let turn = |host: &mut PluginHost| {
             host.run_owed(Instant::now(), true);
-            host.run_due_rescans();
+            host.run_due_rescans(Instant::now());
         };
         turn(&mut host);
         assert!(CALLS.take().is_empty());
