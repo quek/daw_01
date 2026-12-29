@@ -34,8 +34,8 @@ allowed-tools: Read, Grep, Glob, Bash
 - daw_audio / daw_plugin_host / `common` を変えたら **`make build`** で 3 exe を揃える
   (CLAUDE.md「ビルドと検証の区別」)。`cargo run -p daw_gui` は daw_gui しかビルドしないので、子 exe は
   古いまま動く (protocol = bincode derive 型が変わっていれば handshake / decode に失敗する)。
-- 素の `cargo build --workspace` は使わない (CLAUDE.md「Makefile が SSoT」。examples 等
-  テスト 0 個の crate まで毎回フルビルドして無駄に遅い)。1 crate に閉じるなら
+- 素の `cargo build --workspace` は使わない (CLAUDE.md「Makefile が SSoT」。使わない
+  crate まで毎回フルビルドして無駄に遅い)。1 crate に閉じるなら
   `cargo build -p <crate>` まで絞る。
 
 ### 2. 二重起動チェック

@@ -179,7 +179,7 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// `FontSystem` は持たず、frame ごとに注入されたもので測る (daw_gui の runner は
     /// `frame_with_fonts` で renderer 所有のものを渡す。下の `owned_font_system` 参照)。
     text_metrics: TextMetrics,
-    /// 通常 (headless / example) パス用の measure FontSystem。renderer を持つ runner は
+    /// 通常 (headless) パス用の measure FontSystem。renderer を持つ runner は
     /// `frame_with_fonts` で renderer 所有の FontSystem を注入するので、このフィールドは
     /// None のまま (= 二重ロードしない)。`frame` / `frame_to_edits` を直接使う caller の
     /// ときだけ初回 measure 時に lazy 生成する。
@@ -361,7 +361,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     }
 
     /// `WindowBackend` を持つ window から、自動的に `request_redraw` を呼ぶ UiHost を
-    /// 構築する。**通常の example はこれを使う**:
+    /// 構築する。**通常はこれを使う**:
     /// ```ignore
     /// let window = Arc::new(winit_window);
     /// let ui = UiHost::with_window(window.clone());
@@ -477,7 +477,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     ) where
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
-        // 通常 (headless / example) パス: measure 用 FontSystem を UiHost が lazy 所有する。
+        // 通常 (headless) パス: measure 用 FontSystem を UiHost が lazy 所有する。
         let mut font_system = self.owned_font_system.take().unwrap_or_else(daw_ui_renderer::fonts::new_font_system);
         self.frame_with_fonts(model, scene, screen, input, &mut font_system, f);
         self.owned_font_system = Some(font_system);
@@ -1779,8 +1779,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     ///
     /// 測る `cosmic_text::FontSystem` は frame ごとに注入される。daw_gui の runner は
     /// `UiHost::frame_with_fonts` で renderer 所有のもの (`Renderer::font_system_mut`) を渡すので、
-    /// 描画と同じ instance で測る。`UiHost::frame` / `frame_to_edits` を直接使う headless /
-    /// example では `UiHost` が別 instance を lazy 生成して持つ (同じ system fonts を読むので
+    /// 描画と同じ instance で測る。`UiHost::frame` / `frame_to_edits` を直接使う headless
+    /// では `UiHost` が別 instance を lazy 生成して持つ (同じ system fonts を読むので
     /// shape 結果は一致する。キャッシュは別)。
     pub fn measure_text(&mut self, text: &str, font_size: f32) -> f32 {
         self.text_metrics.measure_advance(&mut *self.font_system, text, font_size)

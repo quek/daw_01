@@ -18,7 +18,6 @@ Cargo workspace (Edition 2024)。
 crates/platform/  (daw-ui-platform) -- winit 抽象、WindowBackend trait + 中立 AppEvent
 crates/renderer/  (daw-ui-renderer) -- wgpu パイプライン (rect / glyph / line)
 crates/ui/        (daw-ui-core)     -- Ui<'a, M> / Edit<M> / widgets / LayoutPass
-crates/examples/  (mixer / waveform_validation 等) -- 動作確認サンプル
 ```
 
 ## Development Workflow
@@ -27,15 +26,9 @@ crates/examples/  (mixer / waveform_validation 等) -- 動作確認サンプル
 make build                            # ルート Makefile が SSoT (実行 3 exe)
 make test-nolaunch                    # テスト (素の make test は daw_gui を起動する。root 参照)
 make clippy                           # -D warnings (--all-targets。root 参照)
-cargo run --bin mixer                 # mixer 動作確認
-cargo run --bin waveform_validation   # 波形 UI 動作確認
 cargo bench -p daw-ui-core            # criterion ベンチ
 cargo test -p daw-ui-core --test no_clone_required   # trybuild (no-Clone 制約)
 ```
-
-example を実機検証する前に必ず `cargo run --bin <name>` または `cargo build -p daw-ui-example-<name>` を明示する
-(`<name>` は bin 名の `_` を `-` にしたもの。例: `waveform_validation` → `daw-ui-example-waveform-validation`。
-素の `cargo build` は workspace 全体をビルドする。root CLAUDE.md「ビルドと検証の区別」の ui 版)。
 
 ## 設計上の不変条件 (load-bearing)
 
@@ -112,7 +105,7 @@ example を実機検証する前に必ず `cargo run --bin <name>` または `ca
 
 ### 使う側に boilerplate を強要しない
 - ユーザに同じ workaround を書かせる API は **設計欠陥のシグナル**。利用者全員が同じ boilerplate を書く状況になっていたら、ライブラリで吸収すべき
-- 改善のためなら **破壊的 API 変更を恐れない**。単一 workspace + Edition 2024 の利点を活かし、breaking change を入れたら全 example / test / docs を **1 commit で一括更新** する
+- 改善のためなら **破壊的 API 変更を恐れない**。単一 workspace + Edition 2024 の利点を活かし、breaking change を入れたら daw_gui / test / docs を **1 commit で一括更新** する
 - 「audio thread に Edit を送るかも」のような **曖昧な future-proof のために現実の全ユーザに boilerplate を強要しない**。必要になってから別 method (`frame_to_edits` 等) を追加すれば十分
 
 ### デバッグの層 (root「デバッグ」の上乗せ)
@@ -156,7 +149,7 @@ sub-pixel quad / wgpu 29.x の offscreen・uniform / text_input のタイポグ�
 
 ### immediate-mode + Edit queue (UiHost が自動対処、利用者の boilerplate 不要)
 - build closure は **古い model 値** で 1 度だけ走り、そのフレームの Edit は closure の後に apply される。だから Edit が出たフレームの scene は 1 つ古い値を描いている。
-- `UiHost::with_window(Arc<W>)` で構築して `ui.frame(&mut model, ...)` を呼ぶと、frame が Edit の apply と、Edit / focus 変化があったときの `request_redraw` を内部で行い、apply 後の値は次のフレームで描かれる。利用者は apply ループも redraw 判定も書かない (全 example に同じ boilerplate を書かせたら sample_edit_ops で漏れた —「使う側に boilerplate を強要しない」)。
+- `UiHost::with_window(Arc<W>)` で構築して `ui.frame(&mut model, ...)` を呼ぶと、frame が Edit の apply と、Edit / focus 変化があったときの `request_redraw` を内部で行い、apply 後の値は次のフレームで描かれる。利用者は apply ループも redraw 判定も書かない (利用者に書かせると漏れる —「使う側に boilerplate を強要しない」)。
 - **操作 (クリック / ショートカット / 欄の Enter など) の次の 1 フレームには、キーも IME も載らない** (`InputAccumulator` の
   型の doc)。操作が開いた欄に続けて打った字はその欄に、閉じた欄の次のキーはアプリに届くので、欄や popup の側で手当て
   しない。`FrameInput` を直に渡すテストでは、操作と次のキーの間に空のフレームを 1 つ挟む。

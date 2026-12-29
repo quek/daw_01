@@ -5,7 +5,7 @@ description: |
   (winit 取り込み → 配線 → emit → `AppData::handle_event` の 4 層)。
   「キーを押しても何も起きない」「ボタンが効かない」「カーソルが動かない」等、
   UI のフィードバックだけでは原因が特定できないときに発動。
-  daw-ui ライブラリ (ui/) の widget 内部や examples で click / drag / focus / IME を追うときは debug-ui。
+  daw-ui ライブラリ (ui/) の widget 内部で click / drag / focus / IME を追うときは debug-ui。
   トレース挿入 → 再ビルド → 実行 → ログ確認 → 該当層を修正の流れを提供する。
 allowed-tools: Read, Grep, Glob, Edit, Bash(make build), Bash(cargo build *), Bash(cargo test -p *), Bash(./target/debug/*)
 ---

@@ -8,7 +8,7 @@
 
 use super::{Ui, UiHost};
 
-/// [`UiHost::control_font_size`] の初期値 (px)。ライブラリ単体 (examples / tests) の
+/// [`UiHost::control_font_size`] の初期値 (px)。ライブラリ単体 (tests) の
 /// 見た目。アプリは [`UiHost::set_control_font_size`] で自分の読み出し文字に揃える。
 pub const DEFAULT_CONTROL_FONT_SIZE: f32 = 14.0;
 

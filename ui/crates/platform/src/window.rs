@@ -38,7 +38,7 @@ pub enum CursorIcon {
 /// 外部 crate でも `WindowBackend` を `impl` できる。VST3 / CLAP プラグインで親
 /// アプリから受け取った raw window handle を保持する型に対し、`HasWindowHandle` /
 /// `HasDisplayHandle` / `WindowBackend` を実装すれば、`daw_ui_renderer::Renderer<W>`
-/// にそのまま渡せる。実装例は `examples/embedded_host` を参照。
+/// にそのまま渡せる。
 ///
 /// プラグイン host が `on_frame` 等で frame push する場合は、
 /// [`drive_one_frame`](crate::winit_backend::drive_one_frame) を host 側ループから

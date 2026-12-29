@@ -40,11 +40,10 @@ Agent に調査を依頼するときは「crates.io の `<crate> = \"X.Y.Z\"` �
 | プロジェクト | パス | 参考ポイント |
 |---|---|---|
 | sing_like_coding | 作者ローカルの別リポジトリ | IPC (shmem.rs, protocol.rs), CLAP ホスト (clap_manager.rs), オーディオエンジン (singer.rs), コマンドパターン (command/), データモデル (model/) |
-| gui_01 サンプル | `ui/crates/examples/` | mixer / automation / embedded_host / sample_editor ほか — daw-ui の使い方の参照 |
+| daw-ui の使い方 | `daw_gui/src/view/` | 本体の画面そのもの。daw-ui の今の API に追従している |
 | DAW 固有 widget | `daw_gui/src/widgets/` | arrangement / piano_roll (daw-ui core には置かない。CLAUDE.md 不変条件 8) |
 
-前作 / gui_01 サンプルに類似実装があれば最初に確認する。gui_01 サンプルは daw-ui の今の API に追従している
-(breaking change は全 example を同じ commit で直す) ので、daw-ui の使い方の参照元として最も信頼できる。
+前作 / `daw_gui/src/view/` に類似実装があれば最初に確認する。
 ただし前作はプロト品質なので、構造 (プロセス分割・
 IPC の形・イベントの流れ) の目安にとどめ、実装はベストプラクティスを調べて採る
 (`feedback_prioritize_best_practices`)。前作で鵜呑みにしないもの: RT パス (`process()` 内) の
