@@ -397,14 +397,17 @@ impl AppData {
                     app.cur.peph.device_scopes_sent.clear();
                     // r.md #157: 再生中のコードの試聴も session state (次の tick の差分送信に任せる)。
                     app.cur.chord_tools.sent_playback = None;
-                    // メトロノームも session state (新しい engine の既定は off)。
-                    if app.cur.transport.metronome_enabled {
-                        app.send_audio(AudioCommand::SetMetronomeEnabled { project: key, enabled: true });
-                    }
+                    // メトロノームも session state。
+                    app.handle_event(crate::event::AppEvent::SetMetronomeEnabled(app.cur.transport.metronome_enabled));
                 }
-                // 次のフレームを待たずに曲を届ける。plugin host の返事 (`OpenPluginShmem` / 遅れの報告) が先に着くと、
-                // engine は初めての曲を受けたときにそれを前の曲の物として捨て、plugin が鳴らないまま残る。
                 app.flush_song_sync();
+                // 再生位置も (新しい engine は曲の頭に居る。`play` は位置が変わるときしか seek しない)。
+                if matches!(kind, ChildKind::Audio)
+                    && let Some(beat) = app.cur.transport.playhead_beat
+                {
+                    let samples = app.beat_to_engine_samples(beat);
+                    app.send_audio(AudioCommand::SeekTo { project: key, samples });
+                }
             });
         }
         if matches!(kind, ChildKind::Audio) {

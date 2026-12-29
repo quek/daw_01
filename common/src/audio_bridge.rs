@@ -315,12 +315,13 @@ impl AudioBridgeHandle {
 
     /// writer (daw_audio, off-RT): `key` 用の空き slot を claim する。面を reset して
     /// から `project_key` を **最後に** publish するので、読み手が key で見つけた時点で
-    /// 中身は「何も鳴っていない」状態。満杯なら `None`。同じ key を 2 度 claim すると
-    /// 既存 slot を返す (respawn 後の再構築で冪等)。
+    /// 中身は「何も鳴っていない」状態。満杯なら `None`。同じ key の slot が
+    /// もう在れば、落ちた前の daw_audio が残した物なので、reset して同じ slot を返す (残った `playing` を読み手に見せない)。
     pub fn claim_project_slot(&self, key: ProjectKey) -> Option<usize> {
         debug_assert!(key.is_some(), "ProjectKey::NONE は空きスロットの印なので claim 不可");
         let slots = &self.bridge().projects;
         if let Some(i) = slots.iter().position(|s| s.key() == key) {
+            slots[i].reset();
             return Some(i);
         }
         for (i, s) in slots.iter().enumerate() {
@@ -402,6 +403,9 @@ mod tests {
         h.project(a).set_master_limiter_gr_db(-2.5);
         assert_eq!(h.find_project(ProjectKey(7)).unwrap().playhead_samples(), 4800);
         assert_eq!(h.live_projects().count(), 2);
+        // 落ちた daw_audio の後を継ぐ: 走っていた印は残らない。
+        assert_eq!(h.claim_project_slot(ProjectKey(7)), Some(a));
+        assert!(!h.project(a).playing());
 
         h.release_project_slot(a);
         assert!(h.find_project(ProjectKey(7)).is_none());

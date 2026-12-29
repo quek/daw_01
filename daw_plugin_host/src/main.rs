@@ -73,7 +73,7 @@ use tokio::sync::mpsc as tmpsc;
 use crate::host_notify::{HostNotify, NotifySender, RestartKind};
 use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, TransportContext, load_plugin};
 use crate::process_server::{
-    METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_insert, registry_release_metric_slot,
+    METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_holds, registry_insert, registry_release_metric_slot,
     registry_remove,
 };
 
@@ -368,7 +368,7 @@ impl PluginHost {
     }
 
     /// `device` の plugin latency を再 query して `PluginLatencyChanged`
-    /// を emit する (activate 直後 / restart / reinit / CLAP latency.changed
+    /// を emit する (activate 直後 / 載ったままの plugin の言い直し / restart / reinit / CLAP latency.changed
     /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。
     fn requery_latency_and_emit(&mut self, device: DeviceAddr) {
         let Some(rec) = self.instances.get_mut(&device) else {
@@ -659,8 +659,10 @@ impl PluginHost {
         // ただし daw_gui の `pending_plugin_loads` を解放するため
         // `SlotPluginLoaded` は必ず再 emit する (generation echo 付き)。遅れも言い直す: 起こし直した daw_audio
         // (オーディオデバイスの切り替え / crash) は何も知らない。param の一覧と鍵盤の名前は daw_gui が持ち続けている。
+        // registry に居ない (初期化し直しに失敗して外れたまま) なら、載せ直す。
         if let Some(rec) = self.instances.get_mut(&device)
             && rec.requested_id == plugin_id
+            && registry_holds(&self.registry, rec.token)
         {
             tracing::info!(
                 ?device,
@@ -1265,6 +1267,27 @@ mod tests {
             initial_state: None,
             generation: 1,
         });
+    }
+
+    /// 載ったままの plugin は載せ直さず、遅れを言い直す。初期化し直しに失敗して registry から外れたままなら、載せ直す。
+    #[test]
+    fn 載ったままの_plugin_は言い直し_外れたままなら載せ直す() {
+        let (mut host, mut evt_rx) = test_host();
+        // 共有メモリの名前は pid と device id と連番。並んで走る他のテストの host と重ねない。
+        let a = DeviceAddr::new(ProjectKey(1), 7_701);
+        set_silence(&mut host, a);
+        let first = host.instances[&a].token;
+        while evt_rx.try_recv().is_ok() {}
+        set_silence(&mut host, a);
+        assert_eq!(host.instances[&a].token, first);
+        let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
+        assert!(matches!(said[..], [PluginEvent::SlotPluginLoaded { .. }, PluginEvent::PluginLatencyChanged { .. }]), "{said:?}");
+
+        registry_remove(&host.registry, first).expect("載っている");
+        set_silence(&mut host, a);
+        let again = host.instances[&a].token;
+        assert_ne!(again, first, "載せ直す");
+        assert!(host.registry.snapshot().contains_key(&again));
     }
 
     /// `docs/plan_project_tabs.md` §4: 同じ `device_id` でも project が違えば別 instance。

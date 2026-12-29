@@ -35,7 +35,10 @@ load(11);
 // ファイルから開き直す: script の app は、ここで初めて plugin の一覧 (復元が plugin を引く所) を持つ。
 const project = daw.scriptArgs.output + ".daw";
 daw.appSaveAs(project);
-daw.sleepMs(1000);
+for (let i = 0; JSON.parse(daw.tabsJson())[0].path !== project; i++) {
+  if (i > 500) throw new Error("保存が終わらない: " + daw.tabsJson());
+  daw.sleepMs(20);
+}
 daw.loadSongFile(project);
 daw.waitForPluginLoaded(1, 0, 30000);
 daw.waitForPluginLatency(1, 0, 10000);

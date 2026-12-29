@@ -583,7 +583,7 @@ fn dropping_back_into_the_source_tab_reuses_the_same_media_entry() {
 }
 
 /// r.md #129 F-G7 (§10.14 / §10.18): SC Listen はタブごとの session state。audio を respawn したら
-/// タブごとに `OpenProject` → `SetScListen(Some)` の順で再送し、LoadSong (次の flush) より前に届く。
+/// タブごとに `OpenProject` → `SetScListen(Some)` の順で再送し、LoadSong より前に届く。
 #[test]
 fn sc_listen_is_resent_per_tab_after_audio_respawn_before_load_song() {
     use common::model::{CompParam, NativeKind, NativeParamId};
@@ -610,7 +610,6 @@ fn sc_listen_is_resent_per_tab_after_audio_respawn_before_load_song() {
     let _ = drain(&mut audio_rx);
 
     app.restore_tabs_after_respawn(common::protocol::ChildKind::Audio);
-    app.flush_song_sync();
     let sent = drain(&mut audio_rx);
     for (key, comp) in [(a, comp_a), (b, comp_b)] {
         let pos = |pred: &dyn Fn(&AudioCommand) -> bool| sent.iter().position(pred);
@@ -620,20 +619,19 @@ fn sc_listen_is_resent_per_tab_after_audio_respawn_before_load_song() {
         })
         .expect("SetScListen の再送");
         assert!(open < listen, "{key:?}: OpenProject の後に Listen: {sent:?}");
-        if let Some(load) = pos(&|c| matches!(c, AudioCommand::LoadSong { project, .. } if *project == key)) {
-            assert!(listen < load, "{key:?}: Listen は LoadSong より前: {sent:?}");
-        }
+        let load = pos(&|c| matches!(c, AudioCommand::LoadSong { project, .. } if *project == key)).expect("LoadSong");
+        assert!(listen < load, "{key:?}: Listen は LoadSong より前: {sent:?}");
     }
     assert!(app.cur.peph.device_scopes_sent.is_empty(), "scope の送信記憶は捨てて次のフレームで再送する");
 }
 
-/// 起こし直した engine は何も知らない: メトロノームの on を送り直し、曲は plugin host の返事 (この呼び出しの後にしか処理
-/// されない) より先に届ける。engine は初めての曲を受けると、それまでの plugin の登録と遅れの報告を捨てる。
+/// 起こし直した engine は何も知らない: メトロノームの on / off と、曲と、画面の再生位置をタブごとに送り直す。
 #[test]
-fn restarted_engine_gets_the_metronome_and_the_song_before_plugin_replies() {
+fn restarted_engine_gets_the_metronome_the_song_and_the_playhead() {
     let (mut app, mut audio_rx, _plugin_rx, _d) = support::build_app();
     app.handle_event(AppEvent::SetMetronomeEnabled(true));
     let a = app.pk();
+    app.cur.transport.playhead_beat = Some(8.0);
     app.handle_event(AppEvent::Tab(TabEvent::New));
     let b = app.pk();
     app.flush_all_song_sync();
@@ -641,11 +639,16 @@ fn restarted_engine_gets_the_metronome_and_the_song_before_plugin_replies() {
 
     app.restore_tabs_after_respawn(common::protocol::ChildKind::Audio);
     let sent = drain(&mut audio_rx);
-    for (key, metronome) in [(a, true), (b, false)] {
-        let on = sent.iter().any(|c| matches!(c, AudioCommand::SetMetronomeEnabled { project, enabled: true } if *project == key));
-        assert_eq!(on, metronome, "{key:?} のメトロノーム: {sent:?}");
-        let loaded = sent.iter().any(|c| matches!(c, AudioCommand::LoadSong { project, .. } if *project == key));
-        assert!(loaded, "{key:?}: 曲が後回しになっている: {sent:?}");
+    for (key, metronome, playhead) in [(a, true, Some(8.0)), (b, false, app.cur.transport.playhead_beat)] {
+        let pos = |pred: &dyn Fn(&AudioCommand) -> bool| sent.iter().position(pred);
+        assert!(
+            pos(&|c| matches!(c, AudioCommand::SetMetronomeEnabled { project, enabled } if *project == key && *enabled == metronome)).is_some(),
+            "{key:?} のメトロノーム: {sent:?}"
+        );
+        let load = pos(&|c| matches!(c, AudioCommand::LoadSong { project, .. } if *project == key)).expect("LoadSong");
+        let want = playhead.map(|beat: f64| (beat * 60.0 / f64::from(app.cur.song_doc.song().bpm) * f64::from(app.ipc.sample_rate)).round() as u64);
+        let seek = sent.iter().rposition(|c| matches!(c, AudioCommand::SeekTo { project, samples } if *project == key && Some(*samples) == want));
+        assert_eq!(seek.is_some_and(|at| at > load), playhead.is_some(), "{key:?} の再生位置: {sent:?}");
     }
 }
 

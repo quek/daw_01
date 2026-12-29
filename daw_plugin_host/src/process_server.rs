@@ -375,6 +375,11 @@ pub fn registry_insert(registry: &PluginRegistry, token: InstanceToken, mut entr
     state.publish_with_metrics(next);
 }
 
+/// `token` の instance が載っているか (= worker が走らせる)。
+pub fn registry_holds(registry: &PluginRegistry, token: InstanceToken) -> bool {
+    registry.lock().current.contains_key(&token)
+}
+
 /// Remove one registry entry, returning it if present. 計測枠は空けない (detach → republish で同じ枠を使う)。
 /// instance を壊すときは quiesce の後に [`registry_release_metric_slot`] を呼ぶ。
 pub fn registry_remove(registry: &PluginRegistry, token: InstanceToken) -> Option<PluginEntry> {
