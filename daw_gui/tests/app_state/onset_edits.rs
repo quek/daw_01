@@ -1,7 +1,8 @@
-//! 立ち上がりを探す編集 (Slice への切り替え・Slice の逆再生) は、聞こえている音の立ち上がりを使う。
+//! 立ち上がりを探す編集 (Slice への切り替え・Slice の逆再生・Auto-Warp) は、聞こえている音の立ち上がりを使う。
 
 use std::sync::Arc;
 
+use common::audio_render::{TempoMap, event_wave_spans, source_frame_at_beat};
 use common::model::{
     AudioContent, AudioEvent, AudioSource, AudioSourcePath, AutomationClip, AutomationContent, AutomationCurve,
     AutomationLane, AutomationPoint, AutomationTarget, Clip, ClipContent, ClipKey, StretchMode,
@@ -84,4 +85,47 @@ fn slice_の切れ目は_聞こえている向きの立ち上がりに来る() {
     app.handle_event(AppEvent::Redo);
     app.handle_event(AppEvent::ToggleClipReversed(CLIP));
     assert_cuts("もう一度逆再生", &event(&app), &starts);
+}
+
+/// `frame` の音が鳴る拍。
+fn beat_of(app: &AppData, frame: u64) -> f64 {
+    let song = app.cur.song_doc.song();
+    let (clip, e) = (song.clip_by_key(CLIP).expect("クリップ"), event(app));
+    let mut spans = Vec::new();
+    event_wave_spans(&e, SR, &TempoMap::from_song(song), clip.start_beat, clip.raw_anchor(&e), &mut spans);
+    #[allow(clippy::cast_precision_loss)]
+    let far = |beat: f64| source_frame_at_beat(&spans, beat).map_or(f64::INFINITY, |f| (f - frame as f64).abs());
+    (0..8_000).map(|i| f64::from(i) / 1_000.0).min_by(|a, b| far(*a).total_cmp(&far(*b))).expect("拍")
+}
+
+#[test]
+fn auto_warp_は_いま鳴っている拍から寄せる() {
+    // テンポカーブの上で録った、拍 1・3・5 ちょうどの音。
+    let tempo = [(0.0, 90.0), (8.0, 180.0)];
+    let at = {
+        let app = app(&[], &tempo);
+        let map = TempoMap::from_song(app.cur.song_doc.song());
+        [1.0, 3.0, 5.0].map(|beat| (beat, (map.seconds_between(0.0, beat) * f64::from(SR)).round() as u64))
+    };
+    let mut on_curve = app(&at.map(|(_, f)| (f, f + 6_000)), &tempo);
+    on_curve.handle_event(AppEvent::SelectClip { target: CLIP, additive: false });
+    on_curve.handle_event(AppEvent::OpenAudioEditor(CLIP));
+    on_curve.handle_event(AppEvent::AutoWarpSelectedClip);
+    assert_eq!(event(&on_curve).stretch_mode, StretchMode::Stretch, "前提: 掛かった");
+    for (beat, frame) in at {
+        let got = beat_of(&on_curve, frame);
+        assert!((got - beat).abs() < 0.03, "拍 {beat} の音が {got} へ動いた");
+    }
+
+    // 逆再生は、聞こえている立ち上がり (音の終わり) を格子へ寄せる。拍 1.05 と 3.95 で鳴る 2 つ。
+    let ends = [FRAMES - 1 - 25_200, FRAMES - 1 - 94_800];
+    let mut reversed = app(&ends.map(|f| (f - 9_000, f)), &[]);
+    reversed.handle_event(AppEvent::ToggleClipReversed(CLIP));
+    reversed.handle_event(AppEvent::SelectClip { target: CLIP, additive: false });
+    reversed.handle_event(AppEvent::OpenAudioEditor(CLIP));
+    reversed.handle_event(AppEvent::AutoWarpSelectedClip);
+    for (frame, beat) in ends.into_iter().zip([1.0, 4.0]) {
+        let got = beat_of(&reversed, frame);
+        assert!((got - beat).abs() < 0.03, "拍 {beat} へ寄るはずの音が {got}");
+    }
 }
