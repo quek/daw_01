@@ -177,14 +177,14 @@ pub(crate) fn paste_from_clipboard(
             let at = if is_pianoroll_active && peph.audio_editor_clip.is_none() { peph.pianoroll_hover_beat } else { None };
             at.map(|at| PasteContent::Notes { notes, at })
         }
-        P::AudioEvents(mut events) => {
-            common::model::sanitize_audio_events(&mut events);
+        P::AudioEvents(mut copy) => {
+            common::model::sanitize_audio_events(&mut copy.events);
             let at = if is_pianoroll_active && peph.audio_editor_clip.is_some() {
                 peph.audio_editor_hover_beat_in_clip
             } else {
                 None
             };
-            at.map(|at| PasteContent::AudioEvents { events, source_project_id, media, at })
+            at.map(|at| PasteContent::AudioEvents { copy, source_project_id, media, at })
         }
         // Automation Editor の上ならそのクリップへ (セルはレーンの時間軸に居ないので
         // レーン + 拍では指せない)。

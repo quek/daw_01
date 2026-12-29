@@ -37,14 +37,12 @@ fn app_with_clip(content: ClipContent, start: f64, len: f64) -> AppData {
 }
 
 fn video_content() -> ClipContent {
-    ClipContent::Video(VideoContent {
-        events: vec![VideoEvent {
+    ClipContent::Video(VideoContent::of(vec![VideoEvent {
             source_id: 1,
             event_length_beats: 8.0,
             source_end_micros: SOURCE_MICROS,
             ..VideoEvent::default()
-        }],
-    })
+        }]))
 }
 
 fn stretch(app: &mut AppData, target: ClipKey, start_beat: f64, length: f64) {
@@ -195,7 +193,7 @@ fn 左端を_trim_したクリップの伸縮は隠れている中身を窓へ�
     assert!(notes.iter().all(|n| n.start_beat >= 0.0), "content-local 拍は負にならない");
 }
 
-/// 動画と、その取り込みで出来る対の音声クリップ (既定の Stretch) を同じ比率で伸縮すると、
+/// 動画と、同じ素材の音声クリップ (Stretch) を同じ比率で伸縮すると、
 /// どの拍でも映像と音声が同じ source 時刻を読む (同期が保たれる)。
 #[test]
 fn 動画と対の音声を同じ比率で伸縮しても同期する() {
@@ -244,7 +242,7 @@ fn 動画と対の音声を同じ比率で伸縮しても同期する() {
     let audio = song.clip_by_key(AUDIO).expect("audio clip");
     let event = song.clip_contents[&audio.content_id].audio_events().expect("audio")[0].clone();
     let mut spans = Vec::new();
-    event_wave_spans(&event, 48_000, &TempoMap::constant(120.0), 32.0, &mut spans);
+    event_wave_spans(&event, 48_000, &TempoMap::constant(120.0), 32.0, None, &mut spans);
     for (i, video_micros) in video_times(&app, 0.0, 12.0).into_iter().enumerate() {
         let local = 12.0 * (f64::from(i as u32) + 0.5) / f64::from(SAMPLES);
         let audio_secs = source_frame_at_beat(&spans, local).expect("鳴っている") / 48_000.0;

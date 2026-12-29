@@ -159,6 +159,41 @@ fn launcher_multi_drop_puts_every_file_in_the_same_scene() {
     assert_eq!(scenes[0], scenes[1], "2 ファイルとも同じシーン");
 }
 
+/// 1 小節以上の音はテンポに付いて来る形で、短い音は元の速さのまま置く。元のテンポでは長さも音も変えない。セルは小節の長さに
+/// なり、短い音は伸ばさない。
+#[test]
+fn 取り込んだ音の既定は長さで決まる() {
+    use common::model::StretchMode::{Raw, Stretch};
+    let (mut app, src, _a, _p) = build_app();
+    // 120 BPM で 0.5 拍 / 4 拍 / 5 拍。
+    let paths = [("hit", 12_000), ("loop", 96_000), ("take", 120_000)].map(|(name, frames)| write_wav(src.path(), &format!("{name}.wav"), frames));
+    let before = app.cur.song_doc.song().tracks.len();
+    let mut drop = |scene_index| {
+        let first = app.cur.song_doc.song().tracks.len();
+        app.handle_event(AppEvent::ImportAudio {
+            paths: paths.to_vec(),
+            target: ImportTrackTarget::NewTrack { slot: TrackSlot::Bottom, scene_index },
+            target_beat: Some(8.0),
+        });
+        let song = app.cur.song_doc.song();
+        let shape = |t: &common::model::Track| {
+            let clip = t.all_clips().next().expect("クリップ");
+            let e = &song.clip_contents[&clip.content_id].audio_events().expect("audio")[0];
+            (e.stretch_mode, e.event_length_beats, clip.length_beats)
+        };
+        song.tracks[first..].iter().map(shape).collect::<Vec<_>>()
+    };
+    assert_eq!(drop(None), [(Raw, 0.5, 0.5), (Stretch, 4.0, 4.0), (Stretch, 5.0, 5.0)]);
+    assert_eq!(drop(Some(0)), [(Raw, 0.5, 4.0), (Stretch, 4.0, 4.0), (Stretch, 4.0, 4.0)]);
+    assert_eq!(app.cur.song_doc.song().tracks.len(), before + 6);
+    // 曲の BPM を変えても、セルのループは小節の長さのまま。短い音は同じ秒だけ鳴る。
+    app.handle_event(AppEvent::SetSongBpmFromScrub(180.0));
+    let song = app.cur.song_doc.song();
+    let cells = song.tracks.iter().flat_map(|t| &t.session_clips).map(|c| &c.clip);
+    let shape = |c: &common::model::Clip| (song.clip_contents[&c.content_id].audio_events().expect("audio")[0].event_length_beats, c.length_beats);
+    assert_eq!(cells.map(shape).collect::<Vec<_>>(), [(0.75, 4.0), (4.0, 4.0), (4.0, 4.0)]);
+}
+
 /// 既存 track への drop (audio) → その track に貼るだけ。新規 track は作らない。
 #[test]
 fn audio_drop_on_existing_track_adds_there() {

@@ -139,9 +139,16 @@ struct ScrubFieldSpec<'a> {
     mod_owner: u32,
 }
 
+/// クリップごとに 1 つのイベントを送る ([`scrub_field`])。
+fn each_clip(
+    make_event: impl Fn(ClipKey, f64) -> AppEvent + Clone + Send + Sync + 'static,
+) -> impl Fn(Vec<ClipKey>, f64) -> Vec<AppEvent> + Clone + Send + Sync + 'static {
+    move |targets, v| targets.into_iter().map(|t| make_event(t, v)).collect()
+}
+
 /// audio / image / text inspector
 /// の数値 field を 1 行ぶん描く共通 helper。 `ui.scrubable_number_at` を呼び、
-/// on_change で `make_event(v)` が返す `AppEvent` を全 event に broadcast、
+/// on_change で `make_events(選んでいるクリップ, v)` が返す `AppEvent` を全部送り (クリップごとなら [`each_clip`])、
 /// drag / text 編集の一連を [`push_scrub_bracket`] で undo 1 step に bracket する。
 fn scrub_field(
     ui: &mut Ui<'_, AppData>,
@@ -149,7 +156,7 @@ fn scrub_field(
     id: impl std::hash::Hash,
     rect: Rect,
     spec: &ScrubFieldSpec<'_>,
-    make_event: impl Fn(ClipKey, f64) -> AppEvent + Clone + Send + Sync + 'static,
+    make_events: impl Fn(Vec<ClipKey>, f64) -> Vec<AppEvent> + Clone + Send + Sync + 'static,
 ) {
     // 複数選択時は inspector_target_refs 全体へ broadcast する。 値が
     // 割れている field は `value == None` で渡され、 placeholder「—」を表示 (編集
@@ -184,12 +191,12 @@ fn scrub_field(
         spec.fmt,
         spec.style,
         move |v| {
-            let make_event = make_event.clone();
+            let make_events = make_events.clone();
             Edit::mutate(move |app: &mut AppData| {
                 // 編集 (drag/text) 発火時のみ対象を解決する。 selection は 1 ストローク中
                 // 変わらないので edit 時点で十分で、 毎フレームの Vec alloc を避けられる。
-                for t in app.inspector_target_refs() {
-                    app.handle_event(make_event(t, v));
+                for event in make_events(app.inspector_target_refs(), v) {
+                    app.handle_event(event);
                 }
             })
         },

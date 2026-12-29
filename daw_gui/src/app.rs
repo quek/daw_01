@@ -582,18 +582,10 @@ impl AppData {
             AppEvent::SetSongBpmFromScrub(next) => {
                 let clamped = next.clamp(1.0, 400.0);
                 if (self.cur.song_doc.song().bpm - clamped).abs() > f32::EPSILON {
-                    let old_bpm = self.cur.song_doc.song().bpm;
                     // scrub の連続 commit は stream gesture で 1 undo step に
-                    // squash する (dirty / autosave は epoch bump が担う)。 Raw クリップの追従も
-                    // 同じ step に入るよう、 event の scope ごと張る。
+                    // squash する (dirty / autosave は epoch bump が担う)。
                     self.cur.song_doc.use_stream_scope(StreamGesture::BpmScrub);
-                    self.edit_song(|song| song.bpm = clamped);
-                    // Raw audio clip を秒固定スケール (r.md #7)。Raw clip があれば
-                    // LoadSong (decode 再利用で軽量) で再生 window を追従させ、
-                    // 無ければ従来の軽量 SetSongBpm で済ます。
-                    if !self.rescale_raw_clips_for_bpm_change(old_bpm, clamped) {
-                        self.send_audio(AudioCommand::SetSongBpm { project: self.pk(), bpm: clamped });
-                    }
+                    self.set_song_bpm(clamped);
                 }
                 self.recorded_value_arrived(MASTER_TRACK_ID, &AutomationTarget::SongTempo);
             }
@@ -885,7 +877,6 @@ impl AppData {
             AppEvent::BeginRename { target, surface } => self.begin_rename(target, surface),
             AppEvent::RenameTextChanged { target, text } => self.set_rename_text(target, text),
             AppEvent::CommitRename(target) => self.commit_rename(target),
-            AppEvent::CancelRename(target) => self.cancel_rename(target),
             AppEvent::SetSectionColor { id, color } => {
                 self.edit_song(|song| {
                     if let Some(s) = song.sections.iter_mut().find(|s| s.id == id) {
@@ -1001,7 +992,6 @@ impl AppData {
             AppEvent::CreateClip { track, start_beat } => {
                 self.create_clip(track, start_beat);
             }
-            AppEvent::DeleteSelectedClip => self.delete_selected_clip(),
             AppEvent::DeleteTimeSelection => self.remove_time_selection(false),
             AppEvent::SelectNote { note, additive } => {
                 self.select_note(note, additive);
@@ -1498,7 +1488,7 @@ impl AppData {
                 self.cancel_pending_render(|_| true);
             }
             AppEvent::SetClipReversed { target, reversed } => {
-                self.set_clip_audio_event_reversed(target, reversed);
+                self.set_clip_audio_event_reversed(&[target], reversed);
             }
             AppEvent::SetClipColor { target, color } => self.set_clip_color(target, color),
             AppEvent::SetAutomationClipColor { target, color } => {
@@ -1536,8 +1526,8 @@ impl AppData {
             AppEvent::SetClipPan { target, pan } => {
                 self.set_clip_audio_event_pan(target, pan);
             }
-            AppEvent::SetClipPitchSemitones { target, semitones } => {
-                self.set_clip_audio_event_pitch_semitones(target, semitones);
+            AppEvent::SetClipPitchSemitones { targets, semitones } => {
+                self.set_clip_audio_event_pitch_semitones(&targets, semitones);
             }
             AppEvent::SetClipFormantSemitones { target, semitones } => {
                 self.set_clip_audio_event_formant_semitones(target, semitones);
@@ -1638,7 +1628,7 @@ impl AppData {
             }
             AppEvent::ToggleClipReversed(target) => {
                 let cur = self.is_clip_audio_event_reversed(target);
-                self.set_clip_audio_event_reversed(target, !cur);
+                self.set_clip_audio_event_reversed(&[target], !cur);
             }
             AppEvent::BounceClipInPlace(target) => {
                 self.bounce_clips(target, BounceMode::InPlace);

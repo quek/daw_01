@@ -317,21 +317,6 @@ impl CanvasMap {
     }
 }
 
-/// `src` を `canvas` に aspect-fit（レターボックス）した **normalized 0..1** rect を返す。
-/// 動画フレームをトラック合成キャンバス内に収めるのに使う（PiP 画像は
-/// 既に normalized なので不要）。`canvas`/`src` は px 寸法。
-#[must_use]
-pub fn aspect_fit_norm(canvas: (f32, f32), src: (f32, f32)) -> (f32, f32, f32, f32) {
-    let (cw, ch) = (canvas.0.max(1.0), canvas.1.max(1.0));
-    let (sw, sh) = (src.0.max(1.0), src.1.max(1.0));
-    let scale = (cw / sw).min(ch / sh);
-    let w = sw * scale;
-    let h = sh * scale;
-    let x = (cw - w) * 0.5;
-    let y = (ch - h) * 0.5;
-    (x / cw, y / ch, w / cw, h / ch)
-}
-
 /// 合成キャンバスの解像度を決める（§8.1 案 B supersample）。
 ///
 /// 親が拡大（scale > 1）すると project 解像度で合成した 1 枚が引き伸ばされて
@@ -615,22 +600,6 @@ mod tests {
 
     fn ident() -> GroupTransform {
         GroupTransform::default()
-    }
-
-    #[test]
-    fn aspect_fit_norm_letterbox_and_pillarbox() {
-        // 16:9 source into 4:3 canvas → 上下バー (height < 1、横は全幅)。
-        let (x, y, w, h) = aspect_fit_norm((640.0, 480.0), (1920.0, 1080.0));
-        assert!((x - 0.0).abs() < 1e-4, "x={x}");
-        assert!((w - 1.0).abs() < 1e-4, "w={w}");
-        assert!((h - 0.75).abs() < 1e-3, "h={h}"); // 360/480
-        assert!((y - 0.125).abs() < 1e-3, "y={y}"); // 60/480
-        // 9:16 portrait into 4:3 landscape → 左右バー (width < 1、縦は全高)。
-        let (x, y, w, h) = aspect_fit_norm((640.0, 480.0), (1080.0, 1920.0));
-        assert!((y - 0.0).abs() < 1e-4, "y={y}");
-        assert!((h - 1.0).abs() < 1e-4, "h={h}");
-        assert!((w - 0.421875).abs() < 1e-3, "w={w}"); // 270/640
-        assert!((x - 0.289_062_5).abs() < 1e-3, "x={x}"); // 185/640
     }
 
     #[test]

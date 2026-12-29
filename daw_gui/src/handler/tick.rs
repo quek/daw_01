@@ -3,7 +3,7 @@
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
 use crate::state::*;
 use crate::app_types::*;
-use common::protocol::PluginCommand;
+use common::protocol::{AudioCommand, PluginCommand};
 
 impl AppData {
     // -------- Tick / metering ----------------------------------------------
@@ -203,19 +203,15 @@ impl AppData {
         // `MasterAnalyzer` が持ち、`MasterMeterTick` で完成した表示値だけが届く。
     }
 
-    /// `song.bpm` を変更した後に呼ぶ共通処理。Raw audio clip を「実時間 (秒)
-    /// 固定」で BPM 比にスケールし (r.md #7 — Ableton Warp-off 相当: Raw は source
-    /// を元速度で鳴らすので tempo が変わるとグリッド上の拍長が変わる)、Raw clip が
-    /// あって実際にスケールしたら `true` を返す。 呼び出し元は scrub-drag
-    /// (`SetSongBpmFromScrub`) と MIDI CC (`SongTempo` binding) の hot path。
-    /// `true` のときの host への `LoadSong` は edit_song の epoch bump を runner の
-    /// frame flush (`flush_song_sync`) が 1 frame 1 回へ構造的に coalesce して送る
-    /// (即時 `LoadSong` の毎 tick flood を避ける)。`LoadSong` は source 不変なので
-    /// decode 再利用で軽量。Raw clip が無ければ `false` を返し、呼び出し側の軽量
-    /// `SetSongBpm` に委ねる。
-    pub(crate) fn rescale_raw_clips_for_bpm_change(&mut self, old_bpm: f32, new_bpm: f32) -> bool {
-        self.edit_song(|song| song.rescale_raw_clips_for_bpm(old_bpm, new_bpm))
-            .unwrap_or(false)
+    /// 曲の基本のテンポを変える ([`common::model::Song::set_bpm`]: Raw の音声クリップは秒で固定、r.md #7)。 呼び出し元は
+    /// scrub-drag (`SetSongBpmFromScrub`) と MIDI CC (`SongTempo` binding) の hot path。
+    ///
+    /// Raw のクリップが変わったら、`edit_song` の epoch bump を runner の frame flush (`flush_song_sync`) が 1 frame 1 回の
+    /// `LoadSong` へ束ねて送る (source 不変なので decode 再利用で軽い)。 変わらなければ軽い `SetSongBpm` だけを送る。
+    pub(crate) fn set_song_bpm(&mut self, bpm: f32) {
+        if !self.edit_song(|song| song.set_bpm(bpm)).unwrap_or(false) {
+            self.send_audio(AudioCommand::SetSongBpm { project: self.pk(), bpm });
+        }
     }
 
     /// time_sig denominator dropdown で選択された値を反映。 2/4/8/16 以外は無視。

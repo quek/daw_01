@@ -51,7 +51,7 @@ pub trait TimedEvent: Clone + PartialEq {
     fn take_continues_into(&self, next: &Self) -> bool;
     /// 結合: `next` の take の尻を写す (位置と fade は [`join_pieces`] が持つ)。
     fn absorb_take_tail(&mut self, _next: &Self) {}
-    /// 片を作り直したとき、元の片の **片ごとのもの** (audio の安定 id / 画像のアニメーションの位置) を引き継ぐ
+    /// 片を作り直したとき、元の片の **片ごとのもの** (audio・映像の安定 id / 画像のアニメーションの位置) を引き継ぐ
     /// (`window_edit::edit_run`)。
     fn keep_identity(&mut self, _orig: &Self) {}
 }
@@ -144,19 +144,32 @@ impl TimedEvent for VideoEvent {
     timed_event_common!();
 
     fn narrow_take(&mut self, head: f64, _tail: f64) {
-        // 映像は take の頭からの実時間で source を読み、末尾は source 窓の終端で止まる
+        // 映像は実時間で source を読み、末尾は source 窓の終端で止まる
         // (尻の長さは写像に効かない) ので、進めるのは頭だけ。
         self.take_head_beats += head;
     }
 
     fn material(&self) -> Self {
         let mut m = without_window(self);
+        m.id = 0;
         m.take_head_beats = 0.0;
         m
     }
 
     fn take_continues_into(&self, next: &Self) -> bool {
         same_beat(next.take_head_beats, self.take_head_beats + self.event_length_beats)
+    }
+
+    fn keep_identity(&mut self, orig: &Self) {
+        self.id = orig.id;
+    }
+}
+
+impl VideoEvent {
+    /// 1 秒に進む素材の時刻 (マイクロ秒)。
+    #[must_use]
+    pub fn micros_per_sec(&self) -> f64 {
+        1_000_000.0 * self.playback_speed()
     }
 }
 
@@ -333,12 +346,12 @@ pub(super) fn joinable<E: TimedEvent>(prev: &E, next: &E) -> bool {
 
 /// 隣り合う片のうち、同じ event から [`event_piece`] で切り出したままのものを元の 1 つへつなぐ
 /// (Glue の結合で使う)。 結果は開始拍順。 位置・中身・fade のどれかが分割の後で変わった片はつながない
-/// (つなぐと再生が変わる)。
-pub fn join_pieces<E: TimedEvent>(events: &mut Vec<E>) {
+/// (つなぐと再生が変わる)。 `reads_on(片)` = 前の片から素材が続いているか。
+pub fn join_pieces<E: TimedEvent>(events: &mut Vec<E>, reads_on: impl Fn(&E) -> bool) {
     events.sort_by(|a, b| a.start().total_cmp(&b.start()));
     let mut out: Vec<E> = Vec::with_capacity(events.len());
     for ev in events.drain(..) {
-        let Some(prev) = out.iter_mut().rev().find(|p| joinable(*p, &ev)) else {
+        let Some(prev) = out.iter_mut().rev().find(|p| joinable(*p, &ev) && reads_on(&ev)) else {
             out.push(ev);
             continue;
         };

@@ -643,6 +643,8 @@ struct BufferTransport {
     /// (frames×bpm/(60·SR)) とループ末尾の beat 累算 (effective tempo) が乖離し、tempo automation 中の書き出しで
     /// ノートが欠落 / 二重発音する。
     bpm: f32,
+    /// [`crate::graph::step::BufferParams::tempo`]。
+    tempo: crate::buffer_tempo::BufferTempo,
     playhead_beats: f64,
     /// buffer 頭の絶対サンプル位置 (フォロワーの刻み境界)。
     playhead: u64,
@@ -739,6 +741,7 @@ impl Walk {
                 any_solo: false,
                 recording_lanes: &self.recording_lanes,
                 current_bpm: t.bpm,
+                tempo: t.tempo,
                 playhead_beats: t.playhead_beats,
                 // export (freewheel render) は loop しない。
                 loop_region: common::model::LoopRegion::default(),
@@ -1064,6 +1067,7 @@ fn render_loop(
         let transport = BufferTransport {
             playing,
             bpm: smoothed_current_bpm_freewheel as f32,
+            tempo: w.mod_tick.buffer_tempo(smoothed_current_bpm_freewheel as f32, playhead, frames as u32, sample_rate),
             playhead_beats,
             playhead,
         };

@@ -185,7 +185,7 @@ fn プレースホルダ列にセルを置くと列が実体化する() {
     assert_eq!(app.scene_of_cell(cell), Some(scene2), "置いたセルは 3 列目に乗る");
 }
 
-/// `Delete` (= `DeleteSelectedClip`) はセルだけを消し、同じトラックの
+/// `Delete` キー (`delete_current_surface`) はセルだけを消し、同じトラックの
 /// アレンジのクリップは残す。セルとクリップは同じ `ClipKey` 空間を共有するので、
 /// 「どちらの入れ物に居るか」で行き先が決まる。
 #[test]
@@ -208,7 +208,7 @@ fn セルの削除はアレンジのクリップを巻き込まない() {
         modifier: daw_gui::widgets::select_modifier::SelectModifier::Single,
         pane: LauncherPane::Band,
     }));
-    app.handle_event(AppEvent::DeleteSelectedClip);
+    app.delete_current_surface(false);
 
     let track = &app.cur.song_doc.song().tracks[0];
     assert!(track.session_clips.is_empty(), "セルは消える");

@@ -4,7 +4,7 @@
 //! なら右クリックした 1 つだけを per-clip fork する。 選択内で互いに linked だった
 //! clip も全て独立になる。 既に全て独立なら no-op (dirty 化しない)。
 
-use common::model::{Clip, ClipContent};
+use common::model::{Clip, ClipContent, Note};
 
 use daw_gui::app::AppEvent;
 use daw_gui::app_types::ClipKey;
@@ -15,7 +15,8 @@ use super::support;
 fn app_with_two_linked_clips() -> daw_gui::app::AppData {
     let (mut app, _a, _p, _d) = support::build_app();
     app.edit_song(|song| {
-        let cid = song.alloc_content(ClipContent::default(), "shared".to_string());
+        let note = Note { id: 1, pitch: 60, start_beat: 1.0, duration_beats: 1.0, ..Note::default() };
+        let cid = song.alloc_content(ClipContent::Midi(common::model::MidiContent { notes: vec![note], ..Default::default() }), "shared".to_string());
         song.tracks[0].clips = vec![
             Clip { id: 1, start_beat: 0.0, length_beats: 4.0, content_id: cid, ..Default::default() },
             Clip { id: 2, start_beat: 4.0, length_beats: 4.0, content_id: cid, ..Default::default() },
@@ -52,20 +53,28 @@ fn make_unique_forks_all_selected_clips() {
     assert!(app.cur.song_doc.is_dirty(), "実際に独立化したので dirty");
 }
 
-/// 選択外の clip を右クリック Make Unique → その 1 つだけ独立化 (相方は共有のまま)。
+/// 選択外の clip を右クリック Make Unique → その 1 つだけ独立化。相方は元の content のまま、中身も名前も変わらず、
+/// 後の編集も届かない。
 #[test]
 fn make_unique_on_unselected_clip_forks_only_that_clip() {
     let mut app = app_with_two_linked_clips();
+    let (shared, _) = content_ids(&app);
+    let original = app.cur.song_doc.song().clip_contents[&shared].clone();
     // 選択は空 (どちらも未選択)。
     app.handle_event(AppEvent::SetClipSelection(vec![]));
 
     app.handle_event(AppEvent::MakeClipUnique(A));
 
     let (a, b) = content_ids(&app);
-    assert_ne!(a, b, "右クリックした A だけ fork される");
-    // B は元の content のまま (= A の旧 content と同じではなく、 B が旧 content を保持)。
-    // A が fork したので A != B。 ここでは「B だけ据え置き」を確認するため、
-    // もう一度同じ操作をしても B は変わらないことまでは見ない (単純化)。
+    assert_eq!(b, shared, "B は元の content のまま");
+    assert_ne!(a, shared, "右クリックした A だけ fork される");
+    let song = app.cur.song_doc.song();
+    assert_eq!(song.clip_contents[&a], original, "A は同じ中身の複製");
+    assert_eq!(song.clip_contents[&b], original);
+    assert_eq!(song.clip_content_names.get(&b).map(String::as_str), Some("shared"));
+
+    app.edit_song(|song| song.clip_contents.get_mut(&a).unwrap().notes_mut().unwrap()[0].pitch = 72);
+    assert_eq!(app.cur.song_doc.song().clip_contents[&b], original, "A の編集は B に届かない");
 }
 
 /// 既に独立している clip の Make Unique は no-op (dirty 化しない)。
