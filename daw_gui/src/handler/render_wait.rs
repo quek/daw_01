@@ -9,8 +9,10 @@
 //! A7 が読み込みを待ってから走り出すのと同じ規則。待っている間はまだ何も始めていない (engine も host も占有しない)
 //! ので、読み込み応答はそのまま受け、Song も凍らせない。
 
-use common::protocol::ProjectKey;
+use common::model::played_plugin_ids;
+use common::protocol::{ProjectKey, RenderScope};
 
+use crate::app_types::LOST_PLUGIN_RECOVERY;
 use crate::state::*;
 
 /// オフライン描画の開始を待たせているもの。
@@ -185,7 +187,10 @@ impl AppData {
     /// 同時に 1 本なので、走っている描画か、読み込み待ちで開始を預かっている描画があれば始めない。全入口 (書き出し /
     /// 解析 / Bounce / Glue) がこれ 1 つを見て、ほかのタブの描画も数える — 入口ごとに「自分と同じ種類だけ」を見ていると、別の種類が走っている
     /// 最中に始めて engine に弾かれる (書き出し中の Bounce、Bounce 中の書き出し)。
-    pub(crate) fn refuse_render_while_another(&mut self, what: &str) -> bool {
+    ///
+    /// 音が出なくなった plugin ([`PluginProblem::is_lost`]) が鳴る所に残っている間も始めない: 描いても、その音が抜けたものが
+    /// 出来上がる。最初から読み込めていない plugin のある曲は始める (インスペクタと開いたときの一覧に出ている)。
+    pub(crate) fn refuse_render(&mut self, what: &str) -> bool {
         let busy = if let Some(render) = &self.cur.transport.pending_render {
             format!("{}の開始待ち ({})", render.name(), self.render_wait_reason())
         } else if self.cur.loudness.phase.is_busy() {
@@ -198,11 +203,42 @@ impl AppData {
             "Glue の実行中".to_string()
         } else if self.tabs.parked.iter().any(ProjectState::holds_offline_render) {
             "別のタブの書き出し・解析・Bounce・Glue の実行中".to_string()
+        } else if let Some(lost) = self.lost_plugins_note() {
+            self.ui_ephemeral.status_message =
+                format!("{what}: 音の出ないプラグインがあるため開始できません — {lost} ({LOST_PLUGIN_RECOVERY})");
+            return true;
         } else {
             return false;
         };
         self.ui_ephemeral.status_message = format!("{what}: {busy}のため開始できません");
         true
+    }
+
+    /// 鳴る所に残っている、音が出なくなった plugin の名前と理由 (信号順)。
+    fn lost_plugins_note(&self) -> Option<String> {
+        let failed = &self.cur.pipc.failed_plugin_loads;
+        if !failed.values().any(PluginProblem::is_lost) {
+            return None;
+        }
+        let song = self.cur.song_doc.song();
+        let notes: Vec<String> = song
+            .live_plugins()
+            .filter_map(|p| {
+                let problem = failed.get(&p.id).filter(|problem| problem.is_lost() && self.is_rendered(p.id))?;
+                Some(format!("{}: {}", self.resolve_name(p), problem.why()))
+            })
+            .collect();
+        (!notes.is_empty()).then(|| notes.join("、"))
+    }
+
+    /// 曲を描くとき、この plugin を鳴らすか (オフにしてある物と、無効なトラックの物は鳴らさない)。
+    pub(crate) fn is_rendered(&self, device_id: u64) -> bool {
+        let song = self.cur.song_doc.song();
+        self.is_live_device(device_id)
+            && song
+                .device_owner_track(device_id)
+                .and_then(|track| song.fx_chain_by_track_id(track))
+                .is_some_and(|devices| played_plugin_ids(devices, RenderScope::Mix).contains(&device_id))
     }
 
     /// 再生を始められない理由。オフライン描画が engine を占有している間と、画面を塞ぐ描画 (書き出し / 解析) が読み込み

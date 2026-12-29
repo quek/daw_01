@@ -874,6 +874,12 @@ pub const MIN_EXPORT_RANGE_BEATS: f64 = 0.25;
 /// gui_01 #055: widget は押下 pitch のみ返すので velocity は daw_01 側で固定。
 pub(crate) const PREVIEW_VELOCITY: u8 = 100;
 
+/// 音が出なくなった plugin (`PluginProblem::is_lost`) の戻し方。
+pub(crate) const LOST_PLUGIN_RECOVERY: &str = "インスペクタの「再読込」で戻せます";
+
+/// 進行中のオフライン描画を中止した (`AppData::abort_offline_renders`) と知らせる文。
+pub(crate) const RENDERS_STOPPED: &str = "書き出し・解析・焼き込みを中止しました";
+
 /// パニックボタンで `AudioCommand::Panic`（master declick）を送ってから
 /// `ReinitAllPlugins` を送るまでの遅延。 audio engine が次の buffer で declick を
 /// 開始し fade-out（5ms）し切るまで（= buffer 1 個分 + 5ms ≒ 最大数十 ms）master

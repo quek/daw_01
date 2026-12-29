@@ -445,33 +445,22 @@ impl AppData {
             app.cur.pipc.inferred_plugin_gestures.clear();
             app.sync_param_gesture_bracket();
         });
-        // r.md #54: 走査中の解析も畳む。子が落ちた以上 `LoudnessAnalysisComplete` は
-        // 永遠に来ないので、放置すると背景を暗転したまま watchdog の 60 秒まで
-        // 操作不能になる (書き出しの `abort_audio_export` と同じ理由・同じ位置)。
-        // plugin_host の切断でも畳む — `PluginsReinitDone` 待ちで固まるため。
-        self.for_each_tab(|app| {
-            app.abort_loudness_analysis("子プロセスが切断されたためラウドネス解析を中止しました".into());
-        });
-        // 音声 render 中の crash で export を中止したか。respawn 成功時の status に
-        // 「書き出しを中止しました」を併記して、中止の事実が上書きで消えないようにする。
-        let mut export_aborted = false;
+        match kind {
+            ChildKind::Audio => self.ipc.audio_tx = None,
+            ChildKind::PluginHost => self.ipc.plugin_tx = None,
+        }
+        // 進行中の bounce / 書き出し / 解析を畳む。中止した事実は下の respawn の status に併記する (上書きで消えない)。
+        // こちらで起こし直すときは落ちたのではない。
+        let reason = format!("{}が{}", kind.as_str(), if planned { "再起動しました" } else { "切断されました" });
+        let export_aborted = self.any_tab_mut(|app| app.abort_offline_renders(&reason));
         match kind {
             ChildKind::Audio => {
-                self.ipc.audio_tx = None;
                 // 落ちた daw_audio の面には「再生中」が残る。起こし直さずに終わる道もあるので、ここで消す
                 // (こちらが起こし直すときは、まだ書いているかもしれない。終わるのを待つ `respawn_audio` が消す)。
                 if let Some(supervisor) = self.ipc.supervisor.as_ref().filter(|_| !planned) {
                     supervisor.bridge.begin_generation();
                     self.ipc.audio_generation = supervisor.bridge.generation();
                 }
-                // 音声 render 中の crash なら ExportWavComplete が永遠に来ない。
-                // export を強制終了して overlay / 入力 gate を解除する（解除しないと
-                // GUI が永久ロックする）。AudioRender 中でなければ no-op。中止した
-                // ことは下の respawn status に併記する（respawn 成功 status に
-                // 上書きされて「書き出しが中止された」事実が消えないように）。
-                export_aborted |= self.any_tab_mut(|app| {
-                    app.abort_audio_export("音声エンジンがクラッシュしたため書き出しを中止しました".into())
-                });
                 if planned {
                     tracing::info!("restarting daw_audio (audio device change)");
                 } else {
@@ -479,7 +468,6 @@ impl AppData {
                 }
             }
             ChildKind::PluginHost => {
-                self.ipc.plugin_tx = None;
                 // 帳簿は全タブぶん落とす (host が消えた = どのタブの instance も無い)。
                 self.for_each_tab(|app| {
                     app.forget_open_editors();
@@ -501,20 +489,12 @@ impl AppData {
                 // 破棄して GUI の恒久ロックを防ぐ。 hang watchdog (`abort_state_roundtrip`)
                 // と同じ脱出処理に一本化する。
                 self.for_each_tab(AppData::abort_state_roundtrip);
-                export_aborted |= self.any_tab_mut(AppData::abort_capture_on_host_loss);
                 tracing::warn!("daw_plugin_host child disconnected");
             }
         }
         self.for_each_tab(AppData::update_param_recordings);
-        // 進行中の bounce / 書き出しを畳む (脱出口は handler::export が持つ)。
-        export_aborted |= self.any_tab_mut(AppData::abort_inflight_renders_on_disconnect);
-
         // 中止した書き出しがあれば status に併記する suffix。
-        let export_suffix = if export_aborted {
-            " — 書き出しを中止しました"
-        } else {
-            ""
-        };
+        let export_suffix = if export_aborted { format!(" — {RENDERS_STOPPED}") } else { String::new() };
 
         // crash-loop ガード: 短時間に同 kind が閾値以上切断したら自動 respawn を
         // 止める。落ちるプラグインを抱えたプロジェクト (例: state 復元後に

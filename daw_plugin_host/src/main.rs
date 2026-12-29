@@ -67,7 +67,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
-use common::protocol::{AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState};
+use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::host_notify::{HostNotify, NotifySender, RestartKind};
@@ -148,9 +148,27 @@ struct InstanceRecord {
     restarts: RestartWindowTracker,
     /// r.md #138: 最後に daw_gui へ送った鍵盤ごとの名前 (取り直しの変化検出用)。
     key_names: Vec<common::protocol::KeyName>,
+    /// 作り直す前の実体の、最新の ARA アーカイブ。document を組むまでの間だけ持つ。daw_gui が渡すアーカイブは最後に
+    /// 保存した時点の物で、その後の Melodyne の編集を持たない。
+    unbuilt_ara: Option<AraArchive>,
+    /// 作り直す前の実体の [`Self::editor_touch`]。
+    carried_touch: u64,
 }
 
 impl InstanceRecord {
+    /// エディタ窓へ届いた最後の入力の印 (`SlotState::editor_touch`)。
+    fn editor_touch(&self) -> u64 {
+        match self.plugin.editor_touch() {
+            0 => self.carried_touch,
+            mark => mark,
+        }
+    }
+
+    /// 今の ARA の状態。
+    fn ara_archive(&self) -> Option<AraArchive> {
+        self.unbuilt_ara.clone().or_else(|| self.plugin.store_ara_archive())
+    }
+
     /// worker の registry に載せる項目。
     fn registry_entry(&self, device: DeviceAddr) -> PluginEntry {
         PluginEntry {
@@ -417,6 +435,13 @@ impl PluginHost {
         self.emit(PluginEvent::SlotPluginLoadFailed { device, plugin_id: plugin_id.to_string(), reason, generation });
     }
 
+    /// 初期化し直せず、registry から外したままにした。遅れも取り消す。
+    fn emit_lost(&self, device: DeviceAddr, e: &anyhow::Error) {
+        tracing::error!(error = ?e, ?device, "plugin を初期化し直せない。外したままにする");
+        self.emit(PluginEvent::PluginLatencyChanged { device, samples: 0, from_song: false });
+        self.emit(PluginEvent::SlotPluginLost { device, reason: format!("初期化し直しに失敗しました: {e:#}") });
+    }
+
     /// param 一覧を (再) 送信する (activate 直後 / CLAP params.rescan)。
     fn emit_param_list(&mut self, device: DeviceAddr) {
         let Some(rec) = self.instances.get_mut(&device) else {
@@ -470,7 +495,7 @@ impl PluginHost {
                 }
                 tracing::info!(?mode, "render mode broadcast to all plugins");
             }
-            PluginCommand::ReinitAllPlugins { project } => self.reinit_all_plugins(project),
+            PluginCommand::ReinitAllPlugins { project, request } => self.reinit_all_plugins(project, request),
             PluginCommand::ReinitDevices { project, device_ids, request } => {
                 let devices = device_ids.into_iter().map(|id| DeviceAddr::new(project, id)).collect();
                 self.reinit_plugins(devices);
@@ -481,7 +506,7 @@ impl PluginHost {
             PluginCommand::SetSessionSampleRate(sample_rate) => {
                 tracing::info!(old = self.session.sample_rate, new = sample_rate, "session sample rate changed");
                 self.session.sample_rate = sample_rate;
-                self.reinit_all_plugins(None);
+                self.reinit_all_plugins(None, 0);
             }
             PluginCommand::SetSlotPlugin {
                 device,
@@ -695,6 +720,12 @@ impl PluginHost {
         // 初期化し直しに失敗して registry から外れたままなら、もう一度初期化する。それも失敗したら作り直す。どちらでも
         // 設定は元の実体の物 (`initial_state` は最後に保存した時点の物で、その後のつまみの変更を持たない)。
         let same = self.instances.get(&device).is_some_and(|rec| rec.requested_id == plugin_id);
+        // 応答しなくなった plugin の再読込: engine は言い直しを受けると、また走らせる。前の `process()` が抜けていなければ
+        // 並行に走るので断る。
+        if same && let Some(token) = self.instances.get(&device).map(|rec| rec.token) && !self.quiesce(&[token]).is_empty() {
+            self.emit_load_failed_silent(device, plugin_id, "前の処理がまだ終わっていません".into(), generation);
+            return;
+        }
         let revived = same && (self.is_attached(device) || self.revive(device));
         let rebuild = same && !revived;
         if revived && let Some(rec) = self.instances.get(&device) {
@@ -861,6 +892,8 @@ impl PluginHost {
         let query_ms = t_query.elapsed().as_millis();
         let t_publish = Instant::now();
 
+        // 作り直すときの、まだ残っている元の実体。
+        let replaced = self.instances.get(&device).filter(|_| rebuild);
         let rec = InstanceRecord {
             plugin,
             editor: None,
@@ -876,6 +909,9 @@ impl PluginHost {
             token,
             restarts: RestartWindowTracker::default(),
             key_names: Vec::new(),
+            // まだ何も載せていない document の空のアーカイブで、保存した物を隠さない。
+            unbuilt_ara: replaced.and_then(InstanceRecord::ara_archive).filter(|a| !a.ids.is_empty()),
+            carried_touch: replaced.map_or(0, InstanceRecord::editor_touch),
         };
         let entry = rec.registry_entry(device);
         if rebuild {
@@ -978,10 +1014,10 @@ impl PluginHost {
 
     /// ReinitAllPlugins: plugin を clean state へ (export 前 / パニック)。
     /// `project = None` は全 instance、`Some` はその project だけ (背景タブの再生を乱さない)。
-    fn reinit_all_plugins(&mut self, project: Option<ProjectKey>) {
+    fn reinit_all_plugins(&mut self, project: Option<ProjectKey>, request: u64) {
         let devices = self.instances.keys().copied().filter(|d| project.is_none_or(|p| d.project == p)).collect();
         self.reinit_plugins(devices);
-        self.emit(PluginEvent::PluginsReinitDone { project });
+        self.emit(PluginEvent::PluginsReinitDone { project, request });
     }
 
     /// `device_ids` の plugin を clean state へ (居ないものは飛ばす)。
@@ -1023,7 +1059,7 @@ impl PluginHost {
             // SAFETY: 上で registry から外し、quiesce で worker が抜けている。
             if let Err(e) = unsafe { clean_state::restore(&mut *rec.plugin, sr, mf, transport, limit) } {
                 // 失敗した plugin は publish しない (ゾンビ防止 — worker は無音バイパス)。
-                tracing::error!(error = ?e, ?device, "reinit: activate/start failed; leaving detached");
+                self.emit_lost(*device, &e);
                 continue;
             }
             reinitialised.push(*device);
@@ -1093,7 +1129,7 @@ impl PluginHost {
         let Some(rec) = self.instances.get_mut(&device) else { return };
         if let Err(e) = clean_state::reactivate(&mut *rec.plugin, f64::from(self.session.sample_rate), self.session.max_frames) {
             // 失敗した plugin は republish しない (ゾンビ防止)。
-            tracing::error!(error = ?e, ?device, "restart reinit: activate/start failed; leaving detached");
+            self.emit_lost(device, &e);
             return;
         }
         tracing::info!(?device, ?kind, "plugin restart: reinitialised");
@@ -1135,7 +1171,7 @@ impl PluginHost {
                 continue;
             };
             // r.md #160: state を集める前に読む — 集めている最中の入力は次の応答に載せる。
-            let editor_touch = rec.plugin.editor_touch();
+            let editor_touch = rec.editor_touch();
             let (data, error) = match rec.plugin.state_save() {
                 Ok(s) => (s, None),
                 Err(e) => {
@@ -1152,7 +1188,7 @@ impl PluginHost {
             out.push(SlotState {
                 device_id: device.device_id,
                 data,
-                ara_archive: rec.plugin.store_ara_archive(),
+                ara_archive: rec.ara_archive(),
                 error,
                 editor_touch,
             });
@@ -1285,13 +1321,27 @@ mod tests {
         let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
         assert!(matches!(said[..], [PluginEvent::SlotPluginLoaded { .. }, PluginEvent::PluginLatencyChanged { .. }]), "{said:?}");
 
+        host.wedged.push(first);
+        set_silence(&mut host, a);
+        let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
+        let refused = matches!(said[..], [PluginEvent::PluginLatencyChanged { samples: 0, .. }, PluginEvent::SlotPluginLoadFailed { .. }]);
+        assert!(refused, "`process()` が抜けていない物を、また走らせない: {said:?}");
+        host.wedged.clear();
+
+        // 窓を触り、保存した後に Melodyne を編集した実体。
+        let ara = AraArchive { bytes: b"edited".to_vec(), ids: vec!["m1".into()] };
+        crate::builtin::SEED.set(crate::builtin::Seed { touch: 3, ara: Some(ara.clone()) });
+        host.teardown_device(a, false);
+        set_silence(&mut host, a);
         host.instances.get_mut(&a).unwrap().plugin.state_load(b"knob").unwrap();
         // 初期化し直しに失敗して外れてから、`refuse` 回の activate が失敗する。戻り値 = (実体が同じか, 載っているか, 失敗と知らせたか)。
         let mut reload_after = |refuse: u32| {
             crate::builtin::REFUSE_ACTIVATE.set(1);
             host.reinit_plugins(vec![a]);
             assert!(!host.is_attached(a), "前提: 外れた");
-            while evt_rx.try_recv().is_ok() {}
+            let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
+            let lost = |e: &PluginEvent| matches!(e, PluginEvent::SlotPluginLost { device, .. } if *device == a);
+            assert!(said.iter().any(lost), "外したことを知らせる: {said:?}");
             let before = host.instances[&a].token;
             crate::builtin::REFUSE_ACTIVATE.set(refuse);
             set_silence(&mut host, a);
@@ -1303,6 +1353,8 @@ mod tests {
         assert_eq!(reload_after(0), (true, true, false), "同じ実体を初期化し直す");
         assert_eq!(reload_after(1), (false, true, false), "作り直す");
         assert_eq!(reload_after(2), (true, false, true), "作り直しも失敗したら、元の実体を残す");
+        let state = host.collect_all_states(a.project).remove(0);
+        assert_eq!((state.editor_touch, state.ara_archive), (3, Some(ara)), "窓を触った印と、最新の ARA の編集も失わない");
     }
 
     /// `docs/plan_project_tabs.md` §4: 同じ `device_id` でも project が違えば別 instance。
@@ -1363,14 +1415,14 @@ mod tests {
         assert_eq!((project, request), (ProjectKey(2), 41), "要求の番号をそのまま返す");
         assert_eq!(entries.iter().map(|e| e.device_id).collect::<Vec<_>>(), vec![5]);
 
-        host.handle_command(PluginCommand::ReinitAllPlugins { project: Some(ProjectKey(1)) });
+        host.handle_command(PluginCommand::ReinitAllPlugins { project: Some(ProjectKey(1)), request: 9 });
         let mut done = None;
         while let Ok(ev) = evt_rx.try_recv() {
-            if let PluginEvent::PluginsReinitDone { project } = ev {
-                done = Some(project);
+            if let PluginEvent::PluginsReinitDone { project, request } = ev {
+                done = Some((project, request));
             }
         }
-        assert_eq!(done, Some(Some(ProjectKey(1))));
+        assert_eq!(done, Some((Some(ProjectKey(1)), 9)));
         assert_eq!(host.registry.snapshot().len(), 2, "他 project の entry が registry から消えない");
 
         // 焼き込みの前の初期化: 居ない device (焼く直前に消えた) が混ざっていても、返事は要求の番号で必ず返る。

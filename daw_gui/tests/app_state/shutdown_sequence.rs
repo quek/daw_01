@@ -250,7 +250,7 @@ fn 始まっていない画面の書き出しは終了を待たせない() {
     app.cur.transport.screen_export_request = Some(daw_gui::state::transport::ScreenExportRequest {
         project: app.pk(),
         path: "/nonexistent/v.mp4".into(),
-        audio_wav: None,
+        audio_wav: "/nonexistent/v.wav".into(),
         range_beats: None,
         opts,
         reel: None,

@@ -299,9 +299,13 @@ impl AppData {
         // 消える)。 SetSlotPlugin を送る全経路がこの関数を通るので、 ここが
         // 失敗 entry を落とす唯一の口。失敗した device は素通しで鳴っていたので、載せ直す間もトラックを止めない。
         // 応答待ちの device を頼み直すなら前の判定を引き継ぐ (置き場所に残す音があるかは頼み直しで変わらない)。
-        let was_failed = self.cur.pipc.failed_plugin_loads.remove(&device_id).is_some();
-        let previous = self.cur.pipc.pending_plugin_loads.get(&device_id).and_then(|load| load.holds_track);
-        let load = PendingLoad { generation, holds_track: was_failed.then_some(false).or(previous) };
+        let failed = self.cur.pipc.failed_plugin_loads.remove(&device_id);
+        let previous = self.cur.pipc.pending_plugin_loads.get(&device_id);
+        let load = PendingLoad {
+            generation,
+            lost: failed.as_ref().is_some_and(PluginProblem::is_lost) || previous.is_some_and(|load| load.lost),
+            holds_track: failed.map(|_| false).or(previous.and_then(|load| load.holds_track)),
+        };
         self.cur.pipc.pending_plugin_loads.insert(device_id, load);
         if self.cur.transport.pending_play.is_some() {
             self.ui_ephemeral.status_message = format!(

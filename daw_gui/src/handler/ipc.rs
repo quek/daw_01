@@ -65,29 +65,13 @@ impl AppData {
                         // 映像 render には進まない。
                         self.remove_export_temp_wav();
                         self.ui_ephemeral.status_message = "動画の書き出しをキャンセルしました".into();
-                    } else if let Some(err) = error.as_ref().filter(|_| pending.opts.screen) {
-                        // 画面の表示値とエディタの絵も音と一緒に途切れているので、映像だけで続けない。
+                    } else if let Some(err) = &error {
+                        // 音の無い映像を出来上がりにしない (画面ごと撮るなら、表示値とエディタの絵も途切れている)。
                         self.remove_export_temp_wav();
                         self.ui_ephemeral.status_message = format!("動画の書き出しに失敗: {err}");
                     } else {
-                        // 1 ステップ video export の音声レンダリング完了 → video
-                        // export を開始（音声失敗時は映像のみで続行）。
-                        let wav = match &error {
-                            Some(err) => {
-                                tracing::warn!(
-                                    error = %err,
-                                    "audio render for video export failed; video-only"
-                                );
-                                self.ui_ephemeral.status_message = format!(
-                                    "音声レンダリング失敗 ({err}); 映像のみで書き出します"
-                                );
-                                self.remove_export_temp_wav();
-                                None
-                            }
-                            None => self.cur.transport.export_temp_wav.clone(),
-                        };
                         // 音声と同じ拍範囲 + picker で選んだ解像度 / fps で video を render する。
-                        self.start_video_stage(pending, wav);
+                        self.start_video_stage(pending);
                     }
                 } else if cancelled {
                     self.ui_ephemeral.status_message = "WAV 書き出しをキャンセルしました".into();
@@ -137,18 +121,8 @@ impl AppData {
             AudioEvent::AudioTakesFinished { result, .. } => self.handle_audio_takes_finished(*result),
             AudioEvent::AudioTakeProgress { progress, .. } => self.handle_audio_take_progress(*progress),
             AudioEvent::PluginUnresponsive { device: DeviceAddr { device_id, .. } } => {
-                // (v29 §4) dispatch timeout → 該当 device は quarantine 済み。
-                // どの plugin かを可視化する (解除は respawn / 再ロード)。
-                let name = self
-                    .cur.song_doc
-                    .song()
-                    .plugin_by_id(device_id)
-                    .map(|d| d.plugin_id.clone())
-                    .unwrap_or_else(|| format!("device {device_id}"));
-                self.ui_ephemeral.status_message = format!(
-                    "プラグイン {name} が応答しません — 一時的にバイパスしました \
-                     (plugin_host 再起動 or 再ロードで復帰)"
-                );
+                // (v29 §4) dispatch timeout → 該当 device は quarantine 済み (解除は respawn / 再ロード)。
+                self.on_plugin_silenced(device_id, PluginProblem::Unresponsive);
             }
             AudioEvent::WorkerPoolStalled => {
                 // (v29 §4) pool 全体の stall = plugin_host 応答不能と解釈し、
@@ -189,15 +163,17 @@ impl AppData {
                 self.sync_app_active_with_audio();
                 self.handle_child_disconnected(ChildKind::PluginHost);
             }
-            // `docs/plan_project_tabs.md` §5.1: Panic (`ReinitAllPlugins { project: None }`) の完了は **デバイス全体** の
+            // `docs/plan_project_tabs.md` §5.1: Panic (`ReinitAllPlugins { project: None, .. }`) の完了は **デバイス全体** の
             // 事実なので `project` が無く、`target_project` の配送に乗らない (いま見えているタブに着弾する)。撃ったタブは
             // ここで master を戻すので、全タブを見る。**待っている書き出し / 解析は始めない** — 待っているのは自分が
             // 頼んだ起こし直しの返事で、歌の合成待ちの間にこれが届くこともある。
-            PluginEvent::PluginsReinitDone { project: None } => {
+            PluginEvent::PluginsReinitDone { project: None, .. } => {
                 for key in self.tabs.order.clone() {
                     self.with_project(key, Self::release_panic);
                 }
             }
+            // やめた描画が頼んだ初期化の返事。
+            PluginEvent::PluginsReinitDone { request, .. } if request != self.cur.pipc.reinit_request => {}
             PluginEvent::PluginsReinitDone { .. } => {
                 // 待っている間にキャンセルされていたら、始めずに畳む。
                 if self.cur.transport.export_cancel_requested && self.cur.transport.pending_export.is_some() {
@@ -257,6 +233,9 @@ impl AppData {
                 generation,
             } => {
                 self.on_plugin_load_failed_from_child(device_id, plugin_id, reason, generation);
+            }
+            PluginEvent::SlotPluginLost { device: DeviceAddr { device_id, .. }, reason } => {
+                self.on_plugin_silenced(device_id, PluginProblem::Lost(reason));
             }
             PluginEvent::SlotPluginState { .. } => {}
             PluginEvent::AllPluginStates { request, entries, .. } => {

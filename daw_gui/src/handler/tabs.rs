@@ -399,7 +399,8 @@ impl AppData {
                     // r.md #157: 再生中のコードの試聴も session state (次の tick の差分送信に任せる)。
                     app.cur.chord_tools.sent_playback = None;
                     // メトロノームも session state。
-                    app.handle_event(crate::event::AppEvent::SetMetronomeEnabled(app.cur.transport.metronome_enabled));
+                    let enabled = app.cur.transport.metronome_enabled;
+                    app.send_audio(AudioCommand::SetMetronomeEnabled { project: key, enabled });
                 }
                 app.flush_song_sync();
                 // 再生位置も (新しい engine は曲の頭に居る。`play` は位置が変わるときしか seek しない)。
