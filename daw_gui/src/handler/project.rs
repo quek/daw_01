@@ -1165,8 +1165,15 @@ impl AppData {
         // r.md #160: 未保存の印が無くても、変更を報告しない plugin の中身が変わっているかもしれない。state を
         // 取り直して基準と比べ、応答の後で (上の queue の再評価と同じ口から) やり直す。
         if self.needs_unreported_check() {
-            self.begin_unreported_check(action);
-            return;
+            if !self.export_or_analysis_busy() {
+                self.begin_unreported_check(action);
+                return;
+            }
+            // 書き出しの間は取り直せない。終了は書き出しごと止めるので、待たずに、確かめられなかったものとして聞く
+            // (書き出し中のタブは閉じられないので、閉じるときは聞かない)。
+            if matches!(action, DirtyGuardAction::Quit(_)) {
+                self.count_as_changed();
+            }
         }
         if self.cur.song_doc.is_dirty() {
             // 一度も保存していないプロジェクトは、終了のときは聞かずに次の起動へ持ち越す (`handler::hold_over`)。
@@ -1254,9 +1261,8 @@ impl AppData {
     }
 
     /// ガードモーダルで「保存して続行」 を選んだ処理。 save を発行し:
-    /// - 同期保存が済んだ (plugin 無し / 既存 path) → 即 `action` を実行
-    /// - plugin state 取得待ちで非同期保存が enqueue された → `guard_after_save`
-    ///   を立て、 `on_all_states_from_child` の完了で `action` を実行する
+    /// - 保存先がある → `guard_after_save` を立て、 保存が済んだところ (`finish_save`。plugin state の取得を待つなら
+    ///   その後) で `action` を実行する
     /// - 新規 project で Save As ダイアログが非同期に開いた → `guard_after_save`
     ///   を立て、 答えの保存が済んだところ (`finish_save`) で実行する
     /// - Save As ダイアログをキャンセルした (保存されず pending も無い) →
@@ -1266,12 +1272,20 @@ impl AppData {
             return;
         };
         self.end_param_recordings();
+        let guard = GuardAfterSave { project: self.cur.key, action };
+        if self.cur.song_doc.file_path.is_some() {
+            // その場で書き終えることもある (plugin が無い・plugin host が居ない)。続きは `finish_save` が実行する。
+            self.ui_ephemeral.guard_after_save = Some(guard);
+            self.action_save();
+            if !self.has_pending_save() {
+                self.drop_guard_of_cur();
+            }
+            return;
+        }
         self.action_save();
-        if !self.cur.song_doc.is_dirty() {
-            self.perform_guard_action(action);
-        } else if self.has_pending_save() || self.ui_ephemeral.save_as_dialog.waiting_for(&self.cur.key) {
+        if self.ui_ephemeral.save_as_dialog.waiting_for(&self.cur.key) {
             // 保存先の選択を取り消したら `on_save_as_resolved` がこの保留を捨てる。
-            self.ui_ephemeral.guard_after_save = Some(GuardAfterSave { project: self.cur.key, action });
+            self.ui_ephemeral.guard_after_save = Some(guard);
         }
     }
 
@@ -1342,7 +1356,9 @@ impl AppData {
         self.enqueue_state_request(PendingStateRequest::Deferred { edit, label });
     }
 
-    /// queue 先頭 request の state 収集を開始する (= `RequestAllStates` 送信)。
+    /// queue 先頭 request の state 収集を開始する (= `RequestAllStates` 送信)。応答を受け取れない間は送らずに置き、
+    /// 受け取れるようになったら [`Self::resume_held_state_requests`] がここから始める。
+    ///
     /// 先頭が **まだ snapshot を持たない `Save`** なら、 送信する **この瞬間** の
     /// live song を凍結して snapshot に充填する。 これで snapshot の plugin slot
     /// 配置と、 host が `RequestAllStates` を処理して返す state の配置が同時刻
@@ -1351,22 +1367,18 @@ impl AppData {
     /// 反映済みであり、 この送信より後の変更は host では `RequestAllStates` の後に
     /// 処理されるため、 返る state は必ず「今 live にある配置」 と一致する。
     pub(crate) fn dispatch_front_state_request(&mut self) {
-        // plugin host が居ない (crash 後 respawn 断念 = crash-loop
-        // 上限 / supervisor 無し / respawn 失敗) と RequestAllStates は届かず応答も
-        // 永久に来ない。 一方 enqueue gate は接続状態でなく `song_has_plugin()`
-        // (model 上 plugin が在るか) なので、 この degraded 状態でも round-trip が
-        // 積まれてしまう。 30s watchdog を待たせるのは無駄なので、 host 不在を
-        // 検知したら即 round-trip を破棄して脱出する (待っても完了し得ない)。
-        if self.ipc.plugin_tx.is_none() {
-            tracing::warn!(
-                "plugin host unavailable; aborting state round-trip immediately (no host to answer)"
-            );
-            self.abort_state_roundtrip();
-            self.ui_ephemeral.status_message =
-                "プラグインホストが応答しないため保存/操作を中止しました（オートセーブは保持されています）"
-                    .into();
+        // plugin host が居なければ応答は来ないので、すぐ諦める (enqueue の gate は接続状態でなく `song_has_plugin()`)。
+        if self.give_up_on_states(std::time::Instant::now()) {
             return;
         }
+        // 書き出し / 解析の間は応答を捨てる (`dispatch_app_event` の block-list) ので、頼まずに置く。
+        if !self.export_or_analysis_busy() {
+            self.send_front_state_request();
+        }
+    }
+
+    /// 先頭の request の `RequestAllStates` を送り、応答を待ち始める。
+    pub(crate) fn send_front_state_request(&mut self) {
         if !self.pin_front_history_jump() {
             // 行き先の無い履歴ジャンプは往復を始めずに取り除き、次へ進む。
             self.cur.pipc.pending_state_queue.pop_front();
@@ -1417,108 +1429,6 @@ impl AppData {
             self.dispatch_front_state_request();
         } else if let Some(action) = self.cur.pipc.guard_pending_action.take() {
             self.request_guarded_action(action);
-        }
-    }
-
-    /// in-flight な plugin-state round-trip を強制的に破棄する。 plugin host が
-    /// crash した (`handle_child_disconnected`) / hang して応答が来ない
-    /// (`poll_state_roundtrip_watchdog`) / そもそも host が居ない
-    /// (`dispatch_front_state_request` の不在検知) ときの共通脱出口。
-    ///
-    /// stale な `pending_state_queue` をクリアし、 round-trip 完了待ちで保留して
-    /// いたダーティーガード操作 (`guard_after_save` / `guard_pending_action`) を
-    /// **実行せず破棄** する。 クリアしないと `enqueue_state_request` の `was_idle`
-    /// 判定が永久に false のまま以後の保存が一切 dispatch されず、 さらに `guard_*`
-    /// が Some のまま `request_guarded_action` が早期 return し続けて
-    /// New / Open / Open Recent / 終了(✕) が GUI から不可能になる (= #63/#64 の症状)。
-    ///
-    /// 保留していた破棄系操作 (New/Open) を **実行しない** のは、 保存が成立して
-    /// いない状態で project を差し替えると未保存変更を失う / 別 project を破壊する
-    /// ため (autosave があるのでデータ自体は失われない)。
-    ///
-    /// (r.md #61) ただし **終了 (`Quit`) だけは意図を捨てずに再評価する**。
-    /// 旧実装は Quit も黙って捨てていたので、「保存して終了」の途中で
-    /// plugin host が死ぬと warn ログ 1 行だけ残して終了意図が消え、
-    /// ユーザーからは「✕ が効かなかった」ようにしか見えなかった。かといって
-    /// そのまま終了させるのも誤り — 保存が成立していないので未保存変更を失う。
-    /// 正しいのは「queue が空になった最新状態でガードをやり直す」ことで、これは
-    /// `on_all_states_from_child` 末尾の正常系とまったく同じ扱い。
-    pub(crate) fn abort_state_roundtrip(&mut self) {
-        let dropped: Vec<PendingStateRequest> = self.cur.pipc.pending_state_queue.drain(..).collect();
-        self.cur.pipc.state_request_sent_at = None;
-        // 破棄した要求の応答が後から届いても受けない (次の要求は別の番号で待つ)。
-        self.cur.pipc.awaited_state_request = None;
-        // r.md #160: 確かめられなかった「閉じる前の比較」は未保存に倒す。下の Quit の再評価より **前** に
-        // (再評価が確認モーダルを出せるように)。
-        self.settle_aborted_plugin_state_requests(&dropped);
-        // 両方とも無条件に take する (`||` の短絡で 2 つ目が消えないように)。
-        let after_save = self.ui_ephemeral.guard_after_save.take().map(|g| g.action);
-        // 録音の終わりを待っているだけの「閉じる / 終了」は、そのまま続ける (`resume_guards_after_takes`)。
-        let waits_for_takes = self.cur.recording.is_unsettled();
-        let pending = self.cur.pipc.guard_pending_action.take_if(|_| !waits_for_takes);
-        if after_save.is_none() && pending.is_none() {
-            return;
-        }
-        // 終了意図は片方にしか載らない (両方に載る経路は無い) が、拾い漏らさない
-        // よう両方を見る。
-        let quit = [after_save, pending]
-            .into_iter()
-            .flatten()
-            .find(|a| matches!(a, DirtyGuardAction::Quit(_)));
-        match quit {
-            Some(DirtyGuardAction::Quit(req)) => {
-                tracing::warn!(
-                    "aborted an in-flight plugin-state round-trip while quitting; \
-                     re-asking with the current (unsaved) state"
-                );
-                self.continue_quit(req);
-            }
-            Some(DirtyGuardAction::CloseTabs(_)) => unreachable!("filtered to Quit above"),
-            None => tracing::warn!(
-                "aborted an in-flight plugin-state round-trip; \
-                 dropping the deferred dirty-guard action"
-            ),
-        }
-    }
-
-    /// plugin-state round-trip (`RequestAllStates` → `AllStatesReceived`)
-    /// の hang watchdog。 `on_tick` (33ms / ~30Hz の playhead poll、 plugin host
-    /// とは独立した daw_audio 由来なので host が hang しても発火し続ける) から毎回
-    /// 呼ばれる。 応答が一定時間来なければ round-trip を破棄して脱出口を作る。
-    ///
-    /// 引数 `now` を取るのは test が経過時間を注入できるようにするため (`Instant` は
-    /// 任意時刻を構築できないので `elapsed()` を内部で呼ばず、 渡された `now` との
-    /// 差で判定する)。 production は `Instant::now()` を渡す。
-    ///
-    /// 閾値は export watchdog (60s) より短い。 plugin の `state_save` は通常 1 秒
-    /// 未満で、 host main-thread が別の重い操作 (plugin GUI 起動等) で詰まっても
-    /// 数秒で済む。 30 秒を超えるのは実質 hang のみ (= 誤発火しない一方、 永久
-    /// ロックよりは遥かに短く脱出できる)。
-    pub fn poll_state_roundtrip_watchdog(&mut self, now: std::time::Instant) {
-        // 書き出し / 解析の間は handle_event の block-list が `AllPluginStates` を捨てるので、
-        // この間は応答が来ても round-trip は完了し得ない。 gate と同じ条件 (`export_or_analysis_busy`) の間は
-        // watchdog を止め、 終わってから (gate 解除後に) 再評価する。 描画の開始は往復の完了を待つ
-        // (`offline_render_must_wait`) ので、 ここで止まっているのは描画中に始まった往復だけ。
-        if self.export_or_analysis_busy() {
-            return;
-        }
-        const STATE_ROUNDTRIP_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(30);
-        let Some(since) = self.cur.pipc.state_request_sent_at else {
-            return;
-        };
-        if now.saturating_duration_since(since) <= STATE_ROUNDTRIP_WATCHDOG {
-            return;
-        }
-        tracing::error!(
-            elapsed_s = now.saturating_duration_since(since).as_secs(),
-            "plugin-state round-trip stalled past watchdog timeout; aborting (host hang?)"
-        );
-        let user_waiting = self.cur.pipc.pending_state_queue.iter().any(|r| !r.is_background());
-        self.abort_state_roundtrip();
-        if user_waiting {
-            self.ui_ephemeral.status_message =
-                "プラグインが応答しないため保存/操作を中止しました（オートセーブは保持されています）"
-                    .into();
         }
     }
 

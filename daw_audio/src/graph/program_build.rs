@@ -115,7 +115,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 let voice_slot = self.program.note_inputs.len() as u32;
                 self.program.note_inputs.push(NoteInput::new(p.id, true, None));
                 let lag = self.wires.latencies.of(p.id);
-                self.play(d, p.ports, lag, at, ChainOp::Plugin { device_id: p.id, ports: p.ports, voice_slot, delay: None, at: 0 })
+                self.play(d, p.ports, lag, at, ChainOp::Plugin { device_id: p.id, ports: p.ports, voice_slot, delay: None, dry: None, at: 0 })
             }
             // 遅れは bypass 中も同じ (`run_native`)。
             Device::Native(nd) => {
@@ -169,8 +169,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         };
         let out = if ports.has_audio_output { output.max(at.audio) } else { bus };
         match &mut op {
-            ChainOp::Plugin { voice_slot, delay, at: here, .. } => {
+            ChainOp::Plugin { voice_slot, delay, dry, at: here, .. } => {
                 *here = input;
+                *dry = self.delay(LineKey::Through(d.id()), out - bus);
                 if ports.has_audio_output {
                     *delay = self.delay(LineKey::Out(d.id()), out - output);
                 }
@@ -445,7 +446,8 @@ mod tests {
         );
         assert_eq!(mix.tap_latency.tracks, [164], "Mix の段は latency を足さない");
         assert_eq!(p.mix_dry.len(), 2, "退避先は入れ子の深さぶん");
-        assert_eq!(p.delay_keys, [LineKey::Dry(2), LineKey::Dry(3), LineKey::Dry(10)]);
+        use LineKey::{Dry, Through};
+        assert_eq!(p.delay_keys, [Through(2), Dry(2), Through(3), Dry(3), Dry(10)]);
         let sources = build(&devices, &lat, RenderScope::Sources { through_instrument: false });
         assert!(all_op_kinds(&sources.track_programs[0]).iter().all(|k| !k.starts_with('M')));
     }

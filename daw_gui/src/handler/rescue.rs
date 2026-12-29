@@ -62,7 +62,7 @@ impl AppData {
     /// `closing` = 閉じる / 終了の確認の途中だった。確かめ終えたタブ (「保存しない」と答えたものを含む) は比べ直さない —
     /// 捨てた変更を未保存に戻してしまう。
     ///
-    /// 書き出しの間も取り直す: 応答を捨てる gate (`dispatch_app_event`) は走っている描画を守るためのもので、描画はもう使わない。
+    /// 書き出しの間も取り直す ([`Self::send_held_state_requests`])。
     fn refresh_before_exit(
         &mut self,
         closing: bool,
@@ -74,11 +74,10 @@ impl AppData {
             if settled || app.ipc.plugin_tx.is_none() || !app.song_has_plugin() {
                 return;
             }
-            // 先頭の要求の応答は、書き出しの間なら gate が捨てているので送り直す。
-            if !app.cur.pipc.pending_state_queue.is_empty() {
-                app.dispatch_front_state_request();
-            }
+            // 先に頼んでいた分も、ここから頼み直す (応答は、もう読まない event の列に残っているかもしれない)。
+            app.cur.pipc.forget_state_request();
             app.enqueue_state_request(PendingStateRequest::UnreportedCheck);
+            app.send_held_state_requests();
         });
         let mut changed = false;
         let mut host_alive = true;
@@ -87,7 +86,10 @@ impl AppData {
         }) {
             match next_event(deadline.saturating_duration_since(Instant::now())) {
                 Some(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries })) => {
-                    self.with_project(project, |app| app.on_all_states_from_child(request, entries));
+                    self.with_project(project, |app| {
+                        app.on_all_states_from_child(request, entries);
+                        app.send_held_state_requests();
+                    });
                     changed = true;
                 }
                 Some(AppEvent::Plugin(PluginEvent::PluginStateChanged { device })) => {
@@ -121,5 +123,13 @@ impl AppData {
             }
         }
         changed
+    }
+
+    /// 書き出しの間だからと置いてある往復を始める。応答を捨てる gate (`dispatch_app_event`) は走っている描画を守るための
+    /// もので、終わり際のここは通らず、描画ももう使わない。
+    fn send_held_state_requests(&mut self) {
+        while self.cur.pipc.holds_state_request() {
+            self.send_front_state_request();
+        }
     }
 }

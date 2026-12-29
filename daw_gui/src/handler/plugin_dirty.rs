@@ -31,6 +31,9 @@ use common::model::{AutomationTarget, Song};
 use common::protocol::{SlotState, WindowEdits};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
+use crate::handler::last_settings::{NoAnswer, OldSettings};
+#[cfg(doc)]
+use crate::handler::hold_over::QuitHold;
 #[cfg(doc)]
 use crate::state::plugin_edits::PluginEdits;
 use crate::state::AppData;
@@ -71,6 +74,8 @@ pub(crate) struct SavedPluginState {
     /// その `RequestAllStates` を送った時点の [`PluginEdits::last`] (`missed` のほかは、ここまでがファイルに入った)。
     pub through_edits: u64,
     pub digest: PluginStateDigest,
+    /// 答えを受け取れず、最後に受け取った設定で書いた。
+    pub old: Option<OldSettings>,
 }
 
 /// host が値を書き続ける plugin (param にオートメーションのクリップか変調が掛かっている)。state が再生位置で
@@ -190,15 +195,25 @@ impl AppData {
         }
     }
 
+    /// `PluginEvent::PluginStateNotCarried`: 作り直しで、直前の設定が一部失われた。続けて起きたら、並べて知らせる。
+    pub(crate) fn on_plugin_state_not_carried(&mut self, device_id: u64, reason: &str) {
+        const LOST: &str = "作り直したときに、直前の設定を全部は引き継げませんでした";
+        let Some(plugin) = self.cur.song_doc.plugin_by_id(device_id) else { return };
+        let note = format!("プラグイン {}: {LOST} ({reason})", self.resolve_name(plugin));
+        if !self.ui_ephemeral.status_message.contains(LOST) {
+            self.ui_ephemeral.status_message.clear();
+        }
+        self.append_status(&note);
+    }
+
     /// 応答を集める直前に host が受け取らせた窓での編集を、報告された変更として数える。
     pub(crate) fn note_window_edits(&mut self, states: &[SlotState]) {
         let through = self.cur.pipc.state_request_plugin_edits;
         let edits = &mut self.cur.song_doc.plugin_edits;
         for s in states {
             match s.window_edits {
-                WindowEdits::Taken => edits.note_included(s.device_id, through),
-                // 入っていない編集が残っている。保存しても未保存のままにする。
-                WindowEdits::Left => edits.note(s.device_id),
+                // `Left` = 入っていない編集が残っている ([`missed_devices`] なので、保存しても未保存のまま)。
+                WindowEdits::Taken | WindowEdits::Left => edits.note_included(s.device_id, through),
                 WindowEdits::Reported => {}
             }
         }
@@ -245,12 +260,21 @@ impl AppData {
         self.cur.pipc.unreported_check_passed = true;
     }
 
-    /// 窓での変更が保存に入らない plugin の名前。`missed` = 今の設定を取れなかった device。
-    pub(crate) fn unsaved_plugin_names(&self, missed: &HashSet<u64>) -> Option<String> {
+    /// 変更が live の Song にまだ入っていない plugin の名前。
+    pub(crate) fn stale_plugin_names(&self) -> Option<String> {
         let doc = &self.cur.song_doc;
-        let left = doc.song().all_plugins().filter(|p| missed.contains(&p.id) && doc.plugin_edits.is_unsaved(p.id));
-        let names: Vec<String> = left.map(|p| self.resolve_name(p)).collect();
+        self.joined_names(doc.song().all_plugins().filter(|p| doc.plugin_edits.is_stale(p.id)))
+    }
+
+    fn joined_names<'a>(&self, plugins: impl Iterator<Item = &'a common::model::PluginInstance>) -> Option<String> {
+        let names: Vec<String> = plugins.map(|p| self.resolve_name(p)).collect();
         (!names.is_empty()).then(|| names.join("、"))
+    }
+
+    /// 窓での変更をまだ受け取っておらず、保存に入らない plugin の名前 (設定を返せなかった物は、失敗として別に知らせる)。
+    pub(crate) fn late_plugin_names(&self, states: &[SlotState]) -> Option<String> {
+        let late = |id: u64| states.iter().any(|s| s.device_id == id && s.error.is_none() && s.window_edits == WindowEdits::Left);
+        self.joined_names(self.cur.song_doc.song().all_plugins().filter(|p| late(p.id)))
     }
 
     /// daw_gui が plugin の値を書いた (インスペクタのツマミ / レーンの既定値)。Song の編集なので未保存の印は
@@ -262,14 +286,12 @@ impl AppData {
     // ---- B. 閉じるときの比較 --------------------------------------------------
 
     /// 閉じる / 終了の前に、報告の無い変更を比べる必要があるか。未保存なら確認モーダルがどのみち出るので
-    /// 比べない。比べる相手 (基準のある plugin) が無い / host が居ない / 書き出し中 (応答が捨てられる) は
-    /// 比べられないので比べない。
+    /// 比べない。比べる相手 (基準のある plugin) が無い / host が居ないなら比べない。
     #[must_use]
     pub(crate) fn needs_unreported_check(&self) -> bool {
         if self.cur.pipc.unreported_check_passed
             || self.cur.song_doc.is_dirty()
             || self.ipc.plugin_tx.is_none()
-            || self.export_or_analysis_busy()
         {
             return false;
         }
@@ -305,7 +327,8 @@ impl AppData {
         if !changed.is_empty() {
             tracing::info!(device_ids = ?changed, "plugin state differs from the saved baseline; treating the project as unsaved");
         }
-        changed.iter().for_each(|&id| self.cur.song_doc.plugin_edits.note(id));
+        let through = self.cur.pipc.state_request_plugin_edits;
+        changed.iter().for_each(|&id| self.cur.song_doc.plugin_edits.note_included(id, through));
         !changed.is_empty()
     }
 
@@ -319,45 +342,51 @@ impl AppData {
     ///
     /// - 比較 (`UnreportedCheck`): 確かめられなかったので **変わったものとして扱う** (未保存にする)。終了は
     ///   確認モーダルに戻り、「保存せず終了」で抜けられる。黙って閉じて失うより聞く。
-    /// - 基準 (`Baseline`): もう一度取る段に戻す。応答は来ていたのに書き出しの間の event の間引きで
-    ///   捨てられた、という破棄もある (取り直さないと、その plugin は次の保存まで比べられない)。応答しない
-    ///   host へは watchdog の間隔 (30 秒) で 1 つ積み直すだけ。
+    /// - 基準 (`Baseline`): もう一度取る段に戻す。取り直さないと、その plugin は次の保存まで比べられない。応答しない
+    ///   host へは 30 秒に 1 つ積み直すだけ。
     /// - 復元: 置き換わる作業を残せないので復元しない (候補は残る)。
+    /// - 保存: 最後に受け取った設定で書く ([`AppData::save_with_last_settings`])。
     /// - autosave: 取り直せなかった state のまま書く (何も残さないより、Song の編集だけでも残す)。
-    pub(crate) fn settle_aborted_plugin_state_requests(&mut self, dropped: &[PendingStateRequest]) {
+    pub(crate) fn settle_aborted_plugin_state_requests(&mut self, dropped: &[PendingStateRequest], why: NoAnswer) {
         for req in dropped {
             match req {
                 PendingStateRequest::UnreportedCheck => {
                     if self.ui_ephemeral.status_message == CHECKING_PLUGIN_STATE {
                         self.ui_ephemeral.status_message.clear();
                     }
-                    let known = &self.cur.pipc.plugin_state_baseline.known.0;
-                    let compared: Vec<u64> =
-                        self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|id| known.contains_key(id)).collect();
-                    compared.into_iter().for_each(|id| self.cur.song_doc.plugin_edits.note(id));
+                    self.count_as_changed();
                 }
                 PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
-                PendingStateRequest::Autosave => self.finish_plugin_state_for_autosave(),
+                PendingStateRequest::Autosave => self.autosave_without_settings(),
                 PendingStateRequest::RestoreRecovery(path) => self.report_recovery_failure(
                     path.clone(),
                     "復元",
                     &anyhow::anyhow!("プラグインが応答しないため、今の作業を控えに残せません"),
                 ),
+                PendingStateRequest::Save { path, .. } => self.save_with_last_settings(path.clone(), why),
                 _ => {}
             }
         }
     }
 
+    /// 確かめられなかった plugin (基準のある物) を、変わったものとして数える。
+    pub(crate) fn count_as_changed(&mut self) {
+        let known = &self.cur.pipc.plugin_state_baseline.known.0;
+        let compared: Vec<u64> =
+            self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|id| known.contains_key(id)).collect();
+        compared.into_iter().for_each(|id| self.cur.song_doc.plugin_edits.note(id));
+    }
+
     // ---- autosave -------------------------------------------------------------
 
     /// autosave の前に plugin の state を取り直す必要があるか: 報告された変更が live の Song の blob に
-    /// まだ入っていない。host が居なければ取り直せないので、今ある blob のまま書く。
+    /// まだ入っていない (取り直しても取れなかった変更は除く)。host が居なければ取り直せないので、今ある blob のまま書く。
     ///
     /// 保存確認の最中 (モーダル表示中 / 「保存」の完了待ち / 閉じる前の待ち) も取り直さない — 待ち行列に
     /// 往復が居ると「保存しない」で閉じる操作が待たされ、その応答が捨てたはずの autosave を書き直す。
     #[must_use]
     pub(crate) fn autosave_needs_plugin_state(&self) -> bool {
-        self.cur.song_doc.plugin_edits.any_stale()
+        self.cur.song_doc.plugin_edits.any_wants_autosave()
             && self.ipc.plugin_tx.is_some()
             && !self.export_or_analysis_busy()
             && self.song_has_plugin()
@@ -370,6 +399,18 @@ impl AppData {
         if self.cur.song_doc.is_dirty() {
             self.write_autosave();
         }
+    }
+
+    /// autosave のために頼んだ設定を受け取れなかった。
+    fn autosave_without_settings(&mut self) {
+        // 持ち越して終わるために頼んだ物は、比較と同じに扱う (黙って終わらずに聞く)。
+        if matches!(self.cur.pipc.guard_pending_action, Some(DirtyGuardAction::Quit(_))) {
+            self.count_as_changed();
+            if self.can_hold_over() {
+                self.refuse_hold_over_without_settings();
+            }
+        }
+        self.finish_plugin_state_for_autosave();
     }
 
     /// 取り直しを積む (既に積んであれば何もしない)。応答で [`Self::write_autosave`] が書く。

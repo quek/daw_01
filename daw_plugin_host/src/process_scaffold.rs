@@ -281,6 +281,10 @@ impl GestureHold {
         self.slots.iter().any(|s| s.load(std::sync::atomic::Ordering::Acquire) == key)
     }
 
+    pub fn any_held(&self) -> bool {
+        self.slots.iter().any(|s| s.load(std::sync::atomic::Ordering::Acquire) != 0)
+    }
+
     /// 閉じられなかった gesture を捨てる (activate し直したとき)。
     pub fn clear(&self) {
         for s in &self.slots {

@@ -988,6 +988,7 @@ fn render_loop(
 
     // 描く前から外れていた plugin は知らせてある。描いている間に外れたら、音が抜けたまま成功にしない。
     let known_unresponsive: Vec<u64> = unresponsive_plugins(&walk.tables.plugin_refs).collect();
+    walk.tables.plugin_refs.values().for_each(|e| e.missed.store(false, Ordering::Release));
 
     while playhead < total_samples {
         // User abort (`AudioCommand::CancelExport`). Checked before any
@@ -1069,9 +1070,12 @@ fn render_loop(
         match w.render(engine_shared, project, sample_rate, frames, &transport) {
             PoolRun::Finished => {
                 let lost = unresponsive_plugins(&w.tables.plugin_refs).find(|id| !known_unresponsive.contains(id));
+                let name = |id: u64| song.plugin_by_id(id).map_or("", |p| p.name.as_str());
                 if let Some(id) = lost {
-                    let name = song.plugin_by_id(id).map_or("", |p| p.name.as_str());
-                    anyhow::bail!("プラグイン {name} が応答しなくなりました");
+                    anyhow::bail!("プラグイン {} が応答しなくなりました", name(id));
+                }
+                if let Some((&id, _)) = w.tables.plugin_refs.iter().find(|(_, e)| e.missed.load(Ordering::Acquire)) {
+                    anyhow::bail!("プラグイン {} が途中で処理できなくなりました", name(id));
                 }
             }
             // 描き切れなかった buffer を無音で書いて成功にしない。
@@ -1545,7 +1549,7 @@ pub(crate) mod tests {
         let path = dir.join("out.wav");
         let wav = export_video(song, [(ids[3], LATENCY)].into(), &path, ids[..3].to_vec());
 
-        // plugin は走らないので音は遅れず、補償だけが掛かる: WAV では各トラックが「自分の遅れ」ぶん早く出る。
+        // plugin は走らないので素通しだが、音は報告した遅れの分だけ遅れ、補償で元の位置に戻る。
         // その音を、記録と同じ位置に置いた区間の最大と比べる。
         let wav: Vec<f32> = wav.into_iter().step_by(2).collect();
         let mut got: Vec<(i64, LiveValue)> = Vec::new();
@@ -1577,8 +1581,7 @@ pub(crate) mod tests {
         assert!(direct.len() > wav.len() / 2);
         let same = |a: f32, b: f32| (a - b).abs() < 2e-3;
         assert!(direct.iter().zip(&before).all(|(a, b)| same(a[0], b[0])), "遅れる plugin の前は遅れない");
-        let late = LATENCY as usize;
-        assert!(direct[late..].iter().zip(&after).all(|(a, b)| same(a[0], b[0])), "後ろは遅れの分だけ前へ");
+        assert!(direct.iter().zip(&after).all(|(a, b)| same(a[0], b[0])), "後ろも元の位置に揃う");
         let mix = |i: usize| direct[i][0] + after[i][0];
         assert!((0..after.len().min(wav.len())).all(|i| same(mix(i), wav[i])), "同じ位置の WAV の音");
         // 曲の側の値は、頭のコマから曲の位置のまま。

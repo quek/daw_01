@@ -532,7 +532,7 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         input_audio: &[&[f32]],
         aux_inputs: &[AuxInputBuf<'_>],
         transport: &TransportContext,
-    ) -> Result<i32> {
+    ) -> Result<bool> {
         anyhow::ensure!(self.processing, "plugin not processing");
         anyhow::ensure!(frames <= self.max_frames, "LV2: {frames} frames exceed the activated block length");
         let n = frames as usize;
@@ -550,8 +550,8 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         self.read_notes(frames);
         self.forward_atoms_to_ui();
         self.publish_outputs();
-        // 戻り値は呼び側が見ない (CLAP の status に当たる口。LV2 の `run` は何も返さない)。
-        Ok(0)
+        // LV2 の `run` は何も返さない。
+        Ok(true)
     }
 
     fn output_buffer(&self, channel: usize) -> Option<&[f32]> {

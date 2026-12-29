@@ -173,6 +173,30 @@ fn turn_clap(value: f64) {
     unsafe { ((*host).request_process.unwrap())(host) };
 }
 
+/// 処理に失敗したと答えた回は、出力を使わせない (`process.h`: 「The output buffer must be discarded」)。
+#[test]
+fn a_clap_process_error_is_not_a_processed_block() {
+    thread_local!(static STATUS: Cell<clap_process_status> = const { Cell::new(CLAP_PROCESS_CONTINUE) });
+    unsafe extern "C" fn answer(_: *const clap_plugin, _: *const clap_process) -> clap_process_status {
+        STATUS.get()
+    }
+    static ANSWERS: clap_plugin = clap_plugin { process: Some(answer), get_extension: Some(clap_extension), ..PLUGIN };
+    let mut test = test_host();
+    let module = clap_module(&ANSWERS);
+    test.0.modules.seed(Path::new(PATH), None, Some(&module));
+    const DEVICE: DeviceAddr = device(7_807);
+    load(&mut test, DEVICE, PluginFormat::Clap, "fake.clap");
+    let half = test.0.instances[&DEVICE].plugin.audio_half();
+    let run = || {
+        // SAFETY: worker は居ない = 排他。
+        let half = unsafe { half.get() };
+        crate::audio_thread::as_audio_thread(|| half.process(64, &[], &[], &[], &[], &stopped())).unwrap()
+    };
+    assert!(run());
+    STATUS.set(clap_sys::process::CLAP_PROCESS_ERROR);
+    assert!(!run());
+}
+
 /// 保存する設定は、処理の来ていない plugin でも、直前の編集を含む。
 #[test]
 fn saving_includes_an_unprocessed_vst3_edit() {

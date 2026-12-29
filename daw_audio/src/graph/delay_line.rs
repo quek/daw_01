@@ -59,6 +59,13 @@ impl DelayLine {
             (*l, *r) = self.tick(*l, *r);
         }
     }
+
+    /// 入れるだけ (出てくる音は使わない)。
+    pub fn feed(&mut self, l: &[f32], r: &[f32]) {
+        for (l, r) in l.iter().zip(r) {
+            self.push((*l, *r));
+        }
+    }
 }
 
 impl<T: Copy> DelayLine<T> {

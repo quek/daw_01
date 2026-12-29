@@ -50,6 +50,10 @@ pub(crate) fn plugin_main_loop(
     // (r.md #61) 抜け方は 5 通り (cmd channel 切断 / `HostMsg::Shutdown` / worker の wedge /
     // editor shell の喪失 / session の compositor の喪失) あるが、**後始末は loop の直後 1 箇所**に集約する。
     let exit_reason = 'main: loop {
+        // 命令より前に届いていた知らせ (焼き込みの最後の block で頼まれた作り直しなど) を、先に受け取っておく。
+        while let Ok(n) = notify_rx.try_recv() {
+            host.handle_notify(n);
+        }
         loop {
             let msg = match cmd_rx.try_recv() {
                 Ok(m) => m,
@@ -70,6 +74,7 @@ pub(crate) fn plugin_main_loop(
         while let Ok(n) = notify_rx.try_recv() {
             host.handle_notify(n);
         }
+        host.run_due_restarts(std::time::Instant::now());
 
         if let Some(s) = &mut shell
             && let Some(lost) = s.poll()

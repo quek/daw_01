@@ -231,12 +231,12 @@ impl Host {
     }
 
     /// これから先の依頼に答えない。
-    pub(super) fn hang(&self) {
+    pub(crate) fn hang(&self) {
         self.hung.store(true, Ordering::Release);
     }
 
     /// プラグインを外す / 戻す。
-    pub(super) fn set_away(&self, away: bool) {
+    pub(crate) fn set_away(&self, away: bool) {
         self.away.store(away, Ordering::Release);
     }
 
