@@ -322,3 +322,60 @@ fn 動画の保存先の選択が開いたままでも押し直せて_前の答�
     assert!(app.cur.transport.export_stage.is_none() && app.cur.transport.pending_render.is_none());
     assert_eq!(app.ui_ephemeral.export_dialog.answer(second), Some(()), "新しい方はまだ待っている");
 }
+
+/// plugin が 1 つでも初期化し直せずに外れたら、その音が抜けた書き出し・解析を作らない。外れた plugin はインスペクタに
+/// 理由を出し、同じ plugin の載せ直しを頼めば消える。plugin host ごと落ちたときも、描いている途中の書き出しを止める。
+#[test]
+fn plugin_が外れたら書き出しも解析も止め_理由を出す() {
+    let (mut app, mut audio_rx, mut plugin_rx, _d) = build_app();
+    let (track, device_id) = loading_plugin(&mut app, "test.synth");
+    fake_plugin_loaded(&mut app, track, 0, "test.synth");
+    let lost = |app: &mut AppData| {
+        let device = app.dev(device_id);
+        app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLost { device, reason: "activate failed".into() }));
+    };
+    let reinit_done = |app: &mut AppData| {
+        app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
+    };
+    let started = |m: &AudioCommand| matches!(m, AudioCommand::ExportWav { .. } | AudioCommand::AnalyzeLoudness { .. });
+
+    export_wav(&mut app);
+    drain(&mut audio_rx);
+    lost(&mut app);
+    reinit_done(&mut app);
+    assert!(app.cur.transport.export_stage.is_none(), "画面のロックを解く");
+    assert_eq!(position(&drain(&mut audio_rx), started), None, "描き始めない");
+    assert!(app.ui_ephemeral.status_message.contains("中止しました"), "{}", app.ui_ephemeral.status_message);
+    assert!(app.cur.pipc.failed_plugin_loads.contains_key(&device_id), "インスペクタに出す");
+    app.handle_event(AppEvent::Device(daw_gui::event_device::DeviceEvent::ReloadDevice { device_id }));
+    assert!(!app.cur.pipc.failed_plugin_loads.contains_key(&device_id));
+    fake_plugin_loaded(&mut app, track, 0, "test.synth");
+
+    app.handle_event(AppEvent::AnalyzeLoudness);
+    app.handle_event(AppEvent::ConfirmExportRange);
+    let stale = app.cur.pipc.reinit_request;
+    lost(&mut app);
+    lost(&mut app);
+    assert!(app.ui_ephemeral.status_message.contains("中止しました"), "続けて外れても残す: {}", app.ui_ephemeral.status_message);
+    reinit_done(&mut app);
+    assert_eq!(app.cur.loudness.phase, LoudnessPhase::Idle);
+    assert!(app.cur.loudness.error.is_some(), "窓に理由を出す");
+    assert_eq!(position(&drain(&mut audio_rx), started), None, "描き始めない");
+
+    export_wav(&mut app);
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: stale }));
+    assert_eq!(position(&drain(&mut audio_rx), started), None, "やめた解析への返事では始めない");
+    reinit_done(&mut app);
+    assert!(position(&drain(&mut audio_rx), started).is_some(), "前提: 描いている");
+    let device = app.dev(device_id);
+    app.handle_event(AppEvent::Audio(common::protocol::AudioEvent::PluginUnresponsive { device }));
+    assert!(app.cur.transport.export_stage.is_none(), "応答しなくなった");
+
+    export_wav(&mut app);
+    reinit_done(&mut app);
+    drain(&mut audio_rx);
+    app.handle_event(AppEvent::Plugin(PluginEvent::ChildDisconnected));
+    assert!(app.cur.transport.export_stage.is_none(), "host が落ちた");
+    assert!(position(&drain(&mut audio_rx), |m| matches!(m, AudioCommand::CancelExport)).is_some());
+    drain(&mut plugin_rx);
+}

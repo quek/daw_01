@@ -157,6 +157,9 @@ pub struct ProjectIpc {
     /// いまの合成待ち (書き出し / 解析 / bounce のどれか 1 つ) の番号。待ちを始めるたびに進む。やめた待ちの返事も
     /// 後から必ず届くので、番号の違う返事は捨てる。
     pub vocal_synth_request: u64,
+    /// いまの描画 (書き出し / 解析) が頼む初期化の番号。描画の準備を始めるたびに進む。やめた描画への返事も後から必ず届くので、
+    /// 番号の違う返事は捨てる。
+    pub reinit_request: u64,
     /// 焼き込みの番号と、描く前に初期化する plugin。engine が live を止めたと知らせるまで控えておく。
     pub bake_reinit: Option<(u64, Vec<u64>)>,
     /// which device (`PluginInstance::id`) plugin editors are currently open.
@@ -186,7 +189,7 @@ pub struct ProjectIpc {
     /// 恒常的な失敗で無限ループになるため。
     ///
     /// entry の寿命: `track_pending_load` (= 新しい load 要求を送る唯一の
-    /// 口) で消え、 `on_plugin_load_failed_from_child` で入る。 device が
+    /// 口) で消え、 `on_plugin_load_failed_from_child` と `on_plugin_lost` で入る。 device が
     /// 消える経路 (`SlotPluginUnloaded` / device 削除 / project 切替) でも
     /// 落とす。 session-only (保存対象外)。
     ///
@@ -967,6 +970,7 @@ impl ProjectState {
                 pending_vocal_synth_bounce: None,
                 pending_vocal_synth_export: std::collections::HashSet::new(),
                 vocal_synth_request: 0,
+                reinit_request: 0,
                 bake_reinit: None,
                 open_plugin_guis: std::collections::HashMap::new(),
                 pending_plugin_loads: std::collections::HashMap::new(),

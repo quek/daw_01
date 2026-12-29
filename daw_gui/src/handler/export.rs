@@ -263,6 +263,7 @@ impl AppData {
     ///
     /// [`PluginEvent::PluginsReinitDone`]: common::protocol::PluginEvent::PluginsReinitDone
     pub(crate) fn prepare_offline_render(&mut self) {
+        self.cur.pipc.reinit_request += 1;
         // ensure-synced: freewheel 開始前に最新 song + project_dir を daw_audio へ
         // 確実に届ける (SetRenderMode(Offline) より前)。 epoch 未変化 (= frame flush
         // 済) なら no-op で engine は既に最新を持つ。
@@ -274,7 +275,7 @@ impl AppData {
         // 最新のメタデータを流し直して、描き終えるのを待つ ([`Self::vocal_synth_ready`])。
         let devices = self.all_vocal_synth_device_ids();
         if devices.is_empty() {
-            self.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(self.pk()) });
+            self.reinit_plugins_for_render();
             return;
         }
         for &device_id in &devices {
@@ -285,6 +286,12 @@ impl AppData {
         self.sync_vocal_metadata();
         self.cur.pipc.pending_vocal_synth_export = devices.iter().copied().collect();
         self.await_vocal_synth(&devices);
+    }
+
+    /// 描く前の初期化を頼む。返事は [`PluginEvent::PluginsReinitDone`](common::protocol::PluginEvent::PluginsReinitDone)。
+    fn reinit_plugins_for_render(&self) {
+        let request = self.cur.pipc.reinit_request;
+        self.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(self.pk()), request });
     }
 
     /// `devices` の歌を描き終えるのを待ち始める。返事は [`Self::vocal_synth_ready`] へ来る。
@@ -317,7 +324,7 @@ impl AppData {
                 } else {
                     self.cur.transport.export_progress_at = now;
                 }
-                self.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(self.pk()) });
+                self.reinit_plugins_for_render();
             }
             return;
         }
@@ -346,25 +353,27 @@ impl AppData {
         }
     }
 
-    /// 子プロセス切断時に、進行中の bounce / 書き出しを畳む脱出口。中止したら `true`。
+    /// 続けられなくなった描画を全部中止する (子プロセスが切れた / plugin が外れた)。中止したら `true`。
     ///
-    /// bounce 進行中の crash では `BounceClipFxComplete` / `VocalSynthReady` が永遠に
-    /// 来ない。pending を放置すると以後の bounce が全て「Bounce の実行中」で拒否され、
-    /// audio 側は isolated song のまま残る。`abort_audio_export` と同型の脱出口
-    /// (どちらの子の crash でも安全に解除できる)。
-    ///
-    /// r.md #75 の合成完了ゲート (`pending_vocal_synth_export`) も同じ理由で畳む。
-    pub(crate) fn abort_inflight_renders_on_disconnect(&mut self) -> bool {
-        // 読み込み待ちで預かった描画も畳む: plugin host が落ちると読み込みの帳簿ごと消え、この event の終わりに
-        // (読み込みが空に見えて) 走り出してしまう。走っている描画を中止するのと同じ規則。
+    /// 子が落ちると完了の返事は永遠に来ず、放置すると画面のロックや「Bounce の実行中」が解けない。plugin が外れたまま
+    /// 続けると、その音が抜けたものが出来上がる。描き終えた音に絵を付けている映像の後段は続ける。
+    pub(crate) fn abort_offline_renders(&mut self, reason: &str) -> bool {
+        // 読み込み待ちで預かった描画も: plugin host が落ちると読み込みの帳簿ごと消え、この event の終わりに
+        // (読み込みが空に見えて) 走り出してしまう。
         let mut aborted = self.cur.transport.pending_render.take().is_some();
         aborted |= self.abort_bounce();
-        // `J` (Glue) の焼き込みも同じ offline render を使う。 自前の後始末
-        // (出力ファイルの削除 + bookend + engine song 復元) を持っているので、
-        // pending を落とすだけでなくそちらへ委ねる。
-        aborted |= self.cancel_glue_bake("音声エンジンが切断されたため Glue の焼き込みを中止しました");
-        aborted
-            | self.abort_vocal_synth_wait("子プロセスが切断されました")
+        aborted |= self.cancel_glue_bake(&format!("Glue の焼き込みを中止しました: {reason}"));
+        aborted | self.abort_export_or_analysis(reason)
+    }
+
+    /// 進行中の書き出しか解析 (どちらか 1 つしか走らない) を中止する。中止したら `true`。
+    fn abort_export_or_analysis(&mut self, reason: &str) -> bool {
+        if self.cur.loudness.phase.is_busy() {
+            self.abort_loudness_analysis(format!("ラウドネス解析を中止しました: {reason}"));
+            self.cur.loudness.error = Some(reason.into());
+            return true;
+        }
+        self.abort_audio_export(format!("書き出しを中止しました: {reason}"))
     }
 
     /// 進捗オーバーレイの キャンセル / Esc (`AppEvent::CancelExport`)。読み込み待ちなら預かった書き出しを捨てるだけ、
@@ -421,21 +430,9 @@ impl AppData {
     /// この段階では daw_audio はまだ render を始めていないので、`AudioCommand::CancelExport`
     /// を送っても届かない — daw_audio は次の `ExportWav` 開始時に「前回の残り」として
     /// cancel flag を消すので、**待ちが明けたあと書き出しがそのまま完走してしまう**。
-    /// 子プロセス切断 (`handle_child_disconnected`) とユーザーの Cancel/ESC の両方が
-    /// ここを通る (待ちを畳む手順は 1 か所)。
+    /// 歌を描き終えられなかったときとユーザーの Cancel/ESC の両方がここを通る。
     pub(crate) fn abort_vocal_synth_wait(&mut self, reason: &str) -> bool {
-        if self.cur.pipc.pending_vocal_synth_export.is_empty() {
-            return false;
-        }
-        if self.cur.loudness.phase.is_busy() {
-            self.abort_loudness_analysis(format!("ラウドネス解析を中止しました: {reason}"));
-            self.cur.loudness.error = Some(reason.into());
-        } else {
-            // `export_stage` は既に `AudioRender` なので、既存の脱出口がそのまま効く
-            // (overlay / 入力 gate / temp WAV / SetRenderMode(Realtime) を畳む)。
-            self.abort_audio_export(format!("書き出しを中止しました: {reason}"));
-        }
-        true
+        !self.cur.pipc.pending_vocal_synth_export.is_empty() && self.abort_export_or_analysis(reason)
     }
 
     /// Phase 7 B4 Step E (2026-05-13): File → Export MIDI...
@@ -572,14 +569,14 @@ impl AppData {
     }
 
     /// 音声 freewheel フェーズ (`AudioRender`) を強制終了する。daw_audio が
-    /// crash した (`handle_child_disconnected`) / hang して進捗も完了通知も来ない
+    /// crash した / plugin の音が欠ける ([`Self::abort_offline_renders`]) / hang して進捗も完了通知も来ない
     /// (`on_tick` watchdog) ときの脱出口。export_stage を None に戻して overlay /
     /// 入力 gate / 再生抑止を解除し、video 前段だった場合は後段に進まず全体中止
     /// (pending_video_export / temp WAV を破棄)、plugin を Realtime へ戻す。
     /// `reason` を status_message に出す。`AudioRender` 中でなければ no-op
     /// (= VideoRender は daw_gui 内なので audio 断の影響を受けない)。
     /// 実際に中止したら `true`、`AudioRender` 中でなく no-op なら `false` を返す。
-    /// 呼び出し側 (`handle_child_disconnected`) が status 文言の組み立てに使う。
+    /// 呼び出し側が status 文言の組み立てに使う。
     pub(crate) fn abort_audio_export(&mut self, reason: String) -> bool {
         if !matches!(self.cur.transport.export_stage, Some(ExportStage::AudioRender { .. })) {
             return false;

@@ -88,7 +88,7 @@ impl AppData {
             && due.elapsed() >= PANIC_REINIT_DELAY
         {
             self.cur.transport.panic_reinit_due = None;
-            self.send_plugin(PluginCommand::ReinitAllPlugins { project: None });
+            self.send_plugin(PluginCommand::ReinitAllPlugins { project: None, request: 0 });
         }
 
         // Export watchdog: daw_audio が crash でなく hang した場合 (進捗 heartbeat も

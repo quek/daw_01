@@ -16,14 +16,24 @@ use crate::bootstrap::ChildEvent;
 /// GUI's pre-export reinit step so the headless harness exercises the real fix.
 pub(super) fn daw_reinit_for_export(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let timeout_ms = u64::try_from_js(args.get_or_undefined(0), ctx).unwrap_or(30_000);
-    with_app(|app, _, _| app.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(app.pk()) }));
-    let res = with_host(|h| {
-        h.pump_until(
-            |msg| matches!(msg, ChildEvent::Plugin(PluginEvent::PluginsReinitDone { .. })),
+    with_app(|app, _, _| app.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(app.pk()), request: 0 }));
+    let (done, lost) = with_host(|h| {
+        let mut lost = None;
+        let done = h.pump_until(
+            |msg| {
+                if let ChildEvent::Plugin(PluginEvent::SlotPluginLost { device, reason }) = msg {
+                    lost = Some(format!("device {}: {reason}", device.device_id));
+                }
+                matches!(msg, ChildEvent::Plugin(PluginEvent::PluginsReinitDone { .. }))
+            },
             Duration::from_millis(timeout_ms),
-        )
+        );
+        (done, lost)
     });
-    res.map_err(|e| js_native(format!("reinitForExport: {e}")))?;
+    done.map_err(|e| js_native(format!("reinitForExport: {e}")))?;
+    if let Some(lost) = lost {
+        return Err(js_native(format!("reinitForExport: {lost}")));
+    }
     Ok(JsValue::undefined())
 }
 

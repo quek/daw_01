@@ -406,6 +406,29 @@ impl AppData {
         }
     }
 
+    /// 載っていた plugin が初期化し直せずに外れた (`SlotPluginLost`)。「未ロード」としてインスペクタに出し (再読込で
+    /// 戻せる)、進行中の描画を中止する。
+    pub(crate) fn on_plugin_lost(&mut self, device_id: u64, reason: String) {
+        tracing::error!(device_id, %reason, "plugin lost (notified by plugin host)");
+        // 載せ直しを頼んであれば、その返事がこの後に来る。
+        if !self.cur.pipc.pending_plugin_loads.contains_key(&device_id) {
+            self.cur.pipc.failed_plugin_loads.insert(device_id, PluginProblem::LoadFailed(reason));
+        }
+        self.on_plugin_silenced(device_id, "を初期化できません", "インスペクタの「再読込」で戻せます");
+    }
+
+    /// 鳴っていた plugin の音が出なくなった (`why` = 名前に続く理由、`recovery` = 戻し方)。その音が抜けたまま描かない
+    /// ように、進行中の描画を中止して知らせる。
+    pub(crate) fn on_plugin_silenced(&mut self, device_id: u64, why: &str, recovery: &str) {
+        let song = self.cur.song_doc.song();
+        let name = song.plugin_by_id(device_id).map_or_else(|| format!("device {device_id}"), |p| self.resolve_name(p));
+        let reason = format!("プラグイン {name} {why}");
+        // 続けて別の plugin も外れたら、画面に出ている「中止した」を消さない。
+        let stopped = self.abort_offline_renders(&reason) || self.ui_ephemeral.status_message.contains(RENDERS_STOPPED);
+        let stopped = if stopped { format!("{RENDERS_STOPPED}。") } else { String::new() };
+        self.ui_ephemeral.status_message = format!("{reason}。{stopped}この音は出ません ({recovery})");
+    }
+
     /// ロードに失敗した device をユーザーの明示操作で再 load する
     /// (インスペクタの Rack の、失敗した plugin 行の「再読込」ボタン)。
     ///

@@ -295,7 +295,7 @@ fn cancel_while_plugins_reinit_drops_the_stashed_export() {
         Some((std::path::PathBuf::from("/nonexistent/out.wav"), None, common::protocol::WavExportKind::VideoLead));
     app.handle_event(AppEvent::CancelExport);
     assert!(app.cur.transport.export_stage.is_some(), "返事が来るまで次の書き出しを始めさせない");
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
     assert!(app.cur.transport.pending_export.is_none() && app.cur.transport.export_stage.is_none());
     assert!(!drain(&mut audio_rx).iter().any(|m| matches!(m, AudioCommand::ExportWav { .. })));
 }
@@ -317,7 +317,7 @@ fn plugins_reinit_done_passes_export_gate_and_fires_export_wav() {
     let _ = drain(&mut audio_rx);
 
     // host の reinit 完了通知。 gate を通過 → handler が pending_export を撃つ。
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
 
     let msgs = drain(&mut audio_rx);
     assert!(

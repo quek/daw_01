@@ -1121,14 +1121,15 @@ pub enum PluginCommand {
     /// Reinitialise (deactivate→activate) loaded plugins to a clean state.
     /// `project = None` → 全 project (パニックボタン)、`Some` → その project だけ
     /// (書き出し前のクリーンスタート。他のタブの再生を乱さない)。
-    /// 完了で `PluginEvent::PluginsReinitDone { project }` を返す。
-    ReinitAllPlugins { project: Option<ProjectKey> },
+    /// 完了で `PluginEvent::PluginsReinitDone` を返す (`request` は echo。やめた描画への返事を、次の描画が自分の物と
+    /// 取り違えないため)。
+    ReinitAllPlugins { project: Option<ProjectKey>, request: u64 },
     /// 焼き込みの前に、鳴らす plugin だけを `ReinitAllPlugins` と同じ手順で初期化する (ほかのトラックの余韻を切らない)。
     /// 完了で `PluginEvent::DevicesReinitDone` を返す (`request` は echo)。
     ReinitDevices { project: ProjectKey, device_ids: Vec<u64>, request: u64 },
     /// r.md #156: session のサンプルレートが変わった (オーディオデバイスを開き直したらレートが違った)。
     /// 以後の activate はこのレートで行い、ロード済みの全 plugin をこのレートで activate し直す
-    /// (`ReinitAllPlugins { project: None }` と同じ手順。完了で `PluginsReinitDone { project: None }`)。
+    /// (`ReinitAllPlugins { project: None, .. }` と同じ手順。完了で `PluginsReinitDone { project: None, .. }`)。
     SetSessionSampleRate(u32),
     /// 全 loaded plugin の CLAP render mode を切り替える (export bookend)。
     /// オフライン描画はエンジン全体で 1 本なので project を持たない。
@@ -1372,7 +1373,7 @@ pub enum PluginEvent {
     /// daw_gui は「窓の外で押している」(OS ファイルドラッグ / 値だけを出すプラグインの gesture 推定) をこれで知る。
     EditorPointer { down: bool },
     /// Reply to `PluginCommand::ReinitAllPlugins` (`project` は要求の echo)。
-    PluginsReinitDone { project: Option<ProjectKey> },
+    PluginsReinitDone { project: Option<ProjectKey>, request: u64 },
     /// Reply to `PluginCommand::ReinitDevices`.
     DevicesReinitDone { project: ProjectKey, request: u64 },
     /// `PrepareVocalSynth` への返事 (`request` は echo)。`finished` = 要求の時点の歌を描き終えた。`false` は、
@@ -1412,6 +1413,9 @@ pub enum PluginEvent {
         reason: String,
         generation: u64,
     },
+    /// 載っていた plugin を初期化し直せず、外した (音は出ない)。設定を持った instance は host に残り、同じ plugin の
+    /// `SetSlotPlugin` でもう一度起こす。初期化を頼んだもの (`ReinitAllPlugins` / `ReinitDevices`) なら、完了の返事より先に届く。
+    SlotPluginLost { device: DeviceAddr, reason: String },
     /// Reply to `RequestSlotState`. `None` = plugin unavailable or state
     /// extension missing.
     SlotPluginState {
@@ -1525,6 +1529,7 @@ impl PluginEvent {
             | VocalSynthReady { device, .. }
             | SlotPluginLoaded { device, .. }
             | SlotPluginLoadFailed { device, .. }
+            | SlotPluginLost { device, .. }
             | SlotPluginState { device, .. }
             | SlotGuiGeometry { device, .. }
             | SlotGuiResizeRefused { device }
@@ -1540,7 +1545,7 @@ impl PluginEvent {
             | PluginStateChanged { device }
             | VoicevoxSynthStatus { device, .. } => Some(device.project),
             AllPluginStates { project, .. } | DevicesReinitDone { project, .. } => Some(*project),
-            PluginsReinitDone { project } => *project,
+            PluginsReinitDone { project, .. } => *project,
             Hello { .. } | ChildDisconnected | HostWindowsActive(_) | EditorPointer { .. } => None,
         }
     }
@@ -1705,8 +1710,8 @@ mod tests {
             PluginEvent::AllPluginStates { project: P1, request: 1, entries: vec![] }.project(),
             Some(P1)
         );
-        assert_eq!(PluginEvent::PluginsReinitDone { project: None }.project(), None);
-        assert_eq!(PluginEvent::PluginsReinitDone { project: Some(P1) }.project(), Some(P1));
+        assert_eq!(PluginEvent::PluginsReinitDone { project: None, request: 0 }.project(), None);
+        assert_eq!(PluginEvent::PluginsReinitDone { project: Some(P1), request: 0 }.project(), Some(P1));
         assert_eq!(PluginEvent::HostWindowsActive(true).project(), None);
     }
 

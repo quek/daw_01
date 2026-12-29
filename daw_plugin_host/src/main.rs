@@ -435,6 +435,13 @@ impl PluginHost {
         self.emit(PluginEvent::SlotPluginLoadFailed { device, plugin_id: plugin_id.to_string(), reason, generation });
     }
 
+    /// 初期化し直せず、registry から外したままにした。遅れも取り消す。
+    fn emit_lost(&self, device: DeviceAddr, e: &anyhow::Error) {
+        tracing::error!(error = ?e, ?device, "plugin を初期化し直せない。外したままにする");
+        self.emit(PluginEvent::PluginLatencyChanged { device, samples: 0, from_song: false });
+        self.emit(PluginEvent::SlotPluginLost { device, reason: format!("初期化し直しに失敗しました: {e:#}") });
+    }
+
     /// param 一覧を (再) 送信する (activate 直後 / CLAP params.rescan)。
     fn emit_param_list(&mut self, device: DeviceAddr) {
         let Some(rec) = self.instances.get_mut(&device) else {
@@ -488,7 +495,7 @@ impl PluginHost {
                 }
                 tracing::info!(?mode, "render mode broadcast to all plugins");
             }
-            PluginCommand::ReinitAllPlugins { project } => self.reinit_all_plugins(project),
+            PluginCommand::ReinitAllPlugins { project, request } => self.reinit_all_plugins(project, request),
             PluginCommand::ReinitDevices { project, device_ids, request } => {
                 let devices = device_ids.into_iter().map(|id| DeviceAddr::new(project, id)).collect();
                 self.reinit_plugins(devices);
@@ -499,7 +506,7 @@ impl PluginHost {
             PluginCommand::SetSessionSampleRate(sample_rate) => {
                 tracing::info!(old = self.session.sample_rate, new = sample_rate, "session sample rate changed");
                 self.session.sample_rate = sample_rate;
-                self.reinit_all_plugins(None);
+                self.reinit_all_plugins(None, 0);
             }
             PluginCommand::SetSlotPlugin {
                 device,
@@ -1001,10 +1008,10 @@ impl PluginHost {
 
     /// ReinitAllPlugins: plugin を clean state へ (export 前 / パニック)。
     /// `project = None` は全 instance、`Some` はその project だけ (背景タブの再生を乱さない)。
-    fn reinit_all_plugins(&mut self, project: Option<ProjectKey>) {
+    fn reinit_all_plugins(&mut self, project: Option<ProjectKey>, request: u64) {
         let devices = self.instances.keys().copied().filter(|d| project.is_none_or(|p| d.project == p)).collect();
         self.reinit_plugins(devices);
-        self.emit(PluginEvent::PluginsReinitDone { project });
+        self.emit(PluginEvent::PluginsReinitDone { project, request });
     }
 
     /// `device_ids` の plugin を clean state へ (居ないものは飛ばす)。
@@ -1046,7 +1053,7 @@ impl PluginHost {
             // SAFETY: 上で registry から外し、quiesce で worker が抜けている。
             if let Err(e) = unsafe { clean_state::restore(&mut *rec.plugin, sr, mf, transport, limit) } {
                 // 失敗した plugin は publish しない (ゾンビ防止 — worker は無音バイパス)。
-                tracing::error!(error = ?e, ?device, "reinit: activate/start failed; leaving detached");
+                self.emit_lost(*device, &e);
                 continue;
             }
             reinitialised.push(*device);
@@ -1116,7 +1123,7 @@ impl PluginHost {
         let Some(rec) = self.instances.get_mut(&device) else { return };
         if let Err(e) = clean_state::reactivate(&mut *rec.plugin, f64::from(self.session.sample_rate), self.session.max_frames) {
             // 失敗した plugin は republish しない (ゾンビ防止)。
-            tracing::error!(error = ?e, ?device, "restart reinit: activate/start failed; leaving detached");
+            self.emit_lost(device, &e);
             return;
         }
         tracing::info!(?device, ?kind, "plugin restart: reinitialised");
@@ -1319,7 +1326,9 @@ mod tests {
             crate::builtin::REFUSE_ACTIVATE.set(1);
             host.reinit_plugins(vec![a]);
             assert!(!host.is_attached(a), "前提: 外れた");
-            while evt_rx.try_recv().is_ok() {}
+            let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
+            let lost = |e: &PluginEvent| matches!(e, PluginEvent::SlotPluginLost { device, .. } if *device == a);
+            assert!(said.iter().any(lost), "外したことを知らせる: {said:?}");
             let before = host.instances[&a].token;
             crate::builtin::REFUSE_ACTIVATE.set(refuse);
             set_silence(&mut host, a);
@@ -1393,14 +1402,14 @@ mod tests {
         assert_eq!((project, request), (ProjectKey(2), 41), "要求の番号をそのまま返す");
         assert_eq!(entries.iter().map(|e| e.device_id).collect::<Vec<_>>(), vec![5]);
 
-        host.handle_command(PluginCommand::ReinitAllPlugins { project: Some(ProjectKey(1)) });
+        host.handle_command(PluginCommand::ReinitAllPlugins { project: Some(ProjectKey(1)), request: 9 });
         let mut done = None;
         while let Ok(ev) = evt_rx.try_recv() {
-            if let PluginEvent::PluginsReinitDone { project } = ev {
-                done = Some(project);
+            if let PluginEvent::PluginsReinitDone { project, request } = ev {
+                done = Some((project, request));
             }
         }
-        assert_eq!(done, Some(Some(ProjectKey(1))));
+        assert_eq!(done, Some((Some(ProjectKey(1)), 9)));
         assert_eq!(host.registry.snapshot().len(), 2, "他 project の entry が registry から消えない");
 
         // 焼き込みの前の初期化: 居ない device (焼く直前に消えた) が混ざっていても、返事は要求の番号で必ず返る。

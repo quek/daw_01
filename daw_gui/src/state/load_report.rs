@@ -25,7 +25,7 @@ pub enum PluginProblem {
     NotInstalled,
     /// plugin DB そのものが無い (起動時のプラグインの走査に失敗した)。
     NoPluginList,
-    /// plugin host が読み込みに失敗した (host が返した理由)。
+    /// plugin host が読み込みに失敗したか、載せた後で初期化し直せずに外した (host が返した理由)。
     LoadFailed(String),
     /// 読み込めたが保存した設定を戻せなかった (初期状態で動いている。host が返した理由)。
     StateNotRestored(String),
