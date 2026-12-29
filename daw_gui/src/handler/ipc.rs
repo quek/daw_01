@@ -122,7 +122,7 @@ impl AppData {
             AudioEvent::AudioTakeProgress { progress, .. } => self.handle_audio_take_progress(*progress),
             AudioEvent::PluginUnresponsive { device: DeviceAddr { device_id, .. } } => {
                 // (v29 §4) dispatch timeout → 該当 device は quarantine 済み (解除は respawn / 再ロード)。
-                self.on_plugin_silenced(device_id, "が応答しません", "plugin_host 再起動 or 再ロードで復帰");
+                self.on_plugin_silenced(device_id, PluginProblem::Unresponsive);
             }
             AudioEvent::WorkerPoolStalled => {
                 // (v29 §4) pool 全体の stall = plugin_host 応答不能と解釈し、
@@ -235,7 +235,7 @@ impl AppData {
                 self.on_plugin_load_failed_from_child(device_id, plugin_id, reason, generation);
             }
             PluginEvent::SlotPluginLost { device: DeviceAddr { device_id, .. }, reason } => {
-                self.on_plugin_lost(device_id, reason);
+                self.on_plugin_silenced(device_id, PluginProblem::Lost(reason));
             }
             PluginEvent::SlotPluginState { .. } => {}
             PluginEvent::AllPluginStates { request, entries, .. } => {

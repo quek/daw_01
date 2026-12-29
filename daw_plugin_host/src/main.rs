@@ -720,6 +720,12 @@ impl PluginHost {
         // 初期化し直しに失敗して registry から外れたままなら、もう一度初期化する。それも失敗したら作り直す。どちらでも
         // 設定は元の実体の物 (`initial_state` は最後に保存した時点の物で、その後のつまみの変更を持たない)。
         let same = self.instances.get(&device).is_some_and(|rec| rec.requested_id == plugin_id);
+        // 応答しなくなった plugin の再読込: engine は言い直しを受けると、また走らせる。前の `process()` が抜けていなければ
+        // 並行に走るので断る。
+        if same && let Some(token) = self.instances.get(&device).map(|rec| rec.token) && !self.quiesce(&[token]).is_empty() {
+            self.emit_load_failed_silent(device, plugin_id, "前の処理がまだ終わっていません".into(), generation);
+            return;
+        }
         let revived = same && (self.is_attached(device) || self.revive(device));
         let rebuild = same && !revived;
         if revived && let Some(rec) = self.instances.get(&device) {
@@ -1314,6 +1320,13 @@ mod tests {
         assert_eq!(host.instances[&a].token, first);
         let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
         assert!(matches!(said[..], [PluginEvent::SlotPluginLoaded { .. }, PluginEvent::PluginLatencyChanged { .. }]), "{said:?}");
+
+        host.wedged.push(first);
+        set_silence(&mut host, a);
+        let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
+        let refused = matches!(said[..], [PluginEvent::PluginLatencyChanged { samples: 0, .. }, PluginEvent::SlotPluginLoadFailed { .. }]);
+        assert!(refused, "`process()` が抜けていない物を、また走らせない: {said:?}");
+        host.wedged.clear();
 
         // 窓を触り、保存した後に Melodyne を編集した実体。
         let ara = AraArchive { bytes: b"edited".to_vec(), ids: vec!["m1".into()] };

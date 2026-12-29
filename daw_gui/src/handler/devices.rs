@@ -376,14 +376,15 @@ impl AppData {
             %reason,
             "plugin load failed (notified by plugin host)"
         );
-        self.cur.pipc.pending_plugin_loads.remove(&device_id);
+        let lost = self.cur.pipc.pending_plugin_loads.remove(&device_id).is_some_and(|load| load.lost);
         // r.md #131: 読み込みは失敗で確定した — engine の「読み込み中」から外し、この device は素通しで鳴る。
         self.settle_loading_device(device_id);
         // 失敗を「そのセッション中ずっと無音」で終わらせない: device を
         // 「未ロード」としてインスペクタに出し、 明示的な再 load
         // (`DeviceEvent::ReloadDevice`) の対象にする。 自動リトライはしない
         // (plugin 側の恒常的な失敗で無限ループになる)。
-        self.cur.pipc.failed_plugin_loads.insert(device_id, PluginProblem::LoadFailed(reason.clone()));
+        let problem = if lost { PluginProblem::Lost } else { PluginProblem::LoadFailed };
+        self.cur.pipc.failed_plugin_loads.insert(device_id, problem(reason.clone()));
         // load 失敗時は finalize 予約も取り消す (stale entry が後の project-load で
         // 誤 sync / 誤 open しないように)。
         self.cur.pipc.pending_added_plugin_finalize.remove(&device_id);
@@ -406,27 +407,26 @@ impl AppData {
         }
     }
 
-    /// 載っていた plugin が初期化し直せずに外れた (`SlotPluginLost`)。「未ロード」としてインスペクタに出し (再読込で
-    /// 戻せる)、進行中の描画を中止する。
-    pub(crate) fn on_plugin_lost(&mut self, device_id: u64, reason: String) {
-        tracing::error!(device_id, %reason, "plugin lost (notified by plugin host)");
-        // 載せ直しを頼んであれば、その返事がこの後に来る。
-        if !self.cur.pipc.pending_plugin_loads.contains_key(&device_id) {
-            self.cur.pipc.failed_plugin_loads.insert(device_id, PluginProblem::LoadFailed(reason));
-        }
-        self.on_plugin_silenced(device_id, "を初期化できません", "インスペクタの「再読込」で戻せます");
-    }
-
-    /// 鳴っていた plugin の音が出なくなった (`why` = 名前に続く理由、`recovery` = 戻し方)。その音が抜けたまま描かない
-    /// ように、進行中の描画を中止して知らせる。
-    pub(crate) fn on_plugin_silenced(&mut self, device_id: u64, why: &str, recovery: &str) {
+    /// 載っていた plugin の音が出なくなった (`SlotPluginLost` / `PluginUnresponsive`)。「未ロード」としてインスペクタに出し
+    /// (再読込で戻せる)、その音が抜けたまま描かないように、進行中の描画を中止して知らせる。戻るまで描画は始められない
+    /// ([`Self::refuse_render`])。
+    pub(crate) fn on_plugin_silenced(&mut self, device_id: u64, problem: PluginProblem) {
+        tracing::error!(device_id, ?problem, "plugin silenced");
         let song = self.cur.song_doc.song();
         let name = song.plugin_by_id(device_id).map_or_else(|| format!("device {device_id}"), |p| self.resolve_name(p));
-        let reason = format!("プラグイン {name} {why}");
+        let reason = format!("プラグイン {name}: {}", problem.why());
+        match self.cur.pipc.pending_plugin_loads.get_mut(&device_id) {
+            // 載せ直しを頼んであれば、その返事がこの後に来る。
+            Some(load) => load.lost = true,
+            None => {
+                self.cur.pipc.failed_plugin_loads.insert(device_id, problem);
+            }
+        }
         // 続けて別の plugin も外れたら、画面に出ている「中止した」を消さない。
-        let stopped = self.abort_offline_renders(&reason) || self.ui_ephemeral.status_message.contains(RENDERS_STOPPED);
+        let stopped = self.is_rendered(device_id) && self.abort_offline_renders(&reason)
+            || self.ui_ephemeral.status_message.contains(RENDERS_STOPPED);
         let stopped = if stopped { format!("{RENDERS_STOPPED}。") } else { String::new() };
-        self.ui_ephemeral.status_message = format!("{reason}。{stopped}この音は出ません ({recovery})");
+        self.ui_ephemeral.status_message = format!("{reason}。{stopped}この音は出ません ({LOST_PLUGIN_RECOVERY})");
     }
 
     /// ロードに失敗した device をユーザーの明示操作で再 load する

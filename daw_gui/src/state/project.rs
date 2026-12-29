@@ -33,6 +33,8 @@ use crate::state::{
 pub struct PendingLoad {
     /// v29: 要求 generation。応答はこれと一致するものだけ受理する。
     pub generation: u64,
+    /// 音が出なくなった plugin ([`super::load_report::PluginProblem::is_lost`]) の載せ直しか。失敗しても、音は戻っていない。
+    pub lost: bool,
     /// r.md #131: 確定するまでこの device のトラックを engine のグラフから外すか (`SetLoadingDevices` に載せるか)。
     ///
     /// 外すのは **そこに残す音が無い** とき — トラックが engine でまだ鳴っておらず (開いた / 有効に戻した / 貼り付けた /
@@ -61,7 +63,7 @@ impl PendingLoad {
     /// 置き場所を見てから決める要求 ([`Self::holds_track`] = `None`)。
     #[must_use]
     pub fn undecided(generation: u64) -> Self {
-        Self { generation, holds_track: None }
+        Self { generation, lost: false, holds_track: None }
     }
 }
 
@@ -189,7 +191,7 @@ pub struct ProjectIpc {
     /// 恒常的な失敗で無限ループになるため。
     ///
     /// entry の寿命: `track_pending_load` (= 新しい load 要求を送る唯一の
-    /// 口) で消え、 `on_plugin_load_failed_from_child` と `on_plugin_lost` で入る。 device が
+    /// 口) で消え、 `on_plugin_load_failed_from_child` と `on_plugin_silenced` で入る。 device が
     /// 消える経路 (`SlotPluginUnloaded` / device 削除 / project 切替) でも
     /// 落とす。 session-only (保存対象外)。
     ///
@@ -877,7 +879,7 @@ impl ProjectState {
         self.export_or_analysis_busy() || self.pipc.pending_clip_fx_bounce.is_some() || self.pipc.pending_glue_bake.is_some()
     }
 
-    /// オフライン描画を走らせているか、始めるのを待っているか (`AppData::refuse_render_while_another` が他のタブを見る)。
+    /// オフライン描画を走らせているか、始めるのを待っているか (`AppData::refuse_render` が他のタブを見る)。
     #[must_use]
     pub fn holds_offline_render(&self) -> bool {
         self.offline_render_busy() || self.transport.pending_render.is_some() || self.pipc.pending_vocal_synth_bounce.is_some()

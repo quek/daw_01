@@ -142,7 +142,7 @@ impl AppData {
     /// `Ok` = 焼き始めた (または読み込み待ちに預けた)。`Err` = 焼けない理由。
     pub(crate) fn start_clip_bounce(&mut self, target: ClipKey) -> Result<(), String> {
         // 書き出し / 解析 / Glue の焼き込みも同じ offline render を使う (engine は同時 1 本)。
-        if self.refuse_render_while_another("Bounce") {
+        if self.refuse_render("Bounce") {
             return Err(self.ui_ephemeral.status_message.clone());
         }
         // 歌唱の合成待ち (`request_bounce`) の間に plugin を足していれば、焼き始める瞬間にもう一度待つ
@@ -282,7 +282,7 @@ impl AppData {
     /// からの再開もここ) — 読み込み中の VOICEVOX は `vocal_builtin_plugin_id` に出ないので、待たずに決めると合成を
     /// 待たずに焼く。戻り値は [`Self::start_clip_bounce`] と同じ。
     pub(crate) fn request_bounce(&mut self, target: ClipKey) -> Result<(), String> {
-        if self.refuse_render_while_another("Bounce") {
+        if self.refuse_render("Bounce") {
             return Err(self.ui_ephemeral.status_message.clone());
         }
         self.check_bounceable(target)?;

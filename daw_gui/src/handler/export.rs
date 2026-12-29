@@ -106,7 +106,7 @@ impl AppData {
     pub(crate) fn open_export_range_picker_with(&mut self, kind: ExportRangeKind, screen: bool) {
         // engine の offline render は同時に 1 本。走っている / 読み込み待ちで開始を待っている描画があれば、範囲と
         // 保存先を選ばせる前に断る (選ばせてから断ると入力が無駄になる)。
-        if self.refuse_render_while_another(kind.name()) {
+        if self.refuse_render(kind.name()) {
             return;
         }
         // 動画の保存先の選択が開いたままなら、範囲を選ばせる前に知らせる。
@@ -208,7 +208,7 @@ impl AppData {
                 "音声エンジンが利用できないため WAV 書き出しを開始できません".into();
             return;
         }
-        if self.refuse_render_while_another(ExportRangeKind::Wav.name()) {
+        if self.refuse_render(ExportRangeKind::Wav.name()) {
             return;
         }
         if self.offline_render_must_wait() {
@@ -466,7 +466,7 @@ impl AppData {
         range_beats: Option<(f64, f64)>,
         opts: crate::state::transport::VideoExportOpts,
     ) {
-        if self.refuse_render_while_another(ExportRangeKind::Mp4.name()) {
+        if self.refuse_render(ExportRangeKind::Mp4.name()) {
             return;
         }
         let ui = &mut self.ui_ephemeral;
@@ -514,7 +514,7 @@ impl AppData {
                 "音声エンジンが利用できないため動画の書き出しを開始できません".into();
             return;
         }
-        if self.refuse_render_while_another(ExportRangeKind::Mp4.name()) {
+        if self.refuse_render(ExportRangeKind::Mp4.name()) {
             return;
         }
         // 先に、直前の編集を流す (止めると録音中のノートも閉じる)。口パクの見直しはそこで予約されるので、流す前に見ると、
