@@ -109,7 +109,7 @@ impl AppData {
     /// - セルへ録っているトラック: コードへは寄せない (同じ理由)。
     /// - それ以外 (録音中・録音待ち・書かれないトラックのモニター): playhead。
     pub(crate) fn live_input_landing(&self, track_id: u32) -> InputLanding {
-        if self.cur.recording.cell_takes.records_track(track_id) {
+        if self.cur.recording.cell_takes.records_midi(track_id) {
             return InputLanding::Cell;
         }
         let Some((key, cursor)) = self.step_input_cursor().filter(|(k, _)| k.track_id == track_id) else {
@@ -136,15 +136,22 @@ impl AppData {
     /// [`Self::preview_key`] の **移調だけ** (コードへの追従なし)。コードの試聴 (r.md #157 Q7) は書いた音で鳴らすので
     /// こちらを使う。
     pub(crate) fn transposed_preview_key(&self, track_id: u32, pitch: u8) -> Option<u8> {
+        match self.live_transpose(track_id) {
+            0 => Some(pitch),
+            semitones => common::transpose::sounding_key(pitch, semitones),
+        }
+    }
+
+    /// トラック `track_id` の音を、いま playhead の位置で何半音移調するか (追従しないトラックは 0)。
+    pub(crate) fn live_transpose(&self, track_id: u32) -> i32 {
         let song = self.cur.song_doc.song();
         if !song.track_follows_transpose(track_id) {
-            return Some(pitch);
+            return 0;
         }
         let plane = self.cur.transport.live.mod_plane.as_ref();
-        let semitones = common::transpose::transpose_at(song, self.preview_beat(), |id| plane.scalar_opt(id), |r| {
+        common::transpose::transpose_at(song, self.preview_beat(), |id| plane.scalar_opt(id), |r| {
             plane.depth(r.id).unwrap_or(r.depth)
-        });
-        common::transpose::sounding_key(pitch, semitones)
+        })
     }
 
     /// 演奏プレビューの音程を決める曲の拍 (playhead の位置)。

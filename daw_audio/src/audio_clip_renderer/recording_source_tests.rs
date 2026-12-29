@@ -198,7 +198,6 @@ fn 表は仮のセルが曲にある間だけ持つ() {
     assert!(table.get(SOURCE).is_some());
     assert!(table.settled(&temp).is_none(), "変わらない曲では作り直さない");
     assert!(table.settled(&empty).unwrap().get(SOURCE).is_none(), "消えたセルの録音は外す");
-    assert!(table.without(SOURCE).get(SOURCE).is_none());
 }
 
 /// clip の番号はトラックごとに 1 から振るので、別のトラックに同じ番号のセルがある。そのセルが本物でも、先に本物になっても、

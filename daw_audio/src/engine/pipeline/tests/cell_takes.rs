@@ -8,6 +8,8 @@ use crate::launcher::RowPhase;
 use common::cell_take::{CellTakeEnd, CellTakeRequest};
 use common::model::{Clip, FollowAction, FollowActionKind, SessionClip};
 
+mod audio;
+
 const CLIP: u32 = 900;
 
 /// 録音できる曲を開いたデバイス。出したフレームを数える。
@@ -17,6 +19,10 @@ struct Rec {
     out: u64,
     clock: DeviceClock,
     takes: Vec<Arc<CellTakeCtl>>,
+    /// 録音の取り込み口と、入力のレイテンシ、出した音の全部。
+    tap: Option<crate::audio_rec::RecorderTap>,
+    input_late: u32,
+    heard: Vec<f32>,
 }
 
 /// 印と終わり方。
@@ -27,18 +33,48 @@ struct Done {
 
 impl Rec {
     fn new(tag: &str, dir: &std::path::Path, song: &Song, n: usize, runners: Option<u32>) -> Self {
-        let p = player(&format!("rec_{tag}"), dir, song, &DeviceLatencies::new(), runners);
-        let mut r = Self { p, n, out: 0, clock: DeviceClock { zero_ns: 0.0, epoch: 1 }, takes: Vec::new() };
+        Self::with_latencies(tag, dir, song, n, runners, &DeviceLatencies::new())
+    }
+
+    fn with_latencies(tag: &str, dir: &std::path::Path, song: &Song, n: usize, runners: Option<u32>, latencies: &DeviceLatencies) -> Self {
+        let p = player(&format!("rec_{tag}"), dir, song, latencies, runners);
+        let clock = DeviceClock { zero_ns: 0.0, epoch: 1 };
+        let mut r = Self { p, n, out: 0, clock, takes: Vec::new(), tap: None, input_late: 0, heard: Vec::new() };
         r.turns(4);
         r
     }
 
     fn turn(&mut self) {
-        let io = DeviceIo { out_frame: self.out, output_latency_frames: 100, clock: self.clock, ..DeviceIo::NONE };
+        let io = DeviceIo {
+            out_frame: self.out,
+            output_latency_frames: 100,
+            input_latency_frames: self.input_late,
+            clock: self.clock,
+            ..DeviceIo::NONE
+        };
         self.p.dev.process_buffer(&self.p.bridge, &self.p.scope, &self.p.device_scope, SR, self.n, io);
+        self.heard.resize(self.out as usize, 0.0);
+        self.heard.extend_from_slice(&self.p.dev.master_l[..self.n]);
+        self.capture();
         self.out += self.n as u64;
         if self.p.project().pipe.pool().is_some() {
             std::thread::sleep(Duration::from_micros(500));
+        }
+    }
+
+    /// この回の入力を録音の取り込み口へ渡す。
+    fn capture(&mut self) {
+        if let Some(tap) = &mut self.tap {
+            let input: Vec<f32> = (self.out..self.out + self.n as u64).map(audio::input).collect();
+            tap.capture_block(self.out, self.n, |ch| (ch == 0).then_some(&input[..]));
+        }
+    }
+
+    /// 曲を描かずに、デバイスだけが `n` 回進む。
+    fn idle(&mut self, n: usize) {
+        for _ in 0..n {
+            self.capture();
+            self.out += self.n as u64;
         }
     }
 
@@ -66,7 +102,7 @@ impl Rec {
     /// セル `clip_id` への録音 `take_id` を届ける。
     fn arrive(&mut self, take_id: u64, clip_id: u32) {
         let track_id = self.p.project().cached_song.as_ref().unwrap().tracks[0].id;
-        let ctl = Arc::new(CellTakeCtl::new(KEY, &CellTakeRequest { take_id, track_id, clip_id }));
+        let ctl = Arc::new(CellTakeCtl::new(KEY, &CellTakeRequest { take_id, track_id, clip_id, audio: None }));
         self.takes.push(Arc::clone(&ctl));
         self.p.project().launcher.install_take(ctl);
     }
@@ -167,7 +203,7 @@ fn 小節の頭から録って小節の区切りでループに移る() {
             for (mark, beat) in [(done.marks[0], 4.0), (*done.marks.last().unwrap(), 8.0)] {
                 assert!((mark.heard_frame as f64 - heard(beat)).abs() <= 1.5, "{what}: {mark:?} (拍 {beat} は {})", heard(beat));
             }
-            assert_eq!(done.marks.len(), 2, "{what}: 途切れていない {:?}", done.marks);
+            assert_eq!(done.marks.len(), 5, "{what}: 途切れていない {:?}", done.marks);
             assert!(matches!(r.phase(), RowPhase::Cell { clip_id: CLIP, launch_beat, loop_len, looping: true, .. } if launch_beat == 8.0 && loop_len == 4.0), "{what}: {:?}", r.phase());
             // 上限の長さの仮のセルに合わせ直さない。
             r.until_beat(13.0);
@@ -227,7 +263,7 @@ fn サンプルに丸めた小節の頭からも録れる() {
                 assert!(r.beat() < from + 0.1, "{what}: {} 拍から録った", r.beat());
                 // ループの中では、2 周目の終わりで終える。
                 if looping {
-                    r.until("2 周目", |r| r.takes[0].marks_written() > 1);
+                    r.until("2 周目", |r| r.takes[0].marks_written() > 4);
                 }
                 r.press(1);
                 let done = r.done(0);

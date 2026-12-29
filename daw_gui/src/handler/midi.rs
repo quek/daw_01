@@ -472,7 +472,7 @@ impl AppData {
     /// 書く音程はモニターと同じ口で寄せる。
     pub(crate) fn record_cell_note_on(&mut self, tracks: &[u32], played: u8, velocity: u8, at_ns: u64) {
         for &track in tracks {
-            if self.cur.recording.cell_takes.records_track(track) {
+            if self.cur.recording.cell_takes.records_midi(track) {
                 let pitch = self.live_input_key(track, played);
                 self.cur.recording.cell_takes.note_on(track, played, pitch, velocity, at_ns);
             }

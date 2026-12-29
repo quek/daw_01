@@ -21,7 +21,7 @@ use common::audio_take::{AudioTakeRequest, AudioTakeSegment};
 use common::protocol::{AudioEvent, ProjectKey};
 
 pub mod cell;
-#[cfg_attr(not(test), expect(dead_code, reason = "セルへのオーディオの録音 (plan_session_cell_recording §10 の 5) が使う"))]
+mod cell_capture;
 pub mod memory_take;
 mod take_wav;
 pub mod writer;
@@ -35,8 +35,8 @@ pub(crate) mod tests;
 const NOT_SET: u64 = u64::MAX;
 /// 1 回の録音で覚える区間の数 (ループ 1 周で 1 つ増える)。溢れた区間は直前の区間に続けて入る。
 const MAX_SEGMENTS: usize = 1024;
-/// tap が同時に抱える録音の数 (project ごとに 1 つ + 終わりかけ)。
-const MAX_ACTIVE_SETS: usize = common::audio_bridge::MAX_PROJECTS * 2;
+/// tap が同時に抱える録音の数 (project ごとに 1 つ + 終わりかけ、とセルへの録音)。
+const MAX_ACTIVE_TAKES: usize = common::audio_bridge::MAX_PROJECTS * 2 + common::cell_take::MAX_CELL_TAKES;
 /// 取り込み ring の長さ (秒)。書き手は 10 ms ごとに読むので、溢れるのはディスクが止まったとき。
 const RING_SECONDS: usize = 2;
 
@@ -244,6 +244,21 @@ struct TakeLane {
 }
 
 impl TakeLane {
+    /// 入力 `input` の取り込み口と、書き手が読む ring。オーディオ入力でなければ `None`。
+    fn open(input: common::model::TrackInput, sample_rate: u32) -> Option<(Self, rtrb::Consumer<f32>)> {
+        let (left, right) = input.audio_channels()?;
+        let channels = input.file_channels();
+        let (tx, rx) = rtrb::RingBuffer::new(sample_rate.max(1) as usize * RING_SECONDS * usize::from(channels));
+        Some((Self { left, right, stereo: channels == 2, tx, gap: 0, dropped: Arc::new(AtomicU64::new(0)) }, rx))
+    }
+
+    /// 届いた block の `a..b` を ring へ出す。
+    fn take<'a>(&mut self, channel: &impl Fn(u16) -> Option<&'a [f32]>, a: usize, b: usize) {
+        let l = channel(self.left).and_then(|s| s.get(a..b));
+        let r = if self.stereo { channel(self.right).and_then(|s| s.get(a..b)) } else { None };
+        self.push(l, r, b - a);
+    }
+
     fn channels(&self) -> usize {
         if self.stereo { 2 } else { 1 }
     }
@@ -282,7 +297,15 @@ impl TakeLane {
     }
 }
 
-/// tap へ届ける 1 回の録音 (同時に録るトラックの組)。
+/// tap へ届ける録音 1 つ。
+pub enum TapTake {
+    /// アレンジへの録音。
+    Arrange(TakeSet),
+    /// セルへの録音。
+    Cell(cell_capture::CellSet),
+}
+
+/// アレンジへの録音 1 回 (同時に録るトラックの組)。
 pub struct TakeSet {
     ctl: Arc<TakeCtl>,
     lanes: Vec<TakeLane>,
@@ -292,10 +315,10 @@ pub struct TakeSet {
 
 /// デバイスのコールバックから呼ばれる取り込み口。
 pub struct RecorderTap {
-    incoming: rtrb::Consumer<TakeSet>,
+    incoming: rtrb::Consumer<TapTake>,
     /// 終わった録音を off-thread へ返す口 (RT で解放しない)。
-    retired: rtrb::Producer<TakeSet>,
-    active: Vec<TakeSet>,
+    retired: rtrb::Producer<TapTake>,
+    active: Vec<TapTake>,
     /// 直前の block の末尾 (時計が戻ったら stream の作り直し)。
     last_end: u64,
 }
@@ -312,8 +335,8 @@ impl RecorderTap {
     /// (長さ `frames`。無い ch は `None` = 無音)。確保・ロック・I/O なし。
     pub fn capture_block<'a>(&mut self, device_frame: u64, frames: usize, channel: impl Fn(u16) -> Option<&'a [f32]>) {
         while self.active.len() < self.active.capacity() {
-            let Ok(set) = self.incoming.pop() else { break };
-            self.active.push(set);
+            let Ok(take) = self.incoming.pop() else { break };
+            self.active.push(take);
         }
         let restarted = device_frame < self.last_end;
         let block_end = device_frame + frames as u64;
@@ -321,14 +344,18 @@ impl RecorderTap {
 
         let mut i = 0;
         while i < self.active.len() {
-            if Self::capture_set(&mut self.active[i], device_frame, frames, restarted, &channel) {
+            let done = match &mut self.active[i] {
+                TapTake::Arrange(set) => Self::capture_set(set, device_frame, frames, restarted, &channel),
+                TapTake::Cell(set) => set.capture(device_frame, frames, &channel),
+            };
+            if done {
                 // 返す ring が満杯なら次のコールバックで (ここで解放しない)。
                 if self.retired.is_full() {
                     i += 1;
                     continue;
                 }
-                let set = self.active.swap_remove(i);
-                let _ = self.retired.push(set);
+                let take = self.active.swap_remove(i);
+                let _ = self.retired.push(take);
             } else {
                 i += 1;
             }
@@ -373,9 +400,7 @@ impl RecorderTap {
         if hi > lo {
             let (a, b) = ((lo - device_frame) as usize, (hi - device_frame) as usize);
             for lane in &mut set.lanes {
-                let l = channel(lane.left).and_then(|s| s.get(a..b));
-                let r = if lane.stereo { channel(lane.right).and_then(|s| s.get(a..b)) } else { None };
-                lane.push(l, r, b - a);
+                lane.take(channel, a, b);
             }
             set.next = hi;
         }
@@ -389,19 +414,21 @@ impl RecorderTap {
 
 /// recv loop 側の口: 録音を作って tap と書き手へ渡す。
 pub struct RecHub {
-    take_tx: rtrb::Producer<TakeSet>,
-    retired_rx: rtrb::Consumer<TakeSet>,
+    take_tx: rtrb::Producer<TapTake>,
+    retired_rx: rtrb::Consumer<TapTake>,
     /// 動いているセルの録音。描画側 (RT) が手放すときに最後の参照にならないよう、ここが最後まで持つ。
     cells: Vec<Arc<cell::CellTakeCtl>>,
+    /// セルへの録音 1 つに借りるメモリの長さ (秒)。最後の区切りの先の余りも入るように、上限より長くする。
+    pub(crate) cell_secs: u32,
 }
 
 /// recv loop の口と、デバイスのコールバックへ差し込む tap。
 #[must_use]
 pub fn channel() -> (RecHub, RecorderTap) {
-    let (take_tx, incoming) = rtrb::RingBuffer::new(MAX_ACTIVE_SETS);
-    let (retired, retired_rx) = rtrb::RingBuffer::new(MAX_ACTIVE_SETS * 2);
-    let tap = RecorderTap { incoming, retired, active: Vec::with_capacity(MAX_ACTIVE_SETS), last_end: 0 };
-    (RecHub { take_tx, retired_rx, cells: Vec::new() }, tap)
+    let (take_tx, incoming) = rtrb::RingBuffer::new(MAX_ACTIVE_TAKES);
+    let (retired, retired_rx) = rtrb::RingBuffer::new(MAX_ACTIVE_TAKES * 2);
+    let tap = RecorderTap { incoming, retired, active: Vec::with_capacity(MAX_ACTIVE_TAKES), last_end: 0 };
+    (RecHub { take_tx, retired_rx, cells: Vec::new(), cell_secs: common::cell_take::MAX_CELL_TAKE_SECS + 1 }, tap)
 }
 
 impl RecHub {
@@ -418,16 +445,12 @@ impl RecHub {
         let mut lanes = Vec::new();
         let mut files = Vec::new();
         for spec in request.takes {
-            let Some((left, right)) = spec.input.audio_channels() else { continue };
-            let channels = spec.input.file_channels();
-            let cap = (sample_rate.max(1) as usize) * RING_SECONDS * usize::from(channels);
-            let (tx, rx) = rtrb::RingBuffer::new(cap);
-            let dropped = Arc::new(AtomicU64::new(0));
-            lanes.push(TakeLane { left, right, stereo: channels == 2, tx, gap: 0, dropped: Arc::clone(&dropped) });
-            files.push(writer::TakeFile::new(spec.track_id, spec.path, channels, rx, dropped));
+            let Some((lane, rx)) = TakeLane::open(spec.input, sample_rate) else { continue };
+            files.push(writer::TakeFile::new(spec.track_id, spec.path, spec.input.file_channels(), rx, Arc::clone(&lane.dropped)));
+            lanes.push(lane);
         }
         let set = TakeSet { ctl: Arc::clone(&ctl), lanes, next: NOT_SET };
-        if self.take_tx.push(set).is_err() {
+        if self.take_tx.push(TapTake::Arrange(set)).is_err() {
             // tap が居ない / 詰まっている: 取り込めないので、書き手は空の結果を返す。
             tracing::error!(project = project.0, "audio take: tap delivery ring full");
             ctl.abandoned.store(true, Ordering::Release);
@@ -438,8 +461,8 @@ impl RecHub {
 
     /// tap が手放した録音を解放する (ring の producer の解放は off-RT)。
     pub fn housekeeping(&mut self) {
-        while let Ok(set) = self.retired_rx.pop() {
-            drop(set);
+        while let Ok(take) = self.retired_rx.pop() {
+            drop(take);
         }
         self.release_cells();
     }

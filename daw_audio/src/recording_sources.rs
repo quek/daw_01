@@ -31,20 +31,10 @@ impl RecordingSources {
     }
 
     /// 録音を 1 つ足した表。**仮のセルの載った曲が届くより先に**置くこと (後だと、まだ無い WAV を decode しに行く)。
-    #[cfg_attr(not(test), expect(dead_code, reason = "セルへのオーディオの録音 (plan_session_cell_recording §10 の 5) が使う"))]
     #[must_use]
     pub fn with(&self, id: AudioSourceId, cell: ClipKey, memory: Arc<TakeMemory>) -> Self {
         let mut next = self.clone();
         next.0.insert(id, Recording { cell, memory, seen: false });
-        next
-    }
-
-    /// 録音を 1 つ外した表 (始まらずに終わった)。
-    #[cfg_attr(not(test), expect(dead_code, reason = "セルへのオーディオの録音 (plan_session_cell_recording §10 の 5) が使う"))]
-    #[must_use]
-    pub fn without(&self, id: AudioSourceId) -> Self {
-        let mut next = self.clone();
-        next.0.remove(&id);
         next
     }
 

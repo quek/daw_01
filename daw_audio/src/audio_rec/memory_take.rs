@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use common::audio_take::{AudioTakePeaks, AudioTakeResult};
+use common::audio_take::AudioTakeResult;
 
 use super::take_wav::{PeakMeter, TakeWav};
 use super::writer::{FLUSH_EVERY, POLL};
@@ -58,14 +58,9 @@ impl MemoryTake {
         (n / ch) as u64
     }
 
-    /// メモリの上限まで録った (この先の音は捨てられる)。
-    pub fn is_full(&self) -> bool {
-        self.memory.is_full()
-    }
-
     /// 前に取り出してから増えた波形の山 (無ければ `None`)。
-    pub fn take_peaks(&mut self) -> Option<AudioTakePeaks> {
-        self.peaks.take().map(|peaks| AudioTakePeaks { track_id: self.track_id, peaks })
+    pub fn take_peaks(&mut self) -> Option<Vec<u8>> {
+        self.peaks.take()
     }
 
     /// ここまでを録音の全部として、WAV を書き終わるまで待つ (ディスクが詰まっていれば、その間ずっと)。
