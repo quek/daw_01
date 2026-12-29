@@ -68,6 +68,11 @@ impl GuiParamEdits {
         self.pending.store(true, Ordering::Release);
     }
 
+    /// 取り出していない値があるか。
+    pub fn has_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
     /// 残っている値を `out` の空きの分だけ移す (RT)。入らない分は残して、次の呼び出しで渡す。
     pub fn take_into(&self, out: &mut Vec<(u32, f64)>) {
         if !self.pending.swap(false, Ordering::Acquire) {

@@ -115,6 +115,8 @@ pub struct ClapAudioHalf {
     collected_user_edit: bool,
     /// r.md #160: エディタ窓が開いている間 (`HostCallbacks::editor_session` の写し)。
     editor_session: crate::user_edit::EditorSession,
+    /// `Host::wants_process`。
+    wants_process: Arc<AtomicBool>,
 }
 
 // SAFETY: the raw plugin pointer is only used for the CLAP audio-thread API
@@ -140,6 +142,8 @@ impl AudioProcessorHalf for ClapAudioHalf {
             process_scaffold::silence_planar_ports(&mut self.aux_output_buffers, n);
             return Ok(clap_sys::process::CLAP_PROCESS_CONTINUE);
         }
+        // 呼ぶ前に降ろす: `process()` の中からまた頼まれた分は、次の回の物。
+        self.wants_process.store(false, Ordering::Release);
 
         self.pending_events.clear();
         for ev in events {
@@ -354,6 +358,10 @@ impl AudioProcessorHalf for ClapAudioHalf {
 
     fn set_ara_idle(&mut self, idle: bool) {
         self.ara_idle = idle;
+    }
+
+    fn ara_idle(&self) -> bool {
+        self.ara_idle
     }
 
     fn on_activate(&mut self, _sample_rate: f64, max_frames: u32) {
@@ -636,6 +644,7 @@ impl ClapPlugin {
             out_value_edited: false,
             collected_user_edit: false,
             editor_session: host.callbacks.editor_session.clone(),
+            wants_process: Arc::clone(&host.wants_process),
         }));
 
         Ok(Some(Self {
@@ -872,6 +881,11 @@ impl LoadedPlugin for ClapPlugin {
 
     fn editor_touch(&self) -> u64 {
         self.host.callbacks.editor_session.touch()
+    }
+
+    fn unprocessed_edits(&self) -> Option<u32> {
+        let waiting = self.processing && self.host.wants_process.load(Ordering::Acquire);
+        waiting.then_some(crate::plugin_instance::MIN_BLOCK_FRAMES)
     }
 
     /// Serializes the plugin's internal state via `clap_plugin_state.save`.

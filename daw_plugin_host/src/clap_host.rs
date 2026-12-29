@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency};
@@ -51,6 +52,8 @@ pub struct Host {
     pub clap_posix_fd: clap_sys::ext::posix_fd_support::clap_host_posix_fd_support,
     pub clap_timer: clap_sys::ext::timer_support::clap_host_timer_support,
     pub callbacks: HostCallbacks,
+    /// プラグインが `process()` を頼んだ (`request_process` / `request_flush`)。次の `process()` の頭で降りる。
+    pub wants_process: Arc<AtomicBool>,
     /// この host を渡して作った plugin (`create_plugin` の戻りを [`Self::set_plugin`] で入れる)。run loop が
     /// fd / タイマーを配る相手を、持ち主 (= この host の番地) から引くのに使う。
     plugin: Cell<*const clap_plugin>,
@@ -106,6 +109,7 @@ impl Host {
                 unregister_timer: Some(gui_loop::unregister_timer),
             },
             callbacks,
+            wants_process: Arc::default(),
             plugin: Cell::new(std::ptr::null()),
         });
         // Point host_data at the Box's heap allocation so the extension
@@ -270,10 +274,12 @@ unsafe extern "C" fn request_restart(host: *const clap_host) {
     (this.callbacks.on_request_restart)();
 }
 
-unsafe extern "C" fn request_process(_host: *const clap_host) {
-    // Our worker pool processes continuously while the pool is open, so
-    // there is no paused scheduler to poke. Accepting silently is correct.
-    tracing::info!("host callback: request_process");
+/// CLAP `clap_host.request_process`。処理の並びに居る間は毎 buffer 回っているので、次の buffer が応える。居なければ
+/// `crate::unprocessed_edits` が 1 回処理させる。どのスレッドからでも呼ばれる。
+unsafe extern "C" fn request_process(host: *const clap_host) {
+    if let Some(this) = unsafe { Host::from_clap(host) } {
+        this.wants_process.store(true, Ordering::Release);
+    }
 }
 
 /// CLAP `clap_host.request_callback` — plugin-main thread で
@@ -344,12 +350,10 @@ unsafe extern "C" fn params_clear(
     tracing::debug!(param_id, flags, "host callback: params.clear (no host-side state)");
 }
 
-/// CLAP `clap_host_params.request_flush` — 「processing していないなら
-/// flush を予約せよ」の hint。本 host は worker pool が開いている間
-/// 毎 buffer `process()` を回す設計で、pool が閉じている間は音声経路自体が
-/// 存在しない (param イベントも流れない) ため、専用 flush は不要。
-unsafe extern "C" fn params_request_flush(_host: *const clap_host) {
-    tracing::debug!("host callback: params.request_flush (continuous process model)");
+/// CLAP `clap_host_params.request_flush`。`params.h` は `process()` と `flush()` のどちらで応えてもよいとする。いつも
+/// `process()` で応える ([`request_process`] と同じ): LSP は `flush` では窓の値を本体へ移さない。
+unsafe extern "C" fn params_request_flush(host: *const clap_host) {
+    unsafe { request_process(host) };
 }
 
 // --- clap_host_gui entries ------------------------------------------------

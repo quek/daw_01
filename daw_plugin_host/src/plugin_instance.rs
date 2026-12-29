@@ -544,10 +544,13 @@ pub trait AudioProcessorHalf: Send {
     /// (buffer 長・レート・保存した状態に依らず再現。region が 1 つあれば起きない)。ほかの ARA host は
     /// region ごとに instance を作るので、この状態の instance を回すことがない。
     ///
-    /// 呼ばない間は、エディタ窓で動かした param も plugin の DSP へ届かない (VST3 は `process()` の
-    /// `inputParameterChanges`、CLAP は `process()` の event でしか渡せない)。鳴らす region が無い間の話で、
-    /// region ができれば次の `process()` から届く。
+    /// 呼ばない間にエディタ窓で動かした param は、`crate::unprocessed_edits` が停止中の `process()` を 1 回呼んで渡す。
     fn set_ara_idle(&mut self, _idle: bool) {}
+
+    /// [`Self::set_ara_idle`] の今の値 (`process()` は plugin を呼ばない)。
+    fn ara_idle(&self) -> bool {
+        false
+    }
 
     /// param の今の値 (変調を畳む基準値、変調を外したときに戻す値) を入れ直す。読み込んだ state の値が既定値と違う
     /// ので、main half が読み込みのたびに渡す。Quiesced window / publish 前のみ。
@@ -565,6 +568,8 @@ pub trait AudioProcessorHalf: Send {
 /// the quiesce protocol (module docs).
 pub struct AudioHalf {
     inner: UnsafeCell<Box<dyn AudioProcessorHalf>>,
+    /// worker が処理させた block の数。
+    blocks: AtomicU64,
 }
 
 // SAFETY: the inner Box is only dereferenced through `get()`, whose
@@ -577,7 +582,17 @@ impl AudioHalf {
     pub fn new(inner: Box<dyn AudioProcessorHalf>) -> Arc<Self> {
         Arc::new(Self {
             inner: UnsafeCell::new(inner),
+            blocks: AtomicU64::new(0),
         })
+    }
+
+    /// worker が 1 block 処理させた。
+    pub fn count_block(&self) {
+        self.blocks.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn blocks(&self) -> u64 {
+        self.blocks.load(Ordering::Acquire)
     }
 
     /// # Safety
@@ -754,6 +769,12 @@ pub trait LoadedPlugin: Send {
     /// 窓を持たない plugin は 0 のまま。
     fn editor_touch(&self) -> u64 {
         0
+    }
+
+    /// 窓での編集が、次の `process()` を待っているか。`Some` = それを渡すのに要る frame 数 (`crate::unprocessed_edits` が
+    /// 処理の並びに居ない plugin に使う)。画面側と発音側の値が分かれている形式だけ。
+    fn unprocessed_edits(&self) -> Option<u32> {
+        None
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>>;

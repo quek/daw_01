@@ -269,6 +269,12 @@ impl ClapModule {
         })
     }
 
+    /// DSO を読まずに、テストの factory から作る。
+    #[cfg(test)]
+    pub(crate) fn from_factory(entry: *const clap_plugin_entry, factory: *const clap_plugin_factory) -> Arc<Self> {
+        Arc::new(Self { path: PathBuf::from("fake.clap"), entry, factory, library: None })
+    }
+
     pub fn factory(&self) -> *const clap_plugin_factory {
         self.factory
     }
@@ -342,6 +348,13 @@ impl ModuleCache {
         let module = Arc::new(ClapModule::load(path)?);
         self.clap.insert(path.to_path_buf(), Arc::downgrade(&module));
         Ok(module)
+    }
+
+    /// DSO を読まずに作ったモジュールを、`path` から読んだ物として返させる (生きている間)。
+    #[cfg(test)]
+    pub(crate) fn seed(&mut self, path: &Path, vst3: Option<&Arc<Vst3Module>>, clap: Option<&Arc<ClapModule>>) {
+        self.vst3.extend(vst3.map(|m| (path.to_path_buf(), Arc::downgrade(m))));
+        self.clap.extend(clap.map(|m| (path.to_path_buf(), Arc::downgrade(m))));
     }
 
     /// LV2 の world (最初の LV2 の読み込みで `LV2_PATH` を読む)。

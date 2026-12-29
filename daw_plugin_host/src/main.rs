@@ -72,6 +72,9 @@ mod selftest;
 mod shell_link;
 mod run_loop;
 mod thread_timer;
+mod unprocessed_edits;
+#[cfg(test)]
+mod unprocessed_edits_tests;
 mod user_edit;
 mod vst3_controller_feed;
 mod vst3_enums;
@@ -181,6 +184,8 @@ struct InstanceRecord {
     unbuilt_ara: Option<AraArchive>,
     /// 作り直す前の実体の [`Self::editor_touch`]。
     carried_touch: u64,
+    /// 窓での編集が処理を待っている。
+    waiting: Option<unprocessed_edits::Waiting>,
 }
 
 impl InstanceRecord {
@@ -588,6 +593,7 @@ impl PluginHost {
                 self.modules.prune();
             }
             PluginCommand::RequestSlotState { device } => {
+                self.settle_edits(|d| d == device);
                 let data = match self.instances.get_mut(&device) {
                     Some(rec) => match rec.plugin.state_save() {
                         Ok(s) => s,
@@ -943,6 +949,7 @@ impl PluginHost {
             // まだ何も載せていない document の空のアーカイブで、保存した物を隠さない。
             unbuilt_ara: replaced.and_then(InstanceRecord::ara_archive).filter(|a| !a.ids.is_empty()),
             carried_touch: replaced.map_or(0, InstanceRecord::editor_touch),
+            waiting: None,
         };
         let entry = rec.registry_entry(device);
         if rebuild {
@@ -1188,6 +1195,7 @@ impl PluginHost {
     }
 
     fn collect_all_states(&mut self, project: ProjectKey) -> Vec<SlotState> {
+        self.settle_edits(|d| d.project == project);
         let mut out = Vec::new();
         // Iterate in deterministic device order so save files diff cleanly.
         let mut ids: Vec<DeviceAddr> = self
@@ -1238,7 +1246,8 @@ impl PluginHost {
 
     /// 全 instance の周期の仕事の要求のうち最も速いもの (`os_loop::HostTimers`)。
     fn idle_rate(&self) -> plugin_instance::IdleRate {
-        self.instances.values().map(|r| r.plugin.idle_rate()).max().unwrap_or(plugin_instance::IdleRate::None)
+        let watch = if self.has_unprocessed_edits() { plugin_instance::IdleRate::Slow } else { plugin_instance::IdleRate::None };
+        self.instances.values().map(|r| r.plugin.idle_rate()).fold(watch, Ord::max)
     }
 
     /// 周期の仕事を要る instance の `idle()` を呼ぶ。
@@ -1248,6 +1257,7 @@ impl PluginHost {
                 rec.plugin.idle();
             }
         }
+        self.flush_stalled_edits();
     }
 
     fn notify_ara_model_updates(&mut self) {
@@ -1307,7 +1317,7 @@ mod tests {
     use super::*;
 
 
-    fn test_host() -> (PluginHost, tmpsc::UnboundedReceiver<PluginEvent>) {
+    pub(super) fn test_host() -> (PluginHost, tmpsc::UnboundedReceiver<PluginEvent>) {
         let (evt_tx, evt_rx) = tmpsc::unbounded_channel();
         let (notify_tx, _notify_rx) = tmpsc::unbounded_channel();
         let (wake, _inbox) = loop_wake::pair().expect("loop_wake");

@@ -2,7 +2,7 @@
 
 #[path = "../tests/fixtures/fake_vst3.rs"]
 #[allow(dead_code)]
-mod fake_vst3;
+pub(crate) mod fake_vst3;
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -146,13 +146,17 @@ fn a_scan_finds_the_editor_of_a_separate_controller() {
 }
 
 /// 画面側と発音側が別の物で、値を別々に持つプラグイン。
-fn split_plugin(model: &Rc<Model>) -> Vst3Plugin {
+pub(crate) fn split_module(model: &Rc<Model>) -> std::sync::Arc<Vst3Module> {
     let (dsp, ui) = (Rc::clone(model), Rc::clone(model));
     let factory = FakeFactory::new(vec![
         class(b'P', "Audio Module Class", move || FakeComponent::with_model(Some(cid(b'C')), &dsp, |_| None)),
         class(b'C', "Component Controller Class", move || FakeController::with_model(None, &ui, |_| None)),
     ]);
-    let mut plugin = load(&Vst3Module::from_factory(as_factory(&factory)));
+    Vst3Module::from_factory(as_factory(&factory))
+}
+
+fn split_plugin(model: &Rc<Model>) -> Vst3Plugin {
+    let mut plugin = load(&split_module(model));
     plugin.activate(48_000.0, 1, 512).unwrap();
     plugin.start_processing().unwrap();
     plugin
@@ -178,7 +182,7 @@ fn process(plugin: &Vst3Plugin, frames: u32) {
 }
 
 /// 窓で `id` を `value` に動かす。
-fn turn(model: &Model, id: u32, value: f64) {
+pub(crate) fn turn(model: &Model, id: u32, value: f64) {
     model.ui.borrow_mut()[id as usize] = value;
     unsafe { model.handler().performEdit(id, value) };
 }

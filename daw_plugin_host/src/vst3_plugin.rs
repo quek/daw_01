@@ -290,6 +290,8 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         } else {
             self.process_input_bufs.as_mut_ptr()
         };
+        // param だけを渡す呼び出しは、音の口を 1 つも渡さない。
+        let audio_ports = frames > 0;
         let mut data = ProcessData {
             // export 中 (`set_render_mode(Offline)`) は per-buffer processMode
             // を kOffline に切替える (spec 準拠の代替 — `setIoMode` は
@@ -301,10 +303,10 @@ impl AudioProcessorHalf for Vst3AudioHalf {
             },
             symbolicSampleSize: vst3_enums::SAMPLE_32,
             numSamples: frames as i32,
-            numInputs: num_inputs,
-            numOutputs: self.process_output_bufs.len() as i32,
-            inputs: inputs_ptr,
-            outputs: if self.process_output_bufs.is_empty() {
+            numInputs: if audio_ports { num_inputs } else { 0 },
+            numOutputs: if audio_ports { self.process_output_bufs.len() as i32 } else { 0 },
+            inputs: if audio_ports { inputs_ptr } else { std::ptr::null_mut() },
+            outputs: if self.process_output_bufs.is_empty() || !audio_ports {
                 std::ptr::null_mut()
             } else {
                 self.process_output_bufs.as_mut_ptr()
@@ -363,6 +365,10 @@ impl AudioProcessorHalf for Vst3AudioHalf {
 
     fn set_ara_idle(&mut self, idle: bool) {
         self.ara_idle = idle;
+    }
+
+    fn ara_idle(&self) -> bool {
+        self.ara_idle
     }
 
     fn on_activate(&mut self, sample_rate: f64, max_frames: u32) {
@@ -1184,6 +1190,12 @@ impl LoadedPlugin for Vst3Plugin {
 
     fn editor_touch(&self) -> u64 {
         self.editor_session.touch()
+    }
+
+    /// VST3 は音の無い `process()` (`numSamples` = 0) で param だけを渡せる
+    /// (dev portal の FAQ「Communication」: 「with audio buffer set to nullptr」)。
+    fn unprocessed_edits(&self) -> Option<u32> {
+        (self.processing && self.gui_param_edits.has_pending()).then_some(0)
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {

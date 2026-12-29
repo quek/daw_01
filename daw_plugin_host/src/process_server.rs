@@ -597,6 +597,20 @@ fn rt_param_to_event(ev: RtParamEvent) -> PluginEvent {
     }
 }
 
+/// 直前の `process()` が出した param の event (plugin-main が自分で処理させたとき。worker は ring で送る)。
+pub(crate) fn take_param_events(half: &mut dyn crate::plugin_instance::AudioProcessorHalf, device: DeviceAddr) -> Vec<PluginEvent> {
+    let event = |kind, param_id, value| rt_param_to_event(RtParamEvent { kind, device, param_id, value });
+    let (mut touches, mut values, mut releases) = (Vec::new(), Vec::new(), Vec::new());
+    half.drain_out_param_touches_into(&mut touches);
+    half.drain_out_param_values_into(&mut values);
+    half.drain_out_param_releases_into(&mut releases);
+    let edited = half.take_out_user_edit().then(|| event(RtParamKind::Edited, 0, 0.0));
+    let touches = touches.into_iter().map(|id| event(RtParamKind::Touch, id, 0.0));
+    let values = values.into_iter().map(|(id, value)| event(RtParamKind::Value, id, value));
+    let releases = releases.into_iter().map(|id| event(RtParamKind::Release, id, 0.0));
+    edited.into_iter().chain(touches).chain(values).chain(releases).collect()
+}
+
 /// drain thread 本体: 全 worker ring を poll し、 拾った param event を
 /// `evt_tx` (非RT) へ流す。
 ///
@@ -1059,6 +1073,9 @@ fn run_worker(
                 false
             }
         };
+        if !plugin.ara_idle() {
+            entry.audio.count_block();
+        }
         // resource monitor: per-plugin の process() 時間 (μs) を、plugin-main が registry に入れるときに
         // 割り当てた枠へ store する (同じ snapshot の計測面 = entry と面は必ず同じ世代の組)。
         let proc_us = u32::try_from(proc_start.elapsed().as_micros()).unwrap_or(u32::MAX);
