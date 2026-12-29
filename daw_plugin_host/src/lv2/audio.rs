@@ -208,6 +208,8 @@ pub struct Lv2AudioHalf {
     audio_out: Vec<Vec<f32>>,
     /// 副入力の port ごと・ch ごとの buffer。
     aux_in: Vec<Vec<Vec<f32>>>,
+    /// main より後ろの出力の口ごと・ch ごとの buffer。
+    aux_out: Vec<Vec<Vec<f32>>>,
     /// CV ポート (入力は無音、出力は捨てる)。`(port, buffer)`。
     cv: Vec<(u32, Vec<f32>)>,
     atoms: Vec<AtomBuf>,
@@ -268,6 +270,7 @@ impl Lv2AudioHalf {
             audio_in: Vec::new(),
             audio_out: Vec::new(),
             aux_in: Vec::new(),
+            aux_out: Vec::new(),
             cv,
             atoms,
             collected_out_notes: OutNotes::new(),
@@ -305,8 +308,10 @@ impl Lv2AudioHalf {
                 con(port, buf.as_mut_ptr().cast());
             }
         }
-        for (&port, buf) in self.layout.aux_in.iter().flatten().zip(self.aux_in.iter_mut().flatten()) {
-            con(port, buf.as_mut_ptr().cast());
+        for (ports, bufs) in [(&self.layout.aux_in, &mut self.aux_in), (&self.layout.aux_out, &mut self.aux_out)] {
+            for (&port, buf) in ports.iter().flatten().zip(bufs.iter_mut().flatten()) {
+                con(port, buf.as_mut_ptr().cast());
+            }
         }
         for (port, buf) in &mut self.cv {
             con(*port, buf.as_mut_ptr().cast());
@@ -558,6 +563,10 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         self.audio_out.get(channel).map(Vec::as_slice)
     }
 
+    fn aux_output_buffer(&self, port: usize, channel: usize) -> Option<&[f32]> {
+        self.aux_out.get(port.checked_sub(1)?)?.get(channel).map(Vec::as_slice)
+    }
+
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>) {
         self.collected_out_notes.drain_into(out);
     }
@@ -570,7 +579,8 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         self.max_frames = max_frames;
         self.audio_in = alloc_planar(self.layout.main_in.len(), mf).0;
         self.audio_out = alloc_planar(self.layout.main_out.len(), mf).0;
-        self.aux_in = self.layout.aux_in.iter().map(|ports| alloc_planar(ports.len(), mf).0).collect();
+        let per_port = |ports: &[Vec<u32>]| ports.iter().map(|ports| alloc_planar(ports.len(), mf).0).collect();
+        (self.aux_in, self.aux_out) = (per_port(&self.layout.aux_in), per_port(&self.layout.aux_out));
         for (_, buf) in &mut self.cv {
             *buf = vec![0.0; mf];
         }

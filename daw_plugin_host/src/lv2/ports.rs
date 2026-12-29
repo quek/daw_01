@@ -1,12 +1,14 @@
 //! LV2 プラグインのポート構成 (TTL に書かれたもの。インスタンスを作らずに読める)。
 //!
 //! 一次情報: `lv2core.ttl` (ポートの class / property / designation)、`atom.ttl` (`atom:supports`)、
-//! `resize-port.ttl` (`rsz:minimumSize`)、`port-groups.ttl` (`pg:group` / `mainInput` / `sideChainOf`)、`port-props.ttl` (`pprops:notOnGUI` / `notAutomatic`)。
+//! `resize-port.ttl` (`rsz:minimumSize`)、`port-groups.ttl` (`pg:group` / `mainInput` / `mainOutput` / `sideChainOf`)、`port-props.ttl` (`pprops:notOnGUI` / `notAutomatic`)。
 //!
 //! daw_01 の音の口との対応:
 //! - 副入力 (sidechain) = `lv2:isSideChain` か `pg:sideChainOf` の付く AudioPort 入力と、`pg:mainInput` を名乗るプラグインの、
 //!   ほかのグループの物 (JUCE の書き出しは、これでしか分からない)。グループごとに 1 つの aux 入力 port。
-//! - main の音声入力 = 残りの AudioPort 入力 (先頭から ch 0, 1, …)。出力は全部。
+//! - main の音声入力 = 残りの AudioPort 入力 (先頭から ch 0, 1, …)。
+//! - main の音声出力 = `pg:mainOutput` のグループ。名乗らなければ、先頭の出力のグループ (グループが無ければ先頭の 2 本)。
+//!   残りの出力は、グループごと (グループの無い物は 2 本ずつ) に 1 つのパラアウトの口。
 //! - note の入力 / 出力 = `midi:MidiEvent` を `atom:supports` する AtomPort (それぞれ最初の 1 つ)。
 //! - param = 指定 (designation) の無い ControlPort 入力。番号は [`ParamIds`] が決める。
 //!
@@ -87,6 +89,8 @@ pub struct PortLayout {
     pub main_out: Vec<u32>,
     /// 副入力。port (グループ) ごとの、ポートの index。
     pub aux_in: Vec<Vec<u32>>,
+    /// main より後ろの出力。口ごとの、ポートの index。
+    pub aux_out: Vec<Vec<u32>>,
     pub midi_in: Option<u32>,
     pub midi_out: Option<u32>,
     pub latency_port: Option<u32>,
@@ -106,7 +110,8 @@ impl PortLayout {
     pub fn read(world: &Lv2World, plugin: *const LilvPlugin, sample_rate: f64) -> Result<Self> {
         let n = unsafe { ffi::lilv_plugin_get_num_ports(plugin) };
         let mut layout = PortLayout::default();
-        let main_input = world.objects(unsafe { ffi::lilv_plugin_get_uri(plugin) }, world.nodes.main_input).into_iter().next();
+        let group = |which| world.objects(unsafe { ffi::lilv_plugin_get_uri(plugin) }, which).into_iter().next();
+        let (main_input, main_output) = (group(world.nodes.main_input), group(world.nodes.main_output));
         for index in 0..n {
             let port = unsafe { ffi::lilv_plugin_get_port_by_index(plugin, index) };
             anyhow::ensure!(!port.is_null(), "port {index} missing");
@@ -115,8 +120,27 @@ impl PortLayout {
             layout.classify(&info);
             layout.ports.push(info);
         }
+        layout.split_outputs(main_output);
         layout.number_params(&[]);
         Ok(layout)
+    }
+
+    /// 音声出力を口に分ける。
+    fn split_outputs(&mut self, main_output: Option<String>) {
+        let mut buses: Vec<(Option<&String>, Vec<u32>)> = Vec::new();
+        for p in self.ports.iter().filter(|p| !p.input && p.kind == PortKind::Audio) {
+            let group = p.group.as_ref();
+            let room = |(g, ports): &&mut (Option<&String>, Vec<u32>)| *g == group && (group.is_some() || ports.len() < 2);
+            match buses.iter_mut().find(room) {
+                Some((_, ports)) => ports.push(p.index),
+                None => buses.push((group, vec![p.index])),
+            }
+        }
+        let main = main_output.and_then(|main| buses.iter().position(|(g, _)| *g == Some(&main))).unwrap_or(0);
+        if main < buses.len() {
+            self.main_out = buses.remove(main).1;
+        }
+        self.aux_out = buses.into_iter().map(|(_, ports)| ports).collect();
     }
 
     /// 曲に保存した対応 `saved` で、param の番号を決める。
@@ -137,7 +161,8 @@ impl PortLayout {
                 }
             }
             PortKind::Audio if p.input => self.main_in.push(i),
-            PortKind::Audio => self.main_out.push(i),
+            // 出力は、全部読んでから分ける ([`Self::split_outputs`])。
+            PortKind::Audio => {}
             PortKind::Atom { midi, time, .. } if p.input => {
                 if midi && self.midi_in.is_none() {
                     self.midi_in = Some(i);

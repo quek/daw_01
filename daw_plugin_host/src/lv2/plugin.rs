@@ -34,6 +34,7 @@ use common::protocol::{PluginParamInfo, RenderMode};
 use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, IdleRate, LoadAudioFormat, LoadedPlugin,
 };
+use crate::process_scaffold::{parallel_out_count, side_chain_count};
 
 use super::audio::{ControlShared, Lv2AudioHalf, RtInstance};
 use super::features::{self, HostFeatures};
@@ -201,6 +202,7 @@ impl Lv2Plugin {
             audio_in = layout.main_in.len(),
             audio_out = layout.main_out.len(),
             aux_in = layout.aux_in.len(),
+            aux_out = layout.aux_out.len(),
             midi_in = layout.midi_in.is_some(),
             midi_out = layout.midi_out.is_some(),
             ui = ui_info.is_some(),
@@ -674,8 +676,12 @@ impl LoadedPlugin for Lv2Plugin {
         self.restore_state_string(&turtle)
     }
 
+    fn aux_output_port_count(&self) -> usize {
+        parallel_out_count(self.layout.aux_out.len())
+    }
+
     fn aux_input_port_count(&self) -> usize {
-        self.layout.aux_in.len()
+        side_chain_count(self.layout.aux_in.len())
     }
 
     fn port_config(&self) -> Option<common::port_config::PortConfig> {

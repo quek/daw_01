@@ -249,6 +249,17 @@ MDrummer 等「全パーツが個別出力」のマルチアウトドラムで�
 - **展開 (explode) は全ポート (main 含む) を子トラック化** = 全部子。MDrummer の
   16 出力 (main + 15 part) → 16 子トラック。
 
+### 出力の口が減ったとき (2026-12-29)
+プラグインは口を増減できる (動かし直すたびに数え直し、`PluginPortsChanged` で伝える)。無くなった口の配線は曲に残し、
+戻ればまた鳴る。main だけに減っても、`aux_outputs[0]` の宛先へ main を渡し続ける (渡さないと、親は main を子へ
+譲ったままなので全体が無音になる)。
+
+わかっている制限: 口が main だけの間は `Out▾` が出ないので、残っている Out 1 の配線は画面に見えない。
+
+### LV2 の口の分け方
+main は `pg:mainOutput` のグループ (名乗らなければ先頭の出力のグループ、グループも無ければ先頭の 2 本)。残りはグループごと、
+グループの無い出力は 2 本ずつ。読むのは `daw_plugin_host/src/lv2/ports.rs` の `split_outputs`。
+
 ### VST3 マルチアウト対応
 VST3 backend は既に extra output bus をプラグインから受け取っていた (捨てていた)。
 これを `aux_output_buffer`/`aux_output_port_count` で公開 (port 0 = main bus

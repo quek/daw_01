@@ -28,15 +28,23 @@ pub struct AudioPorts {
     pub aux_out: Vec<u32>,
 }
 
+/// パラアウトの口の数 (main も数える。main しか無ければ 0)。`extra` = main より後ろの出力の口の数。
+pub fn parallel_out_count(extra: usize) -> usize {
+    if extra == 0 { 0 } else { (1 + extra).min(common::process_data::MAX_AUX_OUT) }
+}
+
+/// 配線できるサイドチェインの口の数。`extra` = main より後ろの入力の口の数。
+pub fn side_chain_count(extra: usize) -> usize {
+    extra.min(common::process_data::MAX_AUX_IN)
+}
+
 impl AudioPorts {
-    /// パラアウトの口の数 (main も数える。main しか無ければ 0)。
     pub fn aux_output_count(&self) -> usize {
-        if self.aux_out.is_empty() { 0 } else { (1 + self.aux_out.len()).min(common::process_data::MAX_AUX_OUT) }
+        parallel_out_count(self.aux_out.len())
     }
 
-    /// 配線できるサイドチェインの口の数。
     pub fn aux_input_count(&self) -> usize {
-        self.aux_in.len().min(common::process_data::MAX_AUX_IN)
+        side_chain_count(self.aux_in.len())
     }
 
     /// 配線できるサイドチェインの口 (bit n = n 番目)。

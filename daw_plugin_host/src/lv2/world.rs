@@ -296,6 +296,7 @@ nodes! {
     minimum_size = lv2_sys::LV2_RESIZE_PORT__minimumSize,
     group = lv2_sys::LV2_PORT_GROUPS__group,
     main_input = lv2_sys::LV2_PORT_GROUPS__mainInput,
+    main_output = lv2_sys::LV2_PORT_GROUPS__mainOutput,
     side_chain_of = lv2_sys::LV2_PORT_GROUPS__sideChainOf,
     instrument_plugin = lv2_sys::LV2_CORE__InstrumentPlugin,
     ui = lv2_sys::LV2_UI__ui,
