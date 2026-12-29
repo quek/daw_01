@@ -489,6 +489,8 @@ impl AppData {
                 // 破棄して GUI の恒久ロックを防ぐ。 hang watchdog (`abort_state_roundtrip`)
                 // と同じ脱出処理に一本化する。
                 self.for_each_tab(AppData::abort_state_roundtrip);
+                // 焼き終えた plugin を戻す返事も、もう来ない。
+                self.send_audio(common::protocol::AudioCommand::BakePluginsReleased { request: self.ipc.bake_request });
                 tracing::warn!("daw_plugin_host child disconnected");
             }
         }

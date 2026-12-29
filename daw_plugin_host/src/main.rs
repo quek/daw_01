@@ -540,16 +540,10 @@ impl PluginHost {
             PluginCommand::CloseWorkerPool => {
                 self.close_worker_pool();
             }
-            PluginCommand::SetRenderMode(mode) => {
-                self.rendering = mode == common::protocol::RenderMode::Offline;
-                let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
-                let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
-                // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
-                // 無いので、ここで戻す。
-                if mode == common::protocol::RenderMode::Realtime {
-                    restart.into_iter().for_each(|device| _ = self.reactivate_attached(device));
-                }
-                tracing::info!(?mode, "render mode broadcast to all plugins");
+            PluginCommand::SetRenderMode(mode) => self.set_render_mode(mode),
+            PluginCommand::ReleaseFromBake { request } => {
+                self.set_render_mode(common::protocol::RenderMode::Realtime);
+                self.emit(PluginEvent::BakeReleased { request });
             }
             PluginCommand::ReinitAllPlugins { project, request } => self.reinit_all_plugins(project, request),
             PluginCommand::ReinitDevices { project, device_ids, request } => {
@@ -1175,6 +1169,18 @@ impl PluginHost {
         }
     }
 
+    fn set_render_mode(&mut self, mode: common::protocol::RenderMode) {
+        self.rendering = mode == common::protocol::RenderMode::Offline;
+        let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
+        let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
+        // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
+        // 無いので、ここで戻す。
+        if mode == common::protocol::RenderMode::Realtime {
+            restart.into_iter().for_each(|device| _ = self.reactivate_attached(device));
+        }
+        tracing::info!(?mode, "render mode broadcast to all plugins");
+    }
+
     /// 載っている plugin を worker から外して activate し直す。registry に居ない (初期化し直しに失敗して外れたまま) なら対象外。
     fn reactivate_attached(&mut self, device: DeviceAddr) -> bool {
         let Ok(Some(entry)) = self.detach_and_quiesce(device) else { return false };
@@ -1508,6 +1514,8 @@ mod tests {
             .any(|ev| matches!(ev, PluginEvent::DevicesReinitDone { project: ProjectKey(1), request: 7 }));
         assert!(done);
         assert_eq!(host.registry.snapshot().len(), 2, "初期化した device も registry へ戻る");
+        host.handle_command(PluginCommand::ReleaseFromBake { request: 7 });
+        assert!(std::iter::from_fn(|| evt_rx.try_recv().ok()).any(|ev| matches!(ev, PluginEvent::BakeReleased { request: 7 })));
         host.shutdown();
     }
 

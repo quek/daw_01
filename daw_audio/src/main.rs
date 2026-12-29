@@ -646,6 +646,9 @@ async fn recv_loop(
             AudioCommand::BakePluginsReady { request, .. } => {
                 rl.engine_shared.bake_ready.store(request, Ordering::Release);
             }
+            AudioCommand::BakePluginsReleased { request } => {
+                rl.engine_shared.bake_released.store(request, Ordering::Release);
+            }
             // (r.md #61) daw_gui の終了シーケンスからの正常終了要求。
             // 親 crash の pipe EOF (上の `Err` 枝) と同じ出口へ合流し、
             // 呼び出し元 `main` が stream / notify thread を畳む。
