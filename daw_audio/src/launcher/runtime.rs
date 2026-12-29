@@ -56,9 +56,9 @@ impl std::ops::Deref for SongRef<'_> {
 /// 「グループの外」として扱う (鳴らないわけではない)。
 const MAX_SCENES: usize = 512;
 
-/// 量子化待ちの予約を積める上限。1 buffer に 64 回以上のローンチ操作は
-/// 人間にもコントローラにも不可能なので、溢れたら捨てる (RT で再確保しない)。
-const INBOX_CAP: usize = 64;
+/// 1 buffer に届くローンチ操作の上限。グループを撃つ 1 つの操作は子孫のトラックの数だけ届く。溢れたら捨てる
+/// (RT で再確保しない)。
+const INBOX_CAP: usize = 1024;
 
 /// 列のフォローアクションの seed に混ぜる定数 (行の seed と衝突させないため)。
 const SCENE_SEED_SALT: u64 = 0x5CE7_E5EE_D0F0_1234;

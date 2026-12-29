@@ -127,6 +127,19 @@ impl EngineCommandSender {
         }
     }
 
+    /// `cmds` をひと続きで送る。RT には全部がいっぺんに見えるので、同じ buffer で効く (ring に空きが無く backlog に回った
+    /// ときを除く)。
+    pub fn send_all(&mut self, cmds: Vec<EngineCommand>) {
+        self.flush();
+        if self.backlog.is_empty()
+            && let Ok(chunk) = self.tx.write_chunk_uninit(cmds.len())
+        {
+            chunk.fill_from_iter(cmds);
+        } else {
+            self.backlog.extend(cmds);
+        }
+    }
+
     /// backlog を入るだけ ring へ流す (順序どおり)。
     pub fn flush(&mut self) {
         while let Some(cmd) = self.backlog.pop_front() {
