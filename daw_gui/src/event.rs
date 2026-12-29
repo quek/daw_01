@@ -546,6 +546,8 @@ pub enum AppEvent {
 
     // -------- Arrangement / clip operations -------------------------------
     SelectClip { target: ClipKey, additive: bool },
+    /// Shift+クリック: 起点 (`SelectionState::range_anchor`) から、ここまでを選ぶ。
+    SelectRangeTo(crate::state::RangeEnd),
     SetClipSelection(Vec<ClipKey>),
     /// 範囲選択を差し替える (`docs/plan_range_selection.md`)。 `lanes` が空なら選択解除。
     /// アレンジャーの範囲ドラッグ / 伸縮がこれを発火する。

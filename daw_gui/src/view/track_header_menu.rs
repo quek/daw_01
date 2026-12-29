@@ -10,7 +10,7 @@ use crate::widgets::arrangement::ArrangementResponse;
 use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
-use common::model::ChordFollow;
+use common::model::{AutomationLaneKey, ChordFollow};
 
 use crate::app::{AppData, AppEvent, ColorPickerTarget};
 use crate::event_chord::ChordFollowEvent;
@@ -201,4 +201,17 @@ pub(crate) fn draw_rename_input(
 ) {
     let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 2.0, w: rect.w - 4.0, h: 22.0 };
     crate::view::rename_input::draw(app, ui, RenameTarget::Track(track_id), surface, input_rect);
+}
+
+/// レーンの名前の右クリックメニュー (アレンジの見出しと Mixer のレーンの列)。`rect` = 名前の見えている所。
+/// 開いている間に名前の場所がずれても別のレーンに効かないよう、場所でなく面とレーンで見分ける。
+pub(crate) fn lane_menu(ui: &mut Ui<'_, AppData>, surface: RenameSurface, lane: AutomationLaneKey, rect: Rect) {
+    let open_at = ui.take_secondary_click_in_rect(rect);
+    ui.context_menu_at(("lane_menu", surface, lane), open_at, &["色...", "クリップ色をレーンに揃える"], move |idx, ui| {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| match idx {
+            0 => app.open_color_picker(ColorPickerTarget::AutomationLane(lane), rect),
+            1 => app.handle_event(AppEvent::ResetAutomationLaneClipColors { lane }),
+            _ => {}
+        }));
+    });
 }

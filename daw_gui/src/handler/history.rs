@@ -97,7 +97,8 @@ impl AppData {
         if !self.cur.song_doc.export_locked() {
             self.forget_lipsync_replaced_by(jump);
         }
-        if self.keep_piano_roll_heads(|app| app.cur.song_doc.jump(jump)) {
+        // シーンの削除や並べ替えが戻ると位置がずれるので、ランチャーの焦点は同じシーンに付いて行かせる。
+        if self.keep_launcher_slots(|app| app.keep_piano_roll_heads(|app| app.cur.song_doc.jump(jump))) {
             self.after_undo_redo(key);
             // 行き先の本文に、まだ聞けていない漢字があるかもしれない。
             self.cur.pvv.lyric_readings_due = true;

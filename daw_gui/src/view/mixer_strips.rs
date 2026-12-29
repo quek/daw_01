@@ -269,7 +269,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
     let wheel_x = ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
     let head = Rect { h: ml::fold_height(app), ..area };
-    if ml::band_double_click_on(ui, head) {
+    if ml::take_band_double_click(ui, area, head.h) {
         // 何も押せない (境目のつかみ代と同じ避け方)。
         lview.handle = head;
     }
@@ -354,7 +354,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
                 continue;
             }
             ml::draw_column(app, ui, &lview, &cols, col, area.y, head_clip);
-            draw_lane_name(app, ui, col, name_band_y);
+            draw_lane_name(app, ui, col, name_band_y, scroll_rect);
         }
     });
     if (new_x - stored_x).abs() > f32::EPSILON {
@@ -370,7 +370,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
             for col in &cols.master {
                 let col = MixerColumn { x: master.x - offset.0 + col.x, ..*col };
                 ml::draw_column(app, ui, &lview, &cols, col, area.y, master_head);
-                draw_lane_name(app, ui, col, name_band_y);
+                draw_lane_name(app, ui, col, name_band_y, area);
             }
         });
     }
@@ -383,7 +383,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     };
     let whole = ml::GridPlace { grid: scroll_rect, master, ..place };
     ml::mirror_pointer(app, ui, &lview, &cols, place, whole);
-    crate::view::mixer_cell_drag::land(app, ui, &lview, &cols, place, area);
+    crate::view::mixer_cell_drag::land(app, ui, &lview, &cols, place);
     crate::view::mixer_drop::run(app, ui, &lview, &cols, place, area);
     ml::draw_rings(app, ui, &lview, &cols, place);
     let scene_x = master.x + master.w;
@@ -486,7 +486,7 @@ fn handle_name_band_drag(
 
 /// r.md #164: レーンの列の名前 (ストリップの名前の帯と同じ高さ)。レーンの列はフェーダーを持たないので、その下は空き。
 /// 名前と左端の色の帯はアレンジのレーンの見出しと同じ (`view_build::lane_label` / `effective_lane_color`)。
-fn draw_lane_name(app: &AppData, ui: &mut Ui<'_, AppData>, col: MixerColumn, name_band_y: f32) {
+fn draw_lane_name(app: &AppData, ui: &mut Ui<'_, AppData>, col: MixerColumn, name_band_y: f32, clip: Rect) {
     let LauncherRow::Lane(k) = col.row else {
         return;
     };
@@ -510,6 +510,7 @@ fn draw_lane_name(app: &AppData, ui: &mut Ui<'_, AppData>, col: MixerColumn, nam
     let x = rect.x + COLOR_STRIP_W + STRIP_PAD * 0.5;
     let text = Rect { x, y: rect.y + STRIP_PAD, w: (rect.x + rect.w - STRIP_PAD * 0.5 - x).max(1.0), h: TOP_LABEL_H };
     ui.label_at_clipped(("mixer_lane_name", col.row), &name, text, STRIP_NAME_FONT, p.text);
+    crate::view::track_header_menu::lane_menu(ui, RenameSurface::Mixer, k, rect.intersect(clip));
 }
 
 /// ミキサーの drop を `SetTrackParent` の `(track_ids, parent_id, anchor_after)` に直す。

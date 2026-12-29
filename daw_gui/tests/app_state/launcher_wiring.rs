@@ -253,6 +253,29 @@ fn セルをコピーして別の行に貼るとリンクになる() {
     let _ = src;
 }
 
+/// フォローアクションの「シーンへ飛ぶ」は、同じ曲の中の写しなら引き継ぎ、別の曲から来たものは飛び先を外す (シーンの番号は
+/// 曲ごとのもので、無関係なシーンを指す)。
+#[test]
+fn 別の曲から貼ったセルはシーンへ飛ばない() {
+    use common::model::FollowActionKind;
+    for (other_project, want) in [(false, FollowActionKind::Jump { scene_id: 1 }), (true, FollowActionKind::NoAction)] {
+        let (mut app, _a, _p) = build_app();
+        seed(&mut app, 2, 1);
+        put_cell(&mut app, 1, 0);
+        app.edit_song(|song| {
+            song.scenes[0].id = 1;
+            song.tracks[0].session_clips[0].scene_id = 1;
+            song.tracks[0].session_clips[0].launch.follow.a = FollowActionKind::Jump { scene_id: 1 };
+        });
+        let (json, _) = app.copy_launcher_cells_clip().expect("セルを選択済み");
+        let env = daw_gui::clipboard::ClipboardEnvelope::from_json(&json).expect("自前 envelope");
+        let daw_gui::clipboard::ClipboardPayload::LauncherCells(cells) = env.payload else { panic!("セルの payload") };
+        let source = if other_project { u64::MAX } else { env.source_project_id };
+        app.paste_launcher_cells(cells, source, LauncherFocus { row: LauncherRow::Track(2), scene_index: 0 }, &env.media);
+        assert_eq!(app.cur.song_doc.song().tracks[1].session_clips[0].launch.follow.a, want);
+    }
+}
+
 /// パッドのノートでセルを撃つ: Learn → ノート受信で bind → 以後そのノートで発火する。
 /// **bind に当たったノートは音源へ流さない** (パッドで撃つたびに楽器が鳴らない)。
 #[test]
@@ -975,7 +998,7 @@ fn テキストのセルは選ばれて_1_回の取り消しで列ごと戻る()
     let clip_id = app.cur.song_doc.song().tracks[0].clips[0].id;
     let from = ArrangementClipRef::Track(common::model::ClipKey { track_id: 1, clip_id });
     let mode = LauncherDropMode::CopyIndependent;
-    let drops = vec![ClipToCellDrop { from, to_row: row, to_scene_index: 0 }];
+    let drops = vec![ClipToCellDrop { from, span: (0.0, 4.0), to_row: row, to_scene_index: 0 }];
     app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells { drops, mode }));
     let from = cell_at(&app, 1, 0).expect("セルに写る");
     let drops = vec![CellToArrangerDrop { from, to_row: row, to_start_beat: 8.0 }];
@@ -1615,6 +1638,7 @@ fn クリップをセルへ運ぶとオートメーションが追従する() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells {
         drops: vec![ClipToCellDrop {
             from: ArrangementClipRef::Track(ClipKey { track_id: 1, clip_id: 1 }),
+            span: (8.0, 12.0),
             to_row: LauncherRow::Track(1),
             to_scene_index: 0,
         }],
@@ -1710,6 +1734,7 @@ fn 追従_off_ならオートメーションはセルへ運ばない() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells {
         drops: vec![ClipToCellDrop {
             from: ArrangementClipRef::Track(ClipKey { track_id: 1, clip_id: 1 }),
+            span: (8.0, 12.0),
             to_row: LauncherRow::Track(1),
             to_scene_index: 0,
         }],
@@ -1718,6 +1743,44 @@ fn 追従_off_ならオートメーションはセルへ運ばない() {
     let lane = &app.cur.song_doc.song().tracks[0].automation_lanes[0];
     assert!(lane.session_clips.is_empty(), "追従 OFF ではレーンのセルは作らない");
     assert_eq!(lane.clips.len(), 1, "レーンのクリップもそのまま");
+}
+
+/// クリップと一緒に、オートメーションを同じトラックの別のレーンへ運ぶ。付いて動く設定でも、元のレーンや行き先のレーンにあった
+/// オートメーションが、運んだものの代わりにセルへ入らない。
+#[test]
+fn 行き先のあるオートメーションはクリップに付いて動かない() {
+    use common::model::{AutomationClip, AutomationClipKey, AutomationLane, AutomationLaneKey, AutomationTarget, ClipKey, TrackBuiltinParam};
+    use daw_gui::event_launcher::{ArrangementClipRef, ClipToCellDrop, LauncherDropMode};
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 1, 1);
+    app.ui_prefs.automation_follows_clips = true;
+    let mut carried = 0;
+    app.edit_song(|song| {
+        let content_id = song.alloc_content(ClipContent::Midi(common::model::MidiContent::default()), String::new());
+        song.tracks[0].clips.push(Clip { id: 1, content_id, length_beats: 4.0, ..Clip::default() });
+        for id in 1..=2 {
+            let content_id = song.alloc_content(ClipContent::Automation(common::model::AutomationContent::default()), String::new());
+            let clips = vec![AutomationClip { id: 1, length_beats: 4.0, content_id, ..AutomationClip::default() }];
+            let lane = AutomationLane::new(AutomationTarget::TrackBuiltin(TrackBuiltinParam::Pan), 0.0);
+            song.tracks[0].automation_lanes.push(AutomationLane { id, clips, ..lane });
+            if id == 1 {
+                carried = content_id;
+            }
+        }
+    });
+    let lane = |lane| LauncherRow::Lane(AutomationLaneKey { track: 1, lane });
+    let drop = |from, to_row| ClipToCellDrop { from, span: (0.0, 4.0), to_row, to_scene_index: 0 };
+    let drops = vec![
+        drop(ArrangementClipRef::Track(ClipKey { track_id: 1, clip_id: 1 }), LauncherRow::Track(1)),
+        drop(ArrangementClipRef::Lane(AutomationClipKey { track: 1, lane: 1, clip: 1 }), lane(2)),
+    ];
+    app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells { drops, mode: LauncherDropMode::Move }));
+    let track = &app.cur.song_doc.song().tracks[0];
+    assert_eq!(track.session_clips.len(), 1);
+    let cells = |lane: usize| track.automation_lanes[lane].session_clips.iter().map(|c| c.clip.content_id).collect::<Vec<_>>();
+    assert_eq!((cells(0), cells(1)), (vec![], vec![carried]));
+    assert!(track.automation_lanes[0].clips.is_empty(), "運んだ分は元のレーンから抜ける");
+    assert_eq!(track.automation_lanes[1].clips.len(), 1, "行き先のレーンにあった分はアレンジに残る");
 }
 
 /// アレンジの**オートメーションクリップ**もレーン行のセルへ落とせる (MIDI / オーディオと
@@ -1754,6 +1817,7 @@ fn オートメーションクリップをレーン行のセルへ落とせる()
     app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells {
         drops: vec![ClipToCellDrop {
             from: ArrangementClipRef::Lane(AutomationClipKey { track: 1, lane: 1, clip: 5 }),
+            span: (8.0, 12.0),
             to_row: LauncherRow::Lane(lane_key),
             to_scene_index: 0,
         }],

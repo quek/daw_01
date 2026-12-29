@@ -100,7 +100,7 @@ pub(super) fn clip_zone(
                 Some(sel) => sel.track_row_ids().collect(),
                 None => vec![hit_key.track_id],
             };
-            if start_range_move(ui, f, live_range, (ra, rb), &tracks, (px, py), None) {
+            if start_range_move(ui, f, live_range, (ra, rb), &tracks, (px, py), ArrangementClipRef::Track(hit_key)) {
                 claim.session = true;
             }
             return;
@@ -134,7 +134,7 @@ pub(super) fn clip_zone(
             anchors,
             track_rows: Vec::new(),
             automation_anchors: Vec::new(),
-            origin_automation: None,
+            grabbed: ArrangementClipRef::Track(hit_key),
         });
         claim.session = true;
     }
@@ -144,8 +144,8 @@ pub(super) fn clip_zone(
 ///
 /// MIDI / audio クリップのヘッダと、範囲に入っている automation クリップの名前帯の
 /// **両方**がここへ来る — 動かすのは常に範囲 `[ra, rb)` × `tracks` (+ そこに掛かる
-/// automation lane) で、どこを掴んだかは短 click の格下げ先 (`origin_automation`) にしか
-/// 効かない。 ゴーストは「確定後に動くもの」 そのもの = 範囲で切ったクリップ断片
+/// automation lane) で、どこを掴んだか (`grabbed`) は、短 click の格下げ先と、行き先を決める
+/// 基準の行にだけ効く。 ゴーストは「確定後に動くもの」 そのもの = 範囲で切ったクリップ断片
 /// (トラック行) と automation クリップ断片 (明示 lane 行 + 追従 lane) を積む。
 ///
 /// 動くものが 1 つも無ければ session を張らず `false`。
@@ -157,7 +157,7 @@ fn start_range_move(
     (ra, rb): (f64, f64),
     tracks: &[u32],
     (px, py): (f32, f32),
-    origin_automation: Option<AutomationClipKey>,
+    grabbed: ArrangementClipRef,
 ) -> bool {
     let mut anchors: Vec<ClipDragAnchor> = Vec::new();
     let mut track_rows: Vec<(u32, usize)> = Vec::new();
@@ -197,7 +197,7 @@ fn start_range_move(
         anchors,
         track_rows,
         automation_anchors,
-        origin_automation,
+        grabbed,
     });
     true
 }
@@ -402,7 +402,7 @@ fn automation_clip(
     {
         let tracks: Vec<u32> = sel.track_row_ids().collect();
         let range = (sel.start_beat, sel.end_beat);
-        claim.session |= start_range_move(ui, f, Some(sel), range, &tracks, pos, Some(key));
+        claim.session |= start_range_move(ui, f, Some(sel), range, &tracks, pos, ArrangementClipRef::Lane(key));
         return;
     }
     // #071: 掴んだ clip が選択集合に含まれていれば選択中の全 clip を一括で。

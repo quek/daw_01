@@ -15,7 +15,6 @@ use super::parts::push_rounded;
 use super::*;
 use crate::app_types::ProjectTransferPayload;
 use crate::clipboard::{ClipboardPayload, LauncherCellCopy};
-use crate::event_launcher::LauncherRow;
 use crate::view::launcher_bridge::row_of;
 use crate::view::session_drop::{self, CellPoint, CellSlot};
 
@@ -38,7 +37,7 @@ pub(super) fn overlays(
     let Some(cells) = session_drop::transfer_cells(p) else { return };
     let style = ghost_style(f.style, ClipCopyMode::CloneIndependent);
     // 格子の上なら着地スロット、外なら (停止列 / 見出し / つかみ代) カーソル追従ゴースト。
-    let slots = target_slots(app, f, pos, &cells);
+    let slots = target_slots(app, f, pos, p, &cells);
     if slots.is_empty() {
         cursor_ghost(hctx, f, pos, style);
         return;
@@ -54,13 +53,13 @@ pub(super) fn overlays(
 }
 
 /// ポインタの (行, 列) を原点に、各セルの相対位置を足した着地スロット群。
-fn target_slots(app: &AppData, f: &ArrangementFrame<'_>, pos: (f32, f32), cells: &[LauncherCellCopy]) -> Vec<(CellSlot, u32)> {
+fn target_slots(app: &AppData, f: &ArrangementFrame<'_>, pos: (f32, f32), p: &ProjectTransferPayload, cells: &[LauncherCellCopy]) -> Vec<(CellSlot, u32)> {
     let Some((row, scene_index)) = super::xfer_slot_at(f, pos) else {
         return Vec::new();
     };
-    let rows: Vec<LauncherRow> = f.rows.iter().map(|r| row_of(r.key)).collect();
+    let rows = app.launcher_rows_in(LauncherPane::Band);
     let at = CellPoint { row: row.map(row_of), scene_index, gap: None };
-    session_drop::transfer_slots(app, &rows, at, cells).into_iter().flatten().collect()
+    session_drop::transfer_slots(app, &rows, at, p, cells).into_iter().flatten().collect()
 }
 
 /// 最後の行の下に作る `n` 本目のトラックの、シーン `scene` のゴースト。
@@ -88,14 +87,19 @@ fn cursor_ghost(
     });
 }
 
-/// トラックを運んでいるときの行の挿入線 (その行の直上に入る)。
+/// トラックを運んでいるときの行の挿入線 (指した行のトラックの直上に入る。マスターの行と余白は一番下)。
 fn track_insert_line(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
     pos: (f32, f32),
 ) {
-    let Some(row) = layout::row_at_y(f, pos.1) else { return };
-    let top = layout::row_screen_top(f, &row);
+    if !f.launcher.grid.contains(pos.0, pos.1) {
+        return;
+    }
+    let track = layout::row_at_y(f, pos.1).map(|r| row_of(r.key).track_id()).filter(|id| *id != MASTER_TRACK_ID);
+    let row = track.and_then(|id| f.rows.iter().find(|r| r.key == ArrangementRowKey::Track(id)));
+    let bottom = || f.rows.last().map_or(f.launcher.grid.y, |r| layout::row_screen_top(f, r) + r.height);
+    let top = row.map_or_else(bottom, |r| layout::row_screen_top(f, r));
     let pane = f.launcher.pane;
     let h = f.style.reorder_drop_indicator_h;
     hctx.with_clip_rect(pane, |hctx| {

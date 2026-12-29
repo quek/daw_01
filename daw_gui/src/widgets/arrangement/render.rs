@@ -191,7 +191,7 @@ pub(super) fn dispatch(
     };
 
     ui.heavy(("arrangement_inner", &f.id), |hctx| {
-        render_arrangement_heavy(hctx, f, &heavy, overlays);
+        render_arrangement_heavy(hctx, app, f, &heavy, overlays);
     });
 }
 
@@ -228,6 +228,7 @@ pub(super) struct HeavyInput {
 
 fn render_arrangement_heavy(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
+    app: &AppData,
     f: &ArrangementFrame<'_>,
     heavy: &HeavyInput,
     overlays: &Overlays,
@@ -423,7 +424,7 @@ fn render_arrangement_heavy(
         }
         // §5.6: 別タブから運んできているクリップ / セル / トラックの着地プレビュー。
         if let Some(p) = heavy.xfer.as_ref() {
-            xfer_ghost::draw(hctx, f, p);
+            xfer_ghost::draw(hctx, app, f, p);
         }
         if let Some(acd) = overlays.automation_clip.as_ref() {
             acd.draw_ghosts(hctx, f);

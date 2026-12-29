@@ -794,20 +794,16 @@ pub(super) fn drag_preview_geometry(
     kind: ClipDragKind,
     beat_delta: f64,
     track_delta: i32,
-    min_idx: usize,
     min_len: f64,
 ) -> (f64, f64, usize) {
     match kind {
         ClipDragKind::Move => {
-            let new_start = (anchor.start_beat + beat_delta).max(0.0);
-            // `min_idx` = master row があれば 1 (release commit の `min_idx_i32` と
-            // 同じ下限)。 揃えないと最上端で preview が master 行に ghost を描き
-            // preview ≠ commit になる (review — overlay/commit 完全一致の原則)。
-            //
+            let new_start = anchor.start_beat + beat_delta;
+            // 置けない行 (master など) に当たる分は、`ClipDragSession::keep_landing` が先に外している。
             // **下側は clamp しない** — 最終行より下は「落とすと増える新しいトラックの
             // 行」で、commit (`release.rs`) もその行へ着地させる (Ableton Live と同じ)。
             #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-            let new_idx = (anchor.track_index as i32 + track_delta).max(min_idx as i32);
+            let new_idx = anchor.track_index as i32 + track_delta;
             #[allow(clippy::cast_sign_loss)]
             let new_idx_u = new_idx.max(0) as usize;
             (new_start, anchor.len_beats, new_idx_u)
@@ -869,13 +865,9 @@ pub(super) fn draw_drag_preview<M: ?Sized + 'static>(
     };
     let inset = clip_content_inset_top(style);
 
-    // master row prepend 済みなら drop 先下限は 1 (release commit と同じ guard)。
-    let min_idx = usize::from(
-        visible_tracks.first().is_some_and(|t| t.id == MASTER_TRACK_ID),
-    );
     for a in &nd.anchors {
         let (start, len, new_idx) =
-            drag_preview_geometry(*a, nd.kind, beat_delta, track_delta, min_idx, min_len);
+            drag_preview_geometry(*a, nd.kind, beat_delta, track_delta, min_len);
         // 最終行より下 (= 落とすと増える新しいトラックの行) は `tops` に無いので、
         // 最終行の下端から行高きざみで外挿する (commit 側の着地規則と同じ数え方)。
         let row_top = match tops.get(new_idx).copied() {
@@ -1217,11 +1209,7 @@ pub(super) fn draw_time_range_overlay<M: ?Sized + 'static>(
         return;
     }
     for row in rows {
-        let covered = match row.key {
-            ArrangementRowKey::Track(id) => sel.has_lane(common::model::LaneRef::Track(id)),
-            ArrangementRowKey::Lane(key) => sel.has_lane(common::model::LaneRef::Automation(key)),
-        };
-        if !covered {
+        if !sel.has_lane(row.key.lane_ref()) {
             continue;
         }
         let top = lanes.y - view.track_top + row.content_top;

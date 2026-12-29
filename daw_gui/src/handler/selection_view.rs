@@ -943,6 +943,7 @@ impl AppData {
             return;
         };
         let (start, end) = clip.song_window();
+        self.cur.selection.range_anchor = Some(RangeEnd::Clip(target));
         // ピアノロールを触っていて、クリップの範囲を持っていない: いまの相手のクリップに足す。
         if additive && !self.cur.selection.opened.clips.is_empty() {
             let mut targets = self.selected_clip_refs();
@@ -988,6 +989,7 @@ impl AppData {
     fn apply_clip_range(&mut self, targets: &[ClipKey], jump_view: bool) {
         let next = clip_range(self.cur.song_doc.song(), targets);
         self.set_time_selection(next);
+        self.anchor_among(targets.iter().copied().map(RangeEnd::Clip));
         self.cur.recording.step_run = None;
         if jump_view
             && let Some(p) = self.selected_clip_ref()

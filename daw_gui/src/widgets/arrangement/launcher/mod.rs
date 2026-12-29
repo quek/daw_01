@@ -41,6 +41,10 @@ pub(super) const ZERO_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 pub(crate) mod build;
 /// セルを掴んで運ぶ session。帯と Mixer の格子で 1 つを共有する。
 pub(crate) mod carry;
+/// 掴んだセルを、別のタブと別のプロセスの窓へ持ち出す。
+pub(crate) mod carry_out;
+/// アレンジのクリップをセルへ運ぶ (Mixer の格子も使う)。
+pub(crate) mod clip_carry;
 /// セルの中身の写像と曲線。
 mod cell_curve;
 /// クリップのあるセルの描き方 (Mixer の格子も使う)。
@@ -251,10 +255,23 @@ pub enum ArrangementClipRef {
     Lane(AutomationClipKey),
 }
 
+impl ArrangementClipRef {
+    /// クリップが居る行。
+    #[must_use]
+    pub fn row(self) -> ArrangementRowKey {
+        match self {
+            Self::Track(k) => ArrangementRowKey::Track(k.track_id),
+            Self::Lane(k) => ArrangementRowKey::Lane(k.lane_key()),
+        }
+    }
+}
+
 /// アレンジのクリップをセルへ落とした 1 件。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ClipToCellDrop {
     pub from: ArrangementClipRef,
+    /// 運ぶ区間 (曲の拍)。
+    pub span: (f64, f64),
     pub to_row: ArrangementRowKey,
     pub to_scene_index: u32,
 }
@@ -657,7 +674,6 @@ pub(super) enum LauncherButton {
 pub(crate) struct LauncherState {
     pub(super) pane_width_drag: Option<PaneWidthDragSession>,
     pub(super) col_width_drag: Option<ColWidthDragSession>,
-    pub(super) scene_drag: Option<SceneDragSession>,
     /// 押しっぱなしのボタン。
     pub(super) held_button: Option<LauncherButton>,
     /// press / release が積んだ意図。`release::commit` が `ArrangementResponse` へ移す。
@@ -665,13 +681,6 @@ pub(crate) struct LauncherState {
     /// press ブロック中は `widget_state` を借りていて `push_edit` も `response` への
     /// 書き込みもできないので、いったんここへ貯める (`PressActions` と同じ理由)。
     pub(super) pending_intents: Vec<LauncherIntent>,
-}
-
-impl LauncherState {
-    /// 帯からシーンの見出しを運んでいるか (セルは [`carry::current`])。
-    pub(super) fn carrying_scene(&self) -> bool {
-        self.scene_drag.is_some()
-    }
 }
 
 /// このフレームに生きている / 離した session (`LiveSessions` / `ReleasedSessions` と同 idiom)。

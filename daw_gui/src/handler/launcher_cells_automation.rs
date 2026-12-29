@@ -22,81 +22,77 @@ use common::model::{
 use super::launcher_cells::row_accepts_cells;
 use crate::event_launcher::{LauncherCellKey, LauncherDropMode, LauncherRow};
 
-/// トラック `track_id` の全レーンについて、窓 `[start, end)` のオートメーションを列
-/// `dest_scene` のレーン行セルへ運ぶ。戻り値は作ったセルの key。
-///
-/// `mode` の意味はクリップと同じ: `Move` は元のクリップをレーンから消す、`CopyLinked` は
-/// 中身を共有、`CopyIndependent` は中身を fork する。
-pub(crate) fn carry_track_automation_to_cells(
+/// トラック `track_id` のレーン (`skip` のほか) について、窓 `[start, end)` のオートメーションを列 `dest_scene` のレーン行セルへ
+/// 運ぶ。
+pub(super) fn carry_track_automation_to_cells(
     song: &mut Song,
     track_id: u32,
-    start: f64,
-    end: f64,
+    window: (f64, f64),
     dest_scene: u32,
     mode: LauncherDropMode,
-) -> Vec<LauncherCellKey> {
-    let mut made = Vec::new();
-    if at_or_after(start, end) {
-        return made;
-    }
-    let Some(track) = song.track_by_id(track_id) else {
-        return made;
-    };
-    let lane_ids: Vec<u32> = track.automation_lanes.iter().map(|l| l.id).collect();
-    for lane_id in lane_ids {
-        let row = LauncherRow::Lane(AutomationLaneKey { track: track_id, lane: lane_id });
+    skip: &[AutomationLaneKey],
+) {
+    let Some(track) = song.track_by_id(track_id) else { return };
+    let lanes: Vec<_> = track.automation_lanes.iter().map(|l| AutomationLaneKey { track: track_id, lane: l.id }).collect();
+    for lane in lanes {
         // セルを置けないレーン (テンポ / 拍子) は運ばない (`CreateCell` と同じ門番)。
-        if !row_accepts_cells(song, row) {
+        if skip.contains(&lane) || !row_accepts_cells(song, LauncherRow::Lane(lane)) {
             continue;
         }
-        // 窓に掛かるクリップを、窓で切った形で運ぶ。
-        let Some(lane) = song.automation_lane_by_key(track_id, lane_id) else {
-            continue;
-        };
-        let default_value = lane.default_value;
-        let range = common::automation::target_range(&lane.target, None);
-        let inside: Vec<AutomationClip> = lane.clips.iter().filter_map(|c| c.piece(start, end)).collect();
-        if inside.is_empty() {
-            continue;
+        if let Some(clip) = lane_window_clip(song, lane, window) {
+            put_lane_cell(song, (lane, window), (lane, dest_scene), clip, mode);
         }
-        let aligned = |c: &AutomationClip| same_span((c.start_beat, c.window_end()), (start, end));
-        let shared = matches!(inside.as_slice(), [c] if aligned(c));
-        let mut cell_clip = match inside.as_slice() {
-            // 窓とぴったり同じ 1 つ: そのまま運ぶ (中身は共有)。
-            [c] if shared => AutomationClip { id: 0, start_beat: 0.0, ..c.clone() },
-            // それ以外: 窓の中の曲線を、窓全体を覆う 1 つの content に畳む。
-            many => {
-                let content = merge_window(&song.clip_contents, many, (start, end), default_value, range);
-                let cid = song.alloc_content_id();
-                song.clip_contents.insert(cid, ClipContent::Automation(content));
-                AutomationClip {
-                    id: 0,
-                    start_beat: 0.0,
-                    length_beats: end - start,
-                    content_id: cid,
-                    ..AutomationClip::default()
-                }
-            }
-        };
-        if mode == LauncherDropMode::CopyIndependent && shared {
-            cell_clip.content_id = song.fork_content(cell_clip.content_id);
-        }
-        let Some(lane) = song.automation_lane_by_key_mut(track_id, lane_id) else {
-            continue;
-        };
-        let id = lane.alloc_clip_id();
-        cell_clip.id = id;
-        lane.put_session_clip(SessionAutomationClip {
-            scene_id: dest_scene,
-            clip: cell_clip,
-            launch: LaunchSettings::default(),
-        });
-        if mode == LauncherDropMode::Move {
-            lane.carve_clip_range(start, end, None);
-        }
-        made.push(LauncherCellKey::Lane(AutomationClipKey { track: track_id, lane: lane_id, clip: id }));
     }
-    made
+}
+
+/// レーンの窓 `(start, end)` のオートメーションを、セルに入れる 1 つのクリップにする (元は触らない)。窓に何も無ければ `None`。
+pub(super) fn lane_window_clip(song: &mut Song, lane: AutomationLaneKey, (start, end): (f64, f64)) -> Option<AutomationClip> {
+    if at_or_after(start, end) {
+        return None;
+    }
+    let lane = song.automation_lane_by_key(lane.track, lane.lane)?;
+    let inside: Vec<AutomationClip> = lane.clips.iter().filter_map(|c| c.piece(start, end)).collect();
+    match inside.as_slice() {
+        [] => None,
+        // 窓とぴったり同じ 1 つ: そのまま運ぶ (中身は共有)。
+        [c] if same_span((c.start_beat, c.window_end()), (start, end)) => Some(c.clone()),
+        // それ以外: 窓の中の曲線を、窓全体を覆う 1 つの content に畳む。
+        many => {
+            let range = common::automation::target_range(&lane.target, None);
+            let content = merge_window(&song.clip_contents, many, (start, end), lane.default_value, range);
+            let content_id = song.alloc_content_id();
+            song.clip_contents.insert(content_id, ClipContent::Automation(content));
+            Some(AutomationClip { start_beat: start, length_beats: end - start, content_id, ..AutomationClip::default() })
+        }
+    }
+}
+
+/// [`lane_window_clip`] の `clip` を、行 `to` のシーン `scene` のセルに置く。`from` = 元のレーンと窓。`mode` の意味はクリップと
+/// 同じ: `Move` は元をレーンから消す、`CopyLinked` は中身を共有、`CopyIndependent` は中身を分ける。
+pub(super) fn put_lane_cell(
+    song: &mut Song,
+    (from, window): (AutomationLaneKey, (f64, f64)),
+    (to, scene): (AutomationLaneKey, u32),
+    clip: AutomationClip,
+    mode: LauncherDropMode,
+) -> Option<LauncherCellKey> {
+    let lane = song.automation_lane_by_key_mut(to.track, to.lane)?;
+    let id = lane.alloc_clip_id();
+    let clip = AutomationClip { id, start_beat: 0.0, ..clip };
+    lane.put_session_clip(SessionAutomationClip { scene_id: scene, clip, launch: LaunchSettings::default() });
+    let made = AutomationClipKey { track: to.track, lane: to.lane, clip: id };
+    match mode {
+        LauncherDropMode::Move => {
+            if let Some(lane) = song.automation_lane_by_key_mut(from.track, from.lane) {
+                lane.carve_clip_range(window.0, window.1, None);
+            }
+        }
+        LauncherDropMode::CopyIndependent => {
+            song.unshare_automation_clip(made);
+        }
+        LauncherDropMode::CopyLinked => {}
+    }
+    Some(LauncherCellKey::Lane(made))
 }
 
 /// 窓 `[start, end)` の中で聞こえていた曲線を 1 つの content (窓の先頭 = 拍 0) に写す。

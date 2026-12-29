@@ -12,6 +12,16 @@ pub struct PianorollOpened {
     pub viewed: Vec<common::model::ClipKey>,
 }
 
+/// 範囲で選ぶ面でクリックできる物 (Shift+クリックの両端)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeEnd {
+    /// アレンジのクリップ。
+    Clip(common::model::ClipKey),
+    Note(crate::note_ops::NoteKey),
+    /// オーディオエディタのイベント (`AudioEvent::id`)。
+    AudioEvent { clip: common::model::ClipKey, event: u32 },
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SelectionState {
     /// **選択の SSoT** — 「時間区間 × レーン集合」1 本
@@ -22,6 +32,9 @@ pub struct SelectionState {
     /// 「レーン」 は面ごとに読み替える — アレンジャーはトラック行 /
     /// オートメーションレーン行、 ピアノロールは鍵盤行、 オーディオエディタは波形行。
     pub time: Option<common::model::TimeSelection>,
+    /// Shift+クリックで [`Self::time`] を伸縮する起点。最後にクリックした (素か Ctrl)・動かした・描いた物。範囲から外れたら無いのと同じ
+    /// (`AppData::live_range_anchor`)。
+    pub range_anchor: Option<RangeEnd>,
     /// 直接クリックして選んだ、クリップの窓の外に隠れたノート。隠れたノートは範囲に入っていても選ばれず
     /// (`AppData::selected_notes`)、これだけが例外。範囲を選び直すと外れる。
     pub hidden_note: Option<crate::note_ops::NoteKey>,

@@ -173,6 +173,7 @@ pub(super) fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
                 .iter()
                 .map(|d| EvClipToCell {
                     from: clip_ref_of(d.from),
+                    span: d.span,
                     to_row: row_of(d.to_row),
                     to_scene_index: d.to_scene_index as usize,
                 })

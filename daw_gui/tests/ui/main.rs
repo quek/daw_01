@@ -12,6 +12,7 @@ mod auto_filter_panel;
 mod automation_editor;
 mod automation_hover_visual;
 mod camera_lane_widget;
+mod carry_table;
 mod chain_split_click;
 mod chord_band_visual;
 mod chord_band_widget;

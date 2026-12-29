@@ -10,10 +10,11 @@ use crate::event_launcher::{LauncherEvent, LauncherPane, LauncherRow};
 use crate::handler::launcher_cells::cell_key_in_row;
 use crate::view::launcher_bridge::{convert, row_of};
 use crate::view::mixer_columns::MixerColumns;
+use crate::view::session_drop::CellSlot;
 use crate::view::mixer_launcher::{self as ml, GridPlace, View};
 use crate::widgets::arrangement::launcher::build::arrangement_row_key;
 use crate::widgets::arrangement::launcher::carry::{self, ghost_style};
-use crate::widgets::arrangement::{ArrangementRowKey, LauncherCellKey, LauncherIntent};
+use crate::widgets::arrangement::{ArrangementRowKey, ClipCopyMode, LauncherCellKey, LauncherIntent};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// セルの本体 `body` の press = 掴む。境目のつかみ代の上では掴まない。`(row, scene_index, clip_id)` = そのセル。
@@ -43,44 +44,73 @@ pub(super) fn press(
     };
     let selected = &app.cur.selection.selected_launcher_cells;
     let cells = carry::grab_set(primary, columns.rows().map(arrangement_row_key), &view.scenes, clip_at, |k| selected.contains(&k));
-    carry::grab(app.pk(), ui, carry::Grab { owner, pane: LauncherPane::Mixer, primary, cells, size: (body.w, body.h) });
+    carry::grab(app, ui, carry::Grab { owner, pane: LauncherPane::Mixer, primary, cells, size: (body.w, body.h) });
 }
 
 /// 格子の上を運んでいる間は着地先にゴーストを出し、離したら確定する。動かさずに離したら選ぶ。列を全部描いた後に呼ぶ
-/// (列の画面の位置は横スクロールの外で分かる)。`pane` = Mixer の面。
-pub(super) fn land(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, place: GridPlace, pane: Rect) {
-    let Some(cd) = carry::current(ui) else { return };
-    carry::set_over_mixer(ui, pane.contains(cd.last_mouse.0, cd.last_mouse.1));
+/// (列の画面の位置は横スクロールの外で分かる)。
+pub(super) fn land(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, place: GridPlace) {
     let released = ui.pointer().primary_just_released;
+    let rows = || columns.rows().map(arrangement_row_key).collect::<Vec<_>>();
+    #[allow(clippy::cast_possible_truncation)]
+    let target = |(x, y)| place.slot_at(view, columns, x, y).map(|at| (arrangement_row_key(at.row), at.scene_index as u32));
+    // アレンジのクリップ。格子の外 (フェーダーなど) では何も起きない。
+    if let Some(clips) = carry::take_clips(ui) {
+        let Some(target) = target(clips.at) else { return };
+        let landing = clips.plan(app, &rows(), target);
+        if released {
+            landing.explain(ui);
+            send(ui, &LauncherIntent::DropClipsToCells { drops: landing.items, mode: clips.mode });
+        } else {
+            let slots = landing.items.iter().map(|d| (CellSlot::Row(row_of(d.to_row)), d.to_scene_index));
+            ghosts(ui, view, columns, place, slots, clips.mode);
+        }
+        return;
+    }
+    let Some(cd) = carry::current(ui) else { return };
     if !cd.moved() {
-        if released && cd.pane == LauncherPane::Mixer {
-            let m = cd.modifiers();
+        if released && cd.grip.pane == LauncherPane::Mixer {
+            let m = cd.grip.modifiers();
             let cell = cell_key_in_row(row_of(cd.primary.row), cd.primary.clip_id);
             ml::send(ui, LauncherEvent::SelectCell { cell, modifier: SelectModifier::from_modifiers(m.shift, m.ctrl), pane: LauncherPane::Mixer });
         }
         return;
     }
-    let (x, y) = cd.last_mouse;
-    let Some(at) = place.slot_at(view, columns, x, y) else { return };
-    let rows: Vec<ArrangementRowKey> = columns.rows().map(arrangement_row_key).collect();
-    #[allow(clippy::cast_possible_truncation)]
-    let moves = carry::plan_moves(app, &cd, &rows, (arrangement_row_key(at.row), at.scene_index as u32));
+    let Some(target) = cd.grip.at().and_then(target) else { return };
+    let landing = carry::plan_moves(app, &cd, &rows(), target);
     if released {
-        carry::explain_refusal(app, ui, &cd, arrangement_row_key(at.row));
+        landing.explain(ui);
+        send(ui, &LauncherIntent::MoveCells { moves: landing.items, mode: cd.grip.mode() });
+    } else if !landing.items.is_empty() {
+        carry::mark_landed(ui);
+        let slots = landing.items.iter().map(|m| (CellSlot::Row(row_of(m.to_row)), m.to_scene_index));
+        ghosts(ui, view, columns, place, slots, cd.grip.mode());
     }
-    if moves.is_empty() {
-        return;
+}
+
+/// 帯と同じ意図を送る (運ぶものが無ければ何も起きない)。
+fn send(ui: &mut Ui<'_, AppData>, intent: &LauncherIntent) {
+    if let Some(ev) = convert(intent) {
+        ml::send(ui, ev);
     }
-    if released {
-        if let Some(ev) = convert(&LauncherIntent::MoveCells { moves, mode: cd.mode() }) {
-            ml::send(ui, ev);
-        }
-        return;
-    }
-    carry::mark_landed(ui);
-    let (fill, border) = ghost_style(&view.style, cd.mode());
-    for m in moves {
-        if let Some((r, clip)) = place.rect_of(view, columns, row_of(m.to_row), m.to_scene_index as usize) {
+}
+
+/// 着地先のセルにゴーストを敷く。
+pub(super) fn ghosts(
+    ui: &mut Ui<'_, AppData>,
+    view: &View<'_>,
+    columns: &MixerColumns,
+    place: GridPlace,
+    slots: impl Iterator<Item = (CellSlot, u32)>,
+    mode: ClipCopyMode,
+) {
+    let (fill, border) = ghost_style(&view.style, mode);
+    for (slot, scene) in slots {
+        let at = match slot {
+            CellSlot::Row(row) => place.rect_of(view, columns, row, scene as usize),
+            CellSlot::NewTrack(n) => Some(place.new_track_rect(view, columns, n, scene as usize)),
+        };
+        if let Some((r, clip)) = at {
             let r = Rect { x: r.x + 1.0, y: r.y + 1.0, w: r.w - 2.0, h: r.h - 2.0 };
             ui.push_rect(carry::ghost_rect(r, fill, border, Some(clip)));
         }

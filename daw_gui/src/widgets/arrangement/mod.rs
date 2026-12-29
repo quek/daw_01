@@ -641,6 +641,17 @@ pub enum ArrangementRowKey {
     Lane(common::model::AutomationLaneKey),
 }
 
+impl ArrangementRowKey {
+    /// 範囲選択でのこの行。
+    #[must_use]
+    pub fn lane_ref(self) -> common::model::LaneRef {
+        match self {
+            Self::Track(id) => common::model::LaneRef::Track(id),
+            Self::Lane(key) => common::model::LaneRef::Automation(key),
+        }
+    }
+}
+
 /// r.md #63: widget がこのフレームにレイアウトした行 1 つ。
 ///
 /// `content_top` は **content 空間** (= `ui_prefs.arrange_track_top` と同じ原点、
@@ -1515,8 +1526,6 @@ pub(crate) struct RangeDragSession {
 #[derive(Debug, Default)]
 pub(crate) struct ArrangementState {
     clip_drag: Option<ClipDragSession>,
-    /// §5.6: 内部ドラッグ中にタブ帯のタブへ乗り始めた時刻 (spring-loaded 昇格の計時)。
-    tab_hover: Option<(common::protocol::ProjectKey, std::time::Instant)>,
     /// 時間範囲のドラッグ (矩形選択 / 投げ縄を置き換えたもの)。
     range_drag: Option<RangeDragSession>,
     loop_drag: Option<LoopDragSession>,
@@ -1583,7 +1592,6 @@ impl ArrangementState {
             || self.section_drag.is_some()
             || self.launcher.pane_width_drag.is_some()
             || self.launcher.col_width_drag.is_some()
-            || self.launcher.scene_drag.is_some()
     }
 }
 
@@ -1597,14 +1605,18 @@ fn compute_clip_drag_beat_delta(
     snap: &SnapConfig,
     zoom_x_px_per_beat: f32,
 ) -> f64 {
-    let Some(a0) = nd.anchors.first() else {
-        return raw_beat_delta;
-    };
-    let pivot = match nd.kind {
-        ClipDragKind::Move | ClipDragKind::ResizeLeft => a0.start_beat,
-        ClipDragKind::ResizeRight => a0.start_beat + a0.len_beats,
-    };
-    snap.snap_delta_at_pivot(pivot, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat)
+    let delta = nd.anchors.first().map_or(raw_beat_delta, |a0| {
+        let pivot = match nd.kind {
+            ClipDragKind::Move | ClipDragKind::ResizeLeft => a0.start_beat,
+            ClipDragKind::ResizeRight => a0.start_beat + a0.len_beats,
+        };
+        snap.snap_delta_at_pivot(pivot, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat)
+    });
+    match nd.kind {
+        // 曲の頭では範囲ごと止まる (`AppData::move_time_range` と同じ。クリップごとに止めると、間隔が詰まって見える)。
+        ClipDragKind::Move => delta.max(-nd.move_range.0),
+        _ => delta,
+    }
 }
 
 /// clip Move の track 移動量 (visible 行数)。 press 時と現在の pointer y をそれぞれ

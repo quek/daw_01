@@ -67,41 +67,19 @@ pub(crate) fn push_scene_head(
     }
 }
 
-/// シーンの見出しを掴んだ drag (並べ替え / アレンジへの持ち出し)。
+/// シーンの見出しを掴んだ drag (並べ替え / アレンジへの持ち出し)。置き場は [`carry`]。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SceneDragSession {
+    pub grip: carry::Grip,
     pub scene_id: u32,
-    pub anchor_mouse: (f32, f32),
-    pub last_mouse: (f32, f32),
-    /// 修飾キー (セルの drag と同 idiom)。release フレームでは更新しない (`drag` module doc の race)。
-    pub last_ctrl: bool,
-    pub last_shift: bool,
-    pub last_alt: bool,
 }
 
 impl SceneDragSession {
-    #[must_use]
-    pub(crate) fn begin(scene_id: u32, pos: (f32, f32), m: daw_ui_platform::Modifiers) -> Self {
-        Self {
-            scene_id,
-            anchor_mouse: pos,
-            last_mouse: pos,
-            last_ctrl: m.ctrl,
-            last_shift: m.shift,
-            last_alt: m.alt,
-        }
-    }
-
-    /// 押したままのフレームに、ポインタと修飾キーを写す。
-    pub(crate) fn follow(&mut self, pos: (f32, f32), m: daw_ui_platform::Modifiers) {
-        (self.last_mouse, self.last_ctrl, self.last_shift, self.last_alt) = (pos, m.ctrl, m.shift, m.alt);
-    }
-
     /// クリックでなく運んでいるか。押しただけで見た目を出すと「出ているのに離しても動かない」に見えるので、
     /// 見た目も確定もここを通す。
     #[must_use]
     pub(crate) fn moved(&self) -> bool {
-        let (dx, dy) = (self.last_mouse.0 - self.anchor_mouse.0, self.last_mouse.1 - self.anchor_mouse.1);
+        let (dx, dy) = self.grip.delta();
         dx.hypot(dy) >= REORDER_DRAG_THRESHOLD_PX
     }
 

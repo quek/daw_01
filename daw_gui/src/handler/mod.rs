@@ -106,6 +106,7 @@ pub mod note_nudge;
 pub mod note_place;
 pub mod notes;
 pub(crate) mod pianoroll_open;
+mod range_anchor;
 /// 右カラムの段 (アレンジ / Mixer / エディタ) の開閉。
 pub mod panels;
 pub mod plugin_dirty;
