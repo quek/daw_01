@@ -25,13 +25,7 @@ impl AppData {
             return;
         }
         self.edit_song_checked(|song| {
-            let Some(c) = midi_content_mut(song, clip) else { return false };
-            if c.lyric_text == text {
-                return false;
-            }
-            c.lyric_text = text;
-            common::lyric_text::apply(c);
-            true
+            midi_content_mut(song, clip).is_some_and(|c| common::lyric_text::set_text(c, text))
         });
         self.request_lyric_readings();
     }
@@ -268,6 +262,18 @@ mod tests {
         app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 1), 0.0, 65)])));
         app.handle_event(AppEvent::DeleteNotes(vec![note(A, 2)]));
         assert_eq!(lyrics(&app, A), pair("さくら", "しゃら・く"));
+
+        // 本文のほかの行を直しても戻らない (L で空にしたノートも、空のまま)。受け持つ字が変われば、その字になる。
+        let write = |app: &mut AppData, text: &str| app.handle_event(AppEvent::Lyrics(LyricEvent::SetClipText { clip: A, text: text.into() }));
+        let mut app = app_with(sung("さくら\nうみ", 5, 60), sung("", 0, 62));
+        app.handle_event(AppEvent::SetNoteLyrics(vec![(note(A, 1), Some("しゃら".into())), (note(A, 4), None)]));
+        write(&mut app, "さくら\nうめ");
+        assert_eq!(lyrics(&app, A), pair("さくら\nうめ", "しゃら・く・ら・_・め"));
+        write(&mut app, "さけ\nうめ");
+        assert_eq!(lyrics(&app, A), pair("さけ\nうめ", "しゃら・け・う・め・め"), "後ろは 1 つずつ前へ");
+        write(&mut app, "");
+        write(&mut app, "さくら\nうみ");
+        assert_eq!(lyrics(&app, A), pair("さくら\nうみ", "さ・く・ら・う・み"), "本文を入れ直せば、全部その字になる");
 
         // 直した字で隣の「う」の歌い方が変わったら、隣のかなも変わる。
         let mut spoken = sung("そうだ", 3, 60);
