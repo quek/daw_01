@@ -16,6 +16,7 @@ use common::protocol::{AudioCommand, CellPress};
 use common::worker_bridge::WorkerBridgeHandle;
 
 mod bypass;
+mod cell_laps;
 mod loop_edges;
 mod loop_turns;
 
