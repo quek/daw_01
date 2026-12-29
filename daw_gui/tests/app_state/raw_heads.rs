@@ -481,3 +481,65 @@ fn 移調した隣の片を伸ばして現しても_割り口の素材から鳴�
         }
     }
 }
+
+/// 別の曲へ貼ると素材の id が替わるが、片の頭の素材は変わらない (クリップ・セル・トラックのどれで貼っても)。
+#[test]
+fn 素材の_id_が替わる曲へ貼っても_頭の素材は変わらない() {
+    use daw_gui::event_launcher::{
+        ArrangementClipRef, ClipToCellDrop, LauncherCellKey, LauncherDropMode, LauncherEvent, LauncherPane, LauncherRow,
+    };
+    use daw_gui::state::LauncherFocus;
+    use daw_gui::widgets::select_modifier::SelectModifier;
+    let row = LauncherRow::Track(TRACK);
+    let mut from = app(StretchMode::Raw);
+    from.edit_song(|song| {
+        song.split_clip(CLIP, &[4.0]);
+        // 前の片が並んでいると、貼った先のテンポでその続きから鳴る。
+        song.tracks[0].clips.retain(|c| c.id != CLIP.clip_id);
+    });
+    let back = ClipKey { track_id: TRACK, clip_id: at(&from, 4.0).id };
+    let want = head(&from, &at(&from, 4.0));
+    let clips = copied(&mut from, 4.0);
+    from.copy_tracks(vec![TRACK]);
+    let tracks = ClipboardEnvelope::from_json(&from.ui_ephemeral.pending_clipboard_write.take().expect("写し")).expect("写し");
+    let drop = ClipToCellDrop { from: ArrangementClipRef::Track(back), span: (4.0, 8.0), to_row: row, to_scene_index: 0 };
+    from.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells { drops: vec![drop], mode: LauncherDropMode::CopyLinked }));
+    let clip_id = from.cur.song_doc.song().tracks[0].session_clips[0].clip.id;
+    let cell = LauncherCellKey::Track(ClipKey { track_id: TRACK, clip_id });
+    let modifier = SelectModifier::Single;
+    from.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell { cell, modifier, pane: LauncherPane::Band }));
+    let cells = ClipboardEnvelope::from_json(&from.copy_launcher_cells_clip().expect("写せる").0).expect("写し");
+
+    let other = || {
+        let mut to = app(StretchMode::Raw);
+        to.edit_song(|song| {
+            // 同じ id は別の素材。
+            song.media.audio_sources.get_mut(&1).expect("素材").path = AudioSourcePath::Absolute("/raw-heads/b.wav".into());
+            song.ids.next_audio_source_id = 2;
+            song.tracks[0].clips.clear();
+            song.song_lanes.clear();
+            song.bpm = 90.0;
+        });
+        to
+    };
+    let check_head = |app: &AppData, what: &str, clip: &Clip| {
+        let song = app.cur.song_doc.song();
+        assert_ne!(song.clip_contents[&clip.content_id].audio_events().expect("audio")[0].source_id, 1, "前提: {what} の素材の id が替わる");
+        close(what, head(app, clip), want);
+    };
+
+    let mut to = other();
+    paste(&mut to, clips, false, 30.0);
+    check_head(&to, "クリップ", &at(&to, 30.0));
+
+    let mut to = other();
+    paste(&mut to, tracks, false, 0.0);
+    let song = to.cur.song_doc.song();
+    let track = song.tracks.iter().find(|t| t.id != TRACK && !t.clips.is_empty()).expect("貼ったトラック");
+    check_head(&to, "トラック", track.clips.iter().find(|c| (c.start_beat - 4.0).abs() < 1e-6).expect("後ろの片"));
+
+    let mut to = other();
+    let ClipboardPayload::LauncherCells(payload) = cells.payload else { panic!("セルの写し") };
+    to.paste_launcher_cells(payload, 0, LauncherFocus { row, scene_index: 0 }, &cells.media);
+    check_head(&to, "セル", &to.cur.song_doc.song().tracks[0].session_clips[0].clip.clone());
+}

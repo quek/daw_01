@@ -672,7 +672,7 @@ impl AppData {
                 let track_id = song.tracks[target_idx].id;
                 // clipboard が運んできた窓・声・mute・コードの記録 (同じプロジェクトだけ) を復元する (`ClipCopy::to_clip`)。
                 let start = (at_beat + cc.start_beat).max(0.0);
-                let Some(clip_id) = song.place_clip(track_id, cc.to_clip(song, start, content_id, same_project)) else {
+                let Some(clip_id) = song.place_clip(track_id, cc.to_clip(song, start, content_id, same_project, &media_remap)) else {
                     continue;
                 };
                 // 住所は **安定 id**。 index (`target_idx` / `clips.len()`) で組むと
