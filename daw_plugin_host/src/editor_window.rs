@@ -14,6 +14,7 @@
 //!   エディタ窓の上のもの。
 //! - ホストのショートカット (r.md #36) = エディタ窓に掛けた passive key grab ([`set_key_grabs`])。どのキーを掛けるか
 //!   は `crate::editor_keys`。
+//! - キーボードの focus を、ほかの窓から戻ったときにプラグインの子窓へ戻す (`crate::editor_focus`)。
 //! - 位置の保存 / 復元 (r.md #65) は client 領域の左上 (root 座標)。`win_gravity = Static` で WM に「枠ではなく
 //!   client の位置」と伝え、開き直すたびに枠の厚みずつずれないようにする。
 //!
@@ -36,13 +37,14 @@ use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, Gravity, PropMode,
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, FocusInEvent, Gravity, PropMode,
     Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use crate::editor_dnd::DndRelay;
+use crate::editor_focus::{self, EditorFocus};
 use crate::plugin_instance::EditorSizer;
 
 const RESIZE_TARGET: &str = "editor_resize";
@@ -108,6 +110,7 @@ struct EditorShared {
     /// (`set_normal_hints` は `PropMode::REPLACE`) ので、サイズの hint を書き直すたびに位置も入れ直す — 入れないと
     /// map する前に位置と gravity が消え、WM が保存した位置を無視する。
     position: Option<(i32, i32)>,
+    focus: EditorFocus,
 }
 
 impl EditorShared {
@@ -150,6 +153,7 @@ struct X11 {
     editors: RefCell<Vec<Rc<EditorShared>>>,
     /// 容れ物に来たドラッグをプラグインの子窓へ渡す。
     dnd: DndRelay,
+    focus_atoms: editor_focus::Atoms,
 }
 
 /// X server に掛けた passive grab 1 つ (keycode, 修飾の mask)。
@@ -236,6 +240,7 @@ impl X11 {
             (screen.root, screen.root_visual, screen.root_depth, screen.black_pixel);
         let atoms = Atoms::new(&conn).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
         let dnd = DndRelay::new(&conn).map_err(|e| e.to_string())?;
+        let focus_atoms = editor_focus::Atoms::new(&conn).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
         let xinput = query_xinput(&conn);
         let detectable_repeat = request_detectable_auto_repeat(&conn);
         select_keyboard_changes(&conn);
@@ -258,6 +263,7 @@ impl X11 {
             key_grabs: RefCell::new(Vec::new()),
             editors: RefCell::new(Vec::new()),
             dnd,
+            focus_atoms,
         })
     }
 
@@ -548,6 +554,7 @@ impl EditorWindow {
             mapped: Cell::new(false),
             destroyed: Cell::new(false),
             position,
+            focus: EditorFocus::new(window, x.focus_atoms),
         });
         x.editors.borrow_mut().push(Rc::clone(&shared));
         x.watch(true);
@@ -629,6 +636,7 @@ impl EditorWindow {
     }
 
     pub fn show_and_focus(&self) {
+        self.shared.focus.announce(&self.x11.conn);
         let _ = self.x11.conn.map_window(self.shared.window);
         self.shared.mapped.set(true);
         self.x11.request_activate(self.shared.window);
@@ -709,7 +717,7 @@ pub fn plugin_requested_resize(window: u64, width: u32, height: u32) -> PluginRe
         return log(PluginResizeOutcome::NotApplicable, "no live sizer (gui not attached)");
     };
     let want = (clamp_dim(width), clamp_dim(height));
-    // 判定はコンテナ窓のサイズで (プラグインの view サイズではない — `EditorSizer::plugin_view_size`、r.md #65)。
+    // 判定はコンテナ窓のサイズで (プラグインの view が名乗るサイズではない — r.md #65)。
     if shared.size.get() == want {
         return log(PluginResizeOutcome::Applied, "container already at the requested size");
     }
@@ -718,9 +726,7 @@ pub fn plugin_requested_resize(window: u64, width: u32, height: u32) -> PluginRe
     x.resize(shared.window, want.0, want.1);
     shared.size.set(want);
     shared.geometry_changed_at.set(Some(Instant::now()));
-    if sizer.plugin_view_size() != Some(want) {
-        sizer.notify_client_size(want.0, want.1);
-    }
+    sizer.notify_client_size(want.0, want.1);
     shared.in_plugin_resize.set(false);
     log(PluginResizeOutcome::Applied, "resized")
 }
@@ -913,6 +919,8 @@ fn handle_event(x: &X11, event: Event) {
                 crate::user_edit::note_mouse_input();
             }
         }
+        Event::FocusIn(e) => on_focus(x, &e, true),
+        Event::FocusOut(e) => on_focus(x, &e, false),
         // 掴んだキー (`set_key_grabs`) は、focus がプラグインの view にあってもこの接続へ来る。
         Event::KeyPress(e) if x.find(e.event).is_some() => on_grabbed_key_press(x, e.event, e.detail, u16::from(e.state)),
         Event::KeyRelease(e) => x.held_keys.borrow_mut().retain(|&k| k != e.detail),
@@ -925,6 +933,13 @@ fn handle_event(x: &X11, event: Event) {
             tracing::warn!(error = ?e.error_kind, bad_value = e.bad_value, major = e.major_opcode, "X11 request for a plugin editor window failed");
         }
         _ => {}
+    }
+}
+
+fn on_focus(x: &X11, e: &FocusInEvent, gained: bool) {
+    let editor = x.editors.borrow().iter().find(|s| s.focus.watches(e.event)).cloned();
+    if let Some(shared) = editor.filter(|s| !s.destroyed.get()) {
+        shared.focus.handle(&x.conn, e, gained);
     }
 }
 
@@ -1004,9 +1019,7 @@ fn on_configure(x: &X11, shared: &EditorShared, now: (u32, u32)) {
         x.resize(shared.window, constrained.0, constrained.1);
         shared.size.set(constrained);
     }
-    if sizer.plugin_view_size() != Some(constrained) {
-        sizer.notify_client_size(constrained.0, constrained.1);
-    }
+    sizer.notify_client_size(constrained.0, constrained.1);
 }
 
 #[cfg(test)]

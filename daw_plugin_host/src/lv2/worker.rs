@@ -22,7 +22,7 @@
 
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{JoinHandle, Thread};
 
@@ -50,6 +50,12 @@ struct WorkerCore {
     work: Mutex<rtrb::Producer<u8>>,
     offline: AtomicBool,
     stop: AtomicBool,
+    /// 窓での編集が頼んだ仕事の追跡。どれも、別スレッドへ積んだ依頼を頭から数えた数: 積んだ / `work()` が済んだ / 応答まで
+    /// 渡した / 窓の編集を受け取った `run()` までに積んだ。
+    scheduled: AtomicU64,
+    worked: AtomicU64,
+    delivered: AtomicU64,
+    edits_until: AtomicU64,
 }
 
 impl WorkerCore {
@@ -100,6 +106,10 @@ impl Worker {
             work: Mutex::new(resp_tx),
             offline: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            scheduled: AtomicU64::new(0),
+            worked: AtomicU64::new(0),
+            delivered: AtomicU64::new(0),
+            edits_until: AtomicU64::new(0),
         });
         let thread = {
             let core = Arc::clone(&core);
@@ -140,7 +150,12 @@ impl Worker {
         self.core.handle.store(handle, Ordering::Release);
         self.core.iface.store(iface.cast_mut(), Ordering::Release);
         let responses = self.responses.take().context("worker already bound")?;
-        Ok(WorkerRt { responses, iface, scratch: vec![0; RING_BYTES] })
+        Ok(WorkerRt { core: Arc::clone(&self.core), responses, iface, scratch: vec![0; RING_BYTES] })
+    }
+
+    /// 窓での編集が頼んだ仕事の応答が、まだ渡り切っていないか。
+    pub fn has_unfinished_edits(&self) -> bool {
+        self.core.delivered.load(Ordering::Acquire) < self.core.edits_until.load(Ordering::Acquire)
     }
 
     /// 書き出しの間はその場で `work()` する (module doc)。
@@ -171,6 +186,7 @@ impl Drop for Worker {
 
 /// audio thread の口: 応答を `work_response()` に渡し、`end_run()` を呼ぶ。
 pub struct WorkerRt {
+    core: Arc<WorkerCore>,
     responses: rtrb::Consumer<u8>,
     iface: *const LV2_Worker_Interface,
     /// 応答 1 つの置き場 (ring が分かれ目で 2 つに割れていても連続で渡す)。
@@ -184,6 +200,8 @@ impl WorkerRt {
     /// `run()` の直後に呼ぶ。RT 安全 (確保なし)。
     pub fn after_run(&mut self, handle: LV2_Handle) {
         let iface = unsafe { &*self.iface };
+        // 応答は済んだと数える前に積まれるので、先に数を読めば、その分の応答はこの ring にある。
+        let worked = self.core.worked.load(Ordering::Acquire);
         while let Some(size) = packet::read(&mut self.responses, &mut self.scratch) {
             if let Some(f) = iface.work_response {
                 unsafe { f(handle, size as u32, self.scratch.as_ptr().cast()) };
@@ -192,6 +210,12 @@ impl WorkerRt {
         if let Some(end_run) = iface.end_run {
             unsafe { end_run(handle) };
         }
+        self.core.delivered.store(worked, Ordering::Release);
+    }
+
+    /// いま済んだ `run()` は窓での編集を受け取った。そこまでに頼んだ仕事を、編集の続きとして待つ。
+    pub fn note_edits_taken(&self) {
+        self.core.edits_until.store(self.core.scheduled.load(Ordering::Relaxed), Ordering::Release);
     }
 }
 
@@ -201,6 +225,7 @@ fn worker_loop(core: &WorkerCore, mut requests: rtrb::Consumer<u8>) {
         while let Some(size) = packet::read(&mut requests, &mut buf) {
             let _gate = core.gate.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = core.work_now(size as u32, buf.as_ptr().cast());
+            core.worked.fetch_add(1, Ordering::Release);
         }
         std::thread::park();
     }
@@ -227,6 +252,7 @@ unsafe extern "C" fn schedule_async(handle: LV2_Worker_Schedule_Handle, size: u3
     // SAFETY: `run()` からだけ呼ばれる (audio class は 1 インスタンスにつき同時に 1 本)。
     let st = write_packet(unsafe { &mut *s.requests.get() }, size, data);
     if st == SUCCESS {
+        s.core.scheduled.fetch_add(1, Ordering::Relaxed);
         // RT から: futex の wake 1 回 (確保もロックも無い — jalv の `zix_sem_post` と同じ)。
         s.thread.unpark();
     }

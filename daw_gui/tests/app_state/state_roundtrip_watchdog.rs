@@ -365,3 +365,20 @@ fn export_gate_flows_default_events_but_blocks_host_reconfig() {
         "host 再構成 round-trip (BounceClipFxComplete) は export 中 block-list で drop される"
     );
 }
+
+/// 焼き終えた知らせには、プラグインを実時間の処理に戻し、戻し終えてから返事をする (engine はそれを待って再生を続ける)。
+#[test]
+fn 焼き終えたら_プラグインを戻し終えてから_engine_に知らせる() {
+    use common::protocol::RenderMode;
+    let (mut app, mut plugin_rx, mut audio_rx) = build_app_with_audio();
+    let project = app.pk();
+    app.handle_event(AppEvent::Audio(AudioEvent::BakeReleasesPlugins { project, request: 7 }));
+    let asked = drain(&mut plugin_rx);
+    let back = asked.iter().position(|m| matches!(m, PluginCommand::SetRenderMode(RenderMode::Realtime)));
+    let barrier = asked.iter().position(|m| matches!(m, PluginCommand::ReinitDevices { device_ids, request: 7, .. } if device_ids.is_empty()));
+    assert!(back.is_some() && back < barrier, "{asked:?}");
+    let ready = |m: &AudioCommand| matches!(m, AudioCommand::BakePluginsReady { request: 7, .. });
+    assert!(!drain(&mut audio_rx).iter().any(ready));
+    app.handle_event(AppEvent::Plugin(PluginEvent::DevicesReinitDone { project, request: 7 }));
+    assert!(drain(&mut audio_rx).iter().any(ready));
+}

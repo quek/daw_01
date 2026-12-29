@@ -20,6 +20,7 @@
 //! restore は Instantiation class (`run` / `work` と並行に呼べない) — daw_01 は読み込み直後 (publish 前) と
 //! instantiate し直した直後にだけ restore し、worker の gate ([`super::worker::Worker::instantiation_lock`]) を持つ。
 
+use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 use std::sync::{Arc, MutexGuard};
@@ -36,7 +37,7 @@ use crate::plugin_instance::{
 use super::audio::{ControlShared, Lv2AudioHalf, RtInstance};
 use super::features::{self, HostFeatures};
 use super::ffi::{self, LilvInstance, LilvPlugin};
-use super::ports::{Designation, PortKind, PortLayout};
+use super::ports::{PortKind, PortLayout};
 use super::time::TimeUrids;
 use super::ui::{InstantiateArgs, UiInfo, UiInstance, UiLibrary, UiLink};
 use super::worker::{Worker, WorkerRt};
@@ -154,6 +155,10 @@ pub struct Lv2Plugin {
     callbacks: HostCallbacks,
     /// 最後にホストへ知らせた latency (`idle` が latency ポートの変化を見張る — LV2 には変化の通知が無い)。
     reported_latency: u32,
+    /// instantiate し直した後に戻せなかった状態。保存にはこれを返す。
+    unrestored: Option<CString>,
+    /// 最後に読み込んだ・保存できた状態。プラグインの save が失敗したら、プロパティ (選んだファイルなど) はここから取る。
+    last_state: RefCell<Option<CString>>,
 }
 
 // SAFETY: lilv の world / plugin / instance は plugin-main スレッドからだけ呼ぶ (main half は plugin-main が所有する)。
@@ -227,6 +232,8 @@ impl Lv2Plugin {
             processing: false,
             callbacks,
             reported_latency: 0,
+            unrestored: None,
+            last_state: RefCell::default(),
         };
         me.load_default_state();
         Ok(me)
@@ -247,6 +254,31 @@ impl Lv2Plugin {
         self.shared.get(port)
     }
 
+    /// インスタンスの `extension_data` を差し替える (worker と UI は使わないプラグインで)。
+    #[cfg(test)]
+    pub(super) fn replace_extension_data(&self, f: unsafe extern "C" fn(*const c_char) -> *const c_void) {
+        let descriptor = lv2_sys::LV2_Descriptor { extension_data: Some(f), ..*self.instance.descriptor() };
+        unsafe { (*self.instance.raw).lv2_descriptor = Box::leak(Box::new(descriptor)) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn world_urid(&self) -> &super::world::UridMapper {
+        self.world.urid()
+    }
+
+    /// 作り直した実体に `saved` を戻せなかった後にする。
+    #[cfg(test)]
+    pub(super) fn leave_unrestored(&mut self, saved: &[u8]) {
+        self.unrestored = Some(CString::new(saved).unwrap());
+    }
+
+    /// 直近の `run` に渡した制御ポートの値。
+    #[cfg(test)]
+    pub(super) fn dsp_value(&self, port: u32) -> f32 {
+        // SAFETY: 検査は registry に出していない = 排他。
+        unsafe { self.audio_half_mut() }.control_port(port)
+    }
+
     #[cfg(test)]
     pub(super) fn ui_link(&self) -> Option<&UiLink> {
         self.ui_link.as_deref()
@@ -259,7 +291,10 @@ impl Lv2Plugin {
             self.gui_destroy();
             (self.callbacks.on_closed)();
         }
-        let saved = self.save_state_string()?;
+        let (saved, failed) = self.save_state_string()?;
+        if let Some(reason) = failed {
+            tracing::warn!(plugin = %self.name, %reason, "LV2 state was only partly carried over to the new instance");
+        }
         // `lv2:sampleRate` のポートの範囲は sample rate の倍数 — 新しい rate で読み直す。
         let layout = Arc::new(PortLayout::read(&self.world, self.plugin, format.sample_rate)?);
         let (new, worker_rt) = Instance::new(&self.world, self.plugin, &self.name, format, &layout)?;
@@ -273,7 +308,11 @@ impl Lv2Plugin {
         }
         let ranges_changed = layout.ports.iter().any(|p| p.sample_rate_relative);
         self.layout = layout;
-        self.restore_state_string(&saved)?;
+        if let Err(e) = self.restore_state_string(&saved) {
+            // 既定のままになった中身で、曲の設定を上書きしない。
+            self.unrestored = Some(saved);
+            return Err(e);
+        }
         if ranges_changed {
             // param の範囲が変わった — daw_gui に param 一覧を取り直させる (CLAP の `params.rescan` と同じ口)。
             (self.callbacks.on_params_rescan)();
@@ -287,15 +326,37 @@ impl Lv2Plugin {
         PortValueCtx { layout: &self.layout, shared: &self.shared, types: self.value_types, scratch: std::cell::Cell::new(0.0) }
     }
 
-    /// lilv の state を Turtle の文字列で。
-    fn save_state_string(&self) -> Result<CString> {
+    /// lilv の state を Turtle の文字列で。プラグインの save が失敗したら、ポートの値は今の物、プロパティは最後に読み込んだ・
+    /// 保存できた物にして (無ければ無し)、理由も返す。
+    fn save_state_string(&self) -> Result<(CString, Option<String>)> {
+        if let Some(kept) = &self.unrestored {
+            return Ok((kept.clone(), None));
+        }
+        let (state, status) = self.state_string(None)?;
+        let Err(failed) = super::state::check("save", status) else {
+            self.last_state.replace(Some(state.clone()));
+            return Ok((state, None));
+        };
+        let state = match &*self.last_state.borrow() {
+            Some(last) => {
+                let (state, status) = self.state_string(Some(&super::state::properties(&self.world, last)))?;
+                super::state::check("save", status)?;
+                state
+            }
+            None => state,
+        };
+        Ok((state, Some(failed.to_string())))
+    }
+
+    /// 今の状態 (Turtle) と、プラグインの save の status。`kept` = プラグインに聞かずに入れるプロパティ。
+    fn state_string(&self, kept: Option<&[super::state::Property]>) -> Result<(CString, lv2_sys::LV2_State_Status)> {
         let urid = self.world.urid();
         let ctx = self.port_value_ctx();
         let flags = (lv2_sys::LV2_State_Flags::LV2_STATE_IS_POD | lv2_sys::LV2_State_Flags::LV2_STATE_IS_PORTABLE).0;
-        let state = unsafe {
+        let (state, status) = super::state::with_status(self.instance.rt(), kept, |instance| unsafe {
             ffi::lilv_state_new_from_instance(
                 self.plugin,
-                self.instance.raw,
+                instance,
                 urid.map_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),
@@ -306,7 +367,7 @@ impl Lv2Plugin {
                 flags,
                 self.instance.features.main_thread_ptr(),
             )
-        };
+        });
         anyhow::ensure!(!state.is_null(), "lilv_state_new_from_instance failed");
         let s = unsafe {
             ffi::lilv_state_to_string(self.world.raw(), urid.map_ptr(), urid.unmap_ptr(), state, STATE_URI.as_ptr(), std::ptr::null())
@@ -315,14 +376,16 @@ impl Lv2Plugin {
         anyhow::ensure!(!s.is_null(), "lilv_state_to_string failed");
         let out = unsafe { CStr::from_ptr(s) }.to_owned();
         unsafe { ffi::lilv_free(s.cast()) };
-        Ok(out)
+        Ok((out, status))
     }
 
     fn restore_state_string(&mut self, turtle: &CStr) -> Result<()> {
         let urid = self.world.urid();
         let state = unsafe { ffi::lilv_state_new_from_string(self.world.raw(), urid.map_ptr(), turtle.as_ptr()) };
         anyhow::ensure!(!state.is_null(), "not a valid LV2 state (lilv_state_new_from_string failed)");
-        self.restore_state(state);
+        self.last_state.replace(Some(turtle.to_owned()));
+        self.restore_state(state)?;
+        self.unrestored = None;
         Ok(())
     }
 
@@ -341,25 +404,28 @@ impl Lv2Plugin {
             tracing::warn!(plugin = %self.name, "plugin uses state:loadDefaultState but has no default state");
             return;
         }
-        self.restore_state(state);
-        tracing::info!(plugin = %self.name, "LV2 default state restored");
+        match self.restore_state(state) {
+            Ok(()) => tracing::info!(plugin = %self.name, "LV2 default state restored"),
+            Err(e) => tracing::warn!(plugin = %self.name, error = %e, "LV2 default state not restored"),
+        }
     }
 
-    /// `state` を復元して free する (Instantiation class — worker の gate を持つ)。
-    fn restore_state(&mut self, state: *mut ffi::LilvState) {
+    /// `state` を復元して free する (Instantiation class — worker の gate を持つ)。失敗しても、制御ポートの値は入っている。
+    fn restore_state(&mut self, state: *mut ffi::LilvState) -> Result<()> {
         let ctx = self.port_value_ctx();
         let _gate = self.instance.instantiation_lock();
-        unsafe {
+        let ((), status) = super::state::with_status(self.instance.rt(), None, |instance| unsafe {
             ffi::lilv_state_restore(
                 state,
-                self.instance.raw,
+                instance,
                 Some(set_port_value),
                 std::ptr::from_ref(&ctx).cast_mut().cast::<c_void>(),
                 0,
                 self.instance.features.main_thread_ptr(),
             );
             ffi::lilv_state_free(state);
-        }
+        });
+        super::state::check("restore", status)
     }
 
     fn call_activate(&self) {
@@ -458,6 +524,9 @@ impl LoadedPlugin for Lv2Plugin {
         let f = self.instance.format;
         if f.sample_rate != sample_rate || f.max_frames < max_frames {
             self.reinstantiate(LoadAudioFormat { sample_rate, max_frames })?;
+        } else if let Some(kept) = self.unrestored.clone() {
+            // 前の作り直しで戻せなかった設定のまま鳴らさない (失敗すれば、呼び側が新しい実体で作り直す)。
+            self.restore_state_string(&kept)?;
         }
         {
             let _gate = self.instance.instantiation_lock();
@@ -481,9 +550,6 @@ impl LoadedPlugin for Lv2Plugin {
             self.call_deactivate();
         }
         self.active = false;
-        if self.ui_link.as_ref().is_some_and(|l| l.take_edit_overflow()) {
-            tracing::warn!(plugin = %self.name, "LV2 UI parameter edits overflowed the queue; some were dropped");
-        }
     }
 
     fn start_processing(&mut self) -> Result<()> {
@@ -511,15 +577,14 @@ impl LoadedPlugin for Lv2Plugin {
         self.call_activate();
     }
 
-    /// 書き出し (offline) の間は `lv2:freeWheeling` のポートに 1 を立て、worker をその場で回す。ポートが無ければ
-    /// プラグインへ伝える口は無い (`false`)。
+    /// 書き出し (offline) の間は `lv2:freeWheeling` のポートに 1 を立て、worker をその場で回す。
     fn set_render_mode(&mut self, mode: RenderMode) -> bool {
         let offline = mode == RenderMode::Offline;
         self.shared.set_freewheel(offline);
         if let Some(w) = &self.instance.worker {
             w.set_offline(offline);
         }
-        self.layout.designated_inputs.iter().any(|&(_, d)| d == Designation::FreeWheeling)
+        false
     }
 
     /// `lv2:reportsLatency` の出力ポートの値 (activate の `run(0)` と、各 `run` の後に更新される)。
@@ -553,8 +618,28 @@ impl LoadedPlugin for Lv2Plugin {
         self.layout.params()
     }
 
+    fn editor_touch(&self) -> u64 {
+        self.callbacks.editor_session.touch()
+    }
+
+    fn unprocessed_edits(&self) -> Option<u32> {
+        // この順で読む: 取り出した側は、頼んだ仕事を数えてから `taking` を降ろす。
+        let atoms = self.ui_link.as_ref().is_some_and(|link| link.has_unprocessed_atoms());
+        let waiting = self.processing && (atoms || self.edits_wait_for_worker());
+        waiting.then_some(crate::plugin_instance::MIN_BLOCK_FRAMES)
+    }
+
+    fn edits_wait_for_worker(&self) -> bool {
+        self.instance.worker.as_ref().is_some_and(Worker::has_unfinished_edits)
+    }
+
     fn state_save(&self) -> Result<Option<Vec<u8>>> {
-        Ok(Some(self.save_state_string()?.into_bytes()))
+        Ok(self.state_save_partial()?.0)
+    }
+
+    fn state_save_partial(&self) -> Result<(Option<Vec<u8>>, Option<String>)> {
+        let (saved, failed) = self.save_state_string()?;
+        Ok((Some(saved.into_bytes()), failed))
     }
 
     /// 読み込み直後 (activate の前) にだけ呼ばれる。restore は `run` と並行に呼べない (module doc)。

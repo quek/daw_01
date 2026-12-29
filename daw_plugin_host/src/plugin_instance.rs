@@ -45,7 +45,7 @@ use anyhow::Result;
 
 use common::plugin_format::PluginFormat;
 use common::plugin_metadata::{NoteMetadata, TalkMetadata};
-use common::protocol::{DeviceAddr, PluginParamInfo, RenderMode};
+use common::protocol::{DeviceAddr, PluginParamInfo, RenderMode, TailLength};
 
 use crate::builtin;
 use crate::clap_plugin::ClapPlugin;
@@ -309,22 +309,9 @@ pub trait EditorSizer: Send {
     /// 矯正できなければ入力をそのまま返す。**ホスト起点ドラッグ専用** —
     /// プラグイン起点の resize には掛けない (どちらのシーケンス図にも出てこない)。
     fn constrain_client_size(&self, w: u32, h: u32) -> (u32, u32);
-    /// **プラグインの view が今名乗っているサイズ** (VST3 `getSize` /
-    /// CLAP `get_size`)。**コンテナ窓の client 領域ではない。**
-    ///
-    /// 用途は 1 つだけ: 「プラグインへ `onSize` / `set_size` を通知する必要があるか」
-    /// (= 既に同じサイズを知っているなら通知しない) の判定。**窓を動かすかどうかの
-    /// 判定に使ってはいけない** — VST3 spec は *"if the host calls
-    /// IPlugView::getSize () before calling IPlugView::onSize (), it will get the
-    /// current (old) size not the wanted one!!"* と規定しており、
-    /// 規定どおりなら古い値、規定に反して先に自分を更新するプラグイン
-    /// (Renoise Redux) なら新しい値が返る。**どちらにせよ窓の実寸とは無関係**。
-    ///
-    /// 窓の寸法が要るときは `EditorWindow` の側のサイズを見ること
-    /// (r.md #65: ここを取り違えて、コンテナが 880x162 のまま 1538x736 の要求に
-    /// 「既にそのサイズ」と答え、窓を 1px も動かさず成功を返していた)。
-    fn plugin_view_size(&self) -> Option<(u32, u32)>;
-    /// 確定した client サイズを通知する (VST3 `onSize` / CLAP `set_size`)。
+    /// コンテナ窓の client がこの大きさになったことを知らせる (VST3 `onSize` / CLAP `set_size` / LV2 `ui:resize`)。
+    /// 窓を直したら必ず呼ぶ。もう同じ大きさだから要らない、と言えるのは形式ごとの実装だけ (窓の側は
+    /// プラグインの view の大きさを見ない — r.md #65)。
     fn notify_client_size(&self, w: u32, h: u32);
     /// ユーザーが窓枠でリサイズしてよいか (VST3 `canResize` / CLAP `can_resize`)。
     /// **生の戻り値ごと**返す ([`ResizableProbe`]) — 「false だった」ではなく
@@ -538,6 +525,14 @@ pub trait AudioProcessorHalf: Send {
     /// 返す — 判定は「state の取り直しごとに 1 回」しか立たないので、落とすと未保存の印が立たない。
     fn retry_out_user_edit(&mut self) {}
 
+    /// 溜めた音を捨てさせ、処理を止めたと伝える (audio thread)。次の `process()` が起こす。LV2 と builtin には、この口が無い。
+    fn rest(&mut self) {}
+
+    /// [`Self::rest`] で休んでいる (処理を止めたとは、もう伝えてある)。
+    fn resting(&self) -> bool {
+        false
+    }
+
     // --- lifecycle hooks (plugin-main thread, quiesced window のみ) ------
 
     /// (Re)allocate the process buffers for the new activation params.
@@ -557,10 +552,13 @@ pub trait AudioProcessorHalf: Send {
     /// (buffer 長・レート・保存した状態に依らず再現。region が 1 つあれば起きない)。ほかの ARA host は
     /// region ごとに instance を作るので、この状態の instance を回すことがない。
     ///
-    /// 呼ばない間は、エディタ窓で動かした param も plugin の DSP へ届かない (VST3 は `process()` の
-    /// `inputParameterChanges`、CLAP は `process()` の event でしか渡せない)。鳴らす region が無い間の話で、
-    /// region ができれば次の `process()` から届く。
+    /// 呼ばない間にエディタ窓で動かした param は、`crate::unprocessed_edits` が停止中の `process()` を 1 回呼んで渡す。
     fn set_ara_idle(&mut self, _idle: bool) {}
+
+    /// [`Self::set_ara_idle`] の今の値 (`process()` は plugin を呼ばない)。
+    fn ara_idle(&self) -> bool {
+        false
+    }
 
     /// param の今の値 (変調を畳む基準値、変調を外したときに戻す値) を入れ直す。読み込んだ state の値が既定値と違う
     /// ので、main half が読み込みのたびに渡す。Quiesced window / publish 前のみ。
@@ -571,6 +569,23 @@ pub trait AudioProcessorHalf: Send {
     fn set_processing(&mut self, _on: bool) {}
 }
 
+/// audio half から見た、処理の開始 / 停止の状態。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Processing {
+    /// main half が始めていない・止めた。
+    #[default]
+    Stopped,
+    Running,
+    /// [`AudioProcessorHalf::rest`] で止めた。
+    Resting,
+}
+
+impl From<bool> for Processing {
+    fn from(on: bool) -> Self {
+        if on { Self::Running } else { Self::Stopped }
+    }
+}
+
 /// Shared cell that owns the [`AudioProcessorHalf`] allocation. The worker
 /// registry and the main half ([`LoadedPlugin::audio_half`]) each hold an
 /// `Arc`; the allocation therefore outlives any stale registry snapshot
@@ -578,6 +593,8 @@ pub trait AudioProcessorHalf: Send {
 /// the quiesce protocol (module docs).
 pub struct AudioHalf {
     inner: UnsafeCell<Box<dyn AudioProcessorHalf>>,
+    /// worker が処理させた block の数。
+    blocks: AtomicU64,
 }
 
 // SAFETY: the inner Box is only dereferenced through `get()`, whose
@@ -590,7 +607,17 @@ impl AudioHalf {
     pub fn new(inner: Box<dyn AudioProcessorHalf>) -> Arc<Self> {
         Arc::new(Self {
             inner: UnsafeCell::new(inner),
+            blocks: AtomicU64::new(0),
         })
+    }
+
+    /// worker が 1 block 処理させた。
+    pub fn count_block(&self) {
+        self.blocks.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn blocks(&self) -> u64 {
+        self.blocks.load(Ordering::Acquire)
     }
 
     /// # Safety
@@ -633,7 +660,7 @@ pub trait VocalSynth {
     /// **再合成はトリガしない** (順序だけを変える)。
     fn set_priority_beats(&mut self, playhead_beats: f64);
 
-    /// 鍵盤プレビュー (`note_id == NOTE_ID_NONE` の note-on) が鳴らす `key` の 1 音を、歌手 `singer_id`
+    /// 鍵盤プレビュー (`note_id == NOTE_ID_PREVIEW` の note-on) が鳴らす `key` の 1 音を、歌手 `singer_id`
     /// (`0` = 既定) で用意する。既に持っていれば合成しない。歌の合成 (世代・進捗) には関わらない。
     fn prepare_key_preview(&mut self, key: u8, singer_id: u32);
 
@@ -742,14 +769,17 @@ pub trait LoadedPlugin: Send {
     fn idle(&mut self) {}
 
     // --- render-mode hint -------------------------------------------------
-    /// Realtime / Offline hint. CLAP は `clap_plugin_render.set`、VST3 は
-    /// per-buffer `ProcessData::processMode` 切替 (audio half と共有の
-    /// atomic 経由)。
+    /// 書き出し中かを伝える。戻り値 = 伝え切るには activate し直しが要る (VST3 は `setupProcessing` で伝える)。
     fn set_render_mode(&mut self, mode: RenderMode) -> bool;
 
     /// PDC: query the plugin's reported processing latency in samples.
     /// Requires the plugin to be active.
     fn query_latency(&mut self) -> u32;
+
+    /// 入力が止んだ後に音が続く長さ。active のときに聞く。
+    fn query_tail(&self) -> TailLength {
+        TailLength::Unknown
+    }
 
     /// Enumerate every parameter the plugin exposes (plugin-main thread).
     /// r.md #138: 鍵盤ごとの名前 ([`crate::key_names::normalize`] で整えたもの)。
@@ -769,8 +799,37 @@ pub trait LoadedPlugin: Send {
         0
     }
 
+    /// 窓での編集が、次の `process()` を待っているか。`Some` = それを渡すのに要る frame 数 (`crate::unprocessed_edits` が
+    /// 処理の並びに居ない plugin に使う)。
+    fn unprocessed_edits(&self) -> Option<u32> {
+        None
+    }
+
+    /// [`Self::unprocessed_edits`] のうち、別スレッドの仕事 (LV2 の worker) が終わるのを待っている物か。block の数では
+    /// 終わらない。
+    fn edits_wait_for_worker(&self) -> bool {
+        false
+    }
+
+    /// 頼み続ける plugin でも、これだけの block を処理すれば、その前の編集は受け取り終えている。1 回目は、編集の前に始まって
+    /// いた block かもしれない。
+    fn blocks_to_take_edits(&self) -> u64 {
+        2
+    }
+
     fn state_save(&self) -> Result<Option<Vec<u8>>>;
+    /// [`Self::state_save`] と、一部だけ取れたときの理由。
+    fn state_save_partial(&self) -> Result<(Option<Vec<u8>>, Option<String>)> {
+        Ok((self.state_save()?, None))
+    }
     fn state_load(&mut self, data: &[u8]) -> Result<()>;
+    /// 画面側だけが持つ設定 (`PluginInstance::controller_state`)。空 = 無い。`None` = 取れなかった (理由は
+    /// ログ。音は変わらない) か、画面側が別になっていない plugin。
+    fn controller_state_save(&self) -> Option<Vec<u8>> {
+        None
+    }
+    /// [`Self::state_load`] の後に呼ぶ。
+    fn controller_state_load(&mut self, _data: &[u8]) {}
 
     /// パラアウト: how many parallel-out ports this plugin declared.
     fn aux_output_port_count(&self) -> usize {

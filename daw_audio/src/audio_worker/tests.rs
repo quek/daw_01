@@ -219,7 +219,7 @@ fn pooled_rig(tag: &str, delays: [Duration; 2]) -> (Arc<WorkerRig>, FakeHost) {
                     std::thread::sleep(if suspended { SUSPEND } else { delay });
                 }
                 calls[i].fetch_add(1, Ordering::SeqCst);
-                ch.complete(req, &done);
+                ch.complete(req, true, &done);
                 if suspended {
                     suspend::resume(worker);
                 }

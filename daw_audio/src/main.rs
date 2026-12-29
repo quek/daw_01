@@ -35,6 +35,7 @@ mod engine;
 mod engine_shared;
 mod export;
 mod export_live;
+mod export_tail;
 mod export_taps;
 mod export_vis;
 mod graph;

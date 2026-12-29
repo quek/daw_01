@@ -236,11 +236,13 @@ pub struct ProjectIpc {
     /// 別のタブの round-trip が drain した瞬間に「そのタブの dirty 状態」で再評価され、
     /// 未保存のタブが無確認で閉じられる。
     pub guard_pending_action: Option<crate::app_types::DirtyGuardAction>,
-    /// r.md #160: いま in-flight な `RequestAllStates` を **送った瞬間** の `SongDoc::plugin_edits`。
+    /// r.md #160: いま in-flight な `RequestAllStates` を **送った瞬間** の `PluginEdits::last`。
     /// 応答の state が確実に含んでいるのはここまでの変更なので、保存 / 書き戻しが済みにするのもここまで。
     pub(crate) state_request_plugin_edits: u64,
     /// r.md #160: 閉じるときの比較の基準 (`handler::plugin_dirty`)。
     pub(crate) plugin_state_baseline: crate::handler::plugin_dirty::PluginStateBaseline,
+    /// 走査し直した DB で `hybrid_instrument` を決め直す ([`AppData::resume_hybrid_marks`](crate::state::AppData))。
+    pub(crate) hybrid_marks_due: bool,
     /// r.md #160: いまの閉じる / 終了の一連の確認の中で、このタブは比べて同じだった (または答えが出た)。
     /// 終了は全タブを頭から回り直すので、済んだタブをもう一度比べないための記録。
     pub(crate) unreported_check_passed: bool,
@@ -1001,6 +1003,7 @@ impl ProjectState {
                 guard_pending_action: None,
                 state_request_plugin_edits: 0,
                 plugin_state_baseline: Default::default(),
+                hybrid_marks_due: false,
                 unreported_check_passed: false,
                 quit_hold: Default::default(),
                 last_synced_epoch: 0,

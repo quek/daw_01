@@ -86,7 +86,8 @@ GUI イベントは概ね以下の 4 層を通る。どこで消えているか�
 verify-app が正本)。キーやボタンの操作が要るなら、ユーザーに手順を書いて頼む。
 
 操作が済んだら、verify-app §3 のログ (`tracing` の日次ファイル
-`~/.local/share/daw_01/logs/daw_gui.<YYYY-MM-DD>`。ANSI なし、既定の filter は `info`) を絞る:
+`~/.local/share/daw_01/logs/daw_gui.<YYYY-MM-DD>`。`--script`・`--smoke-test`・テストの起動は隣の `logs_check/`。
+ANSI なし、既定の filter は `info`) を絞る:
 
 ```bash
 grep -E "AppEvent|raw keydown|platform event|shortcut" "<上のログファイル>"

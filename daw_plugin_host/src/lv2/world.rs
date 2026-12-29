@@ -56,8 +56,21 @@ impl Lv2World {
             unsafe { ffi::lilv_world_set_option(raw, ffi::LILV_OPTION_LV2_PATH.as_ptr(), node.as_ptr()) };
         }
         unsafe { ffi::lilv_world_load_all(raw) };
+        Ok(Self::new(world))
+    }
+
+    fn new(world: WorldPtr) -> Self {
         let urid = UridMapper::new();
-        Ok(Self { nodes: Nodes::new(raw), urids: Urids::new(&urid), urid, world })
+        Self { nodes: Nodes::new(world.0), urids: Urids::new(&urid), urid, world }
+    }
+
+    /// `bundle` だけを読んだ world (この機械の LV2 も、仕様の bundle も読まない)。
+    #[cfg(test)]
+    pub(super) fn of_bundle(bundle: &Path) -> Self {
+        let this = Self::new(WorldPtr(unsafe { ffi::lilv_world_new() }));
+        let node = this.new_dir_uri(bundle).unwrap();
+        unsafe { ffi::lilv_world_load_bundle(this.raw(), node.as_ptr()) };
+        this
     }
 
     pub fn raw(&self) -> *mut LilvWorld {
@@ -109,6 +122,27 @@ impl Lv2World {
     /// `<subject> <predicate> ?o` の ?o を文字列で (`lilv_world_find_nodes`)。
     pub fn objects(&self, subject: *const LilvNode, predicate: *const LilvNode) -> Vec<String> {
         take_node_strings(unsafe { ffi::lilv_world_find_nodes(self.raw(), subject, predicate, std::ptr::null()) })
+    }
+
+    /// `<plugin> <predicate> ?o` の ?o ごとに、その `rdfs:seeAlso` の先を読み足す。lilv が自分で読むのはプラグインの分だけ
+    /// (UI の分は頼まれるまで読まない)。
+    ///
+    /// 読んだものは戻さない (`lilv_world_unload_resource`): 同じファイルをプラグインも指していると、そちらの記述まで消える。
+    pub fn load_resources(&self, plugin: *const LilvPlugin, predicate: *const LilvNode) {
+        // プラグイン自身の記述がまだなら、これが読む (`lilv_world_find_nodes` は読まない)。
+        let nodes = unsafe { ffi::lilv_plugin_get_value(plugin, predicate) };
+        if nodes.is_null() {
+            return;
+        }
+        let all = unsafe {
+            ffi::collect(nodes.cast_const(), ffi::lilv_nodes_begin, ffi::lilv_nodes_is_end, ffi::lilv_nodes_get, ffi::lilv_nodes_next)
+        };
+        for n in all {
+            if unsafe { ffi::lilv_world_load_resource(self.raw(), n) } < 0 {
+                tracing::warn!(resource = %node_string(n), "LV2: rdfs:seeAlso の先を読めない");
+            }
+        }
+        unsafe { ffi::lilv_nodes_free(nodes) };
     }
 
     /// プラグインの名前 (`doap:name`)。無ければ `fallback` (URI)。
@@ -261,14 +295,15 @@ nodes! {
     time_position = lv2_sys::LV2_TIME__Position,
     minimum_size = lv2_sys::LV2_RESIZE_PORT__minimumSize,
     instrument_plugin = lv2_sys::LV2_CORE__InstrumentPlugin,
+    ui = lv2_sys::LV2_UI__ui,
     x11_ui = lv2_sys::LV2_UI__X11UI,
     worker_schedule = lv2_sys::LV2_WORKER__schedule,
     worker_interface = lv2_sys::LV2_WORKER__interface,
     required_feature = lv2_sys::LV2_CORE__requiredFeature,
     optional_feature = lv2_sys::LV2_CORE__optionalFeature,
-    no_user_resize = lv2_sys::LV2_UI__noUserResize,
     load_default_state = lv2_sys::LV2_STATE__loadDefaultState,
     doap_name = DOAP_NAME,
+    rdf_type = RDF_TYPE,
 }
 
 /// `lv2:isSideChain` / `lv2:enabled` は LV2 1.18.0 (`lv2-sys` の版) の header に無い (1.18.10 の `lv2core.ttl` /
@@ -279,6 +314,7 @@ const LV2_CORE_ENABLED: &[u8] = b"http://lv2plug.in/ns/lv2core#enabled\0";
 /// lilv.h: 「More information about the project can be read via lilv_world_find_nodes(), typically using properties
 /// from DOAP (such as doap:name)」)。
 const DOAP_NAME: &[u8] = b"http://usefulinc.com/ns/doap#name\0";
+const RDF_TYPE: &[u8] = b"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\0";
 
 /// world 全体で使う URID (map は world と同じ寿命で値が変わらないので、1 度だけ map して配る)。
 #[derive(Clone, Copy)]
@@ -293,6 +329,7 @@ pub struct Urids {
     pub atom_object: LV2_URID,
     pub event_transfer: LV2_URID,
     pub midi_event: LV2_URID,
+    pub state_changed: LV2_URID,
 }
 
 impl Urids {
@@ -308,6 +345,7 @@ impl Urids {
             atom_object: m.map_bytes(lv2_sys::LV2_ATOM__Object),
             event_transfer: m.map_bytes(lv2_sys::LV2_ATOM__eventTransfer),
             midi_event: m.map_bytes(lv2_sys::LV2_MIDI__MidiEvent),
+            state_changed: m.map_bytes(lv2_sys::LV2_STATE__StateChanged),
         }
     }
 }
@@ -358,6 +396,12 @@ impl UridMapper {
         let id = LV2_URID::try_from(t.uris.len()).unwrap_or(0);
         t.by_uri.insert(uri.to_owned(), id);
         id
+    }
+
+    /// いままでに振った URID の全部。
+    pub fn known(&self) -> std::ops::RangeInclusive<LV2_URID> {
+        let t = self.table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        1..=LV2_URID::try_from(t.uris.len()).unwrap_or(LV2_URID::MAX)
     }
 
     /// `lv2_sys` の URI 定数 (NUL 終端の byte 列) を map する。

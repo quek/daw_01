@@ -9,7 +9,7 @@
 
 #![allow(non_camel_case_types)]
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 
 use lv2_sys::{LV2_Descriptor, LV2_Feature, LV2_Handle, LV2_URID_Map, LV2_URID_Unmap};
 
@@ -25,7 +25,7 @@ macro_rules! opaque {
     };
 }
 
-opaque!(LilvWorld, LilvPlugin, LilvPluginClass, LilvPort, LilvNode, LilvState, LilvUI, LilvIter, LilvPlugins, LilvNodes, LilvUIs);
+opaque!(LilvWorld, LilvPlugin, LilvPort, LilvNode, LilvState, LilvUI, LilvIter, LilvPlugins, LilvNodes, LilvUIs);
 
 /// `struct LilvInstanceImpl` (lilv.h: 公開の inline 関数が中身を直接読むので形は ABI の一部)。
 #[repr(C)]
@@ -91,6 +91,8 @@ unsafe extern "C" {
     pub fn lilv_world_set_option(world: *mut LilvWorld, uri: *const c_char, value: *const LilvNode);
     pub fn lilv_world_load_all(world: *mut LilvWorld);
     pub fn lilv_world_load_bundle(world: *mut LilvWorld, bundle_uri: *const LilvNode);
+    /// `rdfs:seeAlso` の先を読む。戻り値 = 読んだファイルの数 (-1 = 失敗)。
+    pub fn lilv_world_load_resource(world: *mut LilvWorld, resource: *const LilvNode) -> c_int;
     pub fn lilv_world_get_all_plugins(world: *const LilvWorld) -> *const LilvPlugins;
     pub fn lilv_world_find_nodes(
         world: *mut LilvWorld,
@@ -135,12 +137,11 @@ unsafe extern "C" {
 
     // --- plugin ------------------------------------------------------------------------------
     pub fn lilv_plugin_get_uri(plugin: *const LilvPlugin) -> *const LilvNode;
+    pub fn lilv_plugin_get_value(plugin: *const LilvPlugin, predicate: *const LilvNode) -> *mut LilvNodes;
     pub fn lilv_plugin_get_name(plugin: *const LilvPlugin) -> *mut LilvNode;
     pub fn lilv_plugin_get_author_name(plugin: *const LilvPlugin) -> *mut LilvNode;
     pub fn lilv_plugin_get_project(plugin: *const LilvPlugin) -> *mut LilvNode;
     pub fn lilv_plugin_get_bundle_uri(plugin: *const LilvPlugin) -> *const LilvNode;
-    pub fn lilv_plugin_get_class(plugin: *const LilvPlugin) -> *const LilvPluginClass;
-    pub fn lilv_plugin_class_get_uri(plugin_class: *const LilvPluginClass) -> *const LilvNode;
     pub fn lilv_plugin_get_num_ports(plugin: *const LilvPlugin) -> u32;
     pub fn lilv_plugin_get_port_by_index(plugin: *const LilvPlugin, index: u32) -> *const LilvPort;
     pub fn lilv_plugin_get_required_features(plugin: *const LilvPlugin) -> *mut LilvNodes;

@@ -115,7 +115,9 @@ impl PluginEntry {
 /// 6 → 7: 走査のパスを、symlink を解いた実体から「探索ルートの形のまま」にした
 /// (`daw_plugin_host::plugin_paths` の `existing_unique`。nix の profile では実体のパスが世代ごとに変わる)。
 /// 同時に、symlink の `.clap` を走査が飛ばしていたのを直したので、走査し直して両方を DB に反映する。
-pub const PORT_PROBE_VERSION: u32 = 7;
+/// 7 → 8: 走査の読み方を直した。VST3 の controller が別のクラスのとき (JUCE など) に「エディタ無し」と、音声入力も持つ LV2 の
+/// 楽器 (Surge XT など) を「エフェクト」と読んでいた。LV2 の UI が別のファイルに書いた必須の feature も読む。
+pub const PORT_PROBE_VERSION: u32 = 8;
 
 /// [`PluginEntry::has_embedded_gui`] の serde 既定 (= 未 probe は楽観的に「GUI あり」)。
 fn default_true() -> bool {
@@ -221,15 +223,15 @@ impl PluginDatabase {
     }
 
     /// 起動時に port 構成の再 probe (= rescan) が要るか。 cache が旧版
-    /// ([`PORT_PROBE_VERSION`] 未満) で、 かつ probe 対象 (VST3/CLAP) を 1 つ以上
-    /// 持つときだけ true。 builtin のみ / 空 DB では促さない (probe する物が無い)。
+    /// ([`PORT_PROBE_VERSION`] 未満) で、 かつ builtin 以外を 1 つ以上持つときだけ true (LV2 は probe しないが、
+    /// 走査が TTL から読み直す)。 builtin のみ / 空 DB では促さない。
     #[must_use]
     pub fn needs_port_probe(&self) -> bool {
         self.port_probe_version < PORT_PROBE_VERSION
             && self
                 .entries
                 .iter()
-                .any(|e| matches!(e.format, PluginFormat::Vst3 | PluginFormat::Clap))
+                .any(|e| e.format != PluginFormat::Builtin)
     }
 
     /// daw_01-bundled builtin plugin (`PluginFormat::Builtin`) を entries
@@ -582,6 +584,9 @@ mod tests {
             .expect("serialize");
         let mut db: PluginDatabase = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(db.port_probe_version(), 3);
+        let lv2 = PluginEntry { format: PluginFormat::Lv2, ..entry("l", "L") };
+        assert!(PluginDatabase::new(vec![lv2], None, 3).needs_port_probe(), "LV2 しか無くても、古い一覧は読み直す");
+        assert!(!PluginDatabase::new(builtin_descriptors(), None, 0).needs_port_probe());
         assert_eq!(db.find_by_id("a").map(|e| e.name.as_str()), Some("A1"), "同じ id は先頭");
         db.update_entry(1, |e| e.id = "c".into());
         assert!(db.find_by_id("b").is_none(), "変えた前の id では引けない");

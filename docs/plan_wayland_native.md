@@ -1004,7 +1004,7 @@ seat を使うので、本体窓が focus を得るまで待つ。検証: `clip_
   (例: `WAYLAND_DISPLAY` は残し、dialog を私設 X に出すのは `GDK_BACKEND` / `QT_QPA_PLATFORM` / `SDL_VIDEODRIVER` だけで担う)。
 - **VST3 / CLAP の surface embedding** (入れ子を通す): 入れ子に Wayland の socket と xdg_shell の素通しを足す。VST3 は `IWaylandHost::openWaylandConnection`
   (plugin_host の中の socketpair)、`IWaylandFrame`。probe と常駐の host app で `IPluginFactory3::setHostContext` を呼び、`createInstance(IWaylandHost)` に
-  応える (今の probe の host app は IMessage / IAttributeList 以外を kNotImplemented で返し、setHostContext も呼ばない [verified])。probe のときの
+  応える (今の probe の host app は IMessage / IAttributeList 以外を kNotImplemented で返す [verified]。`setHostContext` は今は `Vst3Module` が呼ぶ)。probe のときの
   `openWaylandConnection` の扱いも決める。そのうえで API ごとに `isPlatformTypeSupported` を聞き、plugin DB の `GuiApiSet` に載せる。
 - 検証: VST3 SDK の試験プラグインを sway headless で開き、撮影して描画を確かめる。実機: 実在するプラグインで sign-off。
 
@@ -1197,7 +1197,7 @@ VST3 / CLAP が決めているリサイズ・開閉・スレッドの約束と�
 ### 19.2 ホスト起点のリサイズ (ユーザーのドラッグ・compositor の configure)
 
     ConfigureNotify -> checkSizeConstraint / adjust_size で矯正 -> 変わったら窓を直す
-                    -> onSize / set_size。ただし **プラグインの今の大きさと違うときだけ** (feedback loop を防ぐ)
+                    -> onSize (VST3 は必ず)。set_size / LV2 の resize は **今の大きさと違うときだけ**
 
 - `checkSizeConstraint` の**戻り値では分岐しない**。ヘッダは戻り値を規定しておらず (「不可なら rect を許容サイズへ直す」だけ)、
   dev portal は実プラグインが `kResultTrue (always)` を返すと注記している。**呼び出し前後の rect の比較**で採否を決める (JUCE と同じ)。

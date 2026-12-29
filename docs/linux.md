@@ -126,8 +126,8 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
   入れ子が落ちたら plugin_host は終わり、daw_gui は以後 `--editor-shell none` で起こし直す (再生は続く)。
   fcitx5 があれば私設の X へ橋渡しする (XIM を使うプラグインだけ日本語入力できる。JUCE / VSTGUI は不可)。
   プラグインの GUI の fd / タイマーは plugin-main の run loop に載る (CLAP `posix-fd-support` / `timer-support`、
-  VST3 `Linux::IRunLoop` — `daw_plugin_host/src/run_loop.rs`)。VST3 はエディタを閉じている間も、`initialize` に渡す
-  context から同じ run loop を取れる (`IPluginFactory3::setHostContext` には渡さない。理由は `vst3_host.rs` の `Vst3HostApp`)。LV2 の UI は `ui:X11UI` だけを子窓として埋め込み、
+  VST3 `Linux::IRunLoop` — `daw_plugin_host/src/run_loop.rs`)。VST3 はエディタを閉じている間も、`IPluginFactory3::setHostContext` と
+  `initialize` に渡す context から同じ run loop を取れる (登録の持ち主は `module_cache.rs` の `Vst3Module`)。LV2 の UI は `ui:X11UI` だけを子窓として埋め込み、
   ホストが `ui:idleInterface` の `idle()` を run loop の周期で呼ぶ。Gtk / Qt の UI しか無いプラグインはエディタ窓を
   出さず、Par パネルで param を触る (`daw_plugin_host/src/lv2/ui.rs` の module doc)。
 - WSL では、プラグインの OpenGL の GUI を閉じた後にプロセス (のスレッド) が終わるときに落ちないよう、WSL の D3D12 の
@@ -180,6 +180,7 @@ AppImage のエディタだけがあればエディタを起こす (`daw_gui/src
 
 ## まだ無いもの
 
-- **XEmbed の embedder** (CLAP `gui.h` と VST3 の `kPlatformTypeX11EmbedWindowID` が前提にしている)。プラグインの子窓は
-  そのまま容れ物の窓に入れているだけなので、キーボードの focus はプラグイン自身が取る (JUCE / Surge は取る) か、
-  ポインタが子窓の上にある間だけ届く。
+- **XEmbed の embedder の全部** (CLAP `gui.h` と VST3 の `kPlatformTypeX11EmbedWindowID` が前提にしている)。知らせるのは、
+  埋め込んだこと・窓の activation・focus の出入りだけで、プラグインからの `XEMBED_REQUEST_FOCUS` や Tab の受け渡しは無い。
+  キーボードの focus はプラグイン自身が取る (JUCE / Surge は取る) か、ポインタが子窓の上にある間だけ届く。プラグインが取った
+  focus は、ほかの窓から戻ったときにホストが戻す (`daw_plugin_host/src/editor_focus.rs`)。
