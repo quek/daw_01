@@ -56,7 +56,7 @@ fn saved(host: &mut PluginHost) -> Vec<u8> {
 thread_local! {
     /// [`clap_module`] が作らせる plugin。
     static CREATED: Cell<*const clap_plugin> = const { Cell::new(std::ptr::null()) };
-    static HOST: Cell<*const clap_host> = const { Cell::new(std::ptr::null()) };
+    pub(crate) static HOST: Cell<*const clap_host> = const { Cell::new(std::ptr::null()) };
     static PENDING: Cell<Option<f64>> = const { Cell::new(None) };
     static VALUE: Cell<f64> = const { Cell::new(0.0) };
     static BLOCKS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };

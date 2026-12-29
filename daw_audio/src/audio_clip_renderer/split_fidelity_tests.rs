@@ -21,9 +21,9 @@
 use super::*;
 use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, BeatMarker, ClipKey, FadeEdge, Track};
 
-const ENGINE_SR: u32 = 48_000;
+pub(super) const ENGINE_SR: u32 = 48_000;
 const BPM: f32 = 120.0;
-const ORIGIN: &str = "C:/split-fidelity/source.wav";
+pub(super) const ORIGIN: &str = "C:/split-fidelity/source.wav";
 
 /// 位置で音色と振幅が変わるステレオ素材 (読み位置が 1 frame ずれても値が変わる)。
 fn source(sample_rate: u32, frames: u64) -> Arc<AudioSourceBuffer> {
@@ -38,32 +38,26 @@ fn source(sample_rate: u32, frames: u64) -> Arc<AudioSourceBuffer> {
             })
             .collect()
     };
-    Arc::new(AudioSourceBuffer {
-        origin: std::path::PathBuf::from(ORIGIN),
-        sample_rate,
-        channels: 2,
-        frames,
-        samples: vec![plane(1.0), plane(1.01)],
-    })
+    Arc::new(AudioSourceBuffer::decoded(std::path::PathBuf::from(ORIGIN), sample_rate, vec![plane(1.0), plane(1.01)]))
 }
 
 /// 1 つの audio event を置いた曲の作り方。
-struct Scene {
-    event: AudioEvent,
-    source: Arc<AudioSourceBuffer>,
+pub(super) struct Scene {
+    pub(super) event: AudioEvent,
+    pub(super) source: Arc<AudioSourceBuffer>,
     /// テンポの直線変化 `(頭の BPM, 尻の BPM)`。
-    tempo: Option<(f64, f64)>,
+    pub(super) tempo: Option<(f64, f64)>,
     /// グローバルトランスポーズ (半音)。
-    transpose: i32,
+    pub(super) transpose: i32,
 }
 
 impl Scene {
-    fn new(event: AudioEvent, source: Arc<AudioSourceBuffer>) -> Self {
+    pub(super) fn new(event: AudioEvent, source: Arc<AudioSourceBuffer>) -> Self {
         Self { event, source, tempo: None, transpose: 0 }
     }
 
     /// clip 1 つ (拍 0 から event 全体) に event 1 つの曲。
-    fn song(&self) -> Song {
+    pub(super) fn song(&self) -> Song {
         let transpose = i8::try_from(self.transpose).expect("移調は i8 に収まる");
         let mut song = Song { bpm: BPM, transpose, ..Song::default() };
         song.media.audio_sources.insert(
@@ -71,8 +65,8 @@ impl Scene {
             AudioSource {
                 path: AudioSourcePath::Absolute(std::path::PathBuf::from(ORIGIN)),
                 sample_rate: self.source.sample_rate,
-                channels: self.source.channels,
-                frames: self.source.frames,
+                channels: 2,
+                frames: self.source.frames(),
                 original_bpm: None,
                 root_key: None,
             },
@@ -127,39 +121,80 @@ struct TrackState {
     render_seq: u64,
 }
 
-/// 曲の全トラックを `beats` 拍ぶん `block` frame ずつ鳴らして足した L / R (engine と同じく buffer ごとに
-/// 現在の BPM で拍を進める)。
-fn render(song: &Song, source: &Arc<AudioSourceBuffer>, beats: f64, block: usize, transpose: i32) -> Vec<f32> {
+/// 曲を鳴らす器。engine と同じく、刻みごとに現在の BPM で拍を進める。
+pub(super) struct Player {
+    renderer: AudioClipRenderer,
+    tracks: Vec<TrackState>,
+    pub(super) playhead: f64,
+    sample: u64,
+    /// 鳴るテンポを、曲のカーブの何倍にするか (テンポ宛の変調)。
+    pub(super) speed: f32,
+}
+
+fn compile(song: &Song, source: &Arc<AudioSourceBuffer>) -> AudioClipRenderer {
     let mut cached = HashMap::new();
     cached.insert(1u32, Arc::clone(source));
     let prev = AudioClipRenderer::new(Vec::new(), cached);
-    let renderer = compile_audio_schedule(song, Some(&prev), None, ENGINE_SR, false);
+    let renderer = compile_audio_schedule(song, Some(&prev), &RecordingSources::default(), None, ENGINE_SR, false);
     assert!(renderer.sources.contains_key(&1), "素材は decode せずに引き継ぐ");
-    let mut tracks: Vec<TrackState> = (0..song.tracks.len())
-        .map(|t| TrackState {
-            engines: (0..renderer.engines_per_track.get(t).copied().unwrap_or(0))
-                .map(|_| StretchEngine::new(ENGINE_SR).expect("stretch engine"))
-                .collect(),
-            accum: vec![TapeCursor::IDLE; MAX_TAPE_STREAMS_PER_TRACK],
-            render_seq: 0,
-        })
-        .collect();
-    let mut event_l = vec![0.0f32; common::process_data::MAX_FRAMES];
-    let mut event_r = vec![0.0f32; common::process_data::MAX_FRAMES];
-    let tempo = common::automation::SongTempoCurve::of(song);
-    let (mut out, mut playhead) = (Vec::new(), 0.0_f64);
-    while playhead < beats {
-        let bpm = tempo.at(playhead);
+    renderer
+}
+
+impl Player {
+    pub(super) fn new(song: &Song, source: &Arc<AudioSourceBuffer>) -> Self {
+        let renderer = compile(song, source);
+        let tracks = (0..song.tracks.len())
+            .map(|t| TrackState {
+                engines: (0..renderer.engines_per_track.get(t).copied().unwrap_or(0))
+                    .map(|_| StretchEngine::new(ENGINE_SR).expect("stretch engine"))
+                    .collect(),
+                accum: vec![TapeCursor::IDLE; MAX_TAPE_STREAMS_PER_TRACK],
+                render_seq: 0,
+            })
+            .collect();
+        Self { renderer, tracks, playhead: 0.0, sample: 0, speed: 1.0 }
+    }
+
+    /// 曲を編集して、拍 `beat` (sample `sample`) へ移る。
+    pub(super) fn edit_and_seek(&mut self, song: &Song, source: &Arc<AudioSourceBuffer>, beat: f64, sample: u64) {
+        self.renderer = compile(song, source);
+        (self.playhead, self.sample) = (beat, sample);
+    }
+
+    /// 鳴らしたまま曲を編集する。
+    pub(super) fn edit(&mut self, song: &Song, source: &Arc<AudioSourceBuffer>) {
+        self.renderer = compile(song, source);
+    }
+
+    /// いまの所から `block` frame の、拍とサンプルの対応。
+    pub(super) fn tempo(&self, song: &Song, block: usize) -> BufferTempo {
+        let curve = common::automation::SongTempoCurve::of(song);
+        let tick = u64::from(common::mod_graph::MOD_TICK_FRAMES);
+        let (mut beat, mut bpms) = (self.playhead, Vec::new());
+        for _ in 0..=block as u64 / tick + 1 {
+            let bpm = curve.at(beat) * self.speed;
+            bpms.push(f64::from(bpm));
+            beat += tick as f64 * f64::from(bpm) / (60.0 * f64::from(ENGINE_SR));
+        }
+        let first = self.sample / tick;
+        BufferTempo::of_ticks(curve.at(self.playhead) * self.speed, self.sample, block as u32, ENGINE_SR, |at| bpms.get((at / tick - first) as usize).copied())
+    }
+
+    /// 全トラックを `block` frame 鳴らして足した L / R (交互)。
+    pub(super) fn next(&mut self, song: &Song, block: usize, transpose: i32, row: Option<crate::launcher::RowTimeSource>) -> Vec<f32> {
+        let tempo = self.tempo(song, block);
         let (mut l, mut r) = (vec![0.0f32; block], vec![0.0f32; block]);
-        for (track_idx, state) in tracks.iter_mut().enumerate() {
-            render_audio_events(
-                &renderer,
+        let mut event_l = vec![0.0f32; common::process_data::MAX_FRAMES];
+        let mut event_r = vec![0.0f32; common::process_data::MAX_FRAMES];
+        for (track_idx, state) in self.tracks.iter_mut().enumerate() {
+            crate::launcher::render::render_row_audio(
+                &self.renderer,
                 track_idx,
-                0,
+                row.unwrap_or_default(),
                 &mut l,
                 &mut r,
-                playhead,
-                bpm,
+                self.playhead,
+                tempo,
                 ENGINE_SR,
                 block as u32,
                 transpose,
@@ -173,8 +208,18 @@ fn render(song: &Song, source: &Arc<AudioSourceBuffer>, beats: f64, block: usize
                 },
             );
         }
-        out.extend(l.iter().zip(&r).flat_map(|(a, b)| [*a, *b]));
-        playhead += block as f64 * f64::from(bpm) / (60.0 * f64::from(ENGINE_SR));
+        self.playhead += tempo.beats(block as f64, ENGINE_SR);
+        self.sample += block as u64;
+        l.iter().zip(&r).flat_map(|(a, b)| [*a, *b]).collect()
+    }
+}
+
+/// 曲の全トラックを `beats` 拍ぶん `block` frame ずつ鳴らして足した L / R。
+pub(super) fn render(song: &Song, source: &Arc<AudioSourceBuffer>, beats: f64, block: usize, transpose: i32) -> Vec<f32> {
+    let mut player = Player::new(song, source);
+    let mut out = Vec::new();
+    while player.playhead < beats {
+        out.extend(player.next(song, block, transpose, None));
     }
     out
 }
@@ -191,7 +236,7 @@ fn difference(a: &[f32], b: &[f32]) -> (f32, f64) {
 }
 
 /// [`Scene::song`] が置く唯一のクリップ。
-const CLIP: ClipKey = ClipKey { track_id: 1, clip_id: 1 };
+pub(super) const CLIP: ClipKey = ClipKey { track_id: 1, clip_id: 1 };
 
 /// 分割の入れ方。
 #[derive(Clone, Copy, Debug)]
@@ -423,13 +468,7 @@ fn クロスフェードは隣の片を二度鳴らさず音量も落ち込ま�
 
 /// 値が 1 のままの素材。 出力がそのままゲインになる。
 fn constant_source() -> Arc<AudioSourceBuffer> {
-    Arc::new(AudioSourceBuffer {
-        origin: ORIGIN.into(),
-        sample_rate: ENGINE_SR,
-        channels: 2,
-        frames: 96_000,
-        samples: vec![vec![1.0; 96_000]; 2],
-    })
+    Arc::new(AudioSourceBuffer::decoded(ORIGIN.into(), ENGINE_SR, vec![vec![1.0; 96_000]; 2]))
 }
 
 /// アレンジに描く fade の線 (`Clip::fades`) の、曲の拍 `beat` での高さ。 クリップの無い所は 0。
@@ -822,7 +861,7 @@ fn 片の引き継ぎと_fade_ランプは_audio_thread_で確保しない() {
     split(&mut song, Split::Clips, &CUTS, 5.5);
     let mut cached = HashMap::new();
     cached.insert(1u32, Arc::clone(&src));
-    let renderer = compile_audio_schedule(&song, Some(&AudioClipRenderer::new(Vec::new(), cached)), None, ENGINE_SR, false);
+    let renderer = compile_audio_schedule(&song, Some(&AudioClipRenderer::new(Vec::new(), cached)), &RecordingSources::default(), None, ENGINE_SR, false);
     assert_eq!(renderer.engines_per_track.first().copied(), Some(1), "片は重ならないのでエンジンは 1 基");
     let mut engines = vec![StretchEngine::new(ENGINE_SR).expect("engine")];
     let mut accum = vec![TapeCursor::IDLE; MAX_TAPE_STREAMS_PER_TRACK];
@@ -839,7 +878,7 @@ fn 片の引き継ぎと_fade_ランプは_audio_thread_で確保しない() {
             render_audio_events(
                 &renderer,
                 0,
-                0,
+                RowSource::default(),
                 &mut l,
                 &mut r,
                 (buf * 512) as f64 / samples_per_beat,
@@ -872,5 +911,49 @@ fn フォルマントとグローバルトランスポーズもストリーム�
         assert_spectral_fidelity("raw formant", &Scene::new(formant, Arc::clone(&src)), &CUTS, how);
         let transposed = Scene { transpose: 5, ..Scene::new(event(StretchMode::Repitch, 4.0), Arc::clone(&src)) };
         assert_spectral_fidelity("repitch transpose", &transposed, &CUTS, how);
+    }
+}
+
+/// テンポが動いている間、読む位置は跳ばない。Raw とスライスの中身は元の速さのまま進み、Repitch の速さは滑らかに変わる。
+#[test]
+fn テンポが動いても読む位置は跳ばない() {
+    let frames = 480_000u64;
+    // 値 = 読んでいる位置。
+    let plane: Vec<f32> = (0..frames).map(|i| i as f32 / frames as f32).collect();
+    let src = Arc::new(AudioSourceBuffer::decoded(std::path::PathBuf::from(ORIGIN), ENGINE_SR, vec![plane]));
+    let onsets = vec![0, 100_000, 200_000, 300_000];
+    for (mode, onsets, jumps) in [
+        (StretchMode::Raw, vec![], 0),
+        (StretchMode::Slice, vec![], 0),
+        (StretchMode::Slice, onsets, 3),
+        (StretchMode::Repitch, vec![], 0),
+    ] {
+        for tempo in [(60.0, 120.0), (120.0, 125.0), (200.0, 90.0)] {
+            let ev = AudioEvent {
+                source_end_frames: frames,
+                event_length_beats: 8.0,
+                stretch_mode: mode,
+                onsets: onsets.clone(),
+                ..AudioEvent::default()
+            };
+            let scene = Scene { tempo: Some(tempo), ..Scene::new(ev, src.clone()) };
+            let out = render(&scene.song(), &src, 7.9, 512, 0);
+            let steps: Vec<f64> = out
+                .iter()
+                .step_by(2)
+                .map(|v| f64::from(*v) * frames as f64)
+                .collect::<Vec<_>>()
+                .windows(2)
+                // スライスの間の無音は、位置を持たない。
+                .filter(|w| w[0] > 0.0 && w[1] > 0.0)
+                .map(|w| w[1] - w[0])
+                .collect();
+            assert!(steps.len() > 100_000, "前提: 鳴っている ({mode:?} {tempo:?}: {})", steps.len());
+            let jumped = match mode {
+                StretchMode::Repitch => steps.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.1).count(),
+                _ => steps.iter().filter(|d| (**d - 1.0).abs() > 0.1).count(),
+            };
+            assert!(jumped <= jumps, "{mode:?} (印 {}) {tempo:?}: {jumped} 回跳んだ", onsets.len());
+        }
     }
 }

@@ -185,7 +185,7 @@ fn プレースホルダ列にセルを置くと列が実体化する() {
     assert_eq!(app.scene_of_cell(cell), Some(scene2), "置いたセルは 3 列目に乗る");
 }
 
-/// `Delete` (= `DeleteSelectedClip`) はセルだけを消し、同じトラックの
+/// `Delete` キー (`delete_current_surface`) はセルだけを消し、同じトラックの
 /// アレンジのクリップは残す。セルとクリップは同じ `ClipKey` 空間を共有するので、
 /// 「どちらの入れ物に居るか」で行き先が決まる。
 #[test]
@@ -208,7 +208,7 @@ fn セルの削除はアレンジのクリップを巻き込まない() {
         modifier: daw_gui::widgets::select_modifier::SelectModifier::Single,
         pane: LauncherPane::Band,
     }));
-    app.handle_event(AppEvent::DeleteSelectedClip);
+    app.delete_current_surface(false);
 
     let track = &app.cur.song_doc.song().tracks[0];
     assert!(track.session_clips.is_empty(), "セルは消える");
@@ -1175,6 +1175,27 @@ fn 読み込み待ちの間に途中から撃つと位相付き発火は_play_�
         "Play の後に位相付き発火を送る: {sent:?}"
     );
     assert_eq!(sent.iter().filter(|c| is_launch(c)).count(), 2, "発火と他行の揃えを 1 回ずつ: {sent:?}");
+}
+
+/// 読み込み待ちの間に途中から撃ったセルを、待つ間に止めるかアレンジへ返したら、読み込みの後に鳴り出さない (再生は始まる)。
+#[test]
+fn 読み込み待ちの間に撃って止めたセルは読み込みの後に鳴り出さない() {
+    let (mut app, mut audio_rx, _p) = build_app();
+    seed(&mut app, 1, 1);
+    let cell = put_cell(&mut app, 1, 0);
+    let row = cell.row();
+    for end in [LauncherEvent::StopRow { row, immediate: false }, LauncherEvent::RowToArranger { row }] {
+        app.cur.pipc.pending_plugin_loads.insert(99, daw_gui::state::PendingLoad::undecided(1));
+        app.handle_event(AppEvent::Launcher(LauncherEvent::PlayFromCellBeat { cell, phase_beats: 1.5 }));
+        app.handle_event(AppEvent::Launcher(end));
+        while audio_rx.try_recv().is_ok() {}
+        app.cur.pipc.pending_plugin_loads.clear();
+        let q = app.global_launch_quantize();
+        app.handle_event(AppEvent::Launcher(LauncherEvent::SetGlobalQuantize(q)));
+        let sent: Vec<_> = std::iter::from_fn(|| audio_rx.try_recv().ok()).collect();
+        assert!(sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })), "{sent:?}");
+        assert!(!sent.iter().any(|c| matches!(c, AudioCommand::LaunchCellFrom { .. })), "{sent:?}");
+    }
 }
 
 /// 同じ buffer で効かせたい要求 (transport + 発火、頭出し + 他行の揃え) は **1 つの括り** で送る

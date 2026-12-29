@@ -73,8 +73,8 @@ impl ProjectRt {
         sample_rate: u32,
     ) -> (Option<(u64, u64)>, Option<bool>, bool) {
         let bounds = self.loop_bounds(song, sample_rate);
-        // テンポが動く曲は**鳴っている拍**で判定する。sample の端はテンポ表で換算した値で、表は変調を含まず
-        // 1/16 拍より細かい段差も丸めるので、指定した拍から外れる。
+        // テンポが動く曲は**鳴っている拍**で判定する。sample の端はテンポ表で換算した値で、表は変調を含まず、
+        // 段差も刻みの途中で変わるとみなすので、指定した拍から外れる。
         let (at_loop_end, at_song_end) = match end.filter(|_| self.tempo_map.varies()) {
             Some(beat) => self.song_bounds.reached_at_beat(beat + BEAT_EPS, self.loop_region, bounds.is_some()),
             None => (bounds.map(|(_, end)| new_ph >= end), ended_at(self.song_bounds.samples, new_ph)),

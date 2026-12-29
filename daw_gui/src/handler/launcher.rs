@@ -358,6 +358,7 @@ impl AppData {
         if let LauncherRow::Track(track) = row {
             self.recorded_row_was_set(track, matches!(next, RowPlayback::Launcher { .. }));
         }
+        self.forget_queued_cell(row, next);
         self.edit_playback(|song| match row {
             LauncherRow::Track(id) => song.track_by_id_mut(id).is_some_and(|t| {
                 let changed = t.launcher != next;

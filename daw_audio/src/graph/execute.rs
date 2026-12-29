@@ -168,6 +168,8 @@ pub fn process_track_owned(
     // or song.bpm fallback)。 set_pd_transport / fill_track_param_ramps /
     // fill_pd_param_events の sample-to-beat 変換に使う。
     current_bpm: f32,
+    // クリップの音を進めるテンポ (`BufferParams::tempo`)。
+    tempo: crate::buffer_tempo::BufferTempo,
     // Phase 5 follow-up (MIDI tempo follow): buffer 開始時の累積 beat-domain
     // playhead。 collect_events_for_buffer に渡して beat-domain で note 配置
     // を判定する。 変動 tempo でも note 位置が正しく追随する。
@@ -229,7 +231,7 @@ pub fn process_track_owned(
             &mut out.track_l[..n],
             &mut out.track_r[..n],
             playhead_beats,
-            current_bpm,
+            tempo,
             sample_rate,
             frames,
             block.pitch(track_idx),
@@ -242,6 +244,9 @@ pub fn process_track_owned(
                 after_instrument,
             },
         );
+    } else {
+        // 止まっている間も数えて、止める前に読んでいた位置を古くする (同じ所から再生し直したとき、続きとみなさない)。
+        scratch.clip_render_seq = scratch.clip_render_seq.wrapping_add(1);
     }
     // r.md #156: モニター中のデバイス入力を、クリップの音と同じ所 (チェーンの入口) へ足す。再生していなくても
     // 流す。書き出しは `NativeIo::default()` (入力なし) なので焼き込まれない。
@@ -462,6 +467,7 @@ pub fn execute_schedule_post_dispatch(
         any_solo,
         recording_lanes,
         current_bpm,
+        tempo: current_bpm.into(),
         playhead_beats,
         loop_region,
         mod_plane,
@@ -1381,6 +1387,7 @@ mod render_master_tests {
                 any_solo: false,
                 recording_lanes,
                 current_bpm: 120.0,
+                tempo: 120.0.into(),
                 playhead_beats: 0.0,
                 loop_region: LoopRegion::default(),
                 mod_plane: ModTickPlaneRef::default(),

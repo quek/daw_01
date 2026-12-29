@@ -16,7 +16,8 @@ use common::model::{ClipContent, ContentId, Song};
 use common::song_index::{LaneView, SongIndex};
 
 use super::{RowPhase, RowTimeSource, for_each_segment};
-use crate::audio_clip_renderer::{AudioClipRenderer, ClipRenderState, render_audio_events};
+use crate::buffer_tempo::BufferTempo;
+use crate::audio_clip_renderer::{AudioClipRenderer, ClipRenderState, RowSource, render_audio_events};
 use crate::note_ledger::NoteLedger;
 use crate::pitch_map::PitchMap;
 use crate::sequencer::{TimedNoteEvent, collect_events_for_buffer};
@@ -122,7 +123,7 @@ pub fn render_row_audio<'p>(
     track_l: &mut [f32],
     track_r: &mut [f32],
     playhead_beats: f64,
-    current_bpm: f32,
+    tempo: impl Into<BufferTempo>,
     sample_rate: u32,
     frames: u32,
     // r.md #130 / #157: この行の鳴らす音の写像 (追従 → 移調)。
@@ -130,7 +131,9 @@ pub fn render_row_audio<'p>(
     state: &mut ClipRenderState<'_>,
 ) {
     let pitch: PitchMap<'p> = pitch.into();
-    let bpf = beats_per_frame(current_bpm, sample_rate);
+    let tempo: BufferTempo = tempo.into();
+    // 切れ目は、セルを撃つ frame とノートに揃えて、頭のテンポで決める。区間の中は、流れるとおりのテンポで進む。
+    let bpf = beats_per_frame(tempo.head_bpm(), sample_rate);
     let n = frames as usize;
     for_each_segment(src, playhead_beats, bpf, frames, |seg| {
         let (a, b) = (seg.start_frame as usize, (seg.end_frame as usize).min(n));
@@ -139,19 +142,31 @@ pub fn render_row_audio<'p>(
         }
         #[allow(clippy::cast_possible_truncation)]
         let seg_frames = (b - a) as u32;
+        let flowing = tempo.starting_at(seg.start_frame);
+        // 切れ目は頭のテンポで決めてあるので、流れるとおりに進むとループの終わりを先に越える (テンポの上がる buffer の、すぐ次に
+        // 切れ目のある区間も)。
+        let past_loop = match phase_at_frame(src, seg.start_frame) {
+            RowPhase::Cell { cell_start_beat, loop_len, looping: true, .. } => {
+                seg.beat + flowing.beats(f64::from(seg_frames), sample_rate) > cell_start_beat + loop_len
+            }
+            _ => false,
+        };
         // r.md #157: セルのコードは曲の playhead の位置で引く (`collect_row_midi` と同じ)。
+        let song_beat_offset = segment_offset(src, seg, playhead_beats, bpf);
         let seg_pitch = match seg.cell_clip_id {
             0 => pitch,
-            _ => pitch.for_cell(segment_offset(src, seg, playhead_beats, bpf)),
+            _ => pitch.for_cell(song_beat_offset),
         };
         render_audio_events(
             renderer,
             track_idx,
-            seg.cell_clip_id,
+            RowSource { cell_clip_id: seg.cell_clip_id, song_beat_offset },
             &mut track_l[a..b],
             &mut track_r[a..b],
-            seg.beat,
-            current_bpm,
+            // アレンジの拍は、曲の拍そのもの。
+            if seg.cell_clip_id == 0 { playhead_beats + tempo.beats(f64::from(seg.start_frame), sample_rate) } else { seg.beat },
+            // 切れ目で終わるセルの区間は、切れ目を決めたのと同じ頭のテンポで進む (クリップの終わりが切れ目とずれると、間が無音になる)。
+            if seg.cell_clip_id != 0 && (b < n || past_loop) { tempo.head_bpm().into() } else { flowing },
             sample_rate,
             seg_frames,
             seg_pitch,
@@ -423,6 +438,29 @@ mod tests {
             )),
             "窓の外の note が鳴った: {out:?}"
         );
+    }
+
+    /// 周の終わりが buffer の頭に来ても、セルいっぱいの長さの note は毎周ちょうどの frame で止まり、鳴り直す。再生位置は
+    /// engine と同じく buffer ごとに足していく。
+    #[test]
+    fn 周の終わりが_buffer_の頭でもセル全長の_note_は毎周鳴り直す() {
+        let mut song = song_with_cell();
+        let cid = song.tracks[0].session_clips[0].clip.content_id;
+        let note = Note { id: 1, start_beat: 0.0, duration_beats: 4.0, pitch: 60, ..Note::default() };
+        song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2, ..Default::default() }));
+        let index = SongIndex::build(&song);
+        let src = RowTimeSource::uniform(RowKey::track(1), cell_phase(0.0));
+        let mut active = NoteLedger::default();
+        let (mut beat, mut got) = (0.0, Vec::new());
+        // 1 周 = 96,000 frame = 375 buffer。
+        for block in 0..375 * 8 + 1_u32 {
+            let mut out = Vec::with_capacity(256);
+            collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 256, 0, &mut out, &mut active);
+            got.extend(out.iter().map(|e| (block * 256 + e.time, matches!(e.event, crate::sequencer::NoteTransition::On { .. }))));
+            beat += 256.0 * beats_per_frame(120.0, 48_000);
+        }
+        let want: Vec<(u32, bool)> = std::iter::once((0, true)).chain((1..=8).flat_map(|lap| [(lap * 96_000, false), (lap * 96_000, true)])).collect();
+        assert_eq!(got, want);
     }
 
     /// **セルいっぱいの長さの note** (4 拍セルに 0..4 の note) が鳴り、

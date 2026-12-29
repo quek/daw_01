@@ -2,6 +2,7 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::path::Path;
+use std::time::Instant;
 
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_param_info, clap_plugin_params};
 use clap_sys::plugin::clap_plugin;
@@ -16,8 +17,9 @@ use crate::vst3_plugin_tests::split_module;
 
 fn texts(bench: &mut Bench, values: &[(u32, f64)]) -> Vec<Option<String>> {
     bench.host.handle_command(PluginCommand::AskParamTexts { device: bench.device, values: values.to_vec() });
+    bench.host.run_owed(Instant::now(), true);
     let Ok(PluginEvent::PluginParamTexts { texts, .. }) = bench.events.try_recv() else { panic!("答えが無い") };
-    assert!(texts.iter().map(|&(id, value, _)| (id, value)).eq(values.iter().copied()), "聞いた値の全部に答える");
+    assert!(values.is_empty() || texts.iter().map(|&(id, value, _)| (id, value)).eq(values.iter().copied()), "聞いた値の全部に答える");
     texts.into_iter().map(|t| t.2).collect()
 }
 
@@ -105,6 +107,24 @@ fn a_clap_value_is_told_in_the_plugins_words() {
     let told = texts(&mut bench, &[(0, 6.5), (0, 0.0), (0, 1.0), (0, 2.0)]);
     assert_eq!(told, [some("6.5 dB"), None, None, None], "出せない文字は、無いのと同じ");
     assert_eq!([read(&mut bench, 0, "12.5 dB"), read(&mut bench, 0, "nan dB"), read(&mut bench, 0, "?")], [Some(12.5), None, None]);
+    bench.host.shutdown();
+}
+
+/// `process()` の中に居る間は聞かない。一覧の文字は出てきてから、打たれた文字は「読めなかった」と、どちらも必ず答える。
+#[test]
+fn a_plugin_stuck_in_process_is_not_asked_for_its_words() {
+    let module = clap_module(&TALKER);
+    let mut bench = Bench::new(7_884);
+    bench.host.modules.seed(Path::new(PATH), None, Some(&module));
+    bench.load(PluginFormat::Clap, "fake.clap");
+    let half = bench.host.instances[&bench.device].plugin.audio_half();
+    half.watch().enter();
+    bench.host.handle_command(PluginCommand::AskParamTexts { device: bench.device, values: vec![(0, 6.5)] });
+    bench.host.run_owed(Instant::now(), true);
+    assert!(bench.events.try_recv().is_err());
+    assert_eq!(read(&mut bench, 0, "12.5 dB"), None);
+    half.watch().leave();
+    assert_eq!(texts(&mut bench, &[]), [some("6.5 dB")]);
     bench.host.shutdown();
 }
 

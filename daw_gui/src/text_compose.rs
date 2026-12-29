@@ -126,7 +126,7 @@ pub fn active_text_sources_at(
             };
             let resolved = resolve_text_fields(track, song, rows, content, mod_plane);
             // 字幕は窓の間ずっと出るので、fade は窓の頭からの拍で読む (映像 / 画像 / 音と同じ式)。
-            let alpha = resolved.opacity * clip.window_fade().gain_at(local);
+            let alpha = resolved.opacity * scan.fade_gain(&clip.window_fade(), local);
             if alpha <= 0.0 {
                 continue;
             }
@@ -176,7 +176,8 @@ fn lyric_line_at(song: &Song, rows: &RowTimeline<'_>, track_id: u32) -> Option<c
         let common::model::ClipContent::Midi(content) = song.clip_contents.get(&clip.content_id)? else {
             return None;
         };
-        common::lyric_karaoke::karaoke_at(clip, content, clip.song_to_content_beat(b))
+        let sung_to = scan.settled(b, clip.start_beat + clip.length_beats);
+        common::lyric_karaoke::karaoke_at(clip, content, clip.song_to_content_beat(b), clip.song_to_content_beat(sung_to))
     };
     let clips = scan.clips.iter().filter(inside).chain(scan.clips.iter().filter(|c| !inside(c) && near(c)));
     let mut lines: Vec<_> = clips.filter_map(|clip| Some((clip, line(clip)?))).collect();
@@ -260,7 +261,7 @@ fn resolve_text_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::model::{Clip, ClipContent, ClipFade, ClipKey};
+    use common::model::{Clip, ClipContent, ClipFade, ClipKey, FadeCurve};
 
     #[allow(clippy::too_many_arguments)]
     fn make_song_with_one_text(
@@ -309,6 +310,24 @@ mod tests {
         });
         song.tracks.push(track);
         song
+    }
+
+    /// 頭と尻のフェードは、それぞれの曲線で効く (真ん中では曲線の違いが見えないので、1/4 の所で見る)。
+    #[test]
+    fn フェードは頭と尻のそれぞれの曲線で効く() {
+        let mut song = make_song_with_one_text("Hi", 0.0, 0.0, 1.0, 1.0, 1.0, 8.0, 0.0, 0.0);
+        song.tracks[0].clips[0].fade = ClipFade {
+            in_beats: 2.0,
+            out_beats: 2.0,
+            in_curve: FadeCurve::SCurve,
+            out_curve: FadeCurve::Exponential,
+            ..ClipFade::default()
+        };
+        for (beat, want) in [(0.5, 0.146_447), (7.5, 0.0625)] {
+            let frames = active_text_sources_at(&song, &RowTimeline::preview(beat), common::mod_plane::ModPlaneRef::default());
+            let got = frames[0].alpha;
+            assert!((got - want).abs() < 1e-3, "拍 {beat}: {got}");
+        }
     }
 
     #[test]
@@ -421,6 +440,12 @@ mod tests {
         assert_eq!(before[1], Some(("えお".into(), 0.0)), "前提: 割る前は先に出る");
         song.tracks.last_mut().unwrap().clips = pieces;
         assert_eq!(beats.map(|b| line(&song, b)), before);
+
+        // 書き出しの最後に止めて映す絵は、行を替えずに、窓の終わりまで歌った所を塗る。
+        let held = |song: &Song, beat, end| lyric_line_at(song, &RowTimeline::preview(beat).settling_at(end), singer).map(|k| (k.text, k.sung_chars));
+        assert_eq!(line(&song, 4.4), Some(("えお".into(), 0.9)), "前提: 描いた最後のコマは塗り残す");
+        assert_eq!(held(&song, 4.4, 4.5), Some(("えお".into(), 1.0)));
+        assert_eq!(held(&song, 2.3, 2.5), Some(("あいう".into(), 2.5)));
 
         // 後ろから割って並びが前後した短い片: 間の片を飛ばして先の行を出さない。
         let piece = |id, start: f64, end: f64| Clip { id, start_beat: start, length_beats: end - start, content_offset_beats: start, content_id: sung, ..Clip::default() };

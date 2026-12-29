@@ -9,7 +9,8 @@ use tokio::sync::mpsc as tmpsc;
 use crate::plugin_thread::{self, MainLoopExit, PluginThread, PluginThreadSender};
 use crate::selftest::{ara_selftest, editor_selftest};
 use crate::shell_link::{Early, Note};
-use crate::{HostMsg, clap_plugin, load_bench, plugin_scan, vst3_plugin};
+use crate::{HostMsg, clap_plugin, load_bench, plugin_scan, scan_worker, vst3_plugin};
+
 pub(crate) async fn run(early: Early) -> Result<()> {
     // probe (--probe-vst3 / --probe-clap) の早期 return より前に guard を束縛し、
     // probe 実行分のログも flush されるようにする。
@@ -29,6 +30,7 @@ pub(crate) async fn run(early: Early) -> Result<()> {
     // one-shot VST3 port-probe モード。 daw_gui の rescan が VST3 ごとに
     // このプロセスを使い捨てで起動し、 bus 構成から port 構成を得る。
     if arg(1).as_deref() == Some("--probe-vst3") {
+        scan_worker::leave_no_core()?;
         let path = arg(2)
             .context("--probe-vst3 needs <path>")?;
         let target_id = arg(3).unwrap_or_default();
@@ -44,6 +46,7 @@ pub(crate) async fn run(early: Early) -> Result<()> {
 
     // one-shot CLAP port-probe モード (VST3 と対称)。
     if arg(1).as_deref() == Some("--probe-clap") {
+        scan_worker::leave_no_core()?;
         let path = arg(2)
             .context("--probe-clap needs <path>")?;
         let target_id = arg(3).unwrap_or_default();
@@ -57,12 +60,17 @@ pub(crate) async fn run(early: Early) -> Result<()> {
         return Ok(());
     }
 
-    // one-shot plugin scan モード。daw_gui の cold-start / rescan がこのプロセスを使い捨てで
-    // 起動し、システムの CLAP/VST3/LV2 を列挙した `PluginDatabase` (JSON) を stdout に出す。DSO の
-    // 実ロードはこのサブプロセスが担い、GUI プロセスは dlopen しない。プラグインの crash はこの
-    // 使い捨てプロセス内に隔離される (probe subprocess と同じ設計)。
+    // one-shot plugin scan モード (`--scan-plugins [--skip <path>]… [--limit-ms <n>]`)。daw_gui の cold-start / rescan が
+    // このプロセスを使い捨てで起動し、システムの CLAP/VST3/LV2 を列挙した `PluginDatabase` (JSON) を stdout に出す。DSO の
+    // 実ロードは、このプロセスが起こす子 ([`scan_worker::MODE`]) が担う。
     if arg(1).as_deref() == Some("--scan-plugins") {
-        let db = std::thread::spawn(plugin_scan::scan_system).join();
+        let values = |name: &str| args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect::<Vec<_>>();
+        let skip: Vec<_> = values("--skip").into_iter().map(std::path::PathBuf::from).collect();
+        let limit = match values("--limit-ms").first() {
+            Some(ms) => std::time::Duration::from_millis(ms.parse().context("--limit-ms")?),
+            None => scan_worker::LIMIT,
+        };
+        let db = std::thread::spawn(move || plugin_scan::scan_system(&skip, limit)).join();
         match db {
             Ok(Ok(db)) => match serde_json::to_string(&db) {
                 Ok(json) => println!("{json}"),
@@ -72,6 +80,12 @@ pub(crate) async fn run(early: Early) -> Result<()> {
             Err(_) => tracing::error!("plugin scan panicked on worker thread"),
         }
         return Ok(());
+    }
+
+    if arg(1).as_deref() == Some(scan_worker::MODE) {
+        scan_worker::leave_no_core()?;
+        let files = scan_worker::receive_files()?;
+        return std::thread::spawn(move || scan_worker::run(files)).join().unwrap_or_else(|_| Err(anyhow::anyhow!("scan worker panicked")));
     }
 
     // one-shot ARA bring-up self-test (r.md #5)。 Loads a plug-in and runs

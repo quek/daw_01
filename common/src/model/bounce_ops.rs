@@ -249,6 +249,8 @@ impl Song {
             clip.content_id = baked;
             // 焼いたのは見えている長さだけ。
             clip.tempo_stop = None;
+            // 錨は、置き換わる前の素材の位置 (event の id は新しい中身でも 1 から始まる)。
+            clip.raw_heads.clear();
         }
         Some(())
     }
@@ -263,15 +265,9 @@ impl Song {
     /// **見えている長さは窓ちょうど、減衰 tail は take の隠れた尻** (`take_tail_beats`)。 render は窓の後ろに tail を
     /// 書く (`RenderWindow::resolve` の `TAIL_MAX_SECONDS` まで)。 隠れているので逆再生・フェード・複製は窓の端が基準の
     /// ままで、クリップを伸ばすと鳴る ([`ClipContent::follow_window`])。
-    /// tail の拍は窓の中の速さ (窓の frame / 窓の拍) で測る — take の伸縮率が窓の中と揃い、テンポ追従へ切り替えても
-    /// 窓の頭と終わりがそのまま合う (テンポカーブのある曲で tail のテンポが違っても、窓の中身を動かさない)。
-    /// 拍↔サンプル換算は engine が窓を決めたのと同じ SSoT (tempo automation の積分) を通す。
     ///
-    /// **`stretch_mode` は `Raw`。** 焼いた音は「そのときの tempo で描いた実時間の
-    /// 波形」なので、拍に対して線形に読み直す `Stretch` を通すと、テンポカーブのある曲で
-    /// 中身が内部でずれる (両端だけ合って中盤が数百 ms 動く)。定テンポでも `Stretch` は
-    /// 位相ボコーダを必ず通るのでトランジェントがにじむ。テンポ追従させたければ
-    /// 焼いたあとに inspector で切り替えられる (`AudioSource.original_bpm` は入れてある)。
+    /// 焼いた音は「そのときのテンポで描いた実時間の波形」なので、tail の拍と、テンポカーブのある曲の拍の印は
+    /// [`Self::natural_span`] で決める: 焼いたときのテンポのままなら焼いた音がそのまま鳴り、テンポを変えれば付いて来る。
     pub fn add_baked_audio(
         &mut self,
         wav: BakedWav,
@@ -280,11 +276,12 @@ impl Song {
         after_instrument: bool,
     ) -> (AudioSourceId, AudioContent) {
         let sr = wav.sample_rate;
+        let window_beats = window.1 - window.0;
+        let span = self.natural_span(Some(window.0), sr, 0, wav.frames);
+        // 窓の端は sample へ丸めてあるので、tail があるかは sample 数で見る。
         let window_frames = crate::automation::beats_to_samples(self, sr, window.1)
             .saturating_sub(crate::automation::beats_to_samples(self, sr, window.0));
-        let window_beats = window.1 - window.0;
-        #[allow(clippy::cast_precision_loss)]
-        let tail_beats = wav.frames.saturating_sub(window_frames) as f64 * window_beats / window_frames.max(1) as f64;
+        let tail_beats = if wav.frames > window_frames { (span.length_beats - window_beats).max(0.0) } else { 0.0 };
         let source_id = self.alloc_audio_source_id();
         let source = AudioSource {
             path: wav.path,
@@ -304,7 +301,8 @@ impl Song {
             take_tail_beats: tail_beats,
             source_start_frames: 0,
             source_end_frames: wav.frames.max(1),
-            stretch_mode: StretchMode::Raw,
+            stretch_mode: span.stretch_mode,
+            beat_markers: span.markers,
             after_instrument,
             ..AudioEvent::default()
         };

@@ -139,7 +139,7 @@ pub struct NoteStyle {
     /// 対象 (target/active) でない background クリップの note。fill を grid 背景側へ寄せて
     /// 淡色表示し、対象クリップを際立たせる。`muted` とは独立レイヤ (両方立てば二重に沈む)。
     pub dimmed: bool,
-    /// lock されたクリップの note。描画はされるが **hit-test (`note_hit`) / marquee 選択から
+    /// lock されたクリップの note。描画はされるが **hit-test (`note_hit`) / 範囲の選択から
     /// 除外**され掴めない (参照専用ゴースト)。`dimmed` より強く沈める。
     pub locked: bool,
     /// 見せているクリップの窓の外に隠れた note (直接クリックして選んであるものは除く)。クリックして選ぶ・掴むことだけ
@@ -879,24 +879,6 @@ fn on_screen(notes: &[Note], view: PianoRollView) -> impl Iterator<Item = &Note>
     notes[..end].iter().filter(move |n| is_on_screen(n, view))
 }
 
-/// hover 中の note hit zone から cursor 形状を決める。
-/// note rect 左右 edge の内外 ±`resize_handle_px` = `EwResize`、中央 = `Move`、
-/// grid 外やどの note の判定範囲外も None。
-///
-/// hit 解決は [`note_hit`] と同一 ([`note_hit_in`] 経由) なので、表示カーソルが指す note と
-/// 実際に drag で掴む note は常に一致する。
-#[must_use]
-pub fn note_hover_cursor(
-    visible: &[Note],
-    view: PianoRollView,
-    grid: Rect,
-    cx: f32,
-    cy: f32,
-    resize_handle_px: f32,
-) -> Option<CursorIcon> {
-    note_hit(visible, view, grid, cx, cy, resize_handle_px).map(|(_, kind)| kind.cursor())
-}
-
 /// 黒鍵判定 (C# / D# / F# / G# / A#)。
 #[must_use]
 pub fn is_black_key(pitch: u8) -> bool {
@@ -1217,7 +1199,7 @@ mod tests {
         }
     }
 
-    // -------- Pure function tests (note_hit / note_hover_cursor) --------
+    // -------- Pure function tests (note_hit) --------
 
     /// note (id 0) start=1, len=1, pitch=60 → grid (50,0)-(450,200) で x∈[150,250]、y≈100。
     fn make_test_setup() -> (Vec<Note>, PianoRollView, Rect) {
@@ -1260,27 +1242,6 @@ mod tests {
         // grid 内だが note の上ではない
         let hit = note_hit(&notes, view, grid, 200.0, 10.0, 4.0);
         assert_eq!(hit, None);
-    }
-
-    #[test]
-    fn note_hover_cursor_returns_move_in_center() {
-        let (notes, view, grid) = make_test_setup();
-        let cursor = note_hover_cursor(&notes, view, grid, 200.0, 102.0, 4.0);
-        assert_eq!(cursor, Some(CursorIcon::Move));
-    }
-
-    #[test]
-    fn note_hover_cursor_returns_ewresize_at_left_edge() {
-        let (notes, view, grid) = make_test_setup();
-        let cursor = note_hover_cursor(&notes, view, grid, 151.0, 102.0, 4.0);
-        assert_eq!(cursor, Some(CursorIcon::EwResize));
-    }
-
-    #[test]
-    fn note_hover_cursor_returns_ewresize_at_right_edge() {
-        let (notes, view, grid) = make_test_setup();
-        let cursor = note_hover_cursor(&notes, view, grid, 249.0, 102.0, 4.0);
-        assert_eq!(cursor, Some(CursorIcon::EwResize));
     }
 
     // -------- Hit-test extension tests (rect 外側 ±resize_handle_px) --------

@@ -207,8 +207,7 @@ impl AppData {
             // セル面: セルを消す口は [`LauncherEvent::DeleteCells`] 1 本
             // (右クリックメニュー / `Ctrl+X` と同じ)。対象の解決だけここで済ませる
             // — 「選択中のセルを消す」専用イベントを別に持つと、undo ラベルや
-            // 前処理が片方だけ育つ (実際 `DeleteSelectedClip` は「クリップ削除」と
-            // 名乗っていた)。
+            // 前処理が片方だけ育つ。
             EditSurface::LauncherCells => {
                 AppEvent::Launcher(LauncherEvent::DeleteCells(self.live_launcher_cells()))
             }
@@ -569,11 +568,6 @@ impl AppData {
         self.piano_roll_view_state().zoom_x
     }
 
-    /// ピアノロール縦ズーム (px/semitone)。
-    pub fn pianoroll_zoom_y(&self) -> f32 {
-        self.piano_roll_view_state().zoom_y
-    }
-
     /// ピアノロール表示上端ピッチ (MIDI note)。
     pub fn pianoroll_top_pitch(&self) -> u8 {
         self.piano_roll_view_state().top_pitch
@@ -591,16 +585,6 @@ impl AppData {
             .and_then(|r| self.live_clip_key(r))
             .and_then(|k| self.cur.view.look.audio_editor_views.get(&k).copied())
             .unwrap_or_default()
-    }
-
-    /// Audio Editor 表示開始位置 (clip-relative beats)。
-    pub fn audio_editor_view_start_beat(&self) -> f64 {
-        self.audio_editor_view_state().start_beat
-    }
-
-    /// Audio Editor 表示 span (beats、`0.0` = クリップ全体)。
-    pub fn audio_editor_view_len_beats(&self) -> f64 {
-        self.audio_editor_view_state().len_beats
     }
 
     /// 「選択されているクリップ」 (開始拍順)。 **クリップを対象にする操作

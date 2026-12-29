@@ -32,6 +32,7 @@ use vst3::Steinberg::Vst::IAttributeList_::AttrID;
 use vst3::{ComPtr, ComWrapper, Interface};
 
 use crate::plugin_instance::HostCallbacks;
+use crate::process_watch::Gate;
 use crate::gui_param_edits::GuiParamEdits;
 use crate::vst3_controller_feed::ControllerFeed;
 
@@ -44,13 +45,13 @@ use crate::vst3_controller_feed::ControllerFeed;
 /// `Linux::IRunLoop` を取る。規格の口は `setHostContext` だけだが、Renoise Redux は `initialize` の方しか見ず、そこに無いと
 /// 閉じている間に遅れの変更 (`kLatencyChanged`) を知らせてこなかった (2026-12-29、1.4.5)。
 pub struct Vst3HostApp {
-    /// この番地が登録の持ち主の印になる ([`Self::run_loop_owner`]) ので、大きさ 0 にしない。
-    _address: u8,
+    /// 登録した fd / タイマーを配ってよいか。
+    gate: Gate,
 }
 
 impl Vst3HostApp {
-    pub fn new() -> Self {
-        Self { _address: 0 }
+    pub fn new(gate: Gate) -> Self {
+        Self { gate }
     }
 
     /// ここから取った run loop に登録された fd / タイマーの持ち主 ([`crate::run_loop::Owner`])。
@@ -137,11 +138,11 @@ impl Class for Vst3ProbeHostApp {
 
 impl IHostApplicationTrait for Vst3ProbeHostApp {
     unsafe fn getName(&self, name: *mut String128) -> tresult {
-        Vst3HostApp::new().getName(name)
+        Vst3HostApp::new(Gate::default()).getName(name)
     }
 
     unsafe fn createInstance(&self, cid: *mut TUID, iid: *mut TUID, obj: *mut *mut c_void) -> tresult {
-        Vst3HostApp::new().createInstance(cid, iid, obj)
+        Vst3HostApp::new(Gate::default()).createInstance(cid, iid, obj)
     }
 }
 
@@ -518,9 +519,14 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
 pub struct Vst3PlugFrame {
     /// エディタが開いている間だけ `Some` ([`Self::open`])。
     callbacks: Mutex<Option<Arc<HostCallbacks>>>,
+    gate: Gate,
 }
 
 impl Vst3PlugFrame {
+    pub fn new(gate: Gate) -> Self {
+        Self { gate, ..Self::default() }
+    }
+
     /// エディタを開く。`resizeView` を `callbacks` の窓へ届ける。
     pub fn open(&self, callbacks: &Arc<HostCallbacks>) {
         *self.callbacks.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(callbacks));
@@ -564,7 +570,7 @@ macro_rules! impl_run_loop {
                 };
                 let read = clap_sys::ext::posix_fd_support::CLAP_POSIX_FD_READ;
                 // SDK editorhost (`runloop.cpp`) と同じ返し分け: 負の fd / 二重登録は kInvalidArgument。
-                match crate::run_loop::register_fd(self.run_loop_owner(), fd, read, crate::run_loop::FdTarget::Vst3(handler)) {
+                match crate::run_loop::register_fd(self.run_loop_owner(), &self.gate, fd, read, crate::run_loop::FdTarget::Vst3(handler)) {
                     crate::run_loop::Registered::Yes => kResultTrue,
                     crate::run_loop::Registered::InvalidArgument => kInvalidArgument,
                     crate::run_loop::Registered::Refused => kResultFalse,
@@ -591,7 +597,7 @@ macro_rules! impl_run_loop {
                 let Some(handler) = (unsafe { vst3::ComRef::from_raw(handler) }).map(|h| h.to_com_ptr()) else {
                     return kInvalidArgument;
                 };
-                match crate::run_loop::register_timer(self.run_loop_owner(), milliseconds, crate::run_loop::TimerTarget::Vst3(handler)) {
+                match crate::run_loop::register_timer(self.run_loop_owner(), &self.gate, milliseconds, crate::run_loop::TimerTarget::Vst3(handler)) {
                     Some(_) => kResultTrue,
                     None => kResultFalse,
                 }

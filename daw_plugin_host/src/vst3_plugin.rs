@@ -573,7 +573,7 @@ impl Vst3Plugin {
         let process_status_err = Arc::new(AtomicI32::new(kResultOk));
         let process_mode = Arc::new(AtomicI32::new(vst3_enums::PROCESS_REALTIME));
 
-        let audio_half = AudioHalf::new(Box::new(Vst3AudioHalf {
+        let half = Vst3AudioHalf {
             audio_raw: audio.as_ptr(),
             processing: Processing::Stopped,
             sample_rate: 0.0,
@@ -603,7 +603,9 @@ impl Vst3Plugin {
             process_context: unsafe { std::mem::zeroed() },
             ara_idle: false,
             controller_is_processor: !parts.is_separate(),
-        }));
+        };
+        let audio_half = AudioHalf::watched(Box::new(half), Arc::clone(parts.watch()));
+        module.joined_by(parts.watch());
 
         Ok(Self {
             id: display_id,
@@ -1373,7 +1375,8 @@ impl LoadedPlugin for Vst3Plugin {
         supported
     }
 
-    /// DSO の分の登録 (`Vst3Module`) は捨てない: 生き残った instance まで止まる。
+    /// DSO の分の登録 (`Vst3Module`) は残す: 生き残った instance や、後で載せ直した instance が使う。どれも居なければ
+    /// 配らない (`process_watch::Gate`)。
     fn abandon(&mut self) {
         crate::run_loop::abandon(self.parts.run_loop_owner());
     }

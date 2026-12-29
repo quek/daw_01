@@ -17,12 +17,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use common::model::SourceRef;
+use common::unreadable_plugin::ScanProblem;
 
 /// 読み込めなかったプラグインの理由。
 #[derive(Debug, Clone)]
 pub enum PluginProblem {
     /// plugin DB に id が無い (この PC に入っていない)。
     NotInstalled,
+    /// 入っているが、プラグインを探したときに読めなかった。
+    Unreadable(ScanProblem),
     /// plugin DB そのものが無い (起動時のプラグインの走査に失敗した)。
     NoPluginList,
     /// plugin host が読み込みに失敗した (host が返した理由)。
@@ -46,6 +49,7 @@ impl PluginProblem {
     pub fn why(&self) -> &'static str {
         match self {
             Self::NotInstalled => "この PC に入っていません",
+            Self::Unreadable(problem) => problem.why(),
             Self::NoPluginList => "プラグインの一覧を作れていません",
             Self::LoadFailed(_) => "読み込みに失敗しました",
             Self::Lost(_) => "初期化できません",
@@ -60,7 +64,7 @@ impl PluginProblem {
     #[must_use]
     pub fn inspector_text(&self) -> String {
         match self {
-            Self::LoadFailed(reason) | Self::Lost(reason) | Self::StateNotRestored(reason) => reason.clone(),
+            Self::Unreadable(ScanProblem::Failed(reason)) | Self::LoadFailed(reason) | Self::Lost(reason) | Self::StateNotRestored(reason) => reason.clone(),
             _ => self.why().to_string(),
         }
     }
@@ -74,7 +78,7 @@ impl PluginProblem {
     /// host に頼む前に解決できなかった (host が生きていても戻っても読み込めない)。
     #[must_use]
     pub fn is_unresolved(&self) -> bool {
-        matches!(self, Self::NotInstalled | Self::NoPluginList)
+        matches!(self, Self::NotInstalled | Self::Unreadable(_) | Self::NoPluginList)
     }
 }
 

@@ -106,7 +106,7 @@ pub(super) fn draw_audio_fields(
         |t, v| AppEvent::SetClipPan { target: t, pan: v as f32 },
     );
     let pitch_limit = f64::from(common::model::PITCH_SEMITONES_LIMIT);
-    y = form::scrub_row(
+    y = form::scrub_row_together(
         ui,
         app,
         c,
@@ -119,7 +119,7 @@ pub(super) fn draw_audio_fields(
         &st(0.05, -pitch_limit, pitch_limit),
         InspectorScrubField::Pitch,
         owner,
-        |t, v| AppEvent::SetClipPitchSemitones { target: t, semitones: v as f32 },
+        |targets, v| vec![AppEvent::SetClipPitchSemitones { targets, semitones: v as f32 }],
     );
     // フォルマント (r.md #40): スペクトル包絡 (= 声質) を音程とは独立に動かす。Stretch では `0` が
     // 「原音のフォルマントを保持」、テープ系では `0` が「素通し」なので、値の下にヒントを添える

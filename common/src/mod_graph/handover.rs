@@ -33,51 +33,30 @@ impl ModRuntime {
 
     /// 位相表 (アレンジの線のとおりに鳴らした位相) と違って鳴っているソースを調べる。`off` = そのレーンが、いまアレンジの線
     /// でなく鳴っている (セル・停止中の行・録音中のつまみ)。`tempo` = テンポ宛の変調。音やノートで動くソースも、表とは違う。
-    ///
-    /// ソースの値を通して伝わる (輪もあるので、増えなくなるまで回す)。RT 安全: 確保済みの表への代入だけ。
+    /// RT 安全: 確保済みの表への代入だけ。
     pub fn detach<'a>(&mut self, plan: &ModPlan, off: impl Fn(&PlanLane) -> bool, tempo: impl Iterator<Item = &'a ModRouting>) {
-        let Detached { phase, value, depth } = &mut self.detached;
-        phase.fill(false);
+        let detached = &mut self.detached;
+        detached.phase.fill(false);
         // 表は音もノートも無しで焼いてあるので、それで動くソースの出力は表に無い。
-        for (value, node) in value.iter_mut().zip(&plan.nodes) {
+        for (value, node) in detached.value.iter_mut().zip(&plan.nodes) {
             *value = matches!(node.kind, ModSourceKind::EnvelopeFollower { .. }) || node.kind.is_per_note();
         }
-        depth.fill(false);
-        for lane in plan.lanes.iter().filter(|l| off(l)) {
-            match lane.to {
-                LaneSlot::Param { slot, param } => {
-                    value[usize::from(slot)] = true;
-                    phase[usize::from(slot)] |= matches!(param, ModParam::Rate | ModParam::RateDiv);
-                }
-                LaneSlot::Depth(group) => depth[group] = true,
-            }
-        }
-        let mut grew = true;
-        while std::mem::take(&mut grew) {
-            for (group, off) in plan.depth_groups.iter().zip(depth.iter_mut()) {
-                if !*off && group.edges.iter().any(|e| value[usize::from(e.src_slot)]) {
-                    (*off, grew) = (true, true);
-                }
-            }
-            for (slot, node) in plan.nodes.iter().enumerate() {
-                let off = |e: &&ModEdge| value[usize::from(e.src_slot)] || e.depth_group.is_some_and(|g| depth[usize::from(g)]);
-                let by_rate = node.in_edges.iter().filter(off).any(|e| e.param == ModParam::Rate);
-                let by_value = node.in_edges.iter().any(|e| off(&e));
-                if (by_value && !value[slot]) || (by_rate && !phase[slot]) {
-                    value[slot] = true;
-                    phase[slot] |= by_rate;
-                    grew = true;
-                }
-            }
-        }
-        // テンポが違えば、表とは拍も違う。
+        detached.depth.fill(false);
+        detached.mark_lanes(plan, off);
+        detached.spread(plan);
+        // テンポが違えば、表とは拍も違う。拍を読むもの (拍に同期したソースと、すべてのレーン) とその下流が表と違う。
         let mut tempo = tempo.filter(|r| r.enabled);
         if tempo.any(|r| {
-            plan.slot_of(r.source_id).is_some_and(|s| value[usize::from(s)])
-                || plan.depth_group_of(r.id).is_some_and(|g| depth[usize::from(g)])
+            plan.slot_of(r.source_id).is_some_and(|s| detached.value[usize::from(s)])
+                || plan.depth_group_of(r.id).is_some_and(|g| detached.depth[usize::from(g)])
         }) {
-            phase.fill(true);
-            value.fill(true);
+            for (slot, node) in plan.nodes.iter().enumerate() {
+                if node.rate.is_some_and(|r| r.mode == ModRateMode::Sync) {
+                    (detached.phase[slot], detached.value[slot]) = (true, true);
+                }
+            }
+            detached.mark_lanes(plan, |_| true);
+            detached.spread(plan);
         }
     }
 
@@ -104,6 +83,42 @@ pub(super) struct Detached {
 }
 
 impl Detached {
+    /// `off` のレーンが動かすもの。
+    fn mark_lanes(&mut self, plan: &ModPlan, off: impl Fn(&PlanLane) -> bool) {
+        for lane in plan.lanes.iter().filter(|l| off(l)) {
+            match lane.to {
+                LaneSlot::Param { slot, param } => {
+                    self.value[usize::from(slot)] = true;
+                    self.phase[usize::from(slot)] |= matches!(param, ModParam::Rate | ModParam::RateDiv);
+                }
+                LaneSlot::Depth(group) => self.depth[group] = true,
+            }
+        }
+    }
+
+    /// ソースの値を通して伝える (輪もあるので、増えなくなるまで回す)。
+    fn spread(&mut self, plan: &ModPlan) {
+        let Self { phase, value, depth } = self;
+        let mut grew = true;
+        while std::mem::take(&mut grew) {
+            for (group, off) in plan.depth_groups.iter().zip(depth.iter_mut()) {
+                if !*off && group.edges.iter().any(|e| value[usize::from(e.src_slot)]) {
+                    (*off, grew) = (true, true);
+                }
+            }
+            for (slot, node) in plan.nodes.iter().enumerate() {
+                let off = |e: &&ModEdge| value[usize::from(e.src_slot)] || e.depth_group.is_some_and(|g| depth[usize::from(g)]);
+                let by_rate = node.in_edges.iter().filter(off).any(|e| e.param == ModParam::Rate);
+                let by_value = node.in_edges.iter().any(|e| off(&e));
+                if (by_value && !value[slot]) || (by_rate && !phase[slot]) {
+                    value[slot] = true;
+                    phase[slot] |= by_rate;
+                    grew = true;
+                }
+            }
+        }
+    }
+
     pub(super) fn resize(&mut self, plan: &ModPlan) {
         for (v, n) in [
             (&mut self.phase, plan.nodes.len()),

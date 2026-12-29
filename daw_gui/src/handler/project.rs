@@ -10,13 +10,23 @@ use crate::app_types::*;
 use crate::event::*;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use common::model::{ParamKey, PluginInstance, Song};
+use common::model::{ParamKey, Song};
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, PluginCommand};
 
 /// 読み込みで歌い方の変わったノートの数 (`LoadedProject::lyrics_changed`) の知らせ。
 pub(super) fn lyrics_changed_note(changed: usize) -> Option<String> {
     (changed > 0).then(|| format!("歌詞を本文にまとめました。{changed} 個のノートは、書いてあったかなと歌い方が変わります"))
+}
+
+/// 載せる plugin に渡す、曲の控え (`PluginCommand::SetSlotPlugin`)。
+#[derive(Default)]
+pub(crate) struct SavedSlot {
+    pub state: Option<Vec<u8>>,
+    pub controller_state: Option<Vec<u8>>,
+    pub param_keys: Vec<ParamKey>,
+    /// つながっているサイドチェイン ([`PluginInstance::wired_aux_inputs`])。
+    pub wired_inputs: u8,
 }
 
 impl AppData {
@@ -882,9 +892,10 @@ impl AppData {
                 // (開いたときと同じ扱い)。降ろす側 (`RemoveDevice`) は DB が要らないので、それとは関係なく済ませる。
                 SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state, controller_state, param_keys } => {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
-                    let wired = self.cur.song_doc.song().plugin_by_id(device_id).map_or(0, PluginInstance::wired_aux_inputs);
-                    let id = &plugin_id_str;
-                    loads.extend(self.prepare_set_slot_plugin(device_id, id, initial_state, controller_state, param_keys, wired));
+                    let Some(inst) = self.cur.song_doc.plugin_by_id(device_id) else { continue };
+                    let (format, name, wired_inputs) = (inst.format, inst.name.clone(), inst.wired_aux_inputs());
+                    let saved = SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs };
+                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, (format, &name), saved));
                 }
             }
         }
@@ -1020,18 +1031,16 @@ impl AppData {
     /// `pending_plugin_loads` に積む。 送れたら `true`。
     ///
     /// project 復元 / paste 復元 / Undo reconcile / インスペクタの再読込 が
-    /// 同じ組み立てを 4 箇所で重複させていたのを 1 本化したもの。
+    /// 同じ組み立てを 4 箇所で重複させていたのを 1 本化したもの。`known_as` = 曲が覚えている形式と名前 (解決できない理由を
+    /// 探す。開くときはまだ曲を据えていないので、呼び側が渡す)。
     pub(crate) fn send_set_slot_plugin(
         &mut self,
         device_id: u64,
         plugin_id: &str,
-        initial_state: Option<Vec<u8>>,
-        controller_state: Option<Vec<u8>>,
-        param_keys: Vec<ParamKey>,
-        wired_inputs: u8,
+        known_as: (PluginFormat, &str),
+        saved: SavedSlot,
     ) -> bool {
-        let cmd = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state, controller_state, param_keys, wired_inputs);
-        let Some(cmd) = cmd else {
+        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, known_as, saved) else {
             return false;
         };
         self.send_plugin(cmd);
@@ -1045,10 +1054,8 @@ impl AppData {
         &mut self,
         device_id: u64,
         plugin_id: &str,
-        initial_state: Option<Vec<u8>>,
-        controller_state: Option<Vec<u8>>,
-        param_keys: Vec<ParamKey>,
-        wired_inputs: u8,
+        known_as: (PluginFormat, &str),
+        saved: SavedSlot,
     ) -> Option<PluginCommand> {
         // v29: 安定 device id でアドレスする。 0 (未採番) は ensure_ids 前の
         // song が漏れてきた設計バグなので error に出して skip。
@@ -1064,7 +1071,9 @@ impl AppData {
         };
         let Some(entry) = db.find_by_id(plugin_id) else {
             tracing::error!(id = %plugin_id, device_id, "plugin id not in database");
-            self.cur.pipc.failed_plugin_loads.insert(device_id, PluginProblem::NotInstalled);
+            let unreadable = db.unreadable().iter().find(|u| u.holds(known_as.0, plugin_id, known_as.1));
+            let problem = unreadable.map_or(PluginProblem::NotInstalled, |u| PluginProblem::Unreadable(u.problem.clone()));
+            self.cur.pipc.failed_plugin_loads.insert(device_id, problem);
             return None;
         };
         // plugin host が落ちたまま戻っていない (自動再起動を諦めた / 起こし直しに失敗した): 頼んでも届かないので
@@ -1077,6 +1086,7 @@ impl AppData {
         let path = entry.path.clone();
         let resolved_id = entry.id.clone();
         let generation = self.track_pending_load(device_id);
+        let SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs } = saved;
         self.cur.pipc.sent_wired_inputs.insert(device_id, wired_inputs);
         Some(PluginCommand::SetSlotPlugin {
             device: self.dev(device_id),
@@ -1100,10 +1110,14 @@ impl AppData {
             return false;
         }
         let bytes = |blob: &Option<std::sync::Arc<[u8]>>| blob.as_deref().map(<[u8]>::to_vec);
-        let (state, controller_state) = (bytes(&inst.state), bytes(&inst.controller_state));
-        // 配線も `inst` から読む (曲を開くときは、まだ前の曲が据わっている)。
-        let wired = inst.wired_aux_inputs();
-        self.send_set_slot_plugin(inst.id, &inst.plugin_id, state, controller_state, inst.param_keys.to_vec(), wired)
+        let saved = SavedSlot {
+            state: bytes(&inst.state),
+            controller_state: bytes(&inst.controller_state),
+            param_keys: inst.param_keys.to_vec(),
+            // 配線も `inst` から読む (曲を開くときは、まだ前の曲が据わっている)。
+            wired_inputs: inst.wired_aux_inputs(),
+        };
+        self.send_set_slot_plugin(inst.id, &inst.plugin_id, (inst.format, inst.name.as_str()), saved)
     }
 
     pub(crate) fn restore_plugin_from_song(&mut self, song: &Song) {

@@ -37,7 +37,7 @@ fn a_vst3_that_changes_its_buses_is_processed_and_reported_with_the_new_ones() {
     let model = Model::with_params(1);
     *model.buses.borrow_mut() = [vec![], vec![2]];
     let module = split_module(&model);
-    let mut bench = Bench::new(7_871);
+    let mut bench = Bench::new(7_891);
     bench.host.modules.seed(Path::new(PATH), Some(&module), None);
     bench.load(PluginFormat::Vst3, "");
     bench.block(&[]);
@@ -75,7 +75,7 @@ fn a_vst3_whose_settings_add_outputs_is_loaded_with_them() {
     *model.buses.borrow_mut() = [vec![], vec![2]];
     model.outputs_from_state.set(true);
     let module = split_module(&model);
-    let mut bench = Bench::new(7_872);
+    let mut bench = Bench::new(7_892);
     bench.host.modules.seed(Path::new(PATH), Some(&module), None);
     bench.load_with(PluginFormat::Vst3, "", Some([0.0f64; 3].map(f64::to_le_bytes).concat()));
     assert_eq!(bench.host.instances[&bench.device].ports.aux_output_count, 3);
@@ -129,7 +129,7 @@ fn a_clap_that_changes_its_ports_is_processed_and_reported_with_the_new_ones() {
     };
     OUTPUTS.set(vec![2]);
     let module = clap_module(&PORTS_PLUGIN);
-    let mut bench = Bench::new(7_873);
+    let mut bench = Bench::new(7_893);
     bench.host.modules.seed(Path::new(PATH), None, Some(&module));
     bench.load(PluginFormat::Clap, "fake.clap");
     bench.block(&[]);
@@ -154,7 +154,7 @@ fn a_vst3_side_chain_is_active_only_while_it_is_wired() {
     let model = Model::with_params(1);
     *model.buses.borrow_mut() = [vec![2, 2], vec![2]];
     let module = split_module(&model);
-    let mut bench = Bench::new(7_875);
+    let mut bench = Bench::new(7_895);
     bench.host.modules.seed(Path::new(PATH), Some(&module), None);
     bench.load(PluginFormat::Vst3, "");
     assert!(!model.side_chain_on.get());

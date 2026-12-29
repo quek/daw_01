@@ -281,7 +281,7 @@ pub fn clip_hit(
     if !lanes.contains(cx, cy) {
         return None;
     }
-    let visible_idx = track_index_from_y(cy, lanes.y, tops)?;
+    let visible_idx = track_index_from_y(cy, tops)?;
     let track = visible_tracks.get(visible_idx)?;
     let row_top = tops[visible_idx];
     // 描画 (draw_clips) と同じ per-track 実効行高で判定する。 global
@@ -445,11 +445,11 @@ pub(super) fn beats_per_bar(time_sig: (u8, u8)) -> f64 {
 
 /// y 座標から **visible track index** を計算 (M14 Phase 63n-1: prefix-sum 化)。
 /// `tops` は `visible_track_row_tops` の戻り値 (= len = visible_tracks.len() + 1、 prefix sum
-/// of expanded heights)。 lane 0 個 = `tops[i] = lanes_y - track_top + i * track_row_h` と等価で
-/// 既存の `(local / track_row_h).floor()` と同じ index を返す (= 既存挙動完全互換)。
+/// of expanded heights)。 `tops` は画面の y なので、
+/// レーン領域の上端やスクロール量は渡さない。
 /// `tops.len() < 2` または y が範囲外なら `None`。
 #[must_use]
-pub fn track_index_from_y(y: f32, _lanes_y: f32, tops: &[f32]) -> Option<usize> {
+pub fn track_index_from_y(y: f32, tops: &[f32]) -> Option<usize> {
     if tops.len() < 2 {
         return None;
     }
@@ -848,7 +848,7 @@ pub(super) fn header_row_layout(row: Rect, volume_band_h: f32) -> HeaderRowLayou
 /// `name_rect` の左端から `disclosure_w` 幅で切り出し、 indent 量 (`depth * indent_px`) は **既に
 /// `name_rect.x` に反映されている前提** (caller 側の指定)。 group track でない場合は呼ばない (caller が判定)。
 /// rect は `name_rect.h` を超えない正方形に近い (アイコン center 用)。
-pub(super) fn disclosure_rect_for(name_rect: Rect, style: &ArrangementStyle, _depth: u8) -> Rect {
+pub(super) fn disclosure_rect_for(name_rect: Rect, style: &ArrangementStyle) -> Rect {
     // disclosure 幅は indent_px と同じ (= 1 段ぶんの幅)、 name_rect の左端から削り取る。
     let w = style.indent_px.max(8.0);
     let h = name_rect.h.min(w);

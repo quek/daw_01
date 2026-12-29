@@ -526,7 +526,7 @@ fn inline_rename_suppresses_the_delete_surface() {
     );
 
     // 取り消せば元に戻る。
-    app.handle_event(AppEvent::CancelRename(target));
+    app.cur.cancel_inline_renames();
     assert_eq!(app.edit_surface(false), Some(EditSurface::Tracks));
 }
 

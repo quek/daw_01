@@ -48,6 +48,7 @@ mod plugin_load_failure;
 mod plugin_ports;
 mod project_tabs;
 mod range_edit;
+mod raw_heads;
 mod recent_persistence;
 mod reconcile_slot_diff;
 mod record_transport;

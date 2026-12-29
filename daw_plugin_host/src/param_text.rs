@@ -17,15 +17,18 @@ use crate::vst3_scan::utf16_buf_to_string;
 const MAX_CHARS: usize = 64;
 
 impl PluginHost {
+    /// 聞かれた値の全部に答える ([`crate::owed`] から。固まっている間は待たせる)。
     pub(crate) fn tell_param_texts(&self, device: DeviceAddr, values: Vec<(u32, f64)>) {
         let Some(rec) = self.instances.get(&device) else { return };
         let texts = values.into_iter().map(|(id, value)| (id, value, rec.plugin.param_text(id, value).and_then(readable)));
         self.emit(PluginEvent::PluginParamTexts { device, texts: texts.collect() });
     }
 
+    /// 固まっていて聞けなければ、読めなかったと答える。
     pub(crate) fn read_param_text(&self, device: DeviceAddr, request: u64, param_id: u32, text: &str) {
         let Some(rec) = self.instances.get(&device) else { return };
-        let value = rec.plugin.param_from_text(param_id, text.trim()).filter(|v| v.is_finite());
+        let reachable = rec.plugin.audio_half().watch().settle_or_give_up();
+        let value = reachable.then(|| rec.plugin.param_from_text(param_id, text.trim())).flatten().filter(|v| v.is_finite());
         self.emit(PluginEvent::PluginParamTextRead { device, request, value });
     }
 }

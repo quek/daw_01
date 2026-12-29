@@ -643,6 +643,8 @@ struct BufferTransport {
     /// (frames×bpm/(60·SR)) とループ末尾の beat 累算 (effective tempo) が乖離し、tempo automation 中の書き出しで
     /// ノートが欠落 / 二重発音する。
     bpm: f32,
+    /// [`crate::graph::step::BufferParams::tempo`]。
+    tempo: crate::buffer_tempo::BufferTempo,
     playhead_beats: f64,
     /// buffer 頭の絶対サンプル位置 (フォロワーの刻み境界)。
     playhead: u64,
@@ -739,6 +741,7 @@ impl Walk {
                 any_solo: false,
                 recording_lanes: &self.recording_lanes,
                 current_bpm: t.bpm,
+                tempo: t.tempo,
                 playhead_beats: t.playhead_beats,
                 // export (freewheel render) は loop しない。
                 loop_region: common::model::LoopRegion::default(),
@@ -796,9 +799,11 @@ fn render_loop(
             .load() // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
             .as_ref()
             .map(|a| (**a).clone());
+        let recordings = project.recording_sources.load_full(); // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
         if crate::audio_clip_renderer::has_undecoded_sources(
             song,
             prev_ref,
+            &recordings,
             project_dir.as_deref(),
         ) {
             // publish の口は `publish_audio_clip_schedule` 一本 (SSoT)。生 store
@@ -811,6 +816,7 @@ fn render_loop(
             let full = crate::audio_clip_renderer::compile_audio_schedule(
                 song,
                 Some(prev_ref),
+                &recordings,
                 project_dir.as_deref(),
                 sample_rate,
                 true,
@@ -1064,6 +1070,7 @@ fn render_loop(
         let transport = BufferTransport {
             playing,
             bpm: smoothed_current_bpm_freewheel as f32,
+            tempo: w.mod_tick.buffer_tempo(smoothed_current_bpm_freewheel as f32, playhead, frames as u32, sample_rate),
             playhead_beats,
             playhead,
         };
@@ -1379,7 +1386,7 @@ pub(crate) mod tests {
     }
 
     /// compile の入力 (報告 latency / 読み込み中の device) を載せた `project` で書き出す。
-    fn render_mix_in(engine: &EngineShared, project: &ProjectShared, song: &Song, start_beat: f64, end_beat: f64) -> StereoCapture {
+    pub(crate) fn render_mix_in(engine: &EngineShared, project: &ProjectShared, song: &Song, start_beat: f64, end_beat: f64) -> StereoCapture {
         render_span(engine, project, song, RenderSpan::RangeWarm { start_beat, end_beat }, false)
     }
 

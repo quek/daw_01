@@ -35,6 +35,7 @@
 
 use std::sync::Arc;
 
+use crate::buffer_tempo::BufferTempo;
 use common::mod_graph::{
     LaneSlot, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, PlanLane, Reseed, SlotHead, TempoSource, TickCtx,
 };
@@ -336,6 +337,12 @@ impl ModTickRunner {
         let mark = if i == self.marks.len() { self.next_mark } else { *self.marks.get(i)? };
         let rem = (sample % u64::from(MOD_TICK_FRAMES)) as f64 / f64::from(sample_rate.max(1));
         Some(PhaseMark { beat: mark.beat + rem * mark.bpm / 60.0, secs: mark.secs + rem, bpm: mark.bpm })
+    }
+
+    /// 評価済みの buffer (`first` から `frames`、頭のテンポ `bpm`) の、拍とサンプルの対応。
+    #[must_use]
+    pub fn buffer_tempo(&self, bpm: f32, first: u64, frames: u32, sample_rate: u32) -> BufferTempo {
+        BufferTempo::of_ticks(bpm, first, frames, sample_rate, |at| Some(self.mark_at(at, sample_rate)?.bpm))
     }
 
     /// 値面に載せる slot 数 (= plan の node 数)。
@@ -1420,6 +1427,41 @@ mod tests {
         let after = 10_500 + 128..;
         assert_same(&tabled[after.clone()], &joined[after.clone()]);
         assert!(tabled[after.clone()].iter().zip(&seeded[after]).any(|(a, b)| (a - b).abs() > 0.05), "前提: 表が無いとずれる");
+    }
+
+    /// テンポがノートで動く曲でも、拍を読まない (Hz で走る) LFO どうしの変調は、位相表が届いたら表に合う。
+    #[test]
+    fn 位相表が届いたらテンポがノートで動いてもhzのlfoは表に合う() {
+        let mut song = note_driven_song();
+        // LFO 2 は LFO 3 だけが動かす。
+        song.tracks[0].mod_routings.retain(|r| r.source_id == 3);
+        for source in &mut song.mod_sources {
+            if let Some(rate) = source.kind.rate_mut() {
+                rate.mode = common::model::ModRateMode::Free;
+            }
+        }
+        let target = AutomationTarget::SongTempo;
+        song.song_mod_routings.push(ModRouting { id: 9, source_id: 4, target, depth: 0.1, polarity: Polarity::Bipolar, enabled: true });
+        let index = SongIndex::build(&song);
+        // 表が `arrives` で届く (無ければ初めからある) ときの、LFO 1 と 2 の値。
+        let run = |arrives: Option<u64>| {
+            let mut r = runner(&song, &index);
+            assert!(r.plan.needs_table(), "前提: 位相表に載る");
+            let table = r.table.clone();
+            if arrives.is_some() {
+                r.set_table(None);
+            }
+            run_on(&mut r, &song, 100..130, 700, |r, at| {
+                if arrives == Some(at) {
+                    r.set_table(table.clone());
+                }
+            })
+        };
+        let (tabled, seeded, joined) = (run(None), run(Some(u64::MAX)), run(Some(80_500)));
+        // 届いた buffer の頭の刻みは、もう前の buffer が評価してある。
+        let after = 16 * 1_400..;
+        assert!(tabled[after.clone()].iter().zip(&seeded[after.clone()]).any(|(a, b)| (a - b).abs() > 0.05), "前提: 表が無いとずれる");
+        assert_same(&tabled[after.clone()], &joined[after]);
     }
 
     /// 位相表が届いても、ノートで動く変調の深さは素の値へ落ちない (表はノート無しで焼いてある)。

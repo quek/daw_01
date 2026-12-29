@@ -84,7 +84,7 @@ fn 画像の端を外へ伸ばすと伸ばした分にも映り_コマの位置�
 #[test]
 fn 映像の頭より前へ伸ばした分は最初のコマで止まる() {
     let event = VideoEvent { source_id: 1, event_length_beats: 4.0, source_end_micros: 2_000_000, ..VideoEvent::default() };
-    let mut app = app_with_clips(vec![(8.0, 4.0, ClipContent::Video(VideoContent { events: vec![event] }))]);
+    let mut app = app_with_clips(vec![(8.0, 4.0, ClipContent::Video(VideoContent::of(vec![event])))]);
     resize(&mut app, 1, 4.0, 16.0);
     let micros = |beat: f64| -> Vec<u64> {
         let frames = VideoPlaybackEngine::active_sources_at(app.cur.song_doc.song(), &RowTimeline::preview(beat));

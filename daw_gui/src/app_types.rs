@@ -98,6 +98,8 @@ pub struct PluginPickEntry {
     pub format_label: String,
     /// 名乗っている種別 (1 つ以上、表示順)。種別タグの表示と絞り込み用。
     pub categories: Vec<PluginCategory>,
+    /// 探したときに読めなかった理由。選んでも載らない (種別も分からない)。
+    pub unreadable: Option<&'static str>,
 }
 
 /// 統合プラグインピッカー (`docs/plan_unified_plugin_picker.md`) の種別。種別タグの表示と絞り込みに使う
@@ -190,7 +192,7 @@ pub fn track_with(f: impl FnOnce(&mut Track)) -> Track {
 
 impl PluginPickEntry {
     /// r.md #110 / #129 (Q8): ピッカーの全項目 = 内蔵の全種 (`NativeKind::ALL` の固定順で先頭) +
-    /// 「Parallel」と DB の plugin (名前順)。 起動時と DB 再走査の両方がこれを通る (SSoT)。
+    /// 「Parallel」と DB の plugin (名前順) + 読めなかった物 (名前順)。 起動時と DB 再走査の両方がこれを通る (SSoT)。
     /// DB が無い環境 (`None`) でも内蔵と Parallel は出る (追加は DB を引かない)。
     pub(crate) fn build_all(db: Option<&common::plugin_db::PluginDatabase>) -> Vec<Self> {
         let mut rest: Vec<Self> = db.map(|db| db.entries().iter().map(Self::from_db_entry).collect()).unwrap_or_default();
@@ -198,7 +200,23 @@ impl PluginPickEntry {
         rest.sort_by_key(|e| e.name.to_lowercase());
         let mut v: Vec<Self> = common::model::NativeKind::ALL.into_iter().map(Self::native_entry).collect();
         v.append(&mut rest);
+        let unreadable = db.into_iter().flat_map(|db| db.unreadable().iter().filter(|u| !db.still_lists(u)));
+        let mut unreadable: Vec<Self> = unreadable.map(Self::unreadable_entry).collect();
+        unreadable.sort_by_key(|e| e.name.to_lowercase());
+        v.append(&mut unreadable);
         v
+    }
+
+    fn unreadable_entry(u: &common::unreadable_plugin::UnreadablePlugin) -> Self {
+        Self {
+            id: u.path.to_string_lossy().into_owned(),
+            name: u.name(),
+            vendor: String::new(),
+            features: Vec::new(),
+            format_label: u.format.as_str().to_string(),
+            categories: Vec::new(),
+            unreadable: Some(u.problem.why()),
+        }
     }
 
     /// 内蔵 device 1 種 (`NativeKind::picker_id`)。
@@ -210,6 +228,7 @@ impl PluginPickEntry {
             features: vec!["audio-effect".to_string(), "native".to_string()],
             format_label: "builtin".to_string(),
             categories: vec![PluginCategory::Native],
+            unreadable: None,
         }
     }
 
@@ -223,6 +242,7 @@ impl PluginPickEntry {
             features: vec!["audio-effect".to_string(), "parallel".to_string()],
             format_label: "builtin".to_string(),
             categories: vec![PluginCategory::Fx],
+            unreadable: None,
         }
     }
 
@@ -238,6 +258,7 @@ impl PluginPickEntry {
             features: e.features.clone(),
             format_label: e.format.as_str().to_string(),
             categories: PluginCategory::of_entry(e),
+            unreadable: None,
         }
     }
 }
@@ -1075,7 +1096,7 @@ pub(crate) struct TempoMapCache {
     /// 一度でも構築したか。 `epoch` の初期値 0 と実際の epoch 0 を区別する。
     pub(crate) built: bool,
     /// テンポカーブがある曲だけ `Some`。
-    pub(crate) map: Option<common::tempo_map::TempoMap>,
+    pub(crate) map: Option<std::rc::Rc<common::tempo_map::TempoMap>>,
 }
 
 /// native file dialog の種別 + 結果消費に必要な context。 dialog は別スレッドで
@@ -1365,41 +1386,6 @@ pub(crate) fn clamp_snap_choice(c: u8) -> u8 {
     c.min(max)
 }
 
-/// frames @ source_sr → beats @ project bpm. Used to size newly
-/// imported audio clips so the visual length matches the file
-/// duration at the project's current tempo.
-/// 画像を `preview_resolution` 内に **アスペクト比維持で中央 fit** する
-/// PiP rect を計算する。 `(x, y, w, h)` は normalized 0..=1。 画像が
-/// preview より横長なら横一杯 + 上下に余白、 縦長なら縦一杯 + 左右に
-/// 余白。 image / preview 寸法が 0 のときは安全側で全画面 `(0,0,1,1)`。
-pub(crate) fn aspect_fit_pip_rect(
-    preview_resolution: (u32, u32),
-    image_size: (u32, u32),
-) -> (f32, f32, f32, f32) {
-    let (pw, ph) = preview_resolution;
-    let (iw, ih) = image_size;
-    if pw == 0 || ph == 0 || iw == 0 || ih == 0 {
-        return (0.0, 0.0, 1.0, 1.0);
-    }
-    let preview_aspect = pw as f32 / ph as f32;
-    let image_aspect = iw as f32 / ih as f32;
-    if image_aspect >= preview_aspect {
-        // 画像が横長 → 横幅一杯、 縦に余白。
-        let w = 1.0_f32;
-        let h = preview_aspect / image_aspect;
-        let x = 0.0_f32;
-        let y = (1.0 - h) * 0.5;
-        (x, y, w, h)
-    } else {
-        // 画像が縦長 → 縦一杯、 横に余白。
-        let h = 1.0_f32;
-        let w = image_aspect / preview_aspect;
-        let y = 0.0_f32;
-        let x = (1.0 - w) * 0.5;
-        (x, y, w, h)
-    }
-}
-
 /// media import (audio / image) 時にクリップを置く track の決定方法。
 /// drag&drop / dialog の「起点」を型で表す (`Option<u32>` の `None` が
 /// 「空きスペース drop」と「dialog (位置情報なし)」を区別できず両者を
@@ -1487,13 +1473,6 @@ pub(crate) fn section_default_color(index: usize) -> [f32; 3] {
 /// 秒 → 拍 (一定テンポ `bpm`)。`bpm <= 0` は 0。
 fn secs_to_beats(secs: f64, bpm: f32) -> f64 {
     if bpm <= 0.0 { 0.0 } else { secs * f64::from(bpm) / 60.0 }
-}
-
-pub(crate) fn frames_to_beats(frames: u64, sample_rate: u32, bpm: f32) -> f64 {
-    if sample_rate == 0 {
-        return 0.0;
-    }
-    secs_to_beats(frames as f64 / f64::from(sample_rate), bpm)
 }
 
 /// `docs/plan_video.md`: μs duration → project beats. Used by

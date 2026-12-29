@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use common::model::{Clip, Song, TimedEvent, VideoEvent, VideoSourceId};
+use common::model::{Clip, Song, TimedEvent, VideoSourceId};
 use common::tempo_map::TempoMap;
 
 use crate::launcher_time::{RowScan, RowTimeline};
@@ -238,18 +238,9 @@ fn push_clip_video_frames(
         if event.muted {
             continue;
         }
-        // source の時刻は **take の頭** (= 分割する前の event の頭、`VideoEvent::take_head_beats`) からの
-        // 実時間 (× `VideoEvent::speed`) で進む。 分割の片は take の頭を共有するので、片を並べると分割前と同じ frame を映す。
-        let take_start_in_clip = event.take_start_in_clip_beats();
-        let event_progress_secs = scan.secs_since(clip, take_start_in_clip, tempo_map, bpm);
-        // r.md #152: source は実時間 × 速度で進む (time-stretch した event は速度が 1 でない)。
-        let event_progress_micros =
-            (event_progress_secs * event.playback_speed() * 1_000_000.0).round() as u64;
-        let source_micros = event
-            .source_start_micros
-            .saturating_add(event_progress_micros)
-            .min(event.source_end_micros);
-        let alpha = event_alpha(event, clip_local);
+        // source の時刻は、対の音声と同じ錨から実時間 × 速度で進む (`common::model::raw_heads`)。
+        let source_micros = clip.video_micros(event, &|beat| scan.secs_since(clip, beat, tempo_map, bpm));
+        let alpha = scan.fade_gain(&event.fade(), clip_local - event.event_start_in_clip_beats);
         if alpha <= 0.0 {
             continue;
         }
@@ -263,16 +254,6 @@ fn push_clip_video_frames(
         emitted = true;
     }
     emitted
-}
-
-/// Per-event alpha at the given clip-local beat. Range `0.0..=1.0`. Outside
-/// both fade regions returns `1.0` (= fully opaque).
-///
-/// docs/plan_video.md §4 P7: 式は画像 / 字幕 / 音と共通の
-/// [`common::model::EventFade::gain_at`] なので、映像と音の fade を揃えて掛けたときに見た目と
-/// ゲインが揃う (分割の片が切り口を跨ぐランプの続きを持つのもそこが扱う)。
-fn event_alpha(event: &VideoEvent, clip_local_beat: f64) -> f32 {
-    event.fade().gain_at(clip_local_beat - event.event_start_in_clip_beats)
 }
 
 /// BGRA8 → RGBA8 channel swap with alpha pinned to 0xFF. SSSE3-accelerated when
@@ -391,16 +372,14 @@ mod tests {
         let content_id = song.alloc_content_id();
         song.clip_contents.insert(
             content_id,
-            ClipContent::Video(VideoContent {
-                events: vec![VideoEvent {
+            ClipContent::Video(VideoContent::of(vec![VideoEvent {
                     source_id: video_source_id,
                     event_start_in_clip_beats: 0.0,
                     event_length_beats: 8.0,
                     source_start_micros: 0,
                     source_end_micros: 4_000_000, // 4s
                     ..VideoEvent::default()
-                }],
-            }),
+                }])),
         );
         song.media.video_sources.insert(
             video_source_id,
@@ -490,6 +469,49 @@ mod tests {
                 assert!((w.1 - s.1).abs() < 1e-5, "{label} #{i}: 不透明度 {} / {}", w.1, s.1);
             }
         }
+    }
+
+    /// 割った後ろの片をテンポの違う所へ動かしても・そこのテンポを変えても・セルにしても、見えている頭のコマは変わらず、対の音声と
+    /// 同じ時刻を映す。
+    #[test]
+    fn 割って動かした映像は_頭のコマが変わらない() {
+        let mut song = song_with_video_clip(120.0, 1);
+        song.tracks[0].clips[0].start_beat = 0.0;
+        // 拍 8 まで 120 BPM、その先は 60 BPM。
+        let points = [(1, 0.0, 120.0), (2, 8.0, 60.0)];
+        let points = points.map(|(id, time_beat, value)| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Hold }).to_vec();
+        let content_id = song.alloc_content(ClipContent::Automation(AutomationContent { points, next_point_id: 3 }), String::new());
+        song.song_lanes.push(AutomationLane {
+            id: 1,
+            clips: vec![AutomationClip { id: 1, length_beats: 64.0, content_id, ..AutomationClip::default() }],
+            ..AutomationLane::new(AutomationTarget::SongTempo, 120.0)
+        });
+        let mut watch = common::model::RawHeadsWatch::default();
+        song.settle_raw_heads(&mut watch);
+        let back = song.split_clip(ClipKey { track_id: 1, clip_id: 1 }, &[4.0])[1];
+        song.settle_raw_heads(&mut watch);
+        song.clip_by_key_mut(back).expect("片").start_beat = 12.0;
+        song.settle_raw_heads(&mut watch);
+        let micros = |song: &Song, beat: f64| VideoPlaybackEngine::active_sources_at(song, &RowTimeline::preview(beat))[0].source_micros;
+        assert!(micros(&song, 12.0).abs_diff(2_000_000) < 50, "{}", micros(&song, 12.0));
+        assert!(micros(&song, 13.0).abs_diff(3_000_000) < 50, "60 BPM の 1 拍は 1 秒: {}", micros(&song, 13.0));
+
+        let clip = song.clip_by_key(back).expect("片").clone();
+        song.tracks[0].session_clips.push(common::model::SessionClip {
+            scene_id: 1,
+            clip: Clip { id: 9, start_beat: 0.0, ..clip },
+            launch: common::model::LaunchSettings::default(),
+        });
+        song.tracks[0].launcher = common::model::RowPlayback::Launcher { clip_id: 9 };
+        song.settle_raw_heads(&mut watch);
+        let rows = [crate::launcher_time::RunningRow {
+            row: crate::launcher_time::RowId::track(1),
+            state: song.tracks[0].launcher,
+            launch_beat: 20.0,
+        }];
+        let cell = |beat| VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::with_running(0.0, beat, &rows))[0].source_micros;
+        assert!(cell(20.0).abs_diff(2_000_000) < 50, "{}", cell(20.0));
+        assert!(cell(21.0).abs_diff(3_000_000) < 50, "{}", cell(21.0));
     }
 
     /// r.md #8 A4: tempo automation 下では映像 source 時間が tempo 積分で進む
@@ -738,20 +760,16 @@ mod tests {
     #[test]
     fn active_sources_at_applies_scurve_fade_out() {
         // 8-beat event with fade_out=2 beats. clip ends at beat 12,
-        // playhead at 11 → 1 beat remaining → SCurve mid → 0.5.
+        // playhead at 11.5 → 残り 1/4。S 字は 0.1464 (真ん中はどの曲線も近いので、外して見る)。
         let mut song = song_with_video_clip(120.0, 1);
         let cid = song.tracks[0].clips[0].content_id;
         if let Some(ClipContent::Video(c)) = song.clip_contents.get_mut(&cid) {
             c.events[0].fade_out_beats = 2.0;
             c.events[0].fade_out_curve = common::model::FadeCurve::SCurve;
         }
-        let active = VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::preview(11.0));
+        let active = VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::preview(11.5));
         assert_eq!(active.len(), 1);
-        assert!(
-            (active[0].alpha - 0.5).abs() < 1e-3,
-            "scurve fade-out midpoint should be 0.5, got {}",
-            active[0].alpha
-        );
+        assert!((active[0].alpha - 0.146_447).abs() < 1e-3, "got {}", active[0].alpha);
     }
 
     #[test]
@@ -763,16 +781,14 @@ mod tests {
         let cid2 = song.alloc_content_id();
         song.clip_contents.insert(
             cid2,
-            ClipContent::Video(VideoContent {
-                events: vec![VideoEvent {
+            ClipContent::Video(VideoContent::of(vec![VideoEvent {
                     source_id: 2,
                     event_start_in_clip_beats: 0.0,
                     event_length_beats: 8.0,
                     source_start_micros: 0,
                     source_end_micros: 4_000_000,
                     ..VideoEvent::default()
-                }],
-            }),
+                }])),
         );
         song.media.video_sources.insert(
             2,
@@ -862,16 +878,14 @@ mod tests {
         let cell_content = song.alloc_content_id();
         song.clip_contents.insert(
             cell_content,
-            ClipContent::Video(VideoContent {
-                events: vec![VideoEvent {
+            ClipContent::Video(VideoContent::of(vec![VideoEvent {
                     source_id: 42,
                     event_start_in_clip_beats: 0.0,
                     event_length_beats: 4.0,
                     source_start_micros: 0,
                     source_end_micros: 4_000_000,
                     ..VideoEvent::default()
-                }],
-            }),
+                }])),
         );
         song.tracks[0].session_clips.push(SessionClip {
             scene_id: 1,

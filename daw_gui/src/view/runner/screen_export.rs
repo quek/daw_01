@@ -34,7 +34,7 @@ use crate::state::live_readouts::LiveReadouts;
 use crate::state::midi_capture::MidiCaptureState;
 use crate::state::sampler::SamplerState;
 use crate::video_compositor::VideoCompositor;
-use crate::render_video::EncoderWorker;
+use crate::render_video::{EncoderWorker, FramePlan};
 use crate::handler::device_window::DeviceWindow;
 use crate::handler::camera::MAX_SETTLE_FRAMES;
 use crate::state::camera::WholeScreen;
@@ -91,8 +91,7 @@ pub(super) struct ScreenExport {
     output: PathBuf,
     audio_wav: PathBuf,
     out: (u32, u32),
-    framerate: f32,
-    total_frames: u64,
+    plan: FramePlan,
     next_frame: u64,
     /// 窓に出す、最後に書いたフレーム。
     last_frame: Option<TextureHandle>,
@@ -141,11 +140,11 @@ impl ScreenExport {
         };
         let layers =
             VideoLayers::new(&song, project_dir.as_deref(), Some(&req.audio_wav), start_beat, ready, renderer);
-        let total_frames = crate::render_video::frame_count(layers.window_seconds(end_beat), framerate);
+        let plan = FramePlan::new(layers.window_seconds(end_beat), end_beat, framerate, Some(&req.audio_wav))?;
         let mut ui = UiHost::<AppData>::no_redraw();
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
         let screen = app.begin_screen_capture();
-        tracing::info!(out_w = out.0, out_h = out.1, total_frames, start_beat, end_beat, "screen export: start");
+        tracing::info!(out_w = out.0, out_h = out.1, ?plan, start_beat, end_beat, "screen export: start");
         Ok(Self {
             project: req.project,
             ui,
@@ -162,8 +161,7 @@ impl ScreenExport {
             output: req.path,
             audio_wav: req.audio_wav,
             out,
-            framerate,
-            total_frames,
+            plan,
             next_frame: 0,
             last_frame: None,
             shot: None,
@@ -183,19 +181,37 @@ impl ScreenExport {
         })
     }
 
+    /// 次の 1 フレームを書く。描くコマの後は、音が終わるまで最後のコマを続ける。
+    fn write_one(&mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) -> Result<(), String> {
+        if self.next_frame < self.plan.drawn() {
+            return self.render_one(app, renderer);
+        }
+        if let Some(frame) = self.last_frame {
+            renderer.keep_composite(frame);
+        }
+        if !self.encoder.as_ref().is_some_and(EncoderWorker::repeat_last) {
+            return Err("encoder が止まりました".into());
+        }
+        self.next_frame += 1;
+        Ok(())
+    }
+
     /// 1 フレームを描いて encoder へ渡す。
     fn render_one(&mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) -> Result<(), String> {
         // 窓が隠れていると `render` (合成先の区切り) が来ない。1 コマごとに区切らないと VRAM を使い切る。
         renderer.end_composite_cycle();
-        let secs = self.next_frame as f64 / f64::from(self.framerate);
+        // 止めて映す絵 (`settle`) は、最後のコマの画面のまま、映像の値だけを窓の終わりまで進める。
+        let (secs, settle) = self.plan.moment(self.next_frame);
         let beat = self.layers.beat_at(secs);
         app.cur.transport.playhead_beat = Some(beat);
         // 出力の頭を時計の起点に置く: 点滅などの位相が、書き出すたびに変わらない。
         app.ui_ephemeral.frame_now = app.ui_ephemeral.anim_epoch + Duration::from_secs_f64(secs);
-        let shown = Shown { live: &mut app.cur.transport.live, launcher_rows: &mut app.cur.launcher.running };
-        self.replay.advance(secs, &self.song, shown).map_err(|e| format!("frame {}: {e}", self.next_frame))?;
+        if settle.is_none() {
+            let shown = Shown { live: &mut app.cur.transport.live, launcher_rows: &mut app.cur.launcher.running };
+            self.replay.advance(secs, &self.song, shown).map_err(|e| format!("frame {}: {e}", self.next_frame))?;
+        }
         // 画面に出している絵ではなく、音と一緒に撮った絵を映す。
-        app.ui_ephemeral.editor_panels = self.editors.at(self.next_frame, renderer)?;
+        app.ui_ephemeral.editor_panels = self.editors.at(self.next_frame.min(self.plan.body - 1), renderer)?;
         let id = self.song.camera.shot_at(beat).map(|s| s.id);
         let sizes = app.ui_ephemeral.editor_panels.iter().map(|(d, p)| (*d, p.picture.size)).collect();
         app.cur.view.look.device_windows.clone_from(&self.windows);
@@ -208,7 +224,7 @@ impl ScreenExport {
         self.build_ui(app, renderer);
         let size = PhysicalSize { width: self.out.0, height: self.out.1 };
         self.scene.primitives.insert(0, screen_fx::backdrop(size, app.theme.core.window_bg));
-        self.layers.seek(secs);
+        self.layers.seek(secs, settle);
         // 手元の表示の ON / OFF には依らず、常にかける。
         self.screen_fx
             .apply(renderer, &mut self.scene, size, &self.layers.screen_effects(&self.song))
@@ -288,7 +304,7 @@ impl ScreenExport {
         let Some(encoder) = self.encoder.take() else { return };
         let (project, output, wav) = (self.project, self.output, self.audio_wav);
         let proxy = app.ipc.event_proxy.clone();
-        let frames = self.total_frames;
+        let frames = self.plan.total();
         let editors = self.editors;
         let cancel = app.tab(project).and_then(|ps| ps.transport.export_cancel.clone()).unwrap_or_default();
         let worker = std::thread::spawn(move || {
@@ -311,14 +327,14 @@ impl ScreenExport {
     /// GPU が失われた: 旧 device の texture を (作り直す前に) 捨てて、書き出しを失敗で終える
     /// (作り直した後に続けると、旧 device の handle が新しい texture と取り違えられる)。
     pub(super) fn abort_gpu_lost(self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) {
-        tracing::warn!(done = self.next_frame, total = self.total_frames, "screen export: GPU lost");
+        tracing::warn!(done = self.next_frame, total = self.plan.total(), "screen export: GPU lost");
         self.finish(app, renderer, Err("GPU が使えなくなった (メモリ不足など) ため、画面の書き出しを中止しました".to_string()));
     }
 
     /// 書き出し中の窓: いま書いたフレームを窓に合わせて縮小して敷く (進捗の modal はこの上に UI が描く)。
     pub(super) fn draw_window_backdrop(&self, scene: &mut Scene, screen: PhysicalSize) {
         let Some(texture) = self.last_frame else { return };
-        let (x, y, w, h) = crate::video_compositor::aspect_fit_rect(
+        let (x, y, w, h) = crate::aspect_fit::aspect_fit_rect(
             (screen.width as f32, screen.height as f32),
             (self.out.0 as f32, self.out.1 as f32),
         );
@@ -388,14 +404,14 @@ fn drive(
         let mut outcome = None;
         ex.moment.swap(app);
         while outcome.is_none() && started.elapsed() < FRAME_BUDGET {
-            if ex.next_frame >= ex.total_frames {
+            if ex.next_frame >= ex.plan.total() {
                 outcome = Some(Ok(()));
-            } else if let Err(e) = ex.render_one(app, renderer) {
+            } else if let Err(e) = ex.write_one(app, renderer) {
                 outcome = Some(Err(e));
             }
         }
         ex.moment.swap(app);
-        app.handle_event(AppEvent::ExportProgress { project: ex.project, done: ex.next_frame, total: ex.total_frames });
+        app.handle_event(AppEvent::ExportProgress { project: ex.project, done: ex.next_frame, total: ex.plan.total() });
         outcome
     };
     if let Some(result) = outcome
