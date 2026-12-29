@@ -1139,11 +1139,18 @@ fn load_or_build_plugin_db(
                 return Some(Arc::new(db));
             }
             Ok(None) => {
-                tracing::info!(path = %cache.display(), "no cache, scanning…");
+                tracing::info!(path = %cache.display(), "no plugin cache");
             }
             Err(e) => {
-                tracing::warn!(error = ?e, "failed to load cache, scanning");
+                tracing::warn!(error = ?e, "failed to load plugin cache");
             }
+        }
+        // 検証用の起動は、頼まれずに実物のプラグインを読み込まない。
+        if crate::background_run::is_verification() {
+            tracing::warn!("verification run without a plugin cache: only the builtin plugins are available; songs that use other plugins play without them");
+            let mut db = PluginDatabase::default();
+            db.ensure_builtins();
+            return Some(Arc::new(db));
         }
         // 実ロードによる scan は plugin-host の `--scan-plugins` 使い捨てプロセスが行う
         // (GUI プロセスは dlopen しない、S5-3)。失敗時は builtin のみで起動する。

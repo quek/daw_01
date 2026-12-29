@@ -105,8 +105,15 @@ fn set_nested_env(n: u32) {
     // SAFETY: ここまでスレッドは main 1 本だけ (early_init は tokio の runtime より前に呼ぶ。debug build で上の assert)。
     unsafe {
         std::env::set_var("DISPLAY", format!(":{n}"));
-        for k in ["WAYLAND_DISPLAY", "GDK_SCALE", "GDK_DPI_SCALE", "QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS"] {
+        for k in ["GDK_SCALE", "GDK_DPI_SCALE", "QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS"] {
             std::env::remove_var(k);
+        }
+        // 検証用の起動 (`daw_gui::background_run`) は、つながらない名前を入れてある。消すと `wayland-0` へつながるので残し、
+        // session の種類で Wayland を選ぶ GLFW 等は X11 に向ける。
+        if std::env::var_os("DAW01_PARENT_WAYLAND_DISPLAY").is_some() {
+            std::env::set_var("XDG_SESSION_TYPE", "x11");
+        } else {
+            std::env::remove_var("WAYLAND_DISPLAY");
         }
         std::env::set_var("GDK_BACKEND", "x11");
         std::env::set_var("QT_QPA_PLATFORM", "xcb");

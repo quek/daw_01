@@ -315,8 +315,9 @@ impl AppData {
         }
         // cache が旧 port-probe 版 (PluginEntry の 3 bool 未取得) なら、
         // 起動時に 1 回だけ自動で再 probe (rescan) して port 構成を埋める。 production
-        // (app_dirs=Some) のみ — test は app_dirs=None なので実システム scan を避ける。
+        // (app_dirs=Some) のみ — test は app_dirs=None、検証用の起動は頼まれずに走査しない。
         if app.ui_prefs.app_dirs.is_some()
+            && !crate::background_run::is_verification()
             && app
                 .ipc.plugin_db
                 .as_ref()

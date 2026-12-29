@@ -62,6 +62,7 @@ pub mod time;
 pub mod timing;
 pub mod transpose;
 pub mod truepeak;
+pub mod verification;
 pub mod video_fx;
 pub mod voicevox;
 pub mod voicevox_cache;
