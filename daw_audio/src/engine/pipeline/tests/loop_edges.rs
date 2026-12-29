@@ -151,10 +151,8 @@ fn count_in_の終わりの拍は曲の頭で鳴らない() {
     let dir = bounce_temp_dir("edges_click_countin");
     let mut p = player("edges_click_countin", &dir, &silent(&dir, 130.0, &[]), &DeviceLatencies::new(), None);
     let beats = (8.0 * 60.0 * f64::from(SR) / 130.0_f64).round() as u64;
-    p.run(4);
-    p.shared.preroll_total_samples.store(beats, Ordering::Release);
-    p.shared.preroll_remaining_samples.store(beats, Ordering::Release);
     play_clicks(&mut p, 2.5);
+    p.shared.pending_count_in.store(beats, Ordering::Release);
     let clicks = clicks_while(&mut p, |p| p.project().playhead_beats < 2.9);
     assert_eq!(clicks.len(), 8, "{clicks:?}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -179,6 +177,24 @@ fn テンポを変えてもクリックは拍ごとに_1_度だけ鳴る() {
         });
         assert_eq!((next, clicks.len()), (bpms.len(), 8), "{bpms:?}: 拍 0〜7 {clicks:?}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 鳴らし始めは、描き溜めができるまで無音で待ち、鳴り出したらもう待たない。止まっていた間のブロックが、捨てた後も描き終わらずに
+/// 残っていても同じ (1 回だけ鳴って、また無音に戻らない)。
+#[test]
+fn 鳴り出した後に待ちへ戻らない() {
+    let dir = bounce_temp_dir("edges_click_prime");
+    let mut p = player("edges_click_prime", &dir, &silent(&dir, 120.0, &[]), &DeviceLatencies::new(), Some(2));
+    play_clicks(&mut p, 0.0);
+    // 残して出す 1 つは間に合い、捨てたブロックは、この回と次の回の頭ではまだ終わっていない。
+    p.project().pipe.late.store(0b110, Ordering::Relaxed);
+    p.callback();
+    let pipe = &p.project().pipe;
+    assert!(pipe.priming > 0 && pipe.slot(pipe.play).is_cancelled(), "前提: 捨てたブロックが残っている");
+    let heard = (0..100).find(|_| { p.callback(); p.output().any(|x| x.0 != 0.0) });
+    assert!(heard.is_some(), "前提: クリックが鳴る");
+    assert_eq!(p.project().pipe.priming, 0, "鳴り出したのに、まだ待っている");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

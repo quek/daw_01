@@ -15,6 +15,23 @@ pub enum PlayFrom {
     Continue,
 }
 
+/// 再生の始め方 ([`crate::app::AppData::start_transport`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayRequest {
+    pub from: PlayFrom,
+    /// アレンジへの録音として走り出す。
+    pub record: bool,
+    /// 曲に入る前に数える長さ (samples、`0` = 数えない)。
+    pub count_in: u64,
+}
+
+impl PlayRequest {
+    #[must_use]
+    pub fn plain(from: PlayFrom) -> Self {
+        Self { from, record: false, count_in: 0 }
+    }
+}
+
 /// plugin の読み込み (と plugin state の往復) が確定するのを待ってから始めるオフライン描画
 /// ([`TransportState::pending_render`]、門は `AppData::offline_render_must_wait`)。
 ///
@@ -161,18 +178,13 @@ pub struct TransportState {
     /// 音を測った表示値 (メーター / 変調 / ボイス)。
     pub live: LiveReadouts,
     /// `start_transport` が読み込み待ち (`pending_plugin_loads` / asset decode) で queue した
-    /// 再生要求。 `Some(どこから)` の間は、読み込みと decode が揃った event の終わりに
+    /// 再生要求 (録音として・count-in 付き、まで含む)。 `Some` の間は、読み込みと decode が揃った event の終わりに
     /// `resume_after_plugin_loads` が再発火する。
-    pub pending_play: Option<PlayFrom>,
+    pub pending_play: Option<PlayRequest>,
     /// plugin の読み込みが確定するのを待っているオフライン描画 ([`PendingRender`])。同時に 1 つ (engine の offline
     /// render は 1 本なので、待っている間はほかの描画を始めない)。読み込みが全部確定した event の終わりに
     /// `resume_after_plugin_loads` が入口から始め直す。
     pub pending_render: Option<PendingRender>,
-    /// queue された要求が「録音の開始」だったか、だとすれば count-in の長さ
-    /// (samples、`0` = count-in 無し)。 録音開始が読み込み待ちで queue された
-    /// とき、再発火でも録音と count-in を落とさないために覚えておく (r.md #51)。
-    /// `None` = ただの再生。
-    pub pending_play_record: Option<u64>,
     /// queue された再生要求に付いていた「セルをこの拍から」 (ピアノロール / Automation Editor の `f`、
     /// 値はセルとセル内の拍)。 `Play` より先に engine へ送ると、再生開始の撃ち直し (reseed) が
     /// 位相を捨ててセルを頭から鳴らすので、再発火した `Play` の後に送る
@@ -220,6 +232,12 @@ pub struct TransportState {
 }
 
 impl TransportState {
+    /// 読み込み待ちで、アレンジへの録音の始まりを預かっている。
+    #[must_use]
+    pub fn waits_to_record(&self) -> bool {
+        self.pending_play.is_some_and(|p| p.record)
+    }
+
     /// 曲が進んでいるか。カウントインの間は再生中でも、曲の位置は止まっている。
     #[must_use]
     pub fn song_advances(&self) -> bool {
@@ -247,7 +265,6 @@ impl TransportState {
             panic_release_pending: false,
             live: LiveReadouts { track_peak_display, ..LiveReadouts::default() },
             pending_play: None,
-            pending_play_record: None,
             pending_play_cell_from: None,
             pending_render: None,
             export_stage: None,

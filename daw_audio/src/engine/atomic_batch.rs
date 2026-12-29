@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use common::protocol::ProjectKey;
 
 use super::{EngineCommand, EngineCommandSender, PlaybackCommand};
-use crate::engine_shared::ProjectShared;
+use crate::engine_shared::{NO_PENDING_COUNT_IN, ProjectShared};
 use crate::launcher::LaunchRequest;
 
 /// 1 つのまとまりに載るランチャー操作の数。GUI が送るのは多くが 2 件以下 (`f` の `LaunchCellFrom` +
@@ -29,6 +29,9 @@ pub const ATOMIC_BATCH_LAUNCHES: usize = 8;
 pub enum BatchItem {
     Seek(u64),
     Playback(PlaybackCommand),
+    /// count-in をこの長さ (samples、0 より大きい) だけ数えてから `Play`。
+    PlayAfterCountIn(u64),
+    CancelCountIn,
     Launch(LaunchRequest),
 }
 
@@ -39,6 +42,8 @@ pub enum BatchItem {
 pub struct AtomicBatch {
     seek: Option<u64>,
     playback: Option<PlaybackCommand>,
+    /// [`ProjectShared::pending_count_in`] へ置く値。
+    count_in: Option<u64>,
     launches: [Option<LaunchRequest>; ATOMIC_BATCH_LAUNCHES],
 }
 
@@ -55,7 +60,17 @@ impl AtomicBatch {
     pub fn push(&mut self, item: BatchItem) -> Result<(), BatchItem> {
         match item {
             BatchItem::Seek(samples) => self.seek = Some(samples),
-            BatchItem::Playback(cmd) => self.playback = Some(cmd),
+            BatchItem::Playback(cmd) => {
+                self.playback = Some(cmd);
+                // まだ始まっていない count-in は、止めたら残さない。
+                if cmd == PlaybackCommand::Stop {
+                    self.count_in = Some(NO_PENDING_COUNT_IN);
+                }
+            }
+            BatchItem::PlayAfterCountIn(samples) => {
+                (self.playback, self.count_in) = (Some(PlaybackCommand::Play), Some(samples));
+            }
+            BatchItem::CancelCountIn => self.count_in = Some(0),
             BatchItem::Launch(req) => match self.launches.iter_mut().find(|slot| slot.is_none()) {
                 Some(slot) => *slot = Some(req),
                 None => return Err(item),
@@ -66,7 +81,7 @@ impl AtomicBatch {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.seek.is_none() && self.playback.is_none() && self.launches[0].is_none()
+        self.seek.is_none() && self.playback.is_none() && self.count_in.is_none() && self.launches[0].is_none()
     }
 
     /// transport 要求を共有面へ置く (RT、`pump_commands`)。同じ buffer の
@@ -74,6 +89,9 @@ impl AtomicBatch {
     pub(crate) fn store_transport(&self, shared: &ProjectShared) {
         if let Some(samples) = self.seek {
             shared.pending_seek.store(samples, Ordering::Release);
+        }
+        if let Some(samples) = self.count_in {
+            shared.pending_count_in.store(samples, Ordering::Release);
         }
         if let Some(cmd) = self.playback {
             shared.playback.store(cmd as u8, Ordering::Release);

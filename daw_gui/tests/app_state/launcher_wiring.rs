@@ -1110,7 +1110,7 @@ fn セルを途中から撃つと再生開始と位相付き発火が出る() {
         "鳴っていないセルには seek の基準が無い (song を 1 小節目へ戻さない): {sent:?}"
     );
     assert!(
-        sent.iter().any(|c| matches!(c, AudioCommand::Play { project: _ })),
+        sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })),
         "撃った瞬間に Play が出る: {sent:?}"
     );
     let clip_id = cell.clip_id();
@@ -1301,7 +1301,7 @@ fn 再生中に撃っても_play_を重ねない() {
     while let Ok(c) = audio_rx.try_recv() {
         sent.push(c);
     }
-    assert!(!sent.iter().any(|c| matches!(c, AudioCommand::Play { project: _ })), "Play は出ない: {sent:?}");
+    assert!(!sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })), "Play は出ない: {sent:?}");
 }
 
 /// 別トラックのセルを選ぶと、インスペクタが見ているトラック (= カーソル) も
@@ -1439,7 +1439,7 @@ fn 実体の無い列を撃っても再生は始まらない() {
         sent.push(c);
     }
     assert!(
-        !sent.iter().any(|c| matches!(c, AudioCommand::Play { project: _ })),
+        !sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })),
         "全停止で Play を送らない: {sent:?}"
     );
     assert!(!app.cur.transport.is_playing, "全停止で再生が始まらない");
@@ -2064,7 +2064,7 @@ fn 停止点からの再開はセルを頭出ししない() {
         sent.iter().any(|c| matches!(c, AudioCommand::PlayContinue { project: _ })),
         "停止点からの再開は PlayContinue: {sent:?}"
     );
-    assert!(!sent.iter().any(|c| matches!(c, AudioCommand::Play { project: _ })), "Play は出ない: {sent:?}");
+    assert!(!sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })), "Play は出ない: {sent:?}");
 }
 
 /// r.md #161 のテスト用: 行 1 の列 0 にセルを置いて、そのフォローアクションを有効にする。

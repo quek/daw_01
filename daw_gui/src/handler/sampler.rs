@@ -172,7 +172,7 @@ impl AppData {
         self.send_audio(AudioCommand::SamplerPreview { start_frame: start, end_frame: end });
     }
 
-    fn stop_sampler_preview(&mut self) {
+    pub(crate) fn stop_sampler_preview(&mut self) {
         if self.sampler.preview_until.take().is_some() {
             self.send_audio(AudioCommand::SamplerPreviewStop);
         }
@@ -566,6 +566,12 @@ mod tests {
         app.panic();
         assert_eq!(stopped(&mut rx), [app.pk()]);
         assert!(app.midi_capture.preview.is_none());
+
+        app.set_sampler_selection(Some((0, 48_000 * 60)));
+        app.toggle_sampler_preview();
+        app.panic();
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, AudioCommand::SamplerPreviewStop)));
+        assert!(app.sampler.preview_until.is_none());
     }
 
     /// 同じタブの曲が替わったら止める (残りのノートが、新しい曲の同じ番号のトラックで鳴らない)。
