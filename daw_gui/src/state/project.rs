@@ -641,6 +641,8 @@ pub struct ProjectEphemeral {
     /// grid 領域サイズ (px)。`view::root` / `view::editor_panel` が piano_roll タブ
     /// 描画時に毎フレーム書き込む。0 は「未測定」フラグ扱い (auto-fit を skip)。
     pub last_pianoroll_grid_size: (f32, f32),
+    /// それを測ったときに出ていた帯 (`AppData::pianoroll_bands`)。
+    pub pianoroll_measured_bands: (bool, bool),
     /// piano_roll がまだ一度も描画されていない (= `last_pianoroll_grid_size` 未測定)
     /// 状態か、グリッドが小さすぎる間に auto-fit が要求された場合に立つフラグ。 合わせられる grid_size が
     /// 確定したフレームの Edit 内で消費 → `fit_piano_roll_to_clip` を再実行する。
@@ -1084,6 +1086,7 @@ impl ProjectState {
                 inspector_scroll_floor: None,
                 rack_panel_heights: std::collections::HashMap::new(),
                 last_pianoroll_grid_size: (0.0, 0.0),
+                pianoroll_measured_bands: (false, false),
                 pending_pianoroll_fit: None,
                 last_arrange_lanes_size: (0.0, 0.0),
                 last_arrange_rows: Vec::new(),

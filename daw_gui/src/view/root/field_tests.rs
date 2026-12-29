@@ -20,6 +20,7 @@ const CLIP: ClipKey = ClipKey { track_id: 1, clip_id: 10 };
 struct Screen {
     app: AppData,
     host: UiHost<AppData>,
+    size: PhysicalSize,
 }
 
 impl Screen {
@@ -47,7 +48,7 @@ impl Screen {
         app.show_editor_tab(tab);
         let mut host: UiHost<AppData> = UiHost::no_redraw();
         *host.shortcut_map_mut() = crate::view::shortcuts::daw_shortcut_map();
-        let mut screen = Self { app, host };
+        let mut screen = Self { app, host, size: SCREEN };
         screen.settle();
         screen
     }
@@ -62,7 +63,8 @@ impl Screen {
     fn frame(&mut self, input: FrameInput) -> Scene {
         let mut scene = Scene::new();
         self.host.set_palette(self.app.theme.core.clone());
-        self.host.frame(&mut self.app, &mut scene, SCREEN, input, |app, ui| build_root(app, ui, SCREEN));
+        let size = self.size;
+        self.host.frame(&mut self.app, &mut scene, size, input, |app, ui| build_root(app, ui, size));
         scene
     }
 
@@ -943,6 +945,35 @@ fn 歌詞の帯の上のホイール() {
     let pointer = PointerFrame { pos: Some(at), scroll_delta: (0.0, 60.0), modifiers: CTRL, ..PointerFrame::default() };
     s.frame(FrameInput { pointer, ..FrameInput::default() });
     assert!(zoom(&s) > before, "{before} → {}", zoom(&s));
+}
+
+/// 「鳴る音で確定」が出て上の帯が折り返すクリップを開いても、折り返した後のグリッドに合う。
+#[test]
+fn 上の帯が折り返すクリップを開いても_表示が合う() {
+    let mut s = Screen::vocal("", 4, EditorTab::Clip);
+    let follows = ClipKey { track_id: 2, ..CLIP };
+    s.app.edit_song(|song| {
+        let mut track = song.tracks[0].clone();
+        (track.id, track.follow_chords) = (follows.track_id, common::model::ChordFollow::Narrow);
+        let notes = [60, 78].map(|pitch| Note { id: u32::from(pitch), pitch, duration_beats: 1.0, ..Note::default() });
+        let content = MidiContent { notes: notes.to_vec(), next_note_id: 79, ..MidiContent::default() };
+        track.clips[0].content_id = song.alloc_content(ClipContent::Midi(content), String::new());
+        song.tracks.push(track);
+    });
+    let height_of = |s: &mut Screen, width: u32, clip: ClipKey| {
+        s.size.width = width;
+        s.app.set_clip_selection(vec![clip]);
+        s.settle();
+        s.app.cur.peph.last_pianoroll_grid_size.1
+    };
+    let width = (400..1600).rev().step_by(20).find(|w| height_of(&mut s, *w, CLIP) > height_of(&mut s, *w, follows));
+    let width = width.expect("折り返し方が変わる幅");
+    s.app.cur.view.look.piano_roll_views.clear();
+    height_of(&mut s, width, CLIP);
+    height_of(&mut s, width, follows);
+    let opened = s.app.cur.view.look.piano_roll_views[&follows];
+    s.app.handle_event(AppEvent::FitPianoRollToClip);
+    assert_eq!(opened, s.app.cur.view.look.piano_roll_views[&follows], "開いた時と、合わせ直した時 (幅 {width})");
 }
 
 /// 描かれないうちに予約した表示合わせは、開くクリップが替わったら捨てる (替わった先の表示を上書きしない)。
