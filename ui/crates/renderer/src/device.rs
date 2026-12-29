@@ -1083,6 +1083,14 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
         }
     }
 
+    /// 前に [`Self::composite_scene_to_texture`] が返した面を、合成し直さずに使い続ける。使うフレームごとに呼ぶ
+    /// (呼ばないと、次の合成に使い回されるか、`MAX_IDLE_CYCLES` フレームで destroy される)。
+    pub fn keep_composite(&mut self, handle: TextureHandle) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.composite_pool.keep(handle);
+        }
+    }
+
     /// M14 Phase 93 (daw_01 #063): composite target pool を即座に空にする (全 target を destroy)。
     /// 通常は `MAX_IDLE_CYCLES` 未使用で自動 evict されるが、 project / scene を閉じて VRAM を
     /// すぐ返したい場合に明示的に呼ぶ。

@@ -33,8 +33,10 @@ struct Piece {
 ///
 /// 歌う区間は、窓の中で鳴っている分 ([`Clip::windowed_note_len`])。同じ本文を割ったクリップでは、窓より前の字は歌い終えたもの、
 /// 後の字はまだ歌わないもの (次のクリップが歌う) として塗る。
+///
+/// 塗りだけは拍 `sung_to` まで進める (ふだんは `beat` と同じ。止めて映す絵では、行を替えずに塗りきる)。
 #[must_use]
-pub fn karaoke_at(clip: &Clip, content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
+pub fn karaoke_at(clip: &Clip, content: &MidiContent, beat: f64, sung_to: f64) -> Option<KaraokeLine> {
     let text = &content.lyric_text;
     if text.is_empty() {
         return None;
@@ -88,7 +90,7 @@ pub fn karaoke_at(clip: &Clip, content: &MidiContent, beat: f64) -> Option<Karao
         let span = span.or_else(|| later.contains(&(li, ui)).then_some((f64::INFINITY, f64::INFINITY)));
         pieces.push(Piece { chars: base.chars().count(), span });
     }
-    Some(KaraokeLine { text: out, sung_chars: sung_chars(&pieces, beat), done: at_or_after(beat, end) })
+    Some(KaraokeLine { text: out, sung_chars: sung_chars(&pieces, sung_to), done: at_or_after(beat, end) })
 }
 
 /// 歌い終えた文字数: 済んだかたまりの文字数 + 歌っている途中のかたまりの割合。
@@ -114,7 +116,7 @@ mod tests {
     /// 中身の `start`〜`end` 拍を見せるクリップで、`beat` に出す行。
     fn windowed(content: &MidiContent, (start, end): (f64, f64), beat: f64) -> Option<KaraokeLine> {
         let clip = Clip { start_beat: 100.0, length_beats: end - start, content_offset_beats: start, ..Clip::default() };
-        super::karaoke_at(&clip, content, beat)
+        super::karaoke_at(&clip, content, beat, beat)
     }
 
     fn karaoke_at(content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
