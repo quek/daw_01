@@ -12,7 +12,7 @@
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 
 use daw_ui_core::{
-    ChannelLayout, FrameInput, SampleSlices, UiHost, WaveformRenderMode, WaveformSource,
+    ChannelLayout, FrameInput, SampleSlices, UiHost, WaveformRenderMode, WaveformSegment, WaveformSource,
     WaveformStyle, WaveformView,
 };
 use daw_ui_platform::PhysicalSize;
@@ -95,7 +95,6 @@ fn render_frame(
     let style = WaveformStyle {
         fg: Color::rgb(0.55, 0.78, 0.95),
         fg_clipped: Color::rgb(0.95, 0.45, 0.40),
-        fill: None,
         baseline: Some(Color::rgba(1.0, 1.0, 1.0, 0.08)),
         channel_layout: ChannelLayout::Overlay,
         render_mode: WaveformRenderMode::Auto,
@@ -117,7 +116,7 @@ fn render_frame(
                         vertical_gain: 1.0,
                         reversed: false,
                     };
-                    let _ = hctx.waveform(("clip", i), rect, source, view, style);
+                    let _ = hctx.waveform_segments(("clip", i), source, &[WaveformSegment { rect, view }], style);
                 }
             });
         });

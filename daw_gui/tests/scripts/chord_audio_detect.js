@@ -7,7 +7,7 @@
 //                out=<書き出す WAV>
 //     既知の進行 (PROGRESSION) を帯に置き、`ChordsToClip` で音源トラックのノートにして書き出す。
 //   mode=detect  wav=<WAV> sr=<Hz> frames=<N> [window=<拍>]
-//     その WAV をオーディオクリップにして `ExtractChords` (→ `DetectAudioClips { place: true }`) を撃ち、帯に置かれた
+//     その WAV をオーディオクリップにして `ExtractChords` を撃ち、帯に置かれた
 //     コードを元の進行と突き合わせて、合った数を `RESULT <一致>/<全体>` で出す (全部合えば exit 0)。
 
 const BPM = 120.0;

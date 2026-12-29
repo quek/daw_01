@@ -1,15 +1,13 @@
-//! 波形表示ウィジェット (`Ui::waveform` / `Ui::waveform_segments`)。
+//! 波形表示ウィジェット (`Ui::waveform_segments`)。
 //!
 //! 設計の要点 (詳細は `docs/plan.html`「波形表示 UI 詳細設計」):
 //! - 1 ウィジェット = **複数区間** (`WaveformSegment`) で、区間ごとに (rect ↔ サンプル
-//!   範囲) の線形写像を持つ。区間の間は描かない = 無音の隙間。`Ui::waveform` は
-//!   1 区間の薄いラッパ。LOD ピラミッドは区間数によらず id ごとに 1 つ。
+//!   範囲) の線形写像を持つ。区間の間は描かない = 無音の隙間。LOD ピラミッドは区間数によらず id ごとに 1 つ。
 //! - 入力は **生サンプルの借用** (`SampleSlices<'s>`) と `valid_len` + `generation`。
 //!   `generation` が一致すれば内部 LOD ピラミッドを再利用する。
 //! - LOD ピラミッド (`WaveformPyramid`) は `WidgetState` の blanket impl 経由で
 //!   `UiHost.state: HashMap<WidgetId, Box<dyn WidgetState>>` に乗る。
 //!   ユーザ Model 型に `Clone`/`PartialEq`/`Hash`/`Default` は要求しない。
-//! - M2 では `WaveformRenderMode::PeakLines` のみ実装 (RMS / SamplePolyline / Auto は M5)。
 //! - M2 では完全再構築 (`generation` 変化で全レベル作り直し) のみ。
 //!   インクリメンタル拡張 (録音中の `valid_len` 拡大) は後段で。
 
@@ -105,7 +103,7 @@ impl Default for WaveformView {
 /// 1 ウィジェットの中に描く波形 1 区間 (rect ↔ サンプル範囲の線形写像)。
 ///
 /// [`Ui::waveform_segments`] は複数区間を **1 つの LOD ピラミッド**で描く。
-/// 区間ごとに `Ui::waveform` を呼ぶと WidgetId ごとにピラミッドが作られ、
+/// 区間ごとに別の widget にすると WidgetId ごとにピラミッドが作られ、
 /// source 全長ぶんのメモリが区間数だけ複製されてしまう (スライス 30 個の
 /// ループで 17 MB 超)。 スライス配置 / warp 区間 / 逆再生はこの型で表す。
 #[derive(Debug, Clone, Copy)]
@@ -138,16 +136,14 @@ pub enum ChannelLayout {
     FirstOnly,
 }
 
-/// 描画モード。M2 では `PeakLines` のみ実装、他は M5 で完成させる。
+/// 描画モード。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WaveformRenderMode {
     /// pixel あたり 1 本の縦線 (min..max)。クリップ表示の標準。
     PeakLines,
-    /// pixel あたり ±RMS バー。M5 で実装。M2 では PeakLines にフォールバックする。
-    RmsBars,
-    /// 1 サンプル/pixel 以下にズーム時の折れ線。M5 で実装。M2 では PeakLines にフォールバック。
+    /// 1 サンプル/pixel 以下にズーム時の折れ線。
     SamplePolyline,
-    /// samples_per_pixel から自動切替。M5 で完成。M2 では PeakLines として動く。
+    /// samples_per_pixel から自動切替。
     Auto,
 }
 
@@ -156,8 +152,6 @@ pub struct WaveformStyle {
     pub fg: Color,
     /// `|sample| > 1.0` を強調するときの色。
     pub fg_clipped: Color,
-    /// `RmsBars` モード用の塗り色 (M5)。
-    pub fill: Option<Color>,
     /// 各チャンネルの中央線。`None` で描かない。
     pub baseline: Option<Color>,
     pub channel_layout: ChannelLayout,
@@ -181,7 +175,6 @@ impl WaveformStyle {
         Self {
             fg: p.waveform_on_dark,
             fg_clipped: p.waveform_peak_on_dark,
-            fill: None,
             // 中央線はグリッド hairline と同じ層 (テーマ従属)。 既定のグリッドより更に薄い。
             baseline: Some(p.grid_line.with_alpha(0.10)),
             channel_layout: ChannelLayout::Stack,
@@ -197,11 +190,9 @@ pub struct WaveformHit {
     /// クリップ先頭からの絶対サンプル index (= `view.start_sample + 局所 index`)。
     pub sample_index: u64,
     pub channel: usize,
-    pub local_x_px: f32,
-    pub local_y_px: f32,
 }
 
-/// `Ui::waveform` の戻り値。アプリ側が `Edit` を組み立てるのに使う。
+/// `Ui::waveform_segments` の戻り値。アプリ側が `Edit` を組み立てるのに使う。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WaveformResponse {
     pub hovered: bool,
@@ -226,14 +217,10 @@ struct PyramidFingerprint {
 struct MinMaxPair {
     min: f32,
     max: f32,
-    /// このペアがカバーするサンプル範囲の `sum(s^2)`。RmsBars 描画時に
-    /// `sqrt(sum_sq / n)` で RMS を計算する (Phase 16)。
-    /// メモリ +50% (8B → 12B/pair) は DAW project の MB スケールに対し許容範囲。
-    rms_sum_sq: f32,
 }
 
 impl MinMaxPair {
-    const ZERO: Self = Self { min: 0.0, max: 0.0, rms_sum_sq: 0.0 };
+    const ZERO: Self = Self { min: 0.0, max: 0.0 };
 }
 
 #[derive(Debug, Default)]
@@ -467,7 +454,7 @@ fn extend_level_from_prev(level: &mut MinMaxLevel, prev: &MinMaxLevel, channels:
     }
 }
 
-/// `[MinMaxPair]` から min/max/rms_sum_sq を畳み込む。空なら `MinMaxPair::ZERO`。
+/// `[MinMaxPair]` から min/max を畳み込む。空なら `MinMaxPair::ZERO`。
 /// peak_in_view の毎ピクセル hot path で呼ばれるので `#[inline(always)]`。
 #[allow(clippy::inline_always)]
 #[inline(always)]
@@ -477,7 +464,6 @@ fn fold_pairs(pairs: &[MinMaxPair]) -> MinMaxPair {
     }
     let mut mn = f32::INFINITY;
     let mut mx = f32::NEG_INFINITY;
-    let mut sum_sq = 0.0_f32;
     for p in pairs {
         if p.min < mn {
             mn = p.min;
@@ -485,7 +471,6 @@ fn fold_pairs(pairs: &[MinMaxPair]) -> MinMaxPair {
         if p.max > mx {
             mx = p.max;
         }
-        sum_sq += p.rms_sum_sq;
     }
     if !mn.is_finite() {
         mn = 0.0;
@@ -493,17 +478,16 @@ fn fold_pairs(pairs: &[MinMaxPair]) -> MinMaxPair {
     if !mx.is_finite() {
         mx = 0.0;
     }
-    MinMaxPair { min: mn, max: mx, rms_sum_sq: sum_sq }
+    MinMaxPair { min: mn, max: mx }
 }
 
-/// 生サンプルから `[start, end)` の min/max/sum_sq を取る。enum variant ごとに hot loop を分ける。
+/// 生サンプルから `[start, end)` の min/max を取る。enum variant ごとに hot loop を分ける。
 fn peak_in_raw(samples: &SampleSlices<'_>, ch: usize, start: usize, end: usize) -> MinMaxPair {
     if end <= start {
         return MinMaxPair::ZERO;
     }
     let mut mn = f32::INFINITY;
     let mut mx = f32::NEG_INFINITY;
-    let mut sum_sq = 0.0_f32;
     match samples {
         SampleSlices::Mono(s) => {
             if ch == 0 {
@@ -516,7 +500,6 @@ fn peak_in_raw(samples: &SampleSlices<'_>, ch: usize, start: usize, end: usize) 
                         if v > mx {
                             mx = v;
                         }
-                        sum_sq += v * v;
                     }
                 }
             }
@@ -532,7 +515,6 @@ fn peak_in_raw(samples: &SampleSlices<'_>, ch: usize, start: usize, end: usize) 
                         if v > mx {
                             mx = v;
                         }
-                        sum_sq += v * v;
                     }
                 }
             }
@@ -550,7 +532,6 @@ fn peak_in_raw(samples: &SampleSlices<'_>, ch: usize, start: usize, end: usize) 
                     if v > mx {
                         mx = v;
                     }
-                    sum_sq += v * v;
                 }
             }
         }
@@ -561,41 +542,18 @@ fn peak_in_raw(samples: &SampleSlices<'_>, ch: usize, start: usize, end: usize) 
     if !mx.is_finite() {
         mx = 0.0;
     }
-    MinMaxPair { min: mn, max: mx, rms_sum_sq: sum_sq }
+    MinMaxPair { min: mn, max: mx }
 }
 
-/// 1 ピクセル 1 本の縦線が何を表すか ([`build_column_segments`])。
-#[derive(Clone, Copy)]
-enum ColumnKind {
-    /// min..max の縦線 (`PeakLines`)。
-    Peak,
-    /// ch_mid を中心に ±RMS の縦バー (`RmsBars`、Phase 16)。RMS は常に正値なので `0..1` を
-    /// `[ch_mid - ch_half, ch_mid + ch_half]` に対称マップする。
-    Rms,
-}
-
-/// `PeakLines` の 1 フレーム分の波形セグメント。
+/// `PeakLines` の 1 フレーム分の波形セグメントを、1 ピクセル 1 本の縦線 (min..max) で構築する。
+///
+/// `&Ui` を借りないので、ピラミッドへの `&mut` 借用と独立に scene へ push できる。
 fn build_peak_segments(
     pyramid: &WaveformPyramid,
     src: &WaveformSource<'_>,
     rect: Rect,
     view: WaveformView,
     style: WaveformStyle,
-) -> Vec<LineSegment> {
-    build_column_segments(pyramid, src, rect, view, style, ColumnKind::Peak)
-}
-
-/// 1 フレーム分の波形セグメントを、1 ピクセル 1 本の縦線で構築する (寸法・チャンネル配置・
-/// 中央線・ピラミッドの段選び・走査は peak / RMS で共通、縦線の端だけが `kind` で違う)。
-///
-/// `&Ui` を借りないので、ピラミッドへの `&mut` 借用と独立に scene へ push できる。
-fn build_column_segments(
-    pyramid: &WaveformPyramid,
-    src: &WaveformSource<'_>,
-    rect: Rect,
-    view: WaveformView,
-    style: WaveformStyle,
-    kind: ColumnKind,
 ) -> Vec<LineSegment> {
     let channels = src.samples.channels();
     let valid_len = clamp_valid_len(src);
@@ -670,23 +628,10 @@ fn build_column_segments(
             let p_end = p_start + samples_per_pixel;
             let decim = chosen_level.map(|l| l.decimation as usize);
             // 縦線の上端 / 下端の振幅 (-1..1) と clip 判定。
-            let (v_hi, v_lo, clipped) = match kind {
-                ColumnKind::Peak => {
-                    let pair =
-                        peak_in_view_cached(cached_col, decim, samples, valid_len, ch, p_start, p_end);
-                    (
-                        (pair.max * view.vertical_gain).clamp(-1.0, 1.0),
-                        (pair.min * view.vertical_gain).clamp(-1.0, 1.0),
-                        pair.min < -1.0 || pair.max > 1.0,
-                    )
-                }
-                ColumnKind::Rms => {
-                    let rms =
-                        rms_in_view_cached(cached_col, decim, samples, valid_len, ch, p_start, p_end);
-                    let v = (rms * view.vertical_gain).clamp(0.0, 1.0);
-                    (v, -v, rms > 1.0)
-                }
-            };
+            let pair = peak_in_view_cached(cached_col, decim, samples, valid_len, ch, p_start, p_end);
+            let v_hi = (pair.max * view.vertical_gain).clamp(-1.0, 1.0);
+            let v_lo = (pair.min * view.vertical_gain).clamp(-1.0, 1.0);
+            let clipped = pair.min < -1.0 || pair.max > 1.0;
             let color = if clipped { style.fg_clipped } else { style.fg };
 
             // -1..1 を [ch_mid - ch_half, ch_mid + ch_half] にマップ。
@@ -933,37 +878,6 @@ fn sample_at(samples: &SampleSlices<'_>, ch: usize, idx: usize) -> f32 {
     }
 }
 
-/// 1 ピクセル分の RMS = `sqrt(sum_sq / n)` を返す (Phase 16)。
-/// `peak_in_view_cached` を呼んで sum_sq を取り出し、サンプル数で割って sqrt する。
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn rms_in_view_cached(
-    col: Option<&[MinMaxPair]>,
-    decim: Option<usize>,
-    samples: &SampleSlices<'_>,
-    valid_len: usize,
-    ch: usize,
-    sample_start: f64,
-    sample_end: f64,
-) -> f32 {
-    let s_start = sample_start.max(0.0) as usize;
-    let s_end = (sample_end.max(0.0) as usize).min(valid_len);
-    let n = s_end.saturating_sub(s_start).max(1);
-    let pair = peak_in_view_cached(col, decim, samples, valid_len, ch, sample_start, sample_end);
-    (pair.rms_sum_sq / n as f32).sqrt()
-}
-
-/// `RmsBars` の 1 フレーム分の波形セグメント (Phase 16)。
-fn build_rms_bar_segments(
-    pyramid: &WaveformPyramid,
-    src: &WaveformSource<'_>,
-    rect: Rect,
-    view: WaveformView,
-    style: WaveformStyle,
-) -> Vec<LineSegment> {
-    build_column_segments(pyramid, src, rect, view, style, ColumnKind::Rms)
-}
-
 /// 事前に選択済みレベル (`col` + `decim`) を使って 1 ピクセル分の min/max を取る。
 /// レベル未選択 (= samples_per_pixel が小さすぎる) のときは生サンプルを走査する。
 #[allow(clippy::inline_always)]
@@ -1001,7 +915,7 @@ fn peak_in_view_cached(
 /// scissor (`Ui::current_clip`) と交差しない区間を捨て、はみ出す区間は rect と
 /// サンプル範囲を **同じ比率で** 切り詰める。
 ///
-/// `PeakLines` / `RmsBars` のセグメント生成は `rect.w` の pixel ループなので、
+/// `PeakLines` のセグメント生成は `rect.w` の pixel ループなので、
 /// 画面外に大きくはみ出す rect をそのまま渡すとコストが rect 幅に比例して跳ねる。
 /// ここで画面内に有界化することで、アプリ側が手書きのクリップ計算を持たなくて済む。
 fn cull_segment(seg: &WaveformSegment, clip: Option<Rect>) -> Option<WaveformSegment> {
@@ -1160,9 +1074,6 @@ fn build_waveform_segment<'a, M: ?Sized + 'static>(
         WaveformRenderMode::PeakLines => {
             with_pyramid(ui, wid, lod, source, |p| build_peak_segments(p, source, rect, view, style))
         }
-        WaveformRenderMode::RmsBars => {
-            with_pyramid(ui, wid, lod, source, |p| build_rms_bar_segments(p, source, rect, view, style))
-        }
         WaveformRenderMode::Auto => unreachable!("resolve_render_mode で除去済"),
     };
     lines.extend(built);
@@ -1177,26 +1088,6 @@ fn build_waveform_segment<'a, M: ?Sized + 'static>(
 }
 
 impl<'a, M: ?Sized + 'static> Ui<'a, M> {
-    /// 波形ウィジェット。生サンプルを借りて min/max ピーク線を描く。
-    ///
-    /// - `id`: ウィジェット識別子。フレーム間の LOD ピラミッドキャッシュキーになる。
-    /// - `rect`: 物理ピクセルでの描画矩形。
-    /// - `source`: 生サンプル + `valid_len` + `generation`。`generation` 一致で LOD 再利用。
-    /// - `view`: 表示するサンプル範囲 + 縦ゲイン (アプリ側状態)。
-    /// - `style`: 描画スタイル。M2 では `render_mode` は実質 `PeakLines` のみ。
-    ///
-    /// 戻り値で hover / clicked / dragging を取り出し、`Edit` の組み立てはアプリ側で行う。
-    /// 1 区間だけの [`Ui::waveform_segments`] (= 実装本体)。
-    pub fn waveform<'s>(
-        &mut self,
-        id: impl Hash,
-        rect: Rect,
-        source: WaveformSource<'s>,
-        view: WaveformView,
-        style: WaveformStyle,
-    ) -> WaveformResponse {
-        self.waveform_segments(id, source, &[WaveformSegment { rect, view }], style)
-    }
 
     /// 複数区間の波形を **1 つの LOD ピラミッド**で描く。
     ///
@@ -1205,7 +1096,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 逆再生をすべて同じ経路で描ける。区間の間は何も描かない = 無音の隙間になる。
     ///
     /// - LOD ピラミッドは `id` 単位で 1 つ。区間を増やしてもメモリは増えない
-    ///   (区間ごとに `waveform` を呼ぶと source 全長のピラミッドが区間数だけ複製される)。
+    ///   (区間ごとに別の widget にすると source 全長のピラミッドが区間数だけ複製される)。
     /// - 各区間は現在の scissor (`with_clip_rect`) で自動カリング + 切り詰めされる
     ///   (`cull_segment`)。画面外へ大きくはみ出す rect を渡してよい。
     /// - ヒットテストは pointer を含む最初の区間を返す (`WaveformHit.sample_index` は
@@ -1309,8 +1200,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             let hit = WaveformHit {
                 sample_index,
                 channel,
-                local_x_px: local_x,
-                local_y_px: local_y,
             };
             // click は press もこの波形の上で始まっていたときだけ (r.md #122)。
             if self.primary_click(wid, true).clicked {
@@ -1392,16 +1281,6 @@ mod tests {
                         r_pair.max, a_pair.max,
                         "level {lvl_idx} ch {ch} pair {p} max mismatch (ref={}, actual={})",
                         r_pair.max, a_pair.max,
-                    );
-                    // rms_sum_sq は浮動小数の累積順序 (peak の sum vs fold の sum) で
-                    // 微妙に異なるため epsilon=1e-5 相対誤差 + 1e-12 絶対許容で比較。
-                    let r_rms = r_pair.rms_sum_sq;
-                    let a_rms = a_pair.rms_sum_sq;
-                    let abs_diff = (r_rms - a_rms).abs();
-                    let tol = r_rms.abs().max(a_rms.abs()) * 1e-5 + 1e-12;
-                    assert!(
-                        abs_diff <= tol,
-                        "level {lvl_idx} ch {ch} pair {p} rms_sum_sq diff (ref={r_rms}, actual={a_rms}, diff={abs_diff}, tol={tol})",
                     );
                 }
             }

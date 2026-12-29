@@ -169,6 +169,7 @@ impl AppData {
                 supervisor,
                 respawn_crashed_children: true,
                 child_disconnect_log: Vec::new(),
+                stuck_plugin: None,
                 bake_request: 0,
                 is_rescanning: false,
                 event_proxy,
@@ -483,6 +484,7 @@ impl AppData {
                 event,
                 AppEvent::Plugin(common::protocol::PluginEvent::SlotPluginLoaded { .. })
                     | AppEvent::Plugin(common::protocol::PluginEvent::AllPluginStates { .. })
+                    | AppEvent::Plugin(common::protocol::PluginEvent::PluginStatesSoFar { .. })
                     | AppEvent::Audio(common::protocol::AudioEvent::BounceClipFxComplete { .. })
             );
             if block {
@@ -593,8 +595,9 @@ impl AppData {
                 let clamped = next.clamp(1, 32);
                 if self.cur.song_doc.song().time_sig.0 != clamped {
                     self.cur.song_doc.use_stream_scope(StreamGesture::TimeSigScrub);
-                    self.edit_song(|song| song.time_sig.0 = clamped);
-                    self.send_audio(AudioCommand::SetSongTimeSigNumerator { project: self.pk(), num: clamped });
+                    if self.edit_song(|song| song.time_sig.0 = clamped).is_some() {
+                        self.send_audio(AudioCommand::SetSongTimeSigNumerator { project: self.pk(), num: clamped });
+                    }
                 }
                 self.recorded_value_arrived(MASTER_TRACK_ID, &AutomationTarget::SongTimeSigNumerator);
             }
@@ -770,18 +773,6 @@ impl AppData {
             }
             AppEvent::MakeAutomationClipUnique(key) => {
                 self.make_automation_clip_unique(key);
-            }
-            AppEvent::TouchParam {
-                track_id,
-                target,
-                display_name,
-            } => {
-                self.cur.peph.last_touched_param = Some(TouchedParam {
-                    track_id,
-                    target,
-                    display_name,
-                    touched_at: std::time::Instant::now(),
-                });
             }
             AppEvent::AddAutomationFromLastTouched => {
                 self.add_automation_from_last_touched();
@@ -1486,9 +1477,6 @@ impl AppData {
             AppEvent::CancelExport => self.cancel_export(),
             AppEvent::CancelPendingRender => {
                 self.cancel_pending_render(|_| true);
-            }
-            AppEvent::SetClipReversed { target, reversed } => {
-                self.set_clip_audio_event_reversed(&[target], reversed);
             }
             AppEvent::SetClipColor { target, color } => self.set_clip_color(target, color),
             AppEvent::SetAutomationClipColor { target, color } => {

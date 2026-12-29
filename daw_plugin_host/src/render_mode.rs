@@ -39,6 +39,7 @@ impl PluginHost {
     }
 
     pub(crate) fn apply_render_mode(&mut self, device: DeviceAddr, mode: RenderMode) {
+        let _call = crate::main_watch::calling(Some(device));
         let restart = self.instances.get_mut(&device).is_some_and(|rec| rec.plugin.set_render_mode(mode));
         // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
         // 無いので、ここで戻す。

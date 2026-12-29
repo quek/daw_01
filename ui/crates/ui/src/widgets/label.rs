@@ -86,37 +86,4 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             });
         });
     }
-
-    /// vstack カーソル位置に 1 行ラベルを追加。
-    pub fn label(&mut self, id: impl std::hash::Hash, text: &str) {
-        let wid = WidgetId::ROOT.child((b"label", &id));
-        let pad = 8.0_f32;
-        let font_size = 16.0_f32;
-        let line_h = font_size * 1.2;
-
-        let x = self.cursor.x + pad;
-        let y = self.cursor.y + self.next_y + pad * 0.5;
-        // クローム面 (panel / window) の上に置く本文なので `text`。
-        let p = self.palette();
-        let input_hash = hash_inputs((
-            b"label",
-            text,
-            x.to_bits(),
-            y.to_bits(),
-            font_size.to_bits(),
-        ));
-        self.with_widget_node(wid, input_hash, |ui| {
-            ui.push_text(GlyphArea {
-                text: text.into(),
-                left: x,
-                top: y,
-                font_size,
-                line_height: line_h,
-                color: p.text,
-                clip_rect: None,
-                ..GlyphArea::default()
-            });
-        });
-        self.next_y += line_h + pad;
-    }
 }

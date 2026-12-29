@@ -3,14 +3,14 @@
 //!
 //! ## なぜ統合するか
 //!
-//! `fader_at` と `level_meter_stereo` を別々に並べると、 同じ `MeterScale` カーブを渡しても
+//! fader と `level_meter_stereo` を別々に並べると、 同じ `MeterScale` カーブを渡しても
 //! **fraction→ピクセル y の内部 inset が widget ごとに違う** ため、 fader ハンドルと meter 目盛りが
 //! 縦にズレる (fader = `[rect.y+8, rect.y+h-8]` / meter = `[rect.y+22, rect.y+h-6]`)。 カーブを
 //! 共有しても「画素写像が 1 箇所所有」 でない限りズレは再発する。
 //!
 //! 本 widget は **group rect から導出した 1 つの `region` (= [`meter_content_region`])** を
 //! fader 列の track 領域と meter 列の縦 content の **両方** に渡すので、 どの dB でもハンドル中心と
-//! メーターのバー上端 / tick / 0dB 線が画素単位で一致する (SSoT)。 `fader_at` / `level_meter_stereo`
+//! メーターのバー上端 / tick / 0dB 線が画素単位で一致する (SSoT)。 `level_meter_stereo`
 //! は汎用部品として不変のまま、 内部の `fader_core` / `meter_body` を再利用する。
 //!
 //! ## レイアウト
@@ -76,8 +76,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 適用するのでカーブ一致がコードで保証される (`scale: Some(_)` 前提)。 `style.peak_readout = true`
     /// で上端に peak 帯を確保し、 それを除いた領域が共有 region になる。
     ///
-    /// `on_change(new_db)` が値変化時に `Edit<M>` を発行する (dB 空間、 `fader_at` と同じ発行機構、
-    /// undo はアプリ層の責務)。 frac0 (下端) は `f32::NEG_INFINITY` で渡る。
+    /// `on_change(new_db)` が値変化時に `Edit<M>` を発行する (dB 空間、 undo はアプリ層の責務)。 frac0 (下端) は `f32::NEG_INFINITY` で渡る。
     ///
     /// `modulation`: `Some` で Bitwig 流 modulation を表示・編集する (daw_01 #110、 #109 knob / #107
     ///   scrubable の fader 版)。 `None` で従来描画・従来挙動 (完全回帰)。 値ドメインは dB でなく

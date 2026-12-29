@@ -1,13 +1,15 @@
 //! handler::devices — plugin load/gui/chain/sidechain/parallel-out + device 削除 + state round-trip
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+use std::collections::HashSet;
+
 use crate::state::project::OpenEditor;
 use crate::state::*;
 use crate::app_types::*;
 use crate::handler::device_guard::{self, DeviceOp};
 use crate::handler::history::PluginStateWriteBack;
 use crate::handler::plugin_ports::write_port_config;
-use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState, missed_devices};
+use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState, missed_devices, unanswered_devices};
 use common::model::InstrumentSource;
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, EditorRoute, PluginCommand, SlotState};
@@ -257,10 +259,7 @@ impl AppData {
         if self.cur.pipc.pending_plugin_loads.is_empty() && self.cur.transport.pending_play.is_some() {
             self.ui_ephemeral.status_message.clear();
         } else if !self.cur.pipc.pending_plugin_loads.is_empty() && self.cur.transport.pending_play.is_some() {
-            self.ui_ephemeral.status_message = format!(
-                "プラグイン読み込み中... (残 {})",
-                self.cur.pipc.pending_plugin_loads.len()
-            );
+            self.ui_ephemeral.status_message = self.loading_note();
         }
 
         // PR-V3: builtin VOICEVOX が load されたら、 直後に歌詞 metadata を
@@ -389,6 +388,10 @@ impl AppData {
         // 内蔵映像 FX は plugin_host に載らない device なので再 load の
         // 対象にならない (そもそも load 失敗も起きない)。 r.md #131: 無効トラックの device も載せない。
         if inst.ports.is_video() || !self.is_live_device(device_id) {
+            return;
+        }
+        if self.ipc.stuck_plugin.is_some() {
+            self.restart_stuck_plugin_host();
             return;
         }
         let name = self.resolve_name(&inst);
@@ -1055,26 +1058,17 @@ impl AppData {
                 awaited = ?self.cur.pipc.awaited_state_request,
                 "dropping a plugin-state response nobody is waiting for (late reply to an aborted request)"
             );
+            self.note_windows_run_again();
             return;
         }
         let project = self.cur.key;
         // この後 queue に後続があれば、次の往復が待ち始める。
         self.cur.pipc.forget_state_request();
-        // live song と undo / redo の全 Song の plugin state を最新化する (= Deferred の Undo snapshot が最新 knob を
-        // 捕まえ、履歴ジャンプでどの state から載せ直しても最新の値で載るため — `SongDoc::write_back_plugin_state`)。
-        // Save の serialize 対象は live ではなく凍結 snapshot なので、 下の match 内で snapshot 側に
-        // も別途適用する。
-        // r.md #160: どの種類の応答でも、エディタ窓へ入力が届いた device を控える (閉じるときに比べる対象)。
-        self.cur.pipc.plugin_state_baseline.observe_touches(&states);
         self.cur.pipc.plugin_state_baseline.note_answered(self.cur.pipc.open_plugin_guis.keys().copied());
-        let write_back = PluginStateWriteBack::new(&states, self.cur.pipc.plugin_state_baseline.unrestored());
-        self.cur.song_doc.write_back_plugin_state(|song| write_back.apply(song));
-        write_back.warn_missing(self.cur.song_doc.song());
-        self.note_window_edits(&states);
-        // r.md #160: この応答が確実に含むのは、要求を送った時点までに報告された変更。
-        let plugin_edits = self.cur.pipc.state_request_plugin_edits;
         let missed = missed_devices(&states);
-        self.cur.song_doc.plugin_edits.mark_written_back(plugin_edits, &missed);
+        let write_back = self.take_in_states(&states, &missed);
+        write_back.warn_missing(self.cur.song_doc.song());
+        let plugin_edits = self.cur.pipc.state_request_plugin_edits;
         let request = self.cur.pipc.pending_state_queue.front();
         let autosave = matches!(request, Some(PendingStateRequest::Autosave));
         if autosave || matches!(request, Some(PendingStateRequest::Save { .. })) {
@@ -1094,6 +1088,8 @@ impl AppData {
         let failed: Vec<&SlotState> = states
             .iter()
             .filter(|s| s.error.is_some())
+            // 答えない物のことは、音が出なくなったときに知らせてあり、保存は自分の知らせを出す。
+            .filter(|s| autosave || !s.unanswered)
             // 自動保存は、触った変更を取れなかったことだけを、変更ごとに 1 回知らせる。
             .filter(|s| !autosave || self.cur.song_doc.plugin_edits.wants_autosave(s.device_id))
             .collect();
@@ -1148,8 +1144,8 @@ impl AppData {
                     notes.push(format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください"));
                 }
                 let digest = PluginStateDigest::of(&states);
-                let old = self.lost_settings(&path);
-                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest, old, notes };
+                let old = self.old_settings(&path, &states);
+                let saved = SavedPluginState { unanswered: unanswered_devices(&states), missed, through_edits: plugin_edits, digest, old, notes };
                 self.finish_save(snapshot, path, snap_epoch, Some(saved));
             }
             PendingStateRequest::Baseline => self.finish_plugin_state_baseline(&states),
@@ -1186,6 +1182,23 @@ impl AppData {
         // 終了の確認などでタブを替えていても、進めるのは応答が届いたタブの列 (閉じていれば何もしない)。
         self.with_project(project, Self::advance_state_queue);
         // 「保存して終了」 の完了判定は `finish_save` (save 成否が分かる場所) が行う。
+    }
+
+    /// 受け取った設定を live と履歴の全 Song に書き戻し、どこまでの変更が入ったかを控える。`missed` = 今の設定が分からない device
+    /// (答えの無い物も)。
+    ///
+    /// 履歴にも書くのは、Deferred の Undo snapshot が最新 knob を捕まえ、履歴ジャンプでどの state から載せ直しても最新の値で
+    /// 載るように ([`crate::state::SongDoc::write_back_plugin_state`])。Save の serialize 対象は live ではなく凍結 snapshot なので、
+    /// 返した物で snapshot にも別途書く。
+    pub(crate) fn take_in_states(&mut self, states: &[SlotState], missed: &HashSet<u64>) -> PluginStateWriteBack {
+        // r.md #160: どの種類の応答でも、エディタ窓へ入力が届いた device を控える (閉じるときに比べる対象)。
+        self.cur.pipc.plugin_state_baseline.observe_touches(states);
+        let write_back = PluginStateWriteBack::new(states, self.cur.pipc.plugin_state_baseline.unrestored());
+        self.cur.song_doc.write_back_plugin_state(|song| write_back.apply(song));
+        self.note_window_edits(states);
+        // r.md #160: この応答が確実に含むのは、要求を送った時点までに報告された変更。
+        self.cur.song_doc.plugin_edits.mark_written_back(self.cur.pipc.state_request_plugin_edits, missed);
+        write_back
     }
 
     /// `AllPluginStates` 受信後に呼ばれる。 deferred edit を実際に実行

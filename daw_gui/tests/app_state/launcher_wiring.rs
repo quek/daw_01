@@ -901,7 +901,8 @@ fn undo_は再生状態を巻き戻さない() {
     seed(&mut app, 1, 1);
     let cell = put_cell(&mut app, 1, 0);
     // 撃つ前に 1 つ文書編集 (undo 対象) を積む。
-    app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
+    let scenes = app.cur.song_doc.song().scenes.len();
+    app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(scenes)));
     app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }));
     let before = app.cur.song_doc.song().tracks[0].launcher;
     assert!(matches!(before, common::model::RowPlayback::Launcher { .. }));

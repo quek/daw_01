@@ -548,11 +548,10 @@ impl AppData {
 
     /// `devices` 以下 (Parallel の中も) で読み込みに失敗した plugin の数 (`SlotPluginLoadFailed`)。
     pub fn failed_loads_in(&self, devices: &[Device]) -> usize {
-        let failed = &self.cur.pipc.failed_plugin_loads;
-        if failed.is_empty() {
+        if self.cur.pipc.failed_plugin_loads.is_empty() && self.ipc.stuck_plugin.is_none() {
             return 0;
         }
-        common::model::plugins(devices).filter(|p| failed.contains_key(&p.id)).count()
+        common::model::plugins(devices).filter(|p| self.plugin_trouble(p).is_some()).count()
     }
 
     /// トラック (master 含む) のチェーン全体で読み込みに失敗した plugin の数 (Rack の帯の見出しに出す)。
@@ -602,7 +601,7 @@ impl AppData {
             is_subtitle: common::plugin_db::is_subtitle(p.format, &p.plugin_id),
             has_params,
             send_all_keys: p.send_all_keys_to_plugin,
-            load_error: self.cur.pipc.failed_plugin_loads.get(&p.id).map(PluginProblem::inspector_text),
+            load_error: self.plugin_trouble(p),
             bypassed: p.bypassed,
             aux_input_count: p.aux_input_count,
             sc_wired: p.aux_inputs.iter().take(p.aux_input_count.into()).any(Option::is_some),

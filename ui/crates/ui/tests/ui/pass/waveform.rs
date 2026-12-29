@@ -1,4 +1,4 @@
-//! `Ui::waveform` が `Clone`/`PartialEq`/`Hash`/`Default` 不要の Model に対して、
+//! `Ui::waveform_segments` が `Clone`/`PartialEq`/`Hash`/`Default` 不要の Model に対して、
 //! `SampleSlices` の **3 variant すべて** (Mono / Planar / Interleaved) でコンパイルする
 //! ことを確認する。
 //!
@@ -8,7 +8,7 @@
 //! - 再構築判定は `generation: u64` のみ
 //! を CI レベルで固定する役目。
 
-use daw_ui_core::{SampleSlices, UiHost, WaveformSource, WaveformStyle, WaveformView};
+use daw_ui_core::{SampleSlices, UiHost, WaveformSegment, WaveformSource, WaveformStyle, WaveformView};
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::{Rect, Scene};
 
@@ -44,48 +44,51 @@ fn main() {
         daw_ui_core::FrameInput::default(),
         |m, ui| {
             // Mono: 1ch スライスを直接借用
-            let _ = ui.waveform(
+            let _ = ui.waveform_segments(
                 "mono",
-                rect,
                 WaveformSource {
                     samples: SampleSlices::Mono(&m.mono),
                     valid_len: m.valid_len,
                     generation: m.generation,
                     sample_rate: 48000,
                 },
-                WaveformView {
-                    start_sample: 0,
-                    len_samples: m.valid_len as u64,
-                    vertical_gain: 1.0,
-                    reversed: false,
-                },
+                &[WaveformSegment {
+                    rect,
+                    view: WaveformView {
+                        start_sample: 0,
+                        len_samples: m.valid_len as u64,
+                        vertical_gain: 1.0,
+                        reversed: false,
+                    },
+                }],
                 WaveformStyle::from_palette(ui.palette()),
             );
 
             // Planar: チャンネル別スライスの参照配列
             let planes: [&[f32]; 2] = [&m.left, &m.right];
-            let _ = ui.waveform(
+            let _ = ui.waveform_segments(
                 "planar",
-                rect,
                 WaveformSource {
                     samples: SampleSlices::Planar(&planes),
                     valid_len: m.valid_len,
                     generation: m.generation,
                     sample_rate: 48000,
                 },
-                WaveformView {
-                    start_sample: 0,
-                    len_samples: m.valid_len as u64,
-                    vertical_gain: 1.0,
-                    reversed: false,
-                },
+                &[WaveformSegment {
+                    rect,
+                    view: WaveformView {
+                        start_sample: 0,
+                        len_samples: m.valid_len as u64,
+                        vertical_gain: 1.0,
+                        reversed: false,
+                    },
+                }],
                 WaveformStyle::from_palette(ui.palette()),
             );
 
             // Interleaved: フレームごとに channels 個ずつ並ぶ
-            let _ = ui.waveform(
+            let _ = ui.waveform_segments(
                 "interleaved",
-                rect,
                 WaveformSource {
                     samples: SampleSlices::Interleaved {
                         data: &m.interleaved,
@@ -95,12 +98,15 @@ fn main() {
                     generation: m.generation,
                     sample_rate: 48000,
                 },
-                WaveformView {
-                    start_sample: 0,
-                    len_samples: m.valid_len as u64,
-                    vertical_gain: 1.0,
-                    reversed: false,
-                },
+                &[WaveformSegment {
+                    rect,
+                    view: WaveformView {
+                        start_sample: 0,
+                        len_samples: m.valid_len as u64,
+                        vertical_gain: 1.0,
+                        reversed: false,
+                    },
+                }],
                 WaveformStyle::from_palette(ui.palette()),
             );
         },

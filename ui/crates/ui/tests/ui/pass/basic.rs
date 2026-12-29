@@ -1,12 +1,12 @@
-//! 基本 API (label / button / fader / Edit / frame) が **`Clone` も `PartialEq` も
+//! 基本 API (label_at / button_at / channel_fader_meter / Edit / frame) が **`Clone` も `PartialEq` も
 //! `Hash` も `Default` も持たない Model 型** でコンパイルすることを確認する。
 //!
 //! ここでビルド失敗するなら、API シグネチャに余計な制約 (例: `M: Clone`) が
 //! 紛れ込んでいるか、`Application::Message: Clone` のような型境界が露出している。
 
 use daw_ui_core::{
-    ColorPickerStyle, Edit, KnobStyle, ReorderableListEditRequest,
-    ReorderableListStyle, ScrubableNumberFormat, ScrubableNumberStyle, TextInputStyle, UiHost,
+    ColorPickerStyle, Edit, KnobStyle, LevelMeterStyle, MeterBallistic, ScrubableNumberFormat, ScrubableNumberStyle,
+    TextInputStyle, UiHost,
 };
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::{Color, Rect, Scene};
@@ -21,8 +21,6 @@ struct Model {
     volume: f32,
     mute: bool,
     title: String,
-    // M11 Phase 51: reorderable_list widget 用 (non-Clone Model でも呼べることを担保)
-    chain: Vec<String>,
 }
 
 fn main() {
@@ -35,7 +33,6 @@ fn main() {
         volume: 0.5,
         mute: false,
         title: String::from("untitled"),
-        chain: Vec::new(),
     };
 
     let edits = host.frame_to_edits(
@@ -44,8 +41,8 @@ fn main() {
         PhysicalSize { width: 800, height: 600 },
         daw_ui_core::FrameInput::default(),
         |m, ui| {
-            ui.label("title", &m.label);
-            ui.button("inc", "increment", || {
+            ui.label_at("title", &m.label, 0.0, 0.0, 16.0, Color::WHITE);
+            ui.button_at("inc", "increment", Rect { x: 0.0, y: 0.0, w: 100.0, h: 28.0 }, || {
                 Edit::mutate(|m: &mut Model| {
                     m.counter += 1;
                     m.history.push(m.counter);
@@ -59,21 +56,20 @@ fn main() {
                 Rect { x: 0.0, y: 0.0, w: 100.0, h: 28.0 },
                 12.0,
             );
-            // fader (M3): 矩形指定 + vstack 版の両方が non-Clone Model でコンパイルする。
-            // default_value (4 番目の引数) はダブルクリックリセット用 (M3 Phase 4d)。
-            // on_change は `Fn(f32) -> Edit<M>` のみ (S4a で lib undo 撤去、Clone 拘束不要)。
-            let _ = ui.fader_at(
+            // フェーダー + メーター。on_change は `Fn(f32) -> Edit<M>` のみ (Clone 拘束不要)。
+            let _ = ui.channel_fader_meter(
                 "vol",
-                Rect { x: 0.0, y: 0.0, w: 32.0, h: 120.0 },
+                Rect { x: 0.0, y: 0.0, w: 48.0, h: 120.0 },
+                32.0,
                 m.volume,
                 0.0,
-                None,
+                0.0,
+                0.0,
+                MeterBallistic::Peak,
+                LevelMeterStyle::from_palette(ui.palette()),
                 |v| Edit::mutate(move |m: &mut Model| m.volume = v),
                 None,
             );
-            let _ = ui.fader("vol2", m.volume, 0.0, None, |v| {
-                Edit::mutate(move |m: &mut Model| m.volume = v)
-            });
             // knob (M3): 同様に non-Clone Model でコンパイルする。
             let _ = ui.knob_at(
                 "pan",
@@ -84,9 +80,6 @@ fn main() {
                 |v| Edit::mutate(move |m: &mut Model| m.volume = v),
                 None,
             );
-            let _ = ui.knob("pan2", m.volume, 0.5, &KnobStyle::BIPOLAR, |v| {
-                Edit::mutate(move |m: &mut Model| m.volume = v)
-            });
             // checkbox (M3): non-Clone Model でコンパイルする。
             let _ = ui.checkbox_at(
                 "mute",
@@ -95,9 +88,6 @@ fn main() {
                 "Mute",
                 |new| Edit::mutate(move |m: &mut Model| m.mute = new),
             );
-            let _ = ui.checkbox("mute2", m.mute, "Mute", |new| {
-                Edit::mutate(move |m: &mut Model| m.mute = new)
-            });
             // text_input (M3 Phase 4b): non-Clone Model でコンパイルする。
             let _ = ui.text_input_at(
                 "title",
@@ -106,9 +96,6 @@ fn main() {
                 &TextInputStyle::default(),
                 |new| Edit::mutate(move |m: &mut Model| m.title = new),
             );
-            let _ = ui.text_input("title2", &m.title, |new| {
-                Edit::mutate(move |m: &mut Model| m.title = new)
-            });
             // M11 Phase 52: text_input_at_focused (open 時自動 focus 版) も non-Clone Model で
             // コンパイルする。
             let _ = ui.text_input_at_focused(
@@ -117,20 +104,6 @@ fn main() {
                 &m.title,
                 &TextInputStyle::default(),
                 |new| Edit::mutate(move |m: &mut Model| m.title = new),
-            );
-            // M11 Phase 51: reorderable_list widget が non-Clone Model でコンパイルする。
-            let rl_style = ReorderableListStyle::from_palette(ui.palette());
-            let _ = ui.reorderable_list(
-                "rl",
-                Rect { x: 0.0, y: 0.0, w: 200.0, h: 200.0 },
-                &m.chain,
-                &[],
-                None,
-                &rl_style,
-                |req| match req {
-                    ReorderableListEditRequest::Reorder(_) => Edit::mutate(|_m: &mut Model| {}),
-                },
-                |_ui, _name: &String, _i, _row, _sel, _drag| {},
             );
             // M14 Phase 64a (daw_01 #035): scrubable_number widget が non-Clone Model でコンパイルする。
             let scn_style = ScrubableNumberStyle::from_palette(ui.palette());

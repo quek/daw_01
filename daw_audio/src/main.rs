@@ -369,6 +369,7 @@ fn notify_quarantined_devices(
             );
             let _ = out_tx.send(AudioEvent::PluginUnresponsive {
                 device: DeviceAddr::new(*key, *id),
+                token: entry.plugin_ref.token,
             });
         }
     }
@@ -631,6 +632,9 @@ async fn recv_loop(
             AudioCommand::CloseWorkerPool => {
                 rl.engine_shared.worker.store(None);
                 rl.device_publisher.publish(&rl.engine_shared);
+                for ctl in projects.values_mut() {
+                    ctl.forget_plugins(rl.session_sample_rate, &phase_tables);
+                }
             }
             // Global Sampler (`docs/plan_global_sampler.md` §3.2): リングの open と試聴。
             cmd @ (AudioCommand::OpenSamplerRing { .. }

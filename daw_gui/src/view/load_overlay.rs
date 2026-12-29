@@ -2,7 +2,7 @@
 //! overlay (`docs/plan_progress_streaming.md`)。modal ではないので
 //! 構造の操作 (スクロール / 編集) はそのまま続けられる。
 //! - ロード中 (`load_progress == Some`): determinate バー (done/total)。
-//! - 非同期保存中 (`is_async_save_pending`): indeterminate (「保存中…」のみ)。
+//! - 非同期保存中 (`is_async_save_pending`): indeterminate (「保存中…」と、固まったプラグインを待つ残りの秒数)。
 
 use daw_ui_core::Ui;
 use daw_ui_platform::PhysicalSize;
@@ -14,8 +14,6 @@ use crate::app::AppData;
 /// 軽く透かして下の内容を見せる。 面そのものは `panel_raised`。
 const CARD_ALPHA: f32 = 0.94;
 
-const SAVE_LABEL: &str = "\u{4fdd}\u{5b58}\u{4e2d}\u{2026}"; // 保存中…
-
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: PhysicalSize) {
     // 進捗 (determinate: ロード / プラグイン走査) を優先。 無ければ非同期保存
     // (indeterminate)。 ラベルは `load_progress_label` が文脈別に持つ。
@@ -25,8 +23,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: PhysicalSize) {
             let label = format!("{}  {done}/{total}", app.cur.media.load_progress_label);
             draw_overlay(ui, screen, &label, Some(pct));
         }
-    } else if app.is_async_save_pending() {
-        draw_overlay(ui, screen, SAVE_LABEL, None);
+    } else if let Some(label) = app.saving_note() {
+        draw_overlay(ui, screen, &label, None);
     }
 }
 
@@ -35,7 +33,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: PhysicalSize) {
 fn draw_overlay(ui: &mut Ui<'_, AppData>, screen: PhysicalSize, label: &str, pct: Option<f32>) {
     // カードはパレットのクローム面 (`panel_raised`) なので、 ラベルは本文インク `text`。
     let p = ui.palette();
-    let w = 300.0;
+    let w = (ui.measure_text(label, 13.0) + 28.0).max(300.0).min(screen.width as f32);
     let h = if pct.is_some() { 46.0 } else { 32.0 };
     let x = ((screen.width as f32) - w) * 0.5;
     let y = 12.0;

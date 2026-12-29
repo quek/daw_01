@@ -414,6 +414,7 @@ fn deferred_delete_captures_plugin_state_before_removing() {
             param_keys: vec![],
             ara_archive: None,
             error: None,
+            unanswered: false,
             editor_touch: 0,
             window_edits: Default::default(),
         }],

@@ -240,7 +240,7 @@ impl Song {
             let chord_basis = c.chord_basis.relineaged(&lineages);
             let mut clip = Clip { id: 0, start_beat: at + c.start_beat, content_id, chord_basis, ..c.clone() };
             if let Some((copied, now)) = copy.contents.get(&c.content_id).zip(self.clip_contents.get(&content_id)) {
-                clip.fit_raw_heads(&copied.0, now);
+                clip.fit_raw_heads(&copied.0, now, &MediaRemap::default());
             }
             let key = |clip_id| ClipKey { track_id: *tid, clip_id };
             pasted.clips.extend(self.place_clip(*tid, clip).map(|id| (key(c.id), key(id))));

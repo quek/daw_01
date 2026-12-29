@@ -413,29 +413,6 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             && self.widget_state::<TextInputState>(wid).last_focused
     }
 
-    /// vstack カーソル位置に 1 行 text_input を追加 (高さ 28px、幅は cursor 幅)。
-    pub fn text_input<F>(
-        &mut self,
-        id: impl Hash,
-        text: &str,
-        on_change: F,
-    ) -> TextInputResponse
-    where
-        F: FnOnce(String) -> Edit<M>,
-    {
-        let pad = 8.0;
-        let h = 28.0;
-        let rect = Rect {
-            x: self.cursor.x + pad,
-            y: self.cursor.y + self.next_y,
-            w: self.cursor.w - pad * 2.0,
-            h,
-        };
-        let resp = self.text_input_at(id, rect, text, &TextInputStyle::default(), on_change);
-        self.next_y += h + pad;
-        resp
-    }
-
     /// M11 Phase 52 (daw_01 conversation #013): `text_input_at` と同じ挙動だが、widget が
     /// 「前フレームに登場していなかった」場合に **自動でキーボードフォーカスを取得**
     /// + 全選択する (`text_input_at` の gained_focus 検知が 1 箇所で処理する)。

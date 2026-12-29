@@ -377,7 +377,7 @@ impl AppData {
                     c.content_id = new;
                 }
                 if let Some((copied, now)) = copied.zip(song.clip_contents.get(&c.content_id)) {
-                    c.fit_raw_heads(&copied.content, now);
+                    c.fit_raw_heads(&copied.content, now, media_remap);
                 }
                 c.chord_basis = std::mem::take(&mut c.chord_basis).pasted(same_project);
             }

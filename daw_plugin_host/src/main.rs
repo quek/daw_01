@@ -38,6 +38,7 @@ mod editor_focus;
 mod editor_window;
 mod loop_wake;
 mod main_loop;
+mod main_watch;
 mod os_loop;
 mod owed;
 mod out_notes;
@@ -210,6 +211,7 @@ impl InstanceRecord {
             param_keys: self.plugin.param_keys(),
             ara_archive: None,
             error: Some("応答していません".into()),
+            unanswered: true,
             editor_touch: self.editor_touch(),
             window_edits,
         }
@@ -265,6 +267,15 @@ fn main() -> Result<()> {
 
 // --- Plugin-main thread host state ------------------------------------------
 
+/// [`InstanceToken`] の数え始め: 起動からの時刻 (ns)。前の host が使った番号は、どれもこれより小さい (載せるたびに 1 つしか
+/// 進まず、1 つ載せるのに 1 ns では済まない)。
+fn first_incarnation() -> u64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: 局所の構造体に書かせるだけ。
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
 /// plugin-main thread の全状態 + command handler 群。
 struct PluginHost {
     session: AudioSession,
@@ -276,7 +287,7 @@ struct PluginHost {
     /// `ProcessData` shmem 名の世代カウンタ (`process_data_shmem_id` の
     /// `incarnation`)。**リソースの作成者が名前を所有する = SSoT** なので
     /// daw_gui 側の `generation` (stale 応答ガード用の client 側カウンタ) は
-    /// 借りない。instantiate ごとに bump するだけで、名前は不透明 String と
+    /// 借りない。[`first_incarnation`] から instantiate ごとに bump するだけで、名前は不透明 String と
     /// して daw_gui → daw_audio へ素通しされる。
     /// 契約は `common::plugin_ref` の module doc を参照。
     next_shmem_incarnation: u64,
@@ -321,7 +332,7 @@ impl PluginHost {
             evt_tx,
             notify_tx,
             pid: std::process::id(),
-            next_shmem_incarnation: 0,
+            next_shmem_incarnation: first_incarnation(),
             instances: HashMap::new(),
             modules: module_cache::ModuleCache::default(),
             registry: PluginRegistry::default(),
@@ -630,7 +641,9 @@ impl PluginHost {
                 self.modules.prune();
             }
             PluginCommand::RequestAllStates { project, request } => {
+                main_watch::begin_states(project, request);
                 let entries = self.collect_all_states(project);
+                main_watch::end_states();
                 self.emit(PluginEvent::AllPluginStates { project, request, entries });
             }
             PluginCommand::RefreshKeyNames { device } => {
@@ -987,6 +1000,7 @@ impl PluginHost {
         let restored = state_load_error.is_none();
         // 作り直すときの、まだ残っている元の実体。
         let replaced = self.instances.get(&device).filter(|_| rebuild);
+        plugin.audio_half().watch().belongs_to(device);
         let rec = InstanceRecord {
             plugin,
             editor: None,
@@ -1068,6 +1082,7 @@ impl PluginHost {
         let Some(mut rec) = self.instances.remove(&device) else {
             return;
         };
+        let _call = main_watch::calling(Some(device));
         // (0) daw_audio に mapping を落とさせる。plugin の destroy より先に
         //     送ることで、daw_gui → daw_audio の順序保証 (Released → 後続の
         //     Loaded) がそのまま「close が open に先行する」になる。
@@ -1136,6 +1151,7 @@ impl PluginHost {
         let ring_out_end = Instant::now() + clean_state::RING_OUT_BUDGET;
         for (i, device) in device_ids.iter().enumerate() {
             // 残りの時間を、残りの plugin で分ける (先に鳴り続ける plugin が居ても、後ろの分を残す)。
+            let _call = main_watch::calling(Some(*device));
             let limit = ring_out_end.saturating_duration_since(Instant::now()) / (device_ids.len() - i) as u32;
             let Some(rec) = self.instances.get_mut(device) else {
                 continue;
@@ -1212,6 +1228,8 @@ impl PluginHost {
             .collect();
         ids.sort_unstable();
         for device in ids {
+            main_watch::share_states(&out);
+            let _call = main_watch::calling(Some(device));
             let Some(rec) = self.instances.get_mut(&device) else {
                 continue;
             };
@@ -1247,6 +1265,7 @@ impl PluginHost {
                 param_keys: rec.plugin.param_keys(),
                 ara_archive: rec.ara_archive(),
                 error,
+                unanswered: false,
                 editor_touch,
                 window_edits: window_edits.get(&device).copied().unwrap_or_default(),
             });
@@ -1271,7 +1290,8 @@ impl PluginHost {
 
     /// 周期の仕事を要る instance の `idle()` を、時刻を待たずに呼ぶ。
     pub(crate) fn idle_plugins(&mut self) {
-        for rec in self.instances.values_mut() {
+        for (&device, rec) in &mut self.instances {
+            let _call = main_watch::calling(Some(device));
             if rec.plugin.idle_rate() != plugin_instance::IdleRate::None && rec.plugin.audio_half().watch().settle() {
                 rec.plugin.idle();
             }

@@ -56,6 +56,7 @@ impl PluginHost {
             if !is_due || !rec.is_reachable() {
                 continue;
             }
+            let _call = crate::main_watch::calling(Some(device));
             let what = rec.rescan.take();
             if what == Some(Rescan::List) {
                 self.emit_param_list(device);

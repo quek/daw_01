@@ -621,7 +621,7 @@ fn capture_track_inspector_states() {
     // 10. 列 (シーン) の見出しを選んだ: 列の帯 (対象 = 列名) にフォローアクション。
     shot(r, "s2_10_scene_column", &[vocab::BAND_SCENE, vocab::SUB_FOLLOW, vocab::FIELD_FOLLOW_TRIGGER], |h| {
         // 既定の曲は列を持たないので 1 本足す。
-        h.app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
+        h.app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(0)));
         let scene_id = h.app.cur.song_doc.song().scenes.first().expect("足した列").id;
         h.app.handle_event(AppEvent::Launcher(LauncherEvent::SelectScene { scene_id, modifier: SelectModifier::Single }));
     });
@@ -753,7 +753,7 @@ fn capture_review_fixes(r: &mut OffscreenRenderer) {
     });
     // 8. セルのフォローアクション: 発動「指定時間」で 間隔 の行、アクション A が「ジャンプ」で同じ行の右に飛び先。
     shot(r, "s4_8_follow_jump_interval", &[vocab::FIELD_FOLLOW_INTERVAL, vocab::FIELD_FOLLOW_A], |h| {
-        h.app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
+        h.app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(0)));
         let row = LauncherRow::Track(h.project.synth);
         h.app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row, scene_index: 0 }));
         let cells = h.app.live_launcher_cells();

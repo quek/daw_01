@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::plugin_db::{PORT_PROBE_VERSION, PluginDatabase, PluginEntry};
+use common::plugin_format::PluginFormat;
+
 use crate::script;
 
 /// 見本を `dir/<name>.clap` に作る (id は `test.<name>`)。`behaviour` = 見本の先頭の説明にある `-D` の名前。
@@ -39,4 +42,56 @@ fn a_plugin_that_keeps_asking_for_its_main_thread_callback_does_not_stop_the_res
 #[test]
 fn a_plugin_stuck_in_process_does_not_stop_the_rest() {
     the_rest_keeps_working_beside("STUCK");
+}
+
+fn entry(id: &str, path: &Path) -> PluginEntry {
+    PluginEntry {
+        id: id.into(),
+        format: PluginFormat::Clap,
+        name: id.into(),
+        vendor: String::new(),
+        version: "1".into(),
+        features: vec!["audio-effect".into()],
+        path: path.into(),
+        descriptor_index: 0,
+        has_note_input: false,
+        has_note_output: false,
+        has_audio_output: true,
+        has_audio_input: true,
+        has_video_input: false,
+        has_video_output: false,
+        has_embedded_gui: false,
+    }
+}
+
+/// `behaviour` のプラグインの呼び出しが戻らなくなった後に `act` をする (`tests/scripts/stuck_plugin.js`)。戻り値 = 保存した曲。
+fn after_a_call_that_does_not_return(dir: &Path, behaviour: &str, act: &str) -> Option<String> {
+    let saved = dir.join("song.daw");
+    let (odd, good) = (build(dir, "odd", Some(behaviour)), build(dir, "good", Some("MARKS_TWICE")));
+    let entries = vec![entry("test.odd", &odd), entry("test.good", &good)];
+    let list = dir.join("data/daw_01/plugin_database.json");
+    PluginDatabase::new(entries, None, PORT_PROBE_VERSION).save_to_file(&list).unwrap();
+    script::run_with("stuck_plugin.js", |cmd| {
+        cmd.env("XDG_DATA_HOME", dir.join("data")).env("ODD_CLAP_DIR", dir);
+        let paths = [("odd", &odd), ("good", &good), ("song", &saved), ("empty", &dir.join("empty.daw"))];
+        cmd.args(paths.iter().flat_map(|(key, path)| ["--arg".to_owned(), format!("{key}={}", path.display())]));
+        cmd.args(["--arg", &format!("act={act}")]);
+    });
+    std::fs::read_to_string(&saved).ok()
+}
+
+#[test]
+fn a_song_is_saved_and_the_app_ends_while_a_plugin_does_not_answer() {
+    let song = after_a_call_that_does_not_return(tempfile::tempdir().unwrap().path(), "HANGS_SAVE", "save").expect("保存した");
+    // 設定 (base64) = 見本の id と保存の回数。1 回目は、読み込んだ直後のもの。
+    assert!(song.contains("dGVzdC5nb29k") && !song.contains("dGVzdC5nb29kMQ=="), "答えたプラグインの設定は新しい: {song}");
+    assert!(song.contains("dGVzdC5vZGQx"), "答えないプラグインは、最後に受け取った設定: {song}");
+}
+
+#[test]
+fn reloading_a_plugin_that_does_not_answer_brings_the_rest_back() {
+    let dir = tempfile::tempdir().unwrap();
+    after_a_call_that_does_not_return(dir.path(), "HANGS_TIMER", "reload");
+    assert!(dir.path().join("test.good.played").exists(), "戻った物が再生で動く");
+    assert!(!dir.path().join("test.good.twice").exists(), "読まずに残した物の代わりに、ほかの物を走らせない");
 }

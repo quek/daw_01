@@ -31,14 +31,14 @@ use common::model::{AutomationTarget, Song};
 use common::protocol::{SlotState, WindowEdits};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
-use crate::handler::last_settings::{NoAnswer, OldSettings};
+use crate::handler::last_settings::{GivenUp, NoAnswer, OldSettings};
 use crate::handler::hold_over::QuitHold;
 #[cfg(doc)]
 use crate::state::plugin_edits::PluginEdits;
 use crate::state::AppData;
 
 /// 閉じる前の比較 (module doc の B) の応答を待つ間、status に出す文言。
-const CHECKING_PLUGIN_STATE: &str = "プラグインに未保存の変更が無いか確認しています…";
+pub(crate) const CHECKING_PLUGIN_STATE: &str = "プラグインに未保存の変更が無いか確認しています…";
 
 /// plugin が返した state の指紋 (`device_id` → hash)。blob そのものは持たない (正本は plugin と Song)。
 /// hash はこのプロセスの中でしか比べない。
@@ -70,6 +70,8 @@ impl PluginStateDigest {
 pub(crate) struct SavedPluginState {
     /// 今の設定を取れなかった device ([`missed_devices`])。その窓での変更は、未保存のまま残す。
     pub missed: HashSet<u64>,
+    /// `missed` のうち、待っても答えない device。
+    pub unanswered: HashSet<u64>,
     /// その `RequestAllStates` を送った時点の [`PluginEdits::last`] (`missed` のほかは、ここまでがファイルに入った)。
     pub through_edits: u64,
     pub digest: PluginStateDigest,
@@ -147,6 +149,16 @@ impl PluginStateBaseline {
         self.windows = open.collect();
     }
 
+    /// 答えの途中までを受け取った。`missed` = まだ今の設定が分からない device。残りを答えている間、窓は動かない。
+    pub(crate) fn note_answered_so_far(&mut self, missed: &HashSet<u64>) {
+        self.windows.retain(|id| missed.contains(id));
+    }
+
+    /// host がまた動く。`open` = いま開いている窓 (答えを受け取らないまま、この先に変わる)。
+    pub(crate) fn note_running_again(&mut self, open: impl Iterator<Item = u64>) {
+        self.windows.extend(open);
+    }
+
     /// daw_gui が plugin の値を書いた。
     fn note_written(&mut self, device_id: u64) {
         self.reached.insert(device_id);
@@ -203,6 +215,11 @@ pub(crate) fn missed_devices(states: &[SlotState]) -> HashSet<u64> {
     missed.map(|s| s.device_id).collect()
 }
 
+/// 応答のうち、`process()` から戻らず答えられなかった device。
+pub(crate) fn unanswered_devices(states: &[SlotState]) -> HashSet<u64> {
+    states.iter().filter(|s| s.unanswered).map(|s| s.device_id).collect()
+}
+
 impl AppData {
     // ---- A. 報告された変更 ----------------------------------------------------
 
@@ -256,6 +273,8 @@ impl AppData {
             || self.export_or_analysis_busy()
             || self.ipc.plugin_tx.is_none()
             || self.cur.pipc.pending_state_queue.iter().any(|r| matches!(r, PendingStateRequest::Baseline))
+            // 答えないと分かっている間は、頼み続けない。
+            || self.ipc.stuck_plugin.is_some()
             // 答えない plugin が、「保存せず閉じる」の答えを待たせないように。
             || !self.save_guard_idle()
         {
@@ -331,8 +350,9 @@ impl AppData {
         self.cur.pipc.guard_pending_action = Some(action);
         // 応答はふつう数 ms で来る。host が詰まっていると最長で watchdog の 30 秒待つので、閉じる操作が
         // 効いていないように見えないよう理由を出しておく。
-        self.ui_ephemeral.status_message = CHECKING_PLUGIN_STATE.into();
+        self.ui_ephemeral.status_message = self.waiting_note(CHECKING_PLUGIN_STATE);
         self.enqueue_state_request(PendingStateRequest::UnreportedCheck);
+        self.refresh_answer_wait(std::time::Instant::now());
     }
 
     /// 待っている間だけの知らせ `note` を status から外す。ほかの知らせの後ろに並べてあれば、そちらは残す。
@@ -346,7 +366,7 @@ impl AppData {
     /// `PendingStateRequest::UnreportedCheck` の応答。基準と違えば未保存にする (続く再評価が確認モーダルを出す)。
     /// 同じなら、この閉じる / 終了の間はもう比べない。
     pub(crate) fn finish_unreported_check(&mut self, states: &[SlotState]) {
-        self.withdraw_status(CHECKING_PLUGIN_STATE);
+        self.end_waiting_note(CHECKING_PLUGIN_STATE);
         if !self.note_unreported_changes(states) {
             self.cur.pipc.unreported_check_passed = true;
         }
@@ -373,34 +393,41 @@ impl AppData {
     ///
     /// - 比較 (`UnreportedCheck`): 確かめられなかったので **変わったものとして扱う** (未保存にする)。終了は
     ///   確認モーダルに戻り、「保存せず終了」で抜けられる。黙って閉じて失うより聞く。
-    /// - 基準 (`Baseline`): もう一度取る段に戻す。取り直さないと、その plugin は次の保存まで比べられない。応答しない
-    ///   host へは 30 秒に 1 つ積み直すだけ。
+    /// - 基準 (`Baseline`): もう一度取る段に戻す。取り直さないと、その plugin は次の保存まで比べられない。固まっていると
+    ///   分かっている間は積まない。
     /// - 復元: 置き換わる作業を残せないので復元しない (候補は残る)。
     /// - 保存: 最後に受け取った設定で書く ([`AppData::save_with_last_settings`])。
     /// - autosave: 取り直せなかった state のまま書く (何も残さないより、Song の編集だけでも残す)。
-    pub(crate) fn settle_aborted_plugin_state_request(&mut self, dropped: PendingStateRequest, why: NoAnswer) {
+    pub(crate) fn settle_aborted_plugin_state_request(&mut self, dropped: PendingStateRequest, given_up: &GivenUp) {
         match dropped {
             PendingStateRequest::UnreportedCheck => {
-                self.withdraw_status(CHECKING_PLUGIN_STATE);
-                self.count_as_changed();
+                self.end_waiting_note(CHECKING_PLUGIN_STATE);
+                self.note_unreported_changes(given_up.states());
+                self.count_as_changed(&given_up.missed);
             }
             PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
-            PendingStateRequest::Autosave => self.autosave_without_settings(),
+            PendingStateRequest::Autosave => self.autosave_without_settings(given_up),
             PendingStateRequest::RestoreRecovery(path) => self.report_recovery_failure(
                 path,
                 "復元",
                 &anyhow::anyhow!("プラグインが応答しないため、今の作業を控えに残せません"),
             ),
-            PendingStateRequest::Save { path, .. } => self.save_with_last_settings(path, why),
+            PendingStateRequest::Save { path, .. } => self.save_with_last_settings(path, given_up),
             _ => {}
         }
     }
 
-    /// 確かめられなかった plugin (host に載ったことのある物) を、変わったものとして数える。
-    pub(crate) fn count_as_changed(&mut self) {
+    /// 全 plugin を、確かめられなかったものとして数える ([`Self::count_as_changed`])。
+    pub(crate) fn count_all_as_changed(&mut self) {
+        let all = self.cur.song_doc.song().all_plugins().map(|p| p.id).collect();
+        self.count_as_changed(&all);
+    }
+
+    /// 確かめられなかった plugin `missed` のうち、host に載ったことのある物を、変わったものとして数える。
+    pub(crate) fn count_as_changed(&mut self, missed: &HashSet<u64>) {
         let baseline = &self.cur.pipc.plugin_state_baseline;
         let unsure = |id: &u64| baseline.known.0.contains_key(id) || baseline.loaded.contains(id);
-        let ids: Vec<u64> = self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(unsure).collect();
+        let ids: Vec<u64> = self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|id| missed.contains(id) && unsure(id)).collect();
         ids.into_iter().for_each(|id| self.cur.song_doc.plugin_edits.note(id));
     }
 
@@ -412,12 +439,17 @@ impl AppData {
         let lost = |id: &u64| doc.plugin_edits.is_stale(*id) || windows.contains(id);
         let ids: Vec<u64> = doc.song().all_plugins().map(|p| p.id).filter(lost).collect();
         let discarded = Self::discarded_on_quit(&self.cur);
+        // 古い設定で保存したときに知らせた物だけなら、聞き直さない。
+        let known = ids.iter().all(|&id| doc.plugin_edits.is_stale(id));
+        let saved = Self::saved_with_old_settings(&self.cur).filter(|_| known).cloned();
         for &id in &ids {
             self.cur.song_doc.plugin_edits.note(id);
         }
         if discarded {
             // 捨てると答えた曲のことなので、聞き直さない。
             self.cur.pipc.quit_hold = QuitHold::Discarded { content: self.cur.song_doc.content_mark() };
+        } else if let Some(old) = saved {
+            self.cur.pipc.quit_hold = QuitHold::SavedWithOldSettings { old, content: self.cur.song_doc.content_mark() };
         }
         let baseline = &mut self.cur.pipc.plugin_state_baseline;
         baseline.windows.clear();
@@ -454,6 +486,7 @@ impl AppData {
     pub(crate) fn autosave_needs_plugin_state(&self) -> bool {
         self.cur.song_doc.plugin_edits.any_wants_autosave()
             && self.ipc.plugin_tx.is_some()
+            && self.ipc.stuck_plugin.is_none()
             && !self.export_or_analysis_busy()
             && self.song_has_plugin()
             && self.save_guard_idle()
@@ -468,10 +501,10 @@ impl AppData {
     }
 
     /// autosave のために頼んだ設定を受け取れなかった。
-    fn autosave_without_settings(&mut self) {
+    fn autosave_without_settings(&mut self, given_up: &GivenUp) {
         // 持ち越して終わるために頼んだ物は、比較と同じに扱う (黙って終わらずに聞く)。
         if matches!(self.cur.pipc.guard_pending_action, Some(DirtyGuardAction::Quit(_))) {
-            self.count_as_changed();
+            self.count_as_changed(&given_up.missed);
             if self.can_hold_over() {
                 self.refuse_hold_over_without_settings();
             }
@@ -499,7 +532,7 @@ mod tests {
 
     /// 入力の印が `editor_touch` の state。
     fn touched(device_id: u64, data: &[u8], editor_touch: u64) -> SlotState {
-        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, editor_touch, window_edits: Default::default() }
+        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, unanswered: false, editor_touch, window_edits: Default::default() }
     }
 
     /// `states` を保存した直後 (それが基準で、手が届いた device は無い)。

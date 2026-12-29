@@ -10,8 +10,10 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
+
+use common::protocol::DeviceAddr;
 
 /// 待たせている間に次の block へ進んだ plugin には、中に居ても、入ってからこれだけの間は呼ぶ (負荷が高く、ほぼ入ったままの
 /// plugin を待たせ続けない)。
@@ -44,11 +46,12 @@ pub struct ProcessWatch {
     abandoned: AtomicBool,
     /// 普通に畳んだ。worker の控えは、畳んだ後もしばらくこれを握っている。
     retired: AtomicBool,
+    device: OnceLock<DeviceAddr>,
 }
 
 impl Default for ProcessWatch {
     fn default() -> Self {
-        Self { epoch: Instant::now(), entered: AtomicU64::new(0), held: AtomicU64::new(0), abandoned: AtomicBool::new(false), retired: AtomicBool::new(false) }
+        Self { epoch: Instant::now(), entered: AtomicU64::new(0), held: AtomicU64::new(0), abandoned: AtomicBool::new(false), retired: AtomicBool::new(false), device: OnceLock::new() }
     }
 }
 
@@ -122,6 +125,11 @@ impl ProcessWatch {
         true
     }
 
+    /// 載せた先。
+    pub fn belongs_to(&self, device: DeviceAddr) {
+        let _ = self.device.set(device);
+    }
+
     pub fn abandon(&self) {
         self.abandoned.store(true, Ordering::Release);
     }
@@ -158,6 +166,14 @@ impl Gate {
         let mut watches = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         watches.retain(|w| w.strong_count() > 0);
         watches.push(Arc::downgrade(watch));
+    }
+
+    /// 呼び出し先の持ち主。分け合っているときは、`process()` の中に居る物 (戻らなくなるなら、それを待つ所)。
+    pub fn owner(&self) -> Option<DeviceAddr> {
+        let watches = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = watches.iter().filter_map(Weak::upgrade).filter(|w| !w.retired.load(Ordering::Acquire));
+        let owner = live.max_by_key(|w| w.entered.load(Ordering::Acquire) != 0)?;
+        owner.device.get().copied()
     }
 
     pub fn reach(&self) -> Reach {

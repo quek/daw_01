@@ -3,10 +3,10 @@
 //!
 //! `HeavyCtx::cached` の viewport_key に Hash 制約だけを要求し、Clone / PartialEq /
 //! Default は要求しないことを固定する。`hctx.push_rect` / `push_edit` / `pointer` /
-//! delegate (label_at / button_at / waveform) も同様に non-Clone Model で動作する。
+//! delegate (label_at / button_at / waveform_segments) も同様に non-Clone Model で動作する。
 
 use daw_ui_core::{
-    ChannelLayout, Edit, FrameInput, SampleSlices, UiHost, WaveformRenderMode, WaveformSource,
+    ChannelLayout, Edit, FrameInput, SampleSlices, UiHost, WaveformRenderMode, WaveformSegment, WaveformSource,
     WaveformStyle, WaveformView,
 };
 use daw_ui_platform::PhysicalSize;
@@ -85,21 +85,23 @@ fn main() {
                     }));
                 }
                 // waveform delegate (heavy 内で複数クリップ波形を描く想定)。
-                let _ = hctx.waveform(
+                let _ = hctx.waveform_segments(
                     "heavy_wf",
-                    Rect { x: 0.0, y: 200.0, w: 200.0, h: 100.0 },
                     WaveformSource {
                         samples: SampleSlices::Mono(&m.samples),
                         valid_len: m.samples.len(),
                         generation: m.generation,
                         sample_rate: 48_000,
                     },
-                    WaveformView {
-                        start_sample: m.view_start,
-                        len_samples: m.view_len,
-                        vertical_gain: 1.0,
-                        reversed: false,
-                    },
+                    &[WaveformSegment {
+                        rect: Rect { x: 0.0, y: 200.0, w: 200.0, h: 100.0 },
+                        view: WaveformView {
+                            start_sample: m.view_start,
+                            len_samples: m.view_len,
+                            vertical_gain: 1.0,
+                            reversed: false,
+                        },
+                    }],
                     WaveformStyle {
                         channel_layout: ChannelLayout::Stack,
                         render_mode: WaveformRenderMode::PeakLines,

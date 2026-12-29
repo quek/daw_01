@@ -51,10 +51,7 @@ pub use widgets::drag_in_rect::{DragInfo, DragKind};
 pub use widgets::drag_rect::DragRect;
 pub use scenegraph::{CachedCommands, SceneNode, Scenegraph, hash_inputs};
 pub use daw_ui_platform::CursorIcon;
-// r.md #71 (プラグインのコピー / 移動): `DragPayload.modifiers` /
-// `ReorderableListResponse.clicked_modifiers` を public フィールドに出す以上、
-// caller が型名を書けるように再 export する (従来は `input.rs` の private な
-// `use` でしか取り込んでおらず、外から名前が付けられなかった)。
+// `DragPayload.modifiers` などを public フィールドに出すので、caller が型名を書けるように再 export する。
 pub use daw_ui_platform::Modifiers;
 pub use daw_ui_renderer::{available_font_families, Color, TextureHandle, TexturedQuad};
 pub use theme::{Palette, WaveformInk, contrast_ratio};
@@ -84,9 +81,6 @@ pub use widgets::menu::MenuItemSpec;
 pub use widgets::modal::ModalStyle;
 pub use widgets::knob::{KnobResponse, KnobStyle};
 pub use widgets::drag_list::{DragListResponse, DragListRow, DragListSlot, DragListStyle};
-pub use widgets::reorderable_list::{
-    ReorderableListEditRequest, ReorderableListResponse, ReorderableListStyle,
-};
 pub use widgets::scrubable_number::{
     ModEdit, ModEntry, Modulation, ScrubCurve, ScrubableNumberFormat, ScrubableNumberResponse,
     ScrubableNumberStyle, SpelledValue,

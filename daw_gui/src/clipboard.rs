@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use common::model::{
     AudioEvent, AutomationClip, AutomationContent, AutomationCurve, AutomationLaneKey, Clip, ClipChordBasis,
-    ClipContent, ClipFade, ClipWindow, ContentId, Note, RawHead, ParamRange, Song, TempoStop, Track, sanitized_window,
+    ClipContent, ClipFade, ClipWindow, ContentId, MediaRemap, Note, RawHead, ParamRange, Song, TempoStop, Track, sanitized_window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -393,8 +393,9 @@ impl ClipCopy {
 
     /// `song` へ貼るクリップ (id は 0 = 置く側が採番、content は `content_id`)。clipboard から戻す口はここだけ。
     /// `same_project` (同じ id 空間、`AppData::paste_source`) でなければコードの記録を捨てる ([`Self::chord_basis`])。
+    /// `media` は、content を取り込んだときに素材の id を張り替えた表。
     #[must_use]
-    pub fn to_clip(&self, song: &Song, start_beat: f64, content_id: ContentId, same_project: bool) -> Clip {
+    pub fn to_clip(&self, song: &Song, start_beat: f64, content_id: ContentId, same_project: bool, media: &MediaRemap) -> Clip {
         let mut clip = Clip {
             id: 0,
             start_beat,
@@ -420,7 +421,7 @@ impl ClipCopy {
             raw_heads: self.raw_heads.clone(),
         };
         if let Some(now) = song.clip_contents.get(&content_id) {
-            clip.fit_raw_heads(&self.content, now);
+            clip.fit_raw_heads(&self.content, now, media);
         }
         clip
     }

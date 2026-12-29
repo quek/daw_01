@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use super::{AudioEvent, BEAT_EPS, Clip, ClipContent, ClipKey, ContentId, MediaPools, RawHead, RawPlace, Song, StretchMode, VideoEvent, same_beat, spans_overlap};
+use super::{AudioEvent, BEAT_EPS, Clip, ClipContent, ClipKey, ContentId, MediaPools, MediaRemap, RawHead, RawPlace, Song, StretchMode, VideoEvent, same_beat, spans_overlap};
 use crate::audio_render::TempoMap;
 
 /// 前の片の続きとみなすずれ (素材の frame)。
@@ -938,24 +938,28 @@ impl Clip {
     /// 錨は素材の絶対位置なので、移調されていてもそのまま使える (移調は片の頭を自分の take の頭にするので、頭の素材は変わっていない)。
     /// 動かした event のは一緒にずらす。どれだけずれたか決まらない event と、読み方の替わった event のは捨てる (いまの中身の、take の
     /// 頭から読む)。
-    pub fn fit_raw_heads(&mut self, copied: &ClipContent, now: &ClipContent) {
+    ///
+    /// 別の曲へ貼ると素材の id も替わっているので、`media` (写した時の id → いまの id) を通して比べる。
+    pub fn fit_raw_heads(&mut self, copied: &ClipContent, now: &ClipContent, media: &MediaRemap) {
         let of = |content| Events::of(content, &MediaPools::default());
         let (Some(copied), Some(now)) = (of(copied), of(now)) else { return };
         self.raw_heads.retain_mut(|h| {
             let (Some(was), Some(e)) = (copied.by_id(h.event), now.by_id(h.event)) else { return false };
-            let reads = |e: &Reading| {
-                let source = match e.take.key {
-                    TakeKey::Audio { source, .. } | TakeKey::Video { source, .. } => source,
-                };
-                (e.real, source, e.take.reversed)
+            let source = |e: &Reading| match e.take.key {
+                TakeKey::Audio { source, .. } | TakeKey::Video { source, .. } => source,
             };
+            let imported = match was.take.key {
+                TakeKey::Audio { source, .. } => media.audio.get(&source),
+                TakeKey::Video { source, .. } => media.video.get(&source),
+            };
+            let was_reads = (was.real, imported.copied().unwrap_or(source(was)), was.take.reversed);
             let same_take = (was.natural - e.natural).abs() < 1.0;
             let by = if same_take {
                 e.take_start - was.take_start
             } else {
                 e.start - was.start
             };
-            if reads(was) != reads(e) || (!same_take && by.abs() > TOUCH_BEATS) {
+            if was_reads != (e.real, source(e), e.take.reversed) || (!same_take && by.abs() > TOUCH_BEATS) {
                 return false;
             }
             h.beat += by;

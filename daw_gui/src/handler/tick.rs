@@ -151,7 +151,9 @@ impl AppData {
         // drain せず保存 / New / Open / Open Recent / 終了(✕) が恒久ロックする
         // (#63 のダーティーガードが round-trip 完了を待つため)。 export watchdog と
         // 同型に、 一定時間応答が無ければ round-trip を破棄して脱出口を作る。
-        self.poll_state_roundtrip_watchdog(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        self.poll_state_roundtrip_watchdog(now);
+        self.refresh_answer_wait(now);
         // r.md #147: 拍は engine が描画に使った値をそのまま出す。ここで sample を `song.bpm` の定数換算で
         // 拍に直していたので、テンポカーブのある曲では実際の位置から離れていき、再生中にテンポを
         // 変えると (engine に届く前の数 tick と先読みの遅れの間、新しいテンポで古い sample を読んで)
@@ -207,7 +209,8 @@ impl AppData {
     /// Raw のクリップが変わったら、`edit_song` の epoch bump を runner の frame flush (`flush_song_sync`) が 1 frame 1 回の
     /// `LoadSong` へ束ねて送る (source 不変なので decode 再利用で軽い)。 変わらなければ軽い `SetSongBpm` だけを送る。
     pub(crate) fn set_song_bpm(&mut self, bpm: f32) {
-        if !self.edit_song(|song| song.set_bpm(bpm)).unwrap_or(false) {
+        // `None` = 編集を断られた (書き出し中)。engine にも送らない。
+        if self.edit_song(|song| song.set_bpm(bpm)) == Some(false) {
             self.send_audio(AudioCommand::SetSongBpm { project: self.pk(), bpm });
         }
     }
