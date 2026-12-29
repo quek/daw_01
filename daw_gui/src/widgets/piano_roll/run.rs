@@ -96,12 +96,13 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // pending_pianoroll_fit が立っていたら消費して fit を再実行。
         let grid_size = (grid.w, grid.h);
         let with_vocal = lyric_track.is_some();
+        let bands = app.pianoroll_bands(&shown);
         if app.cur.peph.last_pianoroll_grid_size != grid_size
-            || app.cur.peph.lyric_strip.measured_with_vocal != with_vocal
+            || app.cur.peph.pianoroll_measured_bands != bands
             || app.pianoroll_fit_is_due(grid_size, &shown)
         {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.cur.peph.lyric_strip.measured_with_vocal = with_vocal;
+                app.cur.peph.pianoroll_measured_bands = bands;
                 app.cur.peph.last_pianoroll_grid_size = grid_size;
                 app.run_pending_piano_roll_fit();
             }));

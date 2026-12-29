@@ -50,9 +50,14 @@ pub(super) fn can_fit_pianoroll((w, h): (f32, f32)) -> bool {
 }
 
 impl AppData {
-    /// 歌詞の帯が出入りすると、グリッドの高さが変わる。測り直してからもう 1 度合わせるよう予約する。
-    pub(super) fn refit_when_lyric_strip_moves(&mut self, shown: &[ClipKey], to_range: bool) {
-        if self.cur.peph.lyric_strip.measured_with_vocal != self.lyric_strip_track(shown).is_some() {
+    /// `shown` を開いたときに出る、グリッドの高さを変えるもの: 歌詞の帯と、上の帯を折り返させうる「鳴る音で確定」。
+    pub(crate) fn pianoroll_bands(&self, shown: &[ClipKey]) -> (bool, bool) {
+        (self.lyric_strip_track(shown).is_some(), self.can_freeze_shown_pitch())
+    }
+
+    /// 帯が出入りすると、グリッドの高さが変わる。測り直してからもう 1 度合わせるよう予約する。
+    pub(super) fn refit_when_bands_move(&mut self, shown: &[ClipKey], to_range: bool) {
+        if self.cur.peph.pianoroll_measured_bands != self.pianoroll_bands(shown) {
             self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown: shown.to_vec(), to_range });
         }
     }

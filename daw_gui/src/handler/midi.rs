@@ -460,12 +460,13 @@ impl AppData {
         // 書いた音のまま = 聴いた音 = 書いた音 = 再生の音。
         let pitch = self.live_input_key(target.track_id, pitch);
         let note = common::model::Note { start_beat: cursor, duration_beats: step, pitch, velocity, ..Default::default() };
-        let song = self.cur.song_doc.song();
-        let before = song.clip_by_key(target).map(|clip| song.clip_notes(clip).to_vec()).unwrap_or_default();
         if let Some(id) = self.write_step_note(target, note) {
             let run = self.cur.recording.step_run.take().filter(|run| run.clip == target);
             let mut run = run.unwrap_or_else(|| crate::state::StepRun::starting_at(target, cursor));
-            run.wrote(&before, id, cursor + step);
+            // 窓の終わりを越える分は切って書いてある。
+            let song = self.cur.song_doc.song();
+            let written = song.clip_by_key(target).and_then(|clip| song.clip_notes(clip).iter().find(|n| n.id == id));
+            run.wrote(id, written.map_or(cursor + step, |n| n.start_beat + n.duration_beats));
             self.cur.recording.step_run = Some(run);
         }
     }
@@ -922,6 +923,69 @@ mod tests {
         app.undo();
         app.undo();
         assert_eq!(app.step_input_cursor(), Some((a, 0.0)));
+    }
+
+    /// 書いたノートを結合したり伸ばしたりしたら、その後ろから続ける。
+    #[test]
+    fn ステップ入力は_書いたノートのいまの終わりから続ける() {
+        for join in [true, false] {
+            let (mut app, [a, _]) = two_open_clips();
+            for _ in 0..3 {
+                app.step_input_note_on(60, 100);
+            }
+            app.edit_song(|song| {
+                let content_id = song.clip_by_key(a).expect("clip").content_id;
+                let Some(ClipContent::Midi(c)) = song.clip_contents.get_mut(&content_id) else { panic!("midi") };
+                if join {
+                    c.notes.truncate(1);
+                    c.notes[0].duration_beats = 3.0;
+                } else {
+                    c.notes[2].duration_beats = 1.5;
+                }
+            });
+            let end = if join { 3.0 } else { 3.5 };
+            assert_eq!(app.step_input_cursor(), Some((a, end)), "結合 {join}");
+        }
+    }
+
+    /// 書いたノートを割ったり前へ動かしたりしても、打ち終えた所から続ける。
+    #[test]
+    fn ステップ入力は_書き終えた所より前へ戻らない() {
+        for split in [true, false] {
+            let (mut app, [a, _]) = two_open_clips();
+            for _ in 0..3 {
+                app.step_input_note_on(60, 100);
+            }
+            app.edit_song(|song| {
+                let content_id = song.clip_by_key(a).expect("clip").content_id;
+                let Some(ClipContent::Midi(c)) = song.clip_contents.get_mut(&content_id) else { panic!("midi") };
+                if split {
+                    c.split_notes(|n| if n.start_beat == 2.0 { vec![2.5] } else { Vec::new() }, 0.0);
+                    assert_eq!(c.notes.len(), 4, "前提: 割れた");
+                } else {
+                    c.notes[2].start_beat = 0.5;
+                }
+            });
+            assert_eq!(app.step_input_cursor(), Some((a, 3.0)), "分割 {split}");
+        }
+    }
+
+    /// 書いたノートを消して別の音を打ち、どちらも取り消すと、戻ったノートの後ろから続ける。
+    #[test]
+    fn ステップ入力は_取り消して戻ったノートの後ろから続ける() {
+        let (mut app, [a, _]) = two_open_clips();
+        app.step_input_note_on(60, 100);
+        app.step_input_note_on(62, 100);
+        app.edit_song(|song| {
+            let content_id = song.clip_by_key(a).expect("clip").content_id;
+            let Some(ClipContent::Midi(c)) = song.clip_contents.get_mut(&content_id) else { panic!("midi") };
+            c.notes.truncate(1);
+        });
+        app.step_input_note_on(64, 100);
+        app.undo();
+        app.undo();
+        assert_eq!(step_notes(&app, a), [(0.0, 60), (1.0, 62)]);
+        assert_eq!(app.step_input_cursor(), Some((a, 2.0)));
     }
 
     /// 同じ演奏が 2 つの MIDI 入力から届いても、1 つだけ書く。

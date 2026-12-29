@@ -289,7 +289,7 @@ fn waiting_fields(app: &AppData, ui: &mut Ui<'_, AppData>, clips: &[Shown<'_>], 
             if focused {
                 // 押した所にカーソルがあるので、欄になった後に焦点を渡し直さない。
                 ui.widget_state::<StripState>(strip_id(app)).focused = Some(edit.serial);
-                send(ui, LyricEvent::Returned { serial: edit.serial });
+                send(ui, LyricEvent::Returned { clip: c.key, serial: edit.serial });
             }
             out.push(rect);
         }
@@ -358,7 +358,7 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
             send(ui, LyricEvent::Refused { clip: edit.clip });
             return (rect, None);
         }
-        let (new, _) = lyric_lines::write_line(text, edit.place, &typed);
+        let (new, _) = lyric_lines::retype_line(text, edit.place, &typed);
         finish(ui, serial, LyricFinish::Write(typed));
         return (rect, (!refused).then(|| new.len().cast_signed() - text.len().cast_signed()));
     } else if tabs > 0 && refused {
