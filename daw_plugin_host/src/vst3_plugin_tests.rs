@@ -10,6 +10,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use common::plugin_format::PluginFormat;
+use common::protocol::{DeviceAddr, PluginCommand, ProjectKey, SlotState};
 use fake_vst3::{Editor, FakeClass, FakeComponent, FakeController, FakeFactory, FakePlugin, FakeView, Model, as_factory, cid};
 use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
 use vst3::Steinberg::Vst::{IComponentHandlerTrait, IHostApplication, RestartFlags_};
@@ -216,4 +218,43 @@ fn a_preset_change_is_not_undone_by_an_edit_made_before_it() {
     plugin.state_load(&saved).unwrap();
     process(&plugin, 64);
     assert_eq!(*model.dsp.borrow(), [0.3, 0.3]);
+}
+
+/// 画面側だけが持つ設定 (開いているページ) は、発音側の設定と別に集まり、発音側の設定を戻した後に戻る。1 つの物が両方を
+/// 兼ねる plugin からは集めない。
+#[test]
+fn the_controllers_own_state_is_saved_and_restored() {
+    // 実在する file (VST3 の読み込みは path を確かめる)。中身は読まない。
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    let open = |device_id, module: &std::sync::Arc<Vst3Module>, state: Option<SlotState>| {
+        let (mut host, _events) = crate::tests::test_host();
+        host.modules.seed(path, Some(module), None);
+        let device = DeviceAddr::new(ProjectKey(1), device_id);
+        let (initial_state, controller_state) = state.map_or((None, None), |s| (s.data, s.controller_state));
+        host.handle_command(PluginCommand::SetSlotPlugin {
+            device,
+            format: PluginFormat::Vst3,
+            path: path.to_path_buf(),
+            plugin_id: String::new(),
+            initial_state,
+            controller_state,
+            generation: 1,
+        });
+        host
+    };
+    let model = Model::with_params(2);
+    let mut host = open(7_811, &split_module(&model), None);
+    model.dsp.borrow_mut().fill(0.5);
+    model.page.set(3);
+    let saved = host.collect_all_states(ProjectKey(1)).remove(0);
+    assert_eq!(saved.controller_state.as_deref(), Some(&[3u8][..]));
+
+    let reopened = Model::with_params(2);
+    let _host = open(7_812, &split_module(&reopened), Some(saved));
+    assert_eq!((reopened.ui.borrow().clone(), reopened.page.get()), (vec![0.5, 0.5], 3));
+
+    let single = Rc::new(Model { page: Cell::new(3), ..Model::default() });
+    let factory = FakeFactory::new(vec![class(b'P', "Audio Module Class", move || FakePlugin::with_model(None, &single, |_| None))]);
+    let mut host = open(7_813, &Vst3Module::from_factory(as_factory(&factory)), None);
+    assert_eq!(host.collect_all_states(ProjectKey(1)).remove(0).controller_state, None);
 }

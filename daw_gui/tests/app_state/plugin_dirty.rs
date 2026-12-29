@@ -38,7 +38,7 @@ fn respond_to(app: &mut AppData, project: ProjectKey, device_id: u64, data: &[u8
 
 /// 要求の番号を指定して応答する (待っていない番号 = 破棄した要求の遅れた応答)。
 fn respond_as(app: &mut AppData, project: ProjectKey, request: u64, device_id: u64, data: &[u8], editor_touch: u64) {
-    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), ara_archive: None, error: None, editor_touch }];
+    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch }];
     app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries }));
 }
 

@@ -57,7 +57,7 @@ use crate::vst3_parts::{Vst3Parts, select_audio_class, set_controller_state};
 use crate::gui_param_edits::GuiParamEdits;
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{MAX_EDITS_PER_BUFFER, ParamFold, Vst3InParamChanges};
-use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, component_state}};
+use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, component_state, controller_state, restore_controller_state}};
 
 // ====================================================================
 // Audio half
@@ -1223,6 +1223,20 @@ impl LoadedPlugin for Vst3Plugin {
         // SAFETY: state の読み込みは publish 前 (`LoadedPlugin::state_load`)。
         unsafe { self.audio_half.get() }.set_param_bases(&vst3_param_values(&self.controller));
         Ok(())
+    }
+
+    /// 1 つの物が両方を兼ねる plugin では、component の設定に入っている。
+    fn controller_state_save(&self) -> Option<Vec<u8>> {
+        if !self.parts.is_separate() {
+            return None;
+        }
+        controller_state(&self.controller)
+    }
+
+    fn controller_state_load(&mut self, data: &[u8]) {
+        if self.parts.is_separate() {
+            restore_controller_state(&self.controller, data);
+        }
     }
 
     fn aux_output_port_count(&self) -> usize {

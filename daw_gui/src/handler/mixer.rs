@@ -127,7 +127,7 @@ impl AppData {
             self.cur.pipc
                 .pending_added_plugin_finalize
                 .insert(device_id, open_gui);
-            self.send_set_slot_plugin(device_id, &entry_id, None);
+            self.send_set_slot_plugin(device_id, &entry_id, None, None);
         }
 
         // マスターの映像効果は、挿しただけでは手元に出ない。見る手を知らせる。

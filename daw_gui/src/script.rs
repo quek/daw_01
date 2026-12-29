@@ -362,6 +362,7 @@ fn daw_set_slot_plugin(
             path: PathBuf::from(path_str),
             plugin_id,
             initial_state: None,
+            controller_state: None,
             generation,
         });
         Ok(())

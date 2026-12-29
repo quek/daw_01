@@ -15,7 +15,7 @@ use super::support::{build_app, drain, fake_plugin_loaded, load_instrument};
 
 /// plugin host の `RequestAllStates` 応答を模す (`device_id` の今の state = `data`)。
 fn respond(app: &mut AppData, device_id: u64, data: &[u8]) {
-    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), ara_archive: None, error: None, editor_touch: 0 }];
+    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch: 0 }];
     app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project: app.pk(), request: app.awaited_state_request(), entries }));
 }
 
@@ -82,6 +82,28 @@ fn 有効に戻して回したツマミは_無効へ戻す_undo_で取り寄せ�
     drain(&mut plugin_rx);
     app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: true });
     assert_eq!(loaded_states(&drain(&mut plugin_rx), device_id), vec![Some(vec![3])]);
+}
+
+/// VST3 の画面側だけの設定も、音の設定と一緒に曲に入り、載せ直すときに戻る。取れなかったときは前の物を残す。
+#[test]
+fn 画面側の設定も曲に入って載せ直しに付いてくる() {
+    let (mut app, _audio_rx, mut plugin_rx, _d) = build_app();
+    let (track_id, device_id) = instrument(&mut app);
+    for controller_state in [Some(vec![3]), None] {
+        app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: false });
+        let entry = SlotState { device_id, data: Some(vec![1]), controller_state, ara_archive: None, error: None, editor_touch: 0 };
+        let (project, request) = (app.pk(), app.awaited_state_request());
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
+        drain(&mut plugin_rx);
+        app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: true });
+        let sent = drain(&mut plugin_rx);
+        let loads: Vec<_> = sent.iter().filter_map(|m| match m {
+            PluginCommand::SetSlotPlugin { initial_state, controller_state, .. } => Some((initial_state.clone(), controller_state.clone())),
+            _ => None,
+        }).collect();
+        assert_eq!(loads, [(Some(vec![1]), Some(vec![3]))]);
+        fake_plugin_loaded(&mut app, track_id, 0, "test.synth");
+    }
 }
 
 #[test]

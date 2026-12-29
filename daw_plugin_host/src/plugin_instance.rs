@@ -779,6 +779,12 @@ pub trait LoadedPlugin: Send {
 
     fn state_save(&self) -> Result<Option<Vec<u8>>>;
     fn state_load(&mut self, data: &[u8]) -> Result<()>;
+    /// 画面側だけが持つ設定 (`PluginInstance::controller_state`)。`None` = 無い。取れなければログに書いて `None` (音は変わらない)。
+    fn controller_state_save(&self) -> Option<Vec<u8>> {
+        None
+    }
+    /// [`Self::state_load`] の後に呼ぶ。
+    fn controller_state_load(&mut self, _data: &[u8]) {}
 
     /// パラアウト: how many parallel-out ports this plugin declared.
     fn aux_output_port_count(&self) -> usize {

@@ -410,6 +410,7 @@ fn deferred_delete_captures_plugin_state_before_removing() {
         entries: vec![common::protocol::SlotState {
             device_id,
             data: Some(b"knob-turned".to_vec()),
+            controller_state: None,
             ara_archive: None,
             error: None,
             editor_touch: 0,

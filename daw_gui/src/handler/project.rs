@@ -876,9 +876,9 @@ impl AppData {
                 SlotReconcileAction::RemoveDevice { device_id } => removals.push(device_id),
                 // plugin DB が無い / id が DB に無いときは `prepare_set_slot_plugin` が「未ロード」に入れて `None` を返す
                 // (開いたときと同じ扱い)。降ろす側 (`RemoveDevice`) は DB が要らないので、それとは関係なく済ませる。
-                SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state } => {
+                SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state, controller_state } => {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
-                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, initial_state));
+                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, initial_state, controller_state));
                 }
             }
         }
@@ -1020,8 +1020,9 @@ impl AppData {
         device_id: u64,
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
+        controller_state: Option<Vec<u8>>,
     ) -> bool {
-        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state) else {
+        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state, controller_state) else {
             return false;
         };
         self.send_plugin(cmd);
@@ -1036,6 +1037,7 @@ impl AppData {
         device_id: u64,
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
+        controller_state: Option<Vec<u8>>,
     ) -> Option<PluginCommand> {
         // v29: 安定 device id でアドレスする。 0 (未採番) は ensure_ids 前の
         // song が漏れてきた設計バグなので error に出して skip。
@@ -1070,6 +1072,7 @@ impl AppData {
             path,
             plugin_id: resolved_id,
             initial_state,
+            controller_state,
             generation,
         })
     }
@@ -1082,7 +1085,8 @@ impl AppData {
         if inst.ports.is_video() {
             return false;
         }
-        self.send_set_slot_plugin(inst.id, &inst.plugin_id, inst.state.as_deref().map(<[u8]>::to_vec))
+        let bytes = |blob: &Option<std::sync::Arc<[u8]>>| blob.as_deref().map(<[u8]>::to_vec);
+        self.send_set_slot_plugin(inst.id, &inst.plugin_id, bytes(&inst.state), bytes(&inst.controller_state))
     }
 
     pub(crate) fn restore_plugin_from_song(&mut self, song: &Song) {

@@ -15,7 +15,7 @@
 //!   採番) ので、複数プロジェクトを同時に開く以上、Song 由来の名前を運ぶ message は
 //!   すべて `project` を組で運ぶ。プラグインは [`DeviceAddr`] (`project` + `device_id`)。
 //! - **wire に MB 級 blob を載せない**: `LoadSong` の `Song` は
-//!   `PluginInstance` の手書き bincode impl により `state` / `ara_archive` を
+//!   `PluginInstance` の手書き bincode impl により `state` / `controller_state` / `ara_archive` を
 //!   構造的に除外する (常に小さい全量 snapshot)。blob が必要な操作は専用
 //!   message (`SetSlotPlugin.initial_state` / `SetupAraDocument.archive` /
 //!   `AllPluginStates`) が個別に運ぶ。
@@ -324,6 +324,8 @@ pub struct SlotState {
     /// 安定 device id (`PluginInstance::id`)。
     pub device_id: u64,
     pub data: Option<Vec<u8>>,
+    /// VST3 の画面側だけの設定 (`PluginInstance::controller_state`)。`None` = 無い、または取れなかった (理由は host のログ)。
+    pub controller_state: Option<Vec<u8>>,
     /// (r.md #5 ARA2) ARA document archive for this device, if it is an ARA
     /// plug-in with a live session. Collected alongside `data` on project save
     /// and stored into `PluginInstance.ara_archive` (its table of contents into
@@ -1193,6 +1195,8 @@ pub enum PluginCommand {
         path: std::path::PathBuf,
         plugin_id: String,
         initial_state: Option<Vec<u8>>,
+        /// `PluginInstance::controller_state`。
+        controller_state: Option<Vec<u8>>,
         generation: u64,
     },
     /// Remove the plugin instance for `device` if any.
@@ -1743,6 +1747,7 @@ mod tests {
         let mut dev = PluginInstance::new("test.reverb".into(), PluginFormat::Clap);
         dev.id = 1;
         dev.state = Some(vec![0xAB; 4 * 1024 * 1024].into());
+        dev.controller_state = Some(vec![0xEF; 4 * 1024 * 1024].into());
         dev.ara_archive = Some(vec![0xCD; 4 * 1024 * 1024].into());
         song.tracks.push(Track {
             id: 1,
@@ -1754,7 +1759,7 @@ mod tests {
         let bytes = bincode::encode_to_vec(AudioCommand::LoadSong { project: P1, song }, cfg).unwrap();
         assert!(
             bytes.len() < 64 * 1024,
-            "LoadSong with 8MB of blobs must stay small on the wire, got {} bytes",
+            "LoadSong with 12MB of blobs must stay small on the wire, got {} bytes",
             bytes.len()
         );
         let (decoded, _): (AudioCommand, usize) =
@@ -1766,6 +1771,7 @@ mod tests {
         let d = s.tracks[0].devices[0].as_plugin().expect("plugin device");
         assert_eq!(d.id, 1);
         assert!(d.state.is_none());
+        assert!(d.controller_state.is_none());
         assert!(d.ara_archive.is_none());
     }
 
@@ -1798,6 +1804,7 @@ mod tests {
             path: std::path::PathBuf::from("C:/plugins/test.clap"),
             plugin_id: "test.synth".into(),
             initial_state: Some(vec![1, 2, 3]),
+            controller_state: Some(vec![4]),
             generation: 9,
         };
         assert_eq!(roundtrip(&msg), msg);
@@ -1845,6 +1852,7 @@ mod tests {
                 SlotState {
                     device_id: 1,
                     data: Some(vec![1, 2, 3, 4]),
+                    controller_state: Some(vec![5]),
                     ara_archive: None,
                     error: None,
                     editor_touch: 3,
@@ -1852,6 +1860,7 @@ mod tests {
                 SlotState {
                     device_id: 9,
                     data: None,
+                    controller_state: None,
                     ara_archive: None,
                     error: Some("state save failed".to_string()),
                     editor_touch: 0,

@@ -46,6 +46,7 @@ impl PluginStateDigest {
     pub(crate) fn of(states: &[SlotState]) -> Self {
         let hash = |s: &SlotState| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
+            // `controller_state` は入れない: 開いていたタブなど見方の設定なので、それだけで「保存しますか」を出さない。
             s.data.hash(&mut h);
             s.ara_archive.hash(&mut h);
             h.finish()
@@ -333,7 +334,7 @@ mod tests {
 
     /// 入力の印が `editor_touch` の state。
     fn touched(device_id: u64, data: &[u8], editor_touch: u64) -> SlotState {
-        SlotState { device_id, data: Some(data.to_vec()), ara_archive: None, error: None, editor_touch }
+        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch }
     }
 
     /// `states` を保存した直後 (それが基準で、手が届いた device は無い)。
@@ -358,6 +359,8 @@ mod tests {
         let now = [touched(1, b"a", 7), touched(2, b"changed", 7)];
         assert_eq!(changed(&mut baseline, &now, &[]), [2]);
         assert!(changed(&mut baseline, &now, &[2]).is_empty(), "host が値を書き続ける device");
+        let page = SlotState { controller_state: Some(vec![3]), ..touched(1, b"a", 7) };
+        assert!(changed(&mut baseline, &[page], &[]).is_empty(), "画面側だけの設定");
         assert!(changed(&mut baseline, &[touched(1, b"a", 7), touched(3, b"new", 7)], &[]).is_empty(), "増えた device");
         let failed = |id| SlotState { error: Some("save failed".into()), data: None, ..touched(id, b"", 7) };
         let now = [failed(1), failed(2), failed(3)];

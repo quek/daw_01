@@ -112,6 +112,8 @@ pub struct Model {
     /// 画面側 (controller) の値と、発音側 (processor) の値。
     pub ui: RefCell<Vec<f64>>,
     pub dsp: RefCell<Vec<f64>>,
+    /// 開いているページ (画面側だけの設定)。0 = 最初のページで、設定には書かない。
+    pub page: Cell<u8>,
     /// `process()` ごとの frame 数。
     pub blocks: RefCell<Vec<int32>>,
     /// ホストから受けた `IComponentHandler`。
@@ -310,15 +312,20 @@ impl<I> IAudioProcessorTrait for Fake<I> {
 
 impl<I> IEditControllerTrait for Fake<I> {
     unsafe fn setComponentState(&self, state: *mut IBStream) -> tresult {
+        self.model.page.set(0);
         unsafe { read_values(state, &self.model.ui) }
     }
 
-    unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
+    unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        self.model.page.set(unsafe { read_all(state) }.first().copied().unwrap_or(0));
         kResultOk
     }
 
-    unsafe fn getState(&self, _state: *mut IBStream) -> tresult {
-        kResultOk
+    unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        match self.model.page.get() {
+            0 => kResultOk,
+            page => unsafe { write_all(state, &[page]) },
+        }
     }
 
     unsafe fn getParameterCount(&self) -> int32 {

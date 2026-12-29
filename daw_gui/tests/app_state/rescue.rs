@@ -89,7 +89,7 @@ fn states(app: &AppData, request: u64, device_id: u64, data: u8, editor_touch: u
 }
 
 fn states_for(project: ProjectKey, request: u64, device_id: u64, data: u8, editor_touch: u64) -> AppEvent {
-    let entries = vec![SlotState { device_id, data: Some(vec![data]), ara_archive: None, error: None, editor_touch }];
+    let entries = vec![SlotState { device_id, data: Some(vec![data]), controller_state: None, ara_archive: None, error: None, editor_touch }];
     AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries })
 }
 

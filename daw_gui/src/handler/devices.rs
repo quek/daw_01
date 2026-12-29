@@ -452,7 +452,7 @@ impl AppData {
             return;
         }
         let name = self.resolve_name(&inst);
-        if self.send_set_slot_plugin(inst.id, &inst.plugin_id, inst.state.as_deref().map(<[u8]>::to_vec)) {
+        if self.restore_device(&inst) {
             self.ui_ephemeral.status_message = format!("再読込中: {name}");
         } else {
             self.ui_ephemeral.status_message =

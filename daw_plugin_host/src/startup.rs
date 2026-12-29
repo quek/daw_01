@@ -230,6 +230,7 @@ fn log_command(cmd: &PluginCommand) {
             path,
             plugin_id,
             initial_state,
+            controller_state,
             generation,
         } => {
             tracing::info!(
@@ -238,6 +239,7 @@ fn log_command(cmd: &PluginCommand) {
                 path = %path.display(),
                 id = %plugin_id,
                 has_state = initial_state.is_some(),
+                has_controller_state = controller_state.is_some(),
                 generation,
                 "received SetSlotPlugin"
             );

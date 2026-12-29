@@ -144,6 +144,7 @@ pub enum SlotReconcileAction {
         device_id: u64,
         plugin_id_str: String,
         initial_state: Option<Vec<u8>>,
+        controller_state: Option<Vec<u8>>,
     },
 }
 
@@ -190,6 +191,7 @@ pub fn compute_slot_reconcile_actions(
                 device_id: inst.id,
                 plugin_id_str: inst.plugin_id.clone(),
                 initial_state: inst.state.as_deref().map(<[u8]>::to_vec),
+                controller_state: inst.controller_state.as_deref().map(<[u8]>::to_vec),
             });
         }
     }

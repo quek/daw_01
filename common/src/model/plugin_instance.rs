@@ -43,6 +43,14 @@ pub struct PluginInstance {
     /// が plugin state を毎回コピーしない)。 plugin が serialize した不透明 state で
     /// undo の編集対象ではないので共有して安全。
     pub state: Option<std::sync::Arc<[u8]>>,
+    /// VST3 の画面側 (controller) が自分だけで持つ設定 (`IEditController::getState`)。発音側と別の部品のときだけ。
+    /// `state` に混ぜない: この欄を知らない版は読み飛ばして `state` だけを戻せる。wire (LoadSong) には載せない。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "base64_opt"
+    )]
+    pub controller_state: Option<std::sync::Arc<[u8]>>,
     /// Consumer A (旧 sidechain、 docs/plan_modulation.md §1): aux 入力ポート
     /// ごとのルート。 各 entry は plugin の `is_main=false` aux input port
     /// index → `AudioTap`。 `None` (or 不足 index) はそのポートを無音に。
@@ -191,6 +199,7 @@ impl PluginInstance {
             format,
             name: String::new(),
             state: None,
+            controller_state: None,
             aux_inputs: Vec::new(),
             aux_outputs: Vec::new(),
             aux_output_count: 0,
@@ -268,10 +277,10 @@ impl PluginInstance {
     }
 }
 
-/// wire (bincode / IPC) 表現は手書きで、`state` / `ara_archive` の MB 級 blob を
+/// wire (bincode / IPC) 表現は手書きで、`state` / `controller_state` / `ara_archive` の MB 級 blob を
 /// **構造的に除外**する (`docs/plan_arch_refactor.md` §2)。 アーカイブの読み替え表 `ara_archive_ids` も
 /// アーカイブと一緒に `SetupAraDocument` が運ぶので載せない (表示名 `name` も、engine は使わないので載せない。音色の名前 `preset` も同じ)。
-/// ドキュメント (serde / JSON 保存) は `state` / `ara_archive` を base64 で保持し、blob が必要な IPC
+/// ドキュメント (serde / JSON 保存) はどれも base64 で保持し、blob が必要な IPC
 /// 操作は専用メッセージ (`SetSlotPlugin.initial_state` /
 /// `SetupAraDocument.archive` / `AllPluginStates`) が個別に運ぶ。これで
 /// `LoadSong` は plugin state / ARA アーカイブの肥大に依らず常に小さく、
@@ -310,6 +319,7 @@ impl<Ctx> bincode::Decode<Ctx> for PluginInstance {
             format: bincode::Decode::decode(decoder)?,
             name: String::new(),
             state: None,
+            controller_state: None,
             aux_inputs: bincode::Decode::decode(decoder)?,
             aux_outputs: bincode::Decode::decode(decoder)?,
             aux_output_count: bincode::Decode::decode(decoder)?,

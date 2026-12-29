@@ -550,6 +550,7 @@ impl PluginHost {
                 path,
                 plugin_id,
                 initial_state,
+                controller_state,
                 generation,
             } => {
                 self.set_slot_plugin(
@@ -558,6 +559,7 @@ impl PluginHost {
                     &path,
                     &plugin_id,
                     initial_state,
+                    controller_state,
                     generation,
                 );
             }
@@ -746,6 +748,7 @@ impl PluginHost {
         path: &std::path::Path,
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
+        controller_state: Option<Vec<u8>>,
         generation: u64,
     ) {
         // Defensive dedup against picker double-fire / 同プロジェクト 2 度目
@@ -790,6 +793,7 @@ impl PluginHost {
         }
 
         let kept = self.instances.get(&device).filter(|rec| rebuild && rec.state_load_error.is_none());
+        let controller_state = kept.and_then(|rec| rec.plugin.controller_state_save()).or(controller_state);
         let kept = kept.and_then(|rec| match rec.plugin.state_save() {
             Ok(state) => state,
             Err(e) => {
@@ -850,6 +854,9 @@ impl PluginHost {
         } else {
             None
         };
+        if state_load_error.is_none() && let Some(bytes) = controller_state {
+            plugin.controller_state_load(&bytes);
+        }
 
         // (2) 旧 instance の teardown (registry detach → quiesce → drop)。
         //     旧 plugin の unload は GUI へは通知しない (直後の
@@ -1227,6 +1234,7 @@ impl PluginHost {
             out.push(SlotState {
                 device_id: device.device_id,
                 data,
+                controller_state: rec.plugin.controller_state_save(),
                 ara_archive: rec.ara_archive(),
                 error,
                 editor_touch,
@@ -1343,6 +1351,7 @@ mod tests {
             path: PathBuf::from(common::plugin_db::BUILTIN_ID_SILENCE),
             plugin_id: common::plugin_db::BUILTIN_ID_SILENCE.to_string(),
             initial_state: None,
+            controller_state: None,
             generation: 1,
         });
     }
