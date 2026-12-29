@@ -349,11 +349,11 @@ fn render_arrangement_heavy(
                         );
                     }
                     ClipContentDraw::Midi { notes } => {
-                        // r.md #20: ノート色のコントラストは **実際に塗られる背景色** で計算する。
+                        // r.md #20: ノート色のコントラストは **実際に塗られる背景色** (ミュートなら薄めた色) で計算する。
                         // 選択でも fill は clip 本来の色のまま (draw_selection_overlay はリングのみ)
                         // なので、 旧来の is_selected → clip_selected_fill(黄) 前提は誤り
                         // (既定色=暗青 clip を選択するとノートが暗背景に暗色で描かれ消えていた)。
-                        let clip_bg = c.color.unwrap_or(f.style.clip_default_fill);
+                        let clip_bg = clip_effective_fill(c, t.kind, f.style);
                         draw_clip_midi_inner(hctx, r, notes, map, clip_bg, f.style, lanes.x, inset);
                     }
                 }
