@@ -30,6 +30,7 @@ mod load_bench;
 mod lv2;
 mod module_cache;
 mod editor_dnd;
+mod editor_focus;
 mod editor_window;
 mod loop_wake;
 mod main_loop;

@@ -229,3 +229,40 @@ fn every_resize_view_is_answered_with_on_size() {
         host.expect(&format!("onSize {size}"), Duration::from_millis(100));
     }
 }
+
+/// プラグインの入力欄に focus があるときに別の workspace へ移って戻ると、クリックせずに、続けて打った文字が届く。
+#[test]
+#[ignore = "make test-wayland"]
+fn keys_reach_the_plugin_again_after_switching_away_and_back() {
+    require_headless();
+    let vptr_bin = std::env::var("ES_VPTR").expect("ES_VPTR (scripts/test_wayland.sh)");
+    let mut host = Proc::spawn(Command::new(HOST).args(["--editor-shell", "nested", "--editor-selftest"]).arg(editor_vst3()).args([
+        "46464646464646464646464646464646",
+        "20",
+    ]));
+    host.expect("editor-selftest: attached", T);
+    let (x, y, ..) = float_at(EDITOR_APP_ID, 400, 100);
+    // キーボードは 1 つを最後までつないでおく (抜くと窓の focus も外れる)。Shift を打って窓に focus が来てから、プラグインをクリックして
+    // A を打つ (evdev 30 = X の 38)。ポインタを窓の外へ出し、workspace を切り替えている間を待って、C を打つ (46 = 54)。
+    let input = ops(&[
+        ("abs", x + 50, y + 50),
+        ("key", 42, 0),
+        ("sleep", 300, 0),
+        ("click", 272, 0),
+        ("sleep", 200, 0),
+        ("key", 30, 0),
+        ("abs", 10, 10),
+        ("sleep", 2000, 0),
+        ("key", 46, 0),
+        ("sleep", 200, 0),
+    ]);
+    let typing = std::thread::spawn(move || vptr(&vptr_bin, &input));
+    host.expect("key 38", T);
+    std::thread::sleep(Duration::from_millis(200));
+    for workspace in ["2", "1"] {
+        assert!(Command::new("swaymsg").args(["-q", "workspace", workspace]).status().unwrap().success());
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    host.expect("key 54", T);
+    typing.join().unwrap();
+}

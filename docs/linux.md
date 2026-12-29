@@ -180,6 +180,7 @@ AppImage のエディタだけがあればエディタを起こす (`daw_gui/src
 
 ## まだ無いもの
 
-- **XEmbed の embedder** (CLAP `gui.h` と VST3 の `kPlatformTypeX11EmbedWindowID` が前提にしている)。プラグインの子窓は
-  そのまま容れ物の窓に入れているだけなので、キーボードの focus はプラグイン自身が取る (JUCE / Surge は取る) か、
-  ポインタが子窓の上にある間だけ届く。
+- **XEmbed の embedder の全部** (CLAP `gui.h` と VST3 の `kPlatformTypeX11EmbedWindowID` が前提にしている)。知らせるのは、
+  埋め込んだこと・窓の activation・focus の出入りだけで、プラグインからの `XEMBED_REQUEST_FOCUS` や Tab の受け渡しは無い。
+  キーボードの focus はプラグイン自身が取る (JUCE / Surge は取る) か、ポインタが子窓の上にある間だけ届く。プラグインが取った
+  focus は、ほかの窓から戻ったときにホストが戻す (`daw_plugin_host/src/editor_focus.rs`)。

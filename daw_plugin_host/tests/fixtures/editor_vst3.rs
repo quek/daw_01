@@ -3,6 +3,8 @@
 //!
 //! - class id `52…` ("Resize"): 開いている間、0.2 秒ごとに `resizeView` で大きさを変える。`getSize` は JUCE と同じく、`onSize` の前から
 //!   新しい大きさを答える。自分の窓は `onSize` でしか直さない。`onSize WxH` を出す。
+//! - class id `46…` ("Focus"): クリックされると自分の窓に X の入力 focus を取る。押されたキーを `key <X の keycode>` で、focus の
+//!   出入りを `focus in` / `focus out` で出す。
 
 #![allow(non_snake_case)]
 
@@ -21,7 +23,8 @@ use vst3::Steinberg::{
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper};
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, Window, WindowClass};
+use x11rb::protocol::Event;
+use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, Window, WindowClass};
 use x11rb::rust_connection::RustConnection;
 
 /// `resizeView` で順に頼む大きさ。
@@ -33,11 +36,31 @@ struct Ui {
 }
 
 struct State {
+    /// 大きさを変え続けるか (`Resize`)、キーを受けるか (`Focus`)。
+    resizes: bool,
     ui: RefCell<Option<Ui>>,
     frame: RefCell<Option<ComPtr<IPlugFrame>>>,
     /// エディタの中身の大きさ (`resizeView` の前に変わる)。
     size: Cell<(i32, i32)>,
     step: Cell<usize>,
+}
+
+impl State {
+    fn poll_input(&self) {
+        let Some(ui) = &*self.ui.borrow() else { return };
+        while let Some(event) = ui.conn.poll_for_event().unwrap() {
+            match event {
+                Event::ButtonPress(e) => {
+                    ui.conn.set_input_focus(InputFocus::PARENT, ui.window, e.time).unwrap();
+                    ui.conn.flush().unwrap();
+                }
+                Event::KeyPress(e) => println!("key {}", e.detail),
+                Event::FocusIn(_) => println!("focus in"),
+                Event::FocusOut(_) => println!("focus out"),
+                _ => {}
+            }
+        }
+    }
 }
 
 struct View {
@@ -58,6 +81,10 @@ impl Class for Tick {
 impl ITimerHandlerTrait for Tick {
     unsafe fn onTimer(&self) {
         let s = &self.state;
+        if !s.resizes {
+            s.poll_input();
+            return;
+        }
         let Some(&(w, h)) = SIZES.get(s.step.get()) else { return };
         s.step.set(s.step.get() + 1);
         s.size.set((w, h));
@@ -75,8 +102,9 @@ impl Class for View {
 }
 
 impl View {
-    fn create() -> Option<ComPtr<IPlugView>> {
+    fn create(resizes: bool) -> Option<ComPtr<IPlugView>> {
         let state = Rc::new(State {
+            resizes,
             ui: RefCell::default(),
             frame: RefCell::default(),
             size: Cell::new((320, 240)),
@@ -107,13 +135,15 @@ impl IPlugViewTrait for View {
         let (conn, _) = RustConnection::connect(None).unwrap();
         let window = conn.generate_id().unwrap();
         let (w, h) = self.state.size.get();
-        conn.create_window(0, window, parent as Window, 0, 0, w as u16, h as u16, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new())
+        let mask = if self.state.resizes { EventMask::NO_EVENT } else { EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::FOCUS_CHANGE };
+        let aux = CreateWindowAux::new().event_mask(mask);
+        conn.create_window(0, window, parent as Window, 0, 0, w as u16, h as u16, 0, WindowClass::INPUT_OUTPUT, 0, &aux)
             .unwrap();
         conn.map_window(window).unwrap();
         conn.flush().unwrap();
         *self.state.ui.borrow_mut() = Some(Ui { conn, window });
         let run_loop = self.run_loop().expect("IPlugFrame から IRunLoop を取れる");
-        unsafe { run_loop.registerTimer(self.timer().as_ptr(), 200) }
+        unsafe { run_loop.registerTimer(self.timer().as_ptr(), if self.state.resizes { 200 } else { 20 }) }
     }
 
     unsafe fn removed(&self) -> tresult {
@@ -184,11 +214,11 @@ extern "C" fn ModuleExit() -> bool {
 
 #[unsafe(no_mangle)]
 extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
-    let class = |id, name, create: fn() -> Option<ComPtr<IPlugView>>| FakeClass {
+    let class = |id, name, resizes| FakeClass {
         cid: cid(id),
         category: "Audio Module Class",
         name,
-        create: Box::new(move || FakePlugin::unknown(None, move |_| create())),
+        create: Box::new(move || FakePlugin::unknown(None, move |_| View::create(resizes))),
     };
-    as_factory(&FakeFactory::new(vec![class(b'R', "Resize", View::create)])).into_raw()
+    as_factory(&FakeFactory::new(vec![class(b'R', "Resize", true), class(b'F', "Focus", false)])).into_raw()
 }
