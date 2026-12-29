@@ -1,6 +1,7 @@
 //! CLAP へ渡す param の event (automation / 変調) の組み立て。`process()` の中で回る = 確保は
 //! [`ClapParamFeed::new`] だけ。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use clap_sys::events::{
@@ -8,7 +9,9 @@ use clap_sys::events::{
     clap_event_param_value,
 };
 
-use crate::plugin_instance::{ParamEventKind, TimedParamEvent};
+use common::protocol::{PluginParamInfo, plugin_param_flags as flags};
+
+use crate::plugin_instance::{OutParams, OutValue, ParamEventKind, TimedParamEvent};
 use crate::param_board::ParamBoard;
 use crate::param_fold::{FoldedParam, ModLedger};
 use crate::process_scaffold::{GestureHold, ParamMap};
@@ -37,6 +40,30 @@ pub struct ClapParamMeta {
     global_on: bool,
     /// r.md #160: `CLAP_PARAM_IS_READONLY` — plugin が出すだけの値 (メーター)。値が動いても中身の変更ではない。
     pub readonly: bool,
+}
+
+/// 表の 1 行: id、覚え書き、段で動くか。
+pub type ClapParamRow = (u32, ClapParamMeta, bool);
+
+/// 表の作りを決める項目 (id、範囲、扱い)。名前などが変わっても、表はそのまま使える。
+pub type ClapParamShape = (u32, u64, u64, u32);
+
+pub fn shape(params: &[PluginParamInfo]) -> impl Iterator<Item = ClapParamShape> {
+    const HOW: u32 = flags::MODULATABLE | flags::MODULATABLE_PER_NOTE_ID | flags::READONLY | flags::STEPPED;
+    params.iter().map(|p| (p.id, p.min_value.to_bits(), p.max_value.to_bits(), p.flags & HOW))
+}
+
+/// `value` = 今の値。
+pub fn row(info: &PluginParamInfo, value: f64) -> ClapParamRow {
+    let has = |flag| info.flags & flag != 0;
+    let range = (info.min_value, info.max_value);
+    let meta = ClapParamMeta::new(value, range, has(flags::MODULATABLE), has(flags::MODULATABLE_PER_NOTE_ID), has(flags::READONLY));
+    (info.id, meta, has(flags::STEPPED))
+}
+
+/// 渡した値と答えを同じとみなす幅。段で動く param は、段に丸めた値を答えてよい。
+fn tolerance(&(id, meta, stepped): &ClapParamRow) -> (u32, f64) {
+    (id, if stepped { 0.5 } else { (meta.max - meta.min) * 1e-4 })
 }
 
 impl ClapParamMeta {
@@ -117,10 +144,7 @@ fn param_mod(time: u32, param_id: u32, note_id: i32, amount: f64) -> clap_event_
 }
 
 impl ClapParamFeed {
-    /// `params` = (id, 覚え書き, 段で動くか)。
-    pub fn new(params: &[(u32, ClapParamMeta, bool)]) -> Self {
-        // 段で動く param は、段に丸めた値を答えてよい。
-        let same = |&(id, meta, stepped): &(u32, ClapParamMeta, bool)| (id, if stepped { 0.5 } else { (meta.max - meta.min) * 1e-4 });
+    pub fn new(params: &[ClapParamRow]) -> Self {
         let meta = params.iter().enumerate().map(|(row, &(id, mut meta, _))| {
             meta.fold.row = row;
             (id, meta)
@@ -133,8 +157,25 @@ impl ClapParamFeed {
             per_note_on: false,
             gestures: GestureHold::default(),
             // 変調を畳んで渡した値が、そのまま `get_value` の答えになる。
-            board: Arc::new(ParamBoard::new(params.iter().map(same), true)),
+            board: Arc::new(ParamBoard::new(params.iter().map(tolerance), true)),
         }
+    }
+
+    /// 表を `params` に合わせる。範囲と変調の受け方が同じ param は、基準値と変調を引き継ぐ (`process()` の来ない間に呼ぶ)。
+    pub fn refit(&mut self, params: &[ClapParamRow]) {
+        let old = std::mem::take(&mut self.meta);
+        let units = |m: &ClapParamMeta| (m.min.to_bits(), m.max.to_bits(), m.modulatable);
+        let mut kept = HashSet::new();
+        for (row, &(id, mut meta, _)) in params.iter().enumerate() {
+            if let Some(m) = old.get(&id).filter(|m| units(m) == units(&meta)) {
+                kept.insert(id);
+                meta = ClapParamMeta { per_note: meta.per_note, readonly: meta.readonly, ..*m };
+            }
+            meta.fold.row = row;
+            self.meta.insert(id, meta);
+        }
+        self.ledger.retain(|id| kept.contains(&id));
+        self.board = Arc::new(self.board.refitted(params.iter().map(tolerance), |id| kept.contains(&id)));
     }
 
     /// `ParamEventKind::Mod` 1 件を CLAP の event に変換して積む。 modulatable param には
@@ -288,11 +329,11 @@ impl ClapParamFeed {
     /// を変調側へ反映する。値は非 modulatable param を畳む基準値になり (でないと次の刻みで「古い基準値 +
     /// 変調」に戻される)、gesture の間は変調を止める。同じ buffer の中の順序は失われているので
     /// begin → 値 → end の順に当てる (クリック 1 回で 3 つが同じ buffer に来ても掴みっぱなしにならない)。
-    pub fn track_plugin_edits(&mut self, touches: &[u32], values: &[(u32, f64)], releases: &[u32]) {
+    pub fn track_plugin_edits(&mut self, OutParams { touches, values, releases }: OutParams<'_>) {
         for &id in touches {
             self.gestures.begin(id);
         }
-        for &(id, value) in values {
+        for &OutValue { id, value, .. } in values {
             if let Some(meta) = self.meta.get_mut(&id) {
                 meta.fold.base = value;
                 self.board.forget(meta.fold.row);
@@ -318,6 +359,11 @@ mod tests {
     type Written = Vec<(u32, f64)>;
 
     /// 1 buffer ぶんの変調 (offset +0.1 = 1.0 plain) を積み、書いた値 / amount を返す。
+    fn edit(h: &mut ClapParamFeed, touches: &[u32], values: &[(u32, f64)], releases: &[u32]) {
+        let values: Vec<_> = values.iter().map(|&(id, value)| OutValue { id, value, meter: false }).collect();
+        h.track_plugin_edits(OutParams { touches, values: &values, releases });
+    }
+
     fn modulate(h: &mut ClapParamFeed) -> (Written, Written) {
         let (values, mods) = queue(h, &[1, 2].map(|id| TimedParamEvent::global(0, id, 0.1, ParamEventKind::Mod)));
         (values, mods.into_iter().map(|(id, _, amount)| (id, amount)).collect())
@@ -398,13 +444,13 @@ mod tests {
         assert_eq!(mods, vec![(2, 1.0)], "掴む前: modulatable は param_mod");
 
         // ユーザーが窓で両方のノブを掴んで 7 へ動かした (プラグインの出力 event)。
-        h.track_plugin_edits(&[1, 2], &[(1, 7.0), (2, 7.0)], &[]);
+        edit(&mut h, &[1, 2], &[(1, 7.0), (2, 7.0)], &[]);
         let (values, mods) = modulate(&mut h);
         assert!(values.is_empty(), "掴んでいる間は絶対値で上書きしない: {values:?}");
         assert_eq!(mods, vec![(2, 0.0)], "掴んでいる間の modulatable は変調 0 (手の値をそのまま鳴らす)");
 
         // 離した。
-        h.track_plugin_edits(&[], &[], &[1, 2]);
+        edit(&mut h, &[], &[], &[1, 2]);
         let (values, mods) = modulate(&mut h);
         assert_eq!(values, vec![(1, 8.0)], "離した後: 新しい基準値 7 + 変調 1");
         assert_eq!(mods, vec![(2, 1.0)], "離した後: modulatable の変調が戻る");
@@ -414,7 +460,7 @@ mod tests {
     #[test]
     fn gesture_within_one_buffer_does_not_stick() {
         let mut h = feed();
-        h.track_plugin_edits(&[1], &[(1, 5.0)], &[1]);
+        edit(&mut h, &[1], &[(1, 5.0)], &[1]);
         let (values, _) = modulate(&mut h);
         assert_eq!(values, vec![(1, 6.0)]);
     }

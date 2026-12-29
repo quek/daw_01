@@ -49,6 +49,11 @@ impl ModLedger {
         let epoch = self.epoch;
         self.active.retain(|&id| still(id, epoch));
     }
+
+    /// 表から消えた param を忘れる。
+    pub fn retain(&mut self, kept: impl Fn(u32) -> bool) {
+        self.active.retain(|&id| kept(id));
+    }
 }
 
 /// 1 つの param の、レーンの値と変調。

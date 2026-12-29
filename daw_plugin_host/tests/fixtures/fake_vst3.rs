@@ -142,6 +142,9 @@ pub struct Model {
     pub nags: Cell<bool>,
     /// 次の `setActive(true)` の遅れを、発音側の param 0 の 1000 倍にする。
     pub latency_from_param: Cell<bool>,
+    /// 全 param の名前と、段の数。
+    pub title: Cell<&'static str>,
+    pub steps: Cell<int32>,
     /// ホストから受けた `IComponentHandler`。
     pub handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
@@ -177,7 +180,12 @@ unsafe fn read_all(stream: *mut IBStream) -> Vec<u8> {
 /// 設定の byte 列 = 発音側の値の並び。
 unsafe fn read_values(stream: *mut IBStream, into: &RefCell<Vec<f64>>) -> tresult {
     let bytes = unsafe { read_all(stream) };
-    for (value, b) in into.borrow_mut().iter_mut().zip(bytes.as_chunks().0) {
+    let saved = bytes.as_chunks().0;
+    let mut values = into.borrow_mut();
+    // 設定の値の方が多ければ、param が増える。
+    let len = values.len().max(saved.len());
+    values.resize(len, 0.0);
+    for (value, b) in values.iter_mut().zip(saved) {
         *value = f64::from_le_bytes(*b);
     }
     kResultOk
@@ -379,7 +387,12 @@ impl<I> IEditControllerTrait for Fake<I> {
     }
 
     unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
-        unsafe { (*info).id = index as ParamID };
+        let info = unsafe { &mut *info };
+        info.id = index as ParamID;
+        info.stepCount = self.model.steps.get();
+        for (to, from) in info.title.iter_mut().zip(self.model.title.get().encode_utf16().chain([0])) {
+            *to = from;
+        }
         kResultOk
     }
 

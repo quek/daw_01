@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use com_scrape_types::Class;
 use vst3::Steinberg::{
@@ -332,8 +332,8 @@ pub struct Vst3ComponentHandler {
     /// across to the audio thread. Shared (`Arc`) with the owning `Vst3Plugin`,
     /// which takes from it in `process()`.
     gui_param_edits: Arc<GuiParamEdits>,
-    /// 発音側から controller へ返す値 (param の表を引いた後に [`Self::bind`] が入れる)。
-    feed: OnceLock<Arc<ControllerFeed>>,
+    /// 発音側から controller へ返す値 (param の表を引いた後に [`Self::bind`]、引き直したら [`Self::set_feed`] が入れる)。
+    feed: Mutex<Option<Arc<ControllerFeed>>>,
     /// controller もこの handler を握るので、[`Self::unbind`] で切る。
     controller: Mutex<Option<ComPtr<IEditController>>>,
     /// ホストが controller に値を渡している間、その param ([`NO_PARAM`] = 渡していない)。その中から届く通知は、ユーザーの
@@ -346,7 +346,7 @@ impl Vst3ComponentHandler {
         Self {
             callbacks,
             gui_param_edits,
-            feed: OnceLock::new(),
+            feed: Mutex::default(),
             controller: Mutex::default(),
             from_host: AtomicU64::new(NO_PARAM),
         }
@@ -354,8 +354,12 @@ impl Vst3ComponentHandler {
 
     /// controller の param を引き終えた。
     pub fn bind(&self, feed: Arc<ControllerFeed>, controller: ComPtr<IEditController>) {
-        let _ = self.feed.set(feed);
+        self.set_feed(feed);
         *self.controller.lock().unwrap_or_else(PoisonError::into_inner) = Some(controller);
+    }
+
+    pub fn set_feed(&self, feed: Arc<ControllerFeed>) {
+        *self.feed.lock().unwrap_or_else(PoisonError::into_inner) = Some(feed);
     }
 
     /// instance を畳む。
@@ -451,7 +455,7 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
             self.gui_param_edits.set(id, value_normalized);
         }
         // 発音側の古い値が、いまの手の値を戻さないように。
-        if let Some(feed) = self.feed.get() {
+        if let Some(feed) = &*self.feed.lock().unwrap_or_else(PoisonError::into_inner) {
             feed.forget(id);
         }
         kResultOk

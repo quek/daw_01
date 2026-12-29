@@ -10,7 +10,7 @@ use crate::app_types::*;
 use crate::event::*;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use common::model::Song;
+use common::model::{ParamKey, Song};
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, PluginCommand};
 
@@ -880,9 +880,9 @@ impl AppData {
                 SlotReconcileAction::RemoveDevice { device_id } => removals.push(device_id),
                 // plugin DB が無い / id が DB に無いときは `prepare_set_slot_plugin` が「未ロード」に入れて `None` を返す
                 // (開いたときと同じ扱い)。降ろす側 (`RemoveDevice`) は DB が要らないので、それとは関係なく済ませる。
-                SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state, controller_state } => {
+                SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state, controller_state, param_keys } => {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
-                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, initial_state, controller_state));
+                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, initial_state, controller_state, param_keys));
                 }
             }
         }
@@ -1025,8 +1025,9 @@ impl AppData {
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
+        param_keys: Vec<ParamKey>,
     ) -> bool {
-        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state, controller_state) else {
+        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state, controller_state, param_keys) else {
             return false;
         };
         self.send_plugin(cmd);
@@ -1042,6 +1043,7 @@ impl AppData {
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
+        param_keys: Vec<ParamKey>,
     ) -> Option<PluginCommand> {
         // v29: 安定 device id でアドレスする。 0 (未採番) は ensure_ids 前の
         // song が漏れてきた設計バグなので error に出して skip。
@@ -1077,6 +1079,7 @@ impl AppData {
             plugin_id: resolved_id,
             initial_state,
             controller_state,
+            param_keys,
             generation,
         })
     }
@@ -1090,7 +1093,7 @@ impl AppData {
             return false;
         }
         let bytes = |blob: &Option<std::sync::Arc<[u8]>>| blob.as_deref().map(<[u8]>::to_vec);
-        self.send_set_slot_plugin(inst.id, &inst.plugin_id, bytes(&inst.state), bytes(&inst.controller_state))
+        self.send_set_slot_plugin(inst.id, &inst.plugin_id, bytes(&inst.state), bytes(&inst.controller_state), inst.param_keys.to_vec())
     }
 
     pub(crate) fn restore_plugin_from_song(&mut self, song: &Song) {
@@ -1251,9 +1254,12 @@ impl AppData {
         self.ui_ephemeral.guard_after_save.as_ref().is_some_and(|g| g.project == self.cur.key)
     }
 
-    /// このタブの保存を待っている「保存して続行」を捨てる (保存できなかった)。
+    /// このタブの保存を待っている「保存して続行」を捨てる (保存できなかった)。終了の途中だったら、ほかのタブの答えも忘れる。
     pub(crate) fn drop_guard_of_cur(&mut self) {
-        self.ui_ephemeral.guard_after_save.take_if(|g| g.project == self.cur.key);
+        let dropped = self.ui_ephemeral.guard_after_save.take_if(|g| g.project == self.cur.key);
+        if dropped.is_some_and(|g| matches!(g.action, DirtyGuardAction::Quit(_))) {
+            self.reset_held_over();
+        }
     }
 
     /// 「保存して続行」が保存先の選択を待っているか。

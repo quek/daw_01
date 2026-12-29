@@ -91,17 +91,17 @@ impl InNote {
     }
 }
 
-/// プラグインが出した event がノートなら `notes` に積む。短すぎる event は読まない。
+/// プラグインが出した event がノートなら `notes` に積む。短すぎる event は読まない。戻り値 = 捨てていない (ノートでない物は `true`)。
 ///
 /// # Safety
 /// `event` は `header.size` バイト読める CLAP の core event。
-pub unsafe fn collect(event: *const clap_event_header, notes: &mut OutNotes) {
+pub unsafe fn collect(event: *const clap_event_header, notes: &mut OutNotes) -> bool {
     let header = unsafe { &*event };
     let holds = |size: usize| header.size as usize >= size;
     match header.type_ {
         CLAP_EVENT_MIDI if holds(size_of::<clap_event_midi>()) => {
             let midi = unsafe { &*event.cast::<clap_event_midi>() };
-            notes.midi(header.time, i16::try_from(midi.port_index).unwrap_or(i16::MAX), &midi.data);
+            notes.midi(header.time, i16::try_from(midi.port_index).unwrap_or(i16::MAX), &midi.data)
         }
         type_ @ (CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE | CLAP_EVENT_NOTE_END)
             if holds(size_of::<clap_event_note>()) =>
@@ -114,6 +114,6 @@ pub unsafe fn collect(event: *const clap_event_header, notes: &mut OutNotes) {
                 _ => notes.off(header.time, at),
             }
         }
-        _ => {}
+        _ => true,
     }
 }

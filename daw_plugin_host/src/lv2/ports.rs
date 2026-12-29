@@ -7,7 +7,7 @@
 //! - main の音声入力 = `lv2:isSideChain` の付かない AudioPort 入力 (先頭から ch 0, 1, …)、出力も同じ。
 //! - sidechain = `lv2:isSideChain` の AudioPort 入力 (aux 入力 port 0)。
 //! - note の入力 / 出力 = `midi:MidiEvent` を `atom:supports` する AtomPort (それぞれ最初の 1 つ)。
-//! - param = 指定 (designation) の無い ControlPort 入力。id は **ポートの index** (TTL が定める安定な番号)。
+//! - param = 指定 (designation) の無い ControlPort 入力。番号は [`ParamIds`] が決める。
 //!
 //! audio thread が毎 buffer 見るポートは、読むときに一覧 (`freewheel_inputs` / `control_outputs` …) にしておく
 //! (全ポートを毎 buffer 舐めない — プラグインによっては数百ある)。
@@ -16,9 +16,11 @@ use std::ffi::{CStr, CString};
 
 use anyhow::{Context, Result};
 
+use common::model::ParamKey;
 use common::protocol::{PluginParamInfo, plugin_param_flags};
 
 use super::ffi::{self, LilvPlugin, LilvPort};
+use super::param_ids::ParamIds;
 use super::world::{Lv2World, OwnedNode, node_f32, node_string};
 
 /// atom ポートの既定の容量 (byte)。`rsz:minimumSize` がこれより大きければそちら。jalv の既定
@@ -91,6 +93,7 @@ pub struct PortLayout {
     pub control_outputs: Vec<u32>,
     /// `time:Position` を受ける atom 入力がある。
     pub has_time_input: bool,
+    pub ids: ParamIds,
 }
 
 impl PortLayout {
@@ -105,7 +108,15 @@ impl PortLayout {
             layout.classify(&info);
             layout.ports.push(info);
         }
+        layout.number_params(&[]);
         Ok(layout)
+    }
+
+    /// 曲に保存した対応 `saved` で、param の番号を決める。
+    pub fn number_params(&mut self, saved: &[ParamKey]) {
+        let name = |p: &PortInfo| (p.index, p.symbol.to_string_lossy().into_owned());
+        let params: Vec<_> = self.ports.iter().filter(|p| p.is_param()).map(name).collect();
+        self.ids = ParamIds::new(&params, saved);
     }
 
     fn classify(&mut self, p: &PortInfo) {
@@ -200,7 +211,7 @@ impl PortLayout {
                     flags |= plugin_param_flags::HIDDEN;
                 }
                 Some(PluginParamInfo {
-                    id: p.index,
+                    id: self.ids.of(p.index)?,
                     name: p.name.clone(),
                     module: String::new(),
                     min_value: f64::from(min),

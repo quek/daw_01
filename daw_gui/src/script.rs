@@ -363,6 +363,7 @@ fn daw_set_slot_plugin(
             plugin_id,
             initial_state: None,
             controller_state: None,
+            param_keys: Vec::new(),
             generation,
         });
         Ok(())

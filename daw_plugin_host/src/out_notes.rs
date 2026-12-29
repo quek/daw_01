@@ -35,6 +35,7 @@ impl Address {
     }
 }
 
+/// 積む関数の戻り値 = 入り切らずに捨てたのでない (読まない・無効なので捨てた物は `true`)。
 pub struct OutNotes {
     /// 直前の `process()` が出した分。
     events: Vec<TimedNoteEvent>,
@@ -65,28 +66,31 @@ impl OutNotes {
     }
 
     /// 1 件積む。控えているノートの note-off の分は、いつも空けておく。入らない分は捨てる (確保しない)。
-    fn push(&mut self, time: u32, event: NoteTransition) {
-        if self.events.len() + self.sounding.len() < MAX_EVENTS {
+    fn push(&mut self, time: u32, event: NoteTransition) -> bool {
+        let room = self.events.len() + self.sounding.len() < MAX_EVENTS;
+        if room {
             self.events.push(TimedNoteEvent { time, event });
         }
+        room
     }
 
     /// 「どれでも」を含む note-on は無効なので捨てる (`events.h`: 「is invalid and can be rejected or ignored」)。
-    pub fn on(&mut self, time: u32, at: Address, velocity: f64) {
-        let Some(key) = at.one_key().filter(|_| at.port >= 0 && at.channel >= 0) else { return };
+    pub fn on(&mut self, time: u32, at: Address, velocity: f64) -> bool {
+        let Some(key) = at.one_key().filter(|_| at.port >= 0 && at.channel >= 0) else { return true };
         let kept = self.sounding.len().min(SOUNDING_CAP - 1);
         // このノートと、その note-off の分。
         if self.events.len() + kept + 2 > MAX_EVENTS {
-            return;
+            return false;
         }
         if self.sounding.len() > kept {
             self.sounding.remove(0);
         }
         self.events.push(TimedNoteEvent { time, event: NoteTransition::On { note_id: at.id(), key, velocity } });
         self.sounding.push(at);
+        true
     }
 
-    pub fn off(&mut self, time: u32, at: Address) {
+    pub fn off(&mut self, time: u32, at: Address) -> bool {
         let Self { events, sounding } = self;
         let mut found = false;
         sounding.retain(|s| {
@@ -97,27 +101,26 @@ impl OutNotes {
         });
         // 控えに無くても、鍵が決まっていれば渡す (控えはあふれた分を忘れる)。
         if !found && let Some(key) = at.one_key() {
-            self.push(time, NoteTransition::Off { note_id: at.id(), key });
+            return self.push(time, NoteTransition::Off { note_id: at.id(), key });
         }
+        true
     }
 
     /// 受けたノートのボイスを閉じた通知。鍵の無い物は、どのノートか決められないので捨てる (engine の表が期限で外す)。
-    pub fn end(&mut self, time: u32, at: Address) {
-        if let Some(key) = at.one_key() {
-            self.push(time, NoteTransition::End { note_id: at.id(), key });
-        }
+    pub fn end(&mut self, time: u32, at: Address) -> bool {
+        at.one_key().is_none_or(|key| self.push(time, NoteTransition::End { note_id: at.id(), key }))
     }
 
     /// 生の MIDI の 1 件。ノートと、全部止める CC (120 / 123) だけを読む。
-    pub fn midi(&mut self, time: u32, port: i16, bytes: &[u8]) {
-        let &[status, a, b, ..] = bytes else { return };
+    pub fn midi(&mut self, time: u32, port: i16, bytes: &[u8]) -> bool {
+        let &[status, a, b, ..] = bytes else { return true };
         let (a, b) = (a & 0x7f, b & 0x7f);
         let at = Address { port, channel: i16::from(status & 0x0f), key: a.into(), note_id: -1 };
         match status & 0xf0 {
             0x90 if b > 0 => self.on(time, at, f64::from(b) / 127.0),
             0x80 | 0x90 => self.off(time, at),
             0xb0 if matches!(a, 120 | 123) => self.off(time, Address { key: -1, ..at }),
-            _ => {}
+            _ => true,
         }
     }
 }
@@ -180,12 +183,18 @@ mod tests {
         let mut notes = OutNotes::new();
         let at = |i: i32| Address { port: 0, channel: 0, key: (i % 128) as i16, note_id: i };
         let capacity = notes.events.capacity();
-        (0..1_000).for_each(|i| notes.on(0, at(i), 1.0));
+        for i in 0..1_000 {
+            notes.on(0, at(i), 1.0);
+        }
         let on = taken(&mut notes);
         assert!(on.len() >= 100 && on.iter().all(|n| n.0), "{}", on.len());
         notes.begin();
-        (1_000..2_000).for_each(|i| notes.end(0, at(i)));
-        (0..1_000).for_each(|i| notes.off(0, at(i)));
+        for i in 1_000..2_000 {
+            notes.end(0, at(i));
+        }
+        for i in 0..1_000 {
+            notes.off(0, at(i));
+        }
         assert_eq!(notes.events.capacity(), capacity, "確保しない");
         let after = taken(&mut notes);
         assert!(on.iter().all(|&(_, id, key)| after.contains(&(false, id, key))));

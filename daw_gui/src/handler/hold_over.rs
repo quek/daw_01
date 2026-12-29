@@ -104,9 +104,7 @@ impl AppData {
             // 取り直せない (host が居ない / 終了で止める書き出しの途中)。
             self.count_as_changed();
         }
-        if self.ui_ephemeral.status_message == FETCHING_PLUGIN_STATE {
-            self.ui_ephemeral.status_message.clear();
-        }
+        self.withdraw_status(FETCHING_PLUGIN_STATE);
         if self.refuse_hold_over_without_settings() {
             self.request_guarded_action(action);
         } else {

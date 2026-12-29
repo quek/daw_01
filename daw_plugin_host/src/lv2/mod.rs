@@ -5,6 +5,7 @@
 //!
 //! - [`world`] — lilv の world (プロセスに 1 つ、`crate::module_cache::ModuleCache` が持つ) と URID map。
 //! - [`ports`] — TTL のポート構成と daw_01 の音の口 / param との対応。
+//! - [`param_ids`] — param の番号とポートの対応。
 //! - [`features`] — プラグインへ渡す feature。
 //! - [`audio`] / [`plugin`] — split-half の audio half / main half (`crate::plugin_instance`)。
 //! - [`state`] — state の save / restore の成否。
@@ -19,6 +20,7 @@
 mod audio;
 mod features;
 mod ffi;
+mod param_ids;
 mod plugin;
 mod ports;
 mod packet;

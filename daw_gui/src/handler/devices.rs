@@ -69,10 +69,11 @@ fn reloaded_instance(
     let base = match prev {
         Some(p) => {
             let mut next = common::model::PluginInstance { ports: ports(p.ports), ..p.clone() };
-            // 別の plugin に替わったら、前のものの音色の名前と値は意味が無い。
+            // 別の plugin に替わったら、前のものの音色の名前と、param の値・番号は意味が無い。
             if next.plugin_id != plugin_id {
                 next.plugin_id = plugin_id;
                 next.preset = None;
+                next.param_keys = std::sync::Arc::default();
                 next.param_values.clear();
                 next.complete_param_values();
             }
