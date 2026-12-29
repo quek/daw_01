@@ -314,6 +314,7 @@ impl AppData {
                 value,
             } => {
                 let key = DeviceParamKey { device_id, param_id };
+                self.lv2_window_value_changed(device_id, param_id);
                 // 補う gesture は、控えがまだ変わる前の値のうちに始める (オートメーションの録音は、掴んだ時の値と比べて
                 // 動いたかを見る)。
                 if self.cur.pipc.plugin_param_values.get(&key) != Some(&value)

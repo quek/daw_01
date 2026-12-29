@@ -32,8 +32,12 @@ impl AppData {
         self.hold_params(surface, [key.clone()]);
         // 同じフレームの sweep で閉じないよう在席印を立てる (`scrub_gesture::open` と同じ)。
         self.cur.peph.param_gesture_seen.insert(key);
-        // drag 開始の瞬間が touch (drag 中の値変化は touch を再発火しない)。名前は
-        // `automation_target_label` (song を引いて device / chain の名前を補う) が SSoT。
+        // drag 開始の瞬間が touch (drag 中の値変化は touch を再発火しない)。
+        self.note_touched_param(track_id, target);
+    }
+
+    /// `A` キー・MIDI Learn の的にする。名前は `automation_target_label` (song を引いて device / chain の名前を補う) が SSoT。
+    fn note_touched_param(&mut self, track_id: u32, target: common::model::AutomationTarget) {
         self.cur.peph.last_touched_param = Some(TouchedParam {
             track_id,
             display_name: self.automation_target_label(&target),
@@ -121,6 +125,20 @@ impl AppData {
         self.handle_event(AppEvent::ConnectArmedModSource { track_id: track, target });
     }
 
+    /// LV2 の窓で値が変わった。JUCE の窓は掴んだことを知らせない (`ui:touch` が無い) ので、値だけで `A`・MIDI Learn・◉ の的に
+    /// する。録音は始めない: プリセットの切り替えでも値は来るので、変わった全 param にレーンができる。
+    pub(crate) fn lv2_window_value_changed(&mut self, device_id: u64, param_id: u32) {
+        let song = &self.cur.song_doc;
+        if song.plugin_by_id(device_id).is_none_or(|p| p.format != PluginFormat::Lv2) {
+            return;
+        }
+        let Some((track_id, _)) = find_device_by_id(song.song(), device_id) else { return };
+        let target =
+            common::model::AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
+        self.note_touched_param(track_id, target.clone());
+        self.handle_event(AppEvent::ConnectArmedModSource { track_id, target });
+    }
+
     /// プラグイン自身の窓で掴んでいる param の値が届いた (持ち主は [`Self::plugin_window_gesture_end`] と同じく、開いた
     /// gesture から引く)。
     pub(crate) fn plugin_window_value_arrived(&mut self, device_id: u64, param_id: u32) {
@@ -175,8 +193,7 @@ impl AppData {
     ///   書いているが ("handle the timeout itself")、同じ文書はプログラム変更で値が少ししか変わらないときにも
     ///   `performEdit` を使うとしていて、host からはホイールと窓の中のプリセットボタンを区別できない。補うと、プリセットを
     ///   替えただけで `A` の的が動き、Latch / Write では変わった全 param にレーンができる。
-    /// - **LV2**: 補わない (VST3 と同じ理由)。UI の `write_function` は `ui:touch` の無いプリセットの切り替えでも
-    ///   来るので、ホストからは手で回したのと区別できない。
+    /// - **LV2**: 補わない (VST3 と同じ理由)。録音以外は、値だけで効かせる ([`Self::lv2_window_value_changed`])。
     pub(crate) fn infer_plugin_window_gesture(&mut self, key: DeviceParamKey) {
         if !self.plugin_window_gesture_inferable(key) || !self.cur.pipc.inferred_plugin_gestures.insert(key) {
             return;
@@ -311,6 +328,23 @@ mod tests {
         let (mut app, _track, device) = app_with_plugin(PluginFormat::Vst3);
         app.infer_plugin_window_gesture(param(device, KNOB));
         assert_eq!(touched(&app), None);
+        assert_eq!(app.cur.recording.active_param_gestures.len(), 0);
+    }
+
+    /// JUCE の LV2 の形: 値だけが来る。`A`・◉ の的になり、録音は始まらない (gesture を開かない)。
+    #[test]
+    fn a_value_from_an_lv2_window_is_a_touch_but_not_a_gesture() {
+        let (mut app, track, device) = app_with_plugin(PluginFormat::Lv2);
+        app.add_mod_source(ModSourceKindTag::Lfo);
+        let source = app.cur.song_doc.song().mod_sources[0].id;
+        app.handle_event(AppEvent::SetArmedModSource(Some(source)));
+        for param_id in [KNOB, OTHER_KNOB] {
+            let device = app.dev(device);
+            app.handle_event(AppEvent::Plugin(PluginEvent::PluginParamValueChanged { device, param_id, value: 0.7 }));
+        }
+        let routings = &app.cur.song_doc.song().tracks.iter().find(|t| t.id == track).unwrap().mod_routings;
+        assert_eq!(routings.iter().map(|r| r.target.clone()).collect::<Vec<_>>(), [target(device, KNOB)], "先に届いた 1 つ");
+        assert_eq!(touched(&app), Some(target(device, OTHER_KNOB)));
         assert_eq!(app.cur.recording.active_param_gestures.len(), 0);
     }
 
