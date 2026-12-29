@@ -180,6 +180,6 @@ CC / PitchBend / ProgramChange / Aftertouch / SysEx はモデルに受け皿が�
 | `Cargo.toml` / `daw_gui/Cargo.toml` | `encoding_rs` (Shift-JIS 歌詞のデコード) |
 | `daw_gui/src/view/runner.rs` | drop の 1 行ログ |
 | `ui/crates/platform/src/winit_backend.rs` / `ui/crates/ui/src/input.rs` | §1.2 のドラッグの位置 |
-| `daw_gui/tests/import_drop_midi.rs` (新規) | `handle_event(ImportMidi)` レベルの統合テスト |
+| `daw_gui/tests/app_state/import_drop_midi.rs` (新規) | `handle_event(ImportMidi)` レベルの統合テスト |
 
 `midly = "0.5"` は既に workspace 依存 (`Cargo.toml:72`) で `midi_export.rs` が使用中。

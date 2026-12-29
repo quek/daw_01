@@ -844,7 +844,7 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
   `request_ime_update`、examples の追随、`DAW01_WINDOW_BACKEND=wayland` の opt-in (Wayland backend は
   描画と入力の検証用)。flake に libXfixes / libXext (winit-x11 0.31 の dlopen)。
 - 検証: `make check` / `clippy` / `arch-lint` / `audit` / `license-check` / `build`、`make test-wayland` 13 本
-  (新規: `daw_gui/tests/wayland_dnd.rs` — 外のアプリ dragon-drop から daw_gui 本体の窓へ WAV を drop し、本体が受けて取り込むまで)。
+  (新規: `daw_gui/tests/wayland/wayland_dnd.rs` — 外のアプリ dragon-drop から daw_gui 本体の窓へ WAV を drop し、本体が受けて取り込むまで)。
   daw_gui を winit の Wayland backend で起こした画面 (私設 sway、描画・メニュー・取り込み) も目視した。
 - **P3 で入れなかったもの**: (1) clipboard の非同期化: arboard が X11 で動き続け、Wayland backend は opt-in の間は arboard の経路で足りる。
   非同期の contract は、実際に非同期の backend (winit の clipboard) をつなぐ P4 で作るほうが、同期で完了する backend に対して作った contract を

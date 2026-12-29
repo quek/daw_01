@@ -564,7 +564,7 @@ payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別�
 - **確認モーダルはボタンから閉じない**: `Ui::modal` は close を検出したフレームに `on_close`
   (= `DirtyGuardCancel`) を積む。ボタンの答えはフレームの最後に効くので、その前に Cancel が保留を消して
   答えが捨てられる。閉じる判断は `dirty_guard` を SSoT にする
-  (回帰網は実ポインタで駆動する `tests/dirty_guard_click.rs`)。
+  (回帰網は実ポインタで駆動する `tests/ui/dirty_guard_click.rs`)。
 - **終了時の「保存せず終了」はタブを閉じない**: 閉じる経路は書き出し / 解析中のタブを拒否するので、
   拒否されると dirty が残ったまま同じタブを永久に聞き続ける。変更を捨てるだけにして、
   アプリごと終わる (`begin_shutdown` が全タブの Stop と子プロセスの teardown を担う)。

@@ -2,7 +2,7 @@
 
 - 日付: 2026-11-23
 - 対象: 画面左のトラックインスペクタ (`daw_gui/src/view/track_inspector/`、呼び出しは `daw_gui/src/view/root.rs:141`)
-- 材料: 今の構造の整理と問題点 (`wf158.json` の map / synth / refs)、今の見た目 (`target/inspector_shots/*.png`、撮影テストは `daw_gui/tests/inspector_visual.rs`)
+- 材料: 今の構造の整理と問題点 (`wf158.json` の map / synth / refs)、今の見た目 (`target/inspector_shots/*.png`、撮影テストは `daw_gui/tests/ui/inspector_visual.rs`)
 - 行番号はすべて 2026-11-23 の main (`f73a1d60`) のもの
 
 ---
@@ -330,9 +330,9 @@ pub fn resize_handle(&mut self, id: impl Hash, rect: Rect, axis: Orientation) ->
 ### 仕様 5 プロジェクトに保存、`*` を付けない
 
 - §2.5 の通り、`cur.view` に置き、ViewState で保存する。
-- テスト (`daw_gui/tests/inspector_bands.rs`、新規): 帯を開閉したあと次の 2 つを確かめる。
+- テスト (`daw_gui/tests/ui/inspector_bands.rs`、新規): 帯を開閉したあと次の 2 つを確かめる。
   - `song_doc.is_dirty() == false` と、undo の段数が変わらないこと。
-  - `snapshot_view_state` → `restore_view_state` で状態が戻ること。知らない id は捨てること (`daw_gui/tests/view_state.rs:85-` の round-trip テストにも 1 ケース足す)。
+  - `snapshot_view_state` → `restore_view_state` で状態が戻ること。知らない id は捨てること (`daw_gui/tests/app_state/view_state.rs:85-` の round-trip テストにも 1 ケース足す)。
 
 ### 仕様 6 種類ごとに共通
 

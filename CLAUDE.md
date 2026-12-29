@@ -38,7 +38,7 @@ make clean-keep-release  # release の 3 exe だけを残して target/ を空�
 make audit          # 依存の脆弱性・供給網攻撃 (network 要)
 ```
 
-特定 crate / test だけなら `cargo check -p <crate>` / `cargo test -p <crate> --test <name>` に
+特定 crate / test だけなら `cargo check -p <crate>` / `cargo test -p <crate> --test <target> <モジュール>::` に
 絞ってよい。避けるのは `--workspace` の無条件多用。
 
 対象は Linux (x86_64、Wayland) だけ。make は flake.nix の dev shell の中で打つ (FFmpeg / binding / C のライブラリは flake が渡す)。
@@ -58,25 +58,25 @@ worktree を消すのは、main へマージした後に `git worktree remove .c
 
 ### `make test` は daw_gui を起動する
 
-`daw_gui/tests/` の一部は **daw_gui 本体を `--script` で subprocess 起動**し、daw_audio /
-daw_plugin_host まで spawn する。**ユーザーの DAW と並べて走ってよい**: 窓を出さず、データ・IPC は起動ごとに隔離し、
+`daw_gui/tests/` のテストのプログラムは 5 本だけ: `app_state` (AppData) / `ui` (描画と実ポインタ) / `launch` (本体を起動) /
+`real` (実物のプラグイン・機器) / `wayland` (窓を出す。`make test-wayland` だけが回す)。1 本ごとに daw_gui を丸ごとリンクするので、
+**新しい検査は別のプログラムを足さず、どれかのモジュールにする** (`mod` の書き忘れも含めて `make arch-lint` が止める。
+正本は `scripts/test_targets.py`)。
+
+後ろの 3 本は **daw_gui 本体を `--script` などで subprocess 起動**し、daw_audio / daw_plugin_host まで spawn する。
+**ユーザーの DAW と並べて走ってよい**: 窓を出さず、データ・IPC は起動ごとに隔離し、
 既定で「背景」(音の出ない合成デバイス・RT スケジューリングなし・nice・worker 4 本) になる
 (正本は `daw_gui/src/background_run.rs`)。負荷の計測のように本番と同じ条件が要る `--script` には `--realtime` を付ける
 (実物のデバイスを開く。`--script --gui` は `--mute` が無ければ背景にならず、音も鳴る)。
 本体を人の起動と同じ形 (`--script` なし) で起こすテストには `--background` を付ける。
 
-- **判定基準は 1 つだけ**: `grep -l CARGO_BIN_EXE_daw_gui daw_gui/tests/*.rs` (ディレクトリ形式の target
-  `daw_gui/tests/<name>/main.rs` は配下全体を `grep -rl`)。**名前で判断しない**
-  — `pdc_real_vst3` / `sidechain_real_vst3` は smoke が付かないのに起動し、`arr_widget` /
-  `pr_widget` / `font_picker` は起動しない。`--test` で名指ししても基準に当たれば起動する。
-- **起動を伴わない検証だけなら `make test-nolaunch`**。対象は Makefile が上の基準から毎回導出する
-  ので、手で列挙しないこと。起動する test (`make test`・基準に当たる `--test`・`--script` の headless) は
-  許可を取らずに回してよい。守るのは、ユーザーが起動している daw_gui / daw_audio / daw_plugin_host を
+- **起動を伴わない検証だけなら `make test-nolaunch`** (`app_state` と `ui`)。起動する test (`make test`・`--test launch` / `real`・
+  `--script` の headless) は許可を取らずに回してよい。守るのは、ユーザーが起動している daw_gui / daw_audio / daw_plugin_host を
   kill しないこと (閉じる必要があれば閉じてもらうよう頼む。[[feedback_no_kill_running_app]])。
   窓が前に出る起動 (`--gui`・`make run`・`--smoke-test`) だけは起動前に一声かける (知らせるだけで、返事は
   待たない。[[feedback_ask_before_launching_app]])。
 - **全件 (`make test` / `make test-nolaunch`) は自分の判断で回さない**。変更に関係する target を
-  `cargo test -p <crate> --test <name>` / `--lib <filter>` で名指しで回し、全件が要ると判断したら
+  `cargo test -p <crate> --test <target> <モジュール>::` / `--lib <filter>` で名指しで回し (`launch` / `real` は `--features script` も)、全件が要ると判断したら
   回す前に一言断る。全件は統合後に 1 回 ([[feedback_gates_cadence]])。
 - `scripts/preflight_no_running_app.sh` が前提条件で止める (ユーザーが手で打っても効く): `make run` /
   `make run-release` / `make test-real-audio` は DAW が起動していれば、`make test` / `test-real-vst3` / `test-wayland` は

@@ -267,7 +267,7 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
   読んで書く (`Fm4ViewRecorder`)。画面の枠を借りると、画面が毎フレーム要求を整理して録音中の枠を消す。録るのは EQ と同じく
   「どれかのショットに映りうる FM4 全部」(`ScreenDevices`)。位置はほかの表示値と同じく、その音が WAV に載る所 (列の
   頭から FM4 までの遅れを引く。先の遅れは WAV の側で頭から切り落とされる)。中身は変わったときだけ来るので、頭のコマに掛かるブロックまでのものは頭にも置く。検査は
-  `daw_gui/tests/screen_export_camera.rs` の `fm4_moves_with_the_exported_sound`。
+  `daw_gui/tests/wayland/screen_export_camera.rs` の `fm4_moves_with_the_exported_sound`。
 
 ### 5.5 本体の中のエディタ
 
@@ -353,7 +353,7 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
      `0x300000000606014` になり、指摘は 0 件。
    - 試していない: 本体の描画と同時の負荷、長時間、buffer を返す前に溜まる場合 (試作は commit ごとに ACK を待った)、NVIDIA 以外。
 2. **[合格 2026-12-26]** 同じ buffer を窓と本体で使い、窓 → 本体 → 隠す → 窓 と替えても、プラグインの窓が壊れないか。
-   shm (`editor_shell/tests/wayland.rs`) と実 GPU の dmabuf (`daw_gui/tests/editor_in_main.rs` を `DAW01_WL_RENDERER=gles2` で。x42 fil4 と
+   shm (`editor_shell/tests/wayland.rs`) と実 GPU の dmabuf (`daw_gui/tests/wayland/editor_in_main.rs` を `DAW01_WL_RENDERER=gles2` で。x42 fil4 と
    Surge XT) で、2 往復して絵が出た。GPU の作り直しは試していない。
 3. **[合格 2026-12-26]** 書き出しの Offline モードで絵が止まるプラグインがあるか。Surge XT (CLAP / VST3)・LSP の spectrum analyzer・
    x42 fil4・VCV Rack 2 では止まらなかった。止まるものが見つかったら、音と絵のどちらを優先するかをユーザーに聞く。
@@ -369,10 +369,10 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
 
 - **P8** 使い捨ての試作 (§5.7)
 - **P9** ショットのデータと適用、書き出し (アレンジ・段・インスペクタ・マスターパネル。script から置く)
-  (2026-12-25 実装。`common/src/model/{camera,camera_ops}.rs`、`daw_gui/src/{state,handler,script}/camera.rs`、`view/runner/screen_export.rs`、検査は `daw_gui/tests/screen_export_camera.rs`)
+  (2026-12-25 実装。`common/src/model/{camera,camera_ops}.rs`、`daw_gui/src/{state,handler,script}/camera.rs`、`view/runner/screen_export.rs`、検査は `daw_gui/tests/wayland/screen_export_camera.rs`)
 - **P10** カメラ ON/OFF、帯の UI、ショートカット、残りの見た目の状態
   (2026-12-25 実装。ショットが書き換える項目は `ScreenLook` / `SidePanels` の 2 つにまとめ、退避は clone、保存は base を選ぶだけ。
-  `daw_gui/src/handler/{camera,camera_look}.rs`、`widgets/arrangement/run/camera_lane.rs`、検査は `daw_gui/tests/camera_lane_widget.rs` と
+  `daw_gui/src/handler/{camera,camera_look}.rs`、`widgets/arrangement/run/camera_lane.rs`、検査は `daw_gui/tests/ui/camera_lane_widget.rs` と
   `tests/scripts/camera_live.js`)
 - **P11** 書き出し中の live 表示
   (2026-12-26 実装。記録は `common/src/live_sidecar.rs` (WAV の隣の `.live`)、書く側は `daw_audio/src/export_live.rs`、再生する側は
@@ -380,14 +380,14 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
   位置: 音を測った値は、測った場所までの経路の遅延を引いて、その音が WAV に載る位置 (`export_taps::TapLatency`。可視化の `.vis` も
   同じ)。ボイス・セル・変調は曲の位置。変調の値も記録から出す。手元の録音の帯 (Sampler / MIDI Capture) は始めたときのまま映す。
   EQ の音は 16 bit に落として、映りうる EQ のぶんだけ録る。ピークの保持などの時計は `FrameInput::now` で渡す。
-  検査は `daw_gui/tests/screen_export_camera.rs` の `meters_move_with_the_exported_sound`)
+  検査は `daw_gui/tests/wayland/screen_export_camera.rs` の `meters_move_with_the_exported_sound`)
 - **P12** 本体の中のエディタ: 絵 (§5.7 の 2 と 4 をここで合格させる) → click / drag / wheel / キー → popup → カーソルと無限ドラッグ → 拡大縮小とリサイズ → 窓との行き来
   (2026-12-26 実装。口は crate `editor_wire`、wl-shell 側は `editor_shell/src/mirror.rs`、daw_gui 側は `src/editor_link.rs` (受信) /
   `view/device_windows.rs` (枠・絵・角) / `view/editor_input.rs` (pointer とキーの行き先) / `view/runner/editor_panels.rs` (窓の側)。検査は
-  `daw_gui/tests/editor_in_main.rs` と `editor_shell/tests/wayland.rs`。角の掴み所は、プラグイン自身の角を隠さないよう枠の外側に置く。
+  `daw_gui/tests/wayland/editor_in_main.rs` と `editor_shell/tests/wayland.rs`。角の掴み所は、プラグイン自身の角を隠さないよう枠の外側に置く。
   メニューは、エディタの外を押すか本体の窓が前面でなくなると閉じる。エディタの外へのドラッグ (プラグイン → トラック) はまだ無い)
 - **P13** エディタの絵の書き出しと、ショットへの組み込み
-  (2026-12-26 実装。検査は `daw_gui/tests/screen_export_editor.rs`: 値の跳ぶオートメーションで、音と絵のずれを測る)
+  (2026-12-26 実装。検査は `daw_gui/tests/wayland/screen_export_editor.rs`: 値の跳ぶオートメーションで、音と絵のずれを測る)
 
 自動の検証: P9 は私設の compositor の中で 2 ショットの短い書き出しを行い、カットの前後のコマの画素を比べる。P11 はそのテストに、指定したコマの
 メーターの高さと、2 回書き出して同じ値になることを足す。P13 は値の跳ぶオートメーションをエディタごと撮り、ずれを測る。dmabuf は `wl_headless.sh` で
@@ -419,4 +419,4 @@ renderer を選べるようにして実 GPU で回す (`plan_wayland_native.md` 
 - 解決は `video_fx::resolve_master_effects`。Transform と可視化は shader ではないので外れる。
 - 描画は `view/runner/screen_fx.rs` の `ScreenFx` 1 本を窓と書き出しが 1 つずつ持つ: UI の `Scene` を 1 枚に合成 → 効果 →
   1 枚で置き換え、その上に映像トラックの絵を重ねる。書き出しの値は `VideoLayers::screen_effects` が sidecar から引く。
-- 検査は `daw_gui/tests/screen_fx.rs` (`make test-wayland`)。
+- 検査は `daw_gui/tests/wayland/screen_fx.rs` (`make test-wayland`)。

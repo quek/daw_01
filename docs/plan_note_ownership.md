@@ -438,7 +438,7 @@ main へ入る順の見込みは scene-drop → curves → copy-time → sidecha
 
 ### 確かめ方
 
-- 名指しで回す: `cargo test -p common --lib note_landing`、`cargo test -p daw_gui --test pr_widget`、`--test note_nudge_lock`、`--test app_state`、`--test view_state`。
+- 名指しで回す: `cargo test -p common --lib note_landing`、`cargo test -p daw_gui --test pr_widget`、`--test app_state note_nudge_lock::`、`--test app_state`、`--test app_state view_state::`。
 - 段ごとに `direnv exec . make clippy` と `make arch-lint`。
 - 画面は `scripts/wl_headless.sh` の中で撮り、明るいクリップ色と暗いクリップ色の両方を見る。
 - 場面 1〜19 を `daw_gui --script` で通し、ノートの位置・クリップの端・取り消し後の状態を確かめる。
