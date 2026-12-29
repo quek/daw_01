@@ -595,6 +595,24 @@ fn 境目のドラッグは_esc_で元に戻る() {
     assert_ne!(size(&g), before);
 }
 
+/// アレンジを畳んでいる間に格子を広げても、覚えている Mixer の高さは変わらない (変えると、アレンジを戻したときに縮んでいる)。
+#[test]
+fn アレンジを畳んで格子を広げても_mixer_の高さの記憶は変わらない() {
+    let mut g = Grid::open();
+    g.app.cur.view.look.panels.arrangement_collapsed = true;
+    let before = (g.app.ui_prefs.mixer_launcher_rows, g.app.cur.view.look.panels.mixer_frac);
+    // 畳むと Mixer が上へ伸びて、格子の位置が変わる。
+    let top = strip_tops(&g.frame(PointerFrame::default()))[0];
+    let (x, y) = (top.0 + 50.0, top.1 - HEAD_H);
+    let to = (x, y + 4.0 * CELL_H);
+    g.press((x, y), Modifiers::default());
+    g.hold(to, Modifiers::default());
+    g.hold(to, Modifiers::default());
+    g.release(to);
+    assert_eq!(g.app.ui_prefs.mixer_launcher_rows, before.0 + 4, "前提: 境目を掴んで行数を増やした");
+    assert!((g.app.cur.view.look.panels.mixer_frac - before.1).abs() < 1e-6, "{} → {}", before.1, g.app.cur.view.look.panels.mixer_frac);
+}
+
 /// Tab は、ポインタが Mixer の上なら格子を開閉し、アレンジの上なら帯の表示を替える。
 #[test]
 fn mixer_の上の_tab_は格子を開閉する() {

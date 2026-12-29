@@ -769,7 +769,7 @@ struct BoundaryGrab {
 }
 
 /// 格子とボタンの段の境目のドラッグ (Q6)。Esc で掴む前に戻る。格子の高さを 1 行単位で変え、伸ばしたぶんだけ Mixer の段の高さの記憶を
-/// 縮めて段の上端を動かさない (= フェーダーが縮む)。`pane` = Mixer の面、`column_h` = 右カラムの高さ (段の高さの
+/// 縮めて段の上端を動かさない (= フェーダーが縮む。アレンジを畳んでいる間は記憶を変えない)。`pane` = Mixer の面、`column_h` = 右カラムの高さ (段の高さの
 /// 割合の分母)。
 pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column_h: f32) {
     let handle = boundary_rect(app, pane);
@@ -818,7 +818,10 @@ pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column
     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
         app.ui_prefs.mixer_launcher_rows = rows;
         let p = app.cur.view.look.panels;
-        app.cur.view.look.panels = common::model::PanelLayout { mixer_frac: p.mixer_frac - delta_frac, ..p }.sanitized();
+        // アレンジを畳んでいる間は Mixer が残りを全部使い、段の上端は動かない。記憶を縮めると、戻したときにフェーダーが無くなる。
+        if !p.arrangement_hidden() {
+            app.cur.view.look.panels = common::model::PanelLayout { mixer_frac: p.mixer_frac - delta_frac, ..p }.sanitized();
+        }
         if released {
             app.persist_app_config();
         }
