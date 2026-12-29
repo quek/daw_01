@@ -40,6 +40,7 @@ mod midi_bind;
 mod modulation;
 mod native;
 mod native_param;
+pub mod natural_span;
 mod note_landing;
 mod note_outcome;
 mod note_overlap;

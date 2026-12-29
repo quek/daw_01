@@ -165,6 +165,11 @@ impl Player {
         (self.playhead, self.sample) = (beat, sample);
     }
 
+    /// 鳴らしたまま曲を編集する。
+    pub(super) fn edit(&mut self, song: &Song, source: &Arc<AudioSourceBuffer>) {
+        self.renderer = compile(song, source);
+    }
+
     /// いまの所から `block` frame の、拍とサンプルの対応。
     pub(super) fn tempo(&self, song: &Song, block: usize) -> BufferTempo {
         let curve = common::automation::SongTempoCurve::of(song);

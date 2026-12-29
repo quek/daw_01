@@ -33,7 +33,7 @@ use crate::stretch_engine::StretchEngine;
 
 mod take_position;
 pub use take_position::TapeCursor;
-use take_position::{TakeSpan, Timeline, place_take};
+use take_position::{EngineShare, TakeSpan, Timeline, place_take};
 
 /// Decoded sample buffer for a single `AudioSource`. Planar storage
 /// (`samples[channel][frame_idx]`). Shared via `Arc` between the IPC
@@ -176,6 +176,9 @@ pub struct RenderedEvent {
     /// dedup 済)。 Stretch mode のスペクトル render が `warp_source_frame` で
     /// 非一様タイムストレッチに使う (r.md #8 B12)。 < 2 件なら uniform stretch。
     pub beat_markers: Vec<common::model::BeatMarker>,
+    /// 拍の印のとおりに読む Stretch が、いまの曲のテンポでは元の速さで鳴らしたのと同じか。同じなら、元の速さで数えた位置に
+    /// 足すずれ ([`common::model::natural_span::natural_shift`])。compile の終わりに決める。
+    pub natural: Option<f64>,
     /// r.md #159: クリップの「置いた時点のコード」の記録を曲の拍へ写したもの (アレンジの event でトラックが追従する
     /// ときだけ、`Song::audio_event_basis`。`crate::pitch_map::PitchMap::audio_semitones` が引く)。
     pub chord_basis: common::model::AudioEventBasis,
@@ -184,7 +187,42 @@ pub struct RenderedEvent {
 impl RenderedEvent {
     /// テンポに関わらず、take の頭から素材を元の速さで読み続けるか (印の無い Slice は全体が 1 つのスライス)。
     fn plays_at_native_rate(&self) -> bool {
-        self.stretch_mode == StretchMode::Raw || (self.stretch_mode == StretchMode::Slice && self.onsets.is_empty())
+        self.stretch_mode == StretchMode::Raw
+            || (self.stretch_mode == StretchMode::Slice && self.onsets.is_empty())
+            || self.natural.is_some()
+    }
+
+    /// 伸び縮みする Stretch が、`follow` 倍の速さで鳴っている間は元の速さとみなせるか。印のある event は、鳴る範囲の全体で
+    /// 決めてある ([`Self::natural`])。
+    fn is_at_original_speed(&self, follow: f64) -> bool {
+        if self.beat_markers.len() >= 2 {
+            return self.natural.is_some();
+        }
+        let secs = (self.end_beat - self.origin_beat) * 60.0 / f64::from(self.nominal_bpm);
+        (follow - 1.0).abs() <= (common::model::natural_span::NATURAL_TOLERANCE_SECS / secs).min(MAX_SPEED_ERROR)
+    }
+}
+
+/// 元の速さとみなす、速さの差の上限 (0.2 cent)。
+const MAX_SPEED_ERROR: f64 = 1e-4;
+
+/// 拍の印のある Stretch が、元の速さで鳴らしたのと同じかを決める ([`RenderedEvent::natural`])。セルは曲のどこで鳴るか決まって
+/// いないので、テンポが動く曲では決められない。
+fn mark_natural(schedule: &mut [RenderedEvent], sources: &HashMap<AudioSourceId, Arc<AudioSourceBuffer>>, tempo: &common::tempo_map::TempoMap) {
+    for ev in schedule.iter_mut() {
+        if ev.stretch_mode != StretchMode::Stretch || ev.beat_markers.len() < 2 || (ev.cell_clip_id != 0 && tempo.varies()) {
+            continue;
+        }
+        let Some(source) = sources.get(&ev.source_id) else { continue };
+        let window = (ev.start_beat.max(ev.gate_start_beat), ev.end_beat.min(ev.gate_end_beat));
+        ev.natural = common::model::natural_span::natural_shift(
+            tempo,
+            &ev.beat_markers,
+            ev.origin_beat,
+            window,
+            source.sample_rate,
+            ev.source_start_frames,
+        );
     }
 }
 
@@ -415,6 +453,7 @@ pub fn compile_audio_schedule(
     }
     schedule.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
     let tempo = common::tempo_map::TempoMap::from_song(song);
+    mark_natural(&mut schedule, &sources, &tempo);
     let renderer = AudioClipRenderer { tempo, ..AudioClipRenderer::new(schedule, sources) };
     tracing::info!(
         n_events = renderer.schedule.len(),
@@ -598,6 +637,7 @@ fn push_clip_events(
             stretch_mode: event.stretch_mode,
             onsets: onsets_sorted,
             beat_markers: warp_markers,
+            natural: None,
             chord_basis: chord_tempo.map(|t| song.audio_event_basis(t, clip, event)).unwrap_or_default(),
         });
     }
@@ -627,6 +667,12 @@ fn needs_stretch_engine(ev: &RenderedEvent) -> bool {
 fn render_uses_engine(ev: &RenderedEvent, shift: i32) -> bool {
     ev.needs_engine
         && (ev.stretch_mode == StretchMode::Stretch || ev.formant_semitones != 0.0 || ev.follows_chords || shift != 0)
+}
+
+/// 元の速さで鳴る Stretch でも、エンジンで音色か音程を変えるか。コードに追従する event は、移動量が 0 と 0 以外を行き来しても
+/// 途切れないように、いつもエンジンを通す ([`render_uses_engine`])。
+fn changes_tone(ev: &RenderedEvent, shift: i32) -> bool {
+    ev.pitch_semitones != 0.0 || ev.formant_semitones != 0.0 || ev.follows_chords || shift != 0
 }
 
 /// 接する 2 つの発音を同時発音として数える隙間 (拍)。前の event の終わりと後ろの event の頭が同じ buffer に落ちると、
@@ -1038,12 +1084,17 @@ pub fn render_audio_events<'p>(
         // degrade した Stretch は「ピッチ比を掛けない伸縮率」で読む (= 長さと拍
         // 同期は保たれる)。 伸縮率 1.0 (= clip が project tempo と一致) では
         // 正しい出力と一致するので、実用上ほぼ無害。
-        let tape_ratio = if event.stretch_mode == StretchMode::Stretch {
-            time_stride * follow_instant
-        } else {
-            effective_pitch_ratio
+        // 元の速さで鳴っている Stretch は、Raw と同じ読み方をする (素通し)。
+        let last_el = el_start + (buf_off_end - first_i - 1) as u64;
+        let at_original_speed = event.stretch_mode == StretchMode::Stretch
+            && [follow_instant, follow_at(el_start), follow_at(last_el)].into_iter().all(|f| event.is_at_original_speed(f));
+        let tape_ratio = match event.stretch_mode {
+            StretchMode::Stretch if at_original_speed => time_stride,
+            StretchMode::Stretch => time_stride * follow_instant,
+            _ => effective_pitch_ratio,
         };
         let tape_step = |el: u64| match event.stretch_mode {
+            _ if at_original_speed => time_stride,
             StretchMode::Stretch => time_stride * follow_at(el),
             StretchMode::Repitch => read_stride * follow_at(el),
             _ => tape_ratio,
@@ -1075,7 +1126,7 @@ pub fn render_audio_events<'p>(
             }
             tape_sample_at(
                 el,
-                anchor_el(el) as f64 * tape_ratio,
+                anchor_el(el) as f64 * tape_ratio + event.natural.unwrap_or(0.0),
                 tape_step(el),
                 l_plane,
                 r_plane,
@@ -1087,11 +1138,18 @@ pub fn render_audio_events<'p>(
                 position,
             )
         };
-        let engine = if render_uses_engine(event, transpose) {
-            acquire_engine(state.engines, at, render_seq)
-        } else {
-            None
+        let share = match cursor.and_then(|c| state.repitch_accum.get_mut(c)) {
+            Some(c) if event.stretch_mode == StretchMode::Stretch => {
+                c.switch_engine(at_original_speed && !changes_tone(event, transpose), count, sample_rate)
+            }
+            _ => EngineShare::fixed(render_uses_engine(event, transpose) && !(at_original_speed && !changes_tone(event, transpose))),
         };
+        let engine = if share.needs_engine() { acquire_engine(state.engines, at, render_seq) } else { None };
+        if let Some(c) = cursor.and_then(|c| state.repitch_accum.get_mut(c))
+            && (event.stretch_mode != StretchMode::Stretch || engine.is_none())
+        {
+            c.set_engine(engine.is_some());
+        }
 
         if let Some(engine) = engine {
             let out_l = &mut state.event_l[..count];
@@ -1125,6 +1183,14 @@ pub fn render_audio_events<'p>(
                         out_l,
                         out_r,
                     );
+                    if share.blends() {
+                        let mut tape = cursor.and_then(|c| state.repitch_accum.get_mut(c));
+                        for (k, (l, r)) in out_l.iter_mut().zip(out_r.iter_mut()).enumerate() {
+                            let wet = share.at(k);
+                            let dry = if wet < 1.0 { read(el_start + k as u64, tape.as_deref_mut()) } else { (0.0, 0.0) };
+                            (*l, *r) = (dry.0 + (*l - dry.0) * wet, dry.1 + (*r - dry.1) * wet);
+                        }
+                    }
                 }
                 _ => {
                     // テープ / slice の素の出力を 1:1 (`du = 1`) で食わせ、スペクトル包絡と
@@ -1640,6 +1706,7 @@ mod render_tests {
             stretch_mode: mode,
             onsets,
             beat_markers: Vec::new(),
+                natural: None,
                 chord_basis: Default::default(),
         }];
         let mut sources = HashMap::new();
@@ -1737,6 +1804,7 @@ mod render_tests {
                 stretch_mode: StretchMode::Raw,
                 onsets: Vec::new(),
                 beat_markers: Vec::new(),
+                natural: None,
                 chord_basis: Default::default(),
             }];
             let mut sources = HashMap::new();
@@ -1849,6 +1917,7 @@ mod render_tests {
                 stretch_mode: StretchMode::Raw,
                 onsets: Vec::new(),
                 beat_markers: Vec::new(),
+                natural: None,
                 chord_basis: Default::default(),
             }];
             let mut sources = HashMap::new();
@@ -2273,6 +2342,7 @@ mod render_tests {
             stretch_mode: mode,
             onsets: Vec::new(),
             beat_markers: Vec::new(),
+                natural: None,
                 chord_basis: Default::default(),
         }
     }
@@ -2624,6 +2694,7 @@ mod render_tests {
             stretch_mode: mode,
             onsets: Vec::new(),
             beat_markers: Vec::new(),
+            natural: None,
             chord_basis: Default::default(),
         }];
         let mut sources = HashMap::new();
@@ -2889,6 +2960,7 @@ mod wave_span_binding_tests {
             stretch_mode: event.stretch_mode,
             onsets,
             beat_markers,
+                natural: None,
                 chord_basis: Default::default(),
         }];
         let mut sources = HashMap::new();
@@ -3475,6 +3547,8 @@ mod wave_span_binding_tests {
 
 #[cfg(test)]
 mod split_fidelity_tests;
+#[cfg(test)]
+mod original_speed_tests;
 #[cfg(test)]
 mod tempo_position_tests;
 

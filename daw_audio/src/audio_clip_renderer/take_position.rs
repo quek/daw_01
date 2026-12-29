@@ -39,6 +39,49 @@ pub struct TapeCursor {
     pos: f64,
     /// 鳴っているスライスの番号と、その頭の sample。
     slice: (usize, u64),
+    /// 数え方が、鳴らした sample 数か (`TakeSpan::timeline` を持つか)。
+    native: bool,
+    /// 素通しからエンジンの出力へどこまで替わったか (0 = 素通し、1 = エンジン)。鳴り始めは決まっていない (`NaN`)。
+    engine: f32,
+    /// 元の速さとみなせるようになってからの sample 数。
+    steady: usize,
+}
+
+/// 素通しとエンジンの出力をつなぐ長さ (秒)。
+const SWITCH_SECS: f64 = 0.010;
+
+/// エンジンから素通しへ戻す前に、元の速さが続くのを待つ長さ (秒)。テンポが元の値を通り過ぎるだけの所で、行き来しない。
+const STEADY_SECS: f64 = 0.050;
+
+/// 1 区間の、エンジンの出力の割合。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct EngineShare {
+    from: f32,
+    to: f32,
+    per_sample: f32,
+}
+
+impl EngineShare {
+    /// 途中で替わらない。
+    pub(super) fn fixed(engine: bool) -> Self {
+        let share = if engine { 1.0 } else { 0.0 };
+        Self { from: share, to: share, per_sample: 1.0 }
+    }
+
+    pub(super) fn needs_engine(self) -> bool {
+        self.from > 0.0 || self.to > 0.0
+    }
+
+    /// 素通しの出力も要るか。
+    pub(super) fn blends(self) -> bool {
+        self.from < 1.0 || self.to < 1.0
+    }
+
+    /// 区間の頭から `k` sample 目。
+    pub(super) fn at(self, k: usize) -> f32 {
+        let moved = self.per_sample * k as f32;
+        if self.to > self.from { (self.from + moved).min(self.to) } else { (self.from - moved).max(self.to) }
+    }
 }
 
 impl TapeCursor {
@@ -52,7 +95,31 @@ impl TapeCursor {
         last_el: u64::MAX,
         pos: 0.0,
         slice: (usize::MAX, 0),
+        native: false,
+        engine: f32::NAN,
+        steady: 0,
     };
+
+    /// この先 `frames` sample の、エンジンの出力の割合。`original` = 元の速さとみなせる (素通しでよい)。鳴り始めはすぐに、
+    /// 鳴っている間は短くつないで切り替える。
+    pub(super) fn switch_engine(&mut self, original: bool, frames: usize, sample_rate: u32) -> EngineShare {
+        let rate = f64::from(sample_rate);
+        self.steady = if original { self.steady.saturating_add(frames) } else { 0 };
+        if self.engine.is_nan() {
+            self.engine = if original { 0.0 } else { 1.0 };
+        }
+        let settled = self.steady as f64 >= STEADY_SECS * rate;
+        let to = if original && (settled || self.engine < 1.0) { 0.0 } else { 1.0 };
+        #[allow(clippy::cast_possible_truncation)]
+        let share = EngineShare { from: self.engine, to, per_sample: (1.0 / (SWITCH_SECS * rate)) as f32 };
+        self.engine = share.at(frames);
+        share
+    }
+
+    /// エンジンを使わずに鳴らした / エンジンだけで鳴らした。
+    pub(super) fn set_engine(&mut self, engine: bool) {
+        self.engine = if engine { 1.0 } else { 0.0 };
+    }
 
     /// `el` が、最後に読んだ次の sample か。
     fn reads_on(&self, el: u64) -> bool {
@@ -182,10 +249,14 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
     if !continues(cursor) {
         *cursor = TapeCursor { key: span.key, next_el: start, ..TapeCursor::IDLE };
     }
+    if cursor.native != span.timeline.is_some() {
+        // 鳴っている間に数え方が替わった (クリップの設定か、曲のテンポが編集された)。
+        (cursor.native, cursor.next_el, cursor.last_el) = (span.timeline.is_some(), start, u64::MAX);
+    }
     let el_start = cursor.next_el;
     cursor.stamp = stamp;
     cursor.next_el = el_start.saturating_add(span.frames as u64);
     cursor.next_beat = span.beat + span.beats;
-    cursor.next_on_timeline = span.timeline.as_ref().map_or(0.0, |t| t.elapsed(cursor.next_beat));
+    cursor.next_on_timeline = span.timeline.as_ref().map_or(f64::NAN, |t| t.elapsed(cursor.next_beat));
     (pick, el_start)
 }

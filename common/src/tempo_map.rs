@@ -48,8 +48,8 @@ pub struct TempoMap {
     tail_bpm: f64,
     /// 曲がテンポカーブを持つか ([`Self::is_automated`])。
     automated: bool,
-    /// テンポが動く曲か ([`Self::varies`])。
-    varies: bool,
+    /// テンポ宛の変調があるか ([`Self::is_modulated`])。
+    modulated: bool,
     /// 1 拍の秒数の最大 (= 曲で一番遅いテンポ、[`Self::max_seconds_per_beat`])。
     max_secs_per_beat: f64,
 }
@@ -111,7 +111,7 @@ impl TempoMap {
             .iter()
             .any(|r| r.enabled && r.target == crate::model::AutomationTarget::SongTempo);
         let max_secs_per_beat = marks.windows(2).map(|w| secs_per_beat(w[0], w[1])).fold(60.0 / tail_bpm, f64::max);
-        Self { marks, tail_bpm, automated, varies: automated || modulated, max_secs_per_beat }
+        Self { marks, tail_bpm, automated, modulated, max_secs_per_beat }
     }
 
     /// 1 拍の秒数の最大 (曲で一番遅いテンポでの 1 拍)。
@@ -131,7 +131,19 @@ impl TempoMap {
     /// 一致するとは限らない (表は変調を含まない)。
     #[must_use]
     pub fn varies(&self) -> bool {
-        self.varies
+        self.automated || self.modulated
+    }
+
+    /// 元の曲がテンポ宛の変調を持つか。鳴っているテンポは、この表からは分からない。
+    #[must_use]
+    pub fn is_modulated(&self) -> bool {
+        self.modulated
+    }
+
+    /// 拍 `from` と `to` の間にある表の点 (拍、昇順)。点と点の間のテンポは一定とみなせる。
+    pub fn marks_between(&self, from: f64, to: f64) -> impl Iterator<Item = f64> + '_ {
+        let first = self.marks.partition_point(|m| m.0 <= from);
+        self.marks[first..].iter().map(|m| m.0).take_while(move |beat| *beat < to)
     }
 
     /// 先頭の刻みのテンポでの 1 拍の秒数 (曲頭より前へ外挿する)。
