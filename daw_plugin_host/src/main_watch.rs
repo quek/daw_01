@@ -176,6 +176,8 @@ pub(crate) fn device_of(cmd: &PluginCommand) -> Option<DeviceAddr> {
         SetSlotPlugin { device, .. }
         | RemoveSlotPlugin { device }
         | RefreshKeyNames { device }
+        | AskParamTexts { device, .. }
+        | ReadParamText { device, .. }
         | OpenSlotGuiEmbedded { device, .. }
         | CloseSlotGui { device }
         | ResizeSlotGui { device, .. }
