@@ -25,7 +25,7 @@ use crate::plugin_instance::{
 use crate::process_scaffold::{ModLedger, alloc_planar, copy_aux_inputs_planar, copy_input_planar, fold_mod_offset};
 
 use super::packet;
-use super::ports::{Designation, PortKind, PortLayout};
+use super::ports::{PortKind, PortLayout};
 use super::time::{POSITION_BODY_MAX, TimeUrids, TransportTracker};
 use super::ui::DspLink;
 use super::worker::WorkerRt;
@@ -335,7 +335,7 @@ impl Lv2AudioHalf {
         });
     }
 
-    /// main thread の書き換えと、ホストが値を決めるポート (designation) を `control` へ入れ、atom を戻す。
+    /// main thread の書き換えと、ホストが値を決めるポート (`lv2:freeWheeling`) を `control` へ入れ、atom を戻す。
     fn prepare_run(&mut self) {
         if self.shared.dirty.swap(false, Ordering::Acquire) {
             for &i in &self.layout.control_inputs {
@@ -346,11 +346,8 @@ impl Lv2AudioHalf {
             }
         }
         let freewheel = self.shared.freewheel.load(Ordering::Relaxed);
-        for &(i, d) in &self.layout.designated_inputs {
-            self.control[i as usize] = match d {
-                Designation::FreeWheeling if !freewheel => 0.0,
-                _ => 1.0,
-            };
+        for &i in &self.layout.freewheel_inputs {
+            self.control[i as usize] = f32::from(u8::from(freewheel));
         }
         let urids = self.urids;
         for a in &mut self.atoms {

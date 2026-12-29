@@ -9,7 +9,7 @@
 //! - note の入力 / 出力 = `midi:MidiEvent` を `atom:supports` する AtomPort (それぞれ最初の 1 つ)。
 //! - param = 指定 (designation) の無い ControlPort 入力。id は **ポートの index** (TTL が定める安定な番号)。
 //!
-//! audio thread が毎 buffer 見るポートは、読むときに一覧 (`designated_inputs` / `control_outputs` …) にしておく
+//! audio thread が毎 buffer 見るポートは、読むときに一覧 (`freewheel_inputs` / `control_outputs` …) にしておく
 //! (全ポートを毎 buffer 舐めない — プラグインによっては数百ある)。
 
 use std::ffi::{CStr, CString};
@@ -42,7 +42,8 @@ pub enum Designation {
     None,
     /// `lv2:freeWheeling` — 書き出し (offline) 中は 1。
     FreeWheeling,
-    /// `lv2:enabled` — 常に 1 (daw_01 の bypass はホスト側で済ませる)。
+    /// `lv2:enabled` — プラグイン自身のバイパス。プラグインの UI だけが動かす (daw_01 の bypass はホスト側で済ませる)。
+    /// 既定は TTL によらず 1。
     Enabled,
     /// `lv2:latency` / `lv2:reportsLatency` — プラグインが出す latency (sample)。
     Latency,
@@ -84,8 +85,8 @@ pub struct PortLayout {
     pub latency_port: Option<u32>,
     /// 入力の制御ポート (param と designation の両方)。
     pub control_inputs: Vec<u32>,
-    /// ホストが値を決める入力 (`lv2:freeWheeling` / `lv2:enabled`)。
-    pub designated_inputs: Vec<(u32, Designation)>,
+    /// `lv2:freeWheeling` の入力 (ホストが値を決める)。
+    pub freewheel_inputs: Vec<u32>,
     /// 出力の制御ポート (latency / メーター)。
     pub control_outputs: Vec<u32>,
     /// `time:Position` を受ける atom 入力がある。
@@ -122,8 +123,8 @@ impl PortLayout {
             PortKind::Atom { midi: true, .. } if self.midi_out.is_none() => self.midi_out = Some(i),
             PortKind::Control { .. } if p.input => {
                 self.control_inputs.push(i);
-                if matches!(p.designation, Designation::FreeWheeling | Designation::Enabled) {
-                    self.designated_inputs.push((i, p.designation));
+                if p.designation == Designation::FreeWheeling {
+                    self.freewheel_inputs.push(i);
                 }
             }
             PortKind::Control { .. } => {
@@ -147,6 +148,12 @@ impl PortLayout {
             PortKind::Control { min, max, .. } => Some((min, max)),
             _ => None,
         }
+    }
+
+    /// プラグインの UI が書いてよいポート (param と `lv2:enabled`) の (min, max)。
+    pub fn ui_range(&self, port: u32) -> Option<(f32, f32)> {
+        let enabled = self.ports.get(port as usize).is_some_and(|p| p.input && p.designation == Designation::Enabled);
+        if enabled { Some((0.0, 1.0)) } else { self.param_range(port) }
     }
 
     /// atom ポートの容量の最大 (`buf-size:sequenceSize` の option と、UI ⇄ DSP の ring の大きさ)。
@@ -222,6 +229,7 @@ fn read_port(
     let input = is_a(nodes.input_port);
     anyhow::ensure!(input || is_a(nodes.output_port), "port {symbol_s} is neither input nor output");
     let sample_rate_relative = has(nodes.sample_rate);
+    let designation = designation_of(world, plugin, port);
 
     let kind = if is_a(nodes.audio_port) {
         PortKind::Audio
@@ -233,6 +241,9 @@ fn read_port(
             min *= sr;
             max *= sr;
             default *= sr;
+        }
+        if designation == Designation::Enabled {
+            default = 1.0;
         }
         PortKind::Control { min, max, default }
     } else if is_a(nodes.cv_port) {
@@ -259,7 +270,7 @@ fn read_port(
         name,
         input,
         kind,
-        designation: designation_of(world, plugin, port),
+        designation,
         side_chain: has(nodes.is_side_chain),
         stepped: has(nodes.integer) || has(nodes.toggled) || has(nodes.enumeration),
         sample_rate_relative,

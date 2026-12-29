@@ -176,6 +176,26 @@ fn ui_control_write_reaches_dsp_and_daw() {
     assert_eq!(*seen.lock().unwrap(), vec![(param.id, f64::from(target))]);
 }
 
+/// プラグイン自身のバイパス (`lv2:enabled`) は UI から切り替えられ、保存もされる。切り替えるまでは入っている。
+#[test]
+fn the_ui_can_turn_the_plugins_own_bypass_on_and_it_is_saved() {
+    const ENABLE: u32 = 2;
+    let bundle = env_path("DAW01_TEST_LV2_X42").join("fil4.lv2");
+    let mut p = load_from(&bundle, FIL4, 48_000.0);
+    start(&mut p, 48_000.0);
+    let silence = vec![0.0f32; FRAMES as usize];
+    process(&p, &[], &[], &[&silence, &silence]);
+    assert_eq!(p.dsp_value(ENABLE), 1.0);
+    p.ui_link().unwrap().ui_writes_float(ENABLE, 0.0);
+    process(&p, &[], &[], &[&silence, &silence]);
+    assert_eq!(p.dsp_value(ENABLE), 0.0);
+
+    let saved = p.state_save().unwrap().unwrap();
+    let mut again = load_from(&bundle, FIL4, 48_000.0);
+    again.state_load(&saved).unwrap();
+    assert_eq!(again.control_value(ENABLE), Some(0.0));
+}
+
 /// 変調の割り当てを消す (= 変調の event が来なくなる) と、つまみは元の値に戻る。
 #[test]
 fn dropped_modulation_returns_the_port_to_its_value() {

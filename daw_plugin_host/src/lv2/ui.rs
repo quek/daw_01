@@ -207,7 +207,7 @@ impl UiLink {
     /// UI からの制御ポートへの書き込み (`write_function` の protocol 0)。保存する値・UI へ戻す値・次の `run` に渡す値は
     /// 1 つの写し ([`ControlShared`]) なので、`run` が回っていなくても (バイパス中) ここで全部が新しくなる。
     fn write_control(&self, port: u32, value: f32) {
-        let Some((min, max)) = self.layout.param_range(port) else {
+        let Some((min, max)) = self.layout.ui_range(port) else {
             return;
         };
         let v = value.clamp(min, max);
@@ -215,7 +215,9 @@ impl UiLink {
             slot.set(v);
         }
         self.shared.set_from_main(port, v);
-        (self.callbacks.on_param_value)(port, f64::from(v));
+        if self.layout.param_range(port).is_some() {
+            (self.callbacks.on_param_value)(port, f64::from(v));
+        }
         self.callbacks.report_user_change("lv2 ui write");
     }
 

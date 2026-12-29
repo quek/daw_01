@@ -36,7 +36,7 @@ use crate::plugin_instance::{
 use super::audio::{ControlShared, Lv2AudioHalf, RtInstance};
 use super::features::{self, HostFeatures};
 use super::ffi::{self, LilvInstance, LilvPlugin};
-use super::ports::{Designation, PortKind, PortLayout};
+use super::ports::{PortKind, PortLayout};
 use super::time::TimeUrids;
 use super::ui::{InstantiateArgs, UiInfo, UiInstance, UiLibrary, UiLink};
 use super::worker::{Worker, WorkerRt};
@@ -523,7 +523,7 @@ impl LoadedPlugin for Lv2Plugin {
         if let Some(w) = &self.instance.worker {
             w.set_offline(offline);
         }
-        self.layout.designated_inputs.iter().any(|&(_, d)| d == Designation::FreeWheeling)
+        !self.layout.freewheel_inputs.is_empty()
     }
 
     /// `lv2:reportsLatency` の出力ポートの値 (activate の `run(0)` と、各 `run` の後に更新される)。
