@@ -8,7 +8,8 @@
 //!
 //! 着地先の解き方は落とす側 (`view::capture_drop`) と同じ規則。
 
-use super::draw::{ghost_style, push_rounded, push_slot_ghosts};
+use super::draw::{ghost_style, push_slot_ghosts};
+use super::parts::push_rounded;
 use super::*;
 use crate::app_types::ProjectTransferPayload;
 use crate::clipboard::{ClipboardPayload, LauncherCellCopy, cells_from_clips};

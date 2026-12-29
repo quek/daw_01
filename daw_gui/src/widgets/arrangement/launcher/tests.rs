@@ -320,9 +320,9 @@ fn セルの標識はどの塗りの上でも読める() {
         // チップ有り (進捗 / 数字 / hover 中のボタン) と、チップ無し (平常時のセルの
         // ボタン = 塗りの上に直置き) の両方。
         for (kind, ind) in [
-            ("チップ有り", draw::indicator_on(&p, bg)),
-            ("チップ無し", draw::bare_indicator(&p, bg, false, false)),
-            ("クローム面", draw::indicator_on(&p, bg).on_chrome(&p)),
+            ("チップ有り", parts::indicator_on(&p, bg)),
+            ("チップ無し", parts::bare_indicator(&p, bg, false, false)),
+            ("クローム面", parts::indicator_on(&p, bg).on_chrome(&p)),
         ] {
             let ratio = contrast_ratio(ind.ink, ind.eff_bg);
             assert!(
@@ -341,7 +341,7 @@ fn 進捗バーはどの塗りの上でも溝と区別できる() {
     const MIN: f32 = 3.0;
     let p = Palette::dark();
     for (name, bg) in cell_backgrounds() {
-        let ind = draw::indicator_on(&p, bg);
+        let ind = parts::indicator_on(&p, bg);
         let bar = p.adapt_on(ind.eff_bg, p.meter_green);
         let ratio = contrast_ratio(bar, ind.eff_bg);
         assert!(

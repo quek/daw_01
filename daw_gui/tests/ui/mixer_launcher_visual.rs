@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use common::protocol::PluginCommand;
+use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use daw_gui::app::{AppData, AppEvent};
@@ -23,13 +23,18 @@ use daw_ui_renderer::{OffscreenRenderer, Scene};
 
 use crate::gpu;
 
-const W: u32 = 1280;
-const H: u32 = 900;
+pub(crate) const W: u32 = 1280;
+pub(crate) const H: u32 = 900;
 /// `view/mixer_columns.rs` の strip 幅 (`STRIP_WIDTH`、crate の外からは見えない)。
 const STRIP_WIDTH: f32 = 80.0;
 
 fn build_app(theme: &str) -> AppData {
-    let (audio_tx, _audio_rx) = mpsc::unbounded_channel();
+    build_app_with_audio(theme).0
+}
+
+/// [`build_app`] と、engine へ送った命令の受け口 (`mixer_launcher_input` が見る)。
+pub(crate) fn build_app_with_audio(theme: &str) -> (AppData, UnboundedReceiver<AudioCommand>) {
+    let (audio_tx, audio_rx) = mpsc::unbounded_channel();
     let (plugin_tx, plugin_rx): (_, UnboundedReceiver<PluginCommand>) = mpsc::unbounded_channel();
     let event_dispatcher: Arc<dyn BackgroundDispatcher> = RecordingDispatcher::new();
     let job_dispatcher: Arc<dyn JobDispatcher> = Arc::new(NoopJobDispatcher);
@@ -59,7 +64,7 @@ fn build_app(theme: &str) -> AppData {
     song.ensure_clip_contents();
     app.cur.song_doc.replace_song(song);
     app.cur.view.look.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
-    app
+    (app, audio_rx)
 }
 
 fn render(renderer: &mut OffscreenRenderer, app: &AppData, name: &str) -> (Scene, Vec<u8>) {
@@ -81,7 +86,7 @@ fn render(renderer: &mut OffscreenRenderer, app: &AppData, name: &str) -> (Scene
 }
 
 /// ストリップの背景 (幅 80px、背の高い矩形) の上端。左から順に。
-fn strip_tops(scene: &Scene) -> Vec<(f32, f32)> {
+pub(crate) fn strip_tops(scene: &Scene) -> Vec<(f32, f32)> {
     let mut v: Vec<(f32, f32)> = scene
         .iter_rects()
         .filter(|r| (r.rect.w - STRIP_WIDTH).abs() < 0.01 && r.rect.h > 100.0)

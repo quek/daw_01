@@ -288,18 +288,9 @@ pub(crate) fn dispatch(
             // 記号 (▶ / ■ / まとめセルの ▶) は撃つ / 止めるだけのボタンで、選択 (= 焦点、焦点と選択は 1 つ) は
             // 動かさない — 中身のあるセルの ▶ と同じ。選んだセルを残したまま別の行を止められる。位置を選ぶのは
             // 記号の外の本体 (`Zone::CellBody`)。
-            //
-            // r.md #126: 空セルの ■ は「その行を止める」ボタン (`launcher_bridge` が
-            // `Launch` を `StopRow` に倒す)。 Alt+click はそれを量子化抜きで今すぐ止める —
-            // 即時性は `Launch` では運べないので、ここで直接 `StopRow` にする。 まとめセル
-            // (グループ行) は子を撃つ操作なので対象外。
-            let group = f.launcher_view.rows.get(&cell.row).is_some_and(|r| r.group);
-            if alt && cell.is_empty() && !group {
-                s.pending_intents.push(LauncherIntent::StopRow { row: cell.row, immediate: true });
-            } else {
-                for c in launch_cells {
-                    s.pending_intents.push(LauncherIntent::Launch { cell: c, immediate: alt });
-                }
+            // 空セルの分は `launcher_bridge` が「その行を止める」に倒す。Alt = 量子化を待たずに今すぐ。
+            for c in launch_cells {
+                s.pending_intents.push(LauncherIntent::Launch { cell: c, immediate: alt });
             }
             s.held_button = Some(LauncherButton::Cell(cell));
             claim.session = true;

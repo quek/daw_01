@@ -35,6 +35,7 @@ use crate::view::{icons, mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
 use crate::widgets::arrangement::launcher::LauncherCellView;
 use crate::widgets::arrangement::launcher::build::{CellShares, lane_cell_view, track_cell_view};
+use crate::widgets::arrangement::launcher::parts::{self, CellTouch};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// 格子 1 行 (シーン 1 つ) の高さ (px)。
@@ -50,9 +51,11 @@ pub const DEFAULT_ROWS: u32 = 8;
 pub const MAX_ROWS: u32 = 64;
 /// 格子を伸ばしても、ストリップ (フェーダー) に必ず残す高さ (px)。
 const MIN_STRIP_ROOM: f32 = 220.0;
-/// ▶ の幅 (px)。
-const LAUNCH_W: f32 = 16.0;
+/// 常設の帯の ■ と、シーンの列の ▶ の幅 (px)。
+const BUTTON_W: f32 = 16.0;
 const FONT: f32 = 10.0;
+/// 避ける場所が無い ([`pressed`] / [`hovered`] の `avoid`)。
+const NOWHERE: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 /// 受け持ち枠の線の太さ (px)。
 const RING_W: f32 = 2.0;
 
@@ -114,6 +117,10 @@ struct ColView {
     live: LauncherRowLive,
     /// 自分のセルを持てる行か (純粋なグループトラックは持たない、`row_accepts_cells`)。
     takes_cells: bool,
+    /// ランチャーが握れる行か (テンポ / 拍子のレーンは握れない)。止める ■ を出す条件で、純粋なグループにも出る。
+    launchable: bool,
+    /// 録音待機のトラックか (空セルの記号が ● になる)。
+    armed: bool,
 }
 
 /// 縦スクロールの下限 (最初に見える行の最大): 最後のシーンの下に、少なくとも 1 行の空きの行が見えるところまで
@@ -179,7 +186,7 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
     let keep = |scene_id: u32, clip_id: u32, playing: Option<u32>| {
         ctx.shown.contains(&scene_id) || playing == Some(clip_id)
     };
-    let (live, cells) = match row {
+    let (live, cells, launchable, armed) = match row {
         LauncherRow::Track(id) => {
             let t = song.track_by_id(id)?;
             let live = app.launcher_row_live(id, 0, t.launcher, |cid| {
@@ -193,7 +200,7 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
                 .filter(|sc| keep(sc.scene_id, sc.clip.id, playing))
                 .map(|sc| (sc.scene_id, track_cell_view(app, t, sc, enabled, ctx.shares)))
                 .collect();
-            (live, cells)
+            (live, cells, true, t.armed)
         }
         LauncherRow::Lane(k) => {
             let lane = song.automation_lane_by_key(k.track, k.lane)?;
@@ -207,27 +214,44 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
                 .filter(|sc| keep(sc.scene_id, sc.clip.id, playing))
                 .map(|sc| (sc.scene_id, lane_cell_view(app, lane, sc, ctx.shares)))
                 .collect();
-            (live, cells)
+            (live, cells, lane.target.accepts_launcher_cells(), false)
         }
     };
     let takes_cells = crate::handler::launcher_cells::row_accepts_cells(song, row);
-    Some(ColView { cells, live, takes_cells })
+    Some(ColView { cells, live, takes_cells, launchable, armed })
 }
 
 fn send(ui: &mut Ui<'_, AppData>, ev: LauncherEvent) {
     push_event(ui, AppEvent::Launcher(ev));
 }
 
-/// ▶ の press。押したら `launch` を撃って、離しを預ける (`view::mouse_hold`)。`avoid` (境目のつかみ代) の上では
-/// 取らない。
-fn press_launch(app: &AppData, ui: &mut Ui<'_, AppData>, id: WidgetId, rect: Rect, avoid: Rect, launch: LauncherEvent) {
+/// ボタンや空セルの press: このフレームに `rect` の上で押したか (`avoid` = 境目のつかみ代の上では取らない)。
+/// 離したときでなく押した瞬間に効かせる (ランチャー帯と同じ)。
+fn pressed(ui: &mut Ui<'_, AppData>, id: WidgetId, rect: Rect, avoid: Rect) -> bool {
     let pointer = ui.pointer();
-    let inside = !ui.has_open_popups()
-        && pointer.pos.is_some_and(|(x, y)| rect.contains(x, y) && !avoid.contains(x, y));
-    if !(pointer.primary_just_pressed && inside) {
+    let inside = pointer.pos.is_some_and(|(x, y)| rect.contains(x, y) && !avoid.contains(x, y));
+    let hit = pointer.primary_just_pressed && inside && !ui.has_open_popups();
+    if hit {
+        ui.claim_press(id);
+    }
+    hit
+}
+
+/// `rect` に乗っているか (popup の下・ドラッグの通り道・境目のつかみ代の上は光らない = 押せる場所だけ光る)。
+fn hovered(ui: &Ui<'_, AppData>, rect: Rect, avoid: Rect) -> bool {
+    !ui.has_open_popups() && ui.hover_pos().is_some_and(|(x, y)| rect.contains(x, y) && !avoid.contains(x, y))
+}
+
+/// `id` の記号を押したままか。
+fn holding(ui: &Ui<'_, AppData>, id: WidgetId) -> bool {
+    ui.pointer().primary_pressed && ui.press_owner() == Some(id)
+}
+
+/// ▶ の press。押したら `launch` を撃って、離しを預ける (`view::mouse_hold`)。
+fn press_launch(app: &AppData, ui: &mut Ui<'_, AppData>, id: WidgetId, rect: Rect, avoid: Rect, launch: LauncherEvent) {
+    if !pressed(ui, id, rect, avoid) {
         return;
     }
-    ui.claim_press(id);
     let press = HeldPress::launch(app.pk(), std::slice::from_ref(&launch));
     send(ui, launch);
     mouse_hold::hold(ui, press);
@@ -334,26 +358,27 @@ fn draw_cell(
     let r = Rect { x: slot.x + 1.0, y: slot.y + 1.0, w: slot.w - 2.0, h: slot.h - 2.0 };
     // 部品の id は表示位置で作る (空きの行はシーンの id が無い = 0 で重なる)。
     let wid = WidgetId::ROOT.child((b"mixer_launcher_cell", row, scene_index));
+    // 記号 (▶ / ■ / ●) の押せる範囲と、その右の本体。帯のセルと同じ分け方。
+    let launch = parts::launch_hit_rect(r, &view.style);
+    let body = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
+    let play_id = wid.child(b"play");
+    let touch = CellTouch {
+        launch_hover: hovered(ui, launch, view.handle),
+        body_hover: hovered(ui, body, view.handle),
+        held: holding(ui, play_id),
+    };
     let Some(cell) = col.cells.get(&scene_id).filter(|_| scene_id != 0) else {
-        // 空セル: 押した瞬間にその位置を選ぶ (選択集合は空で焦点がここへ。ランチャー帯の空セルと同じく、掴む実体が無いので
-        // drag と区別せず押したときに、押した時点の修飾で — セルの click と同じ意味)。ダブルクリックで作る。
+        ui.push_rect(RectCommand { rect: slot, fill: p.window_bg, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
+        if col.launchable {
+            ui.heavy(("mixer_launcher_empty", row, scene_index), |hctx| {
+                parts::push_empty_cell(hctx, &view.style, r, p.window_bg, col.armed, touch);
+            });
+        }
         // 焦点が居れば選択と同じ枠。
-        push_box(ui, r, p.window_bg, p.border, r);
         if view.focus == Some(crate::state::LauncherFocus { row, scene_index }) {
             push_selection_ring(ui, view, r);
         }
-        let pointer = ui.pointer();
-        if pointer.primary_just_pressed && !ui.has_open_popups() && pointer.pos.is_some_and(|(x, y)| r.contains(x, y)) {
-            ui.claim_press(wid);
-            let modifier = SelectModifier::from_modifiers(pointer.modifiers.shift, pointer.modifiers.ctrl);
-            send(ui, LauncherEvent::SelectSlot { row, scene_index, modifier, pane: LauncherPane::Mixer });
-        }
-        if col.takes_cells && !ui.has_open_popups() && ui.take_double_click_in_rect(r).is_some() {
-            send(ui, LauncherEvent::CreateCell { row, scene_index });
-        }
-        if col.takes_cells {
-            crate::view::launcher_bridge::cell_menu(app, ui, None, row, scene_index, r, crate::state::RenameSurface::Mixer);
-        }
+        empty_cell_input(app, ui, view, (row, col), (play_id, wid), scene_index, [r, launch, body]);
         return;
     };
     let key = crate::handler::launcher_cells::cell_key_in_row(row, cell.clip_id);
@@ -361,11 +386,11 @@ fn draw_cell(
     push_box(ui, r, fill, Color::TRANSPARENT, r);
     let ink = p.ink_for(fill);
     push_curve(ui, view, cell, r, ink);
-    let launch = Rect { w: LAUNCH_W.min(r.w), ..r };
     let queued = col.live.queued.is_some_and(|(id, _)| id == cell.clip_id);
-    // ▶: 予約中は点滅 (押しても変化が無いと「押せていない」としか読めない)。
-    let glyph_color = if queued && view.blink { p.meter_green } else { ink };
-    ui.push_lines(icons::play_triangle(launch, glyph_color, Some(r)));
+    // ▶: 予約中は点滅 (押しても変化が無いと「押せていない」としか読めない)。乗せた / 押した / 点滅の見せ方は帯と同じ。
+    ui.heavy(("mixer_launcher_play", row, scene_index), |hctx| {
+        parts::push_cell_launch(hctx, &view.style, r, fill, cell.follow, touch, queued && view.blink);
+    });
     let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w - 2.0).max(0.0), ..r };
     ui.label_at_clipped(("mixer_launcher_name", row, scene_index), &cell_label(view, cell), text_row(label), FONT, ink);
     // r.md #91: 共有グループの連動ハイライト (ランチャー帯と同じ印・同じ順 = 走行 / 選択の枠より前)。
@@ -386,8 +411,7 @@ fn draw_cell(
     // 右クリック = ランチャー帯と同じメニュー。
     let immediate = ui.pointer().modifiers.alt;
     let play = LauncherEvent::LaunchCell { cell: key, pressed: true, immediate };
-    press_launch(app, ui, wid.child(b"play"), launch, view.handle, play);
-    let body = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
+    press_launch(app, ui, play_id, launch, view.handle, play);
     // 境目のつかみ代の上で押したなら、ドラッグを始めない (始まった後は掴んだまま続ける)。
     let pointer = ui.pointer();
     let on_handle = pointer.primary_just_pressed && pointer.pos.is_some_and(|(x, y)| view.handle.contains(x, y));
@@ -401,6 +425,37 @@ fn draw_cell(
         send(ui, LauncherEvent::OpenCellEditor(key));
     }
     crate::view::launcher_bridge::cell_menu(app, ui, Some(key), row, scene_index, r, crate::state::RenameSurface::Mixer);
+}
+
+/// 空セルの入力。記号 = その行を止める、本体 = 位置を選ぶ (ダブルクリックで作る)。どちらも押した瞬間に、押した時点の
+/// 修飾で (掴む実体が無いので drag と区別しない)。ランチャーが握れない行には何もしない。`[r, launch, body]` = セル・記号の押せる範囲・その右。
+fn empty_cell_input(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    view: &View,
+    (row, col): (LauncherRow, &ColView),
+    (play_id, body_id): (WidgetId, WidgetId),
+    scene_index: usize,
+    [r, launch, body]: [Rect; 3],
+) {
+    if !col.launchable {
+        return;
+    }
+    let m = ui.pointer().modifiers;
+    if pressed(ui, play_id, launch, view.handle) {
+        send(ui, LauncherEvent::StopRow { row, immediate: m.alt });
+    }
+    if pressed(ui, body_id, body, view.handle) {
+        let modifier = SelectModifier::from_modifiers(m.shift, m.ctrl);
+        send(ui, LauncherEvent::SelectSlot { row, scene_index, modifier, pane: LauncherPane::Mixer });
+    }
+    if !col.takes_cells {
+        return;
+    }
+    if !ui.has_open_popups() && ui.take_double_click_in_rect(body).is_some() {
+        send(ui, LauncherEvent::CreateCell { row, scene_index });
+    }
+    crate::view::launcher_bridge::cell_menu(app, ui, None, row, scene_index, r, crate::state::RenameSurface::Mixer);
 }
 
 /// このフレームに掴んでいるセル (掴んだセル, ドラッグ)。行き先は全部の列を描いた後で決める
@@ -456,7 +511,7 @@ pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, co
     let released = d.kind == daw_ui_core::DragKind::Released;
     if d.delta.0.hypot(d.delta.1) < DRAG_SLOP {
         if released {
-            let m = d.start_modifiers;
+            let m = d.modifiers;
             let modifier = SelectModifier::from_modifiers(m.shift, m.ctrl);
             send(ui, LauncherEvent::SelectCell { cell: from, modifier, pane: LauncherPane::Mixer });
         }
@@ -500,8 +555,8 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView
     let p = &app.theme.core;
     let r = Rect { x: slot.x, y: slot.y + 1.0, w: slot.w, h: slot.h - 2.0 };
     let playing = col.live.playback.playing_clip_id().and_then(|id| col.cells.values().find(|c| c.clip_id == id));
-    let stop = Rect { x: r.x + r.w - LAUNCH_W, w: LAUNCH_W, ..r };
-    let body = Rect { w: (r.w - LAUNCH_W).max(0.0), ..r };
+    let stop = Rect { x: r.x + r.w - BUTTON_W, w: BUTTON_W, ..r };
+    let body = Rect { w: (r.w - BUTTON_W).max(0.0), ..r };
     match playing {
         Some(c) => {
             push_box(ui, body, c.color, Color::TRANSPARENT, clip);
@@ -514,11 +569,16 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView
         }
         None => push_box(ui, body, p.header, p.border, clip),
     }
-    // ■: ランチャーが握っている行だけ (アレンジ主導の行を止めると、鳴っていたアレンジまで黙る)。
-    if col.live.playback.is_launcher() {
-        push_box(ui, icons::stop_square(stop), icons::symbol_ink(p, p.panel), Color::TRANSPARENT, clip);
-        let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| stop.contains(x, y) && clip.contains(x, y));
-        if ui.primary_click(WidgetId::ROOT.child((b"mixer_launcher_stop", row)), inside).clicked {
+    // ■: 握れる行に常に出す (帯と同じ)。アレンジの行でも、止めればアレンジのクリップが黙る。止める予約の間は点滅。
+    if col.launchable {
+        let stop_queued = col.live.queued.is_some_and(|(id, _)| id == common::audio_bridge::LAUNCHER_QUEUED_STOP);
+        let id = WidgetId::ROOT.child((b"mixer_launcher_stop", row));
+        let hit = stop.intersect(clip);
+        let over = hovered(ui, hit, NOWHERE);
+        ui.heavy(("mixer_launcher_stop", row), |hctx| {
+            hctx.with_clip_rect(clip, |hctx| parts::push_stop_button(hctx, stop, p.panel, over, stop_queued && view.blink));
+        });
+        if pressed(ui, id, hit, NOWHERE) {
             let immediate = ui.pointer().modifiers.alt;
             send(ui, LauncherEvent::StopRow { row, immediate });
         }
@@ -560,7 +620,7 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
             let r = Rect { x: rect.x + 2.0, y: y + 1.0, w: rect.w - 4.0, h: CELL_H - 2.0 };
             push_box(ui, r, scene.color, Color::TRANSPARENT, rect);
             let ink = p.ink_for(scene.color);
-            let launch = Rect { w: LAUNCH_W, ..r };
+            let launch = Rect { w: BUTTON_W, ..r };
             ui.push_lines(icons::play_triangle(launch, ink, Some(r)));
             let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
             ui.label_at_clipped(("mixer_launcher_scene_name", scene.id), &scene.name, text_row(label), FONT, ink);
@@ -575,11 +635,11 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
     let band = Rect { x: rect.x + 2.0, y: rect.y + grid_h + 1.0, w: rect.w - 4.0, h: BAND_H - 2.0 };
     push_box(ui, band, p.header, p.border, rect);
     let square = Rect { x: band.x + 2.0, w: band.h, ..band };
-    push_box(ui, icons::stop_square(square), icons::symbol_ink(p, p.header), Color::TRANSPARENT, band);
+    let over = hovered(ui, band, NOWHERE);
+    ui.heavy("mixer_launcher_stop_all", |hctx| parts::push_stop_button(hctx, square, p.header, over, false));
     let label = Rect { x: square.x + square.w, w: (band.w - square.w - 2.0).max(0.0), ..band };
     ui.label_at_clipped("mixer_launcher_stop_all", "全停止", text_row(label), FONT, p.text);
-    let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| band.contains(x, y));
-    if ui.primary_click(WidgetId::ROOT.child(b"mixer_launcher_stop_all"), inside).clicked {
+    if pressed(ui, WidgetId::ROOT.child(b"mixer_launcher_stop_all"), band, NOWHERE) {
         let immediate = ui.pointer().modifiers.alt;
         send(ui, LauncherEvent::StopAllRows { immediate });
     }

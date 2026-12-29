@@ -43,6 +43,8 @@ pub(super) mod draw;
 pub(crate) mod progress;
 pub(super) mod drag;
 pub(super) mod layout;
+/// セルとボタンの見た目の部品 (Mixer の格子も使う)。
+pub(crate) mod parts;
 pub(super) mod press;
 pub(super) mod release;
 pub(super) mod reveal;
