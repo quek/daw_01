@@ -290,6 +290,33 @@ fn a_rescan_applies_to_the_loaded_plugins() {
     }
 }
 
+/// オフライン描画の間に走査が終わったら、終わってから焼き込みの印を決め直す。編集ではないので `*` は付かず、undo でも戻らない。
+#[test]
+fn a_rescan_during_a_render_applies_after_it() {
+    let (mut app, _audio_rx, _plugin_rx, _dispatcher) = support::build_app();
+    let mut found = (**app.ipc.plugin_db.as_ref().unwrap()).clone();
+    let index = found.entries().iter().position(|e| e.id == "test.fx").unwrap();
+    found.update_entry(index, |e| e.features = vec!["instrument".into(), "audio-effect".into()]);
+    let ports = PortConfig { has_note_input: true, has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
+    let plugin = PluginInstance { id: 5004, ..PluginInstance::with_ports("test.fx".into(), PluginFormat::Clap, ports) };
+    app.edit_song(|song| song.tracks[0].devices.push(Device::Plugin(plugin)));
+    let track = app.cur.song_doc.song().tracks[0].id;
+    app.handle_event(AppEvent::SetTrackVolume { track, amp: 0.25 });
+    app.cur.song_doc.mark_song_saved();
+    let hybrid = |app: &daw_gui::app::AppData| app.cur.song_doc.song().plugin_by_id(5004).unwrap().hybrid_instrument;
+
+    super::history_plugin_state::start_bounce(&mut app);
+    *app.ipc.rescan_result.lock().unwrap() = Some(found);
+    app.handle_event(AppEvent::PluginDbRescanCompleted);
+    assert!(!hybrid(&app), "描画の間は曲を変えない");
+    app.cur.pipc.pending_clip_fx_bounce = None;
+    app.handle_event(AppEvent::ToggleSettings);
+    assert!(hybrid(&app));
+    assert!(!app.cur.song_doc.is_dirty());
+    app.handle_event(AppEvent::Undo);
+    assert!(hybrid(&app));
+}
+
 /// r.md #129 F-G3: v38 (内蔵ストリップ時代) の曲を開いた直後も clean。migration が組み込み native を
 /// 補い、レーンの住所を実 id に書き換えるのは **読み込みの一部** で、編集ではない。新規タブも同じ。
 #[test]
