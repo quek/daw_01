@@ -18,6 +18,7 @@
 //! 編集のたびにフェードし直し + note-off が迷子になる)。
 
 use common::model::Split;
+use common::process_data::NOTE_ID_NONE;
 
 use crate::mixer::{MAX_EVENTS, MAX_FRAMES};
 use crate::sequencer::{NoteTransition, TimedNoteEvent};
@@ -154,13 +155,13 @@ impl SelectorSplit {
     }
 
     /// note-off の相手を表から外して、 note-on を受けた chain を返す。 `(note_id, key)` で引き、
-    /// 無ければ `key` だけで引く (id を知らない送り手への保険。 停止時の flush も note-on と同じ id)。
+    /// 番号の無い note-off (CLAP の wildcard) だけは、本人が居なければ `key` で引く。
     fn take_held(&mut self, note_id: u32, key: u8) -> Option<u8> {
         let held = &self.held[..self.held_len];
         let idx = held
             .iter()
             .position(|x| x.note_id == note_id && x.key == key)
-            .or_else(|| held.iter().position(|x| x.key == key))?;
+            .or_else(|| held.iter().position(|x| note_id == NOTE_ID_NONE && x.key == key))?;
         let chain = self.held[idx].chain;
         self.held.copy_within(idx + 1..self.held_len, idx);
         self.held_len -= 1;
@@ -269,7 +270,7 @@ mod tests {
     }
 
     /// note-on はその時刻に選ばれている chain へ、 note-off は note-on を受けた chain へ。
-    /// id が違う note-off は key で引く。 知らない note-off は現在の chain へ。
+    /// 番号の無い note-off は key で引く。 知らない note-off は現在の chain へ。
     #[test]
     fn note_off_follows_the_chain_that_received_the_note_on() {
         let mut s = SelectorSplit::new(2);
@@ -280,7 +281,7 @@ mod tests {
         assert_eq!(dests(&s, &midi), vec![0, 0]);
 
         aim(&mut s, ..16, 0.9); // chain 1
-        let midi = [on(0, 102, 67), off(4, 100, 60), off(5, 0, 64), off(6, 999, 72)];
+        let midi = [on(0, 102, 67), off(4, 100, 60), off(5, NOTE_ID_NONE, 64), off(6, 999, 72)];
         s.process(48_000, 0.0, &z, &z, &midi, 16);
         assert_eq!(dests(&s, &midi), vec![1, 0, 0, 1], "off は on を受けた chain 0 へ、 未知の off は現在の chain 1 へ");
         assert_eq!(s.held_len, 1, "鳴っているのは 102 だけ");
@@ -291,6 +292,19 @@ mod tests {
         let midi = [on(3, 103, 60), on(12, 104, 61), off(15, 102, 67)];
         s.process(48_000, 0.0, &z, &z, &midi, 16);
         assert_eq!(dests(&s, &midi), vec![0, 1, 1]);
+    }
+
+    /// 知らない note-off は、同じ鍵の別のノートの記憶を消さない (消すと、そのノートの note-off が別の chain へ行って鳴り続ける)。
+    #[test]
+    fn an_unknown_note_off_does_not_take_another_notes_chain() {
+        let mut s = SelectorSplit::new(2);
+        let z = vec![0.0f32; 4];
+        aim(&mut s, ..4, 0.1); // chain 0
+        s.process(48_000, 0.0, &z, &z, &[on(0, 2, 60)], 4);
+        aim(&mut s, ..4, 0.9); // chain 1
+        let midi = [off(0, 1, 60), off(1, 2, 60)];
+        s.process(48_000, 0.0, &z, &z, &midi, 4);
+        assert_eq!(dests(&s, &midi), vec![1, 0]);
     }
 
     /// 再 compile 跨ぎ: 重みと鳴っている note を引き継ぐ。 消えた chain 宛の note は表から外す。
