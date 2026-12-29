@@ -57,8 +57,8 @@
 use std::collections::HashMap;
 
 use common::model::{
-    AutomationClip, AutomationLane, AutomationTarget, Clip, EventFade, LAUNCH_EPSILON_BEATS, RowPlayback, SessionAutomationClip,
-    SessionClip, Song, Track,
+    AutomationClip, AutomationLane, AutomationTarget, Clip, EventFade, LAUNCH_EPSILON_BEATS, LOOP_EDGE_BEATS, RowPlayback,
+    SessionAutomationClip, SessionClip, Song, Track,
 };
 use common::tempo_map::TempoMap;
 
@@ -422,7 +422,8 @@ pub fn cell_phase(
     }
     // `elapsed >= 0` かつ `loop_len > 0` なので、fmod (`%`) は厳密に
     // `[0, loop_len)` を返す (IEEE 754 の剰余は丸め誤差を持たない)。
-    Some(elapsed % loop_len)
+    let phase = elapsed % loop_len;
+    Some(if loop_len - phase <= LOOP_EDGE_BEATS { 0.0 } else { phase })
 }
 
 #[cfg(test)]

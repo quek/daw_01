@@ -52,7 +52,7 @@ pub use runtime::{LaunchRequest, LauncherBlock, LauncherGrowth, LauncherRuntime}
 // 発火拍 / ループ端の丸め誤差を吸収する幅 (拍)。**GUI と engine で同じ値を使う**
 // ため定数の SSoT は `common::model` 側 1 本 — 以前はここと
 // `daw_gui::launcher_time` に別々の値 (1e-5 / 1e-9) が居て 4 桁食い違っていた。
-use common::model::LAUNCH_EPSILON_BEATS;
+use common::model::{LAUNCH_EPSILON_BEATS, LOOP_EDGE_BEATS};
 
 /// `song` の行の器に要る大きさ `(行数, 行群数)`。行 = トラック行 + 全トラックのレーン行 + master の
 /// レーン行、行群 = トラック + master + 番兵 ([`RowSourceTable`] の `offsets`)。**上限は置かない**
@@ -202,7 +202,8 @@ impl RowPhase {
                     return None;
                 }
                 if looping {
-                    Some(cell_start_beat + d.rem_euclid(loop_len))
+                    let r = d.rem_euclid(loop_len);
+                    Some(if loop_len - r <= LOOP_EDGE_BEATS { cell_start_beat } else { cell_start_beat + r })
                 } else if d < loop_len {
                     Some(cell_start_beat + d)
                 } else {
@@ -331,8 +332,9 @@ fn next_break(phase: RowPhase, eff: f64, beats_per_frame: f64, cursor: u32, to: 
         return to;
     };
     // ループ端までの残り拍 → frame。`eff` は `[cell_start, cell_start + loop_len)`
-    // にあるので残りは必ず正 = 反復は必ず 1 frame 以上進む。
-    let remain_beats = (cell_start_beat + loop_len - eff).max(0.0);
+    // にあるので残りは必ず正 = 反復は必ず 1 frame 以上進む。残りが `LOOP_EDGE_BEATS` 以下になる最初の frame が次の周の頭
+    // (`effective_beat` と同じ規則)。
+    let remain_beats = (cell_start_beat + loop_len - eff - LOOP_EDGE_BEATS).max(0.0);
     let remain_frames = (remain_beats / beats_per_frame).ceil();
     if !remain_frames.is_finite() {
         return to;
@@ -574,6 +576,19 @@ mod tests {
         let segs = segments(src, 4.0 - 512.0 * BPF, 512);
         assert_eq!(segs.len(), 1, "{segs:?}");
         assert_eq!(segs[0].end_frame, 512);
+    }
+
+    /// 足してきた再生位置が周の終わりのごくわずか手前・後ろへずれていても、周の長さはフレーム数のとおり。
+    #[test]
+    fn 拍の誤差で周の終わりに_1_frame_の余りを挟まない() {
+        let src = RowTimeSource::uniform(RowKey::track(1), cell(0.0, 4.0, true));
+        for off in [-1e-11, 0.0, 1e-11] {
+            // 周の終わりが buffer の頭 / 途中 (4 拍 = 1000 frame)。
+            let segs = segments(src, 8.0 + off, 512);
+            assert_eq!((segs.len(), segs[0].beat), (1, 0.0), "{off}: {segs:?}");
+            let segs = segments(src, 8.0 - 100.0 * BPF + off, 512);
+            assert_eq!((segs.len(), segs[0].end_frame, segs[1].beat), (2, 100, 0.0), "{off}: {segs:?}");
+        }
     }
 
     #[test]

@@ -235,6 +235,13 @@ pub const DEFAULT_GLOBAL_LAUNCH_QUANTIZE: LaunchQuantize = LaunchQuantize::Bars(
 /// 音楽的に意味のある最小単位 (1/128 3 連 ≒ 0.02 拍) より遥かに小さい。
 pub const LAUNCH_EPSILON_BEATS: f64 = 1e-5;
 
+/// ループの終わりまでの残りがこれ以下の拍は、もう次の周の頭とみなす幅 (拍)。engine の実効拍と GUI の位相で同じ値を使う。
+///
+/// buffer ごとに足してきた再生位置は、周の終わりちょうどのフレームでも、ごくわずかに手前へずれることがある。それを
+/// 「まだ前の周」と読むと、音の窓の外の 1 フレームが無音で挟まり、次の周が 1 フレーム遅れる。1 フレームは最も短くても
+/// 1e-6 拍ほどなので、本物の 1 フレームは飲み込まない。
+pub const LOOP_EDGE_BEATS: f64 = 1e-8;
+
 /// セルを押した / 離したときの解釈 (Live の Launch Mode)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Encode, Decode)]
 pub enum LaunchMode {
