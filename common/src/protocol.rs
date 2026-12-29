@@ -498,6 +498,18 @@ pub enum ArrangerReturn {
     Now,
 }
 
+/// セルの押し方 ([`AudioCommand::LaunchCell`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+pub enum CellPress {
+    /// 押した: 鳴らす。
+    Fire,
+    /// 鳴っている Toggle のセルをもう一度押した: 止める。「鳴っている」かは GUI だけが決める — engine も自分の状態で決めると、
+    /// 再生の始まりぎわのように見えている時点がずれた所で、`Song` に残した主導権と音が食い違う。
+    Stop,
+    /// 離した。
+    Release,
+}
+
 /// トラックの行をアレンジへ録るか ([`AudioCommand::SetRowRecording`])。録っている間、行はフォローアクションでは動かない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::Decode)]
 pub enum RowRecording {
@@ -828,15 +840,13 @@ pub enum AudioCommand {
     /// **トラック行なら `0`** (レーン行とトラック行を 1 本の「行」で表す唯一の区別)。
     /// `clip_id` は撃つセルの `clip.id` (列 = `scene_id` はセル側が持つので運ばない)。
     ///
-    /// `pressed` で押下 / 離しを運ぶ。engine が
-    /// [`LaunchMode`](crate::model::LaunchMode) 4 種 (Trigger / Gate / Toggle / Repeat) を
-    /// 解釈するので、GUI は「押した」「離した」という事実だけを送る。
+    /// 離しとトリガーの続き (Gate / Repeat) は engine が [`LaunchMode`](crate::model::LaunchMode) で解釈する。
     LaunchCell {
         project: ProjectKey,
         track_id: u32,
         lane_id: u32,
         clip_id: u32,
-        pressed: bool,
+        press: CellPress,
         /// 量子化を待たず今すぐ撃つ (r.md #126: ▶ の Alt+click)。
         immediate: bool,
     },

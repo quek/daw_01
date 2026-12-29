@@ -9,7 +9,7 @@
 //! RT 規約: すべて事前確保。`update` の中で確保・ロック・I/O・`format!` を行わない。
 
 use common::model::{FollowAction, FollowActionKind, LaunchMode, LaunchQuantize, RowPlayback, Song};
-use common::protocol::{ArrangerReturn, RowRecording};
+use common::protocol::{ArrangerReturn, CellPress, RowRecording};
 use common::song_index::SongIndex;
 
 use super::follow::{self, FollowOutcome, Reach};
@@ -68,8 +68,8 @@ const SCENE_SEED_SALT: u64 = 0x5CE7_E5EE_D0F0_1234;
 /// 落としたもの)。`Copy` で確保を伴わない。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LaunchRequest {
-    /// セルの押下 / 離し。モードの解釈は engine 側 ([`LaunchMode`])。
-    Cell { key: RowKey, clip_id: u32, pressed: bool, immediate: bool },
+    /// セルの押下 / 離し。
+    Cell { key: RowKey, clip_id: u32, press: CellPress, immediate: bool },
     /// セルを **セル内の拍 `phase_beats` から** 鳴らす (ピアノロールの `f`)。
     /// [`LaunchMode`] を見ない — Toggle の停止 / Gate の握りは起きない。
     CellFrom { key: RowKey, clip_id: u32, phase_beats: f64 },
@@ -170,13 +170,13 @@ impl RowRuntime {
 #[derive(Debug, Clone, Copy)]
 enum FireAt {
     /// ユーザーが押した — グローバル量子化 (とセル自身の量子化) に従う。
-    User { start_beat: f64, global_q: LaunchQuantize, playing: bool },
+    User { start_beat: f64, global_q: LaunchQuantize },
     /// フォローアクションの連鎖 — グローバル量子化を**迂回**し、`fire` 以降で
     /// セル自身の量子化にだけ従う。
     Chain { fire: f64 },
     /// r.md #126: ユーザーが Alt+click で押した — **グローバルもセルの量子化も待たず**
     /// この buffer の先頭で起きる。
-    Immediate { start_beat: f64, playing: bool },
+    Immediate { start_beat: f64 },
 }
 
 impl FireAt {
@@ -187,12 +187,11 @@ impl FireAt {
     /// 進み出す。ホームが小節頭ならその場で鳴り、途中なら次の小節頭まで待つ
     /// (アレンジの再生と同じ格子に乗る。Live / Bitwig も同じ)。以前は停止中だけ
     /// 量子化を素通しして止まっていた位置から鳴らしていたため、そのセルの小節頭だけ
-    /// 曲の小節線から外れ、後から撃ったセルと揃わなかった。`playing` は Toggle の
-    /// 「鳴っているセルをもう一度押した」判定 ([`Self::is_playing`]) だけが読む。
+    /// 曲の小節線から外れ、後から撃ったセルと揃わなかった。
     fn beat(self, cell_q: LaunchQuantize, time_sig: (u8, u8)) -> f64 {
         match self {
-            Self::Immediate { start_beat, .. } => start_beat,
-            Self::User { start_beat, global_q, .. } => {
+            Self::Immediate { start_beat } => start_beat,
+            Self::User { start_beat, global_q } => {
                 match quantize::resolve(cell_q, global_q, time_sig) {
                     Some(q) => quantize::next_boundary(start_beat, q),
                     None => start_beat,
@@ -214,19 +213,6 @@ impl FireAt {
         match self {
             Self::Chain { fire } => Some(fire),
             Self::User { .. } | Self::Immediate { .. } => None,
-        }
-    }
-
-    /// この発火の瞬間、transport が走っていたか。
-    ///
-    /// 走行状態 (`RowPhase::Cell`) は停止で消えない (計画書 §0) ので、`phase` だけ
-    /// では「鳴っている」と「停止したまま握っている」が区別できない。Toggle の
-    /// 「もう一度押したら止める」はこの区別が要る。連鎖 (フォローアクション) は
-    /// 拍が進んでいる間しか起きないので常に `true`。
-    fn is_playing(self) -> bool {
-        match self {
-            Self::User { playing, .. } | Self::Immediate { playing, .. } => playing,
-            Self::Chain { .. } => true,
         }
     }
 }
@@ -738,7 +724,7 @@ impl LauncherRuntime {
         playing: bool,
         req: LaunchRequest,
     ) {
-        let at = FireAt::User { start_beat: span.start_beat, global_q, playing };
+        let at = FireAt::User { start_beat: span.start_beat, global_q };
         // 量子化抜き (= この buffer の先頭)。
         let now_at = at.beat(LaunchQuantize::Off, song.time_sig);
         // 行を止める / アレンジへ返す予約の拍。**停止中は量子化を待たない** (r.md #148) — 拍が進まないので
@@ -747,13 +733,13 @@ impl LauncherRuntime {
         // 境界まで待つ理由が無い (Live も停止中の「アレンジへ戻す」はその場で効く)。
         let release_at = if playing { at.beat(LaunchQuantize::Global, song.time_sig) } else { now_at };
         match req {
-            LaunchRequest::Cell { key, clip_id, pressed, immediate } => {
+            LaunchRequest::Cell { key, clip_id, press, immediate } => {
                 let fire = if immediate {
-                    FireAt::Immediate { start_beat: span.start_beat, playing }
+                    FireAt::Immediate { start_beat: span.start_beat }
                 } else {
                     at
                 };
-                self.press_cell(song, fire, key, clip_id, pressed);
+                self.press_cell(song, fire, key, clip_id, press);
             }
             // 「カーソルの拍から」は **量子化を待たない** ([`Self::launch_cell_from`])。
             LaunchRequest::CellFrom { key, clip_id, phase_beats } => {
@@ -764,7 +750,7 @@ impl LauncherRuntime {
             }
             LaunchRequest::Scene { scene_id, pressed, immediate } => {
                 let fire = if immediate {
-                    FireAt::Immediate { start_beat: span.start_beat, playing }
+                    FireAt::Immediate { start_beat: span.start_beat }
                 } else {
                     at
                 };
@@ -800,35 +786,25 @@ impl LauncherRuntime {
         }
     }
 
-    /// セルの押下 / 離しを [`LaunchMode`] 4 種に従って予約へ落とす。
+    /// セルの押下 / 離しを予約へ落とす。
     fn press_cell(
         &mut self,
         song: SongRef<'_>,
         fire: FireAt,
         key: RowKey,
         clip_id: u32,
-        pressed: bool,
+        press: CellPress,
     ) {
         let Some((cells, _)) = row_of(song, key) else { return };
         let Some(cell) = cells.find_by_clip(clip_id) else { return };
         let at = fire.beat(cell.quantize, song.time_sig);
-        if !pressed {
-            self.release_cell(song.index, key, clip_id, cell.mode, at);
-            return;
-        }
-        let Some(idx) = self.row_idx(song.index, key) else { return };
-        // 停止中に撃ったなら「鳴っているセル」は無い ([`FireAt::is_playing`])。
-        // 停止で `phase` は `Cell` のまま残るので、これを見ないと Toggle の
-        // 停止 → ▶ が停止予約になり、その行だけ 1 回鳴らない。GUI 側
-        // (`AppData::launch_cell`) も同じ条件で `Song` を書く。
-        let row = &mut self.rows[idx];
-        let playing_now = fire.is_playing() && row.phase.cell_clip_id() == Some(clip_id);
-        // Toggle は「鳴っているセルをもう一度押したら止める」。他の 3 モードは発火。
-        let target = if cell.mode == LaunchMode::Toggle && playing_now {
-            QueueTarget::Stop
-        } else {
-            QueueTarget::Cell(clip_id)
+        let target = match press {
+            CellPress::Release => return self.release_cell(song.index, key, clip_id, cell.mode, at),
+            CellPress::Fire => QueueTarget::Cell(clip_id),
+            CellPress::Stop => QueueTarget::Stop,
         };
+        let Some(idx) = self.row_idx(song.index, key) else { return };
+        let row = &mut self.rows[idx];
         row.queued = Some(Queued { target, at_beat: at, legato: cell.legato, from_repeat: false, start_phase: 0.0 });
         row.held_clip_id = clip_id;
         row.repeating = cell.mode == LaunchMode::Repeat;
@@ -1364,7 +1340,7 @@ fn seed_row(
         RowPlayback::LauncherStopped => RowPhase::Silent,
         RowPlayback::Launcher { clip_id } => {
             if let Some(c) = cells.find_by_clip(clip_id) {
-                let at = FireAt::User { start_beat: now, global_q, playing: true }
+                let at = FireAt::User { start_beat: now, global_q }
                     .beat(c.quantize, time_sig);
                 row.queued = Some(Queued {
                     target: QueueTarget::Cell(clip_id),
@@ -1523,7 +1499,8 @@ mod tests {
     }
 
     fn press(rt: &mut LauncherRuntime, track_id: u32, clip_id: u32, pressed: bool) {
-        rt.push_request(LaunchRequest::Cell { key: RowKey::track(track_id), clip_id, pressed, immediate: false });
+        let press = if pressed { CellPress::Fire } else { CellPress::Release };
+        rt.push_request(LaunchRequest::Cell { key: RowKey::track(track_id), clip_id, press, immediate: false });
     }
 
     fn press_from(rt: &mut LauncherRuntime, track_id: u32, clip_id: u32, phase: f64) {
@@ -1601,7 +1578,7 @@ mod tests {
         assert_eq!(rt.rows().track_row(1).tail, RowPhase::Silent, "止めた行を鳴らした");
 
         // 予約が生きている行: 行き先 (11) はそのまま、位相だけ載る。
-        rt.push_request(LaunchRequest::Cell { key: RowKey::track(1), clip_id: 11, pressed: true, immediate: false });
+        rt.push_request(LaunchRequest::Cell { key: RowKey::track(1), clip_id: 11, press: CellPress::Fire, immediate: false });
         rt.push_request(LaunchRequest::RephaseRunning { phase_beats: 1.0 });
         step(&mut rt, &song, 4.0);
         let t1 = rt.rows().track_row(0).tail;
@@ -2496,32 +2473,10 @@ mod tests {
         assert_eq!(rt.rows().track_row(0).tail, RowPhase::Silent);
         assert_eq!(rt.rows().track_row(1).tail.cell_clip_id(), Some(20));
 
-        // Toggle: もう一度押すと止まる。
-        press(&mut rt, 2, 20, true);
+        // Toggle: もう一度押すと止まる (止めるかは GUI が決めて送る)。
+        rt.push_request(LaunchRequest::Cell { key: RowKey::track(2), clip_id: 20, press: CellPress::Stop, immediate: false });
         step(&mut rt, &song, 2.0);
         assert_eq!(rt.rows().track_row(1).tail, RowPhase::Silent);
-    }
-
-    /// 停止中の Toggle は「鳴っているセルをもう一度押した」ではない。
-    ///
-    /// 走行状態は停止で消えない (計画書 §0) ので `phase` は `Cell` のまま残る。
-    /// それを Toggle の押し直しと読むと停止予約になり、▶ を押しても **その行だけ
-    /// 1 回鳴らない**。GUI (`AppData::launch_cell`) と対で直す必要があるので、
-    /// 片側だけ戻ると静かに再発する。
-    #[test]
-    fn 停止中の_toggle_は止めずに撃ち直す() {
-        let mut song = two_rows();
-        song.tracks[1].session_clips[0].launch.mode = LaunchMode::Toggle;
-        let mut rt = LauncherRuntime::for_song(&song);
-        step(&mut rt, &song, 0.0);
-        press(&mut rt, 2, 20, true);
-        step(&mut rt, &song, 0.0);
-        assert_eq!(rt.rows().track_row(1).tail.cell_clip_id(), Some(20));
-
-        // Space で停止 → 同じセルの ▶ を押す (`playing == false` で届く)。
-        press(&mut rt, 2, 20, true);
-        rt.update(&song, &SongIndex::build(&song), span_at(1.0), LaunchQuantize::Off, false);
-        assert_eq!(rt.rows().track_row(1).tail.cell_clip_id(), Some(20));
     }
 
     /// **停止中に撃っても Launch の量子化に従う** (アレンジの再生と同じ格子)。

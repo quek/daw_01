@@ -21,8 +21,8 @@ use super::RowKey;
 #[must_use]
 pub fn request(cmd: &AudioCommand) -> Option<LaunchRequest> {
     Some(match *cmd {
-        AudioCommand::LaunchCell { track_id, lane_id, clip_id, pressed, immediate, .. } => {
-            LaunchRequest::Cell { key: RowKey::lane(track_id, lane_id), clip_id, pressed, immediate }
+        AudioCommand::LaunchCell { track_id, lane_id, clip_id, press, immediate, .. } => {
+            LaunchRequest::Cell { key: RowKey::lane(track_id, lane_id), clip_id, press, immediate }
         }
         AudioCommand::LaunchCellFrom { track_id, lane_id, clip_id, phase_beats, .. } => {
             LaunchRequest::CellFrom { key: RowKey::lane(track_id, lane_id), clip_id, phase_beats }
@@ -49,7 +49,7 @@ pub fn request(cmd: &AudioCommand) -> Option<LaunchRequest> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::protocol::ProjectKey;
+    use common::protocol::{CellPress, ProjectKey};
 
     #[test]
     fn 発火系の_command_は_audio_thread_用の操作になる() {
@@ -59,12 +59,12 @@ mod tests {
             track_id: 3,
             lane_id: 0,
             clip_id: 9,
-            pressed: true,
+            press: CellPress::Fire,
             immediate: false,
         };
         assert_eq!(
             request(&cmd),
-            Some(LaunchRequest::Cell { key: RowKey::track(3), clip_id: 9, pressed: true, immediate: false })
+            Some(LaunchRequest::Cell { key: RowKey::track(3), clip_id: 9, press: CellPress::Fire, immediate: false })
         );
 
         // launcher 以外は素通り (recv_loop の他の arm が処理する)。
