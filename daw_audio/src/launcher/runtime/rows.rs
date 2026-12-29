@@ -10,6 +10,8 @@ use common::model::MASTER_TRACK_ID;
 use common::song_index::SongIndex;
 
 use super::*;
+use crate::automation::is_recording;
+use crate::engine_shared::RecordingLanes;
 
 impl LauncherRuntime {
     /// 走行状態の行を索引の行の並び (先頭から器の容量ぶん) に揃える: 残った行は走行状態を保って並べ替え、
@@ -59,6 +61,30 @@ impl LauncherRuntime {
         index
             .launcher_row_pos(key.track_id, key.lane_id)
             .filter(|&i| self.rows.get(i).is_some_and(|r| r.key == key))
+    }
+
+    /// 行 `key` へ録り始めた ([`RowRuntime::recorded`])。
+    pub(super) fn mark_recorded(&mut self, index: &SongIndex, key: RowKey) {
+        if let Some(idx) = self.row_idx(index, key) {
+            self.rows[idx].recorded = true;
+        }
+    }
+
+    /// 毎 buffer、[`Self::update`] の前に: いま録っている行 ([`RowRuntime::recorded`]) を合わせる。トラックの行は、録音の開始に届いた
+    /// 印を `recording` の間だけ残す。レーンの行は `lanes` (いま書いているレーン) にあるもの。録っていなければ、開始を待つ操作も捨てる。
+    pub fn hold_recorded_rows(&mut self, song: &Song, index: &SongIndex, recording: bool, lanes: &RecordingLanes) {
+        if !recording {
+            self.inbox.retain(|r| !r.waits_for_record());
+        }
+        for row in &mut self.rows {
+            let RowKey { track_id, lane_id } = row.key;
+            row.recorded = if lane_id == 0 {
+                recording && row.recorded
+            } else {
+                let lane = || index.store(song, index.store_at(track_id)?).lane_by_id(lane_id);
+                !lanes.is_empty() && lane().is_some_and(|l| is_recording(lanes, track_id, &l.lane.target))
+            };
+        }
     }
 
     /// `build_table` の 1 行: `key` が走行状態の `cursor` 番目の行ならその index を返してカーソルを進める

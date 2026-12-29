@@ -802,9 +802,8 @@ impl ProjectRt {
         // r.md #87: 行ごとの時間軸。r.md #161: フォローアクションの on/off は「聴き方」(Song の外)。
         let span = crate::launcher::runtime::BufferSpan::new(self.playhead_beats, bpm, sample_rate, n as u32);
         self.launcher.set_follow_enabled(self.shared.follow_actions_enabled.load(Ordering::Acquire));
-        if !(playing && self.shared.recording_requested.load(Ordering::Acquire)) {
-            self.launcher.drop_returns_on_record();
-        }
+        let recording = playing && self.shared.recording_requested.load(Ordering::Acquire);
+        self.launcher.hold_recorded_rows(song, &self.song_index, recording, &self.recording_lanes);
         self.launcher.update(song, &self.song_index, span, song.global_launch_quantize, self.was_playing);
         self.was_playing = playing;
         self.pipe.slots[i].index = Some(Arc::clone(&self.song_index));

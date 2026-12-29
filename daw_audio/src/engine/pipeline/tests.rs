@@ -1476,3 +1476,73 @@ fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 録音で返した行は、録っている間、シーンのフォローアクションに連れて行かれない。ほかの行は移り、録り終えた後は、その行も移る。
+#[test]
+fn 録っている行はシーンのフォローアクションに付いて行かない() {
+    use common::model::{Clip, FollowAction, FollowActionKind, SessionClip};
+    use common::protocol::ArrangerReturn;
+    let dir = bounce_temp_dir("pipeline_follow_while_recording");
+    let mut song = bar_song(&dir, 120.0, &[], false);
+    let other = song.alloc_track_id();
+    song.tracks.push(common::model::Track { id: other, ..common::model::Track::default() });
+    let content_id = song.tracks[0].clips[0].content_id;
+    let scenes = [song.push_scene(), song.push_scene()];
+    for (scene, a) in song.scenes.iter_mut().zip([FollowActionKind::Next, FollowActionKind::Previous]) {
+        scene.follow = FollowAction { enabled: true, a, ..FollowAction::default() };
+    }
+    for track in &mut song.tracks {
+        for (id, scene_id) in [(70, scenes[0]), (71, scenes[1])] {
+            let clip = Clip { id, length_beats: 4.0, content_id, ..Clip::default() };
+            track.put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+        }
+        track.launcher = RowPlayback::Launcher { clip_id: 70 };
+    }
+    song.last_launched_scene_id = scenes[0];
+    let recorded = song.tracks[0].id;
+    let atomic = |p: &mut Player, cmds: Vec<AudioCommand>| {
+        (p.send)(AudioCommand::BeginAtomic { project: KEY });
+        cmds.into_iter().for_each(|cmd| (p.send)(cmd));
+        (p.send)(AudioCommand::EndAtomic { project: KEY });
+    };
+    let rows = |p: &mut Player| [0, 1].map(|i| p.project().launcher.rows().track_row(i).tail);
+    for count_in in [true, false] {
+        let what = if count_in { "カウントイン" } else { "パンチイン" };
+        let mut p = player(&format!("follow_rec_{count_in}"), &dir, &song, &DeviceLatencies::new(), None);
+        p.run(4);
+        let record = |preroll_samples| {
+            vec![
+                AudioCommand::StartRecording { project: KEY, preroll_samples },
+                AudioCommand::SwitchRowToArranger { project: KEY, track_id: recorded, lane_id: 0, when: ArrangerReturn::OnRecord },
+            ]
+        };
+        if count_in {
+            let play = vec![AudioCommand::Play { project: KEY }];
+            atomic(&mut p, record(u64::from(SR) / 2).into_iter().chain(play).collect());
+            while p.bridge.find_project(KEY).unwrap().preroll_remaining() == 0 {
+                p.run(1);
+            }
+            while p.bridge.find_project(KEY).unwrap().preroll_remaining() > 0 {
+                p.run(1);
+            }
+        } else {
+            (p.send)(AudioCommand::Play { project: KEY });
+            p.run(SR as usize / N);
+            assert_eq!(rows(&mut p).map(|r| r.cell_clip_id()), [Some(70); 2], "前提: セルが鳴っている");
+            atomic(&mut p, record(0));
+        }
+        p.run(2);
+        let mut moved = false;
+        for _ in 0..5 * SR as usize / 2 / N {
+            p.run(1);
+            let [rec, other] = rows(&mut p);
+            assert_eq!(rec, crate::launcher::RowPhase::Arranger, "{what}: 録っている行が移った");
+            moved |= other.cell_clip_id() == Some(71);
+        }
+        assert!(moved, "{what}: ほかの行は次のシーンへ移る");
+        (p.send)(AudioCommand::StopRecording { project: KEY });
+        p.run(5 * SR as usize / 2 / N);
+        assert!(rows(&mut p)[0].cell_clip_id().is_some(), "{what}: 録り終えた後は、今までどおり付いて行く");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
