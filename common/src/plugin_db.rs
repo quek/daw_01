@@ -16,6 +16,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::plugin_format::PluginFormat;
+use crate::unreadable_plugin::UnreadablePlugin;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginEntry {
@@ -141,6 +142,8 @@ pub struct PluginDatabase {
     /// ([`PORT_PROBE_VERSION`])。 古い cache (フィールド無し) は 0 に load され、
     /// [`PluginDatabase::needs_port_probe`] が再 probe を促す。
     port_probe_version: u32,
+    /// 探したときに読めなかったファイル。
+    unreadable: Vec<UnreadablePlugin>,
     /// id → `entries` の位置。同じ id が複数あれば先頭 (前から探したときと同じ答え)。
     by_id: HashMap<String, usize>,
 }
@@ -153,17 +156,19 @@ struct PluginDatabaseRepr {
     scanned_at: Option<u64>,
     #[serde(default)]
     port_probe_version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unreadable: Vec<UnreadablePlugin>,
 }
 
 impl From<PluginDatabaseRepr> for PluginDatabase {
     fn from(repr: PluginDatabaseRepr) -> Self {
-        Self::new(repr.entries, repr.scanned_at, repr.port_probe_version)
+        Self::new(repr.entries, repr.scanned_at, repr.port_probe_version).with_unreadable(repr.unreadable)
     }
 }
 
 impl From<PluginDatabase> for PluginDatabaseRepr {
     fn from(db: PluginDatabase) -> Self {
-        Self { entries: db.entries, scanned_at: db.scanned_at, port_probe_version: db.port_probe_version }
+        Self { entries: db.entries, scanned_at: db.scanned_at, port_probe_version: db.port_probe_version, unreadable: db.unreadable }
     }
 }
 
@@ -171,9 +176,33 @@ impl PluginDatabase {
     /// `entries` から作る (`scanned_at` = 最後に scan した UNIX 秒、`port_probe_version` = port を probe した版)。
     #[must_use]
     pub fn new(entries: Vec<PluginEntry>, scanned_at: Option<u64>, port_probe_version: u32) -> Self {
-        let mut db = Self { entries, scanned_at, port_probe_version, by_id: HashMap::new() };
+        let mut db = Self { entries, scanned_at, port_probe_version, unreadable: Vec::new(), by_id: HashMap::new() };
         db.rebuild_index();
         db
+    }
+
+    /// 読めなかったファイルを添える。
+    #[must_use]
+    pub fn with_unreadable(mut self, unreadable: Vec<UnreadablePlugin>) -> Self {
+        self.unreadable = unreadable;
+        self
+    }
+
+    #[must_use]
+    pub fn unreadable(&self) -> &[UnreadablePlugin] {
+        &self.unreadable
+    }
+
+    /// 前の一覧 `old` から、読めなかったファイルのことを引き継ぐ: 今回は読まずに飛ばした `skipped` と、前は読めていたファイルの
+    /// 中の id。
+    pub fn inherit_unreadable(&mut self, old: &Self, skipped: &[PathBuf]) {
+        for u in &mut self.unreadable {
+            u.ids = match old.unreadable.iter().find(|o| o.path == u.path) {
+                Some(o) => o.ids.clone(),
+                None => old.entries.iter().filter(|e| e.path == u.path).map(|e| e.id.clone()).collect(),
+            };
+        }
+        self.unreadable.extend(old.unreadable.iter().filter(|o| skipped.contains(&o.path)).cloned());
     }
 
     /// 全 entry (builtin を注入済みなら builtin が先頭)。
@@ -223,15 +252,12 @@ impl PluginDatabase {
     }
 
     /// 起動時に port 構成の再 probe (= rescan) が要るか。 cache が旧版
-    /// ([`PORT_PROBE_VERSION`] 未満) で、 かつ builtin 以外を 1 つ以上持つときだけ true (LV2 は probe しないが、
-    /// 走査が TTL から読み直す)。 builtin のみ / 空 DB では促さない。
+    /// ([`PORT_PROBE_VERSION`] 未満) で、 かつ builtin 以外を 1 つ以上持つときと (LV2 は probe しないが、
+    /// 走査が TTL から読み直す)、読めなかったファイルが入れ替わったとき。 builtin のみ / 空 DB では促さない。
     #[must_use]
     pub fn needs_port_probe(&self) -> bool {
-        self.port_probe_version < PORT_PROBE_VERSION
-            && self
-                .entries
-                .iter()
-                .any(|e| e.format != PluginFormat::Builtin)
+        let has_external = !self.unreadable.is_empty() || self.entries.iter().any(|e| e.format != PluginFormat::Builtin);
+        (self.port_probe_version < PORT_PROBE_VERSION && has_external) || self.unreadable.iter().any(|u| !u.is_unchanged())
     }
 
     /// daw_01-bundled builtin plugin (`PluginFormat::Builtin`) を entries
@@ -312,6 +338,7 @@ impl PluginDatabase {
                 .collect(),
             scanned_at: self.scanned_at,
             port_probe_version: self.port_probe_version,
+            unreadable: self.unreadable.clone(),
         };
         let data = serde_json::to_string_pretty(&persisted)
             .context("failed to serialize plugin database")?;

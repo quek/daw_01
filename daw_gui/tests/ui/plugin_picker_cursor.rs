@@ -15,6 +15,7 @@ use std::sync::Arc;
 use common::plugin_db::{PluginDatabase, PluginEntry};
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, PluginCommand};
+use common::unreadable_plugin::{ScanProblem, UnreadablePlugin};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use daw_ui_core::{FrameInput, UiHost};
@@ -131,15 +132,12 @@ fn large_delta_clamps_to_bounds() {
     assert_eq!(app.ui_ephemeral.plugin_picker_cursor, 0, "上端で ↑ を押しても末尾へ回らない");
 }
 
-/// ↓ を押し続けて一覧の下端を越えても、カーソルの行が見えている。
-#[test]
-fn the_list_follows_the_cursor() {
-    let (mut app, _, _) = build_app(60);
-    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
+/// ピッカーを 1 frame 描いて、出ている文字を返す。
+fn picker_window() -> impl FnMut(&mut AppData, Vec<KeyEvent>) -> Vec<String> {
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     *host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
     let screen = PhysicalSize { width: 1000, height: 700 };
-    let mut frame = |app: &mut AppData, keyboard: Vec<KeyEvent>| -> Vec<String> {
+    move |app: &mut AppData, keyboard: Vec<KeyEvent>| -> Vec<String> {
         let mut scene = Scene::new();
         let input = FrameInput { keyboard, ..FrameInput::default() };
         host.frame(app, &mut scene, screen, input, |app, ui| daw_gui::view::plugin_picker::draw(app, ui, screen));
@@ -148,7 +146,15 @@ fn the_list_follows_the_cursor() {
             _ => None,
         });
         texts.collect()
-    };
+    }
+}
+
+/// ↓ を押し続けて一覧の下端を越えても、カーソルの行が見えている。
+#[test]
+fn the_list_follows_the_cursor() {
+    let (mut app, _, _) = build_app(60);
+    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
+    let mut frame = picker_window();
     for _ in 0..3 {
         frame(&mut app, Vec::new());
     }
@@ -160,4 +166,45 @@ fn the_list_follows_the_cursor() {
     assert_eq!(app.ui_ephemeral.plugin_picker_cursor, 40);
     let name = app.ui_ephemeral.plugin_picker_visible[40].name.to_string();
     assert!(rows.contains(&name), "{name} が見えていない: {rows:?}");
+}
+
+/// 探したときに読めなかった物は、種別で絞っていても一覧の最後に理由と並び、Enter を押しても載らず、閉じない。
+#[test]
+fn an_unreadable_plugin_is_listed_last_and_cannot_be_chosen() {
+    let (mut app, _audio, mut plugin) = build_app(2);
+    let broken = UnreadablePlugin {
+        format: PluginFormat::Clap,
+        path: "/fake/Broken.clap".into(),
+        file: "/fake/Broken.clap".into(),
+        stamp: None,
+        problem: ScanProblem::Crashed,
+        ids: Vec::new(),
+    };
+    *app.ipc.rescan_result.lock().unwrap() = Some(PluginDatabase::default().with_unreadable(vec![broken]));
+    app.handle_event(AppEvent::PluginDbRescanCompleted);
+    assert_eq!(app.ui_ephemeral.status_message, "読めなかったプラグイン: Broken (探す途中で落ちました)");
+    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
+    app.handle_event(AppEvent::SetPluginPickerQuery("i ".into()));
+    app.handle_event(AppEvent::MovePluginPickerCursor(100));
+    let mut frame = picker_window();
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    let rows = frame(&mut app, Vec::new());
+    assert!(rows.contains(&"Broken".to_string()) && rows.contains(&"探す途中で落ちました".to_string()), "{rows:?}");
+    assert_eq!(app.ui_ephemeral.plugin_picker_visible.last().unwrap().name, "Broken");
+
+    let devices = app.cur.song_doc.song().tracks[0].devices.len();
+    while plugin.try_recv().is_ok() {}
+    let enter = KeyEvent { state: ElementState::Pressed, text: None, physical_key: PhysicalKey::Enter, repeat: false };
+    frame(&mut app, vec![enter.clone()]);
+    assert!(app.ui_ephemeral.is_plugin_picker_open);
+    assert_eq!(app.cur.song_doc.song().tracks[0].devices.len(), devices);
+    assert!(plugin.try_recv().is_err());
+
+    // 対照: 同じ Enter で、読めた物は載って閉じる。
+    app.handle_event(AppEvent::SetPluginPickerQuery("comp".into()));
+    frame(&mut app, vec![enter]);
+    assert!(!app.ui_ephemeral.is_plugin_picker_open);
+    assert_eq!(app.cur.song_doc.song().tracks[0].devices.len(), devices + 1);
 }

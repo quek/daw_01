@@ -7,8 +7,8 @@
 //! (`PluginDatabase` / `PluginEntry` / `builtin_descriptors`) は `common::plugin_db` に残る。
 
 use std::ffi::CString;
-use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap_sys::entry::clap_plugin_entry;
@@ -18,84 +18,52 @@ use libloading::{Library, Symbol};
 
 use common::plugin_db::{PluginDatabase, PluginEntry, builtin_descriptors};
 use common::plugin_format::PluginFormat;
+use common::unreadable_plugin::{FileStamp, UnreadablePlugin};
 
 use crate::clap_plugin::{c_str_to_string as cstr_to_string, read_feature_list};
+use crate::scan_worker::{self, Candidate};
 
-/// システムの CLAP/VST3/LV2 のプラグインを列挙し、builtin と合わせた `PluginDatabase` を返す。
-/// CLAP は descriptor をフル列挙 (安価)、VST3 は各 bundle の factory を読んで class ごとに
-/// entry 化する。個別ファイルのエラーはログ + skip (1 つの壊れたプラグインが全体を止めない)。
-/// port 構成は probe しない (`port_probe_version = 0`)。GUI 側 rescan が probe subprocess で上書きする。
-pub fn scan_system() -> Result<PluginDatabase> {
+/// システムの CLAP/VST3/LV2 のプラグインを列挙し、builtin と合わせた `PluginDatabase` を返す。CLAP と VST3 は、使い捨ての子で
+/// ファイルごとに読む ([`scan_worker`])。読めなかったファイルは一覧に添えて返す。`skip` のファイルは読まない。1 つに待つのは
+/// `limit` まで。port 構成は probe しない (`port_probe_version = 0`)。GUI 側 rescan が probe subprocess で上書きする。
+pub fn scan_system(skip: &[PathBuf], limit: Duration) -> Result<PluginDatabase> {
+    let clap = crate::clap_scan::scan_system_clap_directory()?;
+    let clap = clap.into_iter().map(|path| Candidate { format: PluginFormat::Clap, file: path.clone(), path });
+    let vst3 = crate::vst3_scan::scan_system_vst3_directory()?;
+    let vst3 = vst3.into_iter().map(|e| Candidate { format: PluginFormat::Vst3, path: e.bundle_path, file: e.dso_path });
+    let files = clap.chain(vst3).filter(|c| !skip.contains(&c.path)).collect();
+
+    let mut found = Vec::new();
+    let mut unreadable = Vec::new();
+    for (file, outcome) in scan_worker::read_all(files, limit)? {
+        let Candidate { format, path, file } = file;
+        match outcome {
+            Ok(entries) => {
+                tracing::info!(path = %path.display(), count = entries.len(), "scanned plugin file");
+                found.extend(entries);
+            }
+            Err(problem) => {
+                tracing::warn!(path = %path.display(), ?problem, "plugin file could not be read, skipping");
+                unreadable.push(UnreadablePlugin { format, path, stamp: FileStamp::of(&file), file, problem, ids: Vec::new() });
+            }
+        }
+    }
     let mut entries = builtin_descriptors();
-
-    // --- CLAP branch: full descriptor enumeration (cheap).
-    match crate::clap_scan::scan_system_clap_directory() {
-        Ok(paths) => {
-            for path in paths {
-                match scan_one_file(&path) {
-                    Ok(descs) => {
-                        tracing::info!(
-                            path = %path.display(),
-                            count = descs.len(),
-                            "scanned CLAP file"
-                        );
-                        entries.extend(descs);
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = ?e, path = %path.display(), "CLAP scan failed, skipping");
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            tracing::warn!(error = ?e, "CLAP directory enumeration failed");
-        }
-    }
-
-    // --- VST3 branch: load each .vst3 briefly to enumerate its factory.
-    match crate::vst3_scan::scan_vst3_classes() {
-        Ok(classes) => {
-            for c in classes {
-                let features = c.features();
-                entries.push(PluginEntry {
-                    id: c.cid_hex,
-                    format: PluginFormat::Vst3,
-                    name: c.name,
-                    vendor: c.vendor,
-                    version: c.version,
-                    features,
-                    path: c.bundle_path,
-                    descriptor_index: c.descriptor_index,
-                    // VST3 は scan 時に bus を読めない (probe は別 subprocess)。probe 前の
-                    // 保守的暫定値: 純 audio 扱い。probe が正確値で上書きする。
-                    has_note_input: false,
-                    has_note_output: false,
-                    has_audio_output: true,
-                    has_audio_input: false,
-                    // 外部 VST3 は映像 device ではない。
-                    has_video_input: false,
-                    has_video_output: false,
-                    // probe 前の暫定値は **true** (楽観)。外れたときの見え方が
-                    // 「窓が開かない」ではなく「param パネルが出る」側に倒れるので、
-                    // 持っている物を持っていない扱いにするより害が小さい。probe が上書きする。
-                    has_embedded_gui: true,
-                });
-            }
-        }
-        Err(e) => {
-            tracing::warn!(error = ?e, "VST3 directory enumeration failed");
-        }
-    }
-
-    // --- LV2 branch: TTL を読むだけ (DSO を読まない)。ポート構成もここで確定する。
+    entries.extend(crate::vst3_scan::first_of_each_class(found));
+    // LV2 は TTL を読むだけ (DSO を読まない)。ポート構成もここで確定する。
     entries.extend(crate::lv2::scan::scan_lv2());
 
-    Ok(PluginDatabase::new(
-        entries,
-        Some(now_secs()),
-        // scan_system は port を probe しない (GUI の rescan が probe 後に版を立てる)。0 = 未 probe。
-        0,
-    ))
+    // scan_system は port を probe しない (GUI の rescan が probe 後に版を立てる)。0 = 未 probe。
+    Ok(PluginDatabase::new(entries, Some(now_secs()), 0).with_unreadable(unreadable))
+}
+
+/// ファイル 1 つの中のプラグインを列挙する ([`scan_worker`] の子の中で呼ぶ)。
+pub(crate) fn read_file(file: &Candidate) -> Result<Vec<PluginEntry>> {
+    match file.format {
+        PluginFormat::Clap => scan_one_file(&file.path),
+        PluginFormat::Vst3 => crate::vst3_scan::scan_one_vst3_file(&file.path, &file.file),
+        PluginFormat::Lv2 | PluginFormat::Builtin => anyhow::bail!("{} is not read by file", file.format.as_str()),
+    }
 }
 
 fn now_secs() -> u64 {

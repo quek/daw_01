@@ -78,6 +78,7 @@ mod surge_tests;
 mod quiesce;
 mod render_mode;
 mod restart;
+mod scan_worker;
 mod selftest;
 mod shell_link;
 mod run_loop;

@@ -882,7 +882,9 @@ impl AppData {
                 // (開いたときと同じ扱い)。降ろす側 (`RemoveDevice`) は DB が要らないので、それとは関係なく済ませる。
                 SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state, controller_state } => {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
-                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, initial_state, controller_state));
+                    let Some(inst) = self.cur.song_doc.plugin_by_id(device_id) else { continue };
+                    let (format, name) = (inst.format, inst.name.clone());
+                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, (format, &name), initial_state, controller_state));
                 }
             }
         }
@@ -1018,15 +1020,17 @@ impl AppData {
     /// `pending_plugin_loads` に積む。 送れたら `true`。
     ///
     /// project 復元 / paste 復元 / Undo reconcile / インスペクタの再読込 が
-    /// 同じ組み立てを 4 箇所で重複させていたのを 1 本化したもの。
+    /// 同じ組み立てを 4 箇所で重複させていたのを 1 本化したもの。`known_as` = 曲が覚えている形式と名前 (解決できない理由を
+    /// 探す。開くときはまだ曲を据えていないので、呼び側が渡す)。
     pub(crate) fn send_set_slot_plugin(
         &mut self,
         device_id: u64,
         plugin_id: &str,
+        known_as: (PluginFormat, &str),
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
     ) -> bool {
-        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state, controller_state) else {
+        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, known_as, initial_state, controller_state) else {
             return false;
         };
         self.send_plugin(cmd);
@@ -1040,6 +1044,7 @@ impl AppData {
         &mut self,
         device_id: u64,
         plugin_id: &str,
+        known_as: (PluginFormat, &str),
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
     ) -> Option<PluginCommand> {
@@ -1057,7 +1062,9 @@ impl AppData {
         };
         let Some(entry) = db.find_by_id(plugin_id) else {
             tracing::error!(id = %plugin_id, device_id, "plugin id not in database");
-            self.cur.pipc.failed_plugin_loads.insert(device_id, PluginProblem::NotInstalled);
+            let unreadable = db.unreadable().iter().find(|u| u.holds(known_as.0, plugin_id, known_as.1));
+            let problem = unreadable.map_or(PluginProblem::NotInstalled, |u| PluginProblem::Unreadable(u.problem.clone()));
+            self.cur.pipc.failed_plugin_loads.insert(device_id, problem);
             return None;
         };
         // plugin host が落ちたまま戻っていない (自動再起動を諦めた / 起こし直しに失敗した): 頼んでも届かないので
@@ -1090,7 +1097,7 @@ impl AppData {
             return false;
         }
         let bytes = |blob: &Option<std::sync::Arc<[u8]>>| blob.as_deref().map(<[u8]>::to_vec);
-        self.send_set_slot_plugin(inst.id, &inst.plugin_id, bytes(&inst.state), bytes(&inst.controller_state))
+        self.send_set_slot_plugin(inst.id, &inst.plugin_id, (inst.format, &inst.name), bytes(&inst.state), bytes(&inst.controller_state))
     }
 
     pub(crate) fn restore_plugin_from_song(&mut self, song: &Song) {

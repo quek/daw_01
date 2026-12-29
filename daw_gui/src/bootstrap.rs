@@ -1154,7 +1154,7 @@ fn load_or_build_plugin_db(
         }
         // 実ロードによる scan は plugin-host の `--scan-plugins` 使い捨てプロセスが行う
         // (GUI プロセスは dlopen しない、S5-3)。失敗時は builtin のみで起動する。
-        match crate::subprocess::scan_plugins(job) {
+        match crate::subprocess::scan_plugins(job, &[]) {
             Some(db) => {
                 if let Err(e) = db.save_to_file(&cache) {
                     tracing::warn!(error = ?e, "failed to write plugin cache");

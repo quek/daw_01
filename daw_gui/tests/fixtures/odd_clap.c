@@ -2,11 +2,14 @@
 //
 //   CALLS_AGAIN  on_main_thread() の中で、また request_callback() を頼み続ける。
 //   STUCK        process() がロックを握ったまま戻らない。タイマー・on_main_thread()・設定の保存は同じロックを取る。
+//   ABORTS       読み込むと落ちる。
+//   SLEEPS       読み込むと、孫プロセスを残して戻ってこない。
 //
 // ID = plugin id。ヘッダー (clap 1.2) の形をそのまま書き写してある。
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -87,7 +90,16 @@ static const desc_t *get(const void *f, uint32_t i) { return &desc; }
 // 1 つのプロセスに 1 つだけ作られる前提。
 static const plugin_t *create(const void *f, const host_t *h, const char *id) { host = h; return &plugin; }
 static const struct { void *count, *get, *create; } factory = {count, get, create};
-static bool entry_init(const char *path) { return true; }
+static bool entry_init(const char *path) {
+#ifdef ABORTS
+    abort();
+#endif
+#ifdef SLEEPS
+    if (system("sleep 60 &")) {}
+    for (;;) pause();
+#endif
+    return true;
+}
 static void entry_deinit(void) {}
 static const void *get_factory(const char *id) { return strcmp(id, "clap.plugin-factory") ? 0 : &factory; }
 __attribute__((visibility("default"))) const struct { version_t v; void *init, *deinit, *get_factory; } clap_entry = {{1, 2, 0}, entry_init, entry_deinit, get_factory};

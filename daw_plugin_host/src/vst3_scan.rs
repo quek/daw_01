@@ -4,7 +4,7 @@
 //! `.vst3` extension containing the actual shared object inside a
 //! platform-specific subfolder (`Contents/x86_64-linux/<name>.so`).
 //!
-//! Beyond path discovery, [`scan_vst3_classes`] loads each `.vst3` DSO just
+//! Beyond path discovery, [`scan_one_vst3_file`] loads a `.vst3` DSO just
 //! long enough to enumerate its factory (`countClasses` / `getClassInfo`
 //! / `getClassInfo2`) so the plugin database can offer each Audio Module
 //! Class as its own picker entry — mirroring how CLAP exposes multiple
@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use common::plugin_db::{CLAP_FEATURE_ARA_SUPPORTED, PluginEntry};
+use common::plugin_format::PluginFormat;
 use vst3::Steinberg::{IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, kResultOk};
 
 /// Discovered VST3 entry: the folder/file the user sees plus the actual
@@ -157,102 +159,44 @@ pub fn resolve_vst3_dso(path: &Path) -> Result<PathBuf> {
     Ok(candidate)
 }
 
-/// One Audio Module Class discovered inside a VST3 bundle. Populated by
-/// [`scan_vst3_classes`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Vst3ClassEntry {
-    /// The `.vst3` bundle (or bare DSO file) the class lives in.
-    pub bundle_path: PathBuf,
-    /// 32-hex-digit form of the class CID. Stable across machines;
-    /// persisted in `PluginEntry.id` and used at load time to pick the
-    /// right descriptor.
-    pub cid_hex: String,
-    pub name: String,
-    pub vendor: String,
-    pub version: String,
-    /// Pipe-separated subCategories from `PClassInfo2`, e.g. "Fx|Distortion".
-    /// Empty when the factory only exposes `IPluginFactory` (PClassInfo).
-    pub subcategories: String,
-    /// Zero-based index within the factory's class list — informational
-    /// only; we always load by CID.
-    pub descriptor_index: u32,
-    /// (r.md #5 ARA2) Whether a paired `ARA::IMainFactory` class (same name)
-    /// exists in this binary — i.e. the plug-in supports ARA.
-    pub is_ara: bool,
-}
-
-impl Vst3ClassEntry {
-    /// Derives daw_gui picker `features` from VST3 `subcategories`. Maps
-    /// VST3's "Instrument" / "Fx" to CLAP-flavoured tags so the existing
-    /// picker filter (`instrument` / `audio-effect` / `note-effect`) keeps
-    /// working without a format-aware rewrite.
-    pub fn features(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        let lower = self.subcategories.to_ascii_lowercase();
-        if lower.split('|').any(|s| s == "instrument") {
-            out.push("instrument".into());
-        } else {
-            // Default anything non-instrument (Fx, Spatial, Dynamics, etc.)
-            // to the audio-effect bucket so the picker's effect filter
-            // catches it.
-            out.push("audio-effect".into());
-        }
-        if self.is_ara {
-            // r.md #5: VST3 exposes no feature list, so normalise ARA support to
-            // the same tag CLAP uses (`ara:supported`) — `PluginEntry::is_ara`
-            // then derives uniformly for both formats.
-            out.push("ara:supported".into());
-        }
-        out
-    }
-}
-
-/// Scans every `.vst3` under the system VST3 directory, loads each one
-/// briefly to enumerate its factory, and returns a flat list of Audio
-/// Module Class entries. Failures for individual files are logged and
-/// skipped (so one broken plugin doesn't hide the rest of the library).
-pub fn scan_vst3_classes() -> Result<Vec<Vst3ClassEntry>> {
-    let entries = scan_system_vst3_directory()?;
-    let mut out = Vec::new();
-    for entry in entries {
-        match scan_one_vst3_file(&entry.bundle_path, &entry.dso_path) {
-            Ok(mut classes) => {
-                tracing::info!(
-                    path = %entry.bundle_path.display(),
-                    count = classes.len(),
-                    "scanned VST3 bundle"
-                );
-                out.append(&mut classes);
-            }
-            Err(e) => {
-                tracing::warn!(error = ?e, path = %entry.bundle_path.display(), "VST3 scan failed, skipping");
-            }
-        }
-    }
-    Ok(first_of_each_class(out))
-}
-
-/// 同じ class は、先に見つけた 1 つだけを使う (VST3 Developer Portal「Plug-in Locations」: 「First found plug-in (for a given
-/// Processor UID) has to be used.」)。
-fn first_of_each_class(classes: Vec<Vst3ClassEntry>) -> Vec<Vst3ClassEntry> {
-    let mut used: HashMap<String, PathBuf> = HashMap::new();
-    let mut out = Vec::with_capacity(classes.len());
-    for class in classes {
-        if let Some(first) = used.get(&class.cid_hex) {
-            tracing::info!(name = %class.name, used = %first.display(), hidden = %class.bundle_path.display(), "same VST3 class found twice");
-            continue;
-        }
-        used.insert(class.cid_hex.clone(), class.bundle_path.clone());
-        out.push(class);
+/// 一覧で使う `features`。VST3 の `subCategories` ("Fx|Distortion" の形) を CLAP の tag に写す。楽器でない物 (Fx / Spatial /
+/// Dynamics など) は全部 `audio-effect`。
+fn features_of(subcategories: &str, is_ara: bool) -> Vec<String> {
+    let instrument = subcategories.split('|').any(|s| s.eq_ignore_ascii_case("instrument"));
+    let mut out = vec![if instrument { "instrument".to_owned() } else { "audio-effect".to_owned() }];
+    if is_ara {
+        // r.md #5: VST3 exposes no feature list, so normalise ARA support to
+        // the same tag CLAP uses — `PluginEntry::is_ara` then derives
+        // uniformly for both formats.
+        out.push(CLAP_FEATURE_ARA_SUPPORTED.to_owned());
     }
     out
 }
 
-fn scan_one_vst3_file(bundle_path: &Path, dso_path: &Path) -> Result<Vec<Vst3ClassEntry>> {
+/// 同じ class は、先に見つけた 1 つだけを使う (VST3 Developer Portal「Plug-in Locations」: 「First found plug-in (for a given
+/// Processor UID) has to be used.」)。
+pub fn first_of_each_class(entries: Vec<PluginEntry>) -> Vec<PluginEntry> {
+    let mut used: HashMap<String, PathBuf> = HashMap::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.format == PluginFormat::Vst3
+            && let Some(first) = used.insert(entry.id.clone(), entry.path.clone())
+        {
+            tracing::info!(name = %entry.name, used = %first.display(), hidden = %entry.path.display(), "same VST3 class found twice");
+            used.insert(entry.id, first);
+            continue;
+        }
+        out.push(entry);
+    }
+    out
+}
+
+/// Loads one `.vst3` just long enough to enumerate its factory: one entry per Audio Module Class.
+pub fn scan_one_vst3_file(bundle_path: &Path, dso_path: &Path) -> Result<Vec<PluginEntry>> {
     // module entry / exit は本読み込みと同じ口 (`module_cache::Vst3Dso`)。
     let dso = crate::module_cache::Vst3Dso::open(dso_path)?;
 
-    let result = (|| -> Result<Vec<Vst3ClassEntry>> {
+    let result = (|| -> Result<Vec<PluginEntry>> {
         let factory = dso.factory()?;
         let factory2 = factory.cast::<IPluginFactory2>();
 
@@ -310,15 +254,28 @@ fn scan_one_vst3_file(bundle_path: &Path, dso_path: &Path) -> Result<Vec<Vst3Cla
             };
 
             let is_ara = ara_class_names.contains(&name);
-            out.push(Vst3ClassEntry {
-                bundle_path: bundle_path.to_path_buf(),
-                cid_hex,
+            out.push(PluginEntry {
+                id: cid_hex,
+                format: PluginFormat::Vst3,
                 name,
                 vendor,
                 version,
-                subcategories,
+                features: features_of(&subcategories, is_ara),
+                path: bundle_path.to_path_buf(),
                 descriptor_index: i as u32,
-                is_ara,
+                // VST3 は scan 時に bus を読めない (probe は別 subprocess)。probe 前の
+                // 保守的暫定値: 純 audio 扱い。probe が正確値で上書きする。
+                has_note_input: false,
+                has_note_output: false,
+                has_audio_output: true,
+                has_audio_input: false,
+                // 外部 VST3 は映像 device ではない。
+                has_video_input: false,
+                has_video_output: false,
+                // probe 前の暫定値は **true** (楽観)。外れたときの見え方が
+                // 「窓が開かない」ではなく「param パネルが出る」側に倒れるので、
+                // 持っている物を持っていない扱いにするより害が小さい。probe が上書きする。
+                has_embedded_gui: true,
             });
         }
         Ok(out)
