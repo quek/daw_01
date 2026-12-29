@@ -392,17 +392,21 @@ pub(crate) fn scene_menu(
     rect: Rect,
     surface: RenameSurface,
 ) {
+    // id は座標ではなくシーンから作る (まだ実体の無い列は番号)。座標で作ると、開いたまま行を送ったとき、同じ場所へ来た
+    // 別のシーンのメニューになる。
+    let menu = (b"scene_menu", surface, scene_id, if scene_id == 0 { index } else { 0 });
+    let open_at = ui.take_secondary_click_in_rect(rect);
     // まだ実体の無い列は名前も色も持てないので、項目は「ここに列を作る」だけ。**押した位置に**生やす
     // (末尾追加だと「列 5 を右クリックしたのに列 1 が生える」)。
     if scene_id == 0 {
-        ui.context_menu_for(rect, PLACEHOLDER_MENU, move |_, ui| {
+        ui.context_menu_at(menu, open_at, PLACEHOLDER_MENU, move |_, ui| {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(index)));
             }));
         });
         return;
     }
-    ui.context_menu_for(rect, SCENE_MENU, move |idx, ui| {
+    ui.context_menu_at(menu, open_at, SCENE_MENU, move |idx, ui| {
         ui.push_edit(scene_menu_edit(idx, scene_id, rect, surface));
     });
     // 見出しの上に重ねる (Enter でも外クリックでも確定)。

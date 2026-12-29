@@ -591,6 +591,17 @@ fn 格子の上のホイールは縦にも横にも効く() {
 }
 
 impl Grid {
+    fn right_click(&mut self, pos: (f32, f32)) {
+        self.frame(PointerFrame { pos: Some(pos), secondary_just_pressed: true, secondary_pressed: true, ..PointerFrame::default() });
+        self.frame(PointerFrame { pos: Some(pos), secondary_just_released: true, ..PointerFrame::default() });
+    }
+
+    /// 開いているメニューの項目 `label` の点。
+    fn menu_item(&mut self, label: &str) -> Option<(f32, f32)> {
+        let scene = self.frame(PointerFrame::default());
+        scene.iter_popup_glyphs().find(|t| &*t.text == label).map(|t| (t.left + 4.0, t.top + 4.0))
+    }
+
     fn click(&mut self, pos: (f32, f32), modifiers: Modifiers) {
         self.press(pos, modifiers);
         self.release(pos);
@@ -611,6 +622,22 @@ impl Grid {
             }
         });
     }
+}
+
+/// 見出しのメニューを開いている間に行がずれても、同じ場所へ来た別のシーンには効かない。
+#[test]
+fn 見出しのメニューは開いたシーンにだけ効く() {
+    let mut g = Grid::open();
+    g.add_scenes(12);
+    let pos = g.head(1);
+    g.right_click(pos);
+    assert!(g.menu_item("削除").is_some(), "前提: メニューが開く");
+    g.app.cur.view.look.mixer_launcher_scroll = 3;
+    g.frame(PointerFrame::default());
+    if let Some(item) = g.menu_item("削除") {
+        g.click(item, Modifiers::default());
+    }
+    assert!((3..=12).all(|id| g.scene_ids().contains(&id)), "別のシーンが消えた: {:?}", g.scene_ids());
 }
 
 /// シーンを選んでいれば Ctrl+A は全部のシーンを選び (ポインタがアレンジの上でも)、Esc は選択を外し、F2 はそのシーンの
