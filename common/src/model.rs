@@ -1329,6 +1329,14 @@ impl Song {
             .filter(move |t| t.id != group && !self.track_is_pure_group(t.id) && self.track_is_within(t.id, group))
     }
 
+    /// `group` のまとめセルが撃つトラック: [`Self::group_cell_tracks`] のうち、無効でないもの。
+    ///
+    /// この中の誰もセルを持たない列には**撃つセルが無い**: まとめセルは ■ になり、押すと止める。画面の記号と、押したときの
+    /// 動作の両方がここから決まる。
+    pub fn group_launch_tracks(&self, group: u32) -> impl Iterator<Item = &Track> {
+        self.group_cell_tracks(group).filter(|t| self.track_effectively_enabled(t.id))
+    }
+
     /// Allocate a fresh `ContentId`, bumping the song-level counter.
     /// 実体は [`IdAllocators::alloc_content_id`] (採番規則の SSoT は `ids::take_next_id`)。
     pub fn alloc_content_id(&mut self) -> ContentId {

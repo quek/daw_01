@@ -279,7 +279,7 @@ pub(crate) fn push_cell_launch(
 /// まとめセルの ▶ と名前の間 (px)。
 const GROUP_NAME_GAP: f32 = 6.0;
 
-/// まとめセルの面: 子孫のセルの色の横縞と ▶。戻り値 = 上に載せる名前の色。縞が無い列は空セルと同じ見た目
+/// まとめセルの面: 子孫のセルの色の横縞と ▶ (撃つセルが無ければ ■)。戻り値 = 上に載せる名前の色。縞が無い列は空セルと同じ見た目
 /// (押すと子孫を止める) で、名前は載せない (`None`)。明るい縞と暗い縞が並んで 1 色の文字ではどこかに沈むときは、▶ と
 /// 名前 (幅 `name_w`) の下に地を敷く。
 pub(crate) fn push_group_cell(
@@ -287,14 +287,15 @@ pub(crate) fn push_group_cell(
     style: &ArrangementStyle,
     r: Rect,
     ground: Color,
-    stripes: &[Color],
+    column: Option<&GroupColumn>,
     touch: CellTouch,
     name_w: f32,
 ) -> Option<Color> {
-    let Some(&first) = stripes.first() else {
+    let Some((column, &first)) = column.and_then(|c| Some((c, c.stripes.first()?))) else {
         push_empty_cell(hctx, style, r, ground, false, touch);
         return None;
     };
+    let stripes = &column.stripes[..];
     #[allow(clippy::cast_precision_loss)]
     let h = r.h / stripes.len() as f32;
     for (i, c) in stripes.iter().enumerate() {
@@ -314,7 +315,11 @@ pub(crate) fn push_group_cell(
         push_rounded(hctx, Rect { y: btn.y + (btn.h - h) * 0.5, w, h, ..r }, bg, Color::TRANSPARENT, 2.0);
     }
     push_launch_hover_wash(hctx, touch, r, style, ind);
-    push_launch_glyph(hctx, btn, ind, false);
+    if column.launches {
+        push_launch_glyph(hctx, btn, ind, false);
+    } else {
+        push_stop_glyph(hctx, btn, ind);
+    }
     Some(ink)
 }
 

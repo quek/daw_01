@@ -33,9 +33,9 @@ use crate::view::mixer_columns::{MixerColumn, MixerColumns};
 use crate::view::track_color;
 use crate::view::{icons, mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
-use crate::widgets::arrangement::launcher::build::{CellShares, group_stripes, lane_cell_view, track_cell_view};
+use crate::widgets::arrangement::launcher::build::{CellShares, group_columns, lane_cell_view, track_cell_view};
 use crate::widgets::arrangement::launcher::parts::{self, CellTouch};
-use crate::widgets::arrangement::launcher::{GroupStripes, LauncherCellView};
+use crate::widgets::arrangement::launcher::{GroupColumns, LauncherCellView};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// 格子 1 行 (シーン 1 つ) の高さ (px)。
@@ -126,7 +126,7 @@ struct ColView {
     /// 録音待機のトラックか (空セルの記号が ● になる)。
     armed: bool,
     /// 純粋なグループなら、まとめセルの縞。自分のセルは (残っていても) 出さない。
-    group: Option<GroupStripes>,
+    group: Option<GroupColumns>,
 }
 
 /// 縦スクロールの下限 (最初に見える行の最大): 最後のシーンの下に、少なくとも 1 行の空きの行が見えるところまで
@@ -198,7 +198,7 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
     let (live, cells, launchable, armed, group) = match row {
         LauncherRow::Track(id) => {
             let t = song.track_by_id(id)?;
-            let group = song.track_is_pure_group(id).then(|| group_stripes(song, id, ctx.disabled));
+            let group = song.track_is_pure_group(id).then(|| group_columns(song, id, ctx.disabled));
             let live = if group.is_some() {
                 app.group_row_live(id)
             } else {
@@ -394,12 +394,12 @@ fn draw_cell(
     let Some(cell) = col.cells.get(&scene_id).filter(|_| scene_id != 0) else {
         ui.push_rect(RectCommand { rect: slot, fill: p.window_bg, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
         if let Some(group) = &col.group {
-            let stripes = group.get(&scene_id).map_or(&[][..], Vec::as_slice);
+            let column = group.get(&scene_id);
             let name = view.scenes.get(scene_index).map_or("", |s| s.name.as_str());
             let name_w = ui.measure_text(name, FONT);
             let mut ink = None;
             ui.heavy(("mixer_launcher_group", row, scene_index), |hctx| {
-                ink = parts::push_group_cell(hctx, &view.style, r, p.window_bg, stripes, touch, name_w);
+                ink = parts::push_group_cell(hctx, &view.style, r, p.window_bg, column, touch, name_w);
             });
             if let Some(ink) = ink {
                 let label = Rect { w: (body.w - 2.0).max(0.0), ..body };

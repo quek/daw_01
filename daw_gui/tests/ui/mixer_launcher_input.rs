@@ -460,3 +460,26 @@ fn 境目を同じドラッグの中で戻せば行数も戻る() {
     }
     assert!(moved > 0, "前提: 境目を掴んで行数を減らした");
 }
+
+/// 無効な子のセルしか無い列のまとめセルは ■ (灰色の縞は残る)。有効な子のセルがあれば ▶。
+#[test]
+fn 無効な子のセルしか無い列のまとめセルは止める記号() {
+    let mut g = Grid::open();
+    g.app.edit_song(|song| {
+        song.track_by_id_mut(3).unwrap().parent_group_id = Some(2);
+        song.track_by_id_mut(4).unwrap().parent_group_id = Some(2);
+    });
+    // 行 1 のセルは子 3 だけが持つ。■ は塗った四角、▶ は線なので、記号の所の四角の数で見分ける。
+    let (x, y) = g.at(1, 1, 6.0);
+    let squares = |g: &mut Grid| {
+        let scene = g.frame(PointerFrame::default());
+        let small = scene.iter_rects().filter(|r| r.rect.w < 10.0 && r.rect.h < 10.0 && (r.rect.x - x).abs() < 12.0 && (r.rect.y - y).abs() < 10.0);
+        small.count()
+    };
+    let play = squares(&mut g);
+    g.app.edit_song(|song| song.track_by_id_mut(3).unwrap().enabled = false);
+    assert_eq!(squares(&mut g), play + 1, "■ が出る");
+    g.press((x, y), Modifiers::default());
+    g.release((x, y));
+    assert_eq!(g.playback(1), RowPlayback::LauncherStopped, "■ なので、グループ自身の行も止める");
+}

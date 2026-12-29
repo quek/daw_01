@@ -77,7 +77,7 @@ pub(in crate::widgets::arrangement) fn build(
         // まとめセルを描くのは **純粋な group だけ**。パラアウトを展開した楽器兼バスは子を持つが
         // 自分の楽器を鳴らすので、普通のトラックと同じく自分のセルを描く (`row_accepts_cells` と
         // 同じ 1 本の判定)。その下に普通の子トラックを入れても、親行からのまとめ発火は無い。
-        let group = song.track_is_pure_group(t.id).then(|| group_stripes(song, t.id, &disabled));
+        let group = song.track_is_pure_group(t.id).then(|| group_columns(song, t.id, &disabled));
         let cells: HashMap<u32, LauncherCellView> = mt
             .session_clips
             .iter()
@@ -154,13 +154,17 @@ fn launchpad_rings(app: &AppData) -> (Vec<LauncherRingView>, Option<LauncherRing
     (rings, Some(view(app.midi.ring_reveal)))
 }
 
-/// グループ `group` のまとめセルの縞。帯と Mixer の格子が共有する 1 本。`disabled` = 実効的に無効なトラック (灰色)。
-pub(crate) fn group_stripes(song: &common::model::Song, group: u32, disabled: &HashSet<u32>) -> GroupStripes {
-    let mut out = GroupStripes::new();
+/// グループ `group` のまとめセル。帯と Mixer の格子が共有する 1 本。`disabled` = 実効的に無効なトラック (灰色)。
+pub(crate) fn group_columns(song: &common::model::Song, group: u32, disabled: &HashSet<u32>) -> GroupColumns {
+    let mut out = GroupColumns::new();
     for t in song.group_cell_tracks(group) {
         for sc in &t.session_clips {
-            out.entry(sc.scene_id).or_default().push(track_cell_color(t, sc, !disabled.contains(&t.id)));
+            let column = out.entry(sc.scene_id).or_default();
+            column.stripes.push(track_cell_color(t, sc, !disabled.contains(&t.id)));
         }
+    }
+    for sc in song.group_launch_tracks(group).flat_map(|t| &t.session_clips) {
+        out.entry(sc.scene_id).or_default().launches = true;
     }
     out
 }

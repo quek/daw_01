@@ -405,16 +405,9 @@ impl AppData {
         self.send_launches(pressed, launches);
     }
 
-    /// グループ `group` のまとめセルが撃つ行: 孫まで含む子孫のトラックの行。無効なトラックは除く
-    /// (レーンの行は、トラックのセルの ▶ と同じく含めない)。
+    /// グループ `group` のまとめセルが撃つ行 (レーンの行は、トラックのセルの ▶ と同じく含めない)。
     fn group_launch_rows(&self, group: u32) -> Vec<LauncherRow> {
-        self.cur
-            .song_doc
-            .song()
-            .group_cell_tracks(group)
-            .map(|t| LauncherRow::Track(t.id))
-            .filter(|r| self.launcher_row_enabled(*r))
-            .collect()
+        self.cur.song_doc.song().group_launch_tracks(group).map(|t| LauncherRow::Track(t.id)).collect()
     }
 
     /// 行 `row` を止める / 返す操作が効く行。純粋なグループなら子孫の全部に、グループ自身 (入れ子のグループも) を足す:

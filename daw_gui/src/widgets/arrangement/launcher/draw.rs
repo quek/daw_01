@@ -490,8 +490,7 @@ fn row_cells(
             continue;
         }
         if let Some(group) = &view.group {
-            let stripes = group.get(&key.scene_id).map_or(&[][..], Vec::as_slice);
-            draw_group_cell(hctx, f, fb.touch(key), r, stripes, i);
+            draw_group_cell(hctx, f, fb.touch(key), r, group.get(&key.scene_id), i);
         } else {
             push_empty_cell(hctx, f.style, r, f.style.bg, view.armed, fb.touch(key));
         }
@@ -737,12 +736,12 @@ fn draw_group_cell(
     f: &ArrangementFrame<'_>,
     touch: CellTouch,
     r: Rect,
-    stripes: &[Color],
+    column: Option<&GroupColumn>,
     col: usize,
 ) {
     let name = f.launcher_view.scenes.get(col).map(|s| &s.name);
     let name_w = name.map_or(0.0, |n| hctx.ui_mut().measure_text(n, f.style.clip_text_size));
-    let Some(ink) = push_group_cell(hctx, f.style, r, f.style.bg, stripes, touch, name_w) else {
+    let Some(ink) = push_group_cell(hctx, f.style, r, f.style.bg, column, touch, name_w) else {
         return;
     };
     let btn = layout::launch_button_rect(r, f.style);

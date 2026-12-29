@@ -430,7 +430,7 @@ pub(super) struct LauncherRowView {
     /// 自分のクリップを鳴らさないグループ行
     /// ([`Song::track_is_pure_group`](common::model::Song::track_is_pure_group))。まとめセルを描く。
     /// パラアウトを展開した楽器兼バスは子を持つが `None` (自分のセルを描く)。
-    pub group: Option<GroupStripes>,
+    pub group: Option<GroupColumns>,
     /// この行を **ランチャーが握れるか** (= engine が行として登録するか)。
     ///
     /// `false` はマスターのトラック行とテンポ / 拍子レーン行
@@ -453,8 +453,17 @@ pub(super) struct LauncherRowView {
     pub cells: HashMap<u32, LauncherCellView>,
 }
 
-/// まとめセルの縞: 列 id → その列にある子孫のセルの色 (曲の並び順。セルが 1 つも無い列は載らない)。
-pub(crate) type GroupStripes = HashMap<u32, Vec<Color>>;
+/// まとめセル: 列 id → その列の見え方 (子孫のセルが 1 つも無い列は載らない)。
+pub(crate) type GroupColumns = HashMap<u32, GroupColumn>;
+
+/// グループの行の、1 つの列のまとめセル。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GroupColumn {
+    /// 子孫のセルの色 (曲の並び順。無効なトラックは灰色)。
+    pub stripes: Vec<Color>,
+    /// 撃つセルがある (▶)。`false` = 無効なトラックのセルしか無いので、押すと止める (■)。
+    pub launches: bool,
+}
 
 impl LauncherRowView {
     /// この行がランチャーに主導権を渡しているか (鳴っているかは問わない)。
