@@ -217,7 +217,7 @@ pub(super) fn build<'a>(
     let tops = visible_track_row_tops(&visible_tracks, lanes.y, view.track_top, view.track_row_h);
     // M14 Phase 63c (#016): collapsed 後でも「Group A は子を持つ track」 と判定するため、
     // **caller の full `tracks`** から「他 track の parent_id として参照されている id 集合」 を 1 度計算。
-    // `is_group_track(id, visible_tracks)` だと collapsed で children が filter outされ false 化する罠を回避。
+    // `visible_tracks` から求めると、collapsed で children が filter out され false 化する。
     let is_group_set: HashSet<u32> = tracks.iter().filter_map(|t| t.parent_id).collect();
     // r.md #63 / #87: 行の一覧は 1 度だけ組み、 `mirror_layout` とランチャー帯が共有する。
     let rows = arrangement_row_layout(&visible_tracks, view.track_row_h);

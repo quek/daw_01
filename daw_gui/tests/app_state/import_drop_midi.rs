@@ -105,7 +105,7 @@ fn write_midi(dir: &Path, name: &str, tracks: Vec<Vec<TrackEvent<'_>>>) -> PathB
 }
 
 /// 空きスペース drop → 一番下に SMF track の数だけ新規 track ができ、clip は
-/// drop 拍に置かれる。既存 track は無変化。
+/// drop 拍に置かれる。既存 track は無変化。取り込み全体が 1 undo ステップ。
 #[test]
 fn 空きスペース_drop_で一番下に必要な本数のトラックができる() {
     let (mut app, src, _a, _p) = build_app();
@@ -140,6 +140,9 @@ fn 空きスペース_drop_で一番下に必要な本数のトラックがで�
             .unwrap();
         assert_eq!(content.notes().unwrap().len(), 1, "MIDI content が入っている");
     }
+
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(app.cur.song_doc.song().tracks.len(), before, "1 回の Undo で取り込み前に戻る");
 }
 
 /// 既存 track への drop → 1 本目はその track、2 本目以降はその **直下** に挿入。
@@ -417,32 +420,6 @@ fn 曲の長さが取り込みに合わせて伸びる() {
     let after = app.cur.song_doc.song().length_beats;
     assert!(after > before, "曲の長さが伸びる: {before} → {after}");
     assert!((after - 104.0).abs() < 1e-9, "最終ノート終端の小節まで: {after}");
-}
-
-/// 取り込み全体が 1 undo ステップ (複数 track / 複数 clip でも 1 回で戻る)。
-#[test]
-fn 取り込みは1回の_undo_で戻る() {
-    let (mut app, src, _a, _p) = build_app();
-    let mid = write_midi(
-        src.path(),
-        "undo.mid",
-        vec![one_note_track(0.0, 1.0, 60), one_note_track(0.0, 1.0, 67)],
-    );
-    let before = app.cur.song_doc.song().tracks.len();
-
-    app.handle_event(AppEvent::ImportMidi {
-        paths: vec![mid],
-        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
-        target_beat: Some(0.0),
-    });
-    assert_eq!(app.cur.song_doc.song().tracks.len(), before + 2);
-
-    app.handle_event(AppEvent::Undo);
-    assert_eq!(
-        app.cur.song_doc.song().tracks.len(),
-        before,
-        "1 回の Undo で取り込み前に戻る"
-    );
 }
 
 /// 壊れたファイルは status に出るだけで Song は変わらない。

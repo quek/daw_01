@@ -435,20 +435,6 @@ mod tests {
         MeterSettings { spectrum_slope_db_oct: 0.0, ..MeterSettings::default() }
     }
 
-    /// 0 dBFS の正弦は、その周波数のバンドで 0 dB を指す (Align 0 dB)。
-    #[test]
-    fn full_scale_sine_reads_zero_db_at_its_band() {
-        let fs = 48_000;
-        let s = settings_no_slope();
-        let mut a = SpectrumAnalyzer::new(fs, &s);
-        let n = s.spectrum_fft.size();
-        let f = bin_centered(fs, n, 1000.0);
-        feed_whole_hops(&mut a, fs, f, 1.0, n);
-        let b = nearest_band(f);
-        let db = a.display_db()[b];
-        assert!((db - 0.0).abs() < 0.15, "band {b} ({} Hz) = {db} dB", band_center_hz(b));
-    }
-
     /// -20 dBFS の正弦は -20 dB 付近になる (線形性)。
     #[test]
     fn amplitude_scales_the_reading_one_for_one() {

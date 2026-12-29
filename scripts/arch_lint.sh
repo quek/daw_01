@@ -720,6 +720,18 @@ hits=$(grep -rnE "$ARCSWAP_LOAD_RE" --include='*.rs' daw_audio/src daw_plugin_ho
     | strip_allowed arcswap-load | strip_comments || true)
 record RT-ARCSWAP-LOAD grep "RT 側 (daw_audio / daw_plugin_host) で ArcSwap を load。RT は rtrb の便 / registry の受け口の snapshot を読む (off-RT なら同一行に allow マーカーと理由):" "$hits"
 
+# 16. daw_gui のテストのプログラムが増えること、`mod` を書き忘れて回らないテスト、起動しない側 (`make test-nolaunch`) から
+#     daw_gui を起動すること。中身と理由は scripts/test_targets.py。
+_tt="$("$PY" scripts/test_targets.py --self-test 2>&1)" \
+    || { printf 'arch-lint: [SELF-BROKEN] test_targets.py の self-test が落ちました。\n%s\n' "$_tt" >&2; exit 1; }
+_tt="$("$PY" scripts/test_targets.py 2>&1)"
+case "$NL$_tt" in
+    *"${NL}TEST-TARGETS-OK "*) ;;
+    *) printf 'arch-lint: [SELF-BROKEN] test_targets.py が完走しませんでした。\n%s\n' "$_tt" >&2; exit 1 ;;
+esac
+hits=$(printf '%s\n' "$_tt" | grep -v '^TEST-TARGETS-OK ' || true)
+record TEST-TARGETS firstfield "daw_gui/tests の置き方 (理由は scripts/test_targets.py):" "$hits"
+
 # ---------------------------------------------------------------- 判定
 # 「検査器が実際に何を見たか」を毎回可視化する (出力が空 = 違反ゼロ、を信じないための土台)。
 while IFS= read -r _l; do

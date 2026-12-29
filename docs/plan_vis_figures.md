@@ -50,4 +50,4 @@ Chord) と、どの映像にも掛かる `builtin.video.kaleidoscope`。計器�
 - GPU は合成のとき (`group_compose`) に `FigureGpu` が描く。device ごとに 1 枚を持ち、中身の `Arc` か大きさが変わった
   ときだけ描き直す (画面は映像の fps より速く更新される)。
 - 描く大きさは置く px 数まで (長辺 2560 が上限)。Flow は滑らかなので半分の解像度。
-- 計測と見た目の確認は `daw_gui/tests/vis_figures.rs` の `gallery` (`VIS_GALLERY_DIR`、`VIS_MOVIE` で音付きの動画)。
+- 計測と見た目の確認は `daw_gui/tests/ui/vis_figures.rs` の `gallery` (`VIS_GALLERY_DIR`、`VIS_MOVIE` で音付きの動画)。

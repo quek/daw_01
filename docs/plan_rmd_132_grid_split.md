@@ -60,7 +60,7 @@
 - 下限長: グリッド線がノート端から 1/32 拍の位置 → 短い片ができない。
 - E の回帰: 後半片の歌詞が「ー」、undo が 1 step。
 - アレンジ: クリップが arrange グリッドで割れる / オーディオエディタ: イベントが割れる。
-- テストの足場: `daw_gui/tests/note_nudge_lock.rs` (起動しない AppData 直組み)、root.rs の `dispatch_char_key` ヘルパ。
+- テストの足場: `daw_gui/tests/app_state/note_nudge_lock.rs` (起動しない AppData 直組み)、root.rs の `dispatch_char_key` ヘルパ。
   `split_glue_smoke.rs` / `note_overlap_smoke.rs` は **daw_gui を起動する**ので回さない。
 
 ## 完了条件

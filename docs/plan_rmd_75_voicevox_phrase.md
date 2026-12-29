@@ -204,7 +204,7 @@ NoteMetadata[]  (daw_gui → plugin host、note_id は (clip_id, note.id) 由来
 | `daw_gui/src/event.rs`, `daw_gui/src/app.rs` | 設定変更イベントの追加配線 |
 | `daw_audio/src/sequencer.rs` | `note_id` を `sing_note_id()` へ、通し index の bookkeeping を全撤去、module doc 訂正 |
 | `daw_audio/src/engine.rs` | `PREVIEW_NOTE_ID` doc の「通し index」記述を訂正 (:46-48) |
-| `daw_gui/tests/voicevox_progress.rs` | `VocalSynthStatus` の新 payload、`voicevox_synth_busy_count` 廃止に伴う書き換え (§7.2) |
+| `daw_gui/tests/app_state/voicevox_progress.rs` | `VocalSynthStatus` の新 payload、`voicevox_synth_busy_count` 廃止に伴う書き換え (§7.2) |
 | `daw_gui/tests/app_state/state_roundtrip_watchdog.rs` | `PluginEvent::VoicevoxSynthStatus` の**網羅リテラル** (:345-349) を `{ device_id, progress }` へ (下記) |
 | `docs/plan_voicevox_synth.md` / `docs/plan_voicevox_progress.md` / `docs/plan_voicevox_clip_voice.md` / `docs/plan_pakupaku.md` | 古くなる記述の訂正 |
 
@@ -1904,7 +1904,7 @@ make arch-lint
   (子 exe が古いと bincode decode 失敗 = 「再生が止まる」形で出る)。
 - `make test` は daw_gui を起動するので、**この計画の検証手順には入れない**。
   daw_gui 側の対象テストだけを見たいときは
-  `cargo test -p daw_gui --test voicevox_progress` のようにピンポイントで指定する。
+  `cargo test -p daw_gui --test app_state voicevox_progress::` のようにピンポイントで指定する。
 
 ### 7.2 自動テスト一覧 (engine 不要)
 
@@ -1920,10 +1920,10 @@ make arch-lint
 | `daw_plugin_host/src/builtin/voicevox_render.rs` | `seams_tile_without_overlap` / `long_rest_leaves_intentional_silence` / `window_is_inside_the_chunk_query` / `crossfade_ramps_sum_to_unity` / `note_offset_lands_on_the_note_beat` / `mix_buffer_incremental_equals_full_remix` |
 | `daw_plugin_host/src/builtin/voicevox.rs` | 既存の配置テスト 3 件を `MixBuffer` へ移植 (契約は不変) |
 | `daw_audio/src/sequencer.rs` | `muted_note_skipped_but_sibling_keeps_stable_note_id` (書き換え) / `note_id_is_unaffected_by_inserting_a_note_before_it` |
-| `daw_gui/tests/voicevox_progress.rs` | `VocalSynthProgress` 対応に更新 + `pending_clips` によるクリップ単位スピナー判定 (`clip_wav_synthesizing`) / `voicevox_pending_phrase_count` / **talk (Text clip) にもスピナーが点くこと** (`TalkMetadata.clip_id` 経由) |
+| `daw_gui/tests/app_state/voicevox_progress.rs` | `VocalSynthProgress` 対応に更新 + `pending_clips` によるクリップ単位スピナー判定 (`clip_wav_synthesizing`) / `voicevox_pending_phrase_count` / **talk (Text clip) にもスピナーが点くこと** (`TalkMetadata.clip_id` 経由) |
 
-`daw_gui/tests/voicevox_progress.rs` は `CARGO_BIN_EXE_daw_gui` を含まない (grep 済) ので
-`cargo test -p daw_gui --test voicevox_progress` で単体実行してよい。
+`daw_gui/tests/app_state/voicevox_progress.rs` は `CARGO_BIN_EXE_daw_gui` を含まない (grep 済) ので
+`cargo test -p daw_gui --test app_state voicevox_progress::` で単体実行してよい。
 `split_glue_smoke.rs` は含む (= daw_gui を起動する) が、§5.4 のとおり glue には手を入れないので
 このテストは対象外。
 

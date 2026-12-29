@@ -511,24 +511,16 @@ mod aspect_fit_tests {
     use crate::app_types::aspect_fit_pip_rect;
 
     #[test]
-    fn square_image_in_16_9_preview_pillarbox() {
-        // 正方形 (1:1) を 16:9 preview → 縦一杯、 左右余白。
-        let (x, y, w, h) = aspect_fit_pip_rect((1920, 1080), (500, 500));
-        assert!((h - 1.0).abs() < 1e-5);
-        assert!((w - (9.0 / 16.0)).abs() < 1e-5);
-        assert!((y - 0.0).abs() < 1e-5);
-        assert!((x - (1.0 - 9.0 / 16.0) * 0.5).abs() < 1e-5);
-    }
-
-    #[test]
-    fn portrait_image_in_16_9_preview_pillarbox() {
-        // 縦長 PNG (例 2894x4613) を 16:9 preview → 縦一杯、 左右に大きな余白。
-        let (x, y, w, h) = aspect_fit_pip_rect((1920, 1080), (2894, 4613));
-        assert!((h - 1.0).abs() < 1e-5);
-        let expected_w = (2894.0 / 4613.0) / (1920.0 / 1080.0);
-        assert!((w - expected_w).abs() < 1e-5);
-        assert!((y - 0.0).abs() < 1e-5);
-        assert!((x - (1.0 - expected_w) * 0.5).abs() < 1e-5);
+    fn narrower_image_in_16_9_preview_pillarbox() {
+        // 16:9 より縦長の画像 (正方形と、縦長 PNG) → 縦一杯、 左右余白。
+        for (iw, ih) in [(500_u16, 500_u16), (2894, 4613)] {
+            let (x, y, w, h) = aspect_fit_pip_rect((1920, 1080), (iw.into(), ih.into()));
+            let expected_w = (f32::from(iw) / f32::from(ih)) / (1920.0 / 1080.0);
+            assert!((h - 1.0).abs() < 1e-5);
+            assert!((w - expected_w).abs() < 1e-5, "{iw}x{ih}: w={w}");
+            assert!((y - 0.0).abs() < 1e-5);
+            assert!((x - (1.0 - expected_w) * 0.5).abs() < 1e-5, "{iw}x{ih}: x={x}");
+        }
     }
 
     #[test]
@@ -591,25 +583,6 @@ mod master_fx_tests {
             )),
             "master fx に対する LoadDevice が emit されること: {actions:?}"
         );
-    }
-
-    #[test]
-    fn master_fx_chain_survives_serde_roundtrip_and_forward_migrates() {
-        // master_fx_chain 付き Song を JSON 経由で往復しても保持される。
-        let mut song = Song::default();
-        song.master_fx_chain.push(Device::Plugin(PluginInstance::new(
-            "vendor.eq".to_string(),
-            PluginFormat::Clap,
-        )));
-        let json = serde_json::to_string(&song).unwrap();
-        let back: Song = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.master_fx_chain.len(), 1);
-        assert_eq!(back.master_fx_chain[0].as_plugin().unwrap().plugin_id, "vendor.eq");
-
-        // master_fx_chain field を持たない旧 file は空 Vec に forward-migrate。
-        let legacy = r#"{"bpm":120.0,"time_sig":[4,4],"length_beats":16.0}"#;
-        let migrated: Song = serde_json::from_str(legacy).unwrap();
-        assert!(migrated.master_fx_chain.is_empty());
     }
 }
 

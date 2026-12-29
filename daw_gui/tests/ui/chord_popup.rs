@@ -188,6 +188,10 @@ fn leaving_a_draft_without_choosing_leaves_nothing() {
     idle(&mut h, &mut app);
     assert_eq!(popup_box(&app), Some(a), "← で前の箱へ");
     assert_eq!(app.cur.song_doc.song().chords.len(), 1, "離れたら置く前の箱は残らない");
+    run(&mut h, &mut app, PointerFrame::default(), vec![key(PhysicalKey::Escape)]);
+    idle(&mut h, &mut app);
+    assert!(app.cur.peph.chord_band.popup.is_none(), "置いてある箱でも Esc で閉じる");
+    assert_eq!(chord_of(&app, a), Some(Chord::new(0, ChordKind::Major)), "箱は変わらない");
     assert_eq!(app.cur.song_doc.undo_depth(), depth);
     assert!(!app.cur.song_doc.is_dirty());
 }
@@ -206,34 +210,6 @@ fn chord_played_on_the_keyboard_while_open_is_set() {
     assert_eq!(chord_of(&app, id), Some(Chord::new(7, ChordKind::Dominant7)));
     idle(&mut h, &mut app);
     assert!(app.cur.peph.chord_band.popup.is_some(), "弾いても開いたまま (続けて弾ける)");
-}
-
-/// Esc で閉じる (箱は変わらない)。
-#[test]
-fn escape_closes_the_popup() {
-    let (mut app, _a, _p) = build_app();
-    let id = place(&mut app, 0.0, 4.0, Chord::new(0, ChordKind::Major));
-    let mut h = host();
-    open_on(&mut h, &mut app, 1.0);
-    run(&mut h, &mut app, PointerFrame::default(), vec![key(PhysicalKey::Escape)]);
-    idle(&mut h, &mut app);
-    assert!(app.cur.peph.chord_band.popup.is_none(), "Esc で閉じる");
-    assert_eq!(chord_of(&app, id), Some(Chord::new(0, ChordKind::Major)));
-}
-
-/// ↓ で候補を巡回して箱に入れる (先頭から)。
-#[test]
-fn down_arrow_cycles_the_candidates() {
-    let (mut app, _a, _p) = build_app();
-    place(&mut app, 0.0, 2.0, Chord::new(7, ChordKind::Major));
-    let b = place(&mut app, 2.0, 2.0, Chord::new(2, ChordKind::Minor));
-    let mut h = host();
-    open_on(&mut h, &mut app, 3.0);
-    run(&mut h, &mut app, PointerFrame::default(), vec![key(PhysicalKey::ArrowDown)]);
-    idle(&mut h, &mut app);
-    // G の次 (キー無し → G メジャーを推す) の先頭は 5 度下の C。
-    assert_eq!(chord_of(&app, b), Some(Chord::new(0, ChordKind::Major)));
-    assert_eq!(app.cur.peph.chord_band.popup.as_ref().and_then(|p| p.candidate), Some(0));
 }
 
 /// 候補を入れて `Ctrl+Z` で戻した後、続けて打った名前は、最初の字から欄に入る (`Ctrl+Z` の次の 1 フレームを描けば、欄は

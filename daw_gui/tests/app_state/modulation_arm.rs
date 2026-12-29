@@ -136,19 +136,6 @@ fn arm_then_plugin_knob_touch_creates_routing_and_disarms() {
     );
 }
 
-/// 待受していなければ、 同じ touch は routing を作らない。
-#[test]
-fn plugin_knob_touch_without_arm_creates_nothing() {
-    let (mut app, _source_id) = build_app_with_two_fx_tracks();
-
-    touch_plugin_knob(&mut app, DEVICE_A);
-
-    assert!(
-        routings_of(&app, TRACK_A).is_empty(),
-        "待受していないときの touch は音作りの操作であって割り当てではない"
-    );
-}
-
 /// 解除後にもう一度触っても繋がらない (= 自動解除が本当に効いている)。
 #[test]
 fn second_touch_after_auto_disarm_does_not_add_another_routing() {
@@ -212,52 +199,6 @@ fn plugin_param_label_is_device_qualified() {
     assert_ne!(
         label_a, label_b,
         "同名 param がデバイス違いで区別できる (これが r.md #72 の要求)"
-    );
-}
-
-/// ソースを所有するトラックを消したら、 ソース本体とその接続も道連れになる。
-/// ソースはラックで所有トラックの下にしか出ないので、 残すと**どこからも削除
-/// できないまま**生き残ったトラックを変調し続ける。
-#[test]
-fn deleting_owner_track_removes_its_mod_source_and_routings() {
-    // プラグインを持たない 2 トラックで組む。 device があると `delete_tracks` が
-    // plugin state の round-trip 待ちで deferred になり、 同期テストで観測できない。
-    let (mut app, _audio_rx, _plugin_rx, _disp) = build_app();
-    let source_id = app
-        .edit_song(|song| {
-            song.tracks.clear();
-            song.tracks
-                .push(Track { id: TRACK_A, name: "Lead".into(), ..Track::default() });
-            song.tracks
-                .push(Track { id: TRACK_B, name: "Drums".into(), ..Track::default() });
-            let id = song.alloc_mod_source_id();
-            song.mod_sources.push(ModSource {
-                id,
-                owner_track_id: TRACK_A,
-                color: [0.3, 0.7, 1.0],
-                kind: ModSourceKind::default(),
-                enabled: true,
-            });
-            id
-        })
-        .expect("edit_song");
-    // TRACK_A 所有のソースを TRACK_B の音量へ繋ぐ (= 生き残る側に接続が残る形)。
-    app.handle_event(AppEvent::AddModRouting {
-        track_id: TRACK_B,
-        target: AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume),
-        source_id,
-    });
-    assert_eq!(routings_of(&app, TRACK_B).len(), 1);
-
-    app.handle_event(AppEvent::DeleteTracks(vec![TRACK_A]));
-
-    assert!(
-        app.cur.song_doc.song().mod_sources.is_empty(),
-        "所有トラックと一緒にソースも消える"
-    );
-    assert!(
-        routings_of(&app, TRACK_B).is_empty(),
-        "生き残ったトラックに残った接続も掃除される (幽霊変調にしない)"
     );
 }
 

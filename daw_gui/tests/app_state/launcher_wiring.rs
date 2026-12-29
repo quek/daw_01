@@ -1053,31 +1053,6 @@ fn セルを作るとそのままピアノロールで開く() {
     );
 }
 
-/// 停止中にセルを撃つと、その操作自体が再生の開始になる (Live / Bitwig と同じ)。
-/// ランチャーは transport の拍で走るので、Play を送らないと**音が出ない**。
-#[test]
-fn 停止中にセルを撃つと再生が始まる() {
-    let (mut app, mut audio_rx, _p) = build_app();
-    seed(&mut app, 1, 1);
-    let cell = put_cell(&mut app, 1, 0);
-    while audio_rx.try_recv().is_ok() {}
-
-    app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }));
-
-    let mut sent = Vec::new();
-    while let Ok(c) = audio_rx.try_recv() {
-        sent.push(c);
-    }
-    assert!(
-        sent.iter().any(|c| matches!(c, AudioCommand::Play { project: _ })),
-        "撃った瞬間に Play が出る: {sent:?}"
-    );
-    assert!(
-        sent.iter().any(|c| matches!(c, AudioCommand::LaunchCell { project: _, pressed: true, .. })),
-        "発火自体も送る: {sent:?}"
-    );
-}
-
 /// ピアノロールの `f` (全体をセル内の拍から再生) は、停止中なら再生を始め、
 /// そのセルの位相付き発火 (`LaunchCellFrom`) と他行の揃え (`RephaseLauncherRows`) を
 /// 送り、`Song` には「このセルを撃った」だけを書く。song の seek は**相対** (鳴っている
@@ -1207,9 +1182,12 @@ fn 同時に効かせる_transport_と発火は括って送る() {
     let scene_id = app.cur.song_doc.song().scenes[0].id;
     drain(&mut audio_rx);
 
-    // 停止中の発火: 再生開始 + 発火。
+    // 停止中の発火: 再生開始 + 発火。ランチャーは transport の拍で走るので、Play を送らないと音が出ない。
     app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }));
-    assert_eq!(bracketed(&drain(&mut audio_rx), "セル"), (1, 2));
+    let sent = drain(&mut audio_rx);
+    assert_eq!(bracketed(&sent, "セル"), (1, 2));
+    assert!(sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })), "頭出しでなく再生: {sent:?}");
+    assert!(sent.iter().any(|c| matches!(c, AudioCommand::LaunchCell { pressed: true, .. })), "押した発火: {sent:?}");
     app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchScene { scene_id, pressed: true, immediate: false }));
     assert_eq!(bracketed(&drain(&mut audio_rx), "列"), (1, 2));
 

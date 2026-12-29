@@ -752,6 +752,42 @@ mod tests {
         super::apply_reorder(&cur, anchor, target)
     }
 
+    /// 落とす先の番号。行の中央線で前後を決め、掴んだ行を抜いた後の番号で返す。
+    #[test]
+    fn compute_reorder_target_index_cases() {
+        // (掴んだ行, mouse_y, header_top, track_top, 行の高さ, 行数) → 落とす先
+        let cases = [
+            ("上端の外", (2, -10.0, 0.0, 0.0, 32.0, 5), 0),
+            ("ちょうど上端", (2, 0.0, 0.0, 0.0, 32.0, 5), 0),
+            ("下端の外", (0, 1000.0, 0.0, 0.0, 32.0, 5), 4),
+            ("自分の行の中央 = 動かない", (2, 80.0, 0.0, 0.0, 32.0, 5), 2),
+            ("自分のすぐ後ろ = 動かない", (2, 90.0, 0.0, 0.0, 32.0, 5), 2),
+            ("前へ動かす", (4, 40.0, 0.0, 0.0, 32.0, 5), 1),
+            ("先頭の行の上半分", (4, 10.0, 0.0, 0.0, 32.0, 5), 0),
+            ("後ろへ動かす (抜いた分 1 引く)", (0, 112.0, 0.0, 0.0, 32.0, 5), 3),
+            ("後ろの端へ動かす", (1, 144.0, 0.0, 0.0, 32.0, 5), 4),
+            ("スクロールと見出しの分を足し引きする", (3, 18.0, 10.0, 16.0, 32.0, 5), 1),
+            ("行の高さ 0", (0, 100.0, 0.0, 0.0, 0.0, 5), 0),
+            ("行が無い", (0, 100.0, 0.0, 0.0, 32.0, 0), 0),
+        ];
+        for (what, (anchor, y, header_top, track_top, row_h, n), want) in cases {
+            assert_eq!(super::compute_reorder_target_index(anchor, y, header_top, track_top, row_h, n), want, "{what}");
+        }
+    }
+
+    #[test]
+    fn apply_reorder_cases() {
+        for (what, items, anchor, target, want) in [
+            ("後ろへ", vec![10, 20, 30, 40, 50], 0, 2, vec![20, 30, 10, 40, 50]),
+            ("前へ", vec![10, 20, 30, 40, 50], 4, 0, vec![50, 10, 20, 30, 40]),
+            ("同じ所", vec![10, 20, 30, 40, 50], 2, 2, vec![10, 20, 30, 40, 50]),
+            ("範囲の外を掴む", vec![1, 2, 3], 5, 0, vec![1, 2, 3]),
+            ("空", vec![], 0, 0, vec![]),
+        ] {
+            assert_eq!(super::apply_reorder(&items, anchor, target), want, "{what}");
+        }
+    }
+
     #[test]
     fn reorderable_list_calls_row_for_each_visible_item() {
         let mut host: UiHost<()> = UiHost::no_redraw();

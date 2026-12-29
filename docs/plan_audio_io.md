@@ -94,7 +94,7 @@ OS 標準で入力だけ開けないとき (入力デバイスが無い / 入力
 
 ## 7. 確かめ方
 
-- `daw_gui/tests/scripts/audio_device_switch.js` (`cargo test -p daw_gui --features script --test audio_device_smoke`):
+- `daw_gui/tests/scripts/audio_device_switch.js` (`cargo test -p daw_gui --features script --test launch audio_device_smoke::`):
   OS 標準 → 合成 → 開き直し → 存在しないデバイス → 既定。
 - script の口: `daw.setAudioDevice` / `audioDevices` / `audioDeviceInfo` / `audioInputStats` /
   `setRespawnCrashedChildren` (`daw_gui/src/script/audio_device.rs`)。窓なしの script は隔離した設定で動き、

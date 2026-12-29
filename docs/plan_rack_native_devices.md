@@ -2226,7 +2226,7 @@ state/project.rs:462, :595, :630, :634, :960, :984, :991, :992 / handler/devices
 | tests/app_state/parallel.rs | 43, 61, 74, 76, 117, 121, 124, 128, 135, 146, 151, 165, 177, 192, 194, 198, 219, 228, 233, 251, 255, 256, 268, 280, 283, 308, 309, 328, 330, 333, 351, 358, 371, 374, 391, 394, 412, 428, 432, 433, 437 |
 | tests/app_state/pending_state_queue.rs | 74, 103, 234 |
 | tests/app_state/plugin_load_failure.rs | 198, 242 |
-| tests/chain_split_click.rs | 34 |
+| tests/ui/chain_split_click.rs | 34 |
 | src/script.rs | 1297（`InsertAt::Index`） |
 
 ### 14.15 280 / インスペクタ幅の前提
@@ -2234,15 +2234,15 @@ state/project.rs:462, :595, :630, :634, :960, :984, :991, :992 / handler/devices
 - コード: view/root.rs:30、chain_list.rs:4, :97、reorderable_list.rs:209
 - 設計書: plan_parallel.md:29、plan_master_meters.md:177-178
 - テスト:
-  - tests/chain_split_click.rs:83-86（`x < 300.0` → `x < INSPECTOR_W`。約 345 で失敗していた: critic (1)-1）
-  - tests/automation_hover_visual.rs:41（`920 + INSPECTOR_W as u32`）
-  - tests/mixer_pan_readout_visual.rs:32（`680 + INSPECTOR_W as u32`）
+  - tests/ui/chain_split_click.rs:83-86（`x < 300.0` → `x < INSPECTOR_W`。約 345 で失敗していた: critic (1)-1）
+  - tests/ui/automation_hover_visual.rs:41（`920 + INSPECTOR_W as u32`）
+  - tests/ui/mixer_pan_readout_visual.rs:32（`680 + INSPECTOR_W as u32`）
   - tests/channel_strip_visual.rs:27（M が置換）
 - `build_root` を使う残り 7 本（about_visual / arr_widget / dirty_guard_click / launcher_thumbnail_visual / loudness_report_visual / master_panel_visual / theme_visual）は R で名指し実行する。
 
 ### 14.16 デバイス数に依存するテスト（組み込みが全トラックの末尾と master の先頭に入るため）
 
-45 行 / 9 ファイル: app_tests.rs（12: 例 :948-978）、tests/app_state/{device_relocate 3（例 :474）, group_track_lifecycle 3（:186, :223, :527）, modulation_id_hygiene 1（:211）, open_stays_clean 1, parallel 15（例 :46, :159）, pending_state_queue 5（:279-297）, track_delete 1}、tests/chain_split_click.rs（4）。F が id 基準か `plugins()` 基準に直す。`fake_plugin_loaded` / `device_id_at` / `daw.deviceChain` は `plugins()` 基準なので影響しない。
+45 行 / 9 ファイル: app_tests.rs（12: 例 :948-978）、tests/app_state/{device_relocate 3（例 :474）, group_track_lifecycle 3（:186, :223, :527）, modulation_id_hygiene 1（:211）, open_stays_clean 1, parallel 15（例 :46, :159）, pending_state_queue 5（:279-297）, track_delete 1}、tests/ui/chain_split_click.rs（4）。F が id 基準か `plugins()` 基準に直す。`fake_plugin_loaded` / `device_id_at` / `daw.deviceChain` は `plugins()` 基準なので影響しない。
 
 ### 14.17 `Track::default()` で組み込みの無いトラックを作る経路
 
@@ -2339,11 +2339,11 @@ state/project.rs:462, :595, :630, :634, :960, :984, :991, :992 / handler/devices
 
 | # | 置き場 | assert |
 |---|---|---|
-| M-1 | `tests/mixer_native_band_visual.rs`（旧 channel_strip_visual） | EQ カーブがパラメーターに追従する / dark・light 両方でカーブが帯の背景に沈まない（画素差 > 20）/ セクションを開くと既存 strip が下がる / 組み込み EQ を Comp の前へ `RelocateDevices` → 「LEV」グリフの y > 「HP」グリフの y / 「Comp 2」を足して GR tick を Comp 2 にだけ入れる → 最初の strip の「LEV」は 1 個、`strip_gr` 色の矩形は 0 |
-| M-2 | `tests/master_native_blocks_visual.rs` | Tone EQ を Bus Comp の前へ → カーブの y < 針メーターの y、どちらの並びでも「Ceiling」が最下 / Bus Comp 上に hover → `master_panel_hovered == Some(Device(bus))`、`ToggleMasterPanel` 後のフレーム → None、`strip_h == 0` の高さ → None、`rest_w < READOUT_MIN_W` → None |
-| M-3 | `tests/param_gesture_surfaces.rs` | Mixer の Comp セクションと Rack の組み込み Comp の Par を同時に表示し、Mixer の Thr を press → 移動 × 4 → release。press 後のどのフレームでも `(track, NativeParam{comp,Thr})` が保持され、release 後の undo は +1 だけ / Mixer が見える状態でアレンジのヘッダ音量を同じ手順 → 保持、undo +1 / Latch で再生中にマスターパネルの Bus Comp Thr → song_lanes に NativeParam レーンと点 |
+| M-1 | `tests/ui/mixer_native_band_visual.rs`（旧 channel_strip_visual） | EQ カーブがパラメーターに追従する / dark・light 両方でカーブが帯の背景に沈まない（画素差 > 20）/ セクションを開くと既存 strip が下がる / 組み込み EQ を Comp の前へ `RelocateDevices` → 「LEV」グリフの y > 「HP」グリフの y / 「Comp 2」を足して GR tick を Comp 2 にだけ入れる → 最初の strip の「LEV」は 1 個、`strip_gr` 色の矩形は 0 |
+| M-2 | `tests/ui/master_native_blocks_visual.rs` | Tone EQ を Bus Comp の前へ → カーブの y < 針メーターの y、どちらの並びでも「Ceiling」が最下 / Bus Comp 上に hover → `master_panel_hovered == Some(Device(bus))`、`ToggleMasterPanel` 後のフレーム → None、`strip_h == 0` の高さ → None、`rest_w < READOUT_MIN_W` → None |
+| M-3 | `tests/ui/param_gesture_surfaces.rs` | Mixer の Comp セクションと Rack の組み込み Comp の Par を同時に表示し、Mixer の Thr を press → 移動 × 4 → release。press 後のどのフレームでも `(track, NativeParam{comp,Thr})` が保持され、release 後の undo は +1 だけ / Mixer が見える状態でアレンジのヘッダ音量を同じ手順 → 保持、undo +1 / Latch で再生中にマスターパネルの Bus Comp Thr → song_lanes に NativeParam レーンと点 |
 | M-4 | `tests/scripts/glue_bake_parity.js`（起動あり） | §7 を新形式に（`master_fx_chain` の組み込み Bus Comp を ON・thr −30・R10、`master_limiter{on, ceiling −20}`）/ §8 を追加: トラック 1 の組み込み Comp を ON（thr −30, ratio 10）で Glue → integrated の差 ≤ 0.5 LU |
-| M-5 | `tests/scripts/native_chain_smoke.js` + `tests/native_chain_smoke.rs`（起動あり） | 大きい clip + 組み込み Comp（thr −40, ratio 10）で 1 秒再生 → GR > 3dB / Listen: bypass だったら `bypassed=false` になり master peak が変わる、書き出した WAV に Listen は乗らない / Limiter ceiling −6 に +6dB → master peak ≤ −5.9 dBFS |
+| M-5 | `tests/scripts/native_chain_smoke.js` + `tests/launch/native_chain_smoke.rs`（起動あり） | 大きい clip + 組み込み Comp（thr −40, ratio 10）で 1 秒再生 → GR > 3dB / Listen: bypass だったら `bypassed=false` になり master peak が変わる、書き出した WAV に Listen は乗らない / Limiter ceiling −6 に +6dB → master peak ≤ −5.9 dBFS |
 
 回すもの（起動なし）: `--test mixer_native_band_visual --test master_native_blocks_visual --test param_gesture_surfaces --test master_panel_visual --test mixer_pan_readout_visual`。`strip_sections::THUMB_H` は pub のまま保つ（mixer_pan_readout_visual.rs:43）。
 
@@ -2361,7 +2361,7 @@ state/project.rs:462, :595, :630, :634, :960, :984, :991, :992 / handler/devices
 | R-8 | 同 | picker: `build_all(None)` の先頭 4 件が固定順 / master でも見える / クエリ "comp" と "f comp" で絞れる / `keep_open` で開いたまま |
 | R-9 | 同 | scope: EQ の Par を開いて `sync_device_scopes()` → `SetDeviceScopes[eq]` 1 通、2 回目は送らない、Parallel を折り畳む → `[]` / タブ A で開く → B → A で A の再送なし |
 | R-10 | 同 | Q: `inspector_hovered_row = MasterLimiter` で dispatch → `master_limiter.on` が反転 / `mixer_hovered_native` があればそちらが優先 |
-| R-11 | `tests/native_rack_visual.rs` | 新規トラックの Rack に「Comp」「EQ」が順に並ぶ、追加で「x」の数 = 追加分の数 / EQ の [Par] を click → `HP LF LMF HMF HF LP` が同じ y で x 昇順、全グリフが `[pad, INSPECTOR_W − pad]` 内、次の行 y ≥ 行 y + ROW_H + `panel_height(Eq)` / Comp と EQ の Par を同時に開いて重ならない / master で「Bus Comp」「Tone EQ」「+ FX」「Post-Fader」「Limiter」が y 昇順、Limiter 行に「x」が無く、20px ドラッグしても順序不変 / LMF の点（`curve_handles` と layout 定数で座標を求める）を右 40・上 20 → release → LMF の Freq と Gain が増え、数値欄のグリフが変わり、undo 1 回で両方戻る / EQ を 12 個、Par 3 枚であふれさせ、LMF の点上でホイール → Q が変わりスクロール量不変、点の外ではスクロール / Comp Par の見出しを press → 20px 下 → release で順序不変 / dark・light で、スペクトラムの塗りが最大の背景に対する EQ 点の `contrast_ratio`（theme.rs:37）と、OFF 行の名前と背景の比が閾値以上 |
+| R-11 | `tests/ui/native_rack_visual.rs` | 新規トラックの Rack に「Comp」「EQ」が順に並ぶ、追加で「x」の数 = 追加分の数 / EQ の [Par] を click → `HP LF LMF HMF HF LP` が同じ y で x 昇順、全グリフが `[pad, INSPECTOR_W − pad]` 内、次の行 y ≥ 行 y + ROW_H + `panel_height(Eq)` / Comp と EQ の Par を同時に開いて重ならない / master で「Bus Comp」「Tone EQ」「+ FX」「Post-Fader」「Limiter」が y 昇順、Limiter 行に「x」が無く、20px ドラッグしても順序不変 / LMF の点（`curve_handles` と layout 定数で座標を求める）を右 40・上 20 → release → LMF の Freq と Gain が増え、数値欄のグリフが変わり、undo 1 回で両方戻る / EQ を 12 個、Par 3 枚であふれさせ、LMF の点上でホイール → Q が変わりスクロール量不変、点の外ではスクロール / Comp Par の見出しを press → 20px 下 → release で順序不変 / dark・light で、スペクトラムの塗りが最大の背景に対する EQ 点の `contrast_ratio`（theme.rs:37）と、OFF 行の名前と背景の比が閾値以上 |
 | R-12 | daw-ui core cfg(test) | `xy_point`: Esc で開始位置へ戻る、press を名乗るので親 drag_list のセッションが次フレームで捨てられる、軸ロック、hover していないホイールは返さない、modal の下では press を取らない / `wheel` + `scroll_area`: 前フレームに claim した矩形の上ではホイールが残り、claim は 1 フレーム遅れで失効する |
 | R-13 | `clipboard.rs` cfg(test) | v38 形の `TracksCopy`（strip comp ON + `StripComp` レーン）→ 組み込み Comp が `bypassed=false`、params 保持、レーンがその id を指す |
 
@@ -2530,11 +2530,11 @@ critic 2-d の 9 件（Bounce / group の変調 / Listen の dirty / LoadSong �
 |---|---|
 | S1a | common/src/model.rs、model/{sections,section_ops,load_normalize,plugin_instance,source_pools}.rs（新）、model/ids.rs、common/build.rs |
 | S1b | daw_audio/src/graph/compile.rs → graph/compile/* |
-| S1c | §13.3 の S1c 行、tests/app_state/{device_relocate,group_track_lifecycle,modulation_id_hygiene,parallel,pending_state_queue,plugin_load_failure}.rs、tests/chain_split_click.rs |
+| S1c | §13.3 の S1c 行、tests/app_state/{device_relocate,group_track_lifecycle,modulation_id_hygiene,parallel,pending_state_queue,plugin_load_failure}.rs、tests/ui/chain_split_click.rs |
 | E | daw_audio/src/** 全部、docs/plan_project_tabs.md、DESIGN.md |
 | A | daw_gui/src/{automation_label,automation_value}.rs、widgets/arrangement/view_build.rs、handler/{tick,param_value,modulation,midi,view_model}.rs、view/transport.rs、ui/crates/ui/src/widgets/scrubable_number.rs |
 | C | daw_gui/src/view/native_device/*（新）、daw_gui/src/view/mod.rs |
-| M | daw_gui/src/view/{strip_sections,master_strip_ui,master_panel,mixer_strips}.rs、handler/master_panel.rs、script.rs、tests/{mixer_native_band_visual,master_native_blocks_visual,param_gesture_surfaces,native_chain_smoke}.rs（新）、tests/master_panel_visual.rs、tests/scripts/{glue_bake_parity,native_chain_smoke}.js、docs/plan_{channel_strip,master_strip}.md |
+| M | daw_gui/src/view/{strip_sections,master_strip_ui,master_panel,mixer_strips}.rs、handler/master_panel.rs、script.rs、tests/{mixer_native_band_visual,master_native_blocks_visual,param_gesture_surfaces,native_chain_smoke}.rs（新）、tests/ui/master_panel_visual.rs、tests/scripts/{glue_bake_parity,native_chain_smoke}.js、docs/plan_{channel_strip,master_strip}.md |
 | R | daw_gui/src/view/track_inspector/**、chain_rows.rs、app_types.rs、view/{plugin_picker,root,runner,clipboard_ops}.rs、handler/{device_guard,rack_view}.rs（新）、handler/{devices,device_relocate,parallel,tracks,mixer,view_state,automation_lanes,mod}.rs、clipboard.rs、main.rs、bootstrap.rs、ui/crates/ui/src/{widgets/xy_point.rs,wheel.rs,ui.rs,widgets/scroll_area.rs,widgets/mod.rs,lib.rs,widgets/reorderable_list.rs}、ui/CLAUDE.md、docs/plan_{parallel,master_meters}.md、tests/app_state/{main,native_rack}.rs、tests/{native_rack_visual,chain_split_click,automation_hover_visual,mixer_pan_readout_visual,theme_visual}.rs |
 
 - 並列の組は S1a / S1b / S1c（3）と E / A / C（3）。R と M は C の統合後に分岐する（E / A と時間的に重なってよい）。

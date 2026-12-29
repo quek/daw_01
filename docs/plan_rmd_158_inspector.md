@@ -2,7 +2,7 @@
 
 - 日付: 2026-11-23
 - 対象: 画面左のトラックインスペクタ (`daw_gui/src/view/track_inspector/`、呼び出しは `daw_gui/src/view/root.rs:141`)
-- 材料: 今の構造の整理と問題点 (`wf158.json` の map / synth / refs)、今の見た目 (`target/inspector_shots/*.png`、撮影テストは `daw_gui/tests/inspector_visual.rs`)
+- 材料: 今の構造の整理と問題点 (`wf158.json` の map / synth / refs)、今の見た目 (`target/inspector_shots/*.png`、撮影テストは `daw_gui/tests/ui/inspector_visual.rs`)
 - 行番号はすべて 2026-11-23 の main (`f73a1d60`) のもの
 
 ---
@@ -330,9 +330,9 @@ pub fn resize_handle(&mut self, id: impl Hash, rect: Rect, axis: Orientation) ->
 ### 仕様 5 プロジェクトに保存、`*` を付けない
 
 - §2.5 の通り、`cur.view` に置き、ViewState で保存する。
-- テスト (`daw_gui/tests/inspector_bands.rs`、新規): 帯を開閉したあと次の 2 つを確かめる。
+- テスト (`daw_gui/tests/ui/inspector_bands.rs`、新規): 帯を開閉したあと次の 2 つを確かめる。
   - `song_doc.is_dirty() == false` と、undo の段数が変わらないこと。
-  - `snapshot_view_state` → `restore_view_state` で状態が戻ること。知らない id は捨てること (`daw_gui/tests/view_state.rs:85-` の round-trip テストにも 1 ケース足す)。
+  - `snapshot_view_state` → `restore_view_state` で状態が戻ること。知らない id は捨てること (`daw_gui/tests/app_state/view_state.rs:85-` の round-trip テストにも 1 ケース足す)。
 
 ### 仕様 6 種類ごとに共通
 
@@ -631,7 +631,7 @@ pub struct InspectorTitle {
     - 字幕デバイスの行に Par が無い。
     - 帯を畳むと、入力中のセリフが確定する (§6-5)。
   - `cargo test -p daw_gui --lib recordable_inputs`
-  - `cargo test -p daw_gui --test clip_rename_smoke`: daw_gui を `--script` で起動する target (CLAUDE.md の判定基準に当たる)。窓なしで音も出ないので、許可なしで回してよい。
+  - `cargo test -p daw_gui --test app_state clip_rename::`: 改名と名前を消す操作。daw_gui は起動しない。
   - `cargo test -p daw_gui --test app_state` の split_fidelity (`split_fidelity.rs:519-` は `inspector_audio_event_summary` を読む)
 - `make arch-lint`: 新しいファイルの budget と、`draw_talk` / `draw_audio_event_section` の関数長が下がっていること。
 

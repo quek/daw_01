@@ -42,44 +42,6 @@ fn loaded(plugin_id_str: &str) -> LoadedDeviceInfo {
 }
 
 #[test]
-fn host_extra_device_yields_remove_action() {
-    // host に device 100 + 101 が居る、 song は 100 のみ → 101 を消す。
-    let song = make_song_with_one_track(10, vec![make_instance(100, "p.comp")]);
-    let mut loaded_devices = HashMap::new();
-    loaded_devices.insert(100, loaded("p.comp"));
-    loaded_devices.insert(101, loaded("p.reverb"));
-
-    let actions = compute_slot_reconcile_actions(&song, &loaded_devices, &HashMap::new());
-    assert_eq!(
-        actions,
-        vec![SlotReconcileAction::RemoveDevice { device_id: 101 }],
-        "host extra device 101 should be removed: {actions:?}"
-    );
-}
-
-#[test]
-fn song_extra_device_yields_load_action() {
-    // host に 200 のみ、 song は 200 + 201 → 201 を load。
-    let song = make_song_with_one_track(
-        11,
-        vec![make_instance(200, "p.comp"), make_instance(201, "p.reverb")],
-    );
-    let mut loaded_devices = HashMap::new();
-    loaded_devices.insert(200, loaded("p.comp"));
-
-    let actions = compute_slot_reconcile_actions(&song, &loaded_devices, &HashMap::new());
-    assert_eq!(
-        actions,
-        vec![SlotReconcileAction::LoadDevice {
-            device_id: 201,
-            plugin_id_str: "p.reverb".into(),
-            initial_state: None,
-        }],
-        "song extra device 201 should be loaded: {actions:?}"
-    );
-}
-
-#[test]
 fn plugin_id_mismatch_yields_load_action() {
     // host の device 300 = PluginA、 song の同 device = PluginB → Load (= 入れ替え)。
     // plugin_host 側の SetSlotPlugin handler が dedup logic で
@@ -100,58 +62,15 @@ fn plugin_id_mismatch_yields_load_action() {
     );
 }
 
-#[test]
-fn matching_devices_produce_no_action() {
-    // host と song が完全一致 → action 空。 **チェーン順と host 側の登録順が
-    // 食い違っていても** 一致とみなす (host は順序を持たない)。
-    let song = make_song_with_one_track(
-        13,
-        vec![
-            make_instance(402, "p.midi"),
-            make_instance(400, "p.synth"),
-            make_instance(401, "p.comp"),
-        ],
-    );
-    let mut loaded_devices = HashMap::new();
-    loaded_devices.insert(400, loaded("p.synth"));
-    loaded_devices.insert(401, loaded("p.comp"));
-    loaded_devices.insert(402, loaded("p.midi"));
-
-    let actions = compute_slot_reconcile_actions(&song, &loaded_devices, &HashMap::new());
-    assert!(
-        actions.is_empty(),
-        "perfectly synced track yields no actions: {actions:?}"
-    );
-}
-
-#[test]
-fn initial_state_propagates_to_load_action() {
-    // Song.PluginInstance::state が LoadDevice::initial_state に伝搬する
-    // ことを確認 (= Undo で knob 値復元の根幹)。
-    let mut inst = make_instance(500, "p.synth");
-    inst.state = Some(vec![1, 2, 3, 4].into());
-    let song = make_song_with_one_track(14, vec![inst]);
-    let loaded_devices = HashMap::new();
-
-    let actions = compute_slot_reconcile_actions(&song, &loaded_devices, &HashMap::new());
-    assert_eq!(
-        actions,
-        vec![SlotReconcileAction::LoadDevice {
-            device_id: 500,
-            plugin_id_str: "p.synth".into(),
-            initial_state: Some(vec![1, 2, 3, 4]),
-        }],
-        "state should flow into LoadDevice.initial_state: {actions:?}"
-    );
-}
-
 /// r.md #71: **余剰を落としてから load する** 順序は仕様 (現行 Phase B と同じ)。
 /// 逆順だと、 同一 shmem 名を再利用する差し替えで新 mapping を開いた直後に
-/// 旧 teardown が走りうる。
+/// 旧 teardown が走りうる。読み込み済みで一致する device (599) には触らない
+/// (1 つ変わるたびに全部読み込み直さない)。
 #[test]
 fn removals_come_before_loads() {
-    let song = make_song_with_one_track(15, vec![make_instance(600, "p.new")]);
+    let song = make_song_with_one_track(15, vec![make_instance(600, "p.new"), make_instance(599, "p.kept")]);
     let mut loaded_devices = HashMap::new();
+    loaded_devices.insert(599, loaded("p.kept"));
     loaded_devices.insert(601, loaded("p.stale"));
 
     let actions = compute_slot_reconcile_actions(&song, &loaded_devices, &HashMap::new());

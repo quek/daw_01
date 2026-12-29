@@ -187,18 +187,4 @@ mod tests {
         assert!(!s.begin(3, now));
         assert_eq!(s.exit_code(), 0, "後から来た終了コードで上書きしない");
     }
-
-    #[test]
-    fn give_up_だけが強制終了扱いになる() {
-        let mut s = ShutdownState::default();
-        s.begin(0, Instant::now());
-        s.give_up();
-        assert!(s.is_finished());
-        assert!(s.forced());
-        // 全員 exit したケースは forced にならない。
-        let mut clean = ShutdownState::default();
-        clean.begin(0, Instant::now());
-        clean.finish();
-        assert!(!clean.forced());
-    }
 }

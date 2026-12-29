@@ -216,8 +216,11 @@ fn clicking_a_category_switches_the_page_and_persists_it() {
     let (mut app, _rx) = build_app(Some(dirs.clone()));
     let mut host: UiHost<AppData> = UiHost::no_redraw();
 
+    assert!(!app.ui_prefs.settings_open, "既定は閉じている");
     app.handle_event(AppEvent::ToggleSettings);
     assert!(app.ui_prefs.settings_open);
+    assert!(!app.cur.song_doc.is_dirty(), "窓の開閉は曲を未保存にしない");
+    assert!(daw_gui::app_config::load(dirs.app_config()).settings_open, "開いただけで保存される");
     assert_eq!(app.ui_prefs.settings_category, SettingsCategory::Audio, "既定は「オーディオ」");
     frame(&mut host, &mut app, PointerFrame::default());
 

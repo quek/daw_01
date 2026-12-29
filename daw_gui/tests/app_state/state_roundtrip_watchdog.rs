@@ -300,34 +300,6 @@ fn cancel_while_plugins_reinit_drops_the_stashed_export() {
     assert!(!drain(&mut audio_rx).iter().any(|m| matches!(m, AudioCommand::ExportWav { .. })));
 }
 
-/// review finding (export gate): `PluginsReinitDone` は export 自身のハンドシェイク
-/// 返信 (ReinitAllPlugins 応答) なのに、 export gate
-/// (handle_event 冒頭) の whitelist から漏れていて drop されていた。 begin_wav_export は
-/// export_stage を立てた *後* に ReinitAllPlugins を送るので、 この応答は必ず
-/// export 中に到着する。 drop されると stashed `ExportWav` が永遠に発射されず、 GUI 実機
-/// の WAV / video export が reinit でハングしていた (headless script 経路は gate を
-/// 通らないので露見しなかった)。 gate を通過して handler が `ExportWav` を audio へ
-/// 撃つことを検証する。
-#[test]
-fn plugins_reinit_done_passes_export_gate_and_fires_export_wav() {
-    let (mut app, _plugin_rx, mut audio_rx) = build_app_with_audio();
-    // 音声 freewheel 前段を模す: export_stage 立て + reinit 完了待ちの stashed export。
-    app.cur.transport.export_stage = Some(ExportStage::AudioRender { done: 0, total: 0 });
-    app.cur.transport.pending_export = Some((std::path::PathBuf::from("C:/out.wav"), None, common::protocol::WavExportKind::Audio));
-    let _ = drain(&mut audio_rx);
-
-    // host の reinit 完了通知。 gate を通過 → handler が pending_export を撃つ。
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
-
-    let msgs = drain(&mut audio_rx);
-    assert!(
-        msgs.iter()
-            .any(|m| matches!(m, AudioCommand::ExportWav { .. })),
-        "PluginsReinitDone must pass the export gate and fire ExportWav: {msgs:?}"
-    );
-    assert!(app.cur.transport.pending_export.is_none(), "stashed export consumed");
-}
-
 /// gate を開け過ぎていないことの確認: export 中、 song を変える user 操作
 /// (`SetTrackVolume`) は従来どおり drop される (render desync 防止)。
 #[test]

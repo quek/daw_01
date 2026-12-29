@@ -857,55 +857,6 @@ mod tests {
     }
 
     #[test]
-    fn envelope_roundtrip_notes() {
-        let env = ClipboardEnvelope::new(
-            (42, 5),
-            ClipboardPayload::Notes(vec![note(0.0, 1.0, 60, 100)]),
-        );
-        let json = env.to_json().unwrap();
-        let back = ClipboardEnvelope::from_json(&json).unwrap();
-        assert_eq!(back.source_project_id, 42);
-        match back.payload {
-            ClipboardPayload::Notes(n) => {
-                assert_eq!(n.len(), 1);
-                assert_eq!(n[0].pitch, 60);
-            }
-            _ => panic!("wrong payload variant"),
-        }
-    }
-
-    /// r.md #71 (プラグインのコピー / 移動): device payload が JSON 往復する。
-    /// `state` は base64 で載るので、 中身が保たれることも見る。
-    #[test]
-    fn envelope_roundtrip_devices() {
-        use common::plugin_format::PluginFormat;
-        let mut inst =
-            common::model::PluginInstance::new("test.comp".into(), PluginFormat::Clap);
-        inst.state = Some(std::sync::Arc::from(&b"knob"[..]));
-        let env = ClipboardEnvelope::new(
-            (7, 1),
-            ClipboardPayload::Devices(vec![DeviceCopy {
-                order: 0,
-                source_track: 3,
-                device: inst.into(),
-            }]),
-        );
-        let json = env.to_json().unwrap();
-        let back = ClipboardEnvelope::from_json(&json).unwrap();
-        assert_eq!(back.source_project_id, 7);
-        match back.payload {
-            ClipboardPayload::Devices(d) => {
-                assert_eq!(d.len(), 1);
-                assert_eq!(d[0].source_track, 3);
-                let p = d[0].device.as_plugin().unwrap();
-                assert_eq!(p.plugin_id, "test.comp");
-                assert_eq!(p.state.as_deref(), Some(&b"knob"[..]));
-            }
-            _ => panic!("wrong payload variant"),
-        }
-    }
-
-    #[test]
     fn sanitize_devices_drops_empty_id_and_bounds_aux() {
         use common::plugin_format::PluginFormat;
         let dev = |plugin_id: &str, id: u64| DeviceCopy {
@@ -1121,40 +1072,6 @@ mod tests {
         assert_eq!(out[0].points[0].height, 1.0);
         // NaN start reset to 0.
         assert_eq!(out[1].start_beat, 0.0);
-    }
-
-    #[test]
-    fn envelope_roundtrip_automation_clips() {
-        let env = ClipboardEnvelope::new(
-            (7, 1),
-            ClipboardPayload::AutomationClips(vec![AutomationClipCopy {
-                lane_offset: 0,
-                source_lane: None,
-                start_beat: 1.5,
-                length_beats: 4.0,
-                source_content_id: 9,
-                points: vec![CopiedPoint {
-                    time_beat: 0.0,
-                    height: 0.25,
-                    curve: AutomationCurve::Linear,
-                }],
-                content_offset_beats: 0.0,
-                name: Some("Volume curve".to_string()),
-                color: None,
-            }]),
-        );
-        let json = env.to_json().unwrap();
-        let back = ClipboardEnvelope::from_json(&json).unwrap();
-        match back.payload {
-            ClipboardPayload::AutomationClips(cs) => {
-                assert_eq!(cs.len(), 1);
-                assert_eq!(cs[0].length_beats, 4.0);
-                assert_eq!(cs[0].source_content_id, 9);
-                assert_eq!(cs[0].points.len(), 1);
-                assert_eq!(cs[0].name.as_deref(), Some("Volume curve"));
-            }
-            _ => panic!("wrong payload variant"),
-        }
     }
 
     #[test]

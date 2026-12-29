@@ -464,24 +464,21 @@ fn validate_pixels(
 mod tests {
     use super::*;
 
-    /// Solid-black capture must FAIL on the black-percent threshold.
+    /// 色の種類は足りていても、ほとんど黒い絵は黒の割合の判定で落ちる。
     #[test]
-    fn validate_rejects_all_black() {
-        let frame = CapturedFrame {
-            width: 4,
-            height: 4,
-            bgra: vec![0u8; 4 * 4 * 4],
-        };
-        let err = validate_pixels(&frame, &TESTSRC_THRESHOLDS)
-            .expect_err("all-black must fail");
-        assert!(
-            err.contains("unique colors") || err.contains("black pixels"),
-            "expected blank/black diagnostic, got: {err}"
-        );
+    fn validate_rejects_mostly_black() {
+        // 40,000 画素のうち 1,200 (3%) だけが、全部違う明るい色。
+        let mut bgra = vec![0u8; 200 * 200 * 4];
+        for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().take(1200).enumerate() {
+            *px = [255, 128 + (i / 256) as u8, (i % 256) as u8, 255];
+        }
+        let err = validate_pixels(&CapturedFrame { width: 200, height: 200, bgra }, &TESTSRC_THRESHOLDS)
+            .expect_err("mostly black must fail");
+        assert!(err.contains("black pixels"), "expected black-percent diagnostic, got: {err}");
     }
 
     /// Two-color capture (= 50% black, 50% white) must FAIL on
-    /// the unique-color threshold (only 2 < 50 required).
+    /// the unique-color threshold (only 2 colors).
     #[test]
     fn validate_rejects_two_colors() {
         let pixel_count = 100;

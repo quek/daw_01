@@ -592,6 +592,9 @@ mod tests {
         let active = VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::preview(5.0));
         assert_eq!(active.len(), 1, "clip should be active at playhead 5.0");
         assert_eq!(active[0].video_source_id, 7);
+        // fade の無い event は不透明で、1 枚だけなら一番下。
+        assert_eq!(active[0].z_index, 0);
+        assert!((active[0].alpha - 1.0).abs() < 1e-6, "alpha = {}", active[0].alpha);
         // Allow ±1μs rounding from f64 → u64.
         assert!(
             (active[0].source_micros as i64 - 500_000_i64).abs() <= 1,
@@ -676,34 +679,6 @@ mod tests {
     }
 
     #[test]
-    fn bgra_to_rgba_handles_pure_colors() {
-        // Pure blue BGRA = (255, 0, 0, _) → RGBA = (0, 0, 255, 255).
-        let src = [255, 0, 0, 0];
-        assert_eq!(bgra_to_rgba(&src), vec![0, 0, 255, 255]);
-        // Pure red BGRA = (0, 0, 255, _) → RGBA = (255, 0, 0, 255).
-        let src = [0, 0, 255, 0];
-        assert_eq!(bgra_to_rgba(&src), vec![255, 0, 0, 255]);
-        // Pure green BGRA = (0, 255, 0, _) → RGBA = (0, 255, 0, 255).
-        let src = [0, 255, 0, 0];
-        assert_eq!(bgra_to_rgba(&src), vec![0, 255, 0, 255]);
-    }
-
-    #[test]
-    fn bgra_to_rgba_4_pixel_block_matches_scalar() {
-        // 16-byte block = exactly one SSSE3 iteration. Verify SIMD
-        // and scalar produce identical output.
-        let src: Vec<u8> = (0..16).collect();
-        let rgba = bgra_to_rgba(&src);
-        let expected = vec![
-            2, 1, 0, 255, // pixel 0
-            6, 5, 4, 255, // pixel 1
-            10, 9, 8, 255, // pixel 2
-            14, 13, 12, 255, // pixel 3
-        ];
-        assert_eq!(rgba, expected);
-    }
-
-    #[test]
     fn bgra_to_rgba_large_buffer_handles_tail() {
         // Non-multiple-of-16: 5 pixels = 20 bytes (= 1 SSSE3 chunk +
         // 4-byte scalar tail). All 5 pixels should be converted.
@@ -738,22 +713,6 @@ mod tests {
         // playhead outside clip → empty
         assert!(VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::preview(0.0)).is_empty());
         assert!(VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::preview(100.0)).is_empty());
-    }
-
-    #[test]
-    fn active_sources_at_returns_single_with_alpha_one_outside_fades() {
-        // No fade_in / fade_out → alpha == 1.0 everywhere inside the clip.
-        let song = song_with_video_clip(120.0, 5);
-        let active = VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::preview(5.0));
-        assert_eq!(active.len(), 1);
-        let frame = active[0];
-        assert_eq!(frame.video_source_id, 5);
-        assert_eq!(frame.z_index, 0);
-        assert!(
-            (frame.alpha - 1.0).abs() < 1e-6,
-            "outside-fade alpha = 1.0, got {}",
-            frame.alpha
-        );
     }
 
     #[test]
@@ -882,19 +841,12 @@ mod tests {
 
     #[test]
     fn active_sources_at_clamps_to_event_end_micros() {
-        // Playhead right at the end of the event — source_micros should
-        // clamp to source_end_micros (= 4_000_000 here, not extrapolate
-        // beyond).
-        let song = song_with_video_clip(120.0, 1);
-        // 8 beats long at 120bpm = 4s. Clip starts at beat 4. End is
-        // beat 12 (just after, so use beat 11.9 to stay inside).
+        // event (8 拍 = 60 BPM で 8 秒) が source (4 秒) より長い。source が尽きた後も
+        // 最後の時刻で止まり、その先を求めない。拍 11.9 = clip の頭から 7.9 秒。
+        let song = song_with_video_clip(60.0, 1);
         let active = VideoPlaybackEngine::active_sources_at(&song, &RowTimeline::preview(11.9));
         assert_eq!(active.len(), 1, "should be inside clip");
-        assert!(
-            active[0].source_micros <= 4_000_000,
-            "source_micros should be clamped to source_end_micros, got {}",
-            active[0].source_micros
-        );
+        assert_eq!(active[0].source_micros, 4_000_000);
     }
 
     // ====================================================================

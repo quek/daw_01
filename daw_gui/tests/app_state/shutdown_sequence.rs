@@ -40,6 +40,7 @@ fn 終了要求は子プロセスへ停止と終了を正しい順序で送る()
     app.handle_event(AppEvent::Quit(QuitRequest::USER));
 
     assert!(app.shutdown.is_draining(), "clean project は即シーケンスに入る");
+    assert!(app.ui_ephemeral.dirty_guard.is_none(), "保存済みなら聞かない");
 
     let audio = drain(&mut audio_rx);
     // transport を止めてから engine を終了させる (逆順だと停止が届かない)。
@@ -173,22 +174,6 @@ fn 終了中は以後のイベントを一切受け付けない() {
         "子プロセスへ新しいコマンドを送らない"
     );
     assert!(drain(&mut plugin_rx).is_empty());
-}
-
-/// recovery ファイルの削除は **本当に終わる瞬間**。
-///
-/// drain の開始時に消すと、teardown に数秒かかる間に OS へ強制終了された場合
-/// 「まだ終われていないのに復旧候補だけ消えている」状態になる。
-#[test]
-fn recovery_ファイルは終了完了時に消す() {
-    let (mut app, _audio_rx, _plugin_rx) = build_app();
-    app.cur.song_doc.mark_saved();
-
-    app.handle_event(AppEvent::Quit(QuitRequest::USER));
-    assert!(app.shutdown.is_draining(), "まだ待っている段階");
-
-    app.poll_shutdown();
-    assert!(app.shutdown.is_finished());
 }
 
 #[test]

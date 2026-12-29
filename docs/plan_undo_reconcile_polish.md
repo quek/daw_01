@@ -141,7 +141,7 @@ plugin 数 × Undo step 数で IPC + plugin load/unload cost が線形にかか�
 - ✅ **PR-2 (Risk D)**: `reconcile_plugins_with_song` Phase B を純粋関数
   `compute_slot_reconcile_actions(&Song, &HashMap) -> Vec<SlotReconcileAction>`
   に抽出。 `SlotReconcileAction::{RemoveSlot, LoadSlot}` enum で IPC 抽象化。
-  test `tests/reconcile_slot_diff.rs` で 5 ケース (host extra / song extra /
+  test `tests/app_state/reconcile_slot_diff.rs` で 5 ケース (host extra / song extra /
   plugin_id_str mismatch / 完全一致 no-op / initial_state 伝搬) を unit test。
 - ✅ **PR-3 (Risk E)**: `after_undo_redo` の `reconcile_plugins_with_song`
   呼び出し前後で `Instant::now()` を取り、 `daw_gui::app::undo_perf` target

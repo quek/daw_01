@@ -79,33 +79,6 @@ fn write_png(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// 空きスペース drop (audio) → 一番下に新規 track、既存 (先頭) track は無変化。
-#[test]
-fn audio_drop_in_empty_space_creates_track_at_bottom() {
-    let (mut app, src, _a, _p) = build_app();
-    let wav = write_wav(src.path(), "kick.wav", 4800);
-    let before = app.cur.song_doc.song().tracks.len();
-
-    app.handle_event(AppEvent::ImportAudio {
-        paths: vec![wav],
-        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
-        target_beat: Some(4.0),
-    });
-
-    let tracks = &app.cur.song_doc.song().tracks;
-    assert_eq!(tracks.len(), before + 1, "一番下に新規 track が 1 本増える");
-    let bottom = tracks.last().unwrap();
-    assert_eq!(bottom.clips.len(), 1, "末尾 track に audio clip が 1 個");
-    assert!(
-        (bottom.clips[0].start_beat - 4.0).abs() < 1e-6,
-        "clip は drop beat (4.0) に置かれる"
-    );
-    assert!(
-        tracks[0].clips.is_empty(),
-        "既存の先頭 track は変化なし (一番上に貼っていない)"
-    );
-}
-
 /// 複数ファイルの空きスペース drop (audio) → **1 ファイル 1 本**の新規 track を一番下に
 /// 縦に並べ、どれも同じ拍 (drop 位置) に置く。
 #[test]

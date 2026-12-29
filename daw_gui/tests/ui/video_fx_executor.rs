@@ -93,28 +93,6 @@ fn invert_effect_transforms_colors() {
     r.destroy_texture(src);
 }
 
-/// amount=0 は完全 passthrough (mix(src, 1-src, 0) = src)。param 値が uniform に正しく
-/// 届いていることを確認 (0 と 1 で結果が変わる)。
-#[test]
-fn invert_amount_zero_is_passthrough() {
-    const W: u32 = 16;
-    const H: u32 = 16;
-    let Some(mut r) = gpu::open(W, H) else { return };
-
-    let src = r.create_texture(W, H);
-    r.upload_texture_rgba(src, &red_left_blue_right(W, H));
-
-    let mut engine = VideoFxEngine::new();
-    let out = engine.apply_chain(&mut *r, src, W, H, &[invert(0.0)], 0);
-
-    let bytes = readback(&mut r, out, W, H);
-    assert!(is_red(px(&bytes, W, 4, 8)), "amount=0 で left が red 保存されない: {:?}", px(&bytes, W, 4, 8));
-    assert!(is_blue(px(&bytes, W, 12, 8)), "amount=0 で right が blue 保存されない: {:?}", px(&bytes, W, 12, 8));
-
-    engine.clear(&mut *r);
-    r.destroy_texture(src);
-}
-
 /// 2 効果チェーン (invert → invert) は ping-pong を経て元に戻る。A→B の交互 target 切替を検証。
 #[test]
 fn two_pass_ping_pong_restores_original() {

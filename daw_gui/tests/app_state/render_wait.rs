@@ -372,8 +372,11 @@ fn plugin_が外れたら書き出しも解析も止め_理由を出す() {
     export_wav(&mut app);
     app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: stale }));
     assert_eq!(position(&drain(&mut audio_rx), started), None, "やめた解析への返事では始めない");
+    // 返事は書き出し中 (export_stage あり) に届く。編集を止める gate がこれも捨てると、書き出しが永遠に始まらない。
     reinit_done(&mut app);
-    assert!(position(&drain(&mut audio_rx), started).is_some(), "前提: 描いている");
+    let sent = drain(&mut audio_rx);
+    assert!(position(&sent, |m| matches!(m, AudioCommand::ExportWav { .. })).is_some(), "書き出しが始まる: {sent:?}");
+    assert!(app.cur.transport.pending_export.is_none(), "控えていた書き出しは使い終わる");
     let device = app.dev(device_id);
     app.handle_event(AppEvent::Audio(common::protocol::AudioEvent::PluginUnresponsive { device }));
     assert!(app.cur.transport.export_stage.is_none(), "応答しなくなった");

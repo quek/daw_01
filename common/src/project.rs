@@ -2234,6 +2234,7 @@ mod tests {
             .expect("legacy struct form must deserialise as Midi variant");
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].pitch, 60);
+        assert_eq!(song.content_name(1), "C", "legacy Clip.name moves to the shared content name");
         // audio_sources defaults to empty for v6 files.
         assert!(song.media.audio_sources.is_empty());
         assert!(song.ids.next_audio_source_id >= 1);
@@ -2278,6 +2279,7 @@ mod tests {
         let song = load(&path).expect("v5 must forward-migrate");
         let clip = &song.tracks[0].clips[0];
         assert_ne!(clip.content_id, 0, "ensure_clip_contents must allocate");
+        assert_eq!(song.content_name(clip.content_id), "C", "legacy Clip.name moves to the shared content name");
         // 旧 inline `Clip.notes` は §10 で撤去され、前処理が clip_contents(Midi) へ移す。
         let content = song
             .clip_contents

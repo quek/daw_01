@@ -480,28 +480,6 @@ mod tests {
         (app, resp)
     }
 
-    /// **グループ行へ落としたファイルが「一番下に新トラックを作る」に化けない。**
-    ///
-    /// 行の解決を `cell_rects` (= セルを置ける行しか載らない) で行うと、グループ行も
-    /// 「行が 1 つも無い余白」も同じ「当たらなかった」に潰れ、グループ行への drop が
-    /// 黙って新トラックの作成になる。 画面上は「落とした場所と関係ないところに
-    /// トラックが生える」形でしか出ないので、気付くのは実機だけ。
-    #[test]
-    fn グループ行へのファイル_dropは新トラックを作らない() {
-        let (app, resp) = app_and_resp();
-        assert_eq!(cell_drop_target(&app, &resp, (10.0, 10.0)), None);
-    }
-
-    /// 通常トラック行はそのままセルの取り込み先になる。
-    #[test]
-    fn 通常トラック行へのファイル_dropはその行のセルになる() {
-        let (app, resp) = app_and_resp();
-        assert_eq!(
-            cell_drop_target(&app, &resp, (10.0, 30.0)),
-            Some(ImportTrackTarget::LauncherCell { track_id: 11, scene_index: 0 }),
-        );
-    }
-
     /// **行と行の境目** (±5px) はその位置に新トラック (Bitwig と同じ)。境目の外は
     /// その行のセル。
     #[test]
@@ -514,22 +492,14 @@ mod tests {
                 scene_index: Some(0),
             }),
         );
-        assert_eq!(
-            cell_drop_target(&app, &resp, (10.0, 26.0)),
-            Some(ImportTrackTarget::LauncherCell { track_id: 11, scene_index: 0 }),
-        );
-    }
-
-    /// 行が 1 つも無い下の余白は「一番下に新トラックを作る」。
-    #[test]
-    fn 行の無い余白へのファイル_dropは新トラックになる() {
-        let (app, resp) = app_and_resp();
+        for y in [26.0, 30.0] {
+            let want = ImportTrackTarget::LauncherCell { track_id: 11, scene_index: 0 };
+            assert_eq!(cell_drop_target(&app, &resp, (10.0, y)), Some(want), "y={y}");
+        }
+        // 行が 1 つも無い下の余白は「一番下」(最後の行の直後だと、それがグループの子のとき中に入る)。
         assert_eq!(
             cell_drop_target(&app, &resp, (10.0, 80.0)),
-            Some(ImportTrackTarget::NewTrack {
-                slot: common::model::TrackSlot::Bottom,
-                scene_index: Some(0),
-            }),
+            Some(ImportTrackTarget::NewTrack { slot: common::model::TrackSlot::Bottom, scene_index: Some(0) }),
         );
     }
 }

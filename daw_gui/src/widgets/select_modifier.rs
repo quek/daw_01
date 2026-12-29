@@ -91,7 +91,7 @@ impl SelectModifier {
 /// 行は `[min(row), max(row)]` の閉区間、 時間は 2 要素の時間範囲の和
 /// `[min(start), max(end)]` と**重なる**要素。
 ///
-/// 時間の判定は投げ縄 (`rects_intersect`) と同じ **strict** な重なり
+/// 時間の判定は投げ縄 (`view/audio_editor.rs` の `rects_intersect`) と同じ **strict** な重なり
 /// (`start < t_hi && end > t_lo`)。 端が接するだけ (前の clip の終端 == 範囲の始端) は
 /// 入れない — clip / note は隣接要素が端点を共有するのが普通なので、 閉区間で判定すると
 /// 範囲の外側にある隣の要素まで毎回 1 つ余計に拾ってしまう。
@@ -248,19 +248,6 @@ mod tests {
         let items = vec![item(1, 0, 4.0, 4.0), item(2, 0, 9.0, 9.0)];
         assert_eq!(range_block(&items, 1, 1), Some(vec![1]));
         assert_eq!(range_block(&items, 1, 2), Some(vec![1, 2]));
-    }
-
-    #[test]
-    fn range_block_は範囲外の行を除外する() {
-        // ノート想定: row = pitch。 アンカー C4(60) / clicked G4(67) の間に居る
-        // pitch だけ拾い、 C5(72) は時間帯が重なっていても除外する。
-        let items = vec![
-            item(1, 60, 0.0, 1.0),  // a: C4
-            item(2, 67, 0.5, 1.5),  // b: G4
-            item(3, 72, 0.5, 1.5),  // c: C5 → pitch 範囲外
-        ];
-        let got = range_block(&items, 1, 2).expect("両端が items に居る");
-        assert_eq!(got, vec![1, 2]);
     }
 
     #[test]

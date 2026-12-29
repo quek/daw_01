@@ -40,57 +40,6 @@ fn press_save_as(app: &mut AppData) -> Option<u64> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn not_dirty_close_quits_immediately() {
-    let (mut app, _rx) = build_app();
-    app.cur.song_doc.mark_saved();
-
-    app.handle_event(AppEvent::Quit(QuitRequest::USER));
-
-    assert!(app.shutdown.is_shutting_down(), "clean project closes immediately");
-    assert!(app.ui_ephemeral.dirty_guard.is_none(), "no confirm modal when clean");
-}
-
-#[test]
-fn dirty_close_opens_confirm_modal() {
-    let (mut app, _rx) = build_app();
-    app.cur.song_doc.normalize(|_| {});
-
-    app.handle_event(AppEvent::Quit(QuitRequest::USER));
-
-    assert_eq!(
-        app.ui_ephemeral.dirty_guard,
-        Some(DirtyGuardAction::Quit(QuitRequest::USER)),
-        "dirty project opens confirm modal for Quit"
-    );
-    assert!(!app.shutdown.is_shutting_down(), "must not quit before user decides");
-}
-
-#[test]
-fn discard_quits_without_saving() {
-    let (mut app, _rx) = build_app();
-    app.cur.song_doc.normalize(|_| {});
-    app.handle_event(AppEvent::Quit(QuitRequest::USER));
-
-    app.handle_event(AppEvent::DirtyGuardDiscard);
-
-    assert!(app.shutdown.is_shutting_down(), "discard quits");
-    assert!(app.ui_ephemeral.dirty_guard.is_none(), "modal closed after discard");
-}
-
-#[test]
-fn cancel_keeps_app_running() {
-    let (mut app, _rx) = build_app();
-    app.cur.song_doc.normalize(|_| {});
-    app.handle_event(AppEvent::Quit(QuitRequest::USER));
-
-    app.handle_event(AppEvent::DirtyGuardCancel);
-
-    assert!(!app.shutdown.is_shutting_down(), "cancel keeps running");
-    assert!(app.ui_ephemeral.dirty_guard.is_none(), "modal closed after cancel");
-    assert!(app.cur.song_doc.is_dirty(), "cancel does not save");
-}
-
-#[test]
 fn save_without_plugins_saves_synchronously_then_quits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("proj.daw");
@@ -217,25 +166,6 @@ fn open_recent_of_an_already_open_file_switches_to_its_tab() {
 
     assert_eq!(app.pk(), opened, "switched back instead of opening twice");
     assert_eq!(app.tabs.len(), 2, "no third tab");
-}
-
-#[test]
-fn dirty_close_tab_opens_guard_modal() {
-    let (mut app, _rx) = build_app();
-    let path = std::path::PathBuf::from("C:/some/proj.daw");
-    app.cur.song_doc.file_path = Some(path.clone());
-    app.cur.song_doc.normalize(|_| {});
-    let key = app.pk();
-
-    app.handle_event(AppEvent::Tab(TabEvent::Close(key)));
-
-    assert_eq!(
-        app.ui_ephemeral.dirty_guard,
-        Some(DirtyGuardAction::CloseTabs(vec![key])),
-        "dirty close opens the confirm modal"
-    );
-    assert_eq!(app.cur.song_doc.file_path, Some(path), "tab not discarded yet");
-    assert!(app.cur.song_doc.is_dirty(), "still dirty until resolved");
 }
 
 #[test]

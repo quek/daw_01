@@ -349,24 +349,10 @@ mod tests {
         assert_eq!(r.balance_db, 0.0);
     }
 
-    /// 無音を流し続けたときの相関は 0 付近であること。
+    /// 無音を流し続けたときの相関は、ブロック長 (ポーリング間隔) に依らず 0 付近のまま。
     ///
-    /// デノーマル除けで zlr/zll/zrr が同じ微小値へ収束するので、分母のフロアを
-    /// sqrt の外に置くと比が 1 に近づいて「無音なのに完全同相 +0.9」を指す
-    /// (レビューで発見。実機では停止中ずっと相関バーが振り切ったままになる)。
-    #[test]
-    fn silence_reports_near_zero_correlation() {
-        let mut m = StereoMeter::new(48_000);
-        // 実運用と同じ 30Hz ティック相当のブロックで 30 秒ぶん。
-        for _ in 0..900 {
-            m.process(&vec![[0.0_f32, 0.0]; 1600]);
-        }
-        let r = m.readout();
-        assert!(r.correlation.abs() < 0.01, "correlation = {}", r.correlation);
-        assert!(r.correlation_max.abs() < 0.01, "max = {}", r.correlation_max);
-    }
-
-    /// ブロック長 (ポーリング間隔) が変わっても無音時の相関は 0 のまま。
+    /// デノーマル除けで zlr/zll/zrr が同じ微小値へ収束するので、分母のフロアを sqrt の外に置くと比が 1 に近づき、
+    /// 無音なのに完全同相 +0.9 を指す (停止中ずっと相関バーが振り切ったままになる)。
     #[test]
     fn silence_correlation_does_not_depend_on_block_length() {
         for block in [256_usize, 1600, 12_000] {
@@ -374,8 +360,9 @@ mod tests {
             for _ in 0..(48_000 * 30 / block) {
                 m.process(&vec![[0.0_f32, 0.0]; block]);
             }
-            let c = m.readout().correlation;
-            assert!(c.abs() < 0.01, "block={block} correlation={c}");
+            let r = m.readout();
+            assert!(r.correlation.abs() < 0.01, "block={block} correlation={}", r.correlation);
+            assert!(r.correlation_max.abs() < 0.01, "block={block} max={}", r.correlation_max);
         }
     }
 

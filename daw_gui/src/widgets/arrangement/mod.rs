@@ -313,7 +313,7 @@ pub struct ArrangementTrack {
     /// M14 Phase 63c (#016): 親 track の id (`None` で top-level)。 「ある track が group として
     /// 振る舞う条件」 は **他の track の `parent_id` がこの id を指す** こと (= 子を持つ track が group)。
     /// caller 側は parent_id を model に持つだけ (Reaper folder / Live group と整合)、 widget は逆引きで
-    /// `is_group_track` を判定して disclosure / 背景色を切替える。
+    /// group かを導いて (`frame.rs` の `is_group_set`) disclosure / 背景色を切替える。
     pub parent_id: Option<u32>,
     /// M14 Phase 63c (#016): 親を辿った段数 (0 = top-level)。 widget 側で BFS すると O(N²) なので
     /// **caller 計算で渡す前提** (track 構成変化時に 1 度計算すればよい、 描画毎には不要)。
@@ -1248,15 +1248,6 @@ impl ArrangementStyle {
 // ============================================================
 // Public pure helpers
 // ============================================================
-
-/// M14 Phase 63c (#016): `id` が group track として振る舞うか (= 他 track の `parent_id` がこの id を指す)。
-/// `is_group` フィールドを `ArrangementTrack` に持たせず逆引きで導出する設計 (Reaper / Live と整合、
-/// caller boilerplate なし)。 各 track 描画毎に呼ぶと O(N²) になるが N ≤ 100 程度の DAW 想定では問題なし
-/// (実用上 1 frame 1 描画 / cached の中なので N² = 10k operation = ~10μs)。
-#[must_use]
-pub fn is_group_track(id: u32, tracks: &[ArrangementTrack]) -> bool {
-    tracks.iter().any(|t| t.parent_id == Some(id))
-}
 
 /// M14 Phase 63c (#016): collapsed 親配下を skip した visible track の元 index 列を返す。
 /// 描画 (track_top 計算 / track_index_from_y の visible_i 補正) と hit-test で共有する SSoT。

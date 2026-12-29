@@ -171,27 +171,6 @@ fn locked_track_rejects_new_notes_from_every_path() {
 // r.md #67 — カーソルキーでノートを移動 / 伸縮 / 音程変更
 // ============================================================
 
-/// ←/→ はグリッド 1 つ分の **相対** 移動。届いたリピート回数ぶんまとめて適用する。
-#[test]
-fn arrow_moves_selection_by_one_grid_step() {
-    let mut app = build_app();
-    let keys = setup_tracks(&mut app, &[vec![mk_note(60, 1.0, 1.0)]]);
-    show_clips(&mut app, &keys);
-    enable_grid(&mut app);
-    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
-
-    app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Grid, steps: 1 });
-    assert!((notes_of(&app, 0)[0].start_beat - 1.25).abs() < 1e-9, "1/16 = 0.25 拍 右へ");
-
-    // 1 フレームに 4 回リピートが届いた場合。
-    app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Grid, steps: -4 });
-    assert!((notes_of(&app, 0)[0].start_beat - 0.25).abs() < 1e-9, "4 ステップ左 = -1.0 拍");
-
-    // Shift = 1 小節 (4/4 なら 4 拍)。
-    app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: 1 });
-    assert!((notes_of(&app, 0)[0].start_beat - 4.25).abs() < 1e-9, "1 小節 = 4 拍 右へ");
-}
-
 /// **集合クランプ**: 端に当たった 1 音のために和音が潰れてはいけない。
 /// 1 音ずつ 0 で clamp すると団子になり、逆キーを押しても元へ戻らなくなる。
 #[test]
@@ -283,7 +262,8 @@ fn ctrl_arrow_resizes_notes_as_a_set() {
     }
 }
 
-/// クリップの端から先が空いていれば、クリップが小節単位で伸びて付いてくる。続けて押した分は 1 手で戻る。
+/// クリップの端から先が空いていれば、クリップが小節単位で伸びて付いてくる。続けて押した分は 1 つの undo の段になり、1 手で戻る
+/// (押しっぱなしで段が積まれるのは誤り)。
 #[test]
 fn nudge_grows_the_clip_when_notes_leave_its_window() {
     let mut app = build_app();
@@ -293,9 +273,11 @@ fn nudge_grows_the_clip_when_notes_leave_its_window() {
     app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
     let state = |app: &AppData| (notes_of(app, 0)[0].start_beat, app.cur.song_doc.song().tracks[0].clips[0].length_beats);
 
+    let before = app.cur.song_doc.history_current();
     app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: 1 });
     app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: 1 });
     assert_eq!(state(&app), (39.5, 44.0));
+    assert_eq!(app.cur.song_doc.history_current() - before, 1, "続けて押した分は 1 段");
     app.handle_event(AppEvent::Undo);
     assert_eq!(state(&app), (31.5, 32.0));
 }
@@ -343,31 +325,6 @@ fn locked_notes_do_not_hold_back_the_rest_of_the_selection() {
         (notes_of(&app, 1)[0].start_beat - 0.0).abs() < 1e-9,
         "ロック外の音は 4 拍ぶん動く (ロック音が左端に居ても止まらない)"
     );
-}
-
-/// 連続したカーソルキー操作は **1 undo step** に畳まれる
-/// (押しっぱなしで 100 step 積まれるのは誤り)。
-#[test]
-fn consecutive_nudges_collapse_into_one_undo_step() {
-    let mut app = build_app();
-    let keys = setup_tracks(&mut app, &[vec![mk_note(60, 4.0, 1.0)]]);
-    show_clips(&mut app, &keys);
-    enable_grid(&mut app);
-    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
-
-    let before = app.cur.song_doc.history_current();
-    for _ in 0..8 {
-        app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Grid, steps: 1 });
-    }
-    assert!((notes_of(&app, 0)[0].start_beat - 6.0).abs() < 1e-9, "8 回で +2 拍");
-    assert_eq!(
-        app.cur.song_doc.history_current() - before,
-        1,
-        "連続 nudge は 1 undo step: labels={:?}",
-        app.cur.song_doc.history_labels()
-    );
-    app.cur.song_doc.undo();
-    assert!((notes_of(&app, 0)[0].start_beat - 4.0).abs() < 1e-9, "1 回の undo で元位置へ戻る");
 }
 
 /// 端で止まっているときは **編集も undo step も発生させない**

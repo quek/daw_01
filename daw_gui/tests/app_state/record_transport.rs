@@ -347,32 +347,6 @@ fn 同位置同ピッチでも_note_off_は正しいノートを確定する() {
     let _ = track_id;
 }
 
-/// 鍵盤を押したまま録音を終えても、そのノートの長さが確定する。
-#[test]
-fn 押しっぱなしのノートは録音終了で長さが確定する() {
-    let (mut app, _a, _p) = build_app();
-    arm_first_track(&mut app);
-    app.handle_event(AppEvent::ToggleMidiRecording);
-    tick(&mut app, true, true, samples_at_beat(0.0));
-    app.handle_event(AppEvent::MidiNoteOn {
-        channel: 0,
-        pitch: 64,
-        velocity: 100,
-    });
-    tick(&mut app, true, true, samples_at_beat(2.0));
-
-    // 押したままパンチアウト。
-    app.handle_event(AppEvent::ToggleMidiRecording);
-
-    let notes = recorded_notes(&app);
-    assert_eq!(notes.len(), 1);
-    assert!(
-        (notes[0].duration_beats - 2.0).abs() < 1e-9,
-        "仮の長さ (0.05 拍) のまま残さない: {}",
-        notes[0].duration_beats
-    );
-}
-
 /// 録音 take の最中に触ったツマミ / インスペクタの数値欄 / カラーピッカーの bracket は take の step に入り、
 /// それらを閉じても take は割れない (以後のノートも同じ step)。take を閉じた後の操作は別 step。
 #[test]

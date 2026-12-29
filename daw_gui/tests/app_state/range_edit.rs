@@ -98,14 +98,6 @@ fn 範囲の_delete_は境界で分割して範囲部分だけ消す() {
     assert_eq!(spans(&app), vec![(0.0, 4.0), (12.0, 4.0)]);
 }
 
-#[test]
-fn 範囲の_delete_はクリップの真ん中を抜いて両端を残す() {
-    let mut app = app_with_clips(&[(1, 0.0, 16.0)]);
-    set_range(&mut app, 4.0, 12.0);
-    app.delete_current_surface(false);
-    assert_eq!(spans(&app), vec![(0.0, 4.0), (12.0, 4.0)]);
-}
-
 /// 範囲にクリップが 1 つも無ければ、消しても切り取ってもミュートしてもナッジしても曲は変わらない (undo にも積まない)。
 #[test]
 fn 空の範囲の編集は曲を変更済みにしない() {

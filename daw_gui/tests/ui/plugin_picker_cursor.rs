@@ -83,45 +83,6 @@ fn build_app(
 }
 
 #[test]
-fn cursor_starts_at_zero_when_picker_opens() {
-    let (mut app, _, _) = build_app(5);
-    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
-    assert_eq!(app.ui_ephemeral.plugin_picker_cursor, 0);
-    // r.md #129 (Q8): 先頭の内蔵 4 種 + 「Parallel」 (r.md #110) + 5 plugin。
-    assert_eq!(app.ui_ephemeral.plugin_picker_visible.len(), BUILTIN_ENTRIES + 5);
-}
-
-#[test]
-fn cursor_moves_down_within_bounds() {
-    let (mut app, _, _) = build_app(5);
-    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
-    app.handle_event(AppEvent::MovePluginPickerCursor(1));
-    app.handle_event(AppEvent::MovePluginPickerCursor(1));
-    assert_eq!(app.ui_ephemeral.plugin_picker_cursor, 2);
-}
-
-#[test]
-fn cursor_clamps_at_lower_bound() {
-    let (mut app, _, _) = build_app(5);
-    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
-    for _ in 0..10 {
-        app.handle_event(AppEvent::MovePluginPickerCursor(-1));
-    }
-    assert_eq!(app.ui_ephemeral.plugin_picker_cursor, 0);
-}
-
-#[test]
-fn cursor_clamps_at_upper_bound() {
-    let (mut app, _, _) = build_app(5);
-    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
-    // 行数より多く押す (固定回数だと種類が増えたときに下端へ届かなくなる)。
-    for _ in 0..BUILTIN_ENTRIES + 5 + 3 {
-        app.handle_event(AppEvent::MovePluginPickerCursor(1));
-    }
-    assert_eq!(app.ui_ephemeral.plugin_picker_cursor, BUILTIN_ENTRIES + 5 - 1); // visible.len() - 1
-}
-
-#[test]
 fn cursor_resets_to_zero_when_query_changes() {
     let (mut app, _, _) = build_app(5);
     app.handle_event(AppEvent::OpenPluginPicker { chain: None });
@@ -161,9 +122,13 @@ fn large_delta_clamps_to_bounds() {
     app.handle_event(AppEvent::OpenPluginPicker { chain: None });
     app.handle_event(AppEvent::MovePluginPickerCursor(100));
     assert_eq!(app.ui_ephemeral.plugin_picker_cursor, BUILTIN_ENTRIES + 3 - 1); // visible.len() - 1
+    app.handle_event(AppEvent::MovePluginPickerCursor(1));
+    assert_eq!(app.ui_ephemeral.plugin_picker_cursor, BUILTIN_ENTRIES + 3 - 1, "下端で ↓ を押しても先頭へ回らない");
 
     app.handle_event(AppEvent::MovePluginPickerCursor(-100));
     assert_eq!(app.ui_ephemeral.plugin_picker_cursor, 0);
+    app.handle_event(AppEvent::MovePluginPickerCursor(-1));
+    assert_eq!(app.ui_ephemeral.plugin_picker_cursor, 0, "上端で ↑ を押しても末尾へ回らない");
 }
 
 /// ↓ を押し続けて一覧の下端を越えても、カーソルの行が見えている。

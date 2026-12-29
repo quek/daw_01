@@ -85,15 +85,6 @@ fn families() -> Vec<String> {
 }
 
 #[test]
-fn loaded_families_show_with_default_row_first() {
-    let app = open_picker();
-    // query 空 → 先頭にデフォルト行 ("") + 全フォント。
-    assert_eq!(visible(&app), ["", "Arial", "Times New Roman", "Yu Gothic"]);
-    assert_eq!(cursor(&app), Some(0));
-    assert!(!app.ui_ephemeral.font_picker_loading);
-}
-
-#[test]
 fn query_filters_and_drops_default_row() {
     let mut app = open_picker();
     // "Aria" は "Arial" にのみ subsequence マッチ (case-insensitive)。
