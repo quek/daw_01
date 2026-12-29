@@ -91,7 +91,6 @@ pub(super) struct ScreenExport {
     output: PathBuf,
     audio_wav: PathBuf,
     out: (u32, u32),
-    framerate: f32,
     plan: FramePlan,
     next_frame: u64,
     /// 窓に出す、最後に書いたフレーム。
@@ -141,7 +140,7 @@ impl ScreenExport {
         };
         let layers =
             VideoLayers::new(&song, project_dir.as_deref(), Some(&req.audio_wav), start_beat, ready, renderer);
-        let plan = FramePlan::new(layers.window_seconds(end_beat), framerate, Some(&req.audio_wav))?;
+        let plan = FramePlan::new(layers.window_seconds(end_beat), end_beat, framerate, Some(&req.audio_wav))?;
         let mut ui = UiHost::<AppData>::no_redraw();
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
         let screen = app.begin_screen_capture();
@@ -162,7 +161,6 @@ impl ScreenExport {
             output: req.path,
             audio_wav: req.audio_wav,
             out,
-            framerate,
             plan,
             next_frame: 0,
             last_frame: None,
@@ -185,7 +183,7 @@ impl ScreenExport {
 
     /// 次の 1 フレームを書く。描くコマの後は、音が終わるまで最後のコマを続ける。
     fn write_one(&mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) -> Result<(), String> {
-        if self.next_frame < self.plan.body {
+        if self.next_frame < self.plan.drawn() {
             return self.render_one(app, renderer);
         }
         if let Some(frame) = self.last_frame {
@@ -202,15 +200,18 @@ impl ScreenExport {
     fn render_one(&mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) -> Result<(), String> {
         // 窓が隠れていると `render` (合成先の区切り) が来ない。1 コマごとに区切らないと VRAM を使い切る。
         renderer.end_composite_cycle();
-        let secs = self.next_frame as f64 / f64::from(self.framerate);
+        // 止めて映す絵 (`settle`) は、最後のコマの画面のまま、映像の値だけを窓の終わりまで進める。
+        let (secs, settle) = self.plan.moment(self.next_frame);
         let beat = self.layers.beat_at(secs);
         app.cur.transport.playhead_beat = Some(beat);
         // 出力の頭を時計の起点に置く: 点滅などの位相が、書き出すたびに変わらない。
         app.ui_ephemeral.frame_now = app.ui_ephemeral.anim_epoch + Duration::from_secs_f64(secs);
-        let shown = Shown { live: &mut app.cur.transport.live, launcher_rows: &mut app.cur.launcher.running };
-        self.replay.advance(secs, &self.song, shown).map_err(|e| format!("frame {}: {e}", self.next_frame))?;
+        if settle.is_none() {
+            let shown = Shown { live: &mut app.cur.transport.live, launcher_rows: &mut app.cur.launcher.running };
+            self.replay.advance(secs, &self.song, shown).map_err(|e| format!("frame {}: {e}", self.next_frame))?;
+        }
         // 画面に出している絵ではなく、音と一緒に撮った絵を映す。
-        app.ui_ephemeral.editor_panels = self.editors.at(self.next_frame, renderer)?;
+        app.ui_ephemeral.editor_panels = self.editors.at(self.next_frame.min(self.plan.body - 1), renderer)?;
         let id = self.song.camera.shot_at(beat).map(|s| s.id);
         let sizes = app.ui_ephemeral.editor_panels.iter().map(|(d, p)| (*d, p.picture.size)).collect();
         app.cur.view.look.device_windows.clone_from(&self.windows);
@@ -223,7 +224,7 @@ impl ScreenExport {
         self.build_ui(app, renderer);
         let size = PhysicalSize { width: self.out.0, height: self.out.1 };
         self.scene.primitives.insert(0, screen_fx::backdrop(size, app.theme.core.window_bg));
-        self.layers.seek(secs);
+        self.layers.seek(secs, settle);
         // 手元の表示の ON / OFF には依らず、常にかける。
         self.screen_fx
             .apply(renderer, &mut self.scene, size, &self.layers.screen_effects(&self.song))
