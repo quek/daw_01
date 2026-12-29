@@ -821,11 +821,21 @@ fn 画面のボイスの起点は遅れて鳴る音源でも再生位置に揃�
     for (i, (what, act)) in transport_acts().into_iter().enumerate().filter(|a| matches!(a.1.0, "通し" | "ループ" | "seek" | "編集")) {
         let now = ages(&format!("voice_{i}a"), 0, act);
         let late = ages(&format!("voice_{i}b"), LATE * N, act);
+        // ブロックの長さで割り切れない遅れ: 位置の飛びがブロックの途中に届く。起点のずれは 1 ブロックに収まる。
+        let odd = ages(&format!("voice_{i}c"), LATE * N + 200, act);
         assert!(now.iter().flatten().flatten().any(|a| a[2] >= 0.0), "前提: {what}: 離したノートもある");
         for (k, (now, late)) in now.iter().zip(&late[LATE..]).enumerate() {
             let (Some(now), Some(late)) = (now, late) else { continue };
             let same = now.len() == late.len() && now.iter().flatten().zip(late.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6);
             assert!(same, "{what}: ブロック {k} {late:?} (正しくは {now:?})");
+        }
+        let block = N as f64 / 24_000.0;
+        let near = |(a, b): (&f64, &f64)| *a < 0.0 || *b < 0.0 || (a - b).abs() <= block;
+        for (k, (now, odd)) in now.iter().zip(&odd[LATE..]).enumerate() {
+            let (Some(now), Some(odd)) = (now, odd) else { continue };
+            // 鳴り始めと消え際は、どちらかの本数が 1 ブロック先に変わる。
+            let same = now.len() != odd.len() || now.iter().flatten().zip(odd.iter().flatten()).all(near);
+            assert!(same, "{what}: 半端な遅れのブロック {k} {odd:?} (正しくは {now:?} の近く)");
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

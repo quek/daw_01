@@ -66,7 +66,7 @@ pub struct VoiceTable {
     voices: [Voice; MAX_VOICES],
     len: usize,
     next_seq: u64,
-    /// いまのブロックの頭で、曲の位置がここへ届いている音の所よりどれだけ先か (拍, 秒)。
+    /// いまのブロックの終わりで、曲の位置がここへ届いている音の所よりどれだけ先か (拍, 秒)。
     pub ahead: (f64, f64),
 }
 
