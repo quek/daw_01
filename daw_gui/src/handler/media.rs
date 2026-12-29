@@ -553,6 +553,15 @@ impl AppData {
         };
     }
 
+    /// 新しく作る Text クリップの中身 (既定の文と体裁)。アレンジ ([`Self::add_text_clip_to_track`]) とランチャーのセル
+    /// ([`Self::create_text_cell`]) が共有する。クリップ名は付けない — 表示名は本文から導く (`clip_display_label`)。
+    pub(super) fn new_text_content() -> common::model::ClipContent {
+        common::model::ClipContent::Text(common::model::TextContent {
+            text: "Title".into(),
+            ..common::model::TextContent::default()
+        })
+    }
+
     /// docs/plan_text_clip_creation.md: 空きレーン右クリック → "Text クリップ" 経路。
     /// `track_id` の track の `start_beat` 位置に `ClipContent::Text` clip を 1 個追加する。
     /// 字幕は default 体裁 ("Title" / 64px / 中央横帯)。
@@ -567,16 +576,7 @@ impl AppData {
         let length_beats = DEFAULT_CLIP_LENGTH;
 
         let Some(Some(new_clip_id)) = self.edit_song(|song| {
-            let content_id = song.alloc_content(
-                common::model::ClipContent::Text(common::model::TextContent {
-                    text: "Title".into(),
-                    ..common::model::TextContent::default()
-                }),
-                // デフォルトでクリップ名は無し。 表示名は clip_display_label が
-                // 本文 ("Title") から導出する (= 名前 == 本文)。
-                String::new(),
-            );
-
+            let content_id = song.alloc_content(Self::new_text_content(), String::new());
             song.place_clip(track_id, Clip { start_beat, length_beats, content_id, ..Clip::default() })
         }) else {
             return;
