@@ -10,7 +10,8 @@
 //! - main の音声出力 = `pg:mainOutput` のグループ。名乗らなければ、先頭の出力のグループ (グループが無ければ先頭の 2 本)。
 //!   残りの出力は、グループごと (グループの無い物は 2 本ずつ) に 1 つのパラアウトの口。
 //! - note の入力 / 出力 = `midi:MidiEvent` を `atom:supports` する AtomPort (それぞれ最初の 1 つ)。
-//! - param = 指定 (designation) の無い ControlPort 入力。番号は [`ParamIds`] が決める。
+//! - param = 指定 (designation) の無い ControlPort 入力と、`patch:writable` の数値の property ([`super::patch`])。番号は
+//!   [`ParamIds`] が決める。
 //!
 //! audio thread が毎 buffer 見るポートは、読むときに一覧 (`freewheel_inputs` / `control_outputs` …) にしておく
 //! (全ポートを毎 buffer 舐めない — プラグインによっては数百ある)。
@@ -22,8 +23,11 @@ use anyhow::{Context, Result};
 use common::model::ParamKey;
 use common::protocol::{PluginParamInfo, plugin_param_flags};
 
+use crate::process_scaffold::ParamMap;
+
 use super::ffi::{self, LilvPlugin, LilvPort};
-use super::param_ids::ParamIds;
+use super::param_ids::{Numbered, ParamIds, property_id};
+use super::patch::PropInfo;
 use super::value_text::ValueText;
 use super::world::{Lv2World, OwnedNode, node_f32, node_string};
 
@@ -35,7 +39,7 @@ pub const DEFAULT_ATOM_CAPACITY: usize = 16 * 1024;
 pub enum PortKind {
     Audio,
     Control { min: f32, max: f32, default: f32 },
-    Atom { midi: bool, time: bool, capacity: usize },
+    Atom { midi: bool, time: bool, patch: bool, capacity: usize },
     Cv,
     /// 型を知らないが接続が任意 (`lv2:connectionOptional`) のポート。NULL のまま走らせる (lv2core.ttl
     /// `connectionOptional`: 「the host MAY connect it to NULL」)。
@@ -105,6 +109,12 @@ pub struct PortLayout {
     pub control_outputs: Vec<u32>,
     /// `time:Position` を受ける atom 入力がある。
     pub has_time_input: bool,
+    /// `patch:writable` の数値。値の置き場は、ポートの後ろに続ける ([`Self::slot_count`])。
+    pub props: Vec<PropInfo>,
+    /// property の URID → 値の置き場。
+    pub prop_slots: ParamMap<u32>,
+    /// `patch:Set` を送る atom 入力 (`lv2:control` の指定が先)。
+    pub patch_in: Option<u32>,
     pub ids: ParamIds,
 }
 
@@ -127,8 +137,33 @@ impl PortLayout {
             layout.ports.push(info);
         }
         layout.split_outputs(main_output);
+        layout.read_props(world, plugin);
         layout.number_params(&[]);
         Ok(layout)
+    }
+
+    fn read_props(&mut self, world: &Lv2World, plugin: *const LilvPlugin) {
+        let takes_patch = |p: &&PortInfo| p.input && matches!(p.kind, PortKind::Atom { patch: true, .. });
+        let mut inputs = self.ports.iter().filter(takes_patch);
+        let is_control = |p: &&PortInfo| {
+            let port = unsafe { ffi::lilv_plugin_get_port_by_index(plugin, p.index) };
+            let designations = world.objects(unsafe { ffi::lilv_port_get_node(plugin, port) }, world.nodes.designation);
+            designations.contains(&node_string(world.nodes.control))
+        };
+        let Some(port) = inputs.clone().find(is_control).or_else(|| inputs.next()).map(|p| p.index) else { return };
+        self.patch_in = Some(port);
+        self.props = PropInfo::read_all(world, plugin);
+        self.prop_slots = (self.ports.len() as u32..).zip(&self.props).map(|(slot, p)| (p.urid, slot)).collect();
+    }
+
+    /// 値の置き場の数 (ポートと property)。
+    pub fn slot_count(&self) -> usize {
+        self.ports.len() + self.props.len()
+    }
+
+    /// 置き場 `slot` の property。
+    pub fn prop(&self, slot: u32) -> Option<&PropInfo> {
+        self.props.get((slot as usize).checked_sub(self.ports.len())?)
     }
 
     /// 音声出力を口に分ける。
@@ -151,8 +186,10 @@ impl PortLayout {
 
     /// 曲に保存した対応 `saved` で、param の番号を決める。
     pub fn number_params(&mut self, saved: &[ParamKey]) {
-        let name = |p: &PortInfo| (p.index, p.symbol.to_string_lossy().into_owned());
-        let params: Vec<_> = self.ports.iter().filter(|p| p.is_param()).map(name).collect();
+        let port = |p: &PortInfo| Numbered { slot: p.index, name: p.symbol.to_string_lossy().into_owned(), wish: p.index };
+        let prop = |(slot, p): (u32, &PropInfo)| Numbered { slot, name: p.uri.clone(), wish: property_id(&p.uri) };
+        let props = (self.ports.len() as u32..).zip(&self.props).map(prop);
+        let params: Vec<_> = self.ports.iter().filter(|p| p.is_param()).map(port).chain(props).collect();
         self.ids = ParamIds::new(&params, saved);
     }
 
@@ -197,8 +234,11 @@ impl PortLayout {
         self.ports.iter().find(|p| p.symbol.as_c_str() == symbol).map(|p| p.index)
     }
 
-    /// param のポートの (min, max)。param でなければ `None`。
+    /// 置き場 `port` の param の (min, max)。param でなければ `None`。
     pub fn param_range(&self, port: u32) -> Option<(f32, f32)> {
+        if let Some(p) = self.prop(port) {
+            return Some((p.min, p.max));
+        }
         match self.ports.get(port as usize).filter(|p| p.is_param())?.kind {
             PortKind::Control { min, max, .. } => Some((min, max)),
             _ => None,
@@ -207,7 +247,7 @@ impl PortLayout {
 
     /// プラグインの UI が書いてよいポート (param と `lv2:enabled`) の (min, max)。
     pub fn ui_range(&self, port: u32) -> Option<(f32, f32)> {
-        let enabled = self.ports.get(port as usize).is_some_and(|p| p.input && p.designation == Designation::Enabled);
+        let enabled = self.ports.get(port as usize)?.input && self.ports[port as usize].designation == Designation::Enabled;
         if enabled { Some((0.0, 1.0)) } else { self.param_range(port) }
     }
 
@@ -235,8 +275,11 @@ impl PortLayout {
         }
     }
 
-    pub fn param(&self, id: u32) -> Option<&PortInfo> {
-        self.ports.get(self.ids.port(id)? as usize)
+    /// param `id` の値の文字の作り方と、離散値か。
+    pub fn value_text(&self, id: u32) -> Option<(&ValueText, bool)> {
+        let slot = self.ids.port(id)?;
+        let port = self.ports.get(slot as usize).map(|p| (&p.value_text, p.stepped));
+        port.or_else(|| self.prop(slot).map(|p| (&p.value_text, p.stepped)))
     }
 
     /// param 一覧 (Par パネル / automation の口)。
@@ -268,6 +311,7 @@ impl PortLayout {
                     flags,
                 })
             })
+            .chain(self.props.iter().filter_map(|p| Some(p.param(self.ids.of(*self.prop_slots.get(&p.urid)?)?))))
             .collect()
     }
 }
@@ -330,6 +374,7 @@ fn read_port(
         PortKind::Atom {
             midi: supports(nodes.midi_event),
             time: supports(nodes.time_position),
+            patch: supports(nodes.patch_message),
             capacity: min_size.max(DEFAULT_ATOM_CAPACITY),
         }
     } else if has(nodes.connection_optional) {

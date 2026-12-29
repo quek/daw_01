@@ -2,53 +2,79 @@
 //! 「persistent references to ports … MUST use the symbol」)。曲の中の参照 (レーン・変調・MIDI) は番号なので、番号と名前
 //! (symbol) の対応を曲と一緒に保存し、読み込むときは名前からポートを引く。参照の側は貼り替えない。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use common::model::ParamKey;
 
 use crate::process_scaffold::ParamMap;
 
+/// ポートでない param (`patch:writable`) の番号に立てる印。ポートの index とは重ならない。
+const PROPERTY: u32 = 1 << 31;
+
+/// property の、曲に控えの無い間の番号。並びに依らないように、URI から決める (FNV-1a)。
+pub fn property_id(uri: &str) -> u32 {
+    uri.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) | PROPERTY
+}
+
+/// 番号を付ける param。
+#[derive(Debug, Clone)]
+pub struct Numbered {
+    /// 値の置き場 (ポートの index か、その後ろに続く property の番号)。
+    pub slot: u32,
+    /// ポートの symbol か、property の URI。
+    pub name: String,
+    /// 空いていれば、この番号にする。
+    pub wish: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ParamIds {
-    /// ポートの index → param の番号。
+    /// 値の置き場 → param の番号。
     of_port: ParamMap<u32>,
-    /// param の番号 → ポートの index。
+    /// param の番号 → 値の置き場。
     ports: ParamMap<u32>,
     keys: Vec<ParamKey>,
 }
 
 impl ParamIds {
-    /// `params` = param の (ポートの index, 名前)。`saved` = 曲に保存した対応。曲に無い param の番号は index で、曲の番号と
-    /// 重なるときだけ、使っていない番号にする。
-    pub fn new(params: &[(u32, String)], saved: &[ParamKey]) -> Self {
+    /// `saved` = 曲に保存した対応。曲に無い param の番号は `wish` で、ほかの番号と重なるときだけ、使っていない番号にする。
+    pub fn new(params: &[Numbered], saved: &[ParamKey]) -> Self {
         let mut me = Self { keys: saved.to_vec(), ..Self::default() };
         // いまのプラグインに無い名前の番号も、ほかの param に使わない (元の版に戻したときのため)。
         let mut taken: HashSet<u32> = saved.iter().map(|(id, _)| *id).collect();
+        let slots: HashMap<&str, u32> = params.iter().rev().map(|p| (p.name.as_str(), p.slot)).collect();
         for (id, name) in saved {
-            if let Some(&(port, _)) = params.iter().find(|(_, n)| n == name) {
-                me.of_port.entry(port).or_insert(*id);
+            if let Some(&slot) = slots.get(name.as_str()) {
+                me.of_port.entry(slot).or_insert(*id);
             }
         }
-        let mut next = params.iter().map(|p| p.0 + 1).max().unwrap_or(0);
-        for (port, name) in params.iter().filter(|p| !me.of_port.contains_key(&p.0)).cloned().collect::<Vec<_>>() {
-            let mut id = port;
-            while !taken.insert(id) {
-                id = next;
-                next += 1;
+        let mut next = params.iter().filter(|p| p.wish & PROPERTY == 0).map(|p| p.wish + 1).max().unwrap_or(0);
+        for p in params {
+            if me.of_port.contains_key(&p.slot) {
+                continue;
             }
-            me.of_port.insert(port, id);
-            me.keys.push((id, name));
+            let mut id = p.wish;
+            while !taken.insert(id) {
+                if p.wish & PROPERTY == 0 {
+                    id = next;
+                    next += 1;
+                } else {
+                    id = id.wrapping_add(1) | PROPERTY;
+                }
+            }
+            me.of_port.insert(p.slot, id);
+            me.keys.push((id, p.name.clone()));
         }
         me.ports = me.of_port.iter().map(|(&port, &id)| (id, port)).collect();
         me
     }
 
-    /// `port` の param の番号。
+    /// 置き場 `port` の param の番号。
     pub fn of(&self, port: u32) -> Option<u32> {
         self.of_port.get(&port).copied()
     }
 
-    /// 番号 `id` の param のポート。
+    /// 番号 `id` の param の置き場。
     pub fn port(&self, id: u32) -> Option<u32> {
         self.ports.get(&id).copied()
     }
@@ -63,8 +89,22 @@ impl ParamIds {
 mod tests {
     use super::*;
 
-    fn named(names: &[&str]) -> Vec<(u32, String)> {
-        (4..).zip(names.iter().map(|n| (*n).to_string())).collect()
+    fn named(names: &[&str]) -> Vec<Numbered> {
+        (4..).zip(names).map(|(slot, n)| Numbered { slot, name: (*n).to_string(), wish: slot }).collect()
+    }
+
+    /// property の番号は並びに依らず、ポートの番号とも、重なった property 同士でも、別になる。
+    #[test]
+    fn a_property_is_numbered_by_its_uri() {
+        let prop = |slot, uri: &str| Numbered { slot, name: uri.to_string(), wish: property_id(uri) };
+        let (a, b) = ("urn:p:a", "urn:p:b");
+        let first = ParamIds::new(&[named(&["port"]).remove(0), prop(5, a), prop(6, b)], &[]);
+        let second = ParamIds::new(&[prop(5, b), prop(6, a)], &[]);
+        assert_eq!([first.of(5), first.of(6)], [second.of(6), second.of(5)]);
+        assert!(first.of(5).unwrap() & PROPERTY != 0 && first.of(4) == Some(4));
+        let clash = Numbered { wish: property_id(a), ..prop(6, b) };
+        let both = ParamIds::new(&[prop(5, a), clash], &[]);
+        assert_eq!(both.of(6), Some(property_id(a).wrapping_add(1) | PROPERTY));
     }
 
     /// 「名前 = 番号」の並び。

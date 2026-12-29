@@ -10,10 +10,12 @@
 //!   atomic の写し。audio thread は param の基準値と出力ポートの値をここへ書き、main thread が書いた値 (復元・UI の操作) は
 //!   `dirty` を見て次の `process` の頭で `control` へ取り込む。どちらもロックも確保もしない。
 //!
+//! property で出る param ([`super::patch`]) の値も同じ表に置く (番号 = slot。ポートの後ろに続く)。
+//!
 //! `run` 中の RT 制約: このファイルの `process` は確保・ロック・I/O をしない (buffer は `on_activate` で確保済み)。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use anyhow::Result;
 use lv2_sys::{LV2_Atom, LV2_Atom_Event, LV2_Atom_Sequence, LV2_Descriptor, LV2_Handle, LV2_URID};
@@ -27,6 +29,7 @@ use crate::param_fold::{FoldedParam, ModLedger};
 use crate::process_scaffold::{alloc_planar, copy_aux_inputs_planar, copy_input_planar};
 
 use super::packet;
+use super::patch::{self, PatchSide};
 use super::ports::{PortKind, PortLayout};
 use super::time::{POSITION_BODY_MAX, TimeUrids, TransportTracker};
 use super::ui::DspLink;
@@ -40,7 +43,12 @@ pub struct RtInstance {
     pub handle: LV2_Handle,
 }
 
-/// 制御ポートの値の atomic の写し (module doc)。index = ポートの index、値は f32 の bit。
+/// property の値が、プラグインの側で変わった ([`ControlShared::take_moved`])。
+const MOVED: u8 = 1;
+/// そのうち、窓から動かした物。
+const MOVED_BY_HAND: u8 = 2;
+
+/// 制御ポートと property の値の atomic の写し (module doc)。index = slot、値は f32 の bit。
 pub struct ControlShared {
     values: Box<[AtomicU32]>,
     /// main thread が `values` の入力ポートを書き換えた (次の `process` で `control` へ取り込む)。
@@ -48,6 +56,9 @@ pub struct ControlShared {
     /// 書き出し中 (`lv2:freeWheeling` に 1 を立てる)。
     freewheel: AtomicBool,
     latency_port: Option<u32>,
+    /// property ごとの [`MOVED`] / [`MOVED_BY_HAND`] と、どれかに立っているか。
+    moved: Box<[AtomicU8]>,
+    any_moved: AtomicBool,
 }
 
 impl ControlShared {
@@ -59,20 +70,43 @@ impl ControlShared {
                 PortKind::Control { default, .. } => AtomicU32::new(default.to_bits()),
                 _ => AtomicU32::new(0),
             })
+            .chain(layout.props.iter().map(|p| AtomicU32::new(p.default.to_bits())))
             .collect();
         Arc::new(Self {
             values,
             dirty: AtomicBool::new(true),
             freewheel: AtomicBool::new(false),
             latency_port: layout.latency_port,
+            moved: layout.props.iter().map(|_| AtomicU8::new(0)).collect(),
+            any_moved: AtomicBool::new(false),
         })
+    }
+
+    /// property `i` が、プラグインの側で `value` になった。
+    fn note_moved(&self, i: usize, value: f32, by_hand: bool) {
+        self.store((self.values.len() - self.moved.len() + i) as u32, value);
+        self.moved[i].fetch_max(if by_hand { MOVED_BY_HAND } else { MOVED }, Ordering::Release);
+        self.any_moved.store(true, Ordering::Release);
+    }
+
+    /// 前に聞いてから、プラグインの側で変わった property の (slot, 値, 窓から動かしたか)。
+    pub fn take_moved(&self, mut f: impl FnMut(u32, f32, bool)) {
+        if !self.any_moved.swap(false, Ordering::Acquire) {
+            return;
+        }
+        for (slot, moved) in (self.values.len() - self.moved.len()..).zip(&self.moved) {
+            let how = moved.swap(0, Ordering::Acquire);
+            if let Some(value) = self.get(slot as u32).filter(|_| how != 0) {
+                f(slot as u32, value, how == MOVED_BY_HAND);
+            }
+        }
     }
 
     pub fn get(&self, port: u32) -> Option<f32> {
         self.values.get(port as usize).map(|v| f32::from_bits(v.load(Ordering::Relaxed)))
     }
 
-    fn store(&self, port: u32, value: f32) {
+    pub(super) fn store(&self, port: u32, value: f32) {
         if let Some(v) = self.values.get(port as usize) {
             v.store(value.to_bits(), Ordering::Relaxed);
         }
@@ -134,14 +168,14 @@ impl AtomBuf {
     }
 
     /// 入力の Sequence の末尾に event を 1 つ足す (`util.h` `lv2_atom_sequence_append_event`)。`body` は event の atom の
-    /// 本体 (`type_` の atom header の後ろ)。入らなければ捨てる。
-    fn append_event(&mut self, frames: i64, type_: LV2_URID, body: &[u8]) {
+    /// 本体 (`type_` の atom header の後ろ)。入らなければ捨てて `false`。
+    fn append_event(&mut self, frames: i64, type_: LV2_URID, body: &[u8]) -> bool {
         let ev_header = std::mem::size_of::<LV2_Atom_Event>();
         let used = std::mem::size_of::<LV2_Atom>() + self.seq().atom.size as usize;
         let total = (ev_header + body.len()).next_multiple_of(8);
         let bytes = packet::words_as_bytes_mut(&mut self.words);
         if used + total > bytes.len() {
-            return;
+            return false;
         }
         let ev = &mut bytes[used..used + total];
         ev.fill(0);
@@ -150,6 +184,12 @@ impl AtomBuf {
         ev[12..16].copy_from_slice(&type_.to_ne_bytes());
         ev[ev_header..ev_header + body.len()].copy_from_slice(body);
         self.seq().atom.size += total as u32;
+        true
+    }
+
+    /// 半分を超えて埋まっている。
+    fn is_half_full(&mut self) -> bool {
+        self.seq().atom.size as usize > self.words.len() * 4
     }
 
     /// 出力の Sequence の event を時刻と本体で列挙する (`util.h` `LV2_ATOM_SEQUENCE_FOREACH`)。
@@ -189,6 +229,42 @@ struct UiSide {
     atom: Vec<u64>,
 }
 
+/// プラグインの出した・窓の送った `patch:Set` を取り込む先。
+struct PropValues<'a> {
+    layout: &'a PortLayout,
+    shared: &'a ControlShared,
+    patch: &'a mut PatchSide,
+    params: &'a mut [FoldedParam],
+    control: &'a mut [f32],
+    ui_open: bool,
+    /// 窓でなく、プラグインの出力から。
+    from_plugin: bool,
+}
+
+impl PropValues<'_> {
+    fn take(&mut self, urids: &Urids, type_: LV2_URID, body: &[u8]) {
+        if type_ != urids.atom_object {
+            return;
+        }
+        patch::for_each_value(urids, body, |urid, value| {
+            let Some(&slot) = self.layout.prop_slots.get(&urid) else { return };
+            let Some(prop) = self.layout.prop(slot) else { return };
+            let i = slot as usize - self.layout.ports.len();
+            let value = value.clamp(prop.min, prop.max);
+            // まだ送っていない値があれば、そちらが後から届く。
+            if self.patch.is_queued(i) || self.patch.is_echo(i, value, prop, self.from_plugin) {
+                return;
+            }
+            // 分からなかった値が分かっただけなら、動かしたのではない。
+            let by_hand = self.ui_open && self.patch.sent[i].is_finite();
+            self.patch.moved(i, value, by_hand);
+            self.params[slot as usize].base = f64::from(value);
+            self.control[slot as usize] = value;
+            self.shared.note_moved(i, value, by_hand);
+        });
+    }
+}
+
 /// LV2 インスタンス 1 つの audio half。
 pub struct Lv2AudioHalf {
     inst: RtInstance,
@@ -199,10 +275,11 @@ pub struct Lv2AudioHalf {
     shared: Arc<ControlShared>,
     urids: Urids,
     time_urids: TimeUrids,
-    /// 制御ポートの実体 (index = ポートの index)。確保は 1 回だけ (プラグインはこのアドレスを握る)。
+    /// 制御ポートの実体と、property に送る値 (index = slot)。確保は 1 回だけ (プラグインはこのアドレスを握る)。
     control: Box<[f32]>,
-    /// 変調を畳む前の値と、いまの変調。index = ポートの index。
+    /// 変調を畳む前の値と、いまの変調。index = slot。
     params: Box<[FoldedParam]>,
+    patch: PatchSide,
     mods: ModLedger,
     audio_in: Vec<Vec<f32>>,
     audio_out: Vec<Vec<f32>>,
@@ -241,8 +318,9 @@ impl Lv2AudioHalf {
         time_urids: TimeUrids,
         ui: Option<(DspLink, usize)>,
     ) -> Self {
-        let control: Box<[f32]> = (0..layout.ports.len()).map(|i| shared.get(i as u32).unwrap_or(0.0)).collect();
+        let control: Box<[f32]> = (0..layout.slot_count()).map(|i| shared.get(i as u32).unwrap_or(0.0)).collect();
         let params = control.iter().map(|&v| FoldedParam::new(f64::from(v), 0)).collect();
+        let patch = PatchSide::new(layout.ports.len(), &control[layout.ports.len()..]);
         let mut atoms = Vec::new();
         let mut cv = Vec::new();
         for p in &layout.ports {
@@ -266,6 +344,7 @@ impl Lv2AudioHalf {
             time_urids,
             control,
             params,
+            patch,
             mods: ModLedger::default(),
             audio_in: Vec::new(),
             audio_out: Vec::new(),
@@ -287,6 +366,17 @@ impl Lv2AudioHalf {
         self.inst = inst;
         self.worker = worker;
         self.layout = layout;
+    }
+
+    /// 状態を戻した後。property の値を写しから取り直す ([`PatchSide::restart`])。quiesced window か publish 前のみ。
+    pub fn restart_props(&mut self, resend: bool) {
+        let ports = self.layout.ports.len();
+        for slot in ports..self.control.len() {
+            let value = self.shared.get(slot as u32).unwrap_or(f32::NAN);
+            self.control[slot] = value;
+            self.params[slot].base = f64::from(value);
+        }
+        self.patch.restart(&self.control[ports..], resend);
     }
 
     /// param の番号を決め直した `layout` に替える (ポートの並びは同じ)。publish 前のみ。
@@ -383,11 +473,12 @@ impl Lv2AudioHalf {
             self.params[port as usize].mark(port, &mut self.mods);
         }
         // 変調が来なくなった param は基準値に戻す (`control` は最後に畳んだ値のまま)。
-        let Self { mods, params, control, .. } = self;
+        let Self { mods, params, control, patch, .. } = self;
         mods.settle(|port, epoch| {
             let p = &params[port as usize];
             if !p.is_modulated(epoch) {
                 control[port as usize] = p.base as f32;
+                patch.touch(port);
             }
             p.is_modulated(epoch)
         });
@@ -397,7 +488,7 @@ impl Lv2AudioHalf {
                 continue;
             };
             let i = port as usize;
-            let held = self.held_in_ui(ev.param_id);
+            let held = self.held_in_ui(ev.param_id) || self.patch.in_hand(port);
             match ev.kind {
                 ParamEventKind::Value => self.set_base(port, ev.value),
                 // 変調は正規化 offset。LV2 の制御ポートに非破壊の変調の口は無いので、基準値に畳む。
@@ -408,6 +499,7 @@ impl Lv2AudioHalf {
                 continue;
             }
             self.control[i] = self.params[i].value(epoch, held, (min, max)) as f32;
+            self.patch.touch(port);
         }
     }
 
@@ -430,19 +522,54 @@ impl Lv2AudioHalf {
         }
     }
 
+    /// 変わった property の値を、`patch:Message` を受ける atom 入力の頭に積む。note の分を空けておき、残りは次の buffer へ。
+    fn write_props(&mut self) {
+        let Some(port) = self.layout.patch_in else { return };
+        let Some(buf) = self.atoms.iter_mut().find(|a| a.port == port) else { return };
+        let urids = self.urids;
+        self.patch.send(&urids, &self.layout.props, &self.control, |body| {
+            !buf.is_half_full() && buf.append_event(0, urids.atom_object, body)
+        });
+    }
+
+    fn ui_is_open(&self) -> bool {
+        self.ui.as_ref().is_some_and(|ui| ui.link.ui_open.load(Ordering::Acquire))
+    }
+
+    /// プラグインの出した property の値を取り込む。
+    fn read_props(&mut self) {
+        if self.layout.props.is_empty() {
+            return;
+        }
+        let ui_open = self.ui_is_open();
+        let urids = self.urids;
+        let Self { layout, shared, patch, params, control, atoms, .. } = self;
+        let mut values = PropValues { layout, shared, patch, params, control, ui_open, from_plugin: true };
+        for a in atoms.iter_mut().filter(|a| !a.input) {
+            a.for_each_event(&urids, |_, type_, body| values.take(&urids, type_, body));
+        }
+    }
+
     /// UI が送った atom のメッセージを、その atom 入力の頭 (frame 0) に積む。積んだか。
     fn write_ui_atoms(&mut self) -> bool {
-        let Some(ui) = &mut self.ui else {
+        let ui_open = self.ui_is_open();
+        let urids = self.urids;
+        let Self { ui, layout, shared, patch, params, control, atoms, .. } = self;
+        let Some(ui) = ui else {
             return false;
         };
+        let mut values = PropValues { layout, shared, patch, params, control, ui_open, from_plugin: false };
         if ui.link.from_ui.is_empty() {
             return false;
         }
         ui.link.taking.store(true, Ordering::Release);
         while let Some((port, atom)) = packet::read_port_atom(&mut ui.link.from_ui, &mut ui.atom) {
             let type_ = u32::from_ne_bytes([atom[4], atom[5], atom[6], atom[7]]);
-            if let Some(a) = self.atoms.iter_mut().find(|a| a.input && a.port == port) {
-                a.append_event(0, type_, &atom[std::mem::size_of::<LV2_Atom>()..]);
+            let body = &atom[std::mem::size_of::<LV2_Atom>()..];
+            if let Some(a) = atoms.iter_mut().find(|a| a.input && a.port == port)
+                && a.append_event(0, type_, body)
+            {
+                values.take(&urids, type_, body);
             }
         }
         true
@@ -496,7 +623,9 @@ impl Lv2AudioHalf {
                     let vel = (velocity * 127.0).round().clamp(1.0, 127.0) as u8;
                     buf.append_event(time, midi_event, &[0x90, key & 0x7f, vel]);
                 }
-                NoteTransition::Off { key, .. } => buf.append_event(time, midi_event, &[0x80, key & 0x7f, 0]),
+                NoteTransition::Off { key, .. } => {
+                    buf.append_event(time, midi_event, &[0x80, key & 0x7f, 0]);
+                }
                 // 出力側だけの通知 (`NoteTransition::End`)。入力には送らない。
                 NoteTransition::End { .. } => {}
             }
@@ -546,12 +675,15 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         copy_input_planar(&mut self.audio_in, input_audio, n);
         copy_aux_inputs_planar(&mut self.aux_in, aux_inputs, n);
         self.write_transport(transport, frames);
+        self.write_props();
         let from_ui = self.write_ui_atoms();
         self.write_notes(events, frames);
         self.run(frames);
         if from_ui {
             self.ui_atoms_taken();
         }
+        self.read_props();
+        self.patch.clock += u64::from(frames);
         self.read_notes(frames);
         self.forward_atoms_to_ui();
         self.publish_outputs();
@@ -585,9 +717,11 @@ impl AudioProcessorHalf for Lv2AudioHalf {
             *buf = vec![0.0; mf];
         }
         self.transport.reset(sample_rate);
+        self.patch.set_sample_rate(sample_rate);
         self.connect_all();
         self.prepare_run();
         self.run(0);
+        self.read_props();
         self.publish_outputs();
     }
 

@@ -217,6 +217,12 @@ impl UiLink {
         unsafe { write_function(self.handle(), port, 4, 0, std::ptr::from_ref(&value).cast()) };
     }
 
+    /// 窓が開いていることにする (UI の DSO は無い)。
+    #[cfg(test)]
+    pub(super) fn pretend_open(&self) {
+        self.ui_open.store(true, Ordering::Release);
+    }
+
     /// UI が `write_function` で atom のメッセージを送る。
     #[cfg(test)]
     pub(super) fn ui_writes_atom(&self, port: u32, type_: u32, body: &[u8]) {
