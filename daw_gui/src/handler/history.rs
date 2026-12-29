@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use common::model::Song;
+use common::model::{ParamKey, Song};
 use common::protocol::SlotState;
 
 use crate::app_types::*;
@@ -135,6 +135,7 @@ pub(crate) struct PluginStateWriteBack {
 struct DeviceState {
     state: Option<Arc<[u8]>>,
     controller_state: Option<Arc<[u8]>>,
+    param_keys: Arc<[ParamKey]>,
     ara_archive: Option<(Arc<[u8]>, Vec<String>)>,
 }
 
@@ -162,7 +163,7 @@ impl PluginStateWriteBack {
                 let state = s.data.as_deref().map(Arc::from);
                 let controller_state = s.controller_state.as_deref().map(Arc::from);
                 let ara_archive = s.ara_archive.as_ref().map(|a| (Arc::from(a.bytes.as_slice()), a.ids.clone()));
-                (s.device_id, DeviceState { state, controller_state, ara_archive })
+                (s.device_id, DeviceState { state, controller_state, param_keys: s.param_keys.as_slice().into(), ara_archive })
             })
             .collect();
         Self { states }
@@ -181,6 +182,9 @@ impl PluginStateWriteBack {
             // 取れなかったときは、前に保存した物を残す。空は「無くなった」。
             if let Some(controller_state) = &written.controller_state {
                 p.controller_state = Some(controller_state.clone()).filter(|bytes| !bytes.is_empty());
+            }
+            if !written.param_keys.is_empty() {
+                p.param_keys = Arc::clone(&written.param_keys);
             }
             // (r.md #5 ARA2) Only overwrite the ARA archive when the plug-in actually produced one; a non-ARA
             // device or a not-yet-bound session reports None, and we must not wipe a previously-saved archive.

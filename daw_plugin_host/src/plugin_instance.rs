@@ -44,6 +44,7 @@ use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 
+use common::model::ParamKey;
 use common::plugin_format::PluginFormat;
 use common::plugin_metadata::{NoteMetadata, TalkMetadata};
 use common::protocol::{DeviceAddr, PluginParamInfo, RenderMode, TailLength};
@@ -846,6 +847,14 @@ pub trait LoadedPlugin: Send {
     fn enumerate_params(&self) -> Vec<PluginParamInfo> {
         Vec::new()
     }
+
+    /// 曲に保存する、param の番号と名前の対応 (`PluginInstance::param_keys`)。番号の変わらない形式では空。[main-thread]
+    fn param_keys(&self) -> Vec<ParamKey> {
+        Vec::new()
+    }
+
+    /// 保存した対応 ([`Self::param_keys`]) で、param の番号を決め直す。worker に渡す前に呼ぶ。[main-thread]
+    fn restore_param_keys(&mut self, _keys: &[ParamKey]) {}
 
     /// 変調を畳む表が、一覧 `params` に合っているか (id と、畳み方に関わる項目)。[main-thread]
     fn param_table_fits(&self, _params: &[PluginParamInfo]) -> bool {

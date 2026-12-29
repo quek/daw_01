@@ -54,6 +54,7 @@ impl Bench {
             plugin_id: plugin_id.to_string(),
             initial_state: None,
             controller_state: None,
+            param_keys: vec![],
             generation: 1,
         });
         assert!(self.host.is_attached(self.device), "前提: 載った");

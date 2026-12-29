@@ -106,6 +106,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
+use common::model::ParamKey;
 use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
 use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength};
@@ -553,6 +554,7 @@ impl PluginHost {
                 plugin_id,
                 initial_state,
                 controller_state,
+                param_keys,
                 generation,
             } => {
                 self.set_slot_plugin(
@@ -562,6 +564,7 @@ impl PluginHost {
                     &plugin_id,
                     initial_state,
                     controller_state,
+                    param_keys,
                     generation,
                 );
             }
@@ -735,6 +738,7 @@ impl PluginHost {
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
+        param_keys: Vec<ParamKey>,
         generation: u64,
     ) {
         // Defensive dedup against picker double-fire / 同プロジェクト 2 度目
@@ -778,6 +782,8 @@ impl PluginHost {
             return;
         }
 
+        // 番号は、設定を戻せたかによらず、いまの実体の物を続ける (daw_gui はその番号で参照している)。
+        let param_keys = self.instances.get(&device).filter(|_| rebuild).map_or(param_keys, |rec| rec.plugin.param_keys());
         let kept = self.instances.get(&device).filter(|rec| rebuild && rec.unrestored().is_none());
         let controller_state = kept.and_then(|rec| rec.plugin.controller_state_save()).or(controller_state);
         let kept = kept.and_then(|rec| {
@@ -814,6 +820,9 @@ impl PluginHost {
             }
         };
         let load_ms = t_load.elapsed().as_millis();
+        if !param_keys.is_empty() {
+            plugin.restore_param_keys(&param_keys);
+        }
         // (r.md #5 ARA2) Bind ARA before the first state load / activate /
         // GUI creation, as the ARA spec requires.
         let t_ara = Instant::now();
@@ -1210,6 +1219,7 @@ impl PluginHost {
                 device_id: device.device_id,
                 data,
                 controller_state: rec.plugin.controller_state_save(),
+                param_keys: rec.plugin.param_keys(),
                 ara_archive: rec.ara_archive(),
                 error,
                 editor_touch,
@@ -1334,6 +1344,7 @@ mod tests {
             plugin_id: common::plugin_db::BUILTIN_ID_SILENCE.to_string(),
             initial_state: None,
             controller_state: None,
+            param_keys: vec![],
             generation: 1,
         });
     }
