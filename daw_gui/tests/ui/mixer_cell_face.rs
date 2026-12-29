@@ -326,6 +326,98 @@ fn 録音中のセルは帯と_mixer_で同じに見える() {
     }
 }
 
+/// 録っている最中の波形とノートが、帯と Mixer の赤いセルの中で左から伸びる。横幅いっぱいが今の小節の終わりなので、小節をまたぐと縮む。
+/// カウントインの間は、始まり待ちのセルが拍で点滅し、残りの小節数が出る。
+#[test]
+fn 録音中のセルの中身は左から伸び_カウントイン中は残りの小節数が出る() {
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    ["dark", "light"].into_iter().for_each(|theme| check_takes_in_progress(&mut renderer, theme));
+}
+
+fn check_takes_in_progress(renderer: &mut OffscreenRenderer, theme: &str) {
+    use common::cell_take::{CellTakeMark, CellTakeProgress};
+    use common::model::{AudioSourcePath, TrackInput};
+    use common::protocol::AudioEvent;
+    use daw_gui::app::AppEvent;
+    use daw_gui::event_launcher::{LauncherEvent, LauncherRow};
+    use daw_gui::state::cell_take::TakeAudio;
+    let (mut app, _rx) = build_app_with_audio(theme);
+    app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+    app.cur.view.look.mixer_launcher_open = true;
+    let project = app.pk();
+    for track in [1, 2] {
+        app.handle_event(AppEvent::ToggleTrackArmed(track));
+    }
+    app.handle_event(AppEvent::Tick { project, samples: 0, beat: 0.0, preroll: 0, playing: true, recording_live: false });
+    for (track, scene_index) in [(1, 0), (2, 1)] {
+        app.handle_event(AppEvent::Launcher(LauncherEvent::PressSlot { row: LauncherRow::Track(track), scene_index, immediate: false }));
+    }
+
+    // カウントインの 2 小節の 1 小節目: 残り 7.75 拍 (明るい側) と 7.25 拍 (暗い側)。プレイヘッドは止まっている。
+    app.cur.recording.count_in_bars = 2;
+    let frames_per_beat = u64::from(app.ipc.sample_rate) / 2;
+    let mut waiting = |app: &AppData| {
+        let (scene, _) = render(renderer, app, &format!("{theme}_face_take_count_in"));
+        let frames = scene.iter_rects().filter(|r| r.rect.w > 30.0 && r.rect.h > 10.0 && r.border_width > 0.0 && r.border.r > r.border.g + 0.2 && r.border.r > r.border.b + 0.2);
+        let alphas: Vec<f32> = frames.map(|r| r.border.a).collect();
+        (alphas, scene.iter_glyphs().filter(|g| shown(g) && &*g.text == "2" && g.font_size == 9.0).count())
+    };
+    for (left, alpha) in [(31, 1.0), (29, 0.35)] {
+        app.cur.transport.preroll_remaining = frames_per_beat * left / 4;
+        let (alphas, numbers) = waiting(&app);
+        assert_eq!((alphas, numbers), (vec![alpha; 4], 4), "残り {left}/4 拍: 2 つの待ちが、帯と Mixer に 1 つずつ");
+    }
+    app.cur.transport.preroll_remaining = 0;
+
+    // トラック 1 = オーディオ、2 = MIDI。120 BPM で `beats` 拍まで録れた。
+    let ids: Vec<u64> = app.cur.recording.cell_takes.iter().map(|t| t.id).collect();
+    let mut played = false;
+    let mut shot = |beats: f64| {
+        let now = common::mono_time::now_ns();
+        let heard_ns = now - (beats * 0.5e9) as u64;
+        for &take_id in &ids {
+            let mark = |beat: u64| CellTakeMark { beat: beat as f64, frame: beat * 24_000, heard_ns: heard_ns + beat * 500_000_000 };
+            let progress = Box::new(CellTakeProgress { take_id, from: 0, marks: (0..=beats as u64).map(mark).collect(), peaks: vec![] });
+            app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project, progress }));
+        }
+        let audio = app.cur.recording.cell_takes.get_mut(ids[0]).unwrap();
+        audio.audio = Some(TakeAudio {
+            source: 1,
+            input: TrackInput::AudioMono { channel: 0 },
+            file: "take.wav".into(),
+            path: AudioSourcePath::Absolute("take.wav".into()),
+            sample_rate: SR,
+            pitch_semitones: 0.0,
+            peaks: (0..(beats * 24_000.0 / 512.0) as usize).map(|k| 255 - (k * 9 % 200) as u8).collect(),
+        });
+        for (pitch, beat) in [(60, 0.0), (64, 1.0), (67, 2.0)].into_iter().filter(|_| !played) {
+            let at = |b: f64| heard_ns + (b * 0.5e9) as u64;
+            app.handle_event(AppEvent::MidiNoteOn { at_ns: at(beat), channel: 0, pitch, velocity: 100 });
+            app.handle_event(AppEvent::MidiNoteOff { at_ns: at(beat + 0.5), channel: 0, pitch });
+        }
+        played = true;
+        let (scene, _) = render(renderer, &app, &format!("{theme}_face_take_content_{beats}"));
+        let red = app.theme.core.meter_red;
+        let cells: Vec<_> = scene.iter_rects().filter(|r| r.rect.w > 30.0 && r.rect.h > 10.0 && r.fill == red).map(|r| r.rect).collect();
+        assert_eq!(cells.len(), 4, "{beats} 拍: 赤いセル");
+        // 中身の右端 (セルの幅に対する割合)。波形 = 1px の縦線、ノート = 高さがセルより低い矩形。
+        cells.iter().map(|c| {
+            let inside: Vec<_> = scene.iter_rects().filter(|r| r.rect.x >= c.x + 1.9 && r.rect.x + r.rect.w <= c.x + c.w && r.rect.y >= c.y && r.rect.y + r.rect.h <= c.y + c.h).collect();
+            let wave = inside.iter().filter(|r| r.rect.w == 1.0 && r.fill.a > 0.0).map(|r| r.rect.x + 1.0);
+            ((wave.fold(c.x, f32::max) - c.x) / c.w, inside.iter().filter(|r| r.rect.w > 1.0 && r.radius == [0.0; 4]).count())
+        }).collect::<Vec<_>>()
+    };
+    let near = |got: f32, want: f32| (got - want).abs() < 0.06;
+    let three = shot(3.0);
+    let waves = |cells: &[(f32, usize)]| cells.iter().map(|c| c.0).filter(|w| *w > 0.0).collect::<Vec<_>>();
+    assert!(waves(&three).len() == 2 && waves(&three).iter().all(|&w| near(w, 0.75)), "1 小節目の 3 拍: {three:?}");
+    assert_eq!(three.iter().filter(|c| c.0 == 0.0 && c.1 >= 3).count(), 2, "ノートが 3 つ: {three:?}");
+    let six = shot(6.0);
+    assert!(waves(&six).len() == 2 && waves(&six).iter().all(|&w| near(w, 0.75)), "2 小節目の 2 拍 (全部で 6/8): {six:?}");
+    let five = shot(5.0);
+    assert!(waves(&five).iter().all(|&w| near(w, 0.625)), "小節をまたぐと縮む: {five:?}");
+}
+
 /// セルの波形は、割った片の頭を決めたのと同じ曲の基本のテンポで描く (曲のテンポのカーブで絵が伸び縮みしない)。
 #[test]
 fn 元の速さのセルの波形は_曲のテンポのカーブで変わらない() {

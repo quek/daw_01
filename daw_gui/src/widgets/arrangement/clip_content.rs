@@ -17,6 +17,12 @@ pub(super) struct MidiNoteDraw {
     pub(super) muted: bool,
 }
 
+impl MidiNoteDraw {
+    pub(super) fn of(n: &common::model::Note) -> Self {
+        Self { pitch: n.pitch, start_beat: n.start_beat, duration_beats: n.duration_beats, velocity: n.velocity, muted: n.muted }
+    }
+}
+
 /// clip 内の audio event 1 件ぶんの波形描画データ (r.md #41)。
 ///
 /// `spans` は [`common::audio_render::event_wave_spans`] が返す「実際に鳴る

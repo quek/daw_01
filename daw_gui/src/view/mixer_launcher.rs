@@ -34,7 +34,7 @@ use crate::view::mixer_columns::{MixerColumn, MixerColumns, STRIP_GAP, STRIP_WID
 use crate::view::{mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
 use crate::widgets::arrangement::launcher::build::{CellShares, group_columns, lane_cell_view, track_cell_view};
-use crate::widgets::arrangement::launcher::cell_face::{CellBody, CellDraw, CellFace, INLINE_NAME_FONT as FONT, draw_filled_cell, queued_for_cell};
+use crate::widgets::arrangement::launcher::cell_face::{CellBody, CellDraw, CellFace, INLINE_NAME_FONT as FONT, draw_filled_cell, draw_take_cell, queued_for_cell};
 use crate::widgets::arrangement::launcher::parts::{self, CellTouch};
 use crate::widgets::arrangement::launcher::scene_head::{rename_to_reveal, scene_views};
 use crate::widgets::arrangement::launcher::{GroupColumns, LauncherCellView, LauncherSceneView, MAX_SCROLL_SCENES, QueuedView};
@@ -173,7 +173,7 @@ pub fn build<'a>(app: &'a AppData, columns: &MixerColumns, pane_h: f32) -> View<
         shares: CellShares { refcounts: &refcounts, active_groups: &active_groups },
     };
     let cols = columns.rows().filter_map(|row| Some((row, col_view(&ctx, row)?))).collect();
-    let blink = app.cur.transport.playhead_beat.is_none_or(|b| b.rem_euclid(1.0) < 0.5);
+    let blink = app.launcher_blink();
     let style = ArrangementStyle::from_theme(&app.theme);
     let focus = app.launcher_focus_ring();
     let tempo_map = app.cell_wave_tempo();
@@ -397,13 +397,20 @@ fn draw_cell(
         body_hover: hovered(ui, body, view.handle),
         held: holding(ui, play_id),
     };
+    let face = CellFace {
+        app,
+        tempo_map: &view.tempo_map,
+        style: &view.style,
+        grid: clip,
+        ground: p.window_bg,
+        blink: view.blink,
+        body: CellBody::BehindName,
+    };
     let Some(cell) = col.cells.get(&scene_id).filter(|_| scene_id != 0) else {
         ui.push_rect(RectCommand { rect: slot, fill: p.window_bg, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
         let stripes = col.group.as_ref().and_then(|g| g.get(&scene_id)).is_some_and(|c| !c.stripes.is_empty());
         if let Some(take) = col.takes.get(&scene_index).copied().filter(|_| !stripes) {
-            ui.heavy(("mixer_launcher_take", row, scene_index), |hctx| {
-                parts::push_take_cell(hctx, &view.style, r, p.window_bg, take, touch, view.blink);
-            });
+            ui.heavy(("mixer_launcher_take", row, scene_index), |hctx| draw_take_cell(hctx, &face, r, take, touch));
         } else if let Some(group) = &col.group {
             let column = group.get(&scene_id);
             let name = view.scenes.get(scene_index).map_or("", |s| &*s.name);
@@ -442,15 +449,6 @@ fn draw_cell(
         progress: if playing { col.live.progress } else { None },
         queued: queued_for_cell(queued, cell.clip_id, playing),
         selected: app.cur.selection.selected_launcher_cells.contains(&key),
-    };
-    let face = CellFace {
-        app,
-        tempo_map: &view.tempo_map,
-        style: &view.style,
-        grid: clip,
-        ground: p.window_bg,
-        blink: view.blink,
-        body: CellBody::BehindName,
     };
     ui.push_rect(RectCommand { rect: slot, fill: p.window_bg, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
     ui.heavy(("mixer_launcher_cell", row, scene_index), |hctx| draw_filled_cell(hctx, &face, draw, cell));
@@ -839,7 +837,7 @@ pub fn draw_rings(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, colu
     for lp in &app.midi.launchpads {
         let ring = lp.ring.clamped(n_tracks, view.scenes.len());
         let tracks = n_tracks.saturating_sub(ring.track).min(crate::surface::launchpad::SIZE);
-        let scenes = view.scenes.len().saturating_sub(ring.scene).min(crate::surface::launchpad::SIZE);
+        let scenes = view.scenes.len().min(crate::surface::launchpad::SIZE);
         if tracks == 0 || scenes == 0 {
             continue;
         }

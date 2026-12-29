@@ -24,9 +24,10 @@ fn an_audio_cell_recording_loops_and_survives_a_reopen() {
     let dir = tempfile::tempdir().unwrap();
     script::run("cell_rec_audio.js", &[("device", "ramp".to_owned()), ("dir", js_path(dir.path()))]);
     let takes = takes(dir.path());
-    assert_eq!(takes.len(), 2);
+    assert_eq!(takes.len(), 3);
     assert_eq!(takes[0].len() / 2, 96_002);
     assert!(takes[1].len() / 2 < 96_000, "途中で止めた所まで: {}", takes[1].len() / 2);
+    assert!((48_000..96_000).contains(&(takes[2].len() / 2)), "デバイスを替える前に書けた所まで: {}", takes[2].len() / 2);
     takes.iter().for_each(|t| assert_ramp(t));
 }
 

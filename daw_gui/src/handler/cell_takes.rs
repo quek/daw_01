@@ -27,8 +27,9 @@ pub enum TakePhase {
 /// 録音中のセルの見え方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellTakeView {
+    pub take: u64,
     pub phase: TakePhase,
-    /// 今が何小節目か (今押して終えたときのセルの長さ)。始まり待ちなら `None`。
+    /// 今が何小節目か (今押して終えたときのセルの長さ)。始まり待ちなら、カウントインの残りの小節数 (その間でなければ `None`)。
     pub bars: Option<u32>,
 }
 
@@ -454,21 +455,49 @@ impl AppData {
         self.cur.recording.cell_takes.at(self.cur.song_doc.song(), track, scene_index).map(|t| self.view_of_take(t))
     }
 
+    /// 行の状態が届いた: 録っている行の予約から、終わる拍を控える (engine が決めた拍。GUI では求め直さない)。
+    pub(crate) fn note_cell_take_ends(&mut self) {
+        let rows = &self.cur.launcher.running;
+        for take in self.cur.recording.cell_takes.active_mut() {
+            let key = u64::from(take.clip.track_id) << 32;
+            let recording = |r: &&(u64, common::audio_bridge::LauncherRowSnapshot)| {
+                r.0 == key && r.1.state == common::audio_bridge::LAUNCHER_STATE_RECORDING && r.1.playing_clip_id == take.clip.clip_id
+            };
+            if let Some((_, row)) = rows.iter().find(recording) {
+                take.ends_at = (row.queued_clip_id != 0).then_some(row.queued_at_beat - row.launch_beat);
+            }
+        }
+    }
+
     pub(crate) fn view_of_take(&self, take: &CellTake) -> CellTakeView {
         use common::audio_bridge::LAUNCHER_STATE_RECORDING;
         let clip_id = take.clip.clip_id;
         let row = self.launcher_running_row(take.clip.track_id, 0).filter(|r| r.state == LAUNCHER_STATE_RECORDING && r.playing_clip_id == clip_id);
         if !take.started() && row.is_none() {
-            return CellTakeView { phase: TakePhase::Waiting, bars: None };
+            #[allow(clippy::cast_possible_truncation)]
+            let bars = self.count_in_remaining_bars().map(|bars| bars as u32);
+            return CellTakeView { take: take.id, phase: TakePhase::Waiting, bars };
         }
         let ends = take.active() && (take.finishing || row.is_some_and(|r| r.queued_clip_id == clip_id));
         let beat = match take.finished.as_ref().map(|f| f.end) {
             Some(CellTakeEnd::Looped { length_beats } | CellTakeEnd::Closed { length_beats }) => length_beats,
             _ => take.beat_at(common::mono_time::now_ns(), self.take_bpm()).unwrap_or(0.0),
         };
+        // 終わったという知らせは、区切りが聞こえてから少し遅れて届く。その間に終わりより先へ数えると、絵が縮んでから普通のセルに替わる。
+        let beat = take.ends_at.map_or(beat, |end| beat.min(end));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let bars = bars_up_to(beat, self.take_bar()) as u32;
-        CellTakeView { phase: if ends { TakePhase::Finishing } else { TakePhase::Recording }, bars: Some(bars) }
+        CellTakeView { take: take.id, phase: if ends { TakePhase::Finishing } else { TakePhase::Recording }, bars: Some(bars) }
+    }
+
+    /// 予約中の標識を光らせる半拍か。カウントインの間はプレイヘッドが止まっているので、残りの拍で点滅させる。
+    #[must_use]
+    pub fn launcher_blink(&self) -> bool {
+        let transport = &self.cur.transport;
+        #[allow(clippy::cast_precision_loss)]
+        let count_in = (transport.preroll_remaining > 0)
+            .then(|| -(transport.preroll_remaining as f64) * self.take_bpm() / 60.0 / f64::from(self.ipc.sample_rate.max(1)));
+        count_in.or(transport.playhead_beat).is_none_or(|b| b.rem_euclid(1.0) < 0.5)
     }
 
     /// 録音でふさがっている場所の全部 (編集の閉包の中で引く用)。

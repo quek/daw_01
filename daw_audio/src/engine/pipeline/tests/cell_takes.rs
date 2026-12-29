@@ -519,17 +519,20 @@ fn 録っている間に次のセルを押すと小節の頭で入れ替わる()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 閉じる頼み・トラックの削除・書き出しで、必ず閉じる。
+/// 閉じる頼み・トラックを消した・無効にした・書き出しで、必ず閉じる。
 #[test]
 fn 行や曲がなくなれば閉じる() {
     let dir = bounce_temp_dir("rec_close");
     let song = song(&dir, 120.0, &[]);
     let mut deleted = song.clone();
     deleted.tracks.clear();
+    let mut disabled = song.clone();
+    disabled.tracks[0].enabled = false;
     type Act = Box<dyn FnOnce(&mut Rec)>;
-    let acts: [(&str, Act); 4] = [
+    let acts: [(&str, Act); 5] = [
         ("今すぐ", Box::new(|r| r.takes[0].cut())),
         ("トラックの削除", Box::new(move |r| (r.p.send)(AudioCommand::LoadSong { project: KEY, song: deleted }))),
+        ("トラックの無効化", Box::new(move |r| (r.p.send)(AudioCommand::LoadSong { project: KEY, song: disabled }))),
         ("書き出し", Box::new(|r| {
             let rt = &mut r.p.dev.projects[0];
             rt.idle_for_export(r.p.bridge.project(rt.telemetry_slot), DeviceIo::NONE, N);

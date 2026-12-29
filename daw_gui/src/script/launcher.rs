@@ -48,18 +48,23 @@ pub(super) fn daw_app_all_to_arranger(_this: &JsValue, _args: &[JsValue], _ctx: 
     Ok(JsValue::undefined())
 }
 
+/// engine が出しているランチャーの行の状態。
+pub(super) fn published_rows(io: &super::ScriptIo, project: common::protocol::ProjectKey) -> Vec<(u64, common::audio_bridge::LauncherRowSnapshot)> {
+    let mut rows = Vec::new();
+    if let Some(slot) = io.bridge.find_project(project)
+        && let Ok(plane) = common::audio_bridge::TelemetryPlane::open(io.bridge.os_id(), slot.plane_id())
+    {
+        plane.launcher_row_snapshots(&mut rows);
+    }
+    rows
+}
+
 /// `daw.launcherStateJson()` → `{ followActionsEnabled, hasFollowActions, rows: [{ trackId, laneId, state,
 /// playingClipId, launchBeat }] }`。`followActionsEnabled` は GUI の表示値、`rows` は engine の telemetry 面
 /// (GUI の poller と同じ面。`state` は `common::audio_bridge::LAUNCHER_STATE_*`)。
 pub(super) fn daw_launcher_state_json(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     let json = with_app(|app, _side, io| {
-        let mut rows = Vec::new();
-        if let Some(slot) = io.bridge.find_project(app.pk())
-            && let Ok(plane) = common::audio_bridge::TelemetryPlane::open(io.bridge.os_id(), slot.plane_id())
-        {
-            plane.launcher_row_snapshots(&mut rows);
-        }
-        let rows: Vec<serde_json::Value> = rows
+        let rows: Vec<serde_json::Value> = published_rows(io, app.pk())
             .iter()
             .map(|(key, snap)| {
                 serde_json::json!({
