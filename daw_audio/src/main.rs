@@ -59,7 +59,7 @@ mod stretch_engine;
 mod track_rows;
 
 use engine::{
-    DeviceBundle, DeviceRt, EngineCommandSender, EngineShared, PluginEntry,
+    DeviceBundle, DeviceRt, EngineCommandSender, EngineShared,
     ProjectDelivery, ProjectRt, SharedState, SyncSlot, WorkerRig,
 };
 use mod_plan_publish::ModPhaseTableBuilder;
@@ -408,39 +408,6 @@ impl DevicePublisher {
 /// [`recv_loop_housekeeping`] の周期。数 buffer 分 (~10-21ms/buffer) の
 /// オーダーで、アイドル時の wake も無視できる粒度。
 const HOUSEKEEPING_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
-
-/// shmem 名まわりの回帰を **決定論** に落とすためのフォールトインジェクション
-/// (debug ビルド限定・既定 OFF)。
-///
-/// `DAW01_TEST_SHMEM_HOLD_MS=<ms>` を設定すると、`ClosePluginShmem` で map から
-/// 外した entry (= `ProcessData` shmem の OS ハンドル) を指定時間だけ保持し続ける。
-/// 「daw_audio が旧 mapping をまだ握っている」状態を任意に作れる。
-///
-/// なぜ**保持側**に入れるのか: 「同名 `ProcessData` shmem の再作成が
-/// `already exists` で失敗する」の発火条件は *plugin_host が create する時点で
-/// daw_audio がまだ解放していない* こと。create 側を遅らせると解放が先に間に合って
-/// **失敗しにくくなる** ので、レースを常時再現させるには保持側を押さえるしかない。
-/// これで「(incarnation 導入前は) 必ず落ちる / 導入後は必ず通る」実験が成立する。
-/// 手順は `daw_gui/tests/scripts/reopen_same_project.js` の冒頭コメント。
-#[cfg(debug_assertions)]
-pub(crate) fn hold_released_entry_for_test(entry: Option<Arc<PluginEntry>>) {
-    let Some(entry) = entry else { return };
-    let Some(ms) = std::env::var("DAW01_TEST_SHMEM_HOLD_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|ms| *ms > 0)
-    else {
-        return; // 既定: ここで drop = 通常の解放経路
-    };
-    tracing::warn!(hold_ms = ms, "DAW01_TEST_SHMEM_HOLD_MS: holding released plugin shmem (fault injection)");
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-        drop(entry);
-    });
-}
-
-#[cfg(not(debug_assertions))]
-pub(crate) fn hold_released_entry_for_test(_entry: Option<Arc<PluginEntry>>) {}
 
 /// recv loop の所有物 (引数が多いので束ねる)。pipe の read half は別に持つ —
 /// `read_msg` の future が借りている間も housekeeping がこちらを `&mut` で使えるように。
