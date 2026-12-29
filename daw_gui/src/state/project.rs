@@ -236,7 +236,7 @@ pub struct ProjectIpc {
     /// 別のタブの round-trip が drain した瞬間に「そのタブの dirty 状態」で再評価され、
     /// 未保存のタブが無確認で閉じられる。
     pub guard_pending_action: Option<crate::app_types::DirtyGuardAction>,
-    /// r.md #160: いま in-flight な `RequestAllStates` を **送った瞬間** の `SongDoc::plugin_edits`。
+    /// r.md #160: いま in-flight な `RequestAllStates` を **送った瞬間** の `PluginEdits::last`。
     /// 応答の state が確実に含んでいるのはここまでの変更なので、保存 / 書き戻しが済みにするのもここまで。
     pub(crate) state_request_plugin_edits: u64,
     /// r.md #160: 閉じるときの比較の基準 (`handler::plugin_dirty`)。

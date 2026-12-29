@@ -6,7 +6,7 @@ use crate::state::*;
 use crate::app_types::*;
 use crate::handler::device_guard::{self, DeviceOp};
 use crate::handler::history::PluginStateWriteBack;
-use crate::handler::plugin_dirty::SavedPluginState;
+use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState, missed_devices};
 use common::model::InstrumentSource;
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, EditorRoute, PluginCommand, SlotState};
@@ -1149,7 +1149,8 @@ impl AppData {
         self.note_window_edits(&states);
         // r.md #160: この応答が確実に含むのは、要求を送った時点までに報告された変更。
         let plugin_edits = self.cur.pipc.state_request_plugin_edits;
-        self.cur.song_doc.note_plugin_state_written_back(plugin_edits);
+        let missed = missed_devices(&states);
+        self.cur.song_doc.plugin_edits.mark_written_back(plugin_edits, &missed);
         // Phase 6 review (silent corruption fix): plugin_host 側で
         // `state_save()` が `Err` を返したエントリは `SlotState.error`
         // 経由で報告される。 旧コードはこれを `.ok().flatten()` で握り
@@ -1169,15 +1170,9 @@ impl AppData {
                 if i > 0 {
                     msg.push_str(", ");
                 }
-                // v29: device_id keyed。 ユーザー向けには (track, device) の
-                // 見える座標に逆引きして表示する (解決不能なら id を出す)。
-                match find_device_by_id(self.cur.song_doc.song(), s.device_id) {
-                    Some((track, index)) => {
-                        msg.push_str(&format!("track {track} device {index}"));
-                    }
-                    None => {
-                        msg.push_str(&format!("device {}", s.device_id));
-                    }
+                match self.cur.song_doc.plugin_by_id(s.device_id) {
+                    Some(plugin) => msg.push_str(&self.resolve_name(plugin)),
+                    None => msg.push_str(&format!("device {}", s.device_id)),
                 }
             }
             if failed.len() > 3 {
@@ -1208,10 +1203,15 @@ impl AppData {
                 let mut snapshot =
                     snapshot.unwrap_or_else(|| Box::new(self.song_to_save()));
                 write_back.apply(&mut snapshot);
-                let saved = SavedPluginState::new(&states, plugin_edits);
-                if !saved.complete && failed.is_empty() {
-                    self.ui_ephemeral.status_message = "プラグインの窓で変えた設定が、まだ保存に入っていません。もう一度保存してください".into();
+                // 変更を報告しない plugin も、触った後の設定を取れなければ、変わったかもしれない。
+                let unread: Vec<SlotState> = states.iter().filter(|s| missed.contains(&s.device_id)).cloned().collect();
+                self.note_unreported_changes(&unread);
+                if let Some(names) = self.unsaved_plugin_names(&missed) {
+                    self.ui_ephemeral.status_message =
+                        format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください");
                 }
+                let digest = PluginStateDigest::of(&states);
+                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest };
                 self.finish_save(snapshot, path, snap_epoch, Some(saved));
             }
             PendingStateRequest::Baseline => self.finish_plugin_state_baseline(&states),

@@ -184,6 +184,83 @@ fn 設定を取れなかった保存は_窓での変更の印を降ろさない(
     assert!(!app.cur.song_doc.is_dirty(), "取れたら降りる");
 }
 
+/// 応答を `(device, 失敗か, editor_touch)` で返す。
+fn respond_with(app: &mut AppData, states: &[(u64, bool, u64)]) {
+    let entries = states.iter().map(|&(device_id, failed, editor_touch)| SlotState {
+        device_id,
+        data: (!failed).then(|| vec![9]),
+        controller_state: None,
+        ara_archive: None,
+        error: failed.then(|| "失敗".into()),
+        editor_touch,
+        window_edits: Default::default(),
+    });
+    let (project, request, entries) = (app.pk(), app.awaited_state_request(), entries.collect());
+    app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries }));
+}
+
+/// 設定を返せないプラグインが 1 つあっても、取れたプラグインの変更は保存で済む。止めるのは、変えたのに取れなかったときだけ。
+#[test]
+fn 設定を返せないプラグインがあっても_ほかのプラグインの変更は保存で済む() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, mut plugin_rx, good) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
+    app.handle_event(AppEvent::SelectPluginFromDb { id: "test.synth".into(), keep_open: false, open_gui: true });
+    let index = app.cur.song_doc.song().tracks[0].plugins().count() as u32 - 1;
+    let broken = send_plugin_loaded(&mut app, track_id, index, "test.synth", None);
+    assert_ne!(good, broken);
+    respond_with(&mut app, &[(good, false, 0), (broken, true, 0)]);
+    drain(&mut plugin_rx);
+
+    plugin_edited(&mut app, good);
+    app.handle_event(AppEvent::Save);
+    respond_with(&mut app, &[(good, false, 0), (broken, true, 0)]);
+    assert!(!app.cur.song_doc.is_dirty());
+
+    plugin_edited(&mut app, good);
+    plugin_edited(&mut app, broken);
+    app.handle_event(AppEvent::Save);
+    respond_with(&mut app, &[(good, false, 0), (broken, true, 0)]);
+    assert!(app.cur.song_doc.plugin_edits.is_unsaved(broken) && !app.cur.song_doc.plugin_edits.is_unsaved(good));
+    let name = app.cur.song_doc.plugin_by_id(broken).unwrap().plugin_id.clone();
+    let status = &app.ui_ephemeral.status_message;
+    assert!(status.contains("保存に入っていません") && (status.contains(&name) || status.contains("Synth")), "{status}");
+}
+
+/// 変更を報告しないプラグインでも、触った後の設定を取れなければ、「保存して終了」で閉じずに残す。
+#[test]
+fn 保存して終了は_触った後の設定を取れなければ_報告が無くてもやめる() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _plugin_rx, device_id) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
+    let track = app.cur.song_doc.song().tracks[0].id;
+    app.handle_event(AppEvent::SetTrackVolume { track, amp: 0.5 });
+    app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    app.handle_event(AppEvent::DirtyGuardSave);
+    respond_with(&mut app, &[(device_id, true, TOUCHED)]);
+    assert!(app.cur.song_doc.is_dirty() && !app.shutdown.is_shutting_down());
+    assert!(app.ui_ephemeral.status_message.contains("保存に入っていません"), "{}", app.ui_ephemeral.status_message);
+}
+
+/// 設定を取り損ねたら、次の autosave でもう一度取りに行く。
+#[test]
+fn autosave_は取り損ねた設定をもう一度取りに行く() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, mut plugin_rx, device_id) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
+    plugin_edited(&mut app, device_id);
+    for failed in [true, false, false] {
+        app.cur.song_doc.last_autosave = Instant::now().checked_sub(Duration::from_secs(61)).expect("uptime > 61s");
+        app.maybe_autosave();
+        let asked = requests(&drain(&mut plugin_rx));
+        assert_eq!(asked, usize::from(app.cur.song_doc.plugin_edits.any_stale()));
+        if asked == 1 {
+            respond_with(&mut app, &[(device_id, failed, 0)]);
+            assert_eq!(app.cur.song_doc.plugin_edits.any_stale(), failed);
+        }
+    }
+    daw_gui::autosave_writer::writer().wait_idle();
+}
+
 #[test]
 fn 消した_device_宛ての遅れた報告は未保存にしない() {
     let dir = tempfile::tempdir().unwrap();
