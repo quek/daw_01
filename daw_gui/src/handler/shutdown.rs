@@ -14,6 +14,7 @@ use common::protocol::{AudioCommand, ChildKind, PluginCommand};
 use crate::app_types::DirtyGuardAction;
 use crate::shutdown::QuitRequest;
 use crate::state::AppData;
+use crate::state::ui_ephemeral::GuardAfterSave;
 
 impl AppData {
     /// **全終了経路の唯一の入口**。未保存なら確認モーダルを挟み (一度も保存していないプロジェクトは
@@ -44,6 +45,19 @@ impl AppData {
             self.ui_ephemeral.dirty_guard,
             Some(DirtyGuardAction::Quit(_))
         ) {
+            return;
+        }
+        // 「保存して続行」と答えた保存を待っている (30 秒までありうる)。もう聞かず、その保存の続きを終了にする。保存先の
+        // 選択を待っているだけなら、最初から聞き直す。
+        let waits_for_dialog = self.guard_waits_for_save_as();
+        let saving = self.ui_ephemeral.guard_after_save.take_if(|_| !waits_for_dialog);
+        if let Some(guard) = saving {
+            if !matches!(guard.action, DirtyGuardAction::Quit(_)) {
+                self.clear_pending_guards();
+                self.reset_unreported_checks();
+                self.for_each_tab(Self::write_lyric_before_closing);
+            }
+            self.ui_ephemeral.guard_after_save = Some(GuardAfterSave { action: DirtyGuardAction::Quit(req), ..guard });
             return;
         }
         // 保留中のタブ閉じは終了で置き換える。round-trip 待ちの保存

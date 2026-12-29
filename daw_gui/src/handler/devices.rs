@@ -1133,10 +1133,8 @@ impl AppData {
             return;
         }
         let project = self.cur.key;
-        self.cur.pipc.awaited_state_request = None;
-        // in-flight だった round-trip の応答が来た。 watchdog の deadline を
-        // 解除する。 この後 queue に後続があれば dispatch_front_state_request が再武装する。
-        self.cur.pipc.state_request_sent_at = None;
+        // この後 queue に後続があれば、次の往復が待ち始める。
+        self.cur.pipc.forget_state_request();
         // live song と undo / redo の全 Song の plugin state を最新化する (= Deferred の Undo snapshot が最新 knob を
         // 捕まえ、履歴ジャンプでどの state から載せ直しても最新の値で載るため — `SongDoc::write_back_plugin_state`)。
         // Save の serialize 対象は live ではなく凍結 snapshot なので、 下の match 内で snapshot 側に
@@ -1224,7 +1222,7 @@ impl AppData {
                     *status = if failed { format!("{status} / {late}") } else { late };
                 }
                 let digest = PluginStateDigest::of(&states);
-                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest, unanswered: false };
+                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest, old: None };
                 self.finish_save(snapshot, path, snap_epoch, Some(saved));
             }
             PendingStateRequest::Baseline => self.finish_plugin_state_baseline(&states),

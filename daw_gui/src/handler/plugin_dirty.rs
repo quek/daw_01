@@ -31,6 +31,7 @@ use common::model::{AutomationTarget, Song};
 use common::protocol::{SlotState, WindowEdits};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
+use crate::handler::last_settings::{NoAnswer, OldSettings};
 #[cfg(doc)]
 use crate::handler::hold_over::QuitHold;
 #[cfg(doc)]
@@ -73,8 +74,8 @@ pub(crate) struct SavedPluginState {
     /// その `RequestAllStates` を送った時点の [`PluginEdits::last`] (`missed` のほかは、ここまでがファイルに入った)。
     pub through_edits: u64,
     pub digest: PluginStateDigest,
-    /// plugin host が答えず、最後に受け取った設定で書いた。
-    pub unanswered: bool,
+    /// 答えを受け取れず、最後に受け取った設定で書いた。
+    pub old: Option<OldSettings>,
 }
 
 /// host が値を書き続ける plugin (param にオートメーションのクリップか変調が掛かっている)。state が再生位置で
@@ -259,12 +260,6 @@ impl AppData {
         self.cur.pipc.unreported_check_passed = true;
     }
 
-    /// 変更が保存に入っていない plugin の名前。
-    pub(crate) fn unsaved_plugin_names(&self) -> Option<String> {
-        let doc = &self.cur.song_doc;
-        self.joined_names(doc.song().all_plugins().filter(|p| doc.plugin_edits.is_unsaved(p.id)))
-    }
-
     /// 変更が live の Song にまだ入っていない plugin の名前。
     pub(crate) fn stale_plugin_names(&self) -> Option<String> {
         let doc = &self.cur.song_doc;
@@ -291,14 +286,12 @@ impl AppData {
     // ---- B. 閉じるときの比較 --------------------------------------------------
 
     /// 閉じる / 終了の前に、報告の無い変更を比べる必要があるか。未保存なら確認モーダルがどのみち出るので
-    /// 比べない。比べる相手 (基準のある plugin) が無い / host が居ない / 書き出し中 (応答が捨てられる) は
-    /// 比べられないので比べない。
+    /// 比べない。比べる相手 (基準のある plugin) が無い / host が居ないなら比べない。
     #[must_use]
     pub(crate) fn needs_unreported_check(&self) -> bool {
         if self.cur.pipc.unreported_check_passed
             || self.cur.song_doc.is_dirty()
             || self.ipc.plugin_tx.is_none()
-            || self.export_or_analysis_busy()
         {
             return false;
         }
@@ -349,13 +342,12 @@ impl AppData {
     ///
     /// - 比較 (`UnreportedCheck`): 確かめられなかったので **変わったものとして扱う** (未保存にする)。終了は
     ///   確認モーダルに戻り、「保存せず終了」で抜けられる。黙って閉じて失うより聞く。
-    /// - 基準 (`Baseline`): もう一度取る段に戻す。応答は来ていたのに書き出しの間の event の間引きで
-    ///   捨てられた、という破棄もある (取り直さないと、その plugin は次の保存まで比べられない)。応答しない
-    ///   host へは watchdog の間隔 (30 秒) で 1 つ積み直すだけ。
+    /// - 基準 (`Baseline`): もう一度取る段に戻す。取り直さないと、その plugin は次の保存まで比べられない。応答しない
+    ///   host へは 30 秒に 1 つ積み直すだけ。
     /// - 復元: 置き換わる作業を残せないので復元しない (候補は残る)。
     /// - 保存: 最後に受け取った設定で書く ([`AppData::save_with_last_settings`])。
     /// - autosave: 取り直せなかった state のまま書く (何も残さないより、Song の編集だけでも残す)。
-    pub(crate) fn settle_aborted_plugin_state_requests(&mut self, dropped: &[PendingStateRequest]) {
+    pub(crate) fn settle_aborted_plugin_state_requests(&mut self, dropped: &[PendingStateRequest], why: NoAnswer) {
         for req in dropped {
             match req {
                 PendingStateRequest::UnreportedCheck => {
@@ -365,20 +357,13 @@ impl AppData {
                     self.count_as_changed();
                 }
                 PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
-                PendingStateRequest::Autosave => {
-                    // 持ち越して終わるために頼んだ物は、比較と同じに扱う (黙って終わらずに聞く)。
-                    if matches!(self.cur.pipc.guard_pending_action, Some(DirtyGuardAction::Quit(_))) {
-                        self.count_as_changed();
-                        self.refuse_hold_over_without_settings();
-                    }
-                    self.finish_plugin_state_for_autosave();
-                }
+                PendingStateRequest::Autosave => self.autosave_without_settings(),
                 PendingStateRequest::RestoreRecovery(path) => self.report_recovery_failure(
                     path.clone(),
                     "復元",
                     &anyhow::anyhow!("プラグインが応答しないため、今の作業を控えに残せません"),
                 ),
-                PendingStateRequest::Save { path, .. } => self.save_with_last_settings(path.clone()),
+                PendingStateRequest::Save { path, .. } => self.save_with_last_settings(path.clone(), why),
                 _ => {}
             }
         }
@@ -414,6 +399,18 @@ impl AppData {
         if self.cur.song_doc.is_dirty() {
             self.write_autosave();
         }
+    }
+
+    /// autosave のために頼んだ設定を受け取れなかった。
+    fn autosave_without_settings(&mut self) {
+        // 持ち越して終わるために頼んだ物は、比較と同じに扱う (黙って終わらずに聞く)。
+        if matches!(self.cur.pipc.guard_pending_action, Some(DirtyGuardAction::Quit(_))) {
+            self.count_as_changed();
+            if self.can_hold_over() {
+                self.refuse_hold_over_without_settings();
+            }
+        }
+        self.finish_plugin_state_for_autosave();
     }
 
     /// 取り直しを積む (既に積んであれば何もしない)。応答で [`Self::write_autosave`] が書く。

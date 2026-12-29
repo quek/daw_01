@@ -265,7 +265,7 @@ impl AppData {
     /// 未保存のままでよく、round-trip の drain と録音の終わりだけを待つ (決めた後に窓で変えた plugin があれば、決め直す)。
     fn tab_blocks_quit(&mut self, key: ProjectKey) -> bool {
         let settled = |app: &mut Self| {
-            let answered = Self::is_saved_with_old_settings(&app.cur)
+            let answered = Self::saved_with_old_settings(&app.cur).is_some()
                 || (Self::is_held_over(&app.cur) && app.stale_plugin_names().is_none());
             answered.then(|| !app.cur.pipc.pending_state_queue.is_empty() || app.cur.recording.is_unsettled())
         };

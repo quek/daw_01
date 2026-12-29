@@ -13,11 +13,12 @@ use anyhow::Context as _;
 use common::protocol::ProjectKey;
 
 use crate::app_types::DirtyGuardAction;
+use crate::handler::last_settings::OldSettings;
 use crate::shutdown::QuitRequest;
 use crate::state::{AppData, ProjectState};
 
 /// いまの終了の確認の中での、このタブの持ち越しの扱い。終了要求のたびに全タブで `Undecided` に戻す。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum QuitHold {
     #[default]
     Undecided,
@@ -25,9 +26,8 @@ pub(crate) enum QuitHold {
     Held { fetches: u8 },
     /// 持ち越しを書けなかった・プラグインの設定を取れなかった。このタブは確認モーダルで聞く。
     Failed,
-    /// 「保存して終了」で保存したが、plugin host が答えず、最新の設定は入っていない。もう聞かずに終わり、次の起動で
-    /// 知らせる ([`AppData::quit_notes`])。
-    SavedWithOldSettings,
+    /// 「保存して終了」で保存したが、最新の設定は入っていない。もう聞かずに終わり、次の起動で知らせる。
+    SavedWithOldSettings(OldSettings),
 }
 
 /// 持ち越しのために設定を取り直す回数の上限 (取り直すたびに変わる・受け取りの途中の plugin)。
@@ -55,8 +55,11 @@ impl AppData {
 
     /// 「保存して終了」で保存し終えていて、終了の前にもう聞かないタブか。
     #[must_use]
-    pub(crate) fn is_saved_with_old_settings(ps: &ProjectState) -> bool {
-        ps.pipc.quit_hold == QuitHold::SavedWithOldSettings && !ps.song_doc.is_song_dirty()
+    pub(crate) fn saved_with_old_settings(ps: &ProjectState) -> Option<&OldSettings> {
+        match &ps.pipc.quit_hold {
+            QuitHold::SavedWithOldSettings(old) if !ps.song_doc.is_song_dirty() => Some(old),
+            _ => None,
+        }
     }
 
     /// 終了の確認の中で、未保存の Untitled に当たった ([`Self::request_guarded_action`])。聞かずに持ち越すと
@@ -67,11 +70,15 @@ impl AppData {
         let fetches = if let QuitHold::Held { fetches } = self.cur.pipc.quit_hold { fetches } else { 0 };
         let due = fetches == 0 || (fetches < MAX_FETCHES && self.cur.song_doc.plugin_edits.any_wants_autosave());
         self.cur.pipc.quit_hold = QuitHold::Held { fetches: fetches + 1 };
-        if due && self.ipc.plugin_tx.is_some() && !self.export_or_analysis_busy() && self.song_has_plugin() {
-            self.cur.pipc.guard_pending_action = Some(action);
-            self.ui_ephemeral.status_message = FETCHING_PLUGIN_STATE.into();
-            self.request_plugin_state_for_autosave();
-            return;
+        if due && self.song_has_plugin() {
+            if self.ipc.plugin_tx.is_some() && !self.export_or_analysis_busy() {
+                self.cur.pipc.guard_pending_action = Some(action);
+                self.ui_ephemeral.status_message = FETCHING_PLUGIN_STATE.into();
+                self.request_plugin_state_for_autosave();
+                return;
+            }
+            // 取り直せない (host が居ない / 終了で止める書き出しの途中)。
+            self.count_as_changed();
         }
         if self.ui_ephemeral.status_message == FETCHING_PLUGIN_STATE {
             self.ui_ephemeral.status_message.clear();
@@ -134,16 +141,7 @@ impl AppData {
     /// 設定が古いまま保存して終わる曲を、次の起動で知らせるために書く。
     fn write_quit_notes(&mut self) {
         let mut notes = Vec::new();
-        self.for_each_tab(|app| {
-            if Self::is_saved_with_old_settings(&app.cur)
-                && let Some(names) = app.unsaved_plugin_names()
-            {
-                notes.push(format!(
-                    "「{}」は、前回の終了のときにプラグインが応答しなかったので、最後に受け取った設定で保存してあります: {names}",
-                    Self::tab_label(&app.cur)
-                ));
-            }
-        });
+        self.for_each_tab(|app| notes.extend(Self::saved_with_old_settings(&app.cur).map(OldSettings::on_next_launch)));
         if let Some(dir) = self.ui_prefs.app_dirs.as_ref().map(|d| d.recovery_dir())
             && let Err(e) = common::recovery::write_quit_notes(&dir, &notes)
         {
@@ -191,8 +189,12 @@ impl AppData {
         if reopened > 0 && failed == 0 {
             self.set_status_beside_takes(format!("前回保存しなかったプロジェクトを開き直しました ({reopened} 件)"));
         }
-        for note in common::recovery::take_quit_notes(&dir) {
-            self.append_status(&note);
+        let notes = common::recovery::take_quit_notes(&dir);
+        if !notes.is_empty() {
+            tracing::warn!(?notes, "the last quit left notes");
+            // 長いと端で切れるので、開き直した件数より先に出す。
+            let opened = std::mem::replace(&mut self.ui_ephemeral.status_message, notes.join(" — "));
+            self.append_status(&opened);
         }
     }
 }

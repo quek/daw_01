@@ -22,6 +22,7 @@ mod group_track_lifecycle;
 mod history_plugin_state;
 mod import_drop_midi;
 mod import_drop_track;
+mod last_settings;
 mod launcher_wiring;
 mod linked_clip_bounds;
 mod load_report;
