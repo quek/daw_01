@@ -6,6 +6,7 @@ use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
+use crate::state::param_texts::{ParamText, TextSite, TypedInto};
 use crate::view::inline_field::{self, InlineField};
 
 /// 数値入力欄の画面位置 (点の少し上に中央揃え)。点 dot (8px) より広い。`top` は欄を上へ
@@ -38,8 +39,19 @@ pub(crate) fn draw_value_input(
         return;
     };
     let desc = app.value_display(&lane.target);
-    let prefill = desc.format_number(point.value);
-    let id = ("automation_point_value", app.pk(), edit_key);
+    let spelled = match app.param_text(&lane.target, point.value, TextSite::Fixed) {
+        ParamText::Text(text) => Some(text),
+        // 数値で開くと、plugin の読む文字と食い違う。答えが来てから開く。
+        ParamText::Waiting(_) => return,
+        ParamText::Number => None,
+    };
+    let prefill = spelled.as_ref().map_or_else(|| desc.format_number(point.value), |t| t.to_string());
+    // 文字で開いた欄と数値で開いた欄は読み方が違うので、別の欄にする。
+    let id = ("automation_point_value", app.pk(), edit_key, spelled.is_some());
+    let param = match lane.target {
+        AutomationTarget::PluginParam { device_id, param_id, .. } if spelled.is_some() => Some((device_id, param_id)),
+        _ => None,
+    };
     let field = input_rect(rect, top);
     let edit_resp = inline_field::draw(ui, InlineField::AutomationValue, field, |ui| {
         ui.text_input_at_focused(id, field, &prefill, &ui.text_input_style(), |_new| Edit::mutate(|_| {}))
@@ -48,7 +60,10 @@ pub(crate) fn draw_value_input(
         // Enter / 外クリックで確定。打ち直していなければ (表示の桁に丸めた値で上書きしないように) 書かずに閉じる。
         let text = edit_resp.committed_text.filter(|_| edit_resp.retyped).unwrap_or_default();
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if let Some(plain) = desc.parse_to_plain(&text) {
+            if let Some((device_id, param_id)) = param {
+                app.cur.peph.editing_automation_point = None;
+                app.read_typed_param(device_id, param_id, TypedInto::Point(edit_key), text);
+            } else if let Some(plain) = desc.parse_to_plain(&text) {
                 app.handle_event(AppEvent::SetAutomationPointValue {
                     key: edit_key,
                     value: plain,
@@ -65,6 +80,21 @@ pub(crate) fn draw_value_input(
     }
 }
 
+/// plugin の返す文字で出した欄に打った文字を、`target` の値として plugin に読んでもらう。
+pub(crate) fn typed_param_edit(target: &AutomationTarget) -> impl Fn(String) -> Edit<AppData> + use<> {
+    let param = match target {
+        AutomationTarget::PluginParam { device_id, param_id, .. } => Some((*device_id, *param_id)),
+        _ => None,
+    };
+    move |text| {
+        Edit::mutate(move |app: &mut AppData| {
+            if let Some((device_id, param_id)) = param {
+                app.read_typed_param(device_id, param_id, TypedInto::Base { param_id }, text);
+            }
+        })
+    }
+}
+
 /// 点をドラッグしている間の現値表示 (人間可読単位、 カーソル近傍)。
 pub(crate) fn draw_drag_readout(
     app: &AppData,
@@ -74,6 +104,6 @@ pub(crate) fn draw_drag_readout(
     cursor: (f32, f32),
     area: Rect,
 ) {
-    let text = app.value_display(target).format_with_unit(value);
+    let text = app.value_text(target, value, TextSite::Drag);
     super::value_chip::draw(ui, "automation_point_drag_readout", &text, cursor, area);
 }

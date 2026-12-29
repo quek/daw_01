@@ -624,6 +624,15 @@ impl LoadedPlugin for Lv2Plugin {
         self.layout.params()
     }
 
+    fn param_text(&self, id: u32, value: f64) -> Option<String> {
+        let port = self.layout.param(id)?;
+        port.value_text.text(value, port.stepped)
+    }
+
+    fn param_from_text(&self, id: u32, text: &str) -> Option<f64> {
+        self.layout.param(id)?.value_text.value(text)
+    }
+
     /// 制御ポートの値はホストが持つので、変調の基準値は合わせ直さなくてよい。
     fn ask_param_values(&self) -> Vec<(u32, f64)> {
         let ports = self.layout.ports.iter();

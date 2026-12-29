@@ -124,6 +124,19 @@ impl Lv2World {
         take_node_strings(unsafe { ffi::lilv_world_find_nodes(self.raw(), subject, predicate, std::ptr::null()) })
     }
 
+    /// `<subject> <predicate> ?o` の ?o ごとに `f` を呼ぶ。node は `f` の間だけ有効。
+    pub fn for_each_object(&self, subject: *const LilvNode, predicate: *const LilvNode, mut f: impl FnMut(*const LilvNode)) {
+        let nodes = unsafe { ffi::lilv_world_find_nodes(self.raw(), subject, predicate, std::ptr::null()) };
+        if nodes.is_null() {
+            return;
+        }
+        let all = unsafe {
+            ffi::collect(nodes.cast_const(), ffi::lilv_nodes_begin, ffi::lilv_nodes_is_end, ffi::lilv_nodes_get, ffi::lilv_nodes_next)
+        };
+        all.into_iter().for_each(&mut f);
+        unsafe { ffi::lilv_nodes_free(nodes) };
+    }
+
     /// `<plugin> <predicate> ?o` の ?o ごとに、その `rdfs:seeAlso` の先を読み足す。lilv が自分で読むのはプラグインの分だけ
     /// (UI の分は頼まれるまで読まない)。
     ///
@@ -295,6 +308,11 @@ nodes! {
     time_position = lv2_sys::LV2_TIME__Position,
     minimum_size = lv2_sys::LV2_RESIZE_PORT__minimumSize,
     group = lv2_sys::LV2_PORT_GROUPS__group,
+    scale_point = lv2_sys::LV2_CORE__scalePoint,
+    rdf_value = RDF_VALUE,
+    rdfs_label = RDFS_LABEL,
+    unit = lv2_sys::LV2_UNITS__unit,
+    unit_symbol = lv2_sys::LV2_UNITS__symbol,
     main_input = lv2_sys::LV2_PORT_GROUPS__mainInput,
     main_output = lv2_sys::LV2_PORT_GROUPS__mainOutput,
     side_chain_of = lv2_sys::LV2_PORT_GROUPS__sideChainOf,
@@ -318,6 +336,8 @@ const LV2_CORE_ENABLED: &[u8] = b"http://lv2plug.in/ns/lv2core#enabled\0";
 /// lilv.h: 「More information about the project can be read via lilv_world_find_nodes(), typically using properties
 /// from DOAP (such as doap:name)」)。
 const DOAP_NAME: &[u8] = b"http://usefulinc.com/ns/doap#name\0";
+const RDF_VALUE: &[u8] = b"http://www.w3.org/1999/02/22-rdf-syntax-ns#value\0";
+const RDFS_LABEL: &[u8] = b"http://www.w3.org/2000/01/rdf-schema#label\0";
 const RDF_TYPE: &[u8] = b"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\0";
 
 /// world 全体で使う URID (map は world と同じ寿命で値が変わらないので、1 度だけ map して配る)。

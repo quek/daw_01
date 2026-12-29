@@ -847,6 +847,16 @@ pub trait LoadedPlugin: Send {
         Vec::new()
     }
 
+    /// `value` を人が読む文字に ([`crate::param_text`])。[main-thread]
+    fn param_text(&self, _id: u32, _value: f64) -> Option<String> {
+        None
+    }
+
+    /// [`Self::param_text`] の逆。読めなければ `None`。[main-thread]
+    fn param_from_text(&self, _id: u32, _text: &str) -> Option<f64> {
+        None
+    }
+
     /// 曲に保存する、param の番号と名前の対応 (`PluginInstance::param_keys`)。番号の変わらない形式では空。[main-thread]
     fn param_keys(&self) -> Vec<ParamKey> {
         Vec::new()

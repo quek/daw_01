@@ -57,6 +57,7 @@ use crate::vst3_host::{Vst3ComponentHandler, Vst3PlugFrame};
 use crate::vst3_parts::{Vst3Parts, is_realtime_only, select_audio_class, set_controller_state};
 use crate::gui_param_edits::{self, GuiParamEdits};
 use crate::param_board::ParamBoard;
+use crate::param_text;
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{MAX_EDITS_PER_BUFFER, ParamFold, Vst3InParamChanges};
 use crate::out_notes::OutNotes;
@@ -465,6 +466,8 @@ pub struct Vst3Plugin {
     /// つながっている追加の入力 (bit n = bus n + 1) と、そのうち最後の activate で動かした物。
     wired_inputs: u8,
     active_inputs: u8,
+    /// param の単位 (`ParameterInfo::units`、あるものだけ)。一覧を読むたびに読み直す。
+    param_units: std::cell::RefCell<std::collections::HashMap<u32, String>>,
 
     /// Cross-half shared diagnostics (audio half stores, this half drains).
     gui_param_edits: Arc<GuiParamEdits>,
@@ -619,6 +622,7 @@ impl Vst3Plugin {
             ports: AudioPorts::default(),
             wired_inputs: 0,
             active_inputs: 0,
+            param_units: Default::default(),
             gui_param_edits,
             controller_feed,
             param_board,
@@ -781,6 +785,16 @@ fn vst3_param_values(controller: &ComPtr<IEditController>) -> Vec<(u32, f64)> {
         .map(|p| (p.id, unsafe { controller.getParamNormalized(p.id) }))
         .map(|(id, value)| (id, if value.is_finite() { value } else { 0.0 }))
         .collect()
+}
+
+fn vst3_param_units(controller: &ComPtr<IEditController>) -> std::collections::HashMap<u32, String> {
+    let read = |i| {
+        // SAFETY: ParameterInfo is plain data; zeroed start is legal.
+        let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+        let ok = unsafe { controller.getParameterInfo(i, &raw mut info) } == kResultOk;
+        ok.then(|| (info.id, utf16_buf_to_string(&info.units))).filter(|(_, units)| !units.is_empty())
+    };
+    (0..unsafe { controller.getParameterCount() }).filter_map(read).collect()
 }
 
 /// VST3 param 一覧を `IEditController` から列挙 (plugin-main thread)。
@@ -1024,7 +1038,18 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn enumerate_params(&self) -> Vec<common::protocol::PluginParamInfo> {
+        *self.param_units.borrow_mut() = vst3_param_units(&self.controller);
         enumerate_vst3_params(&self.controller)
+    }
+
+    fn param_text(&self, id: u32, value: f64) -> Option<String> {
+        let text = param_text::vst3_text(&self.controller, id, value)?;
+        Some(param_text::with_unit(&text, self.param_units.borrow().get(&id).map_or("", String::as_str)))
+    }
+
+    fn param_from_text(&self, id: u32, text: &str) -> Option<f64> {
+        let units = self.param_units.borrow();
+        param_text::vst3_value(&self.controller, id, param_text::without_unit(text, units.get(&id).map_or("", String::as_str)))
     }
 
     fn param_table_fits(&self, params: &[common::protocol::PluginParamInfo]) -> bool {

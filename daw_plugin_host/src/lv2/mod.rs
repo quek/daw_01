@@ -28,6 +28,7 @@ pub mod scan;
 mod state;
 mod time;
 mod ui;
+mod value_text;
 mod worker;
 mod world;
 

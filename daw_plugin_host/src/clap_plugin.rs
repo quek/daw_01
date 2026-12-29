@@ -48,6 +48,7 @@ use common::protocol::{RenderMode, TailLength};
 
 use crate::clap_notes::{self, InNote};
 use crate::out_notes::OutNotes;
+use crate::param_text;
 use crate::audio_thread::as_audio_thread;
 use crate::clap_host::Host;
 use crate::clap_out_events::{ClapOutParams, OutEventCollector};
@@ -842,6 +843,14 @@ impl LoadedPlugin for ClapPlugin {
 
     fn enumerate_params(&self) -> Vec<common::protocol::PluginParamInfo> {
         enumerate_clap_params(self.plugin, self.params_ext)
+    }
+
+    fn param_text(&self, id: u32, value: f64) -> Option<String> {
+        param_text::clap_text(self.plugin, self.params_ext, id, value)
+    }
+
+    fn param_from_text(&self, id: u32, text: &str) -> Option<f64> {
+        param_text::clap_value(self.plugin, self.params_ext, id, text)
     }
 
     fn param_table_fits(&self, params: &[common::protocol::PluginParamInfo]) -> bool {

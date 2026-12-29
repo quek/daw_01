@@ -21,6 +21,7 @@ use daw_ui_platform::Modifiers;
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
 use crate::app::{AppData, AppEvent, MoveAutomationPointEntry};
+use crate::state::param_texts::TextSite;
 use crate::view::{automation_point_menu, automation_value_input};
 use crate::view::clip_ruler::{self, RulerView, HEADER_H, PAD, RULER_H};
 use crate::view::{snap, track_color};
@@ -408,8 +409,7 @@ fn draw_value_scale(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     if body.h < (H + GAP) * 3.0 {
         return;
     }
-    let desc = app.value_display(fr.target);
-    let text_at = |height: f64| desc.format_with_unit(fr.plot.range.value_at_height(height));
+    let text_at = |height: f64| app.value_text(fr.target, fr.plot.range.value_at_height(height), TextSite::Fixed);
     let color = app.theme.core.text_dim;
     let (max, min) = (text_at(1.0), text_at(0.0));
     let left_w = ui.measure_text(&max, FONT).max(ui.measure_text(&min, FONT)) + 6.0;
@@ -419,7 +419,7 @@ fn draw_value_scale(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     ui.label_at("automation_editor_max", &max, body.x + 6.0, body.y + GAP, FONT, color);
     ui.label_at("automation_editor_min", &min, body.x + 6.0, body.y + body.h - H - GAP, FONT, color);
 
-    let text = format!("既定 {}", desc.format_with_unit(fr.default_value));
+    let text = format!("既定 {}", app.value_text(fr.target, fr.default_value, TextSite::Base));
     let w = ui.measure_text(&text, FONT) + 6.0;
     if left_w + 8.0 + w > body.w {
         return;

@@ -281,7 +281,14 @@ impl AppData {
                 for (param_id, value) in values {
                     self.cur.pipc.plugin_param_values.insert(DeviceParamKey { device_id, param_id }, value);
                 }
+                self.cur.pipc.plugin_params.texts_changed(device_id);
                 self.forget_plugin_params_panel(device_id);
+            }
+            PluginEvent::PluginParamTexts { device: DeviceAddr { device_id, .. }, texts } => {
+                self.cur.pipc.plugin_params.texts_answered(device_id, texts);
+            }
+            PluginEvent::PluginParamTextRead { device: DeviceAddr { device_id, .. }, request, value } => {
+                self.on_typed_param_read(device_id, request, value);
             }
             PluginEvent::PluginKeyNames { device: DeviceAddr { device_id, .. }, names } => {
                 match crate::widgets::piano_roll::KeyNames::from_wire(names) {

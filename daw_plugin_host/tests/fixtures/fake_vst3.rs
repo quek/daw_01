@@ -145,6 +145,8 @@ pub struct Model {
     /// 全 param の名前と、段の数。
     pub title: Cell<&'static str>,
     pub steps: Cell<int32>,
+    /// 全 param の単位。あれば、値を 0〜1000 の数字で読み書きする。
+    pub units: Cell<&'static str>,
     /// 音の bus の channel 数 (入力・出力)。
     pub buses: RefCell<[Vec<int32>; 2]>,
     /// 設定を読むと、値と同じ数の 2ch の出力 bus を持つ。
@@ -415,15 +417,27 @@ impl<I> IEditControllerTrait for Fake<I> {
         for (to, from) in info.title.iter_mut().zip(self.model.title.get().encode_utf16().chain([0])) {
             *to = from;
         }
+        for (to, from) in info.units.iter_mut().zip(self.model.units.get().encode_utf16().chain([0])) {
+            *to = from;
+        }
         kResultOk
     }
 
-    unsafe fn getParamStringByValue(&self, _id: ParamID, _value: ParamValue, _string: *mut String128) -> tresult {
-        kNotImplemented
+    unsafe fn getParamStringByValue(&self, _id: ParamID, value: ParamValue, string: *mut String128) -> tresult {
+        if self.model.units.get().is_empty() {
+            return kNotImplemented;
+        }
+        for (to, from) in unsafe { &mut *string }.iter_mut().zip(format!("{:.0}", value * 1000.0).encode_utf16().chain([0])) {
+            *to = from;
+        }
+        kResultOk
     }
 
-    unsafe fn getParamValueByString(&self, _id: ParamID, _string: *mut TChar, _value: *mut ParamValue) -> tresult {
-        kNotImplemented
+    unsafe fn getParamValueByString(&self, _id: ParamID, string: *mut TChar, value: *mut ParamValue) -> tresult {
+        let text = unsafe { std::slice::from_raw_parts(string, (0..).position(|i| *string.add(i) == 0).unwrap()) };
+        let Ok(number) = String::from_utf16_lossy(text).parse::<f64>() else { return kInvalidArgument };
+        unsafe { *value = number / 1000.0 };
+        kResultOk
     }
 
     unsafe fn normalizedParamToPlain(&self, _id: ParamID, value: ParamValue) -> ParamValue {

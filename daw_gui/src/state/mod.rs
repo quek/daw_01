@@ -17,6 +17,8 @@ pub mod plugin_edits;
 pub mod node_index;
 /// r.md #129: plugin host が送る param 表 (世代つき、所有者は `ProjectIpc`)。
 pub mod plugin_params;
+/// plugin の返す、param の値の文字の控え (所有者は `PluginParamTable`)。
+pub mod param_texts;
 pub mod transport;
 pub mod live_readouts;
 pub mod selection;

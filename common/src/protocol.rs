@@ -1311,6 +1311,10 @@ pub enum PluginCommand {
     /// ピアノロールにその音源の鍵盤を出し始めたときに送る — 通知せずに名前を変える plugin の、
     /// エディタ窓を閉じたまま起きた変更を拾う。
     RefreshKeyNames { device: DeviceAddr },
+    /// param の値 (`(id, 値)`) を、plugin の返す文字で聞く。答えは [`PluginEvent::PluginParamTexts`]。
+    AskParamTexts { device: DeviceAddr, values: Vec<(u32, f64)> },
+    /// ユーザーが打った文字を、plugin に値へ直してもらう。答えは同じ `request` の [`PluginEvent::PluginParamTextRead`]。
+    ReadParamText { device: DeviceAddr, request: u64, param_id: u32, text: String },
     /// Open the plugin editor (top-level window は plugin-host プロセス所有)。
     /// `title` is the window caption daw_gui composed (プロジェクト名込み —
     /// 背景タブの窓も開いたまま残るので、どのタブの窓かはタイトルで区別する)。
@@ -1584,6 +1588,17 @@ pub enum PluginEvent {
         device: DeviceAddr,
         values: Vec<(u32, f64)>,
     },
+    /// [`PluginCommand::AskParamTexts`] の答え (聞いた値の全部)。`None` = 出せる文字が無い。
+    PluginParamTexts {
+        device: DeviceAddr,
+        texts: Vec<(u32, f64, Option<String>)>,
+    },
+    /// [`PluginCommand::ReadParamText`] の答え。`None` = plugin が読めない文字。
+    PluginParamTextRead {
+        device: DeviceAddr,
+        request: u64,
+        value: Option<f64>,
+    },
     /// Plugin GUI で knob を **touch** した通知。
     PluginParamTouched {
         device: DeviceAddr,
@@ -1638,6 +1653,8 @@ impl PluginEvent {
             | PluginParamList { device, .. }
             | PluginKeyNames { device, .. }
             | PluginParamValues { device, .. }
+            | PluginParamTexts { device, .. }
+            | PluginParamTextRead { device, .. }
             | PluginParamTouched { device, .. }
             | PluginParamValueChanged { device, .. }
             | PluginParamGestureEnd { device, .. }

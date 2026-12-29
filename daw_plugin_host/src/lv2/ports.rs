@@ -24,6 +24,7 @@ use common::protocol::{PluginParamInfo, plugin_param_flags};
 
 use super::ffi::{self, LilvPlugin, LilvPort};
 use super::param_ids::ParamIds;
+use super::value_text::ValueText;
 use super::world::{Lv2World, OwnedNode, node_f32, node_string};
 
 /// atom ポートの既定の容量 (byte)。`rsz:minimumSize` がこれより大きければそちら。jalv の既定
@@ -72,6 +73,8 @@ pub struct PortInfo {
     pub sample_rate_relative: bool,
     pub not_on_gui: bool,
     pub not_automatic: bool,
+    /// param の値の文字。
+    pub value_text: ValueText,
 }
 
 impl PortInfo {
@@ -232,6 +235,10 @@ impl PortLayout {
         }
     }
 
+    pub fn param(&self, id: u32) -> Option<&PortInfo> {
+        self.ports.get(self.ids.port(id)? as usize)
+    }
+
     /// param 一覧 (Par パネル / automation の口)。
     pub fn params(&self) -> Vec<PluginParamInfo> {
         self.ports
@@ -348,6 +355,7 @@ fn read_port(
         sample_rate_relative,
         not_on_gui: has(nodes.not_on_gui),
         not_automatic: has(nodes.not_automatic),
+        value_text: ValueText::read(world, unsafe { ffi::lilv_port_get_node(plugin, port) }),
     })
 }
 

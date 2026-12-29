@@ -121,6 +121,20 @@ fn effect_processes_the_input() {
     assert_eq!(process(&p, &[], &[], &[]), (0.0, 0.0), "no input = silence");
 }
 
+/// 単位は記号で、選択肢の値は名前で言う。どちらも無い param は、文字を持たない。
+#[test]
+fn a_value_is_told_with_the_unit_or_the_name_in_the_ttl() {
+    let p = load_from(&env_path("DAW01_TEST_LV2_X42").join("fil4.lv2"), FIL4, 48_000.0);
+    let id = |symbol: &str| p.param_keys().iter().find(|k| k.1 == symbol).unwrap().0;
+    let (freq, gain, q, bandwidth) = (id("HPfreq"), id("gain"), id("HPQ"), id("LSq"));
+    let text = |id, value| p.param_text(id, value);
+    assert_eq!([text(freq, 1234.5), text(freq, 80.0), text(gain, -6.0)].map(Option::unwrap), ["1234 Hz", "80.00 Hz", "-6.000 dB"]);
+    assert_eq!([text(q, f64::from(0.7f32)), text(q, 0.5), text(bandwidth, 0.5)], [Some("-3dB @freq, flat".to_owned()), None, None]);
+    let value = |id, text| p.param_from_text(id, text);
+    assert_eq!([value(freq, "440 Hz"), value(freq, "440"), value(freq, "la")], [Some(440.0), Some(440.0), None]);
+    assert_eq!(value(q, "-3DB @freq, flat"), Some(f64::from(0.7f32)));
+}
+
 /// 曲を保存した後でプラグインのポートの並びが変わっても (ここでは、対応を入れ替えて同じことを起こす)、曲の番号は同じ名前の
 /// つまみを動かす。一覧・今の値・窓からの知らせも、曲の番号で言う。sample rate が変わっても続く。
 #[test]

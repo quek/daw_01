@@ -44,6 +44,9 @@ mod plugin_env;
 mod param_board;
 mod param_fold;
 mod param_rescan;
+mod param_text;
+#[cfg(test)]
+mod param_text_tests;
 #[cfg(test)]
 mod param_rescan_tests;
 mod plugin_instance;
@@ -607,6 +610,10 @@ impl PluginHost {
                 self.emit(PluginEvent::AllPluginStates { project, request, entries });
             }
             PluginCommand::RefreshKeyNames { device } => self.refresh_key_names(device),
+            PluginCommand::AskParamTexts { device, values } => self.tell_param_texts(device, values),
+            PluginCommand::ReadParamText { device, request, param_id, text } => {
+                self.read_param_text(device, request, param_id, &text);
+            }
             PluginCommand::OpenSlotGuiEmbedded {
                 device,
                 title,
