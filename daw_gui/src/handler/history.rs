@@ -16,7 +16,7 @@
 //! 全 Song へ書き戻す ([`PluginStateWriteBack`] / `SongDoc::write_back_plugin_state`) ので、次に同じ device を載せ直す
 //! どの経路 (redo / undo / 履歴ジャンプ / 再有効化) も最新の値で載る。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use common::model::Song;
@@ -138,9 +138,11 @@ struct DeviceState {
 }
 
 impl PluginStateWriteBack {
-    pub(crate) fn new(states: &[SlotState]) -> Self {
+    /// `unrestored` = 読み込みで設定を戻せず、まだ誰も触っていない device。中身は既定の値なので書かず、曲の設定を残す。
+    pub(crate) fn new(states: &[SlotState], unrestored: &HashSet<u64>) -> Self {
         let states = states
             .iter()
+            .filter(|s| !unrestored.contains(&s.device_id))
             .filter(|s| {
                 // Phase 6 review (silent corruption fix): plugin_host が `state_save()` で `Err` を返したエントリは
                 // `error` 付きで来る (`data` は None)。書くと **過去に保存した state が消える** (旧バグ: save 失敗 →
@@ -174,9 +176,9 @@ impl PluginStateWriteBack {
                 return;
             };
             p.state = written.state.clone();
-            // 取れなかったときは、前に保存した物を残す。
+            // 取れなかったときは、前に保存した物を残す。空は「無くなった」。
             if let Some(controller_state) = &written.controller_state {
-                p.controller_state = Some(controller_state.clone());
+                p.controller_state = Some(controller_state.clone()).filter(|bytes| !bytes.is_empty());
             }
             // (r.md #5 ARA2) Only overwrite the ARA archive when the plug-in actually produced one; a non-ARA
             // device or a not-yet-bound session reports None, and we must not wipe a previously-saved archive.

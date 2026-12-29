@@ -402,6 +402,10 @@ fn the_controllers_own_state_is_saved_and_restored() {
     let saved = host.collect_all_states(ProjectKey(1)).remove(0);
     assert_eq!(saved.controller_state.as_deref(), Some(&[3u8][..]));
 
+    model.page.set(0);
+    let emptied = host.collect_all_states(ProjectKey(1)).remove(0);
+    assert_eq!(emptied.controller_state.as_deref(), Some(&[][..]), "無くなった設定は、取れなかったのと区別する");
+
     let reopened = Model::with_params(2);
     let _host = open(7_812, &split_module(&reopened), Some(saved));
     assert_eq!((reopened.ui.borrow().clone(), reopened.page.get()), (vec![0.5, 0.5], 3));

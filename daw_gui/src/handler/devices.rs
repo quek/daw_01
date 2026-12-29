@@ -197,6 +197,7 @@ impl AppData {
         };
         // r.md #165: 開いた直後なら、設定を戻せたかを一覧のために控える。
         self.cur.load_report.note_state_load(device_id, state_load_error.as_deref());
+        self.cur.pipc.plugin_state_baseline.note_loaded(device_id, state_load_error.is_none());
         if let Some(reason) = state_load_error {
             // 利用者に見せる文言なのでトラックは表示名で出す (id はヘッダのどこにも出ていない、r.md #133)。
             let msg = format!(
@@ -1130,11 +1131,11 @@ impl AppData {
         // 捕まえ、履歴ジャンプでどの state から載せ直しても最新の値で載るため — `SongDoc::write_back_plugin_state`)。
         // Save の serialize 対象は live ではなく凍結 snapshot なので、 下の match 内で snapshot 側に
         // も別途適用する。
-        let write_back = PluginStateWriteBack::new(&states);
-        self.cur.song_doc.write_back_plugin_state(|song| write_back.apply(song));
-        write_back.warn_missing(self.cur.song_doc.song());
         // r.md #160: どの種類の応答でも、エディタ窓へ入力が届いた device を控える (閉じるときに比べる対象)。
         self.cur.pipc.plugin_state_baseline.observe_touches(&states);
+        let write_back = PluginStateWriteBack::new(&states, self.cur.pipc.plugin_state_baseline.unrestored());
+        self.cur.song_doc.write_back_plugin_state(|song| write_back.apply(song));
+        write_back.warn_missing(self.cur.song_doc.song());
         // r.md #160: この応答が確実に含むのは、要求を送った時点までに報告された変更。
         let plugin_edits = self.cur.pipc.state_request_plugin_edits;
         self.cur.song_doc.note_plugin_state_written_back(plugin_edits);

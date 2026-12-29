@@ -105,6 +105,8 @@ pub struct PluginStateBaseline {
     /// いま出ている state の要求を送った後で、daw_gui が値を書いた device。その値が応答の state に入っている
     /// 保証は無いので、保存の応答では `reached` から降ろさない。
     written_since_request: HashSet<u64>,
+    /// 読み込みで設定を戻せず、その後ユーザーの手が届いていない device。plugin の中は既定の値なので、曲の設定に書き戻さない。
+    unrestored: HashSet<u64>,
 }
 
 impl PluginStateBaseline {
@@ -114,6 +116,7 @@ impl PluginStateBaseline {
         for s in states.iter().filter(|s| s.editor_touch != 0) {
             if self.seen_touch.insert(s.device_id, s.editor_touch) != Some(s.editor_touch) {
                 self.reached.insert(s.device_id);
+                self.unrestored.remove(&s.device_id);
             }
         }
     }
@@ -122,6 +125,20 @@ impl PluginStateBaseline {
     fn note_written(&mut self, device_id: u64) {
         self.reached.insert(device_id);
         self.written_since_request.insert(device_id);
+        self.unrestored.remove(&device_id);
+    }
+
+    /// plugin を host に載せた。`restored` = 曲の設定を戻せた。
+    pub(crate) fn note_loaded(&mut self, device_id: u64, restored: bool) {
+        if restored {
+            self.unrestored.remove(&device_id);
+        } else {
+            self.unrestored.insert(device_id);
+        }
+    }
+
+    pub(crate) fn unrestored(&self) -> &HashSet<u64> {
+        &self.unrestored
     }
 
     /// state の要求を送った。ここまでに書いた値は、応答の state に入る。

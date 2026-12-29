@@ -11,7 +11,7 @@ use common::protocol::{PluginCommand, PluginEvent, SlotState};
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::event_device::DeviceEvent;
 
-use super::support::{build_app, drain, fake_plugin_loaded, load_instrument};
+use super::support::{answer_plugin_state_baseline, build_app, drain, fake_plugin_loaded, load_instrument};
 
 /// plugin host の `RequestAllStates` 応答を模す (`device_id` の今の state = `data`)。
 fn respond(app: &mut AppData, device_id: u64, data: &[u8]) {
@@ -89,7 +89,7 @@ fn 有効に戻して回したツマミは_無効へ戻す_undo_で取り寄せ�
 fn 画面側の設定も曲に入って載せ直しに付いてくる() {
     let (mut app, _audio_rx, mut plugin_rx, _d) = build_app();
     let (track_id, device_id) = instrument(&mut app);
-    for controller_state in [Some(vec![3]), None] {
+    for (controller_state, kept) in [(Some(vec![3]), Some(vec![3])), (None, Some(vec![3])), (Some(vec![]), None)] {
         app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: false });
         let entry = SlotState { device_id, data: Some(vec![1]), controller_state, ara_archive: None, error: None, editor_touch: 0 };
         let (project, request) = (app.pk(), app.awaited_state_request());
@@ -101,9 +101,46 @@ fn 画面側の設定も曲に入って載せ直しに付いてくる() {
             PluginCommand::SetSlotPlugin { initial_state, controller_state, .. } => Some((initial_state.clone(), controller_state.clone())),
             _ => None,
         }).collect();
-        assert_eq!(loads, [(Some(vec![1]), Some(vec![3]))]);
+        assert_eq!(loads, [(Some(vec![1]), kept)]);
         fake_plugin_loaded(&mut app, track_id, 0, "test.synth");
     }
+}
+
+/// 読み込みで設定を戻せなかった plugin の中身は既定の値。ユーザーが触るまでは、それで曲の設定を上書きしない。
+#[test]
+fn 戻せなかった設定は_触るまで既定の値で上書きされない() {
+    let (mut app, _audio_rx, mut plugin_rx, _d) = build_app();
+    let (track_id, device_id) = instrument(&mut app);
+    // `data` を持つ plugin を、トラックの無効化で降ろして載せ直す。host に渡した設定を返す。
+    let reload = |app: &mut AppData, plugin_rx: &mut _, data: u8, editor_touch: u64| {
+        app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: false });
+        let entry = SlotState { device_id, data: Some(vec![data]), controller_state: None, ara_archive: None, error: None, editor_touch };
+        let (project, request) = (app.pk(), app.awaited_state_request());
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
+        drain(plugin_rx);
+        app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: true });
+        loaded_states(&drain(plugin_rx), device_id)
+    };
+    let fail_to_restore = |app: &mut AppData| {
+        app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoaded {
+            device: app.dev(device_id),
+            token: common::protocol::InstanceToken(device_id),
+            id: "test.synth".into(),
+            name: "test.synth".into(),
+            shmem_id: String::new(),
+            state_load_error: Some("壊れている".into()),
+            aux_output_count: 0,
+            aux_input_count: 0,
+            ports: None,
+            generation: app.cur.pipc.pending_plugin_loads[&device_id].generation,
+        }));
+        answer_plugin_state_baseline(app);
+    };
+    assert_eq!(reload(&mut app, &mut plugin_rx, 1, 0), [Some(vec![1])]);
+    fail_to_restore(&mut app);
+    assert_eq!(reload(&mut app, &mut plugin_rx, 0, 0), [Some(vec![1])], "既定の値は書き戻さない");
+    fail_to_restore(&mut app);
+    assert_eq!(reload(&mut app, &mut plugin_rx, 2, 7), [Some(vec![2])], "窓で触った後は書き戻す");
 }
 
 #[test]
@@ -303,7 +340,7 @@ fn 取り寄せが終わらなければ_undo_は適用しない() {
 }
 
 /// クリップの bounce を 1 本走らせている状態にする (engine の offline render を占有 = Song の凍結中)。
-fn start_bounce(app: &mut AppData) {
+pub fn start_bounce(app: &mut AppData) {
     use common::model::{AudioContent, Clip, ClipContent, ClipKey};
     let track_id = app.cur.song_doc.song().tracks[0].id;
     app.cur.pipc.pending_clip_fx_bounce = Some(daw_gui::handler::bounce_batch::PendingClipFxBounce {

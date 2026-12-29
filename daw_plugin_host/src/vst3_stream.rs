@@ -38,18 +38,19 @@ pub fn component_state(component: &ComPtr<IComponent>) -> Result<Option<Vec<u8>>
     Ok(Some(write.take_buffer()))
 }
 
-/// controller が自分だけで持つ設定 (`IEditController::getState`)。無い (`kNotImplemented`、空) か、取れなければ `None`。
+/// controller が自分だけで持つ設定 (`IEditController::getState`)。無ければ空、取れなければ `None`。
 pub fn controller_state(controller: &ComPtr<IEditController>) -> Option<Vec<u8>> {
     let write = ComWrapper::new(Vst3WriteStream::new());
     let stream = write.to_com_ptr::<IBStream>()?;
     let res = unsafe { controller.getState(stream.as_ptr()) };
+    if res == kNotImplemented {
+        return Some(Vec::new());
+    }
     if res != kResultOk {
-        if res != kNotImplemented {
-            tracing::warn!(res = format!("{res:#x}"), "IEditController::getState non-OK (画面側の設定は保存しない)");
-        }
+        tracing::warn!(res = format!("{res:#x}"), "IEditController::getState non-OK (画面側の設定は前に保存した物を残す)");
         return None;
     }
-    Some(write.take_buffer()).filter(|bytes| !bytes.is_empty())
+    Some(write.take_buffer())
 }
 
 /// [`controller_state`] の逆 (`IEditController::setState`)。`IEditController::setComponentState` の後に呼ぶ。
