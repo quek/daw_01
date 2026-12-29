@@ -30,6 +30,7 @@ mod launcher_thumbnail_visual;
 mod loudness_report_visual;
 mod master_native_blocks_visual;
 mod master_panel_visual;
+mod mixer_cell_face;
 mod mixer_launcher_input;
 mod mixer_launcher_visual;
 mod mixer_native_band_visual;

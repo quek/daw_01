@@ -74,6 +74,9 @@ use point_drag::PointDrag;
 // 選択枠 (2 重リング `draw::selection_ring_rects`) は Mixer の格子も同じ 1 本で引く。
 pub(crate) mod draw;
 use draw::*;
+// クリップの中身 (波形 / ノート) の描画。
+mod clip_content;
+use clip_content::*;
 // r.md #94: video / image のサムネイル敷き詰め (アレンジのクリップとランチャーの
 // セルの共通経路)。 `draw.rs` から分離 (ファイル budget)。
 mod thumbnail;

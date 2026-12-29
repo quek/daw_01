@@ -14,7 +14,7 @@ fn looping(tag: &str, dir: &std::path::Path, runners: Option<u32>, edit: impl Fn
 }
 
 /// `from` 拍から `to` 拍までをループして、頭から鳴らす。
-fn set_loop(p: &mut Player, from: f64, to: f64) {
+pub(super) fn set_loop(p: &mut Player, from: f64, to: f64) {
     p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: from, end_beat: to };
     p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
 }
@@ -91,7 +91,7 @@ fn 極端に短いループでも_1_回に描くのは_2_ブロックまで() {
 }
 
 /// 次に出す回が割れた回になるまで鳴らす (`nth` 個は見送る)。戻り値 = 出した回の数。
-fn play_to_split(p: &mut Player, nth: usize) -> usize {
+pub(super) fn play_to_split(p: &mut Player, nth: usize) -> usize {
     let (mut last, mut seen) = (0, 0);
     for turn in 1.. {
         last = p.next_heard(last);

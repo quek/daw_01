@@ -579,6 +579,11 @@ fn dim_if_disabled(app: &AppData, ui: &mut Ui<'_, AppData>, track_id: u32, rect:
     if app.cur.song_doc.song().track_effectively_enabled(track_id) {
         return;
     }
+    push_disabled_shade(app, ui, rect);
+}
+
+/// 無効なトラックの面に重ねる暗幕と斜線 (ストリップと、格子のそのトラック / レーンの列)。
+pub(crate) fn push_disabled_shade(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     ui.push_rect(RectCommand {
         rect,
         fill: app.theme.core.row_dim_ink,

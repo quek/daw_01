@@ -34,8 +34,9 @@ use crate::view::track_color;
 use crate::view::{icons, mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
 use crate::widgets::arrangement::launcher::build::{CellShares, group_columns, lane_cell_view, track_cell_view};
+use crate::widgets::arrangement::launcher::cell_face::{CellBody, CellDraw, CellFace, INLINE_NAME_FONT as FONT, draw_filled_cell, queued_for_cell};
 use crate::widgets::arrangement::launcher::parts::{self, CellTouch};
-use crate::widgets::arrangement::launcher::{GroupColumns, LauncherCellView};
+use crate::widgets::arrangement::launcher::{GroupColumns, LauncherCellView, QueuedView};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// 格子 1 行 (シーン 1 つ) の高さ (px)。
@@ -57,7 +58,6 @@ pub const MAX_ROWS: u32 = 64;
 const MIN_STRIP_ROOM: f32 = 220.0;
 /// シーンの列の ▶ の幅 (px)。
 const BUTTON_W: f32 = 16.0;
-const FONT: f32 = 10.0;
 /// 受け持ち枠の線の太さ (px)。
 const RING_W: f32 = 2.0;
 
@@ -80,16 +80,18 @@ pub fn head_height(app: &AppData) -> f32 {
 }
 
 /// 1 フレーム分の見え方。
-pub struct View {
+pub struct View<'a> {
     scenes: Vec<SceneView>,
     cols: HashMap<LauncherRow, ColView>,
     /// 格子の最初に見えているシーンの位置。
     first_row: usize,
-    /// 見えている行数。
+    /// 描く行数 (段が格子より低いときは、一部でも見えている行まで)。
     rows: usize,
     /// `rows` のうち、段の中に丸ごと見えている行数。
     visible_rows: usize,
     blink: bool,
+    /// セルの中身 (音声の時間の軸) を解くテンポ。
+    tempo_map: common::audio_render::TempoMap<'a>,
     /// 共有セルの印 (名前の左の `⇌` / 連動ハイライト)・曲線の太さ・選択の枠。アレンジ / ランチャー帯と同じトークン。
     style: ArrangementStyle,
     /// 選択と同じ枠を描くキーボードの焦点 (`AppData::launcher_focus_ring`。空セルの上だけ描く)。
@@ -127,6 +129,8 @@ struct ColView {
     armed: bool,
     /// 純粋なグループなら、まとめセルの縞。自分のセルは (残っていても) 出さない。
     group: Option<GroupColumns>,
+    /// 実効的に無効なトラックの列か (列を丸ごと沈める)。
+    disabled: bool,
 }
 
 /// 縦スクロールの下限 (最初に見える行の最大): 最後のシーンの下に、少なくとも 1 行の空きの行が見えるところまで
@@ -137,7 +141,7 @@ fn max_first_row(scenes: usize, rows: usize) -> usize {
 
 /// `columns` = 並べている列 (トラック / レーン / マスターのレーン)、`pane_h` = Mixer の段の、格子が見える高さ (横スクロールバーを除く)。
 #[must_use]
-pub fn build(app: &AppData, columns: &MixerColumns, pane_h: f32) -> View {
+pub fn build<'a>(app: &'a AppData, columns: &MixerColumns, pane_h: f32) -> View<'a> {
     let song = app.cur.song_doc.song();
     let scenes: Vec<SceneView> = song
         .scenes
@@ -150,7 +154,7 @@ pub fn build(app: &AppData, columns: &MixerColumns, pane_h: f32) -> View {
         })
         .collect();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let rows = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS) as usize;
+    let rows = (app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS) as usize).min((pane_h / CELL_H).ceil().max(1.0) as usize);
     // 段が格子より低いときは、丸ごと見えている行だけを数える (数えないと、隠れた行までスクロールできない)。
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let visible_rows = ((pane_h / CELL_H).max(1.0) as usize).min(rows);
@@ -174,7 +178,8 @@ pub fn build(app: &AppData, columns: &MixerColumns, pane_h: f32) -> View {
     let blink = app.cur.transport.playhead_beat.is_none_or(|b| b.rem_euclid(1.0) < 0.5);
     let style = ArrangementStyle::from_theme(&app.theme);
     let focus = app.launcher_focus_ring();
-    View { scenes, cols, first_row, rows, visible_rows, blink, style, focus, handle: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let tempo_map = common::audio_render::TempoMap::from_song(song);
+    View { scenes, cols, first_row, rows, visible_rows, blink, tempo_map, style, focus, handle: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 }
 
 /// [`col_view`] が列ごとに引く、1 フレームに 1 度だけ組むもの。
@@ -233,7 +238,8 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
         }
     };
     let takes_cells = crate::handler::launcher_cells::row_accepts_cells(song, row);
-    Some(ColView { cells, live, takes_cells, launchable, armed, group })
+    let disabled = ctx.disabled.contains(&row.track_id());
+    Some(ColView { cells, live, takes_cells, launchable, armed, group, disabled })
 }
 
 fn send(ui: &mut Ui<'_, AppData>, ev: LauncherEvent) {
@@ -301,7 +307,7 @@ fn push_progress(app: &AppData, ui: &mut Ui<'_, AppData>, cell: Rect, fill: Colo
 }
 
 /// セルの名前。共有 (linked) セルはランチャー帯と同じく名前の左に `⇌` (`share_group_link_glyph`)。
-fn cell_label<'a>(view: &View, cell: &'a LauncherCellView) -> std::borrow::Cow<'a, str> {
+fn cell_label<'a>(view: &View<'_>, cell: &'a LauncherCellView) -> std::borrow::Cow<'a, str> {
     if cell.linked {
         format!("{}{}", view.style.share_group_link_glyph, cell.name).into()
     } else {
@@ -309,21 +315,9 @@ fn cell_label<'a>(view: &View, cell: &'a LauncherCellView) -> std::borrow::Cow<'
     }
 }
 
-/// レーンのセルの曲線 (トラックのセルは曲線を持たないので何も描かない)。線分はランチャー帯のセルと同じ 1 本
-/// (`cell_curve::cell_line`)。帯は名前の下に描くが、Mixer のセルは 1 行 (20px) しか無いので
-/// セルの高さいっぱいに描いて名前を重ねる (名前が読めるように線は少し沈める)。
-fn push_curve(ui: &mut Ui<'_, AppData>, view: &View, cell: &LauncherCellView, r: Rect, ink: Color) {
-    use crate::widgets::arrangement::launcher::cell_curve::cell_line;
-    let band = (r.y + 2.0, (r.h - 4.0).max(1.0));
-    let ink = Color { a: ink.a * 0.6, ..ink };
-    if let Some(batch) = cell_line(cell, r, band, ink, view.style.automation_curve_line_width_px) {
-        ui.push_lines(batch);
-    }
-}
-
 /// 選択の枠 (と、空セルに居るキーボードの焦点の枠 — 焦点と選択は 1 つ)。ランチャー帯のセルと同じ 2 重リング
 /// (`selection_ring_rects`)。
-fn push_selection_ring(ui: &mut Ui<'_, AppData>, view: &View, r: Rect) {
+fn push_selection_ring(ui: &mut Ui<'_, AppData>, view: &View<'_>, r: Rect) {
     for rect in crate::widgets::arrangement::draw::selection_ring_rects(r, &view.style, 3.0, None) {
         ui.push_rect(rect);
     }
@@ -349,7 +343,7 @@ fn push_box(ui: &mut Ui<'_, AppData>, rect: Rect, fill: Color, border: Color, cl
 /// 列 1 本 (トラック / レーンの格子 + 常設の帯)。トラックとそのレーンの列はストリップの横スクロールの中から
 /// ストリップと同じ `x` で、マスターのレーンの列は [`draw_master_lanes`] から呼ぶ。
 /// `col.x` = 画面の左端、`top` = 格子の上端、`clip` = 格子と帯の見えている範囲 (シーンの列を除く)。
-pub fn draw_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: MixerColumn, top: f32, clip: Rect) {
+pub fn draw_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col: MixerColumn, top: f32, clip: Rect) {
     let Some(cv) = view.cols.get(&col.row) else {
         return;
     };
@@ -362,21 +356,27 @@ pub fn draw_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: Mi
             #[allow(clippy::cast_precision_loss)]
             let y = top + (i - view.first_row) as f32 * CELL_H;
             let scene_id = view.scenes.get(i).map_or(0, |s| s.id);
-            draw_cell(app, ui, view, (row, cv), scene_id, i, Rect { x, y, w, h: CELL_H });
+            draw_cell(app, ui, view, (row, cv), scene_id, i, Rect { x, y, w, h: CELL_H }, clip);
         }
     }
     draw_row_buttons(ui, view, cv, row, Rect { x, y: top + grid_h, w, h: BUTTON_ROW_H }, clip);
     draw_band(app, ui, view, cv, row, Rect { x, y: top + grid_h + BUTTON_ROW_H, w, h: BAND_H }, clip);
+    if cv.disabled {
+        // ストリップと同じ暗幕と斜線 (操作はそのまま効く)。
+        crate::view::mixer_strips::push_disabled_shade(app, ui, Rect { x, y: top, w, h: grid_h + BUTTON_ROW_H + BAND_H });
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_cell(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
-    view: &View,
+    view: &View<'_>,
     (row, col): (LauncherRow, &ColView),
     scene_id: u32,
     scene_index: usize,
     slot: Rect,
+    clip: Rect,
 ) {
     let p = &app.theme.core;
     let r = Rect { x: slot.x + 1.0, y: slot.y + 1.0, w: slot.w - 2.0, h: slot.h - 2.0 };
@@ -418,31 +418,31 @@ fn draw_cell(
         return;
     };
     let key = crate::handler::launcher_cells::cell_key_in_row(row, cell.clip_id);
-    let fill = if cell.muted { Color { a: cell.color.a * 0.45, ..cell.color } } else { cell.color };
-    push_box(ui, r, fill, Color::TRANSPARENT, r);
-    let ink = p.ink_for(fill);
-    push_curve(ui, view, cell, r, ink);
-    let queued = col.live.queued.is_some_and(|(id, _)| id == cell.clip_id);
-    // ▶: 予約中は点滅 (押しても変化が無いと「押せていない」としか読めない)。乗せた / 押した / 点滅の見せ方は帯と同じ。
-    ui.heavy(("mixer_launcher_play", row, scene_index), |hctx| {
-        parts::push_cell_launch(hctx, &view.style, r, fill, cell.follow, touch, queued && view.blink);
-    });
-    let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w - 2.0).max(0.0), ..r };
-    ui.label_at_clipped(("mixer_launcher_name", row, scene_index), &cell_label(view, cell), text_row(label), FONT, ink);
-    // r.md #91: 共有グループの連動ハイライト (ランチャー帯と同じ印・同じ順 = 走行 / 選択の枠より前)。
-    if cell.linked && cell.in_active_group {
-        ui.push_rect(crate::widgets::arrangement::share_group::active_group_overlay_rect(r, &view.style, Some(r)));
-    }
-    if col.live.playback.playing_clip_id() == Some(cell.clip_id) {
-        let ring = p.adapt_on(fill, p.meter_green);
-        ui.push_rect(RectCommand { rect: r, fill: Color::TRANSPARENT, border: ring, border_width: 2.0, radius: [3.0; 4], clip_rect: Some(r) });
-        if let Some(t) = col.live.progress {
-            push_progress(app, ui, r, fill, t, r);
-        }
-    }
-    if app.cur.selection.selected_launcher_cells.contains(&key) {
-        push_selection_ring(ui, view, r);
-    }
+    let playing = col.live.playback.playing_clip_id() == Some(cell.clip_id);
+    let queued = col.live.queued.map(|(clip_id, remaining_beats)| QueuedView { clip_id, remaining_beats });
+    let draw = CellDraw {
+        rect: r,
+        clip: match key {
+            LauncherCellKey::Track(k) => Some(k),
+            LauncherCellKey::Lane(_) => None,
+        },
+        touch,
+        playing,
+        progress: if playing { col.live.progress } else { None },
+        queued: queued_for_cell(queued, cell.clip_id, playing),
+        selected: app.cur.selection.selected_launcher_cells.contains(&key),
+    };
+    let face = CellFace {
+        app,
+        tempo_map: &view.tempo_map,
+        style: &view.style,
+        grid: clip,
+        ground: p.window_bg,
+        blink: view.blink,
+        body: CellBody::BehindName,
+    };
+    ui.push_rect(RectCommand { rect: slot, fill: p.window_bg, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
+    ui.heavy(("mixer_launcher_cell", row, scene_index), |hctx| draw_filled_cell(hctx, &face, draw, cell));
     // 入力: ▶ = 撃つ (離すまで握る)、本体 = 選ぶ / ドラッグで運ぶ、本体のダブルクリック = エディタを開く、
     // 右クリック = ランチャー帯と同じメニュー。
     let immediate = ui.pointer().modifiers.alt;
@@ -468,7 +468,7 @@ fn draw_cell(
 fn empty_cell_input(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
-    view: &View,
+    view: &View<'_>,
     (row, col): (LauncherRow, &ColView),
     (play_id, body_id): (WidgetId, WidgetId),
     (scene_id, scene_index): (u32, usize),
@@ -542,7 +542,7 @@ impl GridPlace {
     }
 
     /// 画面の点 `(x, y)` にあるセルの位置と、その升目 (セルの間に隙間は無い)。
-    fn slot_at(self, view: &View, columns: &MixerColumns, x: f32, y: f32) -> Option<GridSlot> {
+    fn slot_at(self, view: &View<'_>, columns: &MixerColumns, x: f32, y: f32) -> Option<GridSlot> {
         let (col, clip) = self.column_at(columns, x, y)?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let line = ((y - clip.y) / CELL_H).floor().max(0.0) as usize;
@@ -562,7 +562,7 @@ struct GridSlot {
 
 /// ポインタの下の列とセルを `AppData` へ移す (貼り付け先・`Ctrl+A`・矢印・`S`・同じ中身の強調が読む)。`whole` =
 /// 縦を Mixer の全体に広げた [`GridPlace`] (ストリップの上も列に数える)。
-pub fn mirror_pointer(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, columns: &MixerColumns, place: GridPlace, whole: GridPlace) {
+pub fn mirror_pointer(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, place: GridPlace, whole: GridPlace) {
     let pos = ui.hover_pos();
     // 境目のつかみ代の上はセルでない (押しても境目が取る)。popup の下も同じ。
     let on_cell = pos.filter(|&(x, y)| !ui.has_open_popups() && !view.handle.contains(x, y));
@@ -584,7 +584,7 @@ pub fn mirror_pointer(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, colu
 /// 素で移動 / Ctrl でリンク複製 / Ctrl+Shift で独立複製)。運んでいる間は行き先に枠を出す。行き先は
 /// 同じ種類の列 (トラックのセルはトラックの列、レーンのセルはレーンの列) で、セルを持てる列だけ
 /// (handler の `move_launcher_cells` も同じ規則で弾く。置けない列に枠を出すと「落とせそうに見えて何も起きない」)。
-pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, columns: &MixerColumns, place: GridPlace) {
+pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, place: GridPlace) {
     let state = ui.widget_state::<CellDrag>(drag_wid());
     let Some((from, d)) = state.active.take() else {
         return;
@@ -632,7 +632,7 @@ pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, co
 
 /// ボタンの段の 1 列分: ■ (行を止める) と ▶| (アレンジへ返す) を半分ずつ。段はシーンと一緒にスクロールせず、格子を
 /// 閉じても出る。ランチャーが握れない行には出さない。■ はアレンジの行でも効く (止めればアレンジのクリップが黙る)。
-fn draw_row_buttons(ui: &mut Ui<'_, AppData>, view: &View, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
+fn draw_row_buttons(ui: &mut Ui<'_, AppData>, view: &View<'_>, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
     if !col.launchable {
         return;
     }
@@ -658,7 +658,7 @@ struct ButtonsLook {
 /// ■ と ▶| を `slot` に半分ずつ並べ、押した瞬間に `[止める, 返す]` を送る。境目のつかみ代の上では取らない。
 fn draw_button_pair(
     ui: &mut Ui<'_, AppData>,
-    view: &View,
+    view: &View<'_>,
     id: WidgetId,
     slot: Rect,
     clip: Rect,
@@ -691,19 +691,20 @@ fn draw_button_pair(
 }
 
 /// 常設の帯 1 本: いま鳴っているクリップの名前と進み。クリックで格子の開閉。
-fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
+fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col: &ColView, row: LauncherRow, slot: Rect, clip: Rect) {
     let p = &app.theme.core;
     let r = Rect { x: slot.x, y: slot.y + 1.0, w: slot.w, h: slot.h - 2.0 };
     let playing = col.live.playback.playing_clip_id().and_then(|id| col.cells.values().find(|c| c.clip_id == id));
     match playing {
         Some(c) => {
             push_box(ui, r, c.color, Color::TRANSPARENT, clip);
-            let ink = p.ink_for(c.color);
-            let text = Rect { x: r.x + 4.0, w: (r.w - 4.0).max(0.0), ..r };
-            ui.label_at_clipped(("mixer_launcher_band", row), &cell_label(view, c), text_row(text), FONT, ink);
             if let Some(t) = col.live.progress {
                 push_progress(app, ui, r, c.color, t, clip);
             }
+            // 名前は進み具合の上に、格子のセルの名前と同じ色で。
+            let ink = parts::strong_ink(p, c.color);
+            let text = Rect { x: r.x + 4.0, w: (r.w - 4.0).max(0.0), ..r };
+            ui.label_at_clipped(("mixer_launcher_band", row), &cell_label(view, c), text_row(text), FONT, ink);
         }
         None => push_box(ui, r, p.header, p.border, clip),
     }
@@ -715,7 +716,7 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView
 
 /// 格子の上のホイール = 行 (シーン) のスクロール。ストリップの横スクロールより先に呼ぶ (先に取らないと横へ流れる)。
 /// 縦に動かせないとき (シーンが格子に収まっている) はホイールを取らない (ストリップの横スクロールへ渡す)。
-pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, grid: Rect) {
+pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, grid: Rect) {
     let max_first = max_first_row(view.scenes.len(), view.visible_rows);
     if grid.h <= 0.0 || max_first == 0 {
         return;
@@ -733,7 +734,7 @@ pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, grid: Re
 }
 
 /// 右端のシーンの列 (横スクロールしない): 格子の行ごとに ▶ + 名前、ボタンの段に ■ (全部止める) と ▶| (全部返す)。
-pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, rect: Rect) {
+pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, rect: Rect) {
     let p = &app.theme.core;
     ui.push_rect(RectCommand { rect, fill: p.panel, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
     let grid_h = grid_height(app);
@@ -818,7 +819,7 @@ pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column
 
 /// Launchpad の受け持ち範囲 (枠)。列はトラック単位 (Launchpad の列 = 並べているストリップの順) で、枠の範囲に
 /// 挟まったレーンの列は枠の中に入る (端のトラックの右隣のレーンは入らない — `MixerColumns::track_span`)。
-pub fn draw_rings(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, columns: &MixerColumns, place: GridPlace) {
+pub fn draw_rings(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, place: GridPlace) {
     let grid = place.grid;
     if grid.h <= 0.0 {
         return;
@@ -857,7 +858,7 @@ pub fn draw_rings(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, columns:
 pub fn follow_ring(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
-    view: &View,
+    view: &View<'_>,
     columns: &MixerColumns,
     scroll_id: &str,
     viewport_w: f32,
@@ -886,7 +887,7 @@ pub fn follow_ring(
 }
 
 /// 格子の行 `first..last` (シーンの表示位置) が見えるまで縦にスクロールする。
-fn reveal_rows(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, first: usize, last: usize) {
+fn reveal_rows(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, first: usize, last: usize) {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let next = daw_ui_core::reveal_offset(view.first_row as f32, view.visible_rows as f32, first as f32, last as f32) as usize;
     if next != app.cur.view.look.mixer_launcher_scroll {
@@ -910,7 +911,7 @@ pub(crate) fn reveal_x(ui: &mut Ui<'_, AppData>, (scroll_id, viewport_w): (&str,
 pub fn follow_focus(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
-    view: &View,
+    view: &View<'_>,
     columns: &MixerColumns,
     strips: (&str, f32),
     master: (&str, f32),

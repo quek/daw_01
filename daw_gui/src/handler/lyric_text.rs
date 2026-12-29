@@ -15,7 +15,7 @@ impl AppData {
             LyricEvent::OpenEditAtSelection => self.open_lyric_edit_at_selection(),
             LyricEvent::Typed { serial, text } => self.lyric_typed(serial, text),
             LyricEvent::FinishEdit { serial, how } => self.finish_lyric_edit(serial, how),
-            LyricEvent::Returned { serial } => self.return_to_lyric_edit(serial),
+            LyricEvent::Returned { clip, serial } => self.return_to_lyric_edit(clip, serial),
             LyricEvent::SheetTyped { clip, key, place, text } => self.lyric_sheet_typed(clip, key, place, text),
             LyricEvent::SheetClosed { clip, key, write } => self.close_lyric_sheet(clip, key, write),
             LyricEvent::SheetReturned { clip, key, place } => self.return_to_lyric_sheet(clip, key, place),
@@ -49,6 +49,7 @@ impl AppData {
                 changed
             })
         });
+        self.follow_lyric_edit();
         self.request_lyric_readings();
     }
 

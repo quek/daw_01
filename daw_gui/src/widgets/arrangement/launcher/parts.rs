@@ -185,32 +185,65 @@ pub(crate) fn push_return_glyph(
     );
 }
 
+/// `bg` の上の小さな文字の色。`ink_for` と同じ極性の、純黒か純白 (`ink_for` が守るのは 3:1 まで)。
+pub(crate) fn strong_ink(p: &Palette, bg: Color) -> Color {
+    let ink = p.ink_for(bg);
+    if contrast_ratio(ink, Color::BLACK) < contrast_ratio(ink, Color::WHITE) { Color::BLACK } else { Color::WHITE }
+}
+
+/// 予約の残り拍の数字の大きさ (px)。
+const COUNTDOWN_FONT: f32 = 9.0;
+/// 残り拍のチップの高さ (px)。
+const COUNTDOWN_H: f32 = COUNTDOWN_FONT * 1.3;
+
+/// 残り拍 `text` のチップの幅。
+fn countdown_width(text: &str) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let chars = text.chars().count() as f32;
+    chars * COUNTDOWN_FONT * 0.62
+}
+
 /// 予約の残り拍を小さく出す (`anchor` の下端に右寄せ)。
 ///
 /// 高さが足りない行では **何も描かない** — 潰れた数字を出すより、点滅だけで
 /// 「待っている」を伝えるほうが読み違えが少ない。
 pub(crate) fn push_countdown(hctx: &mut HeavyCtx<'_, '_, AppData>, anchor: Rect, bg: Color, text: &str) {
-    const FONT: f32 = 9.0;
-    if anchor.h < FONT * 2.2 || anchor.w < FONT * 1.5 {
+    if anchor.h < COUNTDOWN_FONT * 2.2 || anchor.w < COUNTDOWN_FONT * 1.5 {
         return;
     }
     let ind = indicator_on(hctx.palette(), bg);
-    #[allow(clippy::cast_precision_loss)]
-    let w = (text.chars().count() as f32 * FONT * 0.62).min(anchor.w - 2.0);
+    let w = countdown_width(text).min(anchor.w - 2.0);
     let chip = Rect {
         x: anchor.x + anchor.w - w - 1.0,
-        y: anchor.y + anchor.h - FONT * 1.3 - 1.0,
+        y: anchor.y + anchor.h - COUNTDOWN_H - 1.0,
         w,
-        h: FONT * 1.3,
+        h: COUNTDOWN_H,
     };
-    push_rounded(hctx, chip, ind.chip, Color::TRANSPARENT, 2.0);
+    push_countdown_chip(hctx, chip, (ind.chip, ind.ink), text);
+}
+
+/// 1 行ぶんの高さしか無いセル用の残り拍: `label` (名前の場所) の右端に、上下の中央で出す。後ろに
+/// 中身が見えているので、名前と同じ色 `ink` の地に抜き文字で書く。戻り値 = 数字の左に残る、名前の場所。
+pub(crate) fn push_countdown_inline(hctx: &mut HeavyCtx<'_, '_, AppData>, label: Rect, ink: Color, text: &str) -> Rect {
+    let w = countdown_width(text).min(label.w);
+    let h = COUNTDOWN_H.min(label.h);
+    let chip = Rect { x: label.x + label.w - w, y: label.y + (label.h - h) * 0.5, w, h };
+    let ground = ink.with_alpha(1.0);
+    let digits = strong_ink(hctx.palette(), ground);
+    push_countdown_chip(hctx, chip, (ground, digits), text);
+    Rect { w: (label.w - w - 2.0).max(0.0), ..label }
+}
+
+/// `(ground, ink)` = 地と数字の色。
+fn push_countdown_chip(hctx: &mut HeavyCtx<'_, '_, AppData>, chip: Rect, (ground, ink): (Color, Color), text: &str) {
+    push_rounded(hctx, chip, ground, Color::TRANSPARENT, 2.0);
     hctx.push_text(GlyphArea {
         text: text.into(),
         left: chip.x,
         top: chip.y,
-        font_size: FONT,
-        line_height: FONT * 1.3,
-        color: ind.ink,
+        font_size: COUNTDOWN_FONT,
+        line_height: COUNTDOWN_H,
+        color: ink,
         clip_rect: Some(chip),
         ..GlyphArea::default()
     });

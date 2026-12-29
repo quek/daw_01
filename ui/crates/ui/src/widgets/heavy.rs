@@ -42,7 +42,7 @@ use crate::scenegraph::hash_inputs;
 use crate::ui::Ui;
 use crate::widgets::drag_rect::DragRect;
 use crate::widgets::waveform::{
-    WaveformResponse, WaveformSegment, WaveformSource, WaveformStyle, WaveformView,
+    WaveformLod, WaveformResponse, WaveformSegment, WaveformSource, WaveformStyle, WaveformView,
 };
 
 impl<'a, M: ?Sized + 'static> Ui<'a, M> {
@@ -212,6 +212,18 @@ impl<'b, 'a, M: ?Sized + 'static> HeavyCtx<'b, 'a, M> {
         style: WaveformStyle,
     ) -> WaveformResponse {
         self.ui.waveform_segments(id, source, segments, style)
+    }
+
+    /// `Ui::waveform_segments_with_lod` の delegate。
+    pub fn waveform_segments_with_lod<'s>(
+        &mut self,
+        id: impl Hash,
+        lod: &WaveformLod,
+        source: WaveformSource<'s>,
+        segments: &[WaveformSegment],
+        style: WaveformStyle,
+    ) -> WaveformResponse {
+        self.ui.waveform_segments_with_lod(id, lod, source, segments, style)
     }
 
     /// `Ui::label_at` の delegate。

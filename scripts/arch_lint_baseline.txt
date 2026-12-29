@@ -71,7 +71,6 @@
 #    arrangement の兄弟ファイル、の 2 つ。
 #    piano_roll は #77 で確立した `ArrangementFrame` idiom をそのまま適用できる。
 FILE-BUDGET | daw_gui/src/widgets/piano_roll/run.rs       | 1559 | #77 と同型の分割が未着手
-FILE-BUDGET | daw_gui/src/widgets/arrangement/draw.rs     | 1098 | #77 の対象外。未起票
 # mod.rs は #77 の分割で **12 行増えた** (1249 -> 1261)。増分は兄弟モジュールの宣言と
 # glob re-export だけ (`mod cursor;` … `use sessions::*;` の 18 物理行) で、ロジックは
 # 1 行も増えていない。分割の必然なので天井を実測値へ上げる。

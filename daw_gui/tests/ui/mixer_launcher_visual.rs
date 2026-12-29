@@ -28,7 +28,7 @@ pub(crate) const H: u32 = 900;
 /// 格子とストリップの間 (ボタンの段 + 常設の帯)。
 pub(crate) const HEAD_H: f32 = daw_gui::view::mixer_launcher::BUTTON_ROW_H + daw_gui::view::mixer_launcher::BAND_H;
 /// `view/mixer_columns.rs` の strip 幅 (`STRIP_WIDTH`、crate の外からは見えない)。
-const STRIP_WIDTH: f32 = 80.0;
+pub(crate) const STRIP_WIDTH: f32 = 80.0;
 
 fn build_app(theme: &str) -> AppData {
     build_app_with_audio(theme).0
@@ -69,7 +69,7 @@ pub(crate) fn build_app_with_audio(theme: &str) -> (AppData, UnboundedReceiver<A
     (app, audio_rx)
 }
 
-fn render(renderer: &mut OffscreenRenderer, app: &AppData, name: &str) -> (Scene, Vec<u8>) {
+pub(crate) fn render(renderer: &mut OffscreenRenderer, app: &AppData, name: &str) -> (Scene, Vec<u8>) {
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     if host.set_palette(app.theme.core.clone()) {
         host.invalidate_scene_cache();
@@ -100,13 +100,13 @@ pub(crate) fn strip_tops(scene: &Scene) -> Vec<(f32, f32)> {
 }
 
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-fn px(rgba: &[u8], x: f32, y: f32) -> [u8; 3] {
+pub(crate) fn px(rgba: &[u8], x: f32, y: f32) -> [u8; 3] {
     let (xi, yi) = (x.round().max(0.0) as u32, y.round().max(0.0) as u32);
     let i = ((yi.min(H - 1) * W + xi.min(W - 1)) * 4) as usize;
     [rgba[i], rgba[i + 1], rgba[i + 2]]
 }
 
-fn luma([r, g, b]: [u8; 3]) -> f32 {
+pub(crate) fn luma([r, g, b]: [u8; 3]) -> f32 {
     0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
 }
 
@@ -305,7 +305,7 @@ const MASTER_LANE_RGB: [f32; 3] = [0.0, 1.0, 0.0];
 /// [`build_app`] の曲に、トラック 2 の Volume / Pan レーン (Volume のシーン 1 に上がって下がる曲線のセル) と、
 /// マスターの Volume レーン (シーン 2 に同じ曲線を共有するセル) とテンポのレーン (セルを持てない) を足す。
 /// レーンは開いた状態。
-fn build_app_with_lanes(theme: &str) -> AppData {
+pub(crate) fn build_app_with_lanes(theme: &str) -> AppData {
     let mut app = build_app(theme);
     let mut song = app.cur.song_doc.song().clone();
     let lane = |id: u32, target: serde_json::Value, color: Option<[f32; 3]>, cells: serde_json::Value| {

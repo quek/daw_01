@@ -68,19 +68,24 @@ impl ProjectRt {
                 ctx.sampler_rt.mix_preview(rig, &mut s.l[..n], &mut s.r[..n], n);
             }
         }
-        if metronome && s.click {
+        let click = metronome && s.click;
+        if !click || s.fade_in {
+            // 止まった・跳んだ所で、鳴りかけのクリックを捨てる (次に鳴らすときに続きが出ないように)。
+            self.metronome.reset();
+        }
+        if click {
             // r.md #39: クリックの参照位置から master の PDC 遅延を引く (負になりうるので符号付き)。count-in も同じ。
-            let (start, end) = if s.preroll == 0 && self.tempo_map.varies() {
-                // テンポが動く曲は、鳴っている拍の位置から。sample の位置を表で拍に戻すと、表が丸めた分だけノートや
-                // ループの端とずれる。
+            let (start, end) = if s.preroll == 0 {
+                // 鳴っている拍の位置から。sample の位置から決めると、テンポが動く曲では表が丸めた分だけノートやループの端と
+                // ずれ、描いた後でテンポを変えた曲ではブロックの長さが今の表と合わない。
                 let at = |beat| self.tempo_map.beat_to_seconds(beat) * f64::from(sample_rate);
                 (at(s.beat), at(s.tail_beat))
             } else {
-                let at = if s.preroll > 0 { s.click_at } else { playhead } as f64;
+                let at = s.click_at as f64;
                 (at, at + n as f64)
             };
             let late = f64::from(s.latency);
-            let window = ClickWindow { start: start - late, end: end - late };
+            let window = ClickWindow { start: start - late, end: end - late, cut: s.cut };
             let grid = if s.preroll > 0 {
                 // count-in は曲の tempo map ではなく定テンポ。
                 crate::metronome::ClickGrid::Fixed { bpm: s.bpm }

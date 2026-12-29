@@ -1016,7 +1016,7 @@ impl AppData {
             self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown, to_range: true });
             return;
         }
-        self.refit_when_lyric_strip_moves(&shown, true);
+        self.refit_when_bands_move(&shown, true);
         // 横: 範囲そのもの (前後に 1 拍の余白)。
         let multi = shown.len() >= 2;
         let origin = self.pianoroll_origin_in(&shown);
@@ -1093,7 +1093,7 @@ impl AppData {
             self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown, to_range: false });
             return;
         }
-        self.refit_when_lyric_strip_moves(&shown, false);
+        self.refit_when_bands_move(&shown, false);
         let multi = shown.len() >= 2;
         let origin = self.pianoroll_origin_in(&shown);
 
