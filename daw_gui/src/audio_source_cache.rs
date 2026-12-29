@@ -33,9 +33,18 @@ pub struct AudioSourceBuffer {
     pub channels: u16,
     pub frames: u64,
     pub samples: Vec<Vec<f32>>,
+    /// 波形を描くための縮小データ。どの面 (アレンジ / ランチャー帯 / Mixer / オーディオエディタ) もここを使い、
+    /// バッファと一緒に捨てられる。最初に描くときに作る。
+    pub lod: daw_ui_core::WaveformLod,
 }
 
 impl AudioSourceBuffer {
+    /// 波形の描画に渡す `generation`。バッファごとに違う値で、差し替え (同じ id への録り直し等) も変化として出る。
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        std::ptr::from_ref(self).addr() as u64
+    }
+
     /// Mono downmix of frames `[start, end)` (clamped to the buffer),
     /// averaging all channels. OFF-RT analysis helper (e.g. onset detection
     /// for `StretchMode::Slice`). Empty channel set / empty range → empty Vec.

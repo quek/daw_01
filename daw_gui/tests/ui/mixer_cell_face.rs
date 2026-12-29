@@ -1,0 +1,186 @@
+//! Mixer の格子のセルの見え方 (`docs/plan_session_view_parity.md` §8 の 2・3): 高さ 1 行のセルいっぱいに中身を薄く描き、
+//! 上に名前、予約の間は残り拍を重ねる。明暗両テーマの実描画で、中身が見えることと、名前・残り拍が中身に沈まないことを見る。
+//! 描画結果は `target/theme_shots/mixer_launcher_*_face_*.png`。
+
+use std::sync::Arc;
+
+use common::audio_bridge::{LAUNCHER_STATE_PLAYING, LAUNCHER_STATE_STOPPED, LauncherRowSnapshot};
+use common::model::{
+    AudioContent, AudioEvent, Clip, ClipContent, ImageContent, ImageEvent, ImageSource, ImageSourcePath, LaunchSettings, MidiContent, Note, Scene as SongScene, SessionClip, Song, Track,
+};
+use daw_gui::app::AppData;
+use daw_gui::audio_source_cache::AudioSourceBuffer;
+use daw_gui::view::mixer_launcher::{CELL_H, DEFAULT_ROWS};
+use daw_ui_renderer::{OffscreenRenderer, TextureHandle};
+
+use crate::gpu;
+use crate::mixer_launcher_visual::{HEAD_H, STRIP_WIDTH, build_app_with_audio, build_app_with_lanes, px, render, strip_tops};
+
+const SR: u32 = 48_000;
+const BRIGHT: [f32; 3] = [1.0, 0.9, 0.2];
+const DARK: [f32; 3] = [0.02, 0.03, 0.2];
+const MID: [f32; 3] = [0.35, 0.45, 0.55];
+const COLUMNS: u32 = 4;
+
+/// 列 = 中身の種類 (ノート / 波形 / ミュートしたノート / 絵)、行 = 塗り (明るい / 暗い / 中間)。
+fn song(content: bool, names: bool) -> Song {
+    let mut song = Song { bpm: 120.0, length_beats: 32.0, ..Song::default() };
+    song.scenes = (1..=3).map(SongScene::new).collect();
+    for column in 0..COLUMNS {
+        let id = song.alloc_track_id();
+        let mut track = Track { id, name: format!("T{id}"), ..Track::default() };
+        for (scene_id, color) in (1..).zip([BRIGHT, DARK, MID]) {
+            let body = match (content, column) {
+                (false, _) => ClipContent::Midi(MidiContent::default()),
+                (true, 1) => {
+                    let ev = AudioEvent { id: 1, source_id: 1, event_length_beats: 16.0, source_end_frames: u64::from(SR) * 8, ..AudioEvent::default() };
+                    ClipContent::Audio(AudioContent { events: vec![ev], next_event_id: 2 })
+                }
+                (true, 3) => {
+                    let ev = ImageEvent { source_id: 1, event_length_beats: 16.0, ..ImageEvent::default() };
+                    ClipContent::Image(ImageContent { events: vec![ev] })
+                }
+                (true, _) => {
+                    let note = |n: u32| Note { id: n + 1, start_beat: f64::from(n), duration_beats: 0.8, pitch: 48 + (n * 7 % 24) as u8, velocity: 100, ..Note::default() };
+                    ClipContent::Midi(MidiContent { notes: (0..16).map(note).collect(), next_note_id: 17, ..MidiContent::default() })
+                }
+            };
+            let name = if names { format!("Verse {scene_id}") } else { String::new() };
+            let content_id = song.alloc_content(body, name);
+            let clip = Clip { id: track.alloc_clip_id(), length_beats: 16.0, content_id, color: Some(color), muted: column == 2, ..Clip::default() };
+            track.session_clips.push(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+        }
+        song.tracks.push(track);
+    }
+    let format = "Png".into();
+    song.media.image_sources.insert(1, ImageSource { path: ImageSourcePath::Absolute("x.png".into()), name: "x".into(), width: 16, height: 9, format });
+    song
+}
+
+fn app(theme: &str, song: Song, picture: TextureHandle) -> AppData {
+    let (mut app, rx) = build_app_with_audio(theme);
+    std::mem::forget(rx);
+    app.cur.song_doc.replace_song(song);
+    #[allow(clippy::cast_precision_loss)]
+    let wave = (0..SR * 8).map(|i| (i as f32 * 0.03).sin() * (i as f32 * 0.000_1).sin()).collect();
+    let source = AudioSourceBuffer { origin: "x".into(), sample_rate: SR, channels: 1, frames: u64::from(SR) * 8, samples: vec![wave], lod: daw_ui_core::WaveformLod::default() };
+    app.cur.media.audio_source_cache.insert(1, Arc::new(source));
+    app.cur.peph.image_texture_cache.insert(1, picture);
+    app.cur.view.look.mixer_launcher_open = true;
+    app
+}
+
+/// 描いた画素と、格子の左上。
+struct Shot {
+    rgba: Vec<u8>,
+    left: f32,
+    top: f32,
+}
+
+impl Shot {
+    fn take(renderer: &mut OffscreenRenderer, app: &AppData, name: &str) -> Self {
+        let (scene, rgba) = render(renderer, app, name);
+        let strip = strip_tops(&scene)[0];
+        #[allow(clippy::cast_precision_loss)]
+        let grid_h = DEFAULT_ROWS as f32 * CELL_H;
+        Self { rgba, left: strip.0, top: strip.1 - HEAD_H - grid_h }
+    }
+
+    /// セル (`column`, `row`) の、記号の右から枠の手前まで (`from..to` px) の画素。
+    #[allow(clippy::cast_precision_loss)]
+    fn body(&self, column: usize, row: usize, from: usize, to: usize) -> Vec<[u8; 3]> {
+        let (x, y) = (self.left + column as f32 * STRIP_WIDTH, self.top + row as f32 * CELL_H);
+        let rows = 4..CELL_H as usize - 4;
+        rows.flat_map(|dy| (from..to).map(move |dx| (dx, dy))).map(|(dx, dy)| px(&self.rgba, x + dx as f32, y + dy as f32)).collect()
+    }
+}
+
+/// WCAG のコントラスト比。
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let lum = |c: [u8; 3]| {
+        let lin = c.map(|v| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    };
+    let (a, b) = (lum(a) + 0.05, lum(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+fn apart(a: [u8; 3], b: [u8; 3]) -> u8 {
+    (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0)
+}
+
+/// `with` で書かれた文字の芯 (縁のぼけを除く = 文字の色そのもの) の、`without` の同じ画素とのコントラストの一番低い値。
+fn weakest_text(with: &[[u8; 3]], without: &[[u8; 3]]) -> f32 {
+    let (ink, bg) = with.iter().zip(without).max_by_key(|(a, b)| apart(**a, **b)).expect("画素");
+    assert!(apart(*ink, *bg) > 40, "文字が見つからない ({ink:?} / {bg:?})");
+    let core = with.iter().zip(without).filter(|(a, b)| apart(**a, *ink) < 24 && apart(**a, **b) > 24);
+    core.map(|(a, b)| contrast(*a, *b)).fold(f32::INFINITY, f32::min)
+}
+
+#[test]
+fn セルいっぱいに中身が薄く見え_名前と残り拍は沈まない() {
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    // 明るい色と暗い色の市松模様 (どちらかに寄せた文字は必ず片方で沈む)。
+    let picture = renderer.create_texture(16, 9);
+    let checker = |i: u32| if (i % 16 / 2 + i / 16 / 2).is_multiple_of(2) { [250, 240, 230, 255] } else { [20, 10, 30, 255] };
+    renderer.upload_texture_rgba(picture, &(0..16 * 9).flat_map(checker).collect::<Vec<u8>>());
+    let mut bad = Vec::new();
+    for theme in ["dark", "light"] {
+        let mut shot = |app: &AppData, what: &str| Shot::take(&mut renderer, app, &format!("{theme}_face_{what}"));
+        let full = shot(&app(theme, song(true, true), picture), "full");
+        let unnamed = shot(&app(theme, song(true, false), picture), "unnamed");
+        let blank = shot(&app(theme, song(false, false), picture), "blank");
+        // 予約: 1 列目は次のセル (残り 2.3 拍)、2 列目は止める予約 (鳴っているセルに出る)。
+        let mut waiting = app(theme, song(true, true), picture);
+        waiting.cur.launcher.running = [(1u64, 1, 2), (2, 1, u32::MAX)]
+            .map(|(track, playing_clip_id, queued_clip_id)| {
+                let row = LauncherRowSnapshot { state: LAUNCHER_STATE_PLAYING, playing_clip_id, queued_clip_id, queued_at_beat: 4.0, progress: 0.1, launch_beat: 0.0 };
+                (track << 32, row)
+            })
+            .into();
+        waiting.cur.transport.playhead_beat = Some(1.7);
+        let waiting = shot(&waiting, "waiting");
+
+        for (column, row) in (0..COLUMNS as usize).flat_map(|c| (0..3).map(move |r| (c, r))) {
+            let at = format!("[{theme}] 列 {column} 行 {row}");
+            let body = |s: &Shot| s.body(column, row, 20, 76);
+            let seen = body(&unnamed).iter().zip(&body(&blank)).filter(|(a, b)| apart(**a, **b) >= 8).count();
+            // 絵のセルの名前には地が敷かれるので、文字のすぐ隣の画素 (= 地) と比べる。
+            let weakest = weakest_text(&body(&full), &body(if column == 3 { &blank } else { &unnamed }));
+            println!("{at}: 中身 {seen} 画素、名前 {weakest:.1}");
+            // 斜線の入るミュートのセルは、沈んで見えるのが目的。
+            if seen <= 20 || weakest < if column == 2 { 2.5 } else { 4.0 } {
+                bad.push(format!("{at}: 中身 {seen} 画素、名前のコントラスト {weakest:.1}"));
+            }
+        }
+        let digits = |s: &Shot| s.body(0, 1, 50, 76);
+        assert!(digits(&waiting).iter().zip(&digits(&full)).any(|(a, b)| apart(*a, *b) > 80), "[{theme}] 残り拍が出ない");
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// レーンの列は 48px しか無く、名前と残り拍は両方入らない。
+#[test]
+fn 細い列では予約の間だけ名前を省いて残り拍を出す() {
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    for theme in ["dark", "light"] {
+        let mut app = build_app_with_lanes(theme);
+        let mut texts = |app: &AppData, what: &str| {
+            let (scene, _) = render(&mut renderer, app, &format!("{theme}_face_{what}"));
+            let grid_top = strip_tops(&scene)[0].1 - HEAD_H - DEFAULT_ROWS as f32 * CELL_H;
+            let in_row = scene.iter_glyphs().filter(|g| (grid_top..grid_top + CELL_H).contains(&g.top));
+            in_row.map(|g| g.text.to_string()).collect::<Vec<_>>()
+        };
+        let idle = texts(&app, "lane");
+        assert!(idle.iter().any(|t| t.ends_with("Ramp")), "[{theme}] 名前が無い: {idle:?}");
+        let row = LauncherRowSnapshot { state: LAUNCHER_STATE_STOPPED, playing_clip_id: 0, queued_clip_id: 1, queued_at_beat: 4.0, progress: 0.0, launch_beat: 0.0 };
+        app.cur.launcher.running = vec![((2 << 32) | 1, row)];
+        app.cur.transport.playhead_beat = Some(1.7);
+        let waiting = texts(&app, "lane_waiting");
+        assert!(waiting.iter().any(|t| t == "2.3"), "[{theme}] 残り拍が無い: {waiting:?}");
+        assert!(!waiting.iter().any(|t| t.ends_with("Ramp")), "[{theme}] 名前が残っている: {waiting:?}");
+    }
+}

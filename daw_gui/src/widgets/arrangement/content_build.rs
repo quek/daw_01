@@ -249,10 +249,9 @@ pub(super) fn build_one(
                 }
                 events.push(AudioEventDraw {
                     buffer,
-                    source_id: ev.source_id,
-                    // 波形 widget の LOD state キー。 `AudioEvent.id` は
+                    // 波形 widget の id。 `AudioEvent.id` は
                     // 安定 id (undo / 並べ替えを跨ぐ) なので decode 完了で
-                    // 詰め方が変わっても pyramid が入れ替わらない。 未採番
+                    // 詰め方が変わっても描画のキャッシュが入れ替わらない。 未採番
                     // (0 sentinel) の古い song だけ model index に degrade。
                     key: if ev.id != 0 {
                         u64::from(ev.id)

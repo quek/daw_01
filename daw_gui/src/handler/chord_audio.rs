@@ -423,6 +423,7 @@ mod tests {
                 channels: 1,
                 frames,
                 samples: vec![vec![0.0; frames as usize]],
+                lod: daw_ui_core::WaveformLod::default(),
             }),
         );
         app.auto_detect_followed_audio();

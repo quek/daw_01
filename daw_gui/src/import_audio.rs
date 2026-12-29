@@ -175,6 +175,7 @@ pub fn decode_audio(path: &Path) -> Result<AudioSourceBuffer, ImportError> {
         channels: decoded.channels,
         frames: decoded.frames,
         samples: decoded.samples,
+        lod: daw_ui_core::WaveformLod::default(),
     })
 }
 

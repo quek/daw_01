@@ -492,6 +492,7 @@ pub(crate) fn materialize_capture(
             frames.iter().map(|f| f[0]).collect(),
             frames.iter().map(|f| f[1]).collect(),
         ],
+        lod: daw_ui_core::WaveformLod::default(),
     };
     Ok(crate::import_audio::ImportedAudio {
         buffer: Arc::new(buffer),
