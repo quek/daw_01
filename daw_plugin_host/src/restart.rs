@@ -11,7 +11,7 @@ use common::protocol::{DeviceAddr, PluginEvent};
 
 use crate::host_notify::{Rescan, RestartKind};
 use crate::unprocessed_edits::block_taking_edits;
-use crate::{PluginHost, clean_state};
+use crate::{InstanceRecord, PluginHost, clean_state};
 
 const WINDOW: Duration = Duration::from_secs(10);
 const MAX_IN_WINDOW: usize = 3;
@@ -149,6 +149,15 @@ impl Restarts {
     }
 }
 
+impl InstanceRecord {
+    /// `started` から activate し直した。口は activate で数え直されるので、registry に戻す前 (worker が居ない間) に聞く。
+    pub(crate) fn activated_since(&mut self, started: Instant) {
+        self.restarts.activated_since(started);
+        let ports = self.plugin.ports();
+        self.ports_changed |= std::mem::replace(&mut self.ports, ports) != ports;
+    }
+}
+
 impl PluginHost {
     pub(crate) fn note_restart(&mut self, device: DeviceAddr, kind: RestartKind, at: Instant, now: Instant) {
         use vst3::Steinberg::Vst::RestartFlags_ as Flags;
@@ -222,11 +231,11 @@ impl PluginHost {
 
     /// activate し直して registry に戻した plugin に、そのたびに聞き直すもの。
     pub(crate) fn ask_after_activation(&mut self, device: DeviceAddr) {
-        if let Some(rec) = self.instances.get_mut(&device) {
-            let ports = rec.plugin.ports();
-            if std::mem::replace(&mut rec.ports, ports) != ports {
-                self.emit(PluginEvent::PluginPortsChanged { device, ports });
-            }
+        if let Some(rec) = self.instances.get_mut(&device)
+            && std::mem::take(&mut rec.ports_changed)
+        {
+            let ports = rec.ports;
+            self.emit(PluginEvent::PluginPortsChanged { device, ports });
         }
         self.requery_latency_and_emit(device);
         self.refresh_param_values(device);
@@ -266,7 +275,7 @@ impl PluginHost {
         if self.rendering {
             return None;
         }
-        let next = |rec: &crate::InstanceRecord| match rec.restarts.wait {
+        let next = |rec: &InstanceRecord| match rec.restarts.wait {
             Some(Wait::Edits { .. }) => Some(Instant::now() + EDITS_POLL),
             Some(Wait::Stuck { .. }) => Some(Instant::now() + STUCK_POLL),
             // 離した知らせで起きる。
@@ -288,7 +297,7 @@ impl PluginHost {
             self.emit_lost(device, &e);
             return Ok(false);
         }
-        rec.restarts.activated_since(started);
+        rec.activated_since(started);
         self.republish(device, entry);
         self.ask_after_activation(device);
         Ok(true)

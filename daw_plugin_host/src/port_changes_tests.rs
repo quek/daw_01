@@ -89,6 +89,7 @@ thread_local! {
     static OUTPUTS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     static GIVEN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     static ACTIVATIONS: Cell<usize> = const { Cell::new(0) };
+    static REFUSES: Cell<bool> = const { Cell::new(false) };
 }
 
 unsafe extern "C" fn count(_: *const clap_plugin, is_input: bool) -> u32 {
@@ -114,7 +115,7 @@ unsafe extern "C" fn process(_: *const clap_plugin, process: *const clap_process
 
 unsafe extern "C" fn activate(_: *const clap_plugin, _: f64, _: u32, _: u32) -> bool {
     ACTIVATIONS.set(ACTIVATIONS.get() + 1);
-    true
+    !REFUSES.get()
 }
 
 static PORTS_PLUGIN: clap_plugin =
@@ -148,6 +149,30 @@ fn a_clap_that_changes_its_ports_is_processed_and_reported_with_the_new_ones() {
     bench.host.shutdown();
 }
 
+/// 初期化に失敗して外れた plugin を読み直したら、そのときの口を報告する。
+#[test]
+fn a_revived_plugin_reports_the_ports_it_has_now() {
+    OUTPUTS.set(vec![2]);
+    let module = clap_module(&PORTS_PLUGIN);
+    let mut bench = Bench::new(7_896);
+    bench.host.modules.seed(Path::new(PATH), None, Some(&module));
+    bench.load(PluginFormat::Clap, "fake.clap");
+    let host = clap_host();
+    REFUSES.set(true);
+    unsafe { ((*host).request_restart.unwrap())(host) };
+    assert_eq!(told_after_restart(&mut bench), []);
+    assert!(!bench.host.is_attached(bench.device), "前提: 外れた");
+    REFUSES.set(false);
+    OUTPUTS.set(vec![2, 2, 1]);
+    bench.request(PluginFormat::Clap, "fake.clap", None);
+    let mut told = std::iter::from_fn(|| bench.events.try_recv().ok());
+    let loaded = told.find_map(|e| if let PluginEvent::SlotPluginLoaded { aux_output_count, .. } = e { Some(aux_output_count) } else { None });
+    assert_eq!(loaded, Some(3));
+    unsafe { ((*host).request_restart.unwrap())(host) };
+    assert_eq!(told_after_restart(&mut bench), [], "同じ口を 2 度は言わない");
+    bench.host.shutdown();
+}
+
 /// サイドチェインの入力は、つながっている間だけ動かす。つなぎ替えは何度でもすぐ効く。
 #[test]
 fn a_vst3_side_chain_is_active_only_while_it_is_wired() {
@@ -166,6 +191,22 @@ fn a_vst3_side_chain_is_active_only_while_it_is_wired() {
         bench.host.run_due_restarts(Instant::now());
         assert_eq!(model.side_chain_on.get(), on, "{i} 回目");
     }
+
+    // 固まっている間は触らず、つなぎ替えは出てきてから効く。
+    let token = bench.host.instances[&bench.device].token;
+    let before = model.activations.get();
+    bench.host.wedged.push(token);
+    wire(&mut bench, 1);
+    bench.host.run_due_restarts(Instant::now());
+    assert_eq!(model.activations.get(), before);
+    bench.host.wedged.clear();
+    let half = bench.host.instances[&bench.device].plugin.audio_half();
+    half.count_block();
+    half.count_block();
+    bench.host.run_due_restarts(Instant::now());
+    assert!(model.side_chain_on.get());
+    wire(&mut bench, 0);
+    bench.host.run_due_restarts(Instant::now());
 
     // 動かし直す前に戻した・無い口につないだだけなら、止めない。
     let before = model.activations.get();

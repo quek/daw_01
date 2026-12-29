@@ -153,6 +153,8 @@ struct InstanceRecord {
     name: String,
     /// 最後に daw_gui へ報告した口。
     ports: common::port_config::PluginPorts,
+    /// `ports` が変わったことを、まだ daw_gui へ伝えていない。
+    ports_changed: bool,
     /// 読み込んだときに saved state を戻せなかった理由 (再 emit 用キャッシュ)。再 emit は state を戻し直さないので、
     /// 戻せなかった事実を言い直す — 言わないと、後の要求の応答だけを受理する daw_gui には「戻せた」と届く。
     state_load_error: Option<String>,
@@ -499,7 +501,9 @@ impl PluginHost {
             tracing::error!(error = ?e, ?device, "外れた plugin の初期化にまた失敗した。作り直す");
             return false;
         }
-        rec.restarts.activated_since(started);
+        rec.activated_since(started);
+        // 口は、この後の `SlotPluginLoaded` が言う。
+        rec.ports_changed = false;
         let entry = rec.registry_entry(device);
         registry_insert(&self.registry, rec.token, entry);
         true
@@ -1006,6 +1010,7 @@ impl PluginHost {
             rescan: None,
             lost_values: param_rescan::LostValues::default(),
             refit_params: false,
+            ports_changed: false,
         };
         let entry = rec.registry_entry(device);
         if rebuild {
@@ -1153,7 +1158,7 @@ impl PluginHost {
                 self.emit_lost(*device, &e);
                 continue;
             }
-            rec.restarts.activated_since(started);
+            rec.activated_since(started);
             reinitialised.push(*device);
             restored.insert(token, entry);
         }
