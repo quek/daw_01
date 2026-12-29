@@ -65,17 +65,16 @@ ffmpeg-env:
 build: target-size-notice ffmpeg-env
 	cargo build $(RUN_PKGS)
 
-# `cargo run -p daw_gui` は daw_gui だけを選んだビルドで、`build` とは依存の feature が一部違う (editor_shell の smithay が
-# 足す分)。cargo は実行ファイルを feature の hash ごとに別に残すので、行き来しても作り直しにはならない
-# (docs/plan_wayland_native.md §13.1)。
+# `cargo run -p daw_gui` は使わない: daw_gui だけを選ぶと依存の feature が一部変わり (docs/plan_wayland_native.md §13.1)、
+# コードを変えるたびに daw_gui をもう 1 回ビルドする。
 run: preflight-no-app build
-	cargo run -p daw_gui
+	"$(CURDIR)/target/debug/daw_gui"
 
 release: target-size-notice ffmpeg-env
 	cargo build --release $(RUN_PKGS)
 
 run-release: preflight-no-app release
-	cargo run -p daw_gui --release
+	"$(CURDIR)/target/release/daw_gui"
 
 # 実行系 target の前提条件。daw_gui が起動していたら明示エラーで止める
 # (詳細と迂回方法は scripts/preflight_no_running_app.sh の冒頭コメント)。

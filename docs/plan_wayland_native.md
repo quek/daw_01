@@ -699,10 +699,10 @@ pub enum EditorNoticeKind { DmabufRejected, ImeUnavailable }
 
 - feature の統一: smithay の `xwayland` は x11rb に `composite` / `randr` / `res` / `sync` を足し、wayland-protocols(-wlr) に `server`、rustix /
   getrandom / profiling / tracing にも feature を足す。`cargo build -p daw_gui` と `make build` (editor_shell を含む) で daw_gui の木の feature が
-  8 crate ずれる [verified: P1、`cargo tree --target x86_64-unknown-linux-gnu`]。**ただし作り直しにはならない**: cargo は実行ファイルを
-  feature の hash ごとに `target/debug/build/daw_gui/<hash>/out/daw_gui-<hash>` へ別に残し、`target/debug/daw_gui` は hardlink を張り替えるだけ
-  [verified: 4 通りが並んで残っている]。最初に 1 回ずつ余分にコンパイルするだけなので、daw_gui に smithay の server 側の feature を背負わせて揃える
-  ことはしない。
+  ずれる [verified: P1 は 8 crate、2026-12-29 は 6 crate。`cargo tree --target x86_64-unknown-linux-gnu`]。cargo は実行ファイルを feature の
+  hash ごとに別に残し、`target/debug/daw_gui` は hardlink を張り替えるだけなので、行き来するだけでは作り直さない。**ただしコードを変えると、
+  どちらもビルドし直す**。だから `make run` は `cargo run -p daw_gui` を使わず、`make build` の exe をそのまま起動する。増えるのは
+  smithay が使う分の口だけで、daw_gui の動きは変わらない。daw_gui に smithay の server 側の feature を背負わせて揃えることはしない。
 
 ### 13.2 供給元とライセンスの検査
 
@@ -790,8 +790,7 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
   hints → min/max、override-redirect → xdg_popup の最小形を**木の規則ごと** (§6.4)、`wire_str`、`catch_unwind`)。daw_plugin_host の同期 `fn main`、
   `--editor-shell nested`、`shell_link.rs`。daw_gui からは届かない (`--editor-selftest` からしか使わない) が、`#[tokio::main]` の撤去は全モードに入る。
 - 基盤 (§15): `scripts/wl_headless.sh` / `scripts/test_wayland.sh`、`make test-wayland`、試験用の X client、devShell の追加物。
-- 依存の作業: smithay の git、sctk 0.21、calloop 0.14、x11rb 0.14 が Cargo.lock に入るのはこの段階なので、`make audit` / `make license-check`、`deny.toml` の `[sources]`、`lockfile_guard.py` の git の検査をここで済ませる (§13)。feature の和は、作り直しが
-  起きないと確かめたので揃えない (§13.1)。`TEST_PKG_NAMES` と `members` に editor_shell、`arch_lint.sh` の `rs_dirs` と
+- 依存の作業: smithay の git、sctk 0.21、calloop 0.14、x11rb 0.14 が Cargo.lock に入るのはこの段階なので、`make audit` / `make license-check`、`deny.toml` の `[sources]`、`lockfile_guard.py` の git の検査をここで済ませる (§13)。feature の和は揃えない (§13.1)。`TEST_PKG_NAMES` と `members` に editor_shell、`arch_lint.sh` の `rs_dirs` と
   common 依存の検査に editor_shell を足す。CLAUDE.md の Development Workflow に `make test-wayland` を 1 行足す。
 - 自動の検証 (`make test-wayland`): 私設の sway headless の中で、試験用の X client (既知の色の 400x300 の窓) を出し、
   - toplevel が 1 枚あって app_id が正しい / `grim -T` の画素が正しい / 仮想ポインタのクリックが正しい座標で X に届く / ✕ で `WM_DELETE_WINDOW` が届く /
