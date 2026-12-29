@@ -143,6 +143,47 @@ fn 保存の直前に受け取らせた編集は保存で降り_残った編集�
     }
 }
 
+/// 「保存して閉じる」で設定を取れなければ、閉じずにやめる (同じ失敗を繰り返して保存し続けない)。
+#[test]
+fn 保存して閉じるは_設定を取れなければやめる() {
+    let dir = tempfile::tempdir().unwrap();
+    for (error, window_edits) in [(Some("失敗"), WindowEdits::Reported), (None, WindowEdits::Left)] {
+        let (mut app, mut plugin_rx, device_id) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
+        plugin_edited(&mut app, device_id);
+        app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        app.handle_event(AppEvent::DirtyGuardSave);
+        assert_eq!(requests(&drain(&mut plugin_rx)), 1);
+        let entry = SlotState { device_id, data: Some(vec![2]), controller_state: None, ara_archive: None, error: error.map(Into::into), editor_touch: 0, window_edits };
+        let (project, request) = (app.pk(), app.awaited_state_request());
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
+        assert_eq!(requests(&drain(&mut plugin_rx)), 0, "保存し直さない");
+        assert!(app.cur.song_doc.is_dirty() && app.ui_ephemeral.guard_after_save.is_none());
+        assert!(!app.shutdown.is_shutting_down());
+        assert!(!app.ui_ephemeral.status_message.is_empty(), "閉じなかった理由を出す");
+    }
+}
+
+/// 設定を取れなかった保存では、窓での変更が入ったとは言えない。触っていなければ、失敗しても未保存にしない。
+#[test]
+fn 設定を取れなかった保存は_窓での変更の印を降ろさない() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _plugin_rx, device_id) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
+    for (edited, data) in [(false, None), (true, None), (true, Some(vec![2]))] {
+        if edited {
+            plugin_edited(&mut app, device_id);
+        }
+        app.handle_event(AppEvent::Save);
+        let error = Some("失敗".into());
+        let entry = SlotState { device_id, data, controller_state: None, ara_archive: None, error, editor_touch: 0, window_edits: Default::default() };
+        let (project, request) = (app.pk(), app.awaited_state_request());
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
+        assert_eq!(app.cur.song_doc.is_dirty(), edited);
+    }
+    app.handle_event(AppEvent::Save);
+    respond(&mut app, device_id, &[3]);
+    assert!(!app.cur.song_doc.is_dirty(), "取れたら降りる");
+}
+
 #[test]
 fn 消した_device_宛ての遅れた報告は未保存にしない() {
     let dir = tempfile::tempdir().unwrap();

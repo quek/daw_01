@@ -6,7 +6,7 @@ use crate::state::*;
 use crate::app_types::*;
 use crate::handler::device_guard::{self, DeviceOp};
 use crate::handler::history::PluginStateWriteBack;
-use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState};
+use crate::handler::plugin_dirty::SavedPluginState;
 use common::model::InstrumentSource;
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, EditorRoute, PluginCommand, SlotState};
@@ -1208,7 +1208,10 @@ impl AppData {
                 let mut snapshot =
                     snapshot.unwrap_or_else(|| Box::new(self.song_to_save()));
                 write_back.apply(&mut snapshot);
-                let saved = SavedPluginState { through_edits: plugin_edits, digest: PluginStateDigest::of(&states) };
+                let saved = SavedPluginState::new(&states, plugin_edits);
+                if !saved.complete && failed.is_empty() {
+                    self.ui_ephemeral.status_message = "プラグインの窓で変えた設定が、まだ保存に入っていません。もう一度保存してください".into();
+                }
                 self.finish_save(snapshot, path, snap_epoch, Some(saved));
             }
             PendingStateRequest::Baseline => self.finish_plugin_state_baseline(&states),

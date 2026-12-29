@@ -334,6 +334,82 @@ fn a_failed_state_save_keeps_the_knobs_and_says_so() {
     fresh.state_load(&saved).unwrap();
 }
 
+/// プラグインの save が失敗しても、前に保存したプロパティ (選んだファイルなど) を消さない。つまみは今の値。
+#[test]
+fn a_failed_state_save_keeps_the_properties_saved_before() {
+    use lv2_sys::{LV2_Feature, LV2_State_Handle, LV2_State_Interface, LV2_State_Retrieve_Function, LV2_State_Store_Function};
+    static FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// `atom:String` と鍵の URID。
+    static URIDS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+    const FILE: &[u8] = b"/tmp/piano.sf2\0";
+    static RESTORED: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    unsafe extern "C" fn save(
+        _: LV2_Handle,
+        store: LV2_State_Store_Function,
+        state: LV2_State_Handle,
+        flags: u32,
+        _: *const *const LV2_Feature,
+    ) -> u32 {
+        if FAILS.load(Ordering::Relaxed) {
+            return lv2_sys::LV2_State_Status_LV2_STATE_ERR_UNKNOWN;
+        }
+        let [ty, key] = [0, 1].map(|i| URIDS[i].load(Ordering::Relaxed));
+        unsafe { store.unwrap()(state, key, FILE.as_ptr().cast(), FILE.len(), ty, flags) }
+    }
+    unsafe extern "C" fn restore(
+        _: LV2_Handle,
+        retrieve: LV2_State_Retrieve_Function,
+        state: LV2_State_Handle,
+        _: u32,
+        _: *const *const LV2_Feature,
+    ) -> u32 {
+        let (mut size, mut ty, mut flags) = (0, 0, 0);
+        let key = URIDS[1].load(Ordering::Relaxed);
+        let value = unsafe { retrieve.unwrap()(state, key, &raw mut size, &raw mut ty, &raw mut flags) };
+        let value = if value.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(value.cast::<u8>(), size) } };
+        *RESTORED.lock().unwrap() = value.to_vec();
+        0
+    }
+    unsafe extern "C" fn extension(_: *const std::ffi::c_char) -> *const c_void {
+        static STATE: LV2_State_Interface = LV2_State_Interface { save: Some(save), restore: Some(restore) };
+        (&raw const STATE).cast()
+    }
+    let with_file = || {
+        let p = load(EPIANO, 48_000.0);
+        p.replace_extension_data(extension);
+        let urid = p.world_urid();
+        URIDS[0].store(urid.map_bytes(lv2_sys::LV2_ATOM__String), Ordering::Relaxed);
+        URIDS[1].store(urid.map(c"http://example.org/file"), Ordering::Relaxed);
+        p
+    };
+    let set = |p: &Lv2Plugin, value| process(p, &[], &[TimedParamEvent::global(0, EPIANO_DECAY, value, ParamEventKind::Value)], &[]);
+    let restored = |saved: &[u8]| {
+        let mut fresh = with_file();
+        fresh.state_load(saved).unwrap();
+        (std::mem::take(&mut *RESTORED.lock().unwrap()), fresh.control_value(EPIANO_DECAY))
+    };
+
+    let mut p = with_file();
+    start(&mut p, 48_000.0);
+    set(&p, 0.25);
+    let saved = p.state_save().unwrap().unwrap();
+    assert_eq!(restored(&saved), (FILE.to_vec(), Some(0.25)), "前提: ふつうに保存できる");
+
+    // 保存できた後の失敗と、開いた曲の設定のままの失敗。
+    let mut opened = with_file();
+    opened.state_load(&saved).unwrap();
+    start(&mut opened, 48_000.0);
+    FAILS.store(true, Ordering::Relaxed);
+    for (p, value) in [(p, 0.5f32), (opened, 0.75)] {
+        set(&p, value.into());
+        for _ in 0..2 {
+            let (saved, reason) = p.state_save_partial().unwrap();
+            assert!(reason.is_some(), "失敗は知らせる");
+            assert_eq!(restored(&saved.unwrap()), (FILE.to_vec(), Some(value)));
+        }
+    }
+}
+
 /// 窓からのメッセージを受けた `run` が worker に頼んだ仕事 (ファイルの読み込み) は、応答がプラグインに渡るまで「処理を
 /// 待っている編集」。頼み続けるプラグインでも、編集の後に頼んだ分は待たない。
 #[test]

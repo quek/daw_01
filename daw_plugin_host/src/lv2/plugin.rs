@@ -20,6 +20,7 @@
 //! restore は Instantiation class (`run` / `work` と並行に呼べない) — daw_01 は読み込み直後 (publish 前) と
 //! instantiate し直した直後にだけ restore し、worker の gate ([`super::worker::Worker::instantiation_lock`]) を持つ。
 
+use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 use std::sync::{Arc, MutexGuard};
@@ -156,6 +157,8 @@ pub struct Lv2Plugin {
     reported_latency: u32,
     /// instantiate し直した後に戻せなかった状態。保存にはこれを返す。
     unrestored: Option<CString>,
+    /// 最後に読み込んだ・保存できた状態。プラグインの save が失敗したら、プロパティ (選んだファイルなど) はここから取る。
+    last_state: RefCell<Option<CString>>,
 }
 
 // SAFETY: lilv の world / plugin / instance は plugin-main スレッドからだけ呼ぶ (main half は plugin-main が所有する)。
@@ -230,6 +233,7 @@ impl Lv2Plugin {
             callbacks,
             reported_latency: 0,
             unrestored: None,
+            last_state: RefCell::default(),
         };
         me.load_default_state();
         Ok(me)
@@ -255,6 +259,11 @@ impl Lv2Plugin {
     pub(super) fn replace_extension_data(&self, f: unsafe extern "C" fn(*const c_char) -> *const c_void) {
         let descriptor = lv2_sys::LV2_Descriptor { extension_data: Some(f), ..*self.instance.descriptor() };
         unsafe { (*self.instance.raw).lv2_descriptor = Box::leak(Box::new(descriptor)) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn world_urid(&self) -> &super::world::UridMapper {
+        self.world.urid()
     }
 
     /// 作り直した実体に `saved` を戻せなかった後にする。
@@ -317,16 +326,34 @@ impl Lv2Plugin {
         PortValueCtx { layout: &self.layout, shared: &self.shared, types: self.value_types, scratch: std::cell::Cell::new(0.0) }
     }
 
-    /// lilv の state を Turtle の文字列で。プラグインの save が失敗しても、ポートの値は入っている (lilv はプロパティだけを
-    /// 捨てる)。そのときは理由も返す。
+    /// lilv の state を Turtle の文字列で。プラグインの save が失敗したら、ポートの値は今の物、プロパティは最後に読み込んだ・
+    /// 保存できた物にして (無ければ無し)、理由も返す。
     fn save_state_string(&self) -> Result<(CString, Option<String>)> {
         if let Some(kept) = &self.unrestored {
             return Ok((kept.clone(), None));
         }
+        let (state, status) = self.state_string(None)?;
+        let Err(failed) = super::state::check("save", status) else {
+            self.last_state.replace(Some(state.clone()));
+            return Ok((state, None));
+        };
+        let state = match &*self.last_state.borrow() {
+            Some(last) => {
+                let (state, status) = self.state_string(Some(&super::state::properties(&self.world, last)))?;
+                super::state::check("save", status)?;
+                state
+            }
+            None => state,
+        };
+        Ok((state, Some(failed.to_string())))
+    }
+
+    /// 今の状態 (Turtle) と、プラグインの save の status。`kept` = プラグインに聞かずに入れるプロパティ。
+    fn state_string(&self, kept: Option<&[super::state::Property]>) -> Result<(CString, lv2_sys::LV2_State_Status)> {
         let urid = self.world.urid();
         let ctx = self.port_value_ctx();
         let flags = (lv2_sys::LV2_State_Flags::LV2_STATE_IS_POD | lv2_sys::LV2_State_Flags::LV2_STATE_IS_PORTABLE).0;
-        let (state, status) = super::state::with_status(self.instance.rt(), |instance| unsafe {
+        let (state, status) = super::state::with_status(self.instance.rt(), kept, |instance| unsafe {
             ffi::lilv_state_new_from_instance(
                 self.plugin,
                 instance,
@@ -349,13 +376,14 @@ impl Lv2Plugin {
         anyhow::ensure!(!s.is_null(), "lilv_state_to_string failed");
         let out = unsafe { CStr::from_ptr(s) }.to_owned();
         unsafe { ffi::lilv_free(s.cast()) };
-        Ok((out, super::state::check("save", status).err().map(|e| e.to_string())))
+        Ok((out, status))
     }
 
     fn restore_state_string(&mut self, turtle: &CStr) -> Result<()> {
         let urid = self.world.urid();
         let state = unsafe { ffi::lilv_state_new_from_string(self.world.raw(), urid.map_ptr(), turtle.as_ptr()) };
         anyhow::ensure!(!state.is_null(), "not a valid LV2 state (lilv_state_new_from_string failed)");
+        self.last_state.replace(Some(turtle.to_owned()));
         self.restore_state(state)?;
         self.unrestored = None;
         Ok(())
@@ -386,7 +414,7 @@ impl Lv2Plugin {
     fn restore_state(&mut self, state: *mut ffi::LilvState) -> Result<()> {
         let ctx = self.port_value_ctx();
         let _gate = self.instance.instantiation_lock();
-        let ((), status) = super::state::with_status(self.instance.rt(), |instance| unsafe {
+        let ((), status) = super::state::with_status(self.instance.rt(), None, |instance| unsafe {
             ffi::lilv_state_restore(
                 state,
                 instance,

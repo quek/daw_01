@@ -64,6 +64,9 @@ impl PluginStateDigest {
 
 /// 保存が plugin から取り直してファイルに書いた state。
 pub(crate) struct SavedPluginState {
+    /// 全部の device の今の設定が取れた。取れなかった物 (`SlotState::error`・[`WindowEdits::Left`]) があれば、窓での変更が
+    /// 抜けたかもしれないので、未保存の印を降ろさない。
+    pub complete: bool,
     /// その `RequestAllStates` を送った時点の `SongDoc::plugin_edits` (ここまでがファイルに入った)。
     pub through_edits: u64,
     pub digest: PluginStateDigest,
@@ -166,6 +169,13 @@ impl PluginStateBaseline {
         let mut ids: Vec<u64> = states.iter().map(|s| s.device_id).filter(|id| compared(id) && differs(id)).collect();
         ids.sort_unstable();
         ids
+    }
+}
+
+impl SavedPluginState {
+    pub(crate) fn new(states: &[SlotState], through_edits: u64) -> Self {
+        let complete = states.iter().all(|s| s.error.is_none() && s.window_edits != WindowEdits::Left);
+        Self { complete, through_edits, digest: PluginStateDigest::of(states) }
     }
 }
 

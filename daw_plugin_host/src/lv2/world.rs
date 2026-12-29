@@ -398,6 +398,12 @@ impl UridMapper {
         id
     }
 
+    /// いままでに振った URID の全部。
+    pub fn known(&self) -> std::ops::RangeInclusive<LV2_URID> {
+        let t = self.table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        1..=LV2_URID::try_from(t.uris.len()).unwrap_or(LV2_URID::MAX)
+    }
+
     /// `lv2_sys` の URI 定数 (NUL 終端の byte 列) を map する。
     pub fn map_bytes(&self, uri: &[u8]) -> LV2_URID {
         CStr::from_bytes_with_nul(uri).map_or(0, |c| self.map(c))
