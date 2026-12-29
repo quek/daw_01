@@ -5,7 +5,7 @@
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::event::{AppEvent, PhysicalSize};
+use crate::event::PhysicalSize;
 
 /// マウスカーソル形状。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,10 +39,6 @@ pub enum CursorIcon {
 /// アプリから受け取った raw window handle を保持する型に対し、`HasWindowHandle` /
 /// `HasDisplayHandle` / `WindowBackend` を実装すれば、`daw_ui_renderer::Renderer<W>`
 /// にそのまま渡せる。
-///
-/// プラグイン host が `on_frame` 等で frame push する場合は、
-/// [`drive_one_frame`](crate::winit_backend::drive_one_frame) を host 側ループから
-/// 呼べば、winit と同じ frame driver で動く。
 pub trait WindowBackend: HasWindowHandle + HasDisplayHandle {
     /// 物理ピクセル単位の現在サイズ。
     fn inner_size(&self) -> PhysicalSize;
@@ -85,15 +81,4 @@ pub trait WindowBackend: HasWindowHandle + HasDisplayHandle {
 
     /// ウィンドウタイトル更新。
     fn set_title(&self, title: &str);
-}
-
-/// アプリ実装が提供する描画/更新フック。
-///
-/// プラットフォーム層がイベントループを所有し、各イベントで呼び返す。
-pub trait AppHost {
-    /// プラットフォームから流れてきたイベントを処理。
-    fn on_event(&mut self, ev: AppEvent);
-
-    /// 描画タイミングで呼ばれる。返り値が `true` なら再描画を要求し続ける。
-    fn on_render(&mut self) -> bool;
 }

@@ -316,12 +316,6 @@ palette! {
         selection_ring_outer: Color::rgb(1.00, 1.00, 1.00), Color::rgb(1.00, 1.00, 1.00);
         /// 選択の 2 重リング 内側 (暗)。
         selection_ring_inner: Color::rgb(0.08, 0.09, 0.12), Color::rgb(0.08, 0.09, 0.12);
-
-        // ===== デバッグ HUD (Ctrl+F1) — 任意の内容の上に出るので極性固定 =====
-
-        debug_overlay_bg: Color::rgba(0.05, 0.06, 0.10, 0.85), Color::rgba(0.05, 0.06, 0.10, 0.85);
-        debug_overlay_border: Color::rgba(0.55, 0.85, 0.65, 0.55), Color::rgba(0.55, 0.85, 0.65, 0.55);
-        debug_text: Color::rgb(0.85, 0.95, 0.85), Color::rgb(0.85, 0.95, 0.85);
     }
 }
 
@@ -654,9 +648,6 @@ mod tests {
             "row_dim_ink",
             "selection_ring_outer",
             "selection_ring_inner",
-            "debug_overlay_bg",
-            "debug_overlay_border",
-            "debug_text",
         ];
         let dark = Palette::dark();
         let light = Palette::light();

@@ -257,8 +257,6 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: "daw.auto_warp_clip", keys: &["Alt+W"], category: ShortcutCategory::AudioEditor, description: "選択オーディオクリップを自動ワープ (transient を拍グリッドに整列)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // ----- ヘルプ -----
     ShortcutDef { name: "daw.toggle_help", keys: &["F1"], category: ShortcutCategory::Help, description: "このショートカット一覧を開く / 閉じる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    // ----- 開発用 (一覧には出さない) -----
-    ShortcutDef { name: "debug_overlay_toggle", keys: &["Ctrl+F1"], category: ShortcutCategory::Help, description: "デバッグオーバーレイ", hidden: true, forward_from_external_window: false, typing_only: false, repeatable: false },
     // NOTE: `daw.synthesize_vocal` (旧 V) は PR-V4 で builtin VOICEVOX plugin の
     // 自動 synth に置き換わり dispatch から削除された。死蔵 bind なのでこのテーブルにも
     // 載せない (= キー登録もしない)。再 synth は notes を編集すれば自動 trigger される。

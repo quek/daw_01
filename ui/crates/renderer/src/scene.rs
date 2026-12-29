@@ -643,12 +643,6 @@ impl Scene {
         self.popup_primitives.iter().filter(|p| matches!(p, Primitive::Rect(_))).count()
     }
 
-    /// popup pass の glyph primitive の数。
-    #[must_use]
-    pub fn popup_glyph_count(&self) -> usize {
-        self.popup_primitives.iter().filter(|p| matches!(p, Primitive::Glyph(_))).count()
-    }
-
     /// popup pass の rect primitive を call order で iterate。
     pub fn iter_popup_rects(&self) -> impl Iterator<Item = &RectCommand> {
         self.popup_primitives.iter().filter_map(|p| match p {
