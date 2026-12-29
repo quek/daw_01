@@ -602,7 +602,7 @@ impl AppData {
     }
 
     /// `device_id` が自分のエディタ窓を開ける plugin か (`has_embedded_gui` = plugin DB が SSoT)。
-    fn device_has_editor_window(&self, device_id: u64) -> bool {
+    pub(crate) fn device_has_editor_window(&self, device_id: u64) -> bool {
         let song = self.cur.song_doc.song();
         song.plugin_by_id(device_id).is_some_and(|d| !d.ports.is_video() && self.has_embedded_gui(d.format, &d.plugin_id))
     }

@@ -253,6 +253,43 @@ fn a_hybrid_instrument_is_marked_on_load_and_then_stays_clean() {
     assert!(!reopen(no_input).0, "音声入力の無い楽器は port で分かる");
 }
 
+/// 走査し直した DB は、読み込み済みの plugin にも効く (背景のタブも): 楽器と分かれば焼き込みの印が付き、エディタがあると
+/// 分かれば、行のボタンが [GUI] に変わって閉じられなくなる Par は閉じる。
+#[test]
+fn a_rescan_applies_to_the_loaded_plugins() {
+    let (mut app, _audio_rx, _plugin_rx, _dispatcher) = support::build_app();
+    let mut found = (**app.ipc.plugin_db.as_ref().unwrap()).clone();
+    let index = found.entries().iter().position(|e| e.id == "test.fx").unwrap();
+    let mut before = found.clone();
+    before.update_entry(index, |e| e.has_embedded_gui = false);
+    app.ipc.plugin_db = Some(std::sync::Arc::new(before));
+    found.update_entry(index, |e| e.features = vec!["instrument".into(), "audio-effect".into()]);
+    let ports = PortConfig { has_note_input: true, has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
+    let par = common::model::RackPanelKey::Device(5004);
+    let first = app.cur.key;
+    for _ in 0..2 {
+        app.edit_song(|song| {
+            let plugin = PluginInstance { id: 5004, ..PluginInstance::with_ports("test.fx".into(), PluginFormat::Clap, ports) };
+            song.tracks[0].devices.push(Device::Plugin(plugin));
+        });
+        app.handle_event(AppEvent::Device(daw_gui::event_device::DeviceEvent::ToggleRackPanel(par)));
+        assert!(app.rack_panel_open(par));
+        if app.cur.key == first {
+            app.handle_event(AppEvent::New);
+        }
+    }
+    assert_ne!(app.cur.key, first);
+    *app.ipc.rescan_result.lock().unwrap() = Some(found);
+    app.handle_event(AppEvent::PluginDbRescanCompleted);
+    for key in [first, app.cur.key] {
+        app.with_project(key, |app| {
+            assert!(app.cur.song_doc.song().plugin_by_id(5004).unwrap().hybrid_instrument);
+            assert!(!app.rack_panel_open(par));
+        })
+        .unwrap();
+    }
+}
+
 /// r.md #129 F-G3: v38 (内蔵ストリップ時代) の曲を開いた直後も clean。migration が組み込み native を
 /// 補い、レーンの住所を実 id に書き換えるのは **読み込みの一部** で、編集ではない。新規タブも同じ。
 #[test]
