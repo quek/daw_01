@@ -475,7 +475,11 @@ impl ModTickRunner {
             }
         }
 
-        if std::mem::take(&mut self.table_arrived) && self.plan.needs_table() {
+        // 表は曲の位置だけで決まる位相。それで鳴っていない間は、続きのまま進む (次のシークから使う)。
+        if std::mem::take(&mut self.table_arrived)
+            && self.plan.needs_table()
+            && self.follows_the_arrangement(song, index, rows, inputs.recording_lanes)
+        {
             let next = self.first_tick + self.marks.len() as i64;
             common::mod_graph::locate(
                 &self.plan,
@@ -521,6 +525,17 @@ impl ModTickRunner {
         self.plane.set_lead(MOD_TICK_FRAMES - rem);
         self.plane.set_first_sample(start_sample);
         self.build_spans(frames, MOD_TICK_FRAMES - rem);
+    }
+
+    /// 速さや深さのレーンが、この buffer でどれもアレンジの線のとおりに鳴っているか (セルも、録音中のつまみも無い)。
+    fn follows_the_arrangement(&self, song: &Song, index: &SongIndex, rows: &RowSourceTable, recording: Option<&RecordingLanes>) -> bool {
+        self.plan.lanes.iter().all(|l| {
+            let Some(at) = index.store_at(l.owner) else { return true };
+            let Some(view) = index.store(song, at).enabled_lane(&l.target) else { return true };
+            let row = rows.store_rows(at).lane(view.pos);
+            [phase_at_frame(row, 0), row.tail] == [RowPhase::Arranger; 2]
+                && !recording.is_some_and(|lanes| is_recording(lanes, l.owner, &l.target))
+        })
     }
 
     /// 1 刻み評価して行を積む。
@@ -1330,6 +1345,43 @@ mod tests {
         for first in (900..=1024).step_by(4) {
             assert_same(&export, &walk(&song, &[first, 700, 700, 1672 - first]));
         }
+    }
+
+    /// セルが速さのレーンを鳴らしている間に位相表が届いても、アレンジの線の位相へは跳ばない。
+    #[test]
+    fn 位相表が届いてもセルで動くlfoは跳ばない() {
+        let mut song = Song {
+            tracks: vec![Track { id: 1, ..Default::default() }],
+            mod_sources: vec![lfo(1, 1, 2.0)],
+            ..Default::default()
+        };
+        let mut lane = AutomationLane::new(AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 2.0);
+        let scene_id = song.push_scene();
+        let clip = curve_clip(&mut song, 1, 4.0, &[(0.0, 5.0)]);
+        lane.put_session_clip(SessionAutomationClip { scene_id, clip, launch: LaunchSettings::default() });
+        lane.launcher = RowPlayback::Launcher { clip_id: 1 };
+        song.push_lane(1, lane);
+        song.enforce_edit_invariants();
+        let index = SongIndex::build(&song);
+        let run = |arrives: bool| {
+            let (mut r, mut launcher) = (runner(&song, &index), LauncherRuntime::for_song(&song));
+            assert!(r.plan.needs_table(), "前提: 位相表に載る");
+            let mut out = Vec::new();
+            for at in (0..30_u64).map(|b| b * 700) {
+                if arrives && at == 10_500 {
+                    let table = r.table.clone();
+                    r.set_table(table);
+                }
+                let head = r.mark_at(at, SR).expect("続きの位置");
+                #[allow(clippy::cast_possible_truncation)]
+                let span = BufferSpan::new(head.beat, head.bpm as f32, SR, 700);
+                let rows = launcher.update(&song, &index, span, LaunchQuantize::Off, true);
+                r.run_buffer(&song, &index, rows, at, 700, SR, TickInputs::default());
+                out.extend((0..700).map(|f| r.plane().scalar_at_frame(1, f)));
+            }
+            out
+        };
+        assert_same(&run(false), &run(true));
     }
 
     /// 区間割りは buffer 頭が刻みの途中でも、以降の境界が絶対位置に揃う。
