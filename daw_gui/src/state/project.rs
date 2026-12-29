@@ -379,6 +379,15 @@ pub struct ProjectView {
     pub plugin_editor_panels: std::collections::HashMap<u64, common::model::EditorPanelPlace>,
 }
 
+/// 予約した、ピアノロールの表示合わせ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingFit {
+    /// 予約したときに開いていたクリップ。
+    pub shown: Vec<ClipKey>,
+    /// 選んだ範囲に合わせる (`false` = クリップ全体)。
+    pub to_range: bool,
+}
+
 /// 旧 `UiEphemeral` の per-project 部分 (hover / rename / スクラブ / テクスチャキャッシュ等、
 /// Song スコープの id で引く一時状態)。
 pub struct ProjectEphemeral {
@@ -636,7 +645,8 @@ pub struct ProjectEphemeral {
     /// 確定したフレームの Edit 内で消費 → `fit_piano_roll_to_clip` を再実行する。
     /// これが無いと「Piano Roll タブ未表示で clip を選択 → タブを開いても fit
     /// されない、 2 回目以降のみ fit」 という初回 fit 喪失バグになる。
-    pub pending_pianoroll_fit: bool,
+    /// 描くまでに開くクリップが替わったら捨てる (替わった先の、覚えてある表示を上書きしない)。
+    pub pending_pianoroll_fit: Option<PendingFit>,
     /// r.md #63: arrangement widget が分割した **`lanes` Rect の実寸** (px)。
     /// ruler と Arranger (section) 帯を除いた、 track 行が実際に描かれ scissor される領域。
     /// `last_pianoroll_grid_size` と同じ「レイアウト SSoT が返した実 rect を記録する」 idiom で、
@@ -1069,7 +1079,7 @@ impl ProjectState {
                 inspector_scroll_floor: None,
                 rack_panel_heights: std::collections::HashMap::new(),
                 last_pianoroll_grid_size: (0.0, 0.0),
-                pending_pianoroll_fit: false,
+                pending_pianoroll_fit: None,
                 last_arrange_lanes_size: (0.0, 0.0),
                 last_arrange_rows: Vec::new(),
                 open_sidechain_panel: None,

@@ -2,6 +2,7 @@
 //!
 //! 普段は選択から求める。ノートの面 (選ぶ・動かす・描く・空白のクリック) が範囲を書くと、範囲はそのノートの所だけに
 //! なるので、そのとき出ていたクリップを [`PianorollOpened`] に覚えて出し続ける。アレンジ・セルの面で選び直すと空に戻る。
+use crate::state::project::PendingFit;
 use crate::app_types::EditSurface;
 use crate::state::*;
 use common::model::{ClipKey, LaneRef, PianoRollViewState, Song, TimeSelection};
@@ -44,6 +45,19 @@ pub(crate) fn clip_range(song: &Song, clips: &[ClipKey]) -> Option<TimeSelection
 }
 
 impl AppData {
+    /// 歌詞の帯が出入りすると、グリッドの高さが変わる。測り直してからもう 1 度合わせるよう予約する。
+    pub(super) fn refit_when_lyric_strip_moves(&mut self, shown: &[ClipKey], to_range: bool) {
+        if self.cur.peph.lyric_strip.measured_with_vocal != self.lyric_strip_track(shown).is_some() {
+            self.cur.peph.pending_pianoroll_fit = Some(PendingFit { shown: shown.to_vec(), to_range });
+        }
+    }
+
+    /// 予約してあった表示合わせを、グリッドの大きさを測った後に行う。
+    pub(crate) fn run_pending_piano_roll_fit(&mut self) {
+        let Some(fit) = self.cur.peph.pending_pianoroll_fit.take().filter(|fit| fit.shown == self.shown_pianoroll_clips()) else { return };
+        if fit.to_range { self.fit_piano_roll_to_range() } else { self.fit_piano_roll_to_clip() }
+    }
+
     /// ピアノロールに同時表示する MIDI クリップ群。**何を出すかの答えはこの 1 つ** — 開いているクリップ
     /// ([`PianorollOpened`]) が残っていれば開いた順に、無ければ選択から ([`Self::clips_to_open`])。
     #[must_use]

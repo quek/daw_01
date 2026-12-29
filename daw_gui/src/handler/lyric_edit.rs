@@ -2,9 +2,11 @@
 //!
 //! 打っている文をここにも写す: 欄が描かれなくなる操作 (キーでのタブの切り替え・保存) でも、打った字を曲に書ける。
 
+use std::collections::{HashMap, HashSet};
+
 use common::lyric_lines::{self, LineEdit, LinePlace};
 use common::lyric_text;
-use common::model::{ClipContent, MidiContent, Song, Track};
+use common::model::{Clip, ClipContent, MidiContent, Song, Track, same_beat};
 use daw_ui_core::LineStep;
 
 use crate::app::{AppData, ClipKey};
@@ -31,6 +33,8 @@ pub struct LyricEdit {
     pub typed: Option<String>,
     /// 欄を見分ける番号。開くたびに替わる。
     pub serial: u64,
+    /// `place` が指している本文。
+    body: String,
 }
 
 /// 欄の閉じ方。
@@ -79,13 +83,67 @@ impl AppData {
             self.ui_ephemeral.status_message = "書き出し中は編集できません".into();
             return;
         }
-        if self.reject_write_if_pianoroll_locked(clip) || midi(self.cur.song_doc.song(), clip).is_none() {
+        if self.reject_write_if_pianoroll_locked(clip) {
             return;
         }
+        let Some(body) = midi(self.cur.song_doc.song(), clip).map(|c| c.lyric_text.clone()) else { return };
         self.open_in_piano_roll(clip);
         let strip = &mut self.cur.peph.lyric_strip;
         strip.opened += 1;
-        strip.edit = Some(LyricEdit { clip, place, caret, typed: None, serial: strip.opened });
+        strip.edit = Some(LyricEdit { clip, place, caret, typed: None, serial: strip.opened, body });
+    }
+
+    /// 取り消し・やり直しで本文が変わった後、開いている欄を同じ行に付いて行かせる。
+    pub(super) fn follow_lyric_edit(&mut self) {
+        let Some(mut edit) = self.cur.peph.lyric_strip.edit.take() else { return };
+        if let Some(c) = midi(self.cur.song_doc.song(), edit.clip).filter(|c| c.lyric_text != edit.body) {
+            let new = c.lyric_text.as_str();
+            let (place, caret) = lyric_lines::follow(&edit.body, new, edit.place, edit.caret);
+            // 行の中身が替わったら、カーソルを置き直す。
+            let kept = lyric_lines::line_text(&edit.body, edit.place) == lyric_lines::line_text(new, place);
+            let new = new.to_string();
+            if !kept && edit.typed.is_none() {
+                edit.caret = caret;
+                self.cur.peph.lyric_strip.opened += 1;
+                edit.serial = self.cur.peph.lyric_strip.opened;
+            }
+            (edit.place, edit.body) = (place, new);
+        }
+        self.cur.peph.lyric_strip.edit = Some(edit);
+    }
+
+    /// クリップ `clip` の歌詞の行 `(歌い始めの拍, クリップ, 行の頭)`。割った片なら、行を歌うノートが見えている片にする。歌うノートの
+    /// 無い行は、手前の行に続ける。
+    fn sung_lines(&self, clip: ClipKey) -> Vec<(f64, ClipKey, usize)> {
+        let song = self.cur.song_doc.song();
+        let (Some(c), Some(here), Some(track)) = (midi(song, clip), song.clip_by_key(clip), song.track_by_id(clip.track_id)) else {
+            return Vec::new();
+        };
+        let origin = here.content_origin_beat();
+        let same = |o: &&Clip| o.content_id == here.content_id && same_beat(o.content_origin_beat(), origin);
+        let pieces: Vec<&Clip> = if song.is_session_clip(clip) { vec![here] } else { track.clips.iter().filter(same).collect() };
+        let al = lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
+        let starts: HashMap<u32, f64> = c.notes.iter().map(|n| (n.id, n.start_beat)).collect();
+        let mut first: HashMap<usize, (f64, u32)> = HashMap::new();
+        for (id, slot) in &al.pairs {
+            if let (Some(slot), Some(&beat)) = (al.slots.get(*slot), starts.get(id))
+                && let Some(piece) = pieces.iter().find(|o| o.window_has_onset(beat))
+            {
+                first.entry(slot.line).or_insert((origin + beat, piece.id));
+            }
+        }
+        let mut at = (here.start_beat, here.id);
+        let line = |(i, l): (usize, &lyric_text::LyricLine)| {
+            at = first.get(&i).copied().unwrap_or(at);
+            (at.0, ClipKey { clip_id: at.1, ..clip }, l.range.start)
+        };
+        al.lines.iter().enumerate().map(line).collect()
+    }
+
+    /// クリップ `clip` の行 `place` を歌うノートが見えているクリップ。割った続きの行は、続きの片にある。
+    fn piece_singing(&self, clip: ClipKey, place: LinePlace) -> ClipKey {
+        let LinePlace::Line(at) = place else { return clip };
+        self.sung_lines(clip).into_iter().find(|l| l.2 == at).map_or(clip, |l| l.1)
     }
 
     /// 選んでいる最初のノートが歌う字の前にカーソルを置いて、その行を開く。歌う字の無いノートなら本文の終わりに、ノートを選んで
@@ -133,40 +191,50 @@ impl AppData {
                 };
                 if let Some(LineEdit { text, open, caret }) = next {
                     self.set_clip_lyric_text(edit.clip, text);
-                    self.open_lyric_edit(edit.clip, open, caret);
+                    self.open_lyric_edit(self.piece_singing(edit.clip, open), open, caret);
                 }
             }
             LyricFinish::Neighbor { typed, back } => {
-                let next = lyric_lines::write_then_step(text, edit.place, typed.as_deref(), back);
+                let (LinePlace::Line(at) | LinePlace::New(at)) = edit.place;
+                let (text, start) = typed.as_deref().map_or_else(|| (text.clone(), at), |typed| lyric_lines::write_line(text, edit.place, typed));
+                // 書いた行が残っていなければ、その位置には次の行が来ている。
+                let gone = typed.as_deref().map_or(matches!(edit.place, LinePlace::New(_)), |typed| typed.trim().is_empty());
                 if typed.is_some() {
-                    self.set_clip_lyric_text(edit.clip, next.text);
+                    self.set_clip_lyric_text(edit.clip, text);
                 }
-                if let Some((clip, line)) = next.line.map(|line| (edit.clip, line)).or_else(|| self.line_of_next_clip(edit.clip, back)) {
+                if let Some((clip, line)) = self.neighbor_line(edit.clip, (start, gone), back) {
                     self.open_lyric_edit(clip, LinePlace::Line(line), 0);
                 }
             }
         }
     }
 
-    /// 開いている同じトラックのクリップのうち、`clip` の次 (`back` なら前) の、歌詞のあるものの最初 (最後) の行。
-    fn line_of_next_clip(&self, clip: ClipKey, back: bool) -> Option<(ClipKey, usize)> {
+    /// 開いている同じトラックのクリップの行を歌う順に並べたときの、`clip` の位置 `at` の行の次 (`back` なら前)。`gone` = その行はもう無い。
+    fn neighbor_line(&self, clip: ClipKey, (at, gone): (usize, bool), back: bool) -> Option<(ClipKey, usize)> {
         let song = self.cur.song_doc.song();
-        if song.is_session_clip(clip) {
-            return None;
+        let content = |key: ClipKey| song.clip_by_key(key).map(|c| c.content_id);
+        let mine = content(clip)?;
+        let mut lines: Vec<(f64, ClipKey, usize)> = self.sung_lines(clip);
+        if !song.is_session_clip(clip) {
+            // 割った片やリンクは同じ歌詞なので、中身ごとに 1 回だけ。
+            let mut seen = HashSet::from([mine]);
+            let shown = self.shown_pianoroll_clips().into_iter().filter(|key| key.track_id == clip.track_id);
+            for key in shown.filter(|key| content(*key).is_some_and(|id| seen.insert(id))) {
+                lines.extend(self.sung_lines(key));
+            }
+            lines.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        let start = |key: &ClipKey| song.clip_by_key(*key).map_or(0.0, |c| c.start_beat);
-        let mut clips = self.shown_pianoroll_clips();
-        clips.retain(|key| key.track_id == clip.track_id);
-        clips.sort_by(|a, b| start(a).total_cmp(&start(b)));
-        if back {
-            clips.reverse();
-        }
-        let line = |key: ClipKey| {
-            let lines = lyric_text::parse(&midi(song, key)?.lyric_text);
-            let line = if back { lines.last() } else { lines.first() };
-            Some((key, line?.range.start))
+        let own = |l: &(f64, ClipKey, usize)| content(l.1) == Some(mine);
+        let start = song.clip_by_key(clip)?.start_beat;
+        // いまの行の後ろ / 前に来る最初のもの。
+        let next = if back {
+            let after = lines.iter().position(|l| own(l) && l.2 >= at);
+            after.or_else(|| lines.iter().rposition(own).map(|i| i + 1)).unwrap_or_else(|| lines.partition_point(|l| l.0 < start)).checked_sub(1)
+        } else {
+            let before = lines.iter().rposition(|l| own(l) && (l.2 < at || l.2 == at && !gone));
+            Some(before.map(|i| i + 1).or_else(|| lines.iter().position(own)).unwrap_or_else(|| lines.partition_point(|l| l.0 < start)))
         };
-        clips.into_iter().skip_while(|key| *key != clip).skip(1).find_map(line)
+        lines.get(next?).map(|l| (l.1, l.2))
     }
 
     /// 打っている途中の字を曲に書く (欄は開いたまま)。欄が見えなくなる・曲を保存する操作の前に呼ぶ。
@@ -178,6 +246,7 @@ impl AppData {
             let (text, start) = lyric_lines::write_line(&c.lyric_text, edit.place, typed);
             // 空にした行は消えるので、同じ所の、まだ無い行になる。
             edit.place = if typed.trim().is_empty() { LinePlace::New(start) } else { LinePlace::Line(start) };
+            edit.body.clone_from(&text);
             self.set_clip_lyric_text(edit.clip, text);
         }
         self.cur.peph.lyric_strip.edit = Some(edit);

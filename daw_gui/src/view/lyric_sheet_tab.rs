@@ -83,7 +83,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     draw_header(app, ui, header, &vocals, track.id);
 
     let sheets: Vec<(Sheet<'_>, Vec<Row<'_>>)> = sheets_of(song, track).into_iter().map(|s| {
-        let rows = ui.widget_state::<LineKeys>(keys_id(app, &s)).rows(&s.content.lyric_text);
+        let id = keys_id(app, &s);
+        let keys = ui.widget_state::<LineKeys>(id).keys.clone();
+        let mut keys = keys.into_iter().map(RowKey::Line).chain([RowKey::Blank]);
+        let focused = keys.find(|key| ui.is_focused(text_input_wid(row_id(app, &s, *key))));
+        let rows = ui.widget_state::<LineKeys>(id).rows(&s.content.lyric_text, focused);
         (s, rows)
     }).collect();
     let body = Rect { x: area.x, y: area.y + HEADER_H, w: area.w, h: (area.h - HEADER_H).max(1.0) };
@@ -161,6 +165,11 @@ fn keys_id(app: &AppData, s: &Sheet<'_>) -> WidgetId {
     WidgetId::ROOT.child(("lyric_sheet_line_keys", app.pk(), s.clip))
 }
 
+/// 欄の id。
+fn row_id(app: &AppData, s: &Sheet<'_>, key: RowKey) -> impl std::hash::Hash + Copy + use<> {
+    ("lyric_sheet_line", app.pk(), s.clip, key)
+}
+
 /// このフレームに開く欄の、並びの中での上端。
 fn opening_top(sheets: &[(Sheet<'_>, Vec<Row<'_>>)]) -> Option<f32> {
     let mut y = 0.0;
@@ -189,20 +198,23 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, rows: &[Ro
     ui.label_at(("lyric_sheet_heading", s.clip.clip_id), &heading, at.x, at.y + 6.0, FONT, if bad { p.text_error } else { p.text });
     let mut y = at.y + HEADING_H;
     let input_w = (at.w * 0.55).max(120.0);
-    let mut removed = None;
+    let (mut removed, mut inserted) = (None, None);
     for (i, row) in rows.iter().enumerate() {
         let number = row.line.map_or_else(|| "+".into(), |(n, _)| format!("{}", n + 1));
         ui.label_at(("lyric_sheet_num", s.clip.clip_id, i), &number, at.x, y + 7.0, FONT, p.text_dim);
         let rect = Rect { x: at.x + NUM_W, y: y + 2.0, w: input_w, h: ROW_H - 4.0 };
         if let Some(step) = draw_row(app, ui, s, row, rect) {
-            if raw_lines(&step.text).len() < raw_lines(&c.lyric_text).len() {
+            let (before, after) = (raw_lines(&c.lyric_text), raw_lines(&step.text));
+            if after.len() < before.len() {
                 removed = row.line.map(|(n, _)| n);
+            } else if after.len() > before.len() && row.key == RowKey::Blank {
+                inserted = Some((i, after[i].to_string()));
             }
             if let Some(open) = step.open {
                 let keys = ui.widget_state::<LineKeys>(keys_id(app, s));
                 keys.blank = None;
                 keys.opening = Some(open);
-                removed = None;
+                (removed, inserted) = (None, None);
             }
             if step.text != c.lyric_text {
                 let (clip, text) = (s.clip, step.text);
@@ -219,6 +231,9 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, rows: &[Ro
     }
     if let Some(i) = removed {
         ui.widget_state::<LineKeys>(keys_id(app, s)).remove(i);
+    }
+    if let Some((i, line)) = inserted {
+        ui.widget_state::<LineKeys>(keys_id(app, s)).insert(i, line);
     }
     y
 }
@@ -242,7 +257,7 @@ fn draw_row(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, row: &Row<'_
         line_of_text: Some(LineOfText { first: lyric_lines::is_first(text, row.place) }),
         ..ui.text_input_style()
     };
-    let id = ("lyric_sheet_line", app.pk(), s.clip, row.key);
+    let id = row_id(app, s, row.key);
     if let Some(caret) = row.open_at {
         ui.focus_text_input(id, caret);
     }
@@ -275,12 +290,17 @@ struct LineKeys {
     opening: Option<(LinePlace, usize)>,
     /// 行の間に開いている、まだ無い行の場所 ([`LinePlace::New`] の位置)。
     blank: Option<usize>,
+    /// 最後に開いた行の鍵と、そのときのカーソル。
+    opened: Option<(u64, usize)>,
 }
 
 impl LineKeys {
-    /// 本文 `text` の欄の並び。開く行があれば、ここで決めて忘れる。
-    fn rows<'a>(&mut self, text: &'a str) -> Vec<Row<'a>> {
+    /// 本文 `text` の欄の並び。開く行があれば、ここで決めて忘れる。`focused` = 編集中の欄。
+    fn rows<'a>(&mut self, text: &'a str, focused: Option<RowKey>) -> Vec<Row<'a>> {
         let lines = raw_lines(text);
+        if self.opening.is_none() && self.lines != lines {
+            self.follow(text, &lines, focused);
+        }
         let keys = self.of(&lines).to_vec();
         let mut start = 0;
         let mut rows: Vec<Row<'a>> = Vec::with_capacity(lines.len() + 2);
@@ -302,8 +322,39 @@ impl LineKeys {
             && let Some(row) = rows.iter_mut().find(|r| r.place == place)
         {
             row.open_at = Some(caret);
+            if let RowKey::Line(key) = row.key {
+                self.opened = Some((key, caret));
+            }
         }
         rows
+    }
+
+    /// 欄の外で本文が `text` に変わった (分けた・つないだ・足した直後の取り消しなど) とき、編集中の欄が消えるなら、同じ所を開き直す。
+    fn follow(&mut self, text: &str, lines: &[&str], focused: Option<RowKey>) {
+        let old = self.lines.join("\n");
+        let blank = self.blank.take();
+        let (place, caret) = match focused {
+            Some(RowKey::Blank) => {
+                let Some(at) = blank else { return };
+                (LinePlace::New(at), 0)
+            }
+            Some(RowKey::Line(key)) => {
+                let Some(i) = self.keys.iter().position(|k| *k == key) else { return };
+                self.of(lines);
+                if self.keys.contains(&key) {
+                    return;
+                }
+                let start = old.split('\n').take(i).map(|l| l.len() + 1).sum();
+                (LinePlace::Line(start), self.opened.filter(|o| o.0 == key).map_or(0, |o| o.1))
+            }
+            Some(RowKey::End) | None => return,
+        };
+        let (place, caret) = lyric_lines::follow(&old, text, place, caret);
+        match place {
+            // 空の行の欄は、場所が動いても同じ欄。
+            LinePlace::New(at) if blank.is_some() && at < text.len() => self.blank = Some(at),
+            _ => self.opening = Some((place, caret)),
+        }
     }
 
     /// 今の行 `lines` の鍵。行の数が同じなら、中身が変わっても同じ行とみなす。増減したら、頭と尻の同じ行の鍵を残す。
@@ -326,6 +377,13 @@ impl LineKeys {
     fn remove(&mut self, i: usize) {
         self.lines.remove(i);
         self.keys.remove(i);
+    }
+
+    /// 行 `i` に `line` を足す本文を送った ([`Self::remove`] と同じく、届く前に合わせる)。
+    fn insert(&mut self, i: usize, line: String) {
+        self.lines.insert(i, line);
+        self.keys.insert(i, self.next);
+        self.next += 1;
     }
 }
 

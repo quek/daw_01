@@ -382,3 +382,176 @@ fn 隣のクリップの行を帯から直す() {
     let Some(ClipContent::Midi(c)) = s.app.cur.song_doc.song().content_by_key(next) else { panic!("midi") };
     assert_eq!((c.lyric_text.as_str(), s.lyric_text().as_str()), ("xよる", "あさ"));
 }
+
+/// 欄を開いた直後の取り消しは曲に効き、欄は同じ行に付いて行く。
+#[test]
+fn 歌詞の帯を開いたまま取り消す() {
+    let (x, z) = (PhysicalKey::Char('X'), PhysicalKey::Char('Z'));
+    // 前の行が縮む。
+    let mut s = Screen::vocal("あ\nひる\nよる", 6, EditorTab::Clip);
+    s.click_strip("あ");
+    for _ in 0..9 {
+        s.key(x);
+    }
+    s.key(PhysicalKey::Tab);
+    s.key_with(z, CTRL);
+    s.key(x);
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あ\nxひる\nよる");
+
+    // 分けたのを戻すと、分けた所にカーソルが戻る。
+    let mut s = Screen::vocal("あさ\nひる", 6, EditorTab::Clip);
+    s.click_strip("さ");
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    s.key_with(z, CTRL);
+    s.key(x);
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あxさ\nひる");
+
+    // 終わりで分けて開いた空の行。
+    let mut s = Screen::vocal("あさ\nひる", 6, EditorTab::Clip);
+    s.click_strip("さ");
+    s.key(PhysicalKey::End);
+    s.key(x);
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    s.key_with(z, CTRL);
+    s.key(x);
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ\nx\nひる");
+}
+
+/// 空の行に書いてすぐ次の行を押すと、押した行が開く。
+#[test]
+fn 歌詞の帯で足した行の次を押す() {
+    // 欄は次の行の頭を覆うので、見えている終わりの方を押す。
+    let mut s = Screen::vocal("あさ\nひるまのそら", 8, EditorTab::Clip);
+    s.click_strip("さ");
+    s.key(PhysicalKey::End);
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    s.key(PhysicalKey::Char('X'));
+    s.click_strip("ら");
+    s.key(PhysicalKey::Home);
+    s.key(PhysicalKey::Char('Y'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ\nx\nyひるまのそら");
+}
+
+/// 打っている途中で保存しても、戻した字は戻したとおりに入る。
+#[test]
+fn 歌詞の帯で保存してから字を戻す() {
+    let mut s = Screen::vocal("あさ", 2, EditorTab::Clip);
+    s.click_strip("さ");
+    s.key(PhysicalKey::Char('X'));
+    s.app.write_typed_lyric();
+    assert_eq!(s.lyric_text(), "あxさ");
+    s.key(PhysicalKey::Backspace);
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ");
+}
+
+/// 割った片をまたいで Tab で渡ると、その行を歌うノートのある片に移る。最後の行の次は無い。
+#[test]
+fn 割った片の行を_tab_で渡る() {
+    let mut s = Screen::vocal("あさ\nひる", 4, EditorTab::Clip);
+    let next = ClipKey { clip_id: 11, ..CLIP };
+    s.app.edit_song(|song| {
+        let first = &mut song.tracks[0].clips[0];
+        let whole = first.length_beats;
+        first.length_beats = 2.0;
+        let rest = Clip { id: 11, start_beat: first.start_beat + 2.0, content_offset_beats: first.content_offset_beats + 2.0, length_beats: whole - 2.0, ..first.clone() };
+        song.tracks[0].clips.push(rest);
+    });
+    s.settle();
+    s.click_strip("あ");
+    s.key(PhysicalKey::Tab);
+    assert_eq!(s.app.cur.peph.lyric_strip.edit.as_ref().map(|e| e.clip), Some(next));
+    s.key(PhysicalKey::Tab);
+    assert!(!s.editing());
+}
+
+/// 割った片の間に別の歌詞のクリップがあれば、Tab は歌う順に渡る。Shift+Tab は逆に。
+#[test]
+fn 割った片の間のクリップにも_tab_で入る() {
+    let mut s = Screen::vocal("あさ\nひる", 4, EditorTab::Clip);
+    let keys = [10, 11, 12].map(|clip_id| ClipKey { clip_id, ..CLIP });
+    s.app.edit_song(|song| {
+        let notes = vec![Note { id: 1, duration_beats: 1.0, pitch: 60, ..Note::default() }];
+        let between = song.alloc_content(ClipContent::Midi(MidiContent { notes, lyric_text: "よ".into(), ..MidiContent::default() }), String::new());
+        let id = song.tracks[0].clips[0].content_id;
+        let Some(ClipContent::Midi(c)) = song.clip_contents.get_mut(&id) else { panic!("midi") };
+        c.notes.iter_mut().skip(2).for_each(|n| n.start_beat += 2.0);
+        let clips = &mut song.tracks[0].clips;
+        clips[0].length_beats = 2.0;
+        let rest = Clip { id: 12, start_beat: 4.0, content_offset_beats: 4.0, ..clips[0].clone() };
+        clips.extend([Clip { id: 11, content_id: between, start_beat: 2.0, length_beats: 2.0, ..Clip::default() }, rest]);
+    });
+    s.app.set_clip_selection(keys.to_vec());
+    s.settle();
+    s.app.open_lyric_edit(keys[0], common::lyric_lines::LinePlace::Line(0), 0);
+    s.settle();
+    for (shift, want) in [(false, Some(keys[1])), (false, Some(keys[2])), (true, Some(keys[1])), (true, Some(keys[0])), (true, None)] {
+        s.key_with(PhysicalKey::Tab, if shift { SHIFT } else { Modifiers::default() });
+        assert_eq!(s.app.cur.peph.lyric_strip.edit.as_ref().map(|e| e.clip), want);
+    }
+}
+
+/// 歌詞タブ: 分けた直後に取り消しても、カーソルは同じ所に残る。
+#[test]
+fn 歌詞タブで分けて取り消す() {
+    let mut s = Screen::vocal("あさ\nひる", 6, EditorTab::Lyrics);
+    let at = s.find("ひる")[0];
+    s.click(at);
+    s.key(PhysicalKey::Home);
+    s.key(PhysicalKey::ArrowRight);
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    assert_eq!(s.lyric_text(), "あさ\nひ\nる");
+    s.key_with(PhysicalKey::Char('Z'), CTRL);
+    assert_eq!(s.lyric_text(), "あさ\nひる");
+    s.key(PhysicalKey::Char('X'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ\nひxる");
+}
+
+/// 歌詞タブ: 間に足した行と同じ字の行をすぐ押しても、押した行が開く。
+#[test]
+fn 歌詞タブで足した行と同じ字の行を押す() {
+    let mut s = Screen::vocal("あさ\nx", 6, EditorTab::Lyrics);
+    let above = s.find("あさ")[0];
+    s.click(above);
+    s.key(PhysicalKey::End);
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    s.key(PhysicalKey::Char('X'));
+    let last = *s.find("x").last().unwrap();
+    assert!(last.1 > above.1 + 40.0, "足した行の下");
+    s.click(last);
+    s.key(PhysicalKey::End);
+    s.key(PhysicalKey::Char('Y'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ\nx\nxy");
+}
+
+/// 帯の上でも、グリッドの上と同じにホイールが効く。
+#[test]
+fn 歌詞の帯の上のホイール() {
+    let mut s = Screen::vocal("あさ\nひる", 4, EditorTab::Clip);
+    let at = s.find("さ")[0];
+    let zoom = |s: &Screen| s.app.cur.view.look.piano_roll_views[&CLIP].zoom_x;
+    let before = zoom(&s);
+    let pointer = PointerFrame { pos: Some(at), scroll_delta: (0.0, 60.0), modifiers: CTRL, ..PointerFrame::default() };
+    s.frame(FrameInput { pointer, ..FrameInput::default() });
+    assert!(zoom(&s) > before, "{before} → {}", zoom(&s));
+}
+
+/// 描かれないうちに予約した表示合わせは、開くクリップが替わったら捨てる (替わった先の表示を上書きしない)。
+#[test]
+fn 予約した表示合わせは_別のクリップには効かない() {
+    let mut s = Screen::vocal("あさ", 2, EditorTab::Clip);
+    let mine = common::model::PianoRollViewState { zoom_x: 33.0, ..s.app.cur.view.look.piano_roll_views[&CLIP] };
+    for (shown, kept) in [(ClipKey { clip_id: 99, ..CLIP }, true), (CLIP, false)] {
+        s.app.cur.view.look.piano_roll_views.insert(CLIP, mine);
+        s.app.cur.peph.pending_pianoroll_fit = Some(crate::state::project::PendingFit { shown: vec![shown], to_range: false });
+        s.settle();
+        assert!(s.app.cur.peph.pending_pianoroll_fit.is_none());
+        assert_eq!((s.app.cur.view.look.piano_roll_views[&CLIP].zoom_x - 33.0).abs() < 1e-3, kept);
+    }
+}

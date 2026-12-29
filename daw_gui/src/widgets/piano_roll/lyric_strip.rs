@@ -5,7 +5,7 @@
 
 mod layout;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use common::lyric_lines::{self, LinePlace};
 use common::model::{Clip, ClipContent, ContentId, MidiContent, Song, Track};
@@ -97,7 +97,10 @@ pub(super) fn run(
         && let Some(i) = clips.iter().position(|c| c.key == edit.clip)
     {
         let c = &clips[i];
-        light_notes(ui, at, sung_content(sung, c.clip.content_id, c.content), edit, notes);
+        // 割った片にまたがる行は、どの片のノートも光らせる。
+        let same = |o: &&Shown<'_>| o.clip.content_id == c.clip.content_id && common::model::same_beat(o.origin, c.origin);
+        let pieces: Vec<ClipKey> = clips.iter().filter(same).map(|o| o.key).collect();
+        light_notes(ui, at, sung_content(sung, c.clip.content_id, c.content), (edit.place, &pieces), notes);
         let x = field_x(c, &boxes[i], edit.place, axis);
         let (rect, delta) = edit_field(app, ui, c, edit, x, lane);
         field = Some(rect);
@@ -158,15 +161,18 @@ fn boxes_of(
     axis: Axis,
     ui: &mut Ui<'_, AppData>,
 ) -> Vec<Vec<LineBox>> {
-    let rows: Vec<layout::ClipRows> = clips
-        .iter()
-        .map(|c| {
-            let same_place = |o: &&Clip| o.content_id == c.clip.content_id && common::model::same_beat(o.content_origin_beat(), c.origin);
-            let group: Vec<&Clip> = if song.is_session_clip(c.key) { vec![c.clip] } else { track.clips.iter().filter(same_place).collect() };
-            let lit: HashSet<u32> = selected.iter().filter(|n| n.clip == c.key).map(|n| n.note).collect();
-            layout::rows_of(c.clip, &group, c.content, &sung_content(sung, c.clip.content_id, c.content).al, &lit)
-        })
-        .collect();
+    let mut groups: HashMap<ContentId, layout::Group<'_>> = HashMap::new();
+    let mut rows: Vec<layout::ClipRows> = Vec::with_capacity(clips.len());
+    for c in clips {
+        let id = c.clip.content_id;
+        let al = &sung_content(sung, id, c.content).al;
+        let group = groups.entry(id).or_insert_with(|| {
+            let same = track.clips.iter().filter(|o| o.content_id == id);
+            layout::Group::new(if song.is_session_clip(c.key) { vec![c.clip] } else { same.collect() }, c.content, al)
+        });
+        let lit: HashSet<u32> = selected.iter().filter(|n| n.clip == c.key).map(|n| n.note).collect();
+        rows.push(layout::rows_of(c.clip, group, al, &lit));
+    }
     let placed: Vec<(f64, &layout::ClipRows)> = clips.iter().zip(&rows).map(|(c, rows)| (c.origin, rows)).collect();
     layout::place(&placed, axis, &mut |s| ui.measure_text(s, FONT_PX))
 }
@@ -234,13 +240,13 @@ fn draw_playhead(app: &AppData, ui: &mut Ui<'_, AppData>, view: PianoRollView, a
 }
 
 /// 編集している行を歌うノートを光らせる。
-fn light_notes(ui: &mut Ui<'_, AppData>, at: Place<'_>, sung: &super::view_build::SungContent, edit: &LyricEdit, notes: &[Note]) {
-    let LinePlace::Line(start) = edit.place else { return };
+fn light_notes(ui: &mut Ui<'_, AppData>, at: Place<'_>, sung: &super::view_build::SungContent, (place, clips): (LinePlace, &[ClipKey]), notes: &[Note]) {
+    let LinePlace::Line(start) = place else { return };
     let al = &sung.al;
     let sings = |slot: usize| al.slots.get(slot).and_then(|s| al.lines.get(s.line)).is_some_and(|l| l.range.start == start);
     let lit: HashSet<u32> = al.pairs.iter().filter(|(_, slot)| sings(*slot)).map(|(id, _)| *id).collect();
     let border = ui.palette().selection_warm;
-    for n in on_screen(notes, at.view).filter(|n| n.id.clip == edit.clip && lit.contains(&n.id.note)) {
+    for n in on_screen(notes, at.view).filter(|n| clips.contains(&n.id.clip) && lit.contains(&n.id.note)) {
         let r = note_geometry_to_rect(n.start_beat, n.main_len(), n.pitch, at.view, at.grid);
         let rect = Rect { x: r.x - 1.0, y: r.y - 1.0, w: r.w + 2.0, h: r.h + 2.0 };
         ui.push_rect(RectCommand { rect, fill: Color::TRANSPARENT, border, border_width: at.style.note_selected_border_w.max(2.0), radius: [3.0; 4], clip_rect: Some(at.grid) });
@@ -288,7 +294,7 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
     // 右端の近くでは、文の入る幅まで縮めて箱の左端に合わせる。
     let w = need.max(FIELD_MIN_W.min(lane.x + lane.w - x)).min(lane.w);
     // 画面の外へ流れた行の欄は、端に留める (描かれなくなった欄は、打った字を失う)。
-    let rect = Rect { x: x.clamp(lane.x, lane.x + lane.w - w), y: lane.y, w, h: lane.h };
+    let rect = Rect { x: x.min(lane.x + lane.w - w).max(lane.x), y: lane.y, w, h: lane.h };
     let typed = std::rc::Rc::new(std::cell::RefCell::new(edit.typed.clone()));
     let (serial, now) = (edit.serial, std::rc::Rc::clone(&typed));
     let resp = inline_field::draw(ui, InlineField::Lyric, rect, |ui| {
@@ -301,7 +307,8 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
     if let (Some(step), Some(typed)) = (resp.line, &resp.committed_text) {
         finish(ui, LyricFinish::Step { typed: typed.clone(), step });
     } else if let Some(typed) = resp.committed_text {
-        if !resp.retyped {
+        // 打っている途中で保存していれば、開いたときの文ではなく、曲に書いた文と比べる。
+        if typed == line {
             finish(ui, LyricFinish::Cancel);
             return (rect, None);
         }
@@ -336,7 +343,9 @@ fn press(
     let pointer = ui.pointer();
     let pos = pointer.pos.filter(|(x, y)| lane.contains(*x, *y) && !field.is_some_and(|f| f.contains(*x, *y)));
     let hit = pos.filter(|_| !ui.has_open_popups()).and_then(|(x, _)| target_at(ui, x, axis, clips, boxes));
-    if let Some((_, rect, explain)) = &hit {
+    // ほかの部品をドラッグして通っただけのときは、カーソルを変えない。
+    let dragging = pointer.primary_pressed && ui.widget_state::<StripState>(strip_id(app)).pressed.is_none();
+    if let Some((_, rect, explain)) = hit.as_ref().filter(|_| !dragging) {
         ui.set_cursor(CursorIcon::Text);
         if let Some(explain) = *explain {
             hint::show(ui, *rect, explain);
@@ -348,10 +357,11 @@ fn press(
     if pointer.primary_just_pressed {
         // 押した瞬間に前の欄が閉じて本文が伸び縮みする。押した行は、書いた後の位置で覚える。
         let pressed = hit.map(|(mut target, ..)| {
-            if let Some((content, LinePlace::Line(edited) | LinePlace::New(edited), delta)) = wrote
+            if let Some((content, wrote_at, delta)) = wrote
+                && let LinePlace::Line(edited) | LinePlace::New(edited) = wrote_at
                 && content == target.content
                 && let LinePlace::Line(at) = &mut target.place
-                && *at > edited
+                && (*at > edited || *at == edited && matches!(wrote_at, LinePlace::New(_)))
             {
                 *at = at.saturating_add_signed(delta);
             }

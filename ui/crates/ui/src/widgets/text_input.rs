@@ -218,7 +218,12 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             && state.editor.is_untouched()
             && state.editor.text() != text;
         if !state.last_focused || follow {
+            // カーソルを置いてあった欄は、文が替わってもカーソルのまま (全選択にすると、次の 1 字で文が消える)。
+            let keep = (follow && !style.select_all_on_focus && state.editor.selected_text().is_none()).then(|| state.editor.cursor());
             state.editor.begin(text);
+            if let Some(cursor) = keep {
+                state.editor.select(cursor, cursor);
+            }
             state.opened_text = text.to_string();
             state.preedit.clear();
         }
@@ -1799,10 +1804,11 @@ mod tests {
     fn untouched_field_can_hand_undo_to_the_app() {
         let mut f = Field::new("foo");
         f.style.undo_to_app_until_edited = true;
+        f.style.select_all_on_focus = true;
         f.frame(FrameInput::default());
         f.ctrl('Z');
         assert_eq!(f.leaked, ["undo"]);
-        // アプリの undo で値が変わったら、打っていない欄はそれを見せる (選択は全体のまま)。
+        // アプリの undo で値が変わったら、打っていない欄はそれを見せる (全選択で始まる欄は、また全体を選ぶ)。
         f.initial = "bar".into();
         f.frame(FrameInput::default());
         assert_eq!(f.selected().as_deref(), Some("bar"));
@@ -1811,6 +1817,16 @@ mod tests {
         f.ctrl('Z');
         f.ctrl('Z');
         assert_eq!((f.text.as_str(), f.leaked.as_slice()), ("bar", ["undo"].as_slice()));
+
+        // 全選択で始まらない欄は、カーソルのまま。
+        let mut f = Field::new("foo");
+        f.style.undo_to_app_until_edited = true;
+        f.frame(FrameInput::default());
+        f.key(PhysicalKey::Home, Modifiers::default());
+        f.initial = "barbaz".into();
+        f.frame(FrameInput::default());
+        f.type_str("x");
+        assert_eq!(f.text, "xbarbaz");
     }
 
     #[test]

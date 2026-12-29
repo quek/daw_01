@@ -68,6 +68,7 @@ pub fn write_line(text: &str, place: LinePlace, new: &str) -> (String, usize) {
         }
         LinePlace::New(at) if blank => (out, at),
         LinePlace::New(at) if at < text.len() => {
+            let at = line_at(text, at).start;
             out.insert_str(at, &format!("{new}\n"));
             (out, at)
         }
@@ -105,6 +106,10 @@ pub fn split_line(text: &str, place: LinePlace, typed: &str, at: usize) -> LineE
 pub fn join_line(text: &str, place: LinePlace, typed: &str) -> Option<LineEdit> {
     let before = previous(text, place)?;
     let previous = &text[before.clone()];
+    if typed.trim().is_empty() {
+        let (text, _) = write_line(text, place, "");
+        return Some(LineEdit { text, open: LinePlace::Line(before.start), caret: before.len() });
+    }
     if previous.trim().is_empty() {
         // 空の行を消すだけ。
         let (written, start) = write_line(text, place, typed);
@@ -113,9 +118,6 @@ pub fn join_line(text: &str, place: LinePlace, typed: &str) -> Option<LineEdit> 
         return Some(LineEdit { text, open: LinePlace::Line(start - gone), caret: 0 });
     }
     let (text, _) = write_line(text, place, "");
-    if typed.trim().is_empty() {
-        return Some(LineEdit { text, open: LinePlace::Line(before.start), caret: before.len() });
-    }
     // そのままつなぐと別の語やルビになる所だけ、空ける (「雪」と「空」)。
     let words = |line: &str| -> Vec<(UnitKind, String, Option<String>)> {
         let word = |u: LyricUnit| (u.kind, line[u.base].to_string(), u.ruby.map(|r| line[r].to_string()));
@@ -136,27 +138,46 @@ pub fn paste_lines(text: &str, place: LinePlace, typed: &str, at: usize) -> Line
     LineEdit { text, open: LinePlace::Line(start + line), caret: at - line }
 }
 
-/// 書いた後の本文と、その前後の行。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stepped {
-    pub text: String,
-    /// 次に開く行の始まり。端なら `None`。
-    pub line: Option<usize>,
-}
-
-/// `place` に `typed` を書き (`None` なら書かない)、次の (`back` なら前の) 歌う字のある行へ移る。
+/// 欄の外で本文が `old` から `new` に変わった (取り消しなど) ときの、`place` の行とカーソル `caret` の行き先。変わっていない行には付いて
+/// 行き、行ごと無くなったら、そこに入る新しい行になる。
 #[must_use]
-pub fn write_then_step(text: &str, place: LinePlace, typed: Option<&str>, back: bool) -> Stepped {
-    let (LinePlace::Line(at) | LinePlace::New(at)) = place;
-    let (text, start) = typed.map_or_else(|| (text.to_string(), at), |typed| write_line(text, place, typed));
-    // 書いた行が残っていなければ、その位置には次の行が来ている。
-    let gone = match typed {
-        Some(typed) => typed.trim().is_empty(),
-        None => matches!(place, LinePlace::New(_)),
+pub fn follow(old: &str, new: &str, place: LinePlace, caret: usize) -> (LinePlace, usize) {
+    let lines = |text: &'_ str| -> Vec<String> { if text.is_empty() { Vec::new() } else { text.split('\n').map(Into::into).collect() } };
+    let start = |lines: &[String], i: usize| lines[..i].iter().map(|l| l.len() + 1).sum::<usize>();
+    let (a, b) = (lines(old), lines(new));
+    // 行の番号。まだ無い行なら、その手前に入る行。
+    let i = match place {
+        LinePlace::New(at) if at >= old.len() => a.len(),
+        LinePlace::Line(at) | LinePlace::New(at) => old[..line_at(old, at).start].matches('\n').count().min(a.len()),
     };
-    let mut starts = parse(&text).into_iter().map(|l| l.range.start);
-    let line = if back { starts.rfind(|s| *s < start) } else { starts.find(|s| *s > start || gone && *s == start) };
-    Stepped { text, line }
+    let blank = matches!(place, LinePlace::New(_)) || i == a.len();
+    // 頭と尻の同じ行。同じ字の行が並んでいて、どちらとも取れるなら、残っている方とみなす。
+    let head = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+    let tail = a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count();
+    let kept = if a.len() - i <= tail {
+        Some(b.len() + i - a.len())
+    } else {
+        Some(i).filter(|i| *i < head || blank && *i == head)
+    };
+    if let Some(k) = kept {
+        let at = start(&b, k).min(new.len());
+        return if blank { (LinePlace::New(at), 0) } else { (LinePlace::Line(at), caret.min(a[i].len())) };
+    }
+    let tail = tail.min(a.len().min(b.len()) - head);
+    let top = start(&b, head).min(new.len());
+    if head + tail == b.len() {
+        return (LinePlace::New(top), 0);
+    }
+    // 残りは字で比べる (分けた・つないだ・書き換えた行)。
+    let (was, now) = (a[head..a.len() - tail].join("\n"), b[head..b.len() - tail].join("\n"));
+    let at = start(&a, i) - start(&a, head) + if blank { 0 } else { caret.min(a[i].len()) };
+    let same = |(a, b): &(char, char)| a == b;
+    let same_head: usize = was.chars().zip(now.chars()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
+    let same_tail: usize = was[same_head..].chars().rev().zip(now[same_head..].chars().rev()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
+    let from_end = was.len() - at;
+    let moved = top + if from_end <= same_tail { now.len() - from_end } else { at.min(same_head) };
+    let to = line_at(new, moved).start;
+    if blank && moved == to { (LinePlace::New(moved), 0) } else { (LinePlace::Line(to), moved - to) }
 }
 
 /// `place` の前の行の範囲。
@@ -284,7 +305,37 @@ mod tests {
         assert_eq!(join("あ/い/う", 1, ""), "あ|/う", "空にした行は消えるだけ");
         assert_eq!(join("あ", 1, ""), "あ|", "まだ無い行からは、前の行へ戻るだけ");
         assert_eq!(join("あ//い", 2, "い"), "あ/|い", "空の行が先に消える");
+        assert_eq!(join("あ//い/う", 2, ""), "あ/|/う", "1 回で消えるのは 1 行");
+        assert_eq!(join("あ//い", 2, ""), "あ/|");
         assert_eq!(join("あ/", 2, "い"), "あ|い/", "本文の終わりの改行は行に数えない");
+    }
+
+    #[test]
+    fn 取り消しで本文が変わっても_同じ行に付いて行く() {
+        let to = |old: &str, line, caret, new: &str| {
+            let ((old, place), new) = (place(old, line), new.replace('/', "\n"));
+            let (open, caret) = follow(&old, &new, place, caret);
+            shown(&LineEdit { text: new, open, caret })
+        };
+        assert_eq!(to("あいう/ひる/よる", 1, 0, "あ/ひる/よる"), "あ/|ひる/よる", "前の行が縮んだ");
+        assert_eq!(to("い/う", 1, 0, "いう"), "い|う", "分けたのを戻す");
+        assert_eq!(to("いう", 0, 3, "い/う"), "い/|う", "つないだのを戻す");
+        assert_eq!(to("あ/い/う", 1, 0, "あ/う"), "あ/+|/う", "足した行を戻す");
+        assert_eq!(to("あ/い", 1, 0, "あ"), "あ/+|");
+        assert_eq!(to("い", 0, 0, ""), "+|");
+        assert_eq!(to("あ/う", 1, 0, "あ/い/う"), "あ/い/|う", "手前に行が増えた");
+        assert_eq!(to("あ/か/う", 1, 3, "あ/き/う"), "あ/き|/う", "書き換えたのを戻す");
+        // 隣の行と頭の字が同じでも、同じ字の行が並んでいても、別の行へは移らない。
+        assert_eq!(to("あ/いえ", 1, 0, "あ/いう/いえ"), "あ/いう/|いえ");
+        assert_eq!(to("あ/ら/ら/う", 2, 0, "あ/ら/う"), "あ/|ら/う");
+        assert_eq!(follow("あ\nいう\nいえ", "あ\nいえ", LinePlace::New(11), 0), (LinePlace::New(4), 0));
+        assert_eq!(follow("あ\nい", "あ", LinePlace::New(7), 0), (LinePlace::New(3), 0));
+        // まだ無い行。
+        for (typed, len) in [("x", 1), ("よ", 3)] {
+            let old = format!("あさ{typed}\nひる");
+            assert_eq!(follow(&old, "あさ\nひる", LinePlace::New(7 + len), 0), (LinePlace::New(7), 0));
+        }
+        assert_eq!(write_line("あさ\nひる", LinePlace::New(8), "き").0, "あさ\nき\nひる", "行の途中へは入らない");
     }
 
     #[test]
