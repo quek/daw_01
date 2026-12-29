@@ -331,6 +331,22 @@ impl ModTickRunner {
         Some(PhaseMark { beat: mark.beat + rem * mark.bpm / 60.0, secs: mark.secs + rem, bpm: mark.bpm })
     }
 
+    /// 評価済みの buffer (`first` から `frames`) の平均の bpm。頭の拍からこれで進めると、次の buffer の頭の拍に着く
+    /// (頭の刻みの bpm で進めると、テンポが動く buffer ではずれる)。
+    #[must_use]
+    pub fn mean_bpm(&self, first: u64, frames: u32, sample_rate: u32) -> Option<f64> {
+        let head = self.mark_at(first, sample_rate)?.bpm;
+        let end = first + u64::from(frames);
+        let (mut at, mut over) = (first, 0.0);
+        while at < end {
+            let next = ((at / u64::from(MOD_TICK_FRAMES) + 1) * u64::from(MOD_TICK_FRAMES)).min(end);
+            // 頭との差を足す: テンポが一定なら、丸めも無く頭の値になる。
+            over += (self.mark_at(at, sample_rate)?.bpm - head) * (next - at) as f64;
+            at = next;
+        }
+        Some(head + over / f64::from(frames.max(1)))
+    }
+
     /// 値面に載せる slot 数 (= plan の node 数)。
     #[must_use]
     #[inline]

@@ -42,7 +42,10 @@ pub struct BufferParams<'a> {
     pub playing: bool,
     pub any_solo: bool,
     pub recording_lanes: &'a HashSet<(u32, AutomationTarget)>,
+    /// buffer の頭の bpm。
     pub current_bpm: f32,
+    /// buffer の平均の bpm (`ModTickRunner::mean_bpm`)。クリップの音は、続きの buffer と切れ目なくつながるようこれで進める。
+    pub mean_bpm: f32,
     pub playhead_beats: f64,
     pub loop_region: LoopRegion,
     pub mod_plane: ModTickPlaneRef<'a>,
@@ -332,6 +335,7 @@ impl<'a> RenderCtx<'a> {
             any_solo: _,
             recording_lanes,
             current_bpm: _,
+            mean_bpm: _,
             playhead_beats: _,
             loop_region: _,
             mod_plane,
@@ -519,6 +523,7 @@ pub fn run_step(ctx: &RenderCtx<'_>, step: Step, slot: usize) {
                     out_ancestor_soloed,
                     p.recording_lanes,
                     p.current_bpm,
+                    p.mean_bpm,
                     p.playhead_beats,
                     p.loop_region,
                     ValuePlane::new(p.mod_plane, &late),

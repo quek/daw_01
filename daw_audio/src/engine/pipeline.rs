@@ -804,6 +804,8 @@ impl ProjectRt {
         self.pipe.slots[i].launcher.rows.copy_from(self.launcher.rows());
         self.run_mod_ticks(song, seq, n as u32, bpm, sample_rate);
         self.mod_tick.snapshot_into(&mut self.pipe.slots[i].mods);
+        #[allow(clippy::cast_possible_truncation)]
+        let mean_bpm = self.mod_tick.mean_bpm(self.pipe.slots[i].playhead, n as u32, sample_rate).map_or(bpm, |b| b as f32);
         self.silence_idle_rows(i);
         self.hold_live_tracks(song, i, ctx.scope.is_some());
         if self.pipe.pool().is_none() {
@@ -837,6 +839,7 @@ impl ProjectRt {
                 any_solo: false,
                 recording_lanes: &*Arc::as_ptr(&self.recording_lanes),
                 current_bpm: bpm,
+                mean_bpm,
                 playhead_beats: s.beat,
                 loop_region: self.loop_region,
                 mod_plane: s.mods.plane(&*Arc::as_ptr(&self.mod_tick.plan)),

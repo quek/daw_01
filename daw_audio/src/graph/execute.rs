@@ -161,6 +161,8 @@ pub fn process_track_owned(
     // or song.bpm fallback)。 set_pd_transport / fill_track_param_ramps /
     // fill_pd_param_events の sample-to-beat 変換に使う。
     current_bpm: f32,
+    // クリップの音を進める bpm (`BufferParams::mean_bpm`)。
+    mean_bpm: f32,
     // Phase 5 follow-up (MIDI tempo follow): buffer 開始時の累積 beat-domain
     // playhead。 collect_events_for_buffer に渡して beat-domain で note 配置
     // を判定する。 変動 tempo でも note 位置が正しく追随する。
@@ -222,7 +224,7 @@ pub fn process_track_owned(
             &mut out.track_l[..n],
             &mut out.track_r[..n],
             playhead_beats,
-            current_bpm,
+            mean_bpm,
             sample_rate,
             frames,
             block.pitch(track_idx),
@@ -455,6 +457,7 @@ pub fn execute_schedule_post_dispatch(
         any_solo,
         recording_lanes,
         current_bpm,
+        mean_bpm: current_bpm,
         playhead_beats,
         loop_region,
         mod_plane,
@@ -1374,6 +1377,7 @@ mod render_master_tests {
                 any_solo: false,
                 recording_lanes,
                 current_bpm: 120.0,
+                mean_bpm: 120.0,
                 playhead_beats: 0.0,
                 loop_region: LoopRegion::default(),
                 mod_plane: ModTickPlaneRef::default(),

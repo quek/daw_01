@@ -202,16 +202,6 @@ impl StretchEngine {
         self.claim_stamp == stamp.wrapping_sub(1)
     }
 
-    /// [`Self::render`] がこの呼び出しで最初に `fetch` する中間位置 `u`: ストリームが続きなら既に食わせた
-    /// 先読みの続き (`cursor_u`)、そうでなければ prime の頭 (`u_at_start`)。 素材を位置の積分で読む
-    /// 呼び出し側 (tape の読み位置) が、積分の続きを引き当てるのに使う。
-    pub fn next_fetch_u(&self, key: u64, el_start: u64, du: f64, u_at_start: f64) -> f64 {
-        match &self.stream {
-            Some(s) if self.continues(key, el_start, du, u_at_start) => s.cursor_u,
-            _ => u_at_start,
-        }
-    }
-
     /// 走行中ストリームが **この続き** を出せるか: 同じ発音キーで、次に出す event-local sample が
     /// `el_start`、`u` 座標系 (`du` と `el_start` での位置 `u_at_start`) も連続している。
     ///

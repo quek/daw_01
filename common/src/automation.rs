@@ -595,9 +595,10 @@ pub fn beats_to_samples(song: &Song, sample_rate: u32, target_beat: f64) -> u64 
     let mut samples = 0.0_f64;
     const STEP: f64 = 1.0 / 64.0;
     while beat < target_beat {
-        // テンポは [1, 1000] に clamp 済 (0 除算なし)。
-        let bpm = f64::from(curve.at(beat));
         let dbeat = STEP.min(target_beat - beat);
+        // 刻みの真ん中のテンポで足す (頭のテンポだと、上がり坂でいつも長めに、下り坂で短めになる)。
+        // テンポは [1, 1000] に clamp 済 (0 除算なし)。
+        let bpm = f64::from(curve.at(beat + dbeat * 0.5));
         samples += dbeat * 60.0 * sr / bpm;
         beat += dbeat;
     }
@@ -624,8 +625,10 @@ pub fn samples_to_beats(song: &Song, sample_rate: u32, target_sample: u64) -> f6
     let mut samples = 0.0_f64;
     let chunk = (sr / 64.0).max(1.0);
     while samples < target {
-        let bpm = f64::from(curve.at(beat));
         let dsamp = chunk.min(target - samples);
+        // 刻みの真ん中のテンポ ([`beats_to_samples`] と同じ規則)。
+        let half = dsamp * 0.5 * f64::from(curve.at(beat)) / (60.0 * sr);
+        let bpm = f64::from(curve.at(beat + half));
         beat += dsamp * bpm / (60.0 * sr);
         samples += dsamp;
     }

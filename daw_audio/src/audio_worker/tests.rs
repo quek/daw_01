@@ -878,6 +878,7 @@ fn 器が進行役のスタックを指したまま流すと_スタックに居�
         any_solo: false,
         recording_lanes: &recording_lanes,
         current_bpm: 120.0,
+        mean_bpm: 120.0,
         playhead_beats: 0.0,
         loop_region: common::model::LoopRegion::default(),
         mod_plane: common::mod_plane::ModTickPlaneRef {

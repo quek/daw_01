@@ -155,7 +155,7 @@ fn render(song: &Song, source: &Arc<AudioSourceBuffer>, beats: f64, block: usize
             render_audio_events(
                 &renderer,
                 track_idx,
-                0,
+                RowSource::default(),
                 &mut l,
                 &mut r,
                 playhead,
@@ -839,7 +839,7 @@ fn 片の引き継ぎと_fade_ランプは_audio_thread_で確保しない() {
             render_audio_events(
                 &renderer,
                 0,
-                0,
+                RowSource::default(),
                 &mut l,
                 &mut r,
                 (buf * 512) as f64 / samples_per_beat,
@@ -872,5 +872,55 @@ fn フォルマントとグローバルトランスポーズもストリーム�
         assert_spectral_fidelity("raw formant", &Scene::new(formant, Arc::clone(&src)), &CUTS, how);
         let transposed = Scene { transpose: 5, ..Scene::new(event(StretchMode::Repitch, 4.0), Arc::clone(&src)) };
         assert_spectral_fidelity("repitch transpose", &transposed, &CUTS, how);
+    }
+}
+
+/// テンポが動いている間、読む位置は跳ばない。Raw とスライスの中身は元の速さのまま進み、Repitch の速さは滑らかに変わる。
+#[test]
+fn テンポが動いても読む位置は跳ばない() {
+    let frames = 480_000u64;
+    // 値 = 読んでいる位置。
+    let plane: Vec<f32> = (0..frames).map(|i| i as f32 / frames as f32).collect();
+    let src = Arc::new(AudioSourceBuffer {
+        origin: std::path::PathBuf::from(ORIGIN),
+        sample_rate: ENGINE_SR,
+        channels: 1,
+        frames,
+        samples: vec![plane],
+    });
+    let onsets = vec![0, 100_000, 200_000, 300_000];
+    for (mode, onsets, jumps) in [
+        (StretchMode::Raw, vec![], 0),
+        (StretchMode::Slice, vec![], 0),
+        (StretchMode::Slice, onsets, 3),
+        (StretchMode::Repitch, vec![], 0),
+    ] {
+        for tempo in [(60.0, 120.0), (120.0, 125.0), (200.0, 90.0)] {
+            let ev = AudioEvent {
+                source_end_frames: frames,
+                event_length_beats: 8.0,
+                stretch_mode: mode,
+                onsets: onsets.clone(),
+                ..AudioEvent::default()
+            };
+            let scene = Scene { tempo: Some(tempo), ..Scene::new(ev, src.clone()) };
+            let out = render(&scene.song(), &src, 7.9, 512, 0);
+            let steps: Vec<f64> = out
+                .iter()
+                .step_by(2)
+                .map(|v| f64::from(*v) * frames as f64)
+                .collect::<Vec<_>>()
+                .windows(2)
+                // スライスの間の無音は、位置を持たない。
+                .filter(|w| w[0] > 0.0 && w[1] > 0.0)
+                .map(|w| w[1] - w[0])
+                .collect();
+            assert!(steps.len() > 100_000, "前提: 鳴っている ({mode:?} {tempo:?}: {})", steps.len());
+            let jumped = match mode {
+                StretchMode::Repitch => steps.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.1).count(),
+                _ => steps.iter().filter(|d| (**d - 1.0).abs() > 0.1).count(),
+            };
+            assert!(jumped <= jumps, "{mode:?} (印 {}) {tempo:?}: {jumped} 回跳んだ", onsets.len());
+        }
     }
 }

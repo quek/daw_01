@@ -1165,3 +1165,66 @@ fn ノートはトラックの並びではなく持ち主に付いていく() {
     assert!(edges(&p.listen(4)).is_empty(), "前の曲で弾いた鍵が鳴る");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// テンポのカーブがある曲でも、Raw のクリップは素材を元の速さのまま鳴らす: 再生と書き出し、アレンジとセル、曲の頭からと
+/// 途中から。旧実装は位置を「拍 × いまのテンポ」で出し直していて、刻みごとに跳んでいた。
+#[test]
+fn テンポが動く曲の_raw_は再生でも書き出しでも元の速さで鳴る() {
+    use common::model::{Clip, SessionClip, Track};
+    const FRAMES: u32 = SR * 2;
+    let dir = bounce_temp_dir("pipeline_raw_tempo");
+    let (mut song, _) = busy_song(&dir);
+    // 値 = 読んでいる位置。
+    let spec = hound::WavSpec { channels: 2, sample_rate: SR, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+    let mut wav = hound::WavWriter::create(dir.join("source.wav"), spec).unwrap();
+    for i in 0..FRAMES * 2 {
+        wav.write_sample((i / 2) as f32 / FRAMES as f32).unwrap();
+    }
+    wav.finalize().unwrap();
+    let clip = Clip { length_beats: 4.0, ..song.tracks[0].clips[0].clone() };
+    song.mod_sources.clear();
+    // セルが小節の頭を待たずに鳴る。
+    song.global_launch_quantize = common::model::LaunchQuantize::Off;
+    let mut tempo = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) };
+    tempo.clips.push(curve_clip(&mut song, 1, 4.0, &[(0.0, 70.0), (2.0, 160.0), (2.0, 90.0), (4.0, 140.0)]));
+    song.song_lanes.push(tempo);
+    let mut cell_song = song.clone();
+    song.tracks = vec![Track { id: 1, clips: vec![clip.clone()], ..Track::default() }];
+    let scene_id = cell_song.push_scene();
+    let cell = SessionClip { scene_id, clip: Clip { id: 7, start_beat: 0.0, ..clip }, launch: LaunchSettings::default() };
+    cell_song.tracks = vec![Track { id: 1, session_clips: vec![cell], launcher: RowPlayback::Launcher { clip_id: 7 }, ..Track::default() }];
+
+    let none = DeviceLatencies::new();
+    // 1 sample ごとに素材も 1 sample 進む。鳴り始めは素材の `from` sample 目。
+    let check = |what: &str, heard: &[f32], from: usize| {
+        let pos: Vec<f64> = heard.iter().map(|v| f64::from(*v) * f64::from(FRAMES)).collect();
+        assert!(pos.len() > 20_000 && pos[pos.len() - 1] > 20_000.0, "{what}: 前提: 鳴っている");
+        let jump = pos.windows(2).position(|w| (w[1] - w[0] - 1.0).abs() > 0.1);
+        assert_eq!(jump.map(|i| (i, pos[i], pos[i + 1])), None, "{what}: 跳んだ所");
+        assert!((pos[0] - from as f64).abs() < 8.0, "{what}: 素材の {from} の代わりに {} が鳴った", pos[0]);
+    };
+    // 再生だけは、始めに音を立ち上げる。
+    const FADE: usize = 4 * N;
+    const MIDDLE: usize = 40_000;
+    for (row, song) in [("アレンジ", &song), ("セル", &cell_song)] {
+        let mut song = song.clone();
+        song.enforce_edit_invariants();
+        let map = common::tempo_map::TempoMap::from_song(&song);
+        let beat = |sample: usize| map.samples_to_beat(sample as u64, SR);
+        let written = render_mix_with(&EngineShared::new(), &none, &song, 0.0, beat(90_000));
+        check(&format!("{row} 書き出し"), &written.l[1..], 1);
+        let written = render_mix_with(&EngineShared::new(), &none, &song, beat(MIDDLE), beat(90_000));
+        check(&format!("{row} 途中から書き出し"), &written.l, MIDDLE);
+        // 止まっている所から再生すると、セルは頭から鳴る。
+        for from in [0, MIDDLE] {
+            let mut p = player("raw_tempo", &dir, &song, &none, None);
+            p.run(4);
+            p.shared.pending_seek.store(from as u64, Ordering::Release);
+            p.run(4);
+            p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+            let heard: Vec<f32> = p.listen((90_000 - from) / N).into_iter().map(|(l, _)| l).collect();
+            check(&format!("{row} {from} から再生"), &heard[FADE..], if row == "セル" { FADE } else { from + FADE });
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

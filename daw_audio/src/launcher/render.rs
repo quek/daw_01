@@ -16,7 +16,7 @@ use common::model::{ClipContent, ContentId, Song};
 use common::song_index::{LaneView, SongIndex};
 
 use super::{RowPhase, RowTimeSource, for_each_segment};
-use crate::audio_clip_renderer::{AudioClipRenderer, ClipRenderState, render_audio_events};
+use crate::audio_clip_renderer::{AudioClipRenderer, ClipRenderState, RowSource, render_audio_events};
 use crate::note_ledger::NoteLedger;
 use crate::pitch_map::PitchMap;
 use crate::sequencer::{TimedNoteEvent, collect_events_for_buffer};
@@ -140,14 +140,15 @@ pub fn render_row_audio<'p>(
         #[allow(clippy::cast_possible_truncation)]
         let seg_frames = (b - a) as u32;
         // r.md #157: セルのコードは曲の playhead の位置で引く (`collect_row_midi` と同じ)。
+        let song_beat_offset = segment_offset(src, seg, playhead_beats, bpf);
         let seg_pitch = match seg.cell_clip_id {
             0 => pitch,
-            _ => pitch.for_cell(segment_offset(src, seg, playhead_beats, bpf)),
+            _ => pitch.for_cell(song_beat_offset),
         };
         render_audio_events(
             renderer,
             track_idx,
-            seg.cell_clip_id,
+            RowSource { cell_clip_id: seg.cell_clip_id, song_beat_offset },
             &mut track_l[a..b],
             &mut track_r[a..b],
             seg.beat,

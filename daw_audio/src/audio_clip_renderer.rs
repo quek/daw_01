@@ -30,6 +30,10 @@ use common::model::{
 use crate::pitch_map::PitchMap;
 use crate::stretch_engine::StretchEngine;
 
+mod take_position;
+pub use take_position::TapeCursor;
+use take_position::{TakeSpan, Timeline, place_take};
+
 /// Decoded sample buffer for a single `AudioSource`. Planar storage
 /// (`samples[channel][frame_idx]`). Shared via `Arc` between the IPC
 /// receive loop, the decode worker, and the audio render thread —
@@ -176,6 +180,13 @@ pub struct RenderedEvent {
     pub chord_basis: common::model::AudioEventBasis,
 }
 
+impl RenderedEvent {
+    /// テンポに関わらず、take の頭から素材を元の速さで読み続けるか (印の無い Slice は全体が 1 つのスライス)。
+    fn plays_at_native_rate(&self) -> bool {
+        self.stretch_mode == StretchMode::Raw || (self.stretch_mode == StretchMode::Slice && self.onsets.is_empty())
+    }
+}
+
 /// Wait-free snapshot of "what audio events should the audio thread
 /// mix on the next buffer." Built off the audio thread (in
 /// `compile_audio_schedule` — PR6) and published via `ArcSwap`. The
@@ -196,6 +207,8 @@ pub struct AudioClipRenderer {
     /// track index → その track の event (schedule 順)。描画は自分の track の event だけを、playhead より前に
     /// 終わった event を二分探索で飛ばして見る (schedule 全体を track ごと・buffer ごとに舐めない)。
     track_events: Vec<TrackEvents>,
+    /// 曲のテンポの表。元の速さで鳴るクリップを途中から鳴らすとき、頭から流れた時間を出す ([`take_position`])。
+    tempo: common::tempo_map::TempoMap,
 }
 
 /// 1 track の event の並び (schedule 順 = `start_beat` 昇順)。
@@ -216,6 +229,7 @@ impl AudioClipRenderer {
             sources: HashMap::new(),
             engines_per_track: Vec::new(),
             track_events: Vec::new(),
+            tempo: common::tempo_map::TempoMap::from_song(&Song::default()),
         }
     }
 
@@ -237,7 +251,7 @@ impl AudioClipRenderer {
         for (t, ends) in track_events.iter_mut().zip(&ends) {
             t.ends = common::song_index::EndTree::build(ends);
         }
-        Self { schedule, sources, engines_per_track, track_events }
+        Self { schedule, sources, engines_per_track, track_events, ..Self::empty() }
     }
 }
 
@@ -399,7 +413,8 @@ pub fn compile_audio_schedule(
         }
     }
     schedule.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
-    let renderer = AudioClipRenderer::new(schedule, sources);
+    let tempo = common::tempo_map::TempoMap::from_song(song);
+    let renderer = AudioClipRenderer { tempo, ..AudioClipRenderer::new(schedule, sources) };
     tracing::info!(
         n_events = renderer.schedule.len(),
         n_sources = renderer.sources.len(),
@@ -754,80 +769,15 @@ fn sources_only_on_disabled_tracks(song: &Song, enabled: &[bool]) -> std::collec
     on_disabled
 }
 
-/// 1 track が同時に積分できる tape の読み位置の数 (= 同時に鳴る Raw / Repitch の発音の数)。
-/// 溢れた発音は積分無し (= 毎 sample `event_local × ratio` で再計算) に degrade する。
+/// 1 track が同時に持てる読み位置 ([`TapeCursor`]) の数 (= 同時に鳴る発音の数)。溢れた発音は buffer ごとに拍と
+/// テンポの表から位置を求め直す。
 pub const MAX_TAPE_STREAMS_PER_TRACK: usize = 64;
-
-/// E5 (r.md #8): tape (Raw / Repitch) の **読み位置の積分器** 1 本 = 1 つの発音ぶん。
-///
-/// contiguous 再生では ratio を積分し (tempo automation で ratio が変わっても位置が跳ばない)、
-/// 不連続では再 anchor する ([`repitch_source_pos`])。 track ごとの pool
-/// (`TrackScratch::repitch_accum`) から **発音キーと出力位置の連続** で引き当てる
-/// ([`acquire_tape_cursor`]) — event の並び順の位置で持たないので、track の event 数に上限が無く、
-/// 分割の後ろの片は前の片の積分をそのまま引き継ぐ (切り口で丸め直さない)。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TapeCursor {
-    /// 積分している発音の [`RenderedEvent::stream_key`] (`u64::MAX` = 空き)。
-    key: u64,
-    /// 最後に読んだ event-local sample (take の頭から、`u64::MAX` = まだ読んでいない)。
-    last_el: u64,
-    /// 積分した source 位置。
-    pos: f64,
-    /// 最後に使った buffer の連番 (`ClipRenderState::render_seq`)。
-    stamp: u64,
-}
-
-impl TapeCursor {
-    /// 空き。
-    pub const IDLE: Self = Self { key: u64::MAX, last_el: u64::MAX, pos: 0.0, stamp: u64::MAX };
-}
-
-/// pool から、`key` の発音が event-local sample `el_start` から読む積分器を引き当てて位置を返す (RT)。
-///
-/// 1. その発音の **続き** (同じキーで、最後に読んだ次の sample から) — この buffer で既に使われていても
-///    取る (分割の前の片が buffer の途中で鳴り終えた位置から後ろの片が続ける)
-/// 2. 直前の buffer にも使われていない積分器 (鳴り終わった発音の使い回し)
-/// 3. この buffer で使われていない積分器
-///
-/// 続きでなければ空にして渡す (最初の sample で再 anchor)。 取れなければ `None` (= 積分無し)。
-/// RT-safe: 線形探索のみ (pool は `MAX_TAPE_STREAMS_PER_TRACK`)。
-fn acquire_tape_cursor(cursors: &mut [TapeCursor], key: u64, el_start: u64, stamp: u64) -> Option<usize> {
-    let continues = |c: &TapeCursor| c.key == key && c.last_el != u64::MAX && c.last_el.wrapping_add(1) == el_start;
-    let pick = cursors
-        .iter()
-        .position(continues)
-        .or_else(|| cursors.iter().position(|c| c.stamp != stamp && c.stamp != stamp.wrapping_sub(1)))
-        .or_else(|| cursors.iter().position(|c| c.stamp != stamp))?;
-    let cursor = cursors.get_mut(pick)?;
-    if !continues(cursor) {
-        *cursor = TapeCursor { key, ..TapeCursor::IDLE };
-    }
-    cursor.stamp = stamp;
-    Some(pick)
-}
-
-/// E5 sibling (r.md #8): Repitch (tape) mode の連続 source 位置を 1 sample ぶん進める。
-/// contiguous 再生 (`event_local == last + 1`) では `ratio` を積分 (= 位置が連続) し、 tempo
-/// automation で ratio が変わっても絶対位置が跳ばない。 不連続 (seek / schedule 変化 / 初回
-/// `last == u64::MAX`) では現 ratio で `event_local × ratio` に再 anchor する。 Raw mode は ratio
-/// 一定なので積分値は `event_local × ratio` に一致し従来挙動と byte 同一。
-fn repitch_source_pos(state: &mut TapeCursor, event_local: u64, ratio: f64) -> f64 {
-    if state.last_el != u64::MAX && state.last_el.wrapping_add(1) == event_local {
-        state.pos += ratio;
-    } else {
-        state.pos = event_local as f64 * ratio;
-    }
-    state.last_el = event_local;
-    state.pos
-}
 
 /// `render_audio_events` が使う per-track の **可変** 状態への参照束。
 /// 実体は `TrackScratch` にあり (= RT で確保しない)、export は自前の
 /// `TrackScratch` 配列を使うので live / offline で同じ経路を通る (不変条件 #6)。
 pub struct ClipRenderState<'a> {
-    /// tape (Raw / Repitch) mode の読み位置の積分器の pool ([`TapeCursor`]、発音キーと出力位置の
-    /// 連続で引き当てる)。 E5 (r.md #8): tempo 変化で `event_local × ratio` の絶対位置が跳ぶ click を
-    /// 防ぐため、contiguous 再生では ratio を積分する。
+    /// 発音ごとの読み位置の pool ([`TapeCursor`]、発音キーと take 内の拍の連続で引き当てる)。
     pub repitch_accum: &'a mut [TapeCursor],
     /// r.md #40: per-track の stretch engine pool (添字 = `RenderedEvent::engine_slot`)。
     /// off-thread で確保され `TrackScratch` に配送される。
@@ -844,6 +794,15 @@ pub struct ClipRenderState<'a> {
     pub after_instrument: Option<(&'a mut [f32], &'a mut [f32])>,
 }
 
+/// r.md #87: 行が今どこから鳴っているか。
+#[derive(Clone, Copy, Default)]
+pub struct RowSource {
+    /// `0` = アレンジのクリップ列、それ以外 = そのセル 1 つ (`RenderedEvent::cell_clip_id` と一致する event だけ描く)。
+    pub cell_clip_id: u32,
+    /// 曲の拍 − 行の拍 (`RowPhase::song_beat_offset`)。アレンジは 0。
+    pub song_beat_offset: f64,
+}
+
 /// Mix every audio event for `track_idx` into `track_l/track_r` for the
 /// frame range `[playhead .. playhead+frames)`. Called from
 /// `process_track_owned` after the track buffers are zeroed and before
@@ -855,9 +814,7 @@ pub struct ClipRenderState<'a> {
 pub fn render_audio_events<'p>(
     renderer: &AudioClipRenderer,
     track_idx: usize,
-    // r.md #87: この行が今どこから鳴っているか。`0` = アレンジのクリップ列、
-    // それ以外 = そのセル 1 つ (`RenderedEvent::cell_clip_id` と一致する event だけ描く)。
-    cell_clip_id: u32,
+    row: RowSource,
     track_l: &mut [f32],
     track_r: &mut [f32],
     playhead_beats: f64,
@@ -894,7 +851,7 @@ pub fn render_audio_events<'p>(
             continue;
         };
         // r.md #87: 行の供給元と違う出どころの event は描かない。
-        if event.cell_clip_id != cell_clip_id {
+        if event.cell_clip_id != row.cell_clip_id {
             continue;
         }
         if event.end_beat <= playhead_beats {
@@ -980,7 +937,7 @@ pub fn render_audio_events<'p>(
         let ramps = FadeRamps::new(event, samples_per_beat);
         // **時間写像の起点** (= take の頭) の buffer 内 sample offset (playhead_beats 基準)。
         // source の読み出し・slice の trigger・fade は全部ここからの sample 数 (`event_local`) で
-        // 決まるので、分割の片は分割前と同じ `event_local` で同じ音を読む。 通常 |.| <
+        // 決まるので、分割の片は分割前と同じ位置で同じ音を読む。 通常 |.| <
         // 1 buffer worth of samples (= 数千)、 cast overflow 心配なし。
         // 念のため `clamp` で i64 全範囲に収める (= 異常な beat 値で NaN /
         // Inf になる事故を防ぐ defensive)。
@@ -1017,8 +974,32 @@ pub fn render_audio_events<'p>(
         if first_i >= buf_off_end {
             continue;
         }
+        // 拍を今のテンポで写した、take の頭からの sample 数 (fade と、拍から位置が決まる読み方に使う)。
         #[allow(clippy::cast_sign_loss)]
-        let el_start = (first_i as i64 - event_start_offset_in_buf) as u64;
+        let beat_el_start = (first_i as i64 - event_start_offset_in_buf) as u64;
+        // この buffer の先頭出力サンプルに対応する take-local beat。 playhead_beats は engine が
+        // 積分した真の拍位置なので、buffer を跨いでも tempo が変わっても連続。
+        let first_beat = playhead_beats + first_i as f64 / samples_per_beat - event.origin_beat;
+        let timeline = event.plays_at_native_rate().then_some(Timeline {
+            tempo: &renderer.tempo,
+            origin: event.origin_beat + row.song_beat_offset,
+            sample_rate,
+            samples_per_beat,
+            detached: row.cell_clip_id != 0,
+        });
+        let span = TakeSpan {
+            key: event.stream_key,
+            beat: first_beat,
+            beat_el: beat_el_start,
+            frames: buf_off_end - first_i,
+            samples_per_beat,
+            timeline,
+        };
+        // take の頭から鳴らした sample 数 (テンポが一定なら `beat_el_start` と同じ)。
+        let (cursor, el_start) = place_take(state.repitch_accum, &span, render_seq);
+        let beat_el = |el: u64| (el + beat_el_start).saturating_sub(el_start);
+        // tape の読み始めの位置: 元の速さで鳴るなら鳴らした数、伸び縮みするなら拍から。
+        let anchor_el = |el: u64| if timeline.is_some() { el } else { beat_el(el) };
         let count = (buf_off_end - first_i).min(state.event_l.len()).min(state.event_r.len());
 
         // r.md #40: この event に割り当てられたスペクトルエンジン。
@@ -1029,9 +1010,6 @@ pub fn render_audio_events<'p>(
         // 変わらない。コードに追従する event は除く) か、pool 上限超過 / 配送待ちの degrade。 degrade した Stretch は
         // 下の tape 経路を **ピッチ比なし**の伸縮率で通るので、長さと拍同期は保たれ、
         // 伸縮率 1.0 近傍 (= 大多数) では正しい出力と一致する。
-        // この buffer の先頭出力サンプルに対応する take-local beat。 playhead_beats は engine が
-        // 積分した真の拍位置なので、buffer を跨いでも tempo が変わっても連続。
-        let first_beat = playhead_beats + first_i as f64 / samples_per_beat - event.origin_beat;
         let stretch_map = stretch_u_of(event, buffer.sample_rate, first_beat, el_start, samples_per_beat);
         // エンジンの `u` 座標系: Stretch は source 位置 (du = SR 比)、tape / slice は出力 sample (du = 1)。
         let at = if event.stretch_mode == StretchMode::Stretch {
@@ -1041,11 +1019,58 @@ pub fn render_audio_events<'p>(
         };
         // compile 時に移調されうると決まった event だけが移調 / 追従を受ける (容量計画と食い違う値は捨てる)。
         let transpose = if event.transposable {
-            let pos = if event.stretch_mode == StretchMode::Stretch { at.u } else { el_start as f64 * effective_pitch_ratio };
+            let pos = if event.stretch_mode == StretchMode::Stretch { at.u } else { anchor_el(el_start) as f64 * effective_pitch_ratio };
             let source_frame = crate::pitch_map::event_source_frame(event, pos);
             pitch.audio_semitones(event, source_frame, first_beat + event.origin_beat)
         } else {
             0
+        };
+        // degrade した Stretch は「ピッチ比を掛けない伸縮率」で読む (= 長さと拍
+        // 同期は保たれる)。 伸縮率 1.0 (= clip が project tempo と一致) では
+        // 正しい出力と一致するので、実用上ほぼ無害。
+        let tape_ratio = if event.stretch_mode == StretchMode::Stretch {
+            time_stride * follow_instant
+        } else {
+            effective_pitch_ratio
+        };
+        // take の頭から `el` sample 目の素の出力。stretch_mode ごとに source sample 取得経路を分岐する。
+        // - Raw / Repitch: 直接 source を読む (linear interp、 Repitch は比に tempo_ratio 込み)
+        // - Slice: transient slicing。 onset (event.onsets) を slice trigger に tempo 追従再生
+        // - Stretch: 本来はスペクトル経路。 ここに来るのは engine 不在の degrade だけ
+        let read = |el: u64, position: Option<&mut TapeCursor>| {
+            let (start, end) = (event.source_start_frames, event.source_end_frames);
+            if event.stretch_mode == StretchMode::Slice {
+                let (onsets, frames) = (&event.onsets, buffer.frames);
+                // slice 配置にも clip 長 stretch + tempo 追従を合成 (instant)。
+                return slice_sample_at(
+                    el,
+                    beat_el(el),
+                    follow_instant,
+                    time_stride,
+                    read_stride,
+                    l_plane,
+                    r_plane,
+                    start,
+                    end,
+                    frames,
+                    onsets,
+                    event.reversed,
+                    position,
+                );
+            }
+            tape_sample_at(
+                el,
+                anchor_el(el),
+                tape_ratio,
+                l_plane,
+                r_plane,
+                start,
+                end,
+                buffer.frames,
+                source_len,
+                event.reversed,
+                position,
+            )
         };
         let engine = if render_uses_engine(event, transpose) {
             acquire_engine(state.engines, at, render_seq)
@@ -1086,18 +1111,14 @@ pub fn render_audio_events<'p>(
                         out_r,
                     );
                 }
-                mode => {
+                _ => {
                     // テープ / slice の素の出力を 1:1 (`du = 1`) で食わせ、スペクトル包絡と
                     // 移動量 (r.md #130 の移調 + r.md #157 の追従) だけを動かす。1:1 なので長さは変わらない。
                     // 移調 0 ならエンジンは `formantMultiplier != 1` で包絡処理だけを走らせ、移調中は
                     // Stretch と同じく包絡を据え置く (チップマンク化させない)。コードに追従する event は
                     // 移動量 0 の間もエンジンを通るので、包絡の据え置きを 0 を跨ぐたびに切り替えず、いつも据え置く
                     // (移動量 0 では据え置きは素通しと同じ包絡になる)。
-                    // 積分器はエンジンが次に食わせる位置 (先読みの続き) から引き当て、borrow 衝突を
-                    // 避けるためコピーして使い、後で書き戻す。
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let fetch_from = engine.next_fetch_u(at.key, at.el_start, at.du, at.u) as u64;
-                    let cursor = acquire_tape_cursor(state.repitch_accum, event.stream_key, fetch_from, render_seq);
+                    // 読み位置は borrow 衝突を避けるためコピーして使い、後で書き戻す。
                     let mut accum = cursor.and_then(|c| state.repitch_accum.get(c).copied());
                     engine.render(
                         event.stream_key,
@@ -1107,38 +1128,8 @@ pub fn render_audio_events<'p>(
                         el_start,
                         1.0,
                         |el| el as f64,
-                        |u| {
-                            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-                            let event_local = u as u64;
-                            if mode == StretchMode::Slice {
-                                slice_sample_at(
-                                    event_local,
-                                    follow_instant,
-                                    time_stride,
-                                    read_stride,
-                                    l_plane,
-                                    r_plane,
-                                    event.source_start_frames,
-                                    event.source_end_frames,
-                                    buffer.frames,
-                                    &event.onsets,
-                                    event.reversed,
-                                )
-                            } else {
-                                tape_sample_at(
-                                    event_local,
-                                    effective_pitch_ratio,
-                                    l_plane,
-                                    r_plane,
-                                    event.source_start_frames,
-                                    event.source_end_frames,
-                                    buffer.frames,
-                                    source_len,
-                                    event.reversed,
-                                    accum.as_mut(),
-                                )
-                            }
-                        },
+                        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                        |u| read(u as u64, accum.as_mut()),
                         out_l,
                         out_r,
                     );
@@ -1151,7 +1142,7 @@ pub fn render_audio_events<'p>(
             // fade / gain / pan は DSP 経路に依らず同じ順序で掛ける
             // (= 従来の per-sample ループと同一の演算)。
             for k in 0..count {
-                let env = ramps.gain(el_start + k as u64) * event.gain_lin;
+                let env = ramps.gain(beat_el_start + k as u64) * event.gain_lin;
                 if env == 0.0 {
                     continue;
                 }
@@ -1165,71 +1156,17 @@ pub fn render_audio_events<'p>(
         // --- エンジン不要 / 不在: 従来の per-sample テープ経路 ---------------
         // formant 0 の Raw / Repitch / Slice はここを通り、出力は r.md #40 前と
         // **1 サンプルも変わらない**。
-        let mut repitch_state = acquire_tape_cursor(state.repitch_accum, event.stream_key, el_start, render_seq)
-            .and_then(|c| state.repitch_accum.get_mut(c));
-        // degrade した Stretch は「ピッチ比を掛けない伸縮率」で読む (= 長さと拍
-        // 同期は保たれる)。 伸縮率 1.0 (= clip が project tempo と一致) では
-        // 正しい出力と一致するので、実用上ほぼ無害。
-        let tape_ratio = if event.stretch_mode == StretchMode::Stretch {
-            time_stride * follow_instant
-        } else {
-            effective_pitch_ratio
-        };
-
-        for i in buf_off_start..buf_off_end {
-            // event_local = take の頭からの sample offset。 i は buffer 内 offset、 buffer 開始は
-            // playhead_beats、 take の頭は buf 内 offset `event_start_offset_in_buf`。
-            // よって `event_local = i - event_start_offset_in_buf` (= 負 / 範囲外なら skip)。
-            let event_local_signed = i as i64 - event_start_offset_in_buf;
-            if event_local_signed < 0 {
-                continue;
-            }
-            #[allow(clippy::cast_sign_loss)]
-            let event_local = event_local_signed as u64;
+        let mut cursor = cursor.and_then(|c| state.repitch_accum.get_mut(c));
+        for i in first_i..buf_off_end {
+            let el = el_start + (i - first_i) as u64;
 
             // Fade envelope (in × out)。 beat-domain fade → samples 換算済のランプを per-sample 比較。
-            let env = ramps.gain(event_local) * event.gain_lin;
+            let env = ramps.gain(beat_el(el)) * event.gain_lin;
             if env == 0.0 {
                 continue;
             }
 
-            // stretch_mode ごとに source sample 取得経路を分岐する。
-            // - Raw / Repitch: 直接 source を読む (linear interp、 Repitch は
-            //   effective_pitch_ratio に tempo_ratio 込み)
-            // - Slice: transient slicing。 onset (event.onsets) を slice trigger に
-            //   slice_sample_at が tempo 追従再生 (= onset 自動検出は r.md #8 B1 で実装)
-            // - Stretch: 本来はスペクトル経路。 ここに来るのは engine 不在の
-            //   degrade だけで、`tape_ratio` (ピッチ比なしの伸縮率) で読む。
-            let (s_l, s_r) = if event.stretch_mode == StretchMode::Slice {
-                slice_sample_at(
-                    event_local,
-                    // slice 配置にも clip 長 stretch + tempo 追従を合成 (instant)。
-                    follow_instant,
-                    time_stride,
-                    read_stride,
-                    l_plane,
-                    r_plane,
-                    event.source_start_frames,
-                    event.source_end_frames,
-                    buffer.frames,
-                    &event.onsets,
-                    event.reversed,
-                )
-            } else {
-                tape_sample_at(
-                    event_local,
-                    tape_ratio,
-                    l_plane,
-                    r_plane,
-                    event.source_start_frames,
-                    event.source_end_frames,
-                    buffer.frames,
-                    source_len,
-                    event.reversed,
-                    repitch_state.as_deref_mut(),
-                )
-            };
-
+            let (s_l, s_r) = read(el, cursor.as_deref_mut());
             track_l[i] += s_l * env * pan_l;
             track_r[i] += s_r * env * pan_r;
         }
@@ -1319,18 +1256,15 @@ fn stretch_u_of(
 /// tape 系 (Raw / Repitch、および engine 不在で degrade した Stretch) の
 /// 1 サンプル読み出し。 `ratio` は「出力 1 sample あたり進む source frame 数」。
 ///
-/// E5 (r.md #8): `state` を渡すと source 位置を **積分**する。 contiguous 再生
-/// (`event_local == last + 1`) では ratio を足し込み、tempo automation で ratio が
-/// 変わっても絶対位置が跳ばない (= click 防止)。 不連続 (seek / schedule 変化 /
-/// 初回) では現 ratio で `event_local × ratio` に再 anchor する。 `None` は
-/// 従来どおり毎回 `event_local × ratio` (= ratio 一定なら積分値と一致)。
+/// 位置は [`TapeCursor::tape_pos`] (続きなら積分、続きでなければ `anchor_el` から)。`state` が無ければ毎回 `anchor_el` から。
 ///
 /// 範囲外 (負 / source 窓外 / buffer 外) は `(0.0, 0.0)`。
 /// RT 安全: 確保なし・panic なし。
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn tape_sample_at(
-    event_local: u64,
+    el: u64,
+    anchor_el: u64,
     ratio: f64,
     l_plane: &[f32],
     r_plane: &[f32],
@@ -1342,8 +1276,8 @@ fn tape_sample_at(
     state: Option<&mut TapeCursor>,
 ) -> (f32, f32) {
     let source_pos = match state {
-        Some(state) => repitch_source_pos(state, event_local, ratio),
-        None => event_local as f64 * ratio,
+        Some(state) => state.tape_pos(el, anchor_el, ratio),
+        None => anchor_el as f64 * ratio,
     };
     let source_pos = if reversed {
         source_len as f64 - 1.0 - source_pos
@@ -1443,6 +1377,9 @@ fn source_frame_lerp(
 /// RT 安全: heap 確保なし、 onsets slice の binary search のみ。
 #[allow(clippy::too_many_arguments)]
 fn slice_sample_at(
+    // take の頭から鳴らした sample 数 (スライスの中身はこれで進む)。
+    el: u64,
+    // 拍を今のテンポで写した sample 数 (どのスライスかはこれで決まる)。
     event_local: u64,
     tempo_ratio: f64,
     // **時間軸** の換算比 (= `source_sr / engine_sr`)。 slice の **trigger 位置の
@@ -1459,6 +1396,7 @@ fn slice_sample_at(
     buffer_frames: u64,
     onsets: &[u64],
     reversed: bool,
+    state: Option<&mut TapeCursor>,
 ) -> (f32, f32) {
     let source_len = source_end.saturating_sub(source_start);
     if source_len == 0 {
@@ -1476,7 +1414,7 @@ fn slice_sample_at(
             source_end,
             buffer_frames,
             source_len,
-            event_local as f64 * read_stride,
+            el as f64 * read_stride,
             reversed,
         )
         .unwrap_or((0.0, 0.0));
@@ -1503,21 +1441,19 @@ fn slice_sample_at(
         // onsets[0] = 0 で event 開始と同時に最初の slice が triggered。
         return (0.0, 0.0);
     }
-    let slice_idx = count - 1;
-    let slice_source_start = onsets[slice_idx];
-    let slice_source_end = onsets
-        .get(slice_idx + 1)
-        .copied()
-        .unwrap_or(source_len);
     // slice trigger 出力位置 (sample 単位): `onsets[i] / map_rate` の floor。
     // 整数化で 1 sample 単位の誤差。
-    let slice_trigger_output = (slice_source_start as f64 / map_rate) as u64;
-    if event_local < slice_trigger_output {
-        return (0.0, 0.0);
-    }
+    let since = event_local.saturating_sub((onsets[count - 1] as f64 / map_rate) as u64);
     // slice 内 elapsed。 出力上の sample 数に read_stride を掛けて source frame
     // へ写す (= slice 本体は native rate 再生、 移調時のみその比で速くなる)。
-    let slice_local = event_local - slice_trigger_output;
+    let (slice_idx, slice_local) = match state {
+        Some(state) => state.slice_elapsed(el, count - 1, since),
+        None => (count - 1, since),
+    };
+    let Some(&slice_source_start) = onsets.get(slice_idx) else {
+        return (0.0, 0.0);
+    };
+    let slice_source_end = onsets.get(slice_idx + 1).copied().unwrap_or(source_len);
     let source_pos_in_event = slice_source_start as f64 + slice_local as f64 * read_stride;
     if source_pos_in_event >= slice_source_end as f64 {
         // slice 末尾を越えた (= tempo 下降で gap、 silence で次 slice 待ち)
@@ -1715,7 +1651,7 @@ mod render_tests {
             render_audio_events(
                 &renderer,
                 0,
-                0,
+                RowSource::default(),
                 &mut l,
                 &mut r,
                 out_l.len() as f64 / samples_per_beat,
@@ -1805,7 +1741,7 @@ mod render_tests {
                 render_audio_events(
                     &renderer,
                     0,
-                    0,
+                    RowSource::default(),
                     &mut l,
                     &mut r,
                     out.len() as f64 / samples_per_beat,
@@ -1916,7 +1852,7 @@ mod render_tests {
                 render_audio_events(
                     &renderer,
                     0,
-                    0,
+                    RowSource::default(),
                     &mut l,
                     &mut r,
                     playhead,
@@ -2196,7 +2132,7 @@ mod render_tests {
                 render_seq: &mut seq,
                 after_instrument: None,
             };
-            render_audio_events(&renderer, 0, 0, &mut l, &mut r, out.len() as f64 / spb, BPM, ENGINE_SR, 512, shift_at(buf), state);
+            render_audio_events(&renderer, 0, RowSource::default(), &mut l, &mut r, out.len() as f64 / spb, BPM, ENGINE_SR, 512, shift_at(buf), state);
             out.extend_from_slice(&l);
         }
         out
@@ -2709,7 +2645,7 @@ mod render_tests {
                 render_audio_events(
                     &renderer,
                     0,
-                    0,
+                    RowSource::default(),
                     &mut l,
                     &mut r,
                     (buf * 512) as f64 / samples_per_beat,
@@ -2746,18 +2682,18 @@ mod render_tests {
     fn repitch_integrates_position_continuously_across_tempo_change() {
         let mut state = TapeCursor::IDLE;
         for el in 0..4u64 {
-            let p = repitch_source_pos(&mut state, el, 1.0);
+            let p = state.tape_pos(el, el, 1.0);
             assert!((p - el as f64).abs() < 1e-9, "ratio 1.0 で 位置 == event_local");
         }
         // event_local 4 で ratio が 2.0 に変化 (tempo automation)。 連続なので 3.0 + 2.0 = 5.0。
         // 旧実装の `event_local × ratio` なら 4×2 = 8.0 に跳ぶ (= click)。
-        let p4 = repitch_source_pos(&mut state, 4, 2.0);
+        let p4 = state.tape_pos(4, 4, 2.0);
         assert!((p4 - 5.0).abs() < 1e-9, "連続積分 3.0+2.0=5.0 で跳ばない、 got {p4}");
-        let p5 = repitch_source_pos(&mut state, 5, 2.0);
+        let p5 = state.tape_pos(5, 5, 2.0);
         assert!((p5 - 7.0).abs() < 1e-9, "5.0+2.0=7.0");
 
         // seek (event_local 不連続) → 現 ratio で再 anchor (event_local × ratio)。
-        let p_seek = repitch_source_pos(&mut state, 100, 2.0);
+        let p_seek = state.tape_pos(100, 100, 2.0);
         assert!((p_seek - 200.0).abs() < 1e-9, "seek は現 ratio で再 anchor 100×2=200");
     }
 
@@ -2765,7 +2701,7 @@ mod render_tests {
     fn repitch_constant_ratio_matches_legacy_formula() {
         let mut state = TapeCursor::IDLE;
         for el in 0..10u64 {
-            let p = repitch_source_pos(&mut state, el, 1.5);
+            let p = state.tape_pos(el, el, 1.5);
             assert!(
                 (p - el as f64 * 1.5).abs() < 1e-9,
                 "constant ratio は el×1.5、 got {p} at el={el}"
@@ -2967,7 +2903,7 @@ mod wave_span_binding_tests {
             render_audio_events(
                 &renderer,
                 0,
-                0,
+                RowSource::default(),
                 &mut l,
                 &mut rr,
                 playhead_beats,
@@ -3129,7 +3065,7 @@ mod wave_span_binding_tests {
                 let expect = (span_source_at(s, f) / src_max) as f32;
                 let got = r.out[idx];
                 assert!(
-                    (got - expect).abs() < 0.02,
+                    (got - expect).abs() < 0.003,
                     "{label}: span {i} ({s:?}) の {f} 地点は source {expect} が鳴るべき、 got {got}"
                 );
             }
