@@ -42,7 +42,7 @@ pub(crate) unsafe fn restore(
 pub(crate) fn reactivate(plugin: &mut dyn LoadedPlugin, sample_rate: f64, max_frames: u32) -> Result<()> {
     plugin.stop_processing();
     plugin.deactivate();
-    plugin.activate(sample_rate, 64, max_frames)?;
+    plugin.activate(sample_rate, crate::plugin_instance::MIN_BLOCK_FRAMES, max_frames)?;
     plugin.start_processing()?;
     plugin.reset();
     Ok(())
