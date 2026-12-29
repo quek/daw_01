@@ -4,7 +4,7 @@
 use crate::state::*;
 use crate::app_types::*;
 use std::path::PathBuf;
-use common::model::natural_span::NaturalSpan;
+use common::model::natural_span::{ImportedSound, NaturalSpan};
 use common::model::{AudioContent, AudioEvent, Clip, ClipContent, TrackSlot};
 use crate::handler::import_files::{ImportPlacement, ImportReport, MidiTally};
 use crate::import_audio;
@@ -158,7 +158,7 @@ impl AppData {
         let cell_index = p.cell_index();
         let span = {
             let start = cell_index.is_none().then_some(next_start_beat);
-            self.cur.song_doc.song().imported_span(start, imported.buffer.sample_rate, imported.buffer.frames)
+            self.cur.song_doc.song().imported_span(ImportedSound::File, start, imported.buffer.sample_rate, imported.buffer.frames)
         };
         let length_beats = span.length_beats;
         let Some((source_id, new_track_id)) = self.edit_song(|song| {
@@ -302,7 +302,7 @@ impl AppData {
             // 3) Video clip + (音声があれば) 対の音声 clip を 1 undo step で置く。
             let audio_pair = imported.audio.zip(audio_source_id).map(|(audio, id)| {
                 let start = at.cell_index().is_none().then_some(at.next_start_beat);
-                let span = self.cur.song_doc.song().imported_span(start, audio.buffer.sample_rate, audio.buffer.frames);
+                let span = self.cur.song_doc.song().imported_span(ImportedSound::OfVideo, start, audio.buffer.sample_rate, audio.buffer.frames);
                 PairedAudio { source_id: id, frames: audio.buffer.frames, span }
             });
             let placement = VideoPlacement {
@@ -1011,14 +1011,14 @@ mod video_import_target_tests {
     use crate::test_ffmpeg::{H264_ENCODER, locate_ffmpeg, skip_reason};
     use crate::test_support::headless_app_with_data_root;
 
-    /// 1 秒の映像 + 220Hz の音声を持つ mp4 を作る (音声が無いと対の行が生まれない)。
+    /// 1 小節より長い 3 秒の映像 + 220Hz の音声を持つ mp4 を作る (音声が無いと対の行が生まれない)。
     fn video_with_audio(dir: &std::path::Path) -> Option<PathBuf> {
         let ffmpeg = locate_ffmpeg()?;
         let src = dir.join("clip.mp4");
         let status = std::process::Command::new(ffmpeg)
             .args([
-                "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=30",
-                "-f", "lavfi", "-i", "sine=frequency=220:duration=1:sample_rate=48000",
+                "-f", "lavfi", "-i", "testsrc=duration=3:size=160x120:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=220:duration=3:sample_rate=48000",
                 "-c:v", H264_ENCODER, "-c:a", "aac", "-pix_fmt", "yuv420p", "-shortest", "-y",
                 src.to_str().unwrap(),
             ])
@@ -1035,6 +1035,12 @@ mod video_import_target_tests {
             Some(ClipContent::Audio(_)) => "audio",
             _ => "other",
         }
+    }
+
+    /// 映像は実時間で進むので、対の音声も (長くても) 元の速さのまま。
+    fn assert_plays_in_real_time(app: &crate::state::AppData, content_id: common::model::ContentId) {
+        let events = app.cur.song_doc.song().clip_contents[&content_id].audio_events().expect("audio");
+        assert!(events[0].event_length_beats > 4.0 && events[0].reads_in_real_time(), "{:?}", events[0]);
     }
 
     /// セルへ落とした動画は **その行のセル**になり、対の音声は直下に新しい行を作って
@@ -1074,6 +1080,7 @@ mod video_import_target_tests {
         assert_eq!(song.scene_index(v[0].scene_id), Some(2), "落とした列");
         assert_eq!(kind_of(&app, v[0].clip.content_id), "video");
         assert_eq!(kind_of(&app, a[0].clip.content_id), "audio");
+        assert_plays_in_real_time(&app, a[0].clip.content_id);
         assert_eq!(v[0].clip.length_beats, a[0].clip.length_beats, "対のセルは同じ長さで位相を揃える");
         assert!(song.tracks.iter().all(|t| t.clips.is_empty()), "アレンジには置かない");
     }
@@ -1104,6 +1111,7 @@ mod video_import_target_tests {
         assert_eq!(song.tracks[1].clips.len(), 1, "audio clip は直下の新しい行");
         assert_eq!(song.tracks[1].clips[0].start_beat, 4.0);
         assert_eq!(kind_of(&app, song.tracks[1].clips[0].content_id), "audio");
+        assert_plays_in_real_time(&app, song.tracks[1].clips[0].content_id);
         assert_eq!(song.tracks[1].parent_group_id, Some(99), "同じグループ階層に入る");
         assert_eq!(song.tracks[2].id, 20);
     }

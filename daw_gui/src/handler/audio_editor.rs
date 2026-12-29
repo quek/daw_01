@@ -6,6 +6,7 @@ use crate::app_types::*;
 use crate::event::*;
 use std::path::PathBuf;
 use common::model::{AudioEvent, FadeEdge};
+use common::model::natural_span::ImportedSound;
 use crate::import_audio;
 
 impl AppData {
@@ -275,7 +276,7 @@ impl AppData {
             // セル (アレンジのクリップではない) は、曲のどこで鳴るか決まらない。
             let clip = song.track_by_id(target.track_id).and_then(|t| t.clips.iter().find(|c| c.id == target.clip_id));
             let start = clip.map(|c| c.content_to_song_beat(position));
-            song.imported_span(start, imported.buffer.sample_rate, source_end_frames)
+            song.imported_span(ImportedSound::File, start, imported.buffer.sample_rate, source_end_frames)
         };
         let length_beats = span.length_beats;
         let Some(Some(new_idx)) = self.edit_song(|song| {

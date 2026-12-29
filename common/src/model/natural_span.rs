@@ -24,6 +24,15 @@ impl StretchMode {
     pub const NEW_CLIP: Self = Self::Stretch;
 }
 
+/// 取り込む音。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportedSound {
+    /// 音声のファイル (録った音の切り出しも)。
+    File,
+    /// 動画と対で置く音声。映像は実時間で進むので、音も元の速さのまま鳴らす (テンポに付いて来ると、口と声がずれる)。
+    OfVideo,
+}
+
 /// 曲の上で実時間で鳴った音の、拍での姿と、新しく置くときの鳴らし方。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NaturalSpan {
@@ -55,8 +64,12 @@ impl Song {
     /// 取り込んだファイル (`frames` フレーム) を曲の `start_beat` (`None` = ランチャーのセル) に置くときの、長さと鳴らし方。
     /// **取り込みの既定を決める唯一の口** — アレンジ・ランチャー帯・Mixer のセル・オーディオエディタ・動画の対の音声が全部ここを通る。
     #[must_use]
-    pub fn imported_span(&self, start_beat: Option<f64>, sample_rate: u32, frames: u64) -> NaturalSpan {
-        self.natural_span(start_beat, sample_rate, 0, frames).for_import(self.time_sig)
+    pub fn imported_span(&self, sound: ImportedSound, start_beat: Option<f64>, sample_rate: u32, frames: u64) -> NaturalSpan {
+        let span = self.natural_span(start_beat, sample_rate, 0, frames);
+        match sound {
+            ImportedSound::File => span.for_import(self.time_sig),
+            ImportedSound::OfVideo => span.raw(),
+        }
     }
 
     /// 素材の `source_start` から `frames` フレームを、曲の `start_beat` から実時間で鳴らしたときの姿。`None` はランチャーのセル:
@@ -220,7 +233,7 @@ mod tests {
         });
         let raw = song.natural_span(Some(2.0), SR, 0, 480_000);
         assert_eq!((raw.stretch_mode, raw.length_beats, raw.markers.len()), (StretchMode::Raw, before.length_beats, 0));
-        assert_eq!(song.imported_span(None, SR, 480_000).stretch_mode, StretchMode::Raw);
+        assert_eq!(song.imported_span(ImportedSound::File, None, SR, 480_000).stretch_mode, StretchMode::Raw);
     }
 
     #[test]

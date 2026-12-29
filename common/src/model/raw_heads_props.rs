@@ -2,6 +2,7 @@
 //! 1 つの音** (その後の操作は、同じ所を鳴らす割っていないクリップに掛けたのと同じ)、**触っていないクリップの音は変わらない**。割る所・テンポの形・操作の順は、種を固定した乱数で作る。
 
 use super::raw_heads_tests::{Doc, Drawn, FRAMES, heard, raw_event, reopened_from_v59, song, with_tempo};
+use super::natural_span::ImportedSound;
 use super::*;
 
 const TRACK: u32 = 1;
@@ -703,6 +704,7 @@ fn 対の映像と音声は_同じ編集を重ねてもずれない() {
         match &song.clip_contents[&clip.content_id] {
             ClipContent::Audio(a) => {
                 let e = a.events.iter().find(|e| covers(*e, beat))?;
+                assert!(e.reads_in_real_time(), "対の音声は元の速さのまま: {:?}", e.stretch_mode);
                 let take = e.take_start_in_clip_beats();
                 let start = clip.raw_start(e, &|x, y| tempo.seconds_between(origin + take + x, origin + take + y) * 48_000.0);
                 Some((e.frame_at(start) + from(take) * 48_000.0) / 48_000.0)
@@ -720,6 +722,13 @@ fn 対の映像と音声は_同じ編集を重ねてもずれない() {
         let mut rng = Rng::new(seed + 40_000);
         let event = AudioEvent { source_start_frames: 480_000, source_end_frames: FRAMES, ..raw_event() };
         let mut base = song(event, 48_000);
+        // 鳴らし方は、動画を取り込んだときの対の音声のもの。
+        let span = base.imported_span(ImportedSound::OfVideo, Some(0.0), 48_000, FRAMES);
+        for content in base.clip_contents.values_mut() {
+            if let ClipContent::Audio(a) = content {
+                (a.events[0].stretch_mode, a.events[0].beat_markers) = (span.stretch_mode, span.markers.clone());
+            }
+        }
         let video = VideoEvent { source_id: 1, event_length_beats: 8.0, source_start_micros: 10_000_000, source_end_micros: 41_000_000, ..VideoEvent::default() };
         let content_id = base.alloc_content(ClipContent::Video(VideoContent::of(vec![video])), String::new());
         base.tracks.push(Track { id: 2, clips: vec![Clip { id: 1, length_beats: 8.0, content_id, ..Clip::default() }], next_clip_id: 2, ..Track::default() });
