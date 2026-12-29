@@ -371,15 +371,13 @@ impl AppData {
             // 元トラックと content を共有したまま残り、片方の編集がもう片方へ漏れる。
             // r.md #159: 置いた時点のコードの記録はクリップ / セルの貼り付けと同じ規則 (`ClipChordBasis::pasted` —
             // 別の id 空間からは捨てる。セルも捨てる: 読まないが、アレンジへ戻すと効き出す)。
-            // アレンジのクリップごとの、次のクリップまでの拍。
-            let rooms: std::collections::HashMap<u32, f64> = t.clips.iter().map(|c| (c.id, t.next_clip_head(c.start_beat) - c.start_beat)).collect();
             for c in t.all_clips_mut() {
                 let copied = tc.contents.iter().find(|e| e.content_id == c.content_id);
                 if let Some(&new) = content_remap.get(&c.content_id) {
                     c.content_id = new;
                 }
                 if let Some((copied, now)) = copied.zip(song.clip_contents.get(&c.content_id)) {
-                    c.fit_to_content(&copied.content, now, media_remap, rooms.get(&c.id).copied());
+                    c.fit_raw_heads(&copied.content, now, media_remap);
                 }
                 c.chord_basis = std::mem::take(&mut c.chord_basis).pasted(same_project);
             }

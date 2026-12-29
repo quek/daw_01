@@ -240,10 +240,7 @@ impl Song {
             let chord_basis = c.chord_basis.relineaged(&lineages);
             let mut clip = Clip { id: 0, start_beat: at + c.start_beat, content_id, chord_basis, ..c.clone() };
             if let Some((copied, now)) = copy.contents.get(&c.content_id).zip(self.clip_contents.get(&content_id)) {
-                // 写した範囲の中の、次のクリップまで。
-                let after = copy.clips.iter().filter(|(t, o)| t == tid && o.start_beat > c.start_beat).map(|(_, o)| o.start_beat);
-                let room = after.fold(copy.span_beats, f64::min) - c.start_beat;
-                clip.fit_to_content(&copied.0, now, &MediaRemap::default(), Some(room));
+                clip.fit_raw_heads(&copied.0, now, &MediaRemap::default());
             }
             let key = |clip_id| ClipKey { track_id: *tid, clip_id };
             pasted.clips.extend(self.place_clip(*tid, clip).map(|id| (key(c.id), key(id))));

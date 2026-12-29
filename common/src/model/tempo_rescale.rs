@@ -26,7 +26,7 @@
 use std::collections::HashSet;
 
 use super::{
-    AudioEvent, Clip, ClipContent, ClipKey, ContentId, MediaRemap, Song, StretchMode, TempoStop, at_or_after, event_window::TimedEvent, same_beat, spans_overlap,
+    AudioEvent, Clip, ClipContent, ClipKey, ContentId, Song, StretchMode, TempoStop, at_or_after, event_window::TimedEvent, same_beat, spans_overlap,
 };
 
 impl Song {
@@ -131,38 +131,6 @@ impl Song {
             }
         }
     }
-}
-
-impl Clip {
-    /// 写し (窓と錨は、写した時の中身 `copied` に合わせてある) を、いまの中身 `now` に合わせる。写した後に曲のテンポが変わって
-    /// 中身が軸ごと伸縮していれば、窓も元のクリップと同じに伸縮する。`room` = 次のクリップの頭までの拍 (セルは `None`: 長さは
-    /// テンポで変わらない)。`media` は [`Self::fit_raw_heads`]。
-    pub fn fit_to_content(&mut self, copied: &ClipContent, now: &ClipContent, media: &MediaRemap, room: Option<f64>) {
-        match (axis_ratio(copied, now), room) {
-            (Some(ratio), Some(room)) => rescale_window(self, ratio, room),
-            (Some(ratio), None) => {
-                self.content_offset_beats *= ratio;
-                self.stretch_raw_heads(ratio);
-            }
-            (None, _) => self.fit_raw_heads(copied, now, media),
-        }
-    }
-}
-
-/// `now` が、Raw の音だけの中身 `was` を軸ごと伸縮したものなら、その倍率。
-fn axis_ratio(was: &ClipContent, now: &ClipContent) -> Option<f64> {
-    let (was, now) = (was.audio_events()?, now.audio_events()?);
-    let ratio = now.first()?.event_length_beats / was.first()?.event_length_beats;
-    let same = |(a, b): (&AudioEvent, &AudioEvent)| {
-        let near = |x: f64, y: f64| (x * ratio - y).abs() <= 1e-6 * y.abs().max(1.0);
-        let fits = near(a.event_start_in_clip_beats, b.event_start_in_clip_beats)
-            && near(a.event_length_beats, b.event_length_beats)
-            && near(a.take_head_beats, b.take_head_beats);
-        let read = |e: &AudioEvent| (e.id, e.source_id, e.source_start_frames, e.source_end_frames, e.reversed, e.pitch_semitones.to_bits());
-        a.stretch_mode == StretchMode::Raw && b.stretch_mode == StretchMode::Raw && read(a) == read(b) && fits
-    };
-    let scaled = ratio.is_finite() && ratio > 0.0 && !same_beat(ratio, 1.0);
-    (scaled && was.len() == now.len() && was.iter().zip(now).all(same)).then_some(ratio)
 }
 
 /// `was` を `now` へ伸縮した Raw の音の錨の拍を、音と同じに動かす。

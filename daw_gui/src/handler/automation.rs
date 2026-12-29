@@ -672,10 +672,7 @@ impl AppData {
                 let track_id = song.tracks[target_idx].id;
                 // clipboard が運んできた窓・声・mute・コードの記録 (同じプロジェクトだけ) を復元する (`ClipCopy::to_clip`)。
                 let start = (at_beat + cc.start_beat).max(0.0);
-                let after = clips.iter().filter(|o| o.track_offset == cc.track_offset && o.start_beat > cc.start_beat);
-                let room = after.map(|o| o.start_beat - cc.start_beat).fold(f64::INFINITY, f64::min);
-                let clip = cc.to_clip(song, start, content_id, same_project, &media_remap, Some(room));
-                let Some(clip_id) = song.place_clip(track_id, clip) else {
+                let Some(clip_id) = song.place_clip(track_id, cc.to_clip(song, start, content_id, same_project, &media_remap)) else {
                     continue;
                 };
                 // 住所は **安定 id**。 index (`target_idx` / `clips.len()`) で組むと

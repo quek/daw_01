@@ -210,7 +210,7 @@ fn paste_one(
                     id
                 }
             };
-            let clip = c.to_clip(song, 0.0, content_id, same_project, media_remap, None);
+            let clip = c.to_clip(song, 0.0, content_id, same_project, media_remap);
             let launch = pasted_launch(song, &cc.launch, same_project);
             let track = song.track_by_id_mut(track_id)?;
             let id = track.alloc_clip_id();

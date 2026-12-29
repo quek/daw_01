@@ -576,8 +576,7 @@ impl Track {
     }
 
     /// アレンジで拍 `start` より後ろにある最初のクリップの頭 (無ければ無限大)。
-    #[must_use]
-    pub fn next_clip_head(&self, start: f64) -> f64 {
+    pub(super) fn next_clip_head(&self, start: f64) -> f64 {
         self.clips.iter().map(|c| c.start_beat).filter(|&head| !at_or_after(start, head)).fold(f64::INFINITY, f64::min)
     }
 
