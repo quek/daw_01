@@ -52,7 +52,7 @@ use crate::process_scaffold::{
     copy_input_planar, refresh_ptrs, refresh_ptrs_ports,
 };
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
-use crate::vst3_host::{Vst3ComponentHandler, Vst3HostApp, Vst3PlugFrame};
+use crate::vst3_host::{Vst3ComponentHandler, Vst3HostApp, Vst3PlugFrame, Vst3ProbeHostApp};
 use crate::gui_param_edits::GuiParamEditQueue;
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{ParamFold, Vst3InParamChanges};
@@ -410,6 +410,8 @@ impl AudioProcessorHalf for Vst3AudioHalf {
 /// (which calls back into the DSO) must run before the `Library` Drop
 /// unloads the DSO.
 pub struct Vst3Plugin {
+    /// `_host_app` から取った run loop への登録。どの ComPtr より先に落とす。
+    _run_loop: crate::run_loop::Registrations,
     id: String,
     name: String,
     path: PathBuf,
@@ -551,6 +553,8 @@ impl Vst3Plugin {
 
         // Build the host objects.
         let host_app = ComWrapper::new(Vst3HostApp::new());
+        // 途中で失敗しても、DSO (`module`) が消える前に落ちる。
+        let run_loop = crate::run_loop::Registrations::of(host_app.run_loop_owner());
         // r.md #4: the GUI→DSP parameter-edit bridge.
         let gui_param_edits = Arc::new(GuiParamEditQueue::new());
         let component_handler = ComWrapper::new(Vst3ComponentHandler::new(
@@ -589,7 +593,11 @@ impl Vst3Plugin {
                 .into_raw();
             let init = unsafe { c.initialize(host_app_ptr2) };
             let _ = unsafe { ComPtr::<FUnknown>::from_raw(host_app_ptr2) };
-            anyhow::ensure!(init == kResultOk, "IEditController::initialize -> {:#x}", init);
+            if init != kResultOk {
+                // `c` が消えるより先に、`initialize` の中の登録を外す。
+                drop(run_loop);
+                anyhow::bail!("IEditController::initialize -> {init:#x}");
+            }
             (c, true)
         } else if let Some(c) = component.cast::<IEditController>() {
             (c, false)
@@ -687,6 +695,7 @@ impl Vst3Plugin {
         }));
 
         Ok(Self {
+            _run_loop: run_loop,
             id: display_id,
             name: class_name,
             path: path.to_path_buf(),
@@ -1041,7 +1050,8 @@ pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::
 
     let component = create_instance::<IComponent>(factory, &class_cid)
         .context("createInstance(IComponent) failed")?;
-    let host_app = ComWrapper::new(Vst3HostApp::new());
+    // 登録を回す人がいないので、run loop を持たない context を渡す。
+    let host_app = ComWrapper::new(Vst3ProbeHostApp);
     let host_app_ptr: *mut FUnknown = host_app
         .to_com_ptr::<FUnknown>()
         .context("host_app has no FUnknown")?
@@ -1438,6 +1448,12 @@ impl LoadedPlugin for Vst3Plugin {
             tracing::warn!(plugin = %self.name, "VST3 plugin reports no X11 editor");
         }
         supported
+    }
+
+    /// `IPlugFrame` の登録は捨てない: JUCE は同じ DSO の全 instance の fd を 1 つの run loop にまとめて載せるので、
+    /// 生き残った instance まで止まる。
+    fn abandon(&mut self) {
+        crate::run_loop::abandon(self._host_app.run_loop_owner());
     }
 
     /// エディタが開いている間、発音側の値を画面へ返す。

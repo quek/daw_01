@@ -714,6 +714,9 @@ pub trait LoadedPlugin: Send {
     fn start_processing(&mut self) -> Result<()>;
     fn stop_processing(&mut self);
 
+    /// `process()` から戻らないので手放す直前。この instance だけの run loop の登録を捨てる。
+    fn abandon(&mut self) {}
+
     /// Clear the plugin's audio processing state (tails / voices) without
     /// touching parameters. CLAP forwards to `clap_plugin.reset()`; others
     /// default no-op. Quiesced window のみ。
