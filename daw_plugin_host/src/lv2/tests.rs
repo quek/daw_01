@@ -9,6 +9,7 @@ use crate::plugin_instance::{
     TransportContext,
 };
 
+use super::ports::{PortLayout, db_features};
 use super::ui::UiInfo;
 use super::{Lv2Plugin, Lv2World};
 
@@ -211,4 +212,23 @@ fn ui_features_are_read_from_the_files_the_ui_points_to() {
     let ui = UiInfo::find(&world, world.find_plugin("urn:t:p", dir.path()).unwrap()).unwrap();
     assert!(!ui.usable(), "持っていない feature を必須にする UI は開けない");
     assert!(!ui.resizable());
+}
+
+/// 仕様の bundle (`lv2core.lv2`) が探索パスに無くても、音声入力も持つ楽器を楽器と読む (LV2 版の Surge XT)。
+#[test]
+fn an_instrument_with_an_audio_input_is_an_instrument_without_the_spec_bundle() {
+    let dir = bundle(&[
+        ("manifest.ttl", "<urn:t:p> a lv2:Plugin , lv2:InstrumentPlugin ; lv2:binary <p.so> ; rdfs:seeAlso <p.ttl> ."),
+        (
+            "p.ttl",
+            "<urn:t:p> doap:name \"T\" ; lv2:port \
+             [ a lv2:AudioPort , lv2:InputPort ; lv2:index 0 ; lv2:symbol \"i\" ; lv2:name \"i\" ] , \
+             [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 1 ; lv2:symbol \"o\" ; lv2:name \"o\" ] .",
+        ),
+    ]);
+    let world = Lv2World::of_bundle(dir.path());
+    let plugin = world.find_plugin("urn:t:p", dir.path()).unwrap();
+    let layout = PortLayout::read(&world, plugin, 48_000.0).unwrap();
+    assert!(layout.port_config().has_audio_input);
+    assert_eq!(db_features(&world, plugin, &layout), ["instrument"]);
 }

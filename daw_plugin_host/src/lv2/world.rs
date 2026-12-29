@@ -289,6 +289,7 @@ nodes! {
     no_user_resize = lv2_sys::LV2_UI__noUserResize,
     load_default_state = lv2_sys::LV2_STATE__loadDefaultState,
     doap_name = DOAP_NAME,
+    rdf_type = RDF_TYPE,
 }
 
 /// `lv2:isSideChain` / `lv2:enabled` は LV2 1.18.0 (`lv2-sys` の版) の header に無い (1.18.10 の `lv2core.ttl` /
@@ -299,6 +300,7 @@ const LV2_CORE_ENABLED: &[u8] = b"http://lv2plug.in/ns/lv2core#enabled\0";
 /// lilv.h: 「More information about the project can be read via lilv_world_find_nodes(), typically using properties
 /// from DOAP (such as doap:name)」)。
 const DOAP_NAME: &[u8] = b"http://usefulinc.com/ns/doap#name\0";
+const RDF_TYPE: &[u8] = b"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\0";
 
 /// world 全体で使う URID (map は world と同じ寿命で値が変わらないので、1 度だけ map して配る)。
 #[derive(Clone, Copy)]

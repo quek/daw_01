@@ -302,13 +302,15 @@ fn range(plugin: *const LilvPlugin, port: *const LilvPort) -> (f32, f32, f32) {
     (lo, hi, def.unwrap_or(lo).clamp(lo, hi))
 }
 
-/// プラグインの class とポートから、DB の `features` (CLAP の feature 名に揃える) を作る。
+/// プラグインの種別 (`rdf:type`) とポートから、DB の `features` (CLAP の feature 名に揃える) を作る。
 /// `instrument` は `lv2:InstrumentPlugin` (または note 入力があって音声入力が無い)、それ以外で音声入力があれば
 /// `audio-effect`、note だけを出すなら `note-effect`。
+///
+/// 種別は TTL を直接見る。`lilv_plugin_get_class` は、探索パスに仕様の bundle (`lv2core.lv2`) が無いと (NixOS の profile)
+/// 全部を基底の `lv2:Plugin` と答える。
 pub fn db_features(world: &Lv2World, plugin: *const LilvPlugin, layout: &PortLayout) -> Vec<String> {
-    let class = unsafe { ffi::lilv_plugin_get_class(plugin) };
-    let class_uri = node_string(unsafe { ffi::lilv_plugin_class_get_uri(class) });
-    let instrument = class_uri == node_string(world.nodes.instrument_plugin)
+    let types = world.objects(unsafe { ffi::lilv_plugin_get_uri(plugin) }, world.nodes.rdf_type);
+    let instrument = types.contains(&node_string(world.nodes.instrument_plugin))
         || (layout.midi_in.is_some() && layout.main_in.is_empty() && !layout.main_out.is_empty());
     let kind = if instrument {
         "instrument"
