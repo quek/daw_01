@@ -23,8 +23,6 @@ pub struct LyricStrip {
     pub edit: Option<LyricEdit>,
     /// 欄を開いた回数 ([`LyricEdit::serial`] の元)。
     opened: u64,
-    /// `last_pianoroll_grid_size` を測ったとき、帯を出すクリップを開いていたか。
-    pub measured_with_vocal: bool,
 }
 
 /// 開いている入力欄。または、欄を抜けて曲に書けるのを待っている字。
