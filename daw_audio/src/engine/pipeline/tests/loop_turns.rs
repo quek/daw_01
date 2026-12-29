@@ -1,0 +1,123 @@
+//! ループの端で割った断片は、デバイスの 1 回の中身: 先読み・順番・札・フェードは回で数える。
+
+use super::*;
+
+/// follower の無い [`busy_song`] を、1 周 720 サンプル (3 回弱) のループで開く。
+fn looping(tag: &str, dir: &std::path::Path, runners: Option<u32>, edit: impl Fn(&mut Song)) -> Player {
+    let (mut song, latencies) = busy_song(dir);
+    song.mod_sources.clear();
+    edit(&mut song);
+    let mut p = player(tag, dir, &song, &latencies, runners);
+    p.run(4);
+    set_loop(&mut p, 0.1, 0.13);
+    p
+}
+
+/// `from` 拍から `to` 拍までをループして、頭から鳴らす。
+fn set_loop(p: &mut Player, from: f64, to: f64) {
+    p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: from, end_beat: to };
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+}
+
+/// 頭から `turns` 回の左の音 (無音で待っている回は飛ばす)。
+fn heard(p: &mut Player, turns: usize) -> Vec<f32> {
+    let (mut out, mut last) = (Vec::new(), 0);
+    for _ in 0..turns {
+        last = p.next_heard(last);
+        out.extend(p.output().map(|(l, _)| l));
+    }
+    out
+}
+
+/// 描き溜めの先頭の回の断片の番号。
+fn next_turn(p: &mut Player) -> Vec<u64> {
+    let pipe = &p.project().pipe;
+    let more = (pipe.play + 1..pipe.next).take_while(|&q| pipe.slot(q).rest > 0);
+    (pipe.play..pipe.next).take(1).chain(more).collect()
+}
+
+/// 録音待機のトラックの手は、次の回に出す断片の全部を 1 回前から走らせる。先読みの深さも、断片の数でなく回で数える。
+#[test]
+fn 端で割れた回も_1_回前から全部走り先読みは浅くならない() {
+    let dir = bounce_temp_dir("turns_held");
+    let mut p = looping("turns_held", &dir, Some(2), |song| {
+        song.tracks[0].armed = true;
+        // セルのある曲 = 浅い先読み。
+        let clip = song.tracks[0].clips[0].clone();
+        let scene_id = song.push_scene();
+        song.tracks[0].put_session_clip(common::model::SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+    });
+    let mut split = 0;
+    for k in 0..200 {
+        p.run(1);
+        let turn = next_turn(&mut p);
+        split += usize::from(turn.len() > 1);
+        let pipe = &p.project().pipe;
+        assert!(!turn.is_empty(), "{k}: 先読みしている");
+        let held: Vec<usize> = turn.iter().map(|&q| pipe.slot(q).live.held.len()).collect();
+        assert!(held.iter().all(|h| *h == 0), "{k}: 次の回の断片で留めたままの手 {held:?}");
+        let ready: usize = (pipe.play..pipe.next).map(|q| pipe.slot(q).frames).sum();
+        assert!(ready >= 3 * N, "{k}: 描き溜めは {ready} フレーム (20ms = 3 回分のはず)");
+    }
+    assert!(split > 50, "前提: 割れた回がある ({split})");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 次に出す回が割れた回になるまで鳴らす (`nth` 個は見送る)。戻り値 = 出した回の数。
+fn play_to_split(p: &mut Player, nth: usize) -> usize {
+    let (mut last, mut seen) = (0, 0);
+    for turn in 1.. {
+        last = p.next_heard(last);
+        seen += usize::from(next_turn(p).len() > 1);
+        if seen > nth {
+            return turn;
+        }
+    }
+    unreachable!()
+}
+
+/// 折り返しの回に停止やシークが来たら、その回の終わりまでの音を [`FADE_MS`] で落とし切る。断片の長さで急に切らず、行き先の音も
+/// その回には混ぜない。
+#[test]
+fn 折り返しの回で止めても飛んでもなめらかに落ちる() {
+    let dir = bounce_temp_dir("turns_fade");
+    let len = SR as usize * FADE_MS / 1000;
+    let still = heard(&mut looping("turns_plain", &dir, Some(2), |_| {}), 40);
+    // 何個目の割れた回かで、端の位置が変わる。
+    for (seek, nth) in [false, true].into_iter().flat_map(|s| (0..4).map(move |n| (s, n))) {
+        let mut p = looping(&format!("turns_{seek}_{nth}"), &dir, Some(2), |_| {});
+        let turn = play_to_split(&mut p, nth);
+        if seek {
+            p.shared.pending_seek.store(20_000, Ordering::Release);
+        } else {
+            p.shared.playback.store(PlaybackCommand::Stop as u8, Ordering::Release);
+        }
+        p.callback();
+        let want = &still[turn * N..][..N];
+        assert!(want.iter().any(|x| x.abs() > 0.05), "前提: 鳴っている");
+        for (k, ((got, _), want)) in p.output().zip(want).enumerate() {
+            let want = want * (1.0 - (k as f32 / len as f32).min(1.0));
+            assert!((got - want).abs() < 1e-5, "シーク {seek}, 割れた回 {nth}: {k} サンプル目が {got} ({want} のはず)");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 描く手が進行役しか居なくても、割れた回を挟んで鳴り続け、直列に描いた音と一致する。
+#[test]
+fn 進行役だけでも割れた回を描き切る() {
+    let dir = bounce_temp_dir("turns_one");
+    const BLOCKS: usize = 200;
+    let serial = heard(&mut looping("turns_one_s", &dir, None, |_| {}), BLOCKS);
+    assert!(serial.iter().any(|x| x.abs() > 0.1), "前提: 鳴っている");
+    let mut p = looping("turns_one_1", &dir, Some(1), |_| {});
+    let mut last = 0;
+    for k in 0..BLOCKS {
+        last = p.next_heard(last);
+        assert!(!p.project().pipe.pool().unwrap().is_stalled(), "{k} 回目で止まった");
+        let want = serial[k * N..][..N].iter();
+        let diff = p.output().zip(want).position(|((got, _), want)| got.to_bits() != want.to_bits());
+        assert_eq!(diff, None, "{k} 回目");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

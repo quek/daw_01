@@ -56,7 +56,7 @@ const LANES: usize = MAX_PROJECTS + 1;
 /// 書き出しの lane (live の lane は project の telemetry slot)。
 pub const EXPORT_LANE: usize = MAX_PROJECTS;
 
-/// 待ち行列の数 (出す時刻 `due` ごとに 1 本、周回)。同時に流れるブロックは `BLOCK_SLOTS` 未満なので重ならない
+/// 待ち行列の数 (出す時刻 `due` ごとに 1 本、周回)。同時に流れる回は `BLOCK_SLOTS` 未満なので重ならない
 /// (lane ごとの音切れでずれても、並びが近い順でなくなるだけで失くさない)。
 const QUEUES: u32 = 32;
 /// 1 本に同時に積まれうる job の数。溢れたら空くまで回って待つ ([`DispatchShared::push`])。
@@ -230,7 +230,9 @@ impl DispatchShared {
                 if at == slot && next.is_none() {
                     next = Some(j);
                 } else {
-                    let due = if at == slot { ctx.due } else { ctx.due.wrapping_add(1) };
+                    // SAFETY: 札を取り終えた job だけが走れるようになるので、器はもう書いてあり、まだ終わっていない。
+                    // 次のブロックの順番は同じ回か次の回で、待つ側 (`help`) はそのブロック自身の順番を見る。
+                    let due = unsafe { (*lane.ctx[at].get()).assume_init_ref() }.due;
                     self.push(due, Entry { slot: at as u8, job: j, ..entry });
                     pushed += 1;
                 }

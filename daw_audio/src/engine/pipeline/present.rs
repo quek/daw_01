@@ -27,7 +27,7 @@ impl ProjectRt {
         let s = &self.pipe.slots[i];
         let (playhead, end_playhead) =
             (self.slot_sample(s, s.playhead, s.beat), self.slot_sample(s, s.end_playhead, s.end_beat));
-        // 録音したブロックか。止めた後に残した最後の 1 ブロックは、停止がもう見えていても録音のうち (曲の位置もその
+        // 録音したブロックか。止めた後に残した最後の 1 回は、停止がもう見えていても録音のうち (曲の位置もその
         // 末尾で止まる)。
         let last = s.last && self.pipe.recorded;
         let recording = self.shared.recording_requested.load(Ordering::Acquire) || last;
@@ -88,8 +88,8 @@ impl ProjectRt {
             };
             render_metronome(&mut self.metronome_voice, &mut s.l[..n], &mut s.r[..n], n, click, sample_rate, &grid, s.beats_per_bar);
         }
-        if s.fade_out {
-            s.fade_tail(0, sample_rate);
+        if let Some((at, len)) = s.fade_out {
+            s.fade_tail(0, at, len);
         }
         if s.ends {
             self.pipe.ended = false;

@@ -11,6 +11,7 @@
 mod loop_edge;
 mod present;
 mod slot;
+mod turn;
 
 use self::slot::{BlockSlot, slot_index};
 use super::*;
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 
 /// 再生中に描き溜める長さ。
 const AHEAD_MS: u64 = 100;
-/// 停止中と、ランチャーにセルのある曲で描き溜める長さ (操作の遅れを短く保つ)。どの長さでも 2 ブロックは持つ。
+/// 停止中と、ランチャーにセルのある曲で描き溜める長さ (操作の遅れを短く保つ)。どの長さでも 2 回分は持つ。
 const AHEAD_INTERACTIVE_MS: u64 = 20;
 const AHEAD_MIN: u64 = 2;
 /// Play / seek の後、描き溜めを待って無音を出してよい上限。
@@ -271,8 +272,8 @@ impl ProjectRt {
         .publish(telemetry);
     }
 
-    /// 描き溜めを捨てて、transport を捨てた先頭の位置へ戻す。`keep_one` なら次に出すブロックだけは残して fade-out する。
-    fn rewind(&mut self, keep_one: bool) {
+    /// 描き溜めを捨てて、transport を捨てた先頭の位置へ戻す。`keep_turn` なら次に出す回だけは残して fade-out する。
+    fn rewind(&mut self, keep_turn: bool) {
         if std::mem::take(&mut self.pipe.ended) {
             // 計画では曲末で止まっていた: まだ聞こえていないので、止まる前に戻す (止めるなら呼び側が止める)。
             self.playing = true;
@@ -285,21 +286,9 @@ impl ProjectRt {
         let partly = self.pipe.offset > 0;
         // Play / seek の後の無音の間は、まだ何も聞こえていない: 残すと、行かなかった位置の音が一瞬だけ鳴る。
         let unheard = self.pipe.priming > 0 && self.pipe.slot(head).playing && !self.pipe.slot(head).last;
-        let keep = partly || (keep_one && !unheard);
-        let first = if keep { self.pipe.first_live(head + 1) } else { Some(head) };
-        if keep {
-            self.pipe.slot_mut(head).last = true;
-        }
+        let keep = partly || (keep_turn && !unheard);
+        let first = if keep { self.keep_turn(head) } else { Some(head) };
         let Some(first) = first else { return };
-        if keep && self.pipe.slot(head).playing {
-            // 捨てるブロックの手はもう走っていて、プラグインの状態は先へ進んでいる: 続きの音とはつながらない。
-            let (from, sample_rate) = (self.pipe.offset, self.last_sample_rate);
-            let s = self.pipe.slot_mut(head);
-            if !std::mem::replace(&mut s.fade_out, true) && partly {
-                s.fade_tail(from, sample_rate);
-            }
-            self.pipe.fade_in_next = true;
-        }
         let waiting = self.pipe.previews_next.len();
         for seq in first..self.pipe.next {
             self.cancel_block(seq);
@@ -307,6 +296,10 @@ impl ProjectRt {
         // 引き継いだノートは、次のブロックに積んである物より前に起きたこと。
         self.pipe.previews_next.rotate_left(waiting);
         self.restore_transport(first);
+        if keep {
+            // 残した回の続きには描かない。
+            self.pipe.rest = 0;
+        }
     }
 
     /// ブロック `seq` を捨てる。走ったかもしれない手の後始末は次のブロックへ引き継ぐ。
@@ -635,29 +628,6 @@ impl ProjectRt {
                 .any(|q| !self.pipe.is_done(lane, q) && tick_of(self.pipe.slot(q).playhead) < last)
     }
 
-    /// 操作の遅れを短く保つときに描き溜めるブロック数。
-    fn ahead_interactive(&self, frames: usize) -> u64 {
-        self.blocks_in(AHEAD_INTERACTIVE_MS, frames)
-    }
-
-    /// `ms` に入るブロック数 (描き溜めの下限と上限に収める)。
-    fn blocks_in(&self, ms: u64, frames: usize) -> u64 {
-        let want = u64::from(self.last_sample_rate) * ms / 1000 / (frames as u64).max(1);
-        want.clamp(AHEAD_MIN, BLOCK_SLOTS as u64 - 1)
-    }
-
-    /// 描き溜めるブロック数 (`0` = 先読みしない)。
-    fn ahead(&self, wanted: bool, frames: usize) -> u64 {
-        if !wanted || self.pipe.pool().is_none() {
-            0
-        } else if !self.playing || self.launcher.has_cells() {
-            // セルは今の拍から次の境界で鳴り始める: 深く描き溜めると、境界の直前に撃ったセルが 1 小節遅れる。
-            self.ahead_interactive(frames)
-        } else {
-            self.blocks_in(AHEAD_MS, frames)
-        }
-    }
-
     /// 今、先のブロックを描き溜めている。
     #[must_use]
     pub fn is_ahead(&self) -> bool {
@@ -668,12 +638,6 @@ impl ProjectRt {
     #[must_use]
     pub fn head_due(&self) -> Option<u32> {
         self.pipe.first_live(self.pipe.play).map(|q| self.pipe.slot(q).due)
-    }
-
-    /// 次に計画するブロックの順番: 今の回から、間に出すブロックの数だけ後。
-    fn next_due(&self, tick: u32) -> u32 {
-        let before = (self.pipe.play..self.pipe.next).filter(|&q| !self.pipe.slot(q).is_cancelled()).count();
-        tick.wrapping_add(before as u32)
     }
 
     /// 次のブロックを計画して流す (`period` = デバイスの 1 回の長さ。ブロックはそれか、ループの端で割った長さ)。
@@ -696,7 +660,7 @@ impl ProjectRt {
             return false;
         }
         let seq = self.pipe.next;
-        let due = self.next_due(ctx.tick);
+        let due = ctx.tick.wrapping_add(self.pipe.turns() as u32);
         let song_arc = self.cached_song.clone();
         let song = song_arc.as_deref();
         let playhead = self.shared.playhead.load(Ordering::Acquire);
@@ -728,8 +692,9 @@ impl ProjectRt {
             s.scope_watch = self.device_scope_watch;
             *s.cancelled.get_mut() = false;
             (s.frames, s.playing, s.playhead, s.preroll, s.opened) = (n, playing, playhead, 0, opened);
-            (s.click, s.ends, s.last, s.fade_out, s.fade_in, s.rendered) = (false, false, false, false, fade_in, false);
-            (s.due, s.tempo_epoch, s.jumped, s.rest) = (due, tempo_epoch, self.launcher.jumped_beats(), rest);
+            (s.click, s.ends, s.last, s.fade_out, s.fade_in, s.rendered) = (false, false, false, None, fade_in, false);
+            (s.due, s.tempo_epoch, s.jumped) = (due, tempo_epoch, self.launcher.jumped_beats());
+            (s.rest, s.left) = (rest, room - n);
             s.latency = self.cached_schedule.master_latency_samples;
             s.beats_per_bar = i64::from(song.map_or(4, |s| s.time_sig.0).max(1));
             (s.flush_notes, s.clear_ledger) = (flush, clear);
@@ -1062,7 +1027,8 @@ impl ProjectRt {
             return false;
         }
         let lane = self.lane();
-        let ready = (self.pipe.play..self.pipe.next).take_while(|&q| self.pipe.is_done(lane, q)).count() as u64;
+        let done = (self.pipe.play..self.pipe.next).take_while(|&q| self.pipe.is_done(lane, q));
+        let ready = done.filter(|&q| self.pipe.slot(q).left == 0).count() as u64;
         // 生で弾くトラックがあると先のブロックは完成しない: 待っても増えない。
         let held = (self.pipe.play..self.pipe.next).any(|q| !self.pipe.slot(q).live.held.is_empty());
         self.pipe.priming = self.pipe.priming.saturating_sub(n as u64);
@@ -1090,7 +1056,7 @@ impl ProjectRt {
         // Play / seek の直後は先に計画だけ進めて、できあがるのを待つ。
         if self.pipe.priming > 0 {
             self.skip_cancelled();
-            while self.pipe.next - self.pipe.play < ahead && self.plan_block(&mut ctx, sample_rate, n) {}
+            while self.pipe.turns() < ahead && self.plan_block(&mut ctx, sample_rate, n) {}
             // fade-out と、止まっている間の残り (余韻 / モニター) は出し切る。
             let head = self.pipe.slot(self.pipe.play);
             let keep_playing = self.pipe.play < self.pipe.next && (head.last || !head.playing);
@@ -1133,32 +1099,39 @@ impl ProjectRt {
             done += k;
             self.pipe.offset += k;
             if self.pipe.offset == self.pipe.slot(seq).frames {
+                let last = self.pipe.slot(seq).last;
                 self.finish_head();
+                if last && !self.pipe.first_live(self.pipe.play).is_some_and(|q| self.pipe.slot(q).last) {
+                    // 落とし切った。回の残りがあっても、戻した位置の音は次の回から。
+                    done = n;
+                }
             }
         }
         if done < n {
             self.pipe.resume_at = done;
         }
         self.skip_cancelled();
-        while self.pipe.next - self.pipe.play < ahead && self.plan_block(&mut ctx, sample_rate, n) {}
+        while self.pipe.turns() < ahead && self.plan_block(&mut ctx, sample_rate, n) {}
         let coming = self.pipe.play + u64::from(self.pipe.offset > 0);
         self.step_audition(&mut ctx, coming, n);
-        // 鍵盤で弾くトラックは、出す 1 ブロック前に走らせ始める。
-        if coming < self.pipe.next {
-            self.pipe.release_held(lane, coming, false);
+        // 鍵盤で弾くトラックは、出す 1 回前に走らせ始める。
+        if let Some(head) = self.pipe.first_live(coming) {
+            for seq in head..=self.pipe.turn_last(head) {
+                self.pipe.release_held(lane, seq, false);
+            }
         }
         result
     }
 
     /// 流したブロックの結果を待つ曲で、描き溜めが足りなければ、`ctx.deadline` まで手伝いながら続きを計画する (全部の
-    /// project が出し終えた後に呼ぶ)。計画できるのは進行役だけなので、しないと 1 回に 1 ブロックしか進まない。
+    /// project が出し終えた後に呼ぶ)。計画できるのは進行役だけなので、しないと 1 回に 1 回分しか進まない。
     pub(super) fn top_up(&mut self, mut ctx: DeviceCtx<'_>, sample_rate: u32, n: usize) {
         let lane = self.lane();
         let ahead = self.ahead(ctx.render_ahead, n);
         if !self.reads_rendered() {
             return;
         }
-        while self.pipe.next - self.pipe.play < ahead {
+        while self.pipe.turns() < ahead {
             if self.plan_block(&mut ctx, sample_rate, n) {
                 continue;
             }

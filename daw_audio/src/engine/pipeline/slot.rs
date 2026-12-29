@@ -98,15 +98,18 @@ pub(super) struct BlockSlot {
     pub(super) jumped: f64,
     /// 頭の時点の [`Pipeline::rest`]。
     pub(super) rest: usize,
+    /// 末尾の後の、同じ回の残り (frames)。`0` = 回の最後のブロック。
+    pub(super) left: usize,
     /// このブロックで曲末に着いて止まる。
     pub(super) ends: bool,
     /// `ends` のとき: 走り出した位置がもう曲末かその後ろだった (`ProjectTelemetry::stopped_past_end`)。
     pub(super) past_end: bool,
     pub(super) flush_notes: bool,
     pub(super) clear_ledger: bool,
-    /// 巻き戻しの前に残した、最後の 1 ブロック。
+    /// 巻き戻しの前に残した、最後の 1 回のブロック。
     pub(super) last: bool,
-    pub(super) fade_out: bool,
+    /// 頭の時点の、fade-out の `(進んだ frames, 長さ)`。
+    pub(super) fade_out: Option<(usize, usize)>,
     pub(super) fade_in: bool,
     /// 計画したときの [`Pipeline::opened`]。
     pub(super) opened: u64,
@@ -145,12 +148,13 @@ impl BlockSlot {
             tempo_epoch: 0,
             jumped: 0.0,
             rest: 0,
+            left: 0,
             ends: false,
             past_end: false,
             flush_notes: false,
             clear_ledger: false,
             last: false,
-            fade_out: false,
+            fade_out: None,
             fade_in: false,
             opened: 0,
         }
@@ -168,12 +172,11 @@ impl BlockSlot {
         self.outs.iter_mut().for_each(TrackOut::silence);
     }
 
-    /// `from` フレーム目から [`FADE_MS`] で無音へ落とす。
-    pub(super) fn fade_tail(&mut self, from: usize, sample_rate: u32) {
+    /// `from` フレーム目から、長さ `len` のフェードの `at` フレーム目以降を掛けて無音へ落とす。
+    pub(super) fn fade_tail(&mut self, from: usize, at: usize, len: usize) {
         let n = self.frames;
-        let len = (sample_rate as usize * FADE_MS / 1000).clamp(1, (n - from).max(1));
         for (k, (l, r)) in self.l[from..n].iter_mut().zip(&mut self.r[from..n]).enumerate() {
-            let g = 1.0 - (k as f32 / len as f32).min(1.0);
+            let g = 1.0 - ((at + k) as f32 / len as f32).min(1.0);
             *l *= g;
             *r *= g;
         }
