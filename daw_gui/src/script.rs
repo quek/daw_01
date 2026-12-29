@@ -130,7 +130,6 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("exportWavRange", offline::daw_export_wav_range, 4),
     ("analyzeLoudnessJson", offline::daw_analyze_loudness, 3),
     ("setDeviceLatency", daw_set_device_latency, 2),
-    ("takePluginLoadEventsJson", daw_take_plugin_load_events, 0),
     // ----- `docs/plan_project_tabs.md` §5.4: プロジェクトタブ -----
     ("newTab", tabs::daw_new_tab, 0),
     ("closeTab", tabs::daw_close_tab, 0),
@@ -142,7 +141,6 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appSetPluginParam", tabs::daw_app_set_plugin_param, 4),
     ("appStepFm4Preset", tabs::daw_app_step_fm4_preset, 3),
     ("metricsJson", tabs::daw_metrics_json, 0),
-    ("pendingPluginLoadsJson", daw_pending_plugin_loads, 0),
     // ----- PR7 follow-up (JS test infra) ----------------------------
     // app.* の API は ScriptHost::app (= AppData) を直接 mutate して
     // production と同じ AppEvent handler を回す。 IPC は AppData の
@@ -788,44 +786,6 @@ fn daw_set_device_latency(
         app.on_plugin_latency_changed(device_id, samples, false);
     });
     Ok(JsValue::undefined())
-}
-
-/// `daw.takePluginLoadEventsJson()` — 直近の呼び出し以降に観測した plugin load
-/// 応答を `{"loaded":[device_id...],"failed":[{device_id,plugin_id,reason}...]}`
-/// で返し、 バッファを空にする。
-///
-/// plugin load の成否を **ログ grep ではなく script 内の assertion** で判定する
-/// ための hook。 「同じプロジェクトを連続で開いても全 device が load できる」
-/// (shmem 名の再利用レース回帰) を headless で固定するのに使う。
-fn daw_take_plugin_load_events(
-    _this: &JsValue,
-    _args: &[JsValue],
-    _ctx: &mut Context,
-) -> JsResult<JsValue> {
-    let json = with_app(move |_app, side, _io| {
-        let events = std::mem::take(&mut side.plugin_load_events);
-        serde_json::to_string(&events)
-    })
-    .map_err(|e| js_native(format!("takePluginLoadEventsJson: serialize: {e}")))?;
-    Ok(JsString::from(json.as_str()).into())
-}
-
-/// `daw.pendingPluginLoadsJson()` — `SetSlotPlugin` を送ったが応答
-/// (`SlotPluginLoaded` / `SlotPluginLoadFailed`) がまだ来ていない device id の
-/// 配列。 `loadSongFile` 直後は「この project で load を要求した device 全部」、
-/// 全応答が揃った後は空になる。 期待値を script 側で二重管理せずに済む。
-fn daw_pending_plugin_loads(
-    _this: &JsValue,
-    _args: &[JsValue],
-    _ctx: &mut Context,
-) -> JsResult<JsValue> {
-    let json = with_app(move |app, _side, _io| {
-        let mut ids: Vec<u64> = app.cur.pipc.pending_plugin_loads.keys().copied().collect();
-        ids.sort_unstable();
-        serde_json::to_string(&ids)
-    })
-    .map_err(|e| js_native(format!("pendingPluginLoadsJson: serialize: {e}")))?;
-    Ok(JsString::from(json.as_str()).into())
 }
 
 // ---------------------------------------------------------------------------
