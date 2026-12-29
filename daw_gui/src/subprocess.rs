@@ -18,7 +18,7 @@ use crate::dispatcher::JobDispatcher;
 /// 終了できず、 `try_wait` が永久に `Ok(None)` を返して timeout まで deadlock する
 /// (plugin DB JSON は容易に超える)。 並行 reader が buffer を drain し続けることで
 /// これを回避する。 `cmd` の stdout / stderr は本関数が設定する。
-/// timeout / spawn 失敗 / I/O 異常はすべて `None`。
+/// timeout なら子を殺し、そこまでに書いた分を返す (呼び元は、要る行が無ければ失敗として扱う)。spawn 失敗は `None`。
 ///
 /// 待ちは必ず有界: 子が起こした孫 (プラグインが出したエラーのダイアログ等) は stdout を引き継ぐので、子が終わっても
 /// パイプは閉じないことがある。読み取りは [`DRAIN_GRACE`] で見切り、残った孫は殺す。
@@ -59,21 +59,18 @@ fn run_capture_stdout(
             result => break matches!(result, Ok(true)),
         }
     };
-    // 終わった子が書いた分はもうパイプにある。閉じる (= 読み切った) か、見切りの時間まで受け取る。
-    let mut out = Vec::new();
-    if exited {
-        let deadline = Instant::now() + DRAIN_GRACE;
-        while Instant::now() < deadline
-            && let Ok(chunk) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            out.extend(chunk);
-        }
-    }
     // 残っている孫も片付ける (パイプが閉じて、読むスレッドも終わる)。
     crate::job::kill_with_descendants(&mut child);
     if !exited {
         tracing::warn!(label, "child process timed out");
-        return None;
+    }
+    // 子が書いた分はもうパイプにある。閉じる (= 読み切った) か、見切りの時間まで受け取る。
+    let mut out = Vec::new();
+    let deadline = Instant::now() + DRAIN_GRACE;
+    while Instant::now() < deadline
+        && let Ok(chunk) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        out.extend(chunk);
     }
     // 雑音 (プラグインが stdout に書いたもの) に壊れた文字があっても、呼び元は行ごとに読み飛ばせる。
     Some(String::from_utf8_lossy(&out).into_owned())
@@ -82,10 +79,19 @@ fn run_capture_stdout(
 /// 終わった子の stdout を読み切るのを待つ上限 (孫がパイプを握っているときだけ、ここまで待つ)。
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
+/// 同じディレクトリの子の起動の共通部分。検証用の起動では、子のログも人の起動の置き場から分ける。
+fn sibling_command(name: &str) -> Result<std::process::Command> {
+    let mut cmd = std::process::Command::new(resolve_sibling_binary(name)?);
+    if crate::background_run::is_verification() {
+        cmd.env(common::logging::LOG_DIR_ENV, common::logging::log_dir(true));
+    }
+    Ok(cmd)
+}
+
 /// daw_plugin_host の起動の共通部分。常駐・走査・probe のどれも必ずここから作る (プラグインを読み込むので、検証用の起動では
 /// ユーザーの画面から切り離す)。
 fn plugin_host_command() -> Result<std::process::Command> {
-    let mut cmd = std::process::Command::new(resolve_sibling_binary("daw_plugin_host")?);
+    let mut cmd = sibling_command("daw_plugin_host")?;
     if crate::background_run::is_verification() {
         crate::background_run::detach_plugin_host_from_session(&mut cmd);
     }
@@ -95,9 +101,9 @@ fn plugin_host_command() -> Result<std::process::Command> {
 /// daw_plugin_host を `--probe-vst3` / `--probe-clap` 使い捨て
 /// プロセスとして起動し、 プラグインの port 構成 (note in/out・audio out) を読む。
 /// **sync** (= rescan の std::thread から呼ぶので tokio Command は使わない)。
-/// timeout (= ハングするプラグイン) / spawn 失敗 / 異常終了 / parse 失敗はすべて
-/// **`None`** を返す — 呼び元は scan-time 暫定値を保持するので退行しない。 probe は
-/// 成功時のみ port 行を 1 行出すので、 ログ等の雑音行は `parse_line` が弾く。
+/// probe は、port を読んだ時点とエディタの有無まで調べた後に 1 行ずつ出す。最後の行を採るので、途中で落ちた・ハングした
+/// plugin も、読めたところまでは残る。1 行も無ければ **`None`** — 呼び元は scan-time 暫定値を保持するので退行しない。
+/// ログ等の雑音行は `parse_line` が弾く。
 /// builtin は code が SSoT、LV2 は scan が TTL から確定する (`daw_plugin_host::lv2::scan`) ので probe しない (`None`)。
 pub fn probe_plugin_ports(
     format: PluginFormat,
@@ -115,7 +121,7 @@ pub fn probe_plugin_ports(
     cmd.args([flag, &path.display().to_string(), target_id]);
     // stdout を並行 drain して読む (pipe-buffer deadlock 回避、 scan と共通経路)。
     let out = run_capture_stdout(cmd, TIMEOUT, "plugin port probe", job)?;
-    out.lines().find_map(PluginProbe::parse_line)
+    out.lines().rev().find_map(PluginProbe::parse_line)
 }
 
 /// daw_plugin_host を `--scan-plugins` 使い捨てプロセスとして起動し、システムのプラグイン DB
@@ -164,7 +170,7 @@ where
 {
     let mut cmd = match name {
         "daw_plugin_host" => Command::from(plugin_host_command()?),
-        _ => Command::new(resolve_sibling_binary(name)?),
+        _ => Command::from(sibling_command(name)?),
     };
     tracing::info!(binary = %cmd.as_std().get_program().display(), "spawning child process");
     cmd.args(args);
@@ -198,13 +204,13 @@ mod tests {
     use super::*;
 
     /// 孫が stdout を握ったまま残っても待ち続けない (VCV Rack のエラーのダイアログが、起動時の走査を止めていた)。
-    /// 残った孫は殺す。
+    /// 残った孫は殺す。時間切れでも、そこまでに書いた分は返す。
     #[test]
     fn a_grandchild_holding_stdout_does_not_block() {
         let job = crate::dispatcher::JobHandleDispatcher::new(std::sync::Arc::new(crate::job::JobHandle::new().unwrap()));
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
-        for (rest, timeout, expected) in [("printf 'x\\377'", 10_000, Some("x\u{fffd}")), ("wait", 500, None)] {
+        for (rest, timeout, expected) in [("printf 'x\\377'", 10_000, Some("x\u{fffd}")), ("printf x; wait", 500, Some("x"))] {
             let mut cmd = std::process::Command::new("sh");
             cmd.arg("-c").arg(format!("sleep 20 & echo $! > '{}'; {rest}", pid_file.display()));
             let start = Instant::now();

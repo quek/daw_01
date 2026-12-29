@@ -13,7 +13,7 @@ use daw_ui_core::{FrameInput, UiHost, hash_inputs};
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::{Color, Rect, RectCommand, Scene};
 
-// ----- 100k notes 生成 (piano_roll example と同じ LCG ベース) -----
+// ----- 100k notes 生成 (LCG ベース) -----
 
 #[derive(Clone, Copy)]
 struct Note {
@@ -24,7 +24,7 @@ struct Note {
 }
 
 fn generate_notes(count: usize) -> Vec<Note> {
-    // LCG + splitmix64 finalizer (piano_roll example と同じアルゴリズム)。
+    // LCG + splitmix64 finalizer。
     let mut state: u64 = 0x12345678_9ABCDEF0;
     let mut next = || {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -52,7 +52,7 @@ fn generate_notes(count: usize) -> Vec<Note> {
     notes
 }
 
-// ----- 描画関数 (piano_roll example の heavy + cached 構造を簡略再現) -----
+// ----- 描画関数 (ピアノロールの heavy + cached の構造を簡略にしたもの) -----
 
 const KEYBOARD_W: f32 = 60.0;
 const HEADER_H: f32 = 56.0;

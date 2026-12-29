@@ -15,7 +15,7 @@
 //!   採番) ので、複数プロジェクトを同時に開く以上、Song 由来の名前を運ぶ message は
 //!   すべて `project` を組で運ぶ。プラグインは [`DeviceAddr`] (`project` + `device_id`)。
 //! - **wire に MB 級 blob を載せない**: `LoadSong` の `Song` は
-//!   `PluginInstance` の手書き bincode impl により `state` / `ara_archive` を
+//!   `PluginInstance` の手書き bincode impl により `state` / `controller_state` / `ara_archive` を
 //!   構造的に除外する (常に小さい全量 snapshot)。blob が必要な操作は専用
 //!   message (`SetSlotPlugin.initial_state` / `SetupAraDocument.archive` /
 //!   `AllPluginStates`) が個別に運ぶ。
@@ -133,6 +133,18 @@ impl ChildKind {
 pub enum RenderMode {
     Realtime,
     Offline,
+}
+
+/// 入力が止んだ後に、プラグインの音が続く長さ (プラグインの答え)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Encode, Decode)]
+pub enum TailLength {
+    /// 答えない (LV2 に口は無く、CLAP では任意の拡張。VST3 は、答えない物も 0 を返す)。
+    #[default]
+    Unknown,
+    /// サンプル数。0 = 続かない。
+    Frames(u32),
+    /// 終わらない。
+    Endless,
 }
 
 /// `ExportWav` の用途。WAV の隣に書く sidecar と、範囲の後の余韻を描くかが決まる。
@@ -310,7 +322,7 @@ pub mod plugin_param_flags {
 /// `data` is the plugin's serialized state (= bytes blob), `None` if:
 /// - plugin doesn't implement the state extension (= state save unsupported)
 /// - state save returned `Ok(None)` (= plugin opted out)
-/// - `error` is `Some(...)` (= state save failed)
+/// - `error` is `Some(...)` (= state save failed)。一部だけ取れたとき (LV2 のポートの値) は両方入る
 ///
 /// `error` is set when `state_save()` returned `Err(...)`. daw_gui surfaces
 /// the aggregated error list in `status_message` so the user notices that
@@ -324,6 +336,9 @@ pub struct SlotState {
     /// 安定 device id (`PluginInstance::id`)。
     pub device_id: u64,
     pub data: Option<Vec<u8>>,
+    /// VST3 の画面側だけの設定 (`PluginInstance::controller_state`)。空 = 無くなった。`None` = 取れなかった (理由は host の
+    /// ログ) か、画面側が別になっていない plugin で、前に保存した物を残す。
+    pub controller_state: Option<Vec<u8>>,
     /// (r.md #5 ARA2) ARA document archive for this device, if it is an ARA
     /// plug-in with a live session. Collected alongside `data` on project save
     /// and stored into `PluginInstance.ara_archive` (its table of contents into
@@ -333,6 +348,20 @@ pub struct SlotState {
     /// r.md #160: この device のエディタ窓へ届いた最後のユーザーの入力の印 (`0` = 届いていない。前に受け取った
     /// 値と違えば、その間に窓を触った)。daw_gui は閉じるときの state の比較を、これが変わった device に絞る。
     pub editor_touch: u64,
+    pub window_edits: WindowEdits,
+}
+
+/// plugin が処理を待たせていた窓での編集が、この応答の state に入ったか。処理の来ていない plugin (バイパス中など) の分は、
+/// 応答を集める直前に host が受け取らせる。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Encode, Decode)]
+pub enum WindowEdits {
+    /// 言うことは無い (編集は普段どおり [`PluginEvent::PluginStateChanged`] で報告した)。
+    #[default]
+    Reported,
+    /// いま受け取らせたので入っている。`PluginStateChanged` は送っていない。
+    Taken,
+    /// 受け取らせられなかったので、入っていない。
+    Left,
 }
 
 /// plug-in host が書いた ARA アーカイブと、その **目次** (中にある audio source / audio modification の persistent id)。
@@ -544,6 +573,9 @@ pub enum AudioCommand {
     ///
     /// `from_song` = 届く音やノートではなく、曲の位置から自分で音を作る (VOICEVOX / ARA)。
     SetDeviceLatency { project: ProjectKey, device_id: u64, samples: u32, from_song: bool },
+    /// プラグインが答えた響きの長さ ([`Self::SetDeviceLatency`] と同じく実行時の観測値)。書き出しと焼き込みが、曲の後を
+    /// いつまで描くかに使う。device が消えたら `Unknown` を送って entry を畳む。
+    SetDeviceTail { project: ProjectKey, device_id: u64, tail: TailLength },
     /// r.md #131: **host への読み込みがまだ確定しておらず、確定までトラックを止める device** の全集合 (置き換え、
     /// 空 = 無し)。
     ///
@@ -617,7 +649,7 @@ pub enum AudioCommand {
         /// 描く plugin が無いのですぐ描く。
         clean_start: Option<u64>,
     },
-    /// [`AudioEvent::BakeAwaitsPlugins`] への返事: plugin を初期化し終えた。`request` は echo (違う番号は効かない)。
+    /// [`AudioEvent::BakeAwaitsPlugins`] / [`AudioEvent::BakeReleasesPlugins`] への返事: plugin の用意が済んだ。`request` は echo (違う番号は効かない)。
     BakePluginsReady { project: ProjectKey, request: u64 },
     /// Reposition the audio engine's playhead. `samples` is the absolute
     /// frame offset at the engine sample rate. Takes effect on the next
@@ -895,6 +927,7 @@ impl AudioCommand {
             | SetLoop { project, .. }
             | SetMasterGain { project, .. }
             | SetDeviceLatency { project, .. }
+            | SetDeviceTail { project, .. }
             | SetLoadingDevices { project, .. }
             | ExportWav { project, .. }
             | AnalyzeLoudness { project, .. }
@@ -1058,6 +1091,9 @@ pub enum AudioEvent {
     /// 焼き込みが live を止め、plugin の初期化を待っている (`AudioCommand::BounceClipFxOnline::clean_start` の echo)。
     /// 止めてから初期化するので、再生中に焼いても、初期化した後の音源に live のノートが届かない。
     BakeAwaitsPlugins { project: ProjectKey, request: u64 },
+    /// 焼き終えて、plugin が実時間の処理に戻るのを待っている (`request` は [`Self::BakeAwaitsPlugins`] と同じ番号。返事も同じ)。
+    /// 戻すときに声の消える plugin があるので、live はその後で再開する。
+    BakeReleasesPlugins { project: ProjectKey, request: u64 },
     /// Offline plugin-FX bounce finished (or failed).
     BounceClipFxComplete {
         project: ProjectKey,
@@ -1094,6 +1130,7 @@ impl AudioEvent {
             | LoudnessAnalysisComplete { project, .. }
             | BounceClipFxComplete { project, .. }
             | BakeAwaitsPlugins { project, .. }
+            | BakeReleasesPlugins { project, .. }
             | AudioTakesFinished { project, .. }
             | AudioTakeProgress { project, .. } => Some(*project),
             PluginUnresponsive { device } => Some(device.project),
@@ -1207,6 +1244,8 @@ pub enum PluginCommand {
         path: std::path::PathBuf,
         plugin_id: String,
         initial_state: Option<Vec<u8>>,
+        /// `PluginInstance::controller_state`。
+        controller_state: Option<Vec<u8>>,
         generation: u64,
     },
     /// Remove the plugin instance for `device` if any.
@@ -1223,9 +1262,6 @@ pub enum PluginCommand {
     /// 複数タブでは「全部捨てる」場面が無く (respawn は子プロセス自体が新しい)、
     /// device_id の衝突は `DeviceAddr` が構造的に解いている。
     UnloadProject { project: ProjectKey },
-    /// Ask the plugin_host to capture state for one device. Reply is
-    /// `PluginEvent::SlotPluginState`.
-    RequestSlotState { device: DeviceAddr },
     /// Ask the plugin_host to capture state for every device of `project` at once.
     /// Reply is `PluginEvent::AllPluginStates`. Used for project save.
     ///
@@ -1430,12 +1466,6 @@ pub enum PluginEvent {
     /// 載っていた plugin を初期化し直せず、外した (音は出ない)。設定を持った instance は host に残り、同じ plugin の
     /// `SetSlotPlugin` でもう一度起こす。初期化を頼んだもの (`ReinitAllPlugins` / `ReinitDevices`) なら、完了の返事より先に届く。
     SlotPluginLost { device: DeviceAddr, reason: String },
-    /// Reply to `RequestSlotState`. `None` = plugin unavailable or state
-    /// extension missing.
-    SlotPluginState {
-        device: DeviceAddr,
-        data: Option<Vec<u8>>,
-    },
     /// Reply to `RequestAllStates { project, request }`: one entry per loaded device of that project.
     /// `request` は要求の番号をそのまま返す。
     AllPluginStates { project: ProjectKey, request: u64, entries: Vec<SlotState> },
@@ -1482,6 +1512,9 @@ pub enum PluginEvent {
     /// これを [`AudioCommand::SetDeviceLatency`] としてそのまま engine へ中継し、
     /// engine が PDC を再計算する (集計も保存もしない — r.md #9)。
     PluginLatencyChanged { device: DeviceAddr, samples: u32, from_song: bool },
+    /// プラグインが答えた響きの長さ。[`Self::PluginLatencyChanged`] の直後に必ず続き、daw_gui は
+    /// [`AudioCommand::SetDeviceTail`] へ中継する。
+    PluginTailChanged { device: DeviceAddr, tail: TailLength },
     /// Plugin の parameter 一覧。 activate 完了直後に 1 度、 rescan 要求で
     /// 再送。
     /// **埋め込み GUI の有無はここに載せない。** それは plugin の**クラス**の性質で、
@@ -1544,13 +1577,13 @@ impl PluginEvent {
             | SlotPluginLoaded { device, .. }
             | SlotPluginLoadFailed { device, .. }
             | SlotPluginLost { device, .. }
-            | SlotPluginState { device, .. }
             | SlotGuiGeometry { device, .. }
             | SlotGuiResizeRefused { device }
             | SlotGuiClosed { device }
             | SlotPluginShmemReleased { device }
             | SlotPluginUnloaded { device }
             | PluginLatencyChanged { device, .. }
+            | PluginTailChanged { device, .. }
             | PluginParamList { device, .. }
             | PluginKeyNames { device, .. }
             | PluginParamTouched { device, .. }
@@ -1757,6 +1790,7 @@ mod tests {
         let mut dev = PluginInstance::new("test.reverb".into(), PluginFormat::Clap);
         dev.id = 1;
         dev.state = Some(vec![0xAB; 4 * 1024 * 1024].into());
+        dev.controller_state = Some(vec![0xEF; 4 * 1024 * 1024].into());
         dev.ara_archive = Some(vec![0xCD; 4 * 1024 * 1024].into());
         song.tracks.push(Track {
             id: 1,
@@ -1768,7 +1802,7 @@ mod tests {
         let bytes = bincode::encode_to_vec(AudioCommand::LoadSong { project: P1, song }, cfg).unwrap();
         assert!(
             bytes.len() < 64 * 1024,
-            "LoadSong with 8MB of blobs must stay small on the wire, got {} bytes",
+            "LoadSong with 12MB of blobs must stay small on the wire, got {} bytes",
             bytes.len()
         );
         let (decoded, _): (AudioCommand, usize) =
@@ -1780,6 +1814,7 @@ mod tests {
         let d = s.tracks[0].devices[0].as_plugin().expect("plugin device");
         assert_eq!(d.id, 1);
         assert!(d.state.is_none());
+        assert!(d.controller_state.is_none());
         assert!(d.ara_archive.is_none());
     }
 
@@ -1812,6 +1847,7 @@ mod tests {
             path: std::path::PathBuf::from("C:/plugins/test.clap"),
             plugin_id: "test.synth".into(),
             initial_state: Some(vec![1, 2, 3]),
+            controller_state: Some(vec![4]),
             generation: 9,
         };
         assert_eq!(roundtrip(&msg), msg);
@@ -1859,16 +1895,20 @@ mod tests {
                 SlotState {
                     device_id: 1,
                     data: Some(vec![1, 2, 3, 4]),
+                    controller_state: Some(vec![5]),
                     ara_archive: None,
                     error: None,
                     editor_touch: 3,
+                    window_edits: WindowEdits::Taken,
                 },
                 SlotState {
                     device_id: 9,
                     data: None,
+                    controller_state: None,
                     ara_archive: None,
                     error: Some("state save failed".to_string()),
                     editor_touch: 0,
+                    window_edits: WindowEdits::Reported,
                 },
             ],
         };

@@ -5,7 +5,7 @@
 //! 失われていた。ここが 2 段で拾う:
 //!
 //! - **A. 報告された変更** — plugin host がユーザーの変更と判定した報告 (`PluginEvent::PluginStateChanged`。
-//!   判定の正本は `daw_plugin_host::user_edit`) で [`SongDoc::note_plugin_edit`] を進める。`*`・保存確認・
+//!   判定の正本は `daw_plugin_host::user_edit`) を device ごとに控える ([`PluginEdits`])。`*`・保存確認・
 //!   OS のセッション終了のブロック・autosave は全部 [`SongDoc::is_dirty`] を読むので、それだけで揃う
 //!   (OS のセッション終了は応答を待てないので、見るのはこの A の印だけ。下の B は効かない)。
 //!   保存が降ろすのは **`RequestAllStates` を送った時点まで** (`ProjectIpc::state_request_plugin_edits`) —
@@ -28,9 +28,11 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use common::model::{AutomationTarget, Song};
-use common::protocol::SlotState;
+use common::protocol::{SlotState, WindowEdits};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
+#[cfg(doc)]
+use crate::state::plugin_edits::PluginEdits;
 use crate::state::AppData;
 
 /// 閉じる前の比較 (module doc の B) の応答を待つ間、status に出す文言。
@@ -46,6 +48,7 @@ impl PluginStateDigest {
     pub(crate) fn of(states: &[SlotState]) -> Self {
         let hash = |s: &SlotState| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
+            // `controller_state` は入れない: 開いていたタブなど見方の設定なので、それだけで「保存しますか」を出さない。
             s.data.hash(&mut h);
             s.ara_archive.hash(&mut h);
             h.finish()
@@ -63,7 +66,9 @@ impl PluginStateDigest {
 
 /// 保存が plugin から取り直してファイルに書いた state。
 pub(crate) struct SavedPluginState {
-    /// その `RequestAllStates` を送った時点の `SongDoc::plugin_edits` (ここまでがファイルに入った)。
+    /// 今の設定を取れなかった device ([`missed_devices`])。その窓での変更は、未保存のまま残す。
+    pub missed: HashSet<u64>,
+    /// その `RequestAllStates` を送った時点の [`PluginEdits::last`] (`missed` のほかは、ここまでがファイルに入った)。
     pub through_edits: u64,
     pub digest: PluginStateDigest,
 }
@@ -104,6 +109,8 @@ pub struct PluginStateBaseline {
     /// いま出ている state の要求を送った後で、daw_gui が値を書いた device。その値が応答の state に入っている
     /// 保証は無いので、保存の応答では `reached` から降ろさない。
     written_since_request: HashSet<u64>,
+    /// 読み込みで設定を戻せず、その後ユーザーの手が届いていない device。plugin の中は既定の値なので、曲の設定に書き戻さない。
+    unrestored: HashSet<u64>,
 }
 
 impl PluginStateBaseline {
@@ -113,6 +120,7 @@ impl PluginStateBaseline {
         for s in states.iter().filter(|s| s.editor_touch != 0) {
             if self.seen_touch.insert(s.device_id, s.editor_touch) != Some(s.editor_touch) {
                 self.reached.insert(s.device_id);
+                self.unrestored.remove(&s.device_id);
             }
         }
     }
@@ -121,6 +129,20 @@ impl PluginStateBaseline {
     fn note_written(&mut self, device_id: u64) {
         self.reached.insert(device_id);
         self.written_since_request.insert(device_id);
+        self.unrestored.remove(&device_id);
+    }
+
+    /// plugin を host に載せた。`restored` = 曲の設定を戻せた。
+    pub(crate) fn note_loaded(&mut self, device_id: u64, restored: bool) {
+        if restored {
+            self.unrestored.remove(&device_id);
+        } else {
+            self.unrestored.insert(device_id);
+        }
+    }
+
+    pub(crate) fn unrestored(&self) -> &HashSet<u64> {
+        &self.unrestored
     }
 
     /// state の要求を送った。ここまでに書いた値は、応答の state に入る。
@@ -151,6 +173,12 @@ impl PluginStateBaseline {
     }
 }
 
+/// 応答に今の設定が入っていない device: 取り出しに失敗したか、受け取らせられなかった編集が残っている。
+pub(crate) fn missed_devices(states: &[SlotState]) -> HashSet<u64> {
+    let missed = states.iter().filter(|s| s.error.is_some() || s.window_edits == WindowEdits::Left);
+    missed.map(|s| s.device_id).collect()
+}
+
 impl AppData {
     // ---- A. 報告された変更 ----------------------------------------------------
 
@@ -158,7 +186,21 @@ impl AppData {
     /// (遅れて届いた報告) は捨てる。
     pub(crate) fn on_plugin_state_changed(&mut self, device_id: u64) {
         if self.cur.song_doc.plugin_by_id(device_id).is_some() {
-            self.cur.song_doc.note_plugin_edit();
+            self.cur.song_doc.plugin_edits.note(device_id);
+        }
+    }
+
+    /// 応答を集める直前に host が受け取らせた窓での編集を、報告された変更として数える。
+    pub(crate) fn note_window_edits(&mut self, states: &[SlotState]) {
+        let through = self.cur.pipc.state_request_plugin_edits;
+        let edits = &mut self.cur.song_doc.plugin_edits;
+        for s in states {
+            match s.window_edits {
+                WindowEdits::Taken => edits.note_included(s.device_id, through),
+                // 入っていない編集が残っている。保存しても未保存のままにする。
+                WindowEdits::Left => edits.note(s.device_id),
+                WindowEdits::Reported => {}
+            }
         }
     }
 
@@ -203,6 +245,14 @@ impl AppData {
         self.cur.pipc.unreported_check_passed = true;
     }
 
+    /// 窓での変更が保存に入らない plugin の名前。`missed` = 今の設定を取れなかった device。
+    pub(crate) fn unsaved_plugin_names(&self, missed: &HashSet<u64>) -> Option<String> {
+        let doc = &self.cur.song_doc;
+        let left = doc.song().all_plugins().filter(|p| missed.contains(&p.id) && doc.plugin_edits.is_unsaved(p.id));
+        let names: Vec<String> = left.map(|p| self.resolve_name(p)).collect();
+        (!names.is_empty()).then(|| names.join("、"))
+    }
+
     /// daw_gui が plugin の値を書いた (インスペクタのツマミ / レーンの既定値)。Song の編集なので未保存の印は
     /// そちらで立つが、undo で Song だけが戻ると plugin の値は動いたまま残り得るので、閉じるときに比べる。
     pub(crate) fn note_plugin_value_written(&mut self, device_id: u64) {
@@ -243,14 +293,20 @@ impl AppData {
         if self.ui_ephemeral.status_message == CHECKING_PLUGIN_STATE {
             self.ui_ephemeral.status_message.clear();
         }
+        if !self.note_unreported_changes(states) {
+            self.cur.pipc.unreported_check_passed = true;
+        }
+    }
+
+    /// `states` のうち、基準と違う (違うかもしれない) device を、変わったものとして数える。あれば `true`。
+    pub(crate) fn note_unreported_changes(&mut self, states: &[SlotState]) -> bool {
         let skip = host_driven_devices(self.cur.song_doc.song());
         let changed = self.cur.pipc.plugin_state_baseline.changed_since_baseline(states, &skip);
         if !changed.is_empty() {
             tracing::info!(device_ids = ?changed, "plugin state differs from the saved baseline; treating the project as unsaved");
-            self.cur.song_doc.note_plugin_edit();
-        } else {
-            self.cur.pipc.unreported_check_passed = true;
         }
+        changed.iter().for_each(|&id| self.cur.song_doc.plugin_edits.note(id));
+        !changed.is_empty()
     }
 
     /// 閉じる / 終了の一連の確認を新しく始める: 前回の「比べて同じだった」を全タブで忘れる。
@@ -275,7 +331,10 @@ impl AppData {
                     if self.ui_ephemeral.status_message == CHECKING_PLUGIN_STATE {
                         self.ui_ephemeral.status_message.clear();
                     }
-                    self.cur.song_doc.note_plugin_edit();
+                    let known = &self.cur.pipc.plugin_state_baseline.known.0;
+                    let compared: Vec<u64> =
+                        self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|id| known.contains_key(id)).collect();
+                    compared.into_iter().for_each(|id| self.cur.song_doc.plugin_edits.note(id));
                 }
                 PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
                 PendingStateRequest::Autosave => self.finish_plugin_state_for_autosave(),
@@ -298,7 +357,7 @@ impl AppData {
     /// 往復が居ると「保存しない」で閉じる操作が待たされ、その応答が捨てたはずの autosave を書き直す。
     #[must_use]
     pub(crate) fn autosave_needs_plugin_state(&self) -> bool {
-        self.cur.song_doc.plugin_state_blob_is_stale()
+        self.cur.song_doc.plugin_edits.any_stale()
             && self.ipc.plugin_tx.is_some()
             && !self.export_or_analysis_busy()
             && self.song_has_plugin()
@@ -333,7 +392,7 @@ mod tests {
 
     /// 入力の印が `editor_touch` の state。
     fn touched(device_id: u64, data: &[u8], editor_touch: u64) -> SlotState {
-        SlotState { device_id, data: Some(data.to_vec()), ara_archive: None, error: None, editor_touch }
+        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch, window_edits: Default::default() }
     }
 
     /// `states` を保存した直後 (それが基準で、手が届いた device は無い)。
@@ -358,6 +417,8 @@ mod tests {
         let now = [touched(1, b"a", 7), touched(2, b"changed", 7)];
         assert_eq!(changed(&mut baseline, &now, &[]), [2]);
         assert!(changed(&mut baseline, &now, &[2]).is_empty(), "host が値を書き続ける device");
+        let page = SlotState { controller_state: Some(vec![3]), ..touched(1, b"a", 7) };
+        assert!(changed(&mut baseline, &[page], &[]).is_empty(), "画面側だけの設定");
         assert!(changed(&mut baseline, &[touched(1, b"a", 7), touched(3, b"new", 7)], &[]).is_empty(), "増えた device");
         let failed = |id| SlotState { error: Some("save failed".into()), data: None, ..touched(id, b"", 7) };
         let now = [failed(1), failed(2), failed(3)];

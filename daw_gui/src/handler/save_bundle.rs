@@ -197,12 +197,15 @@ impl AppData {
         }
         // r.md #160: plugin の中身は、state を取り直す要求を送った時点までがファイルに入った。往復の間に
         // 報告された変更は入っている保証が無いので降ろさない (下の再保存 loop / 次の保存が確定する)。
+        let mut plugins_missed = false;
         match plugin_state {
             Some(saved) => {
-                self.cur.song_doc.mark_plugin_edits_saved(saved.through_edits);
+                let edits = &mut self.cur.song_doc.plugin_edits;
+                edits.mark_saved(saved.through_edits, &saved.missed);
+                plugins_missed = saved.missed.iter().any(|&id| edits.is_unsaved(id));
                 self.rebase_plugin_state_on_save(saved.digest);
             }
-            None => self.cur.song_doc.mark_plugin_edits_saved(self.cur.song_doc.plugin_edits()),
+            None => self.cur.song_doc.plugin_edits.mark_all_saved(),
         }
         // 保存成功後、 この project の autosave (sidecar + 未保存→Save As
         // 用の session recovery file) を削除する。 save 後の .daw が
@@ -244,8 +247,8 @@ impl AppData {
         // を実行する。 save 成功が分かるこの場所で判定するので、 失敗時の無限
         // 再保存ループに陥らない。
         if self.guard_waits_for_cur() {
-            if !failures.is_empty() {
-                // 媒体を運び切れなかった: 保留操作 (終了 / タブを閉じる) を実行すると、 bundle に入っていないまま気付かずに終わる。
+            if !failures.is_empty() || plugins_missed {
+                // 媒体を運び切れなかった・plugin の設定が取れなかった: 保留操作 (終了 / タブを閉じる) を実行すると、 bundle に入っていないまま気付かずに終わる。
                 // 再保存しても同じ理由で失敗し続けるので、 保存失敗と同じく保留を捨てる。
                 self.drop_guard_of_cur();
             } else if self.cur.song_doc.is_dirty() {

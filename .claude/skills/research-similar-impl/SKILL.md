@@ -44,11 +44,10 @@ gui_01 (daw-ui) は **`ui/`** に置いてある同梱プロジェクトなの�
 
 ### 3. 自プロジェクトの参照
 
-- gui_01 のサンプル: `ui/crates/examples/{mixer, automation, embedded_host, sample_editor,
-  ...}` — daw-ui の使い方の reference。DAW 固有 widget (arrangement / piano_roll) は
+- daw-ui の使い方の実例: `daw_gui/src/view/`。DAW 固有 widget (arrangement / piano_roll) は
   `daw_gui/src/widgets/` にある (CLAUDE.md 不変条件 8)
 - gui_01 のコア: `ui/crates/{platform,renderer,ui}/src/` — Widget API、scene 構造、
-  HeavyCtx、LayoutPass の挙動を確認
+  HeavyCtx の挙動を確認
 - 前作 sing_like_coding (作者ローカルの別リポジトリ) — IPC / CLAP ホスト / オーディオエンジン
 
 ### 4. 調査
@@ -77,7 +76,7 @@ Agent に分ける (各 agent には読む場所と問いを名指しする)。
 - `cpal` のスレッドモデルと制約
 - `winit 0.31` の `ApplicationHandler` / event loop / `EventLoopProxy::wake_up` (user event は無い。daw_gui は `AppEventSender`)
 - `wgpu 29` の Surface / SurfaceConfiguration / RenderPass
-- gui_01 (daw-ui) の `Ui` / `UiHost` / `HeavyCtx` / `LayoutPass` API
+- gui_01 (daw-ui) の `Ui` / `UiHost` / `HeavyCtx` API
 - X11 / Wayland (`x11rb` / `smithay` / `smithay-client-toolkit`) の該当 API シグネチャ
 - VOICEVOX Engine の HTTP API 仕様
 - Rust 側のベストプラクティスとサンプル
@@ -118,5 +117,5 @@ API が違うことがある。**main だけ見てレポートすると誤った
 - VST3 に関わる機能では `vst3_pluginterfaces` のヘッダと `vst3_public_sdk` の editorhost を最優先で参照する
 - Rust 設計パターンは `clack` / `nih-plug` を参照する
 - 自プロジェクト前作 (`sing_like_coding`) の既存パターンも参照する
-- gui_01 関連は `ui/crates/examples/` と `ui/crates/ui/src/` を参照
+- gui_01 関連は `ui/crates/ui/src/` と `daw_gui/src/view/` を参照
 - 調査対象が x11rb / smithay / clap-sys / gui_01 の API に触れるなら、そのシグネチャ確認 (手順 5) は省略しない

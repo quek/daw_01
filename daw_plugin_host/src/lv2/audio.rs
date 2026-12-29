@@ -7,7 +7,7 @@
 //! 制御ポートの値は 2 か所に持つ:
 //! - `control` — プラグインが `run` で読み書きする実体 (audio thread だけが触る)。
 //! - [`ControlShared`] — main thread (state の保存 / 復元、latency の問い合わせ、UI への通知) との受け渡し用の
-//!   atomic の写し。audio thread は param の基準値と出力ポートの値をここへ書き、main thread が復元で書いた値は
+//!   atomic の写し。audio thread は param の基準値と出力ポートの値をここへ書き、main thread が書いた値 (復元・UI の操作) は
 //!   `dirty` を見て次の `process` の頭で `control` へ取り込む。どちらもロックも確保もしない。
 //!
 //! `run` 中の RT 制約: このファイルの `process` は確保・ロック・I/O をしない (buffer は `on_activate` で確保済み)。
@@ -19,13 +19,14 @@ use anyhow::Result;
 use lv2_sys::{LV2_Atom, LV2_Atom_Event, LV2_Atom_Sequence, LV2_Descriptor, LV2_Handle, LV2_URID};
 
 use crate::audio_thread::as_audio_thread;
+use crate::out_notes::OutNotes;
 use crate::plugin_instance::{
     AudioProcessorHalf, AuxInputBuf, NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent, TransportContext,
 };
 use crate::process_scaffold::{ModLedger, alloc_planar, copy_aux_inputs_planar, copy_input_planar, fold_mod_offset};
 
 use super::packet;
-use super::ports::{Designation, PortKind, PortLayout};
+use super::ports::{PortKind, PortLayout};
 use super::time::{POSITION_BODY_MAX, TimeUrids, TransportTracker};
 use super::ui::DspLink;
 use super::worker::WorkerRt;
@@ -76,7 +77,7 @@ impl ControlShared {
         }
     }
 
-    /// main thread から入力ポートの値を変える (state の復元)。
+    /// main thread から入力ポートの値を変える (state の復元・UI の操作)。
     pub fn set_from_main(&self, port: u32, value: f32) {
         self.store(port, value);
         self.dirty.store(true, Ordering::Release);
@@ -183,8 +184,6 @@ impl AtomBuf {
 /// UI との口と、その読み出しの置き場 (UI を持つプラグインだけ)。
 struct UiSide {
     link: DspLink,
-    /// UI の編集を取り出す置き場 (確保済み。全 param が 1 buffer に来ても落ちない数)。
-    edits: Vec<(u32, f64)>,
     /// UI → DSP の atom を 1 つ読み出す置き場 (ring と同じ大きさ + 8 byte — `packet::read_port_atom`)。
     atom: Vec<u64>,
 }
@@ -213,7 +212,7 @@ pub struct Lv2AudioHalf {
     /// CV ポート (入力は無音、出力は捨てる)。`(port, buffer)`。
     cv: Vec<(u32, Vec<f32>)>,
     atoms: Vec<AtomBuf>,
-    collected_out_notes: Vec<TimedNoteEvent>,
+    collected_out_notes: OutNotes,
     transport: TransportTracker,
     position: [u8; POSITION_BODY_MAX],
     ui: Option<UiSide>,
@@ -255,7 +254,6 @@ impl Lv2AudioHalf {
         }
         let ui = ui.map(|(link, ring_bytes)| UiSide {
             link,
-            edits: Vec::with_capacity(layout.ports.len()),
             atom: vec![0; ring_bytes.div_ceil(8) + 1],
         });
         Self {
@@ -275,7 +273,7 @@ impl Lv2AudioHalf {
             side_chain: [Vec::new()],
             cv,
             atoms,
-            collected_out_notes: Vec::with_capacity(512),
+            collected_out_notes: OutNotes::new(),
             transport: TransportTracker::default(),
             position: [0; POSITION_BODY_MAX],
             ui,
@@ -338,7 +336,7 @@ impl Lv2AudioHalf {
         });
     }
 
-    /// main thread の書き換えと、ホストが値を決めるポート (designation) を `control` へ入れ、atom を戻す。
+    /// main thread の書き換えと、ホストが値を決めるポート (`lv2:freeWheeling`) を `control` へ入れ、atom を戻す。
     fn prepare_run(&mut self) {
         if self.shared.dirty.swap(false, Ordering::Acquire) {
             for &i in &self.layout.control_inputs {
@@ -349,11 +347,8 @@ impl Lv2AudioHalf {
             }
         }
         let freewheel = self.shared.freewheel.load(Ordering::Relaxed);
-        for &(i, d) in &self.layout.designated_inputs {
-            self.control[i as usize] = match d {
-                Designation::FreeWheeling if !freewheel => 0.0,
-                _ => 1.0,
-            };
+        for &i in &self.layout.freewheel_inputs {
+            self.control[i as usize] = f32::from(u8::from(freewheel));
         }
         let urids = self.urids;
         for a in &mut self.atoms {
@@ -361,24 +356,7 @@ impl Lv2AudioHalf {
         }
     }
 
-    /// プラグインの UI で動かした値 (VST3 の performEdit と同じく、automation より先に入れる)。
-    fn apply_ui_edits(&mut self) {
-        let Some(ui) = &mut self.ui else {
-            return;
-        };
-        // 置き場を一時的に借りる (空の Vec と入れ替えるだけで確保しない)。
-        let mut edits = std::mem::take(&mut ui.edits);
-        edits.clear();
-        ui.link.edits.drain_latest(&mut edits);
-        for &(port, value) in &edits {
-            self.set_base(port, value);
-        }
-        if let Some(ui) = &mut self.ui {
-            ui.edits = edits;
-        }
-    }
-
-    /// 入力の制御ポートの基準値を決める (UI の編集 / automation の値)。写しにも書く (保存・UI へ戻す値)。
+    /// 入力の制御ポートの基準値を決める (automation の値)。写しにも書く (保存・UI へ戻す値)。
     fn set_base(&mut self, port: u32, value: f64) {
         let Some((min, max)) = self.layout.param_range(port) else {
             return;
@@ -429,7 +407,7 @@ impl Lv2AudioHalf {
     }
 
     fn held_in_ui(&self, port: u32) -> bool {
-        self.ui.as_ref().is_some_and(|u| u.link.edits.gestures.is_held(port))
+        self.ui.as_ref().is_some_and(|u| u.link.gestures.is_held(port))
     }
 
     /// transport が連続していなければ `time:Position` を、それを受ける atom 入力の頭 (frame 0) に積む
@@ -447,20 +425,36 @@ impl Lv2AudioHalf {
         }
     }
 
-    /// UI が送った atom のメッセージを、その atom 入力の頭 (frame 0) に積む。
-    fn write_ui_atoms(&mut self) {
+    /// UI が送った atom のメッセージを、その atom 入力の頭 (frame 0) に積む。積んだか。
+    fn write_ui_atoms(&mut self) -> bool {
         let Some(ui) = &mut self.ui else {
-            return;
+            return false;
         };
+        if ui.link.from_ui.is_empty() {
+            return false;
+        }
+        ui.link.taking.store(true, Ordering::Release);
         while let Some((port, atom)) = packet::read_port_atom(&mut ui.link.from_ui, &mut ui.atom) {
             let type_ = u32::from_ne_bytes([atom[4], atom[5], atom[6], atom[7]]);
             if let Some(a) = self.atoms.iter_mut().find(|a| a.input && a.port == port) {
                 a.append_event(0, type_, &atom[std::mem::size_of::<LV2_Atom>()..]);
             }
         }
+        true
     }
 
-    /// atom 出力の event を UI へ (UI が開いている間だけ。入らなければ捨てる — 次の buffer がまた送る)。
+    /// [`Self::write_ui_atoms`] が積んだ atom を、`run` が受け取った。
+    fn ui_atoms_taken(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.note_edits_taken();
+        }
+        if let Some(ui) = &self.ui {
+            ui.link.taking.store(false, Ordering::Release);
+        }
+    }
+
+    /// atom 出力の event を UI へ (UI が開いている間だけ。入らなければ捨てる — 次の buffer がまた送る)。param の外の状態が
+    /// 変わったという知らせ (`state:StateChanged`) は、ホストも見る。
     fn forward_atoms_to_ui(&mut self) {
         let Some(ui) = &mut self.ui else {
             return;
@@ -473,6 +467,9 @@ impl Lv2AudioHalf {
         for a in self.atoms.iter_mut().filter(|a| !a.input) {
             let port = a.port;
             a.for_each_event(&urids, |_, type_, body| {
+                if type_ == urids.atom_object && body.get(4..8) == Some(&urids.state_changed.to_ne_bytes()) {
+                    ui.link.state_changed.store(true, Ordering::Release);
+                }
                 let _ = packet::write_port_atom(to_ui, port, type_, body);
             });
         }
@@ -502,7 +499,7 @@ impl Lv2AudioHalf {
     }
 
     fn read_notes(&mut self, frames: u32) {
-        self.collected_out_notes.clear();
+        self.collected_out_notes.begin();
         let Some(port) = self.layout.midi_out else {
             return;
         };
@@ -512,18 +509,9 @@ impl Lv2AudioHalf {
             return;
         };
         buf.for_each_event(&urids, |t, type_, body| {
-            if type_ != urids.midi_event || body.len() < 3 || out.len() == out.capacity() {
-                return;
+            if type_ == urids.midi_event {
+                out.midi(u32::try_from(t.max(0)).unwrap_or(0).min(frames.saturating_sub(1)), 0, body);
             }
-            let time = u32::try_from(t.max(0)).unwrap_or(0).min(frames.saturating_sub(1));
-            let note_id = common::process_data::NOTE_ID_NONE;
-            let (status, key, vel) = (body[0] & 0xf0, body[1] & 0x7f, body[2] & 0x7f);
-            let event = match status {
-                0x90 if vel > 0 => NoteTransition::On { note_id, key, velocity: f64::from(vel) / 127.0 },
-                0x80 | 0x90 => NoteTransition::Off { note_id, key },
-                _ => return,
-            };
-            out.push(TimedNoteEvent { time, event });
         });
     }
 
@@ -549,14 +537,16 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         anyhow::ensure!(frames <= self.max_frames, "LV2: {frames} frames exceed the activated block length");
         let n = frames as usize;
         self.prepare_run();
-        self.apply_ui_edits();
         self.apply_params(param_events);
         copy_input_planar(&mut self.audio_in, input_audio, n);
         copy_aux_inputs_planar(&mut self.side_chain, aux_inputs, n);
         self.write_transport(transport, frames);
-        self.write_ui_atoms();
+        let from_ui = self.write_ui_atoms();
         self.write_notes(events, frames);
         self.run(frames);
+        if from_ui {
+            self.ui_atoms_taken();
+        }
         self.read_notes(frames);
         self.forward_atoms_to_ui();
         self.publish_outputs();
@@ -569,7 +559,7 @@ impl AudioProcessorHalf for Lv2AudioHalf {
     }
 
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>) {
-        out.append(&mut self.collected_out_notes);
+        self.collected_out_notes.drain_into(out);
     }
 
     /// buffer を確保して全ポートを繋ぎ、`run(0)` で出力の制御ポート (latency 等) を埋める (`lv2.h` `run`: 「when
@@ -593,5 +583,6 @@ impl AudioProcessorHalf for Lv2AudioHalf {
 
     fn set_processing(&mut self, on: bool) {
         self.processing = on;
+        self.collected_out_notes.forget_sounding();
     }
 }

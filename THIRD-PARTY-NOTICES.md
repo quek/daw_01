@@ -3,7 +3,7 @@
 **このファイルは生成物です。手で編集しないでください。**
 再生成: `python scripts/dep_licenses.py --write` (`make license-check` が鮮度を検査します)
 
-daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **444 件** のライセンス一覧です。
+daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **442 件** のライセンス一覧です。
 依存グラフは `cargo metadata --filter-platform x86_64-unknown-linux-gnu --locked` の `resolve` から、normal と build のエッジだけを辿って求めています (dev-dependencies は配布物に入らないので除外)。
 
 crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / VST 3 / CLAP / VOICEVOX) の帰属は [`NOTICE`](NOTICE) にあります。daw_01 自身のライセンスは [`LICENSE`](LICENSE) (GPL-3.0-or-later)。
@@ -13,7 +13,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | 件数 | ライセンス (SPDX) |
 |---:|---|
 | 184 | `MIT OR Apache-2.0` |
-| 109 | `MIT` |
+| 107 | `MIT` |
 | 24 | `Apache-2.0 OR MIT` |
 | 22 | `MIT/Apache-2.0` |
 | 18 | `Unicode-3.0` |
@@ -174,7 +174,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | gpu-allocator | 0.28.0 | `MIT OR Apache-2.0` | link | <https://github.com/Traverse-Research/gpu-allocator> |
 | gpu-descriptor | 0.3.2 | `MIT OR Apache-2.0` | link | <https://github.com/zakarumych/gpu-descriptor> |
 | gpu-descriptor-types | 0.2.0 | `MIT OR Apache-2.0` | link | <https://github.com/zakarumych/gpu-descriptor> |
-| grid | 1.0.1 | `MIT` | link | <https://github.com/becheran/grid> |
 | h2 | 0.4.18 | `MIT` | link | <https://github.com/hyperium/h2> |
 | half | 2.7.1 | `MIT OR Apache-2.0` | link | <https://github.com/VoidStarKat/half-rs> |
 | harfrust | 0.5.2 | `MIT` | link | <https://github.com/harfbuzz/harfrust> |
@@ -378,7 +377,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | sys-locale | 0.3.2 | `MIT OR Apache-2.0` | link | <https://github.com/1Password/sys-locale> |
 | sysinfo | 0.33.1 | `MIT` | link | <https://github.com/GuillaumeGomez/sysinfo> |
 | system-deps | 7.0.8 | `MIT OR Apache-2.0` | build | <https://github.com/gdesmott/system-deps> |
-| taffy | 0.10.1 | `MIT` | link | <https://github.com/DioxusLabs/taffy> |
 | target-lexicon | 0.13.5 | `Apache-2.0 WITH LLVM-exception` | link | <https://github.com/bytecodealliance/target-lexicon> |
 | tempfile | 3.27.0 | `MIT OR Apache-2.0` | link | <https://github.com/Stebalien/tempfile> |
 | termcolor | 1.4.1 | `Unlicense OR MIT` | link | <https://github.com/BurntSushi/termcolor> |

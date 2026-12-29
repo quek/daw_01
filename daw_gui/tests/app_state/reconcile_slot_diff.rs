@@ -57,6 +57,7 @@ fn plugin_id_mismatch_yields_load_action() {
             device_id: 300,
             plugin_id_str: "p.B".into(),
             initial_state: None,
+            controller_state: None,
         }],
         "plugin_id_str mismatch should trigger LoadDevice: {actions:?}"
     );
@@ -82,6 +83,7 @@ fn removals_come_before_loads() {
                 device_id: 600,
                 plugin_id_str: "p.new".into(),
                 initial_state: None,
+                controller_state: None,
             },
         ],
         "RemoveDevice が LoadDevice より先: {actions:?}"
@@ -119,8 +121,8 @@ fn disabled_track_devices_are_removed_and_reloaded_with_state_when_enabled() {
     assert_eq!(
         actions,
         vec![
-            SlotReconcileAction::LoadDevice { device_id: 701, plugin_id_str: "p.bus".into(), initial_state: None },
-            SlotReconcileAction::LoadDevice { device_id: 700, plugin_id_str: "p.synth".into(), initial_state: Some(vec![9, 8, 7]) },
+            SlotReconcileAction::LoadDevice { device_id: 701, plugin_id_str: "p.bus".into(), initial_state: None, controller_state: None },
+            SlotReconcileAction::LoadDevice { device_id: 700, plugin_id_str: "p.synth".into(), initial_state: Some(vec![9, 8, 7]), controller_state: None },
         ],
     );
 }

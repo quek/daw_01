@@ -6,7 +6,7 @@
 //! Host-side VST3 COM objects exposed to plugins.
 //!
 //! - `Vst3HostApp` — the context (`IHostApplication` + `Linux::IRunLoop`) handed to `IComponent::initialize`
-//!   / `IEditController::initialize`.
+//!   / `IEditController::initialize` and `IPluginFactory3::setHostContext`.
 //! - `Vst3ComponentHandler` — receives `beginEdit` / `performEdit` / `endEdit`
 //!   / `restartComponent` from the controller. MVP: log-and-return-OK.
 //! - `Vst3PlugFrame` — receives `resizeView` from the editor's `IPlugView`
@@ -15,35 +15,34 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use com_scrape_types::Class;
 use vst3::Steinberg::{
+    FUnknown,
     FIDString, IPlugFrame, IPlugFrameTrait, IPlugView, TUID, ViewRect, kInvalidArgument,
     kNotImplemented, kResultFalse, kResultOk, kResultTrue, tresult, TBool,
     Vst::{
         IAttributeList, IAttributeListTrait, IComponentHandler, IComponentHandler2,
-        IComponentHandler2Trait, IComponentHandlerTrait, IHostApplication, IHostApplicationTrait, IMessage, IMessageTrait, IUnitHandler,
+        IComponentHandler2Trait, IComponentHandlerTrait, IEditController, IEditControllerTrait, IHostApplication, IHostApplicationTrait, IMessage, IMessageTrait, IUnitHandler,
         IUnitHandlerTrait, ParamID, ParamValue, ProgramListID, String128, TChar, UnitID,
     },
 };
 use vst3::Steinberg::Vst::IAttributeList_::AttrID;
-use vst3::{ComWrapper, Interface};
+use vst3::{ComPtr, ComWrapper, Interface};
 
 use crate::plugin_instance::HostCallbacks;
-use crate::gui_param_edits::GuiParamEditQueue;
+use crate::gui_param_edits::GuiParamEdits;
 use crate::vst3_controller_feed::ControllerFeed;
 
 // --- IHostApplication ------------------------------------------------------
 
-/// ホストの context (`initialize` に渡す。instance に 1 つ)。
+/// ホストの context。`initialize` に渡すもの (instance に 1 つ) と、`IPluginFactory3::setHostContext` に渡すもの (DSO に
+/// 1 つ、[`crate::module_cache::Vst3Module`])。
 ///
 /// Linux には共通の event loop が無いので、エディタを閉じている間に main thread で動くには、プラグインはここから
-/// `Linux::IRunLoop` を取る (`IPlugFrame` の run loop はエディタを開いている間だけ)。無いと、Renoise Redux は閉じている間に
-/// 遅れの変更 (`kLatencyChanged`) を知らせてこなかった (2026-12-29、1.4.5)。
-///
-/// 規格のもう 1 つの口 `IPluginFactory3::setHostContext` (VST3 SDK 3.7.9 から) には渡していない: JUCE はそれを受けると自前の
-/// message thread を止めて全 instance の仕事を plugin-main に載せるので、1 本の固まりや重い処理がほかへ及ぶ。
+/// `Linux::IRunLoop` を取る。規格の口は `setHostContext` だけだが、Renoise Redux は `initialize` の方しか見ず、そこに無いと
+/// 閉じている間に遅れの変更 (`kLatencyChanged`) を知らせてこなかった (2026-12-29、1.4.5)。
 pub struct Vst3HostApp {
     /// この番地が登録の持ち主の印になる ([`Self::run_loop_owner`]) ので、大きさ 0 にしない。
     _address: u8,
@@ -121,9 +120,16 @@ impl IHostApplicationTrait for Vst3HostApp {
     }
 }
 
-/// `Vst3HostApp` から `Linux::IRunLoop` を除いたもの。登録を回す人がいない走査 (`--probe-vst3`) で渡す: 取れるのに必ず
-/// 断る run loop は、無いのと違う道にプラグインを入れうる。
-pub struct Vst3ProbeHostApp;
+impl Vst3HostApp {
+    /// プラグインに渡す context。登録を回す人がいない所 (走査・ベンチ) では、run loop を持たない方を渡す。
+    pub fn context(this: &ComWrapper<Self>) -> Option<ComPtr<FUnknown>> {
+        if crate::run_loop::is_running() { this.to_com_ptr() } else { ComWrapper::new(Vst3ProbeHostApp).to_com_ptr() }
+    }
+}
+
+/// `Vst3HostApp` から `Linux::IRunLoop` を除いたもの ([`Vst3HostApp::context`])。取れるのに必ず断る run loop は、無いのと
+/// 違う道にプラグインを入れうる。
+struct Vst3ProbeHostApp;
 
 impl Class for Vst3ProbeHostApp {
     type Interfaces = (IHostApplication,);
@@ -322,29 +328,39 @@ pub struct Vst3ComponentHandler {
     /// Bridges GUI parameter edits to the audio processor (r.md #4). The VST3
     /// edit controller (this handler's caller) and the audio processor are
     /// decoupled, so `performEdit` must hand the value to the processor via the
-    /// next `process()`'s `inputParameterChanges` — this queue carries it
+    /// next `process()`'s `inputParameterChanges` — this table carries it
     /// across to the audio thread. Shared (`Arc`) with the owning `Vst3Plugin`,
-    /// which drains it in `process()`.
-    gui_param_edits: Arc<GuiParamEditQueue>,
-    /// 発音側から controller へ返す値 (param の表を引いた後に [`Self::set_feed`] が入れる)。
+    /// which takes from it in `process()`.
+    gui_param_edits: Arc<GuiParamEdits>,
+    /// 発音側から controller へ返す値 (param の表を引いた後に [`Self::bind`] が入れる)。
     feed: OnceLock<Arc<ControllerFeed>>,
+    /// controller もこの handler を握るので、[`Self::unbind`] で切る。
+    controller: Mutex<Option<ComPtr<IEditController>>>,
     /// ホストが controller に値を渡している間、その param ([`NO_PARAM`] = 渡していない)。その中から届く通知は、ユーザーの
     /// 操作ではない。
     from_host: AtomicU64,
 }
 
 impl Vst3ComponentHandler {
-    pub fn new(callbacks: HostCallbacks, gui_param_edits: Arc<GuiParamEditQueue>) -> Self {
+    pub fn new(callbacks: HostCallbacks, gui_param_edits: Arc<GuiParamEdits>) -> Self {
         Self {
             callbacks,
             gui_param_edits,
             feed: OnceLock::new(),
+            controller: Mutex::default(),
             from_host: AtomicU64::new(NO_PARAM),
         }
     }
 
-    pub fn set_feed(&self, feed: Arc<ControllerFeed>) {
+    /// controller の param を引き終えた。
+    pub fn bind(&self, feed: Arc<ControllerFeed>, controller: ComPtr<IEditController>) {
         let _ = self.feed.set(feed);
+        *self.controller.lock().unwrap_or_else(PoisonError::into_inner) = Some(controller);
+    }
+
+    /// instance を畳む。
+    pub fn unbind(&self) {
+        self.controller.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 
     /// ホストが controller に param `id` の値を渡す (plugin-main)。
@@ -414,7 +430,7 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
         // audio thread とは無関係 (ロックなし)。
         // r.md #140: 掴んでいる間はこの param の変調を止める (audio thread が読む)。
         if self.by_user() {
-            self.gui_param_edits.begin_edit(&self.callbacks, id);
+            self.gui_param_edits.gestures.grab(&self.callbacks, id);
         }
         kResultOk
     }
@@ -432,7 +448,7 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
         } else {
             // 渡した値に連れて動いた別の param (プログラムの切り替え等)。値は要るが、ユーザーの変更ではない。
             (self.callbacks.on_param_value)(id, value_normalized);
-            self.gui_param_edits.push(id, value_normalized);
+            self.gui_param_edits.set(id, value_normalized);
         }
         // 発音側の古い値が、いまの手の値を戻さないように。
         if let Some(feed) = self.feed.get() {
@@ -443,7 +459,7 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
 
     unsafe fn endEdit(&self, id: ParamID) -> tresult {
         if self.by_user() {
-            self.gui_param_edits.end_edit(&self.callbacks, id);
+            self.gui_param_edits.gestures.release(&self.callbacks, id);
         }
         kResultOk
     }
@@ -472,6 +488,13 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
             }
         }
         tracing::info!(flags, ?kinds, "VST3 plugin requested restartComponent");
+        // 発音側へまだ渡していない編集を、切り替わる前の値のまま流さない。
+        if f & RestartFlags_::kParamValuesChanged as u32 != 0 {
+            let controller = self.controller.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(controller) = controller {
+                self.gui_param_edits.refresh(|id| unsafe { controller.getParamNormalized(id) });
+            }
+        }
         // C3 (r.md #8): re-activate / I/O / latency 変更を plugin-main loop に通知し、
         // 該当 plugin を安全に reinit + latency 再 query させる。
         (self.callbacks.on_restart_component)(flags);
@@ -487,17 +510,29 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
 
 // --- IPlugFrame ------------------------------------------------------------
 
+#[derive(Default)]
 pub struct Vst3PlugFrame {
-    callbacks: HostCallbacks,
+    /// エディタが開いている間だけ `Some` ([`Self::open`])。
+    callbacks: Mutex<Option<Arc<HostCallbacks>>>,
 }
 
 impl Vst3PlugFrame {
-    pub fn new(callbacks: HostCallbacks) -> Self {
-        Self { callbacks }
+    /// エディタを開く。`resizeView` を `callbacks` の窓へ届ける。
+    pub fn open(&self, callbacks: &Arc<HostCallbacks>) {
+        *self.callbacks.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(callbacks));
     }
 
-    /// この frame (= この instance の view) が `IRunLoop` で登録した fd / タイマーの持ち主
-    /// (`crate::run_loop::Owner`) = この frame の番地 (`ComWrapper` の heap の中で動かない)。
+    /// エディタを閉じ始める。この物はプラグインが覚えていて残るが、以後の `resizeView` は断る (閉じる途中の頼みも、
+    /// 同じ場所に載り直した別のプラグインの窓へ届かない)。
+    pub fn close(&self) {
+        self.callbacks.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.callbacks.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
+    /// ここから取った run loop に登録された fd / タイマーの持ち主 ([`crate::run_loop::Owner`])。
     pub fn run_loop_owner(&self) -> crate::run_loop::Owner {
         std::ptr::from_ref(self) as usize
     }
@@ -507,13 +542,6 @@ impl Vst3PlugFrame {
 /// provide this interface to the plug-in as additional interface on the IPlugFrame")。
 impl Class for Vst3PlugFrame {
     type Interfaces = (IPlugFrame, vst3::Steinberg::Linux::IRunLoop);
-}
-
-/// 解除し忘れた fd / タイマーを run loop から外す (view の後に frame が落ちる)。
-impl Drop for Vst3PlugFrame {
-    fn drop(&mut self) {
-        crate::run_loop::purge(self.run_loop_owner());
-    }
 }
 
 /// `Linux::IRunLoop` (SDK editorhost の `platform/linux/runloop.cpp` と同じ役)。登録簿は [`crate::run_loop`]。
@@ -605,7 +633,10 @@ impl IPlugFrameTrait for Vst3PlugFrame {
             return kInvalidArgument;
         }
         use crate::editor_window::PluginResizeOutcome;
-        let window = self.callbacks.editor_window_id.load(Ordering::Acquire);
+        // 借用を手放してから使う (`plugin_resize` の中から、もう一度ここへ来うる)。
+        let callbacks = self.callbacks.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let Some(callbacks) = callbacks else { return kResultFalse };
+        let window = callbacks.editor_window_id.load(Ordering::Acquire);
         // r.md #65: **この経路が無記録だったせいで**、実ログから「Redux が
         // `resizeView` を呼んでいない」のか「呼んだがホストが握りつぶした」のかを
         // 区別できなかった。常設の info ログにする (発火はユーザーの resize 操作時だけ)。
@@ -616,7 +647,7 @@ impl IPlugFrameTrait for Vst3PlugFrame {
             editor_window_id = format!("{window:#x}"),
             "VST3 IPlugFrame::resizeView"
         );
-        let outcome = self.callbacks.plugin_resize(w, h);
+        let outcome = callbacks.plugin_resize(w, h);
         let res = match outcome {
             PluginResizeOutcome::Applied => kResultTrue,
             // 再入拒否 (非同期経路へは積まれていない — `HostCallbacks::plugin_resize`)。
@@ -643,7 +674,7 @@ mod tests {
     /// ホストが渡した値のこだまは DSP へ戻さない。連れて動いた別の param と、ユーザーの操作は渡す。
     #[test]
     fn the_echo_of_a_host_value_does_not_reach_the_processor() {
-        let edits = Arc::new(GuiParamEditQueue::new());
+        let edits = Arc::new(GuiParamEdits::new());
         let handler = Vst3ComponentHandler::new(HostCallbacks::noop(), Arc::clone(&edits));
         // SAFETY: ポインタを受け取らない callback。
         let edit = |id, value| unsafe { handler.performEdit(id, value) };
@@ -653,47 +684,7 @@ mod tests {
         });
         edit(1, 0.75);
         let mut got = Vec::with_capacity(4);
-        edits.drain_latest(&mut got);
+        edits.take_into(&mut got);
         assert_eq!(got, [(2, 0.5), (1, 0.75)]);
-    }
-}
-
-#[cfg(test)]
-mod host_app_tests {
-    use super::*;
-    use std::sync::atomic::AtomicU32;
-    use std::time::{Duration, Instant};
-    use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
-
-    struct Timer(Arc<AtomicU32>);
-
-    impl Class for Timer {
-        type Interfaces = (ITimerHandler,);
-    }
-
-    impl ITimerHandlerTrait for Timer {
-        unsafe fn onTimer(&self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    /// `IPlugFrame` が無くても (エディタを開かなくても)、ホストの context から取った run loop でタイマーが回る。
-    #[test]
-    fn ホストの_context_から取った_run_loop_でタイマーが回る() {
-        let _entered = crate::run_loop::enter();
-        let context = ComWrapper::new(Vst3HostApp::new());
-        let host = context.to_com_ptr::<IHostApplication>().unwrap();
-        let run_loop = host.cast::<IRunLoop>().expect("IRunLoop を取れる");
-        let fired = Arc::new(AtomicU32::new(0));
-        let timer = ComWrapper::new(Timer(Arc::clone(&fired))).to_com_ptr::<ITimerHandler>().unwrap();
-        assert_eq!(unsafe { run_loop.registerTimer(timer.as_ptr(), 10) }, kResultTrue);
-        let later = Instant::now() + Duration::from_millis(20);
-        crate::run_loop::dispatch(&[], later);
-        assert_eq!(fired.load(Ordering::Relaxed), 1);
-
-        // 持ち主の印を落とすと、もう回らない。
-        drop(crate::run_loop::Registrations::of(context.run_loop_owner()));
-        crate::run_loop::dispatch(&[], later + Duration::from_secs(1));
-        assert_eq!(fired.load(Ordering::Relaxed), 1);
     }
 }

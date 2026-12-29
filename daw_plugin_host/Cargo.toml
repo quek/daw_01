@@ -46,3 +46,9 @@ pkg-config.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# `make test-wayland` のエディタの検査で開く小さな VST3 (scripts/test_wayland.sh が作る)。
+[[example]]
+name = "editor_vst3"
+path = "tests/fixtures/editor_vst3.rs"
+crate-type = ["cdylib"]

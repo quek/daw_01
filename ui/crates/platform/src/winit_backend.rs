@@ -1,31 +1,29 @@
 //! winit を `WindowBackend` / イベント駆動に橋渡しするバックエンド。
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
-use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition as WinitPos, PhysicalSize as WinitPhysSize, PhysicalSize as WinitSize};
 use winit::window::{
     ImeCapabilities, ImeEnableRequest, ImeHint, ImePurpose, ImeRequest, ImeRequestData,
 };
 use winit::cursor::CursorIcon as WinitCursor;
 use winit::event::{
-    ButtonSource, ElementState as WinitElemState, Ime as WinitIme, MouseButton as WinitMouseBtn,
+    ButtonSource, ElementState as WinitElemState, MouseButton as WinitMouseBtn,
     MouseScrollDelta, WindowEvent,
 };
 use winit::data_transfer::TypeHint;
-use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, DndAction, EventLoop};
+use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, DndAction};
 use winit::keyboard::{KeyCode, PhysicalKey as WinitPhysKey};
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::Window;
 
 use crate::event::{
     AppEvent, ElementState, KeyEvent, Modifiers, MouseButton, PhysicalKey, PhysicalPosition,
     PhysicalSize, ScrollDelta,
 };
-use crate::window::{AppHost, CursorIcon, WindowBackend};
+use crate::window::{CursorIcon, WindowBackend};
 
 /// winit の `Window` を `WindowBackend` 実装でラップしたもの。
 #[derive(Clone)]
@@ -193,61 +191,10 @@ impl WindowBackend for WinitWindow {
     }
 }
 
-/// 1 フレーム分の駆動 (`AppEvent::Tick` + `on_render`) を行う。
-///
-/// winit の `RedrawRequested` ハンドラから直接呼ぶほか、baseview など別の
-/// `WindowBackend` 実装からも呼べる (host 駆動の frame push に対応するため)。
-///
-/// 戻り値: `host.on_render()` が `true` を返した場合は再描画継続のリクエスト。
-/// 呼び出し側は必要に応じて `WindowBackend::request_redraw` を呼ぶ。
-pub fn drive_one_frame<H: AppHost>(host: &mut H, last_tick: &mut Instant) -> bool {
-    let now = Instant::now();
-    let dt = now.duration_since(*last_tick);
-    *last_tick = now;
-    host.on_event(AppEvent::Tick(dt));
-    host.on_render()
-}
-
-/// アプリ起動エントリ — `AppHost` を渡して winit イベントループを走らせる。
-///
-/// `factory` は `WindowBackend` を受け取って `AppHost` を組み立てるクロージャ。
-/// これによりアプリ側は winit を直接知らずに済む。
-///
-/// # Errors
-/// イベントループ初期化失敗時。
-pub fn run_app<H, F>(window_attrs: WindowAttributes, factory: F) -> Result<(), winit::error::EventLoopError>
-where
-    H: AppHost + 'static,
-    F: FnOnce(WinitWindow) -> H + 'static,
-{
-    let event_loop = EventLoop::new()?;
-    event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
-
-    let runner = WinitRunner::<H, F> {
-        attrs: Some(window_attrs),
-        factory: Some(factory),
-        host: None,
-        window: None,
-        file_drag: FileDragTracker::default(),
-        last_tick: Instant::now(),
-    };
-    event_loop.run_app(Box::new(runner))
-}
-
-struct WinitRunner<H: AppHost, F: FnOnce(WinitWindow) -> H> {
-    attrs: Option<WindowAttributes>,
-    factory: Option<F>,
-    host: Option<H>,
-    window: Option<WinitWindow>,
-    file_drag: FileDragTracker,
-    last_tick: Instant,
-}
-
 /// OS からの file drag (winit 0.31 の DnD) を中立 `AppEvent::FileDrag*` に変換する。
 ///
 /// winit 0.31 の DnD は「入ったら受け入れる action を宣言し、drop されたら中身を非同期に
-/// 取りに行く」形なので、drop の位置と取得の serial をここで覚える。`run_app` と
-/// daw_gui の独自イベントループ (`view/runner.rs`) の両方がこれを通す。
+/// 取りに行く」形なので、drop の位置と取得の serial をここで覚える。
 #[derive(Default)]
 pub struct FileDragTracker {
     /// 直近の drag の位置 (drop event は位置を持たない)。
@@ -355,94 +302,6 @@ pub fn file_uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(decoded))
 }
 
-impl<H: AppHost, F: FnOnce(WinitWindow) -> H> ApplicationHandler for WinitRunner<H, F> {
-    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let attrs = self.attrs.take().expect("WindowAttributes 既に消費");
-        let window = event_loop.create_window(attrs).expect("create_window 失敗");
-        let win = WinitWindow::new(Arc::from(window));
-        let factory = self.factory.take().expect("factory 既に消費");
-        let host = factory(win.clone());
-        self.window = Some(win);
-        self.host = Some(host);
-    }
-
-    fn window_event(
-        &mut self,
-        event_loop: &dyn ActiveEventLoop,
-        _window_id: WindowId,
-        event: WindowEvent,
-    ) {
-        let Some(host) = self.host.as_mut() else { return };
-
-        if self.file_drag.handle(event_loop, &event, |ev| host.on_event(ev)) {
-            return;
-        }
-        match event {
-            WindowEvent::CloseRequested => {
-                host.on_event(AppEvent::CloseRequested);
-                event_loop.exit();
-            }
-            WindowEvent::SurfaceResized(size) => {
-                host.on_event(AppEvent::Resized(PhysicalSize { width: size.width, height: size.height }));
-            }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                host.on_event(AppEvent::ScaleFactorChanged(scale_factor));
-            }
-            WindowEvent::PointerMoved { position, primary: true, .. } => {
-                host.on_event(AppEvent::PointerMoved(map_pos(position)));
-            }
-            // 0.31 は Entered の後に Moved が来ない。Entered の位置を Moved として流す。
-            WindowEvent::PointerEntered { position, primary: true, .. } => {
-                host.on_event(AppEvent::PointerEntered);
-                host.on_event(AppEvent::PointerMoved(map_pos(position)));
-            }
-            WindowEvent::PointerLeft { primary: true, .. } => host.on_event(AppEvent::PointerLeft),
-            WindowEvent::PointerButton { state, button, primary: true, .. } => {
-                let Some(button) = map_button_source(&button) else { return };
-                host.on_event(AppEvent::PointerInput { button, state: map_state(state) });
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                if let Some(delta) = map_scroll(delta) {
-                    host.on_event(AppEvent::Scroll(delta));
-                }
-            }
-            WindowEvent::Focused(f) => host.on_event(AppEvent::Focus(f)),
-            WindowEvent::ModifiersChanged(mods) => {
-                host.on_event(AppEvent::ModifiersChanged(map_modifiers(&mods)));
-            }
-            WindowEvent::Ime(ime) => match ime {
-                WinitIme::Preedit(text, cursor) => {
-                    host.on_event(AppEvent::ImePreedit { text, cursor });
-                }
-                WinitIme::Commit(text) => {
-                    host.on_event(AppEvent::ImeCommit(text));
-                }
-                // Enabled / Disabled / DeleteSurrounding は、ライブラリでは状態遷移を別途
-                // 管理しているのでここで利用者に通知する必要はない。
-                _ => {}
-            },
-            WindowEvent::KeyboardInput { event, .. } => host.on_event(AppEvent::Keyboard(map_key_event(&event))),
-            WindowEvent::RedrawRequested => {
-                let request_more = drive_one_frame(host, &mut self.last_tick);
-                if request_more
-                    && let Some(w) = self.window.as_ref()
-                {
-                    w.request_redraw();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, _event_loop: &dyn ActiveEventLoop) {
-        // 連続描画が必要ならここで request_redraw する設計だが、
-        // M1 では event-driven 再描画 (RedrawRequested) のみで十分。
-    }
-}
-
 /// winit のボタン源を中立 `MouseButton` に変換。タッチ・ペンのボタンは `None`
 /// (primary の pointer は座標の event で扱い、ボタンとしては mouse だけを通す)。
 pub fn map_button_source(b: &ButtonSource) -> Option<MouseButton> {
@@ -453,8 +312,7 @@ pub fn map_button_source(b: &ButtonSource) -> Option<MouseButton> {
     }
 }
 
-/// winit のマウスボタンを中立 `MouseButton` に変換。独自イベントループを持つ
-/// consumer (daw_01 runner 等) が `run_app` を使わず WindowEvent を直接捌くときに使う。
+/// winit のマウスボタンを中立 `MouseButton` に変換。
 pub fn map_button(b: WinitMouseBtn) -> MouseButton {
     match b {
         WinitMouseBtn::Left => MouseButton::Left,

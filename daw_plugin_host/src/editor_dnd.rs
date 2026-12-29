@@ -10,6 +10,7 @@ use std::cell::RefCell;
 
 use x11rb::NONE;
 use x11rb::connection::Connection;
+use x11rb::cookie::VoidCookie;
 use x11rb::errors::{ConnectionError, ReplyOrIdError};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ClientMessageData, ClientMessageEvent, ConnectionExt as _, EventMask, PropMode, Window,
@@ -22,7 +23,7 @@ const XDND_VERSION: u32 = 5;
 /// これより古い受け手は形式が違う。
 const XDND_MIN_VERSION: u32 = 3;
 /// 子窓を辿る深さの上限 (辿る間に木が変わっても終わるように)。
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -150,7 +151,7 @@ impl DndRelay {
                 Some(t) => send(conn, t.dest, t.window, e.type_, [drag.container, data[1], data[2], data[3], data[4]])?,
                 // 受ける窓が無い所。ドラッグ元は返事を待っている。
                 None => send(conn, drag.source, drag.source, a.XdndStatus, [drag.container, 0, 0, 0, NONE])?,
-            }
+            };
         } else if e.type_ == a.XdndLeave {
             self.leave(conn, drag)?;
             *slot = None;
@@ -170,7 +171,7 @@ impl DndRelay {
     fn leave(&self, conn: &RustConnection, drag: &mut Drag) -> Result<(), ConnectionError> {
         drag.accepted = false;
         match drag.target.take() {
-            Some(t) => send(conn, t.dest, t.window, self.atoms.XdndLeave, [drag.container, 0, 0, 0, 0]),
+            Some(t) => send(conn, t.dest, t.window, self.atoms.XdndLeave, [drag.container, 0, 0, 0, 0]).map(drop),
             None => Ok(()),
         }
     }
@@ -215,13 +216,18 @@ impl DndRelay {
     }
 }
 
-fn property(conn: &RustConnection, window: Window, name: Atom, kind: AtomEnum) -> Result<Option<u32>, ReplyOrIdError> {
+pub(crate) fn property(conn: &RustConnection, window: Window, name: Atom, kind: AtomEnum) -> Result<Option<u32>, ReplyOrIdError> {
     let reply = conn.get_property(false, window, name, kind, 0, 1)?.reply()?;
     Ok(reply.value32().and_then(|mut v| v.next()))
 }
 
-fn send(conn: &RustConnection, dest: Window, window: Window, type_: Atom, data: [u32; 5]) -> Result<(), ConnectionError> {
+pub(crate) fn send(
+    conn: &RustConnection,
+    dest: Window,
+    window: Window,
+    type_: Atom,
+    data: [u32; 5],
+) -> Result<VoidCookie<'_, RustConnection>, ConnectionError> {
     let event = ClientMessageEvent::new(32, window, type_, ClientMessageData::from(data));
-    conn.send_event(false, dest, EventMask::NO_EVENT, event)?;
-    Ok(())
+    conn.send_event(false, dest, EventMask::NO_EVENT, event)
 }

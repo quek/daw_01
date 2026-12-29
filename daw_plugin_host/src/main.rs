@@ -18,6 +18,9 @@ mod plugin_paths;
 mod plugin_scan;
 mod vst3_scan;
 mod clap_host;
+mod clap_notes;
+#[cfg(test)]
+mod clap_notes_tests;
 mod clap_params;
 mod clap_plugin;
 mod clap_ports;
@@ -30,10 +33,12 @@ mod load_bench;
 mod lv2;
 mod module_cache;
 mod editor_dnd;
+mod editor_focus;
 mod editor_window;
 mod loop_wake;
 mod main_loop;
 mod os_loop;
+mod out_notes;
 mod plugin_env;
 mod plugin_instance;
 mod plugin_thread;
@@ -71,13 +76,19 @@ mod selftest;
 mod shell_link;
 mod run_loop;
 mod thread_timer;
+mod unprocessed_edits;
+#[cfg(test)]
+mod unprocessed_edits_tests;
 mod user_edit;
 mod vst3_controller_feed;
 mod vst3_enums;
 mod vst3_events;
 mod vst3_host;
 mod vst3_params;
+mod vst3_parts;
 mod vst3_plugin;
+#[cfg(test)]
+mod vst3_plugin_tests;
 mod vst3_stream;
 mod vst3_units;
 mod wsl_quirks;
@@ -91,7 +102,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
-use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState};
+use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::host_notify::{HostNotify, NotifySender, RestartKind};
@@ -177,9 +188,16 @@ struct InstanceRecord {
     unbuilt_ara: Option<AraArchive>,
     /// 作り直す前の実体の [`Self::editor_touch`]。
     carried_touch: u64,
+    /// 窓での編集が処理を待っている。
+    waiting: Option<unprocessed_edits::Waiting>,
 }
 
 impl InstanceRecord {
+    /// 今の中身が、曲の設定を戻せなかったときの既定の値のままなら、その理由。窓で触った後は、今の中身がユーザーの設定。
+    fn unrestored(&self) -> Option<&String> {
+        self.state_load_error.as_ref().filter(|_| self.editor_touch() == 0)
+    }
+
     /// エディタ窓へ届いた最後の入力の印 (`SlotState::editor_touch`)。
     fn editor_touch(&self) -> u64 {
         match self.plugin.editor_touch() {
@@ -264,6 +282,8 @@ struct PluginHost {
     /// pool を閉じても止まらなかった worker が `process()` の中にいる plugin の token。空でなくなったら plugin_host は
     /// pool を作り直せない (その plugin を別の worker が並行に呼ぶことになる) ので終わり、daw_gui の respawn に任せる。
     wedged: Vec<InstanceToken>,
+    /// 書き出し / 焼き込みの最中 (`PluginCommand::SetRenderMode`)。
+    rendering: bool,
     /// 開いているプロジェクト (= タブ) の帳簿。instance は `DeviceAddr.project` で
     /// 帰属するので、ここには project 単位の情報だけ。
     projects: HashMap<ProjectKey, ProjectCtx>,
@@ -296,6 +316,7 @@ impl PluginHost {
             registry: PluginRegistry::default(),
             worker_pool: None,
             wedged: Vec::new(),
+            rendering: false,
             projects: HashMap::new(),
             ara_states: ara::states::AraStates::default(),
         }
@@ -427,16 +448,21 @@ impl PluginHost {
         let _ = self.evt_tx.send(evt);
     }
 
-    /// `device` の plugin latency を再 query して `PluginLatencyChanged`
+    /// `device` の plugin latency と響きの長さを再 query して `PluginLatencyChanged` / `PluginTailChanged`
     /// を emit する (activate 直後 / 載ったままの plugin の言い直し / restart / reinit / CLAP latency.changed
     /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。
     fn requery_latency_and_emit(&mut self, device: DeviceAddr) {
         let Some(rec) = self.instances.get_mut(&device) else {
             return;
         };
-        let (samples, from_song) = (rec.plugin.query_latency(), rec.plugin.plays_from_song());
-        tracing::info!(?device, samples, from_song, "plugin reported latency");
+        let (samples, from_song, tail) = (rec.plugin.query_latency(), rec.plugin.plays_from_song(), rec.plugin.query_tail());
+        self.emit_latency(device, samples, from_song, tail);
+    }
+
+    fn emit_latency(&self, device: DeviceAddr, samples: u32, from_song: bool, tail: TailLength) {
+        tracing::info!(?device, samples, from_song, ?tail, "plugin reported latency and tail");
         self.emit(PluginEvent::PluginLatencyChanged { device, samples, from_song });
+        self.emit(PluginEvent::PluginTailChanged { device, tail });
     }
 
     /// `device` の plugin が registry に載っているか (= worker が走らせる)。初期化し直しに失敗した物は外れたまま残る。
@@ -515,10 +541,13 @@ impl PluginHost {
                 self.close_worker_pool();
             }
             PluginCommand::SetRenderMode(mode) => {
-                // Forward the render hint to every loaded plugin
-                // (best-effort)。
-                for rec in self.instances.values_mut() {
-                    let _ = rec.plugin.set_render_mode(mode);
+                self.rendering = mode == common::protocol::RenderMode::Offline;
+                let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
+                let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
+                // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
+                // 無いので、ここで戻す。
+                if mode == common::protocol::RenderMode::Realtime {
+                    restart.into_iter().for_each(|device| _ = self.reactivate_attached(device));
                 }
                 tracing::info!(?mode, "render mode broadcast to all plugins");
             }
@@ -541,6 +570,7 @@ impl PluginHost {
                 path,
                 plugin_id,
                 initial_state,
+                controller_state,
                 generation,
             } => {
                 self.set_slot_plugin(
@@ -549,6 +579,7 @@ impl PluginHost {
                     &path,
                     &plugin_id,
                     initial_state,
+                    controller_state,
                     generation,
                 );
             }
@@ -583,22 +614,7 @@ impl PluginHost {
                 // まとめて消えた直後 = 死んだ Weak が一番たまる位置。
                 self.modules.prune();
             }
-            PluginCommand::RequestSlotState { device } => {
-                let data = match self.instances.get_mut(&device) {
-                    Some(rec) => match rec.plugin.state_save() {
-                        Ok(s) => s,
-                        Err(e) => {
-                            tracing::error!(error = ?e, ?device, "state_save failed");
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                self.emit(PluginEvent::SlotPluginState { device, data });
-            }
             PluginCommand::RequestAllStates { project, request } => {
-                // r.md #160: 以後の「中身が変わった」はまた報告させる (集める前に — `user_edit` の doc)。
-                user_edit::note_state_requested();
                 let entries = self.collect_all_states(project);
                 self.emit(PluginEvent::AllPluginStates { project, request, entries });
             }
@@ -736,6 +752,7 @@ impl PluginHost {
         path: &std::path::Path,
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
+        controller_state: Option<Vec<u8>>,
         generation: u64,
     ) {
         // Defensive dedup against picker double-fire / 同プロジェクト 2 度目
@@ -768,7 +785,7 @@ impl PluginHost {
                 shmem_id: rec.shmem_id.clone(),
                 token: rec.token,
                 // 同 plugin の re-emit path。state_load は呼び直さないので、読み込んだときの結果を言い直す。
-                state_load_error: rec.state_load_error.clone(),
+                state_load_error: rec.unrestored().cloned(),
                 aux_output_count: rec.aux_output_count,
                 aux_input_count: rec.aux_input_count,
                 ports: rec.ports,
@@ -779,7 +796,8 @@ impl PluginHost {
             return;
         }
 
-        let kept = self.instances.get(&device).filter(|rec| rebuild && rec.state_load_error.is_none());
+        let kept = self.instances.get(&device).filter(|rec| rebuild && rec.unrestored().is_none());
+        let controller_state = kept.and_then(|rec| rec.plugin.controller_state_save()).or(controller_state);
         let kept = kept.and_then(|rec| match rec.plugin.state_save() {
             Ok(state) => state,
             Err(e) => {
@@ -840,6 +858,9 @@ impl PluginHost {
         } else {
             None
         };
+        if state_load_error.is_none() && let Some(bytes) = controller_state.filter(|bytes| !bytes.is_empty()) {
+            plugin.controller_state_load(&bytes);
+        }
 
         // (2) 旧 instance の teardown (registry detach → quiesce → drop)。
         //     旧 plugin の unload は GUI へは通知しない (直後の
@@ -912,13 +933,14 @@ impl PluginHost {
         let aux_output_count = plugin.aux_output_port_count().min(u8::MAX as usize) as u8;
         let aux_input_count = plugin.aux_input_port_count().min(u8::MAX as usize) as u8;
         let ports = plugin.port_config();
-        let (latency_samples, from_song) = (plugin.query_latency(), plugin.plays_from_song());
+        let (latency_samples, from_song, tail) = (plugin.query_latency(), plugin.plays_from_song(), plugin.query_tail());
         let params = plugin.enumerate_params();
         // 埋め込み GUI の有無はここで聞かない (VST3 では `createView` = エディタ実体の
         // 生成で、1 本あたり +130 MiB / +860 ms)。plugin DB が SSoT。
         let query_ms = t_query.elapsed().as_millis();
         let t_publish = Instant::now();
 
+        let restored = state_load_error.is_none();
         // 作り直すときの、まだ残っている元の実体。
         let replaced = self.instances.get(&device).filter(|_| rebuild);
         let rec = InstanceRecord {
@@ -938,7 +960,9 @@ impl PluginHost {
             key_names: Vec::new(),
             // まだ何も載せていない document の空のアーカイブで、保存した物を隠さない。
             unbuilt_ara: replaced.and_then(InstanceRecord::ara_archive).filter(|a| !a.ids.is_empty()),
-            carried_touch: replaced.map_or(0, InstanceRecord::editor_touch),
+            // 設定を戻せなかったら、窓で触った中身はこの実体に無い。
+            carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
+            waiting: None,
         };
         let entry = rec.registry_entry(device);
         if rebuild {
@@ -974,12 +998,7 @@ impl PluginHost {
             n_params = params.len(),
             "plugin load timing"
         );
-        tracing::info!(?device, samples = latency_samples, from_song, "plugin reported latency");
-        self.emit(PluginEvent::PluginLatencyChanged {
-            device,
-            samples: latency_samples,
-            from_song,
-        });
+        self.emit_latency(device, latency_samples, from_song, tail);
         if !params.is_empty() {
             tracing::info!(?device, count = params.len(), "plugin enumerated params");
         }
@@ -1151,17 +1170,23 @@ impl PluginHost {
             );
             return;
         }
-        // registry に居ない (初期化し直しに失敗して外れたまま) なら対象外。
-        let Ok(Some(entry)) = self.detach_and_quiesce(device) else { return };
-        let Some(rec) = self.instances.get_mut(&device) else { return };
+        if self.reactivate_attached(device) {
+            tracing::info!(?device, ?kind, "plugin restart: reinitialised");
+        }
+    }
+
+    /// 載っている plugin を worker から外して activate し直す。registry に居ない (初期化し直しに失敗して外れたまま) なら対象外。
+    fn reactivate_attached(&mut self, device: DeviceAddr) -> bool {
+        let Ok(Some(entry)) = self.detach_and_quiesce(device) else { return false };
+        let Some(rec) = self.instances.get_mut(&device) else { return false };
         if let Err(e) = clean_state::reactivate(&mut *rec.plugin, f64::from(self.session.sample_rate), self.session.max_frames) {
             // 失敗した plugin は republish しない (ゾンビ防止)。
             self.emit_lost(device, &e);
-            return;
+            return false;
         }
-        tracing::info!(?device, ?kind, "plugin restart: reinitialised");
         self.republish(device, entry);
         self.requery_latency_and_emit(device);
+        true
     }
 
     /// bounce / 曲全体の WAV 書き出しの前に、直前に渡された歌を描き終えるのを待ち、`VocalSynthReady` を返す
@@ -1184,6 +1209,9 @@ impl PluginHost {
     }
 
     fn collect_all_states(&mut self, project: ProjectKey) -> Vec<SlotState> {
+        let window_edits = self.settle_edits(project);
+        // r.md #160: 以後の「中身が変わった」はまた報告させる (集める前に — `user_edit` の doc)。
+        user_edit::note_state_requested();
         let mut out = Vec::new();
         // Iterate in deterministic device order so save files diff cleanly.
         let mut ids: Vec<DeviceAddr> = self
@@ -1199,8 +1227,13 @@ impl PluginHost {
             };
             // r.md #160: state を集める前に読む — 集めている最中の入力は次の応答に載せる。
             let editor_touch = rec.editor_touch();
-            let (data, error) = match rec.plugin.state_save() {
-                Ok(s) => (s, None),
+            let (data, error) = match rec.plugin.state_save_partial() {
+                Ok((data, error)) => {
+                    if let Some(reason) = &error {
+                        tracing::error!(?device, plugin = rec.plugin.name(), error = %reason, "state was only partly saved");
+                    }
+                    (data, error)
+                }
                 Err(e) => {
                     let reason = format!("{e:#}");
                     tracing::error!(
@@ -1215,9 +1248,11 @@ impl PluginHost {
             out.push(SlotState {
                 device_id: device.device_id,
                 data,
+                controller_state: rec.plugin.controller_state_save(),
                 ara_archive: rec.ara_archive(),
                 error,
                 editor_touch,
+                window_edits: window_edits.get(&device).copied().unwrap_or_default(),
             });
         }
         out
@@ -1234,7 +1269,8 @@ impl PluginHost {
 
     /// 全 instance の周期の仕事の要求のうち最も速いもの (`os_loop::HostTimers`)。
     fn idle_rate(&self) -> plugin_instance::IdleRate {
-        self.instances.values().map(|r| r.plugin.idle_rate()).max().unwrap_or(plugin_instance::IdleRate::None)
+        let watch = if self.has_unprocessed_edits() { plugin_instance::IdleRate::Slow } else { plugin_instance::IdleRate::None };
+        self.instances.values().map(|r| r.plugin.idle_rate()).fold(watch, Ord::max)
     }
 
     /// 周期の仕事を要る instance の `idle()` を呼ぶ。
@@ -1244,6 +1280,7 @@ impl PluginHost {
                 rec.plugin.idle();
             }
         }
+        self.flush_stalled_edits();
     }
 
     fn notify_ara_model_updates(&mut self) {
@@ -1303,7 +1340,7 @@ mod tests {
     use super::*;
 
 
-    fn test_host() -> (PluginHost, tmpsc::UnboundedReceiver<PluginEvent>) {
+    pub(super) fn test_host() -> (PluginHost, tmpsc::UnboundedReceiver<PluginEvent>) {
         let (evt_tx, evt_rx) = tmpsc::unbounded_channel();
         let (notify_tx, _notify_rx) = tmpsc::unbounded_channel();
         let (wake, _inbox) = loop_wake::pair().expect("loop_wake");
@@ -1329,6 +1366,7 @@ mod tests {
             path: PathBuf::from(common::plugin_db::BUILTIN_ID_SILENCE),
             plugin_id: common::plugin_db::BUILTIN_ID_SILENCE.to_string(),
             initial_state: None,
+            controller_state: None,
             generation: 1,
         });
     }
@@ -1346,7 +1384,7 @@ mod tests {
         set_silence(&mut host, a);
         assert_eq!(host.instances[&a].token, first);
         let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
-        assert!(matches!(said[..], [PluginEvent::SlotPluginLoaded { .. }, PluginEvent::PluginLatencyChanged { .. }]), "{said:?}");
+        assert!(matches!(said[..], [PluginEvent::SlotPluginLoaded { .. }, PluginEvent::PluginLatencyChanged { .. }, PluginEvent::PluginTailChanged { .. }]), "{said:?}");
 
         host.wedged.push(first);
         set_silence(&mut host, a);
@@ -1361,6 +1399,8 @@ mod tests {
         host.teardown_device(a, false);
         set_silence(&mut host, a);
         host.instances.get_mut(&a).unwrap().plugin.state_load(b"knob").unwrap();
+        // 読み込みでは設定を戻せず、その後に窓で設定し直した実体でもある。
+        host.instances.get_mut(&a).unwrap().state_load_error = Some("戻せない".into());
         // 初期化し直しに失敗して外れてから、`refuse` 回の activate が失敗する。戻り値 = (実体が同じか, 載っているか, 失敗と知らせたか)。
         let mut reload_after = |refuse: u32| {
             crate::builtin::REFUSE_ACTIVATE.set(1);
@@ -1382,6 +1422,16 @@ mod tests {
         assert_eq!(reload_after(2), (true, false, true), "作り直しも失敗したら、元の実体を残す");
         let state = host.collect_all_states(a.project).remove(0);
         assert_eq!((state.editor_touch, state.ara_archive), (3, Some(ara)), "窓を触った印と、最新の ARA の編集も失わない");
+
+        // 作り直しで設定を戻せなければ、触った中身はもう無い。印を渡すと、daw_gui が既定の値を曲に書く。
+        crate::builtin::REFUSE_ACTIVATE.set(1);
+        host.reinit_plugins(vec![a]);
+        crate::builtin::REFUSE_ACTIVATE.set(1);
+        crate::builtin::REFUSE_STATE.set(true);
+        set_silence(&mut host, a);
+        crate::builtin::REFUSE_STATE.set(false);
+        assert!(host.is_attached(a) && host.instances[&a].state_load_error.is_some(), "前提: 作り直して、戻せなかった");
+        assert_eq!(host.collect_all_states(a.project).remove(0).editor_touch, 0);
     }
 
     /// `docs/plan_project_tabs.md` §4: 同じ `device_id` でも project が違えば別 instance。

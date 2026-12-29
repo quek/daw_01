@@ -127,7 +127,7 @@ impl AppData {
             self.cur.pipc
                 .pending_added_plugin_finalize
                 .insert(device_id, open_gui);
-            self.send_set_slot_plugin(device_id, &entry_id, None);
+            self.send_set_slot_plugin(device_id, &entry_id, None, None);
         }
 
         // マスターの映像効果は、挿しただけでは手元に出ない。見る手を知らせる。
@@ -356,6 +356,33 @@ impl AppData {
         // documents so such a plug-in gets its `SetupAraDocument` now instead of
         // only on the next song edit.
         self.sync_ara_documents();
+        for key in self.tabs.order.clone() {
+            self.with_project(key, |app| {
+                app.cur.pipc.hybrid_marks_due = true;
+                app.resume_hybrid_marks();
+            });
+        }
+    }
+
+    /// 読み込み済みの plugin の `hybrid_instrument` を、走査し直した DB で決め直す (読み込みの確定時に決めた分は、前の
+    /// DB の名乗りのまま)。オフライン描画の間は曲を変えられないので、終わった後にする (`handle_event` の一番外側の終わりでも呼ぶ)。
+    pub(crate) fn resume_hybrid_marks(&mut self) {
+        if !self.cur.pipc.hybrid_marks_due || self.offline_render_busy() {
+            return;
+        }
+        self.cur.pipc.hybrid_marks_due = false;
+        let Some(db) = self.ipc.plugin_db.clone() else { return };
+        // 読み込むたびに決まる値なので、`*` は付けない。undo で古い値に戻らないよう、履歴の曲も直す。
+        self.write_derived_song(|song| {
+            let mut changed = false;
+            song.for_each_plugin_mut(&mut |p| {
+                if let Some(e) = db.find_by_id(&p.plugin_id) {
+                    let hybrid = crate::handler::devices::is_hybrid_instrument(e, p.ports);
+                    changed |= std::mem::replace(&mut p.hybrid_instrument, hybrid) != hybrid;
+                }
+            });
+            changed
+        });
     }
 
     // -------- Mixer --------------------------------------------------------

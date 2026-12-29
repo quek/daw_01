@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use common::plugin_db::BUILTIN_ID_FM4;
-use common::protocol::{PluginParamInfo, RenderMode};
+use common::protocol::{PluginParamInfo, RenderMode, TailLength};
 
 use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, AuxInputBuf, Fm4ViewOut, LoadedPlugin, TimedNoteEvent, TimedParamEvent, TransportContext,
@@ -110,11 +110,15 @@ impl LoadedPlugin for Fm4 {
 
     fn set_render_mode(&mut self, _mode: RenderMode) -> bool {
         // live と書き出しで同じ計算をする。
-        true
+        false
     }
 
     fn query_latency(&mut self) -> u32 {
         0
+    }
+
+    fn query_tail(&self) -> TailLength {
+        TailLength::Frames(0)
     }
 
     fn enumerate_params(&self) -> Vec<PluginParamInfo> {

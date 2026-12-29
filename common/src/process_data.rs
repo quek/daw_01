@@ -15,11 +15,21 @@ pub const MAX_FRAMES: usize = 1024;
 pub const MAX_CHANNELS: usize = 2;
 pub const MAX_EVENTS: usize = 256;
 
+/// [`ProcessData::run`]: ふつうに処理する。
+pub const RUN_PROCESS: u32 = 0;
+/// 溜めた音を捨てさせてから処理する (バイパスを、鳴り止む前に解いた)。
+pub const RUN_FRESH: u32 = 1;
+/// 処理せずに、溜めた音を捨てさせて休ませる。次の依頼で起きる。
+pub const RUN_REST: u32 = 2;
+
 /// r.md #117: 「id 未指定」 の note id。 wire (CLAP `clap_event_note.note_id` / `param_mod`) では
-/// `-1` に写す (`i32` に収まらない唯一の値なので変換は往復で一致する)。 sequencer が振る
-/// `sing_note_id` / `talk_event_id` のどちらとも衝突しない。 鍵盤プレビューの note もこれ
-/// (`daw_audio` の `PREVIEW_NOTE_ID`)。 **`0` は有効な id** (`sing_note_id(0, 0)`)。
+/// `-1` に写す。 sequencer が振る
+/// `sing_note_id` / `talk_event_id` のどちらとも衝突しない。 **`0` は有効な id** (`sing_note_id(0, 0)`)。
 pub const NOTE_ID_NONE: u32 = u32::MAX;
+/// 鍵盤の試聴 (鍵盤レーンの click・ノート移動の試聴・MIDI 入力のモニター) のノート。builtin はこれで、曲のノートと見分ける
+/// (番号の無い曲のノートは、番号を付けないプラグインを通ると [`NOTE_ID_NONE`] で来る)。wire では同じく `-1`。
+/// `u32::MAX - 1` は MIDI ファイルの試聴 (`daw_audio` の `PREVIEW_SEQ_NOTE_ID`)。
+pub const NOTE_ID_PREVIEW: u32 = u32::MAX - 2;
 /// r.md #89 (`docs/plan_rmd_88_89_cross_modulation.md` §2.2): capacity of the
 /// **dedicated** parameter-modulation array.
 ///
@@ -84,7 +94,8 @@ pub struct ProcessData {
     /// 溢れて捨てた件数 (この buffer 内)。`prepare()` で 0 に戻る。
     /// 0 以外なら制御グリッドの前半が落ちている (最新は残る)。
     pub param_mods_dropped: u32,
-    pub _pad_param_mods: [u8; 4],
+    /// この依頼でさせること ([`RUN_PROCESS`] など)。
+    pub run: u32,
 
     /// Planar f32 input audio (channel × frame).
     pub buffer_in: [[f32; MAX_FRAMES]; MAX_CHANNELS],
@@ -317,7 +328,7 @@ impl ProcessData {
             n_param_mods: 0,
             param_mods_head: 0,
             param_mods_dropped: 0,
-            _pad_param_mods: [0; 4],
+            run: RUN_PROCESS,
             buffer_in: [[0.0; MAX_FRAMES]; MAX_CHANNELS],
             buffer_out: [[0.0; MAX_FRAMES]; MAX_CHANNELS],
             buffer_aux_in: [[[0.0; MAX_FRAMES]; MAX_CHANNELS]; MAX_AUX_IN],
@@ -344,15 +355,15 @@ impl ProcessData {
         }
     }
 
-    /// Reset event counts and silence input/output buffers headers. Called
-    /// before each dispatch so stale events from a previous buffer don't
-    /// leak through.
+    /// event の数と「書いた aux 出力」の印を戻す。依頼の前に毎回呼ぶ (プラグインが処理しなかった回に、前の回の物を読まない)。
     pub fn prepare(&mut self) {
         self.n_events_in = 0;
         self.n_events_out = 0;
         self.n_param_mods = 0;
         self.param_mods_head = 0;
         self.param_mods_dropped = 0;
+        self.aux_out_active.fill(0);
+        self.run = RUN_PROCESS;
     }
 
     /// Push a NoteOn into `events_in`. Silently truncates if the buffer is

@@ -13,7 +13,7 @@
 //! against teardown.
 //!
 //! Cross-half shared state is limited to lock-free primitives:
-//! `GuiParamEditQueue` (GUI → DSP edits, `crate::gui_param_edits`), the render-mode flag, and the
+//! `GuiParamEdits` (GUI → DSP edits, `crate::gui_param_edits`), the render-mode flag, and the
 //! one-shot diagnostic flags drained by `stop_processing`.
 
 use std::ffi::c_void;
@@ -22,20 +22,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use anyhow::{Context, Result};
-use common::protocol::RenderMode;
+use common::protocol::{RenderMode, TailLength};
 use crate::module_cache::{ModuleCache, Vst3Module};
 use crate::vst3_scan::{c_array_to_string, tuid_to_hex, utf16_buf_to_string};
 use vst3::{
-    ComPtr, ComRef, ComWrapper, Interface,
+    ComPtr, ComRef, ComWrapper, 
     Steinberg::{
-        FUnknown, IBStream, IPlugView, IPlugViewContentScaleSupport,
-        IPlugViewContentScaleSupportTrait, IPlugViewTrait, IPluginBaseTrait, IPluginFactory,
-        IPluginFactoryTrait, PClassInfo, TUID, ViewRect, kNotImplemented, kResultOk, kResultTrue,
+        IBStream, IPlugView, IPlugViewContentScaleSupport,
+        IPlugViewContentScaleSupportTrait, IPlugViewTrait, IPluginFactory,
+        ViewRect, kNotImplemented, kResultOk, kResultTrue,
         Vst::{
             AudioBusBuffers, AudioBusBuffers__type0, BusDirection, BusInfo,
             Event, Event__type0, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent,
-            IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController,
-            IEditControllerTrait, IEventList, IParameterChanges, NoteOffEvent,
+            IComponentTrait, IEditController,
+            IComponentHandler, IEditControllerTrait, IEventList, IParameterChanges, NoteOffEvent,
             NoteOnEvent, ParameterInfo, ParameterInfo_::ParameterFlags_, ProcessContext,
             ProcessData, ProcessSetup,
             SpeakerArr, SpeakerArrangement,
@@ -43,20 +43,23 @@ use vst3::{
     },
 };
 
+use crate::audio_thread::as_audio_thread;
 use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, IdleRate, LoadedPlugin, NoteTransition,
-    ResizableProbe, TimedNoteEvent,
+    Processing, ResizableProbe, TimedNoteEvent,
 };
 use crate::process_scaffold::{
     self, TransportBlock, alloc_planar, alloc_planar_ports, copy_aux_inputs_planar,
     copy_input_planar, refresh_ptrs, refresh_ptrs_ports,
 };
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
-use crate::vst3_host::{Vst3ComponentHandler, Vst3HostApp, Vst3PlugFrame, Vst3ProbeHostApp};
-use crate::gui_param_edits::GuiParamEditQueue;
+use crate::vst3_host::{Vst3ComponentHandler, Vst3PlugFrame};
+use crate::vst3_parts::{Vst3Parts, is_realtime_only, select_audio_class, set_controller_state};
+use crate::gui_param_edits::{self, GuiParamEdits};
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
-use crate::vst3_params::{ParamFold, Vst3InParamChanges};
-use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, component_state}};
+use crate::vst3_params::{MAX_EDITS_PER_BUFFER, ParamFold, Vst3InParamChanges};
+use crate::out_notes::OutNotes;
+use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, component_state, controller_state, restore_controller_state}};
 
 // ====================================================================
 // Audio half
@@ -72,7 +75,7 @@ pub struct Vst3AudioHalf {
     /// (possibly unloaded) DSO.
     audio_raw: *mut IAudioProcessor,
     /// Defensive gate mirroring the main half's `processing` flag.
-    processing: bool,
+    processing: Processing,
     sample_rate: f64,
     input_channels: u32,
     output_channels: u32,
@@ -94,7 +97,7 @@ pub struct Vst3AudioHalf {
     /// Scratch buffer for input events fed to the plugin this tick.
     in_event_buffer: Vec<Event>,
     /// Events the plugin emitted during the previous `process()`.
-    collected_out_notes: Vec<TimedNoteEvent>,
+    collected_out_notes: OutNotes,
     /// Reusable host-side COM objects fed to the plugin every `process()`
     /// (no per-buffer heap alloc). These are Rust-owned vtables — their
     /// Drop never calls into the plugin DSO.
@@ -105,16 +108,16 @@ pub struct Vst3AudioHalf {
     /// automation / 変調 / 窓の編集を、プラグインへ渡す値の列に畳む。
     params: ParamFold,
     /// GUI → DSP parameter-edit bridge (shared with `Vst3ComponentHandler`).
-    gui_param_edits: Arc<GuiParamEditQueue>,
-    /// Pre-allocated scratch for `gui_param_edits.drain_latest`.
+    gui_param_edits: Arc<GuiParamEdits>,
+    /// Pre-allocated scratch for `gui_param_edits.take_into`.
     gui_edit_scratch: Vec<(u32, f64)>,
     /// One-shot diagnostics, shared with the main half which logs them from
     /// `stop_processing()` (off the RT path).
     param_pool_overflowed: Arc<AtomicBool>,
     process_status_err: Arc<AtomicI32>,
-    /// Render mode shared with the main half (`set_render_mode` writes,
-    /// process() reads per buffer). `true` = offline.
-    offline: Arc<AtomicBool>,
+    /// 最後の `setupProcessing` に渡した `processMode`。`process()` にも同じ値を渡す
+    /// (`ivstaudioprocessor.h`: 切り替えは `setupProcessing` で知らせる)。書くのは main half の activate。
+    process_mode: Arc<AtomicI32>,
     /// Transport block the plugin reads via `ProcessData.processContext`.
     process_context: ProcessContext,
     /// [`AudioProcessorHalf::set_ara_idle`]。
@@ -127,6 +130,27 @@ pub struct Vst3AudioHalf {
 // exclusive-access windows; ComWrapper fields are host-owned Rust objects.
 unsafe impl Send for Vst3AudioHalf {}
 
+impl Vst3AudioHalf {
+    /// `ivstaudioprocessor.h` の `setProcessing`: 処理の thread から呼んでよい。
+    fn tell_processing(&self, on: u8) {
+        // SAFETY: `process()` と同じ (dispatch の間、`audio_raw` は生きている)。
+        if let Some(audio) = unsafe { ComRef::<IAudioProcessor>::from_raw(self.audio_raw) } {
+            as_audio_thread(|| unsafe { audio.setProcessing(on) });
+        }
+    }
+
+    /// 休んでいれば、処理を始める。
+    fn wake(&mut self) -> Result<()> {
+        anyhow::ensure!(self.processing != Processing::Stopped, "VST3 plugin not processing");
+        if self.processing == Processing::Resting {
+            // 断るのは `start_processing` で見てある (`kNotImplemented` は、いつでも処理できる物)。
+            self.tell_processing(1);
+            self.processing = Processing::Running;
+        }
+        Ok(())
+    }
+}
+
 impl AudioProcessorHalf for Vst3AudioHalf {
     fn process(
         &mut self,
@@ -137,7 +161,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
         transport: &crate::plugin_instance::TransportContext,
     ) -> Result<i32> {
-        anyhow::ensure!(self.processing, "VST3 plugin not processing");
+        self.wake()?;
         if self.ara_idle {
             // region の無い ARA instance は呼ばずに無音を返す (`AudioProcessorHalf::set_ara_idle`)。
             let n = frames as usize;
@@ -166,12 +190,12 @@ impl AudioProcessorHalf for Vst3AudioHalf {
             self.in_event_buffer.push(encode_event(te));
         }
         self.in_event_list.set_events(&self.in_event_buffer);
-        self.collected_out_notes.clear();
+        self.collected_out_notes.begin();
 
         // --- Parameter changes: GUI edits (r.md #4: controller `performEdit`, queued by
         // `Vst3ComponentHandler` on the UI thread) + automation / modulation.
         self.gui_edit_scratch.clear();
-        self.gui_param_edits.drain_latest(&mut self.gui_edit_scratch);
+        self.gui_param_edits.take_into(&mut self.gui_edit_scratch);
         let folded = self.params.fold(&self.gui_edit_scratch, param_events, &self.gui_param_edits.gestures);
         if self.in_param_changes.set_changes(folded) {
             // RT path: raise the flag only; the log happens once in
@@ -289,21 +313,16 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         } else {
             self.process_input_bufs.as_mut_ptr()
         };
+        // param だけを渡す呼び出しは、音の口を 1 つも渡さない。
+        let audio_ports = frames > 0;
         let mut data = ProcessData {
-            // export 中 (`set_render_mode(Offline)`) は per-buffer processMode
-            // を kOffline に切替える (spec 準拠の代替 — `setIoMode` は
-            // initialize 前限定)。
-            processMode: if self.offline.load(Ordering::Relaxed) {
-                vst3_enums::PROCESS_OFFLINE
-            } else {
-                vst3_enums::PROCESS_REALTIME
-            },
+            processMode: self.process_mode.load(Ordering::Relaxed),
             symbolicSampleSize: vst3_enums::SAMPLE_32,
             numSamples: frames as i32,
-            numInputs: num_inputs,
-            numOutputs: self.process_output_bufs.len() as i32,
-            inputs: inputs_ptr,
-            outputs: if self.process_output_bufs.is_empty() {
+            numInputs: if audio_ports { num_inputs } else { 0 },
+            numOutputs: if audio_ports { self.process_output_bufs.len() as i32 } else { 0 },
+            inputs: if audio_ports { inputs_ptr } else { std::ptr::null_mut() },
+            outputs: if self.process_output_bufs.is_empty() || !audio_ports {
                 std::ptr::null_mut()
             } else {
                 self.process_output_bufs.as_mut_ptr()
@@ -353,7 +372,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
     }
 
     fn drain_out_notes_into(&mut self, out: &mut Vec<TimedNoteEvent>) {
-        out.append(&mut self.collected_out_notes);
+        self.collected_out_notes.drain_into(out);
     }
 
     fn set_param_bases(&mut self, values: &[(u32, f64)]) {
@@ -362,6 +381,10 @@ impl AudioProcessorHalf for Vst3AudioHalf {
 
     fn set_ara_idle(&mut self, idle: bool) {
         self.ara_idle = idle;
+    }
+
+    fn ara_idle(&self) -> bool {
+        self.ara_idle
     }
 
     fn on_activate(&mut self, sample_rate: f64, max_frames: u32) {
@@ -396,7 +419,22 @@ impl AudioProcessorHalf for Vst3AudioHalf {
     }
 
     fn set_processing(&mut self, on: bool) {
-        self.processing = on;
+        self.processing = on.into();
+        self.collected_out_notes.forget_sounding();
+    }
+
+    fn rest(&mut self) {
+        if self.processing != Processing::Running {
+            return;
+        }
+        // `ivstaudioprocessor.h`: 「this could be used to reset some buffers (like Delay line or Reverb)」。
+        self.tell_processing(0);
+        self.collected_out_notes.forget_sounding();
+        self.processing = Processing::Resting;
+    }
+
+    fn resting(&self) -> bool {
+        self.processing == Processing::Resting
     }
 }
 
@@ -410,11 +448,12 @@ impl AudioProcessorHalf for Vst3AudioHalf {
 /// (which calls back into the DSO) must run before the `Library` Drop
 /// unloads the DSO.
 pub struct Vst3Plugin {
-    /// `_host_app` から取った run loop への登録。どの ComPtr より先に落とす。
-    _run_loop: crate::run_loop::Registrations,
     id: String,
     name: String,
     path: PathBuf,
+
+    /// `terminate` と、つないだ口の後始末を持つ。下の ComPtr より先に落とす。
+    parts: Vst3Parts,
 
     // ComPtrs into the plugin. Drop runs `Release()` which calls into
     // the DSO — must precede `_library` drop below.
@@ -425,12 +464,7 @@ pub struct Vst3Plugin {
     controller: ComPtr<IEditController>,
 
     // Host-side classes given to the plugin. Held to keep them alive.
-    _host_app: ComWrapper<Vst3HostApp>,
     component_handler: ComWrapper<Vst3ComponentHandler>,
-
-    /// Whether controller is a separate instance that needs `terminate` on
-    /// drop. `false` for single-component plugins.
-    controller_separate: bool,
 
     /// ARA session bound to this instance, if any.
     ara: Option<crate::ara::session::AraSession>,
@@ -447,18 +481,22 @@ pub struct Vst3Plugin {
     /// r.md #110: sidechain 候補 (`is_main=false` audio 入力 bus) 数。
     aux_input_port_count: usize,
 
-    /// Cross-half shared diagnostics / render mode (audio half stores,
-    /// this half drains / sets).
-    gui_param_edits: Arc<GuiParamEditQueue>,
+    /// Cross-half shared diagnostics (audio half stores, this half drains).
+    gui_param_edits: Arc<GuiParamEdits>,
     controller_feed: Arc<ControllerFeed>,
     param_pool_overflowed: Arc<AtomicBool>,
     process_status_err: Arc<AtomicI32>,
-    offline: Arc<AtomicBool>,
+    /// 書き出しと伝えない: 実時間でしか動かないと名乗るか、`kOffline` を断った。
+    realtime_only: bool,
+    /// 次の activate で渡す `processMode` と、いまの activate で渡した物。
+    wanted_mode: i32,
+    process_mode: Arc<AtomicI32>,
 
     // --- GUI state -----------------------------------------------------
     view: Option<ComPtr<IPlugView>>,
-    /// Plug-frame used to relay resize requests back to the host.
-    plug_frame: ComWrapper<Vst3PlugFrame>,
+    /// エディタを初めて開くときに作る ([`Vst3Module::plug_frame`])。
+    plug_frame: Option<ComWrapper<Vst3PlugFrame>>,
+    callbacks: Arc<HostCallbacks>,
     gui_attached: std::cell::Cell<bool>,
     /// r.md #65: `view` の生ポインタをエディタ窓の event の処理へ貸してよいか。
     /// `gui_create_embedded` で立て、**`gui_destroy` の先頭**で落とす。
@@ -502,40 +540,8 @@ impl Vst3Plugin {
         let dso_path = module.path().to_path_buf();
         let factory = module.factory();
 
-        // Scan class infos for Audio Module Class entries. `target_id` is
-        // matched as a 32-hex-digit UUID against the class CID; anything
-        // else means "first Audio Module Class wins".
-        let count = unsafe { factory.countClasses() };
-        tracing::info!(path = %dso_path.display(), count, "VST3 classes in factory");
-        let is_uuid =
-            target_id.len() == 32 && target_id.chars().all(|c| c.is_ascii_hexdigit());
-        let mut selected: Option<(i32, PClassInfo)> = None;
-        for i in 0..count {
-            let mut info = std::mem::MaybeUninit::<PClassInfo>::zeroed();
-            let res = unsafe { factory.getClassInfo(i, info.as_mut_ptr()) };
-            if res != kResultOk {
-                continue;
-            }
-            let info = unsafe { info.assume_init() };
-            let category = c_array_to_string(&info.category);
-            let name = c_array_to_string(&info.name);
-            let cid_hex = tuid_to_hex(&info.cid);
-            tracing::info!(index = i, %name, %category, %cid_hex, "VST3 class");
-            if category != "Audio Module Class" {
-                continue;
-            }
-            let matches_target = !is_uuid || cid_hex.eq_ignore_ascii_case(target_id);
-            if matches_target && selected.is_none() {
-                selected = Some((i, info));
-            }
-        }
-        let Some((_index, class_info)) = selected else {
-            anyhow::bail!(
-                "no matching Audio Module Class in {} (target_id = '{}')",
-                dso_path.display(),
-                target_id
-            );
-        };
+        let class_info =
+            select_audio_class(factory, target_id).with_context(|| format!("VST3 module {}", dso_path.display()))?;
         let class_name = c_array_to_string(&class_info.name);
         let class_cid = class_info.cid;
         let class_cid_hex = tuid_to_hex(&class_cid);
@@ -547,83 +553,22 @@ impl Vst3Plugin {
             target_id.to_string()
         };
 
-        // Create the component.
-        let component = create_instance::<IComponent>(factory, &class_cid)
-            .context("factory.createInstance for IComponent failed")?;
-
-        // Build the host objects.
-        let host_app = ComWrapper::new(Vst3HostApp::new());
         // 途中で失敗しても、DSO (`module`) が消える前に落ちる。
-        let run_loop = crate::run_loop::Registrations::of(host_app.run_loop_owner());
+        let mut parts = Vst3Parts::open(factory, &class_cid)?;
+        let component = parts.component().clone();
         // r.md #4: the GUI→DSP parameter-edit bridge.
-        let gui_param_edits = Arc::new(GuiParamEditQueue::new());
+        let gui_param_edits = Arc::new(GuiParamEdits::new());
         let component_handler = ComWrapper::new(Vst3ComponentHandler::new(
             callbacks.clone(),
             gui_param_edits.clone(),
         ));
-        let plug_frame = ComWrapper::new(Vst3PlugFrame::new(callbacks.clone()));
-
-        // initialize(component, IHostApplication*)
-        let host_app_ptr: *mut FUnknown = host_app
-            .to_com_ptr::<FUnknown>()
-            .context("host_app has no FUnknown")?
-            .into_raw();
-        let init_res = unsafe { component.initialize(host_app_ptr) };
-        let _ = unsafe { ComPtr::<FUnknown>::from_raw(host_app_ptr) };
-        anyhow::ensure!(
-            init_res == kResultOk,
-            "IComponent::initialize returned {:#x}",
-            init_res
-        );
-
         // Cast to IAudioProcessor.
         let audio = component
             .cast::<IAudioProcessor>()
             .context("component does not implement IAudioProcessor")?;
 
-        // Resolve controller (same instance or a separate one).
-        let mut ctrl_cid: TUID = [0; 16];
-        let ctrl_res = unsafe { component.getControllerClassId(&mut ctrl_cid as *mut TUID) };
-        let (controller, controller_separate) = if ctrl_res == kResultOk && ctrl_cid != class_cid {
-            let c = create_instance::<IEditController>(factory, &ctrl_cid)
-                .context("failed to create IEditController")?;
-            let host_app_ptr2: *mut FUnknown = host_app
-                .to_com_ptr::<FUnknown>()
-                .context("host_app has no FUnknown (2)")?
-                .into_raw();
-            let init = unsafe { c.initialize(host_app_ptr2) };
-            let _ = unsafe { ComPtr::<FUnknown>::from_raw(host_app_ptr2) };
-            if init != kResultOk {
-                // `c` が消えるより先に、`initialize` の中の登録を外す。
-                drop(run_loop);
-                anyhow::bail!("IEditController::initialize -> {init:#x}");
-            }
-            (c, true)
-        } else if let Some(c) = component.cast::<IEditController>() {
-            (c, false)
-        } else {
-            anyhow::bail!("could not obtain IEditController from component");
-        };
-
-        // Wire up the component handler.
-        let handler_ptr = component_handler
-            .to_com_ptr::<vst3::Steinberg::Vst::IComponentHandler>()
-            .context("component_handler has no IComponentHandler")?
-            .into_raw();
-        let set_res = unsafe { controller.setComponentHandler(handler_ptr) };
-        let _ = unsafe {
-            ComPtr::<vst3::Steinberg::Vst::IComponentHandler>::from_raw(handler_ptr)
-        };
-        if set_res != kResultOk {
-            tracing::warn!(res = format!("{set_res:#x}"), "setComponentHandler non-OK (continuing)");
-        }
-
-        // For plugins with a separate IEditController, tie component and
-        // controller together (connection points + state priming).
-        if controller_separate {
-            connect_component_and_controller(&component, &controller);
-            transfer_component_state(&component, &controller);
-        }
+        let handler = component_handler.to_com_ptr::<IComponentHandler>().context("component_handler has no IComponentHandler")?;
+        let controller = parts.open_controller(factory, &handler)?;
 
         log_all_buses(&component);
 
@@ -643,7 +588,7 @@ impl Vst3Plugin {
         // (normalized) so the audio-thread fold never allocates.
         let values = vst3_param_values(&controller);
         let controller_feed = Arc::new(ControllerFeed::new(values.iter().map(|v| v.0)));
-        component_handler.set_feed(Arc::clone(&controller_feed));
+        component_handler.bind(Arc::clone(&controller_feed), controller.clone());
         let mut params = ParamFold::new(Arc::clone(&controller_feed));
         params.set_bases(&values);
 
@@ -657,11 +602,11 @@ impl Vst3Plugin {
 
         let param_pool_overflowed = Arc::new(AtomicBool::new(false));
         let process_status_err = Arc::new(AtomicI32::new(kResultOk));
-        let offline = Arc::new(AtomicBool::new(false));
+        let process_mode = Arc::new(AtomicI32::new(vst3_enums::PROCESS_REALTIME));
 
         let audio_half = AudioHalf::new(Box::new(Vst3AudioHalf {
             audio_raw: audio.as_ptr(),
-            processing: false,
+            processing: Processing::Stopped,
             sample_rate: 0.0,
             input_channels,
             output_channels,
@@ -678,33 +623,31 @@ impl Vst3Plugin {
             process_input_bufs: Vec::new(),
             process_output_bufs: Vec::new(),
             in_event_buffer: Vec::with_capacity(256),
-            collected_out_notes: Vec::with_capacity(256),
+            collected_out_notes: OutNotes::new(),
             in_event_list: ComWrapper::new(Vst3InEventList::new()),
             out_event_list: ComWrapper::new(Vst3OutEventList::new()),
             in_param_changes: ComWrapper::new(Vst3InParamChanges::new()),
             out_param_changes: ComWrapper::new(Vst3OutParamChanges::new(Arc::clone(&controller_feed))),
             params,
             gui_param_edits: Arc::clone(&gui_param_edits),
-            gui_edit_scratch: Vec::with_capacity(64),
+            gui_edit_scratch: Vec::with_capacity(MAX_EDITS_PER_BUFFER),
             param_pool_overflowed: Arc::clone(&param_pool_overflowed),
             process_status_err: Arc::clone(&process_status_err),
-            offline: Arc::clone(&offline),
+            process_mode: Arc::clone(&process_mode),
             process_context: unsafe { std::mem::zeroed() },
             ara_idle: false,
-            controller_is_processor: !controller_separate,
+            controller_is_processor: !parts.is_separate(),
         }));
 
         Ok(Self {
-            _run_loop: run_loop,
             id: display_id,
             name: class_name,
             path: path.to_path_buf(),
+            parts,
             component,
             audio,
             controller,
-            _host_app: host_app,
             component_handler,
-            controller_separate,
             ara: None,
             ara_bound: false,
             last_activate: None,
@@ -716,13 +659,16 @@ impl Vst3Plugin {
             controller_feed,
             param_pool_overflowed,
             process_status_err,
-            offline,
+            realtime_only: is_realtime_only(factory, &class_cid),
+            wanted_mode: vst3_enums::PROCESS_REALTIME,
+            process_mode,
             view: None,
-            plug_frame,
+            plug_frame: None,
             gui_attached: std::cell::Cell::new(false),
             view_alive: Arc::new(AtomicBool::new(false)),
             editor_window_id: Arc::clone(&callbacks.editor_window_id),
             editor_session: callbacks.editor_session.clone(),
+            callbacks: Arc::new(callbacks),
             audio_half,
             _module: module,
         })
@@ -854,88 +800,6 @@ fn extra_bus_channels(component: &ComPtr<IComponent>, dir: BusDirection) -> Vec<
     extra
 }
 
-/// Connect the component's and controller's `IConnectionPoint` interfaces
-/// in both directions (best-effort).
-fn connect_component_and_controller(
-    component: &ComPtr<IComponent>,
-    controller: &ComPtr<IEditController>,
-) {
-    let Some(comp_cp) = component.cast::<IConnectionPoint>() else {
-        tracing::debug!("component does not implement IConnectionPoint; skipping connect");
-        return;
-    };
-    let Some(ctrl_cp) = controller.cast::<IConnectionPoint>() else {
-        tracing::debug!("controller does not implement IConnectionPoint; skipping connect");
-        return;
-    };
-    let r1 = unsafe { comp_cp.connect(ctrl_cp.as_ptr()) };
-    let r2 = unsafe { ctrl_cp.connect(comp_cp.as_ptr()) };
-    if r1 != kResultOk || r2 != kResultOk {
-        tracing::warn!(
-            comp_to_ctrl = format!("{r1:#x}"),
-            ctrl_to_comp = format!("{r2:#x}"),
-            "IConnectionPoint::connect non-OK (continuing)"
-        );
-    } else {
-        tracing::debug!("VST3 component <-> controller connection points wired");
-    }
-}
-
-/// Stream the component's serialized state into the controller via
-/// `IEditController::setComponentState` (best-effort).
-fn transfer_component_state(
-    component: &ComPtr<IComponent>,
-    controller: &ComPtr<IEditController>,
-) {
-    match component_state(component) {
-        Ok(Some(state)) => set_controller_state(controller, &state),
-        Ok(None) => {}
-        Err(e) => tracing::debug!(error = %e, "no component state yet; skipping setComponentState"),
-    }
-}
-
-/// component の state (`IComponent::getState` の byte 列) を controller へ渡す (best-effort)。
-fn set_controller_state(controller: &ComPtr<IEditController>, bytes: &[u8]) {
-    let read = ComWrapper::new(Vst3ReadStream::new(bytes));
-    let Some(read_ibstream) = read.to_com_ptr::<IBStream>() else {
-        tracing::warn!("Vst3ReadStream has no IBStream; cannot transfer component state");
-        return;
-    };
-    let read_raw = read_ibstream.into_raw();
-    let set_res = unsafe { controller.setComponentState(read_raw) };
-    let _ = unsafe { ComPtr::<IBStream>::from_raw(read_raw) };
-    if set_res != kResultOk && set_res != kNotImplemented {
-        tracing::warn!(
-            res = format!("{set_res:#x}"),
-            "IEditController::setComponentState non-OK (continuing)"
-        );
-    } else {
-        tracing::debug!(
-            bytes = bytes.len(),
-            "VST3 controller primed with component state"
-        );
-    }
-}
-
-fn create_instance<I: Interface>(
-    factory: &ComPtr<IPluginFactory>,
-    cid: &TUID,
-) -> Option<ComPtr<I>> {
-    let mut obj: *mut c_void = std::ptr::null_mut();
-    let iid_guid = I::IID;
-    let res = unsafe {
-        factory.createInstance(
-            cid.as_ptr() as *const _,
-            iid_guid.as_ptr() as *const _,
-            &mut obj,
-        )
-    };
-    if res != kResultOk || obj.is_null() {
-        return None;
-    }
-    unsafe { ComPtr::<I>::from_raw(obj as *mut I) }
-}
-
 /// 全 param の今の値 (normalized、plugin-main thread)。
 fn vst3_param_values(controller: &ComPtr<IEditController>) -> Vec<(u32, f64)> {
     enumerate_vst3_params(controller)
@@ -1021,57 +885,39 @@ pub(crate) fn vst3_port_config(component: &ComPtr<IComponent>) -> common::port_c
 /// **`createView` はここでしか呼ばない。** これがプラグインのクラス単位の性質で、
 /// instance ごとに呼ぶと 1 本あたり +130 MiB / +860 ms 払う
 /// (`common::port_config::PluginProbe::has_embedded_gui` の doc に実測)。
-pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::PluginProbe> {
+///
+/// 分かったところまでを `report` へ渡す: port を読んだ時点 (エディタは走査の暫定値と同じ「有る」) と、エディタまで調べた後。
+/// controller を作る所で落ちる・ハングするプラグインでも、port は残る。
+pub fn probe_ports(path: &Path, target_id: &str, report: impl FnMut(common::port_config::PluginProbe)) -> Result<()> {
     // 使い捨てプロセスなので cache はここだけの寿命。DSO の読み方 (`dlopen` →
     // `ModuleEntry` → `GetPluginFactory`、畳むときは逆順) の SSoT を `ModuleCache` に寄せる。
     let mut modules = ModuleCache::default();
-    let module = modules.vst3(path)?;
-    let factory = module.factory();
+    probe_factory(modules.vst3(path)?.factory(), target_id, report)
+}
 
-    let count = unsafe { factory.countClasses() };
-    let is_uuid =
-        target_id.len() == 32 && target_id.chars().all(|c| c.is_ascii_hexdigit());
-    let mut class_cid: Option<TUID> = None;
-    for i in 0..count {
-        let mut info = std::mem::MaybeUninit::<PClassInfo>::zeroed();
-        if unsafe { factory.getClassInfo(i, info.as_mut_ptr()) } != kResultOk {
-            continue;
+/// [`probe_ports`] の、DSO を読んだ後。
+pub(crate) fn probe_factory(
+    factory: &ComPtr<IPluginFactory>,
+    target_id: &str,
+    mut report: impl FnMut(common::port_config::PluginProbe),
+) -> Result<()> {
+    let class_info = select_audio_class(factory, target_id)?;
+    let mut parts = Vst3Parts::open(factory, &class_info.cid)?;
+    let ports = vst3_port_config(parts.component());
+    report(common::port_config::PluginProbe { ports, has_embedded_gui: true });
+
+    // controller が取れなければ、エディタは無し。
+    let handler = ComWrapper::new(Vst3ComponentHandler::new(HostCallbacks::noop(), Arc::new(GuiParamEdits::new())));
+    let handler = handler.to_com_ptr::<IComponentHandler>().context("component_handler has no IComponentHandler")?;
+    let has_embedded_gui = match parts.open_controller(factory, &handler) {
+        Ok(controller) => view_supports_embedding(&controller),
+        Err(e) => {
+            tracing::warn!(error = %e, "VST3 probe: no controller");
+            false
         }
-        let info = unsafe { info.assume_init() };
-        if c_array_to_string(&info.category) != "Audio Module Class" {
-            continue;
-        }
-        let cid_hex = tuid_to_hex(&info.cid);
-        if (!is_uuid || cid_hex.eq_ignore_ascii_case(target_id)) && class_cid.is_none() {
-            class_cid = Some(info.cid);
-        }
-    }
-    let class_cid = class_cid.context("no matching Audio Module Class")?;
-
-    let component = create_instance::<IComponent>(factory, &class_cid)
-        .context("createInstance(IComponent) failed")?;
-    // 登録を回す人がいないので、run loop を持たない context を渡す。
-    let host_app = ComWrapper::new(Vst3ProbeHostApp);
-    let host_app_ptr: *mut FUnknown = host_app
-        .to_com_ptr::<FUnknown>()
-        .context("host_app has no FUnknown")?
-        .into_raw();
-    let init_res = unsafe { component.initialize(host_app_ptr) };
-    let _ = unsafe { ComPtr::<FUnknown>::from_raw(host_app_ptr) };
-    anyhow::ensure!(init_res == kResultOk, "initialize returned {:#x}", init_res);
-
-    let ports = vst3_port_config(&component);
-
-    // 埋め込みエディタの有無。controller が取れなければ「無し」。
-    let has_embedded_gui = component
-        .cast::<IEditController>()
-        .is_some_and(|controller| view_supports_embedding(&controller));
-    let _ = unsafe { component.terminate() };
-
-    Ok(common::port_config::PluginProbe {
-        ports,
-        has_embedded_gui,
-    })
+    };
+    report(common::port_config::PluginProbe { ports, has_embedded_gui });
+    Ok(())
 }
 
 /// `IEditController::createView("editor")` して X11 の窓に埋め込めるか聞き、view を捨てる。
@@ -1104,26 +950,14 @@ impl Drop for Vst3Plugin {
         // r.md #65: **`gui_destroy` を通す**。手書きで `removed()` だけ呼ぶと
         // (a) `view_alive` / `editor_window_id` が落ちず、`InstanceRecord` の drop 順
         // (plugin → editor) の隙間で `Vst3Sizer` が「alive なのに dangling」な
-        // `*mut IPlugView` を指し、(b) `setFrame(nullptr)` → `removed()` の順序も
-        // 踏めない。CLAP 側 (`ClapPlugin::drop`) と同じく契約を 1 箇所に集約する。
+        // `*mut IPlugView` を指し、(b) 閉じる順も踏めない。CLAP 側 (`ClapPlugin::drop`) と同じく契約を 1 箇所に集約する。
         LoadedPlugin::gui_destroy(self);
-        if self.processing {
-            unsafe {
-                self.audio.setProcessing(0);
-            }
-        }
+        self.component_handler.unbind();
+        LoadedPlugin::stop_processing(self);
         if self.active {
             unsafe {
                 self.component.setActive(0);
             }
-        }
-        if self.controller_separate {
-            unsafe {
-                let _ = self.controller.terminate();
-            }
-        }
-        unsafe {
-            let _ = self.component.terminate();
         }
         tracing::info!(name = %self.name, path = %self.path.display(), "VST3 plugin destroyed");
     }
@@ -1271,18 +1105,28 @@ impl LoadedPlugin for Vst3Plugin {
         }
 
         // 2. setupProcessing
-        let mut setup = ProcessSetup {
-            processMode: vst3_enums::PROCESS_REALTIME,
-            symbolicSampleSize: vst3_enums::SAMPLE_32,
-            maxSamplesPerBlock: max_frames as i32,
-            sampleRate: sample_rate,
+        let setup = |mode| {
+            let mut setup = ProcessSetup {
+                processMode: mode,
+                symbolicSampleSize: vst3_enums::SAMPLE_32,
+                maxSamplesPerBlock: max_frames as i32,
+                sampleRate: sample_rate,
+            };
+            unsafe { self.audio.setupProcessing(&mut setup) }
         };
-        let res = unsafe { self.audio.setupProcessing(&mut setup) };
+        let mut res = setup(self.wanted_mode);
+        if res != kResultOk && self.wanted_mode == vst3_enums::PROCESS_OFFLINE {
+            tracing::warn!(name = %self.name, res = format!("{res:#x}"), "書き出しの処理を断られたので、実時間の処理のまま描く");
+            self.realtime_only = true;
+            self.wanted_mode = vst3_enums::PROCESS_REALTIME;
+            res = setup(self.wanted_mode);
+        }
         anyhow::ensure!(
             res == kResultOk,
             "IAudioProcessor::setupProcessing -> {:#x}",
             res
         );
+        self.process_mode.store(self.wanted_mode, Ordering::Relaxed);
 
         // 3. Activate every audio + event bus.
         for dir in [vst3_enums::INPUT, vst3_enums::OUTPUT] {
@@ -1349,8 +1193,9 @@ impl LoadedPlugin for Vst3Plugin {
         if !self.processing {
             return;
         }
-        unsafe {
-            self.audio.setProcessing(0);
+        // SAFETY: quiesced window.
+        if !unsafe { self.audio_half_mut().resting() } {
+            unsafe { self.audio.setProcessing(0) };
         }
         self.processing = false;
         // SAFETY: quiesced window.
@@ -1359,15 +1204,8 @@ impl LoadedPlugin for Vst3Plugin {
         if self.param_pool_overflowed.swap(false, Ordering::Relaxed) {
             tracing::warn!(
                 plugin = %self.name,
-                "VST3 param changes pool overflow (>64 distinct params/buffer); extra dropped"
-            );
-        }
-        // r.md #4: GUI→DSP edit ring overflowed. Benign — trailing edits of
-        // a drag re-deliver the final value — but worth a one-shot note.
-        if self.gui_param_edits.take_overflowed() {
-            tracing::warn!(
-                plugin = %self.name,
-                "VST3 GUI parameter-edit ring overflow; some intermediate edits dropped"
+                limit = crate::vst3_params::MAX_PARAM_QUEUES,
+                "VST3 param changes pool overflow; extra distinct params dropped"
             );
         }
         {
@@ -1383,13 +1221,11 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn set_render_mode(&mut self, mode: RenderMode) -> bool {
-        // VST3 spec の `IComponent::setIoMode` は `initialize` 前限定なので、
-        // spec 準拠の代替として per-buffer `ProcessData::processMode` を
-        // 切替える (audio half が shared atomic を毎 buffer 読む)。
-        self.offline
-            .store(mode == RenderMode::Offline, Ordering::Relaxed);
-        tracing::info!(name = %self.name, ?mode, "VST3 render mode updated");
-        true
+        self.wanted_mode = match mode {
+            RenderMode::Offline if !self.realtime_only => vst3_enums::PROCESS_OFFLINE,
+            _ => vst3_enums::PROCESS_REALTIME,
+        };
+        self.active && self.process_mode.load(Ordering::Relaxed) != self.wanted_mode
     }
 
     fn query_latency(&mut self) -> u32 {
@@ -1399,8 +1235,28 @@ impl LoadedPlugin for Vst3Plugin {
         unsafe { self.audio.getLatencySamples() }
     }
 
+    fn query_tail(&self) -> TailLength {
+        // `ivstaudioprocessor.h`: `kNoTail` = 0、`kInfiniteTail` = `kMaxInt32u`。SDK と JUCE の既定の実装も 0 を返すので、
+        // 0 は「続かない」とも「答えない」とも取れる。
+        match unsafe { self.audio.getTailSamples() } {
+            0 => TailLength::Unknown,
+            u32::MAX => TailLength::Endless,
+            frames => TailLength::Frames(frames),
+        }
+    }
+
     fn editor_touch(&self) -> u64 {
         self.editor_session.touch()
+    }
+
+    /// VST3 は音の無い `process()` (`numSamples` = 0) で param だけを渡せる
+    /// (dev portal の FAQ「Communication」: 「with audio buffer set to nullptr」)。
+    fn unprocessed_edits(&self) -> Option<u32> {
+        (self.processing && self.gui_param_edits.has_pending()).then_some(0)
+    }
+
+    fn blocks_to_take_edits(&self) -> u64 {
+        gui_param_edits::BLOCKS_TO_TAKE_ALL
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {
@@ -1420,12 +1276,28 @@ impl LoadedPlugin for Vst3Plugin {
         );
         // controller は component の state を自分では知らない (`ivsteditcontroller.h`: host が渡す)。渡さないと窓のつまみも
         // `getParamNormalized` も既定値のまま。
-        if self.controller_separate {
+        if self.parts.is_separate() {
             set_controller_state(&self.controller, data);
         }
+        // 読み込む前の値へ、溜まっていた編集で戻さない。
+        self.gui_param_edits.clear();
         // SAFETY: state の読み込みは publish 前 (`LoadedPlugin::state_load`)。
         unsafe { self.audio_half.get() }.set_param_bases(&vst3_param_values(&self.controller));
         Ok(())
+    }
+
+    /// 1 つの物が両方を兼ねる plugin では、component の設定に入っている。
+    fn controller_state_save(&self) -> Option<Vec<u8>> {
+        if !self.parts.is_separate() {
+            return None;
+        }
+        controller_state(&self.controller)
+    }
+
+    fn controller_state_load(&mut self, data: &[u8]) {
+        if self.parts.is_separate() {
+            restore_controller_state(&self.controller, data);
+        }
     }
 
     fn aux_output_port_count(&self) -> usize {
@@ -1450,10 +1322,9 @@ impl LoadedPlugin for Vst3Plugin {
         supported
     }
 
-    /// `IPlugFrame` の登録は捨てない: JUCE は同じ DSO の全 instance の fd を 1 つの run loop にまとめて載せるので、
-    /// 生き残った instance まで止まる。
+    /// DSO の分の登録 (`Vst3Module`) は捨てない: 生き残った instance まで止まる。
     fn abandon(&mut self) {
-        crate::run_loop::abandon(self._host_app.run_loop_owner());
+        crate::run_loop::abandon(self.parts.run_loop_owner());
     }
 
     /// エディタが開いている間、発音側の値を画面へ返す。
@@ -1496,18 +1367,15 @@ impl LoadedPlugin for Vst3Plugin {
             "VST3 isPlatformTypeSupported(X11EmbedWindowID)"
         );
         // Attach the plug-frame so resize requests get routed back.
-        let frame_ptr = self
-            .plug_frame
-            .to_com_ptr::<vst3::Steinberg::IPlugFrame>()
-            .context("plug_frame has no IPlugFrame")?
-            .into_raw();
-        let set_frame_res = unsafe { view.setFrame(frame_ptr) };
+        let frame = self.plug_frame.get_or_insert_with(|| self._module.plug_frame());
+        frame.open(&self.callbacks);
+        let frame = frame.to_com_ptr::<vst3::Steinberg::IPlugFrame>().context("plug_frame has no IPlugFrame")?;
+        let set_frame_res = unsafe { view.setFrame(frame.as_ptr()) };
         tracing::info!(
             plugin = %self.name,
             res = format!("{set_frame_res:#x}"),
             "VST3 setFrame"
         );
-        let _ = unsafe { ComPtr::<vst3::Steinberg::IPlugFrame>::from_raw(frame_ptr) };
         self.view = Some(view);
         // r.md #65: ここから `gui_destroy` までの間だけ、エディタ窓は view の
         // 生ポインタを借りてよい。
@@ -1612,20 +1480,20 @@ impl LoadedPlugin for Vst3Plugin {
         self.view_alive.store(false, Ordering::Release);
         self.editor_window_id.store(0, Ordering::Release);
         if let Some(view) = self.view.take() {
-            if self.gui_attached.get() {
-                unsafe {
-                    // editorhost `WindowController::closePlugView` と同じ順:
-                    // frame を外してから `removed()`。逆だと `removed()` の中から
-                    // 飛んでくる resizeView が、もう窓を持たない frame に届く。
-                    let _ = view.setFrame(std::ptr::null_mut());
+            // `removed()` の中から来る resizeView を断る。
+            if let Some(frame) = &self.plug_frame {
+                frame.close();
+            }
+            // JUCE のホストと同じ順 (`juce_VST3PluginFormat.cpp` の `~VST3PluginWindow`)。SDK の editorhost は逆だが、JUCE
+            // 6.0〜8.0.1 は `removed()` の中で frame から run loop を引いて登録を外すので、先に frame を外すと外せない。
+            unsafe {
+                if self.gui_attached.replace(false) {
                     let _ = view.removed();
                 }
-                self.gui_attached.set(false);
+                let _ = view.setFrame(std::ptr::null_mut());
             }
-            // view が `IRunLoop` で登録した fd / タイマーを外す (解除し忘れた view のコールバックを、消えた
-            // view へ配らない)。**view を release する前に**: handler が view の持ち物で参照数を持たない実装
-            // (固定値を返す addRef / release) だと、view が消えた後の handler の release は解放済みの vtable を呼ぶ。
-            crate::run_loop::purge(self.plug_frame.run_loop_owner());
+            self._module.editor_closed();
+            tracing::info!(plugin = %self.name, registrations = self._module.registrations(), "VST3 editor closed");
             // view ComPtr drops -> release.
             drop(view);
         }
@@ -1687,16 +1555,8 @@ impl EditorSizer for Vst3Sizer {
         }
     }
 
-    fn plugin_view_size(&self) -> Option<(u32, u32)> {
-        let view = self.view()?;
-        let mut rect = ViewRect { left: 0, top: 0, right: 0, bottom: 0 };
-        if unsafe { view.getSize(&mut rect) } != kResultOk {
-            return None;
-        }
-        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-        (w > 0 && h > 0).then_some((w as u32, h as u32))
-    }
-
+    /// `getSize` の答えで省かない: JUCE は `onSize` の前から新しい大きさを答えるのに、自分の X の窓は `onSize` でしか
+    /// 直さない (`iplugview.h`: "Afterwards the host has to call IPlugView::onSize ()")。
     fn notify_client_size(&self, w: u32, h: u32) {
         let Some(view) = self.view() else { return };
         let mut rect = ViewRect {
@@ -1757,7 +1617,7 @@ fn clamp_view_dim(v: u32) -> i32 {
     v.clamp(1, 16_384) as i32
 }
 
-fn encode_event(te: &TimedNoteEvent) -> Event {
+pub(crate) fn encode_event(te: &TimedNoteEvent) -> Event {
     match te.event {
         // VST3 NoteOn/Off の `noteId` 標準 field に `note_id` を詰める。
         NoteTransition::On { note_id, key, velocity } => {
@@ -1822,35 +1682,4 @@ fn event_type0_zero() -> Event__type0 {
     // Zero-init is safe as a starting point since `std::ptr::write` fills
     // the chosen variant before the plugin reads it.
     unsafe { std::mem::zeroed() }
-}
-
-/// Decode a VST3 Event coming back from the plugin's output event list into
-/// our format-agnostic `TimedNoteEvent`. Unknown types are dropped silently.
-pub(crate) fn decode_event(ev: &Event) -> Option<TimedNoteEvent> {
-    let ty = ev.r#type as u32;
-    if ty == vst3_enums::EVENT_NOTE_ON {
-        let note: &NoteOnEvent = unsafe { &*(&ev.__field0 as *const _ as *const NoteOnEvent) };
-        // 「未指定」 = -1 → 0 に丸める。
-        let note_id = note.noteId.max(0) as u32;
-        Some(TimedNoteEvent {
-            time: ev.sampleOffset.max(0) as u32,
-            event: NoteTransition::On {
-                note_id,
-                key: note.pitch.clamp(0, 127) as u8,
-                velocity: note.velocity as f64,
-            },
-        })
-    } else if ty == vst3_enums::EVENT_NOTE_OFF {
-        let note: &NoteOffEvent = unsafe { &*(&ev.__field0 as *const _ as *const NoteOffEvent) };
-        let note_id = note.noteId.max(0) as u32;
-        Some(TimedNoteEvent {
-            time: ev.sampleOffset.max(0) as u32,
-            event: NoteTransition::Off {
-                note_id,
-                key: note.pitch.clamp(0, 127) as u8,
-            },
-        })
-    } else {
-        None
-    }
 }

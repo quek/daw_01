@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use crate::plugin_instance::{AuxInputBuf, TransportContext};
+use crate::plugin_instance::{AuxInputBuf, HostCallbacks, TransportContext};
 
 // ====================================================================
 // planar buffer copy (入力 copy / aux 入力 copy / pointer refresh)
@@ -261,6 +261,19 @@ impl GestureHold {
         for s in &self.slots {
             let _ = s.compare_exchange(key, 0, Ordering::AcqRel, Ordering::Acquire);
         }
+    }
+
+    /// ユーザーが窓で param を掴んだ (VST3 `beginEdit` / LV2 `ui:touch`)。掴んでいる間はこの param の変調を止め (r.md #140)、
+    /// daw_gui の last-touched を更新する。
+    pub fn grab(&self, callbacks: &HostCallbacks, param_id: u32) {
+        self.begin(param_id);
+        (callbacks.on_param_gesture_begin)(param_id);
+    }
+
+    /// 離した。最後の値は離す前に受け取ってあるので、次の `process()` で基準値に入ってから変調が再開する。
+    pub fn release(&self, callbacks: &HostCallbacks, param_id: u32) {
+        self.end(param_id);
+        (callbacks.on_param_gesture_end)(param_id);
     }
 
     pub fn is_held(&self, param_id: u32) -> bool {

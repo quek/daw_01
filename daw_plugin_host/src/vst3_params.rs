@@ -26,11 +26,16 @@ use crate::plugin_instance::{ParamEventKind, TimedParamEvent};
 use crate::process_scaffold::{GestureHold, ModLedger, ParamMap, fold_mod_offset};
 use crate::vst3_controller_feed::ControllerFeed;
 
-/// Max distinct parameters automated in a single buffer. Pre-allocated pool
-/// size so `set_changes` never heap-allocates in the audio thread. Real
-/// automation rarely touches more than a handful of params per buffer; excess
-/// distinct params in one buffer are dropped (logged once via the caller).
-const MAX_PARAM_QUEUES: usize = 64;
+/// 窓の編集のうち 1 buffer に載せる param の数。残りは次の buffer へ回る (`GuiParamEdits::take_into`)。
+pub const MAX_EDITS_PER_BUFFER: usize = 64;
+
+/// Max distinct parameters in a single buffer: 64 automated / modulated ones
+/// plus a full load of window edits, so neither crowds out the other.
+/// Pre-allocated pool size so `set_changes` never heap-allocates in the audio
+/// thread. Real automation rarely touches more than a handful of params per
+/// buffer; excess distinct params in one buffer are dropped (logged once via
+/// the caller).
+pub const MAX_PARAM_QUEUES: usize = 64 + MAX_EDITS_PER_BUFFER;
 
 /// One parameter's automation points for the current buffer. The host fills
 /// it via `reset` + `push`; the plugin reads it through the
@@ -238,7 +243,7 @@ impl ParamFold {
             bases: ParamMap::default(),
             mods: ModLedger::default(),
             // 届いた event + 窓の編集 + 外れた変調を戻す分 (`ModLedger` が覚える数まで)。
-            folded: Vec::with_capacity(MAX_RT_EVENT_BUFFER + 64 + 2 * MAX_PARAM_MODS),
+            folded: Vec::with_capacity(MAX_RT_EVENT_BUFFER + MAX_EDITS_PER_BUFFER + 2 * MAX_PARAM_MODS),
             feed,
         }
     }

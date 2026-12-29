@@ -2,7 +2,7 @@
 //!
 //! 歌声の buffer ([`super::voicevox::SynthResult`]) は「合成済みのノート」しか持たないので、ピアノロールの
 //! 鍵盤レーンの click・ノート移動の試聴・MIDI 入力のモニター (どれも engine の鍵盤プレビュー =
-//! `note_id == NOTE_ID_NONE` の note-on) には鳴らす音が無い。ここが **その高さの 1 音** を別に合成して持つ。
+//! `note_id == NOTE_ID_PREVIEW` の note-on) には鳴らす音が無い。ここが **その高さの 1 音** を別に合成して持つ。
 //!
 //! - 合成は押されたとき (`PluginCommand::PrepareVocalKeyPreview`) に 1 音ずつ ([`KeyPreviewWorker`]、非 RT)。
 //!   初めての鍵だけ合成の時間 (0.27 で約 0.25 秒。エンジンがモデルを読み込む最初の 1 音は数秒) 遅れ、結果は
@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 
 use arc_swap::ArcSwapOption;
 
-use common::process_data::NOTE_ID_NONE;
+use common::process_data::NOTE_ID_PREVIEW;
 use common::voicevox::{
     OUTPUT_SAMPLE_RATE, REST_FRAMES, SungNote, build_sing_query, frames_to_samples, singer_or_default,
 };
@@ -392,11 +392,11 @@ pub(super) struct KeyPreviewPlayer {
 }
 
 impl KeyPreviewPlayer {
-    /// engine の鍵盤プレビュー (`note_id == NOTE_ID_NONE`) だけを受ける。曲のノート (安定 id 付き) は歌声の
+    /// engine の鍵盤プレビュー (`note_id == NOTE_ID_PREVIEW`) だけを受ける。曲のノート (安定 id 付き) は歌声の
     /// buffer が鳴らすので、ここで拾うと再生中に二重に鳴る。
     pub(super) fn on_event(&mut self, event: &NoteTransition) {
         match *event {
-            NoteTransition::On { note_id: NOTE_ID_NONE, key, .. } => {
+            NoteTransition::On { note_id: NOTE_ID_PREVIEW, key, .. } => {
                 // 鳴っている音は離された扱いでフェードさせる (最低の長さは待たない)。鳴り始めていない音と、
                 // 既に消えかけている tail は捨てる。
                 if let Some(mut prev) = self.voice.take().filter(|v| v.sample_id != 0) {
@@ -406,7 +406,7 @@ impl KeyPreviewPlayer {
                 }
                 self.voice = Some(KeyVoice::new(key));
             }
-            NoteTransition::Off { note_id: NOTE_ID_NONE, key } => {
+            NoteTransition::Off { note_id: NOTE_ID_PREVIEW, key } => {
                 if let Some(v) = self.voice.as_mut().filter(|v| v.key == key) {
                     v.released = true;
                 }
@@ -469,13 +469,13 @@ mod tests {
         let bank = bank_with(60, vec![1.0; 48_000]);
 
         let mut held = KeyPreviewPlayer::default();
-        held.on_event(&on(60, NOTE_ID_NONE));
+        held.on_event(&on(60, NOTE_ID_PREVIEW));
         assert!(render(&mut held, None, 64).iter().all(|s| *s == 0.0));
         assert!(render(&mut held, Some(&bank), 64).iter().any(|s| *s > 0.0));
 
         let mut tapped = KeyPreviewPlayer::default();
-        tapped.on_event(&on(60, NOTE_ID_NONE));
-        tapped.on_event(&NoteTransition::Off { note_id: NOTE_ID_NONE, key: 60 });
+        tapped.on_event(&on(60, NOTE_ID_PREVIEW));
+        tapped.on_event(&NoteTransition::Off { note_id: NOTE_ID_PREVIEW, key: 60 });
         render(&mut tapped, None, 64);
         // MIN_SOUND_MS = 200 ms = 9600 sample、RELEASE_MS = 40 ms = 1920 sample @ 48 kHz。
         let out = render(&mut tapped, Some(&bank), 24_000);
@@ -489,19 +489,20 @@ mod tests {
     fn too_late_sample_is_dropped() {
         let bank = bank_with(60, vec![1.0; 48_000]);
         let mut p = KeyPreviewPlayer::default();
-        p.on_event(&on(60, NOTE_ID_NONE));
-        p.on_event(&NoteTransition::Off { note_id: NOTE_ID_NONE, key: 60 });
+        p.on_event(&on(60, NOTE_ID_PREVIEW));
+        p.on_event(&NoteTransition::Off { note_id: NOTE_ID_PREVIEW, key: 60 });
         // LATE_SAMPLE_WAIT_MS = 2000 ms = 96000 sample @ 48 kHz。
         render(&mut p, None, 96_000);
         assert!(render(&mut p, Some(&bank), 64).iter().all(|s| *s == 0.0));
     }
 
-    /// 曲のノート (安定 id 付き) では鳴らさない — 歌声の buffer と二重になる。
+    /// 曲のノート (安定 id 付き、または番号を付けない MIDI エフェクトを通った物) では鳴らさない — 歌声の buffer と二重になる。
     #[test]
     fn song_notes_do_not_trigger() {
         let bank = bank_with(60, vec![1.0; 48_000]);
         let mut p = KeyPreviewPlayer::default();
         p.on_event(&on(60, 7));
+        p.on_event(&on(60, common::process_data::NOTE_ID_NONE));
         assert!(render(&mut p, Some(&bank), 64).iter().all(|s| *s == 0.0));
     }
 
@@ -510,10 +511,10 @@ mod tests {
     fn release_fades_out() {
         let bank = bank_with(60, vec![1.0; 48_000]);
         let mut p = KeyPreviewPlayer::default();
-        p.on_event(&on(60, NOTE_ID_NONE));
+        p.on_event(&on(60, NOTE_ID_PREVIEW));
         // MIN_SOUND_MS (9600 sample) を過ぎてから離す。
         render(&mut p, Some(&bank), 12_000);
-        p.on_event(&NoteTransition::Off { note_id: NOTE_ID_NONE, key: 60 });
+        p.on_event(&NoteTransition::Off { note_id: NOTE_ID_PREVIEW, key: 60 });
         // RELEASE_MS = 40 ms = 1920 sample @ 48 kHz。
         let tail = render(&mut p, Some(&bank), 4096);
         assert!(tail[0] > 0.9);

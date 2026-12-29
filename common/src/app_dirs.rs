@@ -96,6 +96,15 @@ impl AppDirs {
         self.root.join("logs")
     }
 
+    /// `<root>/logs_check/` — 検証用の起動 (`daw_gui --script` / `--smoke-test` / `--background`) のログ置き場。テストが
+    /// 起動した分が人の起動のログに混ざらないように分ける。
+    ///
+    /// `logs/` の中で名前だけを変えてはいけない: 古い日次ファイルの削除は名前の先頭 (`daw_gui`) で選ぶので、人の起動のログが
+    /// 消される。
+    pub fn check_logs_dir(&self) -> PathBuf {
+        self.root.join("logs_check")
+    }
+
     /// `<root>/voicevox_cache/` — VOICEVOX 合成結果 (WAV) の per-user 永続
     /// キャッシュ ([`crate::voicevox_cache`])。鍵は合成の入力 (歌詞 / pitch / bpm / speaker / エンジンの版) だけで
     /// 決まるので、プロジェクト跨ぎで再利用できる per-user global に置く。 プロジェクトを開き直しても再合成しない
@@ -155,7 +164,7 @@ impl AppDirs {
 /// 起動ごとに一意な一時フォルダを root にし、drop で丸ごと消す (watchdog の
 /// `process::exit` などで drop を通らなかった回は残る — 一時フォルダの下なので害は無い)。
 ///
-/// 対象は `AppDirs` が持つ per-user 状態だけ。ログ (`logging`)、プラグイン DB、VOICEVOX の
+/// 対象は `AppDirs` が持つ per-user 状態だけ。ログは終わった後に読めるよう [`AppDirs::check_logs_dir`] に残す。プラグイン DB、VOICEVOX の
 /// エンジン設定 / 合成キャッシュは機械の設定 / 内容アドレスの共有物として従来どおり引く。
 pub struct IsolatedAppDirs {
     dirs: AppDirs,

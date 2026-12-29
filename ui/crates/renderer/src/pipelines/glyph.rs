@@ -346,7 +346,7 @@ impl GlyphPipeline {
 mod tests {
     //! `buffer_key` の単純な動作確認 (異なる入力で異なるキー / 同じ入力で同じキー)。
     //! `prepare` の挙動はwgpu インスタンスが必要なので renderer crate 内では直接テスト
-    //! できない。代わりに mixer / waveform_validation の実機検証で regression を見る。
+    //! できない。GPU を使う検査は `renderer/tests/` にある。
 
     use super::*;
     use crate::scene::Color;

@@ -3,7 +3,6 @@
 //! M2: waveform (波形表示、line strip パイプラインを使う)。
 //! M3: fader / knob / checkbox / text_input。
 
-pub mod automation;
 pub mod button;
 pub mod channel_fader_meter;
 pub mod checkbox;

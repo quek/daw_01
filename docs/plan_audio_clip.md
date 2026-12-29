@@ -684,7 +684,7 @@ pub struct WaveformView { /* style + viewport */ }
 peaks) を内部キャッシュして描画。 Render mode は zoom 自動切替 (PeakLines / SamplePolyline /
 RmsBars)。
 
-参照: [ui/crates/examples/sample_editor/src/main.rs:300](../ui/crates/examples/sample_editor/src/main.rs)
+参照: [daw_gui/src/view/audio_editor.rs](../daw_gui/src/view/audio_editor.rs)
 
 ### 8.2 daw_01 側の使い方
 
@@ -1225,6 +1225,5 @@ AudioSource pool への追加 / GC は単独の Undo 対象ではなく、 引�
 
 ### 参考実装
 - gui_01 WaveformView: [ui/crates/ui/src/widgets/waveform.rs](../ui/crates/ui/src/widgets/waveform.rs)
-- gui_01 sample_editor example: [ui/crates/examples/sample_editor/src/main.rs](../ui/crates/examples/sample_editor/src/main.rs)
 - 既存 vocal pre-render: [daw_audio/src/vocal.rs](../daw_audio/src/vocal.rs)
 - 既存 freewheel render: [daw_audio/src/export.rs](../daw_audio/src/export.rs)

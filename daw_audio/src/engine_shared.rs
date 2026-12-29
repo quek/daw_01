@@ -539,6 +539,9 @@ pub struct ProjectShared {
     /// master の合計は compile 側が device chain から導出するので、 GUI は集計しない。
     /// 読むのは off-RT (recv loop / export thread) のみ。
     pub device_latencies: ArcSwap<crate::graph::DeviceLatencies>,
+    /// 安定 `device_id` → プラグインが答えた響きの長さ (`AudioCommand::SetDeviceTail`)。読むのは書き出しと焼き込みだけ
+    /// (off-RT)。
+    pub device_tails: ArcSwap<crate::graph::DeviceTails>,
     /// r.md #131: host への読み込みが確定していない device (`AudioCommand::SetLoadingDevices` で recv loop が差し替え)。
     /// `compile_schedule` (live publish / export の両方) が読み、これを持つトラックをグラフに入れない。
     /// 所有者は daw_gui (`pending_plugin_loads`) で、engine は project が切り替わっても自分では捨てない
@@ -608,6 +611,7 @@ impl ProjectShared {
             recording_requested: AtomicBool::new(false),
             master_gain: AtomicU32::new(1.0_f32.to_bits()),
             device_latencies: ArcSwap::from_pointee(crate::graph::DeviceLatencies::new()),
+            device_tails: ArcSwap::default(),
             loading_devices: ArcSwap::from_pointee(crate::graph::LoadingDevices::new()),
             telemetry_slot,
             sc_listen_device: AtomicU64::new(0),

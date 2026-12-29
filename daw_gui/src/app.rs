@@ -427,6 +427,7 @@ impl AppData {
                 app.write_waiting_lyrics();
                 app.resume_lipsync();
                 app.resume_lyric_readings();
+                app.resume_hybrid_marks();
                 app.resume_after_plugin_loads();
                 // r.md #160: 読み込みが確定した plugin の「閉じるときに比べる基準」を取る。
                 app.request_plugin_state_baseline_if_due();

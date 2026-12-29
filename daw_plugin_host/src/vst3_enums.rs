@@ -38,6 +38,7 @@ pub const CTX_CONT_TIME_VALID: uint32 = StatesAndFlags_::kContTimeValid as uint3
 /// `Event::type` (`uint16`) と比べる値 (u32 へ広げて比べる)。
 pub const EVENT_NOTE_ON: uint32 = EventTypes_::kNoteOnEvent as uint32;
 pub const EVENT_NOTE_OFF: uint32 = EventTypes_::kNoteOffEvent as uint32;
+pub const EVENT_LEGACY_MIDI_CC_OUT: uint32 = EventTypes_::kLegacyMIDICCOutEvent as uint32;
 
 /// `IBStream::seek` の `mode`。
 pub const SEEK_SET: int32 = IStreamSeekMode_::kIBSeekSet as int32;

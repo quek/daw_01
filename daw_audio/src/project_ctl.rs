@@ -815,6 +815,12 @@ pub fn handle_project_command(
         AudioCommand::SetDeviceLatency { device_id, samples, from_song, .. } => {
             set_device_latency(ctl, device_id, samples, from_song, session_sample_rate, phase_tables);
         }
+        AudioCommand::SetDeviceTail { device_id, tail, .. } => {
+            let mut tails = (**shared.device_tails.load()).clone(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
+            tails.insert(device_id, tail);
+            tails.retain(|_, tail| *tail != common::protocol::TailLength::Unknown);
+            shared.device_tails.store(Arc::new(tails));
+        }
         AudioCommand::SetLoadingDevices { device_ids, .. } => {
             set_loading_devices(ctl, device_ids.into_iter().collect(), session_sample_rate, phase_tables);
         }
@@ -1037,6 +1043,7 @@ fn load_song(
         shared
             .device_latencies
             .store(Arc::new(crate::graph::DeviceLatencies::new()));
+        shared.device_tails.store(Arc::default());
     }
     let project_dir_g = shared.project_dir.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
     let project_dir: Option<std::path::PathBuf> =

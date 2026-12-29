@@ -247,10 +247,10 @@ impl AppData {
     /// 指定 device 群を `DeviceCopy` list に組み立てて envelope へ入れる。
     /// 戻り値は `(json, 件数, blob を落とした plugin 数)`。
     ///
-    /// blob (`state` / `ara_archive`) は base64 テキストとして OS クリップボードへ
+    /// blob (`state` / `controller_state` / `ara_archive`) は base64 テキストとして OS クリップボードへ
     /// 流れるので [`CLIPBOARD_BLOB_BUDGET`](crate::clipboard::CLIPBOARD_BLOB_BUDGET)
     /// を超える分は運ばない。 落とす順序は決定的に **(1) 全 plugin の
-    /// `ara_archive`、(2) 全 plugin の `state`** で、(1) で収まればそこで止める。
+    /// `ara_archive` と `controller_state`、(2) 全 plugin の `state`** で、(1) で収まればそこで止める。
     /// r.md #110: Parallel は中身ごと 1 件。
     fn serialize_devices_to_envelope(&self, device_ids: &[u64]) -> Option<(String, usize, usize)> {
         let song = self.cur.song_doc.song();
@@ -277,8 +277,7 @@ impl AppData {
             ds.iter()
                 .flat_map(|d| plugins(std::slice::from_ref(&d.device)))
                 .map(|p| {
-                    p.state.as_ref().map_or(0, |s| s.len())
-                        + p.ara_archive.as_ref().map_or(0, |s| s.len())
+                    [&p.state, &p.controller_state, &p.ara_archive].into_iter().flatten().map(|b| b.len()).sum::<usize>()
                 })
                 .sum()
         };
@@ -286,7 +285,8 @@ impl AppData {
         if blob_bytes(&out) > crate::clipboard::CLIPBOARD_BLOB_BUDGET {
             for d in &mut out {
                 common::model::for_each_plugin_mut(std::slice::from_mut(&mut d.device), &mut |p| {
-                    if p.drop_ara_archive() {
+                    let view = p.controller_state.take().is_some();
+                    if p.drop_ara_archive() || view {
                         dropped += 1;
                     }
                 });
