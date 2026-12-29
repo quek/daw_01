@@ -212,6 +212,14 @@ impl UiLink {
         unsafe { write_function(self.handle(), port, 4, 0, std::ptr::from_ref(&value).cast()) };
     }
 
+    /// UI が `write_function` で atom のメッセージを送る。
+    #[cfg(test)]
+    pub(super) fn ui_writes_atom(&self, port: u32, type_: u32, body: &[u8]) {
+        let head = [u32::try_from(body.len()).unwrap(), type_].map(u32::to_ne_bytes).concat();
+        let atom = [head.as_slice(), body].concat();
+        unsafe { write_function(self.handle(), port, atom.len() as u32, self.event_transfer, atom.as_ptr().cast()) };
+    }
+
     /// UI からの制御ポートへの書き込み (`write_function` の protocol 0)。保存する値・UI へ戻す値・次の `run` に渡す値は
     /// 1 つの写し ([`ControlShared`]) なので、`run` が回っていなくても (バイパス中) ここで全部が新しくなる。
     fn write_control(&self, port: u32, value: f32) {
@@ -235,6 +243,12 @@ impl UiLink {
         if self.state_changed.swap(false, Ordering::Acquire) {
             self.callbacks.report_user_change("lv2 state:StateChanged");
         }
+    }
+
+    /// UI からの atom のメッセージが、まだ `run` に渡っていないか。
+    pub(super) fn has_unprocessed_atoms(&self) -> bool {
+        // SAFETY: producer は plugin-main からだけ触る。
+        unsafe { &*self.to_dsp.get() }.slots() < self.ring_bytes
     }
 
     /// UI からの atom のメッセージ (`write_function` の `atom:eventTransfer`。`buffer` は `LV2_Atom` + 本体)。
@@ -638,10 +652,8 @@ unsafe extern "C" fn touch(handle: *mut c_void, port: u32, grabbed: bool) {
         return;
     }
     if grabbed {
-        link.gestures.begin(port);
-        (link.callbacks.on_param_gesture_begin)(port);
+        link.gestures.grab(&link.callbacks, port);
     } else {
-        link.gestures.end(port);
-        (link.callbacks.on_param_gesture_end)(port);
+        link.gestures.release(&link.callbacks, port);
     }
 }

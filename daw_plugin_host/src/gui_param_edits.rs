@@ -9,9 +9,13 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::plugin_instance::HostCallbacks;
 use crate::process_scaffold::GestureHold;
+use crate::vst3_params::MAX_EDITS_PER_BUFFER;
 
 /// 覚えられる param の種類。1 つの instance で触る種類としては十分に多い (1 つ 16 byte)。
 const CAPACITY: usize = 8192;
+
+/// 溜まった値を [`GuiParamEdits::take_into`] が渡し終えるのに要る block の数 (最初の 1 つは、編集の前に始まっていた block)。
+pub const BLOCKS_TO_TAKE_ALL: u64 = CAPACITY.div_ceil(MAX_EDITS_PER_BUFFER) as u64 + 1;
 
 /// 渡す値が無い枠 (NaN の 1 つなので、有限の値とは重ならない)。
 const NONE: u64 = u64::MAX;
@@ -109,16 +113,11 @@ impl GuiParamEdits {
 
     /// まだ渡していない値を全部捨てる (設定を読み込んだ)。
     pub fn clear(&self) {
+        // 値より先に降ろす: 並んで入った値を、印の無いまま残さない。
+        self.pending.store(false, Ordering::Release);
         for slot in &self.slots[..self.used.load(Ordering::Acquire)] {
             slot.value.store(NONE, Ordering::Relaxed);
         }
-    }
-
-    /// ユーザーが窓で param を掴んだ (`beginEdit`)。掴んでいる間はこの param の変調を止め (r.md #140)、daw_gui の last-touched を
-    /// 更新する。
-    pub fn begin_edit(&self, callbacks: &HostCallbacks, param_id: u32) {
-        self.gestures.begin(param_id);
-        (callbacks.on_param_gesture_begin)(param_id);
     }
 
     /// 窓で値を動かした (`performEdit`)。(1) daw_gui の値の cache へ、(2) 次の `process()` で DSP へ、(3) 中身が変わった報告
@@ -127,12 +126,6 @@ impl GuiParamEdits {
         (callbacks.on_param_value)(param_id, value);
         self.set(param_id, value);
         callbacks.report_user_change(what);
-    }
-
-    /// 離した (`endEdit`)。最後の値は既に表にあるので、次の `process()` で基準値に入ってから変調が再開する。
-    pub fn end_edit(&self, callbacks: &HostCallbacks, param_id: u32) {
-        self.gestures.end(param_id);
-        (callbacks.on_param_gesture_end)(param_id);
     }
 }
 
@@ -166,5 +159,15 @@ mod tests {
         let mut ids: Vec<u32> = (0..3).flat_map(|_| take(&edits, 40)).map(|(id, _)| id).collect();
         ids.sort_unstable();
         assert_eq!(ids, (0..100).collect::<Vec<_>>());
+    }
+
+    /// 捨てた後は、編集を待っている plugin に見えない (設定の保存が、来ない編集を待たない)。
+    #[test]
+    fn nothing_waits_after_the_edits_are_cleared() {
+        let edits = GuiParamEdits::new();
+        edits.set(7, 0.5);
+        edits.clear();
+        assert!(!edits.has_pending());
+        assert_eq!(take(&edits, 8), []);
     }
 }

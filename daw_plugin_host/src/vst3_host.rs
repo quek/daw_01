@@ -430,7 +430,7 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
         // audio thread とは無関係 (ロックなし)。
         // r.md #140: 掴んでいる間はこの param の変調を止める (audio thread が読む)。
         if self.by_user() {
-            self.gui_param_edits.begin_edit(&self.callbacks, id);
+            self.gui_param_edits.gestures.grab(&self.callbacks, id);
         }
         kResultOk
     }
@@ -459,7 +459,7 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
 
     unsafe fn endEdit(&self, id: ParamID) -> tresult {
         if self.by_user() {
-            self.gui_param_edits.end_edit(&self.callbacks, id);
+            self.gui_param_edits.gestures.release(&self.callbacks, id);
         }
         kResultOk
     }

@@ -598,20 +598,6 @@ impl PluginHost {
                 // まとめて消えた直後 = 死んだ Weak が一番たまる位置。
                 self.modules.prune();
             }
-            PluginCommand::RequestSlotState { device } => {
-                self.settle_edits(|d| d == device);
-                let data = match self.instances.get_mut(&device) {
-                    Some(rec) => match rec.plugin.state_save() {
-                        Ok(s) => s,
-                        Err(e) => {
-                            tracing::error!(error = ?e, ?device, "state_save failed");
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                self.emit(PluginEvent::SlotPluginState { device, data });
-            }
             PluginCommand::RequestAllStates { project, request } => {
                 // r.md #160: 以後の「中身が変わった」はまた報告させる (集める前に — `user_edit` の doc)。
                 user_edit::note_state_requested();
@@ -858,7 +844,7 @@ impl PluginHost {
         } else {
             None
         };
-        if state_load_error.is_none() && let Some(bytes) = controller_state {
+        if state_load_error.is_none() && let Some(bytes) = controller_state.filter(|bytes| !bytes.is_empty()) {
             plugin.controller_state_load(&bytes);
         }
 
@@ -1206,7 +1192,7 @@ impl PluginHost {
     }
 
     fn collect_all_states(&mut self, project: ProjectKey) -> Vec<SlotState> {
-        self.settle_edits(|d| d.project == project);
+        self.settle_edits(project);
         let mut out = Vec::new();
         // Iterate in deterministic device order so save files diff cleanly.
         let mut ids: Vec<DeviceAddr> = self

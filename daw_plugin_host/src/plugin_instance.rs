@@ -772,14 +772,21 @@ pub trait LoadedPlugin: Send {
     }
 
     /// 窓での編集が、次の `process()` を待っているか。`Some` = それを渡すのに要る frame 数 (`crate::unprocessed_edits` が
-    /// 処理の並びに居ない plugin に使う)。画面側と発音側の値が分かれている形式だけ。
+    /// 処理の並びに居ない plugin に使う)。
     fn unprocessed_edits(&self) -> Option<u32> {
         None
     }
 
+    /// 頼み続ける plugin でも、これだけの block を処理すれば、その前の編集は受け取り終えている。1 回目は、編集の前に始まって
+    /// いた block かもしれない。
+    fn blocks_to_take_edits(&self) -> u64 {
+        2
+    }
+
     fn state_save(&self) -> Result<Option<Vec<u8>>>;
     fn state_load(&mut self, data: &[u8]) -> Result<()>;
-    /// 画面側だけが持つ設定 (`PluginInstance::controller_state`)。`None` = 無い。取れなければログに書いて `None` (音は変わらない)。
+    /// 画面側だけが持つ設定 (`PluginInstance::controller_state`)。空 = 無い。`None` = 取れなかった (理由は
+    /// ログ。音は変わらない) か、画面側が別になっていない plugin。
     fn controller_state_save(&self) -> Option<Vec<u8>> {
         None
     }

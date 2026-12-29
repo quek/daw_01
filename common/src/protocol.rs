@@ -324,7 +324,8 @@ pub struct SlotState {
     /// 安定 device id (`PluginInstance::id`)。
     pub device_id: u64,
     pub data: Option<Vec<u8>>,
-    /// VST3 の画面側だけの設定 (`PluginInstance::controller_state`)。`None` = 無い、または取れなかった (理由は host のログ)。
+    /// VST3 の画面側だけの設定 (`PluginInstance::controller_state`)。空 = 無くなった。`None` = 取れなかった (理由は host の
+    /// ログ) か、画面側が別になっていない plugin で、前に保存した物を残す。
     pub controller_state: Option<Vec<u8>>,
     /// (r.md #5 ARA2) ARA document archive for this device, if it is an ARA
     /// plug-in with a live session. Collected alongside `data` on project save
@@ -1213,9 +1214,6 @@ pub enum PluginCommand {
     /// 複数タブでは「全部捨てる」場面が無く (respawn は子プロセス自体が新しい)、
     /// device_id の衝突は `DeviceAddr` が構造的に解いている。
     UnloadProject { project: ProjectKey },
-    /// Ask the plugin_host to capture state for one device. Reply is
-    /// `PluginEvent::SlotPluginState`.
-    RequestSlotState { device: DeviceAddr },
     /// Ask the plugin_host to capture state for every device of `project` at once.
     /// Reply is `PluginEvent::AllPluginStates`. Used for project save.
     ///
@@ -1420,12 +1418,6 @@ pub enum PluginEvent {
     /// 載っていた plugin を初期化し直せず、外した (音は出ない)。設定を持った instance は host に残り、同じ plugin の
     /// `SetSlotPlugin` でもう一度起こす。初期化を頼んだもの (`ReinitAllPlugins` / `ReinitDevices`) なら、完了の返事より先に届く。
     SlotPluginLost { device: DeviceAddr, reason: String },
-    /// Reply to `RequestSlotState`. `None` = plugin unavailable or state
-    /// extension missing.
-    SlotPluginState {
-        device: DeviceAddr,
-        data: Option<Vec<u8>>,
-    },
     /// Reply to `RequestAllStates { project, request }`: one entry per loaded device of that project.
     /// `request` は要求の番号をそのまま返す。
     AllPluginStates { project: ProjectKey, request: u64, entries: Vec<SlotState> },
@@ -1534,7 +1526,6 @@ impl PluginEvent {
             | SlotPluginLoaded { device, .. }
             | SlotPluginLoadFailed { device, .. }
             | SlotPluginLost { device, .. }
-            | SlotPluginState { device, .. }
             | SlotGuiGeometry { device, .. }
             | SlotGuiResizeRefused { device }
             | SlotGuiClosed { device }

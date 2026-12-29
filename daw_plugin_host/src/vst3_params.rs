@@ -35,7 +35,7 @@ pub const MAX_EDITS_PER_BUFFER: usize = 64;
 /// thread. Real automation rarely touches more than a handful of params per
 /// buffer; excess distinct params in one buffer are dropped (logged once via
 /// the caller).
-const MAX_PARAM_QUEUES: usize = 64 + MAX_EDITS_PER_BUFFER;
+pub const MAX_PARAM_QUEUES: usize = 64 + MAX_EDITS_PER_BUFFER;
 
 /// One parameter's automation points for the current buffer. The host fills
 /// it via `reset` + `push`; the plugin reads it through the

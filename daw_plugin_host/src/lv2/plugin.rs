@@ -600,6 +600,11 @@ impl LoadedPlugin for Lv2Plugin {
         self.callbacks.editor_session.touch()
     }
 
+    fn unprocessed_edits(&self) -> Option<u32> {
+        let waiting = self.processing && self.ui_link.as_ref().is_some_and(|link| link.has_unprocessed_atoms());
+        waiting.then_some(crate::plugin_instance::MIN_BLOCK_FRAMES)
+    }
+
     fn state_save(&self) -> Result<Option<Vec<u8>>> {
         Ok(Some(self.save_state_string()?.into_bytes()))
     }

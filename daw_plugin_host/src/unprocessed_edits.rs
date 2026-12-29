@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use common::protocol::DeviceAddr;
+use common::protocol::{DeviceAddr, ProjectKey};
 
 use crate::audio_thread::as_audio_thread;
 use crate::plugin_instance::TransportContext;
@@ -16,8 +16,11 @@ use crate::{PluginHost, process_server};
 /// 編集を待たせたまま処理が来ない時間が、これを超えたら「並びに居ない」とみなす (下限)。
 const STALLED_AFTER: Duration = Duration::from_millis(100);
 
-/// [`PluginHost::flush_edits`] が続けて処理させる回数の上限。
-const MAX_ROUNDS: usize = 32;
+/// [`PluginHost::flush_edits`] が続けて処理させる回数の上限 (plugin が [`LoadedPlugin::blocks_to_take_edits`] でもっと要ると
+/// 言えば、その回数)。
+///
+/// [`LoadedPlugin::blocks_to_take_edits`]: crate::plugin_instance::LoadedPlugin::blocks_to_take_edits
+const MAX_ROUNDS: u64 = 32;
 
 /// 編集を待たせている plugin を見張る印。
 pub(crate) struct Waiting {
@@ -26,6 +29,18 @@ pub(crate) struct Waiting {
     since: Instant,
     /// `process()` から抜けないので手を出せなかった (処理が進むまで、もう試さない)。
     stuck: bool,
+}
+
+/// [`PluginHost::settle_edits`] が、編集を受け取り終えるのを待っている plugin。`blocks` は `AudioHalf::blocks` の数え方。
+struct Settling {
+    device: DeviceAddr,
+    /// 編集が残っているのを最後に見た時点の数。受け取った block の処理は、これより多く数えられたら終わっている。
+    pending_at: u64,
+    /// 頼み続ける plugin でも、ここまで数えられたら見始める前の編集は受け取っている。
+    enough: u64,
+    /// 最後に見た数と、それに変わった時刻。
+    blocks: u64,
+    moved: Instant,
 }
 
 impl PluginHost {
@@ -44,30 +59,39 @@ impl PluginHost {
         }
     }
 
-    /// `wanted` の plugin へ、いま溜まっている編集を届け終える (設定を取り出す直前)。鳴っている plugin は次の block で受け取る
+    /// `project` の plugin へ、いま溜まっている編集を届け終える (設定を取り出す直前)。鳴っている plugin は続く block で受け取る
     /// ので、それを待つ。
-    pub(crate) fn settle_edits(&mut self, wanted: impl Fn(DeviceAddr) -> bool) {
-        let mut waiting: Vec<(DeviceAddr, u64)> = Vec::new();
-        for (&device, rec) in self.instances.iter().filter(|(d, _)| wanted(**d)) {
+    pub(crate) fn settle_edits(&mut self, project: ProjectKey) {
+        let stalled_after = self.stalled_after();
+        let mut waiting: Vec<Settling> = Vec::new();
+        for (&device, rec) in self.instances.iter().filter(|(d, _)| d.project == project) {
             if rec.plugin.unprocessed_edits().is_some() {
-                waiting.push((device, rec.plugin.audio_half().blocks()));
+                let blocks = rec.plugin.audio_half().blocks();
+                let enough = blocks + rec.plugin.blocks_to_take_edits();
+                waiting.push(Settling { device, pending_at: blocks, enough, blocks, moved: Instant::now() });
             }
         }
-        let deadline = Instant::now() + self.stalled_after();
         loop {
-            // 1 block 処理したら、それより前の編集は受け取っている (その後に来た編集は、次に取り出すときの分)。
-            waiting.retain(|&(device, blocks)| {
-                self.instances
-                    .get(&device)
-                    .is_some_and(|rec| rec.plugin.unprocessed_edits().is_some() && rec.plugin.audio_half().blocks() == blocks)
+            waiting.retain_mut(|s| {
+                let Some(rec) = self.instances.get(&s.device) else { return false };
+                // この順で読む: 逆だと、残っているのを見る前に終わった block を、受け取った block と取り違える。
+                let pending = rec.plugin.unprocessed_edits().is_some();
+                let blocks = rec.plugin.audio_half().blocks();
+                if blocks != s.blocks {
+                    (s.blocks, s.moved) = (blocks, Instant::now());
+                }
+                if pending {
+                    s.pending_at = blocks;
+                }
+                (pending || blocks <= s.pending_at) && blocks < s.enough
             });
-            if waiting.is_empty() || Instant::now() >= deadline || waiting.iter().all(|&(d, _)| self.edits_stalled(d)) {
+            if waiting.iter().all(|s| s.moved.elapsed() >= stalled_after || self.edits_stalled(s.device)) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        for (device, _) in waiting {
-            self.flush_edits(device);
+        for s in waiting {
+            self.flush_edits(s.device);
         }
     }
 
@@ -124,7 +148,7 @@ impl PluginHost {
             let ara_idle = audio.ara_idle();
             audio.set_ara_idle(false);
             // 1 回に載らない分は次の回で渡る。頼み続ける plugin のために回数は切る。
-            for _ in 0..MAX_ROUNDS {
+            for _ in 0..rec.plugin.blocks_to_take_edits().max(MAX_ROUNDS) {
                 let Some(frames) = rec.plugin.unprocessed_edits() else { break };
                 let silence = vec![0.0; frames as usize];
                 if let Err(e) = as_audio_thread(|| audio.process(frames, &[], &[], &[&silence, &silence], &[], &transport)) {

@@ -54,7 +54,7 @@ use crate::process_scaffold::{
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
 use crate::vst3_host::{Vst3ComponentHandler, Vst3PlugFrame};
 use crate::vst3_parts::{Vst3Parts, select_audio_class, set_controller_state};
-use crate::gui_param_edits::GuiParamEdits;
+use crate::gui_param_edits::{self, GuiParamEdits};
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{MAX_EDITS_PER_BUFFER, ParamFold, Vst3InParamChanges};
 use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, component_state, controller_state, restore_controller_state}};
@@ -1161,7 +1161,8 @@ impl LoadedPlugin for Vst3Plugin {
         if self.param_pool_overflowed.swap(false, Ordering::Relaxed) {
             tracing::warn!(
                 plugin = %self.name,
-                "VST3 param changes pool overflow (>64 distinct params/buffer); extra dropped"
+                limit = crate::vst3_params::MAX_PARAM_QUEUES,
+                "VST3 param changes pool overflow; extra distinct params dropped"
             );
         }
         {
@@ -1201,6 +1202,10 @@ impl LoadedPlugin for Vst3Plugin {
     /// (dev portal の FAQ「Communication」: 「with audio buffer set to nullptr」)。
     fn unprocessed_edits(&self) -> Option<u32> {
         (self.processing && self.gui_param_edits.has_pending()).then_some(0)
+    }
+
+    fn blocks_to_take_edits(&self) -> u64 {
+        gui_param_edits::BLOCKS_TO_TAKE_ALL
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {

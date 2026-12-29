@@ -341,6 +341,45 @@ fn a_state_that_could_not_be_restored_is_tried_again_on_revival() {
     assert_eq!(again.control_value(EPIANO_DECAY), Some(0.75));
 }
 
+/// UI が送った atom のメッセージは、`run` に渡るまで「処理を待っている編集」(渡さないと、保存する設定に入らない)。
+#[test]
+fn a_message_from_the_ui_waits_for_the_next_run() {
+    unsafe extern "C" fn connect(_: LV2_Handle, _: u32, _: *mut c_void) {}
+    unsafe extern "C" fn run(_: LV2_Handle, _: u32) {}
+    let dir = bundle(&[
+        ("manifest.ttl", "<urn:t:p> a lv2:Plugin ; lv2:binary <p.so> ; rdfs:seeAlso <p.ttl> ."),
+        (
+            "p.ttl",
+            "<urn:t:p> doap:name \"T\" ; lv2:port [ a <http://lv2plug.in/ns/ext/atom#AtomPort> , lv2:InputPort ; \
+             lv2:index 0 ; lv2:symbol \"i\" ; lv2:name \"i\" ] .",
+        ),
+    ]);
+    let world = Lv2World::of_bundle(dir.path());
+    let layout = Arc::new(PortLayout::read(&world, world.find_plugin("urn:t:p", dir.path()).unwrap(), 48_000.0).unwrap());
+    let shared = ControlShared::new(&layout);
+    let (link, dsp, ring) = UiLink::new(Arc::clone(&layout), Arc::clone(&shared), HostCallbacks::noop(), world.urids.event_transfer);
+    let descriptor = LV2_Descriptor {
+        URI: c"urn:t:p".as_ptr(),
+        instantiate: None,
+        connect_port: Some(connect),
+        activate: None,
+        run: Some(run),
+        deactivate: None,
+        cleanup: None,
+        extension_data: None,
+    };
+    let inst = RtInstance { descriptor: &raw const descriptor, handle: std::ptr::null_mut() };
+    let time = TimeUrids::new(world.urid(), &world.urids);
+    let mut half = Lv2AudioHalf::new(inst, None, layout, shared, world.urids, time, Some((dsp, ring)));
+    half.on_activate(48_000.0, FRAMES);
+    half.set_processing(true);
+    assert!(!link.has_unprocessed_atoms());
+    link.ui_writes_atom(0, world.urids.atom_object, &[0; 8]);
+    assert!(link.has_unprocessed_atoms());
+    half.process(FRAMES, &[], &[], &[], &[], &transport()).unwrap();
+    assert!(!link.has_unprocessed_atoms());
+}
+
 /// 毎回の `run` で `state:StateChanged` を 1 つ出すプラグイン。
 struct Notifier {
     out: *mut c_void,

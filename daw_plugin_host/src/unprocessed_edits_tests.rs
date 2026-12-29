@@ -22,7 +22,7 @@ use crate::PluginHost;
 use crate::module_cache::ClapModule;
 use crate::tests::test_host;
 use crate::vst3_plugin_tests::fake_vst3::Model;
-use crate::vst3_plugin_tests::{split_module, turn};
+use crate::vst3_plugin_tests::{split_module, stopped, turn};
 
 /// 実在する file (VST3 の読み込みは path を確かめる)。中身は読まない。
 const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
@@ -188,6 +188,49 @@ fn saving_includes_an_unprocessed_vst3_edit() {
     assert!(host.is_attached(device(7_801)), "並びに戻す");
     saved(&mut host);
     assert_eq!(model.blocks.borrow().len(), 1, "編集が無ければ処理させない");
+}
+
+/// 1 block に載り切らない数を一度に動かしても、保存する設定に全部入る (プリセットを切り替えた直後など)。
+#[test]
+fn saving_includes_more_vst3_edits_than_the_host_can_pass_in_a_few_blocks() {
+    const PARAMS: usize = 3_000;
+    let mut test = test_host();
+    let model = Model::with_params(PARAMS);
+    let module = split_module(&model);
+    test.0.modules.seed(Path::new(PATH), Some(&module), None);
+    load(&mut test, device(7_804), PluginFormat::Vst3, "");
+    let mut host = test.0;
+    (0..PARAMS as u32).for_each(|id| turn(&model, id, 0.75));
+    assert!(saved(&mut host) == 0.75f64.to_le_bytes().repeat(PARAMS));
+}
+
+/// 鳴っている plugin では、続く block が全部の編集を受け取るまで待ってから取り出す。
+#[test]
+fn saving_waits_until_a_playing_vst3_has_taken_every_edit() {
+    const PARAMS: usize = 100;
+    let mut test = test_host();
+    let model = Model::with_params(PARAMS);
+    let module = split_module(&model);
+    test.0.modules.seed(Path::new(PATH), Some(&module), None);
+    const DEVICE: DeviceAddr = device(7_805);
+    load(&mut test, DEVICE, PluginFormat::Vst3, "");
+    let mut host = test.0;
+    (0..PARAMS as u32).for_each(|id| turn(&model, id, 0.75));
+    let half = host.instances[&DEVICE].plugin.audio_half();
+    let worker = std::thread::spawn(move || {
+        // 100 個は 2 block で渡る。
+        for _ in 0..2 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            // SAFETY: この間 plugin-main は `settle_edits` で待っていて、plugin にも `model` にも触らない。
+            let audio = unsafe { half.get() };
+            crate::audio_thread::as_audio_thread(|| audio.process(64, &[], &[], &[], &[], &stopped())).unwrap();
+            half.count_block();
+        }
+    });
+    let saved = saved(&mut host);
+    worker.join().unwrap();
+    assert!(saved == 0.75f64.to_le_bytes().repeat(PARAMS));
+    assert_eq!(*model.blocks.borrow(), [64, 64], "並びから外して処理させない");
 }
 
 /// [`saving_includes_an_unprocessed_vst3_edit`] の CLAP の側。

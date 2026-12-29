@@ -597,18 +597,54 @@ fn rt_param_to_event(ev: RtParamEvent) -> PluginEvent {
     }
 }
 
+/// [`drain_param_events`] の置き場。worker は 1 つを使い回す (RT で確保しない)。
+struct ParamScratch {
+    touches: Vec<u32>,
+    values: Vec<(u32, f64)>,
+    releases: Vec<u32>,
+}
+
+impl ParamScratch {
+    fn new() -> Self {
+        Self { touches: Vec::with_capacity(64), values: Vec::with_capacity(common::process_data::MAX_EVENTS), releases: Vec::with_capacity(64) }
+    }
+}
+
+/// 直前の `process()` が出した param の event を `push` へ渡す (RT)。`push` は入ったかを返す。
+fn drain_param_events(
+    half: &mut dyn crate::plugin_instance::AudioProcessorHalf,
+    device: DeviceAddr,
+    scratch: &mut ParamScratch,
+    mut push: impl FnMut(RtParamEvent) -> bool,
+) {
+    let ParamScratch { touches, values, releases } = scratch;
+    half.drain_out_param_touches_into(touches);
+    half.drain_out_param_values_into(values);
+    half.drain_out_param_releases_into(releases);
+    // r.md #160: 値より先に積む (ring が満杯に近いとき、「未保存」の印の方を残す)。積めなければ次の
+    // buffer でもう一度 (値の event と違い、落とすと取り返せない)。
+    if half.take_out_user_edit() && !push(RtParamEvent { kind: RtParamKind::Edited, device, param_id: 0, value: 0.0 }) {
+        half.retry_out_user_edit();
+    }
+    for param_id in touches.drain(..) {
+        push(RtParamEvent { kind: RtParamKind::Touch, device, param_id, value: 0.0 });
+    }
+    for (param_id, value) in values.drain(..) {
+        push(RtParamEvent { kind: RtParamKind::Value, device, param_id, value });
+    }
+    for param_id in releases.drain(..) {
+        push(RtParamEvent { kind: RtParamKind::Release, device, param_id, value: 0.0 });
+    }
+}
+
 /// 直前の `process()` が出した param の event (plugin-main が自分で処理させたとき。worker は ring で送る)。
 pub(crate) fn take_param_events(half: &mut dyn crate::plugin_instance::AudioProcessorHalf, device: DeviceAddr) -> Vec<PluginEvent> {
-    let event = |kind, param_id, value| rt_param_to_event(RtParamEvent { kind, device, param_id, value });
-    let (mut touches, mut values, mut releases) = (Vec::new(), Vec::new(), Vec::new());
-    half.drain_out_param_touches_into(&mut touches);
-    half.drain_out_param_values_into(&mut values);
-    half.drain_out_param_releases_into(&mut releases);
-    let edited = half.take_out_user_edit().then(|| event(RtParamKind::Edited, 0, 0.0));
-    let touches = touches.into_iter().map(|id| event(RtParamKind::Touch, id, 0.0));
-    let values = values.into_iter().map(|(id, value)| event(RtParamKind::Value, id, value));
-    let releases = releases.into_iter().map(|id| event(RtParamKind::Release, id, 0.0));
-    edited.into_iter().chain(touches).chain(values).chain(releases).collect()
+    let mut out = Vec::new();
+    drain_param_events(half, device, &mut ParamScratch::new(), |ev| {
+        out.push(rt_param_to_event(ev));
+        true
+    });
+    out
 }
 
 /// drain thread 本体: 全 worker ring を poll し、 拾った param event を
@@ -917,9 +953,7 @@ fn run_worker(
     let mut param_events_in: Vec<crate::plugin_instance::TimedParamEvent> =
         Vec::with_capacity(common::process_data::MAX_RT_EVENT_BUFFER);
     let mut events_out: Vec<TimedNoteEvent> = Vec::with_capacity(common::process_data::MAX_EVENTS);
-    let mut out_param_touches: Vec<u32> = Vec::with_capacity(64);
-    let mut out_param_values: Vec<(u32, f64)> = Vec::with_capacity(common::process_data::MAX_EVENTS);
-    let mut out_param_releases: Vec<u32> = Vec::with_capacity(64);
+    let mut param_scratch = ParamScratch::new();
     let Some(channel) = bridge.bridge().channels.get(idx as usize) else { return };
     // 直前に終えた依頼と、次の依頼を回って待つ時間 (直前の buffer 周期から)。
     let mut last = channel.host_start(generation);
@@ -1111,50 +1145,8 @@ fn run_worker(
             // Drain plugin output events back into the shmem.
             events_out.clear();
             plugin.drain_out_notes_into(&mut events_out);
-            // Drain plugin-emitted param touches / values / releases into the
-            // per-worker SPSC ring (alloc/lock/syscall なし、 満杯時 drop)。
-            out_param_touches.clear();
-            out_param_values.clear();
-            out_param_releases.clear();
-            plugin.drain_out_param_touches_into(&mut out_param_touches);
-            plugin.drain_out_param_values_into(&mut out_param_values);
-            plugin.drain_out_param_releases_into(&mut out_param_releases);
-            // r.md #160: 値より先に積む (ring が満杯に近いとき、「未保存」の印の方を残す)。積めなければ次の
-            // buffer でもう一度 (値の event と違い、落とすと取り返せない)。
-            if plugin.take_out_user_edit()
-                && !outbox.params.push(RtParamEvent { kind: RtParamKind::Edited, device, param_id: 0, value: 0.0 })
-            {
-                plugin.retry_out_user_edit();
-            }
-            if !out_param_touches.is_empty()
-                || !out_param_values.is_empty()
-                || !out_param_releases.is_empty()
-            {
-                for param_id in out_param_touches.drain(..) {
-                    outbox.params.push(RtParamEvent {
-                        kind: RtParamKind::Touch,
-                        device,
-                        param_id,
-                        value: 0.0,
-                    });
-                }
-                for (param_id, value) in out_param_values.drain(..) {
-                    outbox.params.push(RtParamEvent {
-                        kind: RtParamKind::Value,
-                        device,
-                        param_id,
-                        value,
-                    });
-                }
-                for param_id in out_param_releases.drain(..) {
-                    outbox.params.push(RtParamEvent {
-                        kind: RtParamKind::Release,
-                        device,
-                        param_id,
-                        value: 0.0,
-                    });
-                }
-            }
+            // param の event は per-worker の SPSC ring へ (alloc/lock/syscall なし、 満杯時 drop)。
+            drain_param_events(plugin, device, &mut param_scratch, |ev| outbox.params.push(ev));
             pd.n_events_out = 0;
             for tev in &events_out {
                 if pd.n_events_out as usize >= common::process_data::MAX_EVENTS {

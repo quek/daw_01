@@ -237,7 +237,6 @@ impl AppData {
             PluginEvent::SlotPluginLost { device: DeviceAddr { device_id, .. }, reason } => {
                 self.on_plugin_silenced(device_id, PluginProblem::Lost(reason));
             }
-            PluginEvent::SlotPluginState { .. } => {}
             PluginEvent::AllPluginStates { request, entries, .. } => {
                 self.on_all_states_from_child(request, entries);
             }
