@@ -7,7 +7,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use daw_gui::app::AppData;
 use daw_gui::event_launcher::{LauncherPane, LauncherRow};
-use daw_gui::state::LauncherFocus;
+use daw_gui::state::{LauncherFocus, RenameSurface, RenameTarget};
 use daw_gui::view::mixer_launcher::{BUTTON_ROW_H, CELL_H, DEFAULT_ROWS};
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{ClipboardProvider, FrameInput, PointerFrame, UiHost};
@@ -588,4 +588,76 @@ fn 格子の上のホイールは縦にも横にも効く() {
     assert_eq!(wheel((-30.0, 0.0), false), (5, 30.0));
     assert_eq!(wheel((0.0, -40.0), true), (5, 70.0));
     assert_eq!(wheel((0.0, -100_000.0), false), (512 - DEFAULT_ROWS as usize, 70.0));
+}
+
+impl Grid {
+    fn click(&mut self, pos: (f32, f32), modifiers: Modifiers) {
+        self.press(pos, modifiers);
+        self.release(pos);
+    }
+
+    /// `pos` を掴んで `to` まで運んで離す。
+    fn carry(&mut self, pos: (f32, f32), to: (f32, f32)) {
+        self.press(pos, Modifiers::default());
+        self.drag_to(to);
+        self.release(to);
+    }
+
+    /// 4 番以降のシーンを `last` 番まで足す。
+    fn add_scenes(&mut self, last: u32) {
+        self.app.edit_song(|song| {
+            while song.scenes.len() < last as usize {
+                song.push_scene();
+            }
+        });
+    }
+}
+
+/// シーンを選んでいれば Ctrl+A は全部のシーンを選び (ポインタがアレンジの上でも)、Esc は選択を外し、F2 はそのシーンの
+/// 改名になる。
+#[test]
+fn 選んだシーンに全選択と取り消しと改名が効く() {
+    let mut g = Grid::open();
+    let head = g.head(1);
+    for over in [head, (head.0, g.origin.1 - 60.0)] {
+        g.click(head, Modifiers::default());
+        g.key_at(over, PhysicalKey::Char('A'), CTRL);
+        assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 2, 3]);
+        assert!(g.app.cur.selection.time.is_none(), "アレンジの範囲は張らない");
+        g.key_at(over, PhysicalKey::Escape, Modifiers::default());
+        assert!(g.app.cur.selection.selected_scene_ids.is_empty());
+        g.key_at(over, PhysicalKey::Delete, Modifiers::default());
+        assert_eq!(g.scene_ids(), [1, 2, 3], "外した後の Delete は消さない");
+    }
+    // 見出しがスクロールで隠れていても、見える所まで送って入力欄を出す。
+    g.add_scenes(20);
+    g.click(head, Modifiers::default());
+    g.app.cur.view.look.mixer_launcher_scroll = 10;
+    g.key_at(head, PhysicalKey::F(2), Modifiers::default());
+    let renaming = g.app.cur.peph.inline_rename.as_ref().map(|r| (r.target, r.surface));
+    assert_eq!(renaming, Some((RenameTarget::Scene(2), RenameSurface::Mixer)));
+    g.frame(PointerFrame::default());
+    assert!(g.app.cur.view.look.mixer_launcher_scroll <= 1);
+}
+
+/// 格子の下で離すと、見えている下の端に入る (画面の外の行へは入らない)。選んだものの 1 つを掴めば、選んだ全部を並び順の
+/// まま運ぶ。選んでいないものを掴めばそれだけ。
+#[test]
+fn 見出しは選んだ全部を見えている端まで運ぶ() {
+    let mut g = Grid::open();
+    g.add_scenes(12);
+    let below = (g.scene_x + 50.0, g.buttons_y() + 100.0);
+    g.carry(g.head(0), below);
+    assert_eq!(g.scene_ids(), [2, 3, 4, 5, 6, 7, 8, 1, 9, 10, 11, 12], "見えている 8 行の下の端");
+
+    let (third, fifth) = (g.head(2), g.head(4));
+    g.click(fifth, Modifiers::default());
+    g.click(third, CTRL);
+    g.carry(fifth, (third.0, g.head(0).1 - CELL_H * 0.4));
+    assert_eq!(g.scene_ids(), [4, 6, 2, 3, 5, 7, 8, 1, 9, 10, 11, 12], "選んだ順でなく並びの順");
+    g.app.handle_event(daw_gui::app::AppEvent::Undo);
+    assert_eq!(g.scene_ids()[..3], [2, 3, 4], "1 回で戻る");
+
+    g.carry(g.head(0), (third.0, g.head(1).1 + CELL_H * 0.4));
+    assert_eq!(g.scene_ids()[..3], [3, 2, 4], "選んでいないものはそれだけ");
 }

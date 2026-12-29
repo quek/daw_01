@@ -42,7 +42,7 @@ fn drop_of(f: &ArrangementFrame<'_>, sd: &SceneDragSession) -> SceneDrop {
 /// 並べ替えの落とし先 (列の境目)。
 fn drop_gap(f: &ArrangementFrame<'_>, x: f32) -> u32 {
     let l = &f.launcher;
-    scene_head::reorder_gap((x - l.grid.x) / l.col_w.max(1.0) + l.scroll_scene, f.launcher_view.scenes.len())
+    scene_head::reorder_gap(x - l.grid.x, l.grid.w, l.col_w, l.scroll_scene, f.launcher_view.scenes.len())
 }
 
 /// release の確定。
@@ -56,8 +56,8 @@ pub(super) fn commit(f: &ArrangementFrame<'_>, sd: &SceneDragSession, response: 
             range: sd.last_shift,
         },
         SceneDrop::Reorder(gap) => {
-            let Some(to_index) = sd.landing(gap) else { return };
-            LauncherIntent::ReorderScene { scene_id, to_index }
+            let Some(scene_ids) = sd.reorder(&f.launcher_view.scenes, gap) else { return };
+            LauncherIntent::ReorderScenes { scene_ids, gap }
         }
         SceneDrop::Arranger(to_start_beat) => LauncherIntent::DropSceneToArranger {
             scene_id,

@@ -64,6 +64,7 @@ pub(crate) fn build_app_with_audio(theme: &str) -> (AppData, UnboundedReceiver<A
     let mut song: common::model::Song = serde_json::from_value(song).expect("song");
     song.ensure_ids();
     song.ensure_clip_contents();
+    song.normalize_session();
     app.cur.song_doc.replace_song(song);
     app.cur.view.look.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
     (app, audio_rx)

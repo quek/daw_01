@@ -82,6 +82,7 @@ pub mod launcher_cells_automation;
 pub mod launcher_clipboard;
 /// 列 (シーン) を丸ごとアレンジへ置く (見出しのドラッグ)。
 pub mod launcher_scene_drop;
+pub mod launcher_scenes;
 /// r.md #165: 開いたときに読み込めなかったものの一覧を確定する口 (記録は `state::load_report`)。
 pub mod load_report;
 pub mod loudness;

@@ -297,7 +297,7 @@ pub enum LauncherIntent {
     /// セル本体クリックによる選択。`additive` = `Ctrl`、`range` = `Shift`。
     SelectCell { cell: LauncherCellKey, additive: bool, range: bool },
     /// シーン見出しの本体を **短くクリック**した = 列 (シーン) の選択。
-    /// 動かせば並べ替え (`ReorderScene`) かアレンジへの drop (`DropSceneToArranger`) になるので、
+    /// 動かせば並べ替え (`ReorderScenes`) かアレンジへの drop (`DropSceneToArranger`) になるので、
     /// セル本体の drag → 選択への格下げと同じ修飾キー規約を通る。
     SelectScene { scene_id: u32, additive: bool, range: bool },
     /// 空セルのダブルクリック → 空クリップを作る。
@@ -313,7 +313,7 @@ pub enum LauncherIntent {
     /// セルをアレンジのレーンへ落とした。
     DropCellsToArranger { drops: Vec<CellToClipDrop>, mode: ClipCopyMode },
     /// シーン列を並べ替えた (`scene_id` を表示順 `to_index` へ)。
-    ReorderScene { scene_id: u32, to_index: u32 },
+    ReorderScenes { scene_ids: Vec<u32>, gap: u32 },
     /// シーンの見出しをアレンジへ落とした (列のセルを全部、それぞれの行の `to_start_beat` へ)。
     DropSceneToArranger { scene_id: u32, to_start_beat: f64, mode: ClipCopyMode },
 }

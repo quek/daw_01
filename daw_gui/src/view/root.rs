@@ -10,6 +10,7 @@ use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, EditSurface};
+use crate::event_launcher::LauncherPane;
 use crate::event::NudgeStep;
 use crate::event_device::DeviceEvent;
 use crate::event_launcher::{LauncherCellKey, LauncherEvent};
@@ -319,7 +320,7 @@ fn draw_project_xfer_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
     ui.label_at("project_xfer_label", &label, chip.x + 8.0, chip.y + 5.0, 11.0, core.text);
 }
 
-/// `F2`: clip が選択されていれば clip rename、そうでなければ (track header のみ選択 / フォーカス時) cursor track の
+/// `F2`: シーンを選んだところならシーン、clip が選択されていれば clip rename、そうでなければ (track header のみ選択 / フォーカス時) cursor track の
 /// 名前を rename。どちらも単一対象 (selected_clip = 末尾カーソル clip、track は cursor_track_index)。track header の
 /// double-click が効かない場面でも F2 で確実に rename を開始できる。
 ///
@@ -327,11 +328,21 @@ fn draw_project_xfer_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
 /// なら Mixer が見える位置へ送る — `mixer_strips::reveal_renaming_strip`)。アレンジを畳んでいる間は、アレンジにしか
 /// 出ないクリップ名を改名せず、トラック名は Mixer に出す (Mixer も閉じていれば何もしない — 見えない改名は Esc まで
 /// Delete / コピー / 貼り付けを止める)。
-fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_active: bool) {
+fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, edit_surface: Option<EditSurface>, mixer_active: bool) {
     if !ui.take_shortcut("daw.rename_clip") {
         return;
     }
     let arrangement = app.arrangement_shown();
+    // シーンが最後に選んだものなら、その見出しに (ポインタのある面。見出しが無ければもう片方)。
+    if edit_surface == Some(EditSurface::Scenes) {
+        let panes = if mixer_active { [LauncherPane::Mixer, LauncherPane::Band] } else { [LauncherPane::Band, LauncherPane::Mixer] };
+        let shown = panes.into_iter().find(|p| app.launcher_pane_shown(*p));
+        if let (Some(pane), Some(&id)) = (shown, app.cur.selection.selected_scene_ids.last()) {
+            let (target, surface) = (RenameTarget::Scene(id), pane.surface());
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::BeginRename { target, surface })));
+        }
+        return;
+    }
     // セルを選んでいれば、最後に触った面 (見えていなければもう片方) のセルに入力欄を出す。
     if app.has_live_launcher_cells() {
         let last = app.cur.launcher.focus_pane;
@@ -1111,7 +1122,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // rename は単一対象なので selected_clip (= 末尾カーソル clip) を使う。
     // 選択 clip が無ければ no-op。 text_input focus 中は gui_01 が shortcut を
     // 抑制するので rename 編集中の F2 は発火しない。
-    dispatch_rename_key(app, ui, mixer_active);
+    dispatch_rename_key(app, ui, surface, mixer_active);
 
     // ----- Automation: A キー (gui_01 #028 §7.3) ----------------------------
     // last-touched parameter (volume / pan / lane default knob 操作で更新) の
@@ -1296,6 +1307,7 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
         } else if app.cur.selection.time.is_some()
             || !app.cur.selection.opened.clips.is_empty()
             || !app.cur.selection.selected_launcher_cells.is_empty()
+            || !app.cur.selection.selected_scene_ids.is_empty()
             // 空セルに居るランチャーの焦点 (選択集合は空でも選択と同じ枠が出ている) も Esc で外す。
             || app.launcher_focus_ring().is_some()
             || !app.selected_note_ids().is_empty()

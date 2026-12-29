@@ -33,8 +33,11 @@ pub(super) fn reveal(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFra
 }
 
 /// 矢印で焦点を動かした直後のフレームだけ、焦点のセルが帯の中に見えるまで横 (シーン) と縦 (行) をスクロールする
-/// (Mixer の格子で動かしたときも — 焦点は両面で 1 つ)。追ったら印を下ろす。
+/// (Mixer の格子で動かしたときも — 焦点は両面で 1 つ)。追ったら印を下ろす。帯で改名を始めたシーンの見出しも見せる。
 pub(crate) fn follow_focus(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame<'_>) {
+    if let Some(i) = super::scene_head::rename_to_reveal(app, ui, LauncherPane::Band.surface()) {
+        reveal(ui, app, f, (i, i + 1), None);
+    }
     if !f.launcher_view.focus_reveal {
         return;
     }

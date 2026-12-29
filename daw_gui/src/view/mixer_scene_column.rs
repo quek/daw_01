@@ -72,8 +72,7 @@ fn head(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, index: usize, 
             && ml::pressed(ui, drag_wid(), r, view.handle)
             && let Some(pos) = pos
         {
-            #[allow(clippy::cast_possible_truncation)]
-            let session = SceneDragSession::begin(scene.id, index as u32, pos, m);
+            let session = SceneDragSession::begin(scene.id, pos, m);
             *ui.widget_state(drag_wid()) = Some(session);
         }
     }
@@ -111,16 +110,18 @@ fn drag(ui: &mut Ui<'_, AppData>, view: &View<'_>, grid: Rect, pane: Rect) {
     if !pane.contains(x, y) {
         return;
     }
+    // 段が格子より低いと、格子の下は見えていない。
+    let seen_h = grid.h.min(pane.y + pane.h - grid.y);
     #[allow(clippy::cast_precision_loss)]
-    let gap = scene_head::reorder_gap((y - grid.y) / CELL_H + view.first_row as f32, view.scenes.len());
+    let gap = scene_head::reorder_gap(y - grid.y, seen_h, CELL_H, view.first_row as f32, view.scenes.len());
     if released {
-        if let Some(to) = d.landing(gap) {
-            ml::send(ui, LauncherEvent::MoveScene { scene_id: d.scene_id, to_index: to as usize });
+        if let Some(scene_ids) = d.reorder(&view.scenes, gap) {
+            ml::send(ui, LauncherEvent::MoveScenes { scene_ids, gap: gap as usize });
         }
         return;
     }
     ui.set_cursor(CursorIcon::Move);
     let h = view.style.reorder_drop_indicator_h;
-    let line = row_y(view, grid, gap as usize).clamp(grid.y, grid.y + grid.h);
+    let line = row_y(view, grid, gap as usize).clamp(grid.y, grid.y + seen_h);
     fill(ui, Rect { x: pane.x, y: line - h * 0.5, w: pane.w, h }, view.style.reorder_drop_indicator);
 }

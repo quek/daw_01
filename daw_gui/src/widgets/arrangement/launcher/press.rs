@@ -25,7 +25,7 @@ pub(super) enum Zone {
     /// シーン見出しの ▶ (実体の無い列は `scene_id == 0`)。
     SceneLaunch { scene_id: u32, index: u32 },
     /// シーン見出しの本体 (ドラッグで並べ替え / アレンジへ置く)。
-    SceneBody { scene_id: u32, index: u32 },
+    SceneBody { scene_id: u32 },
     /// 行の停止列。
     RowStop(ArrangementRowKey),
     /// 行の返す列。
@@ -106,7 +106,7 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
             // 列を足したいときは右クリックメニュー (「シーンを追加」) が担う。
             return None;
         }
-        return Some(Zone::SceneBody { scene_id, index });
+        return Some(Zone::SceneBody { scene_id });
     }
     let row = layout::row_at_y(f, y)?;
     // マスター行はクリップを持たないので、停止 / 返す / セルのどれも押せない
@@ -223,8 +223,8 @@ pub(crate) fn dispatch(
             s.held_button = Some(LauncherButton::Scene(index));
             claim.session = true;
         }
-        Zone::SceneBody { scene_id, index } => {
-            s.scene_drag = Some(SceneDragSession::begin(scene_id, index, (px, py), hit_modifiers));
+        Zone::SceneBody { scene_id } => {
+            s.scene_drag = Some(SceneDragSession::begin(scene_id, (px, py), hit_modifiers));
             claim.session = true;
         }
         Zone::CellLaunch(cell) => {

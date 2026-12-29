@@ -124,7 +124,7 @@ pub(crate) fn dispatch_launcher_keys(
 }
 
 /// `Ctrl+A` (既存 name = `select_all`) をランチャーが取るか。取ったら
-/// **セルを全部選択**して `true` を返す (呼び側は従来の文脈別全選択へ落とさない)。
+/// **セルを全部選択** (直近にシーンを選んでいれば、シーンを全部選択) して `true` を返す (呼び側は従来の文脈別全選択へ落とさない)。
 ///
 /// これが無いと帯の上での `Ctrl+A` が `SelectAllArrangement` に落ち、アレンジの
 /// 時間範囲が張られて `last_edit_select` が範囲面へ移る — 画面上は何も変わらないのに
@@ -143,6 +143,11 @@ pub(crate) fn select_all_cells_if_launcher(
     ui: &mut Ui<'_, AppData>,
     surface: Option<EditSurface>,
 ) -> bool {
+    // シーンを選んでいれば、ポインタの場所によらずシーンの全選択 (続く Delete が別の面のものを消さないように)。
+    if surface == Some(EditSurface::Scenes) {
+        ui.push_edit(Edit::mutate(AppData::select_all_scenes));
+        return true;
+    }
     // **ここだけポインタが先**。`Ctrl+A` は選択を*作る*操作なので、既存の文脈別
     // 全選択と同じく「いまどこを指しているか」が文脈 (選択前なので非空集合では
     // 振り分けられない、`root.rs` の `select_all` の doc)。 last-wins だけで判定

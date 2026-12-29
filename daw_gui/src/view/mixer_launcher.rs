@@ -35,7 +35,7 @@ use crate::widgets::arrangement::ArrangementStyle;
 use crate::widgets::arrangement::launcher::build::{CellShares, group_columns, lane_cell_view, track_cell_view};
 use crate::widgets::arrangement::launcher::cell_face::{CellBody, CellDraw, CellFace, INLINE_NAME_FONT as FONT, draw_filled_cell, queued_for_cell};
 use crate::widgets::arrangement::launcher::parts::{self, CellTouch};
-use crate::widgets::arrangement::launcher::scene_head::scene_views;
+use crate::widgets::arrangement::launcher::scene_head::{rename_to_reveal, scene_views};
 use crate::widgets::arrangement::launcher::{GroupColumns, LauncherCellView, LauncherSceneView, MAX_SCROLL_SCENES, QueuedView};
 use crate::widgets::select_modifier::SelectModifier;
 
@@ -873,7 +873,7 @@ pub(crate) fn reveal_x(ui: &mut Ui<'_, AppData>, (scroll_id, viewport_w): (&str,
 /// 矢印で焦点を動かした直後のフレームだけ (`LauncherUiState::focus_reveal_pending`)、焦点のセルが見えるまで格子の行・
 /// ストリップの横・マスターのレーンの固定域の横をスクロールし、追ったら印を下ろす (帯で動かしたときも — 焦点は両面で
 /// 1 つ。帯の `launcher::reveal::follow_focus` と同じ規則)。`strips` / `master` = (横スクロールの id, 窓の幅)。
-/// ストリップを描く前に呼ぶ。
+/// ストリップを描く前に呼ぶ。Mixer で改名を始めたシーンの見出しも見せる。
 pub fn follow_focus(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
@@ -882,6 +882,9 @@ pub fn follow_focus(
     strips: (&str, f32),
     master: (&str, f32),
 ) {
+    if let Some(i) = rename_to_reveal(app, ui, LauncherPane::Mixer.surface()) {
+        reveal_rows(app, ui, view, i, i + 1);
+    }
     if !app.cur.launcher.focus_reveal_pending[LauncherPane::Mixer as usize] {
         return;
     }

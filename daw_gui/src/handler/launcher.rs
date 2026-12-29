@@ -285,7 +285,7 @@ impl AppData {
             E::AddSceneAt(index) => self.add_scene_at(index),
             E::DeleteScenes(ids) => self.delete_scenes(&ids),
             E::DuplicateScenes { scene_ids, unique } => self.duplicate_scenes(&scene_ids, unique),
-            E::MoveScene { scene_id, to_index } => self.move_scene(scene_id, to_index),
+            E::MoveScenes { scene_ids, gap } => self.move_scenes(&scene_ids, gap),
             E::SetSceneColor { scene_id, color } => self.set_scene_color(scene_id, color),
             E::CaptureScene => self.capture_scene(),
             E::SetSceneFollow { scene_ids, edit } => self.set_scene_follow(&scene_ids, edit),
@@ -994,44 +994,6 @@ impl AppData {
         self.cur.song_doc.song().scenes.iter().map(|s| s.id).collect()
     }
 
-    /// シーン見出しの click による列選択 (無修飾 = 置換 / Ctrl = トグル / Shift = 範囲)。
-    ///
-    /// **セルの選択は落とす。** 列とセルはインスペクタの同じ面 (ローンチ) を使うので、
-    /// 両方が非空だと「セルの設定」と「列の設定」が同時に出て、どちらを触っているのか
-    /// 分からなくなる (`SelectionState::selected_scene_ids` の doc)。
-    ///
-    /// 範囲は表示順の連続区間 (トラック / セクションと同じ 1 次元の面)。
-    pub fn select_scene(&mut self, scene_id: u32, modifier: SelectModifier) {
-        let order = self.scene_ids();
-        if !order.contains(&scene_id) {
-            return;
-        }
-        let anchor = self.cur.selection.scene_anchor;
-        let next = modifier.resolve(&self.cur.selection.selected_scene_ids, scene_id, || {
-            let a = anchor?;
-            crate::widgets::select_modifier::range_ordered(&order, a, scene_id)
-        });
-        self.cur.selection.selected_scene_ids = next;
-        if modifier.updates_anchor() {
-            self.cur.selection.scene_anchor = Some(scene_id);
-        }
-        if self.cur.selection.selected_scene_ids.is_empty() {
-            // 空になったら、自分が立てたタグだけ降ろす (`select_track` と同じ作法)。
-            // 残すと `edit_surface` が「タグはあるが面は空」で `None` を返し続け、
-            // Delete が無反応になる。
-            if self.cur.selection.last_edit_select == Some(crate::app::EditSurface::Scenes) {
-                self.cur.selection.last_edit_select = None;
-            }
-            return;
-        }
-        // **直近確定面を列へ移す** ([[feedback_selection_action_last_wins]])。
-        // これを書かないと、列を選んでも `last_edit_select` が前の面 (アレンジの
-        // 範囲など) を指したままになり、続く Delete がそちらを消す。
-        self.cur.selection.last_edit_select = Some(crate::app::EditSurface::Scenes);
-        // 列を選んだらセル側は空にする (上記の排他)。
-        self.drop_cell_selection();
-    }
-
     /// 行 `row` の列 `scene_id` にあるセル。
     #[must_use]
     pub fn cell_in_row_at_scene(&self, row: LauncherRow, scene_id: u32) -> Option<LauncherCellKey> {
@@ -1235,22 +1197,6 @@ impl AppData {
             let before = song.scenes.len();
             song.ensure_scene_at(index);
             song.scenes.len() != before
-        });
-    }
-
-    /// 列を表示順で `to_index` へ動かす (見出しのドラッグ)。
-    pub fn move_scene(&mut self, scene_id: u32, to_index: usize) {
-        self.edit_song_checked(|song| {
-            let Some(from) = song.scene_index(scene_id) else {
-                return false;
-            };
-            let to = to_index.min(song.scenes.len().saturating_sub(1));
-            if from == to {
-                return false;
-            }
-            let s = song.scenes.remove(from);
-            song.scenes.insert(to, s);
-            true
         });
     }
 

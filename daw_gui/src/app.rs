@@ -979,6 +979,7 @@ impl AppData {
                 // 居る焦点の枠と、それが掴んでいた矢印 / `Enter` を離す)。
                 self.cur.selection.launcher_cell_anchor = None;
                 self.cur.launcher.focus = None;
+                self.drop_scene_selection();
             }
             AppEvent::ResizeClip {
                 target,

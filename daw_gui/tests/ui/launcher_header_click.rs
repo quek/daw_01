@@ -397,7 +397,7 @@ fn 見出しはアレンジの上で離すとアレンジへ置く() {
     let (_, intents) = drop_at((grid.x + 110.0, grid.y + 60.0));
     assert_eq!(intents, [], "隣との境目は今の位置のまま");
     let (dragging, intents) = drop_at((grid.x + 96.0 * 1.8, grid.y + 60.0));
-    assert_eq!(intents, [LauncherIntent::ReorderScene { scene_id, to_index: 1 }], "帯の中は並べ替え");
+    assert_eq!(intents, [LauncherIntent::ReorderScenes { scene_ids: vec![scene_id], gap: 2 }], "帯の中は並べ替え");
     let lines: Vec<Rect> = dragging.iter_rects().filter(|r| r.fill == line).map(|r| r.rect).collect();
     assert!(
         matches!(lines[..], [r] if (r.x + r.w * 0.5 - (grid.x + 96.0 * 2.0)).abs() < 0.5),
@@ -418,7 +418,7 @@ fn ランチャーのみの右端ではアレンジへ置かない() {
     let edge = (lanes.x + lanes.w * 0.5, lanes.y + 60.0);
 
     let (_, intents) = drag_head(&mut host, &mut app, edge, Modifiers::default());
-    assert_eq!(intents, [LauncherIntent::ReorderScene { scene_id, to_index: 1 }]);
+    assert_eq!(intents, [LauncherIntent::ReorderScenes { scene_ids: vec![scene_id], gap: 2 }]);
 
     let (cell, _) = drag_cells(&mut host, &mut app);
     drive(&mut host, &mut app, press(cell.x + cell.w - 8.0, cell.y + cell.h * 0.5));
@@ -571,4 +571,26 @@ fn 並べ替えの縦線は格子の外へ出ない() {
     let (dragging, _) = drag_head(&mut host, &mut app, (grid.x + 1.0, grid.y + 60.0), Modifiers::default());
     let lines: Vec<Rect> = dragging.iter_rects().filter(|r| r.fill == line).map(|r| r.rect).collect();
     assert!(matches!(lines[..], [r] if (r.x + r.w * 0.5 - grid.x).abs() < 0.5), "{lines:?} / {grid:?}");
+}
+
+/// 帯の左の外で離すと、隠れている列の先頭ではなく、見えている左の端に入る。
+#[test]
+fn 帯の左の外で離しても見えている端に入る() {
+    let (mut app, _a, _p) = build_app();
+    app.edit_song(|song| {
+        for _ in 0..8 {
+            song.push_scene();
+        }
+    });
+    app.cur.view.look.launcher_scroll_scene = 4.0;
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let resp = drive(&mut host, &mut app, PointerFrame::default());
+    let grid = resp.launcher.grid_rect;
+    let ids: Vec<u32> = app.cur.song_doc.song().scenes.iter().map(|s| s.id).collect();
+    let head = resp.launcher.scene_rects.iter().find(|(id, ..)| *id == ids[6]).expect("見えている見出し").2;
+    drive(&mut host, &mut app, press(body_x(head), head.y + head.h * 0.5));
+    let to = (grid.x - 300.0, grid.y + 60.0);
+    drive(&mut host, &mut app, hold(to.0, to.1));
+    let intents = drive(&mut host, &mut app, release(to.0, to.1)).launcher.intents;
+    assert_eq!(intents, [LauncherIntent::ReorderScenes { scene_ids: vec![ids[6]], gap: 4 }]);
 }

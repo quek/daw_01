@@ -194,10 +194,9 @@ fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
                 mode: drop_mode_of(*mode),
             }
         }
-        LauncherIntent::ReorderScene { scene_id, to_index } => LauncherEvent::MoveScene {
-            scene_id: *scene_id,
-            to_index: *to_index as usize,
-        },
+        LauncherIntent::ReorderScenes { scene_ids, gap } => {
+            LauncherEvent::MoveScenes { scene_ids: scene_ids.clone(), gap: *gap as usize }
+        }
     })
 }
 

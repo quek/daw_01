@@ -4,6 +4,7 @@
 use super::*;
 
 use super::parts::{interactive_indicator, push_launch_glyph};
+use crate::handler::launcher_scenes::moved_order;
 
 /// 曲のシーンの見出し (表示順)。
 pub(crate) fn scene_views(app: &AppData) -> Vec<LauncherSceneView> {
@@ -70,8 +71,6 @@ pub(crate) fn push_scene_head(
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SceneDragSession {
     pub scene_id: u32,
-    /// drag 開始時の表示 index。
-    pub anchor_index: u32,
     pub anchor_mouse: (f32, f32),
     pub last_mouse: (f32, f32),
     /// 修飾キー (セルの drag と同 idiom)。release フレームでは更新しない (`drag` module doc の race)。
@@ -82,10 +81,9 @@ pub(crate) struct SceneDragSession {
 
 impl SceneDragSession {
     #[must_use]
-    pub(crate) fn begin(scene_id: u32, index: u32, pos: (f32, f32), m: daw_ui_platform::Modifiers) -> Self {
+    pub(crate) fn begin(scene_id: u32, pos: (f32, f32), m: daw_ui_platform::Modifiers) -> Self {
         Self {
             scene_id,
-            anchor_index: index,
             anchor_mouse: pos,
             last_mouse: pos,
             last_ctrl: m.ctrl,
@@ -107,18 +105,42 @@ impl SceneDragSession {
         dx.hypot(dy) >= REORDER_DRAG_THRESHOLD_PX
     }
 
-    /// 境目 `gap` ([`reorder_gap`]) で離したときの番号 (`Song::scenes` から抜いた後の位置)。動かないなら `None`。
+    /// 境目 `gap` ([`reorder_gap`]) で離したら動くシーン: 掴んだものが選択に入っていれば選択の全部、なければ 1 つ。並びが
+    /// 変わらないなら `None`。
     #[must_use]
-    pub(crate) fn landing(&self, gap: u32) -> Option<u32> {
-        let to = if gap > self.anchor_index { gap - 1 } else { gap };
-        (to != self.anchor_index).then_some(to)
+    pub(crate) fn reorder(&self, scenes: &[LauncherSceneView], gap: u32) -> Option<Vec<u32>> {
+        let grabbed_selection = scenes.iter().any(|s| s.id == self.scene_id && s.selected);
+        let moves = |s: &&LauncherSceneView| if grabbed_selection { s.selected } else { s.id == self.scene_id };
+        let ids: Vec<u32> = scenes.iter().filter(moves).map(|s| s.id).collect();
+        let order: Vec<u32> = scenes.iter().map(|s| s.id).collect();
+        (moved_order(&order, &ids, gap as usize) != order).then_some(ids)
     }
 }
 
-/// 並べ替えで入る境目 (`0..=scenes`、`g` = 見出し `g` の手前)。いちばん近い境目を取る。`rel` = 並びの先頭からの位置
-/// (見出し 1 つを 1 と数える)。着地の線はこの境目に出し、入る番号は [`SceneDragSession::landing`]。
+/// 並べ替えで入る境目 (`0..=scenes`、`g` = 見出し `g` の手前)。いちばん近い境目を取る。`at` = 格子の先頭の端からの
+/// ポインタの距離、`len` = 格子の見えている長さ、`step` = 見出し 1 つの長さ (px)、`scroll` = 隠れている見出しの数。
+///
+/// 格子の外では見えている端の境目に留める (着地の線もそこに出る。外挿すると、画面の外へ入る)。
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub(crate) fn reorder_gap(rel: f32, scenes: usize) -> u32 {
-    ((rel.max(0.0) + 0.5).floor() as u32).min(scenes as u32)
+pub(crate) fn reorder_gap(at: f32, len: f32, step: f32, scroll: f32, scenes: usize) -> u32 {
+    let rel = at.clamp(0.0, len.max(0.0)) / step.max(1.0) + scroll;
+    ((rel + 0.5).floor() as u32).min(scenes as u32)
+}
+
+/// `surface` でシーンの改名を始めた直後のフレームだけ、そのシーンの表示位置 (見出しが隠れていると入力欄が出ないまま
+/// 改名だけが始まるので、面はここまでスクロールする)。始めた 1 回だけなので、改名中に自分でスクロールしても戻さない。
+pub(crate) fn rename_to_reveal(app: &AppData, ui: &mut Ui<'_, AppData>, surface: crate::state::RenameSurface) -> Option<usize> {
+    #[derive(Default)]
+    struct Seen(Option<u32>);
+    let renaming = app.cur.peph.inline_rename.as_ref().and_then(|r| match r.target {
+        crate::state::RenameTarget::Scene(id) if r.surface == surface => Some(id),
+        _ => None,
+    });
+    let seen = ui.widget_state::<Seen>(daw_ui_core::WidgetId::ROOT.child((b"scene_rename_reveal", surface)));
+    if seen.0 == renaming {
+        return None;
+    }
+    seen.0 = renaming;
+    app.cur.song_doc.song().scene_index(renaming?)
 }
