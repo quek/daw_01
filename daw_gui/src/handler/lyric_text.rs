@@ -14,15 +14,15 @@ impl AppData {
             LyricEvent::OpenEdit { clip, place, caret } => self.open_lyric_edit(clip, place, caret),
             LyricEvent::OpenEditAtSelection => self.open_lyric_edit_at_selection(),
             LyricEvent::Typed { serial, text } => self.lyric_typed(serial, text),
-            LyricEvent::FinishEdit(finish) => self.finish_lyric_edit(finish),
+            LyricEvent::FinishEdit { serial, how } => self.finish_lyric_edit(serial, how),
             LyricEvent::Returned { serial } => self.return_to_lyric_edit(serial),
             LyricEvent::SheetTyped { clip, key, place, text } => self.lyric_sheet_typed(clip, key, place, text),
             LyricEvent::SheetClosed { clip, key, write } => self.close_lyric_sheet(clip, key, write),
-            LyricEvent::SheetReturned { clip, key } => self.return_to_lyric_sheet(clip, key),
+            LyricEvent::SheetReturned { clip, key, place } => self.return_to_lyric_sheet(clip, key, place),
             LyricEvent::Refused { clip } => {
                 self.refuse_lyric_write(clip);
             }
-            LyricEvent::DropLeft => self.drop_left_lyric(),
+            LyricEvent::DropWaiting => self.drop_waiting_lyric(),
             LyricEvent::ReadingsLoaded { readings, queried, answered, .. } => self.apply_lyric_readings(&readings, &queried, answered),
             LyricEvent::SetSubtitleTrack { clips, track } => {
                 for clip in clips {
@@ -35,9 +35,13 @@ impl AppData {
     /// クリップ `clip` の本文を `text` にする。読みの分からない漢字があれば VOICEVOX に聞く
     /// (届くまで、その漢字から先は歌わない)。ロック中トラックは変えない。
     pub(super) fn set_clip_lyric_text(&mut self, clip: ClipKey, text: String) {
-        if self.reject_write_if_pianoroll_locked(clip) {
-            return;
+        if !self.reject_write_if_pianoroll_locked(clip) {
+            self.put_lyric_text(clip, text);
         }
+    }
+
+    /// [`Self::set_clip_lyric_text`] の、書いてよいと分かっているときの中身。
+    pub(super) fn put_lyric_text(&mut self, clip: ClipKey, text: String) {
         self.edit_song_checked(|song| {
             midi_content_mut(song, clip).is_some_and(|c| {
                 let changed = c.lyric_text != text;

@@ -57,7 +57,7 @@ impl Screen {
     }
 
     fn waiting(&self) -> bool {
-        self.app.has_left_lyric()
+        self.app.has_waiting_lyric()
     }
 
     fn undo(&mut self) {
@@ -193,11 +193,11 @@ fn 歌詞タブで待っている行は_全部自分の行に入る() {
     assert_eq!(s.lyric_text(), "あさ\nひる\nよる");
 }
 
-/// 帯と歌詞タブの両方で、違う行を打って待つ。
+/// 帯で打って待っている字は歌詞タブにも見え、続きを打てる。違う行を打てば、両方とも入る。
 #[test]
 fn 帯と歌詞タブの両方で待つ() {
     let dir = tempfile::tempdir().unwrap();
-    for (row, text) in [("ひる", "あxさ\nyひる"), ("あさ", "あxさ\nひる")] {
+    for (row, text) in [("ひる", "あxさ\nyひる"), ("あxさ", "yあxさ\nひる")] {
         let mut s = screen(dir.path(), "あさ\nひる", EditorTab::Clip);
         s.click_strip("さ");
         s.bake(&[OTHER], BounceMode::WithFx);
@@ -210,9 +210,7 @@ fn 帯と歌詞タブの両方で待つ() {
         s.key(PhysicalKey::Char('Y'));
         s.click_away();
         s.baked();
-        // 同じ行を両方で打ったら、先に打った方が入り、もう片方は入れずに知らせる。
         assert_eq!((s.lyric_text().as_str(), s.waiting()), (text, false), "{}", s.status());
-        assert_eq!(s.status().contains("「yあさ」は、書く行が無くなった"), row == "あさ", "{}", s.status());
     }
 }
 
@@ -331,4 +329,215 @@ fn 焼いている間に閉じても_打った字を失わない() {
         assert_eq!((s.lyric_text().as_str(), s.app.offline_render_busy()), ("あxさ", false));
         assert!(s.app.ui_ephemeral.dirty_guard.is_some(), "保存するかを聞く: {}", s.status());
     }
+}
+
+/// 別の歌声トラック 2 を足し、両方のクリップを開いて、[`CLIP`] のトラックをロックできる形にする。
+fn with_second_track(s: &mut Screen) -> ClipKey {
+    let other = ClipKey { track_id: 2, clip_id: 1 };
+    s.app.edit_song(|song| {
+        let content = MidiContent { lyric_text: "よる".into(), ..MidiContent::default() };
+        let content_id = song.alloc_content(ClipContent::Midi(content), String::new());
+        let mut track = song.tracks[0].clone();
+        track.id = other.track_id;
+        track.devices.clear();
+        track.clips = vec![Clip { id: 1, content_id, length_beats: 16.0, ..Clip::default() }];
+        song.tracks.push(track);
+    });
+    s.app.set_clip_selection(vec![CLIP, other]);
+    s.settle();
+    other
+}
+
+/// 歌詞タブで打ってからロックし、外を押して待たせる。
+fn wait_for_lock(s: &mut Screen) {
+    s.click_row("あさ");
+    s.key(PhysicalKey::Home);
+    s.key(PhysicalKey::Char('X'));
+    s.app.cur.view.locked_pr_tracks.insert(CLIP.track_id);
+    s.click_away();
+    assert!(s.waiting() && s.status().contains("トラックのロックを外したら"), "{}", s.status());
+    assert_eq!(s.lyric_text(), "あさ");
+}
+
+/// ロック中に待たせた字があるまま閉じる・終了すると、字を曲に入れてから、保存するかを聞く。
+#[test]
+fn ロック中に待たせた字は_閉じても失わない() {
+    for quit in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = screen(dir.path(), "あさ", EditorTab::Lyrics);
+        with_second_track(&mut s);
+        s.app.cur.song_doc.mark_saved();
+        wait_for_lock(&mut s);
+        let key = s.app.cur.key;
+        if quit {
+            s.app.handle_event(AppEvent::Quit(crate::shutdown::QuitRequest::USER));
+        } else {
+            s.app.request_close_tabs(vec![key]);
+        }
+        assert_eq!((s.lyric_text().as_str(), s.waiting()), ("xあさ", false));
+        assert!(s.app.ui_ephemeral.dirty_guard.is_some(), "保存するかを聞く: {}", s.status());
+    }
+}
+
+/// ロック中に待たせた字は、クリップを別のトラックへ動かしても、動いた先に入る。
+#[test]
+fn 待っている間に別のトラックへ動かしたクリップに入る() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = screen(dir.path(), "あさ", EditorTab::Lyrics);
+    let other = with_second_track(&mut s);
+    wait_for_lock(&mut s);
+    let moved = ClipKey { track_id: other.track_id, clip_id: 77 };
+    s.app.edit_song(|song| {
+        let clip = song.tracks[0].clips.remove(0);
+        song.track_by_id_mut(2).unwrap().clips.push(Clip { id: 77, start_beat: 32.0, ..clip });
+    });
+    s.app.handle_event(AppEvent::SetClipSelection(vec![moved]));
+    let Some(ClipContent::Midi(c)) = s.app.cur.song_doc.song().content_by_key(moved) else { panic!("midi") };
+    assert_eq!((c.lyric_text.as_str(), s.app.has_waiting_lyric()), ("xあさ", false), "{}", s.app.ui_ephemeral.status_message);
+}
+
+/// 割った片の片方をその場で焼いても、同じ歌詞を持つもう片方に入る。
+#[test]
+fn 焼いて置き換わったクリップと同じ中身の片に入る() {
+    let dir = tempfile::tempdir().unwrap();
+    for left in [false, true] {
+        let mut s = screen(dir.path(), "あさ", EditorTab::Lyrics);
+        let rest = ClipKey { clip_id: 12, ..CLIP };
+        s.app.edit_song(|song| {
+            let clips = &mut song.tracks[0].clips;
+            clips[0].length_beats = 2.0;
+            let second = Clip { id: rest.clip_id, start_beat: 2.0, length_beats: 2.0, content_offset_beats: 2.0, ..clips[0].clone() };
+            clips.push(second);
+        });
+        s.settle();
+        s.bake(&[CLIP], BounceMode::InPlace);
+        s.app.show_editor_tab(EditorTab::Lyrics);
+        s.settle();
+        s.click_row("あさ");
+        s.key(PhysicalKey::Home);
+        s.key(PhysicalKey::Char('X'));
+        if left {
+            s.click_away();
+        }
+        s.baked();
+        let song = s.app.cur.song_doc.song();
+        assert!(matches!(song.content_by_key(CLIP), Some(ClipContent::Audio(_))), "{}", s.status());
+        let Some(ClipContent::Midi(c)) = song.content_by_key(rest) else { panic!("midi") };
+        assert_eq!((c.lyric_text.as_str(), s.waiting()), ("xあさ", false), "{left} {}", s.status());
+    }
+}
+
+/// 続けて焼く間にタブを移る・新しく作る・保存しても、焼き終えた音は捨てられず、待っている字は最後に入る。
+#[test]
+fn 続けて焼く間に保存やタブの移動をしても_焼いた音は捨てられない() {
+    let dir = tempfile::tempdir().unwrap();
+    for key in ['S', 'N'] {
+        for left in [false, true] {
+            let mut s = screen(dir.path(), "あさ", EditorTab::Clip);
+            s.bake(&[CLIP, OTHER], BounceMode::WithFx);
+            s.app.show_editor_tab(EditorTab::Lyrics);
+            s.settle();
+            s.click_row("あさ");
+            s.key(PhysicalKey::Home);
+            s.key(PhysicalKey::Char('X'));
+            if left {
+                s.click_away();
+            }
+            s.baked();
+            let song_tab = s.app.cur.key;
+            s.key_with(PhysicalKey::Char(key), CTRL);
+            if s.app.cur.key != song_tab {
+                s.app.switch_tab(song_tab);
+                s.settle();
+            }
+            assert_eq!(s.lyric_text(), "あさ", "{key} {left}: 焼いた音を置くまで書かない");
+            // 保存が待つ、プラグインの中身の返事が来た扱い。
+            s.app.cur.pipc.pending_state_queue.clear();
+            s.synthesized();
+            s.baked();
+            assert!(!s.status().contains("破棄"), "{key} {left}: {}", s.status());
+            s.click_away();
+            assert_eq!((s.lyric_text().as_str(), s.waiting()), ("xあさ", false), "{key} {left}");
+        }
+    }
+}
+
+/// 曲にもう入っている字は、焼いている間に欄を抜けても待たない (Esc で「取り消した」と嘘を言わない)。
+#[test]
+fn 曲に入っている字は待たせない() {
+    let dir = tempfile::tempdir().unwrap();
+    for tab in [EditorTab::Clip, EditorTab::Lyrics] {
+        let mut s = screen(dir.path(), "あさ", tab);
+        if tab == EditorTab::Clip { s.click_strip("さ") } else { s.click_row("あさ") }
+        s.key(PhysicalKey::Home);
+        s.compose(ImeEvent::Commit("そ".into()));
+        s.app.write_typed_lyric();
+        s.bake(&[OTHER], BounceMode::WithFx);
+        assert_eq!(s.lyric_text(), "そあさ");
+        s.click_away();
+        assert!(!s.waiting() && !s.editing(), "{tab:?} {}", s.status());
+    }
+}
+
+/// 待っていた字は、曲に入ったら手放す: 押し直した欄が開いていても、取り消した後の保存でもう 1 度は入らない。
+#[test]
+fn 取り消した字は_次の保存で戻らない() {
+    let dir = tempfile::tempdir().unwrap();
+    for tab in [EditorTab::Clip, EditorTab::Lyrics] {
+        let mut s = screen(dir.path(), "あさ", tab);
+        if tab == EditorTab::Clip { s.click_strip("さ") } else { s.click_row("あさ") }
+        s.key(PhysicalKey::Home);
+        s.bake(&[OTHER], BounceMode::WithFx);
+        s.key(PhysicalKey::Char('X'));
+        s.click_away();
+        s.click_row("xあさ");
+        s.baked();
+        s.app.write_typed_lyric();
+        assert_eq!(s.lyric_text(), "xあさ");
+        s.undo();
+        assert_eq!(s.lyric_text(), "あさ", "{tab:?}");
+        s.app.write_typed_lyric();
+        s.click_away();
+        assert_eq!(s.lyric_text(), "あさ", "{tab:?}");
+    }
+}
+
+/// 帯で打っている最中に、そのクリップ自身の焼き込みが終わったら、打った字が入らないことを知らせる。
+#[test]
+fn 打っている最中に_そのクリップが焼き上がる() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = screen(dir.path(), "あさ", EditorTab::Clip);
+    s.click_strip("さ");
+    s.bake(&[CLIP], BounceMode::InPlace);
+    s.key(PhysicalKey::Char('X'));
+    s.baked();
+    assert!(!s.waiting() && !s.editing());
+    assert!(s.status().contains("「あxさ」は、書く行が無くなった"), "{}", s.status());
+}
+
+/// 待っている間に別のクリップを開けば、帯にはそのクリップの歌詞が出る (待っているのがセルの歌詞でも)。
+#[test]
+fn 待っている間に別のクリップを開く() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = screen(dir.path(), "あさ", EditorTab::Clip);
+    let cell = ClipKey { clip_id: 20, ..CLIP };
+    s.app.edit_song(|song| {
+        let content = MidiContent { lyric_text: "せる".into(), ..MidiContent::default() };
+        let content_id = song.alloc_content(ClipContent::Midi(content), String::new());
+        let scene_id = 1;
+        song.scenes = vec![common::model::Scene::new(scene_id)];
+        let clip = Clip { id: cell.clip_id, content_id, length_beats: 4.0, ..Clip::default() };
+        song.tracks[0].session_clips = vec![common::model::SessionClip { scene_id, clip, launch: common::model::LaunchSettings::default() }];
+    });
+    s.app.open_lyric_edit(cell, common::lyric_lines::LinePlace::Line(0), 0);
+    s.bake(&[OTHER], BounceMode::WithFx);
+    s.key(PhysicalKey::Char('X'));
+    s.click_away();
+    assert!(s.waiting(), "{}", s.status());
+    s.app.set_clip_selection(vec![CLIP]);
+    s.settle();
+    assert!(s.find("xせる").is_empty() && !s.find("さ").is_empty(), "帯は開いたクリップの歌詞");
+    s.baked();
+    let Some(ClipContent::Midi(c)) = s.app.cur.song_doc.song().content_by_key(cell) else { panic!("midi") };
+    assert_eq!(c.lyric_text, "xせる");
 }

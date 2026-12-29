@@ -93,7 +93,7 @@ pub(super) fn run(
     }
     draw_playhead(app, ui, at.view, axis);
 
-    let mut field = None;
+    let mut fields = Vec::new();
     let mut wrote = None;
     if let Some(edit) = edit
         && let Some(i) = clips.iter().position(|c| c.key == edit.clip)
@@ -105,12 +105,13 @@ pub(super) fn run(
         light_notes(ui, at, sung_content(sung, c.clip.content_id, c.content), (edit.place, &pieces), notes);
         let x = field_x(c, &boxes[i], edit.place, axis);
         let (rect, delta) = edit_field(app, ui, c, edit, x, lane);
-        field = Some(rect);
+        fields.push(rect);
         wrote = delta.map(|d| (c.clip.content_id, edit.place, d));
         // 描かれた欄は、エディタが見えなくなったら root が閉じる。
         *ui.widget_state::<bool>(drawn_id()) = true;
     }
-    press(app, ui, axis, &clips, &boxes, field, wrote);
+    fields.extend(waiting_fields(app, ui, &clips, &boxes, axis));
+    press(app, ui, axis, &clips, &boxes, &fields, wrote);
 }
 
 fn drawn_id() -> WidgetId {
@@ -121,16 +122,16 @@ fn drawn_id() -> WidgetId {
 /// root がエディタの段の後に呼ぶ。
 pub(crate) fn close_if_unseen(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let drawn = std::mem::take(ui.widget_state::<bool>(drawn_id()));
-    let Some(edit) = app.cur.peph.lyric_strip.edit.as_ref().filter(|e| !drawn && !e.is_left()) else { return };
-    finish(ui, edit.typed.clone().map_or(LyricFinish::Cancel, LyricFinish::Write));
+    let Some(edit) = app.cur.peph.lyric_strip.edit.as_ref().filter(|_| !drawn) else { return };
+    finish(ui, edit.serial, edit.typed.clone().map_or(LyricFinish::Cancel, LyricFinish::Write));
 }
 
 fn send(ui: &mut Ui<'_, AppData>, ev: LyricEvent) {
     ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(ev))));
 }
 
-fn finish(ui: &mut Ui<'_, AppData>, how: LyricFinish) {
-    send(ui, LyricEvent::FinishEdit(how));
+fn finish(ui: &mut Ui<'_, AppData>, serial: u64, how: LyricFinish) {
+    send(ui, LyricEvent::FinishEdit { serial, how });
 }
 
 /// 帯に並べるクリップ (曲の順)。セルは自分の時間軸に居るので 1 つだけ。アレンジでは開いていないクリップも、画面に掛かれば並べる。
@@ -270,14 +271,53 @@ fn field_x(c: &Shown<'_>, boxes: &[LineBox], place: LinePlace, axis: Axis) -> f3
     .unwrap_or(head)
 }
 
+/// 曲に書けるのを待っている字を、欄の形で行の所に見せる。押せば続きを打てる。返り値は描いた場所。
+fn waiting_fields(app: &AppData, ui: &mut Ui<'_, AppData>, clips: &[Shown<'_>], boxes: &[Vec<LineBox>], axis: Axis) -> Vec<Rect> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (c, boxes) in clips.iter().zip(boxes).filter(|(c, _)| seen.insert(c.clip.content_id)) {
+        let text = c.content.lyric_text.as_str();
+        for (edit, place) in app.waiting_lyrics(c.key).filter_map(|e| Some((e, e.place_in(text)?))) {
+            let shown = edit.shown("");
+            let rect = field_rect(ui, shown, field_x(c, boxes, place, axis), axis.lane);
+            let id = field_id(app, edit);
+            let style = TextInputStyle { font_size: FONT_PX, pad_x: layout::PAD, select_all_on_focus: false, ..ui.text_input_style() };
+            let focused = inline_field::draw(ui, InlineField::Lyric(edit.serial), rect, |ui| {
+                ui.text_input_at(id, rect, shown, &style, |_| Edit::mutate(|_: &mut AppData| {}));
+                ui.is_focused(text_input_wid(id))
+            });
+            if focused {
+                // 押した所にカーソルがあるので、欄になった後に焦点を渡し直さない。
+                ui.widget_state::<StripState>(strip_id(app)).focused = Some(edit.serial);
+                send(ui, LyricEvent::Returned { serial: edit.serial });
+            }
+            out.push(rect);
+        }
+    }
+    out
+}
+
+fn field_id(app: &AppData, edit: &LyricEdit) -> impl std::hash::Hash + Copy + use<> {
+    ("lyric_strip_field", app.pk(), edit.serial)
+}
+
+/// 文 `text` を見せる欄の、`x` から始まる場所。
+fn field_rect(ui: &mut Ui<'_, AppData>, text: &str, x: f32, lane: Rect) -> Rect {
+    let need = ui.measure_text(text, FONT_PX) + layout::PAD * 2.0 + FONT_PX * 2.0;
+    // 右端の近くでは、文の入る幅まで縮めて箱の左端に合わせる。
+    let w = need.max(FIELD_MIN_W.min(lane.x + lane.w - x)).min(lane.w);
+    // 画面の外へ流れた行の欄は、端に留める (描かれなくなった欄は、打った字を失う)。
+    Rect { x: x.min(lane.x + lane.w - w).max(lane.x), y: lane.y, w, h: lane.h }
+}
+
 /// 欄を描き、打ったものを受ける。返り値は欄の場所と、書いて閉じたなら本文の伸び (byte)。
 fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &LyricEdit, x: f32, lane: Rect) -> (Rect, Option<isize>) {
     let text = c.content.lyric_text.as_str();
     let line = lyric_lines::line_text(text, edit.place);
-    let id = ("lyric_strip_field", app.pk(), edit.serial);
+    let id = field_id(app, edit);
     let wid = text_input_wid(id);
     let strip = strip_id(app);
-    if ui.widget_state::<StripState>(strip).focused.replace(edit.serial) != Some(edit.serial) && !edit.is_left() {
+    if ui.widget_state::<StripState>(strip).focused.replace(edit.serial) != Some(edit.serial) {
         ui.focus_text_input(id, edit.caret);
     }
     // いま曲に書けなければ、Enter でも Tab でも欄を離れず、理由を出す。
@@ -295,14 +335,10 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
     // 描画が遅いと、続けて押した分が 1 フレームにまとまる。
     let tabs = if mods.ctrl || mods.alt { 0 } else { ui.take_focused_key_presses(wid, &[PhysicalKey::Tab]).len() };
 
-    let need = ui.measure_text(edit.typed.as_deref().unwrap_or(line), FONT_PX) + layout::PAD * 2.0 + FONT_PX * 2.0;
-    // 右端の近くでは、文の入る幅まで縮めて箱の左端に合わせる。
-    let w = need.max(FIELD_MIN_W.min(lane.x + lane.w - x)).min(lane.w);
-    // 画面の外へ流れた行の欄は、端に留める (描かれなくなった欄は、打った字を失う)。
-    let rect = Rect { x: x.min(lane.x + lane.w - w).max(lane.x), y: lane.y, w, h: lane.h };
+    let rect = field_rect(ui, edit.shown(line), x, lane);
     let typed = std::rc::Rc::new(std::cell::RefCell::new(edit.typed.clone()));
     let (serial, now) = (edit.serial, std::rc::Rc::clone(&typed));
-    let resp = inline_field::draw(ui, InlineField::Lyric, rect, |ui| {
+    let resp = inline_field::draw(ui, InlineField::Lyric(edit.serial), rect, |ui| {
         ui.text_input_at(id, rect, edit.shown(line), &style, move |new| {
             *now.borrow_mut() = Some(new.clone());
             Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(LyricEvent::Typed { serial, text: new })))
@@ -310,12 +346,12 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
     });
     let typed = typed.take();
     if let (Some(step), Some(typed)) = (resp.line, &resp.committed_text) {
-        finish(ui, LyricFinish::Step { typed: typed.clone(), step });
+        finish(ui, serial, LyricFinish::Step { typed: typed.clone(), step });
     } else if let Some(typed) = resp.committed_text {
         // 打っている途中で保存していれば、開いたときの文ではなく、曲に書いた文と比べる。
         if typed == line {
             ui.clear_focus_if_focused(wid);
-            finish(ui, LyricFinish::Cancel);
+            finish(ui, serial, LyricFinish::Cancel);
             return (rect, None);
         }
         if ui.is_focused(wid) {
@@ -323,20 +359,16 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
             return (rect, None);
         }
         let (new, _) = lyric_lines::write_line(text, edit.place, &typed);
-        finish(ui, LyricFinish::Write(typed));
+        finish(ui, serial, LyricFinish::Write(typed));
         return (rect, (!refused).then(|| new.len().cast_signed() - text.len().cast_signed()));
     } else if tabs > 0 && refused {
         send(ui, LyricEvent::Refused { clip: edit.clip });
     } else if tabs > 0 {
         ui.clear_focus_if_focused(wid);
-        finish(ui, LyricFinish::Neighbor { typed, back: mods.shift, steps: tabs });
-    } else if edit.is_left() {
-        if ui.is_focused(wid) {
-            send(ui, LyricEvent::Returned { serial });
-        }
+        finish(ui, serial, LyricFinish::Neighbor { typed, back: mods.shift, steps: tabs });
     } else if !ui.is_focused(wid) {
         // Esc。
-        finish(ui, LyricFinish::Cancel);
+        finish(ui, serial, LyricFinish::Cancel);
     }
     (rect, None)
 }
@@ -345,19 +377,19 @@ fn strip_id(app: &AppData) -> WidgetId {
     WidgetId::ROOT.child((b"lyric_strip", app.pk()))
 }
 
-/// 帯を押して離したら、押した行を開く。`field` = 開いている欄の場所、`wrote` = このフレームに書いた行と、本文の伸び。
+/// 帯を押して離したら、押した行を開く。`fields` = 欄の場所、`wrote` = このフレームに書いた行と、本文の伸び。
 fn press(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
     axis: Axis,
     clips: &[Shown<'_>],
     boxes: &[Vec<LineBox>],
-    field: Option<Rect>,
+    fields: &[Rect],
     wrote: Option<(ContentId, LinePlace, isize)>,
 ) {
     let lane = axis.lane;
     let pointer = ui.pointer();
-    let pos = pointer.pos.filter(|(x, y)| lane.contains(*x, *y) && !field.is_some_and(|f| f.contains(*x, *y)));
+    let pos = pointer.pos.filter(|(x, y)| lane.contains(*x, *y) && !fields.iter().any(|f| f.contains(*x, *y)));
     let hit = pos.filter(|_| !ui.has_open_popups()).and_then(|(x, _)| target_at(ui, x, axis, clips, boxes));
     // ほかの部品をドラッグして通っただけのときは、カーソルを変えない。
     let dragging = pointer.primary_pressed && ui.widget_state::<StripState>(strip_id(app)).pressed.is_none();

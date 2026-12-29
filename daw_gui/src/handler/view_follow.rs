@@ -103,7 +103,7 @@ impl AppData {
 
     /// クリップのエディタが見えていて、その中をドラッグしているか歌詞の帯で打っているのでなければ追従させる。
     pub(crate) fn follow_clip_editor_if_shown(&mut self, mode: FollowMode) {
-        let held = self.cur.peph.clip_editor_drag_active || self.cur.peph.lyric_strip.edit.as_ref().is_some_and(|e| !e.is_left());
+        let held = self.cur.peph.clip_editor_drag_active || self.cur.peph.lyric_strip.edit.is_some();
         if self.cur.view.look.panels.clip_editor_shown() && !held {
             self.follow_clip_editor(mode);
         }

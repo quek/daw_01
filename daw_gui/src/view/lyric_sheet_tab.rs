@@ -161,7 +161,7 @@ fn keys_id(app: &AppData, s: &Sheet<'_>) -> WidgetId {
 
 /// クリップ `clip` の欄で打っていれば、その欄。
 fn typing_in(app: &AppData, clip: ClipKey) -> Option<&LyricEdit> {
-    app.cur.peph.lyric_sheet.iter().find(|e| e.clip == clip && !e.is_left())
+    app.cur.peph.lyric_sheet.iter().find(|e| e.clip == clip)
 }
 
 /// このフレームに描いた欄。
@@ -192,7 +192,7 @@ pub(crate) fn close_if_unseen(app: &AppData, ui: &mut Ui<'_, AppData>) {
         ui.clear_focus_if_focused(gone);
         ui.remove_widget_state(gone);
     }
-    if let Some(edit) = app.cur.peph.lyric_sheet.iter().find(|e| !typing && !e.is_left()) {
+    if let Some(edit) = app.cur.peph.lyric_sheet.first().filter(|_| !typing) {
         send(ui, LyricEvent::SheetClosed { clip: edit.clip, key: edit.serial, write: true });
     }
 }
@@ -280,11 +280,11 @@ fn draw_row(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, row: &Row<'_
     let text = &s.content.lyric_text;
     let line = row.line.map_or("", |(_, line)| line);
     let typing = app.cur.peph.lyric_sheet.iter().find(|e| (e.clip, e.serial) == (s.clip, row.key));
-    let left = typing.is_some_and(LyricEdit::is_left);
     // いま曲に書けなければ、Enter でも欄を離れず、理由を出す。
     let refused = app.lyric_must_wait(s.clip);
     // 途中で曲に書いた欄は、写しの方が正しい所を指す (本文が空になると、手前に空の行があったかは本文から分からない)。
     let place = typing.and_then(|e| e.place_in(text)).unwrap_or(row.place);
+    let waiting = if typing.is_some() { None } else { app.waiting_lyric(s.clip, place) };
     // 長い行の一部を直す欄なので、クリックで全選択せず、その位置にカーソルを置く。Enter で確定して抜ける。分けた直後の Ctrl+Z は、
     // 分けたことに効く。
     let style = TextInputStyle {
@@ -299,7 +299,7 @@ fn draw_row(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, row: &Row<'_
         ui.focus_text_input(id, caret);
     }
     let (clip, key) = (s.clip, row.key);
-    let resp = ui.text_input_at(id, rect, typing.map_or(line, |e| e.shown(line)), &style, move |text| {
+    let resp = ui.text_input_at(id, rect, typing.or(waiting).map_or(line, |e| e.shown(line)), &style, move |text| {
         Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(LyricEvent::SheetTyped { clip, key, place, text })))
     });
     let focused = ui.is_focused(text_input_wid(id));
@@ -307,13 +307,13 @@ fn draw_row(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, row: &Row<'_
         ui.widget_state::<LineKeys>(keys_id(app, s)).blank = None;
     }
     let drawn = ui.widget_state::<Drawn>(drawn_id());
-    drawn.typing |= typing.is_some() && !left;
+    drawn.typing |= typing.is_some();
     if focused {
         drawn.focused = Some(text_input_wid(id));
     }
-    if left && focused {
-        send(ui, LyricEvent::SheetReturned { clip, key });
-    } else if !focused && (resp.focused || typing.is_some() && !left) {
+    if waiting.is_some() && focused {
+        send(ui, LyricEvent::SheetReturned { clip, key, place });
+    } else if !focused && (resp.focused || typing.is_some()) {
         // 書くのは下 (Esc なら書かない)。いま書けなければ、書けるようになるまで打った字を残す。
         send(ui, LyricEvent::SheetClosed { clip, key, write: refused && resp.committed_text.is_some() });
     }

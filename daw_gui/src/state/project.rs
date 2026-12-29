@@ -588,8 +588,10 @@ pub struct ProjectEphemeral {
     pub pianoroll_focus_clip: Option<ClipKey>,
     /// ピアノロールの歌詞の帯。session-only / Undo 対象外。
     pub lyric_strip: crate::handler::lyric_edit::LyricStrip,
-    /// 歌詞タブで打っている欄 (1 つまで。打つまでは入らない) と、曲に書けるのを待っている欄。`serial` は欄の鍵。
+    /// 歌詞タブで打っている欄 (打つまでは入らない)。`serial` は欄の鍵。
     pub lyric_sheet: Vec<crate::handler::lyric_edit::LyricEdit>,
+    /// 欄を抜けて、曲に書けるのを待っている字 (打った順。`handler::lyric_edit`)。
+    pub lyric_waiting: Vec<crate::handler::lyric_edit::LyricEdit>,
     /// 歌詞タブの欄を、欄の外から終わらせた回数。欄の id に入れて、替わったら新しい欄として始める。
     pub lyric_sheet_ended: u64,
     /// カーソルキーで動かし続けているノート (`handler::note_nudge`)。session-only / Undo 対象外。
@@ -1070,6 +1072,7 @@ impl ProjectState {
                 pianoroll_focus_clip: None,
                 lyric_strip: Default::default(),
                 lyric_sheet: Vec::new(),
+                lyric_waiting: Vec::new(),
                 lyric_sheet_ended: 0,
                 nudge_run: None,
                 audio_editor_hover_beat_in_clip: None,

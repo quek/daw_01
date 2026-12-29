@@ -1639,7 +1639,7 @@ impl AppEvent {
             E::SetNotesMuted { .. } => "ノートミュート",
             E::Lyrics(
                 crate::event_lyrics::LyricEvent::SetClipText { .. }
-                | crate::event_lyrics::LyricEvent::FinishEdit(_)
+                | crate::event_lyrics::LyricEvent::FinishEdit { .. }
                 | crate::event_lyrics::LyricEvent::SheetClosed { .. },
             ) => "歌詞編集",
             E::Lyrics(crate::event_lyrics::LyricEvent::SetSubtitleTrack { .. }) => "字幕の歌詞",
