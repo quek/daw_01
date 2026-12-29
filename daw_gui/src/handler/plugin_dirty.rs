@@ -31,7 +31,7 @@ use common::model::{AutomationTarget, Song};
 use common::protocol::{SlotState, WindowEdits};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
-use crate::handler::last_settings::{NoAnswer, OldSettings};
+use crate::handler::last_settings::{GivenUp, NoAnswer, OldSettings};
 use crate::handler::hold_over::QuitHold;
 #[cfg(doc)]
 use crate::state::plugin_edits::PluginEdits;
@@ -256,6 +256,8 @@ impl AppData {
             || self.export_or_analysis_busy()
             || self.ipc.plugin_tx.is_none()
             || self.cur.pipc.pending_state_queue.iter().any(|r| matches!(r, PendingStateRequest::Baseline))
+            // 答えないと分かっている間は、頼み続けない。
+            || self.ipc.stuck_plugin.is_some()
             // 答えない plugin が、「保存せず閉じる」の答えを待たせないように。
             || !self.save_guard_idle()
         {
@@ -373,34 +375,41 @@ impl AppData {
     ///
     /// - 比較 (`UnreportedCheck`): 確かめられなかったので **変わったものとして扱う** (未保存にする)。終了は
     ///   確認モーダルに戻り、「保存せず終了」で抜けられる。黙って閉じて失うより聞く。
-    /// - 基準 (`Baseline`): もう一度取る段に戻す。取り直さないと、その plugin は次の保存まで比べられない。応答しない
-    ///   host へは 30 秒に 1 つ積み直すだけ。
+    /// - 基準 (`Baseline`): もう一度取る段に戻す。取り直さないと、その plugin は次の保存まで比べられない。固まっていると
+    ///   分かっている間は積まない。
     /// - 復元: 置き換わる作業を残せないので復元しない (候補は残る)。
     /// - 保存: 最後に受け取った設定で書く ([`AppData::save_with_last_settings`])。
     /// - autosave: 取り直せなかった state のまま書く (何も残さないより、Song の編集だけでも残す)。
-    pub(crate) fn settle_aborted_plugin_state_request(&mut self, dropped: PendingStateRequest, why: NoAnswer) {
+    pub(crate) fn settle_aborted_plugin_state_request(&mut self, dropped: PendingStateRequest, given_up: &GivenUp) {
         match dropped {
             PendingStateRequest::UnreportedCheck => {
                 self.withdraw_status(CHECKING_PLUGIN_STATE);
-                self.count_as_changed();
+                self.note_unreported_changes(given_up.states());
+                self.count_as_changed(&given_up.missed);
             }
             PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
-            PendingStateRequest::Autosave => self.autosave_without_settings(),
+            PendingStateRequest::Autosave => self.autosave_without_settings(given_up),
             PendingStateRequest::RestoreRecovery(path) => self.report_recovery_failure(
                 path,
                 "復元",
                 &anyhow::anyhow!("プラグインが応答しないため、今の作業を控えに残せません"),
             ),
-            PendingStateRequest::Save { path, .. } => self.save_with_last_settings(path, why),
+            PendingStateRequest::Save { path, .. } => self.save_with_last_settings(path, given_up),
             _ => {}
         }
     }
 
-    /// 確かめられなかった plugin (host に載ったことのある物) を、変わったものとして数える。
-    pub(crate) fn count_as_changed(&mut self) {
+    /// 全 plugin を、確かめられなかったものとして数える ([`Self::count_as_changed`])。
+    pub(crate) fn count_all_as_changed(&mut self) {
+        let all = self.cur.song_doc.song().all_plugins().map(|p| p.id).collect();
+        self.count_as_changed(&all);
+    }
+
+    /// 確かめられなかった plugin `missed` のうち、host に載ったことのある物を、変わったものとして数える。
+    pub(crate) fn count_as_changed(&mut self, missed: &HashSet<u64>) {
         let baseline = &self.cur.pipc.plugin_state_baseline;
         let unsure = |id: &u64| baseline.known.0.contains_key(id) || baseline.loaded.contains(id);
-        let ids: Vec<u64> = self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(unsure).collect();
+        let ids: Vec<u64> = self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|id| missed.contains(id) && unsure(id)).collect();
         ids.into_iter().for_each(|id| self.cur.song_doc.plugin_edits.note(id));
     }
 
@@ -454,6 +463,7 @@ impl AppData {
     pub(crate) fn autosave_needs_plugin_state(&self) -> bool {
         self.cur.song_doc.plugin_edits.any_wants_autosave()
             && self.ipc.plugin_tx.is_some()
+            && self.ipc.stuck_plugin.is_none()
             && !self.export_or_analysis_busy()
             && self.song_has_plugin()
             && self.save_guard_idle()
@@ -468,10 +478,10 @@ impl AppData {
     }
 
     /// autosave のために頼んだ設定を受け取れなかった。
-    fn autosave_without_settings(&mut self) {
+    fn autosave_without_settings(&mut self, given_up: &GivenUp) {
         // 持ち越して終わるために頼んだ物は、比較と同じに扱う (黙って終わらずに聞く)。
         if matches!(self.cur.pipc.guard_pending_action, Some(DirtyGuardAction::Quit(_))) {
-            self.count_as_changed();
+            self.count_as_changed(&given_up.missed);
             if self.can_hold_over() {
                 self.refuse_hold_over_without_settings();
             }
@@ -499,7 +509,7 @@ mod tests {
 
     /// 入力の印が `editor_touch` の state。
     fn touched(device_id: u64, data: &[u8], editor_touch: u64) -> SlotState {
-        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, editor_touch, window_edits: Default::default() }
+        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, unanswered: false, editor_touch, window_edits: Default::default() }
     }
 
     /// `states` を保存した直後 (それが基準で、手が届いた device は無い)。

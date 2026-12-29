@@ -38,7 +38,7 @@ fn respond_to(app: &mut AppData, project: ProjectKey, device_id: u64, data: &[u8
 
 /// 要求の番号を指定して応答する (待っていない番号 = 破棄した要求の遅れた応答)。
 fn respond_as(app: &mut AppData, project: ProjectKey, request: u64, device_id: u64, data: &[u8], editor_touch: u64) {
-    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, editor_touch, window_edits: Default::default() }];
+    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, unanswered: false, editor_touch, window_edits: Default::default() }];
     app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries }));
 }
 
@@ -136,7 +136,7 @@ fn 保存の直前に受け取らせた編集は保存で降り_残った編集�
     let (mut app, _plugin_rx, device_id) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
     for (window_edits, dirty) in [(WindowEdits::Taken, false), (WindowEdits::Left, true), (WindowEdits::Reported, false)] {
         app.handle_event(AppEvent::Save);
-        let entry = SlotState { device_id, data: Some(vec![2]), controller_state: None, param_keys: vec![], ara_archive: None, error: None, editor_touch: 0, window_edits };
+        let entry = SlotState { device_id, data: Some(vec![2]), controller_state: None, param_keys: vec![], ara_archive: None, error: None, unanswered: false, editor_touch: 0, window_edits };
         let (project, request) = (app.pk(), app.awaited_state_request());
         app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
         assert_eq!(app.cur.song_doc.is_dirty(), dirty, "{window_edits:?}");
@@ -153,7 +153,7 @@ fn 保存して閉じるは_設定を取れなければやめる() {
         app.handle_event(AppEvent::Quit(QuitRequest::USER));
         app.handle_event(AppEvent::DirtyGuardSave);
         assert_eq!(requests(&drain(&mut plugin_rx)), 1);
-        let entry = SlotState { device_id, data: Some(vec![2]), controller_state: None, param_keys: vec![], ara_archive: None, error: error.map(Into::into), editor_touch: 0, window_edits };
+        let entry = SlotState { device_id, data: Some(vec![2]), controller_state: None, param_keys: vec![], ara_archive: None, error: error.map(Into::into), unanswered: false, editor_touch: 0, window_edits };
         let (project, request) = (app.pk(), app.awaited_state_request());
         app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
         assert_eq!(requests(&drain(&mut plugin_rx)), 0, "保存し直さない");
@@ -174,7 +174,7 @@ fn 設定を取れなかった保存は_窓での変更の印を降ろさない(
         }
         app.handle_event(AppEvent::Save);
         let error = Some("失敗".into());
-        let entry = SlotState { device_id, data, controller_state: None, param_keys: vec![], ara_archive: None, error, editor_touch: 0, window_edits: Default::default() };
+        let entry = SlotState { device_id, data, controller_state: None, param_keys: vec![], ara_archive: None, error, unanswered: false, editor_touch: 0, window_edits: Default::default() };
         let (project, request) = (app.pk(), app.awaited_state_request());
         app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
         assert_eq!(app.cur.song_doc.is_dirty(), edited);
@@ -193,7 +193,7 @@ fn respond_with(app: &mut AppData, states: &[(u64, bool, u64)]) {
         param_keys: vec![],
         ara_archive: None,
         error: failed.then(|| "失敗".into()),
-        editor_touch,
+        unanswered: false, editor_touch,
         window_edits: Default::default(),
     });
     let (project, request, entries) = (app.pk(), app.awaited_state_request(), entries.collect());
@@ -209,7 +209,7 @@ fn respond_left(app: &mut AppData, left: u64, broken: u64) {
         param_keys: vec![],
         ara_archive: None,
         error: error.map(Into::into),
-        editor_touch: 0,
+        unanswered: false, editor_touch: 0,
         window_edits,
     };
     let entries = vec![state(left, WindowEdits::Left, None), state(broken, WindowEdits::Reported, Some("失敗"))];

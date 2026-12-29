@@ -882,7 +882,7 @@ impl AppData {
                 // (開いたときと同じ扱い)。降ろす側 (`RemoveDevice`) は DB が要らないので、それとは関係なく済ませる。
                 SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state, controller_state, param_keys } => {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
-                    let Some(inst) = self.cur.song_doc.plugin_by_id(device_id) else { continue };
+                    let Some(inst) = self.cur.song_doc.plugin_by_id(device_id).filter(|_| !self.is_set_aside(device_id)) else { continue };
                     let (format, name) = (inst.format, inst.name.clone());
                     loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, (format, &name), initial_state, controller_state, param_keys));
                 }
@@ -1111,7 +1111,7 @@ impl AppData {
         // v29: 帰属も chain 内の位置も送らない (host は device_id だけでアドレスする)。
         // r.md #110: Parallel の中の plugin も全部 (`live_plugins` は信号順)。
         // r.md #131: 無効トラックの plugin は開いたときにロードしない (`Song::live_plugins`)。
-        let to_send: Vec<common::model::PluginInstance> = song.live_plugins().cloned().collect();
+        let to_send: Vec<common::model::PluginInstance> = song.live_plugins().filter(|p| !self.is_set_aside(p.id)).cloned().collect();
         for inst in to_send {
             self.restore_device(&inst);
         }

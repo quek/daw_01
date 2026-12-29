@@ -72,7 +72,7 @@ impl AppData {
                     | PluginProblem::StateNotRestored(reason) => {
                         reason.clone()
                     }
-                    PluginProblem::Unresponsive | PluginProblem::HostCrashed | PluginProblem::HostStopped => String::new(),
+                    PluginProblem::Unresponsive | PluginProblem::Stuck { .. } | PluginProblem::HostCrashed | PluginProblem::HostStopped => String::new(),
                 };
                 Some(ProblemRow {
                     place: song.track_display_name(track).into_owned(),

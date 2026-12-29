@@ -414,7 +414,7 @@ impl AppData {
 
     /// 子を起こし直し、録音中だった音を拾う。`planned`: 子が落ちたのではなく、こちらが起こし直す
     /// ([`Self::restart_audio_child`])。戻り値は、録音の知らせ (無ければ空)。
-    fn recover_child(&mut self, kind: common::protocol::ChildKind, planned: bool) -> String {
+    pub(crate) fn recover_child(&mut self, kind: common::protocol::ChildKind, planned: bool) -> String {
         let mut told = Vec::new();
         self.replace_child(kind, planned, &mut told);
         if !told.is_empty() {
@@ -463,7 +463,17 @@ impl AppData {
         });
         match kind {
             ChildKind::Audio => self.ipc.audio_tx = None,
-            ChildKind::PluginHost => self.ipc.plugin_tx = None,
+            ChildKind::PluginHost => {
+                if let Some(supervisor) = self.ipc.supervisor.as_ref().filter(|_| planned) {
+                    supervisor.kill_plugin_host();
+                }
+                self.ipc.plugin_tx = None;
+                // r.md #49: 居なくなったプロセスの窓はもうアクティブではない。エディタがアクティブなまま終わると、報告者が消えて
+                // true のまま固着し、二度と省電力に入れなくなる。押したままのボタンも、離したと知らせる者が居ない。
+                self.activity.plugin_host_active = false;
+                crate::os_file_drag::set_editor_pointer(false);
+                self.sync_app_active_with_audio();
+            }
         }
         // 進行中の bounce / 書き出し / 解析を畳む。中止した事実は下の respawn の status に併記する (上書きで消えない)。
         // こちらで起こし直すときは落ちたのではない。
@@ -484,6 +494,7 @@ impl AppData {
                 }
             }
             ChildKind::PluginHost => {
+                self.set_stuck_plugin_aside();
                 let mut lost: Vec<String> = Vec::new();
                 // 帳簿は全タブぶん落とす (host が消えた = どのタブの instance も無い)。
                 self.for_each_tab(|app| {
@@ -501,8 +512,8 @@ impl AppData {
                 // 未ロード」を示す失敗 entry は誤情報になる (respawn すれば
                 // restore_plugin_from_song が全 device を load し直し、crash-loop で
                 // 諦めた場合は status_message がその旨を伝える)。host に頼む前に解決できなかったもの
-                // (この PC に無い / plugin の一覧が無い) は host と関係なく読み込めないので残す。
-                self.for_each_tab(|app| app.cur.pipc.failed_plugin_loads.retain(|_, problem| problem.is_unresolved()));
+                // (この PC に無い / plugin の一覧が無い) は host と関係なく読み込めないので残す。固まった物は、頼まれるまで読まない。
+                self.for_each_tab(|app| app.cur.pipc.failed_plugin_loads.retain(|_, p| p.is_unresolved() || matches!(p, crate::state::PluginProblem::Stuck { .. })));
                 // plugin の設定を待っている往復は、もう完了しない。
                 self.for_each_tab(|app| {
                     app.ui_ephemeral.status_message.clear();

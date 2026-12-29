@@ -54,6 +54,12 @@ enum Doing {
 enum Host {
     Answers,
     Hangs,
+    /// 操作の前から、呼び出しから戻らないと分かっている。
+    KnownToHang,
+    /// 設定を途中まで返して、残りを答えない。
+    HangsHalfway,
+    /// この plugin だけが `process()` から戻らず、答えられない。
+    OneIsStuck,
     /// 操作の前に落ちている。
     Gone,
     /// 最初の返事を待っている間に落ちる。
@@ -163,6 +169,9 @@ impl World {
                 app.maybe_autosave();
             });
         }
+        if case.host == Host::KnownToHang {
+            w.app.handle_event(AppEvent::Plugin(PluginEvent::PluginHostStuck { device: None }));
+        }
         if case.host == Host::Gone {
             w.kill_host();
             w.set_doing(case.doing);
@@ -184,25 +193,35 @@ impl World {
         self.app.handle_event(AppEvent::Plugin(PluginEvent::ChildDisconnected));
     }
 
-    /// 出ている `RequestAllStates` に、全部答える。
     fn answer(&mut self, data: &[u8], editor_touch: u64) {
+        self.reply(Host::Answers, data, editor_touch);
+    }
+
+    /// 出ている `RequestAllStates` に、`host` の様子で答える。
+    fn reply(&mut self, host: Host, data: &[u8], editor_touch: u64) {
         // 答えると、次の要求が出ることがある。
         let mut answered = 0;
         while let Ok(msg) = self.rx.try_recv() {
             answered += 1;
             assert!(answered < 1000, "返事を受け取れない間に、頼み続けている");
             let PluginCommand::RequestAllStates { project, request } = msg else { continue };
+            let unanswered = host == Host::OneIsStuck;
             let entry = SlotState {
                 device_id: self.devices[&project],
-                data: Some(data.to_vec()),
+                data: (!unanswered).then(|| data.to_vec()),
                 controller_state: None,
                 param_keys: vec![],
                 ara_archive: None,
-                error: None,
+                error: unanswered.then(|| "応答していません".into()),
+                unanswered,
                 editor_touch,
                 window_edits: Default::default(),
             };
-            self.app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
+            let entries = vec![entry];
+            self.app.handle_event(AppEvent::Plugin(match host {
+                Host::HangsHalfway => PluginEvent::PluginStatesSoFar { project, request, entries },
+                _ => PluginEvent::AllPluginStates { project, request, entries },
+            }));
         }
     }
 
@@ -238,6 +257,7 @@ impl World {
             Act::Quit(answer) | Act::Close(answer) => answer,
             Act::Save => Answer::Save,
         };
+        let hangs = matches!(case.host, Host::Hangs | Host::KnownToHang | Host::HangsHalfway);
         let far = Instant::now() + Duration::from_secs(120);
         for round in 0..16 {
             if self.app.shutdown.is_shutting_down() || (self.app.tab(self.main).is_none() && !matches!(case.act, Act::Quit(_))) {
@@ -254,15 +274,19 @@ impl World {
             };
             if dies && !gone {
                 self.kill_host();
-            } else if case.host != Host::Hangs && !gone {
-                self.answer(&NOW, 1);
+            } else if !matches!(case.host, Host::Hangs | Host::KnownToHang) && !gone {
+                self.reply(case.host, &NOW, 1);
             }
             if round == 5 {
                 self.set_doing(Doing::Nothing);
             }
             // 何でもない event (Tick の代わり)。
             self.app.handle_event(AppEvent::AssetDecodeTick { project: self.main });
-            if case.host == Host::Hangs {
+            if hangs {
+                if case.host == Host::HangsHalfway && self.app.ipc.plugin_tx.is_some() {
+                    // 時間切れの前に、途中までは答えている。
+                    self.reply(case.host, &NOW, 1);
+                }
                 for key in self.app.tabs.order.clone().into_iter().rev() {
                     self.app.with_project(key, |app| app.poll_state_roundtrip_watchdog(far));
                 }
@@ -349,8 +373,8 @@ fn broken(case: Case) -> Vec<String> {
         if case.host == Host::Answers && told(seen) {
             out.push(format!("host は答えるのに、古いと言う: {seen:?}"));
         }
-        if case.host == Host::Answers && !new {
-            out.push("host は答えるのに古い設定で書いた".into());
+        if matches!(case.host, Host::Answers | Host::HangsHalfway) && !new {
+            out.push("答えた設定を書いていない".into());
         }
         if !new && !quits && w.app.with_project(w.main, |app| app.cur.song_doc.is_dirty()) == Some(false) {
             out.push("設定が古いのに保存済みに見える".into());
@@ -360,7 +384,7 @@ fn broken(case: Case) -> Vec<String> {
         out.push(format!("何も中止していないのに、中止したと言う: {screen}"));
     }
     let rendering = matches!(case.doing, Doing::Exporting | Doing::Analysing);
-    let unasked = case.has_file && !edited_song && rendering && !case.autosaving && matches!(case.host, Host::Answers | Host::Hangs);
+    let unasked = case.has_file && !edited_song && rendering && !case.autosaving && matches!(case.host, Host::Answers | Host::Hangs | Host::KnownToHang | Host::HangsHalfway | Host::OneIsStuck);
     if case.act == Act::Quit(Answer::Cancel) && unasked && w.app.with_project(w.main, |app| app.cur.song_doc.is_dirty()) == Some(true) {
         out.push("取りやめたのに、未保存の印が残った".into());
     }
@@ -380,7 +404,7 @@ fn 設定を受け取れなくても_曲を失わず_古いことは必ず知ら
     let mut cases = Vec::new();
     for act in [Act::Quit(Save), Act::Quit(Discard), Act::Quit(Cancel), Act::Close(Save), Act::Close(Discard), Act::Close(Cancel), Act::Save] {
         for doing in [Doing::Nothing, Doing::Exporting, Doing::Analysing, Doing::Baking] {
-            for host in [Host::Answers, Host::Hangs, Host::Gone, Host::DiesAsked, Host::DiesSaving] {
+            for host in [Host::Answers, Host::Hangs, Host::KnownToHang, Host::HangsHalfway, Host::OneIsStuck, Host::Gone, Host::DiesAsked, Host::DiesSaving] {
                 for has_file in [true, false] {
                     for edit in [Edit::SongAndReported, Edit::SongAndUnreported, Edit::OnlyUnreported] {
                         for other in [Other::None, Other::Left, Other::Right] {
@@ -470,6 +494,19 @@ fn 保存を待つ間に終了を押しても_聞き直さずに終わる() {
     }
 }
 
+/// `process()` から戻らない plugin の返事を待つ間に曲を変えても、その変更まで書いてから終わる。
+#[test]
+fn 答えない物があっても_待つ間に変えた曲を書いてから終わる() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new(dir.path(), plain(Act::Quit(Answer::Save), Host::OneIsStuck));
+    w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    w.answer_modal(Answer::Save);
+    w.app.edit_song(|song| song.bpm = 99.0);
+    w.reply(Host::OneIsStuck, &NOW, 1);
+    assert!(w.app.shutdown.is_shutting_down(), "{}", w.app.ui_ephemeral.status_message);
+    assert_eq!(settings_in(&w.path), Some((99.0, Some(BEFORE.to_vec()))));
+}
+
 fn error_answer(w: &mut World, editor_touch: u64) {
     for msg in drain(&mut w.rx) {
         let PluginCommand::RequestAllStates { project, request } = msg else { continue };
@@ -480,6 +517,7 @@ fn error_answer(w: &mut World, editor_touch: u64) {
             param_keys: vec![],
             ara_archive: None,
             error: Some("broken".into()),
+            unanswered: false,
             editor_touch,
             window_edits: Default::default(),
         };

@@ -169,6 +169,7 @@ impl AppData {
                 supervisor,
                 respawn_crashed_children: true,
                 child_disconnect_log: Vec::new(),
+                stuck_plugin: None,
                 bake_request: 0,
                 is_rescanning: false,
                 event_proxy,

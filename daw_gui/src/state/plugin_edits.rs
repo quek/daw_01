@@ -86,6 +86,11 @@ impl PluginEdits {
         self.unsaved.contains_key(&device_id)
     }
 
+    /// `through` までを `missed` のほかは書いて ([`Self::mark_saved`])、まだ残る変更が `device_id` にあるか。
+    pub fn outlives_save(&self, device_id: u64, through: u64, missed: &HashSet<u64>) -> bool {
+        self.unsaved.get(&device_id).is_some_and(|at| *at > through || missed.contains(&device_id))
+    }
+
     /// live の Song の blob に入っていない変更があるか。
     pub fn is_stale(&self, device_id: u64) -> bool {
         self.stale.contains_key(&device_id)

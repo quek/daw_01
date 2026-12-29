@@ -38,6 +38,7 @@ mod editor_focus;
 mod editor_window;
 mod loop_wake;
 mod main_loop;
+mod main_watch;
 mod os_loop;
 mod owed;
 mod out_notes;
@@ -205,6 +206,7 @@ impl InstanceRecord {
             param_keys: self.plugin.param_keys(),
             ara_archive: None,
             error: Some("応答していません".into()),
+            unanswered: true,
             editor_touch: self.editor_touch(),
             window_edits,
         }
@@ -620,7 +622,9 @@ impl PluginHost {
                 self.modules.prune();
             }
             PluginCommand::RequestAllStates { project, request } => {
+                main_watch::begin_states(project, request);
                 let entries = self.collect_all_states(project);
+                main_watch::end_states();
                 self.emit(PluginEvent::AllPluginStates { project, request, entries });
             }
             PluginCommand::RefreshKeyNames { device } => {
@@ -966,6 +970,7 @@ impl PluginHost {
         let restored = state_load_error.is_none();
         // 作り直すときの、まだ残っている元の実体。
         let replaced = self.instances.get(&device).filter(|_| rebuild);
+        plugin.audio_half().watch().belongs_to(device);
         let rec = InstanceRecord {
             plugin,
             editor: None,
@@ -1048,6 +1053,7 @@ impl PluginHost {
         let Some(mut rec) = self.instances.remove(&device) else {
             return;
         };
+        let _call = main_watch::calling(Some(device));
         // (0) daw_audio に mapping を落とさせる。plugin の destroy より先に
         //     送ることで、daw_gui → daw_audio の順序保証 (Released → 後続の
         //     Loaded) がそのまま「close が open に先行する」になる。
@@ -1116,6 +1122,7 @@ impl PluginHost {
         let ring_out_end = Instant::now() + clean_state::RING_OUT_BUDGET;
         for (i, device) in device_ids.iter().enumerate() {
             // 残りの時間を、残りの plugin で分ける (先に鳴り続ける plugin が居ても、後ろの分を残す)。
+            let _call = main_watch::calling(Some(*device));
             let limit = ring_out_end.saturating_duration_since(Instant::now()) / (device_ids.len() - i) as u32;
             let Some(rec) = self.instances.get_mut(device) else {
                 continue;
@@ -1192,6 +1199,8 @@ impl PluginHost {
             .collect();
         ids.sort_unstable();
         for device in ids {
+            main_watch::share_states(&out);
+            let _call = main_watch::calling(Some(device));
             let Some(rec) = self.instances.get_mut(&device) else {
                 continue;
             };
@@ -1227,6 +1236,7 @@ impl PluginHost {
                 param_keys: rec.plugin.param_keys(),
                 ara_archive: rec.ara_archive(),
                 error,
+                unanswered: false,
                 editor_touch,
                 window_edits: window_edits.get(&device).copied().unwrap_or_default(),
             });
@@ -1251,7 +1261,8 @@ impl PluginHost {
 
     /// 周期の仕事を要る instance の `idle()` を、時刻を待たずに呼ぶ。
     pub(crate) fn idle_plugins(&mut self) {
-        for rec in self.instances.values_mut() {
+        for (&device, rec) in &mut self.instances {
+            let _call = main_watch::calling(Some(device));
             if rec.plugin.idle_rate() != plugin_instance::IdleRate::None && rec.plugin.audio_half().watch().settle() {
                 rec.plugin.idle();
             }

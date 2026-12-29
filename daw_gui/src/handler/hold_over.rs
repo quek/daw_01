@@ -102,7 +102,7 @@ impl AppData {
                 return;
             }
             // 取り直せない (host が居ない / 終了で止める書き出しの途中)。
-            self.count_as_changed();
+            self.count_all_as_changed();
         }
         self.withdraw_status(FETCHING_PLUGIN_STATE);
         if self.refuse_hold_over_without_settings() {
@@ -177,7 +177,7 @@ impl AppData {
         tracing::warn!(%error, ?notes, "failed to write the notes for the next launch; telling now");
         self.switch_tab(key);
         self.cur.pipc.quit_hold = QuitHold::Failed;
-        self.count_as_changed();
+        self.count_all_as_changed();
         self.ui_ephemeral.status_message = format!("次の起動では知らせられません ({error}): {}", texts.join(" — "));
         self.request_guarded_action(DirtyGuardAction::Quit(req));
         false

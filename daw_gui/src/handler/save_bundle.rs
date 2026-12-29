@@ -263,7 +263,10 @@ impl AppData {
                 true => quits || (closes && old.is_final()),
                 false => !plugins_missed && !dirty,
             };
-            if let Some(old) = old.filter(|old| failures.is_empty() && goes_on(old)) {
+            if edited_since_snapshot && failures.is_empty() {
+                // 待っている間に曲が変わった。残りも書いてから続ける (同じ理由で失敗し続けることは無い)。
+                self.begin_save(path);
+            } else if let Some(old) = old.filter(|old| failures.is_empty() && goes_on(old)) {
                 if quits {
                     // 設定が古いことは次の起動で知らせる。
                     self.cur.pipc.quit_hold = QuitHold::SavedWithOldSettings(old);

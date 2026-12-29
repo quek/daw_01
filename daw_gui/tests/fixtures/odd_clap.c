@@ -2,6 +2,8 @@
 //
 //   CALLS_AGAIN  on_main_thread() の中で、また request_callback() を頼み続ける。
 //   STUCK        process() がロックを握ったまま戻らない。タイマー・on_main_thread()・設定の保存は同じロックを取る。
+//   HANGS_TIMER  タイマーの 10 回目 (1 秒後) から戻らない。
+//   HANGS_SAVE   設定の保存の 2 回目から戻らない。
 //   ABORTS       読み込むと落ちる。
 //   SLEEPS       読み込むと、孫プロセスを残して戻ってこない。
 //
@@ -36,7 +38,7 @@ static void take_lock(void) {
 }
 
 static bool init(const plugin_t *p) {
-#ifdef STUCK
+#if defined(STUCK) || defined(HANGS_TIMER)
     uint32_t id;
     const host_timer_t *timer = host->get_extension(host, "clap.timer-support");
     if (!timer || !timer->add(host, 100, &id)) return false;
@@ -63,11 +65,23 @@ static void on_main_thread(const plugin_t *p) {
     host->request_callback(host);
 #endif
 }
-static void on_timer(const plugin_t *p, uint32_t id) { take_lock(); }
-
-static bool save(const plugin_t *p, const ostream_t *s) {
+static void on_timer(const plugin_t *p, uint32_t id) {
     take_lock();
-    return s->write(s, ID, strlen(ID)) == (int64_t)strlen(ID);
+#ifdef HANGS_TIMER
+    static int times;
+    if (++times >= 10) for (;;) pause();
+#endif
+}
+
+// 設定 = id と、保存した回数 (1 桁)。
+static bool save(const plugin_t *p, const ostream_t *s) {
+    static char times = '0';
+    take_lock();
+    times++;
+#ifdef HANGS_SAVE
+    if (times >= '2') for (;;) pause();
+#endif
+    return s->write(s, ID, strlen(ID)) == (int64_t)strlen(ID) && s->write(s, &times, 1) == 1;
 }
 static bool load(const plugin_t *p, const istream_t *s) {
     char byte;

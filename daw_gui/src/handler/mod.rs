@@ -156,6 +156,8 @@ pub mod settings;
 pub mod shutdown;
 /// r.md #132: 分割 (`E` / `Shift+E`) と結合 (`J`) の入口。
 pub mod split;
+/// plugin host の main thread が、プラグインの呼び出しから戻らないとき。
+pub mod stuck_plugin;
 pub mod sync;
 pub mod tabs;
 pub mod tick;

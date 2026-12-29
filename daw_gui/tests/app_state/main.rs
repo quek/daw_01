@@ -57,6 +57,7 @@ mod shutdown_sequence;
 mod song_refs;
 mod split_fidelity;
 mod state_roundtrip_watchdog;
+mod stuck_plugin;
 mod subtitle_clips;
 mod sync_flush;
 mod theme_switch;

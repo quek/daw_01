@@ -1040,6 +1040,7 @@ fn tell_size(x: &X11, shared: &EditorShared) {
     }
     shared.owes_size.set(false);
     let Some(sizer) = shared.sizer() else { return };
+    let _call = crate::main_watch::calling(shared.gate.borrow().owner());
     let now = shared.size.get();
     let mut constrained = sizer.constrain_client_size(now.0, now.1);
     if crate::shell_link::mode() == crate::shell_link::EditorShellMode::Nested {

@@ -348,6 +348,8 @@ pub struct SlotState {
     /// `PluginInstance.ara_archive_ids`).
     pub ara_archive: Option<AraArchive>,
     pub error: Option<String>,
+    /// `process()` から戻らないので、聞いていない (`error` も入る)。
+    pub unanswered: bool,
     /// r.md #160: この device のエディタ窓へ届いた最後のユーザーの入力の印 (`0` = 届いていない。前に受け取った
     /// 値と違えば、その間に窓を触った)。daw_gui は閉じるときの state の比較を、これが変わった device に絞る。
     pub editor_touch: u64,
@@ -1190,6 +1192,9 @@ impl EditorRoute {
     pub const WINDOW: Self = Self { window: true, panel: false };
 }
 
+/// 戻らない長さがこれを超えたら、固まったと知らせる ([`PluginEvent::PluginHostStuck`])。
+pub const PLUGIN_STUCK_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub enum PluginCommand {
     /// Handshake reply to `PluginEvent::Hello`.
@@ -1506,6 +1511,14 @@ pub enum PluginEvent {
     /// Reply to `RequestAllStates { project, request }`: one entry per loaded device of that project.
     /// `request` は要求の番号をそのまま返す。
     AllPluginStates { project: ProjectKey, request: u64, entries: Vec<SlotState> },
+    /// 全部は集まらないまま [`PLUGIN_STUCK_AFTER`] たった `RequestAllStates` の、ここまでの分 (前に送った分は除く)。集まれば、続けて
+    /// 全部入りの `AllPluginStates` が来る。
+    PluginStatesSoFar { project: ProjectKey, request: u64, entries: Vec<SlotState> },
+    /// plugin host の main thread が、`device` のプラグインの呼び出しから [`PLUGIN_STUCK_AFTER`] の間戻らない (`None` = どれか
+    /// 分からない)。その間はどのプラグインも命令に答えない。
+    PluginHostStuck { device: Option<DeviceAddr> },
+    /// [`Self::PluginHostStuck`] の後で、戻ってきた。
+    PluginHostBack,
     /// r.md #65: エディタ窓のジオメトリ。open 直後 / **rect が変わったとき** /
     /// close 直前に送る。ドラッグ中は変化が続くので、止まってから 1 回届く
     /// (`EditorWindow::take_geometry_change`)。
@@ -1636,9 +1649,9 @@ impl PluginEvent {
             | PluginParamGestureEnd { device, .. }
             | PluginStateChanged { device }
             | VoicevoxSynthStatus { device, .. } => Some(device.project),
-            AllPluginStates { project, .. } | DevicesReinitDone { project, .. } => Some(*project),
+            AllPluginStates { project, .. } | PluginStatesSoFar { project, .. } | DevicesReinitDone { project, .. } => Some(*project),
             PluginsReinitDone { project, .. } => *project,
-            Hello { .. } | ChildDisconnected | HostWindowsActive(_) | EditorPointer { .. } | BakeReleased { .. } => None,
+            Hello { .. } | ChildDisconnected | PluginHostStuck { .. } | PluginHostBack | HostWindowsActive(_) | EditorPointer { .. } | BakeReleased { .. } => None,
         }
     }
 }
@@ -1947,6 +1960,7 @@ mod tests {
                     param_keys: vec![(3, "gain".into())],
                     ara_archive: None,
                     error: None,
+                    unanswered: false,
                     editor_touch: 3,
                     window_edits: WindowEdits::Taken,
                 },
@@ -1957,6 +1971,7 @@ mod tests {
                     param_keys: vec![],
                     ara_archive: None,
                     error: Some("state save failed".to_string()),
+                    unanswered: true,
                     editor_touch: 0,
                     window_edits: WindowEdits::Reported,
                 },

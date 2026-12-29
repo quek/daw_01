@@ -12,7 +12,7 @@ use common::protocol::{DeviceAddr, RenderMode};
 
 use crate::plugin_instance::IdleRate;
 use crate::process_watch::Reach;
-use crate::{InstanceRecord, PluginHost, editor_window};
+use crate::{InstanceRecord, PluginHost, editor_window, main_watch};
 
 const GAP: Duration = Duration::from_millis(2);
 
@@ -61,6 +61,7 @@ impl PluginHost {
     }
 
     fn run_owed_of(&mut self, device: DeviceAddr, now: Instant, gap: bool) {
+        let _call = main_watch::calling(Some(device));
         // 1 つ行う間に次の block へ入りうるので、毎回見直す。
         let ready = |host: &mut Self, take: &mut dyn FnMut(&mut Owed) -> bool| {
             host.instances.get_mut(&device).is_some_and(|rec| rec.is_reachable() && take(&mut rec.owed))
