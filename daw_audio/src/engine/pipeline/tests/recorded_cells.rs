@@ -6,10 +6,10 @@ use crate::audio_source::TakeMemory;
 use crate::export::tests::render_mix_in;
 use crate::recording_sources::RecordingSources;
 use common::model::{
-    AudioContent, AudioEvent, AudioSource, AudioSourceId, AudioSourcePath, Clip, ClipContent, SessionClip, StretchMode, Track,
+    AudioContent, AudioEvent, AudioSource, AudioSourceId, AudioSourcePath, Clip, ClipContent, ClipKey, SessionClip, StretchMode, Track,
 };
 
-const CELL: u32 = 7;
+const CELL: ClipKey = ClipKey { track_id: 1, clip_id: 7 };
 const SOURCE: AudioSourceId = 3;
 /// 120 BPM の 1 小節。
 const BAR: usize = 2 * SR as usize;
@@ -35,9 +35,9 @@ fn song(scene_id: u32, beats: f64, file: &str) -> Song {
         ..AudioEvent::default()
     };
     let content_id = song.alloc_content(ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 }), String::new());
-    let clip = Clip { id: CELL, length_beats: beats, content_id, ..Clip::default() };
+    let clip = Clip { id: CELL.clip_id, length_beats: beats, content_id, ..Clip::default() };
     let session_clips = vec![SessionClip { scene_id, clip, launch: LaunchSettings::default() }];
-    song.tracks = vec![Track { id: 1, session_clips, launcher: RowPlayback::Launcher { clip_id: CELL }, ..Track::default() }];
+    song.tracks = vec![Track { id: CELL.track_id, session_clips, launcher: RowPlayback::Launcher { clip_id: CELL.clip_id }, ..Track::default() }];
     song
 }
 
@@ -60,19 +60,29 @@ fn assert_same(what: &str, heard: &[f32], want: &[f32]) {
     assert_eq!(off.map(|i| (i, heard[i], want[i])), None, "{what}: 違う音の位置");
 }
 
-/// 頭から 2 小節半を鳴らす。`edits` は、鳴らした小節の数 → 送る曲。
-fn play(p: &mut Player, edits: &[(f64, &Song)]) -> Vec<f32> {
+/// 頭から 2 小節半を鳴らす。`edits` は、鳴らした小節の数 → 送る物。
+fn play(p: &mut Player, edits: &[(f64, Vec<AudioCommand>)]) -> Vec<f32> {
     let mut heard: Vec<f32> = p.record(1)[..N].to_vec();
     let mut edits = edits.iter().peekable();
     while heard.len() < BAR * 5 / 2 {
-        if let Some((_, song)) = edits.next_if(|(at, _)| heard.len() as f64 >= at * BAR as f64) {
-            (p.send)(load(song));
+        if let Some((_, commands)) = edits.next_if(|(at, _)| heard.len() as f64 >= at * BAR as f64) {
+            commands.iter().for_each(|c| (p.send)(c.clone()));
         }
         p.next_heard(heard.len() as u64);
         heard.extend_from_slice(&p.dev.master_l[..N]);
     }
     assert!(edits.next().is_none());
     heard
+}
+
+/// 録音と同じ音のファイルを `dir` に置いて、`real` を始めから普通のセルとして鳴らした音。
+fn play_file(tag: &str, dir: &std::path::Path, real: &Song) -> Vec<f32> {
+    std::fs::create_dir_all(dir.join("samples")).unwrap();
+    let spec = hound::WavSpec { channels: 1, sample_rate: SR, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+    let mut wav = hound::WavWriter::create(dir.join("samples/take.wav"), spec).unwrap();
+    (0..BAR + 2).for_each(|i| wav.write_sample(recorded(i)).unwrap());
+    wav.finalize().unwrap();
+    play(&mut player(tag, dir, real, &DeviceLatencies::new(), None), &[])
 }
 
 /// 仮のセルを鳴らしている途中で本物のセルの曲が届いても (その後で編集しても)、始めから普通のファイルのセルとして鳴らした
@@ -83,12 +93,7 @@ fn 録ったセルは本物に替わっても書き出しても同じ音で鳴�
     let temp = song(0, 3_600.0, "samples/take.unfinished.wav");
     let real = song(5, 4.0, "samples/take.wav");
 
-    std::fs::create_dir_all(file_dir.join("samples")).unwrap();
-    let spec = hound::WavSpec { channels: 1, sample_rate: SR, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
-    let mut wav = hound::WavWriter::create(file_dir.join("samples/take.wav"), spec).unwrap();
-    (0..BAR + 2).for_each(|i| wav.write_sample(recorded(i)).unwrap());
-    wav.finalize().unwrap();
-    let want = play(&mut player("recorded_file", &file_dir, &real, &DeviceLatencies::new(), None), &[]);
+    let want = play_file("recorded_file", &file_dir, &real);
     assert_same("前提: 1 周目は録ったとおり", &want[FADE..BAR], &(FADE..BAR).map(recorded).collect::<Vec<_>>());
 
     let before = Song { tracks: vec![Track { id: 1, ..Track::default() }], project_id: 1, ..Song::default() };
@@ -100,7 +105,7 @@ fn 録ったセルは本物に替わっても書き出しても同じ音で鳴�
     let written = render_mix_in(&EngineShared::new(), &p.shared, &temp, 0.0, 3.9);
     assert_same("録音中の書き出し", &written.l[FADE..], &want[FADE..]);
 
-    let heard = play(&mut p, &[(0.5, &real), (1.5, &real)]);
+    let heard = play(&mut p, &[(0.5, vec![load(&real)]), (1.5, vec![load(&real)])]);
     assert_same("再生", &heard, &want);
     assert!(!is_recording(&p), "本物になったら表から外す");
     let written = render_mix_in(&EngineShared::new(), &p.shared, &real, 0.0, 9.9);
@@ -108,6 +113,55 @@ fn 録ったセルは本物に替わっても書き出しても同じ音で鳴�
     assert!(p.decodes.try_recv().is_err(), "録ったファイルを decode しに行く");
     for dir in [dir, file_dir] {
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// 2 つのトラックで同時に録り (セルの番号は同じ)、途中で別の場所へ保存し、隣の録音が先に本物のセルになっても、鳴っている録音は
+/// 途切れず、書きかけのファイルを読みに行かない。
+#[test]
+fn 二つのトラックで録って途中で保存先を変えても途切れない() {
+    let dirs = ["pipeline_two_takes", "pipeline_two_takes_moved", "pipeline_two_takes_file"].map(bounce_temp_dir);
+    let [dir, moved, file_dir] = &dirs;
+    let want = play_file("two_takes_file", file_dir, &song(5, 4.0, "samples/take.wav"));
+
+    let temp = song(0, 3_600.0, "samples/take.unfinished.wav");
+    // 隣のトラックの、鳴らさないセル。
+    let beside = |mut left: Song, scene_id: u32, file: &str| {
+        let right = song(scene_id, 4.0, file);
+        let source = right.media.audio_sources[&SOURCE].clone();
+        left.media.audio_sources.insert(SOURCE + 1, source);
+        let ClipContent::Audio(mut audio) = right.clip_contents[&right.tracks[0].session_clips[0].clip.content_id].clone() else {
+            unreachable!()
+        };
+        audio.events[0].source_id = SOURCE + 1;
+        let content_id = left.alloc_content(ClipContent::Audio(audio), String::new());
+        let mut track = Track { id: CELL.track_id + 1, launcher: RowPlayback::Arranger, ..right.tracks[0].clone() };
+        track.session_clips[0].clip.content_id = content_id;
+        left.tracks.push(track);
+        left
+    };
+    let both = beside(temp.clone(), 0, "samples/other.unfinished.wav");
+    let one = beside(temp, 5, "samples/other.wav");
+    let none = beside(song(5, 4.0, "samples/take.wav"), 5, "samples/other.wav");
+
+    let mut p = player("two_takes", dir, &Song { project_id: 1, ..Song::default() }, &DeviceLatencies::new(), None);
+    let mut table = RecordingSources::default();
+    let mut writers = Vec::new();
+    for (id, track_id) in [(SOURCE, CELL.track_id), (SOURCE + 1, CELL.track_id + 1)] {
+        let (memory, mut writer) = TakeMemory::allocate(SR, 1, BAR as u64 + 2).unwrap();
+        writer.append((0..BAR + 2).map(recorded));
+        writers.push(writer);
+        table = table.with(id, ClipKey { track_id, ..CELL }, memory);
+    }
+    p.shared.recording_sources.store(Arc::new(table));
+    (p.send)(load(&both));
+    let save_as = AudioCommand::SetProjectDir { project: KEY, dir: Some(moved.clone()) };
+    let heard = play(&mut p, &[(0.2, vec![save_as, load(&both)]), (0.4, vec![load(&one)]), (0.7, vec![load(&none)])]);
+    assert_same("再生", &heard, &want);
+    assert!(!is_recording(&p), "本物になったら表から外す");
+    assert!(p.decodes.try_recv().is_err(), "録ったファイルを decode しに行く");
+    for dir in &dirs {
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

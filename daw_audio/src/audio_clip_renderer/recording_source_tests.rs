@@ -4,10 +4,10 @@
 use super::*;
 use crate::audio_source::{TakeMemory, TakeMemoryWriter};
 use crate::launcher::{RowPhase, RowTimeSource};
-use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, SessionClip, Track};
+use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, ClipKey, SessionClip, Track};
 
 const SR: u32 = 48_000;
-const CELL: u32 = 7;
+const CELL: ClipKey = ClipKey { track_id: 1, clip_id: 7 };
 const SOURCE: AudioSourceId = 3;
 const BLOCK: usize = 256;
 /// 録音の上限 (30 分)。仮のセルの長さ。
@@ -47,8 +47,8 @@ fn song(bpm: f32, (transpose, recorded_at): (i8, i8), scene_id: u32, frames: u64
     };
     let content_id = song.alloc_content(ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 }), String::new());
     let length_beats = if scene_id == 0 { span.length_beats } else { 4.0 };
-    let clip = Clip { id: CELL, length_beats, content_id, ..Clip::default() };
-    song.tracks = vec![Track { id: 1, session_clips: vec![SessionClip { scene_id, clip, launch: Default::default() }], ..Track::default() }];
+    let clip = Clip { id: CELL.clip_id, length_beats, content_id, ..Clip::default() };
+    song.tracks = vec![Track { id: CELL.track_id, session_clips: vec![SessionClip { scene_id, clip, launch: Default::default() }], ..Track::default() }];
     song
 }
 
@@ -81,7 +81,7 @@ impl Row {
     }
 
     fn next(&mut self, renderer: &AudioClipRenderer, out: &mut Vec<[f32; 2]>) {
-        let cell = RowPhase::Cell { clip_id: CELL, launch_beat: 0.0, loop_len: 4.0, cell_start_beat: 0.0, looping: true };
+        let cell = RowPhase::Cell { clip_id: CELL.clip_id, launch_beat: 0.0, loop_len: 4.0, cell_start_beat: 0.0, looping: true };
         let row = RowTimeSource { head: cell, tail: cell, switch_frame: BLOCK as u32, ..RowTimeSource::default() };
         let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
         let (mut event_l, mut event_r) = ([0.0; BLOCK], [0.0; BLOCK]);
@@ -199,4 +199,30 @@ fn 表は仮のセルが曲にある間だけ持つ() {
     assert!(table.settled(&temp).is_none(), "変わらない曲では作り直さない");
     assert!(table.settled(&empty).unwrap().get(SOURCE).is_none(), "消えたセルの録音は外す");
     assert!(table.without(SOURCE).get(SOURCE).is_none());
+}
+
+/// clip の番号はトラックごとに 1 から振るので、別のトラックに同じ番号のセルがある。そのセルが本物でも、先に本物になっても、
+/// こちらの録音は外れない。
+#[test]
+fn 別のトラックの同じ番号のセルとは取り違えない() {
+    let take = || TakeMemory::allocate(SR, 1, 16).unwrap().0;
+    // トラックごとの、同じ番号のセルの列 (`0` = 仮)。
+    let song = |scenes: [u32; 2]| {
+        let mut song = song(120.0, (0, 0), scenes[0], LIMIT, "/take.unfinished.wav");
+        let mut other = song.tracks[0].clone();
+        other.id = CELL.track_id + 1;
+        other.session_clips[0].scene_id = scenes[1];
+        song.tracks.push(other);
+        song
+    };
+    let table = RecordingSources::default().with(SOURCE, CELL, take());
+    let table = table.settled(&song([0, 5])).expect("仮のセルが載った");
+    assert!(table.get(SOURCE).is_some(), "隣のトラックには前から本物のセルがある");
+
+    let table = table.with(SOURCE + 1, ClipKey { track_id: CELL.track_id + 1, ..CELL }, take());
+    let table = table.settled(&song([0, 0])).expect("2 つ目も載った");
+    for (scenes, held) in [([0, 5], [true, false]), ([5, 0], [false, true])] {
+        let next = table.settled(&song(scenes)).expect("片方が本物になった");
+        assert_eq!([SOURCE, SOURCE + 1].map(|id| next.get(id).is_some()), held, "{scenes:?}");
+    }
 }
