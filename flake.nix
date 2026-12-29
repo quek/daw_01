@@ -85,10 +85,8 @@
               # VSTGUI (libxkbcommon の X11 側は libxkbcommon に入っている)
               libxcb-cursor
               gtkmm3
-              # JUCE の WebView とファイル選択
+              curl # 普通の Linux と同じ OpenSSL 版 (symbol の版が CURL_OPENSSL_4)。下の一覧の GnuTLS 版より先に
               gtk3
-              webkitgtk_4_1
-              libsoup_3
               sqlite
               libpng
               libuuid
@@ -100,8 +98,9 @@
         mkdir -p $out/lib
         for dir in $libs; do
           for file in "$dir"/lib*.so*; do
-            # sanitizer (gcc に付いてくる) は、後から読むとプロセスごと終わらせる。
-            [[ -f "$file" && "$file" != *.py && "$file" != *san.so* ]] && [ ! -e "$out/lib/''${file##*/}" ] && ln -s "$file" "$out/lib/"
+            # sanitizer (gcc に付いてくる) は、後から読むとプロセスごと終わらせる。GnuTLS 版の curl は soname が OpenSSL 版と同じで、
+            # 先に載ると OpenSSL 版を求めるプラグインが開けなくなる。
+            [[ -f "$file" && "$file" != *.py && "$file" != *san.so* && "$file" != */libcurl-gnutls.so* ]] && [ ! -e "$out/lib/''${file##*/}" ] && ln -s "$file" "$out/lib/"
           done
         done
         $CC -O2 -Wall -Werror -shared -fPIC -nostdlib -ffreestanding -fno-stack-protector -DLIBS_DIR="\"$out/lib\"" \

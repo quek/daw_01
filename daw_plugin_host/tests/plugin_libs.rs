@@ -37,6 +37,9 @@ __attribute__((constructor)) static void probe(void) {
         if (lib) dlinfo(lib, RTLD_DI_LINKMAP, &map);
         fprintf(out, "%s=%s\n", names[i], map ? mapped_file(map->l_ld) : "");
     }
+    /* 普通の Linux でビルドしたプラグインが求める版。 */
+    void *curl = dlopen("libcurl.so", RTLD_NOW);
+    fprintf(out, "curl=%s\n", curl && dlvsym(curl, "curl_easy_init", "CURL_OPENSSL_4") ? "openssl" : "");
     fflush(out);
     /* プラグインが起こす子プロセスに何が渡るか。 */
     setenv("OUT", getenv("PROBE_OUT"), 1);
@@ -79,7 +82,8 @@ fn plugins_find_desktop_libraries_and_keep_their_own() {
     assert!(found.contains(&"libno_such.so.1=".to_owned()), "{found:?}");
     // 置き場に無い glibc のものは、今までどおり glibc から来る。
     assert!(found.iter().any(|line| line.starts_with("libm.so.6=/")), "{found:?}");
-    assert_eq!(found.len(), 6, "子プロセスに audit が渡っている: {found:?}");
+    assert!(found.contains(&"curl=openssl".to_owned()), "{found:?}");
+    assert_eq!(found.len(), 7, "子プロセスに audit が渡っている: {found:?}");
 
     // 同梱のものは、RUNPATH でも RPATH でもプラグイン自身のものが来る。
     cc(dir, "int bundled;", &["-Wl,-soname,libjack.so.0", "-o", "libjack.so.0"]);

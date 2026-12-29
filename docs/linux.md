@@ -120,7 +120,8 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
   置き場にまとめ (`flake.nix` の `pluginLibs`)、daw_plugin_host がどこにも無かったときに最後に見る場所として足す。プラグインが
   同梱しているものの方が先に使われる。場所はビルド時に exe へ焼くので、OS を更新したらビルドし直す。一式に足すときは
   `pluginLibs` に 1 行。仕組みは `daw_plugin_host/src/plugin_env.rs` (起動の先頭で自分を 1 回 exec し直す)。ホストからは JACK に
-  接続しない。
+  接続しない。JUCE の WebView を使うプラグインの画面は、その部分が白いまま出ない (描くのは JUCE が起こす別のプロセスで、置き場が
+  届かない。ホスト側だけで見つかると、使えないのに使えると判定するので、webkitgtk は置き場に入れない)。
 - エディタ窓は X11 の top-level を daw_plugin_host の入れ子の compositor が受け、別の窓で開くときは本体の子 (xdg-foreign v2 の `set_parent_of`) にする。
   入れ子が落ちたら plugin_host は終わり、daw_gui は以後 `--editor-shell none` で起こし直す (再生は続く)。
   fcitx5 があれば私設の X へ橋渡しする (XIM を使うプラグインだけ日本語入力できる。JUCE / VSTGUI は不可)。
