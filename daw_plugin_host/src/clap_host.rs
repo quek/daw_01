@@ -60,9 +60,12 @@ pub struct Host {
     /// この host を渡して作った plugin (`create_plugin` の戻りを [`Self::set_plugin`] で入れる)。run loop が
     /// fd / タイマーを配る相手を、持ち主 (= この host の番地) から引くのに使う。
     plugin: Cell<*const clap_plugin>,
+    /// この host を作ったスレッド = この plugin の main thread (読み込みも走査も、作ったスレッドが main-thread の関数を呼ぶ)。
+    main_thread: libc::pthread_t,
 }
 
 impl Host {
+    /// plugin の main thread から呼ぶ。
     pub fn new(callbacks: HostCallbacks) -> Box<Self> {
         let mut host = Box::new(Self {
             clap: clap_host {
@@ -115,6 +118,7 @@ impl Host {
             callbacks,
             wants_process: Arc::default(),
             plugin: Cell::new(std::ptr::null()),
+            main_thread: this_thread(),
         });
         // Point host_data at the Box's heap allocation so the extension
         // callbacks can recover `&Host` from `*const clap_host`.
@@ -262,8 +266,17 @@ mod gui_loop {
 
 // --- clap_host_thread_check entries --------------------------------------
 
-unsafe extern "C" fn thread_check_is_main_thread(_host: *const clap_host) -> bool {
-    !is_audio_thread()
+/// いまのスレッド。`std::thread::current()` は、プラグインが起こしたスレッドから初めて呼ばれると確保する。
+fn this_thread() -> libc::pthread_t {
+    // SAFETY: 引数の無い問い合わせ。
+    unsafe { libc::pthread_self() }
+}
+
+/// main thread が audio-thread の役をしている間 ([`crate::audio_thread::as_audio_thread`]) は `false`。
+unsafe extern "C" fn thread_check_is_main_thread(host: *const clap_host) -> bool {
+    let Some(this) = (unsafe { Host::from_clap(host) }) else { return false };
+    // SAFETY: どちらも生きたスレッドの id (main thread は plugin より長く生きる)。
+    unsafe { libc::pthread_equal(this.main_thread, this_thread()) != 0 && !is_audio_thread() }
 }
 
 unsafe extern "C" fn thread_check_is_audio_thread(_host: *const clap_host) -> bool {
@@ -449,4 +462,27 @@ unsafe extern "C" fn gui_closed(host: *const clap_host, was_destroyed: bool) {
         return;
     };
     (this.callbacks.on_closed)();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// main thread は host を作ったスレッドだけ。プラグインが起こしたスレッドには「main」と答えない。
+    #[test]
+    fn only_the_creating_thread_is_the_main_thread() {
+        struct Shared(*const clap_host);
+        unsafe impl Sync for Shared {}
+        impl Shared {
+            fn ask(&self) -> (bool, bool) {
+                unsafe { (thread_check_is_main_thread(self.0), thread_check_is_audio_thread(self.0)) }
+            }
+        }
+        let host = Host::new(HostCallbacks::noop());
+        let shared = Shared(&raw const host.clap);
+        assert_eq!(shared.ask(), (true, false));
+        assert_eq!(crate::audio_thread::as_audio_thread(|| shared.ask()), (false, true));
+        let other = std::thread::scope(|s| s.spawn(|| shared.ask()).join().unwrap());
+        assert_eq!(other, (false, false));
+    }
 }
