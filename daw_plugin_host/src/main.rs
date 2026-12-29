@@ -54,7 +54,6 @@ mod vst3_events;
 mod vst3_host;
 mod vst3_params;
 mod vst3_plugin;
-mod vst3_quirks;
 mod vst3_stream;
 mod vst3_units;
 mod wsl_quirks;

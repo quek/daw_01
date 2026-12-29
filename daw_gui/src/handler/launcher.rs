@@ -285,6 +285,7 @@ impl AppData {
 
             // ---- セル (launcher_cells.rs) ----
             E::CreateCell { row, scene_index } => self.create_launcher_cell(row, scene_index),
+            E::CreateTextCell { row, scene_index } => self.create_text_cell(row, scene_index),
             E::DeleteCells(cells) => self.delete_launcher_cells(&cells),
             E::DuplicateCells { cells, unique } => self.duplicate_launcher_cells(&cells, unique),
             E::MoveCells { moves, mode } => self.move_launcher_cells(&moves, mode),

@@ -437,7 +437,6 @@ pub struct Vst3Plugin {
     ara_bound: bool,
     /// Last activate params (ARA setup の deactivate → reactivate 用)。
     last_activate: Option<(f64, u32, u32)>,
-    class_id: TUID,
 
     active: bool,
     processing: bool,
@@ -700,7 +699,6 @@ impl Vst3Plugin {
             ara: None,
             ara_bound: false,
             last_activate: None,
-            class_id: class_cid,
             active: false,
             processing: false,
             paraout_port_count,
@@ -1266,7 +1264,7 @@ impl LoadedPlugin for Vst3Plugin {
         let mut setup = ProcessSetup {
             processMode: vst3_enums::PROCESS_REALTIME,
             symbolicSampleSize: vst3_enums::SAMPLE_32,
-            maxSamplesPerBlock: crate::vst3_quirks::declared_max_samples(&self.class_id, max_frames),
+            maxSamplesPerBlock: max_frames as i32,
             sampleRate: sample_rate,
         };
         let res = unsafe { self.audio.setupProcessing(&mut setup) };

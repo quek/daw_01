@@ -358,8 +358,25 @@ impl AppData {
     ///
     /// r.md #113: トラック行に作ったセルはそのまま編集面 (ピアノロール) で開く
     /// (アレンジの空き地ダブルクリック → `CreateClip` + ピアノロールと同じ)。 作った直後に
-    /// 打ち込みを始められる。 オートメーションレーン行のセルは編集面を持たないので選択だけ。
+    /// 打ち込みを始められる。 オートメーションレーン行のセルは Automation Editor で開く。
     pub fn create_launcher_cell(&mut self, row: LauncherRow, scene_index: usize) {
+        if let Some(cell) = self.add_cell(row, scene_index, None) {
+            self.open_cell_editor(cell);
+        }
+    }
+
+    /// 空セルに Text クリップを作る (空セルの右クリック)。中身はアレンジの「Text クリップ」と同じで、作ったら選んで
+    /// インスペクタに本文の欄を出す。オートメーションレーン行には作れない。
+    pub fn create_text_cell(&mut self, row: LauncherRow, scene_index: usize) {
+        if let Some(cell) = self.add_cell(row, scene_index, Some(Self::new_text_content())) {
+            self.select_launcher_cell(cell, SelectModifier::Single, self.cur.launcher.focus_pane);
+            self.ui_ephemeral.status_message = "Text clip 追加".into();
+        }
+    }
+
+    /// 空セルにクリップを足す (選択は呼び手)。`content` = `None` は行の種類に合う空の中身で、指定できるのはトラック行だけ。
+    /// 置けない / 既にセルがあれば何もしない (列も増やさない)。
+    fn add_cell(&mut self, row: LauncherRow, scene_index: usize, content: Option<ClipContent>) -> Option<LauncherCellKey> {
         // `edit_song_checked` を使うのは、行が存在しない / 既にセルがあるときに
         // **空の undo step を積まない**ため (ダブルクリックのたびに履歴が伸びる)。
         let mut created: Option<LauncherCellKey> = None;
@@ -368,17 +385,15 @@ impl AppData {
             // 置けなかったときに列だけが増えたまま `changed = false` を返すことになり、
             // 「undo できない列」が残る (`edit_song_checked` は snapshot を捨てるだけで
             // 編集を巻き戻さない)。
-            if !can_place_cell(song, row, scene_index) {
+            let fits = content.is_none() || matches!(row, LauncherRow::Track(_));
+            if !fits || !can_place_cell(song, row, scene_index) {
                 return false;
             }
             let scene_id = song.ensure_scene_at(scene_index);
-            created = create_cell_in(song, row, scene_id);
+            created = create_cell_in(song, row, scene_id, content);
             created.is_some()
         });
-        let Some(cell) = created else {
-            return;
-        };
-        self.open_cell_editor(cell);
+        created
     }
 
     /// セルを削除する。**アレンジのクリップは触らない** (key が指す入れ物だけ)。
@@ -840,18 +855,26 @@ fn remove_cell(song: &mut Song, cell: LauncherCellKey) -> bool {
     }
 }
 
-/// 行 `row` の列 `scene_id` に空セルを作る。既にあれば `None`。
-fn create_cell_in(song: &mut Song, row: LauncherRow, scene_id: u32) -> Option<LauncherCellKey> {
+/// 行 `row` の列 `scene_id` にセルを作る。中身は `content` (トラック行だけ。`None` = 空)。既にセルがあれば `None`。
+fn create_cell_in(
+    song: &mut Song,
+    row: LauncherRow,
+    scene_id: u32,
+    content: Option<ClipContent>,
+) -> Option<LauncherCellKey> {
     let content_id = song.alloc_content_id();
     // 可変借用の前に長さを決める (拍子は `song` から読む)。
     let length_beats = new_cell_length_beats(song);
     match row {
         LauncherRow::Track(track_id) => {
-            // 歌唱トラックのセルは声を引き継ぐ (アレンジの新規クリップと同じ 1 本)。
-            let (speaker_id, singer_name, style_name) = crate::handler::clips::inherited_voice(
-                song.track_by_id(track_id)?,
-                &song.clip_contents,
-            );
+            let content = content.unwrap_or_default();
+            // 歌唱トラックのセルは声を引き継ぐ (アレンジの新規クリップと同じ 1 本)。歌わないクリップの声は未設定のまま
+            // (読み上げの話者は歌手と id 空間が別)。
+            let (speaker_id, singer_name, style_name) = if content.notes().is_some() {
+                crate::handler::clips::inherited_voice(song.track_by_id(track_id)?, &song.clip_contents)
+            } else {
+                Default::default()
+            };
             let track = song.track_by_id_mut(track_id)?;
             if track.session_clip(scene_id).is_some() {
                 return None;
@@ -871,7 +894,7 @@ fn create_cell_in(song: &mut Song, row: LauncherRow, scene_id: u32) -> Option<La
                 },
                 launch: LaunchSettings::default(),
             });
-            song.clip_contents.insert(content_id, ClipContent::default());
+            song.clip_contents.insert(content_id, content);
             Some(LauncherCellKey::Track(ClipKey { track_id, clip_id: id }))
         }
         LauncherRow::Lane(k) => {
