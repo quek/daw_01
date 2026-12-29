@@ -337,9 +337,9 @@ impl AppData {
         for t in &self.cur.song_doc.song().tracks {
             (t.id, t.armed, t.muted, t.solo, t.volume.to_bits(), t.pan.to_bits()).hash(&mut h);
             t.sends.first().map(|s| s.gain.to_bits()).hash(&mut h);
-            // 入力のデバイスを替えると、編集なしで変わる。
-            self.empty_cell_records(t.id).hash(&mut h);
         }
+        // 録れるトラックは、入力のデバイスを替えても変わる。
+        self.audio_device.info.as_ref().map(|i| i.active_inputs).hash(&mut h);
         for take in self.cur.recording.cell_takes.iter() {
             (take.clip, take.place, self.view_of_take(take).phase as u8).hash(&mut h);
         }
