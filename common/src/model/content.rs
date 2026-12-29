@@ -853,7 +853,8 @@ pub struct AudioEvent {
     /// v42 (r.md #132 残件): **take の窓**。 event の時間写像 (source の読み出し位置 / 伸縮率 /
     /// slice の trigger / warp marker / テンポ追従の起点) は「take」 = 分割する前の 1 つの event の
     /// 上で決まり、event はその一部を見せる窓。 `take_head_beats` は見えている先頭が take の頭から
-    /// 何拍後か、`take_tail_beats` は見えている末尾から take の終わりまで何拍か。
+    /// 何拍後か、`take_tail_beats` は見えている末尾から take の終わりまで何拍か。 負なら、素材が見えている所より
+    /// 後に始まる / 先に終わる (そこは無音。 元の速さで読む音を、伸縮する mode に替えたときにできる)。
     ///
     /// take の長さ ([`AudioEvent::take_length_beats`] = head + length + tail) に `source_*_frames`
     /// の窓が写り、`onsets` / `beat_markers` も take の座標で持つ。 **分割は窓を割るだけ**で

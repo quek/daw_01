@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::{
-    AudioContent, AudioEvent, BeatMarker, Clip, ClipContent, ClipKey, ContentId, RawHead, RawPlace, RawReading, RawTempos, Song, StretchMode, edit_run, joined_run, piece_runs,
+    AudioContent, AudioEvent, BeatMarker, Clip, ClipContent, ClipKey, ContentId, RawHead, RawPlace, RawTempos, Song, StretchMode, audio_take::RawReading, edit_run, joined_run, piece_runs,
 };
 
 /// 伸ばす前の音を拍の印に写すときに許すずれ (秒)。
@@ -27,21 +27,58 @@ struct RemapAt<'a> {
 }
 
 impl RemapAt<'_> {
-    /// つないだ片 `e` の take を、`after` の読み方に替える前に、見えている窓へ詰め直す。返り値は、見えている頭で鳴っていた素材。
-    fn rebase(&self, e: &mut AudioEvent, after: &AudioEvent, sample_rate: u32) -> RawHead {
+    /// つないだ片 `e` の take を、`after` の読み方に替える前に、見えている窓へ詰め直す。
+    fn rebase(&self, e: &mut AudioEvent, after: &AudioEvent, sample_rate: u32) {
+        let turns = after.reversed != e.reversed;
+        if !e.reads_in_real_time() {
+            let fpb = self.mean_frames_per_beat(sample_rate);
+            if turns || !after.reads_in_real_time() {
+                e.rebase_take(fpb);
+            } else if e.take_head_beats > 0.0 {
+                // 元の速さで読むと、窓の終わりまでに要る素材の量が変わるので、尻は詰めない。
+                e.own_head(e.frame_sounding_at(e.take_head_beats, fpb));
+            }
+            return;
+        }
+        let from_song = self.origin() + e.take_start_in_clip_beats();
+        let native = |a: f64, b: f64| self.secs(from_song + a, from_song + b) * f64::from(sample_rate);
+        let start = self.clip.raw_start(e, &|a, b| self.secs(from_song + a, from_song + b) * e.raw_rate(sample_rate));
+        e.lay_on_beats(
+            &native,
+            &RawReading { start, shown: self.shown(e), speed_after: after.pitch_speed(), turns },
+        );
+    }
+
+    /// 拍で読む所の決まる `e` が、見えている頭で鳴らしている素材の錨。
+    fn sounding(&self, e: &AudioEvent, sample_rate: u32) -> RawHead {
+        let shown = self.shown(e).0;
+        let beat = e.take_start_in_clip_beats() + shown;
+        let place = RawPlace::at(self.is_cell, self.origin() + beat, e.raw_rate(sample_rate));
+        RawHead { event: e.id, beat, frame: e.frame_sounding_at(shown, self.mean_frames_per_beat(sample_rate)), place }
+    }
+
+    /// `e` のうち、クリップに見えている区間 (take の拍)。どこも見えていなければ全部。
+    fn shown(&self, e: &AudioEvent) -> (f64, f64) {
         let take = e.take_start_in_clip_beats();
-        let from_song = self.clip.measured_from(self.is_cell) + take;
-        let secs = |a: f64, b: f64| self.tempos.for_clip(self.is_cell).seconds_between(from_song + a, from_song + b);
-        let raw_rate = e.raw_rate(sample_rate);
-        let start = self.clip.raw_start(e, &|a, b| secs(a, b) * raw_rate);
         let (from, to) = self.clip.content_window();
         let (head, end) = (e.event_start_in_clip_beats, e.event_start_in_clip_beats + e.event_length_beats);
-        let shown = if from.max(head) < to.min(end) { (from.max(head) - take, to.min(end) - take) } else { (head - take, end - take) };
-        let native = |a: f64, b: f64| secs(a, b) * f64::from(sample_rate);
-        let place = RawPlace::at(self.is_cell, from_song + shown.0, raw_rate);
-        let sounding = RawHead { event: e.id, beat: take + shown.0, frame: e.frame_sounding_at(shown.0, &native), place };
-        e.rebase_take(&native, &RawReading { start, shown, speed_after: after.pitch_speed(), turns: after.reversed != e.reversed });
-        sounding
+        if from.max(head) < to.min(end) { (from.max(head) - take, to.min(end) - take) } else { (head - take, end - take) }
+    }
+
+    /// content の 0 拍が居る、測る拍。
+    fn origin(&self) -> f64 {
+        self.clip.measured_from(self.is_cell)
+    }
+
+    fn secs(&self, from: f64, to: f64) -> f64 {
+        self.tempos.for_clip(self.is_cell).seconds_between(from, to)
+    }
+
+    /// クリップの窓の中の平均のテンポで、元の速さの 1 拍の frame (スライスの中を読む速さ)。
+    fn mean_frames_per_beat(&self, sample_rate: u32) -> f64 {
+        let (from, to) = self.clip.song_window();
+        let to = to.max(from + super::BEAT_EPS);
+        self.tempos.for_clip(false).seconds_between(from, to) / (to - from) * f64::from(sample_rate)
     }
 }
 
@@ -103,8 +140,8 @@ impl Song {
         let mut sounding = None;
         self.edit_audio_run(at.content, run, |e| {
             if let Some(sample_rate) = sample_rate {
-                let head = at.rebase(e, &after, sample_rate);
-                sounding = (!before.reads_in_real_time() && after.reads_in_real_time()).then_some(head);
+                sounding = (!before.reads_in_real_time() && after.reads_in_real_time()).then(|| at.sounding(e, sample_rate));
+                at.rebase(e, &after, sample_rate);
             }
             f(e);
         });

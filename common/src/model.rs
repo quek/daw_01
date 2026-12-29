@@ -70,7 +70,7 @@ mod track_enable;
 mod track_input;
 mod track_slot;
 mod window_edit;
-pub use audio_take::{RawReading, TAKE_ORIGIN_DEPTH};
+pub use audio_take::TAKE_ORIGIN_DEPTH;
 pub use automation::*;
 pub use beats::*;
 pub use bounce_ops::*;
@@ -1704,6 +1704,8 @@ mod tests;
 mod boundary_tests;
 #[cfg(test)]
 mod native_tests;
+#[cfg(test)]
+mod main_parity_tests;
 #[cfg(test)]
 mod raw_heads_props;
 #[cfg(test)]

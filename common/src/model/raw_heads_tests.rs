@@ -612,3 +612,74 @@ fn 移調した片の伸縮の仕方を替えても_速さは二重に変わら�
         }
     }
 }
+
+/// 左端を縮めて後ろ半分だけを見せたクリップの、拍で読む音の音程を変えて戻す。隠れた頭も、見えている並びも、リンクした相手も変わらない。
+#[test]
+fn 縮めたクリップの音程を変えても_元の速さで読まない音の並びは変わらない() {
+    for mode in [StretchMode::Slice, StretchMode::Repitch, StretchMode::Stretch] {
+        let event = AudioEvent {
+            source_start_frames: 0,
+            source_end_frames: 192_000,
+            onsets: (0..8).map(|i| i * 24_000).collect(),
+            stretch_mode: mode,
+            ..raw_event()
+        };
+        let mut doc = Doc::new(song(event.clone(), 48_000));
+        let linked = Clip { id: 2, start_beat: 20.0, ..clip(&doc.song, A).clone() };
+        doc.edit(|s| {
+            s.tracks[0].clips.push(linked);
+            s.trim_clip(A, |c| (c.start_beat, c.content_offset_beats, c.length_beats) = (4.0, 4.0, 4.0))
+        });
+        for semitones in [12.0, -12.0, 0.0] {
+            doc.edit(|s| s.remap_audio_events(&[(A, vec![0])], |_| true, |e| e.pitch_semitones = semitones));
+            let events = doc.song.clip_contents[&clip(&doc.song, A).content_id].audio_events().expect("audio");
+            assert_eq!(events, [AudioEvent { pitch_semitones: semitones, ..event.clone() }], "{mode:?} {semitones}");
+        }
+    }
+    // 元のテンポより遅い曲で、割った最後の片。切れ目は 1 拍ごとのまま。
+    let event = AudioEvent {
+        source_start_frames: 0,
+        source_end_frames: 192_000,
+        onsets: (0..8).map(|i| i * 24_000).collect(),
+        stretch_mode: StretchMode::Slice,
+        ..raw_event()
+    };
+    let mut doc = Doc::new(Song { bpm: 60.0, ..song(event, 48_000) });
+    let tail = doc.edit(|s| s.split_clip(A, &[4.0]))[1];
+    doc.edit(|s| {
+        let events = s.clip_contents[&clip(s, tail).content_id].audio_events().expect("audio");
+        let shown = shown_indices(events, clip(s, tail).content_window());
+        s.remap_audio_events(&[(tail, shown)], |_| true, |e| e.pitch_semitones = 3.0)
+    });
+    for beat in 0..4 {
+        close(&format!("{beat} 拍目の切れ目"), doc.heard(tail, f64::from(beat) + 0.000_5), Some(96_000.0 + 24_000.0 * f64::from(beat)));
+    }
+}
+
+/// 素材が窓の途中で終わる片を伸縮に替えたもの (take の尻が負) は、正規化を通しても、音程を変えても、同じ所を同じ速さで鳴らす。
+#[test]
+fn 素材の足りない片は_正規化と移調を通しても同じ所を鳴らす() {
+    let tail = ClipKey { track_id: 1, clip_id: 2 };
+    let event = AudioEvent { source_start_frames: 0, source_end_frames: 96_000, event_length_beats: 4.0, pitch_semitones: 12.0, ..raw_event() };
+    let mut doc = Doc::new(song(event, 48_000));
+    doc.edit(|s| s.split_clip(A, &[1.0]));
+    let remap = |doc: &mut Doc, f: &dyn Fn(&mut AudioEvent)| {
+        let events = doc.song.clip_contents[&clip(&doc.song, tail).content_id].audio_events().expect("audio");
+        let shown = shown_indices(events, clip(&doc.song, tail).content_window());
+        doc.edit(|s| s.remap_audio_events(&[(tail, shown)], |_| true, f));
+    };
+    remap(&mut doc, &|e| e.stretch_mode = StretchMode::Stretch);
+    let heard = |doc: &Doc| [0.1, 0.9, 1.9, 2.1, 2.9].map(|beat| doc.heard(tail, beat));
+    let want = heard(&doc);
+    assert!(want[2].is_some() && want[3].is_none(), "前提: 素材は 2 拍で終わる {want:?}");
+    close("頭", want[0], Some(50_400.0));
+    let mut sanitized = doc.song.clone();
+    sanitized.clip_contents.values_mut().filter_map(ClipContent::audio_events_mut).for_each(sanitize_audio_events);
+    assert_eq!(sanitized.clip_contents, doc.song.clip_contents, "正規化は有効な値を変えない");
+    remap(&mut doc, &|e| e.pitch_semitones = 0.0);
+    assert_eq!(heard(&doc), want, "Stretch の移調は位置を変えない");
+    let back = doc.edit(|s| s.split_clip(tail, &[2.0]))[1];
+    doc.edit(|s| s.remap_audio_events(&[(back, vec![2])], |_| true, |e| e.pitch_semitones = 5.0));
+    let heard_back = [0.9, 1.1].map(|beat| doc.heard(back, beat));
+    assert_eq!(heard_back, [want[2], want[3]], "素材の足りない片を割って移調しても、伸びない");
+}
