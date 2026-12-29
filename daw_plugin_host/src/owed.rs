@@ -12,7 +12,7 @@ use common::protocol::{DeviceAddr, RenderMode};
 
 use crate::plugin_instance::IdleRate;
 use crate::process_watch::Reach;
-use crate::{InstanceRecord, PluginHost};
+use crate::{InstanceRecord, PluginHost, editor_window};
 
 const GAP: Duration = Duration::from_millis(2);
 
@@ -29,6 +29,8 @@ pub(crate) struct Owed {
     pub latency: bool,
     /// 鍵盤の名前の取り直し。`true` = 変わっていなくても送る。
     pub key_names: Option<bool>,
+    /// plugin が頼んだ窓の大きさ。
+    pub resize: Option<(u32, u32)>,
     idle: bool,
     ara: bool,
 }
@@ -36,7 +38,7 @@ pub(crate) struct Owed {
 impl Owed {
     /// 次に行う時刻 (`None` = 何も無い)。
     fn due(&self, now: Instant) -> Option<Instant> {
-        let rest = self.render_mode.is_some() || self.latency || self.key_names.is_some() || self.idle || self.ara;
+        let rest = self.render_mode.is_some() || self.latency || self.key_names.is_some() || self.resize.is_some() || self.idle || self.ara;
         let callback = || self.callback.then(|| self.called.map_or(now, |at| at + GAP));
         if rest { Some(now) } else { callback() }
     }
@@ -79,6 +81,16 @@ impl PluginHost {
         let mut names = None;
         if ready(self, &mut |o| { names = o.key_names.take(); names.is_some() }) && let Some(even_if_unchanged) = names {
             self.send_key_names(device, even_if_unchanged);
+        }
+        let mut size = None;
+        if ready(self, &mut |o| { size = o.resize.take(); size.is_some() }) && let Some((w, h)) = size {
+            // GUI がまだ無ければ何もしない (次に開くとき、plugin の `get_size` を読んで正しい大きさで作る)。
+            if let Some(win) = self.instances.get(&device).and_then(|rec| rec.editor.as_ref()) {
+                let outcome = editor_window::plugin_requested_resize(win.window_id(), w, h);
+                if outcome != editor_window::PluginResizeOutcome::Applied {
+                    tracing::debug!(?device, w, h, ?outcome, "deferred plugin resize not applied");
+                }
+            }
         }
         if ready(self, &mut |o| std::mem::take(&mut o.idle)) && let Some(rec) = self.instances.get_mut(&device) {
             rec.plugin.idle();

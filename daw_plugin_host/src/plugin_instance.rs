@@ -622,7 +622,7 @@ impl AudioHalf {
     }
 
     /// `process()` から戻っているか。
-    pub fn watch(&self) -> &ProcessWatch {
+    pub fn watch(&self) -> &Arc<ProcessWatch> {
         &self.watch
     }
 

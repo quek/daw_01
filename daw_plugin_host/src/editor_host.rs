@@ -113,7 +113,7 @@ impl PluginHost {
         //   (`iplugview.h`: *"in this call the plug-in could call a
         //   IPlugFrame::resizeView ()!"*)。
         if let Some(sizer) = plugin.gui_sizer() {
-            editor.attach_sizer(sizer);
+            editor.attach_sizer(sizer, crate::process_watch::Gate::of(plugin.audio_half().watch()));
         }
 
         if let Err(e) = plugin.gui_set_parent(editor.window_id()) {
@@ -278,17 +278,8 @@ impl PluginHost {
             // 以外のスレッドから CLAP `request_resize` (= `[thread-safe]`) が来た、の 2 つ。
             // **同じ関数へ合流させる**ので、経路が 2 本でも実装は 1 本 (SSoT)。
             HostNotify::Resize(device, w, h) => {
-                let Some(rec) = self.instances.get(&device) else {
-                    return;
-                };
-                let Some(win) = rec.editor.as_ref() else {
-                    // GUI 未 open。窓が無いので何もできない (次の open が
-                    // プラグインの `get_size` を読んで正しいサイズで作る)。
-                    return;
-                };
-                let outcome = editor_window::plugin_requested_resize(win.window_id(), w, h);
-                if outcome != editor_window::PluginResizeOutcome::Applied {
-                    tracing::debug!(?device, w, h, ?outcome, "deferred plugin resize not applied");
+                if let Some(rec) = self.instances.get_mut(&device) {
+                    rec.owed.resize = Some((w, h));
                 }
             }
             HostNotify::Closed(device) => {

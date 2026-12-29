@@ -512,8 +512,10 @@ impl PluginHost {
     }
 
     fn run_due_rescans(&mut self) {
-        let due: Vec<_> = self.instances.iter_mut().filter(|(_, rec)| rec.rescan.is_some() && rec.is_reachable()).filter_map(|(&d, rec)| Some((d, rec.rescan.take()?))).collect();
-        for (device, what) in due {
+        for device in self.instances.keys().copied().collect::<Vec<_>>() {
+            // 前の 1 つに聞いている間に次の block へ入りうるので、聞く直前に見る。
+            let Some(rec) = self.instances.get_mut(&device).filter(|rec| rec.is_reachable()) else { continue };
+            let Some(what) = rec.rescan.take() else { continue };
             if what == Rescan::List {
                 self.emit_param_list(device);
             }
