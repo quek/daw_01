@@ -253,6 +253,29 @@ fn セルをコピーして別の行に貼るとリンクになる() {
     let _ = src;
 }
 
+/// フォローアクションの「シーンへ飛ぶ」は、同じ曲の中の写しなら引き継ぎ、別の曲から来たものは飛び先を外す (シーンの番号は
+/// 曲ごとのもので、無関係なシーンを指す)。
+#[test]
+fn 別の曲から貼ったセルはシーンへ飛ばない() {
+    use common::model::FollowActionKind;
+    for (other_project, want) in [(false, FollowActionKind::Jump { scene_id: 1 }), (true, FollowActionKind::NoAction)] {
+        let (mut app, _a, _p) = build_app();
+        seed(&mut app, 2, 1);
+        put_cell(&mut app, 1, 0);
+        app.edit_song(|song| {
+            song.scenes[0].id = 1;
+            song.tracks[0].session_clips[0].scene_id = 1;
+            song.tracks[0].session_clips[0].launch.follow.a = FollowActionKind::Jump { scene_id: 1 };
+        });
+        let (json, _) = app.copy_launcher_cells_clip().expect("セルを選択済み");
+        let env = daw_gui::clipboard::ClipboardEnvelope::from_json(&json).expect("自前 envelope");
+        let daw_gui::clipboard::ClipboardPayload::LauncherCells(cells) = env.payload else { panic!("セルの payload") };
+        let source = if other_project { u64::MAX } else { env.source_project_id };
+        app.paste_launcher_cells(cells, source, LauncherFocus { row: LauncherRow::Track(2), scene_index: 0 }, &env.media);
+        assert_eq!(app.cur.song_doc.song().tracks[1].session_clips[0].launch.follow.a, want);
+    }
+}
+
 /// パッドのノートでセルを撃つ: Learn → ノート受信で bind → 以後そのノートで発火する。
 /// **bind に当たったノートは音源へ流さない** (パッドで撃つたびに楽器が鳴らない)。
 #[test]

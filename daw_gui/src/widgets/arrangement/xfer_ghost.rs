@@ -40,8 +40,9 @@ pub(super) fn draw(
             draw_clip_ghosts(hctx, f, pos, &clips, 0.0, p.grab_track_offset);
         }
         ClipboardPayload::Tracks(_) => {
-            // 落とした行の直上に入る (余白なら末尾) — その位置に挿入線。
+            // 落とした行の直上に入る (マスターの行と余白なら末尾) — その位置に挿入線。
             let y = track_index_from_y(pos.1, f.lanes.y, &f.tops)
+                .filter(|&i| f.visible_tracks.get(i).is_some_and(|t| t.id != MASTER_TRACK_ID))
                 .and_then(|i| f.tops.get(i).copied())
                 .or_else(|| f.tops.last().copied())
                 .unwrap_or(f.lanes.y);

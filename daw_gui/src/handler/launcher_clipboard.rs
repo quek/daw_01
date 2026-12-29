@@ -167,6 +167,21 @@ struct PasteCtx<'a> {
     scales: &'a LaneScales,
 }
 
+/// 貼るセルのローンチ設定。`Jump` の飛び先は、同じ曲に残っているシーンのときだけ引き継ぐ (シーンの id は曲ごとの番号なので、
+/// 別の曲では無関係なシーンを指す)。
+fn pasted_launch(song: &common::model::Song, launch: &common::model::LaunchSettings, same_project: bool) -> common::model::LaunchSettings {
+    use common::model::FollowActionKind;
+    let mut launch = launch.clone();
+    for kind in [&mut launch.follow.a, &mut launch.follow.b] {
+        if let FollowActionKind::Jump { scene_id } = *kind
+            && !(same_project && song.scene_index(scene_id).is_some())
+        {
+            *kind = FollowActionKind::NoAction;
+        }
+    }
+    launch
+}
+
 /// セル 1 つを貼る。行の種別と payload の種別が食い違うときは置かない
 /// (MIDI セルをオートメーションレーン行へ貼っても意味が無い)。
 fn paste_one(
@@ -194,24 +209,26 @@ fn paste_one(
                     id
                 }
             };
+            let launch = pasted_launch(song, &cc.launch, same_project);
             let track = song.track_by_id_mut(track_id)?;
             let id = track.alloc_clip_id();
             track.put_session_clip(common::model::SessionClip {
                 scene_id,
                 clip: Clip { id, ..c.to_clip(0.0, content_id, same_project) },
-                launch: cc.launch.clone(),
+                launch,
             });
             Some(LauncherCellKey::Track(common::model::ClipKey { track_id, clip_id: id }))
         }
         (LauncherCellPayload::Lane(a), LauncherRow::Lane(lk)) => {
             // 値は対象に依るので **常に独立採番** (`paste_automation_clips_at` と同じ方針)。
             let content_id = a.add_content(song, *scales.get(&lk)?);
+            let launch = pasted_launch(song, &cc.launch, same_project);
             let lane = song.automation_lane_by_key_mut(lk.track, lk.lane)?;
             let id = lane.alloc_clip_id();
             lane.put_session_clip(common::model::SessionAutomationClip {
                 scene_id,
                 clip: AutomationClip { id, ..a.to_clip(0.0, content_id) },
-                launch: cc.launch.clone(),
+                launch,
             });
             Some(LauncherCellKey::Lane(common::model::AutomationClipKey {
                 track: lk.track,

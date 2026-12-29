@@ -67,6 +67,13 @@ impl ImportReport {
         self.errors.push(format!("{}: {error}", path.display()));
     }
 
+    /// 置き場を用意できず、1 つも置けなかった。
+    pub(super) fn unplaced(paths: &[PathBuf], reason: &str) -> Self {
+        let mut report = Self::default();
+        paths.iter().for_each(|path| report.fail(path, &reason));
+        report
+    }
+
     pub(super) fn add(&mut self, other: Self) {
         self.files += other.files;
         self.errors.extend(other.errors);
@@ -129,22 +136,31 @@ fn kind_of(path: &Path) -> Kind {
 }
 
 impl AppData {
-    /// 落としたファイル `paths` を、並びの順に置く。アレンジでは MIDI だけ最後に回す (全部の MIDI が同じ拍を原点に、下へ
-    /// 積まれるため)。
+    /// 落としたファイル `paths` を、並びの順に置く。アレンジでは MIDI だけ最後に回す (全部の MIDI が落とした拍を原点に、下へ
+    /// 積まれるため)。ほかの種類と一緒なら、MIDI は全部下の新しいトラックへ置く。
     pub(crate) fn action_import_files(&mut self, mut paths: Vec<PathBuf>, target: ImportTrackTarget, target_beat: Option<f64>) {
-        let mut at = self.begin_placement(target, target_beat);
+        let start = self.begin_placement(target, target_beat);
+        let mut at = start;
         if at.cell_index().is_none() {
             paths.sort_by_key(|p| kind_of(p) == Kind::Midi);
         }
         let mut report = ImportReport::default();
+        let mut placed_others = false;
         for same_kind in paths.chunk_by(|a, b| kind_of(a) == kind_of(b)) {
             let one = match kind_of(&same_kind[0]) {
-                Kind::Midi => self.import_midi_files(same_kind, &mut at),
+                Kind::Midi => {
+                    if at.cell_index().is_none() && placed_others {
+                        // 音声などの後ろへ続けると、素材の端数の長さだけ全部の音符が小節線からずれる。
+                        (at.fixed_dest, at.next_start_beat) = (None, start.next_start_beat);
+                    }
+                    self.import_midi_files(same_kind, &mut at)
+                }
                 Kind::Video => self.import_video_files(same_kind, &mut at),
                 Kind::Image => self.import_image_files(same_kind, &mut at),
                 Kind::Audio => self.import_audio_files(same_kind, &mut at),
             };
             let Some(one) = one else { return };
+            placed_others |= one.files > 0;
             report.add(one);
         }
         self.report_import("取り込み", Some(report));

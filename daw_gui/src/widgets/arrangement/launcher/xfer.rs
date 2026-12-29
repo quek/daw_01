@@ -88,14 +88,19 @@ fn cursor_ghost(
     });
 }
 
-/// トラックを運んでいるときの行の挿入線 (その行の直上に入る)。
+/// トラックを運んでいるときの行の挿入線 (指した行のトラックの直上に入る。マスターの行と余白は一番下)。
 fn track_insert_line(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
     pos: (f32, f32),
 ) {
-    let Some(row) = layout::row_at_y(f, pos.1) else { return };
-    let top = layout::row_screen_top(f, &row);
+    if !f.launcher.grid.contains(pos.0, pos.1) {
+        return;
+    }
+    let track = layout::row_at_y(f, pos.1).map(|r| row_of(r.key).track_id()).filter(|id| *id != MASTER_TRACK_ID);
+    let row = track.and_then(|id| f.rows.iter().find(|r| r.key == ArrangementRowKey::Track(id)));
+    let bottom = || f.rows.last().map_or(f.launcher.grid.y, |r| layout::row_screen_top(f, r) + r.height);
+    let top = row.map_or_else(bottom, |r| layout::row_screen_top(f, r));
     let pane = f.launcher.pane;
     let h = f.style.reorder_drop_indicator_h;
     hctx.with_clip_rect(pane, |hctx| {

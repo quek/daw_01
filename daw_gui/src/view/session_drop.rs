@@ -15,7 +15,7 @@ use crate::clipboard::{ClipboardPayload, LauncherCellCopy, LauncherCellPayload, 
 use crate::event_clipboard::{CellPasteDest, ClipboardEvent, PasteContent, PasteOrigin};
 use crate::event_launcher::LauncherRow;
 use crate::event_sampler::SamplerEvent;
-use crate::handler::launcher_carry::CarriedRow;
+use crate::handler::launcher_carry::{CarriedRow, LaneStep};
 use crate::handler::launcher_cells::row_accepts_cells;
 use crate::state::LauncherFocus;
 use crate::state::midi_capture::{MIDI_CAPTURE_DRAG_KIND, MidiCaptureDragPayload};
@@ -135,6 +135,11 @@ pub(crate) fn transfer_slots(
         let mut land = |c| Some((CellSlot::NewTrack(ranks.next()?), scene_of(c)?));
         return cells.iter().map(|c| if is_track(c) { land(c) } else { None }).collect();
     };
+    // マスターへはレーンを掴んだ群だけが行く。
+    let grabbed_lane = p.lane_steps.iter().flatten().any(|s| matches!(s, LaneStep::Beside(_)));
+    if pointed.track_id() == common::model::MASTER_TRACK_ID && !grabbed_lane {
+        return vec![None; cells.len()];
+    }
     let land = |(i, c): (usize, &LauncherCellCopy)| {
         let lane = p.lane_steps.get(i).copied().flatten();
         if is_track(c) != lane.is_none() {
@@ -156,8 +161,13 @@ pub(crate) fn drop_cells(app: &AppData, ui: &mut Ui<'_, AppData>, p: &ProjectTra
         CellSlot::Row(row) => all.iter().position(|r| *r == row),
         CellSlot::NewTrack(n) => Some(n),
     };
-    let mut placed: Vec<(usize, u32, LauncherCellCopy)> =
-        cells.into_iter().zip(slots).filter_map(|(c, slot)| slot.and_then(|(row, scene)| Some((index_of(row)?, scene, c)))).collect();
+    // 写しの検査は、行差を曲の全部の行の差に直す前に (直した後の差は、上限を超えて離れうる)。
+    let checked = |c| crate::clipboard::sanitize_launcher_cells(vec![c]).pop();
+    let place = |(c, slot): (LauncherCellCopy, Option<(CellSlot, u32)>)| {
+        let (row, scene) = slot?;
+        Some((index_of(row)?, scene, checked(c)?))
+    };
+    let mut placed: Vec<(usize, u32, LauncherCellCopy)> = cells.into_iter().zip(slots).filter_map(place).collect();
     let row_range = placed.iter().map(|(i, ..)| *i).min().zip(placed.iter().map(|(i, ..)| *i).max());
     let (Some((first, last)), Some(scene)) = (row_range, placed.iter().map(|(_, s, _)| *s).min()) else {
         return;
@@ -165,15 +175,13 @@ pub(crate) fn drop_cells(app: &AppData, ui: &mut Ui<'_, AppData>, p: &ProjectTra
     for (i, s, c) in &mut placed {
         (c.row_offset, c.scene_offset) = ((*i - first) as i64, i64::from(*s - scene));
     }
-    let cells = crate::clipboard::sanitize_launcher_cells(placed.into_iter().map(|(.., c)| c).collect());
+    let cells: Vec<_> = placed.into_iter().map(|(.., c)| c).collect();
     let scene_index = scene as usize;
     let dest = match at.row {
         None => CellPasteDest::NewTracks { count: last + 1, scene_index },
         Some(_) => CellPasteDest::Cell(LauncherFocus { row: all[first], scene_index }),
     };
-    if !cells.is_empty() {
-        let source_project_id = app.paste_source(p.envelope.source());
-        let media = p.envelope.media.clone();
-        ui.push_edit(paste_from_tab(PasteContent::LauncherCells { cells, source_project_id, media, dest }));
-    }
+    let source_project_id = app.paste_source(p.envelope.source());
+    let media = p.envelope.media.clone();
+    ui.push_edit(paste_from_tab(PasteContent::LauncherCells { cells, source_project_id, media, dest }));
 }
