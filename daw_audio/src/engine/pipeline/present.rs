@@ -69,8 +69,7 @@ impl ProjectRt {
                 ctx.sampler_rt.mix_preview(rig, &mut s.l[..n], &mut s.r[..n], n);
             }
         }
-        // count-in のクリックは、メトロノームが消えていても鳴らす (数えるための音なので)。
-        let click = s.click && (metronome || s.preroll > 0);
+        let click = metronome && s.click;
         if !click || s.drop_click {
             // 止まった・シークした所で、鳴りかけのクリックを捨てる (次に鳴らすときに続きが出ないように)。
             self.metronome.reset();

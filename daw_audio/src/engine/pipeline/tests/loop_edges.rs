@@ -160,22 +160,6 @@ fn count_in_の終わりの拍は曲の頭で鳴らない() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// メトロノームを消してあっても、count-in の拍は鳴る。曲に入ったら鳴らない。
-#[test]
-fn メトロノームを消していても_count_in_は鳴る() {
-    let dir = bounce_temp_dir("edges_silent_metronome");
-    let mut p = player("edges_silent_metronome", &dir, &silent(&dir, 120.0, &[]), &DeviceLatencies::new(), None);
-    p.run(4);
-    let bar = u64::from(SR) * 2;
-    p.shared.preroll_total_samples.store(bar, Ordering::Release);
-    p.shared.preroll_remaining_samples.store(bar, Ordering::Release);
-    play_clicks(&mut p, 0.5);
-    p.shared.metronome_enabled.store(false, Ordering::Release);
-    let clicks = clicks_while(&mut p, |p| p.project().playhead_beats < 2.9);
-    assert_eq!(clicks.len(), 4, "{clicks:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// 再生中にテンポを変えても、描き溜めの間のクリックは抜けず、二度鳴りもしない。
 #[test]
 fn テンポを変えてもクリックは拍ごとに_1_度だけ鳴る() {
