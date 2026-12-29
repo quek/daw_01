@@ -137,6 +137,12 @@ impl Silence {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 立っている間、この thread での [`Silence`] の activate は失敗する。
+    pub(crate) static REFUSE_ACTIVATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl LoadedPlugin for Silence {
     fn id(&self) -> &str {
         BUILTIN_ID_SILENCE
@@ -156,6 +162,8 @@ impl LoadedPlugin for Silence {
         _min_frames: u32,
         max_frames: u32,
     ) -> Result<()> {
+        #[cfg(test)]
+        anyhow::ensure!(!REFUSE_ACTIVATE.get(), "activate を断った");
         // SAFETY: quiesced window (install / reinit call sites).
         unsafe { self.audio.get().on_activate(sample_rate, max_frames) };
         self.activated = true;
