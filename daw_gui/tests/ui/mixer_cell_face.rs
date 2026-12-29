@@ -238,3 +238,23 @@ fn 残り拍の数字は選択と走行の枠に隠れない() {
     app.handle_event(daw_gui::app::AppEvent::Launcher(LauncherEvent::SelectSlot { row: LauncherRow::Track(2), scene_index: 0, modifier, pane: LauncherPane::Mixer }));
     assert_eq!(digits(&app, "dark_face_rim"), plain);
 }
+
+/// ノート番号 0 の音だけのセルも空に見えない。鳴らないノートは、鳴るノートより薄い。
+#[test]
+fn 一番低い音も見え_ミュートしたノートは薄い() {
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    let mut strength = |muted: bool| {
+        let mut app = build_app_with_audio("dark").0;
+        app.cur.view.look.mixer_launcher_open = true;
+        let blank = Shot::take(&mut renderer, &app, "dark_face_low_blank").body(1, 0, 20, 76);
+        app.edit_song(|song| {
+            let ClipContent::Midi(m) = song.clip_contents.get_mut(&1).unwrap() else { unreachable!() };
+            m.notes = vec![Note { id: 1, start_beat: 0.0, duration_beats: 4.0, pitch: 0, velocity: 127, muted, ..Note::default() }];
+        });
+        let with = Shot::take(&mut renderer, &app, "dark_face_low").body(1, 0, 20, 76);
+        with.iter().zip(&blank).map(|(a, b)| apart(*a, *b)).max().unwrap()
+    };
+    let (heard, muted) = (strength(false), strength(true));
+    assert!(heard >= 40, "ノートが見えない ({heard})");
+    assert!((8..heard / 2 + 8).contains(&muted), "ミュートしたノートの濃さ {muted} (鳴るノート {heard})");
+}
