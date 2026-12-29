@@ -437,6 +437,7 @@ impl LauncherRuntime {
             shift(&mut row.end_at);
         }
         shift(&mut self.scene.at);
+        shift(&mut self.scene.base);
     }
 
     /// セルが鳴っているか、この先セルが鳴り出す予定があるか。
@@ -1926,6 +1927,23 @@ mod tests {
         step(&mut rt, &song, 3.99);
         assert_eq!(rt.rows().track_row(0).tail.cell_clip_id(), Some(11), "次の列へ行かない");
         assert_eq!(rt.rows().track_row(1).tail, RowPhase::Silent);
+    }
+
+    /// 折り返した後に列のフォロー設定を変えても、周期は折り返した先の拍で数え続ける。
+    #[test]
+    fn 折り返した後に設定を変えても列のフォローアクションは遅れない() {
+        let mut song = two_rows();
+        song.scenes[0].follow = FollowAction { enabled: true, linked: false, a: FollowActionKind::Next, chance_a: 100, ..FollowAction::default() };
+        let mut rt = LauncherRuntime::for_song(&song);
+        step(&mut rt, &song, 0.0);
+        rt.push_request(LaunchRequest::Scene { scene_id: 1, pressed: true, immediate: false });
+        step(&mut rt, &song, 0.0);
+        step(&mut rt, &song, 3.0);
+        rt.on_transport_jump(-2.0); // 拍 3 → 1。4 拍の周期は拍 2 で終わる。
+        song.scenes[0].follow.b = FollowActionKind::Stop;
+        step(&mut rt, &song, 1.0);
+        step(&mut rt, &song, 1.99);
+        assert_eq!(rt.rows().track_row(0).tail.cell_clip_id(), Some(11), "列 2 へ移る");
     }
 
     /// 列のフォローアクションが無音のまま回るだけなら曲末で止め、空の列をたどった先でもセルが鳴るなら止めない。
