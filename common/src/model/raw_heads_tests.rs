@@ -1,0 +1,482 @@
+//! 元の速さで読む音声の頭の素材: 動かしても、テンポを変えても、見えている頭の素材は変わらず、そこから先はその場所のテンポで進む。
+//! 隣り合う片は継ぎ目で飛ばない。乱数で作った操作の列での性質は `raw_heads_props`。
+
+use super::*;
+use crate::audio_render::{event_wave_spans, source_frame_at_beat};
+
+const A: ClipKey = ClipKey { track_id: 1, clip_id: 1 };
+pub(super) const FRAMES: u64 = 2_000_000;
+
+pub(super) fn raw_event() -> AudioEvent {
+    AudioEvent {
+        id: 1,
+        source_id: 1,
+        event_length_beats: 8.0,
+        source_start_frames: 100_000,
+        source_end_frames: 900_000,
+        stretch_mode: StretchMode::Raw,
+        ..AudioEvent::default()
+    }
+}
+
+/// 拍 0 から 8 拍のクリップ 1 つの、120 BPM の曲。
+pub(super) fn song(event: AudioEvent, sample_rate: u32) -> Song {
+    let mut song = Song { bpm: 120.0, ..Song::default() };
+    let path = AudioSourcePath::Absolute("/raw-marks/a.wav".into());
+    song.media.audio_sources.insert(
+        1,
+        AudioSource { path, sample_rate, channels: 2, frames: FRAMES, original_bpm: None, root_key: None },
+    );
+    let length_beats = event.event_length_beats;
+    let content = ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 });
+    let content_id = song.alloc_content(content, String::new());
+    let clip = Clip { id: 1, length_beats, content_id, ..Clip::default() };
+    song.tracks.push(Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Track::default() });
+    song
+}
+
+/// `(拍, BPM)` の折れ線のテンポ (`Hold` なら段)。
+pub(super) fn with_tempo(mut song: Song, points: &[(f64, f64)], curve: AutomationCurve) -> Song {
+    let points: Vec<_> =
+        (1..).zip(points).map(|(id, &(time_beat, value))| AutomationPoint { id, time_beat, value, curve }).collect();
+    let content = ClipContent::Automation(AutomationContent { points, next_point_id: 100 });
+    let content_id = song.alloc_content(content, String::new());
+    let mut lane = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) };
+    lane.clips.push(AutomationClip {
+        id: 1,
+        name: String::new(),
+        start_beat: 0.0,
+        length_beats: 64.0,
+        content_id,
+        content_offset_beats: 0.0,
+        color: None,
+    });
+    song.song_lanes = vec![lane];
+    song
+}
+
+/// 拍 16 から先だけ 90 BPM。
+fn slower_from_16(song: Song) -> Song {
+    with_tempo(song, &[(0.0, 120.0), (16.0, 90.0)], AutomationCurve::Hold)
+}
+
+/// クリップの event (content の拍の区間) と、描く波形。
+pub(super) struct Drawn(Vec<((f64, f64), Vec<crate::audio_render::WaveSpan>)>);
+
+impl Drawn {
+    pub(super) fn of(song: &Song, tempo: &crate::audio_render::TempoMap<'_>, clip: &Clip) -> Self {
+        let draw = |e: &AudioEvent| {
+            let mut spans = Vec::new();
+            let rate = song.media.audio_sources[&e.source_id].sample_rate;
+            event_wave_spans(e, rate, tempo, clip.content_to_song_beat(e.event_start_in_clip_beats), clip.raw_anchor(e), &mut spans);
+            ((e.event_start_in_clip_beats, e.event_start_in_clip_beats + e.event_length_beats), spans)
+        };
+        Self(song.clip_contents[&clip.content_id].audio_events().expect("audio").iter().map(draw).collect())
+    }
+
+    /// content の拍 `beat` で鳴る素材の frame。
+    pub(super) fn at(&self, beat: f64) -> Option<f64> {
+        self.0.iter().filter(|((a, b), _)| (*a..*b).contains(&beat)).find_map(|((a, _), spans)| source_frame_at_beat(spans, beat - a))
+    }
+}
+
+/// クリップが、窓の頭から `beat` 拍後に鳴らす素材の frame。
+pub(super) fn heard(song: &Song, clip: &Clip, beat: f64) -> Option<f64> {
+    Drawn::of(song, &crate::audio_render::TempoMap::from_song(song), clip).at(clip.content_window().0 + beat)
+}
+
+/// 編集する曲。編集のたびに錨を合わせる (`SongDoc` と同じ)。
+pub(super) struct Doc {
+    pub(super) song: Song,
+    watch: RawHeadsWatch,
+}
+
+impl Doc {
+    pub(super) fn new(song: Song) -> Self {
+        let mut doc = Self { song, watch: RawHeadsWatch::default() };
+        doc.settle();
+        doc
+    }
+
+    pub(super) fn settle(&mut self) -> bool {
+        self.song.settle_raw_heads(&mut self.watch)
+    }
+
+    /// 1 回の編集。
+    pub(super) fn edit<R>(&mut self, f: impl FnOnce(&mut Song) -> R) -> R {
+        let out = f(&mut self.song);
+        self.settle();
+        out
+    }
+
+    fn heard(&self, key: ClipKey, beat: f64) -> Option<f64> {
+        heard(&self.song, clip(&self.song, key), beat)
+    }
+}
+
+fn clip(song: &Song, key: ClipKey) -> &Clip {
+    song.clip_by_key(key).expect("clip")
+}
+
+fn close(what: &str, got: Option<f64>, want: Option<f64>) {
+    let (Some(got), Some(want)) = (got, want) else { panic!("{what}: {got:?} / {want:?}") };
+    assert!((got - want).abs() <= 40.0, "{what}: {got} / {want}");
+}
+
+/// 移調・逆再生・素材のサンプルレート・切れ目の無い Slice。
+fn variants() -> Vec<(&'static str, AudioEvent, u32)> {
+    let raw = raw_event();
+    vec![
+        ("raw", raw.clone(), 48_000),
+        ("移調", AudioEvent { pitch_semitones: 5.0, ..raw.clone() }, 48_000),
+        ("逆再生", AudioEvent { reversed: true, ..raw.clone() }, 48_000),
+        ("逆再生 + 移調", AudioEvent { reversed: true, pitch_semitones: -4.0, ..raw.clone() }, 48_000),
+        ("44.1 kHz", raw.clone(), 44_100),
+        ("slice", AudioEvent { stretch_mode: StretchMode::Slice, ..raw }, 48_000),
+    ]
+}
+
+/// 1 秒に進む frame (逆再生は負)。
+fn rate(e: &AudioEvent, sample_rate: u32) -> f64 {
+    let rate = f64::from(sample_rate) * crate::audio_render::pitch_factor(e.pitch_semitones);
+    if e.reversed { -rate } else { rate }
+}
+
+/// 拍 4 で割った曲と、後ろの片。
+fn split_at_4(song: Song) -> (Doc, ClipKey) {
+    let mut doc = Doc::new(song);
+    let back = doc.edit(|s| s.split_clip(A, &[4.0]))[1];
+    (doc, back)
+}
+
+fn draw_tempo(doc: &mut Doc, points: &[(f64, f64)], curve: AutomationCurve) {
+    doc.edit(|s| *s = with_tempo(std::mem::take(s), points, curve));
+}
+
+/// 続きだった片が離れる編集はどれも、そのとき鳴っていた位置を、離れた片の錨として残す。後でテンポを変えても動かない。
+#[test]
+fn 離れた片は_鳴っていた所を自分の錨にする() {
+    type Break = fn(&mut Song, ClipKey) -> ClipKey;
+    let breaks: [(&str, Break); 6] = [
+        ("後ろの片だけを写す", |s, back| {
+            let copy = Clip { id: 60, start_beat: 30.0, ..clip(s, back).clone() };
+            s.tracks[0].clips.push(copy);
+            ClipKey { clip_id: 60, ..back }
+        }),
+        ("後ろの片を動かす", |s, back| {
+            s.clip_by_key_mut(back).expect("片").start_beat = 9.0;
+            back
+        }),
+        ("前の片を消す", |s, back| {
+            s.tracks[0].clips.retain(|c| c.id == back.clip_id);
+            back
+        }),
+        ("前の片を動かす", |s, back| {
+            s.clip_by_key_mut(A).expect("片").start_beat = 20.0;
+            back
+        }),
+        ("間に別のクリップを割り込ませる", |s, back| {
+            let other = Clip { id: 61, start_beat: 3.0, length_beats: 1.0, content_id: s.alloc_content(ClipContent::default(), String::new()), ..Clip::default() };
+            s.place_clip(1, other);
+            back
+        }),
+        ("前の片の終わりを縮める", |s, back| {
+            s.trim_clip(A, |c| c.length_beats = 3.0);
+            back
+        }),
+    ];
+    for (what, event, sample_rate) in variants() {
+        for (name, separate) in breaks {
+            let ramp = with_tempo(song(event.clone(), sample_rate), &[(0.0, 90.0), (30.0, 150.0)], AutomationCurve::Linear);
+            let (mut doc, back) = split_at_4(ramp);
+            let head = doc.heard(back, 0.0);
+            assert!(head.is_some(), "{what}");
+            let apart = doc.edit(|s| separate(s, back));
+            close(&format!("{what} {name}"), doc.heard(apart, 0.0), head);
+            draw_tempo(&mut doc, &[(0.0, 170.0), (6.0, 60.0)], AutomationCurve::Hold);
+            close(&format!("{what} {name} + テンポ"), doc.heard(apart, 0.0), head);
+        }
+    }
+}
+
+/// 離していない片は、テンポを変えても継ぎ目で続く。前の片の続きの片を、一緒に動かしても写しても同じ。
+#[test]
+fn 続いている片は_テンポを変えても継ぎ目で飛ばない() {
+    for (what, event, sample_rate) in variants() {
+        let (mut doc, back) = split_at_4(song(event, sample_rate));
+        draw_tempo(&mut doc, &[(0.0, 170.0), (6.0, 60.0)], AutomationCurve::Linear);
+        let seam = |doc: &Doc, a: ClipKey, b: ClipKey| {
+            let want = doc.heard(a, 3.999).zip(doc.heard(a, 3.998)).map(|(x, y)| x + (x - y));
+            close(what, doc.heard(b, 0.0), want);
+        };
+        seam(&doc, A, back);
+        doc.edit(|s| {
+            for (id, key) in [(60, A), (61, back)] {
+                let from = clip(s, key).clone();
+                s.tracks[0].clips.push(Clip { id, start_beat: from.start_beat + 30.0, ..from });
+            }
+            s.tracks[0].clips.iter_mut().filter(|c| c.id < 60).for_each(|c| c.start_beat += 3.0);
+        });
+        seam(&doc, A, back);
+        seam(&doc, ClipKey { track_id: 1, clip_id: 60 }, ClipKey { track_id: 1, clip_id: 61 });
+    }
+}
+
+/// クリップボードで運ぶ写し: 並べて写した 2 片は、別の曲のテンポの違う所へ貼っても続く。後ろの片だけなら、頭の素材を保つ。
+#[test]
+fn 写して別の曲へ貼っても_続きは続き_頭は頭のまま() {
+    for (what, event, sample_rate) in variants() {
+        let (doc, back) = split_at_4(with_tempo(song(event.clone(), sample_rate), &[(0.0, 90.0), (8.0, 150.0)], AutomationCurve::Linear));
+        let head = doc.heard(back, 0.0);
+        let copy = |key: ClipKey| {
+            let mut copy = clip(&doc.song, key).clone();
+            doc.song.carry_raw_heads(key, &mut copy);
+            // クリップボードは JSON を通る。
+            serde_json::from_str::<Clip>(&serde_json::to_string(&copy).expect("JSON")).expect("写し")
+        };
+        for both in [true, false] {
+            let mut other = Doc::new(slower_from_16(song(event.clone(), sample_rate)));
+            let content = doc.song.clip_contents[&clip(&doc.song, A).content_id].clone();
+            other.edit(|s| {
+                let content_id = s.alloc_content(content, String::new());
+                let keys = if both { vec![A, back] } else { vec![back] };
+                for (id, key) in (70..).zip(keys) {
+                    let copy = copy(key);
+                    s.tracks[0].clips.push(Clip { id, content_id, start_beat: copy.start_beat + 14.0, ..copy });
+                }
+            });
+            let last = ClipKey { track_id: 1, clip_id: if both { 71 } else { 70 } };
+            if both {
+                let front = other.heard(ClipKey { clip_id: 70, ..last }, 3.9999);
+                close(&format!("{what} 並べて貼った継ぎ目"), other.heard(last, 0.0), front);
+            } else {
+                close(&format!("{what} 後ろだけ"), other.heard(last, 0.0), head);
+            }
+            assert!(other.song.tracks[0].clips.iter().flat_map(|c| &c.raw_heads).all(|h| !matches!(h.place, RawPlace::Carried { .. })), "置いたら運ぶ印は消える");
+        }
+    }
+}
+
+/// アレンジとセルの間を往復しても、頭の素材は変わらない。セルの中の継ぎ目も続く。
+#[test]
+fn セルとアレンジの間を運んでも頭の素材は変わらない() {
+    for (what, event, sample_rate) in variants() {
+        let ramp = with_tempo(song(event, sample_rate), &[(0.0, 90.0), (8.0, 150.0)], AutomationCurve::Linear);
+        let (mut doc, back) = split_at_4(ramp);
+        // 中でも割ってある。
+        doc.edit(|s| s.cut_clip_contents(&[(back, vec![6.0])]));
+        let heads = [0.0, 2.0].map(|b| doc.heard(back, b));
+        doc.edit(|s| {
+            let clip = Clip { start_beat: 0.0, ..clip(s, back).clone() };
+            s.tracks[0].clips.clear();
+            s.tracks[0].session_clips = vec![SessionClip { scene_id: 1, clip, launch: LaunchSettings::default() }];
+        });
+        let cell = doc.song.tracks[0].session_clips[0].clip.clone();
+        assert_eq!(cell.raw_heads.len(), 2, "{what}");
+        let (start, _) = cell.content_window();
+        let content = &doc.song.clip_contents[&cell.content_id].audio_events().expect("audio")[1];
+        let pos = |e: &AudioEvent, frame: f64| if e.reversed { e.source_end_frames as f64 - 1.0 - frame } else { e.source_start_frames as f64 + frame };
+        let (beat, at) = cell.raw_anchor(content).expect("錨");
+        assert!((beat - start).abs() < 1e-9, "{what}");
+        close(&format!("{what}: セルの頭"), Some(pos(content, at)), heads[0]);
+        doc.edit(|s| {
+            let clip = Clip { id: 80, start_beat: 20.0, ..s.tracks[0].session_clips.remove(0).clip };
+            s.tracks[0].clips.push(clip);
+        });
+        let key = ClipKey { track_id: 1, clip_id: 80 };
+        close(&format!("{what}: アレンジへ戻した頭"), doc.heard(key, 0.0), heads[0]);
+        close(&format!("{what}: 中の継ぎ目"), doc.heard(key, 2.0), doc.heard(key, 1.9999));
+    }
+}
+
+/// 動かしてすぐ、同じ編集の中で切っても、切り口の素材は動かした先で鳴っている所。
+#[test]
+fn 動かした直後に切っても_切り口で素材が続く() {
+    let mut doc = Doc::new(slower_from_16(song(raw_event(), 48_000)));
+    let back = doc.edit(|s| {
+        s.tracks[0].clips[0].start_beat = 13.0;
+        s.split_clip(A, &[18.0])[1]
+    });
+    let front = doc.heard(A, 4.9);
+    close("0.1 拍後", doc.heard(back, 0.0), front.map(|f| f + 0.1 * 32_000.0));
+}
+
+/// 逆の順: 同じ編集の中で切って、後ろの片だけをテンポの違う所へ動かしても、切り口の素材から鳴る。
+#[test]
+fn 切った直後に動かしても_切り口の素材から鳴る() {
+    for (what, event, sample_rate) in variants() {
+        let mut doc = Doc::new(slower_from_16(song(event, sample_rate)));
+        let want = doc.heard(A, 5.0);
+        let back = doc.edit(|s| {
+            let back = s.split_clip(A, &[clip(s, A).start_beat + 5.0])[1];
+            s.clip_by_key_mut(back).expect("片").start_beat = 20.0;
+            back
+        });
+        close(what, doc.heard(back, 0.0), want);
+    }
+}
+
+/// 端を take の外まで伸ばすと、見えている音は動かず、伸ばした所は素材の続きになる。割ってあっても、割っていないのと同じ。
+#[test]
+fn 端を_take_の外まで伸ばしても見えている音は動かない() {
+    for (what, event, sample_rate) in variants() {
+        for cut in [false, true] {
+            let ramp = [(0.0, 90.0), (4.0, 150.0), (20.0, 70.0)];
+            let mut doc = Doc::new(with_tempo(song(event.clone(), sample_rate), &ramp, AutomationCurve::Linear));
+            doc.edit(|s| {
+                s.tracks[0].clips[0].start_beat = 4.0;
+                if cut {
+                    s.cut_clip_contents(&[(A, vec![3.0])]);
+                }
+            });
+            let beats = [0.5, 2.9, 3.1, 7.5];
+            let before = beats.map(|b| doc.heard(A, b));
+            doc.edit(|s| {
+                s.clip_by_key_mut(A).expect("クリップ").content_offset_beats = -1.0;
+                let clip = s.clip_by_key_mut(A).expect("クリップ");
+                (clip.start_beat, clip.length_beats) = (3.0, 9.0);
+                s.trim_audio_event(A, 0, TakeEdge::Head, -1.0, 1e-4);
+                s.trim_audio_event(A, usize::from(cut), TakeEdge::Tail, 1.0, 1e-4);
+            });
+            assert!((clip(&doc.song, A).length_beats - 10.0).abs() < 1e-9, "{what}");
+            for (b, want) in beats.into_iter().zip(before) {
+                close(&format!("{what} {cut}: 拍 {b}"), doc.heard(A, b + 1.0), want);
+            }
+            let map = crate::tempo_map::TempoMap::from_song(&doc.song);
+            let (head, per_sec) = (doc.heard(A, 0.01), rate(&event, sample_rate));
+            for b in [1.5, 9.9] {
+                close(&format!("{what} {cut}: 伸ばした所 {b}"), doc.heard(A, b), head.map(|h| h + per_sec * map.seconds_between(3.01, 3.0 + b)));
+            }
+            // 伸ばした後でテンポを変えても、継ぎ目は飛ばない。
+            draw_tempo(&mut doc, &[(0.0, 60.0), (9.0, 170.0)], AutomationCurve::Hold);
+            close(&format!("{what} {cut}: 継ぎ目"), doc.heard(A, 4.0), doc.heard(A, 3.9999));
+        }
+    }
+}
+
+/// 素材の残りより先へは伸びない。
+#[test]
+fn 伸ばせるのは素材のある所まで() {
+    for reversed in [false, true] {
+        let mut doc = Doc::new(song(AudioEvent { reversed, ..raw_event() }, 48_000));
+        doc.edit(|s| {
+            s.trim_audio_event(A, 0, TakeEdge::Tail, 1_000.0, 1e-4);
+            let clip = s.clip_by_key_mut(A).expect("クリップ");
+            (clip.start_beat, clip.content_offset_beats) = (900.0, -900.0);
+            s.trim_audio_event(A, 0, TakeEdge::Head, -1_000.0, 1e-4);
+        });
+        let e = &doc.song.clip_contents[&clip(&doc.song, A).content_id].audio_events().expect("audio")[0];
+        assert_eq!((e.source_start_frames, e.source_end_frames), (0, FRAMES));
+        assert!((e.event_length_beats - FRAMES as f64 / 24_000.0).abs() < 1e-3, "{}", e.event_length_beats);
+    }
+}
+
+/// 何度割っても、動かしても、錨は見えている片の分しか無い。合わせ直しても変わらない。
+#[test]
+fn 編集を重ねても錨は増えない() {
+    let ramp = [(0.0, 60.0), (20.0, 180.0), (40.0, 70.0)];
+    let (mut doc, back) = split_at_4(with_tempo(song(raw_event(), 48_000), &ramp, AutomationCurve::Linear));
+    let first = doc.heard(back, 0.0);
+    for i in 0..200 {
+        doc.edit(|s| s.clip_by_key_mut(back).expect("片").start_beat = 4.0 + f64::from(i % 7) * 3.7);
+    }
+    close("200 回動かした頭", doc.heard(back, 0.0), first);
+    assert!(!doc.settle(), "合わせた後は変わらない");
+    let heads: Vec<usize> = doc.song.tracks[0].clips.iter().map(|c| c.raw_heads.len()).collect();
+    assert_eq!(heads, [1, 1]);
+}
+
+/// 窓に隠した event の錨は、窓を戻したときに要るものだけ残る (動かした event は、元の位置のまま現れる)。
+#[test]
+fn 隠して戻した_event_の頭の素材は変わらない() {
+    let mut doc = Doc::new(slower_from_16(song(raw_event(), 48_000)));
+    doc.edit(|s| s.cut_clip_contents(&[(A, vec![3.0])]));
+    doc.edit(|s| s.clip_by_key_mut(A).expect("クリップ").start_beat = 14.0);
+    doc.edit(|s| s.move_audio_event(A, 1, 4.0));
+    let want = doc.heard(A, 4.0);
+    doc.edit(|s| s.trim_clip(A, |c| c.length_beats = 2.0));
+    doc.edit(|s| s.clip_by_key_mut(A).expect("クリップ").start_beat = 0.0);
+    doc.edit(|s| s.clip_by_key_mut(A).expect("クリップ").length_beats = 9.0);
+    close("戻した event", doc.heard(A, 4.0), want);
+}
+
+/// Shift + 端のドラッグ: 伸ばす前に鳴っていた素材が、伸ばした後の対応する拍で鳴る。テンポの変わり目をまたいでいても同じ。
+#[test]
+fn 伸縮しても_前に鳴っていた素材が対応する拍に来る() {
+    for (what, event, sample_rate) in variants().into_iter().filter(|(_, e, _)| e.stretch_mode == StretchMode::Raw) {
+        for (points, curve) in [(vec![(0.0, 120.0), (16.0, 60.0)], AutomationCurve::Hold), (vec![(0.0, 60.0), (30.0, 180.0)], AutomationCurve::Linear)] {
+            let (mut doc, back) = split_at_4(with_tempo(song(event.clone(), sample_rate), &points, curve));
+            doc.edit(|s| s.clip_by_key_mut(back).expect("片").start_beat = 14.0);
+            let beats = [0.01, 1.0, 1.9, 2.2, 3.9];
+            let before = beats.map(|b| doc.heard(back, b));
+            doc.edit(|s| s.stretch_clip(back, |c| c.length_beats *= 1.5));
+            for (b, want) in beats.into_iter().zip(before) {
+                close(&format!("{what} 拍 {b}"), doc.heard(back, b * 1.5), want);
+            }
+        }
+    }
+}
+
+/// 版 59 のファイル (錨の欄が無い) として保存し、読み込む。
+pub(super) fn reopened_from_v59(song: &Song) -> Song {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("old.daw");
+    let mut old = song.clone();
+    old.tracks.iter_mut().flat_map(Track::all_clips_mut).for_each(|c| c.raw_heads.clear());
+    crate::project::save(&path, &old).expect("保存");
+    let mut file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("読む")).expect("JSON");
+    file["version"] = 59.into();
+    assert!(!file.to_string().contains("raw_heads"), "前提: 版 59 の形");
+    std::fs::write(&path, file.to_string()).expect("書く");
+    crate::project::load_project(&path).expect("開く").song
+}
+
+/// 開いただけでは中身が変わらない: 保存 → 読み込み → 保存で、同じファイルになる。
+#[test]
+fn 開いてすぐ保存しても曲の中身は変わらない() {
+    for (what, event, sample_rate) in variants() {
+        let ramp = with_tempo(song(event, sample_rate), &[(0.0, 91.0), (7.0, 153.0), (31.0, 77.0)], AutomationCurve::Linear);
+        let (mut doc, back) = split_at_4(ramp);
+        doc.edit(|s| s.cut_clip_contents(&[(back, vec![5.1, 6.7])]));
+        doc.edit(|s| {
+            s.scenes = vec![Scene::new(1)];
+            let copy = Clip { id: 60, start_beat: 17.3, ..clip(s, back).clone() };
+            s.tracks[0].session_clips = vec![SessionClip { scene_id: 1, clip: Clip { id: 61, start_beat: 0.0, ..copy.clone() }, launch: LaunchSettings::default() }];
+            s.tracks[0].clips.push(copy);
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("a.daw");
+        let saved = |song: &Song| {
+            crate::project::save(&path, song).expect("保存");
+            serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).expect("読む")).expect("JSON")
+        };
+        let heads = |song: &Song| -> Vec<(u32, u32, f64, f64)> {
+            song.tracks[0].all_clips().flat_map(|c| c.raw_heads.iter().map(|h| (c.id, h.event, h.beat, h.frame))).collect()
+        };
+        let first = saved(&doc.song).to_string();
+        assert!(first.contains("raw_heads") && !first.contains("\"place\""), "{what}: 測った場所は書かない");
+        let opened = crate::project::load_project(&path).expect("開く").song;
+        assert_eq!(heads(&opened), heads(&doc.song), "{what}");
+        let second = saved(&opened);
+        let again = crate::project::load_project(&path).expect("開く").song;
+        assert!(saved(&again) == second, "{what}");
+    }
+}
+
+/// 版 59 の頭の隠れたセル: テンポレーンが一定ならその値、動くなら曲の基本のテンポで数えた素材から鳴る。
+#[test]
+fn 版_59_の頭の隠れたセルは_セルを測るテンポで移す() {
+    for (points, bpm) in [(vec![(0.0, 90.0)], 90.0), (vec![(0.0, 90.0), (3.0, 150.0)], 120.0)] {
+        let mut song = with_tempo(song(raw_event(), 48_000), &points, AutomationCurve::Hold);
+        if let [(_, only)] = points[..] {
+            song.song_lanes[0].default_value = only;
+        }
+        song.scenes = vec![Scene::new(1)];
+        let clip = Clip { start_beat: 0.0, content_offset_beats: 3.0, length_beats: 4.0, ..song.tracks[0].clips.remove(0) };
+        song.tracks[0].session_clips = vec![SessionClip { scene_id: 1, clip, launch: LaunchSettings::default() }];
+        let opened = reopened_from_v59(&song);
+        let head = opened.tracks[0].session_clips[0].clip.raw_heads[0];
+        let want = raw_event().source_start_frames as f64 + 3.0 * 60.0 / bpm * 48_000.0;
+        assert!((head.beat - 3.0).abs() < 1e-9 && (head.frame - want).abs() < 1.0, "{bpm}: {head:?} / {want}");
+    }
+}

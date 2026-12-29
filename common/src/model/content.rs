@@ -110,6 +110,10 @@ pub struct Clip {
     /// v31 以前は 0 に forward-migrate (= 従来の挙動と同一)。
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub content_offset_beats: f64,
+    /// v60: 元の速さで読む event (Raw と切れ目の無い Slice) の、見えている頭の素材の位置 (event の昇順。規則は `raw_heads` の
+    /// module doc)。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raw_heads: Vec<RawHead>,
     /// v18 (`docs/plan_track_clip_color.md`): per-clip color override
     /// (RGB, opaque). `None` ⇒ inherit the owning track's effective color
     /// (the default; resetting to `None` is the Ableton-style "match track
@@ -931,10 +935,6 @@ pub struct AudioEvent {
     /// (`take_head_beats`、分割していない event では event-local と同じ)。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beat_markers: Vec<BeatMarker>,
-    /// v60: 元の速さで読む event (Raw と切れ目の無い Slice) の、隠れた頭の素材の位置 (`beat` の昇順。規則は
-    /// `raw_marks` の module doc)。ほかの event は空。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub raw_marks: Vec<RawMark>,
 }
 
 impl Default for AudioEvent {
@@ -973,7 +973,6 @@ impl Default for AudioEvent {
             after_instrument: false,
             onsets: Vec::new(),
             beat_markers: Vec::new(),
-            raw_marks: Vec::new(),
         }
     }
 }
@@ -1048,15 +1047,39 @@ pub struct BeatMarker {
     pub locked_beat: f64,
 }
 
-/// 元の速さで読む event の、take の拍と素材の位置の対 ([`AudioEvent::raw_marks`])。
+/// 元の速さで読む event が、content の 1 点で読む素材の位置 ([`Clip::raw_heads`])。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Encode, Decode)]
-pub struct RawMark {
-    /// take の頭からの拍。
+pub struct RawHead {
+    /// [`AudioEvent::id`]。
+    pub event: u32,
+    /// content の拍 (合わせた後は、見えている頭)。
     pub beat: f64,
-    /// 素材の位置: source 窓の頭から、読む向きの frame (逆再生は窓の末尾から)。移調で速く読む分も含む。
-    pub pos: f64,
-    /// ここで 1 拍に進む frame。
-    pub speed: f64,
+    /// 素材の位置 (frame)。逆再生は、そこから手前へ読む。
+    pub frame: f64,
+    /// どこで測ったか。曲を開き直すと、いまの場所で測り直せるので、運ぶ間の印だけを書く。
+    #[serde(default, skip_serializing_if = "RawPlace::is_known_from_the_clip")]
+    pub place: RawPlace,
+}
+
+/// [`RawHead`] を測った場所と、そこで 1 秒に進んだ frame。編集の後で、前に続いていた片か・縮んだ分で何 frame 進んだかを、測った時の
+/// 場所のテンポで見るために持つ。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize, Encode, Decode)]
+pub enum RawPlace {
+    /// 覚えていない (いまの場所とみなす)。
+    #[default]
+    Unknown,
+    /// アレンジの、曲の拍 `at`。
+    Song { at: f64, rate: f64 },
+    /// ランチャーのセルの、content の拍 `at`。
+    Cell { at: f64, rate: f64 },
+    /// クリップボードで運んでいる間。`follows` = 写した所で、同じ take の隣の片の続きだった。置くと消える。
+    Carried { follows: bool },
+}
+
+impl RawPlace {
+    fn is_known_from_the_clip(&self) -> bool {
+        !matches!(self, Self::Carried { .. })
+    }
 }
 
 // =============================================================================
@@ -1527,6 +1550,7 @@ impl crate::model::ClipWindow for Clip {
         self.fade = ClipFade::of(&self.window_fade().narrowed(head, tail));
     }
     fn sanitize_edges(&mut self) {
+        self.sanitize_raw_heads();
         self.fade.sanitize();
         self.tempo_stop = self.tempo_stop.and_then(TempoStop::sanitized);
     }

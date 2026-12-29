@@ -148,7 +148,6 @@ fn max_first_row(scenes: usize, rows: usize) -> usize {
 /// `columns` = 並べている列 (トラック / レーン / マスターのレーン)、`pane_h` = Mixer の段の、格子が見える高さ (横スクロールバーを除く)。
 #[must_use]
 pub fn build<'a>(app: &'a AppData, columns: &MixerColumns, pane_h: f32) -> View<'a> {
-    let song = app.cur.song_doc.song();
     let scenes = scene_views(app);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let rows = (app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS) as usize).min((pane_h / CELL_H).ceil().max(1.0) as usize);

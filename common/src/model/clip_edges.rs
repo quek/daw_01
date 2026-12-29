@@ -109,18 +109,26 @@ impl Song {
         if !stretches {
             return self.trim_clip(key, edit);
         }
+        let origin = self.clip_by_key(key).map_or(0.0, Clip::content_origin_beat);
         let Some((prev, _)) = self.move_clip_window(key, edit) else {
             return false;
         };
         self.unshare_clip(key);
-        let Some(clip) = self.clip_by_key_mut(key) else {
+        let is_cell = self.is_session_clip(key);
+        let Some(clip) = self.clip_by_key(key) else {
             return false;
         };
         let factor = clip.length_beats / (prev.1 - prev.0);
-        clip.content_offset_beats = prev.0 * factor;
+        // 伸ばす前に鳴っていた場所。
+        let tempos = super::RawTempos::of(self);
+        let stretched = self.stretched_content(clip, if is_cell { 0.0 } else { origin }, tempos.for_clip(is_cell), factor);
         let content_id = clip.content_id;
-        if let Some(content) = self.clip_contents.get_mut(&content_id) {
-            content.apply_time_stretch(factor);
+        if let Some((content, stretched)) = self.clip_contents.get_mut(&content_id).zip(stretched) {
+            *content = stretched;
+        }
+        if let Some(clip) = self.clip_by_key_mut(key) {
+            clip.content_offset_beats = prev.0 * factor;
+            clip.raw_heads.iter_mut().for_each(|h| h.beat *= factor);
         }
         true
     }

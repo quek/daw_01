@@ -59,7 +59,7 @@ fn 描いた波形の位置と鳴る位置は_長い素材でも一致する() {
             let heard = positions(&render(&song, &src, event.event_length_beats, 512, 0));
             let map = TempoMap::from_song(&song);
             let mut spans = Vec::new();
-            event_wave_spans(event, ENGINE_SR, &common::audio_render::TempoMap::from_song(&song), 0.0, 0.0, &mut spans);
+            event_wave_spans(event, ENGINE_SR, &common::audio_render::TempoMap::from_song(&song), 0.0, None, &mut spans);
             let mut compared = 0;
             for i in 1..100 {
                 let beat = event.event_length_beats * f64::from(i) / 100.0;
@@ -180,9 +180,13 @@ fn sliced() -> AudioEvent {
     AudioEvent { onsets: vec![0, 90_000, 600_000], ..long_event(StretchMode::Slice) }
 }
 
-/// `out` の `from` サンプル目から先が、`want` (同じ曲を頭から通した音) と 2 frame 以内で同じ所を読んでいる。
-fn assert_same_place(what: &str, out: &[f64], want: &[f64]) {
-    let off = out.iter().zip(want).position(|(a, b)| (a - b).abs() > 2.0);
+/// 切れ目の拍から数えるスライスの、頭から通した音とのずれ。再生は 64 sample ごとのテンポで拍を進めるので、テンポの表とは数 sample
+/// 違ってくる。
+const SLICE_SLACK: f64 = 8.0;
+
+/// `out` が、`want` (同じ曲を頭から通した音) と `slack` frame 以内で同じ所を読んでいる。
+fn assert_same_place(what: &str, out: &[f64], want: &[f64], slack: f64) {
+    let off = out.iter().zip(want).position(|(a, b)| (a - b).abs() > slack);
     assert_eq!(off.map(|i| (i, out[i], want[i])), None, "{what}");
 }
 
@@ -205,7 +209,11 @@ fn 鳴らしたままモードを変えても_読む所は合う() {
             let label = format!("{:?} → {:?} {tempo:?}", from.stretch_mode, to.stretch_mode);
             // 伸び縮みする Repitch は、テンポが動く間の足し合わせの分だけ、拍から求め直した位置と違う。
             let out = positions(&out);
-            let slack = if to.stretch_mode == StretchMode::Repitch && tempo.is_some() { 60.0 } else { 2.0 };
+            let slack = match to.stretch_mode {
+                StretchMode::Repitch if tempo.is_some() => 60.0,
+                StretchMode::Slice => SLICE_SLACK,
+                _ => 2.0,
+            };
             let off = out.iter().zip(&through[150 * 512..]).position(|(a, b)| (a - b).abs() > slack);
             assert_eq!(off.map(|i| (i, out[i], through[150 * 512 + i])), None, "{label}");
         }
@@ -226,7 +234,7 @@ fn 鳴らしたままテンポを変えても_描いた位置と合う() {
         player.edit(&after, &src);
         let out: Vec<f32> = (0..60).flat_map(|_| player.next(&after, 512, 0, None)).collect();
         let at = TempoMap::from_song(&after).beat_to_samples(beat, ENGINE_SR) as usize;
-        assert_same_place(&format!("{:?}", event.stretch_mode), &positions(&out), &positions(&render(&after, &src, 9.0, 512, 0))[at..]);
+        assert_same_place(&format!("{:?}", event.stretch_mode), &positions(&out), &positions(&render(&after, &src, 9.0, 512, 0))[at..], SLICE_SLACK);
     }
 }
 
@@ -242,12 +250,72 @@ fn テンポが動く曲の_slice_は途中から鳴らしても同じ所を読�
         let mut player = Player::new(&whole, &src);
         player.edit_and_seek(&whole, &src, beat, at);
         let out: Vec<f32> = (0..80).flat_map(|_| player.next(&whole, 512, 0, None)).collect();
-        assert_same_place(&format!("拍 {beat} から"), &positions(&out), &through[at as usize..]);
+        assert_same_place(&format!("拍 {beat} から"), &positions(&out), &through[at as usize..], SLICE_SLACK);
     }
     let mut pieces = whole.clone();
     let keys = pieces.split_clip(CLIP, &[5.0]);
     assert!(pieces.crossfade_adjacent(keys[0], keys[1], 0.5).applied);
-    assert_same_place("割った 2 片", &positions(&render(&pieces, &src, 9.0, 512, 0)), &through);
+    assert_same_place("割った 2 片", &positions(&render(&pieces, &src, 9.0, 512, 0)), &through, 2.0);
+}
+
+/// 切れ目 `onsets` のどれも、その拍に来た所で頭から鳴り出す。`beat_at` = サンプル位置の、take の頭からの拍。
+fn assert_slices_start(what: &str, out: &[f64], onsets: &[(f64, u64)], beat_at: &[f64]) {
+    for &(beat, onset) in onsets {
+        let Some(i) = beat_at.iter().position(|b| *b >= beat) else { continue };
+        let Some(&heard) = out.get(i + 4) else { continue };
+        assert!((heard - onset as f64).abs() < 8.0, "{what}: 拍 {beat} の切れ目 {onset} で {heard}");
+    }
+}
+
+/// 半拍ごとに切れ目のある Slice と、その (拍, 素材の位置)。
+fn chopped() -> (AudioEvent, Vec<(f64, u64)>) {
+    let mut event = long_event(StretchMode::Slice);
+    let per_beat = (event.source_end_frames - event.source_start_frames) as f64 / event.event_length_beats;
+    let at = |i: u32| (f64::from(i) * 0.5, (f64::from(i) * 0.5 * per_beat).ceil() as u64);
+    let onsets: Vec<_> = (0..).map(at).take_while(|(beat, _)| *beat < event.event_length_beats).collect();
+    event.onsets = onsets.iter().map(|(_, o)| *o).collect();
+    (event, onsets)
+}
+
+/// 鳴るテンポがテンポの表と違っても (変調)、曲がループで戻ってセルが鳴り続けても、スライスは切れ目の頭から鳴る。
+#[test]
+fn スライスは_表と違うテンポで鳴っても頭から鳴る() {
+    let src = long_source();
+    let (event, onsets) = chopped();
+    let source_start = event.source_start_frames;
+    let onsets: Vec<_> = onsets.iter().map(|(b, o)| (*b, o + source_start)).collect();
+    // 変調で、曲のカーブの 0.8 倍で鳴る。
+    let whole = song(&event, &src, (120.0, 110.0), false);
+    let mut player = Player::new(&whole, &src);
+    player.speed = 0.8;
+    let (mut out, mut beats) = (Vec::new(), Vec::new());
+    while player.playhead < 8.0 {
+        let tempo = player.tempo(&whole, 512);
+        beats.extend((0..512).map(|i| player.playhead + tempo.beats(f64::from(i), ENGINE_SR)));
+        out.extend(player.next(&whole, 512, 0, None));
+    }
+    assert_slices_start("変調", &positions(&out), &onsets, &beats);
+
+    // 拍 5 で撃ったセルが鳴っている間に、曲が拍 9 から拍 1 へ戻る (撃った拍もずれる)。
+    let mut looped = song(&event, &src, (60.0, 170.0), false);
+    let mut clip = looped.tracks[0].clips.remove(0);
+    (clip.id, clip.start_beat) = (7, 0.0);
+    looped.tracks[0].session_clips = vec![SessionClip { scene_id: 1, clip, launch: common::model::LaunchSettings::default() }];
+    let mut player = Player::new(&looped, &src);
+    player.edit_and_seek(&looped, &src, 5.0, 0);
+    let (mut out, mut beats, mut launch_beat) = (Vec::new(), Vec::new(), 5.0);
+    while player.playhead - launch_beat < 8.0 {
+        if player.playhead >= 9.0 {
+            (player.playhead, launch_beat) = (player.playhead - 8.0, launch_beat - 8.0);
+        }
+        let cell = RowPhase::Cell { clip_id: 7, launch_beat, loop_len: 8.0, cell_start_beat: 0.0, looping: true };
+        let row = RowTimeSource { head: cell, tail: cell, switch_frame: 512, ..RowTimeSource::default() };
+        let tempo = player.tempo(&looped, 512);
+        beats.extend((0..512).map(|i| player.playhead - launch_beat + tempo.beats(f64::from(i), ENGINE_SR)));
+        out.extend(player.next(&looped, 512, 0, Some(row)));
+    }
+    let onsets: Vec<_> = onsets.into_iter().filter(|(beat, _)| *beat < 8.0).collect();
+    assert_slices_start("ループで戻ったセル", &positions(&out), &onsets, &beats);
 }
 
 /// テンポが上がっている間にセルがループで折り返しても、継ぎ目に無音が入らない。
@@ -260,7 +328,8 @@ fn テンポが動く間のセルのループの継ぎ目は途切れない() {
         (clip.id, clip.start_beat, clip.length_beats) = (7, 0.0, 1.0);
         song.tracks[0].session_clips = vec![SessionClip { scene_id: 1, clip, launch: common::model::LaunchSettings::default() }];
         // 段差 (5.3 拍目) は、折り返しと同じ buffer に落ちる。
-        for launch_beat in [0.0, 0.299, 0.29] {
+        // 後ろの 40 通りは、折り返しが段差の buffer の終わりのすぐ先に来る所を含む。
+        for launch_beat in [0.0, 0.299, 0.29].into_iter().chain((0..40).map(|i| 0.3 + f64::from(i) * 0.001)) {
             let cell = RowPhase::Cell { clip_id: 7, launch_beat, loop_len: 1.0, cell_start_beat: 0.0, looping: true };
             let mut player = Player::new(&song, &src);
             player.edit_and_seek(&song, &src, 1.0, 0);
@@ -287,6 +356,11 @@ fn raw_variants() -> Vec<(&'static str, AudioEvent)> {
     ]
 }
 
+/// 編集した後の、頭の素材の合わせ直し (テンポは変えていない)。
+fn settle(song: &mut Song) {
+    song.settle_raw_heads(&mut common::model::RawHeadsWatch::default());
+}
+
 /// クリップ `clip` の event のうち窓の頭に見えているものが、描いている素材の位置 (拍は窓の頭から)。
 fn drawn(song: &Song, clip: &Clip, sample_rate: u32) -> impl Fn(f64) -> Option<f64> {
     let (start, _) = clip.content_window();
@@ -295,7 +369,7 @@ fn drawn(song: &Song, clip: &Clip, sample_rate: u32) -> impl Fn(f64) -> Option<f
     let mut spans = Vec::new();
     let visible = clip.content_to_song_beat(event.event_start_in_clip_beats);
     let seen_from = start - event.event_start_in_clip_beats;
-    event_wave_spans(event, sample_rate, &common::audio_render::TempoMap::from_song(song), visible, seen_from, &mut spans);
+    event_wave_spans(event, sample_rate, &common::audio_render::TempoMap::from_song(song), visible, clip.raw_anchor(event), &mut spans);
     let offset = seen_from.max(0.0);
     move |beat| source_frame_at_beat(&spans, beat + offset)
 }
@@ -311,11 +385,11 @@ fn 動かした後ろの片は_割った所の素材から_描いたとおりに
                 let label = format!("{label} {sample_rate} {tempo:?}");
                 let mut song = song(&event, &src, tempo, step);
                 let back = song.split_clip(CLIP, &[3.0])[1];
-                song.settle_raw_marks();
+                settle(&mut song);
                 let at_split = drawn(&song, song.clip_by_key(back).expect("片"), sample_rate)(0.0).expect("描く");
                 song.tracks[0].clips.retain(|c| c.id == back.clip_id);
                 song.clip_by_key_mut(back).expect("片").start_beat = 4.5;
-                song.settle_raw_marks();
+                settle(&mut song);
                 let clip = song.clip_by_key(back).expect("片").clone();
                 let place = drawn(&song, &clip, sample_rate);
                 assert!((place(0.0).expect("描く") - at_split).abs() < 64.0, "{label}: 描いた頭 {:?} / {at_split}", place(0.0));
@@ -347,7 +421,7 @@ fn 頭の隠れたセルは_どこで撃っても同じ素材から鳴る() {
     let cases = raw_variants().into_iter().flat_map(|(label, event)| [(label, event.clone(), true), (label, event, false)]);
     for (label, event, cut) in cases {
         let mut song = song(&event, &src, (150.0, 70.0), false);
-        song.settle_raw_marks();
+        settle(&mut song);
         let back = if cut {
             song.split_clip(CLIP, &[4.0])[1]
         } else {
@@ -356,12 +430,12 @@ fn 頭の隠れたセルは_どこで撃っても同じ素材から鳴る() {
             (clip.start_beat, clip.content_offset_beats) = (4.0, 4.0);
             CLIP
         };
-        song.settle_raw_marks();
+        settle(&mut song);
         let head = drawn(&song, song.clip_by_key(back).expect("片"), ENGINE_SR)(0.0).expect("描く");
         let clip = Clip { id: 7, start_beat: 0.0, length_beats: 4.0, ..song.clip_by_key(back).expect("片").clone() };
         song.tracks[0].clips.clear();
         song.tracks[0].session_clips = vec![SessionClip { scene_id: 1, clip, launch: common::model::LaunchSettings::default() }];
-        song.settle_raw_marks();
+        settle(&mut song);
         for launch_beat in [0.0, 5.0] {
             let cell = RowPhase::Cell { clip_id: 7, launch_beat, loop_len: 4.0, cell_start_beat: 0.0, looping: true };
             let mut player = Player::new(&song, &src);
@@ -385,11 +459,9 @@ fn 素材の続いていない隣の片は_描いた所から鳴る() {
         for mode in [StretchMode::Raw, StretchMode::Slice] {
             let mut song = Scene { tempo, ..Scene::new(long_event(mode), Arc::clone(&src)) }.song();
             let back = song.split_clip(CLIP, &[3.0])[1];
-            song.settle_raw_marks();
-            let content_id = song.clip_by_key(back).expect("片").content_id;
-            let Some(ClipContent::Audio(a)) = song.clip_contents.get_mut(&content_id) else { panic!("audio") };
-            a.events[1].raw_marks.iter_mut().for_each(|m| m.pos += 5_000.0);
-            song.settle_raw_marks();
+            settle(&mut song);
+            song.clip_by_key_mut(back).expect("片").raw_heads[0].frame += 5_000.0;
+            settle(&mut song);
             let heard = positions(&render(&song, &src, 6.0, 512, 0));
             let place = drawn(&song, song.clip_by_key(back).expect("片"), ENGINE_SR);
             let map = TempoMap::from_song(&song);
@@ -397,6 +469,104 @@ fn 素材の続いていない隣の片は_描いた所から鳴る() {
                 let at = map.beat_to_samples(3.0 + beat, ENGINE_SR) as usize;
                 let want = place(beat).expect("描く");
                 assert!((heard[at] - want).abs() < 50.0, "{mode:?} {tempo:?} 拍 {beat}: {} / {want}", heard[at]);
+            }
+        }
+    }
+}
+
+/// セルの中で割って片方だけを動かした素材は、テンポの動く曲で鳴らしても、継ぎ目で後ろの片の素材へ移る。割っただけなら続く。
+#[test]
+fn セルの中の継ぎ目は_続きなら続き_違う素材なら移る() {
+    let src = long_source();
+    for tempo in [None, Some((150.0, 70.0))] {
+        for shift in [0.0, 90_000.0] {
+            let mut song = Scene { tempo, ..Scene::new(long_event(StretchMode::Raw), Arc::clone(&src)) }.song();
+            let mut clip = song.tracks[0].clips.remove(0);
+            (clip.id, clip.start_beat, clip.length_beats) = (7, 0.0, 4.0);
+            song.tracks[0].session_clips = vec![SessionClip { scene_id: 1, clip, launch: common::model::LaunchSettings::default() }];
+            let cell = common::model::ClipKey { clip_id: 7, ..CLIP };
+            song.cut_clip_contents(&[(cell, vec![1.0])]);
+            settle(&mut song);
+            let clip = &mut song.tracks[0].session_clips[0].clip;
+            assert_eq!(clip.raw_heads.len(), 2);
+            clip.raw_heads[1].frame += shift;
+            settle(&mut song);
+            let phase = RowPhase::Cell { clip_id: 7, launch_beat: 0.0, loop_len: 4.0, cell_start_beat: 0.0, looping: true };
+            let row = RowTimeSource { head: phase, tail: phase, switch_frame: 512, ..RowTimeSource::default() };
+            let mut player = Player::new(&song, &src);
+            let heard = positions(&(0..150).flat_map(|_| player.next(&song, 512, 0, Some(row))).collect::<Vec<_>>());
+            let seam = TempoMap::from_song(&song).beat_to_samples(1.0, ENGINE_SR) as usize;
+            assert!((heard[seam - 200] - (seam as f64 - 200.0)).abs() < 3.0, "{tempo:?}");
+            let jump = heard[seam + 200] - heard[seam - 200] - 400.0;
+            // セルは曲の基本のテンポで測ってあるので、違う素材へ移る先は測った値。
+            let want = if shift == 0.0 { 0.0 } else { song.tracks[0].session_clips[0].clip.raw_heads[1].frame - seam as f64 };
+            assert!((jump - want).abs() < 100.0, "{tempo:?} {shift}: {jump} / {want}");
+        }
+    }
+}
+
+/// 割る・動かす・テンポを変えるを重ねた曲は、頭から書き出しても、途中から鳴らしても、どの buffer の長さでも、描いた波形の位置で
+/// 鳴る (種を固定した乱数)。
+#[test]
+fn 編集を重ねた曲は_書き出しでも途中からの再生でも_描いた位置で鳴る() {
+    let src = long_source();
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move |lo: f64, hi: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        lo + (hi - lo) * (seed >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    for case in 0..24 {
+        let (label, event) = raw_variants().swap_remove(case % 5);
+        let mut song = song(&event, &src, (random(70.0, 170.0), random(70.0, 170.0)), case % 2 == 0);
+        let mut watch = common::model::RawHeadsWatch::default();
+        song.settle_raw_heads(&mut watch);
+        for _ in 0..4 {
+            let clips = &song.tracks[0].clips;
+            let clip = clips[(random(0.0, clips.len() as f64) as usize).min(clips.len() - 1)].clone();
+            let key = common::model::ClipKey { clip_id: clip.id, ..CLIP };
+            match random(0.0, 4.0) as u32 {
+                0 | 1 => {
+                    song.split_clip(key, &[clip.start_beat + clip.length_beats * random(0.2, 0.8)]);
+                }
+                2 => {
+                    let to = random(0.0, 8.0);
+                    song.tracks[0].clips.retain(|c| c.id != clip.id);
+                    song.place_clip(CLIP.track_id, Clip { start_beat: to, ..clip });
+                }
+                _ => {
+                    let bpm = random(70.0, 170.0);
+                    song.clip_contents.values_mut().for_each(|c| {
+                        if let ClipContent::Automation(a) = c {
+                            a.points[1].value = bpm;
+                        }
+                    });
+                }
+            }
+            song.settle_raw_heads(&mut watch);
+        }
+        let map = TempoMap::from_song(&song);
+        let places: Vec<_> = song.tracks[0].clips.iter().map(|c| (c.song_window(), drawn(&song, c, ENGINE_SR))).collect();
+        let starts = [0.0, random(0.5, 9.0), random(0.5, 9.0)];
+        for (from, block) in starts.into_iter().zip([1024, 256, 512]) {
+            let at = map.beat_to_samples(from, ENGINE_SR);
+            let mut player = Player::new(&song, &src);
+            player.edit_and_seek(&song, &src, from, at);
+            let mut out = Vec::new();
+            while player.playhead < 16.0 {
+                out.extend(player.next(&song, block, 0, None));
+            }
+            let heard = positions(&out);
+            for ((start, end), place) in &places {
+                for i in 0..12 {
+                    let beat = start + (end - start) * (f64::from(i) + 0.5) / 12.0;
+                    let Some(&heard) = map.beat_to_samples(beat, ENGINE_SR).checked_sub(at).and_then(|i| heard.get(i as usize)) else { continue };
+                    let want = place(beat - start).unwrap_or(0.0);
+                    if want > 200.0 && want < FRAMES as f64 - 200.0 {
+                        assert!((heard - want).abs() < 100.0, "{case} {label} {from} から 拍 {beat}: 鳴る {heard} / 描く {want}\n{:?}", song.tracks[0].clips);
+                    }
+                }
             }
         }
     }

@@ -143,7 +143,8 @@ impl TapeCursor {
     /// 続きなら数え続ける。拍の丸めで 1 つ前の番号に見えても戻らない。
     pub(super) fn slice_elapsed(&mut self, el: u64, found: usize, since: impl Fn() -> u64) -> (usize, u64) {
         let (playing, from) = self.slice;
-        let reads_on = self.reads_on(el);
+        // 頭からの数だけで決まるので、読み飛ばした所 (フェードで音量が 0 の sample) があってもよい。
+        let reads_on = self.last_el != u64::MAX && self.last_el.wrapping_add(1) <= el;
         (self.last_el, self.pos) = (el, f64::NAN);
         if reads_on && (playing == found || playing == found + 1) {
             return (playing, el.wrapping_sub(from));
@@ -186,10 +187,10 @@ impl Timeline<'_> {
     }
 }
 
-/// 元の速さで読む発音の、見えている頭の素材 ([`common::model::AudioEvent::raw_marks`] を compile で引いたもの)。
+/// 元の速さで読む発音の錨 ([`common::model::Clip::raw_anchor`])。
 #[derive(Clone, Copy)]
 pub(super) struct RawLine {
-    /// 見えている頭の、take 内の拍。
+    /// 錨の、take 内の拍。
     pub head_beat: f64,
     /// そこで読む素材の位置 (source 窓の頭から、読む向きの frame)。
     pub head_pos: f64,
@@ -235,7 +236,7 @@ pub(super) struct TakeSpan<'a> {
     /// 元の速さで読む発音 (Raw と、スライスの中身) だけが持つ。拍から位置が決まる発音の sample 数は、続きを見分ける
     /// 目盛りでしかない。
     pub timeline: Option<Timeline<'a>>,
-    /// 見えている頭の素材と、1 sample に進む source frame。
+    /// 錨と、1 sample に進む source frame。
     pub raw: Option<(RawLine, f64)>,
 }
 
@@ -253,14 +254,15 @@ fn is_recent(c: &TapeCursor, stamp: u64) -> bool {
     c.key != u64::MAX && (c.stamp == stamp || c.stamp == stamp.wrapping_sub(1))
 }
 
-/// 重ねて鳴っている同じ発音の、`span` の頭での sample 数。
-fn beside(cursors: &[TapeCursor], span: &TakeSpan, stamp: u64) -> Option<u64> {
+/// 重ねて鳴っている同じ発音の、`span` の頭での sample 数と、そこで鳴っているスライス。
+fn beside(cursors: &[TapeCursor], span: &TakeSpan, stamp: u64) -> Option<(u64, Option<(usize, u64)>)> {
     let ahead = |c: &TapeCursor| (c.next_beat - span.beat) * span.samples_per_beat;
     let edited = |c: &TapeCursor| span.timeline.as_ref().is_some_and(|t| t.edited_since(c));
     let near = |c: &TapeCursor| is_recent(c, stamp) && ahead(c).abs() <= span.frames as f64 + 1.0;
     let c = cursors.iter().find(|c| c.key == span.key && near(c) && !edited(c))?;
     #[allow(clippy::cast_possible_truncation)]
-    c.next_el.checked_add_signed(-(ahead(c).round() as i64))
+    let el = c.next_el.checked_add_signed(-(ahead(c).round() as i64))?;
+    Some((el, Some(c.slice).filter(|&(i, from)| i != usize::MAX && from <= el)))
 }
 
 /// [`place_take`] の結果。
@@ -286,12 +288,12 @@ pub(super) struct Placed {
 /// RT-safe: 線形探索のみ (pool は `MAX_TAPE_STREAMS_PER_TRACK`)。
 pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64) -> Placed {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let start = match &span.timeline {
+    let (start, slice) = match &span.timeline {
         // 頭から鳴らすなら、表の刻みの誤差を持ち込まない。
         Some(t) if span.beat_el > 0 && t.tempo.varies() => {
-            beside(cursors, span, stamp).unwrap_or_else(|| (t.elapsed(span.beat) + 1e-3).max(0.0) as u64)
+            beside(cursors, span, stamp).unwrap_or_else(|| ((t.elapsed(span.beat) + 1e-3).max(0.0) as u64, None))
         }
-        _ => span.beat_el,
+        _ => (span.beat_el, None),
     };
     let raw = span.raw_start();
     let slack = if span.cell { CELL_CONTINUITY_SAMPLES } else { CONTINUITY_SAMPLES };
@@ -310,7 +312,11 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
         return Placed { cursor: None, el: start, raw_at: raw.at };
     };
     if !continues(cursor) {
-        *cursor = TapeCursor { key: span.key, next_el: start, raw, ..TapeCursor::IDLE };
+        *cursor = TapeCursor { key: span.key, next_el: start, raw, native: span.timeline.is_some(), ..TapeCursor::IDLE };
+        if let Some(slice) = slice {
+            // 重なる片と同じスライスの続き。
+            (cursor.slice, cursor.last_el, cursor.pos) = (slice, start.wrapping_sub(1), f64::NAN);
+        }
     }
     if cursor.native != span.timeline.is_some() {
         // 鳴っている間に数え方が替わった (クリップの設定か、曲のテンポが編集された)。

@@ -125,7 +125,8 @@ pub struct RenderedEvent {
     /// r.md #157: トラックがコードトラックに追従する (立っていれば `transposable` も立つ)。移動量がコードの箱ごとに
     /// 0 と 0 以外を行き来するので、tape / slice でも移動量 0 の間も**エンジンを通し続ける** ([`render_uses_engine`])。
     pub follows_chords: bool,
-    /// 発音の安定キー (= `AudioEvent.source_id`)。 stretch engine が「同じ発音の続きか」 を
+    /// 発音の安定キー (= `AudioEvent.source_id`。セルの中で素材が飛ぶ片は、上位に並びの番号、
+    /// [`common::model::Song::broken_raw_runs`])。 stretch engine が「同じ発音の続きか」 を
     /// 判定するのに使う (= positional index を使わない、アーキ不変条件 #1)。 編集で schedule を
     /// 組み直しても値が変わらないので、無関係な編集で発音中の clip が re-prime されない。
     ///
@@ -179,8 +180,7 @@ pub struct RenderedEvent {
     /// 拍の印のとおりに読む Stretch が、いまの曲のテンポでは元の速さで鳴らしたのと同じか。同じなら、元の速さで数えた位置に
     /// 足すずれ ([`common::model::natural_span::natural_shift`])。compile の終わりに決める。
     pub natural: Option<f64>,
-    /// 元の速さで読む event の、見えている頭の素材 (`(take 内の拍, source 窓の頭からの frame)`、
-    /// [`common::model::AudioEvent::raw_marks`])。
+    /// 元の速さで読む event の錨 (`(take 内の拍, source 窓の頭からの frame)`、[`common::model::Clip::raw_anchor`])。
     pub raw_head: Option<(f64, f64)>,
     /// r.md #159: クリップの「置いた時点のコード」の記録を曲の拍へ写したもの (アレンジの event でトラックが追従する
     /// ときだけ、`Song::audio_event_basis`。`crate::pitch_map::PitchMap::audio_semitones` が引く)。
@@ -554,6 +554,7 @@ fn push_clip_events(
     // 出力範囲だけを交差させる (source 窓を切り詰めると warp marker /
     // slice onset / spectral stretch の写像が壊れるため)。
     let (window_start, window_end) = clip.song_window();
+    let runs = if cell_clip_id == 0 { HashMap::new() } else { song.broken_raw_runs(clip) };
     for event in &audio.events {
         let Some(buffer) = sources.get(&event.source_id) else {
             continue;
@@ -635,7 +636,7 @@ fn push_clip_events(
             transposable,
             follows_chords,
             // 素材の安定 id で発音を識別する (`RenderedEvent::stream_key` の doc)。
-            stream_key: u64::from(event.source_id),
+            stream_key: u64::from(event.source_id) | u64::from(runs.get(&event.id).copied().unwrap_or(0)) << 32,
             // 判定は schedule 完成後 (`count_engines_per_track`)。
             needs_engine: false,
             after_instrument: event.after_instrument,
@@ -652,10 +653,7 @@ fn push_clip_events(
             onsets: onsets_sorted,
             beat_markers: warp_markers,
             natural: None,
-            raw_head: event
-                .reads_in_real_time()
-                .then(|| event.take_head_beats + (window_start - visible_start).max(0.0))
-                .and_then(|beat| Some((beat, event.raw_pos(beat)?))),
+            raw_head: clip.raw_anchor(event),
             chord_basis: chord_tempo.map(|t| song.audio_event_basis(t, clip, event)).unwrap_or_default(),
         });
     }
@@ -1127,12 +1125,16 @@ pub fn render_audio_events<'p>(
             let (start, end) = (event.source_start_frames, event.source_end_frames);
             if event.stretch_mode == StretchMode::Slice {
                 let (onsets, frames) = (&event.onsets, buffer.frames);
-                // テンポが動く曲では、切れ目の拍から鳴らした sample 数で進む (`stretch_u_of` と同じ、拍の配置)。
+                // テンポが動く曲では、切れ目の拍から鳴らした sample 数で進む (`stretch_u_of` と同じ、拍の配置)。いま居る拍も同じ表で
+                // sample に写す — `el` は鳴らした数なので、変調で速さが変わった曲や、曲がループしても鳴り続けるセルでは、表の値と別の
+                // ものになる。
                 let since = |onset: u64| {
                     let t = timeline.as_ref().filter(|t| t.tempo.varies() && src_frames_per_beat > 0.0)?;
+                    let here = first_i as f64 + el.saturating_sub(el_start) as f64;
+                    let beat = first_beat + tempo.beats(here, sample_rate) - tempo.beats(first_i as f64, sample_rate);
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let from = (t.elapsed(onset as f64 / src_frames_per_beat) + 1e-3).max(0.0) as u64;
-                    Some(el.saturating_sub(from))
+                    let since = (t.elapsed(beat) - t.elapsed(onset as f64 / src_frames_per_beat) - 1e-3).ceil().max(0.0) as u64;
+                    Some(since)
                 };
                 // slice 配置にも clip 長 stretch + tempo 追従を合成 (instant)。
                 return slice_sample_at(
@@ -3074,7 +3076,7 @@ mod wave_span_binding_tests {
             None => TempoMap::constant(BPM),
         };
         let mut spans = Vec::new();
-        event_wave_spans(event, source_sr, &tempo, 0.0, 0.0, &mut spans);
+        event_wave_spans(event, source_sr, &tempo, 0.0, None, &mut spans);
         spans
     }
 

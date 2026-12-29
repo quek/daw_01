@@ -142,6 +142,15 @@ pub fn render_row_audio<'p>(
         }
         #[allow(clippy::cast_possible_truncation)]
         let seg_frames = (b - a) as u32;
+        let flowing = tempo.starting_at(seg.start_frame);
+        // 切れ目は頭のテンポで決めてあるので、流れるとおりに進むとループの終わりを先に越える (テンポの上がる buffer の、すぐ次に
+        // 切れ目のある区間も)。
+        let past_loop = match phase_at_frame(src, seg.start_frame) {
+            RowPhase::Cell { cell_start_beat, loop_len, looping: true, .. } => {
+                seg.beat + flowing.beats(f64::from(seg_frames), sample_rate) > cell_start_beat + loop_len
+            }
+            _ => false,
+        };
         // r.md #157: セルのコードは曲の playhead の位置で引く (`collect_row_midi` と同じ)。
         let song_beat_offset = segment_offset(src, seg, playhead_beats, bpf);
         let seg_pitch = match seg.cell_clip_id {
@@ -157,7 +166,7 @@ pub fn render_row_audio<'p>(
             // アレンジの拍は、曲の拍そのもの。
             if seg.cell_clip_id == 0 { playhead_beats + tempo.beats(f64::from(seg.start_frame), sample_rate) } else { seg.beat },
             // 切れ目で終わるセルの区間は、切れ目を決めたのと同じ頭のテンポで進む (クリップの終わりが切れ目とずれると、間が無音になる)。
-            if seg.cell_clip_id != 0 && b < n { tempo.head_bpm().into() } else { tempo.starting_at(seg.start_frame) },
+            if seg.cell_clip_id != 0 && (b < n || past_loop) { tempo.head_bpm().into() } else { flowing },
             sample_rate,
             seg_frames,
             seg_pitch,

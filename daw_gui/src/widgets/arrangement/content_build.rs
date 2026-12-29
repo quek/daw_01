@@ -205,9 +205,7 @@ pub(super) fn build_one(
     let edited = match edit {
         None => None,
         Some(GhostEdit::Stretch(st)) => {
-            let mut c = base.clone();
-            c.apply_time_stretch(st.factor);
-            Some(c)
+            Some(app.cur.song_doc.song().stretched_content(mc, mc.content_origin_beat(), tempo_map, st.factor)?)
         }
         Some(GhostEdit::Trim { prev, next }) => {
             if !matches!(base, ClipContent::Audio(_)) {
@@ -222,12 +220,6 @@ pub(super) fn build_one(
     let content_origin = match edit {
         Some(GhostEdit::Stretch(st)) => st.new_start - mc.content_offset_beats * st.factor,
         _ => mc.content_origin_beat(),
-    };
-    // 見えている頭 (content-local 拍)。
-    let window_start = match edit {
-        Some(GhostEdit::Stretch(st)) => mc.content_window().0 * st.factor,
-        Some(GhostEdit::Trim { next, .. }) => next.0,
-        None => mc.content_window().0,
     };
     match content {
         ClipContent::Audio(_) => {
@@ -248,7 +240,7 @@ pub(super) fn build_one(
                     tempo_map,
                     // event の song 位置は content 原点基準 (tempo 曲線の評価位置)。
                     content_origin + ev.event_start_in_clip_beats,
-                    window_start - ev.event_start_in_clip_beats,
+                    mc.raw_anchor(ev),
                     spans,
                 );
                 if spans.is_empty() {

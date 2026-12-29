@@ -133,6 +133,8 @@ pub(super) struct Player {
     tracks: Vec<TrackState>,
     pub(super) playhead: f64,
     sample: u64,
+    /// 鳴るテンポを、曲のカーブの何倍にするか (テンポ宛の変調)。
+    pub(super) speed: f32,
 }
 
 fn compile(song: &Song, source: &Arc<AudioSourceBuffer>) -> AudioClipRenderer {
@@ -156,7 +158,7 @@ impl Player {
                 render_seq: 0,
             })
             .collect();
-        Self { renderer, tracks, playhead: 0.0, sample: 0 }
+        Self { renderer, tracks, playhead: 0.0, sample: 0, speed: 1.0 }
     }
 
     /// 曲を編集して、拍 `beat` (sample `sample`) へ移る。
@@ -176,12 +178,12 @@ impl Player {
         let tick = u64::from(common::mod_graph::MOD_TICK_FRAMES);
         let (mut beat, mut bpms) = (self.playhead, Vec::new());
         for _ in 0..=block as u64 / tick + 1 {
-            let bpm = curve.at(beat);
+            let bpm = curve.at(beat) * self.speed;
             bpms.push(f64::from(bpm));
             beat += tick as f64 * f64::from(bpm) / (60.0 * f64::from(ENGINE_SR));
         }
         let first = self.sample / tick;
-        BufferTempo::of_ticks(curve.at(self.playhead), self.sample, block as u32, ENGINE_SR, |at| bpms.get((at / tick - first) as usize).copied())
+        BufferTempo::of_ticks(curve.at(self.playhead) * self.speed, self.sample, block as u32, ENGINE_SR, |at| bpms.get((at / tick - first) as usize).copied())
     }
 
     /// 全トラックを `block` frame 鳴らして足した L / R (交互)。

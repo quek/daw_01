@@ -1,5 +1,5 @@
 //! 元の速さで読む音声 (Raw と切れ目の無い Slice) は、どの編集の口を通っても、隠れた頭の素材の位置
-//! (`AudioEvent::raw_marks`) を持ち、見えている頭の素材が変わらない。
+//! (`Clip::raw_heads`) を持ち、見えている頭の素材が変わらない。
 
 use common::audio_render::{TempoMap, event_wave_spans, source_frame_at_beat};
 use common::model::{
@@ -52,15 +52,18 @@ fn app(mode: StretchMode) -> AppData {
     app
 }
 
-/// 印の無い event が 1 つも無い。
+/// 見えている元の速さの event は、どれも、クリップごとに 1 つずつ錨を持つ。
 fn check(app: &AppData, what: &str) {
     let song = app.cur.song_doc.song();
-    let events = song.clip_contents.values().filter_map(ClipContent::audio_events).flatten();
     let mut seen = 0;
-    for e in events {
-        seen += 1;
-        assert_eq!(e.reads_in_real_time(), !e.raw_marks.is_empty(), "{what}: {e:?}");
-        assert!(e.raw_marks.len() < 40, "{what}: 印が {} 個", e.raw_marks.len());
+    for clip in &song.tracks[0].clips {
+        let (start, end) = clip.content_window();
+        let Some(events) = song.clip_contents[&clip.content_id].audio_events() else { continue };
+        for e in events.iter().filter(|e| e.event_start_in_clip_beats < end - 1e-6 && start + 1e-6 < e.event_start_in_clip_beats + e.event_length_beats) {
+            seen += 1;
+            assert_eq!(e.reads_in_real_time(), clip.raw_anchor(e).is_some(), "{what}: {clip:?} {e:?}");
+        }
+        assert!(clip.raw_heads.len() <= events.len(), "{what}: 錨が {} 個", clip.raw_heads.len());
     }
     assert!(seen > 0, "{what}");
 }
@@ -75,7 +78,7 @@ fn head(app: &AppData, clip: &Clip) -> f64 {
     let mut spans = Vec::new();
     let seen_from = start - e.event_start_in_clip_beats;
     let visible = clip.content_to_song_beat(e.event_start_in_clip_beats);
-    event_wave_spans(e, 48_000, &TempoMap::from_song(song), visible, seen_from, &mut spans);
+    event_wave_spans(e, 48_000, &TempoMap::from_song(song), visible, clip.raw_anchor(e), &mut spans);
     source_frame_at_beat(&spans, seen_from.max(0.0)).expect("鳴っている")
 }
 
@@ -140,7 +143,7 @@ fn どの編集を通っても_隠れた頭の素材の位置を持つ() {
         // 曲のテンポと、写像を変える編集。
         app.handle_event(AppEvent::SetSongBpmFromScrub(97.0));
         check(&app, "曲のテンポ");
-        app.handle_event(AppEvent::SetClipPitchSemitones { target: CLIP, semitones: 5.0 });
+        app.handle_event(AppEvent::SetClipPitchSemitones { targets: vec![CLIP], semitones: 5.0 });
         check(&app, "移調");
         app.handle_event(AppEvent::SetClipReversed { target: CLIP, reversed: true });
         check(&app, "逆再生");

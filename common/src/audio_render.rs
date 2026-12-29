@@ -255,11 +255,39 @@ impl<'a> TempoMap<'a> {
     /// 曲の拍 `from` から `to` まで鳴らしたときに流れる秒数。
     #[must_use]
     pub fn seconds_between(&self, from: f64, to: f64) -> f64 {
-        match &self.curve {
-            Some(Curve::Lazy(song, map)) => map.get_or_init(|| crate::tempo_map::TempoMap::from_song(song)).seconds_between(from, to),
-            Some(Curve::Shared(map)) => map.seconds_between(from, to),
+        match self.table() {
+            Some(map) => map.seconds_between(from, to),
             None => (to - from) * 60.0 / self.nominal_bpm,
         }
+    }
+
+    /// テンポの表 (テンポカーブの無い曲は `None`)。
+    fn table(&self) -> Option<&crate::tempo_map::TempoMap> {
+        match self.curve.as_ref()? {
+            Curve::Lazy(song, map) => Some(map.get_or_init(|| crate::tempo_map::TempoMap::from_song(song))),
+            Curve::Shared(map) => Some(map),
+        }
+    }
+
+    /// 曲の拍 `from` から `secs` 秒後 (負なら前) の拍。
+    #[must_use]
+    pub fn beat_after(&self, from: f64, secs: f64) -> f64 {
+        match self.table() {
+            Some(map) => map.seconds_to_beat(map.beat_to_seconds(from) + secs),
+            None => from + secs * self.nominal_bpm / 60.0,
+        }
+    }
+
+    /// 曲の拍 `from` と `to` の間で、テンポが変わりうる拍 (昇順)。
+    #[must_use]
+    pub fn bends_between(&self, from: f64, to: f64) -> Vec<f64> {
+        self.table().map_or_else(Vec::new, |map| map.marks_between(from, to).collect())
+    }
+}
+
+impl std::fmt::Debug for TempoMap<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TempoMap").field("nominal_bpm", &self.nominal_bpm).field("curved", &self.curve.is_some()).finish()
     }
 }
 
@@ -631,14 +659,13 @@ fn slice_wave_spans(
 /// (分割する前の event) の上で展開し、見えている窓 `[head, head + length)` で切り詰めて event-local へ
 /// 戻す。 分割の片を並べた span 列は分割前の span 列と一致する (写像を片ごとに作り直さない)。
 /// `event_start_beat` は **見えている先頭** の song 絶対拍 (take の頭はそこから `take_head_beats` 前)。
-/// `seen_from` = event の頭からクリップの窓の頭までの拍 (窓が頭を隠していなければ 0 以下でよい)。元の速さで読む event は、
-/// そこの素材を [`crate::model::AudioEvent::raw_marks`] で引く。
+/// `raw_anchor` = 元の速さで読む event の錨 ([`crate::model::Clip::raw_anchor`]。無ければ take の頭から読む)。
 pub fn event_wave_spans(
     event: &crate::model::AudioEvent,
     source_sample_rate: u32,
     tempo: &TempoMap<'_>,
     event_start_beat: f64,
-    seen_from: f64,
+    raw_anchor: Option<(f64, f64)>,
     out: &mut Vec<WaveSpan>,
 ) {
     let head = event.take_head_beats;
@@ -648,7 +675,7 @@ pub fn event_wave_spans(
         tempo,
         event_start_beat - head,
         event.take_length_beats(),
-        seen_from,
+        raw_anchor,
         out,
     );
     if head != 0.0 || event.take_tail_beats != 0.0 {
@@ -695,7 +722,7 @@ fn take_wave_spans(
     tempo: &TempoMap<'_>,
     event_start_beat: f64,
     len_beats: f64,
-    seen_from: f64,
+    raw_anchor: Option<(f64, f64)>,
     out: &mut Vec<WaveSpan>,
 ) {
     out.clear();
@@ -742,7 +769,7 @@ fn take_wave_spans(
             whole(out);
         }
     };
-    let raw_start = if event.reads_in_real_time() { event.raw_start(seen_from, &native) } else { 0.0 };
+    let raw_start = if event.reads_in_real_time() { crate::model::raw_start(raw_anchor, &native) } else { 0.0 };
     match event.stretch_mode {
         // Raw = 窓全体を 1 slice とした native rate 再生 (`slice_sample_at` の
         // onsets 空 early-return と同じ写像)。
@@ -1031,7 +1058,7 @@ mod tests {
 
     fn spans_of(event: &crate::model::AudioEvent) -> Vec<WaveSpan> {
         let mut out = Vec::new();
-        event_wave_spans(event, 48_000, &TempoMap::constant(120.0), 0.0, 0.0, &mut out);
+        event_wave_spans(event, 48_000, &TempoMap::constant(120.0), 0.0, None, &mut out);
         out
     }
 
@@ -1293,7 +1320,7 @@ mod tests {
                 sr,
                 &TempoMap::constant(bpm),
                 0.0,
-                0.0,
+                None,
                 &mut out,
             );
             assert_eq!(out.len(), 1, "sr={sr} bpm={bpm}");
@@ -1370,14 +1397,14 @@ mod tests {
         let tempo = TempoMap::from_song(&song);
         let ev = span_event(StretchMode::Raw, 48_000, 4.0, 0.0);
         let mut out = Vec::new();
-        event_wave_spans(&ev, 48_000, &tempo, 0.0, 0.0, &mut out);
+        event_wave_spans(&ev, 48_000, &tempo, 0.0, None, &mut out);
         assert!(!out.is_empty());
         assert_monotonic(&out, "raw tempo curve");
         let end = out.last().unwrap().end_beat;
         assert!((end - 1.0).abs() < 0.05, "60 BPM では 1 拍で鳴り終わる: got {end}");
         // 定数 120 BPM なら 2 拍ぶん鳴る (= 従来値)。
         let mut base = Vec::new();
-        event_wave_spans(&ev, 48_000, &TempoMap::constant(120.0), 0.0, 0.0, &mut base);
+        event_wave_spans(&ev, 48_000, &TempoMap::constant(120.0), 0.0, None, &mut base);
         assert_eq!(base.len(), 1);
         assert!((base[0].end_beat - 2.0).abs() < 1e-9);
         // 分割された span は 2 本目以降 head = false (スライス境界線を出さない)。
@@ -1400,7 +1427,7 @@ mod tests {
         let tempo = TempoMap::from_song(&song);
         let ev = span_event(StretchMode::Raw, 480_000, 16.0, 0.0);
         let mut out = Vec::new();
-        event_wave_spans(&ev, 48_000, &tempo, 0.0, 0.0, &mut out);
+        event_wave_spans(&ev, 48_000, &tempo, 0.0, None, &mut out);
         for i in 1..1_600 {
             let beat = f64::from(i) * 0.01;
             let Some(drawn) = source_frame_at_beat(&out, beat) else { continue };
@@ -1417,7 +1444,7 @@ mod tests {
         let tempo = TempoMap::from_song(&song);
         let ev = slice_event(48_000, 4.0, 0.0, vec![0, 12_000, 24_000, 36_000]);
         let mut out = Vec::new();
-        event_wave_spans(&ev, 48_000, &tempo, 0.0, 0.0, &mut out);
+        event_wave_spans(&ev, 48_000, &tempo, 0.0, None, &mut out);
         assert_monotonic(&out, "slice tempo curve");
         let heads: Vec<f64> = out.iter().filter(|s| s.head).map(|s| s.start_beat).collect();
         assert_eq!(heads.len(), 4, "trigger は 4 本のまま: {out:?}");
@@ -1472,7 +1499,7 @@ mod tests {
             48_000,
             &TempoMap::constant(120.0),
             0.0,
-            0.0,
+            None,
             &mut out,
         );
         assert_eq!(out.len(), 1);
@@ -1782,7 +1809,7 @@ mod tests {
         let tempo = TempoMap::constant(120.0);
         let spans_at = |ev: &AudioEvent, start: f64| {
             let mut out = Vec::new();
-            event_wave_spans(ev, 48_000, &tempo, start, 0.0, &mut out);
+            event_wave_spans(ev, 48_000, &tempo, start, None, &mut out);
             out
         };
         for (label, ev) in events {

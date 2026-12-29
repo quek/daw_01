@@ -226,7 +226,6 @@ impl Song {
     ///
     /// 割ったノートの後ろの片へは、置いた時点のコードの記録を写す (r.md #159)。
     pub fn cut_clip_contents(&mut self, cuts: &[(ClipKey, Vec<f64>)]) {
-        self.settle_raw_marks_of(&cuts.iter().map(|(key, _)| *key).collect::<Vec<_>>());
         let mut own: HashMap<ClipKey, Vec<f64>> = HashMap::new();
         let mut points: BTreeMap<ContentId, Vec<f64>> = BTreeMap::new();
         for (key, ats) in cuts {
@@ -251,6 +250,7 @@ impl Song {
                 None => {}
             }
         }
+        self.head_cut_pieces(&cuts.iter().map(|(key, _)| *key).collect::<Vec<_>>());
         if crossed.is_empty() {
             return;
         }
@@ -358,17 +358,19 @@ impl Song {
     /// アレンジのクリップ `key` の窓を song 拍 `cuts` (昇順・窓の内側) で割り、全片の `ClipKey` を先頭から返す。content は
     /// 切り終えている前提 — 片は、content の張り替えとコードの記録の写しが済んだクリップから作る。
     fn split_window(&mut self, key: ClipKey, cuts: &[f64]) -> Vec<ClipKey> {
-        let (Some(whole), Some(&first)) = (self.clip_by_key(key).cloned(), cuts.first()) else {
+        let (Some(mut whole), Some(&first)) = (self.clip_by_key(key).cloned(), cuts.first()) else {
             return Vec::new();
         };
         let (start, end) = whole.song_window();
         if let Some(front) = self.clip_by_key_mut(key) {
             front.trim_to(start, first);
         }
+        let heads = self.split_raw_heads(&mut whole);
         let mut pieces = Vec::new();
         for (i, &at) in cuts.iter().enumerate() {
             if let Some(piece) = whole.piece(at, cuts.get(i + 1).copied().unwrap_or(end)) {
-                pieces.extend(self.place_clip(key.track_id, Clip { id: 0, ..piece }));
+                let raw_heads = heads(piece.content_window());
+                pieces.extend(self.place_clip(key.track_id, Clip { id: 0, raw_heads, ..piece }));
             }
         }
         self.give_pieces_own_text(key.track_id, &pieces);

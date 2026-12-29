@@ -438,8 +438,9 @@ impl AppData {
         let events = content.audio_events()?;
         // 貼った take は元の take の編集から始める (`AudioEvent::take_origins`)。
         let project_id = self.cur.song_doc.song().project_id;
-        let mut copied: Vec<AudioEvent> = self
-            .selected_audio_event_indices()
+        let indices = self.selected_audio_event_indices();
+        let mut raw_heads = self.cur.song_doc.song().carried_event_heads(r, &indices);
+        let mut copied: Vec<AudioEvent> = indices
             .iter()
             .filter_map(|i| events.get(*i).cloned())
             .map(|mut e| {
@@ -458,9 +459,13 @@ impl AppData {
             for e in &mut copied {
                 e.event_start_in_clip_beats -= earliest;
             }
+            for h in &mut raw_heads {
+                h.beat -= earliest;
+            }
         }
         let count = copied.len();
-        let json = self.envelope_with_media(crate::clipboard::ClipboardPayload::AudioEvents(copied)).to_json()?;
+        let copy = crate::clipboard::AudioEventsCopy { events: copied, raw_heads };
+        let json = self.envelope_with_media(crate::clipboard::ClipboardPayload::AudioEvents(copy)).to_json()?;
         Some((json, count))
     }
 
@@ -472,11 +477,12 @@ impl AppData {
     /// 写しに音源の無いイベントは貼らない (元の番号のままだと、たまたま同じ番号の無関係な音源が鳴る)。
     pub fn paste_events_at(
         &mut self,
-        mut events: Vec<AudioEvent>,
+        copy: crate::clipboard::AudioEventsCopy,
         source_project_id: u64,
         media: &common::model::MediaManifest,
         at_beat: f64,
     ) -> usize {
+        let crate::clipboard::AudioEventsCopy { mut events, raw_heads } = copy;
         if events.is_empty() {
             return 0;
         }
@@ -520,6 +526,7 @@ impl AppData {
                 return None;
             };
             let mut max_end = 0.0f64;
+            let copied: Vec<(u32, f64)> = events.iter().map(|e| (e.id, e.event_start_in_clip_beats)).collect();
             for e in &mut events {
                 if let Some(&id) = remap.audio.get(&e.source_id) {
                     e.source_id = id;
@@ -531,6 +538,8 @@ impl AppData {
             // per-content 一意 id 不変条件 (invariant #1) を守るため新しい id と take で足す
             // (一緒に貼った同じ take の片は同じ take のまま、paste_points_at と同 idiom、 M4 sibling)。
             let new_indices = audio.adopt_events(events);
+            let placed: Vec<_> = copied.into_iter().zip(new_indices.iter().copied()).collect();
+            song.place_event_heads(content_id, &raw_heads, &placed);
             // 貼った音まで見えるように窓を伸ばす (`max_end` は content-local、r.md #44)。
             song.extend_clip_to(target, max_end);
             Some(new_indices)
@@ -563,7 +572,9 @@ impl AppData {
             if let Some(t_idx) = self.cur.song_doc.song().track_index_by_id(r.track_id)
                 && let Some(c) = self.cur.song_doc.song().clip_by_key(*r)
             {
-                resolved.push((t_idx, c.clone()));
+                let mut copy = c.clone();
+                self.cur.song_doc.song().carry_raw_heads(*r, &mut copy);
+                resolved.push((t_idx, copy));
             }
         }
         if resolved.is_empty() {

@@ -18,6 +18,13 @@
 use super::{Clip, ClipContent, Song, StretchMode, TempoStop, at_or_after};
 
 impl Song {
+    /// 曲の基本のテンポを `bpm` にし、Raw の音声クリップを合わせる (1 つの編集で。別々にすると、間で片どうしの続きが切れる)。
+    /// クリップが変わったら `true`。
+    pub fn set_bpm(&mut self, bpm: f32) -> bool {
+        let old = std::mem::replace(&mut self.bpm, bpm);
+        self.rescale_raw_clips_for_bpm(old, bpm)
+    }
+
     /// 曲のテンポが `old_bpm` から `new_bpm` に変わった後に、Raw の音声クリップを合わせる (module doc)。
     ///
     /// 対象は event が**全部 Raw** の content と、それを見せるクリップ (ランチャーのセルも。セルは曲の時間軸に居ないので
@@ -63,6 +70,7 @@ impl Song {
 fn rescale_window(clip: &mut Clip, ratio: f64, room: f64) {
     let whole = (clip.length_beats + clip.tempo_hidden_beats()) * ratio;
     clip.content_offset_beats *= ratio;
+    clip.raw_heads.iter_mut().for_each(|h| h.beat *= ratio);
     clip.length_beats = whole.min(room);
     clip.tempo_stop = (!at_or_after(room, whole)).then(|| TempoStop { end: clip.content_window().1, hidden: whole - room });
 }

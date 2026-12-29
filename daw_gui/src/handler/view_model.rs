@@ -694,32 +694,19 @@ impl AppData {
         }
     }
 
-    /// **時間写像を変える編集** (移調 / 逆再生 / 伸縮 mode) を [`Self::mutate_audio_events_in_clip`] と
-    /// 同じ対象へ掛ける。 値が変わるひと続きは先に take を見えている窓へ詰め直す
-    /// ([`common::model::AudioEvent::rebase_take`]) — 分割の片の写像の起点は窓の外 (分割前の頭) に
-    /// あるので、詰め直さずに変えると窓の頭の音が跳ぶ (逆再生なら隣の片の音を逆に読む)。 詰め直すと
-    /// 分割していない event に掛けたのと同じく、窓に見えているひと続きの頭を起点に効く。
-    pub(crate) fn mutate_audio_event_mapping_in_clip(
+    /// **時間写像を変える編集** (移調 / 逆再生 / 伸縮 mode) を、クリップ `targets` 全部の
+    /// [`Self::mutate_audio_events_in_clip`] と同じ対象へ、1 つの編集で掛ける ([`common::model::Song::remap_audio_events`])。
+    pub(crate) fn mutate_audio_event_mapping(
         &mut self,
-        target: ClipKey,
+        targets: &[ClipKey],
         changes: impl Fn(&common::model::AudioEvent) -> bool,
-        mut f: impl FnMut(&mut common::model::AudioEvent),
+        f: impl Fn(&mut common::model::AudioEvent),
     ) {
-        let song = self.cur.song_doc.song();
-        let Some(clip) = song.clip_by_key(target).cloned() else { return };
-        let tempo = common::tempo_map::TempoMap::from_song(song);
-        let rates: std::collections::HashMap<common::model::AudioSourceId, f64> =
-            song.media.audio_sources.iter().map(|(&id, s)| (id, f64::from(s.sample_rate))).collect();
-        self.mutate_audio_events_in_clip(target, |e| {
-            if !changes(e) {
-                return;
-            }
-            if let Some(&rate) = rates.get(&e.source_id) {
-                let head = clip.content_to_song_beat(e.take_start_in_clip_beats());
-                e.rebase_take(&|a, b| tempo.seconds_between(head + a, head + b) * rate);
-            }
-            f(e);
-        });
+        let targets: Vec<(ClipKey, Vec<usize>)> =
+            targets.iter().filter_map(|&key| Some((key, self.audio_edit_targets(key)?.1))).collect();
+        if !targets.is_empty() {
+            self.edit_song_checked(|song| song.remap_audio_events(&targets, changes, f));
+        }
     }
 
     /// B12-manual (r.md #8): `audio_editor_clip` の `event_idx` 番目 AudioEvent の

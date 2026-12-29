@@ -321,7 +321,7 @@ fn chords_on_clip(
     let (mut waves, mut out) = (Vec::new(), Vec::new());
     for ev in events.iter().filter(|e| e.source_id == source_id && detectable(e)) {
         let event_start = clip.content_to_song_beat(ev.event_start_in_clip_beats);
-        event_wave_spans(ev, sample_rate, &tempo, event_start, win_start - event_start, &mut waves);
+        event_wave_spans(ev, sample_rate, &tempo, event_start, clip.raw_anchor(ev), &mut waves);
         for s in spans {
             // 描く波形と同じ写像で、この範囲を鳴らしている拍 (スライスや warp marker をまたげば、またいだ全体)。
             let played = waves.iter().filter_map(|w| w.beats_of(s.start_frame, s.end_frame));

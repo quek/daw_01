@@ -140,6 +140,13 @@ impl TempoMap {
         self.modulated
     }
 
+    /// 曲を通してテンポが変わらなければ、その値。
+    #[must_use]
+    pub fn steady_bpm(&self) -> Option<f64> {
+        let steady = |w: &[(f64, f64)]| (secs_per_beat(w[0], w[1]) * self.tail_bpm / 60.0 - 1.0).abs() < 1e-6;
+        self.marks.windows(2).all(steady).then_some(self.tail_bpm)
+    }
+
     /// 拍 `from` と `to` の間にある表の点 (拍、昇順)。点と点の間のテンポは一定とみなせる。
     pub fn marks_between(&self, from: f64, to: f64) -> impl Iterator<Item = f64> + '_ {
         let first = self.marks.partition_point(|m| m.0 <= from);

@@ -55,7 +55,6 @@ pub fn sanitize_audio_events(events: &mut Vec<AudioEvent>) {
         ] {
             *beats = if beats.is_finite() { beats.max(0.0) } else { 0.0 };
         }
-        e.sanitize_raw_marks();
         usable(e.event_start_in_clip_beats, e.event_length_beats) && e.source_start_frames <= e.source_end_frames
     });
 }

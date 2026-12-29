@@ -26,8 +26,8 @@ impl AppData {
             PasteContent::Notes { notes, at } => {
                 self.paste_and_report("ノート", origin, None, |app| app.paste_notes_at(notes, at));
             }
-            PasteContent::AudioEvents { events, source_project_id, media, at } => {
-                self.paste_and_report("イベント", origin, None, |app| app.paste_events_at(events, source_project_id, &media, at));
+            PasteContent::AudioEvents { copy, source_project_id, media, at } => {
+                self.paste_and_report("イベント", origin, None, |app| app.paste_events_at(copy, source_project_id, &media, at));
             }
             PasteContent::AutomationPoints { points, lane, at } => {
                 let n = self.paste_points_at(points, lane, at);

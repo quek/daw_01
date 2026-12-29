@@ -54,34 +54,44 @@ impl Song {
         }
         let tempo = TempoMap::from_song(self);
         let end = tempo.seconds_to_beat(tempo.beat_to_seconds(start_beat) + secs);
-        // 直線から外れる所に印を置く。印から先の点すべてを許す傾きの幅を狭めていき、入らなくなったら 1 つ前の点を印にする。
-        let mut marks = vec![(0.0_f64, 0.0_f64)];
-        let mut last = (0.0_f64, 0.0_f64);
-        let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
-        for beat in tempo.marks_between(start_beat, end).chain([end]) {
-            let next = (beat - start_beat, tempo.seconds_between(start_beat, beat));
-            if next.0 <= last.0 {
-                continue;
-            }
-            let slope = |from: (f64, f64), slack: f64| (next.1 - from.1 + slack) / (next.0 - from.0);
-            let mut from = marks[marks.len() - 1];
-            if !(lo..=hi).contains(&slope(from, 0.0)) {
-                marks.push(last);
-                from = last;
-                (lo, hi) = (f64::NEG_INFINITY, f64::INFINITY);
-            }
-            (lo, hi) = (lo.max(slope(from, -MARKER_TOLERANCE_SECS)), hi.min(slope(from, MARKER_TOLERANCE_SECS)));
-            last = next;
-        }
+        let nodes = tempo.marks_between(start_beat, end).chain([end]).map(|beat| (beat - start_beat, tempo.seconds_between(start_beat, beat)));
+        let marks = straight_marks(std::iter::once((0.0, 0.0)).chain(nodes), MARKER_TOLERANCE_SECS);
         let length_beats = end - start_beat;
-        if marks.len() == 1 {
+        if marks.len() <= 2 {
             return NaturalSpan { length_beats, markers: Vec::new() };
         }
-        marks.push(last);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let marker = |(locked_beat, at): (f64, f64)| BeatMarker { source_frame: source_start + (at * sr).round() as u64, locked_beat };
         NaturalSpan { length_beats, markers: marks.into_iter().map(marker).collect() }
     }
+}
+
+/// 折れ線 `nodes` (横の昇順) から、`slack` より離れない少ない点を選ぶ (両端は必ず入る)。
+///
+/// 点から先の点すべてを許す傾きの幅を狭めていき、入らなくなったら 1 つ前の点を選ぶ。
+pub(super) fn straight_marks(nodes: impl IntoIterator<Item = (f64, f64)>, slack: f64) -> Vec<(f64, f64)> {
+    let mut nodes = nodes.into_iter();
+    let Some(first) = nodes.next() else { return Vec::new() };
+    let (mut marks, mut last) = (vec![first], first);
+    let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+    for next in nodes {
+        if next.0 <= last.0 {
+            continue;
+        }
+        let slope = |from: (f64, f64), slack: f64| (next.1 - from.1 + slack) / (next.0 - from.0);
+        let mut from = marks[marks.len() - 1];
+        if !(lo..=hi).contains(&slope(from, 0.0)) {
+            marks.push(last);
+            from = last;
+            (lo, hi) = (f64::NEG_INFINITY, f64::INFINITY);
+        }
+        (lo, hi) = (lo.max(slope(from, -slack)), hi.min(slope(from, slack)));
+        last = next;
+    }
+    if last != first {
+        marks.push(last);
+    }
+    marks
 }
 
 /// 拍の印 `markers` (`locked_beat` の昇順) のとおりに読む音が、曲のいまのテンポで元の速さのまま鳴らしたのと同じか。同じなら、

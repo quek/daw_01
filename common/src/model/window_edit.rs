@@ -276,13 +276,14 @@ pub struct Crossfade {
 }
 
 /// クロスフェードの片側: 窓の端に接する片のひと続き。
-struct XfadeSide {
+struct XfadeSide<'t> {
     content_id: super::ContentId,
     run: Vec<usize>,
     /// 端の外に鳴らせる素材の拍 (前 = 尻の先 / 次 = 頭の手前)。
     room: f64,
     /// ひと続きの長さ (拍)。
     len: f64,
+    reach: super::SourceReach<'t>,
 }
 
 impl Song {
@@ -305,11 +306,14 @@ impl Song {
         if !(self.sounds_at_window_edge(prev, true) && self.sounds_at_window_edge(next, false)) {
             return Crossfade { applied: false, changed: false };
         }
-        self.settle_raw_marks_of(&[prev, next]);
         // 先に両側の端で切ってから片を探す (content を共有していると、後から切ると前に探した index がずれる)。
         let cut = self.cut_at_window_edge(prev, true) | self.cut_at_window_edge(next, false);
+        if cut {
+            self.head_cut_pieces(&[prev, next]);
+        }
         let not_applied = Crossfade { applied: false, changed: cut };
-        let (Some(p), Some(n)) = (self.xfade_side(prev, true), self.xfade_side(next, false)) else {
+        let tempos = super::RawTempos::of(self);
+        let (Some(p), Some(n)) = (self.xfade_side(&tempos, prev, true), self.xfade_side(&tempos, next, false)) else {
             return not_applied;
         };
         let half = (xfade_beats * 0.5).max(0.0);
@@ -319,22 +323,14 @@ impl Song {
         if ramp <= BEAT_EPS {
             return not_applied;
         }
-        let bpm = self.bpm;
-        let sources = &self.media.audio_sources;
-        if let Some(ClipContent::Audio(a)) = self.clip_contents.get_mut(&p.content_id) {
-            edit_run(&mut a.events, &p.run, |e| {
-                let (fpb, frames) = source_reading(sources, bpm, e.source_id);
-                e.reserve_take_tail(tail, fpb, frames);
-                (e.fade_out_beats, e.fade_out_trail_beats) = (ramp, tail);
-            });
-        }
-        if let Some(ClipContent::Audio(a)) = self.clip_contents.get_mut(&n.content_id) {
-            edit_run(&mut a.events, &n.run, |e| {
-                let (fpb, frames) = source_reading(sources, bpm, e.source_id);
-                e.reserve_take_head(lead, fpb, frames);
-                (e.fade_in_beats, e.fade_in_lead_beats) = (ramp, lead);
-            });
-        }
+        self.reserve_run(&p, |e| {
+            e.reserve_take_tail(tail, &p.reach);
+            (e.fade_out_beats, e.fade_out_trail_beats) = (ramp, tail);
+        });
+        self.reserve_run(&n, |e| {
+            e.reserve_take_head(lead, &n.reach);
+            (e.fade_in_beats, e.fade_in_lead_beats) = (ramp, lead);
+        });
         if let Some(c) = self.clip_by_key_mut(prev) {
             c.xfade_tail_beats = tail;
             let window = c.content_window();
@@ -429,7 +425,7 @@ impl Song {
 
     /// クロスフェードの片側 (`at_end` = クリップの窓の末尾側、`false` = 先頭側): 窓の端に接して鳴る片の
     /// ひと続き。 無ければ `None`。
-    fn xfade_side(&self, key: ClipKey, at_end: bool) -> Option<XfadeSide> {
+    fn xfade_side<'t>(&self, tempos: &'t super::RawTempos, key: ClipKey, at_end: bool) -> Option<XfadeSide<'t>> {
         let clip = self.clip_by_key(key)?;
         let (content_id, window) = (clip.content_id, clip.content_window());
         let edge = if at_end { window.1 } else { window.0 };
@@ -447,20 +443,15 @@ impl Song {
             touching.is_some_and(|i| same_beat(edge_of(i), edge))
         })?;
         let joined = joined_run(events, &run)?;
-        let (fpb, frames) = source_reading(&self.media.audio_sources, self.bpm, joined.source_id);
-        let room = if at_end { joined.room_after(fpb, frames) } else { joined.room_before(fpb, frames) };
-        Some(XfadeSide { content_id, run, room, len: joined.len_beats() })
+        let reach = self.source_reach(tempos, key, &joined);
+        let room = if at_end { joined.room_after(&reach) } else { joined.room_before(&reach) };
+        Some(XfadeSide { content_id, run, room, len: joined.len_beats(), reach })
     }
-}
 
-/// source を native rate で読む 1 拍あたりの frame と、ファイルの frame 数 (take を伸ばせる上限)。
-/// 未登録の source は `(0, 0)` (伸ばせない)。
-fn source_reading(
-    sources: &std::collections::HashMap<super::AudioSourceId, super::AudioSource>,
-    bpm: f32,
-    id: super::AudioSourceId,
-) -> (f64, u64) {
-    sources
-        .get(&id)
-        .map_or((0.0, 0), |s| (f64::from(s.sample_rate) * 60.0 / f64::from(bpm.max(1.0)), s.frames))
+    /// 片側のひと続きを 1 つの event として `f` で編集する (take を伸ばしうる)。
+    fn reserve_run(&mut self, side: &XfadeSide<'_>, f: impl FnOnce(&mut super::AudioEvent)) {
+        if let Some(ClipContent::Audio(a)) = self.clip_contents.get_mut(&side.content_id) {
+            a.growing_take(&side.run, |events| edit_run(events, &side.run, f));
+        }
+    }
 }

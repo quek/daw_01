@@ -260,7 +260,7 @@ impl Song {
             return Vec::new();
         }
         let mut spans = Vec::new();
-        event_wave_spans(event, source.sample_rate, tempo, visible, w0 - visible, &mut spans);
+        event_wave_spans(event, source.sample_rate, tempo, visible, clip.raw_anchor(event), &mut spans);
         spans.iter().filter_map(|s| span_frames(s, a - visible, b - visible)).collect()
     }
 
@@ -490,7 +490,7 @@ impl Song {
             return AudioEventBasis { window, placed: Vec::new() };
         };
         let mut spans = Vec::new();
-        event_wave_spans(event, source.sample_rate, tempo, visible, w0 - visible, &mut spans);
+        event_wave_spans(event, source.sample_rate, tempo, visible, clip.raw_anchor(event), &mut spans);
         let spans = SpansBySource::new(spans);
         let edges = LineageEdges::of(&self.chords);
         let (lo, hi) = (event.source_start_frames, event.source_end_frames);

@@ -247,7 +247,9 @@ fn track_cell_payload(song: &common::model::Song, k: ClipKey) -> Option<Launcher
     // 写しから content を作る貼り付けは、audio の take を元の編集から始める (`AudioEvent::take_origins`)。
     let content = song.clip_contents.get(&c.clip.content_id)?.copied_from(song.project_id, c.clip.content_id);
     let name = song.clip_content_names.get(&c.clip.content_id).cloned();
-    Some(LauncherCellPayload::Track(Box::new(ClipCopy::of(&c.clip, content, name, 0, 0.0))))
+    let mut clip = c.clip.clone();
+    song.carry_raw_heads(k, &mut clip);
+    Some(LauncherCellPayload::Track(Box::new(ClipCopy::of(&clip, content, name, 0, 0.0))))
 }
 
 /// オートメーションレーン行のセル → clipboard 表現 (`copy_automation_clips_clip` と同じ規則)。

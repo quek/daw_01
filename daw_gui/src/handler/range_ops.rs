@@ -179,7 +179,10 @@ impl AppData {
             else {
                 continue;
             };
-            resolved.extend(clip.piece(sel.start_beat, sel.end_beat).map(|c| (t_idx, c)));
+            if let Some(mut piece) = clip.piece(sel.start_beat, sel.end_beat) {
+                song.carry_raw_heads(key, &mut piece);
+                resolved.push((t_idx, piece));
+            }
         }
         if resolved.is_empty() {
             return None;

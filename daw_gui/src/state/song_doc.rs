@@ -197,8 +197,8 @@ pub struct SongDoc {
     /// live の **id 構造** (トラック / device node / lane / 変調 / binding の id と束縛。範囲は
     /// [`StructureWatch`] の doc) の観測。編集後の不変条件の回復は、これが変わった編集でだけ回す。
     structure: StructureWatch,
-    /// 元の速さで鳴る音声の印を決めるもの (場所とテンポ) の観測 ([`Song::settle_raw_marks_watched`])。
-    raw_marks: common::model::RawMarksWatch,
+    /// 元の速さで読む音声の頭を最後に合わせたときのテンポ ([`Song::settle_raw_heads`])。
+    raw_heads: common::model::RawHeadsWatch,
     /// id 構造が変わった世代 ([`SongDoc::structure_epoch`])。
     structure_epoch: u64,
     /// device node の id → 位置 ([`SongDoc::device_node`] / [`SongDoc::chain_node`])。`structure_epoch` が
@@ -263,8 +263,8 @@ impl SongDoc {
         // `*` は立たない。
         let mut structure = StructureWatch::default();
         song.enforce_edit_invariants_watched(&mut structure);
-        let mut raw_marks = common::model::RawMarksWatch::default();
-        song.settle_raw_marks_watched(&mut raw_marks);
+        let mut raw_heads = common::model::RawHeadsWatch::default();
+        song.settle_raw_heads(&mut raw_heads);
         let mut nodes = NodeIndex::default();
         nodes.rebuild(&song);
         Self {
@@ -279,7 +279,7 @@ impl SongDoc {
             sync_epoch: 1,
             id_session: common::model::fresh_nonzero_id(),
             structure,
-            raw_marks,
+            raw_heads,
             structure_epoch: 1,
             nodes,
             file_path: None,
@@ -428,13 +428,14 @@ impl SongDoc {
     }
 
     /// 編集後の不変条件を、id 構造が前回の回復から変わったときだけ回復する (値だけの編集で曲全体の
-    /// node 表を作り直さない)。元の速さで鳴る音声の印も、場所かテンポが変わっていれば合わせ直す。構造が変わっていれば `structure_epoch` を進める。戻り値 = 回復で中身が変わったか。
+    /// node 表を作り直さない)。元の速さで読む音声の頭も合わせ直す。
+    /// 構造が変わっていれば `structure_epoch` を進める。戻り値 = 回復で中身が変わったか。
     fn enforce_invariants(&mut self) -> bool {
         let outcome = self.song.enforce_edit_invariants_watched(&mut self.structure);
         if outcome.structure_changed {
             self.advance_structure();
         }
-        self.song.settle_raw_marks_watched(&mut self.raw_marks) | outcome.changed
+        self.song.settle_raw_heads(&mut self.raw_heads) | outcome.changed
     }
 
     /// id 構造が変わった: 世代を進め、node の索引を今の Song から作り直す (この 2 つは必ず一緒に動く)。
@@ -827,6 +828,8 @@ impl SongDoc {
         if self.structure.observe(&self.song) {
             self.advance_structure();
         }
+        // 履歴の Song の錨は合わせてある (次の編集が、前のテンポを取り違えないように観測だけする)。
+        self.raw_heads.observe(&self.song);
         // gesture squash chain は履歴 jump を跨がない (跨ぐと drag 再開時の
         // snapshot が skip され、 undo 1 回分の状態が履歴から欠落する)。
         self.last_gesture = None;
@@ -839,7 +842,7 @@ impl SongDoc {
         // r.md #129: baseline 確定前に不変条件を回復する (load 経路は正規化済みなので no-op、
         // script 経路はここで dangling の連鎖掃除まで揃う)。`*` は立たない。
         self.song.enforce_edit_invariants_watched(&mut self.structure);
-        self.song.settle_raw_marks_watched(&mut self.raw_marks);
+        self.song.settle_raw_heads(&mut self.raw_heads);
         // 構造が同じでも、同じ id は別の曲の物を指す (世代は必ず進め、索引も必ず作り直す)。
         self.advance_structure();
         self.undo_stack.clear();

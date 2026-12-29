@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use common::model::{
     AudioEvent, AutomationClip, AutomationContent, AutomationCurve, AutomationLaneKey, Clip, ClipChordBasis,
-    ClipContent, ClipFade, ClipWindow, ContentId, Note, ParamRange, Song, TempoStop, Track, sanitized_window,
+    ClipContent, ClipFade, ClipWindow, ContentId, Note, RawHead, ParamRange, Song, TempoStop, Track, sanitized_window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -110,11 +110,20 @@ impl FollowingAutomation {
     }
 }
 
+/// オーディオエディタの event の写し (最早の開始拍を 0 とした相対)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioEventsCopy {
+    pub events: Vec<AudioEvent>,
+    /// 元の速さで読む event の頭の素材 (`event` = 写し元の id、`beat` = `events` と同じ相対の拍)。
+    #[serde(default)]
+    pub raw_heads: Vec<RawHead>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ClipboardPayload {
     Notes(Vec<Note>),
     AutomationPoints(Vec<CopiedPoint>),
-    AudioEvents(Vec<AudioEvent>),
+    AudioEvents(AudioEventsCopy),
     Clips(Vec<ClipCopy>),
     AutomationClips(Vec<AutomationClipCopy>),
     Tracks(TracksCopy),
@@ -165,7 +174,7 @@ impl ClipboardPayload {
     pub fn media_manifest(&self, song: &common::model::Song, project_dir: Option<&std::path::Path>) -> MediaManifest {
         let mut media = match self {
             // イベントは content を持たずに音源を指す。
-            ClipboardPayload::AudioEvents(events) => song.audio_manifest(events.iter().map(|e| e.source_id).collect()),
+            ClipboardPayload::AudioEvents(copy) => song.audio_manifest(copy.events.iter().map(|e| e.source_id).collect()),
             _ => song.media_manifest_with(self.clip_contents(), self.mouth_images()),
         };
         media.absolutize(project_dir);
@@ -186,7 +195,7 @@ impl ClipboardPayload {
             contents.into_iter().filter_map(ClipContent::audio_events).flatten().collect()
         }
         match self {
-            ClipboardPayload::AudioEvents(events) => events.iter().collect(),
+            ClipboardPayload::AudioEvents(copy) => copy.events.iter().collect(),
             ClipboardPayload::Time(copy) => from_contents(copy.contents.values().map(|(c, _)| c).collect()),
             _ => from_contents(self.clip_contents()),
         }
@@ -345,10 +354,14 @@ pub struct ClipCopy {
     /// テンポで止まったクリップの記録 (`Clip::tempo_stop`)。
     #[serde(default)]
     pub tempo_stop: Option<TempoStop>,
+    /// 元の速さで読む event の頭の素材 (`Clip::raw_heads`)。
+    #[serde(default)]
+    pub raw_heads: Vec<RawHead>,
 }
 
 impl ClipCopy {
-    /// クリップ `clip` の写し (content は `content`、共有名は `name`)。位置 (`track_offset` / `start_beat`) は
+    /// クリップ `clip` の写し (content は `content`、共有名は `name`)。元の速さで読む音声の頭は、先に
+    /// [`common::model::Song::carry_raw_heads`] で運べる形にしておく。位置 (`track_offset` / `start_beat`) は
     /// 呼び出し側が選択群の基準から決める。clipboard へ載せる口はここだけ (載せるフィールドを経路ごとに写さない)。
     #[must_use]
     pub fn of(clip: &Clip, content: ClipContent, name: Option<String>, track_offset: i64, start_beat: f64) -> Self {
@@ -371,6 +384,7 @@ impl ClipCopy {
             fade: clip.fade,
             continuation: clip.continuation,
             tempo_stop: clip.tempo_stop,
+            raw_heads: clip.raw_heads.clone(),
         }
     }
 
@@ -400,6 +414,7 @@ impl ClipCopy {
             fade: self.fade,
             continuation: self.continuation,
             tempo_stop: self.tempo_stop,
+            raw_heads: self.raw_heads.clone(),
         }
     }
 }
@@ -1012,6 +1027,7 @@ mod tests {
     fn sanitize_clips_drops_bad_length_and_keeps_valid() {
         use common::model::ContentId;
         let mk = |len: f64, start: f64| ClipCopy {
+            raw_heads: Vec::new(),
             track_offset: 0,
             start_beat: start,
             length_beats: len,

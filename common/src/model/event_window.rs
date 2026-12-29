@@ -122,15 +122,12 @@ impl TimedEvent for AudioEvent {
         m.id = 0;
         m.take_head_beats = 0.0;
         m.take_tail_beats = 0.0;
-        // 場所のテンポで変わる値。続きかどうかは `take_continues_into` が見る。
-        m.raw_marks.clear();
         m
     }
 
     fn take_continues_into(&self, next: &Self) -> bool {
         same_beat(next.take_head_beats, self.take_head_beats + self.event_length_beats)
             && same_beat(self.take_tail_beats, next.event_length_beats + next.take_tail_beats)
-            && self.raw_continues_into(next)
     }
 
     fn absorb_take_tail(&mut self, next: &Self) {

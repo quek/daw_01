@@ -244,7 +244,7 @@ fn 動画と対の音声を同じ比率で伸縮しても同期する() {
     let audio = song.clip_by_key(AUDIO).expect("audio clip");
     let event = song.clip_contents[&audio.content_id].audio_events().expect("audio")[0].clone();
     let mut spans = Vec::new();
-    event_wave_spans(&event, 48_000, &TempoMap::constant(120.0), 32.0, 0.0, &mut spans);
+    event_wave_spans(&event, 48_000, &TempoMap::constant(120.0), 32.0, None, &mut spans);
     for (i, video_micros) in video_times(&app, 0.0, 12.0).into_iter().enumerate() {
         let local = 12.0 * (f64::from(i as u32) + 0.5) / f64::from(SAMPLES);
         let audio_secs = source_frame_at_beat(&spans, local).expect("鳴っている") / 48_000.0;

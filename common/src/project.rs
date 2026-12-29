@@ -104,9 +104,9 @@ const OVERLAY_GAPS_KEPT_VERSION: u32 = 55;
 /// 変えた。この版未満のファイルは [`curve_migration`] が、同じに動く弧と深さへ直す。
 const CURVE_VERSION: u32 = 56;
 
-/// v60 で、元の速さで鳴る音声の隠れた頭の素材の位置を event が持った。この版未満のファイルは
+/// v60 で、元の速さで鳴る音声の、見えている頭の素材の位置をクリップが持った。この版未満のファイルは
 /// `Song::adopt_beat_counted_raw_heads` が、鳴っていた位置を書き込む。
-const RAW_MARKS_VERSION: u32 = 60;
+const RAW_HEADS_VERSION: u32 = 60;
 
 /// Save without GUI view state (legacy callers / tests / headless `--script`).
 /// Delegates to `save_project` with `view = None`.
@@ -1014,13 +1014,13 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     if project.version < OVERLAY_GAPS_KEPT_VERSION {
         song.ensure_overlay_event_coverage();
     }
-    if project.version < RAW_MARKS_VERSION {
-        let (hidden, conflicts) = song.adopt_beat_counted_raw_heads();
+    if project.version < RAW_HEADS_VERSION {
+        let hidden = song.adopt_beat_counted_raw_heads();
         if hidden > 0 {
-            tracing::info!(hidden, conflicts, "元の速さで鳴る音声の、隠れた頭の素材の位置を前の版の規則で書き込んだ");
+            tracing::info!(hidden, "元の速さで鳴る音声の、隠れた頭の素材の位置を前の版の規則で書き込んだ");
         }
     }
-    song.settle_raw_marks();
+    song.settle_raw_heads(&mut crate::model::RawHeadsWatch::default());
     if lyrics_changed > 0 {
         // 保存されている口パクは、変わる前の歌から作ったもの。
         let clips = song.tracks.iter_mut().flat_map(crate::model::Track::all_clips_mut);
