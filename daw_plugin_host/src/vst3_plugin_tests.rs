@@ -10,14 +10,14 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use fake_vst3::{Editor, FakeClass, FakeComponent, FakeController, FakeFactory, FakePlugin, FakeView, as_factory, cid};
+use fake_vst3::{Editor, FakeClass, FakeComponent, FakeController, FakeFactory, FakePlugin, FakeView, Model, as_factory, cid};
 use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
-use vst3::Steinberg::Vst::IHostApplication;
+use vst3::Steinberg::Vst::{IComponentHandlerTrait, IHostApplication, RestartFlags_};
 use vst3::Steinberg::{FUnknown, kResultTrue};
 use vst3::{Class, ComPtr, ComWrapper};
 
 use crate::module_cache::Vst3Module;
-use crate::plugin_instance::{HostCallbacks, LoadedPlugin};
+use crate::plugin_instance::{HostCallbacks, LoadedPlugin, TransportContext};
 use crate::vst3_plugin::{Vst3Plugin, probe_factory};
 
 /// 期限が来た回数だけ数えるタイマー。
@@ -143,4 +143,73 @@ fn a_scan_finds_the_editor_of_a_separate_controller() {
         class(b'C', "Component Controller Class", move || FakeController::unknown(None, view)),
     ]);
     assert!(probe_factory(&as_factory(&factory), "").unwrap().has_embedded_gui);
+}
+
+/// 画面側と発音側が別の物で、値を別々に持つプラグイン。
+fn split_plugin(model: &Rc<Model>) -> Vst3Plugin {
+    let (dsp, ui) = (Rc::clone(model), Rc::clone(model));
+    let factory = FakeFactory::new(vec![
+        class(b'P', "Audio Module Class", move || FakeComponent::with_model(Some(cid(b'C')), &dsp, |_| None)),
+        class(b'C', "Component Controller Class", move || FakeController::with_model(None, &ui, |_| None)),
+    ]);
+    let mut plugin = load(&Vst3Module::from_factory(as_factory(&factory)));
+    plugin.activate(48_000.0, 1, 512).unwrap();
+    plugin.start_processing().unwrap();
+    plugin
+}
+
+fn process(plugin: &Vst3Plugin, frames: u32) {
+    let transport = TransportContext {
+        bpm: 120.0,
+        sample_rate: 48_000,
+        song_pos_beats: 0.0,
+        tsig_num: 4,
+        tsig_denom: 4,
+        is_playing: false,
+        is_looping: false,
+        loop_start_beats: 0.0,
+        loop_end_beats: 0.0,
+        row: common::process_data::RowTransport::default(),
+        pin_to_song: false,
+    };
+    let half = plugin.audio_half();
+    // SAFETY: registry に出していない = 排他。
+    unsafe { half.get() }.process(frames, &[], &[], &[], &[], &transport).unwrap();
+}
+
+/// 窓で `id` を `value` に動かす。
+fn turn(model: &Model, id: u32, value: f64) {
+    model.ui.borrow_mut()[id as usize] = value;
+    unsafe { model.handler().performEdit(id, value) };
+}
+
+/// 1 回の `process()` に載らない数の param を一度に動かしても、続く短いブロックで全部届く。
+#[test]
+fn editing_many_parameters_at_once_reaches_the_processor() {
+    let model = Model::with_params(150);
+    let plugin = split_plugin(&model);
+    (0..150).for_each(|id| turn(&model, id, 0.5));
+    for frames in [1, 1, 512] {
+        process(&plugin, frames);
+    }
+    assert_eq!(*model.dsp.borrow(), *model.ui.borrow());
+}
+
+/// 発音側へまだ渡していない編集は、その後のプリセットの切り替え・設定の読み込みを戻さない。
+#[test]
+fn a_preset_change_is_not_undone_by_an_edit_made_before_it() {
+    let model = Model::with_params(2);
+    let mut plugin = split_plugin(&model);
+    turn(&model, 0, 0.9);
+    model.ui.borrow_mut().fill(0.3);
+    model.dsp.borrow_mut().fill(0.3);
+    unsafe { model.handler().restartComponent(RestartFlags_::kParamValuesChanged) };
+    process(&plugin, 64);
+    assert_eq!(*model.dsp.borrow(), [0.3, 0.3]);
+
+    let saved = plugin.state_save().unwrap().unwrap();
+    turn(&model, 0, 0.9);
+    plugin.state_load(&saved).unwrap();
+    process(&plugin, 64);
+    assert_eq!(*model.dsp.borrow(), [0.3, 0.3]);
 }

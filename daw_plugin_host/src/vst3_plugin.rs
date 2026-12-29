@@ -13,7 +13,7 @@
 //! against teardown.
 //!
 //! Cross-half shared state is limited to lock-free primitives:
-//! `GuiParamEditQueue` (GUI → DSP edits, `crate::gui_param_edits`), the render-mode flag, and the
+//! `GuiParamEdits` (GUI → DSP edits, `crate::gui_param_edits`), the render-mode flag, and the
 //! one-shot diagnostic flags drained by `stop_processing`.
 
 use std::ffi::c_void;
@@ -54,9 +54,9 @@ use crate::process_scaffold::{
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
 use crate::vst3_host::{Vst3ComponentHandler, Vst3PlugFrame};
 use crate::vst3_parts::{Vst3Parts, select_audio_class, set_controller_state};
-use crate::gui_param_edits::GuiParamEditQueue;
+use crate::gui_param_edits::GuiParamEdits;
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
-use crate::vst3_params::{ParamFold, Vst3InParamChanges};
+use crate::vst3_params::{MAX_EDITS_PER_BUFFER, ParamFold, Vst3InParamChanges};
 use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, component_state}};
 
 // ====================================================================
@@ -106,8 +106,8 @@ pub struct Vst3AudioHalf {
     /// automation / 変調 / 窓の編集を、プラグインへ渡す値の列に畳む。
     params: ParamFold,
     /// GUI → DSP parameter-edit bridge (shared with `Vst3ComponentHandler`).
-    gui_param_edits: Arc<GuiParamEditQueue>,
-    /// Pre-allocated scratch for `gui_param_edits.drain_latest`.
+    gui_param_edits: Arc<GuiParamEdits>,
+    /// Pre-allocated scratch for `gui_param_edits.take_into`.
     gui_edit_scratch: Vec<(u32, f64)>,
     /// One-shot diagnostics, shared with the main half which logs them from
     /// `stop_processing()` (off the RT path).
@@ -172,7 +172,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         // --- Parameter changes: GUI edits (r.md #4: controller `performEdit`, queued by
         // `Vst3ComponentHandler` on the UI thread) + automation / modulation.
         self.gui_edit_scratch.clear();
-        self.gui_param_edits.drain_latest(&mut self.gui_edit_scratch);
+        self.gui_param_edits.take_into(&mut self.gui_edit_scratch);
         let folded = self.params.fold(&self.gui_edit_scratch, param_events, &self.gui_param_edits.gestures);
         if self.in_param_changes.set_changes(folded) {
             // RT path: raise the flag only; the log happens once in
@@ -446,7 +446,7 @@ pub struct Vst3Plugin {
 
     /// Cross-half shared diagnostics / render mode (audio half stores,
     /// this half drains / sets).
-    gui_param_edits: Arc<GuiParamEditQueue>,
+    gui_param_edits: Arc<GuiParamEdits>,
     controller_feed: Arc<ControllerFeed>,
     param_pool_overflowed: Arc<AtomicBool>,
     process_status_err: Arc<AtomicI32>,
@@ -517,7 +517,7 @@ impl Vst3Plugin {
         let mut parts = Vst3Parts::open(factory, &class_cid)?;
         let component = parts.component().clone();
         // r.md #4: the GUI→DSP parameter-edit bridge.
-        let gui_param_edits = Arc::new(GuiParamEditQueue::new());
+        let gui_param_edits = Arc::new(GuiParamEdits::new());
         let component_handler = ComWrapper::new(Vst3ComponentHandler::new(
             callbacks.clone(),
             gui_param_edits.clone(),
@@ -548,7 +548,7 @@ impl Vst3Plugin {
         // (normalized) so the audio-thread fold never allocates.
         let values = vst3_param_values(&controller);
         let controller_feed = Arc::new(ControllerFeed::new(values.iter().map(|v| v.0)));
-        component_handler.set_feed(Arc::clone(&controller_feed));
+        component_handler.bind(Arc::clone(&controller_feed), controller.clone());
         let mut params = ParamFold::new(Arc::clone(&controller_feed));
         params.set_bases(&values);
 
@@ -590,7 +590,7 @@ impl Vst3Plugin {
             out_param_changes: ComWrapper::new(Vst3OutParamChanges::new(Arc::clone(&controller_feed))),
             params,
             gui_param_edits: Arc::clone(&gui_param_edits),
-            gui_edit_scratch: Vec::with_capacity(64),
+            gui_edit_scratch: Vec::with_capacity(MAX_EDITS_PER_BUFFER),
             param_pool_overflowed: Arc::clone(&param_pool_overflowed),
             process_status_err: Arc::clone(&process_status_err),
             offline: Arc::clone(&offline),
@@ -857,7 +857,7 @@ pub(crate) fn probe_factory(factory: &ComPtr<IPluginFactory>, target_id: &str) -
     let ports = vst3_port_config(parts.component());
 
     // controller が取れなければ、エディタは無し。
-    let handler = ComWrapper::new(Vst3ComponentHandler::new(HostCallbacks::noop(), Arc::new(GuiParamEditQueue::new())));
+    let handler = ComWrapper::new(Vst3ComponentHandler::new(HostCallbacks::noop(), Arc::new(GuiParamEdits::new())));
     let handler = handler.to_com_ptr::<IComponentHandler>().context("component_handler has no IComponentHandler")?;
     let has_embedded_gui = match parts.open_controller(factory, &handler) {
         Ok(controller) => view_supports_embedding(&controller),
@@ -902,6 +902,7 @@ impl Drop for Vst3Plugin {
         // `*mut IPlugView` を指し、(b) `setFrame(nullptr)` → `removed()` の順序も
         // 踏めない。CLAP 側 (`ClapPlugin::drop`) と同じく契約を 1 箇所に集約する。
         LoadedPlugin::gui_destroy(self);
+        self.component_handler.unbind();
         if self.processing {
             unsafe {
                 self.audio.setProcessing(0);
@@ -1152,14 +1153,6 @@ impl LoadedPlugin for Vst3Plugin {
                 "VST3 param changes pool overflow (>64 distinct params/buffer); extra dropped"
             );
         }
-        // r.md #4: GUI→DSP edit ring overflowed. Benign — trailing edits of
-        // a drag re-deliver the final value — but worth a one-shot note.
-        if self.gui_param_edits.take_overflowed() {
-            tracing::warn!(
-                plugin = %self.name,
-                "VST3 GUI parameter-edit ring overflow; some intermediate edits dropped"
-            );
-        }
         {
             let status = self.process_status_err.swap(kResultOk, Ordering::Relaxed);
             if status != kResultOk {
@@ -1213,6 +1206,8 @@ impl LoadedPlugin for Vst3Plugin {
         if self.parts.is_separate() {
             set_controller_state(&self.controller, data);
         }
+        // 読み込む前の値へ、溜まっていた編集で戻さない。
+        self.gui_param_edits.clear();
         // SAFETY: state の読み込みは publish 前 (`LoadedPlugin::state_load`)。
         unsafe { self.audio_half.get() }.set_param_bases(&vst3_param_values(&self.controller));
         Ok(())

@@ -8,8 +8,8 @@
 //!   包まない)。Gtk / Qt の UI しか無いプラグインは、エディタ窓の代わりに Par パネルで触る。
 //! - UI の関数は全部 plugin-main スレッドで呼ぶ (`ui.meta.ttl`: UI の関数は 1 本の UI スレッドから)。周期の
 //!   `idle()` と DSP → UI の通知は plugin-main の host timer (`LoadedPlugin::idle`) から [`UiInstance::tick`]。
-//! - UI → DSP: 制御ポートへの書き込み (protocol 0 = float) は VST3 の performEdit と同じ口
-//!   ([`GuiParamEditQueue::perform_edit`] → 次の `process`、daw_gui へ値と gesture)。atom のメッセージ
+//! - UI → DSP: 制御ポートへの書き込み (protocol 0 = float) は写し ([`ControlShared`]) に入れ、次の `process` が取り込む
+//!   (daw_gui へも値と gesture を伝える)。atom のメッセージ
 //!   (`atom:eventTransfer`) は ring で audio thread へ渡し、atom 入力の頭に積む。
 //! - DSP → UI: 制御ポートの値 (atomic の写し) が前に送った値と違えば `port_event`、atom 出力の event は audio thread
 //!   が ring に積み (UI が開いている間だけ)、ここで `port_event` に渡す。

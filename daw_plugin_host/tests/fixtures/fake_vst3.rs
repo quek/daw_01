@@ -4,15 +4,16 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
 use std::marker::PhantomData;
+use std::rc::Rc;
 
 use vst3::Steinberg::Vst::{
     BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentTrait, IConnectionPoint,
-    IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IoMode, MediaType, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo,
+    IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IParamValueQueueTrait, IParameterChangesTrait, IoMode, MediaType, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo,
     SpeakerArrangement, String128, TChar,
 };
 use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
 use vst3::Steinberg::{
-    FIDString, FUnknown, IBStream, IPlugFrame, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2Trait, IPluginFactory3,
+    FIDString, FUnknown, IBStream, IBStreamTrait, IPlugFrame, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2Trait, IPluginFactory3,
     IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PClassInfoW, PFactoryInfo, TBool, TUID, ViewRect, char16, int16, int32,
     kInvalidArgument, kNoInterface, kNotImplemented, kResultFalse, kResultOk, kResultTrue, tresult, uint32,
 };
@@ -105,6 +106,51 @@ impl IPluginFactory3Trait for FakeFactory {
     }
 }
 
+/// プラグインの中身。param の id は 0 から。
+#[derive(Default)]
+pub struct Model {
+    /// 画面側 (controller) の値と、発音側 (processor) の値。
+    pub ui: RefCell<Vec<f64>>,
+    pub dsp: RefCell<Vec<f64>>,
+    /// `process()` ごとの frame 数。
+    pub blocks: RefCell<Vec<int32>>,
+    /// ホストから受けた `IComponentHandler`。
+    pub handler: RefCell<Option<ComPtr<IComponentHandler>>>,
+}
+
+impl Model {
+    pub fn with_params(n: usize) -> Rc<Self> {
+        Rc::new(Self { ui: RefCell::new(vec![0.0; n]), dsp: RefCell::new(vec![0.0; n]), ..Self::default() })
+    }
+
+    pub fn handler(&self) -> ComPtr<IComponentHandler> {
+        self.handler.borrow().clone().expect("setComponentHandler が呼ばれた")
+    }
+}
+
+unsafe fn write_all(stream: *mut IBStream, bytes: &[u8]) -> tresult {
+    let stream = unsafe { ComRef::from_raw(stream) }.unwrap();
+    unsafe { stream.write(bytes.as_ptr().cast_mut().cast(), bytes.len() as int32, std::ptr::null_mut()) }
+}
+
+unsafe fn read_all(stream: *mut IBStream) -> Vec<u8> {
+    let stream = unsafe { ComRef::from_raw(stream) }.unwrap();
+    let mut bytes = vec![0u8; 4096];
+    let mut got = 0;
+    unsafe { stream.read(bytes.as_mut_ptr().cast(), bytes.len() as int32, &mut got) };
+    bytes.truncate(got as usize);
+    bytes
+}
+
+/// 設定の byte 列 = 発音側の値の並び。
+unsafe fn read_values(stream: *mut IBStream, into: &RefCell<Vec<f64>>) -> tresult {
+    let bytes = unsafe { read_all(stream) };
+    for (value, b) in into.borrow_mut().iter_mut().zip(bytes.as_chunks().0) {
+        *value = f64::from_le_bytes(*b);
+    }
+    kResultOk
+}
+
 /// プラグインの物。`I` = 名乗る interface の組。
 pub struct Fake<I> {
     /// `getControllerClassId` の答え (controller が別のクラスのとき)。
@@ -112,6 +158,7 @@ pub struct Fake<I> {
     /// `createView` の答え。引数は `IConnectionPoint::connect` 済みか。
     view: Box<dyn Fn(bool) -> Option<ComPtr<IPlugView>>>,
     connected: Cell<bool>,
+    model: Rc<Model>,
     interfaces: PhantomData<I>,
 }
 
@@ -126,7 +173,16 @@ where
     I: InterfaceList + MakeHeader<Self, ComWrapper<Self>> + 'static,
 {
     pub fn unknown(controller: Option<TUID>, view: impl Fn(bool) -> Option<ComPtr<IPlugView>> + 'static) -> ComPtr<FUnknown> {
-        let this = Self { controller, view: Box::new(view), connected: Cell::new(false), interfaces: PhantomData };
+        Self::with_model(controller, &Rc::default(), view)
+    }
+
+    pub fn with_model(
+        controller: Option<TUID>,
+        model: &Rc<Model>,
+        view: impl Fn(bool) -> Option<ComPtr<IPlugView>> + 'static,
+    ) -> ComPtr<FUnknown> {
+        let connected = Cell::new(false);
+        let this = Self { controller, view: Box::new(view), connected, model: Rc::clone(model), interfaces: PhantomData };
         ComWrapper::new(this).to_com_ptr::<FUnknown>().unwrap()
     }
 }
@@ -192,12 +248,13 @@ impl<I> IComponentTrait for Fake<I> {
         kResultOk
     }
 
-    unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
-        kResultOk
+    unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        unsafe { read_values(state, &self.model.dsp) }
     }
 
-    unsafe fn getState(&self, _state: *mut IBStream) -> tresult {
-        kResultOk
+    unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        let bytes: Vec<u8> = self.model.dsp.borrow().iter().flat_map(|v| v.to_le_bytes()).collect();
+        unsafe { write_all(state, &bytes) }
     }
 }
 
@@ -232,7 +289,17 @@ impl<I> IAudioProcessorTrait for Fake<I> {
         kResultOk
     }
 
-    unsafe fn process(&self, _data: *mut ProcessData) -> tresult {
+    /// 届いた param ごとに、最後の点を発音側の値にする。
+    unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        let data = unsafe { &*data };
+        self.model.blocks.borrow_mut().push(data.numSamples);
+        let Some(changes) = (unsafe { ComRef::from_raw(data.inputParameterChanges) }) else { return kResultOk };
+        for i in 0..unsafe { changes.getParameterCount() } {
+            let queue = unsafe { ComRef::from_raw(changes.getParameterData(i)) }.unwrap();
+            let (mut at, mut value) = (0, 0.0);
+            unsafe { queue.getPoint(queue.getPointCount() - 1, &mut at, &mut value) };
+            self.model.dsp.borrow_mut()[unsafe { queue.getParameterId() } as usize] = value;
+        }
         kResultOk
     }
 
@@ -242,8 +309,8 @@ impl<I> IAudioProcessorTrait for Fake<I> {
 }
 
 impl<I> IEditControllerTrait for Fake<I> {
-    unsafe fn setComponentState(&self, _state: *mut IBStream) -> tresult {
-        kResultOk
+    unsafe fn setComponentState(&self, state: *mut IBStream) -> tresult {
+        unsafe { read_values(state, &self.model.ui) }
     }
 
     unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
@@ -255,11 +322,12 @@ impl<I> IEditControllerTrait for Fake<I> {
     }
 
     unsafe fn getParameterCount(&self) -> int32 {
-        0
+        self.model.ui.borrow().len() as int32
     }
 
-    unsafe fn getParameterInfo(&self, _index: int32, _info: *mut ParameterInfo) -> tresult {
-        kInvalidArgument
+    unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
+        unsafe { (*info).id = index as ParamID };
+        kResultOk
     }
 
     unsafe fn getParamStringByValue(&self, _id: ParamID, _value: ParamValue, _string: *mut String128) -> tresult {
@@ -278,15 +346,17 @@ impl<I> IEditControllerTrait for Fake<I> {
         value
     }
 
-    unsafe fn getParamNormalized(&self, _id: ParamID) -> ParamValue {
-        0.0
+    unsafe fn getParamNormalized(&self, id: ParamID) -> ParamValue {
+        self.model.ui.borrow()[id as usize]
     }
 
-    unsafe fn setParamNormalized(&self, _id: ParamID, _value: ParamValue) -> tresult {
+    unsafe fn setParamNormalized(&self, id: ParamID, value: ParamValue) -> tresult {
+        self.model.ui.borrow_mut()[id as usize] = value;
         kResultOk
     }
 
-    unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        *self.model.handler.borrow_mut() = unsafe { ComRef::from_raw(handler) }.map(|h| h.to_com_ptr());
         kResultOk
     }
 

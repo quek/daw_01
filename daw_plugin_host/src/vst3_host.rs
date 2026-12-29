@@ -24,7 +24,7 @@ use vst3::Steinberg::{
     kNotImplemented, kResultFalse, kResultOk, kResultTrue, tresult, TBool,
     Vst::{
         IAttributeList, IAttributeListTrait, IComponentHandler, IComponentHandler2,
-        IComponentHandler2Trait, IComponentHandlerTrait, IHostApplication, IHostApplicationTrait, IMessage, IMessageTrait, IUnitHandler,
+        IComponentHandler2Trait, IComponentHandlerTrait, IEditController, IEditControllerTrait, IHostApplication, IHostApplicationTrait, IMessage, IMessageTrait, IUnitHandler,
         IUnitHandlerTrait, ParamID, ParamValue, ProgramListID, String128, TChar, UnitID,
     },
 };
@@ -32,7 +32,7 @@ use vst3::Steinberg::Vst::IAttributeList_::AttrID;
 use vst3::{ComPtr, ComWrapper, Interface};
 
 use crate::plugin_instance::HostCallbacks;
-use crate::gui_param_edits::GuiParamEditQueue;
+use crate::gui_param_edits::GuiParamEdits;
 use crate::vst3_controller_feed::ControllerFeed;
 
 // --- IHostApplication ------------------------------------------------------
@@ -328,29 +328,39 @@ pub struct Vst3ComponentHandler {
     /// Bridges GUI parameter edits to the audio processor (r.md #4). The VST3
     /// edit controller (this handler's caller) and the audio processor are
     /// decoupled, so `performEdit` must hand the value to the processor via the
-    /// next `process()`'s `inputParameterChanges` — this queue carries it
+    /// next `process()`'s `inputParameterChanges` — this table carries it
     /// across to the audio thread. Shared (`Arc`) with the owning `Vst3Plugin`,
-    /// which drains it in `process()`.
-    gui_param_edits: Arc<GuiParamEditQueue>,
-    /// 発音側から controller へ返す値 (param の表を引いた後に [`Self::set_feed`] が入れる)。
+    /// which takes from it in `process()`.
+    gui_param_edits: Arc<GuiParamEdits>,
+    /// 発音側から controller へ返す値 (param の表を引いた後に [`Self::bind`] が入れる)。
     feed: OnceLock<Arc<ControllerFeed>>,
+    /// controller もこの handler を握るので、[`Self::unbind`] で切る。
+    controller: Mutex<Option<ComPtr<IEditController>>>,
     /// ホストが controller に値を渡している間、その param ([`NO_PARAM`] = 渡していない)。その中から届く通知は、ユーザーの
     /// 操作ではない。
     from_host: AtomicU64,
 }
 
 impl Vst3ComponentHandler {
-    pub fn new(callbacks: HostCallbacks, gui_param_edits: Arc<GuiParamEditQueue>) -> Self {
+    pub fn new(callbacks: HostCallbacks, gui_param_edits: Arc<GuiParamEdits>) -> Self {
         Self {
             callbacks,
             gui_param_edits,
             feed: OnceLock::new(),
+            controller: Mutex::default(),
             from_host: AtomicU64::new(NO_PARAM),
         }
     }
 
-    pub fn set_feed(&self, feed: Arc<ControllerFeed>) {
+    /// controller の param を引き終えた。
+    pub fn bind(&self, feed: Arc<ControllerFeed>, controller: ComPtr<IEditController>) {
         let _ = self.feed.set(feed);
+        *self.controller.lock().unwrap_or_else(PoisonError::into_inner) = Some(controller);
+    }
+
+    /// instance を畳む。
+    pub fn unbind(&self) {
+        self.controller.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 
     /// ホストが controller に param `id` の値を渡す (plugin-main)。
@@ -438,7 +448,7 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
         } else {
             // 渡した値に連れて動いた別の param (プログラムの切り替え等)。値は要るが、ユーザーの変更ではない。
             (self.callbacks.on_param_value)(id, value_normalized);
-            self.gui_param_edits.push(id, value_normalized);
+            self.gui_param_edits.set(id, value_normalized);
         }
         // 発音側の古い値が、いまの手の値を戻さないように。
         if let Some(feed) = self.feed.get() {
@@ -478,6 +488,13 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
             }
         }
         tracing::info!(flags, ?kinds, "VST3 plugin requested restartComponent");
+        // 発音側へまだ渡していない編集を、切り替わる前の値のまま流さない。
+        if f & RestartFlags_::kParamValuesChanged as u32 != 0 {
+            let controller = self.controller.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(controller) = controller {
+                self.gui_param_edits.refresh(|id| unsafe { controller.getParamNormalized(id) });
+            }
+        }
         // C3 (r.md #8): re-activate / I/O / latency 変更を plugin-main loop に通知し、
         // 該当 plugin を安全に reinit + latency 再 query させる。
         (self.callbacks.on_restart_component)(flags);
@@ -653,7 +670,7 @@ mod tests {
     /// ホストが渡した値のこだまは DSP へ戻さない。連れて動いた別の param と、ユーザーの操作は渡す。
     #[test]
     fn the_echo_of_a_host_value_does_not_reach_the_processor() {
-        let edits = Arc::new(GuiParamEditQueue::new());
+        let edits = Arc::new(GuiParamEdits::new());
         let handler = Vst3ComponentHandler::new(HostCallbacks::noop(), Arc::clone(&edits));
         // SAFETY: ポインタを受け取らない callback。
         let edit = |id, value| unsafe { handler.performEdit(id, value) };
@@ -663,7 +680,7 @@ mod tests {
         });
         edit(1, 0.75);
         let mut got = Vec::with_capacity(4);
-        edits.drain_latest(&mut got);
+        edits.take_into(&mut got);
         assert_eq!(got, [(2, 0.5), (1, 0.75)]);
     }
 }
