@@ -34,8 +34,7 @@ fn fold_lane_rows(rows: impl IntoIterator<Item = (ArrangementRowKey, Rect)>) -> 
 
 /// アレンジのレーンのトラックの帯 (表示順、master 行を含む)。
 ///
-/// 1 本の帯 = `ArrangementFrame::tops` の `tops[i]..tops[i+1]` と同じ区切りで、
-/// ゴースト (`widgets::arrangement::xfer_ghost`) もこの単位で行を引く。
+/// 1 本の帯 = `ArrangementFrame::tops` の `tops[i]..tops[i+1]` と同じ区切り。
 ///
 /// **`track_header_rects` は使えない** — 高さがトラック本体だけ (レーン行は別の
 /// rect 群) で、しかも画面外の行が落ちている (culling)。使うと、レーンを展開した行の

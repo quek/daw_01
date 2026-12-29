@@ -159,6 +159,8 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // に縮退する。
     crate::view::fm4::preset::take_keys(app, ui);
     dispatch_shortcuts(app, ui, tiers.mixer, tiers.editor, inspector_rect);
+    crate::widgets::arrangement::launcher::carry::set_mixer_area(ui, tiers.mixer);
+    crate::widgets::arrangement::launcher::carry_out::run(app, ui, tiers.arrangement.h > 0.0);
     // アレンジを畳んでいる間は描かない (高さ 0)。描かない間は、アレンジの widget が毎フレーム書き直していた
     // ポインタ直下の状態 / 帯の rect を空にする (古い値でキーの宛先がもう見えない場所を指さないように)。
     if tiers.arrangement.h > 0.0 {

@@ -4,7 +4,10 @@
 //! `mod.rs` から切り出したのはファイル budget (不変条件 9) のため。中身は移動前と
 //! 同じで、兄弟モジュールから読めるようフィールドに `pub(super)` を付けただけ。
 
-use super::{AutomationClipKey, ClipDragKind, ClipKey};
+use super::{AppData, ArrangementClipRef, ArrangementTrack, AutomationClipKey, ClipDragKind, ClipKey};
+use crate::event_launcher::LauncherRow;
+use crate::handler::launcher_carry::CarryInto;
+use common::model::spans_overlap;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ClipDragAnchor {
@@ -70,10 +73,9 @@ pub(super) struct ClipDragSession {
     pub(super) track_rows: Vec<(u32, usize)>,
     /// 範囲と一緒に動く automation クリップの断片 (ゴースト用、Move のみ)。
     pub(super) automation_anchors: Vec<AutomationDragAnchor>,
-    /// automation クリップの名前帯から始めた範囲移動なら、その掴んだクリップ。
-    /// 短 click への格下げ先を変える (= automation クリップの選択、MIDI クリップの
-    /// `SelectClip` ではなく) ためだけに持つ。
-    pub(super) origin_automation: Option<AutomationClipKey>,
+    /// 掴んだクリップ (一緒に動くものの行き先は、これが指した行へ行くことから決まる)。範囲の移動は automation クリップの名前帯
+    /// からも始まり、その短 click はそのクリップを選ぶ。
+    pub(super) grabbed: ArrangementClipRef,
 }
 
 impl ClipDragSession {
@@ -81,5 +83,54 @@ impl ClipDragSession {
     /// クリップ本体を掴んだだけなら `None` (= 掴んだクリップを丸ごと運ぶ)。
     pub(super) fn range_move(&self) -> Option<(f64, f64)> {
         self.from_time_selection.then_some(self.move_range)
+    }
+
+    /// 掴んだクリップが居るトラック (レーンのクリップなら、その持ち主)。
+    pub(super) fn grabbed_track(&self) -> u32 {
+        match self.grabbed {
+            ArrangementClipRef::Track(k) => k.track_id,
+            ArrangementClipRef::Lane(k) => k.track,
+        }
+    }
+
+    /// Move を `(拍, 行)` だけ動かすとき、動かないものを外す。ゴーストと確定が同じこれを通る。
+    ///
+    /// 置けない行 (マスター・グループ) に当たる行と、残る行のクリップに重なる行は、レーンごと元の所に残る。掴んだクリップの
+    /// トラックが残るなら、全体を動かさない。最後の行の先は新しいトラックになるので置ける。
+    pub(super) fn keep_landing(&mut self, app: &AppData, visible: &[ArrangementTrack], (beats, rows): (f64, i32)) {
+        if rows == 0 || !matches!(self.kind, ClipDragKind::Move) {
+            return;
+        }
+        let from = LauncherRow::Track(self.grabbed_track());
+        let dest = |idx: usize| {
+            let to = usize::try_from(i64::try_from(idx).ok()? + i64::from(rows)).ok()?;
+            let takes = |t: &ArrangementTrack| app.can_carry(from, LauncherRow::Track(t.id), CarryInto::Arranger);
+            visible.get(to).is_none_or(takes).then_some(to)
+        };
+        let mut moves: Vec<(usize, usize)> = self.track_rows.iter().filter_map(|(_, i)| Some((*i, dest(*i)?))).collect();
+        let on_row = |i: usize| self.anchors.iter().filter(move |a| a.track_index == i);
+        loop {
+            let stays = |i: usize| moves.iter().all(|(from, _)| *from != i);
+            let hits = |a: &ClipDragAnchor, b: &ClipDragAnchor| {
+                let start = a.start_beat + beats;
+                spans_overlap((start, start + a.len_beats), (b.start_beat, b.start_beat + b.len_beats))
+            };
+            let blocked = |(from, to): &(usize, usize)| stays(*to) && on_row(*from).any(|a| on_row(*to).any(|b| hits(a, b)));
+            let next: Vec<_> = moves.iter().filter(|m| !blocked(m)).copied().collect();
+            if next.len() == moves.len() {
+                break;
+            }
+            moves = next;
+        }
+        let (go, stay): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.track_rows).into_iter().partition(|(_, i)| moves.iter().any(|(from, _)| from == i));
+        self.track_rows = go;
+        let stays = |id: u32| stay.iter().any(|(row, _)| *row == id);
+        if stays(self.grabbed_track()) {
+            self.anchors.clear();
+            self.automation_anchors.clear();
+        }
+        self.anchors.retain(|a| !stays(a.key.track_id));
+        self.automation_anchors.retain(|a| !stays(a.key.track));
     }
 }

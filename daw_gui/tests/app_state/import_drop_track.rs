@@ -233,3 +233,21 @@ fn image_drop_in_empty_space_creates_track_at_bottom_not_top() {
         "先頭 track は無変化 (index 0 への top-insert をしていない)"
     );
 }
+
+/// 画像を音声と混ぜて落としても、1 つの並びとして 1 ファイルずつ次のシーンへ入る。
+#[test]
+fn image_and_audio_share_one_scene_sequence() {
+    let (mut app, src, _a, _p) = build_app();
+    let files = vec![write_wav(src.path(), "a.wav", 48_000), write_png(src.path(), "b.png"), write_wav(src.path(), "c.wav", 24_000)];
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+    let target = ImportTrackTarget::LauncherCell { track_id, scene_index: 0 };
+    app.handle_event(AppEvent::ImportFiles { paths: files, target, target_beat: None });
+    let song = app.cur.song_doc.song();
+    let mut cells: Vec<_> = song.tracks[0]
+        .session_clips
+        .iter()
+        .map(|c| (song.scene_index(c.scene_id).unwrap(), song.clip_content_names[&c.clip.content_id].as_str()))
+        .collect();
+    cells.sort_unstable();
+    assert_eq!(cells, [(0, "a"), (1, "b"), (2, "c")], "{}", app.ui_ephemeral.status_message);
+}

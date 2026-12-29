@@ -19,22 +19,29 @@ enum SceneDrop {
     Reorder(u32),
     /// アレンジへ置く (開始拍、スナップ済み)。
     Arranger(f64),
-    /// 何も起きない (アレンジの右か下 / 帯を畳んでいるときの、アレンジより左)。
+    /// この面では何も起きない (アレンジの右か下 / 帯を畳んでいるときの、アレンジより左 / 浮かぶ窓の上)。Mixer の上なら
+    /// Mixer が並べ替える。
     Nowhere,
 }
 
 fn drop_of(f: &ArrangementFrame<'_>, sd: &SceneDragSession) -> SceneDrop {
-    let (x, y) = sd.last_mouse;
     if !sd.moved() {
-        return SceneDrop::Click;
+        // Mixer で掴んだものは Mixer が選ぶ。
+        return if sd.grip.pane == LauncherPane::Band { SceneDrop::Click } else { SceneDrop::Nowhere };
+    }
+    let Some((x, y)) = sd.grip.at().filter(|_| !sd.grip.over_mixer) else {
+        return SceneDrop::Nowhere;
+    };
+    // Mixer から運んできたものは、帯の外 (ヘッダ / インスペクタ) では並べ替えない。
+    if sd.grip.pane == LauncherPane::Mixer && !f.launcher.pane.contains(x, y) && !f.lanes_column().contains(x, y) {
+        return SceneDrop::Nowhere;
     }
     if x < f.lanes.x || !layout::arranger_shown(f) {
         return if f.launcher.collapsed { SceneDrop::Nowhere } else { SceneDrop::Reorder(drop_gap(f, x)) };
     }
     // 置く行はセルが決めるので、縦はどこでもよい。見出しからまっすぐ右へ引くと、最初に入るのはルーラーの上。
-    let arranger = Rect { y: f.rect.y, h: f.rect.h, ..f.lanes };
-    if arranger.contains(x, y) {
-        SceneDrop::Arranger(release::arranger_drop_beat(f, x, sd.last_alt))
+    if f.lanes_column().contains(x, y) {
+        SceneDrop::Arranger(release::arranger_drop_beat(f, x, sd.grip.modifiers().alt))
     } else {
         SceneDrop::Nowhere
     }
@@ -53,8 +60,8 @@ pub(super) fn commit(f: &ArrangementFrame<'_>, sd: &SceneDragSession, response: 
         // 短クリックは **列の選択**に格下げ (セル本体の drag と同じ demote)。
         SceneDrop::Click => LauncherIntent::SelectScene {
             scene_id,
-            additive: sd.last_ctrl && !sd.last_shift,
-            range: sd.last_shift,
+            additive: sd.grip.modifiers().ctrl && !sd.grip.modifiers().shift,
+            range: sd.grip.modifiers().shift,
         },
         SceneDrop::Reorder(gap) => {
             let Some(scene_ids) = sd.reorder(&f.launcher_view.scenes, gap) else { return };
@@ -63,7 +70,7 @@ pub(super) fn commit(f: &ArrangementFrame<'_>, sd: &SceneDragSession, response: 
         SceneDrop::Arranger(to_start_beat) => LauncherIntent::DropSceneToArranger {
             scene_id,
             to_start_beat,
-            mode: ClipCopyMode::from_modifiers(sd.last_ctrl, sd.last_shift),
+            mode: sd.grip.mode(),
         },
         SceneDrop::Nowhere => return,
     };
@@ -81,7 +88,7 @@ pub(super) fn overlay(
         SceneDrop::Click | SceneDrop::Nowhere => {}
         SceneDrop::Reorder(gap) => reorder_line(hctx, f, gap),
         SceneDrop::Arranger(start) => {
-            let (fill, border) = ghost_style(f.style, ClipCopyMode::from_modifiers(sd.last_ctrl, sd.last_shift));
+            let (fill, border) = ghost_style(f.style, sd.grip.mode());
             let (shown, hidden) = lane_ghosts(f, &scene_runs(song, sd.scene_id, start), start);
             push_lane_ghosts(hctx, f, shown.into_iter(), (fill, border));
             // 見えない行に置かれる分は枠だけ (塗ると、その行にクリップが置かれるように見える)。

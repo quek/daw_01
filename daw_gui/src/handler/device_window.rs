@@ -202,6 +202,13 @@ impl AppData {
         out
     }
 
+    /// 自分の窓に出しているエディタがあるか (どのタブのものでも、窓は本体に重なりうる)。
+    #[must_use]
+    pub(crate) fn has_editor_in_own_window(&self) -> bool {
+        let own = |cur: &crate::state::ProjectState| cur.pipc.open_plugin_guis.values().any(|open| !open.in_main);
+        own(&self.cur) || self.tabs.parked.iter().any(own)
+    }
+
     /// 開いているエディタを操作する所が本体の中か (開いていなければ、次に開く所)。
     #[must_use]
     pub fn editor_in_main(&self, device_id: u64) -> bool {

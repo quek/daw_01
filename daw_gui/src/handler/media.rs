@@ -97,7 +97,9 @@ impl AppData {
 
     /// 音声ファイルを `at` から順に置く。`None` = 続けられない (理由はもう出した)。
     pub(super) fn import_audio_files(&mut self, paths: &[PathBuf], at: &mut ImportPlacement) -> Option<ImportReport> {
-        let dest = self.media_dest(MediaPool::Samples, "Audio import")?;
+        let Some(dest) = self.media_dest(MediaPool::Samples, "Audio import") else {
+            return Some(ImportReport::unplaced(paths, &std::mem::take(&mut self.ui_ephemeral.status_message)));
+        };
         let mut report = ImportReport::default();
         for path in paths {
             match import_audio::import_one(path, &dest) {
@@ -243,7 +245,9 @@ impl AppData {
 
     /// 映像ファイルを `at` から順に置く ([`Self::import_audio_files`] と同じ約束)。
     pub(super) fn import_video_files(&mut self, paths: &[PathBuf], at: &mut ImportPlacement) -> Option<ImportReport> {
-        let dest = self.media_dest(MediaPool::Samples, "Video import")?;
+        let Some(dest) = self.media_dest(MediaPool::Samples, "Video import") else {
+            return Some(ImportReport::unplaced(paths, &std::mem::take(&mut self.ui_ephemeral.status_message)));
+        };
         let bpm = self.cur.song_doc.song().bpm;
         let mut report = ImportReport::default();
         for path in paths {
@@ -371,7 +375,9 @@ impl AppData {
 
     /// 画像ファイルを `at` から順に置く ([`Self::import_audio_files`] と同じ約束)。
     pub(super) fn import_image_files(&mut self, paths: &[PathBuf], at: &mut ImportPlacement) -> Option<ImportReport> {
-        let dest = self.media_dest(MediaPool::Images, "Image import")?;
+        let Some(dest) = self.media_dest(MediaPool::Images, "Image import") else {
+            return Some(ImportReport::unplaced(paths, &std::mem::take(&mut self.ui_ephemeral.status_message)));
+        };
         let image_clip_length_beats = (self.cur.song_doc.song().length_beats * 0.5).max(8.0);
         let mut report = ImportReport::default();
         for path in paths {

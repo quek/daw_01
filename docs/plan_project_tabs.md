@@ -409,9 +409,9 @@ project の buffer でだけ進める」** を守る:
 payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別ペインから来た payload を
 アレンジの着地解決に通す」**。タブ間も同じ「別ペイン」扱いにする。
 
-- **payload 型**: `ProjectTransferPayload { envelope: ClipboardEnvelope, grab_beat_offset: f64,
-  grab_track_offset: usize }`、札 `PROJECT_XFER_DRAG_KIND`。`envelope` は copy と同じ
-  `ClipboardEnvelope` (`Clips` / `Tracks`) を**メモリ上でそのまま持つ** (serialize しないので
+- **payload 型**: `ProjectTransferPayload { envelope: ClipboardEnvelope, .. }` (掴んだ位置関係も持つ)、札
+  `PROJECT_XFER_DRAG_KIND`。`envelope` は copy と同じ
+  `ClipboardEnvelope` (`Clips` / `LauncherCells` / `Tracks`) を**メモリ上でそのまま持つ** (serialize しないので
   `CLIPBOARD_BLOB_BUDGET` の 4MB 制限は掛からない。プラグイン state の大きいトラックも運べる)。
 - **変換のタイミング** (= 元タブ側の内部ドラッグを payload へ昇格させる瞬間):
   1. アレンジのクリップ Move ドラッグ / トラックヘッダのドラッグ中に、ポインタがタブ帯の
@@ -421,24 +421,23 @@ payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別�
   どちらも: ドラッグ中の選択 (クリップ集合 / トラック集合) を `ClipboardEnvelope` に写す
   (`copy` と同じ関数) → `ui.begin_drag(PROJECT_XFER_DRAG_KIND, payload)` → 元タブの
   arrangement drag session を cancel (Song は変更しない) → `TabEvent::Switch`。
+  セルの分は `launcher::carry_out` が受け持ち、Mixer で掴んでも、アレンジを畳んでいても効く。
 - **落とす側** (`capture_drop.rs` に arm を足す): `Clips` は pointer の beat / track へ
   (`grab_*_offset` を引いて掴んだ位置関係を保つ)、`Tracks` はヘッダの挿入位置へ。着地処理は
   **既存の cross-project paste** (`source_project_id` 不一致 → 独立コピー) をそのまま呼ぶ。
   ドラッグ中のゴースト表示は既存の drop indicator idiom。
-- **行の単位は「見えている行」** (widget が積んだ行の並び)。アレンジ側は
-  `ArrangementResponse::rows` (**culling 前**) から「トラック行 + その下に展開している
-  レーン行」を 1 本にまとめた帯を組んで解く (= `ArrangementFrame::tops` と同じ区切り)。
-  `track_header_rects` は **使わない** — 高さがトラック本体だけで画面外の行も落ちており、
-  レーンを展開した行の上でゴーストと別の行に着地する / 最下段のレーンの上で「余白」と
-  誤判定して勝手にトラックが増える。帯 (ランチャー) 側は `launcher.row_bands`。payload の
-  `track_offset` / `row_offset` は運ぶ前に表示行の差へ翻訳し、落とす側も同じ並びで解いてから
-  貼り付け API が使う単位 (`song.tracks` の index / `all_launcher_rows` の index) へ戻す。
-  `song.tracks` の index のまま運ぶと、畳んだグループ・master 行・オートメーションレーン行の
-  ぶんだけ **ゴーストの行と着地の行がずれる** (畳まれて見えない子トラックに落ちる)。
-  置けない行 (master 行 / セルを持てない行) に当たったら **群ごと** 置ける行まで下へ寄せる
-  (ゴーストの下限 `.max(min_row)` と同じ規則)。アンカーだけ寄せて各品目を素の base で解くと、
-  master 行に当たった 1 個が黙って消えて残りが 1 行ずれる。運ぶ側も同じ向き
-  (見えない行のクリップは **捨てる**。`?` で中断するとドラッグ自体が無反応になる)。
+- **行き先の行は `handler::launcher_carry` が 1 か所で決める** (タブの中のセルの移動、アレンジ ⇄ セルも同じ)。掴んだものが指した
+  行へ行き、一緒に運ぶものは「持ち主のトラックの差」と「レーンの順番」(`CarriedRow`) で付いていく — 並んだ行の差で数えると、
+  レーンを開いているかどうかで隣のセルが別のトラックに当たる。
+  **指した行が掴んだものを置けない行 (マスター・純粋なグループ・種類の違う行) なら、全体を置かない** (`CarryAim`)。置ける行まで
+  寄せたり残りだけを置いたりすると、指した所と違うトラックを上書きする。一緒に運ぶものは、置けない行に当たる分だけを落とす。
+  - 並びは、帯とアレンジが `AppData::launcher_rows_in(Band)`、Mixer が自分の列の並び。画面の行の並びは使わない (マスターの
+    テンポ・拍子・移調のレーンが混ざり、レーンの順番がずれる)。
+  - 畳まれて見えない行のクリップは **捨てる** (`?` で中断するとドラッグ自体が無反応になる)。
+  - **オートメーションのクリップとセルは、別のタブのアレンジへは運べない**。それを掴んだドラッグは何も置かない。
+  - 同じタブのアレンジの中でクリップを動かすときだけ、レーンの行はその持ち主のトラックと同じ (横に動かす途中でポインタが
+    レーンへ下がっても止まらない)。置けない行に当たる分と、残るクリップに重なる分は元の所に残る
+    (`ClipDragSession::keep_landing`)。
 - **媒体は貼り先のフォルダ基準へ戻してから取り込む** (`AppData::media_for_import`)。
   写しは絶対パスで運ぶので、そのまま `Song::import_media` へ渡すと同じ音源が
   `ProjectRelative` と `Absolute` の 2 本になる (元のタブへ戻したときに必ず起きる —

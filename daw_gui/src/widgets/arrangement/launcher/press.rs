@@ -174,11 +174,10 @@ pub(crate) fn dispatch(
     let Some(zone) = zone_at(f, hit.px, hit.py) else {
         return;
     };
-    let (px, py) = (hit.px, hit.py);
+    let px = hit.px;
     let ctrl = hit.ctrl;
     let shift = hit.shift;
     let alt = f.pointer.modifiers.alt;
-    let hit_modifiers = daw_ui_platform::Modifiers { ctrl, shift, ..f.pointer.modifiers };
     let pane_w = f.launcher.pane.w;
     let col_w = f.launcher.col_w;
     let state: &mut ArrangementState = ui.widget_state(f.wid);
@@ -224,7 +223,7 @@ pub(crate) fn dispatch(
             claim.session = true;
         }
         Zone::SceneBody { scene_id } => {
-            s.scene_drag = Some(SceneDragSession::begin(scene_id, (px, py), hit_modifiers));
+            carry::grab_scene(app, ui, f.wid, LauncherPane::Band, scene_id);
             claim.session = true;
         }
         Zone::CellLaunch(cell) => {
@@ -257,7 +256,7 @@ pub(crate) fn dispatch(
         Zone::CellBody(cell) => {
             let size = ((col_w - 2.0).max(8.0), f.view.track_row_h.max(8.0) - 4.0);
             let grab = carry::Grab { owner: f.wid, pane: LauncherPane::Band, primary: cell, cells: grab_set(f, cell), size };
-            carry::grab(app.pk(), ui, grab);
+            carry::grab(app, ui, grab);
             claim.session = true;
         }
     }
@@ -273,11 +272,11 @@ fn grab_set(f: &ArrangementFrame<'_>, cell: LauncherCellKey) -> Vec<LauncherCell
 /// 帯のカーソル形状。`cursor::apply` の **後**に呼び、帯の上にいるときと、帯のものをドラッグしている間だけ
 /// 上書きする (アレンジ側の判定を壊さない)。
 pub(crate) fn cursor(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
-    let carrying_cell = carry::current(ui).is_some();
-    let (resizing, carrying) = {
+    let carrying = carry::current(ui).is_some() || carry::current_scene(ui).is_some();
+    let resizing = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         let s = &state.launcher;
-        (s.pane_width_drag.is_some() || s.col_width_drag.is_some(), carrying_cell || s.carrying_scene())
+        s.pane_width_drag.is_some() || s.col_width_drag.is_some()
     };
     if resizing {
         ui.set_cursor(CursorIcon::EwResize);

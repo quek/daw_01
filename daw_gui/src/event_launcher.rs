@@ -253,8 +253,9 @@ impl ArrangementClipRef {
 /// アレンジのクリップを**セルへ**落とした 1 件。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipToCellDrop {
-    /// 掴んだアレンジのクリップ。
     pub from: ArrangementClipRef,
+    /// 運ぶ区間 (曲の拍)。クリップの一部だけなら、残りはアレンジに残る。
+    pub span: (f64, f64),
     pub to_row: LauncherRow,
     /// [`LauncherCellMove::to_scene_index`] と同じ理由で **表示順 index**。
     pub to_scene_index: usize,
@@ -350,6 +351,8 @@ pub enum LauncherEvent {
     SetLayout(common::model::LauncherLayout),
     /// `Tab` / View メニュー: 両方 → ランチャーのみ → アレンジのみ。
     CycleLayout,
+    /// Mixer の格子を開閉する (Mixer の上の `Tab` / View メニュー / 格子の下の名前の帯のクリック)。
+    ToggleMixerGrid,
 
     // ---- 選択とフォーカス ---------------------------------------------
     /// セル本体クリック = 選択 (修飾キーは既存のクリップ規約どおり)。`pane` = クリックした面

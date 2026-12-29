@@ -2821,3 +2821,39 @@ fn reorder_drop_without_any_droppable_depth_shows_no_indicator_and_changes_nothi
     assert_eq!(app.cur.song_doc.undo_depth(), depth);
     assert!(app.ui_ephemeral.status_message.contains("循環"), "{}", app.ui_ephemeral.status_message);
 }
+
+/// クリップの Shift+クリックは、起点のクリップと押したクリップを対角にした長方形を選ぶ。間のトラックと、開いているレーンも
+/// 入り、近い方を押すと縮む。
+#[test]
+fn クリップの_shift_クリックは起点からの長方形() {
+    let (mut app, _a, _p) = build_app();
+    add_midi_track_with_clip(&mut app, 1, 1, 1.0, 1.0);
+    let lane = serde_json::json!({ "id": 7, "target": { "TrackBuiltin": "Volume" }, "default_value": 1.0, "height_px": 50 });
+    app.edit_song(|song| {
+        let content_id = song.tracks[0].clips[0].content_id;
+        let clip = |id, start_beat| Clip { id, content_id, start_beat, length_beats: 1.0, ..Clip::default() };
+        for (id, clips) in [(2, vec![clip(1, 2.0), clip(2, 9.0)]), (3, vec![clip(1, 5.0)]), (4, vec![clip(1, 5.0)])] {
+            song.tracks.push(track_with(|t| (t.id, t.clips) = (id, clips)));
+        }
+        song.tracks[1].automation_lanes.push(serde_json::from_value(lane).unwrap());
+    });
+    app.cur.view.look.expanded_automation_tracks.insert(2);
+    let mut host = UiHost::no_redraw();
+    drive(&mut host, &mut app, PointerFrame::default());
+    let rows = app.cur.peph.last_arrange_rows.clone();
+    let mut pick = |app: &mut AppData, (track, beat): (u32, f32), m| {
+        let key = daw_gui::widgets::arrangement::ArrangementRowKey::Track(track);
+        let y = 38.0 + rows.iter().find(|r| r.key == key).unwrap().content_top + 5.0;
+        drive(&mut host, app, press((beat + 0.5) * ZOOM, y, m));
+        drive(&mut host, app, release((beat + 0.5) * ZOOM, y, m));
+        app.selected_clip_refs().iter().map(|k| (k.track_id, k.clip_id)).collect::<Vec<_>>()
+    };
+    let (shift, ctrl) = (modifiers(false, true, false), modifiers(true, false, false));
+    assert_eq!(pick(&mut app, (1, 1.0), no_mods()), [(1, 1)]);
+    assert_eq!(pick(&mut app, (3, 5.0), shift), [(1, 1), (2, 1), (3, 1)], "間のトラックも入り、時間の外は入らない");
+    let lanes = &app.cur.selection.time.as_ref().unwrap().lanes;
+    assert!(lanes.iter().any(|l| matches!(l, common::model::LaneRef::Automation(k) if k.lane == 7)), "{lanes:?}");
+    assert_eq!(pick(&mut app, (2, 2.0), shift), [(1, 1), (2, 1)], "近い方を押すと縮む");
+    assert_eq!(pick(&mut app, (4, 5.0), ctrl), [(1, 1), (2, 1), (4, 1)], "Ctrl は間のトラックを入れない");
+    assert_eq!(pick(&mut app, (3, 5.0), shift), [(3, 1), (4, 1)], "起点は Ctrl で押した物");
+}

@@ -521,6 +521,14 @@ pub struct LauncherCellCopy {
     pub launch: common::model::LaunchSettings,
 }
 
+impl LauncherCellCopy {
+    /// オートメーションレーンの行のセルか。
+    #[must_use]
+    pub(crate) fn is_lane(&self) -> bool {
+        matches!(self.cell, LauncherCellPayload::Lane(_))
+    }
+}
+
 /// [`LauncherCellCopy`] の中身。トラック行のセルとオートメーションレーン行の
 /// セルで型が違う (それぞれ `Clip` / `AutomationClip`)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

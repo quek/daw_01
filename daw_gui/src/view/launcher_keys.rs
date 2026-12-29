@@ -30,6 +30,7 @@ use daw_ui_core::{Edit, Ui};
 
 use crate::app::{AppData, AppEvent, EditSurface};
 use crate::event_launcher::LauncherEvent;
+use crate::widgets::arrangement::launcher::carry::is_over_mixer;
 
 /// 1 フレームに積める repeat 数の上限 (`dispatch_note_nudge` と同じ理由)。
 const MAX_REPEATS_PER_FRAME: usize = 64;
@@ -78,11 +79,11 @@ pub(crate) fn dispatch_launcher_keys(
     ui: &mut Ui<'_, AppData>,
     surface: Option<EditSurface>,
 ) {
-    // Tab は文脈に関係なく効く (帯の見せ方はいつでも切り替えたい)。
+    // Tab は選択に関係なく効く (見せ方はいつでも切り替えたい)。ポインタが Mixer の上なら、そこの格子を開閉する。
     if ui.take_shortcut("daw.cycle_launcher_layout") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Launcher(LauncherEvent::CycleLayout));
-        }));
+        let over_mixer = ui.pointer().pos.is_some_and(|at| is_over_mixer(ui, at));
+        let event = if over_mixer { LauncherEvent::ToggleMixerGrid } else { LauncherEvent::CycleLayout };
+        crate::view::push_event(ui, AppEvent::Launcher(event));
     }
     // ここから下は **ランチャーが今の操作対象** のときだけ ([`launcher_is_target`])。
     if !launcher_is_target(app, surface) {

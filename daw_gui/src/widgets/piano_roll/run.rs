@@ -15,7 +15,6 @@ use crate::app::{AppData, AppEvent, ClipKey};
 use crate::theme::Palette;
 use crate::view::snap;
 use crate::view::track_color;
-use crate::widgets::select_modifier::SelectModifier;
 
 /// Snap toolbar / legend の小さめトグル (標準の角丸 6px・14px 文字より 1 段小さい)。
 /// 色は毎フレームのパレットから引く (r.md #48: `const` はテーマ切替に追従できない)。
@@ -1142,18 +1141,18 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         // ----- pending click → selection 切替 (Edit 発行のみ、外部 selected は frame 末で apply 後に反映) -----
         if let Some(((cx, cy), click_ctrl, click_shift, grabbed)) = pending_click {
-            // r.md #35: note click も全選択面共通の `SelectModifier` で読む (`docs/plan_selection_modifiers.md` §3)。
-            // 選択の SSoT は範囲 1 本なので、修飾キーの意味は 2 つだけ: 無修飾 = そのノートだけ / Ctrl・Shift =
-            // 外接まで広げる (`docs/plan_range_selection.md` §3.1、アレンジャーの clip click と同規則)。
+            // 無修飾 = そのノートだけ / Ctrl = 外接まで広げる / Shift = 起点からそこまでの長方形
+            // (`docs/plan_range_selection.md` §3.1、アレンジャーの clip click と同規則)。
             // ロック中のクリップのノートには当たらない (`note_hit`)。
             // 掴んだノートがあればそれ (薄いノートを 1 フレームで押して離すと、まだ `notes` に居ない)。
             let hit = grabbed.or_else(|| note_hit(notes, view, grid, cx, cy, style.resize_handle_px).map(|(id, _)| id));
-            let modifier = SelectModifier::from_modifiers(click_shift, click_ctrl);
             if let Some(hit_id) = hit {
-                let additive = modifier != SelectModifier::Single;
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SelectNote { note: hit_id, additive });
-                }));
+                let event = if click_shift {
+                    AppEvent::SelectRangeTo(crate::state::RangeEnd::Note(hit_id))
+                } else {
+                    AppEvent::SelectNote { note: hit_id, additive: click_ctrl }
+                };
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
                 response.selection_changed = true;
             } else {
                 // grid の空白 click → ノートの選択だけを外す (選んでいなくても、Delete の相手をクリップから外す)。

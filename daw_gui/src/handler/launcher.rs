@@ -265,6 +265,7 @@ impl AppData {
             E::CycleLayout => {
                 self.cur.view.look.launcher_layout = self.cur.view.look.launcher_layout.cycle();
             }
+            E::ToggleMixerGrid => self.toggle_mixer_grid(),
 
             // ---- 選択とフォーカス ----
             E::SelectCell { cell, modifier, pane } => self.select_launcher_cell(cell, modifier, pane),

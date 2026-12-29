@@ -370,17 +370,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         }
     }
 
-    // automation lane header の右クリックメニュー (track header の「色... / クリップ色を
-    // トラックに揃える」のレーン版)。widget は rect を返すだけ (track_header_rects と同 idiom)。
+    // automation lane header の右クリックメニュー。widget は rect を返すだけ (track_header_rects と同 idiom)。
     for (lane_key, rect) in &resp.automation_lane_header_rects {
-        let (lane_key, rect) = (*lane_key, *rect);
-        ui.context_menu_for(rect, &["色...", "クリップ色をレーンに揃える"], move |idx, ui| {
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| match idx {
-                0 => app.open_color_picker(ColorPickerTarget::AutomationLane(lane_key), rect),
-                1 => app.handle_event(AppEvent::ResetAutomationLaneClipColors { lane: lane_key }),
-                _ => {}
-            }));
-        });
+        crate::view::track_header_menu::lane_menu(ui, RenameSurface::Header, *lane_key, *rect);
     }
 
     device_drag_over_headers(app, ui, &resp);

@@ -15,6 +15,7 @@
 use super::*;
 
 use super::cell_face::{CellBody, CellDraw, CellFace, draw_filled_cell, queued_for_cell};
+use super::clip_carry::ClipCarry;
 use super::carry::ghost_style;
 use super::parts::*;
 use super::release::CellLanding;
@@ -64,11 +65,8 @@ pub(crate) fn dispatch(
     app: &AppData,
     f: &ArrangementFrame<'_>,
     sessions: &LauncherSessions,
-    // アレンジのクリップドラッグ。帯の上へ持ってきたときの着地プレビューに要る
-    // (帯とレーンは別 session なので、帯側は自分の session だけでは何も知れない)。
-    clip_drag: Option<&ClipDragSession>,
-    // オートメーションクリップのドラッグ (レーン行のセルへの着地プレビュー)。
-    automation_clip_drag: Option<&AutomationClipDragSession>,
+    // アレンジのクリップを運んでいる (帯の上へ持ってきたときの着地プレビュー)。
+    clips: Option<&ClipCarry>,
     response: &mut ArrangementResponse,
 ) {
     // `docs/plan_project_tabs.md` §5.6: **別のタブから** 運んできている payload。
@@ -96,10 +94,15 @@ pub(crate) fn dispatch(
     };
     let song = app.cur.song_doc.song();
     let cell_drag = sessions.live_cell_drag.as_ref().filter(|cd| cd.moved()).map(|cd| (cd, release::cell_landing(app, f, cd)));
-    if cell_drag.as_ref().is_some_and(|(_, l)| !matches!(l, CellLanding::Nowhere)) {
+    if cell_drag.as_ref().is_some_and(|(_, l)| !l.moves.items.is_empty() || !l.drops.items.is_empty()) {
         carry::mark_landed(ui);
     }
     let cell_drag = cell_drag.as_ref().map(|(cd, l)| (*cd, l));
+    // アレンジのゴーストはレーンの中だけに描かれるので、帯の上へ運んできた分はここで描く。
+    let clip_drops = clips.map(|c| {
+        let landing = release::plan_clip_drops(app, f, c);
+        (landing.items.iter().map(|d| (d.to_row, d.to_scene_index)).collect::<Vec<_>>(), c.mode)
+    });
     if f.launcher.collapsed {
         // つかみ代だけまで畳んだ状態。格子は描かないが、**ランチャー主導の行の減光は
         // 出す** — 帯を隠していても「この行はアレンジを鳴らしていない」は要る情報。
@@ -113,7 +116,7 @@ pub(crate) fn dispatch(
                 return_col_only(hctx, f, fb);
             }
             // 運んでいる途中で `Tab` を押して帯を畳んでも、アレンジへは落とせる。
-            drag_overlays(hctx, f, song, sessions, cell_drag, clip_drag, automation_clip_drag);
+            drag_overlays(hctx, f, song, sessions, cell_drag, clip_drops.as_ref());
         });
         return;
     }
@@ -124,7 +127,7 @@ pub(crate) fn dispatch(
         dim_launcher_rows(hctx, f);
         head_row(hctx, f, fb, out);
         grid_rows(hctx, app, &tempo_map, f, fb, out);
-        drag_overlays(hctx, f, song, sessions, cell_drag, clip_drag, automation_clip_drag);
+        drag_overlays(hctx, f, song, sessions, cell_drag, clip_drops.as_ref());
         if let Some(p) = xfer.as_ref() {
             super::xfer::overlays(hctx, app, f, p);
         }
@@ -525,51 +528,24 @@ fn drag_overlays(
     song: &common::model::Song,
     sessions: &LauncherSessions,
     cell_drag: Option<(&CellDragSession, &CellLanding)>,
-    clip_drag: Option<&ClipDragSession>,
-    automation_clip_drag: Option<&AutomationClipDragSession>,
+    clip_drops: Option<&(Vec<(ArrangementRowKey, u32)>, ClipCopyMode)>,
 ) {
-    // アレンジから帯へ運んできているクリップの着地プレビュー。
-    //
-    // **帯側に描く口が無いと何も出ない。** アレンジのゴーストはレーンの中だけに
-    // 描かれるので、ポインタが帯へ入った瞬間にプレビューが消え、「どのスロットに
-    // 落ちるのか分からないまま離す」ことになっていた。着地先は release と同じ
-    // `plan_clip_drops` / `plan_automation_clip_drops` から取る。
-    let planned: Option<(Vec<ClipToCellDrop>, ClipCopyMode)> = match (clip_drag, automation_clip_drag) {
-        (Some(nd), _) => Some((
-            release::plan_clip_drops(f, nd),
-            ClipCopyMode::from_modifiers(nd.last_ctrl, nd.last_shift),
-        )),
-        (None, Some(acd)) => Some((
-            release::plan_automation_clip_drops(f, acd),
-            ClipCopyMode::from_modifiers(acd.last_ctrl, acd.last_shift),
-        )),
-        (None, None) => None,
-    };
-    if let Some((drops, mode)) = planned {
-        let slots: Vec<(ArrangementRowKey, u32)> =
-            drops.into_iter().map(|d| (d.to_row, d.to_scene_index)).collect();
-        if !slots.is_empty() {
-            push_slot_ghosts(hctx, f, &slots, ghost_style(f.style, mode));
-        }
+    if let Some((slots, mode)) = clip_drops {
+        push_slot_ghosts(hctx, f, slots, ghost_style(f.style, *mode));
     }
     if let Some(sd) = sessions.live_scene_drag.as_ref() {
         super::scene_drag::overlay(hctx, f, song, sd);
     }
     if let Some((cd, landing)) = cell_drag {
-        cell_ghosts(hctx, f, landing, ghost_style(f.style, cd.mode()));
+        cell_ghosts(hctx, f, landing, ghost_style(f.style, cd.grip.mode()));
     }
 }
 
 /// 運んでいるセルの、この面での着地先 (スロット / 落ちる拍・行・長さ)。落ちない所のゴーストは [`carry::end_frame`]。
 fn cell_ghosts(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>, landing: &CellLanding, style: (Color, Color)) {
-    match landing {
-        CellLanding::Cells(moves) => {
-            let slots: Vec<(ArrangementRowKey, u32)> = moves.iter().map(|m| (m.to_row, m.to_scene_index)).collect();
-            push_slot_ghosts(hctx, f, &slots, style);
-        }
-        CellLanding::Arranger(drops) => push_arranger_ghosts(hctx, f, drops, style),
-        CellLanding::Nowhere => {}
-    }
+    let slots: Vec<(ArrangementRowKey, u32)> = landing.moves.items.iter().map(|m| (m.to_row, m.to_scene_index)).collect();
+    push_slot_ghosts(hctx, f, &slots, style);
+    push_arranger_ghosts(hctx, f, &landing.drops.items, style);
 }
 
 /// アレンジのレーン上の着地先にゴーストを敷く (r.md #123)。長さは運ぶセルの `len_beats` (= 落としたクリップの長さ)。

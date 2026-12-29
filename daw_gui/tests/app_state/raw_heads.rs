@@ -93,7 +93,7 @@ fn close(what: &str, got: f64, want: f64) {
 
 fn move_range(app: &mut AppData, range: (f64, f64), delta_beats: f64, mode: RangeMoveMode) {
     let rows = vec![(TRACK, RowDest::Track(TRACK))];
-    app.handle_event(AppEvent::Range(RangeEvent::Move { range, delta_beats, rows, mode }));
+    app.handle_event(AppEvent::Range(RangeEvent::Move { range, delta_beats, rows, mode, grabbed: None }));
 }
 
 #[test]

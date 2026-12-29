@@ -14,8 +14,8 @@ pub enum RangeEvent {
     /// `D` / `Alt+D`: 範囲を 1 つ後ろへ複製する (選択中のオートメーションクリップも)。
     Duplicate { unique: bool },
     /// クリップヘッダのドラッグの確定: `range` の中身を `delta_beats` 拍、行ごとに `rows` の
-    /// 行き先へ動かす / 複製する。
-    Move { range: (f64, f64), delta_beats: f64, rows: Vec<(u32, RowDest)>, mode: RangeMoveMode },
+    /// 行き先へ動かす / 複製する。`grabbed` = 掴んだトラックのクリップ (次の Shift+クリックの起点になる)。
+    Move { range: (f64, f64), delta_beats: f64, rows: Vec<(u32, RowDest)>, mode: RangeMoveMode, grabbed: Option<common::model::ClipKey> },
 }
 
 /// 範囲の 1 行 (移動元トラック) の行き先。

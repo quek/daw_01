@@ -556,6 +556,25 @@ fn 種類の違うファイルをまとめて落とす() {
     let song = app.cur.song_doc.song();
     let mut clips: Vec<_> = song.tracks[0].clips.iter().map(|c| (c.start_beat, c.content_id)).collect();
     clips.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert_eq!(names(song, clips.iter().map(|c| c.1).collect()), ["a", "ddd", "b"], "2 つ目の MIDI は、いままで通り下の新しいトラック");
+    assert_eq!(names(song, clips.iter().map(|c| c.1).collect()), ["a", "ddd"]);
     assert_eq!(clips[0].0, 4.0);
+    // MIDI は落とした拍のまま、下の新しいトラックへ。
+    let midi: Vec<_> = song.tracks[1..].iter().filter_map(|t| t.clips.first()).map(|c| (c.start_beat, song.clip_content_names[&c.content_id].as_str())).collect();
+    assert_eq!(midi, [(4.0, "b"), (4.0, "cc")]);
+}
+
+/// 音声の置き場を用意できなくても、置き場の要らない MIDI は入り、抜けた音声は知らせに出る。
+#[test]
+fn 置き場が無くても_midi_は取り込む() {
+    let (mut app, src, _a, _p) = build_app();
+    app.cur.song_doc.file_path = None;
+    app.ui_prefs.app_dirs = None;
+    let mid = |name: &str| write_midi(src.path(), name, vec![one_note_track(0.0, 1.0, 60)]);
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+    let target = ImportTrackTarget::LauncherCell { track_id, scene_index: 0 };
+    let paths = vec![mid("a.mid"), src.path().join("b.wav"), mid("c.mid")];
+    app.handle_event(AppEvent::ImportFiles { paths, target, target_beat: None });
+    assert_eq!(app.cur.song_doc.song().tracks[0].session_clips.len(), 2);
+    let status = &app.ui_ephemeral.status_message;
+    assert!(status.contains("2 ファイル") && status.contains("1 件エラー") && status.contains("b.wav"), "{status}");
 }

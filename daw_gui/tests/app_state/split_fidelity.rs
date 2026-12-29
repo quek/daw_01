@@ -130,6 +130,7 @@ fn 読み上げは最初の片だけが読み_動かしても読み直さず_glu
         delta_beats: 12.0,
         rows: vec![(TRACK, RowDest::Track(TRACK))],
         mode: RangeMoveMode::Move,
+        grabbed: None,
     }));
     assert!(app.cur.song_doc.song().tracks[0].clips.iter().any(|c| c.start_beat == 16.0), "前提: 片が動いた");
     assert_eq!(readings(&synced(&mut app, &mut rx, &mut last).1), once, "動かした続きの片は読まない");
@@ -181,6 +182,7 @@ fn 歌唱の片を動かしても隠れている前後のノートを歌わな�
         delta_beats: 8.0,
         rows: vec![(TRACK, RowDest::Track(TRACK))],
         mode: RangeMoveMode::Move,
+        grabbed: None,
     }));
     let after = sung(&synced(&mut app, &mut rx, &mut last).0);
     assert_eq!(

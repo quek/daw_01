@@ -28,8 +28,8 @@
 //! 立たない (r.md #9)。
 
 use common::model::{
-    AutomationClip, AutomationClipKey, Clip, ClipContent, ClipKey,
-    LaunchSettings, SessionAutomationClip, SessionClip, Song,
+    AutomationClip, AutomationClipKey, AutomationLaneKey, Clip, ClipContent, ClipKey, ClipWindow,
+    LaunchSettings, SessionAutomationClip, SessionClip, Song, span_within,
 };
 
 use crate::event_launcher::{
@@ -38,6 +38,7 @@ use crate::event_launcher::{
 };
 use super::automation_clips::LaneCarrier;
 use super::launcher_carry::CarryInto;
+use super::launcher_cells_automation::{carry_track_automation_to_cells, lane_window_clip, put_lane_cell};
 use crate::app::AppEvent;
 use crate::state::AppData;
 use crate::widgets::select_modifier::SelectModifier;
@@ -169,6 +170,8 @@ impl AppData {
         if arrangement {
             self.cur.selection.selected_launcher_cells.clear();
             self.cur.selection.launcher_cell_anchor = None;
+            // シーンも (残すと、アレンジを選んだのにインスペクタがシーンの設定を出す)。
+            self.drop_scene_selection();
         }
     }
 
@@ -548,11 +551,8 @@ impl AppData {
         let mut carrier = self.lane_carrier(rows.filter_map(LauncherRow::lane_key));
         let mut made: Vec<LauncherCellKey> = Vec::new();
         self.edit_song_checked(|song| {
-            for d in &drops {
-                if let Some(key) = drop_one_clip_with_follow(song, d, mode, follow, &mut carrier) {
-                    made.push(key);
-                }
-            }
+            let mut fill = CellFill::new(song, &drops, mode, follow, &mut carrier);
+            made.extend(drops.iter().filter_map(|d| fill.drop_one(song, d)));
             if made.is_empty() {
                 return false;
             }
@@ -971,101 +971,94 @@ fn place_cell(
     }
 }
 
-/// [`drop_one_clip_to_cell`] + **オートメーション追従** (`docs/plan_range_selection.md` §5)。
-/// 追従は同じトラックの行へ運ぶときだけ (アレンジ内の移動と同じ規則 — 別トラックの行へは、
-/// どのレーンへ移すかが一意に決まらない)。窓は Move で消える前に取る。
-fn drop_one_clip_with_follow(
-    song: &mut Song,
-    d: &ClipToCellDrop,
+/// アレンジのクリップをセルへ運ぶ 1 回の操作。
+struct CellFill<'a> {
     mode: LauncherDropMode,
+    /// トラックのクリップに、そのトラックのオートメーションも付いて動く (`automation_follows_clips`)。
     follow: bool,
-    carrier: &mut LaneCarrier,
-) -> Option<LauncherCellKey> {
-    let follow_window = match (follow, d.from, d.to_row) {
-        (true, ArrangementClipRef::Track(from), LauncherRow::Track(dest))
-            if dest == from.track_id =>
-        {
-            song.clip_by_key(from).map(Clip::song_window)
-        }
-        _ => None,
-    };
-    let key = drop_one_clip_to_cell(song, d, mode, carrier)?;
-    if let Some((start, end)) = follow_window
-        && let Some(scene) = song.scenes.get(d.to_scene_index).map(|s| s.id)
-    {
-        super::launcher_cells_automation::carry_track_automation_to_cells(
-            song,
-            d.to_row.track_id(),
-            start,
-            end,
-            scene,
-            mode,
-        );
-    }
-    Some(key)
+    carrier: &'a mut LaneCarrier,
+    /// 自分の行き先を持つレーン。クリップに付いては動かさない (二重に運んだり、行き先のセルを上書きしたりする)。
+    own_lanes: Vec<AutomationLaneKey>,
+    /// `Move` で割ったクリップの全片 (先頭 = 元のクリップ)。
+    pieces: Vec<Vec<ClipKey>>,
 }
 
-/// アレンジのクリップ 1 つをセルへ運ぶ。置けたら新しいセルの key。
-fn drop_one_clip_to_cell(
-    song: &mut Song,
-    d: &ClipToCellDrop,
-    mode: LauncherDropMode,
-    carrier: &mut LaneCarrier,
-) -> Option<LauncherCellKey> {
-    // セルを置けない行 (グループ / テンポ・拍子レーン) は **列を実体化する前**に弾く。
-    if !row_accepts_cells(song, d.to_row) {
-        return None;
-    }
-    // 種別が違う行への drop (MIDI クリップ → レーン行 / オートメーション → トラック行) は
-    // 中身の意味が変わるので受けない (`place_cell_payload` と同じ規約)。
-    let made = match (d.from, d.to_row) {
-        (ArrangementClipRef::Track(from), LauncherRow::Track(dest_track)) => {
-            let src = song.clip_by_key(from).cloned()?;
-            let dest_scene = song.ensure_scene_at(d.to_scene_index);
-            let track = song.track_by_id_mut(dest_track)?;
-            let id = track.alloc_clip_id();
-            track.put_session_clip(SessionClip {
-                scene_id: dest_scene,
-                // セルは「先頭から鳴らす」ので開始拍は捨てる (窓 = そのまま)。
-                clip: Clip { id, start_beat: 0.0, ..src },
-                launch: LaunchSettings::default(),
-            });
-            if mode == LauncherDropMode::Move
-                && let Some(t) = song.track_by_id_mut(from.track_id)
-            {
-                t.remove_clip_by_id(from.clip_id);
+impl<'a> CellFill<'a> {
+    fn new(song: &mut Song, drops: &[ClipToCellDrop], mode: LauncherDropMode, follow: bool, carrier: &'a mut LaneCarrier) -> Self {
+        let own_lanes = drops.iter().flat_map(|d| [d.from.row(), d.to_row]).filter_map(LauncherRow::lane_key).collect();
+        // 一緒に割るクリップは 1 回で渡す ([`Song::cut_clip_contents`])。1 つずつ割ると、同じ中身を見るクリップの共有が切れる。
+        let mut cuts: Vec<(ClipKey, Vec<f64>)> = Vec::new();
+        for d in drops.iter().filter(|_| mode == LauncherDropMode::Move) {
+            let ArrangementClipRef::Track(key) = d.from else { continue };
+            match cuts.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, beats)) => beats.extend([d.span.0, d.span.1]),
+                None => cuts.push((key, vec![d.span.0, d.span.1])),
             }
-            LauncherCellKey::Track(ClipKey { track_id: dest_track, clip_id: id })
         }
-        (ArrangementClipRef::Lane(from), LauncherRow::Lane(dest)) => {
-            let mut src = song
-                .automation_lane_by_key(from.track, from.lane)
-                .and_then(|l| l.clips.iter().find(|c| c.id == from.clip))
-                .cloned()?;
-            if !carrier.carry(song, &mut src, from.lane_key(), dest) {
-                return None;
-            }
-            let dest_scene = song.ensure_scene_at(d.to_scene_index);
-            let lane = song.automation_lane_by_key_mut(dest.track, dest.lane)?;
-            let id = lane.alloc_clip_id();
-            lane.put_session_clip(common::model::SessionAutomationClip {
-                scene_id: dest_scene,
-                clip: AutomationClip { id, start_beat: 0.0, ..src },
-                launch: LaunchSettings::default(),
-            });
-            if mode == LauncherDropMode::Move
-                && let Some(l) = song.automation_lane_by_key_mut(from.track, from.lane)
-            {
-                l.clips.retain(|c| c.id != from.clip);
-            }
-            LauncherCellKey::Lane(AutomationClipKey { track: dest.track, lane: dest.lane, clip: id })
-        }
-        _ => return None,
-    };
-    if mode == LauncherDropMode::CopyIndependent {
-        make_cell_content_unique(song, d.to_row, made.clip_id());
+        let pieces = super::split::split_clips_by_hand(song, &cuts);
+        Self { mode, follow, carrier, own_lanes, pieces }
     }
-    Some(made)
+
+    /// クリップ 1 つをセルへ運ぶ。置けたら新しいセルの key。
+    fn drop_one(&mut self, song: &mut Song, d: &ClipToCellDrop) -> Option<LauncherCellKey> {
+        // セルを置けない行 (グループ / テンポ・拍子レーン) は **列を実体化する前**に弾く。
+        if !row_accepts_cells(song, d.to_row) {
+            return None;
+        }
+        // 種別が違う行への drop (MIDI クリップ → レーン行 / オートメーション → トラック行) は
+        // 中身の意味が変わるので受けない (`place_cell_payload` と同じ規約)。
+        match (d.from, d.to_row) {
+            (ArrangementClipRef::Track(from), LauncherRow::Track(dest)) => self.drop_track_clip(song, d, from, dest),
+            (ArrangementClipRef::Lane(from), LauncherRow::Lane(dest)) => {
+                let from = from.lane_key();
+                let mut clip = lane_window_clip(song, from, d.span)?;
+                if !self.carrier.carry(song, &mut clip, from, dest) {
+                    return None;
+                }
+                let scene = song.ensure_scene_at(d.to_scene_index);
+                put_lane_cell(song, (from, d.span), (dest, scene), clip, self.mode)
+            }
+            _ => None,
+        }
+    }
+
+    /// オートメーションが付いて動くのは、同じトラックの行へ運ぶときだけ (アレンジ内の移動と同じ規則 — 別トラックの行へは、
+    /// どのレーンへ移すかが一意に決まらない。`docs/plan_range_selection.md` §5)。
+    fn drop_track_clip(&mut self, song: &mut Song, d: &ClipToCellDrop, from: ClipKey, dest: u32) -> Option<LauncherCellKey> {
+        let src = self.take_clip_span(song, from, d.span)?;
+        let scene_id = song.ensure_scene_at(d.to_scene_index);
+        let track = song.track_by_id_mut(dest)?;
+        let id = track.alloc_clip_id();
+        // セルは「先頭から鳴らす」ので開始拍は捨てる (窓 = そのまま)。
+        let clip = Clip { id, start_beat: 0.0, ..src };
+        track.put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+        if self.mode == LauncherDropMode::CopyIndependent {
+            make_cell_content_unique(song, d.to_row, id);
+        }
+        if self.follow && dest == from.track_id {
+            carry_track_automation_to_cells(song, dest, d.span, scene_id, self.mode, &self.own_lanes);
+        }
+        Some(LauncherCellKey::Track(ClipKey { track_id: dest, clip_id: id }))
+    }
+
+    /// クリップの区間 `span` の片。`Move` ならアレンジから抜き、残りはアレンジに残す (範囲の移動・複製と同じ切り方)。
+    fn take_clip_span(&self, song: &mut Song, from: ClipKey, span: (f64, f64)) -> Option<Clip> {
+        if self.mode != LauncherDropMode::Move {
+            let clip = song.clip_by_key(from)?;
+            let mut piece = clip.piece(span.0, span.1)?;
+            if !span_within(clip.song_window(), span) {
+                piece.auto_lipsync = false;
+                piece.lipsync_gen = 0;
+            }
+            return Some(piece);
+        }
+        let pieces = self.pieces.iter().find(|p| p.first() == Some(&from)).cloned().unwrap_or_else(|| vec![from]);
+        let inside = |key: &ClipKey| song.clip_by_key(*key).is_some_and(|c| span_within(c.song_window(), span));
+        let key = pieces.into_iter().find(inside)?;
+        let piece = song.clip_by_key(key).cloned()?;
+        song.track_by_id_mut(key.track_id)?.remove_clip_by_id(key.clip_id);
+        Some(piece)
+    }
 }
 
 /// セル 1 つをアレンジのレーンへ運ぶ。

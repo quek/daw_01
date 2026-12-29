@@ -241,7 +241,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // widget に 1 つも無く実挙動が無かったため、宣言ごと落とした。
     // `typing_only` は立てる — 名前の編集中に Tab で帯が飛ぶのは事故なので、
     // テキスト入力中は shortcut 層で消費しない。
-    ShortcutDef { name: "daw.cycle_launcher_layout", keys: &["Tab"], category: ShortcutCategory::GridView, description: "ランチャー帯の表示を巡回 (両方 → ランチャーのみ → アレンジのみ)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.cycle_launcher_layout", keys: &["Tab"], category: ShortcutCategory::GridView, description: "ランチャー帯の表示を巡回 (両方 → ランチャーのみ → アレンジのみ)。ミキサーの上では、ミキサーのセッションビューを開閉", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
     // ランチャーのセルを撃つ。矢印での選択移動は **既存の nudge 系 binding
     // (`daw.nudge_note_*`) を文脈で振り分ける** ので、ここに行を足さない —
     // `ShortcutMap::matches` は同じキーに複数の name が bind されていても

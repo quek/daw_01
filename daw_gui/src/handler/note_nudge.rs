@@ -241,8 +241,13 @@ impl AppData {
             self.ui_ephemeral.status_message.clear();
         }
         let to: HashMap<NoteKey, NoteKey> = placed.iter().filter_map(|p| Some((p.from?, p.to))).collect();
+        let anchor = self.cur.selection.range_anchor;
         for n in &mut notes {
             n.now = to.get(&n.key).copied().unwrap_or(n.now);
+            // 隣の写しへ移ったら、Shift+クリックの起点も移る。
+            if now.get(&n.key).is_some_and(|was| anchor == Some(RangeEnd::Note(*was))) {
+                self.cur.selection.range_anchor = Some(RangeEnd::Note(n.now));
+            }
         }
         if run.notes.first().is_some_and(|n| Some(n.now.clip) == target) {
             self.cur.peph.pianoroll_focus_clip = notes.first().map(|n| n.now.clip);

@@ -95,20 +95,11 @@ fn transfer(
         }
         return;
     }
-    let (fill, border) = ghost_style(&view.style, ClipCopyMode::CloneIndependent);
     let slots: Vec<(CellSlot, u32)> =
-        at.map(|at| session_drop::transfer_slots(app, &rows, at, &cells)).unwrap_or_default().into_iter().flatten().collect();
-    for &(slot, scene) in &slots {
-        let r = match slot {
-            CellSlot::Row(row) => place.rect_of(view, columns, row, scene as usize),
-            CellSlot::NewTrack(n) => Some(place.new_track_rect(view, columns, n, scene as usize)),
-        };
-        if let Some((r, clip)) = r {
-            let r = Rect { x: r.x + 1.0, y: r.y + 1.0, w: r.w - 2.0, h: r.h - 2.0 };
-            ui.push_rect(ghost_rect(r, fill, border, Some(clip)));
-        }
-    }
+        at.map(|at| session_drop::transfer_slots(app, &rows, at, p, &cells)).unwrap_or_default().into_iter().flatten().collect();
+    super::mixer_cell_drag::ghosts(ui, view, columns, place, slots.iter().copied(), ClipCopyMode::CloneIndependent);
     if slots.is_empty() {
+        let (fill, border) = ghost_style(&view.style, ClipCopyMode::CloneIndependent);
         let r = Rect { x: x - STRIP_WIDTH * 0.5, y: y - CELL_H * 0.5, w: STRIP_WIDTH, h: CELL_H };
         ui.push_rect(ghost_rect(r, fill, border, Some(pane)));
     }

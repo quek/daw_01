@@ -182,13 +182,20 @@ impl AppData {
         let homes = self.note_homes(&self.shown_pianoroll_clips());
         let mut lookup = NoteLookup::new(song);
         let mut notes: Vec<NoteRef<'_>> = Vec::with_capacity(keys.len());
+        let mut anchor = self.cur.selection.range_anchor;
         for &key in keys {
             let Some(n) = lookup.get(key) else { continue };
-            notes.extend(lookup.get(homes.of(&n)));
+            let home = homes.of(&n);
+            if anchor == Some(RangeEnd::Note(key)) {
+                anchor = Some(RangeEnd::Note(home));
+            }
+            notes.extend(lookup.get(home));
         }
         let keys: Vec<NoteKey> = notes.iter().map(|n| n.key).collect();
         let next = range_covering(song, notes.into_iter());
         self.set_note_range(next);
+        self.cur.selection.range_anchor = anchor;
+        self.anchor_among(keys.iter().copied().map(RangeEnd::Note));
         self.hold_hidden_note(&keys);
     }
 
@@ -221,17 +228,14 @@ impl AppData {
         pitch_lo: u8,
         pitch_hi: u8,
     ) {
-        let (lo, hi) = if pitch_lo <= pitch_hi { (pitch_lo, pitch_hi) } else { (pitch_hi, pitch_lo) };
-        let shown = self.shown_pianoroll_clips();
-        let rows = shown.iter().flat_map(|&clip| (lo..=hi).map(move |pitch| (clip, pitch)));
-        let lanes = key_track_lanes(self.cur.song_doc.song(), rows);
+        let lanes = self.key_rows_between(&self.shown_pianoroll_clips(), pitch_lo, pitch_hi);
         // 幅ゼロのドラッグ (= ただのクリック) はノート選択の解除。
         self.set_note_range(TimeSelection::new(start_beat, end_beat, lanes));
     }
 
     /// 1 つのノートをクリックで選ぶ (`docs/plan_range_selection.md` §1)。
     ///
-    /// `additive` (Ctrl・Shift+クリック) ならその鍵盤行を範囲に足し、時間を外接まで広げる
+    /// `additive` (Ctrl+クリック) ならその鍵盤行を範囲に足し、時間を外接まで広げる
     /// (アレンジャーの Ctrl+クリックと同じ規則)。 そうでなければそのノートだけ。描く・貼る先もそのクリップになる。
     pub(crate) fn select_note(&mut self, key: NoteKey, additive: bool) {
         let song = self.cur.song_doc.song();
@@ -242,6 +246,7 @@ impl AppData {
         // 広げる前に見る (広げた範囲に、もう選んでいない隠れたノートが入ることがある)。
         let mut hidden: Vec<NoteKey> = self.selected_notes().filter(NoteRef::is_hidden).map(|n| n.key).collect();
         self.cur.peph.pianoroll_focus_clip = Some(key.clip);
+        self.cur.selection.range_anchor = Some(RangeEnd::Note(key));
         if additive && let Some(sel) = self.cur.selection.time.as_mut().filter(|sel| is_note_range(sel)) {
             sel.extend(next.start_beat, next.end_beat, next.lanes);
             self.open_selected_note_clips();
@@ -379,7 +384,11 @@ impl AppData {
             let (s, e) = clip.song_window();
             common::model::TimeSelection::new(s, e, vec![LaneRef::Track(key.track_id)])
         };
+        let events = self.audio_events(key);
+        let picked: Vec<_> =
+            indices.iter().filter_map(|i| events.get(*i)).map(|e| RangeEnd::AudioEvent { clip: key, event: e.id }).collect();
         self.set_time_selection(next);
+        self.anchor_among(picked);
     }
 }
 
