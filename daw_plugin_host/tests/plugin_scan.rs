@@ -101,10 +101,25 @@ fn files_that_crash_or_hang_do_not_hide_the_rest() {
     assert!(again.unreadable().is_empty());
 }
 
-/// `dir` を作業フォルダにして動いているプロセス。
+/// `dir` を作業フォルダにして動いているプロセス。プラグインを読む子の分は、外からは読めない (`scan_worker::leave_no_core`)。
 fn running_in(dir: &Path) -> Vec<String> {
     let here = std::fs::read_dir("/proc").unwrap().flatten().filter(|p| std::fs::read_link(p.path().join("cwd")).is_ok_and(|cwd| cwd == dir));
     here.map(|p| std::fs::read_to_string(p.path().join("comm")).unwrap_or_default().trim().to_string()).collect()
+}
+
+/// `/proc/<pid>/stat` の、状態と親。居なければ `None`。
+fn state_and_parent(pid: libc::pid_t) -> Option<(char, libc::pid_t)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut rest = stat.rsplit_once(')')?.1.split_whitespace();
+    Some((rest.next()?.chars().next()?, rest.next()?.parse().ok()?))
+}
+
+/// `host` が起こした、プラグインを読む子。
+fn reader_of(host: libc::pid_t) -> libc::pid_t {
+    let pids = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|p| p.file_name().to_str()?.parse().ok());
+    let children: Vec<_> = pids.filter(|&pid| state_and_parent(pid).is_some_and(|(_, parent)| parent == host)).collect();
+    let [reader] = children[..] else { panic!("{children:?}") };
+    reader
 }
 
 /// 走査の最中に DAW を閉じても (走査の group ごと終える)、走査だけが突然死んでも、プラグインが起こした孫まで残らない。
@@ -129,9 +144,11 @@ fn nothing_is_left_when_the_scan_itself_is_killed() {
         };
         until("孫が起きる", &|running| running.iter().any(|name| name == "sleep"));
         let pid = libc::pid_t::try_from(host.id()).unwrap();
+        let reader = reader_of(pid);
         // SAFETY: まだ回収していない、自分の子とその group に signal を送るだけ。
         unsafe { libc::kill(if whole_group { -pid } else { pid }, libc::SIGKILL) };
         host.wait().unwrap();
-        until("全部終わる", &|running| running.is_empty());
+        let reader_is_gone = || state_and_parent(reader).is_none_or(|(state, _)| state == 'Z');
+        until("全部終わる", &|running| running.is_empty() && reader_is_gone());
     }
 }

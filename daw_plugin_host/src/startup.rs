@@ -30,6 +30,7 @@ pub(crate) async fn run(early: Early) -> Result<()> {
     // one-shot VST3 port-probe モード。 daw_gui の rescan が VST3 ごとに
     // このプロセスを使い捨てで起動し、 bus 構成から port 構成を得る。
     if arg(1).as_deref() == Some("--probe-vst3") {
+        scan_worker::leave_no_core()?;
         let path = arg(2)
             .context("--probe-vst3 needs <path>")?;
         let target_id = arg(3).unwrap_or_default();
@@ -45,6 +46,7 @@ pub(crate) async fn run(early: Early) -> Result<()> {
 
     // one-shot CLAP port-probe モード (VST3 と対称)。
     if arg(1).as_deref() == Some("--probe-clap") {
+        scan_worker::leave_no_core()?;
         let path = arg(2)
             .context("--probe-clap needs <path>")?;
         let target_id = arg(3).unwrap_or_default();
@@ -81,6 +83,7 @@ pub(crate) async fn run(early: Early) -> Result<()> {
     }
 
     if arg(1).as_deref() == Some(scan_worker::MODE) {
+        scan_worker::leave_no_core()?;
         let files = scan_worker::receive_files()?;
         return std::thread::spawn(move || scan_worker::run(files)).join().unwrap_or_else(|_| Err(anyhow::anyhow!("scan worker panicked")));
     }

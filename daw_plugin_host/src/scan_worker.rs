@@ -151,6 +151,22 @@ fn forward_answers(stdout: ChildStdout, tx: &mpsc::Sender<(usize, String)>) {
     }
 }
 
+/// 使い捨てのプロセスは、プラグインが落ちても core を残さず、すぐ終わる。systemd-coredump が書き終えるのを待つと、混んだときは
+/// 「落ちた」が「固まった」に見える。
+///
+/// `RLIMIT_CORE` は、`core_pattern` がパイプか socket だと無視される (kernel の `fs/coredump.c`)。dumpable でなければ、どの形でも
+/// 始まらない。その代わり、ほかのプロセスからは `/proc/<pid>/cwd` などが読めなくなる。exec すると戻るので、プラグインが起こした
+/// 物のために `RLIMIT_CORE` も 0 にする (systemd-coredump は見て、残さない)。
+pub(crate) fn leave_no_core() -> Result<()> {
+    let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: 引数は定数と、局所の構造体。
+    unsafe {
+        anyhow::ensure!(libc::setrlimit(libc::RLIMIT_CORE, &raw const none) == 0, "setrlimit");
+        anyhow::ensure!(libc::prctl(libc::PR_SET_DUMPABLE, 0) == 0, "prctl");
+    }
+    Ok(())
+}
+
 /// 子の側 ([`MODE`]): 読むファイルを受け取り、以後は親が居なくなれば終わるようにする。`main` のスレッドで呼ぶ。
 pub(crate) fn receive_files() -> Result<Vec<Candidate>> {
     // プラグインが stdin を読んでも、親とのパイプに触れないように。
