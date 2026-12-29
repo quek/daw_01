@@ -343,7 +343,8 @@ fn spawn_notify_thread(
     }
 }
 
-/// dispatch timeout → quarantine された device を 1 回だけ通知する (全 project)。
+/// dispatch timeout → quarantine された device を 1 回だけ通知する (全 project)。オフライン描画は、終わりの知らせの前にも
+/// 呼ぶ — 後から届くと、daw_gui の画面から「失敗した」が消える。
 fn notify_quarantined_devices(
     engine_shared: &EngineShared,
     out_tx: &tokio::sync::mpsc::UnboundedSender<AudioEvent>,

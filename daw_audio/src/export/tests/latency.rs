@@ -963,3 +963,17 @@ fn バイパスした楽器のパラアウトは黙る() {
     assert_eq!(peak(&host.render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES)), 0.0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 描いている間に応答しなくなった plugin は外される。その音が抜けたものを、出来上がりとして返さない。
+#[test]
+fn 描いている間に応答しなくなった_plugin_があれば失敗する() {
+    let dir = bounce_temp_dir("pdc_hung_plugin");
+    let mut s = Scene::new(&dir);
+    s.audio_track(vec![fx(0)]);
+    s.song.enforce_edit_invariants();
+    let host = Host::start(&s.song, &DeviceLatencies::new());
+    host.hang();
+    let error = host.try_render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES).err().expect("失敗する").to_string();
+    assert!(error.contains("応答しなくなりました"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
