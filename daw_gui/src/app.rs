@@ -770,18 +770,6 @@ impl AppData {
             AppEvent::MakeAutomationClipUnique(key) => {
                 self.make_automation_clip_unique(key);
             }
-            AppEvent::TouchParam {
-                track_id,
-                target,
-                display_name,
-            } => {
-                self.cur.peph.last_touched_param = Some(TouchedParam {
-                    track_id,
-                    target,
-                    display_name,
-                    touched_at: std::time::Instant::now(),
-                });
-            }
             AppEvent::AddAutomationFromLastTouched => {
                 self.add_automation_from_last_touched();
             }
@@ -1485,9 +1473,6 @@ impl AppData {
             AppEvent::CancelExport => self.cancel_export(),
             AppEvent::CancelPendingRender => {
                 self.cancel_pending_render(|_| true);
-            }
-            AppEvent::SetClipReversed { target, reversed } => {
-                self.set_clip_audio_event_reversed(&[target], reversed);
             }
             AppEvent::SetClipColor { target, color } => self.set_clip_color(target, color),
             AppEvent::SetAutomationClipColor { target, color } => {

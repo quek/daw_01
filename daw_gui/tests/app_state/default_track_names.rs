@@ -131,7 +131,7 @@ fn 別の改名を始めると前の改名は確定し古い入力欄の確定�
 #[test]
 fn 改名中の列を消すと改名が降りる() {
     let (mut app, _a, _p, _d) = support::build_app();
-    app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
+    app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(0)));
     let scene = app.cur.song_doc.song().scenes[0].id;
     app.handle_event(begin_rename(RenameTarget::Scene(scene)));
     assert!(app.cur.inline_rename_active(), "前提: 改名中");
@@ -168,8 +168,7 @@ fn 改名は空か自動名の番号で確定すると未命名に戻りトラ�
     rename_track(&mut app, id, "5");
     assert!(!app.cur.song_doc.is_dirty(), "同じ名前の確定は編集を積まない");
 
-    app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
-    app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
+    app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(1)));
     let scene = app.cur.song_doc.song().scenes[1].id;
     let scene_name = |app: &AppData| app.cur.song_doc.song().scenes[1].name.clone();
     app.handle_event(begin_rename(RenameTarget::Scene(scene)));

@@ -145,7 +145,7 @@ fn どの編集を通っても_隠れた頭の素材の位置を持つ() {
         check(&app, "曲のテンポ");
         app.handle_event(AppEvent::SetClipPitchSemitones { targets: vec![CLIP], semitones: 5.0 });
         check(&app, "移調");
-        app.handle_event(AppEvent::SetClipReversed { target: CLIP, reversed: true });
+        app.handle_event(AppEvent::ToggleClipReversed(CLIP));
         check(&app, "逆再生");
         for _ in 0..4 {
             app.handle_event(AppEvent::Undo);
