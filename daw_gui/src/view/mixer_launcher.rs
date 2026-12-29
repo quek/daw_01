@@ -834,7 +834,7 @@ pub fn draw_rings(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, colu
     for lp in &app.midi.launchpads {
         let ring = lp.ring.clamped(n_tracks, view.scenes.len());
         let tracks = n_tracks.saturating_sub(ring.track).min(crate::surface::launchpad::SIZE);
-        let scenes = view.scenes.len().saturating_sub(ring.scene).min(crate::surface::launchpad::SIZE);
+        let scenes = view.scenes.len().min(crate::surface::launchpad::SIZE);
         if tracks == 0 || scenes == 0 {
             continue;
         }

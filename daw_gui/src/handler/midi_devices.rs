@@ -260,6 +260,11 @@ impl AppData {
             gain_to_fader(gain)
         });
         let group = self.cur.song_doc.song().track_is_pure_group(t.id);
+        let takes: std::collections::HashMap<_, _> = self.cell_take_views(t.id).into_iter().map(|(at, view)| (at, view.phase)).collect();
+        let playing_cell = match group {
+            true => self.group_is_playing_cells(t.id),
+            false => self.launcher_row_live(t.id, 0, t.launcher, |_| None).playback.playing_clip_id().is_some(),
+        };
         GridTrack {
             id: t.id,
             group,
@@ -269,11 +274,9 @@ impl AppData {
             muted: t.muted,
             soloed: t.solo,
             selected: self.cur.selection.selected_track_ids.contains(&t.id),
-            launcher_playing: if group {
-                self.group_is_playing_cells(t.id)
-            } else {
-                self.launcher_row_live(t.id, 0, t.launcher, |_| None).playback.playing_clip_id().is_some()
-            },
+            launcher_playing: playing_cell || !takes.is_empty(),
+            takes,
+            records: self.empty_cell_records(t.id),
             volume: gain_to_fader(param(TrackBuiltinParam::Volume, t.volume)),
             pan: pan_to_fader(param(TrackBuiltinParam::Pan, t.pan)),
             send,
@@ -316,13 +319,6 @@ impl AppData {
                 }
             }
         }
-        // 録音しか無い列でも、押せば撃つ (録り終えてループに移る)。
-        for scene_id in self.recorded_scenes_under(group) {
-            if !out.iter().any(|(s, _)| *s == scene_id) {
-                let color = led_rgb(self.theme.core.meter_red);
-                out.push((scene_id, GridCell { clip_id: 0, color, state: CellState::Playing }));
-            }
-        }
         out
     }
 
@@ -341,9 +337,11 @@ impl AppData {
         for t in &self.cur.song_doc.song().tracks {
             (t.id, t.armed, t.muted, t.solo, t.volume.to_bits(), t.pan.to_bits()).hash(&mut h);
             t.sends.first().map(|s| s.gain.to_bits()).hash(&mut h);
+            // 入力のデバイスを替えると、編集なしで変わる。
+            self.empty_cell_records(t.id).hash(&mut h);
         }
-        for take in self.cur.recording.cell_takes.active() {
-            (take.clip, take.place).hash(&mut h);
+        for take in self.cur.recording.cell_takes.iter() {
+            (take.clip, take.place, self.view_of_take(take).phase as u8).hash(&mut h);
         }
         for (key, s) in &self.cur.launcher.running {
             (key, s.state, s.playing_clip_id, s.queued_clip_id).hash(&mut h);

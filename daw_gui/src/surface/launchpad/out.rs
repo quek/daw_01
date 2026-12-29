@@ -2,6 +2,7 @@
 //! メッセージにする。
 
 use super::protocol::{self, FaderSpec, Frame, LED_COUNT, Layout, Led, cc, palette};
+use crate::handler::cell_takes::TakePhase;
 use super::{CellState, FaderKind, GridModel, Held, Ring, SIZE, TrackMode};
 
 /// bank ごとの 8 本 (音量 / パン / 送り)。
@@ -29,6 +30,7 @@ mod colors {
     /// 俯瞰: 他の塊 (青)。
     pub const OVERVIEW_OTHER: [u8; 3] = [0, 0, 100];
     pub const ARMED: [u8; 3] = [127, 0, 0];
+    /// 録れる空きパッドも。
     pub const DIM_RED: [u8; 3] = [24, 0, 0];
     /// ミュートしていない (鳴る) トラック。
     pub const ACTIVE: [u8; 3] = [127, 90, 0];
@@ -120,8 +122,13 @@ fn grid(f: &mut Frame, model: &GridModel, ring: Ring) {
             f[usize::from(protocol::scene_button(row))] = Led::Rgb(scene.color);
         }
         for col in 0..SIZE {
-            let cell = scene.zip(model.tracks.get(ring.track + col)).and_then(|(s, t)| t.cell(s.id));
-            f[usize::from(protocol::pad(row, col))] = match cell {
+            let Some(track) = model.tracks.get(ring.track + col) else { continue };
+            f[usize::from(protocol::pad(row, col))] = match scene.and_then(|s| track.cell(s.id)) {
+                _ if let Some(phase) = track.takes.get(&(ring.scene + row)) => match phase {
+                    TakePhase::Waiting | TakePhase::Finishing => Led::Flash { base: [0; 3], color: palette::RED },
+                    TakePhase::Recording => Led::Pulse(palette::RED),
+                },
+                None if track.records => Led::Rgb(colors::DIM_RED),
                 None => Led::Off,
                 Some(c) => match c.state {
                     CellState::Stopped => Led::Rgb(c.color),
@@ -166,12 +173,12 @@ fn overview(f: &mut Frame, model: &GridModel, ring: Ring) {
 /// 矢印 / Play / 左端の修飾 (Clear / Duplicate / Quantise)。daw_01 に当たるものが無い Record / Fixed Length は
 /// 消したまま (Q8)。
 fn side_buttons(f: &mut Frame, model: &GridModel, ring: Ring, held: Held) {
-    let (t, s) = (model.tracks.len(), model.scenes.len());
     let lit = |on: bool| if on { Led::Rgb(colors::DIM_WHITE) } else { Led::Off };
+    let end = Ring { track: usize::MAX, scene: usize::MAX }.clamped(model.tracks.len(), model.scenes.len());
     f[usize::from(cc::UP)] = lit(ring.scene > 0);
-    f[usize::from(cc::DOWN)] = lit(ring.scene + SIZE < s);
+    f[usize::from(cc::DOWN)] = lit(ring.scene < end.scene);
     f[usize::from(cc::LEFT)] = lit(ring.track > 0);
-    f[usize::from(cc::RIGHT)] = lit(ring.track + SIZE < t);
+    f[usize::from(cc::RIGHT)] = lit(ring.track < end.track);
     f[usize::from(cc::PLAY)] = Led::Rgb(if model.playing { colors::PLAY } else { colors::DIM_WHITE });
     for (button, down) in [(cc::CLEAR, held.clear), (cc::DUPLICATE, held.duplicate), (cc::QUANTISE, held.quantise)] {
         f[usize::from(button)] = Led::Rgb(if down { colors::WHITE } else { colors::DIM_WHITE });

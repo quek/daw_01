@@ -15,6 +15,7 @@ use crate::widgets::select_modifier::SelectModifier;
 use super::TakePhase;
 
 mod audio;
+mod launchpad;
 
 /// 120 BPM の 1 拍 (ns)。
 const BEAT: u64 = 500_000_000;
