@@ -56,7 +56,8 @@ handler/virtual_keyboard.rs
    │  held: Vec<(PhysicalKey, HeldKey)>  (離すときはここから引く)
    ▼
 monitor_note_on_track(cursor) / record_midi_note_on_tracks(&[cursor]) / step_input_note_on
-   ← MIDI デバイス (midi.rs) と同じ部品。違うのは宛先の決め方 (R 全部 vs カーソル 1 本) だけ
+   ← MIDI デバイス (midi.rs) と同じ部品。違うのは宛先の決め方 (R 全部 vs カーソル 1 本) だけ。
+     step_input は、ピアノロールの上の Step Input が入っていて止まっている間だけ書く (`step_input_cursor`)
 ```
 
 - daw-ui core は「宣言されたキーの生 press / release を横取りして渡す」だけで、鍵盤の

@@ -53,7 +53,8 @@ impl AppData {
     // -------- Clip / note / midi -------------------------------------------
 
     /// Phase 7 B4 Step D (2026-05-13): MIDI input note_on dispatcher。
-    /// 録音実体が走っていれば arm 録音 path、 そうでなければ既存 step-input mode。
+    /// 録音実体が走っていれば arm 録音 path、 そうでなければステップ入力 (スイッチが入っていて止まっているときだけ書く。
+    /// [`Self::step_input_cursor`])。
     ///
     /// r.md #51: どちらの場合も **先にモニターへ流す**。録音待機トラックは
     /// transport 状態に関わらず入力を発音する (一般的なインプットモニター) ので、
@@ -76,9 +77,7 @@ impl AppData {
         self.monitor_note_on(pitch, velocity);
         if self.cur.recording.live {
             self.record_midi_note_on(pitch, velocity);
-        } else if !self.cur.recording.requested {
-            // 録音を待っている最中 (count-in / 読み込み待ち) の入力を step input で
-            // 拾うと、意図しない位置にノートが置かれる。モニターだけして捨てる。
+        } else {
             self.step_input_note_on(pitch, velocity);
         }
     }
@@ -416,22 +415,26 @@ impl AppData {
         }
     }
 
-    /// ステップ入力の書き先: 選んでいるクリップと、その中で次に書く拍 (中身の拍)。窓の中を進み、書き先が替わったときと
+    /// ステップ入力をするか: スイッチが入っていて、止まっている (再生も、録音も、その開始待ちもしていない) 間だけ。録音を待っている
+    /// 最中 (count-in / 読み込み待ち) の音を拾うと、意図しない位置にノートが置かれる。
+    fn step_input_active(&self) -> bool {
+        let (rec, transport) = (&self.cur.recording, &self.cur.transport);
+        let recording = rec.live || rec.requested || rec.ended_by_render;
+        rec.step_input && !recording && !transport.is_playing && transport.pending_play.is_none()
+    }
+
+    /// ステップ入力の書き先 (書かない間は `None`): 選んでいるクリップと、その中で次に書く拍 (中身の拍)。窓の中を進み、書き先が替わったときと
     /// 窓の終わりまで来たときは、窓の頭から。書く位置とモニターの寄せる位置 (`AppData::live_input_landing`) が同じこれを
     /// 通す (戻し方をずらさない)。
     pub(crate) fn step_input_cursor(&self) -> Option<(crate::app::ClipKey, f64)> {
-        if self.cur.recording.ended_by_render {
-            return None;
-        }
-        let target = self.selected_clip_ref()?;
+        let target = self.selected_clip_ref().filter(|_| self.step_input_active())?;
         let (start, end) = self.cur.song_doc.song().clip_by_key(target)?.content_window();
         let next = self.cur.recording.step_cursor.filter(|(key, _)| *key == target).map(|(_, beat)| beat);
         let next = next.filter(|beat| *beat >= start && *beat + common::model::MIN_NOTE_LEN_BEATS <= end);
         Some((target, next.unwrap_or(start)))
     }
 
-    /// ステップ入力: [`Self::step_input_cursor`] へ決まった長さのノートを 1 つ書き、その分だけ進む。録音を要求していない
-    /// ときだけ走る。
+    /// ステップ入力: [`Self::step_input_cursor`] へ決まった長さのノートを 1 つ書き、その分だけ進む。書かない間は何もしない。
     pub(crate) fn step_input_note_on(&mut self, pitch: u8, velocity: u8) {
         let Some((target, cursor)) = self.step_input_cursor() else {
             return;
@@ -813,6 +816,7 @@ mod tests {
             });
             song.tracks.push(Track { id: 1, clips: clips.to_vec(), next_clip_id: 3, ..Track::default() });
         });
+        app.cur.recording.step_input = true;
         app.cur.recording.step_size_beats = 1.0;
         let notes = |app: &crate::app::AppData, key| {
             let song = app.cur.song_doc.song();

@@ -1100,6 +1100,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         if let (Some(plan), Some(cursor)) = (&held_plan, pointer.pos) {
             plan.draw_label(ui, cursor, view, grid);
         }
+        step_input::draw_mark(app, ui, &shown, view, (ruler, grid));
         chord_strip::draw(app, ui, chord_lane, kbd.x, view);
         let strip = lyric_strip::Place { lane: lyric_lane, gutter_x: kbd.x, grid, view, style };
         lyric_strip::run(app, ui, strip, (lyric_track, &shown), &mut sung, notes, selected);
@@ -1542,6 +1543,8 @@ fn draw_snap_toolbar(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     );
     x += snap_draw_w + pad;
     harmony::draw_toggle(app, ui, Rect { x, y, w: 60.0, h }, &toggle_style);
+    x += 60.0 + pad;
+    step_input::draw_toggle(app, ui, Rect { x, y, w: step_input::TOGGLE_W, h }, &toggle_style);
 }
 
 /// 2 つ以上のトラックを出しているとき、右側へ出す凡例パネル。各行 = **1 トラック** = [色 swatch][トラック名][L ロック]。

@@ -287,6 +287,7 @@ impl AppData {
         self.cur.view.look.piano_roll_chord_guide = v.piano_roll_chord_guide;
         self.cur.view.look.piano_roll_lane = v.piano_roll_lane;
         self.cur.recording.snap_live_input = v.snap_live_input;
+        self.cur.recording.step_input = false;
         self.restore_chord_tools_view(v.chord_tools);
         // r.md #87: ランチャー帯。負の値 / NaN は「未設定」へ潰し、widget の既定幅に任せる
         // (壊れた保存値で帯が消える / 画面外へ飛ぶのを防ぐ)。

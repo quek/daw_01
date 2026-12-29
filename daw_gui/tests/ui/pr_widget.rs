@@ -1861,3 +1861,52 @@ fn 小さいグリッドでは_表示合わせを待つ間に描き続けない(
     frames(&mut app, small);
     assert!(app.cur.peph.pending_pianoroll_fit.is_none(), "開くクリップが替わったら、小さい間でも捨てる");
 }
+
+/// ステップ入力のスイッチを押すと、次に書く所に印が出る。書かない間 (切・再生中) は出ない。
+#[test]
+fn ステップ入力のスイッチと次に書く所の印() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
+    app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: 1, clip_id: 10 }]));
+    app.cur.recording.step_size_beats = 1.0;
+    let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
+    let mut host = UiHost::<AppData>::no_redraw();
+    let mut frame = |app: &mut AppData, pointer: PointerFrame| {
+        let mut scene = Scene::new();
+        host.set_palette(app.theme.core.clone());
+        host.frame(app, &mut scene, screen, FrameInput { pointer, ..FrameInput::default() }, |app, ui| {
+            let _ = piano_roll(app, ui, WIDGET_RECT);
+        });
+        scene
+    };
+    // 印の線の左端 (幅 2px の、録音の色の縦線)。
+    let mark = |app: &AppData, scene: &Scene| {
+        let red = app.theme.daw.record;
+        scene.primitives.iter().find_map(|p| match p {
+            daw_ui_renderer::Primitive::Rect(r) if r.fill == red && r.rect.w == 2.0 => Some(r.rect.x),
+            _ => None,
+        })
+    };
+    for _ in 0..3 {
+        frame(&mut app, PointerFrame::default());
+    }
+    let scene = frame(&mut app, PointerFrame::default());
+    assert_eq!(mark(&app, &scene), None, "切");
+    let at = scene.primitives.iter().find_map(|p| match p {
+        daw_ui_renderer::Primitive::Glyph(g) if &*g.text == "Step Input" => Some((g.left + 2.0, g.top + 2.0)),
+        _ => None,
+    });
+    let pointer = PointerFrame { pos: Some(at.expect("スイッチ")), ..PointerFrame::default() };
+    frame(&mut app, PointerFrame { primary_just_pressed: true, primary_pressed: true, ..pointer });
+    frame(&mut app, PointerFrame { primary_just_released: true, ..pointer });
+    assert!(app.cur.recording.step_input);
+    let scene = frame(&mut app, PointerFrame::default());
+    let first = mark(&app, &scene).expect("次に書く所");
+    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 });
+    let scene = frame(&mut app, PointerFrame::default());
+    let px_per_beat = app.piano_roll_view_state().zoom_x;
+    assert!((mark(&app, &scene).expect("進む") - first - px_per_beat).abs() < 0.5);
+    app.cur.transport.is_playing = true;
+    let scene = frame(&mut app, PointerFrame::default());
+    assert_eq!(mark(&app, &scene), None, "再生中");
+}

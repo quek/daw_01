@@ -244,6 +244,7 @@ mod tests {
             ("割る", "さ・く・ら・_", |app| split(app, 0.5)),
             ("ステップ入力", "さ・く・ら・_", |app| {
                 app.handle_event(AppEvent::SetClipSelection(vec![A]));
+                app.cur.recording.step_input = true;
                 (app.cur.recording.step_size_beats, app.cur.recording.step_cursor) = (0.25, Some((A, 1.5)));
                 app.step_input_note_on(64, 100);
             }),

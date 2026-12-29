@@ -69,6 +69,7 @@ use geometry::*;
 /// カーソルキー nudge (handler) の共有 SSoT。
 pub(crate) use geometry::{clamp_shared_pitch_delta, shared_slack};
 mod run;
+mod step_input;
 pub use run::{piano_roll, piano_roll_state_id};
 
 // ============================================================

@@ -1559,6 +1559,8 @@ pub enum AppEvent {
     /// Snap Live Input toggle。 transport bar の toggle で切替。 Undo 非対象、
     /// `ViewState` で保存。
     ToggleSnapLiveInput,
+    /// ステップ入力のスイッチ。 piano_roll header の toggle で切替。 Undo 非対象、 保存しない。
+    ToggleStepInput,
     /// piano_roll の Fold to Scale toggle。 piano_roll snap toolbar の「Fold」 button で
     /// 切替。 Undo 非対象、 `ViewState` で保存。
     ToggleFoldToScale,

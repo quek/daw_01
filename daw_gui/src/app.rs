@@ -1754,6 +1754,9 @@ impl AppData {
             AppEvent::ToggleSnapLiveInput => {
                 self.cur.recording.snap_live_input = !self.cur.recording.snap_live_input;
             }
+            AppEvent::ToggleStepInput => {
+                self.cur.recording.step_input = !self.cur.recording.step_input;
+            }
             AppEvent::ToggleFoldToScale => {
                 self.cur.view.look.piano_roll_fold = !self.cur.view.look.piano_roll_fold;
             }

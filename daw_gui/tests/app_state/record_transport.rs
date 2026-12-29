@@ -677,6 +677,7 @@ fn 焼き始めると録音を終え_押したままの音はそこまでの長�
         assert!(app.ui_ephemeral.status_message.contains(NOTE), "{what}: 終わりの文 {}", app.ui_ephemeral.status_message);
 
         // 弾き続けても、録っていたクリップを選んでいてもステップ入力にはならない。再生を止めたらステップ入力できる。
+        app.cur.recording.step_input = true;
         let clip_id = app.cur.song_doc.song().tracks[0].clips[0].id;
         app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: ids[0], clip_id }]));
         tick(&mut app, true, false, samples_at_beat(4.0));
@@ -911,6 +912,7 @@ fn 走り出す前に焼き始めても_弾いた音をステップ入力に回�
             })
         });
         let [audio, midi] = clips.expect("clips");
+        app.cur.recording.step_input = true;
         app.handle_event(AppEvent::SetClipSelection(vec![midi]));
         let staging = waiting.then(|| std::sync::Arc::new(std::sync::Mutex::new(daw_gui::app_types::AssetDecodeStaging { audio_remaining: 1, ..Default::default() })));
         app.cur.media.asset_decode = staging;
@@ -946,5 +948,57 @@ fn 走り出す前に焼き始めても_弾いた音をステップ入力に回�
         app.handle_event(AppEvent::Stop);
         tick(&mut app, false, false, 0);
         assert_eq!(play_note(&mut app), 1, "止めた後");
+    }
+}
+
+/// 録音ボタンもステップ入力のスイッチも入れずに弾いた音は、録音待機のトラックで鳴るだけで、止まっていても再生中でも曲を変えない。
+/// スイッチを入れたら、止まっている間だけ書く。MIDI デバイスも仮想鍵盤も同じ。
+#[test]
+fn 弾いただけでは曲を変えず_ステップ入力は入れて止まっている間だけ書く() {
+    use common::model::{Clip, ClipContent, ClipKey};
+    use daw_gui::event_virtual_keyboard::VirtualKeyboardEvent;
+
+    type Play = fn(bool) -> AppEvent;
+    let inputs: [(&str, Play); 2] = [
+        ("MIDI デバイス", |on| match on {
+            true => AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 },
+            false => AppEvent::MidiNoteOff { channel: 0, pitch: 64 },
+        }),
+        ("仮想鍵盤", |on| AppEvent::VirtualKeyboard(VirtualKeyboardEvent::MousePitch(on.then_some(64)))),
+    ];
+    for (name, play) in inputs {
+        let (mut app, mut audio_rx, _p) = build_app();
+        let track_id = arm_first_track(&mut app);
+        let clip = app.edit_song(|song| {
+            let content_id = song.alloc_content(ClipContent::Midi(Default::default()), "空".into());
+            let clip_id = song.place_clip(track_id, Clip { length_beats: 4.0, content_id, ..Clip::default() }).unwrap();
+            ClipKey { track_id, clip_id }
+        });
+        app.handle_event(AppEvent::SetClipSelection(vec![clip.expect("clip")]));
+        let mut played = |app: &mut AppData| {
+            drain(&mut audio_rx);
+            let before = app.cur.song_doc.edit_epoch();
+            app.handle_event(play(true));
+            app.handle_event(play(false));
+            let rang = drain(&mut audio_rx).iter().any(|m| matches!(m, AudioCommand::PreviewNoteOn { .. }));
+            assert!(rang, "{name}: いつでも鳴る");
+            app.cur.song_doc.edit_epoch() != before
+        };
+        assert!(!played(&mut app), "{name}: 切・停止中");
+        tick(&mut app, true, false, 0);
+        assert!(!played(&mut app), "{name}: 切・再生中");
+        app.handle_event(AppEvent::ToggleStepInput);
+        assert!(!played(&mut app), "{name}: 入・再生中");
+        tick(&mut app, false, false, 0);
+        assert!(played(&mut app), "{name}: 入・停止中");
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        assert!(app.cur.recording.requested && !app.cur.recording.live, "前提: 録音の始まりを待っている");
+        assert!(!played(&mut app), "{name}: 入・録音待ち");
+        app.handle_event(AppEvent::Stop);
+        app.handle_event(AppEvent::ToggleStepInput);
+        assert!(!played(&mut app), "{name}: 切に戻した");
+        app.handle_event(AppEvent::ToggleStepInput);
+        app.handle_event(AppEvent::New);
+        assert!(!app.cur.recording.step_input, "新しいタブは切から");
     }
 }

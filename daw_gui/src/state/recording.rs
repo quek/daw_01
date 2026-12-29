@@ -179,6 +179,9 @@ pub struct RecordingState {
     /// ピアノロールで掴んでいるノートの発音 (`handler::note_audition`)。session-only / Undo 対象外。
     pub drag_audition: Option<DragAuditionState>,
 
+    /// ステップ入力のスイッチ (ピアノロールの上の Step Input)。入っていて、止まっている間だけ書く (`AppData::step_input_cursor`)。曲にも
+    /// 設定にも残さず、いつも切から始める: 入れたままにして、後から弾いた音で知らないうちに曲が変わらないように。
+    pub step_input: bool,
     /// ステップ入力で次に書く所 (書いているクリップと、その中身の拍)。`None` や別のクリップなら、窓の頭から
     /// (`AppData::step_input_cursor`)。
     pub step_cursor: Option<(ClipKey, f64)>,

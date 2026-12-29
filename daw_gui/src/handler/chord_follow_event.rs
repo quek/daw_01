@@ -592,6 +592,7 @@ mod tests {
         let mut app = crate::test_support::headless_app();
         let (track_id, clips) = linked_triads(&mut app, ChordFollow::Narrow);
         app.cur.transport.playhead_beat = Some(0.0); // Am の上 (D は E へ寄る)
+        app.cur.recording.step_input = true;
         app.set_clip_selection(vec![crate::app::ClipKey { track_id, clip_id: clips[1] }]);
         app.cur.recording.step_cursor = Some((crate::app::ClipKey { track_id, clip_id: clips[1] }, 3.0)); // 拍 11 = F の箱 (D は C へ寄る)
         app.step_input_note_on(62, 100);
@@ -684,6 +685,7 @@ mod tests {
         let (track_id, clips) = linked_triads(&mut app, ChordFollow::Narrow);
         app.edit_song(|song| song.tracks.iter_mut().for_each(|t| t.armed = t.id == track_id));
         app.cur.transport.playhead_beat = Some(0.0); // Am の上 (D は E へ寄る)
+        app.cur.recording.step_input = true;
         app.set_clip_selection(vec![crate::app::ClipKey { track_id, clip_id: clips[1] }]);
         let monitored = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<common::protocol::AudioCommand>| -> Vec<u8> {
             std::iter::from_fn(|| rx.try_recv().ok())
