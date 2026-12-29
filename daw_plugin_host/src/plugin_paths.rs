@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 /// 順序は entry.h の記載順 → `CLAP_PATH` の順。 `CLAP_PATH` は仕様上ホストの
 /// 義務なので、 標準位置が 1 つも無くても必ず見る。
 pub fn clap_search_roots() -> Vec<PathBuf> {
-    let mut roots = standard_clap_roots();
+    let mut roots = if only_env_paths() { Vec::new() } else { standard_clap_roots() };
     roots.extend(env_path_list("CLAP_PATH"));
     existing_unique(roots)
 }
@@ -54,6 +54,12 @@ pub fn clap_search_roots() -> Vec<PathBuf> {
 /// 加えて nix の profile の `lib/vst3` ([`nix_profile_lib_dirs`]) と、`VST3_PATH` (`PATH` と同じ `:` 区切り) を見る。
 /// `VST3_PATH` は仕様には無いが DAW (Ardour / Carla) が読む慣習 (CLAP の `CLAP_PATH` と同じ役)。
 pub fn vst3_search_roots() -> Vec<PathBuf> {
+    let mut roots = if only_env_paths() { Vec::new() } else { standard_vst3_roots() };
+    roots.extend(env_path_list("VST3_PATH"));
+    existing_unique(roots)
+}
+
+fn standard_vst3_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(home) = dirs::home_dir() {
         roots.push(home.join(".vst3"));
@@ -68,8 +74,12 @@ pub fn vst3_search_roots() -> Vec<PathBuf> {
         roots.push(app_dir.join("vst3"));
     }
     roots.extend(nix_profile_lib_dirs().into_iter().map(|d| d.join("vst3")));
-    roots.extend(env_path_list("VST3_PATH"));
-    existing_unique(roots)
+    roots
+}
+
+/// 環境変数で挙げた場所だけを見るか ([`common::plugin_db::SCAN_ONLY_ENV_PATHS`])。
+fn only_env_paths() -> bool {
+    std::env::var_os(common::plugin_db::SCAN_ONLY_ENV_PATHS).is_some()
 }
 
 /// nix の profile の `lib` (module doc。存在するかは使う側が見る)。
@@ -111,6 +121,9 @@ fn user_name() -> Option<std::ffi::OsString> {
 pub fn lv2_search_path() -> Option<std::ffi::OsString> {
     if std::env::var_os("LV2_PATH").is_some() {
         return None;
+    }
+    if only_env_paths() {
+        return Some(std::ffi::OsString::new());
     }
     let mut roots = Vec::new();
     if let Some(home) = dirs::home_dir() {

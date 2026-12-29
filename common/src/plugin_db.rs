@@ -320,6 +320,10 @@ impl PluginDatabase {
     }
 }
 
+/// `daw_plugin_host --scan-plugins` に渡す環境変数。あれば標準の場所を見ず、`CLAP_PATH` / `VST3_PATH` / `LV2_PATH` に挙げた場所だけを
+/// 走査する (検証用の起動が、ユーザーの入れたプラグインを読み込まないように)。
+pub const SCAN_ONLY_ENV_PATHS: &str = "DAW01_SCAN_ONLY_ENV_PATHS";
+
 /// Standard cache location: `~/.local/share/daw_01/plugin_database.json`
 /// ([`crate::app_dirs::AppDirs::plugin_database`]).
 pub fn default_cache_path() -> Option<PathBuf> {

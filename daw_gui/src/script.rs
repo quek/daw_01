@@ -690,7 +690,8 @@ fn daw_app_set_render_ahead(_this: &JsValue, args: &[JsValue], _ctx: &mut Contex
 }
 
 /// `daw.appRescanPlugins()` — メニューの「プラグインを再走査」と同じ `AppEvent::RescanPluginDb`。
-/// 走査 / probe の子プロセスが daw_gui の終了と一緒に止まるかを、窓を出さずに確かめるのに使う。
+/// 走査 / probe の子プロセスが daw_gui の終了と一緒に止まるかを、窓を出さずに確かめるのに使う。script の起動では `CLAP_PATH` /
+/// `VST3_PATH` / `LV2_PATH` に挙げた場所しか走査しないので、渡さないと子はすぐ終わり、何も確かめたことにならない。
 fn daw_app_rescan_plugins(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     with_app(|app, _side, _io| app.handle_event(AppEvent::RescanPluginDb));
     Ok(JsValue::undefined())

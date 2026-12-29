@@ -238,6 +238,9 @@ fn main() -> Result<std::process::ExitCode> {
     if profile.background {
         daw_gui::background_run::lower_priority();
     }
+    if !interactive || profile.background {
+        daw_gui::background_run::mark_verification();
+    }
 
     // per-user データ root。検証用の起動 (`--script` / `--smoke-test[-text]`) はユーザーが使って
     // いる daw_gui と並んで走るので、recent / recovery / 取り込みキャッシュを一時 root に隔離する
@@ -287,7 +290,7 @@ fn main() -> Result<std::process::ExitCode> {
     let raise_listener = singleton.as_mut().and_then(daw_gui::single_instance::Guard::raise_listener);
     // 人が使う起動だけが実機の MIDI 機器を開く。検証用の起動が開くと、起動中のユーザーの daw_gui が使っている
     // Launchpad を DAW モードに入れ直して LED を上書きし、終わるときに Standalone へ戻す。
-    let opens_midi_devices = interactive && !profile.background;
+    let opens_midi_devices = !daw_gui::background_run::is_verification();
     let outcome = run_gui(
         bootstrap,
         cli.smoke_test,

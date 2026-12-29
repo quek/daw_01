@@ -25,8 +25,6 @@ pub(crate) async fn run(early: Early) -> Result<()> {
     let arg = |i: usize| args.get(i).cloned();
     common::client::outlive_session_signals();
     common::shmem::reclaim_orphans();
-    // 下のどのモードも、プラグインを読むのはこれより後。
-    crate::plugin_env::provide_libraries();
 
     // one-shot VST3 port-probe モード。 daw_gui の rescan が VST3 ごとに
     // このプロセスを使い捨てで起動し、 bus 構成から port 構成を得る。

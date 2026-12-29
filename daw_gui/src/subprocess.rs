@@ -82,6 +82,16 @@ fn run_capture_stdout(
 /// 終わった子の stdout を読み切るのを待つ上限 (孫がパイプを握っているときだけ、ここまで待つ)。
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
+/// daw_plugin_host の起動の共通部分。常駐・走査・probe のどれも必ずここから作る (プラグインを読み込むので、検証用の起動では
+/// ユーザーの画面から切り離す)。
+fn plugin_host_command() -> Result<std::process::Command> {
+    let mut cmd = std::process::Command::new(resolve_sibling_binary("daw_plugin_host")?);
+    if crate::background_run::is_verification() {
+        crate::background_run::detach_plugin_host_from_session(&mut cmd);
+    }
+    Ok(cmd)
+}
+
 /// daw_plugin_host を `--probe-vst3` / `--probe-clap` 使い捨て
 /// プロセスとして起動し、 プラグインの port 構成 (note in/out・audio out) を読む。
 /// **sync** (= rescan の std::thread から呼ぶので tokio Command は使わない)。
@@ -101,8 +111,7 @@ pub fn probe_plugin_ports(
         PluginFormat::Clap => "--probe-clap",
         PluginFormat::Builtin | PluginFormat::Lv2 => return None,
     };
-    let exe = resolve_sibling_binary("daw_plugin_host").ok()?;
-    let mut cmd = std::process::Command::new(&exe);
+    let mut cmd = plugin_host_command().ok()?;
     cmd.args([flag, &path.display().to_string(), target_id]);
     // stdout を並行 drain して読む (pipe-buffer deadlock 回避、 scan と共通経路)。
     let out = run_capture_stdout(cmd, TIMEOUT, "plugin port probe", job)?;
@@ -117,9 +126,11 @@ pub fn probe_plugin_ports(
 pub fn scan_plugins(job: &dyn JobDispatcher) -> Option<common::plugin_db::PluginDatabase> {
     // scan は多数のプラグインを load するので probe より長い timeout。
     const TIMEOUT: Duration = Duration::from_secs(120);
-    let exe = resolve_sibling_binary("daw_plugin_host").ok()?;
-    let mut cmd = std::process::Command::new(&exe);
+    let mut cmd = plugin_host_command().ok()?;
     cmd.args(["--scan-plugins"]);
+    if crate::background_run::is_verification() {
+        cmd.env(common::plugin_db::SCAN_ONLY_ENV_PATHS, "1");
+    }
     // stdout を並行 drain して読む。 旧実装は wait 完了後に read していたため、
     // plugin DB JSON が pipe buffer を超える (プラグイン多数の) 環境で子が write で
     // block → timeout まで cold-start が deadlock していた (H1)。
@@ -151,9 +162,11 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let path = resolve_sibling_binary(name)?;
-    tracing::info!(binary = %path.display(), "spawning child process");
-    let mut cmd = Command::new(&path);
+    let mut cmd = match name {
+        "daw_plugin_host" => Command::from(plugin_host_command()?),
+        _ => Command::new(resolve_sibling_binary(name)?),
+    };
+    tracing::info!(binary = %cmd.as_std().get_program().display(), "spawning child process");
     cmd.args(args);
     // Wayland の本体のエディタは、plugin_host の中の入れ子 compositor に出して本体の子にする (docs/plan_wayland_native.md)。
     if name == "daw_plugin_host" && !crate::display_backend::is_headless() {
@@ -169,7 +182,7 @@ where
     // launcher の activation token は本体窓の前面化のための 1 回きりの値。子へ渡さない
     // (winit の `reset_activation_token_env` は `env::remove_var` でマルチスレッドでは安全でないので使わない)。
     cmd.env_remove("XDG_ACTIVATION_TOKEN").env_remove("DESKTOP_STARTUP_ID");
-    job.spawn(cmd).with_context(|| format!("failed to spawn {}", path.display()))
+    job.spawn(cmd).with_context(|| format!("failed to spawn {name}"))
 }
 
 fn resolve_sibling_binary(name: &str) -> Result<PathBuf> {
