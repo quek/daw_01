@@ -89,6 +89,31 @@ fn テンポのカーブの上で録った音は_そのままなら_raw_と違�
     assert!(play_from(&raw, &src, 0.0, blocks) != play_from(&stretch, &src, 0.0, blocks), "カーブを変えれば伸び縮みする");
 }
 
+/// カーブの上で録った音を鳴らしたままカーブを変えると、エンジンへ替わる間の素通しも、いま鳴っている素材から続く。
+#[test]
+fn 鳴らしたままカーブを変えても_続きの素材から替わる() {
+    use AutomationCurve::Linear;
+    // 左 = 素材の位置、右 = 1。
+    let frames = u64::from(ENGINE_SR) * 6;
+    let plane = (0..frames).map(|i| i as f32 / frames as f32).collect();
+    let samples = vec![plane, vec![1.0; frames as usize]];
+    let src = Arc::new(AudioSourceBuffer { origin: ORIGIN.into(), sample_rate: ENGINE_SR, channels: 2, frames, samples });
+    let mut song = Scene { tempo: Some((90.0, 150.0)), ..Scene::new(whole(&src, StretchMode::Raw), Arc::clone(&src)) }.song();
+    set_tempo(&mut song, &[(0.0, 90.0, Linear), (8.0, 150.0, Linear)]);
+    let span = song.natural_span(Some(0.0), ENGINE_SR, 0, src.frames);
+    song.tracks[0].clips[0].length_beats = span.length_beats;
+    let event = event_of(&mut song);
+    (event.stretch_mode, event.beat_markers, event.event_length_beats) = (StretchMode::Stretch, span.markers, span.length_beats);
+    let mut edited = song.clone();
+    set_tempo(&mut edited, &[(0.0, 90.0, Linear), (8.0, 120.0, Linear)]);
+    let mut player = Player::new(&song, &src);
+    (0..200).for_each(|_| drop(player.next(&song, 512, 0, None)));
+    player.edit(&edited, &src);
+    let out = player.next(&edited, 512, 0, None);
+    let at = f64::from(out[0] / out[1]) * frames as f64;
+    assert!((at - 200.0 * 512.0).abs() < 100.0, "替わり始めに {at} を鳴らした (続きは {})", 200 * 512);
+}
+
 /// ゆるい坂の上で録った短い音は、直線とほとんど変わらないので印が付かない。それでも、テンポがそのままなら Raw と同じ。
 #[test]
 fn ゆるい坂の上で録った印の無い音も_raw_と違わない() {
