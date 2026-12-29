@@ -723,6 +723,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             typing_focus: &mut typing_focus,
             undo_to_app: &mut undo_to_app,
             typing_line: &mut typing_line,
+            commit_typing: false,
             text_metrics: &mut self.text_metrics,
             font_system,
             shortcut_map: &self.shortcut_map,
@@ -939,6 +940,8 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     pub(crate) undo_to_app: &'a mut bool,
     /// 打っている欄が複数行の文の 1 行なら、前の行につなぐ所にカーソルがあるか (その欄が毎フレーム宣言する)。
     pub(crate) typing_line: &'a mut Option<bool>,
+    /// [`Ui::commit_typing`] の合図。
+    pub(crate) commit_typing: bool,
     /// M14 Phase 58: text shape による実 advance 計算器 (`Ui::measure_text` 経由でアクセス)。
     pub(crate) text_metrics: &'a mut TextMetrics,
     /// 測定用 FontSystem (frame ごとに注入される)。`Ui::measure_text` が `text_metrics` と
@@ -1769,6 +1772,15 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 毎フレーム宣言する ([`crate::TextInputStyle::undo_to_app_until_edited`])。
     pub(crate) fn pass_undo_to_app(&mut self) {
         *self.undo_to_app = true;
+    }
+
+    /// focus のある文字の欄に、いまの文を確定として返させる ([`crate::TextInputResponse::blurred`])。focus も、日本語入力の
+    /// 変換中の字も、そのまま残る。
+    ///
+    /// 欄を離れずに押せる「保存」などのキーが、打ちかけの文も対象にするために使う。**このフレームに、これより後に描く欄**に効くので、
+    /// 欄より先に呼び、続く操作は [`Ui::push_epilogue_edit`] で積む (欄の確定の Edit より後に適用される)。
+    pub fn commit_typing(&mut self) {
+        self.commit_typing = true;
     }
 
     /// 文字の欄が focus 中に毎フレーム呼ぶ。次のフレームは「入力中」になり、文字になるキーと typing-only の shortcut

@@ -116,6 +116,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
         ui.drop_ongoing_input();
     }
     give_escape_to_field(app, ui);
+    dispatch_file_keys(app, ui);
     transport::draw(app, ui, transport_rect);
 
     // inspector を左カラムにフル高さで配置し、 その右 (右カラム) を上から アレンジ / Mixer / エディタ の段に
@@ -773,22 +774,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // shortcut を押しても sync_vocal_metadata で再 flush が走るので、
     // 「再 synth したい」 場合は notes 編集すれば trigger される。
 
-    // ----- File -----
-    on_shortcut(ui, "new", AppEvent::New);
-    // `docs/plan_project_tabs.md` §5.3: タブの切替 / 閉じる。ドラッグ中の Ctrl+Tab は
-    // handler 側がアレンジの運搬に昇格させる (Q10)。
-    on_shortcut(ui, "daw.tab_next", AppEvent::Tab(TabEvent::Next));
-    on_shortcut(ui, "daw.tab_prev", AppEvent::Tab(TabEvent::Prev));
-    dispatch_close_keys(app, ui);
-    on_shortcut(ui, "open", AppEvent::Open);
-    on_shortcut(ui, "save", AppEvent::Save);
-    on_shortcut(ui, "save_as", AppEvent::SaveAs);
+    // ----- File (保存・終了・タブなどは `dispatch_file_keys`) -----
     on_shortcut(ui, "daw.export_wav", AppEvent::ExportWav);
-    // r.md #61: Ctrl+Q。File > 終了 / ✕ / Alt+F4 と同じ `AppEvent::Quit` に合流する。
-    if ui.take_shortcut("quit") {
-        tracing::info!("quit shortcut (Ctrl+Q) taken");
-        push_event(ui, AppEvent::Quit(crate::shutdown::QuitRequest::USER));
-    }
     // ----- Edit -----
     // undo/redo は daw_gui の SongDoc snapshot が SSoT (AppEvent::Undo/Redo → song_doc.undo())。
     // lib 側 undo は S4a で撤去したので、ここで shortcut を拾って自前 undo に流すのが最終形。
@@ -1193,6 +1180,40 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     dispatch_escape_key(app, ui);
 }
 
+/// プロジェクトを保存する・離れるキー。打ちかけの欄の字も入るように、**どの欄よりも先に**呼び、操作は欄の確定の後に回す。
+fn dispatch_file_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    // ラウドネスの解析中は Esc のほかを通さない (`dispatch_shortcuts` の冒頭)。
+    if app.loudness_in_progress() {
+        return;
+    }
+    let keys = [
+        ("new", AppEvent::New),
+        // `docs/plan_project_tabs.md` §5.3: ドラッグ中の Ctrl+Tab は handler 側がアレンジの運搬に昇格させる (Q10)。
+        ("daw.tab_next", AppEvent::Tab(TabEvent::Next)),
+        ("daw.tab_prev", AppEvent::Tab(TabEvent::Prev)),
+        ("open", AppEvent::Open),
+        ("save", AppEvent::Save),
+        ("save_as", AppEvent::SaveAs),
+        // r.md #61: File > 終了 / ✕ / Alt+F4 と同じ `AppEvent::Quit` に合流する。
+        ("quit", AppEvent::Quit(crate::shutdown::QuitRequest::USER)),
+    ];
+    for (name, event) in keys {
+        if ui.take_shortcut(name) {
+            commit_typed_field(app, ui);
+            ui.push_epilogue_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
+        }
+    }
+    dispatch_close_keys(app, ui);
+}
+
+/// 打ちかけの欄に、いまの字を確定させる。歌詞の欄は打つたびに字を控えていて、[`AppData::write_typed_lyric`] が書く。
+fn commit_typed_field(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    let peph = &app.cur.peph;
+    if peph.lyric_strip.edit.is_none() && peph.lyric_sheet.is_empty() {
+        ui.commit_typing();
+    }
+}
+
 /// Ctrl+W は focus のある浮かぶ画面 (プラグインのエディタの中で押したときと同じ)、無ければプロジェクトのタブを閉じる。
 /// Ctrl+Shift+W は開いている画面を全部閉じる。転送対象なので、エディタの窓で押しても同じ経路に合流する (r.md #55)。
 fn dispatch_close_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
@@ -1200,10 +1221,8 @@ fn dispatch_close_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
     if !one && !all {
         return;
     }
-    if ui.focused_floating_window().is_some() && let Some(field) = ui.focused_widget() {
-        // 画面と一緒に消える数値の欄に、打ちかけの値を確定させる (✕ を押したときと同じ)。
-        ui.clear_focus_if_focused(field);
-    }
+    // 画面やタブと一緒に消える欄に、打ちかけの字を確定させる。
+    commit_typed_field(app, ui);
     if one {
         match device_windows::focused(app, ui.focused_floating_window()) {
             Some(device_id) => {

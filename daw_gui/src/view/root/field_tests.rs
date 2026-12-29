@@ -12,6 +12,7 @@ use crate::app::{ClipKey, NoteKey};
 
 mod lyric_reopen;
 mod lyric_wait;
+mod typed_fields;
 
 const SCREEN: PhysicalSize = PhysicalSize { width: 1600, height: 900 };
 const CLIP: ClipKey = ClipKey { track_id: 1, clip_id: 10 };
