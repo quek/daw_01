@@ -697,7 +697,9 @@ pub(super) struct LauncherSessions {
 /// 使うと、セルの右半分で 1 列右にゴーストが出て、まだ実体の無い右の列には一生出ない
 /// (落とすと `ensure_scene_at` が実体化するので、**見えている位置と落ちる位置が食い違う**)。
 /// 行はセルを持てる行だけ (マスター行 / グループ行 / レーン行は落とす側が拒否する)。
-pub(super) fn xfer_slot_at(f: &ArrangementFrame<'_>, pos: (f32, f32)) -> Option<(ArrangementRowKey, u32)> {
+///
+/// 行の `None` = 最後の行より下の余白。
+pub(super) fn xfer_slot_at(f: &ArrangementFrame<'_>, pos: (f32, f32)) -> Option<(Option<ArrangementRowKey>, u32)> {
     if f.launcher.grid.w <= 0.0 || !f.launcher.grid.contains(pos.0, pos.1) {
         return None;
     }
@@ -711,6 +713,5 @@ pub(super) fn xfer_slot_at(f: &ArrangementFrame<'_>, pos: (f32, f32)) -> Option<
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let col = rel.floor() as u32;
-    let row = layout::row_at_y(f, pos.1)?.key;
-    Some((row, col))
+    Some((layout::row_at_y(f, pos.1).map(|r| r.key), col))
 }

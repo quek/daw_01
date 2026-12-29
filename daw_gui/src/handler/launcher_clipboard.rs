@@ -115,6 +115,13 @@ impl AppData {
         let media = &imported;
         let mut made: Vec<LauncherCellKey> = Vec::new();
         let scales = self.lane_scales(rows.iter().copied().filter_map(LauncherRow::lane_key));
+        // 置けない分は、シーンを実体化する前に外す (後で外すと、貼れていないのにシーンだけ増え、undo もできない —
+        // `edit_song_checked` は snapshot を捨てるだけで巻き戻さない)。
+        let placed: Vec<(LauncherRow, &LauncherCellCopy)> = cells
+            .iter()
+            .filter_map(|cc| Some((*rows.get(base_row + cc.row_offset as usize)?, cc)))
+            .filter(|(row, cc)| self.can_put_cell(matches!(cc.cell, LauncherCellPayload::Track(_)), *row))
+            .collect();
         self.edit_song_checked(|song| {
             // 別プロジェクトからなら媒体を先に取り込む (content の source_id を張り替える)。
             let media_remap = if same_project {
@@ -126,30 +133,7 @@ impl AppData {
                 common::model::ContentId,
                 common::model::ContentId,
             > = std::collections::HashMap::new();
-            for cc in &cells {
-                let Some(row) = rows.get(base_row + cc.row_offset as usize).copied() else {
-                    continue;
-                };
-                // 種別が合わない (MIDI セル → オートメーションレーン行) 組み合わせは
-                // **列を実体化する前**に弾く。後で弾くと、貼れなかったのに列だけが
-                // 増えた状態が残る (`edit_song_checked` は snapshot を捨てるだけで
-                // 編集を巻き戻さない)。
-                let compatible = matches!(
-                    (&cc.cell, row),
-                    (LauncherCellPayload::Track(_), LauncherRow::Track(_))
-                        | (LauncherCellPayload::Lane(_), LauncherRow::Lane(_))
-                );
-                if !compatible {
-                    continue;
-                }
-                // **行がセルを持てるかも列を実体化する前に確かめる。** 後で失敗すると
-                // 「貼れていないのに列だけ増え、undo もできない」状態が残る
-                // (`edit_song_checked` は snapshot を捨てるだけで巻き戻さない)。
-                if !crate::handler::launcher_cells::row_accepts_cells(song, row)
-                    || row.lane_key().is_some_and(|lane| !scales.contains_key(&lane))
-                {
-                    continue;
-                }
+            for &(row, cc) in &placed {
                 let scene_id = song.ensure_scene_at(dest.scene_index + cc.scene_offset as usize);
                 let ctx = PasteCtx {
                     same_project,

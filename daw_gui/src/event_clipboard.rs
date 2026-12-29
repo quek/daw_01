@@ -78,8 +78,8 @@ pub enum ClipPasteDest {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CellPasteDest {
     Cell(LauncherFocus),
-    /// 行の無い余白: 末尾に新しいトラックを作り、その行の `scene_index` 列に置く。
-    NewTrack { scene_index: usize },
+    /// 行の無い余白: 末尾に新しいトラックを `count` 本作り、1 本目の `scene_index` のシーンを左上にして置く。
+    NewTracks { count: usize, scene_index: usize },
 }
 
 impl ClipboardEvent {

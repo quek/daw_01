@@ -206,7 +206,7 @@ fn clip_payload(
 
 /// 運んでいるランチャーのセル群を envelope に写す (copy と同じ写し)。
 ///
-/// **行差だけは表示行 (`f.rows`) の差に直して運ぶ。** `launcher_cells_copy` の行差は
+/// **行差だけは表示行 (`f.rows`) の、同じ種類の行どうしの差に直して運ぶ (`session_drop::carried_row_offset`)。** `launcher_cells_copy` の行差は
 /// 曲の全行 (`all_launcher_rows`) の index 差 (Ctrl+C / Ctrl+V が畳み方に依らず
 /// 同じ行へ貼るための基準) だが、持ち込みのゴーストも着地も **見えている行**で解く
 /// (`docs/plan_project_tabs.md` §5.6)。直さないと、畳んだグループや展開したレーンの
@@ -218,19 +218,13 @@ fn cell_payload(
 ) -> Option<ProjectTransferPayload> {
     let mut copy = app.launcher_cells_copy(cells)?;
     let all = app.all_launcher_rows();
-    let visible_of = |row: crate::event_launcher::LauncherRow| -> Option<usize> {
-        let key = match row {
-            crate::event_launcher::LauncherRow::Track(id) => ArrangementRowKey::Track(id),
-            crate::event_launcher::LauncherRow::Lane(k) => ArrangementRowKey::Lane(k),
-        };
-        f.rows.iter().position(|r| r.key == key)
-    };
+    let rows: Vec<_> = f.rows.iter().map(|r| crate::view::launcher_bridge::row_of(r.key)).collect();
     // 原点 = 掴んだ群の一番上の行 (`launcher_cells_copy` の row_offset の基準)。
     let min_all = cells.iter().filter_map(|c| all.iter().position(|r| *r == c.row())).min()?;
-    let base_visible = visible_of(*all.get(min_all)?)?;
+    let base = *all.get(min_all)?;
     for c in &mut copy {
         let all_i = usize::try_from(min_all as i64 + c.row_offset).ok()?;
-        c.row_offset = visible_of(*all.get(all_i)?)? as i64 - base_visible as i64;
+        c.row_offset = crate::view::session_drop::carried_row_offset(&rows, base, *all.get(all_i)?)?;
     }
     let mut envelope =
         app.envelope_with_media(crate::clipboard::ClipboardPayload::LauncherCells(copy));

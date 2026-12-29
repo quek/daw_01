@@ -216,8 +216,6 @@ pub fn clips_from_cells(cells: &[LauncherCellCopy]) -> Vec<ClipCopy> {
     out
 }
 
-/// アレンジのクリップ群をセルの並びに写す: 行 = 元のトラック相対、列 = 同じトラック内の
-/// 開始拍順 (左から 0, 1, 2, ...)。ローンチ設定は既定。
 /// 行の無い余白へ落としたときの、各クリップの **新しいトラックの並び順**
 /// (`docs/plan_project_tabs.md` §5.6)。
 ///
@@ -229,15 +227,20 @@ pub fn clips_from_cells(cells: &[LauncherCellCopy]) -> Vec<ClipCopy> {
 /// この 1 本を共有する — 別々に数えると見えている行と落ちる行がずれる。
 #[must_use]
 pub fn dense_row_ranks(clips: &[ClipCopy]) -> Vec<usize> {
-    let mut rows: Vec<i64> = clips.iter().map(|c| c.track_offset).collect();
-    rows.sort_unstable();
-    rows.dedup();
-    clips
-        .iter()
-        .map(|c| rows.iter().position(|r| *r == c.track_offset).unwrap_or(0))
-        .collect()
+    dense_ranks(&clips.iter().map(|c| c.track_offset).collect::<Vec<_>>())
 }
 
+/// 相異なる行差を昇順に並べた順位 ([`dense_row_ranks`])。
+#[must_use]
+pub fn dense_ranks(offsets: &[i64]) -> Vec<usize> {
+    let mut rows = offsets.to_vec();
+    rows.sort_unstable();
+    rows.dedup();
+    offsets.iter().map(|o| rows.iter().position(|r| r == o).unwrap_or(0)).collect()
+}
+
+/// アレンジのクリップ群をセルの並びに写す: 行 = 元のトラック相対、列 = 同じトラック内の
+/// 開始拍順 (左から 0, 1, 2, ...)。ローンチ設定は既定。
 pub fn cells_from_clips(clips: &[ClipCopy]) -> Vec<LauncherCellCopy> {
     let mut order: Vec<usize> = (0..clips.len()).collect();
     order.sort_by(|&a, &b| {

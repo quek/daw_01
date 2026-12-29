@@ -7,19 +7,16 @@
 //! 捨てる (= キャンセル)。`arrangement_view.rs` の外に置くのはファイル budget
 //! (不変条件 9) のため。
 
-use daw_ui_core::{Edit, Ui};
+use daw_ui_core::Ui;
 use daw_ui_renderer::Rect;
 
-use crate::app::{AppData, AppEvent};
+use crate::app::AppData;
 use crate::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
-use crate::clipboard::{ClipboardPayload, cells_from_clips, clips_from_cells};
-use crate::event_clipboard::{CellPasteDest, ClipPasteDest, ClipboardEvent, PasteContent, PasteOrigin};
+use crate::clipboard::{ClipboardPayload, clips_from_cells};
+use crate::event_clipboard::{ClipPasteDest, PasteContent};
 use crate::event_launcher::LauncherRow;
-use crate::state::LauncherFocus;
-use crate::event_sampler::SamplerEvent;
-use crate::state::midi_capture::{MIDI_CAPTURE_DRAG_KIND, MidiCaptureDragPayload};
-use crate::state::sampler::{SAMPLER_DRAG_KIND, SamplerDragPayload};
 use crate::view::arrangement_view::file_drop_target;
+use crate::view::session_drop::{self, paste_from_tab};
 use crate::view::track_gap::track_bands;
 use crate::widgets::arrangement::ArrangementResponse;
 
@@ -57,7 +54,7 @@ pub(crate) fn take_capture_drops(
     if !in_launcher && !canvas_area.contains(pos.0, pos.1) {
         return;
     }
-    if kind != Some(SAMPLER_DRAG_KIND) && kind != Some(MIDI_CAPTURE_DRAG_KIND) {
+    if !session_drop::is_capture_drag(ui) {
         return;
     }
     let Some(target) = file_drop_target(app, resp, pos) else {
@@ -67,27 +64,7 @@ pub(crate) fn take_capture_drops(
     };
     let raw = scroll_beat + ((pos.0 - canvas_area.x) as f64 / zoom as f64);
     let target_beat = Some(arr_snap.snap_beat(raw.max(0.0), /* alt: */ false, zoom));
-    if let Some(p) = ui.take_drag_payload::<SamplerDragPayload>(SAMPLER_DRAG_KIND) {
-        let (start_frame, end_frame) = (p.start_frame, p.end_frame);
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Sampler(SamplerEvent::Drop {
-                start_frame,
-                end_frame,
-                target,
-                target_beat,
-            }));
-        }));
-    } else if let Some(p) = ui.take_drag_payload::<MidiCaptureDragPayload>(MIDI_CAPTURE_DRAG_KIND) {
-        let (start_ns, end_ns) = (p.start_ns, p.end_ns);
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Sampler(SamplerEvent::MidiDrop {
-                start_ns,
-                end_ns,
-                target,
-                target_beat,
-            }));
-        }));
-    }
+    session_drop::drop_capture(ui, Some(target), target_beat);
 }
 
 /// `docs/plan_project_tabs.md` §5.6: 別のタブから運んできたクリップ / トラックを落とす。
@@ -161,11 +138,9 @@ fn take_project_transfer_drop(
             let dest = ClipPasteDest::Track(track_id);
             ui.push_edit(paste_from_tab(PasteContent::Clips { clips, automation: None, source_project_id: src_pid, media, dest, at }));
         }
-        crate::clipboard::ClipboardPayload::Tracks(payload) => {
-            // 落とした行の直上へ。余白なら末尾 (`paste_tracks_at` は未知の id を末尾扱いする)。
-            let above = hovered_row.and_then(|i| rows.get(i)).map_or(u32::MAX, |(id, _)| *id);
-            let payload = crate::clipboard::sanitize_tracks(payload.clone());
-            ui.push_edit(paste_from_tab(PasteContent::Tracks { payload, source_project_id: src_pid, media, above }));
+        crate::clipboard::ClipboardPayload::Tracks(_) => {
+            // 落とした行の直上へ。余白なら末尾。
+            session_drop::drop_tracks(app, ui, &p, hovered_row.and_then(|i| rows.get(i)).map(|(id, _)| *id));
         }
         _ => {}
     }
@@ -249,30 +224,15 @@ fn drop_into_new_tracks(
     }));
 }
 
-/// 別のタブから運んだものを貼る `Edit` (`handle_event` を通す = 1 undo step + 操作名)。
-fn paste_from_tab(content: PasteContent) -> Edit<AppData> {
-    Edit::mutate(move |app: &mut AppData| {
-        app.handle_event(AppEvent::Clipboard(ClipboardEvent::Paste { content, origin: PasteOrigin::OtherTab }));
-    })
-}
-
-/// §5.6: ランチャー帯 (セッション) へ落とす。クリップは **その行 × 列のセル** に
-/// (同じトラックの複数クリップは開始拍順に右の列へ)、トラックはその行の直上に貼る。
-/// 格子の外 (停止列 / 見出し / つかみ代) はファイル drop と同じく何も置かない。
-/// 行の無い下の余白なら一番下に新しいトラックを作ってそのセルに置く
-/// (`ImportTrackTarget::NewTrack`、ファイル drop と同じ約束)。
+/// §5.6: ランチャー帯 (セッション) へ落とす。クリップとセルは指した行 × 列のセルに、トラックはその行の直上に貼る
+/// (規則は [`session_drop`])。格子の外 (停止列 / 見出し / つかみ代) はファイル drop と同じく何も置かない。
 fn take_project_transfer_drop_on_launcher(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
     resp: &ArrangementResponse,
     pos: (f32, f32),
 ) {
-    // 行と列は **帯が返した行の y 帯 / 列幅** で解く (ゴースト `launcher::xfer` と同じ
-    // 1 本 = `launcher_bridge::cell_slot_at`)。`file_drop_target` と違って
-    // 「セルを置けない行 (マスター / グループ) の上」でも落とし自体は成立させる —
-    // 複数行を運んでいるとき、その行より下の行にはゴーストが出ているので、ここで
-    // 弾くと「プレビューが出ているのに何も貼られない」になる。
-    let Some((row, scene_index)) = crate::view::launcher_bridge::cell_slot_at(resp, pos) else {
+    let Some(at) = crate::view::launcher_bridge::cell_point(app, resp, pos) else {
         tracing::info!(?pos, "project transfer released on the launcher band outside the grid; dropped");
         ui.cancel_drag();
         return;
@@ -280,85 +240,9 @@ fn take_project_transfer_drop_on_launcher(
     let Some(p) = ui.take_drag_payload::<ProjectTransferPayload>(PROJECT_XFER_DRAG_KIND) else {
         return;
     };
-    let src_pid = app.paste_source(p.envelope.source());
-    let media = p.envelope.media.clone();
-    tracing::info!(?pos, ?row, scene_index, project = app.pk().0, "project transfer dropped on launcher");
-    let cells = match &p.envelope.payload {
-        // セル → セル (同じ相対配置で)。クリップはセルの並びに写してから同じ経路へ。
-        ClipboardPayload::LauncherCells(cells) => cells.clone(),
-        ClipboardPayload::Clips(clips) => cells_from_clips(clips),
-        ClipboardPayload::Tracks(payload) => {
-            // 行の直上へ (行の無い余白なら末尾)。レーン行はその親トラックの上。
-            let above = row.map_or(u32::MAX, |k| match k {
-                crate::widgets::arrangement::ArrangementRowKey::Track(id) => id,
-                crate::widgets::arrangement::ArrangementRowKey::Lane(l) => l.track,
-            });
-            let payload = crate::clipboard::sanitize_tracks(payload.clone());
-            ui.push_edit(paste_from_tab(PasteContent::Tracks { payload, source_project_id: src_pid, media, above }));
-            return;
-        }
-        _ => return,
-    };
-    let cells = crate::clipboard::sanitize_launcher_cells(cells);
-    let Some(row) = row else {
-        // 行が 1 つも無い下の余白: 一番下に新しいトラックを作り、その行に載る
-        // セル (行差 0) だけ置く (下に行が無いので他は行き先が無い)。
-        let cells: Vec<_> = cells.into_iter().filter(|c| c.row_offset == 0).collect();
-        if cells.is_empty() {
-            return;
-        }
-        // 上と同じ: トラックを足す編集と貼る編集で 1 undo 手。
-        let dest = CellPasteDest::NewTrack { scene_index: scene_index as usize };
-        ui.push_edit(paste_from_tab(PasteContent::LauncherCells { cells, source_project_id: src_pid, media, dest }));
-        return;
-    };
-    let Some((cells, dest_row)) = retarget_cells(app, resp, row, cells) else {
-        return;
-    };
-    let dest = CellPasteDest::Cell(LauncherFocus { row: dest_row, scene_index: scene_index as usize });
-    ui.push_edit(paste_from_tab(PasteContent::LauncherCells { cells, source_project_id: src_pid, media, dest }));
+    tracing::info!(?pos, ?at, project = app.pk().0, "project transfer dropped on launcher");
+    // レーン行はその親トラックの上。
+    session_drop::drop_tracks(app, ui, &p, at.row.map(|r| r.track_id()));
+    let rows: Vec<LauncherRow> = resp.rows.iter().map(|r| crate::view::launcher_bridge::row_of(r.key)).collect();
+    session_drop::drop_cells(app, ui, &p, &rows, at);
 }
-
-/// 帯の **表示行**で解いた着地先を、`paste_launcher_cells` が使う
-/// **曲の全行 (`all_launcher_rows`) の相対 index** へ翻訳する。
-///
-/// payload の `row_offset` は「元タブの表示行の差」(`widgets::arrangement::xfer`)。
-/// ポインタの行から表示行で各セルの着地行を決め (ゴースト `launcher::xfer::target_slots`
-/// と同じ規則)、その行を全行の並びで数え直す。行き先の行が画面に無い / セルを置けない
-/// セルは落とす。戻り値は `(書き換えた写し, 貼り付けの基準行)`。
-fn retarget_cells(
-    app: &AppData,
-    resp: &ArrangementResponse,
-    hovered: crate::widgets::arrangement::ArrangementRowKey,
-    cells: Vec<crate::clipboard::LauncherCellCopy>,
-) -> Option<(Vec<crate::clipboard::LauncherCellCopy>, LauncherRow)> {
-    let bands = &resp.launcher.row_bands;
-    let base = bands.iter().position(|(k, _)| *k == hovered)?;
-    let song = app.cur.song_doc.song();
-    let all = app.all_launcher_rows();
-    // 表示行 → 全行の index (セルを置けない行は `None`)。
-    let all_index_of = |visible: i64| -> Option<usize> {
-        let idx = usize::try_from(visible).ok()?;
-        let row = crate::view::launcher_bridge::row_of(bands.get(idx)?.0);
-        if !crate::handler::launcher_cells::row_accepts_cells(song, row) {
-            return None;
-        }
-        all.iter().position(|r| *r == row)
-    };
-    // 基準行 = 一番上の着地行 (ポインタの行がセルを置けないこともあるので、置ける
-    // 行の中から採る — ゴーストもその行にだけスロットを描いている)。
-    let placed: Vec<(usize, crate::clipboard::LauncherCellCopy)> = cells
-        .into_iter()
-        .filter_map(|c| all_index_of(base as i64 + c.row_offset).map(|i| (i, c)))
-        .collect();
-    let anchor = placed.iter().map(|(i, _)| *i).min()?;
-    let out = placed
-        .into_iter()
-        .map(|(i, mut c)| {
-            c.row_offset = i as i64 - anchor as i64;
-            c
-        })
-        .collect();
-    Some((out, *all.get(anchor)?))
-}
-

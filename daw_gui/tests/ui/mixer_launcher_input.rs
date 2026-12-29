@@ -1045,3 +1045,192 @@ fn 面が消えても掴みは終わる() {
         assert!(g.ghosts(&scene, false).is_empty(), "Esc: {esc}");
     }
 }
+
+impl Grid {
+    /// 長さ 1 秒の WAV を `pos` に落とす。
+    fn drop_wav(&mut self, dir: &std::path::Path, pos: (f32, f32)) {
+        let path = dir.join("loop.wav");
+        let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+        (0..48_000).for_each(|i| wav.write_sample((i % 100) as i16).unwrap());
+        wav.finalize().unwrap();
+        self.app.cur.song_doc.file_path = Some(dir.join("proj.daw"));
+        self.input(FrameInput {
+            file_drop: Some(daw_ui_core::DroppedFiles { paths: vec![path], position: pos }),
+            ..FrameInput::default()
+        });
+    }
+
+    /// 札 `kind` の `payload` を運んでいる 1 フレーム。
+    fn hold_payload<T: std::any::Any + Send + Sync>(&mut self, kind: &'static str, payload: T, pos: (f32, f32)) -> Scene {
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: W, height: H };
+        let pointer = PointerFrame { pos: Some(pos), primary_pressed: true, ..PointerFrame::default() };
+        self.host.frame(&mut self.app, &mut scene, screen, FrameInput { pointer, ..FrameInput::default() }, |app, ui| {
+            ui.begin_drag(kind, payload);
+            daw_gui::view::root::build_root(app, ui, screen);
+        });
+        scene
+    }
+
+    fn track_names(&self) -> Vec<String> {
+        self.app.cur.song_doc.song().tracks.iter().map(|t| t.name.clone()).collect()
+    }
+
+    /// 入る境目の縦線の中心 x。
+    fn insert_lines(&self, scene: &Scene) -> Vec<f32> {
+        let fill = self.app.theme.core.accent_line_on(self.app.theme.core.panel);
+        scene.iter_rects().filter(|r| r.fill == fill && r.rect.w == 3.0 && r.rect.h > 100.0).map(|r| r.rect.x + 1.5).collect()
+    }
+}
+
+/// ファイルは、格子のセルならその行のセルに、列と列の間・最後の列の右なら新しいトラックのセルになる。フェーダーの上・
+/// グループの列・ボタンの段では何も起きない。曲の長さは伸びない。
+#[test]
+fn ファイルを格子に落とす() {
+    // (落とす点, 入るトラックの位置, 新しいトラックか, シーン)。
+    type Case = (fn(&Grid) -> (f32, f32), Option<(usize, bool, usize)>);
+    let cases: [Case; 7] = [
+        (|g| g.at(3, 2, 40.0), Some((3, false, 2))),
+        (|g| g.at(3, 5, 40.0), Some((3, false, 5))),
+        (|g| (g.at(1, 0, 0.0).0 + 84.0 - 80.0 - 2.0, g.at(1, 1, 0.0).1), Some((1, true, 1))),
+        (|g| (g.scene_x - 30.0, g.at(0, 1, 0.0).1), Some((4, true, 1))),
+        (|g| (g.at(3, 0, 40.0).0, g.buttons_y()), None),
+        (|g| (g.at(3, 0, 40.0).0, g.buttons_y() + 200.0), None),
+        (|g| g.head(1), None),
+    ];
+    for (i, (pos, want)) in cases.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Grid::open();
+        let pos = pos(&g);
+        g.drop_wav(dir.path(), pos);
+        let song = g.app.cur.song_doc.song();
+        let audio = |c: &common::model::SessionClip| matches!(song.clip_contents[&c.clip.content_id], common::model::ClipContent::Audio(_));
+        let landed = song.tracks.iter().enumerate().find_map(|(t, track)| {
+            let cell = track.session_clips.iter().find(|c| audio(c))?;
+            Some((t, song.tracks.len() == 5, song.scene_index(cell.scene_id).unwrap()))
+        });
+        assert_eq!(landed, want, "{i}: {pos:?} {}", g.app.ui_ephemeral.status_message);
+        assert_eq!(song.length_beats, 32.0);
+        assert!(song.tracks.iter().all(|t| t.clips.is_empty()), "アレンジには置かない");
+        assert!(want.is_some() || song.tracks.len() == 4);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = Grid::open();
+    g.app.edit_song(|song| song.track_by_id_mut(2).unwrap().parent_group_id = Some(1));
+    let before = g.app.cur.song_doc.song().clone();
+    g.drop_wav(dir.path(), g.at(0, 0, 40.0));
+    assert_eq!(*g.app.cur.song_doc.song(), before, "グループの列");
+}
+
+/// MIDI Capture の範囲も同じ所へ落ちる。列の間へ運んでいる間は、並べ替えと同じ縦線が出る。
+#[test]
+fn 弾いた音の範囲を格子に落とす() {
+    use daw_gui::state::midi_capture::{MIDI_CAPTURE_DRAG_KIND, MidiCaptureDragPayload};
+    for between in [false, true] {
+        let mut g = Grid::open();
+        let now = g.app.midi_capture.now_ns();
+        g.app.midi_capture.note_on(now - 2_000_000_000, 0, 60, 100, None);
+        g.app.midi_capture.note_off(now - 1_500_000_000, 0, 60, None);
+        let payload = MidiCaptureDragPayload { start_ns: now - 2_000_000_000, end_ns: now };
+        let (x, y) = g.at(1, 2, 0.0);
+        let to = if between { (x + 2.0, y) } else { (x + 40.0, y) };
+        let scene = g.hold_payload(MIDI_CAPTURE_DRAG_KIND, payload, to);
+        assert_eq!(g.insert_lines(&scene).len(), usize::from(between));
+        g.release(to);
+        let song = g.app.cur.song_doc.song();
+        assert_eq!(song.tracks.len(), if between { 5 } else { 4 }, "{}", g.app.ui_ephemeral.status_message);
+        let cell = song.tracks[1].session_clip(3).expect("3 行目のセル");
+        assert!(cell.clip.length_beats > 0.0 && song.length_beats == 32.0);
+    }
+}
+
+/// 別のタブから運んだセルは、ゴーストの出たセルに独立した写しで入る。トラックは指した列の左 (フェーダーの上でも)、
+/// 最後の列の右なら末尾に入る。
+#[test]
+fn 別のタブから運んで格子に落とす() {
+    use daw_gui::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
+    let payload = |json: &str| {
+        let mut envelope = daw_gui::clipboard::ClipboardEnvelope::from_json(json).expect("写し");
+        envelope.source_project_id = u64::MAX;
+        ProjectTransferPayload { envelope, grab_beat_offset: 0.0, grab_track_offset: 0 }
+    };
+    let mut g = Grid::open();
+    g.select_both();
+    let (json, _) = g.app.copy_launcher_cells_clip().expect("コピーできる");
+    let to = g.at(2, 2, 40.0);
+    let scene = g.hold_payload(PROJECT_XFER_DRAG_KIND, payload(&json), to);
+    assert_eq!(independent_ghosts(&g, &scene), 2);
+    g.release(to);
+    assert_eq!(g.cells(), cells(&[(2, 0, "Bright"), (3, 1, "Dark"), (3, 2, "Bright"), (4, 3, "Dark")]));
+    let song = g.app.cur.song_doc.song();
+    let bright: Vec<u32> = song.tracks[1..3].iter().filter_map(|t| t.session_clips.iter().find(|c| song.clip_content_names[&c.clip.content_id] == "Bright")).map(|c| c.clip.content_id).collect();
+    assert_ne!(bright[0], bright[1], "独立した写し");
+
+    // フェーダーの上では、セルは何も起きない。
+    let before = g.cells();
+    let fader = (to.0, g.buttons_y() + 200.0);
+    g.hold_payload(PROJECT_XFER_DRAG_KIND, payload(&json), fader);
+    g.release(fader);
+    assert_eq!(g.cells(), before);
+
+    for (pos, at) in [(fader, 2), ((g.at(1, 0, 40.0).0, g.at(1, 0, 40.0).1), 1), ((g.scene_x - 30.0, fader.1), 4)] {
+        let mut g = Grid::open();
+        g.app.copy_tracks(vec![3]);
+        let json = g.app.ui_ephemeral.pending_clipboard_write.take().expect("写し");
+        let scene = g.hold_payload(PROJECT_XFER_DRAG_KIND, payload(&json), pos);
+        assert_eq!(g.insert_lines(&scene).len(), 1);
+        g.release(pos);
+        let names = g.track_names();
+        assert_eq!(names.len(), 5);
+        let mut rest = names.clone();
+        rest.remove(at);
+        assert_eq!(rest, ["T1", "T2", "T3", "T4"], "{at} の位置に入る: {names:?}");
+    }
+}
+
+/// 別のタブから運ぶ 2 トラック分のセルは、相手がオートメーションのレーンを開いていても、隣のトラックに入る (レーンを行に
+/// 数えない)。最後の列の右では、要る本数の新しいトラックになる。どちらもゴーストの出た通りに落ち、取り消しは 1 回。
+#[test]
+fn 別のタブの複数トラックのセルを落とす() {
+    use daw_gui::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
+    enum To {
+        Mixer,
+        Band,
+        PastLast,
+    }
+    for to in [To::Mixer, To::Band, To::PastLast] {
+        let mut g = Grid::open();
+        g.select_both();
+        let (json, _) = g.app.copy_launcher_cells_clip().expect("コピーできる");
+        let mut envelope = daw_gui::clipboard::ClipboardEnvelope::from_json(&json).expect("写し");
+        envelope.source_project_id = u64::MAX;
+        let lane = serde_json::json!({ "id": 1, "target": { "TrackBuiltin": "Volume" }, "default_value": 1.0 });
+        g.app.edit_song(|song| song.track_by_id_mut(1).unwrap().automation_lanes.push(serde_json::from_value(lane).unwrap()));
+        g.app.cur.view.look.expanded_automation_tracks.insert(1);
+        g.app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+        let y = g.arranger_y("T1");
+        let grid = g.app.cur.peph.launcher_pane_rect;
+        let original = cells(&[(2, 0, "Bright"), (3, 1, "Dark")]);
+        let (pos, added) = match to {
+            To::Mixer => (g.at(0, 2, 40.0), [(1, 2, "Bright"), (2, 3, "Dark")]),
+            To::Band => ((grid.x + 40.0, y), [(1, 0, "Bright"), (2, 1, "Dark")]),
+            To::PastLast => ((g.scene_x - 100.0, g.at(0, 2, 0.0).1), [(5, 2, "Bright"), (6, 3, "Dark")]),
+        };
+        let payload = ProjectTransferPayload { envelope, grab_beat_offset: 0.0, grab_track_offset: 0 };
+        let scene = g.hold_payload(PROJECT_XFER_DRAG_KIND, payload, pos);
+        assert_eq!(independent_ghosts(&g, &scene), 2);
+        g.release(pos);
+        let mut want = [original.clone(), cells(&added)].concat();
+        want.sort();
+        assert_eq!(g.cells(), want);
+        g.app.handle_event(daw_gui::app::AppEvent::Undo);
+        assert_eq!((g.cells(), g.track_names().len()), (original, 4));
+    }
+}
+
+/// 独立した写しのゴーストの数。
+fn independent_ghosts(g: &Grid, scene: &Scene) -> usize {
+    let s = daw_gui::widgets::arrangement::ArrangementStyle::from_theme(&g.app.theme);
+    scene.iter_rects().filter(|r| r.border == s.clip_clone_indep_border && r.fill.a > 0.0 && r.fill.a < 1.0).count()
+}

@@ -1,14 +1,15 @@
 //! ファイル drop の **行の境目** (Bitwig と同じく、トラックとトラックの間に落とすと
-//! そこに新しいトラックを作る)。アレンジのレーンとランチャー帯が同じ判定・同じ見せ方を
-//! 共有する。
+//! そこに新しいトラックを作る)。アレンジのレーン・ランチャー帯・Mixer の格子 (列の境目) が
+//! 同じ判定を共有する。
 
 use common::model::{Song, TrackSlot};
 use daw_ui_core::Ui;
 use daw_ui_renderer::Rect;
 
 use crate::app::AppData;
-use crate::state::midi_capture::MIDI_CAPTURE_DRAG_KIND;
-use crate::state::sampler::SAMPLER_DRAG_KIND;
+use crate::view::mixer_columns::{MixerColumn, MixerColumns, STRIP_GAP};
+use crate::view::mixer_launcher::GridPlace;
+use crate::widgets::arrangement::launcher::build::arrangement_row_key;
 use crate::widgets::arrangement::{ArrangementResponse, ArrangementRowKey, ArrangementStyle};
 
 /// 境目とみなす幅 (境目の上下それぞれ)。
@@ -85,12 +86,26 @@ pub(crate) fn launcher_gap_at(app: &AppData, resp: &ArrangementResponse, y: f32)
     gap_at_y(app.cur.song_doc.song(), &bands, resp.launcher.grid_rect, y)
 }
 
+/// Mixer の格子の、トラックの列と列の境目と、その画面 x。列の並びを縦横入れ替えて同じ判定に通す (レーンの列は持ち主の
+/// トラックの帯に入る)。1 本目の左は、横スクロールで切れていなければ境目。
+pub(crate) fn mixer_gap_at(app: &AppData, columns: &MixerColumns, place: GridPlace, x: f32) -> Option<(TrackSlot, f32)> {
+    let band = |c: &MixerColumn| {
+        let r = Rect { x: 0.0, y: place.origin_x + c.x - STRIP_GAP * 0.5, w: 1.0, h: c.w + STRIP_GAP };
+        (arrangement_row_key(c.row), r)
+    };
+    let bands = fold_lane_rows(columns.scrolled.iter().map(band));
+    let cut = place.origin_x < place.grid.x - 0.5;
+    let left = if cut { place.grid.x } else { place.grid.x - GAP_HIT_PX };
+    let area = Rect { x: 0.0, y: left, w: 1.0, h: place.grid.x + place.grid.w - left };
+    gap_at_y(app.cur.song_doc.song(), &bands, area, x)
+}
+
 /// ファイル / サンプラー / MIDI Capture を運んでいる境目に横線を出す (落とすとそこに新しい
 /// トラックができる合図)。3 つとも着地は `file_drop_target` で解くので、合図も揃える。
 /// ランチャー帯の上なら帯の格子の幅、レーンの上ならレーンの幅で引く。見た目はトラックの
 /// 並べ替え / タブ間の持ち込みの挿入線と同じ (`ArrangementStyle::reorder_drop_indicator`)。
 pub(crate) fn draw_drop_gap(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
-    let capture_drag = matches!(ui.dragging_kind(), Some(SAMPLER_DRAG_KIND | MIDI_CAPTURE_DRAG_KIND));
+    let capture_drag = crate::view::session_drop::is_capture_drag(ui);
     let pos = ui.file_hover_pos().or_else(|| ui.pointer().pos.filter(|_| capture_drag));
     let Some((x, y)) = pos else { return };
     let pane = resp.launcher.pane_rect;
