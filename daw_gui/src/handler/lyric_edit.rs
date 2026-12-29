@@ -253,7 +253,10 @@ impl AppData {
             let (text, start) = lyric_lines::write_line(&c.lyric_text, edit.place, typed);
             // 空にした行は消えるので、同じ所の、まだ無い行になる (終わりの行だったなら、本文の終わり)。
             let place = if typed.trim().is_empty() { LinePlace::New(start.min(text.len())) } else { LinePlace::Line(start) };
-            self.set_clip_lyric_text(edit.clip, text.clone());
+            // 変わっていなければ書かない (書くと漢字の読みを聞き直し、読みを待つ書き出しが始まらない)。
+            if text != c.lyric_text {
+                self.set_clip_lyric_text(edit.clip, text.clone());
+            }
             // 断られたら、欄が指す行は元のまま。
             if midi(self.cur.song_doc.song(), edit.clip).is_some_and(|c| c.lyric_text == text) {
                 (edit.place, edit.body) = (place, text);

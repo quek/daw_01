@@ -109,6 +109,18 @@ impl Screen {
         self.frame(FrameInput::default());
     }
 
+    /// 歌声トラックを Bounce できる形にする: 曲は `dir` に保存済みで、VOICEVOX は読み込み済み。返り値はその device。
+    fn load_voicevox(&mut self, dir: &std::path::Path) -> u64 {
+        self.app.cur.song_doc.file_path = Some(dir.join("song.daw"));
+        let device = self.app.cur.song_doc.song().tracks[0].devices[0].id();
+        let loaded = crate::device_addr::LoadedDeviceInfo {
+            plugin_id_str: common::plugin_db::BUILTIN_ID_VOICEVOX.into(),
+            token: common::protocol::InstanceToken(1),
+        };
+        self.app.cur.pipc.loaded_devices.insert(device, loaded);
+        device
+    }
+
     /// 日本語入力から届いた字。
     fn compose(&mut self, ev: ImeEvent) {
         self.frame(FrameInput { ime: vec![ev], ..FrameInput::default() });
@@ -532,13 +544,7 @@ fn 打ったまま描き始めても_打った字は残る() {
 fn 合成を待つ間に打った字は_合成し直してから焼く() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Screen::vocal("あさ", 4, EditorTab::Clip);
-    s.app.cur.song_doc.file_path = Some(dir.path().join("song.daw"));
-    let device = s.app.cur.song_doc.song().tracks[0].devices[0].id();
-    let loaded = crate::device_addr::LoadedDeviceInfo {
-        plugin_id_str: common::plugin_db::BUILTIN_ID_VOICEVOX.into(),
-        token: common::protocol::InstanceToken(1),
-    };
-    s.app.cur.pipc.loaded_devices.insert(device, loaded);
+    let device = s.load_voicevox(dir.path());
     s.app.bounce_clips(CLIP, crate::app_types::BounceMode::InPlace);
     let waiting = |s: &Screen| s.app.cur.pipc.pending_vocal_synth_bounce.is_some();
     assert!(waiting(&s), "{}", s.app.ui_ephemeral.status_message);
@@ -566,6 +572,34 @@ fn 漢字の読みが届いてから描き始める() {
     let (project, queried) = (s.app.cur.key, vec!["朝".to_string()]);
     s.app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::ReadingsLoaded { project, readings: Vec::new(), queried, answered: true }));
     assert!(s.app.offline_render_busy(), "{}", s.app.ui_ephemeral.status_message);
+}
+
+/// 読みの取れない字を打った欄を開いたままでも、聞いた答えが返れば Bounce は始まる (聞き直して待ち続けない)。
+#[test]
+fn 読みの取れない字を打ったままでも_bounce_は始まる() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Screen::vocal("あさ", 4, EditorTab::Clip);
+    s.load_voicevox(dir.path());
+    s.click_strip("さ");
+    s.key(PhysicalKey::Char('X'));
+    s.app.bounce_clips(CLIP, crate::app_types::BounceMode::InPlace);
+    assert!(s.app.cur.transport.pending_render.is_some(), "読みを待つ: {}", s.app.ui_ephemeral.status_message);
+    let (project, queried) = (s.app.cur.key, s.app.voicevox.lyric_reading_inflight.keys().cloned().collect());
+    s.app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::ReadingsLoaded { project, readings: Vec::new(), queried, answered: true }));
+    assert!(s.app.cur.transport.pending_render.is_none() && s.app.cur.pipc.pending_vocal_synth_bounce.is_some());
+    assert!(s.editing());
+}
+
+/// 書き出しをやめた後に合成の終わりの知らせが届いても、打ちかけの字は曲に入らない。Esc で取り消せる。
+#[test]
+fn 待っていない合成の知らせでは_打ちかけの字を書かない() {
+    let mut s = Screen::vocal("あさ", 4, EditorTab::Clip);
+    let device = s.app.cur.song_doc.song().tracks[0].devices[0].id();
+    s.click_strip("さ");
+    s.key(PhysicalKey::Char('X'));
+    s.app.vocal_synth_ready(device, s.app.cur.pipc.vocal_synth_request, true);
+    s.key(PhysicalKey::Escape);
+    assert_eq!((s.lyric_text().as_str(), s.editing()), ("あさ", false));
 }
 
 /// 開くファイルを選んでいる間に打った続きの字も、選んだ曲のタブに替わる前に曲へ入る。
