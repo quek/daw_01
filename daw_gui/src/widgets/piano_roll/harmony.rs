@@ -293,23 +293,3 @@ pub(super) fn guide_fills(p: &crate::theme::Palette, bg: Color) -> (Color, Color
     };
     (reach(GUIDE_TONE_CONTRAST), reach(GUIDE_ROOT_CONTRAST))
 }
-
-/// snap toolbar の「Chord」トグル (色分け + 構成音のガイドの ON/OFF。見方の都合なので dirty は立てない)。
-pub(super) fn draw_toggle(
-    app: &AppData,
-    ui: &mut daw_ui_core::ui::Ui<'_, AppData>,
-    rect: Rect,
-    style: &daw_ui_core::ToggleButtonStyle,
-) {
-    ui.toggle_button_at("pr_chord_guide", "Chord", rect, app.cur.view.look.piano_roll_chord_guide, style, |on| {
-        daw_ui_core::edit::Edit::mutate(move |app: &mut AppData| app.cur.view.look.piano_roll_chord_guide = on)
-    });
-    // 「鳴る音で確定」(Q5): 追従するトラックのクリップを開いているときだけ、トグルの右隣に出す。
-    // 選んだノートだけ (無ければ表示中のクリップの鳴るノート全部) の書いた音を、薄い枠の位置へ書き換える。
-    if app.can_freeze_shown_pitch() {
-        let freeze = Rect { x: rect.x + rect.w + 4.0, w: 84.0, ..rect };
-        ui.toggle_button_at("pr_freeze_pitch", "鳴る音で確定", freeze, false, style, |_| {
-            daw_ui_core::edit::Edit::mutate(|app: &mut AppData| app.freeze_shown_pitch())
-        });
-    }
-}

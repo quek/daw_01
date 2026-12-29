@@ -22,7 +22,7 @@
 
 /// これが `1` のプロセスは、音を描くスレッドを実時間スケジューリングへ入れない。ユーザーが使っている DAW と
 /// 並んで走る検証用の起動 (`daw_gui::background_run`) と、cargo から起こすもの全部 (`.cargo/config.toml` の `[env]`。
-/// daw_gui は子へ渡す値を自分で決めるので、`make run` の DAW は RT に入る) に立つ。
+/// daw_gui は子へ渡す値を自分で決めるので、人が起動した DAW は RT に入る) に立つ。
 pub const NO_REALTIME_ENV: &str = "DAW01_NO_REALTIME";
 
 static NO_REALTIME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

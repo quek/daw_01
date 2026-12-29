@@ -10,6 +10,9 @@ use daw_ui_renderer::{Primitive, Scene};
 
 use crate::app::{ClipKey, NoteKey};
 
+mod lyric_reopen;
+mod lyric_wait;
+
 const SCREEN: PhysicalSize = PhysicalSize { width: 1600, height: 900 };
 const CLIP: ClipKey = ClipKey { track_id: 1, clip_id: 10 };
 
@@ -95,6 +98,12 @@ impl Screen {
         let at = self.find(text);
         assert_eq!(at.len(), 1, "「{text}」は画面に 1 つ: {at:?}");
         self.click(at[0]);
+    }
+
+    /// 歌詞タブの、`text` の行を押す (1 行だけの歌詞は、アレンジのクリップの名前にも出る。歌詞タブはその下)。
+    fn click_row(&mut self, text: &str) {
+        let at = *self.find(text).last().unwrap_or_else(|| panic!("歌詞タブに「{text}」が無い"));
+        self.click(at);
     }
 
     fn key(&mut self, physical_key: PhysicalKey) {
@@ -486,7 +495,7 @@ fn 歌詞の帯で保存してから字を戻す() {
 /// 空行の下の最後の行を空にして保存し、打ち直してから前の行につないでも、打った字は残る。
 #[test]
 fn 空にして保存した最後の行に打ち直してつなぐ() {
-    for (text, joined) in [("う\n\nいえ", "うx\n"), ("\nいえ", "x")] {
+    for (text, joined) in [("う\n\nいえ", "う\nx"), ("\nいえ", "x")] {
         let mut s = Screen::vocal(text, 4, EditorTab::Clip);
         // 1 字だけの行の字は、アレンジのクリップの名前にも出る。
         s.click_strip("え");
@@ -500,6 +509,129 @@ fn 空にして保存した最後の行に打ち直してつなぐ() {
         s.key(PhysicalKey::Enter);
         assert_eq!(s.lyric_text(), joined, "{text:?}");
     }
+}
+
+/// 空行の下の最後の行を空にして保存し、打ち直しても、間の空行は残る。
+#[test]
+fn 空にして保存した最後の行に打ち直しても_間の空行は残る() {
+    for tab in [EditorTab::Clip, EditorTab::Lyrics] {
+        for (text, want) in [("う\n\nいえ", "う\n\nx"), ("\nいえ", "\nx")] {
+            let mut s = Screen::vocal(text, 4, tab);
+            match tab {
+                EditorTab::Clip => s.click_strip("え"),
+                _ => s.click_row("いえ"),
+            }
+            s.key(PhysicalKey::End);
+            s.key(PhysicalKey::Backspace);
+            s.key(PhysicalKey::Backspace);
+            s.app.write_typed_lyric();
+            s.key(PhysicalKey::Char('X'));
+            s.key(PhysicalKey::Enter);
+            assert_eq!(s.lyric_text(), want, "{tab:?} {text:?}");
+        }
+    }
+}
+
+/// 歌詞タブで打ったまま保存・終了・タブの切り替えをしても、打った字は曲に入る。
+#[test]
+fn 歌詞タブで打ったまま欄を離れても_打った字は残る() {
+    let dir = tempfile::tempdir().unwrap();
+    let typing = || {
+        let mut s = Screen::vocal("あさ\nひる", 4, EditorTab::Lyrics);
+        s.app.cur.song_doc.file_path = Some(dir.path().join("song.daw"));
+        s.app.cur.song_doc.mark_saved();
+        s.click_text("ひる");
+        s.key(PhysicalKey::End);
+        s.key(PhysicalKey::Char('X'));
+        assert_eq!(s.lyric_text(), "あさ\nひる", "打っている間は書かない");
+        s
+    };
+    let mut s = typing();
+    s.key_with(PhysicalKey::Char('S'), CTRL);
+    assert_eq!(s.lyric_text(), "あさ\nひるx", "保存");
+    s.key(PhysicalKey::Char('Y'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ\nひるxy", "続けて打てる");
+
+    let mut s = typing();
+    s.app.handle_event(AppEvent::Quit(crate::shutdown::QuitRequest::USER));
+    assert!(s.app.ui_ephemeral.dirty_guard.is_some(), "終了: 保存するかを聞く");
+    assert_eq!(s.lyric_text(), "あさ\nひるx");
+
+    let mut s = typing();
+    s.key_with(PhysicalKey::Char('N'), CTRL);
+    s.key_with(PhysicalKey::Tab, CTRL);
+    assert_eq!(s.lyric_text(), "あさ\nひるx", "別のプロジェクトのタブ");
+
+    let mut s = typing();
+    s.app.show_editor_tab(EditorTab::Clip);
+    s.settle();
+    assert_eq!(s.lyric_text(), "あさ\nひるx", "エディタの別のタブ");
+}
+
+/// 歌詞タブのまだ無い行 (末尾の欄・分けて開いた空の行) に打っている途中で保存しても、足される行は 1 つ。
+#[test]
+fn 歌詞タブの足す行で保存して続けて打つ() {
+    let x = PhysicalKey::Char('X');
+    let go_on = |mut s: Screen, saved: &str, done: &str| {
+        s.key(x);
+        s.app.write_typed_lyric();
+        assert_eq!(s.lyric_text(), saved);
+        s.compose(ImeEvent::Preedit { text: "そら".into(), cursor: None });
+        s.app.write_typed_lyric();
+        s.compose(ImeEvent::Commit("空".into()));
+        s.key(PhysicalKey::Char('Y'));
+        s.app.write_typed_lyric();
+        s.key(PhysicalKey::Backspace);
+        s.key(PhysicalKey::Enter);
+        assert_eq!(s.lyric_text(), done);
+    };
+    let mut s = Screen::vocal("あさ\nひる", 6, EditorTab::Lyrics);
+    let (number, line) = (*s.find("+").last().unwrap(), s.find("ひる")[0]);
+    s.click((line.0, number.1));
+    go_on(s, "あさ\nひる\nx", "あさ\nひる\nx空");
+
+    let mut s = Screen::vocal("あさ\nひる", 6, EditorTab::Lyrics);
+    s.click_text("あさ");
+    s.key(PhysicalKey::End);
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    go_on(s, "あさ\nx\nひる", "あさ\nx空\nひる");
+}
+
+/// 歌詞タブで、保存の後に打った字を戻せば、戻したとおりに入る。Esc で取り消した字は、後の保存でも入らない。
+#[test]
+fn 歌詞タブで保存してから字を戻す() {
+    let mut s = Screen::vocal("あさ", 2, EditorTab::Lyrics);
+    s.click_row("あさ");
+    s.key(PhysicalKey::End);
+    s.key(PhysicalKey::Char('X'));
+    s.app.write_typed_lyric();
+    s.key(PhysicalKey::Backspace);
+    s.click_away();
+    assert_eq!(s.lyric_text(), "あさ");
+
+    s.click_row("あさ");
+    s.key(PhysicalKey::Char('X'));
+    s.key(PhysicalKey::Escape);
+    s.app.write_typed_lyric();
+    assert_eq!(s.lyric_text(), "あさ");
+}
+
+/// 歌詞タブの真ん中の行を空にして保存しても、欄は同じ所に残り、打ち直せる。
+#[test]
+fn 歌詞タブの行を空にして保存し_打ち直す() {
+    let mut s = Screen::vocal("あさ\nひる\nよる", 6, EditorTab::Lyrics);
+    s.click_text("ひる");
+    s.key(PhysicalKey::End);
+    s.key(PhysicalKey::Backspace);
+    s.key(PhysicalKey::Backspace);
+    s.app.write_typed_lyric();
+    assert_eq!(s.lyric_text(), "あさ\nよる");
+    s.key(PhysicalKey::Char('X'));
+    s.app.write_typed_lyric();
+    s.key(PhysicalKey::Char('Y'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ\nxy\nよる");
 }
 
 /// 曲に書けない間 (焼き込み・書き出し) に保存しても、足している途中の行が、今ある行を指さない。

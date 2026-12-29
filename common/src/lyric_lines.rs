@@ -12,7 +12,8 @@ use crate::lyric_text::{LyricUnit, UnitKind, parse};
 pub enum LinePlace {
     /// この位置 (byte) にある行。
     Line(usize),
-    /// まだ無い行。この位置から始まる行の手前に入る (本文の長さなら、終わりに足す)。
+    /// まだ無い行。この位置から始まる行の手前に入る (本文の長さなら、終わりに足す。それより先なら、終わりの空の行を埋めずに、その
+    /// 下に足す)。
     New(usize),
 }
 
@@ -72,14 +73,40 @@ pub fn write_line(text: &str, place: LinePlace, new: &str) -> (String, usize) {
             out.insert_str(at, &format!("{new}\n"));
             (out, at)
         }
-        LinePlace::New(_) => {
-            if !out.is_empty() && !out.ends_with('\n') {
+        LinePlace::New(at) => {
+            if at > text.len() || !out.is_empty() && !out.ends_with('\n') {
                 out.push('\n');
             }
             let start = out.len();
             out.push_str(new);
             (out, start)
         }
+    }
+}
+
+/// 欄で確定した文 `typed` を `place` に書いた本文と、書いた後の行。空のままの行 (連の区切り) は、打って消しただけなので残す。字のある行を
+/// 空にしたら、その行は消え、同じ所のまだ無い行を指す。
+#[must_use]
+pub fn retype_line(text: &str, place: LinePlace, typed: &str) -> (String, LinePlace) {
+    let blank = |line: &str| line.trim().is_empty();
+    if matches!(place, LinePlace::Line(_)) && blank(typed) && blank(line_text(text, place)) {
+        return (text.to_string(), place);
+    }
+    let (text, start) = write_line(text, place, typed);
+    (text, if blank(typed) { LinePlace::New(start) } else { LinePlace::Line(start) })
+}
+
+/// 行 `wrote` を書いて本文が `delta` byte 伸びたときの、ほかの行 `place` の行き先。
+#[must_use]
+pub fn after_write(place: LinePlace, wrote: LinePlace, delta: isize) -> LinePlace {
+    let (LinePlace::Line(edited) | LinePlace::New(edited)) = wrote;
+    let moved = |at: usize| {
+        let below = at > edited || at == edited && matches!(wrote, LinePlace::New(_));
+        if below { at.saturating_add_signed(delta) } else { at }
+    };
+    match place {
+        LinePlace::Line(at) => LinePlace::Line(moved(at)),
+        LinePlace::New(at) => LinePlace::New(moved(at)),
     }
 }
 
@@ -91,7 +118,7 @@ pub fn split_line(text: &str, place: LinePlace, typed: &str, at: usize) -> LineE
     if tail.is_empty() {
         let (text, start) = write_line(text, place, head);
         let next = if head.trim().is_empty() { start } else { start + head.len() + 1 };
-        return LineEdit { open: LinePlace::New(next.min(text.len())), text, caret: 0 };
+        return LineEdit { text, open: LinePlace::New(next), caret: 0 };
     }
     if head.trim().is_empty() {
         let (text, start) = write_line(text, place, tail);
@@ -160,11 +187,11 @@ pub fn follow(old: &str, new: &str, place: LinePlace, caret: usize) -> (LinePlac
         Some(i).filter(|i| *i < head || blank && *i == head)
     };
     if let Some(k) = kept {
-        let at = start(&b, k).min(new.len());
+        let at = start(&b, k);
         return if blank { (LinePlace::New(at), 0) } else { (LinePlace::Line(at), caret.min(a[i].len())) };
     }
     let tail = tail.min(a.len().min(b.len()) - head);
-    let top = start(&b, head).min(new.len());
+    let top = start(&b, head);
     if head + tail == b.len() {
         return (LinePlace::New(top), 0);
     }
@@ -265,6 +292,9 @@ mod tests {
         assert_eq!((write("あ", 0, ""), write("", 0, "え"), write("あ", 1, "え")), (String::new(), "え".into(), "あ/え".into()));
         assert_eq!(write("あ", 1, " "), "あ");
         assert_eq!(write_line("あ\nい", LinePlace::New(4), "え").0, "あ\nえ\nい");
+        // 終わりの空の行の下に足す。
+        assert_eq!(write_line("あ\n", LinePlace::New(5), "え"), ("あ\n\nえ".into(), 5));
+        assert_eq!(write_line("", LinePlace::New(1), "え"), ("\nえ".into(), 1));
     }
 
     #[test]
@@ -281,6 +311,7 @@ mod tests {
         assert_eq!(split("あ/いう", 1, "|いう"), "あ/+|/いう", "頭なら、空の行を手前に開く");
         assert_eq!(split("あ", 1, "い|う"), "あ/い/|う", "まだ無い行も分けられる");
         assert_eq!(split("あ", 1, "|"), "あ/+|");
+        assert_eq!(split("あ//い", 2, "|"), "あ//+|", "手前の空の行は残る");
         // 漢字の並びは打った所、漢字とルビの途中は境目。
         assert_eq!(split("雪空", 0, "雪|空"), "雪/|空");
         assert_eq!(split("明日(あした)は", 0, "明|日(あした)は"), "+|/明日(あした)は");
@@ -329,7 +360,8 @@ mod tests {
         assert_eq!(to("あ/いえ", 1, 0, "あ/いう/いえ"), "あ/いう/|いえ");
         assert_eq!(to("あ/ら/ら/う", 2, 0, "あ/ら/う"), "あ/|ら/う");
         assert_eq!(follow("あ\nいう\nいえ", "あ\nいえ", LinePlace::New(11), 0), (LinePlace::New(4), 0));
-        assert_eq!(follow("あ\nい", "あ", LinePlace::New(7), 0), (LinePlace::New(3), 0));
+        assert_eq!(follow("あ\nい", "あ", LinePlace::New(8), 0), (LinePlace::New(4), 0));
+        assert_eq!(follow("あ\n\nい", "あ\n", LinePlace::Line(5), 0), (LinePlace::New(5), 0), "終わりの空の行の下");
         // まだ無い行。
         for (typed, len) in [("x", 1), ("よ", 3)] {
             let old = format!("あさ{typed}\nひる");

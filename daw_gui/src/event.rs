@@ -1559,6 +1559,8 @@ pub enum AppEvent {
     /// Snap Live Input toggle。 transport bar の toggle で切替。 Undo 非対象、
     /// `ViewState` で保存。
     ToggleSnapLiveInput,
+    /// ステップ入力のスイッチ。 piano_roll header の toggle で切替。 Undo 非対象、 保存しない。
+    ToggleStepInput,
     /// piano_roll の Fold to Scale toggle。 piano_roll snap toolbar の「Fold」 button で
     /// 切替。 Undo 非対象、 `ViewState` で保存。
     ToggleFoldToScale,
@@ -1635,7 +1637,11 @@ impl AppEvent {
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Velocity, .. } => "ベロシティ変更",
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Probability, .. } => "発音確率変更",
             E::SetNotesMuted { .. } => "ノートミュート",
-            E::Lyrics(crate::event_lyrics::LyricEvent::SetClipText { .. }) => "歌詞編集",
+            E::Lyrics(
+                crate::event_lyrics::LyricEvent::SetClipText { .. }
+                | crate::event_lyrics::LyricEvent::FinishEdit { .. }
+                | crate::event_lyrics::LyricEvent::SheetClosed { .. },
+            ) => "歌詞編集",
             E::Lyrics(crate::event_lyrics::LyricEvent::SetSubtitleTrack { .. }) => "字幕の歌詞",
             E::QuantizeSelectedNotes { .. } => "ノートをクオンタイズ",
             E::QuantizePitchesToScale(..) => "ピッチをスケールに補正",

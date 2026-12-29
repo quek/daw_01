@@ -227,6 +227,8 @@ impl AppData {
         self.cur.view.look.open_rack_panels.clear();
         // r.md #158: インスペクタの帯の開閉も同じ (旧ファイルは「帯は全部開・詳細は閉」で開く)。
         self.cur.view.look.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
+        // ステップ入力は、いつも切から始める。
+        self.cur.recording.step_input = false;
         self.set_loop_region(loop_region);
         // 消えたレーンのキーは捨てる (`automation_lane_row_overrides` と同じ)。
         self.cur.view.look.hidden_automation_lanes = hidden_automation_lanes

@@ -424,6 +424,7 @@ impl AppData {
         // 副作用が全部済んだここで出す。
         self.with_project(project, |app| {
             if outermost {
+                app.write_waiting_lyrics();
                 app.resume_lipsync();
                 app.resume_lyric_readings();
                 app.resume_after_plugin_loads();
@@ -488,7 +489,7 @@ impl AppData {
             }
         }
 
-        // キーで押すと、歌詞の帯の欄は外を押されたことに気付かない。
+        // キーで押すと、歌詞の欄は外を押されたことに気付かない。
         if matches!(event, AppEvent::Tab(_) | AppEvent::New | AppEvent::Open | AppEvent::Save | AppEvent::SaveAs | AppEvent::Quit(_)) {
             self.write_typed_lyric();
         }
@@ -1753,6 +1754,9 @@ impl AppData {
             }
             AppEvent::ToggleSnapLiveInput => {
                 self.cur.recording.snap_live_input = !self.cur.recording.snap_live_input;
+            }
+            AppEvent::ToggleStepInput => {
+                self.cur.recording.step_input = !self.cur.recording.step_input;
             }
             AppEvent::ToggleFoldToScale => {
                 self.cur.view.look.piano_roll_fold = !self.cur.view.look.piano_roll_fold;

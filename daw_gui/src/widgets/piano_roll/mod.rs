@@ -21,7 +21,7 @@
 //! - [`view_build`] — `AppData` → `BuiltPianoRoll` (レイアウト SSoT 込み)。
 //! - `geometry` — hit-test / 座標変換 / drag geometry。
 //! - `draw` — heavy/cached 内の描画 helper (`HeavyCtx<M>` 汎用)。
-//! - `run` — `piano_roll()` エントリ + toolbar / legend / wheel / hover mirror。
+//! - `run` — `piano_roll()` エントリ + legend / wheel / hover mirror。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -69,6 +69,8 @@ use geometry::*;
 /// カーソルキー nudge (handler) の共有 SSoT。
 pub(crate) use geometry::{clamp_shared_pitch_delta, shared_slack};
 mod run;
+mod step_input;
+mod toolbar;
 pub use run::{piano_roll, piano_roll_state_id};
 
 // ============================================================

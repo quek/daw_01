@@ -38,6 +38,7 @@ impl AppData {
     /// 識別子へ直す (往復待ちの間に積まれた編集で位置が詰まっても、クリックした state を指し続ける)。
     pub(crate) fn jump_history_to(&mut self, index: usize) {
         if let Some(state_id) = self.cur.song_doc.history_state_id(index) {
+            self.end_lyric_fields_before_jump(index);
             self.request_history_jump(HistoryJump::ToState(state_id));
         }
     }

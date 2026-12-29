@@ -314,7 +314,7 @@ impl AppData {
         Ok(())
     }
 
-    /// 合成を待っている間に、Bounce する歌が変わったか (歌詞を直した・ノートを動かした・漢字の読みが届いた)。帯に打ちかけの字もここで
+    /// 合成を待っている間に、Bounce する歌が変わったか (歌詞を直した・ノートを動かした・漢字の読みが届いた)。歌詞の欄に打ちかけの字もここで
     /// 曲に書く。
     pub(crate) fn sung_changed_since_asked(&mut self, device_id: u64) -> bool {
         self.write_typed_lyric();

@@ -9,12 +9,13 @@ use daw_ui_renderer::Rect;
 
 use crate::app::AppData;
 
-/// 重ねる入力欄の種類 (種類ごとに同時に 1 つ)。
+/// 重ねる入力欄 (同じ値のものは同時に 1 つ)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum InlineField {
     Rename,
     AutomationValue,
-    Lyric,
+    /// 歌詞の帯の欄か、曲に書けるのを待っている字 (`LyricEdit::serial`)。
+    Lyric(u64),
 }
 
 #[derive(Default)]
