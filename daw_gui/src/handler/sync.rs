@@ -107,6 +107,7 @@ impl AppData {
         // 既存 vocal block (= track.instrument is None の旧 project) には
         // 影響しない (= sync_vocal_metadata 内で format check で skip)。
         self.sync_vocal_metadata();
+        self.ask_readings_of_new_vocals();
         // (r.md #5 ARA2) ARA device を持つトラックの audio クリップを ARA document
         // として plugin host に公開する (差分があるときだけ送信)。
         self.sync_ara_documents();

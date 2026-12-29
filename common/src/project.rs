@@ -529,8 +529,9 @@ fn migrate_legacy_clip_content(value: &mut serde_json::Value) {
 /// 旧 sidechain / 3-split device chain / per-clip インライン content (v5 notes / v19 name) / untagged な content
 /// (v29 まで) / content ごとの複製の記録 (v42) / strip / 時間軸を持つ字幕 (v54 まで) を現行構造へ移す。1 箇所に集約することで load 経路ごとの
 /// migration 漏れ (= 旧データ欠落) を防ぐ。どれも旧形だけを見るので冪等 (版に依らず通す)。
-/// 返り値は、歌詞の持ち方を変えて歌い方の変わったノートの数 ([`migrate_content_lyrics`])。
-pub fn migrate_legacy_song(song: &mut serde_json::Value) -> usize {
+/// `file_version` はファイルの版 (版の無いものは `None`)。返り値は、歌詞の持ち方を変えて歌い方の変わったノートの数
+/// ([`migrate_content_lyrics`])。
+pub fn migrate_legacy_song(song: &mut serde_json::Value, file_version: Option<u64>) -> usize {
     migrate_legacy_sidechain_to_aux(song);
     migrate_legacy_device_chains(song);
     migrate_legacy_clip_content(song);
@@ -545,7 +546,7 @@ pub fn migrate_legacy_song(song: &mut serde_json::Value) -> usize {
     // v55: 字幕を 1 クリップ = 1 字幕へ。content の `type` と `ids` を読む。
     subtitle_migration::migrate_subtitles_to_clips(song);
     // v59: ノートのかなを歌詞の本文へ。
-    lyric_migration::migrate_note_lyrics(song)
+    lyric_migration::migrate_note_lyrics(song, file_version.is_some_and(|v| v < lyric_migration::LYRIC_TEXT_VERSION))
 }
 
 /// deserialize 前に旧 .daw のフラットな media source マップ (`audio_sources` / `video_sources` /
@@ -923,7 +924,7 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     // 旧構造を deserialize 前に現行構造へ移す (全 load 経路共通の SSoT)。
     let mut lyrics_changed = 0;
     if let Some(song) = value.get_mut("song") {
-        lyrics_changed = migrate_legacy_song(song);
+        lyrics_changed = migrate_legacy_song(song, Some(file_version));
         // 直線は旧いものも今のものも同じ形で書いてあるので、版で見分ける。
         if file_version < u64::from(CURVE_VERSION) {
             curve_migration::migrate_curves(song);
@@ -1008,6 +1009,11 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     }
     if project.version < OVERLAY_GAPS_KEPT_VERSION {
         song.ensure_overlay_event_coverage();
+    }
+    if lyrics_changed > 0 {
+        // 保存されている口パクは、変わる前の歌から作ったもの。
+        let clips = song.tracks.iter_mut().flat_map(crate::model::Track::all_clips_mut);
+        clips.filter(|c| c.auto_lipsync).for_each(|c| c.lipsync_gen = 0);
     }
     Ok(LoadedProject { song, view, loop_region, hidden_automation_lanes, overlaps_resolved, lyrics_changed })
 }

@@ -626,7 +626,7 @@ fn migrate_legacy_lyrics(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Array(a) => a.iter_mut().for_each(migrate_legacy_lyrics),
         serde_json::Value::Object(o) if o.get("notes").is_some_and(serde_json::Value::is_array) => {
-            common::project::migrate_content_lyrics(value);
+            common::project::migrate_content_lyrics(value, false);
         }
         serde_json::Value::Object(o) => o.values_mut().for_each(migrate_legacy_lyrics),
         _ => {}

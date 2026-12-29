@@ -4,10 +4,11 @@
 use crate::state::*;
 use crate::app_types::*;
 use common::lyric_text::Sung;
-use common::model::Clip;
+use common::model::{Clip, ClipContent, ContentId};
 use common::plugin_format::PluginFormat;
 use common::protocol::{PluginCommand, VocalSynthFailure};
 use common::transpose::TrackTranspose;
+use std::collections::HashMap;
 use std::time::Instant;
 
 pub(crate) mod lipsync;
@@ -111,12 +112,13 @@ fn clip_reading<'a>(song: &'a common::model::Song, clip: &Clip) -> Option<&'a co
 /// 含むので、移調すると再合成され、元に戻せばキャッシュに当たる。
 ///
 /// 載せるのは **この clip が歌う** note だけ — 始まりが窓の中、長さは窓の末尾まで
-/// ([`Clip::sounding_note_len`]、sequencer が note を鳴らす姿と同じ)。 歌う字は本文から求め、読みの分からない漢字から先は
-/// 載せない ([`Sung`])。 合成した歌は clip の窓で切られずに
+/// ([`Clip::sounding_note_len`]、sequencer が note を鳴らす姿と同じ)。 歌う字は本文から求めたもの (`sung`) で、読みの分からない
+/// 漢字から先は載せない。 合成した歌は clip の窓で切られずに
 /// 流れるので、窓の外を載せると、分割の片 (同じ content を別の窓で見る) を動かしたときに隠れている
 /// 前後の片まで動かした先で歌う。
 fn collect_sing_metadata(
     song: &common::model::Song,
+    sung: &HashMap<u32, Sung<'_>>,
     clip: &Clip,
     base_beat: f64,
     transpose: &TrackTranspose<'_>,
@@ -124,12 +126,11 @@ fn collect_sing_metadata(
     // 区間の原点が 0 なのはアレンジのクリップだけ ([`synth_clips_with_base`])。
     let in_song = base_beat == 0.0;
     let Some(common::model::ClipContent::Midi(content)) = song.clip_contents.get(&clip.content_id) else { return Vec::new() };
-    let al = common::lyric_text::align(&content.lyric_text, &content.lyric_readings, &content.notes);
-    let sung = al.sung();
     content
         .notes
         .iter()
         .filter_map(|n| {
+            let duration_beats = clip.sounding_note_len(n)?;
             let lyric = match sung.get(&n.id)? {
                 Sung::Kana(kana) => (*kana).to_string(),
                 Sung::NoLyric => String::new(),
@@ -138,7 +139,7 @@ fn collect_sing_metadata(
             Some(common::plugin_metadata::NoteMetadata {
                 note_id: common::plugin_metadata::sing_note_id(clip.id, n.id),
                 start_beat: base_beat + clip.content_to_song_beat(n.start_beat),
-                duration_beats: clip.sounding_note_len(n)?,
+                duration_beats,
                 pitch: sung_pitch(transpose, clip, in_song, n)?,
                 velocity: n.velocity,
                 lyric,
@@ -156,7 +157,18 @@ fn sung_notes(
     clips: &[(&Clip, f64)],
     transpose: &TrackTranspose<'_>,
 ) -> Vec<common::plugin_metadata::NoteMetadata> {
-    clips.iter().flat_map(|&(clip, base)| collect_sing_metadata(song, clip, base, transpose)).collect()
+    // 割った片は何十個でも同じ中身を見るので、歌詞の対応は中身ごとに 1 回だけ求める。
+    let mut aligned: HashMap<ContentId, common::lyric_text::Alignment> = HashMap::new();
+    for (clip, _) in clips {
+        if let Some(ClipContent::Midi(c)) = song.clip_contents.get(&clip.content_id) {
+            aligned.entry(clip.content_id).or_insert_with(|| common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes));
+        }
+    }
+    let sung: HashMap<ContentId, HashMap<u32, Sung<'_>>> = aligned.iter().map(|(&id, al)| (id, al.sung())).collect();
+    let sing = |&(clip, base): &(&Clip, f64)| {
+        sung.get(&clip.content_id).map(|sung| collect_sing_metadata(song, sung, clip, base, transpose)).unwrap_or_default()
+    };
+    clips.iter().flat_map(sing).collect()
 }
 
 /// `clip` を読み上げる声 (`/speakers` のスタイル)。合成・口パク・声の欄は、どれもこれを通す。
@@ -413,6 +425,7 @@ impl AppData {
     /// 新 project の vocal device に seed 合成が飛ばず無音になる。書き出しの
     /// 合成完了ゲートも同様に畳む (前の曲の device を待ち続けない)。
     pub(crate) fn reset_voicevox_sync_state(&mut self) {
+        self.cur.pvv.sung_contents.clear();
         self.cur.pvv.voicevox_metadata_sent.clear();
         self.cur.pvv.priority_sent.clear();
         self.cur.pipc.pending_vocal_synth_export.clear();

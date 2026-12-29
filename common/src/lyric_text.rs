@@ -421,7 +421,8 @@ fn reading_queries(text: &str) -> Vec<ReadingQuery> {
             }
             let okurigana: String = line.units[k + 1..]
                 .iter()
-                .take_while(|n| n.kind == UnitKind::Kana)
+                // ルビを付けた `ー` は、読みが母音の字で返るので突き合わせられない。
+                .take_while(|n| n.kind == UnitKind::Kana && !text[n.base.clone()].starts_with(is_prolonged))
                 .map(|n| to_hiragana(&text[n.base.clone()]))
                 .collect();
             out.push(ReadingQuery { surface: surface.to_string(), okurigana });
@@ -657,6 +658,8 @@ mod tests {
     fn 送り仮名の長音は発音で外す() {
         let q = missing_readings("行こう", &BTreeMap::new());
         assert_eq!(q[0].strip("イコオ"), "い");
+        let q = missing_readings("君ねー(え)", &BTreeMap::new());
+        assert_eq!((q[0].text().as_str(), q[0].strip("キミネ").as_str()), ("君ね", "きみ"), "ルビを付けたーは聞かない");
     }
 
     /// 読みの終わりが送り仮名と同じ音でも、読みは削られない。保存して 2 回開き直しても同じ。

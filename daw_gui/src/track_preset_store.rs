@@ -132,13 +132,13 @@ fn copy_one(dest: &MediaDest, path: &Path, project_dir: Option<&Path>) -> Result
     Ok(name)
 }
 
-/// プリセットの Song と、その素材の基準フォルダ。
-pub fn load(root: &Path, id: DocId) -> Result<(Song, PathBuf)> {
+/// プリセットと、その素材の基準フォルダ。
+pub fn load(root: &Path, id: DocId) -> Result<(common::project::LoadedProject, PathBuf)> {
     read_meta(root, id)?;
     let dir = root.join(id.to_string());
     let file = dir.join(PROJECT_FILE);
     let loaded = common::project::load_project(&file).with_context(|| file.display().to_string())?;
-    Ok((loaded.song, dir))
+    Ok((loaded, dir))
 }
 
 pub fn rename(root: &Path, id: DocId, name: &str) -> Result<()> {

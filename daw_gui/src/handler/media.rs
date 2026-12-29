@@ -812,7 +812,6 @@ impl AppData {
             return;
         }
         self.resize_track_peak_display();
-        self.request_lyric_readings();
 
         let mut msg = format!(
             "MIDI import 完了: {placed_clips} トラック / {notes_total} ノート"

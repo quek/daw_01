@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::lyric_text::{UnitKind, align};
+use crate::lyric_text::{align, is_prolonged};
 use crate::model::{Clip, MidiContent, Note, at_or_after};
 
 /// 行を歌い出しの何拍前から出すか。
@@ -75,7 +75,8 @@ pub fn karaoke_at(clip: &Clip, content: &MidiContent, beat: f64) -> Option<Karao
     let mut pieces: Vec<Piece> = Vec::new();
     for (ui, u) in line.units.iter().enumerate() {
         let span = spans.get(&(li, ui)).copied();
-        if u.kind == UnitKind::Melisma {
+        let base: String = text[u.base.clone()].chars().filter(|&c| !is_prolonged(c)).collect();
+        if base.is_empty() {
             // `ー` は出さず、直前の文字の wipe を伸ばす。
             match pieces.last_mut() {
                 Some(p) => p.span = span.map(|(s, e)| p.span.map_or((s, e), |(ps, pe)| (ps.min(s), pe.max(e)))).or(p.span),
@@ -83,8 +84,7 @@ pub fn karaoke_at(clip: &Clip, content: &MidiContent, beat: f64) -> Option<Karao
             }
             continue;
         }
-        let base = &text[u.base.clone()];
-        out.push_str(base);
+        out.push_str(&base);
         let span = span.or_else(|| later.contains(&(li, ui)).then_some((f64::INFINITY, f64::INFINITY)));
         pieces.push(Piece { chars: base.chars().count(), span });
     }
@@ -157,6 +157,11 @@ mod tests {
         assert!((karaoke_at(&c, 3.0).unwrap().sung_chars - 1.0).abs() < 1e-6);
         assert!((karaoke_at(&c, 3.5).unwrap().sung_chars - 1.5).abs() < 1e-6);
         assert!((karaoke_at(&c, 4.5).unwrap().sung_chars - 2.0).abs() < 1e-6);
+        // ルビを付けた `ー` も。
+        for text in ["ねー(え)あ", "ねー(ねえ)あ"] {
+            let k = karaoke_at(&content(text, 3, 99), 1.0).unwrap();
+            assert_eq!((k.text.as_str(), k.sung_chars), ("ねあ", 0.5), "{text}");
+        }
         // 左端を外へ伸ばしたクリップの、中身の頭より前のノートでも同じ。
         let mut early = c.clone();
         early.notes.iter_mut().for_each(|n| n.start_beat -= 3.0);

@@ -6,16 +6,21 @@ use crate::lyric_from_notes::{KanaNote, read_as_written, sort_as_sung, sung_mora
 use crate::lyric_text::{Sung, align, sing_kana_brackets};
 use crate::model::{MidiContent, Note};
 
+/// 歌詞の本文を原本にした版。この版未満のファイルの本文は、かなを持つノートが無くても移す。
+pub(super) const LYRIC_TEXT_VERSION: u64 = 59;
+
 /// 曲の全部の中身を移す ([`migrate_content_lyrics`])。返り値は歌い方の変わったノートの数。
-pub(super) fn migrate_note_lyrics(song: &mut Value) -> usize {
+pub(super) fn migrate_note_lyrics(song: &mut Value, old_text: bool) -> usize {
     let contents = song.get_mut("clip_contents").and_then(Value::as_object_mut);
-    contents.into_iter().flat_map(|c| c.values_mut()).map(migrate_content_lyrics).sum()
+    contents.into_iter().flat_map(|c| c.values_mut()).map(|c| migrate_content_lyrics(c, old_text)).sum()
 }
 
 /// 1 つの中身の、ノートのかなを本文へ移す (旧形だけを見るので冪等)。本文があればそれが原本で、本文の足りないノートのかなだけを
 /// 後ろへ足す。返り値は、移して歌い方の変わったノートの数 (1 ノートに 2 音以上、かなで書けない字、本文と違うかな、読みの
 /// 分からない漢字から先に書いてあったかな)。
-pub fn migrate_content_lyrics(content: &mut Value) -> usize {
+///
+/// かなを持つノートが 1 つも無ければ、今の形と見分けが付かない。v58 までのものと分かっているとき (`old_text`) だけ移す。
+pub fn migrate_content_lyrics(content: &mut Value, old_text: bool) -> usize {
     let Some(notes) = content.get_mut("notes").and_then(Value::as_array_mut) else { return 0 };
     let mut kana: Vec<KanaNote> = Vec::with_capacity(notes.len());
     for note in notes.iter_mut() {
@@ -28,7 +33,9 @@ pub fn migrate_content_lyrics(content: &mut Value) -> usize {
             lyric: lyric.and_then(|l| l.as_str().map(str::to_string)),
         });
     }
-    if kana.iter().all(|n| n.lyric.as_deref().unwrap_or_default().trim().is_empty()) {
+    let text = content.get("lyric_text").and_then(Value::as_str).unwrap_or_default();
+    let no_kana = kana.iter().all(|n| n.lyric.as_deref().unwrap_or_default().trim().is_empty());
+    if no_kana && (!old_text || text.is_empty()) {
         return 0;
     }
     sort_as_sung(&mut kana);
@@ -36,7 +43,7 @@ pub fn migrate_content_lyrics(content: &mut Value) -> usize {
         // 並べた順の番号を id にする (この頃の id は、まだ振られていないことがある)。
         notes: kana.iter().zip(1..).map(|(n, id)| Note { id, start_beat: n.start_beat, pitch: n.pitch, ..Note::default() }).collect(),
         // かなの直後の括弧は、この頃はルビでなく、中も歌った。
-        lyric_text: sing_kana_brackets(content.get("lyric_text").and_then(Value::as_str).unwrap_or_default()),
+        lyric_text: sing_kana_brackets(text),
         lyric_readings: content.get("lyric_readings").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default(),
         ..MidiContent::default()
     };
@@ -83,9 +90,9 @@ mod tests {
 
     /// 中身を移した後の `(本文, ノートの歌う字 (時刻順、`_` = 歌詞なし、`…` = 読み待ち), 変わった数)`。
     fn migrated(mut content: Value) -> (String, String, usize) {
-        let changed = migrate_content_lyrics(&mut content);
+        let changed = migrate_content_lyrics(&mut content, true);
         let again = content.clone();
-        assert_eq!((migrate_content_lyrics(&mut content), &content), (0, &again), "2 回目は何もしない");
+        assert_eq!((migrate_content_lyrics(&mut content, false), &content), (0, &again), "2 回目は何もしない");
         assert!(!content.to_string().contains("\"lyric\""));
         let midi: MidiContent = serde_json::from_value(content).unwrap();
         assert!(changed > 0 || midi.lyric_text.contains('雪') || crate::lyric_text::missing_readings(&midi.lyric_text, &midi.lyric_readings).is_empty(), "VOICEVOX に聞かない");
@@ -157,5 +164,9 @@ mod tests {
         assert_eq!(migrated(content(&some(echo), "ねえ(ねえ) きみ", none())), ("ねえ (ねえ) きみ".into(), echo.into(), 0), "括弧の中も歌った");
         let kimi = || serde_json::json!({"きみは": "きみわ"});
         assert_eq!(migrated(content(&some("き・み・わ・き・み・は"), "きみは", kimi())), ("きみは\nきみハ".into(), "き・み・わ・き・み・ハ".into(), 0), "同じ文節を違う音で歌う");
+        // かなを持つノートが無い (ノートを描く前、読みが届く前、かなを全部消した)。
+        assert_eq!(migrated(content(&[], "ねえ(ねえ)", none())), ("ねえ (ねえ)".into(), String::new(), 0));
+        assert_eq!(migrated(content(&[None, None], "雪 ねえ(ねえ)", none())), ("雪 ねえ (ねえ)".into(), "…・…".into(), 0));
+        assert_eq!(migrated(content(&[None, None, None], "さくら", none())), ("さくら".into(), "さ・く・ら".into(), 2), "「ら」と歌っていた");
     }
 }

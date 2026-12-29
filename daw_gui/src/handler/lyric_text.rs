@@ -1,6 +1,8 @@
 //! 歌詞の本文 (`docs/plan_daw_screen_mv.md` P5)。対応の規則は `common::lyric_text`。
 
-use common::model::Song;
+use std::collections::HashSet;
+
+use common::model::{ClipContent, ContentId, Song, Track};
 
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::event_lyrics::LyricEvent;
@@ -34,12 +36,23 @@ impl AppData {
         self.request_lyric_readings();
     }
 
-    /// 本文に読みの分からない漢字があれば、まだ聞いていないものを VOICEVOX に聞く (background thread)。
+    /// 歌声トラックが歌う中身が増えていたら、その本文の読みを聞く。曲を開く・貼り付け・取り込み・トラックを歌声にするなど、増える道を
+    /// 数え上げずに、曲を子プロセスへ流すとき ([`Self::flush_song_sync`]) に見る。
+    pub(crate) fn ask_readings_of_new_vocals(&mut self) {
+        let sung = sung_contents(self.cur.song_doc.song());
+        let grew = !sung.is_subset(&self.cur.pvv.sung_contents);
+        self.cur.pvv.sung_contents = sung;
+        if grew {
+            self.request_lyric_readings();
+        }
+    }
+
+    /// 歌声トラックの本文に読みの分からない漢字があれば、まだ聞いていないものを VOICEVOX に聞く (background thread)。
     pub(crate) fn request_lyric_readings(&mut self) {
         let song = self.cur.song_doc.song();
         let mut queries: Vec<common::lyric_text::ReadingQuery> = Vec::new();
-        for c in song.clip_contents.values().filter_map(|c| match c {
-            common::model::ClipContent::Midi(m) if !m.lyric_text.is_empty() => Some(m),
+        for c in sung_contents(song).iter().filter_map(|id| match song.clip_contents.get(id)? {
+            ClipContent::Midi(m) if !m.lyric_text.is_empty() => Some(m),
             _ => None,
         }) {
             for q in common::lyric_text::missing_readings(&c.lyric_text, &c.lyric_readings) {
@@ -111,6 +124,12 @@ impl AppData {
     }
 }
 
+/// 歌声トラックのクリップ (セルも) の中身。
+fn sung_contents(song: &Song) -> HashSet<ContentId> {
+    let vocals = song.tracks.iter().filter(|t| t.is_voicevox_vocal());
+    vocals.flat_map(Track::all_clips).map(|c| c.content_id).collect()
+}
+
 /// クリップ `clip` の MIDI の中身。
 pub(crate) fn midi_content_mut(song: &mut Song, clip: ClipKey) -> Option<&mut common::model::MidiContent> {
     let content_id = song.clip_by_key(clip)?.content_id;
@@ -120,7 +139,10 @@ pub(crate) fn midi_content_mut(song: &mut Song, clip: ClipKey) -> Option<&mut co
 #[cfg(test)]
 mod tests {
     use common::lyric_text::Sung;
-    use common::model::{Clip, ClipContent, ClipKey, MidiContent, Note, NoteSource, NoteWant, Track};
+    use common::model::{Clip, ClipKey, Device, MidiContent, Note, NoteSource, NoteWant, PluginInstance};
+    use common::port_config::PortConfig;
+
+    use common::lipsync::PLACEMENT_GEN;
 
     use super::*;
     use crate::app::{NoteKey, NotePlacement};
@@ -143,6 +165,14 @@ mod tests {
     }
 
     /// 曲の 0 拍と 8 拍に、8 拍のクリップ A (高さ 60) と B (高さ 62) を並べて開く。
+    fn voicevox() -> Device {
+        Device::Plugin(PluginInstance::with_ports(
+            common::plugin_db::BUILTIN_ID_VOICEVOX.to_string(),
+            common::plugin_format::PluginFormat::Builtin,
+            PortConfig { has_note_input: true, has_audio_output: true, ..PortConfig::default() },
+        ))
+    }
+
     fn app_with(a: ClipContent, b: ClipContent) -> AppData {
         let mut app = crate::test_support::headless_app();
         app.edit_song(|song| {
@@ -150,7 +180,7 @@ mod tests {
             song.clip_contents.insert(101, a);
             song.clip_contents.insert(102, b);
             let clip = |id, start_beat, content_id| Clip { id, start_beat, length_beats: 8.0, content_id, ..Clip::default() };
-            song.tracks.push(Track { id: 1, clips: vec![clip(1, 0.0, 101), clip(2, 8.0, 102)], next_clip_id: 3, ..Track::default() });
+            song.tracks.push(Track { id: 1, clips: vec![clip(1, 0.0, 101), clip(2, 8.0, 102)], next_clip_id: 3, devices: vec![voicevox()], ..Track::default() });
         });
         app.handle_event(AppEvent::SetClipSelection(vec![A, B]));
         app
@@ -473,12 +503,14 @@ mod tests {
             }
         };
         let app = app_with(sung("", 2, 60), sung("", 0, 62));
-        let song = app.cur.song_doc.song();
+        let mut song = app.cur.song_doc.song().clone();
         let content_id = song.tracks[0].clips[0].content_id;
+        let mouth = Clip { id: 1, length_beats: 2.0, content_id: 102, auto_lipsync: true, lipsync_gen: PLACEMENT_GEN, ..Clip::default() };
+        song.tracks.push(Track { id: 2, clips: vec![mouth], next_clip_id: 2, ..Track::default() });
         let dir = tempfile::tempdir().unwrap();
         for (kana, text, told) in [(["は", "ー"], "はー", false), (["は", "らん"], "はら", true)] {
             let path = dir.path().join("old.daw");
-            common::project::save(&path, song).unwrap();
+            common::project::save(&path, &song).unwrap();
             let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             file["version"] = 58.into();
             old_notes(&mut file["song"]["clip_contents"][content_id.to_string()], kana);
@@ -488,6 +520,8 @@ mod tests {
             opened.install_loaded_project(path.clone(), common::project::load_project(&path).unwrap());
             assert_eq!(lyrics(&opened, A).0, text);
             assert_eq!((opened.cur.song_doc.is_dirty(), opened.ui_ephemeral.status_message.contains("歌詞")), (false, told), "{text}");
+            let mouth = opened.cur.song_doc.song().track_by_id(2).unwrap();
+            assert_eq!(common::lipsync::has_outdated_lipsync(mouth), told, "{text}: 口パクは、歌い方が変わったときだけ作り直す");
         }
 
         let mut app = app;
@@ -520,6 +554,29 @@ mod tests {
         app.handle_event(unread(&app, true));
         other(&mut app);
         assert!(!asked(&app), "断られた漢字");
+    }
+
+    /// 読みが届く前に写したクリップを別の曲へ貼ると、貼った先が聞く。歌声でないトラックなら、歌声にしたときに聞く。
+    #[test]
+    fn 別の曲へ貼った漢字も聞く() {
+        let from = app_with(sung("雪", 2, 60), sung("", 0, 62));
+        let song = from.cur.song_doc.song();
+        let clip = &song.tracks[0].clips[0];
+        let copy = crate::clipboard::ClipCopy::of(clip, song.clip_contents[&clip.content_id].clone(), None, 0, 0.0);
+        for vocal in [true, false] {
+            let mut app = app_with(sung("", 0, 60), sung("", 0, 62));
+            if !vocal {
+                app.edit_song(|song| song.tracks[0].devices.clear());
+            }
+            app.flush_song_sync();
+            assert_eq!(app.paste_clips_at(vec![copy.clone()], 0, 1, 16.0, &Default::default()), 1);
+            app.flush_song_sync();
+            let asked = |app: &AppData| app.voicevox.lyric_reading_inflight.contains_key("雪");
+            assert_eq!(asked(&app), vocal);
+            app.edit_song(|song| song.tracks[0].devices = vec![voicevox()]);
+            app.flush_song_sync();
+            assert!(asked(&app));
+        }
     }
 
     /// 2 つのタブに同じ漢字があると、後のタブは先のタブの答えを待ってから聞く (答えは聞いたタブにだけ届く)。
