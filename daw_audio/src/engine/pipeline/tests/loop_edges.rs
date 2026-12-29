@@ -182,6 +182,24 @@ fn テンポを変えてもクリックは拍ごとに_1_度だけ鳴る() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 鳴らし始めは、描き溜めができるまで無音で待ち、鳴り出したらもう待たない。止まっていた間のブロックが、捨てた後も描き終わらずに
+/// 残っていても同じ (1 回だけ鳴って、また無音に戻らない)。
+#[test]
+fn 鳴り出した後に待ちへ戻らない() {
+    let dir = bounce_temp_dir("edges_click_prime");
+    let mut p = player("edges_click_prime", &dir, &silent(&dir, 120.0, &[]), &DeviceLatencies::new(), Some(2));
+    play_clicks(&mut p, 0.0);
+    // 残して出す 1 つは間に合い、捨てたブロックは、この回と次の回の頭ではまだ終わっていない。
+    p.project().pipe.late.store(0b110, Ordering::Relaxed);
+    p.callback();
+    let pipe = &p.project().pipe;
+    assert!(pipe.priming > 0 && pipe.slot(pipe.play).is_cancelled(), "前提: 捨てたブロックが残っている");
+    let heard = (0..100).find(|_| { p.callback(); p.output().any(|x| x.0 != 0.0) });
+    assert!(heard.is_some(), "前提: クリックが鳴る");
+    assert_eq!(p.project().pipe.priming, 0, "鳴り出したのに、まだ待っている");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 再生したままシークしても、鳴りかけだったクリックの残りは行き先で鳴らない。
 #[test]
 fn 再生中にシークしたクリックの残りは行き先で鳴らない() {

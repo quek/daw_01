@@ -72,7 +72,7 @@ pub struct Pipeline {
     rest: usize,
     /// 回の途中で間に合わなかった: 残りのブロックを、次の回の同じ所から出す (回の頭とのそろいを保つ)。
     resume_at: usize,
-    /// 下の bit から順に、次から [`ProjectRt::await_block`] を呼ぶ 1 度ごとに、間に合わなかったことにするか。
+    /// 下の bit から順に、次からブロックの終わりを待つ (捨てたブロックなら終わったかを見る) 1 度ごとに、まだ終わらないことにするか。
     #[cfg(test)]
     late: std::sync::atomic::AtomicU32,
     /// 次に計画するブロックは、前のブロックと辺でつながらない。
@@ -1059,6 +1059,10 @@ impl ProjectRt {
             && self.pipe.offset == 0
             && self.pipe.slot(self.pipe.play).is_cancelled()
         {
+            #[cfg(test)]
+            if self.pipe.told_late() {
+                return false;
+            }
             if !self.pipe.is_done(lane, self.pipe.play) {
                 return false;
             }
@@ -1103,9 +1107,9 @@ impl ProjectRt {
         if self.pipe.priming > 0 {
             self.skip_cancelled();
             while self.pipe.turns() < ahead && self.plan_block(&mut ctx, sample_rate, n, 0) {}
-            // fade-out と、止まっている間の残り (余韻 / モニター) は出し切る。
-            let head = self.pipe.slot(self.pipe.play);
-            let keep_playing = self.pipe.play < self.pipe.next && (head.last || !head.playing);
+            // fade-out と、止まっている間の残り (余韻 / モニター) は出し切る。捨てたブロックは出さないので、見ない。
+            let head = self.pipe.first_live(self.pipe.play).map(|q| self.pipe.slot(q));
+            let keep_playing = head.is_some_and(|s| s.last || !s.playing);
             if !keep_playing && self.still_priming(ahead, n) {
                 done = n;
             }
