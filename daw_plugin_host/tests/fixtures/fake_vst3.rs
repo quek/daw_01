@@ -7,8 +7,8 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use vst3::Steinberg::Vst::{
-    BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint,
-    IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IParamValueQueueTrait, IParameterChangesTrait, IoMode, MediaType, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RestartFlags_, RoutingInfo,
+    BusDirection, BusDirections_, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint,
+    IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IParamValueQueueTrait, IParameterChangesTrait, IoMode, MediaType, MediaTypes_, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RestartFlags_, RoutingInfo,
     SpeakerArrangement, String128, TChar,
 };
 use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
@@ -145,6 +145,16 @@ pub struct Model {
     /// 全 param の名前と、段の数。
     pub title: Cell<&'static str>,
     pub steps: Cell<int32>,
+    /// 全 param の単位。あれば、値を 0〜1000 の数字で読み書きする。
+    pub units: Cell<&'static str>,
+    /// 音の bus の channel 数 (入力・出力)。
+    pub buses: RefCell<[Vec<int32>; 2]>,
+    /// 設定を読むと、値と同じ数の 2ch の出力 bus を持つ。
+    pub outputs_from_state: Cell<bool>,
+    /// 2 つ目の入力 bus を動かされている。
+    pub side_chain_on: Cell<bool>,
+    /// 最後の `process()` が受けた、出力 bus ごとの channel 数。
+    pub given_outputs: RefCell<Vec<int32>>,
     /// ホストから受けた `IComponentHandler`。
     pub handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
@@ -268,20 +278,29 @@ impl<I> IComponentTrait for Fake<I> {
         kNotImplemented
     }
 
-    unsafe fn getBusCount(&self, _type: MediaType, _dir: BusDirection) -> int32 {
-        0
+    unsafe fn getBusCount(&self, media: MediaType, dir: BusDirection) -> int32 {
+        if media == MediaTypes_::kAudio as MediaType { self.model.buses.borrow()[dir as usize].len() as int32 } else { 0 }
     }
 
-    unsafe fn getBusInfo(&self, _type: MediaType, _dir: BusDirection, _index: int32, _bus: *mut BusInfo) -> tresult {
-        kInvalidArgument
+    unsafe fn getBusInfo(&self, media: MediaType, dir: BusDirection, index: int32, bus: *mut BusInfo) -> tresult {
+        let buses = self.model.buses.borrow();
+        let channels = usize::try_from(index).ok().and_then(|i| buses[dir as usize].get(i));
+        let Some(&channels) = channels.filter(|_| media == MediaTypes_::kAudio as MediaType) else { return kInvalidArgument };
+        let bus = unsafe { &mut *bus };
+        // 先頭が main、残りは aux。
+        (bus.mediaType, bus.direction, bus.channelCount, bus.busType) = (media, dir, channels, int32::from(index > 0));
+        kResultOk
     }
 
     unsafe fn getRoutingInfo(&self, _in: *mut RoutingInfo, _out: *mut RoutingInfo) -> tresult {
         kNotImplemented
     }
 
-    unsafe fn activateBus(&self, _type: MediaType, _dir: BusDirection, _index: int32, _state: TBool) -> tresult {
-        kInvalidArgument
+    unsafe fn activateBus(&self, media: MediaType, dir: BusDirection, index: int32, state: TBool) -> tresult {
+        if (media, dir, index) == (MediaTypes_::kAudio as MediaType, BusDirections_::kInput as BusDirection, 1) {
+            self.model.side_chain_on.set(state != 0);
+        }
+        kResultOk
     }
 
     unsafe fn setActive(&self, state: TBool) -> tresult {
@@ -299,7 +318,11 @@ impl<I> IComponentTrait for Fake<I> {
     }
 
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
-        unsafe { read_values(state, &self.model.dsp) }
+        let read = unsafe { read_values(state, &self.model.dsp) };
+        if self.model.outputs_from_state.get() {
+            self.model.buses.borrow_mut()[1] = vec![2; self.model.dsp.borrow().len()];
+        }
+        read
     }
 
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
@@ -346,6 +369,7 @@ impl<I> IAudioProcessorTrait for Fake<I> {
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         let data = unsafe { &*data };
         self.model.blocks.borrow_mut().push(data.numSamples);
+        *self.model.given_outputs.borrow_mut() = (0..data.numOutputs as usize).map(|i| unsafe { (*data.outputs.add(i)).numChannels }).collect();
         if self.model.modes.borrow().last() != Some(&data.processMode) {
             self.model.mode_mismatches.update(|n| n + 1);
         }
@@ -393,15 +417,27 @@ impl<I> IEditControllerTrait for Fake<I> {
         for (to, from) in info.title.iter_mut().zip(self.model.title.get().encode_utf16().chain([0])) {
             *to = from;
         }
+        for (to, from) in info.units.iter_mut().zip(self.model.units.get().encode_utf16().chain([0])) {
+            *to = from;
+        }
         kResultOk
     }
 
-    unsafe fn getParamStringByValue(&self, _id: ParamID, _value: ParamValue, _string: *mut String128) -> tresult {
-        kNotImplemented
+    unsafe fn getParamStringByValue(&self, _id: ParamID, value: ParamValue, string: *mut String128) -> tresult {
+        if self.model.units.get().is_empty() {
+            return kNotImplemented;
+        }
+        for (to, from) in unsafe { &mut *string }.iter_mut().zip(format!("{:.0}", value * 1000.0).encode_utf16().chain([0])) {
+            *to = from;
+        }
+        kResultOk
     }
 
-    unsafe fn getParamValueByString(&self, _id: ParamID, _string: *mut TChar, _value: *mut ParamValue) -> tresult {
-        kNotImplemented
+    unsafe fn getParamValueByString(&self, _id: ParamID, string: *mut TChar, value: *mut ParamValue) -> tresult {
+        let text = unsafe { std::slice::from_raw_parts(string, (0..).position(|i| *string.add(i) == 0).unwrap()) };
+        let Ok(number) = String::from_utf16_lossy(text).parse::<f64>() else { return kInvalidArgument };
+        unsafe { *value = number / 1000.0 };
+        kResultOk
     }
 
     unsafe fn normalizedParamToPlain(&self, _id: ParamID, value: ParamValue) -> ParamValue {

@@ -124,6 +124,19 @@ impl Lv2World {
         take_node_strings(unsafe { ffi::lilv_world_find_nodes(self.raw(), subject, predicate, std::ptr::null()) })
     }
 
+    /// `<subject> <predicate> ?o` の ?o ごとに `f` を呼ぶ。node は `f` の間だけ有効。
+    pub fn for_each_object(&self, subject: *const LilvNode, predicate: *const LilvNode, mut f: impl FnMut(*const LilvNode)) {
+        let nodes = unsafe { ffi::lilv_world_find_nodes(self.raw(), subject, predicate, std::ptr::null()) };
+        if nodes.is_null() {
+            return;
+        }
+        let all = unsafe {
+            ffi::collect(nodes.cast_const(), ffi::lilv_nodes_begin, ffi::lilv_nodes_is_end, ffi::lilv_nodes_get, ffi::lilv_nodes_next)
+        };
+        all.into_iter().for_each(&mut f);
+        unsafe { ffi::lilv_nodes_free(nodes) };
+    }
+
     /// `<plugin> <predicate> ?o` の ?o ごとに、その `rdfs:seeAlso` の先を読み足す。lilv が自分で読むのはプラグインの分だけ
     /// (UI の分は頼まれるまで読まない)。
     ///
@@ -294,6 +307,15 @@ nodes! {
     midi_event = lv2_sys::LV2_MIDI__MidiEvent,
     time_position = lv2_sys::LV2_TIME__Position,
     minimum_size = lv2_sys::LV2_RESIZE_PORT__minimumSize,
+    group = lv2_sys::LV2_PORT_GROUPS__group,
+    scale_point = lv2_sys::LV2_CORE__scalePoint,
+    rdf_value = RDF_VALUE,
+    rdfs_label = RDFS_LABEL,
+    unit = lv2_sys::LV2_UNITS__unit,
+    unit_symbol = lv2_sys::LV2_UNITS__symbol,
+    main_input = lv2_sys::LV2_PORT_GROUPS__mainInput,
+    main_output = lv2_sys::LV2_PORT_GROUPS__mainOutput,
+    side_chain_of = lv2_sys::LV2_PORT_GROUPS__sideChainOf,
     instrument_plugin = lv2_sys::LV2_CORE__InstrumentPlugin,
     ui = lv2_sys::LV2_UI__ui,
     x11_ui = lv2_sys::LV2_UI__X11UI,
@@ -302,6 +324,14 @@ nodes! {
     required_feature = lv2_sys::LV2_CORE__requiredFeature,
     optional_feature = lv2_sys::LV2_CORE__optionalFeature,
     load_default_state = lv2_sys::LV2_STATE__loadDefaultState,
+    patch_writable = PATCH_WRITABLE,
+    patch_message = lv2_sys::LV2_PATCH__Message,
+    rdfs_range = RDFS_RANGE,
+    minimum = lv2_sys::LV2_CORE__minimum,
+    maximum = lv2_sys::LV2_CORE__maximum,
+    default = lv2_sys::LV2_CORE__default,
+    port_property = lv2_sys::LV2_CORE__portProperty,
+    control = lv2_sys::LV2_CORE__control,
     doap_name = DOAP_NAME,
     rdf_type = RDF_TYPE,
 }
@@ -314,6 +344,12 @@ const LV2_CORE_ENABLED: &[u8] = b"http://lv2plug.in/ns/lv2core#enabled\0";
 /// lilv.h: 「More information about the project can be read via lilv_world_find_nodes(), typically using properties
 /// from DOAP (such as doap:name)」)。
 const DOAP_NAME: &[u8] = b"http://usefulinc.com/ns/doap#name\0";
+const RDFS_RANGE: &[u8] = b"http://www.w3.org/2000/01/rdf-schema#range\0";
+/// `lv2-sys` の版の header に無い。
+const PATCH_WRITABLE: &[u8] = b"http://lv2plug.in/ns/ext/patch#writable\0";
+const PATCH_PROPERTY: &[u8] = b"http://lv2plug.in/ns/ext/patch#property\0";
+const RDF_VALUE: &[u8] = b"http://www.w3.org/1999/02/22-rdf-syntax-ns#value\0";
+const RDFS_LABEL: &[u8] = b"http://www.w3.org/2000/01/rdf-schema#label\0";
 const RDF_TYPE: &[u8] = b"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\0";
 
 /// world 全体で使う URID (map は world と同じ寿命で値が変わらないので、1 度だけ map して配る)。
@@ -330,6 +366,14 @@ pub struct Urids {
     pub event_transfer: LV2_URID,
     pub midi_event: LV2_URID,
     pub state_changed: LV2_URID,
+    pub atom_urid: LV2_URID,
+    pub atom_string: LV2_URID,
+    pub patch_set: LV2_URID,
+    pub patch_get: LV2_URID,
+    pub patch_put: LV2_URID,
+    pub patch_property: LV2_URID,
+    pub patch_value: LV2_URID,
+    pub patch_body: LV2_URID,
 }
 
 impl Urids {
@@ -346,7 +390,39 @@ impl Urids {
             event_transfer: m.map_bytes(lv2_sys::LV2_ATOM__eventTransfer),
             midi_event: m.map_bytes(lv2_sys::LV2_MIDI__MidiEvent),
             state_changed: m.map_bytes(lv2_sys::LV2_STATE__StateChanged),
+            atom_urid: m.map_bytes(lv2_sys::LV2_ATOM__URID),
+            atom_string: m.map_bytes(lv2_sys::LV2_ATOM__String),
+            patch_set: m.map_bytes(lv2_sys::LV2_PATCH__Set),
+            patch_get: m.map_bytes(lv2_sys::LV2_PATCH__Get),
+            patch_put: m.map_bytes(lv2_sys::LV2_PATCH__Put),
+            patch_property: m.map_bytes(PATCH_PROPERTY),
+            patch_value: m.map_bytes(lv2_sys::LV2_PATCH__value),
+            patch_body: m.map_bytes(lv2_sys::LV2_PATCH__body),
         }
+    }
+
+    /// 整数だけを取る atom の型 (Int / Long / Bool)。
+    pub fn is_whole(&self, ty: LV2_URID) -> bool {
+        [self.atom_int, self.atom_long, self.atom_bool].contains(&ty)
+    }
+
+    pub fn is_number(&self, ty: LV2_URID) -> bool {
+        self.is_whole(ty) || [self.atom_float, self.atom_double].contains(&ty)
+    }
+
+    /// 数値の atom (型と本体) の値。数値でない・短すぎる・有限でなければ `None`。
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    pub fn number(&self, ty: LV2_URID, body: &[u8]) -> Option<f32> {
+        let four = || body.first_chunk::<4>().copied();
+        let eight = || body.first_chunk::<8>().copied();
+        let value = match ty {
+            t if t == self.atom_float => f32::from_ne_bytes(four()?),
+            t if t == self.atom_double => f64::from_ne_bytes(eight()?) as f32,
+            t if t == self.atom_int || t == self.atom_bool => i32::from_ne_bytes(four()?) as f32,
+            t if t == self.atom_long => i64::from_ne_bytes(eight()?) as f32,
+            _ => return None,
+        };
+        value.is_finite().then_some(value)
     }
 }
 

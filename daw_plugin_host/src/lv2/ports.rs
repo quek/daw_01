@@ -1,13 +1,17 @@
 //! LV2 プラグインのポート構成 (TTL に書かれたもの。インスタンスを作らずに読める)。
 //!
 //! 一次情報: `lv2core.ttl` (ポートの class / property / designation)、`atom.ttl` (`atom:supports`)、
-//! `resize-port.ttl` (`rsz:minimumSize`)、`port-props.ttl` (`pprops:notOnGUI` / `notAutomatic`)。
+//! `resize-port.ttl` (`rsz:minimumSize`)、`port-groups.ttl` (`pg:group` / `mainInput` / `mainOutput` / `sideChainOf`)、`port-props.ttl` (`pprops:notOnGUI` / `notAutomatic`)。
 //!
 //! daw_01 の音の口との対応:
-//! - main の音声入力 = `lv2:isSideChain` の付かない AudioPort 入力 (先頭から ch 0, 1, …)、出力も同じ。
-//! - sidechain = `lv2:isSideChain` の AudioPort 入力 (aux 入力 port 0)。
+//! - 副入力 (sidechain) = `lv2:isSideChain` か `pg:sideChainOf` の付く AudioPort 入力と、`pg:mainInput` を名乗るプラグインの、
+//!   ほかのグループの物 (JUCE の書き出しは、これでしか分からない。[`mark_side_chains`])。グループごとに 1 つの aux 入力 port。
+//! - main の音声入力 = 残りの AudioPort 入力 (先頭から ch 0, 1, …)。
+//! - main の音声出力 = `pg:mainOutput` のグループ。名乗らなければ、先頭の出力のグループ (グループが無ければ先頭の 2 本)。
+//!   残りの出力は、グループごと (グループの無い物は 2 本ずつ) に 1 つのパラアウトの口。
 //! - note の入力 / 出力 = `midi:MidiEvent` を `atom:supports` する AtomPort (それぞれ最初の 1 つ)。
-//! - param = 指定 (designation) の無い ControlPort 入力。番号は [`ParamIds`] が決める。
+//! - param = 指定 (designation) の無い ControlPort 入力と、`patch:writable` の数値の property ([`super::patch`])。番号は
+//!   [`ParamIds`] が決める。
 //!
 //! audio thread が毎 buffer 見るポートは、読むときに一覧 (`freewheel_inputs` / `control_outputs` …) にしておく
 //! (全ポートを毎 buffer 舐めない — プラグインによっては数百ある)。
@@ -19,8 +23,12 @@ use anyhow::{Context, Result};
 use common::model::ParamKey;
 use common::protocol::{PluginParamInfo, plugin_param_flags};
 
+use crate::process_scaffold::ParamMap;
+
 use super::ffi::{self, LilvPlugin, LilvPort};
-use super::param_ids::ParamIds;
+use super::param_ids::{Numbered, ParamIds, property_id};
+use super::patch::PropInfo;
+use super::value_text::ValueText;
 use super::world::{Lv2World, OwnedNode, node_f32, node_string};
 
 /// atom ポートの既定の容量 (byte)。`rsz:minimumSize` がこれより大きければそちら。jalv の既定
@@ -31,7 +39,7 @@ pub const DEFAULT_ATOM_CAPACITY: usize = 16 * 1024;
 pub enum PortKind {
     Audio,
     Control { min: f32, max: f32, default: f32 },
-    Atom { midi: bool, time: bool, capacity: usize },
+    Atom { midi: bool, time: bool, patch: bool, capacity: usize },
     Cv,
     /// 型を知らないが接続が任意 (`lv2:connectionOptional`) のポート。NULL のまま走らせる (lv2core.ttl
     /// `connectionOptional`: 「the host MAY connect it to NULL」)。
@@ -59,13 +67,18 @@ pub struct PortInfo {
     pub input: bool,
     pub kind: PortKind,
     pub designation: Designation,
+    /// 副入力のポート。
     pub side_chain: bool,
+    /// `pg:group` (グループの URI)。
+    pub group: Option<String>,
     /// `lv2:integer` / `lv2:toggled` / `lv2:enumeration` — 離散値。
     pub stepped: bool,
     /// `lv2:sampleRate` — 範囲は sample rate の倍数 (読むときに掛けてある。sample rate が変われば読み直す)。
     pub sample_rate_relative: bool,
     pub not_on_gui: bool,
     pub not_automatic: bool,
+    /// param の値の文字。
+    pub value_text: ValueText,
 }
 
 impl PortInfo {
@@ -81,7 +94,10 @@ pub struct PortLayout {
     pub ports: Vec<PortInfo>,
     pub main_in: Vec<u32>,
     pub main_out: Vec<u32>,
-    pub side_chain_in: Vec<u32>,
+    /// 副入力。port (グループ) ごとの、ポートの index。
+    pub aux_in: Vec<Vec<u32>>,
+    /// main より後ろの出力。口ごとの、ポートの index。
+    pub aux_out: Vec<Vec<u32>>,
     pub midi_in: Option<u32>,
     pub midi_out: Option<u32>,
     pub latency_port: Option<u32>,
@@ -93,6 +109,12 @@ pub struct PortLayout {
     pub control_outputs: Vec<u32>,
     /// `time:Position` を受ける atom 入力がある。
     pub has_time_input: bool,
+    /// `patch:writable` の数値。値の置き場は、ポートの後ろに続ける ([`Self::slot_count`])。
+    pub props: Vec<PropInfo>,
+    /// property の URID → 値の置き場。
+    pub prop_slots: ParamMap<u32>,
+    /// `patch:Set` を送る atom 入力 (`lv2:control` の指定が先)。
+    pub patch_in: Option<u32>,
     pub ids: ParamIds,
 }
 
@@ -101,30 +123,95 @@ impl PortLayout {
     pub fn read(world: &Lv2World, plugin: *const LilvPlugin, sample_rate: f64) -> Result<Self> {
         let n = unsafe { ffi::lilv_plugin_get_num_ports(plugin) };
         let mut layout = PortLayout::default();
+        let group = |which| world.objects(unsafe { ffi::lilv_plugin_get_uri(plugin) }, which).into_iter().next();
+        let (main_input, main_output) = (group(world.nodes.main_input), group(world.nodes.main_output));
+        let mut ports = Vec::with_capacity(n as usize);
         for index in 0..n {
             let port = unsafe { ffi::lilv_plugin_get_port_by_index(plugin, index) };
             anyhow::ensure!(!port.is_null(), "port {index} missing");
-            let info = read_port(world, plugin, port, index, sample_rate)?;
+            ports.push(read_port(world, plugin, port, index, sample_rate)?);
+        }
+        mark_side_chains(&mut ports, main_input.as_deref());
+        for info in ports {
             layout.classify(&info);
             layout.ports.push(info);
         }
+        layout.split_outputs(main_output);
+        layout.read_props(world, plugin);
         layout.number_params(&[]);
         Ok(layout)
     }
 
+    fn read_props(&mut self, world: &Lv2World, plugin: *const LilvPlugin) {
+        let takes_patch = |p: &&PortInfo| p.input && matches!(p.kind, PortKind::Atom { patch: true, .. });
+        let mut inputs = self.ports.iter().filter(takes_patch);
+        let is_control = |p: &&PortInfo| {
+            let port = unsafe { ffi::lilv_plugin_get_port_by_index(plugin, p.index) };
+            let designations = world.objects(unsafe { ffi::lilv_port_get_node(plugin, port) }, world.nodes.designation);
+            designations.contains(&node_string(world.nodes.control))
+        };
+        let Some(port) = inputs.clone().find(is_control).or_else(|| inputs.next()).map(|p| p.index) else { return };
+        self.patch_in = Some(port);
+        self.props = PropInfo::read_all(world, plugin);
+        self.prop_slots = (self.ports.len() as u32..).zip(&self.props).map(|(slot, p)| (p.urid, slot)).collect();
+    }
+
+    /// 値の置き場の数 (ポートと property)。
+    pub fn slot_count(&self) -> usize {
+        self.ports.len() + self.props.len()
+    }
+
+    /// 置き場 `slot` の property。
+    pub fn prop(&self, slot: u32) -> Option<&PropInfo> {
+        self.props.get((slot as usize).checked_sub(self.ports.len())?)
+    }
+
+    /// 音声出力を口に分ける。
+    fn split_outputs(&mut self, main_output: Option<String>) {
+        let mut buses: Vec<(Option<&String>, Vec<u32>)> = Vec::new();
+        for p in self.ports.iter().filter(|p| !p.input && p.kind == PortKind::Audio) {
+            let group = p.group.as_ref();
+            let room = |(g, ports): &&mut (Option<&String>, Vec<u32>)| *g == group && (group.is_some() || ports.len() < 2);
+            match buses.iter_mut().find(room) {
+                Some((_, ports)) => ports.push(p.index),
+                None => buses.push((group, vec![p.index])),
+            }
+        }
+        let main = main_output.and_then(|main| buses.iter().position(|(g, _)| *g == Some(&main))).unwrap_or(0);
+        if main < buses.len() {
+            self.main_out = buses.remove(main).1;
+        }
+        // 1 本ずつのグループが 2 つだけなら、左右を別々に名乗っている (LSP の Phase Detector)。
+        if let ([_], [(_, right)]) = (&self.main_out[..], &buses[..])
+            && right.len() == 1
+        {
+            self.main_out.extend(buses.remove(0).1);
+        }
+        self.aux_out = buses.into_iter().map(|(_, ports)| ports).collect();
+    }
+
     /// 曲に保存した対応 `saved` で、param の番号を決める。
     pub fn number_params(&mut self, saved: &[ParamKey]) {
-        let name = |p: &PortInfo| (p.index, p.symbol.to_string_lossy().into_owned());
-        let params: Vec<_> = self.ports.iter().filter(|p| p.is_param()).map(name).collect();
+        let port = |p: &PortInfo| Numbered { slot: p.index, name: p.symbol.to_string_lossy().into_owned(), wish: p.index };
+        let prop = |(slot, p): (u32, &PropInfo)| Numbered { slot, name: p.uri.clone(), wish: property_id(&p.uri) };
+        let props = (self.ports.len() as u32..).zip(&self.props).map(prop);
+        let params: Vec<_> = self.ports.iter().filter(|p| p.is_param()).map(port).chain(props).collect();
         self.ids = ParamIds::new(&params, saved);
     }
 
     fn classify(&mut self, p: &PortInfo) {
         let i = p.index;
         match p.kind {
-            PortKind::Audio if p.input && p.side_chain => self.side_chain_in.push(i),
+            PortKind::Audio if p.input && p.side_chain => {
+                let same_group = |aux: &&mut Vec<u32>| self.ports[aux[0] as usize].group == p.group;
+                match self.aux_in.iter_mut().find(same_group) {
+                    Some(aux) => aux.push(i),
+                    None => self.aux_in.push(vec![i]),
+                }
+            }
             PortKind::Audio if p.input => self.main_in.push(i),
-            PortKind::Audio => self.main_out.push(i),
+            // 出力は、全部読んでから分ける ([`Self::split_outputs`])。
+            PortKind::Audio => {}
             PortKind::Atom { midi, time, .. } if p.input => {
                 if midi && self.midi_in.is_none() {
                     self.midi_in = Some(i);
@@ -153,8 +240,11 @@ impl PortLayout {
         self.ports.iter().find(|p| p.symbol.as_c_str() == symbol).map(|p| p.index)
     }
 
-    /// param のポートの (min, max)。param でなければ `None`。
+    /// 置き場 `port` の param の (min, max)。param でなければ `None`。
     pub fn param_range(&self, port: u32) -> Option<(f32, f32)> {
+        if let Some(p) = self.prop(port) {
+            return Some((p.min, p.max));
+        }
         match self.ports.get(port as usize).filter(|p| p.is_param())?.kind {
             PortKind::Control { min, max, .. } => Some((min, max)),
             _ => None,
@@ -163,7 +253,7 @@ impl PortLayout {
 
     /// プラグインの UI が書いてよいポート (param と `lv2:enabled`) の (min, max)。
     pub fn ui_range(&self, port: u32) -> Option<(f32, f32)> {
-        let enabled = self.ports.get(port as usize).is_some_and(|p| p.input && p.designation == Designation::Enabled);
+        let enabled = self.ports.get(port as usize)?.input && self.ports[port as usize].designation == Designation::Enabled;
         if enabled { Some((0.0, 1.0)) } else { self.param_range(port) }
     }
 
@@ -189,6 +279,13 @@ impl PortLayout {
             has_video_input: false,
             has_video_output: false,
         }
+    }
+
+    /// param `id` の値の文字の作り方と、離散値か。
+    pub fn value_text(&self, id: u32) -> Option<(&ValueText, bool)> {
+        let slot = self.ids.port(id)?;
+        let port = self.ports.get(slot as usize).map(|p| (&p.value_text, p.stepped));
+        port.or_else(|| self.prop(slot).map(|p| (&p.value_text, p.stepped)))
     }
 
     /// param 一覧 (Par パネル / automation の口)。
@@ -220,7 +317,23 @@ impl PortLayout {
                     flags,
                 })
             })
+            .chain(self.props.iter().filter_map(|p| Some(p.param(self.ids.of(*self.prop_slots.get(&p.urid)?)?))))
             .collect()
+    }
+}
+
+/// `main` = `pg:mainInput` のグループ。ほかのグループの音声入力を副入力にする。ただし主な入力が 1 本だけで、次のグループも
+/// 1 本だけなら、左右を別々のグループで名乗る物 (LSP の Phase Detector) と読み、その 1 本は main の右にする。
+fn mark_side_chains(ports: &mut [PortInfo], main: Option<&str>) {
+    let Some(main) = main else { return };
+    let inputs = ports.iter().filter(|p| p.input && p.kind == PortKind::Audio && !p.side_chain);
+    let groups: Vec<Option<String>> = inputs.map(|p| p.group.clone()).collect();
+    let in_group = |group: &str| groups.iter().filter(|g| g.as_deref() == Some(group)).count();
+    let mains = groups.iter().filter(|g| g.as_deref().is_none_or(|g| g == main)).count();
+    let next = groups.iter().flatten().find(|g| *g != main);
+    let right = next.filter(|next| mains == 1 && in_group(next) == 1);
+    for p in ports {
+        p.side_chain |= p.group.as_ref().is_some_and(|g| g != main && Some(g) != right);
     }
 }
 
@@ -267,6 +380,7 @@ fn read_port(
         PortKind::Atom {
             midi: supports(nodes.midi_event),
             time: supports(nodes.time_position),
+            patch: supports(nodes.patch_message),
             capacity: min_size.max(DEFAULT_ATOM_CAPACITY),
         }
     } else if has(nodes.connection_optional) {
@@ -275,6 +389,10 @@ fn read_port(
         anyhow::bail!("port {symbol_s}: unsupported port type (not Audio / Control / CV / Atom)");
     };
 
+    let group = OwnedNode::from_raw(unsafe { ffi::lilv_port_get(plugin, port, nodes.group) });
+    let side_chain_of = OwnedNode::from_raw(unsafe { ffi::lilv_port_get(plugin, port, nodes.side_chain_of) });
+    let in_side_chain = |g: &OwnedNode| !world.objects(g.as_ptr(), nodes.side_chain_of).is_empty();
+
     Ok(PortInfo {
         index,
         symbol,
@@ -282,11 +400,13 @@ fn read_port(
         input,
         kind,
         designation,
-        side_chain: has(nodes.is_side_chain),
+        side_chain: has(nodes.is_side_chain) || side_chain_of.is_some() || group.as_ref().is_some_and(in_side_chain),
+        group: group.map(|g| node_string(g.as_ptr())),
         stepped: has(nodes.integer) || has(nodes.toggled) || has(nodes.enumeration),
         sample_rate_relative,
         not_on_gui: has(nodes.not_on_gui),
         not_automatic: has(nodes.not_automatic),
+        value_text: ValueText::read(world, unsafe { ffi::lilv_port_get_node(plugin, port) }),
     })
 }
 

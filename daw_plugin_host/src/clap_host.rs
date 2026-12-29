@@ -3,6 +3,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use clap_sys::ext::audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_host_audio_ports};
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency};
 use clap_sys::ext::note_name::{CLAP_EXT_NOTE_NAME, clap_host_note_name};
@@ -51,6 +52,7 @@ pub struct Host {
     pub clap_params: clap_host_params,
     pub clap_note_name: clap_host_note_name,
     pub clap_note_ports: clap_host_note_ports,
+    pub clap_audio_ports: clap_host_audio_ports,
     pub clap_state: clap_host_state,
     /// プラグインの GUI の fd / タイマーを plugin-main の run loop に載せる口 (`crate::run_loop`)。
     pub clap_posix_fd: clap_sys::ext::posix_fd_support::clap_host_posix_fd_support,
@@ -61,6 +63,8 @@ pub struct Host {
     /// この host を渡して作った plugin (`create_plugin` の戻りを [`Self::set_plugin`] で入れる)。run loop が
     /// fd / タイマーを配る相手を、持ち主 (= この host の番地) から引くのに使う。
     plugin: Cell<*const clap_plugin>,
+    /// plugin の口を数えてから `deactivate` するまで。
+    active: AtomicBool,
     pub watch: Arc<ProcessWatch>,
     /// 登録した fd / タイマーを配ってよいか。
     gate: Gate,
@@ -108,6 +112,7 @@ impl Host {
                 changed: Some(note_name_changed),
             },
             clap_note_ports: crate::clap_notes::HOST_NOTE_PORTS,
+            clap_audio_ports: crate::clap_ports::HOST_AUDIO_PORTS,
             clap_state: clap_host_state {
                 mark_dirty: Some(state_mark_dirty),
             },
@@ -123,6 +128,7 @@ impl Host {
             callbacks,
             wants_process: Arc::default(),
             plugin: Cell::new(std::ptr::null()),
+            active: AtomicBool::new(false),
             gate: Gate::of(&watch),
             watch,
             main_thread: this_thread(),
@@ -136,6 +142,20 @@ impl Host {
     /// `create_plugin` が返した plugin を覚える (run loop の配り先)。
     pub fn set_plugin(&self, plugin: *const clap_plugin) {
         self.plugin.set(plugin);
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, Ordering::Release);
+    }
+
+    /// 動いている plugin なら、動かし直すよう頼む。
+    ///
+    /// # Safety
+    /// [`Self::from_clap`] と同じ。
+    pub(crate) unsafe fn restart_if_active(host: *const clap_host) {
+        if let Some(this) = unsafe { Self::from_clap(host) }.filter(|h| h.active.load(Ordering::Acquire)) {
+            (this.callbacks.on_request_restart)();
+        }
     }
 
     /// run loop の登録の持ち主 (`crate::run_loop::Owner`) = この host の番地。
@@ -200,6 +220,9 @@ unsafe extern "C" fn get_extension(
     }
     if id_cstr == CLAP_EXT_NOTE_PORTS {
         return std::ptr::from_ref(&this.clap_note_ports) as *const c_void;
+    }
+    if id_cstr == CLAP_EXT_AUDIO_PORTS {
+        return std::ptr::from_ref(&this.clap_audio_ports) as *const c_void;
     }
     if id_cstr == CLAP_EXT_STATE {
         return std::ptr::from_ref(&this.clap_state) as *const c_void;

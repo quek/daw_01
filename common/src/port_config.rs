@@ -88,6 +88,17 @@ impl PortConfig {
     }
 }
 
+/// 載っている instance がいま持つ口 (`PluginEvent::SlotPluginLoaded` の後に変わったら `PluginPortsChanged` で届く)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, bincode::Encode, bincode::Decode)]
+pub struct PluginPorts {
+    /// `PluginInstance::aux_output_count`。
+    pub aux_output_count: u8,
+    /// `PluginInstance::aux_input_count`。
+    pub aux_input_count: u8,
+    /// `None` = instance からは分からない (builtin など)。
+    pub config: Option<PortConfig>,
+}
+
 /// probe subprocess (`daw_plugin_host --probe-vst3` / `--probe-clap`) が 1 回の
 /// instantiate で調べた、**プラグインのクラス単位の capability**。
 ///

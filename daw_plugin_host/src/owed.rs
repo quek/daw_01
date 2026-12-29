@@ -29,6 +29,8 @@ pub(crate) struct Owed {
     pub latency: bool,
     /// 鍵盤の名前の取り直し。`true` = 変わっていなくても送る。
     pub key_names: Option<bool>,
+    /// 文字を聞かれた param の値。
+    pub texts: Vec<(u32, f64)>,
     /// plugin が頼んだ窓の大きさ。
     pub resize: Option<(u32, u32)>,
     idle: bool,
@@ -38,7 +40,7 @@ pub(crate) struct Owed {
 impl Owed {
     /// 次に行う時刻 (`None` = 何も無い)。
     fn due(&self, now: Instant) -> Option<Instant> {
-        let rest = self.render_mode.is_some() || self.latency || self.key_names.is_some() || self.resize.is_some() || self.idle || self.ara;
+        let rest = self.render_mode.is_some() || self.latency || self.key_names.is_some() || self.resize.is_some() || self.idle || self.ara || !self.texts.is_empty();
         let callback = || self.callback.then(|| self.called.map_or(now, |at| at + GAP));
         if rest { Some(now) } else { callback() }
     }
@@ -82,6 +84,10 @@ impl PluginHost {
         let mut names = None;
         if ready(self, &mut |o| { names = o.key_names.take(); names.is_some() }) && let Some(even_if_unchanged) = names {
             self.send_key_names(device, even_if_unchanged);
+        }
+        let mut values = Vec::new();
+        if ready(self, &mut |o| { values = std::mem::take(&mut o.texts); !values.is_empty() }) {
+            self.tell_param_texts(device, values);
         }
         let mut size = None;
         if ready(self, &mut |o| { size = o.resize.take(); size.is_some() }) && let Some((w, h)) = size {
@@ -197,6 +203,7 @@ mod tests {
             initial_state: None,
             controller_state: None,
             param_keys: vec![],
+            wired_inputs: 0,
             generation: 1,
         });
         assert!(host.is_attached(device), "前提: 載った");

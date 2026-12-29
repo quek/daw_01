@@ -39,6 +39,7 @@ mod mixer_pan_readout_visual;
 mod mixer_rename;
 mod native_rack_visual;
 mod param_gesture_surfaces;
+mod param_text;
 mod plugin_picker_cursor;
 mod pr_widget;
 mod resource_panel_move;

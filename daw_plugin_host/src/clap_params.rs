@@ -38,8 +38,6 @@ pub struct ClapParamMeta {
     per_note_epoch: u64,
     /// 全体宛の `param_mod` がプラグインに掛かっている。
     global_on: bool,
-    /// r.md #160: `CLAP_PARAM_IS_READONLY` — plugin が出すだけの値 (メーター)。値が動いても中身の変更ではない。
-    pub readonly: bool,
 }
 
 /// 表の 1 行: id、覚え書き、段で動くか。
@@ -57,7 +55,7 @@ pub fn shape(params: &[PluginParamInfo]) -> impl Iterator<Item = ClapParamShape>
 pub fn row(info: &PluginParamInfo, value: f64) -> ClapParamRow {
     let has = |flag| info.flags & flag != 0;
     let range = (info.min_value, info.max_value);
-    let meta = ClapParamMeta::new(value, range, has(flags::MODULATABLE), has(flags::MODULATABLE_PER_NOTE_ID), has(flags::READONLY));
+    let meta = ClapParamMeta::new(value, range, has(flags::MODULATABLE), has(flags::MODULATABLE_PER_NOTE_ID));
     (info.id, meta, has(flags::STEPPED))
 }
 
@@ -68,8 +66,8 @@ fn tolerance(&(id, meta, stepped): &ClapParamRow) -> (u32, f64) {
 
 impl ClapParamMeta {
     /// `value` = 今の値。
-    pub fn new(value: f64, (min, max): (f64, f64), modulatable: bool, per_note: bool, readonly: bool) -> Self {
-        Self { fold: FoldedParam::new(value, 0), min, max, modulatable, per_note, per_note_epoch: 0, global_on: false, readonly }
+    pub fn new(value: f64, (min, max): (f64, f64), modulatable: bool, per_note: bool) -> Self {
+        Self { fold: FoldedParam::new(value, 0), min, max, modulatable, per_note, per_note_epoch: 0, global_on: false }
     }
 
     /// ノート宛の変調を受けるか = modulatable かつ per-note 対応。片方だけ立った矛盾した flag では global を捨てず、
@@ -161,21 +159,27 @@ impl ClapParamFeed {
         }
     }
 
-    /// 表を `params` に合わせる。範囲と変調の受け方が同じ param は、基準値と変調を引き継ぐ (`process()` の来ない間に呼ぶ)。
+    /// 表を `params` に合わせる。変調の受け方が同じ param は、基準値と変調を引き継ぐ (`process()` の来ない間に呼ぶ)。
     pub fn refit(&mut self, params: &[ClapParamRow]) {
         let old = std::mem::take(&mut self.meta);
-        let units = |m: &ClapParamMeta| (m.min.to_bits(), m.max.to_bits(), m.modulatable);
+        let range = |m: &ClapParamMeta| (m.min.to_bits(), m.max.to_bits());
         let mut kept = HashSet::new();
         for (row, &(id, mut meta, _)) in params.iter().enumerate() {
-            if let Some(m) = old.get(&id).filter(|m| units(m) == units(&meta)) {
+            if let Some(m) = old.get(&id).filter(|m| m.modulatable == meta.modulatable) {
                 kept.insert(id);
-                meta = ClapParamMeta { per_note: meta.per_note, readonly: meta.readonly, ..*m };
+                let mut fold = m.fold;
+                if range(m) != range(&meta) {
+                    // 基準値は、いまの値から決め直す (前の範囲の値かもしれない)。変調の量は、次の buffer で新しい範囲の量が届く。
+                    fold.base = self.board.unmodulated(id, meta.fold.base);
+                    fold.set_offset(0.0);
+                }
+                meta = ClapParamMeta { fold, per_note_epoch: m.per_note_epoch, global_on: m.global_on, ..meta };
             }
             meta.fold.row = row;
             self.meta.insert(id, meta);
         }
         self.ledger.retain(|id| kept.contains(&id));
-        self.board = Arc::new(self.board.refitted(params.iter().map(tolerance), |id| kept.contains(&id)));
+        self.board = Arc::new(self.board.refitted(params.iter().map(tolerance)));
     }
 
     /// `ParamEventKind::Mod` 1 件を CLAP の event に変換して積む。 modulatable param には
@@ -351,7 +355,7 @@ mod tests {
 
     /// param 1 = 非 modulatable、param 2 = modulatable。どちらも 0..=10、基準値 2。
     fn feed() -> ClapParamFeed {
-        let meta = |modulatable| ClapParamMeta::new(2.0, (0.0, 10.0), modulatable, false, false);
+        let meta = |modulatable| ClapParamMeta::new(2.0, (0.0, 10.0), modulatable, false);
         ClapParamFeed::new(&[(1, meta(false), false), (2, meta(true), false)])
     }
 

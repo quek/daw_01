@@ -8,6 +8,7 @@ use crate::state::*;
 use crate::app_types::*;
 use crate::handler::device_guard::{self, DeviceOp};
 use crate::handler::history::PluginStateWriteBack;
+use crate::handler::plugin_ports::write_port_config;
 use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState, missed_devices, unanswered_devices};
 use common::model::InstrumentSource;
 use common::plugin_format::PluginFormat;
@@ -52,43 +53,6 @@ fn remove_devices_and_chains(
         removed.extend(common::model::plugins(&devices).map(|p| (track_id, p.clone())));
     }
     removed
-}
-
-fn reloaded_instance(
-    prev: Option<&common::model::PluginInstance>,
-    device_id: u64,
-    plugin_id: String,
-    aux_output_count: u8,
-    aux_input_count: u8,
-    instance_ports: Option<common::port_config::PortConfig>,
-    db_entry: Option<&common::plugin_db::PluginEntry>,
-) -> common::model::PluginInstance {
-    use common::port_config::PortConfig;
-    // 読み込んだ instance が報告した port 構成が正。保存された写し (と plugin DB) は、
-    // instance から分からないときの代わりでしかない — 写しは port の調べが失敗していた頃の値で
-    // 固まることがあり、そのままだと note が届かない楽器になる (Renoise Redux で実際に起きた)。
-    let ports = |existing: PortConfig| instance_ports.unwrap_or_else(|| PortConfig::resolve(existing, db_entry.map(port_config_of)));
-    let base = match prev {
-        Some(p) => {
-            let mut next = common::model::PluginInstance { ports: ports(p.ports), ..p.clone() };
-            // 別の plugin に替わったら、前のものの音色の名前と、param の値・番号は意味が無い。
-            if next.plugin_id != plugin_id {
-                next.plugin_id = plugin_id;
-                next.preset = None;
-                next.param_keys = std::sync::Arc::default();
-                next.param_values.clear();
-                next.complete_param_values();
-            }
-            next
-        }
-        None => common::model::PluginInstance::with_ports(
-            plugin_id,
-            PluginFormat::Clap,
-            ports(PortConfig::default()),
-        ),
-    };
-    let hybrid_instrument = db_entry.map_or(base.hybrid_instrument, |e| is_hybrid_instrument(e, base.ports));
-    common::model::PluginInstance { id: device_id, aux_output_count, aux_input_count, hybrid_instrument, ..base }
 }
 
 impl AppData {
@@ -150,15 +114,8 @@ impl AppData {
         // ユーザーには「設定が復元されなかった」 ことを status_message で
         // 知らせて、 必要なら再 load / preset 適用してもらう。
         state_load_error: Option<String>,
-        // パラアウト (docs/plan_paraout.md): plugin が宣言した aux 出力ポート数。
-        // 再構築する PluginInstance に焼き込み、インスペクタの「パラアウト展開」
-        // / ルーティング行が使う。
-        aux_output_count: u8,
-        // r.md #110: plugin が宣言した aux 入力ポート数 (SC 制御の表示 gate)。
-        aux_input_count: u8,
-        // 読み込んだ instance が実際に持つ port 構成。保存された写しより優先する
-        // (`reloaded_instance`)。`None` は instance からは分からない (builtin など)。
-        instance_ports: Option<common::port_config::PortConfig>,
+        // 読み込んだ instance が実際に持つ口。保存された写しより優先する (`write_port_config`)。
+        instance_ports: common::port_config::PluginPorts,
         // v29 世代 guard: `SetSlotPlugin` に載せた要求世代の echo。
         generation: u64,
     ) {
@@ -232,60 +189,37 @@ impl AppData {
         // トラックを生やして **開いただけで `*`** が付く (r.md #9)。
         // 空プロジェクトへの最初の 1 本はユーザー操作の側 (plugin picker) が作る。
 
-        // resolve ports from the plugin DB (役割導出の入力)。 不在なら既存値を
-        // 引き継ぐ (= reconcile 由来の再 load で既存 instance がある場合)。
+        // 中身の写しのうち、instance が決める物だけを書く (配線・設定・レーンは曲の物なので触らない)。音の届き方が変わる直し
+        // (保存された古い port 構成など) には `*` が付く (r.md #9: 中身が同じなら付かない)。
         let db = self.ipc.plugin_db.clone();
-
-        // 単一デバイスチェーン: master は `master_fx_chain`、 通常 track は
-        // `Track.devices` に flat な device index で reconcile する。
-        // PR4.5 sidechain wiring preservation: when a plugin finishes
-        // loading via SlotPluginLoaded, we replace the existing
-        // PluginInstance with a fresh one carrying the resolved id +
-        // saved state, but **must preserve `aux_inputs` and
-        // `aux_outputs`** — otherwise wiring set by the user (or loaded
-        // from a saved .daw file) gets clobbered to `Vec::new()` here,
-        // which then (a) makes the inspector dropdown display "—" instead
-        // of the wired source / destination track, and (b) propagates to
-        // daw_audio via the next LoadSong, killing the `NodeOp::Key` /
-        // ParallelOutTap in `compile_schedule`. パラアウト
-        // (docs/plan_paraout.md) も sidechain と同じく再ロードで生存させる。
-        // r.md #9: no-op 検出付き normalize を使う。 保存ファイルと同一な再構築
-        // (= 現行バージョンで保存した project の SlotPluginLoaded) では epoch を
-        // bump させず、 「開いただけで '*' が付く」 のを防ぐ。 `coords` が既に
-        // Some (= device は song に在る) と保証しているので、 chain lookup は成功
-        // し、 実行された (= export 中でない) なら placed=true。
-        let placed = self
-            .normalize_song_checked(move |song| {
-                // r.md #110: 所属 chain (top-level / Parallel 内) に関わらず安定 id で引く。
-                let Some(slot) = song.plugin_by_id_mut(device_id) else {
-                    return false;
-                };
-                let db_entry = db.as_ref().and_then(|db| db.find_by_id(&id));
-                let inst = reloaded_instance(
-                    Some(&*slot),
-                    device_id,
-                    id.clone(),
-                    aux_output_count,
-                    aux_input_count,
-                    instance_ports,
-                    db_entry,
-                );
-                // no-op 検出 (r.md #9): 再構築結果が既存と同一なら epoch を bump
-                // させない (= dirty 化 / 冗長な LoadSong 再送をしない)。 内容が本当に
-                // 変わったとき (旧 file の port 解決 / 手動 plugin 挿入) だけ true。
-                let is_change = *slot != inst;
-                *slot = inst;
-                is_change
-            })
-            .is_some();
+        self.normalize_song_checked(|song| {
+            let Some(p) = song.plugin_by_id_mut(device_id) else { return false };
+            let before = p.clone();
+            // 別の plugin に替わったら、前のものの音色の名前と、param の値・番号は意味が無い。
+            if p.plugin_id != id {
+                p.plugin_id.clone_from(&id);
+                p.preset = None;
+                p.param_keys = std::sync::Arc::default();
+                p.param_values.clear();
+                p.complete_param_values();
+            }
+            write_port_config(p, instance_ports.config, db.as_ref().and_then(|db| db.find_by_id(&id)));
+            *p != before
+        });
+        // 口の数は `*` を付けず、履歴の曲も直す: 前の版が違う数で保存した曲を開いただけで `*` にならず、読み込み中の編集を
+        // 取り消しても口が消えない。
+        let placed = self.write_ports_of(&[(device_id, id, instance_ports)]).is_some();
         if !placed {
             // 書き出し中で Song を書き換えられない (device の所在は上の `coords` で確かめてある)。instance の
             // 再構築と finalize はしないが、読み込み自体は確定している (host に載り、engine に登録を送った) ので
             // 応答待ちからは外す — 外さないと r.md #131 の「読み込み中」が残り、このトラックが鳴らないままになる。
+            // 口だけは、書き出しが終わったら写す。
+            self.cur.pipc.ports_due.insert(device_id, instance_ports);
             self.cur.pipc.pending_plugin_loads.remove(&device_id);
             self.settle_loading_device(device_id);
             return;
         }
+        self.cur.pipc.ports_due.remove(&device_id);
 
         // ユーザーが手動追加した plugin の load 完了 finalize:
         // (1) daw_audio へ LoadSong を再送して新 plugin を signal path に入れる。
@@ -928,28 +862,16 @@ impl AppData {
         }
         // 子の名前は説明的な派生名として焼く。元が未命名ならいまの表示名 (番号) を使う (r.md #133)。
         let src_name = self.cur.song_doc.song().track_display_name(track_id).into_owned();
-        // Snapshot the current routes + the set of live track ids so the loop
-        // below can keep valid existing routes without re-borrowing `self.cur.song_doc.song()`
-        // while it allocates ids / inserts tracks.
-        let existing: Vec<Option<u32>> = (0..count)
-            .map(|port| {
-                inst.aux_outputs
-                    .get(port)
-                    .and_then(|o| o.as_ref())
-                    .map(|r| r.dest_track)
-            })
-            .collect();
+        // いま無い口 (`count` より後ろ) の配線も残す: 口が戻ればまた鳴る。
+        let mut routes = inst.aux_outputs.clone();
+        routes.resize(routes.len().max(count), None);
         let live_ids: std::collections::HashSet<u32> =
             self.cur.song_doc.song().tracks.iter().map(|t| t.id).collect();
 
-        let mut routes: Vec<Option<common::model::AuxOutputRoute>> = vec![None; count];
         let mut new_children: Vec<common::model::Track> = Vec::new();
-        for (port, existing_dest) in existing.iter().enumerate() {
+        for (port, route) in routes.iter_mut().enumerate().take(count) {
             // Keep an already-wired route if its destination still exists.
-            if let Some(dest) = existing_dest
-                && live_ids.contains(dest)
-            {
-                routes[port] = Some(common::model::AuxOutputRoute::to_track(*dest));
+            if route.as_ref().is_some_and(|r| live_ids.contains(&r.dest_track)) {
                 continue;
             }
             let Some(child_id) = self.edit_song(|song| song.alloc_track_id()) else {
@@ -961,7 +883,7 @@ impl AppData {
                 t.name = name;
                 t.parent_group_id = Some(track_id);
             }));
-            routes[port] = Some(common::model::AuxOutputRoute::to_track(child_id));
+            *route = Some(common::model::AuxOutputRoute::to_track(child_id));
         }
 
         // Insert the new children right after the source track so they appear
@@ -976,10 +898,11 @@ impl AppData {
         }
 
         // Wire the source plugin's aux outputs to the (new or kept) children.
-        self.edit_song(move |song| {
-            if let Some(inst) = song.plugin_by_id_mut(device_id) {
-                inst.aux_outputs = routes;
-            }
+        self.edit_song_checked(move |song| {
+            let Some(inst) = song.plugin_by_id_mut(device_id) else { return false };
+            let changed = inst.aux_outputs != routes;
+            inst.aux_outputs = routes;
+            changed
         });
 
         self.resize_track_peak_display();

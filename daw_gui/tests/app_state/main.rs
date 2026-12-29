@@ -46,6 +46,7 @@ mod picker_insert;
 mod playhead_nav;
 mod plugin_dirty;
 mod plugin_load_failure;
+mod plugin_ports;
 mod project_tabs;
 mod range_edit;
 mod raw_heads;

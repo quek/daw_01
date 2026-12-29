@@ -61,8 +61,10 @@ impl PluginHost {
             if what == Some(Rescan::List) {
                 self.emit_param_list(device);
             }
-            if !rendering {
-                self.refit_params(device);
+            if !rendering && self.refit_params(device).is_err() {
+                // 固まった。値も、出てきてから聞く。
+                self.note_rescan(device, Rescan::Values);
+                continue;
             }
             self.refresh_param_values(device);
         }
@@ -86,18 +88,20 @@ impl PluginHost {
     }
 
     /// 変調を畳む表を、今の一覧に合わせる。その間だけ plugin を worker から外す (描いている間は行わない: その音が抜ける)。
-    fn refit_params(&mut self, device: DeviceAddr) {
-        let Some(rec) = self.instances.get_mut(&device) else { return };
-        if !std::mem::take(&mut rec.refit_params) {
-            return;
+    /// `Err` = `process()` から抜けないので、まだ合わせていない (`refit_params` は立ったまま)。
+    fn refit_params(&mut self, device: DeviceAddr) -> Result<(), ()> {
+        if !self.instances.get(&device).is_some_and(|rec| rec.refit_params) {
+            return Ok(());
         }
-        let Ok(entry) = self.detach_and_quiesce(device) else { return };
+        let entry = self.detach_and_quiesce(device)?;
         if let Some(rec) = self.instances.get_mut(&device) {
             let params = rec.plugin.enumerate_params();
             rec.plugin.refit_param_table(&params);
+            rec.refit_params = false;
         }
         if let Some(entry) = entry {
             self.republish(device, entry);
         }
+        Ok(())
     }
 }

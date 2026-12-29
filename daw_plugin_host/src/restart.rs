@@ -7,11 +7,11 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use common::protocol::DeviceAddr;
+use common::protocol::{DeviceAddr, PluginEvent};
 
 use crate::host_notify::{Rescan, RestartKind};
 use crate::unprocessed_edits::block_taking_edits;
-use crate::{PluginHost, clean_state};
+use crate::{InstanceRecord, PluginHost, clean_state};
 
 const WINDOW: Duration = Duration::from_secs(10);
 const MAX_IN_WINDOW: usize = 3;
@@ -40,6 +40,8 @@ enum Rebuild {
     ForLatency,
     /// plugin が作り直しを頼んだ。
     Asked,
+    /// サイドチェインをつなぎ替えた。頼んだのは plugin ではないので、回数を数えない。
+    Rewired,
 }
 
 /// 聞く・作り直す前に待つもの。`blocks` = 最後に見たときの `AudioHalf::blocks`。
@@ -114,7 +116,7 @@ impl Restarts {
             tracing::warn!("plugin asks for a restart on every activation; ignored");
             return;
         }
-        self.rebuild = Some(Rebuild::Asked);
+        self.rebuild = self.rebuild.max(Some(Rebuild::Asked));
     }
 
     /// `at` に、遅れが変わったと知らされた。最後の activate が終わるまでの物と、作り直しても変わらなかったばかりの物なら、
@@ -147,6 +149,15 @@ impl Restarts {
     }
 }
 
+impl InstanceRecord {
+    /// `started` から activate し直した。口は activate で数え直されるので、registry に戻す前 (worker が居ない間) に聞く。
+    pub(crate) fn activated_since(&mut self, started: Instant) {
+        self.restarts.activated_since(started);
+        let ports = self.plugin.ports();
+        self.ports_changed |= std::mem::replace(&mut self.ports, ports) != ports;
+    }
+}
+
 impl PluginHost {
     pub(crate) fn note_restart(&mut self, device: DeviceAddr, kind: RestartKind, at: Instant, now: Instant) {
         use vst3::Steinberg::Vst::RestartFlags_ as Flags;
@@ -163,6 +174,17 @@ impl PluginHost {
             RestartKind::Vst3(flags) if flags & (Flags::kReloadComponent | Flags::kIoChanged) != 0 => rec.restarts.note_rebuild(at, now),
             RestartKind::Vst3(flags) if flags & Flags::kLatencyChanged != 0 => rec.restarts.note_latency(at, now),
             RestartKind::Vst3(_) => {}
+        }
+    }
+
+    /// つながっているサイドチェインの口が変わった ([`crate::plugin_instance::LoadedPlugin::set_wired_inputs`])。
+    pub(crate) fn set_wired_inputs(&mut self, device: DeviceAddr, wired: u8) {
+        let Some(rec) = self.instances.get_mut(&device) else { return };
+        if rec.plugin.set_wired_inputs(wired) {
+            rec.restarts.rebuild = Some(Rebuild::Rewired);
+        } else {
+            // 動かし直す前に、元のつなぎ方へ戻った。
+            rec.restarts.rebuild.take_if(|r| *r == Rebuild::Rewired);
         }
     }
 
@@ -210,6 +232,12 @@ impl PluginHost {
 
     /// activate し直して registry に戻した plugin に、そのたびに聞き直すもの。
     pub(crate) fn ask_after_activation(&mut self, device: DeviceAddr) {
+        if let Some(rec) = self.instances.get_mut(&device)
+            && std::mem::take(&mut rec.ports_changed)
+        {
+            let ports = rec.ports;
+            self.emit(PluginEvent::PluginPortsChanged { device, ports });
+        }
         self.requery_latency_and_emit(device);
         self.refresh_param_values(device);
     }
@@ -219,7 +247,7 @@ impl PluginHost {
         let Some(rec) = self.instances.get(&device) else { return false };
         let Some(why) = rec.restarts.rebuild else { return false };
         // activate すると、掴んでいる印が消える。遅れのためだけなら、離すまで待つ。
-        if !rec.restarts.is_free(now) || (why == Rebuild::ForLatency && rec.plugin.holds_param()) {
+        if (why != Rebuild::Rewired && !rec.restarts.is_free(now)) || (why == Rebuild::ForLatency && rec.plugin.holds_param()) {
             return false;
         }
         let (before, blocks) = (rec.latency, rec.plugin.audio_half().blocks());
@@ -230,10 +258,12 @@ impl PluginHost {
             rec.restarts.wait = Some(Wait::Stuck { blocks });
             return false;
         };
-        if rec.restarts.done.len() == MAX_IN_WINDOW {
-            rec.restarts.done.pop_front();
+        if why != Rebuild::Rewired {
+            if rec.restarts.done.len() == MAX_IN_WINDOW {
+                rec.restarts.done.pop_front();
+            }
+            rec.restarts.done.push_back(now);
         }
-        rec.restarts.done.push_back(now);
         if alive {
             tracing::info!(?device, "plugin restart: reinitialised");
             rec.restarts.futile = (why == Rebuild::ForLatency && rec.latency == before).then_some(now);
@@ -246,10 +276,11 @@ impl PluginHost {
         if self.rendering {
             return None;
         }
-        let next = |rec: &crate::InstanceRecord| match rec.restarts.wait {
+        let next = |rec: &InstanceRecord| match rec.restarts.wait {
             Some(Wait::Edits { .. }) => Some(Instant::now() + EDITS_POLL),
             Some(Wait::Stuck { .. }) => Some(Instant::now() + STUCK_POLL),
             // 離した知らせで起きる。
+            None if rec.restarts.rebuild == Some(Rebuild::Rewired) => Some(Instant::now()),
             None if rec.restarts.rebuild == Some(Rebuild::ForLatency) && rec.plugin.holds_param() => None,
             None => rec.restarts.free_at(),
         };
@@ -267,7 +298,7 @@ impl PluginHost {
             self.emit_lost(device, &e);
             return Ok(false);
         }
-        rec.restarts.activated_since(started);
+        rec.activated_since(started);
         self.republish(device, entry);
         self.ask_after_activation(device);
         Ok(true)
@@ -276,7 +307,7 @@ impl PluginHost {
 
 #[cfg(test)]
 mod tests {
-    use common::protocol::{PluginEvent, ProjectKey};
+    use common::protocol::ProjectKey;
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;

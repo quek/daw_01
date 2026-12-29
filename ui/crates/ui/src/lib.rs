@@ -83,7 +83,7 @@ pub use widgets::knob::{KnobResponse, KnobStyle};
 pub use widgets::drag_list::{DragListResponse, DragListRow, DragListSlot, DragListStyle};
 pub use widgets::scrubable_number::{
     ModEdit, ModEntry, Modulation, ScrubCurve, ScrubableNumberFormat, ScrubableNumberResponse,
-    ScrubableNumberStyle,
+    ScrubableNumberStyle, SpelledValue,
 };
 pub use widgets::button::ButtonTextAlign;
 pub use widgets::text_input::{LineOfText, LineStep, TextInputResponse, TextInputStyle, text_input_wid};

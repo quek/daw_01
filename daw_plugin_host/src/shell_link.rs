@@ -192,8 +192,8 @@ pub(crate) struct ShellLink {
     handle: editor_shell::ShellHandle,
     wake: std::sync::Arc<OnceLock<crate::loop_wake::Wake>>,
     ready: bool,
-    /// 直近の `EditorPointer` (まだ daw_gui へ知らせていない変化)。
-    pointer_change: Option<bool>,
+    /// 直近の `EditorPointer` (まだ daw_gui へ知らせていない変化)。中身 = 押している窓 (離したら `None`)。
+    pointer_change: Option<Option<u32>>,
     /// まだ応えていない、最後の頼み。
     catch_up: Option<CatchUp>,
 }
@@ -217,7 +217,9 @@ impl ShellLink {
                     tracing::info!("editor shell ready");
                     return Ok(());
                 }
-                Some(editor_shell::ShellEvent::EditorPointer { down }) => self.pointer_change = Some(down),
+                Some(editor_shell::ShellEvent::EditorPointer { down, window }) => {
+                    self.pointer_change = Some(window.filter(|_| down));
+                }
                 Some(editor_shell::ShellEvent::CatchUp { seq }) => self.catch_up = Some(CatchUp::Draw(seq)),
                 Some(editor_shell::ShellEvent::Settle { seq }) => self.catch_up = Some(CatchUp::Settle(seq)),
                 Some(editor_shell::ShellEvent::Exited { reason, .. }) => {
@@ -233,7 +235,7 @@ impl ShellLink {
         while let Some(ev) = self.handle.try_recv() {
             match ev {
                 editor_shell::ShellEvent::Ready => self.ready = true,
-                editor_shell::ShellEvent::EditorPointer { down } => self.pointer_change = Some(down),
+                editor_shell::ShellEvent::EditorPointer { down, window } => self.pointer_change = Some(window.filter(|_| down)),
                 editor_shell::ShellEvent::CatchUp { seq } => self.catch_up = Some(CatchUp::Draw(seq)),
                 editor_shell::ShellEvent::Settle { seq } => self.catch_up = Some(CatchUp::Settle(seq)),
                 editor_shell::ShellEvent::Exited { reason, parent_lost } => {
@@ -246,7 +248,7 @@ impl ShellLink {
     }
 
     /// 主ボタンの押下 / 離しの変化 (`poll` が溜めたもの)。
-    pub(crate) fn take_pointer_change(&mut self) -> Option<bool> {
+    pub(crate) fn take_pointer_change(&mut self) -> Option<Option<u32>> {
         self.pointer_change.take()
     }
 

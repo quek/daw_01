@@ -26,7 +26,6 @@ use std::path::Path;
 use std::sync::{Arc, MutexGuard};
 
 use anyhow::{Context, Result};
-use lv2_sys::LV2_URID;
 
 use common::model::ParamKey;
 use common::protocol::{PluginParamInfo, RenderMode};
@@ -34,11 +33,13 @@ use common::protocol::{PluginParamInfo, RenderMode};
 use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, IdleRate, LoadAudioFormat, LoadedPlugin,
 };
+use crate::process_scaffold::{parallel_out_count, side_chain_count};
 
 use super::audio::{ControlShared, Lv2AudioHalf, RtInstance};
 use super::features::{self, HostFeatures};
 use super::ffi::{self, LilvInstance, LilvPlugin};
 use super::ports::{PortKind, PortLayout};
+use super::state::ValueNote;
 use super::time::TimeUrids;
 use super::ui::{InstantiateArgs, UiInfo, UiInstance, UiLibrary, UiLink};
 use super::worker::{Worker, WorkerRt};
@@ -120,16 +121,6 @@ impl Drop for Instance {
     }
 }
 
-/// state の port の値の型 (`set_port_value` が読む)。
-#[derive(Clone, Copy)]
-struct ValueTypes {
-    float: LV2_URID,
-    double: LV2_URID,
-    int: LV2_URID,
-    long: LV2_URID,
-    bool: LV2_URID,
-}
-
 /// ロード済みの LV2 プラグイン (main half)。フィールドの順 = drop の順: UI (DSP のインスタンス (`instance-access`) と
 /// `ui_link` を握る) → `ui_link` → インスタンス → world。
 pub struct Lv2Plugin {
@@ -150,7 +141,6 @@ pub struct Lv2Plugin {
     layout: Arc<PortLayout>,
     shared: Arc<ControlShared>,
     audio: Arc<AudioHalf>,
-    value_types: ValueTypes,
     active: bool,
     processing: bool,
     callbacks: HostCallbacks,
@@ -198,22 +188,17 @@ impl Lv2Plugin {
             plugin = %name,
             %uri,
             ports = layout.ports.len(),
+            props = layout.props.len(),
             audio_in = layout.main_in.len(),
             audio_out = layout.main_out.len(),
-            side_chain = layout.side_chain_in.len(),
+            aux_in = layout.aux_in.len(),
+            aux_out = layout.aux_out.len(),
             midi_in = layout.midi_in.is_some(),
             midi_out = layout.midi_out.is_some(),
             ui = ui_info.is_some(),
             worker = instance.worker.is_some(),
             "LV2 plugin instantiated"
         );
-        let value_types = ValueTypes {
-            float: urids.atom_float,
-            double: urids.atom_double,
-            int: urids.atom_int,
-            long: urids.atom_long,
-            bool: urids.atom_bool,
-        };
         let mut me = Self {
             ui: None,
             ui_lib: None,
@@ -228,7 +213,6 @@ impl Lv2Plugin {
             layout,
             shared,
             audio,
-            value_types,
             active: false,
             processing: false,
             callbacks,
@@ -260,6 +244,24 @@ impl Lv2Plugin {
     pub(super) fn replace_extension_data(&self, f: unsafe extern "C" fn(*const c_char) -> *const c_void) {
         let descriptor = lv2_sys::LV2_Descriptor { extension_data: Some(f), ..*self.instance.descriptor() };
         unsafe { (*self.instance.raw).lv2_descriptor = Box::leak(Box::new(descriptor)) };
+    }
+
+    /// `run` と `connect_port` を差し替える (worker を使わないプラグインで、activate の前に)。
+    #[cfg(test)]
+    pub(super) fn replace_run(
+        &self,
+        connect: unsafe extern "C" fn(lv2_sys::LV2_Handle, u32, *mut c_void),
+        run: unsafe extern "C" fn(lv2_sys::LV2_Handle, u32),
+    ) {
+        let descriptor = lv2_sys::LV2_Descriptor { connect_port: Some(connect), run: Some(run), ..*self.instance.descriptor() };
+        unsafe { (*self.instance.raw).lv2_descriptor = Box::leak(Box::new(descriptor)) };
+        // SAFETY: 検査は registry に出していない = 排他。
+        unsafe { self.audio_half_mut() }.set_instance(self.instance.rt(), None, Arc::clone(&self.layout));
+    }
+
+    #[cfg(test)]
+    pub(super) fn urids(&self) -> Urids {
+        self.world.urids
     }
 
     #[cfg(test)]
@@ -327,7 +329,7 @@ impl Lv2Plugin {
 
     /// state の保存 / 復元でポートの値を受け渡す文脈 (lilv の callback の `user_data`)。
     fn port_value_ctx(&self) -> PortValueCtx<'_> {
-        PortValueCtx { layout: &self.layout, shared: &self.shared, types: self.value_types, scratch: std::cell::Cell::new(0.0) }
+        PortValueCtx { layout: &self.layout, shared: &self.shared, urids: &self.world.urids, scratch: std::cell::Cell::new(0.0) }
     }
 
     /// lilv の state を Turtle の文字列で。プラグインの save が失敗したら、ポートの値は今の物、プロパティは最後に読み込んだ・
@@ -356,8 +358,10 @@ impl Lv2Plugin {
     fn state_string(&self, kept: Option<&[super::state::Property]>) -> Result<(CString, lv2_sys::LV2_State_Status)> {
         let urid = self.world.urid();
         let ctx = self.port_value_ctx();
+        let value = |(slot, uri)| Some((uri, self.shared.get(slot)?));
+        let note = ValueNote::new(&self.world, self.prop_uris().filter_map(value));
         let flags = (lv2_sys::LV2_State_Flags::LV2_STATE_IS_POD | lv2_sys::LV2_State_Flags::LV2_STATE_IS_PORTABLE).0;
-        let (state, status) = super::state::with_status(self.instance.rt(), kept, |instance| unsafe {
+        let (state, status) = super::state::with_status(self.instance.rt(), kept, &note, |instance| unsafe {
             ffi::lilv_state_new_from_instance(
                 self.plugin,
                 instance,
@@ -417,8 +421,9 @@ impl Lv2Plugin {
     /// `state` を復元して free する (Instantiation class — worker の gate を持つ)。失敗しても、制御ポートの値は入っている。
     fn restore_state(&mut self, state: *mut ffi::LilvState) -> Result<()> {
         let ctx = self.port_value_ctx();
-        let _gate = self.instance.instantiation_lock();
-        let ((), status) = super::state::with_status(self.instance.rt(), None, |instance| unsafe {
+        let note = ValueNote::new(&self.world, std::iter::empty());
+        let gate = self.instance.instantiation_lock();
+        let ((), status) = super::state::with_status(self.instance.rt(), None, &note, |instance| unsafe {
             ffi::lilv_state_restore(
                 state,
                 instance,
@@ -429,7 +434,49 @@ impl Lv2Plugin {
             );
             ffi::lilv_state_free(state);
         });
+        drop(gate);
+        self.take_noted_values(&note);
         super::state::check("restore", status)
+    }
+
+    /// property の (slot, URI)。
+    fn prop_uris(&self) -> impl Iterator<Item = (u32, &str)> {
+        (self.layout.ports.len() as u32..).zip(self.layout.props.iter().map(|p| p.uri.as_str()))
+    }
+
+    /// 状態を戻した後の property の値。プラグインが自分で戻すなら、控えの無い値は分からない。戻さないなら、控えの値
+    /// (無ければ挿した直後の値) を送る。
+    fn take_noted_values(&self, note: &ValueNote) {
+        if self.layout.props.is_empty() {
+            return;
+        }
+        let restores = !self.instance.extension_data(lv2_sys::LV2_STATE__interface).is_null();
+        let noted = note.values();
+        for ((slot, uri), prop) in self.prop_uris().zip(&self.layout.props) {
+            let missing = if restores { f32::NAN } else { prop.fresh };
+            self.shared.store(slot, noted.get(uri).map_or(missing, |v| v.clamp(prop.min, prop.max)));
+        }
+        // SAFETY: restore は publish 前か quiesced window だけ (module doc)。
+        unsafe { self.audio_half_mut() }.restart_props(!restores);
+    }
+
+    /// プラグインの側で変わった property の値を、ホストへ知らせる。
+    fn report_moved_values(&self) {
+        let mut told = false;
+        let mut by_hand = false;
+        self.shared.take_moved(|slot, value, hand| {
+            if let Some(id) = self.layout.ids.of(slot).filter(|_| hand) {
+                (self.callbacks.on_param_value)(id, f64::from(value));
+            }
+            by_hand |= hand;
+            told |= !hand;
+        });
+        if by_hand {
+            self.callbacks.report_user_change("lv2 patch:Set");
+        }
+        if told {
+            (self.callbacks.on_params_rescan)(crate::host_notify::Rescan::Values);
+        }
     }
 
     fn call_activate(&self) {
@@ -457,7 +504,7 @@ fn check_required_features(plugin: *const LilvPlugin) -> Result<()> {
 struct PortValueCtx<'a> {
     layout: &'a PortLayout,
     shared: &'a ControlShared,
-    types: ValueTypes,
+    urids: &'a Urids,
     /// `get_port_value` が返すポインタの置き場 (lilv はすぐ写す)。
     scratch: std::cell::Cell<f32>,
 }
@@ -474,7 +521,7 @@ unsafe extern "C" fn get_port_value(symbol: *const c_char, user_data: *mut c_voi
     ctx.scratch.set(v);
     unsafe {
         *size = std::mem::size_of::<f32>() as u32;
-        *type_ = ctx.types.float;
+        *type_ = ctx.urids.atom_float;
     }
     ctx.scratch.as_ptr().cast::<c_void>().cast_const()
 }
@@ -491,23 +538,10 @@ unsafe extern "C" fn set_port_value(symbol: *const c_char, user_data: *mut c_voi
     if !ctx.layout.ports.get(index as usize).is_some_and(|p| p.input && matches!(p.kind, PortKind::Control { .. })) {
         return;
     }
-    let t = ctx.types;
-    let fits = |n: usize| size as usize >= n;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    let v = unsafe {
-        if type_ == t.float && fits(4) {
-            value.cast::<f32>().read_unaligned()
-        } else if type_ == t.double && fits(8) {
-            value.cast::<f64>().read_unaligned() as f32
-        } else if (type_ == t.int || type_ == t.bool) && fits(4) {
-            value.cast::<i32>().read_unaligned() as f32
-        } else if type_ == t.long && fits(8) {
-            value.cast::<i64>().read_unaligned() as f32
-        } else {
-            return;
-        }
-    };
-    ctx.shared.set_from_main(index, v);
+    let bytes = unsafe { std::slice::from_raw_parts(value.cast::<u8>(), size as usize) };
+    if let Some(v) = ctx.urids.number(type_, bytes) {
+        ctx.shared.set_from_main(index, v);
+    }
 }
 
 impl LoadedPlugin for Lv2Plugin {
@@ -597,11 +631,11 @@ impl LoadedPlugin for Lv2Plugin {
         self.reported_latency
     }
 
-    /// UI が開いている間は UI の描画に追従し、latency ポートがあればその変化を見張る (`idle`)。
+    /// UI が開いている間は UI の描画に追従し、latency ポートか property があればその変化を見張る (`idle`)。
     fn idle_rate(&self) -> IdleRate {
         if self.ui.is_some() {
             IdleRate::Fast
-        } else if self.layout.latency_port.is_some() {
+        } else if self.layout.latency_port.is_some() || !self.layout.props.is_empty() {
             IdleRate::Slow
         } else {
             IdleRate::None
@@ -612,6 +646,7 @@ impl LoadedPlugin for Lv2Plugin {
         if let Some(ui) = &mut self.ui {
             ui.tick();
         }
+        self.report_moved_values();
         if self.active && self.shared.latency() != self.reported_latency {
             // ホストが `query_latency` で取り直し、daw_audio が PDC を組み直す (CLAP の `latency.changed` と同じ口)。
             (self.callbacks.on_latency_changed)();
@@ -622,10 +657,20 @@ impl LoadedPlugin for Lv2Plugin {
         self.layout.params()
     }
 
-    /// 制御ポートの値はホストが持つので、変調の基準値は合わせ直さなくてよい。
+    fn param_text(&self, id: u32, value: f64) -> Option<String> {
+        let (text, stepped) = self.layout.value_text(id)?;
+        text.text(value, stepped)
+    }
+
+    fn param_from_text(&self, id: u32, text: &str) -> Option<f64> {
+        self.layout.value_text(id)?.0.value(text)
+    }
+
+    /// 値はホストが持つか、変わるたびに取り込んであるので、変調の基準値は合わせ直さなくてよい。分からない property の値は
+    /// 返さない。
     fn ask_param_values(&self) -> Vec<(u32, f64)> {
-        let ports = self.layout.ports.iter();
-        ports.filter_map(|p| Some((self.layout.ids.of(p.index)?, f64::from(self.shared.get(p.index)?)))).collect()
+        let known = |slot| self.shared.get(slot).filter(|v| v.is_finite()).map(f64::from);
+        (0..self.layout.slot_count() as u32).filter_map(|slot| Some((self.layout.ids.of(slot)?, known(slot)?))).collect()
     }
 
     fn param_keys(&self) -> Vec<ParamKey> {
@@ -674,8 +719,12 @@ impl LoadedPlugin for Lv2Plugin {
         self.restore_state_string(&turtle)
     }
 
+    fn aux_output_port_count(&self) -> usize {
+        parallel_out_count(self.layout.aux_out.len())
+    }
+
     fn aux_input_port_count(&self) -> usize {
-        usize::from(!self.layout.side_chain_in.is_empty())
+        side_chain_count(self.layout.aux_in.len())
     }
 
     fn port_config(&self) -> Option<common::port_config::PortConfig> {

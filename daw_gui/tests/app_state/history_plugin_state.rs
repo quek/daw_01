@@ -148,6 +148,27 @@ fn load_without_state(app: &mut AppData, device_id: u64, generation: u64) {
     }));
 }
 
+/// 設定を戻せなかった plugin の保存は、曲の設定を残し、param の番号の対応だけを書く。
+#[test]
+fn 設定を戻せなかった_plugin_も_番号の対応は書く() {
+    let (mut app, _audio_rx, _plugin_rx, _d) = build_app();
+    let (track_id, device_id) = instrument(&mut app);
+    let answer = |app: &mut AppData, data: u8, param_keys| {
+        let entry = SlotState { device_id, data: Some(vec![data]), controller_state: None, param_keys, ara_archive: None, error: None, unanswered: false, editor_touch: 0, window_edits: Default::default() };
+        let (project, request) = (app.pk(), app.awaited_state_request());
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
+    };
+    app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: false });
+    answer(&mut app, 1, vec![]);
+    app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: true });
+    let generation = app.cur.pipc.pending_plugin_loads[&device_id].generation;
+    load_without_state(&mut app, device_id, generation);
+    let keys = vec![(3, "gain".to_string())];
+    answer(&mut app, 9, keys.clone());
+    let plugin = app.cur.song_doc.song().plugin_by_id(device_id).unwrap();
+    assert_eq!((plugin.state.as_deref(), &*plugin.param_keys), (Some(&[1u8][..]), &*keys));
+}
+
 /// engine を起こし直すと、host は載ったままの plugin を読み込んだときの結果のまま言い直す。その後に直した設定は書き戻し、
 /// 失敗の表示も出し直さない。
 #[test]

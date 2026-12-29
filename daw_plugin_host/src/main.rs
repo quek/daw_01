@@ -46,10 +46,15 @@ mod plugin_env;
 mod param_board;
 mod param_fold;
 mod param_rescan;
+mod param_text;
+#[cfg(test)]
+mod param_text_tests;
 #[cfg(test)]
 mod param_rescan_tests;
 mod plugin_instance;
 mod plugin_thread;
+#[cfg(test)]
+mod port_changes_tests;
 mod process_scaffold;
 mod process_server;
 mod process_watch;
@@ -143,14 +148,14 @@ struct InstanceRecord {
     /// GUI が要求した plugin id 文字列 (dedup キー — picker double-fire /
     /// 同プロジェクト 2 度目 LoadSong の再 emit 判定)。
     requested_id: String,
-    /// 実際にロードされた descriptor id / 表示名 / パラアウト数 (dedup
+    /// 実際にロードされた descriptor id / 表示名 (dedup
     /// 再 emit 用キャッシュ)。
     loaded_id: String,
     name: String,
-    aux_output_count: u8,
-    aux_input_count: u8,
-    /// instance が実際に持つ port 構成 (`PluginInstance::port_config`。再 emit 用キャッシュ)。
-    ports: Option<common::port_config::PortConfig>,
+    /// 最後に daw_gui へ報告した口。
+    ports: common::port_config::PluginPorts,
+    /// `ports` が変わったことを、まだ daw_gui へ伝えていない。
+    ports_changed: bool,
     /// 読み込んだときに saved state を戻せなかった理由 (再 emit 用キャッシュ)。再 emit は state を戻し直さないので、
     /// 戻せなかった事実を言い直す — 言わないと、後の要求の応答だけを受理する daw_gui には「戻せた」と届く。
     state_load_error: Option<String>,
@@ -507,7 +512,9 @@ impl PluginHost {
             tracing::error!(error = ?e, ?device, "外れた plugin の初期化にまた失敗した。作り直す");
             return false;
         }
-        rec.restarts.activated_since(started);
+        rec.activated_since(started);
+        // 口は、この後の `SlotPluginLoaded` が言う。
+        rec.ports_changed = false;
         let entry = rec.registry_entry(device);
         registry_insert(&self.registry, rec.token, entry);
         true
@@ -586,6 +593,7 @@ impl PluginHost {
                 initial_state,
                 controller_state,
                 param_keys,
+                wired_inputs,
                 generation,
             } => {
                 self.set_slot_plugin(
@@ -596,9 +604,11 @@ impl PluginHost {
                     initial_state,
                     controller_state,
                     param_keys,
+                    wired_inputs,
                     generation,
                 );
             }
+            PluginCommand::SetWiredInputs { device, wired } => self.set_wired_inputs(device, wired),
             PluginCommand::RemoveSlotPlugin { device } => {
                 // 降ろす ARA document の状態を取っておく (そこに居たクリップを後で別のトラックへ写せる)。
                 self.keep_ara_document(device);
@@ -640,6 +650,14 @@ impl PluginHost {
                 if let Some(rec) = self.instances.get_mut(&device) {
                     rec.owed.key_names.get_or_insert(false);
                 }
+            }
+            PluginCommand::AskParamTexts { device, values } => {
+                if let Some(rec) = self.instances.get_mut(&device) {
+                    rec.owed.texts.extend(values);
+                }
+            }
+            PluginCommand::ReadParamText { device, request, param_id, text } => {
+                self.read_param_text(device, request, param_id, &text);
             }
             PluginCommand::OpenSlotGuiEmbedded {
                 device,
@@ -779,6 +797,7 @@ impl PluginHost {
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
         param_keys: Vec<ParamKey>,
+        wired_inputs: u8,
         generation: u64,
     ) {
         // Defensive dedup against picker double-fire / 同プロジェクト 2 度目
@@ -796,6 +815,9 @@ impl PluginHost {
             self.emit_load_failed_silent(device, plugin_id, "前の処理がまだ終わっていません".into(), generation);
             return;
         }
+        if same {
+            self.set_wired_inputs(device, wired_inputs);
+        }
         let revived = same && (self.is_attached(device) || self.revive(device));
         let rebuild = same && !revived;
         if revived && let Some(rec) = self.instances.get(&device) {
@@ -812,9 +834,9 @@ impl PluginHost {
                 token: rec.token,
                 // 同 plugin の re-emit path。state_load は呼び直さないので、読み込んだときの結果を言い直す。
                 state_load_error: rec.unrestored().cloned(),
-                aux_output_count: rec.aux_output_count,
-                aux_input_count: rec.aux_input_count,
-                ports: rec.ports,
+                aux_output_count: rec.ports.aux_output_count,
+                aux_input_count: rec.ports.aux_input_count,
+                ports: rec.ports.config,
                 generation,
             };
             self.emit(evt);
@@ -863,6 +885,7 @@ impl PluginHost {
         if !param_keys.is_empty() {
             plugin.restore_param_keys(&param_keys);
         }
+        plugin.set_wired_inputs(wired_inputs);
         // (r.md #5 ARA2) Bind ARA before the first state load / activate /
         // GUI creation, as the ARA spec requires.
         let t_ara = Instant::now();
@@ -962,9 +985,7 @@ impl PluginHost {
         let t_query = Instant::now();
         let loaded_id = plugin.id().to_string();
         let loaded_name = plugin.name().to_string();
-        let aux_output_count = plugin.aux_output_port_count().min(u8::MAX as usize) as u8;
-        let aux_input_count = plugin.aux_input_port_count().min(u8::MAX as usize) as u8;
-        let ports = plugin.port_config();
+        let ports = plugin.ports();
         let (latency_samples, from_song, tail) = (plugin.query_latency(), plugin.plays_from_song(), plugin.query_tail());
         // 設定を読み込んで param が増えていれば、表もそれに合わせる (まだ worker に渡していない)。
         let params = plugin.enumerate_params();
@@ -986,8 +1007,6 @@ impl PluginHost {
             requested_id: plugin_id.to_string(),
             loaded_id: loaded_id.clone(),
             name: loaded_name.clone(),
-            aux_output_count,
-            aux_input_count,
             ports,
             state_load_error: state_load_error.clone(),
             shmem,
@@ -1005,6 +1024,7 @@ impl PluginHost {
             rescan: None,
             lost_values: param_rescan::LostValues::default(),
             refit_params: false,
+            ports_changed: false,
         };
         let entry = rec.registry_entry(device);
         if rebuild {
@@ -1021,9 +1041,9 @@ impl PluginHost {
             shmem_id,
             token,
             state_load_error,
-            aux_output_count,
-            aux_input_count,
-            ports,
+            aux_output_count: ports.aux_output_count,
+            aux_input_count: ports.aux_input_count,
+            ports: ports.config,
             generation,
         });
         tracing::info!(
@@ -1154,7 +1174,7 @@ impl PluginHost {
                 self.emit_lost(*device, &e);
                 continue;
             }
-            rec.restarts.activated_since(started);
+            rec.activated_since(started);
             reinitialised.push(*device);
             restored.insert(token, entry);
         }
@@ -1366,6 +1386,7 @@ mod tests {
             initial_state: None,
             controller_state: None,
             param_keys: vec![],
+            wired_inputs: 0,
             generation: 1,
         });
     }

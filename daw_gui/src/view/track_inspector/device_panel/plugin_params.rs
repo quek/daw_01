@@ -4,6 +4,8 @@
 use super::super::*;
 use super::PanelCtx;
 use crate::event_device::DeviceEvent;
+use crate::state::param_texts::TextSite;
+use daw_ui_core::SpelledValue;
 
 pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: PanelCtx) -> f32 {
     let mut y = ctx.y;
@@ -31,9 +33,15 @@ pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: P
             let y = rows_top + i as f32 * pitch;
             // param 名はプラグイン由来で長さ上限が無い。ラベル列の幅で切る (値の欄に覆われて途中で消えない)。
             form::label(ui, app, (device_id, i, "pp_name"), &row.name, &c, y);
+            let target = AutomationTarget::PluginParam {
+                device_id,
+                param_id: row.id,
+                legacy_device_index: None,
+            };
+            let text = app.spelled(&target, row.value_real, TextSite::Base);
             if row.readonly {
                 // 編集不可 param は現値をラベル表示するだけ。
-                let txt = format!("{:.3}", row.value_real);
+                let txt = text.map_or_else(|| format!("{:.3}", row.value_real), |t| t.to_string());
                 form::value_text(ui, app, (device_id, i, "pp_ro"), &txt, &c, y);
                 continue;
             }
@@ -45,22 +53,20 @@ pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: P
                 range: Some((min, max)),
                 ..scrub_style(&app.theme)
             };
-            let target = AutomationTarget::PluginParam {
-                device_id,
-                param_id: row.id,
-                legacy_device_index: None,
-            };
             // 表示値 = レーンの値 (実値)。
             let domain = crate::app::ModControlDomain::Plain { to_model: |v| v, to_display: |v| v };
             let mod_build = owner.map(|o| build_mod(app, target.clone(), row.value_real, domain, o));
             let modulation = mod_build.as_ref().map(|m| m.modulation());
             let param_id = row.id;
-            let fmt = if row.stepped {
+            // 段が整数とは限らない (VST3 は 0..=1 を刻む)。
+            let fmt = if row.stepped && row.value_real.fract() == 0.0 {
                 ScrubableNumberFormat::Decimal(0)
             } else {
                 ScrubableNumberFormat::Decimal(3)
             };
-            let resp = ui.scrubable_number_at(
+            let on_text = crate::view::automation_value_input::typed_param_edit(&target);
+            let spelled = text.as_deref().map(|text| SpelledValue { text, on_text: &on_text });
+            let resp = ui.scrubable_spelled_at(
                 (device_id, i, "pp_scrub"),
                 c.value(y),
                 row.value_real,
@@ -70,6 +76,7 @@ pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: P
                 move |v| set_plugin_param_edit(device_id, param_id, v),
                 None,
                 modulation,
+                spelled,
             );
             // drag / text 編集 stroke を undo 1 step に bracket (`SetPluginParam` は
             // per-frame 非 undoable)。 確定値の host push は不要: scrub 中の edit_song が
