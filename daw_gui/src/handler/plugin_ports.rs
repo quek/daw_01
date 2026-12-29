@@ -1,4 +1,5 @@
-//! 載っている plugin が、音・ノートの口を増減したとき (`PluginEvent::PluginPortsChanged`)。
+//! 載っている plugin の口: plugin が音・ノートの口を増減したとき (`PluginEvent::PluginPortsChanged`) と、サイドチェインの
+//! 配線を host へ伝える所。
 //!
 //! 口の数は instance が決める値なので、`*` も undo step も作らず、undo で古い数に戻らないよう履歴の曲も直す。配線は
 //! ユーザーの物なので触らない: 口が消えても曲に残り、戻ればまた鳴る (無い口からは何も来ない)。
@@ -6,6 +7,7 @@
 use common::model::PluginInstance;
 use common::plugin_db::PluginEntry;
 use common::port_config::{PluginPorts, PortConfig};
+use common::protocol::PluginCommand;
 
 use crate::app_types::port_config_of;
 use crate::state::AppData;
@@ -23,6 +25,35 @@ pub(crate) fn write_ports(p: &mut PluginInstance, ports: PluginPorts, db_entry: 
 }
 
 impl AppData {
+    /// `device_id` の読み込みを頼むときに載せる、つながっているサイドチェインの口。後の変化は
+    /// [`Self::sync_wired_inputs`] が、ここで控えた値との差を送る。
+    pub(crate) fn wired_inputs_to_send(&mut self, device_id: u64) -> u8 {
+        let wired = self.cur.song_doc.song().plugin_by_id(device_id).map_or(0, PluginInstance::wired_aux_inputs);
+        self.cur.pipc.sent_wired_inputs.insert(device_id, wired);
+        wired
+    }
+
+    /// 読み込みを頼んだ plugin のうち、サイドチェインの配線が変わった物を host へ伝える。
+    pub(crate) fn sync_wired_inputs(&mut self) {
+        let sent = &mut self.cur.pipc.sent_wired_inputs;
+        if sent.is_empty() {
+            return;
+        }
+        let song = self.cur.song_doc.song();
+        let mut changed = Vec::new();
+        sent.retain(|&id, sent| {
+            let Some(p) = song.plugin_by_id(id) else { return false };
+            let wired = p.wired_aux_inputs();
+            if std::mem::replace(sent, wired) != wired {
+                changed.push((id, wired));
+            }
+            true
+        });
+        for (id, wired) in changed {
+            self.send_plugin(PluginCommand::SetWiredInputs { device: self.dev(id), wired });
+        }
+    }
+
     /// 届いた口を曲へ写す。オフライン描画の間は曲を変えられないので、終わった後にする (`handle_event` の一番外側の終わりで
     /// 呼ぶ)。
     pub(crate) fn resume_plugin_ports(&mut self) {

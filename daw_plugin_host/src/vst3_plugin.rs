@@ -462,6 +462,9 @@ pub struct Vst3Plugin {
     processing: bool,
     /// 最後に activate したときの音の口 (audio half が同じ物を持つ)。
     ports: AudioPorts,
+    /// つながっている追加の入力 (bit n = bus n + 1) と、そのうち最後の activate で動かした物。
+    wired_inputs: u8,
+    active_inputs: u8,
 
     /// Cross-half shared diagnostics (audio half stores, this half drains).
     gui_param_edits: Arc<GuiParamEdits>,
@@ -614,6 +617,8 @@ impl Vst3Plugin {
             active: false,
             processing: false,
             ports: AudioPorts::default(),
+            wired_inputs: 0,
+            active_inputs: 0,
             gui_param_edits,
             controller_feed,
             param_board,
@@ -1133,13 +1138,17 @@ impl LoadedPlugin for Vst3Plugin {
         );
         self.process_mode.store(self.wanted_mode, Ordering::Relaxed);
 
-        // 3. Activate every audio + event bus.
+        // 3. bus を動かす。追加の音声入力は、つながっている物だけ: 動いている bus の無音を、鳴っていない入力として
+        // 掛け算・圧縮に使うプラグインがある (SDK の見本 `againsidechain.cpp`)。動かした bus は動いたままなので、止める方も言う。
+        let is_wired = |i: i32| u32::try_from(i - 1).is_ok_and(|n| u32::from(self.wired_inputs).checked_shr(n).unwrap_or(0) & 1 != 0);
         for dir in [vst3_enums::INPUT, vst3_enums::OUTPUT] {
             for media in [vst3_enums::AUDIO, vst3_enums::EVENT] {
                 let n = unsafe { self.component.getBusCount(media, dir) };
                 for i in 0..n {
+                    let extra_input = (media, dir) == (vst3_enums::AUDIO, vst3_enums::INPUT) && i > 0;
+                    let on = !extra_input || is_wired(i);
                     unsafe {
-                        self.component.activateBus(media, dir, i, 1);
+                        self.component.activateBus(media, dir, i, u8::from(on));
                     }
                 }
             }
@@ -1156,6 +1165,7 @@ impl LoadedPlugin for Vst3Plugin {
         // 5. Allocate the audio half's process buffers + prime its
         // transport block. 口は、並びの交渉まで済んだいまの物を数える。
         self.ports = audio_ports(&self.component);
+        self.active_inputs = self.wired_inputs & self.ports.aux_input_mask();
         tracing::info!(name = %self.name, ports = ?self.ports, "VST3 audio buses");
         // SAFETY: 下の `on_activate` と同じ quiesced window。
         unsafe { self.audio_half.get_as::<Vst3AudioHalf>() }.ports = self.ports.clone();
@@ -1317,6 +1327,11 @@ impl LoadedPlugin for Vst3Plugin {
 
     fn aux_input_port_count(&self) -> usize {
         self.ports.aux_input_count()
+    }
+
+    fn set_wired_inputs(&mut self, wired: u8) -> bool {
+        self.wired_inputs = wired;
+        self.active && wired & self.ports.aux_input_mask() != self.active_inputs
     }
 
     fn port_config(&self) -> Option<common::port_config::PortConfig> {

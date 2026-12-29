@@ -1,13 +1,15 @@
-//! 載っている plugin が音の口を増減したとき (`PluginPortsChanged`)、曲の写しが付いていき、配線は残る。
+//! 載っている plugin が音の口を増減したとき (`PluginPortsChanged`)、曲の写しが付いていき、配線は残る。サイドチェインの
+//! 配線は host へ伝わる。
 
+use common::model::TapSource;
 use common::port_config::PluginPorts;
-use common::protocol::{AudioCommand, PluginEvent};
+use common::protocol::{AudioCommand, PluginCommand, PluginEvent};
 
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::event_device::DeviceEvent;
 
 use super::history_plugin_state::start_bounce;
-use super::support::{build_app, drain, load_instrument};
+use super::support::{add_track_with_plugin, build_app, drain, load_instrument};
 
 /// 口の数は `outputs` (パラアウトの数)。
 fn say(app: &mut AppData, device_id: u64, outputs: u8) {
@@ -68,4 +70,45 @@ fn 描いている間に届いた口の変化は_描き終えてから写す() {
     app.cur.pipc.pending_clip_fx_bounce = None;
     app.handle_event(AppEvent::Plugin(PluginEvent::HostWindowsActive(false)));
     assert_eq!(outputs(&app, device_id), 3);
+}
+
+/// サイドチェインの配線は、変わったときと、載せ直すときに host へ伝わる。
+#[test]
+fn サイドチェインの配線を_host_へ伝える() {
+    let (mut app, _audio_rx, mut plugin_rx, _d) = build_app();
+    let (source, _) = add_track_with_plugin(&mut app, "Kick", "test.synth");
+    let (track_id, device_id) = add_track_with_plugin(&mut app, "Bass", "test.synth");
+    app.flush_song_sync();
+    drain(&mut plugin_rx);
+    let mut told = |app: &mut AppData| {
+        app.flush_song_sync();
+        let sent = drain(&mut plugin_rx).into_iter().filter_map(|c| match c {
+            PluginCommand::SetWiredInputs { device, wired } => Some((device.device_id, wired, "変わった")),
+            PluginCommand::SetSlotPlugin { device, wired_inputs, .. } => Some((device.device_id, wired_inputs, "載せる")),
+            _ => None,
+        });
+        sent.collect::<Vec<_>>()
+    };
+    let wire = |app: &mut AppData, source| app.handle_event(AppEvent::Device(DeviceEvent::SetSidechainSource { device_id, port: 1, source }));
+
+    wire(&mut app, Some(TapSource::Track(source)));
+    assert_eq!(told(&mut app), [(device_id, 2, "変わった")]);
+    app.handle_event(AppEvent::SetTrackVolume { track: track_id, amp: 0.5 });
+    assert_eq!(told(&mut app), []);
+    app.handle_event(AppEvent::Undo);
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(told(&mut app), [(device_id, 0, "変わった")]);
+    app.handle_event(AppEvent::Redo);
+    assert_eq!(told(&mut app), [(device_id, 2, "変わった")]);
+
+    app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: false });
+    answer_states(&mut app);
+    told(&mut app);
+    app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: true });
+    assert_eq!(told(&mut app), [(device_id, 2, "載せる")]);
+}
+
+fn answer_states(app: &mut AppData) {
+    let (project, request) = (app.pk(), app.awaited_state_request());
+    app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: Vec::new() }));
 }

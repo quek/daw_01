@@ -1072,6 +1072,7 @@ impl AppData {
         let path = entry.path.clone();
         let resolved_id = entry.id.clone();
         let generation = self.track_pending_load(device_id);
+        let wired_inputs = self.wired_inputs_to_send(device_id);
         Some(PluginCommand::SetSlotPlugin {
             device: self.dev(device_id),
             format,
@@ -1080,6 +1081,7 @@ impl AppData {
             initial_state,
             controller_state,
             param_keys,
+            wired_inputs,
             generation,
         })
     }

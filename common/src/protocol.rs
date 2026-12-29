@@ -1276,8 +1276,12 @@ pub enum PluginCommand {
         controller_state: Option<Vec<u8>>,
         /// `PluginInstance::param_keys`。
         param_keys: Vec<ParamKey>,
+        /// `PluginInstance::wired_aux_inputs`。
+        wired_inputs: u8,
         generation: u64,
     },
+    /// サイドチェインの配線が変わった (`PluginInstance::wired_aux_inputs`)。
+    SetWiredInputs { device: DeviceAddr, wired: u8 },
     /// Remove the plugin instance for `device` if any.
     RemoveSlotPlugin { device: DeviceAddr },
     /// **タブを閉じたので、その project の instance を全部捨てる。**
@@ -1895,8 +1899,11 @@ mod tests {
             initial_state: Some(vec![1, 2, 3]),
             controller_state: Some(vec![4]),
             param_keys: vec![(3, "gain".into())],
+            wired_inputs: 2,
             generation: 9,
         };
+        assert_eq!(roundtrip(&msg), msg);
+        let msg = PluginCommand::SetWiredInputs { device: DeviceAddr::new(P2, 42), wired: 1 };
         assert_eq!(roundtrip(&msg), msg);
     }
 

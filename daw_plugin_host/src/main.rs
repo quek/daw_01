@@ -555,6 +555,7 @@ impl PluginHost {
                 initial_state,
                 controller_state,
                 param_keys,
+                wired_inputs,
                 generation,
             } => {
                 self.set_slot_plugin(
@@ -565,9 +566,11 @@ impl PluginHost {
                     initial_state,
                     controller_state,
                     param_keys,
+                    wired_inputs,
                     generation,
                 );
             }
+            PluginCommand::SetWiredInputs { device, wired } => self.set_wired_inputs(device, wired),
             PluginCommand::RemoveSlotPlugin { device } => {
                 // 降ろす ARA document の状態を取っておく (そこに居たクリップを後で別のトラックへ写せる)。
                 self.keep_ara_document(device);
@@ -739,6 +742,7 @@ impl PluginHost {
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
         param_keys: Vec<ParamKey>,
+        wired_inputs: u8,
         generation: u64,
     ) {
         // Defensive dedup against picker double-fire / 同プロジェクト 2 度目
@@ -755,6 +759,9 @@ impl PluginHost {
         if same && let Some(token) = self.instances.get(&device).map(|rec| rec.token) && !self.quiesce(&[token]).is_empty() {
             self.emit_load_failed_silent(device, plugin_id, "前の処理がまだ終わっていません".into(), generation);
             return;
+        }
+        if same {
+            self.set_wired_inputs(device, wired_inputs);
         }
         let revived = same && (self.is_attached(device) || self.revive(device));
         let rebuild = same && !revived;
@@ -823,6 +830,7 @@ impl PluginHost {
         if !param_keys.is_empty() {
             plugin.restore_param_keys(&param_keys);
         }
+        plugin.set_wired_inputs(wired_inputs);
         // (r.md #5 ARA2) Bind ARA before the first state load / activate /
         // GUI creation, as the ARA spec requires.
         let t_ara = Instant::now();
@@ -1341,6 +1349,7 @@ mod tests {
             initial_state: None,
             controller_state: None,
             param_keys: vec![],
+            wired_inputs: 0,
             generation: 1,
         });
     }

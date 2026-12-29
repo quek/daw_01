@@ -59,6 +59,7 @@ impl Bench {
             initial_state,
             controller_state: None,
             param_keys: vec![],
+            wired_inputs: 0,
             generation: 1,
         });
         assert!(self.host.is_attached(self.device), "前提: 載った");

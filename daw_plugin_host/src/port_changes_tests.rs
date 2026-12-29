@@ -14,7 +14,7 @@ use clap_sys::plugin::clap_plugin;
 use clap_sys::process::{CLAP_PROCESS_CONTINUE, clap_process, clap_process_status};
 use common::plugin_format::PluginFormat;
 use common::process_data::ProcessData;
-use common::protocol::PluginEvent;
+use common::protocol::{PluginCommand, PluginEvent};
 use vst3::Steinberg::Vst::{IComponentHandlerTrait, RestartFlags_};
 
 use crate::param_rescan_tests::{Bench, PATH};
@@ -145,5 +145,34 @@ fn a_clap_that_changes_its_ports_is_processed_and_reported_with_the_new_ones() {
     let before = ACTIVATIONS.get();
     rescan(CLAP_AUDIO_PORTS_RESCAN_NAMES);
     assert_eq!((told_after_restart(&mut bench), ACTIVATIONS.get()), (vec![], before));
+    bench.host.shutdown();
+}
+
+/// サイドチェインの入力は、つながっている間だけ動かす。つなぎ替えは何度でもすぐ効く。
+#[test]
+fn a_vst3_side_chain_is_active_only_while_it_is_wired() {
+    let model = Model::with_params(1);
+    *model.buses.borrow_mut() = [vec![2, 2], vec![2]];
+    let module = split_module(&model);
+    let mut bench = Bench::new(7_875);
+    bench.host.modules.seed(Path::new(PATH), Some(&module), None);
+    bench.load(PluginFormat::Vst3, "");
+    assert!(!model.side_chain_on.get());
+
+    let wire = |bench: &mut Bench, wired| bench.host.handle_command(PluginCommand::SetWiredInputs { device: bench.device, wired });
+    for i in 0..6 {
+        let on = i % 2 == 0;
+        wire(&mut bench, u8::from(on));
+        bench.host.run_due_restarts(Instant::now());
+        assert_eq!(model.side_chain_on.get(), on, "{i} 回目");
+    }
+
+    // 動かし直す前に戻した・無い口につないだだけなら、止めない。
+    let before = model.activations.get();
+    wire(&mut bench, 1);
+    wire(&mut bench, 0);
+    wire(&mut bench, 2);
+    bench.host.run_due_restarts(Instant::now());
+    assert_eq!((model.activations.get(), bench.host.next_restart()), (before, None));
     bench.host.shutdown();
 }

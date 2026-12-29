@@ -932,6 +932,12 @@ pub trait LoadedPlugin: Send {
         None
     }
 
+    /// つながっているサイドチェインの口 (bit n = n 番目)。次の activate から効く。戻り値 = いま動いている入力と違うので、
+    /// 動かし直しが要る。つながっていない入力を止める形式 (VST3) だけが使う。
+    fn set_wired_inputs(&mut self, _wired: u8) -> bool {
+        false
+    }
+
     /// daw_gui へ報告する、いまの口。
     fn ports(&self) -> common::port_config::PluginPorts {
         common::port_config::PluginPorts {

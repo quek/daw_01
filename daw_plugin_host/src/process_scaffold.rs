@@ -38,6 +38,12 @@ impl AudioPorts {
     pub fn aux_input_count(&self) -> usize {
         self.aux_in.len().min(common::process_data::MAX_AUX_IN)
     }
+
+    /// 配線できるサイドチェインの口 (bit n = n 番目)。
+    pub fn aux_input_mask(&self) -> u8 {
+        const { assert!(common::process_data::MAX_AUX_IN < 8) };
+        (1 << self.aux_input_count()) - 1
+    }
 }
 
 // ====================================================================

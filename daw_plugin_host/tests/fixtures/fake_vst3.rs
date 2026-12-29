@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use vst3::Steinberg::Vst::{
-    BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint,
+    BusDirection, BusDirections_, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint,
     IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IParamValueQueueTrait, IParameterChangesTrait, IoMode, MediaType, MediaTypes_, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RestartFlags_, RoutingInfo,
     SpeakerArrangement, String128, TChar,
 };
@@ -149,6 +149,8 @@ pub struct Model {
     pub buses: RefCell<[Vec<int32>; 2]>,
     /// 設定を読むと、値と同じ数の 2ch の出力 bus を持つ。
     pub outputs_from_state: Cell<bool>,
+    /// 2 つ目の入力 bus を動かされている。
+    pub side_chain_on: Cell<bool>,
     /// 最後の `process()` が受けた、出力 bus ごとの channel 数。
     pub given_outputs: RefCell<Vec<int32>>,
     /// ホストから受けた `IComponentHandler`。
@@ -292,8 +294,11 @@ impl<I> IComponentTrait for Fake<I> {
         kNotImplemented
     }
 
-    unsafe fn activateBus(&self, _type: MediaType, _dir: BusDirection, _index: int32, _state: TBool) -> tresult {
-        kInvalidArgument
+    unsafe fn activateBus(&self, media: MediaType, dir: BusDirection, index: int32, state: TBool) -> tresult {
+        if (media, dir, index) == (MediaTypes_::kAudio as MediaType, BusDirections_::kInput as BusDirection, 1) {
+            self.model.side_chain_on.set(state != 0);
+        }
+        kResultOk
     }
 
     unsafe fn setActive(&self, state: TBool) -> tresult {
