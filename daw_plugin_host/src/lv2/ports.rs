@@ -5,7 +5,7 @@
 //!
 //! daw_01 の音の口との対応:
 //! - 副入力 (sidechain) = `lv2:isSideChain` か `pg:sideChainOf` の付く AudioPort 入力と、`pg:mainInput` を名乗るプラグインの、
-//!   ほかのグループの物 (JUCE の書き出しは、これでしか分からない)。グループごとに 1 つの aux 入力 port。
+//!   ほかのグループの物 (JUCE の書き出しは、これでしか分からない。[`mark_side_chains`])。グループごとに 1 つの aux 入力 port。
 //! - main の音声入力 = 残りの AudioPort 入力 (先頭から ch 0, 1, …)。
 //! - main の音声出力 = `pg:mainOutput` のグループ。名乗らなければ、先頭の出力のグループ (グループが無ければ先頭の 2 本)。
 //!   残りの出力は、グループごと (グループの無い物は 2 本ずつ) に 1 つのパラアウトの口。
@@ -112,11 +112,14 @@ impl PortLayout {
         let mut layout = PortLayout::default();
         let group = |which| world.objects(unsafe { ffi::lilv_plugin_get_uri(plugin) }, which).into_iter().next();
         let (main_input, main_output) = (group(world.nodes.main_input), group(world.nodes.main_output));
+        let mut ports = Vec::with_capacity(n as usize);
         for index in 0..n {
             let port = unsafe { ffi::lilv_plugin_get_port_by_index(plugin, index) };
             anyhow::ensure!(!port.is_null(), "port {index} missing");
-            let mut info = read_port(world, plugin, port, index, sample_rate)?;
-            info.side_chain |= main_input.is_some() && info.group.is_some() && info.group != main_input;
+            ports.push(read_port(world, plugin, port, index, sample_rate)?);
+        }
+        mark_side_chains(&mut ports, main_input.as_deref());
+        for info in ports {
             layout.classify(&info);
             layout.ports.push(info);
         }
@@ -259,6 +262,21 @@ impl PortLayout {
                 })
             })
             .collect()
+    }
+}
+
+/// `main` = `pg:mainInput` のグループ。ほかのグループの音声入力を副入力にする。ただし主な入力が 1 本だけで、次のグループも
+/// 1 本だけなら、左右を別々のグループで名乗る物 (LSP の Phase Detector) と読み、その 1 本は main の右にする。
+fn mark_side_chains(ports: &mut [PortInfo], main: Option<&str>) {
+    let Some(main) = main else { return };
+    let inputs = ports.iter().filter(|p| p.input && p.kind == PortKind::Audio && !p.side_chain);
+    let groups: Vec<Option<String>> = inputs.map(|p| p.group.clone()).collect();
+    let in_group = |group: &str| groups.iter().filter(|g| g.as_deref() == Some(group)).count();
+    let mains = groups.iter().filter(|g| g.as_deref().is_none_or(|g| g == main)).count();
+    let next = groups.iter().flatten().find(|g| *g != main);
+    let right = next.filter(|next| mains == 1 && in_group(next) == 1);
+    for p in ports {
+        p.side_chain |= p.group.as_ref().is_some_and(|g| g != main && Some(g) != right);
     }
 }
 

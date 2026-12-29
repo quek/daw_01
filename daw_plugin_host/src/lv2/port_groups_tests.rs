@@ -53,6 +53,12 @@ fn inputs_outside_the_main_group_are_side_chains() {
     let (a, b, c) = ("; pg:group <urn:test:a>", "; pg:group <urn:test:b>", "; pg:group <urn:test:c>");
     let main = format!("<{URI}> pg:mainInput <urn:test:b> .");
     assert_eq!(read(&[a, b, "", c, a], &main), (vec![1, 2], vec![vec![0, 4], vec![3]]), "グループごとに 1 つ");
+    let main = format!("<{URI}> pg:mainInput <urn:test:a> .");
+    assert_eq!(read(&[a, b], &main), (vec![0, 1], vec![]), "左右を別々のグループで名乗る (LSP の Phase Detector)");
+    assert_eq!(read(&[a, b, c], &main), (vec![0, 1], vec![vec![2]]), "main は 2 本まで");
+    assert_eq!(read(&[a, b, b], &main), (vec![0], vec![vec![1, 2]]));
+    let marked_b = format!("{main} <urn:test:b> pg:sideChainOf <urn:test:a> .");
+    assert_eq!(read(&[a, b], &marked_b), (vec![0], vec![vec![1]]), "副入力と名乗っている");
     assert_eq!(read(&[a, b], ""), (vec![0, 1], vec![]), "主な入力が分からなければ、全部が主な入力");
     assert_eq!(read(&[a, b], "<urn:test:b> pg:sideChainOf <urn:test:a> ."), (vec![0], vec![vec![1]]));
     assert_eq!(read(&["", "; pg:sideChainOf <urn:test:a>"], ""), (vec![0], vec![vec![1]]));
