@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::protocol::DeviceAddr;
 
-use crate::host_notify::RestartKind;
+use crate::host_notify::{Rescan, RestartKind};
 use crate::{PluginHost, clean_state};
 
 const WINDOW: Duration = Duration::from_secs(10);
@@ -41,11 +41,12 @@ enum Rebuild {
     Asked,
 }
 
-/// 聞く・作り直す前に待つもの。`blocks` = 最後に見たときの、処理した block の数 (`AudioHalf::blocks`)。
+/// 聞く・作り直す前に待つもの。`blocks` = 最後に見たときの `AudioHalf::blocks`。
 #[derive(Debug, Clone, Copy)]
 enum Wait {
-    /// 窓での編集が、まだ発音側へ渡っていない (いま聞くと、編集の前の答えが返る)。
-    Edits { blocks: u64, since: Instant },
+    /// 窓での編集が、まだ発音側へ渡っていない (いま聞くと、編集の前の答えが返る)。`taking` = 編集を受け取った block が、
+    /// まだ処理の途中だったときの `AudioHalf::blocks`。
+    Edits { taking: Option<u64>, since: Instant },
     /// `process()` から抜けない。
     Stuck { blocks: u64 },
 }
@@ -131,18 +132,18 @@ impl Restarts {
             }
             self.wait = None;
         }
-        let (since, seen) = match self.wait {
-            Some(Wait::Edits { blocks, since }) => (since, Some(blocks)),
+        let (since, taking) = match self.wait {
+            Some(Wait::Edits { taking, since }) => (since, taking),
             _ => (now, None),
         };
-        // 編集を受け取った block も、処理し終えてから聞く。
-        let waits = pending || seen.is_some_and(|seen| blocks <= seen);
-        if !waits || now >= since + EDITS_LIMIT {
+        // 編集は `process()` の頭で受け取られる。受け取った block も、処理し終えてから聞く。
+        let processing = blocks % 2 == 1;
+        let taking = (!pending && processing && taking.is_none_or(|seen| seen == blocks)).then_some(blocks);
+        if !(pending || taking.is_some()) || now >= since + EDITS_LIMIT {
             self.wait = None;
             return false;
         }
-        let blocks = if pending { blocks } else { seen.unwrap_or(blocks) };
-        self.wait = Some(Wait::Edits { blocks, since });
+        self.wait = Some(Wait::Edits { taking, since });
         true
     }
 }
@@ -150,6 +151,11 @@ impl Restarts {
 impl PluginHost {
     pub(crate) fn note_restart(&mut self, device: DeviceAddr, kind: RestartKind, at: Instant, now: Instant) {
         use vst3::Steinberg::Vst::RestartFlags_ as Flags;
+        if let RestartKind::Vst3(flags) = kind
+            && flags & Flags::kParamValuesChanged != 0
+        {
+            self.note_rescan(device, Rescan::Values);
+        }
         let Some(rec) = self.instances.get_mut(&device) else { return };
         match kind {
             RestartKind::Full => rec.restarts.note_rebuild(at, now),
@@ -194,16 +200,10 @@ impl PluginHost {
         }
     }
 
-    /// 焼き込みの間に頼まれた作り直しを、再生が戻る前に済ませる (戻ってから外すと、その音が抜ける)。worker は休んでいて次の
-    /// block は来ないので、届いていない編集はここで渡す。
-    pub(crate) fn settle_restarts_after_render(&mut self) {
-        for device in self.wanted_restarts() {
-            if self.instances.get(&device).is_some_and(|r| r.plugin.unprocessed_edits().is_some()) {
-                let (events, _) = self.flush_edits(device, Instant::now());
-                events.into_iter().for_each(|e| self.emit(e));
-            }
-        }
-        self.run_due_restarts(Instant::now());
+    /// activate し直して registry に戻した plugin に、そのたびに聞き直すもの。
+    pub(crate) fn ask_after_activation(&mut self, device: DeviceAddr) {
+        self.requery_latency_and_emit(device);
+        self.refresh_param_values(device);
     }
 
     /// 頼まれた作り直しを、いま行えれば行う。戻り値 = 行ったか。
@@ -261,7 +261,7 @@ impl PluginHost {
         }
         rec.restarts.activated_since(started);
         self.republish(device, entry);
-        self.requery_latency_and_emit(device);
+        self.ask_after_activation(device);
         Ok(true)
     }
 }

@@ -28,6 +28,8 @@ pub(crate) enum NoAnswer {
     TimedOut,
     /// plugin host が居ない。
     HostGone,
+    /// host が落ちて、受け取っていなかった変更を失った。起こし直した今の host は、最後に受け取った設定から始めている。
+    Lost,
 }
 
 /// 最新でないかもしれない設定で保存した。
@@ -40,6 +42,21 @@ pub(crate) struct OldSettings {
 }
 
 impl OldSettings {
+    pub(crate) fn new(path: &Path, plugins: Vec<String>, why: NoAnswer) -> Self {
+        let song = path.file_stem().unwrap_or(Path::new("Untitled").as_os_str()).to_string_lossy().into_owned();
+        Self { song, plugins, why }
+    }
+
+    /// 待っても、開いたままにしても、これより新しい設定は受け取れないか。
+    pub(crate) fn is_final(&self) -> bool {
+        self.why != NoAnswer::TimedOut
+    }
+
+    /// host が答えないので、保存は plugin の設定を 1 つも聞けていない。
+    pub(crate) fn is_unanswered(&self) -> bool {
+        self.why != NoAnswer::Lost
+    }
+
     fn names(&self) -> String {
         let shown = self.plugins.iter().take(NAMES_SHOWN).map(String::as_str).collect::<Vec<_>>().join("、");
         match self.plugins.len().saturating_sub(NAMES_SHOWN) {
@@ -53,6 +70,7 @@ impl OldSettings {
         let why = match self.why {
             NoAnswer::TimedOut => "プラグインが応答しないので",
             NoAnswer::HostGone => "プラグインが止まっているので",
+            NoAnswer::Lost => return format!("{}: プラグインが落ちる直前の変更は、保存に入っていないかもしれません", self.names()),
         };
         let names = if self.plugins.is_empty() { String::new() } else { format!(": {}", self.names()) };
         format!("{why}、最後に受け取った設定で保存しました{names}")
@@ -63,6 +81,9 @@ impl OldSettings {
         let why = match self.why {
             NoAnswer::TimedOut => "応答しなかったので",
             NoAnswer::HostGone => "止まっていたので",
+            NoAnswer::Lost => {
+                return format!("{} (「{}」): プラグインが落ちる直前の変更は、保存に入っていないかもしれません", self.names(), self.song);
+            }
         };
         let names = if self.plugins.is_empty() { String::new() } else { format!("{} ", self.names()) };
         format!("{names}(「{}」): 前回の終了のときにプラグインが{why}、最後に受け取った設定で保存してあります", self.song)
@@ -86,25 +107,36 @@ impl AppData {
     /// 保存は最後に受け取った設定で書く。往復を待っていた「閉じる / 終了」は、今の未保存の状態で確認をやり直す (r.md #61)。
     pub(crate) fn give_up_on_states(&mut self, now: Instant) -> bool {
         let Some(why) = self.settings_unreachable(now) else { return false };
-        let dropped: Vec<PendingStateRequest> = self.cur.pipc.pending_state_queue.drain(..).collect();
-        if !dropped.is_empty() {
-            tracing::error!(?why, requests = dropped.len(), "giving up on a plugin-state round-trip");
+        let waiting = &self.cur.pipc.pending_state_queue;
+        if !waiting.is_empty() {
+            tracing::error!(?why, requests = waiting.len(), "giving up on a plugin-state round-trip");
         }
-        self.cur.pipc.forget_state_request();
-        // 保存と復元は、自分の知らせを出す。
+        // 保存と復元は、自分の知らせを出す。閉じる前の比較は、確認を出して続く。
         let cancels = |r: &PendingStateRequest| {
-            !r.is_background() && !matches!(r, PendingStateRequest::Save { .. } | PendingStateRequest::RestoreRecovery(_))
+            use PendingStateRequest::{RestoreRecovery, Save, UnreportedCheck};
+            !r.is_background() && !matches!(r, Save { .. } | RestoreRecovery(_) | UnreportedCheck)
         };
-        let cancelled = dropped.iter().any(cancels);
+        let cancelled = waiting.iter().any(cancels);
+        self.cur.pipc.forget_state_request();
         if cancelled {
             self.ui_ephemeral.status_message.clear();
         }
-        // 終了の再評価より **前** に (確かめられなかった比較が未保存に倒れ、確認が出るように)。
-        self.settle_aborted_plugin_state_requests(&dropped, why);
+        // 終了の再評価より **前** に (確かめられなかった比較が未保存に倒れ、確認が出るように)。保存の続きがタブを切り替え・
+        // 閉じるので、1 件ずつ、このタブで行う。残りが行列にある間は、続きの方が待つ。
+        let key = self.cur.key;
+        while let Some(req) = self.with_project(key, |app| app.cur.pipc.pending_state_queue.pop_front()).flatten() {
+            self.with_project(key, |app| app.settle_aborted_plugin_state_request(req, why));
+        }
         if cancelled {
             // 保存の知らせに消されないように、その後ろへ。
             self.append_status("プラグインが応答しないため操作を中止しました");
         }
+        self.with_project(key, Self::resume_guards_after_giving_up);
+        true
+    }
+
+    /// 往復を諦めた後: 往復を待っていた「閉じる / 終了」を、今の未保存の状態でやり直す。
+    fn resume_guards_after_giving_up(&mut self) {
         // 「保存して続行」の続きは、上の保存 (`finish_save`) が済ませるか捨てた。残っているのは、待つ保存がもう無いもの。
         let waits_for_dialog = self.guard_waits_for_save_as();
         let key = self.cur.key;
@@ -119,7 +151,6 @@ impl AppData {
             Some(DirtyGuardAction::CloseTabs(keys)) => self.continue_close_tabs(keys),
             None => {}
         }
-        true
     }
 
     /// 答えない host の見張り。`on_tick` から毎回呼ぶ (Tick は daw_audio から来るので、plugin host が固まっても届く)。
@@ -149,16 +180,13 @@ impl AppData {
         self.count_as_changed();
         let counted = self.unsaved_plugin_ids().into_iter().filter(|id| !reported.contains(id)).collect::<Vec<_>>();
         let named = reported.iter().chain(&counted).filter_map(|&id| self.cur.song_doc.plugin_by_id(id));
-        let old = OldSettings {
-            song: path.file_stem().unwrap_or(Path::new("Untitled").as_os_str()).to_string_lossy().into_owned(),
-            plugins: named.map(|p| self.resolve_name(p)).collect(),
-            why,
-        };
+        let old = OldSettings::new(&path, named.map(|p| self.resolve_name(p)).collect(), why);
         let saved = SavedPluginState {
             missed: self.cur.song_doc.song().all_plugins().map(|p| p.id).collect(),
             through_edits: self.cur.song_doc.plugin_edits.last(),
             digest: PluginStateDigest::default(),
             old: Some(old),
+            notes: Vec::new(),
         };
         let snapshot = Box::new(self.song_to_save());
         self.finish_save(snapshot, path, self.cur.song_doc.edit_epoch(), Some(saved));

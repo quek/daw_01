@@ -27,10 +27,18 @@ pub(crate) enum HostNotify {
     MainThreadCallback(DeviceAddr),
     /// CLAP `clap_host_latency.changed`。
     LatencyChanged(DeviceAddr),
-    /// CLAP `clap_host_params.rescan`。
-    ParamsRescan(DeviceAddr),
+    /// param の値か一覧が変わった (CLAP `clap_host_params.rescan`)。VST3 は `Restart` の flags で来る。
+    ParamsRescan(DeviceAddr, Rescan),
     /// r.md #138: CLAP `clap_host_note_name.changed` / VST3 `notifyProgramListChange`。
     KeyNamesChanged(DeviceAddr),
+}
+
+/// param の何を聞き直すか。後の値は、前の値の分も含む。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rescan {
+    Values,
+    /// 名前・範囲・段の数と、値。
+    List,
 }
 
 #[derive(Debug, Clone, Copy)]

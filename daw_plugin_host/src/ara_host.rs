@@ -42,7 +42,9 @@ impl PluginHost {
             rec.plugin.stop_processing();
         }
         let started = std::time::Instant::now();
-        match rec.plugin.setup_ara(edit) {
+        let retired = rec.plugin.setup_ara(edit);
+        let activated = retired.is_some();
+        match retired {
             Some(retired) => {
                 rec.restarts.activated_since(started);
                 tracing::info!(
@@ -69,6 +71,9 @@ impl PluginHost {
         if let Some(entry) = saved {
             self.republish(device, entry);
         }
+        if activated {
+            self.ask_after_activation(device);
+        }
     }
 
     /// `ClearAraDocument`: 消す document の状態を取っておいてから session を畳む (quiesce 契約)。
@@ -94,6 +99,7 @@ impl PluginHost {
         if let Some(entry) = saved {
             self.republish(device, entry);
         }
+        self.ask_after_activation(device);
     }
 
     /// 畳む直前の `device` の document の状態を取っておく (ARA session が無ければ何もしない)。

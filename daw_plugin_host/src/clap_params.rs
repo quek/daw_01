@@ -1,13 +1,17 @@
 //! CLAP へ渡す param の event (automation / 変調) の組み立て。`process()` の中で回る = 確保は
 //! [`ClapParamFeed::new`] だけ。
 
+use std::sync::Arc;
+
 use clap_sys::events::{
     CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD, CLAP_EVENT_PARAM_VALUE, clap_event_header, clap_event_param_mod,
     clap_event_param_value,
 };
 
 use crate::plugin_instance::{ParamEventKind, TimedParamEvent};
-use crate::process_scaffold::{GestureHold, ModLedger, ParamMap, fold_mod_offset};
+use crate::param_board::ParamBoard;
+use crate::param_fold::{FoldedParam, ModLedger};
+use crate::process_scaffold::{GestureHold, ParamMap};
 
 /// 1 buffer にプラグインへ送る param の event の上限 (値・変調のそれぞれ): 届いた分 + 外れた変調を戻す分 + ノート宛への
 /// 切り替えで全体宛を外す分。
@@ -17,8 +21,8 @@ pub const PARAM_EVENTS_CAP: usize = common::process_data::MAX_RT_EVENT_BUFFER + 
 /// normalized modulation offset. Built once at load.
 #[derive(Clone, Copy)]
 pub struct ClapParamMeta {
-    /// 変調を畳む基準値 = 最後の絶対値。
-    base: f64,
+    /// 最後の絶対値と、いまの変調 (後者は MODULATABLE でない物だけ)。
+    fold: FoldedParam,
     min: f64,
     max: f64,
     /// `CLAP_PARAM_IS_MODULATABLE` — eligible for non-destructive `param_mod`.
@@ -29,8 +33,6 @@ pub struct ClapParamMeta {
     /// 一致 = ある)。 buffer 頭の 1 pass で立て、 global mod を捨てる判定に使う (event ごとに
     /// 全 event を走査する O(n²) を避ける)。
     per_note_epoch: u64,
-    /// 最後に変調が来た buffer ([`ModLedger`] の印)。
-    mod_epoch: u64,
     /// 全体宛の `param_mod` がプラグインに掛かっている。
     global_on: bool,
     /// r.md #160: `CLAP_PARAM_IS_READONLY` — plugin が出すだけの値 (メーター)。値が動いても中身の変更ではない。
@@ -40,7 +42,13 @@ pub struct ClapParamMeta {
 impl ClapParamMeta {
     /// `value` = 今の値。
     pub fn new(value: f64, (min, max): (f64, f64), modulatable: bool, per_note: bool, readonly: bool) -> Self {
-        Self { base: value, min, max, modulatable, per_note, per_note_epoch: 0, mod_epoch: 0, global_on: false, readonly }
+        Self { fold: FoldedParam::new(value, 0), min, max, modulatable, per_note, per_note_epoch: 0, global_on: false, readonly }
+    }
+
+    /// ノート宛の変調を受けるか = modulatable かつ per-note 対応。片方だけ立った矛盾した flag では global を捨てず、
+    /// per-note も送らない (変調が全消えしない)。
+    fn takes_per_note(&self) -> bool {
+        self.modulatable && self.per_note
     }
 }
 
@@ -58,6 +66,8 @@ pub struct ClapParamFeed {
     per_note_on: bool,
     /// r.md #140: プラグインの窓で掴まれている param (出力 event の gesture から立てる)。
     pub gestures: GestureHold,
+    /// 聞き直した値を受け取る口。
+    pub board: Arc<ParamBoard>,
 }
 
 /// `clap_event_param_value` の header (time だけ違う)。
@@ -107,22 +117,23 @@ fn param_mod(time: u32, param_id: u32, note_id: i32, amount: f64) -> clap_event_
 }
 
 impl ClapParamFeed {
-    pub fn new(params: impl IntoIterator<Item = (u32, ClapParamMeta)>) -> Self {
+    /// `params` = (id, 覚え書き, 段で動くか)。
+    pub fn new(params: &[(u32, ClapParamMeta, bool)]) -> Self {
+        // 段で動く param は、段に丸めた値を答えてよい。
+        let same = |&(id, meta, stepped): &(u32, ClapParamMeta, bool)| (id, if stepped { 0.5 } else { (meta.max - meta.min) * 1e-4 });
+        let meta = params.iter().enumerate().map(|(row, &(id, mut meta, _))| {
+            meta.fold.row = row;
+            (id, meta)
+        });
         Self {
             values: Vec::with_capacity(PARAM_EVENTS_CAP),
             mods: Vec::with_capacity(PARAM_EVENTS_CAP),
-            meta: params.into_iter().collect(),
+            meta: meta.collect(),
             ledger: ModLedger::default(),
             per_note_on: false,
             gestures: GestureHold::default(),
-        }
-    }
-
-    pub fn set_bases(&mut self, values: &[(u32, f64)]) {
-        for (id, value) in values {
-            if let Some(meta) = self.meta.get_mut(id) {
-                meta.base = *value;
-            }
+            // 変調を畳んで渡した値が、そのまま `get_value` の答えになる。
+            board: Arc::new(ParamBoard::new(params.iter().map(same), true)),
         }
     }
 
@@ -135,38 +146,52 @@ impl ClapParamFeed {
         let Some(meta) = self.meta.get_mut(&ev.param_id) else {
             return; // unknown param id — nothing to modulate
         };
-        self.ledger.mark(ev.param_id, &mut meta.mod_epoch);
         let per_note = ev.note_id >= 0;
-        // per-note を受けられる param = modulatable かつ per-note 対応。 片方だけ立った矛盾した
-        // flag では global を捨てず、 per-note も送らない (変調が全消えしない)。
-        let per_note_ok = meta.modulatable && meta.per_note;
-        if per_note && !per_note_ok {
+        if per_note && !meta.takes_per_note() {
             return;
         }
-        if !per_note && per_note_ok && meta.per_note_epoch == self.ledger.epoch() {
+        if !per_note && meta.takes_per_note() && meta.per_note_epoch == self.ledger.epoch() {
             return;
-        }
-        // ノート宛に切り替わったら、それまでの全体宛の変調を外す (残すと二重に掛かる)。
-        let drop_global = per_note && std::mem::take(&mut meta.global_on);
-        meta.global_on |= !per_note && meta.modulatable;
-        let meta = *meta;
-        if drop_global {
-            self.mods.push(param_mod(ev.time, ev.param_id, -1, 0.0));
         }
         // r.md #140: ユーザーが窓で掴んでいる間は変調を止める。modulatable は amount 0 を送って
         // 基準値 (= 手で動かしている値) をそのまま鳴らし、それ以外は畳んだ絶対値を書かない。
         let held = self.gestures.is_held(ev.param_id);
-        if held && !meta.modulatable {
+        let amount = ev.value * (meta.max - meta.min);
+        if !meta.modulatable {
+            // No CLAP modulation channel: fold into an absolute value (plain units).
+            meta.fold.set_offset(amount);
+            if !held {
+                self.push_folded(ev.time, ev.param_id);
+            }
             return;
         }
-        let amount = if held { 0.0 } else { ev.value * (meta.max - meta.min) };
+        // ノート宛に切り替わったら、それまでの全体宛の変調を外す (残すと二重に掛かる)。
+        let drop_global = per_note && std::mem::take(&mut meta.global_on);
+        meta.global_on |= !per_note;
+        if drop_global {
+            self.mods.push(param_mod(ev.time, ev.param_id, -1, 0.0));
+        }
+        self.mods.push(param_mod(ev.time, ev.param_id, ev.note_id, if held { 0.0 } else { amount }));
+    }
+
+    /// `time` の絶対値 (レーンの値に、いまの変調を畳んだもの) を積む。同じ時刻の点は 1 つにする。
+    fn push_folded(&mut self, time: u32, param_id: u32) {
+        let Self { meta, values, ledger, gestures, board, .. } = self;
+        let Some(meta) = meta.get_mut(&param_id) else { return };
+        let epoch = ledger.epoch();
         if meta.modulatable {
-            self.mods.push(param_mod(ev.time, ev.param_id, ev.note_id, amount));
+            values.push(param_value(time, param_id, meta.fold.base));
+            return;
+        }
+        let ev = param_value(time, param_id, meta.fold.value(epoch, gestures.is_held(param_id), (meta.min, meta.max)));
+        if meta.fold.is_modulated(epoch) {
+            board.folded(meta.fold.row, epoch, meta.fold.base, ev.value);
+        }
+        let at = meta.fold.place(epoch, time, values.len());
+        if at == values.len() {
+            values.push(ev);
         } else {
-            // No CLAP modulation channel: fold into an absolute value over the
-            // cached base (plain units).
-            let value = fold_mod_offset(meta.base, amount, meta.min, meta.max);
-            self.values.push(param_value(ev.time, ev.param_id, value));
+            values[at] = ev;
         }
     }
 
@@ -192,21 +217,21 @@ impl ClapParamFeed {
     }
 
     /// 変調が来なくなった param を元の値に戻す (プラグインは最後の変調を持ち続ける)。窓で掴まれていても同じ (基準値 = 手の値)。
-    /// `last` = buffer の最後の frame
-    /// (同じ buffer の automation より後に置く)。
-    fn release_dropped_mods(&mut self, last: u32) {
+    /// 今の buffer の印を付けた後、event を積む前に呼ぶ。
+    fn release_dropped_mods(&mut self) {
         let Self { ledger, meta, mods, values, .. } = self;
         ledger.settle(|id, epoch| {
             let Some(meta) = meta.get_mut(&id) else { return false };
-            if meta.mod_epoch == epoch {
+            if meta.fold.is_modulated(epoch) {
                 return true;
             }
             if meta.modulatable {
                 if std::mem::take(&mut meta.global_on) {
-                    mods.push(param_mod(last, id, -1, 0.0));
+                    mods.push(param_mod(0, id, -1, 0.0));
                 }
             } else {
-                values.push(param_value(last, id, meta.base));
+                meta.fold.place(epoch, 0, values.len());
+                values.push(param_value(0, id, meta.fold.base));
             }
             false
         });
@@ -217,33 +242,46 @@ impl ClapParamFeed {
     /// modulatable params we emit a non-destructive PARAM_MOD (amount =
     /// offset·(max−min)); non-modulatable params get the offset folded
     /// into an absolute value over the cached base (scaffold helpers).
-    pub fn queue(&mut self, param_events: &[TimedParamEvent], frames: u32) {
+    pub fn queue(&mut self, param_events: &[TimedParamEvent]) {
         self.values.clear();
         // r.md #117: per-note mod が届いた param に今の buffer の印を付ける (1 pass、 確保なし)。
         // `push_mod_event` はこの印で「global を捨てるか」 を O(1) で判定する。
         let epoch = self.ledger.begin();
         let had_per_note = std::mem::take(&mut self.per_note_on);
-        for ev in param_events.iter().filter(|e| e.kind == ParamEventKind::Mod && e.note_id >= 0) {
-            if let Some(meta) = self.meta.get_mut(&ev.param_id) {
+        let meta = &mut self.meta;
+        self.board.begin(epoch, |id, value| {
+            if let Some(meta) = meta.get_mut(&id) {
+                meta.fold.base = value;
+            }
+        });
+        for ev in param_events.iter().filter(|e| e.kind == ParamEventKind::Mod) {
+            let Some(meta) = self.meta.get_mut(&ev.param_id) else { continue };
+            let per_note = ev.note_id >= 0;
+            if !per_note || meta.takes_per_note() {
+                meta.fold.mark(ev.param_id, &mut self.ledger);
+            }
+            if per_note {
                 meta.per_note_epoch = epoch;
                 self.per_note_on = true;
             }
         }
         self.clear_mods_releasing_notes(had_per_note);
+        self.release_dropped_mods();
         for ev in param_events {
             match ev.kind {
                 // base は **時刻順に 1 件ずつ**進める (buffer 末の automation 値を全刻みの Mod の base に使うと、その時刻の
                 // automation 値と「buffer 末 + 変調」が刻みごとに交互に届き、750 Hz のジッパーになる — r.md #89)。
                 ParamEventKind::Value => {
                     if let Some(meta) = self.meta.get_mut(&ev.param_id) {
-                        meta.base = ev.value;
+                        meta.fold.base = ev.value;
+                        self.push_folded(ev.time, ev.param_id);
+                    } else {
+                        self.values.push(param_value(ev.time, ev.param_id, ev.value));
                     }
-                    self.values.push(param_value(ev.time, ev.param_id, ev.value));
                 }
                 ParamEventKind::Mod => self.push_mod_event(ev),
             }
         }
-        self.release_dropped_mods(frames.saturating_sub(1));
     }
 
     /// r.md #140: プラグインが今の `process()` で出した param の出力 event (ユーザーが窓のノブを動かした)
@@ -256,7 +294,8 @@ impl ClapParamFeed {
         }
         for &(id, value) in values {
             if let Some(meta) = self.meta.get_mut(&id) {
-                meta.base = value;
+                meta.fold.base = value;
+                self.board.forget(meta.fold.row);
             }
         }
         for &id in releases {
@@ -272,7 +311,7 @@ mod tests {
     /// param 1 = 非 modulatable、param 2 = modulatable。どちらも 0..=10、基準値 2。
     fn feed() -> ClapParamFeed {
         let meta = |modulatable| ClapParamMeta::new(2.0, (0.0, 10.0), modulatable, false, false);
-        ClapParamFeed::new([(1, meta(false)), (2, meta(true))])
+        ClapParamFeed::new(&[(1, meta(false), false), (2, meta(true), false)])
     }
 
     /// `(param_id, 値)` の列。
@@ -284,9 +323,9 @@ mod tests {
         (values, mods.into_iter().map(|(id, _, amount)| (id, amount)).collect())
     }
 
-    /// 1 buffer (64 frame) ぶんの event を積み、書いた値と変調 `(param_id, note_id, amount)` を返す。
+    /// 1 buffer ぶんの event を積み、書いた値と変調 `(param_id, note_id, amount)` を返す。
     fn queue(h: &mut ClapParamFeed, events: &[TimedParamEvent]) -> (Written, Vec<(u32, i32, f64)>) {
-        h.queue(events, 64);
+        h.queue(events);
         (
             h.values.iter().map(|e| (e.param_id, e.value)).collect(),
             h.mods.iter().map(|e| (e.param_id, e.note_id, e.amount)).collect(),
@@ -303,20 +342,28 @@ mod tests {
             ev(32, 8.0, ParamEventKind::Value),
             ev(32, 0.1, ParamEventKind::Mod),
         ];
-        assert_eq!(queue(&mut feed(), &events).0, vec![(1, 4.0), (1, 5.0), (1, 8.0), (1, 9.0)]);
+        assert_eq!(queue(&mut feed(), &events).0, vec![(1, 5.0), (1, 9.0)]);
+    }
+
+    /// 動くレーンに、buffer の頭で 1 度だけ届く一定の変調を掛ける: どの点もレーン + 変調。
+    #[test]
+    fn a_steady_modulation_covers_every_point_of_a_moving_lane() {
+        let lane = |time, value| TimedParamEvent::global(time, 1, value, ParamEventKind::Value);
+        let wobble = TimedParamEvent::global(0, 1, 0.1, ParamEventKind::Mod);
+        let mut h = feed();
+        assert_eq!(queue(&mut h, &[lane(0, 4.0), wobble, lane(64, 5.0), lane(128, 6.0)]).0, [(1, 5.0), (1, 6.0), (1, 7.0)]);
+        assert_eq!(h.values.iter().map(|e| e.header.time).collect::<Vec<_>>(), [0, 64, 128]);
     }
 
     /// 変調の割り当てを消すと変調の event が来なくなる。プラグインに残った最後の変調を 1 回だけ戻す。
     #[test]
     fn dropped_modulation_is_released_once() {
         let mut h = feed();
-        h.set_bases(&[(1, 4.0)]);
+        h.board.ask(|id| (id == 1).then_some(4.0));
         modulate(&mut h);
         assert_eq!(modulate(&mut h).0, vec![(1, 5.0)], "続いている間は戻さない");
-        // 同じ buffer の automation が先に効き、その後の値に戻る。
         let (values, mods) = queue(&mut h, &[TimedParamEvent::global(0, 1, 6.0, ParamEventKind::Value)]);
-        assert_eq!(values, vec![(1, 6.0), (1, 6.0)]);
-        assert_eq!(h.values[1].header.time, 63);
+        assert_eq!(values, vec![(1, 6.0)], "同じ時刻の automation があれば、その値");
         assert_eq!(mods, vec![(2, -1, 0.0)]);
         assert_eq!(queue(&mut h, &[]), (vec![], vec![]), "2 度は戻さない");
         assert_eq!(modulate(&mut h).0, vec![(1, 7.0)], "掛け直せる");

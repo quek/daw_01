@@ -64,6 +64,12 @@ pub(crate) fn plugin_main_loop(
                 HostMsg::Shutdown => break 'main "Shutdown",
                 HostMsg::Cmd(cmd) => host.handle_command(cmd),
             }
+            if host.bake_released.is_some() {
+                while let Ok(n) = notify_rx.try_recv() {
+                    host.handle_notify(n);
+                }
+                host.finish_bake_release();
+            }
             if !host.wedged.is_empty() {
                 break 'main WEDGED_REASON;
             }
@@ -75,6 +81,7 @@ pub(crate) fn plugin_main_loop(
             host.handle_notify(n);
         }
         host.run_due_restarts(std::time::Instant::now());
+        host.run_due_rescans();
 
         if let Some(s) = &mut shell
             && let Some(lost) = s.poll()

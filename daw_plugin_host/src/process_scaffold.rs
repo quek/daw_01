@@ -142,14 +142,15 @@ pub struct TransportBlock {
     /// この行のタイムライン上の拍位置 (sanitized)。CLAP
     /// `clap_event_transport.song_pos_beats` / VST3 `projectTimeMusic` へ入る。
     pub pos_beats: f64,
-    /// 同じ位置の秒表現 (= beats × 60 / bpm、sanitized)。engine は
-    /// `steady_time` を設定しないので sample 由来の秒は使えない。
+    /// 同じ位置の秒表現 (= samples / sample_rate)。
     pub pos_seconds: f64,
-    /// 同じ位置の sample 表現 (= seconds × sample_rate。ブロックの頭はサンプルの境目なので、拍から戻すときの誤差を四捨五入で落とす)。曲の頭より前 (遅れのある所の、鳴り始める前) は負。
+    /// 同じ位置の sample 表現。曲の頭より前 (遅れのある所の、鳴り始める前) は負。曲の時刻は engine が積み上げたもの (拍をいまの
+    /// テンポで割り戻すと、テンポの変わる曲で前後に跳ぶ)。セルの行だけは拍から出す (ブロックの頭はサンプルの境目なので、
+    /// 戻すときの誤差を四捨五入で落とす)。
     pub pos_samples: i64,
-    /// 現在の小節 index (floor(beats / tsig_num))。
+    /// 現在の小節 index。
     pub bar_number: f64,
-    /// 小節頭の拍位置。
+    /// 小節頭の拍位置 (曲の拍 = 四分音符)。
     pub bar_start_beats: f64,
     pub tsig_num: u16,
     pub tsig_denom: u16,
@@ -168,11 +169,12 @@ impl TransportBlock {
         // (アレンジ主導の行 / ARA では曲の値と同値)。
         let tl = t.plugin_timeline();
         let pos_beats = sanitize_pos(tl.pos_beats);
-        let pos_seconds = sanitize_pos(pos_beats * 60.0 / bpm);
-        let pos_samples = (pos_seconds * sample_rate.max(0.0)).round() as i64;
-        let tsig_num = t.tsig_num.max(1);
-        let bar_number = (pos_beats / f64::from(tsig_num)).floor();
-        let bar_start_beats = bar_number * f64::from(tsig_num);
+        let sample_rate = sample_rate.max(1.0);
+        let pos_samples = tl.pos_samples.unwrap_or_else(|| (pos_beats * 60.0 / bpm * sample_rate).round() as i64);
+        let pos_seconds = pos_samples as f64 / sample_rate;
+        let bar_beats = common::note_value::beats_per_bar((t.tsig_num, t.tsig_denom));
+        let bar_number = (pos_beats / bar_beats).floor();
+        let bar_start_beats = bar_number * bar_beats;
         let loop_start_beats = sanitize_pos(tl.loop_start_beats);
         let loop_end_beats = sanitize_pos(tl.loop_end_beats);
         Self {
@@ -182,7 +184,7 @@ impl TransportBlock {
             pos_samples,
             bar_number,
             bar_start_beats,
-            tsig_num,
+            tsig_num: t.tsig_num.max(1),
             tsig_denom: t.tsig_denom.max(1),
             is_playing: t.is_playing,
             cycle_active: tl.is_looping && loop_end_beats > loop_start_beats,
@@ -276,6 +278,16 @@ impl GestureHold {
         (callbacks.on_param_gesture_end)(param_id);
     }
 
+    /// 窓を閉じた。離した知らせを省く plugin があるので、掴んだままの物を離す。
+    pub fn release_all(&self, callbacks: &HostCallbacks) {
+        for s in &self.slots {
+            let key = s.load(std::sync::atomic::Ordering::Acquire);
+            if let Some(param_id) = key.checked_sub(1).and_then(|id| u32::try_from(id).ok()) {
+                self.release(callbacks, param_id);
+            }
+        }
+    }
+
     pub fn is_held(&self, param_id: u32) -> bool {
         let key = u64::from(param_id) + 1;
         self.slots.iter().any(|s| s.load(std::sync::atomic::Ordering::Acquire) == key)
@@ -293,63 +305,6 @@ impl GestureHold {
     }
 }
 
-/// 変調中の param の台帳。engine は変調中の param を毎 buffer 送ってくるので、来なくなった param = 変調が外れた。
-/// プラグインに残った最後の変調を戻すために使う。
-///
-/// 印 (`seen` = 最後に変調が来た buffer の番号) は param ごとの表の側に置き、変調の event を捌くときに引いた行へ
-/// そのまま書く (台帳のために引き直さない)。変調が無い間の費用は空の列を 1 回見るだけ。
-pub struct ModLedger {
-    epoch: u64,
-    /// 直前の buffer で変調が来ていた param (`seen` がその番号)。
-    active: Vec<u32>,
-}
-
-impl Default for ModLedger {
-    fn default() -> Self {
-        // 1 buffer に届く param は `MAX_PARAM_MODS` 以下。直前の分と今の分が同時に居る。
-        Self { epoch: 1, active: Vec::with_capacity(2 * common::process_data::MAX_PARAM_MODS) }
-    }
-}
-
-impl ModLedger {
-    /// buffer の頭。`seen` の初期値 0 はどの buffer の番号にも、その 1 つ前にも一致しない。
-    pub fn begin(&mut self) -> u64 {
-        self.epoch += 1;
-        self.epoch
-    }
-
-    /// 今の buffer の番号。
-    pub fn epoch(&self) -> u64 {
-        self.epoch
-    }
-
-    /// `param_id` に変調が来た。
-    #[inline]
-    pub fn mark(&mut self, param_id: u32, seen: &mut u64) {
-        if *seen != self.epoch {
-            if *seen + 1 != self.epoch {
-                self.active.push(param_id);
-            }
-            *seen = self.epoch;
-        }
-    }
-
-    /// buffer の event を捌き終えた後。`still(param, 今の番号)` は「今の buffer でも来たか」を返し、来ていなければ
-    /// 変調を外す。
-    pub fn settle(&mut self, mut still: impl FnMut(u32, u64) -> bool) {
-        let epoch = self.epoch;
-        self.active.retain(|&id| still(id, epoch));
-    }
-}
-
-/// Mod offset を絶対値へ畳む: `clamp(base + offset_scaled, min, max)`。
-/// CLAP 非 modulatable param は plain 単位 (`offset·(max−min)`)、VST3 は
-/// normalized (`min=0, max=1, offset_scaled == offset`)。
-#[inline]
-pub fn fold_mod_offset(base: f64, offset_scaled: f64, min: f64, max: f64) -> f64 {
-    (base + offset_scaled).clamp(min, max)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,6 +314,7 @@ mod tests {
             bpm: 120.0,
             sample_rate: 48_000,
             song_pos_beats: 999.0,
+            song_pos_samples: 48_000 * 700,
             tsig_num: 4,
             tsig_denom: 4,
             is_playing: true,
@@ -375,26 +331,38 @@ mod tests {
     }
 
     #[test]
-    fn transport_block_derives_seconds_and_bars_from_beats() {
+    fn transport_block_takes_time_from_the_engine_and_bars_from_beats() {
         let b = TransportBlock::derive(&ctx(), 48_000.0);
         assert_eq!(b.pos_beats, 999.0);
-        // 999 拍 ÷ (120bpm/60) = 499.5 秒。
-        assert!((b.pos_seconds - 499.5).abs() < 1e-9);
-        assert_eq!(b.pos_samples, (499.5 * 48_000.0) as i64);
+        // いまのテンポで拍を割り戻した値 (499.5 秒) ではない。
+        assert_eq!((b.pos_seconds, b.pos_samples), (700.0, 48_000 * 700));
         // 999 / 4 = 249.75 → bar 249、小節頭 = 996 拍。
         assert_eq!(b.bar_number, 249.0);
         assert_eq!(b.bar_start_beats, 996.0);
         assert!(!b.cycle_active);
     }
 
-    /// 遅れのある所の plugin には、曲の頭の音が届くまで負の位置が渡る。小節は 0 へ向けて切らず、下へ丸める。サンプルは、拍から
-    /// 戻すときの誤差で 1 ずれない。
+    /// 小節の長さは、拍子の分母も見る (曲の拍は四分音符)。
+    #[test]
+    fn bars_are_counted_in_quarter_notes() {
+        for (sig, beat, bar, start) in [((6, 8), 3.0, 1.0, 3.0), ((7, 8), 8.0, 2.0, 7.0), ((2, 2), 3.0, 0.0, 0.0)] {
+            let mut c = ctx();
+            (c.tsig_num, c.tsig_denom) = sig;
+            c.row.pos_beats = beat;
+            let b = TransportBlock::derive(&c, 48_000.0);
+            assert_eq!((b.bar_number, b.bar_start_beats), (bar, start), "{sig:?}");
+        }
+    }
+
+    /// 遅れのある所の plugin には、曲の頭の音が届くまで負の位置が渡る。小節は 0 へ向けて切らず、下へ丸める。セルの行のサンプルは、
+    /// 拍から戻すときの誤差で 1 ずれない。
     #[test]
     fn 曲の頭より前は下へ丸める() {
         let mut c = ctx();
         c.row.pos_beats = -0.01;
         let b = TransportBlock::derive(&c, 48_000.0);
-        assert_eq!((b.bar_number, b.bar_start_beats, b.pos_samples), (-1.0, -4.0, -240));
+        assert_eq!((b.bar_number, b.bar_start_beats), (-1.0, -4.0));
+        c.row.cell_clip_id = 7;
         c.bpm = 128.0;
         for at in -5_000..5_000 {
             c.row.pos_beats = at as f64 * (128.0 / (60.0 * 48_000.0));
@@ -443,8 +411,6 @@ mod tests {
         c.is_looping = true;
         let b = TransportBlock::derive(&c, 48_000.0);
         assert_eq!(b.pos_beats, 0.0);
-        assert_eq!(b.pos_seconds, 0.0);
-        assert_eq!(b.pos_samples, 0);
         assert_eq!(b.loop_start_beats, 0.0);
         assert!(!b.cycle_active, "inf loop range must not activate cycle");
     }
@@ -458,12 +424,5 @@ mod tests {
         assert!(TransportBlock::derive(&c, 48_000.0).cycle_active);
         c.loop_end_beats = 4.0;
         assert!(!TransportBlock::derive(&c, 48_000.0).cycle_active);
-    }
-
-    #[test]
-    fn fold_clamps_into_range() {
-        assert_eq!(fold_mod_offset(0.9, 0.5, 0.0, 1.0), 1.0);
-        assert_eq!(fold_mod_offset(0.5, -1.0, 0.0, 1.0), 0.0);
-        assert_eq!(fold_mod_offset(10.0, 5.0, 0.0, 20.0), 15.0);
     }
 }

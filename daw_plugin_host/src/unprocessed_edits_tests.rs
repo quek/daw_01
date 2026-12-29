@@ -247,6 +247,7 @@ fn saving_waits_until_a_playing_vst3_has_taken_every_edit() {
             std::thread::sleep(std::time::Duration::from_millis(20));
             // SAFETY: この間 plugin-main は `settle_edits` で待っていて、plugin にも `model` にも触らない。
             let audio = unsafe { half.get() };
+            half.count_block();
             crate::audio_thread::as_audio_thread(|| audio.process(64, &[], &[], &[], &[], &stopped())).unwrap();
             half.count_block();
         }
