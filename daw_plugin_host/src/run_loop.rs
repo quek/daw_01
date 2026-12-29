@@ -32,8 +32,8 @@ use clap_sys::plugin::clap_plugin;
 use vst3::ComPtr;
 use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, ITimerHandler, ITimerHandlerTrait};
 
-/// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: その instance の `IPlugFrame` か、ホストの
-/// context (`Vst3HostApp`) の番地)。
+/// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: 登録した `IRunLoop` を実装する物の番地 = エディタの
+/// `IPlugFrame`、DSO の context、instance の context のどれか)。
 /// [`purge`] の鍵。
 pub type Owner = usize;
 
@@ -60,6 +60,18 @@ struct FdEntry {
     target: FdTarget,
     /// `POLLHUP` / `POLLERR` を知らせ済み (module doc)。`modify_fd` で戻る。
     errored: bool,
+}
+
+impl FdEntry {
+    /// `owner` が `target` で `fd` に掛けた登録か。
+    fn is(&self, owner: Owner, fd: i32, target: &FdTarget) -> bool {
+        self.owner == owner
+            && self.fd == fd
+            && match (&self.target, target) {
+                (FdTarget::Vst3(a), FdTarget::Vst3(b)) => a.as_ptr() == b.as_ptr(),
+                _ => true,
+            }
+    }
 }
 
 struct TimerEntry {
@@ -109,6 +121,11 @@ impl Entered {
     }
 }
 
+/// このスレッドで登録を受け付けているか ([`enter`] の間)。
+pub fn is_running() -> bool {
+    with(|_| ()).is_some()
+}
+
 fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> Option<R> {
     REGISTRY.with(|r| r.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
@@ -144,19 +161,20 @@ fn take_timers(r: &mut Registry, keep: impl Fn(&TimerEntry) -> bool) -> Vec<Time
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Registered {
     Yes,
-    /// 負の fd / 同じ持ち主の同じ fd の二重登録。
+    /// 負の fd / 同じ持ち主の同じ fd (VST3 は同じ handler の同じ fd) の二重登録。
     InvalidArgument,
     /// 受け付けられない (plugin-main の外など — [`with_registering`] がログに残す)。
     Refused,
 }
 
-/// CLAP `register_fd` / VST3 `registerEventHandler`。同じ持ち主の同じ fd は 1 つまで (CLAP の規定)。
+/// CLAP `register_fd` / VST3 `registerEventHandler`。同じ持ち主の同じ fd は 1 つまで (CLAP の規定)。VST3 は、別の
+/// handler なら同じ fd を受ける。
 pub fn register_fd(owner: Owner, fd: i32, flags: u32, target: FdTarget) -> Registered {
     if fd < 0 {
         return Registered::InvalidArgument;
     }
     with_registering("fd registration", owner, |r| {
-        if r.fds.iter().any(|e| e.owner == owner && e.fd == fd) {
+        if r.fds.iter().any(|e| e.is(owner, fd, &target)) {
             return Registered::InvalidArgument;
         }
         tracing::debug!(owner = format!("{owner:#x}"), fd, flags, "run loop: fd registered");
@@ -241,6 +259,11 @@ pub fn abandon(owner: Owner) {
     std::mem::forget(removed);
 }
 
+/// `owner` の登録の数 (fd とタイマー)。
+pub fn count(owner: Owner) -> usize {
+    with(|r| r.fds.iter().filter(|e| e.owner == owner).count() + r.timers.iter().filter(|t| t.owner == owner).count()).unwrap_or(0)
+}
+
 /// 落とすと `owner` の登録を全部外す ([`purge`])。プラグインの参照より **先に** 落とすこと: 解除し忘れた handler の
 /// release は、プラグインのコードを呼ぶ。
 pub struct Registrations(Owner);
@@ -312,7 +335,7 @@ pub fn dispatch(polled: &[libc::pollfd], now: Instant) {
     }
     drop(closed);
     for (owner, fd, flags, target) in ready {
-        let still = with(|r| r.fds.iter().any(|e| e.owner == owner && e.fd == fd)).unwrap_or(false);
+        let still = with(|r| r.fds.iter().any(|e| e.is(owner, fd, &target))).unwrap_or(false);
         if !still {
             continue;
         }

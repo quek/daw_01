@@ -102,6 +102,7 @@ impl AppData {
                 self.on_loudness_complete(report, error, cancelled);
             }
             AudioEvent::BakeAwaitsPlugins { request, .. } => self.reinit_plugins_for_bake(request),
+            AudioEvent::BakeReleasesPlugins { request, .. } => self.release_plugins_from_bake(request),
             AudioEvent::BounceClipFxComplete {
                 path,
                 source_track,
@@ -237,7 +238,6 @@ impl AppData {
             PluginEvent::SlotPluginLost { device: DeviceAddr { device_id, .. }, reason } => {
                 self.on_plugin_silenced(device_id, PluginProblem::Lost(reason));
             }
-            PluginEvent::SlotPluginState { .. } => {}
             PluginEvent::AllPluginStates { request, entries, .. } => {
                 self.on_all_states_from_child(request, entries);
             }
@@ -261,6 +261,9 @@ impl AppData {
             }
             PluginEvent::PluginLatencyChanged { device: DeviceAddr { device_id, .. }, samples, from_song } => {
                 self.on_plugin_latency_changed(device_id, samples, from_song);
+            }
+            PluginEvent::PluginTailChanged { device: DeviceAddr { device_id, .. }, tail } => {
+                self.set_device_tail(device_id, tail);
             }
             PluginEvent::PluginParamList {
                 device: DeviceAddr { device_id, .. },

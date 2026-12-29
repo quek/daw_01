@@ -103,7 +103,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             // bypass 中は中身の無い Mix の段を残す — 素通しの Δ は無音 (op を出す内蔵 device の bypass と同じ答え)。
             return if d.bypassed() {
                 self.mixed(d, at.audio, |b| {
-                    b.skip_notes(d, at.notes.is_some());
+                    b.bypass(d, at.notes.is_some());
                     at
                 })
             } else {
@@ -129,17 +129,18 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         }
     }
 
-    /// 鳴らさない device (バイパス中): 中の、ノートを受ける plugin に届かない note-off を覚える op だけを出す。
-    /// `flows` = ノートが流れてくるか。
-    fn skip_notes(&mut self, d: &Device, flows: bool) {
+    /// バイパス中の device: 中の plugin ごとに [`ChainOp::Bypassed`] だけを出す。`flows` = ノートが流れてくるか。
+    fn bypass(&mut self, d: &Device, flows: bool) {
         match d {
-            Device::Plugin(p) if p.ports.has_note_input => {
+            Device::Plugin(p) => {
                 let voice_slot = self.program.note_inputs.len() as u32;
-                self.program.note_inputs.push(NoteInput::new(p.id, false, flows.then(|| NoteDelay::new(0))));
-                self.program.ops.push(ChainOp::SkipNotes { voice_slot });
+                let notes = (flows && p.ports.has_note_input).then(|| NoteDelay::new(0));
+                self.program.note_inputs.push(NoteInput::new(p.id, false, notes));
+                let rings = !self.wires.latencies.plays_from_song(p.id);
+                self.program.ops.push(ChainOp::Bypassed { device_id: p.id, voice_slot, rings });
             }
-            Device::Plugin(_) | Device::Native(_) => {}
-            Device::Parallel(r) => r.chains.iter().flat_map(|c| &c.devices).for_each(|d| self.skip_notes(d, flows)),
+            Device::Native(_) => {}
+            Device::Parallel(r) => r.chains.iter().flat_map(|c| &c.devices).for_each(|d| self.bypass(d, flows)),
         }
     }
 
@@ -413,7 +414,7 @@ mod tests {
                 let notes = p.note_inputs[*voice_slot as usize].delay.as_ref().filter(|q| q.frames > 0);
                 notes.map_or(format!("P{device_id}"), |q| format!("P{device_id}n{}", q.frames))
             }
-            ChainOp::SkipNotes { voice_slot } => format!("S{voice_slot}"),
+            ChainOp::Bypassed { voice_slot, .. } => format!("S{voice_slot}"),
             ChainOp::DelayAudio(delay) => format!("Ad{}", delay.frames),
             ChainOp::Key { delay, .. } => late("K".into(), delay),
             ChainOp::ParallelBegin { parallel_slot } => format!("RB{parallel_slot}"),
@@ -440,7 +441,7 @@ mod tests {
         let p = &mix.track_programs[0];
         assert_eq!(
             all_op_kinds(p),
-            ["P1", "MB0", "P2", "ME0d64", "MB0", "RB0", "CB0", "MB1", "P3", "ME1d100", "CE0", "RE0", "ME0d100", "MB0", "N30", "ME0", "MB0", "ME0"]
+            ["P1", "MB0", "P2", "ME0d64", "MB0", "RB0", "CB0", "MB1", "P3", "ME1d100", "CE0", "RE0", "ME0d100", "MB0", "N30", "ME0", "MB0", "S3", "ME0"]
         );
         assert_eq!(mix.tap_latency.tracks, [164], "Mix の段は latency を足さない");
         assert_eq!(p.mix_dry.len(), 2, "退避先は入れ子の深さぶん");
@@ -559,10 +560,10 @@ mod tests {
     }
 
     #[test]
-    fn bypassed_parallel_and_plugin_are_omitted() {
+    fn bypassed_devices_take_no_place_and_their_plugins_ring_out() {
         let devices = [fx(1), off(parallel(10, vec![(11, vec![fx(2)])])), off(fx(3))];
         let mix = build(&devices, &[(2, 100), (3, 100)], RenderScope::Mix);
-        assert_eq!((op_kinds(&mix.track_programs[0]), mix.tap_latency.tracks), (vec!["P1".to_string()], vec![0]));
+        assert_eq!((op_kinds(&mix.track_programs[0]), mix.tap_latency.tracks), (["P1", "S1", "S2"].map(String::from).to_vec(), vec![0]));
     }
 
     #[test]

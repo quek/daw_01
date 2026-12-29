@@ -32,12 +32,12 @@ pub(crate) async fn run(early: Early) -> Result<()> {
         let path = arg(2)
             .context("--probe-vst3 needs <path>")?;
         let target_id = arg(3).unwrap_or_default();
-        let ports = std::thread::spawn(move || {
-            vst3_plugin::probe_ports(std::path::Path::new(&path), &target_id)
+        let probed = std::thread::spawn(move || {
+            vst3_plugin::probe_ports(std::path::Path::new(&path), &target_id, |probe| println!("{}", probe.to_line()))
         })
         .join();
-        if let Ok(Ok(cfg)) = ports {
-            println!("{}", cfg.to_line());
+        if let Ok(Err(e)) = probed {
+            tracing::warn!(error = ?e, "VST3 probe failed");
         }
         return Ok(());
     }
@@ -230,6 +230,7 @@ fn log_command(cmd: &PluginCommand) {
             path,
             plugin_id,
             initial_state,
+            controller_state,
             generation,
         } => {
             tracing::info!(
@@ -238,6 +239,7 @@ fn log_command(cmd: &PluginCommand) {
                 path = %path.display(),
                 id = %plugin_id,
                 has_state = initial_state.is_some(),
+                has_controller_state = controller_state.is_some(),
                 generation,
                 "received SetSlotPlugin"
             );

@@ -160,6 +160,12 @@ impl NativeScratch {
         }
     }
 
+    /// 最後に効いていた値での、響きの長さ (サンプル。終わらなければ `u64::MAX`)。
+    #[must_use]
+    pub fn ring_frames(&self) -> u64 {
+        if self.fade.mix > 0.0 { self.dsp.ring_frames() } else { 0 }
+    }
+
     /// 再 compile を跨ぐ引き継ぎ (RT 上 = 固定長のコピーと `Vec` の swap だけ)。同じ種類のときだけ。
     /// SC の受け皿も swap する — 前のブロックから届く鍵 (循環する配線) を編集のたびに失わない。
     pub fn adopt_state_from(&mut self, old: &mut NativeScratch) {

@@ -597,6 +597,56 @@ fn rt_param_to_event(ev: RtParamEvent) -> PluginEvent {
     }
 }
 
+/// [`drain_param_events`] の置き場。worker は 1 つを使い回す (RT で確保しない)。
+struct ParamScratch {
+    touches: Vec<u32>,
+    values: Vec<(u32, f64)>,
+    releases: Vec<u32>,
+}
+
+impl ParamScratch {
+    fn new() -> Self {
+        Self { touches: Vec::with_capacity(64), values: Vec::with_capacity(common::process_data::MAX_EVENTS), releases: Vec::with_capacity(64) }
+    }
+}
+
+/// 直前の `process()` が出した param の event を `push` へ渡す (RT)。`push` は入ったかを返す。
+fn drain_param_events(
+    half: &mut dyn crate::plugin_instance::AudioProcessorHalf,
+    device: DeviceAddr,
+    scratch: &mut ParamScratch,
+    mut push: impl FnMut(RtParamEvent) -> bool,
+) {
+    let ParamScratch { touches, values, releases } = scratch;
+    half.drain_out_param_touches_into(touches);
+    half.drain_out_param_values_into(values);
+    half.drain_out_param_releases_into(releases);
+    // r.md #160: 値より先に積む (ring が満杯に近いとき、「未保存」の印の方を残す)。積めなければ次の
+    // buffer でもう一度 (値の event と違い、落とすと取り返せない)。
+    if half.take_out_user_edit() && !push(RtParamEvent { kind: RtParamKind::Edited, device, param_id: 0, value: 0.0 }) {
+        half.retry_out_user_edit();
+    }
+    for param_id in touches.drain(..) {
+        push(RtParamEvent { kind: RtParamKind::Touch, device, param_id, value: 0.0 });
+    }
+    for (param_id, value) in values.drain(..) {
+        push(RtParamEvent { kind: RtParamKind::Value, device, param_id, value });
+    }
+    for param_id in releases.drain(..) {
+        push(RtParamEvent { kind: RtParamKind::Release, device, param_id, value: 0.0 });
+    }
+}
+
+/// 直前の `process()` が出した param の event (plugin-main が自分で処理させたとき。worker は ring で送る)。
+pub(crate) fn take_param_events(half: &mut dyn crate::plugin_instance::AudioProcessorHalf, device: DeviceAddr) -> Vec<PluginEvent> {
+    let mut out = Vec::new();
+    drain_param_events(half, device, &mut ParamScratch::new(), |ev| {
+        out.push(rt_param_to_event(ev));
+        true
+    });
+    out
+}
+
 /// drain thread 本体: 全 worker ring を poll し、 拾った param event を
 /// `evt_tx` (非RT) へ流す。
 ///
@@ -686,6 +736,8 @@ struct DispatchGuard<'a> {
     channel: &'a WorkerChannel,
     idx: usize,
     request: u64,
+    /// `process()` が成功し、出力を共有メモリへ書いた。
+    processed: bool,
     done: &'a NamedEvent,
 }
 
@@ -694,7 +746,7 @@ impl Drop for DispatchGuard<'_> {
         // dispatch-critical section を閉じる。 ここから先 audio half に
         // 触れないので、 plugin-main が entry を drop しても safe。
         self.dispatch.exit(self.idx);
-        self.channel.complete(self.request, self.done);
+        self.channel.complete(self.request, self.processed, self.done);
     }
 }
 
@@ -903,9 +955,7 @@ fn run_worker(
     let mut param_events_in: Vec<crate::plugin_instance::TimedParamEvent> =
         Vec::with_capacity(common::process_data::MAX_RT_EVENT_BUFFER);
     let mut events_out: Vec<TimedNoteEvent> = Vec::with_capacity(common::process_data::MAX_EVENTS);
-    let mut out_param_touches: Vec<u32> = Vec::with_capacity(64);
-    let mut out_param_values: Vec<(u32, f64)> = Vec::with_capacity(common::process_data::MAX_EVENTS);
-    let mut out_param_releases: Vec<u32> = Vec::with_capacity(64);
+    let mut param_scratch = ParamScratch::new();
     let Some(channel) = bridge.bridge().channels.get(idx as usize) else { return };
     // 直前に終えた依頼と、次の依頼を回って待つ時間 (直前の buffer 周期から)。
     let mut last = channel.host_start(generation);
@@ -927,17 +977,18 @@ fn run_worker(
             missing.count.store(missing.count.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
             missing.last.store(token.0, Ordering::Relaxed);
             dispatch.exit(idx as usize);
-            channel.complete(request, done);
+            channel.complete(request, false, done);
             continue;
         };
         let device = entry.device;
 
         // teardown (exit / 完了の書き込み) を `Drop` に集約。
-        let _guard = DispatchGuard {
+        let mut guard = DispatchGuard {
             dispatch: &dispatch,
             channel,
             idx: idx as usize,
             request,
+            processed: false,
             done,
         };
 
@@ -946,6 +997,13 @@ fn run_worker(
         // half に `&mut` を発行しない (AudioHalf の契約)。
         let plugin = unsafe { entry.audio.get() };
         let pd = unsafe { &mut *entry.process_data };
+        if pd.run != common::process_data::RUN_PROCESS {
+            plugin.rest();
+            if pd.run == common::process_data::RUN_REST {
+                guard.processed = true;
+                continue;
+            }
+        }
         // shmem 由来の `frames` を clamp (信頼境界の外なので防御)。
         let n = (pd.frames as usize).min(common::process_data::MAX_FRAMES);
         let frames = n as u32;
@@ -1018,9 +1076,6 @@ fn run_worker(
         });
         // Reset aux_in_active for the next buffer (stale routing 防止)。
         pd.aux_in_active.fill(0);
-        // パラアウト: clear aux_out_active up front (失敗 buffer の stale
-        // flag 防止)。
-        pd.aux_out_active.fill(0);
 
         let transport = crate::plugin_instance::TransportContext::from_process_data(
             pd,
@@ -1059,6 +1114,9 @@ fn run_worker(
                 false
             }
         };
+        if !plugin.ara_idle() {
+            entry.audio.count_block();
+        }
         // resource monitor: per-plugin の process() 時間 (μs) を、plugin-main が registry に入れるときに
         // 割り当てた枠へ store する (同じ snapshot の計測面 = entry と面は必ず同じ世代の組)。
         let proc_us = u32::try_from(proc_start.elapsed().as_micros()).unwrap_or(u32::MAX);
@@ -1094,50 +1152,8 @@ fn run_worker(
             // Drain plugin output events back into the shmem.
             events_out.clear();
             plugin.drain_out_notes_into(&mut events_out);
-            // Drain plugin-emitted param touches / values / releases into the
-            // per-worker SPSC ring (alloc/lock/syscall なし、 満杯時 drop)。
-            out_param_touches.clear();
-            out_param_values.clear();
-            out_param_releases.clear();
-            plugin.drain_out_param_touches_into(&mut out_param_touches);
-            plugin.drain_out_param_values_into(&mut out_param_values);
-            plugin.drain_out_param_releases_into(&mut out_param_releases);
-            // r.md #160: 値より先に積む (ring が満杯に近いとき、「未保存」の印の方を残す)。積めなければ次の
-            // buffer でもう一度 (値の event と違い、落とすと取り返せない)。
-            if plugin.take_out_user_edit()
-                && !outbox.params.push(RtParamEvent { kind: RtParamKind::Edited, device, param_id: 0, value: 0.0 })
-            {
-                plugin.retry_out_user_edit();
-            }
-            if !out_param_touches.is_empty()
-                || !out_param_values.is_empty()
-                || !out_param_releases.is_empty()
-            {
-                for param_id in out_param_touches.drain(..) {
-                    outbox.params.push(RtParamEvent {
-                        kind: RtParamKind::Touch,
-                        device,
-                        param_id,
-                        value: 0.0,
-                    });
-                }
-                for (param_id, value) in out_param_values.drain(..) {
-                    outbox.params.push(RtParamEvent {
-                        kind: RtParamKind::Value,
-                        device,
-                        param_id,
-                        value,
-                    });
-                }
-                for param_id in out_param_releases.drain(..) {
-                    outbox.params.push(RtParamEvent {
-                        kind: RtParamKind::Release,
-                        device,
-                        param_id,
-                        value: 0.0,
-                    });
-                }
-            }
+            // param の event は per-worker の SPSC ring へ (alloc/lock/syscall なし、 満杯時 drop)。
+            drain_param_events(plugin, device, &mut param_scratch, |ev| outbox.params.push(ev));
             pd.n_events_out = 0;
             for tev in &events_out {
                 if pd.n_events_out as usize >= common::process_data::MAX_EVENTS {
@@ -1185,9 +1201,10 @@ fn run_worker(
                 };
                 pd.n_events_out += 1;
             }
+            guard.processed = true;
         }
 
-        // dispatch-critical section teardown は `_guard` の Drop。
+        // dispatch-critical section teardown は `guard` の Drop。
     }
     tracing::info!(worker_idx = idx, "plugin worker exiting");
 }
@@ -1438,6 +1455,78 @@ mod tests {
             metric_slot: METRIC_SLOT_UNASSIGNED,
             transport_pinned_to_song: false,
         }
+    }
+
+    /// 0.5 を出す half。`true` の間は失敗する。`1` = 休まされた回数、`2` = 処理した回数。
+    #[derive(Clone, Default)]
+    struct ToneHalf(Arc<AtomicBool>, Arc<AtomicU64>, Arc<AtomicU64>);
+    impl crate::plugin_instance::AudioProcessorHalf for ToneHalf {
+        fn process(
+            &mut self,
+            _frames: u32,
+            _events: &[TimedNoteEvent],
+            _param_events: &[crate::plugin_instance::TimedParamEvent],
+            _input_audio: &[&[f32]],
+            _aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
+            _transport: &crate::plugin_instance::TransportContext,
+        ) -> Result<i32> {
+            anyhow::ensure!(!self.0.load(Ordering::SeqCst), "失敗");
+            self.2.fetch_add(1, Ordering::SeqCst);
+            Ok(0)
+        }
+        fn rest(&mut self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
+        fn output_buffer(&self, _channel: usize) -> Option<&[f32]> {
+            Some(&[0.5; 64])
+        }
+        fn drain_out_notes_into(&mut self, _out: &mut Vec<TimedNoteEvent>) {}
+    }
+
+    /// 失敗した回と、registry に居ない回は「処理していない」と答える (audio 側が前の回の音を使わない)。休ませる依頼では処理しない。
+    #[test]
+    fn each_request_is_answered_by_what_the_plugin_did() {
+        use common::process_data::{RUN_FRESH, RUN_PROCESS, RUN_REST};
+        use common::plugin_ref::DispatchOutcome;
+        const TOKEN: InstanceToken = InstanceToken(5);
+        let tag = format!("daw01_test_ps_worker_{}", std::process::id());
+        let bridge = Arc::new(WorkerBridgeHandle::create(&tag).expect("bridge"));
+        let [wake, done] = ["w", "d"].map(|k| Arc::new(NamedEvent::create(&format!("{tag}_{k}")).expect("event")));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let registry = PluginRegistry::default();
+        let inbox = registry.attach_workers(1).pop().expect("inbox");
+        let half = ToneHalf::default();
+        let ToneHalf(fails, rests, blocks) = half.clone();
+        let mut pd = Box::new(common::process_data::ProcessData::empty());
+        pd.frames = 64;
+        let pd_ptr = &raw mut *pd;
+        let entry = PluginEntry { audio: AudioHalf::new(Box::new(half)), process_data: pd_ptr, ..null_entry(5) };
+        registry_insert(&registry, TOKEN, entry);
+        let worker = {
+            let (bridge, shutdown, wake, done) = (Arc::clone(&bridge), Arc::clone(&shutdown), Arc::clone(&wake), Arc::clone(&done));
+            std::thread::spawn(move || {
+                run_worker(0, 1, bridge, shutdown, inbox, Arc::new(DispatchCounter::new()), &wake, &done, Arc::new(WorkerOutbox::default()));
+            })
+        };
+        let run = || bridge.bridge().channels[0].dispatch(1, TOKEN, &wake, &done, Duration::ZERO, 5_000);
+        assert_eq!(run(), DispatchOutcome::Done);
+        fails.store(true, Ordering::SeqCst);
+        assert_eq!(run(), DispatchOutcome::Skipped, "失敗した");
+        fails.store(false, Ordering::SeqCst);
+        assert_eq!(run(), DispatchOutcome::Done);
+        let before = blocks.load(Ordering::SeqCst);
+        for (run_kind, rested, processed) in [(RUN_REST, 1, 0), (RUN_FRESH, 2, 1), (RUN_PROCESS, 2, 2)] {
+            // SAFETY: 依頼の間でないので、触るのはこのスレッドだけ。
+            unsafe { (*pd_ptr).run = run_kind };
+            assert_eq!(run(), DispatchOutcome::Done);
+            assert_eq!((rests.load(Ordering::SeqCst), blocks.load(Ordering::SeqCst) - before), (rested, processed));
+        }
+        let _detached = registry_remove(&registry, TOKEN);
+        assert_eq!(run(), DispatchOutcome::Skipped, "外れている");
+        shutdown.store(true, Ordering::SeqCst);
+        wake.set();
+        worker.join().unwrap();
+        assert_eq!(pd.buffer_out[0][0], 0.5, "前提: 最後に成功した回の音は残っている");
     }
 
     /// `docs/plan_unbounded_tracks.md` §4: 旧実装の枠 (512) を超える 600 instance が全部計測枠を持ち、

@@ -7,6 +7,7 @@
 //! - [`ports`] — TTL のポート構成と daw_01 の音の口 / param との対応。
 //! - [`features`] — プラグインへ渡す feature。
 //! - [`audio`] / [`plugin`] — split-half の audio half / main half (`crate::plugin_instance`)。
+//! - [`state`] — state の save / restore の成否。
 //! - [`worker`] — `worker:schedule` (重い仕事を非 RT のスレッドへ)。
 //! - [`time`] — transport (`time:Position`)。
 //! - [`ui`] — プラグインの UI (`ui:X11UI`) をエディタ窓に埋め込む。
@@ -22,6 +23,7 @@ mod plugin;
 mod ports;
 mod packet;
 pub mod scan;
+mod state;
 mod time;
 mod ui;
 mod worker;

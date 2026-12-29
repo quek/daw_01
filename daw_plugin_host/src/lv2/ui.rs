@@ -8,8 +8,8 @@
 //!   包まない)。Gtk / Qt の UI しか無いプラグインは、エディタ窓の代わりに Par パネルで触る。
 //! - UI の関数は全部 plugin-main スレッドで呼ぶ (`ui.meta.ttl`: UI の関数は 1 本の UI スレッドから)。周期の
 //!   `idle()` と DSP → UI の通知は plugin-main の host timer (`LoadedPlugin::idle`) から [`UiInstance::tick`]。
-//! - UI → DSP: 制御ポートへの書き込み (protocol 0 = float) は VST3 の performEdit と同じ口
-//!   ([`GuiParamEditQueue::perform_edit`] → 次の `process`、daw_gui へ値と gesture)。atom のメッセージ
+//! - UI → DSP: 制御ポートへの書き込み (protocol 0 = float) は写し ([`ControlShared`]) に入れ、次の `process` が取り込む
+//!   (daw_gui へも値と gesture を伝える)。atom のメッセージ
 //!   (`atom:eventTransfer`) は ring で audio thread へ渡し、atom 入力の頭に積む。
 //! - DSP → UI: 制御ポートの値 (atomic の写し) が前に送った値と違えば `port_event`、atom 出力の event は audio thread
 //!   が ring に積み (UI が開いている間だけ)、ここで `port_event` に渡す。
@@ -29,8 +29,8 @@ use lv2_sys::{
 };
 
 use crate::editor_window::PluginResizeOutcome;
-use crate::gui_param_edits::GuiParamEditQueue;
 use crate::plugin_instance::{EditorSizer, HostCallbacks, ResizableProbe, ResizeHints};
+use crate::process_scaffold::GestureHold;
 
 use super::audio::ControlShared;
 use super::features::{OPTIONS_END, feature, null_terminated, option, uri_in};
@@ -55,6 +55,7 @@ const UI_SUPPORTED: &[&[u8]] = &[
     lv2_sys::LV2_UI__touch,
     lv2_sys::LV2_UI__idleInterface,
     lv2_sys::LV2_UI__noUserResize,
+    lv2_sys::LV2_UI__fixedSize,
     // 古い UI が挙げる (非推奨 — 「UI の DSO を閉じない」)。`RTLD_NODELETE` で読むので満たしている。
     UI_MAKE_RESIDENT,
     lv2_sys::LV2_INSTANCE_ACCESS_URI,
@@ -62,6 +63,9 @@ const UI_SUPPORTED: &[&[u8]] = &[
     lv2_sys::LV2_OPTIONS__options,
     lv2_sys::LV2_LOG__log,
 ];
+
+/// 大きさを変えられない UI の名乗り。
+const UI_FIXED: &[&[u8]] = &[lv2_sys::LV2_UI__noUserResize, lv2_sys::LV2_UI__fixedSize];
 
 // ====================================================================
 // discovery
@@ -73,8 +77,8 @@ pub struct UiInfo {
     /// 末尾 `/` 付き (`ui.h` `instantiate` の `bundle_path`: 「MUST include the trailing directory separator」)。
     bundle: CString,
     binary: PathBuf,
-    /// `ui:noUserResize` を名乗らない。
-    resizable: bool,
+    /// [`UI_FIXED`] を名乗らない。
+    pub(super) resizable: bool,
     /// このホストが満たさない `lv2:requiredFeature` (空なら開ける)。
     unsupported: Vec<String>,
 }
@@ -82,6 +86,9 @@ pub struct UiInfo {
 impl UiInfo {
     /// 埋め込める (X11 の) UI を探す。
     pub fn find(world: &Lv2World, plugin: *const LilvPlugin) -> Option<Self> {
+        // JUCE の LV2 は、UI の feature を UI の `rdfs:seeAlso` の先 (`ui.ttl`) に書く。種別やバイナリもそこにありうるので、
+        // UI の一覧を引く前に読む。
+        world.load_resources(plugin, world.nodes.ui);
         let uis = unsafe { ffi::lilv_plugin_get_uis(plugin) };
         let all = unsafe { ffi::collect(uis.cast_const(), ffi::lilv_uis_begin, ffi::lilv_uis_is_end, ffi::lilv_uis_get, ffi::lilv_uis_next) };
         let found = all.into_iter().find_map(|ui| {
@@ -103,8 +110,7 @@ impl UiInfo {
         let nodes = &world.nodes;
         let required = world.objects(uri_node, nodes.required_feature);
         let optional = world.objects(uri_node, nodes.optional_feature);
-        let no_resize = node_string(nodes.no_user_resize);
-        let resizable = !required.iter().chain(&optional).any(|f| *f == no_resize);
+        let resizable = !required.iter().chain(&optional).any(|f| uri_in(UI_FIXED, f));
         let unsupported = required.into_iter().filter(|f| !uri_in(UI_SUPPORTED, f)).collect();
         Some(Self { uri, bundle: CString::new(bundle).ok()?, binary, resizable, unsupported })
     }
@@ -130,22 +136,29 @@ unsafe extern "C" fn x11_only(container: *const c_char, ui_type: *const c_char) 
 
 /// audio half の側の口。
 pub struct DspLink {
-    pub edits: Arc<GuiParamEditQueue>,
+    /// UI で掴んでいる param (この間は変調を畳まない — r.md #140)。
+    pub gestures: Arc<GestureHold>,
     /// UI → DSP の atom (`packet::write_port_atom` の形)。
     pub from_ui: rtrb::Consumer<u8>,
     /// DSP → UI の atom (同じ形)。UI が開いている間だけ積む。
     pub to_ui: rtrb::Producer<u8>,
     pub ui_open: Arc<AtomicBool>,
+    /// UI が開いている間に、プラグインが `state:StateChanged` を出した。
+    pub state_changed: Arc<AtomicBool>,
+    /// `from_ui` から取り出した atom を、いまの `run` に渡している。
+    pub taking: Arc<AtomicBool>,
 }
 
 /// main half の側の口 (`write_function` の controller / `ui:resize` 等の handle が指す先。`Box` でアドレスを固定)。
 pub struct UiLink {
     layout: Arc<PortLayout>,
     shared: Arc<ControlShared>,
-    edits: Arc<GuiParamEditQueue>,
+    gestures: Arc<GestureHold>,
     to_dsp: UnsafeCell<rtrb::Producer<u8>>,
     from_dsp: UnsafeCell<rtrb::Consumer<u8>>,
     ui_open: Arc<AtomicBool>,
+    state_changed: Arc<AtomicBool>,
+    taking: Arc<AtomicBool>,
     callbacks: HostCallbacks,
     event_transfer: LV2_URID,
     /// ring の大きさ (UI 側の読み出しの置き場も同じ大きさにする)。
@@ -164,35 +177,34 @@ impl UiLink {
         event_transfer: LV2_URID,
     ) -> (Box<Self>, DspLink, usize) {
         let ring_bytes = (layout.max_atom_capacity() * 2 + 64).max(4096);
-        let edits = Arc::new(GuiParamEditQueue::new());
+        let gestures = Arc::new(GestureHold::default());
         let (to_dsp, from_ui) = rtrb::RingBuffer::<u8>::new(ring_bytes);
         let (to_ui, from_dsp) = rtrb::RingBuffer::<u8>::new(ring_bytes);
         let ui_open = Arc::new(AtomicBool::new(false));
+        let state_changed = Arc::new(AtomicBool::new(false));
+        let taking = Arc::new(AtomicBool::new(false));
         let last_sent = (0..layout.ports.len()).map(|_| Cell::new(f32::NAN)).collect();
         let link = Box::new(Self {
             layout,
             shared,
-            edits: Arc::clone(&edits),
+            gestures: Arc::clone(&gestures),
             to_dsp: UnsafeCell::new(to_dsp),
             from_dsp: UnsafeCell::new(from_dsp),
             ui_open: Arc::clone(&ui_open),
+            state_changed: Arc::clone(&state_changed),
+            taking: Arc::clone(&taking),
             callbacks,
             event_transfer,
             ring_bytes,
             last_sent,
             sizer: RefCell::new(None),
         });
-        (link, DspLink { edits, from_ui, to_ui, ui_open }, ring_bytes)
+        (link, DspLink { gestures, from_ui, to_ui, ui_open, state_changed, taking }, ring_bytes)
     }
 
     /// sample rate の変更で読み直したポート構成に替える (UI は閉じてある)。
     pub fn set_layout(&mut self, layout: Arc<PortLayout>) {
         self.layout = layout;
-    }
-
-    /// UI の編集の ring が溢れたか (読むと降りる。audio thread の外でログに出す)。
-    pub fn take_edit_overflow(&self) -> bool {
-        self.edits.take_overflowed()
     }
 
     fn handle(&self) -> *mut c_void {
@@ -205,16 +217,45 @@ impl UiLink {
         unsafe { write_function(self.handle(), port, 4, 0, std::ptr::from_ref(&value).cast()) };
     }
 
-    /// UI からの制御ポートへの書き込み (`write_function` の protocol 0)。
+    /// UI が `write_function` で atom のメッセージを送る。
+    #[cfg(test)]
+    pub(super) fn ui_writes_atom(&self, port: u32, type_: u32, body: &[u8]) {
+        let head = [u32::try_from(body.len()).unwrap(), type_].map(u32::to_ne_bytes).concat();
+        let atom = [head.as_slice(), body].concat();
+        unsafe { write_function(self.handle(), port, atom.len() as u32, self.event_transfer, atom.as_ptr().cast()) };
+    }
+
+    /// UI からの制御ポートへの書き込み (`write_function` の protocol 0)。保存する値・UI へ戻す値・次の `run` に渡す値は
+    /// 1 つの写し ([`ControlShared`]) なので、`run` が回っていなくても (バイパス中) ここで全部が新しくなる。
     fn write_control(&self, port: u32, value: f32) {
-        let Some((min, max)) = self.layout.param_range(port) else {
+        let Some((min, max)) = self.layout.ui_range(port) else {
             return;
         };
         let v = value.clamp(min, max);
         if let Some(slot) = self.last_sent.get(port as usize) {
             slot.set(v);
         }
-        self.edits.perform_edit(&self.callbacks, port, f64::from(v), "lv2 ui write");
+        self.shared.set_from_main(port, v);
+        if self.layout.param_range(port).is_some() {
+            (self.callbacks.on_param_value)(port, f64::from(v));
+        }
+        self.callbacks.report_user_change("lv2 ui write");
+    }
+
+    /// プラグインが `state:StateChanged` を出していたら伝える。JUCE 製の UI は `write_function` を通さずに状態を変えるので、
+    /// これでしか分からない。
+    pub(super) fn report_state_changes(&self) {
+        if self.state_changed.swap(false, Ordering::Acquire) {
+            self.callbacks.report_user_change("lv2 state:StateChanged");
+        }
+    }
+
+    /// UI からの atom のメッセージが、まだ `run` に渡り切っていないか。
+    pub(super) fn has_unprocessed_atoms(&self) -> bool {
+        // SAFETY: producer は plugin-main からだけ触る。
+        let queued = unsafe { &*self.to_dsp.get() }.slots() < self.ring_bytes;
+        // この順で読む: 取り出す側は、取り出す前に `taking` を立てる。
+        queued || self.taking.load(Ordering::Acquire)
     }
 
     /// UI からの atom のメッセージ (`write_function` の `atom:eventTransfer`。`buffer` は `LV2_Atom` + 本体)。
@@ -271,13 +312,9 @@ impl EditorSizer for Lv2Sizer {
         if self.0.resizable { (w, h) } else { self.0.size().unwrap_or((w, h)) }
     }
 
-    fn plugin_view_size(&self) -> Option<(u32, u32)> {
-        self.0.size()
-    }
-
     /// ホスト起点のリサイズ: 子窓を直し、UI が `ui:resize` を出していればそれでも知らせる。
     fn notify_client_size(&self, w: u32, h: u32) {
-        if !self.is_alive() {
+        if !self.is_alive() || self.0.size() == Some((w, h)) {
             return;
         }
         self.0.set_size(w, h);
@@ -482,6 +519,7 @@ impl UiInstance {
             c.set(f32::NAN);
         }
         ui.notify_controls();
+        link.state_changed.store(false, Ordering::Relaxed);
         link.ui_open.store(true, Ordering::Release);
         tracing::info!(
             ui = ?ui.lib.info_uri,
@@ -511,6 +549,7 @@ impl UiInstance {
     pub fn tick(&mut self) {
         self.forward_atoms();
         self.notify_controls();
+        self.link().report_state_changes();
         if self.closed {
             return;
         }
@@ -620,8 +659,8 @@ unsafe extern "C" fn touch(handle: *mut c_void, port: u32, grabbed: bool) {
         return;
     }
     if grabbed {
-        link.edits.begin_edit(&link.callbacks, port);
+        link.gestures.grab(&link.callbacks, port);
     } else {
-        link.edits.end_edit(&link.callbacks, port);
+        link.gestures.release(&link.callbacks, port);
     }
 }

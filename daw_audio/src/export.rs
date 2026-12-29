@@ -42,14 +42,10 @@ use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::audio_worker::PoolRun;
 use crate::engine::{EngineShared, PluginRefs, ProjectShared, WorkerRig};
 use crate::export_live::{LiveBlock, LiveRecorder};
+use crate::export_tail::{TAIL_MAX_SECONDS, TailWriter};
 use crate::export_taps::ExportTaps;
 use crate::graph::{Schedule, compile_schedule, render_master_buffer};
 use crate::mixer::TrackScratch;
-
-/// Hard ceiling on the rendered tail (10 s past the write window). Stops
-/// runaway plugins (long reverbs / oscillators with no auto-stop) from
-/// inflating the WAV indefinitely.
-const TAIL_MAX_SECONDS: u64 = 10;
 
 /// Outcome of [`run_export`]. `cancelled` distinguishes a user abort
 /// (`AudioCommand::CancelExport`) from success / error so the host can
@@ -158,9 +154,8 @@ pub struct LoudnessOutcome {
 /// `.launcher` (r.md #87: ランチャーの走行状態の遷移列)。動画書き出しだけが
 /// 読むので、単体の WAV 書き出し / クリップ bounce は `false` を渡す。
 ///
-/// Returns the number of frames written to the WAV (= can be less than
-/// the requested range if tail silence is detected and the render
-/// stopped early).
+/// Returns the number of frames written to the WAV (the requested range plus
+/// however long the tail rang, `crate::export_tail`).
 ///
 /// `on_progress(done, total, written)` is called every render buffer with the
 /// song-body samples rendered so far (`done`, capped at the body length),
@@ -404,8 +399,8 @@ impl RenderWindow {
                 "invalid render range: end ({write_end}) < start ({write_start}) [samples]"
             );
         }
-        // walk past write_end by tail_max so plugin release tails / verbs can
-        // decay.
+        // walk past write_end so plugin release tails / verbs can decay
+        // (止める所は `crate::export_tail` が決める)。
         let total_samples = if tail {
             write_end.saturating_add(u64::from(sample_rate) * TAIL_MAX_SECONDS)
         } else {
@@ -547,7 +542,7 @@ pub fn run_loudness_analysis(
 ///
 /// 3 つ全部をずらすのが要点:
 /// - `write_start`: 書き始めを遅らせる = 先頭の遅延ぶんを捨てる → `wav[0]` が曲位置 `write_start`
-/// - `write_end`: tail-silence 検出の開始点も曲位置基準に保つ
+/// - `write_end`: 響きの終わりを見始める点も曲位置基準に保つ
 /// - `total_samples`: 走査を同じだけ延長しないと末尾が `master_latency` ぶん欠ける
 ///
 /// `master_latency == 0` (= PDC 無し) では恒等変換なので、既存挙動は変わらない。
@@ -696,6 +691,16 @@ impl Walk {
         self.tables.worker.as_deref().and_then(|rig| rig.pool.as_ref()).is_some_and(|pool| pool.lane_open(crate::audio_worker::EXPORT_LANE))
     }
 
+    /// 今の値での、曲の後の響きの長さ。
+    fn ring(&self, project: &ProjectShared, scope: RenderScope) -> Result<crate::graph::Ring> {
+        let programs = self.schedule.track_programs.iter().chain([&self.schedule.master_program]);
+        let natives = programs.flat_map(|p| &p.natives).map(|ns| (ns.device_id, ns.ring_frames())).collect();
+        let tails = project.device_tails.load(); // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
+        let loading = project.loading_devices.load(); // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
+        crate::graph::song_ring(&self.song, &tails, &natives, &loading, scope)
+            .map_err(|e| anyhow::anyhow!("export tail length failed: {e:?}"))
+    }
+
     /// 1 buffer を live と同一の単一 render 経路 (§5: dispatch → schedule → master fx → master gain) で `master_l` /
     /// `master_r` の頭 `frames` に描く。器へ渡る借用は全部 `self` から取る (struct の doc)。
     fn render(
@@ -776,11 +781,6 @@ fn render_loop(
 ) -> Result<RenderOutcome> {
     // heap 確保はここで一度だけ (この走査は off-RT)。器は曲が要る分だけ (上限を置かない)。
     let mut scratch: Vec<TrackScratch> = song.tracks.iter().map(|_| TrackScratch::new()).collect();
-    // Tail-silence cutoff: stop early if the master bus stays under
-    // -60 dB for half a second once we're past the song body.
-    let silence_thresh: f32 = 0.001;
-    let silence_cutoff_samples = u64::from(sample_rate) / 2;
-    let mut silence_counter: u64 = 0;
 
     // Ensure every audio source is decoded before the offline walk. The
     // background decode worker (r.md #7) may not have finished, and the
@@ -916,7 +916,7 @@ fn render_loop(
     // rendered but not written. A cold range that starts inside a note still
     // sounds it: the sequencer chases straddling notes (r.md #120), the same
     // as live playback from that position.
-    let mut frames_written: u64 = 0;
+    let mut writer = TailWriter::new(write_end, total_samples, sample_rate);
     let mut playhead: u64 = walk_start;
     // A2 (r.md #8): beat 累算器。 live engine と同じく buffer 毎に current_bpm で
     // integrate して進める (= sample↔beat 対応が tempo automation に追従)。 曲中から
@@ -978,12 +978,13 @@ fn render_loop(
     // トラックの行を黙らせる。
     //
     // これをやらないと、`RowPhase::Cell { looping: true }` の行は曲末と無関係に
-    // 鳴り続けるので **tail-silence 判定 (0.5 秒以上ピーク < -60dB) が永久に立たず、
-    // WAV が必ず 10 秒伸びて末尾にループがそのまま入る**
-    // (8 小節の範囲書き出しでも「8 小節 + 10 秒」)。アレンジ側も同じで、範囲
+    // 鳴り続けるので **響きの終わりが来ず、WAV が必ず上限まで伸びて末尾にループが
+    // そのまま入る**。アレンジ側も同じで、範囲
     // 書き出しの tail には範囲の**続きの小節**がそのまま入っていた。
     // sink 側で `write_end` を切ると減衰まで消えるので、「鳴らすのをやめる」側で解く。
     let mut tail_started = false;
+    // 本体の後、つながりに沿って響きが続く長さ。内蔵 device は、本体の最後に効いていた値で数える。
+    let mut ring = crate::graph::Ring::default();
 
     // 描く前から外れていた plugin は知らせてある。描いている間に外れたら、音が抜けたまま成功にしない。
     let known_unresponsive: Vec<u64> = unresponsive_plugins(&walk.tables.plugin_refs).collect();
@@ -994,7 +995,7 @@ fn render_loop(
         // discards the partial WAV on the `cancelled = true` return.
         if engine_shared.export_cancel.load(Ordering::Acquire) {
             return Ok(RenderOutcome {
-                frames_written,
+                frames_written: writer.written,
                 env_sidecar,
                 launcher_sidecar: launcher_sidecar.finish(),
                 vis_sidecar: None,
@@ -1008,6 +1009,7 @@ fn render_loop(
         // 本体を描き終えた最初の buffer で 1 度だけ transport を止める (上の doc)。
         if !tail_started && playhead >= write_end {
             tail_started = true;
+            ring = w.ring(project, scope)?;
             crate::mixer::queue_all_notes_off(&mut w.scratch);
             w.launcher.silence_tracks();
         }
@@ -1108,16 +1110,8 @@ fn render_loop(
         };
         w.taps.record(shown, playhead).context("failed to record the screen's meters")?;
 
-        // Compute block peak across the full block (for tail-silence
-        // detection past write_end).
         let block_start = playhead;
         let block_end = playhead + frames as u64;
-        let mut block_peak: f32 = 0.0;
-        for i in 0..frames {
-            let l = w.master_l[i];
-            let r = w.master_r[i];
-            block_peak = block_peak.max(l.abs()).max(r.abs());
-        }
 
         // Hand only frames in [write_start, ∞) to the sink. When the block
         // straddles write_start (e.g. write_start = 12000, block =
@@ -1127,8 +1121,8 @@ fn render_loop(
         // state advances) but skipped from the output.
         if block_end > write_start {
             let local_start = ((write_start.saturating_sub(block_start)) as usize).min(frames);
-            sink.accept(&w.master_l[local_start..frames], &w.master_r[local_start..frames])?;
-            frames_written += (frames - local_start) as u64;
+            let (l, r) = (&mut w.master_l[local_start..frames], &mut w.master_r[local_start..frames]);
+            writer.accept(block_start + local_start as u64, l, r, sink)?;
         }
 
         playhead += frames as u64;
@@ -1141,29 +1135,14 @@ fn render_loop(
         // Report song-body render progress to the host (the caller's
         // sender throttles the actual IPC send). `done` caps at
         // `write_end` so the bar reaches 100 % at the song-body end; the
-        // tail-silence walk past `write_end` holds it there until the
+        // walk past `write_end` for the tail holds it there until the
         // export finalises.
-        on_progress(playhead.min(write_end), write_end, frames_written);
+        on_progress(playhead.min(write_end), write_end, writer.written);
 
-        // Tail-silence detection only kicks in once we're past
-        // `write_end` (= the declared song / clip body). The body
-        // itself may legitimately be silent (intro, gap between
-        // events) and we shouldn't truncate it.
-        if playhead >= write_end {
-            if block_peak < silence_thresh {
-                silence_counter += frames as u64;
-                if silence_counter >= silence_cutoff_samples {
-                    tracing::info!(
-                        playhead,
-                        write_end,
-                        frames_written,
-                        "tail silence detected, stopping export early"
-                    );
-                    break;
-                }
-            } else {
-                silence_counter = 0;
-            }
+        // 本体は無音でも切り詰めない (イントロや合間)。響きの長さが決まるのは、本体の後の最初の buffer。
+        if tail_started && writer.finished(playhead, ring) {
+            tracing::info!(playhead, write_end, frames_written = writer.written, ?ring, "the tail has died away, stopping export early");
+            break;
         }
     }
 
@@ -1172,7 +1151,7 @@ fn render_loop(
     // `run_export`, which owns the WAV path and persists it next to the WAV.
     // `false` = ran to completion (not cancelled).
     Ok(RenderOutcome {
-        frames_written,
+        frames_written: writer.written,
         env_sidecar,
         launcher_sidecar: launcher_sidecar.finish(),
         vis_sidecar: vis.map(|vis| vis.finish(write_end.saturating_sub(write_start))),
@@ -1185,6 +1164,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) mod latency;
+    mod tail;
 
     #[test]
     fn no_master_latency_leaves_the_write_window_untouched() {

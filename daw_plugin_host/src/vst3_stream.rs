@@ -17,7 +17,7 @@ use std::ffi::c_void;
 
 use anyhow::{Context, Result};
 use com_scrape_types::Class;
-use vst3::Steinberg::Vst::{IComponent, IComponentTrait};
+use vst3::Steinberg::Vst::{IComponent, IComponentTrait, IEditController, IEditControllerTrait};
 use vst3::Steinberg::{
     IBStream, IBStreamTrait,
     int32, int64, kInvalidArgument, kNotImplemented, kResultOk, tresult,
@@ -36,6 +36,30 @@ pub fn component_state(component: &ComPtr<IComponent>) -> Result<Option<Vec<u8>>
     }
     anyhow::ensure!(res == kResultOk, "IComponent::getState -> {res:#x}");
     Ok(Some(write.take_buffer()))
+}
+
+/// controller が自分だけで持つ設定 (`IEditController::getState`)。無ければ空、取れなければ `None`。
+pub fn controller_state(controller: &ComPtr<IEditController>) -> Option<Vec<u8>> {
+    let write = ComWrapper::new(Vst3WriteStream::new());
+    let stream = write.to_com_ptr::<IBStream>()?;
+    let res = unsafe { controller.getState(stream.as_ptr()) };
+    if res == kNotImplemented {
+        return Some(Vec::new());
+    }
+    if res != kResultOk {
+        tracing::warn!(res = format!("{res:#x}"), "IEditController::getState non-OK (画面側の設定は前に保存した物を残す)");
+        return None;
+    }
+    Some(write.take_buffer())
+}
+
+/// [`controller_state`] の逆 (`IEditController::setState`)。`IEditController::setComponentState` の後に呼ぶ。
+pub fn restore_controller_state(controller: &ComPtr<IEditController>, bytes: &[u8]) {
+    let Some(stream) = ComWrapper::new(Vst3ReadStream::new(bytes)).to_com_ptr::<IBStream>() else { return };
+    let res = unsafe { controller.setState(stream.as_ptr()) };
+    if res != kResultOk && res != kNotImplemented {
+        tracing::warn!(res = format!("{res:#x}"), "IEditController::setState non-OK (continuing)");
+    }
 }
 
 // --- Write stream ----------------------------------------------------------

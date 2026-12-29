@@ -59,6 +59,8 @@ pub struct WorkerChannel {
     pub task: AtomicU64,
     /// host が終えた依頼の番号。書くのは host 側だけ。
     pub completed: AtomicU64,
+    /// host が処理しなかった依頼の番号 (プラグインが外れている・失敗した)。host が `completed` を進める **前** に書く。
+    pub skipped: AtomicU64,
     /// host が wake event で寝ている (寝ようとしている)。
     pub host_parked: AtomicU32,
     /// audio 側が done event で寝ている (寝ようとしている)。
@@ -71,6 +73,7 @@ impl WorkerChannel {
             request: AtomicU64::new(0),
             task: AtomicU64::new(0),
             completed: AtomicU64::new(0),
+            skipped: AtomicU64::new(0),
             host_parked: AtomicU32::new(0),
             audio_parked: AtomicU32::new(0),
         }
@@ -89,6 +92,9 @@ impl WorkerChannel {
 pub enum DispatchOutcome {
     /// plugin_host worker が process() を完了した (通常経路)。
     Done,
+    /// host は依頼を終えたが、プラグインは処理していない (外れている・`process()` が失敗した)。共有メモリの出力は前の回の
+    /// ままなので使わない。
+    Skipped,
     /// `timeout_ms` 内に完了しなかった。**この worker pair は poisoned**
     /// — 呼び出し側は該当 device を quarantine し、host がその依頼を終えるまでこの
     /// pair で依頼しないこと (`plugin_ref` の module doc の contract 参照)。
@@ -154,8 +160,9 @@ mod handshake {
                 wake.set();
             }
             let finished = || self.completed.load(Ordering::SeqCst) == request;
+            let answer = || if self.skipped.load(Ordering::SeqCst) == request { DispatchOutcome::Skipped } else { DispatchOutcome::Done };
             if spin_until(start + spin, finished) {
-                return DispatchOutcome::Done;
+                return answer();
             }
             let deadline = start + Duration::from_millis(u64::from(timeout_ms));
             loop {
@@ -165,7 +172,7 @@ mod handshake {
                 let now = Instant::now();
                 if finished() || now >= deadline {
                     self.audio_parked.store(0, Ordering::SeqCst);
-                    return if finished() { DispatchOutcome::Done } else { DispatchOutcome::TimedOut };
+                    return if finished() { answer() } else { DispatchOutcome::TimedOut };
                 }
                 let left_ms = u32::try_from((deadline - now).as_millis()).unwrap_or(u32::MAX).max(1);
                 if done.wait(left_ms) == WaitOutcome::Failed {
@@ -230,8 +237,11 @@ mod handshake {
             }
         }
 
-        /// host 側: 依頼 `request` を終えた (寝ている audio 側だけを起こす)。
-        pub fn complete(&self, request: u64, done: &NamedEvent) {
+        /// host 側: 依頼 `request` を終えた (寝ている audio 側だけを起こす)。`processed` = プラグインが処理し、出力を書いた。
+        pub fn complete(&self, request: u64, processed: bool, done: &NamedEvent) {
+            if !processed {
+                self.skipped.store(request, Ordering::SeqCst);
+            }
             self.completed.store(request, Ordering::SeqCst);
             if self.audio_parked.load(Ordering::SeqCst) != 0 {
                 done.set();

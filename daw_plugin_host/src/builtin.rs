@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use common::plugin_db::{BUILTIN_ID_FM4, BUILTIN_ID_SILENCE, BUILTIN_ID_VOICEVOX};
-use common::protocol::RenderMode;
+use common::protocol::{RenderMode, TailLength};
 
 use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, AuxInputBuf, HostCallbacks, LoadedPlugin, TimedNoteEvent,
@@ -150,6 +150,8 @@ impl Silence {
 thread_local! {
     /// この thread で、[`Silence`] の activate があと何回失敗するか。
     pub(crate) static REFUSE_ACTIVATE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// この thread の [`Silence`] は、設定を戻せない。
+    pub(crate) static REFUSE_STATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// この thread で次に作る [`Silence`] 1 つの、利用者が触った跡。
     pub(crate) static SEED: std::cell::RefCell<Seed> = std::cell::RefCell::default();
 }
@@ -204,11 +206,15 @@ impl LoadedPlugin for Silence {
 
     fn set_render_mode(&mut self, _mode: RenderMode) -> bool {
         // No internal state changes between Realtime / Offline.
-        true
+        false
     }
 
     fn query_latency(&mut self) -> u32 {
         0
+    }
+
+    fn query_tail(&self) -> TailLength {
+        TailLength::Frames(0)
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {
@@ -222,6 +228,7 @@ impl LoadedPlugin for Silence {
     fn state_load(&mut self, _data: &[u8]) -> Result<()> {
         #[cfg(test)]
         {
+            anyhow::ensure!(!REFUSE_STATE.get(), "設定を断った");
             self.state = Some(_data.to_vec());
         }
         Ok(())

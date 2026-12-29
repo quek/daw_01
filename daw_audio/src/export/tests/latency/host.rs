@@ -33,6 +33,7 @@ pub(crate) struct Seen {
     pub note_mod: Option<f64>,
 }
 
+type AskedLog = Arc<std::sync::Mutex<Vec<(u64, u32)>>>;
 type SeenLog = Arc<std::sync::Mutex<HashMap<u64, Vec<Seen>>>>;
 
 /// 偽のプラグイン 1 台の走行状態。
@@ -118,6 +119,12 @@ pub(crate) struct Host {
     seen: SeenLog,
     /// 依頼に答えない。
     hung: Arc<AtomicBool>,
+    /// 処理せずに答える (プラグインが外れている)。
+    away: Arc<AtomicBool>,
+    /// 頼まれたら、溜めた音を捨てる。
+    clears: Arc<AtomicBool>,
+    /// ふつうの処理のほかに頼まれたこと (`ProcessData::run`)。
+    asked: AskedLog,
     /// `Fake::pd` の先。
     _pds: Vec<Box<ProcessData>>,
 }
@@ -159,9 +166,11 @@ impl Host {
         project.device_latencies.store(Arc::new(latencies.clone()));
 
         let (stop, seen) = (Arc::new(AtomicBool::new(false)), SeenLog::default());
-        let hung = Arc::new(AtomicBool::new(false));
+        let (hung, away) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (clears, asked) = (Arc::new(AtomicBool::new(true)), AskedLog::default());
         let thread = {
-            let (stop, seen, hung) = (Arc::clone(&stop), Arc::clone(&seen), Arc::clone(&hung));
+            let (stop, seen, hung, away) = (Arc::clone(&stop), Arc::clone(&seen), Arc::clone(&hung), Arc::clone(&away));
+            let (clears, asked) = (Arc::clone(&clears), Arc::clone(&asked));
             let bridge = WorkerBridgeHandle::open(&tag).expect("bridge");
             let (wake, done) = (NamedEvent::open(&wake_name).expect("wake"), NamedEvent::open(&done_name).expect("done"));
             std::thread::spawn(move || {
@@ -172,9 +181,24 @@ impl Host {
                     if hung.load(Ordering::Acquire) {
                         continue;
                     }
+                    if away.load(Ordering::Acquire) {
+                        ch.complete(req, false, &done);
+                        continue;
+                    }
                     let fake = fakes.get_mut(&token.0).expect("曲の plugin");
                     // SAFETY: `Fake` の doc。
                     let pd = unsafe { &*fake.pd };
+                    let ordinary = pd.run == common::process_data::RUN_PROCESS;
+                    if !ordinary {
+                        asked.lock().unwrap().push((token.0, pd.run));
+                    }
+                    if !ordinary && clears.load(Ordering::Acquire) {
+                        fake.audio.make_contiguous().fill([0.0; 2]);
+                    }
+                    if pd.run == common::process_data::RUN_REST {
+                        ch.complete(req, true, &done);
+                        continue;
+                    }
                     let events = &pd.events_in[..pd.n_events_in as usize];
                     let param = events.iter().rfind(|e| e.kind == EventKind::ParamValue).map(|e| e.value);
                     let mods = pd.param_mods_head as usize..(pd.param_mods_head + pd.n_param_mods) as usize;
@@ -182,12 +206,12 @@ impl Host {
                     let now = Seen { frames: pd.frames, playing: pd.playing != 0, beat: pd.row.pos_beats, cell: pd.row.cell_clip_id, bpm: pd.bpm, loop_end: pd.loop_end_beats, param, note_mod };
                     seen.lock().unwrap().entry(token.0).or_default().push(now);
                     fake.process();
-                    ch.complete(req, &done);
+                    ch.complete(req, true, &done);
                 }
             })
         };
         let wake = NamedEvent::open(&wake_name).expect("wake");
-        Self { engine, project, stop, wake, thread: Some(thread), seen, hung, _pds: pds }
+        Self { engine, project, stop, wake, thread: Some(thread), seen, hung, away, clears, asked, _pds: pds }
     }
 
     /// 依頼口と plugin を、別の engine の project へ貸す。
@@ -209,6 +233,28 @@ impl Host {
     /// これから先の依頼に答えない。
     pub(super) fn hang(&self) {
         self.hung.store(true, Ordering::Release);
+    }
+
+    /// プラグインを外す / 戻す。
+    pub(super) fn set_away(&self, away: bool) {
+        self.away.store(away, Ordering::Release);
+    }
+
+    /// 頼まれたら溜めた音を捨てるか (捨てないプラグインの真似)。
+    pub(crate) fn set_clears(&self, clears: bool) {
+        self.clears.store(clears, Ordering::Release);
+    }
+
+    /// `device_id` が、ふつうの処理のほかに頼まれたこと。
+    pub(crate) fn asked(&self, device_id: u64) -> Vec<u32> {
+        self.asked.lock().unwrap().iter().filter(|(id, _)| *id == device_id).map(|(_, run)| *run).collect()
+    }
+
+    /// `[0, beats)` 拍と、その後の響きを描く。遅れは engine に知らせず、響きの長さとして `tails` を答える。
+    pub(crate) fn render_ringing(&self, song: &Song, beats: f64, tails: crate::graph::DeviceTails) -> StereoCapture {
+        self.project.device_latencies.store(Arc::new(DeviceLatencies::new()));
+        self.project.device_tails.store(Arc::new(tails));
+        render_span(&self.engine, &self.project, song, RenderSpan::RangeCold { start_beat: 0.0, end_beat: beats }, true)
     }
 
     /// [`Self::render`] の、失敗を返す形。

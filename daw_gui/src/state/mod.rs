@@ -12,6 +12,7 @@ pub mod loudness;
 pub mod project;
 pub mod tabs;
 pub mod song_doc;
+pub mod plugin_edits;
 /// r.md #129: Song の device node の id → 位置の索引 (所有者は `SongDoc`)。
 pub mod node_index;
 /// r.md #129: plugin host が送る param 表 (世代つき、所有者は `ProjectIpc`)。

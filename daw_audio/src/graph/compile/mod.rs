@@ -9,11 +9,13 @@
 //! - [`wires`] — 描く順に区間を組む: 合流と鍵の op、信号の位置と、それを揃える遅延。device 列の展開は
 //!   `graph::program_build`。
 //! - [`knobs`] — 遅れのある所のつまみの値を、そこを流れる音に揃える線。
+//! - [`tail`] — (書き出し用) つながりに沿って足した響きの長さ。
 //! - [`emit`] — 音を作らない op (envelope follower / 可視化の tap) を末尾に積む。
 
 mod deps;
 mod emit;
 mod knobs;
+pub(super) mod tail;
 #[cfg(test)]
 mod tests;
 pub(super) mod wires;

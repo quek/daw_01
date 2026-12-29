@@ -25,13 +25,14 @@ impl AppData {
         }
     }
 
-    /// `key` の Par が開いているか。
+    /// `key` の Par が開いているか。開いた後で Par を持たないと分かった物 (走査し直したらエディタがあった) は閉じている —
+    /// 行のボタンは [GUI] に変わり、開いたままだと閉じる手段が無い。
     pub fn rack_panel_open(&self, key: RackPanelKey) -> bool {
-        self.cur.view.look.open_rack_panels.contains(&key)
+        self.cur.view.look.open_rack_panels.contains(&key) && self.rack_panel_key_valid(key)
     }
 
-    /// `key` が「開いている Par」として覚えてよい鍵か: 現存する device で、Par を持つもの (字幕デバイスは
-    /// 持たない、`common::plugin_db::is_subtitle`)。master の Limiter は常に居る。ViewState の保存と復元が
+    /// `key` が「開いている Par」として覚えてよい鍵か: 現存する device で、Par を持つもの (字幕デバイス
+    /// (`common::plugin_db::is_subtitle`) と、自分のエディタ窓を開く plugin は持たない)。master の Limiter は常に居る。ViewState の保存と復元が
     /// 同じこの 1 本を通す (r.md #158 より前のファイルの字幕の鍵を、復元の時点で落とす)。
     pub(crate) fn rack_panel_key_valid(&self, key: RackPanelKey) -> bool {
         match key {
@@ -39,6 +40,7 @@ impl AppData {
                 let song = self.cur.song_doc.song();
                 song.device_by_id(id).is_some()
                     && song.plugin_by_id(id).is_none_or(|p| !common::plugin_db::is_subtitle(p.format, &p.plugin_id))
+                    && !self.device_has_editor_window(id)
             }
             RackPanelKey::MasterLimiter => true,
         }

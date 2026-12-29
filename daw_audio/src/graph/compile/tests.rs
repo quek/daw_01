@@ -5,6 +5,7 @@ use crate::graph::delay_line::Delay;
 use crate::graph::native::ScMode;
 use crate::graph::program::KeyTo;
 use crate::graph::render_graph::Step;
+use super::tail::{DeviceTails, Ring, song_ring};
 use common::model::{
     AudioTap, AutomationLane, AutomationTarget, AuxInputRoute, AuxOutputRoute, Device, EqBand, EqParam, FollowerConfig,
     MasterLimiterParam, ModRouting, ModSource, ModSourceKind, NativeDevice, NativeKind, NativeParamId, Parallel, ParallelChain,
@@ -12,6 +13,7 @@ use common::model::{
 };
 use common::plugin_format::PluginFormat;
 use common::port_config::PortConfig;
+use common::protocol::TailLength;
 
 const SR: u32 = 48_000;
 
@@ -769,4 +771,30 @@ fn 無効トラックの_solo_は数えない() {
     assert_eq!(solo(&song), (true, true), "対照: solo の子から group へ透過が流れ込む");
     song.set_tracks_enabled(&[2], false);
     assert_eq!(solo(&song), (false, false));
+}
+
+/// 響きの長さは、直列では足し、並列・合流・send では長い方。素通しの device と、流れていない音は数えない。
+#[test]
+fn the_ring_adds_up_along_the_connections() {
+    let tails: DeviceTails = [(10, 100), (11, 20), (12, 300), (20, 5), (30, 1_000), (40, 7)].map(|(id, n)| (id, TailLength::Frames(n))).into();
+    let mut wet = parallel(50, &[51, 52]);
+    (wet.chains[0].devices, wet.chains[1].devices) = (vec![fx(10), fx(11)], vec![fx(12)]);
+    let mut off = fx(30);
+    off.set_bypassed(true);
+    let reverb = NativeDevice::new_added(NativeKind::Reverb, 60, 1);
+    let mut s = song(vec![
+        track(1, |t| (t.devices, t.sends) = (vec![Device::Parallel(wet), off], vec![send(1, 3, SendMode::PostFader)])),
+        track(2, |t| t.devices = vec![fx(11)]),
+        track(3, |t| t.devices = vec![fx(20), Device::Native(reverb)]),
+    ]);
+    s.master_fx_chain = vec![fx(40)];
+    let ring = |s: &Song, tails: &DeviceTails, scope| song_ring(s, tails, &[(60, 2)].into(), &LoadingDevices::new(), scope).unwrap();
+    assert_eq!(ring(&s, &tails, RenderScope::Mix), Ring { frames: 300 + 5 + 2 + 7, unknown: false });
+    assert_eq!(ring(&s, &tails, RenderScope::PostFx).frames, 300 + 5 + 2, "master を通さない");
+
+    s.tracks[1].devices.push(fx(99));
+    assert!(ring(&s, &tails, RenderScope::Mix).unknown);
+    s.tracks[1].devices = vec![multi_out(12, &[None, Some(3)])];
+    s.tracks[0].devices.clear();
+    assert_eq!(ring(&s, &tails, RenderScope::Mix), Ring { frames: 300 + 5 + 2 + 7, unknown: false }, "パラアウト");
 }

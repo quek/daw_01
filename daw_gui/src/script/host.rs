@@ -570,12 +570,14 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
         }
         PluginEvent::SlotPluginUnloaded { device: DeviceAddr { device_id, .. } } => {
             app.on_plugin_latency_changed(*device_id, 0, false);
+            app.set_device_tail(*device_id, common::protocol::TailLength::Unknown);
         }
         PluginEvent::PluginLatencyChanged { device: DeviceAddr { device_id, .. }, samples, from_song } => {
             // GUI mode と同じく **device 単位のまま** engine へ中継する
             // (track 合計は `compile_schedule` が導出する = 集計を二重に持たない)。
             app.on_plugin_latency_changed(*device_id, *samples, *from_song);
         }
+        PluginEvent::PluginTailChanged { device: DeviceAddr { device_id, .. }, tail } => app.set_device_tail(*device_id, *tail),
         _ => {}
     }
 }

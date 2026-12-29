@@ -13,6 +13,7 @@
 #![allow(unused_imports)]
 
 pub mod band_split;
+pub mod bypass;
 mod compile;
 mod delay_line;
 pub mod execute;
@@ -36,6 +37,7 @@ pub mod selector_split;
 pub mod step;
 pub mod voices;
 
+pub use compile::tail::{DeviceTails, Ring, song_ring};
 pub use compile::{DeviceLatencies, GraphError, LoadingDevices, compile_schedule, executable_tracks};
 #[cfg(test)]
 pub(crate) use compile::{compile_devices_for_test, compile_schedule_for_test};

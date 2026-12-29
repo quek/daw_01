@@ -50,6 +50,8 @@ fi
 
 # 仮想ポインタ (es_vptr) と試験用の X client は editor_shell の bin。daw_plugin_host の検査は ES_VPTR で受ける。
 cargo build -p editor_shell --bins
+# エディタの検査で開く小さな VST3。
+cargo build -p daw_plugin_host --example editor_vst3
 export ES_VPTR="$PWD/target/debug/es_vptr"
 
 # 1 つの sway を検査で共有するので、窓の数や focus が混ざらないよう 1 本ずつ回す。

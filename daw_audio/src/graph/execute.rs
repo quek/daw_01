@@ -52,7 +52,8 @@ pub(super) fn pair_usable(slot: &SyncSlot, entry: &PluginEntry) -> bool {
 /// 1 device を worker pair へ **有界** dispatch する (plan §4)。 timeout と待ちの失敗は
 /// (a) この pair を poison (host がその依頼を終えるまで dispatch 禁止 — contract。runner は予備の pair に借り替える)、
 /// (b) この device を quarantine (以後 skip して bypass) して `false` を返す — host 側で `process()` が
-/// まだ走っているかもしれず、別の slot から同じ device を叩くと並行 process になる。
+/// まだ走っているかもしれず、別の slot から同じ device を叩くと並行 process になる。プラグインが処理しなかった回
+/// (外れている・失敗した) も `false` で、出力は使わない (隔離はしない — 戻ればその回から鳴る)。
 /// 通知は RT からは行わない — flag を notify スレッド (`main.rs`) が poll して
 /// `AudioEvent::PluginUnresponsive` を 1 回だけ送る。 RT-safe: atomic store のみ。
 ///
@@ -70,6 +71,7 @@ pub(super) fn dispatch_bounded(
     lease.record_dispatch_wait(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
     match outcome {
         DispatchOutcome::Done => true,
+        DispatchOutcome::Skipped => false,
         DispatchOutcome::TimedOut | DispatchOutcome::WaitFailed => {
             slot.poisoned.store(true, Ordering::Release);
             entry.quarantined.store(true, Ordering::Release);
