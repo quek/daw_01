@@ -1365,41 +1365,6 @@ pub(crate) fn clamp_snap_choice(c: u8) -> u8 {
     c.min(max)
 }
 
-/// frames @ source_sr → beats @ project bpm. Used to size newly
-/// imported audio clips so the visual length matches the file
-/// duration at the project's current tempo.
-/// 画像を `preview_resolution` 内に **アスペクト比維持で中央 fit** する
-/// PiP rect を計算する。 `(x, y, w, h)` は normalized 0..=1。 画像が
-/// preview より横長なら横一杯 + 上下に余白、 縦長なら縦一杯 + 左右に
-/// 余白。 image / preview 寸法が 0 のときは安全側で全画面 `(0,0,1,1)`。
-pub(crate) fn aspect_fit_pip_rect(
-    preview_resolution: (u32, u32),
-    image_size: (u32, u32),
-) -> (f32, f32, f32, f32) {
-    let (pw, ph) = preview_resolution;
-    let (iw, ih) = image_size;
-    if pw == 0 || ph == 0 || iw == 0 || ih == 0 {
-        return (0.0, 0.0, 1.0, 1.0);
-    }
-    let preview_aspect = pw as f32 / ph as f32;
-    let image_aspect = iw as f32 / ih as f32;
-    if image_aspect >= preview_aspect {
-        // 画像が横長 → 横幅一杯、 縦に余白。
-        let w = 1.0_f32;
-        let h = preview_aspect / image_aspect;
-        let x = 0.0_f32;
-        let y = (1.0 - h) * 0.5;
-        (x, y, w, h)
-    } else {
-        // 画像が縦長 → 縦一杯、 横に余白。
-        let h = 1.0_f32;
-        let w = image_aspect / preview_aspect;
-        let y = 0.0_f32;
-        let x = (1.0 - w) * 0.5;
-        (x, y, w, h)
-    }
-}
-
 /// media import (audio / image) 時にクリップを置く track の決定方法。
 /// drag&drop / dialog の「起点」を型で表す (`Option<u32>` の `None` が
 /// 「空きスペース drop」と「dialog (位置情報なし)」を区別できず両者を

@@ -199,8 +199,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
 
     // ----- View state (scroll / zoom) ------------------------------------
-    // `audio_editor_view_start_beat` / `audio_editor_view_len_beats` は
-    // `OpenAudioEditor` で 0 / clip.length_beats にセット済み (= 全体表示
+    // 表示の開始と幅 (`AppData::audio_editor_view_state`) は `OpenAudioEditor` で 0 / clip.length_beats にセット済み (= 全体表示
     // 初期状態)。 wheel handler が以降 SetAudioEditorScroll / SetAudioEditorZoom
     // を発火する。 描画前に clamp し直して視覚的に無効値を防ぐ (= clip
     // が縮んだ等で view が clip 外に飛び出すケース)。

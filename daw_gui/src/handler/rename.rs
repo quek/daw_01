@@ -1,5 +1,6 @@
 //! handler::rename — inline 改名 (トラック / セクション / クリップ / Parallel・chain / ランチャーの列見出し) を始める・
-//! 打つ・確定する・取り消す唯一の口 (`AppEvent::BeginRename` / `RenameTextChanged` / `CommitRename` / `CancelRename`)。
+//! 打つ・確定する唯一の口 (`AppEvent::BeginRename` / `RenameTextChanged` / `CommitRename`)。取り消しは
+//! `ProjectState::cancel_inline_renames`。
 //!
 //! 状態は `ProjectEphemeral::inline_rename` 1 つ (`state::InlineRename`)。種類ごとに状態を持っていた頃は、取消 / undo /
 //! 対象の消滅 / 面の判定のたびに種類を列挙し、漏れた種類で不具合が出ていた (chain 名の編集中に Delete が削除に化けた)。
@@ -61,11 +62,6 @@ impl AppData {
             RenameTarget::Scene(id) => self.rename_scene_to(id, &r.text),
             RenameTarget::Shot(id) => self.rename_shot_to(id, &r.text),
         }
-    }
-
-    /// `target` を編集中なら取り消す (Esc)。全部まとめて降ろすのは `ProjectState::cancel_inline_renames`。
-    pub(crate) fn cancel_rename(&mut self, target: RenameTarget) {
-        self.cur.peph.inline_rename.take_if(|r| r.target == target);
     }
 
     /// 改名中の対象が消えていたら改名を降ろす。入力欄はもう描かれないので、残すと `inline_rename_active` が立ったまま

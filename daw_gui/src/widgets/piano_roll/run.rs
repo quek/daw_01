@@ -139,13 +139,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         let visible: &[Note] = &visible_owned;
 
         // ----- press 振り分け (state 更新) -----
-        // 空き grid の drag は marquee (take_drag_rect_in_rect) が drag state を握るので (#102、
-        // gate の `note_hit().is_none()` で除外)、 ここでは note hit を widget が drag として掴む。
-        //
-        // r.md #35: 旧実装はここに `!shift` gate があり、 Shift+note press を note drag からも
-        // marquee (`note_hit().is_none()` 必須) からも弾いていた。 結果 **Shift+click が完全に
-        // 無反応** だった。 gate を外して Shift+press でも drag session を張り、 release の短 click
-        // 格下げ経路 (`drag_short_click_pos` が `(ctrl, shift)` を持ち回る) で範囲選択に解決する。
+        // ここではノートを掴む press だけを扱う (空き grid の press は下の範囲ドラッグが受ける)。
+        // Ctrl / Shift を押したままでも掴み、短いクリックで離したら選択に解決する (`drag_short_click_pos`)。
         let just_pressed_on_note = pointer.primary_just_pressed
             && pointer.pos.is_some_and(|(px, py)| grid.contains(px, py));
 
@@ -233,7 +228,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // (Bitwig 流「continue to hold the mouse down, and then drag left or right to ... lengthen」)。
         // start_beat (snap) と pitch (行 ceil = Insert と同式) を press 位置で確定。長さ軸 (左右)
         // のみ扱い pitch は固定。note_drag 既存中は skip。`note_create_press` は
-        // 下の marquee gate でも参照し、この press を marquee が二重に所有しないよう抑制する。
+        // 下の範囲ドラッグの条件でも参照し、この press を二重に所有しないようにする。
         let note_create_press: Option<(f32, f32)> = ui.take_double_click_press_in_rect(grid);
         if let Some((px, py)) = note_create_press
             && note_hit(notes, view, grid, px, py, style.resize_handle_px).is_none()
@@ -699,18 +694,11 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             ui.set_cursor(cursor);
         }
 
-        // ----- M14 Phase 125 (#102): plain-drag marquee gate (空き grid press を marquee が所有) -----
-        // 旧設計は rect-select 起動に Shift 必須だったが、 空き grid を無修飾 drag → 範囲選択にする
-        // (標準 DAW 慣習)。 note 上の plain drag は移動のまま。 修飾は release 時の next 計算で
-        // plain=REPLACE / Shift=UNION / Ctrl=XOR に分岐。 gate を **pending_click 計算の前** で評価して
-        // `marquee_active` を作り、 空き click clear (pending_click) が marquee の zero-rect REPLACE と
-        // 同フレーム二重 emit するのを防ぐ (空き clear は下の :2219 で marquee :2380 より先に消費される
-        // ため、 前方 bool での抑制が必須 — daw_01 #102「二重 emit 抑制」)。 `note_hit().is_none()` は
-        // load-bearing: note MOVE は !shift gate なので hit-test 無しだと Shift+note press が誤って marquee
-        // 起動する。 Alt は除外、 `note_drag` が press 時 None (= 真の空き press) を要求。
-        // 空き grid の press で **時間範囲のドラッグ** を張る (アレンジャーと同じ規約)。
-        // 旧・矩形選択 (`drag_rect` の cyan 矩形) は撤去した — 選択はグリッドにスナップした
-        // 範囲 1 本で、見た目もアレンジャーと同じ帯になる。
+        // ----- 空き grid の press → 時間範囲のドラッグ (アレンジャーと同じ規約) -----
+        // 修飾キーに関わらず、離したときに範囲を引き直す (今の選択から広げるのはノートの Ctrl / Shift + クリックだけ。
+        // docs/plan_range_selection.md §3.1)。ドラッグ中の Alt はスナップを一時無効にする。ノートを掴んだ press と、
+        // ダブルクリック作成の press では張らない。張っている間は下の pending_click を立てない (空きのクリックは
+        // 幅 0 の範囲として選択を外すので、両方が同じフレームに出ると二重になる)。
         let range_press = if pointer.primary_just_pressed
             // この press が「ダブルクリック作成」 のものなら範囲を張らない
             // (作成 session が press を所有。 二重所有を防ぐ load-bearing gate)。
@@ -758,7 +746,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         } else {
             None
         };
-        let marquee_active = range_live.is_some();
+        let range_active = range_live.is_some();
 
         // ----- pending click 判定 -----
         // 2 通り: (a) drag が起こらなかった pure release、(b) drag は始まったが <16px で
@@ -774,13 +762,12 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         #[allow(clippy::type_complexity)]
         let pending_click: Option<((f32, f32), bool, bool, Option<NoteKey>)> = if drag_release.is_some()
             || lane_drag_release.is_some()
-            || marquee_active
+            || range_active
             // 作成 release frame は Add で新規 note を選択するので、 ここで
             // 空白 click 扱いして selection clear を emit しない (二重 emit 抑制)。
             || note_create_release.is_some()
         {
-            // #102: marquee がこの空き grid press を所有する frame は marquee 側が zero-rect REPLACE で
-            // clear する。 ここで pending_click を立てると同フレーム二重 emit になるため None。
+            // 範囲ドラッグの方が、離したときに選択を引き直す (幅 0 なら外す)。
             None
         } else if let Some(p) = drag_short_click_pos {
             Some(p)

@@ -333,7 +333,7 @@ impl ScreenExport {
     /// 書き出し中の窓: いま書いたフレームを窓に合わせて縮小して敷く (進捗の modal はこの上に UI が描く)。
     pub(super) fn draw_window_backdrop(&self, scene: &mut Scene, screen: PhysicalSize) {
         let Some(texture) = self.last_frame else { return };
-        let (x, y, w, h) = crate::video_compositor::aspect_fit_rect(
+        let (x, y, w, h) = crate::aspect_fit::aspect_fit_rect(
             (screen.width as f32, screen.height as f32),
             (self.out.0 as f32, self.out.1 as f32),
         );

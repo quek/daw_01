@@ -876,7 +876,6 @@ impl AppData {
             AppEvent::BeginRename { target, surface } => self.begin_rename(target, surface),
             AppEvent::RenameTextChanged { target, text } => self.set_rename_text(target, text),
             AppEvent::CommitRename(target) => self.commit_rename(target),
-            AppEvent::CancelRename(target) => self.cancel_rename(target),
             AppEvent::SetSectionColor { id, color } => {
                 self.edit_song(|song| {
                     if let Some(s) = song.sections.iter_mut().find(|s| s.id == id) {
@@ -992,7 +991,6 @@ impl AppData {
             AppEvent::CreateClip { track, start_beat } => {
                 self.create_clip(track, start_beat);
             }
-            AppEvent::DeleteSelectedClip => self.delete_selected_clip(),
             AppEvent::DeleteTimeSelection => self.remove_time_selection(false),
             AppEvent::SelectNote { note, additive } => {
                 self.select_note(note, additive);

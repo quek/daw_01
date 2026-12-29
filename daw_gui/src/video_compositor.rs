@@ -104,7 +104,7 @@ impl FramePlan {
     #[must_use]
     pub fn project_box(&self, size: daw_ui_platform::PhysicalSize) -> (f32, f32, f32, f32) {
         let res = self.project_resolution;
-        aspect_fit_rect((size.width as f32, size.height as f32), (res.0 as f32, res.1 as f32))
+        crate::aspect_fit::aspect_fit_rect((size.width as f32, size.height as f32), (res.0 as f32, res.1 as f32))
     }
 }
 
@@ -169,7 +169,7 @@ pub(crate) fn build_frame_plan(
         else {
             continue; // worker がまだフレームを返していない
         };
-        let dest = crate::group_compose::aspect_fit_norm(canvas, (slot.width as f32, slot.height as f32));
+        let dest = crate::aspect_fit::aspect_fit_norm(canvas, (slot.width as f32, slot.height as f32));
         buckets.entry(frame_info.owning_track_id).or_default().push(PlanItem::Video {
             key: (frame_info.video_source_id, slot.slot_idx),
             dest,
@@ -439,24 +439,5 @@ impl VideoCompositor {
         for tc in composites {
             crate::group_compose::composite_and_place(tc, project_box, proj_res, renderer, &mut self.fx_engine, scene);
         }
-    }
-}
-
-/// `src` の縦横比で `dst` に収めた箱 (余りは中央寄せ)。`(x, y, w, h)`。
-pub fn aspect_fit_rect(dst: (f32, f32), src: (f32, f32)) -> (f32, f32, f32, f32) {
-    let (dw, dh) = dst;
-    let (sw, sh) = src;
-    if sw <= 0.0 || sh <= 0.0 || dw <= 0.0 || dh <= 0.0 {
-        return (0.0, 0.0, dw.max(0.0), dh.max(0.0));
-    }
-    let src_aspect = sw / sh;
-    if src_aspect >= dw / dh {
-        // 横長: 上下に余り。
-        let h = dw / src_aspect;
-        (0.0, (dh - h) * 0.5, dw, h)
-    } else {
-        // 縦長: 左右に余り。
-        let w = dh * src_aspect;
-        ((dw - w) * 0.5, 0.0, w, dh)
     }
 }

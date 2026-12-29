@@ -171,13 +171,13 @@
     fn track_index_from_y_basic() {
         // lanes_y=0, row_h=32 → y=0 → idx 0, y=32 → idx 1, y=64 → idx 2
         let tops = legacy_tops(3);
-        assert_eq!(track_index_from_y(0.0, 0.0, &tops), Some(0));
-        assert_eq!(track_index_from_y(32.0, 0.0, &tops), Some(1));
-        assert_eq!(track_index_from_y(64.0, 0.0, &tops), Some(2));
+        assert_eq!(track_index_from_y(0.0, &tops), Some(0));
+        assert_eq!(track_index_from_y(32.0, &tops), Some(1));
+        assert_eq!(track_index_from_y(64.0, &tops), Some(2));
         // y < tops[0] = 範囲外
-        assert_eq!(track_index_from_y(-5.0, 0.0, &tops), None);
+        assert_eq!(track_index_from_y(-5.0, &tops), None);
         // y > tops[3] = 範囲外
-        assert_eq!(track_index_from_y(200.0, 0.0, &tops), None);
+        assert_eq!(track_index_from_y(200.0, &tops), None);
     }
 
     #[test]
@@ -188,8 +188,8 @@
         let tracks: Vec<ArrangementTrack> = (0..4).map(|i| track(i, "t", vec![])).collect();
         let tops = make_tops(&tracks, lanes, view);
         // y=10 → -16 <= 10 < 16 → idx 0、 y=26 → 16 <= 26 < 48 → idx 1
-        assert_eq!(track_index_from_y(10.0, 0.0, &tops), Some(0));
-        assert_eq!(track_index_from_y(26.0, 0.0, &tops), Some(1));
+        assert_eq!(track_index_from_y(10.0, &tops), Some(0));
+        assert_eq!(track_index_from_y(26.0, &tops), Some(1));
     }
 
     #[test]
@@ -1252,7 +1252,7 @@
         // disclosure rect は name_rect の左端から indent_px 幅で切り出し
         let style = test_style();
         let name_rect = Rect { x: 100.0, y: 50.0, w: 120.0, h: 24.0 };
-        let r = disclosure_rect_for(name_rect, &style, 0);
+        let r = disclosure_rect_for(name_rect, &style);
         assert!((r.x - 100.0).abs() < 1e-6, "disclosure x は name_rect 左端");
         assert!(r.w >= 8.0, "disclosure 幅は 8px 以上");
         assert!(r.w <= style.indent_px, "disclosure 幅は indent_px (= 16) 以下");

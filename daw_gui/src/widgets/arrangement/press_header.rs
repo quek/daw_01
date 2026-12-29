@@ -33,7 +33,7 @@ pub(super) fn dispatch(
     if !(f.header_w > 0.0 && !ui.has_open_popups() && f.header_pane.contains(px, py)) {
         return;
     }
-    let Some(idx) = track_index_from_y(py, f.header_pane.y, &f.tops) else { return };
+    let Some(idx) = track_index_from_y(py, &f.tops) else { return };
     let Some(t) = f.visible_tracks.get(idx) else { return };
     // header_pane.y と lanes.y は同じ値 (rect 分割で y 軸 origin 共通) なので tops を共有可。
     let row_top = f.tops[idx];
@@ -99,7 +99,7 @@ fn track_row(
         // M14 Phase 63c (#016): disclosure rect の click は track_reorder セッションを
         // 起動しない (折り畳み toggle のみ、 release frame 別経路で Edit 発行)。
         let in_disclosure = f.is_group_set.contains(&t.id)
-            && disclosure_rect_for(layout.name_rect, style, t.depth).contains(px, py);
+            && disclosure_rect_for(layout.name_rect, style).contains(px, py);
         // M14 Phase 63n-1 (#028) + 63n-2 修正: lane disclosure hit zone は
         // **`layout.lane_disc_rect`** を使う (S button の **右**、 button と非 overlap)。
         // 旧 `lane_disclosure_rect_for(row, style)` (= track 行の右端内側) は S button

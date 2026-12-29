@@ -228,7 +228,7 @@ pub(super) fn commit_releases(
                 }));
                 response.selection_changed = true;
             }
-            if let Some(idx) = track_index_from_y(cy, lanes.y, press_tops)
+            if let Some(idx) = track_index_from_y(cy, press_tops)
                 && let Some(t) = visible_tracks.get(idx)
             {
                 let beat = px_to_beat(cx, lanes.x, lanes.w, view);
@@ -513,7 +513,7 @@ pub(super) fn commit_releases(
             {
                 ui.push_edit({ let v_key = hit_key; Edit::mutate(move |app: &mut AppData| { if let Some(target) = live_clip_key(app, v_key) { app.open_arranged_clip(target); } }) });
             } else if release_lanes::double_click(ui, f, (cx, cy)) {
-            } else if let Some(idx) = track_index_from_y(cy, lanes.y, press_tops)
+            } else if let Some(idx) = track_index_from_y(cy, press_tops)
                 && let Some(t) = visible_tracks.get(idx)
                 // M14 Phase 63n-10 (#034): master row 上で MIDI clip 作成 (`DoubleClickEmpty`) を発火しない
                 // (= daw_01 #034 §G 確認、 master row の body 部は automation lane の clip dblclick のみ
@@ -554,7 +554,7 @@ pub(super) fn commit_releases(
             let on_lane = layout.at_y(cy).is_some();
             if !on_clip
                 && !on_lane
-                && let Some(idx) = track_index_from_y(cy, lanes.y, press_tops)
+                && let Some(idx) = track_index_from_y(cy, press_tops)
                 && let Some(t) = visible_tracks.get(idx)
                 // master row は clip 概念を持たないため発火しない (DoubleClickEmpty と同じ)。
                 && t.id != MASTER_TRACK_ID

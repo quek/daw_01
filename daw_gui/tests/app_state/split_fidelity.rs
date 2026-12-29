@@ -426,7 +426,7 @@ fn 分割した字幕クリップの_rename_はそのクリップの文だけを
     app.handle_event(begin(pieces[1]));
     let initial = app.cur.peph.inline_rename.as_ref().map(|r| r.text.as_str());
     assert_eq!(initial, Some("よろしく"), "rename の初期値はそのクリップの文");
-    app.handle_event(AppEvent::CancelRename(RenameTarget::Clip(pieces[1])));
+    app.cur.cancel_inline_renames();
 
     rename(&mut app, pieces[1], LINE);
     assert_eq!(texts(&app), [LINE; 4], "別の片と同じ文へ戻す rename も効く");

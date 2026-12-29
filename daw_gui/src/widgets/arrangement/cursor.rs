@@ -20,7 +20,7 @@ pub(super) fn hover(
     if let Some((cx, cy)) = f.hover_pos
         && f.lanes.contains(cx, cy)
     {
-        response.hovered_track = track_index_from_y(cy, f.lanes.y, &f.tops)
+        response.hovered_track = track_index_from_y(cy, &f.tops)
             .and_then(|idx| f.visible_tracks.get(idx).map(|t| t.id));
         if let Some((hit_key, hit_kind)) = clip_hit(
             &f.visible_tracks,

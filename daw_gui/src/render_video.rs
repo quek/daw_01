@@ -553,9 +553,6 @@ pub(crate) fn resolve_render_window(range_beats: Option<(f64, f64)>, song_end_be
     }
 }
 
-// 動画フレームの aspect-fit は `crate::group_compose::aspect_fit_norm`（normalized）に
-// 統一 (Wave2 で per-track 合成 1 枚化、テストは group_compose 側)。
-
 #[cfg(test)]
 mod tests {
     use super::*;

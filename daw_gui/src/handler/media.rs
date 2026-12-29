@@ -413,7 +413,7 @@ impl AppData {
                 .and_then(|s| s.to_str())
                 .unwrap_or("image")
                 .to_string();
-            let (def_x, def_y, def_w, def_h) = aspect_fit_pip_rect(
+            let (def_x, def_y, def_w, def_h) = crate::aspect_fit::image_box(
                 self.cur.song_doc.song().video_resolution,
                 (src_w, src_h),
             );

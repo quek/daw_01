@@ -330,7 +330,7 @@ impl AppData {
         self.mutate_image_events_in_clip(target, |e| {
             let Some(&size) = sizes.get(&e.source_id) else { return };
             // 画面に収めた形 = 元の縦横比での (幅, 高さ)。それを今の幅へ揃える。
-            let (_, _, fit_w, fit_h) = crate::app_types::aspect_fit_pip_rect(res, size);
+            let (_, _, fit_w, fit_h) = crate::aspect_fit::image_box(res, size);
             let scale = if e.w > 0.0 { (e.w / fit_w).min(1.0 / fit_w.max(fit_h)) } else { 1.0 };
             let (w, h) = (fit_w * scale, fit_h * scale);
             e.x = (e.x + (e.w - w) * 0.5).clamp(0.0, 1.0 - w);
