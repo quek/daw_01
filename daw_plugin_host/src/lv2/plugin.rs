@@ -220,6 +220,10 @@ impl Lv2Plugin {
             unrestored: None,
             last_state: RefCell::default(),
         };
+        if me.restores_itself() {
+            // TTL の既定値は、作ったばかりの値とは限らない (Surge XT の音量は既定 0 と書いてあって、鳴る)。
+            me.take_noted_values(&ValueNote::new(&me.world, std::iter::empty()));
+        }
         me.load_default_state();
         Ok(me)
     }
@@ -444,13 +448,18 @@ impl Lv2Plugin {
         (self.layout.ports.len() as u32..).zip(self.layout.props.iter().map(|p| p.uri.as_str()))
     }
 
+    /// 自分の状態を持つ (`state:interface`)。
+    fn restores_itself(&self) -> bool {
+        !self.instance.extension_data(lv2_sys::LV2_STATE__interface).is_null()
+    }
+
     /// 状態を戻した後の property の値。プラグインが自分で戻すなら、控えの無い値は分からない。戻さないなら、控えの値
     /// (無ければ既定値) を送る。
     fn take_noted_values(&self, note: &ValueNote) {
         if self.layout.props.is_empty() {
             return;
         }
-        let restores = !self.instance.extension_data(lv2_sys::LV2_STATE__interface).is_null();
+        let restores = self.restores_itself();
         let noted = note.values();
         for ((slot, uri), prop) in self.prop_uris().zip(&self.layout.props) {
             let missing = if restores { f32::NAN } else { prop.default };

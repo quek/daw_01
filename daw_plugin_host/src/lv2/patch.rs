@@ -5,7 +5,7 @@
 //!
 //! property は、ポートの後ろに続く番号 (slot) を持つ。値の写し・基準値・変調はポートと同じ表に入り、違うのは届け方だけ:
 //! - ホスト → プラグイン: 変わった値を `patch:Set` で、`patch:Message` を受ける atom 入力の頭に積む ([`PatchSide`])。
-//! - プラグイン → ホスト: atom 出力の `patch:Set` / `patch:Put`。読み込んだ後に `patch:Get` で今の値を聞くが、JUCE は
+//! - プラグイン → ホスト: atom 出力の `patch:Set` / `patch:Put`。挿した・読み込んだ後に `patch:Get` で今の値を聞くが、JUCE は
 //!   答えない。答えの無い値は、曲の状態に控えた値 (`super::state`) を使い、それも無ければ「分からない」(NaN) として、
 //!   変調を掛けない (既定値から掛けると、つまみが飛ぶ)。
 
@@ -184,7 +184,7 @@ pub struct PatchSide {
 }
 
 impl PatchSide {
-    /// `known` = 作ったばかりの実体の値 (TTL の既定値)。
+    /// `known` = TTL の既定値。自分の状態を持つプラグインでは、この後に「分からない」へ替える ([`Self::restart`])。
     pub fn new(ports: usize, known: &[f32]) -> Self {
         let props = known.len();
         Self {

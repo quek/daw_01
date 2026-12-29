@@ -1,13 +1,14 @@
-//! 実物の Surge XT (CLAP / VST3、`nix develop` が `DAW01_TEST_CLAP_SURGE` で渡す) で、保存した音色の param に変調を
+//! 実物の Surge XT (CLAP / VST3 / LV2、`nix develop` が `DAW01_TEST_CLAP_SURGE` で渡す) で、保存した音色の param に変調を
 //! 掛けて外すと、既定値ではなく保存した値に戻ることを確かめる。
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::clap_plugin::ClapPlugin;
+use crate::lv2::{Lv2Plugin, Lv2World};
 use crate::module_cache::ModuleCache;
 use crate::plugin_instance::{
-    HostCallbacks, LoadedPlugin, NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent, TransportContext,
+    HostCallbacks, LoadAudioFormat, LoadedPlugin, NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent, TransportContext,
 };
 use crate::vst3_plugin::Vst3Plugin;
 
@@ -152,4 +153,46 @@ fn a_held_note_is_silent_after_the_plugin_is_restored() {
     let mut modules = ModuleCache::default();
     check(ClapPlugin::load(modules.clap(&clap).unwrap(), &clap, "", HostCallbacks::noop()).unwrap());
     check(Vst3Plugin::load(modules.vst3(&vst3).unwrap(), &vst3, "", HostCallbacks::noop()).unwrap());
+}
+
+/// LV2 の param (`patch:writable`) を動かすと、音が変わる。TTL の既定値と同じ値でも届く (Surge の音量は既定 0 と書いてあって、鳴る)。開き直した後も値が分かり、変調はその値から掛かる。
+#[test]
+fn an_lv2_property_moves_the_sound_and_is_known_after_reopening() {
+    let _main = main_thread();
+    let bundle = clap_path().parent().unwrap().with_file_name("lv2").join("Surge XT.lv2");
+    let world = std::sync::Arc::new(Lv2World::load_all().unwrap());
+    let format = LoadAudioFormat { sample_rate: 48_000.0, max_frames: FRAMES };
+    let load = || Lv2Plugin::load(world.clone(), &bundle, "https://surge-synthesizer.github.io/lv2/surge-xt", format, HostCallbacks::noop()).unwrap();
+    let start = |p: &mut Lv2Plugin| {
+        p.activate(48_000.0, 32, FRAMES).unwrap();
+        p.start_processing().unwrap();
+        let on = NoteTransition::On { note_id: 1, key: 60, velocity: 1.0 };
+        render(p, &[TimedNoteEvent { time: 0, event: on }], &[]);
+    };
+    // 前の値の響きが抜けてからのピーク。
+    let peak = |p: &Lv2Plugin, event: Option<TimedParamEvent>| {
+        let event = event.as_slice();
+        (0..40).map(|_| render(p, &[], event)).skip(20).fold(0.0, f32::max)
+    };
+    let mut a = load();
+    let volume = a.enumerate_params().into_iter().find(|p| p.name == "Global Volume").expect("Global Volume").id;
+    start(&mut a);
+    let loud = peak(&a, None);
+    assert!(loud > 0.01, "前提: 鳴っている");
+    // 音量 0 は無音でなく -48 dB。
+    let floor = loud / 100.0;
+    let quiet = peak(&a, Some(TimedParamEvent::global(0, volume, 0.0, ParamEventKind::Value)));
+    assert!(quiet < floor, "音量 0 で鳴っている ({quiet})");
+    let state = a.state_save().unwrap().unwrap();
+
+    let mut b = load();
+    b.state_load(&state).unwrap();
+    assert!(b.ask_param_values().contains(&(volume, 0.0)));
+    start(&mut b);
+    let quiet = peak(&b, None);
+    assert!(quiet < floor, "開き直して鳴っている ({quiet})");
+    let up = peak(&b, Some(TimedParamEvent::global(0, volume, 0.8, ParamEventKind::Mod)));
+    assert!(up > floor * 10.0, "変調が届かない ({up})");
+    let quiet = peak(&b, None);
+    assert!(quiet < floor, "変調を外しても鳴っている ({quiet})");
 }
