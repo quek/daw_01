@@ -605,6 +605,11 @@ impl SongDoc {
         self.is_song_dirty() || self.plugin_edits.any_unsaved()
     }
 
+    /// いまの中身の印 (Song と、報告された plugin の変更)。どちらかが変わると違う値になる。
+    pub fn content_mark(&self) -> (u64, u64) {
+        (self.state_id, self.plugin_edits.last())
+    }
+
     /// Song (plugin の窓での変更は除く) が、保存したファイルと違うか。
     pub fn is_song_dirty(&self) -> bool {
         self.state_id != self.saved_state_id

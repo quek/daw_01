@@ -1087,6 +1087,10 @@ fn run_worker(
         );
         // builtin / Rust 製 plugin の panic で worker thread を殺さない
         // (以後の dispatch が誰も done を signal しなくなる)。
+        let counted = !plugin.ara_idle();
+        if counted {
+            entry.audio.count_block();
+        }
         let proc_start = std::time::Instant::now();
         let process_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             plugin.process(
@@ -1125,7 +1129,7 @@ fn run_worker(
                 false
             }
         };
-        if !plugin.ara_idle() {
+        if counted {
             entry.audio.count_block();
         }
         // resource monitor: per-plugin の process() 時間 (μs) を、plugin-main が registry に入れるときに

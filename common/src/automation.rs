@@ -611,7 +611,7 @@ pub fn samples_to_beats(song: &Song, sample_rate: u32, target_sample: u64) -> f6
 /// `[start_beat, start_beat + length_beats)` contains `song_beat`.
 /// Returns the *first* match — overlapping clips on the same lane are
 /// not expected in practice but are tolerated.
-pub(crate) fn clip_covering(clips: &[AutomationClip], song_beat: f64) -> Option<&AutomationClip> {
+pub fn clip_covering(clips: &[AutomationClip], song_beat: f64) -> Option<&AutomationClip> {
     clips.iter().find(|c| c.covers(song_beat))
 }
 

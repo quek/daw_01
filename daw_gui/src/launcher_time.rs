@@ -57,10 +57,13 @@
 use std::collections::HashMap;
 
 use common::model::{
-    AutomationClip, AutomationLane, AutomationTarget, Clip, LAUNCH_EPSILON_BEATS, RowPlayback, SessionAutomationClip,
+    AutomationClip, AutomationLane, AutomationTarget, Clip, EventFade, LAUNCH_EPSILON_BEATS, RowPlayback, SessionAutomationClip,
     SessionClip, Song, Track,
 };
 use common::tempo_map::TempoMap;
+
+/// 半開区間の終わりへ「着く直前」とみなす幅 (拍)。
+const JUST_BEFORE_BEATS: f64 = 1e-9;
 
 /// 行の identity。行 = arrangement の 1 行と 1:1 で、トラック行と展開した
 /// オートメーションレーン行の両方がある (計画書 Q4)。
@@ -141,6 +144,8 @@ pub struct RowScan<'a, C> {
     /// `clip_beat` と同値、ランチャー行では `launch_beat + 位相`
     /// (= 計画書 §2.1 の `effective_beat`)。
     pub song_beat: f64,
+    /// フェードとオートメーションの値を、`clip_beat` より何拍先で読むか ([`RowTimeline::settling_at`]。ふだんは 0)。
+    pub ahead_beats: f64,
 }
 
 impl<C> RowScan<'_, C> {
@@ -153,6 +158,19 @@ impl<C> RowScan<'_, C> {
     #[inline]
     pub fn song_origin(&self) -> f64 {
         self.song_beat - self.clip_beat
+    }
+}
+
+impl<C> RowScan<'_, C> {
+    /// 終わりが `end` の区間の中で、値を読む拍 (`at` = いまの拍。同じ座標系)。
+    fn settled(&self, at: f64, end: f64) -> f64 {
+        (at + self.ahead_beats).min(end - JUST_BEFORE_BEATS).max(at)
+    }
+
+    /// `fade` の、区間の頭から `local` 拍の濃さ。
+    #[must_use]
+    pub fn fade_gain(&self, fade: &EventFade, local: f64) -> f32 {
+        if self.ahead_beats > 0.0 { fade.gain_at(self.settled(local, fade.len_beats)) } else { fade.gain_at(local) }
     }
 }
 
@@ -182,6 +200,7 @@ pub struct RowTimeline<'a> {
     running: &'a [RunningRow],
     /// いまレーンへ録っているパラメータの値 ([`Self::holding`])。
     held: Option<&'a HashMap<(u32, AutomationTarget), f64>>,
+    ahead_beats: f64,
 }
 
 impl RowTimeline<'static> {
@@ -202,13 +221,21 @@ impl<'a> RowTimeline<'a> {
     /// (= フォローアクションで遷移した先まで絵が追う)。
     #[must_use]
     pub fn with_running(origin_beat: f64, playhead_beat: f64, running: &'a [RunningRow]) -> Self {
-        Self { playhead_beat, origin_beat, running, held: None }
+        Self { playhead_beat, origin_beat, running, held: None, ahead_beats: 0.0 }
     }
 
     /// `held` (持ち主と対象) は、レーンの線でなく、いま録っている値で出す ([`Self::param_value`])。
     #[must_use]
     pub fn holding(self, held: &'a HashMap<(u32, AutomationTarget), f64>) -> Self {
         Self { held: Some(held), ..self }
+    }
+
+    /// 何を映すか (クリップと素材のコマ) は再生位置のまま、フェードとオートメーションの値だけを、拍 `end` へ着く直前で読む。
+    /// 書き出しの最後に止めて映す絵: 終わりの時刻を丸ごと描くと、そこで終わるクリップが消え、最後のコマをそのまま止めると、
+    /// フェードアウトが消えきる手前で止まる。それぞれのクリップの終わりより先は読まない。
+    #[must_use]
+    pub fn settling_at(self, end: f64) -> Self {
+        Self { ahead_beats: (end - JUST_BEFORE_BEATS - self.playhead_beat).max(0.0), ..self }
     }
 
     /// トラック行を解く。`None` = 何も映さない
@@ -264,12 +291,14 @@ impl<'a> RowTimeline<'a> {
     #[must_use]
     pub fn lane_value(&self, track_id: u32, lane: &AutomationLane, song: &Song) -> f64 {
         match self.lane_scan(track_id, lane) {
-            Some(scan) => common::automation::lane_value_over(
-                lane,
-                scan.clips,
-                &song.clip_contents,
-                scan.clip_beat,
-            ),
+            Some(scan) => {
+                let clip = common::automation::clip_covering(scan.clips, scan.clip_beat);
+                let beat = clip.map_or(scan.clip_beat, |c| match scan.ahead_beats > 0.0 {
+                    true => scan.settled(scan.clip_beat, c.start_beat + c.length_beats),
+                    false => scan.clip_beat,
+                });
+                common::automation::lane_value_in_clip(lane, clip, &song.clip_contents, beat)
+            }
             None => lane.default_value,
         }
     }
@@ -322,7 +351,7 @@ impl<'a> RowTimeline<'a> {
     }
 
     fn arranger_scan<'t, C>(&self, clips: &'t [C]) -> RowScan<'t, C> {
-        RowScan { clips, clip_beat: self.playhead_beat, song_beat: self.playhead_beat }
+        RowScan { clips, clip_beat: self.playhead_beat, song_beat: self.playhead_beat, ahead_beats: self.ahead_beats }
     }
 
     /// セル 1 つぶんの [`RowScan`]。`window` はそのセルの
@@ -343,7 +372,7 @@ impl<'a> RowTimeline<'a> {
     ) -> Option<RowScan<'t, C>> {
         let (start_beat, length_beats) = window;
         let phase = cell_phase(launch_beat, self.playhead_beat, length_beats, looping)?;
-        Some(RowScan { clips, clip_beat: start_beat + phase, song_beat: launch_beat + phase })
+        Some(RowScan { clips, clip_beat: start_beat + phase, song_beat: launch_beat + phase, ahead_beats: self.ahead_beats })
     }
 }
 
@@ -700,8 +729,8 @@ mod tests {
         let song = Song { bpm: 90.0, length_beats: 8.0, ..Song::default() };
         let map = TempoMap::from_song(&song);
         for scan in [
-            RowScan { clips: std::slice::from_ref(&clip), clip_beat: 3.0, song_beat: 3.0 },
-            RowScan { clips: std::slice::from_ref(&clip), clip_beat: 3.0, song_beat: 20.0 },
+            RowScan { clips: std::slice::from_ref(&clip), clip_beat: 3.0, song_beat: 3.0, ahead_beats: 0.0 },
+            RowScan { clips: std::slice::from_ref(&clip), clip_beat: 3.0, song_beat: 20.0, ahead_beats: 0.0 },
         ] {
             for (from, beats) in [(0.0, 5.0), (2.0, 3.0), (6.0, -1.0)] {
                 let expected = beats * 60.0 / 90.0;
@@ -728,5 +757,77 @@ mod tests {
         assert_eq!(rows.lane_value(MASTER_TRACK_ID, &lane, &song), 0.25);
         // 別トラックの同じ lane id は別の行なので影響を受けない。
         assert_eq!(rows.lane_value(1, &lane, &song), 0.75);
+    }
+
+    // ---- 書き出しの最後に止めて映す絵 --------------------------------------
+
+    /// 拍 8 で終わる窓の最後のコマ (拍 7.9)。フェードとオートメーションは消えきり、フェードの無い絵は最後のコマのまま。
+    /// 窓の終わりより少し早く終わる絵 (拍 7.95。音より僅かに短い動画) も残る。
+    #[test]
+    fn 止めて映す絵はフェードだけを終わりまで進める() {
+        use common::model::{
+            AutomationContent, AutomationCurve, AutomationPoint, ClipContent, ClipFade, ImageBuiltinParam, ImageContent, ImageEvent, TextContent,
+            VideoContent, VideoEvent,
+        };
+        let shown = |end: f64, fade: f64, lane: bool, settle: bool| {
+            let mut song = Song { bpm: 120.0, ..Song::default() };
+            let contents = [
+                ClipContent::Video(VideoContent::of(vec![VideoEvent {
+                    source_id: 1,
+                    event_length_beats: end,
+                    source_end_micros: 9_000_000,
+                    fade_out_beats: fade,
+                    ..VideoEvent::default()
+                }])),
+                ClipContent::Image(ImageContent {
+                    events: vec![ImageEvent { source_id: 1, event_length_beats: end, fade_out_beats: fade, ..ImageEvent::default() }],
+                }),
+                ClipContent::Text(TextContent { text: "字幕".into(), ..TextContent::default() }),
+            ];
+            song.tracks = contents
+                .into_iter()
+                .zip(1..)
+                .map(|(content, id)| {
+                    let content_id = song.alloc_content(content, String::new());
+                    let clip = Clip { id: 1, length_beats: end, content_id, fade: ClipFade { out_beats: fade, ..ClipFade::default() }, ..Clip::default() };
+                    Track { id, clips: vec![clip], next_clip_id: 2, ..Track::default() }
+                })
+                .collect();
+            song.tracks[2].devices.push(common::model::Device::Plugin(common::model::PluginInstance::with_ports(
+                common::plugin_db::SUBTITLE_ID.to_string(),
+                common::plugin_format::PluginFormat::Builtin,
+                common::port_config::PortConfig { has_video_input: true, has_video_output: true, ..Default::default() },
+            )));
+            if lane {
+                // 画像の不透明度が、クリップと同じ所で終わるレーンで 1 → 0。
+                let point = |id, time_beat, value| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Linear };
+                let points = vec![point(1, end - 2.0, 1.0), point(2, end, 0.0)];
+                let line = song.alloc_content(ClipContent::Automation(AutomationContent { points, next_point_id: 3 }), String::new());
+                let mut lane = AutomationLane::new(AutomationTarget::ImageBuiltin(ImageBuiltinParam::Opacity), 1.0);
+                lane.id = 1;
+                lane.clips.push(AutomationClip { id: 1, start_beat: 0.0, length_beats: end, content_id: line, ..AutomationClip::default() });
+                song.tracks[1].automation_lanes.push(lane);
+            }
+            let rows = RowTimeline::preview(7.9);
+            let rows = if settle { rows.settling_at(8.0) } else { rows };
+            let none = common::mod_plane::ModPlaneRef::default();
+            let videos = crate::video_playback::VideoPlaybackEngine::active_sources_at(&song, &rows);
+            let images = crate::image_compose::active_image_sources_at(&song, &rows, none, None);
+            let texts = crate::text_compose::active_text_sources_at(&song, &rows, none);
+            let alpha = |a: Option<f32>| a.unwrap_or(0.0);
+            (
+                [alpha(videos.first().map(|v| v.alpha)), alpha(images.first().map(|v| v.alpha)), alpha(texts.first().map(|v| v.alpha))],
+                videos.first().map(|v| v.source_micros),
+            )
+        };
+        for end in [7.95, 8.0] {
+            let (faded, _) = shown(end, 2.0, false, true);
+            assert!(faded.iter().all(|a| *a < 1e-6), "消えきる: {faded:?}");
+            assert!(shown(end, 2.0, false, false).0.iter().all(|a| *a > 0.02), "前提: 最後のコマには薄く残る");
+            assert_eq!(shown(end, 0.0, false, true), shown(end, 0.0, false, false), "フェードの無い絵は最後のコマのまま");
+            assert_eq!(shown(end, 0.0, false, true).0, [1.0; 3]);
+            let (by_lane, _) = shown(end, 0.0, true, true);
+            assert!(by_lane[1] < 1e-6, "オートメーションで消える絵も消えきる: {by_lane:?}");
+        }
     }
 }

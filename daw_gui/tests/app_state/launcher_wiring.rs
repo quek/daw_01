@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use common::model::{Clip, ClipContent, LaunchMode, LaunchQuantize, RowPlayback, Track};
-use common::protocol::{AudioCommand, PluginCommand};
+use common::protocol::{AudioCommand, CellPress, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use daw_gui::app::{AppData, AppEvent};
@@ -392,16 +392,15 @@ fn gate_は離すと止まり_toggle_は再押下で止まる() {
     assert_eq!(launcher_of(&app, 1), RowPlayback::LauncherStopped, "Toggle は再押下で止まる");
 }
 
-/// 停止中の `Toggle` の ▶ は「鳴っているセルをもう一度押した」ではない。
+/// 停止中の `Toggle` の ▶ は「鳴っているセルをもう一度押した」ではない。`Song` にも engine への押し方にも、同じ答えを書く。
 ///
 /// ランチャーの走行状態は停止で消えない (計画書 §0) ので、Space で止めた行の
 /// `Song` は `Launcher { clip_id }` のまま残る。それを押し直しと読むと GUI が
 /// `LauncherStopped` を書き、engine にも `Stop` が積まれて **▶ を押してもその行
-/// だけ 1 回鳴らない**。engine (`LauncherRuntime::press_cell`) と対で直しているので、
-/// 片側だけ戻すと `sync_saved_rows` の差分適用でセルが消える形で静かに再発する。
+/// だけ 1 回鳴らない**。
 #[test]
 fn 停止中の_toggle_は止めずに撃ち直す() {
-    let (mut app, _a, _p) = build_app();
+    let (mut app, mut audio_rx, _p) = build_app();
     seed(&mut app, 1, 1);
     app.cur.transport.is_playing = true;
     let toggle = put_cell(&mut app, 1, 0);
@@ -412,6 +411,13 @@ fn 停止中の_toggle_は止めずに撃ち直す() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell: toggle, pressed: true, immediate: false }));
     assert_eq!(launcher_of(&app, 1), RowPlayback::Launcher { clip_id: toggle.clip_id() });
 
+    let mut presses = || -> Vec<CellPress> {
+        std::iter::from_fn(|| audio_rx.try_recv().ok())
+            .filter_map(|c| if let AudioCommand::LaunchCell { press, .. } = c { Some(press) } else { None })
+            .collect()
+    };
+    assert_eq!(presses(), [CellPress::Fire]);
+
     // Space で停止 (engine の観測値を `Tick` 経由で受けたのと同じ状態)。
     app.cur.transport.is_playing = false;
     app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell: toggle, pressed: true, immediate: false }));
@@ -420,6 +426,11 @@ fn 停止中の_toggle_は止めずに撃ち直す() {
         RowPlayback::Launcher { clip_id: toggle.clip_id() },
         "停止中の ▶ は止めずに撃ち直す"
     );
+    assert_eq!(presses(), [CellPress::Fire]);
+
+    app.cur.transport.is_playing = true;
+    app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell: toggle, pressed: true, immediate: false }));
+    assert_eq!((launcher_of(&app, 1), presses()), (RowPlayback::LauncherStopped, vec![CellPress::Stop]));
 }
 
 /// Capture: いま鳴っているセルを新しい列として取り込む。**再生は止めない**
@@ -1211,7 +1222,7 @@ fn 同時に効かせる_transport_と発火は括って送る() {
     let sent = drain(&mut audio_rx);
     assert_eq!(bracketed(&sent, "セル"), (1, 2));
     assert!(sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })), "頭出しでなく再生: {sent:?}");
-    assert!(sent.iter().any(|c| matches!(c, AudioCommand::LaunchCell { pressed: true, .. })), "押した発火: {sent:?}");
+    assert!(sent.iter().any(|c| matches!(c, AudioCommand::LaunchCell { press: CellPress::Fire, .. })), "押した発火: {sent:?}");
     app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchScene { scene_id, pressed: true, immediate: false }));
     assert_eq!(bracketed(&drain(&mut audio_rx), "列"), (1, 2));
 
@@ -2294,7 +2305,7 @@ fn まとめセルは子孫を一斉に撃ち空の子は止める() {
     let fired = at(&|c| {
         matches!(
             c,
-            AudioCommand::LaunchCell { pressed: true, immediate: true, .. } | AudioCommand::StopRow { immediate: true, .. }
+            AudioCommand::LaunchCell { press: CellPress::Fire, immediate: true, .. } | AudioCommand::StopRow { immediate: true, .. }
         )
     });
     assert_eq!(fired.len(), 3, "2 つ撃って 1 つ止める。Alt は空の子にも効く: {sent:?}");

@@ -16,8 +16,9 @@ const FPS: usize = 20;
 const W: usize = 960;
 const H: usize = 540;
 
-/// 2 秒の、毎コマ動く映像と、鳴り続ける音の曲 (120 BPM の 4 拍)。`ring` ならトラックにリバーブを挿す。
-fn write_song(dir: &Path, name: &str, ring: bool) {
+/// 2 秒の、毎コマ動く映像と、鳴り続ける音の曲 (120 BPM の 4 拍)。`ring` ならトラックにリバーブを挿す。`fade_beats` は映像の
+/// 両端のフェード。
+fn write_song(dir: &Path, name: &str, ring: bool, fade_beats: f64) {
     let (video, wav) = (dir.join("moving.mp4"), dir.join("tone.wav"));
     let made = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:duration=2:rate=20"])
@@ -52,7 +53,7 @@ fn write_song(dir: &Path, name: &str, ring: bool) {
     );
     let sound = AudioEvent { id: 1, source_id: 1, event_length_beats: 4.0, source_end_frames: 96_000, ..AudioEvent::default() };
     song.clip_contents.insert(1, ClipContent::Audio(AudioContent { events: vec![sound], next_event_id: 2 }));
-    let picture = VideoEvent { source_id: 1, event_length_beats: 4.0, source_end_micros: 2_000_000, ..VideoEvent::default() };
+    let picture = VideoEvent { source_id: 1, event_length_beats: 4.0, source_end_micros: 2_000_000, fade_in_beats: fade_beats, fade_out_beats: fade_beats, ..VideoEvent::default() };
     song.clip_contents.insert(2, ClipContent::Video(VideoContent::of(vec![picture])));
     song.tracks = [1, 2]
         .map(|id| Track {
@@ -74,8 +75,9 @@ fn the_picture_holds_until_the_sound_has_died_away() {
     wl_support::write_empty_plugin_db();
     let tmp = tempfile::tempdir().unwrap();
     let out = out_dir(tmp.path());
-    write_song(&out, "dry", false);
-    write_song(&out, "ring", true);
+    write_song(&out, "dry", false, 0.0);
+    write_song(&out, "ring", true, 0.0);
+    write_song(&out, "fade", false, 0.4);
     run_script("export_tail.js", &[format!("out={}", out.display())], tmp.path());
 
     for (name, body) in [("dry", 2 * FPS), ("ring", 2 * FPS), ("range", FPS)] {
@@ -97,5 +99,17 @@ fn the_picture_holds_until_the_sound_has_died_away() {
                 assert!(changed(last, frame) < 20, "{what}: コマ {n} が本体の最後のコマと違う: {}", changed(last, frame));
             }
         }
+    }
+
+    // フェードアウトは消えきってから止まる: フェードインの頭 (まだ何も映らない 1 コマ目) と同じ絵になる。違うのは再生位置の線と
+    // メーターだけ。
+    for (kind, moved) in [("_screen", W * H / 20), ("_video", 20)] {
+        let all = frames(&out.join(format!("fade{kind}.mp4")), "null", W * H);
+        let last = 2 * FPS - 1;
+        let (drawn, held) = (changed(&all[0], &all[last]), changed(&all[0], &all[last + 1]));
+        eprintln!("fade{kind}: 描いた最後のコマの違い {drawn} / 止めた絵の違い {held}");
+        assert!(drawn > W * H / 10, "fade{kind}: 前提: 描いた最後のコマには薄く残る: {drawn}");
+        assert!(held < moved, "fade{kind}: 止めた絵に映像が残っている: {held}");
+        assert!(all[last + 1..].iter().all(|f| changed(&all[last + 1], f) < 20), "fade{kind}: 止めている間は動かない");
     }
 }

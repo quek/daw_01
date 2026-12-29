@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use common::model::{Clip, Song, TimedEvent, VideoEvent, VideoSourceId};
+use common::model::{Clip, Song, TimedEvent, VideoSourceId};
 use common::tempo_map::TempoMap;
 
 use crate::launcher_time::{RowScan, RowTimeline};
@@ -240,7 +240,7 @@ fn push_clip_video_frames(
         }
         // source の時刻は、対の音声と同じ錨から実時間 × 速度で進む (`common::model::raw_heads`)。
         let source_micros = clip.video_micros(event, &|beat| scan.secs_since(clip, beat, tempo_map, bpm));
-        let alpha = event_alpha(event, clip_local);
+        let alpha = scan.fade_gain(&event.fade(), clip_local - event.event_start_in_clip_beats);
         if alpha <= 0.0 {
             continue;
         }
@@ -254,16 +254,6 @@ fn push_clip_video_frames(
         emitted = true;
     }
     emitted
-}
-
-/// Per-event alpha at the given clip-local beat. Range `0.0..=1.0`. Outside
-/// both fade regions returns `1.0` (= fully opaque).
-///
-/// docs/plan_video.md §4 P7: 式は画像 / 字幕 / 音と共通の
-/// [`common::model::EventFade::gain_at`] なので、映像と音の fade を揃えて掛けたときに見た目と
-/// ゲインが揃う (分割の片が切り口を跨ぐランプの続きを持つのもそこが扱う)。
-fn event_alpha(event: &VideoEvent, clip_local_beat: f64) -> f32 {
-    event.fade().gain_at(clip_local_beat - event.event_start_in_clip_beats)
 }
 
 /// BGRA8 → RGBA8 channel swap with alpha pinned to 0xFF. SSSE3-accelerated when

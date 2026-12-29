@@ -5,7 +5,7 @@
 //! engine への project 宛 command / 上限 / ドラッグ中の Ctrl+Tab 保留。
 
 use common::audio_bridge::MAX_PROJECTS;
-use common::protocol::{AudioCommand, DeviceAddr, PluginCommand, PluginEvent, ProjectKey};
+use common::protocol::{AudioCommand, CellPress, DeviceAddr, PluginCommand, PluginEvent, ProjectKey};
 
 use daw_gui::app::{AppData, AppEvent, DirtyGuardAction, FileDialogKind};
 use daw_gui::event_tabs::TabEvent;
@@ -330,14 +330,14 @@ fn quit_cancel_on_the_second_tab_keeps_everything() {
 
     app.handle_event(AppEvent::Quit(QuitRequest::USER));
     assert_eq!(app.pk(), a);
-    app.handle_event(AppEvent::DirtyGuardDiscard); // A の変更は捨てる
+    app.handle_event(AppEvent::DirtyGuardDiscard); // A は「保存せず終了」
     assert_eq!(app.pk(), b);
     app.handle_event(AppEvent::DirtyGuardCancel);
 
     assert!(app.ui_ephemeral.dirty_guard.is_none(), "確認の窓は閉じる");
     assert!(!app.shutdown.is_shutting_down(), "cancel stops the quit");
     assert_eq!(app.tabs.order, vec![a, b], "終了を取り消してもタブは畳まれない");
-    assert!(!app.tab(a).unwrap().song_doc.is_dirty(), "A の変更は捨てられた");
+    assert!(app.tab(a).unwrap().song_doc.is_dirty(), "取り消したので、A の変更も未保存のまま残る");
     assert!(app.cur.song_doc.is_dirty(), "B keeps its edits");
 }
 
@@ -736,9 +736,8 @@ mod release_after_a_switch {
             .filter_map(|c| match c {
                 AudioCommand::PreviewNoteOn { project, .. } => Some((project, true)),
                 AudioCommand::PreviewNoteOff { project, .. } => Some((project, false)),
-                AudioCommand::LaunchCell { project, pressed, .. } | AudioCommand::LaunchScene { project, pressed, .. } => {
-                    Some((project, pressed))
-                }
+                AudioCommand::LaunchCell { project, press, .. } => Some((project, press != CellPress::Release)),
+                AudioCommand::LaunchScene { project, pressed, .. } => Some((project, pressed)),
                 _ => None,
             })
             .collect()

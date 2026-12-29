@@ -109,6 +109,19 @@ fn settings_in(path: &Path) -> Option<(f32, Option<Vec<u8>>)> {
 impl World {
     /// 読み込み済みの plugin (設定は [`BEFORE`]) と、変更のあるタブを、アクティブなタブに作る。
     fn fill_tab(&mut self, path: Option<&Path>, edit: Edit) -> ProjectKey {
+        let (key, device) = self.load_synth(path);
+        self.answer(&BEFORE, 0);
+        if edit != Edit::OnlyUnreported {
+            self.app.edit_song(|song| song.bpm = BPM);
+        }
+        if edit == Edit::SongAndReported {
+            self.app.handle_event(AppEvent::Plugin(PluginEvent::PluginStateChanged { device: self.app.dev(device) }));
+        }
+        key
+    }
+
+    /// アクティブなタブに plugin を載せ、`path` に保存を頼む (まだ何も答えていない)。
+    fn load_synth(&mut self, path: Option<&Path>) -> (ProjectKey, u64) {
         let track_id = self.app.cur.song_doc.song().tracks[0].id;
         select_track_single(&mut self.app, 0);
         self.app.handle_event(AppEvent::OpenPluginPicker { chain: None });
@@ -122,14 +135,7 @@ impl World {
             self.app.cur.song_doc.file_path = Some(path.to_path_buf());
             self.app.handle_event(AppEvent::Save);
         }
-        self.answer(&BEFORE, 0);
-        if edit != Edit::OnlyUnreported {
-            self.app.edit_song(|song| song.bpm = BPM);
-        }
-        if edit == Edit::SongAndReported {
-            self.app.handle_event(AppEvent::Plugin(PluginEvent::PluginStateChanged { device: self.app.dev(device) }));
-        }
-        key
+        (key, device)
     }
 
     fn new(dir: &Path, case: Case) -> Self {
@@ -349,6 +355,18 @@ fn broken(case: Case) -> Vec<String> {
             out.push("設定が古いのに保存済みに見える".into());
         }
     }
+    if screen.contains("操作を中止しました") {
+        out.push(format!("何も中止していないのに、中止したと言う: {screen}"));
+    }
+    let rendering = matches!(case.doing, Doing::Exporting | Doing::Analysing);
+    let unasked = case.has_file && !edited_song && rendering && !case.autosaving && matches!(case.host, Host::Answers | Host::Hangs);
+    if case.act == Act::Quit(Answer::Cancel) && unasked && w.app.with_project(w.main, |app| app.cur.song_doc.is_dirty()) == Some(true) {
+        out.push("取りやめたのに、未保存の印が残った".into());
+    }
+    let gone = matches!(case.host, Host::Gone | Host::DiesAsked | Host::DiesSaving);
+    if case.act == Act::Close(Answer::Save) && gone && !rendering && case.doing == Doing::Nothing && w.app.tab(w.main).is_some() {
+        out.push(format!("host が居ないので、保存しても閉じられない: {screen}"));
+    }
     if screen.contains("持ち越せません") && case.has_file && case.other == Other::None {
         out.push(format!("保存済みの曲に、持ち越しの話をした: {screen}"));
     }
@@ -448,6 +466,181 @@ fn 保存を待つ間に終了を押しても_聞き直さずに終わる() {
         give_up(&mut w);
         assert!(w.app.shutdown.is_shutting_down(), "{event:?}: {}", w.app.ui_ephemeral.status_message);
         assert_eq!(settings_in(&w.path).unwrap().0, BPM);
+    }
+}
+
+fn error_answer(w: &mut World, editor_touch: u64) {
+    for msg in drain(&mut w.rx) {
+        let PluginCommand::RequestAllStates { project, request } = msg else { continue };
+        let entry = SlotState {
+            device_id: w.devices[&project],
+            data: None,
+            controller_state: None,
+            ara_archive: None,
+            error: Some("broken".into()),
+            editor_touch,
+            window_edits: Default::default(),
+        };
+        w.app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
+    }
+}
+
+/// 「保存せず終了」と答えた後で取りやめたら、そのタブは未保存のままで、控えも残る。最後まで答えれば、控えは消える。
+#[test]
+fn 保存せず終了と答えても_取りやめれば元のまま() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new(dir.path(), Case { other: Other::Right, ..plain(Act::Quit(Answer::Discard), Host::Answers) });
+    w.app.handle_event(AppEvent::Save);
+    w.answer(&BEFORE, 1);
+    w.app.edit_song(|song| song.bpm = 99.0);
+    w.app.cur.song_doc.last_autosave = Instant::now().checked_sub(Duration::from_secs(61)).expect("uptime > 61s");
+    w.app.maybe_autosave();
+    let sidecar = common::recovery::sidecar_for(&w.path);
+    let written = Instant::now() + Duration::from_secs(10);
+    while !sidecar.exists() && Instant::now() < written {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for last in [Answer::Cancel, Answer::Discard] {
+        w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        assert_eq!(w.app.pk(), w.main);
+        w.answer_modal(Answer::Discard);
+        assert!(w.app.pk() != w.main && w.app.ui_ephemeral.dirty_guard.is_some(), "次のタブを聞く");
+        w.answer_modal(last);
+        if last == Answer::Cancel {
+            assert_eq!(w.app.with_project(w.main, |app| app.cur.song_doc.is_dirty()), Some(true));
+            assert!(sidecar.exists(), "控えも残る");
+        }
+    }
+    assert!(w.app.shutdown.is_shutting_down() && !sidecar.exists());
+}
+
+/// 答えない host を諦めたとき、保存が 2 つ待っていても、どちらもそのタブの曲を書く。
+#[test]
+fn 諦めた保存は_終了がタブを切り替えても_ほかのタブを書かない() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new(dir.path(), Case { other: Other::Right, ..plain(Act::Quit(Answer::Save), Host::Hangs) });
+    w.app.edit_song(|song| song.bpm = 99.0);
+    let ui = &mut w.app.ui_ephemeral;
+    let request = ui.save_as_dialog.press(w.main, &mut ui.status_message).expect("dialog");
+    w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    w.answer_modal(Answer::Save);
+    let second = dir.path().join("proj").join("second.daw");
+    w.app.handle_event(AppEvent::SaveAsResolved { request, path: Some(second.clone()), overwrite_asked: false });
+    give_up(&mut w);
+    assert_eq!(settings_in(&w.path).unwrap().0, 99.0);
+    assert_eq!(settings_in(&second).unwrap().0, 99.0);
+    let other = w.app.tabs.order.iter().copied().find(|key| *key != w.main).unwrap();
+    let path = w.app.with_project(other, |app| app.cur.song_doc.file_path.clone()).flatten();
+    assert_eq!(path, Some(dir.path().join("other").join("other.daw")));
+}
+
+/// 答えない plugin の基準を取り寄せている間でも、「保存せず閉じる」は 1 度で閉じる。
+#[test]
+fn 基準を取れない_plugin_があっても_保存せず閉じられる() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new(dir.path(), plain(Act::Close(Answer::Discard), Host::Hangs));
+    let track = w.app.cur.song_doc.song().tracks[0].id;
+    let device = w.devices[&w.main];
+    // 載せ直した。基準は、まだ取れていない。
+    w.app.restore_tabs_after_respawn(common::protocol::ChildKind::PluginHost);
+    send_plugin_loaded(&mut w.app, track, 0, "test.synth", None);
+    assert_eq!(w.app.cur.song_doc.song().tracks[0].plugins().next().unwrap().id, device);
+    w.app.handle_event(AppEvent::Tab(TabEvent::Close(w.main)));
+    give_up(&mut w);
+    w.app.handle_event(AppEvent::AssetDecodeTick { project: w.main });
+    w.answer_modal(Answer::Discard);
+    assert!(w.app.tab(w.main).is_none(), "{}", w.app.ui_ephemeral.status_message);
+}
+
+/// host が落ちて失った変更は、起こし直した後の保存が新しい設定を受け取っても、知らせる (画面か、終了なら次の起動で)。1 度知らせたら済む。
+#[test]
+fn 落ちて失った変更は_起こし直した後の保存で知らせる() {
+    const LOST: &str = "Test Synth: プラグインが落ちる直前の変更は、保存に入っていないかもしれません";
+    for quits in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = World::new(dir.path(), plain(Act::Save, Host::Answers));
+        w.kill_host();
+        assert!(w.app.ui_ephemeral.status_message.contains("失われたかもしれません"), "{}", w.app.ui_ephemeral.status_message);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (w.app.ipc.plugin_tx, w.rx) = (Some(tx), rx);
+        w.app.restore_tabs_after_respawn(common::protocol::ChildKind::PluginHost);
+        let track = w.app.cur.song_doc.song().tracks[0].id;
+        send_plugin_loaded(&mut w.app, track, 0, "test.synth", None);
+        w.answer(&BEFORE, 0);
+        assert!(w.app.cur.song_doc.is_dirty());
+        if quits {
+            w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+            w.answer_modal(Answer::Save);
+            w.answer(&BEFORE, 0);
+            assert!(w.app.shutdown.is_shutting_down());
+            let recovery = w.app.ui_prefs.app_dirs.as_ref().unwrap().recovery_dir();
+            let notes = common::recovery::take_quit_notes(&recovery);
+            assert!(notes.len() == 1 && notes[0].contains("落ちる直前の変更"), "{notes:?}");
+            continue;
+        }
+        w.app.handle_event(AppEvent::Save);
+        w.answer(&BEFORE, 0);
+        assert_eq!(w.app.ui_ephemeral.status_message, LOST);
+        assert!(!w.app.cur.song_doc.is_dirty());
+        w.app.ui_ephemeral.status_message.clear();
+        w.app.handle_event(AppEvent::Save);
+        w.answer(&BEFORE, 0);
+        assert_eq!(w.app.ui_ephemeral.status_message, "");
+    }
+}
+
+/// 読み込みの時から設定を返せない plugin も、窓を触った後なら、変わったかもしれないと数える: 書くが、終わらずに知らせる。
+/// 答えないままなら、一度も答えていなくても、保存済みには見せない。
+#[test]
+fn 一度も設定を返していない_plugin_も_確かめられないと数える() {
+    let dir = tempfile::tempdir().unwrap();
+    for hangs in [false, true] {
+        let mut w = World::new(dir.path(), Case { edit: Edit::OnlyUnreported, ..plain(Act::Save, Host::Answers) });
+        w.app.handle_event(AppEvent::Tab(TabEvent::New));
+        w.app.handle_event(AppEvent::Tab(TabEvent::Close(w.main)));
+        w.answer(&BEFORE, 0);
+        let path = dir.path().join("broken").join("broken.daw");
+        (w.main, _) = w.load_synth(Some(&path));
+        w.path = path;
+        for _ in 0..4 {
+            error_answer(&mut w, 0);
+        }
+        w.app.edit_song(|song| song.bpm = 99.0);
+        if hangs {
+            w.app.handle_event(AppEvent::Save);
+            give_up(&mut w);
+            assert!(w.app.cur.song_doc.is_dirty(), "保存済みに見せない");
+            continue;
+        }
+        w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        w.answer_modal(Answer::Save);
+        error_answer(&mut w, 1);
+        assert_eq!(settings_in(&w.path).unwrap().0, 99.0);
+        assert!(!w.app.shutdown.is_shutting_down() && w.app.cur.song_doc.is_dirty());
+        assert!(w.app.ui_ephemeral.status_message.contains("Plugin state 保存失敗"), "{}", w.app.ui_ephemeral.status_message);
+    }
+}
+
+/// 次の起動の知らせを書けなければ、黙って終わらず、いま知らせて聞く。書き出しを待つ「保存して終了」も、待っていると言う。
+#[test]
+fn 終われない理由と_書けない知らせは_いま画面に出す() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new(dir.path(), plain(Act::Quit(Answer::Save), Host::Gone));
+    w.app.ui_prefs.app_dirs = None;
+    w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    w.answer_modal(Answer::Save);
+    let told = &w.app.ui_ephemeral.status_message;
+    assert!(!w.app.shutdown.is_shutting_down() && told.contains("次の起動では知らせられません"), "{told}");
+    w.answer_modal(Answer::Discard);
+    assert!(w.app.shutdown.is_shutting_down());
+
+    let mut w = World::new(dir.path(), Case { doing: Doing::Exporting, ..plain(Act::Quit(Answer::Save), Host::Answers) });
+    w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    w.answer_modal(Answer::Save);
+    for _ in 0..2 {
+        assert!(w.app.ui_ephemeral.status_message.contains("終わったら、保存して終了します"));
+        w.app.ui_ephemeral.status_message.clear();
+        w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
     }
 }
 

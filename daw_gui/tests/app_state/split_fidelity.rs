@@ -529,6 +529,22 @@ fn ara_トラックの片は_modification_を共有し_region_は分割前の位
     let origin = piece.modification_origins.first().expect("写した元");
     assert_eq!((origin.project, origin.modification_id.as_str()), (Some(app.pk()), whole.modification_id.as_str()), "元の編集を写して始める");
     assert_eq!(doc.iter().filter(|c| c.modification_id == whole.modification_id).count(), 3, "残りの片は共有のまま");
+
+    // テンポが動く曲では、テンポの変化を積み上げた時刻に置く (engine が plug-in に渡す時刻と同じ)。
+    app.edit_song(|song| {
+        use common::model::{AutomationContent, AutomationCurve, AutomationPoint, AutomationTarget, ClipContent};
+        let content_id = song.alloc_content_id();
+        let point = |time_beat, value| AutomationPoint { id: 0, time_beat, value, curve: AutomationCurve::Hold };
+        let points = vec![point(0.0, 120.0), point(4.0, 60.0)];
+        song.clip_contents.insert(content_id, ClipContent::Automation(AutomationContent { next_point_id: 0, points }));
+        let mut lane = common::model::AutomationLane::new(AutomationTarget::SongTempo, 120.0);
+        lane.clips.push(common::model::AutomationClip { id: 1, start_beat: 0.0, length_beats: 8.0, content_id, ..Default::default() });
+        song.song_lanes.push(lane);
+    });
+    sync(&mut app, &mut doc);
+    doc.sort_by(|a, b| a.placement.start_in_playback_seconds.total_cmp(&b.placement.start_in_playback_seconds));
+    let spans: Vec<_> = doc.iter().map(|c| (c.placement.start_in_playback_seconds, c.placement.duration_in_playback_seconds)).collect();
+    assert_eq!(spans, [(0.0, 1.0), (1.0, 1.0), (2.0, 2.0), (4.0, 2.0)]);
 }
 
 /// トラック 1 のクリップの key を開始拍順に。

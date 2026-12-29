@@ -112,6 +112,7 @@ pub fn set_pd_transport(
     pd.loop_end_beats = now.loop_region.end_beat;
     // 積分済みの真の拍位置 (tempo automation を考慮)。
     pd.song_pos_beats = here.beat();
+    pd.song_pos_samples = here.sample();
     // 実 loop トグル状態を渡す。 plugin host は IS_LOOP_ACTIVE 判定で
     // 別途 `loop_end_beats > loop_start_beats` (= region 定義済) と AND する。
     pd.looping = u8::from(now.loop_region.enabled);

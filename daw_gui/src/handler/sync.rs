@@ -498,7 +498,8 @@ impl AppData {
     /// crop the region), on the audio modification of its content and take and
     /// the audio source of its file (`common::ara_ids`), with the takes it was
     /// copied from (`AudioEvent::take_origins`, resolved to the tab they live in).
-    /// Times convert from beats to seconds (ARA playback time is in seconds). File
+    /// Times convert from beats to seconds (ARA playback time is in seconds, on the same
+    /// tempo-integrated clock the engine hands to plug-ins). File
     /// sources resolve to an absolute path; `Generated` resolves to its materialized WAV.
     pub(crate) fn collect_ara_clips_for_track(
         &self,
@@ -663,6 +664,7 @@ fn is_under(song: &common::model::Song, t: &common::model::Track, group: u32) ->
 /// そのまま鳴らす (playback 長 = modification 長、窓の長さで打ち切る)。 それ以外の mode は take の伸縮率で
 /// 窓の source 区間を窓の拍の長さへ time-stretch する (手の端 drag / テンポ変更も同じ式に流れる。 #6 と対)。
 /// ただし元の速さで鳴っている間 (engine が音に手を加えない間) は Raw と同じに置く。
+/// 時刻は、plug-in に渡す時刻 (`ProcessData::song_pos_samples`) と同じ、テンポを積分した曲の頭からの秒。
 fn ara_region_placement<'t>(
     clip: &common::model::Clip,
     event: &common::model::AudioEvent,
@@ -670,16 +672,19 @@ fn ara_region_placement<'t>(
     bpm: f64,
     tempo: &dyn Fn() -> &'t common::tempo_map::TempoMap,
 ) -> common::protocol::AraRegionPlacement {
-    let secs_per_beat = 60.0 / bpm;
     let window_start = event.source_start_frames as f64 / sample_rate;
     let time_stretch = event.stretch_mode != common::model::StretchMode::Raw
         && !(event.stretch_mode == common::model::StretchMode::Stretch
             && is_at_original_speed(clip, event, sample_rate, tempo));
+    let song_secs = |beat: f64| tempo().beat_to_seconds(beat);
+    let start_beat = clip.content_to_song_beat(event.event_start_in_clip_beats);
+    let start_secs = song_secs(start_beat);
+    let shown_secs = song_secs(start_beat + event.event_length_beats) - start_secs;
     // 見えている頭が読む素材 (source 窓の頭から) と、窓の先に残る素材と、1 秒に進む素材 (どれも秒)。
     let window = event.source_window_frames() as f64 / sample_rate;
     let (head, speed) = if time_stretch {
-        let frames_per_beat = event.take_frames_per_beat(sample_rate * secs_per_beat);
-        (event.take_head_beats * frames_per_beat / sample_rate, frames_per_beat / sample_rate / secs_per_beat)
+        let secs_per_take_beat = event.take_frames_per_beat(sample_rate * 60.0 / bpm) / sample_rate;
+        (event.take_head_beats * secs_per_take_beat, event.event_length_beats * secs_per_take_beat / shown_secs.max(f64::EPSILON))
     } else {
         // 印のある音は印から、元の速さで読む音は見えている頭の素材 (錨) から。
         let by_markers = common::audio_render::warp_source_frame(event.take_head_beats, &event.beat_markers)
@@ -688,19 +693,21 @@ fn ara_region_placement<'t>(
         let head = by_markers.unwrap_or_else(|| {
             // ARA には移調を渡さないので、素材は元の速さで進む。take の頭から読む音は、割っても移調しても続きのまま。ほかの音は、
             // 見えている頭で鳴る素材から。
-            let natural = clip.raw_start(event, &|a, b| (b - a) * secs_per_beat * event.raw_rate(sample_rate as u32)) == 0.0;
-            let start = if natural { 0.0 } else { clip.raw_start(event, &|a, b| (b - a) * secs_per_beat * sample_rate) };
-            start / sample_rate + event.take_head_beats * secs_per_beat
+            let take = clip.content_to_song_beat(event.take_start_in_clip_beats());
+            let secs = |a: f64, b: f64| song_secs(take + b) - song_secs(take + a);
+            let natural = clip.raw_start(event, &|a, b| secs(a, b) * event.raw_rate(sample_rate as u32)) == 0.0;
+            let start = if natural { 0.0 } else { clip.raw_start(event, &|a, b| secs(a, b) * sample_rate) };
+            start / sample_rate + secs(0.0, event.take_head_beats)
         });
         (head, 1.0)
     };
     // 素材が見えている頭より後に始まるなら、その分だけ遅く置く。
     let late = (-head / speed).max(0.0);
     let head = head.max(0.0);
-    let playback = (event.event_length_beats * secs_per_beat - late).min((window - head) / speed).max(0.0);
+    let playback = (shown_secs - late).min((window - head) / speed).max(0.0);
     common::protocol::AraRegionPlacement {
         // r.md #44: event の song 位置は content 原点基準。
-        start_in_playback_seconds: clip.content_to_song_beat(event.event_start_in_clip_beats) * secs_per_beat + late,
+        start_in_playback_seconds: start_secs + late,
         duration_in_playback_seconds: playback,
         start_in_modification_seconds: window_start + head,
         duration_in_modification_seconds: playback * speed,

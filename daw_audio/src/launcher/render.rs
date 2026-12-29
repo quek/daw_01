@@ -1118,7 +1118,7 @@ mod rt_assert_tests {
                     8 => rt.push_request(LaunchRequest::Cell {
                         key: RowKey::track(1),
                         clip_id: 10,
-                        pressed: true,
+                        press: common::protocol::CellPress::Fire,
                         immediate: false,
                     }),
                     24 => rt.push_request(LaunchRequest::Scene { scene_id: 2, pressed: true, immediate: false }),

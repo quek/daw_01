@@ -219,7 +219,7 @@ pub fn render_mp4_cancellable(
         Default::default(),
         &mut offscreen,
     );
-    let plan = FramePlan::new(layers.window_seconds(end_beat), framerate, cfg.audio_wav_path)?;
+    let plan = FramePlan::new(layers.window_seconds(end_beat), end_beat, framerate, cfg.audio_wav_path)?;
     let total_frames = plan.total();
     let mut scene = Scene::new();
     // Opaque black backdrop — matches the pre-P2 CPU path (= the canvas
@@ -245,7 +245,7 @@ pub fn render_mp4_cancellable(
     // worker. So composite+submit(N) ∥ GPU readback(N-1) ∥ worker encode(N-2)
     // overlap — a 3-stage pipeline with the encode worker.
     let mut pending = None;
-    for frame_index in 0..plan.body {
+    for frame_index in 0..plan.drawn() {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             tracing::info!(frame_index, total_frames, "export: cancelled by user");
             cancelled = true;
@@ -254,9 +254,9 @@ pub fn render_mp4_cancellable(
         on_progress(frame_index, total_frames);
         // Output frame 0 maps to `start_beat` (= the window origin), so a
         // range export starts compositing at the chosen position.
-        let frame_seconds = frame_index as f64 / f64::from(framerate);
         scene.primitives.clear();
-        layers.seek(frame_seconds);
+        let (secs, settle) = plan.moment(frame_index);
+        layers.seek(secs, settle);
         layers.push_frame(cfg.song, cfg.project_dir, &mut offscreen, (out_w, out_h), &mut scene);
         // Submit frame N's composite + readback without blocking (poll せず即
         // return)。reusing `scene` next iteration is fine — submit captures it.
@@ -282,10 +282,10 @@ pub fn render_mp4_cancellable(
     if !cancelled && let Some(prev) = pending.take() {
         let rgba = offscreen
             .finish_readback(prev)
-            .map_err(|e| export_error(&e, plan.body.saturating_sub(1)))?;
+            .map_err(|e| export_error(&e, plan.drawn().saturating_sub(1)))?;
         encoder.push(rgba);
     }
-    for frame_index in plan.body..total_frames {
+    for frame_index in plan.drawn()..total_frames {
         cancelled = cancelled || cancel.load(std::sync::atomic::Ordering::Relaxed);
         if cancelled || !encoder.repeat_last() {
             break;
@@ -315,29 +315,46 @@ pub(crate) fn frame_count(window_seconds: f64, framerate: f32) -> u64 {
     (window_seconds * f64::from(framerate)).ceil().max(0.0) as u64
 }
 
-/// 動画に書くコマの数。音は、曲の後の響きが消えるまで続くので、絵は最後のコマを止めて音の終わりまで映す。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 動画に書くコマの数。音は、曲の後の響きが消えるまで続くので、絵は最後のコマを止めて音の終わりまで映す。止める絵は、最後の
+/// コマのフェードとオートメーションを窓の終わりまで進めたもの (消えきる手前の薄い絵を止めない) で、1 度だけ描く。
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FramePlan {
     /// 描くコマ (書き出し窓の分)。
     pub body: u64,
-    /// その後に、描き直さずに続ける最後のコマ ([`EncoderWorker::repeat_last`])。
+    /// その後に、止めて映すコマ (2 つ目からは描き直さない、[`EncoderWorker::repeat_last`])。
     pub hold: u64,
+    /// 書き出し窓の終わりの拍。
+    end_beat: f64,
+    framerate: f32,
 }
 
 impl FramePlan {
     /// `audio_wav` は動画に入れる音 (無ければ窓の分だけ)。
-    pub(crate) fn new(window_seconds: f64, framerate: f32, audio_wav: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn new(window_seconds: f64, end_beat: f64, framerate: f32, audio_wav: Option<&Path>) -> Result<Self, String> {
         let body = frame_count(window_seconds, framerate);
-        let Some(wav) = audio_wav.filter(|_| body > 0) else { return Ok(Self { body, hold: 0 }) };
+        let plan = Self { body, hold: 0, end_beat, framerate };
+        let Some(wav) = audio_wav.filter(|_| body > 0) else { return Ok(plan) };
         let reader = hound::WavReader::open(wav).map_err(|e| format!("open audio wav {}: {e}", wav.display()))?;
         // 窓の端をサンプルに丸めた分 (1 サンプル) だけでは延ばさない。
         let samples = reader.duration().saturating_sub(1);
         let sound = frame_count(f64::from(samples) / f64::from(reader.spec().sample_rate.max(1)), framerate);
-        Ok(Self { body, hold: sound.saturating_sub(body) })
+        Ok(Self { hold: sound.saturating_sub(body), ..plan })
     }
 
     pub(crate) fn total(self) -> u64 {
         self.body + self.hold
+    }
+
+    /// 描くコマの数 (窓の分と、止めて映す絵の 1 コマ)。
+    pub(crate) fn drawn(self) -> u64 {
+        self.body + self.hold.min(1)
+    }
+
+    /// 描くコマ `frame` の、出力の先頭からの秒と、止めて映す絵なら窓の終わりの拍 (`VideoLayers::seek` に渡す)。
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn moment(self, frame: u64) -> (f64, Option<f64>) {
+        let last = self.body.saturating_sub(1);
+        (frame.min(last) as f64 / f64::from(self.framerate), (frame > last).then_some(self.end_beat))
     }
 }
 
@@ -1028,6 +1045,21 @@ mod tests {
                 assert_eq!(far(held, last), 0, "{what}: コマ {i} は本体の最後のコマのまま");
             }
         }
+
+        // 消えきる手前の絵を止めない。
+        let mut faded = song.clone();
+        for content in faded.clip_contents.values_mut() {
+            if let common::model::ClipContent::Video(v) = content {
+                v.events[0].fade_out_beats = 2.0;
+            }
+        }
+        write_wav(&wav, 96_000 + 24_000);
+        render_mp4_cancellable(&RenderConfig::new(&faded, &out).with_audio_wav(Some(&wav)), &false.into(), &mut |_, _| {}).unwrap();
+        let (frames, ..) = read_back(&ffmpeg, &out, (320, 240));
+        let brightest = |f: &[u8]| f.iter().copied().max().unwrap_or(0);
+        assert_eq!(frames.len(), 75);
+        assert!(brightest(&frames[59]) > 30, "前提: 描いた最後のコマには薄く残る");
+        assert!(frames[60..].iter().all(|f| brightest(f) < 20), "止めた絵は真っ黒: {}", brightest(&frames[60]));
 
         // 止めている間の中止も効き、途中のファイルを残さない。
         write_wav(&wav, 96_000 * 5);

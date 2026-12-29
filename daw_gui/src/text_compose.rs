@@ -126,7 +126,7 @@ pub fn active_text_sources_at(
             };
             let resolved = resolve_text_fields(track, song, rows, content, mod_plane);
             // 字幕は窓の間ずっと出るので、fade は窓の頭からの拍で読む (映像 / 画像 / 音と同じ式)。
-            let alpha = resolved.opacity * clip.window_fade().gain_at(local);
+            let alpha = resolved.opacity * scan.fade_gain(&clip.window_fade(), local);
             if alpha <= 0.0 {
                 continue;
             }

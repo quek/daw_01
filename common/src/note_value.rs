@@ -78,9 +78,9 @@ impl NoteValue {
 /// 1 小節の拍数 (`numerator * 4 / denominator`)。4/4 → 4、3/4 → 3、6/8 → 3。
 /// 各成分は 0 防御で `max(1)`。
 #[must_use]
-pub fn beats_per_bar(time_sig: (u8, u8)) -> f64 {
-    let num = f64::from(time_sig.0.max(1));
-    let den = f64::from(time_sig.1.max(1));
+pub fn beats_per_bar<T: Into<f64>>(time_sig: (T, T)) -> f64 {
+    let num = time_sig.0.into().max(1.0);
+    let den = time_sig.1.into().max(1.0);
     num * 4.0 / den
 }
 
