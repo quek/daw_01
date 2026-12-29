@@ -144,7 +144,7 @@ pub struct RowScan<'a, C> {
     /// `clip_beat` と同値、ランチャー行では `launch_beat + 位相`
     /// (= 計画書 §2.1 の `effective_beat`)。
     pub song_beat: f64,
-    /// フェードとオートメーションの値を、`clip_beat` より何拍先で読むか ([`RowTimeline::settling_at`]。ふだんは 0)。
+    /// フェードとオートメーションの値と歌詞の塗りを、`clip_beat` より何拍先で読むか ([`RowTimeline::settling_at`]。ふだんは 0)。
     pub ahead_beats: f64,
 }
 
@@ -163,7 +163,7 @@ impl<C> RowScan<'_, C> {
 
 impl<C> RowScan<'_, C> {
     /// 終わりが `end` の区間の中で、値を読む拍 (`at` = いまの拍。同じ座標系)。
-    fn settled(&self, at: f64, end: f64) -> f64 {
+    pub(crate) fn settled(&self, at: f64, end: f64) -> f64 {
         (at + self.ahead_beats).min(end - JUST_BEFORE_BEATS).max(at)
     }
 
@@ -230,7 +230,7 @@ impl<'a> RowTimeline<'a> {
         Self { held: Some(held), ..self }
     }
 
-    /// 何を映すか (クリップと素材のコマ) は再生位置のまま、フェードとオートメーションの値だけを、拍 `end` へ着く直前で読む。
+    /// 何を映すか (クリップと素材のコマ) は再生位置のまま、フェード・オートメーションの値と歌詞の塗りだけを、拍 `end` へ着く直前まで進める。
     /// 書き出しの最後に止めて映す絵: 終わりの時刻を丸ごと描くと、そこで終わるクリップが消え、最後のコマをそのまま止めると、
     /// フェードアウトが消えきる手前で止まる。それぞれのクリップの終わりより先は読まない。
     #[must_use]

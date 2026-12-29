@@ -317,6 +317,7 @@ pub(crate) fn frame_count(window_seconds: f64, framerate: f32) -> u64 {
 
 /// 動画に書くコマの数。音は、曲の後の響きが消えるまで続くので、絵は最後のコマを止めて音の終わりまで映す。止める絵は、最後の
 /// コマのフェードとオートメーションを窓の終わりまで進めたもの (消えきる手前の薄い絵を止めない) で、1 度だけ描く。
+/// 限界: Echo Trails の残像は、消えていく途中の絵のまま止まる (残像を消すと、フェードの無い絵からも残像が急に無くなる)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FramePlan {
     /// 描くコマ (書き出し窓の分)。
@@ -884,6 +885,55 @@ mod tests {
         assert_eq!(md.codec, "h264");
     }
 
+    /// 32x24 の画像 `path` を全面に映す、120 BPM・4 拍 (2 秒) の曲。
+    fn image_song(path: PathBuf, format: &str) -> Song {
+        let mut song = Song {
+            bpm: 120.0,
+            length_beats: 4.0,
+            video_resolution: (320, 240),
+            video_framerate: 30.0,
+            ..Song::default()
+        };
+        let src_id = song.alloc_image_source_id();
+        song.media.image_sources.insert(
+            src_id,
+            common::model::ImageSource {
+                path: common::model::ImageSourcePath::Absolute(path),
+                name: "image".into(),
+                width: 32,
+                height: 24,
+                format: format.into(),
+            },
+        );
+        let cid = song.alloc_content(
+            common::model::ClipContent::Image(common::model::ImageContent {
+                events: vec![common::model::ImageEvent {
+                    source_id: src_id,
+                    event_length_beats: 4.0,
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                    opacity: 1.0,
+                    ..common::model::ImageEvent::default()
+                }],
+            }),
+            String::new(),
+        );
+        let track_id = song.alloc_track_id();
+        let mut track = crate::app::track_with(|t| t.id = track_id);
+        let clip_id = track.alloc_clip_id();
+        track.clips.push(common::model::Clip {
+            id: clip_id,
+            start_beat: 0.0,
+            length_beats: 4.0,
+            content_id: cid,
+            ..Default::default()
+        });
+        song.tracks.push(track);
+        song
+    }
+
     /// アニメーション GIF (赤 0.5s → 青 0.5s) を置いた曲を書き出し、出来た mp4 を
     /// 読み戻して「前半は赤、後半は青、2 周目でまた赤」を確かめる。decode → フレームごとの
     /// texture → 経過秒でのフレーム選択 → 合成 → encode の全経路を通す。
@@ -902,52 +952,8 @@ mod tests {
                 enc.encode_frame(Frame::from_parts(img, 0, 0, delay)).unwrap();
             }
         }
-        // 120 BPM・4 拍 = 2 秒 (GIF 2 周)。
-        let mut song = Song {
-            bpm: 120.0,
-            length_beats: 4.0,
-            video_resolution: (320, 240),
-            video_framerate: 30.0,
-            ..Song::default()
-        };
-        let src_id = song.alloc_image_source_id();
-        song.media.image_sources.insert(
-            src_id,
-            common::model::ImageSource {
-                path: common::model::ImageSourcePath::Absolute(gif),
-                name: "anim.gif".into(),
-                width: 32,
-                height: 24,
-                format: "Gif".into(),
-            },
-        );
-        let cid = song.alloc_content(
-            common::model::ClipContent::Image(common::model::ImageContent {
-                events: vec![common::model::ImageEvent {
-                    source_id: src_id,
-                    event_length_beats: 4.0,
-                    x: 0.0,
-                    y: 0.0,
-                    w: 1.0,
-                    h: 1.0,
-                    opacity: 1.0,
-                    ..common::model::ImageEvent::default()
-                }],
-            }),
-            "anim".to_string(),
-        );
-        let track_id = song.alloc_track_id();
-        let mut track = crate::app::track_with(|t| t.id = track_id);
-        let clip_id = track.alloc_clip_id();
-        track.clips.push(common::model::Clip {
-            id: clip_id,
-            start_beat: 0.0,
-            length_beats: 4.0,
-            content_id: cid,
-            ..Default::default()
-        });
-        song.tracks.push(track);
-
+        // 2 秒なので GIF は 2 周。
+        let song = image_song(gif, "Gif");
         let out_mp4 = dir.path().join("out.mp4");
         if let Err(e) = render_mp4(&RenderConfig::new(&song, &out_mp4)) {
             eprintln!("animated gif export: encoder unavailable ({e}); skipping");
@@ -1060,6 +1066,32 @@ mod tests {
         assert_eq!(frames.len(), 75);
         assert!(brightest(&frames[59]) > 30, "前提: 描いた最後のコマには薄く残る");
         assert!(frames[60..].iter().all(|f| brightest(f) < 20), "止めた絵は真っ黒: {}", brightest(&frames[60]));
+
+        // 変調で消える絵も、終わりちょうどに次の周の頭へ戻った値を拾わない。
+        let white = dir.path().join("white.png");
+        image::RgbaImage::from_pixel(32, 24, image::Rgba([255; 4])).save(&white).unwrap();
+        let mut modulated = image_song(white, "Png");
+        for content in modulated.clip_contents.values_mut() {
+            if let common::model::ClipContent::Image(i) = content {
+                i.events[0].opacity = 0.0;
+            }
+        }
+        let opacity = common::model::AutomationTarget::ImageBuiltin(common::model::ImageBuiltinParam::Opacity);
+        modulated.tracks[0].mod_routings.push(common::model::ModRouting {
+            id: 1,
+            target: opacity,
+            source_id: 7,
+            depth: 1.0,
+            polarity: common::model::Polarity::Unipolar,
+            enabled: true,
+        });
+        let mut baked = common::mod_sidecar::ModEnvSidecar::new(vec![7]);
+        [(0.0, 1.0), (3.98, 0.0), (4.0, 1.0)].iter().for_each(|&(beat, v)| baked.push(beat, &[v]));
+        baked.write(&common::mod_sidecar::ModEnvSidecar::sidecar_path(&wav)).unwrap();
+        render_mp4_cancellable(&RenderConfig::new(&modulated, &out).with_audio_wav(Some(&wav)), &false.into(), &mut |_, _| {}).unwrap();
+        let (frames, ..) = read_back(&ffmpeg, &out, (320, 240));
+        assert!(brightest(&frames[59]) > 200, "前提: 描いた最後のコマには映る");
+        assert!(frames[60..].iter().all(|f| brightest(f) < 20), "止めた絵は消えたまま: {}", brightest(&frames[60]));
 
         // 止めている間の中止も効き、途中のファイルを残さない。
         write_wav(&wav, 96_000 * 5);

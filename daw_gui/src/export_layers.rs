@@ -153,7 +153,10 @@ impl VideoLayers {
         let playhead_beat = self.beat_at(frame_secs);
         (self.frame_secs, self.frame_beat, self.settle) = (frame_secs, playhead_beat, settle);
         // docs/plan_modulation.md §7: 焼いた follower env をこのフレームの拍で引く (live と同じ合成)。
-        self.mod_sidecar.sample_at(settle.map_or(playhead_beat, |end| end.max(playhead_beat)), &mut self.mod_plane_buf);
+        match settle {
+            Some(end) => self.mod_sidecar.sample_before(end, &mut self.mod_plane_buf),
+            None => self.mod_sidecar.sample_at(playhead_beat, &mut self.mod_plane_buf),
+        }
         // r.md #87 (計画書 Q9 / §2.5): 書き出しは「範囲の先頭で今の `Track.launcher` を一斉に撃った」
         // 状態から始まり、フォローアクションの遷移列は sidecar が持つ (音と絵が同じ走行を見る)。
         self.launcher_sidecar.sample_at(playhead_beat, &mut self.launcher_states_buf);
