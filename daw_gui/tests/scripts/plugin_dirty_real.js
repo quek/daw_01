@@ -1,5 +1,5 @@
 // r.md #160: 実物の VST3 で、plugin の中だけの変更を「未保存」として扱う 2 段のうち、実物でしか分からない
-// ところを確かめる。daw_gui --script で headless 実行。harness: daw_gui/tests/plugin_dirty_real_vst3.rs
+// ところを確かめる。daw_gui --script で headless 実行。harness: daw_gui/tests/real/plugin_dirty_real_vst3.rs
 // (--arg plugin=<.vst3 のパス>)。
 //
 //   1. 開いただけ / 再生しただけでは未保存にならない (読み込みの state 復元や再生で、plugin が

@@ -1,4 +1,4 @@
-// r.md #156: オーディオ入力の録音を実プロセスで一周させる。`tests/audio_rec_smoke.rs` が段ごとに呼ぶ:
+// r.md #156: オーディオ入力の録音を実プロセスで一周させる。`tests/launch/audio_rec_smoke.rs` が段ごとに呼ぶ:
 //
 //   target/debug/daw_gui --script daw_gui/tests/scripts/audio_rec.js --arg stage=<段> ...
 //

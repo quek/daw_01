@@ -1,5 +1,5 @@
 // プラグインのエディタが映る画面の書き出し (`docs/plan_daw_screen_mv.md` §5.6)。絵の検査は
-// tests/screen_export_editor.rs。`--arg out=<dir>`、`--arg plugin=<JSON: {format, path, id}>`、
+// tests/wayland/screen_export_editor.rs。`--arg out=<dir>`、`--arg plugin=<JSON: {format, path, id}>`、
 // `--arg param=<4 拍で動かす param の名前>`、`--arg to=<その値>` (省くと最大)。
 const { out, param, to } = daw.scriptArgs;
 const plugin = JSON.parse(daw.scriptArgs.plugin);

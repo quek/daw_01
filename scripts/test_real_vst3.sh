@@ -12,11 +12,11 @@
 # (2026-05〜10、音源の入れ口が no-op になって書き出しが全部無音のまま、env だけ渡して回す手順で
 # 誰も気付かなかった)。だから回し方をここ 1 か所に持つ:
 #   - 対象の検査と env の対応は **ソースから導く** (`DAW01_TEST_VST3_*` を参照する
-#     daw_gui/tests/*.rs)。手で列挙しない — 検査が増減した瞬間に静かにずれる。
+#     daw_gui/tests/real/ のモジュール)。手で列挙しない — 検査が増減した瞬間に静かにずれる。
 #   - 既定 (`make test-real-vst3`): env が 1 つでも欠けていれば **落ちる**。
 #   - `--if-configured` (`make test` の最後): env のある検査だけ回し、回さなかった検査と
 #     足りない env を **必ず表示する** (黙って通さない)。
-#   - 検査の側も、走ったのに env が無ければ panic する (`daw_gui/tests/real_vst3_support`)。
+#   - 検査の側も、走ったのに env が無ければ panic する (`daw_gui/tests/real/vst3.rs`)。
 #
 # env は make の引数でもシェルの環境変数でも渡せる: `make test-real-vst3 DAW01_TEST_VST3_MCENTER=<path> ...`。
 #
@@ -35,19 +35,19 @@ esac
 
 cd "$(dirname "$0")/.."
 
-targets=()
+filters=()
 missing=()
 # `grep -o` は複数ファイルに対して `path:一致` を並べる。sort -u で (検査, env) 1 組 1 行。
-pairs="$(grep -o 'DAW01_TEST_VST3_[A-Z0-9_]*' daw_gui/tests/*.rs | sort -u || true)"
+pairs="$(grep -o 'DAW01_TEST_VST3_[A-Z0-9_]*' daw_gui/tests/real/*.rs | sort -u || true)"
 if [ -z "$pairs" ]; then
     # 導出が空 = 検査の改名・移動で基準が外れた。0 件を「回すものが無い」と読まない。
-    echo "ERROR: DAW01_TEST_VST3_* を参照する検査が daw_gui/tests/*.rs に見つかりません (この script の導出が古い)" >&2
+    echo "ERROR: DAW01_TEST_VST3_* を参照する検査が daw_gui/tests/real/*.rs に見つかりません (この script の導出が古い)" >&2
     exit 1
 fi
 while IFS=: read -r file var; do
     name="$(basename "$file" .rs)"
     if [ -n "${!var:-}" ]; then
-        targets+=(--test "$name")
+        filters+=("$name::")
     else
         missing+=("$name ($var)")
     fi
@@ -63,7 +63,7 @@ if [ "${#missing[@]}" -gt 0 ]; then
         echo "test-real-vst3: 回していない (env 未設定): $m — 回し方は make test-real-vst3 <env>=<.vst3 のパス>"
     done
 fi
-if [ "${#targets[@]}" -eq 0 ]; then
+if [ "${#filters[@]}" -eq 0 ]; then
     exit 0
 fi
-exec cargo test -p daw_gui --features daw_gui/script "${targets[@]}" -- --ignored
+exec cargo test -p daw_gui --features daw_gui/script --test real -- --ignored "${filters[@]}"

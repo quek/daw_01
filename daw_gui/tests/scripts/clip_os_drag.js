@@ -1,4 +1,4 @@
-// アレンジのクリップを OS のファイルドラッグで運ぶ検査の daw_gui 側 (harness: daw_gui/tests/wayland_dnd.rs)。
+// アレンジのクリップを OS のファイルドラッグで運ぶ検査の daw_gui 側 (harness: daw_gui/tests/wayland/wayland_dnd.rs)。
 // 1 クリップの song を開き、クリップの位置が変わるたびに log へ出す。止めるのは harness。
 const event = {
   source_id: 1, event_start_in_clip_beats: 0.0, event_length_beats: 4.0, source_start_frames: 0, source_end_frames: 4800,

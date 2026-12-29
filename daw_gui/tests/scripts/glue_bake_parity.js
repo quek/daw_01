@@ -1,5 +1,5 @@
 // `J` (Glue) の焼き込みが音を変えないことを測る (docs/plan_glue_bake.md §3)。
-// harness: daw_gui/tests/glue_bake_parity.rs (サイン波 WAV を書いて --arg wav= で渡す)。
+// harness: daw_gui/tests/launch/glue_bake_parity.rs (サイン波 WAV を書いて --arg wav= で渡す)。
 //
 // flow:
 //   1. サイン波 WAV を 2 クリップ (0..2 拍 / 2..4 拍) に分けて並べた song を load。

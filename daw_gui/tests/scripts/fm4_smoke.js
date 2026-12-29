@@ -1,5 +1,5 @@
 // 内蔵 FM シンセ (builtin://daw_01.fm4) を DAW の全経路で鳴らす。daw_gui --script で headless 実行。
-// harness: daw_gui/tests/fm4_smoke.rs (書き出した WAV の判定はそちら)。
+// harness: daw_gui/tests/launch/fm4_smoke.rs (書き出した WAV の判定はそちら)。
 //
 //   <output>          既定の音
 //   <output>.edit.wav つまみ (OP2 Level = 変調の深さ) を 0 にした音

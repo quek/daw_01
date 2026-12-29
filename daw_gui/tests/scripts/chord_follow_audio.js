@@ -1,5 +1,5 @@
 // r.md #157 (`docs/plan_chord_track.md` §3.2): オーディオクリップのコードトラックへの追従を、daw_audio の
-// 書き出しまで通して確かめる。harness: daw_gui/tests/chord_follow_audio.rs (440 Hz のサイン波 WAV を書いて
+// 書き出しまで通して確かめる。harness: daw_gui/tests/launch/chord_follow_audio.rs (440 Hz のサイン波 WAV を書いて
 // --arg wav= / dir= で渡し、書き出した WAV の区間ごとの音程を測る)。
 //
 // コード: C [0,4) / F [4,8) / A [8,12) 拍 (120 BPM で 2 秒ずつ)。トラックは平行移動で追従する。

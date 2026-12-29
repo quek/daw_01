@@ -2,7 +2,7 @@
 //! 個々のフェーズの中身は同ディレクトリの兄弟モジュールが持つ。
 //!
 //! **この並び順は不変条件**: `Scene.primitives` は push 順 = z 順なので
-//! (`daw_gui/tests/arr_widget.rs` の描画順テスト)、 `render::dispatch` →
+//! (`daw_gui/tests/ui/arr_widget.rs` の描画順テスト)、 `render::dispatch` →
 //! `release::commit_releases` → `header::draw_rows` の順を入れ替えると視覚 regression に
 //! なる (build / test / clippy をすり抜ける種類の壊れ方)。 `arr_widget.rs` の
 //! `heavy_lanes_bg_is_drawn_before_header_rows` が機械的に止める。

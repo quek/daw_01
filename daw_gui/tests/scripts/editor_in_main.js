@@ -1,4 +1,4 @@
-// プラグインのエディタを 別の窓 ⇄ 本体の中 と行き来させる (`daw_gui/tests/editor_in_main.rs` が絵を見る)。
+// プラグインのエディタを 別の窓 ⇄ 本体の中 と行き来させる (`daw_gui/tests/wayland/editor_in_main.rs` が絵を見る)。
 // `--arg plugins=<JSON: [{format, path, id}]>`。1 行出すごとに `hold` ms 待つ
 // (`main1` の後だけは、検査が操作する `operate` ms)。`--arg fm4=1` で、最初のトラックに内蔵シンセ FM4 も挿す。
 const args = daw.scriptArgs;
