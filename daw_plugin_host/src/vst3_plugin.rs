@@ -43,9 +43,10 @@ use vst3::{
     },
 };
 
+use crate::audio_thread::as_audio_thread;
 use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, IdleRate, LoadedPlugin, NoteTransition,
-    ResizableProbe, TimedNoteEvent,
+    Processing, ResizableProbe, TimedNoteEvent,
 };
 use crate::process_scaffold::{
     self, TransportBlock, alloc_planar, alloc_planar_ports, copy_aux_inputs_planar,
@@ -74,7 +75,7 @@ pub struct Vst3AudioHalf {
     /// (possibly unloaded) DSO.
     audio_raw: *mut IAudioProcessor,
     /// Defensive gate mirroring the main half's `processing` flag.
-    processing: bool,
+    processing: Processing,
     sample_rate: f64,
     input_channels: u32,
     output_channels: u32,
@@ -129,6 +130,27 @@ pub struct Vst3AudioHalf {
 // exclusive-access windows; ComWrapper fields are host-owned Rust objects.
 unsafe impl Send for Vst3AudioHalf {}
 
+impl Vst3AudioHalf {
+    /// `ivstaudioprocessor.h` の `setProcessing`: 処理の thread から呼んでよい。
+    fn tell_processing(&self, on: u8) {
+        // SAFETY: `process()` と同じ (dispatch の間、`audio_raw` は生きている)。
+        if let Some(audio) = unsafe { ComRef::<IAudioProcessor>::from_raw(self.audio_raw) } {
+            as_audio_thread(|| unsafe { audio.setProcessing(on) });
+        }
+    }
+
+    /// 休んでいれば、処理を始める。
+    fn wake(&mut self) -> Result<()> {
+        anyhow::ensure!(self.processing != Processing::Stopped, "VST3 plugin not processing");
+        if self.processing == Processing::Resting {
+            // 断るのは `start_processing` で見てある (`kNotImplemented` は、いつでも処理できる物)。
+            self.tell_processing(1);
+            self.processing = Processing::Running;
+        }
+        Ok(())
+    }
+}
+
 impl AudioProcessorHalf for Vst3AudioHalf {
     fn process(
         &mut self,
@@ -139,7 +161,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
         transport: &crate::plugin_instance::TransportContext,
     ) -> Result<i32> {
-        anyhow::ensure!(self.processing, "VST3 plugin not processing");
+        self.wake()?;
         if self.ara_idle {
             // region の無い ARA instance は呼ばずに無音を返す (`AudioProcessorHalf::set_ara_idle`)。
             let n = frames as usize;
@@ -397,8 +419,22 @@ impl AudioProcessorHalf for Vst3AudioHalf {
     }
 
     fn set_processing(&mut self, on: bool) {
-        self.processing = on;
+        self.processing = on.into();
         self.collected_out_notes.forget_sounding();
+    }
+
+    fn rest(&mut self) {
+        if self.processing != Processing::Running {
+            return;
+        }
+        // `ivstaudioprocessor.h`: 「this could be used to reset some buffers (like Delay line or Reverb)」。
+        self.tell_processing(0);
+        self.collected_out_notes.forget_sounding();
+        self.processing = Processing::Resting;
+    }
+
+    fn resting(&self) -> bool {
+        self.processing == Processing::Resting
     }
 }
 
@@ -568,7 +604,7 @@ impl Vst3Plugin {
 
         let audio_half = AudioHalf::new(Box::new(Vst3AudioHalf {
             audio_raw: audio.as_ptr(),
-            processing: false,
+            processing: Processing::Stopped,
             sample_rate: 0.0,
             input_channels,
             output_channels,
@@ -914,11 +950,7 @@ impl Drop for Vst3Plugin {
         // `*mut IPlugView` を指し、(b) 閉じる順も踏めない。CLAP 側 (`ClapPlugin::drop`) と同じく契約を 1 箇所に集約する。
         LoadedPlugin::gui_destroy(self);
         self.component_handler.unbind();
-        if self.processing {
-            unsafe {
-                self.audio.setProcessing(0);
-            }
-        }
+        LoadedPlugin::stop_processing(self);
         if self.active {
             unsafe {
                 self.component.setActive(0);
@@ -1149,8 +1181,9 @@ impl LoadedPlugin for Vst3Plugin {
         if !self.processing {
             return;
         }
-        unsafe {
-            self.audio.setProcessing(0);
+        // SAFETY: quiesced window.
+        if !unsafe { self.audio_half_mut().resting() } {
+            unsafe { self.audio.setProcessing(0) };
         }
         self.processing = false;
         // SAFETY: quiesced window.

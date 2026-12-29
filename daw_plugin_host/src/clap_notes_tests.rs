@@ -88,3 +88,54 @@ fn notes_go_in_and_out_in_the_dialect_of_the_plugin() {
     assert_eq!(heard[0], (CLAP_EVENT_NOTE_ON, None));
     assert_eq!(back, [(true, 7, 60), (false, 7, 60)]);
 }
+
+thread_local! {
+    static CALLS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+fn called(name: &'static str) {
+    assert!(crate::audio_thread::is_audio_thread(), "{name} は [audio-thread]");
+    CALLS.with_borrow_mut(|c| c.push(name));
+}
+
+unsafe extern "C" fn start(_: *const clap_plugin) -> bool {
+    called("start");
+    true
+}
+
+unsafe extern "C" fn stop(_: *const clap_plugin) {
+    called("stop");
+}
+
+unsafe extern "C" fn reset(_: *const clap_plugin) {
+    called("reset");
+}
+
+unsafe extern "C" fn run(_: *const clap_plugin, _: *const clap_process) -> clap_process_status {
+    called("process");
+    CLAP_PROCESS_CONTINUE
+}
+
+static RESTFUL: clap_plugin =
+    clap_plugin { start_processing: Some(start), stop_processing: Some(stop), reset: Some(reset), process: Some(run), get_extension: Some(extension), ..PLUGIN };
+
+/// 休ませるときは溜めた音を捨てさせてから止め、次の `process()` で始める。休んだまま止めても、2 度は止めない。
+#[test]
+fn a_resting_plugin_starts_again_with_the_next_block() {
+    let mut plugin = ClapPlugin::load(clap_module(&RESTFUL), Path::new("test.clap"), "", HostCallbacks::noop()).unwrap();
+    plugin.activate(48_000.0, 1, 64).unwrap();
+    plugin.start_processing().unwrap();
+    let half = plugin.audio_half();
+    // SAFETY: このスレッドしか触らない。
+    let half = || unsafe { half.get() };
+    let run = || crate::audio_thread::as_audio_thread(|| half().process(64, &[], &[], &[], &[], &stopped())).unwrap();
+    run();
+    (0..2).for_each(|_| half().rest());
+    run();
+    run();
+    half().rest();
+    plugin.stop_processing();
+    assert_eq!(CALLS.take(), ["start", "process", "reset", "stop", "start", "process", "process", "reset", "stop"]);
+    plugin.start_processing().unwrap();
+    assert_eq!(CALLS.take(), ["start"]);
+}

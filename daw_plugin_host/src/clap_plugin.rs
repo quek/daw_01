@@ -57,7 +57,7 @@ use crate::clap_ports::{
 };
 use crate::module_cache::{ClapModule, ModuleCache};
 use crate::plugin_instance::{
-    AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, LoadedPlugin,
+    AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, LoadedPlugin, Processing,
     ResizableProbe, TimedNoteEvent,
 };
 use crate::process_scaffold::{
@@ -77,7 +77,7 @@ pub struct ClapAudioHalf {
     /// Defensive gate mirroring the main half's `processing` lifecycle flag
     /// (master lives on the main half; this copy is updated via
     /// `set_processing` inside quiesced windows).
-    processing: bool,
+    processing: Processing,
     input_channels: u32,
     output_channels: u32,
     aux_input_channels: Vec<u32>,
@@ -127,6 +127,19 @@ pub struct ClapAudioHalf {
 // plain owned data.
 unsafe impl Send for ClapAudioHalf {}
 
+impl ClapAudioHalf {
+    /// 休んでいれば、処理を始める。
+    fn wake(&mut self) -> Result<()> {
+        anyhow::ensure!(self.processing != Processing::Stopped, "plugin not processing");
+        if self.processing == Processing::Resting {
+            let start = unsafe { (*self.plugin).start_processing }.context("plugin.start_processing is null")?;
+            anyhow::ensure!(as_audio_thread(|| unsafe { start(self.plugin) }), "plugin.start_processing returned false");
+            self.processing = Processing::Running;
+        }
+        Ok(())
+    }
+}
+
 impl AudioProcessorHalf for ClapAudioHalf {
     fn process(
         &mut self,
@@ -137,7 +150,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
         aux_inputs: &[crate::plugin_instance::AuxInputBuf<'_>],
         transport: &crate::plugin_instance::TransportContext,
     ) -> Result<i32> {
-        anyhow::ensure!(self.processing, "plugin not processing");
+        self.wake()?;
         if self.ara_idle {
             // region の無い ARA instance は呼ばずに無音を返す (`AudioProcessorHalf::set_ara_idle`)。
             let n = frames as usize;
@@ -384,8 +397,22 @@ impl AudioProcessorHalf for ClapAudioHalf {
         self.params.set_bases(values);
     }
 
+    fn rest(&mut self) {
+        if self.processing != Processing::Running {
+            return;
+        }
+        let (reset, stop) = unsafe { ((*self.plugin).reset, (*self.plugin).stop_processing) };
+        as_audio_thread(|| [reset, stop].into_iter().flatten().for_each(|f| unsafe { f(self.plugin) }));
+        self.collected_out_notes.forget_sounding();
+        self.processing = Processing::Resting;
+    }
+
+    fn resting(&self) -> bool {
+        self.processing == Processing::Resting
+    }
+
     fn set_processing(&mut self, on: bool) {
-        self.processing = on;
+        self.processing = on.into();
         self.collected_out_notes.forget_sounding();
     }
 }
@@ -613,7 +640,7 @@ impl ClapPlugin {
 
         let audio = AudioHalf::new(Box::new(ClapAudioHalf {
             plugin: plugin_ptr,
-            processing: false,
+            processing: Processing::Stopped,
             input_channels,
             output_channels,
             aux_input_channels,
@@ -804,7 +831,9 @@ impl LoadedPlugin for ClapPlugin {
         if !self.processing {
             return;
         }
-        if let Some(stop) = unsafe { (*self.plugin).stop_processing } {
+        // SAFETY: quiesced window.
+        let resting = unsafe { self.audio_half_mut().resting() };
+        if let Some(stop) = unsafe { (*self.plugin).stop_processing }.filter(|_| !resting) {
             as_audio_thread(|| unsafe { stop(self.plugin) });
         }
         self.processing = false;

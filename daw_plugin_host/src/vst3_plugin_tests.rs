@@ -484,3 +484,26 @@ fn the_tail_length_is_asked_again_before_a_render() {
     let reinit = PluginCommand::ReinitAllPlugins { project: Some(ProjectKey(1)), request: 1 };
     assert_eq!(tails(&mut host, reinit), [TailLength::Endless]);
 }
+
+/// 休ませるときに 1 度だけ処理の終わりを知らせ、次の `process()` で始める。休んだまま止めても、2 度は知らせない。
+#[test]
+fn a_resting_plugin_starts_again_with_the_next_block() {
+    let model = Model::with_params(1);
+    let mut plugin = split_plugin(&model);
+    let said = |model: &Model| std::mem::take(&mut *model.processing.borrow_mut());
+    said(&model);
+    let half = plugin.audio_half();
+    // SAFETY: このスレッドしか触らない。
+    let rest = || (0..2).for_each(|_| unsafe { half.get() }.rest());
+    rest();
+    assert_eq!(said(&model), [false]);
+    process(&plugin, 64);
+    process(&plugin, 64);
+    assert_eq!(said(&model), [true]);
+    rest();
+    plugin.stop_processing();
+    assert_eq!(said(&model), [false]);
+    plugin.start_processing().unwrap();
+    process(&plugin, 64);
+    assert_eq!(said(&model), [true]);
+}

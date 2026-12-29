@@ -121,6 +121,8 @@ pub struct Model {
     /// `setupProcessing` に届いた `processMode` と、`process()` の `processMode` が食い違った回数。
     pub modes: RefCell<Vec<int32>>,
     pub mode_mismatches: Cell<usize>,
+    /// `setProcessing` に届いた値。
+    pub processing: RefCell<Vec<bool>>,
     /// ホストから受けた `IComponentHandler`。
     pub handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
@@ -293,7 +295,8 @@ impl<I> IAudioProcessorTrait for Fake<I> {
         kResultOk
     }
 
-    unsafe fn setProcessing(&self, _state: TBool) -> tresult {
+    unsafe fn setProcessing(&self, state: TBool) -> tresult {
+        self.model.processing.borrow_mut().push(state != 0);
         kResultOk
     }
 

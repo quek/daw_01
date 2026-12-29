@@ -13,6 +13,7 @@
 #![allow(unused_imports)]
 
 pub mod band_split;
+pub mod bypass;
 mod compile;
 mod delay_line;
 pub mod execute;

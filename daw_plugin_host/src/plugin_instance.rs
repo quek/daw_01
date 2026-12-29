@@ -525,6 +525,14 @@ pub trait AudioProcessorHalf: Send {
     /// 返す — 判定は「state の取り直しごとに 1 回」しか立たないので、落とすと未保存の印が立たない。
     fn retry_out_user_edit(&mut self) {}
 
+    /// 溜めた音を捨てさせ、処理を止めたと伝える (audio thread)。次の `process()` が起こす。LV2 と builtin には、この口が無い。
+    fn rest(&mut self) {}
+
+    /// [`Self::rest`] で休んでいる (処理を止めたとは、もう伝えてある)。
+    fn resting(&self) -> bool {
+        false
+    }
+
     // --- lifecycle hooks (plugin-main thread, quiesced window のみ) ------
 
     /// (Re)allocate the process buffers for the new activation params.
@@ -559,6 +567,23 @@ pub trait AudioProcessorHalf: Send {
     /// Mirror of the main half's processing gate (defensive check inside
     /// `process()`). Quiesced window のみ。
     fn set_processing(&mut self, _on: bool) {}
+}
+
+/// audio half から見た、処理の開始 / 停止の状態。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Processing {
+    /// main half が始めていない・止めた。
+    #[default]
+    Stopped,
+    Running,
+    /// [`AudioProcessorHalf::rest`] で止めた。
+    Resting,
+}
+
+impl From<bool> for Processing {
+    fn from(on: bool) -> Self {
+        if on { Self::Running } else { Self::Stopped }
+    }
 }
 
 /// Shared cell that owns the [`AudioProcessorHalf`] allocation. The worker

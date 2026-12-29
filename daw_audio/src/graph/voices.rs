@@ -158,7 +158,7 @@ impl VoiceTable {
     /// 渡す。`path` = ノートが今ここへ来る経路。
     pub fn hear(&mut self, path: u64, now_secs: f64, mut off: impl FnMut(&Voice)) {
         if self.heard_path != path {
-            self.lose_all(now_secs);
+            self.let_go(now_secs);
             self.heard_path = path;
         }
         for v in &mut self.voices[..self.len] {
@@ -187,7 +187,7 @@ impl VoiceTable {
             return;
         }
         if self.heard_path != path {
-            self.lose_all(now_secs);
+            self.let_go(now_secs);
             return;
         }
         for ev in events {
@@ -207,8 +207,13 @@ impl VoiceTable {
         self.heard_path = AWAY;
     }
 
-    /// 押している全ノートの note-off を「届いていない」にする。
-    fn lose_all(&mut self, now_secs: f64) {
+    /// 押したままのノートがあるか。
+    pub fn holds(&self) -> bool {
+        self.iter().any(|v| v.off_secs.is_none())
+    }
+
+    /// 押している全ノートの note-off を「届いていない」にする (次の [`Self::hear`] が送る)。
+    pub fn let_go(&mut self, now_secs: f64) {
         for v in self.voices[..self.len].iter_mut().filter(|v| v.off_secs.is_none()) {
             (v.off_secs, v.unheard) = (Some(now_secs), true);
             self.any_unheard = true;

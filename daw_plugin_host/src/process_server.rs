@@ -997,6 +997,13 @@ fn run_worker(
         // half に `&mut` を発行しない (AudioHalf の契約)。
         let plugin = unsafe { entry.audio.get() };
         let pd = unsafe { &mut *entry.process_data };
+        if pd.run != common::process_data::RUN_PROCESS {
+            plugin.rest();
+            if pd.run == common::process_data::RUN_REST {
+                guard.processed = true;
+                continue;
+            }
+        }
         // shmem 由来の `frames` を clamp (信頼境界の外なので防御)。
         let n = (pd.frames as usize).min(common::process_data::MAX_FRAMES);
         let frames = n as u32;
@@ -1450,8 +1457,9 @@ mod tests {
         }
     }
 
-    /// 0.5 を出す half。`true` の間は失敗する。
-    struct ToneHalf(Arc<AtomicBool>);
+    /// 0.5 を出す half。`true` の間は失敗する。`1` = 休まされた回数、`2` = 処理した回数。
+    #[derive(Clone, Default)]
+    struct ToneHalf(Arc<AtomicBool>, Arc<AtomicU64>, Arc<AtomicU64>);
     impl crate::plugin_instance::AudioProcessorHalf for ToneHalf {
         fn process(
             &mut self,
@@ -1463,7 +1471,11 @@ mod tests {
             _transport: &crate::plugin_instance::TransportContext,
         ) -> Result<i32> {
             anyhow::ensure!(!self.0.load(Ordering::SeqCst), "失敗");
+            self.2.fetch_add(1, Ordering::SeqCst);
             Ok(0)
+        }
+        fn rest(&mut self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
         }
         fn output_buffer(&self, _channel: usize) -> Option<&[f32]> {
             Some(&[0.5; 64])
@@ -1471,9 +1483,10 @@ mod tests {
         fn drain_out_notes_into(&mut self, _out: &mut Vec<TimedNoteEvent>) {}
     }
 
-    /// 失敗した回と、registry に居ない回は「処理していない」と答える (audio 側が前の回の音を使わない)。
+    /// 失敗した回と、registry に居ない回は「処理していない」と答える (audio 側が前の回の音を使わない)。休ませる依頼では処理しない。
     #[test]
-    fn a_failed_or_missing_plugin_is_answered_as_unprocessed() {
+    fn each_request_is_answered_by_what_the_plugin_did() {
+        use common::process_data::{RUN_FRESH, RUN_PROCESS, RUN_REST};
         use common::plugin_ref::DispatchOutcome;
         const TOKEN: InstanceToken = InstanceToken(5);
         let tag = format!("daw01_test_ps_worker_{}", std::process::id());
@@ -1482,10 +1495,12 @@ mod tests {
         let shutdown = Arc::new(AtomicBool::new(false));
         let registry = PluginRegistry::default();
         let inbox = registry.attach_workers(1).pop().expect("inbox");
-        let fails = Arc::new(AtomicBool::new(false));
+        let half = ToneHalf::default();
+        let ToneHalf(fails, rests, blocks) = half.clone();
         let mut pd = Box::new(common::process_data::ProcessData::empty());
         pd.frames = 64;
-        let entry = PluginEntry { audio: AudioHalf::new(Box::new(ToneHalf(Arc::clone(&fails)))), process_data: &raw mut *pd, ..null_entry(5) };
+        let pd_ptr = &raw mut *pd;
+        let entry = PluginEntry { audio: AudioHalf::new(Box::new(half)), process_data: pd_ptr, ..null_entry(5) };
         registry_insert(&registry, TOKEN, entry);
         let worker = {
             let (bridge, shutdown, wake, done) = (Arc::clone(&bridge), Arc::clone(&shutdown), Arc::clone(&wake), Arc::clone(&done));
@@ -1499,6 +1514,13 @@ mod tests {
         assert_eq!(run(), DispatchOutcome::Skipped, "失敗した");
         fails.store(false, Ordering::SeqCst);
         assert_eq!(run(), DispatchOutcome::Done);
+        let before = blocks.load(Ordering::SeqCst);
+        for (run_kind, rested, processed) in [(RUN_REST, 1, 0), (RUN_FRESH, 2, 1), (RUN_PROCESS, 2, 2)] {
+            // SAFETY: 依頼の間でないので、触るのはこのスレッドだけ。
+            unsafe { (*pd_ptr).run = run_kind };
+            assert_eq!(run(), DispatchOutcome::Done);
+            assert_eq!((rests.load(Ordering::SeqCst), blocks.load(Ordering::SeqCst) - before), (rested, processed));
+        }
         let _detached = registry_remove(&registry, TOKEN);
         assert_eq!(run(), DispatchOutcome::Skipped, "外れている");
         shutdown.store(true, Ordering::SeqCst);
