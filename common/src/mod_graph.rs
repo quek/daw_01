@@ -628,8 +628,9 @@ pub struct ModRuntime {
     value: Vec<f32>,
     prev: Vec<f32>,
     heads: Vec<SlotHead>,
-    /// [`Reseed::KeepAudio`] の退避 (位相, `prev`)。
+    /// [`Reseed::Keep`] の退避 (位相, `prev`) と、表のとおりに鳴っていないもの。
     kept: Vec<(f64, f32)>,
+    detached: handover::Detached,
     /// envelope follower の出力 (engine ring が `set_follower` で書く)。
     follower: Vec<f32>,
     /// r.md #117: `Note` 起点のソースの最新ノートの起点 (engine が `set_note_anchor` で書く)。
@@ -668,6 +669,7 @@ impl ModRuntime {
         self.heads.resize(n, (0.0, 0.0));
         self.kept.clear();
         self.kept.resize(n, (0.0, 0.0));
+        self.detached.resize(plan);
         self.follower.clear();
         self.follower.resize(n, 0.0);
         self.note_anchor.clear();
@@ -1125,8 +1127,9 @@ fn walk(
 pub enum Reseed {
     /// 再生位置が変わった: 閉形式でシードし直す。
     All,
-    /// 再生はそのまま続いていて、位相表だけが届いた: いまの位相のまま (シードし直すと音が跳ぶ)。
-    KeepAudio,
+    /// 再生はそのまま続いていて、位相表だけが届いた: いまの位相のまま (シードし直すと音が跳ぶ)。表のとおりに鳴って
+    /// いないソース ([`ModRuntime::detach`]) も同じ。
+    Keep,
 }
 
 /// **locate (シーク / ループ折返し / 再生開始 / 位相表の到着) で位相を張り直す唯一の口。**
@@ -1184,13 +1187,13 @@ pub fn locate(
     let (beat, secs) = (end.beat, end.secs);
     // Audio tier は replay で再現できない (音に依存する)。
     for (slot, node) in plan.nodes.iter().enumerate() {
-        if node.tier == ModTier::Audio
-            && let Some(rate) = rt.rate_now(node, slot)
-        {
-            match reseed {
-                Reseed::All => rt.phase[slot] = cycle_pos(&rate, rt.time_for(node, slot, beat, secs), &node.retrigger),
-                Reseed::KeepAudio => (rt.phase[slot], rt.prev[slot]) = rt.kept[slot],
+        let audio = node.tier == ModTier::Audio;
+        match (reseed, rt.rate_now(node, slot)) {
+            (Reseed::Keep, _) => rt.keep_detached(slot, audio),
+            (Reseed::All, Some(rate)) if audio => {
+                rt.phase[slot] = cycle_pos(&rate, rt.time_for(node, slot, beat, secs), &node.retrigger);
             }
+            _ => {}
         }
     }
     rt.next_tick = target_tick;
