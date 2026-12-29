@@ -197,7 +197,7 @@ impl AppData {
     /// 音が出なくなった plugin ([`PluginProblem::is_lost`]) が鳴る所に残っている間も始めない: 描いても、その音が抜けたものが
     /// 出来上がる。最初から読み込めていない plugin のある曲は始める (インスペクタと開いたときの一覧に出ている)。
     ///
-    /// 描く間は曲に書けないので、歌詞の帯に打ちかけの字もここで書いておく。
+    /// 描く間は曲に書けないので、歌詞の欄に打ちかけの字もここで書いておく。
     pub(crate) fn refuse_render(&mut self, what: &str) -> bool {
         self.write_typed_lyric();
         let busy = if let Some(render) = &self.cur.transport.pending_render {

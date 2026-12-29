@@ -85,7 +85,7 @@ impl AppData {
     }
 
     /// 画面で掴んでいるものを、すべていま離したことにする (タブを離れるとき: 離した知らせは、次に出たタブへ届く)。
-    /// プラグインの窓で掴んでいるものは、その窓の知らせで離れる。歌詞の帯に打ちかけの字は、曲に書く。
+    /// プラグインの窓で掴んでいるものは、その窓の知らせで離れる。歌詞の欄に打ちかけの字は、曲に書く。
     pub(crate) fn let_go_of_controls(&mut self) {
         crate::view::scrub_gesture::close(self);
         self.write_typed_lyric();

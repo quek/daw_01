@@ -1,4 +1,5 @@
-//! 歌詞の帯 (`widgets/piano_roll/lyric_strip`) で開いている入力欄 (`docs/plan_lyric_strip.md` §6)。
+//! 歌詞の帯 (`widgets/piano_roll/lyric_strip`) と歌詞タブ (`view/lyric_sheet_tab`) で開いている入力欄
+//! (`docs/plan_lyric_strip.md` §6)。
 //!
 //! 打っている文をここにも写す: 欄が描かれなくなる操作 (キーでのタブの切り替え・保存) でも、打った字を曲に書ける。
 
@@ -35,6 +36,13 @@ pub struct LyricEdit {
     pub serial: u64,
     /// `place` が指している本文。
     body: String,
+}
+
+impl LyricEdit {
+    /// 本文 `text` の中の行。`place` が別の本文を指していれば `None`。
+    pub(crate) fn place_in(&self, text: &str) -> Option<LinePlace> {
+        (self.body == text).then_some(self.place)
+    }
 }
 
 /// 欄の閉じ方。
@@ -95,6 +103,12 @@ impl AppData {
 
     /// 取り消し・やり直しで本文が変わった後、開いている欄を同じ行に付いて行かせる。
     pub(super) fn follow_lyric_edit(&mut self) {
+        if let Some(edit) = self.cur.peph.lyric_sheet.as_mut()
+            && let Some(c) = midi(self.cur.song_doc.song(), edit.clip).filter(|c| c.lyric_text != edit.body)
+        {
+            (edit.place, _) = lyric_lines::follow(&edit.body, &c.lyric_text, edit.place, 0);
+            edit.body.clone_from(&c.lyric_text);
+        }
         let Some(mut edit) = self.cur.peph.lyric_strip.edit.take() else { return };
         if let Some(c) = midi(self.cur.song_doc.song(), edit.clip).filter(|c| c.lyric_text != edit.body) {
             let new = c.lyric_text.as_str();
@@ -174,6 +188,23 @@ impl AppData {
         }
     }
 
+    /// 歌詞タブの欄 `key` で打っている文 `typed` を写しておく。`place` は、その欄で初めて打ったときの行。
+    pub(super) fn lyric_sheet_typed(&mut self, clip: ClipKey, key: u64, place: LinePlace, typed: String) {
+        if let Some(edit) = self.cur.peph.lyric_sheet.as_mut().filter(|e| (e.clip, e.serial) == (clip, key)) {
+            edit.typed = Some(typed);
+        } else if let Some(body) = midi(self.cur.song_doc.song(), clip).map(|c| c.lyric_text.clone()) {
+            self.cur.peph.lyric_sheet = Some(LyricEdit { clip, place, caret: 0, typed: Some(typed), serial: key, body });
+        }
+    }
+
+    /// 歌詞タブの欄 `key` を抜けた。`write` なら、打った文を曲に書く。
+    pub(super) fn close_lyric_sheet(&mut self, clip: ClipKey, key: u64, write: bool) {
+        let closed = self.cur.peph.lyric_sheet.take_if(|e| (e.clip, e.serial) == (clip, key));
+        if let Some(edit) = closed.filter(|_| write) {
+            self.write_typed(edit);
+        }
+    }
+
     pub(super) fn finish_lyric_edit(&mut self, finish: LyricFinish) {
         let Some(edit) = self.cur.peph.lyric_strip.edit.take() else { return };
         let Some(c) = midi(self.cur.song_doc.song(), edit.clip) else { return };
@@ -240,19 +271,28 @@ impl AppData {
         lines.get(next?).map(|l| (l.1, l.2))
     }
 
-    /// 打っている途中の字を曲に書く (欄は開いたまま。日本語入力の変換中の字は書かない)。欄が見えなくなる・曲を保存する・曲を描く操作の
+    /// 歌詞の帯と歌詞タブで打っている途中の字を曲に書く (欄は開いたまま。日本語入力の変換中の字は書かない)。欄が見えなくなる・曲を保存する・曲を描く操作の
     /// 前に呼ぶ。曲に書けない間 (焼き込み・書き出し) は何もしない。
     pub(crate) fn write_typed_lyric(&mut self) {
         if self.offline_render_busy() {
             return;
         }
-        let Some(mut edit) = self.cur.peph.lyric_strip.edit.take() else { return };
+        if let Some(edit) = self.cur.peph.lyric_strip.edit.take() {
+            self.cur.peph.lyric_strip.edit = Some(self.write_typed(edit));
+        }
+        if let Some(edit) = self.cur.peph.lyric_sheet.take() {
+            self.cur.peph.lyric_sheet = Some(self.write_typed(edit));
+        }
+    }
+
+    /// `edit` で打った文を曲に書く。返り値は、書いた後の行を指す欄。
+    fn write_typed(&mut self, mut edit: LyricEdit) -> LyricEdit {
         if let Some(typed) = &edit.typed
             && let Some(c) = midi(self.cur.song_doc.song(), edit.clip)
         {
             let (text, start) = lyric_lines::write_line(&c.lyric_text, edit.place, typed);
-            // 空にした行は消えるので、同じ所の、まだ無い行になる (終わりの行だったなら、本文の終わり)。
-            let place = if typed.trim().is_empty() { LinePlace::New(start.min(text.len())) } else { LinePlace::Line(start) };
+            // 空にした行は消えるので、同じ所の、まだ無い行になる。
+            let place = if typed.trim().is_empty() { LinePlace::New(start) } else { LinePlace::Line(start) };
             // 変わっていなければ書かない (書くと漢字の読みを聞き直し、読みを待つ書き出しが始まらない)。
             if text != c.lyric_text {
                 self.set_clip_lyric_text(edit.clip, text.clone());
@@ -262,7 +302,7 @@ impl AppData {
                 (edit.place, edit.body) = (place, text);
             }
         }
-        self.cur.peph.lyric_strip.edit = Some(edit);
+        edit
     }
 }
 

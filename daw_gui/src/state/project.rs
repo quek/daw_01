@@ -588,6 +588,8 @@ pub struct ProjectEphemeral {
     pub pianoroll_focus_clip: Option<ClipKey>,
     /// ピアノロールの歌詞の帯。session-only / Undo 対象外。
     pub lyric_strip: crate::handler::lyric_edit::LyricStrip,
+    /// 歌詞タブで打っている欄 (打つまでは `None`。`serial` は欄の鍵)。
+    pub lyric_sheet: Option<crate::handler::lyric_edit::LyricEdit>,
     /// カーソルキーで動かし続けているノート (`handler::note_nudge`)。session-only / Undo 対象外。
     pub nudge_run: Option<crate::handler::note_nudge::NudgeRun>,
     /// Audio Editor 内のマウス hover 位置を **content-local** 拍 (content 原点 = 0。左端を trim した
@@ -1064,6 +1066,7 @@ impl ProjectState {
                 automation_editor_px_per_beat: None,
                 pianoroll_focus_clip: None,
                 lyric_strip: Default::default(),
+                lyric_sheet: None,
                 nudge_run: None,
                 audio_editor_hover_beat_in_clip: None,
                 audio_editor_zoom_x: 0.0,
