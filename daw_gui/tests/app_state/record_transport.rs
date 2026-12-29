@@ -128,6 +128,21 @@ fn rec_単独開始は_count_in_の後に_play_を送る() {
     );
 }
 
+/// count-in の長さは拍子の 1 小節 (6/8 は 4 分音符 3 つ分)。
+#[test]
+fn count_in_の長さは拍子の_1_小節() {
+    for ((num, den), samples) in [((3, 4), 72_000), ((5, 4), 120_000), ((6, 8), 72_000), ((7, 8), 84_000), ((2, 2), 96_000)] {
+        let (mut app, mut audio_rx, _p) = build_app();
+        arm_first_track(&mut app);
+        app.edit_song(|song| song.time_sig = (num, den));
+        app.handle_event(AppEvent::SetCountInBars(1));
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        let sent = drain(&mut audio_rx);
+        let preroll = sent.iter().find_map(|c| if let AudioCommand::Play { preroll_samples, .. } = c { Some(*preroll_samples) } else { None });
+        assert_eq!(preroll, Some(samples), "{num}/{den}");
+    }
+}
+
 /// count-in 無し (既定) の録音開始でも、engine に「録音中」を伝える。
 /// これを送らないと engine は `recording_live` を立てず、曲末 auto-stop も
 /// 抑止しない = **1 音も記録されないのに再生だけ始まる**。
