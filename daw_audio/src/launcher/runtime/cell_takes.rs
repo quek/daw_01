@@ -19,7 +19,7 @@ use super::*;
 use crate::audio_rec::cell::{CellTakeCtl, HeardMark};
 use crate::device::clock::DeviceClock;
 
-/// 小節の頭ちょうどとみなす拍の誤差 (足し引きの丸めより大きく、1 サンプルよりずっと短い)。
+/// 印を打つ小節の頭ちょうどとみなす拍の誤差 (足し引きの丸めより大きく、1 サンプルよりずっと短い)。
 const BAR_EPS: f64 = 1e-6;
 /// 前の印からの直線と、これだけずれたら印を打つ (秒)。
 const STRAY_SECS: f64 = 0.25e-3;
@@ -47,6 +47,15 @@ struct Block {
     sample_rate: u32,
     /// 曲の 1 小節の拍数。
     bar: f64,
+}
+
+impl Block {
+    /// 小節の区切りちょうどとみなす拍の誤差 = 1 サンプル。再生の始まり・seek・ループの戻り先はサンプルに丸めて届くので、拍に戻すと
+    /// 小節の頭より半サンプルまで後ろに居る。過ぎたとみなすと、始まりも終わりも 1 小節逃げ、短いループの中では来ない。
+    /// ほかのセルの [`super::quantize::GRID_EPSILON_BEATS`] まで広げないのは、始まりが遅れた分だけ、録った音の頭が欠けるから。
+    fn slack(&self) -> f64 {
+        self.span.beats_per_frame.max(BAR_EPS)
+    }
 }
 
 #[derive(Debug)]
@@ -80,16 +89,16 @@ struct Range {
 }
 
 impl Range {
-    /// 拍 `beat` までの長さ。小節の倍数との差が丸めの分だけなら、ちょうどにする。
-    fn length_at(&self, beat: f64) -> f64 {
+    /// 拍 `beat` までの長さ。小節の倍数との差が `slack` ([`Block::slack`]) までなら、ちょうどにする。
+    fn length_at(&self, beat: f64, slack: f64) -> f64 {
         let len = (beat - self.start).max(0.0);
         let whole = (len / self.bar).round() * self.bar;
-        if (len - whole).abs() <= BAR_EPS { whole } else { len }
+        if (len - whole).abs() <= slack { whole } else { len }
     }
 
     /// `now` 以降で最初の、始まりから数えて小節の倍数になる長さ (1 小節から)。
-    fn finish_length(&self, now: f64) -> f64 {
-        ((now - self.start - BAR_EPS) / self.bar).ceil().max(1.0) * self.bar
+    fn finish_length(&self, now: f64, slack: f64) -> f64 {
+        ((now - self.start - slack) / self.bar).ceil().max(1.0) * self.bar
     }
 }
 
@@ -415,7 +424,7 @@ impl LauncherRuntime {
     fn recorded_cell(&self, at: usize) -> Option<(RowKey, RowPhase)> {
         let e = self.takes.entries[at].as_ref().filter(|e| e.heard.started)?;
         let Stage::Recording(range) = e.stage else { return None };
-        let loop_len = range.finish_length(range.start + e.heard.beat);
+        let loop_len = range.finish_length(range.start + e.heard.beat, self.takes.block.slack());
         let cell = RowPhase::Cell { clip_id: e.ctl.clip_id, launch_beat: range.start, loop_len, cell_start_beat: 0.0, looping: true };
         Some((e.key, cell))
     }
@@ -426,7 +435,7 @@ impl LauncherRuntime {
         let (key, clip_id) = (e.key, e.ctl.clip_id);
         let end = match e.stage {
             Stage::Ended { end, .. } => end,
-            Stage::Recording(range) => CellTakeEnd::Closed { length_beats: range.length_at(range.start + e.heard.beat) },
+            Stage::Recording(range) => CellTakeEnd::Closed { length_beats: range.length_at(range.start + e.heard.beat, self.takes.block.slack()) },
             Stage::Arrived | Stage::Reserved => CellTakeEnd::Withdrawn,
         };
         if !matches!(e.stage, Stage::Ended { .. })
@@ -480,6 +489,7 @@ impl LauncherRuntime {
         }
         let bar = beats_per_bar(song.time_sig).max(BAR_EPS);
         self.takes.block.bar = bar;
+        let slack = self.takes.block.slack();
         let Block { span, rolling, sample_rate, .. } = self.takes.block;
         for at in 0..MAX_CELL_TAKES {
             let Some(e) = &self.takes.entries[at] else { continue };
@@ -489,10 +499,10 @@ impl LauncherRuntime {
             let due = match (e.stage, on_row) {
                 (Stage::Arrived | Stage::Ended { .. }, _) => continue,
                 (Stage::Reserved, Some((_, Some(QueueTarget::Record(id))))) if rolling && id == clip_id => {
-                    ((span.start_beat - BAR_EPS) / bar).ceil() * bar
+                    ((span.start_beat - slack) / bar).ceil() * bar
                 }
                 (Stage::Recording(range), Some((RowPhase::Recording { clip_id: id }, queued))) if id == clip_id => {
-                    let length = range.finish_length(span.start_beat);
+                    let length = range.finish_length(span.start_beat, slack);
                     // その次の区切りでは上限を越えるなら、ここで終える。
                     let past = heard.secs_at(length + range.bar, span.beats_per_frame, sample_rate) > self.takes.max_secs;
                     if queued.is_none()
@@ -544,7 +554,7 @@ impl LauncherRuntime {
             && let Some(Stage::Recording(range)) = self.takes.entries[open].as_ref().map(|e| e.stage)
         {
             note(&mut self.takes, open);
-            let length_beats = range.length_at(at.max(span.start_beat));
+            let length_beats = range.length_at(at.max(span.start_beat), self.takes.block.slack());
             let end = if leaving.map(QueueTarget::FinishRecord) == Some(target) {
                 looped = Some(length_beats);
                 CellTakeEnd::Looped { length_beats }

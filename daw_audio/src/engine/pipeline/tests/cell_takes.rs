@@ -100,7 +100,7 @@ impl Rec {
     }
 
     fn heard_start(&self, take: usize) -> bool {
-        self.takes[take].has_marks()
+        self.takes[take].marks_written() > 0
     }
 
     fn done(&mut self, take: usize) -> Done {
@@ -201,6 +201,52 @@ fn 停止とカウントインから録ると_ホームの拍から始まる() {
             assert!(r.beat() < 8.2, "{what}: 4 拍から録った ({})", r.beat());
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 小節の頭がサンプルの間に落ちるテンポでは、そこへ跳ぶと小節の頭より僅かに後ろに居る。それでも 1 小節逃げずに、そこから録って
+/// 1 小節で終わる。曲の頭でない 1 小節のループの中でも同じ。
+#[test]
+fn サンプルに丸めた小節の頭からも録れる() {
+    let dir = bounce_temp_dir("rec_rounded");
+    let mut late = 0;
+    for bpm in [120.0_f32, 123.0, 130.0, 140.0] {
+        let song = song(&dir, bpm, &[]);
+        for from in [4.0, 8.0, 12.0] {
+            for (runners, looping) in [(None, false), (None, true), (Some(2), true)] {
+                let what = format!("{bpm} BPM、{from} 拍、{runners:?}、ループ {looping}");
+                let mut r = Rec::new(&format!("rounded_{bpm}_{from}_{looping}_{}", runners.is_some()), &dir, &song, N, runners);
+                let map = r.p.project().tempo_map.clone();
+                late += usize::from(map.samples_to_beat(map.beat_to_samples(from, SR), SR) > from + 1e-6);
+                if looping {
+                    r.p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: from, end_beat: from + 4.0 };
+                }
+                r.arrive(1, CLIP);
+                r.play_from(from, 0, Some(1));
+                r.until("始まり", |r| r.heard_start(0));
+                assert!(r.beat() < from + 0.1, "{what}: {} 拍から録った", r.beat());
+                // ループの中では、2 周目の終わりで終える。
+                if looping {
+                    r.until("2 周目", |r| r.takes[0].marks_written() > 1);
+                }
+                r.press(1);
+                let done = r.done(0);
+                assert_eq!(done.end, CellTakeEnd::Looped { length_beats: if looping { 8.0 } else { 4.0 } }, "{what}");
+                done.check(&what, f64::from(bpm) / 60.0 / f64::from(SR));
+            }
+        }
+        // ループの途中で押しても、次の周の頭から録れる。
+        let mut r = Rec::new(&format!("rounded_wait_{bpm}"), &dir, &song, N, None);
+        r.p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: 4.0, end_beat: 8.0 };
+        r.arrive(1, CLIP);
+        r.play_from(5.0, 0, Some(1));
+        let lap = (4.0 * 60.0 / f64::from(bpm) * f64::from(SR) / N as f64) as usize;
+        for _ in 0..lap {
+            r.turn();
+        }
+        assert!(r.heard_start(0), "{bpm} BPM: 1 周待っても始まらない");
+    }
+    assert!(late > 0, "前提: 丸めで小節の頭より後ろに居る所がある");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

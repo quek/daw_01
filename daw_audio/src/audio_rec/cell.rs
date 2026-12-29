@@ -113,8 +113,8 @@ impl CellTakeCtl {
     }
 
     #[cfg(test)]
-    pub fn has_marks(&self) -> bool {
-        self.written.load(Ordering::Acquire) > 0
+    pub fn marks_written(&self) -> u64 {
+        self.written.load(Ordering::Acquire)
     }
 
     /// 終わった (描画側が 1 回だけ呼ぶ。印を全部置いてから)。
