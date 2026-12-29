@@ -4,6 +4,7 @@
 //! libxcb / libdbus の既定の決め方でつなごうとする (エラーのダイアログを出す zenity と同じ)。
 
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
@@ -30,6 +31,7 @@ __attribute__((constructor)) static void reach(void) {
     CALL("libwayland-client.so.0", "wl_display_connect", void *(*)(const char *), 0);
     CALL("libxcb.so.1", "xcb_connect", void *(*)(const char *, int *), 0, 0);
     CALL("libdbus-1.so.3", "dbus_bus_get_private", void *(*)(int, void *), 0, 0);
+    if (system("xdg-open http://localhost/")) fprintf(out, "xdg-open failed\n");
     fclose(out);
 }
 typedef struct { uint32_t v[3]; const char *id, *name, *vendor, *url, *manual, *support, *version, *description; const char *const *features; } desc_t;
@@ -78,14 +80,22 @@ fn plugins_in_a_verification_run_cannot_reach_the_user_session() {
     listen(&runtime.join("wayland-0"), "wayland", &reached);
     listen(&runtime.join("bus"), "bus", &reached);
     listen(&runtime.join("x"), "x", &reached);
+    // ユーザーのブラウザの代わり。
+    let (bin, opened) = (dir.join("bin"), dir.join("opened"));
+    std::fs::create_dir(&bin).unwrap();
+    let browser = format!("#!/bin/sh\ntouch '{}'\n", opened.display());
+    std::fs::write(bin.join("xdg-open"), browser).unwrap();
+    std::fs::set_permissions(bin.join("xdg-open"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
     let session = |cmd: &mut Command, out: &Path| {
+        cmd.env("PATH", &path);
         cmd.env("REACH_OUT", out).env("HOME", &home).env("XDG_DATA_HOME", dir.join("data")).env("CLAP_PATH", &given);
         cmd.env("XDG_RUNTIME_DIR", &runtime).env("WAYLAND_DISPLAY", "wayland-0").env("DISPLAY", runtime.join("x"));
         cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", runtime.join("bus").display()));
         cmd.env_remove("VST3_PATH").env_remove("LV2_PATH");
     };
 
-    // 対照: 切り離さなければ 3 つとも届く (見本が本当につなぎに行く)。
+    // 対照: 切り離さなければ全部に届く (見本が本当につなぎに行く)。
     let control = dir.join("control");
     let host = Path::new(env!("CARGO_BIN_EXE_daw_gui")).with_file_name("daw_plugin_host");
     let mut cmd = Command::new(host);
@@ -93,6 +103,7 @@ fn plugins_in_a_verification_run_cannot_reach_the_user_session() {
     cmd.arg("--probe-clap").arg(&plugin).output().unwrap();
     assert_eq!(std::fs::read_to_string(&control).unwrap(), "--probe-clap\n");
     assert_eq!(std::mem::take(&mut *reached.lock().unwrap()), BTreeSet::from(["bus", "wayland", "x"]));
+    std::fs::remove_file(&opened).expect("見本が URL を開いている");
 
     let out = dir.join("out");
     script::run_with("plugin_isolation.js", |cmd| {
@@ -104,5 +115,6 @@ fn plugins_in_a_verification_run_cannot_reach_the_user_session() {
     loaded.sort();
     assert_eq!(loaded, ["--probe-clap", "--scan-plugins", "resident"]);
     assert_eq!(*reached.lock().unwrap(), BTreeSet::new());
+    assert!(!opened.exists(), "ブラウザを開かない");
     assert!(!dir.join("data/daw_01/plugin_database.json").exists(), "ユーザーの控えを書き換えない");
 }

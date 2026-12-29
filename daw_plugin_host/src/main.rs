@@ -40,6 +40,30 @@ mod plugin_thread;
 mod process_scaffold;
 mod process_server;
 mod startup;
+/// 実物のプラグインを読み込むテストを、ユーザーの画面から切り離す。環境変数を書き換えてよいのはスレッドが 1 本の間だけなので、
+/// テストのスレッドができる前 (`main` より前) に行う。
+#[cfg(test)]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static DETACH_TESTS_FROM_SESSION: extern "C" fn() = {
+    extern "C" fn detach() {
+        for (name, value) in common::verification::DETACHED_SESSION_ENV {
+            let (name, value) = (std::ffi::CString::new(name).unwrap(), std::ffi::CString::new(value).unwrap());
+            // SAFETY: NUL 終端の文字列。まだスレッドは 1 本。
+            unsafe { libc::setenv(name.as_ptr(), value.as_ptr(), 1) };
+        }
+    }
+    detach
+};
+
+#[cfg(test)]
+#[test]
+fn tests_are_detached_from_the_user_session() {
+    for (name, value) in common::verification::DETACHED_SESSION_ENV {
+        assert_eq!(std::env::var(name).as_deref(), Ok(value));
+    }
+}
+
 #[cfg(test)]
 mod surge_tests;
 mod quiesce;

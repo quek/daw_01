@@ -1147,6 +1147,7 @@ fn load_or_build_plugin_db(
         }
         // 検証用の起動は、頼まれずに実物のプラグインを読み込まない。
         if crate::background_run::is_verification() {
+            tracing::warn!("verification run without a plugin cache: only the builtin plugins are available; songs that use other plugins play without them");
             let mut db = PluginDatabase::default();
             db.ensure_builtins();
             return Some(Arc::new(db));

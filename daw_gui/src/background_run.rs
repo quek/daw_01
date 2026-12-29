@@ -29,17 +29,35 @@ pub fn is_verification() -> bool {
     VERIFICATION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// 検証用の起動の daw_plugin_host (常駐・走査・probe) を、ユーザーの画面と session bus から切り離す。
+/// 検証用の起動の daw_plugin_host (常駐・走査・probe) を、ユーザーの画面・session bus・ブラウザから切り離す
+/// ([`common::verification::DETACHED_SESSION_ENV`])。
 ///
-/// 変数は消さずに、つながらない値を入れる。消すと既定の行き先 (`$XDG_RUNTIME_DIR` の `wayland-0` と `bus`) = ユーザーの画面へ
-/// つながる。DISPLAY は、名前解決に行かないよう `:` を含めない。本体の窓を出す起動では、入れ子の compositor だけが
-/// `DAW01_PARENT_WAYLAND_DISPLAY` で本体と同じ画面につなぐ。
+/// 本体の窓を出す起動では、入れ子の compositor だけが `DAW01_PARENT_WAYLAND_DISPLAY` で本体と同じ画面につなぐ。
 pub fn detach_plugin_host_from_session(cmd: &mut std::process::Command) {
-    const NOWHERE: &str = "/nonexistent/daw01-verification";
-    let parent = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
-    cmd.env("DAW01_PARENT_WAYLAND_DISPLAY", if crate::display_backend::is_headless() { NOWHERE.into() } else { parent });
-    cmd.env("DISPLAY", "daw01-verification").env("WAYLAND_DISPLAY", NOWHERE).env_remove("WAYLAND_SOCKET");
-    cmd.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={NOWHERE}"));
+    cmd.envs(common::verification::DETACHED_SESSION_ENV).env_remove("WAYLAND_SOCKET");
+    if !crate::display_backend::is_headless() {
+        cmd.env("DAW01_PARENT_WAYLAND_DISPLAY", std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into()));
+    }
+    match path_without_browser() {
+        Ok(path) => {
+            cmd.env("PATH", path);
+        }
+        Err(e) => tracing::warn!(error = ?e, "plugins in this verification run can open the browser"),
+    }
+}
+
+/// 何もしない `xdg-open` を先頭に置いた PATH。起動中のブラウザは、画面の変数がつながらない値でも URL を受け取ってタブを開く。
+fn path_without_browser() -> anyhow::Result<std::ffi::OsString> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = common::ipc::runtime_dir()?.join("daw_01_verification_bin");
+    std::fs::create_dir_all(&dir)?;
+    // 同時に起動した別の daw_gui が使っている最中でも差し替えられるよう、rename で置く。
+    let staged = dir.join(format!("xdg-open.{}", std::process::id()));
+    std::fs::write(&staged, "#!/bin/sh\nexit 0\n")?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::rename(&staged, dir.join("xdg-open"))?;
+    let rest = std::env::var_os("PATH").unwrap_or_default();
+    Ok(std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&rest)))?)
 }
 
 /// 背景の起動の plugin worker の数 (`DAW_AUDIO_WORKERS` があればそちら)。
