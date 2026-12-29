@@ -22,7 +22,7 @@ mod preview;
 use crate::automation::mod_param_range;
 use crate::model::{
     AutomationClip, AutomationLane, AutomationTarget, MASTER_TRACK_ID, ModParam, ModRate, ModRateMode, ModSource,
-    ModSourceKind, ParamStoreAt, Polarity, RetriggerMode, Song, Track,
+    ModSourceKind, Polarity, RetriggerMode, Song, Track,
 };
 use crate::modulators::{GenParams, ModTime, cycle_pos, elapsed_beats, elapsed_secs, eval_generator};
 use crate::song_index::SongIndex;
@@ -97,8 +97,8 @@ pub struct DepthGroup {
 /// 刻みごとに引く、有効な automation lane 1 本 ([`ModPlan::lanes`])。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanLane {
-    /// lane の置き場 (つまみはそのソースの帰属トラック、深さはその変調が置かれている所)。
-    pub store: ParamStoreAt,
+    /// lane の持ち主 (track id か `MASTER_TRACK_ID`。つまみはそのソースの帰属トラック、深さはその変調が置かれている所)。
+    pub owner: u32,
     pub target: AutomationTarget,
     pub to: LaneSlot,
 }
@@ -136,13 +136,13 @@ pub struct ModNode {
     /// 各 param の **変調前の値** (plain)。`Rate` だけは tempo に依存するので
     /// `rate` から毎刻み求める (ここには入れない)。
     pub base: [f64; MOD_PARAM_COUNT],
-    /// r.md #117: このソースが属する track の `Song::tracks` 上の位置 (master / 不明は `None`)。
-    /// `Note` 起点の global fallback が「その track の最新ノート」 を引くための写像を plan の
-    /// 構築時 (off-RT) に解いておく (RT で id → 位置の線形探索をしない)。
-    pub owner_track_index: Option<u32>,
+    /// r.md #117: このソースが属する track の id。`Note` 起点の global fallback が「その track の最新ノート」を引く。
+    pub owner_track_id: u32,
 }
 
 /// off-RT で `Song` から作る評価計画。RT は読むだけ。
+///
+/// トラックは id で指し、トラックの順に依るものも持たない: 並べ替えただけの曲からは同じ計画ができ、走行中の位相を捨てずに済む。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModPlan {
     /// トポロジカル順 (輪の back-edge は切ってある)。
@@ -151,7 +151,7 @@ pub struct ModPlan {
     pub slot_ids: Vec<u32>,
     /// slot_ids と値面を跨いで読む瞬間のレースを塞ぐ世代。
     pub generation: u64,
-    /// [`tick`] が刻みごとに引く automation lane。置き場は位置で持つので、plan は同じ `Song` の snapshot と組で使う。
+    /// [`tick`] が刻みごとに引く automation lane。
     pub lanes: Vec<PlanLane>,
     /// **深さが動く変調** (r.md #89 Q9)。添字が [`ModEdge::depth_group`] /
     /// [`ModRuntime::depth_at`] の鍵。
@@ -262,16 +262,27 @@ pub fn build_plan(
         }
     }
     // lane 側 (置き場は対象 routing と同じ)。
-    let mut lanes = Vec::new();
-    for r in routings() {
-        let target = AutomationTarget::ModRoutingDepth { routing_id: r.id };
-        let owner = lookup.routing_owner.get(&r.id).copied().unwrap_or(MASTER_TRACK_ID);
-        if let Some(store) = lookup.lane_store(owner, &target) {
-            lanes.push(PlanLane { store, target, to: LaneSlot::Depth(depth_slot(&mut depth_src, r.id)) });
-        }
+    let depth_lane = |routing_id: u32| {
+        let owner = lookup.routing_owner.get(&routing_id).copied().unwrap_or(MASTER_TRACK_ID);
+        lookup.lane_owner(owner, &AutomationTarget::ModRoutingDepth { routing_id })
+    };
+    let mut depth_lanes: Vec<(u32, u32)> = routings().filter_map(|r| Some((r.id, depth_lane(r.id)?))).collect();
+    depth_lanes.sort_unstable();
+    depth_lanes.dedup();
+    for &(routing_id, _) in &depth_lanes {
+        depth_slot(&mut depth_src, routing_id);
     }
+    // 群どうしは互いに独立に解決するので、順はトラックの並びに依らない id 順にする。
+    depth_src.sort_unstable_by_key(|&(routing_id, _)| routing_id);
     let depth_group_of: std::collections::HashMap<u32, usize> =
         depth_src.iter().enumerate().map(|(i, (rid, ..))| (*rid, i)).collect();
+    let mut lanes: Vec<PlanLane> = depth_lanes
+        .into_iter()
+        .map(|(routing_id, owner)| {
+            let target = AutomationTarget::ModRoutingDepth { routing_id };
+            PlanLane { owner, target, to: LaneSlot::Depth(depth_group_of[&routing_id]) }
+        })
+        .collect();
     let base_depth_of = |rid: u32| lookup.routing_depth.get(&rid).copied().unwrap_or(0.0);
 
     // 2. DFS でトポロジカル順を作り、back-edge を delayed に落とす。
@@ -350,7 +361,7 @@ pub fn build_plan(
     // (段が替わった所で跳びうる。Auto Filter の LFO と同じ)。
     let param_lane = |i: usize, param: ModParam| {
         let target = AutomationTarget::ModSourceParam { source_id: sources[i].id, param };
-        param.lane_applies_to(&sources[i].kind) && lookup.lane_store(sources[i].owner_track_id, &target).is_some()
+        param.lane_applies_to(&sources[i].kind) && lookup.lane_owner(sources[i].owner_track_id, &target).is_some()
     };
     let rate_modulated: Vec<bool> = (0..n)
         .map(|i| {
@@ -381,17 +392,13 @@ pub fn build_plan(
             && r.target == AutomationTarget::SongTempo
             && pos_of(r.source_id).is_some_and(|p| edge_sources(p, r.id).any(|s| audio_dep[s]))
     });
-    let depth_lane = |routing_id: u32| {
-        let owner = lookup.routing_owner.get(&routing_id).copied().unwrap_or(MASTER_TRACK_ID);
-        lookup.lane_store(owner, &AutomationTarget::ModRoutingDepth { routing_id }).is_some()
-    };
     let synced = |i: usize| sources[i].kind.rate().is_some_and(|r| r.mode == ModRateMode::Sync);
     if tempo_is_audio_driven {
         audio_dep = depends_on(&|i| {
             from_audio(i)
                 || synced(i)
                 || ModParam::ALL.iter().any(|&p| param_lane(i, p))
-                || adj[i].iter().any(|e| depth_lane(e.4))
+                || adj[i].iter().any(|e| depth_lane(e.4).is_some())
         });
     }
     // **位相**が音に依存するのは「rate に入る辺の上流に follower が居る」ときだけ。
@@ -399,7 +406,7 @@ pub fn build_plan(
     // 位置依存へ落とすと、表で厳密一致できるはずの構成が seek で飛ぶ。
     let rate_chain_is_audio = |i: usize| {
         let rate_edges = || adj[i].iter().filter(|e| e.1 == ModParam::Rate);
-        (tempo_is_audio_driven && (synced(i) || param_lane(i, ModParam::Rate) || rate_edges().any(|e| depth_lane(e.4))))
+        (tempo_is_audio_driven && (synced(i) || param_lane(i, ModParam::Rate) || rate_edges().any(|e| depth_lane(e.4).is_some())))
             || rate_edges().flat_map(|e| edge_sources(e.0, e.4)).any(|s| audio_dep[s])
     };
 
@@ -440,8 +447,8 @@ pub fn build_plan(
                 continue;
             }
             let target = AutomationTarget::ModSourceParam { source_id: src.id, param };
-            if let Some(store) = lookup.lane_store(src.owner_track_id, &target) {
-                lanes.push(PlanLane { store, target, to: LaneSlot::Param { slot: slot_u16, param } });
+            if let Some(owner) = lookup.lane_owner(src.owner_track_id, &target) {
+                lanes.push(PlanLane { owner, target, to: LaneSlot::Param { slot: slot_u16, param } });
             }
         }
         nodes.push(ModNode {
@@ -454,7 +461,7 @@ pub fn build_plan(
             retrigger,
             anchor_secs: anchor,
             base: base_params(&src.kind),
-            owner_track_index: lookup.track_pos.get(&src.owner_track_id).copied(),
+            owner_track_id: src.owner_track_id,
         });
         slot_ids.push(src.id);
     }
@@ -499,13 +506,11 @@ fn flood<I: Iterator<Item = usize>>(n: usize, start: usize, next: impl Fn(usize)
 struct PlanLookup<'a> {
     /// 有効な source の `id` → 位置 (同じ id は先頭)。
     source_pos: std::collections::HashMap<u32, usize>,
-    /// track id → 位置 (同じ id は先頭)。
-    track_pos: std::collections::HashMap<u32, u32>,
     /// `ModRouting::id` → 持ち主の track id (`Song::mod_routing_owner` と同じ) / 深さ (並びで先頭の routing)。
     routing_owner: std::collections::HashMap<u32, u32>,
     routing_depth: std::collections::HashMap<u32, f32>,
-    /// 有効なレーンがある (置き場, target)。無効なレーンは無いのと同じ (つまみの値で動く)。
-    lane_targets: std::collections::HashSet<(ParamStoreAt, &'a AutomationTarget)>,
+    /// 有効なレーンがある (持ち主, target)。無効なレーンは無いのと同じ (つまみの値で動く)。
+    lane_targets: std::collections::HashSet<(u32, &'a AutomationTarget)>,
 }
 
 impl<'a> PlanLookup<'a> {
@@ -514,12 +519,6 @@ impl<'a> PlanLookup<'a> {
         for (i, m) in sources.iter().enumerate() {
             source_pos.entry(m.id).or_insert(i);
         }
-        let mut track_pos = std::collections::HashMap::new();
-        for (i, t) in song.tracks.iter().enumerate() {
-            if let Ok(i) = u32::try_from(i) {
-                track_pos.entry(t.id).or_insert(i);
-            }
-        }
         let mut routing_owner = std::collections::HashMap::new();
         let mut routing_depth = std::collections::HashMap::new();
         let owned = song.tracks.iter().flat_map(|t| t.mod_routings.iter().map(move |r| (t.id, r)));
@@ -527,26 +526,18 @@ impl<'a> PlanLookup<'a> {
             routing_owner.entry(r.id).or_insert(owner);
             routing_depth.entry(r.id).or_insert(r.depth);
         }
-        let track_lanes = song.tracks.iter().enumerate().filter_map(|(i, t)| {
-            Some((ParamStoreAt::Track(u32::try_from(i).ok()?), t.automation_lanes.as_slice()))
-        });
+        let track_lanes = song.tracks.iter().map(|t| (t.id, t.automation_lanes.as_slice()));
         let lane_targets = track_lanes
-            .chain(std::iter::once((ParamStoreAt::Song, song.song_lanes.as_slice())))
-            .flat_map(|(at, lanes)| lanes.iter().filter(|l| l.enabled).map(move |l| (at, &l.target)))
+            .chain(std::iter::once((MASTER_TRACK_ID, song.song_lanes.as_slice())))
+            .flat_map(|(owner, lanes)| lanes.iter().filter(|l| l.enabled).map(move |l| (owner, &l.target)))
             .collect();
-        Self { source_pos, track_pos, routing_owner, routing_depth, lane_targets }
+        Self { source_pos, routing_owner, routing_depth, lane_targets }
     }
 
-    /// `owner_track_id` のモジュレーターのツマミを指す `target` のレーンがある置き場 (`0` = legacy は master)。
-    fn lane_store(&self, owner_track_id: u32, target: &AutomationTarget) -> Option<ParamStoreAt> {
+    /// `owner_track_id` のモジュレーターのツマミを指す `target` のレーンの持ち主 (`0` = legacy は master。無ければ `None`)。
+    fn lane_owner(&self, owner_track_id: u32, target: &AutomationTarget) -> Option<u32> {
         let owner = if owner_track_id == 0 { MASTER_TRACK_ID } else { owner_track_id };
-        // `Song::param_store_at` と同じ規則。
-        let store = if owner == MASTER_TRACK_ID {
-            ParamStoreAt::Song
-        } else {
-            ParamStoreAt::Track(*self.track_pos.get(&owner)?)
-        };
-        self.lane_targets.contains(&(store, target)).then_some(store)
+        self.lane_targets.contains(&(owner, target)).then_some(owner)
     }
 }
 
@@ -864,14 +855,14 @@ pub fn tick(
     rt: &mut ModRuntime,
     table: Option<&ModPhaseTable>,
     ctx: TickCtx,
-    lane: impl Fn(ParamStoreAt, &AutomationTarget) -> Option<f64>,
+    lane: impl Fn(u32, &AutomationTarget) -> Option<f64>,
 ) {
     if rt.value.len() != plan.nodes.len() {
         // install 漏れ (plan 差し替え直後)。RT では確保できないので何もしない。
         return;
     }
     for l in &plan.lanes {
-        let plain = lane(l.store, &l.target);
+        let plain = lane(l.owner, &l.target);
         match l.to {
             LaneSlot::Param { slot, param } => rt.set_base(plan, slot, param, plain),
             LaneSlot::Depth(i) => rt.set_depth_base(plan, i, plain),
@@ -1118,8 +1109,8 @@ fn walk(
                 dt_secs,
                 tick_index: k,
             },
-            |at, target| {
-                Some(index.store(song, at).enabled_lane(target)?.arrangement_value(&song.clip_contents, mark.beat))
+            |owner, target| {
+                Some(index.store(song, index.store_at(owner)?).enabled_lane(target)?.arrangement_value(&song.clip_contents, mark.beat))
             },
         );
         mark = next_mark(tempo, plan, rt, mark, k, dt_secs);
@@ -1257,7 +1248,7 @@ pub struct PhaseInputs {
     /// 計画の世代。
     generation: u64,
     sample_rate: u32,
-    /// 曲のうち、テンポと、計画が引くレーンだけ (トラックの位置は保つ)。
+    /// 曲のうち、テンポと、計画が引くレーンだけ (トラックは計画が引く順)。
     song: Song,
 }
 
@@ -1267,23 +1258,25 @@ impl PhaseInputs {
     pub fn of(plan: &ModPlan, song: &Song, sample_rate: u32) -> Self {
         let mut kept = Song { bpm: song.bpm, ..Song::default() };
         kept.song_mod_routings = song.song_mod_routings.iter().filter(|r| r.target == AutomationTarget::SongTempo).cloned().collect();
-        let tempo = std::iter::once((ParamStoreAt::Song, &AutomationTarget::SongTempo));
-        for (at, target) in tempo.chain(plan.lanes.iter().map(|l| (l.store, &l.target))) {
-            let Some(lane) = song.lanes_at(at).iter().find(|l| l.enabled && l.target == *target) else { continue };
+        let tempo = std::iter::once((MASTER_TRACK_ID, &AutomationTarget::SongTempo));
+        for (owner, target) in tempo.chain(plan.lanes.iter().map(|l| (l.owner, &l.target))) {
+            let lanes = song.param_stores(owner).map_or(&[][..], |(lanes, _)| lanes);
+            let Some(lane) = lanes.iter().find(|l| l.enabled && l.target == *target) else { continue };
             let curves = lane.clips.iter().filter_map(|c| Some((c.content_id, song.clip_contents.get(&c.content_id)?.clone())));
             kept.clip_contents.extend(curves);
             // 名前や色は線に関わらない (比べると、色を変えただけで張り直す)。
             let line = |c: &AutomationClip| AutomationClip { id: 0, name: String::new(), color: None, ..c.clone() };
             let clips = lane.clips.iter().map(line).collect();
             let lane = AutomationLane { clips, ..AutomationLane::new(target.clone(), lane.default_value) };
-            match at {
-                ParamStoreAt::Song => kept.song_lanes.push(lane),
-                ParamStoreAt::Track(i) => {
-                    let i = i as usize;
-                    kept.tracks.resize(kept.tracks.len().max(i + 1), Track::default());
-                    kept.tracks[i].automation_lanes.push(lane);
-                }
+            if owner == MASTER_TRACK_ID {
+                kept.song_lanes.push(lane);
+                continue;
             }
+            let at = kept.tracks.iter().position(|t| t.id == owner).unwrap_or_else(|| {
+                kept.tracks.push(Track { id: owner, ..Track::default() });
+                kept.tracks.len() - 1
+            });
+            kept.tracks[at].automation_lanes.push(lane);
         }
         Self { generation: plan.generation, sample_rate, song: kept }
     }

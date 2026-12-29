@@ -66,6 +66,7 @@ pub(super) struct BlockSlot {
     pub(super) launcher: LauncherBlock,
     /// 計画した曲の索引 (`outs` の行の並び)。出し終えたら手放す。
     pub(super) index: Option<Arc<SongIndex>>,
+    /// `(トラックの id, ノート)`。
     pub(super) previews: Vec<(u32, NoteTransition)>,
     pub(super) live_notes: LiveNotes,
     pub(super) live: LiveTracks,

@@ -78,7 +78,7 @@ impl ModPlanPublisher {
         let sr = f64::from(sample_rate.max(1));
         // `FromBeat` の anchor を秒へ換算する (テンポマップが要るので呼び側の仕事)。
         #[allow(clippy::cast_precision_loss)]
-        // 前回と同じ世代で作り、まるごと比べる (深さの群だけの編集も、track の並べ替えで lane の置き場が変わったのも載せる)。
+        // 前回と同じ世代で作り、まるごと比べる (深さの群だけの編集も載せる)。
         let mut plan = build_plan(song, self.generation, |beat| {
             common::automation::beats_to_samples(song, sample_rate, beat) as f64 / sr
         });

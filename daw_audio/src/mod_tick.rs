@@ -43,7 +43,7 @@ use common::song_index::SongIndex;
 /// これを引く — automation の段と変調の段は **同じ格子でなければならない**)。
 pub use common::mod_graph::MOD_TICK_FRAMES;
 use common::mod_plane::{ModPlane, ModTickPlane, ModTickPlaneRef};
-use common::model::{AutomationTarget, MASTER_TRACK_ID, ModParam, ParamStoreAt, Song};
+use common::model::{AutomationTarget, ModParam, Song};
 
 use crate::automation::is_recording;
 use crate::engine_shared::RecordingLanes;
@@ -520,7 +520,7 @@ impl ModTickRunner {
             // buffer の末尾の次の刻みまで評価するので、その刻みに間に合うか分からないノートは使えない。1 つ前の刻みまでの
             // ノートを使えば、いつも揃っていて、buffer の長さに依らない。
             if node.kind.is_per_note() {
-                self.rt.set_note_anchor(s, inputs.latest_note(node.owner_track_index, (k - 1) * i64::from(MOD_TICK_FRAMES)));
+                self.rt.set_note_anchor(s, inputs.latest_note(lanes.index.track_pos(node.owner_track_id), (k - 1) * i64::from(MOD_TICK_FRAMES)));
             }
         }
         let mark = self.next_mark;
@@ -707,10 +707,10 @@ impl TickInputs<'_> {
         at.and_then(|&i| self.follower_hists.get(usize::from(i))).map_or(0.0, |f| f.env_at_tick(tick))
     }
 
-    /// r.md #117: `Note` 起点のソースの最新ノート = 帰属トラック `owner` の device chain 入力で、`before` サンプル目より前に
+    /// r.md #117: `Note` 起点のソースの最新ノート = 帰属トラック (`owner` 番目) の device chain 入力で、`before` サンプル目より前に
     /// 最後に鳴った note-on (無ければ `None` = 開始値)。
-    fn latest_note(self, owner: Option<u32>, before: i64) -> Option<NoteAnchor> {
-        let s = self.scratch.get(owner? as usize)?;
+    fn latest_note(self, owner: Option<usize>, before: i64) -> Option<NoteAnchor> {
+        let s = self.scratch.get(owner?)?;
         let mut latest = s.state.latest;
         if let Some((_, clock)) = self.collected.filter(|&(number, _)| s.collected.is_some_and(|c| c.number == number)) {
             let first = i64::try_from(clock.first_sample).unwrap_or(i64::MAX);
@@ -737,18 +737,15 @@ struct LaneClock<'a> {
 }
 
 impl LaneClock<'_> {
-    /// 置き場 `at` の `target` のレーンの、この刻みの値。有効なレーンが無いか、録音中なら `None` (= つまみの値で鳴らす。
+    /// `owner` (トラックの id か `MASTER_TRACK_ID`) の `target` のレーンの、この刻みの値。有効なレーンが無いか、録音中なら `None` (= つまみの値で鳴らす。
     /// 録っている線は、いま動かしている値より後ろにしか無い)。
     ///
     /// **ランチャーの行は 1 刻み前の位置で引く。** 刻みは buffer の末尾の先まで評価するが、そこで別のセルへ替わるかは次の
     /// buffer にならないと決まらない。この刻みの位置で引くと、替わり目が buffer の切れ目に重なったかどうかで値が変わり、
     /// 積分した位相が live と書き出しでずれたまま残る。1 つ前の刻みはどう切っても今の buffer の中にある。
-    fn value(self, at: ParamStoreAt, target: &AutomationTarget) -> Option<f64> {
+    fn value(self, owner: u32, target: &AutomationTarget) -> Option<f64> {
+        let at = self.index.store_at(owner)?;
         let view = self.index.store(self.song, at).enabled_lane(target)?;
-        let owner = match at {
-            ParamStoreAt::Song => MASTER_TRACK_ID,
-            ParamStoreAt::Track(i) => self.song.tracks.get(i as usize)?.id,
-        };
         if self.recording.is_some_and(|lanes| is_recording(lanes, owner, target)) {
             return None;
         }

@@ -6,7 +6,7 @@
 //! ([`LauncherRuntime::for_each_row`] / `build_table`) は位置で組にでき、鍵 → 走行状態の行も索引の二分探索で引ける
 //! ([`LauncherRuntime::row_idx`])。行数に上限が無くても行数の二乗にならない (`docs/plan_unbounded_tracks.md` §2.5)。
 
-use common::model::{MASTER_TRACK_ID, ParamStoreAt};
+use common::model::MASTER_TRACK_ID;
 use common::song_index::SongIndex;
 
 use super::*;
@@ -87,12 +87,7 @@ pub(super) fn row_of(song: SongRef<'_>, key: RowKey) -> Option<(RowCells<'_>, Ro
         let cells = index.track_cells(song, track_idx)?;
         return Some((cells.into(), song.tracks.get(track_idx)?.launcher));
     }
-    // レーン行の置き場は `Song::param_store_at` と同じ規則 (`MASTER_TRACK_ID` = song、`0` はどのトラックでもない)。
-    let store = match key.track_id {
-        MASTER_TRACK_ID => index.store(song, ParamStoreAt::Song),
-        0 => return None,
-        track_id => index.track_store(song, index.track_pos(track_id)?),
-    };
+    let store = index.store(song, index.store_at(key.track_id)?);
     let lane = store.lane_by_id(key.lane_id)?;
     lane.lane
         .target

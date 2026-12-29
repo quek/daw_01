@@ -231,16 +231,16 @@ impl DeviceRt {
             EngineCommand::SamplerPreview { start, end } => self.sampler_rt.set_preview(start, end),
             EngineCommand::SamplerPreviewStop => self.sampler_rt.stop_preview(),
             // 鍵盤プレビュー: 次に走らせられるブロックの頭で鳴らす。
-            EngineCommand::PreviewNoteOn { project, track, pitch, velocity } => {
+            EngineCommand::PreviewNoteOn { project, track_id, pitch, velocity } => {
                 let on = NoteTransition::On { note_id: PREVIEW_NOTE_ID, key: pitch, velocity };
                 if let Some(p) = self.project_mut(project) {
-                    p.push_preview(track, on);
+                    p.push_preview(track_id, on);
                 }
             }
-            EngineCommand::PreviewNoteOff { project, track, pitch } => {
+            EngineCommand::PreviewNoteOff { project, track_id, pitch } => {
                 let off = NoteTransition::Off { note_id: PREVIEW_NOTE_ID, key: pitch };
                 if let Some(p) = self.project_mut(project) {
-                    p.push_preview(track, off);
+                    p.push_preview(track_id, off);
                 }
             }
         }

@@ -60,6 +60,8 @@ pub(crate) const PREVIEW_NOTE_ID: u32 = common::process_data::NOTE_ID_NONE;
 /// IPC 受信ループから audio thread へ渡す軽量コマンド。毎 buffer 頭の
 /// `pump_commands` で drain される。project 宛のものは `project` で
 /// [`DeviceRt::projects`] を線形走査 (≤ `MAX_PROJECTS`) して配る。
+// `Box` にすると、受け取った audio thread が解放することになる。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum EngineCommand {
     /// transport 要求 (seek / Play / Stop) とランチャーの操作 (r.md #87: セル / 列の発火、停止、
@@ -70,21 +72,18 @@ pub enum EngineCommand {
     /// [`common::model::LaunchSettings`]) が要るので、IPC スレッドでは解決せず audio thread の
     /// [`crate::launcher::LauncherRuntime`] へそのまま積む。
     Atomic { project: ProjectKey, batch: AtomicBatch },
-    /// 鍵盤レーン click のプレビュー note-on (gui_01 #055)。 `track` は
-    /// song.tracks の Vec index (= main.rs が `track_id` から現 song snapshot
-    /// で解決済)、 `velocity` は normalized 0..=1。
+    /// 鍵盤レーン click のプレビュー note-on (gui_01 #055)。`velocity` は normalized 0..=1。
     /// 流すのは [`ProjectRt::push_preview`]。
     PreviewNoteOn {
         project: ProjectKey,
-        track: usize,
+        track_id: u32,
         pitch: u8,
         velocity: f64,
     },
-    /// 鍵盤プレビューの note-off (gui_01 #055)。 `track` は note-on と同じ
-    /// Vec index。
+    /// 鍵盤プレビューの note-off (gui_01 #055)。
     PreviewNoteOff {
         project: ProjectKey,
-        track: usize,
+        track_id: u32,
         pitch: u8,
     },
     /// Global Sampler の試聴 (`docs/plan_global_sampler.md` §3.2)。リングの
@@ -214,7 +213,7 @@ pub struct RtBundle {
     /// 変わった) ので、Song スコープの id で引き継いでいる **走行状態を捨てる**。
     ///
     /// `adopt_state_from` の移送キー (`DelayKey::MixSrc{track_id}` /
-    /// `ModSource::id`) も `TrackScratch` の index も Song スコープの名前なので、
+    /// `ModSource::id`) も `TrackScratch` を引き継ぐトラックの id も Song スコープの名前なので、
     /// project を跨ぐと別物同士が一致してしまう。引き継ぐと前 project の PDC
     /// リングに残った音声や follower の envelope が新 project の頭に混ざる。
     pub reset_song_scoped_state: bool,
@@ -571,15 +570,27 @@ impl ProjectRt {
             self.pipe.swap_live(&mut g.live);
             g.install_into(&mut self.scratch, self.pipe.outs())
         });
-        // r.md #157: 試聴の計画が替わったら、前の試聴トラックで鳴っている和音を止める / 移った行へ移す
-        // (新しい索引と、伸ばした scratch の後。旧計画は swap で `new` 側に居る)。
-        crate::chord_audition::hand_over(
-            &new.chord_audition,
-            &self.chord_audition,
-            &self.song_index,
-            &mut self.scratch,
-            !new.reset_song_scoped_state,
-        );
+        // 行を新しい並びへ。並びが変わる便は必ず schedule を載せている (値だけの便は、流れているブロックが行を使っている間も来る)。
+        if new.reset_song_scoped_state {
+            // 別の曲の id は別のトラックなので、引き継がない。鳴らしていた plugin は、差し替えの前に降りている。
+            self.scratch.iter_mut().for_each(crate::track_rows::forget);
+            self.pipe.forget_played();
+        } else if new.schedule.is_some() {
+            // この曲のための stretch engine は、新しい並びの位置宛てにもう届いている。数を並べ替えに使うので、先に取り込む。
+            self.refresh_stretch_pools();
+            if let Some(song) = self.cached_song.as_deref() {
+                crate::track_rows::follow_tracks(&mut self.scratch, &old_index, song, &self.song_index);
+            }
+        } else {
+            debug_assert!(old_index.track_rows().eq(self.song_index.track_rows()), "並びの変わる便は schedule を載せる");
+        }
+        // r.md #157: 試聴トラックが替わったら、前の試聴トラックで鳴っている和音を止める (旧計画は swap で `new` 側に居る)。
+        if new.chord_audition.track_id != self.chord_audition.track_id
+            && let Some(at) = new.chord_audition.track_id.and_then(|id| self.song_index.track_pos(id))
+            && let Some(row) = self.scratch.get_mut(at)
+        {
+            row.chord_audition.release_all();
+        }
         // ランチャーの行の器 / 伸びる telemetry 面。旧器・旧面は recycle へ。
         new.launcher_growth = new.launcher_growth.take().map(|mut g| {
             self.swap_launcher_blocks(&mut g.blocks);
@@ -600,21 +611,6 @@ impl ProjectRt {
                 // project の PDC リング音声 / follower envelope が新 project の
                 // 頭に混ざる。新 schedule は compile 直後でゼロ初期化済みなので、
                 // 移送を **やらない** ことがそのままリセットになる。
-                //
-                // r.md #40: stretch engine の走行ストリームも Song スコープ。
-                // `stream_key` (= audio source id) は project ごとに
-                // 1 から再採番される名前なので、別 project の event が同じキーで
-                // **引き当てに成功してしまう** (= 前 project のスペクトル状態を
-                // 引き継いだ音が頭に混ざる)。 pool の実体は使い回すが、走行状態は
-                // 捨てて必ず prime し直させる。 alloc / free 無し。
-                for s in &mut self.scratch {
-                    for engine in &mut s.stretch_engines {
-                        engine.forget_stream();
-                    }
-                    // tape 位置 accumulator も同じ理由で無効化する
-                    // (添字は track 内 schedule 順 = 位置キー)。
-                    s.repitch_accum.fill(crate::audio_clip_renderer::TapeCursor::IDLE);
-                }
                 // r.md #129 §18-M: master Limiter の先読みリングも前 project の音を持っている
                 // (schedule の外で生き続ける)。192kHz 換算のリングを 0 で埋めるだけで確保しない。
                 self.master_limiter.reset();
@@ -624,7 +620,7 @@ impl ProjectRt {
             }
             let old = std::mem::replace(&mut self.cached_schedule, sched);
             let (before, now) = (&old.track_programs, &self.cached_schedule.track_programs);
-            crate::mixer::retire_disabled_rows(&mut self.scratch, before, now);
+            crate::mixer::retire_disabled_rows(&mut self.scratch, (before, &old_index), (now, &self.song_index));
             self.swap_meter_bufs();
             old_schedule = Some(old);
         }
@@ -729,6 +725,7 @@ impl ProjectRt {
     /// `push` は再確保しない (= 走行中のエンジンを動かさずに増やせる)。 空になった
     /// 配送便は recycle ring へ返して off-thread で drop する。
     fn refresh_stretch_pools(&mut self) {
+        debug_assert!(!self.pipe.open(self.lane()), "流れているブロックが使っている行を触る");
         loop {
             // **行がまだ届いていない便は pop しない。** scratch は song と同じ便で
             // 伸びる (`RtBundle::scratch_growth`) ので、pool の配送が先に着くことが
@@ -1345,51 +1342,72 @@ mod bundle_install_tests {
         let mut first = latent_track(1);
         first.devices.push(common::model::Device::Plugin(common::model::PluginInstance { id: 21, ..synth }));
         let song = Arc::new(Song { tracks: vec![first, track(2)], ..Song::default() });
-        let offs = |local: &ProjectRt| local.scratch[0].state.pending_offs.clone();
+        let mut reversed = (*song).clone();
+        reversed.tracks.reverse();
+        let reversed = Arc::new(reversed);
+        let row = |local: &ProjectRt, id: u32| local.song_index.track_pos(id).expect("行");
         fn heard_by_synth(local: &mut ProjectRt) -> &mut crate::graph::voices::VoiceTable {
-            let inputs = &mut local.cached_schedule.track_programs[0].note_inputs;
-            &mut inputs.iter_mut().find(|i| i.voices.device_id == 21).expect("楽器").voices
+            let mut inputs = local.cached_schedule.track_programs.iter_mut().flat_map(|p| &mut p.note_inputs);
+            &mut inputs.find(|i| i.voices.device_id == 21).expect("楽器").voices
         }
-        for with_stop in [false, true] {
+        // 外れるのと同じ便で、トラックの並びも変わりうる。
+        for (with_stop, after) in [(false, &song), (true, &song), (false, &reversed), (true, &reversed)] {
             let (mut local, mut bundle_tx, _recycle_rx) = harness();
             bundle_tx.push(make_bundle(&song)).unwrap();
             local.refresh_bundle();
             local.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
             local.consume_transport_requests();
             let voice = local.scratch[0].state.active_notes.note_on(7, 3, 60, 0).expect("voice");
+            local.scratch[1].state.active_notes.note_on(8, 4, 64, 0).expect("voice");
             // 楽器で鳴っているが、トラックの台帳には無いノート (MIDI FX が出した / note-off がまだ遅れを待っている)。
             heard_by_synth(&mut local).note_on(99, 62, 0, 0.0, 0.0, 1.0);
 
             // 読み込み中の plugin を持つ行は外れる (同時に止めたなら停止も同じ buffer の頭で消費される)。
-            bundle_tx.push(make_bundle_loading(&song, false, &[LATENT_DEVICE_ID])).unwrap();
+            bundle_tx.push(make_bundle_loading(after, false, &[LATENT_DEVICE_ID])).unwrap();
             if with_stop {
                 local.shared.playback.store(PlaybackCommand::Stop as u8, Ordering::Release);
             }
             local.refresh_bundle();
             local.consume_transport_requests();
-            assert_eq!(local.cached_schedule.track_programs[0].role, crate::graph::program::TrackRole::Disabled);
+            let (first, second) = (row(&local, 1), row(&local, 2));
+            assert_eq!(local.cached_schedule.track_programs[first].role, crate::graph::program::TrackRole::Disabled);
+            assert_eq!(local.scratch[second].state.active_notes.len(), 1, "外れていない行の台帳は触らない");
             if with_stop {
                 local.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
                 local.consume_transport_requests();
             }
 
             // 読み込みが確定して戻る: 外れる前の音の note-off が frame 0 で出る予約のまま。
-            bundle_tx.push(make_bundle(&song)).unwrap();
+            bundle_tx.push(make_bundle(after)).unwrap();
             local.refresh_bundle();
-            assert_eq!(offs(&local), vec![(voice, 60)], "停止を挟む: {with_stop}");
-            assert!(local.scratch[0].state.active_notes.is_empty());
+            assert_eq!(local.scratch[first].state.pending_offs, vec![(voice, 60)], "停止を挟む: {with_stop}");
+            assert!(local.scratch[first].state.active_notes.is_empty());
             let mut left = Vec::new();
             heard_by_synth(&mut local).hear(0, 1.0, |v| left.push(v.note_id));
             assert_eq!(left, vec![99], "楽器が次に受け取る buffer の頭で離す");
         }
+
+        // 外れていたトラックと入れ替わった位置で、鳴っていたトラックが外れる。
+        let swapped = |off: u32, tracks: &Arc<Song>| {
+            let mut s = (**tracks).clone();
+            s.set_tracks_enabled(&[off], false);
+            make_bundle(&Arc::new(s))
+        };
+        let (mut local, mut bundle_tx, _recycle_rx) = harness();
+        bundle_tx.push(swapped(1, &song)).unwrap();
+        local.refresh_bundle();
+        let voice = local.scratch[1].state.active_notes.note_on(8, 4, 64, 0).expect("voice");
+        bundle_tx.push(swapped(2, &reversed)).unwrap();
+        local.refresh_bundle();
+        assert_eq!(local.scratch[row(&local, 2)].state.pending_offs, vec![(voice, 64)]);
     }
 
     /// r.md #157: 再生中のコードの試聴の計画が差し替わったら、前の試聴トラックで鳴っている和音を始末する
-    /// (鳴っている状態は行 = 位置が持ち、止める口は試聴トラックの行の `emit` と一括消音だけなので、差し替えで
+    /// (鳴っている状態はトラックの行が持ち、止める口は試聴トラックの行の `emit` と一括消音だけなので、差し替えで
     /// 誰も止めなくなっていた)。
     /// - 試聴トラックを 1 → 2 に替える: トラック 1 の行の次の buffer の頭で Off を出す。
     /// - 前にトラックを挿す: 試聴トラック 1 は行 1 へ移る。鳴っている状態も移り、同じ C を鳴らし直さない。
-    /// - 試聴トラックを消す: 元の行で止める予約にする (楽器は居ないはずだが、知らない voice への Off は無害)。
+    /// - 試聴トラックを消す: 状態も捨てる (楽器も一緒に居なくなる)。
     #[test]
     fn 試聴の計画を差し替えると前の試聴トラックの和音を止めるか移った行へ移す() {
         use crate::chord_audition::{ChordAuditionPlan, drain_release, emit};
@@ -1410,7 +1428,7 @@ mod bundle_install_tests {
             let plan = Arc::clone(&local.chord_audition);
             let voices = &mut local.scratch[row].chord_audition;
             drain_release(voices, &mut out);
-            if plan.track_idx == u32::try_from(row).ok() {
+            if plan.track_id == local.cached_song.as_ref().map(|s| s.tracks[row].id) {
                 emit(&plan, voices, beat, 24_000.0, 512, 0, &mut out);
             }
             out.iter()
@@ -1447,8 +1465,7 @@ mod bundle_install_tests {
         let (mut local, mut tx, _r, _) = start(Some(1));
         tx.push(bundle_for(&with_chord(vec![track(2)]), Some(1))).unwrap();
         local.refresh_bundle();
-        let offs = next_buffer(&mut local, 0, beat);
-        assert!(offs.len() == 4 && offs.iter().all(|e| !e.0), "消えたトラックの和音は元の行で止める: {offs:?}");
+        assert!(next_buffer(&mut local, 0, beat).is_empty(), "消えたトラックの和音は楽器ごと居なくなる (残ったトラックには送らない)");
     }
 
     /// 組み込み Comp / EQ を持つ 2 track + 組み込み Bus Comp / Tone EQ の master。track 1 には追加の Comp も。

@@ -7,14 +7,14 @@ const REDUX_CLASS_ID: [u8; 16] = *b"VSTRRDXrenoise r";
 
 /// Redux に `ProcessSetup::maxSamplesPerBlock` として伝える値。
 ///
-/// - 何が起きるか: 実際の最大長 (1024) を伝えると、挿した直後にヒープが壊れ、daw_plugin_host ごと落ちる。Redux は
-///   読み込まれた時から自分のスレッド (`DummyAudioDevice`) でも音を描いていて、内部のバッファを伝えた長さへ縮めても、
-///   そのスレッドは縮む前の長さで書き続ける (2026-12-29、1.4.5 を valgrind で確認。`process()` を呼ばなくても起きる)。
+/// - いつ要るか: 伝えるのは常に。要るのは `libjack.so.0` を読めず ([`crate::plugin_env`])、Redux が自分のスレッド
+///   (`DummyAudioDevice`) でも音を描くときだけ。読めていれば実際の最大長 (1024) でも壊れない (valgrind で範囲外の読み書き 0 件)。
+/// - 何が起きるか: そのとき 1024 を伝えると、挿した直後にヒープが壊れ、daw_plugin_host ごと落ちる。内部のバッファを伝えた
+///   長さへ縮めても、そのスレッドは縮む前の長さで書き続ける (2026-12-29、1.4.5 を valgrind で確認。`process()` を呼ばなくても起きる)。
 /// - なぜ 8192 か: そのスレッドが 1 回に描く長さ (gdb で確認。Redux のログにも `MaxProcessingBlockSize: 8192` と出る)。
 /// - 渡すのは上限の申告だけ。1 回に処理する長さも、ホストのバッファの大きさも変えない。
-/// - 残る問題: そのスレッドは `process()` と同じエンジンを排他なしに触るので、鳴らしているうちに落ちることは残る。
-///   `setActive` / `setProcessing` では止まらず、ホストからは避けられない。
-/// - いつ外すか: 1024 のままで valgrind に範囲外の書き込みが出ない Redux が出たら、この例外ごと消す。
+/// - 残る問題: 読めなかったとき、そのスレッドは `process()` と同じエンジンを排他なしに触るので、鳴らしているうちに落ちることは残る。
+/// - いつ外すか: `libjack.so.0` が無くても `DummyAudioDevice` を使わない Redux が出たら、この例外を消す。
 const REDUX_DECLARED_MAX_SAMPLES: u32 = 8192;
 
 /// `setupProcessing` で伝える 1 回の処理の最大長。`max_frames` は実際に渡しうる最大長。

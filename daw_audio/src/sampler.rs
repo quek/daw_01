@@ -242,7 +242,7 @@ impl SamplerRt {
             // **持ち主のタブの buffer でだけ畳む。** 試聴していない別タブの buffer で
             // 消すと、毎 buffer 走行状態が捨てられて頭から鳴り直す。
             if owner == Some(project) && (self.seq_cursor.is_some() || !self.seq_active.is_empty()) {
-                self.release_all(tracks, out);
+                self.release_all(out);
                 self.seq_cursor = None;
             }
             if let Some(slot) = self.seq_done.iter_mut().find(|s| s.is_some_and(|(p, _)| p == project)) {
@@ -261,20 +261,20 @@ impl SamplerRt {
             Some((p, g, started, next)) if p == project && g == seq.generation => (g, started, next),
             _ => {
                 // 新しいシーケンス: 鳴っている前のノートは消してから始める。
-                self.release_all(tracks, out);
+                self.release_all(out);
                 (seq.generation, frames_rendered, 0)
             }
         };
         let block_end = frames_rendered + n as u64;
         // まず期限の来た off を出す (同 frame の on より前に)。
-        self.release_due(tracks, out, block_end);
-        // track は毎 buffer 安定 id から解く。消えていれば鳴らさず終える。
-        let Some(track_idx) = tracks.and_then(|x| x.track_pos(seq.track_id)) else {
-            self.release_all(tracks, out);
+        self.release_due(out, block_end);
+        // track が消えていれば鳴らさず終える。
+        if tracks.and_then(|x| x.track_pos(seq.track_id)).is_none() {
+            self.release_all(out);
             self.seq_cursor = None;
             self.mark_seq_done(project, seq.generation);
             return;
-        };
+        }
         while let Some(note) = seq.notes.get(next) {
             let at = started + note.offset_frames;
             if at >= block_end {
@@ -290,7 +290,7 @@ impl SamplerRt {
                     key: note.pitch,
                     velocity: f64::from(note.velocity) / 127.0,
                 };
-                out.push((track_idx as u32, on));
+                out.push((seq.track_id, on));
                 self.seq_active
                     .push((at + note.duration_frames.max(1), seq.track_id, note.pitch));
             }
@@ -318,12 +318,12 @@ impl SamplerRt {
         }
     }
 
-    fn release_due(&mut self, tracks: Option<&SongIndex>, out: &mut Vec<(u32, NoteTransition)>, block_end: u64) {
+    fn release_due(&mut self, out: &mut Vec<(u32, NoteTransition)>, block_end: u64) {
         let mut i = 0;
         while i < self.seq_active.len() {
             let (off_at, track_id, pitch) = self.seq_active[i];
             if off_at < block_end {
-                push_off(tracks, out, track_id, pitch);
+                push_off(out, track_id, pitch);
                 self.seq_active.swap_remove(i);
             } else {
                 i += 1;
@@ -331,9 +331,9 @@ impl SamplerRt {
         }
     }
 
-    fn release_all(&mut self, tracks: Option<&SongIndex>, out: &mut Vec<(u32, NoteTransition)>) {
+    fn release_all(&mut self, out: &mut Vec<(u32, NoteTransition)>) {
         for &(_, track_id, pitch) in &self.seq_active {
-            push_off(tracks, out, track_id, pitch);
+            push_off(out, track_id, pitch);
         }
         self.seq_active.clear();
     }
@@ -411,10 +411,9 @@ pub fn handle_project_command(
 /// 採番域のどちらとも衝突しない sentinel。
 const PREVIEW_SEQ_NOTE_ID: u32 = u32::MAX - 1;
 
-fn push_off(tracks: Option<&SongIndex>, out: &mut Vec<(u32, NoteTransition)>, track_id: u32, pitch: u8) {
-    let Some(idx) = tracks.and_then(|x| x.track_pos(track_id)) else { return };
+fn push_off(out: &mut Vec<(u32, NoteTransition)>, track_id: u32, pitch: u8) {
     if out.len() < out.capacity() {
-        out.push((idx as u32, NoteTransition::Off { note_id: PREVIEW_SEQ_NOTE_ID, key: pitch }));
+        out.push((track_id, NoteTransition::Off { note_id: PREVIEW_SEQ_NOTE_ID, key: pitch }));
     }
 }
 

@@ -106,7 +106,7 @@ impl<'a> NoteBlock<'a> {
         crate::chord_audition::drain_release(&mut scratch.chord_audition, &mut scratch.midi_bus_a);
         // 鍵盤プレビューの note (`ProjectRt::push_preview`)。transport に関係なく frame 0 で注入する (instrument dispatch は
         // playing で gate されないので停止中でも発音する)。
-        push_played(track, self.events.previews, scratch);
+        self.push_played(track, self.events.previews, scratch);
         self.push_live(track, scratch);
         // ここまでは全部 frame 0 で、積んだ順に届ける (同じ鍵を弾いて離した On → Off を並べ替えない)。
         let head = scratch.midi_bus_a.len();
@@ -128,7 +128,7 @@ impl<'a> NoteBlock<'a> {
             &mut scratch.state.active_notes,
         );
         // r.md #157: 再生中のコードの試聴 (live だけ計画がある。試聴トラックの行にコードの On / Off を足す)。
-        if let Some(plan) = self.chord_audition.filter(|p| p.track_idx == Some(track)) {
+        if let Some(plan) = self.chord_audition.filter(|p| p.track_id.is_some() && p.track_id == self.track_id(track)) {
             crate::chord_audition::emit_into_bus(plan, scratch, beat, bpm, sample_rate, self.frames, self.transpose_of(track));
             sort_bus(&mut scratch.midi_bus_a[head..]);
         }
@@ -137,7 +137,26 @@ impl<'a> NoteBlock<'a> {
     }
 
     fn push_live(&self, track: u32, scratch: &mut TrackScratch) {
-        push_played(track, self.events.live.map_or(&[][..], |l| l.notes()), scratch);
+        self.push_played(track, self.events.live.map_or(&[][..], |l| l.notes()), scratch);
+    }
+
+    /// `track` 番目のトラックの id。
+    fn track_id(&self, track: u32) -> Option<u32> {
+        self.song?.tracks.get(track as usize).map(|t| t.id)
+    }
+
+    /// `notes` のうち、`track` 番目のトラック宛てのノートを積む。
+    fn push_played(&self, track: u32, notes: &[(u32, NoteTransition)], scratch: &mut TrackScratch) {
+        if notes.is_empty() {
+            return;
+        }
+        let Some(id) = self.track_id(track) else { return };
+        let bus = &mut scratch.midi_bus_a;
+        for &(_, event) in notes.iter().filter(|&&(t, _)| t == id) {
+            if bus.len() < bus.capacity() {
+                bus.push(TimedNoteEvent { time: 0, event });
+            }
+        }
     }
 
     /// トラック `track` に効く移調量。
@@ -151,15 +170,6 @@ impl<'a> NoteBlock<'a> {
         match self.song {
             Some(song) => PitchMap::for_track(song, self.index, track as usize, transpose),
             None => transpose.into(),
-        }
-    }
-}
-
-fn push_played(track: u32, notes: &[(u32, NoteTransition)], scratch: &mut TrackScratch) {
-    let bus = &mut scratch.midi_bus_a;
-    for &(_, event) in notes.iter().filter(|&&(t, _)| t == track) {
-        if bus.len() < bus.capacity() {
-            bus.push(TimedNoteEvent { time: 0, event });
         }
     }
 }
@@ -197,9 +207,13 @@ pub fn run_modulation(
     block.transpose =
         crate::automation::resolve_song_transpose(song, index.song_store(song), clock.beat, recording_lanes, runner.plane());
     for node in &runner.plan.nodes {
-        let owner = node.owner_track_index.filter(|&t| node.kind.is_per_note() && schedule.graph.process_job(t).is_some());
-        if let Some((track, s)) = owner.and_then(|t| Some((t, scratch.get_mut(t as usize)?))) {
-            block.collect_ahead(track, rows.track_rows(track as usize).track(), s);
+        if node.kind.is_per_note()
+            && let Some(at) = index.track_pos(node.owner_track_id)
+            && let Ok(track) = u32::try_from(at)
+            && schedule.graph.process_job(track).is_some()
+            && let Some(s) = scratch.get_mut(at)
+        {
+            block.collect_ahead(track, rows.track_rows(at).track(), s);
         }
     }
     runner.run_buffer(
@@ -260,7 +274,7 @@ mod tests {
         // 1 ブロックの間に弾いて離す。
         for event in [NoteTransition::On { note_id: 900, key: 90, velocity: 1.0 }, NoteTransition::Off { note_id: 900, key: 90 }] {
             // SAFETY: このテストだけが読み書きする。
-            unsafe { live.push(0, event) };
+            unsafe { live.push(1, event) };
         }
         let (mut ahead, mut direct) = (TrackScratch::new(), TrackScratch::new());
         let mut heard = 0;

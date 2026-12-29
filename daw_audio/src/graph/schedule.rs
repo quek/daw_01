@@ -16,7 +16,7 @@ use common::model::SendMode;
 use super::delay_line::{Delay, DelayLine};
 use super::late_values::LateValues;
 use crate::engine_shared::RecordingLanes;
-use super::program::{ChainProgram, KeyTo};
+use super::program::{ChainProgram, KeyTo, TrackRole};
 use super::render_graph::BLOCK_SLOTS;
 
 /// Reference to a stereo audio buffer.
@@ -450,6 +450,37 @@ impl Schedule {
             }
         }
         self.master_program.adopt_state_from(&mut old.master_program);
+        // plugin のノートの表と内蔵 device の状態は、曲の中で一意な device id で引く (トラックを移っても付いていき、残響も移った先で
+        // 続く)。遅延線とつまみの遅れは program の作りに依るので、トラックの中だけで引き継ぐ (上の `ChainProgram`)。
+        for p in self.track_programs.iter_mut().chain([&mut self.master_program]) {
+            // r.md #117: 鳴っているノート (捨てると、編集のたびに per-note 変調が起点を失う)。
+            for input in &mut p.note_inputs {
+                let Some((from, at)) = old.state_keys.note_inputs.find(input.voices.device_id) else { continue };
+                let from = old.program_mut(from);
+                let moved = from.track_id != p.track_id;
+                let before = &mut from.note_inputs[at as usize];
+                input.voices.adopt_state_from(&before.voices);
+                if !moved && let (Some(new), Some(old)) = (&mut input.delay, &mut before.delay) {
+                    new.adopt_state_from(old);
+                }
+                // 移ったら、元のトラックからはもう note-off が来ない。
+                if moved || p.role == TrackRole::Disabled {
+                    input.voices.set_away();
+                }
+            }
+            // r.md #129: 内蔵 device の DSP 状態 (同じ種類のときだけ)。つまみのドラッグ中は編集のたびに再 compile されるので、
+            // ここで引き継がないとフィルタとコンプの平滑が毎回切れる。
+            for ns in &mut p.natives {
+                if let Some((from, at)) = old.state_keys.natives.find(ns.device_id) {
+                    ns.adopt_state_from(&mut old.program_mut(from).natives[at as usize]);
+                }
+            }
+        }
+    }
+
+    /// `at` 番目の program (トラックの数 = マスター。[`ScheduleKeys`])。
+    fn program_mut(&mut self, at: u32) -> &mut ChainProgram {
+        self.track_programs.get_mut(at as usize).unwrap_or(&mut self.master_program)
     }
 
     /// 録音中 (`recording`) のレーンの線を、録っている間の値から始める ([`LateValues::hold_recorded`])。compile の直後に掛ける
@@ -466,11 +497,16 @@ impl Schedule {
     /// [`Self::adopt_state_from`] の鍵の索引を作る (off-thread、schedule を組み終えた後。program の分は
     /// `ChainProgram::finish` が作っている)。
     pub fn index_state_keys(&mut self) {
+        let programs = || (0u32..).zip(self.track_programs.iter().chain([&self.master_program]));
+        let note_inputs = programs().flat_map(|(p, program)| (0u32..).zip(&program.note_inputs).map(move |(at, i)| (i.voices.device_id, (p, at))));
+        let natives = programs().flat_map(|(p, program)| (0u32..).zip(&program.natives).map(move |(at, n)| (n.device_id, (p, at))));
         self.state_keys = ScheduleKeys {
             delay: KeyIndex::build(self.delay_keys.iter().copied()),
             send_gains: KeyIndex::build(self.send_gain_keys.iter().copied()),
             followers: KeyIndex::build(self.follower_keys.iter().copied()),
             programs: KeyIndex::build(self.track_programs.iter().map(|p| p.track_id)),
+            note_inputs: KeyIndex::from_pairs(note_inputs),
+            natives: KeyIndex::from_pairs(natives),
         };
     }
 }
@@ -482,27 +518,42 @@ pub struct ScheduleKeys {
     send_gains: KeyIndex<(u32, u32)>,
     followers: KeyIndex<u32>,
     programs: KeyIndex<u32>,
+    /// device の id → `(program の位置 (トラックの数 = マスター), その中の位置)`。
+    note_inputs: KeyIndex<u64, (u32, u32)>,
+    natives: KeyIndex<u64, (u32, u32)>,
 }
 
 /// 再 compile を跨ぐ状態移送の、鍵 → 要素の位置の索引 (off-thread で作る)。
 #[derive(Debug)]
-pub struct KeyIndex<K> {
+pub struct KeyIndex<K, P = u32> {
     /// `(鍵, 位置)` を鍵 → 位置の順に。
-    sorted: Vec<(K, u32)>,
+    sorted: Vec<(K, P)>,
 }
 
-impl<K> Default for KeyIndex<K> {
+impl<K, P> Default for KeyIndex<K, P> {
     fn default() -> Self {
         Self { sorted: Vec::new() }
+    }
+}
+
+impl<K: Ord + Copy, P: Ord + Copy> KeyIndex<K, P> {
+    fn from_pairs(pairs: impl Iterator<Item = (K, P)>) -> Self {
+        let mut sorted: Vec<(K, P)> = pairs.collect();
+        sorted.sort_unstable();
+        Self { sorted }
+    }
+
+    /// 鍵 `key` の要素の位置 (複数あれば最初のもの)。確保なし (RT 安全)。
+    fn find(&self, key: K) -> Option<P> {
+        let at = self.sorted.partition_point(|(k, _)| *k < key);
+        self.sorted.get(at).filter(|(k, _)| *k == key).map(|&(_, pos)| pos)
     }
 }
 
 impl<K: Ord + Copy> KeyIndex<K> {
     #[must_use]
     pub fn build(keys: impl Iterator<Item = K>) -> Self {
-        let mut sorted: Vec<(K, u32)> = keys.enumerate().map(|(i, k)| (k, u32::try_from(i).unwrap_or(u32::MAX))).collect();
-        sorted.sort_unstable();
-        Self { sorted }
+        Self::from_pairs(keys.zip(0..))
     }
 
     /// 鍵 `key` の要素 (`keys[j] == key`) のうち、位置が `hint` 以上で最初のもの、無ければ最初のもの。新旧の並びが

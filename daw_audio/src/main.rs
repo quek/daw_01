@@ -52,6 +52,7 @@ mod sampler;
 mod sequencer;
 mod song_values;
 mod stretch_engine;
+mod track_rows;
 
 use engine::{
     DeviceBundle, DeviceRt, EngineCommandSender, EngineShared, PluginEntry,

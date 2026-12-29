@@ -451,7 +451,7 @@ impl ProjectCtl {
             self.publisher.song_derived(song.as_ref(), sample_rate).clone();
         let audio_clip_renderer = self.shared.audio_clip_renderer.load_full(); // arch-lint: allow-arcswap-load (off-RT: RT へ送る便を組む)
         self.publisher.published_renderer = Arc::downgrade(&audio_clip_renderer);
-        // r.md #157: 試聴の計画も song と同じ便 (track index は同じ snapshot の位置)。
+        // r.md #157: 試聴の計画も song と同じ便 (コードの列は同じ snapshot の物)。
         let chord_audition = self.chord_audition.plan_for(song.as_ref());
         RtBundle {
             song,
@@ -754,14 +754,6 @@ pub fn reap_closed_projects(
     }
 }
 
-/// 鍵盤プレビューの note-on/off を送る対象 track の Vec index を、 その project の
-/// 現 song snapshot から track id で引く。 song 未ロード / id 不在は `None` (= プレビュー drop)。
-/// id ベースなので GUI 側の track 並べ替えと race しない (= `SetTrackVolume` 等と同じ方針)。
-pub(crate) fn preview_track_index(project: &ProjectShared, track_id: u32) -> Option<usize> {
-    let snapshot = project.song.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
-    snapshot.as_deref()?.track_index_by_id(track_id)
-}
-
 /// project 宛 `AudioCommand` の処理 (`main.rs::recv_loop` が宛先を解いてから呼ぶ)。
 /// オフライン描画 (Export / Loudness / Bounce) は `offline_jobs` が別に受ける。
 pub fn handle_project_command(
@@ -930,24 +922,13 @@ pub fn handle_project_command(
             // 次 buffer から `render_metronome` の有効無効を切り替える。
             shared.metronome_enabled.store(enabled, Ordering::Release);
         }
+        // 鍵盤レーン click のプレビュー (gui_01 #055)。居ないトラック宛ては、描くときに誰も拾わない。
         AudioCommand::PreviewNoteOn { track_id, pitch, velocity, .. } => {
-            // 鍵盤レーン click のプレビュー (gui_01 #055)。 GUI は track id を
-            // 送る。 ここで engine の現 song snapshot から Vec index を
-            // 引いて EngineCommand に載せ替える。 解決は IPC スレッド上 =
-            // RT 外。 song 未ロード / id 不在なら drop (= 無音)。
-            if let Some(track) = preview_track_index(&shared, track_id) {
-                cmd_tx.send(EngineCommand::PreviewNoteOn {
-                    project: key,
-                    track,
-                    pitch,
-                    velocity: f64::from(velocity) / 127.0,
-                });
-            }
+            let velocity = f64::from(velocity) / 127.0;
+            cmd_tx.send(EngineCommand::PreviewNoteOn { project: key, track_id, pitch, velocity });
         }
         AudioCommand::PreviewNoteOff { track_id, pitch, .. } => {
-            if let Some(track) = preview_track_index(&shared, track_id) {
-                cmd_tx.send(EngineCommand::PreviewNoteOff { project: key, track, pitch });
-            }
+            cmd_tx.send(EngineCommand::PreviewNoteOff { project: key, track_id, pitch });
         }
         AudioCommand::SetRecordingLanes { lanes, .. } => {
             // Phase 4 Step C-2: GUI が「現在 recording 中の lane」 セットを

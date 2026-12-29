@@ -103,7 +103,11 @@ fn ctx<'a>(env: &'a Env, song: &'a Song, index: &'a SongIndex, n: usize) -> Prog
 }
 
 fn build(devices: &[Device]) -> ChainProgram {
-    compile_devices_for_test(devices, &DeviceLatencies::new(), common::protocol::RenderScope::Mix).track_programs.swap_remove(0)
+    compiled(devices).track_programs.swap_remove(0)
+}
+
+fn compiled(devices: &[Device]) -> Schedule {
+    compile_devices_for_test(devices, &DeviceLatencies::new(), common::protocol::RenderScope::Mix)
 }
 
 fn run(program: &mut ChainProgram, l: &mut [f32], r: &mut [f32], ctx: &ProgramCtx<'_>) {
@@ -165,46 +169,47 @@ fn state_follows_the_device_id_across_a_reordering_recompile() {
         10,
         CompSettings { threshold_db: -30.0, ratio: 10.0, attack_ms: 50.0, release_ms: 500.0, ..CompSettings::default() },
     );
-    let block = |p: &mut ChainProgram, devices: &[Device], b: usize| {
+    let block = |s: &mut Schedule, devices: &[Device], b: usize| {
         let mut l = sine(n, b * n, 220.0, 0.9);
         let mut r = l.clone();
         let (song, index) = fixture(devices);
-        run(p, &mut l, &mut r, &ctx(&env, &song, &index, n));
+        run(&mut s.track_programs[0], &mut l, &mut r, &ctx(&env, &song, &index, n));
         (l, r)
     };
     let before = vec![Device::Native(slow)];
-    let (mut old, mut uninterrupted) = (build(&before), build(&before));
+    let (mut old, mut uninterrupted) = (compiled(&before), compiled(&before));
     for b in 0..20 {
         block(&mut old, &before, b);
         block(&mut uninterrupted, &before, b);
     }
-    assert!(old.natives[0].readout.gr_db() < -10.0, "深く潰れている: {}", old.natives[0].readout.gr_db());
+    assert!(old.track_programs[0].natives[0].readout.gr_db() < -10.0, "深く潰れている: {}", old.track_programs[0].natives[0].readout.gr_db());
     // 比べる相手 = compile し直さずに走り続けた場合の次の block の GR。
     block(&mut uninterrupted, &before, 20);
-    let settled = uninterrupted.natives[0].readout.gr_db();
+    let settled = uninterrupted.track_programs[0].natives[0].readout.gr_db();
 
     let plugin = Device::Plugin(PluginInstance {
         id: 99,
         ..PluginInstance::new("p".into(), common::plugin_format::PluginFormat::Clap)
     });
     let after = vec![Device::Native(NativeDevice::new_added(NativeKind::Eq, 11, 1)), plugin, Device::Native(slow)];
-    let mut adopted = build(&after);
+    let mut adopted = compiled(&after);
     adopted.adopt_state_from(&mut old);
     block(&mut adopted, &after, 20);
-    let gr = adopted.natives[slot_of(&adopted, 10)].readout.gr_db();
+    let gr_of = |s: &Schedule| s.track_programs[0].natives[slot_of(&s.track_programs[0], 10)].readout.gr_db();
+    let gr = gr_of(&adopted);
     assert!((gr - settled).abs() < 0.05, "引き継いだ GR が連続する: {gr} vs {settled}");
-    let mut fresh = build(&after);
+    let mut fresh = compiled(&after);
     block(&mut fresh, &after, 20);
-    let fresh_gr = fresh.natives[slot_of(&fresh, 10)].readout.gr_db();
+    let fresh_gr = gr_of(&fresh);
     assert!((fresh_gr - settled).abs() > 1.0, "引き継がなければ無音の状態から始まる: {fresh_gr}");
 
     // 同じ id でも種類が違えば引き継がない = 新品の EQ と同じ出力。
     let other = vec![Device::Native(eq_boost(10))];
-    let mut swapped = build(&other);
+    let mut swapped = compiled(&other);
     swapped.adopt_state_from(&mut old);
-    let mut reference = build(&other);
+    let mut reference = compiled(&other);
     assert_eq!(block(&mut swapped, &other, 21), block(&mut reference, &other, 21));
-    assert_eq!(swapped.natives[0].readout.gr_db(), 0.0);
+    assert_eq!(swapped.track_programs[0].natives[0].readout.gr_db(), 0.0);
 }
 
 /// T3: bypass の切り替えは crossfade (段差なし)。落ち着いた bypass は入力とビット一致で GR 0。

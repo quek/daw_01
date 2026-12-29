@@ -413,7 +413,7 @@ impl LauncherRuntime {
     ///
     /// 位相を保ったまま新しい時間軸へ載せ直すので、ループを跨いでもセルは
     /// 途切れずに続く (Live / Bitwig と同じ)。**wrap と seek は必ずここを通す**
-    /// (`queue_all_notes_off` と同じ「1 本にまとめる」流儀)。
+    /// (`queue_notes_off` と同じ「1 本にまとめる」流儀)。
     ///
     /// RT 安全: 事前確保済みの `Vec` を走査して加算するだけ。
     pub fn on_transport_jump(&mut self, delta_beats: f64) {

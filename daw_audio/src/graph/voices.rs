@@ -187,7 +187,8 @@ impl VoiceTable {
         }
     }
 
-    /// トラックが実行から外れた: 外れている間に来るはずだった note-off も、出る前に待っていた note-off も来ない。
+    /// ノートを送ってくる側が居なくなった (トラックが実行から外れた / plugin が別のトラックへ移った): これから来るはずだった
+    /// note-off も、出る前に待っていた note-off も来ない。
     pub fn set_away(&mut self) {
         self.heard_path = AWAY;
     }
