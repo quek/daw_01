@@ -44,6 +44,8 @@ struct Target {
     content: ContentId,
     place: LinePlace,
     caret: usize,
+    /// 歌詞の無いクリップの空いた所か。
+    empty: bool,
 }
 
 #[derive(Default)]
@@ -288,7 +290,8 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
         line_of_text: Some(LineOfText { first: lyric_lines::is_first(text, edit.place) }),
     };
     let mods = ui.pointer().modifiers;
-    let tab = !mods.ctrl && !mods.alt && !ui.take_focused_key_presses(wid, &[PhysicalKey::Tab]).is_empty();
+    // 描画が遅いと、続けて押した分が 1 フレームにまとまる。
+    let tabs = if mods.ctrl || mods.alt { 0 } else { ui.take_focused_key_presses(wid, &[PhysicalKey::Tab]).len() };
 
     let need = ui.measure_text(edit.typed.as_deref().unwrap_or(line), FONT_PX) + layout::PAD * 2.0 + FONT_PX * 2.0;
     // 右端の近くでは、文の入る幅まで縮めて箱の左端に合わせる。
@@ -315,9 +318,9 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
         let (new, _) = lyric_lines::write_line(text, edit.place, &typed);
         finish(ui, LyricFinish::Write(typed));
         return (rect, Some(new.len().cast_signed() - text.len().cast_signed()));
-    } else if tab {
+    } else if tabs > 0 {
         ui.clear_focus_if_focused(wid);
-        finish(ui, LyricFinish::Neighbor { typed, back: mods.shift });
+        finish(ui, LyricFinish::Neighbor { typed, back: mods.shift, steps: tabs });
     } else if !ui.is_focused(wid) {
         // Esc。
         finish(ui, LyricFinish::Cancel);
@@ -355,11 +358,12 @@ fn press(
     let inside = if pointer.primary_just_pressed { hit.is_some() } else { pos.is_some() };
     let click = ui.primary_click(strip_id(app), inside);
     if pointer.primary_just_pressed {
-        // 押した瞬間に前の欄が閉じて本文が伸び縮みする。押した行は、書いた後の位置で覚える。
-        let pressed = hit.map(|(mut target, ..)| {
-            if let Some((content, wrote_at, delta)) = wrote
+        // 押した瞬間に前の欄が閉じて本文が伸び縮みする。押した行は、書いた後の位置で覚える。空いた所だったなら、もう書いた行がある
+        // ので開かない。
+        let wrote_here = |target: &Target| wrote.filter(|w| w.0 == target.content);
+        let pressed = hit.map(|(target, ..)| target).filter(|t| !(t.empty && wrote_here(t).is_some())).map(|mut target| {
+            if let Some((_, wrote_at, delta)) = wrote_here(&target)
                 && let LinePlace::Line(edited) | LinePlace::New(edited) = wrote_at
-                && content == target.content
                 && let LinePlace::Line(at) = &mut target.place
                 && (*at > edited || *at == edited && matches!(wrote_at, LinePlace::New(_)))
             {
@@ -389,7 +393,7 @@ fn target_at(ui: &mut Ui<'_, AppData>, x: f32, axis: Axis, clips: &[Shown<'_>], 
             RowKind::Hidden => Some("クリップの外に隠れたノートの歌詞"),
             RowKind::Sung => None,
         };
-        let target = Target { clip: c.key, content: c.clip.content_id, place: LinePlace::Line(b.line.start), caret: caret.saturating_sub(b.line.start) };
+        let target = Target { clip: c.key, content: c.clip.content_id, place: LinePlace::Line(b.line.start), caret: caret.saturating_sub(b.line.start), empty: false };
         return Some((target, Rect { x: b.x0, w: b.x1 - b.x0, ..lane }, explain));
     }
     clips.iter().find_map(|c| {
@@ -399,7 +403,7 @@ fn target_at(ui: &mut Ui<'_, AppData>, x: f32, axis: Axis, clips: &[Shown<'_>], 
             return None;
         }
         let place = if c.content.lyric_text.is_empty() { LinePlace::New(0) } else { LinePlace::Line(0) };
-        let target = Target { clip: c.key, content: c.clip.content_id, place, caret: 0 };
+        let target = Target { clip: c.key, content: c.clip.content_id, place, caret: 0, empty: true };
         Some((target, Rect { x: x0, w: x1 - x0, ..lane }, Some("クリックで歌詞を入力")))
     })
 }

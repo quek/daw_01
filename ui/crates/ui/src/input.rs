@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use daw_ui_platform::{AppEvent, ElementState, KeyEvent, Modifiers, MouseButton, PhysicalKey, PhysicalPosition, ScrollDelta};
 
@@ -107,6 +108,10 @@ pub struct FrameInput {
 ///   Enter で欄が閉じた次のキーは消えた (使う側が欄ごとに手当てすることは無い)。
 /// - 操作は、先に打った字 (キーでも IME でも) とも分ける。字の後の Enter やクリックは、その字で変わった欄と一覧に効く。
 /// - IME は、先に押したキーとも分ける (欄は 1 フレームに届いた分を IME → キーの順に読む)。
+///
+/// **IME の作る押しっぱなし**: 入力中の IME は繰り返しを「離す + 押す」で送り、`repeat` の印が無い。離してすぐの押下
+/// ([`HELD_GAP`]) は、欄がそれを押し直しと取り違えると困るキー (`UiHost::joins_or_splits_lines`) のときだけ、繰り返しとして渡す。
+/// 描画が止まっている間に本当に押し直した分も、まとめて届いて同じに見えるので、ほかのキーは押した数だけ効くままにする。
 #[derive(Debug, Default)]
 pub struct InputAccumulator {
     /// 最後に渡したフレームの pointer。位置・押したままのボタン・修飾キーは、次のフレームへ続く。
@@ -118,7 +123,25 @@ pub struct InputAccumulator {
     /// file drag の最後の位置。pointer とは別に持つ (drag 中は OS が pointer を握る)。
     file_drag_pos: Option<(f32, f32)>,
     /// まだフレームに載せていない event (届いた順)。
-    queue: VecDeque<AppEvent>,
+    queue: VecDeque<Queued>,
+    /// 最後に届いたキーの event が「離した」なら、そのキーと時刻。
+    released: Option<(PhysicalKey, Instant)>,
+}
+
+/// 同じキーを離してから押すまでがこれより短ければ、IME の作る繰り返しかもしれない (指で押し直すと 30ms より長い)。
+const HELD_GAP: Duration = Duration::from_millis(20);
+
+#[derive(Debug)]
+struct Queued {
+    ev: AppEvent,
+    /// 同じキーを離してすぐの押下か ([`HELD_GAP`])。
+    held: bool,
+}
+
+impl From<AppEvent> for Queued {
+    fn from(ev: AppEvent) -> Self {
+        Self { ev, held: false }
+    }
 }
 
 impl InputAccumulator {
@@ -133,7 +156,7 @@ impl InputAccumulator {
         self.queue
             .iter()
             .rev()
-            .find_map(|ev| if let AppEvent::ModifiersChanged(m) = ev { Some(*m) } else { None })
+            .find_map(|q| if let AppEvent::ModifiersChanged(m) = q.ev { Some(m) } else { None })
             .unwrap_or(self.last.modifiers)
     }
 
@@ -141,25 +164,38 @@ impl InputAccumulator {
     /// 載らない)。focus が外れたら、まだ載せていない押下のうち押したままのキーを離す: 窓の外で離した分は届かないので、後から
     /// 載った押下で仮想鍵盤の音が鳴り続ける (もう載せた分は、受け取った側が focus の喪失で離す)。
     pub fn ingest(&mut self, ev: &AppEvent) {
+        self.ingest_at(ev, Instant::now());
+    }
+
+    fn ingest_at(&mut self, ev: &AppEvent, now: Instant) {
         if matches!(ev, AppEvent::PointerMoved(_))
-            && let Some(last @ AppEvent::PointerMoved(_)) = self.queue.back_mut()
+            && let Some(Queued { ev: last @ AppEvent::PointerMoved(_), .. }) = self.queue.back_mut()
         {
             *last = ev.clone();
             return;
         }
         if matches!(ev, AppEvent::Focus(false)) {
             let mut down: Vec<PhysicalKey> = Vec::new();
-            for ev in &self.queue {
-                if let AppEvent::Keyboard(k) = ev {
+            for q in &self.queue {
+                if let AppEvent::Keyboard(k) = &q.ev {
                     down.retain(|held| *held != k.physical_key);
                     down.extend((k.state == ElementState::Pressed).then_some(k.physical_key));
                 }
             }
             self.queue.extend(down.into_iter().map(|physical_key| {
-                AppEvent::Keyboard(KeyEvent { state: ElementState::Released, text: None, physical_key, repeat: false })
+                AppEvent::Keyboard(KeyEvent { state: ElementState::Released, text: None, physical_key, repeat: false }).into()
             }));
         }
-        self.queue.push_back(ev.clone());
+        let mut held = false;
+        if let AppEvent::Keyboard(k) = ev {
+            let released = self.released.take();
+            if k.state == ElementState::Released {
+                self.released = Some((k.physical_key, now));
+            } else {
+                held = released.is_some_and(|(key, at)| key == k.physical_key && now.duration_since(at) < HELD_GAP);
+            }
+        }
+        self.queue.push_back(Queued { ev: ev.clone(), held });
     }
 
     /// 溜めた event から 1 フレームぶん (区切る所は型の doc) を取り出す。`UiHost::frame` への引数として渡す。`ui` は
@@ -173,12 +209,15 @@ impl InputAccumulator {
             pointer: PointerFrame { pos, primary_pressed, secondary_pressed, modifiers, ..PointerFrame::default() },
             ..FrameInput::default()
         };
-        while let Some(ev) = self.queue.pop_front() {
-            if self.starts_next_frame(&frame, &ev, ui) {
-                self.queue.push_front(ev);
+        while let Some(mut next) = self.queue.pop_front() {
+            if let AppEvent::Keyboard(k) = &mut next.ev {
+                k.repeat |= next.held && ui.joins_or_splits_lines(k.physical_key, frame.pointer.modifiers);
+            }
+            if self.starts_next_frame(&frame, &next.ev, ui) {
+                self.queue.push_front(next);
                 break;
             }
-            self.apply(&mut frame, ev);
+            self.apply(&mut frame, next.ev);
         }
         let pointer = frame.pointer;
         if self.file_drag_active {
@@ -218,7 +257,11 @@ impl InputAccumulator {
                         KeyReader::Single => true,
                     })
             }
-            AppEvent::Keyboard(next) => self.settling && next.is_press(),
+            // 押しっぱなしの続きは分けない。ただし行をつないだ後の分は、つないだ先の欄のもの。
+            AppEvent::Keyboard(next) => {
+                let ended = |last: &KeyEvent| ui.joins_line(last) || single(last) && last.physical_key != next.physical_key;
+                next.is_press() && (self.settling || last_key.is_some_and(ended))
+            }
             _ => false,
         }
     }
@@ -662,11 +705,25 @@ mod tests {
             assert_eq!(key_frames(&ui, &[press(k), press(k), press(a)]), [vec![k, k], vec![a]]);
         }
         assert_eq!(key_frames(&ui, &[ctrl(true), press(s), press(s), press(v)]), [vec![s], vec![s], vec![v]]);
-        // 複数行の文の 1 行: つなぐ / 足すかもしれないキーの後は、次に開く欄へ。
+        // 複数行の文の 1 行: つなぐ / 足すキーの後は、次に開く欄へ (空の欄なので、カーソルは行の頭)。
         let line_of_text = Some(crate::LineOfText { first: false });
         let ui = typing_host(&TextInputStyle { line_of_text, ..TextInputStyle::default() });
         let back = PhysicalKey::Backspace;
-        assert_eq!(key_frames(&ui, &[press(back), press(back), press(a)]), [vec![back, back], vec![a]]);
+        assert_eq!(key_frames(&ui, &[press(back), press(back), press(a)]), [vec![back], vec![back], vec![a]]);
+        // 離してすぐの Backspace は、押しっぱなしの続き。
+        let mut acc = InputAccumulator::new();
+        let start = Instant::now();
+        for (at, ev) in [(0, press(back)), (50, release(back)), (51, press(back)), (100, release(back)), (150, press(back))] {
+            acc.ingest_at(&ev, start + Duration::from_millis(at));
+        }
+        let repeats: Vec<bool> = std::iter::from_fn(|| Some(acc.take_input(&ui)).filter(|f| f.input_backlog))
+            .flat_map(|f| f.keyboard)
+            .filter(KeyEvent::is_press)
+            .map(|k| k.repeat)
+            .collect();
+        assert_eq!(repeats, [false, true, false]);
+        // 確定した後に届いた分は、確定する文を消さない (Enter と同じフレームなのは「離した」の方)。
+        assert_eq!(key_frames(&ui, &[press(a), press(enter), release(back), press(back)]), [vec![a], vec![enter, back], vec![back]]);
         assert_eq!(key_frames(&ui, &[ctrl(true), press(v), press(v)]), [vec![v], vec![v]]);
     }
 

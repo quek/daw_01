@@ -13,8 +13,6 @@ use daw_ui_renderer::Rect;
 pub(super) const PAD: f32 = 3.0;
 /// ノートに合わせた箱の右の余白 (px)。箱の幅はノートの長さで決まるので、短い行の字を落とさないよう枠の分だけ空ける。
 const EDGE: f32 = 1.0;
-/// 同じ拍から始まる行が続くときや、隠れた歌詞の印の箱の幅 (px)。
-const MIN_W: f32 = 14.0;
 /// ノートの足りない行どうしの間 (px)。
 const GAP: f32 = 8.0;
 /// 入らない・隠れている・読みを待っている印。
@@ -303,7 +301,7 @@ pub(super) fn place(clips: &[(f64, &ClipRows)], axis: Axis, measure: &mut impl F
         let mut boxes = Vec::with_capacity(clip.rows.len());
         for row in &clip.rows {
             let x0 = axis.x(origin + row.start).max(last);
-            let x1 = if row.end > row.start { axis.x(origin + row.end).max(x0 + 1.0) } else { x0 + MIN_W };
+            let x1 = if row.end > row.start { axis.x(origin + row.end).max(x0 + 1.0) } else { x0 + least_w(row, measure) };
             last = x1;
             let on_screen = x1 > axis.lane.x && x0 < axis.right();
             let glyphs = if on_screen { fit(row, *origin, (x0, x1), axis, measure) } else { Vec::new() };
@@ -320,6 +318,12 @@ pub(super) fn place(clips: &[(f64, &ClipRows)], axis: Axis, measure: &mut impl F
         limit = first.or_else(|| out[i].first().map(|b| b.x0)).or_else(empty).unwrap_or(limit);
     }
     out
+}
+
+/// 次の行と同じ拍から始まる行や、隠れた歌詞の印の箱の幅: 最初の字と、続きがあれば「…」が入るだけ。
+fn least_w(row: &Row, measure: &mut impl FnMut(&str) -> f32) -> f32 {
+    let more = if row.pieces.len() > 1 { measure(MORE) } else { 0.0 };
+    PAD + row.pieces.first().map_or(0.0, |p| measure(&p.text)) + more + EDGE
 }
 
 /// 行 `row` の字を箱 `(x0, x1)` に置く。頭はノートの頭に。前の字と重なれば右へ、箱からはみ出せば左へずらす。どうしても入らなければ、
@@ -339,8 +343,10 @@ fn fit(row: &Row, origin: f64, (x0, x1): (f32, f32), axis: Axis, measure: &mut i
         g.x = g.x.min(end - g.w);
         end = g.x;
     }
-    if end < left {
-        out = pack(&row.pieces, left.max(axis.lane.x + PAD), right, measure).0;
+    // 字の幅から決めた箱 (`least_w`) に、丸めの誤差で入らないことが無いように。
+    const SLACK: f32 = 0.01;
+    if end < left - SLACK {
+        out = pack(&row.pieces, left.max(axis.lane.x + PAD), right + SLACK, measure).0;
     }
     out
 }
@@ -473,6 +479,10 @@ mod tests {
         let mut c = content("あ\nい", &[1.0, 1.0]);
         c.notes[1].pitch = 50;
         assert_eq!(boxes(&c, &[(0.0, 4.0)]), [["Sung 40..54 あ@43", "Sung 54..80 い@57"]]);
+        // 本物の字は 10px より広い。
+        let rows = rows(&clip(1, (0.0, 4.0)), &[&clip(1, (0.0, 4.0))], &c);
+        let placed = place(&[(0.0, &rows)], AXIS, &mut |s| width(s) * 1.273);
+        assert_eq!(placed[0][0].glyphs[0].text, "あ");
     }
 
     /// 割った片は、それぞれの窓の中の字だけを出す。2 片にまたがる漢字は、続きの片では淡い。もう一方の片に出ている字の印は付けない。

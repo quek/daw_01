@@ -4,8 +4,8 @@ use super::*;
 
 use common::model::{Clip, ClipContent, Device, EditorTab, MidiContent, Note, PluginInstance};
 use common::port_config::PortConfig;
-use daw_ui_core::{FrameInput, PointerFrame, UiHost};
-use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, Modifiers};
+use daw_ui_core::{FrameInput, ImeEvent, InputAccumulator, PointerFrame, UiHost};
+use daw_ui_platform::{AppEvent as OsEvent, ElementState, KeyEvent, PhysicalKey, Modifiers};
 use daw_ui_renderer::{Primitive, Scene};
 
 use crate::app::{ClipKey, NoteKey};
@@ -107,6 +107,28 @@ impl Screen {
         let pointer = PointerFrame { modifiers, ..PointerFrame::default() };
         self.frame(FrameInput { keyboard: vec![key], pointer, ..FrameInput::default() });
         self.frame(FrameInput::default());
+    }
+
+    /// 日本語入力から届いた字。
+    fn compose(&mut self, ev: ImeEvent) {
+        self.frame(FrameInput { ime: vec![ev], ..FrameInput::default() });
+        self.frame(FrameInput::default());
+    }
+
+    /// OS から届く形のまま渡す。描画が追いつかず、`keys` がまとめて届いた扱い。
+    fn type_at_once(&mut self, keys: &[(PhysicalKey, ElementState)]) {
+        let mut input = InputAccumulator::new();
+        for &(physical_key, state) in keys {
+            input.ingest(&OsEvent::Keyboard(KeyEvent { state, text: None, physical_key, repeat: false }));
+        }
+        loop {
+            let frame = input.take_input(&self.host);
+            let more = frame.input_backlog;
+            self.frame(frame);
+            if !more {
+                return;
+            }
+        }
     }
 
     /// 何も無い所 (下の帯) を押す。
@@ -449,6 +471,202 @@ fn 歌詞の帯で保存してから字を戻す() {
     assert_eq!(s.lyric_text(), "あさ");
 }
 
+/// 空行の下の最後の行を空にして保存し、打ち直してから前の行につないでも、打った字は残る。
+#[test]
+fn 空にして保存した最後の行に打ち直してつなぐ() {
+    for (text, joined) in [("う\n\nいえ", "うx\n"), ("\nいえ", "x")] {
+        let mut s = Screen::vocal(text, 4, EditorTab::Clip);
+        // 1 字だけの行の字は、アレンジのクリップの名前にも出る。
+        s.click_strip("え");
+        s.key(PhysicalKey::End);
+        s.key(PhysicalKey::Backspace);
+        s.key(PhysicalKey::Backspace);
+        s.app.write_typed_lyric();
+        s.key(PhysicalKey::Char('X'));
+        s.key(PhysicalKey::Home);
+        s.key(PhysicalKey::Backspace);
+        s.key(PhysicalKey::Enter);
+        assert_eq!(s.lyric_text(), joined, "{text:?}");
+    }
+}
+
+/// 曲に書けない間 (焼き込み・書き出し) に保存しても、足している途中の行が、今ある行を指さない。
+#[test]
+fn 書けない間に保存しても_ほかの行を上書きしない() {
+    let mut s = Screen::vocal("あさ\nひる", 4, EditorTab::Clip);
+    s.click_strip("さ");
+    s.key(PhysicalKey::End);
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    s.key(PhysicalKey::Char('X'));
+    s.app.cur.loudness.phase = crate::state::LoudnessPhase::Running;
+    s.app.write_typed_lyric();
+    s.app.cur.loudness.phase = crate::state::LoudnessPhase::Idle;
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ\nx\nひる");
+}
+
+/// 打ったまま曲を描き始めても (描く間は曲に書けない)、打った字は先に曲へ入る。
+#[test]
+fn 打ったまま描き始めても_打った字は残る() {
+    const VIDEO: crate::state::transport::VideoExportOpts =
+        crate::state::transport::VideoExportOpts { resolution: (64, 64), framerate: 30.0, screen: false };
+    type Start = fn(&mut AppData, std::path::PathBuf);
+    let starts: [(&str, Start); 3] = [
+        ("解析", |app, _| app.begin_loudness_analysis(None)),
+        ("WAV", |app, dir| app.export_wav_to(dir.join("a.wav"), None)),
+        ("Video", |app, dir| app.action_begin_export_mp4(dir.join("a.mp4"), None, VIDEO)),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (name, start) in starts {
+        let mut s = Screen::vocal("あさ", 2, EditorTab::Clip);
+        s.click_strip("さ");
+        s.compose(ImeEvent::Commit("ん".into()));
+        start(&mut s.app, dir.path().into());
+        assert!(s.app.offline_render_busy(), "{name}: {}", s.app.ui_ephemeral.status_message);
+        assert_eq!(s.lyric_text(), "あんさ", "{name}");
+    }
+}
+
+/// Bounce の合成を待つ間に打った字は、焼き始める前に曲へ入り、その歌で合成からやり直す。
+#[test]
+fn 合成を待つ間に打った字は_合成し直してから焼く() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Screen::vocal("あさ", 4, EditorTab::Clip);
+    s.app.cur.song_doc.file_path = Some(dir.path().join("song.daw"));
+    let device = s.app.cur.song_doc.song().tracks[0].devices[0].id();
+    let loaded = crate::device_addr::LoadedDeviceInfo {
+        plugin_id_str: common::plugin_db::BUILTIN_ID_VOICEVOX.into(),
+        token: common::protocol::InstanceToken(1),
+    };
+    s.app.cur.pipc.loaded_devices.insert(device, loaded);
+    s.app.bounce_clips(CLIP, crate::app_types::BounceMode::InPlace);
+    let waiting = |s: &Screen| s.app.cur.pipc.pending_vocal_synth_bounce.is_some();
+    assert!(waiting(&s), "{}", s.app.ui_ephemeral.status_message);
+    let request = s.app.cur.pipc.vocal_synth_request;
+    s.click_strip("さ");
+    for (i, typed, confirm) in [(1, "あんさ", false), (2, "あんんさ", true)] {
+        s.compose(ImeEvent::Commit("ん".into()));
+        if confirm {
+            s.key(PhysicalKey::Enter);
+        }
+        s.app.vocal_synth_ready(device, request + i - 1, true);
+        assert_eq!((s.lyric_text().as_str(), waiting(&s), s.app.cur.pipc.vocal_synth_request), (typed, true, request + i));
+    }
+    s.app.vocal_synth_ready(device, request + 2, true);
+    assert!(!waiting(&s) && s.app.cur.pipc.pending_clip_fx_bounce.is_some(), "{}", s.app.ui_ephemeral.status_message);
+}
+
+/// 漢字の読みを聞いている間は、届くまで待ってから描き始める (届く前に描くと、その漢字から先を歌わない)。
+#[test]
+fn 漢字の読みが届いてから描き始める() {
+    let mut s = Screen::vocal("あさ", 2, EditorTab::Clip);
+    s.app.voicevox.lyric_reading_inflight.insert("朝".into(), std::time::Instant::now());
+    s.app.begin_loudness_analysis(None);
+    assert!(!s.app.offline_render_busy(), "読みを待つ");
+    let (project, queried) = (s.app.cur.key, vec!["朝".to_string()]);
+    s.app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::ReadingsLoaded { project, readings: Vec::new(), queried, answered: true }));
+    assert!(s.app.offline_render_busy(), "{}", s.app.ui_ephemeral.status_message);
+}
+
+/// 開くファイルを選んでいる間に打った続きの字も、選んだ曲のタブに替わる前に曲へ入る。
+#[test]
+fn ファイルを選ぶ間に打った字も残る() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other.daw");
+    let mut other = crate::test_support::headless_app();
+    let (song, epoch) = (Box::new(other.cur.song_doc.song().clone()), other.cur.song_doc.edit_epoch());
+    other.finish_save(song, path.clone(), epoch, None);
+
+    let mut s = Screen::vocal("あさ", 2, EditorTab::Clip);
+    s.click_strip("さ");
+    s.key(PhysicalKey::Char('X'));
+    s.app.write_typed_lyric();
+    s.key(PhysicalKey::Char('Y'));
+    let (owner, song_tab) = (s.app.dialog_owner(), s.app.cur.key);
+    s.app.handle_event(AppEvent::FileDialogResult { owner, kind: crate::app_types::FileDialogKind::OpenProject, paths: vec![path] });
+    assert_ne!(s.app.cur.key, song_tab, "{}", s.app.ui_ephemeral.status_message);
+    s.app.switch_tab(song_tab);
+    assert_eq!(s.lyric_text(), "あxyさ");
+}
+
+/// 変換中に保存しても、変換中の字は曲に入らず (確定済みの字だけ)、変換はそのまま続く。
+#[test]
+fn 変換中の字は保存されない() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Screen::vocal("あさ", 2, EditorTab::Clip);
+    s.app.cur.song_doc.file_path = Some(dir.path().join("song.daw"));
+    s.click_strip("さ");
+    s.key(PhysicalKey::Char('X'));
+    s.compose(ImeEvent::Preedit { text: "そら".into(), cursor: None });
+    s.key_with(PhysicalKey::Char('S'), CTRL);
+    assert_eq!((s.lyric_text().as_str(), s.editing()), ("あxさ", true));
+    assert!(!s.find("あxそらさ").is_empty(), "変換中の字は欄に出たまま");
+    s.compose(ImeEvent::Commit("空".into()));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あx空さ");
+}
+
+/// Backspace の押しっぱなしは、行の頭で止まる。日本語入力は繰り返しを「離す + 押す」で送り、繰り返しの印が無い。前の行に
+/// つなぐのは、押し直した Backspace だけ。
+#[test]
+fn 押しっぱなしの_backspace_は行の頭で止まる() {
+    const BACK: PhysicalKey = PhysicalKey::Backspace;
+    let held: Vec<(PhysicalKey, ElementState)> =
+        std::iter::once((BACK, ElementState::Pressed)).chain([(BACK, ElementState::Released), (BACK, ElementState::Pressed)].repeat(8)).collect();
+    for tab in [EditorTab::Clip, EditorTab::Lyrics] {
+        let mut s = Screen::vocal("あさ\nひる", 4, tab);
+        match tab {
+            EditorTab::Clip => s.click_strip("る"),
+            _ => s.click_text("ひる"),
+        }
+        s.key(PhysicalKey::End);
+        // 1 度に届いても、1 つずつ届いても。
+        s.type_at_once(&held[..3]);
+        s.type_at_once(&held[1..]);
+        s.type_at_once(&[(BACK, ElementState::Released)]);
+        assert_eq!(s.lyric_text(), "あさ\nひる", "{tab:?}: まだつながない");
+        s.type_at_once(&held[..1]);
+        assert_eq!(s.lyric_text(), "あさ", "{tab:?}: 押し直すとつなぐ");
+        s.key(BACK);
+        s.key(PhysicalKey::Enter);
+        assert_eq!(s.lyric_text(), "あ", "{tab:?}: 続きは前の行の終わりから");
+    }
+}
+
+/// 描画が遅くて、続けて押したキーがまとめて届いても、押した分だけ効く。
+#[test]
+fn まとめて届いたキーも_押した分だけ効く() {
+    let press = |key| (key, ElementState::Pressed);
+    let release = |key| (key, ElementState::Released);
+    let (tab, back) = (PhysicalKey::Tab, PhysicalKey::Backspace);
+    let mut s = Screen::vocal("あさ\nひる\nよる", 6, EditorTab::Clip);
+    s.click_strip("あ");
+    s.type_at_once(&[press(tab), release(tab), press(tab), release(tab)]);
+    s.key(PhysicalKey::Char('X'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ\nひる\nxよる");
+
+    let mut s = Screen::vocal("あさ\nひる", 4, EditorTab::Clip);
+    s.click_strip("ひ");
+    s.key(PhysicalKey::Home);
+    s.type_at_once(&[press(back), release(back), press(back), release(back)]);
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あひる", "つないだ後の分は、前の行の終わりを消す");
+}
+
+/// 歌詞の無いクリップに 1 行目を打ち、確定のつもりで帯の空いた所を押す。書いた行の前に、空の欄は開かない。
+#[test]
+fn 最初の行を打って帯の空いた所を押す() {
+    let mut s = Screen::vocal("", 4, EditorTab::Clip);
+    let heading = *s.find("歌詞").last().unwrap();
+    let (x, y) = (heading.0 + 120.0, heading.1);
+    s.click((x, y));
+    assert!(s.editing());
+    s.key(PhysicalKey::Char('X'));
+    s.click((x + 300.0, y));
+    assert_eq!((s.lyric_text().as_str(), s.editing()), ("x", false));
+}
+
 /// 割った片をまたいで Tab で渡ると、その行を歌うノートのある片に移る。最後の行の次は無い。
 #[test]
 fn 割った片の行を_tab_で渡る() {
@@ -467,6 +685,25 @@ fn 割った片の行を_tab_で渡る() {
     assert_eq!(s.app.cur.peph.lyric_strip.edit.as_ref().map(|e| e.clip), Some(next));
     s.key(PhysicalKey::Tab);
     assert!(!s.editing());
+}
+
+/// 割った前の片の頭を詰めて 1 行目が隠れても、後ろの片から Shift+Tab で 1 行ずつ戻る。
+#[test]
+fn 頭を詰めた片へ_1_行ずつ戻る() {
+    let mut s = Screen::vocal("あ\nい\nう", 3, EditorTab::Clip);
+    s.app.edit_song(|song| {
+        let first = &mut song.tracks[0].clips[0];
+        let rest = Clip { id: 11, start_beat: 2.0, content_offset_beats: 2.0, length_beats: 2.0, ..first.clone() };
+        (first.start_beat, first.content_offset_beats, first.length_beats) = (1.0, 1.0, 1.0);
+        song.tracks[0].clips.push(rest);
+    });
+    s.settle();
+    s.click_strip("う");
+    for line in ["い", "あ"] {
+        s.key_with(PhysicalKey::Tab, SHIFT);
+        let edit = s.app.cur.peph.lyric_strip.edit.clone().unwrap();
+        assert_eq!(common::lyric_lines::line_text(&s.lyric_text(), edit.place), line);
+    }
 }
 
 /// 割った片の間に別の歌詞のクリップがあれば、Tab は歌う順に渡る。Shift+Tab は逆に。

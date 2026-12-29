@@ -21,6 +21,8 @@ enum RenderWait {
     PluginLoads(usize),
     /// plugin state の往復。
     PluginState,
+    /// 漢字の読み。届くまで、その漢字から先は歌わない。
+    Readings,
     /// 口パクの作り直し (歌声の合成を待っている間を含む)。
     Lipsync,
 }
@@ -43,7 +45,7 @@ impl AppData {
     /// edit / 履歴ジャンプ / コピー / autosave …) の応答待ち**も待つ — 書き出し / 解析の間はその応答を捨てる
     /// (`handle_event` の block-list) ので、往復の途中で走り出すと往復が終われず、watchdog が「プラグインが応答しない」
     /// として保存を中止する (Save の直後に解析を始めると起きていた)。往復は通常 1 秒未満で、host が詰まっても watchdog
-    /// (30 秒) が畳むので、待ちは必ず終わる。`video` なら口パクも待つ。エンジンにつながらなければ約 1 分で諦めるので、
+    /// (30 秒) が畳むので、待ちは必ず終わる。漢字の読みと、`video` なら口パクも待つ。エンジンにつながらなければ約 1 分で諦めるので、
     /// これも必ず終わる。
     fn render_wait(&self, video: bool) -> Option<RenderWait> {
         let pipc = &self.cur.pipc;
@@ -52,6 +54,8 @@ impl AppData {
             Some(RenderWait::PluginLoads(loads))
         } else if !pipc.pending_state_queue.is_empty() {
             Some(RenderWait::PluginState)
+        } else if self.voicevox.lyric_readings_asked() > 0 {
+            Some(RenderWait::Readings)
         } else if video && self.lipsync_pending() {
             Some(RenderWait::Lipsync)
         } else {
@@ -82,6 +86,7 @@ impl AppData {
         match self.pending_render_wait() {
             Some(RenderWait::PluginLoads(left)) => format!("プラグインの読み込みを待っています... (残 {left})"),
             Some(RenderWait::PluginState) => "プラグインの状態の取得を待っています...".into(),
+            Some(RenderWait::Readings) => "漢字の読みを待っています...".into(),
             Some(RenderWait::Lipsync) if self.voicevox_engine_unreachable(self.ui_ephemeral.frame_now) => {
                 "VOICEVOX エンジンの応答を待っています...".into()
             }
@@ -95,6 +100,7 @@ impl AppData {
         match self.pending_render_wait() {
             Some(RenderWait::PluginLoads(_)) => "プラグイン読み込み中",
             Some(RenderWait::PluginState) => "プラグインの状態の取得中",
+            Some(RenderWait::Readings) => "漢字の読みの取得中",
             Some(RenderWait::Lipsync) => "口パクの作り直し中",
             None => "準備中",
         }
@@ -190,7 +196,10 @@ impl AppData {
     ///
     /// 音が出なくなった plugin ([`PluginProblem::is_lost`]) が鳴る所に残っている間も始めない: 描いても、その音が抜けたものが
     /// 出来上がる。最初から読み込めていない plugin のある曲は始める (インスペクタと開いたときの一覧に出ている)。
+    ///
+    /// 描く間は曲に書けないので、歌詞の帯に打ちかけの字もここで書いておく。
     pub(crate) fn refuse_render(&mut self, what: &str) -> bool {
+        self.write_typed_lyric();
         let busy = if let Some(render) = &self.cur.transport.pending_render {
             format!("{}の開始待ち ({})", render.name(), self.render_wait_reason())
         } else if self.cur.loudness.phase.is_busy() {

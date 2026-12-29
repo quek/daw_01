@@ -315,21 +315,16 @@ pub struct ProjectVoicevox {
     /// Transform 等の非 vocal 編集で VOICEVOX 合成が走る問題の修正)。差分検出で送信を
     /// 抑える `sync_ara_documents` の `ara_doc_cache` と同 idiom。device (re)load 時に
     /// 該当 entry を破棄して初回 seed 合成を保証する (`SlotPluginLoadedFromChild`)。
-    pub voicevox_metadata_sent: std::collections::HashMap<
-        u64,
-        (
-            f32,
-            f32,
-            Vec<common::plugin_metadata::NoteMetadata>,
-            Vec<common::plugin_metadata::TalkMetadata>,
-        ),
-    >,
+    pub voicevox_metadata_sent: std::collections::HashMap<u64, SungMetadata>,
     /// r.md #75: builtin VOICEVOX device ごとに、最後に `SetVocalSynthPriority` で送った
     /// 再生ヘッド位置 (拍)。1 拍以上動いたときだけ再送するための記憶 (= トランスポート中
     /// でも IPC は数 Hz 以下に収まる)。**再合成はトリガしない**軽量ヒントなので、
     /// `voicevox_metadata_sent` (再送デデュープ) とは別に持つ。
     pub priority_sent: std::collections::HashMap<u64, f64>,
 }
+
+/// builtin VOICEVOX device 1 つの歌唱 / 読み上げの入力 `(bpm, chunk_secs, notes, talk)`。
+pub type SungMetadata = (f32, f32, Vec<common::plugin_metadata::NoteMetadata>, Vec<common::plugin_metadata::TalkMetadata>);
 
 /// 旧 `UiPrefs` の per-project 部分 = `ViewState` として `.daw` に保存されるもの +
 /// session-only だが Song スコープの id で引くもの。

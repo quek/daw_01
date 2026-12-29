@@ -58,7 +58,7 @@ pub mod load_report;
 pub use loudness::{LoudnessPhase, LoudnessState};
 pub use project::{
     InlineRename, PendingLoad, ProjectEphemeral, ProjectIpc, ProjectState, SentTrack, ProjectView, ProjectVoicevox, RenameSurface, RenameTarget,
-    SoloTap,
+    SoloTap, SungMetadata,
 };
 pub use tabs::Tabs;
 pub use song_doc::{EditScope, GestureOwner, HistoryJump, SongDoc, StreamGesture};

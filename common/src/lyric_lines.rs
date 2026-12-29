@@ -115,7 +115,7 @@ pub fn join_line(text: &str, place: LinePlace, typed: &str) -> Option<LineEdit> 
         let (written, start) = write_line(text, place, typed);
         let (text, _) = write_line(&written, LinePlace::Line(before.start), "");
         let gone = before.end + 1 - before.start;
-        return Some(LineEdit { text, open: LinePlace::Line(start - gone), caret: 0 });
+        return Some(LineEdit { text, open: LinePlace::Line(start.saturating_sub(gone)), caret: 0 });
     }
     let (text, _) = write_line(text, place, "");
     // そのままつなぐと別の語やルビになる所だけ、空ける (「雪」と「空」)。

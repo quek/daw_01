@@ -31,7 +31,7 @@ mod keys;
 mod pointer;
 
 use keys::KeyOutcome;
-pub(crate) use keys::is_paste;
+pub(crate) use keys::{is_paste, splits_line};
 use pointer::DragSelect;
 
 /// text_input の永続状態。
@@ -374,11 +374,14 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         self.request_ime(caret_rect(rect, *style, origin + caret_x));
         // M8 Phase 30: typing 中フラグを立てて、修飾なし shortcut の global 発動を抑制可能に。
         self.set_typing_focus(true);
-        *self.typing_line |= style.line_of_text.is_some();
         let state: &mut TextInputState = self.widget_state(wid);
         state.layout = layout;
+        let joins = style.line_of_text.map(|line| state.joins_previous(line));
         if style.undo_to_app_until_edited && preedit_len == 0 && state.editor.is_untouched() {
             self.pass_undo_to_app();
+        }
+        if joins.is_some() {
+            *self.typing_line = joins;
         }
     }
 

@@ -332,9 +332,12 @@ impl AppData {
         // 「まだ在るか」 の確認だけで足りる。 **index へ落とし直さない** —
         // 落とすと `ClipKey` が index の住所を持つことになり、 合成中に
         // クリップが 1 つ増減しただけで bounce が別のクリップに当たる。
+        let sung_changed = gave_up.is_none() && self.sung_changed_since_asked(device_id);
         if let Some(p) = self.cur.pipc.pending_vocal_synth_bounce.take() {
             let started = match gave_up {
                 Some(reason) => Err(format!("Bounce: {reason}")),
+                // 待っていた合成には入っていないので、いまの曲で頼み直す。
+                None if sung_changed => self.request_bounce(p.target),
                 None => self.start_clip_bounce(p.target),
             };
             self.continue_bounce(started);

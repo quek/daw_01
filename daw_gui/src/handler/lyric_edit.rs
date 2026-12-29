@@ -46,8 +46,8 @@ pub enum LyricFinish {
     Write(String),
     /// 書いて、行を分ける・つなぐ・足す。
     Step { typed: String, step: LineStep },
-    /// (打っていれば) 書いて、次の行 (`back` なら前の行) を開く。
-    Neighbor { typed: Option<String>, back: bool },
+    /// (打っていれば) 書いて、`steps` 行だけ次 (`back` なら前) の行を開く。
+    Neighbor { typed: Option<String>, back: bool, steps: usize },
 }
 
 /// クリップの中身 (MIDI のときだけ)。
@@ -132,7 +132,8 @@ impl AppData {
                 first.entry(slot.line).or_insert((origin + beat, piece.id));
             }
         }
-        let mut at = (here.start_beat, here.id);
+        let first_piece = pieces.iter().min_by(|a, b| a.start_beat.total_cmp(&b.start_beat)).copied().unwrap_or(here);
+        let mut at = (first_piece.start_beat, first_piece.id);
         let line = |(i, l): (usize, &lyric_text::LyricLine)| {
             at = first.get(&i).copied().unwrap_or(at);
             (at.0, ClipKey { clip_id: at.1, ..clip }, l.range.start)
@@ -194,7 +195,7 @@ impl AppData {
                     self.open_lyric_edit(self.piece_singing(edit.clip, open), open, caret);
                 }
             }
-            LyricFinish::Neighbor { typed, back } => {
+            LyricFinish::Neighbor { typed, back, steps } => {
                 let (LinePlace::Line(at) | LinePlace::New(at)) = edit.place;
                 let (text, start) = typed.as_deref().map_or_else(|| (text.clone(), at), |typed| lyric_lines::write_line(text, edit.place, typed));
                 // 書いた行が残っていなければ、その位置には次の行が来ている。
@@ -202,7 +203,9 @@ impl AppData {
                 if typed.is_some() {
                     self.set_clip_lyric_text(edit.clip, text);
                 }
-                if let Some((clip, line)) = self.neighbor_line(edit.clip, (start, gone), back) {
+                let first = self.neighbor_line(edit.clip, (start, gone), back);
+                let next = |at: Option<(ClipKey, usize)>, _| at.and_then(|(clip, line)| self.neighbor_line(clip, (line, false), back));
+                if let Some((clip, line)) = (1..steps).fold(first, next) {
                     self.open_lyric_edit(clip, LinePlace::Line(line), 0);
                 }
             }
@@ -237,17 +240,24 @@ impl AppData {
         lines.get(next?).map(|l| (l.1, l.2))
     }
 
-    /// 打っている途中の字を曲に書く (欄は開いたまま)。欄が見えなくなる・曲を保存する操作の前に呼ぶ。
+    /// 打っている途中の字を曲に書く (欄は開いたまま。日本語入力の変換中の字は書かない)。欄が見えなくなる・曲を保存する・曲を描く操作の
+    /// 前に呼ぶ。曲に書けない間 (焼き込み・書き出し) は何もしない。
     pub(crate) fn write_typed_lyric(&mut self) {
+        if self.offline_render_busy() {
+            return;
+        }
         let Some(mut edit) = self.cur.peph.lyric_strip.edit.take() else { return };
         if let Some(typed) = &edit.typed
             && let Some(c) = midi(self.cur.song_doc.song(), edit.clip)
         {
             let (text, start) = lyric_lines::write_line(&c.lyric_text, edit.place, typed);
-            // 空にした行は消えるので、同じ所の、まだ無い行になる。
-            edit.place = if typed.trim().is_empty() { LinePlace::New(start) } else { LinePlace::Line(start) };
-            edit.body.clone_from(&text);
-            self.set_clip_lyric_text(edit.clip, text);
+            // 空にした行は消えるので、同じ所の、まだ無い行になる (終わりの行だったなら、本文の終わり)。
+            let place = if typed.trim().is_empty() { LinePlace::New(start.min(text.len())) } else { LinePlace::Line(start) };
+            self.set_clip_lyric_text(edit.clip, text.clone());
+            // 断られたら、欄が指す行は元のまま。
+            if midi(self.cur.song_doc.song(), edit.clip).is_some_and(|c| c.lyric_text == text) {
+                (edit.place, edit.body) = (place, text);
+            }
         }
         self.cur.peph.lyric_strip.edit = Some(edit);
     }

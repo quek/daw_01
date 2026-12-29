@@ -48,6 +48,11 @@ pub(crate) fn is_paste(key: &KeyEvent, mods: Modifiers, shortcut: Option<&str>) 
     Command::of(key, mods, shortcut) == Some(Command::Paste)
 }
 
+/// Enter で行を分ける修飾キーか。
+pub(crate) fn splits_line(mods: Modifiers) -> bool {
+    mods.alt || mods.ctrl || mods.shift
+}
+
 /// 1 フレームのキー / IME 入力の結果。意味は [`super::TextInputResponse`] の同名の field。
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
@@ -180,18 +185,24 @@ impl TextInputState {
         None
     }
 
+    /// Backspace が、前の行につなぐ所 (最初でない行の頭) にカーソルがあるか。
+    pub(super) fn joins_previous(&self, line: LineOfText) -> bool {
+        !line.first && self.editor.selection() == (0, 0)
+    }
+
     fn apply_key(&mut self, key: &KeyEvent, mods: Modifiers, line: Option<LineOfText>, out: &mut KeyOutcome) {
         // 変換を確定する / 取り消すキーは入力方式が使い、ここには届かない。だから変換の直後に届いた Enter も、欄の確定。
         let composing = !self.preedit.is_empty();
+        let joins = line.is_some_and(|line| self.joins_previous(line));
         let ed = &mut self.editor;
         match key.physical_key {
-            PhysicalKey::Enter | PhysicalKey::NumpadEnter if line.is_some() && (mods.alt || mods.ctrl || mods.shift) => {
+            PhysicalKey::Enter | PhysicalKey::NumpadEnter if line.is_some() && splits_line(mods) => {
                 if !composing && !key.repeat {
                     out.changed |= ed.insert("", EditKind::Other);
                     out.line = Some(LineStep::Split { at: ed.cursor() });
                 }
             }
-            PhysicalKey::Backspace if line.is_some_and(|l| !l.first) && ed.selection() == (0, 0) => {
+            PhysicalKey::Backspace if joins => {
                 out.line = (!composing && !key.repeat).then_some(LineStep::JoinPrevious);
             }
             // 長押しのリピートは確定にしない (確定で出た確認を、見る前に通してしまう)。
