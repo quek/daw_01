@@ -164,13 +164,15 @@ impl AppData {
         }
     }
 
-    /// `done` 以外のタブが預かっている描画も、待つもの (`done` の読み込みなど) が無くなっていれば出す。
+    /// `done` 以外のタブが預かっている描画も、待つもの (`done` の読み込みなど) が無くなっていれば出す。`done` が聞いた漢字の読みは
+    /// ほかのタブには入っていないので、聞いてから、それも待つ。
     pub(crate) fn resume_renders_in_other_tabs(&mut self, done: ProjectKey) {
         let waits = |p: &ProjectState| p.key != done && p.transport.pending_render.is_some();
         let others = self.tabs.parked.iter().chain([&self.cur]).filter(|p| waits(p)).map(|p| p.key);
         for key in others.collect::<Vec<_>>() {
             self.with_project(key, |app| {
                 let opened = app.cur.song_doc.begin_event(crate::state::song_doc::GENERIC_UNDO_LABEL);
+                app.resume_lyric_readings();
                 app.resume_after_plugin_loads();
                 app.cur.song_doc.end_event(opened);
             });
@@ -200,6 +202,8 @@ impl AppData {
     /// 描く間は曲に書けないので、歌詞の欄に打ちかけの字もここで書いておく。
     pub(crate) fn refuse_render(&mut self, what: &str) -> bool {
         self.write_typed_lyric();
+        // ほかのタブが聞いていた漢字の読みを、このタブではまだ聞いていないことがある (聞けば、入口がそれを待つ)。
+        self.resume_lyric_readings();
         let busy = if let Some(render) = &self.cur.transport.pending_render {
             format!("{}の開始待ち ({})", render.name(), self.render_wait_reason())
         } else if self.cur.loudness.phase.is_busy() {

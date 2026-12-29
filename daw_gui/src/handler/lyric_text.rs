@@ -598,4 +598,31 @@ mod tests {
         app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
         assert!(app.voicevox.lyric_reading_inflight.contains_key("雪"));
     }
+
+    /// 2 つのタブが同じ漢字を待っているとき、聞いていない側の描画も、自分の読みが届いてから始まる。頼むのが、先のタブに答えが届く
+    /// 前でも後でも。
+    #[test]
+    fn ほかのタブが聞いた漢字の読みも_届いてから描き始める() {
+        for render_first in [true, false] {
+            let mut app = app_with(sung("雪", 2, 60), sung("", 0, 62));
+            let song = app.cur.song_doc.song().clone();
+            app.request_lyric_readings();
+            let asked = arrives(&app);
+            app.handle_event(AppEvent::Tab(crate::event_tabs::TabEvent::New));
+            app.edit_song(|s| *s = song);
+            app.request_lyric_readings();
+            if render_first {
+                app.begin_loudness_analysis(None);
+                assert!(app.cur.transport.pending_render.is_some(), "前提: 読みを待つ");
+            }
+            app.handle_event(asked);
+            if !render_first {
+                app.begin_loudness_analysis(None);
+            }
+            assert!(!app.offline_render_busy() && app.cur.transport.pending_render.is_some(), "まだ始めない ({render_first})");
+            app.handle_event(arrives(&app));
+            assert!(app.offline_render_busy(), "届いたら始める ({render_first}): {}", app.ui_ephemeral.status_message);
+            assert_eq!(lyrics(&app, A).1, "ゆ・き");
+        }
+    }
 }
