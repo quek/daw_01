@@ -1309,8 +1309,12 @@ pub enum PluginCommand {
         controller_state: Option<Vec<u8>>,
         /// `PluginInstance::param_keys`。
         param_keys: Vec<ParamKey>,
+        /// `PluginInstance::wired_aux_inputs`。
+        wired_inputs: u8,
         generation: u64,
     },
+    /// サイドチェインの配線が変わった (`PluginInstance::wired_aux_inputs`)。
+    SetWiredInputs { device: DeviceAddr, wired: u8 },
     /// Remove the plugin instance for `device` if any.
     RemoveSlotPlugin { device: DeviceAddr },
     /// **タブを閉じたので、その project の instance を全部捨てる。**
@@ -1337,6 +1341,10 @@ pub enum PluginCommand {
     /// ピアノロールにその音源の鍵盤を出し始めたときに送る — 通知せずに名前を変える plugin の、
     /// エディタ窓を閉じたまま起きた変更を拾う。
     RefreshKeyNames { device: DeviceAddr },
+    /// param の値 (`(id, 値)`) を、plugin の返す文字で聞く。答えは [`PluginEvent::PluginParamTexts`]。
+    AskParamTexts { device: DeviceAddr, values: Vec<(u32, f64)> },
+    /// ユーザーが打った文字を、plugin に値へ直してもらう。答えは同じ `request` の [`PluginEvent::PluginParamTextRead`]。
+    ReadParamText { device: DeviceAddr, request: u64, param_id: u32, text: String },
     /// Open the plugin editor (top-level window は plugin-host プロセス所有)。
     /// `title` is the window caption daw_gui composed (プロジェクト名込み —
     /// 背景タブの窓も開いたまま残るので、どのタブの窓かはタイトルで区別する)。
@@ -1521,6 +1529,8 @@ pub enum PluginEvent {
         ports: Option<crate::port_config::PortConfig>,
         generation: u64,
     },
+    /// 載っている plugin の音・ノートの口が変わった (プラグインは止まっている間に口を増減できる。activate のたびに数え直す)。
+    PluginPortsChanged { device: DeviceAddr, ports: crate::port_config::PluginPorts },
     /// `SetSlotPlugin` の load が失敗した。 song の slot は touch されない。
     SlotPluginLoadFailed {
         device: DeviceAddr,
@@ -1616,6 +1626,17 @@ pub enum PluginEvent {
         device: DeviceAddr,
         values: Vec<(u32, f64)>,
     },
+    /// [`PluginCommand::AskParamTexts`] の答え (聞いた値の全部)。`None` = 出せる文字が無い。
+    PluginParamTexts {
+        device: DeviceAddr,
+        texts: Vec<(u32, f64, Option<String>)>,
+    },
+    /// [`PluginCommand::ReadParamText`] の答え。`None` = plugin が読めない文字。
+    PluginParamTextRead {
+        device: DeviceAddr,
+        request: u64,
+        value: Option<f64>,
+    },
     /// Plugin GUI で knob を **touch** した通知。
     PluginParamTouched {
         device: DeviceAddr,
@@ -1656,6 +1677,7 @@ impl PluginEvent {
             EditorKey { device, .. }
             | VocalSynthReady { device, .. }
             | SlotPluginLoaded { device, .. }
+            | PluginPortsChanged { device, .. }
             | SlotPluginLoadFailed { device, .. }
             | SlotPluginLost { device, .. }
             | PluginStateNotCarried { device, .. }
@@ -1669,6 +1691,8 @@ impl PluginEvent {
             | PluginParamList { device, .. }
             | PluginKeyNames { device, .. }
             | PluginParamValues { device, .. }
+            | PluginParamTexts { device, .. }
+            | PluginParamTextRead { device, .. }
             | PluginParamTouched { device, .. }
             | PluginParamValueChanged { device, .. }
             | PluginParamGestureEnd { device, .. }
@@ -1934,8 +1958,11 @@ mod tests {
             initial_state: Some(vec![1, 2, 3]),
             controller_state: Some(vec![4]),
             param_keys: vec![(3, "gain".into())],
+            wired_inputs: 2,
             generation: 9,
         };
+        assert_eq!(roundtrip(&msg), msg);
+        let msg = PluginCommand::SetWiredInputs { device: DeviceAddr::new(P2, 42), wired: 1 };
         assert_eq!(roundtrip(&msg), msg);
     }
 

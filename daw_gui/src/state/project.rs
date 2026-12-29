@@ -246,6 +246,10 @@ pub struct ProjectIpc {
     pub(crate) plugin_state_baseline: crate::handler::plugin_dirty::PluginStateBaseline,
     /// 走査し直した DB で `hybrid_instrument` を決め直す ([`AppData::resume_hybrid_marks`](crate::state::AppData))。
     pub(crate) hybrid_marks_due: bool,
+    /// host へ最後に送った、つながっているサイドチェインの口 (`PluginInstance::wired_aux_inputs`)。device id → 口。
+    pub(crate) sent_wired_inputs: std::collections::HashMap<u64, u8>,
+    /// 曲へまだ写していない、plugin の口の報告 ([`AppData::resume_plugin_ports`](crate::state::AppData))。device id → 口。
+    pub(crate) ports_due: std::collections::HashMap<u64, common::port_config::PluginPorts>,
     /// r.md #160: いまの閉じる / 終了の一連の確認の中で、このタブは比べて同じだった (または答えが出た)。
     /// 終了は全タブを頭から回り直すので、済んだタブをもう一度比べないための記録。
     pub(crate) unreported_check_passed: bool,
@@ -1025,6 +1029,8 @@ impl ProjectState {
                 state_request_plugin_edits: 0,
                 plugin_state_baseline: Default::default(),
                 hybrid_marks_due: false,
+                sent_wired_inputs: Default::default(),
+                ports_due: Default::default(),
                 unreported_check_passed: false,
                 quit_hold: Default::default(),
                 last_synced_epoch: 0,

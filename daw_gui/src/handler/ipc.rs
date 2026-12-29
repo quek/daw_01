@@ -10,6 +10,7 @@
 use crate::app_types::*;
 use crate::state::*;
 use common::protocol::{AudioCommand, AudioEvent, ChildKind, DeviceAddr, PluginCommand, PluginEvent};
+use common::port_config::PluginPorts;
 
 impl AppData {
     /// daw_audio の `AudioEvent` を既存ハンドラへ接続する (旧 `audio_event_to_app`
@@ -219,11 +220,12 @@ impl AppData {
                     shmem_id,
                     token,
                     state_load_error,
-                    aux_output_count,
-                    aux_input_count,
-                    ports,
+                    PluginPorts { aux_output_count, aux_input_count, config: ports },
                     generation,
                 );
+            }
+            PluginEvent::PluginPortsChanged { device: DeviceAddr { device_id, .. }, ports } => {
+                self.cur.pipc.ports_due.insert(device_id, ports);
             }
             PluginEvent::SlotPluginLoadFailed {
                 device: DeviceAddr { device_id, .. },
@@ -279,7 +281,14 @@ impl AppData {
                 for (param_id, value) in values {
                     self.cur.pipc.plugin_param_values.insert(DeviceParamKey { device_id, param_id }, value);
                 }
+                self.cur.pipc.plugin_params.texts_changed(device_id);
                 self.forget_plugin_params_panel(device_id);
+            }
+            PluginEvent::PluginParamTexts { device: DeviceAddr { device_id, .. }, texts } => {
+                self.cur.pipc.plugin_params.texts_answered(device_id, texts);
+            }
+            PluginEvent::PluginParamTextRead { device: DeviceAddr { device_id, .. }, request, value } => {
+                self.on_typed_param_read(device_id, request, value);
             }
             PluginEvent::PluginKeyNames { device: DeviceAddr { device_id, .. }, names } => {
                 match crate::widgets::piano_roll::KeyNames::from_wire(names) {
@@ -307,6 +316,7 @@ impl AppData {
                 value,
             } => {
                 let key = DeviceParamKey { device_id, param_id };
+                self.lv2_window_value_changed(device_id, param_id);
                 // 補う gesture は、控えがまだ変わる前の値のうちに始める (オートメーションの録音は、掴んだ時の値と比べて
                 // 動いたかを見る)。
                 if self.cur.pipc.plugin_param_values.get(&key) != Some(&value)

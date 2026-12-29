@@ -246,6 +246,7 @@ fn log_command(cmd: &PluginCommand) {
             initial_state,
             controller_state,
             param_keys,
+            wired_inputs,
             generation,
         } => {
             tracing::info!(
@@ -256,6 +257,7 @@ fn log_command(cmd: &PluginCommand) {
                 has_state = initial_state.is_some(),
                 has_controller_state = controller_state.is_some(),
                 param_keys = param_keys.len(),
+                wired_inputs,
                 generation,
                 "received SetSlotPlugin"
             );

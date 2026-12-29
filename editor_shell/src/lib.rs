@@ -63,7 +63,8 @@ pub enum ShellEvent {
     /// :N の XWM が動き出した。これより前に :N へ繋ぐと X の handshake で止まる (§13.4 の 7)。
     Ready,
     /// エディタの窓の上で主ボタンが押された / 離された (BTN_LEFT)。本体の「窓の外で押している」判定に使う。
-    EditorPointer { down: bool },
+    /// `window` = 押した X 窓。
+    EditorPointer { down: bool, window: Option<u32> },
     /// プラグインの画面の仕事を 1 周させて、X server が受け終えたら [`ShellCmd::PluginDrew`] を返す。
     CatchUp { seq: u64 },
     /// 待たせていた描画を進めた。X server がその分の絵を出し終えたら [`ShellCmd::CaughtUp`] を返す。

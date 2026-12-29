@@ -29,28 +29,34 @@ use crate::vst3_plugin_tests::fake_vst3::Model;
 use crate::vst3_plugin_tests::{split_module, stopped};
 
 /// 実在する file (読み込みは path を確かめる)。中身は読まない。
-const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+pub(crate) const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
 
 type Values = Vec<(u32, f64)>;
 
-struct Bench {
-    host: PluginHost,
-    events: UnboundedReceiver<PluginEvent>,
+pub(crate) struct Bench {
+    pub(crate) host: PluginHost,
+    pub(crate) events: UnboundedReceiver<PluginEvent>,
     notes: UnboundedReceiver<HostNotify>,
-    device: DeviceAddr,
+    pub(crate) device: DeviceAddr,
 }
 
 impl Bench {
-    fn new(device_id: u64) -> Self {
+    pub(crate) fn new(device_id: u64) -> Self {
         let (host, events, notes) = test_host_with_notify();
         Self { host, events, notes, device: DeviceAddr::new(ProjectKey(1), device_id) }
     }
 
-    fn load(&mut self, format: PluginFormat, plugin_id: &str) {
+    pub(crate) fn load(&mut self, format: PluginFormat, plugin_id: &str) {
         self.load_with(format, plugin_id, None);
     }
 
-    fn load_with(&mut self, format: PluginFormat, plugin_id: &str, initial_state: Option<Vec<u8>>) {
+    pub(crate) fn load_with(&mut self, format: PluginFormat, plugin_id: &str, initial_state: Option<Vec<u8>>) {
+        self.request(format, plugin_id, initial_state);
+        assert!(self.host.is_attached(self.device), "前提: 載った");
+        self.told();
+    }
+
+    pub(crate) fn request(&mut self, format: PluginFormat, plugin_id: &str, initial_state: Option<Vec<u8>>) {
         self.host.handle_command(PluginCommand::SetSlotPlugin {
             device: self.device,
             format,
@@ -59,14 +65,13 @@ impl Bench {
             initial_state,
             controller_state: None,
             param_keys: vec![],
+            wired_inputs: 0,
             generation: 1,
         });
-        assert!(self.host.is_attached(self.device), "前提: 載った");
-        self.told();
     }
 
     /// plugin-main の 1 周: 頼みを受けて、聞き直す。
-    fn turn(&mut self) {
+    pub(crate) fn turn(&mut self) {
         while let Ok(n) = self.notes.try_recv() {
             self.host.handle_notify(n);
         }
@@ -86,7 +91,7 @@ impl Bench {
         told
     }
 
-    fn block(&self, params: &[TimedParamEvent]) {
+    pub(crate) fn block(&self, params: &[TimedParamEvent]) {
         let half = self.host.instances[&self.device].plugin.audio_half();
         // SAFETY: worker は居ない。
         crate::audio_thread::as_audio_thread(|| unsafe { half.get() }.process(64, &[], params, &[], &[], &stopped())).unwrap();
@@ -147,6 +152,31 @@ fn a_vst3_that_changes_its_parameters_is_listed_again() {
     bench.host.rendering = false;
     bench.turn();
     assert_eq!(bench.told(), (vec![], vec![vec![(0, 0.5), (1, 0.75), (2, 0.25), (3, 0.5)]]));
+    bench.host.shutdown();
+}
+
+/// 表を合わせようとした plugin が `process()` から抜けなければ、触らずに待ち、出てきてから合わせる。
+#[test]
+fn a_parameter_table_is_refitted_after_the_plugin_comes_out_of_process() {
+    let model = Model::with_params(1);
+    let module = split_module(&model);
+    let mut bench = Bench::new(7_866);
+    bench.host.modules.seed(Path::new(PATH), Some(&module), None);
+    bench.load(PluginFormat::Vst3, "");
+    model.ui.borrow_mut().push(0.5);
+    model.dsp.borrow_mut().push(0.5);
+    let token = bench.host.instances[&bench.device].token;
+    bench.host.wedged.push(token);
+    unsafe { model.handler().restartComponent(RestartFlags_::kParamTitlesChanged) };
+    bench.turn();
+    let (lists, values) = bench.told();
+    assert_eq!((lists.len(), values), (1, vec![]), "固まった plugin に、値は聞かない");
+    assert!(bench.host.is_attached(bench.device));
+    bench.host.wedged.clear();
+    bench.turn();
+    assert_eq!(bench.told().1, [[(0, 0.0), (1, 0.5)]]);
+    bench.block(&[wobble(1, 0.125)]);
+    assert_eq!(model.dsp.borrow()[1], 0.625);
     bench.host.shutdown();
 }
 
@@ -267,6 +297,28 @@ fn a_clap_that_changes_its_parameters_is_modulated_in_the_new_range() {
     assert_eq!(values(), [0.625, 62.5, 6.25]);
     bench.block(&[]);
     assert_eq!(values(), [0.5, 50.0, 5.0]);
+    bench.host.shutdown();
+}
+
+/// 変調の掛かった CLAP のつまみの範囲だけが変わっても、変調込みの値を元の値と取り違えない。
+#[test]
+fn a_modulated_clap_parameter_keeps_its_own_value_when_only_the_range_changes() {
+    KNOBS.set(vec![Knob { max: 1.0, flags: 0, value: 0.5 }]);
+    let module = clap_module(&KNOBS_PLUGIN);
+    let mut bench = Bench::new(7_874);
+    bench.host.modules.seed(Path::new(PATH), None, Some(&module));
+    bench.load(PluginFormat::Clap, "fake.clap");
+    bench.block(&[wobble(0, 0.125)]);
+    assert_eq!(values(), [0.625]);
+
+    KNOBS.set(vec![Knob { max: 2.0, flags: 0, value: 0.625 }]);
+    rescan_all();
+    bench.turn();
+    assert_eq!(bench.told().1, [[(0, 0.5)]]);
+    bench.block(&[wobble(0, 0.125)]);
+    assert_eq!(values(), [0.75]);
+    bench.block(&[]);
+    assert_eq!(values(), [0.5]);
     bench.host.shutdown();
 }
 

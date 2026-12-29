@@ -7,12 +7,13 @@
 
 use common::model::{FadeEdge, Song, Track};
 use crate::widgets::arrangement::ArrangementResponse;
-use daw_ui_core::{Edit, ScrubCurve, ScrubableNumberStyle, ToggleButtonStyle, Ui};
+use daw_ui_core::{Edit, ScrubCurve, ScrubableNumberStyle, SpelledValue, ToggleButtonStyle, Ui};
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
 use crate::app::{AppData, AppEvent, ClipKey, ColorPickerTarget, ImportTrackTarget, InsertAt};
 use crate::event_device::DeviceEvent;
 use crate::event_section::SectionEvent;
+use crate::state::param_texts::TextSite;
 use crate::state::{RenameSurface, RenameTarget};
 use crate::theme::Theme;
 use crate::view::clip_menu::{self, ClipMenuTarget};
@@ -301,7 +302,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             whole: desc.whole,
             ..ScrubableNumberStyle::from_palette(p)
         };
-        let resp_s = ui.scrubable_number_at(
+        // plugin の返す文字があれば、それで出し、打った文字も plugin に読んでもらう。
+        let text = app.spelled(&lane.target, lane.default_value, TextSite::Base);
+        let on_text = crate::view::automation_value_input::typed_param_edit(&lane.target);
+        let spelled = text.as_deref().map(|text| SpelledValue { text, on_text: &on_text });
+        let resp_s = ui.scrubable_spelled_at(
             ("automation_lane_default", lk.track, lk.lane),
             *rect,
             display_value,
@@ -324,6 +329,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             },
             None,
             None,
+            spelled,
         );
         // undo bracket: 一連の SetLaneDefault を undo 1 step にまとめる
         // (`view::scrub_gesture` が寿命ごと持つ 1 本、 scrub_field と同 idiom)。

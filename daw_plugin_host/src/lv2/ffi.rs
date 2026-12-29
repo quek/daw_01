@@ -157,6 +157,7 @@ unsafe extern "C" {
 
     // --- port --------------------------------------------------------------------------------
     pub fn lilv_port_get_symbol(plugin: *const LilvPlugin, port: *const LilvPort) -> *const LilvNode;
+    pub fn lilv_port_get_node(plugin: *const LilvPlugin, port: *const LilvPort) -> *const LilvNode;
     pub fn lilv_port_get_name(plugin: *const LilvPlugin, port: *const LilvPort) -> *mut LilvNode;
     pub fn lilv_port_get_range(
         plugin: *const LilvPlugin,

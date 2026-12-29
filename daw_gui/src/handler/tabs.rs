@@ -440,10 +440,13 @@ impl AppData {
     }
 
     /// frame 末の子プロセス sync を **全タブ** で回す (背景タブも plugin の param 変更等で
-    /// epoch が進む)。各タブは自分の `last_synced_epoch` を持つので、変化の無いタブは no-op。
+    /// epoch が進む)。画面が引いた plugin の値の文字も、ここで聞く。各タブは自分の `last_synced_epoch` を持つので、変化の無いタブは no-op。
     pub fn flush_all_song_sync(&mut self) {
         for key in self.tabs.order.clone() {
-            self.with_project(key, |app| app.flush_song_sync());
+            self.with_project(key, |app| {
+                app.flush_song_sync();
+                app.ask_param_texts();
+            });
         }
     }
 

@@ -46,7 +46,7 @@ impl PluginHost {
         let activated = retired.is_some();
         match retired {
             Some(retired) => {
-                rec.restarts.activated_since(started);
+                rec.activated_since(started);
                 tracing::info!(
                     ?device,
                     n = clips.len(),
@@ -89,7 +89,7 @@ impl PluginHost {
             let started = std::time::Instant::now();
             if rec.plugin.has_ara_session() {
                 rec.plugin.clear_ara();
-                rec.restarts.activated_since(started);
+                rec.activated_since(started);
             }
             if published && let Err(e) = rec.plugin.start_processing() {
                 tracing::error!(error = ?e, ?device, "ClearAraDocument: start_processing failed");

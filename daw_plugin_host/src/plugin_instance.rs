@@ -508,8 +508,7 @@ pub trait AudioProcessorHalf: Send + Any {
     /// Planar output. `None` means "no such channel".
     fn output_buffer(&self, channel: usize) -> Option<&[f32]>;
 
-    /// パラアウト: planar aux output (port 0 = main bus when the plugin is
-    /// multi-out). `None` = no such port / channel.
+    /// パラアウト: planar aux output (port 0 = main なので聞かれない). `None` = no such port / channel.
     fn aux_output_buffer(&self, _port: usize, _channel: usize) -> Option<&[f32]> {
         None
     }
@@ -861,6 +860,16 @@ pub trait LoadedPlugin: Send {
         Vec::new()
     }
 
+    /// `value` を人が読む文字に ([`crate::param_text`])。[main-thread]
+    fn param_text(&self, _id: u32, _value: f64) -> Option<String> {
+        None
+    }
+
+    /// [`Self::param_text`] の逆。読めなければ `None`。[main-thread]
+    fn param_from_text(&self, _id: u32, _text: &str) -> Option<f64> {
+        None
+    }
+
     /// 曲に保存する、param の番号と名前の対応 (`PluginInstance::param_keys`)。番号の変わらない形式では空。[main-thread]
     fn param_keys(&self) -> Vec<ParamKey> {
         Vec::new()
@@ -944,6 +953,21 @@ pub trait LoadedPlugin: Send {
     /// 保存された写しと plugin DB の解決に任せる (builtin は code が SSoT なのでこちら)。
     fn port_config(&self) -> Option<common::port_config::PortConfig> {
         None
+    }
+
+    /// つながっているサイドチェインの口 (bit n = n 番目)。次の activate から効く。戻り値 = いま動いている入力と違うので、
+    /// 動かし直しが要る。つながっていない入力を止める形式 (VST3) だけが使う。
+    fn set_wired_inputs(&mut self, _wired: u8) -> bool {
+        false
+    }
+
+    /// daw_gui へ報告する、いまの口。
+    fn ports(&self) -> common::port_config::PluginPorts {
+        common::port_config::PluginPorts {
+            aux_output_count: u8::try_from(self.aux_output_port_count()).unwrap_or(u8::MAX),
+            aux_input_count: u8::try_from(self.aux_input_port_count()).unwrap_or(u8::MAX),
+            config: self.port_config(),
+        }
     }
 
     /// VOICEVOX capability downcast. Default `None` (external plugins).

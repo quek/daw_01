@@ -105,6 +105,30 @@ fn toplevel_pixels_click_and_close() {
     );
 }
 
+/// エディタを 2 つ開いても、押した方に届く (X の screen ではどれも中央に重なっている)。
+#[test]
+#[ignore = "make test-wayland"]
+fn a_click_reaches_the_editor_under_the_pointer() {
+    require_headless();
+    let client = |title: &str| format!("{CLIENT} --title {title} --size 400x300 --fixed");
+    let mut h = harness(&format!("{} & sleep 1; {}; wait", client("under"), client("over")));
+    let mut mapped = |title: &str, x: i64| {
+        let win: u32 = h.expect("MAPPED", T).split(' ').nth(1).unwrap().parse().unwrap();
+        wait_view_titled(title, T);
+        let cmd = format!("[title=\"{title}\"] move position {x} 100");
+        assert!(Command::new("swaymsg").args(["-q", &cmd]).status().unwrap().success());
+        win
+    };
+    let (under, over) = (mapped("under", 20), mapped("over", 500));
+    for (title, win) in [("under", under), ("over", over), ("under", under)] {
+        let (x, y, ..) = rect(&wait_view_titled(title, T));
+        vptr(VPTR, &ops(&[("abs", x + 200, y + 150), ("sleep", 100, 0), ("click", 272, 0), ("sleep", 100, 0)]));
+        assert_eq!(h.expect("BUTTON", T), format!("BUTTON {win} 200 150"), "{title}");
+    }
+    kill_titled("under");
+    kill_titled("over");
+}
+
 /// override-redirect ではないメニュー (LSP Plugins: _NET_WM_WINDOW_TYPE が NORMAL 先頭、WM_TRANSIENT_FOR で親子) も
 /// popup として X の位置に出る。サブメニューは親メニューの子で、親側の toplevel は増えない。
 #[test]

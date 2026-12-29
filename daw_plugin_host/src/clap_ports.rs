@@ -4,15 +4,41 @@
 use std::ffi::{c_char, c_void};
 
 use clap_sys::ext::audio_ports::{
-    CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports,
+    CLAP_AUDIO_PORTS_RESCAN_NAMES, CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_host_audio_ports, clap_plugin_audio_ports,
 };
+use clap_sys::host::clap_host;
 use clap_sys::plugin::clap_plugin;
+
+use crate::clap_host::Host;
+use crate::process_scaffold::AudioPorts;
 
 /// `clap_plugin::get_extension`。
 pub(crate) type GetExtFn = unsafe extern "C" fn(*const clap_plugin, *const c_char) -> *const c_void;
 
-pub(crate) fn query_output_channel_count(plugin: *const clap_plugin, get_ext: GetExtFn) -> u32 {
-    query_port_channel_count(plugin, get_ext, false)
+/// ホストの側の `clap.audio-ports`。
+pub(crate) const HOST_AUDIO_PORTS: clap_host_audio_ports =
+    clap_host_audio_ports { is_rescan_flag_supported: Some(rescans), rescan: Some(rescan) };
+
+unsafe extern "C" fn rescans(_host: *const clap_host, _flag: u32) -> bool {
+    true
+}
+
+/// 口は activate のたびに数え直す ([`query_audio_ports`]) ので、止まっている間の知らせにすることは無い。変えてよいのは
+/// 止まっている間だけだが、動いている間に言う plugin は動かし直す。
+unsafe extern "C" fn rescan(host: *const clap_host, flags: u32) {
+    if flags & !CLAP_AUDIO_PORTS_RESCAN_NAMES != 0 {
+        unsafe { Host::restart_if_active(host) };
+    }
+}
+
+/// いま宣言している音の口 ([main-thread])。
+pub(crate) fn query_audio_ports(plugin: *const clap_plugin, get_ext: GetExtFn) -> AudioPorts {
+    AudioPorts {
+        input: query_port_channel_count(plugin, get_ext, true),
+        output: query_port_channel_count(plugin, get_ext, false),
+        aux_in: query_extra_port_channels(plugin, get_ext, true),
+        aux_out: query_extra_port_channels(plugin, get_ext, false),
+    }
 }
 
 /// 先頭 (= main として扱う port 0) より後ろの全 port の channel 数を、宣言順で返す。
@@ -21,7 +47,7 @@ pub(crate) fn query_output_channel_count(plugin: *const clap_plugin, get_ext: Ge
 /// `clap_plugin_audio_ports->count()` と同じ個数で、添字が `get()` に対応しなければならない
 /// (`clap/process.h`)。減らすと、個数を見ない plugin が範囲外を読む。host が配線できる数
 /// (`MAX_AUX_IN` / `MAX_AUX_OUT`) を超えた入力は無音、出力は捨てる。
-pub(crate) fn query_extra_port_channels(
+fn query_extra_port_channels(
     plugin: *const clap_plugin,
     get_ext: GetExtFn,
     is_input: bool,
@@ -51,7 +77,7 @@ pub(crate) fn query_extra_port_channels(
 
 /// Queries the plugin's first audio port in the given direction. Returns `0`
 /// when the plugin declares no port of that direction.
-pub(crate) fn query_port_channel_count(
+fn query_port_channel_count(
     plugin: *const clap_plugin,
     get_ext: GetExtFn,
     is_input: bool,

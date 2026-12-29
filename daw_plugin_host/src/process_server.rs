@@ -953,6 +953,35 @@ impl Drop for WorkerPool {
     }
 }
 
+/// 描いた `n` frame の音を shmem へ写す (RT: 確保しない)。
+pub(crate) fn write_audio(pd: &mut common::process_data::ProcessData, plugin: &dyn crate::plugin_instance::AudioProcessorHalf, n: usize) {
+    if let Some(out_l) = plugin.output_buffer(0) {
+        pd.buffer_out[0][..n].copy_from_slice(&out_l[..n]);
+    } else {
+        pd.buffer_out[0][..n].fill(0.0);
+    }
+    if let Some(out_r) = plugin.output_buffer(1).or_else(|| plugin.output_buffer(0)) {
+        pd.buffer_out[1][..n].copy_from_slice(&out_r[..n]);
+    } else {
+        pd.buffer_out[1][..n].fill(0.0);
+    }
+
+    // パラアウトの port 0 = main は、ほかの口が無くても渡す: 口を減らした plugin でも、曲に残る配線の先で鳴り続ける。
+    for (aux, main) in pd.buffer_aux_out[0].iter_mut().zip(&pd.buffer_out) {
+        aux[..n].copy_from_slice(&main[..n]);
+    }
+    pd.aux_out_active[0] = 1;
+    for port in 1..common::process_data::MAX_AUX_OUT {
+        let Some(aux_l) = plugin.aux_output_buffer(port, 0) else {
+            continue;
+        };
+        let aux_r = plugin.aux_output_buffer(port, 1).unwrap_or(aux_l);
+        pd.buffer_aux_out[port][0][..n].copy_from_slice(&aux_l[..n]);
+        pd.buffer_aux_out[port][1][..n].copy_from_slice(&aux_r[..n]);
+        pd.aux_out_active[port] = 1;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_worker(
     idx: u32,
@@ -1168,30 +1197,7 @@ fn run_worker(
             forward_param_events(plugin, &entry.audio, device, &outbox.params);
         }
         if process_ok {
-            // Copy output audio into the shmem.
-            if let Some(out_l) = plugin.output_buffer(0) {
-                pd.buffer_out[0][..n].copy_from_slice(&out_l[..n]);
-            } else {
-                pd.buffer_out[0][..n].fill(0.0);
-            }
-            if let Some(out_r) = plugin.output_buffer(1).or_else(|| plugin.output_buffer(0)) {
-                pd.buffer_out[1][..n].copy_from_slice(&out_r[..n]);
-            } else {
-                pd.buffer_out[1][..n].fill(0.0);
-            }
-
-            // パラアウト: copy each declared aux output port。
-            for port in 0..common::process_data::MAX_AUX_OUT {
-                let Some(aux_l) = plugin.aux_output_buffer(port, 0) else {
-                    continue;
-                };
-                let aux_r = plugin
-                    .aux_output_buffer(port, 1)
-                    .unwrap_or(aux_l);
-                pd.buffer_aux_out[port][0][..n].copy_from_slice(&aux_l[..n]);
-                pd.buffer_aux_out[port][1][..n].copy_from_slice(&aux_r[..n]);
-                pd.aux_out_active[port] = 1;
-            }
+            write_audio(pd, plugin, n);
 
             // Drain plugin output events back into the shmem.
             events_out.clear();

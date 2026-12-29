@@ -4,7 +4,8 @@
 //! 捨てた state を返すだけ、restore は見もしない)。間に自分の関数を挟んで控える。
 
 use std::cell::{Cell, RefCell};
-use std::ffi::{CStr, c_char, c_void};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_void};
 
 use anyhow::Result;
 use lv2_sys::{
@@ -24,6 +25,31 @@ pub struct Property {
     flags: u32,
 }
 
+/// property の値 ([`super::patch`]) の控え。プラグインの state に並べて保存する (プラグインには見えない)。今の値を聞いても
+/// 答えないプラグイン (JUCE) の値を、読み込んだ後に知るため。
+pub struct ValueNote {
+    key: u32,
+    ty: u32,
+    /// 保存する文、または復元で見つかった文 (1 行 = property の URI と値)。
+    text: RefCell<Option<CString>>,
+}
+
+impl ValueNote {
+    pub fn new<'a>(world: &Lv2World, values: impl Iterator<Item = (&'a str, f32)>) -> Self {
+        let text: String = values.filter(|(_, v)| v.is_finite()).map(|(uri, v)| format!("{uri} {v}\n")).collect();
+        let text = if text.is_empty() { None } else { CString::new(text).ok() };
+        Self { key: world.urid().map(c"urn:daw01:lv2-property-values"), ty: world.urids.atom_string, text: RefCell::new(text) }
+    }
+
+    /// property の URI → 値。
+    pub fn values(&self) -> HashMap<String, f32> {
+        let text = self.text.borrow();
+        let lines = text.as_ref().and_then(|t| t.to_str().ok()).unwrap_or("").lines();
+        let value = |line: &str| line.rsplit_once(' ').and_then(|(uri, v)| Some((uri.to_string(), v.parse().ok()?)));
+        lines.filter_map(value).filter(|(_, v): &(_, f32)| v.is_finite()).collect()
+    }
+}
+
 /// lilv に渡すインスタンスの handle が指す先。
 struct Tap<'a> {
     handle: LV2_Handle,
@@ -31,19 +57,25 @@ struct Tap<'a> {
     status: Cell<LV2_State_Status>,
     /// プラグインの save の代わりに、これを保存する。
     kept: Option<&'a [Property]>,
+    note: &'a ValueNote,
 }
 
 /// `real` の save / restore を呼ぶ lilv の関数を `f` で回し、プラグインの返した status を返す。`kept` があれば、プラグインの
-/// save は呼ばずにそれを保存する。
+/// save は呼ばずにそれを保存する。`note` は、save では足し、restore では読む (state を持たないプラグインでも)。
 ///
 /// `f` に渡すのは `lilv_state_new_from_instance` / `lilv_state_restore` のための仮のインスタンス (その 2 つは descriptor の
 /// `extension_data` と handle しか見ない)。
-pub fn with_status<T>(real: RtInstance, kept: Option<&[Property]>, f: impl FnOnce(*mut LilvInstance) -> T) -> (T, LV2_State_Status) {
+pub fn with_status<T>(
+    real: RtInstance,
+    kept: Option<&[Property]>,
+    note: &ValueNote,
+    f: impl FnOnce(*mut LilvInstance) -> T,
+) -> (T, LV2_State_Status) {
     let extension_data = unsafe { (*real.descriptor).extension_data };
     let iface = extension_data.map_or(std::ptr::null(), |e| unsafe { e(lv2_sys::LV2_STATE__interface.as_ptr().cast()) });
-    let tap = Tap { handle: real.handle, iface: iface.cast(), status: Cell::new(lv2_sys::LV2_State_Status_LV2_STATE_SUCCESS), kept };
+    let tap = Tap { handle: real.handle, iface: iface.cast(), status: Cell::new(lv2_sys::LV2_State_Status_LV2_STATE_SUCCESS), kept, note };
     let uri = unsafe { (*real.descriptor).URI };
-    let out = with_instance(uri, if iface.is_null() { None } else { Some(tap_extension) }, (&raw const tap).cast_mut().cast(), f);
+    let out = with_instance(uri, Some(tap_extension), (&raw const tap).cast_mut().cast(), f);
     (out, tap.status.get())
 }
 
@@ -142,11 +174,16 @@ unsafe extern "C" fn tap_save(
     features: *const *const LV2_Feature,
 ) -> LV2_State_Status {
     let tap = unsafe { &*handle.cast::<Tap>() };
+    if let (Some(text), Some(store)) = (&*tap.note.text.borrow(), store) {
+        let text = text.as_bytes_with_nul();
+        let flags = (lv2_sys::LV2_State_Flags::LV2_STATE_IS_POD | lv2_sys::LV2_State_Flags::LV2_STATE_IS_PORTABLE).0;
+        unsafe { store(state, tap.note.key, text.as_ptr().cast(), text.len(), tap.note.ty, flags) };
+    }
     if let (Some(kept), Some(store)) = (tap.kept, store) {
-        for p in kept {
+        for p in kept.iter().filter(|p| p.key != tap.note.key) {
             tap.status.set(tap.status.get().max(unsafe { store(state, p.key, p.value.as_ptr().cast(), p.value.len(), p.ty, p.flags) }));
         }
-    } else if let Some(save) = unsafe { (*tap.iface).save } {
+    } else if let Some(save) = unsafe { tap.iface.as_ref() }.and_then(|i| i.save) {
         tap.status.set(unsafe { save(tap.handle, store, state, flags, features) });
     }
     // 失敗を返すと、lilv はもう保存した分まで捨てる (`lilv_state_new_from_instance`)。`NO_PROPERTY` は、値の無い物が
@@ -165,7 +202,15 @@ unsafe extern "C" fn tap_restore(
     features: *const *const LV2_Feature,
 ) -> LV2_State_Status {
     let tap = unsafe { &*handle.cast::<Tap>() };
-    if let Some(restore) = unsafe { (*tap.iface).restore } {
+    if let Some(retrieve) = retrieve {
+        let (mut size, mut ty, mut flags) = (0usize, 0u32, 0u32);
+        let found = unsafe { retrieve(state, tap.note.key, &raw mut size, &raw mut ty, &raw mut flags) };
+        if !found.is_null() && ty == tap.note.ty {
+            let text = unsafe { std::slice::from_raw_parts(found.cast::<u8>(), size) };
+            *tap.note.text.borrow_mut() = CStr::from_bytes_until_nul(text).ok().map(CStr::to_owned);
+        }
+    }
+    if let Some(restore) = unsafe { tap.iface.as_ref() }.and_then(|i| i.restore) {
         tap.status.set(unsafe { restore(tap.handle, retrieve, state, flags, features) });
     }
     tap.status.get()

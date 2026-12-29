@@ -205,6 +205,13 @@ impl PluginInstance {
         self.format == PluginFormat::Builtin
     }
 
+    /// 何かつながっているサイドチェインの口 (bit n = `aux_inputs[n]`)。host は、動かす入力をこれで決める。
+    #[must_use]
+    pub fn wired_aux_inputs(&self) -> u8 {
+        let wired = self.aux_inputs.iter().take(8).enumerate().filter(|(_, route)| route.is_some());
+        wired.fold(0, |mask, (port, _)| mask | 1 << port)
+    }
+
     /// プラグインが今書いた ARA アーカイブ (中にある object の今の persistent id `ids`) で置き換える。
     pub fn set_ara_archive(&mut self, archive: std::sync::Arc<[u8]>, ids: Vec<String>) {
         self.ara_archive = Some(archive);

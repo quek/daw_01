@@ -5,6 +5,7 @@ use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
 use crate::event_device::DeviceEvent;
+use crate::handler::project::SavedSlot;
 use std::sync::{Arc};
 use common::model::{InstrumentSource, MAX_TRACK_GAIN, SendMode, Song};
 use common::protocol::AudioCommand;
@@ -130,7 +131,7 @@ impl AppData {
             self.cur.pipc
                 .pending_added_plugin_finalize
                 .insert(device_id, open_gui);
-            self.send_set_slot_plugin(device_id, &entry_id, (entry_format, ""), None, None, Vec::new());
+            self.send_set_slot_plugin(device_id, &entry_id, (entry_format, ""), SavedSlot::default());
         }
 
         // マスターの映像効果は、挿しただけでは手元に出ない。見る手を知らせる。

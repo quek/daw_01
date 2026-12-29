@@ -88,9 +88,10 @@ pub(crate) fn plugin_main_loop(
             break 'main if lost.session { SESSION_LOST_REASON } else { EDITOR_SHELL_LOST_REASON };
         }
         if let Some(s) = &mut shell
-            && let Some(down) = s.take_pointer_change()
+            && let Some(pressed) = s.take_pointer_change()
         {
-            host.emit(PluginEvent::EditorPointer { down });
+            crate::user_edit::note_pressed_window(pressed);
+            host.emit(PluginEvent::EditorPointer { down: pressed.is_some() });
         }
         if let Some(s) = &mut shell
             && let Some(turn) = s.take_catch_up()

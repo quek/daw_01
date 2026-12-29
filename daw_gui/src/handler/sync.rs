@@ -106,6 +106,7 @@ impl AppData {
         self.cur.pipc.sent_live_tracks = live_tracks(self.cur.song_doc.song());
         self.send_song();
         self.sync_loading_devices(false);
+        self.sync_wired_inputs();
         // PR-V3: vocal track が builtin VOICEVOX を instrument に持つ場合、
         // notes / bpm 変更を plugin に flush して背景 synth を trigger。
         // 既存 vocal block (= track.instrument is None の旧 project) には

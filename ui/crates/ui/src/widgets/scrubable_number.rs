@@ -400,6 +400,16 @@ pub(crate) struct ScrubableNumberState {
     /// text input mode に入っているか (= editing_text)。 release で `drag_distance < DRAG_THRESHOLD_PX`
     /// のとき true へ遷移、 inner text_input が focus loss / commit で false へ戻る。
     editing: bool,
+    /// 編集を始めたとき、数値でなく caller の文字 ([`SpelledValue`]) を出していたか。確定の読み方は、始めたときのまま。
+    editing_spelled: bool,
+}
+
+/// 値の文字を caller が決める欄 ([`Ui::scrubable_spelled_at`])。
+pub struct SpelledValue<'a, M: ?Sized + 'static> {
+    /// いまの値の文字。
+    pub text: &'a str,
+    /// 打ち直して確定した文字を受け取る。
+    pub on_text: &'a dyn Fn(String) -> Edit<M>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -702,7 +712,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
     ///   [`Modulation::live_value`] を可動 tick で描画、 [`Modulation::edit`] が `Some` のとき
     ///   press + 縦横 drag は base でなく depth を変化させ `on_mod_change` を発火する (base scrub 抑止)。
     ///   帯 / tick の位置算出には `style.range` が必須 (無いと depth-edit 枠強調のみ)。
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub fn scrubable_number_at<F>(
         &mut self,
         id: impl Hash,
@@ -714,6 +724,28 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         on_change: F,
         placeholder: Option<&str>,
         modulation: Option<Modulation<'_, M>>,
+    ) -> ScrubableNumberResponse
+    where
+        F: Fn(f64) -> Edit<M>,
+    {
+        self.scrubable_spelled_at(id, rect, value, default_value, format, style, on_change, placeholder, modulation, None)
+    }
+
+    /// [`Self::scrubable_number_at`] と同じ欄で、`spelled` が `Some` なら数値の代わりにその文字を出し (単位は付けない)、
+    /// 打ち直した文字を読まずに返す。ドラッグとダブルクリックは変わらない。`None` なら `scrubable_number_at` そのもの。
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub fn scrubable_spelled_at<F>(
+        &mut self,
+        id: impl Hash,
+        rect: Rect,
+        value: f64,
+        default_value: f64,
+        format: ScrubableNumberFormat,
+        style: &ScrubableNumberStyle,
+        on_change: F,
+        placeholder: Option<&str>,
+        modulation: Option<Modulation<'_, M>>,
+        spelled: Option<SpelledValue<'_, M>>,
     ) -> ScrubableNumberResponse
     where
         F: Fn(f64) -> Edit<M>,
@@ -874,6 +906,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                     release_initial_value = init;
                     if was_pressed && dist < DRAG_THRESHOLD_PX && inside && !reset_fired {
                         state.editing = true;
+                        state.editing_spelled = spelled.is_some();
                         short_click_release = true;
                     }
                 }
@@ -984,7 +1017,8 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // どちらでも `committed_text` を parse + clamp + `on_change` 発火して editing 解除。
         // Esc のみ確定せず rollback (= inner_resp.focused=false かつ committed/blurred でない経路)。
         if was_editing {
-            let value_str = format_value(value, format);
+            let as_spelled = self.widget_state::<ScrubableNumberState>(wid).editing_spelled;
+            let value_str = shown_text(spelled.as_ref().filter(|_| as_spelled), value, format);
             // 編集モードのタイポグラフィは **表示と同一** にする (`style` の font_size /
             // pad_x)。 旧実装は text_input が font 14 / pad 8 固定だったため、
             // click した瞬間に文字サイズと位置が跳ね、 狭い欄では入力が欄からはみ出していた。
@@ -1002,7 +1036,17 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             );
 
             // 確定 (Enter / 外 click による blur) の text を parse + clamp + on_change 発火。
-            if (inner_resp.committed || inner_resp.blurred)
+            if as_spelled {
+                if (inner_resp.committed || inner_resp.blurred)
+                    && let Some(text) = inner_resp.committed_text
+                {
+                    if inner_resp.retyped && let Some(s) = &spelled {
+                        self.push_edit((s.on_text)(text));
+                    }
+                    committed = true;
+                    self.widget_state::<ScrubableNumberState>(wid).editing = false;
+                }
+            } else if (inner_resp.committed || inner_resp.blurred)
                 && let Some(text) = &inner_resp.committed_text
                 && let Some(parsed) = parse_with_unit(text, format, style.unit)
             {
@@ -1046,13 +1090,13 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             let show_placeholder = placeholder.filter(|_| drag_anchor.is_none());
             let text = match show_placeholder {
                 Some(ph) => ph.to_string(),
-                None => format_value(displayed_value, format),
+                None => shown_text(spelled.as_ref(), displayed_value, format),
             };
             // 単位は **数値のとき** だけ。 placeholder (`"—"` = 値が割れている) の後ろに
             // 単位を出すと「割れているのに 1 つの量が確定している」 という嘘になる。
             // 数値でなくラベルを出す値 (`SignificantZeroLabeled` の 0 = "OFF") も同じ理屈で付けない。
             let unit =
-                if show_placeholder.is_some() || !format.unit_applies(displayed_value) { "" } else { style.unit };
+                if show_placeholder.is_some() || spelled.is_some() || !format.unit_applies(displayed_value) { "" } else { style.unit };
             // input_hash で cache: 同じ表示値 / 同じ rect / 同じ bg なら再描画 skip。
             let input_hash = hash_inputs((
                 b"scrubable_number",
@@ -1107,6 +1151,11 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             edit_text,
         }
     }
+}
+
+/// caller の文字があればそれ、無ければ書式どおりの数値。
+fn shown_text<M: ?Sized + 'static>(spelled: Option<&SpelledValue<'_, M>>, value: f64, format: ScrubableNumberFormat) -> String {
+    spelled.map_or_else(|| format_value(value, format), |s| s.text.to_owned())
 }
 
 fn draw_scrubable_number<M: ?Sized + 'static>(
@@ -1696,6 +1745,58 @@ mod tests {
         assert_eq!(commit("-0"), 0.0);
         assert_eq!(commit("5"), 20.0, "range の外の数値は従来どおり clamp");
         assert_eq!(commit("300"), 300.0);
+    }
+
+    /// caller の文字を出す欄は、単位を付けず、打ち直した文字を読まずに返す。触っただけで離れれば返さない。
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn a_spelled_field_shows_and_returns_text_as_is() {
+        use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey};
+        #[derive(Default)]
+        struct Model {
+            value: f64,
+            typed: Vec<String>,
+        }
+        let key = |physical_key: PhysicalKey, text: Option<&str>| KeyEvent {
+            state: ElementState::Pressed,
+            text: text.map(Into::into),
+            physical_key,
+            repeat: false,
+        };
+        let style = ScrubableNumberStyle { unit: "Hz", ..ScrubableNumberStyle::from_palette(&Palette::dark()) };
+        let commit = |typed: Option<&str>| {
+            let mut host: UiHost<Model> = UiHost::no_redraw();
+            let mut model = Model { value: 0.5, ..Model::default() };
+            let center = (40.0_f32, 14.0_f32);
+            let keyboard = typed.map(|t| key(PhysicalKey::Char('X'), Some(t))).into_iter().collect();
+            let frames = [
+                FrameInput::default(),
+                FrameInput { pointer: press_at(center, false), ..Default::default() },
+                FrameInput { pointer: release_at(center), ..Default::default() },
+                FrameInput::default(),
+                FrameInput { keyboard, ..Default::default() },
+                FrameInput { keyboard: vec![key(PhysicalKey::Enter, None)], ..Default::default() },
+            ];
+            let mut idle = Vec::new();
+            for (i, input) in frames.into_iter().enumerate() {
+                let mut scene = Scene::new();
+                host.frame(&mut model, &mut scene, PhysicalSize { width: 200, height: 100 }, input, |m, ui| {
+                    let on_text = |t: String| Edit::mutate(move |m: &mut Model| m.typed.push(t));
+                    let spelled = SpelledValue { text: "Saw 3/4", on_text: &on_text };
+                    let set = |v| Edit::mutate(move |m: &mut Model| m.value = v);
+                    let format = ScrubableNumberFormat::Decimal(3);
+                    ui.scrubable_spelled_at("s", rect_default(), m.value, 0.0, format, &style, set, None, None, Some(spelled));
+                });
+                if i == 0 {
+                    idle = scene.iter_glyphs().map(|t| t.text.to_string()).collect();
+                }
+            }
+            assert_eq!(idle, ["Saw 3/4"]);
+            assert_eq!(model.value, 0.5, "数値としては読まない");
+            model.typed
+        };
+        assert_eq!(commit(Some("12")), ["12"]);
+        assert_eq!(commit(None), Vec::<String>::new());
     }
 
     /// 数字を打っている途中で描かれなくなった欄と、[`Ui::drop_ongoing_input`] の後の同じ id の欄は、入力中のまま続けず、

@@ -12,6 +12,7 @@
 //! - [`worker`] — `worker:schedule` (重い仕事を非 RT のスレッドへ)。
 //! - [`time`] — transport (`time:Position`)。
 //! - [`ui`] — プラグインの UI (`ui:X11UI`) をエディタ窓に埋め込む。
+//! - [`patch`] — property で出る param (`patch:writable`)。
 //! - [`packet`] — 可変長のメッセージの SPSC ring (worker / UI ⇄ DSP)。
 //! - [`scan`] — `--scan-plugins` の LV2 の行。
 //!
@@ -21,6 +22,7 @@ mod audio;
 mod features;
 mod ffi;
 mod param_ids;
+mod patch;
 mod plugin;
 mod ports;
 mod packet;
@@ -28,9 +30,14 @@ pub mod scan;
 mod state;
 mod time;
 mod ui;
+mod value_text;
 mod worker;
 mod world;
 
+#[cfg(test)]
+mod patch_tests;
+#[cfg(test)]
+mod port_groups_tests;
 #[cfg(test)]
 mod tests;
 

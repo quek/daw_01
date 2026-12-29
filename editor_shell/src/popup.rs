@@ -330,7 +330,7 @@ impl Shell {
                 .is_some_and(|t| t.window_id() == xid)
         {
             self.link
-                .send(crate::ShellEvent::EditorPointer { down: false });
+                .send(crate::ShellEvent::EditorPointer { down: false, window: None });
         }
         let mut doomed = vec![xid];
         // wins は作った順。子は親より後ろにいるので、前から 1 回なめれば推移的に集まる。

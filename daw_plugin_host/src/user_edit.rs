@@ -76,6 +76,18 @@ pub fn note_mouse_input() {
     LAST_MOUSE_MS.store(next_stamp(), Ordering::Relaxed);
 }
 
+/// 主ボタンを押しているエディタの窓 (`0` = 押していない)。
+static PRESSED_WINDOW: AtomicU64 = AtomicU64::new(0);
+
+pub fn note_pressed_window(window: Option<u32>) {
+    PRESSED_WINDOW.store(window.map_or(0, u64::from), Ordering::Relaxed);
+}
+
+/// エディタの窓 `window` (`0` = 開いていない) を押しているか。確保もロックもしない (RT worker から呼べる)。
+pub fn is_window_pressed(window: u64) -> bool {
+    window != 0 && PRESSED_WINDOW.load(Ordering::Relaxed) == window
+}
+
 /// キー `keycode` (X の keycode) の押下が plugin へ渡った。
 pub fn note_key_input(keycode: usize) {
     KEY_MS_BEFORE_LAST.store(LAST_KEY_MS.load(Ordering::Relaxed), Ordering::Relaxed);

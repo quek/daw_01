@@ -502,6 +502,7 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
         // 確定するとアプリは「閉じるときに比べる基準」を取りに行くので、応答を届けないとその往復が待ち行列に
         // 居座る。届けることで、保存 / deferred edit / 閉じる前の比較も headless で本番と同じ経路を通る。
         PluginEvent::SlotPluginLoaded { .. }
+        | PluginEvent::PluginPortsChanged { .. }
         | PluginEvent::SlotPluginShmemReleased { .. }
         | PluginEvent::SlotPluginLoadFailed { .. }
         | PluginEvent::SlotPluginLost { .. }

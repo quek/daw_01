@@ -41,6 +41,7 @@ fn load((host, events): &mut (PluginHost, UnboundedReceiver<PluginEvent>), devic
         initial_state: None,
         controller_state: None,
         param_keys: vec![],
+        wired_inputs: 0,
         generation: 1,
     });
     let said: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();

@@ -361,6 +361,8 @@ fn daw_set_slot_plugin(
         side.next_raw_load_generation = side.next_raw_load_generation.wrapping_add(1).max(1);
         let generation = side.next_raw_load_generation;
         app.cur.pipc.pending_plugin_loads.insert(device_id, crate::state::PendingLoad::undecided(generation));
+        let wired_inputs = app.cur.song_doc.song().plugin_by_id(device_id).map_or(0, |p| p.wired_aux_inputs());
+        app.cur.pipc.sent_wired_inputs.insert(device_id, wired_inputs);
         app.send_plugin(PluginCommand::SetSlotPlugin {
             device: app.dev(device_id),
             format,
@@ -369,6 +371,7 @@ fn daw_set_slot_plugin(
             initial_state: None,
             controller_state: None,
             param_keys: Vec::new(),
+            wired_inputs,
             generation,
         });
         Ok(())

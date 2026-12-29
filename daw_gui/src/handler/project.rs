@@ -19,6 +19,16 @@ pub(super) fn lyrics_changed_note(changed: usize) -> Option<String> {
     (changed > 0).then(|| format!("歌詞を本文にまとめました。{changed} 個のノートは、書いてあったかなと歌い方が変わります"))
 }
 
+/// 載せる plugin に渡す、曲の控え (`PluginCommand::SetSlotPlugin`)。
+#[derive(Default)]
+pub(crate) struct SavedSlot {
+    pub state: Option<Vec<u8>>,
+    pub controller_state: Option<Vec<u8>>,
+    pub param_keys: Vec<ParamKey>,
+    /// つながっているサイドチェイン ([`PluginInstance::wired_aux_inputs`])。
+    pub wired_inputs: u8,
+}
+
 impl AppData {
     /// **Song スコープ状態の破棄チョークポイント。**
     ///
@@ -883,8 +893,9 @@ impl AppData {
                 SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state, controller_state, param_keys } => {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
                     let Some(inst) = self.cur.song_doc.plugin_by_id(device_id).filter(|_| !self.is_set_aside(device_id)) else { continue };
-                    let (format, name) = (inst.format, inst.name.clone());
-                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, (format, &name), initial_state, controller_state, param_keys));
+                    let (format, name, wired_inputs) = (inst.format, inst.name.clone(), inst.wired_aux_inputs());
+                    let saved = SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs };
+                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, (format, &name), saved));
                 }
             }
         }
@@ -1027,11 +1038,9 @@ impl AppData {
         device_id: u64,
         plugin_id: &str,
         known_as: (PluginFormat, &str),
-        initial_state: Option<Vec<u8>>,
-        controller_state: Option<Vec<u8>>,
-        param_keys: Vec<ParamKey>,
+        saved: SavedSlot,
     ) -> bool {
-        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, known_as, initial_state, controller_state, param_keys) else {
+        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, known_as, saved) else {
             return false;
         };
         self.send_plugin(cmd);
@@ -1046,9 +1055,7 @@ impl AppData {
         device_id: u64,
         plugin_id: &str,
         known_as: (PluginFormat, &str),
-        initial_state: Option<Vec<u8>>,
-        controller_state: Option<Vec<u8>>,
-        param_keys: Vec<ParamKey>,
+        saved: SavedSlot,
     ) -> Option<PluginCommand> {
         // v29: 安定 device id でアドレスする。 0 (未採番) は ensure_ids 前の
         // song が漏れてきた設計バグなので error に出して skip。
@@ -1079,6 +1086,8 @@ impl AppData {
         let path = entry.path.clone();
         let resolved_id = entry.id.clone();
         let generation = self.track_pending_load(device_id);
+        let SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs } = saved;
+        self.cur.pipc.sent_wired_inputs.insert(device_id, wired_inputs);
         Some(PluginCommand::SetSlotPlugin {
             device: self.dev(device_id),
             format,
@@ -1087,6 +1096,7 @@ impl AppData {
             initial_state,
             controller_state,
             param_keys,
+            wired_inputs,
             generation,
         })
     }
@@ -1100,9 +1110,14 @@ impl AppData {
             return false;
         }
         let bytes = |blob: &Option<std::sync::Arc<[u8]>>| blob.as_deref().map(<[u8]>::to_vec);
-        let known_as = (inst.format, inst.name.as_str());
-        let (state, controller_state) = (bytes(&inst.state), bytes(&inst.controller_state));
-        self.send_set_slot_plugin(inst.id, &inst.plugin_id, known_as, state, controller_state, inst.param_keys.to_vec())
+        let saved = SavedSlot {
+            state: bytes(&inst.state),
+            controller_state: bytes(&inst.controller_state),
+            param_keys: inst.param_keys.to_vec(),
+            // 配線も `inst` から読む (曲を開くときは、まだ前の曲が据わっている)。
+            wired_inputs: inst.wired_aux_inputs(),
+        };
+        self.send_set_slot_plugin(inst.id, &inst.plugin_id, (inst.format, inst.name.as_str()), saved)
     }
 
     pub(crate) fn restore_plugin_from_song(&mut self, song: &Song) {

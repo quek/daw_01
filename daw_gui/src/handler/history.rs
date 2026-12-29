@@ -129,19 +129,22 @@ impl AppData {
 /// deferred の間に並びが変わっていても壊れない (`docs/plan_arch_refactor.md` §1)。
 pub(crate) struct PluginStateWriteBack {
     states: HashMap<u64, DeviceState>,
+    /// 設定を書かない device の分も入れる (param の番号の対応は、設定に依らない)。
+    param_keys: HashMap<u64, Arc<[ParamKey]>>,
 }
 
 /// 1 device ぶんの書き戻し: `PluginInstance::state` と、plug-in が出したときだけの `controller_state` と ARA archive (とその目次)。
 struct DeviceState {
     state: Option<Arc<[u8]>>,
     controller_state: Option<Arc<[u8]>>,
-    param_keys: Arc<[ParamKey]>,
     ara_archive: Option<(Arc<[u8]>, Vec<String>)>,
 }
 
 impl PluginStateWriteBack {
     /// `unrestored` = 読み込みで設定を戻せず、まだ誰も触っていない device。中身は既定の値なので書かず、曲の設定を残す。
     pub(crate) fn new(states: &[SlotState], unrestored: &HashSet<u64>) -> Self {
+        let keyed = states.iter().filter(|s| !s.param_keys.is_empty());
+        let param_keys = keyed.map(|s| (s.device_id, s.param_keys.as_slice().into())).collect();
         let states = states
             .iter()
             .filter(|s| !unrestored.contains(&s.device_id))
@@ -163,18 +166,21 @@ impl PluginStateWriteBack {
                 let state = s.data.as_deref().map(Arc::from);
                 let controller_state = s.controller_state.as_deref().map(Arc::from);
                 let ara_archive = s.ara_archive.as_ref().map(|a| (Arc::from(a.bytes.as_slice()), a.ids.clone()));
-                (s.device_id, DeviceState { state, controller_state, param_keys: s.param_keys.as_slice().into(), ara_archive })
+                (s.device_id, DeviceState { state, controller_state, ara_archive })
             })
             .collect();
-        Self { states }
+        Self { states, param_keys }
     }
 
     /// `song` の同じ id の plugin へ書く。
     pub(crate) fn apply(&self, song: &mut Song) {
-        if self.states.is_empty() {
+        if self.states.is_empty() && self.param_keys.is_empty() {
             return;
         }
         song.for_each_plugin_mut(&mut |p| {
+            if let Some(keys) = self.param_keys.get(&p.id) {
+                p.param_keys = Arc::clone(keys);
+            }
             let Some(written) = self.states.get(&p.id) else {
                 return;
             };
@@ -182,9 +188,6 @@ impl PluginStateWriteBack {
             // 取れなかったときは、前に保存した物を残す。空は「無くなった」。
             if let Some(controller_state) = &written.controller_state {
                 p.controller_state = Some(controller_state.clone()).filter(|bytes| !bytes.is_empty());
-            }
-            if !written.param_keys.is_empty() {
-                p.param_keys = Arc::clone(&written.param_keys);
             }
             // (r.md #5 ARA2) Only overwrite the ARA archive when the plug-in actually produced one; a non-ARA
             // device or a not-yet-bound session reports None, and we must not wipe a previously-saved archive.

@@ -74,11 +74,11 @@ impl ParamBoard {
         Self { rows: params.map(row).collect(), has_fresh: AtomicBool::new(false), now: AtomicU64::new(0), echoes }
     }
 
-    /// 新しい並びの表。`kept` の param は、途中の値と控えを引き継ぐ (`process()` の来ない間に作る)。
-    pub fn refitted(&self, params: impl Iterator<Item = (u32, f64)>, kept: impl Fn(u32) -> bool) -> Self {
+    /// 新しい並びの表。前からある param は、途中の値と控えを引き継ぐ (`process()` の来ない間に作る)。
+    pub fn refitted(&self, params: impl Iterator<Item = (u32, f64)>) -> Self {
         let mut next = Self::new(params, self.echoes);
         let old: HashMap<u32, &Row> = self.rows.iter().map(|row| (row.id, row)).collect();
-        for row in next.rows.iter_mut().filter(|row| kept(row.id)) {
+        for row in &mut next.rows {
             if let Some(old) = old.get(&row.id) {
                 (row.fresh, row.base) = (copy(&old.fresh), copy(&old.base));
                 row.sent = [old.sent[0].copy(), old.sent[1].copy()];
@@ -87,6 +87,13 @@ impl ParamBoard {
         next.has_fresh = AtomicBool::new(self.has_fresh.load(Ordering::Acquire));
         next.now = copy(&self.now);
         next
+    }
+
+    /// プラグインの答え `value` の、変調を畳む前の値 (`process()` の来ない間に聞く)。
+    pub fn unmodulated(&self, id: u32, value: f64) -> f64 {
+        let now = self.now.load(Ordering::Acquire);
+        let echo = |row: &&Row| self.echoes && row.id == id && row.sent.iter().any(|s| s.holds(now, value, row.tolerance));
+        self.rows.iter().find(echo).map_or(value, |row| f64::from_bits(row.base.load(Ordering::Relaxed)))
     }
 
     pub fn ids(&self) -> impl Iterator<Item = u32> {
