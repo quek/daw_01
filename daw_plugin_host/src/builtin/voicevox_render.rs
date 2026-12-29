@@ -1119,7 +1119,8 @@ mod tests {
             mk(3, 2, 40.5, 40.0),
         ];
         let talk: Vec<TalkSynthSpec> = Vec::new();
-        let link = FakeEngine::start().link();
+        let fake = FakeEngine::start();
+        let link = fake.link();
         let engine = Engine::identify(&link, &|| false).expect("engine");
         let job = job(entries, talk);
         let r = PhraseRenderer::new(&engine, &job, None, Arc::default());

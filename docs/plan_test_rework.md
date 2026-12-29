@@ -649,7 +649,7 @@
 - 縦横比を保って収める計算が 3 か所にある: `app_types.rs:1352`、`group_compose.rs:324`、`video_compositor.rs:446`。違いは寸法 0 の扱いだけ。
 - 古い説明: `ui/crates/ui/src/widgets/reorderable_list.rs` の「アレンジも共有している」、`widgets/piano_roll/run.rs` の範囲ドラッグの「Shift / Ctrl で分岐」。
 - テストのコメントに書かれている既知のずれ: ランチャーのループの頭が 1 サンプル遅れる周がある (`launch/launcher_scene_drop_smoke.rs:12`)。
-- どのテストからも使われていない `daw_gui/tests/scripts/*.js` が 9 本: chord_audio_detect、chord_playback_audition、export_range_bleed、open_and_play_peaks、open_two_projects、preview_window_close、rec_transport_engine、reopen_same_project、voicevox_key_preview。
+- どのテストからも使われていない `daw_gui/tests/scripts/*.js` が 3 本: chord_audio_detect、preview_window_close、voicevox_key_preview (手で使う)。
 
 ## 6. テストの側で見つけた穴 (足すかは別の話)
 

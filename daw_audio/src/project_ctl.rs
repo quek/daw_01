@@ -861,13 +861,12 @@ pub fn handle_project_command(
         }
         AudioCommand::ClosePluginShmem { device_id, .. } => {
             let mut map: engine::PluginRefs = (**shared.plugin_refs.load()).clone(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
-            let removed = map.remove(&device_id);
+            map.remove(&device_id);
             shared.plugin_refs.store(Arc::new(map));
             ctl.republish(session_sample_rate, phase_tables);
             // 旧 entry (shmem mapping) は RT が新 bundle を install して
             // recycle が drain された時点で off-thread unmap される
             // (drain の上限は housekeeping のタイマが保証)。
-            crate::hold_released_entry_for_test(removed);
             tracing::info!(project = key.0, device_id, "plugin shmem dropped");
         }
         // 値のみの Song 更新 (mixer strip / send / arm / bpm / 拍子)。
