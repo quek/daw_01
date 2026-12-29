@@ -90,6 +90,7 @@ pub(crate) fn plugin_main_loop(
         if let Some(s) = &mut shell
             && let Some(down) = s.take_pointer_change()
         {
+            crate::user_edit::note_button(down);
             host.emit(PluginEvent::EditorPointer { down });
         }
         if let Some(s) = &mut shell

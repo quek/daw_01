@@ -338,6 +338,27 @@ fn a_value_saved_while_modulated_comes_back_unmodulated() {
     assert_eq!(again.process(&[], &[]), [(again.urid("cutoff"), 40.0)]);
 }
 
+/// 毎 buffer 変わる変調が掛かっていても、窓で動かせる。押している間は送らず、離した後は、手で決めた値から掛ける。
+#[test]
+fn a_modulated_value_can_be_moved_in_the_window() {
+    let _input = crate::user_edit::lock_input_for_test();
+    let mut b = Bench::new(&[("cutoff", CUTOFF)], true);
+    b.start();
+    b.plugin.ui_link().unwrap().pretend_open();
+    let (cutoff, urid) = (b.id("cutoff"), b.urid("cutoff"));
+    assert_eq!(b.process(&[(cutoff, 0.1, Mod)], &[]), [(urid, 30.0)]);
+    crate::user_edit::note_button(true);
+    assert_eq!(b.process(&[(cutoff, 0.2, Mod)], &[]), []);
+    b.plugin_says("cutoff", 60.0);
+    assert_eq!(b.process(&[(cutoff, 0.3, Mod)], &[]), []);
+    crate::user_edit::note_button(false);
+    b.plugin.idle();
+    assert_eq!(*b.told.by_hand.lock().unwrap(), [(cutoff, 60.0)]);
+    let hand_buffers = 48_000 * 3 / 10 / FRAMES + 1;
+    (0..hand_buffers).for_each(|_| drop(b.process(&[], &[])));
+    assert_eq!(b.process(&[(cutoff, 0.1, Mod)], &[]), [(urid, 70.0)]);
+}
+
 /// 一度に入りきらない値は次の buffer へ回り、note は落ちない。
 #[test]
 fn many_values_are_spread_over_buffers_and_leave_room_for_notes() {

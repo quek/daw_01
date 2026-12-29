@@ -76,6 +76,18 @@ pub fn note_mouse_input() {
     LAST_MOUSE_MS.store(next_stamp(), Ordering::Relaxed);
 }
 
+/// エディタの窓の上で、主ボタンを押しているか。
+static BUTTON_DOWN: AtomicBool = AtomicBool::new(false);
+
+pub fn note_button(down: bool) {
+    BUTTON_DOWN.store(down, Ordering::Relaxed);
+}
+
+/// 確保もロックもしない (RT worker から呼べる)。
+pub fn is_button_down() -> bool {
+    BUTTON_DOWN.load(Ordering::Relaxed)
+}
+
 /// キー `keycode` (X の keycode) の押下が plugin へ渡った。
 pub fn note_key_input(keycode: usize) {
     KEY_MS_BEFORE_LAST.store(LAST_KEY_MS.load(Ordering::Relaxed), Ordering::Relaxed);

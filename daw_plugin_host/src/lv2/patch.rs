@@ -194,6 +194,8 @@ pub struct PatchSide {
     asked_at: u64,
     /// 状態を戻してから、まだ最初の buffer を終えていない。
     pub restoring: bool,
+    /// 窓でつまみを押しているので、送らずにいる。JUCE は、こちらの送った値で窓の値を上書きする。
+    pub paused: bool,
 }
 
 impl PatchSide {
@@ -210,6 +212,7 @@ impl PatchSide {
             ask: props > 0,
             asked_at: u64::MAX,
             restoring: false,
+            paused: false,
         }
     }
 
@@ -233,9 +236,9 @@ impl PatchSide {
         self.asked_at == self.clock
     }
 
-    /// まだ送っていない値がある。
+    /// まだ送っていない値がある (窓を押している間は、窓の値が勝つので除く)。
     pub fn is_queued(&self, i: usize) -> bool {
-        self.queued[i]
+        self.queued[i] && !self.paused
     }
 
     /// `slot` の値を決め直した。ポートなら何もしない (繋いだ所をプラグインが読む)。

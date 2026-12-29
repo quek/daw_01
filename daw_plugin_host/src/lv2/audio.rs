@@ -534,6 +534,10 @@ impl Lv2AudioHalf {
     /// 変わった property の値を、`patch:Message` を受ける atom 入力の頭に積む。note の分を空けておき、残りは次の buffer へ。
     fn write_props(&mut self) {
         let Some(port) = self.layout.patch_in else { return };
+        self.patch.paused = self.ui_is_open() && crate::user_edit::is_button_down();
+        if self.patch.paused {
+            return;
+        }
         let Some(buf) = self.atoms.iter_mut().find(|a| a.port == port) else { return };
         let urids = self.urids;
         self.patch.send(&urids, &self.layout.props, &self.control, |body| {
