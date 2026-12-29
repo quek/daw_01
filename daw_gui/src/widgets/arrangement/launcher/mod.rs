@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use common::model::{LauncherLayout, RowPlayback};
 
 use super::*;
+use scene_head::SceneDragSession;
 
 /// 未確定の矩形 (`Rect` は `Default` を持たない — 「原点にある 0x0」を暗黙の既定に
 /// させない設計なので、必要な側が明示する)。
@@ -52,6 +53,8 @@ pub(super) mod release;
 pub(super) mod reveal;
 pub(super) mod ring;
 pub(super) mod scene_drag;
+/// シーンの見出し (Mixer の格子も使う)。
+pub(crate) mod scene_head;
 pub(super) mod xfer;
 
 // 帯の幾何 / 標識のコントラスト / グループ展開の検査。**帯を畳んだら戻せない**
@@ -101,7 +104,7 @@ pub(crate) const MAX_COL_W: f32 = 400.0;
 /// 横スクロールで到達できる列の上限 (表示 index)。プレースホルダ列は無限に続くが、
 /// engine 側のフォローアクションが見る列数の上限 (`daw_audio` の `MAX_SCENES` = 512) と
 /// 揃えて、そこより先へは掴めないようにする。
-pub(super) const MAX_SCROLL_SCENES: f32 = 512.0;
+pub(crate) const MAX_SCROLL_SCENES: f32 = 512.0;
 
 /// 「両方」レイアウトが成立する最小の面幅 (px)。帯側は
 /// 「停止列 + 列 1 本 + 返す列 + つかみ代」で、アレンジ側にも同じ値を最低幅として要求する。
@@ -484,7 +487,7 @@ impl LauncherRowView {
 
 /// 1 列 (シーン) の描画情報。
 #[derive(Clone, Debug)]
-pub(super) struct LauncherSceneView {
+pub(crate) struct LauncherSceneView {
     pub id: u32,
     /// 表示名 (未命名は並び順の番号)。
     pub name: Arc<str>,
@@ -503,7 +506,7 @@ impl LauncherSceneView {
     ///
     /// `id == 0` が「まだ実体が無い」印。撃つと全行が停止になる (その列のセルは
     /// 定義上どれも空なので、`Q11` の「空セル = 停止」がそのまま効く)。
-    pub(super) fn placeholder(index: usize, color: Color) -> Self {
+    pub(crate) fn placeholder(index: usize, color: Color) -> Self {
         Self {
             id: 0,
             name: Arc::from(common::model::Scene::new(0).display_name(index)),
@@ -637,20 +640,6 @@ pub(super) struct ColWidthDragSession {
     pub last_emitted_w: f32,
 }
 
-/// シーン見出しを掴んだ drag (列の並べ替え / アレンジへの持ち出し、[`scene_drag`])。
-#[derive(Clone, Copy, Debug)]
-pub(super) struct SceneDragSession {
-    pub scene_id: u32,
-    /// drag 開始時の表示 index。
-    pub anchor_index: u32,
-    pub anchor_mouse: (f32, f32),
-    pub last_mouse: (f32, f32),
-    /// 修飾キー (セルの drag と同 idiom)。release フレームでは更新しない (`drag` module doc の race)。
-    pub last_ctrl: bool,
-    pub last_shift: bool,
-    pub last_alt: bool,
-}
-
 /// セルを掴んだ drag (ランチャー内の移動 / 複製 / アレンジへの持ち出し)。
 #[derive(Clone, Debug)]
 pub(super) struct CellDragSession {
@@ -672,6 +661,7 @@ pub(super) struct CellDragSession {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LauncherButton {
     Cell(LauncherCellKey),
+    /// シーンの見出し (表示 index — 実体の無い列はどれも id が 0 なので、id では見分けられない)。
     Scene(u32),
 }
 
@@ -717,7 +707,7 @@ pub(super) struct LauncherSessions {
 ///
 /// **列 / 行の解き方は落とす側 (`view::launcher_bridge::cell_drop_target`) と同じ式**。
 /// 列は `floor((x - grid.x) / col_w + scroll)` の「セルの中」規則 — 並べ替え用の
-/// `scene_drag::drop_scene_index` (`(rel + 0.5).floor()` = 列と列の**境界**規則 + 既存列への clamp) を
+/// `scene_head::reorder_gap` (`(rel + 0.5).floor()` = 列と列の**境界**規則 + 既存列への clamp) を
 /// 使うと、セルの右半分で 1 列右にゴーストが出て、まだ実体の無い右の列には一生出ない
 /// (落とすと `ensure_scene_at` が実体化するので、**見えている位置と落ちる位置が食い違う**)。
 /// 行はセルを持てる行だけ (マスター行 / グループ行 / レーン行は落とす側が拒否する)。

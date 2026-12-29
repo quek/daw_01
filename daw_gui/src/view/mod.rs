@@ -65,6 +65,7 @@ pub mod midi_bindings_list;
 /// Mixer の列の並び (ストリップ + オートメーションレーンの列、r.md #164)。
 pub mod mixer_columns;
 pub mod mixer_launcher;
+pub mod mixer_scene_column;
 pub mod mixer_strips;
 pub mod modulation;
 pub(crate) mod mouse_hold;

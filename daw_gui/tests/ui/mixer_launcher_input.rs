@@ -483,3 +483,109 @@ fn 無効な子のセルしか無い列のまとめセルは止める記号() {
     g.release((x, y));
     assert_eq!(g.playback(1), RowPlayback::LauncherStopped, "■ なので、グループ自身の行も止める");
 }
+
+impl Grid {
+    /// 上から `row` 行目のシーンの見出しの、名前の上の点。
+    fn head(&self, row: usize) -> (f32, f32) {
+        (self.scene_x + 50.0, self.at(0, row, 0.0).1)
+    }
+
+    fn scene_ids(&self) -> Vec<u32> {
+        self.app.cur.song_doc.song().scenes.iter().map(|s| s.id).collect()
+    }
+
+    fn drag_to(&mut self, pos: (f32, f32)) -> Scene {
+        self.frame(PointerFrame { pos: Some(pos), primary_pressed: true, ..PointerFrame::default() })
+    }
+}
+
+/// シーンの見出しは、クリックで選ぶ (Ctrl で足す)。選んだシーンは `Delete` で消える。
+#[test]
+fn シーンの見出しで選んで消せる() {
+    let mut g = Grid::open();
+    for (row, modifiers) in [(0, Modifiers::default()), (1, CTRL)] {
+        let pos = g.head(row);
+        g.press(pos, modifiers);
+        g.release(pos);
+    }
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 2]);
+    // ▶ は撃つだけで、選択は動かさない。
+    let play = (g.scene_x + 12.0, g.head(2).1);
+    g.press(play, Modifiers::default());
+    g.release(play);
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 2]);
+    let pos = g.head(1);
+    g.key_at(pos, PhysicalKey::Delete, Modifiers::default());
+    assert_eq!(g.scene_ids(), [3]);
+}
+
+/// 見出しは縦に引いて並べ替える。`Esc` で取り消し、Mixer の外で離しても何も起きない。
+#[test]
+fn シーンの見出しを引いて並べ替える() {
+    let mut g = Grid::open();
+    // 2 番目の見出しの、下の境目寄り。
+    let (from, to) = (g.head(0), (g.head(1).0, g.head(1).1 + CELL_H * 0.3));
+    let esc = KeyEvent { physical_key: PhysicalKey::Escape, state: ElementState::Pressed, repeat: false, text: None };
+    let held = PointerFrame { pos: Some(to), primary_pressed: true, ..PointerFrame::default() };
+
+    g.press(from, Modifiers::default());
+    g.drag_to(to);
+    g.input(FrameInput { pointer: held, keyboard: vec![esc], ..FrameInput::default() });
+    g.release(to);
+    assert_eq!(g.scene_ids(), [1, 2, 3], "Esc");
+
+    g.press(from, Modifiers::default());
+    let outside = (to.0, g.origin.1 - 60.0);
+    g.drag_to(outside);
+    g.release(outside);
+    assert_eq!(g.scene_ids(), [1, 2, 3], "Mixer の外");
+    assert!(g.app.cur.selection.selected_scene_ids.is_empty(), "運んだものは選ばない");
+
+    g.press(from, Modifiers::default());
+    let line_color = daw_gui::widgets::arrangement::ArrangementStyle::from_theme(&g.app.theme).reorder_drop_indicator;
+    let scene = g.drag_to(to);
+    let line = scene.iter_rects().find(|r| r.fill == line_color && r.rect.h == 2.0 && r.rect.w > 300.0).expect("着地の線");
+    assert!((line.rect.y + 1.0 - (g.origin.1 + 2.0 * CELL_H)).abs() < 1.0, "{:?}", line.rect);
+    g.release(to);
+    assert_eq!(g.scene_ids(), [2, 1, 3], "線の出た所 (2 と 3 の間) に入る");
+}
+
+/// まだ無いシーンの行にも見出しが出て、右クリックでその行までシーンが生える。クリックしても選べない。
+#[test]
+fn 空きの行の見出しからシーンを足せる() {
+    let mut g = Grid::open();
+    let pos = g.head(5);
+    g.press(pos, Modifiers::default());
+    g.release(pos);
+    assert!(g.app.cur.selection.selected_scene_ids.is_empty());
+    g.frame(PointerFrame { pos: Some(pos), secondary_just_pressed: true, secondary_pressed: true, ..PointerFrame::default() });
+    g.frame(PointerFrame { pos: Some(pos), secondary_just_released: true, ..PointerFrame::default() });
+    let scene = g.frame(PointerFrame { pos: Some(pos), ..PointerFrame::default() });
+    let item = scene.iter_popup_glyphs().find(|t| &*t.text == "シーンを追加").map(|t| (t.left + 4.0, t.top + 4.0)).expect("メニュー");
+    g.press(item, Modifiers::default());
+    g.release(item);
+    assert_eq!(g.scene_ids().len(), 6);
+}
+
+/// 格子の上では、縦のホイールは最後のシーンの先まで行を送り、横のホイールと Shift+ホイールは列を送る。
+#[test]
+fn 格子の上のホイールは縦にも横にも効く() {
+    let mut g = Grid::open();
+    g.app.edit_song(|song| {
+        for id in 10..40 {
+            song.tracks.push(common::model::Track { id, name: format!("T{id}"), ..common::model::Track::default() });
+        }
+        song.ids.next_track_id = 40;
+    });
+    let pos = g.at(1, 2, 40.0);
+    let mut wheel = |scroll_delta: (f32, f32), shift: bool| {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        g.frame(PointerFrame { pos: Some(pos), scroll_delta, modifiers, ..PointerFrame::default() });
+        let look = &g.app.cur.view.look;
+        (look.mixer_launcher_scroll, look.mixer_scroll_x)
+    };
+    assert_eq!(wheel((0.0, -5.0 * CELL_H), false), (5, 0.0));
+    assert_eq!(wheel((-30.0, 0.0), false), (5, 30.0));
+    assert_eq!(wheel((0.0, -40.0), true), (5, 70.0));
+    assert_eq!(wheel((0.0, -100_000.0), false), (512 - DEFAULT_ROWS as usize, 70.0));
+}

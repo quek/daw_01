@@ -266,10 +266,17 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     lview.handle = ml::boundary_rect(app, area);
     let grid_h = ml::grid_height(app);
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
-    ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
+    let wheel_x = ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
     // 位置の持ち主は `ScreenLook` (カメラのショットが当てる)。下の追従はこの上から動かす。
     let stored_x = app.cur.view.look.mixer_scroll_x;
-    ui.set_scroll_offset(STRIPS_SCROLL_ID, (stored_x, 0.0));
+    // 横のホイールは、マスターのレーンの固定域の上ならその中を、ほかはストリップを動かす (端で止めるのは `scroll_area`)。
+    let over_master = ptr.is_some_and(|(px, _)| (scroll_x + scroll_w..scroll_x + scroll_w + master_w).contains(&px));
+    let strips_dx = if over_master { 0.0 } else { wheel_x };
+    if over_master && wheel_x != 0.0 {
+        let (x, _) = ui.scroll_offset(MASTER_LANES_SCROLL_ID);
+        ui.set_scroll_offset(MASTER_LANES_SCROLL_ID, (x - wheel_x, 0.0));
+    }
+    ui.set_scroll_offset(STRIPS_SCROLL_ID, (stored_x - strips_dx, 0.0));
     ml::follow_ring(app, ui, &lview, &cols, STRIPS_SCROLL_ID, scroll_w);
     ml::follow_focus(app, ui, &lview, &cols, (STRIPS_SCROLL_ID, scroll_w), (MASTER_LANES_SCROLL_ID, master_w));
     let head_clip = Rect { x: scroll_x, y: area.y, w: scroll_w, h: launcher_head };
@@ -373,7 +380,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     ml::finish_cell_drag(app, ui, &lview, &cols, place);
     ml::draw_rings(app, ui, &lview, &cols, place);
     let scene_x = master.x + master.w;
-    ml::draw_scene_column(app, ui, &lview, Rect { x: scene_x, y: area.y, w: area.x + area.w - scene_x, h: launcher_head });
+    let scene_col = Rect { x: scene_x, y: area.y, w: area.x + area.w - scene_x, h: launcher_head };
+    crate::view::mixer_scene_column::draw(app, ui, &lview, scene_col, area);
     ml::drag_boundary(app, ui, area, column_h);
 
     if let Some((grabbed, info)) = reorder.get() {

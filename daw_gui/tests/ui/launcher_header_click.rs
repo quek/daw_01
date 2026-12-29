@@ -221,6 +221,22 @@ fn プレースホルダ列の記号は全行停止を出す() {
     );
 }
 
+/// 空きの列の ▶ に乗ると、その列の ▶ だけが濃くなる (空きの列はどれも id が 0)。
+#[test]
+fn 空きの列の記号は乗った列だけ濃くなる() {
+    let (mut app, _a, _p) = build_app();
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let (_, ph) = scene_head_rects(&mut host, &mut app);
+    let mut fills = |x: f32| -> Vec<Color> {
+        let pointer = PointerFrame { pos: Some((x, ph.y + ph.h * 0.5)), ..PointerFrame::default() };
+        let inside = |r: &&RectCommand| r.rect.y >= ph.y && r.rect.y + r.rect.h <= ph.y + ph.h && r.rect.x >= ph.x;
+        drive_scene(&mut host, &mut app, pointer).iter_rects().filter(inside).map(|r| r.fill).collect()
+    };
+    let (away, over) = (fills(body_x(ph)), fills(glyph_x(ph)));
+    let changed = away.iter().zip(&over).filter(|(a, b)| a != b).count();
+    assert_eq!((away.len(), changed), (over.len(), 1));
+}
+
 /// 実体のある列も同じ分割 — 本体は発火せず、**列の選択**になる。
 #[test]
 fn 実シーンの本体を押すと発火ではなく列の選択になる() {
@@ -378,12 +394,14 @@ fn 見出しはアレンジの上で離すとアレンジへ置く() {
             "見出しと同じ高さのルーラーの上でも、トラックの行の上でも、下の余白でも置く (y = {y}): {intents:?}"
         );
     }
-    let (dragging, intents) = drop_at((grid.x + 110.0, grid.y + 60.0));
+    let (_, intents) = drop_at((grid.x + 110.0, grid.y + 60.0));
+    assert_eq!(intents, [], "隣との境目は今の位置のまま");
+    let (dragging, intents) = drop_at((grid.x + 96.0 * 1.8, grid.y + 60.0));
     assert_eq!(intents, [LauncherIntent::ReorderScene { scene_id, to_index: 1 }], "帯の中は並べ替え");
     let lines: Vec<Rect> = dragging.iter_rects().filter(|r| r.fill == line).map(|r| r.rect).collect();
     assert!(
-        matches!(lines[..], [r] if (r.x + r.w * 0.5 - (grid.x + 96.0)).abs() < 0.5),
-        "着地する列の左端に縦線が 1 本出る: {lines:?}"
+        matches!(lines[..], [r] if (r.x + r.w * 0.5 - (grid.x + 96.0 * 2.0)).abs() < 0.5),
+        "入る境目に縦線が 1 本出る: {lines:?}"
     );
     assert_eq!(drop_at((x, lanes.y + lanes.h + 40.0)).1, [], "アレンジより下では何もしない");
 }

@@ -14,7 +14,7 @@ use crate::handler::launcher_scene_drop::{SceneCellRun, scene_runs};
 enum SceneDrop {
     /// 動かしていない = 列の選択。
     Click,
-    /// 列の並べ替え (着地する表示 index)。
+    /// 列の並べ替え (入る境目、[`scene_head::reorder_gap`])。
     Reorder(u32),
     /// アレンジへ置く (開始拍、スナップ済み)。
     Arranger(f64),
@@ -24,13 +24,11 @@ enum SceneDrop {
 
 fn drop_of(f: &ArrangementFrame<'_>, sd: &SceneDragSession) -> SceneDrop {
     let (x, y) = sd.last_mouse;
-    let (dx, dy) = (x - sd.anchor_mouse.0, y - sd.anchor_mouse.1);
-    // 押しただけで見た目を出すと「出ているのに離しても動かない」に見えるので、確定と同じ閾値を通す。
-    if (dx * dx + dy * dy).sqrt() < REORDER_DRAG_THRESHOLD_PX {
+    if !sd.moved() {
         return SceneDrop::Click;
     }
     if x < f.lanes.x || !layout::arranger_shown(f) {
-        return if f.launcher.collapsed { SceneDrop::Nowhere } else { SceneDrop::Reorder(drop_scene_index(f, x)) };
+        return if f.launcher.collapsed { SceneDrop::Nowhere } else { SceneDrop::Reorder(drop_gap(f, x)) };
     }
     // 置く行はセルが決めるので、縦はどこでもよい。見出しからまっすぐ右へ引くと、最初に入るのはルーラーの上。
     let arranger = Rect { y: f.rect.y, h: f.rect.h, ..f.lanes };
@@ -41,16 +39,10 @@ fn drop_of(f: &ArrangementFrame<'_>, sd: &SceneDragSession) -> SceneDrop {
     }
 }
 
-/// 並べ替えの落とし先 (表示 index)。
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn drop_scene_index(f: &ArrangementFrame<'_>, x: f32) -> u32 {
+/// 並べ替えの落とし先 (列の境目)。
+fn drop_gap(f: &ArrangementFrame<'_>, x: f32) -> u32 {
     let l = &f.launcher;
-    // 列の**中心**を境に着地先を決める (中心より右なら 1 つ右の列)。
-    // `Song::move_scene` は remove → insert なので、指標線を「列の左端」に出す
-    // だけだと右方向のドラッグで 1 列ずれて着地する。
-    let rel = ((x - l.grid.x) / l.col_w.max(1.0) + l.scroll_scene).max(0.0);
-    let last = f.launcher_view.scenes.len().saturating_sub(1);
-    ((rel + 0.5).floor() as u32).min(last as u32)
+    scene_head::reorder_gap((x - l.grid.x) / l.col_w.max(1.0) + l.scroll_scene, f.launcher_view.scenes.len())
 }
 
 /// release の確定。
@@ -63,7 +55,8 @@ pub(super) fn commit(f: &ArrangementFrame<'_>, sd: &SceneDragSession, response: 
             additive: sd.last_ctrl && !sd.last_shift,
             range: sd.last_shift,
         },
-        SceneDrop::Reorder(to_index) if to_index != sd.anchor_index => {
+        SceneDrop::Reorder(gap) => {
+            let Some(to_index) = sd.landing(gap) else { return };
             LauncherIntent::ReorderScene { scene_id, to_index }
         }
         SceneDrop::Arranger(to_start_beat) => LauncherIntent::DropSceneToArranger {
@@ -71,12 +64,12 @@ pub(super) fn commit(f: &ArrangementFrame<'_>, sd: &SceneDragSession, response: 
             to_start_beat,
             mode: ClipCopyMode::from_modifiers(sd.last_ctrl, sd.last_shift),
         },
-        SceneDrop::Reorder(_) | SceneDrop::Nowhere => return,
+        SceneDrop::Nowhere => return,
     };
     response.launcher.intents.push(intent);
 }
 
-/// ドラッグ中の見た目: 並べ替えなら着地する列の縦線、アレンジの上なら置かれるクリップのゴースト。
+/// ドラッグ中の見た目: 並べ替えなら入る境目の縦線、アレンジの上なら置かれるクリップのゴースト。
 pub(super) fn overlay(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
@@ -85,7 +78,7 @@ pub(super) fn overlay(
 ) {
     match drop_of(f, sd) {
         SceneDrop::Click | SceneDrop::Nowhere => {}
-        SceneDrop::Reorder(to) => reorder_line(hctx, f, to),
+        SceneDrop::Reorder(gap) => reorder_line(hctx, f, gap),
         SceneDrop::Arranger(start) => {
             let (fill, border) = ghost_style(f, ClipCopyMode::from_modifiers(sd.last_ctrl, sd.last_shift));
             let (shown, hidden) = lane_ghosts(f, &scene_runs(song, sd.scene_id, start), start);
@@ -96,11 +89,11 @@ pub(super) fn overlay(
     }
 }
 
-/// 着地する列の左端の縦線。その列が横スクロールの外なら、近い側の端に出す。
-fn reorder_line(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>, to: u32) {
+/// 入る境目の縦線。横スクロールの外なら、近い側の端に出す。
+fn reorder_line(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>, gap: u32) {
     let l = &f.launcher;
     let w = f.style.reorder_drop_indicator_h;
-    let x = l.col_x(to as usize).clamp(l.grid.x, l.grid.x + l.grid.w);
+    let x = l.col_x(gap as usize).clamp(l.grid.x, l.grid.x + l.grid.w);
     push_filled_rect(hctx, Rect { x: x - w * 0.5, y: l.head.y, w, h: l.pane.h }, f.style.reorder_drop_indicator);
 }
 

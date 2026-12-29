@@ -22,8 +22,8 @@ pub(super) enum Zone {
     GlobalStop,
     /// 見出し行の返す列 (= 全行をアレンジへ)。
     GlobalReturn,
-    /// シーン見出しの ▶。
-    SceneLaunch(u32),
+    /// シーン見出しの ▶ (実体の無い列は `scene_id == 0`)。
+    SceneLaunch { scene_id: u32, index: u32 },
     /// シーン見出しの本体 (ドラッグで並べ替え / アレンジへ置く)。
     SceneBody { scene_id: u32, index: u32 },
     /// 行の停止列。
@@ -89,11 +89,8 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
             w: (l.col_w - 2.0).max(2.0),
             h: (l.scene_head.h - 2.0).max(2.0),
         };
-        let btn = layout::head_launch_button_rect(Rect {
-            x: head_cell.x + 3.0,
-            w: (head_cell.w - 3.0).max(2.0),
-            ..head_cell
-        });
+        #[allow(clippy::cast_possible_truncation)]
+        let index = i as u32;
         // **押せる場所は列の実体の有無で変わらない** — プレースホルダ列も実体のある
         // 列と見た目がほぼ同じ (名前も ▶ も出る) ので、当たり判定だけ違うと
         // 「同じに見えるのに押した結果が違う」になる。
@@ -101,16 +98,15 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
         // 以前はプレースホルダの本体ぜんぶを `SceneLaunch(0)` (= 全行停止) に倒して
         // いた。列の空き部分をクリックしただけで全行が止まり、しかも `launch_scene` が
         // transport を回すので「止めるつもりで再生が始まる」という形で出ていた。
-        if btn.contains(x, y) {
-            return Some(Zone::SceneLaunch(scene_id));
+        if scene_head::launch_rect(head_cell).contains(x, y) {
+            return Some(Zone::SceneLaunch { scene_id, index });
         }
         if scene_id == 0 {
             // 実体の無い列は並び順も id も持たないので、掴めず選べない。
             // 列を足したいときは右クリックメニュー (「シーンを追加」) が担う。
             return None;
         }
-        #[allow(clippy::cast_possible_truncation)]
-        return Some(Zone::SceneBody { scene_id, index: i as u32 });
+        return Some(Zone::SceneBody { scene_id, index });
     }
     let row = layout::row_at_y(f, y)?;
     // マスター行はクリップを持たないので、停止 / 返す / セルのどれも押せない
@@ -181,6 +177,7 @@ pub(crate) fn dispatch(
     let ctrl = hit.ctrl;
     let shift = hit.shift;
     let alt = f.pointer.modifiers.alt;
+    let hit_modifiers = daw_ui_platform::Modifiers { ctrl, shift, ..f.pointer.modifiers };
     let pane_w = f.launcher.pane.w;
     let col_w = f.launcher.col_w;
     let selected = selected_cells(f);
@@ -221,21 +218,13 @@ pub(crate) fn dispatch(
             s.pending_intents.push(LauncherIntent::SwitchRowToArranger(row));
             claim.session = true;
         }
-        Zone::SceneLaunch(scene_id) => {
+        Zone::SceneLaunch { scene_id, index } => {
             s.pending_intents.push(LauncherIntent::LaunchScene { scene_id, immediate: alt });
-            s.held_button = Some(LauncherButton::Scene(scene_id));
+            s.held_button = Some(LauncherButton::Scene(index));
             claim.session = true;
         }
         Zone::SceneBody { scene_id, index } => {
-            s.scene_drag = Some(SceneDragSession {
-                scene_id,
-                anchor_index: index,
-                anchor_mouse: (px, py),
-                last_mouse: (px, py),
-                last_ctrl: ctrl,
-                last_shift: shift,
-                last_alt: alt,
-            });
+            s.scene_drag = Some(SceneDragSession::begin(scene_id, index, (px, py), hit_modifiers));
             claim.session = true;
         }
         Zone::CellLaunch(cell) => {

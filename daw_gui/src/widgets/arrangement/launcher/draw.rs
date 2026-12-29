@@ -237,55 +237,15 @@ fn head_row(
                 continue;
             }
             #[allow(clippy::cast_possible_truncation)]
-            out.scene_rects.push((scene.id, i as u32, hit));
-            draw_scene_head(hctx, r, scene, f.style, fb);
+            let index = i as u32;
+            out.scene_rects.push((scene.id, index, hit));
+            let touch = (
+                fb.hover == Some(press::Zone::SceneLaunch { scene_id: scene.id, index }),
+                fb.is_held(LauncherButton::Scene(index)),
+            );
+            scene_head::push_scene_head(hctx, r, scene, f.style, touch, f.style.track_text_size);
         }
     });
-}
-
-fn draw_scene_head(
-    hctx: &mut HeavyCtx<'_, '_, AppData>,
-    r: Rect,
-    scene: &LauncherSceneView,
-    style: &ArrangementStyle,
-    fb: LauncherFeedback,
-) {
-    let p = hctx.palette();
-    // 色ストライプ (左端 3px) — 列の identity。塗り全面ではなく帯にするのは、
-    // 見出しの文字がクローム面の上に乗ったままになるようにするため。
-    push_filled_rect(hctx, Rect { w: 3.0, ..r }, p.adapt_on(style.header_bg, scene.color));
-    let btn = layout::head_launch_button_rect(Rect { x: r.x + 3.0, w: (r.w - 3.0).max(2.0), ..r });
-    let ind = interactive_indicator(
-        p,
-        style.header_bg,
-        fb.hover == Some(press::Zone::SceneLaunch(scene.id)),
-        fb.is_held(LauncherButton::Scene(scene.id)),
-    )
-    .on_chrome(p);
-    push_launch_glyph(hctx, btn, ind, scene.follow);
-    let label = Rect {
-        x: btn.x + btn.w + 2.0,
-        y: r.y,
-        w: (r.w - (btn.x + btn.w + 2.0 - r.x)).max(0.0),
-        h: r.h,
-    };
-    if label.w > 8.0 {
-        hctx.push_text(GlyphArea {
-            text: scene.name.clone(),
-            left: label.x,
-            top: label.y + (label.h - style.track_text_size * 1.2) * 0.5,
-            font_size: style.track_text_size,
-            line_height: style.track_text_size * 1.2,
-            color: style.track_text_color,
-            clip_rect: Some(label),
-            ..GlyphArea::default()
-        });
-    }
-    // 選択中の列は枠で示す。**セルの選択枠と同じ語彙**にするので、
-    // 「いまインスペクタが何を出しているか」が帯の上だけで読める。
-    if scene.selected {
-        push_selection_ring(hctx, r, style, CELL_RADIUS, None);
-    }
 }
 
 // ============================================================

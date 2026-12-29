@@ -63,10 +63,7 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         d.last_alt = m.alt;
     }
     if let Some(d) = s.scene_drag.as_mut() {
-        d.last_mouse = pos;
-        d.last_ctrl = m.ctrl;
-        d.last_shift = m.shift;
-        d.last_alt = m.alt;
+        d.follow(pos, m);
     }
 }
 

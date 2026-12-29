@@ -32,19 +32,6 @@ pub(in crate::widgets::arrangement) fn build(
     shares: CellShares<'_>,
 ) -> LauncherView {
     let song = app.cur.song_doc.song();
-    let scenes: Vec<LauncherSceneView> = song
-        .scenes
-        .iter()
-        .enumerate()
-        .map(|(i, s)| LauncherSceneView {
-            id: s.id,
-            name: Arc::from(s.display_name(i)),
-            color: track_color::to_renderer(track_color::effective_scene_color(s)),
-            follow: s.follow.enabled,
-            selected: app.cur.selection.selected_scene_ids.contains(&s.id),
-        })
-        .collect();
-
     let mut rows: HashMap<ArrangementRowKey, LauncherRowView> = HashMap::new();
 
     // マスター行そのものはクリップを持たない (`song_lanes` = オートメーションのみ)。
@@ -109,7 +96,7 @@ pub(in crate::widgets::arrangement) fn build(
     let (rings, reveal) = launchpad_rings(app);
 
     LauncherView {
-        scenes,
+        scenes: super::scene_head::scene_views(app),
         rows,
         layout: app.cur.view.look.launcher_layout,
         width: app.cur.view.look.launcher_width,
