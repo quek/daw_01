@@ -824,19 +824,24 @@ impl AppData {
 
     /// `song_epoch` 世代キャッシュの [`common::tempo_map::TempoMap`]。テンポカーブが
     /// 無い曲は `None` (= 呼び側は `song.bpm` の定数換算を使う)。
-    pub(crate) fn tempo_map_cached(&self) -> std::cell::Ref<'_, Option<common::tempo_map::TempoMap>> {
+    pub(crate) fn tempo_map_cached(&self) -> std::cell::Ref<'_, Option<std::rc::Rc<common::tempo_map::TempoMap>>> {
         let song = self.cur.song_doc.song();
         let epoch = self.cur.song_doc.edit_epoch();
         {
             let mut cache = self.cur.peph.tempo_map_cache.borrow_mut();
             if !cache.built || cache.epoch != epoch {
                 cache.map = common::tempo_map::has_tempo_automation(song)
-                    .then(|| common::tempo_map::TempoMap::from_song(song));
+                    .then(|| std::rc::Rc::new(common::tempo_map::TempoMap::from_song(song)));
                 cache.epoch = epoch;
                 cache.built = true;
             }
         }
         std::cell::Ref::map(self.cur.peph.tempo_map_cache.borrow(), |c| &c.map)
+    }
+
+    /// 波形を描く側のテンポの写像 (表は [`Self::tempo_map_cached`])。
+    pub(crate) fn wave_tempo(&self) -> common::audio_render::TempoMap<'static> {
+        common::audio_render::TempoMap::with_table(self.cur.song_doc.song().bpm, self.tempo_map_cached().clone())
     }
 
 

@@ -194,7 +194,12 @@ pub struct WaveSpan {
 pub struct TempoMap<'a> {
     nominal_bpm: f64,
     /// テンポカーブのある曲と、その表 (元の速さで鳴る所を初めて写すときに作る)。
-    curve: Option<(&'a crate::model::Song, std::cell::OnceCell<crate::tempo_map::TempoMap>)>,
+    curve: Option<Curve<'a>>,
+}
+
+enum Curve<'a> {
+    Lazy(&'a crate::model::Song, std::cell::OnceCell<crate::tempo_map::TempoMap>),
+    Shared(std::rc::Rc<crate::tempo_map::TempoMap>),
 }
 
 impl<'a> TempoMap<'a> {
@@ -207,8 +212,14 @@ impl<'a> TempoMap<'a> {
     /// song から構築する。
     #[must_use]
     pub fn from_song(song: &'a crate::model::Song) -> Self {
-        let curve = crate::tempo_map::has_tempo_automation(song).then(|| (song, std::cell::OnceCell::new()));
+        let curve = crate::tempo_map::has_tempo_automation(song).then(|| Curve::Lazy(song, std::cell::OnceCell::new()));
         Self { nominal_bpm: f64::from(song.bpm), curve }
+    }
+
+    /// 作ってある表 (テンポカーブの無い曲は `None`) を使う。毎フレーム描く所が、曲が変わらない間は表を作り直さないため。
+    #[must_use]
+    pub fn with_table(bpm: f32, table: Option<std::rc::Rc<crate::tempo_map::TempoMap>>) -> Self {
+        Self { nominal_bpm: f64::from(bpm), curve: table.map(Curve::Shared) }
     }
 
     /// compile 時基準の bpm (= `RenderedEvent.nominal_bpm`)。
@@ -228,7 +239,8 @@ impl<'a> TempoMap<'a> {
     #[must_use]
     pub fn seconds_between(&self, from: f64, to: f64) -> f64 {
         match &self.curve {
-            Some((song, map)) => map.get_or_init(|| crate::tempo_map::TempoMap::from_song(song)).seconds_between(from, to),
+            Some(Curve::Lazy(song, map)) => map.get_or_init(|| crate::tempo_map::TempoMap::from_song(song)).seconds_between(from, to),
+            Some(Curve::Shared(map)) => map.seconds_between(from, to),
             None => (to - from) * 60.0 / self.nominal_bpm,
         }
     }
@@ -340,6 +352,8 @@ fn push_native_rate_spans(
     const MAX_STEP_BEATS: f64 = 2.0;
     const MIN_STEP_BEATS: f64 = 1.0 / 2048.0;
     const MAX_ERROR: f64 = 32.0;
+    /// 1 区間の中で、折れ線とのずれを見る所。等間隔にすると、同じ周期で繰り返すテンポ (スウィングなど) の曲がりを見落とす。
+    const CHECKS: [f64; 6] = [0.13, 0.29, 0.41, 0.59, 0.73, 0.87];
     /// 1 区間あたりの分割上限 (退化入力でループが伸びないための防御)。
     const MAX_PIECES: usize = 32_768;
 
@@ -376,7 +390,7 @@ fn push_native_rate_spans(
         let mut t_next = (t + step).min(t_limit);
         let mut p_next = p0 + native(t0, t_next);
         let bends = |t_next: f64, p_next: f64| {
-            [0.25, 0.5, 0.75].iter().any(|f| (p0 + native(t0, t + (t_next - t) * f) - (p + (p_next - p) * f)).abs() > MAX_ERROR)
+            CHECKS.iter().any(|f| (p0 + native(t0, t + (t_next - t) * f) - (p + (p_next - p) * f)).abs() > MAX_ERROR)
         };
         while t_next - t > MIN_STEP_BEATS && bends(t_next, p_next) {
             t_next = (t + t_next) * 0.5;
@@ -1345,6 +1359,30 @@ mod tests {
         // 分割された span は 2 本目以降 head = false (スライス境界線を出さない)。
         assert!(out[0].head);
         assert!(out[1..].iter().all(|s| !s.head), "分割 span は head でない");
+    }
+
+    /// 1/4 拍ごとに速さが入れ替わる (16 分のスウィングのような) テンポでも、描く位置は鳴る位置から離れない。
+    #[test]
+    fn 細かく繰り返すテンポの曲がりを見落とさない() {
+        let mut song = song_with_tempo_ramp(100.0, 100.0, 16.0);
+        let Some(crate::model::ClipContent::Automation(lane)) = song.clip_contents.values_mut().next() else { panic!("テンポのレーン") };
+        let point = |i: u32| crate::model::AutomationPoint {
+            id: i + 1,
+            time_beat: f64::from(i) * 0.25,
+            value: if i.is_multiple_of(2) { 100.0 } else { 150.0 },
+            curve: crate::model::AutomationCurve::Hold,
+        };
+        lane.points = (0..64).map(point).collect();
+        let tempo = TempoMap::from_song(&song);
+        let ev = span_event(StretchMode::Raw, 480_000, 16.0, 0.0);
+        let mut out = Vec::new();
+        event_wave_spans(&ev, 48_000, &tempo, 0.0, &mut out);
+        for i in 1..1_600 {
+            let beat = f64::from(i) * 0.01;
+            let Some(drawn) = source_frame_at_beat(&out, beat) else { continue };
+            let heard = tempo.seconds_between(0.0, beat) * 48_000.0;
+            assert!((drawn - heard).abs() < 40.0, "拍 {beat}: 描く {drawn} / 鳴る {heard}");
+        }
     }
 
     #[test]

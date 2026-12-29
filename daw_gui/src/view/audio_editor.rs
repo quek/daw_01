@@ -347,7 +347,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let mut wave_spans: Vec<common::audio_render::WaveSpan> = Vec::new();
     // SongTempo automation 込みで engine と同じ tempo 写像を得る (native rate 再生は
     // current_bpm に依存する)。 lane が無ければ定数 = 従来と同コスト。
-    let tempo_map = common::audio_render::TempoMap::from_song(app.cur.song_doc.song());
+    let tempo_map = app.wave_tempo();
     // r.md #70: ドラッグ中の予告はループ内で push せず、 全 event を描き終えてから
     // 最前面に出す (`PendingGhost` の doc 参照)。
     let mut pending_ghost: Option<PendingGhost> = None;

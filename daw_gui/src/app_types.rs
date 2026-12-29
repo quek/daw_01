@@ -1075,7 +1075,7 @@ pub(crate) struct TempoMapCache {
     /// 一度でも構築したか。 `epoch` の初期値 0 と実際の epoch 0 を区別する。
     pub(crate) built: bool,
     /// テンポカーブがある曲だけ `Some`。
-    pub(crate) map: Option<common::tempo_map::TempoMap>,
+    pub(crate) map: Option<std::rc::Rc<common::tempo_map::TempoMap>>,
 }
 
 /// native file dialog の種別 + 結果消費に必要な context。 dialog は別スレッドで

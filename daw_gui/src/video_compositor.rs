@@ -129,7 +129,7 @@ pub(crate) fn build_frame_plan(
     let rows = scope.timeline_at(playhead_beat);
     let active = {
         let tempo = app.tempo_map_cached();
-        crate::video_playback::VideoPlaybackEngine::active_sources_with_tempo(song, tempo.as_ref(), &rows)
+        crate::video_playback::VideoPlaybackEngine::active_sources_with_tempo(song, tempo.as_deref(), &rows)
     };
     let project_dir = app
         .cur
@@ -180,7 +180,7 @@ pub(crate) fn build_frame_plan(
     // PiP 画像 → owning track の bucket (グループの変形は木の上の親がかける)。
     let image_frames = {
         let tempo = app.tempo_map_cached();
-        crate::image_compose::active_image_sources_at(song, &rows, mods, tempo.as_ref())
+        crate::image_compose::active_image_sources_at(song, &rows, mods, tempo.as_deref())
     };
     for frame_info in image_frames {
         let dims = song
@@ -219,7 +219,7 @@ pub(crate) fn build_frame_plan(
         items.extend(buckets.remove(&track.id).unwrap_or_default());
         // 可視化は合成画の上 (動画 / 画像 / 字幕の後) に置く。
         let tempo = app.tempo_map_cached();
-        let looks = crate::video_fx::resolve_track_visualizers(song, track, &rows, mods, song_secs, tempo.as_ref());
+        let looks = crate::video_fx::resolve_track_visualizers(song, track, &rows, mods, song_secs, tempo.as_deref());
         drop(tempo);
         for v in looks {
             vis_ids.push(v.device_id);

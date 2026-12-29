@@ -110,7 +110,7 @@ pub(crate) fn dispatch(
         });
         return;
     }
-    let tempo_map = common::audio_render::TempoMap::from_song(song);
+    let tempo_map = app.wave_tempo();
     let out = &mut response.launcher;
     ui.heavy(("arrangement_launcher", &f.id), |hctx| {
         chrome(hctx, f);

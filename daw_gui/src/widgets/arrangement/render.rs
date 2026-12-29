@@ -15,7 +15,7 @@ use super::*;
 /// `ui` から一切借りていないのでそのまま持ち込める。 旧実装が `Arc::from(visible_tracks.clone())`
 /// の毎フレーム deep clone と prefix-sum の 3 重計算をしていたのは、 この境界を誤読していたため。
 ///
-/// **outer `app` を必要とする唯一のフェーズ** (`TempoMap::from_song` と `content_build` 系)。
+/// **outer `app` を必要とする唯一のフェーズ** (`wave_tempo` と `content_build` 系)。
 ///
 /// `LiveSessions` は受け取らない。 このフェーズが session から必要とするものは
 /// **すべて `Overlays` に入っている** (旧実装の heavy 引数も overlay 由来の 10 個だけで、
@@ -147,7 +147,7 @@ pub(super) fn dispatch(
     // 換算は widget 側の `content_map` (content 原点 + ビューのズーム) が 1 本で行う。
     // SongTempo automation を持つ曲だけ曲線評価になる (無ければ定数 = 従来と同コスト)。
     // base とゴーストで **同じ写像** を使う (engine と同じ `event_wave_spans` の入力)。
-    let tempo_map = common::audio_render::TempoMap::from_song(app.cur.song_doc.song());
+    let tempo_map = app.wave_tempo();
     let clip_content = content_build::build_clip_content(app, &tempo_map, &f.visible_tracks);
     // r.md #68: Shift + 端 drag (= time-stretch) のときだけ、 ゴーストの中身を
     // commit と同じ `ClipContent::apply_time_stretch` + `event_wave_spans` で組み直す (Slice 配置 /
