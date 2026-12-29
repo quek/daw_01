@@ -489,6 +489,75 @@ fn オートメーションは重なるクリップと同じシーンへ入る()
     }
 }
 
+/// クリップと重ならないオートメーションを掴んでセルへ運ぶと、残りは全部の行で同じだけ後へ回り、同じ拍の物は同じシーンに入る。
+#[test]
+fn 掴んだオートメーションと同じ拍の物は指したシーンに揃う() {
+    let mut t = Table::open();
+    for far_clip in [false, true] {
+        t.reset();
+        t.g.app.ui_prefs.automation_follows_clips = false;
+        // T1 と T2 のクリップは拍 0 から 4、2 本のレーンは 8 から 12。`far_clip` なら T2 の 8 から 12 にもクリップがある。
+        t.g.app.edit_song(|song| {
+            for track in song.tracks.iter_mut().filter(|t| t.id <= 2) {
+                track.automation_lanes[0].clips[0].start_beat = 8.0;
+                if far_clip && track.id == 2 {
+                    let far = common::model::Clip { id: 9, start_beat: 8.0, ..track.clips[0].clone() };
+                    track.clips.push(far);
+                }
+            }
+        });
+        let lanes = [T1, L1, T2, L2].map(|row| row.lane_key().map_or_else(
+            || LaneRef::Track(if row == T1 { 1 } else { 2 }),
+            LaneRef::Automation,
+        ));
+        t.g.app.cur.selection.time = TimeSelection::new(0.0, 12.0, lanes.to_vec());
+        let grab = (t.places.x0 + 10.0 * ZOOM, t.places.rows[&L1].0 + 5.0);
+        let to = t.places.cells[&(Face::Mixer, L1, 0)];
+        t.g.frame(PointerFrame { pos: Some(grab), ..PointerFrame::default() });
+        t.g.press(grab, Modifiers::default());
+        t.g.hold(to, Modifiers::default());
+        t.g.hold(to, Modifiers::default());
+        t.g.release(to);
+        let base = items(&song(0));
+        let after = items(t.g.app.cur.song_doc.song());
+        let scenes = |row| {
+            let tag = base.iter().find(|i| (i.0, i.1) == (true, row)).expect("運ぶ物").3;
+            after.iter().filter(|i| (i.0, i.1, i.3) == (false, row, tag)).map(|i| i.2).collect::<Vec<_>>()
+        };
+        let t2 = if far_clip { vec![0, 1] } else { vec![1] };
+        assert_eq!([L1, L2, T1, T2].map(scenes), [vec![0], vec![0], vec![1], t2], "後ろのクリップ {far_clip}");
+    }
+}
+
+/// オートメーションだけの範囲も、クリップと同じ量で吸着して動く。
+#[test]
+fn オートメーションだけの範囲もグリッドに吸着する() {
+    let mut t = Table::open();
+    let mut moved = |row: LauncherRow, lanes: Vec<LaneRef>| {
+        t.reset();
+        t.g.app.ui_prefs.automation_follows_clips = false;
+        t.g.app.cur.selection.time = TimeSelection::new(0.0, 4.0, lanes);
+        let at = (t.places.x0 + 2.0 * ZOOM, t.places.rows[&row].0 + 5.0);
+        let to = (at.0 + 5.3 * ZOOM, at.1);
+        t.g.frame(PointerFrame { pos: Some(at), ..PointerFrame::default() });
+        t.g.press(at, Modifiers::default());
+        t.g.hold(to, Modifiers::default());
+        t.g.hold(to, Modifiers::default());
+        t.g.release(to);
+        let track = &t.g.app.cur.song_doc.song().tracks;
+        if is_lane(row) {
+            assert_eq!(track[0].automation_lanes[0].clips[0].start_beat, track[1].automation_lanes[0].clips[0].start_beat);
+            track[0].automation_lanes[0].clips[0].start_beat
+        } else {
+            track[0].clips[0].start_beat
+        }
+    };
+    let clip = moved(T1, vec![LaneRef::Track(1)]);
+    let lanes = moved(L1, vec![LaneRef::Automation(L1.lane_key().unwrap()), LaneRef::Automation(L2.lane_key().unwrap())]);
+    assert!(clip > 0.0 && (clip - 5.3).abs() > 0.01, "前提: クリップは吸着した所へ動く ({clip})");
+    assert_eq!(lanes, clip);
+}
+
 /// 同じ中身を見る 2 つのクリップの一部をまとめてセルへ運んでも、中身は共有したまま。割った音符は両方のセルとアレンジの残りに出る。
 #[test]
 fn リンクしたクリップの一部を運んでもリンクは切れない() {

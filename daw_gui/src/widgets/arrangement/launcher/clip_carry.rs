@@ -51,8 +51,8 @@ impl ClipCarry {
     /// 上書きになる)。
     ///
     /// オートメーションは、一緒に運ぶ持ち主のクリップと重なる分を、そのクリップのシーンへ入れる (クリップの頭とセルの頭を
-    /// 揃える)。どのクリップとも重ならないものは、持ち主のクリップの後のシーンへ並べる。掴んだのがそれなら、指した所はそれに譲り、
-    /// 持ち主のクリップが後へ回る。
+    /// 揃える)。どのクリップとも重ならないものは、持ち主のクリップの後のシーンへ並べる。掴んだのがそれなら、指した所はそれ
+    /// (と、同じ時間に重なるほかの行の物) に譲り、残りは全部の行で 1 つずつ後へ回る。
     #[must_use]
     pub(crate) fn plan(&self, app: &AppData, rows: &[ArrangementRowKey], target: (ArrangementRowKey, u32)) -> Landing<ClipToCellDrop> {
         let mut out = Landing::default();
@@ -72,33 +72,43 @@ impl ClipCarry {
         let is_lane = |s: &Source| matches!(s.from, ArrangementClipRef::Lane(_));
         // 掴んだのが、持ち主のどのクリップとも重ならないオートメーションなら、その持ち主。
         let alone = |s: &&Source| s.from == self.grabbed && is_lane(s) && !overlapped(s) && clips_of(track_of(s.from.row())).count() > 0;
-        let ahead = sources.iter().map(|(s, _)| s).find(alone).map(|s| track_of(s.from.row()));
+        let lead = sources.iter().map(|(s, _)| s).find(alone).map(|s| s.span);
+        // 行 1 本の並び: 掴んだ物と重なる最初の 1 つは指したシーン、ほかは `base` から順に。
+        let number = |on_row: Vec<Source>, mut lead: Option<(f64, f64)>, base: usize| -> Vec<(Source, usize)> {
+            let mut next = base;
+            let place = |s: Source| {
+                if lead.take_if(|lead| spans_overlap(*lead, s.span)).is_some() {
+                    return (s, 0);
+                }
+                next += 1;
+                (s, next - 1)
+            };
+            on_row.into_iter().map(place).collect()
+        };
+        let first = usize::from(lead.is_some());
         let mut push = |from, span, to_row, after: usize| {
             #[allow(clippy::cast_possible_truncation)]
             let to_scene_index = target.1.saturating_add(after as u32);
             out.items.push(ClipToCellDrop { from, span, to_row, to_scene_index });
         };
         for row in rows {
-            let on_row: Vec<&(Source, ArrangementRowKey)> = sources.iter().filter(|(s, _)| s.from.row() == *row).collect();
-            let owner = track_of(*row);
-            let first = usize::from(ahead == Some(owner));
+            let Some(&(_, to)) = sources.iter().find(|(s, _)| s.from.row() == *row) else { continue };
+            let clips = number(clips_of(track_of(*row)).copied().collect(), lead, first);
             let ArrangementRowKey::Lane(_) = row else {
-                on_row.iter().enumerate().for_each(|(n, (s, to))| push(s.from, s.span, *to, first + n));
+                clips.iter().for_each(|(s, n)| push(s.from, s.span, to, *n));
                 continue;
             };
-            for (n, clip) in clips_of(owner).enumerate() {
-                if let Some((s, to)) = on_row.iter().find(|(s, _)| spans_overlap(clip.span, s.span)) {
-                    push(s.from, clip.span, *to, first + n);
+            let on_row = || sources.iter().map(|(s, _)| s).filter(|s| s.from.row() == *row);
+            for (clip, n) in &clips {
+                if let Some(s) = on_row().find(|s| spans_overlap(clip.span, s.span)) {
+                    push(s.from, clip.span, to, *n);
                 }
             }
-            let mut after = first + clips_of(owner).count();
-            for (s, to) in on_row.iter().filter(|(s, _)| !overlapped(s)) {
-                if ahead.is_some() && s.from == self.grabbed {
-                    push(s.from, s.span, *to, 0);
-                } else {
-                    push(s.from, s.span, *to, after);
-                    after += 1;
-                }
+            let after = clips.iter().map(|(_, n)| n + 1).max().unwrap_or(0).max(first);
+            // 指したシーンを持ち主のクリップが取っていれば、重ならない分は後へ並べる (同じセルに 2 つ入れない)。
+            let lead = lead.filter(|_| clips.iter().all(|(_, n)| *n > 0));
+            for (s, n) in number(on_row().filter(|s| !overlapped(s)).copied().collect(), lead, after) {
+                push(s.from, s.span, to, n);
             }
         }
         out

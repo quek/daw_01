@@ -8,8 +8,8 @@
 //! - 窓の中のクリップが 1 つで、窓とぴったり同じ範囲 → そのまま運ぶ。中身 (content) は
 //!   共有したまま = アレンジ内の移動 / リンクコピーと同じ意味。
 //! - それ以外 (窓の途中から始まる / 複数) → 窓の中で聞こえていた曲線を、窓全体を覆う 1 つの
-//!   content に写す ([`merge_window`])。クリップの無い区間はレーン既定値。中身は新規なので、
-//!   どのモードでも独立コピーになる。
+//!   content に写す ([`merge_window`])。クリップの無い区間は、置く先のレーンの既定値。中身は新規なので、
+//!   どのモードでも独立コピーになる (名前と色は、窓の中の最初のクリップのもの)。
 
 use std::collections::HashMap;
 
@@ -39,20 +39,34 @@ pub(super) fn carry_track_automation_to_cells(
         if skip.contains(&lane) || !row_accepts_cells(song, LauncherRow::Lane(lane)) {
             continue;
         }
-        if let Some(clip) = lane_window_clip(song, lane, window) {
+        let pieces = lane_pieces(song, lane, window);
+        if let Some(clip) = window_clip(song, lane, window, pieces) {
             put_lane_cell(song, (lane, window), (lane, dest_scene), clip, mode);
         }
     }
 }
 
-/// レーンの窓 `(start, end)` のオートメーションを、セルに入れる 1 つのクリップにする (元は触らない)。窓に何も無ければ `None`。
-pub(super) fn lane_window_clip(song: &mut Song, lane: AutomationLaneKey, (start, end): (f64, f64)) -> Option<AutomationClip> {
+/// レーンの窓 `(start, end)` に掛かるクリップを、窓で切った片 (元は触らない)。開始拍の順。
+pub(super) fn lane_pieces(song: &Song, lane: AutomationLaneKey, (start, end): (f64, f64)) -> Vec<AutomationClip> {
     if at_or_after(start, end) {
-        return None;
+        return Vec::new();
     }
+    let clips = song.automation_lane_by_key(lane.track, lane.lane).map_or(&[][..], |l| &l.clips);
+    let mut pieces: Vec<AutomationClip> = clips.iter().filter_map(|c| c.piece(start, end)).collect();
+    pieces.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+    pieces
+}
+
+/// 窓 `(start, end)` の片 `pieces` ([`lane_pieces`]。中身は、もう `lane` の目盛) を、`lane` のセルに入れる 1 つのクリップにする。
+/// 片が無ければ `None`。
+pub(super) fn window_clip(
+    song: &mut Song,
+    lane: AutomationLaneKey,
+    (start, end): (f64, f64),
+    pieces: Vec<AutomationClip>,
+) -> Option<AutomationClip> {
     let lane = song.automation_lane_by_key(lane.track, lane.lane)?;
-    let inside: Vec<AutomationClip> = lane.clips.iter().filter_map(|c| c.piece(start, end)).collect();
-    match inside.as_slice() {
+    match pieces.as_slice() {
         [] => None,
         // 窓とぴったり同じ 1 つ: そのまま運ぶ (中身は共有)。
         [c] if same_span((c.start_beat, c.window_end()), (start, end)) => Some(c.clone()),
@@ -60,14 +74,15 @@ pub(super) fn lane_window_clip(song: &mut Song, lane: AutomationLaneKey, (start,
         many => {
             let range = common::automation::target_range(&lane.target, None);
             let content = merge_window(&song.clip_contents, many, (start, end), lane.default_value, range);
-            let content_id = song.alloc_content_id();
-            song.clip_contents.insert(content_id, ClipContent::Automation(content));
-            Some(AutomationClip { start_beat: start, length_beats: end - start, content_id, ..AutomationClip::default() })
+            let name = song.clip_content_names.get(&many[0].content_id).cloned().unwrap_or_default();
+            let content_id = song.alloc_content(ClipContent::Automation(content), name);
+            let color = many[0].color;
+            Some(AutomationClip { start_beat: start, length_beats: end - start, content_id, color, ..AutomationClip::default() })
         }
     }
 }
 
-/// [`lane_window_clip`] の `clip` を、行 `to` のシーン `scene` のセルに置く。`from` = 元のレーンと窓。`mode` の意味はクリップと
+/// [`window_clip`] の `clip` を、行 `to` のシーン `scene` のセルに置く。`from` = 元のレーンと窓。`mode` の意味はクリップと
 /// 同じ: `Move` は元をレーンから消す、`CopyLinked` は中身を共有、`CopyIndependent` は中身を分ける。
 pub(super) fn put_lane_cell(
     song: &mut Song,
@@ -102,13 +117,11 @@ pub(super) fn put_lane_cell(
 /// 線は、窓の端で切った形で残る。
 fn merge_window(
     contents: &HashMap<ContentId, ClipContent>,
-    clips: &[AutomationClip],
+    sorted: &[AutomationClip],
     (start, end): (f64, f64),
     default_value: f64,
     range: ParamRange,
 ) -> AutomationContent {
-    let mut sorted: Vec<&AutomationClip> = clips.iter().collect();
-    sorted.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
     let mut out = AutomationContent::default();
     let push = |out: &mut AutomationContent, t: f64, value: f64, curve: AutomationCurve| {
         let id = out.alloc_point_id();
