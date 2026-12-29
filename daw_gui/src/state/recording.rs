@@ -141,14 +141,6 @@ pub struct RecordingState {
     pub recorded_rows: Vec<RecordedRow>,
     /// 読み込み待ちで録音の始まりを預かっている間に、手でセルを撃ったトラック (録音が始まっても、アレンジへ返さない)。
     pub fired_before_recording: Vec<u32>,
-    /// Phase 7 B4 Step C (2026-05-13): count-in 開始前の metronome_enabled
-    /// 状態 snapshot。 count-in 中だけ強制 ON にし、録音セッションのクローズで
-    /// 元の値へ戻す (= user の「click off」 設定を尊重しつつ count-in 中は
-    /// guide が聞こえる)。 `None` = 強制 ON していない (count-in 無しの録音を
-    /// 含む) ので復元不要。 r.md #51: 旧実装は count-in の有無に関わらず
-    /// snapshot していたため、count-in Off の録音中にユーザーがメトロノームを
-    /// 切り替えると録音終了時に巻き戻されていた。
-    pub metronome_enabled_pre_recording: Option<bool>,
     /// Phase 7 B1-M Step 2 (2026-05-13): MIDI Learn の bind 待ち target。
     /// `Some` なら次に来る MIDI CC をこの target に bind (= `Song.midi_bindings`
     /// に追加 + None に戻す)。 `None` (default) なら CC は既存 binding lookup

@@ -134,8 +134,7 @@ fn start_recording(&mut self) {
 
 audio engine 側: playhead 0 通過時に `ChildToMain::CountInDone` を発火 → GUI で
 `midi_recording_pending → midi_recording` 遷移。 click 音は B3 minimum でカバー
-済 (= `metronome_enabled` が ON である前提)。 count-in 中は metronome を強制 ON
-にする。
+済。 count-in 中の click は `metronome_enabled` が OFF でも engine が鳴らす。
 
 **SeekTo 拡張**: 現状 `MainToChild::SeekTo { beat: f64 }` は非負前提。 負値も
 受け入れるよう extension が必要。
@@ -221,7 +220,7 @@ count-in 中の audio thread: 既存 `playhead < 0` を `playing && !cmd_to_rend
 - [ ] `MainToChild::SeekTo { beat: f64 }` を負値対応に拡張
 - [ ] `ChildToMain::CountInDone` 通知 (audio engine が 0 拍到達で送る)
 - [ ] audio engine の sequencer / render で `playhead < 0` を「playing but no note dispatch」 として扱う
-- [ ] count-in 中は `metronome_enabled` 強制 ON
+- [ ] count-in 中は `metronome_enabled` が OFF でも click を鳴らす
 
 ### Step D: MIDI 録音書き込み
 
@@ -277,8 +276,7 @@ count-in 中の audio thread: 既存 `playhead < 0` を `playing && !cmd_to_rend
       `process_buffer` 頭で preroll > 0 ブランチ (= 通常 dispatch / clip
       render skip + metronome のみ render + preroll deduct)。 GUI 側 on_tick が
       preroll mirror を 0 検出で `midi_recording_pending → midi_recording`
-      遷移。 metronome は count-in 中だけ強制 ON (`metronome_enabled_pre_recording`
-      で snap、 stop_recording で復元)。 stop 時に `StartCountIn { samples: 0 }`
+      遷移。 click は count-in の間、 metronome が OFF でも鳴る。 stop 時に `StartCountIn { samples: 0 }`
       で preroll を即時 cancel。
 - [x] Step D (録音書き込み) — 本 commit。 `handle_midi_note_on/off` を 2 mode
       化 (= 既存 `step_input_note_on` を抽出、 `record_midi_note_on/off` を新設)。

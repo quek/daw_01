@@ -961,7 +961,6 @@ impl ProjectState {
                 holds_singing: false,
                 ended_by_render: false,
                 monitor_notes: std::collections::HashMap::new(),
-                metronome_enabled_pre_recording: None,
                 midi_learn_target: None,
                 active_param_gestures: std::collections::HashMap::new(),
                 param_recordings: std::collections::HashMap::new(),

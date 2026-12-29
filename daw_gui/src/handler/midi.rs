@@ -712,19 +712,11 @@ impl AppData {
             self.send_start_recording(0);
         } else {
             let preroll_samples = self.count_in_samples();
-            if preroll_samples > 0 && !self.cur.transport.metronome_enabled {
-                // count-in 強制 ON。 既存 SetMetronomeEnabled handler を
-                // 呼び出して audio engine への IPC 送信もまとめて。
-                // 元の状態は録音セッションのクローズで戻す (強制 ON したときだけ)。
-                self.cur.recording.metronome_enabled_pre_recording = Some(false);
-                self.handle_event(AppEvent::SetMetronomeEnabled(true));
-            }
             // `StartRecording` + `Play` の送信は start_transport が順序込みで行う。
             if self.start_transport(Some(preroll_samples), crate::state::PlayFrom::Home)
                 == PlayOutcome::Refused
             {
                 // 書き出し中。 status_message は start_transport が出している。
-                self.cur.recording.metronome_enabled_pre_recording = None;
                 return;
             }
         }
@@ -801,12 +793,6 @@ impl AppData {
         }
         // r.md #157: 押したままの和音も、ここでコードの箱にする。
         self.end_chord_recording(playhead);
-        // count-in で強制 ON にしていたら元へ戻す (触っていなければ None)。
-        if let Some(prev) = self.cur.recording.metronome_enabled_pre_recording.take()
-            && prev != self.cur.transport.metronome_enabled
-        {
-            self.handle_event(AppEvent::SetMetronomeEnabled(prev));
-        }
         // engine 側の count-in と曲末 auto-stop の抑止を解除する。
         self.send_audio(AudioCommand::StopRecording { project: self.pk() });
         self.end_recorded_rows();
