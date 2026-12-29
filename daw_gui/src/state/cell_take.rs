@@ -179,6 +179,12 @@ impl CellTake {
         !self.marks.is_empty()
     }
 
+    /// 印の届いた最後の拍。
+    #[must_use]
+    pub fn last_mark_beat(&self) -> f64 {
+        self.marks.last().map_or(0.0, |m| m.beat)
+    }
+
     /// 残す中身がある (控えに載せる)。
     #[must_use]
     pub fn has_notes(&self) -> bool {

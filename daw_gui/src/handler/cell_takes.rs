@@ -469,8 +469,15 @@ impl AppData {
             Some(CellTakeEnd::Looped { length_beats } | CellTakeEnd::Closed { length_beats }) => length_beats,
             _ => take.beat_at(common::mono_time::now_ns(), self.take_bpm()).unwrap_or(0.0),
         };
+        // 終わったという知らせは、区切りが聞こえてから少し遅れて届く。終わりが決まっている間は、印の届いた小節より先へ数えない (絵が
+        // 縮んでから普通のセルに替わる)。
+        let ending = take.finishing || row.is_none_or(|r| r.queued_clip_id != 0);
+        let mut bars = bars_up_to(beat, self.take_bar());
+        if ending {
+            bars = bars.min(bars_up_to(take.last_mark_beat(), self.take_bar()));
+        }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let bars = bars_up_to(beat, self.take_bar()) as u32;
+        let bars = bars as u32;
         CellTakeView { take: take.id, phase: if ends { TakePhase::Finishing } else { TakePhase::Recording }, bars: Some(bars) }
     }
 

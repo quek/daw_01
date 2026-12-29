@@ -215,6 +215,31 @@ fn a_press_on_an_empty_armed_slot_records_until_pressed_again() {
     assert!(b.app.cur.recording.cell_takes.iter().next().is_none());
 }
 
+/// 終わりの区切りを過ぎても、終わりの知らせが届くまで小節数は増えない。録り続けている間は増える。
+#[test]
+fn the_bar_count_stays_at_the_end_until_the_cell_is_placed() {
+    let mut b = bench(1);
+    b.play();
+    b.press(1, 0);
+    let id = b.take();
+    // 4 拍目の印から 1/10 拍過ぎた。
+    let end = common::mono_time::now_ns() - BEAT / 10;
+    let marks = (0..=4).map(|i| CellTakeMark { beat: i as f64, frame: i * 24_000, heard_ns: end - (4 - i) * BEAT }).collect();
+    let progress = Box::new(CellTakeProgress { take_id: id, from: 0, marks, peaks: vec![] });
+    b.app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project: b.app.pk(), progress }));
+    b.app.cur.launcher.running = vec![(1 << 32, common::audio_bridge::LauncherRowSnapshot {
+        state: common::audio_bridge::LAUNCHER_STATE_RECORDING,
+        playing_clip_id: b.app.cur.recording.cell_takes.get(id).unwrap().clip.clip_id,
+        queued_clip_id: 0,
+        queued_at_beat: 0.0,
+        progress: 0.0,
+        launch_beat: 0.0,
+    })];
+    assert_eq!(b.view(1, 0), Some((TakePhase::Recording, Some(2))));
+    b.press_later(1, 0);
+    assert_eq!(b.view(1, 0), Some((TakePhase::Finishing, Some(1))));
+}
+
 /// 頭で押さえていた音は頭から、区切りで押さえていた音は終わりまで。頭より前に離した音と、区切りの後の音は入らない。
 #[test]
 fn notes_are_cut_at_both_ends_of_the_cell() {

@@ -376,7 +376,8 @@ fn check_takes_in_progress(renderer: &mut OffscreenRenderer, theme: &str) {
         let now = common::mono_time::now_ns();
         let heard_ns = now - (beats * 0.5e9) as u64;
         for &take_id in &ids {
-            let progress = Box::new(CellTakeProgress { take_id, from: 0, marks: vec![CellTakeMark { beat: 0.0, frame: 0, heard_ns }], peaks: vec![] });
+            let mark = |beat: u64| CellTakeMark { beat: beat as f64, frame: beat * 24_000, heard_ns: heard_ns + beat * 500_000_000 };
+            let progress = Box::new(CellTakeProgress { take_id, from: 0, marks: (0..=beats as u64).map(mark).collect(), peaks: vec![] });
             app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project, progress }));
         }
         let audio = app.cur.recording.cell_takes.get_mut(ids[0]).unwrap();
