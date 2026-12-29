@@ -151,7 +151,7 @@ mod tests {
         for k in 0..2000_i64 {
             let secs = k as f64 / 750.0;
             let ctx = TickCtx { beat: secs * 2.0, secs, bpm: 120.0, dt_beats: 2.0 / 750.0, dt_secs: 1.0 / 750.0, tick_index: k };
-            let lane = |at, target: &AutomationTarget| song.lanes_at(at).iter().find(|l| l.target == *target).map(|l| l.default_value);
+            let lane = |owner, target: &AutomationTarget| song.param_stores(owner)?.0.iter().find(|l| l.target == *target).map(|l| l.default_value);
             tick(&plan, &mut whole, None, ctx, lane);
             tick(&sub, &mut part, None, ctx, lane);
             for (new, &id) in (0u16..).zip(&sub.slot_ids) {

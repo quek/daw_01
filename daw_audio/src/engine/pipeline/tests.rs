@@ -651,7 +651,8 @@ fn 遅れのある所のつまみは何が起きても音と一緒に遅れる()
     assert_eq!(differs, None, "書き出し (遅れの分は切り落とされる)");
     for (i, (what, act)) in acts.into_iter().enumerate() {
         let want = heard(&format!("late_{i}a"), 0, act);
-        assert!(i == 0 || want != through, "前提: {what} で音が変わっている");
+        // 黙っているトラックを足し引きしても、LFO の位相もレーンの線も続く。他は「前提」。
+        assert_eq!(want == through, matches!(what, "通し" | "編集"), "{what} で音が変わるのは、曲の位置かテンポが動いたときだけ");
         let got = heard(&format!("late_{i}b"), LATENCY as u32, act);
         assert!(want.iter().any(|(l, _)| l.abs() > 0.05), "前提: 鳴っている");
         let diff = want.iter().zip(&got[LATENCY..]).position(|(a, b)| a != b);

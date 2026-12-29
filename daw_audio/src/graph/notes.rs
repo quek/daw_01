@@ -197,9 +197,13 @@ pub fn run_modulation(
     block.transpose =
         crate::automation::resolve_song_transpose(song, index.song_store(song), clock.beat, recording_lanes, runner.plane());
     for node in &runner.plan.nodes {
-        let owner = node.owner_track_index.filter(|&t| node.kind.is_per_note() && schedule.graph.process_job(t).is_some());
-        if let Some((track, s)) = owner.and_then(|t| Some((t, scratch.get_mut(t as usize)?))) {
-            block.collect_ahead(track, rows.track_rows(track as usize).track(), s);
+        if node.kind.is_per_note()
+            && let Some(at) = index.track_pos(node.owner_track_id)
+            && let Ok(track) = u32::try_from(at)
+            && schedule.graph.process_job(track).is_some()
+            && let Some(s) = scratch.get_mut(at)
+        {
+            block.collect_ahead(track, rows.track_rows(at).track(), s);
         }
     }
     runner.run_buffer(

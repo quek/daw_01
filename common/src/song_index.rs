@@ -28,7 +28,7 @@ pub use ranges::{CoverIndex, EndTree, RangeIndex, Reaching};
 
 use crate::chord_follow::{OwnChordsMemo, OwnScope};
 use crate::model::{
-    AutomationTarget, ChordFollow, ContentId, Device, NativeDevice, Parallel, ParallelChain, ParamStoreAt, Send, SessionClip, Song,
+    AutomationTarget, ChordFollow, ContentId, Device, MASTER_TRACK_ID, NativeDevice, Parallel, ParallelChain, ParamStoreAt, Send, SessionClip, Song,
     SourceChord, Track,
 };
 use params::position;
@@ -183,6 +183,16 @@ impl SongIndex {
     #[must_use]
     pub fn track_pos(&self, track_id: u32) -> Option<usize> {
         lookup(&self.track_pos, track_id)
+    }
+
+    /// `owner` (トラックの id か `MASTER_TRACK_ID`) の置き場の位置 ([`Song::param_store_at`] の索引版。RT 可)。
+    #[must_use]
+    pub fn store_at(&self, owner: u32) -> Option<ParamStoreAt> {
+        match owner {
+            MASTER_TRACK_ID => Some(ParamStoreAt::Song),
+            0 => None,
+            id => u32::try_from(self.track_pos(id)?).ok().map(ParamStoreAt::Track),
+        }
     }
 
     /// 全トラックの `(id, 位置)` (id 順)。
