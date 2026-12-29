@@ -98,7 +98,7 @@ tr:nth-child(2n) { background: #f6f8fa; }
 <pre><code class="language-rust">// 起動時: WindowBackend を渡しておけば、edits 検出時に自動で request_redraw が呼ばれる
 let mut ui_host: UiHost&lt;GuiModel&gt; = UiHost::with_window(window.clone());
 
-// AppHost::on_render() で 1 フレーム毎に呼ぶ
+// 描画の event で 1 フレーム毎に呼ぶ (daw_gui では view/runner.rs)
 // (frame() が `&amp;mut model` を取り、edits を内部 apply、必要に応じて redraw 自動要求)
 ui_host.frame(&amp;mut gui_model, &amp;mut scene, screen, input, |m, ui| {
     ui.fader(&quot;master&quot;, m.master_volume, 0.7, &quot;master fader&quot;, |v| {
@@ -195,25 +195,8 @@ app.notify_audio_process(&amp;gui_model);
 <p>A11y (AccessKit) は <strong>本ライブラリでは採用しない方針</strong> (2026-05-02 ユーザ判断、個人 DAW プロジェクトのため再評価対象外)。</p>
 <p>シェーダは現状 3 本構成: instanced rect / line strip (波形・メータ・オートメーション) / SDF glyph (glyphon 統合)。textured quad は M2-M8 で必要にならず未実装。</p>
 <hr>
-<h2 id="fdevgui_01m8">現状ワークスペース構成 (F:\dev\gui_01、M8 完了時点)</h2>
-<pre><code>F:\dev\gui_01\
-├── Cargo.toml                       # workspace, edition=2024, rust-version=1.95
-├── rust-toolchain.toml
-├── docs\
-│   ├── plan.md                      # ★ 本ファイル (M9 計画)
-│   └── history.md                   # M1-M8 + M5.5 履歴 + 詳細設計
-├── crates\
-│   ├── platform\                    # daw-ui-platform (winit抽象、raw-window-handle 経由 trait bound)
-│   │   └── src\{lib,event,window,winit_backend}.rs
-│   ├── renderer\                    # daw-ui-renderer (wgpu 29、自前パイプライン rect/line/glyph + OffscreenRenderer)
-│   │   └── src\{lib,device,offscreen,scene}.rs + pipelines\{mod,rect,line,glyph}.rs + *.wgsl
-│   └── ui\                          # daw-ui-core (Ui/UiHost/Edit/history/shortcut/clipboard/dialog/popup/time/viewport/widgets/scenegraph/heavy)
-│       └── src\{lib,edit,history,shortcut,clipboard,dialog,id,input,layout,popup,scenegraph,time,ui,viewport}.rs
-│           └── widgets\{mod,button,checkbox,drag_rect,dropdown,fader,heavy,knob,label,level_meter,
-│                        menu,scroll_area,split_view,tab_view,text_input,time_grid,
-│                        waveform,automation}.rs
-</code></pre>
-<p>外部 project: <code>F:\dev\daw_01</code> (実 DAW プロトタイプ) が gui_01 を path 依存で利用中。Phase 44 で実利用フィードバックを集約。</p>
+<h2 id="workspace">ワークスペース構成</h2>
+<p>daw_01 の中の <code>ui/</code>。<code>crates/platform</code> (daw-ui-platform、winit の抽象) / <code>crates/renderer</code> (daw-ui-renderer、wgpu のパイプライン) / <code>crates/ui</code> (daw-ui-core、<code>Ui</code> / <code>UiHost</code> / <code>Edit</code> / widgets)。中のファイルはコードを見る (ここに一覧は写さない)。</p>
 <hr>
 <h2 id="m9">マイルストーン (M9 以降)</h2>
 <p>M1-M8 + M5.5 は完了済み (詳細: <a href="history.html">history.md</a>)。M8 完了時点 (commit 2ab8ab3) の主要状態:</p>

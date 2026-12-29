@@ -58,7 +58,7 @@ GUI のイベント (クリック / ドラッグ / キー / focus / IME) が動�
 |---|---|
 | 3. Edit | `crates/ui/src/ui.rs` の `UiHost::frame_with_fonts` の apply ループ、または widget が `push_edit` する直前 (発行条件の値も出す) |
 | 2. widget | 該当 widget の press / hit-test の判定箇所 (例: `fader.rs` の `primary_just_pressed` の分岐) |
-| 1. 入力取り込み | `crates/platform/src/winit_backend.rs` の `window_event` (`PointerButton` / `ModifiersChanged`)、または `InputAccumulator::apply` 冒頭 (event がフレームに載る所) |
+| 1. 入力取り込み | `daw_gui/src/view/runner.rs` の `window_event` (`PointerButton` / `ModifiersChanged`)、または `InputAccumulator::apply` 冒頭 (event がフレームに載る所) |
 
 ### 3. 再ビルドを明示
 
@@ -90,7 +90,7 @@ grep -E "\[edit\]|\[fader\]|\[winit\]|\[input\]" output.log
 | `[input]` は出るが widget の press 判定 trace が出ない | `InputAccumulator::apply` の match に無いボタン (中ボタンなど) / widget が hit-test に失敗 (`pointer.pos = None` / rect.contains が false) | match にボタンを足す、`primary` 限定の判定を見直す。`pos` が None なら `PointerMoved` がまだ来ていない (窓に入った直後)。rect がずれているなら layout を疑う |
 | widget は press 判定通るが Edit が出ない | `(displayed_value - value).abs() > f32::EPSILON` を満たしていない / on_change closure が呼ばれていない | drag 中の値計算が止まっていないか、`drag_anchor` が None になっていないか |
 | Edit は出るが画面が更新されない | 自動 `request_redraw` が効かない構築 (`UiHost::no_redraw()` / `set_redraw_suppressed(true)` の間) / `frame_to_edits` を使っていて caller が apply か `request_redraw` を落としている | `UiHost::frame` は Edit / focus 変化があれば自動で `request_redraw` する。`UiHost::with_window` で構築しているか、抑止していないかを確認 (ui/CLAUDE.md「immediate-mode + Edit queue」参照) |
-| Ctrl+drag が効かない | `pointer.modifiers.ctrl` が false / `WindowEvent::ModifiersChanged` が拾えていない | winit_backend の ModifiersChanged 分岐を確認、winit 0.30 の `mods.state().control_key()` を使っているか |
+| Ctrl+drag が効かない | `pointer.modifiers.ctrl` が false / `WindowEvent::ModifiersChanged` が拾えていない | `daw_gui/src/view/runner.rs` の `ModifiersChanged` の分岐と、`winit_backend.rs` の `map_modifiers` を確認 |
 | ダブルクリックが反応しない | `last_click` が None のまま / 距離 / 時間しきい値外 | `Instant::now()` の duration、`hypot` の閾値、thumb_rect.contains が両方の press で true か |
 | focus が外れて keyboard が拾われない | クリック先が誰も `set_focus` を呼ばない widget なので blur した | text_input 等の focus を持つ widget が pending_focus 経由で同フレーム反映できているか確認 |
 | IME 候補ウィンドウが変な位置 | `set_ime_cursor_area` が古い座標で呼ばれている / focus 変化時に再要求していない | `UiHost::ime_request()` の Some/None 切替差分が App 側で正しく拾われているか |
@@ -118,4 +118,5 @@ ui/CLAUDE.md「既知の罠」と一部重複するが、デバッグ視点で�
 ## 参考実装
 
 - `crates/ui/src/widgets/fader.rs::tests` — UiHost::frame 経由での挙動テストの様式
-- `crates/platform/src/winit_backend.rs` — winit Event の取り込み、modifier 処理、focus-click workaround
+- `daw_gui/src/view/runner.rs` — winit の event の取り込み。中立の `AppEvent` への変換 (`map_*`) は
+  `crates/platform/src/winit_backend.rs`
