@@ -150,3 +150,20 @@ fn a_held_note_is_silent_after_the_plugin_is_restored() {
     check(ClapPlugin::load(modules.clap(&clap).unwrap(), &clap, "", HostCallbacks::noop()).unwrap());
     check(Vst3Plugin::load(modules.vst3(&vst3).unwrap(), &vst3, "", HostCallbacks::noop()).unwrap());
 }
+
+/// エディタを開かなくても、JUCE は factory の context から取った run loop に自分の fd を載せ、畳めば残さない。
+#[test]
+fn vst3_はエディタを閉じていても_run_loop_に載る() {
+    let _main = main_thread();
+    let _entered = crate::run_loop::enter();
+    let registered = || {
+        let mut fds = Vec::new();
+        crate::run_loop::append_pollfds(&mut fds);
+        fds.len()
+    };
+    let path = vst3_path();
+    let plugin = Vst3Plugin::load(ModuleCache::default().vst3(&path).unwrap(), &path, "", HostCallbacks::noop()).unwrap();
+    assert!(registered() > 0);
+    drop(plugin);
+    assert_eq!(registered(), 0);
+}

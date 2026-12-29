@@ -132,6 +132,10 @@ pub(crate) fn plugin_main_loop(
         };
     }
     let wedged = host.shutdown();
+    if wedged {
+        // 上の固まりと同じ理由。
+        run_loop.leak();
+    }
     // エディタ (X の窓) を全部畳んだ後で、私設の Xwayland ごと止める。
     if let Some(s) = shell {
         s.shutdown();

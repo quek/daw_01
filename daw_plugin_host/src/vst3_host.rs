@@ -5,8 +5,8 @@
 
 //! Host-side VST3 COM objects exposed to plugins.
 //!
-//! - `Vst3HostApp` — the `IHostApplication` handed to `IComponent::initialize`
-//!   / `IEditController::initialize`.
+//! - `Vst3HostApp` — the context (`IHostApplication` + `Linux::IRunLoop`) handed to `IPluginFactory3::setHostContext`
+//!   and to `IComponent::initialize` / `IEditController::initialize`.
 //! - `Vst3ComponentHandler` — receives `beginEdit` / `performEdit` / `endEdit`
 //!   / `restartComponent` from the controller. MVP: log-and-return-OK.
 //! - `Vst3PlugFrame` — receives `resizeView` from the editor's `IPlugView`
@@ -36,16 +36,32 @@ use crate::vst3_controller_feed::ControllerFeed;
 
 // --- IHostApplication ------------------------------------------------------
 
-pub struct Vst3HostApp {}
+/// ホストの context。モジュールに 1 つ (`IPluginFactory3::setHostContext`) と、instance に 1 つ (`initialize`) 作る。
+///
+/// Linux には共通の event loop が無いので、エディタを閉じている間に main thread で動くには、プラグインはここから
+/// `Linux::IRunLoop` を取る (`IPlugFrame` の run loop はエディタを開いている間だけ)。規格の口は factory の方 (VST3 SDK 3.7.9
+/// から。Steinberg の "Provide a RunLoop on Linux") で、JUCE はそちらを、Renoise Redux は `initialize` の方を見る。
+/// モジュールの方の登録はモジュールを畳むまで残る: 解除せずに消えた instance へも、同じ DSO がある間は配られる
+/// (SDK の見本のホストと同じ。解除はプラグインの責任)。
+/// 無いと、Redux は閉じている間に遅れの変更 (`kLatencyChanged`) を知らせてこなかった (2026-12-29、1.4.5)。
+pub struct Vst3HostApp {
+    /// この番地が登録の持ち主の印になる ([`Self::run_loop_owner`]) ので、大きさ 0 にしない。
+    _address: u8,
+}
 
 impl Vst3HostApp {
     pub fn new() -> Self {
-        Self {}
+        Self { _address: 0 }
+    }
+
+    /// ここから取った run loop に登録された fd / タイマーの持ち主 ([`crate::run_loop::Owner`])。
+    pub fn run_loop_owner(&self) -> crate::run_loop::Owner {
+        std::ptr::from_ref(self) as usize
     }
 }
 
 impl Class for Vst3HostApp {
-    type Interfaces = (IHostApplication,);
+    type Interfaces = (IHostApplication, vst3::Steinberg::Linux::IRunLoop);
 }
 
 impl IHostApplicationTrait for Vst3HostApp {
@@ -102,6 +118,24 @@ impl IHostApplicationTrait for Vst3HostApp {
             return kResultOk;
         }
         kNotImplemented
+    }
+}
+
+/// `Vst3HostApp` から `Linux::IRunLoop` を除いたもの。登録を回す人がいない走査 (`--probe-vst3`) で渡す: 取れるのに必ず
+/// 断る run loop は、無いのと違う道にプラグインを入れうる。
+pub struct Vst3ProbeHostApp;
+
+impl Class for Vst3ProbeHostApp {
+    type Interfaces = (IHostApplication,);
+}
+
+impl IHostApplicationTrait for Vst3ProbeHostApp {
+    unsafe fn getName(&self, name: *mut String128) -> tresult {
+        Vst3HostApp::new().getName(name)
+    }
+
+    unsafe fn createInstance(&self, cid: *mut TUID, iid: *mut TUID, obj: *mut *mut c_void) -> tresult {
+        Vst3HostApp::new().createInstance(cid, iid, obj)
     }
 }
 
@@ -483,59 +517,65 @@ impl Drop for Vst3PlugFrame {
 }
 
 /// `Linux::IRunLoop` (SDK editorhost の `platform/linux/runloop.cpp` と同じ役)。登録簿は [`crate::run_loop`]。
-/// plugin-main (= UI スレッド) 以外からの登録は run loop が断る。
-impl vst3::Steinberg::Linux::IRunLoopTrait for Vst3PlugFrame {
-    unsafe fn registerEventHandler(
-        &self,
-        handler: *mut vst3::Steinberg::Linux::IEventHandler,
-        fd: vst3::Steinberg::Linux::FileDescriptor,
-    ) -> tresult {
-        // SAFETY: plugin が渡した生きた handler。登録の間は参照を持つ (AddRef)。
-        let Some(handler) = (unsafe { vst3::ComRef::from_raw(handler) }).map(|h| h.to_com_ptr()) else {
-            return kInvalidArgument;
-        };
-        let read = clap_sys::ext::posix_fd_support::CLAP_POSIX_FD_READ;
-        // SDK editorhost (`runloop.cpp`) と同じ返し分け: 負の fd / 二重登録は kInvalidArgument。
-        match crate::run_loop::register_fd(self.run_loop_owner(), fd, read, crate::run_loop::FdTarget::Vst3(handler)) {
-            crate::run_loop::Registered::Yes => kResultTrue,
-            crate::run_loop::Registered::InvalidArgument => kInvalidArgument,
-            crate::run_loop::Registered::Refused => kResultFalse,
-        }
-    }
+/// plugin-main (= UI スレッド) 以外からの登録は run loop が断る。登録の持ち主は `$host::run_loop_owner`。
+macro_rules! impl_run_loop {
+    ($host:ty) => {
+        impl vst3::Steinberg::Linux::IRunLoopTrait for $host {
+            unsafe fn registerEventHandler(
+                &self,
+                handler: *mut vst3::Steinberg::Linux::IEventHandler,
+                fd: vst3::Steinberg::Linux::FileDescriptor,
+            ) -> tresult {
+                // SAFETY: plugin が渡した生きた handler。登録の間は参照を持つ (AddRef)。
+                let Some(handler) = (unsafe { vst3::ComRef::from_raw(handler) }).map(|h| h.to_com_ptr()) else {
+                    return kInvalidArgument;
+                };
+                let read = clap_sys::ext::posix_fd_support::CLAP_POSIX_FD_READ;
+                // SDK editorhost (`runloop.cpp`) と同じ返し分け: 負の fd / 二重登録は kInvalidArgument。
+                match crate::run_loop::register_fd(self.run_loop_owner(), fd, read, crate::run_loop::FdTarget::Vst3(handler)) {
+                    crate::run_loop::Registered::Yes => kResultTrue,
+                    crate::run_loop::Registered::InvalidArgument => kInvalidArgument,
+                    crate::run_loop::Registered::Refused => kResultFalse,
+                }
+            }
 
-    unsafe fn unregisterEventHandler(&self, handler: *mut vst3::Steinberg::Linux::IEventHandler) -> tresult {
-        if handler.is_null() {
-            return kInvalidArgument;
-        }
-        if crate::run_loop::unregister_fd_handler(self.run_loop_owner(), handler) { kResultTrue } else { kResultFalse }
-    }
+            unsafe fn unregisterEventHandler(&self, handler: *mut vst3::Steinberg::Linux::IEventHandler) -> tresult {
+                if handler.is_null() {
+                    return kInvalidArgument;
+                }
+                if crate::run_loop::unregister_fd_handler(self.run_loop_owner(), handler) { kResultTrue } else { kResultFalse }
+            }
 
-    unsafe fn registerTimer(
-        &self,
-        handler: *mut vst3::Steinberg::Linux::ITimerHandler,
-        milliseconds: vst3::Steinberg::Linux::TimerInterval,
-    ) -> tresult {
-        // 0 ms は SDK editorhost (`runloop.cpp`) も kInvalidArgument (poll を空回りさせるだけ)。
-        if milliseconds == 0 {
-            return kInvalidArgument;
-        }
-        // SAFETY: 同上。
-        let Some(handler) = (unsafe { vst3::ComRef::from_raw(handler) }).map(|h| h.to_com_ptr()) else {
-            return kInvalidArgument;
-        };
-        match crate::run_loop::register_timer(self.run_loop_owner(), milliseconds, crate::run_loop::TimerTarget::Vst3(handler)) {
-            Some(_) => kResultTrue,
-            None => kResultFalse,
-        }
-    }
+            unsafe fn registerTimer(
+                &self,
+                handler: *mut vst3::Steinberg::Linux::ITimerHandler,
+                milliseconds: vst3::Steinberg::Linux::TimerInterval,
+            ) -> tresult {
+                // 0 ms は SDK editorhost (`runloop.cpp`) も kInvalidArgument (poll を空回りさせるだけ)。
+                if milliseconds == 0 {
+                    return kInvalidArgument;
+                }
+                // SAFETY: 同上。
+                let Some(handler) = (unsafe { vst3::ComRef::from_raw(handler) }).map(|h| h.to_com_ptr()) else {
+                    return kInvalidArgument;
+                };
+                match crate::run_loop::register_timer(self.run_loop_owner(), milliseconds, crate::run_loop::TimerTarget::Vst3(handler)) {
+                    Some(_) => kResultTrue,
+                    None => kResultFalse,
+                }
+            }
 
-    unsafe fn unregisterTimer(&self, handler: *mut vst3::Steinberg::Linux::ITimerHandler) -> tresult {
-        if handler.is_null() {
-            return kInvalidArgument;
+            unsafe fn unregisterTimer(&self, handler: *mut vst3::Steinberg::Linux::ITimerHandler) -> tresult {
+                if handler.is_null() {
+                    return kInvalidArgument;
+                }
+                if crate::run_loop::unregister_timer_handler(self.run_loop_owner(), handler) { kResultTrue } else { kResultFalse }
+            }
         }
-        if crate::run_loop::unregister_timer_handler(self.run_loop_owner(), handler) { kResultTrue } else { kResultFalse }
-    }
+    };
 }
+impl_run_loop!(Vst3PlugFrame);
+impl_run_loop!(Vst3HostApp);
 
 impl IPlugFrameTrait for Vst3PlugFrame {
     /// r.md #65: **同じコールスタックで** 窓をリサイズして `onSize` まで済ませる。
@@ -615,5 +655,45 @@ mod tests {
         let mut got = Vec::with_capacity(4);
         edits.drain_latest(&mut got);
         assert_eq!(got, [(2, 0.5), (1, 0.75)]);
+    }
+}
+
+#[cfg(test)]
+mod host_app_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use std::time::{Duration, Instant};
+    use vst3::Steinberg::Linux::{IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
+
+    struct Timer(Arc<AtomicU32>);
+
+    impl Class for Timer {
+        type Interfaces = (ITimerHandler,);
+    }
+
+    impl ITimerHandlerTrait for Timer {
+        unsafe fn onTimer(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// `IPlugFrame` が無くても (エディタを開かなくても)、ホストの context から取った run loop でタイマーが回る。
+    #[test]
+    fn ホストの_context_から取った_run_loop_でタイマーが回る() {
+        let _entered = crate::run_loop::enter();
+        let context = ComWrapper::new(Vst3HostApp::new());
+        let host = context.to_com_ptr::<IHostApplication>().unwrap();
+        let run_loop = host.cast::<IRunLoop>().expect("IRunLoop を取れる");
+        let fired = Arc::new(AtomicU32::new(0));
+        let timer = ComWrapper::new(Timer(Arc::clone(&fired))).to_com_ptr::<ITimerHandler>().unwrap();
+        assert_eq!(unsafe { run_loop.registerTimer(timer.as_ptr(), 10) }, kResultTrue);
+        let later = Instant::now() + Duration::from_millis(20);
+        crate::run_loop::dispatch(&[], later);
+        assert_eq!(fired.load(Ordering::Relaxed), 1);
+
+        // 持ち主の印を落とすと、もう回らない。
+        drop(crate::run_loop::Registrations::of(context.run_loop_owner()));
+        crate::run_loop::dispatch(&[], later + Duration::from_secs(1));
+        assert_eq!(fired.load(Ordering::Relaxed), 1);
     }
 }

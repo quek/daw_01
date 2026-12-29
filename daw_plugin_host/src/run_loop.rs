@@ -6,7 +6,7 @@
 //!
 //! - CLAP: `ext/posix-fd-support.h` (`register_fd` / `modify_fd` / `unregister_fd` → `on_fd`) と
 //!   `ext/timer-support.h` (`register_timer` / `unregister_timer` → `on_timer`)。どれも `[main-thread]`。
-//! - VST3: `Linux::IRunLoop` (`iplugview.h` の "Linux specific"。`IPlugFrame` の queryInterface で渡す。
+//! - VST3: `Linux::IRunLoop` (`iplugview.h` の "Linux specific"。`IPlugFrame` と、ホストの context の queryInterface で渡す。
 //!   `registerEventHandler` / `registerTimer` → `IEventHandler::onFDIsSet` / `ITimerHandler::onTimer`)。
 //!   SDK の editorhost (`samples/vst-hosting/editorhost/source/platform/linux/runloop.cpp`) と同じ形。
 //!
@@ -32,7 +32,8 @@ use clap_sys::plugin::clap_plugin;
 use vst3::ComPtr;
 use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, ITimerHandler, ITimerHandlerTrait};
 
-/// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: その instance の `IPlugFrame` の番地)。
+/// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: その instance の `IPlugFrame` か、ホストの
+/// context (`Vst3HostApp`) の番地)。
 /// [`purge`] の鍵。
 pub type Owner = usize;
 
@@ -106,6 +107,11 @@ impl Entered {
         std::mem::forget(registry);
         std::mem::forget(self);
     }
+}
+
+/// このスレッドが登録を回しているか ([`enter`] の間)。
+pub fn is_entered() -> bool {
+    with(|_| ()).is_some()
 }
 
 fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> Option<R> {
@@ -227,10 +233,33 @@ pub fn purge(owner: Owner) {
     let Some((fds, timers)) = removed else { return };
     let n = fds.len() + timers.len();
     if n > 0 {
-        tracing::info!(owner = format!("{owner:#x}"), n, "run loop: dropped registrations the plugin left behind");
+        tracing::info!(owner = format!("{owner:#x}"), n, "run loop: dropped registrations still in place");
     }
     // 借用の外で落とす (module doc)。
     drop((fds, timers));
+}
+
+/// `owner` の登録を、プラグインのコードに入らずに捨てる (handler を `release` しない)。`process()` から戻らない
+/// プラグインを手放すとき: 配り続けると、固まったスレッドが握るロックを plugin-main が待ちうる。
+pub fn abandon(owner: Owner) {
+    let removed = with(|r| (take_fds(r, |e| e.owner != owner), take_timers(r, |t| t.owner != owner)));
+    std::mem::forget(removed);
+}
+
+/// 落とすと `owner` の登録を全部外す ([`purge`])。プラグインの参照より **先に** 落とすこと: 解除し忘れた handler の
+/// release は、プラグインのコードを呼ぶ。
+pub struct Registrations(Owner);
+
+impl Registrations {
+    pub fn of(owner: Owner) -> Self {
+        Self(owner)
+    }
+}
+
+impl Drop for Registrations {
+    fn drop(&mut self) {
+        purge(self.0);
+    }
 }
 
 /// poll の集合に、登録された fd を足す (`out` の末尾へ。[`dispatch`] は fd で突き合わせる)。
