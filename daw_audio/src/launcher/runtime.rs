@@ -300,6 +300,9 @@ pub struct LauncherRuntime {
     /// **毎周同じ目が出る** (r.md #155: `Any` が自分を引いたセル / 列は二度と動かない)。
     /// 書き出しは跳ばないので常に 0 = 「同じ起点から同じ遷移列」(Q9) は変わらない。
     jumped_beats: f64,
+    /// いまアレンジへ録っているトラック (id の昇順。[`Self::hold_recorded_rows`])。行の走行状態は、トラックを無効にすると行ごと
+    /// 消えるので、行とは別に持つ。
+    recorded_tracks: Vec<u32>,
     /// [`Self::has_cells`]。
     has_cells: bool,
     /// r.md #161: クリップと列のフォローアクションを発火させるか ([`Self::set_follow_enabled`])。
@@ -328,6 +331,7 @@ impl LauncherRuntime {
     fn with_growth(growth: LauncherGrowth) -> Self {
         Self {
             rows: growth.rows,
+            recorded_tracks: growth.recorded_tracks,
             inbox: Vec::with_capacity(INBOX_CAP),
             table: growth.table,
             occupied: vec![false; MAX_SCENES],
@@ -789,9 +793,7 @@ impl LauncherRuntime {
                 self.queue(song.index, key, QueueTarget::Arranger, at, false);
             }
             LaunchRequest::Recording { key, recording } => {
-                if let Some(idx) = self.row_idx(song.index, key) {
-                    self.rows[idx].recorded = true;
-                }
+                self.mark_recorded(song.index, key);
                 if recording == RowRecording::Return {
                     self.queue(song.index, key, QueueTarget::Arranger, now_at, false);
                 }
@@ -1801,6 +1803,34 @@ mod tests {
             }
             assert_eq!(rt.rows().track_row(0).tail, RowPhase::Arranger, "{mode:?} / {way:?} / {release_at} 拍で離す");
         }
+    }
+
+    /// 録っているトラックを無効にして戻しても (行は作り直される)、録っている行のまま。録音が終われば、次からは動く。
+    #[test]
+    fn 録っているトラックは行が作り直されてもフォローで動かない() {
+        use crate::engine_shared::RecordingLanes;
+        let mut song = chained_song();
+        song.scenes[1].follow = FollowAction { a: FollowActionKind::Previous, ..song.scenes[0].follow };
+        let mut without = song.clone();
+        without.tracks[0].enabled = false;
+        let mut rt = LauncherRuntime::for_song(&song);
+        let mut walk = |song: &Song, recording: bool, from: u32, to: u32| {
+            let index = SongIndex::build(song);
+            for beat in (from * 100..to * 100).map(|i| f64::from(i) / 100.0) {
+                rt.hold_recorded_rows(song, &index, recording, &RecordingLanes::default());
+                rt.update(song, &index, span_at(beat), LaunchQuantize::Off, true);
+                if beat == 0.0 {
+                    rt.push_request(LaunchRequest::Recording { key: RowKey::track(1), recording: RowRecording::Return });
+                }
+            }
+            rt.rows().track_row(0).tail
+        };
+        walk(&song, true, 0, 1);
+        walk(&without, true, 1, 2);
+        let mut back = song.clone();
+        back.tracks[0].launcher = RowPlayback::Arranger;
+        assert_eq!(walk(&back, true, 2, 5), RowPhase::Arranger, "列の移り変わり (4 拍) をまたいだ");
+        assert_ne!(walk(&back, false, 5, 13), RowPhase::Arranger, "録り終えた後");
     }
 
     /// **書き出しはシーンの連鎖を再現する** (Q9 / §2.5)。`export.rs` は
