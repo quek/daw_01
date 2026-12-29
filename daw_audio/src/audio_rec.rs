@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use common::audio_take::{AudioTakeRequest, AudioTakeSegment};
 use common::protocol::{AudioEvent, ProjectKey};
 
+mod take_wav;
 pub mod writer;
 
 #[cfg(test)]
