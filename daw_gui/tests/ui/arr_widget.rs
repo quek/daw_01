@@ -835,14 +835,12 @@ fn video_clip_thumbnails_tile_across_the_visible_range() {
         let cid: ContentId = song.alloc_content_id();
         song.clip_contents.insert(
             cid,
-            ClipContent::Video(VideoContent {
-                events: vec![VideoEvent {
+            ClipContent::Video(VideoContent::of(vec![VideoEvent {
                     source_id: 1,
                     event_start_in_clip_beats: 0.0,
                     event_length_beats: 64.0,
                     ..VideoEvent::default()
-                }],
-            }),
+                }])),
         );
         song.tracks.push(track_with(|t| {
             t.id = 1;
@@ -948,14 +946,12 @@ fn shift_left_edge_stretch_of_a_video_clip_previews_the_committed_thumbnails() {
         let cid: ContentId = song.alloc_content_id();
         song.clip_contents.insert(
             cid,
-            ClipContent::Video(VideoContent {
-                events: vec![VideoEvent {
+            ClipContent::Video(VideoContent::of(vec![VideoEvent {
                     source_id: 1,
                     event_length_beats: 4.0,
                     source_end_micros: 2_000_000,
                     ..VideoEvent::default()
-                }],
-            }),
+                }])),
         );
         song.tracks.push(track_with(|t| {
             t.id = 1;

@@ -503,12 +503,12 @@ fn audio_events_from_another_song_bring_their_own_source() {
     from.handle_event(AppEvent::SelectAudioEditorEvent(Some(0)));
     let (json, _) = from.copy_events_clip().expect("copy");
     let env = daw_gui::clipboard::ClipboardEnvelope::from_json(&json).expect("envelope");
-    let daw_gui::clipboard::ClipboardPayload::AudioEvents(events) = env.payload else { unreachable!() };
+    let daw_gui::clipboard::ClipboardPayload::AudioEvents(copy) = env.payload else { unreachable!() };
 
     let mut to = song_with("/b/second.wav");
     let before = files(&to);
-    assert_eq!(to.paste_events_at(events.clone(), 0, &common::model::MediaManifest::default(), 2.0), 0, "音源の無い写しは貼らない");
-    assert_eq!(to.paste_events_at(events, 0, &env.media, 2.0), 1);
+    assert_eq!(to.paste_events_at(copy.clone(), 0, &common::model::MediaManifest::default(), 2.0), 0, "音源の無い写しは貼らない");
+    assert_eq!(to.paste_events_at(copy, 0, &env.media, 2.0), 1);
     assert_eq!(files(&to), [before, files(&from)].concat());
 }
 

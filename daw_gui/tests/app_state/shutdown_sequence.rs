@@ -244,3 +244,34 @@ fn 始まっていない画面の書き出しは終了を待たせない() {
     app.poll_shutdown();
     assert!(app.shutdown.is_finished());
 }
+
+/// recovery ファイルは、子の終了を待っている間は残し、終わる瞬間に消す (待っている間に落ちたら、次の起動で戻せる)。裏のタブも同じ。
+#[test]
+fn recovery_ファイルは終わる瞬間に消す() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _audio_rx, _plugin_rx) = build_app();
+    let dirs = common::app_dirs::AppDirs::under(dir.path().join("appdata").as_path());
+    app.ui_prefs.app_dirs = Some(dirs.clone());
+    std::fs::create_dir_all(dirs.recovery_dir()).unwrap();
+    let mut files = Vec::new();
+    for name in ["back.daw", "front.daw"] {
+        if !files.is_empty() {
+            app.handle_event(AppEvent::Tab(daw_gui::event_tabs::TabEvent::New));
+        }
+        let daw = dir.path().join(name);
+        files.push(common::recovery::sidecar_for(&daw));
+        files.push(common::recovery::recovery_path_for(&dirs.recovery_dir(), app.cur.song_doc.unsaved.id()));
+        app.cur.song_doc.file_path = Some(daw);
+        app.cur.song_doc.mark_saved();
+    }
+    for f in &files {
+        std::fs::write(f, b"x").unwrap();
+    }
+
+    app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    assert!(app.shutdown.is_draining());
+    assert!(files.iter().all(|f| f.exists()), "待っている間は残す");
+    app.poll_shutdown();
+    assert!(app.shutdown.is_finished());
+    assert!(files.iter().all(|f| !f.exists()), "終わったら消す: {files:?}");
+}

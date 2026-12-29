@@ -205,9 +205,7 @@ pub(super) fn build_one(
     let edited = match edit {
         None => None,
         Some(GhostEdit::Stretch(st)) => {
-            let mut c = base.clone();
-            c.apply_time_stretch(st.factor);
-            Some(c)
+            Some(app.cur.song_doc.song().stretched_content(mc, mc.content_origin_beat(), tempo_map, st.factor)?)
         }
         Some(GhostEdit::Trim { prev, next }) => {
             if !matches!(base, ClipContent::Audio(_)) {
@@ -217,6 +215,17 @@ pub(super) fn build_one(
         }
     };
     let content = edited.as_ref().unwrap_or(base);
+    // 元の速さで読む音声の錨も、中身と一緒に伸びる。
+    let stretched;
+    let anchored = match edit {
+        Some(GhostEdit::Stretch(st)) if !mc.raw_heads.is_empty() => {
+            let mut clip = mc.clone();
+            clip.stretch_raw_heads(st.factor);
+            stretched = clip;
+            &stretched
+        }
+        _ => mc,
+    };
     // content 原点 (content-local 拍 0 の song 拍)。 span の tempo 評価位置はここを基準に出す。
     // trim では不変、 stretch では窓の起点が倍率ぶん動く (`resize_ghost_offset` と同じ量)。
     let content_origin = match edit {
@@ -242,6 +251,7 @@ pub(super) fn build_one(
                     tempo_map,
                     // event の song 位置は content 原点基準 (tempo 曲線の評価位置)。
                     content_origin + ev.event_start_in_clip_beats,
+                    anchored.raw_anchor(ev),
                     spans,
                 );
                 if spans.is_empty() {
@@ -283,5 +293,63 @@ pub(super) fn build_one(
                 .collect();
             Some(ClipContentDraw::Midi { notes: nd })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::model::{AudioContent, AudioEvent, StretchMode, Track};
+
+    /// Shift + 端のドラッグのゴーストは、元の速さで読む音声でも、離した後の波形と同じ所を描く。
+    #[test]
+    fn 伸ばすゴーストは_確定した後と同じ素材を描く() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = crate::test_support::headless_app_with_data_root(tmp.path());
+        let frames = 960_000;
+        let event = AudioEvent {
+            id: 1,
+            source_id: 1,
+            event_length_beats: 8.0,
+            source_end_frames: frames,
+            stretch_mode: StretchMode::Slice,
+            ..AudioEvent::default()
+        };
+        let key = ClipKey { track_id: 90, clip_id: 1 };
+        app.edit_song(|song| {
+            song.bpm = 120.0;
+            let path = common::model::AudioSourcePath::Absolute("x.wav".into());
+            song.media.audio_sources.insert(
+                1,
+                common::model::AudioSource { path, sample_rate: 48_000, channels: 1, frames, original_bpm: None, root_key: None },
+            );
+            let content_id = song.alloc_content(ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 }), "a".into());
+            let clip = Clip { id: 1, start_beat: 2.0, content_offset_beats: 2.0, length_beats: 4.0, content_id, ..Clip::default() };
+            song.tracks.push(Track { id: 90, clips: vec![clip], ..Track::default() });
+        });
+        app.cur.media.audio_source_cache.insert(
+            1,
+            std::sync::Arc::new(crate::audio_source_cache::AudioSourceBuffer {
+                origin: "x.wav".into(),
+                sample_rate: 48_000,
+                channels: 1,
+                frames,
+                samples: vec![vec![0.0; frames as usize]],
+                lod: daw_ui_core::WaveformLod::default(),
+            }),
+        );
+        let drawn = |app: &AppData, edit: Option<GhostEdit>| {
+            let song = app.cur.song_doc.song();
+            let clip = song.clip_by_key(key).expect("クリップ");
+            let Some(ClipContentDraw::Audio { events }) = build_one(app, &TempoMap::from_song(song), clip, edit, &mut Vec::new()) else {
+                panic!("波形")
+            };
+            // 伸ばした後の窓の頭 (拍 4) と、その 1 拍後。
+            [4.0, 5.0].map(|beat| common::audio_render::source_frame_at_beat(&events[0].spans, beat).expect("描く"))
+        };
+        let ghost = drawn(&app, Some(GhostEdit::Stretch(StretchPreview { new_start: 2.0, factor: 2.0 })));
+        app.edit_song(|song| song.stretch_clip(key, |c| c.length_beats = 8.0));
+        let done = drawn(&app, None);
+        assert!((ghost[0] - done[0]).abs() < 2.0 && (ghost[1] - done[1]).abs() < 2.0, "ゴースト {ghost:?} / 確定 {done:?}");
     }
 }

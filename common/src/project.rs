@@ -104,6 +104,10 @@ const OVERLAY_GAPS_KEPT_VERSION: u32 = 55;
 /// 変えた。この版未満のファイルは [`curve_migration`] が、同じに動く弧と深さへ直す。
 const CURVE_VERSION: u32 = 56;
 
+/// v60 で、元の速さで鳴る音声の、見えている頭の素材の位置をクリップが持った。この版未満のファイルは
+/// `Song::adopt_beat_counted_raw_heads` が、鳴っていた位置を書き込む。
+const RAW_HEADS_VERSION: u32 = 60;
+
 /// Save without GUI view state (legacy callers / tests / headless `--script`).
 /// Delegates to `save_project` with `view = None`.
 pub fn save(path: impl AsRef<Path>, song: &Song) -> Result<()> {
@@ -1010,6 +1014,13 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     if project.version < OVERLAY_GAPS_KEPT_VERSION {
         song.ensure_overlay_event_coverage();
     }
+    if project.version < RAW_HEADS_VERSION {
+        let hidden = song.adopt_beat_counted_raw_heads();
+        if hidden > 0 {
+            tracing::info!(hidden, "元の速さで鳴る音声の、隠れた頭の素材の位置を前の版の規則で書き込んだ");
+        }
+    }
+    song.settle_raw_heads(&mut crate::model::RawHeadsWatch::default());
     if lyrics_changed > 0 {
         // 保存されている口パクは、変わる前の歌から作ったもの。
         let clips = song.tracks.iter_mut().flat_map(crate::model::Track::all_clips_mut);
@@ -1363,9 +1374,7 @@ mod tests {
             String::new(),
         );
         let video = song.alloc_content(
-            ClipContent::Video(VideoContent {
-                events: vec![VideoEvent { event_length_beats: 4.0, source_end_micros: 2_000_000, fade_out_beats: 1.5, ..VideoEvent::default() }],
-            }),
+            ClipContent::Video(VideoContent::of(vec![VideoEvent { event_length_beats: 4.0, source_end_micros: 2_000_000, fade_out_beats: 1.5, ..VideoEvent::default() }])),
             String::new(),
         );
         let text = song.alloc_content(
@@ -1386,6 +1395,7 @@ mod tests {
         song.cut_clip_contents(&[(key(1), vec![1.0, 3.25]), (key(2), vec![1.0, 3.25])]);
         song.tracks[0].clips[2].fade.in_beats = 2.0;
         song.split_clip(key(3), &[17.0]);
+        song.settle_raw_heads(&mut crate::model::RawHeadsWatch::default());
         let path = dir.path().join("pieces.daw");
         save(&path, &song).unwrap();
         let loaded = load_project(&path).unwrap().song;
@@ -1411,14 +1421,12 @@ mod tests {
         let song_with = |video_speed: f64, image_speed: f64| {
             let mut song = Song::default();
             let video = song.alloc_content(
-                ClipContent::Video(VideoContent {
-                    events: vec![VideoEvent {
+                ClipContent::Video(VideoContent::of(vec![VideoEvent {
                         event_length_beats: 4.0,
                         source_end_micros: 2_000_000,
                         speed: video_speed,
                         ..VideoEvent::default()
-                    }],
-                }),
+                    }])),
                 String::new(),
             );
             let image = song.alloc_content(

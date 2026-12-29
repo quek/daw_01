@@ -238,12 +238,12 @@ mod follow_scroll_tests {
         let mut app = app_playing_in_audio_editor();
         app.cur.transport.playhead_beat = Some(18.0); // クリップ内 10 拍目 = 表示 [0, 4) の外
         app.follow_playhead();
-        assert!((app.audio_editor_view_start_beat() - 10.0).abs() < 1e-9, "playhead を左端へページめくり");
+        assert!((app.audio_editor_view_state().start_beat - 10.0).abs() < 1e-9, "playhead を左端へページめくり");
 
         app.cur.peph.clip_editor_drag_active = true;
         app.cur.transport.playhead_beat = Some(30.0);
         app.follow_playhead();
-        assert!((app.audio_editor_view_start_beat() - 10.0).abs() < 1e-9, "ドラッグ中は動かさない");
+        assert!((app.audio_editor_view_state().start_beat - 10.0).abs() < 1e-9, "ドラッグ中は動かさない");
 
         app.cur.peph.clip_editor_drag_active = false;
         app.handle_event(crate::app::AppEvent::SetAudioEditorScroll(2.0));
@@ -503,51 +503,6 @@ mod preview_tests {
                 PreviewAction::NoteOn { track_id: 5, pitch: 60 },
             ],
         );
-    }
-}
-
-#[cfg(test)]
-mod aspect_fit_tests {
-    use crate::app_types::aspect_fit_pip_rect;
-
-    #[test]
-    fn narrower_image_in_16_9_preview_pillarbox() {
-        // 16:9 より縦長の画像 (正方形と、縦長 PNG) → 縦一杯、 左右余白。
-        for (iw, ih) in [(500_u16, 500_u16), (2894, 4613)] {
-            let (x, y, w, h) = aspect_fit_pip_rect((1920, 1080), (iw.into(), ih.into()));
-            let expected_w = (f32::from(iw) / f32::from(ih)) / (1920.0 / 1080.0);
-            assert!((h - 1.0).abs() < 1e-5);
-            assert!((w - expected_w).abs() < 1e-5, "{iw}x{ih}: w={w}");
-            assert!((y - 0.0).abs() < 1e-5);
-            assert!((x - (1.0 - expected_w) * 0.5).abs() < 1e-5, "{iw}x{ih}: x={x}");
-        }
-    }
-
-    #[test]
-    fn landscape_image_in_16_9_preview_letterbox() {
-        // 21:9 (超横長) を 16:9 preview → 横一杯、 上下に余白。
-        let (x, y, w, h) = aspect_fit_pip_rect((1920, 1080), (2100, 900));
-        assert!((w - 1.0).abs() < 1e-5);
-        let expected_h = (1920.0 / 1080.0) / (2100.0 / 900.0);
-        assert!((h - expected_h).abs() < 1e-5);
-        assert!((x - 0.0).abs() < 1e-5);
-        assert!((y - (1.0 - expected_h) * 0.5).abs() < 1e-5);
-    }
-
-    #[test]
-    fn same_aspect_fills_preview() {
-        // 16:9 を 16:9 preview → 全画面 (= 余白なし)。
-        let (x, y, w, h) = aspect_fit_pip_rect((1920, 1080), (1280, 720));
-        assert!((w - 1.0).abs() < 1e-5);
-        assert!((h - 1.0).abs() < 1e-5);
-        assert!((x - 0.0).abs() < 1e-5);
-        assert!((y - 0.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn zero_dimension_falls_back_to_full_screen() {
-        assert_eq!(aspect_fit_pip_rect((0, 1080), (500, 500)), (0.0, 0.0, 1.0, 1.0));
-        assert_eq!(aspect_fit_pip_rect((1920, 1080), (0, 500)), (0.0, 0.0, 1.0, 1.0));
     }
 }
 

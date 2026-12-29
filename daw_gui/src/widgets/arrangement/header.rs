@@ -305,7 +305,7 @@ fn draw_rows_inner(
         // priority 高)。 arrangement は track が **縦** に並び group の子は下に
         // 現れるので開示軸は Block (r.md #74: 折り畳み中 ▶ / 展開中 ▼)。
         let is_group = f.is_group_set.contains(&t.id);
-        let disclosure_rect = disclosure_rect_for(name_rect, style, t.depth);
+        let disclosure_rect = disclosure_rect_for(name_rect, style);
         if is_group {
             let label = disclosure_glyph(t.collapsed, RevealAxis::Block);
             ui.push_text(GlyphArea {

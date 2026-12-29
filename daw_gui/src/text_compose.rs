@@ -261,7 +261,7 @@ fn resolve_text_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::model::{Clip, ClipContent, ClipFade, ClipKey};
+    use common::model::{Clip, ClipContent, ClipFade, ClipKey, FadeCurve};
 
     #[allow(clippy::too_many_arguments)]
     fn make_song_with_one_text(
@@ -310,6 +310,24 @@ mod tests {
         });
         song.tracks.push(track);
         song
+    }
+
+    /// 頭と尻のフェードは、それぞれの曲線で効く (真ん中では曲線の違いが見えないので、1/4 の所で見る)。
+    #[test]
+    fn フェードは頭と尻のそれぞれの曲線で効く() {
+        let mut song = make_song_with_one_text("Hi", 0.0, 0.0, 1.0, 1.0, 1.0, 8.0, 0.0, 0.0);
+        song.tracks[0].clips[0].fade = ClipFade {
+            in_beats: 2.0,
+            out_beats: 2.0,
+            in_curve: FadeCurve::SCurve,
+            out_curve: FadeCurve::Exponential,
+            ..ClipFade::default()
+        };
+        for (beat, want) in [(0.5, 0.146_447), (7.5, 0.0625)] {
+            let frames = active_text_sources_at(&song, &RowTimeline::preview(beat), common::mod_plane::ModPlaneRef::default());
+            let got = frames[0].alpha;
+            assert!((got - want).abs() < 1e-3, "拍 {beat}: {got}");
+        }
     }
 
     #[test]

@@ -66,6 +66,7 @@ pub mod track_preset_store;
 pub mod event_fm4_preset;
 pub mod fm4_preset_store;
 pub mod handler;
+pub mod aspect_fit;
 pub mod audio_source_cache;
 pub mod automation_label;
 pub mod automation_value;

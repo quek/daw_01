@@ -179,13 +179,17 @@ impl AppData {
         let sel = self.cur.selection.time.as_ref()?;
         let song = self.cur.song_doc.song();
         let mut resolved: Vec<(usize, common::model::Clip)> = Vec::new();
+        let mut carrier = song.raw_head_carrier();
         for key in self.selected_clip_refs() {
             let (Some(t_idx), Some(clip)) =
                 (song.track_index_by_id(key.track_id), song.clip_by_key(key))
             else {
                 continue;
             };
-            resolved.extend(clip.piece(sel.start_beat, sel.end_beat).map(|c| (t_idx, c)));
+            if let Some(mut piece) = clip.piece(sel.start_beat, sel.end_beat) {
+                carrier.carry(key, &mut piece);
+                resolved.push((t_idx, piece));
+            }
         }
         if resolved.is_empty() {
             return None;

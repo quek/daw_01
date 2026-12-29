@@ -28,7 +28,7 @@ impl ExportView {
         if res.0 == 0 || res.1 == 0 || window.width == 0 || window.height == 0 {
             return None;
         }
-        let area = crate::video_compositor::aspect_fit_rect(
+        let area = crate::aspect_fit::aspect_fit_rect(
             (window.width as f32, window.height as f32),
             (res.0 as f32, res.1 as f32),
         );

@@ -27,6 +27,7 @@ use crate::graph::mix::{deliver_key, mix_send_into, mix_tracks, pour_into, progr
 use crate::graph::native::NativeIo;
 use crate::graph::render_graph::{RenderGraph, Step};
 use crate::graph::schedule::MASTER_OWNER;
+use crate::buffer_tempo::BufferTempo;
 use crate::graph::{BufRef, ChainProgram, DelayLine, FollowerHist, FollowerSlot, NodeOp, Schedule};
 use crate::launcher::RowSourceTable;
 use crate::mixer::{TrackOut, TrackScratch};
@@ -42,7 +43,10 @@ pub struct BufferParams<'a> {
     pub playing: bool,
     pub any_solo: bool,
     pub recording_lanes: &'a HashSet<(u32, AutomationTarget)>,
+    /// buffer の頭の bpm。
     pub current_bpm: f32,
+    /// buffer の中のテンポ (`ModTickRunner::buffer_tempo`)。クリップの音は、続きの buffer と切れ目なくつながるようこれで進める。
+    pub tempo: BufferTempo,
     pub playhead_beats: f64,
     pub loop_region: LoopRegion,
     pub mod_plane: ModTickPlaneRef<'a>,
@@ -332,6 +336,7 @@ impl<'a> RenderCtx<'a> {
             any_solo: _,
             recording_lanes,
             current_bpm: _,
+            tempo: _,
             playhead_beats: _,
             loop_region: _,
             mod_plane,
@@ -519,6 +524,7 @@ pub fn run_step(ctx: &RenderCtx<'_>, step: Step, slot: usize) {
                     out_ancestor_soloed,
                     p.recording_lanes,
                     p.current_bpm,
+                    p.tempo,
                     p.playhead_beats,
                     p.loop_region,
                     ValuePlane::new(p.mod_plane, &late),

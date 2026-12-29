@@ -773,15 +773,13 @@ mod tests {
         let shown = |end: f64, fade: f64, lane: bool, settle: bool| {
             let mut song = Song { bpm: 120.0, ..Song::default() };
             let contents = [
-                ClipContent::Video(VideoContent {
-                    events: vec![VideoEvent {
-                        source_id: 1,
-                        event_length_beats: end,
-                        source_end_micros: 9_000_000,
-                        fade_out_beats: fade,
-                        ..VideoEvent::default()
-                    }],
-                }),
+                ClipContent::Video(VideoContent::of(vec![VideoEvent {
+                    source_id: 1,
+                    event_length_beats: end,
+                    source_end_micros: 9_000_000,
+                    fade_out_beats: fade,
+                    ..VideoEvent::default()
+                }])),
                 ClipContent::Image(ImageContent {
                     events: vec![ImageEvent { source_id: 1, event_length_beats: end, fade_out_beats: fade, ..ImageEvent::default() }],
                 }),

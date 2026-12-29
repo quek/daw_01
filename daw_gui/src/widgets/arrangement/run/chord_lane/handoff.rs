@@ -33,7 +33,7 @@ pub(super) fn drop_track(app: &AppData, f: &ArrangementFrame<'_>, d: &ChordDrag)
     if !over_lanes(f, d) {
         return None;
     }
-    let i = track_index_from_y(d.last_mouse.1, f.lanes.y, &f.tops)?;
+    let i = track_index_from_y(d.last_mouse.1, &f.tops)?;
     let t = f.visible_tracks.get(i).filter(|t| t.id != MASTER_TRACK_ID)?;
     let row = crate::event_launcher::LauncherRow::Track(t.id);
     if !crate::handler::launcher_cells::row_accepts_cells(app.cur.song_doc.song(), row) {

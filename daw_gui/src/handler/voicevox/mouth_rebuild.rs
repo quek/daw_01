@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use common::lipsync::LipsyncContainer;
 use common::model::{Clip, Song, Track, same_beat, shown_indices};
 
-use crate::app_types::aspect_fit_pip_rect;
+use crate::aspect_fit;
 
 /// 2 つの口 ImageEvent 列が「実質同一」か (source_id は厳密一致、 時間/幾何は
 /// 1e-6 許容)。 idempotency 判定で exact `==` を使うと、 load 時に
@@ -64,7 +64,7 @@ pub(super) fn mouth_events_for_range(
                 ..common::model::ImageEvent::default()
             };
             if let Some(src) = song.media.image_sources.get(&img) {
-                let (x, y, w, h) = aspect_fit_pip_rect(res, (src.width, src.height));
+                let (x, y, w, h) = aspect_fit::image_box(res, (src.width, src.height));
                 ev.x = x;
                 ev.y = y;
                 ev.w = w;

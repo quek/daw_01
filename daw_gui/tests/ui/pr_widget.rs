@@ -1087,13 +1087,29 @@ fn 範囲ドラッグは修飾キーに関係なく引き直す() {
     }
 }
 
+/// Ctrl はその行だけを足し、Shift は起点からそこまでの長方形にする。どちらかは押した瞬間のキーで決まる (離すときはキーを
+/// 先に放していてよい)。
 #[test]
-fn ノートの_ctrl_クリックは範囲を外接まで広げる() {
-    let (mut app, _a, _p) = build_app();
-    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100), mk_note(67, 6.0, 1.0, 100)]);
-    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![note_key(1)]));
-    app.handle_event(daw_gui::app::AppEvent::SelectNote { note: note_key(2), additive: true });
-    assert_eq!(app.selected_note_ids(), [1, 2].map(note_key), "2 音とも入る");
+fn ノートの_ctrl_クリックは行を足し_shift_クリックは間も選ぶ() {
+    // 真ん中の 64 は、広げた後の時間には入るが、クリックしていない行。
+    let notes = [(60, 2.0), (64, 4.0), (67, 6.0)];
+    let center = |i: usize| (beat_x(notes[i].1 + 0.5), pitch_y(notes[i].0));
+    for (held, want) in [(modifiers(true, false, false), vec![1, 3]), (modifiers(false, true, false), vec![1, 2, 3])] {
+        let (mut app, _a, _p) = build_app();
+        setup_clip(&mut app, 1, 10, notes.map(|(pitch, start)| mk_note(pitch, start, 1.0, 100)).to_vec());
+        let mut host = UiHost::<AppData>::no_redraw();
+        let mut click_with = |app: &mut AppData, i: usize, m: Modifiers| {
+            let (x, y) = center(i);
+            drive_pointer(&mut host, app, press(x, y, m));
+            drive_pointer(&mut host, app, release(x, y, no_mods()));
+        };
+        click_with(&mut app, 0, no_mods());
+        assert_eq!(app.selected_note_ids(), vec![note_key(1)]);
+        click_with(&mut app, 2, held);
+        assert_eq!(app.selected_note_ids(), want.into_iter().map(note_key).collect::<Vec<_>>(), "{held:?}");
+        click_with(&mut app, 1, no_mods());
+        assert_eq!(app.selected_note_ids(), vec![note_key(2)], "キー無しは選び直す");
+    }
 }
 
 // ============================================================

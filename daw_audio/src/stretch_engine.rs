@@ -69,6 +69,31 @@ const PRIME_RATE_CAP: usize = 4;
 /// 本物の seek / loop / 別発音なので prime し直す。
 const CONTINUITY_SLACK_SAMPLES: u64 = 64;
 
+/// 鳴らしている発音。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Voice {
+    /// 素材と並びの印 (`RenderedEvent::stream_key`)。
+    pub key: u64,
+    /// 片 (クリップと event) の印。
+    pub piece: u64,
+    /// 元の速さで読む片の、1 sample に進む素材の frame (逆再生は負)。ほかの読み方は 0。
+    pub read: f64,
+}
+
+impl Voice {
+    #[cfg(test)]
+    pub fn of(key: u64) -> Self {
+        Self { key, piece: 0, read: 0.0 }
+    }
+
+    /// `next` が、この発音の続きか。同じ片なら、鳴らしたまま移調しても続き。隣の片は、読む速さが違えば別の音 (前の片の素材を
+    /// 先読みしたまま入らない)。
+    pub fn continues_into(self, next: Self) -> bool {
+        self.key == next.key && (self.piece == next.piece || self.read == next.read)
+    }
+}
+
+
 /// 走行中ストリームの同一性。
 ///
 /// `key` と `next_el` だけでは足りない: **`u` 座標系そのものが変わる**ことがある。
@@ -80,8 +105,7 @@ const CONTINUITY_SLACK_SAMPLES: u64 = 64;
 /// 「もう十分食わせた」 と判断し続けて **数秒間フリーズしたドローン**になる
 /// (逆向きなら過大な入力を一気に食う早送り破片)。 写像側も一緒に照合する。
 struct Stream {
-    /// 発音中の audio event の安定キー。
-    key: u64,
+    voice: Voice,
     /// 次に出力すべき event-local sample offset。
     next_el: u64,
     /// 次に engine へ食わせる中間サンプルの u 座標 (単位は呼び出し側の `du` 系)。
@@ -169,7 +193,7 @@ impl StretchEngine {
     /// 走行中ストリームのキー (`None` = 空き)。 pool から **安定キーで**引く
     /// ための識別子 (= positional slot を使わない、アーキ不変条件 #1)。
     pub fn stream_key(&self) -> Option<u64> {
-        self.stream.as_ref().map(|s| s.key)
+        self.stream.as_ref().map(|s| s.voice.key)
     }
 
     /// このエンジンが出力位置より先に読む入力の量 (サンプル)。
@@ -202,27 +226,17 @@ impl StretchEngine {
         self.claim_stamp == stamp.wrapping_sub(1)
     }
 
-    /// [`Self::render`] がこの呼び出しで最初に `fetch` する中間位置 `u`: ストリームが続きなら既に食わせた
-    /// 先読みの続き (`cursor_u`)、そうでなければ prime の頭 (`u_at_start`)。 素材を位置の積分で読む
-    /// 呼び出し側 (tape の読み位置) が、積分の続きを引き当てるのに使う。
-    pub fn next_fetch_u(&self, key: u64, el_start: u64, du: f64, u_at_start: f64) -> f64 {
-        match &self.stream {
-            Some(s) if self.continues(key, el_start, du, u_at_start) => s.cursor_u,
-            _ => u_at_start,
-        }
-    }
-
     /// 走行中ストリームが **この続き** を出せるか: 同じ発音キーで、次に出す event-local sample が
     /// `el_start`、`u` 座標系 (`du` と `el_start` での位置 `u_at_start`) も連続している。
     ///
     /// [`Self::render`] が prime し直すかの判定と同じ式。 分割の片 (同じ take の続き) は同じキーと
     /// 連続した座標で来るので、前の片が buffer の途中で鳴り終えたエンジンをそのまま引き継げる。
-    pub fn continues(&self, key: u64, el_start: u64, du: f64, u_at_start: f64) -> bool {
+    pub fn continues(&self, voice: Voice, el_start: u64, du: f64, u_at_start: f64) -> bool {
         self.stream.as_ref().is_some_and(|s| {
             // (a) 同じ発音か (b) 出力位置が続きか (c) **写像の座標系が同じか**。
             // (c) が抜けていると、再生中の stretch mode 切替 / clip 端ドラッグで
             // `cursor_u` が旧空間のまま残り、フリーズしたドローンになる。
-            s.key == key
+            s.voice.continues_into(voice)
                 && el_start.abs_diff(s.next_el) <= CONTINUITY_SLACK_SAMPLES
                 // `du` は同じ入力から決定的に導かれるので、相対誤差で見る。
                 && (s.du - du).abs() <= s.du.abs() * 1e-9
@@ -262,7 +276,7 @@ impl StretchEngine {
 
     /// この event の出力を `out_l` / `out_r` に **上書き**で書く (加算ではない)。
     ///
-    /// - `key`: 発音の安定キー。変わったら別発音として prime し直す。
+    /// - `voice`: 発音。続きでなければ prime し直す ([`Voice::continues_into`])。
     /// - `el_start`: `out_*[0]` に対応する event-local sample offset。
     /// - `du`: 中間ストリーム 1 サンプルあたりの `u` 増分 (spectral 経路では
     ///   source SR 比 `time_stride`、テープ経路では `1.0`)。
@@ -273,7 +287,7 @@ impl StretchEngine {
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
-        key: u64,
+        voice: Voice,
         transpose_semitones: f32,
         formant_semitones: f32,
         compensate_pitch: bool,
@@ -299,8 +313,10 @@ impl StretchEngine {
 
         self.apply_params(transpose_semitones, formant_semitones, compensate_pitch);
 
-        if !self.continues(key, el_start, du, u_of(el_start)) {
-            self.prime(key, el_start, du, &u_of, &mut fetch);
+        if !self.continues(voice, el_start, du, u_of(el_start)) {
+            self.prime(voice, el_start, du, &u_of, &mut fetch);
+        } else if let Some(stream) = &mut self.stream {
+            stream.voice = voice;
         }
 
         let cap = self.in_l.len();
@@ -384,7 +400,7 @@ impl StretchEngine {
     /// (= 立ち上がりが痩せない)。
     fn prime(
         &mut self,
-        key: u64,
+        voice: Voice,
         el_start: u64,
         du: f64,
         u_of: &impl Fn(u64) -> f64,
@@ -418,7 +434,7 @@ impl StretchEngine {
             sys::sms_output_seek(self.raw, self.in_l.as_ptr(), self.in_r.as_ptr(), n as i32);
         }
         self.stream = Some(Stream {
-            key,
+            voice,
             next_el: el_start,
             cursor_u: u0 + n as f64 * du,
             out_u: u0,
@@ -451,7 +467,7 @@ mod tests {
             let mut l = vec![0.0f32; len];
             let mut r = vec![0.0f32; len];
             engine.render(
-                1,
+                Voice::of(1),
                 transpose,
                 formant,
                 compensate,
@@ -721,7 +737,7 @@ mod tests {
                 let mut l = vec![0.0f32; block];
                 let mut r = vec![0.0f32; block];
                 engine.render(
-                    key,
+                    Voice::of(key),
                     0.0,
                     0.0,
                     false,
@@ -790,7 +806,7 @@ mod tests {
         let mut el = 0u64;
         for _ in 0..40 {
             engine.render(
-                7, 0.0, 0.0, false, el, 1.0, |e| e as f64, fetch_at, &mut out, &mut out_r,
+                Voice::of(7), 0.0, 0.0, false, el, 1.0, |e| e as f64, fetch_at, &mut out, &mut out_r,
             );
             el += block as u64;
         }
@@ -803,7 +819,7 @@ mod tests {
         let mut values = Vec::new();
         for _ in 0..40 {
             engine.render(
-                7, 0.0, 0.0, false, el, 1.0, stretch_u, fetch_at, &mut out, &mut out_r,
+                Voice::of(7), 0.0, 0.0, false, el, 1.0, stretch_u, fetch_at, &mut out, &mut out_r,
             );
             el += block as u64;
             values.push(out[block - 1]);
