@@ -925,10 +925,9 @@ fn a_save_as_that_cannot_carry_the_recording_keeps_it() {
     assert!(file.exists(), "{}", b.status());
 }
 
-/// 録っている途中で書けなくなったら、その場で知らせて録音は続ける。録り終えたときは同じ理由を繰り返さず、録っている間に
-/// 知らせていない理由は出す。
+/// 録っている途中で書けなくなったら、その場で知らせて録音は続ける。録り終えたときにも、もう一度出す。
 #[test]
-fn a_take_that_cannot_be_written_is_reported_once_while_recording() {
+fn a_take_that_cannot_be_written_is_reported_while_recording_and_at_the_end() {
     let mut b = Bench::new(true);
     let file = b.record();
     let progress = AudioTakeProgress {
@@ -947,11 +946,5 @@ fn a_take_that_cannot_be_written_is_reported_once_while_recording() {
     let event = b.finished(&file, Some("disk full"));
     b.app.handle_event(event);
     assert_eq!(b.app.cur.song_doc.song().tracks[0].clips.len(), 1, "録れた所まではクリップになる");
-    assert!(!b.status().contains("disk full"), "{}", b.status());
-
-    let mut b = Bench::new(true);
-    let file = b.record();
-    let event = b.finished(&file, Some("disk full"));
-    b.app.handle_event(event);
-    assert!(b.status().contains("disk full"), "{}", b.status());
+    assert_eq!(b.status(), "録音が途中で止まったので、録れた所までをクリップにしました: disk full");
 }

@@ -83,8 +83,8 @@ pub struct PendingTakeTrack {
     pub channels: u16,
     /// 途中経過で届いた長さ (フレーム)。ここまでの折り返しと seek は [`PendingAudioTake::segments`] に全部ある。
     pub known_frames: u64,
-    /// WAV に書けなくなった理由 (録っている間に知らせてある)。
-    pub failed: Option<String>,
+    /// WAV に書けなくなった (録っている間の知らせに並べる)。
+    pub failed: bool,
 }
 
 /// 録り終えて、クリップにできる WAV 1 本。
@@ -258,7 +258,7 @@ impl AppData {
             }
             // 置き場が使えなければ `reserve_take_path` が理由を status に出している。
             let Some((file, source_path)) = self.reserve_take_path(&name) else { continue };
-            tracks.push(PendingTakeTrack { track_id, file: file.clone(), source_path, channels: input.file_channels(), known_frames: 0, failed: None });
+            tracks.push(PendingTakeTrack { track_id, file: file.clone(), source_path, channels: input.file_channels(), known_frames: 0, failed: false });
             takes.push(AudioTakeSpec { track_id, input, path: file });
         }
         let mut skipped = Vec::new();
@@ -347,17 +347,18 @@ impl AppData {
         }
     }
 
-    /// 録っている途中で書けなくなったトラックを、その場で知らせる。録音は止めない (ほかのトラックは録れている)。
+    /// 録っている途中で書けなくなったトラックを、その場で知らせる。録音は止めない (ほかのトラックは録れている)。演奏中は目に
+    /// 入らないこともあるので、録り終えたときにも出す。
     fn report_failing_tracks(&mut self, progress: &AudioTakeProgress) {
         let Some(take) = self.cur.recording.audio_takes.iter_mut().find(|t| t.take_id == progress.take_id) else { return };
         for f in &progress.failures {
             if let Some(track) = take.tracks.iter_mut().find(|p| p.track_id == f.track_id) {
-                track.failed = Some(f.error.clone());
+                track.failed = true;
             }
         }
         // 知らせは 1 行なので、前に書けなくなったトラックも並べる。
         let song = self.cur.song_doc.song();
-        let failed = take.tracks.iter().filter(|t| t.failed.is_some());
+        let failed = take.tracks.iter().filter(|t| t.failed);
         let names: String = failed.filter_map(|t| song.track_by_id(t.track_id)).map(|t| format!("「{}」", t.name)).collect();
         if let Some(f) = progress.failures.last().filter(|_| !names.is_empty()) {
             self.ui_ephemeral.status_message = format!("{names}はこの先を録れていません: {}", f.error);
@@ -399,8 +400,7 @@ impl AppData {
                 // 書き終わらなかった: ファイルに入っている所まで。
                 _ => common::audio_take::recover_take(&p.file),
             };
-            // 録っている間に知らせた理由は、もう一度出さない。
-            errors.extend(error.filter(|e| p.failed.as_ref() != Some(e)));
+            errors.extend(error);
             let Ok(frames) = frames.inspect_err(|e| tracing::error!(error = %e, path = %p.file.display(), "cannot read an unfinished audio take")) else {
                 left.push(p.file.clone());
                 continue;
