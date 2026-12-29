@@ -480,3 +480,16 @@ fn 版_59_の頭の隠れたセルは_セルを測るテンポで移す() {
         assert!((head.beat - 3.0).abs() < 1e-9 && (head.frame - want).abs() < 1.0, "{bpm}: {head:?} / {want}");
     }
 }
+
+/// 焼いた音で中身を置き換えたクリップは、焼いた素材の頭から鳴る (前の素材の位置を引き継がない)。
+#[test]
+fn 焼いた音に置き換えると_その素材の頭から鳴る() {
+    let (mut doc, back) = split_at_4(song(raw_event(), 48_000));
+    let baked = AudioEvent { event_start_in_clip_beats: 4.0, source_start_frames: 0, source_end_frames: 96_000, event_length_beats: 4.0, ..raw_event() };
+    doc.edit(|s| {
+        let (content_id, window) = (clip(s, back).content_id, clip(s, back).content_window());
+        let content = ClipContent::Audio(AudioContent { events: vec![AudioEvent { id: 2, ..baked }], next_event_id: 3 });
+        s.replace_window_content(content_id, window, content)
+    });
+    close("焼いた片の頭", doc.heard(back, 0.0), Some(0.0));
+}

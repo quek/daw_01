@@ -249,6 +249,8 @@ impl Song {
             clip.content_id = baked;
             // 焼いたのは見えている長さだけ。
             clip.tempo_stop = None;
+            // 錨は、置き換わる前の素材の位置 (event の id は新しい中身でも 1 から始まる)。
+            clip.raw_heads.clear();
         }
         Some(())
     }
