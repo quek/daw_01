@@ -84,8 +84,8 @@ impl AppData {
 
     /// プレビューのドラッグを終えた: プレビューの面が開いた gesture だけを閉じる。
     pub(crate) fn end_preview_drag_recording(&mut self) {
-        // 停止中は、最後の刻みから離すまでの動きもプレイヘッドの点に入れる。
-        if !self.cur.transport.is_playing
+        // 曲が止まっている間は、最後の刻みから離すまでの動きもプレイヘッドの点に入れる。
+        if !self.cur.transport.song_advances()
             && let Some(playhead) = self.cur.transport.playhead_beat
         {
             self.record_automation_tick(playhead);

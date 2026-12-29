@@ -751,6 +751,20 @@ fn 読み込み待ちの録音をやめたら_後から録音は始まらない(
     assert!(!sent.iter().any(|m| matches!(m, AudioCommand::StartRecording { .. })), "{sent:?}");
 }
 
+/// 読み込み待ちで録音を預かっている間に Space を押しても、読み込みの後は録音として走り出す (Rec だけが点いて何も録れない、に
+/// ならない)。
+#[test]
+fn 読み込み待ちの録音は_space_を押しても録音のまま() {
+    let (mut app, mut audio_rx, _p) = build_app();
+    arm_first_track(&mut app);
+    app.cur.pipc.pending_plugin_loads.insert(1, daw_gui::state::PendingLoad::undecided(1));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    app.handle_event(AppEvent::PlayToggle);
+    assert!(app.cur.recording.requested);
+    assert!(app.cur.transport.pending_play_record.is_some());
+    drain(&mut audio_rx);
+}
+
 /// 描き始める (焼く / 書き出す / 解析する) と、engine はほかのタブの曲も止め、オーディオの録音を閉じる。録音中のタブの録音もそこで
 /// 終える: 押したままの音は止まった所までの長さで残り、そのタブの再生は止めず、取り消しはそのタブに 1 段だけ積む。どの曲の録音を
 /// 終えたかを、始めた文と終わりの文に出す。始められないなら、録音は続く。
@@ -1105,6 +1119,35 @@ fn 録音の始まりを待つ間に撃ったセルは鳴らしたままにす�
     tick(&mut app, true, true, 2_000);
     assert!(app.cur.recording.requested, "録音は続く");
     assert_eq!(app.cur.song_doc.song().tracks[0].launcher, playing);
+}
+
+/// カウントインの間はどのセルもまだ鳴っていないので、前の再生で鳴っていた Toggle のセルを撃っても「もう一度押した」にならない。
+#[test]
+fn カウントインの間に撃った_toggle_のセルは鳴らす() {
+    use common::model::{Clip, ClipContent, LaunchMode, LaunchSettings, MidiContent, RowPlayback, SessionClip};
+    use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent};
+    let (mut app, _audio_rx, _p) = build_app();
+    let track_id = arm_first_track(&mut app);
+    let playing = RowPlayback::Launcher { clip_id: 77 };
+    app.edit_song(|song| {
+        let scene_id = song.push_scene();
+        let content_id = song.alloc_content(ClipContent::Midi(MidiContent::default()), String::new());
+        let clip = Clip { id: 77, length_beats: 4.0, content_id, ..Clip::default() };
+        let launch = LaunchSettings { mode: LaunchMode::Toggle, ..LaunchSettings::default() };
+        song.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch });
+        song.tracks[0].launcher = playing;
+    });
+    app.handle_event(AppEvent::SetCountInBars(1));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    tick(&mut app, true, false, 0);
+    let fire = |app: &mut AppData, preroll: u64| {
+        app.cur.transport.preroll_remaining = preroll;
+        let cell = LauncherCellKey::Track(common::model::ClipKey { track_id, clip_id: 77 });
+        app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }));
+        app.cur.song_doc.song().tracks[0].launcher
+    };
+    assert_eq!(fire(&mut app, 24_000), playing);
+    assert_eq!(fire(&mut app, 0), RowPlayback::LauncherStopped, "鳴っていれば止まる");
 }
 
 /// カウントインの間の待機の入り切りは、録音の始まりに返す行に効く。録音中に待機を入れたトラックは、その時点で返る。待機を外しても、
