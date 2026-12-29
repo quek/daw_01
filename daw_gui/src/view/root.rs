@@ -117,6 +117,10 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     }
     give_escape_to_field(app, ui);
     dispatch_file_keys(app, ui);
+    // 保存するかを聞くダイアログが出るフレームで、打ちかけの字を曲に入れておく (窓の ✕ はキーを通らない)。
+    if app.ui_ephemeral.dirty_guard.is_some() && !ui.is_modal_open("dirty_guard") {
+        commit_typed_field(app, ui);
+    }
     transport::draw(app, ui, transport_rect);
 
     // inspector を左カラムにフル高さで配置し、 その右 (右カラム) を上から アレンジ / Mixer / エディタ の段に

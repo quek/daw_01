@@ -73,6 +73,21 @@ fn 打ちかけのセリフは終了とタブの切り替えでも残る() {
     assert_eq!(body(&s), "x");
 }
 
+/// ほかに変更のある曲を窓の ✕ で終え、確認で「保存して終了」を選ぶと、打ちかけのセリフも保存に入る。
+#[test]
+fn 確認で保存を選ぶと打ちかけのセリフも入る() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = talk("こんにちは", dir.path());
+    click_field(&mut s, "こんにちは");
+    s.key(PhysicalKey::Char('X'));
+    s.app.handle_event(AppEvent::Quit(crate::shutdown::QuitRequest::USER));
+    assert!(s.app.ui_ephemeral.dirty_guard.is_some(), "前提: 保存するかを聞く");
+    s.settle();
+    s.key(PhysicalKey::Char('Y'));
+    assert!(s.app.ui_ephemeral.dirty_guard.is_none(), "前提: 保存を選んだ");
+    assert_eq!(body(&s), "x");
+}
+
 /// クリップの名前・トラックの改名・画面のいちばん上の BPM の欄も、打ちかけの字が保存に入る。
 #[test]
 fn 名前と数値の欄も保存に入る() {
