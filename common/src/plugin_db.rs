@@ -223,15 +223,15 @@ impl PluginDatabase {
     }
 
     /// 起動時に port 構成の再 probe (= rescan) が要るか。 cache が旧版
-    /// ([`PORT_PROBE_VERSION`] 未満) で、 かつ probe 対象 (VST3/CLAP) を 1 つ以上
-    /// 持つときだけ true。 builtin のみ / 空 DB では促さない (probe する物が無い)。
+    /// ([`PORT_PROBE_VERSION`] 未満) で、 かつ builtin 以外を 1 つ以上持つときだけ true (LV2 は probe しないが、
+    /// 走査が TTL から読み直す)。 builtin のみ / 空 DB では促さない。
     #[must_use]
     pub fn needs_port_probe(&self) -> bool {
         self.port_probe_version < PORT_PROBE_VERSION
             && self
                 .entries
                 .iter()
-                .any(|e| matches!(e.format, PluginFormat::Vst3 | PluginFormat::Clap))
+                .any(|e| e.format != PluginFormat::Builtin)
     }
 
     /// daw_01-bundled builtin plugin (`PluginFormat::Builtin`) を entries
@@ -584,6 +584,9 @@ mod tests {
             .expect("serialize");
         let mut db: PluginDatabase = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(db.port_probe_version(), 3);
+        let lv2 = PluginEntry { format: PluginFormat::Lv2, ..entry("l", "L") };
+        assert!(PluginDatabase::new(vec![lv2], None, 3).needs_port_probe(), "LV2 しか無くても、古い一覧は読み直す");
+        assert!(!PluginDatabase::new(builtin_descriptors(), None, 0).needs_port_probe());
         assert_eq!(db.find_by_id("a").map(|e| e.name.as_str()), Some("A1"), "同じ id は先頭");
         db.update_entry(1, |e| e.id = "c".into());
         assert!(db.find_by_id("b").is_none(), "変えた前の id では引けない");
