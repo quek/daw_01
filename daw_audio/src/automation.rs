@@ -433,14 +433,10 @@ pub fn fill_pd_param_events(
             if !view.lane.enabled || !moves(view) || is_recording(recording_lanes, track_id, &view.lane.target) {
                 continue;
             }
-            let mut last_v = value_at(view, 0);
+            let mut sent = Sent::new(value_at(view, 0));
             for step in (0..n_steps).filter(|&s| sends_tick(s, n_steps, room)) {
                 let f = (step as u32 + 1) * SUB_FRAMES;
-                let v = value_at(view, f);
-                if let Some(v) = v.filter(|v| last_v.is_none_or(|last| (v - last).abs() > 1e-6)) {
-                    pd.push_param(f, param_id, v);
-                    last_v = Some(v);
-                }
+                sent.at(f, value_at(view, f), |f, v| pd.push_param(f, param_id, v));
             }
         }
     }
@@ -477,7 +473,7 @@ pub fn fill_pd_param_events(
         // 鳴らないうえ live (device buffer 長) と書き出し (1024 固定) で段差の
         // 位置が違う。値が変わらない刻みは縮退させる (automation 側の
         // `push_param` と同じ idiom — `param_mods` の枠を無駄に食わない)。
-        let mut last = f64::NAN;
+        let mut sent = Sent::new(None);
         for (t, f) in values.starts(frames).enumerate() {
             if !sends_tick(t, n_ticks, budget) {
                 continue;
@@ -488,16 +484,43 @@ pub fn fill_pd_param_events(
                 |r| values.scalar(r, f),
                 |r| values.depth(r, f),
             ));
-            if last.is_nan() || (offset - last).abs() > 1e-6 {
-                pd.push_param_mod(f, param_id, offset);
-                last = offset;
-            }
+            sent.at(f, Some(offset), |f, v| pd.push_param_mod(f, param_id, v));
         }
     }
     if let Some(voices) = voices {
         push_per_note_param_mods(
             pd, store, device_id, sample_rate, current_bpm, playhead_beats, frames, values, voices, budget, n_ticks,
         );
+    }
+}
+
+/// 1 本の値の列のうち、もう送った所まで。値の変わった刻みだけを送る。
+///
+/// plugin は点と点の間を直線とみなす (`ivstparameterchanges.h`) ので、止まっていた値が動くときは、その直前のサンプルに
+/// 古い値も送る (無いと、段が前の点からの坂になる)。送らなかった刻みの代わりなので、件数は刻みの数を超えない。
+struct Sent {
+    last: Option<f64>,
+    /// 直前の刻みは、値が同じなので送らなかった。
+    skipped: bool,
+}
+
+impl Sent {
+    fn new(last: Option<f64>) -> Self {
+        Self { last, skipped: false }
+    }
+
+    /// 刻み `f` の値 (`None` = 送らない間)。
+    fn at(&mut self, f: u32, value: Option<f64>, mut push: impl FnMut(u32, f64)) {
+        let moved = value.filter(|v| self.last.is_none_or(|last| (v - last).abs() > 1e-6));
+        let Some(v) = moved else {
+            self.skipped = value.is_some();
+            return;
+        };
+        if let Some(last) = self.last.filter(|_| self.skipped) {
+            push(f - 1, last);
+        }
+        push(f, v);
+        (self.last, self.skipped) = (Some(v), false);
     }
 }
 
@@ -1351,6 +1374,27 @@ mod tests {
         fill_pd_param_events(&mut pd3, &song, track_id, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.0, 64, &rec, plane.into(), None, Some(&own));
         let sent: Vec<_> = pd3.events_in[..pd3.n_events_in as usize].iter().map(|e| (e.param_id, e.value)).collect();
         assert_eq!(sent, [(5, 0.5), (6, 0.25)]);
+    }
+
+    /// 段の直前のサンプルに、古い値の点が付く (無いと、点を直線でつなぐ plugin では前の点からの坂になる)。
+    #[test]
+    fn a_step_in_a_lane_is_sent_as_two_points() {
+        let mut song = one_plugin_param_lane_song();
+        let content = song.tracks[0].automation_lanes[0].clips[0].content_id;
+        let step = 700.0 * 2.0 / f64::from(SR);
+        song.clip_contents.insert(
+            content,
+            ClipContent::Automation(AutomationContent {
+                points: [(1, 0.0, 0.25), (2, step, 0.75)]
+                    .map(|(id, time_beat, value)| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Hold })
+                    .to_vec(),
+                next_point_id: 3,
+            }),
+        );
+        let mut pd = ProcessData::empty();
+        pd_params(&mut pd, &song, 7, DEVICE_ID, SR, 120.0, 0.0, 1024, &empty_recording_lanes(), &[]);
+        let sent: Vec<_> = pd.events_in[..pd.n_events_in as usize].iter().map(|e| (e.time, e.value)).collect();
+        assert_eq!(sent, [(0, 0.25), (703, 0.25), (704, 0.75)]);
     }
 
     /// 動くレーンが多くて枠に収まらない buffer でも、全レーンの頭の値が届き、動くレーンは最後の刻みまで追う。
