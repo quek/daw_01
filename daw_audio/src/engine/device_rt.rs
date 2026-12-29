@@ -50,6 +50,9 @@ pub struct DeviceRt {
     pub render_ahead: bool,
     /// 直近の回で、再生中の project が間に合わなかった。
     pub missed: bool,
+    /// 描き終わるのを待つ長さを、周期から決めずにこれにする (音の中身を見るテストが、計算機の混み具合で欠けないように)。
+    #[cfg(test)]
+    pub wait: Option<std::time::Duration>,
     /// r.md #129 §11.2: device scope の slot ごとに、最後に書いた見出し `(project, device id)`。
     /// 表と違う slot だけ見出しを書き換える (毎 buffer 16 slot の atomic を読み書きしない)。
     pub scope_headers: [(ProjectKey, u64); MAX_DEVICE_SCOPES],
@@ -82,6 +85,8 @@ impl DeviceRt {
             tick: 0,
             render_ahead: true,
             missed: false,
+            #[cfg(test)]
+            wait: None,
             scope_headers: [(ProjectKey::NONE, 0); MAX_DEVICE_SCOPES],
         }
     }
@@ -336,6 +341,8 @@ impl DeviceRt {
         }
         let render_ahead = self.render_ahead;
         let (deadline, spin) = deadline(started, n, sample_rate);
+        #[cfg(test)]
+        let deadline = self.wait.map_or(deadline, |w| started + w);
         // 2 周目は描き溜めの続き ([`ProjectRt::top_up`])。全 project が出し終えてから (他の project の期限を食わない)。
         let rounds = [false, true].into_iter().take(if render_ahead { 2 } else { 1 });
         let count = self.projects.len();

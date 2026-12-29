@@ -15,6 +15,8 @@ use crate::engine::{PluginEntry, SyncSlot, WorkerRig};
 
 /// 偽のプラグインが音を書く aux 出力の数。
 const AUX_OUTS: usize = 3;
+/// 応答を待つ長さ。見るのは音の中身なので、混んだ計算機で遅れただけでは外さない。
+const PATIENCE_MS: u32 = 10_000;
 /// この名前のプラグインは、入力ではなく曲の位置から音を作る。
 pub(super) const SINGER: &str = "歌";
 
@@ -159,7 +161,9 @@ impl Host {
             let latency = latencies.of(p.id);
             let silence = std::iter::repeat_n([0.0; 2], latency as usize).collect();
             let fake = Fake { ports: p.ports, sings: p.name == SINGER, pd: &raw mut *pd, latency: latency.into(), now: 0, audio: silence, notes: VecDeque::new() };
-            refs.insert(p.id, Arc::new(PluginEntry::for_test(p.id, fake.pd)));
+            let entry = PluginEntry::for_test(p.id, fake.pd);
+            entry.timeout_ms.store(PATIENCE_MS, Ordering::Relaxed);
+            refs.insert(p.id, Arc::new(entry));
             fakes.insert(p.id, fake);
             pds.push(pd);
         }
@@ -232,8 +236,11 @@ impl Host {
         self.try_render(song, scope, beats, block).expect("render")
     }
 
-    /// これから先の依頼に答えない。
+    /// これから先の依頼に答えない (待つ長さは本番のもの)。
     pub(crate) fn hang(&self) {
+        for entry in self.project.plugin_refs.load().values() { // arch-lint: allow-arcswap-load (test)
+            entry.timeout_ms.store(common::plugin_ref::DISPATCH_TIMEOUT_MS, Ordering::Relaxed);
+        }
         self.hung.store(true, Ordering::Release);
     }
 

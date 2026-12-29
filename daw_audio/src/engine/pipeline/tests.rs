@@ -67,6 +67,8 @@ fn player_with(
         device_recycle_tx,
     );
     dev.render_ahead = runners.is_some();
+    // 見るのは音の中身: 実時間に間に合わなかった回の無音を混ぜない (進みが止まれば pool が見捨てるので、待ち続けはしない)。
+    dev.wait = Some(Duration::from_secs(5));
     if let Some(n) = runners {
         let wb = WorkerBridgeHandle::create(&format!("daw01_test_pipe_wb_{tag}_{pid}")).unwrap();
         let rig = WorkerRig::new(Some(AudioWorkerPool::new(n).unwrap()), Vec::new(), n as usize, wb);
