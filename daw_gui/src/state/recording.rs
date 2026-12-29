@@ -254,14 +254,15 @@ impl RecordingState {
     }
 }
 
-/// ステップ入力で、1 つのクリップに続けて書いたノート。次に書く所は、いま曲に在る最後のノートの後ろ: 取り消せば戻り、やり直せば進む。
+/// ステップ入力で、1 つのクリップに続けて書いたノート。次に書く所は、いま曲に在る最後のノートの、いまの終わり: 取り消せば
+/// 戻り、やり直せば進み、伸ばしたりつないだりしても、その後ろから続く。
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepRun {
     pub clip: ClipKey,
     /// 書き始めた所 (中身の拍)。
     start: f64,
-    /// 書いたノートの id と、その次に書く所。
-    written: Vec<(u32, f64)>,
+    /// 書いたノートの id。
+    written: Vec<u32>,
 }
 
 impl StepRun {
@@ -269,18 +270,20 @@ impl StepRun {
         Self { clip, start, written: Vec::new() }
     }
 
-    fn alive(&self, notes: &[common::model::Note]) -> usize {
-        self.written.iter().rposition(|(id, _)| notes.iter().any(|n| n.id == *id)).map_or(0, |i| i + 1)
+    /// 曲に在る最後のノートの、`written` での位置と終わり。
+    fn last(&self, notes: &[common::model::Note]) -> Option<(usize, f64)> {
+        let end = |id: u32| notes.iter().find(|n| n.id == id).map(|n| n.start_beat + n.duration_beats);
+        self.written.iter().enumerate().rev().find_map(|(i, id)| Some((i, end(*id)?)))
     }
 
     /// 次に書く所。`notes` = クリップのいまのノート。
     pub fn next(&self, notes: &[common::model::Note]) -> f64 {
-        self.alive(notes).checked_sub(1).map_or(self.start, |i| self.written[i].1)
+        self.last(notes).map_or(self.start, |(_, end)| end)
     }
 
-    /// ノート `id` を書いて `next` へ進む。取り消したものは忘れる (`notes` = 書く前のノート。同じ id が、また使われる)。
-    pub fn wrote(&mut self, notes: &[common::model::Note], id: u32, next: f64) {
-        self.written.truncate(self.alive(notes));
-        self.written.push((id, next));
+    /// ノート `id` を書いた。取り消したものは忘れる (`notes` = 書く前のノート。同じ id が、また使われる)。
+    pub fn wrote(&mut self, notes: &[common::model::Note], id: u32) {
+        self.written.truncate(self.last(notes).map_or(0, |(i, _)| i + 1));
+        self.written.push(id);
     }
 }

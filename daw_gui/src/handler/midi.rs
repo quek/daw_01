@@ -465,7 +465,7 @@ impl AppData {
         if let Some(id) = self.write_step_note(target, note) {
             let run = self.cur.recording.step_run.take().filter(|run| run.clip == target);
             let mut run = run.unwrap_or_else(|| crate::state::StepRun::starting_at(target, cursor));
-            run.wrote(&before, id, cursor + step);
+            run.wrote(&before, id);
             self.cur.recording.step_run = Some(run);
         }
     }
@@ -922,6 +922,29 @@ mod tests {
         app.undo();
         app.undo();
         assert_eq!(app.step_input_cursor(), Some((a, 0.0)));
+    }
+
+    /// 書いたノートを結合したり伸ばしたりしたら、その後ろから続ける。
+    #[test]
+    fn ステップ入力は_書いたノートのいまの終わりから続ける() {
+        for join in [true, false] {
+            let (mut app, [a, _]) = two_open_clips();
+            for _ in 0..3 {
+                app.step_input_note_on(60, 100);
+            }
+            app.edit_song(|song| {
+                let content_id = song.clip_by_key(a).expect("clip").content_id;
+                let Some(ClipContent::Midi(c)) = song.clip_contents.get_mut(&content_id) else { panic!("midi") };
+                if join {
+                    c.notes.truncate(1);
+                    c.notes[0].duration_beats = 3.0;
+                } else {
+                    c.notes[2].duration_beats = 1.5;
+                }
+            });
+            let end = if join { 3.0 } else { 3.5 };
+            assert_eq!(app.step_input_cursor(), Some((a, end)), "結合 {join}");
+        }
     }
 
     /// 同じ演奏が 2 つの MIDI 入力から届いても、1 つだけ書く。
