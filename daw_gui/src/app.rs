@@ -528,6 +528,7 @@ impl AppData {
             AppEvent::DirtyGuardDiscard => self.guard_discard(),
             AppEvent::DirtyGuardCancel => {
                 self.ui_ephemeral.dirty_guard = None;
+                self.reset_held_over();
             }
             AppEvent::Play => {
                 self.play();

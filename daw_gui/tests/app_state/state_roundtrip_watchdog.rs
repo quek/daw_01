@@ -43,68 +43,105 @@ fn far_future() -> Instant {
     Instant::now() + Duration::from_secs(120)
 }
 
-/// 「保存して終了」 で plugin state 待ちに入った直後に host が hang した場合、
-/// watchdog が round-trip を破棄し、 ガードが再び機能する。
-///
-/// (r.md #61) 終了意図は **捨てずに聞き直す**。旧実装は warn ログ 1 行だけ残して
-/// 黙って捨てており、ユーザーからは「✕ が effective でなかった」ようにしか見えな
-/// かった。かといって保存が成立していないまま終了させるのも誤り (未保存変更を失う)
-/// ので、queue が空になった最新状態でガードをやり直す — 正常系
-/// (`on_all_states_from_child` 末尾) とまったく同じ扱い。
+/// 応答が来なくても、閾値までは待つ (重い処理の途中の host を見限らない)。
 #[test]
-fn hang_during_save_and_quit_reasks_the_guard() {
+fn a_slow_host_is_not_given_up_before_the_timeout() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("proj.daw");
-
     let (mut app, _rx) = build_app();
     load_instrument(&mut app);
-    app.cur.song_doc.file_path = Some(path.clone());
+    app.cur.song_doc.file_path = Some(dir.path().join("proj.daw"));
     app.cur.song_doc.normalize(|_| {});
     app.handle_event(AppEvent::Quit(QuitRequest::USER));
-
-    // 「保存して終了」: plugin 有りなので state 取得待ちの非同期保存 (round-trip in flight)。
     app.handle_event(AppEvent::DirtyGuardSave);
-    assert!(!app.cur.pipc.pending_state_queue.is_empty(), "save round-trip in flight");
-    assert_eq!(
-        app.ui_ephemeral.guard_after_save,
-        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) }),
-        "quit-after-save intent pending"
-    );
-
-    // 閾値前は何もしない (slow render / busy host を誤って中止しない)。
     app.poll_state_roundtrip_watchdog(Instant::now() + Duration::from_secs(5));
-    assert!(
-        !app.cur.pipc.pending_state_queue.is_empty(),
-        "watchdog must not fire before the timeout"
-    );
-    assert_eq!(
-        app.ui_ephemeral.guard_after_save,
-        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) }),
-        "intent intact before timeout"
-    );
+    assert!(!app.cur.pipc.pending_state_queue.is_empty());
+    let waits = GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) };
+    assert_eq!(app.ui_ephemeral.guard_after_save, Some(waits));
+}
 
-    // 応答が来ないまま閾値超過 → watchdog 発火で脱出。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Answer {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// 終了の確認が出た所の、窓でも曲でも作業した app。`hung` = host が固まっている (`false` = 居ない)。
+fn asked_on_quit(data: &std::path::Path, saved: Option<&std::path::Path>, hung: bool) -> AppData {
+    let (mut app, _rx) = build_app();
+    app.ui_prefs.app_dirs = Some(common::app_dirs::AppDirs::under(data.to_path_buf()));
+    load_instrument(&mut app);
+    let device_id = app.cur.song_doc.song().tracks[0].plugins().next().expect("synth").id;
+    if let Some(path) = saved {
+        app.cur.song_doc.file_path = Some(path.to_path_buf());
+        app.handle_event(AppEvent::Save);
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates {
+            project: app.pk(),
+            request: app.awaited_state_request(),
+            entries: Vec::new(),
+        }));
+    }
+    app.edit_song(|song| song.bpm = 133.0);
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginStateChanged { device: app.dev(device_id) }));
+    if !hung {
+        app.ipc.plugin_tx = None;
+    }
+    app.handle_event(AppEvent::Quit(QuitRequest::USER));
     app.poll_state_roundtrip_watchdog(far_future());
-    assert!(
-        app.cur.pipc.pending_state_queue.is_empty(),
-        "stale state-request queue cleared by watchdog"
-    );
-    assert!(
-        app.ui_ephemeral.guard_after_save.is_none(),
-        "stuck quit-after-save action is no longer pending on the round-trip"
-    );
-    assert!(!app.shutdown.is_shutting_down(), "watchdog does not silently quit");
-    assert_eq!(
-        app.ui_ephemeral.dirty_guard,
-        Some(DirtyGuardAction::Quit(QuitRequest::USER)),
-        "quit intent survives: the guard is re-asked with the current (unsaved) state"
-    );
-    assert!(!path.exists(), "nothing saved (host never returned state)");
+    assert_eq!(app.ui_ephemeral.dirty_guard, Some(DirtyGuardAction::Quit(QuitRequest::USER)), "聞く");
+    app
+}
 
-    // 「保存せず終了」 を選べば、 hang した host を待たずに抜けられる。
-    app.handle_event(AppEvent::DirtyGuardDiscard);
-    assert!(app.shutdown.is_draining(), "discard quits without waiting for the hung host");
-    assert!(app.ui_ephemeral.dirty_guard.is_none(), "modal closed");
+/// plugin host が固まっていても居なくても、「保存して終了」で、曲を失わずに 1 度で終われる。設定が古いことは、次の起動で
+/// 知らせる。取りやめれば、そのまま残る。
+#[test]
+fn a_dead_plugin_host_never_costs_the_song_on_quit() {
+    for hung in [true, false] {
+        for has_file in [true, false] {
+            for answer in [Answer::Save, Answer::Discard, Answer::Cancel] {
+                let case = format!("hung {hung}, file {has_file}, {answer:?}");
+                let dir = tempfile::tempdir().unwrap();
+                let (data, path) = (dir.path().join("data"), dir.path().join("proj").join("proj.daw"));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let mut app = asked_on_quit(&data, has_file.then_some(&path), hung);
+                let bpm = |path: &std::path::Path| common::project::load_project(path).ok().map(|p| p.song.bpm);
+                match answer {
+                    Answer::Save => save_and_quit(&mut app, &path, has_file),
+                    Answer::Discard => app.handle_event(AppEvent::DirtyGuardDiscard),
+                    Answer::Cancel => app.handle_event(AppEvent::DirtyGuardCancel),
+                }
+                assert_eq!(app.shutdown.is_shutting_down(), answer != Answer::Cancel, "{case}");
+                let written = match answer {
+                    Answer::Save => Some(133.0),
+                    _ => has_file.then_some(120.0),
+                };
+                assert_eq!(bpm(&path), written, "{case}");
+                assert_eq!(app.cur.song_doc.song().bpm, 133.0, "{case}");
+                app.poll_shutdown();
+
+                let (mut next, _rx) = build_app();
+                next.ui_prefs.app_dirs = app.ui_prefs.app_dirs.clone();
+                next.reopen_held_over_docs();
+                let told = &next.ui_ephemeral.status_message;
+                assert_eq!(told.contains("proj") && told.contains("応答しなかった"), answer == Answer::Save, "{case}: {told}");
+            }
+        }
+    }
+}
+
+/// 「保存して終了」と答えて、保存先が要れば選び、host の応答を待ち切る。
+fn save_and_quit(app: &mut AppData, path: &std::path::Path, has_file: bool) {
+    if has_file {
+        app.handle_event(AppEvent::DirtyGuardSave);
+    } else {
+        // 保存先のダイアログを開いた後の形 (本物は開かない)。
+        let action = app.ui_ephemeral.dirty_guard.take().expect("asked");
+        let key = app.pk();
+        let request = app.ui_ephemeral.save_as_dialog.press(key, &mut app.ui_ephemeral.status_message).expect("dialog");
+        app.ui_ephemeral.guard_after_save = Some(GuardAfterSave { project: key, action });
+        app.handle_event(AppEvent::SaveAsResolved { request, path: Some(path.to_path_buf()), overwrite_asked: false });
+    }
+    app.poll_state_roundtrip_watchdog(far_future());
 }
 
 /// Deferred edit (track 削除) の round-trip 中に host が hang し、 さらにその間に
@@ -224,9 +261,9 @@ fn watchdog_suppressed_during_export_then_fires_after() {
 /// review finding #2: plugin host が居ない (crash 後 respawn 断念で plugin_tx=None) のに
 /// song に plugin が在る degraded 状態で Save すると、 旧実装は届かない RequestAllStates に
 /// 30s 武装してから中止していた。 host 不在は dispatch 時点で分かるので、 30s 待たず
-/// **即** round-trip を破棄して脱出する。
+/// **即** round-trip を破棄し、最後に受け取った設定で書く。
 #[test]
-fn roundtrip_with_no_plugin_host_aborts_immediately() {
+fn saving_without_a_plugin_host_writes_the_last_settings_immediately() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("proj.daw");
 
@@ -244,8 +281,8 @@ fn roundtrip_with_no_plugin_host_aborts_immediately() {
         app.cur.pipc.pending_state_queue.is_empty(),
         "no doomed round-trip is armed when there is no host to answer"
     );
-    assert!(!app.ui_ephemeral.status_message.is_empty(), "user is notified immediately");
-    assert!(!path.exists(), "save did not complete (no plugin states available)");
+    assert!(app.ui_ephemeral.status_message.contains("最後に受け取った設定で保存しました"), "{}", app.ui_ephemeral.status_message);
+    assert!(path.exists() && !app.cur.song_doc.is_dirty());
 
     // 以後もガードは生きている (恒久ロックしない)。
     app.cur.song_doc.normalize(|_| {});

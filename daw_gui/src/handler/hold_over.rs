@@ -21,11 +21,17 @@ use crate::state::{AppData, ProjectState};
 pub(crate) enum QuitHold {
     #[default]
     Undecided,
-    /// 保存を聞かずに次の起動へ持ち越す。
-    Held,
+    /// 保存を聞かずに次の起動へ持ち越す。`fetches` = そのために plugin の設定を取り直した回数。
+    Held { fetches: u8 },
     /// 持ち越しを書けなかった・プラグインの設定を取れなかった。このタブは確認モーダルで聞く。
     Failed,
+    /// 「保存して終了」で保存したが、plugin host が答えず、最新の設定は入っていない。もう聞かずに終わり、次の起動で
+    /// 知らせる ([`AppData::quit_notes`])。
+    SavedWithOldSettings,
 }
+
+/// 持ち越しのために設定を取り直す回数の上限 (取り直すたびに変わる・受け取りの途中の plugin)。
+const MAX_FETCHES: u8 = 3;
 
 /// plugin の state の応答を待つ間の status (応答はふつう数 ms。host が詰まっていると watchdog まで待つので、
 /// 終了が効いていないように見せない)。
@@ -44,17 +50,24 @@ impl AppData {
     /// このタブは持ち越すと決まっているか (決めた後に保存された / clean に戻ったものは外れる)。
     #[must_use]
     pub(crate) fn is_held_over(ps: &ProjectState) -> bool {
-        ps.pipc.quit_hold == QuitHold::Held && ps.song_doc.file_path.is_none() && ps.song_doc.is_dirty()
+        matches!(ps.pipc.quit_hold, QuitHold::Held { .. }) && ps.song_doc.file_path.is_none() && ps.song_doc.is_dirty()
+    }
+
+    /// 「保存して終了」で保存し終えていて、終了の前にもう聞かないタブか。
+    #[must_use]
+    pub(crate) fn is_saved_with_old_settings(ps: &ProjectState) -> bool {
+        ps.pipc.quit_hold == QuitHold::SavedWithOldSettings && !ps.song_doc.is_song_dirty()
     }
 
     /// 終了の確認の中で、未保存の Untitled に当たった ([`Self::request_guarded_action`])。聞かずに持ち越すと
     /// 決めて終了を続ける。plugin があれば、先に state を取り直す (保存と同じ — 窓の中の変更は Song に入って
-    /// おらず、変更を報告しない plugin もある)。応答の後で待ち行列の再評価がここへ戻る。取り直しは 1 回の
-    /// 終了につき 1 度だけで、窓で変えた設定を取れなければ、保存済みのプロジェクトと同じく聞く。
+    /// おらず、変更を報告しない plugin もある)。応答の後で待ち行列の再評価がここへ戻る。その間に変わった分は
+    /// 取り直し、それでも窓で変えた設定を取れなければ、保存済みのプロジェクトと同じく聞く。
     pub(crate) fn hold_over_on_quit(&mut self, action: DirtyGuardAction) {
-        let first = self.cur.pipc.quit_hold == QuitHold::Undecided;
-        self.cur.pipc.quit_hold = QuitHold::Held;
-        if first && self.ipc.plugin_tx.is_some() && !self.export_or_analysis_busy() && self.song_has_plugin() {
+        let fetches = if let QuitHold::Held { fetches } = self.cur.pipc.quit_hold { fetches } else { 0 };
+        let due = fetches == 0 || (fetches < MAX_FETCHES && self.cur.song_doc.plugin_edits.any_wants_autosave());
+        self.cur.pipc.quit_hold = QuitHold::Held { fetches: fetches + 1 };
+        if due && self.ipc.plugin_tx.is_some() && !self.export_or_analysis_busy() && self.song_has_plugin() {
             self.cur.pipc.guard_pending_action = Some(action);
             self.ui_ephemeral.status_message = FETCHING_PLUGIN_STATE.into();
             self.request_plugin_state_for_autosave();
@@ -111,10 +124,31 @@ impl AppData {
         {
             tracing::warn!(error = ?e, "failed to write the held-over list");
         }
+        self.write_quit_notes();
         if !ids.is_empty() {
             tracing::info!(count = ids.len(), "held unsaved projects over to the next launch");
         }
         true
+    }
+
+    /// 設定が古いまま保存して終わる曲を、次の起動で知らせるために書く。
+    fn write_quit_notes(&mut self) {
+        let mut notes = Vec::new();
+        self.for_each_tab(|app| {
+            if Self::is_saved_with_old_settings(&app.cur)
+                && let Some(names) = app.unsaved_plugin_names()
+            {
+                notes.push(format!(
+                    "「{}」は、前回の終了のときにプラグインが応答しなかったので、最後に受け取った設定で保存してあります: {names}",
+                    Self::tab_label(&app.cur)
+                ));
+            }
+        });
+        if let Some(dir) = self.ui_prefs.app_dirs.as_ref().map(|d| d.recovery_dir())
+            && let Err(e) = common::recovery::write_quit_notes(&dir, &notes)
+        {
+            tracing::warn!(error = ?e, ?notes, "failed to write the notes for the next launch");
+        }
     }
 
     /// アクティブなタブの中身を、その文書の recovery file へ呼んだスレッドで書き切る。
@@ -131,7 +165,7 @@ impl AppData {
 
     /// 起動時: 前回の終了で持ち越した未保存のプロジェクトを、聞かずにタブへ開き直す (並び順のまま)。
     /// 中身は復旧と同じ経路 ([`Self::restore_recovery`]) で開くので、未保存の印が付き、控えも残る。
-    /// 開けなかったものは復旧の一覧に残る。
+    /// 開けなかったものは復旧の一覧に残る。前回の終了の知らせもここで出す。
     pub fn reopen_held_over_docs(&mut self) {
         let Some(dir) = self.ui_prefs.app_dirs.as_ref().map(|d| d.recovery_dir()) else {
             return;
@@ -156,6 +190,9 @@ impl AppData {
         // 開けなかったものがあれば、その理由 (`restore_recovery` の status) を残す。
         if reopened > 0 && failed == 0 {
             self.set_status_beside_takes(format!("前回保存しなかったプロジェクトを開き直しました ({reopened} 件)"));
+        }
+        for note in common::recovery::take_quit_notes(&dir) {
+            self.append_status(&note);
         }
     }
 }

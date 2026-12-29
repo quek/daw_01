@@ -1253,9 +1253,8 @@ impl AppData {
     }
 
     /// ガードモーダルで「保存して続行」 を選んだ処理。 save を発行し:
-    /// - 同期保存が済んだ (plugin 無し / 既存 path) → 即 `action` を実行
-    /// - plugin state 取得待ちで非同期保存が enqueue された → `guard_after_save`
-    ///   を立て、 `on_all_states_from_child` の完了で `action` を実行する
+    /// - 保存先がある → `guard_after_save` を立て、 保存が済んだところ (`finish_save`。plugin state の取得を待つなら
+    ///   その後) で `action` を実行する
     /// - 新規 project で Save As ダイアログが非同期に開いた → `guard_after_save`
     ///   を立て、 答えの保存が済んだところ (`finish_save`) で実行する
     /// - Save As ダイアログをキャンセルした (保存されず pending も無い) →
@@ -1265,12 +1264,20 @@ impl AppData {
             return;
         };
         self.end_param_recordings();
+        let guard = GuardAfterSave { project: self.cur.key, action };
+        if self.cur.song_doc.file_path.is_some() {
+            // その場で書き終えることもある (plugin が無い・plugin host が居ない)。続きは `finish_save` が実行する。
+            self.ui_ephemeral.guard_after_save = Some(guard);
+            self.action_save();
+            if !self.has_pending_save() {
+                self.drop_guard_of_cur();
+            }
+            return;
+        }
         self.action_save();
-        if !self.cur.song_doc.is_dirty() {
-            self.perform_guard_action(action);
-        } else if self.has_pending_save() || self.ui_ephemeral.save_as_dialog.waiting_for(&self.cur.key) {
+        if self.ui_ephemeral.save_as_dialog.waiting_for(&self.cur.key) {
             // 保存先の選択を取り消したら `on_save_as_resolved` がこの保留を捨てる。
-            self.ui_ephemeral.guard_after_save = Some(GuardAfterSave { project: self.cur.key, action });
+            self.ui_ephemeral.guard_after_save = Some(guard);
         }
     }
 
@@ -1360,10 +1367,7 @@ impl AppData {
             tracing::warn!(
                 "plugin host unavailable; aborting state round-trip immediately (no host to answer)"
             );
-            self.abort_state_roundtrip();
-            self.ui_ephemeral.status_message =
-                "プラグインホストが応答しないため保存/操作を中止しました（オートセーブは保持されています）"
-                    .into();
+            self.abort_state_roundtrip_of_user();
             return;
         }
         if !self.pin_front_history_jump() {
@@ -1424,6 +1428,8 @@ impl AppData {
     /// (`poll_state_roundtrip_watchdog`) / そもそも host が居ない
     /// (`dispatch_front_state_request` の不在検知) ときの共通脱出口。
     ///
+    /// 待っていた保存は、最後に受け取った設定で書く ([`Self::save_with_last_settings`]。「保存して終了」はそのまま終わる)。
+    ///
     /// stale な `pending_state_queue` をクリアし、 round-trip 完了待ちで保留して
     /// いたダーティーガード操作 (`guard_after_save` / `guard_pending_action`) を
     /// **実行せず破棄** する。 クリアしないと `enqueue_state_request` の `was_idle`
@@ -1436,10 +1442,8 @@ impl AppData {
     /// ため (autosave があるのでデータ自体は失われない)。
     ///
     /// (r.md #61) ただし **終了 (`Quit`) だけは意図を捨てずに再評価する**。
-    /// 旧実装は Quit も黙って捨てていたので、「保存して終了」の途中で
-    /// plugin host が死ぬと warn ログ 1 行だけ残して終了意図が消え、
-    /// ユーザーからは「✕ が効かなかった」ようにしか見えなかった。かといって
-    /// そのまま終了させるのも誤り — 保存が成立していないので未保存変更を失う。
+    /// 旧実装は Quit も黙って捨てていたので、ユーザーからは「✕ が効かなかった」ようにしか
+    /// 見えなかった。かといってそのまま終了させるのも誤り — 未保存の変更を失う。
     /// 正しいのは「queue が空になった最新状態でガードをやり直す」ことで、これは
     /// `on_all_states_from_child` 末尾の正常系とまったく同じ扱い。
     pub(crate) fn abort_state_roundtrip(&mut self) {
@@ -1512,13 +1516,17 @@ impl AppData {
             elapsed_s = now.saturating_duration_since(since).as_secs(),
             "plugin-state round-trip stalled past watchdog timeout; aborting (host hang?)"
         );
-        let user_waiting = self.cur.pipc.pending_state_queue.iter().any(|r| !r.is_background());
-        self.abort_state_roundtrip();
-        if user_waiting {
-            self.ui_ephemeral.status_message =
-                "プラグインが応答しないため保存/操作を中止しました（オートセーブは保持されています）"
-                    .into();
+        self.abort_state_roundtrip_of_user();
+    }
+
+    /// [`Self::abort_state_roundtrip`] に、ユーザーの操作を中止したことの知らせを付けたもの (保存は中止しない —
+    /// [`Self::save_with_last_settings`])。
+    fn abort_state_roundtrip_of_user(&mut self) {
+        let cancels = |r: &PendingStateRequest| !r.is_background() && !matches!(r, PendingStateRequest::Save { .. });
+        if self.cur.pipc.pending_state_queue.iter().any(cancels) {
+            self.ui_ephemeral.status_message = "プラグインが応答しないため操作を中止しました".into();
         }
+        self.abort_state_roundtrip();
     }
 
     /// project save の trigger。 plugin がある場合は plugin_host から

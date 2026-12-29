@@ -959,7 +959,10 @@ fn バイパスした楽器のパラアウトは黙る() {
     let host = Host::start(&s.song, &DeviceLatencies::new());
     assert!(peak(&host.render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES)) > 0.01, "前提: 鳴っている");
     s.song.for_each_plugin_mut(&mut |p| p.bypassed = true);
+    let id = s.song.all_plugins().next().unwrap().id;
+    let ran = host.seen(id).len();
     assert_eq!(peak(&host.render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES)), 0.0);
+    assert_eq!(host.seen(id).len(), ran, "書き出しでは、鳴り止ませるためにも回さない (固まると、書き出しが失敗する)");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

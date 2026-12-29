@@ -816,6 +816,7 @@ impl ProjectRt {
         let native_io = NativeIo {
             sc_listen: self.shared.sc_listen_device.load(Ordering::Acquire),
             delta: std::array::from_fn(|k| self.shared.delta_devices[k].load(Ordering::Acquire)),
+            rings_bypassed: true,
             ..NativeIo::default()
         };
         let master_gain = f32::from_bits(self.shared.master_gain.load(Ordering::Relaxed));

@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::protocol::{PluginCommand, PluginEvent, ProjectKey, SlotState, WindowEdits};
+use common::protocol::{DeviceAddr, PluginCommand, PluginEvent, ProjectKey, SlotState, WindowEdits};
 
 use daw_gui::app::{AppData, AppEvent, DirtyGuardAction};
 use daw_gui::event_tabs::TabEvent;
@@ -319,6 +319,91 @@ fn 持ち越して終わるのは_窓で変えた設定を取れたときだけ(
         assert_eq!(app.shutdown.is_shutting_down(), !asks, "{case}");
         assert_eq!(app.ui_ephemeral.dirty_guard.is_some(), asks, "{case}");
         assert_eq!(app.ui_ephemeral.status_message.contains("持ち越せません"), asks, "{case}");
+    }
+    daw_gui::autosave_writer::writer().wait_idle();
+}
+
+/// 1 つ目のタブが未保存の Untitled (plugin 入り)、2 つ目が保存済みで変更のある曲。終了すると、1 つ目は持ち越すと決まり、
+/// 2 つ目で聞かれている。
+fn held_over_beside_an_asking_tab(data: &Path) -> (AppData, tokio::sync::mpsc::UnboundedReceiver<PluginCommand>, ProjectKey, u64) {
+    let (mut app, plugin_rx, device_id) = plugin_just_loaded();
+    app.ui_prefs.app_dirs = Some(common::app_dirs::AppDirs::under(data.to_path_buf()));
+    respond(&mut app, device_id, &[1]);
+    let first = app.pk();
+    app.handle_event(AppEvent::Tab(TabEvent::New));
+    app.cur.song_doc.file_path = Some(data.join("saved.daw"));
+    app.edit_song(|song| song.bpm = 99.0);
+    app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    respond_to(&mut app, first, device_id, &[2], UNTOUCHED);
+    assert!(matches!(app.ui_ephemeral.dirty_guard, Some(DirtyGuardAction::Quit(_))) && app.pk() != first, "2 つ目で聞く");
+    (app, plugin_rx, first, device_id)
+}
+
+/// 持ち越すと決めた後、ほかのタブの確認が出ている間に窓で変えた設定も、取り直してから終わる。
+#[test]
+fn 持ち越すと決めた後の窓での変更も_取り直してから終わる() {
+    let data = tempfile::tempdir().unwrap();
+    let (mut app, mut plugin_rx, first, device_id) = held_over_beside_an_asking_tab(data.path());
+    drain(&mut plugin_rx);
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginStateChanged { device: DeviceAddr::new(first, device_id) }));
+    app.handle_event(AppEvent::DirtyGuardDiscard);
+    assert!(!app.shutdown.is_shutting_down());
+    assert_eq!(requests(&drain(&mut plugin_rx)), 1);
+    respond_to(&mut app, first, device_id, &[3], UNTOUCHED);
+    assert!(app.shutdown.is_shutting_down());
+    let state = app.tab(first).unwrap().song_doc.song().tracks[0].plugins().next().unwrap().state.clone();
+    assert_eq!(state.as_deref(), Some(&[3u8][..]));
+}
+
+/// 終了をやめたら、その後の自動保存の時間切れは、終了とは関係ない。
+#[test]
+fn 終了をやめた後の自動保存は_持ち越しの話をしない() {
+    let data = tempfile::tempdir().unwrap();
+    let (mut app, _plugin_rx, first, device_id) = held_over_beside_an_asking_tab(data.path());
+    app.handle_event(AppEvent::DirtyGuardCancel);
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(first)));
+    plugin_edited(&mut app, device_id);
+    app.cur.song_doc.last_autosave = Instant::now().checked_sub(Duration::from_secs(61)).expect("uptime > 61s");
+    app.maybe_autosave();
+    app.poll_state_roundtrip_watchdog(Instant::now() + Duration::from_secs(120));
+    assert!(!app.ui_ephemeral.status_message.contains("持ち越せません"), "{}", app.ui_ephemeral.status_message);
+    daw_gui::autosave_writer::writer().wait_idle();
+}
+
+/// 設定を集めている間にまた変わったら、取れなかったとはみなさず、取り直す。変わり続けるなら、聞く。
+#[test]
+fn 終了の途中に変わった設定は取り直す() {
+    for (changes, asks) in [(1, false), (10, true)] {
+        let data = tempfile::tempdir().unwrap();
+        let (mut app, _plugin_rx, device_id) = plugin_just_loaded();
+        app.ui_prefs.app_dirs = Some(common::app_dirs::AppDirs::under(data.path().to_path_buf()));
+        respond(&mut app, device_id, &[1]);
+        app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        for _ in 0..changes {
+            if app.awaited_state_request() == 0 {
+                break;
+            }
+            plugin_edited(&mut app, device_id);
+            respond(&mut app, device_id, &[2]);
+        }
+        if !asks {
+            respond(&mut app, device_id, &[3]);
+        }
+        assert_eq!((app.shutdown.is_shutting_down(), app.ui_ephemeral.dirty_guard.is_some()), (!asks, asks), "{changes}");
+    }
+}
+
+/// 自動保存のときにまだ受け取れていない編集は、次の回に取り直す (諦めるのは、返せないと答えた物だけ)。
+#[test]
+fn autosave_は受け取りの途中の編集を次の回に取り直す() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, mut plugin_rx, device_id) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
+    plugin_edited(&mut app, device_id);
+    for _ in 0..2 {
+        app.cur.song_doc.last_autosave = Instant::now().checked_sub(Duration::from_secs(61)).expect("uptime > 61s");
+        app.maybe_autosave();
+        assert_eq!(requests(&drain(&mut plugin_rx)), 1);
+        respond_left(&mut app, device_id, 0);
     }
     daw_gui::autosave_writer::writer().wait_idle();
 }

@@ -1098,6 +1098,7 @@ fn run_worker(
                 &transport,
             )
         }));
+        let answered = matches!(process_result, Ok(Ok(_)));
         let process_ok = match process_result {
             Ok(Ok(true)) => true,
             Ok(Ok(false)) => {
@@ -1133,6 +1134,11 @@ fn run_worker(
         if let Some(plane) = snapshot.metrics.as_deref() {
             plane.set_us(entry.metric_slot, proc_us);
         }
+        if answered {
+            // param の event は per-worker の SPSC ring へ (alloc/lock/syscall なし、 満杯時 drop)。失敗と答えた回の分も読む:
+            // 使えないのは音の buffer だけで、つまみを離した知らせを落とすと「掴んだまま」になる。
+            drain_param_events(plugin, device, &mut param_scratch, |ev| outbox.params.push(ev));
+        }
         if process_ok {
             // Copy output audio into the shmem.
             if let Some(out_l) = plugin.output_buffer(0) {
@@ -1162,8 +1168,6 @@ fn run_worker(
             // Drain plugin output events back into the shmem.
             events_out.clear();
             plugin.drain_out_notes_into(&mut events_out);
-            // param の event は per-worker の SPSC ring へ (alloc/lock/syscall なし、 満杯時 drop)。
-            drain_param_events(plugin, device, &mut param_scratch, |ev| outbox.params.push(ev));
             pd.n_events_out = 0;
             for tev in &events_out {
                 if pd.n_events_out as usize >= common::process_data::MAX_EVENTS {
@@ -1467,9 +1471,10 @@ mod tests {
         }
     }
 
-    /// 0.5 を出す half。`true` の間は失敗する。`1` = 休まされた回数、`2` = 処理した回数。
+    /// 0.5 を出す half。`true` の間は失敗する。`1` = 休まされた回数、`2` = 処理した回数。`3` が `true` の間は、param 7 を
+    /// 離したうえで、失敗と答える。
     #[derive(Clone, Default)]
-    struct ToneHalf(Arc<AtomicBool>, Arc<AtomicU64>, Arc<AtomicU64>);
+    struct ToneHalf(Arc<AtomicBool>, Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicBool>);
     impl crate::plugin_instance::AudioProcessorHalf for ToneHalf {
         fn process(
             &mut self,
@@ -1482,7 +1487,10 @@ mod tests {
         ) -> Result<bool> {
             anyhow::ensure!(!self.0.load(Ordering::SeqCst), "失敗");
             self.2.fetch_add(1, Ordering::SeqCst);
-            Ok(true)
+            Ok(!self.3.load(Ordering::SeqCst))
+        }
+        fn drain_out_param_releases_into(&mut self, out: &mut Vec<u32>) {
+            out.extend(self.3.load(Ordering::SeqCst).then_some(7));
         }
         fn rest(&mut self) {
             self.1.fetch_add(1, Ordering::SeqCst);
@@ -1508,7 +1516,8 @@ mod tests {
         registry.attach_metrics(&format!("{tag}_m")).expect("attach");
         let inbox = registry.attach_workers(1).pop().expect("inbox");
         let half = ToneHalf::default();
-        let ToneHalf(fails, rests, blocks) = half.clone();
+        let ToneHalf(fails, rests, blocks, refuses) = half.clone();
+        let outbox = Arc::new(WorkerOutbox::default());
         let mut pd = Box::new(common::process_data::ProcessData::empty());
         pd.frames = 64;
         let pd_ptr = &raw mut *pd;
@@ -1516,8 +1525,9 @@ mod tests {
         registry_insert(&registry, TOKEN, entry);
         let worker = {
             let (bridge, shutdown, wake, done) = (Arc::clone(&bridge), Arc::clone(&shutdown), Arc::clone(&wake), Arc::clone(&done));
+            let outbox = Arc::clone(&outbox);
             std::thread::spawn(move || {
-                run_worker(0, 1, bridge, shutdown, inbox, Arc::new(DispatchCounter::new()), &wake, &done, Arc::new(WorkerOutbox::default()));
+                run_worker(0, 1, bridge, shutdown, inbox, Arc::new(DispatchCounter::new()), &wake, &done, outbox);
             })
         };
         let run = || bridge.bridge().channels[0].dispatch(1, TOKEN, &wake, &done, Duration::ZERO, 5_000);
@@ -1525,6 +1535,11 @@ mod tests {
         fails.store(true, Ordering::SeqCst);
         assert_eq!(run(), DispatchOutcome::Skipped, "失敗した");
         fails.store(false, Ordering::SeqCst);
+        refuses.store(true, Ordering::SeqCst);
+        assert_eq!(run(), DispatchOutcome::Skipped, "失敗と答えた");
+        let released = outbox.params.pop().expect("つまみを離した知らせは、失敗と答えた回の物でも届く");
+        assert!(matches!(released.kind, RtParamKind::Release) && released.param_id == 7);
+        refuses.store(false, Ordering::SeqCst);
         assert_eq!(run(), DispatchOutcome::Done);
         let before = blocks.load(Ordering::SeqCst);
         let load = |set: Option<u32>| {

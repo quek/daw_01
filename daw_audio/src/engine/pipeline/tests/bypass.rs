@@ -165,6 +165,21 @@ fn 押したままのノートがある間は_無音でも休ませない() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// バイパス中に処理に失敗し続けるプラグインも、上限の長さで休ませる。
+#[test]
+fn 処理に失敗し続けても_上限で休ませる() {
+    let dir = bounce_temp_dir("bypass_failing");
+    let (mut p, host, song) = half_a_second_in("bypass_failing", &dir, true);
+    bypass(&mut p, &song, true);
+    host.set_away(true);
+    p.listen(BLOCKS_PER_SEC * 31);
+    host.set_away(false);
+    let ran = host.seen(ID).len();
+    p.listen(4);
+    assert_eq!((host.asked(ID), host.seen(ID).len()), (vec![RUN_REST], ran));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 焼き込みの間は、ほかのトラックが曲から外れる。戻ってから解いても、溜めた音は捨てさせる。
 #[test]
 fn 曲から外れていた間も_溜めた音のことを忘れない() {

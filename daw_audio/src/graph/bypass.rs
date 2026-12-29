@@ -68,6 +68,9 @@ pub(super) fn ring_out(device_id: u64, voices: &mut VoiceTable, rings: bool, not
         entry.life.set(Life::Resting);
     }
     let Some((entry, lease, ws)) = usable_plugin(ctx, device_id) else { return mute_aux_outs(ctx, device_id) };
+    if !ctx.native.rings_bypassed {
+        return mute_aux_outs(ctx, device_id);
+    }
     let (frames, quiet) = match entry.life.get() {
         Life::Resting => return mute_aux_outs(ctx, device_id),
         Life::Playing => (0, 0),
@@ -98,6 +101,8 @@ pub(super) fn ring_out(device_id: u64, voices: &mut VoiceTable, rings: bool, not
     }
     if !dispatch_bounded(lease, ws, entry) {
         voices.unheard();
+        // 処理に失敗し続ける plugin も、上限で休ませる。
+        entry.life.set(Life::Ringing { frames: frames + n, quiet });
         return;
     }
     for ev in &pd.events_out[..(pd.n_events_out as usize).min(pd.events_out.len())] {

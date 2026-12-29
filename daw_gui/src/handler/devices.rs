@@ -1191,7 +1191,9 @@ impl AppData {
             self.ui_ephemeral.status_message = msg;
         }
         if autosave {
-            self.cur.song_doc.plugin_edits.give_up(plugin_edits, &missed);
+            // 受け取りの途中の物 (`WindowEdits::Left`) は、次の回に取り直す。
+            let broken = states.iter().filter(|s| s.error.is_some()).map(|s| s.device_id).collect();
+            self.cur.song_doc.plugin_edits.give_up(plugin_edits, &broken);
         }
         let failed = !failed.is_empty();
         let Some(req) = self.cur.pipc.pending_state_queue.pop_front() else {
@@ -1222,7 +1224,7 @@ impl AppData {
                     *status = if failed { format!("{status} / {late}") } else { late };
                 }
                 let digest = PluginStateDigest::of(&states);
-                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest };
+                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest, unanswered: false };
                 self.finish_save(snapshot, path, snap_epoch, Some(saved));
             }
             PendingStateRequest::Baseline => self.finish_plugin_state_baseline(&states),

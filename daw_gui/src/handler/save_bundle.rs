@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 
 use common::model::Song;
 
-use crate::handler::plugin_dirty::SavedPluginState;
+use crate::app_types::DirtyGuardAction;
+use crate::handler::hold_over::QuitHold;
+use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState};
 use crate::media_bundle::{self, TransferFailure};
 use crate::state::*;
 
@@ -197,12 +199,13 @@ impl AppData {
         }
         // r.md #160: plugin の中身は、state を取り直す要求を送った時点までがファイルに入った。往復の間に
         // 報告された変更は入っている保証が無いので降ろさない (下の再保存 loop / 次の保存が確定する)。
-        let mut plugins_missed = false;
+        let (mut plugins_missed, mut unanswered) = (false, false);
         match plugin_state {
             Some(saved) => {
                 let edits = &mut self.cur.song_doc.plugin_edits;
                 edits.mark_saved(saved.through_edits, &saved.missed);
                 plugins_missed = saved.missed.iter().any(|&id| edits.is_unsaved(id));
+                unanswered = saved.unanswered;
                 self.rebase_plugin_state_on_save(saved.digest);
             }
             None => self.cur.song_doc.plugin_edits.mark_all_saved(),
@@ -231,6 +234,14 @@ impl AppData {
         }
         // 運べなかった媒体は、 掃除の報告より優先して出す (文書が未保存のまま残る理由)。
         Self::report_transfer_failures(&failures, &mut self.ui_ephemeral.status_message);
+        if unanswered {
+            let names = self.unsaved_plugin_names().map(|names| format!(": {names}")).unwrap_or_default();
+            let note = format!("プラグインが応答しないので、最後に受け取った設定で保存しました{names}");
+            if failures.is_empty() {
+                self.ui_ephemeral.status_message.clear();
+            }
+            self.append_status(&note);
+        }
         // PR6: migration (直上の normalize) で audio_sources の path が
         // `Absolute(import_cache)` → `ProjectRelative(samples/)` に書き換わり、
         // project_dir も新たに確定した (file_path は上で path に設定済)。
@@ -247,7 +258,14 @@ impl AppData {
         // を実行する。 save 成功が分かるこの場所で判定するので、 失敗時の無限
         // 再保存ループに陥らない。
         if self.guard_waits_for_cur() {
-            if !failures.is_empty() || plugins_missed {
+            let quits = matches!(&self.ui_ephemeral.guard_after_save, Some(g) if matches!(g.action, DirtyGuardAction::Quit(_)));
+            if failures.is_empty() && plugins_missed && unanswered && quits {
+                // 待っても取れないので、終われなくしない。設定が古いことは次の起動で知らせる。
+                self.cur.pipc.quit_hold = QuitHold::SavedWithOldSettings;
+                if let Some(guard) = self.ui_ephemeral.guard_after_save.take() {
+                    self.perform_guard_action(guard.action);
+                }
+            } else if !failures.is_empty() || plugins_missed {
                 // 媒体を運び切れなかった・plugin の設定が取れなかった: 保留操作 (終了 / タブを閉じる) を実行すると、 bundle に入っていないまま気付かずに終わる。
                 // 再保存しても同じ理由で失敗し続けるので、 保存失敗と同じく保留を捨てる。
                 self.drop_guard_of_cur();
@@ -257,6 +275,22 @@ impl AppData {
                 self.perform_guard_action(guard.action);
             }
         }
+    }
+
+    /// plugin host が答えない・居ないときの保存: 曲の変更を失わないよう、最後に受け取った設定 (無ければ、開いたときの
+    /// 設定) で `path` に書く。live の Song は応答のたびに書き戻すので、前に保存したファイルの設定より古くはならない。
+    pub(crate) fn save_with_last_settings(&mut self, path: PathBuf) {
+        if self.ipc.plugin_tx.is_some() {
+            self.count_as_changed();
+        }
+        let saved = SavedPluginState {
+            missed: self.cur.song_doc.song().all_plugins().map(|p| p.id).collect(),
+            through_edits: self.cur.song_doc.plugin_edits.last(),
+            digest: PluginStateDigest::default(),
+            unanswered: true,
+        };
+        let snapshot = Box::new(self.song_to_save());
+        self.finish_save(snapshot, path, self.cur.song_doc.edit_epoch(), Some(saved));
     }
 
     /// live + undo / redo 全段が bundle 内に持つ参照 (project-relative)。
