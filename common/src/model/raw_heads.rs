@@ -106,8 +106,7 @@ impl Clip {
 
 /// 同じ take の、同じ並べ方の event か。
 fn on_same_line(a: &AudioEvent, b: &AudioEvent) -> bool {
-    let take = |e: &AudioEvent| (e.take_key(), e.source_id, e.reversed, e.pitch_semitones.to_bits());
-    take(a) == take(b) && (a.take_start_in_clip_beats() - b.take_start_in_clip_beats()).abs() < TOUCH_BEATS
+    TakeId::of(a) == TakeId::of(b) && (a.take_start_in_clip_beats() - b.take_start_in_clip_beats()).abs() < TOUCH_BEATS
 }
 
 fn end_of(e: &AudioEvent) -> f64 {
@@ -172,21 +171,38 @@ fn audio_of(content: &ClipContent) -> Option<&AudioContent> {
 pub struct RawTempos {
     song: TempoMap<'static>,
     cell: TempoMap<'static>,
+    /// 鳴らす時々でテンポが変わりうるか。
+    varies: bool,
 }
 
 impl RawTempos {
     #[must_use]
     pub fn of(song: &Song) -> Self {
         let table = crate::tempo_map::has_tempo_automation(song).then(|| std::rc::Rc::new(crate::tempo_map::TempoMap::from_song(song)));
+        let varies = table.is_some() || song.song_mod_routings.iter().any(|r| r.enabled && r.target == super::AutomationTarget::SongTempo);
         #[allow(clippy::cast_possible_truncation)]
         let flat = table.as_ref().and_then(|t| t.steady_bpm()).map_or(song.bpm.max(1.0), |bpm| bpm as f32);
-        Self { song: TempoMap::with_table(song.bpm.max(1.0), table), cell: TempoMap::constant(flat) }
+        Self { song: TempoMap::with_table(song.bpm.max(1.0), table), cell: TempoMap::constant(flat), varies }
     }
 
     /// クリップを測るテンポ。
     #[must_use]
     pub fn for_clip(&self, is_cell: bool) -> &TempoMap<'static> {
         if is_cell { &self.cell } else { &self.song }
+    }
+
+    /// 2 か所 `a` と `b` で測った間に進む frame。どちらかの場所を覚えていなければ `None`。
+    fn between(&self, a: RawPlace, b: RawPlace) -> Option<f64> {
+        let beats = match (a, b) {
+            (RawPlace::Song { at, rate }, RawPlace::Song { at: to, rate: other })
+            | (RawPlace::Cell { at, rate }, RawPlace::Cell { at: to, rate: other })
+                if rate == other =>
+            {
+                to - at
+            }
+            _ => return None,
+        };
+        self.advance(a, beats)
     }
 
     /// 前に測った場所 `place` から、`beats` 拍で進む frame。場所を覚えていなければ `None`。
@@ -207,6 +223,12 @@ struct TakeId {
     source: super::AudioSourceId,
     reversed: bool,
     pitch: u32,
+}
+
+impl TakeId {
+    fn of(e: &AudioEvent) -> Self {
+        Self { take: e.take_key(), source: e.source_id, reversed: e.reversed, pitch: e.pitch_semitones.to_bits() }
+    }
 }
 
 /// クリップに見えている、元の速さで読む片 1 つ。拍は並びの拍 (アレンジは曲の拍、セルは content の拍)。
@@ -241,7 +263,7 @@ impl Piece {
         Some(Self {
             clip: i,
             event: e.id,
-            take: TakeId { take: e.take_key(), source: e.source_id, reversed: e.reversed, pitch: e.pitch_semitones.to_bits() },
+            take: TakeId::of(e),
             start: origin + head,
             end: origin + end.min(window.1),
             take_start: origin + e.take_start_in_clip_beats(),
@@ -276,17 +298,10 @@ impl Piece {
     /// 前に合わせた時、自分を読み進めた所が `next` の頭だったか。
     fn led_into(&self, next: &Self, was: &RawTempos) -> bool {
         let (Some(a), Some(b)) = (self.anchor, next.anchor) else { return false };
-        let beats = match (a.place, b.place) {
-            (RawPlace::Song { at, rate }, RawPlace::Song { at: to, rate: other })
-            | (RawPlace::Cell { at, rate }, RawPlace::Cell { at: to, rate: other })
-                if rate == other =>
-            {
-                to - at
-            }
-            (RawPlace::Carried { .. }, RawPlace::Carried { follows }) => return follows,
-            _ => return false,
-        };
-        was.advance(a.place, beats).is_some_and(|f| (a.frame + f * self.speed.signum() - b.frame).abs() <= JOIN_TOLERANCE)
+        if let (RawPlace::Carried { .. }, RawPlace::Carried { follows }) = (a.place, b.place) {
+            return follows;
+        }
+        was.between(a.place, b.place).is_some_and(|f| (a.frame + f * self.speed.signum() - b.frame).abs() <= JOIN_TOLERANCE)
     }
 
     fn placed(&self, frame: f64, is_cell: bool) -> RawHead {
@@ -296,6 +311,13 @@ impl Piece {
         let place = if is_cell { RawPlace::Cell { at: self.start, rate } } else { RawPlace::Song { at: self.start, rate } };
         RawHead { event: self.event, beat, frame, place }
     }
+}
+
+/// 錨の無い片 `pieces[0]` の見えている頭の素材を、同じクリップのすぐ後ろの片の錨から戻して求める。
+fn led_by_next(pieces: &[Piece], now: &TempoMap<'_>, was: &RawTempos) -> Option<f64> {
+    let (p, after) = pieces.split_first()?;
+    let next = after.iter().take_while(|n| n.start < p.end + TOUCH_BEATS).find(|n| n.clip == p.clip && p.touches(n) && p.same_line(n))?;
+    Some(next.measured(now, was)? - now.seconds_between(p.start, next.start) * p.speed)
 }
 
 /// 続きの並び: 錨のある片 1 つから、全部の片の位置が決まる。
@@ -317,8 +339,13 @@ fn resolve(pieces: &[Piece], now: &TempoMap<'_>, was: &RawTempos, beat_counted: 
         let prev = last.get(&p.take).copied().filter(|&q| pieces[q].same_line(p)).filter(|&q| {
             let (q, line) = (&pieces[q], lines[line_of[q].0].at);
             // 今の編集で現れた片 (割った後ろの片など) は、いつも同じ take の続き。間が空いていても、同じクリップの中なら同じ並び。
-            let fresh = p.anchor.is_none() || line.is_none();
-            if fresh && (q.touches(p) || q.clip == p.clip) {
+            if (p.anchor.is_none() || line.is_none()) && q.clip == p.clip {
+                return true;
+            }
+            // 隣のクリップの続きになるのは、自分のクリップの中に頼れる片が無いときだけ (左の端を伸ばして現れた片は、すぐ後ろの片から
+            // 戻る)。
+            let own = own.or_else(|| led_by_next(&pieces[i..], now, was));
+            if (own.is_none() || line.is_none()) && q.touches(p) {
                 return true;
             }
             let agrees = || line.zip(own).is_some_and(|(line, own)| (along(line, p) - own).abs() <= JOIN_TOLERANCE);
@@ -439,7 +466,7 @@ impl Song {
             for (clip, mut heads) in clips.iter_mut().zip(heads) {
                 let Some(events) = events.get(&clip.content_id) else { continue };
                 heads.sort_by_key(|h| h.event);
-                heads.extend(clip.hidden_raw_heads(events, &heads, is_cell));
+                heads.extend(clip.hidden_raw_heads(events, &heads, was, is_cell, &media.audio_sources));
                 heads.sort_by_key(|h| h.event);
                 heads.dedup_by_key(|h| h.event);
                 let same = |a: &RawHead, b: &RawHead| (a.event, a.beat, a.frame) == (b.event, b.beat, b.frame);
@@ -544,61 +571,63 @@ impl Song {
         }
     }
 
-    /// クリップ `key` の写し `copy` (窓を詰めてあってよい) を、時間も曲も離れた所へ運べる形の錨にする ([`RawPlace::Carried`]。
-    /// クリップボード)。
-    pub fn carry_raw_heads(&self, key: ClipKey, copy: &mut Clip) {
-        if copy.raw_heads.is_empty() {
-            return;
-        }
-        let (is_cell, tempos) = (self.is_session_clip(key), RawTempos::of(self));
-        let Some(track) = self.track_by_id(key.track_id) else { return };
-        // 前の片は、同じトラックのすぐ左のクリップに居ることもある。
-        let near = track.clips.iter().filter(|c| !is_cell && c.id != key.clip_id && (c.song_window().1 - copy.start_beat).abs() < TOUCH_BEATS);
-        let clips: Vec<&Clip> = near.chain([&*copy]).collect();
-        let own = clips.len() - 1;
-        let mut pieces = Vec::new();
-        for (i, clip) in clips.into_iter().enumerate() {
-            let Some(events) = self.clip_contents.get(&clip.content_id).and_then(audio_of).map(Events::of) else { continue };
-            pieces.extend(events.pieces(i, clip, is_cell, &self.media.audio_sources));
-        }
-        pieces.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let frames = resolve(&pieces, tempos.for_clip(is_cell), &tempos, None);
-        copy.raw_heads.clear();
-        for (p, (frame, follows)) in pieces.iter().zip(frames).filter(|(p, _)| p.clip == own) {
-            copy.put_raw_head(RawHead { event: p.event, beat: p.head, frame, place: RawPlace::Carried { follows } });
-        }
+    /// クリップの写しの錨を、時間も曲も離れた所へ運べる形にする道具 (続けて何個でも)。
+    #[must_use]
+    pub fn raw_head_carrier(&self) -> RawHeadCarrier<'_> {
+        RawHeadCarrier { song: self, tempos: None, events: HashMap::new(), ends: HashMap::new() }
     }
 
-    /// セル `cell` の中で、拍は隣の片から続くのに素材は続いていない片 (event の id) と、その後ろの片の、何本目の並びか。どこも
-    /// 飛ばなければ空。セルは曲のどこで鳴るか決まらないので、テンポの動く曲では、鳴っている位置から続きかどうかを見分けられない。
+    fn events_of(&self, clips: &[&Clip]) -> HashMap<ContentId, Events<'_>> {
+        let ids: HashSet<ContentId> = clips.iter().map(|c| c.content_id).collect();
+        ids.into_iter().filter_map(|id| Some((id, Events::of(audio_of(self.clip_contents.get(&id)?)?)))).collect()
+    }
+
+    fn pieces_of(&self, clips: &[&Clip], events: &HashMap<ContentId, Events<'_>>, is_cell: bool) -> Vec<Piece> {
+        let of = |(i, clip): (usize, &&Clip)| Some(events.get(&clip.content_id)?.pieces(i, clip, is_cell, &self.media.audio_sources));
+        let mut pieces: Vec<Piece> = clips.iter().enumerate().filter_map(of).flatten().collect();
+        pieces.sort_by(|a, b| a.start.total_cmp(&b.start));
+        pieces
+    }
+
+    /// 並び `clips` (トラックのアレンジのクリップ全部か、セル 1 つ) に見えている、元の速さで読む片の、読む素材が 1 本につながった並び
+    /// の印。同じ take で拍がつながっていても、印が違えば素材は続いていない。
+    ///
+    /// 0 は take の頭から曲のテンポで読むのと同じ並び。テンポの動く曲のセルは、どこで鳴るかで読む素材が決まるので、いつも自分の印を
+    /// 持つ。
     #[must_use]
-    pub fn broken_raw_runs(&self, cell: &Clip) -> HashMap<u32, u32> {
-        let mut runs = HashMap::new();
-        if cell.raw_heads.len() < 2 {
+    pub fn raw_runs(&self, clips: &[&Clip], is_cell: bool, tempos: &RawTempos) -> RawRuns {
+        let mut runs = RawRuns::default();
+        if clips.iter().all(|c| c.raw_heads.is_empty()) {
             return runs;
         }
-        let Some(events) = self.clip_contents.get(&cell.content_id).and_then(audio_of).map(Events::of) else { return runs };
-        let mut pieces = events.pieces(0, cell, true, &self.media.audio_sources);
-        pieces.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let tempos = RawTempos::of(self);
-        let (mut last, mut breaks): (HashMap<TakeId, (Piece, u32)>, u32) = (HashMap::new(), 0);
+        let pieces = self.pieces_of(clips, &self.events_of(clips), is_cell);
+        let tempo = tempos.for_clip(is_cell);
+        let roams = is_cell && tempos.varies;
+        // 移調や向きの違う隣の片も、拍はつながる。
+        let mut last: HashMap<(u32, super::AudioSourceId), (Piece, u32)> = HashMap::new();
         for p in pieces {
-            let mut run = 0;
-            if let Some((q, before)) = last.get(&p.take).filter(|(q, _)| q.same_line(&p) && q.touches(&p)) {
-                run = *before;
-                let led = q.anchor.zip(p.anchor).is_none_or(|(a, b)| {
-                    let read = tempos.cell.seconds_between(q.start, p.start) * q.speed;
-                    (a.frame + read - b.frame).abs() <= JOIN_TOLERANCE
-                });
-                if !led {
-                    breaks += 1;
-                    run = breaks;
-                }
+            let id = clips[p.clip].id;
+            let frame = p.anchor.map_or(p.natural + tempo.seconds_between(p.take_start, p.start) * p.speed, |h| h.frame);
+            let read = |from: f64, start: f64, q: &Piece| (from + tempo.seconds_between(start, p.start) * q.speed - frame).abs() <= JOIN_TOLERANCE;
+            let own = || {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                PieceId { clip: id, event: p.event }.hash(&mut h);
+                #[allow(clippy::cast_possible_truncation)]
+                let mark = h.finish() as u32;
+                mark.max(1)
+            };
+            let before = last.get(&(p.take.take, p.take.source)).filter(|(q, _)| q.touches(&p) && (q.take_start - p.take_start).abs() < TOUCH_BEATS);
+            let natural = !roams && read(p.natural, p.take_start, &p);
+            let run = match before {
+                Some((q, run)) if q.take == p.take && q.anchor.is_none_or(|h| read(h.frame, q.start, q)) => *run,
+                Some((_, run)) if natural && *run != 0 => 0,
+                None if natural => 0,
+                _ => own(),
+            };
+            if run != 0 {
+                runs.0.insert(PieceId { clip: id, event: p.event }, run);
             }
-            if run > 0 {
-                runs.insert(p.event, run);
-            }
-            last.insert(p.take, (p, run));
+            last.insert((p.take.take, p.take.source), (p, run));
         }
         runs
     }
@@ -607,7 +636,10 @@ impl Song {
     fn tempo_fingerprint(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.bpm.to_bits().hash(&mut h);
-        for clip in crate::automation::song_tempo_lane(self).into_iter().flat_map(|lane| &lane.clips) {
+        let lane = crate::automation::song_tempo_lane(self);
+        // クリップの外は、レーンの既定値で鳴る。
+        lane.map(|lane| lane.default_value.to_bits()).hash(&mut h);
+        for clip in lane.into_iter().flat_map(|lane| &lane.clips) {
             for v in [clip.start_beat, clip.length_beats, clip.content_offset_beats] {
                 v.to_bits().hash(&mut h);
             }
@@ -632,37 +664,161 @@ impl Clip {
         }
     }
 
-    /// 窓に隠れた event の錨のうち、窓を戻したときに要るもの。take の頭から読む event と、見えている片 (`shown`) と同じ並びの event は、
-    /// 錨が無くても決まる。
+    /// 窓に隠れた event の錨のうち、窓を戻したときに要るもの。見えている片の続きだった event と、take の頭から読む event は、錨が
+    /// 無くても決まる。見えている片と同じ並べ方でも、素材が続いていなかった event のは残す。
     ///
-    /// `shown` は event の昇順。
-    fn hidden_raw_heads(&self, events: &Events<'_>, shown: &[RawHead], is_cell: bool) -> Vec<RawHead> {
+    /// `shown` は、見えている片に付けた錨 (event の昇順)。`was` は前に合わせた時のテンポ。
+    fn hidden_raw_heads(&self, events: &Events<'_>, shown: &[RawHead], was: &RawTempos, is_cell: bool, sources: &Sources) -> Vec<RawHead> {
         let is_shown = |h: &RawHead| shown.binary_search_by_key(&h.event, |s| s.event).is_ok();
         if self.raw_heads.iter().all(is_shown) {
             return Vec::new();
         }
-        let event = |id: u32| events.by_id(id);
-        // 細かく割ったクリップでは、見えている片のほとんどが同じ並び。
-        let mut lines: Vec<&AudioEvent> = Vec::new();
-        for e in shown.iter().filter_map(|h| event(h.event)) {
-            if !lines.iter().any(|m| on_same_line(m, e)) {
-                lines.push(e);
-            }
+        // 見えている片を、take ごとに拍の順で。錨は、隠れた event と同じ時に測った物 (今の編集で現れた片は、付けたばかりの物)。
+        let mut lines: HashMap<TakeId, Vec<(&AudioEvent, RawHead)>> = HashMap::new();
+        for h in shown {
+            let Some(e) = events.by_id(h.event) else { continue };
+            lines.entry(TakeId::of(e)).or_default().push((e, self.raw_head(h.event).copied().unwrap_or(*h)));
         }
-        let on_line = |e: &AudioEvent| lines.iter().any(|m| on_same_line(m, e));
-        let needed = |h: &&RawHead| {
-            let Some(e) = event(h.event).filter(|e| e.reads_in_real_time()) else { return false };
-            let natural = same_beat(h.beat, e.take_start_in_clip_beats()) && (h.frame - e.frame_at(0.0)).abs() < 1.0;
-            !is_shown(h) && !natural && !on_line(e)
+        lines.values_mut().for_each(|line| line.sort_by(|a, b| a.1.beat.total_cmp(&b.1.beat)));
+        let here = |beat: f64| if is_cell { beat } else { self.content_to_song_beat(beat) };
+        // 頭の順に並ぶ錨 `a` を読み進めた所が `b` か。測った場所を覚えていなければ、いまの場所で見る。
+        let reads_on = |e: &AudioEvent, a: &RawHead, b: &RawHead| {
+            let read = was.between(a.place, b.place).or_else(|| {
+                let rate = e.raw_rate(sources.get(&e.source_id)?.sample_rate);
+                Some(was.for_clip(is_cell).seconds_between(here(a.beat), here(b.beat)) * rate)
+            });
+            read.is_some_and(|f| (a.frame + f * e.direction() - b.frame).abs() <= JOIN_TOLERANCE)
         };
-        let here = |h: &RawHead| {
-            let rate = match h.place {
-                RawPlace::Song { rate, .. } | RawPlace::Cell { rate, .. } => rate,
-                RawPlace::Unknown | RawPlace::Carried { .. } => return *h,
+        let needed = |h: &&RawHead| {
+            let Some(e) = events.by_id(h.event).filter(|e| e.reads_in_real_time() && !is_shown(h)) else { return false };
+            let line = lines.get(&TakeId::of(e)).map_or(&[][..], Vec::as_slice);
+            let at = line.partition_point(|(_, s)| s.beat <= h.beat);
+            let near = line[..at].iter().rev().chain(&line[at..]).find(|(m, _)| on_same_line(m, e));
+            match near {
+                Some((_, s)) if s.beat <= h.beat => !reads_on(e, s, h),
+                Some((_, s)) => !reads_on(e, h, s),
+                None => !same_beat(h.beat, e.take_start_in_clip_beats()) || (h.frame - e.frame_at(0.0)).abs() >= 1.0,
+            }
+        };
+        let moved = |h: &RawHead| {
+            let place = match h.place {
+                RawPlace::Song { rate, .. } | RawPlace::Cell { rate, .. } if is_cell => RawPlace::Cell { at: h.beat, rate },
+                RawPlace::Song { rate, .. } | RawPlace::Cell { rate, .. } => RawPlace::Song { at: here(h.beat), rate },
+                RawPlace::Unknown | RawPlace::Carried { .. } => RawPlace::Unknown,
             };
-            let place = if is_cell { RawPlace::Cell { at: h.beat, rate } } else { RawPlace::Song { at: self.content_to_song_beat(h.beat), rate } };
             RawHead { place, ..*h }
         };
-        self.raw_heads.iter().filter(needed).map(here).collect()
+        self.raw_heads.iter().filter(needed).map(moved).collect()
+    }
+
+    /// 中身を `factor` 倍に伸ばしたのに、錨の拍も合わせる。
+    pub fn stretch_raw_heads(&mut self, factor: f64) {
+        self.raw_heads.iter_mut().for_each(|h| h.beat *= factor);
+    }
+
+    /// 写した時の中身 `copied` に合わせてある錨を、いまの中身 `now` に合わせる (同じ曲へ貼ると、写した後に編集された中身を共有する)。
+    ///
+    /// 動かした event のは一緒にずらし、読み方の替わった event のは捨てる (いまの中身の、take の頭から読む)。
+    pub fn fit_raw_heads(&mut self, copied: &ClipContent, now: &ClipContent) {
+        let (Some(copied), Some(now)) = (audio_of(copied), audio_of(now)) else { return };
+        self.raw_heads.retain_mut(|h| {
+            let find = |audio: &AudioContent| audio.events.iter().position(|e| e.id == h.event);
+            let (Some(was), Some(e)) = (find(copied).map(|i| &copied.events[i]), find(now).map(|i| &now.events[i])) else { return false };
+            let reads = |e: &AudioEvent| (e.reads_in_real_time(), e.source_id, e.reversed, e.pitch_semitones.to_bits());
+            let by = e.take_start_in_clip_beats() - was.take_start_in_clip_beats();
+            if reads(was) != reads(e) || (by.abs() > TOUCH_BEATS && (was.frame_at(0.0) - e.frame_at(0.0)).abs() >= 1.0) {
+                return false;
+            }
+            h.beat += by;
+            true
+        });
+    }
+}
+
+/// クリップの窓に見えている event 1 つ (どちらも安定 id)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct PieceId {
+    clip: u32,
+    event: u32,
+}
+
+/// [`Song::raw_runs`]。
+#[derive(Default, Debug)]
+pub struct RawRuns(HashMap<PieceId, u32>);
+
+impl RawRuns {
+    #[must_use]
+    pub fn of(&self, clip: &Clip, event: &AudioEvent) -> u32 {
+        self.0.get(&PieceId { clip: clip.id, event: event.id }).copied().unwrap_or(0)
+    }
+}
+
+/// [`Song::raw_head_carrier`]。
+pub struct RawHeadCarrier<'a> {
+    song: &'a Song,
+    tempos: Option<RawTempos>,
+    events: HashMap<ContentId, Events<'a>>,
+    /// トラックごとの、アレンジのクリップの終わり (曲の拍の昇順) と番号。
+    ends: HashMap<u32, Vec<(f64, usize)>>,
+}
+
+impl RawHeadCarrier<'_> {
+    /// クリップ `key` の写し `copy` (窓を詰めてあってよい) の錨を、[`RawPlace::Carried`] にする。
+    pub fn carry(&mut self, key: ClipKey, copy: &mut Clip) {
+        if copy.raw_heads.is_empty() {
+            return;
+        }
+        let song = self.song;
+        let Some(track) = song.track_by_id(key.track_id) else { return };
+        let is_cell = song.is_session_clip(key);
+        // 前の片は、同じトラックのすぐ左のクリップに居ることもある。
+        let ends = self.ends.entry(key.track_id).or_insert_with(|| {
+            let mut ends: Vec<(f64, usize)> = track.clips.iter().enumerate().map(|(i, c)| (c.song_window().1, i)).collect();
+            ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+            ends
+        });
+        let from = ends.partition_point(|(end, _)| *end <= copy.start_beat - TOUCH_BEATS);
+        let near = ends[from..].iter().take_while(|(end, _)| !is_cell && *end < copy.start_beat + TOUCH_BEATS).map(|&(_, i)| &track.clips[i]);
+        let clips: Vec<&Clip> = near.filter(|c| c.id != key.clip_id).chain([&*copy]).collect();
+        copy.raw_heads = self.heads(&clips, is_cell).pop().unwrap_or_default();
+    }
+
+    /// トラックの写し `copy` のクリップとセル全部を [`Self::carry`]。
+    pub fn carry_track(&mut self, copy: &mut super::Track) {
+        if copy.all_clips().all(|c| c.raw_heads.is_empty()) {
+            return;
+        }
+        let heads = self.heads(&copy.clips.iter().collect::<Vec<_>>(), false);
+        copy.clips.iter_mut().zip(heads).for_each(|(c, heads)| c.raw_heads = heads);
+        for cell in &mut copy.session_clips {
+            cell.clip.raw_heads = self.heads(&[&cell.clip], true).pop().unwrap_or_default();
+        }
+    }
+
+    /// 並び `clips` の、運べる形の錨 (クリップごと)。
+    fn heads(&mut self, clips: &[&Clip], is_cell: bool) -> Vec<Vec<RawHead>> {
+        let song = self.song;
+        for clip in clips {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.events.entry(clip.content_id)
+                && let Some(audio) = song.clip_contents.get(&clip.content_id).and_then(audio_of)
+            {
+                slot.insert(Events::of(audio));
+            }
+        }
+        let tempos = &*self.tempos.get_or_insert_with(|| RawTempos::of(song));
+        let pieces = song.pieces_of(clips, &self.events, is_cell);
+        let frames = resolve(&pieces, tempos.for_clip(is_cell), tempos, None);
+        let mut heads: Vec<Vec<RawHead>> = vec![Vec::new(); clips.len()];
+        for (p, (frame, follows)) in pieces.iter().zip(frames) {
+            heads[p.clip].push(RawHead { event: p.event, beat: p.head, frame, place: RawPlace::Carried { follows } });
+        }
+        for (clip, heads) in clips.iter().zip(&mut heads) {
+            heads.sort_by_key(|h| h.event);
+            let Some(events) = self.events.get(&clip.content_id) else { continue };
+            let hidden = clip.hidden_raw_heads(events, heads, tempos, is_cell, &song.media.audio_sources);
+            heads.extend(hidden.into_iter().map(|h| RawHead { place: RawPlace::Unknown, ..h }));
+            heads.sort_by_key(|h| h.event);
+        }
+        heads
     }
 }

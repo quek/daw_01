@@ -175,6 +175,12 @@ impl Timeline<'_> {
         self.tempo.seconds_between(self.origin, self.origin + beat) * f64::from(self.sample_rate)
     }
 
+    /// 拍 `beat` から `samples` sample 進んだ拍。
+    pub(super) fn beat_after(&self, beat: f64, samples: f64) -> f64 {
+        let from = self.tempo.beat_to_seconds(self.origin + beat);
+        self.tempo.seconds_to_beat(from + samples / f64::from(self.sample_rate)) - self.origin
+    }
+
     /// 発音の途中で、いまのテンポの表と突き合わせてよいか。テンポが動く曲のセルは、曲がループで戻ると「頭から流れた
     /// 時間」が別の値になるので、突き合わせない。
     fn comparable(&self) -> bool {
@@ -296,16 +302,18 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
         _ => (span.beat_el, None),
     };
     let raw = span.raw_start();
-    let slack = if span.cell { CELL_CONTINUITY_SAMPLES } else { CONTINUITY_SAMPLES };
+    let off = |c: &TapeCursor| (c.next_beat - span.beat).abs() * span.samples_per_beat;
     let continues = |c: &TapeCursor| {
+        // この buffer で鳴り終えた片の続きなら、同じ拍で測っている。
+        let slack = if span.cell && c.stamp != stamp { CELL_CONTINUITY_SAMPLES } else { CONTINUITY_SAMPLES };
         c.key == span.key
             && is_recent(c, stamp)
-            && (c.next_beat - span.beat).abs() * span.samples_per_beat <= slack
+            && off(c) <= slack
             && !span.timeline.as_ref().is_some_and(|t| t.edited_since(c))
     };
-    let pick = cursors
-        .iter()
-        .position(continues)
+    let nearest = cursors.iter().enumerate().filter(|(_, c)| continues(c)).min_by(|(_, a), (_, b)| off(a).total_cmp(&off(b)));
+    let pick = nearest
+        .map(|(i, _)| i)
         .or_else(|| cursors.iter().position(|c| !is_recent(c, stamp)))
         .or_else(|| cursors.iter().position(|c| c.stamp != stamp));
     let Some(cursor) = pick.and_then(|i| cursors.get_mut(i)) else {

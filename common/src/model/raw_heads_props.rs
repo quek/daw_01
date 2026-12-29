@@ -390,3 +390,56 @@ fn 版_59_の曲を開くと_続きの先頭は旧い位置から_継ぎ目は�
         }
     }
 }
+
+/// 割って動かしてテンポを変えた曲で、範囲を時間ごと写してどこへ貼っても、貼った片はどれも、写した所と同じ素材から鳴り始める。
+/// クリップの端を縮めて (間に別の編集を挟んでも) 戻すと、元どおりに鳴る。
+#[test]
+fn 時間を写して貼っても_隠して戻しても_頭の素材は変わらない() {
+    for seed in 0..CASES {
+        let mut rng = Rng::new(seed ^ 0xC0B7);
+        let (event, tempo) = (random_event(&mut rng), Tempo::random(&mut rng));
+        let mut world = World::new(event, &tempo);
+        world.cut(rng.pick(&[Cut::Events, Cut::Clips]), &[0.25, 0.5, 0.75]);
+        let clips = world.doc.song.tracks[0].clips.len();
+        if clips > 1 {
+            let gone = rng.below(clips);
+            world.doc.song.tracks[0].clips.remove(gone);
+            world.settle();
+        }
+        Tempo::random(&mut rng).on(&mut world.doc.song);
+        world.settle();
+
+        // 窓を縮めて、別の所を編集して、戻す。
+        let id = world.doc.song.tracks[0].clips[0].id;
+        let want = world.sounds();
+        let len = world.clip(id).length_beats;
+        world.doc.song.trim_clip(World::key(id), |c| c.length_beats = len * 0.3);
+        world.settle();
+        world.doc.song.tracks[0].name = "別の編集".into();
+        world.settle();
+        world.doc.song.trim_clip(World::key(id), |c| c.length_beats = len);
+        world.settle();
+        for ((a, b), beat) in want.into_iter().zip(world.sounds()).zip(grid()) {
+            assert!(same(a, b), "種 {seed} {tempo:?} 戻した 拍 {beat}: {a:?} → {b:?}");
+        }
+
+        let start = rng.beat(8.0, 14.0, 0.25);
+        let Some(copy) = world.doc.song.copy_time_range(start, start + 4.0) else { continue };
+        let source: Vec<Option<f64>> = {
+            let song = &world.doc.song;
+            song.tracks[0].clips.iter().filter_map(|c| {
+                let from = c.start_beat.max(start);
+                (from + 1e-6 < c.song_window().1.min(start + 4.0)).then(|| heard(song, c, from - c.start_beat))
+            }).collect()
+        };
+        let at = rng.beat(40.0, 60.0, 0.5);
+        world.doc.song.paste_time_range(at, &copy);
+        world.settle();
+        let song = &world.doc.song;
+        let pasted: Vec<Option<f64>> =
+            song.tracks[0].clips.iter().filter(|c| c.start_beat > at - 1e-6).map(|c| heard(song, c, 0.0)).collect();
+        assert_eq!(source.len(), pasted.len(), "種 {seed}");
+        // 続いている片は、先頭だけが元の位置に合う (後ろは貼った所のテンポで進む)。
+        assert!(source.first().zip(pasted.first()).is_none_or(|(a, b)| same(*a, *b)), "種 {seed} {tempo:?} {start} → {at}: {source:?} / {pasted:?}");
+    }
+}

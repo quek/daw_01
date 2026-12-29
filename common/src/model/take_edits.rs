@@ -133,7 +133,7 @@ impl Song {
         });
         let origin = clip.content_origin_beat();
         let mut whole = Clip { start_beat: origin + lo, length_beats: hi - lo, content_offset_beats: lo, ..clip.clone() };
-        self.carry_raw_heads(key, &mut whole);
+        self.raw_head_carrier().carry(key, &mut whole);
         let ids: Vec<u32> = events.iter().filter_map(|&i| audio.events.get(i)).map(|e| e.id).collect();
         whole.raw_heads.retain(|h| ids.contains(&h.event));
         whole.raw_heads

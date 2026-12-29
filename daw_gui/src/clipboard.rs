@@ -364,7 +364,7 @@ pub struct ClipCopy {
 
 impl ClipCopy {
     /// クリップ `clip` の写し (content は `content`、共有名は `name`)。元の速さで読む音声の頭は、先に
-    /// [`common::model::Song::carry_raw_heads`] で運べる形にしておく。位置 (`track_offset` / `start_beat`) は
+    /// [`common::model::Song::raw_head_carrier`] で運べる形にしておく。位置 (`track_offset` / `start_beat`) は
     /// 呼び出し側が選択群の基準から決める。clipboard へ載せる口はここだけ (載せるフィールドを経路ごとに写さない)。
     #[must_use]
     pub fn of(clip: &Clip, content: ClipContent, name: Option<String>, track_offset: i64, start_beat: f64) -> Self {
@@ -391,11 +391,11 @@ impl ClipCopy {
         }
     }
 
-    /// 貼るクリップ (id は 0 = 置く側が採番、content は `content_id`)。clipboard から戻す口はここだけ。
+    /// `song` へ貼るクリップ (id は 0 = 置く側が採番、content は `content_id`)。clipboard から戻す口はここだけ。
     /// `same_project` (同じ id 空間、`AppData::paste_source`) でなければコードの記録を捨てる ([`Self::chord_basis`])。
     #[must_use]
-    pub fn to_clip(&self, start_beat: f64, content_id: ContentId, same_project: bool) -> Clip {
-        Clip {
+    pub fn to_clip(&self, song: &Song, start_beat: f64, content_id: ContentId, same_project: bool) -> Clip {
+        let mut clip = Clip {
             id: 0,
             start_beat,
             length_beats: self.length_beats,
@@ -418,7 +418,11 @@ impl ClipCopy {
             continuation: self.continuation,
             tempo_stop: self.tempo_stop,
             raw_heads: self.raw_heads.clone(),
+        };
+        if let Some(now) = song.clip_contents.get(&content_id) {
+            clip.fit_raw_heads(&self.content, now);
         }
+        clip
     }
 }
 

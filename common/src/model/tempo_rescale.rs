@@ -70,7 +70,7 @@ impl Song {
 fn rescale_window(clip: &mut Clip, ratio: f64, room: f64) {
     let whole = (clip.length_beats + clip.tempo_hidden_beats()) * ratio;
     clip.content_offset_beats *= ratio;
-    clip.raw_heads.iter_mut().for_each(|h| h.beat *= ratio);
+    clip.stretch_raw_heads(ratio);
     clip.length_beats = whole.min(room);
     clip.tempo_stop = (!at_or_after(room, whole)).then(|| TempoStop { end: clip.content_window().1, hidden: whole - room });
 }

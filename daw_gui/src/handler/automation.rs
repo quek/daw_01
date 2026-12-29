@@ -566,6 +566,7 @@ impl AppData {
             return None;
         }
         let mut resolved: Vec<(usize, common::model::Clip)> = Vec::new();
+        let mut carrier = self.cur.song_doc.song().raw_head_carrier();
         for r in refs {
             // クリップボードは「最上段トラックからの相対」で正規化するので、
             // ここだけは **表示 index** が要る (住所は id、並びは index)。
@@ -573,7 +574,7 @@ impl AppData {
                 && let Some(c) = self.cur.song_doc.song().clip_by_key(*r)
             {
                 let mut copy = c.clone();
-                self.cur.song_doc.song().carry_raw_heads(*r, &mut copy);
+                carrier.carry(*r, &mut copy);
                 resolved.push((t_idx, copy));
             }
         }
@@ -671,7 +672,7 @@ impl AppData {
                 let track_id = song.tracks[target_idx].id;
                 // clipboard が運んできた窓・声・mute・コードの記録 (同じプロジェクトだけ) を復元する (`ClipCopy::to_clip`)。
                 let start = (at_beat + cc.start_beat).max(0.0);
-                let Some(clip_id) = song.place_clip(track_id, cc.to_clip(start, content_id, same_project)) else {
+                let Some(clip_id) = song.place_clip(track_id, cc.to_clip(song, start, content_id, same_project)) else {
                     continue;
                 };
                 // 住所は **安定 id**。 index (`target_idx` / `clips.len()`) で組むと

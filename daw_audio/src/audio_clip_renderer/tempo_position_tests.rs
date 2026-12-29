@@ -571,3 +571,135 @@ fn 編集を重ねた曲は_書き出しでも途中からの再生でも_描い
         }
     }
 }
+
+/// クリップを 1 つ、セル `id` (窓 `[from, to)`) にして足す。
+fn add_cell(song: &mut Song, clip: &Clip, id: u32, (from, to): (f64, f64)) {
+    let clip = Clip { id, start_beat: 0.0, content_offset_beats: from, length_beats: to - from, ..clip.clone() };
+    let launch = common::model::LaunchSettings::default();
+    song.tracks[0].session_clips.push(SessionClip { scene_id: id, clip, launch });
+}
+
+fn cell_phase(clip_id: u32, launch_beat: f64) -> RowPhase {
+    RowPhase::Cell { clip_id, launch_beat, loop_len: 4.0, cell_start_beat: 0.0, looping: true }
+}
+
+/// 片方だけ移調した隣の片は、拍が続いていても、描いた素材から鳴る (前の片が読み進めた先ではない)。
+#[test]
+fn 移調の違う隣の片は_描いた所から鳴る() {
+    let src = long_source();
+    for in_cell in [false, true] {
+        let mut song = Scene::new(long_event(StretchMode::Raw), Arc::clone(&src)).song();
+        song.cut_clip_contents(&[(CLIP, vec![4.0])]);
+        settle(&mut song);
+        let Some(ClipContent::Audio(a)) = song.clip_contents.values_mut().next() else { panic!("audio") };
+        a.events[0].pitch_semitones = 12.0;
+        settle(&mut song);
+        let row = in_cell.then(|| {
+            let clip = song.tracks[0].clips.remove(0);
+            add_cell(&mut song, &clip, 7, (0.0, 8.0));
+            settle(&mut song);
+            let phase = RowPhase::Cell { clip_id: 7, launch_beat: 0.0, loop_len: 8.0, cell_start_beat: 0.0, looping: true };
+            RowTimeSource { head: phase, tail: phase, switch_frame: 512, ..RowTimeSource::default() }
+        });
+        let mut player = Player::new(&song, &src);
+        let heard = positions(&(0..220).flat_map(|_| player.next(&song, 512, 0, row)).collect::<Vec<_>>());
+        assert!((heard[95_000] - 190_000.0).abs() < 3.0, "前の片は 2 倍の速さ: {}", heard[95_000]);
+        assert!((heard[96_100] - 96_100.0).abs() < 100.0, "セル {in_cell}: 後ろの片は {}", heard[96_100]);
+    }
+}
+
+/// エンジンを通して鳴らしても、素材の続いていない隣の片へ、前の片の先読みの残りを持ち込まない。
+#[test]
+fn エンジンを通す片も_素材の飛ぶ継ぎ目で前の音を引きずらない() {
+    // 素材の 200,000 frame までは 500 Hz、その先は 2,000 Hz。
+    let tone = |i: u64| {
+        let hz = if i < 200_000 { 500.0 } else { 2_000.0 };
+        (std::f64::consts::TAU * hz * i as f64 / f64::from(ENGINE_SR)).sin() as f32 * 0.5
+    };
+    let plane: Vec<f32> = (0..FRAMES).map(tone).collect();
+    let src = Arc::new(AudioSourceBuffer { origin: ORIGIN.into(), sample_rate: ENGINE_SR, channels: 1, frames: FRAMES, samples: vec![plane] });
+    let mut song = Scene::new(AudioEvent { formant_semitones: 3.0, ..long_event(StretchMode::Raw) }, Arc::clone(&src)).song();
+    let back = song.split_clip(CLIP, &[4.0])[1];
+    settle(&mut song);
+    song.clip_by_key_mut(back).expect("片").raw_heads[0].frame += 120_000.0;
+    settle(&mut song);
+    let out: Vec<f32> = render(&song, &src, 6.0, 512, 0).chunks(2).map(|c| c[0]).collect();
+    let hz = |range: std::ops::Range<usize>| {
+        let secs = range.len() as f64 / f64::from(ENGINE_SR);
+        out[range].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f64 / secs
+    };
+    assert!((hz(80_000..90_000) - 500.0).abs() < 30.0, "前の片: {}", hz(80_000..90_000));
+    assert!((hz(97_500..101_000) - 2_000.0).abs() < 100.0, "後ろの片の頭: {}", hz(97_500..101_000));
+}
+
+/// テンポの動く曲で、別のセルやアレンジのクリップから take の拍が続いて見えるセルへ替えても、そのセルの描いた頭から鳴る。
+#[test]
+fn 別のセルから替えたセルは_自分の頭の素材から鳴る() {
+    let src = long_source();
+    let mut song = song(&long_event(StretchMode::Raw), &src, (120.0, 60.0), true);
+    for content in song.clip_contents.values_mut() {
+        if let ClipContent::Automation(a) = content {
+            a.points[1].time_beat = 8.0;
+        }
+    }
+    song.song_lanes[0].clips[0].length_beats = 64.0;
+    settle(&mut song);
+    let whole = song.tracks[0].clips.remove(0);
+    for (id, window) in [(8, (0.0, 4.0)), (7, (4.0, 8.0))] {
+        add_cell(&mut song, &whole, id, window);
+    }
+    // 頭を隠す前に鳴っていた素材 (120 BPM で 4 拍)。
+    song.tracks[0].session_clips.iter_mut().for_each(|c| c.clip.raw_heads.clear());
+    settle(&mut song);
+    let head = drawn(&song, &song.tracks[0].session_clips[1].clip, ENGINE_SR)(0.0).expect("描く");
+    let mut player = Player::new(&song, &src);
+    player.edit_and_seek(&song, &src, 8.0, 0);
+    let front = RowTimeSource { head: cell_phase(8, 8.0), tail: cell_phase(8, 8.0), switch_frame: 480, ..RowTimeSource::default() };
+    // 60 BPM の 4 拍 = 192,000 sample = 400 buffer。
+    for _ in 0..400 {
+        player.next(&song, 480, 0, Some(front));
+    }
+    let back = RowTimeSource { head: cell_phase(7, 12.0), tail: cell_phase(7, 12.0), ..front };
+    let heard = positions(&player.next(&song, 480, 0, Some(back)));
+    assert!((heard[100] - head - 100.0).abs() < 3.0, "{} / {head}", heard[100]);
+}
+
+/// セルの中で重なった 2 片は、それぞれの速さで進む。
+#[test]
+fn セルの中で重なった_2_片は_倍の速さにならない() {
+    let src = long_source();
+    let mut song = Scene::new(long_event(StretchMode::Raw), Arc::clone(&src)).song();
+    song.cut_clip_contents(&[(CLIP, vec![2.0, 4.0])]);
+    let Some(ClipContent::Audio(a)) = song.clip_contents.values_mut().next() else { panic!("audio") };
+    a.events.retain(|e| e.event_start_in_clip_beats < 4.0);
+    a.events.iter_mut().filter(|e| e.event_start_in_clip_beats == 0.0).for_each(|e| e.event_length_beats = 2.5);
+    let clip = song.tracks[0].clips.remove(0);
+    add_cell(&mut song, &clip, 7, (0.0, 4.0));
+    settle(&mut song);
+    let row = RowTimeSource { head: cell_phase(7, 0.0), tail: cell_phase(7, 0.0), switch_frame: 64, ..RowTimeSource::default() };
+    let mut player = Player::new(&song, &src);
+    let heard = positions(&(0..1_200).flat_map(|_| player.next(&song, 64, 0, Some(row))).collect::<Vec<_>>());
+    for at in [47_000, 50_000, 58_000, 72_000] {
+        assert!((heard[at] - at as f64).abs() < 3.0, "{at}: {}", heard[at]);
+    }
+}
+
+/// エンジンを通すスライスも、テンポの段のすぐ後ろの切れ目が、表のとおりの時刻で鳴り始める (先読みの中で段をまたぐ)。
+#[test]
+fn エンジンを通すスライスは_テンポの段をまたいで先読みしても遅れない() {
+    let onset = 385_200_u64; // 拍 5.35
+    let plane: Vec<f32> =
+        (0..FRAMES).map(|i| if i < onset { 0.0 } else { (std::f64::consts::TAU * 1_000.0 * (i - onset) as f64 / 48_000.0).sin() as f32 }).collect();
+    let src = Arc::new(AudioSourceBuffer { origin: ORIGIN.into(), sample_rate: ENGINE_SR, channels: 1, frames: FRAMES, samples: vec![plane] });
+    let event = AudioEvent { onsets: vec![0, onset, 500_000], formant_semitones: 3.0, ..long_event(StretchMode::Slice) };
+    let song = song(&event, &src, (60.0, 180.0), true);
+    let map = TempoMap::from_song(&song);
+    let start = |out: &[f32]| out.chunks(2).position(|c| c[0].abs() > 0.3).expect("鳴る") as f64;
+    let through = start(&render(&song, &src, 6.5, 512, 0));
+    let from = map.beat_to_samples(5.32, ENGINE_SR);
+    let mut player = Player::new(&song, &src);
+    player.edit_and_seek(&song, &src, 5.32, from);
+    let middle = start(&(0..40).flat_map(|_| player.next(&song, 512, 0, None)).collect::<Vec<_>>()) + from as f64;
+    let want = map.beat_to_samples(5.35, ENGINE_SR) as f64;
+    assert!((through - middle).abs() < 200.0 && (through - want).abs() < 600.0, "頭から {through} / 途中から {middle} / 表 {want}");
+}

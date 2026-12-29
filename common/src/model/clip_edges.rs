@@ -128,7 +128,7 @@ impl Song {
         }
         if let Some(clip) = self.clip_by_key_mut(key) {
             clip.content_offset_beats = prev.0 * factor;
-            clip.raw_heads.iter_mut().for_each(|h| h.beat *= factor);
+            clip.stretch_raw_heads(factor);
         }
         true
     }

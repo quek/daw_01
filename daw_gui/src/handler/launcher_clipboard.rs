@@ -194,11 +194,12 @@ fn paste_one(
                     id
                 }
             };
+            let clip = c.to_clip(song, 0.0, content_id, same_project);
             let track = song.track_by_id_mut(track_id)?;
             let id = track.alloc_clip_id();
             track.put_session_clip(common::model::SessionClip {
                 scene_id,
-                clip: Clip { id, ..c.to_clip(0.0, content_id, same_project) },
+                clip: Clip { id, ..clip },
                 launch: cc.launch.clone(),
             });
             Some(LauncherCellKey::Track(common::model::ClipKey { track_id, clip_id: id }))
@@ -232,7 +233,7 @@ fn track_cell_payload(song: &common::model::Song, k: ClipKey) -> Option<Launcher
     let content = song.clip_contents.get(&c.clip.content_id)?.copied_from(song.project_id, c.clip.content_id);
     let name = song.clip_content_names.get(&c.clip.content_id).cloned();
     let mut clip = c.clip.clone();
-    song.carry_raw_heads(k, &mut clip);
+    song.raw_head_carrier().carry(k, &mut clip);
     Some(LauncherCellPayload::Track(Box::new(ClipCopy::of(&clip, content, name, 0, 0.0))))
 }
 

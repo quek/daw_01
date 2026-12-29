@@ -230,7 +230,7 @@ fn 写して別の曲へ貼っても_続きは続き_頭は頭のまま() {
         let head = doc.heard(back, 0.0);
         let copy = |key: ClipKey| {
             let mut copy = clip(&doc.song, key).clone();
-            doc.song.carry_raw_heads(key, &mut copy);
+            doc.song.raw_head_carrier().carry(key, &mut copy);
             // クリップボードは JSON を通る。
             serde_json::from_str::<Clip>(&serde_json::to_string(&copy).expect("JSON")).expect("写し")
         };
@@ -492,4 +492,75 @@ fn 焼いた音に置き換えると_その素材の頭から鳴る() {
         s.replace_window_content(content_id, window, content)
     });
     close("焼いた片の頭", doc.heard(back, 0.0), Some(0.0));
+}
+
+/// テンポレーンの既定値 (クリップの外のテンポ) を変えても、レーンを切っても、続いている片は継ぎ目で飛ばない。
+#[test]
+fn レーンの既定値や有効無効でテンポが変わっても継ぎ目は飛ばない() {
+    let mut song = song(raw_event(), 48_000);
+    song.song_lanes = vec![AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) }];
+    let (mut doc, back) = split_at_4(song);
+    close("割った所", doc.heard(back, 0.0), Some(196_000.0));
+    doc.edit(|s| s.song_lanes[0].default_value = 60.0);
+    close("既定値を 60 に", doc.heard(back, 0.0), Some(292_000.0));
+    doc.edit(|s| s.song_lanes[0].enabled = false);
+    close("レーンを切る (曲の BPM は 120)", doc.heard(back, 0.0), Some(196_000.0));
+}
+
+/// 時間ごと写して違うテンポの所へ貼っても、写した所で鳴っていた素材から鳴る (写しは文字列にして運ぶ)。
+#[test]
+fn 時間を写して貼っても頭の素材は変わらない() {
+    let mut doc = Doc::new(slower_from_16(song(raw_event(), 48_000)));
+    let want = doc.heard(A, 4.0);
+    let copy = doc.song.copy_time_range(4.0, 8.0).expect("範囲");
+    let copy: TimeRangeCopy = serde_json::from_str(&serde_json::to_string(&copy).expect("書く")).expect("読む");
+    doc.edit(|s| s.paste_time_range(24.0, &copy));
+    let pasted = doc.song.tracks[0].clips.iter().find(|c| same_beat(c.start_beat, 24.0)).expect("貼った片");
+    close("貼った片の頭", heard(&doc.song, pasted, 0.0), want);
+}
+
+/// 割ってから真ん中を消した後ろの片は、テンポを変えて前の片と続かなくなった後で窓に隠して戻しても、元の素材から鳴る。
+#[test]
+fn 続いていない_event_は_隠して戻しても元の素材から鳴る() {
+    for reload in [false, true] {
+        let mut doc = Doc::new(with_tempo(song(raw_event(), 48_000), &[(0.0, 120.0)], AutomationCurve::Hold));
+        doc.edit(|s| {
+            s.cut_clip_contents(&[(A, vec![2.0, 4.0])]);
+            let content_id = clip(s, A).content_id;
+            let Some(ClipContent::Audio(a)) = s.clip_contents.get_mut(&content_id) else { panic!("audio") };
+            a.events.retain(|e| !same_beat(e.event_start_in_clip_beats, 2.0));
+        });
+        let want = doc.heard(A, 4.0);
+        draw_tempo(&mut doc, &[(0.0, 60.0), (4.0, 120.0)], AutomationCurve::Hold);
+        close("間の空いた片は動かない", doc.heard(A, 4.0), want);
+        doc.edit(|s| s.trim_clip(A, |c| c.length_beats = 3.0));
+        if reload {
+            // 開き直すと、測った場所は残らない。
+            doc.song = serde_json::from_str(&serde_json::to_string(&doc.song).expect("書く")).expect("読む");
+            doc = Doc::new(doc.song);
+        }
+        doc.edit(|s| s.trim_clip(A, |c| c.length_beats = 8.0));
+        close("戻した片", doc.heard(A, 4.0), want);
+    }
+}
+
+/// 左の端を伸ばして現れた片は、隣のクリップが同じ take でも、自分のクリップの後ろの片から戻った素材で鳴る。
+#[test]
+fn 左へ伸ばして現れた片は_自分のクリップの続き() {
+    let mut doc = Doc::new(with_tempo(song(raw_event(), 48_000), &[(0.0, 120.0)], AutomationCurve::Hold));
+    let back = doc.edit(|s| {
+        s.cut_clip_contents(&[(A, vec![4.0])]);
+        s.split_clip(A, &[4.0])[1]
+    });
+    doc.edit(|s| s.clip_by_key_mut(back).expect("片").start_beat = 20.0);
+    draw_tempo(&mut doc, &[(0.0, 60.0), (4.0, 120.0)], AutomationCurve::Hold);
+    doc.edit(|s| s.clip_by_key_mut(back).expect("片").start_beat = 4.0);
+    close("戻した片の頭", doc.heard(back, 0.0), Some(196_000.0));
+    doc.edit(|s| {
+        s.trim_clip(A, |c| c.length_beats = 3.0);
+        s.trim_clip(back, |c| (c.start_beat, c.length_beats, c.content_offset_beats) = (3.0, 5.0, 3.0));
+    });
+    // 拍 3〜4 は 60 BPM なので、196,000 から 1 秒戻る。
+    close("現れた片の頭", doc.heard(back, 0.0), Some(148_000.0));
+    close("その後ろ", doc.heard(back, 1.0), Some(196_000.0));
 }

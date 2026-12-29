@@ -103,7 +103,7 @@ pub use note_slots::NoteSlots;
 pub use param_address::ParamStoreAt;
 pub use param_range::*;
 pub use plugin_instance::*;
-pub use raw_heads::{RawHeadsWatch, RawTempos, raw_start};
+pub use raw_heads::{RawHeadCarrier, RawHeadsWatch, RawRuns, RawTempos, raw_start};
 pub use ripple::Ripple;
 pub use section_ops::*;
 pub use track_slot::TrackSlot;

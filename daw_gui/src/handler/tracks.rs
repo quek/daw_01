@@ -125,6 +125,7 @@ impl AppData {
     /// [`Self::collect_track_copies`] の本体。開いていない Song (トラックプリセット) からも組み立てる。
     pub(crate) fn track_copies_of(song: &common::model::Song, track_ids: &[u32]) -> crate::clipboard::TracksCopy {
         let mut out: Vec<crate::clipboard::TrackCopy> = Vec::new();
+        let mut carrier = song.raw_head_carrier();
         for t in &song.tracks {
             if !track_ids.contains(&t.id) {
                 continue;
@@ -151,9 +152,11 @@ impl AppData {
                     });
                 }
             }
+            let mut track = t.clone();
+            carrier.carry_track(&mut track);
             out.push(crate::clipboard::TrackCopy {
                 order: out.len(),
-                track: t.clone(),
+                track,
                 contents,
             });
         }
@@ -369,8 +372,12 @@ impl AppData {
             // r.md #159: 置いた時点のコードの記録はクリップ / セルの貼り付けと同じ規則 (`ClipChordBasis::pasted` —
             // 別の id 空間からは捨てる。セルも捨てる: 読まないが、アレンジへ戻すと効き出す)。
             for c in t.all_clips_mut() {
+                let copied = tc.contents.iter().find(|e| e.content_id == c.content_id);
                 if let Some(&new) = content_remap.get(&c.content_id) {
                     c.content_id = new;
+                }
+                if let Some((copied, now)) = copied.zip(song.clip_contents.get(&c.content_id)) {
+                    c.fit_raw_heads(&copied.content, now);
                 }
                 c.chord_basis = std::mem::take(&mut c.chord_basis).pasted(same_project);
             }

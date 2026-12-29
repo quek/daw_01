@@ -125,8 +125,8 @@ pub struct RenderedEvent {
     /// r.md #157: トラックがコードトラックに追従する (立っていれば `transposable` も立つ)。移動量がコードの箱ごとに
     /// 0 と 0 以外を行き来するので、tape / slice でも移動量 0 の間も**エンジンを通し続ける** ([`render_uses_engine`])。
     pub follows_chords: bool,
-    /// 発音の安定キー (= `AudioEvent.source_id`。セルの中で素材が飛ぶ片は、上位に並びの番号、
-    /// [`common::model::Song::broken_raw_runs`])。 stretch engine が「同じ発音の続きか」 を
+    /// 発音の安定キー (= `AudioEvent.source_id`。元の速さで読む片は、上位に、読む素材がつながった並びの印、
+    /// [`common::model::Song::raw_runs`])。 stretch engine が「同じ発音の続きか」 を
     /// 判定するのに使う (= positional index を使わない、アーキ不変条件 #1)。 編集で schedule を
     /// 組み直しても値が変わらないので、無関係な編集で発音中の clip が re-prime されない。
     ///
@@ -432,11 +432,13 @@ pub fn compile_audio_schedule(
     let chords_apply = song.chord_follow_can_apply();
     // r.md #159: 記録を曲の拍へ写す写像は compile で 1 回だけ作る (event ごとに作らない)。
     let chord_tempo = chords_apply.then(|| common::audio_render::TempoMap::from_song(song));
+    let raw_tempos = common::model::RawTempos::of(song);
     for (track_idx, track) in song.tracks.iter().enumerate().filter(|&(i, _)| enabled[i]) {
         let follows_chords = chords_apply && !song.track_chord_follow(track.id).is_off();
         let chord_tempo = chord_tempo.as_ref().filter(|_| follows_chords);
         let transposable = (may_transpose && follows[track_idx]) || follows_chords;
         let overhangs = crossfade_overhangs(song, &track.clips);
+        let runs = song.raw_runs(&track.clips.iter().collect::<Vec<_>>(), false, &raw_tempos);
         for (clip, overhang) in track.clips.iter().zip(overhangs) {
             push_clip_events(
                 &mut schedule,
@@ -445,7 +447,7 @@ pub fn compile_audio_schedule(
                 track_idx,
                 clip,
                 engine_sample_rate,
-                ClipPlacement { cell_clip_id: 0, overhang, transposable, follows_chords, chord_tempo },
+                ClipPlacement { cell_clip_id: 0, overhang, transposable, follows_chords, chord_tempo, runs: &runs },
             );
         }
         // r.md #87: ランチャーのセルも同じ schedule に載せる。`clip.start_beat` は
@@ -453,6 +455,7 @@ pub fn compile_audio_schedule(
         // 鳴る。走査時は `cell_clip_id` で選り分けるので、アレンジ行には漏れない。
         for cell in &track.session_clips {
             let id = cell.clip.id;
+            let runs = song.raw_runs(&[&cell.clip], true, &raw_tempos);
             // セルは隣接という概念が無い (グリッドに時間軸が無い) ので張り出しゼロ。
             push_clip_events(
                 &mut schedule,
@@ -461,7 +464,7 @@ pub fn compile_audio_schedule(
                 track_idx,
                 &cell.clip,
                 engine_sample_rate,
-                ClipPlacement { cell_clip_id: id, overhang: (0.0, 0.0), transposable, follows_chords, chord_tempo: None },
+                ClipPlacement { cell_clip_id: id, overhang: (0.0, 0.0), transposable, follows_chords, chord_tempo: None, runs: &runs },
             );
         }
     }
@@ -505,6 +508,8 @@ struct ClipPlacement<'t> {
     transposable: bool,
     follows_chords: bool,
     chord_tempo: Option<&'t common::audio_render::TempoMap<'t>>,
+    /// 元の速さで読む片の、つながった並びの印 ([`Song::raw_runs`])。
+    runs: &'t common::model::RawRuns,
 }
 
 /// トラック 1 本のアレンジのクリップが、隣とのクロスフェードで窓の外へ鳴らす長さ (拍) `(先頭の手前, 末尾の先)`。
@@ -536,7 +541,7 @@ fn push_clip_events(
     engine_sample_rate: u32,
     placement: ClipPlacement<'_>,
 ) {
-    let ClipPlacement { cell_clip_id, overhang, transposable, follows_chords, chord_tempo } = placement;
+    let ClipPlacement { cell_clip_id, overhang, transposable, follows_chords, chord_tempo, runs } = placement;
     let Some(content) = song.clip_contents.get(&clip.content_id) else {
         return;
     };
@@ -554,7 +559,6 @@ fn push_clip_events(
     // 出力範囲だけを交差させる (source 窓を切り詰めると warp marker /
     // slice onset / spectral stretch の写像が壊れるため)。
     let (window_start, window_end) = clip.song_window();
-    let runs = if cell_clip_id == 0 { HashMap::new() } else { song.broken_raw_runs(clip) };
     for event in &audio.events {
         let Some(buffer) = sources.get(&event.source_id) else {
             continue;
@@ -636,7 +640,7 @@ fn push_clip_events(
             transposable,
             follows_chords,
             // 素材の安定 id で発音を識別する (`RenderedEvent::stream_key` の doc)。
-            stream_key: u64::from(event.source_id) | u64::from(runs.get(&event.id).copied().unwrap_or(0)) << 32,
+            stream_key: u64::from(event.source_id) | u64::from(runs.of(clip, event)) << 32,
             // 判定は schedule 完成後 (`count_engines_per_track`)。
             needs_engine: false,
             after_instrument: event.after_instrument,
@@ -1128,18 +1132,26 @@ pub fn render_audio_events<'p>(
                 // テンポが動く曲では、切れ目の拍から鳴らした sample 数で進む (`stretch_u_of` と同じ、拍の配置)。いま居る拍も同じ表で
                 // sample に写す — `el` は鳴らした数なので、変調で速さが変わった曲や、曲がループしても鳴り続けるセルでは、表の値と別の
                 // ものになる。
+                let moving = timeline.as_ref().filter(|t| t.tempo.varies() && src_frames_per_beat > 0.0);
+                // エンジンはこの区間より先を読む。区間の終わりから先は、テンポの表で進む。
+                let ahead = el.saturating_sub(el_start + span.frames as u64);
+                let slice_el = match moving {
+                    Some(t) if ahead > 0 => (t.beat_after(first_beat + span.beats, ahead as f64) * samples_per_beat).max(0.0) as u64,
+                    _ => beat_el(el),
+                };
                 let since = |onset: u64| {
-                    let t = timeline.as_ref().filter(|t| t.tempo.varies() && src_frames_per_beat > 0.0)?;
-                    let here = first_i as f64 + el.saturating_sub(el_start) as f64;
+                    let t = moving?;
+                    let here = first_i as f64 + el.saturating_sub(el_start + ahead) as f64;
                     let beat = first_beat + tempo.beats(here, sample_rate) - tempo.beats(first_i as f64, sample_rate);
+                    let since = t.elapsed(beat) + ahead as f64 - t.elapsed(onset as f64 / src_frames_per_beat);
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let since = (t.elapsed(beat) - t.elapsed(onset as f64 / src_frames_per_beat) - 1e-3).ceil().max(0.0) as u64;
+                    let since = (since - 1e-3).ceil().max(0.0) as u64;
                     Some(since)
                 };
                 // slice 配置にも clip 長 stretch + tempo 追従を合成 (instant)。
                 return slice_sample_at(
                     el,
-                    beat_el(el),
+                    slice_el,
                     raw_at,
                     follow_instant,
                     time_stride,

@@ -194,3 +194,94 @@ fn 割って_クロスフェードを掛けて_テンポの違う所へ貼って
     check(&app, "貼り付け");
     close("貼った片", head(&app, &at(&app, 30.0)), want[1]);
 }
+
+/// クリップ全体の写し。
+fn copied(app: &mut AppData, beat: f64) -> ClipboardEnvelope {
+    let key = ClipKey { track_id: TRACK, clip_id: at(app, beat).id };
+    app.handle_event(AppEvent::SelectClip { target: key, additive: false });
+    let (json, _) = app.copy_time_selection_clip().expect("コピーできる");
+    ClipboardEnvelope::from_json(&json).expect("写し")
+}
+
+fn paste(app: &mut AppData, env: ClipboardEnvelope, same_song: bool, beat: f64) {
+    let source_project_id = if same_song { app.cur.song_doc.song().project_id } else { 0 };
+    let content = match env.payload {
+        ClipboardPayload::Clips(clips) => PasteContent::Clips {
+            clips,
+            automation: env.automation,
+            source_project_id,
+            media: env.media,
+            dest: ClipPasteDest::Track(TRACK),
+            at: beat,
+        },
+        ClipboardPayload::Tracks(payload) => PasteContent::Tracks { payload, source_project_id, media: env.media, above: TRACK },
+        other => panic!("{other:?}"),
+    };
+    app.handle_event(AppEvent::Clipboard(ClipboardEvent::Paste { content, origin: PasteOrigin::Clipboard }));
+}
+
+/// 写した後に元の中身を編集してから貼ると、共有した今の中身を、今の中身の読み方で鳴らす。
+#[test]
+fn 写した後に編集した中身を貼っても_写した時の位置を当てはめない() {
+    // 貼った頭 (拍 2) で鳴るはずの素材 = 位置 + 貼った所での拍数。
+    type Edit = fn(&mut AudioEvent);
+    let edits: [(&str, Edit, f64, f64); 4] = [
+        ("編集しない", |_| (), 248_000.0, 0.0),
+        // 1 拍遅らせた event は、1 拍ぶん手前を鳴らす。
+        ("動かす", |e| e.event_start_in_clip_beats = 1.0, 248_000.0, -1.0),
+        ("逆再生", |e| e.reversed = true, 1_000_000.0, -2.0),
+        ("素材の範囲", |e| (e.event_start_in_clip_beats, e.source_start_frames) = (1.0, 500_000), 500_000.0, 1.0),
+    ];
+    for (what, edit, from, beats) in edits {
+        // クリップは 80 BPM の所へ、トラックは元の 120 BPM の拍に入る。
+        for (whole_track, frames_per_beat) in [(false, 36_000.0), (true, 24_000.0)] {
+            let mut app = app(StretchMode::Raw);
+            app.edit_song(|song| {
+                song.trim_clip(CLIP, |c| (c.start_beat, c.length_beats, c.content_offset_beats) = (2.0, 6.0, 2.0));
+            });
+            let env = if whole_track {
+                app.copy_tracks(vec![TRACK]);
+                ClipboardEnvelope::from_json(&app.ui_ephemeral.pending_clipboard_write.take().expect("写し")).expect("写し")
+            } else {
+                copied(&mut app, 2.0)
+            };
+            app.edit_song(|song| {
+                let content_id = song.tracks[0].clips[0].content_id;
+                let Some(ClipContent::Audio(a)) = song.clip_contents.get_mut(&content_id) else { panic!("audio") };
+                edit(&mut a.events[0]);
+            });
+            paste(&mut app, env, true, 30.0);
+            let song = app.cur.song_doc.song();
+            let pasted = if whole_track {
+                let track = song.tracks.iter().find(|t| t.id != TRACK && !t.clips.is_empty()).expect("貼ったトラック");
+                track.clips[0].clone()
+            } else {
+                at(&app, 30.0)
+            };
+            assert_eq!(pasted.content_id, song.track_by_id(TRACK).expect("元").clips[0].content_id, "前提: 中身を共有する");
+            close(&format!("{what} トラック {whole_track}"), head(&app, &pasted), from + beats * frames_per_beat);
+        }
+    }
+}
+
+/// 割った片の並ぶトラックを、テンポの違う曲へ貼っても、継ぎ目で素材が飛ばない。
+#[test]
+fn テンポの違う曲へ貼ったトラックは_継ぎ目で飛ばない() {
+    let mut from = app(StretchMode::Raw);
+    from.edit_song(|song| {
+        song.split_clip(CLIP, &[4.0]);
+    });
+    from.copy_tracks(vec![TRACK]);
+    let env = ClipboardEnvelope::from_json(&from.ui_ephemeral.pending_clipboard_write.take().expect("写し")).expect("写し");
+    let mut to = app(StretchMode::Raw);
+    to.edit_song(|song| {
+        song.tracks[0].clips.clear();
+        song.song_lanes.clear();
+        song.bpm = 60.0;
+    });
+    paste(&mut to, env, false, 0.0);
+    let song = to.cur.song_doc.song();
+    let track = song.tracks.iter().find(|t| t.id != TRACK && t.clips.len() == 2).expect("貼ったトラック");
+    let back = track.clips.iter().find(|c| (c.start_beat - 4.0).abs() < 1e-6).expect("後ろの片").clone();
+    close("60 BPM の 4 拍後", head(&to, &back), 200_000.0 + 4.0 * 48_000.0);
+}
