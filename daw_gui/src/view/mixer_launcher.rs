@@ -33,9 +33,9 @@ use crate::view::mixer_columns::{MixerColumn, MixerColumns};
 use crate::view::track_color;
 use crate::view::{icons, mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
-use crate::widgets::arrangement::launcher::LauncherCellView;
-use crate::widgets::arrangement::launcher::build::{CellShares, lane_cell_view, track_cell_view};
+use crate::widgets::arrangement::launcher::build::{CellShares, group_stripes, lane_cell_view, track_cell_view};
 use crate::widgets::arrangement::launcher::parts::{self, CellTouch};
+use crate::widgets::arrangement::launcher::{GroupStripes, LauncherCellView};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// 格子 1 行 (シーン 1 つ) の高さ (px)。
@@ -123,6 +123,8 @@ struct ColView {
     launchable: bool,
     /// 録音待機のトラックか (空セルの記号が ● になる)。
     armed: bool,
+    /// 純粋なグループなら、まとめセルの縞。自分のセルは (残っていても) 出さない。
+    group: Option<GroupStripes>,
 }
 
 /// 縦スクロールの下限 (最初に見える行の最大): 最後のシーンの下に、少なくとも 1 行の空きの行が見えるところまで
@@ -188,21 +190,27 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
     let keep = |scene_id: u32, clip_id: u32, playing: Option<u32>| {
         ctx.shown.contains(&scene_id) || playing == Some(clip_id)
     };
-    let (live, cells, launchable, armed) = match row {
+    let (live, cells, launchable, armed, group) = match row {
         LauncherRow::Track(id) => {
             let t = song.track_by_id(id)?;
-            let live = app.launcher_row_live(id, 0, t.launcher, |cid| {
-                t.session_clip_by_id(cid).map(|sc| (sc.clip.length_beats, sc.launch.looping))
-            });
+            let group = song.track_is_pure_group(id).then(|| group_stripes(song, id, ctx.disabled));
+            let live = if group.is_some() {
+                app.group_row_live(id)
+            } else {
+                app.launcher_row_live(id, 0, t.launcher, |cid| {
+                    t.session_clip_by_id(cid).map(|sc| (sc.clip.length_beats, sc.launch.looping))
+                })
+            };
             let playing = live.playback.playing_clip_id();
             let enabled = !ctx.disabled.contains(&id);
             let cells = t
                 .session_clips
                 .iter()
+                .filter(|_| group.is_none())
                 .filter(|sc| keep(sc.scene_id, sc.clip.id, playing))
                 .map(|sc| (sc.scene_id, track_cell_view(app, t, sc, enabled, ctx.shares)))
                 .collect();
-            (live, cells, true, t.armed)
+            (live, cells, true, t.armed, group)
         }
         LauncherRow::Lane(k) => {
             let lane = song.automation_lane_by_key(k.track, k.lane)?;
@@ -216,11 +224,11 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
                 .filter(|sc| keep(sc.scene_id, sc.clip.id, playing))
                 .map(|sc| (sc.scene_id, lane_cell_view(app, lane, sc, ctx.shares)))
                 .collect();
-            (live, cells, lane.target.accepts_launcher_cells(), false)
+            (live, cells, lane.target.accepts_launcher_cells(), false, None)
         }
     };
     let takes_cells = crate::handler::launcher_cells::row_accepts_cells(song, row);
-    Some(ColView { cells, live, takes_cells, launchable, armed })
+    Some(ColView { cells, live, takes_cells, launchable, armed, group })
 }
 
 fn send(ui: &mut Ui<'_, AppData>, ev: LauncherEvent) {
@@ -372,7 +380,19 @@ fn draw_cell(
     };
     let Some(cell) = col.cells.get(&scene_id).filter(|_| scene_id != 0) else {
         ui.push_rect(RectCommand { rect: slot, fill: p.window_bg, border: Color::TRANSPARENT, border_width: 0.0, radius: [0.0; 4], clip_rect: None });
-        if col.launchable {
+        if let Some(group) = &col.group {
+            let stripes = group.get(&scene_id).map_or(&[][..], Vec::as_slice);
+            let name = view.scenes.get(scene_index).map_or("", |s| s.name.as_str());
+            let name_w = ui.measure_text(name, FONT);
+            let mut ink = None;
+            ui.heavy(("mixer_launcher_group", row, scene_index), |hctx| {
+                ink = parts::push_group_cell(hctx, &view.style, r, p.window_bg, stripes, touch, name_w);
+            });
+            if let Some(ink) = ink {
+                let label = Rect { w: (body.w - 2.0).max(0.0), ..body };
+                ui.label_at_clipped(("mixer_launcher_name", row, scene_index), name, text_row(label), FONT, ink);
+            }
+        } else if col.launchable {
             ui.heavy(("mixer_launcher_empty", row, scene_index), |hctx| {
                 parts::push_empty_cell(hctx, &view.style, r, p.window_bg, col.armed, touch);
             });
@@ -381,7 +401,7 @@ fn draw_cell(
         if view.focus == Some(LauncherFocus { row, scene_index }) {
             push_selection_ring(ui, view, r);
         }
-        empty_cell_input(app, ui, view, (row, col), (play_id, wid), scene_index, [r, launch, body]);
+        empty_cell_input(app, ui, view, (row, col), (play_id, wid), (scene_id, scene_index), [r, launch, body]);
         return;
     };
     let key = crate::handler::launcher_cells::cell_key_in_row(row, cell.clip_id);
@@ -430,7 +450,7 @@ fn draw_cell(
     crate::view::launcher_bridge::cell_menu(app, ui, Some(key), row, scene_index, r, crate::state::RenameSurface::Mixer);
 }
 
-/// 空セルの入力。記号 = その行を止める、本体 = 位置を選ぶ (ダブルクリックで作る)。どちらも押した瞬間に、押した時点の
+/// 空セルとまとめセルの入力。記号 = その行を止める (まとめセルは子孫を一斉に撃つ)、本体 = 位置を選ぶ (ダブルクリックで作る)。どちらも押した瞬間に、押した時点の
 /// 修飾で (掴む実体が無いので drag と区別しない)。ランチャーが握れない行には何もしない。`[r, launch, body]` = セル・記号の押せる範囲・その右。
 fn empty_cell_input(
     app: &AppData,
@@ -438,14 +458,17 @@ fn empty_cell_input(
     view: &View,
     (row, col): (LauncherRow, &ColView),
     (play_id, body_id): (WidgetId, WidgetId),
-    scene_index: usize,
+    (scene_id, scene_index): (u32, usize),
     [r, launch, body]: [Rect; 3],
 ) {
     if !col.launchable {
         return;
     }
     let m = ui.pointer().modifiers;
-    if pressed(ui, play_id, launch, view.handle) {
+    if let (Some(_), LauncherRow::Track(group)) = (&col.group, row) {
+        let play = LauncherEvent::LaunchGroup { group, scene_id, pressed: true, immediate: m.alt };
+        press_launch(app, ui, play_id, launch, view.handle, play);
+    } else if pressed(ui, play_id, launch, view.handle) {
         send(ui, LauncherEvent::StopRow { row, immediate: m.alt });
     }
     if pressed(ui, body_id, body, view.handle) {
@@ -719,6 +742,10 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
     let events = [LauncherEvent::StopAllRows { immediate }, LauncherEvent::AllToArranger];
     let id = WidgetId::ROOT.child(b"mixer_launcher_all_buttons");
     draw_button_pair(ui, view, id, slot, rect, ButtonsLook::default(), events);
+    // 記号だけでは列のボタンと見分けにくいので、全部に効くことを吹き出しで言う。
+    let half = Rect { w: slot.w * 0.5, ..slot };
+    crate::view::hint::show(ui, half, "全部のトラックを止める");
+    crate::view::hint::show(ui, Rect { x: slot.x + half.w, ..half }, "全部のトラックをアレンジに戻す");
 }
 
 /// 格子の境目の `resize_handle` の id。

@@ -476,7 +476,7 @@ fn row_cells(
         if takes_cells && hit.w > 1.0 && hit.h > 1.0 {
             out.cell_rects.push((key, hit));
         }
-        let cell = (!view.group && key.scene_id != 0).then(|| view.cells.get(&key.scene_id)).flatten();
+        let cell = (view.group.is_none() && key.scene_id != 0).then(|| view.cells.get(&key.scene_id)).flatten();
         if let Some(cell) = cell {
             let is_playing = playing == Some(cell.clip_id);
             let d = CellDraw {
@@ -489,8 +489,9 @@ fn row_cells(
             draw_filled_cell(hctx, app, tempo_map, f, fb, d, cell);
             continue;
         }
-        if view.group {
-            draw_group_cell(hctx, f, fb, r, key, i);
+        if let Some(group) = &view.group {
+            let stripes = group.get(&key.scene_id).map_or(&[][..], Vec::as_slice);
+            draw_group_cell(hctx, f, fb.touch(key), r, stripes, i);
         } else {
             push_empty_cell(hctx, f.style, r, f.style.bg, view.armed, fb.touch(key));
         }
@@ -730,68 +731,25 @@ fn draw_cell_curve(
     }
 }
 
-/// グループトラック行の「まとめセル」。子行のセル色を縞にして重ね、シーン名を載せる。
-/// まとめセルを描くのは自分のクリップを鳴らさない group だけ
-/// ([`Song::track_is_pure_group`](common::model::Song::track_is_pure_group)) なので、行の意味が衝突しない。
+/// グループトラック行の「まとめセル」。子孫のセルの色を縞にして重ね、シーン名を載せる。
 fn draw_group_cell(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
-    fb: LauncherFeedback,
+    touch: CellTouch,
     r: Rect,
-    key: LauncherCellKey,
+    stripes: &[Color],
     col: usize,
 ) {
-    let ArrangementRowKey::Track(group_id) = key.row else {
+    let name = f.launcher_view.scenes.get(col).map(|s| &s.name);
+    let name_w = name.map_or(0.0, |n| hctx.ui_mut().measure_text(n, f.style.clip_text_size));
+    let Some(ink) = push_group_cell(hctx, f.style, r, f.style.bg, stripes, touch, name_w) else {
         return;
     };
-    let touch = fb.touch(key);
-    if key.scene_id == 0 {
-        // 実体の無い列 = 空セルと同じ見た目 (押すと子行が一斉停止するので、
-        // 「押せるのに何も見えない」状態を作らない)。
-        push_empty_cell(hctx, f.style, r, f.style.bg, false, touch);
-        return;
-    }
-    let stripes: Vec<Color> = f
-        .tracks
-        .iter()
-        .filter(|t| press::is_group_descendant(f.tracks, t.id, group_id))
-        .filter_map(|t| {
-            f.launcher_view
-                .rows
-                .get(&ArrangementRowKey::Track(t.id))
-                .and_then(|row| row.cells.get(&key.scene_id))
-                .map(|c| c.color)
-        })
-        .collect();
-    if stripes.is_empty() {
-        // 子が誰もこの列にセルを持たない = 押すと一斉停止。空セルとして描く。
-        push_empty_cell(hctx, f.style, r, f.style.bg, false, touch);
-        return;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let sh = r.h / stripes.len() as f32;
-    for (i, c) in stripes.iter().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
-        let y = r.y + i as f32 * sh;
-        push_filled_rect(hctx, Rect { x: r.x, y, w: r.w, h: sh }, *c);
-    }
-    let base = stripes[0];
     let btn = layout::launch_button_rect(r, f.style);
-    // **まとめセルも押せる場所なので、押せるように見せる。** 以前はここだけ
-    // `indicator_on` (= フィードバック無し) で描いていたので、押下中も hover 中も
-    // 画面が 1px も変わらなかった (量子化 1 小節なら最大 1 小節「押せていない」
-    // ようにしか見えず、連打で二重発火する)。ボタンは通常セルと同じ ▶ 矩形
-    // (`zone_at` が `launch_button_rect` で本体と分ける) なので判定は `CellLaunch(key)`。
-    push_cell_launch(hctx, f.style, r, base, false, touch, false);
-    let label = Rect {
-        x: btn.x + btn.w + 2.0,
-        y: r.y,
-        w: (r.w - (btn.x + btn.w + 2.0 - r.x) - 1.0).max(0.0),
-        h: r.h,
-    };
-    if let Some(scene) = f.launcher_view.scenes.get(col) {
-        let text_color = clip_text_color_for(hctx.palette(), f.style, base, f.style.bg);
-        draw_clip_label(hctx, label, &scene.name, false, text_color, f.style);
+    let x = btn.x + btn.w + 2.0;
+    let label = Rect { x, w: (r.x + r.w - x - 1.0).max(0.0), ..r };
+    if let Some(name) = name {
+        draw_clip_label(hctx, label, name, false, ink, f.style);
     }
 }
 

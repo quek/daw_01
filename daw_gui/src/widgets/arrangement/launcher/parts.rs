@@ -5,7 +5,7 @@
 use super::*;
 
 use daw_ui_core::color::composite_over;
-use daw_ui_core::theme::Palette;
+use daw_ui_core::theme::{Palette, contrast_ratio};
 
 use crate::view::icons;
 
@@ -274,6 +274,48 @@ pub(crate) fn push_cell_launch(
     let ind = bare_indicator(hctx.palette(), fill, touch.launch_hover, touch.held || blink);
     push_launch_hover_wash(hctx, touch, r, style, ind);
     push_launch_glyph(hctx, super::layout::launch_button_rect(r, style), ind, striped);
+}
+
+/// まとめセルの ▶ と名前の間 (px)。
+const GROUP_NAME_GAP: f32 = 6.0;
+
+/// まとめセルの面: 子孫のセルの色の横縞と ▶。戻り値 = 上に載せる名前の色。縞が無い列は空セルと同じ見た目
+/// (押すと子孫を止める) で、名前は載せない (`None`)。明るい縞と暗い縞が並んで 1 色の文字ではどこかに沈むときは、▶ と
+/// 名前 (幅 `name_w`) の下に地を敷く。
+pub(crate) fn push_group_cell(
+    hctx: &mut HeavyCtx<'_, '_, AppData>,
+    style: &ArrangementStyle,
+    r: Rect,
+    ground: Color,
+    stripes: &[Color],
+    touch: CellTouch,
+    name_w: f32,
+) -> Option<Color> {
+    let Some(&first) = stripes.first() else {
+        push_empty_cell(hctx, style, r, ground, false, touch);
+        return None;
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let h = r.h / stripes.len() as f32;
+    for (i, c) in stripes.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let y = r.y + i as f32 * h;
+        push_rounded(hctx, Rect { x: r.x, y, w: r.w, h }, *c, Color::TRANSPARENT, 0.0);
+    }
+    let btn = super::layout::launch_button_rect(r, style);
+    let p = hctx.palette();
+    let ink = p.ink_for_all(stripes);
+    let readable = stripes.iter().all(|&c| contrast_ratio(ink, c) >= 4.5);
+    let (bg, ink) = if readable { (first, ink) } else { (p.panel, p.text) };
+    let ind = Indicator { ink, ..bare_indicator(p, bg, touch.launch_hover, touch.held) };
+    if !readable {
+        let w = (btn.x + btn.w + GROUP_NAME_GAP + name_w + 3.0 - r.x).min(r.w);
+        let h = (btn.h + 4.0).min(r.h);
+        push_rounded(hctx, Rect { y: btn.y + (btn.h - h) * 0.5, w, h, ..r }, bg, Color::TRANSPARENT, 2.0);
+    }
+    push_launch_hover_wash(hctx, touch, r, style, ind);
+    push_launch_glyph(hctx, btn, ind, false);
+    Some(ink)
 }
 
 /// 行を止める ■ のボタン。`bg` = 後ろの面の色、`blink` = 止める予約の点滅。

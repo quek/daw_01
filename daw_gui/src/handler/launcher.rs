@@ -242,6 +242,9 @@ impl AppData {
         match ev {
             // ---- 発火 ----
             E::LaunchCell { cell, pressed, immediate } => self.launch_cell(cell, pressed, immediate),
+            E::LaunchGroup { group, scene_id, pressed, immediate } => {
+                self.launch_group(group, scene_id, pressed, immediate);
+            }
             E::PlayFromCellBeat { cell, phase_beats } => self.play_from_cell_beat(cell, phase_beats),
             E::LaunchScene { scene_id, pressed, immediate } => {
                 self.launch_scene(scene_id, pressed, immediate)
@@ -370,11 +373,81 @@ impl AppData {
     ///
     /// `immediate` = 量子化を待たず今すぐ (r.md #126)。
     pub fn launch_cell(&mut self, cell: LauncherCellKey, pressed: bool, immediate: bool) {
+        if let Some(launch) = self.press_cell(cell, pressed, immediate) {
+            self.send_launches(pressed, vec![launch]);
+        }
+    }
+
+    /// グループ `group` のまとめセルを撃つ / 離す ([`LauncherEvent::LaunchGroup`])。子孫ごとの解釈は 1 つずつ撃ったときと
+    /// 同じで、engine へは 1 つに括って送る (停止中に撃っても全部が同じ拍から鳴る)。無効なトラックは触らない。
+    pub fn launch_group(&mut self, group: u32, scene_id: u32, pressed: bool, immediate: bool) {
+        let rows = self.group_launch_rows(group);
+        let mut launches = Vec::new();
+        let mut start = false;
+        for row in rows {
+            if let Some(cell) = self.cell_in_row_at_scene(row, scene_id) {
+                start |= pressed;
+                launches.extend(self.press_cell(cell, pressed, immediate));
+            } else if pressed {
+                self.set_row_playback(row, RowPlayback::LauncherStopped);
+                launches.push(LauncherAudioCommand::StopRow { row, immediate });
+            }
+        }
+        // 撃つセルが 1 つも無ければ「全部止める」なので、再生は始めない。
+        self.send_launches(start, launches);
+    }
+
+    /// グループ `group` の操作 (まとめセルの ▶ / ■ / 返す) が効く行: 孫まで含む子孫のトラックの行。無効なトラックは除く
+    /// (レーンの行は、トラックのセルの ▶ と同じく含めない)。
+    fn group_launch_rows(&self, group: u32) -> Vec<LauncherRow> {
+        self.cur
+            .song_doc
+            .song()
+            .group_cell_tracks(group)
+            .map(|t| LauncherRow::Track(t.id))
+            .filter(|r| self.launcher_row_enabled(*r))
+            .collect()
+    }
+
+    /// 行 `row` を止める / 返す操作が効く行 (純粋なグループなら [`Self::group_launch_rows`]、ほかはその行だけ)。
+    fn rows_driven_by(&self, row: LauncherRow) -> Vec<LauncherRow> {
+        match row {
+            LauncherRow::Track(id) if self.cur.song_doc.song().track_is_pure_group(id) => self.group_launch_rows(id),
+            _ => vec![row],
+        }
+    }
+
+    /// グループ `group` の子孫のどれかがセルを鳴らしているか (Launchpad の Stop Clip の LED)。
+    #[must_use]
+    pub fn group_is_playing_cells(&self, group: u32) -> bool {
+        self.group_launch_rows(group).into_iter().any(|r| self.running_playback(r).playing_clip_id().is_some())
+    }
+
+    /// 純粋なグループの行の状態 (■ と返すボタンの点灯・点滅)。グループ自身は鳴らないので子孫から決める: どれかを
+    /// ランチャーが握っていれば返すボタンが灯り、止める / 返す予約がどれかにあれば点滅する。
+    #[must_use]
+    pub fn group_row_live(&self, group: u32) -> LauncherRowLive {
+        use common::audio_bridge::{LAUNCHER_QUEUED_ARRANGER, LAUNCHER_QUEUED_STOP};
+        let mut out = LauncherRowLive { playback: RowPlayback::Arranger, queued: None, progress: None };
+        for row in self.group_launch_rows(group) {
+            let live = self.launcher_row_live(row.track_id(), 0, self.row_playback(row), |_| None);
+            if live.playback.is_launcher() {
+                out.playback = RowPlayback::LauncherStopped;
+            }
+            let queued = live.queued.filter(|(id, _)| [LAUNCHER_QUEUED_STOP, LAUNCHER_QUEUED_ARRANGER].contains(id));
+            out.queued = out.queued.or(queued);
+        }
+        out
+    }
+
+    /// セルを撃った / 離したことを `Song` へ書き、engine へ送る命令を返す (無効なトラックなら `None`)。送るのは
+    /// [`Self::send_launches`] — transport を動かす前の「再生中か」で全部のセルを解釈するために分けてある。
+    fn press_cell(&mut self, cell: LauncherCellKey, pressed: bool, immediate: bool) -> Option<LauncherAudioCommand> {
         use common::model::LaunchMode;
         let row = cell.row();
         // r.md #131: 無効トラックのセルは発火できない (engine 側も行の集合に居ない)。
         if !self.launcher_row_enabled(row) {
-            return;
+            return None;
         }
         let clip_id = cell.clip_id();
         let mode = self.launch_settings_of(cell).map_or(LaunchMode::Trigger, |s| s.mode);
@@ -405,8 +478,7 @@ impl AppData {
         if let Some(next) = next {
             self.set_row_playback(row, next);
         }
-        let launch = LauncherAudioCommand::LaunchCell { row, clip_id, pressed, immediate };
-        self.send_launch_with_transport(pressed, launch);
+        Some(LauncherAudioCommand::LaunchCell { row, clip_id, pressed, immediate })
     }
 
     /// 発火を engine へ送る。`start` なら停止中の transport も走らせる ([`Self::ensure_transport_rolling`])。
@@ -414,15 +486,22 @@ impl AppData {
     /// **再生を始めるときは、発火と同じ buffer で効かせる** (`send_atomic`)。別々に届いて間に
     /// 1 buffer 挟まると、engine は再生開始の buffer で発火を知らず、次の buffer で受けた発火を
     /// 「小節頭を過ぎた」として次の量子化境界まで待たせる (稀に 1 小節鳴らない)。
-    /// 再生中は transport を動かさない (送るのは発火 1 件) ので括らない。
-    fn send_launch_with_transport(&mut self, start: bool, launch: LauncherAudioCommand) {
-        if start && !self.cur.transport.is_playing {
+    /// 1 つの操作で複数を撃つときも同じ (割れると、即時の発火が 1 buffer ずれる)。再生中の 1 件は括らない。
+    fn send_launches(&mut self, start: bool, launches: Vec<LauncherAudioCommand>) {
+        let start = start && !self.cur.transport.is_playing;
+        if start || launches.len() > 1 {
             self.send_atomic(|app| {
-                app.ensure_transport_rolling();
-                app.send_launcher_audio(launch);
+                if start {
+                    app.ensure_transport_rolling();
+                }
+                for launch in launches {
+                    app.send_launcher_audio(launch);
+                }
             });
         } else {
-            self.send_launcher_audio(launch);
+            for launch in launches {
+                self.send_launcher_audio(launch);
+            }
         }
     }
 
@@ -544,7 +623,7 @@ impl AppData {
         // 実体の無い列 (`scene_id == 0`) を撃つのは「全行停止」なので、**これで
         // 再生を始めない** — 止めるつもりの操作が再生の開始になってしまう。
         let launch = LauncherAudioCommand::LaunchScene { scene_id, pressed, immediate };
-        self.send_launch_with_transport(pressed && scene_id != 0, launch);
+        self.send_launches(pressed && scene_id != 0, vec![launch]);
     }
 
     /// 列の **離し**。engine の `release_scene` → `release_cell` と同じ解釈を
@@ -597,9 +676,14 @@ impl AppData {
 
     /// 行の Stop Clips: ランチャーが握ったまま無音にする (アレンジへは戻さない)。
     /// `immediate` = 量子化を待たず今すぐ (r.md #126)。
+    /// 純粋なグループの行なら、子孫の行を全部同時に止める ([`Self::rows_driven_by`])。
     pub fn stop_launcher_row(&mut self, row: LauncherRow, immediate: bool) {
-        self.set_row_playback(row, RowPlayback::LauncherStopped);
-        self.send_launcher_audio(LauncherAudioCommand::StopRow { row, immediate });
+        let mut stops = Vec::new();
+        for row in self.rows_driven_by(row) {
+            self.set_row_playback(row, RowPlayback::LauncherStopped);
+            stops.push(LauncherAudioCommand::StopRow { row, immediate });
+        }
+        self.send_launches(false, stops);
     }
 
     /// 全行の Stop Clips。
@@ -615,10 +699,14 @@ impl AppData {
         self.send_launcher_audio(LauncherAudioCommand::StopAllRows { immediate });
     }
 
-    /// 行をアレンジ主導へ戻す (Switch Playback to Arranger)。
+    /// 行をアレンジ主導へ戻す (Switch Playback to Arranger)。純粋なグループの行なら、子孫の行を全部同時に戻す。
     pub fn row_to_arranger(&mut self, row: LauncherRow) {
-        self.set_row_playback(row, RowPlayback::Arranger);
-        self.send_launcher_audio(LauncherAudioCommand::SwitchRowToArranger { row });
+        let mut switches = Vec::new();
+        for row in self.rows_driven_by(row) {
+            self.set_row_playback(row, RowPlayback::Arranger);
+            switches.push(LauncherAudioCommand::SwitchRowToArranger { row });
+        }
+        self.send_launches(false, switches);
     }
 
     /// 全行をアレンジ主導へ戻す (帯の返す列の上端)。
@@ -1003,9 +1091,13 @@ impl AppData {
         }
     }
 
-    /// 位置 `at` にあるセル (空セル / 実体の無いプレースホルダ列より右なら `None`)。
+    /// 位置 `at` に**見えている**セル (空セル / 実体の無いプレースホルダ列より右なら `None`)。純粋なグループの行は
+    /// まとめセルを出すので、グループになる前に置いたセルが残っていても `None`。
     #[must_use]
     pub fn launcher_cell_at(&self, at: LauncherFocus) -> Option<LauncherCellKey> {
+        if matches!(at.row, LauncherRow::Track(id) if self.cur.song_doc.song().track_is_pure_group(id)) {
+            return None;
+        }
         let scene = self.cur.song_doc.song().scenes.get(at.scene_index)?;
         self.cell_in_row_at_scene(at.row, scene.id)
     }

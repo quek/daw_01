@@ -99,6 +99,9 @@ fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
             // 空セルの ▶ は「その行を止める」 (計画書 Q11)。
             None => LauncherEvent::StopRow { row: row_of(cell.row), immediate: *immediate },
         },
+        LauncherIntent::LaunchGroup { group, scene_id, immediate } => {
+            LauncherEvent::LaunchGroup { group: *group, scene_id: *scene_id, pressed: true, immediate: *immediate }
+        }
         LauncherIntent::LaunchScene { scene_id, immediate } => {
             LauncherEvent::LaunchScene { scene_id: *scene_id, pressed: true, immediate: *immediate }
         }

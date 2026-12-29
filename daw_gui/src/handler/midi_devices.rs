@@ -281,7 +281,11 @@ impl AppData {
             muted: t.muted,
             soloed: t.solo,
             selected: self.cur.selection.selected_track_ids.contains(&t.id),
-            launcher_playing: playing.is_some(),
+            launcher_playing: if self.cur.song_doc.song().track_is_pure_group(t.id) {
+                self.group_is_playing_cells(t.id)
+            } else {
+                playing.is_some()
+            },
             volume: gain_to_fader(param(TrackBuiltinParam::Volume, t.volume)),
             pan: pan_to_fader(param(TrackBuiltinParam::Pan, t.pan)),
             send,

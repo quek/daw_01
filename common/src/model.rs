@@ -1307,6 +1307,28 @@ impl Song {
             && self.track_by_id(track_id).is_some_and(|t| t.paraout_split_device().is_none())
     }
 
+    /// トラック `id` が `root` 自身か、その子孫か (`parent_group_id` を上へ辿る。循環してもトラックの数で止まる)。
+    #[must_use]
+    pub fn track_is_within(&self, id: u32, root: u32) -> bool {
+        let mut cur = Some(id);
+        for _ in 0..=self.tracks.len() {
+            match cur {
+                Some(c) if c == root => return true,
+                Some(c) => cur = self.track_by_id(c).and_then(|t| t.parent_group_id),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// 純粋なグループ `group` のまとめセルが受け持つトラック: 孫まで含む子孫のうち、自分のセルを持てるもの (入れ子の
+    /// 純粋なグループは除く)。順は曲の並び。
+    pub fn group_cell_tracks(&self, group: u32) -> impl Iterator<Item = &Track> {
+        self.tracks
+            .iter()
+            .filter(move |t| t.id != group && !self.track_is_pure_group(t.id) && self.track_is_within(t.id, group))
+    }
+
     /// Allocate a fresh `ContentId`, bumping the song-level counter.
     /// 実体は [`IdAllocators::alloc_content_id`] (採番規則の SSoT は `ids::take_next_id`)。
     pub fn alloc_content_id(&mut self) -> ContentId {

@@ -423,3 +423,36 @@ fn 開いているレーンはトラックの右隣とシーンの列の左隣�
         assert_eq!(xs(&grid_closed), xs(&folded), "[{theme}] 格子を畳んだらストリップはレーンの無いときと同じく詰める");
     }
 }
+
+/// グループの列のまとめセルは、子のセルの色を曲の順に横縞で重ねる (子が 1 つなら 1 色)。
+#[test]
+fn まとめセルは子の色の縞になる() {
+    use daw_gui::view::mixer_launcher::{CELL_H, DEFAULT_ROWS};
+    let Some(mut renderer) = gpu::open(W, H) else { return };
+    for theme in ["dark", "light"] {
+        let mut app = build_app(theme);
+        app.cur.view.look.mixer_launcher_open = true;
+        app.edit_song(|song| {
+            for id in [2, 3] {
+                song.track_by_id_mut(id).unwrap().parent_group_id = Some(1);
+            }
+            // 子 2 (黄) と子 3 (暗い青) を同じシーン 1 に並べ、シーン 3 には子 3 だけ。
+            let dark = song.track_by_id(3).unwrap().session_clips[0].clone();
+            let cells = &mut song.track_by_id_mut(3).unwrap().session_clips;
+            cells[0].scene_id = 1;
+            let mut other = dark;
+            other.scene_id = 3;
+            other.clip.id = 9;
+            cells.push(other);
+        });
+        let (scene, rgba) = render(&mut renderer, &app, &format!("{theme}_group"));
+        let (x, top) = strip_tops(&scene)[0];
+        #[allow(clippy::cast_precision_loss)]
+        let row = |i: u32| top - HEAD_H - (DEFAULT_ROWS - i) as f32 * CELL_H;
+        let right = x + STRIP_WIDTH - 6.0;
+        let (upper, lower) = (luma(px(&rgba, right, row(0) + 5.0)), luma(px(&rgba, right, row(0) + 15.0)));
+        assert!(upper > lower + 60.0, "[{theme}] 上が黄、下が暗い青: {upper} / {lower}");
+        let (upper, lower) = (px(&rgba, right, row(2) + 5.0), px(&rgba, right, row(2) + 15.0));
+        assert_eq!(upper, lower, "[{theme}] 1 色");
+    }
+}

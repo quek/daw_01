@@ -182,6 +182,44 @@ fn 格子の下の段で止めて返せる() {
     }
 }
 
+/// グループの列はまとめセル: ▶ は子を一斉に撃ち (押している間は握る)、空の列なら子を止める。グループに残っている自分の
+/// セルは出さず、本体は位置を選ぶだけ。
+#[test]
+fn グループの列はまとめセルで子を撃つ() {
+    let mut g = Grid::open();
+    g.app.edit_song(|song| {
+        song.track_by_id_mut(3).unwrap().parent_group_id = Some(2);
+        song.track_by_id_mut(4).unwrap().parent_group_id = Some(2);
+    });
+    // 行 1 (シーン 2) は子 3 のセルがあり、行 0 はグループ自身に残ったセルしか無い。
+    let symbol = g.at(1, 1, 6.0);
+    g.press(symbol, Modifiers::default());
+    assert_eq!(g.playback(2), RowPlayback::Launcher { clip_id: 2 });
+    assert_eq!(g.playback(3), RowPlayback::LauncherStopped, "その列が空の子は止まる");
+    assert_eq!(g.playback(1), RowPlayback::Arranger, "グループ自身は触らない");
+    g.release(symbol);
+    let symbol = g.at(1, 0, 6.0);
+    g.press(symbol, Modifiers::default());
+    g.release(symbol);
+    assert_eq!(g.playback(2), RowPlayback::LauncherStopped);
+    assert_eq!(g.playback(1), RowPlayback::Arranger, "残ったセルを撃たない");
+
+    // 下の段の返すボタンと ■ も子に効く。1 本目の右の列 (グループ) のボタン。
+    let (x, y) = (g.origin.0 + 80.0 + 4.0, g.buttons_y());
+    for (dx, want) in [(60.0, RowPlayback::Arranger), (20.0, RowPlayback::LauncherStopped)] {
+        g.press((x + dx, y), Modifiers::default());
+        g.release((x + dx, y));
+        assert_eq!([g.playback(2), g.playback(3)], [want; 2]);
+        assert_eq!([g.playback(0), g.playback(1)], [RowPlayback::Arranger; 2], "ほかの行とグループ自身は触らない");
+    }
+
+    let body = g.at(1, 0, 50.0);
+    g.press(body, Modifiers::default());
+    g.release(body);
+    assert_eq!(g.app.launcher_focus(), Some(LauncherFocus { row: LauncherRow::Track(2), scene_index: 0 }));
+    assert!(g.app.cur.selection.selected_launcher_cells.is_empty());
+}
+
 /// 格子の下の境目 (高さを変えるつかみ代) の上では、いちばん下の行の空セルを押したことにならない。
 #[test]
 fn 境目の上では空セルより境目が先() {

@@ -154,48 +154,6 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
     }
 }
 
-/// グループ行のまとめセルを **子行のセル**へ展開する。グループ以外はそのまま 1 件。
-///
-/// 空セルの子も含めて返すので、「子が全部空の列を撃つ = 子を全部止める」が
-/// そのまま成立する (計画書 Q11 の空セル = 停止)。
-#[must_use]
-pub(super) fn expand_group_cells(
-    tracks: &[ArrangementTrack],
-    view: &LauncherView,
-    cell: LauncherCellKey,
-) -> Vec<LauncherCellKey> {
-    let ArrangementRowKey::Track(group_id) = cell.row else {
-        return vec![cell];
-    };
-    if !view.rows.get(&cell.row).is_some_and(|r| r.group) {
-        return vec![cell];
-    }
-    let col = cell.scene_index as usize;
-    tracks
-        .iter()
-        .filter(|t| is_group_descendant(tracks, t.id, group_id))
-        .map(|t| layout::cell_key(view, ArrangementRowKey::Track(t.id), col))
-        .collect()
-}
-
-/// `id` の祖先に `ancestor` が居るか (collapsed でも親子関係は残るので full list で辿る)。
-#[must_use]
-pub(super) fn is_group_descendant(
-    tracks: &[ArrangementTrack],
-    id: u32,
-    ancestor: u32,
-) -> bool {
-    let mut cur = tracks.iter().find(|t| t.id == id).and_then(|t| t.parent_id);
-    for _ in 0..64 {
-        let Some(pid) = cur else { return false };
-        if pid == ancestor {
-            return true;
-        }
-        cur = tracks.iter().find(|t| t.id == pid).and_then(|t| t.parent_id);
-    }
-    false
-}
-
 /// press 振り分け本体。`claim.splitter` を立てたフレームは、以降の
 /// clip / ruler / header / automation 分岐が丸ごと止まる (既存のゲートをそのまま使う)。
 pub(crate) fn dispatch(
@@ -223,10 +181,6 @@ pub(crate) fn dispatch(
     let ctrl = hit.ctrl;
     let shift = hit.shift;
     let alt = f.pointer.modifiers.alt;
-    let launch_cells = match zone {
-        Zone::CellLaunch(cell) => expand_group_cells(f.tracks, f.launcher_view, cell),
-        _ => Vec::new(),
-    };
     let pane_w = f.launcher.pane.w;
     let col_w = f.launcher.col_w;
     let selected = selected_cells(f);
@@ -289,9 +243,13 @@ pub(crate) fn dispatch(
             // 動かさない — 中身のあるセルの ▶ と同じ。選んだセルを残したまま別の行を止められる。位置を選ぶのは
             // 記号の外の本体 (`Zone::CellBody`)。
             // 空セルの分は `launcher_bridge` が「その行を止める」に倒す。Alt = 量子化を待たずに今すぐ。
-            for c in launch_cells {
-                s.pending_intents.push(LauncherIntent::Launch { cell: c, immediate: alt });
-            }
+            let intent = match cell.row {
+                ArrangementRowKey::Track(group) if f.launcher_view.rows.get(&cell.row).is_some_and(|r| r.group.is_some()) => {
+                    LauncherIntent::LaunchGroup { group, scene_id: cell.scene_id, immediate: alt }
+                }
+                _ => LauncherIntent::Launch { cell, immediate: alt },
+            };
+            s.pending_intents.push(intent);
             s.held_button = Some(LauncherButton::Cell(cell));
             claim.session = true;
         }
