@@ -6,18 +6,24 @@ use std::path::PathBuf;
 
 use common::audio_take::{AudioTakeResult, TAKE_PEAK_FRAMES};
 
+/// 1 つの WAV に入れる音のバイト数の上限。WAV の長さは 32 bit なので、越えるとヘッダの長さが一周する。ヘッダの分を空ける。
+const MAX_DATA_BYTES: u64 = u32::MAX as u64 - 1_024;
+
 /// 書き先の WAV 1 つ (32-bit float)。
 pub(super) struct TakeWav {
     path: PathBuf,
     channels: u16,
     wav: Option<hound::WavWriter<BufWriter<File>>>,
     frames: u64,
+    /// 書けるフレーム数の上限 ([`MAX_DATA_BYTES`])。
+    max_frames: u64,
     error: Option<String>,
 }
 
 impl TakeWav {
     pub(super) fn new(path: PathBuf, channels: u16) -> Self {
-        Self { path, channels, wav: None, frames: 0, error: None }
+        let max_frames = MAX_DATA_BYTES / (u64::from(channels.max(1)) * size_of::<f32>() as u64);
+        Self { path, channels, wav: None, frames: 0, max_frames, error: None }
     }
 
     pub(super) fn open(&mut self, sample_rate: u32) {
@@ -50,11 +56,17 @@ impl TakeWav {
         self.error.is_some()
     }
 
-    /// ch が交互に並ぶ音 (フレーム単位) を続きに書く。書けなければ (前に書けなくなっていても) false。
+    /// ch が交互に並ぶ音 (フレーム単位) を続きに書く。書けなければ (前に書けなくなっていても) false。上限を越える分は書かず、
+    /// 書けなくなったことにする。
     pub(super) fn write(&mut self, interleaved: impl Iterator<Item = f32>) -> bool {
         let Some(wav) = self.wav.as_mut() else { return false };
+        let room = (self.max_frames - self.frames) * u64::from(self.channels.max(1));
         let mut samples = 0;
         for s in interleaved {
+            if samples == room {
+                self.fail("WAV に入る長さの上限 (4 GB) に達しました".into());
+                return false;
+            }
             if let Err(e) = wav.write_sample(s) {
                 self.fail(e.to_string());
                 return false;
@@ -118,5 +130,41 @@ impl PeakMeter {
     /// 前に取り出してから増えた山 (無ければ `None`)。
     pub(super) fn take(&mut self) -> Option<Vec<u8>> {
         (!self.ready.is_empty()).then(|| std::mem::take(&mut self.ready))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_rec::tests::{TempWav, read_wav};
+
+    /// 上限までの音は読めるファイルに残り、書けなくなった録音として、画面が長さをファイルから読む。
+    #[test]
+    fn 上限を越える音は書かずに失敗にする() {
+        let file = TempWav::new("limit");
+        let mut wav = TakeWav::new(file.0.clone(), 2);
+        assert_eq!(wav.max_frames / 48_000 / 60, 3 * 60 + 6, "48 kHz ステレオで録れる分");
+        wav.max_frames = 10;
+        wav.open(48_000);
+        let frames = |from: u16, to: u16| (from * 2..to * 2).map(f32::from);
+        assert!(wav.write(frames(0, 6)));
+        assert!(!wav.write(frames(6, 13)) && wav.is_failed());
+        assert!(!wav.write(frames(13, 14)), "その後は書かない");
+        let result = wav.finish(1, 0);
+        assert!(result.error.is_some());
+        assert_eq!(common::audio_take::recover_take(&file.0).unwrap(), 10);
+        assert_eq!(read_wav(&file.0).1, frames(0, 10).collect::<Vec<_>>());
+    }
+
+    /// ちょうど上限までなら成功。
+    #[test]
+    fn 上限ちょうどは失敗にしない() {
+        let file = TempWav::new("limit_exact");
+        let mut wav = TakeWav::new(file.0.clone(), 1);
+        wav.max_frames = 4;
+        wav.open(48_000);
+        assert!(wav.write((0..4_u8).map(f32::from)));
+        let result = wav.finish(1, 0);
+        assert_eq!((result.frames, result.error), (4, None));
     }
 }
