@@ -81,6 +81,8 @@ pub struct PendingTakeTrack {
     /// Song に記録する形 (bundle 相対。未保存なら絶対)。
     pub source_path: AudioSourcePath,
     pub channels: u16,
+    /// event に付ける音程 (`AppData::recorded_pitch`)。
+    pub pitch_semitones: f32,
     /// 途中経過で届いた長さ (フレーム)。ここまでの折り返しと seek は [`PendingAudioTake::segments`] に全部ある。
     pub known_frames: u64,
     /// WAV に書けなくなった (録っている間の知らせに並べる)。
@@ -91,6 +93,7 @@ pub struct PendingTakeTrack {
 struct FinishedTake {
     track_id: u32,
     wav: RecordedWav,
+    pitch_semitones: f32,
     name: String,
     file: PathBuf,
     /// 録っていたときの名前 ([`AppData::settle_take`])。
@@ -291,7 +294,15 @@ impl AppData {
             }
             // 置き場が使えなければ `reserve_take_path` が理由を status に出している。
             let Some((file, source_path)) = self.reserve_take_path(&name) else { continue };
-            tracks.push(PendingTakeTrack { track_id, file: file.clone(), source_path, channels: input.file_channels(), known_frames: 0, failed: false });
+            tracks.push(PendingTakeTrack {
+                track_id,
+                file: file.clone(),
+                source_path,
+                channels: input.file_channels(),
+                pitch_semitones: self.recorded_pitch(track_id),
+                known_frames: 0,
+                failed: false,
+            });
             takes.push(AudioTakeSpec { track_id, input, path: file });
         }
         let mut skipped = Vec::new();
@@ -450,7 +461,7 @@ impl AppData {
                 channels: p.channels,
                 frames,
             };
-            wavs.push(FinishedTake { track_id: p.track_id, wav, name, file, kept_name });
+            wavs.push(FinishedTake { track_id: p.track_id, wav, pitch_semitones: p.pitch_semitones, name, file, kept_name });
         }
 
         // 録音の step は MIDI の録音 (`GestureOwner::RecordingTake`) とは別 — engine の書き終わりは録音を閉じた
@@ -458,7 +469,7 @@ impl AppData {
         let gesture = self.cur.song_doc.enter_own_gesture("オーディオを録音");
         let segments = &result.segments;
         let place = |song: &mut Song| -> Vec<Option<AudioSourceId>> {
-            wavs.iter().map(|t| song.place_recorded_take(t.track_id, t.wav.clone(), segments, &t.name)).collect()
+            wavs.iter().map(|t| song.place_recorded_take(t.track_id, t.wav.clone(), segments, t.pitch_semitones, &t.name)).collect()
         };
         // 1 本も録れていなければ、空の undo step を積まない。
         let placed = if wavs.is_empty() { None } else { self.edit_song(place) }.unwrap_or_default();

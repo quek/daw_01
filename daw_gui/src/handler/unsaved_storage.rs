@@ -710,7 +710,7 @@ mod tests {
             let name = format!("t{track_id}");
             let (file, source_path) = app.reserve_take_path(&name).unwrap();
             write_wav(&file);
-            tracks.push(PendingTakeTrack { track_id, file, source_path, channels: 1, known_frames: 0, failed: false });
+            tracks.push(PendingTakeTrack { track_id, file, source_path, channels: 1, pitch_semitones: 0.0, known_frames: 0, failed: false });
         }
         let files = tracks.iter().map(|t| (t.track_id, t.file.clone())).collect();
         app.cur.recording.audio_takes.push(PendingAudioTake {

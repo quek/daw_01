@@ -206,3 +206,26 @@ fn 録音の位置は入出力のレイテンシと先読みを補正する() {
         }
     }
 }
+
+/// 移調している曲で録っても、置いたクリップは聞こえたとおりの高さで鳴る (のこぎり波の周期が、書き出した音でも変わらない)。
+#[test]
+fn 移調している曲で録った音は聞こえたとおりの高さで鳴る() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    run_stage("transposed", &[("dir", &js_path(dir.path()))]);
+    let mut wav = hound::WavReader::open(dir.path().join("export.wav")).unwrap();
+    let scale = match wav.spec().sample_format {
+        hound::SampleFormat::Float => 1.0,
+        hound::SampleFormat::Int => 1.0 / (1_i64 << (wav.spec().bits_per_sample - 1)) as f32,
+    };
+    let samples: Vec<f32> = match wav.spec().sample_format {
+        hound::SampleFormat::Float => wav.samples::<f32>().map(Result::unwrap).collect(),
+        hound::SampleFormat::Int => wav.samples::<i32>().map(|s| s.unwrap() as f32 * scale).collect(),
+    };
+    let left: Vec<f32> = samples.as_chunks::<2>().0.iter().map(|f| f[0]).collect();
+    // 移調を通ると波形も崩れるので、周期は自己相関が一番高いずれで測る。
+    let body = &left[10_000..34_000];
+    let alike = |lag: usize| body.iter().zip(&left[10_000 + lag..]).map(|(a, b)| f64::from(a * b)).sum::<f64>();
+    let period = (600..1_400).max_by(|&a, &b| alike(a).total_cmp(&alike(b))).unwrap();
+    assert!(alike(period) > 100.0, "音が無い");
+    assert_eq!(period as u64, RAMP_PERIOD, "録った音の周期で鳴る");
+}
