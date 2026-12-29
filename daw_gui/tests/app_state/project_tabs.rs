@@ -5,7 +5,7 @@
 //! engine への project 宛 command / 上限 / ドラッグ中の Ctrl+Tab 保留。
 
 use common::audio_bridge::MAX_PROJECTS;
-use common::protocol::{AudioCommand, DeviceAddr, PluginCommand, PluginEvent, ProjectKey};
+use common::protocol::{AudioCommand, CellPress, DeviceAddr, PluginCommand, PluginEvent, ProjectKey};
 
 use daw_gui::app::{AppData, AppEvent, DirtyGuardAction, FileDialogKind};
 use daw_gui::event_tabs::TabEvent;
@@ -736,9 +736,8 @@ mod release_after_a_switch {
             .filter_map(|c| match c {
                 AudioCommand::PreviewNoteOn { project, .. } => Some((project, true)),
                 AudioCommand::PreviewNoteOff { project, .. } => Some((project, false)),
-                AudioCommand::LaunchCell { project, pressed, .. } | AudioCommand::LaunchScene { project, pressed, .. } => {
-                    Some((project, pressed))
-                }
+                AudioCommand::LaunchCell { project, press, .. } => Some((project, press != CellPress::Release)),
+                AudioCommand::LaunchScene { project, pressed, .. } => Some((project, pressed)),
                 _ => None,
             })
             .collect()

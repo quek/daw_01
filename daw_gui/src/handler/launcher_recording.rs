@@ -9,9 +9,11 @@ use crate::state::{AppData, RecordedRow};
 impl AppData {
     /// 録音の開始を送った: `audio` (オーディオ入力から録るトラック) と録音待機の MIDI のトラックを、録音の始まりで
     /// アレンジへ返す (録ったクリップが、止めた後の再生で鳴るように)。返すのは録る行だけで、グループの子孫へは広げない。
+    /// 読み込み待ちで録音を預かっている間に手で撃った行は、返さずセルのまま鳴らす。
     pub(crate) fn start_recorded_rows(&mut self, audio: Vec<u32>) {
         self.cur.recording.recorded_rows.clear();
         self.set_recorded_tracks(audio.into_iter().map(|track| (track, true)).chain(self.midi_recorded_tracks()).collect());
+        self.cur.recording.fired_before_recording.clear();
     }
 
     /// 録音中の 1 刻み: MIDI は打鍵ごとに今の録音待機のトラックへ録るので、録る行も今の待機に合わせる。録音が始まっていれば、
@@ -40,7 +42,7 @@ impl AppData {
 
     /// 録る行の一覧を `tracks` (トラック、オーディオか) に揃え、増えた行と減った行を engine へ伝える。
     fn set_recorded_tracks(&mut self, tracks: Vec<(u32, bool)>) {
-        let rows = &mut self.cur.recording.recorded_rows;
+        let (rows, fired) = (&mut self.cur.recording.recorded_rows, &self.cur.recording.fired_before_recording);
         let mut changes = Vec::new();
         rows.retain(|r| {
             let stays = tracks.contains(&(r.track, r.audio));
@@ -51,8 +53,10 @@ impl AppData {
         });
         for (track, audio) in tracks {
             if !rows.iter().any(|r| r.track == track) {
-                rows.push(RecordedRow { track, audio, returning: true });
-                changes.push(LauncherAudioCommand::SetRowRecording { track, recording: RowRecording::Return });
+                let returning = !fired.contains(&track);
+                rows.push(RecordedRow { track, audio, returning });
+                let recording = if returning { RowRecording::Return } else { RowRecording::Stay };
+                changes.push(LauncherAudioCommand::SetRowRecording { track, recording });
             }
         }
         self.send_launches(false, changes);

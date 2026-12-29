@@ -1121,6 +1121,38 @@ fn 録音の始まりを待つ間に撃ったセルは鳴らしたままにす�
     assert_eq!(app.cur.song_doc.song().tracks[0].launcher, playing);
 }
 
+/// 読み込み待ちで録音を預かっている間に撃ったセルも、録音の始まりでアレンジへ返さない。撃っていない行は返す。
+#[test]
+fn 読み込み待ちの間に撃ったセルも鳴らしたままにする() {
+    use common::model::{Clip, ClipContent, LaunchSettings, MidiContent, RowPlayback, SessionClip, Track};
+    use daw_gui::event_launcher::LauncherEvent;
+    let (mut app, mut audio_rx, _p) = build_app();
+    let fired = arm_first_track(&mut app);
+    let (scene_id, other) = app
+        .edit_song(|song| {
+            let scene_id = song.push_scene();
+            let content_id = song.alloc_content(ClipContent::Midi(MidiContent::default()), String::new());
+            let clip = Clip { id: 77, length_beats: 4.0, content_id, ..Clip::default() };
+            song.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+            let other = song.alloc_track_id();
+            song.tracks.push(Track { id: other, armed: true, ..Track::default() });
+            (scene_id, other)
+        })
+        .unwrap();
+    app.cur.pipc.pending_plugin_loads.insert(1, daw_gui::state::PendingLoad::undecided(1));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchScene { scene_id, pressed: true, immediate: false }));
+    drain(&mut audio_rx);
+    app.cur.pipc.pending_plugin_loads.clear();
+    tick(&mut app, false, false, 0);
+    let sent = drain(&mut audio_rx);
+    assert!(sent.iter().any(|m| matches!(m, AudioCommand::StartRecording { .. })), "前提: 録音が始まる: {sent:?}");
+    assert_eq!(row_recordings(&sent), [(fired, RowRecording::Stay), (other, RowRecording::Return)]);
+    tick(&mut app, true, true, 1_000);
+    let rows: Vec<_> = app.cur.song_doc.song().tracks.iter().filter(|t| t.armed).map(|t| t.launcher).collect();
+    assert_eq!(rows, [RowPlayback::Launcher { clip_id: 77 }, RowPlayback::Arranger]);
+}
+
 /// カウントインの間はどのセルもまだ鳴っていないので、前の再生で鳴っていた Toggle のセルを撃っても「もう一度押した」にならない。
 #[test]
 fn カウントインの間に撃った_toggle_のセルは鳴らす() {

@@ -19,7 +19,7 @@
 //! undo step を積まない**ため (押すたびに履歴が伸びると undo が使い物にならない)。
 
 use common::model::{ClipKey, LaunchQuantize, RowPlayback, MASTER_TRACK_ID};
-use common::protocol::{ArrangerReturn, RowRecording};
+use common::protocol::{ArrangerReturn, CellPress, RowRecording};
 
 use crate::event_launcher::{
     LauncherAudioCommand, LauncherCellKey, LauncherEvent, LauncherRow,
@@ -209,9 +209,9 @@ impl AppData {
     pub(crate) fn send_launcher_audio(&self, cmd: LauncherAudioCommand) {
         use common::protocol::AudioCommand as A;
         let a = match cmd {
-            LauncherAudioCommand::LaunchCell { row, clip_id, pressed, immediate } => {
+            LauncherAudioCommand::LaunchCell { row, clip_id, press, immediate } => {
                 let (track_id, lane_id) = Self::launcher_row_ids(row);
-                A::LaunchCell { project: self.pk(), track_id, lane_id, clip_id, pressed, immediate }
+                A::LaunchCell { project: self.pk(), track_id, lane_id, clip_id, press, immediate }
             }
             LauncherAudioCommand::LaunchCellFrom { row, clip_id, phase_beats } => {
                 let (track_id, lane_id) = Self::launcher_row_ids(row);
@@ -362,6 +362,9 @@ impl AppData {
             r.returning = false;
             self.send_launcher_audio(LauncherAudioCommand::SetRowRecording { track, recording: RowRecording::Stay });
         }
+        if let (LauncherRow::Track(track), RowPlayback::Launcher { .. }, Some(_)) = (row, next, self.cur.transport.pending_play_record) {
+            self.cur.recording.fired_before_recording.push(track);
+        }
         self.edit_playback(|song| match row {
             LauncherRow::Track(id) => song.track_by_id_mut(id).is_some_and(|t| {
                 let changed = t.launcher != next;
@@ -480,10 +483,8 @@ impl AppData {
         // **停止中は「鳴っている」ではない。** ランチャーの走行状態は停止で消えない
         // (計画書 §0) ので、Space で止めた行の publish は `Cell` のまま残る。それを
         // そのまま Toggle の「もう一度押した」と読むと、停止 → ▶ が停止予約になり
-        // その行だけ 1 回鳴らない。カウントインの間も同じ (曲もセルもまだ鳴っていない)。engine の `press_cell` も同じ値
-        // (`FireAt::is_playing` = transport 要求を消費する前の `playing`) で判断する
-        // ので、**両側を同時に直さないと** GUI が書いた `LauncherStopped` を
-        // `sync_saved_rows` が後から適用してセルが消える。
+        // その行だけ 1 回鳴らない。カウントインの間も同じ (曲もセルもまだ鳴っていない)。engine は自分では
+        // 判断せず、ここで決めた [`CellPress`] に従う。
         let playing_this = self.cur.transport.song_advances()
             && self.running_playback(row) == RowPlayback::Launcher { clip_id };
         // Gate の離しは **その行がまだこのセルを起点にしているとき**だけ止める。
@@ -500,7 +501,12 @@ impl AppData {
         if let Some(next) = next {
             self.set_row_playback(row, next);
         }
-        Some(LauncherAudioCommand::LaunchCell { row, clip_id, pressed, immediate })
+        let press = match (pressed, next) {
+            (false, _) => CellPress::Release,
+            (true, Some(RowPlayback::LauncherStopped)) => CellPress::Stop,
+            (true, _) => CellPress::Fire,
+        };
+        Some(LauncherAudioCommand::LaunchCell { row, clip_id, press, immediate })
     }
 
     /// 発火を engine へ送る。`start` なら停止中の transport も走らせる ([`Self::ensure_transport_rolling`])。

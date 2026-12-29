@@ -516,7 +516,8 @@ mod tests {
         baseline.changed_since_baseline(now, &skip.iter().copied().collect())
     }
 
-    /// 比べるのは両方にある device だけ。取得に失敗した device は、触っていれば変わったものとして扱う。
+    /// 比べるのは両方にある device だけ。取得に失敗した device は、触っていれば (基準が無くても、host が値を書き続ける物でも)
+    /// 変わったものとして扱う。
     #[test]
     fn digest_compares_only_devices_present_on_both_sides() {
         let mut baseline = saved(&[state(1, b"a"), state(2, b"b")]);
@@ -529,7 +530,7 @@ mod tests {
         assert!(changed(&mut baseline, &[touched(1, b"a", 7), touched(3, b"new", 7)], &[]).is_empty(), "増えた device");
         let failed = |id| SlotState { error: Some("save failed".into()), data: None, ..touched(id, b"", 7) };
         let now = [failed(1), failed(2), failed(3)];
-        assert_eq!(changed(&mut baseline, &now, &[2]), [1], "触った device の state を取れなければ、変わったものとして聞く");
+        assert_eq!(changed(&mut baseline, &now, &[2]), [1, 2, 3], "触った device の state を取れなければ、変わったものとして聞く");
         let mut untouched = saved(&[touched(1, b"a", 7)]);
         assert!(changed(&mut untouched, &[failed(1)], &[]).is_empty(), "触っていない device");
     }
