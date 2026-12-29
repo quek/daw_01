@@ -536,21 +536,10 @@ impl AutomationLane {
     /// v35 (r.md #87): `clips` と `session_clips` は同じ id 空間なので 1 回の走査で
     /// 採番する (`Track::ensure_clip_ids` と同契約 — 未採番と重複を採り直す冪等操作)。
     pub fn ensure_clip_ids(&mut self) {
-        let mut next = self.next_clip_id.max(1);
-        for clip in self.all_clips() {
-            if clip.id != 0 {
-                next = next.max(clip.id.saturating_add(1));
-            }
-        }
-        let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for clip in self.all_clips_mut() {
-            if clip.id == 0 || !seen.insert(clip.id) {
-                clip.id = next;
-                seen.insert(next);
-                next = next.saturating_add(1);
-            }
-        }
-        self.next_clip_id = next.max(1);
+        let used: Vec<u32> = self.all_clips().map(|c| c.id).collect();
+        let mut counter = self.next_clip_id;
+        super::id_reassign::reassign(&mut counter, used.into_iter(), self.all_clips_mut().map(|c| &mut c.id));
+        self.next_clip_id = counter;
     }
 
     pub fn clip_index_by_id(&self, clip_id: u32) -> Option<usize> {

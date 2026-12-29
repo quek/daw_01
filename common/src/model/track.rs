@@ -541,21 +541,10 @@ impl Track {
     /// **同じ id 空間**なので、両方を 1 回の走査で採番する。未採番 (`0`) と
     /// **重複**を採り直すので冪等 (2 回呼んでも同じ結果 = 開いただけで `*` が立たない)。
     pub fn ensure_clip_ids(&mut self) {
-        let mut next = self.next_clip_id.max(1);
-        for clip in self.all_clips() {
-            if clip.id != 0 {
-                next = next.max(clip.id.saturating_add(1));
-            }
-        }
-        let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for clip in self.all_clips_mut() {
-            if clip.id == 0 || !seen.insert(clip.id) {
-                clip.id = next;
-                seen.insert(next);
-                next = next.saturating_add(1);
-            }
-        }
-        self.next_clip_id = next.max(1);
+        let used: Vec<u32> = self.all_clips().map(|c| c.id).collect();
+        let mut counter = self.next_clip_id;
+        super::id_reassign::reassign(&mut counter, used.into_iter(), self.all_clips_mut().map(|c| &mut c.id));
+        self.next_clip_id = counter;
     }
 
     pub fn clip_index_by_id(&self, clip_id: u32) -> Option<usize> {
@@ -634,22 +623,11 @@ impl Track {
         super::ids::take_next_id(&mut self.next_lane_id)
     }
 
-    /// Re-assign stable ids to all automation lanes and the clips
-    /// inside each lane. Idempotent (lanes / clips with non-zero ids
-    /// are left alone, counters are bumped above the max seen).
+    /// レーンと、その中のクリップの未採番 / 重複の id を採り直す (`id_reassign`)。冪等。
     pub fn ensure_lane_ids(&mut self) {
-        for lane in &mut self.automation_lanes {
-            if lane.id == 0 {
-                lane.id = self.next_lane_id.max(1);
-                self.next_lane_id = lane.id + 1;
-            } else if lane.id >= self.next_lane_id {
-                self.next_lane_id = lane.id + 1;
-            }
-            lane.ensure_clip_ids();
-        }
-        if self.next_lane_id == 0 {
-            self.next_lane_id = 1;
-        }
+        let used: Vec<u32> = self.automation_lanes.iter().map(|l| l.id).collect();
+        super::id_reassign::reassign(&mut self.next_lane_id, used.into_iter(), self.automation_lanes.iter_mut().map(|l| &mut l.id));
+        self.automation_lanes.iter_mut().for_each(AutomationLane::ensure_clip_ids);
     }
 
     pub fn lane_by_id(&self, lane_id: u32) -> Option<&AutomationLane> {
@@ -658,21 +636,10 @@ impl Track {
 
     /// v23 migration: 旧 3-split を devices へ平坦化 (midi_fx ++ instrument? ++ fx) し、
     /// automation lane の旧 slot を device_index へ写像する。新形式 (devices 既存) は no-op。
-    /// v29: send 安定 id を採番する。 sentinel (0) のみ上書き、 既存非 0 id
-    /// は counter を bump するだけ。 `Song::ensure_ids` が load 時に呼ぶ。
+    /// v29: send の未採番 / 重複の id を採り直す (`id_reassign`)。 `Song::ensure_ids` が load 時に呼ぶ。
     pub(crate) fn ensure_send_ids(&mut self) {
-        for send in &mut self.sends {
-            if send.id == 0 {
-                let new_id = self.next_send_id.max(1);
-                self.next_send_id = new_id + 1;
-                send.id = new_id;
-            } else if send.id >= self.next_send_id {
-                self.next_send_id = send.id + 1;
-            }
-        }
-        if self.next_send_id == 0 {
-            self.next_send_id = 1;
-        }
+        let used: Vec<u32> = self.sends.iter().map(|s| s.id).collect();
+        super::id_reassign::reassign(&mut self.next_send_id, used.into_iter(), self.sends.iter_mut().map(|s| &mut s.id));
     }
 
     /// v29: 新規 send 用の安定 id を採番する。
