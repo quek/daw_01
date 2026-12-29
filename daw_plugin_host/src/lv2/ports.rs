@@ -181,6 +181,12 @@ impl PortLayout {
         if main < buses.len() {
             self.main_out = buses.remove(main).1;
         }
+        // 1 本ずつのグループが 2 つだけなら、左右を別々に名乗っている (LSP の Phase Detector)。
+        if let ([_], [(_, right)]) = (&self.main_out[..], &buses[..])
+            && right.len() == 1
+        {
+            self.main_out.extend(buses.remove(0).1);
+        }
         self.aux_out = buses.into_iter().map(|(_, ports)| ports).collect();
     }
 

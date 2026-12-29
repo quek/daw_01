@@ -79,6 +79,9 @@ fn outputs_outside_the_main_group_are_parallel_outs() {
     assert_eq!(read(&["", ""], ""), (vec![0, 1], vec![]));
     assert_eq!(read(&["", "", "", "", ""], ""), (vec![0, 1], vec![vec![2, 3], vec![4]]), "グループが無ければ 2 本ずつ");
     assert_eq!(read(&[a, b, "", a, b, "", ""], &main), (vec![1, 4], vec![vec![0, 3], vec![2, 5], vec![6]]));
+    assert_eq!(read(&[a, b], &main), (vec![1, 0], vec![]), "左右を別々のグループで名乗る (LSP の Phase Detector)");
+    let c = "; pg:group <urn:test:c>";
+    assert_eq!(read(&[a, b, c], &main), (vec![1], vec![vec![0], vec![2]]), "帯域に分ける物 (LSP の Crossover Mono)");
     assert_eq!(read(&[a, a, a, b], ""), (vec![0, 1, 2], vec![vec![3]]), "名乗らなければ、先頭の出力のグループが主な出力");
 }
 
