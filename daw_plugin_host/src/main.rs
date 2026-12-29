@@ -193,6 +193,11 @@ struct InstanceRecord {
 }
 
 impl InstanceRecord {
+    /// 今の中身が、曲の設定を戻せなかったときの既定の値のままなら、その理由。窓で触った後は、今の中身がユーザーの設定。
+    fn unrestored(&self) -> Option<&String> {
+        self.state_load_error.as_ref().filter(|_| self.editor_touch() == 0)
+    }
+
     /// エディタ窓へ届いた最後の入力の印 (`SlotState::editor_touch`)。
     fn editor_touch(&self) -> u64 {
         match self.plugin.editor_touch() {
@@ -780,7 +785,7 @@ impl PluginHost {
                 shmem_id: rec.shmem_id.clone(),
                 token: rec.token,
                 // 同 plugin の re-emit path。state_load は呼び直さないので、読み込んだときの結果を言い直す。
-                state_load_error: rec.state_load_error.clone(),
+                state_load_error: rec.unrestored().cloned(),
                 aux_output_count: rec.aux_output_count,
                 aux_input_count: rec.aux_input_count,
                 ports: rec.ports,
@@ -791,7 +796,7 @@ impl PluginHost {
             return;
         }
 
-        let kept = self.instances.get(&device).filter(|rec| rebuild && rec.state_load_error.is_none());
+        let kept = self.instances.get(&device).filter(|rec| rebuild && rec.unrestored().is_none());
         let controller_state = kept.and_then(|rec| rec.plugin.controller_state_save()).or(controller_state);
         let kept = kept.and_then(|rec| match rec.plugin.state_save() {
             Ok(state) => state,
@@ -1394,6 +1399,8 @@ mod tests {
         host.teardown_device(a, false);
         set_silence(&mut host, a);
         host.instances.get_mut(&a).unwrap().plugin.state_load(b"knob").unwrap();
+        // 読み込みでは設定を戻せず、その後に窓で設定し直した実体でもある。
+        host.instances.get_mut(&a).unwrap().state_load_error = Some("戻せない".into());
         // 初期化し直しに失敗して外れてから、`refuse` 回の activate が失敗する。戻り値 = (実体が同じか, 載っているか, 失敗と知らせたか)。
         let mut reload_after = |refuse: u32| {
             crate::builtin::REFUSE_ACTIVATE.set(1);
