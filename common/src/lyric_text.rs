@@ -589,6 +589,18 @@ pub fn add_readings(content: &mut crate::model::MidiContent, readings: &[(String
     true
 }
 
+/// 本文を `text` に替えて流し込む。かなを変えるのは、受け持つ字が変わったノートだけ ([`reflow`] と同じ)。本文が変わらなければ
+/// 何もせず `false`。
+pub fn set_text(content: &mut crate::model::MidiContent, text: String) -> bool {
+    if content.lyric_text == text {
+        return false;
+    }
+    let was = align(&content.lyric_text, &content.lyric_readings, &content.notes);
+    content.lyric_text = text;
+    reflow_slots(&was, content);
+    true
+}
+
 /// ノートはそのままで本文か読みの表を変えた後 (前の対応 `was`)、受け持つ字が変わったノートだけにかなを書く。
 fn reflow_slots(was: &Alignment, now: &mut crate::model::MidiContent) {
     write_kana(&changed_slots(was, now), &mut now.notes);

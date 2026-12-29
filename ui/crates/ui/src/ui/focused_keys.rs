@@ -43,6 +43,23 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         taken
     }
 
+    /// このフレームの Esc (shortcut `"escape"`) を、打っている欄の取り消しに回す。欄が無いか Esc が来ていなければ何もせず `false`。
+    ///
+    /// Esc は打っている間もアプリの shortcut に当たるので、アプリが先に受けると欄には届かず、打ちかけの文が残って後で確定する。
+    /// 欄を 1 つも描かないうちに呼ぶ (先に描いた欄には、もう届かない)。
+    pub fn hand_escape_to_field(&mut self) -> bool {
+        if !self.was_typing || self.focused.widget.is_none() || !self.take_shortcut("escape") {
+            return false;
+        }
+        self.keyboard_events.push(KeyEvent {
+            state: ElementState::Pressed,
+            text: None,
+            physical_key: PhysicalKey::Escape,
+            repeat: false,
+        });
+        true
+    }
+
     /// `wid` がフォーカスを持っているならフレームに溜まった IME イベントを取り出す。
     pub fn take_ime_events_if_focused(&mut self, wid: WidgetId) -> Vec<ImeEvent> {
         if self.keyboard_blocked_by_modal() || self.focused.widget != Some(wid) {
