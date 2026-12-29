@@ -575,8 +575,9 @@ impl AppData {
             {
                 return;
             }
-            if app.ui_ephemeral.status_message == FINISHING_TAKES {
-                app.ui_ephemeral.status_message.clear();
+            // 後ろに足された知らせ (`announce_ended_recordings` など) は残す。
+            if let Some(rest) = app.ui_ephemeral.status_message.strip_prefix(FINISHING_TAKES) {
+                app.ui_ephemeral.status_message = rest.to_string();
             }
             app.advance_state_queue();
         });

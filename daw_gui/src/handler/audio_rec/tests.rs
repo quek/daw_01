@@ -523,6 +523,19 @@ fn a_second_waiting_tab_is_asked_after_the_first() {
     assert!(file.exists());
 }
 
+/// 描き始めて録音を終えた知らせが後ろに付いていても、録り終えたら「クリップにしています」は消え、知らせは残る。
+#[test]
+fn the_finishing_message_goes_away_even_with_a_note_after_it() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    b.app.end_recordings_for_bake();
+    b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    assert!(b.status().starts_with(super::FINISHING_TAKES) && b.status().contains("録音を終えました"), "{}", b.status());
+    b.finish(&file);
+    assert!(b.asks());
+    assert!(!b.status().contains(super::FINISHING_TAKES), "{}", b.status());
+}
+
 /// クリップになった直後に本体が落ちても、録音は次の起動の控えに載っている。
 #[test]
 fn a_crash_right_after_the_clip_keeps_the_take() {
@@ -651,6 +664,32 @@ fn the_kept_name_goes_away_once_the_clip_is_written_or_discarded() {
         if saved {
             b.app.open_path_in_tab(b.daw("a"));
         }
+        assert!(!b.status().contains("録音"), "{}", b.status());
+    }
+}
+
+/// 控えを書いている最中に「保存しない」と答えても、録っていたときの名前も控えも残らず、次の起動で知らせない。
+#[test]
+fn discarding_while_the_autosave_is_being_written_leaves_nothing() {
+    for quit in [false, true] {
+        let mut b = Bench::new(true);
+        let file = b.record();
+        b.finish(&file);
+        if quit {
+            b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        } else {
+            b.close();
+        }
+        assert!(b.asks());
+        b.app.handle_event(AppEvent::DirtyGuardDiscard);
+        if quit {
+            assert!(b.app.shutdown.is_shutting_down());
+            b.app.on_shutdown();
+        }
+        settle_autosaves();
+        assert!(!file.exists() && !b.autosave().exists(), "quit={quit}");
+        b.restart();
+        b.app.open_path_in_tab(b.daw("a"));
         assert!(!b.status().contains("録音"), "{}", b.status());
     }
 }
