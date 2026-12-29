@@ -363,6 +363,7 @@ fn daw_set_slot_plugin(
             plugin_id,
             initial_state: None,
             controller_state: None,
+            param_keys: Vec::new(),
             generation,
         });
         Ok(())
@@ -701,8 +702,11 @@ fn daw_app_rescan_plugins(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context
 /// `daw.play()` — start realtime transport in the audio engine (bypasses the
 /// GUI play-gating, which assumes the winit loop). Used to reproduce the
 /// "played first" state where a synth holds a live voice.
-fn daw_play(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
-    with_app(move |app, _side, _io| app.send_audio(AudioCommand::Play { project: app.pk() }));
+///
+/// `daw.play(prerollSamples)` counts in for that many samples first.
+fn daw_play(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let preroll_samples = u64::try_from_js(args.get_or_undefined(0), ctx).unwrap_or(0);
+    with_app(move |app, _side, _io| app.send_audio(AudioCommand::Play { project: app.pk(), preroll_samples }));
     Ok(JsValue::undefined())
 }
 
@@ -712,15 +716,12 @@ fn daw_stop(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<
     Ok(JsValue::undefined())
 }
 
-/// `daw.startRecording(prerollSamples)` — open a recording session in the audio
+/// `daw.startRecording()` — open a recording session in the audio
 /// engine (r.md #51). Mirrors what the GUI sends when Rec is pressed, so the
-/// headless harness can exercise the engine-side contract (count-in, song-end
+/// headless harness can exercise the engine-side contract (song-end
 /// auto-stop suppression, `recording_live` publication).
-fn daw_start_recording(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let preroll_samples = u64::try_from_js(args.get_or_undefined(0), ctx).unwrap_or(0);
-    with_app(move |app, _side, _io| {
-        app.send_audio(AudioCommand::StartRecording { project: app.pk(), preroll_samples });
-    });
+fn daw_start_recording(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    with_app(move |app, _side, _io| app.send_audio(AudioCommand::StartRecording { project: app.pk() }));
     Ok(JsValue::undefined())
 }
 

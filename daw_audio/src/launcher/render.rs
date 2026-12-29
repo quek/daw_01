@@ -440,6 +440,29 @@ mod tests {
         );
     }
 
+    /// 周の終わりが buffer の頭に来ても、セルいっぱいの長さの note は毎周ちょうどの frame で止まり、鳴り直す。再生位置は
+    /// engine と同じく buffer ごとに足していく。
+    #[test]
+    fn 周の終わりが_buffer_の頭でもセル全長の_note_は毎周鳴り直す() {
+        let mut song = song_with_cell();
+        let cid = song.tracks[0].session_clips[0].clip.content_id;
+        let note = Note { id: 1, start_beat: 0.0, duration_beats: 4.0, pitch: 60, ..Note::default() };
+        song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2, ..Default::default() }));
+        let index = SongIndex::build(&song);
+        let src = RowTimeSource::uniform(RowKey::track(1), cell_phase(0.0));
+        let mut active = NoteLedger::default();
+        let (mut beat, mut got) = (0.0, Vec::new());
+        // 1 周 = 96,000 frame = 375 buffer。
+        for block in 0..375 * 8 + 1_u32 {
+            let mut out = Vec::with_capacity(256);
+            collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 256, 0, &mut out, &mut active);
+            got.extend(out.iter().map(|e| (block * 256 + e.time, matches!(e.event, crate::sequencer::NoteTransition::On { .. }))));
+            beat += 256.0 * beats_per_frame(120.0, 48_000);
+        }
+        let want: Vec<(u32, bool)> = std::iter::once((0, true)).chain((1..=8).flat_map(|lap| [(lap * 96_000, false), (lap * 96_000, true)])).collect();
+        assert_eq!(got, want);
+    }
+
     /// **セルいっぱいの長さの note** (4 拍セルに 0..4 の note) が鳴り、
     /// ループ端でちゃんと Off → On が出る。
     #[test]

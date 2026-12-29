@@ -16,6 +16,7 @@ use common::protocol::{AudioCommand, CellPress};
 use common::worker_bridge::WorkerBridgeHandle;
 
 mod bypass;
+mod cell_laps;
 mod loop_edges;
 mod loop_turns;
 
@@ -67,6 +68,8 @@ fn player_with(
         device_recycle_tx,
     );
     dev.render_ahead = runners.is_some();
+    // 見るのは音の中身: 実時間に間に合わなかった回の無音を混ぜない (進みが止まれば pool が見捨てるので、待ち続けはしない)。
+    dev.wait = Some(Duration::from_secs(5));
     if let Some(n) = runners {
         let wb = WorkerBridgeHandle::create(&format!("daw01_test_pipe_wb_{tag}_{pid}")).unwrap();
         let rig = WorkerRig::new(Some(AudioWorkerPool::new(n).unwrap()), Vec::new(), n as usize, wb);
@@ -290,10 +293,9 @@ fn count_in_の間に離した鍵の_off_は消えない() {
     let mut p = player("countin", &dir, &song, &latencies, Some(2));
     p.run(4);
     p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
-    p.shared.preroll_total_samples.store(48_000, Ordering::Release);
-    p.shared.preroll_remaining_samples.store(48_000, Ordering::Release);
+    p.shared.pending_count_in.store(48_000, Ordering::Release);
     p.run(20);
-    assert!(p.shared.preroll_remaining_samples.load(Ordering::Acquire) > 0, "前提: count-in の途中");
+    assert!(p.project().count_in.left > 0, "前提: count-in の途中");
     let off = NoteTransition::Off { note_id: PREVIEW_NOTE_ID, key: 60 };
     p.project().push_preview(1, off);
     p.run(4);
@@ -1608,8 +1610,7 @@ fn count_in_から曲へクリックの間隔は変わらない() {
         p.run(4);
         p.shared.metronome_enabled.store(true, Ordering::Release);
         let bar = (4.0 * 60.0 * f64::from(SR) / 133.0) as u64;
-        p.shared.preroll_total_samples.store(bar, Ordering::Release);
-        p.shared.preroll_remaining_samples.store(bar, Ordering::Release);
+        p.shared.pending_count_in.store(bar, Ordering::Release);
         p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
         let mut out = Vec::new();
         while out.len() < 2 * bar as usize {
@@ -1656,9 +1657,9 @@ fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
             let row = |recording| AudioCommand::SetRowRecording { project: KEY, track_id, recording };
             for cmd in [
                 AudioCommand::BeginAtomic { project: KEY },
-                AudioCommand::StartRecording { project: KEY, preroll_samples: bar },
+                AudioCommand::StartRecording { project: KEY },
                 row(RowRecording::Return),
-                AudioCommand::Play { project: KEY },
+                AudioCommand::Play { project: KEY, preroll_samples: bar },
                 AudioCommand::EndAtomic { project: KEY },
             ] {
                 (p.send)(cmd);
@@ -1683,7 +1684,10 @@ fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
             match then {
                 Then::Record => {}
                 Then::Stop => (p.send)(AudioCommand::Stop { project: KEY }),
-                Then::PunchOut | Then::PunchOutLate => (p.send)(AudioCommand::StopRecording { project: KEY }),
+                Then::PunchOut | Then::PunchOutLate => {
+                    (p.send)(AudioCommand::StopRecording { project: KEY });
+                    (p.send)(AudioCommand::CancelCountIn { project: KEY });
+                }
                 Then::Cancel => (p.send)(row(RowRecording::Stay)),
                 Then::Disarm => (p.send)(row(RowRecording::Off)),
             }
@@ -1737,9 +1741,9 @@ fn カウントインの終わり際にやめても_録らない行の時計は�
         for cmd in [
             AudioCommand::BeginAtomic { project: KEY },
             AudioCommand::SeekTo { project: KEY, samples: bar },
-            AudioCommand::StartRecording { project: KEY, preroll_samples: bar / 2 },
+            AudioCommand::StartRecording { project: KEY },
             AudioCommand::SetRowRecording { project: KEY, track_id, recording: RowRecording::Return },
-            AudioCommand::Play { project: KEY },
+            AudioCommand::Play { project: KEY, preroll_samples: bar / 2 },
             AudioCommand::EndAtomic { project: KEY },
         ] {
             (p.send)(cmd);
@@ -1756,6 +1760,7 @@ fn カウントインの終わり際にやめても_録らない行の時計は�
             p.run(1);
         }
         (p.send)(AudioCommand::StopRecording { project: KEY });
+        (p.send)(AudioCommand::CancelCountIn { project: KEY });
         (p.send)(AudioCommand::SetRowRecording { project: KEY, track_id, recording: RowRecording::Off });
         p.run(16);
         let rt = p.project();
@@ -1763,6 +1768,42 @@ fn カウントインの終わり際にやめても_録らない行の時計は�
         assert_eq!(launch_beat, 4.0, "runner {runners:?}");
         let (at, beat) = (rt.shared.playhead.load(Ordering::Acquire), rt.playhead_beats);
         assert!(at > bar && (beat - rt.tempo_map.samples_to_beat(at, SR)).abs() < 1e-6, "{at} → {beat} 拍");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// count-in は録音と関わりなく数えられる: 途中で描き溜めを捨てても続きから数え、録音中にはならない。打ち切ると、描き溜めの
+/// 残りの分だけですぐ曲に入り、その後に描き溜めを捨てても数え直さない。
+#[test]
+fn 録音なしでも数え_打ち切るとすぐ曲に入る() {
+    let dir = bounce_temp_dir("pipeline_count_in_alone");
+    let song = bar_song(&dir, 120.0, &[], false);
+    let bar = u64::from(SR) * 2;
+    for runners in [None, Some(2)] {
+        let mut p = player(&format!("count_in_alone_{}", runners.is_some()), &dir, &song, &DeviceLatencies::new(), runners);
+        p.run(4);
+        (p.send)(AudioCommand::Play { project: KEY, preroll_samples: bar });
+        let left = |p: &Player| p.bridge.find_project(KEY).unwrap().preroll_remaining();
+        while left(&p) == 0 {
+            p.run(1);
+        }
+        while left(&p) > bar / 2 {
+            p.run(1);
+        }
+        // 描き溜めを捨てる。
+        (p.send)(AudioCommand::SeekTo { project: KEY, samples: bar });
+        p.run(8);
+        assert!(left(&p) > bar / 4, "数えるのをやめた (runner {runners:?}): 残り {}", left(&p));
+        assert!(!p.bridge.find_project(KEY).unwrap().recording_live());
+        (p.send)(AudioCommand::CancelCountIn { project: KEY });
+        (p.send)(AudioCommand::SeekTo { project: KEY, samples: 2 * bar });
+        let mut turns = 0;
+        while p.bridge.find_project(KEY).unwrap().playhead_samples() <= 2 * bar {
+            p.run(1);
+            turns += 1;
+            assert!(turns < 200, "曲に入らない (runner {runners:?})");
+        }
+        assert_eq!(left(&p), 0);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1777,9 +1818,9 @@ fn 聞こえている録音をやめても音は途切れない() {
     let track_id = song.tracks[0].id;
     let mut p = player("punch_out", &dir, &song, &DeviceLatencies::new(), Some(2));
     p.run(4);
-    (p.send)(AudioCommand::Play { project: KEY });
+    (p.send)(AudioCommand::Play { project: KEY, preroll_samples: 0 });
     p.run(16);
-    (p.send)(AudioCommand::StartRecording { project: KEY, preroll_samples: 0 });
+    (p.send)(AudioCommand::StartRecording { project: KEY });
     (p.send)(AudioCommand::SetRowRecording { project: KEY, track_id, recording: RowRecording::Return });
     p.run(4);
     let planned = p.project().pipe.planned_frames;
@@ -1823,15 +1864,15 @@ fn 録っている行はシーンのフォローアクションに付いて行�
         let what = if count_in { "カウントイン" } else { "パンチイン" };
         let mut p = player(&format!("follow_rec_{count_in}"), &dir, &song, &DeviceLatencies::new(), None);
         p.run(4);
-        let record = |preroll_samples| {
+        let record = || {
             vec![
-                AudioCommand::StartRecording { project: KEY, preroll_samples },
+                AudioCommand::StartRecording { project: KEY },
                 AudioCommand::SetRowRecording { project: KEY, track_id: recorded, recording: RowRecording::Return },
             ]
         };
         if count_in {
-            let play = vec![AudioCommand::Play { project: KEY }];
-            atomic(&mut p, record(u64::from(SR) / 2).into_iter().chain(play).collect());
+            let play = vec![AudioCommand::Play { project: KEY, preroll_samples: u64::from(SR) / 2 }];
+            atomic(&mut p, record().into_iter().chain(play).collect());
             while p.bridge.find_project(KEY).unwrap().preroll_remaining() == 0 {
                 p.run(1);
             }
@@ -1839,10 +1880,10 @@ fn 録っている行はシーンのフォローアクションに付いて行�
                 p.run(1);
             }
         } else {
-            (p.send)(AudioCommand::Play { project: KEY });
+            (p.send)(AudioCommand::Play { project: KEY, preroll_samples: 0 });
             p.run(SR as usize / N);
             assert_eq!(rows(&mut p).map(|r| r.cell_clip_id()), [Some(70); 2], "前提: セルが鳴っている");
-            atomic(&mut p, record(0));
+            atomic(&mut p, record());
         }
         p.run(2);
         let mut moved = false;

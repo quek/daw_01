@@ -67,7 +67,11 @@ pub(super) fn dispatch_bounded(
     entry: &PluginEntry,
 ) -> bool {
     let started = std::time::Instant::now();
-    let outcome = slot.sync.dispatch(entry.plugin_ref.token, common::worker_bridge::SPIN, DISPATCH_TIMEOUT_MS);
+    #[cfg(not(test))]
+    let timeout_ms = DISPATCH_TIMEOUT_MS;
+    #[cfg(test)]
+    let timeout_ms = entry.timeout_ms.load(Ordering::Relaxed);
+    let outcome = slot.sync.dispatch(entry.plugin_ref.token, common::worker_bridge::SPIN, timeout_ms);
     lease.record_dispatch_wait(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
     match outcome {
         DispatchOutcome::Done => true,

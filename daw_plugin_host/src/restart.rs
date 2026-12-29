@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use common::protocol::DeviceAddr;
 
 use crate::host_notify::{Rescan, RestartKind};
+use crate::unprocessed_edits::block_taking_edits;
 use crate::{PluginHost, clean_state};
 
 const WINDOW: Duration = Duration::from_secs(10);
@@ -136,9 +137,7 @@ impl Restarts {
             Some(Wait::Edits { taking, since }) => (since, taking),
             _ => (now, None),
         };
-        // 編集は `process()` の頭で受け取られる。受け取った block も、処理し終えてから聞く。
-        let processing = blocks % 2 == 1;
-        let taking = (!pending && processing && taking.is_none_or(|seen| seen == blocks)).then_some(blocks);
+        let taking = block_taking_edits(pending, blocks, taking);
         if !(pending || taking.is_some()) || now >= since + EDITS_LIMIT {
             self.wait = None;
             return false;
@@ -151,10 +150,12 @@ impl Restarts {
 impl PluginHost {
     pub(crate) fn note_restart(&mut self, device: DeviceAddr, kind: RestartKind, at: Instant, now: Instant) {
         use vst3::Steinberg::Vst::RestartFlags_ as Flags;
-        if let RestartKind::Vst3(flags) = kind
-            && flags & Flags::kParamValuesChanged != 0
-        {
-            self.note_rescan(device, Rescan::Values);
+        if let RestartKind::Vst3(flags) = kind {
+            if flags & Flags::kParamTitlesChanged != 0 {
+                self.note_rescan(device, Rescan::List);
+            } else if flags & Flags::kParamValuesChanged != 0 {
+                self.note_rescan(device, Rescan::Values);
+            }
         }
         let Some(rec) = self.instances.get_mut(&device) else { return };
         match kind {

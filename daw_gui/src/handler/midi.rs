@@ -703,10 +703,10 @@ impl AppData {
 
         if self.cur.transport.is_playing {
             // パンチイン: 走っているものに乗るだけ。
-            self.send_start_recording(0);
+            self.send_start_recording();
         } else {
-            let preroll_samples = self.count_in_samples();
-            if preroll_samples > 0 && !self.cur.transport.metronome_enabled {
+            let count_in = self.count_in_samples();
+            if count_in > 0 && !self.cur.transport.metronome_enabled {
                 // count-in 強制 ON。 既存 SetMetronomeEnabled handler を
                 // 呼び出して audio engine への IPC 送信もまとめて。
                 // 元の状態は録音セッションのクローズで戻す (強制 ON したときだけ)。
@@ -714,11 +714,10 @@ impl AppData {
                 self.handle_event(AppEvent::SetMetronomeEnabled(true));
             }
             // `StartRecording` + `Play` の送信は start_transport が順序込みで行う。
-            if self.start_transport(Some(preroll_samples), crate::state::PlayFrom::Home)
-                == PlayOutcome::Refused
-            {
+            let request = PlayRequest { from: PlayFrom::Home, record: true, count_in };
+            if self.start_transport(request) == PlayOutcome::Refused {
                 // 書き出し中。 status_message は start_transport が出している。
-                self.cur.recording.metronome_enabled_pre_recording = None;
+                self.restore_metronome();
                 return;
             }
         }
@@ -769,6 +768,15 @@ impl AppData {
         Some(remaining.div_ceil(per_bar).clamp(1, bars))
     }
 
+    /// count-in のために点けたメトロノームを元へ戻す (点けていなければ何もしない)。
+    fn restore_metronome(&mut self) {
+        if let Some(prev) = self.cur.recording.metronome_enabled_pre_recording.take()
+            && prev != self.cur.transport.metronome_enabled
+        {
+            self.handle_event(AppEvent::SetMetronomeEnabled(prev));
+        }
+    }
+
     /// 録音セッションを閉じる (r.md #51)。 パンチアウト・停止・書き出し・焼き込み (Bounce / Glue) の始まり・
     /// 曲の入れ替え・子プロセス crash の **共通の出口**で、冪等。
     ///
@@ -782,7 +790,9 @@ impl AppData {
         self.cur.recording.live = false;
         self.cur.recording.fired_before_recording.clear();
         // 読み込み待ちで預かった再生は、録音なしで走らせる (残すと、Rec が消えたまま後から録音が始まる)。
-        self.cur.transport.pending_play_record = None;
+        if let Some(play) = &mut self.cur.transport.pending_play {
+            (play.record, play.count_in) = (false, 0);
+        }
         // 押しっぱなしのノートは、ここで長さを確定する。放置すると仮の長さ
         // (0.05 拍) のまま残り、録り終わりの音だけ極端に短くなる。
         let playhead = self.cur.transport.playhead_beat.unwrap_or(0.0);
@@ -795,14 +805,10 @@ impl AppData {
         }
         // r.md #157: 押したままの和音も、ここでコードの箱にする。
         self.end_chord_recording(playhead);
-        // count-in で強制 ON にしていたら元へ戻す (触っていなければ None)。
-        if let Some(prev) = self.cur.recording.metronome_enabled_pre_recording.take()
-            && prev != self.cur.transport.metronome_enabled
-        {
-            self.handle_event(AppEvent::SetMetronomeEnabled(prev));
-        }
-        // engine 側の count-in と曲末 auto-stop の抑止を解除する。
+        self.restore_metronome();
+        // engine 側の曲末 auto-stop の抑止を解除する。数えている途中なら、count-in も打ち切って曲に入る。
         self.send_audio(AudioCommand::StopRecording { project: self.pk() });
+        self.send_audio(AudioCommand::CancelCountIn { project: self.pk() });
         self.end_recorded_rows();
         // 録音 take の undo bracket を閉じる。
         self.cur.song_doc.end_gesture(crate::state::GestureOwner::RecordingTake);

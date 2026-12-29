@@ -15,7 +15,7 @@ use super::support::{answer_plugin_state_baseline, build_app, drain, fake_plugin
 
 /// plugin host の `RequestAllStates` 応答を模す (`device_id` の今の state = `data`)。
 fn respond(app: &mut AppData, device_id: u64, data: &[u8]) {
-    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch: 0, window_edits: Default::default() }];
+    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, editor_touch: 0, window_edits: Default::default() }];
     app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project: app.pk(), request: app.awaited_state_request(), entries }));
 }
 
@@ -91,7 +91,7 @@ fn 画面側の設定も曲に入って載せ直しに付いてくる() {
     let (track_id, device_id) = instrument(&mut app);
     for (controller_state, kept) in [(Some(vec![3]), Some(vec![3])), (None, Some(vec![3])), (Some(vec![]), None)] {
         app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: false });
-        let entry = SlotState { device_id, data: Some(vec![1]), controller_state, ara_archive: None, error: None, editor_touch: 0, window_edits: Default::default() };
+        let entry = SlotState { device_id, data: Some(vec![1]), controller_state, param_keys: vec![], ara_archive: None, error: None, editor_touch: 0, window_edits: Default::default() };
         let (project, request) = (app.pk(), app.awaited_state_request());
         app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
         drain(&mut plugin_rx);
@@ -102,6 +102,32 @@ fn 画面側の設定も曲に入って載せ直しに付いてくる() {
             _ => None,
         }).collect();
         assert_eq!(loads, [(Some(vec![1]), kept)]);
+        fake_plugin_loaded(&mut app, track_id, 0, "test.synth");
+    }
+}
+
+/// param の番号と名前の対応も曲に入り、ファイルに残り、載せ直すときに host へ戻る。host が何も言わなければ、前の物を残す。
+#[test]
+fn param_の番号と名前の対応も曲に入って載せ直しに付いてくる() {
+    let (mut app, _audio_rx, mut plugin_rx, _d) = build_app();
+    let (track_id, device_id) = instrument(&mut app);
+    let keys = vec![(4, "alpha".to_string()), (7, "beta".to_string())];
+    for param_keys in [keys.clone(), vec![]] {
+        app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: false });
+        let entry = SlotState { device_id, data: Some(vec![1]), controller_state: None, param_keys, ara_archive: None, error: None, editor_touch: 0, window_edits: Default::default() };
+        let (project, request) = (app.pk(), app.awaited_state_request());
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
+        let saved = serde_json::to_string(&app.cur.song_doc.plugin_by_id(device_id).unwrap()).unwrap();
+        let reopened: common::model::PluginInstance = serde_json::from_str(&saved).unwrap();
+        assert_eq!(*reopened.param_keys, *keys);
+        drain(&mut plugin_rx);
+        app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: true });
+        let sent = drain(&mut plugin_rx);
+        let loads: Vec<_> = sent.iter().filter_map(|m| match m {
+            PluginCommand::SetSlotPlugin { param_keys, .. } => Some(param_keys.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(loads, std::slice::from_ref(&keys));
         fake_plugin_loaded(&mut app, track_id, 0, "test.synth");
     }
 }
@@ -129,7 +155,7 @@ fn 言い直しで_直した設定がまた書き戻されなくならない() {
     let (mut app, _audio_rx, mut plugin_rx, _d) = build_app();
     let (track_id, device_id) = instrument(&mut app);
     let respond_touched = |app: &mut AppData, data: u8| {
-        let entry = SlotState { device_id, data: Some(vec![data]), controller_state: None, ara_archive: None, error: None, editor_touch: 7, window_edits: Default::default() };
+        let entry = SlotState { device_id, data: Some(vec![data]), controller_state: None, param_keys: vec![], ara_archive: None, error: None, editor_touch: 7, window_edits: Default::default() };
         let (project, request) = (app.pk(), app.awaited_state_request());
         app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
     };
@@ -160,7 +186,7 @@ fn 一部だけ取れた設定は書き戻して知らせる() {
     for (data, expected) in [(Some(vec![5]), vec![5]), (None, vec![5])] {
         app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: false });
         let error = Some("unsupported".into());
-        let entry = SlotState { device_id, data, controller_state: None, ara_archive: None, error, editor_touch: 0, window_edits: Default::default() };
+        let entry = SlotState { device_id, data, controller_state: None, param_keys: vec![], ara_archive: None, error, editor_touch: 0, window_edits: Default::default() };
         let (project, request) = (app.pk(), app.awaited_state_request());
         app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
         assert!(app.ui_ephemeral.status_message.contains("保存失敗"), "{}", app.ui_ephemeral.status_message);
@@ -178,7 +204,7 @@ fn 戻せなかった設定は_触るまで既定の値で上書きされない(
     // `data` を持つ plugin を、トラックの無効化で降ろして載せ直す。host に渡した設定を返す。
     let reload = |app: &mut AppData, plugin_rx: &mut _, data: u8, editor_touch: u64| {
         app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: false });
-        let entry = SlotState { device_id, data: Some(vec![data]), controller_state: None, ara_archive: None, error: None, editor_touch, window_edits: Default::default() };
+        let entry = SlotState { device_id, data: Some(vec![data]), controller_state: None, param_keys: vec![], ara_archive: None, error: None, editor_touch, window_edits: Default::default() };
         let (project, request) = (app.pk(), app.awaited_state_request());
         app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
         drain(plugin_rx);

@@ -51,6 +51,11 @@ pub struct PluginInstance {
         with = "base64_opt"
     )]
     pub controller_state: Option<std::sync::Arc<[u8]>>,
+    /// param の番号と、プラグインの中での名前の対応。番号がプラグインの版で変わりうる形式 (LV2) だけ。曲の中の参照
+    /// (レーン・変調・MIDI) は番号のままで、host がこの対応から行き先を引く。空 = 控えの無い曲 (host の付けた番号のまま)。
+    /// 設定と一緒に host から受け取る。wire (LoadSong) には載せない。
+    #[serde(default = "no_param_keys", skip_serializing_if = "<[ParamKey]>::is_empty", with = "param_keys")]
+    pub param_keys: std::sync::Arc<[ParamKey]>,
     /// Consumer A (旧 sidechain、 docs/plan_modulation.md §1): aux 入力ポート
     /// ごとのルート。 各 entry は plugin の `is_main=false` aux input port
     /// index → `AudioTap`。 `None` (or 不足 index) はそのポートを無音に。
@@ -136,6 +141,30 @@ pub struct PluginInstance {
     pub param_values: std::collections::BTreeMap<u32, f64>,
 }
 
+/// param の番号と名前 (LV2 のポートの symbol)。
+pub type ParamKey = (u32, String);
+
+fn no_param_keys() -> std::sync::Arc<[ParamKey]> {
+    std::sync::Arc::default()
+}
+
+/// [`PluginInstance::param_keys`] を `[[番号, 名前], ..]` で保存する。
+mod param_keys {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::ParamKey;
+
+    pub(super) fn serialize<S: Serializer>(keys: &Arc<[ParamKey]>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(keys.iter())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[ParamKey]>, D::Error> {
+        Ok(Vec::<ParamKey>::deserialize(d)?.into())
+    }
+}
+
 /// [`PluginInstance::preset`]。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoadedPreset {
@@ -200,6 +229,7 @@ impl PluginInstance {
             name: String::new(),
             state: None,
             controller_state: None,
+            param_keys: no_param_keys(),
             aux_inputs: Vec::new(),
             aux_outputs: Vec::new(),
             aux_output_count: 0,
@@ -277,7 +307,7 @@ impl PluginInstance {
     }
 }
 
-/// wire (bincode / IPC) 表現は手書きで、`state` / `controller_state` / `ara_archive` の MB 級 blob を
+/// wire (bincode / IPC) 表現は手書きで、`state` / `controller_state` / `ara_archive` の MB 級 blob と `param_keys` を
 /// **構造的に除外**する (`docs/plan_arch_refactor.md` §2)。 アーカイブの読み替え表 `ara_archive_ids` も
 /// アーカイブと一緒に `SetupAraDocument` が運ぶので載せない (表示名 `name` も、engine は使わないので載せない。音色の名前 `preset` も同じ)。
 /// ドキュメント (serde / JSON 保存) はどれも base64 で保持し、blob が必要な IPC
@@ -320,6 +350,7 @@ impl<Ctx> bincode::Decode<Ctx> for PluginInstance {
             name: String::new(),
             state: None,
             controller_state: None,
+            param_keys: no_param_keys(),
             aux_inputs: bincode::Decode::decode(decoder)?,
             aux_outputs: bincode::Decode::decode(decoder)?,
             aux_output_count: bincode::Decode::decode(decoder)?,

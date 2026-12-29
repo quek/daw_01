@@ -248,6 +248,20 @@ impl ParamFold {
         }
     }
 
+    /// 表を `values` の param に合わせる。残る param の基準値と変調は引き継ぐ (`process()` の来ない間に呼ぶ)。
+    pub fn refit(&mut self, values: &[(u32, f64)], feed: Arc<ControllerFeed>) {
+        let old = std::mem::take(&mut self.params);
+        let row = |(row, &(id, value)): (usize, &(u32, f64))| {
+            let mut p = old.get(&id).copied().unwrap_or_else(|| FoldedParam::new(value.clamp(0.0, 1.0), row));
+            p.row = row;
+            (id, p)
+        };
+        self.params = values.iter().enumerate().map(row).collect();
+        self.mods.retain(|id| self.params.contains_key(&id));
+        self.board = Arc::new(self.board.refitted(values.iter().map(|v| (v.0, TOLERANCE)), |_| true));
+        self.feed = feed;
+    }
+
     /// 画面側へ渡した値が DSP へ書かれうるとき、[`Self::fold`] の後に呼ぶ: 変調の掛かっている param は返さない (変調前の
     /// 値が鳴ってしまう)。停止中の JUCE の controller (`juce_VST3_Wrapper.cpp` の `Param::setNormalized`) と、controller と
     /// processor が同じオブジェクトのプラグイン (再生中も)。

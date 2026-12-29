@@ -30,6 +30,8 @@ use crate::sampler::SamplerRig;
 /// この値 (u64::MAX サンプル ≈ 数百万年) に達することは現実的に無いので
 /// 「要求なし」を表す番兵に使える。
 pub const NO_PENDING_SEEK: u64 = u64::MAX;
+/// [`ProjectShared::pending_count_in`] の「要求なし」。
+pub const NO_PENDING_COUNT_IN: u64 = u64::MAX;
 
 /// デバイス全体の wait-free フラグ面 (IPC 受信ループが書き、audio thread が
 /// 毎 buffer 読む)。project ごとの transport は [`ProjectShared`]。
@@ -189,6 +191,9 @@ pub struct PluginEntry {
     pub life: crate::graph::bypass::LifeCell,
     /// `AudioEvent::PluginUnresponsive` を送ったか (notify thread の dedup)。
     pub unresponsive_notified: AtomicBool,
+    /// 応答を待つ長さ (音の中身を見るテストが、偽の plugin host の遅れで落ちないように)。
+    #[cfg(test)]
+    pub timeout_ms: AtomicU32,
     /// daw_audio 側の shmem mapping を entry の寿命に束ねる (旧 `Box::leak`
     /// の解消 — plan §4)。entry が map から外れ、全 snapshot (RT bundle /
     /// mirror / export guard) が死ぬと off-thread で unmap される。
@@ -212,6 +217,8 @@ impl PluginEntry {
             missed: AtomicBool::new(false),
             life: Default::default(),
             unresponsive_notified: AtomicBool::new(false),
+            #[cfg(test)]
+            timeout_ms: AtomicU32::new(common::plugin_ref::DISPATCH_TIMEOUT_MS),
             _handle: Some(handle),
         }
     }
@@ -232,6 +239,8 @@ impl PluginEntry {
             missed: AtomicBool::new(false),
             life: Default::default(),
             unresponsive_notified: AtomicBool::new(false),
+            #[cfg(test)]
+            timeout_ms: AtomicU32::new(common::plugin_ref::DISPATCH_TIMEOUT_MS),
             _handle: None,
         }
     }
@@ -430,7 +439,7 @@ pub type RecordingLanes = std::collections::HashSet<(u32, common::model::Automat
 
 /// **プロジェクト (= タブ) ごと**の共有面 (`docs/plan_project_tabs.md` §3.1)。
 ///
-/// transport / seek / preroll / recording は audio thread が毎 buffer 読む wait-free 面 (atomic)。
+/// transport / seek / count-in / recording は audio thread が毎 buffer 読む wait-free 面 (atomic)。
 /// `song` / `plugin_refs` / renderer / `device_latencies` / `project_dir` は off-RT 読者
 /// (export / notify / decode) 向けのミラー。
 ///
@@ -514,16 +523,10 @@ pub struct ProjectShared {
     /// caller is expected to use `Absolute` (import_cache fallback).
     /// Updated by `AudioCommand::SetProjectDir`.
     pub project_dir: ArcSwapOption<PathBuf>,
-    /// Phase 7 B4 Step C (2026-05-13): count-in 用 preroll の合計 samples
-    /// (= 録音開始時に GUI が `StartRecording { preroll_samples }` で立てた値の
-    /// snapshot)。 `process_buffer` で `elapsed = total - remaining` を
-    /// 計算して metronome の click trigger 用 playhead として使う。 0 で
-    /// count-in 中ではない。
-    pub preroll_total_samples: AtomicU64,
-    /// Phase 7 B4 Step C: count-in 残り samples。 audio thread が毎 buffer
-    /// `frames` だけ deduct + audio_bridge mirror 経由で GUI に publish。
-    /// 0 到達で通常再生に戻る (= dispatch / clip render 復帰)。
-    pub preroll_remaining_samples: AtomicU64,
+    /// GUI からの count-in の要求 (`pending_seek` と同じく audio thread が次の buffer で消費する):
+    /// 長さ (samples) = `Play` と一緒に数え始める / `0` = 打ち切る / [`NO_PENDING_COUNT_IN`] = 要求なし。
+    /// 数えている残りは audio thread の [`crate::engine::ProjectRt`] だけが持つ。
+    pub pending_count_in: AtomicU64,
     /// r.md #51: 録音セッションが開いているか (`StartRecording` で true、
     /// `StopRecording` で false)。 audio thread はこれを 2 つに使う:
     ///
@@ -614,8 +617,7 @@ impl ProjectShared {
             stretch_pool_recycle_rx: std::sync::Mutex::new(recycle_rx),
             delivered_engines_per_track: std::sync::Mutex::new(Vec::new()),
             project_dir: ArcSwapOption::empty(),
-            preroll_total_samples: AtomicU64::new(0),
-            preroll_remaining_samples: AtomicU64::new(0),
+            pending_count_in: AtomicU64::new(NO_PENDING_COUNT_IN),
             recording_requested: AtomicBool::new(false),
             master_gain: AtomicU32::new(1.0_f32.to_bits()),
             device_latencies: ArcSwap::from_pointee(crate::graph::DeviceLatencies::new()),

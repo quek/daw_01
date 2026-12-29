@@ -28,6 +28,7 @@ use std::sync::{Arc, MutexGuard};
 use anyhow::{Context, Result};
 use lv2_sys::LV2_URID;
 
+use common::model::ParamKey;
 use common::protocol::{PluginParamInfo, RenderMode};
 
 use crate::plugin_instance::{
@@ -297,7 +298,9 @@ impl Lv2Plugin {
             (self.callbacks.on_state_not_carried)(reason);
         }
         // `lv2:sampleRate` のポートの範囲は sample rate の倍数 — 新しい rate で読み直す。
-        let layout = Arc::new(PortLayout::read(&self.world, self.plugin, format.sample_rate)?);
+        let mut layout = PortLayout::read(&self.world, self.plugin, format.sample_rate)?;
+        layout.number_params(self.layout.ids.keys());
+        let layout = Arc::new(layout);
         let (new, worker_rt) = Instance::new(&self.world, self.plugin, &self.name, format, &layout)?;
         // 古いインスタンスはここで畳まれる (worker を止めて cleanup)。audio half を **restore より先に** 新しい方へ
         // 向ける (restore が失敗しても解放済みのインスタンスを指したまま残さない)。
@@ -621,8 +624,23 @@ impl LoadedPlugin for Lv2Plugin {
 
     /// 制御ポートの値はホストが持つので、変調の基準値は合わせ直さなくてよい。
     fn ask_param_values(&self) -> Vec<(u32, f64)> {
-        let ports = self.layout.ports.iter().filter(|p| p.is_param());
-        ports.filter_map(|p| Some((p.index, f64::from(self.shared.get(p.index)?)))).collect()
+        let ports = self.layout.ports.iter();
+        ports.filter_map(|p| Some((self.layout.ids.of(p.index)?, f64::from(self.shared.get(p.index)?)))).collect()
+    }
+
+    fn param_keys(&self) -> Vec<ParamKey> {
+        self.layout.ids.keys().to_vec()
+    }
+
+    fn restore_param_keys(&mut self, keys: &[ParamKey]) {
+        let mut layout = PortLayout::clone(&self.layout);
+        layout.number_params(keys);
+        self.layout = Arc::new(layout);
+        // SAFETY: publish 前 (trait の契約)。
+        unsafe { self.audio_half_mut().set_layout(Arc::clone(&self.layout)) };
+        if let Some(link) = &mut self.ui_link {
+            link.set_layout(Arc::clone(&self.layout));
+        }
     }
 
     fn editor_touch(&self) -> u64 {

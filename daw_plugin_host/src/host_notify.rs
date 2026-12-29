@@ -29,6 +29,8 @@ pub(crate) enum HostNotify {
     LatencyChanged(DeviceAddr),
     /// param の値か一覧が変わった (CLAP `clap_host_params.rescan`)。VST3 は `Restart` の flags で来る。
     ParamsRescan(DeviceAddr, Rescan),
+    /// `process()` の出した param の値を、daw_gui へ送り切れなかった。
+    ParamValuesLost(DeviceAddr),
     /// r.md #138: CLAP `clap_host_note_name.changed` / VST3 `notifyProgramListChange`。
     KeyNamesChanged(DeviceAddr),
 }

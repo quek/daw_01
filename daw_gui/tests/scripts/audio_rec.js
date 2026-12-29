@@ -493,7 +493,14 @@ function stageCutoff() {
   check(!st.requested && st.pendingTakes === 0 && st.region === null, "録音が閉じていない: " + JSON.stringify(st));
   check(st.status.indexOf("録れた所まで") >= 0, "知らせが無い: " + st.status);
   const cut = recordedClips(song());
-  check(cut.length === 1 && cut[0].clip.start_beat === 0, "クリップ: " + JSON.stringify(cut));
+  // 音切れを挟むとクリップは分かれる。どのクリップも同じ WAV の続きで、録れた分が頭から終わりまで欠けずに入っている。
+  let [beat, frame] = [0, 0];
+  for (const c of cut) {
+    check(Math.abs(c.clip.start_beat - beat) < 0.1 && c.event.source_start_frames === frame, "クリップ: " + JSON.stringify(cut));
+    check(c.event.source_id === cut[0].event.source_id, "WAV が 1 つでない: " + JSON.stringify(cut));
+    [beat, frame] = [c.clip.start_beat + c.clip.length_beats, c.event.source_end_frames];
+  }
+  check(cut.length > 0 && frame === cut[0].source.frames, "録れた分が残っていない: " + JSON.stringify(cut));
   check(cut[0].source.frames > SR, "録れた長さ: " + cut[0].source.frames);
   daw.appSave();
   tickFor(300);

@@ -411,6 +411,7 @@ fn deferred_delete_captures_plugin_state_before_removing() {
             device_id,
             data: Some(b"knob-turned".to_vec()),
             controller_state: None,
+            param_keys: vec![],
             ara_archive: None,
             error: None,
             editor_touch: 0,

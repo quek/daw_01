@@ -68,7 +68,7 @@ impl Bench {
     fn record(&mut self) -> PathBuf {
         let app = &mut self.app;
         app.cur.recording.requested = true;
-        app.send_start_recording(0);
+        app.send_start_recording();
         let take = app.cur.recording.audio_takes.last().expect("録音が始まる");
         let (take_id, file) = (take.take_id, take.tracks[0].file.clone());
         write_partial(&file);

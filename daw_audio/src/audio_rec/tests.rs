@@ -159,9 +159,10 @@ fn 曲の位置が飛ぶと区間が分かれる() {
 }
 
 /// プラグインの遅延補償がある曲では、曲の位置の音が聞こえるのはその分だけ後。区間の頭 (録り始めも折り返しも)
-/// をその分だけ後ろのフレームに置く — 折り返しの直後に聞こえているのは、まだ折り返す前の尻尾。
+/// をその分だけ後ろのフレームに置く — 折り返しの直後に聞こえているのは、まだ折り返す前の尻尾。終わりもその分だけ後ろまで
+/// 取り込むので、最後の区間も曲で進んだ長さちょうどになる。
 #[test]
-fn 遅延補償の分だけ区間の頭が後ろのフレームになる() {
+fn 遅延補償の分だけ区間の頭と終わりが後ろのフレームになる() {
     let wav = TempWav::new("pdc");
     let mut rig = Rig::new(
         vec![AudioTakeSpec { track_id: 1, input: TrackInput::AudioMono { channel: 0 }, path: wav.0.clone() }],
@@ -179,7 +180,7 @@ fn 遅延補償の分だけ区間の頭が後ろのフレームになる() {
     let result = rig.finished();
     let segs: Vec<(u64, f64)> = result.segments.iter().map(|s| (s.file_frame, s.start_beat)).collect();
     assert_eq!(segs, [(100, 8.0), (4 * BLOCK as u64 + 100, 2.0)]);
-    assert_eq!(result.takes[0].frames, 7 * BLOCK as u64, "取り込む長さは変わらない");
+    assert_eq!(result.takes[0].frames, 7 * BLOCK as u64 + 100, "最後の区間も 3 block ちょうど");
 }
 
 /// count-in の間に取り消した録音は、空の結果を返してファイルを残さない。
