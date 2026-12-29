@@ -6,11 +6,12 @@ use std::time::Instant;
 use common::app_dirs::AppDirs;
 use common::audio_device::{AudioChannelInfo, AudioDeviceInfo, ChannelRange};
 use common::audio_take::{
-    AudioTakeProgress, AudioTakeResult, AudioTakeSegment, AudioTakesFinished, is_unfinished_take, recover_take,
+    AudioTakePeaks, AudioTakeProgress, AudioTakeResult, AudioTakeSegment, AudioTakesFinished, is_unfinished_take, recover_take,
 };
 use common::model::{Track, TrackInput};
 use common::protocol::{AudioEvent, ProjectKey};
 
+use super::PendingTakeTrack;
 use crate::app_types::DirtyGuardAction;
 use crate::event::AppEvent;
 use crate::event_tabs::TabEvent;
@@ -306,9 +307,7 @@ fn losing_the_event_loop_while_recording_keeps_the_take_in_the_autosave() {
     let mut event = Some(b.finished(&file, None));
     b.app.rescue_unsaved_docs(|_| event.take());
     b.restart();
-    b.app.open_path_in_tab(b.daw("a"));
-    let kept = common::recovery::scan_kept_sidecars(&b.daw("a")).pop().expect("控え");
-    b.app.restore_recovery(kept);
+    b.reopen_and_restore();
     b.assert_clip();
 }
 
@@ -525,6 +524,19 @@ fn a_second_waiting_tab_is_asked_after_the_first() {
     assert!(file.exists());
 }
 
+/// 描き始めて録音を終えた知らせが後ろに付いていても、録り終えたら「クリップにしています」は消え、知らせは残る。
+#[test]
+fn the_finishing_message_goes_away_even_with_a_note_after_it() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    b.app.end_recordings_for_bake();
+    b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    assert!(b.status().starts_with(super::FINISHING_TAKES) && b.status().contains("録音を終えました"), "{}", b.status());
+    b.finish(&file);
+    assert!(b.asks());
+    assert!(!b.status().contains(super::FINISHING_TAKES), "{}", b.status());
+}
+
 /// クリップになった直後に本体が落ちても、録音は次の起動の控えに載っている。
 #[test]
 fn a_crash_right_after_the_clip_keeps_the_take() {
@@ -533,7 +545,7 @@ fn a_crash_right_after_the_clip_keeps_the_take() {
         let file = b.record();
         b.finish(&file);
         b.assert_clip();
-        crate::autosave_writer::writer().wait_idle();
+        settle_autosaves();
         b.restart();
         let kept = if saved {
             common::recovery::sidecar_for(&b.daw("a"))
@@ -556,4 +568,360 @@ fn losing_the_plugin_host_while_waiting_does_not_drop_the_close() {
     b.tick();
     assert!(b.asks(), "{}", b.status());
     b.assert_clip();
+}
+
+/// 頼んだ控えが全部書き終わるまで待つ。
+fn settle_autosaves() {
+    crate::autosave_writer::writer().wait_idle();
+}
+
+impl Bench {
+    /// アクティブな曲の控えの置き場所。
+    fn autosave(&self) -> PathBuf {
+        match &self.app.cur.song_doc.file_path {
+            Some(daw) => common::recovery::sidecar_for(daw),
+            None => common::recovery::recovery_path_for(&self.dirs.recovery_dir(), self.app.cur.song_doc.unsaved.id()),
+        }
+    }
+
+    /// 控えを書けなくする (ディスクが一杯のときなど。ここでは同じ名前のフォルダで塞ぐ)。
+    fn block(&self) {
+        std::fs::create_dir_all(self.autosave().join("x")).unwrap();
+    }
+
+    fn unblock(&self) {
+        std::fs::remove_dir_all(self.autosave()).unwrap();
+    }
+
+    /// `a/p.daw` を開き直し、残っていた控えを復元する。
+    fn reopen_and_restore(&mut self) {
+        self.app.open_path_in_tab(self.daw("a"));
+        let kept = common::recovery::scan_kept_sidecars(&self.daw("a")).pop().expect("控え");
+        self.app.restore_recovery(kept);
+    }
+
+    /// 控えを書けないまま録音をクリップにする。
+    fn finish_without_autosave(&mut self) -> PathBuf {
+        let file = self.record();
+        self.block();
+        self.finish(&file);
+        settle_autosaves();
+        self.assert_clip();
+        file
+    }
+}
+
+/// クリップになっても、控えを書けないまま落ちたら、録音は次の起動で消えず、場所を知らせる。
+#[test]
+fn a_crash_without_a_written_autosave_keeps_the_recording() {
+    for saved in [false, true] {
+        let mut b = Bench::new(saved);
+        let file = b.finish_without_autosave();
+        b.unblock();
+        b.restart();
+        if saved {
+            b.app.open_path_in_tab(b.daw("a"));
+        }
+        assert!(b.status().contains(file.to_str().unwrap()), "{}", b.status());
+        if saved {
+            b.app.edit_song(|song| song.tracks[0].name = "x".into());
+            b.save("a");
+        }
+        assert_eq!(recover_take(&file).unwrap(), u64::from(WRITTEN));
+    }
+}
+
+/// 控えか保存に載ったら、残しておいた名前は消える。捨てると答えたときも残さない。
+#[test]
+fn the_kept_name_goes_away_once_the_clip_is_written_or_discarded() {
+    for saved in [false, true] {
+        // 次の控え。
+        let mut b = Bench::new(saved);
+        let file = b.finish_without_autosave();
+        assert!(file.exists());
+        b.unblock();
+        b.app.write_autosave();
+        settle_autosaves();
+        assert!(!file.exists());
+        b.assert_clip();
+
+        // 保存。
+        let mut b = Bench::new(saved);
+        let file = b.finish_without_autosave();
+        b.unblock();
+        b.save("a");
+        assert!(!file.exists());
+        b.assert_clip();
+
+        // 「保存しない」。
+        let mut b = Bench::new(saved);
+        let file = b.finish_without_autosave();
+        b.unblock();
+        b.close();
+        assert!(b.asks());
+        b.app.handle_event(AppEvent::DirtyGuardDiscard);
+        assert!(!file.exists());
+        b.restart();
+        if saved {
+            b.app.open_path_in_tab(b.daw("a"));
+        }
+        assert!(!b.status().contains("録音"), "{}", b.status());
+    }
+}
+
+/// 控えを書いている最中に「保存しない」と答えても、録っていたときの名前も控えも残らず、次の起動で知らせない。
+#[test]
+fn discarding_while_the_autosave_is_being_written_leaves_nothing() {
+    for quit in [false, true] {
+        let mut b = Bench::new(true);
+        let file = b.record();
+        b.finish(&file);
+        if quit {
+            b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        } else {
+            b.close();
+        }
+        assert!(b.asks());
+        b.app.handle_event(AppEvent::DirtyGuardDiscard);
+        if quit {
+            assert!(b.app.shutdown.is_shutting_down());
+            b.app.on_shutdown();
+        }
+        settle_autosaves();
+        assert!(!file.exists() && !b.autosave().exists(), "quit={quit}");
+        b.restart();
+        b.app.open_path_in_tab(b.daw("a"));
+        assert!(!b.status().contains("録音"), "{}", b.status());
+    }
+}
+
+/// クリップより前の曲を写した保存は、残しておいた名前を消さない。
+#[test]
+fn a_save_without_the_clip_does_not_release_the_recording() {
+    let mut b = Bench::new(true);
+    let (epoch, before) = (b.app.cur.song_doc.edit_epoch(), Box::new(b.app.cur.song_doc.song().clone()));
+    let file = b.finish_without_autosave();
+    b.app.finish_save(before, b.daw("a"), epoch, None);
+    settle_autosaves();
+    assert!(file.exists());
+}
+
+/// クリップより前の曲を写した保存が、クリップの載った控えを消したら、書き直す。
+#[test]
+fn a_save_that_misses_the_clip_leaves_an_autosave_with_it() {
+    let mut b = Bench::new(true);
+    let (epoch, before) = (b.app.cur.song_doc.edit_epoch(), Box::new(b.app.cur.song_doc.song().clone()));
+    let file = b.record();
+    b.finish(&file);
+    settle_autosaves();
+    assert!(b.autosave().exists() && !file.exists());
+    b.app.finish_save(before, b.daw("a"), epoch, None);
+    settle_autosaves();
+    b.restart();
+    b.reopen_and_restore();
+    b.assert_clip();
+}
+
+/// 録音中にトラックを消したら、録ったファイルも消える。後から知らせも出ない。
+#[test]
+fn deleting_the_track_while_recording_deletes_the_recording() {
+    for saved in [false, true] {
+        let mut b = Bench::new(saved);
+        let file = b.record();
+        b.app.edit_song(|song| song.tracks.clear());
+        b.finish(&file);
+        settle_autosaves();
+        let left: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().path()).collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!b.status().contains("ファイル"), "{}", b.status());
+        b.restart();
+        if saved {
+            b.app.open_path_in_tab(b.daw("a"));
+        }
+        assert!(!b.status().contains("録音"), "{}", b.status());
+    }
+}
+
+/// 書き出し / 解析が始まって録音の結果が待たされている間に終了すると、描くのをやめ、クリップにしてから聞く。
+#[test]
+fn quitting_during_an_export_or_analysis_places_the_held_take_first() {
+    use crate::app_types::ExportStage;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Render {
+        Wav,
+        Loudness,
+        Video,
+    }
+    for render in [Render::Wav, Render::Loudness, Render::Video] {
+        // 結果が、終了の前に届いている / 後に届く。
+        for early in [true, false] {
+            let mut b = Bench::new(true);
+            let file = b.record();
+            b.app.cur.recording.requested = false;
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            match render {
+                Render::Wav => b.app.cur.transport.export_stage = Some(ExportStage::AudioRender { done: 0, total: 9 }),
+                Render::Loudness => b.app.cur.loudness.phase = crate::state::LoudnessPhase::Running,
+                Render::Video => {
+                    b.app.cur.transport.export_stage = Some(ExportStage::VideoRender { done: 0, total: 9 });
+                    b.app.cur.transport.export_cancel = Some(cancel.clone());
+                }
+            }
+            if early {
+                b.finish(&file);
+                assert_eq!(b.app.cur.recording.deferred_audio_takes.len(), 1);
+            }
+            b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+            if !early {
+                b.finish(&file);
+            }
+            if render == Render::Video {
+                // 書き手が閉じるのを、終了シーケンスと同じだけ待つ。
+                let until = b.app.cur.recording.audio_takes[0].wait_until.unwrap();
+                assert!(until > Instant::now() + super::TAKE_LIMIT);
+                assert!(cancel.load(std::sync::atomic::Ordering::Relaxed) && !b.asks());
+                let (project, result) = (b.app.pk(), Err("export cancelled".to_string()));
+                b.app.handle_event(AppEvent::ExportFinished { project, result });
+            }
+            assert!(b.asks() && !b.app.shutdown.is_shutting_down(), "{render:?} {early}: {}", b.status());
+            b.assert_clip();
+        }
+    }
+}
+
+/// 書き出しの最中に画面側が落ちても、待たされていた録音をクリップにした控えを残す。
+#[test]
+fn losing_the_event_loop_during_an_export_keeps_the_held_take() {
+    use crate::app_types::ExportStage;
+    for stage in [ExportStage::AudioRender { done: 0, total: 9 }, ExportStage::VideoRender { done: 0, total: 9 }] {
+        let mut b = Bench::new(true);
+        let file = b.record();
+        b.app.cur.recording.requested = false;
+        b.app.cur.transport.export_stage = Some(stage);
+        b.finish(&file);
+        b.app.rescue_unsaved_docs(|_| None);
+        b.restart();
+        b.reopen_and_restore();
+        b.assert_clip();
+    }
+}
+
+/// 待つ上限が別のタブ宛ての event の処理中に来ても、「保存しますか」は、聞いている曲のタブの上に出る。
+#[test]
+fn the_question_after_the_limit_is_shown_over_its_own_tab() {
+    let mut b = Bench::new(true);
+    b.record();
+    let waiting = b.app.pk();
+    b.app.handle_event(AppEvent::Tab(TabEvent::New));
+    let other = b.app.pk();
+    b.app.cur.song_doc.file_path = Some(b.daw("b"));
+    b.app.edit_song(|song| song.bpm = 99.0);
+    b.app.switch_tab(waiting);
+    b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    assert!(!b.asks() && b.app.pk() == waiting);
+    b.expire();
+    // event を通らずに訪ねたタブの中では、まだ聞かない (押していた鍵盤などの後始末、`AppData::release`)。
+    b.app.release(crate::state::HeldPress::note(other, 60, false));
+    assert!(!b.asks() && b.app.pk() == waiting, "{}", b.status());
+    let result = Err("x".to_string());
+    b.app.handle_event(AppEvent::ExportFinished { project: other, result });
+    assert!(b.asks(), "{}", b.status());
+    assert!(b.app.pk() == other, "聞いているのは変更のある曲");
+}
+
+/// ループの折り返しが届かないうちに engine が居なくなっても、クリップはループの終わりを越えず、次のクリップを削らない。
+#[test]
+fn a_wrap_lost_with_the_engine_does_not_run_past_the_loop_end() {
+    // 120 BPM / 48 kHz: 1 拍 = 24000 フレーム。録り始めは 8 拍、書けたのは 7200 フレーム = 0.3 拍。
+    let spans = |b: &Bench| -> Vec<(f64, f64)> {
+        let mut out: Vec<_> =
+            b.app.cur.song_doc.song().tracks[0].clips.iter().map(|c| (c.start_beat, c.start_beat + c.length_beats)).collect();
+        out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        out
+    };
+    let near = |got: &[(f64, f64)], want: &[(f64, f64)]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        assert!(got.iter().zip(want).all(|(g, w)| (g.0 - w.0).abs() < 1e-3 && (g.1 - w.1).abs() < 1e-3), "{got:?}");
+    };
+    // `heard` = 便ごとの、(トラック, 山の数)。
+    let salvage = |heard: &[&[(u32, usize)]]| {
+        let mut b = Bench::new(true);
+        b.app.edit_song(|song| song.bpm = 120.0);
+        b.record();
+        let next = b.app.edit_song(|song| {
+            let content = song.alloc_content(common::model::ClipContent::default(), "next".into());
+            song.place_clip(1, common::model::Clip { start_beat: 8.2, length_beats: 1.0, content_id: content, ..Default::default() });
+        });
+        assert!(next.is_some());
+        b.app.cur.transport.loop_region = common::model::LoopRegion { enabled: true, start_beat: 6.0, end_beat: 8.2 };
+        let other = b.app.cur.recording.audio_takes[0].tracks[0].clone();
+        let other = PendingTakeTrack { track_id: 2, file: other.file.with_file_name("none.unfinished.wav"), ..other };
+        b.app.cur.recording.audio_takes[0].tracks.push(other);
+        let (project, take_id) = (b.app.pk(), b.app.cur.recording.next_audio_take_id - 1);
+        for sent in heard {
+            let tracks = sent.iter().map(|&(track_id, n)| AudioTakePeaks { track_id, peaks: vec![0; n] }).collect();
+            let progress = AudioTakeProgress { take_id, sample_rate: 48_000, new_segments: vec![], tracks };
+            b.app.handle_event(AppEvent::Audio(AudioEvent::AudioTakeProgress { project, progress: Box::new(progress) }));
+        }
+        b.app.handle_event(AppEvent::Audio(AudioEvent::ChildDisconnected));
+        spans(&b)
+    };
+    let wrapped = [(6.0, 6.1), (8.0, 8.2), (8.2, 9.2)];
+    near(&salvage(&[]), &wrapped);
+    // 2 本のトラックが交互に先へ進んで届いても、届いたのは 9 山 (4608 フレーム) まで。
+    near(&salvage(&[&[(1, 3), (2, 6)], &[(1, 6), (2, 3)]]), &wrapped);
+    // 終わりより先まで「折り返していない」と届いていれば (録っている間にループを付けた)、折り返しは無かった。
+    near(&salvage(&[&[(1, 12), (2, 12)]]), &[(8.0, 8.3), (8.3, 9.2)]);
+}
+
+/// 控えを書けた後、残しておいた名前を消す前に落ちたら、開いたときに片付ける。知らせない。普通の名前の実体が無ければ消さない。
+#[test]
+fn a_kept_name_left_after_its_song_was_written_is_cleaned_up_on_open() {
+    for twin_exists in [true, false] {
+        let mut b = Bench::new(true);
+        let file = b.record();
+        b.finish(&file);
+        b.save("a");
+        settle_autosaves();
+        let twin = common::audio_take::finished_take_name(&file).unwrap();
+        std::fs::hard_link(&twin, &file).unwrap();
+        if !twin_exists {
+            std::fs::remove_file(&twin).unwrap();
+        }
+        b.restart();
+        b.app.open_path_in_tab(b.daw("a"));
+        assert_eq!(file.exists(), !twin_exists);
+        assert_eq!(b.status().contains(file.to_str().unwrap()), !twin_exists, "{}", b.status());
+    }
+}
+
+/// クリップを取り消した曲の控えは、録音の名前を消さない。やり直した後の控えは消す。
+#[test]
+fn an_undone_clip_keeps_the_recording_until_it_is_written() {
+    let mut b = Bench::new(true);
+    let file = b.finish_without_autosave();
+    b.unblock();
+    b.app.handle_event(AppEvent::Undo);
+    b.app.write_autosave();
+    settle_autosaves();
+    assert!(b.app.cur.song_doc.song().media.audio_sources.is_empty() && file.exists());
+    b.app.handle_event(AppEvent::Redo);
+    b.app.write_autosave();
+    settle_autosaves();
+    b.assert_clip();
+    assert!(!file.exists());
+}
+
+/// 別のフォルダへの Save As で録音を運べなかったら、録ったときの名前を消さない。
+#[test]
+fn a_save_as_that_cannot_carry_the_recording_keeps_it() {
+    let mut b = Bench::new(true);
+    let file = b.finish_without_autosave();
+    let daw = b.daw("b");
+    std::fs::create_dir_all(daw.parent().unwrap()).unwrap();
+    std::fs::write(daw.with_file_name("samples"), b"").unwrap();
+    let (epoch, snapshot) = (b.app.cur.song_doc.edit_epoch(), Box::new(b.app.cur.song_doc.song().clone()));
+    b.app.finish_save(snapshot, daw, epoch, None);
+    settle_autosaves();
+    assert!(file.exists(), "{}", b.status());
 }
