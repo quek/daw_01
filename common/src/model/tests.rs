@@ -235,7 +235,6 @@ fn split_clips_at_は窓を割り跨ぐノートだけを切る() {
                     duration_beats: 1.0,
                     pitch: 60,
                     velocity: 100,
-                    lyric: None,
                     muted: false,
                     probability: 100,
                 },
@@ -245,7 +244,6 @@ fn split_clips_at_は窓を割り跨ぐノートだけを切る() {
                     duration_beats: 1.0,
                     pitch: 62,
                     velocity: 100,
-                    lyric: None,
                     muted: false,
                     probability: 100,
                 },
@@ -301,7 +299,6 @@ fn split_clips_at_は跨ぐノートを切って後半を鳴らせるように�
                 duration_beats: 3.0,
                 pitch: 60,
                 velocity: 100,
-                lyric: Some("あ".to_string()),
                 muted: false,
                 probability: 100,
             }],
@@ -328,20 +325,9 @@ fn split_clips_at_は跨ぐノートを切って後半を鳴らせるように�
     let ClipContent::Midi(m) = &song.clip_contents[&cid] else {
         panic!("midi")
     };
-    let mut spans: Vec<(f64, f64, Option<String>)> = m
-        .notes
-        .iter()
-        .map(|n| (n.start_beat, n.duration_beats, n.lyric.clone()))
-        .collect();
+    let mut spans: Vec<(f64, f64)> = m.notes.iter().map(|n| (n.start_beat, n.duration_beats)).collect();
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert_eq!(
-        spans,
-        vec![
-            (1.0, 1.0, Some("あ".to_string())),
-            // 後半は継続なので長音「ー」(音節を歌い直さず伸ばす)。 `None` は「ら」と歌われる。
-            (2.0, 2.0, Some("ー".to_string())),
-        ]
-    );
+    assert_eq!(spans, [(1.0, 1.0), (2.0, 2.0)]);
     // 後半の窓 [2,4) に発音開始が入るので、後半クリップでも鳴る。
     let right = song.tracks[0]
         .clips
@@ -1002,27 +988,8 @@ fn empty_note_serializes_as_minimal_object() {
     );
 }
 
-#[test]
-fn note_with_lyric_serializes_compactly() {
-    let note = Note {
-        id: 0,
-        start_beat: 0.5,
-        duration_beats: 1.0,
-        pitch: 60,
-        velocity: 100,
-        lyric: Some("こ".into()),
-        muted: false,
-        probability: 100,
-    };
-    assert_eq!(
-        serde_json::to_string(&note).unwrap(),
-        r#"{"start_beat":0.5,"duration_beats":1.0,"pitch":60,"velocity":100,"lyric":"こ"}"#
-    );
-    assert_eq!(json_roundtrip(&note), note);
-}
-
 /// (v50, r.md #163) 発音確率は 100% (既定) のとき書かず、v49 以前のファイル (欄が無い) は 100% で読む
-/// (上の 2 test)。100% 未満 (0% 含む) は書いて、そのまま読み戻す。
+/// (上の test)。100% 未満 (0% 含む) は書いて、そのまま読み戻す。
 #[test]
 fn note_probability_below_full_is_saved_and_restored() {
     for probability in [0u8, 35] {
@@ -1064,7 +1031,6 @@ fn vocal_clip_roundtrip() {
                     duration_beats: 1.0,
                     pitch: 60,
                     velocity: 100,
-                    lyric: Some("こ".into()),
                     muted: false,
                     probability: 100,
                 },
@@ -1074,11 +1040,11 @@ fn vocal_clip_roundtrip() {
                     duration_beats: 0.5,
                     pitch: 62,
                     velocity: 100,
-                    lyric: Some("ん".into()),
                     muted: false,
                     probability: 100,
                 },
             ],
+            lyric_text: "こん".into(),
             ..Default::default()
         }),
     );
@@ -1178,7 +1144,8 @@ fn current_version_is_pinned() {
     // v56: 曲線の式と目盛 (旧ファイルは `project::curve_migration` が同じに動く弧へ直す)。
     // v57: 速さの段のレーン (旧ファイルには存在しない)。
     // v58: `Clip.tempo_stop` (serde default の無しで読める)。
-    assert_eq!(CURRENT_VERSION, 58);
+    // v59: 歌詞は本文だけ (旧ファイルのノートごとのかなは `project::lyric_migration` が本文へ移す)。
+    assert_eq!(CURRENT_VERSION, 59);
 }
 
 #[test]

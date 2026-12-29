@@ -379,14 +379,6 @@ pub struct PianoRollResponse {
     pub selection_changed: bool,
     /// drag<4px の short click の grid 上 (beat: f64, pitch: f32) (snap 前)。Insert 等の代替起点に使える。
     pub clicked_at_beat_pitch: Option<(f64, f32)>,
-    /// (M14 Phase 59 / daw_01 #017) 歌詞編集 mode 中の note id。`Some(_)` のとき
-    /// piano_roll 内に text_input overlay が出ており、drag/resize/wheel/click は全て
-    /// 短絡 (`dragging` 等は同時に None になる)。app 側で「他 UI grey-out」「Ctrl+Z 抑制」
-    /// 等の判断に使える (typing_focus による global shortcut 抑制は `text_input_at` が自動)。
-    pub lyric_editing: Option<NoteKey>,
-    /// (M14 Phase 59 / daw_01 #017) 直近 commit frame で「note 数より入力モーラが多くて
-    /// 捨てた数」。0 なら通常、`>0` なら daw_01 で status bar / toast 表示等に使える。
-    pub lyric_overflow_morae: usize,
     /// (M14 Phase 84 / daw_01 #055) 鍵盤レーンを押している間、カーソルが乗っているキーの
     /// pitch (MIDI note number)。押していない / 鍵盤外 / 編集 mode 中は `None`。押下中に別キーへ
     /// drag するとフレームごとに最新キーへ追従 (glissando)。grid 側の note 編集 / rect select とは
@@ -493,22 +485,12 @@ pub struct PianoRollStyle {
     pub c_label_color: Color,
     pub c_label_font_px: f32,
     /// M9 Phase 44c: note 上に重ねて描画する歌詞 (lyric) の色とフォントサイズ。
-    /// `Note.lyric == Some(...)` のとき note rect 内に label 描画 (vertical center)。
+    /// 歌う字のある note の rect 内に label 描画 (vertical center)。
     /// **(M14 Phase 59)** `lyric_font_px` は **MAX cap** として解釈される。 実 font_size は
     /// `(note_h * 0.75).clamp(7.0, lyric_font_px)` で note の高さに連動する (zoom in / out で
     /// 自動スケール、 daw_01 #017 動作確認で「9px 固定だと小さすぎる」 指摘から)。
     pub lyric_color: Color,
     pub lyric_font_px: f32,
-    /// (M14 Phase 59 / daw_01 #017) 歌詞編集モード起動 shortcut name。
-    /// `Some(name)` のとき `take_shortcut(name)` を 1 frame 1 度監視し、起動条件
-    /// (`selected.len() == 1` かつ `lyric_editing == None`) を満たせば編集モードに入る。
-    /// `None` で機能完全無効 (text_input overlay も出ない)。
-    ///
-    /// 既定値 `Some("piano_roll.edit_lyric")`。caller 側で
-    /// `host.shortcut_map_mut().bind("piano_roll.edit_lyric", "L")` を 1 度呼ぶ。
-    /// `with_default_bindings()` には**含めない** (修飾なし `L` は他文脈で別意味になりうる
-    /// ため caller opt-in 方針)。
-    pub lyric_edit_shortcut: Option<&'static str>,
     /// (M9 Phase 45c) playhead 線の色。`PianoRollView::playhead_beat == Some(_)` のときのみ使用。
     pub playhead_color: Color,
     /// (M9 Phase 45c) playhead 線の幅 (px)。bar_line と紛れない程度に太くする。
@@ -668,8 +650,6 @@ impl PianoRollStyle {
             // M14 Phase 59: MAX cap (実 font_size = note_h * 0.75 で note 高さスケール)。
             // 旧 9.0 固定 → 24.0 max にして zoom in 時の readable 化。
             lyric_font_px: 24.0,
-            // M14 Phase 59 / daw_01 #017: 歌詞編集 (L キー) shortcut。caller が `bind("L")` する想定。
-            lyric_edit_shortcut: Some("piano_roll.edit_lyric"),
             // M13 Phase 55: ruler 領域 (`view.ruler_h > 0` のときのみ描画)
             ruler_bg: p.header,
             ruler_label_color: p.text_dim,
@@ -927,38 +907,6 @@ pub fn is_black_key(pitch: u8) -> bool {
     matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-/// `from_id` を起点に、同じクリップの鳴る note を (start_beat asc → 同 beat なら pitch desc) 順で `count` 個の
-/// 後続 note id を返す (起点 note 自身を `out[0]` に含む)。
-///
-/// `Ui::piano_roll` の歌詞 inline 編集 (M14 Phase 59 / daw_01 #017) が「Enter で commit
-/// したモーラを起点 note + 後続 note に順次分配」するために使う内部 helper。
-///
-/// - `from_id` が見つからなければ空 Vec
-/// - 後続 note が `count - 1` 個に満たなければ Vec の長さは `count` より小さくなる
-/// - 順序は (start_beat asc, pitch desc): 同拍なら **高 pitch が先** (歌唱メロディと整合、
-///   高い音を先に拾う)
-///
-/// `notes` が start_beat 昇順ソート済前提でも、同 beat 内の pitch 順までは保証されないため
-/// 関数内で安定 sort をかける。
-fn collect_next_notes_for_lyric(notes: &[Note], from_id: NoteKey, count: usize) -> Vec<NoteKey> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let mut sorted: Vec<&Note> = notes.iter().collect();
-    sorted.sort_by(|a, b| {
-        a.start_beat
-            .partial_cmp(&b.start_beat)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            // pitch desc (高 pitch を先に)
-            .then(b.pitch.cmp(&a.pitch))
-    });
-    let Some(pos) = sorted.iter().position(|n| n.id == from_id) else {
-        return Vec::new();
-    };
-    let follows = |n: &&&Note| n.id == from_id || (n.id.clip == from_id.clip && !n.style.inert);
-    sorted[pos..].iter().filter(follows).take(count).map(|n| n.id).collect()
-}
-
 // ============================================================
 // Internal state (widget 内部のみ、`pub(crate)`)
 // ============================================================
@@ -1138,12 +1086,6 @@ pub(crate) struct PianoRollState {
     erase: Option<erase::EraseSession>,
     /// 掴んでいるノートを曲と照らし合わせたときの、曲の編集の世代と表示中のクリップ ([`drop_outdated_drags`])。
     checked: (u64, Vec<ClipKey>),
-    /// (M14 Phase 59 / daw_01 #017) 歌詞編集中の note id (text_input overlay 表示中)。
-    /// L キー検知で `Some(selected[0])` に遷移 (`selected.len() == 1` のときのみ)、
-    /// Enter で 1) commit + 分配 → 2) 次 note へ移動 or `None` 復帰、Esc で `None`、
-    /// 編集対象 note が消失したら defensive で `None`。`Some(_)` のとき drag/resize/wheel/click
-    /// は全て短絡 (typing_focus が立つので global shortcut も自動抑制)。
-    lyric_editing: Option<NoteKey>,
     /// (M14 Phase 64 / daw_01 #018、r.md #163) 下段レーン (ベロシティ / 発音確率) の drag session。
     /// レーンでの press → release で完結。 note_drag と同時には active にならない。
     lane_drag: Option<LaneDragSession>,
@@ -1596,64 +1538,6 @@ mod tests {
             off.root_label_fg,
             "auto_contrast=false は fallback 固定色"
         );
-    }
-
-    // -------- M14 Phase 59 / daw_01 #017: collect_next_notes_for_lyric unit tests --------
-
-    #[test]
-    fn collect_next_notes_returns_self_first() {
-        let notes = vec![note(10, 0.0, 1.0, 60), note(20, 1.0, 1.0, 60), note(30, 2.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, key(10), 2);
-        assert_eq!(result, [10, 20].map(key));
-    }
-
-    #[test]
-    fn collect_next_notes_sorted_by_start_beat() {
-        // notes が start_beat ソート前提だが、関数内で sort を保証
-        let notes = vec![note(10, 0.0, 1.0, 60), note(20, 1.0, 1.0, 60), note(30, 2.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, key(10), 3);
-        assert_eq!(result, [10, 20, 30].map(key));
-    }
-
-    #[test]
-    fn collect_next_notes_same_beat_pitch_desc() {
-        // 同 start_beat なら高 pitch が先 (歌詞編集モードで「高音先取り」が歌唱メロディと整合)
-        let notes = vec![note(10, 0.0, 1.0, 60), note(20, 0.0, 1.0, 72), note(30, 1.0, 1.0, 60)];
-        // 起点 = id 20 (pitch 72、start_beat 0.0)
-        // sorted: 20 (0.0, 72) → 10 (0.0, 60) → 30 (1.0, 60)
-        let result = collect_next_notes_for_lyric(&notes, key(20), 3);
-        assert_eq!(result, [20, 10, 30].map(key));
-    }
-
-    #[test]
-    fn collect_next_notes_truncates_when_count_exceeds() {
-        let notes = vec![note(10, 0.0, 1.0, 60), note(20, 1.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, key(10), 5);
-        assert_eq!(result, [10, 20].map(key), "残数が count より少ないとき truncate");
-    }
-
-    /// 続けての入力は、打ち始めたクリップの鳴るノートだけへ進む。
-    #[test]
-    fn collect_next_notes_skips_hidden_notes_and_other_clips() {
-        let mut notes = [(10, 0.0), (20, 1.0), (30, 2.0), (40, 3.0)].map(|(id, at)| note(id, at, 1.0, 60));
-        notes[0].style.inert = true;
-        notes[1].style.inert = true;
-        notes[2].id.clip.clip_id += 1;
-        assert_eq!(collect_next_notes_for_lyric(&notes, key(10), 5), [10, 40].map(key));
-    }
-
-    #[test]
-    fn collect_next_notes_empty_when_id_not_found() {
-        let notes = vec![note(10, 0.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, key(999), 3);
-        assert_eq!(result, Vec::<NoteKey>::new());
-    }
-
-    #[test]
-    fn collect_next_notes_zero_count() {
-        let notes = vec![note(10, 0.0, 1.0, 60), note(20, 1.0, 1.0, 60)];
-        let result = collect_next_notes_for_lyric(&notes, key(10), 0);
-        assert_eq!(result, Vec::<NoteKey>::new());
     }
     // -------- 下段レーン (ベロシティ / 発音確率、`lane.rs`) --------
 

@@ -10,6 +10,7 @@ use common::protocol::{AudioCommand, PluginCommand, PluginEvent};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use daw_gui::app::{AppData, AppEvent, ExportStage, FileDialogKind};
+use daw_gui::event_device::DeviceEvent;
 use daw_gui::event_tabs::TabEvent;
 use daw_gui::event_split::{SplitJoinEvent, SplitSurface};
 use daw_gui::state::file_dialog::STILL_OPEN;
@@ -35,6 +36,10 @@ fn export_wav(app: &mut AppData) {
         kind: FileDialogKind::ExportWav { range: None },
         paths: vec![std::path::PathBuf::from("C:/out.wav")],
     });
+}
+
+fn reload(app: &mut AppData, device_id: u64) {
+    app.handle_event(AppEvent::Device(DeviceEvent::ReloadDevice { device_id }));
 }
 
 fn reinits(rx: &mut UnboundedReceiver<PluginCommand>) -> usize {
@@ -289,7 +294,7 @@ fn bounce_は別のタブの読み込みも待ち_走っている間は別のタ
 /// `track_id` の `start` 拍に 4 拍の MIDI クリップ (音 1 つ) を置く。clip id を返す。
 fn midi_clip(app: &mut AppData, track_id: u32, start: f64) -> u32 {
     app.edit_song(|song| {
-        let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: None, muted: false, probability: 100 };
+        let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, muted: false, probability: 100 };
         let content_id =
             song.alloc_content(ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2, ..Default::default() }), "phrase".into());
         song.place_clip(track_id, Clip { start_beat: start, length_beats: 4.0, content_id, ..Clip::default() })
@@ -321,4 +326,124 @@ fn 動画の保存先の選択が開いたままでも押し直せて_前の答�
     assert!(app.ui_ephemeral.status_message.contains("書き出していません"));
     assert!(app.cur.transport.export_stage.is_none() && app.cur.transport.pending_render.is_none());
     assert_eq!(app.ui_ephemeral.export_dialog.answer(second), Some(()), "新しい方はまだ待っている");
+}
+
+/// plugin が 1 つでも初期化し直せずに外れたら、その音が抜けた書き出し・解析を作らない。外れた plugin はインスペクタに
+/// 理由を出し、同じ plugin の載せ直しを頼めば消える。plugin host ごと落ちたときも、描いている途中の書き出しを止める。
+#[test]
+fn plugin_が外れたら書き出しも解析も止め_理由を出す() {
+    let (mut app, mut audio_rx, mut plugin_rx, _d) = build_app();
+    let (track, device_id) = loading_plugin(&mut app, "test.synth");
+    fake_plugin_loaded(&mut app, track, 0, "test.synth");
+    let lost = |app: &mut AppData| {
+        let device = app.dev(device_id);
+        app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLost { device, reason: "activate failed".into() }));
+    };
+    let reinit_done = |app: &mut AppData| {
+        app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
+    };
+    let started = |m: &AudioCommand| matches!(m, AudioCommand::ExportWav { .. } | AudioCommand::AnalyzeLoudness { .. });
+
+    export_wav(&mut app);
+    drain(&mut audio_rx);
+    lost(&mut app);
+    reinit_done(&mut app);
+    assert!(app.cur.transport.export_stage.is_none(), "画面のロックを解く");
+    assert_eq!(position(&drain(&mut audio_rx), started), None, "描き始めない");
+    assert!(app.ui_ephemeral.status_message.contains("中止しました"), "{}", app.ui_ephemeral.status_message);
+    assert!(app.cur.pipc.failed_plugin_loads.contains_key(&device_id), "インスペクタに出す");
+    reload(&mut app, device_id);
+    assert!(!app.cur.pipc.failed_plugin_loads.contains_key(&device_id));
+    fake_plugin_loaded(&mut app, track, 0, "test.synth");
+
+    app.handle_event(AppEvent::AnalyzeLoudness);
+    app.handle_event(AppEvent::ConfirmExportRange);
+    let stale = app.cur.pipc.reinit_request;
+    lost(&mut app);
+    lost(&mut app);
+    assert!(app.ui_ephemeral.status_message.contains("中止しました"), "続けて外れても残す: {}", app.ui_ephemeral.status_message);
+    reinit_done(&mut app);
+    assert_eq!(app.cur.loudness.phase, LoudnessPhase::Idle);
+    assert!(app.cur.loudness.error.is_some(), "窓に理由を出す");
+    assert_eq!(position(&drain(&mut audio_rx), started), None, "描き始めない");
+
+    reload(&mut app, device_id);
+    fake_plugin_loaded(&mut app, track, 0, "test.synth");
+    export_wav(&mut app);
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: stale }));
+    assert_eq!(position(&drain(&mut audio_rx), started), None, "やめた解析への返事では始めない");
+    reinit_done(&mut app);
+    assert!(position(&drain(&mut audio_rx), started).is_some(), "前提: 描いている");
+    let device = app.dev(device_id);
+    app.handle_event(AppEvent::Audio(common::protocol::AudioEvent::PluginUnresponsive { device }));
+    assert!(app.cur.transport.export_stage.is_none(), "応答しなくなった");
+
+    reload(&mut app, device_id);
+    fake_plugin_loaded(&mut app, track, 0, "test.synth");
+    export_wav(&mut app);
+    reinit_done(&mut app);
+    drain(&mut audio_rx);
+    app.handle_event(AppEvent::Plugin(PluginEvent::ChildDisconnected));
+    assert!(app.cur.transport.export_stage.is_none(), "host が落ちた");
+    assert!(position(&drain(&mut audio_rx), |m| matches!(m, AudioCommand::CancelExport)).is_some());
+    drain(&mut plugin_rx);
+}
+
+/// 音が出なくなった plugin が残っている間は、書き出し・解析・Bounce を始めずに名前と戻し方を出す (もう一度押すと、その音が
+/// 抜けたものが出来上がる)。再読込の返事を待ち、失敗したら断ったまま、戻ったら始まる。オフにしてある plugin では断らない。
+#[test]
+fn 外れた_plugin_が残る間は描画を断り_再読込で戻れば始まる() {
+    for unresponsive in [false, true] {
+        let (mut app, _audio_rx, _plugin_rx, _d) = build_app();
+        let (track, device_id) = loading_plugin(&mut app, "test.synth");
+        fake_plugin_loaded(&mut app, track, 0, "test.synth");
+        let device = app.dev(device_id);
+        app.handle_event(if unresponsive {
+            AppEvent::Audio(common::protocol::AudioEvent::PluginUnresponsive { device })
+        } else {
+            AppEvent::Plugin(PluginEvent::SlotPluginLost { device, reason: "activate failed".into() })
+        });
+        let clip_id = midi_clip(&mut app, track, 0.0);
+        let idle = |app: &AppData| {
+            app.cur.transport.export_stage.is_none()
+                && app.cur.transport.pending_render.is_none()
+                && app.cur.loudness.phase == LoudnessPhase::Idle
+                && app.cur.pipc.pending_clip_fx_bounce.is_none()
+        };
+        let refused = |app: &mut AppData| {
+            for press in [export_wav as fn(&mut AppData), |app| app.handle_event(AppEvent::AnalyzeLoudness)] {
+                press(app);
+                assert!(idle(app) && app.ui_ephemeral.export_range_picker.is_none());
+                assert!(app.ui_ephemeral.status_message.contains("再読込"), "{}", app.ui_ephemeral.status_message);
+            }
+        };
+        refused(&mut app);
+        app.handle_event(AppEvent::BounceClipInPlace(ClipKey { track_id: track, clip_id }));
+        assert!(idle(&app) && app.ui_ephemeral.status_message.contains("再読込"), "{}", app.ui_ephemeral.status_message);
+
+        reload(&mut app, device_id);
+        export_wav(&mut app);
+        assert!(app.cur.transport.pending_render.is_some(), "再読込の返事を待つ");
+        fake_plugin_load_failed(&mut app, device_id, "test.synth", "boom");
+        refused(&mut app);
+
+        let bypass = |app: &mut AppData, on: bool| {
+            app.edit_song(|song| song.plugin_by_id_mut(device_id).expect("plugin").bypassed = on);
+        };
+        bypass(&mut app, true);
+        export_wav(&mut app);
+        assert!(app.cur.transport.export_stage.is_some(), "オフの plugin の音は、もともと入らない");
+        app.handle_event(AppEvent::Audio(common::protocol::AudioEvent::ExportWavComplete {
+            project: app.pk(),
+            error: None,
+            cancelled: true,
+        }));
+        bypass(&mut app, false);
+        refused(&mut app);
+
+        reload(&mut app, device_id);
+        fake_plugin_loaded(&mut app, track, 0, "test.synth");
+        export_wav(&mut app);
+        assert!(app.cur.transport.export_stage.is_some(), "戻れば始まる");
+    }
 }

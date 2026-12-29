@@ -583,35 +583,26 @@ fn text_clip_label(
     }
 }
 
-/// MIDI ノート歌詞を start_beat 昇順で連結 (32 文字 cap)。歌詞無し / 非 MIDI は `None`。
+/// 歌詞の本文の字 (ルビは除き、行は空白でつなぐ。32 文字 cap)。本文無し / 非 MIDI は `None`。
 fn lyric_clip_label(
     clip: &common::model::Clip,
     contents: &HashMap<common::model::ContentId, common::model::ClipContent>,
 ) -> Option<String> {
-    let notes = contents.get(&clip.content_id)?.notes()?;
-    let mut with_lyric: Vec<(f64, &str)> = notes
-        .iter()
-        .filter_map(|n| n.lyric.as_deref().map(|l| (n.start_beat, l)))
-        .filter(|(_, l)| !l.is_empty())
-        .collect();
-    if with_lyric.is_empty() {
-        return None;
-    }
-    with_lyric.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let common::model::ClipContent::Midi(midi) = contents.get(&clip.content_id)? else { return None };
     const MAX_CHARS: usize = 32;
     let mut out = String::new();
-    let mut count = 0usize;
-    for (_, lyric) in with_lyric {
-        for ch in lyric.chars() {
-            if count >= MAX_CHARS {
-                out.push('…');
-                return Some(out);
-            }
-            out.push(ch);
-            count += 1;
+    for line in midi.lyric_text.lines().filter(|l| !l.trim().is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&common::lyric_text::without_ruby(line));
+        if let Some((cut, _)) = out.char_indices().nth(MAX_CHARS) {
+            out.truncate(cut);
+            out.push('…');
+            break;
         }
     }
-    Some(out)
+    (!out.is_empty()).then_some(out)
 }
 
 /// クリップの表示名を導出する (SSoT)。**明示名優先**で Text 本文 → content_name →

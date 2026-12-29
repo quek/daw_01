@@ -15,7 +15,7 @@ fn clip_key(args: &[JsValue], ctx: &mut Context) -> JsResult<ClipKey> {
     Ok(key)
 }
 
-/// `daw.appSetClipLyricText(trackId, clipId, text)` — 歌声クリップの歌詞の本文を置き、ノートへ流し込む。
+/// `daw.appSetClipLyricText(trackId, clipId, text)` — 歌声クリップの歌詞の本文を置く。
 pub(super) fn daw_app_set_clip_lyric_text(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let clip = clip_key(args, ctx)?;
     let text = args.get_or_undefined(2).to_string(ctx)?.to_std_string_escaped();
@@ -25,7 +25,7 @@ pub(super) fn daw_app_set_clip_lyric_text(_this: &JsValue, args: &[JsValue], ctx
     Ok(JsValue::undefined())
 }
 
-/// `daw.appClipLyricsJson(trackId, clipId)` — `{ text, readings, lyrics: [ノートの歌詞 (時刻順)] }`。
+/// `daw.appClipLyricsJson(trackId, clipId)` — `{ text, readings, lyrics: [ノートの歌うかな (時刻順。歌詞が足りない / 読み待ちは null)] }`。
 pub(super) fn daw_app_clip_lyrics_json(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let clip = clip_key(args, ctx)?;
     let json = with_app(move |app, _side, _io| {
@@ -37,7 +37,15 @@ pub(super) fn daw_app_clip_lyrics_json(_this: &JsValue, args: &[JsValue], ctx: &
         };
         let mut notes: Vec<&common::model::Note> = c.notes.iter().collect();
         notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
-        let lyrics: Vec<Option<&str>> = notes.iter().map(|n| n.lyric.as_deref()).collect();
+        let al = common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
+        let sung = al.sung();
+        let lyrics: Vec<Option<&str>> = notes
+            .iter()
+            .map(|n| match sung.get(&n.id) {
+                Some(common::lyric_text::Sung::Kana(kana)) => Some(*kana),
+                _ => None,
+            })
+            .collect();
         serde_json::json!({ "text": c.lyric_text, "readings": c.lyric_readings, "lyrics": lyrics }).to_string()
     });
     Ok(JsValue::from(js_string!(json)))

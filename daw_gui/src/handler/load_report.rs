@@ -64,8 +64,10 @@ impl AppData {
                     PluginProblem::NotInstalled | PluginProblem::NoPluginList => {
                         format!("{} {}", inst.format.as_str(), inst.plugin_id)
                     }
-                    PluginProblem::LoadFailed(reason) | PluginProblem::StateNotRestored(reason) => reason.clone(),
-                    PluginProblem::HostCrashed | PluginProblem::HostStopped => String::new(),
+                    PluginProblem::LoadFailed(reason) | PluginProblem::Lost(reason) | PluginProblem::StateNotRestored(reason) => {
+                        reason.clone()
+                    }
+                    PluginProblem::Unresponsive | PluginProblem::HostCrashed | PluginProblem::HostStopped => String::new(),
                 };
                 Some(ProblemRow {
                     place: song.track_display_name(track).into_owned(),

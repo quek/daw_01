@@ -5,7 +5,7 @@
 //! [`docs/plan_glue_bake.md`](../../../docs/plan_glue_bake.md)。
 use crate::state::*;
 use crate::note_ops::resolve_note_overlaps;
-use common::lyric_text::{JoinPart, JoinedLyrics};
+use common::lyric_text::{JoinPart, join_lyrics};
 use common::model::{
     Clip, ClipContent, ClipFade, ClipKey, LaneRef, MidiContent, Note, Song, TimeSelection,
     TimedEvent, join_pieces, same_beat, spans_overlap,
@@ -80,10 +80,8 @@ struct Fragments {
     midi_basis: Vec<common::model::NoteChordBasis>,
     video_events: Vec<common::model::VideoEvent>,
     image_events: Vec<common::model::ImageEvent>,
-    /// 仮の id - 1 → 元のクリップ (`lyrics` へ渡した番号) と、その中のノートの id。
-    note_from: Vec<(usize, u32)>,
-    /// まとめた歌詞の本文 (`docs/plan_note_ownership.md` §3)。
-    lyrics: JoinedLyrics,
+    /// まとめた歌詞の本文と読みの表 (`docs/plan_note_ownership.md` §3)。
+    lyrics: (String, BTreeMap<String, String>),
 }
 
 /// clip 1 つの kind。`Track.clips` から辿れない variant は `None`。
@@ -145,7 +143,6 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
                     let all = &clip.chord_basis.notes;
                     let (lo, hi) = (all.partition_point(|b| b.note_id < note.id), all.partition_point(|b| b.note_id <= note.id));
                     frags.midi_basis.extend(all[lo..hi].iter().map(|b| common::model::NoteChordBasis { note_id: id, ..*b }));
-                    frags.note_from.push((parts.len() - 1, note.id));
                     frags.midi_notes.push(Note { id, start_beat: note.start_beat + shift, duration_beats: dur, ..note.clone() });
                 }
             }
@@ -159,7 +156,7 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
             ClipContent::Audio(_) | ClipContent::Text(_) | ClipContent::Automation(_) => {}
         }
     }
-    frags.lyrics = JoinedLyrics::of(&parts);
+    frags.lyrics = join_lyrics(&parts);
     frags
 }
 
@@ -192,19 +189,16 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
             // v29: merged content では note id を振り直す (per-content unique が不変条件)。記録も新しい id へ。
             let mut by_tmp = frags.midi_basis;
             by_tmp.sort_by_key(|b| (b.note_id, b.lineage));
-            let mut from = Vec::with_capacity(notes.len());
             for (i, n) in notes.iter_mut().enumerate() {
                 let id = i as u32 + 1;
                 let lo = by_tmp.partition_point(|b| b.note_id < n.id);
                 let hi = by_tmp.partition_point(|b| b.note_id <= n.id);
                 basis.notes.extend(by_tmp[lo..hi].iter().map(|b| common::model::NoteChordBasis { note_id: id, ..*b }));
-                from.push(frags.note_from[n.id as usize - 1]);
                 n.id = id;
             }
             basis = basis.normalized();
-            let mut midi = MidiContent { next_note_id: notes.len() as u32 + 1, notes, ..MidiContent::default() };
-            frags.lyrics.flow_into(&mut midi, |id| from.get(id as usize - 1).copied());
-            ClipContent::Midi(midi)
+            let (lyric_text, lyric_readings) = frags.lyrics;
+            ClipContent::Midi(MidiContent { next_note_id: notes.len() as u32 + 1, notes, lyric_text, lyric_readings })
         }
     };
     (content, basis)
@@ -270,7 +264,7 @@ impl AppData {
     /// audio を焼くときは plugin の読み込みが残っていれば確定を待つ (`PendingRender::Glue`) — 再開時はそのときの
     /// Song で `sel` の中身を集め直す。
     ///
-    /// ほかの描画との排他 (`refuse_render_while_another`) は **焼くときだけ**。audio の無い結合は engine を使わない
+    /// ほかの描画との排他 (`refuse_render`) は **焼くときだけ**。audio の無い結合は engine を使わない
     /// ただの編集なので、ほかの編集と同じ規則に従う — 描画が走っている間は `edit_song` の書き出しロックが断り、
     /// 読み込み待ちで開始を待っている (まだ何も占有していない) 間はそのまま結合する。
     pub(crate) fn glue_selection(&mut self, sel: TimeSelection, label: &'static str) {
@@ -290,7 +284,7 @@ impl AppData {
             return;
         }
         // engine の offline render は同時に 1 本 (書き出し / 解析 / Bounce / Glue の焼き込み、読み込み待ちの開始待ちを含む)。
-        if self.refuse_render_while_another("Glue") {
+        if self.refuse_render("Glue") {
             return;
         }
         // r.md #131: audio の結合は offline render で焼く。無効なトラックは実行系に居ないので焼けない。

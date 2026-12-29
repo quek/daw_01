@@ -108,18 +108,13 @@ pub struct PluginStateBaseline {
 
 impl PluginStateBaseline {
     /// host の応答 (種類を問わない) の `editor_touch` を見る。前に受け取った値と違う device は、その間に
-    /// エディタ窓へ入力が届いた。初めて見る instance は、入力が届いていない (`0`) ところから数える。
+    /// エディタ窓へ入力が届いた。`0` は「この instance の窓にはまだ届いていない」で、載せ直すとここへ戻る。
     pub(crate) fn observe_touches(&mut self, states: &[SlotState]) {
-        for s in states {
-            if self.seen_touch.insert(s.device_id, s.editor_touch).unwrap_or(0) != s.editor_touch {
+        for s in states.iter().filter(|s| s.editor_touch != 0) {
+            if self.seen_touch.insert(s.device_id, s.editor_touch) != Some(s.editor_touch) {
                 self.reached.insert(s.device_id);
             }
         }
-    }
-
-    /// instance を載せ直した。新しい instance の `editor_touch` は `0` から始まる (`reached` は降ろさない)。
-    fn forget_instance(&mut self, device_id: u64) {
-        self.seen_touch.remove(&device_id);
     }
 
     /// daw_gui が plugin の値を書いた。
@@ -170,10 +165,8 @@ impl AppData {
     // ---- B. 基準 --------------------------------------------------------------
 
     /// plugin を host に載せた (`SlotPluginLoaded`)。その device の基準はまだ無い (載せ直しなら前の基準が残る)。
-    pub(crate) fn mark_plugin_state_baseline_due(&mut self, device_id: u64) {
-        let baseline = &mut self.cur.pipc.plugin_state_baseline;
-        baseline.due = true;
-        baseline.forget_instance(device_id);
+    pub(crate) fn mark_plugin_state_baseline_due(&mut self) {
+        self.cur.pipc.plugin_state_baseline.due = true;
     }
 
     /// 基準を取る段になっていれば取り寄せる。読み込みが全部確定してから (`handle_event` の一番外側の終わりで
@@ -396,8 +389,6 @@ mod tests {
         let mut baseline = saved(&[touched(1, b"a", 7), touched(2, b"b", 7)]);
         // 閉じる前の比較ではない応答 (削除の前の取り直し) が、device 1 への入力を運んできた。
         baseline.observe_touches(&[touched(1, b"edited", 9), touched(2, b"b", 7)]);
-        baseline.forget_instance(1);
-        baseline.forget_instance(2);
         let now = [state(1, b"edited"), state(2, b"timestamp differs")];
         assert_eq!(changed(&mut baseline, &now, &[]), [1]);
     }

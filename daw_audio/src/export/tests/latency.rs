@@ -221,7 +221,6 @@ impl Scene {
                 duration_beats: 1_200.0 / BEAT,
                 pitch: (30 + 5 * (id % 16) + k) as u8,
                 velocity: 100,
-                lyric: None,
                 muted: false,
                 probability: common::model::FULL_NOTE_PROBABILITY,
             });
@@ -902,7 +901,7 @@ fn ノートで動くつまみはブロックの長さに依らない() {
                 let (id, muted) = (midi.alloc_note_id(), !sounds && k % 4 == 1);
                 let probability = if sounds || muted { common::model::FULL_NOTE_PROBABILITY } else { 0 };
                 let duration_beats = if sounds { 0.08 } else { 0.01 };
-                midi.notes.push(Note { id, start_beat: at + 0.0003, duration_beats, pitch: 60, velocity: 100, lyric: None, muted, probability });
+                midi.notes.push(Note { id, start_beat: at + 0.0003, duration_beats, pitch: 60, velocity: 100, muted, probability });
             }
         }
         let content = s.song.alloc_content(ClipContent::Midi(midi), String::new());
@@ -961,5 +960,19 @@ fn バイパスした楽器のパラアウトは黙る() {
     assert!(peak(&host.render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES)) > 0.01, "前提: 鳴っている");
     s.song.for_each_plugin_mut(&mut |p| p.bypassed = true);
     assert_eq!(peak(&host.render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES)), 0.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 描いている間に応答しなくなった plugin は外される。その音が抜けたものを、出来上がりとして返さない。
+#[test]
+fn 描いている間に応答しなくなった_plugin_があれば失敗する() {
+    let dir = bounce_temp_dir("pdc_hung_plugin");
+    let mut s = Scene::new(&dir);
+    s.audio_track(vec![fx(0)]);
+    s.song.enforce_edit_invariants();
+    let host = Host::start(&s.song, &DeviceLatencies::new());
+    host.hang();
+    let error = host.try_render(&s.song, RenderScope::Mix, 0.5, MAX_FRAMES).err().expect("失敗する").to_string();
+    assert!(error.contains("応答しなくなりました"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }

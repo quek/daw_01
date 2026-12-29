@@ -27,6 +27,10 @@ pub enum PluginProblem {
     NoPluginList,
     /// plugin host が読み込みに失敗した (host が返した理由)。
     LoadFailed(String),
+    /// 載っていたのに、初期化し直せずに外れた。載せ直しに失敗した物も含む (host が返した理由)。
+    Lost(String),
+    /// 載っていたのに応答しなくなり、engine が外した。
+    Unresponsive,
     /// 読み込めたが保存した設定を戻せなかった (初期状態で動いている。host が返した理由)。
     StateNotRestored(String),
     /// 読み込みの途中で plugin host が落ちた (この plugin が原因の候補)。
@@ -44,6 +48,8 @@ impl PluginProblem {
             Self::NotInstalled => "この PC に入っていません",
             Self::NoPluginList => "プラグインの一覧を作れていません",
             Self::LoadFailed(_) => "読み込みに失敗しました",
+            Self::Lost(_) => "初期化できません",
+            Self::Unresponsive => "応答しません",
             Self::StateNotRestored(_) => "設定を戻せませんでした (初期状態で動いています)",
             Self::HostCrashed => "読み込み中にプラグインホストが落ちました",
             Self::HostStopped => "プラグインホストが止まっています",
@@ -54,9 +60,15 @@ impl PluginProblem {
     #[must_use]
     pub fn inspector_text(&self) -> String {
         match self {
-            Self::LoadFailed(reason) | Self::StateNotRestored(reason) => reason.clone(),
+            Self::LoadFailed(reason) | Self::Lost(reason) | Self::StateNotRestored(reason) => reason.clone(),
             _ => self.why().to_string(),
         }
+    }
+
+    /// 載っていた plugin の音が、このセッションの途中で出なくなった (最初から読み込めていない物ではない)。
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        matches!(self, Self::Lost(_) | Self::Unresponsive)
     }
 
     /// host に頼む前に解決できなかった (host が生きていても戻っても読み込めない)。

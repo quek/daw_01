@@ -1,7 +1,7 @@
 //! 口は **声が鳴る所で、鳴っている間だけ** 動く: phoneme query の発注 ([`collect_lipsync_queries`]) から口の生成
 //! ([`place_mouths`]) まで通す (HTTP の代わりに決まった音素列を返す)。
 
-use super::super::{collect_sing_metadata, collect_talk_metadata};
+use super::super::{collect_talk_metadata, sung_notes};
 use super::*;
 use crate::device_addr::LoadedDeviceInfo;
 use common::model::{Device, MidiContent, PluginInstance, Note, Scene, Section, SessionClip, TextContent};
@@ -136,7 +136,7 @@ fn ミュートした声は合成せず口も動かない() {
     let voices = |song: &Song| {
         let clips = song.tracks[0].clips.iter();
         let transpose = TrackTranspose::written(song);
-        let sung = clips.clone().flat_map(|c| collect_sing_metadata(song, c, 0.0, &transpose)).map(|n| n.start_beat);
+        let sung = sung_notes(song, &clips.clone().map(|c| (c, 0.0)).collect::<Vec<_>>(), &transpose).into_iter().map(|n| n.start_beat);
         let read = clips.filter_map(|c| collect_talk_metadata(song, c, 0.0)).map(|t| t.start_beat);
         (sung.collect::<Vec<_>>(), read.collect::<Vec<_>>())
     };
@@ -173,11 +173,9 @@ fn セルの口は位相で数えてループの終わりで切れる() {
 /// フレーズとして聞く (別々に聞くと、「ー」が前の母音を失い、境目に声には無い休符が入る)。
 #[test]
 fn 音の途中で分けたクリップは声と同じフレーズで聞く() {
-    let note = |id: u32, start_beat: f64, lyric: &str| {
-        Note { id, start_beat, duration_beats: 2.0, pitch: 64, lyric: Some(lyric.into()), ..Note::default() }
-    };
-    let notes = vec![note(1, 0.0, "か"), note(2, 2.0, "ー")];
-    let midi = ClipContent::Midi(MidiContent { notes, ..MidiContent::default() });
+    let note = |id: u32, start_beat: f64| Note { id, start_beat, duration_beats: 2.0, pitch: 64, ..Note::default() };
+    let notes = vec![note(1, 0.0), note(2, 2.0)];
+    let midi = ClipContent::Midi(MidiContent { notes, lyric_text: "かー".into(), ..MidiContent::default() });
     let mut song = song_with(vec![(window(0.0, 0.0, 2.0), midi)]);
     let left = song.tracks[0].clips[0].clone();
     song.tracks[0].clips.push(Clip { id: 2, content_id: left.content_id, ..window(2.0, 2.0, 2.0) });

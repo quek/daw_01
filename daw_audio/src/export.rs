@@ -286,8 +286,15 @@ pub(crate) fn export_wav(
         )
     };
 
-    let RenderOutcome { frames_written, env_sidecar, launcher_sidecar, vis_sidecar, cancelled } =
-        render_result?;
+    let RenderOutcome { frames_written, env_sidecar, launcher_sidecar, vis_sidecar, cancelled } = match render_result {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            // 途中で切れた WAV を、出来上がりと見間違える形で残さない。
+            drop(writer);
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+    };
 
     // User aborted mid-render: discard the partial WAV (don't finalize —
     // an un-finalized hound header would leave a corrupt file) and report
@@ -626,6 +633,11 @@ impl BufferTables {
             audio_renderer: project.audio_clip_renderer.load_full(), // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
         }
     }
+}
+
+/// 応答しないので外されている plugin。
+fn unresponsive_plugins(refs: &PluginRefs) -> impl Iterator<Item = u64> {
+    refs.iter().filter(|(_, e)| e.quarantined.load(Ordering::Acquire)).map(|(&id, _)| id)
 }
 
 /// 1 buffer の transport (刻みが解いた値)。
@@ -973,6 +985,9 @@ fn render_loop(
     // sink 側で `write_end` を切ると減衰まで消えるので、「鳴らすのをやめる」側で解く。
     let mut tail_started = false;
 
+    // 描く前から外れていた plugin は知らせてある。描いている間に外れたら、音が抜けたまま成功にしない。
+    let known_unresponsive: Vec<u64> = unresponsive_plugins(&walk.tables.plugin_refs).collect();
+
     while playhead < total_samples {
         // User abort (`AudioCommand::CancelExport`). Checked before any
         // work this buffer so the render stops promptly; `run_export`
@@ -1050,7 +1065,13 @@ fn render_loop(
             playhead,
         };
         match w.render(engine_shared, project, sample_rate, frames, &transport) {
-            PoolRun::Finished => {}
+            PoolRun::Finished => {
+                let lost = unresponsive_plugins(&w.tables.plugin_refs).find(|id| !known_unresponsive.contains(id));
+                if let Some(id) = lost {
+                    let name = song.plugin_by_id(id).map_or("", |p| p.name.as_str());
+                    anyhow::bail!("プラグイン {name} が応答しなくなりました");
+                }
+            }
             // 描き切れなかった buffer を無音で書いて成功にしない。
             PoolRun::Stalled => anyhow::bail!("worker pool stalled while rendering offline"),
             PoolRun::InFlight => {

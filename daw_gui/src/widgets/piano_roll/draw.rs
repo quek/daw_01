@@ -546,8 +546,7 @@ pub(super) fn draw_notes<M: ?Sized + 'static>(
 /// selection の黄色 fill に覆われていた、 daw_01 #017 動作確認で発覚)。
 ///
 /// font_size は note rect の高さに連動 (`note_h * 0.7` を `lyric_font_px_max` で cap)。
-/// 縦方向中央寄せで note 内に収める。 lyric_editing 中の note は text_input overlay が
-/// 出ているので skip (= 編集中歌詞は text_input 内で表示される)。
+/// 縦方向中央寄せで note 内に収める。
 pub(super) fn draw_lyrics<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
     visible: &[Note],
@@ -555,16 +554,12 @@ pub(super) fn draw_lyrics<M: ?Sized + 'static>(
     grid: Rect,
     style: &PianoRollStyle,
     selected: &std::collections::HashSet<NoteKey>,
-    skip_note_id: Option<NoteKey>,
 ) {
     // r.md #73: 歌詞の色は 1 音ごとに **その音の塗り** から決めるので palette が要る。
     // `HeavyCtx::palette` は host 寿命の参照なので、以降 `hctx` を可変で使っても衝突しない。
     let p = hctx.palette();
     let lyric_font_px_max = style.lyric_font_px;
     for note in visible {
-        if Some(note.id) == skip_note_id {
-            continue;
-        }
         let Some(lyric) = note.lyric.as_ref() else {
             continue;
         };

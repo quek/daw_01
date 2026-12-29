@@ -9,7 +9,7 @@
 
 use super::*;
 
-use daw_ui_core::{ButtonTextAlign, SCROLLBAR_W, TextInputStyle, ToggleButtonStyle, text_input_wid};
+use daw_ui_core::{ButtonTextAlign, SCROLLBAR_W, ToggleButtonStyle};
 
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::theme::Palette;
@@ -30,11 +30,6 @@ pub fn piano_roll_state_id(project: common::protocol::ProjectKey) -> WidgetId {
     WidgetId::ROOT.child((b"piano_roll_widget", &"piano_roll", project.0))
 }
 
-/// ノート `note` の歌詞を打つ欄の id (タブごとに別)。
-fn lyric_input_id(app: &AppData, note: NoteKey) -> impl std::hash::Hash + Copy + use<> {
-    ("piano_roll_lyric", app.pk(), note)
-}
-
 pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoRollResponse {
         let p = &*app.theme.core;
         // ---- view 構築 (レイアウト SSoT) + toolbar (常時描画) ----
@@ -44,13 +39,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         draw_snap_toolbar(app, ui, built.toolbar_rect);
         let Some(content) = built.content else {
             // 表示する MIDI クリップが無い (未選択 or 非 MIDI のみ) → placeholder。
-            // widget が走らないので、歌詞編集 mirror が残っていたら false に戻す
-            // (stale-true で Esc が widget へ委ねられ続けて消える事故を防ぐ)。
-            if app.cur.peph.piano_roll_lyric_editing {
-                ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                    app.cur.peph.piano_roll_lyric_editing = false;
-                }));
-            }
             ui.panel("pr_bg_empty", built.body_full, p.panel, 0.0);
             ui.label_at(
                 "pr_no_clip",
@@ -129,52 +117,10 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         let pointer = ui.pointer();
 
-        // ===== M14 Phase 59 / daw_01 #017: 歌詞 inline 編集 mode =====
-        // Frame 開始時、lyric_editing が selected と sync しているか defensive check。
-        // 編集対象 note が消失したら自動で None に戻す (note 削除等のため)。
-        let mut lyric_editing: Option<NoteKey> = {
-            let state: &mut PianoRollState = ui.widget_state(wid);
-            if let Some(eid) = state.lyric_editing
-                && !notes.iter().any(|n| n.id == eid)
-            {
-                state.lyric_editing = None;
-            }
-            state.lyric_editing
-        };
-        // L キー検知: lyric_editing == None かつ selected.len() == 1 のときのみ起動。
-        // `"piano_roll.edit_lyric"` は `SHORTCUTS` 表で typing_only 宣言済 (M14 Phase 59 / r.md #67)。
-        // 編集中 (typing_focus = true) は shortcut layer を素通りして text_input に届く
-        // (= `'l'` 文字としてタイプ可能)。take_shortcut は frame 頭に (欄へ残すキーを除いて)
-        // pending_shortcuts に積まれた name を引くので、編集中は false を返す。
-        // 選択条件 (`selected.len() == 1`) を `take_shortcut` より **先** に評価する —
-        // 逆順だと条件を満たさない instance が L を黙って消費し、 同 frame の後続
-        // instance (条件を満たす方) から shortcut を奪う (review)。
-        if lyric_editing.is_none()
-            && selected.len() == 1
-            && let Some(name) = style.lyric_edit_shortcut
-            && ui.take_shortcut(name)
-        {
-            lyric_editing = Some(selected[0]);
-            // 編集モードに入る瞬間、stale な note_drag セッションを clear (drag 中に L
-            // を押した稀なケース対策)。 右ドラッグ削除は次のフレームに `erase::run` が捨てる。
-            let state: &mut PianoRollState = ui.widget_state(wid);
-            state.lyric_editing = lyric_editing;
-            state.note_drag = None;
+        // L: 歌詞のタブを開く。
+        if ui.take_shortcut("piano_roll.edit_lyric") {
+            ui.push_edit(Edit::mutate(|app: &mut AppData| app.show_editor_tab(common::model::EditorTab::Lyrics)));
         }
-        // Esc 検知: 編集モード中の Esc は "escape" shortcut が global で consume するため
-        // text_input の自前 Esc ハンドラ経由ではなく piano_roll が明示的に handle する
-        // (= take_shortcut("escape") で消費 → lyric_editing = None で即時 cancel)。
-        // これで「編集中の Esc → 1 frame で完全 cancel」を保証 (text_input の blur 検出
-        // 経路 (resp.focused = false) は外 click 等の defensive fallback として残す)。
-        if let Some(edit_id_for_esc) = lyric_editing
-            && ui.take_shortcut("escape")
-        {
-            // text_input の focus を明示的に clear
-            ui.clear_focus_if_focused(text_input_wid(lyric_input_id(app, edit_id_for_esc)));
-            lyric_editing = None;
-            ui.widget_state::<PianoRollState>(wid).lyric_editing = None;
-        }
-        let editing_mode = lyric_editing.is_some();
 
         // grid / kbd / ruler / vel_area は build() が算出済 (レイアウト SSoT、上で destructure)。
 
@@ -190,9 +136,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // marquee (`note_hit().is_none()` 必須) からも弾いていた。 結果 **Shift+click が完全に
         // 無反応** だった。 gate を外して Shift+press でも drag session を張り、 release の短 click
         // 格下げ経路 (`drag_short_click_pos` が `(ctrl, shift)` を持ち回る) で範囲選択に解決する。
-        // M14 Phase 59: editing_mode 中は drag/click を全短絡。
-        let just_pressed_on_note = !editing_mode
-            && pointer.primary_just_pressed
+        let just_pressed_on_note = pointer.primary_just_pressed
             && pointer.pos.is_some_and(|(px, py)| grid.contains(px, py));
 
         let grabbed = pointer
@@ -234,11 +178,10 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // ----- 鍵盤レーン press session (M14 Phase 84 / daw_01 #055) -----
         // press 開始が kbd rect 内なら keyboard preview session を開始する (note drag とは x 領域で
         // 排他、grid.contains で gate される just_pressed_on_note とは独立)。release で終了。
-        // editing_mode 中は無効 (歌詞 typing 優先)。pitch は後段の response 計算で毎フレーム算出。
+        // pitch は後段の response 計算で毎フレーム算出。
         {
             let state: &mut PianoRollState = ui.widget_state(wid);
             if pointer.primary_just_pressed
-                && !editing_mode
                 && pointer.pos.is_some_and(|(px, py)| kbd.contains(px, py))
             {
                 state.keyboard_pressing = true;
@@ -250,11 +193,10 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         // ----- 下段レーン (ベロシティ / 発音確率) の press 振り分け (M14 Phase 64 / daw_01 #018、r.md #163) -----
         // レーン内 press でかつ柱 / 頭の上なら lane_drag 開始 (どちらのレーンも同じ経路)。柱の上でなければ
-        // 何もしない (= レーン余白の click は no-op で selection も変えない)。editing_mode / note_drag が既に
+        // 何もしない (= レーン余白の click は no-op で selection も変えない)。note_drag が既に
         // active のときは skip (排他)。(r.md #35) Shift の意味は「選択の範囲指定」に一本化したので、レーンでは
         // 無修飾と同じ扱いにする。
-        if !editing_mode
-            && pointer.primary_just_pressed
+        if pointer.primary_just_pressed
             && vel_h > 0.0
             && ui.widget_state::<PianoRollState>(wid).note_drag.is_none()
             && let Some(at) = pointer.pos.filter(|&(px, py)| lane.outer().contains(px, py))
@@ -280,13 +222,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 開始する。press 即時に取るので、このままボタンを放さず drag すれば長さを決められる
         // (Bitwig 流「continue to hold the mouse down, and then drag left or right to ... lengthen」)。
         // start_beat (snap) と pitch (行 ceil = Insert と同式) を press 位置で確定。長さ軸 (左右)
-        // のみ扱い pitch は固定。editing_mode / note_drag 既存中は skip。`note_create_press` は
+        // のみ扱い pitch は固定。note_drag 既存中は skip。`note_create_press` は
         // 下の marquee gate でも参照し、この press を marquee が二重に所有しないよう抑制する。
-        let note_create_press: Option<(f32, f32)> = if editing_mode {
-            None
-        } else {
-            ui.take_double_click_press_in_rect(grid)
-        };
+        let note_create_press: Option<(f32, f32)> = ui.take_double_click_press_in_rect(grid);
         if let Some((px, py)) = note_create_press
             && note_hit(notes, view, grid, px, py, style.resize_handle_px).is_none()
             && ui.widget_state::<PianoRollState>(wid).note_drag.is_none()
@@ -320,7 +258,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // ----- ruler press 振り分け (M14 Phase 69 / daw_01 #041) -----
         // arrangement #024 と完全同 idiom: plain (= Shift 非保持) は playhead seek、
         // Shift 押下で loop range edit (NewRange / Start/End/Middle drag)。
-        // editing_mode 中 / ruler_h <= 0 のときは一切処理しない (= 既存挙動完全互換)。
+        // ruler_h <= 0 のときは一切処理しない (= 既存挙動完全互換)。
         // grid / vel_area とは y 軸で完全分離されているので note_drag / lane_drag と
         // 競合せず、 振り分け順序の制約はない (= 独立 block)。
         //
@@ -329,8 +267,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // pointer.pos は決して入らない (= defensive で skip しなくても安全)。 ただし明示的に
         // gate しておく方が読みやすいので `ruler_h > 0.0` 条件を入れる。
         let mut press_seek_beat: Option<f64> = None;
-        if !editing_mode
-            && ruler_h > 0.0
+        if ruler_h > 0.0
             && pointer.primary_just_pressed
             && let Some((px, py)) = pointer.pos
             && ruler.contains(px, py)
@@ -573,10 +510,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // press frame は press block 内で発火済 (`press_seek_beat`)、 ここは continuation のみ。
         // release frame は emit せず、 後段で take して discard する (commit-by-release 無し)。
         // `last_emitted_beat` で同値発火を抑制 (1e-6 拍 = ~10μs @ 120BPM 以下は ignore)。
-        // editing_mode 中は press block 自体が skip されているので playhead_drag が立つことは無く、
-        // ここも naturally skip。
-        if !editing_mode
-            && let Some((px, _py)) = pointer.pos
+        if let Some((px, _py)) = pointer.pos
             && !pointer.primary_just_pressed
             && !pointer.primary_just_released
         {
@@ -767,8 +701,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 空き grid の press で **時間範囲のドラッグ** を張る (アレンジャーと同じ規約)。
         // 旧・矩形選択 (`drag_rect` の cyan 矩形) は撤去した — 選択はグリッドにスナップした
         // 範囲 1 本で、見た目もアレンジャーと同じ帯になる。
-        let range_press = if !editing_mode
-            && pointer.primary_just_pressed
+        let range_press = if pointer.primary_just_pressed
             // この press が「ダブルクリック作成」 のものなら範囲を張らない
             // (作成 session が press を所有。 二重所有を防ぐ load-bearing gate)。
             && note_create_press.is_none()
@@ -820,7 +753,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // ----- pending click 判定 -----
         // 2 通り: (a) drag が起こらなかった pure release、(b) drag は始まったが <16px で
         // click に格下げされた release。どちらも grid 上の click として selection 切替の
-        // trigger に使う。M14 Phase 59: editing_mode 中は click を発火しない。
+        // trigger に使う。
         // (M14 Phase 64 / daw_01 #018) lane_drag_release 中も click 扱いしない (drag<3px no-op
         // でも selection を変えない / 通常 release は SetNoteLaneValues 発行で完結)。
         // (M14 Phase 64) vel_area / ruler / keyboard 等 grid 外の release は selection に影響させない
@@ -829,8 +762,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // (r.md #35) modifier も一緒に持つ: `((x, y), ctrl, shift)`。 note 上の click は drag session
         // の careful-update 値、 空白 release は生読み (drag session が無いので race の余地がない)。
         #[allow(clippy::type_complexity)]
-        let pending_click: Option<((f32, f32), bool, bool, Option<NoteKey>)> = if editing_mode
-            || drag_release.is_some()
+        let pending_click: Option<((f32, f32), bool, bool, Option<NoteKey>)> = if drag_release.is_some()
             || lane_drag_release.is_some()
             || marquee_active
             // 作成 release frame は Add で新規 note を選択するので、 ここで
@@ -1092,7 +1024,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 grid,
                 &style_copy,
                 &selected_set,
-                lyric_editing,
             );
             super::kanji::draw_kanji(hctx, &kanji, &visible_owned, view, grid, &style_copy);
             // 掴んでいる / 描いているノートと、離したときに変わること。
@@ -1169,10 +1100,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         lane.draw_readout(ui, held, style.velocity_head_radius_px, area);
 
         // ----- shortcut: Insert (note 追加) / Delete (selected 削除) -----
-        // M14 Phase 59: editing_mode 中は global shortcut が typing_focus で抑制される
-        // ため take_shortcut は false を返すはずだが、defensive で明示 guard。
-        if !editing_mode
-            && ui.take_shortcut("add_note")
+        if ui.take_shortcut("add_note")
             && let Some((cx, cy)) = pointer.pos
             && grid.contains(cx, cy)
         {
@@ -1309,125 +1237,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             response.selection_changed = true;
         }
 
-        // ===== M14 Phase 59 / daw_01 #017: 歌詞 inline 編集 overlay (text_input + commit dispatch) =====
-        // lyric_editing が Some なら、編集対象 note の rect 内に text_input を重ね描きし、
-        // Enter / NumpadEnter で commit text を `split_into_morae` で分割 → 後続 note へ
-        // 1 SetLyrics Edit (1 undo) で分配。Esc は text_input が focus clear → 次 frame で
-        // resp.focused == false 検出 → lyric_editing = None (2 frame で UX 完了)。
-        if let Some(edit_id) = lyric_editing {
-            // borrow conflict 回避: 必要なデータを先にコピーしてから ui.text_input を呼ぶ。
-            let edit_data = notes.iter().find(|n| n.id == edit_id).map(|n| {
-                let raw_rect = note_to_rect(n, view, grid);
-                let prefill = n.lyric.as_deref().unwrap_or("").to_string();
-                (raw_rect, prefill)
-            });
-            if let Some((raw_rect, prefill)) = edit_data {
-                // grid 内に clip (note rect が grid 外にはみ出している場合)
-                let clipped_x = raw_rect.x.max(grid.x);
-                let clipped_y = raw_rect.y.max(grid.y);
-                let clipped_w = (raw_rect.x + raw_rect.w).min(grid.x + grid.w) - clipped_x;
-                let clipped_h = (raw_rect.y + raw_rect.h).min(grid.y + grid.h) - clipped_y;
-                // M14 Phase 59: text_input overlay の最小表示サイズ (8 px)。 旧 `style.lyric_font_px`
-                // を threshold にしていたが、 lyric_font_px が MAX cap になったため固定値に変更
-                // (text_input は font_size 14 px 既定で 8 px 高あれば最低限読める)。
-                if clipped_w < 8.0 || clipped_h < 8.0 {
-                    // 表示できないほど小さい (zoom out 過多 etc) → 編集モード解除
-                    ui.widget_state::<PianoRollState>(wid).lyric_editing = None;
-                    lyric_editing = None;
-                } else {
-                    let clipped = Rect {
-                        x: clipped_x,
-                        y: clipped_y,
-                        w: clipped_w,
-                        h: clipped_h,
-                    };
-                    // text_input_at_focused: id に edit_id を含めることで note 切替時に
-                    // widget id が変化 → was_widget_visible_last_frame == false → 自動 focus +
-                    // 全選択 (gained_focus 検知経由)。
-                    let resp = ui.text_input_at_focused(
-                        lyric_input_id(app, edit_id),
-                        clipped,
-                        &prefill,
-                        // Enter で次のノートの欄が開いた直後の Ctrl+Z は、いま確定した歌詞に効かせる。
-                        &TextInputStyle { undo_to_app_until_edited: true, ..ui.text_input_style() },
-                        // on_change は per-keystroke で呼ばれるが、ここでは何もしない
-                        // (commit 検出で 1 度だけ SetLyrics 発行 = 1 undo)。
-                        |_new_text| Edit::mutate(|_: &mut AppData| {}),
-                    );
-                    // 歌詞を打っている間は、ノートに重なるマウスカーソルを隠す (動かせば戻る)。
-                    if resp.typed {
-                        ui.hide_cursor_until_pointer_moves();
-                    }
-
-                    // daw_01 #112「テキスト入力は focus loss で確定」: Enter (committed) と
-                    // 外 click (blurred) のどちらでも歌詞を確定する。 違いは確定後の遷移で、
-                    // Enter は分配先の次 note へ編集を継続、 外 click はその場で編集終了。
-                    // Esc (= committed/blurred でない focus loss) のみ破棄。
-                    if resp.committed || resp.blurred {
-                        let committed_text = resp.committed_text.unwrap_or_default();
-                        let morae: Vec<String> = if committed_text.is_empty() {
-                            // 空文字 commit → 起点 note の歌詞を None に (= 削除)
-                            Vec::new()
-                        } else {
-                            common::voicevox::split_into_morae(&committed_text)
-                        };
-                        // 起点 note の歌詞 update count: 空入力は 1 (起点を None に)、
-                        // それ以外は morae.len() 個分の連続 note を取る。
-                        let target_count = morae.len().max(1);
-                        let target_ids =
-                            collect_next_notes_for_lyric(notes, edit_id, target_count);
-                        let mut updates: Vec<(NoteKey, Option<String>)> =
-                            Vec::with_capacity(target_ids.len());
-                        for (i, nid) in target_ids.iter().enumerate() {
-                            let lyric = morae.get(i).cloned().filter(|s| !s.is_empty());
-                            updates.push((*nid, lyric));
-                        }
-                        // 余り (overflow) を Response に載せる (note 数 < 入力モーラ数の場合)。
-                        response.lyric_overflow_morae =
-                            morae.len().saturating_sub(target_ids.len());
-                        if !updates.is_empty() {
-                            // 歌詞分配は 1 batch = 1 undo。
-                            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                                app.handle_event(AppEvent::SetNoteLyrics(updates));
-                            }));
-                        }
-                        if resp.committed {
-                            // Enter: 分配し終わった先の note へ移動して編集継続。
-                            let all_sorted =
-                                collect_next_notes_for_lyric(notes, edit_id, usize::MAX);
-                            let next_id = all_sorted.get(target_ids.len()).copied();
-                            ui.widget_state::<PianoRollState>(wid).lyric_editing = next_id;
-                            lyric_editing = next_id;
-                            // selection も自動追従 (daw_01 UI が同期、note 強調が次 note へ)
-                            if let Some(nid) = next_id
-                                && selected != [nid].as_slice()
-                            {
-                                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                                    app.handle_event(AppEvent::SetNoteSelection(vec![nid]));
-                                }));
-                                response.selection_changed = true;
-                            }
-                        } else {
-                            // 外 click (blur): 現 note の歌詞を確定して編集終了 (次 note へは進まない)。
-                            ui.widget_state::<PianoRollState>(wid).lyric_editing = None;
-                            lyric_editing = None;
-                        }
-                    } else if !resp.focused {
-                        // Esc 検出: text_input が clear_focus_if_focused →
-                        // 次 frame で resp.focused = false かつ committed/blurred でない。破棄。
-                        ui.widget_state::<PianoRollState>(wid).lyric_editing = None;
-                        lyric_editing = None;
-                    }
-                }
-            } else {
-                // defensive: notes に edit_id が無い (フレーム頭の sync check で本来 None
-                // にしているので通常起こらない)
-                ui.widget_state::<PianoRollState>(wid).lyric_editing = None;
-                lyric_editing = None;
-            }
-        }
-        response.lyric_editing = lyric_editing;
-
         // ===== 旧 piano_roll_view::draw の widget 呼び出し後ロジックを吸収 =====
 
         // 2 つ以上のトラックを出しているときだけ、右側に凡例パネル (色 swatch / クリップ名 / 対象切替 / ロックトグル)。
@@ -1442,16 +1251,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         if viewport_now != app.cur.peph.pianoroll_viewport {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 app.cur.peph.pianoroll_viewport = viewport_now;
-            }));
-        }
-
-        // 歌詞 inline 編集中フラグを app に mirror。dispatch_shortcuts が piano_roll より前に走って
-        // take_shortcut("escape") を消費してしまうため、編集中は app 側フラグを見て Esc を widget に委ねる。
-        // 変化したフレームだけ Edit を発行 (毎フレーム push を避ける)。
-        let lyric_editing_now = response.lyric_editing.is_some();
-        if lyric_editing_now != app.cur.peph.piano_roll_lyric_editing {
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.cur.peph.piano_roll_lyric_editing = lyric_editing_now;
             }));
         }
 

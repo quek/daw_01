@@ -67,7 +67,7 @@ pub(crate) fn mode_name(mode: BounceMode) -> &'static str {
 impl AppData {
     /// Bounce の入口。対象は [`Self::clip_targets`]。
     pub(crate) fn bounce_clips(&mut self, target: ClipKey, mode: BounceMode) {
-        if self.refuse_render_while_another("Bounce") {
+        if self.refuse_render("Bounce") {
             return;
         }
         let mut targets = self.clip_targets(target);

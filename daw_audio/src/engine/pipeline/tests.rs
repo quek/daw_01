@@ -714,7 +714,7 @@ fn ノートで動くつまみは再生と書き出しで一致する() {
     for k in 0..30 {
         let id = midi.alloc_note_id();
         let (start_beat, probability) = (0.1 * f64::from(k) + 0.0003, common::model::FULL_NOTE_PROBABILITY);
-        midi.notes.push(Note { id, start_beat, duration_beats: 0.08, pitch: 60, velocity: 100, lyric: None, muted: false, probability });
+        midi.notes.push(Note { id, start_beat, duration_beats: 0.08, pitch: 60, velocity: 100, muted: false, probability });
     }
     let sound = Track { id: 1, clips: song.tracks[0].clips.clone(), ..Track::default() };
     song.tracks = vec![sound, Track { id: 2, ..Track::default() }];
@@ -871,7 +871,7 @@ fn 画面のボイスの起点は遅れて鳴る音源でも再生位置に揃�
     let mut midi = MidiContent::default();
     for (start_beat, duration_beats) in [(0.15, 0.3), (0.6, 2.0)] {
         let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
-        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60, velocity: 100, lyric: None, muted: false, probability });
+        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60, velocity: 100, muted: false, probability });
     }
     let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
     song.place_clip(3, Clip { length_beats: 4.0, content_id, ..Clip::default() });
@@ -948,7 +948,7 @@ fn 遅れて届くノートごとの変調は音の位置で進む() {
     let mut midi = MidiContent::default();
     for (start_beat, duration_beats) in [(0.15, 2.0), (2.3, 0.2), (2.6, 1.0)] {
         let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
-        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60, velocity: 100, lyric: None, muted: false, probability });
+        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60, velocity: 100, muted: false, probability });
     }
     let mut song = Song { tracks: vec![Track { id: 3, devices, ..Track::default() }], ..busy_song(&dir).0 };
     song.mod_sources.clear();
@@ -1020,7 +1020,7 @@ fn トラックの並びを変えても鳴っている音は途切れない() {
     let mut midi = MidiContent::default();
     for (start_beat, duration_beats) in [(0.1, 0.5), (0.2, 1.4)] {
         let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
-        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60 + 4 * id as u8, velocity: 100, lyric: None, muted: false, probability });
+        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60 + 4 * id as u8, velocity: 100, muted: false, probability });
     }
     let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
     song.place_clip(2, Clip { length_beats: 4.0, content_id, ..Clip::default() });
@@ -1123,7 +1123,7 @@ fn ノートはトラックの並びではなく持ち主に付いていく() {
     let mut song = Song { bpm: 120.0, project_id: 5, tracks: vec![Track { devices: vec![Device::Plugin(synth)], ..track(1) }, track(2)], ..Song::default() };
     let mut midi = MidiContent::default();
     let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
-    midi.notes.push(Note { id, start_beat: 0.1, duration_beats: 3.0, pitch: 64, velocity: 100, lyric: None, muted: false, probability });
+    midi.notes.push(Note { id, start_beat: 0.1, duration_beats: 3.0, pitch: 64, velocity: 100, muted: false, probability });
     let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
     song.place_clip(1, Clip { length_beats: 4.0, content_id, ..Clip::default() });
     song.enforce_edit_invariants();

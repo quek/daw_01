@@ -11,7 +11,7 @@ vocal track の notes + per-note 歌詞から VOICEVOX で phoneme 列とその�
 させて、立ち絵 group の「口」子 track 上に時間配置した `ImageEvent` 列として
 **焼き込む**。連続同形はマージ、隙間は閉口で埋める。
 
-REAPER 版との差分: daw_01 は per-note 歌詞 (`Note.lyric`) を SSoT に持ち、
+REAPER 版との差分: daw_01 は歌詞の本文 (`MidiContent::lyric_text`) を SSoT に持ち、
 音声合成 (`sing_frame_audio_query`) が既に動いているので、**口は別途歌詞を
 持たず、音声と同一のクエリ由来 phoneme から生成** する (完全同期)。
 

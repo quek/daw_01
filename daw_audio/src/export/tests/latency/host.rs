@@ -115,6 +115,8 @@ pub(crate) struct Host {
     wake: NamedEvent,
     thread: Option<JoinHandle<()>>,
     seen: SeenLog,
+    /// 依頼に答えない。
+    hung: Arc<AtomicBool>,
     /// `Fake::pd` の先。
     _pds: Vec<Box<ProcessData>>,
 }
@@ -156,8 +158,9 @@ impl Host {
         project.device_latencies.store(Arc::new(latencies.clone()));
 
         let (stop, seen) = (Arc::new(AtomicBool::new(false)), SeenLog::default());
+        let hung = Arc::new(AtomicBool::new(false));
         let thread = {
-            let (stop, seen) = (Arc::clone(&stop), Arc::clone(&seen));
+            let (stop, seen, hung) = (Arc::clone(&stop), Arc::clone(&seen), Arc::clone(&hung));
             let bridge = WorkerBridgeHandle::open(&tag).expect("bridge");
             let (wake, done) = (NamedEvent::open(&wake_name).expect("wake"), NamedEvent::open(&done_name).expect("done"));
             std::thread::spawn(move || {
@@ -165,6 +168,9 @@ impl Host {
                 let mut last = ch.host_start(GEN);
                 while let Some((req, token)) = ch.wait_request(GEN, last, &wake, std::time::Duration::from_micros(50), &stop) {
                     last = req;
+                    if hung.load(Ordering::Acquire) {
+                        continue;
+                    }
                     let fake = fakes.get_mut(&token.0).expect("曲の plugin");
                     // SAFETY: `Fake` の doc。
                     let pd = unsafe { &*fake.pd };
@@ -180,7 +186,7 @@ impl Host {
             })
         };
         let wake = NamedEvent::open(&wake_name).expect("wake");
-        Self { engine, project, stop, wake, thread: Some(thread), seen, _pds: pds }
+        Self { engine, project, stop, wake, thread: Some(thread), seen, hung, _pds: pds }
     }
 
     /// 依頼口と plugin を、別の engine の project へ貸す。
@@ -196,6 +202,16 @@ impl Host {
 
     /// `song` の `[0, beats)` 拍を `block` サンプルずつ描く。
     pub(super) fn render(&self, song: &Song, scope: RenderScope, beats: f64, block: usize) -> StereoCapture {
+        self.try_render(song, scope, beats, block).expect("render")
+    }
+
+    /// これから先の依頼に答えない。
+    pub(super) fn hang(&self) {
+        self.hung.store(true, Ordering::Release);
+    }
+
+    /// [`Self::render`] の、失敗を返す形。
+    pub(super) fn try_render(&self, song: &Song, scope: RenderScope, beats: f64, block: usize) -> Result<StereoCapture> {
         let span = RenderSpan::RangeWarm { start_beat: 0.0, end_beat: beats };
         let win = RenderWindow::resolve(song, BOUNCE_SR, span, false).expect("window");
         let mut sink = StereoCapture::default();
@@ -214,11 +230,8 @@ impl Host {
             WINDOW_CLOSE_TIMEOUT,
             &mut sink,
             |_, _, _| {},
-        )
-        .expect("render");
-        let refs = self.project.plugin_refs.load(); // arch-lint: allow-arcswap-load (test)
-        assert!(refs.values().all(|e| !e.quarantined.load(Ordering::Acquire)), "前提: 偽のプラグインが時間内に返している");
-        sink
+        )?;
+        Ok(sink)
     }
 }
 

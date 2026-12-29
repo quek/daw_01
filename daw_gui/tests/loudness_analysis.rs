@@ -91,7 +91,7 @@ fn 解析はループ範囲を既定にして再初期化のあとに拍で飛�
     // 再初期化ハンドシェイク: Offline へ切り替えて全プラグインを作り直す。
     let plugin_cmds = drain(&mut plugin_rx);
     assert!(plugin_cmds.contains(&PluginCommand::SetRenderMode(RenderMode::Offline)));
-    assert!(plugin_cmds.iter().any(|c| matches!(c, PluginCommand::ReinitAllPlugins { project: Some(_) })));
+    assert!(plugin_cmds.iter().any(|c| matches!(c, PluginCommand::ReinitAllPlugins { project: Some(_), .. })));
     // まだ解析コマンドは出ていない (状態が汚れたまま測らない)。
     assert!(
         !drain(&mut audio_rx)
@@ -100,7 +100,7 @@ fn 解析はループ範囲を既定にして再初期化のあとに拍で飛�
         "reinit 完了前に解析が始まっている"
     );
 
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
     assert_eq!(app.cur.loudness.phase, LoudnessPhase::Running);
     assert!(
         drain(&mut audio_rx).contains(&AudioCommand::AnalyzeLoudness {
@@ -118,7 +118,7 @@ fn 走査中は再生と編集を受け付けない() {
     app.handle_event(AppEvent::SetLoopRange { start: 0.0, end: 16.0 });
     app.handle_event(AppEvent::AnalyzeLoudness);
     app.handle_event(AppEvent::ConfirmExportRange);
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
     drain(&mut audio_rx);
 
     app.handle_event(AppEvent::Play);
@@ -144,7 +144,7 @@ fn 完了でレポートが確定し編集すると古くなる() {
     app.handle_event(AppEvent::SetLoopRange { start: 4.0, end: 20.0 });
     app.handle_event(AppEvent::AnalyzeLoudness);
     app.handle_event(AppEvent::ConfirmExportRange);
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
     drain(&mut audio_rx);
     drain(&mut plugin_rx);
 
@@ -195,7 +195,7 @@ fn 中止すると途中の値を確定値として残さない() {
     app.handle_event(AppEvent::SetLoopRange { start: 0.0, end: 8.0 });
     app.handle_event(AppEvent::AnalyzeLoudness);
     app.handle_event(AppEvent::ConfirmExportRange);
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
     drain(&mut audio_rx);
 
     app.handle_event(AppEvent::CancelLoudnessAnalysis);
@@ -226,7 +226,7 @@ fn 子プロセス切断で解析を畳み_engine_へ中止を送る() {
     app.handle_event(AppEvent::SetLoopRange { start: 0.0, end: 8.0 });
     app.handle_event(AppEvent::AnalyzeLoudness);
     app.handle_event(AppEvent::ConfirmExportRange);
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
     assert_eq!(app.cur.loudness.phase, LoudnessPhase::Running);
     drain(&mut audio_rx);
 
@@ -248,7 +248,7 @@ fn 前セッションの後着完了を新しい解析の結果にしない() {
     app.handle_event(AppEvent::SetLoopRange { start: 0.0, end: 8.0 });
     app.handle_event(AppEvent::AnalyzeLoudness);
     app.handle_event(AppEvent::ConfirmExportRange);
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
     // watchdog 相当の強制終了 → 世代が進む。
     app.handle_event(AppEvent::Plugin(PluginEvent::ChildDisconnected));
 
@@ -272,7 +272,7 @@ fn 前セッションの後着完了を新しい解析の結果にしない() {
     assert!(app.cur.loudness.report.is_none(), "前セッションの値を確定値にしている");
 
     // 2 回目は正常に発火できる。
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()), request: app.cur.pipc.reinit_request }));
     assert_eq!(app.cur.loudness.phase, LoudnessPhase::Running);
     assert!(
         drain(&mut audio_rx)

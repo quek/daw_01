@@ -68,8 +68,8 @@ const vox = JSON.stringify({ track_id: 2, clip_id: 1 });
 // ---- 2. 明示名優先: Bell は歌詞「あかねに」でなく明示名 "Bell" を表示 (#69) ----
 expectEq(daw.clipDisplayLabel(bell), "Bell", "Bell: explicit name beats lyric");
 
-// ---- 3. 明示名なし: Vox は歌詞を連結して表示 -----------------------------
-expectEq(daw.clipDisplayLabel(vox), "あかねさくにわ", "Vox: lyric when unnamed");
+// ---- 3. 明示名なし: Vox は歌詞の本文を表示 (ノートごとのかなは、開くときに本文になる。休みは空白) ----
+expectEq(daw.clipDisplayLabel(vox), "あかねさく にわ", "Vox: lyric when unnamed");
 
 // ---- 4. rename → 表示が即追従 (歌詞付きクリップでも名前が出る) -----------
 daw.dispatchRenameClip(bell, "ベル");

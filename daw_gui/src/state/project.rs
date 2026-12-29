@@ -33,6 +33,8 @@ use crate::state::{
 pub struct PendingLoad {
     /// v29: 要求 generation。応答はこれと一致するものだけ受理する。
     pub generation: u64,
+    /// 音が出なくなった plugin ([`super::load_report::PluginProblem::is_lost`]) の載せ直しか。失敗しても、音は戻っていない。
+    pub lost: bool,
     /// r.md #131: 確定するまでこの device のトラックを engine のグラフから外すか (`SetLoadingDevices` に載せるか)。
     ///
     /// 外すのは **そこに残す音が無い** とき — トラックが engine でまだ鳴っておらず (開いた / 有効に戻した / 貼り付けた /
@@ -61,7 +63,7 @@ impl PendingLoad {
     /// 置き場所を見てから決める要求 ([`Self::holds_track`] = `None`)。
     #[must_use]
     pub fn undecided(generation: u64) -> Self {
-        Self { generation, holds_track: None }
+        Self { generation, lost: false, holds_track: None }
     }
 }
 
@@ -157,6 +159,9 @@ pub struct ProjectIpc {
     /// いまの合成待ち (書き出し / 解析 / bounce のどれか 1 つ) の番号。待ちを始めるたびに進む。やめた待ちの返事も
     /// 後から必ず届くので、番号の違う返事は捨てる。
     pub vocal_synth_request: u64,
+    /// いまの描画 (書き出し / 解析) が頼む初期化の番号。描画の準備を始めるたびに進む。やめた描画への返事も後から必ず届くので、
+    /// 番号の違う返事は捨てる。
+    pub reinit_request: u64,
     /// 焼き込みの番号と、描く前に初期化する plugin。engine が live を止めたと知らせるまで控えておく。
     pub bake_reinit: Option<(u64, Vec<u64>)>,
     /// which device (`PluginInstance::id`) plugin editors are currently open.
@@ -186,7 +191,7 @@ pub struct ProjectIpc {
     /// 恒常的な失敗で無限ループになるため。
     ///
     /// entry の寿命: `track_pending_load` (= 新しい load 要求を送る唯一の
-    /// 口) で消え、 `on_plugin_load_failed_from_child` で入る。 device が
+    /// 口) で消え、 `on_plugin_load_failed_from_child` と `on_plugin_silenced` で入る。 device が
     /// 消える経路 (`SlotPluginUnloaded` / device 削除 / project 切替) でも
     /// 落とす。 session-only (保存対象外)。
     ///
@@ -286,6 +291,8 @@ pub struct ProjectVoicevox {
     pub lipsync_due: std::collections::BTreeSet<u32>,
     /// まだ聞けていない歌詞の読みがある。`AppData::resume_lyric_readings` が、聞けるようになったら聞く。
     pub(crate) lyric_readings_due: bool,
+    /// 歌声トラックが歌う中身。増えたら、その本文の読みを聞く (`AppData::ask_readings_of_new_vocals`)。
+    pub(crate) sung_contents: std::collections::HashSet<common::model::ContentId>,
     /// 結果を待っている口パクの背景生成: 出力先 → 発注した入力の fingerprint。待っていない発注の結果は捨てる (背景の
     /// thread は、ここから消えたことを `Weak` で見て、残りを聞かずに抜ける)。クリップ上のスピナーと全体の表示
     /// 「口パク生成中」も、これを見る (派生 UI 状態、非保存)。
@@ -542,17 +549,6 @@ pub struct ProjectEphemeral {
     /// 使う。 `None` = clip 領域 / lane 外。 1 フレーム遅延だが pointer は
     /// 瞬間移動しないので実用上問題なし (= `arrange_hover_content` と同 idiom)。
     pub arrange_hovered_automation_lane: Option<common::model::AutomationLaneKey>,
-    /// piano_roll widget が歌詞 inline 編集 (gui_01 #017、 note 上の L キー編集) の
-    /// text_input overlay を出している間 `true`。 widget 内部状態 (`PianoRollState`) の
-    /// session-only ミラーで、 `piano_roll` widget が毎フレーム `resp.lyric_editing`
-    /// から更新する (project save には含めない)。
-    ///
-    /// 用途は root.rs の Esc dispatch との調停。 `dispatch_shortcuts` は
-    /// piano_roll widget より前に走って `take_shortcut("escape")` を消費するため、
-    /// このミラーが立っている間は Esc を消費せず widget に委ねる (widget 側が歌詞編集を
-    /// キャンセルする)。 ミラーは 1 frame 遅延だが、 編集モードは L 押下〜Esc 押下まで
-    /// 複数フレーム持続するので調停に支障はない。
-    pub piano_roll_lyric_editing: bool,
     /// r.md #67: ピアノロールの note grid の表示範囲 `(拍数, 半音数)`。
     /// `piano_roll` widget が毎フレーム mirror する session-only 値 (project save に含めない)。
     ///
@@ -874,7 +870,7 @@ impl ProjectState {
         self.export_or_analysis_busy() || self.pipc.pending_clip_fx_bounce.is_some() || self.pipc.pending_glue_bake.is_some()
     }
 
-    /// オフライン描画を走らせているか、始めるのを待っているか (`AppData::refuse_render_while_another` が他のタブを見る)。
+    /// オフライン描画を走らせているか、始めるのを待っているか (`AppData::refuse_render` が他のタブを見る)。
     #[must_use]
     pub fn holds_offline_render(&self) -> bool {
         self.offline_render_busy() || self.transport.pending_render.is_some() || self.pipc.pending_vocal_synth_bounce.is_some()
@@ -967,6 +963,7 @@ impl ProjectState {
                 pending_vocal_synth_bounce: None,
                 pending_vocal_synth_export: std::collections::HashSet::new(),
                 vocal_synth_request: 0,
+                reinit_request: 0,
                 bake_reinit: None,
                 open_plugin_guis: std::collections::HashMap::new(),
                 pending_plugin_loads: std::collections::HashMap::new(),
@@ -991,6 +988,7 @@ impl ProjectState {
                 lipsync_settling: false,
                 lipsync_due: std::collections::BTreeSet::new(),
                 lyric_readings_due: false,
+                sung_contents: std::collections::HashSet::new(),
                 lipsync_inflight: std::collections::HashMap::new(),
                 lipsync_fingerprints: std::collections::HashMap::new(),
                 lipsync_guessed: std::collections::BTreeSet::new(),
@@ -1052,7 +1050,6 @@ impl ProjectState {
                 home_toggle_at_first: false,
                 arrange_hover_content: None,
                 arrange_hovered_automation_lane: None,
-                piano_roll_lyric_editing: false,
                 pianoroll_viewport: None,
                 audio_editor_clip: None,
                 automation_editor_clip: None,

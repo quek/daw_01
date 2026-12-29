@@ -4,7 +4,7 @@
 //!
 //! 入力欄は 1 行ずつ (本文の 1 行 = 1 フレーズ)。Enter / 外クリックで確定し、空にして確定するとその行を
 //! 消す。末尾の空欄に書くと行を足す。確定は `LyricEvent::SetClipText` (本文の正本は
-//! `MidiContent::lyric_text`、流し込みの規則は `common::lyric_text`)。リンクしたクリップは中身を共有する
+//! `MidiContent::lyric_text`、ノートとの対応は `common::lyric_text`)。リンクしたクリップは中身を共有する
 //! ので 1 回だけ出す (アレンジにもセルにもあれば、アレンジの側に)。
 
 use std::collections::HashMap;
@@ -88,7 +88,7 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, header: Rect, vocals: &[
     let hint = if pending > 0 {
         format!("VOICEVOX に読みを問い合わせ中 ({pending})…")
     } else {
-        "1 行 = 1 フレーズ。ルビは 明日(あした)、伸ばすノートは ー。Enter で確定".to_string()
+        "1 行 = 1 フレーズ。ルビは 明日(あした)・迷う(お)、伸ばすノートは ー。Enter で確定".to_string()
     };
     ui.label_at("lyric_sheet_hint", &hint, rect.x + rect.w + PAD * 2.0, y + 5.0, FONT, p.text_dim);
 }
@@ -230,7 +230,7 @@ fn replace_line(lines: &[&str], i: usize, new: &str) -> String {
 /// 見出しの状態 (`(文言, 合っていないか)`)。
 fn sheet_status(al: &Alignment, c: &MidiContent) -> (String, bool) {
     if c.lyric_text.is_empty() {
-        return (format!("ノート {} — 本文なし (ノートのかなで歌う)", c.notes.len()), false);
+        return (format!("ノート {} — 歌詞なし (「ら」で歌う)", c.notes.len()), false);
     }
     if al.unresolved.is_some() {
         return ("読みの分からない漢字があります (VOICEVOX の起動を待っています)".into(), true);

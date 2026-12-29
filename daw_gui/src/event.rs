@@ -620,11 +620,6 @@ pub enum AppEvent {
     /// 複製し、元ノートは据え置き、複製を新しい選択にする (連打で後方へ連鎖)。
     /// selected_clip 無し / 選択空なら no-op。Undoable。
     DuplicateSelectedNotes,
-    /// gui_01 #017 (M14 Phase 59) で piano_roll widget が L キー → Enter
-    /// commit 時に発行する歌詞分配バッチ。 各 `(ノート, 歌詞)` は表示中の全クリップに跨る
-    /// (分配は打ち始めたクリップの中だけ)。 widget が空文字列を
-    /// `None` に正規化済み (None = 歌詞削除)。 1 batch = 1 undo。
-    SetNoteLyrics(Vec<(NoteKey, Option<String>)>),
     /// 複数表示ピアノロールの凡例 (legend) で対象 (target) クリップを切り替える。
     /// 選択はそのままで、新規ノートの所属先・凡例強調がこの clip になる。表示中でない key なら no-op。
     SetPianoRollTargetClip(common::model::ClipKey),
@@ -1640,9 +1635,7 @@ impl AppEvent {
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Velocity, .. } => "ベロシティ変更",
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Probability, .. } => "発音確率変更",
             E::SetNotesMuted { .. } => "ノートミュート",
-            E::SetNoteLyrics(..) | E::Lyrics(crate::event_lyrics::LyricEvent::SetClipText { .. } | crate::event_lyrics::LyricEvent::ReadingsLoaded { .. }) => {
-                "歌詞編集"
-            }
+            E::Lyrics(crate::event_lyrics::LyricEvent::SetClipText { .. }) => "歌詞編集",
             E::Lyrics(crate::event_lyrics::LyricEvent::SetSubtitleTrack { .. }) => "字幕の歌詞",
             E::QuantizeSelectedNotes { .. } => "ノートをクオンタイズ",
             E::QuantizePitchesToScale(..) => "ピッチをスケールに補正",

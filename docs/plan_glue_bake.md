@@ -91,7 +91,7 @@ audio トラックが 1 つも無い選択 (MIDI だけ等) は render を挟ま
 再生 / 別の走査 (書き出し・ラウドネス解析) を止める — 編集を通すと frame flush の
 `LoadSong(full song)` が render 中の isolated song を差し替え、焼く対象が途中で変わる。
 プロジェクト差し替え (`reset_song_scoped_state`) と daw_audio 切断
-(`abort_inflight_renders_on_disconnect`) では待ちを畳む (前の曲の範囲を新しい曲へ
+(`abort_offline_renders`) では待ちを畳む (前の曲の範囲を新しい曲へ
 適用しない / 永久に「焼き込み中」で固まらない)。
 
 出力 WAV の名前は `bounce_output_path` が**空ファイルを作って予約する**。名前が

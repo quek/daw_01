@@ -79,7 +79,7 @@ pub struct ShortcutDef {
     ///
     /// 立てるべきなのは「テキスト編集中は編集側の意味になるキー」:
     /// Ctrl+A / Delete / Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+Z / Ctrl+Y、 Home / End / **矢印** のような
-    /// 非 char のカーソル移動キー、 素キーの mode-toggle (`L` = 歌詞編集)。
+    /// 非 char のカーソル移動キー、 素キー (`L`)。
     ///
     /// 非 char キー (矢印 / Home / End) は core の `bare_char_key` 判定に該当しないので、
     /// ここを立て忘れると **入力欄のカーソル移動が丸ごと死ぬ**。
@@ -184,7 +184,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: "daw.quantize", keys: &["Ctrl+U"], category: ShortcutCategory::ClipNote, description: "選択ノートの始まり / オートメーションの点を格子に揃える", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.quantize_pitches_to_scale", keys: &["Shift+P"], category: ShortcutCategory::ClipNote, description: "選択ノートの音程をスケールに補正", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "add_note", keys: &["Insert"], category: ShortcutCategory::ClipNote, description: "ノートを追加 (ピアノロール)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
-    ShortcutDef { name: "piano_roll.edit_lyric", keys: &["L"], category: ShortcutCategory::ClipNote, description: "歌詞を編集 (ピアノロールでノート 1 つ選択中)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "piano_roll.edit_lyric", keys: &["L"], category: ShortcutCategory::ClipNote, description: "歌詞のタブを開く (ピアノロール)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
     // ----- r.md #67: カーソルキーでノートを編集 (ピアノロール、 ノート選択中のみ) -----
     // 無修飾 = 位置 / Ctrl = そのノート自身の量 (長さ) / Shift = 大きいステップ /
     // Alt = スナップ一時無効、 という daw_01 全体の修飾キー規約に揃えてある

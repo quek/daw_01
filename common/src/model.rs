@@ -423,7 +423,9 @@ pub use window_edit::{
 /// 要らない。旧ビルドは住所の名前を知らず開けない。
 /// v58: テンポを上げて次のクリップの頭で止まった Raw の音声クリップの記録 ([`Clip::tempo_stop`])。旧ファイルには
 /// 存在しないので migration は要らない。旧ビルドは黙って捨て、テンポを戻しても元の長さに戻らないので版で断る。
-pub const CURRENT_VERSION: u32 = 58;
+/// v59: ノートは歌う字を持たず、歌詞の本文 ([`MidiContent::lyric_text`]) から都度求める。旧ファイルは、同じ歌い方になる本文を
+/// 作って開く (`project::lyric_migration`)。旧ビルドはかなの無いノートとして「ら」と歌うので版で断る。
+pub const CURRENT_VERSION: u32 = 59;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.

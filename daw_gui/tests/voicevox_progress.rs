@@ -400,7 +400,7 @@ fn 歌がそろわなければ書き出しも解析も始めない() {
     export(&mut app);
     assert!(!started(&mut rx), "歌を待たずに始めた");
     // パニックの起こし直しの返事では始めない。
-    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: None }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: None, request: 0 }));
     assert!(app.cur.transport.pending_export.is_some(), "歌を待たずに始めた");
     app.handle_event(synth_status(&app, 5, status(true, VocalSynthFailure::Unreachable)));
     let gave_up = ready(&app, false);

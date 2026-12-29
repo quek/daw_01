@@ -25,6 +25,7 @@ mod launcher;
 mod lyrics;
 mod midi;
 mod native_device;
+mod offline;
 mod settings;
 mod tabs;
 mod video;
@@ -122,9 +123,9 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("stopRecording", daw_stop_recording, 0),
     ("transportState", daw_transport_state, 0),
     ("sleepMs", daw_sleep_ms, 1),
-    ("reinitForExport", daw_reinit_for_export, 1),
-    ("exportWavRange", daw_export_wav_range, 4),
-    ("analyzeLoudnessJson", daw_analyze_loudness, 3),
+    ("reinitForExport", offline::daw_reinit_for_export, 1),
+    ("exportWavRange", offline::daw_export_wav_range, 4),
+    ("analyzeLoudnessJson", offline::daw_analyze_loudness, 3),
     ("setDeviceLatency", daw_set_device_latency, 2),
     ("takePluginLoadEventsJson", daw_take_plugin_load_events, 0),
     // ----- `docs/plan_project_tabs.md` §5.4: プロジェクトタブ -----
@@ -295,7 +296,7 @@ fn daw_load_song_from_object(
         JsError::from_native(JsNativeError::error().with_message(format!("song JSON parse: {e}")))
     })?;
     // 旧構造を現行へ移してから deserialize する (ファイル load 経路と同じ前処理)。
-    common::project::migrate_legacy_song(&mut value);
+    common::project::migrate_legacy_song(&mut value, None);
     let mut song: Song = serde_json::from_value(value).map_err(|e| {
         JsError::from_native(JsNativeError::error().with_message(format!("song deserialize: {e}")))
     })?;
@@ -764,132 +765,6 @@ fn daw_sleep_ms(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     Ok(JsValue::undefined())
 }
 
-/// `daw.reinitForExport(timeoutMs)` — reinitialise all plugins (deactivate→
-/// activate) for a clean offline cold render and block until done. Mirrors the
-/// GUI's pre-export reinit step so the headless harness exercises the real fix.
-fn daw_reinit_for_export(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let timeout_ms = u64::try_from_js(args.get_or_undefined(0), ctx).unwrap_or(30_000);
-    with_app(|app, _, _| app.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(app.pk()) }));
-    let res = with_host(|h| {
-        h.pump_until(
-            |msg| matches!(msg, ChildEvent::Plugin(PluginEvent::PluginsReinitDone { .. })),
-            Duration::from_millis(timeout_ms),
-        )
-    });
-    res.map_err(|e| js_native(format!("reinitForExport: {e}")))?;
-    Ok(JsValue::undefined())
-}
-
-/// `daw.exportWavRange(path, startBeat, endBeat, timeoutMs)` — offline export
-/// of a beat range (the cold range, GUI's
-/// `AudioCommand::ExportWav { project: h.app.pk(), range: Some(..) }`), driven headlessly.
-///
-/// r.md #54: 引数は **拍** (旧: サンプルフレーム)。拍→サンプル換算は daw_audio 側
-/// (`beats_to_samples` = tempo automation を積分する SSoT) 一本になった。
-fn daw_export_wav_range(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let path_str = String::try_from_js(args.get_or_undefined(0), ctx)?;
-    let start = f64::try_from_js(args.get_or_undefined(1), ctx)?;
-    let end = f64::try_from_js(args.get_or_undefined(2), ctx)?;
-    let timeout_ms = u64::try_from_js(args.get_or_undefined(3), ctx).unwrap_or(120_000);
-    let project = with_app(|app, _, _| app.pk());
-    let pump_result = with_host(|h| {
-        h.drain_pending_for(Duration::from_millis(50));
-        let export = AudioCommand::ExportWav {
-            project,
-            path: PathBuf::from(path_str),
-            range: Some((start, end)),
-            kind: common::protocol::WavExportKind::Audio,
-        };
-        h.with_app(move |app, _, _| app.send_audio(export));
-        h.pump_until(
-            |msg| matches!(msg, ChildEvent::Audio(AudioEvent::ExportWavComplete { .. })),
-            Duration::from_millis(timeout_ms),
-        )
-    });
-    match pump_result {
-        Ok(ChildEvent::Audio(AudioEvent::ExportWavComplete { error: None, .. })) => {
-            Ok(JsValue::undefined())
-        }
-        Ok(ChildEvent::Audio(AudioEvent::ExportWavComplete { error: Some(e), .. })) => {
-            Err(js_native(format!("exportWavRange failed: {e}")))
-        }
-        Ok(_) => unreachable!(),
-        Err(e) => Err(js_native(format!("exportWavRange: {e}"))),
-    }
-}
-
-/// `daw.analyzeLoudnessJson(startBeat, endBeat, timeoutMs)` — r.md #54 の範囲
-/// ラウドネス解析を headless で走らせ、確定レポートを JSON 文字列で返す。
-///
-/// `startBeat >= endBeat` を渡すと全曲 (`range = None`)。GUI と違って
-/// プラグイン再初期化は挟まないので、必要なら先に `daw.reinitForExport()` を呼ぶ
-/// (`exportWavRange` と同じ流儀)。
-fn daw_analyze_loudness(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let start = f64::try_from_js(args.get_or_undefined(0), ctx)?;
-    let end = f64::try_from_js(args.get_or_undefined(1), ctx)?;
-    let timeout_ms = u64::try_from_js(args.get_or_undefined(2), ctx).unwrap_or(120_000);
-    let range = (end > start).then_some((start, end));
-    let project = with_app(|app, _, _| app.pk());
-    let pump_result = with_host(|h| {
-        h.drain_pending_for(Duration::from_millis(50));
-        h.with_app(move |app, _, _| app.send_audio(AudioCommand::AnalyzeLoudness { project, range }));
-        h.pump_until(
-            |msg| {
-                matches!(
-                    msg,
-                    ChildEvent::Audio(AudioEvent::LoudnessAnalysisComplete { .. })
-                )
-            },
-            Duration::from_millis(timeout_ms),
-        )
-    });
-    match pump_result {
-        Ok(ChildEvent::Audio(AudioEvent::LoudnessAnalysisComplete {
-            report: Some(r),
-            error: None,
-            cancelled: false,
-            ..
-        })) => {
-            // 曲線とヒストグラムは巨大なので、スカラーだけを JSON にする
-            // (headless の検証で欲しいのは数値)。
-            let json = format!(
-                concat!(
-                    "{{\"integrated_lufs\":{},\"lra_lu\":{},\"max_momentary_lufs\":{},",
-                    "\"max_short_term_lufs\":{},\"true_peak_dbtp\":{},\"sample_peak_dbfs\":{},",
-                    "\"clipped_samples\":{},\"measured_secs\":{},\"total_frames\":{},",
-                    "\"sample_rate\":{}}}"
-                ),
-                json_f32(r.integrated_lufs),
-                json_f32(r.lra_lu),
-                json_f32(r.max_momentary_lufs),
-                json_f32(r.max_short_term_lufs),
-                json_f32(r.true_peak_dbtp),
-                json_f32(r.sample_peak_dbfs),
-                r.clipped_samples,
-                json_f32(r.measured_secs),
-                r.total_frames,
-                r.sample_rate,
-            );
-            Ok(JsValue::from(js_string!(json.as_str())))
-        }
-        Ok(ChildEvent::Audio(AudioEvent::LoudnessAnalysisComplete { error: Some(e), .. })) => {
-            Err(js_native(format!("analyzeLoudness failed: {e}")))
-        }
-        Ok(ChildEvent::Audio(AudioEvent::LoudnessAnalysisComplete { cancelled: true, .. })) => {
-            Err(js_native("analyzeLoudness cancelled".to_string()))
-        }
-        // `report: None` + `error: None` は daw_audio が出さない形。panic せず
-        // エラーで返す (headless driver を落とすより診断可能)。
-        Ok(other) => Err(js_native(format!("analyzeLoudness: unexpected {other:?}"))),
-        Err(e) => Err(js_native(format!("analyzeLoudness: {e}"))),
-    }
-}
-
-/// `-inf` / `NaN` は JSON に書けないので `null` にする。
-fn json_f32(v: f32) -> String {
-    if v.is_finite() { format!("{v:.4}") } else { "null".to_string() }
-}
-
 /// `daw.setDeviceLatency(deviceId, samples)` — plugin host の latency 報告を
 /// 手で注入する (実プラグイン無しで PDC を検証する headless テスト用)。
 ///
@@ -979,7 +854,7 @@ fn daw_app_load_song_json(
     let mut value: serde_json::Value = serde_json::from_str(&json)
         .map_err(|e| js_native(format!("appLoadSongJson: parse: {e}")))?;
     // 旧構造を現行へ移してから deserialize する (ファイル load 経路と同じ前処理)。
-    common::project::migrate_legacy_song(&mut value);
+    common::project::migrate_legacy_song(&mut value, None);
     let mut song: Song = serde_json::from_value(value)
         .map_err(|e| js_native(format!("appLoadSongJson: deserialize: {e}")))?;
     song.ensure_ids();
