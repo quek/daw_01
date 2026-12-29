@@ -54,8 +54,62 @@
         libxext
         libxcb
       ];
+      # プラグインが探すライブラリの一式。NixOS には /usr/lib が無いので、普通の Linux のデスクトップなら見つかるものを 1 つの
+      # 置き場にまとめ、audit.so が「どこにも無かったときに最後に見る場所」として足す (理由は daw_plugin_host/src/plugin_env.rs、
+      # 仕組みは daw_plugin_host/plugin_libs_audit.c)。同じ名前は先に書いた方を使う。
+      # 選び方: 普通のデスクトップにあるもの + プラグインの土台 (JUCE / VSTGUI) が名前で探すもの + DAW が扱う音声の形式。
+      pluginLibs = pkgs.runCommandCC "daw01-plugin-libs"
+        {
+          libs = map (p: "${pkgs.lib.getLib p}/lib") (
+            (with pkgs; [
+              pipewire.jack # libjack は PipeWire の互換版 (下の一覧の libjack2 より先に)
+              stdenv.cc.cc # libgomp / libatomic など
+              # 音声の形式と、その変換
+              ffmpeg
+              lame
+              libmpg123
+              libsndfile
+              flac
+              libogg
+              libvorbis
+              libopus
+              opusfile
+              wavpack
+              twolame
+              libmad
+              faad2
+              libsamplerate
+              soxr
+              fftw
+              fftwFloat
+              # VSTGUI (libxkbcommon の X11 側は libxkbcommon に入っている)
+              libxcb-cursor
+              gtkmm3
+              # JUCE の WebView とファイル選択
+              gtk3
+              webkitgtk_4_1
+              libsoup_3
+              sqlite
+              libpng
+              libuuid
+            ])
+            # 普通のデスクトップにあるはずのもの (AppImage の excludelist が元。nixpkgs が保守している)。
+            ++ pkgs.appimageTools.defaultFhsEnvArgs.multiPkgs pkgs
+          );
+        } ''
+        mkdir -p $out/lib
+        for dir in $libs; do
+          for file in "$dir"/lib*.so*; do
+            # sanitizer (gcc に付いてくる) は、後から読むとプロセスごと終わらせる。
+            [[ -f "$file" && "$file" != *.py && "$file" != *san.so* ]] && [ ! -e "$out/lib/''${file##*/}" ] && ln -s "$file" "$out/lib/"
+          done
+        done
+        $CC -O2 -Wall -Werror -shared -fPIC -nostdlib -ffreestanding -fno-stack-protector -DLIBS_DIR="\"$out/lib\"" \
+          ${./daw_plugin_host/plugin_libs_audit.c} -o $out/audit.so
+      '';
     in
     {
+      packages.${system}.pluginLibs = pluginLibs;
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = with pkgs; [
           toolchain
@@ -109,12 +163,8 @@
           export FFMPEG_BINDING_PATH="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs"
           export FFMPEG_BIN_DIR="${ffmpeg.bin}/bin"
           export PATH="$FFMPEG_BIN_DIR:$PATH"
-          # daw_plugin_host がプラグインのために読んでおくライブラリ (exe に場所を焼く。daw_plugin_host/src/plugin_env.rs)。
-          export DAW01_PLUGIN_LIBS="${pkgs.lib.concatStringsSep ":" [
-            "${pkgs.pipewire.jack}/lib/libjack.so.0"
-            "${pkgs.lib.getLib pkgs.libmpg123}/lib/libmpg123.so.0"
-            "${pkgs.lib.getLib pkgs.fontconfig}/lib/libfontconfig.so.1"
-          ]}"
+          # プラグインが探すライブラリの置き場 (daw_plugin_host の exe に場所を焼く。daw_plugin_host/src/plugin_env.rs)。
+          export DAW01_PLUGIN_LIBS="${pluginLibs}"
           # LV2 のホストのテスト (daw_plugin_host `lv2::tests`) が読む実物の LV2 bundle (MDA: 音源 + エフェクト、UI 無し)。
           export DAW01_TEST_LV2_MDA="${pkgs.mda_lv2}/lib/lv2/mda.lv2"
           # x42 (transport を読むステップシーケンサ / worker を使う畳み込み / X11 の UI)。bundle の親ディレクトリ。

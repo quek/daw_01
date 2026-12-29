@@ -203,7 +203,10 @@ enum HostMsg {
 /// tokio の `#[tokio::main]` は使わない: `--editor-shell nested` の DISPLAY は、スレッドが main 1 本しか無い間に
 /// 決める必要がある (`shell_link::early_init`、docs/plan_wayland_native.md §13.4)。
 fn main() -> Result<()> {
-    let early = shell_link::early_init();
+    // 自分を exec し直すので、いちばん先。
+    let library_warning = plugin_env::search_desktop_libraries();
+    let mut early = shell_link::early_init();
+    early.notes.extend(library_warning.map(shell_link::Note::Warn));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(startup::run(early))
 }

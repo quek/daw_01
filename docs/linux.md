@@ -50,7 +50,7 @@ flake が用意するもの:
   nixpkgs のビルドは `--enable-gpl` (libx264 入り) — daw_01 自体が GPL-3.0-or-later なので結合できる (NOTICE)。
 - cargo-deny (`make audit` / `make license-check`)。
 - zenity (下の「ダイアログ」)。
-- プラグインのために読んでおくライブラリの場所 (`DAW01_PLUGIN_LIBS`。下の「プラグイン」)。
+- プラグインが探すライブラリの置き場 (`DAW01_PLUGIN_LIBS`。下の「プラグイン」)。
 
 `FFMPEG_BINDING_PATH` は shell に入った checkout を指す (別の worktree へ移ったら、そこで `nix develop` し直す)。
 daw_gui の exe は FFmpeg の置き場 (nix store) を rpath に焼くので、`nix-collect-garbage` で消えたら `cargo clean -p
@@ -115,10 +115,12 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
 - daw_plugin_host は libstdc++.so.6 を自分でリンクする (C++ は使っていない)。C++ 製のホストと同じく global scope に
   1 本置いておかないと、libstdc++ を内蔵したプラグイン (VCV Rack) の中で 2 本が混ざって落ちる
   (`daw_plugin_host/build.rs` の `link_libstdcxx`)。
-- daw_plugin_host は起動時に、`libjack.so.0` (PipeWire の JACK 互換)・`libmpg123.so.0`・`libfontconfig.so.1` を読んでおく。
-  NixOS では既定の検索先に無く、探して見つからないと落ちる・固まるプラグインがある (Renoise Redux)。場所は flake が渡し、
-  ビルド時に exe へ焼く。同じ名前のライブラリは、プラグインの側にも焼いた版が使われるので、OS を更新したらビルドし直す。
-  ホストからは JACK に接続しない (`daw_plugin_host/src/plugin_env.rs`)。
+- **プラグインが探すライブラリ** (`libjack`・`libmpg123`・`libXinerama` など) は、NixOS では既定の検索先に無い。見つからないと落ちる・
+  固まるプラグインがある (Renoise Redux) ので、普通の Linux のデスクトップにある一式と音声の形式のライブラリを flake が 1 つの
+  置き場にまとめ (`flake.nix` の `pluginLibs`)、daw_plugin_host がどこにも無かったときに最後に見る場所として足す。プラグインが
+  同梱しているものの方が先に使われる。場所はビルド時に exe へ焼くので、OS を更新したらビルドし直す。一式に足すときは
+  `pluginLibs` に 1 行。仕組みは `daw_plugin_host/src/plugin_env.rs` (起動の先頭で自分を 1 回 exec し直す)。ホストからは JACK に
+  接続しない。
 - エディタ窓は X11 の top-level を daw_plugin_host の入れ子の compositor が受け、別の窓で開くときは本体の子 (xdg-foreign v2 の `set_parent_of`) にする。
   入れ子が落ちたら plugin_host は終わり、daw_gui は以後 `--editor-shell none` で起こし直す (再生は続く)。
   fcitx5 があれば私設の X へ橋渡しする (XIM を使うプラグインだけ日本語入力できる。JUCE / VSTGUI は不可)。
