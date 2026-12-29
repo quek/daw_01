@@ -135,6 +135,22 @@ fn 走査中は再生と編集を受け付けない() {
         before,
         "解析中に曲が編集されている (測っている前提が変わる)"
     );
+
+    // 断られた値は engine にも送らない (送ると、終わった後の再生だけが画面と違う値になる)。
+    let (project, track) = (app.pk(), app.cur.song_doc.song().tracks[0].id);
+    app.handle_event(AppEvent::SetSongTimeSigNumFromScrub(7));
+    app.handle_event(AppEvent::SetTrackVolume { track, amp: 0.25 });
+    app.handle_event(AppEvent::SetTrackPan { track, pan: 0.5 });
+    app.handle_event(AppEvent::SetMasterGain(0.25));
+    let sent = drain(&mut audio_rx);
+    let value = |c: &&AudioCommand| {
+        matches!(c, AudioCommand::SetSongBpm { project: p, .. }
+            | AudioCommand::SetSongTimeSigNumerator { project: p, .. }
+            | AudioCommand::SetTrackVolume { project: p, .. }
+            | AudioCommand::SetTrackPan { project: p, .. }
+            | AudioCommand::SetMasterGain { project: p, .. } if *p == project)
+    };
+    assert_eq!(sent.iter().filter(value).count(), 0, "断った編集の値を engine へ送っている: {sent:?}");
 }
 
 /// 完了で Realtime へ戻り、レポートが確定する。その後の編集で「古い」印が付く。
