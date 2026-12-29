@@ -170,3 +170,103 @@ fn テンポが動く間に撃ったセルは_頭が欠けず途切れない() {
         }
     }
 }
+
+/// 切れ目のある Slice (2 つ目のスライスが長い)。
+fn sliced() -> AudioEvent {
+    AudioEvent { onsets: vec![0, 90_000, 600_000], ..long_event(StretchMode::Slice) }
+}
+
+/// `out` の `from` サンプル目から先が、`want` (同じ曲を頭から通した音) と 2 frame 以内で同じ所を読んでいる。
+fn assert_same_place(what: &str, out: &[f64], want: &[f64]) {
+    let off = out.iter().zip(want).position(|(a, b)| (a - b).abs() > 2.0);
+    assert_eq!(off.map(|i| (i, out[i], want[i])), None, "{what}");
+}
+
+/// 鳴らしたままモードを変えると、変えた後のモードを頭から通したときと同じ所を読む。
+#[test]
+fn 鳴らしたままモードを変えても_読む所は合う() {
+    let src = long_source();
+    let modes = [sliced(), long_event(StretchMode::Raw), long_event(StretchMode::Repitch)];
+    for (from, to) in modes.iter().flat_map(|a| modes.iter().map(move |b| (a, b))) {
+        for tempo in [None, Some((90.0, 130.0))] {
+            let make = |e: &AudioEvent| Scene { tempo, ..Scene::new(e.clone(), Arc::clone(&src)) }.song();
+            let (before, after) = (make(from), make(to));
+            let mut player = Player::new(&before, &src);
+            for _ in 0..150 {
+                player.next(&before, 512, 0, None);
+            }
+            player.edit(&after, &src);
+            let out: Vec<f32> = (0..60).flat_map(|_| player.next(&after, 512, 0, None)).collect();
+            let through = positions(&render(&after, &src, 9.0, 512, 0));
+            let label = format!("{:?} → {:?} {tempo:?}", from.stretch_mode, to.stretch_mode);
+            // 伸び縮みする Repitch は、テンポが動く間の足し合わせの分だけ、拍から求め直した位置と違う。
+            let out = positions(&out);
+            let slack = if to.stretch_mode == StretchMode::Repitch && tempo.is_some() { 60.0 } else { 2.0 };
+            let off = out.iter().zip(&through[150 * 512..]).position(|(a, b)| (a - b).abs() > slack);
+            assert_eq!(off.map(|i| (i, out[i], through[150 * 512 + i])), None, "{label}");
+        }
+    }
+}
+
+/// 鳴らしたままテンポのカーブを変えると、変えた後のカーブでの位置へ移る。
+#[test]
+fn 鳴らしたままテンポを変えても_描いた位置と合う() {
+    let src = long_source();
+    for event in [long_event(StretchMode::Raw), sliced()] {
+        let (before, after) = (song(&event, &src, (60.0, 120.0), false), song(&event, &src, (90.0, 120.0), false));
+        let mut player = Player::new(&before, &src);
+        for _ in 0..300 {
+            player.next(&before, 512, 0, None);
+        }
+        let beat = player.playhead;
+        player.edit(&after, &src);
+        let out: Vec<f32> = (0..60).flat_map(|_| player.next(&after, 512, 0, None)).collect();
+        let at = TempoMap::from_song(&after).beat_to_samples(beat, ENGINE_SR) as usize;
+        assert_same_place(&format!("{:?}", event.stretch_mode), &positions(&out), &positions(&render(&after, &src, 9.0, 512, 0))[at..]);
+    }
+}
+
+/// テンポが動く曲の切れ目のある Slice は、スライスの途中から鳴らしても、通して鳴らしたときと同じ所を読む。割ってクロスフェードを
+/// 掛けた 2 片も同じ所を読む。
+#[test]
+fn テンポが動く曲の_slice_は途中から鳴らしても同じ所を読む() {
+    let src = long_source();
+    let whole = song(&sliced(), &src, (60.0, 150.0), false);
+    let through = positions(&render(&whole, &src, 9.0, 512, 0));
+    for beat in [4.0, 6.5] {
+        let at = TempoMap::from_song(&whole).beat_to_samples(beat, ENGINE_SR);
+        let mut player = Player::new(&whole, &src);
+        player.edit_and_seek(&whole, &src, beat, at);
+        let out: Vec<f32> = (0..80).flat_map(|_| player.next(&whole, 512, 0, None)).collect();
+        assert_same_place(&format!("拍 {beat} から"), &positions(&out), &through[at as usize..]);
+    }
+    let mut pieces = whole.clone();
+    let keys = pieces.split_clip(CLIP, &[5.0]);
+    assert!(pieces.crossfade_adjacent(keys[0], keys[1], 0.5).applied);
+    assert_same_place("割った 2 片", &positions(&render(&pieces, &src, 9.0, 512, 0)), &through);
+}
+
+/// テンポが上がっている間にセルがループで折り返しても、継ぎ目に無音が入らない。
+#[test]
+fn テンポが動く間のセルのループの継ぎ目は途切れない() {
+    let src = long_source();
+    for (tempo, step) in [((60.0, 170.0), false), ((90.0, 180.0), true), ((170.0, 60.0), false)] {
+        let mut song = song(&long_event(StretchMode::Raw), &src, tempo, step);
+        let mut clip = song.tracks[0].clips.remove(0);
+        (clip.id, clip.start_beat, clip.length_beats) = (7, 0.0, 1.0);
+        song.tracks[0].session_clips = vec![SessionClip { scene_id: 1, clip, launch: common::model::LaunchSettings::default() }];
+        // 段差 (5.3 拍目) は、折り返しと同じ buffer に落ちる。
+        for launch_beat in [0.0, 0.299, 0.29] {
+            let cell = RowPhase::Cell { clip_id: 7, launch_beat, loop_len: 1.0, cell_start_beat: 0.0, looping: true };
+            let mut player = Player::new(&song, &src);
+            player.edit_and_seek(&song, &src, 1.0, 0);
+            let mut out = Vec::new();
+            while player.playhead < 8.0 {
+                let row = RowTimeSource { head: cell, tail: cell, switch_frame: 1024, ..RowTimeSource::default() };
+                out.extend(player.next(&song, 1024, 0, Some(row)));
+            }
+            let silent = out.chunks(2).position(|c| c[1] == 0.0);
+            assert_eq!(silent, None, "{tempo:?} 段差 {step} 拍 {launch_beat}");
+        }
+    }
+}

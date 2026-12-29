@@ -192,6 +192,17 @@ impl RenderedEvent {
             || self.natural.is_some()
     }
 
+    /// 伸び縮みする配置で、1 拍あたりに進む source frame。
+    fn source_frames_per_beat(&self, source_sample_rate: u32) -> f64 {
+        let nominal_bpm = f64::from(self.nominal_bpm);
+        if nominal_bpm > 0.0 { f64::from(source_sample_rate) * 60.0 / nominal_bpm * self.stretch_ratio } else { 0.0 }
+    }
+
+    /// 鳴らした sample 数で進む所があるか (切れ目のある Slice は、スライスの中身だけ)。
+    fn counts_samples(&self) -> bool {
+        self.stretch_mode == StretchMode::Slice || self.plays_at_native_rate()
+    }
+
     /// 伸び縮みする Stretch が、`follow` 倍の速さで鳴っている間は元の速さとみなせるか。印のある event は、鳴る範囲の全体で
     /// 決めてある ([`Self::natural`])。
     fn is_at_original_speed(&self, follow: f64) -> bool {
@@ -1029,7 +1040,7 @@ pub fn render_audio_events<'p>(
         // beat-domain fade を区間の平均のテンポで sample 換算する (tempo 変化で
         // fade duration もスケールする)。 ランプの端は take の頭から数える。
         let ramps = FadeRamps::new(event, samples_per_beat);
-        let timeline = event.plays_at_native_rate().then_some(Timeline {
+        let timeline = event.counts_samples().then_some(Timeline {
             tempo: &renderer.tempo,
             origin: event.origin_beat + row.song_beat_offset,
             sample_rate,
@@ -1050,7 +1061,7 @@ pub fn render_audio_events<'p>(
         let (cursor, el_start) = place_take(state.repitch_accum, &span, render_seq);
         let beat_el = |el: u64| (el + beat_el_start).saturating_sub(el_start);
         // tape の読み始めを数える sample 数: 元の速さで鳴るなら鳴らした数、伸び縮みするなら拍から。
-        let anchor_el = |el: u64| if timeline.is_some() { el } else { beat_el(el) };
+        let anchor_el = |el: u64| if event.plays_at_native_rate() { el } else { beat_el(el) };
         // 伸び縮みする tape の速さは刻みごとに変わる。分割の片と分割前とで、同じ sample を同じ速さで進める。
         let follow_at = |el: u64| {
             let bpm = tempo.bpm_at(first_i as f64 + el.saturating_sub(el_start) as f64);
@@ -1066,6 +1077,7 @@ pub fn render_audio_events<'p>(
         // 変わらない。コードに追従する event は除く) か、pool 上限超過 / 配送待ちの degrade。 degrade した Stretch は
         // 下の tape 経路を **ピッチ比なし**の伸縮率で通るので、長さと拍同期は保たれ、
         // 伸縮率 1.0 近傍 (= 大多数) では正しい出力と一致する。
+        let src_frames_per_beat = event.source_frames_per_beat(buffer.sample_rate);
         let stretch_map = stretch_u_of(event, buffer.sample_rate, first_beat, el_start, samples_per_beat);
         // エンジンの `u` 座標系: Stretch は source 位置 (du = SR 比)、tape / slice は出力 sample (du = 1)。
         let at = if event.stretch_mode == StretchMode::Stretch {
@@ -1107,6 +1119,13 @@ pub fn render_audio_events<'p>(
             let (start, end) = (event.source_start_frames, event.source_end_frames);
             if event.stretch_mode == StretchMode::Slice {
                 let (onsets, frames) = (&event.onsets, buffer.frames);
+                // テンポが動く曲では、切れ目の拍から鳴らした sample 数で進む (`stretch_u_of` と同じ、拍の配置)。
+                let since = |onset: u64| {
+                    let t = timeline.as_ref().filter(|t| t.tempo.varies() && src_frames_per_beat > 0.0)?;
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let from = (t.elapsed(onset as f64 / src_frames_per_beat) + 1e-3).max(0.0) as u64;
+                    Some(el.saturating_sub(from))
+                };
                 // slice 配置にも clip 長 stretch + tempo 追従を合成 (instant)。
                 return slice_sample_at(
                     el,
@@ -1122,6 +1141,7 @@ pub fn render_audio_events<'p>(
                     onsets,
                     event.reversed,
                     position,
+                    since,
                 );
             }
             tape_sample_at(
@@ -1316,12 +1336,7 @@ fn stretch_u_of(
     el_start: u64,
     samples_per_beat: f64,
 ) -> impl Fn(u64) -> f64 + '_ {
-    let nominal_bpm = f64::from(event.nominal_bpm);
-    let src_frames_per_beat = if nominal_bpm > 0.0 {
-        f64::from(source_sample_rate) * 60.0 / nominal_bpm * event.stretch_ratio
-    } else {
-        0.0
-    };
+    let src_frames_per_beat = event.source_frames_per_beat(source_sample_rate);
     let warped = event.beat_markers.len() >= 2;
     move |el: u64| -> f64 {
         #[allow(clippy::cast_precision_loss)]
@@ -1478,6 +1493,8 @@ fn slice_sample_at(
     onsets: &[u64],
     reversed: bool,
     state: Option<&mut TapeCursor>,
+    // 切れ目 (source frame) から鳴らした sample 数。`None` = テンポが一定なので、`event_local` から求める。
+    timed: impl Fn(u64) -> Option<u64>,
 ) -> (f32, f32) {
     let source_len = source_end.saturating_sub(source_start);
     if source_len == 0 {
@@ -1524,12 +1541,13 @@ fn slice_sample_at(
     }
     // slice trigger 出力位置 (sample 単位): `onsets[i] / map_rate` の floor。
     // 整数化で 1 sample 単位の誤差。
-    let since = event_local.saturating_sub((onsets[count - 1] as f64 / map_rate) as u64);
+    let onset = onsets[count - 1];
+    let since = || timed(onset).unwrap_or_else(|| event_local.saturating_sub((onset as f64 / map_rate) as u64));
     // slice 内 elapsed。 出力上の sample 数に read_stride を掛けて source frame
     // へ写す (= slice 本体は native rate 再生、 移調時のみその比で速くなる)。
     let (slice_idx, slice_local) = match state {
         Some(state) => state.slice_elapsed(el, count - 1, since),
-        None => (count - 1, since),
+        None => (count - 1, since()),
     };
     let Some(&slice_source_start) = onsets.get(slice_idx) else {
         return (0.0, 0.0);

@@ -10,8 +10,11 @@
 
 use common::tempo_map::TempoMap;
 
-/// 鳴り続けているとみなすずれ (sample)。拍と sample の往復の丸めだけを許す。
-const CONTINUITY_SAMPLES: f64 = 1.0;
+/// 鳴り続けているとみなすずれ (sample)。拍と sample の往復の丸めだけを許す (1 sample 先に居る隣の片は、続きではない)。
+const CONTINUITY_SAMPLES: f64 = 0.5;
+
+/// 鳴っている間にテンポが編集されたとみなすずれ (sample)。
+const EDITED_SAMPLES: f64 = 1.0;
 
 /// セルの、同じずれ。セルの切れ目は buffer の頭のテンポで決めるので、テンポが動く buffer で撃つと、次の buffer の頭の拍が数 sample
 /// ずれて見える。
@@ -35,7 +38,7 @@ pub struct TapeCursor {
     next_on_timeline: f64,
     /// 最後に素材を読んだ sample (`u64::MAX` = まだ読んでいない)。エンジンは先読みするので `next_el` より先に居る。
     last_el: u64,
-    /// `last_el` で読んだ素材の位置 (tape)。
+    /// `last_el` で読んだ素材の位置 (tape)。スライスを読んだ後は、続きが無い (`NaN`)。
     pos: f64,
     /// 鳴っているスライスの番号と、その頭の sample。
     slice: (usize, u64),
@@ -128,20 +131,21 @@ impl TapeCursor {
 
     /// tape (Raw / Repitch) の素材の位置。続きなら `step` を足し、続きでなければ `anchor` から始める。
     pub(super) fn tape_pos(&mut self, el: u64, anchor: f64, step: f64) -> f64 {
-        self.pos = if self.reads_on(el) { self.pos + step } else { anchor };
+        self.pos = if self.reads_on(el) && !self.pos.is_nan() { self.pos + step } else { anchor };
         self.last_el = el;
         self.pos
     }
 
-    /// 鳴らすスライスと、その頭からの sample 数。`found` / `since` は拍から求めた番号と sample 数。
+    /// 鳴らすスライスと、その頭からの sample 数。`found` は拍から求めた番号、`since` はその頭からの sample 数。
     /// 続きなら数え続ける。拍の丸めで 1 つ前の番号に見えても戻らない。
-    pub(super) fn slice_elapsed(&mut self, el: u64, found: usize, since: u64) -> (usize, u64) {
+    pub(super) fn slice_elapsed(&mut self, el: u64, found: usize, since: impl Fn() -> u64) -> (usize, u64) {
         let (playing, from) = self.slice;
         let reads_on = self.reads_on(el);
-        self.last_el = el;
+        (self.last_el, self.pos) = (el, f64::NAN);
         if reads_on && (playing == found || playing == found + 1) {
             return (playing, el.wrapping_sub(from));
         }
+        let since = since();
         self.slice = (found, el.wrapping_sub(since));
         (found, since)
     }
@@ -160,7 +164,7 @@ pub(super) struct Timeline<'a> {
 }
 
 impl Timeline<'_> {
-    fn elapsed(&self, beat: f64) -> f64 {
+    pub(super) fn elapsed(&self, beat: f64) -> f64 {
         if !self.tempo.varies() {
             return beat * self.samples_per_beat;
         }
@@ -171,6 +175,11 @@ impl Timeline<'_> {
     /// 時間」が別の値になるので、突き合わせない。
     fn comparable(&self) -> bool {
         !(self.cell && self.tempo.varies())
+    }
+
+    /// `c` が最後に鳴らした後で、テンポが編集されたか。
+    fn edited_since(&self, c: &TapeCursor) -> bool {
+        self.comparable() && (self.elapsed(c.next_beat) - c.next_on_timeline).abs() > EDITED_SAMPLES
     }
 }
 
@@ -189,7 +198,7 @@ pub(super) struct TakeSpan<'a> {
     pub samples_per_beat: f64,
     /// セルか (曲の位置が戻っても、そのまま鳴り続ける)。
     pub cell: bool,
-    /// 元の速さで読む発音 (Raw / 印の無い Slice) だけが持つ。拍から位置が決まる発音の sample 数は、続きを見分ける
+    /// 元の速さで読む発音 (Raw と、スライスの中身) だけが持つ。拍から位置が決まる発音の sample 数は、続きを見分ける
     /// 目盛りでしかない。
     pub timeline: Option<Timeline<'a>>,
 }
@@ -202,7 +211,9 @@ fn is_recent(c: &TapeCursor, stamp: u64) -> bool {
 /// 重ねて鳴っている同じ発音の、`span` の頭での sample 数。
 fn beside(cursors: &[TapeCursor], span: &TakeSpan, stamp: u64) -> Option<u64> {
     let ahead = |c: &TapeCursor| (c.next_beat - span.beat) * span.samples_per_beat;
-    let c = cursors.iter().find(|c| c.key == span.key && is_recent(c, stamp) && ahead(c).abs() <= span.frames as f64 + 1.0)?;
+    let edited = |c: &TapeCursor| span.timeline.as_ref().is_some_and(|t| t.edited_since(c));
+    let near = |c: &TapeCursor| is_recent(c, stamp) && ahead(c).abs() <= span.frames as f64 + 1.0;
+    let c = cursors.iter().find(|c| c.key == span.key && near(c) && !edited(c))?;
     #[allow(clippy::cast_possible_truncation)]
     c.next_el.checked_add_signed(-(ahead(c).round() as i64))
 }
@@ -226,17 +237,12 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
         }
         _ => span.beat_el,
     };
-    let edited = |c: &TapeCursor| {
-        span.timeline
-            .as_ref()
-            .is_some_and(|t| t.comparable() && (t.elapsed(span.beat) - c.next_on_timeline).abs() > CONTINUITY_SAMPLES)
-    };
     let slack = if span.cell { CELL_CONTINUITY_SAMPLES } else { CONTINUITY_SAMPLES };
     let continues = |c: &TapeCursor| {
         c.key == span.key
             && is_recent(c, stamp)
             && (c.next_beat - span.beat).abs() * span.samples_per_beat <= slack
-            && !edited(c)
+            && !span.timeline.as_ref().is_some_and(|t| t.edited_since(c))
     };
     let pick = cursors
         .iter()
@@ -259,4 +265,34 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
     cursor.next_beat = span.beat + span.beats;
     cursor.next_on_timeline = span.timeline.as_ref().map_or(f64::NAN, |t| t.elapsed(cursor.next_beat));
     (pick, el_start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 重なりが buffer の端の 1 frame だけのとき、1 sample 先に居る隣の片を自分の続きと取り違えない。
+    #[test]
+    fn 重なりが_1_frame_でも隣の片の位置は取らない() {
+        let spb = 24_000.0;
+        let span = |el: u64, frames: usize| TakeSpan {
+            key: 1,
+            beat: el as f64 / spb,
+            beat_el: el,
+            frames,
+            beats: frames as f64 / spb,
+            samples_per_beat: spb,
+            cell: false,
+            timeline: None,
+        };
+        let mut pool = [TapeCursor::IDLE; 4];
+        // 前の片が 512 まで、後ろの片が 256 から 512 まで鳴り、次の buffer では前の片が 1 frame だけ残る。
+        for (el, frames, stamp) in [(0, 512, 1), (256, 256, 1)] {
+            place_take(&mut pool, &span(el, frames), stamp);
+        }
+        let (front, _) = place_take(&mut pool, &span(512, 1), 2);
+        let (back, el) = place_take(&mut pool, &span(512, 512), 2);
+        assert_ne!(front, back);
+        assert_eq!(el, 512);
+    }
 }

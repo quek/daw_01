@@ -156,7 +156,8 @@ pub fn render_row_audio<'p>(
             &mut track_r[a..b],
             // アレンジの拍は、曲の拍そのもの。
             if seg.cell_clip_id == 0 { playhead_beats + tempo.beats(f64::from(seg.start_frame), sample_rate) } else { seg.beat },
-            tempo.starting_at(seg.start_frame),
+            // 切れ目で終わるセルの区間は、切れ目を決めたのと同じ頭のテンポで進む (クリップの終わりが切れ目とずれると、間が無音になる)。
+            if seg.cell_clip_id != 0 && b < n { tempo.head_bpm().into() } else { tempo.starting_at(seg.start_frame) },
             sample_rate,
             seg_frames,
             seg_pitch,

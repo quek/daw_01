@@ -97,7 +97,7 @@ pub fn natural_shift(
     sample_rate: u32,
     source_start: u64,
 ) -> Option<f64> {
-    if sample_rate == 0 || tempo.is_modulated() || !(window.1 > window.0) {
+    if sample_rate == 0 || tempo.is_modulated() || window.0 >= window.1 {
         return None;
     }
     let slack = NATURAL_TOLERANCE_SECS * f64::from(sample_rate);
