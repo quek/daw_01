@@ -35,13 +35,15 @@ pub const fn cid(c: u8) -> TUID {
 
 pub struct FakeFactory {
     classes: Vec<FakeClass>,
+    /// 全 class の `subCategories`。
+    pub kinds: Cell<&'static str>,
     /// `setHostContext` で受けた context (呼ばれた順)。
     pub contexts: RefCell<Vec<Option<ComPtr<FUnknown>>>>,
 }
 
 impl FakeFactory {
     pub fn new(classes: Vec<FakeClass>) -> ComWrapper<Self> {
-        ComWrapper::new(Self { classes, contexts: RefCell::default() })
+        ComWrapper::new(Self { classes, kinds: Cell::new("Fx"), contexts: RefCell::default() })
     }
 }
 
@@ -89,8 +91,14 @@ impl IPluginFactoryTrait for FakeFactory {
 }
 
 impl IPluginFactory2Trait for FakeFactory {
-    unsafe fn getClassInfo2(&self, _index: int32, _info: *mut PClassInfo2) -> tresult {
-        kNotImplemented
+    unsafe fn getClassInfo2(&self, index: int32, info: *mut PClassInfo2) -> tresult {
+        let Some(c) = usize::try_from(index).ok().and_then(|i| self.classes.get(i)) else { return kInvalidArgument };
+        let info = unsafe { &mut *info };
+        info.cid = c.cid;
+        write_str(&mut info.category, c.category);
+        write_str(&mut info.name, c.name);
+        write_str(&mut info.subCategories, self.kinds.get());
+        kResultOk
     }
 }
 
@@ -121,6 +129,8 @@ pub struct Model {
     /// `setupProcessing` に届いた `processMode` と、`process()` の `processMode` が食い違った回数。
     pub modes: RefCell<Vec<int32>>,
     pub mode_mismatches: Cell<usize>,
+    /// `kOffline` の `setupProcessing` を断る。
+    pub refuses_offline: Cell<bool>,
     /// `setProcessing` に届いた値。
     pub processing: RefCell<Vec<bool>>,
     /// ホストから受けた `IComponentHandler`。
@@ -291,8 +301,9 @@ impl<I> IAudioProcessorTrait for Fake<I> {
     }
 
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
-        self.model.modes.borrow_mut().push(unsafe { (*setup).processMode });
-        kResultOk
+        let mode = unsafe { (*setup).processMode };
+        self.model.modes.borrow_mut().push(mode);
+        if self.model.refuses_offline.get() && mode != 0 { kResultFalse } else { kResultOk }
     }
 
     unsafe fn setProcessing(&self, state: TBool) -> tresult {

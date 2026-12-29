@@ -54,7 +54,7 @@ use crate::process_scaffold::{
 };
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
 use crate::vst3_host::{Vst3ComponentHandler, Vst3PlugFrame};
-use crate::vst3_parts::{Vst3Parts, select_audio_class, set_controller_state};
+use crate::vst3_parts::{Vst3Parts, is_realtime_only, select_audio_class, set_controller_state};
 use crate::gui_param_edits::{self, GuiParamEdits};
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{MAX_EDITS_PER_BUFFER, ParamFold, Vst3InParamChanges};
@@ -486,6 +486,8 @@ pub struct Vst3Plugin {
     controller_feed: Arc<ControllerFeed>,
     param_pool_overflowed: Arc<AtomicBool>,
     process_status_err: Arc<AtomicI32>,
+    /// 書き出しと伝えない: 実時間でしか動かないと名乗るか、`kOffline` を断った。
+    realtime_only: bool,
     /// 次の activate で渡す `processMode` と、いまの activate で渡した物。
     wanted_mode: i32,
     process_mode: Arc<AtomicI32>,
@@ -657,6 +659,7 @@ impl Vst3Plugin {
             controller_feed,
             param_pool_overflowed,
             process_status_err,
+            realtime_only: is_realtime_only(factory, &class_cid),
             wanted_mode: vst3_enums::PROCESS_REALTIME,
             process_mode,
             view: None,
@@ -1102,13 +1105,22 @@ impl LoadedPlugin for Vst3Plugin {
         }
 
         // 2. setupProcessing
-        let mut setup = ProcessSetup {
-            processMode: self.wanted_mode,
-            symbolicSampleSize: vst3_enums::SAMPLE_32,
-            maxSamplesPerBlock: max_frames as i32,
-            sampleRate: sample_rate,
+        let setup = |mode| {
+            let mut setup = ProcessSetup {
+                processMode: mode,
+                symbolicSampleSize: vst3_enums::SAMPLE_32,
+                maxSamplesPerBlock: max_frames as i32,
+                sampleRate: sample_rate,
+            };
+            unsafe { self.audio.setupProcessing(&mut setup) }
         };
-        let res = unsafe { self.audio.setupProcessing(&mut setup) };
+        let mut res = setup(self.wanted_mode);
+        if res != kResultOk && self.wanted_mode == vst3_enums::PROCESS_OFFLINE {
+            tracing::warn!(name = %self.name, res = format!("{res:#x}"), "書き出しの処理を断られたので、実時間の処理のまま描く");
+            self.realtime_only = true;
+            self.wanted_mode = vst3_enums::PROCESS_REALTIME;
+            res = setup(self.wanted_mode);
+        }
         anyhow::ensure!(
             res == kResultOk,
             "IAudioProcessor::setupProcessing -> {:#x}",
@@ -1210,8 +1222,8 @@ impl LoadedPlugin for Vst3Plugin {
 
     fn set_render_mode(&mut self, mode: RenderMode) -> bool {
         self.wanted_mode = match mode {
-            RenderMode::Realtime => vst3_enums::PROCESS_REALTIME,
-            RenderMode::Offline => vst3_enums::PROCESS_OFFLINE,
+            RenderMode::Offline if !self.realtime_only => vst3_enums::PROCESS_OFFLINE,
+            _ => vst3_enums::PROCESS_REALTIME,
         };
         self.active && self.process_mode.load(Ordering::Relaxed) != self.wanted_mode
     }
@@ -1224,8 +1236,10 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn query_tail(&self) -> TailLength {
-        // `ivstaudioprocessor.h`: `kNoTail` = 0、`kInfiniteTail` = `kMaxInt32u`。
+        // `ivstaudioprocessor.h`: `kNoTail` = 0、`kInfiniteTail` = `kMaxInt32u`。SDK と JUCE の既定の実装も 0 を返すので、
+        // 0 は「続かない」とも「答えない」とも取れる。
         match unsafe { self.audio.getTailSamples() } {
+            0 => TailLength::Unknown,
             u32::MAX => TailLength::Endless,
             frames => TailLength::Frames(frames),
         }

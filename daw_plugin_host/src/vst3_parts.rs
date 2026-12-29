@@ -12,7 +12,8 @@ use vst3::Steinberg::Vst::{
     IComponent, IComponentHandler, IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait,
 };
 use vst3::Steinberg::{
-    FUnknown, IBStream, IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, PClassInfo, TUID, kNotImplemented, kResultOk,
+    FUnknown, IBStream, IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2,
+    TUID, kNotImplemented, kResultOk,
 };
 use vst3::{ComPtr, ComWrapper, Interface};
 
@@ -41,6 +42,19 @@ pub fn select_audio_class(factory: &ComPtr<IPluginFactory>, target_id: &str) -> 
         }
     }
     selected.with_context(|| format!("no matching Audio Module Class (target_id = '{target_id}')"))
+}
+
+/// 実時間でしか動かないと名乗る class か (`ivstaudioprocessor.h` の `PlugType::kOnlyRealTime`)。
+pub fn is_realtime_only(factory: &ComPtr<IPluginFactory>, class_cid: &TUID) -> bool {
+    let Some(factory) = factory.cast::<IPluginFactory2>() else { return false };
+    (0..unsafe { factory.countClasses() }).any(|i| {
+        let mut info = std::mem::MaybeUninit::<PClassInfo2>::zeroed();
+        if unsafe { factory.getClassInfo2(i, info.as_mut_ptr()) } != kResultOk {
+            return false;
+        }
+        let info = unsafe { info.assume_init() };
+        info.cid == *class_cid && c_array_to_string(&info.subCategories).split('|').any(|kind| kind == "OnlyRT")
+    })
 }
 
 /// 開いた component と controller。落とすと、つないだ口を外して `terminate` する (ほかの参照が残っていてもよい)。

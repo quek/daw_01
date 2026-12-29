@@ -455,6 +455,45 @@ fn a_render_is_announced_through_setup_processing() {
     assert_eq!(model.mode_mismatches.get(), 0);
 }
 
+/// 書き出しの処理を断るプラグインは、実時間の処理のまま描いて鳴り続ける。断られるのは 1 度だけ。
+#[test]
+fn a_plugin_that_refuses_offline_keeps_playing_in_realtime() {
+    use crate::vst3_enums::{PROCESS_OFFLINE, PROCESS_REALTIME};
+    use common::protocol::RenderMode;
+    let model = Model::with_params(1);
+    model.refuses_offline.set(true);
+    let mut plugin = split_plugin(&model);
+    let mut render = |mode| {
+        plugin.stop_processing();
+        plugin.set_render_mode(mode);
+        plugin.deactivate();
+        plugin.activate(48_000.0, 1, 512).unwrap();
+        plugin.start_processing().unwrap();
+        process(&plugin, 64);
+        std::mem::take(&mut *model.modes.borrow_mut())
+    };
+    assert_eq!(render(RenderMode::Offline), [PROCESS_REALTIME, PROCESS_OFFLINE, PROCESS_REALTIME]);
+    assert_eq!(render(RenderMode::Offline), [PROCESS_REALTIME]);
+    assert_eq!(model.mode_mismatches.get(), 0);
+}
+
+/// 実時間でしか動かないと名乗るプラグインには、書き出しの処理を頼まない。
+#[test]
+fn a_realtime_only_plugin_is_never_asked_to_render_offline() {
+    let model = Model::with_params(1);
+    for (kinds, restarts) in [("Fx|Delay", true), ("Fx|OnlyRT", false)] {
+        let (dsp, ui) = (Rc::clone(&model), Rc::clone(&model));
+        let factory = FakeFactory::new(vec![
+            class(b'P', "Audio Module Class", move || FakeComponent::with_model(Some(cid(b'C')), &dsp, |_| None)),
+            class(b'C', "Component Controller Class", move || FakeController::with_model(None, &ui, |_| None)),
+        ]);
+        factory.kinds.set(kinds);
+        let mut plugin = load(&Vst3Module::from_factory(as_factory(&factory)));
+        plugin.activate(48_000.0, 1, 512).unwrap();
+        assert_eq!(plugin.set_render_mode(common::protocol::RenderMode::Offline), restarts, "{kinds}");
+    }
+}
+
 /// 響きの長さは、描く前の初期化のたびに聞き直す (つまみで変わる)。
 #[test]
 fn the_tail_length_is_asked_again_before_a_render() {
@@ -482,7 +521,9 @@ fn the_tail_length_is_asked_again_before_a_render() {
     assert_eq!(tails(&mut host, load), [TailLength::Frames(48_000)]);
     model.tail.set(u32::MAX);
     let reinit = PluginCommand::ReinitAllPlugins { project: Some(ProjectKey(1)), request: 1 };
-    assert_eq!(tails(&mut host, reinit), [TailLength::Endless]);
+    assert_eq!(tails(&mut host, reinit.clone()), [TailLength::Endless]);
+    model.tail.set(0);
+    assert_eq!(tails(&mut host, reinit), [TailLength::Unknown], "答えないプラグインも 0 を返す");
 }
 
 /// 休ませるときに 1 度だけ処理の終わりを知らせ、次の `process()` で始める。休んだまま止めても、2 度は知らせない。
