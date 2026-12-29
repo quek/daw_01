@@ -50,10 +50,12 @@ flake が用意するもの:
   nixpkgs のビルドは `--enable-gpl` (libx264 入り) — daw_01 自体が GPL-3.0-or-later なので結合できる (NOTICE)。
 - cargo-deny (`make audit` / `make license-check`)。
 - zenity (下の「ダイアログ」)。
+- PipeWire の JACK 互換の `libjack.so.0` の場所 (`DAW01_LIBJACK`。下の「プラグイン」)。
 
 `FFMPEG_BINDING_PATH` は shell に入った checkout を指す (別の worktree へ移ったら、そこで `nix develop` し直す)。
 daw_gui の exe は FFmpeg の置き場 (nix store) を rpath に焼くので、`nix-collect-garbage` で消えたら `cargo clean -p
 daw_gui` してビルドし直す (`nix develop` の dev shell は GC root にならない。direnv の方は `.direnv/` が GC root になる)。
+daw_plugin_host に焼いた libjack の場所も同じ。消えるとログに警告が出るので、`make build` し直す。
 
 ## 実行時の前提
 
@@ -113,6 +115,9 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
 - daw_plugin_host は libstdc++.so.6 を自分でリンクする (C++ は使っていない)。C++ 製のホストと同じく global scope に
   1 本置いておかないと、libstdc++ を内蔵したプラグイン (VCV Rack) の中で 2 本が混ざって落ちる
   (`daw_plugin_host/build.rs` の `link_libstdcxx`)。
+- daw_plugin_host は起動時に、PipeWire の JACK 互換の `libjack.so.0` を読んでおく。NixOS では既定の検索先に無く、探して
+  見つからないと落ちるプラグインがある (Renoise Redux)。場所は flake が `DAW01_LIBJACK` で渡し、ビルド時に exe へ焼く。
+  ホストからは JACK に接続しない (`daw_plugin_host/src/plugin_env.rs`)。
 - エディタ窓は X11 の top-level を daw_plugin_host の入れ子の compositor が受け、別の窓で開くときは本体の子 (xdg-foreign v2 の `set_parent_of`) にする。
   入れ子が落ちたら plugin_host は終わり、daw_gui は以後 `--editor-shell none` で起こし直す (再生は続く)。
   fcitx5 があれば私設の X へ橋渡しする (XIM を使うプラグインだけ日本語入力できる。JUCE / VSTGUI は不可)。

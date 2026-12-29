@@ -10,6 +10,11 @@ fn main() {
         panic!("lilv-0 (>= 0.24) が見つからない — `nix develop` の中でビルドする (flake.nix が lilv を渡す): {e}");
     }
     link_libstdcxx();
+    // 無くても動く (実行時にも警告する)。理由は `src/plugin_env.rs`。
+    println!("cargo:rerun-if-env-changed=DAW01_LIBJACK");
+    if std::env::var_os("DAW01_LIBJACK").is_none_or(|path| path.is_empty()) {
+        println!("cargo:warning=DAW01_LIBJACK が無い: libjack.so.0 を探すプラグイン (Renoise Redux) が落ちうる。`direnv exec . make build` でビルドし直す");
+    }
 }
 
 /// exe に libstdc++.so.6 をリンクし、プロセスの global scope に置く (`--no-as-needed`: 参照が無くても落とさせない)。
