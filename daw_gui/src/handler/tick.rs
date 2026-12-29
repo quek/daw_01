@@ -28,8 +28,8 @@ impl AppData {
         self.with_project(project, |app| {
             app.cur.transport.preroll_remaining = preroll;
             app.cur.recording.live = recording_live;
-            if recording_live {
-                app.settle_returned_rows();
+            if playing && app.cur.recording.requested {
+                app.sync_recorded_rows();
             }
             let stopped = app.cur.transport.is_playing && !playing;
             app.cur.transport.is_playing = playing;

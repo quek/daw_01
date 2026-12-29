@@ -38,8 +38,8 @@ pub fn request(cmd: &AudioCommand) -> Option<LaunchRequest> {
         AudioCommand::SwitchRowToArranger { track_id, lane_id, when, .. } => {
             LaunchRequest::RowToArranger { key: RowKey::lane(track_id, lane_id), when }
         }
-        AudioCommand::CancelReturnOnRecord { track_id, lane_id, .. } => {
-            LaunchRequest::CancelReturnOnRecord { key: RowKey::lane(track_id, lane_id) }
+        AudioCommand::SetRowRecording { track_id, recording, .. } => {
+            LaunchRequest::Recording { key: RowKey::track(track_id), recording }
         }
         AudioCommand::SwitchAllToArranger { .. } => LaunchRequest::AllToArranger,
         _ => return None,

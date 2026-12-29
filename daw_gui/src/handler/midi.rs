@@ -786,7 +786,6 @@ impl AppData {
         }
         self.cur.recording.requested = false;
         self.cur.recording.live = false;
-        self.cur.recording.rows_to_return.clear();
         // 読み込み待ちで預かった再生は、録音なしで走らせる (残すと、Rec が消えたまま後から録音が始まる)。
         self.cur.transport.pending_play_record = None;
         // 押しっぱなしのノートは、ここで長さを確定する。放置すると仮の長さ
@@ -809,6 +808,7 @@ impl AppData {
         }
         // engine 側の count-in と曲末 auto-stop の抑止を解除する。
         self.send_audio(AudioCommand::StopRecording { project: self.pk() });
+        self.end_recorded_rows();
         // 録音 take の undo bracket を閉じる。
         self.cur.song_doc.end_gesture(crate::state::GestureOwner::RecordingTake);
     }

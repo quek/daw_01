@@ -63,18 +63,29 @@ impl LauncherRuntime {
             .filter(|&i| self.rows.get(i).is_some_and(|r| r.key == key))
     }
 
-    /// 行 `key` へ録り始めた ([`RowRuntime::recorded`])。
-    pub(super) fn mark_recorded(&mut self, index: &SongIndex, key: RowKey) {
-        if let Some(idx) = self.row_idx(index, key) {
-            self.rows[idx].recorded = true;
+    /// 録音の始まりまで預かっている、行 `key` の [`LaunchRequest::Recording`] を捨てる。
+    pub(super) fn drop_waiting_recording(&mut self, key: RowKey) {
+        self.inbox.retain(|r| !matches!(r, LaunchRequest::Recording { key: k, .. } if *k == key));
+    }
+
+    /// 行 `key` をもう録らない。`Song` に書かれる前に返していた (録音は始まらなかった) なら、次の [`Self::sync_saved_rows`] で
+    /// `Song` の供給元へ戻す。戻り値 = 戻す行だったか。
+    pub(super) fn stop_recording(&mut self, key: RowKey) -> bool {
+        self.drop_waiting_recording(key);
+        let Some(row) = self.rows.iter_mut().find(|r| r.key == key) else { return false };
+        row.recorded = false;
+        let returned = row.phase == RowPhase::Arranger && row.queued.is_none() && row.seeded != RowPlayback::Arranger;
+        if returned {
+            row.seeded = RowPlayback::Arranger;
         }
+        returned
     }
 
     /// 毎 buffer、[`Self::update`] の前に: いま録っている行 ([`RowRuntime::recorded`]) を合わせる。トラックの行は、録音の開始に届いた
     /// 印を `recording` の間だけ残す。レーンの行は `lanes` (いま書いているレーン) にあるもの。録っていなければ、開始を待つ操作も捨てる。
     pub fn hold_recorded_rows(&mut self, song: &Song, index: &SongIndex, recording: bool, lanes: &RecordingLanes) {
         if !recording {
-            self.inbox.retain(|r| !r.waits_for_record());
+            self.inbox.retain(|r| !matches!(r, LaunchRequest::Recording { .. }));
         }
         for row in &mut self.rows {
             let RowKey { track_id, lane_id } = row.key;

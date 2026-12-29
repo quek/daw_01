@@ -51,7 +51,7 @@ impl ClipCarry {
     /// 上書きになる)。
     ///
     /// オートメーションは、一緒に運ぶ持ち主のクリップと重なる分を、そのクリップのシーンへ入れる (クリップの頭とセルの頭を
-    /// 揃える)。どのクリップとも重ならないものは、持ち主のクリップの後のシーンへ並べる。掴んだのがそれなら、指した所はそれ
+    /// 揃える)。どのクリップとも重ならないものは、持ち主のクリップの後のシーンへ並べる。クリップと一緒に運ぶとき、掴んだのがそれなら、指した所はそれ
     /// (と、同じ時間に重なるほかの行の物) に譲り、残りは全部の行で 1 つずつ後へ回る。
     #[must_use]
     pub(crate) fn plan(&self, app: &AppData, rows: &[ArrangementRowKey], target: (ArrangementRowKey, u32)) -> Landing<ClipToCellDrop> {
@@ -70,8 +70,9 @@ impl ClipCarry {
         let clips_of = |track: u32| sources.iter().map(|(s, _)| s).filter(move |s| s.from.row() == ArrangementRowKey::Track(track));
         let overlapped = |s: &Source| clips_of(track_of(s.from.row())).any(|c| spans_overlap(c.span, s.span));
         let is_lane = |s: &Source| matches!(s.from, ArrangementClipRef::Lane(_));
-        // 掴んだのが、持ち主のどのクリップとも重ならないオートメーションなら、その持ち主。
-        let alone = |s: &&Source| s.from == self.grabbed && is_lane(s) && !overlapped(s) && clips_of(track_of(s.from.row())).count() > 0;
+        // 掴んだのが、クリップと一緒に運ぶ、持ち主のどのクリップとも重ならないオートメーションなら、それ。
+        let with_clips = sources.iter().any(|(s, _)| !is_lane(s));
+        let alone = |s: &&Source| with_clips && s.from == self.grabbed && is_lane(s) && !overlapped(s);
         let lead = sources.iter().map(|(s, _)| s).find(alone).map(|s| s.span);
         // 行 1 本の並び: 掴んだ物と重なる最初の 1 つは指したシーン、ほかは `base` から順に。
         let number = |on_row: Vec<Source>, mut lead: Option<(f64, f64)>, base: usize| -> Vec<(Source, usize)> {

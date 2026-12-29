@@ -6,6 +6,7 @@
 //! - 書いている間にレーンを止める (Q)・消す・Undo すると、そこで録り終える。
 //! - 1 回の録音は、離した後の続きまで、掴んだ操作と同じ 1 undo step。
 //! - プレビューで絵を動かしたときは、録音モードに関わらず書く。停止中なら、プレイヘッドの点をその値にする。
+//! - カウントインの間は、曲の位置が止まっているので、停止中と同じに扱う。
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -270,7 +271,7 @@ impl AppData {
             return;
         };
         self.join_recording_step();
-        if self.cur.transport.is_playing
+        if self.cur.transport.song_advances()
             && !self.lost_its_place(key, &last)
             && let Some(value) = self.moved_value(key, &last)
         {
@@ -300,7 +301,7 @@ impl AppData {
     /// 掴んでいる `target` (`track_id` の面) へ値が届いた。つまみは、再生中はレーンの線の値を指して待っているので、置いて
     /// あった値と同じ値が届いても、いま鳴っている線の値と違えば動いている。
     pub(crate) fn recorded_value_arrived(&mut self, track_id: u32, target: &AutomationTarget) {
-        if self.cur.recording.param_recordings.values().all(|r| r.moved) || !self.cur.transport.is_playing {
+        if self.cur.recording.param_recordings.values().all(|r| r.moved) || !self.cur.transport.song_advances() {
             return;
         }
         let doc = &self.cur.song_doc;
@@ -343,7 +344,7 @@ impl AppData {
             RecordingMode::Touch => held.is_some(),
             RecordingMode::Latch | RecordingMode::Write => held.is_some() || moved,
         };
-        held == Some(&ParamSurface::VideoPreview) || (self.cur.transport.is_playing && by_mode)
+        held == Some(&ParamSurface::VideoPreview) || (self.cur.transport.song_advances() && by_mode)
     }
 
     /// `key` の動きを書くレーン (まだ無ければ `None`) と、その持ち主 (tempo / master fx の device は `song_lanes`、持ち主の
@@ -388,7 +389,7 @@ impl AppData {
             pass: None,
             ..last
         };
-        if !self.cur.transport.is_playing {
+        if !self.cur.transport.song_advances() {
             if changed {
                 self.set_key_at_playhead(key, here.rest.unwrap_or(value), (playhead, value));
             }
@@ -601,7 +602,7 @@ impl AppData {
 
     /// いまレーンへ書いているパラメータと、その値。この間、engine も画面もレーンの線でなくこの値を使う。
     pub(crate) fn values_being_recorded(&self) -> HashMap<RecordingKey, f64> {
-        if !self.cur.transport.is_playing {
+        if !self.cur.transport.song_advances() {
             return HashMap::new();
         }
         let recordings = &self.cur.recording.param_recordings;
@@ -719,6 +720,37 @@ mod tests {
         app.recordings_follow_seek(0.0);
         play(&mut app, (0.0, 1.0), |b| 0.8 - b * 0.3);
         assert_eq!(lane(&app).launcher, RowPlayback::LauncherStopped, "録っている間に人が変えた");
+    }
+
+    /// カウントインの間につまみを動かしても、レーンは作らず、書かず、アレンジへ返さない。明けてから動かした分は録る。
+    #[test]
+    fn カウントインの間は書かない() {
+        use common::model::RowPlayback;
+        for (mode, has_lane) in [RecordingMode::Touch, RecordingMode::Latch].into_iter().flat_map(|m| [(m, false), (m, true)]) {
+            let mut app = holding_the_fader(mode);
+            let track = app.cur.song_doc.song().tracks[0].id;
+            if has_lane {
+                app.edit_song(|song| {
+                    let lane = AutomationLane { launcher: RowPlayback::LauncherStopped, ..AutomationLane::new(volume(), at_height(0.5)) };
+                    song.push_lane(track, lane).unwrap();
+                });
+            }
+            let lanes = app.cur.song_doc.song().tracks[0].automation_lanes.clone();
+            app.cur.transport.preroll_remaining = 48_000;
+            for i in 0..10 {
+                app.handle_event(AppEvent::SetTrackVolume { track, amp: at_height(0.5 + f64::from(i) * 0.03) as f32 });
+                app.record_automation_tick(0.0);
+            }
+            fader(&mut app, false);
+            app.record_automation_tick(0.0);
+            assert_eq!(app.cur.song_doc.song().tracks[0].automation_lanes, lanes, "{mode:?} / レーン {has_lane}");
+            app.cur.transport.preroll_remaining = 0;
+            fader(&mut app, true);
+            app.record_automation_tick(0.0);
+            play(&mut app, (0.0, 1.0), |b| 0.3 + b * 0.3);
+            assert_eq!(lane(&app).launcher, RowPlayback::Arranger, "{mode:?} / レーン {has_lane}: 明けたら録る");
+            assert_eq!(lane(&app).clips.len(), 1);
+        }
     }
 
     /// 録った線の `beat` での高さ。

@@ -493,11 +493,15 @@ fn オートメーションは重なるクリップと同じシーンへ入る()
 #[test]
 fn 掴んだオートメーションと同じ拍の物は指したシーンに揃う() {
     let mut t = Table::open();
-    for far_clip in [false, true] {
+    for (far_clip, own_clip) in [(false, true), (true, true), (false, false), (true, false)] {
         t.reset();
         t.g.app.ui_prefs.automation_follows_clips = false;
         // T1 と T2 のクリップは拍 0 から 4、2 本のレーンは 8 から 12。`far_clip` なら T2 の 8 から 12 にもクリップがある。
+        // `own_clip` でなければ、掴むレーンの持ち主 (T1) にはクリップが無い (グループやマスターのレーンと同じ)。
         t.g.app.edit_song(|song| {
+            if !own_clip {
+                song.tracks.iter_mut().filter(|t| t.id == 1).for_each(|t| t.clips.clear());
+            }
             for track in song.tracks.iter_mut().filter(|t| t.id <= 2) {
                 track.automation_lanes[0].clips[0].start_beat = 8.0;
                 if far_clip && track.id == 2 {
@@ -525,7 +529,8 @@ fn 掴んだオートメーションと同じ拍の物は指したシーンに�
             after.iter().filter(|i| (i.0, i.1, i.3) == (false, row, tag)).map(|i| i.2).collect::<Vec<_>>()
         };
         let t2 = if far_clip { vec![0, 1] } else { vec![1] };
-        assert_eq!([L1, L2, T1, T2].map(scenes), [vec![0], vec![0], vec![1], t2], "後ろのクリップ {far_clip}");
+        let t1 = if own_clip { vec![1] } else { Vec::new() };
+        assert_eq!([L1, L2, T1, T2].map(scenes), [vec![0], vec![0], t1, t2], "後ろのクリップ {far_clip} / 持ち主のクリップ {own_clip}");
     }
 }
 

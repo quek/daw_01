@@ -496,8 +496,17 @@ pub enum ArrangerReturn {
     Quantized,
     /// 量子化を待たず今すぐ。
     Now,
-    /// アレンジへの録音が始まる所で、量子化を待たず。カウントインの間は預かり、録音が始まらなければ捨てる。
-    OnRecord,
+}
+
+/// トラックの行をアレンジへ録るか ([`AudioCommand::SetRowRecording`])。録っている間、行はフォローアクションでは動かない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::Decode)]
+pub enum RowRecording {
+    /// 録る。録音が始まる所 (もう始まっていれば今) で、量子化を待たずアレンジへ返す。始まらなければ返さない。
+    Return,
+    /// 録るが、アレンジへは返さない (録音の始まりを待つ間に、その行のセルを撃った)。
+    Stay,
+    /// 録らない。`Song` に書かれる前に engine だけが返していたら、`Song` の供給元へ戻す。
+    Off,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -868,8 +877,8 @@ pub enum AudioCommand {
     /// r.md #87: 1 行の主導権をアレンジへ返す
     /// ([`RowPlayback::Arranger`](crate::model::RowPlayback))。
     SwitchRowToArranger { project: ProjectKey, track_id: u32, lane_id: u32, when: ArrangerReturn },
-    /// [`ArrangerReturn::OnRecord`] で頼んだ行を、録音が始まる前に取り消す (カウントインの間に、その行のセルを撃った)。
-    CancelReturnOnRecord { project: ProjectKey, track_id: u32, lane_id: u32 },
+    /// トラックの行を、いまの録音でアレンジへ録るかを伝える。録音が終われば、どの行も録っていないことになる。
+    SetRowRecording { project: ProjectKey, track_id: u32, recording: RowRecording },
     /// r.md #87: 全行の主導権をアレンジへ返す。
     SwitchAllToArranger { project: ProjectKey },
     /// r.md #161: クリップと列のフォローアクションを全体で効かせるか (Live の Enable Follow Actions Globally)。
@@ -977,7 +986,7 @@ impl AudioCommand {
             | StopRow { project, .. }
             | StopAllRows { project, .. }
             | SwitchRowToArranger { project, .. }
-            | CancelReturnOnRecord { project, .. }
+            | SetRowRecording { project, .. }
             | SwitchAllToArranger { project }
             | SetFollowActionsEnabled { project, .. }
             | PreviewSequence { project, .. }

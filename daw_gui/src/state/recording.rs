@@ -73,6 +73,16 @@ pub struct DragAuditionState {
     pub held: Vec<HeldPreview>,
 }
 
+/// アレンジへ録っているトラック 1 本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordedRow {
+    pub track: u32,
+    /// オーディオ入力から録っている。書き先は録音の始まりに決まるので、待機を外しても録り続ける。
+    pub audio: bool,
+    /// 録音が始まったら、`Song` の行をアレンジへ返す (engine には頼んである)。
+    pub returning: bool,
+}
+
 pub struct RecordingState {
     /// Phase 4 (`docs/plan_automation.md` §6): automation recording mode。
     /// transport bar の 4 way toggle (Read / Touch / Latch / Write) で切替。
@@ -127,8 +137,8 @@ pub struct RecordingState {
     /// r.md #130: 値は移調込みで **送った鍵盤**。消音はこれを止める (弾いた pitch から移調し直すと、
     /// 押している間に移調が変わったとき別の鍵盤を止めにいく)。範囲外で送らなかった音は載せない。
     pub monitor_notes: std::collections::HashMap<(u32, u8), u8>,
-    /// カウントインが明けて録音が始まったら、アレンジへ返す行 (`AppData::return_rows_on_record`)。session-only。
-    pub rows_to_return: Vec<crate::event_launcher::LauncherRow>,
+    /// いまの録音でアレンジへ録るトラック (`AppData::sync_recorded_rows`)。session-only。
+    pub recorded_rows: Vec<RecordedRow>,
     /// Phase 7 B4 Step C (2026-05-13): count-in 開始前の metronome_enabled
     /// 状態 snapshot。 count-in 中だけ強制 ON にし、録音セッションのクローズで
     /// 元の値へ戻す (= user の「click off」 設定を尊重しつつ count-in 中は

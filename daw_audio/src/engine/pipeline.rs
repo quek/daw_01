@@ -346,7 +346,8 @@ impl ProjectRt {
         self.launcher.on_transport_jump(jumped - self.launcher.jumped_beats());
         self.pipe.rest = rest;
         self.mod_tick.request_locate();
-        if preroll > 0 {
+        // 録音をやめていれば、count-in もそこで終わり。
+        if preroll > 0 && self.shared.recording_requested.load(Ordering::Acquire) {
             self.shared.preroll_remaining_samples.store(preroll, Ordering::Release);
         }
         // 捨てたブロックで鳴り始めたかもしれない音を止める。
@@ -418,16 +419,19 @@ impl ProjectRt {
             }
             (true, PlaybackCommand::Stop) => {
                 self.playing = false;
-                if shared.preroll_remaining_samples.load(Ordering::Acquire) > 0 {
-                    // count-in で止めた: 先に計画した録音の頭で行を返していても、録音は始まっていない。`Song` へ戻す。
-                    self.launcher.arm_reseed();
-                }
                 self.pipe.priming = 0;
                 // count-in は「再生中」の一形態なので、止めたら一緒に捨てる。
                 shared.preroll_remaining_samples.store(0, Ordering::Release);
                 shared.preroll_total_samples.store(0, Ordering::Release);
             }
             _ => {}
+        }
+    }
+
+    /// ランチャーの操作を積む。
+    pub(super) fn push_launch(&mut self, req: crate::launcher::runtime::LaunchRequest) {
+        if self.launcher.push_request(req) {
+            self.rewind(true);
         }
     }
 

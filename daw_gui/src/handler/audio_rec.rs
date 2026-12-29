@@ -25,7 +25,6 @@ use common::model::{AudioSourceId, AudioSourcePath, InputRules, MonitorMode, Rec
 use common::protocol::AudioCommand;
 
 use crate::event_audio_rec::AudioRecEvent;
-use crate::event_launcher::LauncherRow;
 use crate::media_dest::{MediaDest, MediaPool};
 use crate::state::*;
 
@@ -223,10 +222,9 @@ impl AppData {
     /// 録るトラックは、録音の開始でアレンジへ返す。止まった所から始めるなら、続く `Play` と同じ `send_atomic` の中で呼ぶ
     /// (engine は、再生していない間に届いた「返す」を捨てる)。
     pub(crate) fn send_start_recording(&mut self, preroll_samples: u64) {
-        let mut tracks = self.midi_armed_track_ids();
-        tracks.extend(self.request_audio_takes());
+        let audio = self.request_audio_takes();
         self.send_audio(AudioCommand::StartRecording { project: self.pk(), preroll_samples });
-        self.return_rows_on_record(tracks.into_iter().map(LauncherRow::Track).collect(), preroll_samples > 0);
+        self.start_recorded_rows(audio);
     }
 
     /// 録音待機でオーディオ入力のトラックごとに WAV の書き先を決め、engine に録音を頼む。

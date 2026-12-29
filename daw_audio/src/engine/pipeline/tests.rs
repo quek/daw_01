@@ -1408,7 +1408,7 @@ fn count_in_から曲へクリックの間隔は変わらない() {
 /// 返さない。
 #[test]
 fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
-    use common::protocol::ArrangerReturn;
+    use common::protocol::RowRecording;
     let dir = bounce_temp_dir("pipeline_return_on_record");
     let mut song = bar_song(&dir, 120.0, &[], false);
     song.tracks[0].clips[0].start_beat = 0.0;
@@ -1420,28 +1420,32 @@ fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
         Record,
         Stop,
         PunchOut,
+        PunchOutLate,
         Cancel,
+        Disarm,
     }
     for runners in [None, Some(2)] {
-        for then in [Then::Record, Then::Stop, Then::PunchOut, Then::Cancel] {
+        for then in [Then::Record, Then::Stop, Then::PunchOut, Then::PunchOutLate, Then::Cancel, Then::Disarm] {
             let what = format!("{then:?} (runner {runners:?})");
             let mut p = player(&format!("return_{then:?}_{}", runners.is_some()), &dir, &song, &DeviceLatencies::new(), runners);
             p.run(4);
-            let row = (track_id, 0);
-            let returns = AudioCommand::SwitchRowToArranger {
-                project: KEY, track_id: row.0, lane_id: row.1, when: ArrangerReturn::OnRecord,
-            };
+            let row = |recording| AudioCommand::SetRowRecording { project: KEY, track_id, recording };
             for cmd in [
                 AudioCommand::BeginAtomic { project: KEY },
                 AudioCommand::StartRecording { project: KEY, preroll_samples: bar },
-                returns,
+                row(RowRecording::Return),
                 AudioCommand::Play { project: KEY },
                 AudioCommand::EndAtomic { project: KEY },
             ] {
                 (p.send)(cmd);
             }
-            // count-in の半分まで。止めるのは、先読みが録音の頭まで描き終えた終わり際。
-            let until = if then == Then::Stop { 2 * N as u64 } else { bar / 2 };
+            // count-in の半分まで。`Stop` と `PunchOutLate` は、先読みが録音の頭まで描き終えた、最後の 1 回か 2 回が残る所。
+            let late = matches!(then, Then::Stop | Then::PunchOutLate);
+            let until = match then {
+                Then::Stop => N as u64,
+                Then::PunchOutLate => 2 * N as u64,
+                _ => bar / 2,
+            };
             let mut out: Vec<f32> = Vec::new();
             while p.bridge.find_project(KEY).unwrap().preroll_remaining() == 0 {
                 p.run(1);
@@ -1449,20 +1453,28 @@ fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
             while p.bridge.find_project(KEY).unwrap().preroll_remaining() > until {
                 p.run(1);
             }
-            if then != Then::Stop {
+            if !late {
                 assert_eq!(p.project().launcher.rows().track_row(0).tail, crate::launcher::RowPhase::Silent, "{what}: count-in の間に返した");
             }
             match then {
                 Then::Record => {}
                 Then::Stop => (p.send)(AudioCommand::Stop { project: KEY }),
-                Then::PunchOut => (p.send)(AudioCommand::StopRecording { project: KEY }),
-                Then::Cancel => {
-                    (p.send)(AudioCommand::CancelReturnOnRecord { project: KEY, track_id: row.0, lane_id: row.1 });
-                }
+                Then::PunchOut | Then::PunchOutLate => (p.send)(AudioCommand::StopRecording { project: KEY }),
+                Then::Cancel => (p.send)(row(RowRecording::Stay)),
+                Then::Disarm => (p.send)(row(RowRecording::Off)),
+            }
+            if matches!(then, Then::PunchOut | Then::PunchOutLate) {
+                (p.send)(row(RowRecording::Off));
+            }
+            if then == Then::PunchOutLate {
+                // 描き溜めを捨てたので、count-in の残りも出ない (途中からの 1 回は、拍の頭でないクリックになる)。
+                p.run(2);
+                assert!(p.bridge.find_project(KEY).unwrap().playhead_samples() > 0, "{what}: count-in の続きへ戻った");
             }
             if then == Then::Stop {
-                p.run(8);
                 (p.send)(AudioCommand::StopRecording { project: KEY });
+                (p.send)(row(RowRecording::Off));
+                p.run(8);
                 (p.send)(AudioCommand::PlayContinue { project: KEY });
             }
             let mut last = 0;
@@ -1481,7 +1493,7 @@ fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
 #[test]
 fn 録っている行はシーンのフォローアクションに付いて行かない() {
     use common::model::{Clip, FollowAction, FollowActionKind, SessionClip};
-    use common::protocol::ArrangerReturn;
+    use common::protocol::RowRecording;
     let dir = bounce_temp_dir("pipeline_follow_while_recording");
     let mut song = bar_song(&dir, 120.0, &[], false);
     let other = song.alloc_track_id();
@@ -1513,7 +1525,7 @@ fn 録っている行はシーンのフォローアクションに付いて行�
         let record = |preroll_samples| {
             vec![
                 AudioCommand::StartRecording { project: KEY, preroll_samples },
-                AudioCommand::SwitchRowToArranger { project: KEY, track_id: recorded, lane_id: 0, when: ArrangerReturn::OnRecord },
+                AudioCommand::SetRowRecording { project: KEY, track_id: recorded, recording: RowRecording::Return },
             ]
         };
         if count_in {

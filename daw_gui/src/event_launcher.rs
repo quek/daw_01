@@ -301,8 +301,8 @@ pub enum LauncherAudioCommand {
     StopRow { row: LauncherRow, immediate: bool },
     StopAllRows { immediate: bool },
     SwitchRowToArranger { row: LauncherRow, when: common::protocol::ArrangerReturn },
-    /// カウントインの間に、録音の開始で返すはずの行のセルを撃った: 返すのをやめる。
-    CancelReturnOnRecord { row: LauncherRow },
+    /// トラックの行を、いまの録音でアレンジへ録るか。
+    SetRowRecording { track: u32, recording: common::protocol::RowRecording },
     SwitchAllToArranger,
 }
 
