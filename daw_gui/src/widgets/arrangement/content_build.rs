@@ -281,16 +281,7 @@ pub(super) fn build_one(
             if notes.is_empty() {
                 return None;
             }
-            let nd: Vec<MidiNoteDraw> = notes
-                .iter()
-                .map(|n| MidiNoteDraw {
-                    pitch: n.pitch,
-                    start_beat: n.start_beat,
-                    duration_beats: n.duration_beats,
-                    velocity: n.velocity,
-                    muted: n.muted,
-                })
-                .collect();
+            let nd = notes.iter().map(MidiNoteDraw::of).collect();
             Some(ClipContentDraw::Midi { notes: nd })
         }
     }

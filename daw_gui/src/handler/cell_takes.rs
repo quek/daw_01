@@ -27,8 +27,9 @@ pub enum TakePhase {
 /// 録音中のセルの見え方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellTakeView {
+    pub take: u64,
     pub phase: TakePhase,
-    /// 今が何小節目か (今押して終えたときのセルの長さ)。始まり待ちなら `None`。
+    /// 今が何小節目か (今押して終えたときのセルの長さ)。始まり待ちなら、カウントインの残りの小節数 (その間でなければ `None`)。
     pub bars: Option<u32>,
 }
 
@@ -459,7 +460,9 @@ impl AppData {
         let clip_id = take.clip.clip_id;
         let row = self.launcher_running_row(take.clip.track_id, 0).filter(|r| r.state == LAUNCHER_STATE_RECORDING && r.playing_clip_id == clip_id);
         if !take.started() && row.is_none() {
-            return CellTakeView { phase: TakePhase::Waiting, bars: None };
+            #[allow(clippy::cast_possible_truncation)]
+            let bars = self.count_in_remaining_bars().map(|bars| bars as u32);
+            return CellTakeView { take: take.id, phase: TakePhase::Waiting, bars };
         }
         let ends = take.active() && (take.finishing || row.is_some_and(|r| r.queued_clip_id == clip_id));
         let beat = match take.finished.as_ref().map(|f| f.end) {
@@ -468,7 +471,17 @@ impl AppData {
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let bars = bars_up_to(beat, self.take_bar()) as u32;
-        CellTakeView { phase: if ends { TakePhase::Finishing } else { TakePhase::Recording }, bars: Some(bars) }
+        CellTakeView { take: take.id, phase: if ends { TakePhase::Finishing } else { TakePhase::Recording }, bars: Some(bars) }
+    }
+
+    /// 予約中の標識を光らせる半拍か。カウントインの間はプレイヘッドが止まっているので、残りの拍で点滅させる。
+    #[must_use]
+    pub fn launcher_blink(&self) -> bool {
+        let transport = &self.cur.transport;
+        #[allow(clippy::cast_precision_loss)]
+        let count_in = (transport.preroll_remaining > 0)
+            .then(|| -(transport.preroll_remaining as f64) * self.take_bpm() / 60.0 / f64::from(self.ipc.sample_rate.max(1)));
+        count_in.or(transport.playhead_beat).is_none_or(|b| b.rem_euclid(1.0) < 0.5)
     }
 
     /// 録音でふさがっている場所の全部 (編集の閉包の中で引く用)。

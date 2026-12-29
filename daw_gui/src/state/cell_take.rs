@@ -250,7 +250,8 @@ impl CellTake {
 
     /// 1 拍のフレーム数。曲の基本のテンポ `bpm` のまま録れていればそのテンポで、録っている間に違うテンポで鳴ったら、録れた全体の
     /// 平均で決める (周の頭と終わりが合う)。
-    fn frames_per_beat(&self, audio: &TakeAudio, bpm: f64) -> f64 {
+    #[must_use]
+    pub fn frames_per_beat(&self, audio: &TakeAudio, bpm: f64) -> f64 {
         let rate = f64::from(audio.sample_rate);
         let steady = rate * 60.0 / bpm;
         #[allow(clippy::cast_precision_loss)]

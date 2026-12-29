@@ -8,8 +8,10 @@ use super::*;
 use daw_ui_core::color::composite_over;
 use daw_ui_core::theme::{Palette, contrast_ratio};
 
+use super::super::take_wave::{WaveMap, push_take_wave};
 use super::cell_curve::{cell_content_map, cell_line};
 use super::parts::*;
+use crate::handler::cell_takes::{CellTakeView, TakePhase};
 
 /// 中身 (波形 / ノート / 曲線 / 絵) と名前の置き方。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +128,67 @@ pub(crate) fn draw_filled_cell(
     // 1 行のセルは、枠を重ねると名前の高さが残らない: 名前と残り拍は枠の上に書く。
     if face.body == CellBody::BehindName {
         push_inline_name(hctx, face, d, cell, solid, label);
+    }
+}
+
+/// 録音中のセル (`docs/plan_session_cell_recording.md` §6.3)。始まり待ちは赤い枠と ● が点滅 (カウントインの間は残り小節数も)、録音中は
+/// 赤い地に、録れている波形かノートと ● と今の小節数、終わり待ちはその地が点滅。
+pub(crate) fn draw_take_cell(hctx: &mut HeavyCtx<'_, '_, AppData>, face: &CellFace<'_>, r: Rect, take: CellTakeView, touch: CellTouch) {
+    let (style, blink) = (face.style, face.blink);
+    let p = hctx.palette();
+    let waiting = take.phase == TakePhase::Waiting;
+    let bg = match take.phase {
+        TakePhase::Waiting => composite_over(p.control.with_alpha(0.25), face.ground),
+        TakePhase::Finishing if blink => composite_over(p.scrim, p.meter_red),
+        TakePhase::Recording | TakePhase::Finishing => p.meter_red,
+    };
+    // 面の上で沈まない赤 (枠と始まり待ちの ●)。点滅の暗い側も消し切らず、押せる場所を残す。
+    let red = p.adapt_on(bg, p.meter_red).with_alpha(if blink { 1.0 } else { 0.35 });
+    let ink = strong_ink(p, bg);
+    push_rounded(hctx, r, bg, if waiting { red } else { Color::TRANSPARENT }, CELL_RADIUS);
+    if !waiting {
+        take_content(hctx, face, r, take, bg);
+    }
+    let btn = layout::launch_button_rect(r, style);
+    let ind = bare_indicator(hctx.palette(), bg, touch.launch_hover, touch.held);
+    push_launch_hover_wash(hctx, touch, r, style, ind);
+    push_chip(hctx, btn, ind);
+    let dot = square_in(btn, (btn.w * 0.6).max(3.0));
+    push_rounded(hctx, dot, if waiting { red } else { ind.ink }, Color::TRANSPARENT, dot.w * 0.5);
+    let Some(bars) = take.bars else { return };
+    // 右下 (1 行ぶんの高さしか無ければ、上下の中央)。
+    let h = (COUNTDOWN_H + 4.0).min(r.h);
+    let label = Rect { x: r.x + 2.0, y: r.y + r.h - h, w: (r.w - 4.0).max(0.0), h };
+    push_countdown_inline(hctx, label, ink, &bars.to_string());
+}
+
+/// 録れている波形かノート。横幅いっぱいが今の小節の終わりまでなので、小節をまたぐたびに縮む。`bg` = 赤い地。
+fn take_content(hctx: &mut HeavyCtx<'_, '_, AppData>, face: &CellFace<'_>, r: Rect, view: CellTakeView, bg: Color) {
+    let inset = match face.body {
+        CellBody::BelowName => clip_content_inset_top(face.style),
+        CellBody::BehindName => 0.0,
+    };
+    let (Some(take), Some(bars)) = (face.app.cur.recording.cell_takes.get(view.take), view.bars) else { return };
+    if r.w <= 8.0 || r.h <= inset + 4.0 {
+        return;
+    }
+    let song = face.app.cur.song_doc.song();
+    let bpm = f64::from(song.bpm);
+    let area = Rect { x: r.x + 2.0, y: r.y + inset, w: (r.w - 4.0).max(1.0), h: r.h - inset };
+    let px_per_beat = f64::from(area.w) / (f64::from(bars) * common::model::beats_per_bar(song.time_sig));
+    if let Some(audio) = &take.audio {
+        let map = WaveMap { frame0: 0.0, frames_per_px: take.frames_per_beat(audio, bpm) / px_per_beat };
+        let ink = clip_ink_for(hctx.palette(), bg, face.ground);
+        push_take_wave(hctx, (ink, None), area, face.grid, map, &audio.peaks);
+    } else {
+        let now = take.beat_at(common::mono_time::now_ns(), bpm).unwrap_or(0.0).max(0.0);
+        let notes: Vec<_> = take.content(now, bpm).notes.iter().map(MidiNoteDraw::of).collect();
+        let map = ContentMap { origin_x: f64::from(area.x), px_per_beat };
+        draw_clip_midi_inner(hctx, r, &notes, map, bg, face.style, face.grid.x, inset);
+    }
+    if face.body == CellBody::BehindName {
+        let veil = veil_alpha(hctx.palette(), bg, strong_ink(hctx.palette(), bg)).max(if take.audio.is_some() { WAVEFORM_VEIL_ALPHA } else { 0.0 });
+        push_rounded(hctx, r, bg.with_alpha(veil), Color::TRANSPARENT, CELL_RADIUS);
     }
 }
 

@@ -14,7 +14,7 @@
 
 use super::*;
 
-use super::cell_face::{CellBody, CellDraw, CellFace, draw_filled_cell, queued_for_cell};
+use super::cell_face::{CellBody, CellDraw, CellFace, draw_filled_cell, draw_take_cell, queued_for_cell};
 use super::clip_carry::ClipCarry;
 use super::carry::ghost_style;
 use super::parts::*;
@@ -87,10 +87,7 @@ pub(crate) fn dispatch(
     let fb = LauncherFeedback {
         hover: f.hover_pos.and_then(|(x, y)| press::zone_at(f, x, y)),
         held: sessions.live_held_button,
-        blink: app
-            .cur.transport
-            .playhead_beat
-            .is_none_or(|b| b.rem_euclid(1.0) < 0.5),
+        blink: app.launcher_blink(),
     };
     let song = app.cur.song_doc.song();
     let cell_drag = sessions.live_cell_drag.as_ref().filter(|cd| cd.moved()).map(|cd| (cd, release::cell_landing(app, f, cd)));
@@ -431,6 +428,15 @@ fn row_cells(
     // `cell_drop_target` のファイル drop だけが `drop_cell_at` / `zone_at` の除外を
     // 素通りし、見えず撃てず鳴らないセルを作れてしまう。
     let takes_cells = layout::row_takes_cells(f, row.key);
+    let face = CellFace {
+        app,
+        tempo_map,
+        style: f.style,
+        grid: l.grid,
+        ground: f.style.bg,
+        blink: fb.blink,
+        body: CellBody::BelowName,
+    };
     for i in first..last {
         let r = layout::cell_rect(l, top, row.height, i);
         if r.x + r.w < l.grid.x || r.x > l.grid.x + l.grid.w {
@@ -460,21 +466,12 @@ fn row_cells(
                 queued: queued_for_cell(queued, cell.clip_id, is_playing),
                 selected: is_cell_selected(f, key),
             };
-            let face = CellFace {
-                app,
-                tempo_map,
-                style: f.style,
-                grid: l.grid,
-                ground: f.style.bg,
-                blink: fb.blink,
-                body: CellBody::BelowName,
-            };
             draw_filled_cell(hctx, &face, d, cell);
             continue;
         }
         let stripes = view.group.as_ref().and_then(|g| g.get(&key.scene_id)).is_some_and(|c| !c.stripes.is_empty());
         if let Some(take) = take.filter(|_| !stripes) {
-            push_take_cell(hctx, f.style, r, f.style.bg, take, fb.touch(key), fb.blink);
+            draw_take_cell(hctx, &face, r, take, fb.touch(key));
         } else if let Some(group) = &view.group {
             draw_group_cell(hctx, f, fb.touch(key), r, group.get(&key.scene_id), i);
         } else {
