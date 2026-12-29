@@ -92,7 +92,7 @@ pub(super) fn mirror_hover(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Launch
 }
 
 /// intent 1 件を `LauncherEvent` へ。`None` = このフレームでは何もしない。
-fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
+pub(super) fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
     Some(match intent {
         LauncherIntent::Launch { cell, immediate } => match cell_of(*cell) {
             Some(c) => LauncherEvent::LaunchCell { cell: c, pressed: true, immediate: *immediate },

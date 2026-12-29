@@ -153,6 +153,7 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
 /// press 振り分け本体。`claim.splitter` を立てたフレームは、以降の
 /// clip / ruler / header / automation 分岐が丸ごと止まる (既存のゲートをそのまま使う)。
 pub(crate) fn dispatch(
+    app: &AppData,
     ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
     hit: &PressHit,
@@ -164,7 +165,7 @@ pub(crate) fn dispatch(
     // (`Ui::pointer_blocked_by_modal_popup`)。メニューはポインタ位置から下へ開くので、
     // 項目は必ず anchor の外 = 帯の下の行のセルに重なる。ガードが無いと「削除」を
     // 選んだだけで無関係なセルが発火し (`ensure_transport_rolling` で再生まで始まる)、
-    // ▶ の外なら `cell_drag` が起動して選択がそのセルに置き換わる。
+    // ▶ の外なら掴み ([`carry`]) が起動して選択がそのセルに置き換わる。
     // アレンジ側の同種の口 (`press_lanes::range_zone` / `press_header::dispatch` /
     // `release.rs` のクリップ短クリック) と同じガード。
     if claim.splitter || ui.has_open_popups() {
@@ -180,7 +181,6 @@ pub(crate) fn dispatch(
     let hit_modifiers = daw_ui_platform::Modifiers { ctrl, shift, ..f.pointer.modifiers };
     let pane_w = f.launcher.pane.w;
     let col_w = f.launcher.col_w;
-    let selected = selected_cells(f);
     let state: &mut ArrangementState = ui.widget_state(f.wid);
     let s = &mut state.launcher;
     match zone {
@@ -255,67 +255,29 @@ pub(crate) fn dispatch(
             claim.session = true;
         }
         Zone::CellBody(cell) => {
-            // 掴んだセルが選択に含まれていれば選択全部を運ぶ (クリップの drag と同 idiom)。
-            let cells = if selected.contains(&cell) { selected } else { vec![cell] };
-            s.cell_drag = Some(CellDragSession {
-                primary: cell,
-                cells,
-                anchor_mouse: (px, py),
-                last_mouse: (px, py),
-                last_ctrl: ctrl,
-                last_shift: shift,
-                last_alt: alt,
-            });
+            let size = ((col_w - 2.0).max(8.0), f.view.track_row_h.max(8.0) - 4.0);
+            let grab = carry::Grab { owner: f.wid, pane: LauncherPane::Band, primary: cell, cells: grab_set(f, cell), size };
+            carry::grab(app.pk(), ui, grab);
             claim.session = true;
         }
     }
 }
 
-/// いま選択されているセル (このフレームの格子の上に居るものだけ)。
-///
-/// 照合先は **帯が自分で運んできた集合** ([`LauncherView::selected`]) 1 本
-/// (`draw::is_cell_selected` と同じ)。
-///
-/// **走査順は (行の表示順, 列の表示 index) で決定的**。`LauncherView::rows` と
-/// `LauncherRowView::cells` はどちらも `HashMap` なので、そこを走査順にすると
-/// 運ぶセルの並びがフレームごとに変わる。この並びは `CellDragSession::cells` を通って
-/// handler の `MoveCells` にそのまま渡り、**同じ行 / 列を通過する移動の適用順**を決める
-/// ので、非決定だと「同じ操作なのにセルが消えたり残ったりする」形で出る。
-/// 行を `f.rows` から引くので、畳んだグループの子など**このフレームの格子に居ない行**は
-/// 自然に落ちる (どのみち `release::row_index` が `None` にして運べない)。
-fn selected_cells(f: &ArrangementFrame<'_>) -> Vec<LauncherCellKey> {
-    let mut out = Vec::new();
-    for row in &f.rows {
-        let Some(view) = f.launcher_view.rows.get(&row.key) else {
-            continue;
-        };
-        for (index, scene) in f.launcher_view.scenes.iter().enumerate() {
-            let Some(cell) = view.cells.get(&scene.id) else {
-                continue;
-            };
-            #[allow(clippy::cast_possible_truncation)]
-            let key = LauncherCellKey {
-                row: row.key,
-                scene_index: index as u32,
-                scene_id: scene.id,
-                clip_id: cell.clip_id,
-            };
-            let hit = key.model_key().is_some_and(|k| f.launcher_view.selected.contains(&k));
-            if hit {
-                out.push(key);
-            }
-        }
-    }
-    out
+/// 帯で `cell` を掴んだときに運ぶセル ([`carry::grab_set`])。
+fn grab_set(f: &ArrangementFrame<'_>, cell: LauncherCellKey) -> Vec<LauncherCellKey> {
+    let view = f.launcher_view;
+    let clip_at = |row, scene_id| Some(view.rows.get(&row)?.cells.get(&scene_id)?.clip_id);
+    carry::grab_set(cell, f.rows.iter().map(|r| r.key), &view.scenes, clip_at, |k| view.selected.contains(&k))
 }
 
 /// 帯のカーソル形状。`cursor::apply` の **後**に呼び、帯の上にいるときと、帯のものをドラッグしている間だけ
 /// 上書きする (アレンジ側の判定を壊さない)。
 pub(crate) fn cursor(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
+    let carrying_cell = carry::current(ui).is_some();
     let (resizing, carrying) = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         let s = &state.launcher;
-        (s.pane_width_drag.is_some() || s.col_width_drag.is_some(), s.carrying())
+        (s.pane_width_drag.is_some() || s.col_width_drag.is_some(), carrying_cell || s.carrying_scene())
     };
     if resizing {
         ui.set_cursor(CursorIcon::EwResize);

@@ -113,7 +113,7 @@ pub(in crate::widgets::arrangement) fn build(
 }
 
 /// handler の行キー → widget の行キー (`view::launcher_bridge::row_of` の逆)。
-pub(super) fn arrangement_row_key(row: LauncherRow) -> ArrangementRowKey {
+pub(crate) fn arrangement_row_key(row: LauncherRow) -> ArrangementRowKey {
     match row {
         LauncherRow::Track(id) => ArrangementRowKey::Track(id),
         LauncherRow::Lane(k) => ArrangementRowKey::Lane(k),

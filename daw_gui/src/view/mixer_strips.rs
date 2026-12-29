@@ -262,6 +262,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     let strip_h = area.h - launcher_head - bar_h;
     // 格子と帯もストリップと同じ横スクロールに載せる (列がストリップと揃う)。
     let scroll_rect = Rect { x: scroll_x, y: area.y, w: scroll_w, h: area.h };
+    crate::widgets::arrangement::launcher::carry::begin_frame(app, ui);
     let mut lview = ml::build(app, &cols, area.h - bar_h);
     lview.handle = ml::boundary_rect(app, area);
     let grid_h = ml::grid_height(app);
@@ -328,7 +329,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
                     app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Mixer });
                 }));
             }
-            ml::draw_column(app, ui, &lview, MixerColumn { x, ..col }, area.y, head_clip);
+            ml::draw_column(app, ui, &lview, &cols, MixerColumn { x, ..col }, area.y, head_clip);
             let strip_rect = Rect { x, y: strip_y, w: STRIP_WIDTH, h: strip_h };
             // scroll_rect で clip して当たり判定 (はみ出した strip の不可視部分を除外)。
             if let Some((px, py)) = ptr
@@ -347,7 +348,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
             if col.x + col.w < scroll_x || col.x > scroll_x + scroll_w {
                 continue;
             }
-            ml::draw_column(app, ui, &lview, col, area.y, head_clip);
+            ml::draw_column(app, ui, &lview, &cols, col, area.y, head_clip);
             draw_lane_name(app, ui, col, name_band_y);
         }
     });
@@ -363,7 +364,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
             master_off.set(offset.0);
             for col in &cols.master {
                 let col = MixerColumn { x: master.x - offset.0 + col.x, ..*col };
-                ml::draw_column(app, ui, &lview, col, area.y, master_head);
+                ml::draw_column(app, ui, &lview, &cols, col, area.y, master_head);
                 draw_lane_name(app, ui, col, name_band_y);
             }
         });
@@ -377,7 +378,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     };
     let whole = ml::GridPlace { grid: scroll_rect, master, ..place };
     ml::mirror_pointer(app, ui, &lview, &cols, place, whole);
-    ml::finish_cell_drag(app, ui, &lview, &cols, place);
+    crate::view::mixer_cell_drag::land(ui, &lview, &cols, place);
     ml::draw_rings(app, ui, &lview, &cols, place);
     let scene_x = master.x + master.w;
     let scene_col = Rect { x: scene_x, y: area.y, w: area.x + area.w - scene_x, h: launcher_head };

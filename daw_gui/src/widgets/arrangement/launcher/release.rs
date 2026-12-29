@@ -86,48 +86,49 @@ fn commit_cell_drag(
     cd: &CellDragSession,
     response: &mut ArrangementResponse,
 ) {
-    let (mx, my) = cd.last_mouse;
-    let dx = mx - cd.anchor_mouse.0;
-    let dy = my - cd.anchor_mouse.1;
-    if dx.abs() + dy.abs() < CELL_DRAG_SLOP_PX {
-        // 短クリックは選択に格下げ (クリップの drag と同じ demote)。
-        response.launcher.intents.push(LauncherIntent::SelectCell {
-            cell: cd.primary,
-            additive: cd.last_ctrl && !cd.last_shift,
-            range: cd.last_shift,
-        });
+    if !cd.moved() {
+        // 短クリックは選択に格下げ (クリップの drag と同じ demote)。Mixer で掴んだものは Mixer が選ぶ。
+        if cd.pane == LauncherPane::Band {
+            let m = cd.modifiers();
+            response.launcher.intents.push(LauncherIntent::SelectCell { cell: cd.primary, additive: m.ctrl && !m.shift, range: m.shift });
+        }
         return;
     }
-    let mode = ClipCopyMode::from_modifiers(cd.last_ctrl, cd.last_shift);
-    if f.lanes.contains(mx, my) {
-        drop_to_arranger(f, cd, mode, response);
-        return;
-    }
-    if !f.launcher.collapsed && f.launcher.grid.contains(mx, my) {
-        drop_to_cells(f, cd, mode, response);
-    }
+    let mode = cd.mode();
+    let intent = match cell_landing(f, cd) {
+        CellLanding::Cells(moves) => LauncherIntent::MoveCells { moves, mode },
+        CellLanding::Arranger(drops) => LauncherIntent::DropCellsToArranger { drops, mode },
+        CellLanding::Nowhere => return,
+    };
+    response.launcher.intents.push(intent);
 }
 
-/// セルをアレンジのレーンへ運んだ。
-fn drop_to_arranger(
-    f: &ArrangementFrame<'_>,
-    cd: &CellDragSession,
-    mode: ClipCopyMode,
-    response: &mut ArrangementResponse,
-) {
-    let drops = plan_arranger_drops(f, cd);
-    if !drops.is_empty() {
-        response.launcher.intents.push(LauncherIntent::DropCellsToArranger { drops, mode });
+/// 運んでいるセルを今の位置で離したら、この面で起きること。見た目 (`draw::cell_ghosts`) と確定が同じこれを通る。
+pub(super) enum CellLanding {
+    /// 帯のセルへ。
+    Cells(Vec<LauncherCellMove>),
+    /// アレンジのレーンへ。
+    Arranger(Vec<CellToClipDrop>),
+    /// この面には落ちない。
+    Nowhere,
+}
+
+pub(super) fn cell_landing(f: &ArrangementFrame<'_>, cd: &CellDragSession) -> CellLanding {
+    let moves = plan_cell_moves(f, cd);
+    if !moves.is_empty() {
+        return CellLanding::Cells(moves);
     }
+    let drops = plan_arranger_drops(f, cd);
+    if drops.is_empty() { CellLanding::Nowhere } else { CellLanding::Arranger(drops) }
 }
 
 /// アレンジのレーンへ運んでいるセルの **着地先** (行 + スナップ済の開始拍)。
 ///
-/// r.md #123: [`plan_cell_moves`] と同じ理由で **`draw::drag_overlays` のプレビューと
-/// `drop_to_arranger` の確定がこの 1 本を通る** — ゴーストが乗っている拍にそのまま落ちる。
-/// ポインタがレーンの外なら空。同じ行のセルは、列の順に前の終わりから続けて並べる (重ねると後のものが前を上書きする)。
+/// r.md #123: ゴーストが乗っている拍にそのまま落ちる ([`cell_landing`])。ポインタがレーンの外なら空。種類の違う行と
+/// マスターの行に当たる分は運ばない。
+/// 同じ行のセルは、列の順に前の終わりから続けて並べる (重ねると後のものが前を上書きする)。
 #[must_use]
-pub(super) fn plan_arranger_drops(
+fn plan_arranger_drops(
     f: &ArrangementFrame<'_>,
     cd: &CellDragSession,
 ) -> Vec<CellToClipDrop> {
@@ -144,14 +145,16 @@ pub(super) fn plan_arranger_drops(
     let Some(anchor_idx) = row_index(f, cd.primary.row) else {
         return Vec::new();
     };
-    let start = arranger_drop_beat(f, mx, cd.last_alt);
+    let start = arranger_drop_beat(f, mx, cd.modifiers().alt);
     let mut cells: Vec<LauncherCellKey> = cd.cells.clone();
     cells.sort_by_key(|cell| cell.scene_index);
     let mut ends: Vec<(ArrangementRowKey, f64)> = Vec::new();
     let mut drops = Vec::with_capacity(cells.len());
     for cell in cells {
         let to = row_index(f, cell.row).and_then(|idx| shift_row(f, idx, base_idx, anchor_idx));
-        let Some(to_row) = to else { continue };
+        let Some(to_row) = to.filter(|&to| carry::same_kind(cell.row, to) && to != ArrangementRowKey::Track(MASTER_TRACK_ID)) else {
+            continue;
+        };
         let to_start_beat = ends.iter().rev().find(|(row, _)| *row == to_row).map_or(start, |(_, end)| *end);
         ends.push((to_row, to_start_beat + cell_len_beats(f, cell)));
         drops.push(CellToClipDrop { from: cell, to_row, to_start_beat });
@@ -171,53 +174,14 @@ pub(super) fn arranger_drop_beat(f: &ArrangementFrame<'_>, x: f32, alt: bool) ->
     f.view.snap.snap_beat(raw, alt, f.zoom_x_px_per_beat).max(0.0)
 }
 
-/// セルを別のセルへ運んだ (帯の中の移動 / 複製)。
-fn drop_to_cells(
-    f: &ArrangementFrame<'_>,
-    cd: &CellDragSession,
-    mode: ClipCopyMode,
-    response: &mut ArrangementResponse,
-) {
-    let moves = plan_cell_moves(f, cd);
-    if !moves.is_empty() {
-        response.launcher.intents.push(LauncherIntent::MoveCells { moves, mode });
-    }
-}
-
-/// 帯の中で運んでいるセルの **着地先**。
-///
-/// **`draw::drag_overlays` のプレビューと `drop_to_cells` の確定が同じこの 1 本を
-/// 通る**ので、ゴーストが乗っているスロットと実際に落ちるスロットが構造的に
-/// 一致する (別々に解くと、掴んだセルと落とし先の相対位置の計算がどこかでずれて
-/// 「見えている場所と違うところに落ちる」になる)。
-#[must_use]
-pub(super) fn plan_cell_moves(
-    f: &ArrangementFrame<'_>,
-    cd: &CellDragSession,
-) -> Vec<LauncherCellMove> {
+/// 運んでいるセルを帯の格子で離したときの着地先 ([`carry::plan_moves`])。
+fn plan_cell_moves(f: &ArrangementFrame<'_>, cd: &CellDragSession) -> Vec<LauncherCellMove> {
     let (mx, my) = cd.last_mouse;
     let Some(target) = layout::drop_cell_at(f, mx, my) else {
         return Vec::new();
     };
-    let Some(base_idx) = row_index(f, target.row) else {
-        return Vec::new();
-    };
-    let Some(anchor_idx) = row_index(f, cd.primary.row) else {
-        return Vec::new();
-    };
-    let col_delta = i64::from(target.scene_index) - i64::from(cd.primary.scene_index);
-    cd.cells
-        .iter()
-        .filter_map(|cell| {
-            let idx = row_index(f, cell.row)?;
-            let to_row = shift_row(f, idx, base_idx, anchor_idx)?;
-            let col = (i64::from(cell.scene_index) + col_delta).max(0);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let to_scene_index = col as u32;
-            Some(LauncherCellMove { from: *cell, to_row, to_scene_index })
-        })
-        .filter(|m| m.to_row != m.from.row || m.to_scene_index != m.from.scene_index)
-        .collect()
+    let rows: Vec<ArrangementRowKey> = f.rows.iter().map(|r| r.key).collect();
+    carry::plan_moves(cd, &rows, (target.row, target.scene_index), |row| layout::row_takes_cells(f, row))
 }
 
 // ============================================================
@@ -290,7 +254,7 @@ struct DropSource {
 
 /// アレンジから帯へ運んでいる (MIDI / オーディオ) クリップの **着地先**。
 ///
-/// `plan_cell_moves` と同じ理由でプレビューと確定が共有する 1 本
+/// プレビューと確定が共有する 1 本
 /// (`draw::drag_overlays` がこれを rect に直してゴーストを置く)。格子の外
 /// (停止列 / 返す列 / 見出し行) を指しているときは空 = 落ちる先が無いので
 /// ゴーストも出ない。

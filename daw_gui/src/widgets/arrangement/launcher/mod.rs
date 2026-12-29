@@ -29,6 +29,8 @@ use std::collections::{HashMap, HashSet};
 use common::model::{LauncherLayout, RowPlayback};
 
 use super::*;
+use crate::event_launcher::LauncherPane;
+use carry::CellDragSession;
 use scene_head::SceneDragSession;
 
 /// 未確定の矩形 (`Rect` は `Default` を持たない — 「原点にある 0x0」を暗黙の既定に
@@ -37,6 +39,8 @@ pub(super) const ZERO_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 
 /// セルのビューの組み立て (Mixer の格子も使う)。
 pub(crate) mod build;
+/// セルを掴んで運ぶ session。帯と Mixer の格子で 1 つを共有する。
+pub(crate) mod carry;
 /// セルの中身の写像と曲線。
 mod cell_curve;
 /// クリップのあるセルの描き方 (Mixer の格子も使う)。
@@ -640,23 +644,6 @@ pub(super) struct ColWidthDragSession {
     pub last_emitted_w: f32,
 }
 
-/// セルを掴んだ drag (ランチャー内の移動 / 複製 / アレンジへの持ち出し)。
-#[derive(Clone, Debug)]
-pub(super) struct CellDragSession {
-    /// 掴んだセル。
-    pub primary: LauncherCellKey,
-    /// 運ぶセル群 (掴んだセルが選択に含まれていれば選択全部、そうでなければ 1 つ)。
-    pub cells: Vec<LauncherCellKey>,
-    pub anchor_mouse: (f32, f32),
-    pub last_mouse: (f32, f32),
-    /// drag 中の最終 ctrl / shift (`ClipDragSession.last_ctrl` と同じ持ち回し方 —
-    /// release フレームで `pointer.modifiers` を生読みすると ModifiersChanged
-    /// 先行 race で修飾が落ちる)。
-    pub last_ctrl: bool,
-    pub last_shift: bool,
-    pub last_alt: bool,
-}
-
 /// 押している ▶。押している間の見た目に使う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LauncherButton {
@@ -671,7 +658,6 @@ pub(crate) struct LauncherState {
     pub(super) pane_width_drag: Option<PaneWidthDragSession>,
     pub(super) col_width_drag: Option<ColWidthDragSession>,
     pub(super) scene_drag: Option<SceneDragSession>,
-    pub(super) cell_drag: Option<CellDragSession>,
     /// 押しっぱなしのボタン。
     pub(super) held_button: Option<LauncherButton>,
     /// press / release が積んだ意図。`release::commit` が `ArrangementResponse` へ移す。
@@ -682,9 +668,9 @@ pub(crate) struct LauncherState {
 }
 
 impl LauncherState {
-    /// 帯から何か (シーンの見出し / セル) を運んでいるか。
-    pub(super) fn carrying(&self) -> bool {
-        self.scene_drag.is_some() || self.cell_drag.is_some()
+    /// 帯からシーンの見出しを運んでいるか (セルは [`carry::current`])。
+    pub(super) fn carrying_scene(&self) -> bool {
+        self.scene_drag.is_some()
     }
 }
 

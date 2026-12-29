@@ -93,7 +93,7 @@ pub fn head_height(app: &AppData) -> f32 {
 /// 1 フレーム分の見え方。
 pub struct View<'a> {
     pub(super) scenes: Vec<LauncherSceneView>,
-    cols: HashMap<LauncherRow, ColView>,
+    pub(super) cols: HashMap<LauncherRow, ColView>,
     /// 格子の最初に見えているシーンの位置。
     pub(super) first_row: usize,
     /// 描く行数 (段が格子より低いときは、一部でも見えている行まで)。
@@ -122,12 +122,12 @@ pub fn boundary_rect(app: &AppData, pane: Rect) -> Rect {
     Rect { x: pane.x, y: pane.y + grid_h - HANDLE_H * 0.5, w: pane.w, h: HANDLE_H }
 }
 
-struct ColView {
+pub(super) struct ColView {
     /// シーン id → セル (ランチャー帯と同じビュー)。
     cells: HashMap<u32, LauncherCellView>,
     live: LauncherRowLive,
     /// 自分のセルを持てる行か (純粋なグループトラックは持たない、`row_accepts_cells`)。
-    takes_cells: bool,
+    pub(super) takes_cells: bool,
     /// ランチャーが握れる行か (テンポ / 拍子のレーンは握れない)。止める ■ を出す条件で、純粋なグループにも出る。
     launchable: bool,
     /// 録音待機のトラックか (空セルの記号が ● になる)。
@@ -340,7 +340,7 @@ fn push_box(ui: &mut Ui<'_, AppData>, rect: Rect, fill: Color, border: Color, cl
 /// 列 1 本 (トラック / レーンの格子 + 常設の帯)。トラックとそのレーンの列はストリップの横スクロールの中から
 /// ストリップと同じ `x` で、マスターのレーンの列は [`draw_master_lanes`] から呼ぶ。
 /// `col.x` = 画面の左端、`top` = 格子の上端、`clip` = 格子と帯の見えている範囲 (シーンの列を除く)。
-pub fn draw_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col: MixerColumn, top: f32, clip: Rect) {
+pub fn draw_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, col: MixerColumn, top: f32, clip: Rect) {
     let Some(cv) = view.cols.get(&col.row) else {
         return;
     };
@@ -353,7 +353,7 @@ pub fn draw_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col
             #[allow(clippy::cast_precision_loss)]
             let y = top + (i - view.first_row) as f32 * CELL_H;
             let scene_id = view.scenes.get(i).map_or(0, |s| s.id);
-            draw_cell(app, ui, view, (row, cv), scene_id, i, Rect { x, y, w, h: CELL_H }, clip);
+            draw_cell(app, ui, view, columns, (row, cv), scene_id, i, Rect { x, y, w, h: CELL_H }, clip);
         }
     }
     let buttons_h = buttons_height(app);
@@ -372,6 +372,7 @@ fn draw_cell(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
     view: &View<'_>,
+    columns: &MixerColumns,
     (row, col): (LauncherRow, &ColView),
     scene_id: u32,
     scene_index: usize,
@@ -448,15 +449,7 @@ fn draw_cell(
     let immediate = ui.pointer().modifiers.alt;
     let play = LauncherEvent::LaunchCell { cell: key, pressed: true, immediate };
     press_launch(app, ui, play_id, launch, view.handle, play);
-    // 境目のつかみ代の上で押したなら、ドラッグを始めない (始まった後は掴んだまま続ける)。
-    let pointer = ui.pointer();
-    let on_handle = pointer.primary_just_pressed && pointer.pos.is_some_and(|(x, y)| view.handle.contains(x, y));
-    if !ui.has_open_popups()
-        && !on_handle
-        && let Some(d) = ui.take_drag_in_rect(("mixer_launcher_cell_drag", row, scene_index), body)
-    {
-        ui.widget_state::<CellDrag>(drag_wid()).active = Some((key, d));
-    }
+    crate::view::mixer_cell_drag::press(app, ui, view, columns, (row, scene_index, cell.clip_id), body);
     if !ui.has_open_popups() && ui.take_double_click_in_rect(above(body, view.handle)).is_some() {
         send(ui, LauncherEvent::OpenCellEditor(key));
     }
@@ -497,24 +490,7 @@ fn empty_cell_input(
     crate::view::launcher_bridge::cell_menu(app, ui, None, row, scene_index, r, crate::state::RenameSurface::Mixer);
 }
 
-/// このフレームに掴んでいるセル (掴んだセル, ドラッグ)。行き先は全部の列を描いた後で決める
-/// ([`finish_cell_drag`] — 列の位置はストリップの横スクロールの外で分かる)。
-#[derive(Default)]
-struct CellDrag {
-    active: Option<(LauncherCellKey, daw_ui_core::DragInfo)>,
-    /// ボタンを押していた最後のフレームの修飾キー。離したフレームはこちらを使う (Ctrl をボタンと同時に離しても、
-    /// Ctrl+クリックのまま。ランチャー帯の `update_sessions` と同じ)。
-    held_modifiers: daw_ui_platform::Modifiers,
-}
-
-fn drag_wid() -> WidgetId {
-    WidgetId::ROOT.child(b"mixer_launcher_cell_drag_state")
-}
-
-/// ドラッグをクリックと分ける移動量 (px、ランチャー帯の `CELL_DRAG_SLOP_PX` と同じ)。
-const DRAG_SLOP: f32 = 4.0;
-
-/// 格子の在り処 ([`finish_cell_drag`] / [`draw_rings`] が列の画面 x を解くのに使う)。
+/// 格子の在り処 (`view::mixer_cell_drag` / [`draw_rings`] が列の画面 x を解くのに使う)。
 #[derive(Clone, Copy)]
 pub struct GridPlace {
     /// 横スクロールの格子 (トラックとそのレーンの列) の見えている範囲。
@@ -541,23 +517,25 @@ impl GridPlace {
         None
     }
 
-    /// 画面の点 `(x, y)` にあるセルの位置と、その升目 (セルの間に隙間は無い)。
-    fn slot_at(self, view: &View<'_>, columns: &MixerColumns, x: f32, y: f32) -> Option<GridSlot> {
+    /// 行 (列) `row` の、上から `scene_index` 番目のセルの升目と、それを切る格子 (スクロールで隠れていても返す)。
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn rect_of(self, view: &View<'_>, columns: &MixerColumns, row: LauncherRow, scene_index: usize) -> Option<(Rect, Rect)> {
+        let at = |cols: &[MixerColumn]| cols.iter().find(|c| c.row == row).copied();
+        let (col, origin, clip) = match at(&columns.scrolled) {
+            Some(c) => (c, self.origin_x, self.grid),
+            None => (at(&columns.master)?, self.master_origin_x, self.master),
+        };
+        let y = clip.y + (scene_index as f32 - view.first_row as f32) * CELL_H;
+        Some((Rect { x: origin + col.x, y, w: col.w, h: CELL_H }, clip))
+    }
+
+    /// 画面の点 `(x, y)` にあるセルの位置 (セルの間に隙間は無い)。
+    pub(super) fn slot_at(self, view: &View<'_>, columns: &MixerColumns, x: f32, y: f32) -> Option<LauncherFocus> {
         let (col, clip) = self.column_at(columns, x, y)?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let line = ((y - clip.y) / CELL_H).floor().max(0.0) as usize;
-        #[allow(clippy::cast_precision_loss)]
-        let rect = Rect { x: col.x, y: clip.y + line as f32 * CELL_H, w: col.w, h: CELL_H };
-        Some(GridSlot { at: LauncherFocus { row: col.row, scene_index: view.first_row + line }, rect, clip })
+        Some(LauncherFocus { row: col.row, scene_index: view.first_row + line })
     }
-}
-
-/// [`GridPlace::slot_at`] の答え。
-struct GridSlot {
-    at: LauncherFocus,
-    rect: Rect,
-    /// 升目を切る格子 (見えている範囲)。
-    clip: Rect,
 }
 
 /// ポインタの下の列とセルを `AppData` へ移す (貼り付け先・`Ctrl+A`・矢印・`S`・同じ中身の強調が読む)。`whole` =
@@ -569,8 +547,8 @@ pub fn mirror_pointer(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, 
     // ランチャーが握れない行 (テンポ / 拍子のレーン) にセルは無い。
     let slot = on_cell
         .and_then(|(x, y)| place.slot_at(view, columns, x, y))
-        .filter(|s| view.cols.get(&s.at.row).is_some_and(|c| c.launchable));
-    crate::view::launcher_bridge::mirror_hover(app, ui, LauncherPane::Mixer, slot.map(|s| s.at));
+        .filter(|s| view.cols.get(&s.row).is_some_and(|c| c.launchable));
+    crate::view::launcher_bridge::mirror_hover(app, ui, LauncherPane::Mixer, slot);
     let column = pos
         .and_then(|(x, y)| whole.column_at(columns, x, y))
         .map(|(c, _)| c.row.track_id())
@@ -578,56 +556,6 @@ pub fn mirror_pointer(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, 
     if app.cur.peph.mixer_hovered_column != column {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.peph.mixer_hovered_column = column));
     }
-}
-
-/// 掴んでいるセルの行き先を決める: 動かさずに離した = 選ぶ、動かして離した = 運ぶ (ランチャー帯と同じ修飾:
-/// 素で移動 / Ctrl でリンク複製 / Ctrl+Shift で独立複製)。運んでいる間は行き先に枠を出す。行き先は
-/// 同じ種類の列 (トラックのセルはトラックの列、レーンのセルはレーンの列) で、セルを持てる列だけ
-/// (handler の `move_launcher_cells` も同じ規則で弾く。置けない列に枠を出すと「落とせそうに見えて何も起きない」)。
-pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, columns: &MixerColumns, place: GridPlace) {
-    let state = ui.widget_state::<CellDrag>(drag_wid());
-    let Some((from, d)) = state.active.take() else {
-        return;
-    };
-    let released = d.kind == daw_ui_core::DragKind::Released;
-    if !released {
-        state.held_modifiers = d.modifiers;
-    }
-    let held = state.held_modifiers;
-    if d.delta.0.hypot(d.delta.1) < DRAG_SLOP {
-        if released {
-            let modifier = SelectModifier::from_modifiers(held.shift, held.ctrl);
-            send(ui, LauncherEvent::SelectCell { cell: from, modifier, pane: LauncherPane::Mixer });
-        }
-        return;
-    }
-    let (x, y) = d.current;
-    let Some(GridSlot { at, rect: ghost, clip }) = place.slot_at(view, columns, x, y) else {
-        return;
-    };
-    let same_kind = crate::handler::launcher_cells::row_accepts(matches!(from, LauncherCellKey::Track(_)), at.row);
-    if !same_kind || !view.cols.get(&at.row).is_some_and(|c| c.takes_cells) {
-        return;
-    }
-    if !released {
-        ui.push_rect(RectCommand {
-            rect: ghost,
-            fill: Color::TRANSPARENT,
-            border: app.theme.core.accent_line_on(app.theme.core.panel),
-            border_width: 2.0,
-            radius: [3.0; 4],
-            clip_rect: Some(clip),
-        });
-        return;
-    }
-    let m = d.start_modifiers;
-    let mode = match (m.ctrl, m.shift) {
-        (true, true) => crate::event_launcher::LauncherDropMode::CopyIndependent,
-        (true, false) => crate::event_launcher::LauncherDropMode::CopyLinked,
-        _ => crate::event_launcher::LauncherDropMode::Move,
-    };
-    let moves = vec![crate::event_launcher::LauncherCellMove { from, to_row: at.row, to_scene_index: at.scene_index }];
-    send(ui, LauncherEvent::MoveCells { moves, mode });
 }
 
 /// ボタンの段の 1 列分: ■ (行を止める) と ▶| (アレンジへ返す) を半分ずつ。段はシーンと一緒にスクロールせず、格子と

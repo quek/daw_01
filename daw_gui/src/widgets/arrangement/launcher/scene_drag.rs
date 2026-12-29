@@ -4,7 +4,8 @@
 //! 同じ 1 本を通る — 見えているとおりに落ちる。
 
 use super::build::arrangement_row_key;
-use super::draw::{ghost_style, push_lane_ghosts};
+use super::carry::ghost_style;
+use super::draw::push_lane_ghosts;
 use super::*;
 
 use crate::handler::launcher_scene_drop::{SceneCellRun, scene_runs};
@@ -80,7 +81,7 @@ pub(super) fn overlay(
         SceneDrop::Click | SceneDrop::Nowhere => {}
         SceneDrop::Reorder(gap) => reorder_line(hctx, f, gap),
         SceneDrop::Arranger(start) => {
-            let (fill, border) = ghost_style(f, ClipCopyMode::from_modifiers(sd.last_ctrl, sd.last_shift));
+            let (fill, border) = ghost_style(f.style, ClipCopyMode::from_modifiers(sd.last_ctrl, sd.last_shift));
             let (shown, hidden) = lane_ghosts(f, &scene_runs(song, sd.scene_id, start), start);
             push_lane_ghosts(hctx, f, shown.into_iter(), (fill, border));
             // 見えない行に置かれる分は枠だけ (塗ると、その行にクリップが置かれるように見える)。

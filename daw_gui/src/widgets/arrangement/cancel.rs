@@ -93,7 +93,6 @@ pub(super) fn dispatch(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         state.section_drag = None;
         state.edge_scroll_press = None;
         state.launcher.scene_drag = None;
-        state.launcher.cell_drag = None;
         edits
     };
     if lost {

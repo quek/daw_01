@@ -1584,7 +1584,6 @@ impl ArrangementState {
             || self.launcher.pane_width_drag.is_some()
             || self.launcher.col_width_drag.is_some()
             || self.launcher.scene_drag.is_some()
-            || self.launcher.cell_drag.is_some()
     }
 }
 
