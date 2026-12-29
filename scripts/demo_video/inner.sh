@@ -195,7 +195,7 @@ vw "key f1"; sleep 4.0; shot help
 mark END
 capoff
 if [ "$REC" = 1 ]; then
-  rm -rf "$S/logs"; cp -r "$XDG_DATA_HOME/daw_01/logs" "$S/logs"
+  rm -rf "$S/logs"; cp -r "$XDG_DATA_HOME/daw_01/logs_check" "$S/logs"
   wait $pid
   kill -INT $wfr; sleep 3; kill -9 $wfr 2>/dev/null
   kill -INT $rec; wait $rec

@@ -110,7 +110,7 @@ pub struct Note {
     pub probability: Option<u8>,
     /// 複数クリップ同時表示でのノート毎の描画 / インタラクション属性。
     /// `NoteStyle::default()` (= `color: None` / 非 dim / 非 locked) のとき描画と hit-test は
-    /// 既存と完全一致するので、単一クリップ表示や examples は default のままで挙動が変わらない。
+    /// 既存と完全一致するので、単一クリップ表示は default のままで挙動が変わらない。
     pub style: NoteStyle,
 }
 
@@ -129,7 +129,7 @@ impl Note {
 /// 複数クリップ同時ピアノロール編集での、ノート毎の描画 / インタラクション属性。
 ///
 /// 既存 (単一クリップ) 挙動は `NoteStyle::default()` (全フィールド既定) で完全に再現されるため、
-/// 新フィールドを意識しない caller / examples は default を渡せばよい。
+/// 新フィールドを意識しない caller は default を渡せばよい。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NoteStyle {
     /// note の基底色。`Some(c)` = `c` を velocity で陰影付け (`shade_by_velocity`) して描画

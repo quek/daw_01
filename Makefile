@@ -8,21 +8,16 @@ BASH := $(shell command -v bash)
 
 .DEFAULT_GOAL := release
 
-# 実行に必要な 3 つの exe (= runtime product)。ui/crates/examples/* (daw-ui-example-*) は
-# 実行に不要なので build / run / release / run-release では作らない (FIXME #65)。examples も
-# コンパイル検証したい clippy / check は --workspace のまま残す。
+# 実行に必要な 3 つの exe (= runtime product)。clippy / check は全 crate を見るので --workspace のまま。
 RUN_PKGS := -p daw_gui -p daw_audio -p daw_plugin_host
 
 # `cargo test` は #[test] が 0 個の [[bin]] target でもビルド + リンクを必ず行う。
-# ui/crates/examples/* は winit/wgpu 一式に依存する手動デモで、#[test] を持つのは
-# sample_edit_ops のみ (他は自動テスト 0、check/clippy の --workspace が引き続き
-# コンパイル検証を担う)。実際にテストを持つ package だけを明示列挙する。
+# 実際にテストを持つ package だけを明示列挙する。
 # common / daw-ui-platform / daw-ui-renderer は RUN_PKGS には無いが実テストを持つので必須
 # (欠かすとカバレッジが静かに落ちる)。ara-sys は #[test] 0 個なので対象外。
 # 新規 member 追加/初めて #[test] を足すときはこの列挙も更新すること。
 TEST_PKG_NAMES := common daw_gui daw_audio daw_plugin_host editor_shell editor_wire \
-                  daw-ui-platform daw-ui-renderer daw-ui-core \
-                  daw-ui-example-sample-edit-ops
+                  daw-ui-platform daw-ui-renderer daw-ui-core
 TEST_PKGS := $(patsubst %,-p %,$(TEST_PKG_NAMES))
 TEST_PKGS_NO_GUI := $(patsubst %,-p %,$(filter-out daw_gui,$(TEST_PKG_NAMES)))
 
@@ -90,7 +85,7 @@ preflight-same-build:
 BACKGROUND := nice -n 10
 
 # daw_gui/script を有効化して --script 系 smoke テスト (required-features 宣言済み) も
-# 含めて全件回す。TEST_PKGS 以外 (#[test] 0 個の examples + ara-sys) はスキップする。
+# 含めて全件回す。TEST_PKGS 以外 (#[test] 0 個の ara-sys など) はスキップする。
 # build 依存は必須: script smoke は実物の daw_gui を spawn し、それが daw_audio /
 # daw_plugin_host を子プロセス起動する。`cargo test` はこれら runtime バイナリの
 # 生成を保証しない (テストハーネス版のみ) ので、クリーンな target では build なしだと

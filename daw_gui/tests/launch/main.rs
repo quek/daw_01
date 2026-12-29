@@ -10,6 +10,7 @@ mod wav;
 
 mod audio_device_smoke;
 mod audio_rec_smoke;
+mod check_logs;
 mod chord_follow_audio;
 mod chord_smoke;
 mod device_chain_smoke;

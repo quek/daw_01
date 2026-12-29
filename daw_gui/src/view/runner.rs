@@ -6,11 +6,6 @@
 //!   `App::on_event` 相当の処理 (= InputAccumulator への ingest と redraw 要求) を行う
 //! - background スレッドからの `AppEvent` (= `crate::app::AppEvent`) を user_event で受け、
 //!   AppData::handle_event に流して redraw 要求
-//!
-//! gui_01 の `winit_backend::run_app` を直接使わない理由: あちらは
-//! `EventLoop::<()>::new()` で user event を持たないため、background スレッド
-//! からのイベント注入ができない。daw_gui は IPC bridge / autosave / midi / playhead
-//! poll 等で多数の background スレッドからイベントを送るため独自に runner を持つ。
 
 use std::cell::RefCell;
 use std::rc::Rc;

@@ -19,7 +19,7 @@ UI ライブラリ (`ui/` = daw-ui、旧 gui_01) の使い方と罠は [ui/CLAUD
 ## Development Workflow
 
 **Makefile が SSoT。素の `cargo build --workspace` / `cargo test --workspace` は使わない**
-(examples まで毎回フルビルドする無駄が出る)。
+(使わない crate まで毎回フルビルドする無駄が出る)。
 
 ```bash
 make build          # 実行 3 exe をビルド (debug)
@@ -262,8 +262,8 @@ cargo run -p daw_gui -- --smoke-test daw_gui/tests/fixtures/smoke_test.mp4
 
 ## 参照プロジェクト
 
-- `ui/` — 自作 GUI ライブラリ daw-ui。API は crate doc-comments、サンプルは
-  `ui/crates/examples/`、設計正本は [ui/docs/plan.html](ui/docs/plan.html)。
+- `ui/` — 自作 GUI ライブラリ daw-ui。API は crate doc-comments、使い方の実例は
+  `daw_gui/src/view/`、設計正本は [ui/docs/plan.html](ui/docs/plan.html)。
 - `sing_like_coding` (作者ローカル) — 前作 Rust DAW。IPC / CLAP ホスト / オーディオエンジンの参照実装。
 - REAPER の VOICEVOX スクリプト (Lua、作者ローカル) — VOICEVOX API 統合の参照実装。
 - clap-host / clap-validator / nih-plug 等の clone 先は `.claude/skills/research-similar-impl/references.md`。

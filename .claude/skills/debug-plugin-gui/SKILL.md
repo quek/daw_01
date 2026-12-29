@@ -45,8 +45,8 @@ daw_gui  ◀─ PluginEvent::SlotGuiGeometry / SlotGuiClosed
 2. **窓をユーザーの画面に出さない**: 再現は `scripts/wl_headless.sh <command>` (私設の sway headless) の中で。撮影は `grim`。
    ただし compositor 固有の症状 (niri / GNOME / KDE) は headless では出ない。
 3. **出し先を替えて比べる**: 別の窓では正常で本体の中だけ壊れるなら `editor_wire` / `mirror.rs` / daw_gui の側。
-4. ログは `~/.local/share/daw_01/logs/daw_plugin_host.<日付>` と `daw_gui.<日付>`。起動直後の `XWM started` があるか、
-   `wl-shell exited` が無いかを先に見る。リサイズの詳細は `RUST_LOG=info,editor_resize=debug`。
+4. ログは `~/.local/share/daw_01/logs/daw_plugin_host.<日付>` と `daw_gui.<日付>` (`--script`・テストの起動は
+   隣の `logs_check/`)。起動直後の `XWM started` があるか、`wl-shell exited` が無いかを先に見る。リサイズの詳細は `RUST_LOG=info,editor_resize=debug`。
 5. 既存の検査は `make test-wayland`。
 
 ## 典型的な症状と切り分け

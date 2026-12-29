@@ -34,8 +34,8 @@ allowed-tools: Read, Grep, Glob, Bash
 - daw_audio / daw_plugin_host / `common` を変えたら **`make build`** で 3 exe を揃える
   (CLAUDE.md「ビルドと検証の区別」)。`cargo run -p daw_gui` は daw_gui しかビルドしないので、子 exe は
   古いまま動く (protocol = bincode derive 型が変わっていれば handshake / decode に失敗する)。
-- 素の `cargo build --workspace` は使わない (CLAUDE.md「Makefile が SSoT」。examples 等
-  テスト 0 個の crate まで毎回フルビルドして無駄に遅い)。1 crate に閉じるなら
+- 素の `cargo build --workspace` は使わない (CLAUDE.md「Makefile が SSoT」。使わない
+  crate まで毎回フルビルドして無駄に遅い)。1 crate に閉じるなら
   `cargo build -p <crate>` まで絞る。
 
 ### 2. 二重起動チェック
@@ -62,7 +62,8 @@ make run   # run_in_background: true。パイプを付けない
   `make build` (3 exe) → `target/debug/daw_gui` の起動、の順に回る。`--features script` 付きの起動 (§6) は feature が
   違うので、コードを変えるたびに daw_gui を別にビルドする。
 - ログの読み先は `~/.local/share/daw_01/logs/<daw_gui|daw_audio|daw_plugin_host>.YYYY-MM-DD`
-  (プロセスごとの日次ファイル。日付は UTC、ANSI 無し、同じ日の前回起動分も入っている)。
+  (プロセスごとの日次ファイル。日付は UTC、ANSI 無し、同じ日の前回起動分も入っている)。検証用の起動 (§6 の
+  `--script --gui`、`--smoke-test`、テスト) は隣の `logs_check/` に書く。
   background task の出力 (debug ビルドは子プロセスも同じ stdout に出る。ANSI 付き) も読める。
 
 ### 4. handshake / 起動確認

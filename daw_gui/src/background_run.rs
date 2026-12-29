@@ -13,6 +13,8 @@
 //! ([`detach_plugin_host_from_session`])。プラグインは読み込まれただけで窓やエラーのダイアログを出すことがある。プラグインの一覧の控えが
 //! 無くても自動では走査せず、頼まれて走査するときも環境変数で渡された場所だけを見る ([`common::plugin_db::SCAN_ONLY_ENV_PATHS`])。
 //!
+//! ログも人の起動と分け、3 プロセスとも `logs_check/` に書く ([`common::logging::log_dir`])。
+//!
 //! 人の起動と同じ形で本体の窓を検査するテストは `--background` で背景にする (実機の MIDI 機器も開かない)。負荷の計測や実機のデバイスの検査のように本番と同じ条件が要る起動は、`--realtime` で外す (`main.rs`)。
 
 /// 検証用の起動か ([`mark_verification`])。
