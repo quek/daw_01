@@ -509,7 +509,6 @@ impl AppData {
                     duration_beats: 0.05,
                     pitch,
                     velocity,
-                    lyric: None,
                     muted: false,
                     probability: common::model::FULL_NOTE_PROBABILITY,
                 });

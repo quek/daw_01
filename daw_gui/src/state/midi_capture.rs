@@ -217,7 +217,6 @@ pub fn build_clip_notes(state: &MidiCaptureState, win: CaptureWindow) -> Option<
                 duration_beats: (end_beat - start).max(1.0 / 64.0),
                 pitch: n.pitch,
                 velocity: n.velocity,
-                lyric: None,
                 muted: false,
                 probability: common::model::FULL_NOTE_PROBABILITY,
             });
@@ -232,7 +231,6 @@ pub fn build_clip_notes(state: &MidiCaptureState, win: CaptureWindow) -> Option<
                 duration_beats: (end - start).max(1.0 / 64.0),
                 pitch: n.pitch,
                 velocity: n.velocity,
-                lyric: None,
                 muted: false,
                 probability: common::model::FULL_NOTE_PROBABILITY,
             });

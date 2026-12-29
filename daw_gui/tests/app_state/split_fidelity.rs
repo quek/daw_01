@@ -158,7 +158,6 @@ fn 歌唱の片を動かしても隠れている前後のノートを歌わな�
         duration_beats: len,
         pitch: 64,
         velocity: 100,
-        lyric: None,
         muted: false,
         probability: 100,
     };

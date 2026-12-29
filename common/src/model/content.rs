@@ -1415,8 +1415,6 @@ pub struct Note {
     pub duration_beats: f64,
     pub pitch: u8,
     pub velocity: u8,
-    #[serde(skip)]
-    pub lyric: Option<String>,
     /// note 単位のミュート。`true` でこの note を再生・書き出しから除外し
     /// (歌唱 note も含む)、piano roll は dim + 斜線ハッチで「ミュート中」を表示する。`q`
     /// ショートカット (選択 note / カーソル直下 note を toggle) が読み書きする。linked clip は
@@ -1456,7 +1454,6 @@ impl Default for Note {
             duration_beats: 0.0,
             pitch: 0,
             velocity: 0,
-            lyric: None,
             muted: false,
             probability: FULL_NOTE_PROBABILITY,
         }

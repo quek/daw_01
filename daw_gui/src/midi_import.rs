@@ -757,7 +757,6 @@ fn build_parsed_tracks(raw: &RawTrack, basis: &TimeBasis<'_>) -> Vec<ParsedTrack
                         duration_beats: (basis.beat(r.off_tick) - start_beat).max(min_dur),
                         pitch: r.pitch.min(127),
                         velocity: r.velocity.min(127),
-                        lyric: None,
                         muted: false,
                         // SMF に発音確率は無い (r.md #163: 書き出しにも載せない)。
                         probability: common::model::FULL_NOTE_PROBABILITY,

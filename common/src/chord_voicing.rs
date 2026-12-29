@@ -268,7 +268,6 @@ impl Song {
                     duration_beats: c.len_beats,
                     pitch,
                     velocity: velocity.clamp(1, 127),
-                    lyric: None,
                     muted: false,
                     probability: crate::model::FULL_NOTE_PROBABILITY,
                 });

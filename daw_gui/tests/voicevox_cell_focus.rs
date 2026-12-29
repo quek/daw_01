@@ -48,7 +48,6 @@ fn sing_content(song: &mut common::model::Song, lyric: &str) -> common::model::C
                 duration_beats: 1.0,
                 pitch: 60,
                 velocity: 100,
-                lyric: None,
                 muted: false,
                 probability: 100,
             }],

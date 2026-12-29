@@ -35,7 +35,6 @@ fn note(id: u32, start: f64, len: f64, pitch: u8) -> Note {
         duration_beats: len,
         pitch,
         velocity: 90,
-        lyric: None,
         muted: false,
         probability: 100,
     }
