@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::wl_support;
 
-use crate::screen_export_support::{self, changed, run_script};
+use crate::screen_export_support::{self, changed, drawn, run_script};
 
 const FPS: usize = 30;
 
@@ -40,8 +40,7 @@ fn an_editor_moves_with_the_sound_in_the_exported_screen() {
     let _ = std::fs::write(out.join("log.txt"), &log);
 
     // 0〜3 秒はエディタが映るショット、3 秒からは映らないショット。
-    let all = frames(&out.join("shots.mp4"));
-    assert_eq!(all.len(), 4 * FPS);
+    let all = drawn(frames(&out.join("shots.mp4")), 4 * FPS, FPS);
     let bare = &all[3 * FPS + 5];
     for n in [0, FPS, 3 * FPS - 1] {
         let differs = changed(&all[n], bare);

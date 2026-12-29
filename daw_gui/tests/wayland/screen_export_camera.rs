@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::wl_support;
 
-use crate::screen_export_support::{self, run_script};
+use crate::screen_export_support::{self, drawn, run_script};
 
 const W: usize = 480;
 const H: usize = 270;
@@ -34,8 +34,7 @@ fn shots_drive_the_exported_screen() {
     let log = run_script("screen_export_camera.js", &[format!("out={}", out.display())], tmp.path());
     assert!(!log.contains("画面の寸法が落ち着かない"), "捨てフレームの上限に達した\n{log}");
 
-    let full = frames(&out.join("full.mp4"));
-    assert_eq!(full.len(), at(16.0));
+    let full = drawn(frames(&out.join("full.mp4")), at(16.0), FPS as usize);
     // カットは 4 拍ちょうどの 1 コマで終わる。前後のコマには途中の配置が映らない。
     let cut = at(4.0);
     let step: Vec<f64> = full.windows(2).map(|w| changed(&w[0], &w[1])).collect();
@@ -49,7 +48,7 @@ fn shots_drive_the_exported_screen() {
         let d = changed(&full[at(beat)], &tail[at(beat - 10.0)]);
         assert!(d < 0.03, "{beat} 拍の絵が書き出しの始点で変わる: {d}");
     }
-    assert_eq!(frames(&out.join("big.mp4")).len(), at(8.0));
+    drawn(frames(&out.join("big.mp4")), at(8.0), FPS as usize);
 
     // 保存されるのは手元の画面で、ショットは曲に入る。
     let saved: serde_json::Value =
@@ -88,9 +87,8 @@ fn meters_move_with_the_exported_sound() {
     let part = |x: usize, y: usize, w: usize, h: usize| {
         screen_export_support::frames(&out.join("a.mp4"), &format!("crop={w}:{h}:{x}:{y}"), w * h)
     };
-    let bar = part(406, 784, 4, 80);
+    let bar = drawn(part(406, 784, 4, 80), 120, 30);
     let height = |secs: f64| bar[(secs * 30.0) as usize].iter().filter(|v| **v > 150).count() / 4;
-    assert_eq!(bar.len(), 120);
     assert!(height(0.7) > 70 && height(2.7) > 70, "鳴っている: {} {}", height(0.7), height(2.7));
     assert!(height(1.3) < height(1.1) && height(1.9) < height(1.3), "鳴り終わると時間で下がる");
     // 0.9 秒で約 -23 dB (表示値と widget の 2 段の弾道)。目盛りの 6 割ほど。
@@ -112,7 +110,7 @@ fn fm4_moves_with_the_exported_sound() {
 
     // ラックの FM4 のエンベロープの図 (1600x1100 の絵の中の位置)。鍵盤を押しているのは 0.5〜1 秒。
     let view = screen_export_support::frames(&out.join("fm4.mp4"), "crop=322:86:20:824", 322 * 86);
-    assert_eq!(view.len(), 90);
+    let view = drawn(view, 90, 30);
     let moved = |from: f64, to: f64| {
         screen_export_support::changed(&view[(from * 30.0) as usize], &view[(to * 30.0) as usize])
     };
