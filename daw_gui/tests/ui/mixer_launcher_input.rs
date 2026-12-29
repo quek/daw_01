@@ -969,6 +969,58 @@ fn 帯のダブルクリックは格子に当たらない() {
     }
     g.click((strip.0 + 10.0, top + CELL_H * 1.5), Modifiers::default());
     assert_eq!(g.sent(), [(1, false)], "その後は止まる");
+
+    // 閉じる向き: 2 回目は、上がってきたストリップのどこにも当たらない。
+    #[allow(clippy::cast_precision_loss)]
+    for rows in 1..=8 {
+        for dx in [10.0, 30.0, 60.0] {
+            g.app.cur.view.look.mixer_launcher_open = true;
+            g.app.ui_prefs.mixer_launcher_rows = rows;
+            let strip = strip_tops(&g.frame(PointerFrame::default()))[0];
+            let pos = (strip.0 + dx, strip.1 - BAND_H * 0.5);
+            let before = (g.app.cur.song_doc.song().clone(), g.app.cur.selection.clone());
+            g.click(pos, Modifiers::default());
+            assert!(!g.app.cur.view.look.mixer_launcher_open, "前提: 帯で閉じる");
+            g.click(pos, Modifiers::default());
+            assert_eq!((g.app.cur.song_doc.song(), &g.app.cur.selection), (&before.0, &before.1), "{rows} 行 {dx}");
+            assert!(g.app.cur.peph.inline_rename.is_none(), "{rows} 行 {dx}");
+            // その後のクリックは普通に効く (名前 = 選択)。
+            g.frame(PointerFrame { pos: Some((1.0, 1.0)), ..PointerFrame::default() });
+        }
+    }
+}
+
+/// シーンを消して取り消すと、焦点は元のセルに戻る (Enter が隣の空セルの行を止めない)。
+#[test]
+fn シーンの削除の取り消しで焦点も戻る() {
+    let mut g = Grid::open();
+    g.click(g.at(2, 1, 40.0), Modifiers::default());
+    let delete = LauncherEvent::DeleteScenes(vec![1]);
+    g.app.handle_event(daw_gui::app::AppEvent::Launcher(delete));
+    assert_eq!(g.app.cur.launcher.focus.map(|f| f.scene_index), Some(0));
+    g.app.handle_event(daw_gui::app::AppEvent::Undo);
+    assert_eq!(g.app.launcher_focus().map(|f| f.scene_index), Some(1));
+    g.key_at((1.0, 1.0), PhysicalKey::Enter, Modifiers::default());
+    assert!(matches!(g.playback(2), RowPlayback::Launcher { .. }), "{:?}", g.playback(2));
+}
+
+/// アレンジのクリップを選ぶか範囲を引くと、シーンの選択は外れる。
+#[test]
+fn アレンジを選ぶとシーンの選択は外れる() {
+    for drag in [false, true] {
+        let mut g = Grid::open();
+        let (x, y) = with_arranger_clips(&mut g);
+        g.click(g.head(1), Modifiers::default());
+        assert_eq!(g.app.cur.selection.selected_scene_ids.len(), 1);
+        if drag {
+            // クリップの頭を避けて、下の方を引く。
+            g.carry((x + 20.0, y + 12.0), (x + 420.0, y + 12.0));
+        } else {
+            g.click((x + 20.0, y), Modifiers::default());
+        }
+        assert!(g.app.cur.selection.time.is_some(), "前提: アレンジを選んだ (範囲を引く: {drag})");
+        assert_eq!(g.app.cur.selection.selected_scene_ids, [0_u32; 0], "範囲を引く: {drag}");
+    }
 }
 
 /// まとめて運ぶとき、行き先が無くて残るセルの場所には、一緒に運んだ別のセルを置かない (置くと残ったセルが消える)。

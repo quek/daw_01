@@ -269,7 +269,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
     let wheel_x = ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
     let head = Rect { h: ml::fold_height(app), ..area };
-    if ml::band_double_click_on(ui, head) {
+    if ml::take_band_double_click(ui, area, head.h) {
         // 何も押せない (境目のつかみ代と同じ避け方)。
         lview.handle = head;
     }

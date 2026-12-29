@@ -169,6 +169,8 @@ impl AppData {
         if arrangement {
             self.cur.selection.selected_launcher_cells.clear();
             self.cur.selection.launcher_cell_anchor = None;
+            // シーンも (残すと、アレンジを選んだのにインスペクタがシーンの設定を出す)。
+            self.drop_scene_selection();
         }
     }
 

@@ -289,10 +289,18 @@ impl ScreenState {
     #[must_use]
     pub fn is_shown(&self, cur: &ProjectState) -> bool {
         self.look == cur.view.look
-            && self.selection == cur.selection
+            && self.shows_selection_of(&cur.selection)
             && self.audio_editor_clip == cur.peph.audio_editor_clip
             && self.automation_editor_clip == cur.peph.automation_editor_clip
             && self.pianoroll_focus_clip == cur.peph.pianoroll_focus_clip
+    }
+
+    /// 選択が `now` と同じに見えるか。最後に触った面 (`last_edit_select`、キーの宛先) は見た目でないので比べない。
+    fn shows_selection_of(&self, now: &SelectionState) -> bool {
+        let last_edit_select = now.last_edit_select;
+        self.selection == *now
+            || (self.selection.last_edit_select != last_edit_select
+                && SelectionState { last_edit_select, ..self.selection.clone() } == *now)
     }
 
     /// 画面へ書き戻す。[`Self::capture`] と対 (分解しているので、片方に足し忘れるとコンパイルで分かる)。

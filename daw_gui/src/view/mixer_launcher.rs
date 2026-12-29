@@ -656,8 +656,8 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col: &Col
     }
 }
 
-/// 帯で開閉した直後の、同じ場所のもう 1 回のクリック。段が上へ伸びられないと開いた格子がポインタの下へ来るので、
-/// ダブルクリックの 2 回目がセルに当たる。
+/// 帯で開閉した直後の、同じ場所のもう 1 回のクリック。段の上端が動かないと、開いた格子か、閉じて上がってきたストリップが
+/// ポインタの下へ来るので、ダブルクリックの 2 回目がセルやボタンに当たる。
 #[derive(Default, PartialEq)]
 enum BandToggle {
     #[default]
@@ -672,16 +672,24 @@ fn band_toggle_id() -> WidgetId {
     WidgetId::ROOT.child(b"mixer_launcher_band_toggle")
 }
 
-/// 開閉した直後の 2 回目のクリックが、格子とボタンの段 `head` に当たっている間 `true` (帯に当たった 2 回目は帯が受けて、
-/// もう一度開閉する)。列を描く前に、毎フレーム 1 回だけ呼ぶ。
+/// 開閉した直後の 2 回目のクリックを、押した時も離した時も Mixer の中の何にも渡さない (帯に当たった 2 回目は帯が受けて、
+/// もう一度開閉する)。その間 `true`。`area` = Mixer の面、`fold_h` = 帯より上の高さ。列を描く前に、毎フレーム 1 回だけ呼ぶ。
 #[must_use]
-pub fn band_double_click_on(ui: &mut Ui<'_, AppData>, head: Rect) -> bool {
+pub fn take_band_double_click(ui: &mut Ui<'_, AppData>, area: Rect, fold_h: f32) -> bool {
     let pointer = ui.pointer();
     let mut state = std::mem::take(ui.widget_state::<BandToggle>(band_toggle_id()));
     if state == BandToggle::Toggled && pointer.primary_just_pressed {
-        state = if ui.take_double_click_press_in_rect(head).is_some() { BandToggle::Taken } else { BandToggle::None };
+        let above = Rect { h: fold_h, ..area };
+        let below_y = area.y + fold_h + BAND_H;
+        let below = Rect { y: below_y, h: (area.y + area.h - below_y).max(0.0), ..area };
+        let second = [above, below].into_iter().any(|r| ui.take_double_click_press_in_rect(r).is_some());
+        state = if second { BandToggle::Taken } else { BandToggle::None };
     }
     let taken = state == BandToggle::Taken;
+    if taken && (pointer.primary_just_pressed || pointer.primary_just_released) {
+        let _ = ui.take_double_click_in_rect(area);
+        ui.consume_pointer_click();
+    }
     if !(taken && pointer.primary_just_released) {
         *ui.widget_state(band_toggle_id()) = state;
     }
