@@ -19,7 +19,7 @@
 //! undo step を積まない**ため (押すたびに履歴が伸びると undo が使い物にならない)。
 
 use common::model::{ClipKey, LaunchQuantize, RowPlayback, MASTER_TRACK_ID};
-use common::protocol::{ArrangerReturn, CellPress, RowRecording};
+use common::protocol::{ArrangerReturn, CellPress};
 
 use crate::event_launcher::{
     LauncherAudioCommand, LauncherCellKey, LauncherEvent, LauncherRow,
@@ -355,15 +355,8 @@ impl AppData {
     /// 行の主導権を書く。再生状態なので undo にも `*` にも入れない
     /// (`edit_playback`、計画書 §1.3)。戻り値 = 実際に書き換わったか。
     pub(super) fn set_row_playback(&mut self, row: LauncherRow, next: RowPlayback) -> bool {
-        // 録音の開始を待つ間に撃ったセルは、自動で返すのより優先する。
-        if let (LauncherRow::Track(track), RowPlayback::Launcher { .. }) = (row, next)
-            && let Some(r) = self.cur.recording.recorded_rows.iter_mut().find(|r| r.track == track && r.returning)
-        {
-            r.returning = false;
-            self.send_launcher_audio(LauncherAudioCommand::SetRowRecording { track, recording: RowRecording::Stay });
-        }
-        if let (LauncherRow::Track(track), RowPlayback::Launcher { .. }, true) = (row, next, self.cur.transport.waits_to_record()) {
-            self.cur.recording.fired_before_recording.push(track);
+        if let LauncherRow::Track(track) = row {
+            self.recorded_row_was_set(track, matches!(next, RowPlayback::Launcher { .. }));
         }
         self.edit_playback(|song| match row {
             LauncherRow::Track(id) => song.track_by_id_mut(id).is_some_and(|t| {

@@ -1143,6 +1143,41 @@ fn 読み込み待ちの間に撃ったセルも鳴らしたままにする() {
     assert_eq!(rows, [RowPlayback::Launcher { clip_id: 77 }, RowPlayback::Arranger]);
 }
 
+/// 録音の始まりを待つ間に撃ったセルを、始まる前に止めたら、行は録音の始まりでアレンジへ返る (録ったクリップが鳴る)。
+#[test]
+fn 待つ間に撃ってから止めた行は録音の始まりで返す() {
+    use common::model::{Clip, ClipContent, LaunchSettings, MidiContent, RowPlayback, SessionClip};
+    use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent, LauncherRow};
+    for loading in [true, false] {
+        let (mut app, mut audio_rx, _p) = build_app();
+        let track_id = arm_first_track(&mut app);
+        app.edit_song(|song| {
+            let scene_id = song.push_scene();
+            let content_id = song.alloc_content(ClipContent::Midi(MidiContent::default()), String::new());
+            let clip = Clip { id: 77, length_beats: 4.0, content_id, ..Clip::default() };
+            song.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+        });
+        app.handle_event(AppEvent::SetCountInBars(1));
+        if loading {
+            app.cur.pipc.pending_plugin_loads.insert(1, daw_gui::state::PendingLoad::undecided(1));
+        }
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        if !loading {
+            tick(&mut app, true, false, 0);
+        }
+        drain(&mut audio_rx);
+        let cell = LauncherCellKey::Track(common::model::ClipKey { track_id, clip_id: 77 });
+        app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }));
+        app.handle_event(AppEvent::Launcher(LauncherEvent::StopRow { row: LauncherRow::Track(track_id), immediate: false }));
+        app.cur.pipc.pending_plugin_loads.clear();
+        tick(&mut app, !loading, false, 0);
+        let sent = row_recordings(&drain(&mut audio_rx));
+        assert_eq!(sent.last(), Some(&(track_id, RowRecording::Return)), "読み込み待ち {loading}: {sent:?}");
+        tick(&mut app, true, true, 1_000);
+        assert_eq!(app.cur.song_doc.song().tracks[0].launcher, RowPlayback::Arranger, "読み込み待ち {loading}");
+    }
+}
+
 /// カウントインの間はどのセルもまだ鳴っていないので、前の再生で鳴っていた Toggle のセルを撃っても「もう一度押した」にならない。
 #[test]
 fn カウントインの間に撃った_toggle_のセルは鳴らす() {

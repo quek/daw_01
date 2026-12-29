@@ -36,6 +36,26 @@ impl AppData {
         self.set_recorded_tracks(Vec::new());
     }
 
+    /// トラックの行の主導権を書いた (`fires` = セルを撃った)。録音の開始を待つ間に撃ったセルは、自動で返すのより優先する。
+    /// 始まる前に止めたら (■・Gate の離し)、鳴らし続けるセルはもう無いので、やはり録音の始まりで返す。
+    pub(super) fn recorded_row_was_set(&mut self, track: u32, fires: bool) {
+        let waits = self.cur.transport.waits_to_record();
+        let recording = &mut self.cur.recording;
+        if waits {
+            recording.fired_before_recording.retain(|t| *t != track);
+            recording.fired_before_recording.extend(fires.then_some(track));
+        }
+        let live = recording.live;
+        if let Some(r) = recording.recorded_rows.iter_mut().find(|r| r.track == track)
+            && r.returning == fires
+            && (fires || !live)
+        {
+            r.returning = !fires;
+            let recording = if fires { RowRecording::Stay } else { RowRecording::Return };
+            self.send_launcher_audio(LauncherAudioCommand::SetRowRecording { track, recording });
+        }
+    }
+
     fn midi_recorded_tracks(&self) -> impl Iterator<Item = (u32, bool)> + use<> {
         self.midi_armed_track_ids().into_iter().map(|track| (track, false))
     }
