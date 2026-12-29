@@ -51,6 +51,7 @@ impl AppData {
         // ので、そもそも音は出せない)。読み込み待ちで開始を待っている書き出し / 解析も同じ。
         if let Some(reason) = self.offline_render_refuses_play() {
             self.ui_ephemeral.status_message = reason.into();
+            self.drop_unreserved_cell_takes();
             return PlayOutcome::Refused;
         }
         // プロジェクトロードの asset decode 中は音声がまだ揃って
@@ -97,14 +98,19 @@ impl AppData {
             PlayFrom::Continue => AudioCommand::PlayContinue { project: self.pk() },
             PlayFrom::Home => AudioCommand::Play { project: self.pk(), preroll_samples: request.count_in },
         };
-        if request.record {
+        let cell_takes = !self.unreserved_cell_takes().is_empty();
+        if request.record || cell_takes {
             // 録音の開始は Play より先に届ける必要がある (engine は届いた順に
             // 消費するので、逆順だと 1 バッファぶん曲が進んでから録音に入る)。 engine はこれで
             // 「録音中」を知り、曲末 auto-stop の抑止と `recording_live` の
             // publish を始める。オーディオ入力の録音の書き先も一緒に渡す (r.md #156)。
             self.send_atomic(|app| {
-                app.send_start_recording();
+                if request.record {
+                    app.send_start_recording();
+                }
                 app.send_audio(play);
+                // セルへの録音の予約も同じ括りで届ける (曲が進んでから届くと、最初の小節を逃す)。
+                app.reserve_cell_takes();
             });
         } else {
             // r.md #118: 停止位置からの再開はセッションのセルも頭出しせず続きから鳴らす
@@ -126,8 +132,13 @@ impl AppData {
 
     /// 読み込みが揃うまで再生を預かる。録音を預かっている間の再生 (Space・セルの発火) は、録音のまま待つ — 録音なしに
     /// 置き換えると、Rec が点いたまま何も録れない。
-    fn queue_play(&mut self, request: PlayRequest) {
+    fn queue_play(&mut self, mut request: PlayRequest) {
+        let takes = !self.unreserved_cell_takes().is_empty();
         let transport = &mut self.cur.transport;
+        if takes {
+            // セルへの録音も一緒に待っている: カウントインを落とさない。
+            request.count_in = request.count_in.max(transport.pending_play.map_or(0, |p| p.count_in));
+        }
         if request.record || !transport.waits_to_record() {
             transport.pending_play = Some(request);
         }
@@ -341,6 +352,7 @@ impl AppData {
     pub(crate) fn stop(&mut self) {
         self.cur.transport.pending_play = None;
         self.cur.transport.pending_play_cell_from = None;
+        self.drop_unreserved_cell_takes();
         self.end_param_recordings();
         self.send_audio(AudioCommand::Stop { project: self.pk() });
         self.close_recording_session();

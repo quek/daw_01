@@ -68,15 +68,16 @@ impl AppData {
     /// r.md #87: **ランチャーの binding が最優先で、当たったらノートを飲む**。
     /// パッドで撃ったノートがトラックの音源も鳴らしてしまうと、セルを 1 つ撃つ
     /// たびに余計な音が出る。Learn 待ちのときも同じくここで消費する。
-    pub(crate) fn handle_midi_note_on(&mut self, channel: u8, pitch: u8, velocity: u8) {
+    pub(crate) fn handle_midi_note_on(&mut self, channel: u8, pitch: u8, velocity: u8, at_ns: u64) {
         // 同じ演奏が 2 つの入力から届いたか (モニターと録音は、それぞれの台帳で 1 回に畳む)。
         let again = self.midi.held.get(&(channel, MidiBindInput::Note(pitch))).is_some_and(|h| !h.taken && h.press.project == self.cur.key);
-        if self.press_midi(channel, MidiBindInput::Note(pitch)) {
+        if self.press_midi(channel, MidiBindInput::Note(pitch), at_ns) {
             return;
         }
         // r.md #157: 弾いた和音をコードに (帯の録音 / ポップアップの Instrument Input)。
         self.chord_capture_note_on(pitch);
         self.monitor_note_on(pitch, velocity);
+        self.record_cell_note_on(&self.midi_armed_track_ids(), pitch, velocity, at_ns);
         if self.cur.recording.live {
             self.record_midi_note_on(pitch, velocity);
         } else if !again {
@@ -84,47 +85,48 @@ impl AppData {
         }
     }
 
-    pub(crate) fn handle_midi_note_off(&mut self, channel: u8, pitch: u8) {
-        self.release_midi(channel, MidiBindInput::Note(pitch));
+    pub(crate) fn handle_midi_note_off(&mut self, channel: u8, pitch: u8, at_ns: u64) {
+        self.release_midi(channel, MidiBindInput::Note(pitch), at_ns);
     }
 
     /// 鍵 / CC を押した。先にランチャーへ回し、受けたら `true`。
     ///
     /// 離しが届かないままもう一度押されたなら、前の押しはここで終わる。ただし、このタブで弾いている音を弾き直した
     /// だけなら続ける (同じ演奏が 2 つの入力から届くことがある。モニターと録音は 1 回に畳む)。
-    fn press_midi(&mut self, channel: u8, input: MidiBindInput) -> bool {
+    fn press_midi(&mut self, channel: u8, input: MidiBindInput, at_ns: u64) -> bool {
         let project = self.cur.key;
         let events = self.launcher_events_for(channel, input);
         let taken = events.is_some();
         let playing = self.midi.held.get(&(channel, input)).is_some_and(|h| !h.taken && h.press.project == project);
         if taken || !playing {
-            self.release_midi(channel, input);
+            self.release_midi(channel, input, at_ns);
         }
         let press = match (events, input) {
             (Some(events), _) => self.launch(events),
             (None, MidiBindInput::Note(pitch)) => HeldPress::note(project, pitch, true),
-            (None, MidiBindInput::ControlChange(_)) => HeldPress::launch(project, &[]),
+            (None, MidiBindInput::ControlChange(_)) => HeldPress::launcher(project, []),
         };
         self.midi.held.insert((channel, input), HeldMidi { taken, press });
         taken
     }
 
     /// 離した (押したのを見ていない入力なら何もしない)。ランチャーが受けた押しだったら `true`。
-    pub(crate) fn release_midi(&mut self, channel: u8, input: MidiBindInput) -> bool {
+    pub(crate) fn release_midi(&mut self, channel: u8, input: MidiBindInput, at_ns: u64) -> bool {
         let Some(HeldMidi { taken, press }) = self.midi.held.remove(&(channel, input)) else {
             return false;
         };
-        self.release(press);
+        self.release(press.released_at(at_ns));
         taken
     }
 
     /// 弾いた 1 音を終える: モニターを消し、録音中なら長さを確定する (MIDI 入力と仮想鍵盤の共通口)。
-    pub(crate) fn end_played_note(&mut self, pitch: u8, chord: bool) {
+    pub(crate) fn end_played_note(&mut self, pitch: u8, chord: bool, at_ns: u64) {
         if chord {
             // r.md #157: 弾いた和音は、全部の鍵が離れたところで確定する。
             self.chord_capture_note_off(pitch);
         }
         self.monitor_note_off(pitch);
+        self.cur.recording.cell_takes.note_off(pitch, at_ns);
         if self.cur.recording.live {
             self.record_midi_note_off(pitch);
         }
@@ -234,26 +236,27 @@ impl AppData {
         // ただし **パラメータの MIDI Learn 待ちのときは、ランチャーへ回さない** — 既存の
         // ランチャー割り当てがある CC を Learn に使うと、ここで消費されて
         // Learn が永久に完了しなくなる。
+        let at_ns = common::mono_time::now_ns();
         let input = MidiBindInput::ControlChange(controller);
         let launcher_learn = self.cur.launcher.learn_target.is_some();
         let pressed = value >= crate::midi::CC_PRESSED;
         let taken = if self.cur.recording.midi_learn_target.is_some() {
             // ここからはつまみ。押して撃ったものがあれば離し、上げたままなら次の値で撃たない。
-            self.release_midi(channel, input);
+            self.release_midi(channel, input, at_ns);
             if pressed {
-                let press = HeldPress::launch(self.cur.key, &[]);
+                let press = HeldPress::launcher(self.cur.key, []);
                 self.midi.held.insert((channel, input), HeldMidi { taken: false, press });
             }
             false
         } else if !pressed {
             // 撃った押しの離しは、つまみの値にしない (パッドを離すたびに、見えているタブのパラメータが 0 になる)。
             // Learn は押下だけを合図にする (離した側で bind すると、押した瞬間に何が起きたか分からない)。
-            self.release_midi(channel, input) || launcher_learn
+            self.release_midi(channel, input, at_ns) || launcher_learn
         } else if self.midi.held.contains_key(&(channel, input)) && !launcher_learn {
             // 押したまま値が動いただけ (途中でタブや曲を替えても)。毎回「押下」にすると `Toggle` が往復する。
             false
         } else {
-            self.press_midi(channel, input)
+            self.press_midi(channel, input, at_ns)
         };
         if taken {
             return;
@@ -415,7 +418,7 @@ impl AppData {
     /// 最中 (count-in / 読み込み待ち) の音を拾うと、意図しない位置にノートが置かれる。
     fn step_input_active(&self) -> bool {
         let (rec, transport) = (&self.cur.recording, &self.cur.transport);
-        let recording = rec.live || rec.requested || rec.ended_by_render;
+        let recording = rec.live || rec.requested || rec.ended_by_render || rec.cell_takes.any_active();
         rec.step_input && !recording && !transport.is_playing && transport.pending_play.is_none()
     }
 
@@ -462,6 +465,17 @@ impl AppData {
             let written = song.clip_by_key(target).and_then(|clip| song.clip_notes(clip).iter().find(|n| n.id == id));
             run.wrote(id, written.map_or(cursor + step, |n| n.start_beat + n.duration_beats));
             self.cur.recording.step_run = Some(run);
+        }
+    }
+
+    /// `tracks` のうち、セルへ録っているものに、時刻 `at_ns` に弾いた音を溜める (`docs/plan_session_cell_recording.md` §6.1)。
+    /// 書く音程はモニターと同じ口で寄せる。
+    pub(crate) fn record_cell_note_on(&mut self, tracks: &[u32], played: u8, velocity: u8, at_ns: u64) {
+        for &track in tracks {
+            if self.cur.recording.cell_takes.records_track(track) {
+                let pitch = self.live_input_key(track, played);
+                self.cur.recording.cell_takes.note_on(track, played, pitch, velocity, at_ns);
+            }
         }
     }
 
@@ -705,14 +719,7 @@ impl AppData {
             // パンチイン: 走っているものに乗るだけ。
             self.send_start_recording();
         } else {
-            let count_in = self.count_in_samples();
-            if count_in > 0 && !self.cur.transport.metronome_enabled {
-                // count-in 強制 ON。 既存 SetMetronomeEnabled handler を
-                // 呼び出して audio engine への IPC 送信もまとめて。
-                // 元の状態は録音セッションのクローズで戻す (強制 ON したときだけ)。
-                self.cur.recording.metronome_enabled_pre_recording = Some(false);
-                self.handle_event(AppEvent::SetMetronomeEnabled(true));
-            }
+            let count_in = self.arm_count_in();
             // `StartRecording` + `Play` の送信は start_transport が順序込みで行う。
             let request = PlayRequest { from: PlayFrom::Home, record: true, count_in };
             if self.start_transport(request) == PlayOutcome::Refused {
@@ -730,6 +737,17 @@ impl AppData {
         // note-on / note-off の song 編集が別々の step になり、8 音録ると
         // Ctrl+Z を 16 回押すことになる。 take の最中に触ったツマミ / 数値欄 / 色の bracket は take の step に入る。
         self.cur.song_doc.begin_gesture(crate::state::GestureOwner::RecordingTake);
+    }
+
+    /// 停止中に録音を始めるときの count-in の長さ (samples、0 = 無し)。あるなら、数えるのが聞こえるようにメトロノームを点ける
+    /// (消えていたときだけ。元に戻すのは [`Self::restore_metronome`])。上部の Rec とセルへの録音が共有する。
+    pub(crate) fn arm_count_in(&mut self) -> u64 {
+        let count_in = self.count_in_samples();
+        if count_in > 0 && !self.cur.transport.metronome_enabled {
+            self.cur.recording.metronome_enabled_pre_recording = Some(false);
+            self.handle_event(AppEvent::SetMetronomeEnabled(true));
+        }
+        count_in
     }
 
     /// count-in の長さ (samples)。 0 = count-in 無し。
@@ -769,7 +787,7 @@ impl AppData {
     }
 
     /// count-in のために点けたメトロノームを元へ戻す (点けていなければ何もしない)。
-    fn restore_metronome(&mut self) {
+    pub(crate) fn restore_metronome(&mut self) {
         if let Some(prev) = self.cur.recording.metronome_enabled_pre_recording.take()
             && prev != self.cur.transport.metronome_enabled
         {
@@ -791,7 +809,7 @@ impl AppData {
         self.cur.recording.fired_before_recording.clear();
         // 読み込み待ちで預かった再生は、録音なしで走らせる (残すと、Rec が消えたまま後から録音が始まる)。
         if let Some(play) = &mut self.cur.transport.pending_play {
-            (play.record, play.count_in) = (false, 0);
+            play.record = false;
         }
         // 押しっぱなしのノートは、ここで長さを確定する。放置すると仮の長さ
         // (0.05 拍) のまま残り、録り終わりの音だけ極端に短くなる。
@@ -805,10 +823,10 @@ impl AppData {
         }
         // r.md #157: 押したままの和音も、ここでコードの箱にする。
         self.end_chord_recording(playhead);
-        self.restore_metronome();
-        // engine 側の曲末 auto-stop の抑止を解除する。数えている途中なら、count-in も打ち切って曲に入る。
+        // engine 側の曲末 auto-stop の抑止を解除する。数えている途中なら、count-in も打ち切って曲に入る (セルの録音が
+        // 待っていれば、数え終わるまで待つ)。
         self.send_audio(AudioCommand::StopRecording { project: self.pk() });
-        self.send_audio(AudioCommand::CancelCountIn { project: self.pk() });
+        self.settle_count_in();
         self.end_recorded_rows();
         // 録音 take の undo bracket を閉じる。
         self.cur.song_doc.end_gesture(crate::state::GestureOwner::RecordingTake);
@@ -907,8 +925,8 @@ mod tests {
     fn ステップ入力を取り消すと_次に書く所も戻る() {
         let (mut app, [a, _]) = two_open_clips();
         let play = |app: &mut crate::app::AppData, pitch| {
-            app.handle_event(crate::app::AppEvent::MidiNoteOn { channel: 0, pitch, velocity: 100 });
-            app.handle_event(crate::app::AppEvent::MidiNoteOff { channel: 0, pitch });
+            app.handle_event(crate::app::AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch, velocity: 100 });
+            app.handle_event(crate::app::AppEvent::MidiNoteOff { at_ns: 0, channel: 0, pitch });
         };
         for pitch in [60, 62, 64] {
             play(&mut app, pitch);
@@ -995,7 +1013,7 @@ mod tests {
     fn 二つの入力から届いた同じ音は_1_つだけ書く() {
         let (mut app, [a, _]) = two_open_clips();
         for pitch in [60, 60, 62, 62] {
-            app.handle_event(crate::app::AppEvent::MidiNoteOn { channel: 0, pitch, velocity: 100 });
+            app.handle_event(crate::app::AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch, velocity: 100 });
         }
         assert_eq!(step_notes(&app, a), [(0.0, 60), (1.0, 62)]);
     }

@@ -144,6 +144,7 @@ impl DeviceRt {
     /// RT から外した project を off-thread へ返す。まだ手が触っていれば、終わるまで `closing` で預かる。
     fn retire(&mut self, mut rt: Box<ProjectRt>) {
         rt.cancel_all();
+        rt.launcher.close_takes();
         // もう描かないので、録音の終わりはここで決める (決めないと、tap が入力を録り続ける)。
         rt.take.close();
         if self.closing.len() < self.closing.capacity() {
@@ -205,6 +206,14 @@ impl DeviceRt {
         }
     }
 
+    /// 開いた直後の project `key` を取り込む: 開く便は必ずコマンドより先に積まれているので、取り込み直せば居る (この buffer の頭で
+    /// 便を読んだ後に、便とコマンドの両方が届いたとき)。
+    fn catch_open(&mut self, key: ProjectKey) {
+        if !self.projects.iter().any(|p| p.key == key) {
+            self.refresh_projects();
+        }
+    }
+
     /// transport 要求とランチャー操作のまとまりを配る。transport は共有面 (`pending_seek` / `playback`) へ
     /// 置き、同じ buffer の `begin_buffer` が消費する — ランチャー操作と同じ 1 件で届くので、両方が
     /// 同じ buffer で効く。
@@ -213,11 +222,7 @@ impl DeviceRt {
     /// 触らない)。窓が閉じた buffer で消費される — 捨てると、その間に押した Stop が消える。
     /// ランチャー操作は他のコマンドと同じく窓の間は捨てる。
     fn apply_atomic(&mut self, key: ProjectKey, batch: &AtomicBatch) {
-        if !self.projects.iter().any(|p| p.key == key) {
-            // 開いた直後の project: 開く便は必ずこのコマンドより先に積まれているので、取り込み直せば居る
-            // (この buffer の頭で便を読んだ後に、便とコマンドの両方が届いたとき)。
-            self.refresh_projects();
-        }
+        self.catch_open(key);
         let Some(p) = self.projects.iter().find(|p| p.key == key) else { return };
         batch.store_transport(&p.shared);
         if let Some(p) = self.project_mut(key) {
@@ -233,6 +238,14 @@ impl DeviceRt {
             // transport 要求と r.md #87 のランチャーの操作。発火拍の解決は buffer 頭の
             // `launcher.update` (= song snapshot が入ってから) が行う。
             EngineCommand::Atomic { project, batch } => self.apply_atomic(project, &batch),
+            // RT で解放しない: 最後の参照は recv loop の `RecHub` が持つ。
+            EngineCommand::CellTake { project, take } => {
+                self.catch_open(project);
+                match self.project_mut(project) {
+                    Some(p) => p.launcher.install_take(take),
+                    None => take.finish(common::cell_take::CellTakeEnd::Withdrawn),
+                }
+            }
             EngineCommand::SamplerPreview { start, end } => self.sampler_rt.set_preview(start, end),
             EngineCommand::SamplerPreviewStop => self.sampler_rt.stop_preview(),
             // 鍵盤プレビュー: 次に走らせられるブロックの頭で鳴らす。

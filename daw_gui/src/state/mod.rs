@@ -25,6 +25,7 @@ pub mod selection;
 pub mod ipc;
 pub mod voicevox;
 pub mod media;
+pub mod cell_take;
 pub mod recording;
 pub mod ui_prefs;
 pub mod fm4_preset;

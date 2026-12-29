@@ -1,6 +1,7 @@
 //! 描き溜める 1 ブロックぶんの器。
 
 use super::*;
+use crate::launcher::BlockTakes;
 
 /// 可視化 device の音を、聞こえる時まで slot に置く。
 pub(super) struct ScopeCapture {
@@ -64,6 +65,7 @@ pub(super) struct BlockSlot {
     pub(super) meters: MasterMeters,
     pub(super) mods: ModBlock,
     pub(super) launcher: LauncherBlock,
+    pub(super) takes: BlockTakes,
     /// 計画した曲の索引 (`outs` の行の並び)。出し終えたら手放す。
     pub(super) index: Option<Arc<SongIndex>>,
     /// `(トラックの id, ノート)`。
@@ -132,6 +134,7 @@ impl BlockSlot {
             meters: MasterMeters::new(),
             mods: ModBlock::default(),
             launcher: LauncherBlock::default(),
+            takes: BlockTakes::default(),
             index: None,
             previews: Vec::with_capacity(MAX_PREVIEWS),
             live_notes: LiveNotes::with_capacity(MAX_PREVIEWS),

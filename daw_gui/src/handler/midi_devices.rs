@@ -70,9 +70,11 @@ impl AppData {
             }
             MidiEvent::ControllerInput { controller, bytes } => self.surface_input(&controller, &bytes),
             MidiEvent::ControlLost { channel, controller } => {
-                self.release_midi(channel, MidiBindInput::ControlChange(controller));
+                self.release_midi(channel, MidiBindInput::ControlChange(controller), common::mono_time::now_ns());
             }
-            MidiEvent::EndPlayedNote { pitch, chord } => self.end_played_note(pitch, chord),
+            MidiEvent::EndPlayedNote { pitch, chord, at_ns } => {
+                self.end_played_note(pitch, chord, at_ns.unwrap_or_else(common::mono_time::now_ns));
+            }
             MidiEvent::SetInputEnabled { name, enabled } => {
                 let changed =
                     if enabled { self.midi.disabled.inputs.remove(&name) } else { self.midi.disabled.inputs.insert(name) };
@@ -314,6 +316,13 @@ impl AppData {
                 }
             }
         }
+        // 録音しか無い列でも、押せば撃つ (録り終えてループに移る)。
+        for scene_id in self.recorded_scenes_under(group) {
+            if !out.iter().any(|(s, _)| *s == scene_id) {
+                let color = led_rgb(self.theme.core.meter_red);
+                out.push((scene_id, GridCell { clip_id: 0, color, state: CellState::Playing }));
+            }
+        }
         out
     }
 
@@ -332,6 +341,9 @@ impl AppData {
         for t in &self.cur.song_doc.song().tracks {
             (t.id, t.armed, t.muted, t.solo, t.volume.to_bits(), t.pan.to_bits()).hash(&mut h);
             t.sends.first().map(|s| s.gain.to_bits()).hash(&mut h);
+        }
+        for take in self.cur.recording.cell_takes.active() {
+            (take.clip, take.place).hash(&mut h);
         }
         for (key, s) in &self.cur.launcher.running {
             (key, s.state, s.playing_clip_id, s.queued_clip_id).hash(&mut h);

@@ -17,6 +17,7 @@ use common::worker_bridge::WorkerBridgeHandle;
 
 mod bypass;
 mod cell_laps;
+mod cell_takes;
 mod loop_edges;
 mod loop_turns;
 mod recorded_cells;
@@ -1707,6 +1708,8 @@ fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
                 (p.send)(AudioCommand::StopRecording { project: KEY });
                 (p.send)(row(RowRecording::Off));
                 p.run(8);
+                let transport = p.bridge.find_project(KEY).unwrap();
+                assert!(!transport.playing() && transport.preroll_remaining() == 0, "{what}: count-in の途中で止めたのに走り出した");
                 (p.send)(AudioCommand::PlayContinue { project: KEY });
             }
             let mut last = 0;
@@ -1714,6 +1717,11 @@ fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
                 last = p.next_heard(last);
                 out.extend(p.output().map(|(l, _)| l));
             }
+            let transport = p.bridge.find_project(KEY).unwrap();
+            assert!(transport.playing(), "{what}: 止まった");
+            // `Cancel` と `Disarm` は行の扱いだけで、録音は続いている。
+            let recording = !matches!(then, Then::Stop | Then::PunchOut | Then::PunchOutLate);
+            assert_eq!(transport.recording_live(), recording, "{what}");
             let want: Vec<(usize, bool)> = if then == Then::Record { vec![(0, true)] } else { Vec::new() };
             assert_eq!(onsets(&out), want, "{what}");
         }

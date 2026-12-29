@@ -112,37 +112,6 @@ pub struct ScriptSide {
     /// counter と衝突しないよう script 側でも単調増加を維持し、 送信前に
     /// `app.cur.pipc.pending_plugin_loads` へ登録して echo を通す)。
     pub(super) next_raw_load_generation: u64,
-    /// `daw.takePluginLoadEventsJson()` が返して clear する観測バッファ。
-    /// plugin load の成否をログ grep ではなく **script 内の assertion** で
-    /// 判定するために貯める (`tests/scripts/reopen_same_project.js`)。
-    pub(super) plugin_load_events: PluginLoadEvents,
-}
-
-impl ScriptSide {
-    /// 子プロセスからの event を観測して帳簿に載せる (両モード共通。app への dispatch は
-    /// headless では [`dispatch_incoming_headless`]、GUI では runner がやる)。
-    pub fn observe(&mut self, msg: &ChildEvent) {
-        let ChildEvent::Plugin(msg) = msg else { return };
-        match msg {
-            PluginEvent::SlotPluginLoaded { device: DeviceAddr { device_id, .. }, .. } => {
-                self.plugin_load_events.loaded.push(*device_id);
-            }
-            PluginEvent::SlotPluginLoadFailed {
-                device: DeviceAddr { device_id, .. },
-                plugin_id,
-                reason,
-                ..
-            } => {
-                tracing::error!(device_id, %plugin_id, %reason, "script: plugin load failed");
-                self.plugin_load_events.failed.push(FailedPluginLoad {
-                    device_id: *device_id,
-                    plugin_id: plugin_id.clone(),
-                    reason: reason.clone(),
-                });
-            }
-            _ => {}
-        }
-    }
 }
 
 /// event loop スレッドへ渡す 1 手。戻り値は型消去して script スレッドで戻す。
@@ -169,7 +138,6 @@ impl crate::view::runner::RunnerScript for ScriptAttach {
             AppEvent::Plugin(e) => ChildEvent::Plugin(e.clone()),
             _ => return,
         };
-        self.side.observe(&ce);
         let mut q = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if q.len() >= EVENT_MIRROR_CAP {
             q.pop_front();
@@ -311,22 +279,6 @@ pub(super) struct ScriptHost {
     pub(super) script_args: ScriptArgs,
     pub(super) io: ScriptIo,
     link: Link,
-}
-
-/// script が観測した plugin load 応答 (`daw.takePluginLoadEventsJson`)。
-#[derive(Default, serde::Serialize)]
-pub(super) struct PluginLoadEvents {
-    /// `SlotPluginLoaded` を受けた device id (受信順)。
-    loaded: Vec<u64>,
-    /// `SlotPluginLoadFailed` を受けた device (理由付き)。
-    failed: Vec<FailedPluginLoad>,
-}
-
-#[derive(serde::Serialize)]
-struct FailedPluginLoad {
-    device_id: u64,
-    plugin_id: String,
-    reason: String,
 }
 
 #[derive(Default, Clone)]
@@ -489,7 +441,7 @@ impl ScriptHost {
     fn next_incoming(&mut self) -> Result<Option<ChildEvent>> {
         match &mut self.link {
             Link::Headless(h) => {
-                let HeadlessLink { bootstrap, app, side } = &mut **h;
+                let HeadlessLink { bootstrap, app, .. } = &mut **h;
                 // tokio mpsc の try_recv は &mut self を要求。 split-borrow で
                 // `audio_tx` と `incoming_rx` を別々に持つため、 receive ごとに
                 // local 変数に取り出す。
@@ -500,7 +452,6 @@ impl ScriptHost {
                     .try_recv();
                 match recv {
                     Ok(msg) => {
-                        side.observe(&msg);
                         dispatch_incoming_headless(app, &msg);
                         // GUI の frame 末と同じ子プロセス sync (event の処理が Song を編集して
                         // いれば、次に送る命令より先に engine へ届く)。
@@ -569,7 +520,7 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
         }
         // plugin host が落ちた。`daw.setRespawnCrashedChildren(true)` の script だけ、本番と同じ respawn +
         // 復元へ通す。既定では通さない: handler は起こし直さないときも「読み込み待ち」を空にするので、
-        // 落ちたことが `pendingPluginLoadsJson()` から見えなくなる (待ちが timeout する方が検証として正しい)。
+        // 落ちたことが隠れる (待ちが timeout する方が検証として正しい)。
         PluginEvent::ChildDisconnected if app.ipc.respawn_crashed_children => {
             app.handle_event(AppEvent::Plugin(msg.clone()));
         }

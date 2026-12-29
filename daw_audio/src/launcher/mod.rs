@@ -47,7 +47,7 @@ pub mod render;
 pub mod runtime;
 pub mod sidecar;
 
-pub use runtime::{LaunchRequest, LauncherBlock, LauncherGrowth, LauncherRuntime};
+pub use runtime::{BlockTakes, HeardPiece, LaunchRequest, LauncherBlock, LauncherGrowth, LauncherRuntime};
 
 // 発火拍 / ループ端の丸め誤差を吸収する幅 (拍)。**GUI と engine で同じ値を使う**
 // ため定数の SSoT は `common::model` 側 1 本 — 以前はここと
@@ -125,6 +125,8 @@ pub enum RowPhase {
     },
     /// ランチャーが握っているが無音 (Stop Clips / 空セルのシーンを撃った)。
     Silent,
+    /// セル `clip_id` へ録っている。行は無音 (聞こえるのはモニターだけ)。
+    Recording { clip_id: u32 },
 }
 
 impl RowPhase {
@@ -147,7 +149,7 @@ impl RowPhase {
         use common::model::RowPlayback;
         match self {
             Self::Arranger => RowPlayback::Arranger,
-            Self::Silent => RowPlayback::LauncherStopped,
+            Self::Silent | Self::Recording { .. } => RowPlayback::LauncherStopped,
             Self::Cell { clip_id, .. } => RowPlayback::Launcher { clip_id },
         }
     }
@@ -188,7 +190,7 @@ impl RowPhase {
     pub fn effective_beat(self, beat: f64) -> Option<f64> {
         match self {
             Self::Arranger => Some(beat),
-            Self::Silent => None,
+            Self::Silent | Self::Recording { .. } => None,
             Self::Cell { launch_beat, loop_len, cell_start_beat, looping, .. } => {
                 // 発火拍ちょうどの frame は、frame → 拍 の丸めで `d` が
                 // **ごくわずかに負**になることがある。

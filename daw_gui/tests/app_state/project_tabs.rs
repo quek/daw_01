@@ -745,9 +745,9 @@ mod release_after_a_switch {
 
     fn note(channel: u8, pitch: u8, on: bool) -> AppEvent {
         if on {
-            AppEvent::MidiNoteOn { channel, pitch, velocity: 100 }
+            AppEvent::MidiNoteOn { at_ns: 0, channel, pitch, velocity: 100 }
         } else {
-            AppEvent::MidiNoteOff { channel, pitch }
+            AppEvent::MidiNoteOff { at_ns: 0, channel, pitch }
         }
     }
 

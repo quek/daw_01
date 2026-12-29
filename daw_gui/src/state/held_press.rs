@@ -22,15 +22,24 @@ pub struct HeldPress {
 }
 
 impl HeldPress {
-    /// ランチャーの操作 `launched` を撃った押し。
-    pub fn launch(project: ProjectKey, launched: &[LauncherEvent]) -> Self {
-        let releases = launched.iter().filter_map(LauncherEvent::release).map(AppEvent::Launcher).collect();
-        Self { project, releases }
+    /// 離したら `releases` を送る、ランチャーの押し ([`AppData::held_press`])。
+    pub fn launcher(project: ProjectKey, releases: impl IntoIterator<Item = LauncherEvent>) -> Self {
+        Self { project, releases: releases.into_iter().map(AppEvent::Launcher).collect() }
     }
 
     /// `pitch` を弾いた押し (`chord` は [`MidiEvent::EndPlayedNote`])。
     pub fn note(project: ProjectKey, pitch: u8, chord: bool) -> Self {
-        Self { project, releases: vec![AppEvent::Midi(MidiEvent::EndPlayedNote { pitch, chord })] }
+        Self { project, releases: vec![AppEvent::Midi(MidiEvent::EndPlayedNote { pitch, chord, at_ns: None })] }
+    }
+
+    /// 時刻 `at` に離した (弾いた音の長さが、届くまでの遅れで伸びないように)。
+    pub fn released_at(mut self, at: u64) -> Self {
+        for event in &mut self.releases {
+            if let AppEvent::Midi(MidiEvent::EndPlayedNote { at_ns, .. }) = event {
+                *at_ns = Some(at);
+            }
+        }
+        self
     }
 }
 

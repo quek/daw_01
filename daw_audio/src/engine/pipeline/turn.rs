@@ -40,7 +40,7 @@ impl ProjectRt {
     pub(super) fn ahead(&self, wanted: bool, frames: usize) -> u64 {
         if !wanted || self.pipe.pool().is_none() {
             0
-        } else if !self.playing || self.launcher.has_cells() {
+        } else if !self.playing || self.launcher.awaits_launch() {
             // セルは今の拍から次の境界で鳴り始める: 深く描き溜めると、境界の直前に撃ったセルが 1 小節遅れる。
             self.ahead_interactive(frames)
         } else {

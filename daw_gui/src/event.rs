@@ -483,8 +483,10 @@ pub enum AppEvent {
     /// 指すので、ここで落とすと鍵盤の中央ド (ch 1 / note 60) が
     /// note 60 に bind したセルを撃ってしまう (CC 側は最初から channel を運んでいる)。
     /// 値は 0..=15。
-    MidiNoteOn { channel: u8, pitch: u8, velocity: u8 },
-    MidiNoteOff { channel: u8, pitch: u8 },
+    ///
+    /// `at_ns` は弾いた時刻 (`common::mono_time::now_ns`)。セルへの録音が、これを拍に直す。
+    MidiNoteOn { at_ns: u64, channel: u8, pitch: u8, velocity: u8 },
+    MidiNoteOff { at_ns: u64, channel: u8, pitch: u8 },
     /// Phase 7 B1-M Step 1 (2026-05-13): MIDI Control Change (CC)。 MIDI Learn
     /// 経路の入力。 GUI handler で midi_learn_target Some なら新規 binding
     /// 追加、 None なら既存 binding lookup → target に値送信。

@@ -425,6 +425,7 @@ impl AppData {
         // 副作用が全部済んだここで出す。
         self.with_project(project, |app| {
             if outermost {
+                app.settle_cell_takes();
                 app.write_waiting_lyrics();
                 app.resume_lipsync();
                 app.resume_lyric_readings();
@@ -906,14 +907,14 @@ impl AppData {
             AppEvent::DismissLoadReport => {
                 self.cur.load_report.clear();
             }
-            AppEvent::MidiNoteOn { channel, pitch, velocity } => {
-                self.handle_midi_note_on(channel, pitch, velocity);
+            AppEvent::MidiNoteOn { at_ns, channel, pitch, velocity } => {
+                self.handle_midi_note_on(channel, pitch, velocity, at_ns);
             }
-            AppEvent::MidiNoteOff { channel, pitch } => {
+            AppEvent::MidiNoteOff { at_ns, channel, pitch } => {
                 // Phase 7 B4 Step D (2026-05-13): 録音中は note_off で
                 // length_beats を確定。 step-input mode は note end を追跡
                 // しないので無視。
-                self.handle_midi_note_off(channel, pitch);
+                self.handle_midi_note_off(channel, pitch, at_ns);
             }
             AppEvent::MidiControlChange { channel, controller, value } => {
                 // Phase 7 B1-M Step 2 (2026-05-13): Learn mode なら binding 追加、

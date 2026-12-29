@@ -295,17 +295,18 @@ pub struct CellToClipDrop {
 pub enum LauncherIntent {
     /// セルの ▶ を押した (離しは `view::mouse_hold`)。
     ///
-    /// **空セル (`cell.clip_id == 0`) は「その行を止める」** (計画書 Q11)。アーム中の
-    /// 行なら録音開始として解釈してよい (表示も ● になっている)。
+    /// 空セルや録音中の場所のこともある。何が起きるかは `AppData::press_slot` が決める。
     ///
     /// **グループ行 (まとめセルの行) は [`Self::LaunchGroup`]** で、ここには来ない。パラアウトを
     /// 展開した楽器兼バスは子を持つが自分のセルの行なので、その id はそのまま来る。
     /// `immediate` = Alt+click (r.md #126): 量子化を待たず今すぐ撃つ。
     Launch { cell: LauncherCellKey, immediate: bool },
     /// グループ行のまとめセルの ▶ を押した (子孫への展開は handler — `LauncherEvent::LaunchGroup`)。
-    LaunchGroup { group: u32, scene_id: u32, immediate: bool },
+    /// `scene_index` = 表示順の列 (まだ無い列は `scene_id` が 0)。
+    LaunchGroup { group: u32, scene_id: u32, scene_index: u32, immediate: bool },
     /// シーン見出しの ▶ を押した (その列を一斉発火。離しは `view::mouse_hold`)。
-    LaunchScene { scene_id: u32, immediate: bool },
+    /// `scene_index` は [`Self::LaunchGroup`] と同じ。
+    LaunchScene { scene_id: u32, scene_index: u32, immediate: bool },
     /// 行の Stop Clips (停止列)。 `immediate` = Alt+click (r.md #126): 量子化を待たず
     /// **今すぐ**止める。
     StopRow { row: ArrangementRowKey, immediate: bool },
@@ -477,7 +478,12 @@ pub(super) struct LauncherRowView {
     pub takes_cells: bool,
     /// 列 id → セル。空セルはキーが無い。
     pub cells: HashMap<u32, LauncherCellView>,
+    /// 録音中の場所 (`AppData::cell_take_views`)。
+    pub takes: TakeViews,
 }
+
+/// 表示順の列の位置 → 録音中のセルの見え方。まだ無い列にも出る。
+pub(crate) type TakeViews = HashMap<usize, crate::handler::cell_takes::CellTakeView>;
 
 /// まとめセル: 列 id → その列の見え方 (子孫のセルが 1 つも無い列は載らない)。
 pub(crate) type GroupColumns = HashMap<u32, GroupColumn>;
@@ -487,7 +493,7 @@ pub(crate) type GroupColumns = HashMap<u32, GroupColumn>;
 pub(crate) struct GroupColumn {
     /// 子孫のセルの色 (曲の並び順。無効なトラックは灰色)。
     pub stripes: Vec<Color>,
-    /// 撃つセルがある (▶)。`false` = 無効なトラックのセルしか無いので、押すと止める (■)。
+    /// 撃つセル (か、撃てば録り終える録音) がある (▶)。`false` = 無効なトラックのセルしか無いので、押すと止める (■)。
     pub launches: bool,
 }
 

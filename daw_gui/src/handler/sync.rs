@@ -70,7 +70,12 @@ impl AppData {
     /// r.md #131: 読み込み中の device の表 ([`Self::sync_loading_devices`]) もここで揃える — 増える分は `LoadSong` の
     /// 前、減る分は後。構造が変わらない frame でも表だけは揃える (読み込みの確定は Song を変えない)。
     pub fn flush_song_sync(&mut self) {
+        let takes_changed = self.cell_takes_need_sync();
         if self.cur.song_doc.sync_epoch() == self.cur.pipc.last_synced_epoch {
+            if takes_changed {
+                // 曲は同じで、録っているセルの中身だけが増えた。
+                self.send_song();
+            }
             self.sync_loading_devices(false);
             return;
         }
@@ -92,15 +97,14 @@ impl AppData {
             .as_ref()
             .and_then(|p| p.parent().map(Path::to_path_buf));
         self.send_audio(AudioCommand::SetProjectDir { project: self.pk(), dir: project_dir });
-        let song = self.cur.song_doc.song().clone();
         // マスター音量は engine 側では atomic (`EngineShared.master_gain`) が live
         // 値を持つので、**送る Song から導いて**必ず一緒に届ける。ここは
         // 「Song が差し替わる」全経路 (Open / New / Undo / Redo / 復旧) が通る
         // 唯一の口なので、開いた直後に保存値が効かない取りこぼしが構造的に無い。
-        self.send_audio(AudioCommand::SetMasterGain { project: self.pk(), gain: song.master_gain });
+        self.send_audio(AudioCommand::SetMasterGain { project: self.pk(), gain: self.cur.song_doc.song().master_gain });
         self.sync_loading_devices(true);
-        self.cur.pipc.sent_live_tracks = live_tracks(&song);
-        self.send_audio(AudioCommand::LoadSong { project: self.pk(), song });
+        self.cur.pipc.sent_live_tracks = live_tracks(self.cur.song_doc.song());
+        self.send_song();
         self.sync_loading_devices(false);
         self.sync_wired_inputs();
         // PR-V3: vocal track が builtin VOICEVOX を instrument に持つ場合、
@@ -118,6 +122,15 @@ impl AppData {
         // (resolve_default_device_ports の normalize bump も含めて吸収する
         // ため末尾で読む = 次 frame で epoch 一致 → no-op に収束)。
         self.cur.pipc.last_synced_epoch = self.cur.song_doc.sync_epoch();
+    }
+
+    /// いまの曲を engine へ送る。録音中のセルは曲に無いので、仮のセルとして足す (`docs/plan_session_cell_recording.md` §3.1)。
+    /// 録音の実体は、それを指す仮のセルより先に届ける。
+    fn send_song(&mut self) {
+        self.announce_cell_takes();
+        let mut song = self.cur.song_doc.song().clone();
+        self.cur.recording.cell_takes.put_provisional_cells(&mut song);
+        self.send_audio(AudioCommand::LoadSong { project: self.pk(), song });
     }
 
     /// r.md #131: engine が compile に使う「読み込み中の device」を `pending_plugin_loads` (所有者) のうちトラックを

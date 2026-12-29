@@ -381,6 +381,9 @@ impl AppData {
     /// 空セルにクリップを足す (選択は呼び手)。`content` = `None` は行の種類に合う空の中身で、指定できるのはトラック行だけ。
     /// 置けない / 既にセルがあれば何もしない (列も増やさない)。
     fn add_cell(&mut self, row: LauncherRow, scene_index: usize, content: Option<ClipContent>) -> Option<LauncherCellKey> {
+        if self.cell_is_recording(row, scene_index) {
+            return None;
+        }
         // `edit_song_checked` を使うのは、行が存在しない / 既にセルがあるときに
         // **空の undo step を積まない**ため (ダブルクリックのたびに履歴が伸びる)。
         let mut created: Option<LauncherCellKey> = None;
@@ -432,6 +435,7 @@ impl AppData {
             return;
         }
         let cells = cells.to_vec();
+        let recording = self.recording_slots();
         let mut made: Vec<LauncherCellKey> = Vec::new();
         self.edit_song_checked(|song| {
             for cell in &cells {
@@ -443,7 +447,7 @@ impl AppData {
                 let Some(from) = song.scene_index(scene_id) else {
                     continue;
                 };
-                let dest = free_scene_index_after(song, cell.row(), from);
+                let dest = free_scene_index_after(song, cell.row(), from, &recording);
                 let dest_id = song.ensure_scene_at(dest);
                 let Some(new_id) =
                     crate::handler::launcher::clone_cell_into_scene(song, *cell, dest_id)
@@ -545,7 +549,8 @@ impl AppData {
         if drops.is_empty() {
             return;
         }
-        let drops = self.carriable(drops, CarryInto::Cells, |d| (d.from.row(), d.to_row));
+        let mut drops = self.carriable(drops, CarryInto::Cells, |d| (d.from.row(), d.to_row));
+        drops.retain(|d| !self.cell_is_recording(d.to_row, d.to_scene_index));
         let follow = self.ui_prefs.automation_follows_clips;
         let rows = drops.iter().flat_map(|d| [d.from.row(), d.to_row]);
         let mut carrier = self.lane_carrier(rows.filter_map(LauncherRow::lane_key));
@@ -1116,7 +1121,7 @@ pub(crate) fn make_cell_content_unique(song: &mut Song, row: LauncherRow, clip_i
 
 /// 行 `row` で `from` より右の、最初に空いている列 index。
 /// 全部埋まっていれば「実シーン数」 (= 末尾に 1 列足す位置) を返す。
-fn free_scene_index_after(song: &Song, row: LauncherRow, from: usize) -> usize {
+fn free_scene_index_after(song: &Song, row: LauncherRow, from: usize, recording: &[crate::state::LauncherFocus]) -> usize {
     let occupied = |scene_id: u32| -> bool {
         match row {
             LauncherRow::Track(id) => song
@@ -1127,10 +1132,8 @@ fn free_scene_index_after(song: &Song, row: LauncherRow, from: usize) -> usize {
                 .is_some_and(|l| l.session_clip(scene_id).is_some()),
         }
     };
-    for (i, scene) in song.scenes.iter().enumerate().skip(from + 1) {
-        if !occupied(scene.id) {
-            return i;
-        }
-    }
-    song.scenes.len()
+    let taken = |i: usize| {
+        song.scenes.get(i).is_some_and(|scene| occupied(scene.id)) || recording.contains(&crate::state::LauncherFocus { row, scene_index: i })
+    };
+    (from + 1..).find(|i| !taken(*i)).unwrap_or(song.scenes.len())
 }

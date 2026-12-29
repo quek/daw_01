@@ -33,6 +33,15 @@ pub use growth::LauncherGrowth;
 mod shown;
 pub use shown::LauncherBlock;
 
+// 出来事の時計 (ワンショットの終端 / フォローの発火 / Repeat の撃ち直し)。
+mod timers;
+use timers::{arm_timers, one_shot_end, rearm_follow, repeat_queue};
+
+// セルへの録音の台帳。
+mod cell_takes;
+use cell_takes::CellTakes;
+pub use cell_takes::{BlockTakes, HeardPiece};
+
 // 鍵 → 行 (`row_of`) と、走行状態の行との突き合わせ (`sync_rows`)。
 mod rows;
 use rows::row_of;
@@ -87,6 +96,10 @@ pub enum LaunchRequest {
     /// トラックの行をアレンジへ録るか。録音が始まるまで 1 行に 1 つだけ預かる ([`LauncherRuntime::push_request`])。
     Recording { key: RowKey, recording: RowRecording },
     AllToArranger,
+    /// 録音 `take_id` の行に、次の小節の頭から録る予約を置く。もう録っていれば、次の区切りで終える予約。
+    Record { take_id: u64 },
+    /// 録音 `take_id` が始まっていなければやめる。もう録っていれば [`Self::Record`] と同じ。
+    CancelRecord { take_id: u64 },
 }
 
 /// 予約の中身。行ごとに高々 1 件で、新しい発火が前の予約を置き換える。
@@ -109,6 +122,9 @@ enum QueueTarget {
     Cell(u32),
     Stop,
     Arranger,
+    /// セル (`clip.id`) へ録り始める / 録り終えてループに移る。
+    Record(u32),
+    FinishRecord(u32),
 }
 
 /// 1 行ぶんの走行状態。
@@ -289,10 +305,11 @@ pub struct LauncherRuntime {
     /// いまアレンジへ録っているトラック (id の昇順。[`Self::hold_recorded_rows`])。行の走行状態は、トラックを無効にすると行ごと
     /// 消えるので、行とは別に持つ。
     recorded_tracks: Vec<u32>,
-    /// [`Self::has_cells`]。
-    has_cells: bool,
+    /// [`Self::awaits_launch`]。
+    awaits_launch: bool,
     /// r.md #161: クリップと列のフォローアクションを発火させるか ([`Self::set_follow_enabled`])。
     follow_enabled: bool,
+    takes: CellTakes,
 }
 
 impl Default for LauncherRuntime {
@@ -327,8 +344,9 @@ impl LauncherRuntime {
             last_project_id: 0,
             reseed: true,
             jumped_beats: 0.0,
-            has_cells: false,
+            awaits_launch: false,
             follow_enabled: true,
+            takes: CellTakes::new(),
         }
     }
 
@@ -379,11 +397,6 @@ impl LauncherRuntime {
     /// 全部同時に発火し、`INBOX_CAP` を超えた分は無言で消える。
     pub fn clear_requests(&mut self) {
         self.inbox.clear();
-    }
-
-    /// count-in のブロック (`update` を呼ばない): 録音の開始を待つものだけを預かり、ほかは [`Self::clear_requests`] と同じく捨てる。
-    pub fn hold_through_count_in(&mut self) {
-        self.inbox.retain(|r| matches!(r, LaunchRequest::Recording { .. }));
     }
 
     /// **音を出す行 (トラックの行) を即座に無音へ落とし、予定を全部捨てる。**
@@ -449,6 +462,7 @@ impl LauncherRuntime {
         }
         shift(&mut self.scene.at);
         shift(&mut self.scene.base);
+        self.takes.shift(delta_beats);
     }
 
     /// セルが鳴っているか、この先セルが鳴り出す予定があるか。
@@ -465,7 +479,7 @@ impl LauncherRuntime {
     #[must_use]
     pub fn any_cell_playing_or_due(&mut self, song: &Song, index: &SongIndex) -> bool {
         let song = SongRef { song, index };
-        let playing = |r: &RowRuntime| matches!(r.phase, RowPhase::Cell { .. });
+        let playing = |r: &RowRuntime| matches!(r.phase, RowPhase::Cell { .. }) || r.takes_cell();
         self.rows.iter().any(playing)
             || self.reserved_cell_survives(song)
             || (self.follow_enabled && (self.scene_follow_starts_cell(song) || self.row_follow_starts_cell(song)))
@@ -508,6 +522,7 @@ impl LauncherRuntime {
         if song.project_id != self.last_project_id {
             // プロジェクトが変わると track_id / clip.id は 1 から採り直されるので、
             // 走行状態は全部無効 (`install_bundle` の reset と同じ理由)。
+            self.close_takes();
             self.rows.clear();
             self.inbox.clear();
             self.disarm_scene();
@@ -533,16 +548,17 @@ impl LauncherRuntime {
         //   同じ buffer に届いたユーザー操作は差分より新しいので必ず勝つ。
         self.drain_inbox(song, span, global_q, playing);
         self.sync_saved_rows(song, span.start_beat, global_q);
+        self.settle_takes(song);
         self.resync_scene_follow(song, span.start_beat);
         self.tick_scene_follow(song, span);
         self.build_table(song, span, global_q);
         &self.table
     }
 
-    /// 直近の `update` の曲にセルが 1 つでもあるか (= いつ撃たれてもおかしくない)。
+    /// 直近の `update` の曲が、いつ撃たれても・録られてもおかしくないか (セルがあるか、録音待機のトラックか動いている録音がある)。
     #[must_use]
-    pub fn has_cells(&self) -> bool {
-        self.has_cells
+    pub fn awaits_launch(&self) -> bool {
+        self.awaits_launch
     }
 
     // ---- 内部 ---------------------------------------------------------------
@@ -568,6 +584,9 @@ impl LauncherRuntime {
                 return;
             };
             if let Some(cell) = cells.find_by_clip(clip_id) {
+                if cell.scene_id == 0 {
+                    return; // 録り終えたばかりの仮のセル: 長さは上限のままで、本当の長さは走行状態が知っている。
+                }
                 let want = cell.phase_at(launch_beat, None);
                 if want != row.phase {
                     // **`end_at` だけ張り直す。** 長さの変更で `follow_at` は触らない —
@@ -605,7 +624,7 @@ impl LauncherRuntime {
             }
             // 本当に消えた。停止 (`Silent`) へ落とし、その行の予定も全部捨てる。
             row.phase = RowPhase::Silent;
-            row.queued = None;
+            row.queued = row.queued.filter(|_| row.records_next());
             row.held_clip_id = 0;
             row.repeating = false;
             arm_timers(row, &cells);
@@ -677,7 +696,7 @@ impl LauncherRuntime {
                 return;
             }
             row.seeded = saved;
-            if row.queued.is_some() || realizes(row.phase, saved) {
+            if row.queued.is_some() || row.takes_cell() || realizes(row.phase, saved) {
                 return;
             }
             seed_row(row, &cells, saved, now, global_q, time_sig);
@@ -783,6 +802,8 @@ impl LauncherRuntime {
                 }
             }
             LaunchRequest::AllToArranger => self.queue_all(QueueTarget::Arranger, release_at, true),
+            LaunchRequest::Record { take_id } => self.record_cell(song.index, take_id),
+            LaunchRequest::CancelRecord { take_id } => self.cancel_record(song.index, take_id),
         }
     }
 
@@ -867,7 +888,7 @@ impl LauncherRuntime {
                 None => (QueueTarget::Stop, stop_at, false, (0, false)),
             };
             first = first.min(at);
-            if row.recorded && !user_press {
+            if !user_press && (row.recorded || row.takes_cell()) {
                 return;
             }
             row.queued = Some(Queued { target, at_beat: at, legato, from_repeat: false, start_phase: 0.0 });
@@ -975,6 +996,9 @@ impl LauncherRuntime {
                 .unwrap_or(f64::INFINITY);
         }
         for idx in 0..self.rows.len() {
+            if self.rows[idx].takes_cell() {
+                continue;
+            }
             if let Some(q) = &mut self.rows[idx].queued {
                 q.at_beat = at;
                 if matches!(q.target, QueueTarget::Cell(_)) {
@@ -996,10 +1020,10 @@ impl LauncherRuntime {
 
     /// **全行**の予約を置き換える (全停止 / 全行アレンジ復帰)。列の連鎖も一緒に
     /// 解除する — 走行状態のリセットは行と列で 1 つの操作 ([`Self::disarm_scene`])。
-    /// `by_user` でなければ (フォローアクション)、録っている行には触らない。
+    /// `by_user` でなければ (フォローアクション)、録っている行 (アレンジへもセルへも) には触らない。
     fn queue_all(&mut self, target: QueueTarget, at: f64, by_user: bool) {
         self.disarm_scene();
-        for row in self.rows.iter_mut().filter(|row| by_user || !row.recorded) {
+        for row in self.rows.iter_mut().filter(|row| by_user || !(row.recorded || row.takes_cell())) {
             row.queued = Some(Queued {
                 target,
                 at_beat: at,
@@ -1057,7 +1081,7 @@ impl LauncherRuntime {
             let src = self.solve(song, span, global_q, key, cells, &mut cursor);
             self.table.push(src);
         }
-        self.has_cells = has_cells;
+        self.awaits_launch = has_cells || !self.takes_idle() || s.tracks.iter().any(|t| t.armed);
         // `row_at` が「次のトラックの先頭」で範囲外を判定できるよう番兵を置く。
         self.table.begin_track();
     }
@@ -1098,6 +1122,11 @@ impl LauncherRuntime {
     fn next_event(&self, idx: usize, span: BufferSpan) -> Option<(f64, EventKind)> {
         let row = &self.rows[idx];
         let end = span.end_beat();
+        // 録音の始まりと終わりは、同じブロックのほかの出来事に先を越されない (行の切り替えは 1 ブロックに 1 回なので、越されると
+        // 次のブロックへ回って、録音の頭が欠ける)。
+        if let Some(q) = row.queued.filter(|q| row.records_next() && q.at_beat < end) {
+            return Some((q.at_beat, EventKind::Queued));
+        }
         let mut best: Option<(f64, EventKind)> = None;
         let candidates = [
             (row.queued.map_or(f64::INFINITY, |q| q.at_beat), EventKind::Queued),
@@ -1170,7 +1199,7 @@ impl LauncherRuntime {
             // 追う対象が消えた。鳴っていれば `resync_cells` が既に無音へ落としている。
             return phase;
         };
-        if !self.follow_enabled || self.rows[idx].recorded {
+        if !self.follow_enabled || self.rows[idx].recorded || self.rows[idx].takes_cell() {
             // 全体 off ([`Self::set_follow_enabled`]) か、録っている行: 発火を見送り、時計だけ同じ格子の次の周期へ送る。
             if let Some(at) = follow::next_due_beat(&cell.follow, due, cell.length_beats, fire) {
                 self.rows[idx].follow_clip_id = clip_id;
@@ -1251,9 +1280,14 @@ impl LauncherRuntime {
         global_q: LaunchQuantize,
         time_sig: (u8, u8),
     ) -> RowPhase {
+        if let Some(phase) = self.cross_take_edge(idx, target, at, legato, start_phase) {
+            return self.set_phase(idx, phase, cells);
+        }
         let clip_id = match target {
             QueueTarget::Arranger => return self.set_phase(idx, RowPhase::Arranger, cells),
-            QueueTarget::Stop => return self.set_phase(idx, RowPhase::Silent, cells),
+            QueueTarget::Stop | QueueTarget::Record(_) | QueueTarget::FinishRecord(_) => {
+                return self.set_phase(idx, RowPhase::Silent, cells);
+            }
             QueueTarget::Cell(id) => id,
         };
         let Some(cell) = cells.find_by_clip(clip_id) else {
@@ -1372,85 +1406,6 @@ fn realizes(phase: RowPhase, saved: RowPlayback) -> bool {
         }
         _ => false,
     }
-}
-
-/// 行が新しい供給元へ入った直後のタイマーを張り直す。
-///
-/// **張る契機は「行が新しい供給元へ入った」1 つだけ**なので、`follow_at` /
-/// `end_at` / `follow_clip_id` をここでまとめて所有する。逆に「鳴り終わった」
-/// (ワンショットの終端) はここを通さない — `end_at` だけを畳んで、フォローの
-/// 予定は残すのが正しい (`apply_event` の `OneShotEnd`)。
-fn arm_timers(row: &mut RowRuntime, cells: &RowCells<'_>) {
-    row.follow_clip_id = 0;
-    row.follow_at = f64::INFINITY;
-    row.armed_follow = FollowAction::default();
-    row.end_at = one_shot_end(row.phase);
-    let RowPhase::Cell { clip_id, launch_beat, loop_len, .. } = row.phase else {
-        return;
-    };
-    let Some(c) = cells.find_by_clip(clip_id) else {
-        return;
-    };
-    row.armed_follow = c.follow.clone();
-    if let Some(at) = follow::due_beat(&c.follow, launch_beat, loop_len) {
-        row.follow_clip_id = clip_id;
-        row.follow_at = at;
-    }
-}
-
-/// 走行中にセルのフォローアクションの設定が変わった行を張り直す (`resync_cells` から)。
-/// 起点 `launch_beat` から周期を刻んで `now` 以降で最初の発火へ (過去へ張ると暴発する)。
-fn rearm_follow(row: &mut RowRuntime, cell: &CellRef, now: f64) {
-    row.armed_follow = cell.follow.clone();
-    row.follow_clip_id = 0;
-    row.follow_at = f64::INFINITY;
-    let RowPhase::Cell { clip_id, launch_beat, loop_len, .. } = row.phase else {
-        return;
-    };
-    if let Some(at) = follow::next_due_beat(&cell.follow, launch_beat, loop_len, now) {
-        row.follow_clip_id = clip_id;
-        row.follow_at = at;
-    }
-}
-
-/// ワンショットが鳴り終わる song 拍 (`INFINITY` = ループする / 鳴っていない)。
-#[must_use]
-fn one_shot_end(phase: RowPhase) -> f64 {
-    match phase {
-        RowPhase::Cell { launch_beat, loop_len, looping: false, .. } if is_positive(loop_len) => {
-            launch_beat + loop_len
-        }
-        _ => f64::INFINITY,
-    }
-}
-
-/// [`LaunchMode::Repeat`] の自動再予約。
-///
-/// 周期は **量子化の粒度** ([`LaunchMode::Repeat`] の doc が SSoT: 「押している間、
-/// 量子化の周期で撃ち直し続ける」)。セル長で撃ち直すと、既定の `looping: true` の
-/// セルではもともとセル長で折り返しているので Repeat が Trigger と区別できない。
-/// 量子化なし (`Off`) のときだけセル長へ倒す — 格子が無いと周期が決まらないため。
-fn repeat_queue(
-    target: QueueTarget,
-    at: f64,
-    cell: &CellRef,
-    global_q: LaunchQuantize,
-    time_sig: (u8, u8),
-) -> Option<Queued> {
-    let next = match quantize::resolve(cell.quantize, global_q, time_sig) {
-        // `at` は既にその格子の上に居るので、そのまま解くと `at` 自身が返って
-        // 同じ拍へ無限に再予約する。半周期ずらして「次の格子点」を取る。
-        Some(q) => quantize::next_boundary(at + q * 0.5, q),
-        None if is_positive(cell.length_beats) => at + cell.length_beats,
-        None => return None,
-    };
-    (next > at).then_some(Queued {
-        target,
-        at_beat: next,
-        legato: false,
-        from_repeat: true,
-        start_phase: 0.0,
-    })
 }
 
 #[cfg(test)]

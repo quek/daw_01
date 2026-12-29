@@ -42,6 +42,8 @@ pub fn request(cmd: &AudioCommand) -> Option<LaunchRequest> {
             LaunchRequest::Recording { key: RowKey::track(track_id), recording }
         }
         AudioCommand::SwitchAllToArranger { .. } => LaunchRequest::AllToArranger,
+        AudioCommand::RecordCell { take_id, .. } => LaunchRequest::Record { take_id },
+        AudioCommand::CancelCellTake { take_id, .. } => LaunchRequest::CancelRecord { take_id },
         _ => return None,
     })
 }

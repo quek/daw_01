@@ -74,6 +74,10 @@ pub mod inspector_selection;
 pub mod ipc;
 /// r.md #87: クリップランチャーの発火 / 行の主導権 / 列 (シーン) の CRUD。
 pub mod launcher;
+/// セルの場所を押した意味。
+pub mod launcher_press;
+/// セルへの録音。
+pub mod cell_takes;
 /// ランチャーのセルのループ範囲 (ルーラーの帯 / ノートを外に置いたときの自動の伸長)。
 mod launcher_cell_loop;
 /// r.md #87: ランチャーのセル CRUD とローンチ設定。

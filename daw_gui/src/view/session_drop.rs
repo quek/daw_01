@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use common::model::{Song, TrackSlot};
+use common::model::TrackSlot;
 use daw_ui_core::{Edit, Ui};
 
 use crate::app::{AppData, AppEvent};
@@ -35,16 +35,17 @@ pub(crate) struct CellPoint {
 impl CellPoint {
     /// ファイルや範囲の行き先: 境目はそこに新しいトラック、行の無い余白は一番後ろに新しいトラック、ほかはその行のセル。
     ///
-    /// `None` = 置けない所 (グループ・マスター・オートメーションレーンの行)。呼び側は受けて何も置かない (別の面の解決へ
+    /// `None` = 置けない所 (グループ・マスター・オートメーションレーンの行、録音中のセル)。呼び側は受けて何も置かない (別の面の解決へ
     /// 倒すと、格子に落としたものがアレンジに入る)。
-    pub(crate) fn import_target(self, song: &Song) -> Option<ImportTrackTarget> {
+    pub(crate) fn import_target(self, app: &AppData) -> Option<ImportTrackTarget> {
         let scene_index = Some(self.scene_index);
         if let Some(slot) = self.gap {
             return Some(ImportTrackTarget::NewTrack { slot, scene_index });
         }
         match self.row {
             None => Some(ImportTrackTarget::NewTrack { slot: TrackSlot::Bottom, scene_index }),
-            Some(row @ LauncherRow::Track(track_id)) => row_accepts_cells(song, row)
+            Some(row @ LauncherRow::Track(track_id)) => (row_accepts_cells(app.cur.song_doc.song(), row)
+                && !app.cell_is_recording(row, self.scene_index as usize))
                 .then_some(ImportTrackTarget::LauncherCell { track_id, scene_index: self.scene_index }),
             Some(LauncherRow::Lane(_)) => None,
         }
@@ -152,7 +153,9 @@ pub(crate) fn transfer_slots(
     let land = |(i, c): (usize, &LauncherCellCopy)| {
         let carried = if of_cells { *p.carried.get(i)? } else { carried_at(p, c.row_offset)? };
         let row = aim.land(carried).filter(|_| carried.is_lane() == c.is_lane())?;
-        app.can_put_copy(c.is_lane(), row, CarryInto::Cells).then_some((CellSlot::Row(row), scene_of(c)?))
+        let scene = scene_of(c)?;
+        let open = app.can_put_copy(c.is_lane(), row, CarryInto::Cells) && !app.cell_is_recording(row, scene as usize);
+        open.then_some((CellSlot::Row(row), scene))
     };
     cells.iter().enumerate().map(land).collect()
 }

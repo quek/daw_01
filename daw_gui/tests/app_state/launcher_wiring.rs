@@ -291,7 +291,7 @@ fn midi_learn_したノートでセルを撃てる() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::StartLearn(
         common::model::BindingTarget::LaunchCell { track_id: 1, scene_id },
     )));
-    app.handle_event(AppEvent::MidiNoteOn { channel: 9, pitch: 36, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 9, pitch: 36, velocity: 100 });
 
     assert_eq!(app.launcher_bindings().len(), 1, "Learn 中の 1 打で bind される");
     assert_eq!(launcher_of(&app, 1), RowPlayback::Arranger, "bind した打鍵では撃たない");
@@ -299,18 +299,18 @@ fn midi_learn_したノートでセルを撃てる() {
         !matches!(audio_rx.try_recv(), Ok(AudioCommand::PreviewNoteOn { .. })),
         "bind に消費されたノートは音源へ流さない"
     );
-    app.handle_event(AppEvent::MidiNoteOff { channel: 9, pitch: 36 });
+    app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 9, pitch: 36 });
     assert!(audio_rx.try_recv().is_err(), "何も撃っていないので、離しても何も送らない (鳴っている Gate のセルを止めない)");
 
     // 2 打目で発火する。
-    app.handle_event(AppEvent::MidiNoteOn { channel: 9, pitch: 36, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 9, pitch: 36, velocity: 100 });
     assert_eq!(launcher_of(&app, 1), RowPlayback::Launcher { clip_id: cell.clip_id() });
 
     // 別チャンネルの同じノートは鍵盤の音として素通りする (channel を落とさない)。
     // 直前の発火で `AudioCommand::LaunchCell` がキューに載っているので、
     // 「次に来るのが PreviewNoteOn か」を見る前に捌いておく。
     while audio_rx.try_recv().is_ok() {}
-    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 36, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 36, velocity: 100 });
     assert!(
         matches!(audio_rx.try_recv(), Ok(AudioCommand::PreviewNoteOn { .. })),
         "ch 違いは binding に当たらず通常の入力として鳴る"
@@ -1292,7 +1292,7 @@ fn 一つのパッドに割り当てた複数の発火は_1_つの括りで送�
     });
     while audio_rx.try_recv().is_ok() {}
 
-    app.handle_event(AppEvent::MidiNoteOn { channel: 9, pitch: 36, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 9, pitch: 36, velocity: 100 });
     let mut sent = Vec::new();
     while let Ok(c) = audio_rx.try_recv() {
         sent.push(c);
@@ -1449,12 +1449,7 @@ fn 実体の無い列を撃っても再生は始まらない() {
     while audio_rx.try_recv().is_ok() {}
     assert!(!app.cur.transport.is_playing, "前提: 停止している");
 
-    // `scene_id = 0` = まだ `Song.scenes` に無い列 (widget の placeholder)。
-    app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchScene {
-        scene_id: 0,
-        pressed: true,
-        immediate: false,
-    }));
+    app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchBeyond { group: None, scene_index: 1, immediate: false }));
 
     let mut sent = Vec::new();
     while let Ok(c) = audio_rx.try_recv() {
@@ -2183,16 +2178,16 @@ fn midi_learn_したノートでフォローアクションの全体_on_off_を�
     app.handle_event(AppEvent::Launcher(LauncherEvent::StartLearn(
         common::model::BindingTarget::ToggleFollowActions,
     )));
-    app.handle_event(AppEvent::MidiNoteOn { channel: 9, pitch: 40, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 9, pitch: 40, velocity: 100 });
     assert_eq!(app.launcher_bindings().len(), 1, "Learn 中の 1 打で bind される");
     assert!(app.follow_actions_enabled(), "bind した打鍵では切り替えない");
     while audio_rx.try_recv().is_ok() {}
 
-    app.handle_event(AppEvent::MidiNoteOn { channel: 9, pitch: 40, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 9, pitch: 40, velocity: 100 });
     assert!(!app.follow_actions_enabled(), "1 打目で off");
-    app.handle_event(AppEvent::MidiNoteOff { channel: 9, pitch: 40 });
+    app.handle_event(AppEvent::MidiNoteOff { at_ns: 0, channel: 9, pitch: 40 });
     assert!(!app.follow_actions_enabled(), "離しても切り替えない");
-    app.handle_event(AppEvent::MidiNoteOn { channel: 9, pitch: 40, velocity: 100 });
+    app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 9, pitch: 40, velocity: 100 });
     assert!(app.follow_actions_enabled(), "2 打目で on");
     assert_eq!(follow_enabled_cmds(&mut audio_rx), vec![false, true]);
 }
@@ -2352,7 +2347,7 @@ fn まとめセルは子孫を一斉に撃ち空の子は止める() {
 
     // セルの無い列 = 全部止めるだけ。再生は始めない。
     app.cur.transport.is_playing = false;
-    let fire = LauncherEvent::LaunchGroup { group: 1, scene_id: 0, pressed: true, immediate: false };
+    let fire = LauncherEvent::LaunchBeyond { group: Some(1), scene_index: app.cur.song_doc.song().scenes.len(), immediate: false };
     app.handle_event(AppEvent::Launcher(LauncherEvent::RowToArranger { row: LauncherRow::Track(1) }));
     app.handle_event(AppEvent::Launcher(fire));
     assert!([1, 2, 3, 4, 5].iter().all(|id| launcher_of(&app, *id) == RowPlayback::LauncherStopped));
@@ -2390,7 +2385,7 @@ fn グループの行の_enter_とパッドはまとめセルを撃つ() {
     app.sync_surfaces();
     let on = |app: &mut AppData, scene_index: usize, pad: &str| match pad {
         "割り当てたパッド" => {
-            app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 1 + scene_index as u8, velocity: 100 });
+            app.handle_event(AppEvent::MidiNoteOn { at_ns: 0, channel: 0, pitch: 1 + scene_index as u8, velocity: 100 });
         }
         "Launchpad" => {
             // 左上が 81、1 段下が 71。
