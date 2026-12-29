@@ -35,6 +35,7 @@ use clap_sys::plugin::clap_plugin;
 use vst3::ComPtr;
 use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, ITimerHandler, ITimerHandlerTrait};
 
+use crate::main_watch;
 use crate::process_watch::{Gate, Reach};
 
 /// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: 登録した `IRunLoop` を実装する物の番地 = エディタの
@@ -373,11 +374,10 @@ pub fn dispatch(polled: &[libc::pollfd], now: Instant) {
             }
             // 知らせるのは 1 回 (module doc)。プラグインが `modify_fd` / 登録し直すまで poll に載せない。
             e.errored |= flags & CLAP_POSIX_FD_ERROR != 0;
-            Some(())
+            Some(e.gate.owner())
         });
-        if still.flatten().is_none() {
-            continue;
-        }
+        let Some(device) = still.flatten() else { continue };
+        let _call = main_watch::calling(device);
         match target {
             FdTarget::Clap { plugin } => clap_on_fd(plugin(owner), fd, flags),
             // VST3 は「読めるようになった」の知らせだけ (`IEventHandler::onFDIsSet`)。
@@ -391,11 +391,10 @@ pub fn dispatch(polled: &[libc::pollfd], now: Instant) {
             let t = r.timers.iter_mut().find(|t| t.owner == owner && t.id == id && t.gate.reach() == Reach::Open)?;
             // 寝過ごした分を連打しない (次の期限は今から数える)。
             t.next = now + t.period;
-            Some(())
+            Some(t.gate.owner())
         });
-        if ticks.flatten().is_none() {
-            continue;
-        }
+        let Some(device) = ticks.flatten() else { continue };
+        let _call = main_watch::calling(device);
         match target {
             TimerTarget::Clap { plugin } => clap_on_timer(plugin(owner), id),
             TimerTarget::Vst3(handler) => unsafe { handler.onTimer() },

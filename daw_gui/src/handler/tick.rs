@@ -151,7 +151,9 @@ impl AppData {
         // drain せず保存 / New / Open / Open Recent / 終了(✕) が恒久ロックする
         // (#63 のダーティーガードが round-trip 完了を待つため)。 export watchdog と
         // 同型に、 一定時間応答が無ければ round-trip を破棄して脱出口を作る。
-        self.poll_state_roundtrip_watchdog(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        self.poll_state_roundtrip_watchdog(now);
+        self.refresh_answer_wait(now);
         // r.md #147: 拍は engine が描画に使った値をそのまま出す。ここで sample を `song.bpm` の定数換算で
         // 拍に直していたので、テンポカーブのある曲では実際の位置から離れていき、再生中にテンポを
         // 変えると (engine に届く前の数 tick と先読みの遅れの間、新しいテンポで古い sample を読んで)

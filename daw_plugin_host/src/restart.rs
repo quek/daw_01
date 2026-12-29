@@ -176,6 +176,7 @@ impl PluginHost {
             return;
         }
         for device in self.wanted_restarts() {
+            let _call = crate::main_watch::calling(Some(device));
             let attached = self.is_attached(device);
             let Some(rec) = self.instances.get_mut(&device) else { continue };
             if !attached {

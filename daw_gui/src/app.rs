@@ -169,6 +169,7 @@ impl AppData {
                 supervisor,
                 respawn_crashed_children: true,
                 child_disconnect_log: Vec::new(),
+                stuck_plugin: None,
                 bake_request: 0,
                 is_rescanning: false,
                 event_proxy,
@@ -482,6 +483,7 @@ impl AppData {
                 event,
                 AppEvent::Plugin(common::protocol::PluginEvent::SlotPluginLoaded { .. })
                     | AppEvent::Plugin(common::protocol::PluginEvent::AllPluginStates { .. })
+                    | AppEvent::Plugin(common::protocol::PluginEvent::PluginStatesSoFar { .. })
                     | AppEvent::Audio(common::protocol::AudioEvent::BounceClipFxComplete { .. })
             );
             if block {

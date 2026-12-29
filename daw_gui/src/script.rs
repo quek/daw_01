@@ -26,6 +26,7 @@ mod lyrics;
 mod midi;
 mod native_device;
 mod offline;
+mod plugins;
 mod settings;
 mod tabs;
 mod video;
@@ -117,6 +118,8 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("midiSetInputEnabled", midi::daw_midi_set_input_enabled, 2),
     ("midiSetControllerEnabled", midi::daw_midi_set_controller_enabled, 2),
     ("appRescanPlugins", daw_app_rescan_plugins, 0),
+    ("appReloadDevice", plugins::daw_app_reload_device, 2),
+    ("pluginTroubleJson", plugins::daw_plugin_trouble_json, 0),
     ("play", daw_play, 0),
     ("stop", daw_stop, 0),
     ("startRecording", daw_start_recording, 1),

@@ -77,6 +77,8 @@ pub struct IpcState {
     /// 判断して自動 respawn を止める (= 落ちるプラグインを抱えたプロジェクトで
     /// respawn→reload→再 crash の無限ループに陥り GUI が固まるのを防ぐ)。session-only。
     pub child_disconnect_log: Vec<(common::protocol::ChildKind, std::time::Instant)>,
+    /// plugin host が、このプラグインの呼び出しから戻らない (`handler::stuck_plugin`)。
+    pub stuck_plugin: Option<crate::handler::stuck_plugin::StuckPlugin>,
     /// いまの焼き込み (Bounce / Glue の 1 本) の番号。焼くたびに進む。engine の焼き込みは全タブで 1 本なので、
     /// タブごとに数えない (別のタブの返事と取り違える)。
     pub bake_request: u64,

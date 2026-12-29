@@ -9,7 +9,7 @@ use crate::host_notify::{HostNotify, NotifySender};
 use crate::os_loop::{self, wait_and_dispatch};
 use crate::plugin_thread::MainLoopExit;
 use crate::shell_link::{CatchUp, ShellLink};
-use crate::{HostMsg, PluginHost, editor_keys, editor_window, loop_wake, run_loop, wsl_quirks};
+use crate::{HostMsg, PluginHost, editor_keys, editor_window, loop_wake, main_watch, run_loop, wsl_quirks};
 
 pub(crate) fn plugin_main_loop(
     session: AudioSession,
@@ -40,6 +40,7 @@ pub(crate) fn plugin_main_loop(
     // プラグインの GL の GUI を閉じた後、終わるスレッドで落ちないように (`wsl_quirks` の module doc)。GUI を開く
     // 経路 (ここと `--editor-selftest`) だけ — 使い捨ての probe / scan は GUI を開かない。
     wsl_quirks::pin_wsl_d3d12();
+    let _watching = main_watch::start(evt_tx.clone());
     let mut host = PluginHost::new(session, evt_tx, notify_tx);
 
     tracing::info!("plugin-main thread running");
@@ -60,7 +61,10 @@ pub(crate) fn plugin_main_loop(
             };
             match msg {
                 HostMsg::Shutdown => break 'main "Shutdown",
-                HostMsg::Cmd(cmd) => host.handle_command(cmd),
+                HostMsg::Cmd(cmd) => {
+                    let _call = main_watch::calling(main_watch::device_of(&cmd));
+                    host.handle_command(cmd);
+                }
             }
             if host.bake_released.is_some() {
                 host.take_all_notifies(&mut notify_rx);
@@ -190,7 +194,10 @@ const SESSION_LOST_REASON: &str = "session compositor lost";
 ///
 /// ほかの命令は捨て、窓の event もプラグインの fd / タイマーも回さない — 画面はもう無く、触らせても固まる機会が増えるだけ。
 fn answer_state_requests(host: &mut PluginHost, cmd_rx: &mpsc::Receiver<HostMsg>) {
-    while let Ok(HostMsg::Cmd(cmd)) = cmd_rx.recv() {
+    loop {
+        let waiting = main_watch::asleep();
+        let Ok(HostMsg::Cmd(cmd)) = cmd_rx.recv() else { return };
+        drop(waiting);
         if matches!(cmd, PluginCommand::RequestAllStates { .. }) {
             host.handle_command(cmd);
         }

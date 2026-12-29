@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use crate::{PluginHost, editor_window, loop_wake, run_loop, thread_timer};
+use crate::{PluginHost, editor_window, loop_wake, main_watch, run_loop, thread_timer};
 
 /// plugin-main 自身の周期 timer の一揃い。どれも要るときだけ回す ([`Self::sync`] — 止まっている timer は
 /// plugin-main を起こさない)。
@@ -112,7 +112,10 @@ fn pump_os(inbox: Option<&loop_wake::Inbox>, deadline: Option<Instant>) {
     };
     let n = libc::nfds_t::try_from(fds.len()).unwrap_or(0);
     // SAFETY: 長さ `n` の有効な pollfd 配列。EINTR は「何か来た」と同じく呼び側の loop の頭で見直す。
-    unsafe { libc::poll(fds.as_mut_ptr(), n, timeout_ms) };
+    unsafe {
+        let _asleep = main_watch::asleep();
+        libc::poll(fds.as_mut_ptr(), n, timeout_ms)
+    };
     if let Some(inbox) = inbox
         && fds[0].revents & libc::POLLIN != 0
     {

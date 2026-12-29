@@ -378,7 +378,7 @@ fn plugin_が外れたら書き出しも解析も止め_理由を出す() {
     assert!(position(&sent, |m| matches!(m, AudioCommand::ExportWav { .. })).is_some(), "書き出しが始まる: {sent:?}");
     assert!(app.cur.transport.pending_export.is_none(), "控えていた書き出しは使い終わる");
     let device = app.dev(device_id);
-    app.handle_event(AppEvent::Audio(common::protocol::AudioEvent::PluginUnresponsive { device }));
+    app.handle_event(AppEvent::Audio(common::protocol::AudioEvent::PluginUnresponsive { device, token: common::protocol::InstanceToken(device_id) }));
     assert!(app.cur.transport.export_stage.is_none(), "応答しなくなった");
 
     reload(&mut app, device_id);
@@ -402,7 +402,7 @@ fn 外れた_plugin_が残る間は描画を断り_再読込で戻れば始ま�
         fake_plugin_loaded(&mut app, track, 0, "test.synth");
         let device = app.dev(device_id);
         app.handle_event(if unresponsive {
-            AppEvent::Audio(common::protocol::AudioEvent::PluginUnresponsive { device })
+            AppEvent::Audio(common::protocol::AudioEvent::PluginUnresponsive { device, token: common::protocol::InstanceToken(device_id) })
         } else {
             AppEvent::Plugin(PluginEvent::SlotPluginLost { device, reason: "activate failed".into() })
         });

@@ -238,6 +238,7 @@ impl PluginHost {
     /// (`gui_hide` → `gui_destroy`) BEFORE destroying the container window,
     /// then notify daw_gui. Idempotent.
     pub(crate) fn close_slot_gui(&mut self, device: DeviceAddr) {
+        let _call = crate::main_watch::calling(Some(device));
         // r.md #65: 窓を壊す前に最後のジオメトリを送る (次回 open で復元する)。
         // rect が変わるたびにも送っているが、閉じる直前の 1 発が「最後に見た形」を確定させる。
         // **表示していない窓の分は送らない** (`persistable_geometry` が None)。

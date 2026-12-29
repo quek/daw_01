@@ -45,6 +45,8 @@ impl AppData {
             // r.md #157: オーディオのコード検出中は status に「コードを検出中…」が出ていて、終わったら帯に
             // 置く (回収は on_tick)。
             || !self.cur.chord_tools.detect_jobs.is_empty()
+            // 固まったプラグインの答えを待つ残りの秒数が出ている。
+            || self.cur.pipc.answer_wait.is_some()
     }
 
     /// transport が走っているか (再生 or 録音)。
@@ -114,6 +116,7 @@ impl AppData {
         mix(self.cur.pipc.inferred_plugin_gestures.len() as u64);
         // 録音の終わりを待っていた「閉じる / 終了」は、Tick で確認を出す。
         mix(u64::from(self.ui_ephemeral.dirty_guard.is_some()));
+        mix(self.cur.pipc.answer_wait.as_ref().map_or(u64::MAX, |wait| wait.seconds));
         // playhead / スクロールは丸めずに比べる。どちらも動くのは再生中か操作したときだけなので
         // 丸めて得をする場面が無く、拍の刻みで丸めるとサンプル単位まで拡大したときに数百 px の
         // 動きを見落とす。

@@ -85,13 +85,14 @@ impl DeviceAddr {
     }
 }
 
-/// plugin_host が `SetSlotPlugin` ごとに採番する **プロセス生存中に一意な** インスタンス番号
+/// plugin_host が `SetSlotPlugin` ごとに採番する **一意な** インスタンス番号
 /// (`docs/plan_project_tabs.md` §1.3)。`ProcessData` shmem 名の incarnation と同じ値。
 ///
 /// **worker dispatch (`WorkerBridge.channels[i].task`) と `MetricsBridge` の per-plugin slot は
 /// これで引く** — どちらも「1 ワードで instance を名指しする」必要があり、`DeviceAddr`
 /// (2 ワード) をそのまま atomic に載せられない。再利用されないので、閉じたタブの
-/// instance を新しい instance と取り違えることも無い。`0` = 未割当。
+/// instance を新しい instance と取り違えることも無い。起こし直した host の番号とも重ならない (host は、起きた時刻から
+/// 数え始める) ので、前の host の登録が残っていても、別の instance は走らない。`0` = 未割当。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Encode, Decode)]
 pub struct InstanceToken(pub u64);
 
@@ -348,6 +349,8 @@ pub struct SlotState {
     /// `PluginInstance.ara_archive_ids`).
     pub ara_archive: Option<AraArchive>,
     pub error: Option<String>,
+    /// `process()` から戻らないので、聞いていない (`error` も入る)。
+    pub unanswered: bool,
     /// r.md #160: この device のエディタ窓へ届いた最後のユーザーの入力の印 (`0` = 届いていない。前に受け取った
     /// 値と違えば、その間に窓を触った)。daw_gui は閉じるときの state の比較を、これが変わった device に絞る。
     pub editor_touch: u64,
@@ -825,7 +828,8 @@ pub enum AudioCommand {
     /// Stand up the per-buffer plugin process worker pool ([`WorkerPoolSpec`]、plugin host にも同じものを送る)。
     /// pool はデバイス全体で 1 つ (全 project が共有)。
     OpenWorkerPool(WorkerPoolSpec),
-    /// Tear down the worker pool started by `OpenWorkerPool`.
+    /// plugin host が居なくなった: worker pool を畳み、その host の plugin の登録 (`OpenPluginShmem`) を全 project から外す。
+    /// 残すと、読み直さなかった device の登録が、次の host へ依頼し続ける。
     CloseWorkerPool,
     /// Map a `ProcessData` shmem region into the audio engine. 配置
     /// (track / chain 位置) は Song 側の `PluginInstance::id` から解決する
@@ -1140,7 +1144,9 @@ pub enum AudioEvent {
     /// `DISPATCH_TIMEOUT_MS` 内に完了せず、該当 device を quarantine した
     /// (以後 mix から外して無音バイパス)。 GUI は該当デバイスを可視化し、
     /// plugin_host respawn / 再ロードで解除する。
-    PluginUnresponsive { device: DeviceAddr },
+    ///
+    /// `token` = 答えなかった instance。起こし直す前の plugin host の物についての知らせが、載せ直した後に届くことがある。
+    PluginUnresponsive { device: DeviceAddr, token: InstanceToken },
     /// (v29) worker pool 全体の完了待ちが timeout した、または plugin_host の worker が詰まったまま予備の pair も
     /// 尽きた状態が続いた = plugin_host が応答不能 (ハード crash / ハング)。 GUI は plugin_host を respawn する。
     WorkerPoolStalled,
@@ -1161,7 +1167,7 @@ impl AudioEvent {
             | BakeAwaitsPlugins { project, .. }
             | AudioTakesFinished { project, .. }
             | AudioTakeProgress { project, .. } => Some(*project),
-            PluginUnresponsive { device } => Some(device.project),
+            PluginUnresponsive { device, .. } => Some(device.project),
             Hello { .. }
             | DeviceInfo(_)
             | AudioDevices(_)
@@ -1189,6 +1195,9 @@ pub struct EditorRoute {
 impl EditorRoute {
     pub const WINDOW: Self = Self { window: true, panel: false };
 }
+
+/// 戻らない長さがこれを超えたら、固まったと知らせる ([`PluginEvent::PluginHostStuck`])。
+pub const PLUGIN_STUCK_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub enum PluginCommand {
@@ -1506,6 +1515,14 @@ pub enum PluginEvent {
     /// Reply to `RequestAllStates { project, request }`: one entry per loaded device of that project.
     /// `request` は要求の番号をそのまま返す。
     AllPluginStates { project: ProjectKey, request: u64, entries: Vec<SlotState> },
+    /// 全部は集まらないまま [`PLUGIN_STUCK_AFTER`] たった `RequestAllStates` の、ここまでの分 (前に送った分は除く)。集まれば、続けて
+    /// 全部入りの `AllPluginStates` が来る。
+    PluginStatesSoFar { project: ProjectKey, request: u64, entries: Vec<SlotState> },
+    /// plugin host の main thread が、`device` のプラグインの呼び出しから [`PLUGIN_STUCK_AFTER`] の間戻らない (`None` = どれか
+    /// 分からない)。その間はどのプラグインも命令に答えない。
+    PluginHostStuck { device: Option<DeviceAddr> },
+    /// [`Self::PluginHostStuck`] の後で、戻ってきた。
+    PluginHostBack,
     /// r.md #65: エディタ窓のジオメトリ。open 直後 / **rect が変わったとき** /
     /// close 直前に送る。ドラッグ中は変化が続くので、止まってから 1 回届く
     /// (`EditorWindow::take_geometry_change`)。
@@ -1636,9 +1653,9 @@ impl PluginEvent {
             | PluginParamGestureEnd { device, .. }
             | PluginStateChanged { device }
             | VoicevoxSynthStatus { device, .. } => Some(device.project),
-            AllPluginStates { project, .. } | DevicesReinitDone { project, .. } => Some(*project),
+            AllPluginStates { project, .. } | PluginStatesSoFar { project, .. } | DevicesReinitDone { project, .. } => Some(*project),
             PluginsReinitDone { project, .. } => *project,
-            Hello { .. } | ChildDisconnected | HostWindowsActive(_) | EditorPointer { .. } | BakeReleased { .. } => None,
+            Hello { .. } | ChildDisconnected | PluginHostStuck { .. } | PluginHostBack | HostWindowsActive(_) | EditorPointer { .. } | BakeReleased { .. } => None,
         }
     }
 }
@@ -1786,7 +1803,7 @@ mod tests {
             Some(P1)
         );
         assert_eq!(
-            AudioEvent::PluginUnresponsive { device: DeviceAddr::new(P2, 7) }.project(),
+            AudioEvent::PluginUnresponsive { device: DeviceAddr::new(P2, 7), token: InstanceToken(3) }.project(),
             Some(P2)
         );
         assert_eq!(AudioEvent::WorkerPoolStalled.project(), None);
@@ -1881,7 +1898,7 @@ mod tests {
 
     #[test]
     fn plugin_unresponsive_roundtrip() {
-        let msg = AudioEvent::PluginUnresponsive { device: DeviceAddr::new(P1, 77) };
+        let msg = AudioEvent::PluginUnresponsive { device: DeviceAddr::new(P1, 77), token: InstanceToken(3) };
         assert_eq!(roundtrip(&msg), msg);
         assert_eq!(roundtrip(&AudioEvent::WorkerPoolStalled), AudioEvent::WorkerPoolStalled);
     }
@@ -1947,6 +1964,7 @@ mod tests {
                     param_keys: vec![(3, "gain".into())],
                     ara_archive: None,
                     error: None,
+                    unanswered: false,
                     editor_touch: 3,
                     window_edits: WindowEdits::Taken,
                 },
@@ -1957,6 +1975,7 @@ mod tests {
                     param_keys: vec![],
                     ara_archive: None,
                     error: Some("state save failed".to_string()),
+                    unanswered: true,
                     editor_touch: 0,
                     window_edits: WindowEdits::Reported,
                 },

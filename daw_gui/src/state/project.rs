@@ -228,6 +228,10 @@ pub struct ProjectIpc {
     /// **これと違う番号の応答は捨てる** — 待ちきれずに破棄した要求の応答が後から届いても、次の要求の
     /// 応答として受け取らない。
     pub(crate) awaited_state_request: Option<u64>,
+    /// 待っている `RequestAllStates` の、途中まで届いた分 (`PluginEvent::PluginStatesSoFar`)。諦めるときに使う。
+    pub(crate) states_so_far: Vec<common::protocol::SlotState>,
+    /// 固まったプラグインの答えを待っている間の、名前と残りの秒数 (`handler::stuck_plugin`)。
+    pub(crate) answer_wait: Option<crate::handler::stuck_plugin::AnswerWait>,
     /// 最後に振った要求の番号 (このタブの中で単調増加。タブの key は再利用しないので、タブごとで足りる)。
     pub(crate) last_state_request: u64,
     /// `pending_state_queue` の drain 待ちで保留しているガード操作 (`docs/plan_project_tabs.md`
@@ -263,6 +267,7 @@ impl ProjectIpc {
     pub(crate) fn forget_state_request(&mut self) {
         self.awaited_state_request = None;
         self.state_request_sent_at = None;
+        self.states_so_far.clear();
     }
 
     /// 待ち行列があるのに、まだ頼んでいない (応答を受け取れない間に積まれた / 応答をこちらが捨てた)。
@@ -1013,6 +1018,8 @@ impl ProjectState {
                 pending_state_queue: std::collections::VecDeque::new(),
                 state_request_sent_at: None,
                 awaited_state_request: None,
+                states_so_far: Vec::new(),
+                answer_wait: None,
                 last_state_request: 0,
                 guard_pending_action: None,
                 state_request_plugin_edits: 0,
