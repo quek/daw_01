@@ -42,11 +42,13 @@ pub struct ProcessWatch {
     held: AtomicU64,
     /// 戻らないまま手放した。
     abandoned: AtomicBool,
+    /// 普通に畳んだ。worker の控えは、畳んだ後もしばらくこれを握っている。
+    retired: AtomicBool,
 }
 
 impl Default for ProcessWatch {
     fn default() -> Self {
-        Self { epoch: Instant::now(), entered: AtomicU64::new(0), held: AtomicU64::new(0), abandoned: AtomicBool::new(false) }
+        Self { epoch: Instant::now(), entered: AtomicU64::new(0), held: AtomicU64::new(0), abandoned: AtomicBool::new(false), retired: AtomicBool::new(false) }
     }
 }
 
@@ -123,6 +125,10 @@ impl ProcessWatch {
     pub fn abandon(&self) {
         self.abandoned.store(true, Ordering::Release);
     }
+
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
 }
 
 /// [`ProcessWatch::reach`] の答え。
@@ -147,7 +153,7 @@ impl Gate {
         gate
     }
 
-    /// 普通に消えた instance は数えなくなる。手放した instance は残る (record を drop しない)。
+    /// 普通に畳んだ instance は数えなくなる。手放した instance は残る (record を drop しない)。
     pub fn join(&self, watch: &Arc<ProcessWatch>) {
         let mut watches = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         watches.retain(|w| w.strong_count() > 0);
@@ -156,7 +162,7 @@ impl Gate {
 
     pub fn reach(&self) -> Reach {
         let watches = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        watches.iter().filter_map(Weak::upgrade).map(|w| w.reach()).min().unwrap_or(Reach::Open)
+        watches.iter().filter_map(Weak::upgrade).filter(|w| !w.retired.load(Ordering::Acquire)).map(|w| w.reach()).min().unwrap_or(Reach::Open)
     }
 }
 
@@ -211,7 +217,7 @@ mod tests {
         assert_eq!(gate.reach(), Reach::Open);
         b.enter();
         assert!(matches!(gate.reach(), Reach::Held(_)));
-        drop(b);
-        assert_eq!(gate.reach(), Reach::Gone);
+        b.retire();
+        assert_eq!(gate.reach(), Reach::Gone, "畳んだ物は、握っている所が残っていても数えない");
     }
 }

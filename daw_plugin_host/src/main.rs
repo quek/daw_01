@@ -1313,10 +1313,12 @@ impl PluginHost {
 /// gui_destroy → drop) を実行する。呼び出し側は事前に registry detach +
 /// `WorkerPool::quiesce` を済ませて、worker からの参照が無いことを保証する。
 pub(crate) fn teardown_plugin(mut plugin: Box<dyn LoadedPlugin>) {
+    let watch = std::sync::Arc::clone(plugin.audio_half().watch());
     plugin.stop_processing();
     plugin.deactivate();
     plugin.gui_destroy();
     drop(plugin);
+    watch.retire();
 }
 
 

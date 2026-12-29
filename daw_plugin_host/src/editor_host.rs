@@ -124,7 +124,9 @@ impl PluginHost {
         }
 
         // Some plugins post themselves an internal "finish init" message
-        // from inside set_parent — pump once before show.
+        // from inside set_parent — pump once before show. 鳴っている最中に開くと `process()` の中に居て何も配られないので、
+        // その block の終わりを待つ。
+        plugin.audio_half().watch().settle();
         pump_pending_messages();
 
         match plugin.gui_show() {

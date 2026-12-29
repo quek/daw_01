@@ -83,20 +83,17 @@ fn only_env_paths() -> bool {
 }
 
 /// nix の profile の `lib` (module doc。存在するかは使う側が見る)。
-/// - `/run/current-system/sw` — NixOS の `environment.systemPackages`
-/// - `/etc/profiles/per-user/<user>` — `users.users.<user>.packages` / home-manager の `useUserPackages`
 /// - `~/.nix-profile` — `nix profile install` / standalone の home-manager
+/// - `/etc/profiles/per-user/<user>` — `users.users.<user>.packages` / home-manager の `useUserPackages`
+/// - `/run/current-system/sw` — NixOS の `environment.systemPackages`
+///
+/// 並びは、同じ物が 2 か所にあるとき nix が優先する順 (`NIX_PROFILES` は後ろほど優先するので、その逆)。
 ///
 /// ユーザー名は環境変数 (`$USER`) ではなく OS に聞く (module doc)。
 pub fn nix_profile_lib_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![PathBuf::from("/run/current-system/sw/lib")];
-    if let Some(user) = user_name() {
-        dirs.push(Path::new("/etc/profiles/per-user").join(user).join("lib"));
-    }
-    if let Some(home) = dirs::home_dir() {
-        dirs.push(home.join(".nix-profile/lib"));
-    }
-    dirs
+    let own = dirs::home_dir().map(|home| home.join(".nix-profile/lib"));
+    let per_user = user_name().map(|user| Path::new("/etc/profiles/per-user").join(user).join("lib"));
+    own.into_iter().chain(per_user).chain([PathBuf::from("/run/current-system/sw/lib")]).collect()
 }
 
 /// 自分のユーザー名 (`getpwuid_r(getuid())`)。

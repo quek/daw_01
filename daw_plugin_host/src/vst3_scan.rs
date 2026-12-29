@@ -10,7 +10,6 @@
 //! Class as its own picker entry — mirroring how CLAP exposes multiple
 //! descriptors inside a single `.clap` file.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -50,7 +49,7 @@ const MAX_DEPTH: u8 = 8;
 /// read is logged and skipped, so "not installed" and "couldn't look" stay
 /// distinguishable.
 ///
-/// 並びは探す順 (root の順、その中はパスの順)。同じ class をどれから使うかがこの順で決まる ([`first_of_each_class`])。
+/// 並びは探す順 (root の順、その中はパスの順)。同じ class をどれから使うかがこの順で決まる ([`common::plugin_db::first_of_each_vst3_class`])。
 pub fn scan_system_vst3_directory() -> Result<Vec<Vst3Entry>> {
     let roots = crate::plugin_paths::vst3_search_roots();
     if roots.is_empty() {
@@ -169,24 +168,6 @@ fn features_of(subcategories: &str, is_ara: bool) -> Vec<String> {
         // the same tag CLAP uses — `PluginEntry::is_ara` then derives
         // uniformly for both formats.
         out.push(CLAP_FEATURE_ARA_SUPPORTED.to_owned());
-    }
-    out
-}
-
-/// 同じ class は、先に見つけた 1 つだけを使う (VST3 Developer Portal「Plug-in Locations」: 「First found plug-in (for a given
-/// Processor UID) has to be used.」)。
-pub fn first_of_each_class(entries: Vec<PluginEntry>) -> Vec<PluginEntry> {
-    let mut used: HashMap<String, PathBuf> = HashMap::new();
-    let mut out = Vec::with_capacity(entries.len());
-    for entry in entries {
-        if entry.format == PluginFormat::Vst3
-            && let Some(first) = used.insert(entry.id.clone(), entry.path.clone())
-        {
-            tracing::info!(name = %entry.name, used = %first.display(), hidden = %entry.path.display(), "same VST3 class found twice");
-            used.insert(entry.id, first);
-            continue;
-        }
-        out.push(entry);
     }
     out
 }

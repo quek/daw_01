@@ -310,6 +310,8 @@ impl PluginDatabase {
                 true
             }
         });
+        // 畳まない版が書いた控え。
+        db.entries = first_of_each_vst3_class(db.entries);
         // 索引は ensure_builtins が作り直す。
         db.ensure_builtins();
         Ok(Some(db))
@@ -525,6 +527,24 @@ pub fn builtin_descriptors() -> Vec<PluginEntry> {
     entries
 }
 
+/// 同じ class は、先に見つけた 1 つだけを使う (VST3 Developer Portal「Plug-in Locations」: 「First found plug-in (for a given
+/// Processor UID) has to be used.」)。
+pub fn first_of_each_vst3_class(entries: Vec<PluginEntry>) -> Vec<PluginEntry> {
+    let mut used: HashMap<String, PathBuf> = HashMap::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.format == PluginFormat::Vst3
+            && let Some(first) = used.insert(entry.id.clone(), entry.path.clone())
+        {
+            tracing::info!(name = %entry.name, used = %first.display(), hidden = %entry.path.display(), "same VST3 class found twice");
+            used.insert(entry.id, first);
+            continue;
+        }
+        out.push(entry);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,6 +679,18 @@ mod tests {
         assert_eq!(loaded.scanned_at(), db.scanned_at());
         // The original external entry survives the round-trip.
         assert!(loaded.find_by_id("com.test.x").is_some());
+    }
+
+    /// 同じ VST3 を 2 つ載せたままの、前の版の控え。
+    #[test]
+    fn a_cache_with_the_same_vst3_twice_loads_with_the_first_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.json");
+        let at = |path: &str| PluginEntry { format: PluginFormat::Vst3, id: "AA".into(), path: path.into(), ..builtin_descriptors().remove(0) };
+        PluginDatabase::new(vec![at("/first.vst3"), at("/second.vst3")], None, PORT_PROBE_VERSION).save_to_file(&path).unwrap();
+        let loaded = PluginDatabase::load_from_file(&path).unwrap().unwrap();
+        let paths: Vec<_> = loaded.entries().iter().filter(|e| e.id == "AA").map(|e| e.path.as_path()).collect();
+        assert_eq!(paths, [Path::new("/first.vst3")]);
     }
 
     #[test]

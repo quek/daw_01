@@ -16,7 +16,7 @@ use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_fact
 use clap_sys::version::clap_version_is_compatible;
 use libloading::{Library, Symbol};
 
-use common::plugin_db::{PluginDatabase, PluginEntry, builtin_descriptors};
+use common::plugin_db::{PluginDatabase, PluginEntry, builtin_descriptors, first_of_each_vst3_class};
 use common::plugin_format::PluginFormat;
 use common::unreadable_plugin::{FileStamp, UnreadablePlugin};
 
@@ -49,7 +49,7 @@ pub fn scan_system(skip: &[PathBuf], limit: Duration) -> Result<PluginDatabase> 
         }
     }
     let mut entries = builtin_descriptors();
-    entries.extend(crate::vst3_scan::first_of_each_class(found));
+    entries.extend(first_of_each_vst3_class(found));
     // LV2 は TTL を読むだけ (DSO を読まない)。ポート構成もここで確定する。
     entries.extend(crate::lv2::scan::scan_lv2());
 
