@@ -362,6 +362,9 @@ impl AppData {
             r.returning = false;
             self.send_launcher_audio(LauncherAudioCommand::SetRowRecording { track, recording: RowRecording::Stay });
         }
+        if let (LauncherRow::Track(track), RowPlayback::Launcher { .. }, Some(_)) = (row, next, self.cur.transport.pending_play_record) {
+            self.cur.recording.fired_before_recording.push(track);
+        }
         self.edit_playback(|song| match row {
             LauncherRow::Track(id) => song.track_by_id_mut(id).is_some_and(|t| {
                 let changed = t.launcher != next;

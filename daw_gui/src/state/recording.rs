@@ -139,6 +139,8 @@ pub struct RecordingState {
     pub monitor_notes: std::collections::HashMap<(u32, u8), u8>,
     /// いまの録音でアレンジへ録るトラック (`AppData::sync_recorded_rows`)。session-only。
     pub recorded_rows: Vec<RecordedRow>,
+    /// 読み込み待ちで録音の始まりを預かっている間に、手でセルを撃ったトラック (録音が始まっても、アレンジへ返さない)。
+    pub fired_before_recording: Vec<u32>,
     /// Phase 7 B4 Step C (2026-05-13): count-in 開始前の metronome_enabled
     /// 状態 snapshot。 count-in 中だけ強制 ON にし、録音セッションのクローズで
     /// 元の値へ戻す (= user の「click off」 設定を尊重しつつ count-in 中は
