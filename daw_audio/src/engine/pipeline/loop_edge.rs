@@ -82,13 +82,15 @@ impl ProjectRt {
         (bounds, at_loop_end, at_song_end)
     }
 
-    /// ループの始まり `start` へ戻る。`head_beat` = 端に達したブロックの頭の拍、`tail_beat` = 末尾の拍。
-    pub(super) fn wrap_to(&mut self, song: Option<&Song>, start: u64, head_beat: f64, tail_beat: f64, sample_rate: u32) {
+    /// ループの始まり `start` へ戻る。`tail_beat` = 端に達したブロックの末尾の拍、`bpm` = そこのテンポ。
+    pub(super) fn wrap_to(&mut self, song: Option<&Song>, start: u64, tail_beat: f64, bpm: f32, sample_rate: u32) {
         self.playhead_beats = self.tempo_map.samples_to_beat(start, sample_rate);
-        // セルの時計は、端を通ったなら**ループの長さちょうど**だけ戻す。sample へ丸めた位置の差で戻すと、1 周ごとの
-        // 端数 (1 サンプル未満) が積もって、セルが曲から離れていく。
+        // セルの時計は、端で終わったなら**ループの長さちょうど**だけ戻す。sample へ丸めた位置の差で戻すと、1 周ごとの
+        // 端数 (1 サンプル未満) が積もって、セルが曲から離れていく。割らずに端を越えて描いたとき (`block_len`) は、
+        // 描いた末尾から戻す (越えた分もセルは鳴っている)。
+        let one_sample = f64::from(bpm) / (60.0 * f64::from(sample_rate.max(1)));
         let jump = match self.loop_region.range() {
-            Some((from, to)) if head_beat < to => from - to,
+            Some((from, to)) if (tail_beat - to).abs() <= one_sample => from - to,
             _ => self.playhead_beats - tail_beat,
         };
         self.launcher.on_transport_jump(jump);

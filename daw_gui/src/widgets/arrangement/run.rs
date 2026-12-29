@@ -20,6 +20,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // 入力ビューは `arrangement()` のスタックに置いたまま、 `frame` がそこから借りる。
     let built = view_build::build(app, area);
     let f = frame::build(&built, area, ui);
+    launcher::carry::begin_frame(app, ui);
     let mut response = ArrangementResponse {
         ruler_rect: f.ruler,
         arranger_rect: f.arranger_rect,
@@ -29,7 +30,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // 1. レイアウトを app にミラー (auto-fit / 縦ズーム用)。
     frame::mirror_layout(app, ui, &f, &mut response);
     // 2. press 振り分け (splitter → clip → arranger → ruler → header → automation)。
-    press::dispatch(ui, &f);
+    press::dispatch(app, ui, &f);
     // 2b. ボタンを押したまま Esc / 離したのを見られなかった → 生きている drag session を全部捨てる (r.md #127)。
     cancel::dispatch(ui, &f);
     // 2c. `docs/plan_project_tabs.md` §5.6: タブ帯の上に留まる / Ctrl+Tab → 運んでいる
@@ -51,13 +52,13 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // ランチャーから運んでいるもの (止めないと、狙った拍がポインタの下から流れていく)。
     response.follow_paused_by_drag = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
-        drag::arrangement_edge_scroll_axes(state).is_some() || state.launcher.carrying()
+        drag::arrangement_edge_scroll_axes(state).is_some() || state.launcher.carrying_scene() || launcher_sessions.live_cell_drag.is_some()
     };
     response.xfer_drag_active = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         state.clip_drag.as_ref().is_some_and(|d| d.kind == ClipDragKind::Move)
             || state.track_reorder.is_some()
-            || state.launcher.cell_drag.is_some()
+            || launcher_sessions.live_cell_drag.is_some()
     };
     cursor::apply(ui, &f, &live, &response);
     launcher::press::cursor(ui, &f);
@@ -94,7 +95,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     disabled_rows::draw(ui, &f);
     // 6d. r.md #156: オーディオ入力を録音中の区間 (レーンのクリップの上に乗る)。
     rec_region::draw(ui, app, &f);
-    launcher::release::commit(ui, &f, launcher_sessions, &mut response);
+    launcher::release::commit(app, ui, &f, launcher_sessions, &mut response);
     // 7. caller 向け rect 群の収集。
     rects::collect(&f, &live, &mut response);
 

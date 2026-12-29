@@ -51,11 +51,11 @@ pub(super) fn promote(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFr
         (None, None, None) => None,
     };
     let Some(payload) = payload else { return };
+    super::launcher::carry::clear(ui);
     {
         let st: &mut ArrangementState = ui.widget_state(f.wid);
         st.clip_drag = None;
         st.track_reorder = None;
-        st.launcher.cell_drag = None;
         st.tab_hover = None;
     }
     tracing::info!(target = target.0, from = app.pk().0, "arrangement drag promoted to project transfer");
@@ -68,6 +68,7 @@ pub(super) fn promote(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFr
 type ClipMove = ((f32, f32), Vec<ClipKey>, Option<(f64, f64)>);
 type Promotable = (Option<ClipMove>, Option<Vec<u32>>, Option<Vec<LauncherCellKey>>);
 fn promotable(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> Promotable {
+    let cells = super::launcher::carry::current(ui).map(|d| widget_cells_to_handler(&d.cells));
     let st: &mut ArrangementState = ui.widget_state(f.wid);
     let clip_move = st.clip_drag.as_ref().filter(|d| d.kind == ClipDragKind::Move).map(|d| {
         (
@@ -80,7 +81,6 @@ fn promotable(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> Promotable 
         )
     });
     let track_ids = st.track_reorder.as_ref().map(|t| t.source_track_ids.clone());
-    let cells = st.launcher.cell_drag.as_ref().map(|d| widget_cells_to_handler(&d.cells));
     if clip_move.is_none() && track_ids.is_none() && cells.is_none() {
         st.tab_hover = None;
     }
@@ -269,9 +269,10 @@ pub(super) fn promote_to_os_file_drag(app: &AppData, ui: &mut Ui<'_, AppData>, f
         (x - anchor.0).abs() + (y - anchor.1).abs() >= slop
     };
     let keys: Vec<ClipKey> = {
+        let cell_drag = super::launcher::carry::current(ui);
         let st: &mut ArrangementState = ui.widget_state(f.wid);
         // 優先の規則は [`promotable`] と同じ (クリップの Move → セル)。
-        match (st.clip_drag.as_ref(), st.launcher.cell_drag.as_ref()) {
+        match (st.clip_drag.as_ref(), cell_drag.as_ref()) {
             (Some(d), _) if d.kind == ClipDragKind::Move => {
                 if !beyond(d.anchor_mouse, d.last_mouse, super::geometry::CLIP_CLICK_DRAG_SLOP_PX) {
                     return;
@@ -280,7 +281,8 @@ pub(super) fn promote_to_os_file_drag(app: &AppData, ui: &mut Ui<'_, AppData>, f
             }
             // セルのクリップも同じ id 空間 (`Track::clip_by_id` がセルも引く)。
             (_, Some(d)) => {
-                if !beyond(d.anchor_mouse, d.last_mouse, super::launcher::CELL_DRAG_SLOP_PX) {
+                // Mixer の上にいる間は切り替えない (OS のドラッグの間はホイールが届かず、運びながら格子を送れない)。
+                if !d.moved() || d.over_mixer {
                     return;
                 }
                 d.cells.iter().filter_map(|c| c.clip_key()).collect()

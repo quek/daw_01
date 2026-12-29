@@ -162,6 +162,11 @@ fn セルいっぱいに中身が薄く見え_名前と残り拍は沈まない(
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// 切り取られて消えていない文字か (帯の、スクロールで隠れた行の文字も同じ高さに積まれる)。
+fn shown(g: &daw_ui_renderer::GlyphArea) -> bool {
+    g.clip_rect.is_none_or(|c| c.w > 0.0 && c.h > 0.0)
+}
+
 /// レーンの列は 48px しか無く、名前と残り拍は両方入らない。
 #[test]
 fn 細い列では予約の間だけ名前を省いて残り拍を出す() {
@@ -171,7 +176,7 @@ fn 細い列では予約の間だけ名前を省いて残り拍を出す() {
         let mut texts = |app: &AppData, what: &str| {
             let (scene, _) = render(&mut renderer, app, &format!("{theme}_face_{what}"));
             let grid_top = strip_tops(&scene)[0].1 - HEAD_H - DEFAULT_ROWS as f32 * CELL_H;
-            let in_row = scene.iter_glyphs().filter(|g| (grid_top..grid_top + CELL_H).contains(&g.top));
+            let in_row = scene.iter_glyphs().filter(|g| (grid_top..grid_top + CELL_H).contains(&g.top) && shown(g));
             in_row.map(|g| g.text.to_string()).collect::<Vec<_>>()
         };
         let idle = texts(&app, "lane");
@@ -183,4 +188,95 @@ fn 細い列では予約の間だけ名前を省いて残り拍を出す() {
         assert!(waiting.iter().any(|t| t == "2.3"), "[{theme}] 残り拍が無い: {waiting:?}");
         assert!(!waiting.iter().any(|t| t.ends_with("Ramp")), "[{theme}] 名前が残っている: {waiting:?}");
     }
+}
+
+/// 値が上限に張り付いたレーンのセルでも、曲線が枠に溶けずに見える。
+#[test]
+fn 上限の値が続くレーンのセルにも曲線が見える() {
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    for theme in ["dark", "light"] {
+        let shot = |renderer: &mut OffscreenRenderer, value: f64| {
+            let mut app = build_app_with_lanes(theme);
+            app.edit_song(|song| {
+                song.track_by_id_mut(2).unwrap().automation_lanes[0].color = Some(MID);
+                let ClipContent::Automation(a) = song.clip_contents.get_mut(&3).unwrap() else { unreachable!() };
+                a.points.iter_mut().for_each(|p| p.value = value);
+            });
+            render(renderer, &app, &format!("{theme}_face_flat")).1
+        };
+        // 真ん中の値の絵と比べて、上端の行に線があるか。
+        let (top, middle) = (shot(&mut renderer, 2.0), shot(&mut renderer, 1.0));
+        let app = build_app_with_lanes(theme);
+        let strip = strip_tops(&render(&mut renderer, &app, &format!("{theme}_face_flat")).0)[1];
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (strip.0 + STRIP_WIDTH + 30.0, strip.1 - HEAD_H - DEFAULT_ROWS as f32 * CELL_H);
+        let line = (3..6).map(|dy| apart(px(&top, x, y + dy as f32), px(&middle, x, y + dy as f32))).max().unwrap();
+        assert!(line >= 8, "[{theme}] 線が見えない ({line})");
+    }
+}
+
+/// 選択中で鳴っているセルを止める予約の残り拍は、選択と走行の枠に隠れない (選んでいないときと同じ絵が出る)。
+#[test]
+fn 残り拍の数字は選択と走行の枠に隠れない() {
+    use daw_gui::event_launcher::{LauncherEvent, LauncherPane, LauncherRow};
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    let mut app = build_app_with_audio("dark").0;
+    app.cur.view.look.mixer_launcher_open = true;
+    let row = LauncherRowSnapshot { state: LAUNCHER_STATE_PLAYING, playing_clip_id: 1, queued_clip_id: u32::MAX, queued_at_beat: 4.0, progress: 0.1, launch_beat: 0.0 };
+    app.cur.launcher.running = vec![(2 << 32, row)];
+    app.cur.transport.playhead_beat = Some(1.7);
+    let mut digits = |app: &AppData, name: &str| {
+        let (scene, rgba) = render(&mut renderer, app, name);
+        let top = strip_tops(&scene)[1].1 - HEAD_H - DEFAULT_ROWS as f32 * CELL_H;
+        let chip = scene.iter_glyphs().find(|g| &*g.text == "2.3" && (top..top + CELL_H).contains(&g.top) && shown(g)).expect("残り拍").clip_rect.expect("札");
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (w, h) = (chip.w as usize - 3, chip.h as usize - 3);
+        (0..w * h).map(|k| px(&rgba, chip.x + 1.5 + (k % w) as f32, chip.y + 1.5 + (k / w) as f32)).collect::<Vec<_>>()
+    };
+    let plain = digits(&app, "dark_face_rim_plain");
+    let modifier = daw_gui::widgets::select_modifier::SelectModifier::Single;
+    app.handle_event(daw_gui::app::AppEvent::Launcher(LauncherEvent::SelectSlot { row: LauncherRow::Track(2), scene_index: 0, modifier, pane: LauncherPane::Mixer }));
+    assert_eq!(digits(&app, "dark_face_rim"), plain);
+}
+
+/// ノート番号 0 の音だけのセルも空に見えない。鳴らないノートは、鳴るノートより薄い。
+#[test]
+fn 一番低い音も見え_ミュートしたノートは薄い() {
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    let mut strength = |muted: bool| {
+        let mut app = build_app_with_audio("dark").0;
+        app.cur.view.look.mixer_launcher_open = true;
+        let blank = Shot::take(&mut renderer, &app, "dark_face_low_blank").body(1, 0, 20, 76);
+        app.edit_song(|song| {
+            let ClipContent::Midi(m) = song.clip_contents.get_mut(&1).unwrap() else { unreachable!() };
+            m.notes = vec![Note { id: 1, start_beat: 0.0, duration_beats: 4.0, pitch: 0, velocity: 127, muted, ..Note::default() }];
+        });
+        let with = Shot::take(&mut renderer, &app, "dark_face_low").body(1, 0, 20, 76);
+        with.iter().zip(&blank).map(|(a, b)| apart(*a, *b)).max().unwrap()
+    };
+    let (heard, muted) = (strength(false), strength(true));
+    assert!(heard >= 40, "ノートが見えない ({heard})");
+    assert!((8..heard / 2 + 8).contains(&muted), "ミュートしたノートの濃さ {muted} (鳴るノート {heard})");
+}
+
+/// 絵のセルの名前の地は、選択・走行の枠と再生位置の線を隠さない (先に敷く)。
+#[test]
+fn 絵のセルの名前の地は枠より下() {
+    let Some(mut renderer) = gpu::open(crate::mixer_launcher_visual::W, crate::mixer_launcher_visual::H) else { return };
+    let picture = renderer.create_texture(16, 9);
+    let mut app = app("dark", song(true, true), picture);
+    let id = app.cur.song_doc.song().tracks[3].id;
+    let clip = app.cur.song_doc.song().tracks[3].session_clips[0].clip.id;
+    let row = LauncherRowSnapshot { state: LAUNCHER_STATE_PLAYING, playing_clip_id: clip, queued_clip_id: 0, queued_at_beat: 0.0, progress: 0.4, launch_beat: 0.0 };
+    app.cur.launcher.running = vec![(u64::from(id) << 32, row)];
+    let modifier = daw_gui::widgets::select_modifier::SelectModifier::Single;
+    let (row, pane) = (daw_gui::event_launcher::LauncherRow::Track(id), daw_gui::event_launcher::LauncherPane::Mixer);
+    app.handle_event(daw_gui::app::AppEvent::Launcher(daw_gui::event_launcher::LauncherEvent::SelectSlot { row, scene_index: 0, modifier, pane }));
+    let (scene, _) = render(&mut renderer, &app, "dark_face_plate");
+    let strip = strip_tops(&scene)[3];
+    let top = strip.1 - HEAD_H - DEFAULT_ROWS as f32 * CELL_H;
+    let rects: Vec<_> = scene.iter_rects().filter(|r| r.rect.x >= strip.0 && r.rect.x < strip.0 + STRIP_WIDTH && r.rect.y >= top && r.rect.y + r.rect.h <= top + CELL_H).collect();
+    let plate = rects.iter().rposition(|r| (r.fill.a - 0.85).abs() < 0.001).expect("名前の地");
+    let rings: Vec<usize> = (0..rects.len()).filter(|&i| rects[i].fill.a == 0.0 && rects[i].border_width >= 2.0).collect();
+    assert!(rings.len() >= 2 && rings.iter().all(|&i| i > plate), "地 {plate} / 枠 {rings:?}");
 }

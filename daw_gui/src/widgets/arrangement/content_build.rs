@@ -18,7 +18,7 @@ use common::model::{BEAT_EPS, Clip, ClipContent};
 
 use crate::app::AppData;
 
-use super::draw::{AudioEventDraw, ClipContentDraw, MidiNoteDraw};
+use super::clip_content::{AudioEventDraw, ClipContentDraw, MidiNoteDraw};
 use super::geometry::resize_preview_start_len;
 use super::{
     ArrangementTrack, ClipDragAnchor, ClipDragKind, ClipDragSession, ClipKey, ClipThumbnail,
@@ -285,6 +285,7 @@ pub(super) fn build_one(
                     start_beat: n.start_beat,
                     duration_beats: n.duration_beats,
                     velocity: n.velocity,
+                    muted: n.muted,
                 })
                 .collect();
             Some(ClipContentDraw::Midi { notes: nd })

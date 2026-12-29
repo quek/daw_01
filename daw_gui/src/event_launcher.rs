@@ -394,7 +394,7 @@ pub enum LauncherEvent {
     /// (Live の Duplicate Scene)。`unique` の意味は [`Self::DuplicateCells`] と同じ。
     DuplicateScenes { scene_ids: Vec<u32>, unique: bool },
     /// 表示順の並べ替え (見出しのドラッグ)。
-    MoveScene { scene_id: u32, to_index: usize },
+    MoveScenes { scene_ids: Vec<u32>, gap: usize },
     SetSceneColor { scene_id: u32, color: [f32; 3] },
     /// 「今鳴っているセルを新しいシーンとして取り込む」 (Capture)。
     CaptureScene,
@@ -454,7 +454,7 @@ impl LauncherEvent {
             E::AddScene | E::AddSceneAt(..) | E::CaptureScene => "シーン追加",
             E::DeleteScenes(..) => "シーン削除",
             E::DuplicateScenes { .. } => "シーン複製",
-            E::MoveScene { .. } => "シーン並べ替え",
+            E::MoveScenes { .. } => "シーン並べ替え",
             E::SetSceneColor { .. } => "シーン色変更",
             E::CreateCell { .. } => "セル作成",
             E::CreateTextCell { .. } => "テキストクリップ追加",

@@ -89,7 +89,7 @@ pub(super) struct BlockSlot {
     pub(super) tail_beat: f64,
     pub(super) preroll: u64,
     pub(super) bpm: f32,
-    /// クリックを鳴らす。`click_at` = 頭の位置 (count-in は数え始めから、再生中は曲の位置)。
+    /// クリックを鳴らす。`click_at` = count-in の数え始めからの、頭の位置。
     pub(super) click: bool,
     pub(super) click_at: u64,
     /// 計画したときの master の遅延補償と拍子の分子。
@@ -102,12 +102,18 @@ pub(super) struct BlockSlot {
     pub(super) rest: usize,
     /// 末尾の後の、同じ回の残り (frames)。`0` = 回の最後のブロック。
     pub(super) left: usize,
+    /// その場で描くとき (pool が無い) の、この回の入力の中の位置。
+    pub(super) input_at: usize,
+    /// 末尾で位置が跳ぶ (ループの折返し / count-in の終わり)。
+    pub(super) cut: bool,
     /// このブロックで曲末に着いて止まる。
     pub(super) ends: bool,
     /// `ends` のとき: 走り出した位置がもう曲末かその後ろだった (`ProjectTelemetry::stopped_past_end`)。
     pub(super) past_end: bool,
     pub(super) flush_notes: bool,
     pub(super) clear_ledger: bool,
+    /// シークして最初のブロック: 前の位置で鳴りかけのクリックを捨ててから出す。
+    pub(super) drop_click: bool,
     /// 巻き戻しの前に残した、最後の 1 回のブロック。
     pub(super) last: bool,
     /// 頭の時点の、fade-out の `(進んだ frames, 長さ)`。
@@ -152,10 +158,13 @@ impl BlockSlot {
             jumped: 0.0,
             rest: 0,
             left: 0,
+            input_at: 0,
+            cut: false,
             ends: false,
             past_end: false,
             flush_notes: false,
             clear_ledger: false,
+            drop_click: false,
             last: false,
             fade_out: None,
             fade_in: false,

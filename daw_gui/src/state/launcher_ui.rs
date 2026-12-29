@@ -39,6 +39,8 @@ pub struct LauncherUiState {
     /// ポインタが乗っているセル位置 (`[帯, Mixer の格子]`、`LauncherPane as usize`)。面ごとに、描いた面が自分の分だけを
     /// 毎フレーム書く (1 つを両方が書くと、乗っていない側が消してしまう)。読む口は [`Self::hovered`]。
     pub hover: [Option<LauncherFocus>; 2],
+    /// ポインタがシーンの見出しの上か (面ごと。[`Self::hover`] と同じ書き方)。
+    pub hover_scenes: [bool; 2],
     /// Learn 待ち。`Some` の間、次に届いたノート / CC を `target` へ bind する。
     ///
     /// bind 表そのものは `Song.midi_bindings` (パラメータもランチャーも 1 本)。
@@ -68,6 +70,18 @@ impl LauncherUiState {
         [LauncherPane::Band, LauncherPane::Mixer].into_iter().find_map(|p| Some((p, self.hover[p as usize]?)))
     }
 
+    /// 面 `pane` のポインタ直下の状態が空か。
+    #[must_use]
+    pub(crate) fn pointer_is_clear(&self, pane: LauncherPane) -> bool {
+        self.hover[pane as usize].is_none() && !self.hover_scenes[pane as usize]
+    }
+
+    /// 面 `pane` を描かない間、ポインタ直下の状態を空にする。
+    pub(crate) fn clear_pointer(&mut self, pane: LauncherPane) {
+        self.hover[pane as usize] = None;
+        self.hover_scenes[pane as usize] = false;
+    }
+
     /// **Song スコープの id を持つフィールドを全部落とす** (プロジェクトを開く /
     /// 保存版へ戻す / recovery 復元)。
     ///
@@ -82,6 +96,7 @@ impl LauncherUiState {
     pub fn reset_song_scoped(&mut self) {
         self.focus = None;
         self.hover = [None; 2];
+        self.hover_scenes = [false; 2];
         self.learn_target = None;
         // engine は 30Hz で丸ごと入れ替えるが、次の tick までは前の曲の行を
         // 見せてしまう (グリッドが鳴ってもいないセルを光らせる)。

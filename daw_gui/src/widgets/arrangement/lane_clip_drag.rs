@@ -150,7 +150,7 @@ fn draw_ghost(
     if rect.x + rect.w < f.lanes.x || rect.x > f.lanes.x + f.lanes.w {
         return;
     }
-    let (fill, border) = launcher::draw::ghost_style(f, mode);
+    let (fill, border) = launcher::carry::ghost_style(f.style, mode);
     hctx.push_rect(RectCommand {
         rect,
         fill,

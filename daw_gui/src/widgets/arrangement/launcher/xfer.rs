@@ -8,7 +8,8 @@
 //!
 //! 着地先の解き方は落とす側 (`view::capture_drop`) と同じ規則。
 
-use super::draw::{ghost_style, push_slot_ghosts};
+use super::carry::ghost_style;
+use super::draw::push_slot_ghosts;
 use super::parts::push_rounded;
 use super::*;
 use crate::app_types::ProjectTransferPayload;
@@ -35,7 +36,7 @@ pub(super) fn overlays(
         ClipboardPayload::LauncherCells(cells) => cells.clone(),
         _ => return,
     };
-    let style = ghost_style(f, ClipCopyMode::CloneIndependent);
+    let style = ghost_style(f.style, ClipCopyMode::CloneIndependent);
     // 格子の上なら着地スロット、外なら (停止列 / 見出し / つかみ代) カーソル追従ゴースト。
     let slots = target_slots(f, pos, &cells);
     if slots.is_empty() {
