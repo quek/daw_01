@@ -29,15 +29,19 @@ impl ValueText {
         this
     }
 
-    /// 選択肢の名前も単位も無ければ `None` (ただの数字)。
+    /// 選択肢の名前も単位も無ければ `None` (ただの数字)。`whole` (整数の段) は、丸めて読む。
     pub fn text(&self, value: f64, whole: bool) -> Option<String> {
         #[allow(clippy::cast_possible_truncation)]
-        let name = self.points.iter().find(|(at, _)| (at - value as f32).abs() <= at.abs() * 1e-5);
-        if let Some((_, name)) = name {
+        let name = |value: f64| self.points.iter().find(|(at, _)| (at - value as f32).abs() <= at.abs() * 1e-5);
+        // 選択肢の値は、整数とは限らない。
+        if let Some((_, name)) = name(value).or_else(|| name(value.round()).filter(|_| whole)) {
             return Some(name.clone());
         }
+        if whole {
+            let number = format!("{:.0}", value.round());
+            return Some(self.unit.as_deref().map_or(number.clone(), |unit| with_unit(&number, unit)));
+        }
         let digits = match value.abs() {
-            _ if whole => 0,
             1000.0.. => 0,
             100.0.. => 1,
             10.0.. => 2,

@@ -243,6 +243,7 @@ fn lanes_and_modulation_reach_the_property() {
     assert_eq!(b.process(&[(cutoff, 40.0, Value)], &[]), [], "同じ値は送り直さない");
     assert_eq!(b.process(&[(cutoff, 0.25, Mod)], &[]), [(urid, 65.0)]);
     assert_eq!(b.value("cutoff"), Some(40.0), "保存・表示するのは変調の前の値");
+    assert_eq!(b.plugin.param_text(steps, 6.6).as_deref(), Some("7"), "段の値は丸めて見せる");
     assert_eq!(b.process(&[], &[]), [(urid, 40.0)]);
     assert_eq!(b.process(&[(steps, 7.0, Value)], &[]), [(b.urid("steps"), 7.0)]);
 }
