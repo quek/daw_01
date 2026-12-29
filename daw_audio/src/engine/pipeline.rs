@@ -240,8 +240,15 @@ impl ProjectRt {
 
     /// 描き溜めを全部捨てる (閉じる / 書き出しに譲る / デバイスを止める)。
     pub fn cancel_all(&mut self) {
-        if !self.is_frozen() {
-            self.rewind(false);
+        if self.is_frozen() {
+            return;
+        }
+        self.rewind(false);
+        // 途中まで出した回の、まだ出していないブロックも残る。出す回はもう来ないかもしれないので、留めた手はここで流す
+        // (流さないと、閉じた project を返せず、書き出しも始められない)。
+        let lane = self.lane();
+        for seq in self.pipe.play..self.pipe.next {
+            self.pipe.release_held(lane, seq, true);
         }
     }
 

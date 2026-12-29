@@ -91,7 +91,7 @@ fn 極端に短いループでも_1_回に描くのは_2_ブロックまで() {
 }
 
 /// 次に出す回が割れた回になるまで鳴らす (`nth` 個は見送る)。戻り値 = 出した回の数。
-fn play_to_split(p: &mut Player, nth: usize) -> usize {
+pub(super) fn play_to_split(p: &mut Player, nth: usize) -> usize {
     let (mut last, mut seen) = (0, 0);
     for turn in 1.. {
         last = p.next_heard(last);
