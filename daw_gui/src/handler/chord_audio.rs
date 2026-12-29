@@ -18,6 +18,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use common::audio_render::{TempoMap, event_wave_spans};
 use common::chord_detect::DetectOptions;
 use common::model::{AudioChordSpan, AudioEvent, AudioSourceId, ChordEvent, Clip, Song};
 
@@ -316,17 +317,16 @@ fn chords_on_clip(
         return Vec::new();
     };
     let (win_start, win_end) = clip.song_window();
-    let mut out = Vec::new();
+    let tempo = TempoMap::from_song(song);
+    let (mut waves, mut out) = (Vec::new(), Vec::new());
     for ev in events.iter().filter(|e| e.source_id == source_id && detectable(e)) {
-        let fpb = frames_per_beat(song, ev, sample_rate);
-        let vis_start = clip.content_to_song_beat(ev.event_start_in_clip_beats).max(win_start);
-        let vis_end = clip.content_to_song_beat(ev.event_start_in_clip_beats + ev.event_length_beats).min(win_end);
-        #[allow(clippy::cast_precision_loss)]
-        let to_beat = |frame: u64| {
-            clip.content_to_song_beat(ev.take_start_in_clip_beats() + (frame as f64 - ev.source_start_frames as f64) / fpb)
-        };
+        let event_start = clip.content_to_song_beat(ev.event_start_in_clip_beats);
+        event_wave_spans(ev, sample_rate, &tempo, event_start, win_start - event_start, &mut waves);
         for s in spans {
-            let (a, b) = (to_beat(s.start_frame).max(vis_start), to_beat(s.end_frame).min(vis_end));
+            // 描く波形と同じ写像で、この範囲を鳴らしている拍 (スライスや warp marker をまたげば、またいだ全体)。
+            let played = waves.iter().filter_map(|w| w.beats_of(s.start_frame, s.end_frame));
+            let Some((a, b)) = played.reduce(|(a0, b0), (a1, b1)| (a0.min(a1), b0.max(b1))) else { continue };
+            let (a, b) = ((event_start + a).max(win_start), (event_start + b).min(win_end));
             if b - a > 1e-6 {
                 out.push(ChordEvent::new(a, b - a, s.chord));
             }
@@ -366,6 +366,43 @@ mod tests {
         app.handle_event(crate::event::AppEvent::Undo);
         assert_eq!(app.cur.song_doc.song().bpm, 120.0);
         assert_eq!(app.cur.song_doc.song().audio_chords.get(&source_id), Some(&spans), "undo しても残る");
+    }
+
+    /// テンポの動く曲の元の速さのクリップでも、抽出したコードは鳴る所に置かれる。
+    #[test]
+    fn 抽出したコードは鳴る拍に置く() {
+        use common::model::{
+            AudioContent, AudioEvent, AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint,
+            AutomationTarget, Clip, ClipContent, Song, StretchMode, Track,
+        };
+        let mut song = Song { bpm: 120.0, ..Song::default() };
+        let event = AudioEvent {
+            id: 1,
+            source_id: 7,
+            event_length_beats: 8.0,
+            source_end_frames: 480_000,
+            stretch_mode: StretchMode::Raw,
+            ..AudioEvent::default()
+        };
+        let content_id =
+            song.alloc_content(ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 }), String::new());
+        let clip = Clip { id: 1, start_beat: 2.0, length_beats: 8.0, content_id, ..Clip::default() };
+        song.tracks.push(Track { id: 1, clips: vec![clip], ..Track::default() });
+        // 拍 4 までは 120、その先は 60。
+        let point = |id, time_beat, value| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Hold };
+        let points = vec![point(1, 0.0, 120.0), point(2, 4.0, 60.0)];
+        let content_id = song.alloc_content(ClipContent::Automation(AutomationContent { points, next_point_id: 3 }), String::new());
+        let mut lane = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) };
+        lane.clips.push(AutomationClip { id: 1, length_beats: 32.0, content_id, ..AutomationClip::default() });
+        song.song_lanes.push(lane);
+        let span = |a: u64, b: u64| AudioChordSpan { start_frame: a * 48_000, end_frame: b * 48_000, chord: Chord::new(9, ChordKind::Minor), chordal: true };
+        // 1 秒目 = 拍 4、2 秒目 = 拍 5、3 秒目 = 拍 6。
+        let found = super::chords_on_clip(&song, 1, 1, 7, &[span(0, 1), span(2, 3)], 48_000);
+        let beats: Vec<_> = found.iter().map(|c| (c.start_beat, c.start_beat + c.len_beats)).collect();
+        for ((a, b), (c, d)) in beats.iter().zip([(2.0, 4.0), (5.0, 6.0)]) {
+            assert!((a - c).abs() < 1e-3 && (b - d).abs() < 1e-3, "{beats:?}");
+        }
+        assert_eq!(beats.len(), 2);
     }
 
     /// `poll_chord_detection` を、発注が無くなるまで回す (検出の thread を待つ)。

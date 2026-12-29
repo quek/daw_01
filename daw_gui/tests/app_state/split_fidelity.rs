@@ -260,7 +260,7 @@ fn オーディオエディタの片の_trim_は窓を動かし_移調は片の�
     // その event が見えている拍 `local` で読む source frame (描画と engine が共有する写像)。
     let reads = |ev: &AudioEvent, local: f64| {
         let mut spans = Vec::new();
-        event_wave_spans(ev, 48_000, &TempoMap::constant(120.0), ev.event_start_in_clip_beats, &mut spans);
+        event_wave_spans(ev, 48_000, &TempoMap::constant(120.0), ev.event_start_in_clip_beats, 0.0, &mut spans);
         source_frame_at_beat(&spans, local).expect("鳴っている")
     };
     let whole = events(&app)[0].clone();
@@ -345,7 +345,7 @@ fn テンポが動く曲の後ろの片は_写像を変えても頭が跳ばな�
         let piece = audio_events(app, target)[1].clone();
         let sr = song.media.audio_sources[&piece.source_id].sample_rate;
         let mut spans = Vec::new();
-        event_wave_spans(&piece, sr, &TempoMap::from_song(song), 2.0, &mut spans);
+        event_wave_spans(&piece, sr, &TempoMap::from_song(song), 2.0, 0.0, &mut spans);
         (source_frame_at_beat(&spans, at).expect("鳴っている"), piece.source_start_frames as f64 + (1.3 / 4.0 + 0.7 / 2.0) * f64::from(sr))
     };
     // 拍 2 までに流れるのは 1.3 / 4 + 0.7 / 2 秒。

@@ -463,6 +463,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             buffer.sample_rate,
             &tempo_map,
             clip.content_to_song_beat(event.event_start_in_clip_beats),
+            clip.content_window().0 - event.event_start_in_clip_beats,
             &mut wave_spans,
         );
         let view_end_beat = view_start_beat + view_len_beats;

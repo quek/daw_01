@@ -42,6 +42,8 @@ pub struct TapeCursor {
     pos: f64,
     /// 鳴っているスライスの番号と、その頭の sample。
     slice: (usize, u64),
+    /// 元の速さで読む発音の、素材の位置の起点 ([`RawLine::start`])。
+    raw: RawStart,
     /// 数え方が、鳴らした sample 数か (`TakeSpan::timeline` を持つか)。
     native: bool,
     /// 素通しからエンジンの出力へどこまで替わったか (0 = 素通し、1 = エンジン)。鳴り始めは決まっていない (`NaN`)。
@@ -98,6 +100,7 @@ impl TapeCursor {
         last_el: u64::MAX,
         pos: 0.0,
         slice: (usize::MAX, 0),
+        raw: RawStart::NONE,
         native: false,
         engine: f32::NAN,
         steady: 0,
@@ -183,6 +186,37 @@ impl Timeline<'_> {
     }
 }
 
+/// 元の速さで読む発音の、見えている頭の素材 ([`common::model::AudioEvent::raw_marks`] を compile で引いたもの)。
+#[derive(Clone, Copy)]
+pub(super) struct RawLine {
+    /// 見えている頭の、take 内の拍。
+    pub head_beat: f64,
+    /// そこで読む素材の位置 (source 窓の頭から、読む向きの frame)。
+    pub head_pos: f64,
+}
+
+/// 素材の位置 = `at + 鳴らした sample 数 * per_sample`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RawStart {
+    pub at: f64,
+    pub per_sample: f64,
+}
+
+/// 同じ起点とみなすずれ (source frame)。
+const RAW_TOLERANCE: f64 = 1.0;
+
+impl RawStart {
+    const NONE: Self = Self { at: 0.0, per_sample: 0.0 };
+}
+
+impl RawLine {
+    /// 1 sample に `per_sample` frame 進むときの起点。take の頭から読むのと同じなら、ちょうど 0 (表の刻みの誤差を持ち込まない)。
+    fn start(&self, timeline: &Timeline, per_sample: f64) -> RawStart {
+        let at = self.head_pos - timeline.elapsed(self.head_beat) * per_sample;
+        RawStart { at: if at.abs() > RAW_TOLERANCE { at } else { 0.0 }, per_sample }
+    }
+}
+
 /// これから描く区間。
 #[derive(Clone, Copy)]
 pub(super) struct TakeSpan<'a> {
@@ -201,6 +235,17 @@ pub(super) struct TakeSpan<'a> {
     /// 元の速さで読む発音 (Raw と、スライスの中身) だけが持つ。拍から位置が決まる発音の sample 数は、続きを見分ける
     /// 目盛りでしかない。
     pub timeline: Option<Timeline<'a>>,
+    /// 見えている頭の素材と、1 sample に進む source frame。
+    pub raw: Option<(RawLine, f64)>,
+}
+
+impl TakeSpan<'_> {
+    fn raw_start(&self) -> RawStart {
+        match (&self.raw, &self.timeline) {
+            (Some((line, per_sample)), Some(t)) => line.start(t, *per_sample),
+            _ => RawStart::NONE,
+        }
+    }
 }
 
 /// この buffer か、直前の buffer で鳴ったか。
@@ -218,7 +263,18 @@ fn beside(cursors: &[TapeCursor], span: &TakeSpan, stamp: u64) -> Option<u64> {
     c.next_el.checked_add_signed(-(ahead(c).round() as i64))
 }
 
-/// `span` を鳴らす位置を引き当て、`(pool の番号, 区間の頭の sample 数)` を返す (RT)。
+/// [`place_take`] の結果。
+#[derive(Clone, Copy)]
+pub(super) struct Placed {
+    /// pool の番号。
+    pub cursor: Option<usize>,
+    /// 区間の頭の、take の頭からの sample 数。
+    pub el: u64,
+    /// 元の速さで読む発音の、`el` = 0 の素材の位置。
+    pub raw_at: f64,
+}
+
+/// `span` を鳴らす位置を引き当てる (RT)。
 ///
 /// 1. その発音の **続き** — この buffer で既に使われていても取る (分割の前の片が buffer の途中で鳴り終えた位置から
 ///    後ろの片が続ける)。直前の buffer より前に鳴り終えたものは取らない (前に再生したときの位置が残っている)
@@ -228,7 +284,7 @@ fn beside(cursors: &[TapeCursor], span: &TakeSpan, stamp: u64) -> Option<u64> {
 /// 続きでなければ空にして、途中から鳴らし始める。重ねて鳴っている同じ発音 (クロスフェードの隣の片) があれば、
 /// それと同じ位置から。取れなければ番号は `None` (毎回、拍とテンポの表から求める)。
 /// RT-safe: 線形探索のみ (pool は `MAX_TAPE_STREAMS_PER_TRACK`)。
-pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64) -> (Option<usize>, u64) {
+pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64) -> Placed {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let start = match &span.timeline {
         // 頭から鳴らすなら、表の刻みの誤差を持ち込まない。
@@ -237,6 +293,7 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
         }
         _ => span.beat_el,
     };
+    let raw = span.raw_start();
     let slack = if span.cell { CELL_CONTINUITY_SAMPLES } else { CONTINUITY_SAMPLES };
     let continues = |c: &TapeCursor| {
         c.key == span.key
@@ -250,21 +307,28 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
         .or_else(|| cursors.iter().position(|c| !is_recent(c, stamp)))
         .or_else(|| cursors.iter().position(|c| c.stamp != stamp));
     let Some(cursor) = pick.and_then(|i| cursors.get_mut(i)) else {
-        return (None, start);
+        return Placed { cursor: None, el: start, raw_at: raw.at };
     };
     if !continues(cursor) {
-        *cursor = TapeCursor { key: span.key, next_el: start, ..TapeCursor::IDLE };
+        *cursor = TapeCursor { key: span.key, next_el: start, raw, ..TapeCursor::IDLE };
     }
     if cursor.native != span.timeline.is_some() {
         // 鳴っている間に数え方が替わった (クリップの設定か、曲のテンポが編集された)。
         (cursor.native, cursor.next_el, cursor.last_el) = (span.timeline.is_some(), start, u64::MAX);
+    }
+    if cursor.raw.per_sample != raw.per_sample {
+        // 移調が替わった。読んでいる所からそのまま進む。
+        cursor.raw = raw;
+    } else if span.timeline.as_ref().is_some_and(Timeline::comparable) && (cursor.raw.at - raw.at).abs() > 2.0 * RAW_TOLERANCE {
+        // 拍は続いているが、素材は続いていない (違うテンポの所で割って並べた片)。
+        (cursor.raw, cursor.last_el) = (raw, u64::MAX);
     }
     let el_start = cursor.next_el;
     cursor.stamp = stamp;
     cursor.next_el = el_start.saturating_add(span.frames as u64);
     cursor.next_beat = span.beat + span.beats;
     cursor.next_on_timeline = span.timeline.as_ref().map_or(f64::NAN, |t| t.elapsed(cursor.next_beat));
-    (pick, el_start)
+    Placed { cursor: pick, el: el_start, raw_at: cursor.raw.at }
 }
 
 #[cfg(test)]
@@ -284,15 +348,16 @@ mod tests {
             samples_per_beat: spb,
             cell: false,
             timeline: None,
+            raw: None,
         };
         let mut pool = [TapeCursor::IDLE; 4];
         // 前の片が 512 まで、後ろの片が 256 から 512 まで鳴り、次の buffer では前の片が 1 frame だけ残る。
         for (el, frames, stamp) in [(0, 512, 1), (256, 256, 1)] {
             place_take(&mut pool, &span(el, frames), stamp);
         }
-        let (front, _) = place_take(&mut pool, &span(512, 1), 2);
-        let (back, el) = place_take(&mut pool, &span(512, 512), 2);
-        assert_ne!(front, back);
-        assert_eq!(el, 512);
+        let front = place_take(&mut pool, &span(512, 1), 2);
+        let back = place_take(&mut pool, &span(512, 512), 2);
+        assert_ne!(front.cursor, back.cursor);
+        assert_eq!(back.el, 512);
     }
 }

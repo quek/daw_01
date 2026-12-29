@@ -1,0 +1,193 @@
+//! 元の速さで読む音声 (Raw と切れ目の無い Slice) は、どの編集の口を通っても、隠れた頭の素材の位置
+//! (`AudioEvent::raw_marks`) を持ち、見えている頭の素材が変わらない。
+
+use common::audio_render::{TempoMap, event_wave_spans, source_frame_at_beat};
+use common::model::{
+    AudioContent, AudioEvent, AudioSource, AudioSourcePath, AutomationClip, AutomationContent, AutomationCurve,
+    AutomationLane, AutomationPoint, AutomationTarget, Clip, ClipContent, ClipKey, StretchMode,
+};
+use daw_gui::app::{AppData, AppEvent};
+use daw_gui::clipboard::{ClipboardEnvelope, ClipboardPayload};
+use daw_gui::event::AudioEventTrimSide;
+use daw_gui::event_clipboard::{ClipPasteDest, ClipboardEvent, PasteContent, PasteOrigin};
+use daw_gui::event_range::{RangeEvent, RangeMoveMode, RowDest};
+use daw_gui::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
+
+use super::support::build_app;
+
+const TRACK: u32 = 1;
+const CLIP: ClipKey = ClipKey { track_id: TRACK, clip_id: 1 };
+
+/// 拍 0 から 8 拍の Raw (か切れ目の無い Slice) のクリップ 1 つ。テンポは拍 0〜12 が 120、その先は 80。
+fn app(mode: StretchMode) -> AppData {
+    let (mut app, _audio, _plugin, _d) = build_app();
+    app.edit_song(|song| {
+        song.bpm = 120.0;
+        let path = AudioSourcePath::Absolute("/raw-heads/a.wav".into());
+        song.media.audio_sources.insert(
+            1,
+            AudioSource { path, sample_rate: 48_000, channels: 1, frames: 2_000_000, original_bpm: None, root_key: None },
+        );
+        let event = AudioEvent {
+            id: 1,
+            source_id: 1,
+            event_length_beats: 8.0,
+            source_start_frames: 200_000,
+            source_end_frames: 1_000_000,
+            stretch_mode: mode,
+            ..AudioEvent::default()
+        };
+        let content = ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 });
+        let content_id = song.alloc_content(content, String::new());
+        song.tracks[0].clips = vec![Clip { id: 1, length_beats: 8.0, content_id, ..Clip::default() }];
+        song.tracks[0].next_clip_id = 100;
+        let point = |id, time_beat, value| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Hold };
+        let points = vec![point(1, 0.0, 120.0), point(2, 12.0, 80.0)];
+        let content = ClipContent::Automation(AutomationContent { points, next_point_id: 3 });
+        let content_id = song.alloc_content(content, String::new());
+        let mut lane = AutomationLane { id: 1, ..AutomationLane::new(AutomationTarget::SongTempo, 120.0) };
+        lane.clips.push(AutomationClip { id: 1, length_beats: 64.0, content_id, ..AutomationClip::default() });
+        song.song_lanes.push(lane);
+    });
+    app
+}
+
+/// 印の無い event が 1 つも無い。
+fn check(app: &AppData, what: &str) {
+    let song = app.cur.song_doc.song();
+    let events = song.clip_contents.values().filter_map(ClipContent::audio_events).flatten();
+    let mut seen = 0;
+    for e in events {
+        seen += 1;
+        assert_eq!(e.reads_in_real_time(), !e.raw_marks.is_empty(), "{what}: {e:?}");
+        assert!(e.raw_marks.len() < 40, "{what}: 印が {} 個", e.raw_marks.len());
+    }
+    assert!(seen > 0, "{what}");
+}
+
+/// `clip` の頭で鳴る素材。
+fn head(app: &AppData, clip: &Clip) -> f64 {
+    let song = app.cur.song_doc.song();
+    let start = clip.content_window().0;
+    let events = song.clip_contents[&clip.content_id].audio_events().expect("audio");
+    let shown = |e: &&AudioEvent| e.event_start_in_clip_beats <= start + 1e-6 && start + 1e-3 < e.event_start_in_clip_beats + e.event_length_beats;
+    let e = events.iter().find(shown).expect("頭に見えている片");
+    let mut spans = Vec::new();
+    let seen_from = start - e.event_start_in_clip_beats;
+    let visible = clip.content_to_song_beat(e.event_start_in_clip_beats);
+    event_wave_spans(e, 48_000, &TempoMap::from_song(song), visible, seen_from, &mut spans);
+    source_frame_at_beat(&spans, seen_from.max(0.0)).expect("鳴っている")
+}
+
+fn at(app: &AppData, beat: f64) -> Clip {
+    let clips = &app.cur.song_doc.song().tracks[0].clips;
+    clips.iter().find(|c| (c.start_beat - beat).abs() < 1e-6).unwrap_or_else(|| panic!("拍 {beat}: {clips:?}")).clone()
+}
+
+fn close(what: &str, got: f64, want: f64) {
+    assert!((got - want).abs() < 40.0, "{what}: {got} / {want}");
+}
+
+fn move_range(app: &mut AppData, range: (f64, f64), delta_beats: f64, mode: RangeMoveMode) {
+    let rows = vec![(TRACK, RowDest::Track(TRACK))];
+    app.handle_event(AppEvent::Range(RangeEvent::Move { range, delta_beats, rows, mode }));
+}
+
+#[test]
+fn どの編集を通っても_隠れた頭の素材の位置を持つ() {
+    for mode in [StretchMode::Raw, StretchMode::Slice] {
+        let mut app = app(mode);
+        check(&app, "置いた");
+        let source = |beats: f64| 200_000.0 + beats * 24_000.0;
+
+        // 範囲の移動 (割って、テンポの違う所へ)。割ってから動かすまでが 1 回の編集。
+        move_range(&mut app, (3.0, 5.0), 11.0, RangeMoveMode::Move);
+        check(&app, "範囲の移動");
+        close("動かした片", head(&app, &at(&app, 14.0)), source(3.0));
+        close("残った後ろの片", head(&app, &at(&app, 5.0)), source(5.0));
+        app.handle_event(AppEvent::Undo);
+        check(&app, "戻した");
+        app.handle_event(AppEvent::Redo);
+        check(&app, "やり直した");
+        close("やり直した片", head(&app, &at(&app, 14.0)), source(3.0));
+
+        // 複製 (中身を共有する / しない)。
+        for (i, mode) in [RangeMoveMode::CopyLinked, RangeMoveMode::CopyUnique].into_iter().enumerate() {
+            let to = 20.0 + 4.0 * i as f64;
+            move_range(&mut app, (5.5, 7.5), to - 5.5, mode);
+            check(&app, "複製");
+            close("写した片", head(&app, &at(&app, to)), source(5.5));
+            close("写した元", head(&app, &at(&app, 5.0)), source(5.0));
+        }
+
+        // 上書き: 前の片の頭を削る。
+        move_range(&mut app, (0.0, 1.0), 5.0, RangeMoveMode::CopyUnique);
+        check(&app, "上書き");
+        close("頭を削られた片", head(&app, &at(&app, 6.0)), source(6.0));
+
+        // 端の移動と、オーディオエディタの端の移動。
+        app.handle_event(AppEvent::ResizeClip {
+            target: ClipKey { track_id: TRACK, clip_id: at(&app, 6.0).id },
+            start_beat: 6.5,
+            length: 1.5,
+            stretch: false,
+        });
+        check(&app, "左端の移動");
+        close("左端を縮めた片", head(&app, &at(&app, 6.5)), source(6.5));
+        app.handle_event(AppEvent::SetAudioEventTrim { clip: CLIP, event_idx: 0, side: AudioEventTrimSide::Left, delta_beats: 0.5 });
+        check(&app, "event の左端");
+
+        // 曲のテンポと、写像を変える編集。
+        app.handle_event(AppEvent::SetSongBpmFromScrub(97.0));
+        check(&app, "曲のテンポ");
+        app.handle_event(AppEvent::SetClipPitchSemitones { target: CLIP, semitones: 5.0 });
+        check(&app, "移調");
+        app.handle_event(AppEvent::SetClipReversed { target: CLIP, reversed: true });
+        check(&app, "逆再生");
+        for _ in 0..4 {
+            app.handle_event(AppEvent::Undo);
+            check(&app, "続けて戻した");
+        }
+    }
+}
+
+#[test]
+fn 割って_クロスフェードを掛けて_テンポの違う所へ貼っても_頭の素材は変わらない() {
+    let mut app = app(StretchMode::Raw);
+    app.cur.view.arrange_snap_choice = 0; // 2 拍
+    app.cur.view.arrange_snap_enabled = true;
+    app.cur.peph.arrangement_hover_clip = Some(CLIP);
+    app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Clips, at: SplitAt::Grid }));
+    app.cur.peph.arrangement_hover_clip = None;
+    check(&app, "分割");
+    let want: Vec<f64> = [0.0, 2.0, 4.0, 6.0].iter().map(|&b| head(&app, &at(&app, b))).collect();
+    for (i, w) in want.iter().enumerate() {
+        close("分割の片", *w, 200_000.0 + 48_000.0 * i as f64);
+    }
+
+    let key = |app: &AppData, beat| ClipKey { track_id: TRACK, clip_id: at(app, beat).id };
+    let (a, b) = (key(&app, 0.0), key(&app, 2.0));
+    app.handle_event(AppEvent::SelectClip { target: a, additive: false });
+    app.handle_event(AppEvent::SelectClip { target: b, additive: true });
+    app.handle_event(AppEvent::AutoCrossfadeSelectedClips);
+    assert!(app.cur.song_doc.song().clip_by_key(b).expect("片").xfade_lead_beats > 0.0, "前提: クロスフェードが掛かる");
+    check(&app, "クロスフェード");
+    close("クロスフェードの後ろの片", head(&app, &at(&app, 2.0)), want[1]);
+
+    // コピーして、テンポの違う所へ貼る。
+    app.handle_event(AppEvent::SelectClip { target: b, additive: false });
+    let (json, _) = app.copy_time_selection_clip().expect("コピーできる");
+    let env = ClipboardEnvelope::from_json(&json).expect("写し");
+    let ClipboardPayload::Clips(clips) = env.payload else { panic!("クリップの写し") };
+    let content = PasteContent::Clips {
+        clips,
+        automation: env.automation,
+        source_project_id: env.source_project_id,
+        media: env.media,
+        dest: ClipPasteDest::Track(TRACK),
+        at: 30.0,
+    };
+    app.handle_event(AppEvent::Clipboard(ClipboardEvent::Paste { content, origin: PasteOrigin::Clipboard }));
+    check(&app, "貼り付け");
+    close("貼った片", head(&app, &at(&app, 30.0)), want[1]);
+}

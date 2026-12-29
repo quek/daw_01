@@ -86,6 +86,13 @@ impl AudioEvent {
     /// ([`super::Song::stretch_clip`]) とゴースト (`content_build`) が同じこれを通る (写経すると伸縮した中身とゴーストが
     /// 食い違う)。
     pub fn apply_time_stretch(&mut self, factor: f64) {
+        if self.stretch_mode == StretchMode::Raw && self.raw_pos(0.0).is_some_and(|p| p.abs() > 1.0) {
+            // take の頭と source 窓の頭がずれている。揃えないと、拍で伸ばしたときに頭の素材が変わる。
+            let marks = self.raw_marks.clone();
+            let pitch = crate::audio_render::pitch_factor(self.pitch_semitones);
+            let pos = |beat: f64| super::raw_pos_at(&marks, beat).unwrap_or(0.0);
+            self.rebase_take(&|a, b| (pos(b) - pos(a)) / pitch);
+        }
         self.scale_beats(factor);
         if self.stretch_mode == StretchMode::Raw {
             self.stretch_mode = StretchMode::Stretch;
@@ -104,6 +111,10 @@ impl AudioEvent {
         for m in &mut self.beat_markers {
             m.locked_beat *= factor;
         }
+        for m in &mut self.raw_marks {
+            m.beat *= factor;
+            m.speed /= factor;
+        }
     }
 
     /// take を **見えている窓だけに詰め直す** (take の頭 / 尻を 0 にし、時間写像の起点を窓の頭へ移す)。
@@ -117,7 +128,8 @@ impl AudioEvent {
     /// 今の写像で求める (その mode が窓の頭と尻で読んでいる位置) ので、詰め直した直後の音は変わらない
     /// (stretch した slice の途中などの近似を除く — 直後に写像そのものを変える前提の操作)。
     pub fn rebase_take(&mut self, native: &dyn Fn(f64, f64) -> f64) {
-        if self.take_head_beats == 0.0 && self.take_tail_beats == 0.0 {
+        let whole = self.take_head_beats == 0.0 && self.take_tail_beats == 0.0;
+        if whole && !(self.reads_in_real_time() && self.raw_pos(0.0).is_some_and(|p| p.abs() > 1.0)) {
             return;
         }
         let head = self.take_head_beats;
@@ -138,6 +150,11 @@ impl AudioEvent {
         }
         self.source_end_frames = self.source_start_frames + new_window;
         self.rebase_onsets(shift, new_window);
+        for m in &mut self.raw_marks {
+            m.beat -= head;
+            #[allow(clippy::cast_precision_loss)]
+            (m.pos -= shift as f64);
+        }
         let (ds, dw) = (self.source_start_frames as i128 - old_start as i128, new_window as i128 - old_window as i128);
         for m in &mut self.beat_markers {
             m.locked_beat -= head;
@@ -156,8 +173,9 @@ impl AudioEvent {
     fn read_pos_at(&self, beat: f64, native: &dyn Fn(f64, f64) -> f64) -> f64 {
         let rate = self.take_frames_per_beat(native(0.0, 1.0));
         let pitch = crate::audio_render::pitch_factor(self.pitch_semitones);
+        let in_real_time = || self.raw_start(0.0, &|a, b| native(a, b) * pitch) + native(0.0, beat) * pitch;
         match self.stretch_mode {
-            StretchMode::Raw => native(0.0, beat) * pitch,
+            StretchMode::Raw => in_real_time(),
             StretchMode::Repitch => beat * rate * pitch,
             StretchMode::Stretch => {
                 let mut markers = self.beat_markers.clone();
@@ -178,7 +196,7 @@ impl AudioEvent {
                         let read = onsets[k] as f64 + native(trigger(onsets[k]), beat) * pitch;
                         onsets.get(k + 1).map_or(read, |&next| read.min(next as f64))
                     }
-                    None if onsets.is_empty() => native(0.0, beat) * pitch,
+                    None if onsets.is_empty() => in_real_time(),
                     None => beat * rate,
                 }
             }
@@ -210,7 +228,10 @@ impl AudioEvent {
         } else {
             file_frames.saturating_sub(self.source_end_frames)
         };
-        self.take_tail_beats.max(0.0) + frames_as_beats(spare, self.take_frames_per_beat(fallback_fpb))
+        let beyond = self
+            .raw_room(true, spare)
+            .unwrap_or_else(|| frames_as_beats(spare, self.take_frames_per_beat(fallback_fpb)));
+        self.take_tail_beats.max(0.0) + beyond
     }
 
     /// 見えている先頭の **手前で鳴らせる素材** の拍 ([`Self::room_after`] の対)。
@@ -221,7 +242,10 @@ impl AudioEvent {
         } else {
             self.source_start_frames
         };
-        self.take_head_beats.max(0.0) + frames_as_beats(spare, self.take_frames_per_beat(fallback_fpb))
+        let beyond = self
+            .raw_room(false, spare)
+            .unwrap_or_else(|| frames_as_beats(spare, self.take_frames_per_beat(fallback_fpb)));
+        self.take_head_beats.max(0.0) + beyond
     }
 
     /// take の隠れている尻を少なくとも `beats` 拍にする (足りない分だけ take を source の残りへ伸ばす。
@@ -276,7 +300,7 @@ impl AudioEvent {
 
     /// take を頭の側へ `beats` 拍伸ばす (見えている音は動かさない)。 伸ばせた拍を返す。
     ///
-    /// 伸縮率 (take の 1 拍あたりの frame) を保ったまま source 窓を広げ、source 窓の頭を起点に持つ
+    /// 伸縮率 (take の 1 拍あたりの frame。元の速さで読む event は、その場のテンポと移調の速さ) を保ったまま source 窓を広げ、source 窓の頭を起点に持つ
     /// 量 (slice の onset) と、take の頭を起点に持つ量 (warp marker の拍) を同じだけずらす。 逆再生は
     /// take の頭が source 窓の **末尾** 側にあるので、末尾を伸ばす。
     fn extend_take_head(&mut self, beats: f64, fallback_fpb: f64, file_frames: u64) -> f64 {
@@ -286,7 +310,12 @@ impl AudioEvent {
         } else {
             self.source_start_frames
         };
-        let Some((frames, granted)) = take_extension(beats, rate, available) else {
+        let extension = if self.raw_marks.is_empty() {
+            take_extension(beats, rate, available)
+        } else {
+            self.raw_extension(false, beats, available)
+        };
+        let Some((frames, granted)) = extension else {
             return 0.0;
         };
         if self.reversed {
@@ -315,6 +344,11 @@ impl AudioEvent {
         for m in &mut self.beat_markers {
             m.locked_beat += granted;
         }
+        for m in &mut self.raw_marks {
+            m.beat += granted;
+            #[allow(clippy::cast_precision_loss)]
+            (m.pos += frames as f64);
+        }
         self.take_head_beats += granted;
         granted
     }
@@ -327,7 +361,12 @@ impl AudioEvent {
         } else {
             file_frames.saturating_sub(self.source_end_frames)
         };
-        let Some((frames, granted)) = take_extension(beats, rate, available) else {
+        let extension = if self.raw_marks.is_empty() {
+            take_extension(beats, rate, available)
+        } else {
+            self.raw_extension(true, beats, available)
+        };
+        let Some((frames, granted)) = extension else {
             return 0.0;
         };
         if self.reversed {

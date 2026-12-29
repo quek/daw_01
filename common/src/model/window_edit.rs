@@ -305,6 +305,7 @@ impl Song {
         if !(self.sounds_at_window_edge(prev, true) && self.sounds_at_window_edge(next, false)) {
             return Crossfade { applied: false, changed: false };
         }
+        self.settle_raw_marks_of(&[prev, next]);
         // 先に両側の端で切ってから片を探す (content を共有していると、後から切ると前に探した index がずれる)。
         let cut = self.cut_at_window_edge(prev, true) | self.cut_at_window_edge(next, false);
         let not_applied = Crossfade { applied: false, changed: cut };

@@ -183,6 +183,23 @@ pub struct WaveSpan {
     pub head: bool,
 }
 
+impl WaveSpan {
+    /// 音源フレームの範囲 `[f0, f1)` を、この区間が鳴らす event-local 拍の範囲。
+    #[must_use]
+    pub fn beats_of(&self, f0: u64, f1: u64) -> Option<(f64, f64)> {
+        let (f0, f1) = (f0.max(self.source_start), f1.min(self.source_end));
+        let frames = self.source_end.saturating_sub(self.source_start);
+        if f1 <= f0 || frames == 0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let at = |f: u64| (f - self.source_start) as f64 / frames as f64;
+        let beats = self.end_beat - self.start_beat;
+        let (fa, fb) = if self.reversed { (1.0 - at(f1), 1.0 - at(f0)) } else { (at(f0), at(f1)) };
+        Some((self.start_beat + fa * beats, self.start_beat + fb * beats))
+    }
+}
+
 /// 波形の描画が使うテンポ。
 ///
 /// **元の速さで鳴る所** (`Raw` 全体と `Slice` の中身) は流れた時間で素材を進むので、テンポカーブのある曲では拍に対して曲がる。engine と
@@ -614,11 +631,14 @@ fn slice_wave_spans(
 /// (分割する前の event) の上で展開し、見えている窓 `[head, head + length)` で切り詰めて event-local へ
 /// 戻す。 分割の片を並べた span 列は分割前の span 列と一致する (写像を片ごとに作り直さない)。
 /// `event_start_beat` は **見えている先頭** の song 絶対拍 (take の頭はそこから `take_head_beats` 前)。
+/// `seen_from` = event の頭からクリップの窓の頭までの拍 (窓が頭を隠していなければ 0 以下でよい)。元の速さで読む event は、
+/// そこの素材を [`crate::model::AudioEvent::raw_marks`] で引く。
 pub fn event_wave_spans(
     event: &crate::model::AudioEvent,
     source_sample_rate: u32,
     tempo: &TempoMap<'_>,
     event_start_beat: f64,
+    seen_from: f64,
     out: &mut Vec<WaveSpan>,
 ) {
     let head = event.take_head_beats;
@@ -628,6 +648,7 @@ pub fn event_wave_spans(
         tempo,
         event_start_beat - head,
         event.take_length_beats(),
+        seen_from,
         out,
     );
     if head != 0.0 || event.take_tail_beats != 0.0 {
@@ -674,6 +695,7 @@ fn take_wave_spans(
     tempo: &TempoMap<'_>,
     event_start_beat: f64,
     len_beats: f64,
+    seen_from: f64,
     out: &mut Vec<WaveSpan>,
 ) {
     out.clear();
@@ -720,6 +742,7 @@ fn take_wave_spans(
             whole(out);
         }
     };
+    let raw_start = if event.reads_in_real_time() { event.raw_start(seen_from, &native) } else { 0.0 };
     match event.stretch_mode {
         // Raw = 窓全体を 1 slice とした native rate 再生 (`slice_sample_at` の
         // onsets 空 early-return と同じ写像)。
@@ -731,7 +754,7 @@ fn take_wave_spans(
             constant_tempo,
             0.0,
             len_beats,
-            0.0,
+            raw_start,
             window as f64,
             &native,
         ),
@@ -759,7 +782,7 @@ fn take_wave_spans(
                     constant_tempo,
                     0.0,
                     len_beats,
-                    0.0,
+                    raw_start,
                     window as f64,
                     &native,
                 );
@@ -1008,7 +1031,7 @@ mod tests {
 
     fn spans_of(event: &crate::model::AudioEvent) -> Vec<WaveSpan> {
         let mut out = Vec::new();
-        event_wave_spans(event, 48_000, &TempoMap::constant(120.0), 0.0, &mut out);
+        event_wave_spans(event, 48_000, &TempoMap::constant(120.0), 0.0, 0.0, &mut out);
         out
     }
 
@@ -1270,6 +1293,7 @@ mod tests {
                 sr,
                 &TempoMap::constant(bpm),
                 0.0,
+                0.0,
                 &mut out,
             );
             assert_eq!(out.len(), 1, "sr={sr} bpm={bpm}");
@@ -1346,14 +1370,14 @@ mod tests {
         let tempo = TempoMap::from_song(&song);
         let ev = span_event(StretchMode::Raw, 48_000, 4.0, 0.0);
         let mut out = Vec::new();
-        event_wave_spans(&ev, 48_000, &tempo, 0.0, &mut out);
+        event_wave_spans(&ev, 48_000, &tempo, 0.0, 0.0, &mut out);
         assert!(!out.is_empty());
         assert_monotonic(&out, "raw tempo curve");
         let end = out.last().unwrap().end_beat;
         assert!((end - 1.0).abs() < 0.05, "60 BPM では 1 拍で鳴り終わる: got {end}");
         // 定数 120 BPM なら 2 拍ぶん鳴る (= 従来値)。
         let mut base = Vec::new();
-        event_wave_spans(&ev, 48_000, &TempoMap::constant(120.0), 0.0, &mut base);
+        event_wave_spans(&ev, 48_000, &TempoMap::constant(120.0), 0.0, 0.0, &mut base);
         assert_eq!(base.len(), 1);
         assert!((base[0].end_beat - 2.0).abs() < 1e-9);
         // 分割された span は 2 本目以降 head = false (スライス境界線を出さない)。
@@ -1376,7 +1400,7 @@ mod tests {
         let tempo = TempoMap::from_song(&song);
         let ev = span_event(StretchMode::Raw, 480_000, 16.0, 0.0);
         let mut out = Vec::new();
-        event_wave_spans(&ev, 48_000, &tempo, 0.0, &mut out);
+        event_wave_spans(&ev, 48_000, &tempo, 0.0, 0.0, &mut out);
         for i in 1..1_600 {
             let beat = f64::from(i) * 0.01;
             let Some(drawn) = source_frame_at_beat(&out, beat) else { continue };
@@ -1393,7 +1417,7 @@ mod tests {
         let tempo = TempoMap::from_song(&song);
         let ev = slice_event(48_000, 4.0, 0.0, vec![0, 12_000, 24_000, 36_000]);
         let mut out = Vec::new();
-        event_wave_spans(&ev, 48_000, &tempo, 0.0, &mut out);
+        event_wave_spans(&ev, 48_000, &tempo, 0.0, 0.0, &mut out);
         assert_monotonic(&out, "slice tempo curve");
         let heads: Vec<f64> = out.iter().filter(|s| s.head).map(|s| s.start_beat).collect();
         assert_eq!(heads.len(), 4, "trigger は 4 本のまま: {out:?}");
@@ -1447,6 +1471,7 @@ mod tests {
             &span_event(StretchMode::Raw, 48_000, 2.0, 0.0),
             48_000,
             &TempoMap::constant(120.0),
+            0.0,
             0.0,
             &mut out,
         );
@@ -1757,7 +1782,7 @@ mod tests {
         let tempo = TempoMap::constant(120.0);
         let spans_at = |ev: &AudioEvent, start: f64| {
             let mut out = Vec::new();
-            event_wave_spans(ev, 48_000, &tempo, start, &mut out);
+            event_wave_spans(ev, 48_000, &tempo, start, 0.0, &mut out);
             out
         };
         for (label, ev) in events {

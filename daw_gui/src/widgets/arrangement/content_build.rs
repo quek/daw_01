@@ -223,6 +223,12 @@ pub(super) fn build_one(
         Some(GhostEdit::Stretch(st)) => st.new_start - mc.content_offset_beats * st.factor,
         _ => mc.content_origin_beat(),
     };
+    // 見えている頭 (content-local 拍)。
+    let window_start = match edit {
+        Some(GhostEdit::Stretch(st)) => mc.content_window().0 * st.factor,
+        Some(GhostEdit::Trim { next, .. }) => next.0,
+        None => mc.content_window().0,
+    };
     match content {
         ClipContent::Audio(_) => {
             // r.md #41: clip 内の **全** audio event を、 engine と同じ時間写像
@@ -242,6 +248,7 @@ pub(super) fn build_one(
                     tempo_map,
                     // event の song 位置は content 原点基準 (tempo 曲線の評価位置)。
                     content_origin + ev.event_start_in_clip_beats,
+                    window_start - ev.event_start_in_clip_beats,
                     spans,
                 );
                 if spans.is_empty() {

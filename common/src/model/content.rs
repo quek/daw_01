@@ -931,6 +931,10 @@ pub struct AudioEvent {
     /// (`take_head_beats`、分割していない event では event-local と同じ)。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beat_markers: Vec<BeatMarker>,
+    /// v60: 元の速さで読む event (Raw と切れ目の無い Slice) の、隠れた頭の素材の位置 (`beat` の昇順。規則は
+    /// `raw_marks` の module doc)。ほかの event は空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raw_marks: Vec<RawMark>,
 }
 
 impl Default for AudioEvent {
@@ -969,6 +973,7 @@ impl Default for AudioEvent {
             after_instrument: false,
             onsets: Vec::new(),
             beat_markers: Vec::new(),
+            raw_marks: Vec::new(),
         }
     }
 }
@@ -1041,6 +1046,17 @@ pub struct BeatMarker {
     /// [`AudioEvent::take_head_beats`]) where the source frame is locked to land.
     /// Equal to the event-local beat for an event that has not been split.
     pub locked_beat: f64,
+}
+
+/// 元の速さで読む event の、take の拍と素材の位置の対 ([`AudioEvent::raw_marks`])。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Encode, Decode)]
+pub struct RawMark {
+    /// take の頭からの拍。
+    pub beat: f64,
+    /// 素材の位置: source 窓の頭から、読む向きの frame (逆再生は窓の末尾から)。移調で速く読む分も含む。
+    pub pos: f64,
+    /// ここで 1 拍に進む frame。
+    pub speed: f64,
 }
 
 // =============================================================================

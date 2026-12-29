@@ -677,7 +677,9 @@ fn ara_region_placement(
             event.event_length_beats * frames_per_beat / sample_rate,
         )
     } else {
-        let head_secs = event.take_head_beats * secs_per_beat;
+        let head_secs = event.raw_pos(event.take_head_beats).map_or(event.take_head_beats * secs_per_beat, |pos| {
+            pos.max(0.0) / (sample_rate * common::audio_render::pitch_factor(event.pitch_semitones))
+        });
         let remaining = event.source_window_frames() as f64 / sample_rate - head_secs;
         (window_start + head_secs, remaining.min(playback_secs).max(0.0))
     };

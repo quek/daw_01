@@ -33,7 +33,7 @@ use crate::stretch_engine::StretchEngine;
 
 mod take_position;
 pub use take_position::TapeCursor;
-use take_position::{EngineShare, TakeSpan, Timeline, place_take};
+use take_position::{EngineShare, Placed, RawLine, TakeSpan, Timeline, place_take};
 
 /// Decoded sample buffer for a single `AudioSource`. Planar storage
 /// (`samples[channel][frame_idx]`). Shared via `Arc` between the IPC
@@ -179,6 +179,9 @@ pub struct RenderedEvent {
     /// 拍の印のとおりに読む Stretch が、いまの曲のテンポでは元の速さで鳴らしたのと同じか。同じなら、元の速さで数えた位置に
     /// 足すずれ ([`common::model::natural_span::natural_shift`])。compile の終わりに決める。
     pub natural: Option<f64>,
+    /// 元の速さで読む event の、見えている頭の素材 (`(take 内の拍, source 窓の頭からの frame)`、
+    /// [`common::model::AudioEvent::raw_marks`])。
+    pub raw_head: Option<(f64, f64)>,
     /// r.md #159: クリップの「置いた時点のコード」の記録を曲の拍へ写したもの (アレンジの event でトラックが追従する
     /// ときだけ、`Song::audio_event_basis`。`crate::pitch_map::PitchMap::audio_semitones` が引く)。
     pub chord_basis: common::model::AudioEventBasis,
@@ -649,6 +652,10 @@ fn push_clip_events(
             onsets: onsets_sorted,
             beat_markers: warp_markers,
             natural: None,
+            raw_head: event
+                .reads_in_real_time()
+                .then(|| event.take_head_beats + (window_start - visible_start).max(0.0))
+                .and_then(|beat| Some((beat, event.raw_pos(beat)?))),
             chord_basis: chord_tempo.map(|t| song.audio_event_basis(t, clip, event)).unwrap_or_default(),
         });
     }
@@ -1056,9 +1063,10 @@ pub fn render_audio_events<'p>(
             samples_per_beat,
             cell: row.cell_clip_id != 0,
             timeline,
+            raw: event.raw_head.map(|(head_beat, head_pos)| (RawLine { head_beat, head_pos }, read_stride)),
         };
         // take の頭から鳴らした sample 数 (テンポが一定なら `beat_el_start` と同じ)。
-        let (cursor, el_start) = place_take(state.repitch_accum, &span, render_seq);
+        let Placed { cursor, el: el_start, raw_at } = place_take(state.repitch_accum, &span, render_seq);
         let beat_el = |el: u64| (el + beat_el_start).saturating_sub(el_start);
         // tape の読み始めを数える sample 数: 元の速さで鳴るなら鳴らした数、伸び縮みするなら拍から。
         let anchor_el = |el: u64| if event.plays_at_native_rate() { el } else { beat_el(el) };
@@ -1087,7 +1095,7 @@ pub fn render_audio_events<'p>(
         };
         // compile 時に移調されうると決まった event だけが移調 / 追従を受ける (容量計画と食い違う値は捨てる)。
         let transpose = if event.transposable {
-            let pos = if event.stretch_mode == StretchMode::Stretch { at.u } else { anchor_el(el_start) as f64 * effective_pitch_ratio };
+            let pos = if event.stretch_mode == StretchMode::Stretch { at.u } else { anchor_el(el_start) as f64 * effective_pitch_ratio + raw_at };
             let source_frame = crate::pitch_map::event_source_frame(event, pos);
             pitch.audio_semitones(event, source_frame, first_beat + event.origin_beat)
         } else {
@@ -1130,6 +1138,7 @@ pub fn render_audio_events<'p>(
                 return slice_sample_at(
                     el,
                     beat_el(el),
+                    raw_at,
                     follow_instant,
                     time_stride,
                     read_stride,
@@ -1146,7 +1155,7 @@ pub fn render_audio_events<'p>(
             }
             tape_sample_at(
                 el,
-                anchor_el(el) as f64 * tape_ratio + event.natural.unwrap_or(0.0),
+                anchor_el(el) as f64 * tape_ratio + event.natural.unwrap_or(raw_at),
                 tape_step(el),
                 l_plane,
                 r_plane,
@@ -1477,6 +1486,8 @@ fn slice_sample_at(
     el: u64,
     // 拍を今のテンポで写した sample 数 (どのスライスかはこれで決まる)。
     event_local: u64,
+    // 切れ目が無いとき、take の頭で読む素材の位置。
+    raw_at: f64,
     tempo_ratio: f64,
     // **時間軸** の換算比 (= `source_sr / engine_sr`)。 slice の **trigger 位置の
     // 写像** に効く。 落とすと source SR ≠ engine SR で slice 境界が出力上でずれる。
@@ -1512,7 +1523,7 @@ fn slice_sample_at(
             source_end,
             buffer_frames,
             source_len,
-            el as f64 * read_stride,
+            el as f64 * read_stride + raw_at,
             reversed,
         )
         .unwrap_or((0.0, 0.0));
@@ -1725,6 +1736,7 @@ mod render_tests {
             onsets,
             beat_markers: Vec::new(),
                 natural: None,
+                raw_head: None,
                 chord_basis: Default::default(),
         }];
         let mut sources = HashMap::new();
@@ -1823,6 +1835,7 @@ mod render_tests {
                 onsets: Vec::new(),
                 beat_markers: Vec::new(),
                 natural: None,
+                raw_head: None,
                 chord_basis: Default::default(),
             }];
             let mut sources = HashMap::new();
@@ -1936,6 +1949,7 @@ mod render_tests {
                 onsets: Vec::new(),
                 beat_markers: Vec::new(),
                 natural: None,
+                raw_head: None,
                 chord_basis: Default::default(),
             }];
             let mut sources = HashMap::new();
@@ -2361,6 +2375,7 @@ mod render_tests {
             onsets: Vec::new(),
             beat_markers: Vec::new(),
                 natural: None,
+                raw_head: None,
                 chord_basis: Default::default(),
         }
     }
@@ -2713,6 +2728,7 @@ mod render_tests {
             onsets: Vec::new(),
             beat_markers: Vec::new(),
             natural: None,
+            raw_head: None,
             chord_basis: Default::default(),
         }];
         let mut sources = HashMap::new();
@@ -2979,6 +2995,7 @@ mod wave_span_binding_tests {
             onsets,
             beat_markers,
                 natural: None,
+                raw_head: None,
                 chord_basis: Default::default(),
         }];
         let mut sources = HashMap::new();
@@ -3057,7 +3074,7 @@ mod wave_span_binding_tests {
             None => TempoMap::constant(BPM),
         };
         let mut spans = Vec::new();
-        event_wave_spans(event, source_sr, &tempo, 0.0, &mut spans);
+        event_wave_spans(event, source_sr, &tempo, 0.0, 0.0, &mut spans);
         spans
     }
 

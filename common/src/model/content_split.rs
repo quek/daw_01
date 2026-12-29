@@ -226,6 +226,7 @@ impl Song {
     ///
     /// 割ったノートの後ろの片へは、置いた時点のコードの記録を写す (r.md #159)。
     pub fn cut_clip_contents(&mut self, cuts: &[(ClipKey, Vec<f64>)]) {
+        self.settle_raw_marks_of(&cuts.iter().map(|(key, _)| *key).collect::<Vec<_>>());
         let mut own: HashMap<ClipKey, Vec<f64>> = HashMap::new();
         let mut points: BTreeMap<ContentId, Vec<f64>> = BTreeMap::new();
         for (key, ats) in cuts {

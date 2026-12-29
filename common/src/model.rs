@@ -50,6 +50,7 @@ mod param_address;
 mod param_range;
 mod picture_param;
 mod plugin_instance;
+mod raw_marks;
 mod record_ops;
 mod ripple;
 mod scope_ops;
@@ -100,6 +101,7 @@ pub use note_slots::NoteSlots;
 pub use param_address::ParamStoreAt;
 pub use param_range::*;
 pub use plugin_instance::*;
+pub use raw_marks::{RawMarksWatch, raw_pos_at};
 pub use ripple::Ripple;
 pub use section_ops::*;
 pub use track_slot::TrackSlot;
@@ -426,7 +428,10 @@ pub use window_edit::{
 /// 存在しないので migration は要らない。旧ビルドは黙って捨て、テンポを戻しても元の長さに戻らないので版で断る。
 /// v59: ノートは歌う字を持たず、歌詞の本文 ([`MidiContent::lyric_text`]) から都度求める。旧ファイルは、同じ歌い方になる本文を
 /// 作って開く (`project::lyric_migration`)。旧ビルドはかなの無いノートとして「ら」と歌うので版で断る。
-pub const CURRENT_VERSION: u32 = 59;
+/// v60: 元の速さで鳴る音声 (Raw と切れ目の無い Slice) の、隠れた頭の素材の位置 ([`AudioEvent::raw_marks`])。旧ファイルは
+/// [`Song::adopt_beat_counted_raw_heads`] が、旧い規則で鳴っていた位置を書き込む。旧ビルドは印を捨て、割った後ろの片が違う所から
+/// 鳴るので版で断る。
+pub const CURRENT_VERSION: u32 = 60;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.
@@ -1695,5 +1700,7 @@ mod tests;
 mod boundary_tests;
 #[cfg(test)]
 mod native_tests;
+#[cfg(test)]
+mod raw_marks_tests;
 #[cfg(test)]
 mod window_edit_tests;

@@ -10,9 +10,13 @@ use common::tempo_map::TempoMap;
 const FRAMES: u64 = 720_000;
 
 fn long_source() -> Arc<AudioSourceBuffer> {
+    long_source_at(ENGINE_SR)
+}
+
+fn long_source_at(sample_rate: u32) -> Arc<AudioSourceBuffer> {
     let plane = (0..FRAMES).map(|i| i as f32 / FRAMES as f32).collect();
     let ones = vec![1.0; FRAMES as usize];
-    Arc::new(AudioSourceBuffer { origin: ORIGIN.into(), sample_rate: ENGINE_SR, channels: 2, frames: FRAMES, samples: vec![plane, ones] })
+    Arc::new(AudioSourceBuffer { origin: ORIGIN.into(), sample_rate, channels: 2, frames: FRAMES, samples: vec![plane, ones] })
 }
 
 /// 読んでいる素材の位置 (左 = 位置、右 = 1 なので、fade によらない)。鳴っていなければ 0。
@@ -55,7 +59,7 @@ fn 描いた波形の位置と鳴る位置は_長い素材でも一致する() {
             let heard = positions(&render(&song, &src, event.event_length_beats, 512, 0));
             let map = TempoMap::from_song(&song);
             let mut spans = Vec::new();
-            event_wave_spans(event, ENGINE_SR, &common::audio_render::TempoMap::from_song(&song), 0.0, &mut spans);
+            event_wave_spans(event, ENGINE_SR, &common::audio_render::TempoMap::from_song(&song), 0.0, 0.0, &mut spans);
             let mut compared = 0;
             for i in 1..100 {
                 let beat = event.event_length_beats * f64::from(i) / 100.0;
@@ -267,6 +271,133 @@ fn テンポが動く間のセルのループの継ぎ目は途切れない() {
             }
             let silent = out.chunks(2).position(|c| c[1] == 0.0);
             assert_eq!(silent, None, "{tempo:?} 段差 {step} 拍 {launch_beat}");
+        }
+    }
+}
+
+/// 元の速さで読む event の組: 移調・逆再生・切れ目の無い Slice。
+fn raw_variants() -> Vec<(&'static str, AudioEvent)> {
+    let raw = long_event(StretchMode::Raw);
+    vec![
+        ("raw", raw.clone()),
+        ("raw +3", AudioEvent { pitch_semitones: 3.0, ..raw.clone() }),
+        ("逆再生", AudioEvent { reversed: true, ..raw.clone() }),
+        ("逆再生 -5", AudioEvent { reversed: true, pitch_semitones: -5.0, ..raw }),
+        ("印の無い slice", long_event(StretchMode::Slice)),
+    ]
+}
+
+/// クリップ `clip` の event のうち窓の頭に見えているものが、描いている素材の位置 (拍は窓の頭から)。
+fn drawn(song: &Song, clip: &Clip, sample_rate: u32) -> impl Fn(f64) -> Option<f64> {
+    let (start, _) = clip.content_window();
+    let events = song.clip_contents[&clip.content_id].audio_events().expect("audio");
+    let event = events.iter().find(|e| e.event_start_in_clip_beats + e.event_length_beats > start).expect("見えている片");
+    let mut spans = Vec::new();
+    let visible = clip.content_to_song_beat(event.event_start_in_clip_beats);
+    let seen_from = start - event.event_start_in_clip_beats;
+    event_wave_spans(event, sample_rate, &common::audio_render::TempoMap::from_song(song), visible, seen_from, &mut spans);
+    let offset = seen_from.max(0.0);
+    move |beat| source_frame_at_beat(&spans, beat + offset)
+}
+
+/// 割った後ろの片をテンポの違う所へ動かすと、割った所の素材から鳴り、描いた波形とも合う。素材とデバイスのサンプルレートが
+/// 違っても、途中から鳴らしても同じ。
+#[test]
+fn 動かした後ろの片は_割った所の素材から_描いたとおりに鳴る() {
+    for sample_rate in [ENGINE_SR, 44_100] {
+        let src = long_source_at(sample_rate);
+        for (label, event) in raw_variants() {
+            for (tempo, step) in [((150.0, 90.0), true), ((60.0, 140.0), false)] {
+                let label = format!("{label} {sample_rate} {tempo:?}");
+                let mut song = song(&event, &src, tempo, step);
+                let back = song.split_clip(CLIP, &[3.0])[1];
+                song.settle_raw_marks();
+                let at_split = drawn(&song, song.clip_by_key(back).expect("片"), sample_rate)(0.0).expect("描く");
+                song.tracks[0].clips.retain(|c| c.id == back.clip_id);
+                song.clip_by_key_mut(back).expect("片").start_beat = 4.5;
+                song.settle_raw_marks();
+                let clip = song.clip_by_key(back).expect("片").clone();
+                let place = drawn(&song, &clip, sample_rate);
+                assert!((place(0.0).expect("描く") - at_split).abs() < 64.0, "{label}: 描いた頭 {:?} / {at_split}", place(0.0));
+
+                let map = TempoMap::from_song(&song);
+                let through = positions(&render(&song, &src, 9.0, 512, 0));
+                let mut player = Player::new(&song, &src);
+                let from = map.beat_to_samples(6.0, ENGINE_SR);
+                player.edit_and_seek(&song, &src, 6.0, from);
+                let middle = positions(&(0..100).flat_map(|_| player.next(&song, 512, 0, None)).collect::<Vec<_>>());
+                for i in 1..80 {
+                    let beat = 0.01 + 4.0 * f64::from(i) / 80.0;
+                    let at = map.beat_to_samples(4.5 + beat, ENGINE_SR) as usize;
+                    let want = place(beat).expect("描く");
+                    assert!((through[at] - want).abs() < 100.0, "{label} 拍 {beat}: 鳴る {} / 描く {want}", through[at]);
+                    if let Some(heard) = at.checked_sub(from as usize).and_then(|i| middle.get(i)) {
+                        assert!((heard - want).abs() < 100.0, "{label} 途中から 拍 {beat}: 鳴る {heard} / 描く {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 頭を窓で隠したセルは、テンポの動く曲のどこで撃っても、隠した所の素材から鳴る。
+#[test]
+fn 頭の隠れたセルは_どこで撃っても同じ素材から鳴る() {
+    let src = long_source();
+    let cases = raw_variants().into_iter().flat_map(|(label, event)| [(label, event.clone(), true), (label, event, false)]);
+    for (label, event, cut) in cases {
+        let mut song = song(&event, &src, (150.0, 70.0), false);
+        song.settle_raw_marks();
+        let back = if cut {
+            song.split_clip(CLIP, &[4.0])[1]
+        } else {
+            // 中身は切らずに、窓だけで頭を隠す。
+            let clip = song.clip_by_key_mut(CLIP).expect("クリップ");
+            (clip.start_beat, clip.content_offset_beats) = (4.0, 4.0);
+            CLIP
+        };
+        song.settle_raw_marks();
+        let head = drawn(&song, song.clip_by_key(back).expect("片"), ENGINE_SR)(0.0).expect("描く");
+        let clip = Clip { id: 7, start_beat: 0.0, length_beats: 4.0, ..song.clip_by_key(back).expect("片").clone() };
+        song.tracks[0].clips.clear();
+        song.tracks[0].session_clips = vec![SessionClip { scene_id: 1, clip, launch: common::model::LaunchSettings::default() }];
+        song.settle_raw_marks();
+        for launch_beat in [0.0, 5.0] {
+            let cell = RowPhase::Cell { clip_id: 7, launch_beat, loop_len: 4.0, cell_start_beat: 0.0, looping: true };
+            let mut player = Player::new(&song, &src);
+            player.edit_and_seek(&song, &src, launch_beat, 0);
+            let row = RowTimeSource { head: cell, tail: cell, switch_frame: 512, ..RowTimeSource::default() };
+            let out: Vec<f32> = (0..40).flat_map(|_| player.next(&song, 512, 0, Some(row))).collect();
+            let heard = positions(&out);
+            assert!((heard[0] - head).abs() < 3.0, "{label} 拍 {launch_beat}: {} / {head}", heard[0]);
+            let step = (heard[20_000] - heard[0]) / 20_000.0;
+            let want = common::audio_render::pitch_factor(event.pitch_semitones) * if event.reversed { -1.0 } else { 1.0 };
+            assert!((step - want).abs() < 1e-3, "{label} 拍 {launch_beat}: 1 sample に {step} / {want}");
+        }
+    }
+}
+
+/// 拍の上では続いていても素材の続いていない 2 片は、後ろの片の頭で、描いた素材へ移る。
+#[test]
+fn 素材の続いていない隣の片は_描いた所から鳴る() {
+    let src = long_source();
+    for tempo in [None, Some((90.0, 140.0))] {
+        for mode in [StretchMode::Raw, StretchMode::Slice] {
+            let mut song = Scene { tempo, ..Scene::new(long_event(mode), Arc::clone(&src)) }.song();
+            let back = song.split_clip(CLIP, &[3.0])[1];
+            song.settle_raw_marks();
+            let content_id = song.clip_by_key(back).expect("片").content_id;
+            let Some(ClipContent::Audio(a)) = song.clip_contents.get_mut(&content_id) else { panic!("audio") };
+            a.events[1].raw_marks.iter_mut().for_each(|m| m.pos += 5_000.0);
+            song.settle_raw_marks();
+            let heard = positions(&render(&song, &src, 6.0, 512, 0));
+            let place = drawn(&song, song.clip_by_key(back).expect("片"), ENGINE_SR);
+            let map = TempoMap::from_song(&song);
+            for beat in [0.01, 0.5, 2.0] {
+                let at = map.beat_to_samples(3.0 + beat, ENGINE_SR) as usize;
+                let want = place(beat).expect("描く");
+                assert!((heard[at] - want).abs() < 50.0, "{mode:?} {tempo:?} 拍 {beat}: {} / {want}", heard[at]);
+            }
         }
     }
 }
