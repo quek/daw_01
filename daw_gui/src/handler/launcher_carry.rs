@@ -33,6 +33,13 @@ impl AppData {
         takes && row_accepts(matches!(from, LauncherRow::Track(_)), to) && !self.lacks_scale_between(from, to)
     }
 
+    /// 写し (コピーしたもの、別のタブから運んだもの) のセルを、行 `to` に置けるか。`track_cell` = トラックの行のセル。
+    pub(crate) fn can_put_cell(&self, track_cell: bool, to: LauncherRow) -> bool {
+        row_accepts_cells(self.cur.song_doc.song(), to)
+            && row_accepts(track_cell, to)
+            && to.lane_key().is_none_or(|lane| self.lane_scale(lane).is_some())
+    }
+
     /// 値の範囲の分からないレーン (読み込めていないプラグイン) との間なので運べないか。
     pub(crate) fn lacks_scale_between(&self, from: LauncherRow, to: LauncherRow) -> bool {
         match (from.lane_key(), to.lane_key()) {

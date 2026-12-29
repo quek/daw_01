@@ -95,12 +95,6 @@ impl AppData {
         }
     }
 
-    /// 一番下に空のトラックを足して id を返す (行の無い場所へ落としたときの受け皿)。
-    /// `None` = 編集が拒否された (書き出し中)。
-    pub(crate) fn append_empty_track(&mut self) -> Option<u32> {
-        self.append_empty_tracks(1)
-    }
-
     /// 一番下に空のトラックを `n` 本足して **先頭の id** を返す。
     /// **1 回の `edit_song`** で積むので undo も 1 手 (行の無い余白へ複数行ぶんを
     /// 落としたときに、トラックの本数だけ undo を押させない)。

@@ -22,6 +22,7 @@ pub mod right_column;
 /// `Q` (カーソル直下のものを無効化 / 有効化) の宛先解決と発行 (root.rs から分離)。
 pub mod bypass_toggle;
 pub mod capture_drop;
+pub(crate) mod session_drop;
 pub(crate) mod track_gap;
 /// Ctrl+C / Ctrl+X / Ctrl+V / D — 編集面ごとのクリップボード操作 (root.rs から分離)。
 pub mod clipboard_ops;
@@ -64,6 +65,7 @@ pub(crate) mod icons;
 pub mod midi_bindings_list;
 /// Mixer の列の並び (ストリップ + オートメーションレーンの列、r.md #164)。
 mod mixer_cell_drag;
+mod mixer_drop;
 pub mod mixer_columns;
 pub mod mixer_launcher;
 pub mod mixer_scene_column;

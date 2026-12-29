@@ -105,8 +105,7 @@ impl AppData {
         self.follow_with_notice(n, &notice);
     }
 
-    /// ランチャーのセルを貼る。行の無い余白 ([`CellPasteDest::NewTrack`]) なら末尾にトラックを
-    /// 1 本足してその行に置く (同じ undo step)。
+    /// ランチャーのセルを貼る。行の無い余白 ([`CellPasteDest::NewTracks`]) なら末尾にトラックを足して置く (同じ undo step)。
     fn paste_cells_to(
         &mut self,
         cells: Vec<crate::clipboard::LauncherCellCopy>,
@@ -117,8 +116,8 @@ impl AppData {
     ) {
         let focus = match dest {
             CellPasteDest::Cell(focus) => Some(focus),
-            CellPasteDest::NewTrack { scene_index } => self
-                .append_empty_track()
+            CellPasteDest::NewTracks { count, scene_index } => self
+                .append_empty_tracks(count)
                 .map(|track_id| LauncherFocus { row: LauncherRow::Track(track_id), scene_index }),
         };
         let Some(focus) = focus else {

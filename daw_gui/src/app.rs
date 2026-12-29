@@ -1409,6 +1409,9 @@ impl AppData {
             AppEvent::ExportMidi => {
                 self.action_export_midi();
             }
+            AppEvent::ImportFiles { paths, target, target_beat } => {
+                self.action_import_files(paths, target, target_beat);
+            }
             AppEvent::ImportAudio { paths, target, target_beat } => {
                 self.action_import_audio(paths, target, target_beat);
             }

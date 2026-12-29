@@ -384,6 +384,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     let whole = ml::GridPlace { grid: scroll_rect, master, ..place };
     ml::mirror_pointer(app, ui, &lview, &cols, place, whole);
     crate::view::mixer_cell_drag::land(app, ui, &lview, &cols, place, area);
+    crate::view::mixer_drop::run(app, ui, &lview, &cols, place, area);
     ml::draw_rings(app, ui, &lview, &cols, place);
     let scene_x = master.x + master.w;
     let scene_col = Rect { x: scene_x, y: area.y, w: area.x + area.w - scene_x, h: launcher_head };
@@ -437,6 +438,12 @@ fn reveal_renaming_strip(
     crate::view::mixer_launcher::reveal_x(ui, (STRIPS_SCROLL_ID, viewport_w), (col.x, col.x + col.w));
 }
 
+/// トラックが入る所の縦線 (並べ替えと、別のタブやファイルの持ち込み)。
+pub(super) fn insert_line(app: &AppData, rect: Rect, clip: Rect) -> RectCommand {
+    let fill = app.theme.core.accent_line_on(app.theme.core.panel);
+    RectCommand { rect, fill, border: Color::TRANSPARENT, border_width: 0.0, radius: [1.5; 4], clip_rect: Some(clip) }
+}
+
 /// r.md #145: 並べ替えのドラッグをクリック (選択) と分ける横移動量 (px)。
 const REORDER_DRAG_THRESHOLD_PX: f32 = 8.0;
 
@@ -467,14 +474,7 @@ fn handle_name_band_drag(
         return;
     }
     if !released {
-        ui.push_rect(RectCommand {
-            rect: line,
-            fill: app.theme.core.accent_line_on(app.theme.core.panel),
-            border: Color::TRANSPARENT,
-            border_width: 0.0,
-            radius: [1.5; 4],
-            clip_rect: Some(scroll_rect),
-        });
+        ui.push_rect(insert_line(app, line, scroll_rect));
         return;
     }
     if let Some((track_ids, parent_id, anchor_after)) = mixer_drop(app, grabbed, below) {
