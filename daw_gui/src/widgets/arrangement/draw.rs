@@ -297,10 +297,7 @@ pub(super) struct MidiNoteDraw {
 /// そのまま並べれば Slice のスライス配置 / gap も warp 区間も逆再生も正しく出る。
 pub(super) struct AudioEventDraw {
     pub(super) buffer: Arc<AudioSourceBuffer>,
-    pub(super) source_id: u32,
     /// 波形 widget の id 弁別子 (= `AudioEvent.id`、 未採番なら model index 由来)。
-    /// LOD ピラミッドはこの id で frame を跨いで保持されるので、 decode 完了で
-    /// 描画対象の並びが変わっても入れ替わらない安定値でなければならない。
     pub(super) key: u64,
     /// event の **content-local** 開始拍 (複数 event / 分割 clip に対応)。
     /// r.md #68: 窓ローカルではなく content-local (= model の
@@ -539,11 +536,12 @@ pub(super) fn draw_clip_waveform_inner<M: ?Sized + 'static>(
             let source = WaveformSource {
                 samples: SampleSlices::Planar(&planes_borrowed),
                 valid_len: ev.buffer.frames as usize,
-                generation: u64::from(ev.source_id),
+                generation: ev.buffer.generation(),
                 sample_rate: ev.buffer.sample_rate,
             };
-            let _ = hctx.waveform_segments(
+            let _ = hctx.waveform_segments_with_lod(
                 (wf_id_tag, key.track_id, key.clip_id, ev.key),
+                &ev.buffer.lod,
                 source,
                 &segs,
                 wstyle,
@@ -1303,7 +1301,7 @@ pub(super) fn draw_drag_preview<M: ?Sized + 'static>(
         }
         // (1) clip クローム (半透明 fill + border + 名前 + video thumbnail) を base 描画と同じ経路で。
         draw_clip(hctx, r, &preview_clip, style, lanes, src_kind, view);
-        // (2) 中身 (波形 / MIDI) を上に重ねる。 波形は ghost 専用 id で LOD state 衝突を避ける
+        // (2) 中身 (波形 / MIDI) を上に重ねる。 波形は ghost 専用 id で描画のキャッシュの衝突を避ける
         //     (元 clip の波形と同一フレームに 2 度描くため。 `draw_clip_waveform_inner` 参照)。
         //
         // r.md #68: x 写像は base 描画とまったく同じ `content_map` (= ビューのズーム)。

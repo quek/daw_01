@@ -456,7 +456,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         // 線形、 逆再生、 ピッチで早く鳴り終わる Raw / Repitch を **すべて同じ経路** で
         // 表す (旧実装は `markers.len() >= 2` で分岐しており、 再生が marker を無視する
         // Raw / Repitch / Slice でも warp 形状を描いてしまっていた)。 LOD ピラミッドは
-        // event ごとに 1 つで、 区間を増やしても複製されない。
+        // 素材のバッファに 1 つ (`AudioSourceBuffer::lod`) で、 区間を増やしても複製されない。
         // `event_rect` は hit-test / 選択枠の slot なので縮めない。
         common::audio_render::event_wave_spans(
             event,
@@ -490,14 +490,15 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             let source = WaveformSource {
                 samples: SampleSlices::Planar(planes_borrowed),
                 valid_len: buffer.frames as usize,
-                generation: u64::from(event.source_id),
+                generation: buffer.generation(),
                 sample_rate: buffer.sample_rate,
             };
             // scissor = wf_area。 zoom 中に画面外へ大きくはみ出す区間の pixel ループを
             // widget 側カリングで有界化する (旧手書きクリップ計算の置き換え)。
             ui.with_clip_rect(wf_area, |ui| {
-                let _ = ui.waveform_segments(
+                let _ = ui.waveform_segments_with_lod(
                     ("audio_editor_wf", clip.id, idx),
+                    &buffer.lod,
                     source,
                     &segs,
                     style,

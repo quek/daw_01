@@ -356,7 +356,7 @@ impl AppData {
                 source_end_frames,
                 ..AudioEvent::default()
             };
-            // 安定 id を採番する (`AudioEvent::default()` は 0 sentinel)。 波形の LOD
+            // 安定 id を採番する (`AudioEvent::default()` は 0 sentinel)。 波形の描画の
             // キャッシュ等が id でアドレスするので、 同一 content 内で衝突させない。
             new_event.id = audio.alloc_event_id();
             audio.events.push(new_event);

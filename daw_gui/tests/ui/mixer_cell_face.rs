@@ -63,7 +63,7 @@ fn app(theme: &str, song: Song, picture: TextureHandle) -> AppData {
     app.cur.song_doc.replace_song(song);
     #[allow(clippy::cast_precision_loss)]
     let wave = (0..SR * 8).map(|i| (i as f32 * 0.03).sin() * (i as f32 * 0.000_1).sin()).collect();
-    let source = AudioSourceBuffer { origin: "x".into(), sample_rate: SR, channels: 1, frames: u64::from(SR) * 8, samples: vec![wave] };
+    let source = AudioSourceBuffer { origin: "x".into(), sample_rate: SR, channels: 1, frames: u64::from(SR) * 8, samples: vec![wave], lod: daw_ui_core::WaveformLod::default() };
     app.cur.media.audio_source_cache.insert(1, Arc::new(source));
     app.cur.peph.image_texture_cache.insert(1, picture);
     app.cur.view.look.mixer_launcher_open = true;
