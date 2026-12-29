@@ -338,14 +338,10 @@ impl AppData {
         }
         // 開くのと同じ据え方 (旧 plugin 実体・editor 窓・GUI cache の破棄、表示状態の復元、読み込めなかったものの
         // 一覧)。復元した中身は未保存なので `*` を付ける。
-        let notes = [
-            super::project::orphans_note(&loaded.repairs.orphans),
-            super::project::lyrics_changed_note(loaded.lyrics_changed),
-        ];
+        let lyrics_changed = loaded.lyrics_changed;
         self.install_song(loaded, restore_to.clone(), adopted, true);
-        let notes: Vec<String> = notes.into_iter().flatten().collect();
-        if !notes.is_empty() {
-            self.set_status_beside_takes(notes.join(" — "));
+        if let Some(note) = super::project::lyrics_changed_note(lyrics_changed) {
+            self.set_status_beside_takes(note);
         }
         if let Some(daw) = restore_to {
             Self::adopt_restored_sidecar(autosave_path, &daw);

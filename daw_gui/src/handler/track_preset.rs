@@ -135,7 +135,7 @@ impl AppData {
         let above = d.above;
         let Some(root) = self.track_presets_root() else { return };
         self.ui_ephemeral.track_preset_dialog = None;
-        let (common::project::LoadedProject { song, repairs, lyrics_changed, .. }, dir) = match store::load(&root, id) {
+        let (common::project::LoadedProject { song, lyrics_changed, .. }, dir) = match store::load(&root, id) {
             Ok(loaded) => loaded,
             Err(e) => {
                 self.ui_ephemeral.status_message = format!("トラックプリセットを読めません: {e:#}");
@@ -156,7 +156,6 @@ impl AppData {
         let n = self.paste_tracks_at(copies, 0, above, &media);
         if n > 0 {
             self.ui_ephemeral.status_message = format!("トラックプリセットを追加しました ({n} トラック)");
-            self.append_status(&super::project::orphans_note(&repairs.orphans).unwrap_or_default());
             self.append_status(&super::project::lyrics_changed_note(lyrics_changed).unwrap_or_default());
         }
     }
