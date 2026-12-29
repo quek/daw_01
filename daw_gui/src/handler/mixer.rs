@@ -270,6 +270,8 @@ impl AppData {
         let slot = Arc::clone(&self.ipc.rescan_result);
         let proxy = self.ipc.event_proxy.clone();
         let job = Arc::clone(&self.ipc.child_job);
+        // 検証用の起動の走査は一部の場所しか見ないので、控えに書かない。
+        let cache = (!crate::background_run::is_verification()).then(common::plugin_db::default_cache_path).flatten();
         std::thread::spawn(move || match crate::subprocess::scan_plugins(&*job) {
             Some(mut db) => {
                 // VST3 / CLAP とも descriptor からは port 構成が分からない
@@ -309,7 +311,7 @@ impl AppData {
                 }
                 // probe 済みを示す版を立てる (起動時の自動再 probe 判定用)。
                 db.set_port_probe_version(common::plugin_db::PORT_PROBE_VERSION);
-                if let Some(cache) = common::plugin_db::default_cache_path()
+                if let Some(cache) = cache
                     && let Err(e) = db.save_to_file(&cache)
                 {
                     tracing::warn!(
@@ -337,8 +339,16 @@ impl AppData {
         let Some(new_db) = self.ipc.rescan_result.lock().ok().and_then(|mut g| g.take()) else {
             return;
         };
-        let new_db = Arc::new(new_db);
-        self.ipc.plugin_db = Some(new_db);
+        let new_db = match self.ipc.plugin_db.as_deref() {
+            // 検証用の起動の走査は一部の場所しか見ないので、見なかった分は今の一覧のまま残す。
+            Some(old) if crate::background_run::is_verification() => {
+                let unseen = old.entries().iter().filter(|e| new_db.find_by_id(&e.id).is_none());
+                let entries = new_db.entries().iter().chain(unseen).cloned().collect();
+                common::plugin_db::PluginDatabase::new(entries, None, common::plugin_db::PORT_PROBE_VERSION)
+            }
+            _ => new_db,
+        };
+        self.ipc.plugin_db = Some(Arc::new(new_db));
         self.rebuild_picker_entries();
         self.refresh_picker_visible();
         // (r.md #5 ARA2) A rescan can reclassify an already-loaded plug-in as

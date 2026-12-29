@@ -18,7 +18,11 @@
 //! 遅れて `open` した相手が別の世代を掴んだりする。
 //! 命名契約の詳細と現行の適用状況は [`crate::plugin_ref`] の module doc を参照。
 
+use std::collections::BTreeMap;
 use std::ffi::CString;
+use std::fs::File;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 
@@ -145,34 +149,76 @@ unsafe impl Sync for NamedShmem {}
 /// 異常終了したプロセスが残した名前を消す (module doc)。**プロセスの頭で、自分の名前を 1 つも作る前に呼ぶ。**
 ///
 /// daw_01 の名前は `daw_01_<種類>_<pid>[_…]` (`common::plugin_ref` の命名契約。`<種類>` は数字だけの区切りを
-/// 含まない) で、`<pid>` はその名前の世代を持つプロセス (daw_gui か plugin_host)。消すのは `<pid>` が
-/// - 自分 = 前に同じ pid だった、もう居ないプロセスの残り (自分はまだ何も作っていない)。
-/// - もう居ない (`kill(pid, 0)` が `ESRCH`)。
-///
-/// 他人の生きている名前は消さない。消しても map 済みの領域はそのまま使えるので、まだ握っている相手も壊れない。
+/// 含まない) で、`<pid>` はその名前の世代を持つプロセス (daw_gui か plugin_host)。持ち主が生きているかは pid では見ない —
+/// コンテナの中と外のように pid の名前空間が違うと、`/dev/shm` は同じなのに相手の pid は見えない。各プロセスが、ここで
+/// 自分の `daw_01_owner_<pid>` を flock して終わるまで握り、消すのは **そのファイルがあって、鍵が空いている** pid の名前だけ。
+/// 持ち主のファイルが無い名前には触らない。
 pub fn reclaim_orphans() {
-    let Ok(entries) = std::fs::read_dir("/dev/shm") else { return };
+    static OWNER: std::sync::OnceLock<Option<File>> = std::sync::OnceLock::new();
+    let dir = Path::new("/dev/shm");
     let me = std::process::id();
-    let mut reclaimed = 0usize;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let Some(pid) = orphan_owner(name) else { continue };
-        // SAFETY: signal 0 = 送らずに居るかだけ見る。
-        let gone = pid == me || (unsafe { libc::kill(pid.cast_signed(), 0) } != 0
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
-        if !gone {
-            continue;
-        }
-        let Ok(cname) = std::ffi::CString::new(format!("/{name}")) else { continue };
-        // SAFETY: NUL 終端の名前を渡すだけ。
-        if unsafe { libc::shm_unlink(cname.as_ptr()) } == 0 {
-            reclaimed += 1;
-        }
+    let owner = OWNER.get_or_init(|| hold_owner(dir, me));
+    if owner.is_none() {
+        tracing::warn!("another daw_01 process holds the shared memory names of this pid");
     }
+    let reclaimed = reclaim_in(dir, owner.is_some().then_some(me));
     if reclaimed > 0 {
         tracing::info!(reclaimed, "removed shared memory left by daw_01 processes that exited abnormally");
     }
+}
+
+const OWNER_PREFIX: &str = "daw_01_owner_";
+
+/// `pid` の持ち主のファイルを作って鍵を握る。鍵はプロセスが終われば (異常終了でも) OS が外す。生きている別のプロセスが
+/// 握っていれば (pid の名前空間が違う同じ番号) `None`。
+fn hold_owner(dir: &Path, pid: u32) -> Option<File> {
+    let path = dir.join(format!("{OWNER_PREFIX}{pid}"));
+    // 前の持ち主の残りを片付けている相手が一瞬だけ鍵を握ることがある。
+    for _ in 0..50 {
+        let file = File::options().read(true).write(true).create(true).truncate(false).mode(0o600).open(&path).ok()?;
+        if file.try_lock().is_ok() && is_at(&file, &path) {
+            return Some(file);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    None
+}
+
+/// `path` が今も `file` を指すか (鍵を取る前に消されて、別のファイルになっていないか)。
+fn is_at(file: &File, path: &Path) -> bool {
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// `dir` の、持ち主がもう居ない名前を消して数を返す。`mine` = 鍵を握った自分の pid。その名前が残っていれば、前に同じ pid
+/// だったプロセスのもの (自分はまだ何も作っていない)。
+fn reclaim_in(dir: &Path, mine: Option<u32>) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut names: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    let mut owners = Vec::new();
+    for name in entries.flatten().filter_map(|e| e.file_name().into_string().ok()) {
+        if let Some(pid) = name.strip_prefix(OWNER_PREFIX) {
+            owners.extend(pid.parse::<u32>());
+        } else if let Some(pid) = orphan_owner(&name) {
+            names.entry(pid).or_default().push(name);
+        }
+    }
+    let mut remove = |pid| {
+        names.remove(&pid).unwrap_or_default().iter().filter(|name| std::fs::remove_file(dir.join(name)).is_ok()).count()
+    };
+    let mut reclaimed = mine.map_or(0, &mut remove);
+    for pid in owners.into_iter().filter(|pid| Some(*pid) != mine) {
+        let path = dir.join(format!("{OWNER_PREFIX}{pid}"));
+        let Ok(file) = File::options().read(true).write(true).open(&path) else { continue };
+        if file.try_lock().is_ok() && is_at(&file, &path) {
+            reclaimed += remove(pid);
+            // 最後に消す (先に消すと、同じ pid の新しいプロセスが作り始めた名前まで消しうる)。
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    reclaimed
 }
 
 /// `daw_01_<種類>_<pid>[_…]` の `<pid>` (最初の数字だけの区切り)。daw_01 の名前でなければ `None`。
@@ -188,7 +234,7 @@ fn orphan_owner(name: &str) -> Option<u32> {
 /// (クロスプロセスの実挙動は daw_gui 実機 smoke で検証する。)
 #[cfg(test)]
 mod tests {
-    use super::{NamedShmem, orphan_owner};
+    use super::{NamedShmem, hold_owner, orphan_owner, reclaim_in};
 
     /// 命名契約 (`common::plugin_ref`) の名前から持ち主の pid を取り出す — `<種類>` に `_` を含む名前、世代や
     /// plane の番号が後ろに続く名前。daw_01 の名前でないものは触らない。
@@ -199,6 +245,32 @@ mod tests {
         assert_eq!(orphan_owner(&crate::audio_bridge::plane::plane_shmem_id("daw_01_audio_7", 9)), Some(7));
         assert_eq!(orphan_owner("daw01_shmem_test_x_1"), None);
         assert_eq!(orphan_owner("pulse-shm-1234"), None);
+    }
+
+    /// 持ち主が生きているかは鍵だけで決まる。pid 1 は必ず居て、4000000 番台 (`pid_max` の上限の近く) は居ない。
+    #[test]
+    fn 鍵を握った持ち主の名前は_pid_が見えなくても残り_鍵の空いた名前だけ消える() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let put = |name: &str| std::fs::write(dir.join(name), "").unwrap();
+        let left = || {
+            let mut v: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        };
+        let live = hold_owner(dir, 4_194_301).unwrap();
+        drop(hold_owner(dir, 1).unwrap());
+        let mine = hold_owner(dir, 7).unwrap();
+        for name in ["daw_01_audio_4194301", "daw_01_audio_1", "daw_01_worker_wake_1_2_3", "daw_01_audio_7", "daw_01_audio_9", "pulse-shm-1"] {
+            put(name);
+        }
+        assert!(hold_owner(dir, 4_194_301).is_none(), "同じ番号の別のプロセスは握れない");
+        assert_eq!(reclaim_in(dir, Some(7)), 3);
+        // 9 は持ち主のファイルが無い (生きているか分からない)。
+        assert_eq!(left(), ["daw_01_audio_4194301", "daw_01_audio_9", "daw_01_owner_4194301", "daw_01_owner_7", "pulse-shm-1"]);
+        drop((live, mine));
+        assert_eq!(reclaim_in(dir, None), 1);
+        assert_eq!(left(), ["daw_01_audio_9", "pulse-shm-1"]);
     }
 
     fn unique_name(tag: &str) -> String {
