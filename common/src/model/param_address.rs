@@ -74,8 +74,8 @@ impl AutomationTarget {
     }
 }
 
-/// [`Song::param_stores`] の置き場を **位置で** 持ったもの。off-RT で [`Song::param_store_at`] で解いて RT へ
-/// 渡し、RT は [`Song::lanes_at`] で引く (buffer ごとに track を id で探さない)。同じ `Song` の snapshot と組で
+/// [`Song::param_stores`] の置き場を **位置で** 持ったもの。RT は `SongIndex::store_at` で解いて `SongIndex::store` で
+/// 引く (buffer ごとに track を id で探さない)。同じ `Song` の snapshot と組で
 /// 使うこと (track の並びが変われば位置も変わる)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ParamStoreAt {
@@ -157,15 +157,6 @@ impl Song {
             B::DeviceMix { device_id } => device(device_id)?.mix(),
         };
         Some(f64::from(value))
-    }
-
-    /// 解決済みの置き場の lane (位置が外れていれば空)。確保なし (RT 可)。
-    #[must_use]
-    pub fn lanes_at(&self, at: ParamStoreAt) -> &[AutomationLane] {
-        match at {
-            ParamStoreAt::Song => &self.song_lanes,
-            ParamStoreAt::Track(i) => self.tracks.get(i as usize).map_or(&[], |t| &t.automation_lanes),
-        }
     }
 
     /// [`Self::param_stores`] の可変版。

@@ -7,7 +7,7 @@
 use common::audio_bridge::VoiceSnapshot;
 use common::automation::SongTempoCurve;
 use common::mod_graph::{MOD_TICK_FRAMES, ModNode, ModPlan, ModRuntime, NoteAnchor, NoteParams, TickCtx};
-use common::model::{AutomationLane, MASTER_TRACK_ID, ParamStoreAt, RetriggerMode};
+use common::model::{AutomationLane, RetriggerMode};
 
 use super::ModBodyCtx;
 use crate::app::AppData;
@@ -78,11 +78,7 @@ impl<'a> MovedSource<'a> {
         let song = cx.app.cur.song_doc.song();
         let dt_secs = f64::from(MOD_TICK_FRAMES) / f64::from(cx.app.ipc.sample_rate.max(1));
         let lanes = plan.lanes.iter().filter_map(|l| {
-            let owner = match l.store {
-                ParamStoreAt::Song => MASTER_TRACK_ID,
-                ParamStoreAt::Track(i) => song.tracks.get(i as usize)?.id,
-            };
-            Some((owner, song.lanes_at(l.store).iter().find(|x| x.enabled && x.target == l.target)?))
+            Some((l.owner, song.param_stores(l.owner)?.0.iter().find(|x| x.enabled && x.target == l.target)?))
         });
         let lanes = lanes.collect();
         let mut rt = ModRuntime::default();
@@ -309,7 +305,7 @@ mod tests {
             let secs = k as f64 * DT;
             let ctx = TickCtx { beat: secs * 2.0, secs, bpm: 120.0, dt_beats: DT * 2.0, dt_secs: DT, tick_index: k };
             common::mod_graph::tick(&plan, &mut rt, None, ctx, |at, target| {
-                let lane = song.lanes_at(at).iter().find(|l| l.target == *target)?;
+                let lane = song.param_stores(at)?.0.iter().find(|l| l.target == *target)?;
                 Some(common::automation::lane_value_at(lane, &song.clip_contents, secs * 2.0))
             });
             out.push(rt.value(slot));

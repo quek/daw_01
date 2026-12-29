@@ -55,7 +55,7 @@ pub struct BufferParams<'a> {
     pub master_gain: f32,
 }
 
-/// 流した後に進行役が書き足す、生で弾くトラックのノート (`(track index, ノート)`)。札を取る前 (`AudioWorkerPool::
+/// 流した後に進行役が書き足す、生で弾くトラックのノート (`(トラックの id, ノート)`)。札を取る前 (`AudioWorkerPool::
 /// release` の前) にだけ書き、読むのは札で留めた `Process` の手だけ。
 #[derive(Default)]
 pub struct LiveNotes(UnsafeCell<Vec<(u32, NoteTransition)>>);
@@ -78,10 +78,10 @@ impl LiveNotes {
     ///
     /// # Safety
     /// このノートを読む手がまだ札で留まっていること (型の doc)。
-    pub unsafe fn push(&self, track: u32, event: NoteTransition) {
+    pub unsafe fn push(&self, track_id: u32, event: NoteTransition) {
         let v = unsafe { &mut *self.0.get() };
         if v.len() < v.capacity() {
-            v.push((track, event));
+            v.push((track_id, event));
         }
     }
 
@@ -97,7 +97,7 @@ pub struct BlockEvents<'a> {
     pub flush_notes: bool,
     /// 発音台帳だけを空にする (Play)。
     pub clear_ledger: bool,
-    /// 鍵盤プレビューのノート (`(track index, ノート)`)。
+    /// 鍵盤プレビューのノート (`(トラックの id, ノート)`)。
     pub previews: &'a [(u32, NoteTransition)],
     pub live: Option<&'a LiveNotes>,
     /// デバイス入力をチェーンの入口へ足すトラック。

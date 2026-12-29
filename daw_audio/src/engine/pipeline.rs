@@ -78,8 +78,9 @@ pub struct Pipeline {
     flush_next: bool,
     clear_next: bool,
     fade_in_next: bool,
+    /// `(トラックの id, ノート)`。
     previews_next: Vec<(u32, NoteTransition)>,
-    /// 生で弾いているトラックと、そうみなす期限 (`planned_frames` の時計)。
+    /// 生で弾いているトラックの id と、そうみなす期限 (`planned_frames` の時計)。
     hot: Vec<(u32, u64)>,
     /// 描き溜めを待って無音にしている残り (frames)。
     priming: u64,
@@ -170,6 +171,12 @@ impl Pipeline {
         self.slots.iter_mut().map(|s| &mut s.outs)
     }
 
+    /// 別の曲になった: 鍵盤で弾いた物も、弾いていたトラックも、前の曲の物。
+    pub(super) fn forget_played(&mut self) {
+        self.previews_next.clear();
+        self.hot.clear();
+    }
+
     /// 次のブロックへ渡す鍵盤プレビューの数。
     #[cfg(test)]
     pub(crate) fn previews_waiting(&self) -> usize {
@@ -207,7 +214,7 @@ pub enum Played {
 }
 
 impl ProjectRt {
-    fn lane(&self) -> usize {
+    pub(super) fn lane(&self) -> usize {
         self.telemetry_slot
     }
 
@@ -305,10 +312,10 @@ impl ProjectRt {
         }
         pipe.clear_next |= s.clear_ledger;
         // 鍵盤のノートは、まだ走っていないと分かる物は全部、走ったかもしれない物は Off だけ (On を二度鳴らさない)。
-        for &(track, ev) in s.previews.iter().chain(s.live_notes.notes()) {
-            let fresh = s.live.held.iter().any(|h| h.track == track);
+        for &(track_id, ev) in s.previews.iter().chain(s.live_notes.notes()) {
+            let fresh = s.live.held.iter().any(|h| h.track_id == track_id);
             if (fresh || matches!(ev, NoteTransition::Off { .. })) && pipe.previews_next.len() < MAX_PREVIEWS {
-                pipe.previews_next.push((track, ev));
+                pipe.previews_next.push((track_id, ev));
             }
         }
         let lane = self.lane();
@@ -412,29 +419,28 @@ impl ProjectRt {
     }
 
     /// 鍵盤プレビュー: 札で留めてある一番早いブロックへ、無ければ次に計画するブロックへ。
-    pub(super) fn push_preview(&mut self, track: usize, ev: NoteTransition) {
-        let track = track as u32;
-        self.mark_hot(track);
+    pub(super) fn push_preview(&mut self, track_id: u32, ev: NoteTransition) {
+        self.mark_hot(track_id);
         for seq in self.pipe.play..self.pipe.next {
             let s = self.pipe.slot(seq);
-            if !s.is_cancelled() && s.live.held.iter().any(|h| h.track == track) {
+            if !s.is_cancelled() && s.live.held.iter().any(|h| h.track_id == track_id) {
                 // SAFETY: この track の手は札で留まっている。
-                unsafe { s.live_notes.push(track, ev) };
+                unsafe { s.live_notes.push(track_id, ev) };
                 return;
             }
         }
         if self.pipe.previews_next.len() < MAX_PREVIEWS {
-            self.pipe.previews_next.push((track, ev));
+            self.pipe.previews_next.push((track_id, ev));
         }
     }
 
-    /// `track` を「生で弾いている」とみなす期限を延ばす。
-    fn mark_hot(&mut self, track: u32) {
+    /// トラック `track_id` を「生で弾いている」とみなす期限を延ばす。
+    fn mark_hot(&mut self, track_id: u32) {
         let until = self.pipe.planned_frames + u64::from(self.last_sample_rate) * HOT_SECS;
-        if let Some(h) = self.pipe.hot.iter_mut().find(|h| h.0 == track) {
+        if let Some(h) = self.pipe.hot.iter_mut().find(|h| h.0 == track_id) {
             h.1 = until;
         } else if self.pipe.hot.len() < MAX_HOT {
-            self.pipe.hot.push((track, until));
+            self.pipe.hot.push((track_id, until));
         }
     }
 
@@ -443,11 +449,12 @@ impl ProjectRt {
     /// 計画でなく出す回に進めるので、描き溜めを捨てても試聴は欠けない。鳴らすトラックが先のブロックまで描き終わって
     /// いる間は、留められるブロックが来るまで待つ (ノートの間隔が詰まらない)。
     fn step_audition(&mut self, ctx: &mut DeviceCtx<'_>, coming: u64, n: usize) {
-        let target = self.preview_sequence.as_deref().and_then(|q| self.song_index.track_pos(q.track_id)).map(|t| t as u32);
-        if let Some(t) = target {
-            self.mark_hot(t);
-            let holds = |q: u64| self.pipe.slot(q).live.held.iter().any(|h| h.track == t);
-            let can_hold = self.cached_schedule.graph.process_job(t).is_some();
+        if let Some(id) = self.preview_sequence.as_deref().map(|q| q.track_id)
+            && let Some(at) = self.song_index.track_pos(id)
+        {
+            self.mark_hot(id);
+            let holds = |q: u64| self.pipe.slot(q).live.held.iter().any(|h| h.track_id == id);
+            let can_hold = self.cached_schedule.graph.process_job(at as u32).is_some();
             if can_hold && self.pipe.first_live(coming).is_some_and(|q| !holds(q)) {
                 return;
             }
@@ -462,8 +469,8 @@ impl ProjectRt {
             n,
         );
         self.pipe.audition_frames += n as u64;
-        for (track, ev) in out.drain(..) {
-            self.push_preview(track as usize, ev);
+        for (track_id, ev) in out.drain(..) {
+            self.push_preview(track_id, ev);
         }
         self.pipe.audition = out;
     }
@@ -936,11 +943,11 @@ impl ProjectRt {
         for (t, track) in song.tracks.iter().enumerate() {
             let t = t as u32;
             let monitor = listening && track.monitors_audio_input() && self.input_stage.slot(t).is_some();
-            if !(monitor || track.armed || self.pipe.hot.iter().any(|h| h.0 == t)) || s.live.held.len() == s.live.held.capacity() {
+            if !(monitor || track.armed || self.pipe.hot.iter().any(|h| h.0 == track.id)) || s.live.held.len() == s.live.held.capacity() {
                 continue;
             }
             if let Some(job) = self.cached_schedule.graph.process_job(t) {
-                s.live.held.push(HeldJob { track: t, job, monitor });
+                s.live.held.push(HeldJob { track_id: track.id, job, monitor });
                 if monitor {
                     s.live.monitored.push(t);
                 }

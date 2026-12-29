@@ -11,10 +11,10 @@
 //!   鍵盤は track scratch の [`ChordAuditionVoices`] (固定長、確保なし) が持つ。止める口は 3 つ:
 //!   - 箱の終わり / 次の箱の頭 ([`emit`])。
 //!   - 一括消音 ([`ChordAuditionVoices::release_all`]): 停止 / ループ / seek / 行の無効化 (`mixer::queue_notes_off`)。
-//!     **再生位置の飛びは必ずこれを通る** (`crate::mixer::queue_all_notes_off` の doc) ので、窓の頭を予測して飛びを
+//!     **再生位置の飛びは必ずこれを通る** (`crate::mixer::queue_notes_off` の doc) ので、窓の頭を予測して飛びを
 //!     推し量らない — テンポのランプ / 段差で予測が外れ、同じ箱を毎 buffer 鳴らし直していた。
-//!   - 計画の差し替え ([`hand_over`]): 試聴トラックを替えた / 無くした (前のトラックで止める)、トラックの並びが
-//!     変わった (行は位置で持つので、鳴っている状態を移った先の行へ移す)。
+//!   - 計画の差し替え (`ProjectRt::install_bundle`): 試聴トラックを替えた / 無くした (前のトラックで止める)。
+//!     トラックの並びが変わっただけなら、行ごとトラックに付いて動くので鳴り続ける (`crate::track_rows`)。
 //!
 //! 止める Off は行の MIDI バスの頭 ([`drain_release`]) で出し、バスが満杯なら次の buffer へ持ち越す (容量で捨てない)。
 //!
@@ -22,7 +22,6 @@
 
 use common::model::{ChordEvent, Song, Voicing, at_or_after, same_beat};
 use common::process_data::MAX_EVENTS;
-use common::song_index::SongIndex;
 
 use crate::sequencer::{NoteTransition, TimedNoteEvent};
 
@@ -57,10 +56,8 @@ impl PlannedChord {
 /// 試聴の計画 (off-RT で組み、bundle で RT へ運ぶ)。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChordAuditionPlan {
-    /// 試聴トラックの安定 id (計画が差し替わったとき、前の試聴トラックが今どの行に居るかを引く。[`hand_over`])。
+    /// 試聴トラックの id。`None` = 鳴らさない (決めていないか、曲に居ない)。
     pub track_id: Option<u32>,
-    /// 試聴トラックの index (`song.tracks` の位置。同じ便の Song と組でしか使えない)。`None` = 鳴らさない。
-    pub track_idx: Option<u32>,
     /// `start_beat` 昇順・非交差。
     pub chords: Vec<PlannedChord>,
 }
@@ -69,7 +66,7 @@ impl ChordAuditionPlan {
     /// Song のコードを `voicing` で鍵盤にした計画。試聴トラック `track_id` が居なければ空。
     #[must_use]
     pub fn build(song: Option<&Song>, track_id: Option<u32>, voicing: Voicing) -> ChordAuditionPlan {
-        let (Some(song), Some(track_idx)) = (song, audition_row(song, track_id)) else {
+        let Some(song) = song.filter(|s| has_track(s, track_id)) else {
             return ChordAuditionPlan::default();
         };
         let voiced = common::chord_voicing::voice_progression(
@@ -92,14 +89,13 @@ impl ChordAuditionPlan {
                 PlannedChord { start_beat: c.start_beat, end_beat: c.end_beat(), keys, n: n as u8 }
             })
             .collect();
-        ChordAuditionPlan { track_id, track_idx: Some(track_idx), chords }
+        ChordAuditionPlan { track_id, chords }
     }
 }
 
-/// 試聴トラック `track_id` の `song.tracks` の位置 (居なければ `None`)。
-fn audition_row(song: Option<&Song>, track_id: Option<u32>) -> Option<u32> {
-    let (song, id) = (song?, track_id?);
-    song.track_index_by_id(id).and_then(|i| u32::try_from(i).ok())
+/// 試聴トラック `track_id` が曲に居る。
+fn has_track(song: &Song, track_id: Option<u32>) -> bool {
+    track_id.is_some_and(|id| song.track_index_by_id(id).is_some())
 }
 
 /// recv loop (off-RT) が持つ試聴の設定と、組んだ計画のキャッシュ (`ProjectCtl::chord_audition`)。
@@ -107,10 +103,10 @@ fn audition_row(song: Option<&Song>, track_id: Option<u32>) -> Option<u32> {
 pub struct ChordAuditionCtl {
     track_id: Option<u32>,
     voicing: Voicing,
-    /// 今の計画を組んだ入力 (試聴トラックの位置と Song のコード列)。`None` = まだ組んでいない / 設定が変わった。
+    /// 今の計画を組んだ入力 (試聴トラックが居るかと Song のコード列)。`None` = まだ組んでいない / 設定が変わった。
     /// 計画はこの 2 つと設定だけで決まるので、Song の `Arc` が替わっても入力が同じなら同じ計画 (同じ `Arc`) を送る
     /// — 値だけの便 (ミキサーのスライダー、`ProjectCtl::update_song_values`) は毎回 Song を複製する。
-    built_from: Option<(Option<u32>, Vec<ChordEvent>)>,
+    built_from: Option<(bool, Vec<ChordEvent>)>,
     plan: std::sync::Arc<ChordAuditionPlan>,
 }
 
@@ -124,16 +120,16 @@ impl ChordAuditionCtl {
         }
     }
 
-    /// 便に載せる計画。設定か入力 (試聴トラックの位置 / コード列) が変わったときだけ組み直す。
+    /// 便に載せる計画。設定か入力 (試聴トラックが居るか / コード列) が変わったときだけ組み直す。
     pub fn plan_for(&mut self, song: Option<&std::sync::Arc<Song>>) -> std::sync::Arc<ChordAuditionPlan> {
         let song = song.map(|s| &**s);
-        let row = audition_row(song, self.track_id);
+        let present = song.is_some_and(|s| has_track(s, self.track_id));
         // 試聴トラックが居なければ計画はコードに依らず空。
-        let chords = song.filter(|_| row.is_some()).map_or(&[][..], |s| s.chords.as_slice());
-        let same = self.built_from.as_ref().is_some_and(|(r, c)| *r == row && c.as_slice() == chords);
+        let chords = song.filter(|_| present).map_or(&[][..], |s| s.chords.as_slice());
+        let same = self.built_from.as_ref().is_some_and(|(p, c)| *p == present && c.as_slice() == chords);
         if !same {
             self.plan = std::sync::Arc::new(ChordAuditionPlan::build(song, self.track_id, self.voicing));
-            self.built_from = Some((row, chords.to_vec()));
+            self.built_from = Some((present, chords.to_vec()));
         }
         std::sync::Arc::clone(&self.plan)
     }
@@ -184,7 +180,7 @@ impl ChordAuditionVoices {
     }
 
     /// 鳴っている音を全部止める予約にする (Off は次の [`drain_release`] が frame 0 で出す)。一括消音
-    /// (`mixer::queue_notes_off`: 停止 / ループ / seek / 行の無効化) と [`hand_over`] から。RT 安全。
+    /// (`mixer::queue_notes_off`: 停止 / ループ / seek / 行の無効化) と計画の差し替えから。RT 安全。
     pub fn release_all(&mut self) {
         for slot in 0..usize::from(self.n) {
             self.release |= 1 << slot;
@@ -335,37 +331,6 @@ pub fn drain_release(voices: &mut ChordAuditionVoices, bus: &mut Vec<TimedNoteEv
     }
 }
 
-/// 計画の差し替え (`ProjectRt::install_pending`、新しい Song の索引と scratch の成長便を差し込んだ後): 前の試聴トラック
-/// (`old`) の行で鳴っている状態を始末する。鳴っている状態は行 (位置) が持ち、行の楽器はトラックについて動くので:
-/// - 前の試聴トラックが今も居る → 状態を今の行へ移す。試聴トラックのままなら鳴り続け (同じ箱を鳴らし直さない)、
-///   試聴トラックでなくなったなら止める予約にする (その行の楽器へ Off が届く)。
-/// - 消えた (または `carry == false` = 別のファイルを読み込んだ便。id は別の曲の名前) → 元の行で止める予約にする。
-///   楽器はもう居ないはずだが、黙って捨てると同じ楽器が残る経路で鳴りっぱなしになる。知らない voice への Off は無害
-///   (`mixer::retire_disabled_rows` と同じ約束。試聴の voice id は sequencer の台帳の帯と重ならない)。
-///
-/// RT 安全: `Copy` の状態の移動と索引の参照だけ。
-pub fn hand_over(
-    old: &ChordAuditionPlan,
-    new: &ChordAuditionPlan,
-    index: &SongIndex,
-    scratch: &mut [crate::mixer::TrackScratch],
-    carry: bool,
-) {
-    let (Some(from), Some(id)) = (old.track_idx, old.track_id) else { return };
-    if carry && (old.track_id, old.track_idx) == (new.track_id, new.track_idx) {
-        return;
-    }
-    let Some(row) = scratch.get_mut(from as usize) else { return };
-    let mut voices = std::mem::take(&mut row.chord_audition);
-    let now_at = index.track_pos(id).filter(|_| carry);
-    if now_at.is_none() || new.track_id != Some(id) {
-        voices.release_all();
-    }
-    if let Some(row) = scratch.get_mut(now_at.unwrap_or(from as usize)) {
-        row.chord_audition = voices;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,7 +366,7 @@ mod tests {
         let s = song();
         assert_eq!(ChordAuditionPlan::build(Some(&s), Some(99), Voicing::Basic), ChordAuditionPlan::default());
         let plan = ChordAuditionPlan::build(Some(&s), Some(7), Voicing::Basic);
-        assert_eq!((plan.track_id, plan.track_idx), (Some(7), Some(0)));
+        assert_eq!(plan.track_id, Some(7));
         let mut v = ChordAuditionVoices::default();
         // 拍 0..5 (100 sample / 拍): C の On (4 音)、拍 4 で C の Off → A の On。
         let ev = render(&plan, &mut v, 0.0, 500);
@@ -481,8 +446,8 @@ mod tests {
         assert_eq!(render(&plan, &mut v, 0.0, 100).len(), want.len());
     }
 
-    /// 値だけの便 (ミキサーのスライダー: Song を複製して値を変える) では組み直さず同じ計画を送る。コード / 試聴トラックの
-    /// 位置 / 設定が変われば組み直す。
+    /// 値だけの便 (ミキサーのスライダー: Song を複製して値を変える) では組み直さず同じ計画を送る。トラックを並べ替えた
+    /// だけでも同じ。コード / 設定が変わるか、試聴トラックが居なくなれば組み直す。
     #[test]
     fn value_only_songs_keep_the_same_plan() {
         use std::sync::Arc;
@@ -498,7 +463,9 @@ mod tests {
         assert!(!Arc::ptr_eq(&p1, &p2), "コードを変えた");
         b.tracks.insert(0, Track { id: 1, ..Track::default() });
         let p3 = ctl.plan_for(Some(&Arc::new(b.clone())));
-        assert_eq!(p3.track_idx, Some(1), "試聴トラックの位置が変わった");
+        assert!(Arc::ptr_eq(&p2, &p3), "試聴トラックの位置だけ変わった");
+        let without = Song { tracks: vec![b.tracks[0].clone()], ..b.clone() };
+        assert_eq!(*ctl.plan_for(Some(&Arc::new(without))), ChordAuditionPlan::default(), "試聴トラックが居なくなった");
         ctl.set(Some(7), Voicing::Piano);
         assert!(!Arc::ptr_eq(&p3, &ctl.plan_for(Some(&Arc::new(b)))), "voicing を変えた");
     }

@@ -173,6 +173,8 @@ pub struct TrackScratch {
     /// Range `-1.0..=1.0` (left..right). Default constant fill is
     /// `track.pan`.
     pub pan_per_sample: Vec<f32>,
+    /// 曲の差し替えで行を並べ替える間の印 ([`crate::track_rows::follow_tracks`])。
+    pub moving: crate::track_rows::RowMove,
 }
 
 impl TrackScratch {
@@ -200,6 +202,7 @@ impl TrackScratch {
             clip_render_seq: 0,
             volume_per_sample: vec![1.0; MAX_FRAMES],
             pan_per_sample: vec![0.0; MAX_FRAMES],
+            moving: Default::default(),
         }
     }
 }
@@ -227,14 +230,20 @@ pub(crate) fn row_is_idle(program: Option<&crate::graph::ChainProgram>) -> bool 
 ///   離す (`VoiceTable::set_away`)。
 ///
 /// RT 安全: 容量内の push / 容量を保つ clear のみ。
+///
+/// 行はもう新しい並び (索引 `new`) に居る ([`crate::track_rows::follow_tracks`])。`old` = 旧い schedule の並び。
 pub(crate) fn retire_disabled_rows(
     scratch: &mut [TrackScratch],
-    old_programs: &[crate::graph::ChainProgram],
-    new_programs: &[crate::graph::ChainProgram],
+    (old_programs, old): (&[crate::graph::ChainProgram], &common::song_index::SongIndex),
+    (new_programs, new): (&[crate::graph::ChainProgram], &common::song_index::SongIndex),
 ) {
-    for (i, s) in scratch.iter_mut().enumerate() {
-        if !row_is_idle(old_programs.get(i)) && row_is_idle(new_programs.get(i)) {
-            queue_notes_off(s);
+    for (id, at) in new.track_rows() {
+        let was_idle = row_is_idle(old.track_pos(id).and_then(|at| old_programs.get(at)));
+        if let Some(row) = scratch.get_mut(at)
+            && !was_idle
+            && row_is_idle(new_programs.get(at))
+        {
+            queue_notes_off(row);
         }
     }
 }
@@ -322,7 +331,7 @@ pub struct LiveTracks {
 /// 札を取らずに置いた `Process` の手。
 #[derive(Clone, Copy)]
 pub struct HeldJob {
-    pub track: u32,
+    pub track_id: u32,
     pub job: u32,
     /// デバイス入力をモニターしている = 出す回の入力が届くまで走らせない。`false` = 1 ブロック前に走らせる。
     pub monitor: bool,
@@ -444,10 +453,8 @@ pub fn pass_strip(scratch: &mut TrackOut, n: usize) {
 /// 鳴っている全 note を「次の drain (= 各 track の process 冒頭、frame 0)」で出す
 /// NoteOff として予約し、追跡集合を空にする。
 ///
-/// **stuck note を防ぐ全経路が共有する唯一の実装。** live は Stop / loop wrap / seek
-/// (ブロックの頭、[`crate::engine::pipeline`])、書き出しは走査が
-/// `write_end` を越えた瞬間 (= live の Stop に対応する点) で通る。手写しすると
-/// どれかが必ず漏れ、跳び越された Off が二度と emit されず note が鳴り続ける。
+/// 書き出しの走査が `write_end` を越えた瞬間 (= live の Stop に対応する点) に通る。live の Stop / loop wrap / seek は、
+/// ノートを集めるときに行ごとの [`queue_notes_off`] を通る (`BlockEvents::flush_notes`)。
 ///
 /// RT-safe: 行ごとの [`queue_notes_off`] を参照。
 pub fn queue_all_notes_off(scratch: &mut [TrackScratch]) {
@@ -456,7 +463,8 @@ pub fn queue_all_notes_off(scratch: &mut [TrackScratch]) {
     }
 }
 
-/// 1 行ぶんの [`queue_all_notes_off`]。r.md #131: 実行から外れる行 ([`retire_disabled_rows`]) も通る — 外れている
+/// 1 行ぶんの [`queue_all_notes_off`]。**stuck note を防ぐ全経路が共有する唯一の実装** — 手写しするとどれかが必ず漏れ、
+/// 跳び越された Off が二度と emit されず note が鳴り続ける。r.md #131: 実行から外れる行 ([`retire_disabled_rows`]) も通る — 外れている
 /// 行は process されない (= `pending_offs` を drain しない) ので、予約は戻った最初の buffer の frame 0 で出る。
 ///
 /// RT-safe: 台帳 (`active_notes`、`note_ledger::MAX_SOUNDING` でクランプ) はノートを集める間 (`graph::notes`) にしか

@@ -488,7 +488,7 @@ fn 窓が開いている間_live_は_project_にも_rig_にも触らず_閉じ�
     live.device_tx.push(DeviceBundle { worker: Some(Arc::clone(&fresh)), sampler: None }).ok().unwrap();
     drop(rig);
     // 鍵盤プレビューも届く (積むと、生き残りが読む scratch を書き換える)。
-    live.cmd_tx.send(EngineCommand::PreviewNoteOn { project: key, track: 0, pitch: 60, velocity: 1.0 });
+    live.cmd_tx.send(EngineCommand::PreviewNoteOn { project: key, track_id: 1, pitch: 60, velocity: 1.0 });
     for _ in 0..3 {
         live.callback();
     }
@@ -628,7 +628,7 @@ fn 窓の外の_project_は今までどおり扱う() {
     // 書き出しの予約中は描かないが、playhead は publish し、コマンドは届く (積まれたまま次の描画を待つ)。
     live.dev.shared.export_running.store(true, Ordering::SeqCst);
     tab.shared.playhead.store(12_345, Ordering::Release);
-    live.cmd_tx.send(EngineCommand::PreviewNoteOn { project: key, track: 0, pitch: 60, velocity: 1.0 });
+    live.cmd_tx.send(EngineCommand::PreviewNoteOn { project: key, track_id: 1, pitch: 60, velocity: 1.0 });
     live.callback();
     let p = live.project(key).expect("project");
     assert_eq!(live.bridge.project(p.telemetry_slot).playhead_samples(), 12_345, "書き出しの予約中に playhead を publish しない");

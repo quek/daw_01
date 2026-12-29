@@ -15,7 +15,7 @@ GUI 側に上限チェックは無く、ユーザーに知らされないまま�
 |---|---|---|---|
 | トラック 32 | `engine.rs` / `execute.rs` / `export.rs` / `project_ctl.rs` の `min(MAX_TRACKS)` | 33 本目以降が無音 | §2 |
 | 同上 | `project_ctl.rs` stretch engine 配送 | 33 本目以降に届かない | §2.4 |
-| 同上 | `project_ctl::preview_track_index` | 鍵盤プレビューが届かない | §2 |
+| 同上 | 鍵盤プレビューの宛先の解決 (今はトラックの id で運ぶ) | 鍵盤プレビューが届かない | §2 |
 | 同上 | `mix::has_soloed_contributor` の固定長 BFS | solo-safe な return が壊れる | §2.3 |
 | 同上 | `RowSourceTable::offsets` (容量 32+2) | 33 本目以降にランチャーが効かない | §2.5 |
 | 同上 | `ProjectTelemetry::track_peaks` / `voice_*` (index 位置) | メーター / per-voice カーソルが出ない | §3 |

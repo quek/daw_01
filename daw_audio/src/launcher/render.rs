@@ -68,7 +68,7 @@ pub fn collect_row_midi<'p>(
         // Off が入らない (セル末尾ぴったりの note は「窓の右端」= 排他境界に居るため
         // 二度と出ない)。止めないと鳴りっぱなしになり、次の周の On も同じ音として
         // 潰れて **「1 小節しか鳴らない / セル全長の note が鳴らない」** になる。
-        // アレンジのループ端で `queue_all_notes_off` がやっているのと同じ始末。
+        // アレンジのループ端で `queue_notes_off` がやっているのと同じ始末。
         if let Some((prev_beat, prev_cell)) = prev
             && (seg.beat < prev_beat || seg.cell_clip_id != prev_cell)
         {

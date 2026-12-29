@@ -112,6 +112,21 @@ impl Player {
         }
     }
 
+    /// `blocks` 回まわした音。
+    fn listen(&mut self, blocks: usize) -> Vec<(f32, f32)> {
+        let mut out = Vec::with_capacity(blocks * N);
+        for _ in 0..blocks {
+            self.callback();
+            out.extend(self.output());
+        }
+        out
+    }
+
+    /// 最後のコールバックが出した音。
+    fn output(&self) -> impl Iterator<Item = (f32, f32)> {
+        self.dev.master_l[..N].iter().copied().zip(self.dev.master_r[..N].iter().copied())
+    }
+
     /// コールバック 1 回。戻り値 = 出したブロックの末尾の再生位置。
     fn callback(&mut self) -> u64 {
         let io = crate::device::input::DeviceIo::NONE;
@@ -276,9 +291,9 @@ fn count_in_の間に離した鍵の_off_は消えない() {
     p.run(20);
     assert!(p.shared.preroll_remaining_samples.load(Ordering::Acquire) > 0, "前提: count-in の途中");
     let off = NoteTransition::Off { note_id: PREVIEW_NOTE_ID, key: 60 };
-    p.project().push_preview(0, off);
+    p.project().push_preview(1, off);
     p.run(4);
-    assert!(p.project().pipe.previews_next.iter().any(|&(t, ev)| t == 0 && matches!(ev, NoteTransition::Off { .. })));
+    assert!(p.project().pipe.previews_next.iter().any(|&(t, ev)| t == 1 && matches!(ev, NoteTransition::Off { .. })));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -599,11 +614,18 @@ fn heard_through(tag: &str, dir: &std::path::Path, song: &Song, latency: u32, bl
 fn play_through(p: &mut Player, song: &Song, blocks: usize, act: Act) -> Vec<(f32, f32)> {
     p.run(4);
     p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
-    let mut out = Vec::new();
+    let (mut out, mut last) = (Vec::new(), 0);
     for k in 0..blocks {
         act(p, song, k);
-        p.callback();
-        out.extend((0..N).map(|i| (p.dev.master_l[i], p.dev.master_r[i])));
+        if p.dev.render_ahead {
+            // 描き溜めが追いつくまでの無音は数えない (何回あるかは走るたびに違う)。
+            let at = p.next_heard(last);
+            assert_eq!(at, last + N as u64, "ブロックが欠けた");
+            last = at;
+            out.extend(p.output());
+        } else {
+            out.extend(p.listen(1));
+        }
     }
     out
 }
@@ -651,7 +673,8 @@ fn 遅れのある所のつまみは何が起きても音と一緒に遅れる()
     assert_eq!(differs, None, "書き出し (遅れの分は切り落とされる)");
     for (i, (what, act)) in acts.into_iter().enumerate() {
         let want = heard(&format!("late_{i}a"), 0, act);
-        assert!(i == 0 || want != through, "前提: {what} で音が変わっている");
+        // 黙っているトラックを足し引きしても、LFO の位相もレーンの線も続く。他は「前提」。
+        assert_eq!(want == through, matches!(what, "通し" | "編集"), "{what} で音が変わるのは、曲の位置かテンポが動いたときだけ");
         let got = heard(&format!("late_{i}b"), LATENCY as u32, act);
         assert!(want.iter().any(|(l, _)| l.abs() > 0.05), "前提: 鳴っている");
         let diff = want.iter().zip(&got[LATENCY..]).position(|(a, b)| a != b);
@@ -960,6 +983,100 @@ fn 遅れて届くノートごとの変調は音の位置で進む() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 鳴らしたままトラックの並びを変えても (上へ足す・消す・並べ替える・グループへ出し入れする・取り消す)、伸びているノートも
+/// 伸縮しているオーディオも鳴り直さず、何もしない再生と同じ音になる。
+#[test]
+fn トラックの並びを変えても鳴っている音は途切れない() {
+    use common::model::{
+        AudioTap, Clip, ClipContent, Device, FollowerConfig, MidiContent, ModParam, ModSource, ModSourceKind, Note, PluginInstance, StretchMode, Track,
+    };
+    use common::port_config::PortConfig;
+    let dir = bounce_temp_dir("pipeline_rows");
+    let (mut song, _) = busy_song(&dir);
+    // 音のあるトラックの音量を、速さが音で動く LFO で揺らす (位相は積み上げた物なので、作り直すと跳ぶ)。
+    let kind = ModSourceKind::EnvelopeFollower { tap: Some(AudioTap::post_fader(1)), follower: FollowerConfig::default() };
+    song.mod_sources = vec![lfo(1, 1, 5.0), ModSource { id: 2, owner_track_id: 1, kind, ..lfo(2, 1, 1.0) }];
+    for content in song.clip_contents.values_mut() {
+        let ClipContent::Audio(audio) = content else { continue };
+        for ev in &mut audio.events {
+            (ev.stretch_mode, ev.pitch_semitones) = (StretchMode::Stretch, 3.0);
+        }
+    }
+    let ports = PortConfig { has_note_input: true, has_audio_output: true, ..PortConfig::default() };
+    let synth = PluginInstance { id: FX, ..PluginInstance::with_ports("p".into(), common::plugin_format::PluginFormat::Clap, ports) };
+    let route = |id, source_id, target, depth| ModRouting { id, source_id, target, depth, polarity: Polarity::Unipolar, enabled: true };
+    let mod_routings = vec![
+        route(1, 1, AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume), 0.3),
+        route(2, 2, AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 0.3),
+        route(3, 1, AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.1),
+    ];
+    // 深さの動く変調は、もう 1 つのトラックにもある。
+    let pan = vec![
+        route(4, 1, AutomationTarget::TrackBuiltin(TrackBuiltinParam::Pan), 0.3),
+        route(5, 1, AutomationTarget::ModRoutingDepth { routing_id: 4 }, 0.2),
+    ];
+    let sound = Track { id: 1, clips: song.tracks[0].clips.clone(), mod_routings, ..Track::default() };
+    song.tracks = vec![sound, Track { id: 2, devices: vec![Device::Plugin(synth)], mod_routings: pan, ..Track::default() }];
+    let mut midi = MidiContent::default();
+    for (start_beat, duration_beats) in [(0.1, 0.5), (0.2, 1.4)] {
+        let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
+        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60 + 4 * id as u8, velocity: 100, lyric: None, muted: false, probability });
+    }
+    let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+    song.place_clip(2, Clip { length_beats: 4.0, content_id, ..Clip::default() });
+    song.enforce_edit_invariants();
+
+    // 描き溜めるとき (`ahead`) は、偽のプラグインの依頼口が足りないので、オーディオのトラックだけを聞く。
+    let heard = |tag: &str, ahead: bool, act: Act| {
+        let host = (!ahead).then(|| Host::start(&song, &DeviceLatencies::new()));
+        let mut p = player_with(tag, &dir, &song, &DeviceLatencies::new(), ahead.then_some(2), host.as_ref());
+        play_through(&mut p, &song, 180, act)
+    };
+    let acts: [(&str, Act); 3] = [
+        ("上へ足して取り消す", |p, song, k| {
+            let mut edited = song.clone();
+            match k % 30 {
+                10 => edited.tracks.insert(0, Track { id: 900, ..Track::default() }),
+                20 => {}
+                _ => return,
+            }
+            (p.send)(AudioCommand::LoadSong { project: KEY, song: edited });
+        }),
+        ("並べ替えて戻す", |p, song, k| {
+            let mut edited = song.clone();
+            match k % 30 {
+                10 => edited.tracks.reverse(),
+                20 => {}
+                _ => return,
+            }
+            (p.send)(AudioCommand::LoadSong { project: KEY, song: edited });
+        }),
+        ("グループへ入れて出す", |p, song, k| {
+            let mut edited = song.clone();
+            match k % 30 {
+                10 => {
+                    edited.tracks[1].parent_group_id = Some(900);
+                    edited.tracks.insert(0, Track { id: 900, ..Track::default() });
+                }
+                20 => {}
+                _ => return,
+            }
+            (p.send)(AudioCommand::LoadSong { project: KEY, song: edited });
+        }),
+    ];
+    for ahead in [false, true] {
+        let still = heard(&format!("rows_still_{ahead}"), ahead, |_, _, _| {});
+        assert!(still[40 * N..].iter().any(|(l, _)| l.abs() > 0.05), "前提: 鳴っている");
+        for (i, (what, act)) in acts.into_iter().enumerate() {
+            let got = heard(&format!("rows_{i}_{ahead}"), ahead, act);
+            // 足す順番が変わるので、丸めだけは違う。
+            let differs = still.iter().zip(&got).position(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) > 1e-5);
+            assert_eq!(differs.map(|i| (i / N, i % N, still[i], got[i])), None, "{what} (描き溜め {ahead}): (ブロック, 位置, 何もしない音, 出た音)");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// まだクリップの無いレーンを、遅れより短く 1 回だけ録る。クリップの入った曲と「録り終わり」が続けて届いても、手で動かした
 /// 値は、録っている間の音が通り過ぎるまで残る (レーンの値を送ると、それで上書きされる)。
 #[test]
@@ -990,5 +1107,61 @@ fn クリップの無いレーンを短く録っても手で動かした値が�
         assert_eq!(sent[..held + LATE], vec![None; held + LATE], "録っている間の音が通り過ぎるまで送らない: {sent:?}");
         assert_eq!(sent.last(), Some(&Some(0.8)), "その後はレーンの値: {sent:?}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 鳴っている楽器を別のトラックへ移すと、ノートはそこで止まる (元のトラックが残っていても消えていても)。鍵盤で弾いた音は、
+/// 弾いた後に並びが変わっても、弾いたトラックで鳴る。別の曲を開くと、前の曲のノートは残らない。
+#[test]
+fn ノートはトラックの並びではなく持ち主に付いていく() {
+    use common::model::{Clip, ClipContent, Device, MidiContent, Note, PluginInstance, Track};
+    use common::port_config::PortConfig;
+    let dir = bounce_temp_dir("pipeline_owner");
+    let ports = PortConfig { has_note_input: true, has_audio_output: true, ..PortConfig::default() };
+    let synth = PluginInstance { id: FX, ..PluginInstance::with_ports("p".into(), common::plugin_format::PluginFormat::Clap, ports) };
+    let track = |id| Track { id, ..Track::default() };
+    let mut song = Song { bpm: 120.0, project_id: 5, tracks: vec![Track { devices: vec![Device::Plugin(synth)], ..track(1) }, track(2)], ..Song::default() };
+    let mut midi = MidiContent::default();
+    let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
+    midi.notes.push(Note { id, start_beat: 0.1, duration_beats: 3.0, pitch: 64, velocity: 100, lyric: None, muted: false, probability });
+    let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+    song.place_clip(1, Clip { length_beats: 4.0, content_id, ..Clip::default() });
+    song.enforce_edit_invariants();
+
+    let mut moved = song.clone();
+    moved.tracks[1].devices = std::mem::take(&mut moved.tracks[0].devices);
+    let mut alone = moved.clone();
+    alone.tracks.remove(0);
+    let start = |tag: &str| {
+        let host = Host::start(&song, &DeviceLatencies::new());
+        let p = player_with(tag, &dir, &song, &DeviceLatencies::new(), None, Some(&host));
+        (host, p)
+    };
+    // 偽の楽器は、ノートの頭で正、終わりで負の 1 サンプルを出す。
+    let edges = |out: &[(f32, f32)]| out.iter().map(|x| x.0).filter(|x| x.abs() > 1e-3).map(|x| x > 0.0).collect::<Vec<_>>();
+    for (what, edited) in [("元のトラックは残る", moved), ("元のトラックも消える", alone)] {
+        let (_host, mut p) = start(&format!("owner_{}", edited.tracks.len()));
+        assert_eq!(edges(&play_through(&mut p, &song, 40, |_, _, _| {})), [true], "前提: {what}: 鳴り始めた");
+        (p.send)(AudioCommand::LoadSong { project: KEY, song: edited });
+        assert_eq!(edges(&p.listen(40)), [false], "{what}: 移した所で止まる");
+    }
+
+    let (_host, mut p) = start("owner_played");
+    p.run(4);
+    p.project().push_preview(1, NoteTransition::On { note_id: PREVIEW_NOTE_ID, key: 60, velocity: 1.0 });
+    let mut above = song.clone();
+    above.tracks.insert(0, track(9));
+    (p.send)(AudioCommand::LoadSong { project: KEY, song: above });
+    assert_eq!(edges(&p.listen(4)), [true], "弾いたトラックで鳴る");
+
+    play_through(&mut p, &song, 40, |_, _, _| {});
+    let sounding = |p: &mut Player| p.project().scratch.iter().any(|r| !r.state.active_notes.is_empty() && r.state.latest.anchor.is_some());
+    let left = |p: &mut Player| p.project().scratch.iter().any(|r| !r.state.active_notes.is_empty() || !r.state.pending_offs.is_empty() || r.state.latest.anchor.is_some());
+    assert!(sounding(&mut p), "前提: 鳴っている");
+    p.project().push_preview(1, NoteTransition::On { note_id: PREVIEW_NOTE_ID, key: 61, velocity: 1.0 });
+    (p.send)(AudioCommand::LoadSong { project: KEY, song: Song { project_id: 6, tracks: vec![track(1), track(2)], ..Song::default() } });
+    p.callback();
+    assert!(!left(&mut p) && p.project().pipe.hot.is_empty(), "前の曲のノートが残っている");
+    assert!(edges(&p.listen(4)).is_empty(), "前の曲で弾いた鍵が鳴る");
     let _ = std::fs::remove_dir_all(&dir);
 }

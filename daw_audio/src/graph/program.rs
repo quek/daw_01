@@ -392,8 +392,6 @@ pub struct ProgramKeys {
     delay: KeyIndex<LineKey>,
     chains: KeyIndex<u64>,
     parallels: KeyIndex<u64>,
-    voices: KeyIndex<u64>,
-    natives: KeyIndex<u64>,
 }
 
 impl ChainProgram {
@@ -464,8 +462,6 @@ impl ChainProgram {
             delay: KeyIndex::build(self.delay_keys.iter().copied()),
             chains: KeyIndex::build(self.chains.iter().map(|c| c.chain_id)),
             parallels: KeyIndex::build(self.parallels.iter().map(|r| r.parallel_id)),
-            voices: KeyIndex::build(self.note_inputs.iter().map(|i| i.voices.device_id)),
-            natives: KeyIndex::build(self.natives.iter().map(|n| n.device_id)),
         };
     }
 
@@ -473,6 +469,7 @@ impl ChainProgram {
     /// 呼ばれる = ポインタ swap と f32 コピーのみ)。chain と Parallel の入力の tap snapshot も id で
     /// 引き継ぐ (後に鳴る所を読む鍵は前 buffer の snapshot を読むので、捨てると編集の
     /// たびに 1 buffer 無音が入る)。
+    /// device ごとの状態 (`note_inputs` / `natives`) は、トラックを移っても付いていくので `Schedule` の側で引き継ぐ。
     /// 突き合わせは旧 program の鍵の索引 ([`ProgramKeys`]、compile 時に作ってある) — device や chain の数に上限が
     /// 無いので、入れ替わった / 消えた要素があっても二乗にしない。
     pub fn adopt_state_from(&mut self, old: &mut ChainProgram) {
@@ -514,33 +511,7 @@ impl ChainProgram {
                 hint = j + 1;
             }
         }
-        // r.md #117: 鳴っているノートは plugin id で引き継ぐ (捨てると編集のたびに
-        // per-note 変調が起点を失う)。
-        hint = 0;
-        for i in &mut self.note_inputs {
-            let id_of = |j| old.note_inputs.get(j).map(|o: &NoteInput| o.voices.device_id);
-            if let Some(j) = keys.voices.find_near_by(i.voices.device_id, hint, id_of) {
-                let o = &mut old.note_inputs[j];
-                i.voices.adopt_state_from(&o.voices);
-                if let (Some(new), Some(old)) = (&mut i.delay, &mut o.delay) {
-                    new.adopt_state_from(old);
-                }
-                if self.role == TrackRole::Disabled {
-                    i.voices.set_away();
-                }
-                hint = j + 1;
-            }
-        }
         self.late.adopt_state_from(&mut old.late);
-        // r.md #129: 内蔵 device の DSP 状態は device id で (同じ種類のときだけ)。つまみのドラッグ中は
-        // 編集のたびに再 compile されるので、ここで引き継がないとフィルタとコンプの平滑が毎回切れる。
-        hint = 0;
-        for ns in &mut self.natives {
-            if let Some(j) = keys.natives.find_near_by(ns.device_id, hint, |j| old.natives.get(j).map(|o| o.device_id)) {
-                ns.adopt_state_from(&mut old.natives[j]);
-                hint = j + 1;
-            }
-        }
     }
 }
 

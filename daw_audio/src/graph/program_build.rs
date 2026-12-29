@@ -503,6 +503,45 @@ mod tests {
         assert_eq!(queue(&mut now).pass(0, &[], N), [TimedNoteEvent { time: 0, ..off_at_4[0] }]);
     }
 
+    /// 別のトラックへ移した device は、状態を連れていく。鳴っているノートは次に受け取る buffer の頭で離し (元のトラックで
+    /// 遅れを待っていた note-off はもう来ない)、内蔵 device の表示や平滑は続く。
+    #[test]
+    fn 別のトラックへ移した_device_は状態を連れていく() {
+        let compiled = |left: Vec<Device>, right: Vec<Device>, disabled: bool| {
+            let tracks = vec![Track { id: 1, devices: left, ..Track::default() }, Track { id: 2, devices: right, ..Track::default() }];
+            let mut song = Song { tracks, ..Song::default() };
+            song.set_tracks_enabled(&[2], !disabled);
+            let latencies: DeviceLatencies = [(1, 100)].into_iter().collect();
+            compile_schedule(&song, &latencies, &LoadingDevices::new(), 48_000, RenderScope::Mix).expect("compile")
+        };
+        let moved = |disabled| compiled(vec![fx(1)], vec![synth(5), synth(2), native(3)], disabled);
+        let off = [TimedNoteEvent { time: 4, event: NoteTransition::Off { note_id: 7, key: 60 } }];
+        for through_disabled in [false, true] {
+            let mut old = compiled(vec![fx(1), synth(2), native(3)], vec![synth(5)], false);
+            let input = old.track_programs[0].note_inputs.iter_mut().find(|i| i.voices.device_id == 2).expect("楽器");
+            input.voices.note_on(7, 60, 0, 0.0, 0.0, 1.0);
+            assert_eq!(input.delay.as_mut().expect("遅れを待つ").pass(0, &off, 64), [], "前提: note-off が待っている");
+            old.track_programs[0].natives[0].readout = common::audio_bridge::NativeReadout::GainReduction(-3.0);
+
+            let mut now = moved(through_disabled);
+            now.adopt_state_from(&mut old);
+            if through_disabled {
+                let mut enabled = moved(false);
+                enabled.adopt_state_from(&mut now);
+                now = enabled;
+            }
+            let p = &mut now.track_programs[1];
+            // 無効なトラックの内蔵 device は走らせる物を持たない (有効に戻すと初めから)。
+            assert_eq!(p.natives[0].readout.gr_db(), if through_disabled { 0.0 } else { -3.0 });
+            let mut left = Vec::new();
+            for input in &mut p.note_inputs {
+                let id = input.voices.device_id;
+                (0..2).for_each(|_| input.voices.hear(0, 1.0, |v| left.push((id, v.note_id))));
+            }
+            assert_eq!(left, [(2, 7)], "1 回だけ離す。無効なトラックを通る: {through_disabled}");
+        }
+    }
+
     /// 前のブロックの音を読む鍵があるので、chain の途中と Parallel の入力の音は編集を跨いで残る。
     #[test]
     fn 編集しても前のブロックの途中の音は残る() {
