@@ -1254,9 +1254,12 @@ impl AppData {
         self.ui_ephemeral.guard_after_save.as_ref().is_some_and(|g| g.project == self.cur.key)
     }
 
-    /// このタブの保存を待っている「保存して続行」を捨てる (保存できなかった)。
+    /// このタブの保存を待っている「保存して続行」を捨てる (保存できなかった)。終了の途中だったら、ほかのタブの答えも忘れる。
     pub(crate) fn drop_guard_of_cur(&mut self) {
-        self.ui_ephemeral.guard_after_save.take_if(|g| g.project == self.cur.key);
+        let dropped = self.ui_ephemeral.guard_after_save.take_if(|g| g.project == self.cur.key);
+        if dropped.is_some_and(|g| matches!(g.action, DirtyGuardAction::Quit(_))) {
+            self.reset_held_over();
+        }
     }
 
     /// 「保存して続行」が保存先の選択を待っているか。

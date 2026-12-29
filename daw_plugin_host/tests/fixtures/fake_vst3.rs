@@ -180,7 +180,12 @@ unsafe fn read_all(stream: *mut IBStream) -> Vec<u8> {
 /// 設定の byte 列 = 発音側の値の並び。
 unsafe fn read_values(stream: *mut IBStream, into: &RefCell<Vec<f64>>) -> tresult {
     let bytes = unsafe { read_all(stream) };
-    for (value, b) in into.borrow_mut().iter_mut().zip(bytes.as_chunks().0) {
+    let saved = bytes.as_chunks().0;
+    let mut values = into.borrow_mut();
+    // 設定の値の方が多ければ、param が増える。
+    let len = values.len().max(saved.len());
+    values.resize(len, 0.0);
+    for (value, b) in values.iter_mut().zip(saved) {
         *value = f64::from_le_bytes(*b);
     }
     kResultOk

@@ -516,6 +516,25 @@ fn 保存せず終了と答えても_取りやめれば元のまま() {
     assert!(w.app.shutdown.is_shutting_down() && !sidecar.exists());
 }
 
+/// 古い設定で保存した知らせの後ろに並べた「確認しています」は、次のタブの確認が済んだら消える。
+#[test]
+fn 確認が済んだら_確認中の知らせだけが消える() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new(dir.path(), Case { other: Other::Right, ..plain(Act::Quit(Answer::Save), Host::Hangs) });
+    let other = w.app.tabs.order.iter().copied().find(|key| *key != w.main).unwrap();
+    w.app.with_project(other, |app| app.handle_event(AppEvent::Save));
+    w.answer(&BEFORE, 0);
+    assert_eq!(w.app.with_project(other, |app| app.cur.song_doc.is_dirty()), Some(false));
+    w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    w.answer_modal(Answer::Save);
+    give_up(&mut w);
+    let told = w.app.ui_ephemeral.status_message.clone();
+    assert!(told.contains("確認しています"), "前提: {told}");
+    w.answer(&NOW, 1);
+    let told = &w.app.ui_ephemeral.status_message;
+    assert!(!told.is_empty() && !told.contains("確認しています") && !told.ends_with(" — "), "{told}");
+}
+
 /// 答えない host を諦めたとき、保存が 2 つ待っていても、どちらもそのタブの曲を書く。
 #[test]
 fn 諦めた保存は_終了がタブを切り替えても_ほかのタブを書かない() {

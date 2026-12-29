@@ -990,6 +990,19 @@ impl crate::ara::AraLifecycleHost for Vst3Plugin {
     }
 }
 
+impl Vst3Plugin {
+    /// 発音側の値のうち、まだ渡していない物を controller へ渡す。
+    fn pass_values_to_controller(&self) {
+        // つまんでいる間は手の値が勝つ。
+        let held = |id| self.gui_param_edits.gestures.is_held(id);
+        self.controller_feed.drain(held, |id, value| {
+            self.component_handler.as_host(id, || {
+                unsafe { self.controller.setParamNormalized(id, value) };
+            });
+        });
+    }
+}
+
 impl LoadedPlugin for Vst3Plugin {
     fn id(&self) -> &str {
         &self.id
@@ -1046,6 +1059,7 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn refit_param_table(&mut self, _params: &[common::protocol::PluginParamInfo]) {
+        self.pass_values_to_controller();
         let values = vst3_param_values(&self.controller);
         let feed = Arc::new(self.controller_feed.refitted(values.iter().map(|v| v.0)));
         self.component_handler.set_feed(Arc::clone(&feed));
@@ -1058,6 +1072,8 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn ask_param_values(&self) -> Vec<(u32, f64)> {
+        // 溜まったままだと、controller は古い値を答える。
+        self.pass_values_to_controller();
         self.param_board.ask(|id| Some(unsafe { self.controller.getParamNormalized(id) }))
     }
 
@@ -1356,13 +1372,7 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn idle(&mut self) {
-        // つまんでいる間は手の値が勝つ。
-        let held = |id| self.gui_param_edits.gestures.is_held(id);
-        self.controller_feed.drain(held, |id, value| {
-            self.component_handler.as_host(id, || {
-                unsafe { self.controller.setParamNormalized(id, value) };
-            });
-        });
+        self.pass_values_to_controller();
     }
 
     fn gui_create_embedded(&mut self) -> Result<()> {

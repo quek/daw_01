@@ -47,12 +47,16 @@ impl Bench {
     }
 
     fn load(&mut self, format: PluginFormat, plugin_id: &str) {
+        self.load_with(format, plugin_id, None);
+    }
+
+    fn load_with(&mut self, format: PluginFormat, plugin_id: &str, initial_state: Option<Vec<u8>>) {
         self.host.handle_command(PluginCommand::SetSlotPlugin {
             device: self.device,
             format,
             path: PathBuf::from(PATH),
             plugin_id: plugin_id.to_string(),
-            initial_state: None,
+            initial_state,
             controller_state: None,
             param_keys: vec![],
             generation: 1,
@@ -143,6 +147,36 @@ fn a_vst3_that_changes_its_parameters_is_listed_again() {
     bench.host.rendering = false;
     bench.turn();
     assert_eq!(bench.told(), (vec![], vec![vec![(0, 0.5), (1, 0.75), (2, 0.25), (3, 0.5)]]));
+    bench.host.shutdown();
+}
+
+/// エディタを閉じている間にレーンが動かした値は、activate し直した後 (書き出しやパニックの後) も、変調の中心のまま。
+#[test]
+fn a_vst3_value_moved_with_the_editor_closed_survives_a_restart() {
+    let model = Model::with_params(1);
+    let module = split_module(&model);
+    let mut bench = Bench::new(7_864);
+    bench.host.modules.seed(Path::new(PATH), Some(&module), None);
+    bench.load(PluginFormat::Vst3, "");
+    bench.block(&[TimedParamEvent::global(0, 0, 0.75, ParamEventKind::Value)]);
+    let devices = PluginCommand::ReinitDevices { project: ProjectKey(1), device_ids: vec![7_864], request: 1 };
+    bench.host.handle_command(devices);
+    assert_eq!(bench.told().1.last(), Some(&vec![(0, 0.75)]));
+    bench.block(&[wobble(0, 0.125)]);
+    assert_eq!(*model.dsp.borrow(), [0.875]);
+    bench.host.shutdown();
+}
+
+/// 設定を読み込むと param が増える VST3 でも、増えた param に変調が掛かる。
+#[test]
+fn a_vst3_parameter_added_by_its_settings_is_modulated() {
+    let model = Model::with_params(1);
+    let module = split_module(&model);
+    let mut bench = Bench::new(7_865);
+    bench.host.modules.seed(Path::new(PATH), Some(&module), None);
+    bench.load_with(PluginFormat::Vst3, "", Some([0.25f64, 0.5].map(f64::to_le_bytes).concat()));
+    bench.block(&[wobble(1, 0.125)]);
+    assert_eq!(*model.dsp.borrow(), [0.25, 0.625]);
     bench.host.shutdown();
 }
 
