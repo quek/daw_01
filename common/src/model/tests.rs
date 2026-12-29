@@ -1886,8 +1886,7 @@ fn video_track_with_clip_content_roundtrip() {
     let cid = song.alloc_content_id();
     song.clip_contents.insert(
         cid,
-        ClipContent::Video(VideoContent {
-            events: vec![VideoEvent {
+        ClipContent::Video(VideoContent::of(vec![VideoEvent {
                 source_id: vsrc_id,
                 event_start_in_clip_beats: 0.0,
                 event_length_beats: 4.0,
@@ -1899,8 +1898,7 @@ fn video_track_with_clip_content_roundtrip() {
                 fade_in_curve: FadeCurve::Linear,
                 fade_out_curve: FadeCurve::SCurve,
                 ..VideoEvent::default()
-            }],
-        }),
+            }])),
     );
     song.tracks.push(Track {
         id: 1,
@@ -2459,12 +2457,10 @@ fn gc_video_sources_drops_orphans() {
     let cid = song.alloc_content_id();
     song.clip_contents.insert(
         cid,
-        ClipContent::Video(VideoContent {
-            events: vec![VideoEvent {
+        ClipContent::Video(VideoContent::of(vec![VideoEvent {
                 source_id: live_id,
                 ..VideoEvent::default()
-            }],
-        }),
+            }])),
     );
     // 到達可能性で数えるので、 content はクリップから参照されていなければならない。
     song.tracks = vec![Track {

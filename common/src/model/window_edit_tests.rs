@@ -70,11 +70,11 @@ fn ひと続きの片への編集は分割前に掛けてから割ったのと�
     assert_edit_commutes_with_split("gain", |e| e.gain_db = -6.0);
     // 写像を変える編集 (take を窓へ詰め直してから掛ける) もひと続き全体を 1 つの take として掛かる。
     assert_edit_commutes_with_split("逆再生", |e| {
-        e.rebase_take(&|a, b| (b - a) * NATIVE_FPB, 0.0);
+        e.rebase_take(&|a, b| (b - a) * NATIVE_FPB, &RawReading { start: 0.0, shown: (e.take_head_beats, e.take_head_beats + e.event_length_beats), speed_after: 1.0, turns: true });
         e.reversed = true;
     });
     assert_edit_commutes_with_split("伸縮 mode", |e| {
-        e.rebase_take(&|a, b| (b - a) * NATIVE_FPB, 0.0);
+        e.rebase_take(&|a, b| (b - a) * NATIVE_FPB, &RawReading { start: 0.0, shown: (e.take_head_beats, e.take_head_beats + e.event_length_beats), speed_after: 1.0, turns: false });
         e.stretch_mode = StretchMode::Raw;
     });
 }

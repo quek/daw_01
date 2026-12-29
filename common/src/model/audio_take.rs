@@ -32,6 +32,19 @@ impl ClipContent {
     }
 }
 
+/// 元の速さで読む event が、いま鳴っている所 ([`AudioEvent::rebase_take`])。拍は take の頭から。
+#[derive(Debug, Clone, Copy)]
+pub struct RawReading {
+    /// take の頭で読む素材の位置 ([`super::Clip::raw_start`])。
+    pub start: f64,
+    /// クリップに見えている区間。
+    pub shown: (f64, f64),
+    /// 詰め直した後の読み方で、移調が素材を読む速さに掛かる倍率 ([`AudioEvent::pitch_speed`])。
+    pub speed_after: f64,
+    /// 読む向きが変わるか。
+    pub turns: bool,
+}
+
 impl AudioEvent {
     /// この event が属する take の id ([`Self::take_id`] の doc)。 分割していない event は自分の `id`。
     #[must_use]
@@ -106,34 +119,85 @@ impl AudioEvent {
         }
     }
 
-    /// take を **見えている窓だけに詰め直す** (take の頭 / 尻を 0 にし、時間写像の起点を窓の頭へ移す)。
+    /// 移調が、素材を読む速さに掛かる倍率 (長さを保って移調する Stretch は 1)。
+    #[must_use]
+    pub fn pitch_speed(&self) -> f64 {
+        if self.stretch_mode == StretchMode::Stretch { 1.0 } else { crate::audio_render::pitch_factor(self.pitch_semitones) }
+    }
+
+    /// take を **見えている窓だけに詰め直す** (take の隠れた頭を無くし、時間写像の起点を窓の頭へ移す)。
     /// `native(a, b)` は、take の頭からの拍 `a` から `b` までに、元の速さで進む frame (Raw / slice 本体の読み。テンポカーブのある曲では
     /// 拍に比例しない)。
     ///
     /// 分割の片は take (分割する前の event) の写像をそのまま使うので、写像の起点は片の外 (take の頭) に
     /// ある。 そのまま **移調 / 逆再生 / 伸縮 mode** を変えると、効き始めが take の頭になり、片の見えている
     /// 頭の音が別の場所へ跳ぶ (逆再生なら前の片の音を逆に読む)。 これらを変える直前にこれを呼ぶと、
-    /// 片自身の頭を起点に効く (分割していない event に掛けたのと同じ)。 見えている窓の source 区間は
-    /// 今の写像で求める (その mode が窓の頭と尻で読んでいる位置) ので、詰め直した直後の音は変わらない
-    /// (stretch した slice の途中などの近似を除く — 直後に写像そのものを変える前提の操作)。
-    /// `raw_start` = 元の速さで読む event が、take の頭で読む素材の位置 ([`super::Clip::raw_start`])。
-    pub fn rebase_take(&mut self, native: &dyn Fn(f64, f64) -> f64, raw_start: f64) {
-        let whole = self.take_head_beats == 0.0 && self.take_tail_beats == 0.0;
-        if whole && (raw_start == 0.0 || !self.reads_in_real_time()) {
-            return;
-        }
-        let head = self.take_head_beats;
-        let window = self.source_window_frames();
+    /// 片自身の頭を起点に効く (分割していない event に掛けたのと同じ)。 詰め直した source 窓と拍の比 (伸縮率) は、
+    /// **移調を除いた**いまの速さ (移調はその上に掛かる)。
+    /// `raw` = 元の速さで読む event の、いま鳴っている所。
+    pub fn rebase_take(&mut self, native: &dyn Fn(f64, f64) -> f64, raw: &RawReading) {
+        let (head, len) = (self.take_head_beats, self.event_length_beats);
         #[allow(clippy::cast_precision_loss)]
-        let win = window as f64;
-        let p0 = self.read_pos_at(head, native, raw_start).clamp(0.0, win);
-        let p1 = self.read_pos_at(head + self.event_length_beats, native, raw_start).clamp(p0, win);
+        let win = self.source_window_frames() as f64;
+        // クリップに見えている頭で鳴っている素材と、詰め直した後の 1 拍の frame。event の頭がクリップの外に隠れていても、
+        // 見えている頭の素材は変わらない。
+        let (from, to) = raw.shown;
+        let (sounding, per_beat) = if self.reads_in_real_time() {
+            // 見えている所の平均の速さで。
+            let per_beat = if to - from > BEAT_EPS { native(from, to) / (to - from) } else { native(0.0, 1.0) };
+            (raw.start + native(0.0, from) * self.pitch_speed(), per_beat)
+        } else {
+            let whole = head == 0.0 && self.take_tail_beats == 0.0;
+            if whole && (from == head || raw.speed_after == self.pitch_speed()) {
+                return;
+            }
+            let per_beat = match self.stretch_mode {
+                StretchMode::Repitch => self.take_frames_per_beat(native(0.0, 1.0)),
+                _ => (self.read_pos_at(head + len, native, 1.0) - self.read_pos_at(head, native, 1.0)) / len,
+            };
+            (self.read_pos_at(from, native, self.pitch_speed()), per_beat)
+        };
+        let p0 = sounding - per_beat * raw.speed_after * (from - head);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let (shift, end) = (p0.round() as u64, (p1.round() as u64).min(window));
-        let new_window = end.saturating_sub(shift).max(1).min(window.saturating_sub(shift).max(1));
-        let (old_start, old_window) = (self.source_start_frames, window);
+        let start = p0.round().clamp(0.0, (win - 1.0).max(0.0)) as u64;
+        #[allow(clippy::cast_precision_loss)]
+        let missing = p0 - start as f64;
+        // 素材の足りない所は、縮めて埋めずに、take を短くして無音のまま残す。
+        let lead = if missing.abs() > 1.0 { missing / (per_beat * raw.speed_after) } else { 0.0 };
+        #[allow(clippy::cast_precision_loss)]
+        let end = start as f64 + per_beat * (len + lead);
+        // 先の素材は隠れた尻に残す (高く移調しても、テンポを変えても鳴り終わらない)。逆再生は窓の尻から読むので、鳴っていた所まで。
+        #[allow(clippy::cast_precision_loss)]
+        let reach = if raw.turns { start as f64 + per_beat * raw.speed_after.max(1.0) * (len + lead) } else { win };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        self.take_window(start, reach.round().clamp(1.0, win.max(1.0)) as u64);
+        #[allow(clippy::cast_precision_loss)]
+        let over = (start + self.source_window_frames()) as f64 - end;
+        let trail = if over.abs() > 1.0 { over / per_beat } else { 0.0 };
+        if lead.is_finite() && trail.is_finite() {
+            self.take_head_beats = lead;
+            self.beat_markers.iter_mut().for_each(|m| m.locked_beat += lead);
+        }
+        self.take_tail_beats = if trail.is_finite() { trail } else { 0.0 };
+    }
+
+    /// 見えている頭を take の頭にする: 頭が `head` (絶対位置の frame) から読み始める。尻と、素材の終わりは動かさない (元の速さで
+    /// 読む event の移調の前に。伸縮率は使わないので、窓と拍の比は変わってよい)。
+    pub(super) fn own_head(&mut self, head: f64) {
+        #[allow(clippy::cast_precision_loss)]
+        let win = self.source_window_frames() as f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let shift = self.pos_of(head).clamp(0.0, win).round() as u64;
+        self.take_window(shift, self.source_window_frames());
+    }
+
+    /// source 窓を、いまの窓の中の `[shift, end)` (読む向きの frame) に詰め、見えている頭を take の頭にする。
+    fn take_window(&mut self, shift: u64, end: u64) {
+        let head = self.take_head_beats;
+        let (old_start, old_window) = (self.source_start_frames, self.source_window_frames());
+        let new_window = end.min(old_window).saturating_sub(shift).max(1).min(old_window.saturating_sub(shift).max(1));
         if self.reversed {
-            // 逆再生の読み位置 p は frame `窓の頭 + 窓 − 1 − p`。 窓の中の [p0, p1) は source の尻側。
+            // 逆再生の読み位置 p は frame `窓の頭 + 窓 − 1 − p`。 窓の中の [shift, end) は source の尻側。
             self.source_start_frames = old_start + old_window.saturating_sub(shift + new_window);
         } else {
             self.source_start_frames = old_start + shift;
@@ -150,17 +214,19 @@ impl AudioEvent {
             }
         }
         self.take_head_beats = 0.0;
-        self.take_tail_beats = 0.0;
+    }
+
+    /// 拍で読む所が決まる event が、take の拍 `beat` で鳴らしている素材の位置 (絶対位置の frame)。
+    pub(super) fn frame_sounding_at(&self, beat: f64, native: &dyn Fn(f64, f64) -> f64) -> f64 {
+        self.frame_at(self.read_pos_at(beat, native, self.pitch_speed()))
     }
 
     /// take-local 拍 `beat` でこの event が読んでいる source 位置 (読み位置 = source 窓の頭から、
-    /// 逆再生は読む向きの座標)。 `rebase_take` の窓の端を決めるため。
-    fn read_pos_at(&self, beat: f64, native: &dyn Fn(f64, f64) -> f64, raw_start: f64) -> f64 {
+    /// 逆再生は読む向きの座標)。 `rebase_take` の窓の端を決めるため。`pitch` = 素材を読む速さに掛かる移調。
+    fn read_pos_at(&self, beat: f64, native: &dyn Fn(f64, f64) -> f64, pitch: f64) -> f64 {
         let rate = self.take_frames_per_beat(native(0.0, 1.0));
-        let pitch = crate::audio_render::pitch_factor(self.pitch_semitones);
-        let in_real_time = || raw_start + native(0.0, beat) * pitch;
         match self.stretch_mode {
-            StretchMode::Raw => in_real_time(),
+            StretchMode::Raw => native(0.0, beat) * pitch,
             StretchMode::Repitch => beat * rate * pitch,
             StretchMode::Stretch => {
                 let mut markers = self.beat_markers.clone();
@@ -181,7 +247,6 @@ impl AudioEvent {
                         let read = onsets[k] as f64 + native(trigger(onsets[k]), beat) * pitch;
                         onsets.get(k + 1).map_or(read, |&next| read.min(next as f64))
                     }
-                    None if onsets.is_empty() => in_real_time(),
                     None => beat * rate,
                 }
             }

@@ -831,6 +831,10 @@ impl AppData {
         common::audio_render::TempoMap::with_table(self.cur.song_doc.song().bpm, self.tempo_map_cached().clone())
     }
 
+    /// [`Self::wave_tempo`] の、ランチャーのセルの波形の分。曲のどこで鳴るか決まらないので、割った片の頭と同じテンポで描く。
+    pub(crate) fn cell_wave_tempo(&self) -> common::audio_render::TempoMap<'static> {
+        common::model::RawTempos::for_cells(self.cur.song_doc.song().bpm, self.tempo_map_cached().as_deref())
+    }
 
     /// D3/D4: arrangement build 用ラベルキャッシュ ([`ArrLabelCache`])。 `song_epoch`
     /// が進んでいれば全 track 名 + content ラベルを 1 度だけ作り直し、 通常フレームは

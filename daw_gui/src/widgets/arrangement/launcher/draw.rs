@@ -120,7 +120,7 @@ pub(crate) fn dispatch(
         });
         return;
     }
-    let tempo_map = app.wave_tempo();
+    let tempo_map = app.cell_wave_tempo();
     let out = &mut response.launcher;
     ui.heavy(("arrangement_launcher", &f.id), |hctx| {
         chrome(hctx, f);

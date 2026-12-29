@@ -674,7 +674,7 @@ pub fn event_wave_spans(
         source_sample_rate,
         tempo,
         event_start_beat - head,
-        event.take_length_beats(),
+        (event.take_length_beats(), event.take_length_beats().max(head + event.event_length_beats)),
         raw_anchor,
         out,
     );
@@ -714,22 +714,22 @@ fn crop_wave_spans(spans: &mut Vec<WaveSpan>, lo: f64, hi: f64) {
     });
 }
 
-/// [`event_wave_spans`] の本体: take 全体 (`[0, len_beats)`、頭の song 絶対拍 `event_start_beat`) の
-/// span 列。
+/// [`event_wave_spans`] の本体: take の頭 (song 絶対拍 `event_start_beat`) から `until` 拍までの span 列。
+/// `take_beats` = take の長さ (伸縮率)。低く移調した音は、take が先に終わっても素材の終わりまで鳴り続ける。
 fn take_wave_spans(
     event: &crate::model::AudioEvent,
     source_sample_rate: u32,
     tempo: &TempoMap<'_>,
     event_start_beat: f64,
-    len_beats: f64,
+    (take_beats, until): (f64, f64),
     raw_anchor: Option<(f64, f64)>,
     out: &mut Vec<WaveSpan>,
 ) {
     out.clear();
     let source_start = event.source_start_frames;
     let window = event.source_end_frames.saturating_sub(source_start);
-    let len_beats = len_beats.max(0.0);
-    if window == 0 || len_beats <= 0.0 {
+    let len_beats = until.max(0.0);
+    if window == 0 || len_beats <= 0.0 || take_beats <= 0.0 {
         return;
     }
     let rev = event.reversed;
@@ -746,7 +746,7 @@ fn take_wave_spans(
     // current_bpm が約分されるので nominal 固定。
     let nominal_fpb = src_sr * 60.0 / nominal_bpm;
     #[allow(clippy::cast_possible_truncation)]
-    let stretch = stretch_ratio_for(window, source_sample_rate, len_beats, nominal_bpm as f32);
+    let stretch = stretch_ratio_for(window, source_sample_rate, take_beats, nominal_bpm as f32);
     let pitch = pitch_factor(event.pitch_semitones);
     let constant_tempo = tempo.is_constant();
     // 元の速さで鳴る側は、流れた時間で決まる。

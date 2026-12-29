@@ -564,3 +564,51 @@ fn 左へ伸ばして現れた片は_自分のクリップの続き() {
     close("現れた片の頭", doc.heard(back, 0.0), Some(148_000.0));
     close("その後ろ", doc.heard(back, 1.0), Some(196_000.0));
 }
+
+/// 割った片を移調してから伸縮の仕方を替えても、頭の素材はそのままで、移調は 1 度だけ掛かる。割る前に移調していても、割らずに頭を
+/// 隠しただけでも同じ。
+#[test]
+fn 移調した片の伸縮の仕方を替えても_速さは二重に変わらない() {
+    let tail = ClipKey { track_id: 1, clip_id: 2 };
+    let event = AudioEvent { source_start_frames: 0, source_end_frames: 192_000, ..raw_event() };
+    let remap = |doc: &mut Doc, key: ClipKey, f: &dyn Fn(&mut AudioEvent)| {
+        let content = &doc.song.clip_contents[&clip(&doc.song, key).content_id];
+        let shown = shown_indices(content.audio_events().expect("audio"), clip(&doc.song, key).content_window());
+        doc.edit(|song| song.remap_audio_events(&[(key, shown)], |_| true, f));
+    };
+    for semitones in [-12.0_f32, 12.0] {
+        let speed = crate::audio_render::pitch_factor(semitones);
+        for (mode, per_beat) in [(StretchMode::Repitch, 24_000.0 * speed), (StretchMode::Stretch, 24_000.0), (StretchMode::Slice, 24_000.0 * speed)] {
+            for how in ["割ってから移調", "移調してから割る", "頭を隠してから移調"] {
+                let mut doc = Doc::new(song(event.clone(), 48_000));
+                let pitch = |e: &mut AudioEvent| e.pitch_semitones = semitones;
+                let (key, head) = match how {
+                    "割ってから移調" => {
+                        doc.edit(|s| s.split_clip(A, &[4.0]));
+                        remap(&mut doc, tail, &pitch);
+                        (tail, 96_000.0)
+                    }
+                    "移調してから割る" => {
+                        remap(&mut doc, A, &pitch);
+                        doc.edit(|s| s.split_clip(A, &[4.0]));
+                        (tail, 96_000.0 * speed)
+                    }
+                    _ => {
+                        doc.edit(|s| {
+                            s.trim_clip(A, |c| (c.start_beat, c.content_offset_beats, c.length_beats) = (4.0, 4.0, 4.0));
+                        });
+                        remap(&mut doc, A, &pitch);
+                        (A, 96_000.0)
+                    }
+                };
+                if head >= 192_000.0 {
+                    continue;
+                }
+                remap(&mut doc, key, &|e| e.stretch_mode = mode);
+                for beat in [0.01, 1.0, 1.9] {
+                    close(&format!("{how} {semitones} {mode:?} {beat}"), doc.heard(key, beat), Some(head + beat * per_beat));
+                }
+            }
+        }
+    }
+}

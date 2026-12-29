@@ -631,16 +631,14 @@ mod tests {
         let cid = song.alloc_content_id();
         song.clip_contents.insert(
             cid,
-            common::model::ClipContent::Video(common::model::VideoContent {
-                events: vec![common::model::VideoEvent {
+            common::model::ClipContent::Video(common::model::VideoContent::of(vec![common::model::VideoEvent {
                     source_id: vsrc_id,
                     event_start_in_clip_beats: 0.0,
                     event_length_beats: 4.0,
                     source_start_micros: 0,
                     source_end_micros: 1_000_000,
                     ..common::model::VideoEvent::default()
-                }],
-            }),
+                }])),
         );
         let track_id = song.alloc_track_id();
         let mut track = crate::app::track_with(|t| {

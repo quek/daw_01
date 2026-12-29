@@ -1374,9 +1374,7 @@ mod tests {
             String::new(),
         );
         let video = song.alloc_content(
-            ClipContent::Video(VideoContent {
-                events: vec![VideoEvent { event_length_beats: 4.0, source_end_micros: 2_000_000, fade_out_beats: 1.5, ..VideoEvent::default() }],
-            }),
+            ClipContent::Video(VideoContent::of(vec![VideoEvent { event_length_beats: 4.0, source_end_micros: 2_000_000, fade_out_beats: 1.5, ..VideoEvent::default() }])),
             String::new(),
         );
         let text = song.alloc_content(
@@ -1397,6 +1395,7 @@ mod tests {
         song.cut_clip_contents(&[(key(1), vec![1.0, 3.25]), (key(2), vec![1.0, 3.25])]);
         song.tracks[0].clips[2].fade.in_beats = 2.0;
         song.split_clip(key(3), &[17.0]);
+        song.settle_raw_heads(&mut crate::model::RawHeadsWatch::default());
         let path = dir.path().join("pieces.daw");
         save(&path, &song).unwrap();
         let loaded = load_project(&path).unwrap().song;
@@ -1422,14 +1421,12 @@ mod tests {
         let song_with = |video_speed: f64, image_speed: f64| {
             let mut song = Song::default();
             let video = song.alloc_content(
-                ClipContent::Video(VideoContent {
-                    events: vec![VideoEvent {
+                ClipContent::Video(VideoContent::of(vec![VideoEvent {
                         event_length_beats: 4.0,
                         source_end_micros: 2_000_000,
                         speed: video_speed,
                         ..VideoEvent::default()
-                    }],
-                }),
+                    }])),
                 String::new(),
             );
             let image = song.alloc_content(

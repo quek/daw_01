@@ -703,3 +703,74 @@ fn エンジンを通すスライスは_テンポの段をまたいで先読み�
     let want = map.beat_to_samples(5.35, ENGINE_SR) as f64;
     assert!((through - middle).abs() < 200.0 && (through - want).abs() < 600.0, "頭から {through} / 途中から {middle} / 表 {want}");
 }
+
+/// 鳴っていない隣の片を移調しても消しても、鳴っている片の音は 1 sample も変わらない (エンジンを通す片も頭出しし直さない)。
+#[test]
+fn 鳴っていない隣の片を編集しても_鳴っている片は途切れない() {
+    let src = long_source();
+    for (label, event) in [
+        ("素通し", long_event(StretchMode::Raw)),
+        ("エンジン", AudioEvent { formant_semitones: 3.0, ..long_event(StretchMode::Raw) }),
+    ] {
+        let mut song = Scene::new(event, Arc::clone(&src)).song();
+        let front = song.split_clip(CLIP, &[4.0])[0];
+        settle(&mut song);
+        let transposed = |song: &Song, semitones: f32| {
+            let mut song = song.clone();
+            let content = song.clip_by_key(front).expect("片").content_id;
+            let mut own = song.clip_contents[&content].clone();
+            let ClipContent::Audio(a) = &mut own else { panic!("audio") };
+            a.events.iter_mut().for_each(|e| e.pitch_semitones = semitones);
+            let own = song.alloc_content(own, String::new());
+            song.clip_by_key_mut(front).expect("片").content_id = own;
+            settle(&mut song);
+            song
+        };
+        let removed = {
+            let mut song = song.clone();
+            song.tracks[0].clips.retain(|c| c.id != front.clip_id);
+            settle(&mut song);
+            song
+        };
+        let play = |edits: &[&Song]| {
+            let mut player = Player::new(&song, &src);
+            player.edit_and_seek(&song, &src, 4.5, 108_000);
+            let mut out = Vec::new();
+            for edit in std::iter::once(&&song).chain(edits) {
+                player.edit(edit, &src);
+                out.extend((0..20).flat_map(|_| player.next(edit, 512, 0, None)));
+            }
+            out
+        };
+        let want = play(&[&song, &song, &song]);
+        assert!(want.iter().any(|v| v.abs() > 0.01), "{label}: 前提: 鳴っている");
+        let (up, down) = (transposed(&song, 12.0), transposed(&song, -5.0));
+        assert!(play(&[&up, &down, &song]) == want, "{label}: 隣を移調");
+        assert!(play(&[&removed, &song, &removed]) == want, "{label}: 隣を消す");
+    }
+}
+
+/// 位相を引き継いで (Legato) 移調の違う同じ素材のセルへ替えても、替えた先のセルの描いた所から鳴る。
+#[test]
+fn 移調の違うセルへ位相を引き継いで替えても_描いた所から鳴る() {
+    let src = long_source();
+    for tempo in [None, Some((120.0, 60.0))] {
+        let mut song = Scene { tempo, ..Scene::new(long_event(StretchMode::Raw), Arc::clone(&src)) }.song();
+        let clip = song.tracks[0].clips.remove(0);
+        add_cell(&mut song, &clip, 8, (0.0, 4.0));
+        let mut high = song.clip_contents[&clip.content_id].clone();
+        let ClipContent::Audio(a) = &mut high else { panic!("audio") };
+        a.events[0].pitch_semitones = 12.0;
+        let content_id = song.alloc_content(high, String::new());
+        add_cell(&mut song, &Clip { content_id, ..clip }, 7, (0.0, 4.0));
+        settle(&mut song);
+        let row = |id| RowTimeSource { head: cell_phase(id, 0.0), tail: cell_phase(id, 0.0), switch_frame: 480, ..RowTimeSource::default() };
+        let mut player = Player::new(&song, &src);
+        for _ in 0..100 {
+            player.next(&song, 480, 0, Some(row(8)));
+        }
+        let heard = positions(&player.next(&song, 480, 0, Some(row(7))));
+        // 48,000 sample 鳴らした所。2 倍の速さで読む素材は 96,000 から。
+        assert!((heard[100] - 96_200.0).abs() < 300.0, "{tempo:?}: {}", heard[100]);
+    }
+}

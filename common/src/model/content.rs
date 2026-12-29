@@ -512,15 +512,16 @@ impl Default for ClipContent {
 }
 
 impl ClipContent {
-    /// v29: 要素 (note / audio event / automation point) の安定 id を採番する。未採番 (0) と **重複 id** を振り直し、
+    /// v29: 要素 (note / audio・video event / automation point) の安定 id を採番する。未採番 (0) と **重複 id** を振り直し、
     /// ほかの id は変えない — 重複を残すと、id で引く編集がどちらの要素を指すか決まらない (device id と同じ規則)。
-    /// Video / Image の event は選択集合を持たないため対象外 (字幕は要素の列そのものを持たない)。
+    /// Image の event は選択集合も錨も持たないため対象外 (字幕は要素の列そのものを持たない)。
     pub fn ensure_element_ids(&mut self) {
         let (ids, next): (Vec<&mut u32>, &mut u32) = match self {
             ClipContent::Midi(m) => (m.notes.iter_mut().map(|n| &mut n.id).collect(), &mut m.next_note_id),
             ClipContent::Audio(a) => (a.events.iter_mut().map(|e| &mut e.id).collect(), &mut a.next_event_id),
             ClipContent::Automation(a) => (a.points.iter_mut().map(|p| &mut p.id).collect(), &mut a.next_point_id),
-            ClipContent::Video(_) | ClipContent::Image(_) | ClipContent::Text(_) => return,
+            ClipContent::Video(v) => (v.events.iter_mut().map(|e| &mut e.id).collect(), &mut v.next_event_id),
+            ClipContent::Image(_) | ClipContent::Text(_) => return,
         };
         // 振る前に「既存の最大 id + 1」まで進める (counter が遅れているファイルで、振った id が実在の要素と重ならない)。
         let max = ids.iter().map(|id| **id).max().unwrap_or(0);
@@ -1047,14 +1048,14 @@ pub struct BeatMarker {
     pub locked_beat: f64,
 }
 
-/// 元の速さで読む event が、content の 1 点で読む素材の位置 ([`Clip::raw_heads`])。
+/// 元の速さで読む音声の event と映像の event が、content の 1 点で読む素材の位置 ([`Clip::raw_heads`])。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct RawHead {
-    /// [`AudioEvent::id`]。
+    /// [`AudioEvent::id`] / [`VideoEvent::id`]。
     pub event: u32,
     /// content の拍 (合わせた後は、見えている頭)。
     pub beat: f64,
-    /// 素材の位置 (frame)。逆再生は、そこから手前へ読む。
+    /// 素材の位置 (音声は frame、映像はマイクロ秒)。逆再生は、そこから手前へ読む。
     pub frame: f64,
     /// どこで測ったか。曲を開き直すと、いまの場所で測り直せるので、運ぶ間の印だけを書く。
     #[serde(default, skip_serializing_if = "RawPlace::is_known_from_the_clip")]
@@ -1096,6 +1097,26 @@ impl RawPlace {
 pub struct VideoContent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<VideoEvent>,
+    /// v60: [`VideoEvent::id`] の per-content allocator。`0` は sentinel。
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub next_event_id: u32,
+}
+
+impl VideoContent {
+    /// `events` (id は付け直す) を並べた中身。
+    #[must_use]
+    pub fn of(events: Vec<VideoEvent>) -> Self {
+        let mut content = Self { events, next_event_id: 0 };
+        for i in 0..content.events.len() {
+            content.events[i].id = content.alloc_event_id();
+        }
+        content
+    }
+
+    /// 新しい event の安定 id を採番する。
+    pub fn alloc_event_id(&mut self) -> u32 {
+        super::ids::take_next_id(&mut self.next_event_id)
+    }
 }
 
 /// One playable video event inside a `VideoContent`. Maps a slice of a
@@ -1104,6 +1125,10 @@ pub struct VideoContent {
 /// per-event playback parameters (mute / fade).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct VideoEvent {
+    /// v60: content 内で安定な id (クリップの錨 [`Clip::raw_heads`] が指す)。`0` = 未採番
+    /// ([`ClipContent::ensure_element_ids`] が振る)。
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub id: u32,
     pub source_id: VideoSourceId,
     /// Clip-local beat at which the event starts.
     pub event_start_in_clip_beats: f64,
@@ -1157,6 +1182,7 @@ pub struct VideoEvent {
 impl Default for VideoEvent {
     fn default() -> Self {
         Self {
+            id: 0,
             source_id: 0,
             event_start_in_clip_beats: 0.0,
             event_length_beats: 0.0,

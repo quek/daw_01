@@ -29,10 +29,12 @@ use common::model::{
 
 use crate::buffer_tempo::BufferTempo;
 use crate::pitch_map::PitchMap;
-use crate::stretch_engine::StretchEngine;
+use crate::stretch_engine::{StretchEngine, Voice};
 
+mod engine_pool;
 mod take_position;
 pub use take_position::TapeCursor;
+use engine_pool::{StreamAt, acquire_engine};
 use take_position::{EngineShare, Placed, RawLine, TakeSpan, Timeline, place_take};
 
 /// Decoded sample buffer for a single `AudioSource`. Planar storage
@@ -136,6 +138,8 @@ pub struct RenderedEvent {
     /// エンジンの引き当て (`acquire_engine`) は出力位置と写像の連続で見分けるので取り違えない
     /// (pool はトラックごと)。
     pub stream_key: u64,
+    /// どのクリップのどの event か ([`Voice::piece`])。
+    pub piece: u64,
     /// この event はスペクトルエンジンを要るか (compile 時に確定)。
     /// **どのエンジンを使うかは持たない** — pool は `stream_key` で引く
     /// (位置インデックスを持たせると、無関係な clip の追加/削除で貪欲彩色の
@@ -199,6 +203,16 @@ impl RenderedEvent {
     fn source_frames_per_beat(&self, source_sample_rate: u32) -> f64 {
         let nominal_bpm = f64::from(self.nominal_bpm);
         if nominal_bpm > 0.0 { f64::from(source_sample_rate) * 60.0 / nominal_bpm * self.stretch_ratio } else { 0.0 }
+    }
+
+    /// 続きを見分けるための、この event の発音。
+    fn voice(&self) -> Voice {
+        let read = match self.stretch_mode {
+            StretchMode::Raw | StretchMode::Slice if self.reversed => -self.sr_ratio * self.pitch_factor,
+            StretchMode::Raw | StretchMode::Slice => self.sr_ratio * self.pitch_factor,
+            StretchMode::Repitch | StretchMode::Stretch => 0.0,
+        };
+        Voice { key: self.stream_key, piece: self.piece, read }
     }
 
     /// 鳴らした sample 数で進む所があるか (切れ目のある Slice は、スライスの中身だけ)。
@@ -641,6 +655,7 @@ fn push_clip_events(
             follows_chords,
             // 素材の安定 id で発音を識別する (`RenderedEvent::stream_key` の doc)。
             stream_key: u64::from(event.source_id) | u64::from(runs.of(clip, event)) << 32,
+            piece: u64::from(event.id) | u64::from(clip.id) << 32,
             // 判定は schedule 完成後 (`count_engines_per_track`)。
             needs_engine: false,
             after_instrument: event.after_instrument,
@@ -714,7 +729,7 @@ const ENGINE_HANDOFF_GUARD_BEATS: f64 = 1.0;
 /// `stream_key` で行い、ここは容量計画だけを担う。
 fn count_engines_per_track(schedule: &mut [RenderedEvent]) -> Vec<u16> {
     // track index → 「現在鳴っている event の (end_beat, 発音キー, take の頭)」 の集合 (同時発音数の計測)。
-    let mut per_track: HashMap<usize, Vec<(f64, u64, f64)>> = HashMap::new();
+    let mut per_track: HashMap<usize, Vec<(f64, Voice, f64)>> = HashMap::new();
     let mut max_track = 0usize;
     for ev in schedule.iter_mut() {
         max_track = max_track.max(ev.track_idx);
@@ -730,11 +745,11 @@ fn count_engines_per_track(schedule: &mut [RenderedEvent]) -> Vec<u16> {
         // 既に終わっている枠を再利用 (= 同時発音数を数える貪欲彩色と同型)。接する別の発音は再利用しない
         // (`ENGINE_HANDOFF_GUARD_BEATS`)。同じ take の続き (分割の片) は RT でストリームごと引き継ぐ
         // (`StretchEngine::continues`) ので 1 基でよい。
-        let reusable = |&(end, key, origin): &(f64, u64, f64)| {
+        let reusable = |&(end, voice, origin): &(f64, Voice, f64)| {
             end + ENGINE_HANDOFF_GUARD_BEATS <= audible_start
-                || (end <= audible_start && key == ev.stream_key && origin == ev.origin_beat)
+                || (end <= audible_start && voice.continues_into(ev.voice()) && origin == ev.origin_beat)
         };
-        let slot = (audible_end, ev.stream_key, ev.origin_beat);
+        let slot = (audible_end, ev.voice(), ev.origin_beat);
         match live.iter().position(reusable) {
             Some(i) => live[i] = slot,
             None if live.len() < MAX_STRETCH_ENGINES_PER_TRACK => live.push(slot),
@@ -749,46 +764,6 @@ fn count_engines_per_track(schedule: &mut [RenderedEvent]) -> Vec<u16> {
         }
     }
     per_track_counts
-}
-
-/// エンジンに頼む出力の位置: 発音キーと、`el_start` (event の take 頭からの sample) で `u` 座標系
-/// (`du` / その位置の `u`) がどこにあるか ([`StretchEngine::continues`] の引数)。
-#[derive(Clone, Copy)]
-struct StreamAt {
-    key: u64,
-    el_start: u64,
-    du: f64,
-    u: f64,
-}
-
-/// pool から `at` の発音に対応するエンジンを **安定キーと出力位置で**引き当てる (RT)。
-///
-/// 1. その発音の **続き** を出せるエンジン (同じキーで出力位置と写像が連続)。 この buffer で既に
-///    使われていても取る — 分割の前の片が buffer の途中で鳴り終えたエンジンを後ろの片がそのまま
-///    引き継ぐ (続きとして連続しているので、同じ buffer で別の発音と取り合っていない)
-/// 2. 同じキーで、直前の buffer に鳴っていなかったエンジン (= この発音の止まっていたストリーム。
-///    今も鳴っている同じ素材の別の発音からは奪わない)
-/// 3. 空きエンジン (まだどの発音も持っていない)
-/// 4. 直前の buffer に鳴っていなかったエンジン (= 鳴り終わった発音の使い回し)
-/// 5. この buffer で誰にも取られていないエンジン (取られた発音は次に鳴るとき prime し直す)
-///
-/// 無関係な編集で pool の並びが変わっても同じ実体に戻るので、発音中に prime し直さない。
-/// `stamp` は buffer ごとの連番で、同じ buffer 内で 2 つの発音が同じエンジンを
-/// 掴むのを防ぐ。 どれも取れなければ `None` (= degrade)。
-/// RT-safe: 線形探索のみ (pool は最大 32)。
-fn acquire_engine(engines: &mut [StretchEngine], at: StreamAt, stamp: u64) -> Option<&mut StretchEngine> {
-    let free = |e: &StretchEngine| !e.is_claimed(stamp);
-    let idle = |e: &StretchEngine| free(e) && !e.was_claimed_before(stamp);
-    let pick = engines
-        .iter()
-        .position(|e| e.continues(at.key, at.el_start, at.du, at.u))
-        .or_else(|| engines.iter().position(|e| e.stream_key() == Some(at.key) && idle(e)))
-        .or_else(|| engines.iter().position(|e| e.stream_key().is_none() && free(e)))
-        .or_else(|| engines.iter().position(idle))
-        .or_else(|| engines.iter().position(free))?;
-    let engine = engines.get_mut(pick)?;
-    engine.claim(stamp);
-    Some(engine)
 }
 
 /// Does `song` reference any file-backed `AudioSource` that `renderer` has not
@@ -1057,7 +1032,7 @@ pub fn render_audio_events<'p>(
             cell: row.cell_clip_id != 0,
         });
         let span = TakeSpan {
-            key: event.stream_key,
+            voice: event.voice(),
             beat: first_beat,
             beat_el: beat_el_start,
             frames: buf_off_end - first_i,
@@ -1091,9 +1066,9 @@ pub fn render_audio_events<'p>(
         let stretch_map = stretch_u_of(event, buffer.sample_rate, first_beat, el_start, samples_per_beat);
         // エンジンの `u` 座標系: Stretch は source 位置 (du = SR 比)、tape / slice は出力 sample (du = 1)。
         let at = if event.stretch_mode == StretchMode::Stretch {
-            StreamAt { key: event.stream_key, el_start, du: time_stride, u: stretch_map(el_start) }
+            StreamAt { voice: event.voice(), el_start, du: time_stride, u: stretch_map(el_start) }
         } else {
-            StreamAt { key: event.stream_key, el_start, du: 1.0, u: el_start as f64 }
+            StreamAt { voice: event.voice(), el_start, du: 1.0, u: el_start as f64 }
         };
         // compile 時に移調されうると決まった event だけが移調 / 追従を受ける (容量計画と食い違う値は捨てる)。
         let transpose = if event.transposable {
@@ -1200,7 +1175,7 @@ pub fn render_audio_events<'p>(
             match event.stretch_mode {
                 StretchMode::Stretch => {
                     engine.render(
-                        event.stream_key,
+                        event.voice(),
                         clamp_semitones(event.pitch_semitones + transpose as f32, PITCH_SEMITONES_LIMIT),
                         event.formant_semitones,
                         // formant 0 でも「移調中はスペクトル包絡を据え置く」。
@@ -1245,7 +1220,7 @@ pub fn render_audio_events<'p>(
                     // 読み位置は borrow 衝突を避けるためコピーして使い、後で書き戻す。
                     let mut accum = cursor.and_then(|c| state.repitch_accum.get(c).copied());
                     engine.render(
-                        event.stream_key,
+                        event.voice(),
                         transpose as f32,
                         event.formant_semitones,
                         transpose != 0 || event.follows_chords,
@@ -1735,6 +1710,7 @@ mod render_tests {
             transposable: transpose.is_some(),
             follows_chords: false,
             stream_key: 1,
+            piece: 0,
             needs_engine: false,
             after_instrument: false,
             stretch_ratio: stretch_ratio_for(source_frames, source_sr, LEN_BEATS, BPM),
@@ -1834,6 +1810,7 @@ mod render_tests {
                 transposable: false,
                 follows_chords: false,
                 stream_key: 1,
+                piece: 0,
                 needs_engine: false,
                 after_instrument: false,
                 stretch_ratio: 1.0,
@@ -1948,6 +1925,7 @@ mod render_tests {
                 transposable: false,
                 follows_chords: false,
                 stream_key: 1,
+                piece: 0,
                 needs_engine: false,
                 after_instrument: false,
                 stretch_ratio: 1.0,
@@ -2277,6 +2255,7 @@ mod render_tests {
         RenderedEvent {
             source_id,
             stream_key: u64::from(source_id),
+            piece: 0,
             source_end_frames: 96_000,
             transposable: true,
             follows_chords: true,
@@ -2374,6 +2353,7 @@ mod render_tests {
             transposable: false,
             follows_chords: false,
             stream_key: 1,
+            piece: 0,
             needs_engine: false,
             after_instrument: false,
             stretch_ratio: 1.0,
@@ -2449,14 +2429,14 @@ mod render_tests {
         let mut engines: Vec<StretchEngine> = (0..3)
             .map(|_| StretchEngine::new(ENGINE_SR).expect("stretch engine"))
             .collect();
-        let at = |key: u64, el: u64| StreamAt { key, el_start: el, du: 1.0, u: el as f64 };
+        let at = |key: u64, el: u64| StreamAt { voice: Voice::of(key), el_start: el, du: 1.0, u: el as f64 };
         // 3 発音がそれぞれ別エンジンを掴む。
         for (i, key) in [10u64, 20, 30].iter().enumerate() {
             let e = acquire_engine(&mut engines, at(*key, 0), 1).expect("engine");
             // 走行中ストリームを作るため 1 サンプルだけ回す。
             let mut l = [0.0f32; 1];
             let mut r = [0.0f32; 1];
-            e.render(*key, 0.0, 0.0, false, 0, 1.0, |el| el as f64, |_| (0.0, 0.0), &mut l, &mut r);
+            e.render(Voice::of(*key), 0.0, 0.0, false, 0, 1.0, |el| el as f64, |_| (0.0, 0.0), &mut l, &mut r);
             assert_eq!(e.stream_key(), Some(*key), "{i} 番目");
         }
         // key 20 のエンジンの実体アドレスを控える。
@@ -2484,12 +2464,12 @@ mod render_tests {
     /// 同じエンジンを引き継ぐ (取り合っていない)。 続きでない別の発音は取れない。
     #[test]
     fn engine_acquire_degrades_when_pool_is_exhausted() {
-        let at = |key: u64, el: u64| StreamAt { key, el_start: el, du: 1.0, u: el as f64 };
+        let at = |key: u64, el: u64| StreamAt { voice: Voice::of(key), el_start: el, du: 1.0, u: el as f64 };
         let mut engines: Vec<StretchEngine> =
             vec![StretchEngine::new(ENGINE_SR).expect("stretch engine")];
         let e = acquire_engine(&mut engines, at(1, 0), 7).expect("engine");
         let (mut l, mut r) = ([0.0f32; 8], [0.0f32; 8]);
-        e.render(1, 0.0, 0.0, false, 0, 1.0, |el| el as f64, |_| (0.0, 0.0), &mut l, &mut r);
+        e.render(Voice::of(1), 0.0, 0.0, false, 0, 1.0, |el| el as f64, |_| (0.0, 0.0), &mut l, &mut r);
         assert!(
             acquire_engine(&mut engines, at(2, 0), 7).is_none(),
             "同じ buffer で 2 発音が同じエンジンを掴んではいけない"
@@ -2727,6 +2707,7 @@ mod render_tests {
             transposable,
             follows_chords,
             stream_key: 1,
+            piece: 0,
             needs_engine: false,
             after_instrument: false,
             stretch_ratio: stretch_ratio_for(source_frames, 48_000, LEN_BEATS, BPM),
@@ -2989,6 +2970,7 @@ mod wave_span_binding_tests {
             transposable: false,
             follows_chords: false,
             stream_key: 1,
+            piece: 0,
             needs_engine: false,
             after_instrument: false,
             stretch_ratio: stretch_ratio_for(
@@ -3338,6 +3320,9 @@ mod wave_span_binding_tests {
                 ..AudioEvent::default()
             };
             assert_tape_render_matches_spans(&ev, 48_000, None, &format!("repitch {semis}"));
+            // 素材が見えている所より後に始まり、先に終わる take。
+            let ev = AudioEvent { take_head_beats: -0.5, take_tail_beats: -1.0, ..ev };
+            assert_tape_render_matches_spans(&ev, 48_000, None, &format!("端の足りない repitch {semis}"));
         }
     }
 

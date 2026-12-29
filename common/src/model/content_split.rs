@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::model::{
     AudioContent, AudioEvent, BEAT_EPS, Clip, ClipContent, ClipKey, ClipWindow, ContentId, MidiContent, Note, Song,
-    TimedEvent, at_or_after, cuts_span, same_beat, split_pieces,
+    TimedEvent, VideoContent, at_or_after, cuts_span, same_beat, split_pieces,
 };
 
 /// 区間 `[start, end)` を `cuts` で割るときに**実際に使う切り口**を昇順で返す。
@@ -134,12 +134,26 @@ impl AudioContent {
     }
 }
 
+impl VideoContent {
+    /// 映像の event を切り口 `ats` で割る。先頭の片が元の `id`、後ろの片は新しい `id`。
+    fn split_events(&mut self, ats: &[f64]) {
+        // 切り口ごとに、同じ id の片が並ぶ。
+        split_timed(&mut self.events, ats);
+        let mut seen = std::collections::HashSet::with_capacity(self.events.len());
+        for i in 0..self.events.len() {
+            if !seen.insert(self.events[i].id) {
+                self.events[i].id = self.alloc_event_id();
+            }
+        }
+    }
+}
+
 /// 時間軸を持つ event 列を開始拍順に並べる (安定)。
 fn sort_by_start<E: TimedEvent>(events: &mut [E]) {
     events.sort_by(|a, b| a.start().total_cmp(&b.start()));
 }
 
-/// id を持たない event 列 (video / image) を切り口 `ats` で割る。
+/// event 列 (video / image) を切り口 `ats` で割る。id は写すだけ。
 fn split_timed<E: TimedEvent>(events: &mut Vec<E>, ats: &[f64]) {
     let mut out: Vec<E> = Vec::with_capacity(events.len());
     let mut split = false;
@@ -164,7 +178,7 @@ fn cut_events_at(content: &mut ClipContent, ats: &[f64]) {
         ClipContent::Audio(a) => {
             a.split_events(|_| ats.to_vec(), 0.0);
         }
-        ClipContent::Video(v) => split_timed(&mut v.events, ats),
+        ClipContent::Video(v) => v.split_events(ats),
         ClipContent::Image(i) => split_timed(&mut i.events, ats),
         ClipContent::Midi(_) | ClipContent::Automation(_) | ClipContent::Text(_) => {}
     }

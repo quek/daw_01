@@ -252,8 +252,13 @@ impl ClipContent {
                 let max_used = a.events.iter().flat_map(|e| [e.id, e.take_id]).max();
                 refuse_if(settle(&mut a.next_event_id, max_used, empty, ara), || "音声クリップのイベント".into())?;
             }
+            // クリップの錨 ([`super::Clip::raw_heads`]) が指す。
+            ClipContent::Video(v) => {
+                let max_used = v.events.iter().map(|e| e.id).max();
+                refuse_if(settle(&mut v.next_event_id, max_used, empty, false), || "映像クリップのイベント".into())?;
+            }
             // event に安定 id の allocator を持たない種類。
-            ClipContent::Video(_) | ClipContent::Image(_) | ClipContent::Text(_) => {}
+            ClipContent::Image(_) | ClipContent::Text(_) => {}
         }
         Ok(())
     }

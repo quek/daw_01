@@ -1,7 +1,11 @@
 //! **take の写像を変える編集**の、クリップから見た口。元の速さで読む音は、鳴る場所のテンポで読む所が決まるので、event だけでは
 //! 編集できない ([`super::raw_heads`])。
 
-use super::{AudioContent, AudioEvent, BeatMarker, Clip, ClipContent, ClipKey, ContentId, RawTempos, Song, StretchMode, edit_run, piece_runs};
+use std::collections::HashSet;
+
+use super::{
+    AudioContent, AudioEvent, BeatMarker, Clip, ClipContent, ClipKey, ContentId, RawHead, RawPlace, RawReading, RawTempos, Song, StretchMode, edit_run, joined_run, piece_runs,
+};
 
 /// 伸ばす前の音を拍の印に写すときに許すずれ (秒)。
 const BAKE_TOLERANCE_SECS: f64 = 0.0005;
@@ -13,13 +17,41 @@ pub enum TakeEdge {
     Tail,
 }
 
+/// 写像を変える編集を掛けるクリップ。
+struct RemapAt<'a> {
+    key: ClipKey,
+    content: ContentId,
+    clip: &'a Clip,
+    is_cell: bool,
+    tempos: &'a RawTempos,
+}
+
+impl RemapAt<'_> {
+    /// つないだ片 `e` の take を、`after` の読み方に替える前に、見えている窓へ詰め直す。返り値は、見えている頭で鳴っていた素材。
+    fn rebase(&self, e: &mut AudioEvent, after: &AudioEvent, sample_rate: u32) -> RawHead {
+        let take = e.take_start_in_clip_beats();
+        let from_song = self.clip.measured_from(self.is_cell) + take;
+        let secs = |a: f64, b: f64| self.tempos.for_clip(self.is_cell).seconds_between(from_song + a, from_song + b);
+        let raw_rate = e.raw_rate(sample_rate);
+        let start = self.clip.raw_start(e, &|a, b| secs(a, b) * raw_rate);
+        let (from, to) = self.clip.content_window();
+        let (head, end) = (e.event_start_in_clip_beats, e.event_start_in_clip_beats + e.event_length_beats);
+        let shown = if from.max(head) < to.min(end) { (from.max(head) - take, to.min(end) - take) } else { (head - take, end - take) };
+        let native = |a: f64, b: f64| secs(a, b) * f64::from(sample_rate);
+        let place = RawPlace::at(self.is_cell, from_song + shown.0, raw_rate);
+        let sounding = RawHead { event: e.id, beat: take + shown.0, frame: e.frame_sounding_at(shown.0, &native), place };
+        e.rebase_take(&native, &RawReading { start, shown, speed_after: after.pitch_speed(), turns: after.reversed != e.reversed });
+        sounding
+    }
+}
+
 impl Song {
     /// **時間写像を変える編集** `f` (移調 / 逆再生 / 伸縮 mode) を、クリップごとの event の番号 `targets` へ 1 度に掛ける
     /// (`changes` が真の event だけ、窓の中でひと続きの片は 1 つの event として)。変わったら `true`。
     ///
     /// 写像の起点が変わる編集は、先に take を見えている窓へ詰め直す ([`AudioEvent::rebase_take`]) — 分割の片の写像の起点は窓の外
     /// (分割前の頭) にあるので、詰め直さずに変えると窓の頭の音が跳ぶ (逆再生なら隣の片の音を逆に読む)。元の速さで読む音の移調は、
-    /// 起点を窓の頭に置いたまま速さだけが変わるので詰め直さない (片どうしは続きのまま)。
+    /// 頭だけを自分の take の頭にする ([`Self::own_raw_heads`])。
     pub fn remap_audio_events(
         &mut self,
         targets: &[(ClipKey, Vec<usize>)],
@@ -28,42 +60,65 @@ impl Song {
     ) -> bool {
         let tempos = RawTempos::of(self);
         let mut changed = false;
+        let mut spelled: HashSet<ContentId> = HashSet::new();
         for (key, targets) in targets {
-            let Some(clip) = self.clip_by_key(*key).cloned() else { continue };
-            let origin = if self.is_session_clip(*key) { 0.0 } else { clip.content_origin_beat() };
-            let tempo = tempos.for_clip(self.is_session_clip(*key));
-            let sources = &self.media.audio_sources;
-            let Some(ClipContent::Audio(audio)) = self.clip_contents.get_mut(&clip.content_id) else { continue };
-            let mut rebased = Vec::new();
-            for run in piece_runs(&audio.events, targets) {
-                let ids: Vec<u32> = run.iter().map(|&i| audio.events[i].id).collect();
-                edit_run(&mut audio.events, &run, |e| {
-                    if !changes(e) {
-                        return;
-                    }
-                    changed = true;
-                    let mut after = e.clone();
-                    f(&mut after);
-                    if e.reads_in_real_time() && after.stretch_mode == e.stretch_mode && after.reversed == e.reversed {
-                        *e = after;
-                        return;
-                    }
-                    if let Some(source) = sources.get(&e.source_id) {
-                        let head = origin + e.take_start_in_clip_beats();
-                        let (rate, raw_rate) = (f64::from(source.sample_rate), e.raw_rate(source.sample_rate));
-                        let secs = |a: f64, b: f64| tempo.seconds_between(head + a, head + b);
-                        let start = clip.raw_start(e, &|a, b| secs(a, b) * raw_rate);
-                        e.rebase_take(&|a, b| secs(a, b) * rate, start);
-                        rebased.extend(&ids);
-                    }
-                    f(e);
-                });
+            let Some(content) = self.clip_by_key(*key).map(|c| c.content_id) else { continue };
+            let Some(ClipContent::Audio(audio)) = self.clip_contents.get(&content) else { continue };
+            let runs = piece_runs(&audio.events, targets);
+            if !runs.iter().any(|run| joined_run(&audio.events, run).is_some_and(|e| changes(&e))) {
+                continue;
             }
-            if !rebased.is_empty() {
-                self.forget_raw_heads(clip.content_id, &rebased);
+            changed = true;
+            if spelled.insert(content) {
+                self.spell_out_raw_heads(content, &tempos);
+            }
+            let Some(clip) = self.clip_by_key(*key).cloned() else { continue };
+            let at = RemapAt { key: *key, content, is_cell: self.is_session_clip(*key), clip: &clip, tempos: &tempos };
+            for run in runs {
+                self.remap_run(&at, &run, &changes, &f);
             }
         }
         changed
+    }
+
+    /// [`Self::remap_audio_events`] の、ひと続きの片 `run` 1 つ分。
+    fn remap_run(&mut self, at: &RemapAt<'_>, run: &[usize], changes: &impl Fn(&AudioEvent) -> bool, f: &impl Fn(&mut AudioEvent)) {
+        let Some(ClipContent::Audio(audio)) = self.clip_contents.get(&at.content) else { return };
+        let Some(before) = joined_run(&audio.events, run).filter(changes) else { return };
+        let mut after = before.clone();
+        f(&mut after);
+        let pieces: Vec<(u32, f64)> = run.iter().map(|&i| (audio.events[i].id, audio.events[i].event_start_in_clip_beats)).collect();
+        let sample_rate = self.media.audio_sources.get(&before.source_id).map(|s| s.sample_rate);
+        if before.reads_in_real_time() && after.reads_in_real_time() && after.reversed == before.reversed {
+            let head = sample_rate.map(|rate| self.own_raw_heads(at.content, (&before, &after), &pieces, at.tempos, rate));
+            self.edit_audio_run(at.content, run, |e| {
+                if let Some(head) = head.filter(|_| e.take_head_beats > 0.0) {
+                    e.own_head(head);
+                }
+                f(e);
+            });
+            return;
+        }
+        // 拍で決まる読み方から元の速さになるとき、見えている頭で鳴っていた素材。
+        let mut sounding = None;
+        self.edit_audio_run(at.content, run, |e| {
+            if let Some(sample_rate) = sample_rate {
+                let head = at.rebase(e, &after, sample_rate);
+                sounding = (!before.reads_in_real_time() && after.reads_in_real_time()).then_some(head);
+            }
+            f(e);
+        });
+        let ids: Vec<u32> = pieces.iter().map(|(id, _)| *id).collect();
+        self.forget_raw_heads(at.content, &ids);
+        if let Some((head, clip)) = sounding.zip(self.clip_by_key_mut(at.key)) {
+            clip.put_raw_head(RawHead { event: ids[0], ..head });
+        }
+    }
+
+    fn edit_audio_run(&mut self, content: ContentId, run: &[usize], f: impl FnOnce(&mut AudioEvent)) {
+        if let Some(ClipContent::Audio(audio)) = self.clip_contents.get_mut(&content) {
+            edit_run(&mut audio.events, run, f);
+        }
     }
 
     /// クリップ `key` の `index` 番目の event の端を `delta` 拍動かす ([`AudioEvent::trim_left`] / [`AudioEvent::trim_right`])。

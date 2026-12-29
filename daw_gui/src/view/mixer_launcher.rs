@@ -174,7 +174,7 @@ pub fn build<'a>(app: &'a AppData, columns: &MixerColumns, pane_h: f32) -> View<
     let blink = app.cur.transport.playhead_beat.is_none_or(|b| b.rem_euclid(1.0) < 0.5);
     let style = ArrangementStyle::from_theme(&app.theme);
     let focus = app.launcher_focus_ring();
-    let tempo_map = app.wave_tempo();
+    let tempo_map = app.cell_wave_tempo();
     View { scenes, cols, first_row, rows, visible_rows, blink, tempo_map, style, focus, handle: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
 }
 

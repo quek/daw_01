@@ -37,14 +37,12 @@ fn app_with_clip(content: ClipContent, start: f64, len: f64) -> AppData {
 }
 
 fn video_content() -> ClipContent {
-    ClipContent::Video(VideoContent {
-        events: vec![VideoEvent {
+    ClipContent::Video(VideoContent::of(vec![VideoEvent {
             source_id: 1,
             event_length_beats: 8.0,
             source_end_micros: SOURCE_MICROS,
             ..VideoEvent::default()
-        }],
-    })
+        }]))
 }
 
 fn stretch(app: &mut AppData, target: ClipKey, start_beat: f64, length: f64) {

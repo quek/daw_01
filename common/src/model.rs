@@ -70,7 +70,7 @@ mod track_enable;
 mod track_input;
 mod track_slot;
 mod window_edit;
-pub use audio_take::TAKE_ORIGIN_DEPTH;
+pub use audio_take::{RawReading, TAKE_ORIGIN_DEPTH};
 pub use automation::*;
 pub use beats::*;
 pub use bounce_ops::*;
@@ -252,7 +252,7 @@ pub use window_edit::{
 ///   `12` Video editing: `Track.kind: TrackKind { Audio, Video }`
 ///   discriminator, `Song.video_sources` pool +
 ///   `next_video_source_id` + `video_resolution` + `video_framerate`,
-///   and `ClipContent::Video(VideoContent { events: Vec<VideoEvent> })`
+///   and `ClipContent::Video(VideoContent::of(Vec<VideoEvent>))`
 ///   variant are added. v11 `.daw` files still load — `Track.kind`
 ///   defaults to `Audio` (per `#[serde(default)]`), `video_sources` is
 ///   empty, `video_resolution` defaults to `(1920, 1080)`, and

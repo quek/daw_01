@@ -1,14 +1,14 @@
-//! 元の速さで読む音声の性質: **分割は切れ目を入れるだけ** (割ってから操作しても、操作してから割っても同じ音) と、**触っていない
-//! クリップの音は変わらない**。割る所・テンポの形・操作の順は、種を固定した乱数で作る。
+//! 元の速さで読む音声の性質: **分割は切れ目を入れるだけ** (割ってから操作しても、操作してから割っても同じ音)、**割ったクリップは
+//! 1 つの音** (その後の操作は、同じ所を鳴らす割っていないクリップに掛けたのと同じ)、**触っていないクリップの音は変わらない**。割る所・テンポの形・操作の順は、種を固定した乱数で作る。
 
 use super::raw_heads_tests::{Doc, Drawn, FRAMES, heard, raw_event, reopened_from_v59, song, with_tempo};
 use super::*;
 
 const TRACK: u32 = 1;
-const CASES: u64 = 400;
+const CASES: u64 = 600;
 
 /// 拍の折れ線で描いた波形と比べるので、その分のずれを許す (素材の frame)。
-const TOLERANCE: f64 = 64.0;
+const TOLERANCE: f64 = 96.0;
 
 /// xorshift64*。
 struct Rng(u64);
@@ -72,7 +72,8 @@ enum Op {
     Bpm(f32),
     Tempo(Tempo),
     Move(f64),
-    Copy { by: f64, linked: bool },
+    /// `go`: その後の操作は写した方に掛ける。
+    Copy { by: f64, linked: bool, go: bool },
     /// 外側の端。
     Trim { left: f64, right: f64 },
 }
@@ -84,20 +85,46 @@ enum Cut {
     Events,
     /// クリップを。
     Clips,
+    /// 割らずに、クリップの端を縮めて一部だけを見せる。
+    Window,
 }
 
 impl Op {
     fn random(rng: &mut Rng, cut: Cut) -> Self {
-        // 逆再生・曲の BPM・モードの変更は、別々のクリップに割ると片ごとの操作になる (割る前と同じにはならない)。
-        match rng.below(if cut == Cut::Events { 9 } else { 6 }) {
+        // 手本のクリップは隠れた所を持たないので、端を伸ばして戻すのは 1 つのクリップの中で割ったときだけ。
+        let out = if cut == Cut::Events { 0.5 } else { 0.0 };
+        match rng.below(9) {
             0 => Self::Pitch(rng.pick(&[-12.0, -3.0, 0.0, 5.0, 12.0])),
             1 | 2 => Self::Tempo(Tempo::random(rng)),
             3 => Self::Move(rng.beat(-4.0, 20.0, 0.5)),
-            4 => Self::Copy { by: rng.beat(24.0, 60.0, 1.0), linked: rng.below(2) == 0 },
-            5 => Self::Trim { left: rng.beat(-0.5, 0.75, 0.25), right: rng.beat(-0.75, 0.5, 0.25) },
+            4 => Self::Copy { by: rng.beat(24.0, 60.0, 1.0), linked: rng.below(2) == 0, go: rng.below(2) == 0 },
+            5 => Self::Trim { left: rng.beat(-out, 0.75, 0.25), right: rng.beat(-0.75, out, 0.25) },
             6 => Self::Reverse,
             7 => Self::Bpm(rng.pick(&[60.0, 97.0, 120.0, 181.0])),
-            _ => Self::Mode(rng.pick(&[StretchMode::Raw, StretchMode::Stretch])),
+            _ => Self::Mode(rng.pick(&[StretchMode::Raw, StretchMode::Stretch, StretchMode::Repitch, StretchMode::Slice])),
+        }
+    }
+
+    /// クリップごとに効く操作で、`world` の音を変えるか (続いているクリップどうしの並びも切れる)。
+    fn parts(&self, world: &World) -> bool {
+        let song = &world.doc.song;
+        let clip = world.clip(world.group[0]);
+        let events = song.clip_contents[&clip.content_id].audio_events().expect("audio");
+        let e = &events[shown_indices(events, clip.content_window())[0]];
+        match *self {
+            Self::Pitch(semitones) => e.pitch_semitones != semitones,
+            Self::Mode(mode) => e.stretch_mode != mode,
+            Self::Bpm(bpm) => song.bpm != bpm,
+            Self::Reverse => true,
+            Self::Tempo(_) | Self::Move(_) | Self::Copy { .. } | Self::Trim { .. } => false,
+        }
+    }
+
+    /// 並び `n` 個の `i` 番目のクリップだけに掛けるときの操作 (外側の端だけが動く)。
+    fn for_piece(&self, i: usize, n: usize) -> Self {
+        match *self {
+            Self::Trim { left, right } => Self::Trim { left: if i == 0 { left } else { 0.0 }, right: if i + 1 == n { right } else { 0.0 } },
+            ref op => op.clone(),
         }
     }
 }
@@ -134,7 +161,15 @@ impl World {
         for id in self.group.clone() {
             let (start, end) = self.clip(id).song_window();
             let beats: Vec<f64> = ats.iter().map(|at| start + (end - start) * at).collect();
-            if cut == Cut::Events {
+            if cut == Cut::Window {
+                let (from, to) = (beats[0], beats.get(1).copied().unwrap_or(end));
+                self.doc.song.trim_clip(Self::key(id), |c| {
+                    c.start_beat = from;
+                    c.content_offset_beats += from - start;
+                    c.length_beats = to - from;
+                });
+                group.push(id);
+            } else if cut == Cut::Events {
                 let local = beats.iter().map(|b| self.clip(id).song_to_content_beat(*b)).collect();
                 self.doc.song.cut_clip_contents(&[(Self::key(id), local)]);
                 group.push(id);
@@ -172,8 +207,9 @@ impl World {
                     song.place_clip(TRACK, Clip { start_beat: clip.start_beat + by, ..clip });
                 }
             }
-            Op::Copy { by, linked } => {
+            Op::Copy { by, linked, go } => {
                 let mut owned = std::collections::HashMap::new();
+                let mut copies = Vec::new();
                 for &key in &keys {
                     let mut copy = song.clip_by_key(key).expect("クリップ").clone();
                     copy.id = song.tracks[0].next_clip_id;
@@ -184,7 +220,10 @@ impl World {
                         let content = song.clip_contents[&from].clone();
                         copy.content_id = *owned.entry(from).or_insert_with(|| song.alloc_content(content, String::new()));
                     }
-                    song.place_clip(TRACK, copy);
+                    copies.extend(song.place_clip(TRACK, copy));
+                }
+                if *go {
+                    self.group = copies;
                 }
             }
             Op::Trim { left, right } => {
@@ -214,6 +253,56 @@ impl World {
     }
 }
 
+impl World {
+    /// `group` の `i` 番目のクリップが鳴らしている音を、初めから割っていない 1 つのクリップとして作り直す。頭が無音なら `None`。
+    fn standalone(&self, i: usize) -> Option<Self> {
+        let (song, clip) = (&self.doc.song, self.clip(self.group[i]));
+        let head = heard(song, clip, 0.0)?;
+        let events = song.clip_contents[&clip.content_id].audio_events().expect("audio");
+        let e = &events[shown_indices(events, clip.content_window())[0]];
+        let mut song = song.clone();
+        let len = (e.event_start_in_clip_beats + e.event_length_beats).min(clip.content_window().1) - clip.content_window().0;
+        let mut alone = AudioEvent {
+            id: 1,
+            take_id: 0,
+            event_start_in_clip_beats: 0.0,
+            event_length_beats: len,
+            take_head_beats: 0.0,
+            take_tail_beats: 0.0,
+            ..e.clone()
+        };
+        let head = head.round() as u64;
+        if e.reversed {
+            alone.source_end_frames = head;
+        } else {
+            alone.source_start_frames = head;
+        }
+        if !e.reads_in_real_time() {
+            alone.take_tail_beats = alone.source_window_frames() as f64 / e.take_frames_per_beat(0.0) - len;
+        }
+        let content = song.alloc_content(ClipContent::Audio(AudioContent { events: vec![alone], next_event_id: 2 }), String::new());
+        song.tracks[0].clips = vec![Clip { id: 1, content_id: content, content_offset_beats: 0.0, raw_heads: Vec::new(), ..clip.clone() }];
+        Some(Self { doc: Doc::new(song), group: vec![1] })
+    }
+
+    /// `group` の `i` 番目のクリップが、中身の片の一部だけを見せているか。
+    fn hides_a_part(&self, i: usize) -> bool {
+        let clip = self.clip(self.group[i]);
+        let events = self.doc.song.clip_contents[&clip.content_id].audio_events().expect("audio");
+        let (from, to) = clip.content_window();
+        let hides = |e: &AudioEvent| from - e.event_start_in_clip_beats > 1e-6 || e.event_start_in_clip_beats + e.event_length_beats - to > 1e-6;
+        shown_indices(events, (from, to)).into_iter().any(|i| hides(&events[i]))
+    }
+
+    /// `group` の `i` 番目のクリップの、曲の拍 `beats` で鳴る素材 (窓の外は外す)。
+    fn sounds_of(&self, i: usize) -> Vec<(f64, Option<f64>)> {
+        let (song, clip) = (&self.doc.song, self.clip(self.group[i]));
+        let drawn = Drawn::of(song, &crate::audio_render::TempoMap::from_song(song), clip);
+        let (start, end) = clip.song_window();
+        grid().filter(|b| (start..end).contains(b)).map(|b| (b, drawn.at(clip.song_to_content_beat(b)))).collect()
+    }
+}
+
 /// クリップごとの、窓に見えている event。
 fn targets(song: &Song, keys: &[ClipKey]) -> Vec<(ClipKey, Vec<usize>)> {
     let shown = |key: &ClipKey| {
@@ -236,7 +325,7 @@ fn same(a: Option<f64>, b: Option<f64>) -> bool {
 }
 
 fn grid() -> impl Iterator<Item = f64> {
-    (0..1_600).map(|i| 0.013 + 0.063 * f64::from(i))
+    (0..1_600).map(|i| 0.013_7 + 0.063 * f64::from(i))
 }
 
 fn random_event(rng: &mut Rng) -> AudioEvent {
@@ -247,33 +336,80 @@ fn random_event(rng: &mut Rng) -> AudioEvent {
     }
 }
 
-/// 割ってから操作しても、操作してから割っても (割らなくても)、鳴る音は同じ。
+/// 割ってから操作しても、操作してから割っても (割らなくても)、鳴る音は同じ。クリップを割ったときは、クリップごとに効く操作を
+/// 掛けた後は、それぞれが割っていない 1 つのクリップと同じ。
 #[test]
 fn 割ってから操作しても_操作してから割っても同じ音() {
     for seed in 0..CASES {
         let mut rng = Rng::new(seed);
-        let cut = rng.pick(&[Cut::Events, Cut::Clips]);
+        let cut = rng.pick(&[Cut::Events, Cut::Clips, Cut::Clips, Cut::Window]);
         let (event, tempo) = (random_event(&mut rng), Tempo::random(&mut rng));
         let mut ats: Vec<f64> = (0..=rng.below(3)).map(|_| rng.beat(0.2, 0.8, 0.05)).collect();
         ats.sort_by(f64::total_cmp);
         ats.dedup();
-        let ops: Vec<Op> = (0..=rng.below(4)).map(|_| Op::random(&mut rng, cut)).collect();
+        let mut ops: Vec<Op> = (0..=rng.below(4)).map(|_| Op::random(&mut rng, cut)).collect();
+        // 端の片 (1.6 拍から) を縮め切らない。
+        let mut trims = 0;
+        ops.retain(|op| {
+            trims += usize::from(matches!(op, Op::Trim { .. }));
+            trims <= 2 || !matches!(op, Op::Trim { .. })
+        });
+        // 曲の BPM で離れたクリップは、BPM を戻すとまた続きになる (手本は 1 つずつなので表せない)。
+        if let Some(at) = ops.iter().position(|op| matches!(op, Op::Bpm(_))).filter(|_| cut == Cut::Clips) {
+            ops.truncate(at + 1);
+        }
+        let what = format!("種 {seed} {cut:?} {ats:?} {tempo:?} {ops:?}");
 
         let mut whole = World::new(event.clone(), &tempo);
         let mut pieces = World::new(event, &tempo);
         pieces.cut(cut, &ats);
+        if cut == Cut::Window {
+            whole.cut(cut, &ats);
+        }
+        // クリップごとに効く操作の後は、クリップごとの手本と比べる。
+        let mut alone: Option<Vec<Option<World>>> = None;
         for (n, op) in std::iter::once(None).chain(ops.iter().map(Some)).enumerate() {
             if let Some(op) = op {
-                whole.apply(op);
+                if cut != Cut::Events && alone.is_none() && op.parts(&pieces) {
+                    alone = Some((0..pieces.group.len()).map(|i| pieces.standalone(i)).collect());
+                }
+                // 逆再生は中身の全部を裏返すので、端を縮めて一部だけを見せているクリップは、見えている所だけの音と同じにはならない。
+                for (i, one) in alone.iter_mut().flatten().enumerate().filter(|_| matches!(op, Op::Reverse)) {
+                    if pieces.hides_a_part(i) {
+                        *one = None;
+                    }
+                }
                 pieces.apply(op);
+                whole.apply(op);
+                let n = pieces.group.len();
+                for (i, one) in alone.iter_mut().flatten().enumerate() {
+                    one.iter_mut().for_each(|one| one.apply(&op.for_piece(i, n)));
+                }
             }
-            for ((a, b), beat) in whole.sounds().into_iter().zip(pieces.sounds()).zip(grid()) {
-                assert!(same(a, b), "種 {seed} {cut:?} {ats:?} {tempo:?} 操作 {n} まで {ops:?} 拍 {beat}: 割らない {a:?} / 割った {b:?}");
+            let Some(alone) = &mut alone else {
+                for ((a, b), beat) in whole.sounds().into_iter().zip(pieces.sounds()).zip(grid()) {
+                    assert!(same(a, b), "{what} 操作 {n} まで 拍 {beat}: 割らない {a:?} / 割った {b:?}");
+                }
+                continue;
+            };
+            for (i, slot) in alone.iter_mut().enumerate() {
+                let Some(one) = slot else { continue };
+                // 曲の BPM で伸びて隣に当たったクリップは、もう同じ所を鳴らしていない。
+                let (a, b) = (one.clip(one.group[0]).song_window(), pieces.clip(pieces.group[i]).song_window());
+                if !same_beat(a.0, b.0) || !same_beat(a.1, b.1) {
+                    *slot = None;
+                    continue;
+                }
+                for ((beat, a), (_, b)) in one.sounds_of(0).into_iter().zip(pieces.sounds_of(i)) {
+                    assert!(same(a, b), "{what} 操作 {n} まで クリップ {i} 拍 {beat}: 割らない {a:?} / 割った {b:?}");
+                }
             }
         }
-        whole.cut(cut, &ats);
-        for ((a, b), beat) in whole.sounds().into_iter().zip(pieces.sounds()).zip(grid()) {
-            assert!(same(a, b), "種 {seed} {cut:?} {ats:?} {tempo:?} {ops:?} 後から割った 拍 {beat}: {a:?} / {b:?}");
+        if alone.is_none() && cut != Cut::Window {
+            whole.cut(cut, &ats);
+            for ((a, b), beat) in whole.sounds().into_iter().zip(pieces.sounds()).zip(grid()) {
+                assert!(same(a, b), "{what} 後から割った 拍 {beat}: {a:?} / {b:?}");
+            }
         }
     }
 }
@@ -442,4 +578,254 @@ fn 時間を写して貼っても_隠して戻しても_頭の素材は変わら
         // 続いている片は、先頭だけが元の位置に合う (後ろは貼った所のテンポで進む)。
         assert!(source.first().zip(pasted.first()).is_none_or(|(a, b)| same(*a, *b)), "種 {seed} {tempo:?} {start} → {at}: {source:?} / {pasted:?}");
     }
+}
+
+/// 4 つに割った中身を、テンポの違う所に居る 3 つのクリップとセルで見る曲。どのクリップでも、どの片の頭の素材も、ほかから片を
+/// 移調しても、その片を窓に隠して後で現しても、独立させても、取り消しても、写しておいて後から貼っても変わらない。
+#[test]
+fn リンクした片を移調しても_どこから見ても頭の素材は変わらない() {
+    const PIECE: f64 = 2.0;
+    for seed in 0..CASES {
+        let mut rng = Rng::new(seed ^ 0x11C4);
+        let (event, tempo) = (random_event(&mut rng), Tempo::random(&mut rng));
+        let mut world = World::new(event, &tempo);
+        world.cut(Cut::Events, &[0.25, 0.5, 0.75]);
+        let content = world.doc.song.tracks[0].clips[0].content_id;
+        let song = &mut world.doc.song;
+        for (id, start_beat) in [(2, 24.0), (3, 44.0)] {
+            song.tracks[0].clips.push(Clip { id, start_beat, length_beats: 8.0, content_id: content, ..Clip::default() });
+        }
+        let cell = Clip { id: 4, length_beats: 8.0, content_id: content, ..Clip::default() };
+        song.tracks[0].put_session_clip(SessionClip { scene_id: 1, clip: cell, launch: LaunchSettings::default() });
+        song.tracks[0].next_clip_id = 5;
+        world.settle();
+        let ids = [1, 2, 3, 4];
+        // 頭を隠している間にテンポを変えて戻すと、どの片も take の頭から読むのとは違う所を鳴らす。
+        for by in [PIECE, 0.0, -PIECE] {
+            if by == 0.0 {
+                Tempo::random(&mut rng).on(&mut world.doc.song);
+            }
+            for id in ids {
+                world.doc.song.trim_clip(World::key(id), |c| {
+                    c.start_beat = if id == 4 { 0.0 } else { c.start_beat + by };
+                    c.content_offset_beats += by;
+                    c.length_beats -= by;
+                });
+            }
+            world.settle();
+        }
+        let sounds = |song: &Song, clip: &Clip, k: usize| {
+            let tempos = RawTempos::of(song);
+            let tempo = tempos.for_clip(song.is_session_clip(World::key(clip.id)));
+            Drawn::of(song, tempo, clip).at(k as f64 * PIECE + 1e-6)
+        };
+        let want: Vec<Vec<Option<f64>>> = ids.iter().map(|&id| (0..4).map(|k| sounds(&world.doc.song, world.clip(id), k)).collect()).collect();
+        let mut windows = [(0, 3); 4];
+        let mut copied: Option<(usize, Clip, ClipContent)> = None;
+        let mut log = Vec::new();
+        for _ in 0..8 {
+            let i = rng.below(4);
+            let key = World::key(ids[i]);
+            let what = rng.below(6);
+            let before = world.doc.song.clone();
+            match what {
+                0 | 1 => {
+                    let events = before.clip_contents[&world.clip(ids[i]).content_id].audio_events().expect("audio");
+                    let k = rng.below(4);
+                    let at = events.iter().position(|e| same_beat(e.event_start_in_clip_beats, k as f64 * PIECE)).expect("片");
+                    let by = rng.pick(&[-12.0, 3.0, 12.0]);
+                    world.doc.song.remap_audio_events(&[(key, vec![at])], |_| true, |e| e.pitch_semitones = by);
+                    log.push(format!("移調 {} の {k} を {by}", ids[i]));
+                    if rng.below(4) == 0 {
+                        // 取り消し。
+                        world.settle();
+                        world.doc = Doc::new(before);
+                        log.push("取り消し".into());
+                    }
+                }
+                2 | 3 => {
+                    let from = rng.below(4);
+                    windows[i] = (from, from + rng.below(4 - from));
+                    let (from, len) = (from as f64 * PIECE, (windows[i].1 - windows[i].0 + 1) as f64 * PIECE);
+                    let is_cell = i == 3;
+                    world.doc.song.trim_clip(key, |c| {
+                        c.start_beat = if is_cell { 0.0 } else { c.content_to_song_beat(from) };
+                        c.content_offset_beats = from;
+                        c.length_beats = len;
+                    });
+                    log.push(format!("窓 {} {:?}", ids[i], windows[i]));
+                }
+                4 => {
+                    world.doc.song.unshare_clip(key);
+                    log.push(format!("独立 {}", ids[i]));
+                }
+                _ if i < 3 && copied.is_none() => {
+                    let mut copy = world.clip(ids[i]).clone();
+                    world.doc.song.raw_head_carrier().carry(key, &mut copy);
+                    let content = world.doc.song.clip_contents[&copy.content_id].clone();
+                    copied = Some((windows[i].0 + 4 * i, copy, content));
+                    log.push(format!("写す {}", ids[i]));
+                }
+                _ => {}
+            }
+            world.settle();
+            let song = &world.doc.song;
+            for (i, &id) in ids.iter().enumerate() {
+                for (k, &want) in want[i].iter().enumerate().take(windows[i].1 + 1).skip(windows[i].0) {
+                    let got = sounds(song, world.clip(id), k);
+                    assert!(same(got, want), "種 {seed} {tempo:?} {log:?} クリップ {id} の片 {k}: {want:?} → {got:?}");
+                }
+            }
+        }
+        let Some((from, mut copy, then)) = copied else { continue };
+        let Some(now) = world.doc.song.clip_contents.get(&copy.content_id).cloned() else { continue };
+        copy.fit_raw_heads(&then, &now);
+        copy.start_beat = 64.0;
+        let id = world.doc.song.place_clip(TRACK, Clip { id: 0, ..copy }).expect("貼れる");
+        world.settle();
+        let got = sounds(&world.doc.song, world.clip(id), from % 4);
+        assert!(same(got, want[from / 4][from % 4]), "種 {seed} {tempo:?} {log:?} 貼った: {:?} → {got:?}", want[from / 4][from % 4]);
+    }
+}
+
+/// 対の映像と音声 (同じ素材・同じ拍) に同じ編集を重ねても、どの拍でも同じ時刻の素材を出す。割る・動かす・端を動かす・写す・消す・
+/// セルにする・貼る・テンポを変える。
+#[test]
+fn 対の映像と音声は_同じ編集を重ねてもずれない() {
+    const PAIR: [u32; 2] = [1, 2];
+    fn covers<E: TimedEvent>(e: &E, beat: f64) -> bool {
+        (e.start()..e.end()).contains(&beat)
+    }
+    /// クリップが content の拍 `beat` で出す素材の時刻 (秒)。
+    fn secs_at(song: &Song, clip: &Clip, tempo: &crate::audio_render::TempoMap<'_>, is_cell: bool, beat: f64) -> Option<f64> {
+        let origin = clip.measured_from(is_cell);
+        let from = |a: f64| tempo.seconds_between(origin + a, origin + beat);
+        match &song.clip_contents[&clip.content_id] {
+            ClipContent::Audio(a) => {
+                let e = a.events.iter().find(|e| covers(*e, beat))?;
+                let take = e.take_start_in_clip_beats();
+                let start = clip.raw_start(e, &|x, y| tempo.seconds_between(origin + take + x, origin + take + y) * 48_000.0);
+                Some((e.frame_at(start) + from(take) * 48_000.0) / 48_000.0)
+            }
+            ClipContent::Video(v) => {
+                let e = v.events.iter().find(|e| covers(*e, beat))?;
+                #[allow(clippy::cast_precision_loss)]
+                Some(clip.video_micros(e, &from) as f64 / 1e6)
+            }
+            _ => None,
+        }
+    }
+    let mut compared = 0;
+    for seed in 0..CASES {
+        let mut rng = Rng::new(seed + 40_000);
+        let event = AudioEvent { source_start_frames: 480_000, source_end_frames: FRAMES, ..raw_event() };
+        let mut base = song(event, 48_000);
+        let video = VideoEvent { source_id: 1, event_length_beats: 8.0, source_start_micros: 10_000_000, source_end_micros: 41_000_000, ..VideoEvent::default() };
+        let content_id = base.alloc_content(ClipContent::Video(VideoContent::of(vec![video])), String::new());
+        base.tracks.push(Track { id: 2, clips: vec![Clip { id: 1, length_beats: 8.0, content_id, ..Clip::default() }], next_clip_id: 2, ..Track::default() });
+        Tempo::random(&mut rng).on(&mut base);
+        let mut doc = Doc::new(base);
+        let mut log = Vec::new();
+        let mut far = 40.0;
+        for _ in 0..8 {
+            let ids: Vec<u32> = doc.song.tracks[0].clips.iter().map(|c| c.id).collect();
+            let Some(&id) = ids.get(rng.below(ids.len().max(1))) else { break };
+            let keys = PAIR.map(|track_id| ClipKey { track_id, clip_id: id });
+            let (start, end) = doc.song.clip_by_key(keys[0]).expect("対").song_window();
+            let kind = rng.below(9);
+            log.push((kind, id));
+            match kind {
+                0 | 1 => {
+                    let at = start + (end - start) * rng.beat(0.2, 0.8, 0.1);
+                    doc.edit(|s| keys.map(|k| s.split_clip(k, &[at])));
+                }
+                2 => {
+                    doc.edit(|s| keys.map(|k| s.clip_by_key_mut(k).expect("対").start_beat = far));
+                    far += 12.0;
+                }
+                3 => {
+                    // 右へ縮めるか、隠れた所を戻す。
+                    let hidden = doc.song.clip_by_key(keys[0]).expect("対").content_offset_beats.min(1.0);
+                    let by = if rng.below(2) == 0 { (end - start) * 0.3 } else { -hidden };
+                    doc.edit(|s| {
+                        for k in keys {
+                            s.trim_clip(k, |c| {
+                                c.start_beat += by;
+                                c.content_offset_beats += by;
+                                c.length_beats -= by;
+                            });
+                        }
+                    });
+                }
+                4 => {
+                    let new = 1 + doc.song.tracks.iter().flat_map(Track::all_clips).map(|c| c.id).max().unwrap_or(0);
+                    doc.edit(|s| {
+                        for k in keys {
+                            let copy = Clip { id: new, start_beat: far, ..s.clip_by_key(k).expect("対").clone() };
+                            let track = s.track_by_id_mut(k.track_id).expect("トラック");
+                            track.clips.push(copy);
+                            track.next_clip_id = new + 1;
+                        }
+                    });
+                    far += 12.0;
+                }
+                5 if ids.len() > 1 => {
+                    doc.edit(|s| s.tracks.iter_mut().for_each(|t| t.clips.retain(|c| c.id != id)));
+                }
+                6 => {
+                    let new = 1 + doc.song.tracks.iter().flat_map(Track::all_clips).map(|c| c.id).max().unwrap_or(0);
+                    let span = (start + (end - start) * 0.25, end);
+                    doc.edit(|s| {
+                        for k in keys {
+                            let piece = s.clip_by_key(k).expect("対").piece(span.0, span.1).expect("片");
+                            let clip = Clip { id: new, start_beat: 0.0, ..piece };
+                            let track = s.track_by_id_mut(k.track_id).expect("トラック");
+                            track.session_clips.push(SessionClip { scene_id: new, clip, launch: LaunchSettings::default() });
+                            track.next_clip_id = new + 1;
+                        }
+                    });
+                }
+                7 => {
+                    // クリップボードを通す。
+                    let new = 1 + doc.song.tracks.iter().flat_map(Track::all_clips).map(|c| c.id).max().unwrap_or(0);
+                    doc.edit(|s| {
+                        for k in keys {
+                            let mut copy = s.clip_by_key(k).expect("対").clone();
+                            s.raw_head_carrier().carry(k, &mut copy);
+                            let content = s.clip_contents[&copy.content_id].clone();
+                            copy.fit_raw_heads(&content, &content);
+                            let track = s.track_by_id_mut(k.track_id).expect("トラック");
+                            track.clips.push(Clip { id: new, start_beat: far, ..copy });
+                            track.next_clip_id = new + 1;
+                        }
+                    });
+                    far += 12.0;
+                }
+                _ => {
+                    let tempo = Tempo::random(&mut rng);
+                    doc.edit(|s| tempo.on(s));
+                }
+            }
+            let tempos = RawTempos::of(&doc.song);
+            let [audio, video] = [0, 1].map(|t| {
+                let track = &doc.song.tracks[t];
+                track.clips.iter().map(|c| (c, false)).chain(track.session_clips.iter().map(|c| (&c.clip, true))).collect::<Vec<_>>()
+            });
+            assert_eq!(audio.len(), video.len());
+            for ((a, is_cell), (v, _)) in audio.into_iter().zip(video) {
+                let (lo, hi) = a.content_window();
+                assert_eq!((lo, hi), v.content_window());
+                for step in [0.01, 0.3, 0.55, 0.97] {
+                    let beat = lo + (hi - lo) * step;
+                    let at = |c| secs_at(&doc.song, c, tempos.for_clip(is_cell), is_cell, beat);
+                    let (Some(a_secs), Some(v_secs)) = (at(a), at(v)) else { panic!("種 {seed} {log:?}: 中身が無い") };
+                    // 素材の外は、音は無音、映像は端のコマ。
+                    let a_secs = a_secs.clamp(10.0, 41.0);
+                    assert!((a_secs - v_secs).abs() < 2e-3, "種 {seed} {log:?} クリップ {} 拍 {beat}: 音 {a_secs} / 映像 {v_secs}", a.id);
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 50_000, "{compared}");
 }

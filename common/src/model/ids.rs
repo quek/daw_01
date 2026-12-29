@@ -152,8 +152,13 @@ impl Song {
                         c.next_point_id = c.next_point_id.max(l.next_point_id);
                     }
                 }
+                ClipContent::Video(c) => {
+                    if let Some(ClipContent::Video(l)) = theirs {
+                        c.next_event_id = c.next_event_id.max(l.next_event_id);
+                    }
+                }
                 // event に安定 id の allocator を持たない種類。
-                ClipContent::Video(_) | ClipContent::Image(_) | ClipContent::Text(_) => {}
+                ClipContent::Image(_) | ClipContent::Text(_) => {}
             }
         }
     }

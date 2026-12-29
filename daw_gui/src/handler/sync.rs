@@ -688,9 +688,11 @@ fn ara_region_placement<'t>(
             .filter(|_| !event.reads_in_real_time())
             .map(|read| (read - event.source_start_frames as f64).max(0.0) / sample_rate);
         let head_secs = by_markers.unwrap_or_else(|| {
-            let raw_rate = sample_rate * common::audio_render::pitch_factor(event.pitch_semitones);
-            let start = clip.raw_start(event, &|a, b| (b - a) * secs_per_beat * raw_rate);
-            (start / raw_rate + event.take_head_beats * secs_per_beat).max(0.0)
+            // ARA には移調を渡さないので、素材は元の速さで進む。take の頭から読む音は、割っても移調しても続きのまま。ほかの音は、
+            // 見えている頭で鳴る素材から。
+            let natural = clip.raw_start(event, &|a, b| (b - a) * secs_per_beat * event.raw_rate(sample_rate as u32)) == 0.0;
+            let start = if natural { 0.0 } else { clip.raw_start(event, &|a, b| (b - a) * secs_per_beat * sample_rate) };
+            (start / sample_rate + event.take_head_beats * secs_per_beat).max(0.0)
         });
         let remaining = event.source_window_frames() as f64 / sample_rate - head_secs;
         (window_start + head_secs, remaining.min(playback_secs).max(0.0))
@@ -758,5 +760,55 @@ mod ara_placement_tests {
         let slower = place(StretchMode::Stretch, 90.0);
         assert!(slower.time_stretch);
         assert!((slower.duration_in_playback_seconds - 4.0).abs() < 1e-9 && (slower.duration_in_modification_seconds - 3.0).abs() < 1e-9);
+    }
+
+    /// 割った片・頭を隠したクリップの region は、移調しても割っても、割って移調する順がどちらでも、同じ素材 (元の速さで 2 秒目) から。
+    #[test]
+    fn 移調した片の_region_も_見えている頭の素材から始まる() {
+        use common::model::{AudioContent, AudioSource, AudioSourcePath, ClipContent, ClipKey, RawHeadsWatch, Track, shown_indices};
+        let first = ClipKey { track_id: 1, clip_id: 1 };
+        let start_song = || {
+            let mut song = Song { bpm: 120.0, ..Song::default() };
+            let path = AudioSourcePath::Absolute("/ara/a.wav".into());
+            song.media.audio_sources.insert(1, AudioSource { path, sample_rate: 48_000, channels: 2, frames: 192_000, original_bpm: None, root_key: None });
+            let event = AudioEvent { id: 1, source_id: 1, event_length_beats: 8.0, source_end_frames: 192_000, stretch_mode: StretchMode::Raw, ..AudioEvent::default() };
+            let content_id = song.alloc_content(ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 }), String::new());
+            let clip = Clip { id: 1, length_beats: 8.0, content_id, ..Clip::default() };
+            song.tracks.push(Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Track::default() });
+            song.settle_raw_heads(&mut RawHeadsWatch::default());
+            song
+        };
+        for semitones in [-12.0_f32, 5.0, 12.0] {
+            let pitch = |song: &mut Song, key: ClipKey| {
+                let clip = song.clip_by_key(key).expect("クリップ");
+                let shown = shown_indices(song.clip_contents[&clip.content_id].audio_events().expect("audio"), clip.content_window());
+                song.remap_audio_events(&[(key, shown)], |_| true, |e| e.pitch_semitones = semitones);
+                song.settle_raw_heads(&mut RawHeadsWatch::default());
+            };
+            for how in ["割って移調", "移調して割る", "頭を隠して移調"] {
+                let mut song = start_song();
+                if how == "移調して割る" {
+                    pitch(&mut song, first);
+                }
+                let key = if how == "頭を隠して移調" {
+                    song.trim_clip(first, |c| (c.start_beat, c.content_offset_beats, c.length_beats) = (4.0, 4.0, 4.0));
+                    first
+                } else {
+                    song.split_clip(first, &[4.0])[1]
+                };
+                song.settle_raw_heads(&mut RawHeadsWatch::default());
+                if how != "移調して割る" {
+                    pitch(&mut song, key);
+                }
+                let clip = song.clip_by_key(key).expect("クリップ");
+                let events = song.clip_contents[&clip.content_id].audio_events().expect("audio");
+                let event = &events[shown_indices(events, clip.content_window())[0]];
+                let map = common::tempo_map::TempoMap::from_song(&song);
+                let region = ara_region_placement(clip, event, 48_000.0, 120.0, &|| &map);
+                // 曲の拍 4 (2 秒) で鳴る、素材の秒。
+                let at = region.start_in_modification_seconds + 2.0 - region.start_in_playback_seconds;
+                assert!((at - 2.0).abs() < 1e-3 && region.duration_in_modification_seconds > 1.9, "{how} {semitones}: {region:?}");
+            }
+        }
     }
 }

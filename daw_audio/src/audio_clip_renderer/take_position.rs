@@ -10,6 +10,8 @@
 
 use common::tempo_map::TempoMap;
 
+use crate::stretch_engine::Voice;
+
 /// 鳴り続けているとみなすずれ (sample)。拍と sample の往復の丸めだけを許す (1 sample 先に居る隣の片は、続きではない)。
 const CONTINUITY_SAMPLES: f64 = 0.5;
 
@@ -27,8 +29,8 @@ const CELL_CONTINUITY_SAMPLES: f64 = 128.0;
 /// 位置をそのまま引き継ぐ (切り口で丸め直さない)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TapeCursor {
-    /// [`super::RenderedEvent::stream_key`] (`u64::MAX` = 空き)。
-    key: u64,
+    /// 鳴らしている発音 (無ければ空き)。
+    voice: Option<Voice>,
     /// 最後に使った buffer の連番 (`ClipRenderState::render_seq`)。
     stamp: u64,
     /// 次に鳴らす所: take 内の拍と、take の頭から鳴らした sample 数。
@@ -92,7 +94,7 @@ impl EngineShare {
 impl TapeCursor {
     /// 空き。
     pub const IDLE: Self = Self {
-        key: u64::MAX,
+        voice: None,
         stamp: u64::MAX,
         next_beat: 0.0,
         next_el: 0,
@@ -227,7 +229,7 @@ impl RawLine {
 /// これから描く区間。
 #[derive(Clone, Copy)]
 pub(super) struct TakeSpan<'a> {
-    pub key: u64,
+    pub voice: Voice,
     /// 区間の頭の take 内の拍。
     pub beat: f64,
     /// 同じ所を、いまのテンポで sample に写した値。
@@ -257,7 +259,7 @@ impl TakeSpan<'_> {
 
 /// この buffer か、直前の buffer で鳴ったか。
 fn is_recent(c: &TapeCursor, stamp: u64) -> bool {
-    c.key != u64::MAX && (c.stamp == stamp || c.stamp == stamp.wrapping_sub(1))
+    c.voice.is_some() && (c.stamp == stamp || c.stamp == stamp.wrapping_sub(1))
 }
 
 /// 重ねて鳴っている同じ発音の、`span` の頭での sample 数と、そこで鳴っているスライス。
@@ -265,7 +267,7 @@ fn beside(cursors: &[TapeCursor], span: &TakeSpan, stamp: u64) -> Option<(u64, O
     let ahead = |c: &TapeCursor| (c.next_beat - span.beat) * span.samples_per_beat;
     let edited = |c: &TapeCursor| span.timeline.as_ref().is_some_and(|t| t.edited_since(c));
     let near = |c: &TapeCursor| is_recent(c, stamp) && ahead(c).abs() <= span.frames as f64 + 1.0;
-    let c = cursors.iter().find(|c| c.key == span.key && near(c) && !edited(c))?;
+    let c = cursors.iter().find(|c| c.voice.is_some_and(|v| v.continues_into(span.voice)) && near(c) && !edited(c))?;
     #[allow(clippy::cast_possible_truncation)]
     let el = c.next_el.checked_add_signed(-(ahead(c).round() as i64))?;
     Some((el, Some(c.slice).filter(|&(i, from)| i != usize::MAX && from <= el)))
@@ -306,7 +308,7 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
     let continues = |c: &TapeCursor| {
         // この buffer で鳴り終えた片の続きなら、同じ拍で測っている。
         let slack = if span.cell && c.stamp != stamp { CELL_CONTINUITY_SAMPLES } else { CONTINUITY_SAMPLES };
-        c.key == span.key
+        c.voice.is_some_and(|v| v.continues_into(span.voice))
             && is_recent(c, stamp)
             && off(c) <= slack
             && !span.timeline.as_ref().is_some_and(|t| t.edited_since(c))
@@ -320,7 +322,7 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
         return Placed { cursor: None, el: start, raw_at: raw.at };
     };
     if !continues(cursor) {
-        *cursor = TapeCursor { key: span.key, next_el: start, raw, native: span.timeline.is_some(), ..TapeCursor::IDLE };
+        *cursor = TapeCursor { voice: Some(span.voice), next_el: start, raw, native: span.timeline.is_some(), ..TapeCursor::IDLE };
         if let Some(slice) = slice {
             // 重なる片と同じスライスの続き。
             (cursor.slice, cursor.last_el, cursor.pos) = (slice, start.wrapping_sub(1), f64::NAN);
@@ -338,6 +340,7 @@ pub(super) fn place_take(cursors: &mut [TapeCursor], span: &TakeSpan, stamp: u64
         (cursor.raw, cursor.last_el) = (raw, u64::MAX);
     }
     let el_start = cursor.next_el;
+    cursor.voice = Some(span.voice);
     cursor.stamp = stamp;
     cursor.next_el = el_start.saturating_add(span.frames as u64);
     cursor.next_beat = span.beat + span.beats;
@@ -354,7 +357,7 @@ mod tests {
     fn 重なりが_1_frame_でも隣の片の位置は取らない() {
         let spb = 24_000.0;
         let span = |el: u64, frames: usize| TakeSpan {
-            key: 1,
+            voice: Voice { key: 1, piece: 1, read: 0.0 },
             beat: el as f64 / spb,
             beat_el: el,
             frames,

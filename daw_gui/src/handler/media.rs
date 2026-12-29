@@ -934,16 +934,14 @@ fn place_video_pair(
 ) -> Option<u32> {
     use common::model::{AudioContent, AudioEvent, ClipContent, VideoContent, VideoEvent};
     let v_content_id = song.alloc_content(
-        ClipContent::Video(VideoContent {
-            events: vec![VideoEvent {
+        ClipContent::Video(VideoContent::of(vec![VideoEvent {
                 source_id: video.source_id,
                 event_start_in_clip_beats: 0.0,
                 event_length_beats: video.length_beats,
                 source_start_micros: 0,
                 source_end_micros: video.duration_micros,
                 ..VideoEvent::default()
-            }],
-        }),
+            }])),
         video.display_name.clone(),
     );
     let video_track = placement
