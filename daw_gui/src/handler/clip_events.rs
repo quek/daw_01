@@ -18,8 +18,8 @@ impl AppData {
     /// `AudioEvent.reversed` を更新 (`docs/plan_audio_clip.md` §3.8)。
     /// audio_editor で event を選択中ならその event、 さもなくば窓に見えている片
     /// (ひと続きは 1 つの take として逆にする、`handler::clip_window`)。
-    pub(crate) fn set_clip_audio_event_reversed(&mut self, target: ClipKey, reversed: bool) {
-        self.mutate_audio_event_mapping_in_clip(target, |e| e.reversed != reversed, |e| e.reversed = reversed);
+    pub(crate) fn set_clip_audio_event_reversed(&mut self, targets: &[ClipKey], reversed: bool) {
+        self.mutate_audio_event_mapping(targets, |e| e.reversed != reversed, |e| e.reversed = reversed);
     }
 
     /// `targets` の clip が **全て** muted なら `true` (空なら `false`)。`q` の
@@ -93,14 +93,16 @@ impl AppData {
     /// 再計算が走る。 Phase 1 で再生に効くのは Raw / Repitch のみ。
     pub(crate) fn set_clip_audio_event_stretch_mode(
         &mut self,
-        target: ClipKey,
+        targets: &[ClipKey],
         mode: common::model::StretchMode,
     ) {
-        self.mutate_audio_event_mapping_in_clip(target, |e| e.stretch_mode != mode, |e| e.stretch_mode = mode);
+        self.mutate_audio_event_mapping(targets, |e| e.stretch_mode != mode, |e| e.stretch_mode = mode);
         // B1 (r.md #8): Slice へ切替時、 onsets 未検出の event に transient 検出を
         // 走らせ slice の trigger 位置を埋める (検出済 / 非 Slice は何もしない)。
         if mode == common::model::StretchMode::Slice {
-            self.detect_onsets_for_clip(target);
+            for &target in targets {
+                self.detect_onsets_for_clip(target);
+            }
         }
     }
 
@@ -229,13 +231,13 @@ impl AppData {
         self.mutate_audio_events_in_clip(target, |e| e.pan = pan);
     }
 
-    pub(crate) fn set_clip_audio_event_pitch_semitones(&mut self, target: ClipKey, semitones: f32) {
+    pub(crate) fn set_clip_audio_event_pitch_semitones(&mut self, targets: &[ClipKey], semitones: f32) {
         // 範囲の SSoT は `common::model::PITCH_SEMITONES_LIMIT`
         // (inspector の range / 貼り付け sanitize も同じ定数を引く)。
         let semitones =
             common::model::clamp_semitones(semitones, common::model::PITCH_SEMITONES_LIMIT);
-        self.mutate_audio_event_mapping_in_clip(
-            target,
+        self.mutate_audio_event_mapping(
+            targets,
             |e| e.pitch_semitones != semitones,
             |e| e.pitch_semitones = semitones,
         );
@@ -281,14 +283,17 @@ impl AppData {
     /// 1 イベント = 1 undo snapshot (is_undoable)、 ここで per-clip setter を
     /// ループする。 各 setter は variant-safe なので種別違いは no-op。
     pub(crate) fn broadcast_discrete_clip_edit(&mut self, targets: &[ClipKey], edit: DiscreteClipEdit) {
+        // 時間写像を変える編集は、全部のクリップを 1 度に。
+        match edit {
+            DiscreteClipEdit::Reversed(v) => return self.set_clip_audio_event_reversed(targets, v),
+            DiscreteClipEdit::StretchMode(m) => return self.set_clip_audio_event_stretch_mode(targets, m),
+            _ => {}
+        }
         for &t in targets {
             match edit {
-                DiscreteClipEdit::Reversed(v) => self.set_clip_audio_event_reversed(t, v),
                 // inspector の "Mute" トグルも clip-level `Clip.muted` に一本化。
                 DiscreteClipEdit::Muted(v) => self.set_clip_muted(t, v),
-                DiscreteClipEdit::StretchMode(m) => {
-                    self.set_clip_audio_event_stretch_mode(t, m);
-                }
+                DiscreteClipEdit::Reversed(_) | DiscreteClipEdit::StretchMode(_) => {}
                 DiscreteClipEdit::FadeCurve(kind, edge, c) => self.edit_clip_fades(t, kind, |f| f.with_curve(edge, c)),
                 DiscreteClipEdit::ImageNativeAspect => self.restore_clip_image_aspect(t),
                 DiscreteClipEdit::ImageFlipH(v) => self.set_clip_image_event_flip_h(t, v),

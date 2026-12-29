@@ -219,7 +219,8 @@ pub fn render_mp4_cancellable(
         Default::default(),
         &mut offscreen,
     );
-    let total_frames = frame_count(layers.window_seconds(end_beat), framerate);
+    let plan = FramePlan::new(layers.window_seconds(end_beat), framerate, cfg.audio_wav_path)?;
+    let total_frames = plan.total();
     let mut scene = Scene::new();
     // Opaque black backdrop — matches the pre-P2 CPU path (= the canvas
     // was cleared to (0,0,0,255) before any blit). Letterboxed video
@@ -227,6 +228,7 @@ pub fn render_mp4_cancellable(
     scene.clear_color = wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
 
     tracing::info!(
+        body_frames = plan.body,
         total_frames,
         out_w,
         out_h,
@@ -243,7 +245,7 @@ pub fn render_mp4_cancellable(
     // worker. So composite+submit(N) ∥ GPU readback(N-1) ∥ worker encode(N-2)
     // overlap — a 3-stage pipeline with the encode worker.
     let mut pending = None;
-    for frame_index in 0..total_frames {
+    for frame_index in 0..plan.body {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             tracing::info!(frame_index, total_frames, "export: cancelled by user");
             cancelled = true;
@@ -280,8 +282,15 @@ pub fn render_mp4_cancellable(
     if !cancelled && let Some(prev) = pending.take() {
         let rgba = offscreen
             .finish_readback(prev)
-            .map_err(|e| export_error(&e, total_frames.saturating_sub(1)))?;
+            .map_err(|e| export_error(&e, plan.body.saturating_sub(1)))?;
         encoder.push(rgba);
+    }
+    for frame_index in plan.body..total_frames {
+        cancelled = cancelled || cancel.load(std::sync::atomic::Ordering::Relaxed);
+        if cancelled || !encoder.repeat_last() {
+            break;
+        }
+        on_progress(frame_index, total_frames);
     }
 
     // Release every cached GPU texture before `offscreen` drops (cancel /
@@ -306,6 +315,32 @@ pub(crate) fn frame_count(window_seconds: f64, framerate: f32) -> u64 {
     (window_seconds * f64::from(framerate)).ceil().max(0.0) as u64
 }
 
+/// 動画に書くコマの数。音は、曲の後の響きが消えるまで続くので、絵は最後のコマを止めて音の終わりまで映す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FramePlan {
+    /// 描くコマ (書き出し窓の分)。
+    pub body: u64,
+    /// その後に、描き直さずに続ける最後のコマ ([`EncoderWorker::repeat_last`])。
+    pub hold: u64,
+}
+
+impl FramePlan {
+    /// `audio_wav` は動画に入れる音 (無ければ窓の分だけ)。
+    pub(crate) fn new(window_seconds: f64, framerate: f32, audio_wav: Option<&Path>) -> Result<Self, String> {
+        let body = frame_count(window_seconds, framerate);
+        let Some(wav) = audio_wav.filter(|_| body > 0) else { return Ok(Self { body, hold: 0 }) };
+        let reader = hound::WavReader::open(wav).map_err(|e| format!("open audio wav {}: {e}", wav.display()))?;
+        // 窓の端をサンプルに丸めた分 (1 サンプル) だけでは延ばさない。
+        let samples = reader.duration().saturating_sub(1);
+        let sound = frame_count(f64::from(samples) / f64::from(reader.spec().sample_rate.max(1)), framerate);
+        Ok(Self { body, hold: sound.saturating_sub(body) })
+    }
+
+    pub(crate) fn total(self) -> u64 {
+        self.body + self.hold
+    }
+}
+
 /// 映像の encode と mux を別スレッドで回す口 (in-process libav: NVENC H.264 + 任意で AAC → mp4、
 /// docs/plan_video_export_libav.md)。フレーム N+1 の合成 / 読み戻しとフレーム N の encode を重ねる。
 /// libav の encoder は `Send` でないので、作るのも持つのも worker 側で、呼び出し側は RGBA と音声を
@@ -324,6 +359,8 @@ pub(crate) struct EncoderWorker {
 
 enum EncCmd {
     Video(Vec<u8>),
+    /// 最後のコマをもう 1 コマ。
+    RepeatVideo,
     Audio(Vec<f32>),
     Finish,
 }
@@ -366,6 +403,11 @@ impl EncoderWorker {
     /// (本当のエラーは [`Self::finish`] が返す)。
     pub(crate) fn push(&self, rgba: Vec<u8>) -> bool {
         self.send(EncCmd::Video(rgba))
+    }
+
+    /// 最後に渡したフレームを、もう 1 フレーム続ける。返り値は [`Self::push`] と同じ。
+    pub(crate) fn repeat_last(&self) -> bool {
+        self.send(EncCmd::RepeatVideo)
     }
 
     fn send(&self, cmd: EncCmd) -> bool {
@@ -439,6 +481,7 @@ fn run_encoder(
     while let Ok(cmd) = rx.recv() {
         match cmd {
             EncCmd::Video(rgba) => encoder.push_video_rgba(&rgba)?,
+            EncCmd::RepeatVideo => encoder.repeat_video()?,
             EncCmd::Audio(samples) => {
                 encoder.push_audio_interleaved(&samples).map_err(|e| format!("push audio: {e}"))?;
             }
@@ -631,16 +674,14 @@ mod tests {
         let cid = song.alloc_content_id();
         song.clip_contents.insert(
             cid,
-            common::model::ClipContent::Video(common::model::VideoContent {
-                events: vec![common::model::VideoEvent {
+            common::model::ClipContent::Video(common::model::VideoContent::of(vec![common::model::VideoEvent {
                     source_id: vsrc_id,
                     event_start_in_clip_beats: 0.0,
                     event_length_beats: 4.0,
                     source_start_micros: 0,
                     source_end_micros: 1_000_000,
                     ..common::model::VideoEvent::default()
-                }],
-            }),
+                }])),
         );
         let track_id = song.alloc_track_id();
         let mut track = crate::app::track_with(|t| {
@@ -910,5 +951,93 @@ mod tests {
         }
     }
 
+    /// 無音の WAV (ステレオ Float32、48 kHz、`samples` サンプル)。
+    fn write_wav(path: &Path, samples: u32) {
+        let spec = hound::WavSpec { channels: 2, sample_rate: 48_000, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let mut wav = hound::WavWriter::create(path, spec).unwrap();
+        for _ in 0..samples * 2 {
+            wav.write_sample(0.0f32).unwrap();
+        }
+        wav.finalize().unwrap();
+    }
 
+    /// mp4 の全コマ (gray) と、映像・音声それぞれの長さ (秒)。
+    fn read_back(ffmpeg: &Path, mp4: &Path, (w, h): (usize, usize)) -> (Vec<Vec<u8>>, f64, f64) {
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new(ffmpeg).args(["-v", "error", "-i"]).arg(mp4).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        };
+        let gray = run(&["-map", "0:v", "-f", "rawvideo", "-pix_fmt", "gray", "-"]);
+        let pcm = run(&["-map", "0:a", "-f", "f32le", "-ac", "1", "-ar", "48000", "-"]);
+        let frames: Vec<Vec<u8>> = gray.chunks_exact(w * h).map(<[u8]>::to_vec).collect();
+        let video_secs = frames.len() as f64 / 30.0;
+        (frames, video_secs, pcm.len() as f64 / 4.0 / 48_000.0)
+    }
+
+    /// 動画は音の終わりまで続き、窓の後は最後のコマのまま止まる。音が窓ちょうどなら延ばさない。
+    #[test]
+    fn the_last_frame_holds_until_the_sound_ends() {
+        let Some(ffmpeg) = locate_ffmpeg() else {
+            eprintln!("{}", skip_reason("render_mp4"));
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (src, wav, out) = (dir.path().join("src.mp4"), dir.path().join("a.wav"), dir.path().join("out.mp4"));
+        // 毎コマ変わる絵。
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:duration=4:rate=30", "-c:v", H264_ENCODER])
+            .args(["-pix_fmt", "yuv420p", "-y"])
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut song = build_one_video_song(src, 320, 240);
+        song.media.video_sources.values_mut().for_each(|s| s.duration_micros = 4_000_000);
+        for content in song.clip_contents.values_mut() {
+            if let common::model::ClipContent::Video(v) = content {
+                v.events[0].source_end_micros = 4_000_000;
+            }
+        }
+        // (範囲, 音のサンプル数, 描くコマ, 止めるコマ)。窓は 60 と 30 コマ。
+        for (range, samples, body, hold) in [
+            (None, 96_000 + 63_000, 60, 40),
+            (None, 96_000, 60, 0),
+            (None, 96_001, 60, 0),
+            (Some((1.0, 3.0)), 48_000 + 24_000, 30, 15),
+        ] {
+            write_wav(&wav, samples);
+            let mut seen = Vec::new();
+            let cfg = RenderConfig::new(&song, &out).with_range_beats(range).with_audio_wav(Some(&wav));
+            let stats = match render_mp4_cancellable(&cfg, &false.into(), &mut |done, total| seen.push((done, total))) {
+                Ok(stats) => stats,
+                Err(e) => {
+                    eprintln!("hold: encoder unavailable ({e}); skipping");
+                    return;
+                }
+            };
+            let what = format!("{range:?} {samples}");
+            assert_eq!(stats.frames_written, body + hold, "{what}");
+            assert!(seen.iter().map(|s| s.0).eq(0..=body + hold), "{what}: 進捗は 1 コマずつ {seen:?}");
+            assert!(seen.iter().all(|s| s.1 == body + hold), "{what}: 進捗の分母");
+
+            let (frames, video, audio) = read_back(&ffmpeg, &out, (320, 240));
+            assert_eq!(frames.len() as u64, body + hold, "{what}");
+            assert!((video - audio).abs() <= 1.0 / 30.0, "{what}: 絵 {video} 秒、音 {audio} 秒");
+            let last = &frames[body as usize - 1];
+            let far = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 24).count();
+            assert!(far(&frames[body as usize - 5], last) > 50, "{what}: 前提: 絵は動いている");
+            for (i, held) in frames.iter().enumerate().skip(body as usize) {
+                assert_eq!(far(held, last), 0, "{what}: コマ {i} は本体の最後のコマのまま");
+            }
+        }
+
+        // 止めている間の中止も効き、途中のファイルを残さない。
+        write_wav(&wav, 96_000 * 5);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let cfg = RenderConfig::new(&song, &out).with_audio_wav(Some(&wav));
+        let stopped = render_mp4_cancellable(&cfg, &cancel, &mut |done, _| cancel.store(done >= 70, std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(stopped.err().as_deref(), Some("export cancelled"));
+        assert!(!out.exists());
+    }
 }

@@ -133,20 +133,6 @@ fn span_frames(s: &WaveSpan, b0: f64, b1: f64) -> Option<(u64, u64)> {
     (f1 > f0).then_some((f0, f1))
 }
 
-/// [`span_frames`] の逆: 音源フレームの範囲 `[f0, f1)` を span `s` が鳴らす event-local 拍の範囲。
-fn span_beats(s: &WaveSpan, f0: u64, f1: u64) -> Option<(f64, f64)> {
-    let (f0, f1) = (f0.max(s.source_start), f1.min(s.source_end));
-    let frames = s.source_end.saturating_sub(s.source_start);
-    if f1 <= f0 || frames == 0 {
-        return None;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let at = |f: u64| (f - s.source_start) as f64 / frames as f64;
-    let beats = s.end_beat - s.start_beat;
-    let (fa, fb) = if s.reversed { (1.0 - at(f1), 1.0 - at(f0)) } else { (at(f0), at(f1)) };
-    Some((s.start_beat + fa * beats, s.start_beat + fb * beats))
-}
-
 /// `records` (`(take, lineage, start_frame)` 昇順) のうち take `take`・系統 `lineage` の区間。RT 安全。
 fn group(records: &[AudioChordBasis], take: u32, lineage: u32) -> &[AudioChordBasis] {
     let lo = records.partition_point(|r| (r.take, r.lineage) < (take, lineage));
@@ -206,7 +192,7 @@ impl SpansBySource {
         Self { spans, order, max_end }
     }
 
-    /// 音源フレームの範囲 `[f0, f1)` に掛かりうる span (掛からないものも混ざる — `span_beats` が落とす)。
+    /// 音源フレームの範囲 `[f0, f1)` に掛かりうる span (掛からないものも混ざる — [`WaveSpan::beats_of`] が落とす)。
     fn touching(&self, f0: u64, f1: u64) -> impl Iterator<Item = &WaveSpan> {
         let hi = self.order.partition_point(|&i| self.spans[i].source_start < f1);
         let lo = self.max_end[..hi].partition_point(|&e| e <= f0);
@@ -274,7 +260,7 @@ impl Song {
             return Vec::new();
         }
         let mut spans = Vec::new();
-        event_wave_spans(event, source.sample_rate, tempo, visible, &mut spans);
+        event_wave_spans(event, source.sample_rate, tempo, visible, clip.raw_anchor(event), &mut spans);
         spans.iter().filter_map(|s| span_frames(s, a - visible, b - visible)).collect()
     }
 
@@ -504,7 +490,7 @@ impl Song {
             return AudioEventBasis { window, placed: Vec::new() };
         };
         let mut spans = Vec::new();
-        event_wave_spans(event, source.sample_rate, tempo, visible, &mut spans);
+        event_wave_spans(event, source.sample_rate, tempo, visible, clip.raw_anchor(event), &mut spans);
         let spans = SpansBySource::new(spans);
         let edges = LineageEdges::of(&self.chords);
         let (lo, hi) = (event.source_start_frames, event.source_end_frames);
@@ -515,7 +501,7 @@ impl Song {
             i += g.len().max(1);
             for r in overlapping(g, lo, hi) {
                 for s in spans.touching(r.start_frame, r.end_frame) {
-                    let Some((b0, b1)) = span_beats(s, r.start_frame, r.end_frame) else { continue };
+                    let Some((b0, b1)) = s.beats_of(r.start_frame, r.end_frame) else { continue };
                     let (b0, b1) = ((b0 + visible).max(window.0), (b1 + visible).min(window.1));
                     // 記録の端は書いたときに箱の端を音源フレームへ丸めた (`span_frames` が外へ広げる) ので、箱の端から
                     // 1 フレーム未満ずれている。同じ系統の箱の端へ戻す — 時間操作で割れた同じ系統の片が隣り合うと、

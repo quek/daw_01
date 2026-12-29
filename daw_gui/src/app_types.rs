@@ -1075,7 +1075,7 @@ pub(crate) struct TempoMapCache {
     /// 一度でも構築したか。 `epoch` の初期値 0 と実際の epoch 0 を区別する。
     pub(crate) built: bool,
     /// テンポカーブがある曲だけ `Some`。
-    pub(crate) map: Option<common::tempo_map::TempoMap>,
+    pub(crate) map: Option<std::rc::Rc<common::tempo_map::TempoMap>>,
 }
 
 /// native file dialog の種別 + 結果消費に必要な context。 dialog は別スレッドで
@@ -1487,13 +1487,6 @@ pub(crate) fn section_default_color(index: usize) -> [f32; 3] {
 /// 秒 → 拍 (一定テンポ `bpm`)。`bpm <= 0` は 0。
 fn secs_to_beats(secs: f64, bpm: f32) -> f64 {
     if bpm <= 0.0 { 0.0 } else { secs * f64::from(bpm) / 60.0 }
-}
-
-pub(crate) fn frames_to_beats(frames: u64, sample_rate: u32, bpm: f32) -> f64 {
-    if sample_rate == 0 {
-        return 0.0;
-    }
-    secs_to_beats(frames as f64 / f64::from(sample_rate), bpm)
 }
 
 /// `docs/plan_video.md`: μs duration → project beats. Used by

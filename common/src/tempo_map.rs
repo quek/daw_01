@@ -15,11 +15,23 @@ use crate::model::Song;
 /// breakpoints (~75 KB) while resolving typical tempo ramps smoothly.
 const STEP_BEATS: f64 = 1.0 / 16.0;
 
+/// 段差のある刻みを、ここまで細かく割る (120 BPM で約 0.12 ms)。
+const MIN_STEP_BEATS: f64 = STEP_BEATS / 256.0;
+
 /// この曲がテンポカーブを持つか (= [`song_beat_to_seconds`] が [`TempoMap`] の
 /// 構築に落ちるか)。 呼び出し側が `TempoMap` を世代キャッシュする判断に使う。
 #[must_use]
 pub fn has_tempo_automation(song: &Song) -> bool {
     crate::automation::has_song_tempo_automation(song)
+}
+
+/// テンポ宛の変調があるか。
+#[must_use]
+pub fn has_tempo_modulation(song: &Song) -> bool {
+    song
+        .song_mod_routings
+        .iter()
+        .any(|r| r.enabled && r.target == crate::model::AutomationTarget::SongTempo)
 }
 
 /// Song beat → song 秒の便宜関数。 `SongTempo` automation lane があれば
@@ -38,17 +50,38 @@ pub fn song_beat_to_seconds(song: &Song, beat: f64) -> f64 {
 
 /// Beat→seconds lookup table for one song's tempo curve.
 pub struct TempoMap {
-    /// Cumulative elapsed seconds at breakpoint `i` (= beat `i * STEP_BEATS`).
-    /// `secs[0] == 0.0`, strictly increasing (bpm is clamped ≥ 1).
-    secs: Vec<f64>,
+    /// `(拍, 曲頭からの秒数)`。頭は `(0, 0)` で、どちらも増え続ける (bpm is clamped ≥ 1)。刻みは [`STEP_BEATS`] で、テンポが
+    /// 段で変わる所だけ細かい。
+    marks: Vec<(f64, f64)>,
     /// bpm at/after the table end, used to extrapolate beyond it.
     tail_bpm: f64,
     /// 曲がテンポカーブを持つか ([`Self::is_automated`])。
     automated: bool,
-    /// テンポが動く曲か ([`Self::varies`])。
-    varies: bool,
+    /// テンポ宛の変調があるか ([`Self::is_modulated`])。
+    modulated: bool,
     /// 1 拍の秒数の最大 (= 曲で一番遅いテンポ、[`Self::max_seconds_per_beat`])。
     max_secs_per_beat: f64,
+}
+
+/// 表の隣り合う 2 点の間の、1 拍の秒数。
+fn secs_per_beat(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (b.1 - a.1) / (b.0 - a.0)
+}
+
+/// `(拍, bpm)` の `head` から `tail` までを積分して `marks` へ足す。真ん中の bpm が両端の平均から外れる (= 段差がある) なら、
+/// 半分ずつにする。
+fn integrate(at: &impl Fn(f64) -> f64, head: (f64, f64), tail: (f64, f64), marks: &mut Vec<(f64, f64)>) {
+    let beat = (head.0 + tail.0) * 0.5;
+    // 中点則 (真ん中の bpm) で積分精度を上げる (左 Riemann は ramp で系統誤差が出る)。 テンポは [1, 1000] clamp 済
+    // → 0 除算なし。
+    let bpm = at(beat);
+    if tail.0 - head.0 > MIN_STEP_BEATS && (bpm - (head.1 + tail.1) * 0.5).abs() > bpm * 0.01 {
+        integrate(at, head, (beat, bpm), marks);
+        integrate(at, (beat, bpm), tail, marks);
+        return;
+    }
+    let secs = marks.last().map_or(0.0, |m| m.1);
+    marks.push((tail.0, secs + (tail.0 - head.0) * 60.0 / bpm));
 }
 
 impl TempoMap {
@@ -68,34 +101,26 @@ impl TempoMap {
             .max(curve_end)
             .clamp(1.0, crate::timing::MAX_SONG_BEATS);
         let steps = (end_beat / STEP_BEATS).ceil() as usize;
-        let mut secs = Vec::with_capacity(steps + 1);
-        secs.push(0.0);
-        let mut s = 0.0_f64;
-        let mut beat = 0.0_f64;
+        let mut marks = Vec::with_capacity(steps + 1);
+        marks.push((0.0, 0.0));
         // 刻みごとに song_lanes と clip 列を探さない (1 度引いて使い回す)。
         let curve = SongTempoCurve::of(song);
-        for _ in 0..steps {
-            // 中点則 (segment 中央の bpm) で積分精度を上げる (左 Riemann は ramp で
-            // 系統誤差が出る)。 テンポは [1, 1000] clamp 済 → 0 除算なし。
-            let bpm = f64::from(curve.at(beat + STEP_BEATS * 0.5));
-            s += STEP_BEATS * 60.0 / bpm;
-            secs.push(s);
-            beat += STEP_BEATS;
+        let at = |beat: f64| f64::from(curve.at(beat));
+        let mut head = at(0.0);
+        for i in 0..steps {
+            let end = (i + 1) as f64 * STEP_BEATS;
+            let tail = at(end);
+            integrate(&at, (i as f64 * STEP_BEATS, head), (end, tail), &mut marks);
+            head = tail;
         }
         let tail_bpm = f64::from(curve.at(end_beat));
         let automated = curve.is_automated();
-        let modulated = song
-            .song_mod_routings
-            .iter()
-            .any(|r| r.enabled && r.target == crate::model::AutomationTarget::SongTempo);
-        let max_secs_per_beat = secs
-            .windows(2)
-            .map(|w| (w[1] - w[0]) / STEP_BEATS)
-            .fold(60.0 / tail_bpm, f64::max);
-        Self { secs, tail_bpm, automated, varies: automated || modulated, max_secs_per_beat }
+        let modulated = has_tempo_modulation(song);
+        let max_secs_per_beat = marks.windows(2).map(|w| secs_per_beat(w[0], w[1])).fold(60.0 / tail_bpm, f64::max);
+        Self { marks, tail_bpm, automated, modulated, max_secs_per_beat }
     }
 
-    /// 1 拍の秒数の最大 (曲で一番遅いテンポでの 1 拍。表の刻み = 1/16 拍の平均で見る)。
+    /// 1 拍の秒数の最大 (曲で一番遅いテンポでの 1 拍)。
     /// 「1 拍あたり何サンプルまでありうるか」 の上限を出すのに使う (アレンジの拡大上限)。
     #[must_use]
     pub fn max_seconds_per_beat(&self) -> f64 {
@@ -109,19 +134,38 @@ impl TempoMap {
     }
 
     /// 元の曲のテンポが動くか (テンポカーブかテンポ宛の変調がある)。動く曲では、表の拍と鳴っている拍が
-    /// 一致するとは限らない (表は変調を含まず、1/16 拍より細かい段差も丸める)。
+    /// 一致するとは限らない (表は変調を含まない)。
     #[must_use]
     pub fn varies(&self) -> bool {
-        self.varies
+        self.automated || self.modulated
+    }
+
+    /// 元の曲がテンポ宛の変調を持つか。鳴っているテンポは、この表からは分からない。
+    #[must_use]
+    pub fn is_modulated(&self) -> bool {
+        self.modulated
+    }
+
+    /// 曲を通してテンポが変わらなければ、その値。
+    #[must_use]
+    pub fn steady_bpm(&self) -> Option<f64> {
+        let steady = |w: &[(f64, f64)]| (secs_per_beat(w[0], w[1]) * self.tail_bpm / 60.0 - 1.0).abs() < 1e-6;
+        self.marks.windows(2).all(steady).then_some(self.tail_bpm)
+    }
+
+    /// 拍 `from` と `to` の間にある表の点 (拍、昇順)。点と点の間のテンポは一定とみなせる。
+    pub fn marks_between(&self, from: f64, to: f64) -> impl Iterator<Item = f64> + '_ {
+        let first = self.marks.partition_point(|m| m.0 <= from);
+        self.marks[first..].iter().map(|m| m.0).take_while(move |beat| *beat < to)
     }
 
     /// 先頭の刻みのテンポでの 1 拍の秒数 (曲頭より前へ外挿する)。
     fn head_secs_per_beat(&self) -> f64 {
-        self.secs.get(1).map_or(60.0 / self.tail_bpm, |s| s / STEP_BEATS)
+        self.marks.get(1).map_or(60.0 / self.tail_bpm, |m| m.1 / m.0)
     }
 
-    fn last_beat(&self) -> f64 {
-        (self.secs.len() - 1) as f64 * STEP_BEATS
+    fn last(&self) -> (f64, f64) {
+        self.marks.last().copied().unwrap_or_default()
     }
 
     /// Song beat → elapsed seconds from beat 0 (tempo-integrated). 曲頭より前の拍 (頭を切って曲頭へ寄せたクリップの、
@@ -131,18 +175,22 @@ impl TempoMap {
         if beat <= 0.0 {
             return beat * self.head_secs_per_beat();
         }
-        let idx_f = beat / STEP_BEATS;
-        // 巨大な拍では `as usize` が usize::MAX に飽和する。`i + 1` と書くと溢れて panic する
-        // (`secs` は必ず 1 要素以上ある)。
-        let i = idx_f.floor() as usize;
-        if i < self.secs.len() - 1 {
-            let frac = idx_f - i as f64;
-            self.secs[i] + (self.secs[i + 1] - self.secs[i]) * frac
-        } else {
+        let i = self.marks.partition_point(|m| m.0 <= beat);
+        match (self.marks.get(i.wrapping_sub(1)), self.marks.get(i)) {
+            (Some(&a), Some(&b)) => a.1 + (beat - a.0) * secs_per_beat(a, b),
             // 表外: 末尾から tail_bpm で外挿。
-            let last = *self.secs.last().unwrap_or(&0.0);
-            last + (beat - self.last_beat()) * 60.0 / self.tail_bpm
+            _ => {
+                let last = self.last();
+                last.1 + (beat - last.0) * 60.0 / self.tail_bpm
+            }
         }
+    }
+
+    /// 拍 `from` から `to` まで鳴らしたときに流れる秒数。元の速さで鳴る音 (Raw・スライスの中身) が素材をどれだけ進むかは、再生・波形の
+    /// 描画・詰め直しのどれも、これで決める。
+    #[must_use]
+    pub fn seconds_between(&self, from: f64, to: f64) -> f64 {
+        self.beat_to_seconds(to) - self.beat_to_seconds(from)
     }
 
     /// Elapsed seconds → song beat (inverse of [`beat_to_seconds`]).
@@ -151,17 +199,16 @@ impl TempoMap {
         if seconds <= 0.0 {
             return seconds / self.head_secs_per_beat();
         }
-        let last = *self.secs.last().unwrap_or(&0.0);
-        if seconds >= last {
+        // 秒は単調増加。 seconds を含む区間を二分探索。
+        let i = self.marks.partition_point(|m| m.1 <= seconds);
+        match (self.marks.get(i.wrapping_sub(1)), self.marks.get(i)) {
+            (Some(&a), Some(&b)) => a.0 + (seconds - a.1) / secs_per_beat(a, b),
             // 表外: tail_bpm で外挿。
-            return self.last_beat() + (seconds - last) * self.tail_bpm / 60.0;
+            _ => {
+                let last = self.last();
+                last.0 + (seconds - last.1) * self.tail_bpm / 60.0
+            }
         }
-        // secs は単調増加。 seconds を含むセル [i-1, i] を二分探索。
-        let i = self.secs.partition_point(|&s| s <= seconds).max(1);
-        let lo = self.secs[i - 1];
-        let hi = self.secs[i];
-        let frac = if hi > lo { (seconds - lo) / (hi - lo) } else { 0.0 };
-        ((i - 1) as f64 + frac) * STEP_BEATS
     }
 
     /// Song beat → output sample index at `sample_rate`.
@@ -252,8 +299,6 @@ mod tests {
     }
 
     /// 表はクリップの終端と、曲末より先へ伸びたテンポカーブの終端まで積分する (音声の書き出しと同じ尺になる)。
-    /// 許容差は 10 ms: 2 つの積分は刻みと公式が違い、このランプの 200 拍で約 4 ms 離れる
-    /// (表がカーブの途中で切れて外挿に落ちると 14 秒離れる)。
     #[test]
     fn table_covers_clips_and_tempo_curve_beyond_length_beats() {
         let mut song = ramp_song(120.0, 60.0, 200.0);
@@ -263,10 +308,28 @@ mod tests {
             ..Default::default()
         });
         let map = TempoMap::from_song(&song);
-        for beat in [64.0, 100.0, 200.0] {
-            let table = map.beat_to_samples(beat, 48_000) as f64;
-            let integrated = crate::automation::beats_to_samples(&song, 48_000, beat) as f64;
-            assert!((table - integrated).abs() < 480.0, "beat {beat}: table {table} / integrated {integrated}");
+        for beat in [64.0_f64, 100.0, 200.0] {
+            // ∫ 60 / (120 - 0.3 b) db。
+            let want = 200.0 * (120.0 / (120.0 - 0.3 * beat)).ln();
+            assert!((map.beat_to_seconds(beat) - want).abs() < 1e-3, "beat {beat}: {} / {want}", map.beat_to_seconds(beat));
+        }
+    }
+
+    /// 段差は、拍の格子に無い所でもその拍で変わる。
+    #[test]
+    fn a_step_off_the_grid_changes_the_tempo_at_its_beat() {
+        let mut song = ramp_song(60.0, 120.0, 5.3);
+        song.length_beats = 16.0;
+        song.song_lanes[0].clips[0].length_beats = 16.0;
+        for content in song.clip_contents.values_mut() {
+            if let ClipContent::Automation(a) = content {
+                a.points[1].curve = AutomationCurve::Hold;
+            }
+        }
+        let m = TempoMap::from_song(&song);
+        for (beat, want) in [(5.27, 5.27), (5.3, 5.3), (5.31, 5.305), (9.3, 7.3)] {
+            assert!((m.beat_to_seconds(beat) - want).abs() < 2e-4, "{beat}: {}", m.beat_to_seconds(beat));
+            assert!((m.seconds_to_beat(want) - beat).abs() < 4e-4, "{beat}: {}", m.seconds_to_beat(want));
         }
     }
 

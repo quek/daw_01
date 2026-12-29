@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::{AudioContent, AudioEvent, BEAT_EPS, ClipContent, ContentId, StretchMode, TakeOrigin, TimedEvent};
+use super::{AudioContent, AudioEvent, BEAT_EPS, ClipContent, ContentId, SourceReach, StretchMode, TakeOrigin, TimedEvent};
 
 /// [`AudioEvent::take_origins`] を何段まで覚えるか。 写した元がどこにも状態を残していなくても、さらにその元から
 /// 写せるように祖先を持つ (元の content が消えても辿れる)。
@@ -30,6 +30,19 @@ impl ClipContent {
         copy.record_copied_from(project_id, content);
         copy
     }
+}
+
+/// 元の速さで読む event が、いま鳴っている所 ([`AudioEvent::lay_on_beats`])。拍は take の頭から。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RawReading {
+    /// take の頭で読む素材の位置 ([`super::Clip::raw_start`])。
+    pub start: f64,
+    /// クリップに見えている区間。
+    pub shown: (f64, f64),
+    /// 替えた後に、移調が素材の並びの速さに掛かる倍率 ([`AudioEvent::pitch_speed`])。
+    pub speed_after: f64,
+    /// 読む向きが変わるか。
+    pub turns: bool,
 }
 
 impl AudioEvent {
@@ -83,8 +96,8 @@ impl AudioEvent {
     /// クリップの time-stretch (Shift+端 drag) を 1 event に掛ける: 見えている窓と fade と take の軸を同じ倍率 `factor` で
     /// 伸縮して ([`Self::scale_beats`])、Raw (= 時間操作しない定義) はピッチ保持の Stretch へ昇格する (既に
     /// Repitch / Stretch / Slice なら維持)。 **source 窓は固定** = これが stretch の本質。 確定
-    /// ([`super::Song::stretch_clip`]) とゴースト (`content_build`) が同じこれを通る (写経すると伸縮した中身とゴーストが
-    /// 食い違う)。
+    /// ([`super::Song::stretch_clip`]) とゴースト (`content_build`) が同じ [`super::Song::stretched_content`] からこれを通る
+    /// (写経すると伸縮した中身とゴーストが食い違う)。
     pub fn apply_time_stretch(&mut self, factor: f64) {
         self.scale_beats(factor);
         if self.stretch_mode == StretchMode::Raw {
@@ -106,9 +119,18 @@ impl AudioEvent {
         }
     }
 
+    /// 移調が、素材の並ぶ速さに掛かる倍率 (長さを保って移調する Stretch と、切れ目の並びが移調で変わらない Slice は 1)。
+    #[must_use]
+    pub(super) fn pitch_speed(&self) -> f64 {
+        if self.reads_in_real_time() || self.stretch_mode == StretchMode::Repitch {
+            crate::audio_render::pitch_factor(self.pitch_semitones)
+        } else {
+            1.0
+        }
+    }
+
     /// take を **見えている窓だけに詰め直す** (take の頭 / 尻を 0 にし、時間写像の起点を窓の頭へ移す)。
-    /// `native_fpb` は source を native rate で読む 1 拍あたりの frame (Raw / slice 本体の読み速度、
-    /// `source_sr * 60 / bpm`)。
+    /// `native_fpb` は source を native rate で読む 1 拍あたりの frame (slice 本体の読み速度、`source_sr * 60 / bpm`)。
     ///
     /// 分割の片は take (分割する前の event) の写像をそのまま使うので、写像の起点は片の外 (take の頭) に
     /// ある。 そのまま **移調 / 逆再生 / 伸縮 mode** を変えると、効き始めが take の頭になり、片の見えている
@@ -116,22 +138,77 @@ impl AudioEvent {
     /// 片自身の頭を起点に効く (分割していない event に掛けたのと同じ)。 見えている窓の source 区間は
     /// 今の写像で求める (その mode が窓の頭と尻で読んでいる位置) ので、詰め直した直後の音は変わらない
     /// (テンポ曲線や stretch した slice の途中などの近似を除く — 直後に写像そのものを変える前提の操作)。
+    /// 元の速さで読む event は [`Self::lay_on_beats`]。
     pub fn rebase_take(&mut self, native_fpb: f64) {
-        if self.take_head_beats == 0.0 && self.take_tail_beats == 0.0 {
+        // 素材の足りない分 (負の頭と尻) はそのまま残し、隠れている分だけを無くす。
+        let (lead, trail) = (self.take_head_beats.min(0.0), self.take_tail_beats.min(0.0));
+        if self.take_head_beats <= 0.0 && self.take_tail_beats <= 0.0 {
             return;
         }
-        let head = self.take_head_beats;
-        let window = self.source_window_frames();
         #[allow(clippy::cast_precision_loss)]
-        let win = window as f64;
+        let win = self.source_window_frames() as f64;
+        let (head, end) = (self.take_head_beats - lead, self.take_head_beats + self.event_length_beats + trail);
         let p0 = self.read_pos_at(head, native_fpb).clamp(0.0, win);
-        let p1 = self.read_pos_at(head + self.event_length_beats, native_fpb).clamp(p0, win);
+        let p1 = self.read_pos_at(end, native_fpb).clamp(p0, win);
+        self.take_head_beats = head;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let (shift, end) = (p0.round() as u64, (p1.round() as u64).min(window));
-        let new_window = end.saturating_sub(shift).max(1).min(window.saturating_sub(shift).max(1));
-        let (old_start, old_window) = (self.source_start_frames, window);
+        self.take_window(p0.round() as u64, p1.round() as u64);
+        (self.take_head_beats, self.take_tail_beats) = (lead, trail);
+    }
+
+    /// 元の速さで読む event の、逆再生と、拍で読む所の決まる mode への切り替えの前に、いま鳴っている所を take の写像に写す
+    /// ([`Self::rebase_take`] の対)。クリップに見えている頭の素材は変わらない。`native(a, b)` は、take の頭からの拍 `a` から `b` までに
+    /// 元の速さで進む frame。
+    ///
+    /// 伸縮率は、見えている所の平均の元の速さ (移調は、その上に掛かる)。先の素材は隠れた尻に残し、素材の足りない所は、縮めて埋めずに
+    /// 無音のまま残す (take の頭と尻が負になるのはここだけ、[`AudioEvent::take_head_beats`])。
+    pub(super) fn lay_on_beats(&mut self, native: &dyn Fn(f64, f64) -> f64, raw: &RawReading) {
+        let (head, len) = (self.take_head_beats, self.event_length_beats);
+        #[allow(clippy::cast_precision_loss)]
+        let win = self.source_window_frames() as f64;
+        let (from, to) = raw.shown;
+        let per_beat = if to - from > BEAT_EPS { native(from, to) / (to - from) } else { native(0.0, 1.0) };
+        // event の頭がクリップの外に隠れていても、見えている頭の素材は変わらない。
+        let p0 = raw.start + native(0.0, from) * self.pitch_speed() - per_beat * raw.speed_after * (from - head);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let start = p0.round().clamp(0.0, (win - 1.0).max(0.0)) as u64;
+        #[allow(clippy::cast_precision_loss)]
+        let missing = p0 - start as f64;
+        let lead = if missing.abs() > 1.0 { missing / (per_beat * raw.speed_after) } else { 0.0 };
+        #[allow(clippy::cast_precision_loss)]
+        let end = start as f64 + per_beat * (len + lead);
+        // 逆再生は窓の尻から読むので、鳴っていた所まで。
+        #[allow(clippy::cast_precision_loss)]
+        let reach = if raw.turns { start as f64 + per_beat * raw.speed_after.max(1.0) * (len + lead) } else { win };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        self.take_window(start, reach.round().clamp(1.0, win.max(1.0)) as u64);
+        #[allow(clippy::cast_precision_loss)]
+        let over = (start + self.source_window_frames()) as f64 - end;
+        let trail = if over.abs() > 1.0 { over / per_beat } else { 0.0 };
+        if lead.is_finite() && trail.is_finite() {
+            self.take_head_beats = lead;
+            self.beat_markers.iter_mut().for_each(|m| m.locked_beat += lead);
+        }
+        self.take_tail_beats = if trail.is_finite() { trail } else { 0.0 };
+    }
+
+    /// 見えている頭を take の頭にする: 頭が `head` (絶対位置の frame) から読み始める。尻と、素材の終わりは動かさない (元の速さで
+    /// 読む event の移調の前に。伸縮率は使わないので、窓と拍の比は変わってよい)。
+    pub(super) fn own_head(&mut self, head: f64) {
+        #[allow(clippy::cast_precision_loss)]
+        let win = self.source_window_frames() as f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let shift = self.pos_of(head).clamp(0.0, win).round() as u64;
+        self.take_window(shift, self.source_window_frames());
+    }
+
+    /// source 窓を、いまの窓の中の `[shift, end)` (読む向きの frame) に詰め、見えている頭を take の頭にする。
+    fn take_window(&mut self, shift: u64, end: u64) {
+        let head = self.take_head_beats;
+        let (old_start, old_window) = (self.source_start_frames, self.source_window_frames());
+        let new_window = end.min(old_window).saturating_sub(shift).max(1).min(old_window.saturating_sub(shift).max(1));
         if self.reversed {
-            // 逆再生の読み位置 p は frame `窓の頭 + 窓 − 1 − p`。 窓の中の [p0, p1) は source の尻側。
+            // 逆再生の読み位置 p は frame `窓の頭 + 窓 − 1 − p`。 窓の中の [shift, end) は source の尻側。
             self.source_start_frames = old_start + old_window.saturating_sub(shift + new_window);
         } else {
             self.source_start_frames = old_start + shift;
@@ -148,7 +225,11 @@ impl AudioEvent {
             }
         }
         self.take_head_beats = 0.0;
-        self.take_tail_beats = 0.0;
+    }
+
+    /// 拍で読む所が決まる event が、take の拍 `beat` で鳴らしている素材の位置 (絶対位置の frame)。
+    pub(super) fn frame_sounding_at(&self, beat: f64, native_fpb: f64) -> f64 {
+        self.frame_at(self.read_pos_at(beat, native_fpb))
     }
 
     /// take-local 拍 `beat` でこの event が読んでいる source 位置 (読み位置 = source 窓の頭から、
@@ -204,47 +285,47 @@ impl AudioEvent {
     /// 見えている末尾の **先で鳴らせる素材** の拍: take の隠れている尻と、take を同じ伸縮率のまま source の
     /// 残り (ファイルの末尾 `file_frames` まで) へ伸ばせる分。 クロスフェードの張り出しの上限。
     #[must_use]
-    pub fn room_after(&self, fallback_fpb: f64, file_frames: u64) -> f64 {
+    pub fn room_after(&self, reach: &SourceReach<'_>) -> f64 {
         let spare = if self.reversed {
             self.source_start_frames
         } else {
-            file_frames.saturating_sub(self.source_end_frames)
+            reach.file_frames.saturating_sub(self.source_end_frames)
         };
-        self.take_tail_beats.max(0.0) + frames_as_beats(spare, self.take_frames_per_beat(fallback_fpb))
+        self.take_tail_beats.max(0.0) + reach.room(self, true, spare)
     }
 
     /// 見えている先頭の **手前で鳴らせる素材** の拍 ([`Self::room_after`] の対)。
     #[must_use]
-    pub fn room_before(&self, fallback_fpb: f64, file_frames: u64) -> f64 {
+    pub fn room_before(&self, reach: &SourceReach<'_>) -> f64 {
         let spare = if self.reversed {
-            file_frames.saturating_sub(self.source_end_frames)
+            reach.file_frames.saturating_sub(self.source_end_frames)
         } else {
             self.source_start_frames
         };
-        self.take_head_beats.max(0.0) + frames_as_beats(spare, self.take_frames_per_beat(fallback_fpb))
+        self.take_head_beats.max(0.0) + reach.room(self, false, spare)
     }
 
     /// take の隠れている尻を少なくとも `beats` 拍にする (足りない分だけ take を source の残りへ伸ばす。
     /// 見えている音は 1 frame も動かない)。
-    pub fn reserve_take_tail(&mut self, beats: f64, fallback_fpb: f64, file_frames: u64) {
+    pub fn reserve_take_tail(&mut self, beats: f64, reach: &SourceReach<'_>) {
         let short = beats - self.take_tail_beats;
         if short > 0.0 {
-            self.extend_take_tail(short, fallback_fpb, file_frames);
+            self.extend_take_tail(short, reach);
         }
     }
 
     /// take の隠れている頭を少なくとも `beats` 拍にする ([`Self::reserve_take_tail`] の対)。
-    pub fn reserve_take_head(&mut self, beats: f64, fallback_fpb: f64, file_frames: u64) {
+    pub fn reserve_take_head(&mut self, beats: f64, reach: &SourceReach<'_>) {
         let short = beats - self.take_head_beats;
         if short > 0.0 {
-            self.extend_take_head(short, fallback_fpb, file_frames);
+            self.extend_take_head(short, reach);
         }
     }
 
     /// 左端 trim: `delta` > 0 で内側へ縮め、< 0 で外へ伸ばす。 **窓を動かすだけ** で、見えている音は
     /// 1 frame も動かない。 take の頭より外へ伸ばすときは take を source の手前へ伸ばす (ファイルの
     /// 先頭 `file_frames` まで)。 長さは `min_len` を、開始拍は `leftmost` ([`super::Clip::leftmost_beat`]) を下回らない。
-    pub fn trim_left(&mut self, delta: f64, fallback_fpb: f64, file_frames: u64, min_len: f64, leftmost: f64) {
+    pub fn trim_left(&mut self, delta: f64, reach: &SourceReach<'_>, min_len: f64, leftmost: f64) {
         let mut d = delta
             .min((self.event_length_beats - min_len).max(0.0))
             .max((leftmost - self.event_start_in_clip_beats).min(0.0));
@@ -252,7 +333,7 @@ impl AudioEvent {
             return;
         }
         if d < 0.0 && self.take_head_beats + d < 0.0 {
-            self.extend_take_head(-(self.take_head_beats + d), fallback_fpb, file_frames);
+            self.extend_take_head(-(self.take_head_beats + d), reach);
             d = d.max(-self.take_head_beats.max(0.0));
         }
         self.event_start_in_clip_beats += d;
@@ -261,34 +342,39 @@ impl AudioEvent {
     }
 
     /// 右端 trim: `delta` > 0 で外へ伸ばし、< 0 で内側へ縮める ([`Self::trim_left`] の対)。
-    pub fn trim_right(&mut self, delta: f64, fallback_fpb: f64, file_frames: u64, min_len: f64) {
+    pub fn trim_right(&mut self, delta: f64, reach: &SourceReach<'_>, min_len: f64) {
         let mut d = delta.max(-(self.event_length_beats - min_len).max(0.0));
         if !d.is_finite() {
             return;
         }
         if d > 0.0 && self.take_tail_beats - d < 0.0 {
-            self.extend_take_tail(d - self.take_tail_beats, fallback_fpb, file_frames);
+            self.extend_take_tail(d - self.take_tail_beats, reach);
             d = d.min(self.take_tail_beats.max(0.0));
         }
         self.event_length_beats += d;
         self.take_tail_beats -= d;
     }
 
-    /// take を頭の側へ `beats` 拍伸ばす (見えている音は動かさない)。 伸ばせた拍を返す。
-    ///
-    /// 伸縮率 (take の 1 拍あたりの frame) を保ったまま source 窓を広げ、source 窓の頭を起点に持つ
-    /// 量 (slice の onset) と、take の頭を起点に持つ量 (warp marker の拍) を同じだけずらす。 逆再生は
-    /// take の頭が source 窓の **末尾** 側にあるので、末尾を伸ばす。
-    fn extend_take_head(&mut self, beats: f64, fallback_fpb: f64, file_frames: u64) -> f64 {
-        let rate = self.take_frames_per_beat(fallback_fpb);
-        let available = if self.reversed {
-            file_frames.saturating_sub(self.source_end_frames)
-        } else {
-            self.source_start_frames
-        };
-        let Some((frames, granted)) = take_extension(beats, rate, available) else {
-            return 0.0;
-        };
+    /// take を頭の側へ `beats` 拍伸ばす (見えている音は動かさない)。 伸縮率 (take の 1 拍あたりの frame。元の速さで読む event は、
+    /// その場のテンポと移調の速さ) を保ったまま source 窓を広げる。
+    fn extend_take_head(&mut self, beats: f64, reach: &SourceReach<'_>) {
+        let spare = if self.reversed { reach.file_frames.saturating_sub(self.source_end_frames) } else { self.source_start_frames };
+        if let Some((frames, granted)) = reach.extension(self, false, beats, spare) {
+            self.grow_take_head(frames, granted);
+        }
+    }
+
+    /// take を尻の側へ `beats` 拍伸ばす ([`Self::extend_take_head`] の対)。
+    fn extend_take_tail(&mut self, beats: f64, reach: &SourceReach<'_>) {
+        let spare = if self.reversed { self.source_start_frames } else { reach.file_frames.saturating_sub(self.source_end_frames) };
+        if let Some((frames, granted)) = reach.extension(self, true, beats, spare) {
+            self.grow_take_tail(frames, granted);
+        }
+    }
+
+    /// take の頭に `beats` 拍 (`frames` frame) を足し、source 窓の頭を起点に持つ量 (slice の onset) と、take の頭を起点に持つ量
+    /// (warp marker の拍) を同じだけずらす。 逆再生は take の頭が source 窓の **末尾** 側にあるので、末尾を伸ばす。
+    fn grow_take_head(&mut self, frames: u64, beats: f64) {
         if self.reversed {
             self.source_end_frames += frames;
             // 逆再生の読み位置 = 窓の頭 + (窓 − 1 − u)、u = marker の frame − 窓の頭。 窓が伸びた分だけ
@@ -313,23 +399,13 @@ impl AudioEvent {
             }
         }
         for m in &mut self.beat_markers {
-            m.locked_beat += granted;
+            m.locked_beat += beats;
         }
-        self.take_head_beats += granted;
-        granted
+        self.take_head_beats += beats;
     }
 
-    /// take を尻の側へ `beats` 拍伸ばす ([`Self::extend_take_head`] の対)。
-    fn extend_take_tail(&mut self, beats: f64, fallback_fpb: f64, file_frames: u64) -> f64 {
-        let rate = self.take_frames_per_beat(fallback_fpb);
-        let available = if self.reversed {
-            self.source_start_frames
-        } else {
-            file_frames.saturating_sub(self.source_end_frames)
-        };
-        let Some((frames, granted)) = take_extension(beats, rate, available) else {
-            return 0.0;
-        };
+    /// take の尻に `beats` 拍 (`frames` frame) を足す。
+    fn grow_take_tail(&mut self, frames: u64, beats: f64) {
         if self.reversed {
             // 逆再生の尻は source 窓の頭側。 窓の頭が下がると同じ読み位置の u が変わらないよう、
             // marker の frame を同じだけ下げる (読み位置 = 2・窓の頭 + 窓 − 1 − marker の frame)。
@@ -340,12 +416,36 @@ impl AudioEvent {
         } else {
             self.source_end_frames += frames;
         }
-        self.take_tail_beats += granted;
-        granted
+        self.take_tail_beats += beats;
     }
 }
 
 impl AudioContent {
+    /// take を伸ばしうる編集 `f` (端の trim・クロスフェードの張り出し) を片 `edited` に掛け、伸びた分を、**同じ take のほかの片**の隠れて
+    /// いる頭と尻にも足す。片どうしは take の頭と source の窓が揃っていて初めて続きとみなせる。
+    pub(super) fn growing_take(&mut self, edited: &[usize], f: impl FnOnce(&mut Vec<AudioEvent>)) {
+        let Some(before) = edited.first().and_then(|&i| self.events.get(i)).cloned() else { return };
+        f(&mut self.events);
+        let Some(after) = self.events.get(edited[0]) else { return };
+        let take_end = |e: &AudioEvent| e.take_start_in_clip_beats() + e.take_length_beats();
+        let (head, tail) = (before.take_start_in_clip_beats() - after.take_start_in_clip_beats(), take_end(after) - take_end(&before));
+        let front = before.source_start_frames.saturating_sub(after.source_start_frames);
+        let back = after.source_end_frames.saturating_sub(before.source_end_frames);
+        let (head_frames, tail_frames) = if before.reversed { (back, front) } else { (front, back) };
+        let window = |e: &AudioEvent| (e.take_key(), e.source_id, e.source_start_frames, e.source_end_frames, e.reversed);
+        for (_, e) in self.events.iter_mut().enumerate().filter(|(i, _)| !edited.contains(i)) {
+            if window(e) != window(&before) || (e.take_start_in_clip_beats() - before.take_start_in_clip_beats()).abs() > 1e-6 {
+                continue;
+            }
+            if head > BEAT_EPS {
+                e.grow_take_head(head_frames, head);
+            }
+            if tail > BEAT_EPS {
+                e.grow_take_tail(tail_frames, tail);
+            }
+        }
+    }
+
     /// 別の場所から来た event 群 (貼り付け / 複製) をこの content の **新しい id と新しい take** で足し、
     /// 足した位置 (index) を返す。
     ///
@@ -369,7 +469,7 @@ impl AudioContent {
 }
 
 /// `frames` を伸縮率 `rate` (frame / 拍) で拍にする (退化した率は 0 拍)。
-fn frames_as_beats(frames: u64, rate: f64) -> f64 {
+pub(super) fn frames_as_beats(frames: u64, rate: f64) -> f64 {
     #[allow(clippy::cast_precision_loss)]
     let beats = frames as f64 / rate;
     if rate.is_finite() && rate > 0.0 { beats } else { 0.0 }
@@ -377,7 +477,7 @@ fn frames_as_beats(frames: u64, rate: f64) -> f64 {
 
 /// `beats` 拍を伸縮率 `rate` (frame / 拍) で frame にし、使える `available` frame に収める。
 /// `(frame, 実際に伸ばせた拍)`。 伸ばせなければ `None`。
-fn take_extension(beats: f64, rate: f64, available: u64) -> Option<(u64, f64)> {
+pub(super) fn take_extension(beats: f64, rate: f64, available: u64) -> Option<(u64, f64)> {
     if !(beats > 0.0 && rate.is_finite() && rate > 0.0) {
         return None;
     }

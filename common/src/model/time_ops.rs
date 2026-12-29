@@ -100,8 +100,10 @@ impl Song {
         }
         let mut out = TimeRangeCopy { span_beats: b - a, from_beat: a, ..Default::default() };
         let mut need: Vec<ContentId> = Vec::new();
+        let mut carrier = self.raw_head_carrier();
         for t in &self.tracks {
             for mut cropped in t.clips.iter().filter_map(|c| c.piece(a, b)) {
+                carrier.carry(ClipKey { track_id: t.id, clip_id: cropped.id }, &mut cropped);
                 cropped.start_beat = (cropped.start_beat - a).max(0.0);
                 // 写しは隣のクリップと組んでいないので、クロスフェードの張り出しは無い。
                 cropped.xfade_lead_beats = 0.0;
@@ -236,7 +238,10 @@ impl Song {
         for (tid, c) in &copy.clips {
             let content_id = resolve(self, c.content_id);
             let chord_basis = c.chord_basis.relineaged(&lineages);
-            let clip = Clip { id: 0, start_beat: at + c.start_beat, content_id, chord_basis, ..c.clone() };
+            let mut clip = Clip { id: 0, start_beat: at + c.start_beat, content_id, chord_basis, ..c.clone() };
+            if let Some((copied, now)) = copy.contents.get(&c.content_id).zip(self.clip_contents.get(&content_id)) {
+                clip.fit_raw_heads(&copied.0, now);
+            }
             let key = |clip_id| ClipKey { track_id: *tid, clip_id };
             pasted.clips.extend(self.place_clip(*tid, clip).map(|id| (key(c.id), key(id))));
         }

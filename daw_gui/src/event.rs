@@ -1358,7 +1358,8 @@ pub enum AppEvent {
     /// を `Begin/EndInspectorScrub` で 1 undo step に bracket)。
     SetClipGainDb { target: ClipKey, gain_db: f32 },
     SetClipPan { target: ClipKey, pan: f32 },
-    SetClipPitchSemitones { target: ClipKey, semitones: f32 },
+    /// 選んだクリップ全部を 1 つの編集で (分割の片どうしの続きが切れないように)。
+    SetClipPitchSemitones { targets: Vec<ClipKey>, semitones: f32 },
     /// r.md #40: スペクトル包絡 (フォルマント) の移調量。 音程とは独立に
     /// 「声質」 だけを動かす。
     SetClipFormantSemitones { target: ClipKey, semitones: f32 },

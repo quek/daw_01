@@ -348,7 +348,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let mut wave_spans: Vec<common::audio_render::WaveSpan> = Vec::new();
     // SongTempo automation 込みで engine と同じ tempo 写像を得る (native rate 再生は
     // current_bpm に依存する)。 lane が無ければ定数 = 従来と同コスト。
-    let tempo_map = common::audio_render::TempoMap::from_song(app.cur.song_doc.song());
+    let is_cell = app.cur.peph.audio_editor_clip.is_some_and(|key| app.cur.song_doc.song().is_session_clip(key));
+    let tempo_map = if is_cell { app.cell_wave_tempo() } else { app.wave_tempo() };
     // r.md #70: ドラッグ中の予告はループ内で push せず、 全 event を描き終えてから
     // 最前面に出す (`PendingGhost` の doc 参照)。
     let mut pending_ghost: Option<PendingGhost> = None;
@@ -464,6 +465,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             buffer.sample_rate,
             &tempo_map,
             clip.content_to_song_beat(event.event_start_in_clip_beats),
+            clip.raw_anchor(event),
             &mut wave_spans,
         );
         let view_end_beat = view_start_beat + view_len_beats;

@@ -22,6 +22,7 @@ use tokio::io::ReadHalf;
 mod audio_clip_renderer;
 mod audio_rec;
 mod audio_worker;
+mod buffer_tempo;
 mod automation;
 /// r.md #157: 再生中のコードの試聴 (コードトラックを試聴トラックのノート源にする)。
 mod chord_audition;

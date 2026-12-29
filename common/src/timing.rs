@@ -163,7 +163,13 @@ pub use crate::note_value::beats_per_bar;
 #[must_use]
 #[inline]
 pub fn boundary_frame(delta_beats: f64, samples_per_beat: f64) -> f64 {
-    let x = delta_beats * samples_per_beat;
+    snap_up(delta_beats * samples_per_beat)
+}
+
+/// 小数の frame `x` 以降で最初の frame ([`boundary_frame`] の丸め)。
+#[must_use]
+#[inline]
+pub fn snap_up(x: f64) -> f64 {
     let nearest = x.round();
     if (x - nearest).abs() < 1e-6 { nearest } else { x.ceil() }
 }

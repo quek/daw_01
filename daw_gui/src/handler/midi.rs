@@ -335,15 +335,9 @@ impl AppData {
                 self.set_track_pan(track_id, pan);
             }
             common::model::BindingTarget::SongTempo => {
-                // CC 0..127 → 60..180 BPM linear。 Raw audio clip を秒固定スケール
-                // (r.md #7)。Raw clip があれば LoadSong (decode 再利用で軽量) で
-                // 再生 window を追従、無ければ軽量 SetSongBpm で即時更新。
+                // CC 0..127 → 60..180 BPM linear。
                 let bpm = (60.0 + v_norm * 120.0).clamp(1.0, 400.0);
-                let old_bpm = self.cur.song_doc.song().bpm;
-                self.edit_song(|song| song.bpm = bpm);
-                if !self.rescale_raw_clips_for_bpm_change(old_bpm, bpm) {
-                    self.send_audio(AudioCommand::SetSongBpm { project: self.pk(), bpm });
-                }
+                self.set_song_bpm(bpm);
                 // plugin host 側の BPM 消費者 (VOICEVOX metadata / ARA / lipsync)
                 // は edit_song の epoch bump を runner の frame flush が拾って追従する
                 // (旧 pending_host_sync coalesce を epoch 一本化で置換)。

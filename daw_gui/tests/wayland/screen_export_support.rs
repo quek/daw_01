@@ -15,6 +15,25 @@ pub fn frames(path: &Path, filter: &str, frame_len: usize) -> Vec<Vec<u8>> {
     out.stdout.chunks_exact(frame_len).map(<[u8]>::to_vec).collect()
 }
 
+/// mp4 の音の長さ (秒)。
+pub fn audio_secs(path: &Path) -> f64 {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:a", "-f", "f32le", "-ac", "1", "-ar", "48000", "-"])
+        .output()
+        .expect("ffmpeg (dev shell)");
+    assert!(out.status.success(), "{}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
+    out.stdout.len() as f64 / 4.0 / 48_000.0
+}
+
+/// 響きの無い曲の動画は、描いた `body` コマの後、音の最後に残る 0.5 秒の無音の分だけ止まる。描いたコマを返す。
+pub fn drawn(mut frames: Vec<Vec<u8>>, body: usize, fps: usize) -> Vec<Vec<u8>> {
+    assert_eq!(frames.len(), body + fps / 2);
+    frames.truncate(body);
+    frames
+}
+
 /// 明るさが 24/255 より大きく違う画素の数 (圧縮の揺らぎは数えない)。
 pub fn changed(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 24).count()

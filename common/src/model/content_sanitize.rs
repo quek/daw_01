@@ -48,12 +48,14 @@ pub fn sanitize_audio_events(events: &mut Vec<AudioEvent>) {
         for beats in [
             &mut e.fade_in_beats,
             &mut e.fade_out_beats,
-            &mut e.take_head_beats,
-            &mut e.take_tail_beats,
             &mut e.fade_in_lead_beats,
             &mut e.fade_out_trail_beats,
         ] {
             *beats = if beats.is_finite() { beats.max(0.0) } else { 0.0 };
+        }
+        // take の頭と尻は負もとる (素材が見えている所より短い)。
+        for beats in [&mut e.take_head_beats, &mut e.take_tail_beats] {
+            *beats = if beats.is_finite() { *beats } else { 0.0 };
         }
         usable(e.event_start_in_clip_beats, e.event_length_beats) && e.source_start_frames <= e.source_end_frames
     });

@@ -5,7 +5,8 @@ use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
 use std::path::PathBuf;
-use common::model::{AudioEvent, FadeEdge, TimedEvent};
+use common::model::{AudioEvent, FadeEdge};
+use common::model::natural_span::ImportedSound;
 use crate::import_audio;
 
 impl AppData {
@@ -160,6 +161,7 @@ impl AppData {
             return;
         };
         let Some(Some(insert_at)) = self.edit_song(|song| {
+            let heads = song.carried_event_heads(target, &[idx]);
             let content_id = song.clip_by_key(target)?.content_id;
             let Some(common::model::ClipContent::Audio(audio)) =
                 song.clip_contents.get_mut(&content_id)
@@ -184,6 +186,7 @@ impl AppData {
             } else {
                 audio.events.insert(insert_at, new_event);
             }
+            song.place_event_heads(content_id, &heads, &[((src.id, src.event_start_in_clip_beats), insert_at)]);
             song.extend_clip_to(target, new_start + src.event_length_beats);
             Some(insert_at)
         }) else {
@@ -202,36 +205,15 @@ impl AppData {
         event_idx: usize,
         new_start_beats: f64,
     ) {
-        self.edit_song_checked(|song| {
-            let Some(track) = song.track_by_id_mut(target.track_id) else {
-                return false;
-            };
-            let Some(clip) = track.clip_by_id_mut(target.clip_id) else {
-                return false;
-            };
-            let (content_id, leftmost) = (clip.content_id, clip.leftmost_beat());
-            let Some(common::model::ClipContent::Audio(audio)) =
-                song.clip_contents.get_mut(&content_id)
-            else {
-                return false;
-            };
-            let Some(event) = audio.events.get_mut(event_idx) else {
-                return false;
-            };
-            event.event_start_in_clip_beats = new_start_beats.max(leftmost.min(event.event_start_in_clip_beats));
-            let end = event.end();
-            song.extend_clip_to(target, end);
-            true
-        });
+        self.edit_song_checked(|song| song.move_audio_event(target, event_idx, new_start_beats));
     }
 
     /// PR-D 段階 3: Audio Editor で event 端 trim (= 左右端 drag)。
     ///
-    /// **窓を動かすだけ** (`AudioEvent::trim_left` / `trim_right`): 見えている音は 1 frame も
+    /// **窓を動かすだけ** ([`common::model::Song::trim_audio_event`]): 見えている音は 1 frame も
     /// 動かず、隠れていた take の頭 / 尻が現れる / 隠れる (分割の片を伸ばし戻すと切った先の音が
-    /// そのまま戻る)。 take の外まで伸ばすときだけ、take の伸縮率のまま source を伸ばす (source
-    /// ファイルの範囲 0..total_frames まで)。 伸縮率が決まらない退化した take は source の native
-    /// rate (bpm = song.bpm) で換算する。 event_length_beats > 0 を保つ clamp 込み。
+    /// そのまま戻る)。 take の外まで伸ばすときだけ、読む速さのまま source を伸ばす (source
+    /// ファイルの範囲まで)。 event_length_beats > 0 を保つ clamp 込み。
     pub(crate) fn set_audio_event_trim(
         &mut self,
         target: ClipKey,
@@ -239,62 +221,13 @@ impl AppData {
         side: AudioEventTrimSide,
         delta_beats: f64,
     ) {
-        let bpm = self.cur.song_doc.song().bpm.max(1.0) as f64;
-        // source 情報を先に snapshot (= 後の mut borrow と分離)。
-        let (sr_hz, total_frames) = {
-            let Some(track) = self.cur.song_doc.song().track_by_id(target.track_id) else {
-                return;
-            };
-            let Some(clip) = track.clip_by_id(target.clip_id) else {
-                return;
-            };
-            let Some(common::model::ClipContent::Audio(audio)) =
-                self.cur.song_doc.song().clip_contents.get(&clip.content_id)
-            else {
-                return;
-            };
-            let Some(event) = audio.events.get(event_idx) else {
-                return;
-            };
-            let Some(audio_source) = self.cur.song_doc.song().media.audio_sources.get(&event.source_id) else {
-                return;
-            };
-            (audio_source.sample_rate as f64, audio_source.frames)
+        const MIN_LEN_BEATS: f64 = 1e-4;
+        // delta_beats > 0 で右へ、 < 0 で左へ (左端は右へ = 縮める、右端は右へ = 伸ばす)。
+        let edge = match side {
+            AudioEventTrimSide::Left => common::model::TakeEdge::Head,
+            AudioEventTrimSide::Right => common::model::TakeEdge::Tail,
         };
-        let native_frames_per_beat = 60.0 / bpm * sr_hz;
-
-        self.edit_song_checked(|song| {
-            let Some(track) = song.track_by_id_mut(target.track_id) else {
-                return false;
-            };
-            let Some(clip) = track.clip_by_id_mut(target.clip_id) else {
-                return false;
-            };
-            let (content_id, leftmost) = (clip.content_id, clip.leftmost_beat());
-            let Some(common::model::ClipContent::Audio(audio)) =
-                song.clip_contents.get_mut(&content_id)
-            else {
-                return false;
-            };
-            let Some(event) = audio.events.get_mut(event_idx) else {
-                return false;
-            };
-
-            const MIN_LEN_BEATS: f64 = 1e-4;
-            // delta_beats > 0 で右へ、 < 0 で左へ (左端は右へ = 縮める、右端は右へ = 伸ばす)。
-            match side {
-                AudioEventTrimSide::Left => {
-                    event.trim_left(delta_beats, native_frames_per_beat, total_frames, MIN_LEN_BEATS, leftmost);
-                }
-                AudioEventTrimSide::Right => {
-                    event.trim_right(delta_beats, native_frames_per_beat, total_frames, MIN_LEN_BEATS);
-                }
-            }
-
-            let end = event.end();
-            song.extend_clip_to(target, end);
-            true
-        });
+        self.edit_song_checked(|song| song.trim_audio_event(target, event_idx, edge, delta_beats, MIN_LEN_BEATS));
     }
 
     /// PR-D 段階 3: Audio Editor の空白領域 file drop で新 event 追加。
@@ -323,9 +256,6 @@ impl AppData {
                 return;
             }
         };
-        let bpm = self.cur.song_doc.song().bpm;
-        let length_beats =
-            frames_to_beats(imported.buffer.frames, imported.buffer.sample_rate, bpm);
         let display_name = imported.display_name.clone();
 
         let Some(source_id) = self.edit_song(|song| {
@@ -341,6 +271,14 @@ impl AppData {
         let leftmost = self.cur.song_doc.song().clip_by_key(target).map_or(0.0, common::model::Clip::leftmost_beat);
         let position = position_in_clip_beats.max(leftmost);
         let source_end_frames = imported.buffer.frames;
+        let span = {
+            let song = self.cur.song_doc.song();
+            // セル (アレンジのクリップではない) は、曲のどこで鳴るか決まらない。
+            let clip = song.track_by_id(target.track_id).and_then(|t| t.clips.iter().find(|c| c.id == target.clip_id));
+            let start = clip.map(|c| c.content_to_song_beat(position));
+            song.imported_span(ImportedSound::File, start, imported.buffer.sample_rate, source_end_frames)
+        };
+        let length_beats = span.length_beats;
         let Some(Some(new_idx)) = self.edit_song(|song| {
             let content_id = song.clip_by_key(target)?.content_id;
             let Some(common::model::ClipContent::Audio(audio)) =
@@ -354,6 +292,8 @@ impl AppData {
                 event_length_beats: length_beats,
                 source_start_frames: 0,
                 source_end_frames,
+                stretch_mode: span.stretch_mode,
+                beat_markers: span.markers.clone(),
                 ..AudioEvent::default()
             };
             // 安定 id を採番する (`AudioEvent::default()` は 0 sentinel)。 波形の描画の

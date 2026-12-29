@@ -508,6 +508,8 @@ impl AppData {
     ) -> Vec<common::protocol::AraClipSpec> {
         use common::model::ClipContent;
         let song = self.cur.song_doc.song();
+        let tempo = std::cell::OnceCell::new();
+        let tempo = &|| tempo.get_or_init(|| common::tempo_map::TempoMap::from_song(song));
         let mut out = Vec::new();
         for clip in &track.clips {
             let Some(ClipContent::Audio(audio)) = song.clip_contents.get(&clip.content_id) else {
@@ -527,7 +529,7 @@ impl AppData {
                     modification_id: common::ara_ids::modification_id(clip.content_id, event),
                     modification_origins: event.take_origins.iter().map(|o| self.ara_origin(o)).collect(),
                     region_key: common::ara_ids::region_key(clip.id, event.id),
-                    placement: ara_region_placement(clip, &piece, sample_rate, bpm),
+                    placement: ara_region_placement(clip, &piece, sample_rate, bpm, tempo),
                 });
             }
         }
@@ -660,33 +662,168 @@ fn is_under(song: &common::model::Song, t: &common::model::Track, group: u32) ->
 /// 写像で窓に当たる source の区間、playback は窓の song 位置と長さ。 Raw は source を native rate で
 /// そのまま鳴らす (playback 長 = modification 長、窓の長さで打ち切る)。 それ以外の mode は take の伸縮率で
 /// 窓の source 区間を窓の拍の長さへ time-stretch する (手の端 drag / テンポ変更も同じ式に流れる。 #6 と対)。
-fn ara_region_placement(
+/// ただし元の速さで鳴っている間 (engine が音に手を加えない間) は Raw と同じに置く。
+fn ara_region_placement<'t>(
     clip: &common::model::Clip,
     event: &common::model::AudioEvent,
     sample_rate: f64,
     bpm: f64,
+    tempo: &dyn Fn() -> &'t common::tempo_map::TempoMap,
 ) -> common::protocol::AraRegionPlacement {
     let secs_per_beat = 60.0 / bpm;
-    let time_stretch = event.stretch_mode != common::model::StretchMode::Raw;
     let window_start = event.source_start_frames as f64 / sample_rate;
-    let playback_secs = event.event_length_beats * secs_per_beat;
-    let (start_in_modification, duration_in_modification) = if time_stretch {
+    let time_stretch = event.stretch_mode != common::model::StretchMode::Raw
+        && !(event.stretch_mode == common::model::StretchMode::Stretch
+            && is_at_original_speed(clip, event, sample_rate, tempo));
+    // 見えている頭が読む素材 (source 窓の頭から) と、窓の先に残る素材と、1 秒に進む素材 (どれも秒)。
+    let window = event.source_window_frames() as f64 / sample_rate;
+    let (head, speed) = if time_stretch {
         let frames_per_beat = event.take_frames_per_beat(sample_rate * secs_per_beat);
-        (
-            window_start + event.take_head_beats * frames_per_beat / sample_rate,
-            event.event_length_beats * frames_per_beat / sample_rate,
-        )
+        (event.take_head_beats * frames_per_beat / sample_rate, frames_per_beat / sample_rate / secs_per_beat)
     } else {
-        let head_secs = event.take_head_beats * secs_per_beat;
-        let remaining = event.source_window_frames() as f64 / sample_rate - head_secs;
-        (window_start + head_secs, remaining.min(playback_secs).max(0.0))
+        // 印のある音は印から、元の速さで読む音は見えている頭の素材 (錨) から。
+        let by_markers = common::audio_render::warp_source_frame(event.take_head_beats, &event.beat_markers)
+            .filter(|_| !event.reads_in_real_time())
+            .map(|read| (read - event.source_start_frames as f64) / sample_rate);
+        let head = by_markers.unwrap_or_else(|| {
+            // ARA には移調を渡さないので、素材は元の速さで進む。take の頭から読む音は、割っても移調しても続きのまま。ほかの音は、
+            // 見えている頭で鳴る素材から。
+            let natural = clip.raw_start(event, &|a, b| (b - a) * secs_per_beat * event.raw_rate(sample_rate as u32)) == 0.0;
+            let start = if natural { 0.0 } else { clip.raw_start(event, &|a, b| (b - a) * secs_per_beat * sample_rate) };
+            start / sample_rate + event.take_head_beats * secs_per_beat
+        });
+        (head, 1.0)
     };
+    // 素材が見えている頭より後に始まるなら、その分だけ遅く置く。
+    let late = (-head / speed).max(0.0);
+    let head = head.max(0.0);
+    let playback = (event.event_length_beats * secs_per_beat - late).min((window - head) / speed).max(0.0);
     common::protocol::AraRegionPlacement {
         // r.md #44: event の song 位置は content 原点基準。
-        start_in_playback_seconds: clip.content_to_song_beat(event.event_start_in_clip_beats) * secs_per_beat,
-        duration_in_playback_seconds: if time_stretch { playback_secs } else { duration_in_modification },
-        start_in_modification_seconds: start_in_modification,
-        duration_in_modification_seconds: duration_in_modification,
+        start_in_playback_seconds: clip.content_to_song_beat(event.event_start_in_clip_beats) * secs_per_beat + late,
+        duration_in_playback_seconds: playback,
+        start_in_modification_seconds: window_start + head,
+        duration_in_modification_seconds: playback * speed,
         time_stretch,
+    }
+}
+
+/// 伸び縮みする `event` が、いまの曲のテンポでは元の速さで鳴っているか。
+fn is_at_original_speed<'t>(
+    clip: &common::model::Clip,
+    event: &common::model::AudioEvent,
+    sample_rate: f64,
+    tempo: &dyn Fn() -> &'t common::tempo_map::TempoMap,
+) -> bool {
+    use common::model::natural_span::{marks_of, natural_shift};
+    let start = clip.content_to_song_beat(event.event_start_in_clip_beats);
+    let origin = clip.content_to_song_beat(event.take_start_in_clip_beats());
+    let marks = marks_of(&event.beat_markers, (event.source_start_frames, event.source_end_frames), event.take_length_beats());
+    let window = (start, start + event.event_length_beats);
+    natural_shift(tempo(), &marks, origin, window, sample_rate as u32, event.source_start_frames).is_some()
+}
+
+#[cfg(test)]
+mod ara_placement_tests {
+    use super::ara_region_placement;
+    use common::model::{AudioEvent, Clip, Song, StretchMode};
+
+    /// テンポに付いて来るクリップも、元のテンポの間は伸縮しない region になり、テンポを変えると伸縮する。
+    #[test]
+    fn 元のテンポで鳴る_stretch_は伸縮しない_region_になる() {
+        let event = AudioEvent {
+            event_length_beats: 6.0,
+            take_head_beats: 2.0,
+            source_end_frames: 192_000,
+            stretch_mode: StretchMode::Stretch,
+            ..AudioEvent::default()
+        };
+        let clip = Clip { start_beat: 4.0, length_beats: 6.0, ..Clip::default() };
+        let place = |mode, bpm: f64| {
+            let song = Song { bpm: bpm as f32, ..Song::default() };
+            let map = common::tempo_map::TempoMap::from_song(&song);
+            ara_region_placement(&clip, &AudioEvent { stretch_mode: mode, ..event.clone() }, 48_000.0, bpm, &|| &map)
+        };
+        let natural = place(StretchMode::Stretch, 120.0);
+        assert_eq!(natural, place(StretchMode::Raw, 120.0));
+        assert_eq!((natural.time_stretch, natural.start_in_modification_seconds, natural.duration_in_modification_seconds), (false, 1.0, 3.0));
+        // 拍の印でずらしてある音は、印の指す所から。
+        let marked = |source_frame, locked_beat| common::model::BeatMarker { source_frame, locked_beat };
+        let song = Song { bpm: 120.0, ..Song::default() };
+        let map = common::tempo_map::TempoMap::from_song(&song);
+        let shifted = AudioEvent { source_end_frames: 480_000, beat_markers: vec![marked(48_000, 0.0), marked(240_000, 8.0)], ..event.clone() };
+        let shifted = ara_region_placement(&clip, &shifted, 48_000.0, 120.0, &|| &map);
+        assert_eq!((shifted.time_stretch, shifted.start_in_modification_seconds, shifted.duration_in_modification_seconds), (false, 2.0, 3.0));
+        let slower = place(StretchMode::Stretch, 90.0);
+        assert!(slower.time_stretch);
+        assert!((slower.duration_in_playback_seconds - 4.0).abs() < 1e-9 && (slower.duration_in_modification_seconds - 3.0).abs() < 1e-9);
+    }
+
+    /// 素材が見えている頭より後に始まる音 (錨・負の take の頭) の region は、鳴り始める所へ遅らせて置く。素材が先に終われば短い。
+    #[test]
+    fn 素材が窓の途中から始まる音は_その分だけ遅く置く() {
+        let event = AudioEvent { id: 1, event_length_beats: 6.0, source_end_frames: 192_000, stretch_mode: StretchMode::Raw, ..AudioEvent::default() };
+        let anchor = common::model::RawHead { event: 1, beat: 2.0, frame: 48_000.0, place: common::model::RawPlace::Unknown };
+        let clip = Clip { start_beat: 4.0, length_beats: 6.0, raw_heads: vec![anchor], ..Clip::default() };
+        let song = Song { bpm: 60.0, ..Song::default() };
+        let map = common::tempo_map::TempoMap::from_song(&song);
+        let place = |event: &AudioEvent| {
+            let p = ara_region_placement(&clip, event, 48_000.0, 60.0, &|| &map);
+            [p.start_in_playback_seconds, p.duration_in_playback_seconds, p.start_in_modification_seconds, p.duration_in_modification_seconds]
+        };
+        assert_eq!(place(&event), [5.0, 4.0, 0.0, 4.0]);
+        // 1 拍後に始まり 2 拍早く終わる、2 倍の速さの take。
+        let stretched = AudioEvent { stretch_mode: StretchMode::Repitch, take_head_beats: -1.0, take_tail_beats: -3.0, ..event };
+        assert_eq!(place(&stretched), [5.0, 2.0, 0.0, 4.0]);
+    }
+
+    /// 割った片・頭を隠したクリップの region は、移調しても割っても、割って移調する順がどちらでも、同じ素材 (元の速さで 2 秒目) から。
+    #[test]
+    fn 移調した片の_region_も_見えている頭の素材から始まる() {
+        use common::model::{AudioContent, AudioSource, AudioSourcePath, ClipContent, ClipKey, RawHeadsWatch, Track, shown_indices};
+        let first = ClipKey { track_id: 1, clip_id: 1 };
+        let start_song = || {
+            let mut song = Song { bpm: 120.0, ..Song::default() };
+            let path = AudioSourcePath::Absolute("/ara/a.wav".into());
+            song.media.audio_sources.insert(1, AudioSource { path, sample_rate: 48_000, channels: 2, frames: 192_000, original_bpm: None, root_key: None });
+            let event = AudioEvent { id: 1, source_id: 1, event_length_beats: 8.0, source_end_frames: 192_000, stretch_mode: StretchMode::Raw, ..AudioEvent::default() };
+            let content_id = song.alloc_content(ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 }), String::new());
+            let clip = Clip { id: 1, length_beats: 8.0, content_id, ..Clip::default() };
+            song.tracks.push(Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Track::default() });
+            song.settle_raw_heads(&mut RawHeadsWatch::default());
+            song
+        };
+        for semitones in [-12.0_f32, 5.0, 12.0] {
+            let pitch = |song: &mut Song, key: ClipKey| {
+                let clip = song.clip_by_key(key).expect("クリップ");
+                let shown = shown_indices(song.clip_contents[&clip.content_id].audio_events().expect("audio"), clip.content_window());
+                song.remap_audio_events(&[(key, shown)], |_| true, |e| e.pitch_semitones = semitones);
+                song.settle_raw_heads(&mut RawHeadsWatch::default());
+            };
+            for how in ["割って移調", "移調して割る", "頭を隠して移調"] {
+                let mut song = start_song();
+                if how == "移調して割る" {
+                    pitch(&mut song, first);
+                }
+                let key = if how == "頭を隠して移調" {
+                    song.trim_clip(first, |c| (c.start_beat, c.content_offset_beats, c.length_beats) = (4.0, 4.0, 4.0));
+                    first
+                } else {
+                    song.split_clip(first, &[4.0])[1]
+                };
+                song.settle_raw_heads(&mut RawHeadsWatch::default());
+                if how != "移調して割る" {
+                    pitch(&mut song, key);
+                }
+                let clip = song.clip_by_key(key).expect("クリップ");
+                let events = song.clip_contents[&clip.content_id].audio_events().expect("audio");
+                let event = &events[shown_indices(events, clip.content_window())[0]];
+                let map = common::tempo_map::TempoMap::from_song(&song);
+                let region = ara_region_placement(clip, event, 48_000.0, 120.0, &|| &map);
+                // 曲の拍 4 (2 秒) で鳴る、素材の秒。
+                let at = region.start_in_modification_seconds + 2.0 - region.start_in_playback_seconds;
+                assert!((at - 2.0).abs() < 1e-3 && region.duration_in_modification_seconds > 1.9, "{how} {semitones}: {region:?}");
+            }
+        }
     }
 }

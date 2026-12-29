@@ -104,9 +104,29 @@ pub(super) fn scrub_row(
     mod_owner: u32,
     make_event: impl Fn(ClipKey, f64) -> AppEvent + Clone + Send + Sync + 'static,
 ) -> f32 {
+    scrub_row_together(ui, app, c, y, id, text, value, default, fmt, style, key, mod_owner, super::each_clip(make_event))
+}
+
+/// [`scrub_row`] の、選んでいるクリップ全部を渡す版 (全部を 1 つの編集で変える欄)。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scrub_row_together(
+    ui: &mut Ui<'_, AppData>,
+    app: &AppData,
+    c: &FormCols,
+    y: f32,
+    id: &'static str,
+    text: &str,
+    value: Option<f64>,
+    default: f64,
+    fmt: ScrubableNumberFormat,
+    style: &ScrubableNumberStyle,
+    key: InspectorScrubField,
+    mod_owner: u32,
+    make_events: impl Fn(Vec<ClipKey>, f64) -> Vec<AppEvent> + Clone + Send + Sync + 'static,
+) -> f32 {
     label(ui, app, (id, "label"), text, c, y);
     let field = super::ScrubFieldSpec { value, default, fmt, style, key, mod_owner };
-    super::scrub_field(ui, app, (id, "input"), c.value(y), &field, make_event);
+    super::scrub_field(ui, app, (id, "input"), c.value(y), &field, make_events);
     y + FORM_ROW_PITCH
 }
 
@@ -215,9 +235,9 @@ pub(super) fn fade_rows(
             key: InspectorScrubField::Fade(edge),
             mod_owner: owner,
         };
-        super::scrub_field(ui, app, (id, "input"), Rect { w: len_w, ..c.value(y) }, &field, move |target, beats| {
+        super::scrub_field(ui, app, (id, "input"), Rect { w: len_w, ..c.value(y) }, &field, super::each_clip(move |target, beats| {
             AppEvent::SetClipFadeBeats { target, kind, edge, beats }
-        });
+        }));
         let curve_rect = Rect { x: c.value_x + len_w + FORM_GAP, w: c.value_w - len_w - FORM_GAP, ..c.value(y) };
         let selected = fold_eq(fades.iter().map(|f| f.curve(edge))).map_or(usize::MAX, fade_curve_to_index);
         // 同じものを選び直しても、曲げた量は消えない。
