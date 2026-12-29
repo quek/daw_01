@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::{AudioContent, AudioEvent, BEAT_EPS, ClipContent, ContentId, SourceReach, StretchMode, TakeOrigin, TimedEvent};
+use super::{AudioContent, AudioEvent, BEAT_EPS, ClipContent, ContentId, SourceReach, StretchMode, TakeOrigin, TimedEvent, natural_span::straight_marks, take_edits::marks_through};
 
 /// [`AudioEvent::take_origins`] を何段まで覚えるか。 写した元がどこにも状態を残していなくても、さらにその元から
 /// 写せるように祖先を持つ (元の content が消えても辿れる)。
@@ -33,16 +33,22 @@ impl ClipContent {
 }
 
 /// 元の速さで読む event が、いま鳴っている所 ([`AudioEvent::lay_on_beats`])。拍は take の頭から。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct RawReading {
     /// take の頭で読む素材の位置 ([`super::Clip::raw_start`])。
     pub start: f64,
     /// クリップに見えている区間。
     pub shown: (f64, f64),
-    /// 替えた後に、移調が素材の並びの速さに掛かる倍率 ([`AudioEvent::pitch_speed`])。
+    /// 素材を拍へ並べる速さ (元の速さの何倍か)。
+    pub laid: f64,
+    /// 替えた後に、その並びをさらに速く読む倍率 ([`AudioEvent::pitch_speed`])。
     pub speed_after: f64,
     /// 読む向きが変わるか。
     pub turns: bool,
+    /// 途中でテンポの変わる拍。並びが直線にならないので、拍の印に写す。
+    pub bends: Vec<f64>,
+    /// 印と印の間を直線で結んだときに許すずれ (frame)。
+    pub slack: f64,
 }
 
 impl AudioEvent {
@@ -160,16 +166,26 @@ impl AudioEvent {
     /// ([`Self::rebase_take`] の対)。クリップに見えている頭の素材は変わらない。`native(a, b)` は、take の頭からの拍 `a` から `b` までに
     /// 元の速さで進む frame。
     ///
-    /// 伸縮率は、見えている所の平均の元の速さ (移調は、その上に掛かる)。先の素材は隠れた尻に残し、素材の足りない所は、縮めて埋めずに
+    /// 伸縮率は、見えている所の平均の元の速さ (途中のテンポの変わり目は、拍の印に写す)。先の素材は隠れた尻に残し、素材の足りない所は、縮めて埋めずに
     /// 無音のまま残す (take の頭と尻が負になるのはここだけ、[`AudioEvent::take_head_beats`])。
     pub(super) fn lay_on_beats(&mut self, native: &dyn Fn(f64, f64) -> f64, raw: &RawReading) {
         let (head, len) = (self.take_head_beats, self.event_length_beats);
         #[allow(clippy::cast_precision_loss)]
         let win = self.source_window_frames() as f64;
         let (from, to) = raw.shown;
-        let per_beat = if to - from > BEAT_EPS { native(from, to) / (to - from) } else { native(0.0, 1.0) };
+        let per_beat = raw.laid * if to - from > BEAT_EPS { native(from, to) / (to - from) } else { native(0.0, 1.0) };
         // event の頭がクリップの外に隠れていても、見えている頭の素材は変わらない。
-        let p0 = raw.start + native(0.0, from) * self.pitch_speed() - per_beat * raw.speed_after * (from - head);
+        let sounding = raw.start + native(0.0, from) * self.pitch_speed();
+        let along = |beat: f64| sounding + if beat < from { -native(beat, from) } else { native(from, beat) } * raw.laid;
+        let nodes = if raw.bends.is_empty() {
+            Vec::new()
+        } else {
+            straight_marks(std::iter::once(head).chain(raw.bends.iter().copied()).chain([head + len]).map(|b| (b, along(b))), raw.slack)
+        };
+        let p0 = match nodes.first() {
+            Some(first) if nodes.len() > 2 => first.1,
+            _ => sounding - per_beat * raw.speed_after * (from - head),
+        };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let start = p0.round().clamp(0.0, (win - 1.0).max(0.0)) as u64;
         #[allow(clippy::cast_precision_loss)]
@@ -179,7 +195,7 @@ impl AudioEvent {
         let end = start as f64 + per_beat * (len + lead);
         // 逆再生は窓の尻から読むので、鳴っていた所まで。
         #[allow(clippy::cast_precision_loss)]
-        let reach = if raw.turns { start as f64 + per_beat * raw.speed_after.max(1.0) * (len + lead) } else { win };
+        let reach = if raw.turns { start as f64 + per_beat * raw.speed_after * (len + lead) } else { win };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         self.take_window(start, reach.round().clamp(1.0, win.max(1.0)) as u64);
         #[allow(clippy::cast_precision_loss)]
@@ -190,6 +206,13 @@ impl AudioEvent {
             self.beat_markers.iter_mut().for_each(|m| m.locked_beat += lead);
         }
         self.take_tail_beats = if trail.is_finite() { trail } else { 0.0 };
+        if nodes.len() > 2 {
+            #[allow(clippy::cast_precision_loss)]
+            let nodes: Vec<(f64, f64)> = nodes.iter().map(|(beat, at)| (beat - head + self.take_head_beats, at - start as f64)).collect();
+            #[allow(clippy::cast_precision_loss)]
+            let source_start = self.source_start_frames as f64;
+            self.beat_markers = marks_through(&nodes, source_start);
+        }
     }
 
     /// 見えている頭を take の頭にする: 頭が `head` (絶対位置の frame) から読み始める。尻と、素材の終わりは動かさない (元の速さで

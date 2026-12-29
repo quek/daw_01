@@ -109,8 +109,7 @@ impl AppData {
     /// B12 (r.md #8): 選択 audio clip の transient を検出し beat grid (16th) に snap
     /// した warp markers を生成する (auto-warp、 Ableton 流)。 onset は B1 と同じ
     /// `detect_onsets`、 grid 整列は純関数 `warp_markers_from_onsets`。 warp が効くよう
-    /// 該当 event を `Stretch` mode に切替える。 transient が無い event は markers 空
-    /// (= uniform stretch のまま)。 OFF-RT。 buffer 未 decode の event は skip。
+    /// 該当 event を `Stretch` mode に切替える。 transient が無い event は触らない。 OFF-RT。 buffer 未 decode の event は skip。
     pub(crate) fn auto_warp_clip(&mut self, target: ClipKey) {
         let Some((content_id, targets)) = self.audio_edit_targets(target) else {
             return;
@@ -123,6 +122,7 @@ impl AppData {
 
         // Phase B: onset 検出 → grid snap warp markers (OFF-RT)。
         let mut results: Vec<(Vec<usize>, Vec<common::model::BeatMarker>)> = Vec::new();
+        let mut heard = false;
         for (run, e) in runs {
             let Some(buf) = self.cur.media.audio_source_cache.get(e.source_id) else {
                 continue;
@@ -135,24 +135,28 @@ impl AppData {
             }
             let onsets = common::onset::detect_onsets(&mono, buf.sample_rate, 0.5);
             let markers = common::audio_render::warp_markers_from_onsets(&onsets, start, source_len, length_beats, 4);
-            // anchor 2 件のみ = transient 無し → 空で uniform stretch を維持。
-            results.push((run, if markers.len() > 2 { markers } else { Vec::new() }));
+            heard = true;
+            // anchor 2 件のみ = transient 無し → いまの並びのまま (テンポの動く所で録った音の印も消さない)。
+            if markers.len() > 2 {
+                results.push((run, markers));
+            }
         }
         if results.is_empty() {
+            if heard {
+                self.ui_ephemeral.status_message = "Auto-Warp: 0 event を beat grid に整列".to_string();
+            }
             return;
         }
 
         // Phase C: 書き戻し (warp 有効な take は Stretch mode へ) + engine 再 sync。
-        let warped = results.iter().filter(|(_, m)| !m.is_empty()).count();
+        let warped = results.len();
         let changed = self.edit_song(move |song| {
             let Some(common::model::ClipContent::Audio(a)) = song.clip_contents.get_mut(&content_id) else {
                 return false;
             };
             for (run, markers) in results {
                 common::model::edit_run(&mut a.events, &run, |ev| {
-                    if !markers.is_empty() {
-                        ev.stretch_mode = common::model::StretchMode::Stretch;
-                    }
+                    ev.stretch_mode = common::model::StretchMode::Stretch;
                     ev.beat_markers = markers;
                 });
             }

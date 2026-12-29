@@ -683,3 +683,46 @@ fn 素材の足りない片は_正規化と移調を通しても同じ所を鳴�
     let heard_back = [0.9, 1.1].map(|beat| doc.heard(back, beat));
     assert_eq!(heard_back, [want[2], want[3]], "素材の足りない片を割って移調しても、伸びない");
 }
+
+/// クリップ `A` の全部の片の伸縮の仕方を替える。
+fn set_mode(doc: &mut Doc, mode: StretchMode) {
+    let events = doc.song.clip_contents[&clip(&doc.song, A).content_id].audio_events().unwrap().len();
+    let targets = [(A, (0..events).collect())];
+    doc.edit(|s| s.remap_audio_events(&targets, |e| e.stretch_mode != mode, |e| e.stretch_mode = mode));
+}
+
+/// 元の速さに替えると、同じ中身を別の所から見せるリンク先も、自分の頭の素材を保つ。
+#[test]
+fn 元の速さに替えても_窓の違うリンク先の頭は変わらない() {
+    let mut song = song(AudioEvent { stretch_mode: StretchMode::Stretch, ..raw_event() }, 48_000);
+    let linked = Clip { id: 2, start_beat: 20.0, length_beats: 4.0, content_offset_beats: 3.0, ..song.tracks[0].clips[0].clone() };
+    song.tracks[0].clips.push(linked);
+    let mut doc = Doc::new(song);
+    let b = ClipKey { clip_id: 2, ..A };
+    let was = (doc.heard(A, 0.0), doc.heard(b, 0.0));
+    set_mode(&mut doc, StretchMode::Raw);
+    close("替えたクリップ", doc.heard(A, 0.0), was.0);
+    close("リンク先", doc.heard(b, 0.0), was.1);
+}
+
+/// 前に伸縮していたときの拍の印が、いま鳴っている所と違っていれば、伸縮に戻しても使わない。
+#[test]
+fn 古い拍の印は_伸縮に戻しても頭を飛ばさない() {
+    let mark = |locked_beat, source_frame| BeatMarker { source_frame, locked_beat };
+    let mut doc = Doc::new(song(AudioEvent { beat_markers: vec![mark(0.0, 500_000), mark(8.0, 700_000)], ..raw_event() }, 48_000));
+    let was = doc.heard(A, 0.0);
+    set_mode(&mut doc, StretchMode::Stretch);
+    close("頭", doc.heard(A, 0.0), was);
+}
+
+/// テンポの変わり目をまたぐ音を伸縮に替えても、途中の素材がずれない。
+#[test]
+fn テンポの変わり目をまたぐ音は_伸縮に替えても途中がずれない() {
+    let mut song = slower_from_16(song(raw_event(), 48_000));
+    song.tracks[0].clips[0].start_beat = 11.0;
+    let mut doc = Doc::new(song);
+    let beats = [0.0, 2.5, 4.9, 5.5, 7.9];
+    let was = beats.map(|b| doc.heard(A, b));
+    set_mode(&mut doc, StretchMode::Stretch);
+    beats.iter().zip(was).for_each(|(&b, was)| close(&format!("{b} 拍"), doc.heard(A, b), was));
+}

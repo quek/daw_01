@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::{
-    AudioContent, AudioEvent, BeatMarker, Clip, ClipContent, ClipKey, ContentId, RawHead, RawPlace, RawTempos, Song, StretchMode, audio_take::RawReading, edit_run, joined_run, piece_runs,
+    AudioContent, AudioEvent, BeatMarker, Clip, ClipContent, ClipKey, ContentId, RawHead, RawPlace, RawTempos, Song, StretchMode, at_or_after, audio_take::RawReading, edit_run, joined_run, piece_runs, spans_overlap,
 };
 
 /// 伸ばす前の音を拍の印に写すときに許すずれ (秒)。
@@ -30,9 +30,10 @@ impl RemapAt<'_> {
     /// つないだ片 `e` の take を、`after` の読み方に替える前に、見えている窓へ詰め直す。
     fn rebase(&self, e: &mut AudioEvent, after: &AudioEvent, sample_rate: u32) {
         let turns = after.reversed != e.reversed;
+        let slices = becomes_slice(e, after);
         if !e.reads_in_real_time() {
             let fpb = self.mean_frames_per_beat(sample_rate);
-            if turns || !after.reads_in_real_time() {
+            if turns || slices || !after.reads_in_real_time() {
                 e.rebase_take(fpb);
             } else if e.take_head_beats > 0.0 {
                 // 元の速さで読むと、窓の終わりまでに要る素材の量が変わるので、尻は詰めない。
@@ -43,18 +44,49 @@ impl RemapAt<'_> {
         let from_song = self.origin() + e.take_start_in_clip_beats();
         let native = |a: f64, b: f64| self.secs(from_song + a, from_song + b) * f64::from(sample_rate);
         let start = self.clip.raw_start(e, &|a, b| self.secs(from_song + a, from_song + b) * e.raw_rate(sample_rate));
-        e.lay_on_beats(
-            &native,
-            &RawReading { start, shown: self.shown(e), speed_after: after.pitch_speed(), turns },
-        );
+        let shown = self.shown(e);
+        // どこも隠れていない音は、詰め直す所が無い ([`AudioEvent::rebase_take`] と同じ)。
+        let whole = slices && start == 0.0 && e.take_head_beats <= 0.0 && e.take_tail_beats <= 0.0;
+        if whole {
+            return;
+        }
+        // 前に伸縮していたときの拍の印は、いま鳴っている所と合っている間だけ使う。
+        #[allow(clippy::cast_precision_loss)]
+        let marked = crate::audio_render::warp_source_frame(shown.0, &e.beat_markers).map(|f| f - e.source_start_frames as f64);
+        let sounding = start + native(0.0, shown.0) * e.pitch_speed();
+        if marked.is_none_or(|at| (at - sounding).abs() > BAKE_TOLERANCE_SECS * f64::from(sample_rate)) {
+            e.beat_markers.clear();
+        }
+        let bends = if after.stretch_mode == StretchMode::Stretch && e.beat_markers.is_empty() {
+            let (a, b) = (from_song + e.take_head_beats, from_song + e.take_head_beats + e.event_length_beats);
+            self.tempos.for_clip(self.is_cell).bends_between(a, b).into_iter().map(|beat| beat - from_song).collect()
+        } else {
+            Vec::new()
+        };
+        let (laid, speed_after) = match e.pitch_speed() {
+            // 切れ目の並びは移調で変わらないので、いまの音程で鳴っている並びのまま写す。
+            speed if slices => (speed, 1.0),
+            // 鳴っていた所だけを逆に読むので、遅く読む音の素材は、鳴っていた並びで終わりまで足りる。
+            speed if turns => (speed.min(1.0), speed.max(1.0)),
+            _ => (1.0, after.pitch_speed()),
+        };
+        let slack = BAKE_TOLERANCE_SECS * f64::from(sample_rate);
+        e.lay_on_beats(&native, &RawReading { start, shown, laid, speed_after, turns, bends, slack });
     }
 
-    /// 拍で読む所の決まる `e` が、見えている頭で鳴らしている素材の錨。
+    /// `e` が、見えている頭で鳴らしている素材の錨。
     fn sounding(&self, e: &AudioEvent, sample_rate: u32) -> RawHead {
         let shown = self.shown(e).0;
         let beat = e.take_start_in_clip_beats() + shown;
         let place = RawPlace::at(self.is_cell, self.origin() + beat, e.raw_rate(sample_rate));
-        RawHead { event: e.id, beat, frame: e.frame_sounding_at(shown, self.mean_frames_per_beat(sample_rate)), place }
+        let frame = if e.reads_in_real_time() {
+            let take = self.origin() + e.take_start_in_clip_beats();
+            let advance = |a: f64, b: f64| self.secs(take + a, take + b) * e.raw_rate(sample_rate);
+            e.frame_at(self.clip.raw_start(e, &advance) + advance(0.0, shown))
+        } else {
+            e.frame_sounding_at(shown, self.mean_frames_per_beat(sample_rate))
+        };
+        RawHead { event: e.id, beat, frame, place }
     }
 
     /// `e` のうち、クリップに見えている区間 (take の拍)。どこも見えていなければ全部。
@@ -80,6 +112,11 @@ impl RemapAt<'_> {
         let to = to.max(from + super::BEAT_EPS);
         self.tempos.for_clip(false).seconds_between(from, to) / (to - from) * f64::from(sample_rate)
     }
+}
+
+/// スライスに替えるか。切れ目は後で探すので、替えた時点ではまだ元の速さで読むように見える。
+fn becomes_slice(before: &AudioEvent, after: &AudioEvent) -> bool {
+    after.stretch_mode == StretchMode::Slice && before.stretch_mode != StretchMode::Slice
 }
 
 impl Song {
@@ -126,7 +163,8 @@ impl Song {
         f(&mut after);
         let pieces: Vec<(u32, f64)> = run.iter().map(|&i| (audio.events[i].id, audio.events[i].event_start_in_clip_beats)).collect();
         let sample_rate = self.media.audio_sources.get(&before.source_id).map(|s| s.sample_rate);
-        if before.reads_in_real_time() && after.reads_in_real_time() && after.reversed == before.reversed {
+        let real = before.reads_in_real_time() && after.reads_in_real_time();
+        if real && after.reversed == before.reversed && !becomes_slice(&before, &after) {
             let head = sample_rate.map(|rate| self.own_raw_heads(at.content, (&before, &after), &pieces, at.tempos, rate));
             self.edit_audio_run(at.content, run, |e| {
                 if let Some(head) = head.filter(|_| e.take_head_beats > 0.0) {
@@ -136,20 +174,40 @@ impl Song {
             });
             return;
         }
-        // 拍で決まる読み方から元の速さになるとき、見えている頭で鳴っていた素材。
-        let mut sounding = None;
+        // 元の速さで読むようになるとき、見えている頭で鳴っていた素材 (中身を見る全クリップの)。
+        let sounding = match sample_rate {
+            Some(rate) if after.reads_in_real_time() && after.reversed == before.reversed => self.sounding_heads(at, &before, rate),
+            _ => Vec::new(),
+        };
         self.edit_audio_run(at.content, run, |e| {
             if let Some(sample_rate) = sample_rate {
-                sounding = (!before.reads_in_real_time() && after.reads_in_real_time()).then(|| at.sounding(e, sample_rate));
                 at.rebase(e, &after, sample_rate);
             }
             f(e);
         });
         let ids: Vec<u32> = pieces.iter().map(|(id, _)| *id).collect();
         self.forget_raw_heads(at.content, &ids);
-        if let Some((head, clip)) = sounding.zip(self.clip_by_key_mut(at.key)) {
-            clip.put_raw_head(RawHead { event: ids[0], ..head });
+        for (key, head) in sounding {
+            let event = pieces.iter().rev().find(|(_, start)| at_or_after(head.beat, *start)).map_or(ids[0], |(id, _)| *id);
+            if let Some(clip) = self.clip_by_key_mut(key) {
+                clip.put_raw_head(RawHead { event, ..head });
+            }
         }
+    }
+
+    /// 中身を見るクリップごとの、`e` が見えている頭で鳴らしている素材 (編集するクリップ `at` は、見えていなくても)。
+    fn sounding_heads(&self, at: &RemapAt<'_>, e: &AudioEvent, sample_rate: u32) -> Vec<(ClipKey, RawHead)> {
+        let sound = (e.event_start_in_clip_beats, e.event_start_in_clip_beats + e.event_length_beats);
+        let edited = at.key;
+        let of_track = |t: &'_ super::Track| {
+            let heads = t.all_clips().filter(|c| c.content_id == at.content).filter_map(|clip| {
+                let key = ClipKey { track_id: t.id, clip_id: clip.id };
+                let at = RemapAt { key, clip, is_cell: t.session_clips.iter().any(|c| c.clip.id == clip.id), ..*at };
+                (key == edited || spans_overlap(sound, clip.content_window())).then(|| (key, at.sounding(e, sample_rate)))
+            });
+            heads.collect::<Vec<_>>()
+        };
+        self.tracks.iter().flat_map(of_track).collect()
     }
 
     fn edit_audio_run(&mut self, content: ContentId, run: &[usize], f: impl FnOnce(&mut AudioEvent)) {
@@ -263,10 +321,14 @@ fn bake_raw_reading(clip: &Clip, e: &mut AudioEvent, origin: f64, tempo: &crate:
     let nodes = super::natural_span::straight_marks(beats.into_iter().map(|b| (b, at(b))), slack);
     #[allow(clippy::cast_precision_loss)]
     let source_start = e.source_start_frames as f64;
-    // 素材の頭より手前は印にできないので、素材が始まる拍から。
+    e.beat_markers = marks_through(&nodes, source_start);
+}
+
+/// 折れ線 `nodes` (拍, `source_start` からの frame) の印。素材の頭より手前は印にできないので、素材が始まる拍から。
+pub(super) fn marks_through(nodes: &[(f64, f64)], source_start: f64) -> Vec<BeatMarker> {
     let first = nodes.partition_point(|n| source_start + n.1 < 0.0);
     let entry = first.checked_sub(1).and_then(|i| Some((nodes.get(i)?, nodes.get(first)?))).map(|(a, b)| (a.0 + (b.0 - a.0) * (-source_start - a.1) / (b.1 - a.1), -source_start));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let marker = |&(locked_beat, pos): &(f64, f64)| BeatMarker { source_frame: (source_start + pos).round().max(0.0) as u64, locked_beat };
-    e.beat_markers = entry.iter().chain(&nodes[first..]).map(marker).collect();
+    entry.iter().chain(&nodes[first..]).map(marker).collect()
 }
