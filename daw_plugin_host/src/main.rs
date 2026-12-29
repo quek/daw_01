@@ -40,6 +40,8 @@ mod main_loop;
 mod os_loop;
 mod out_notes;
 mod plugin_env;
+mod param_board;
+mod param_fold;
 mod plugin_instance;
 mod plugin_thread;
 mod process_scaffold;
@@ -105,7 +107,7 @@ use common::plugin_ref::process_data_shmem_id;
 use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength};
 use tokio::sync::mpsc as tmpsc;
 
-use crate::host_notify::{HostNotify, NotifySender, RestartKind};
+use crate::host_notify::{HostNotify, NotifySender, Rescan, RestartKind};
 use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, TransportContext, load_plugin};
 use crate::process_server::{
     METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_holds, registry_insert, registry_release_metric_slot,
@@ -162,6 +164,8 @@ struct InstanceRecord {
     carried_touch: u64,
     /// 窓での編集が処理を待っている。
     waiting: Option<unprocessed_edits::Waiting>,
+    /// param を聞き直すよう知らされた。
+    rescan: Option<Rescan>,
 }
 
 impl InstanceRecord {
@@ -256,6 +260,8 @@ struct PluginHost {
     wedged: Vec<InstanceToken>,
     /// 書き出し / 焼き込みの最中 (`PluginCommand::SetRenderMode`)。
     rendering: bool,
+    /// 焼き込みを終える要求に、まだ答えていない ([`Self::finish_bake_release`])。
+    bake_released: Option<u64>,
     /// 開いているプロジェクト (= タブ) の帳簿。instance は `DeviceAddr.project` で
     /// 帰属するので、ここには project 単位の情報だけ。
     projects: HashMap<ProjectKey, ProjectCtx>,
@@ -289,6 +295,7 @@ impl PluginHost {
             worker_pool: None,
             wedged: Vec::new(),
             rendering: false,
+            bake_released: None,
             projects: HashMap::new(),
             ara_states: ara::states::AraStates::default(),
         }
@@ -355,8 +362,8 @@ impl PluginHost {
             },
             on_params_rescan: {
                 let tx = notify(&self.notify_tx);
-                Arc::new(move || {
-                    tx.send(HostNotify::ParamsRescan(device));
+                Arc::new(move |what| {
+                    tx.send(HostNotify::ParamsRescan(device, what));
                 })
             },
             on_key_names_changed: {
@@ -480,6 +487,32 @@ impl PluginHost {
         self.emit(PluginEvent::SlotPluginLost { device, reason: format!("初期化し直しに失敗しました: {e:#}") });
     }
 
+    /// param の値か一覧が変わったと知らされた。続けて来る知らせは、周回の終わりに 1 回へまとめる ([`Self::run_due_rescans`])。
+    fn note_rescan(&mut self, device: DeviceAddr, what: Rescan) {
+        if let Some(rec) = self.instances.get_mut(&device) {
+            rec.rescan = rec.rescan.max(Some(what));
+        }
+    }
+
+    fn run_due_rescans(&mut self) {
+        let due: Vec<_> = self.instances.iter_mut().filter_map(|(&d, rec)| Some((d, rec.rescan.take()?))).collect();
+        for (device, what) in due {
+            if what == Rescan::List {
+                self.emit_param_list(device);
+            }
+            self.refresh_param_values(device);
+        }
+    }
+
+    /// 全 param の今の値を聞き直し、変調の基準値と daw_gui の控えを合わせる (読み込み・初期化し直し・知らせの後)。
+    fn refresh_param_values(&self, device: DeviceAddr) {
+        let Some(rec) = self.instances.get(&device) else { return };
+        let values = rec.plugin.ask_param_values();
+        if !values.is_empty() {
+            self.emit(PluginEvent::PluginParamValues { device, values });
+        }
+    }
+
     /// param 一覧を (再) 送信する (activate 直後 / CLAP params.rescan)。
     fn emit_param_list(&mut self, device: DeviceAddr) {
         let Some(rec) = self.instances.get_mut(&device) else {
@@ -528,8 +561,7 @@ impl PluginHost {
             PluginCommand::SetRenderMode(mode) => self.set_render_mode(mode),
             PluginCommand::ReleaseFromBake { request } => {
                 self.set_render_mode(common::protocol::RenderMode::Realtime);
-                self.settle_restarts_after_render();
-                self.emit(PluginEvent::BakeReleased { request });
+                self.bake_released = Some(request);
             }
             PluginCommand::ReinitAllPlugins { project, request } => self.reinit_all_plugins(project, request),
             PluginCommand::ReinitDevices { project, device_ids, request } => {
@@ -945,6 +977,7 @@ impl PluginHost {
             // 設定を戻せなかったら、窓で触った中身はこの実体に無い。
             carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
             waiting: None,
+            rescan: None,
         };
         let entry = rec.registry_entry(device);
         if rebuild {
@@ -985,6 +1018,7 @@ impl PluginHost {
             tracing::info!(?device, count = params.len(), "plugin enumerated params");
         }
         self.emit(PluginEvent::PluginParamList { device, params });
+        self.refresh_param_values(device);
         self.emit_key_names(device);
     }
 
@@ -1107,12 +1141,28 @@ impl PluginHost {
         // ので、reinit に成功したものだけ。
         let n = reinitialised.len();
         for device in reinitialised {
-            self.requery_latency_and_emit(device);
+            self.ask_after_activation(device);
         }
         tracing::info!(plugins = n, "reinitialised plugins to clean state (render prep / panic)");
     }
 
+    /// 焼き込みを終えたと答える ([`PluginCommand::ReleaseFromBake`])。焼き込みの間と、終える処理の中で頼まれた作り直しは、
+    /// 再生が戻る前に済ませる (戻ってから外すと、その音が抜ける)。周回が、頼みの知らせを受け取ってから呼ぶ。
+    fn finish_bake_release(&mut self) {
+        let Some(request) = self.bake_released.take() else { return };
+        self.run_due_restarts(Instant::now());
+        self.emit(PluginEvent::BakeReleased { request });
+    }
+
     fn set_render_mode(&mut self, mode: common::protocol::RenderMode) {
+        if mode == common::protocol::RenderMode::Realtime {
+            // 描く間に処理が来なかった plugin の、届いていない編集。activate し直す前に渡さないと、編集の前の遅れを聞く。
+            let pending = |(d, rec): (&DeviceAddr, &InstanceRecord)| rec.plugin.unprocessed_edits().is_some().then_some(*d);
+            for device in self.instances.iter().filter_map(pending).collect::<Vec<_>>() {
+                let (events, _) = self.flush_edits(device, Instant::now());
+                events.into_iter().for_each(|e| self.emit(e));
+            }
+        }
         self.rendering = mode == common::protocol::RenderMode::Offline;
         let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
         let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
@@ -1491,6 +1541,7 @@ mod tests {
         assert!(done);
         assert_eq!(host.registry.snapshot().len(), 2, "初期化した device も registry へ戻る");
         host.handle_command(PluginCommand::ReleaseFromBake { request: 7 });
+        host.finish_bake_release();
         assert!(std::iter::from_fn(|| evt_rx.try_recv().ok()).any(|ev| matches!(ev, PluginEvent::BakeReleased { request: 7 })));
         host.shutdown();
     }

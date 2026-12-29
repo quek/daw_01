@@ -12,7 +12,7 @@ use common::model::{
     AutomationLane, AutomationTarget, LaunchSettings, ModRouting, Polarity, RowPlayback, SessionAutomationClip,
     TrackBuiltinParam,
 };
-use common::protocol::AudioCommand;
+use common::protocol::{AudioCommand, CellPress};
 use common::worker_bridge::WorkerBridgeHandle;
 
 mod bypass;
@@ -549,7 +549,8 @@ fn transport_acts() -> [(&'static str, Act); 7] {
         p.shared.playback.store(cmd as u8, Ordering::Release);
     }
     fn cell(p: &mut Player, lane_id: u32, pressed: bool) {
-        (p.send)(AudioCommand::LaunchCell { project: KEY, track_id: 3, lane_id, clip_id: 2, pressed, immediate: true });
+        let press = if pressed { CellPress::Fire } else { CellPress::Release };
+        (p.send)(AudioCommand::LaunchCell { project: KEY, track_id: 3, lane_id, clip_id: 2, press, immediate: true });
     }
     [
         ("通し", |_, _, _| {}),
@@ -804,17 +805,42 @@ fn fx_after_a_late_track(dir: &std::path::Path) -> Song {
     song
 }
 
-/// 時刻 `at` (frames) に描いていたブロックが受け取ったものを、拍をその時刻まで進めて返す。`from` = そのブロックの頭の時刻。
+/// 時刻 `at` (frames) に描いていたブロックが受け取ったものを、位置をその時刻まで進めて返す。`from` = そのブロックの頭の時刻。
 fn seen_at(seen: &[Seen], at: usize) -> (usize, Seen) {
     let mut from = 0;
     for s in seen {
         if at < from + s.frames as usize {
-            let passed = if s.playing { (at - from) as f64 * f64::from(s.bpm) / (60.0 * f64::from(SR)) } else { 0.0 };
-            return (from, Seen { beat: s.beat + passed, ..*s });
+            let passed = if s.playing { at - from } else { 0 };
+            let beats = passed as f64 * f64::from(s.bpm) / (60.0 * f64::from(SR));
+            return (from, Seen { beat: s.beat + beats, sample: s.sample + passed as i64, ..*s });
         }
         from += s.frames as usize;
     }
     panic!("時刻 {at} は最後のブロックより後");
+}
+
+/// テンポが動く間も、プラグインに渡す時刻は、処理した長さだけ進む (拍をいまのテンポで割り戻すと、前後に跳ぶ)。
+#[test]
+fn テンポが動いてもプラグインに渡す時刻は処理した長さだけ進む() {
+    let dir = bounce_temp_dir("pipeline_plugin_time");
+    let mut song = fx_after_a_late_track(&dir);
+    let mut lane = AutomationLane::new(AutomationTarget::SongTempo, 120.0);
+    lane.id = 1;
+    lane.clips.push(curve_clip(&mut song, 1, 8.0, &[(0.0, 120.0), (0.5, 60.0), (4.0, 200.0)]));
+    song.song_lanes.push(lane);
+    song.enforce_edit_invariants();
+    let host = Host::start(&song, &DeviceLatencies::new());
+    let mut p = player_with("plugin_time", &dir, &song, &DeviceLatencies::new(), None, Some(&host));
+    p.run(4);
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    p.run(200);
+    let seen: Vec<_> = host.seen(FX).into_iter().filter(|s| s.playing).collect();
+    let tempos: std::collections::HashSet<u32> = seen.iter().map(|s| s.bpm.to_bits()).collect();
+    assert!(seen.len() > 100 && tempos.len() > 50, "前提: テンポが動いている");
+    for pair in seen.windows(2) {
+        assert_eq!(pair[1].sample - pair[0].sample, i64::from(pair[0].frames), "{pair:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 遅れのある所のプラグインへは、届く音の位置が渡る: 遅れの無い同じ曲で受け取るものが、遅れのぶん後に来る。
@@ -860,7 +886,7 @@ fn 遅れのある所のプラグインには音の位置が渡る() {
                 Some((t, (_, begin))) if !heard.playing => {
                     // 始まりの所の行の拍 (アレンジなら曲の拍、セルならセルの拍) から、まっすぐ手前へ。
                     let beat = begin.beat - (t - at) as f64 * f64::from(begin.bpm) / (60.0 * f64::from(SR));
-                    Seen { beat, ..begin }
+                    Seen { beat, sample: begin.sample - (t - at) as i64, ..begin }
                 }
                 _ => heard,
             };

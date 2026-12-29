@@ -67,6 +67,7 @@ fn transport_at(bpm: f32) -> TransportContext {
         bpm,
         sample_rate: 48_000,
         song_pos_beats: 0.0,
+        song_pos_samples: 0,
         tsig_num: 4,
         tsig_denom: 4,
         is_playing: true,
@@ -218,8 +219,20 @@ fn dropped_modulation_returns_the_port_to_its_value() {
     let control = |p: &Lv2Plugin| unsafe { p.audio_half_mut() }.control_port(EPIANO_DECAY);
     process(&p, &[], &[TimedParamEvent::global(0, EPIANO_DECAY, 0.5, ParamEventKind::Mod)], &[]);
     assert_eq!(control(&p), 0.75);
+    assert!(p.ask_param_values().contains(&(EPIANO_DECAY, 0.25)), "今の値は、変調を畳む前の値");
     process(&p, &[], &[], &[]);
     assert_eq!(control(&p), 0.25);
+}
+
+/// 動くレーンに、buffer の頭で 1 度だけ届く一定の変調を掛けても、変調が残る (制御ポートは最後の値が勝つ)。
+#[test]
+fn a_steady_modulation_survives_a_moving_lane() {
+    let mut p = load(EPIANO, 48_000.0);
+    start(&mut p, 48_000.0);
+    let lane = |time, value| TimedParamEvent::global(time, EPIANO_DECAY, value, ParamEventKind::Value);
+    let wobble = TimedParamEvent::global(0, EPIANO_DECAY, 0.5, ParamEventKind::Mod);
+    process(&p, &[], &[lane(0, 0.125), wobble, lane(64, 0.25)], &[]);
+    assert_eq!(unsafe { p.audio_half_mut() }.control_port(EPIANO_DECAY), 0.75);
 }
 
 /// `files` (名前と、`@prefix` の後の中身) の LV2 の bundle を作る。

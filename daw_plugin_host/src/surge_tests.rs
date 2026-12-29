@@ -33,6 +33,7 @@ fn transport() -> TransportContext {
         bpm: 120.0,
         sample_rate: 48_000,
         song_pos_beats: 0.0,
+        song_pos_samples: 0,
         tsig_num: 4,
         tsig_denom: 4,
         is_playing: true,
@@ -81,6 +82,8 @@ fn saved_value_survives_modulation<P: LoadedPlugin>(load: impl Fn() -> P, now: i
     let near = |v: Option<f64>| (v.unwrap() - value).abs() < 0.01 * range;
     let mut b = load();
     b.state_load(&state).unwrap();
+    // ホストは読み込みの後に聞き直す。
+    b.ask_param_values();
     assert!(near(now(&b, param.id)), "{}: 読み込んだ値 {:?}、保存した値 {value}", param.name, now(&b, param.id));
     start(&mut b);
     for _ in 0..4 {

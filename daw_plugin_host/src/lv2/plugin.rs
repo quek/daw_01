@@ -316,7 +316,7 @@ impl Lv2Plugin {
         }
         if ranges_changed {
             // param の範囲が変わった — daw_gui に param 一覧を取り直させる (CLAP の `params.rescan` と同じ口)。
-            (self.callbacks.on_params_rescan)();
+            (self.callbacks.on_params_rescan)(crate::host_notify::Rescan::List);
         }
         tracing::info!(plugin = %self.name, sample_rate = format.sample_rate, max_frames = format.max_frames, "LV2 re-instantiated");
         Ok(())
@@ -619,6 +619,12 @@ impl LoadedPlugin for Lv2Plugin {
         self.layout.params()
     }
 
+    /// 制御ポートの値はホストが持つので、変調の基準値は合わせ直さなくてよい。
+    fn ask_param_values(&self) -> Vec<(u32, f64)> {
+        let ports = self.layout.ports.iter().filter(|p| p.is_param());
+        ports.filter_map(|p| Some((p.index, f64::from(self.shared.get(p.index)?)))).collect()
+    }
+
     fn editor_touch(&self) -> u64 {
         self.callbacks.editor_session.touch()
     }
@@ -719,6 +725,9 @@ impl LoadedPlugin for Lv2Plugin {
         self.callbacks.editor_window_id.store(0, std::sync::atomic::Ordering::Release);
         self.ui = None;
         self.ui_lib = None;
+        if let Some(link) = &self.ui_link {
+            link.gestures.release_all(&self.callbacks);
+        }
         self.callbacks.editor_session.close();
     }
 

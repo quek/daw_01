@@ -2,6 +2,7 @@
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。 autosave /
 //! recovery は `handler::recovery`。
+use crate::handler::hold_over::QuitHold;
 use crate::handler::audio_rec::Leaving;
 use crate::state::*;
 use crate::state::ui_ephemeral::GuardAfterSave;
@@ -1162,23 +1163,24 @@ impl AppData {
             self.cur.pipc.guard_pending_action = Some(action);
             return;
         }
+        if matches!(action, DirtyGuardAction::Quit(_)) && Self::answered_on_quit(&self.cur) {
+            self.perform_guard_action(action);
+            return;
+        }
         // r.md #160: 未保存の印が無くても、変更を報告しない plugin の中身が変わっているかもしれない。state を
         // 取り直して基準と比べ、応答の後で (上の queue の再評価と同じ口から) やり直す。
-        if self.needs_unreported_check() {
-            if !self.export_or_analysis_busy() {
-                self.begin_unreported_check(action);
-                return;
-            }
-            // 書き出しの間は取り直せない。終了は書き出しごと止めるので、待たずに、確かめられなかったものとして聞く
-            // (書き出し中のタブは閉じられないので、閉じるときは聞かない)。
-            if matches!(action, DirtyGuardAction::Quit(_)) {
-                self.count_as_changed();
-            }
+        let unchecked = self.needs_unreported_check();
+        if unchecked && !self.export_or_analysis_busy() {
+            self.begin_unreported_check(action);
+            return;
         }
-        if self.cur.song_doc.is_dirty() {
+        // 書き出しの間は取り直せない。終了は書き出しごと止めるので、待たずに聞く。取りやめたら元のままなので、未保存の印は
+        // 付けない (書き出し中のタブは閉じられないので、閉じるときは聞かない)。
+        let unchecked = unchecked && matches!(action, DirtyGuardAction::Quit(_));
+        if self.cur.song_doc.is_dirty() || unchecked {
             // 一度も保存していないプロジェクトは、終了のときは聞かずに次の起動へ持ち越す (`handler::hold_over`)。
             // タブを閉じるときは持ち越す先が無いので聞く。
-            if matches!(action, DirtyGuardAction::Quit(_)) && self.can_hold_over() {
+            if matches!(action, DirtyGuardAction::Quit(_)) && self.can_hold_over() && !unchecked {
                 self.hold_over_on_quit(action);
                 return;
             }
@@ -1280,12 +1282,23 @@ impl AppData {
             if !self.has_pending_save() {
                 self.drop_guard_of_cur();
             }
+            self.tell_quit_waits_for_render();
             return;
         }
         self.action_save();
         if self.ui_ephemeral.save_as_dialog.waiting_for(&self.cur.key) {
             // 保存先の選択を取り消したら `on_save_as_resolved` がこの保留を捨てる。
             self.ui_ephemeral.guard_after_save = Some(guard);
+        }
+    }
+
+    /// 「保存して終了」の保存が、書き出しの終わりを待っているなら、そう知らせる。
+    pub(crate) fn tell_quit_waits_for_render(&mut self) {
+        let Some(guard) = self.ui_ephemeral.guard_after_save.as_ref() else { return };
+        let (key, quits) = (guard.project, matches!(guard.action, DirtyGuardAction::Quit(_)));
+        if quits && self.with_project(key, |app| app.has_pending_save() && app.export_or_analysis_busy()) == Some(true) {
+            self.ui_ephemeral.status_message =
+                "書き出し / 解析が終わったら、保存して終了します (キャンセルすると、すぐ終わります)".into();
         }
     }
 
@@ -1298,19 +1311,19 @@ impl AppData {
             return;
         };
         self.end_param_recordings();
-        self.discard_current_autosave();
         // r.md #160: 答えは出た。このタブの plugin の中身をもう一度比べて聞き直さない。
         self.cur.pipc.unreported_check_passed = true;
         if matches!(action, DirtyGuardAction::Quit(_)) {
-            // 終了の途中 (Q9): 「保存せず終了」 と答えたタブは **もう聞かない**。
-            // ここで dirty を落とすのが唯一の記録で、`continue_quit` は次の未保存タブへ進む。
+            // 終了の途中 (Q9): 「保存せず終了」 と答えたタブは **もう聞かない**。`continue_quit` は次の未保存タブへ進む。
             //
             // **タブを閉じてはいけない。** 閉じる経路は書き出し / 解析中のタブを拒否するので、
             // 拒否されると dirty が残ったまま `continue_quit` が同じタブをまた聞き、
             // 確認モーダルが永久に出続ける (答えても終われない)。アプリごと終わるのだから
             // タブを畳む必要も無い (`begin_shutdown` が全タブ分の Stop と子プロセスの
-            // teardown を担う)。autosave は上の `discard_current_autosave` で消してある。
-            self.cur.song_doc.mark_saved();
+            // teardown を担う)。
+            self.cur.pipc.quit_hold = QuitHold::Discarded { content: self.cur.song_doc.content_mark() };
+        } else {
+            self.discard_current_autosave();
         }
         self.perform_guard_action(action);
     }

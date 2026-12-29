@@ -120,7 +120,7 @@ fn 保存せず終了を押すと次の未保存タブの確認が続けて出�
         "次のタブの確認が立っている (close_modal 由来の Cancel に消されない)"
     );
     assert!(!app.shutdown.is_shutting_down(), "まだ終了しない");
-    assert!(!app.tab(a).unwrap().song_doc.is_dirty(), "答えたタブはもう聞かれない");
+    assert!(app.tab(a).unwrap().song_doc.is_dirty(), "未保存の印は、本当に終わるまで残す (取りやめても失わない)");
 
     // 2 つ目も「保存せず終了」→ 残りは clean なので終了シーケンスへ入る。
     frame(&mut host, &mut app, FrameInput::default());

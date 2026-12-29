@@ -22,6 +22,7 @@ use common::model::Song;
 
 use crate::app_types::DirtyGuardAction;
 use crate::handler::hold_over::QuitHold;
+use crate::handler::last_settings::OldSettings;
 use crate::handler::plugin_dirty::SavedPluginState;
 use crate::media_bundle::{self, TransferFailure};
 use crate::state::*;
@@ -95,7 +96,9 @@ impl AppData {
         if !self.offline_render_busy() && self.doc_references_inside(&self.own_unsaved_place_dirs(&dirs)) {
             let mut failures = Vec::new();
             self.migrate_doc_into_bundle(&dir, self.must_keep_place_files(&dir), &mut failures);
-            Self::report_transfer_failures(&failures, &mut self.ui_ephemeral.status_message);
+            if let Some(told) = Self::transfer_failure_note(&failures) {
+                self.ui_ephemeral.status_message = told;
+            }
         }
         self.release_unsaved_place_if_unreferenced(None);
         match self.cur.song_doc.file_path.clone() {
@@ -104,17 +107,12 @@ impl AppData {
         }
     }
 
-    fn report_transfer_failures(failures: &[TransferFailure], status: &mut String) {
+    fn transfer_failure_note(failures: &[TransferFailure]) -> Option<String> {
         for f in failures {
             tracing::warn!(detail = %f.message, "未保存の置き場 → bundle への運搬に失敗");
         }
-        if let Some(last) = failures.last() {
-            *status = format!(
-                "メディア {} 件を bundle へ運べませんでした (未保存のまま残します): {}",
-                failures.len(),
-                last.message
-            );
-        }
+        let last = failures.last()?;
+        Some(format!("メディア {} 件を bundle へ運べませんでした (未保存のまま残します): {}", failures.len(), last.message))
     }
 
     /// 凍結済み `snapshot` をファイルへ書き出して保存を完了する。
@@ -179,9 +177,7 @@ impl AppData {
         // なので、 file_path を差し替える **前** に旧 dir を読む。
         let previous_path = self.cur.song_doc.file_path.clone();
         let old_dir = previous_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
-        if let Some(old_dir) = old_dir.filter(|old| *old != dir) {
-            self.relocate_bundle(&old_dir, &dir);
-        }
+        let not_copied = old_dir.filter(|old| *old != dir).and_then(|old_dir| self.relocate_bundle(&old_dir, &dir));
         // round-trip 中に live へ編集が入ったかを epoch 差で先に記録する
         // (下の live migration は「保存完了処理の正規化」 で epoch を進める
         // ため、 記録後に行う)。
@@ -199,16 +195,19 @@ impl AppData {
         }
         // r.md #160: plugin の中身は、state を取り直す要求を送った時点までがファイルに入った。往復の間に
         // 報告された変更は入っている保証が無いので降ろさない (下の再保存 loop / 次の保存が確定する)。
-        let (mut plugins_missed, mut old) = (false, None);
+        let (mut plugins_missed, mut old, mut plugin_notes) = (false, None, Vec::new());
         match plugin_state {
             Some(saved) => {
                 let edits = &mut self.cur.song_doc.plugin_edits;
                 edits.mark_saved(saved.through_edits, &saved.missed);
                 plugins_missed = saved.missed.iter().any(|&id| edits.is_unsaved(id));
-                old = saved.old;
+                (old, plugin_notes) = (saved.old, saved.notes);
                 self.rebase_plugin_state_on_save(saved.digest);
             }
             None => self.cur.song_doc.plugin_edits.mark_all_saved(),
+        }
+        if !edited_since_snapshot {
+            self.forget_lost_settings();
         }
         // 保存成功後、 この project の autosave (sidecar + 未保存→Save As
         // 用の session recovery file) を削除する。 save 後の .daw が
@@ -223,7 +222,7 @@ impl AppData {
         self.push_recent_saved(path.clone());
         // bundle 内の未参照ファイルをゴミ箱へ。 migration / 複製が済んで live と履歴の
         // 参照が全部この bundle 相対になった **後**、 engine へ流す前に行う。
-        self.sweep_bundle(&dir, &path, &snapshot);
+        let swept = self.sweep_bundle(&dir, &path, &snapshot);
         // 未保存の間の置き場は、 中身が bundle へ移って何も指さなくなったら消す (同じく migration の後)。
         let written = self.cur.recording.takes_written_with(&snapshot, Some(&dir));
         crate::unsaved_place::remove_files(&written, "take name kept until the save");
@@ -232,13 +231,11 @@ impl AppData {
         if edited_since_snapshot {
             self.write_autosave();
         }
-        // 運べなかった媒体は、 掃除の報告より優先して出す (文書が未保存のまま残る理由)。
-        Self::report_transfer_failures(&failures, &mut self.ui_ephemeral.status_message);
-        if let Some(old) = &old {
-            if failures.is_empty() {
-                self.ui_ephemeral.status_message.clear();
-            }
-            self.append_status(&old.on_screen());
+        // この保存の知らせは、ここで 1 度に出す (長いと端で切れるので、失った物から)。
+        let told = Self::transfer_failure_note(&failures).into_iter().chain(not_copied).chain(plugin_notes);
+        let told: Vec<String> = told.chain(old.as_ref().map(OldSettings::on_screen)).chain(swept).collect();
+        if !told.is_empty() {
+            self.ui_ephemeral.status_message = told.join(" — ");
         }
         // PR6: migration (直上の normalize) で audio_sources の path が
         // `Absolute(import_cache)` → `ProjectRelative(samples/)` に書き換わり、
@@ -257,17 +254,34 @@ impl AppData {
         // 再保存ループに陥らない。
         if self.guard_waits_for_cur() {
             let quits = matches!(&self.ui_ephemeral.guard_after_save, Some(g) if matches!(g.action, DirtyGuardAction::Quit(_)));
-            if let Some(old) = old.filter(|_| failures.is_empty() && quits) {
-                // 待っても取れないので、終われなくしない。設定が古いことは次の起動で知らせる。
-                self.cur.pipc.quit_hold = QuitHold::SavedWithOldSettings(old);
+            // 答えない host は、待っても取れないので、終われなくしない。host が居なければ、タブを開いたままにしても取れない。
+            // 答えた host の設定が揃っていないときは、下の判断に任せる。
+            let dirty = self.cur.song_doc.is_dirty();
+            // 書き出し / 解析中のタブは閉じられない。
+            let closes = !quits && !self.export_or_analysis_busy();
+            let goes_on = |old: &OldSettings| match old.is_unanswered() {
+                true => quits || (closes && old.is_final()),
+                false => !plugins_missed && !dirty,
+            };
+            if let Some(old) = old.filter(|old| failures.is_empty() && goes_on(old)) {
+                if quits {
+                    // 設定が古いことは次の起動で知らせる。
+                    self.cur.pipc.quit_hold = QuitHold::SavedWithOldSettings(old);
+                }
+                let told = self.ui_ephemeral.status_message.clone();
                 if let Some(guard) = self.ui_ephemeral.guard_after_save.take() {
                     self.perform_guard_action(guard.action);
+                }
+                if !self.ui_ephemeral.status_message.contains(&told) {
+                    // 閉じるときの知らせ (焼き込みの中止) に消されないように。
+                    let closed = std::mem::replace(&mut self.ui_ephemeral.status_message, told);
+                    self.append_status(&closed);
                 }
             } else if !failures.is_empty() || plugins_missed {
                 // 媒体を運び切れなかった・plugin の設定が取れなかった: 保留操作 (終了 / タブを閉じる) を実行すると、 bundle に入っていないまま気付かずに終わる。
                 // 再保存しても同じ理由で失敗し続けるので、 保存失敗と同じく保留を捨てる。
                 self.drop_guard_of_cur();
-            } else if self.cur.song_doc.is_dirty() {
+            } else if dirty {
                 self.begin_save(path);
             } else if let Some(guard) = self.ui_ephemeral.guard_after_save.take() {
                 self.perform_guard_action(guard.action);
@@ -288,7 +302,8 @@ impl AppData {
     /// Save As: 旧 bundle が持つ参照ファイル (live + 履歴) を新 bundle へ複製する。
     /// 同期コピー — 保存は元々同期 I/O で、 engine へ新 project_dir を流す前に
     /// 実体が揃っていなければならない (無いと decode が missing source を積む)。
-    fn relocate_bundle(&mut self, old_dir: &Path, new_dir: &Path) {
+    /// 戻り値 = 複製できなかった知らせ。
+    fn relocate_bundle(&self, old_dir: &Path, new_dir: &Path) -> Option<String> {
         let refs = self.bundle_refs(old_dir);
         let plan = media_bundle::plan_relocation(&refs, old_dir, new_dir);
         let report = media_bundle::commit_relocation(&plan);
@@ -306,10 +321,8 @@ impl AppData {
         for f in &report.failures {
             tracing::warn!(detail = %f, "Save As: メディアの複製に失敗");
         }
-        if !report.failures.is_empty() {
-            self.ui_ephemeral.status_message =
-                format!("メディアの複製に {} 件失敗しました (ログ参照)", report.failures.len());
-        }
+        let failed = report.failures.len();
+        (failed > 0).then(|| format!("メディアの複製に {failed} 件失敗しました (ログ参照)"))
     }
 
     /// 進行中の bounce / glue / 録音が書いているファイルと、控えに書けるまで残している録音の名前 (絶対)。 どちらも song に
@@ -396,7 +409,8 @@ impl AppData {
     /// 進行中の render と録音の書き先 + 復元か破棄をまだ選んでいない控え。 読めない控え (新しい版で書かれた等) があれば、
     /// 何を参照しているか分からないので見送る。 同じフォルダに別 project があれば見送る。 `snapshot` を数えるのは、 live を
     /// 書き換えられなかった保存 (オフライン描画中) では、 保存したファイルだけが bundle の複製を指すから。
-    fn sweep_bundle(&mut self, project_dir: &Path, project_file: &Path, snapshot: &Song) {
+    /// 戻り値 = 片付けた知らせ。
+    fn sweep_bundle(&self, project_dir: &Path, project_file: &Path, snapshot: &Song) -> Option<String> {
         let mut keep = self.bundle_refs(project_dir);
         media_bundle::collect_bundle_refs(snapshot, project_dir, &mut keep);
         keep.extend(self.in_flight_bundle_outputs(project_dir));
@@ -412,7 +426,7 @@ impl AppData {
                 Err(e) => {
                     let error = format!("{e:#}");
                     tracing::info!(%error, path = %kept.display(), "bundle sweep skipped: unreadable kept autosave");
-                    return;
+                    return None;
                 }
             }
         }
@@ -423,24 +437,22 @@ impl AppData {
                     other = %other.display(),
                     "bundle sweep skipped: another project shares the folder"
                 );
-                return;
+                return None;
             }
         };
         if orphans.is_empty() {
-            return;
+            return None;
         }
         match media_bundle::trash_files(&orphans) {
             Ok(()) => {
                 for p in &orphans {
                     tracing::info!(path = %p.display(), "moved unreferenced media to trash");
                 }
-                self.ui_ephemeral.status_message =
-                    format!("保存しました。 未使用メディア {} 件をゴミ箱へ送りました", orphans.len());
+                Some(format!("保存しました。 未使用メディア {} 件をゴミ箱へ送りました", orphans.len()))
             }
             Err(e) => {
                 tracing::warn!(error = %e, count = orphans.len(), "failed to trash unreferenced media");
-                self.ui_ephemeral.status_message =
-                    format!("未使用メディア {} 件をゴミ箱へ送れませんでした: {e}", orphans.len());
+                Some(format!("未使用メディア {} 件をゴミ箱へ送れませんでした: {e}", orphans.len()))
             }
         }
     }
@@ -509,7 +521,7 @@ mod tests {
         let used = dir.path().join("samples").join("a.wav");
         touch(&used);
 
-        let mut app = headless_app();
+        let app = headless_app();
         app.sweep_bundle(dir.path(), &daw, &Song::default());
         assert!(used.exists());
 

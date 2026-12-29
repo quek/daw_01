@@ -498,7 +498,8 @@ impl AppData {
     /// crop the region), on the audio modification of its content and take and
     /// the audio source of its file (`common::ara_ids`), with the takes it was
     /// copied from (`AudioEvent::take_origins`, resolved to the tab they live in).
-    /// Times convert from beats to seconds (ARA playback time is in seconds). File
+    /// Times convert from beats to seconds (ARA playback time is in seconds, on the same
+    /// tempo-integrated clock the engine hands to plug-ins). File
     /// sources resolve to an absolute path; `Generated` resolves to its materialized WAV.
     pub(crate) fn collect_ara_clips_for_track(
         &self,
@@ -508,6 +509,8 @@ impl AppData {
     ) -> Vec<common::protocol::AraClipSpec> {
         use common::model::ClipContent;
         let song = self.cur.song_doc.song();
+        let tempo = common::tempo_map::has_tempo_automation(song).then(|| common::tempo_map::TempoMap::from_song(song));
+        let song_secs = |beat: f64| tempo.as_ref().map_or(beat * 60.0 / bpm, |t| t.beat_to_seconds(beat));
         let mut out = Vec::new();
         for clip in &track.clips {
             let Some(ClipContent::Audio(audio)) = song.clip_contents.get(&clip.content_id) else {
@@ -527,7 +530,7 @@ impl AppData {
                     modification_id: common::ara_ids::modification_id(clip.content_id, event),
                     modification_origins: event.take_origins.iter().map(|o| self.ara_origin(o)).collect(),
                     region_key: common::ara_ids::region_key(clip.id, event.id),
-                    placement: ara_region_placement(clip, &piece, sample_rate, bpm),
+                    placement: ara_region_placement(clip, &piece, sample_rate, bpm, song_secs),
                 });
             }
         }
@@ -660,16 +663,20 @@ fn is_under(song: &common::model::Song, t: &common::model::Track, group: u32) ->
 /// 写像で窓に当たる source の区間、playback は窓の song 位置と長さ。 Raw は source を native rate で
 /// そのまま鳴らす (playback 長 = modification 長、窓の長さで打ち切る)。 それ以外の mode は take の伸縮率で
 /// 窓の source 区間を窓の拍の長さへ time-stretch する (手の端 drag / テンポ変更も同じ式に流れる。 #6 と対)。
+/// `song_secs` = 曲の拍 → 曲の頭からの秒。plug-in に渡す時刻 (`ProcessData::song_pos_samples`) と同じ時計で置く。
 fn ara_region_placement(
     clip: &common::model::Clip,
     event: &common::model::AudioEvent,
     sample_rate: f64,
     bpm: f64,
+    song_secs: impl Fn(f64) -> f64,
 ) -> common::protocol::AraRegionPlacement {
     let secs_per_beat = 60.0 / bpm;
     let time_stretch = event.stretch_mode != common::model::StretchMode::Raw;
     let window_start = event.source_start_frames as f64 / sample_rate;
-    let playback_secs = event.event_length_beats * secs_per_beat;
+    let start_beat = clip.content_to_song_beat(event.event_start_in_clip_beats);
+    let start_secs = song_secs(start_beat);
+    let playback_secs = song_secs(start_beat + event.event_length_beats) - start_secs;
     let (start_in_modification, duration_in_modification) = if time_stretch {
         let frames_per_beat = event.take_frames_per_beat(sample_rate * secs_per_beat);
         (
@@ -683,7 +690,7 @@ fn ara_region_placement(
     };
     common::protocol::AraRegionPlacement {
         // r.md #44: event の song 位置は content 原点基準。
-        start_in_playback_seconds: clip.content_to_song_beat(event.event_start_in_clip_beats) * secs_per_beat,
+        start_in_playback_seconds: start_secs,
         duration_in_playback_seconds: if time_stretch { playback_secs } else { duration_in_modification },
         start_in_modification_seconds: start_in_modification,
         duration_in_modification_seconds: duration_in_modification,

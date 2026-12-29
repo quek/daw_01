@@ -58,6 +58,7 @@ impl AppData {
                 self.for_each_tab(Self::write_lyric_before_closing);
             }
             self.ui_ephemeral.guard_after_save = Some(GuardAfterSave { action: DirtyGuardAction::Quit(req), ..guard });
+            self.tell_quit_waits_for_render();
             return;
         }
         // 保留中のタブ閉じは終了で置き換える。round-trip 待ちの保存

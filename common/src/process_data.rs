@@ -150,6 +150,8 @@ pub struct ProcessData {
     /// あれば、そのぶん前 (曲の頭の音が届く前は負)。`playing`・`bpm`・`loop_*`・`row` も同じ所のもの。
     /// plugin host が使うのは ARA を bind した plugin だけで、ほかは行の拍 ([`RowTransport::pos_beats`]) を渡す。
     pub song_pos_beats: f64,
+    /// 同じ所の、曲の頭からのサンプル数 (テンポの変化を積み上げたもの。曲の頭より前は負)。
+    pub song_pos_samples: i64,
     /// Phase 5 Step 5.3: `clap_event_transport.flags` の `IS_LOOPING` ビット
     /// に使う「user が loop button を押している」 状態。 `loop_end_beats >
     /// loop_start_beats` だけでは「loop region は設定したが loop button は
@@ -342,6 +344,7 @@ impl ProcessData {
             loop_start_beats: 0.0,
             loop_end_beats: 0.0,
             song_pos_beats: 0.0,
+            song_pos_samples: 0,
             looping: 0,
             _pad_transport: [0; 7],
             row: RowTransport {

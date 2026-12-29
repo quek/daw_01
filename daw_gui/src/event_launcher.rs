@@ -29,6 +29,7 @@ use common::model::{
     LaunchQuantize, LaunchSettings,
 };
 
+use common::protocol::CellPress;
 use crate::widgets::select_modifier::SelectModifier;
 
 /// ランチャーの **行** = 主導権 ([`RowPlayback`](common::model::RowPlayback)) を
@@ -286,10 +287,8 @@ pub enum LauncherDropMode {
 /// まま持てるので、呼び出し側が `(track_id, lane_id)` へ潰す必要がない。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LauncherAudioCommand {
-    /// セルを撃つ / 離す。`pressed` の解釈 (Trigger / Gate / Toggle / Repeat) は
-    /// engine 側がセルの [`LaunchMode`] を見て行う。
-    /// `immediate` = 量子化を待たず今すぐ (r.md #126 の Alt+click)。
-    LaunchCell { row: LauncherRow, clip_id: u32, pressed: bool, immediate: bool },
+    /// セルを撃つ / 止める / 離す。`immediate` = 量子化を待たず今すぐ (r.md #126 の Alt+click)。
+    LaunchCell { row: LauncherRow, clip_id: u32, press: CellPress, immediate: bool },
     /// セルを `phase_beats` (セルの `start_beat` からの拍) の位置から鳴らす。
     /// [`LaunchMode`] は見ない (押下 / 離しの対を持たない操作)。
     LaunchCellFrom { row: LauncherRow, clip_id: u32, phase_beats: f64 },
