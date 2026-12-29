@@ -1561,7 +1561,7 @@ fn clamp_view_dim(v: u32) -> i32 {
     v.clamp(1, 16_384) as i32
 }
 
-fn encode_event(te: &TimedNoteEvent) -> Event {
+pub(crate) fn encode_event(te: &TimedNoteEvent) -> Event {
     match te.event {
         // VST3 NoteOn/Off の `noteId` 標準 field に `note_id` を詰める。
         NoteTransition::On { note_id, key, velocity } => {
@@ -1634,8 +1634,8 @@ pub(crate) fn decode_event(ev: &Event) -> Option<TimedNoteEvent> {
     let ty = ev.r#type as u32;
     if ty == vst3_enums::EVENT_NOTE_ON {
         let note: &NoteOnEvent = unsafe { &*(&ev.__field0 as *const _ as *const NoteOnEvent) };
-        // 「未指定」 = -1 → 0 に丸める。
-        let note_id = note.noteId.max(0) as u32;
+        // `-1` (番号なし。JUCE 製は全部これ) は `NOTE_ID_NONE` へ (`0` は有効な番号)。
+        let note_id = u32::try_from(note.noteId).unwrap_or(common::process_data::NOTE_ID_NONE);
         Some(TimedNoteEvent {
             time: ev.sampleOffset.max(0) as u32,
             event: NoteTransition::On {
@@ -1646,7 +1646,7 @@ pub(crate) fn decode_event(ev: &Event) -> Option<TimedNoteEvent> {
         })
     } else if ty == vst3_enums::EVENT_NOTE_OFF {
         let note: &NoteOffEvent = unsafe { &*(&ev.__field0 as *const _ as *const NoteOffEvent) };
-        let note_id = note.noteId.max(0) as u32;
+        let note_id = u32::try_from(note.noteId).unwrap_or(common::process_data::NOTE_ID_NONE);
         Some(TimedNoteEvent {
             time: ev.sampleOffset.max(0) as u32,
             event: NoteTransition::Off {

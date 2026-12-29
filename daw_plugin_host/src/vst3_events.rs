@@ -151,3 +151,29 @@ impl IEventListTrait for Vst3OutEventList {
         kResultOk
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin_instance::NoteTransition;
+    use crate::vst3_plugin::encode_event;
+    use common::process_data::NOTE_ID_NONE;
+
+    /// 番号の無いノート (`noteId = -1`、JUCE 製は全部これ) を 0 番にしない。0 番は有効な番号で、和音が 1 つのノートになる。
+    #[test]
+    fn a_note_without_an_id_stays_without_an_id() {
+        let list = Vst3OutEventList::new();
+        for note_id in [NOTE_ID_NONE, 0] {
+            for event in [NoteTransition::On { note_id, key: 60, velocity: 1.0 }, NoteTransition::Off { note_id, key: 60 }] {
+                let mut ev = encode_event(&TimedNoteEvent { time: 0, event });
+                assert_eq!(unsafe { list.addEvent(&raw mut ev) }, kResultOk);
+            }
+        }
+        let mut out = Vec::new();
+        list.drain_into(&mut out);
+        let ids = out.iter().map(|e| match e.event {
+            NoteTransition::On { note_id, .. } | NoteTransition::Off { note_id, .. } | NoteTransition::End { note_id, .. } => note_id,
+        });
+        assert_eq!(ids.collect::<Vec<_>>(), [NOTE_ID_NONE, NOTE_ID_NONE, 0, 0]);
+    }
+}
