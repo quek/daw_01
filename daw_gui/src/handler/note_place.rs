@@ -278,6 +278,9 @@ impl AppData {
         });
         let lanes = super::note_selection::key_track_lanes(song, rows);
         self.set_note_range(TimeSelection::new(sel.start_beat + offset, sel.end_beat + offset, lanes));
+        let of_anchor = |p: &&PlacedNote| p.from.map(RangeEnd::Note) == self.cur.selection.range_anchor;
+        let copy = placed.iter().find(of_anchor).or(placed.first()).map(|p| RangeEnd::Note(p.to));
+        self.cur.selection.range_anchor = copy;
         self.hold_hidden_note(&placed.iter().map(|p| p.to).collect::<Vec<_>>());
     }
 

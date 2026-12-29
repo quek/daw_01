@@ -10,6 +10,8 @@ use common::model::MASTER_TRACK_ID;
 use common::song_index::SongIndex;
 
 use super::*;
+use crate::automation::is_recording;
+use crate::engine_shared::RecordingLanes;
 
 impl LauncherRuntime {
     /// 走行状態の行を索引の行の並び (先頭から器の容量ぶん) に揃える: 残った行は走行状態を保って並べ替え、
@@ -32,6 +34,11 @@ impl LauncherRuntime {
         if rows.last().is_some_and(|r| dest(r.key) == usize::MAX) {
             rows.pop();
         }
+        let recorded = &self.recorded_tracks;
+        let new_row = |key: RowKey| RowRuntime {
+            recorded: key.lane_id == 0 && recorded.binary_search(&key.track_id).is_ok(),
+            ..RowRuntime::new(key)
+        };
         // 残った行は行き先の昇順で、どの行も行き先 >= 今の位置。後ろの席から埋めれば、まだ動かしていない行を踏まない。
         let mut kept = rows.len();
         rows.resize_with(len, || RowRuntime::new(RowKey::default()));
@@ -40,7 +47,7 @@ impl LauncherRuntime {
                 kept -= 1;
                 rows.swap(kept, j);
             } else if let Some(key) = key_at(j) {
-                rows[j] = RowRuntime::new(key);
+                rows[j] = new_row(key);
             }
         }
     }
@@ -59,6 +66,72 @@ impl LauncherRuntime {
         index
             .launcher_row_pos(key.track_id, key.lane_id)
             .filter(|&i| self.rows.get(i).is_some_and(|r| r.key == key))
+    }
+
+    /// 録音の始まりまで預かっている、行 `key` の [`LaunchRequest::Recording`] を捨てる。
+    pub(super) fn drop_waiting_recording(&mut self, key: RowKey) {
+        self.inbox.retain(|r| !matches!(r, LaunchRequest::Recording { key: k, .. } if *k == key));
+    }
+
+    /// 行 `key` をもう録らない。`Song` に書かれる前に返していた (録音は始まらなかった) なら、次の [`Self::sync_saved_rows`] で
+    /// `Song` の供給元へ戻す。戻り値 = 戻す行だったか。
+    pub(super) fn stop_recording(&mut self, key: RowKey) -> bool {
+        self.drop_waiting_recording(key);
+        if let Ok(at) = self.recorded_tracks.binary_search(&key.track_id) {
+            self.recorded_tracks.remove(at);
+        }
+        let Some(row) = self.rows.iter_mut().find(|r| r.key == key) else { return false };
+        row.recorded = false;
+        let returned = row.phase == RowPhase::Arranger && row.queued.is_none() && row.seeded != RowPlayback::Arranger;
+        if returned {
+            row.seeded = RowPlayback::Arranger;
+        }
+        returned
+    }
+
+    /// トラックの行 `key` を、録音の終わりまで録っている行にする。
+    pub(super) fn mark_recorded(&mut self, index: &SongIndex, key: RowKey) {
+        let tracks = &mut self.recorded_tracks;
+        if let Err(at) = tracks.binary_search(&key.track_id)
+            && tracks.len() < tracks.capacity()
+        {
+            tracks.insert(at, key.track_id);
+        }
+        if let Some(idx) = self.row_idx(index, key) {
+            self.rows[idx].recorded = true;
+        }
+    }
+
+    /// 毎 buffer、[`Self::update`] の前に: いま録っている行 ([`RowRuntime::recorded`]) を合わせる。トラックの行は、録音の開始に届いた
+    /// 印を `recording` の間だけ残す。レーンの行は `lanes` (いま書いているレーン) にあるもの。録っていなければ、開始を待つ操作も捨てる。
+    pub fn hold_recorded_rows(&mut self, song: &Song, index: &SongIndex, recording: bool, lanes: &RecordingLanes) {
+        if !recording {
+            self.inbox.retain(|r| !matches!(r, LaunchRequest::Recording { .. }));
+            self.recorded_tracks.clear();
+        }
+        for row in &mut self.rows {
+            let RowKey { track_id, lane_id } = row.key;
+            row.recorded = if lane_id == 0 {
+                recording && row.recorded
+            } else {
+                let lane = || index.store(song, index.store_at(track_id)?).lane_by_id(lane_id);
+                !lanes.is_empty() && lane().is_some_and(|l| is_recording(lanes, track_id, &l.lane.target))
+            };
+        }
+    }
+
+    /// 計画したブロックを捨てたときに戻る、跳びの累計 ([`Self::jumped_beats`])。撃ち直しを控えていれば、撃ち直した後の値
+    /// (起点から数え直すので `0`)。
+    #[must_use]
+    pub fn jump_mark(&self) -> f64 {
+        if self.reseed { 0.0 } else { self.jumped_beats }
+    }
+
+    /// [`Self::jump_mark`] を控えた時点へ時計を戻す。撃ち直しがまだなら、行の時計はどのみち張り直される。
+    pub fn rewind_to(&mut self, mark: f64) {
+        if !self.reseed {
+            self.on_transport_jump(mark - self.jumped_beats);
+        }
     }
 
     /// `build_table` の 1 行: `key` が走行状態の `cursor` 番目の行ならその index を返してカーソルを進める

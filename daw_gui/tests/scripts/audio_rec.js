@@ -17,6 +17,8 @@
 //   cutoff   録音中にデバイスを切り替える / タブを閉じる: 録れた所までがクリップになる
 //   bake     録っている間に別のクリップを焼く (Bounce / Glue): 録音は焼き始めで終わってクリップになり、再生は続く。
 //            ほかのタブで焼いたときも同じ
+//   returns  ランチャーが止めている / セルを鳴らしているトラックへ count-in 付きで録る: 録音の始まりで録るトラックだけが
+//            アレンジへ返り、止めてから再生すると録ったクリップが鳴る
 //
 // 共通の引数: dir=<書いてよいフォルダ>、renderAhead=0|1 (先読み。省略 = 環境設定のまま)、
 // bufferFrames=<合成デバイスのバッファ長。省略 = 既定>、sampleRate=<合成デバイスのレート。省略 = 48000>
@@ -637,6 +639,88 @@ function bakeWhileRecording(otherTab) {
   }
 }
 
+// ---- 段 "returns": 録るトラックは、録音の始まりでアレンジへ返る ------------------------
+function stageReturns() {
+  openSynthetic("ramp");
+  // トラック 1 = オーディオを録る、2 = 鍵盤を録る (内蔵 FM シンセ)、3 = 録らない。`cells` のトラックは空のセルを鳴らし、
+  // ほかはランチャーが止めている。
+  const FM4 = "builtin://daw_01.fm4";
+  const playback = (id) => song().tracks[id - 1].launcher || "Arranger";
+  // engine の行: 0 アレンジ / 1 セル / 2 停止。
+  const row = (id) => JSON.parse(daw.launcherStateJson()).rows.find((r) => r.trackId === id && r.laneId === 0).state;
+  for (const cells of [[2], [1]]) {
+    const what = "セルを鳴らすトラック " + cells + ": ";
+    const tracks = [1, 2, 3].map((id) => {
+      const t = track(id, "T" + id, id === 2 ? [{ id: 1, start_beat: 0.0, length_beats: 32.0, content_id: 1 }] : []);
+      t.next_clip_id = 10;
+      t.launcher = "LauncherStopped";
+      if (cells.includes(id)) {
+        t.session_clips = [{ scene_id: 1, clip: { id: 9, start_beat: 0.0, length_beats: 4.0, content_id: 2 } }];
+        t.launcher = { Launcher: { clip_id: 9 } };
+      }
+      return t;
+    });
+    const before = tracks.map((t) => t.launcher);
+    const ports = { has_note_input: true, has_note_output: false, has_audio_input: false, has_audio_output: true };
+    tracks[1].devices = [{ plugin_id: FM4, format: "Builtin", state: null, ports: ports }];
+    daw.appLoadSongJson(
+      JSON.stringify({
+        bpm: 120.0,
+        time_sig: [4, 4],
+        length_beats: 32.0,
+        tracks: tracks,
+        next_track_id: 4,
+        scenes: [{ id: 1 }],
+        next_scene_id: 2,
+        clip_contents: { "1": { notes: [], next_note_id: 1 }, "2": { notes: [], next_note_id: 1 } },
+        next_content_id: 3,
+      }),
+    );
+    daw.setSlotPlugin(2, 0, "builtin", FM4, FM4);
+    daw.waitForPluginLoaded(2, 0, 30000);
+    daw.setTrackInput(1, "stereo", 0);
+    daw.setTrackMonitor(1, "off");
+    daw.toggleTrackArmed(1);
+    daw.toggleTrackArmed(2);
+    daw.setSelection(JSON.stringify([{ track_id: 2, clip_id: 1 }]));
+    daw.appSeek(0);
+    daw.setCountInBars(1);
+    daw.sleepMs(500);
+
+    daw.appRecord();
+    tickFor(900);
+    check(rec().requested && !rec().live, what + "前提: count-in の途中 " + JSON.stringify(rec()));
+    check(JSON.stringify([1, 2, 3].map(playback)) === JSON.stringify(before), what + "count-in の間に受け持ちが変わった");
+    check([1, 2].every((id) => row(id) !== 0), what + "count-in の間に engine が返した");
+    tickUntil(() => rec().live, 8000, what + "録音が始まらない");
+    check(playback(1) === "Arranger" && playback(2) === "Arranger", what + "録音が始まっても返らない");
+    check(playback(3) === "LauncherStopped", what + "録っていないトラックが変わった");
+    tickFor(200);
+    check(row(1) === 0 && row(2) === 0 && row(3) === 2, what + "engine の行 " + daw.launcherStateJson());
+    daw.virtualKeyboardKey("Z", true);
+    tickFor(900);
+    daw.virtualKeyboardKey("Z", false);
+    tickFor(100);
+    daw.appStop();
+    tickUntil(() => !rec().requested && rec().pendingTakes === 0 && rec().region === null, 8000, what + "録音が閉じない");
+    check(playback(1) === "Arranger" && playback(2) === "Arranger", what + "止めたら戻った");
+
+    // 録音待機を外す (入力のメーターを混ぜない)。
+    daw.toggleTrackArmed(1);
+    daw.toggleTrackArmed(2);
+    tickFor(1000);
+    daw.appSeek(0);
+    daw.appPlay();
+    tickFor(300);
+    const peaks = [1, 2].map((id) => daw.trackPeak(id, 700));
+    daw.appStop();
+    tickFor(300);
+    daw.log("RETURNS " + what + JSON.stringify(peaks));
+    check(peaks[0] > 0.3, what + "録ったオーディオが鳴らない " + peaks[0]);
+    check(peaks[1] > 0.01, what + "録った音符が鳴らない " + peaks[1]);
+  }
+}
+
 const stages = {
   old: stageOld,
   ramp: stageRamp,
@@ -645,6 +729,7 @@ const stages = {
   ahead: stageAhead,
   cutoff: stageCutoff,
   bake: stageBake,
+  returns: stageReturns,
 };
 const stage = stages[daw.scriptArgs.stage];
 check(stage !== undefined, "unknown stage: " + daw.scriptArgs.stage);

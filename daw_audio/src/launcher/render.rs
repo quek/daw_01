@@ -1114,7 +1114,7 @@ mod rt_assert_tests {
         assert_no_alloc::assert_no_alloc(|| {
             let mut beat = 0.0_f64;
             for i in 0..400usize {
-                match i {
+                let _queued = match i {
                     8 => rt.push_request(LaunchRequest::Cell {
                         key: RowKey::track(1),
                         clip_id: 10,
@@ -1124,9 +1124,12 @@ mod rt_assert_tests {
                     24 => rt.push_request(LaunchRequest::Scene { scene_id: 2, pressed: true, immediate: false }),
                     64 => rt.push_request(LaunchRequest::StopAll { immediate: false }),
                     96 => rt.push_request(LaunchRequest::Scene { scene_id: 1, pressed: true, immediate: false }),
-                    200 => rt.on_transport_jump(-8.0),
-                    _ => {}
-                }
+                    200 => {
+                        rt.on_transport_jump(-8.0);
+                        true
+                    }
+                    _ => true,
+                };
                 if i == 200 {
                     beat -= 8.0;
                 }

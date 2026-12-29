@@ -23,6 +23,7 @@ const AUTOSAVE_SUFFIX: &str = ".autosave.daw";
 const LOCK_SUFFIX: &str = ".lock";
 const USED_BY_SUFFIX: &str = ".used_by";
 const HELD_OVER_FILE: &str = "held_over.txt";
+const QUIT_NOTES_FILE: &str = "quit_notes.txt";
 
 /// 未保存の文書を per-user データフォルダの中で識別する id (uuid v4)。
 ///
@@ -212,19 +213,37 @@ pub fn write_held_over(dir: &Path, ids: &[DocId]) -> std::io::Result<()> {
 /// 開き直す文書の一覧を読んで消す (1 回の起動で 1 度だけ使う — 開き直した後に落ちたら、残っている
 /// recovery file は「落ちた後の残り」として聞く)。無ければ空。
 pub fn take_held_over(dir: &Path) -> Vec<DocId> {
-    let path = held_over_path(dir);
-    let text = match std::fs::read_to_string(&path) {
+    take_text(&held_over_path(dir)).lines().filter_map(DocId::parse).collect()
+}
+
+/// 終了のときに見せられなかった知らせ (1 行に 1 つ) を、次の起動のために書く。空なら何も書かない。
+pub fn write_quit_notes(dir: &Path, notes: &[String]) -> std::io::Result<()> {
+    if notes.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    crate::atomic_file::write_replace(&dir.join(QUIT_NOTES_FILE), notes.join("\n").as_bytes())
+}
+
+/// 前回の終了の知らせを読んで消す。
+pub fn take_quit_notes(dir: &Path) -> Vec<String> {
+    take_text(&dir.join(QUIT_NOTES_FILE)).lines().map(str::to_owned).collect()
+}
+
+/// ファイルを読んで消す。無ければ (読めなければ) 空。
+fn take_text(path: &Path) -> String {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return String::new(),
         Err(e) => {
-            tracing::warn!(error = ?e, path = %path.display(), "failed to read the held-over list");
-            return Vec::new();
+            tracing::warn!(error = ?e, path = %path.display(), "failed to read a file left by the last quit");
+            return String::new();
         }
     };
-    if let Err(e) = std::fs::remove_file(&path) {
-        tracing::warn!(error = ?e, path = %path.display(), "failed to remove the held-over list");
+    if let Err(e) = std::fs::remove_file(path) {
+        tracing::warn!(error = ?e, path = %path.display(), "failed to remove a file left by the last quit");
     }
-    text.lines().filter_map(DocId::parse).collect()
+    text
 }
 
 /// path が autosave file (suffix 一致) かどうかを判定する helper。

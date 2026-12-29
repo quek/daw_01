@@ -273,7 +273,7 @@ impl AudioProcessorHalf for VoicevoxAudioHalf {
         _input_audio: &[&[f32]],
         _aux_inputs: &[AuxInputBuf<'_>],
         transport: &crate::plugin_instance::TransportContext,
-    ) -> Result<i32> {
+    ) -> Result<bool> {
         // RT quiescence epoch: 入口で +1 (奇数)、Drop で出口の +1 (偶数)。
         // synth thread の publish がこれを見て旧 buffer の回収可否を決める。
         self.rt_epoch.fetch_add(1, Ordering::Release);
@@ -455,7 +455,7 @@ impl AudioProcessorHalf for VoicevoxAudioHalf {
             &mut self.out_r[..out_n],
         );
 
-        Ok(0)
+        Ok(true)
     }
 
     fn output_buffer(&self, channel: usize) -> Option<&[f32]> {

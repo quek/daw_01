@@ -265,8 +265,7 @@ pub struct RtBundle {
     /// **off-thread で `install` 済み**の RT 状態。`None` = 据え置き。
     ///
     /// `ModRuntime::install` は `Vec::resize` するので RT では走らせない。
-    /// 走行状態 (位相) は install で捨たれるが、次の buffer で `locate` が
-    /// 位相表から張り直すので聴感上の段差にはならない。
+    /// 走行状態 (位相) は、前の計画から id で引き継ぐ ([`crate::mod_tick::ModTickRunner::install`])。
     pub mod_plan: Option<ModPlanDelivery>,
     /// **delta**: 積分 tier の位相表 (off-thread build)。`None` = 据え置き。
     /// plan とは別便で届く — 表の構築は曲長ぶんの刻みループなので、plan の
@@ -546,7 +545,10 @@ impl ProjectRt {
         let old_index = std::mem::replace(&mut self.song_index, new.song_index);
         self.song_bounds = new.song_bounds;
         let old_tempo = std::mem::replace(&mut self.tempo_map, new.tempo_map);
-        if !new.reset_song_scoped_state {
+        if new.reset_song_scoped_state {
+            // 別の曲の id は別のソースなので、位相を引き継がない。
+            self.mod_tick.request_locate();
+        } else {
             self.reanchor_after_tempo_change(&old_tempo);
         }
         let old_refs = std::mem::replace(&mut self.plugin_refs, Arc::clone(&new.plugin_refs));
@@ -563,7 +565,7 @@ impl ProjectRt {
         // 載せて off-thread で drop する (`ModRuntime` / `ModTickBuffers` は `Vec` を抱える)。
         let retired_plan = new.mod_plan.take().map(|mut d| {
             self.swap_mod_blocks(&mut d.blocks);
-            self.mod_tick.install(d)
+            self.mod_tick.install(d, self.last_known_playhead)
         });
         let retired_table = new
             .mod_phase_table

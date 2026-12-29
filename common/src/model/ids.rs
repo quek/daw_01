@@ -49,11 +49,36 @@ pub struct IdAllocators {
     pub next_shot_id: u32,
 }
 
+/// 安定 id の整数型。
+pub(crate) trait IdNum: Copy + Ord {
+    /// counter がこれを超えた空間は上限に近すぎる (1 から 1 つずつ数えて届く数ではない)。
+    const LIMIT: Self;
+    /// 最初に払い出す id (`0` は未採番 sentinel)。
+    const FIRST: Self;
+    fn succ(self) -> Self;
+}
+
+impl IdNum for u32 {
+    const LIMIT: Self = u32::MAX / 2;
+    const FIRST: Self = 1;
+    fn succ(self) -> Self {
+        self.saturating_add(1)
+    }
+}
+
+impl IdNum for u64 {
+    const LIMIT: Self = u64::MAX / 2;
+    const FIRST: Self = 1;
+    fn succ(self) -> Self {
+        self.saturating_add(1)
+    }
+}
+
 /// 採番の規則 (SSoT): `counter` の値を払い出して次へ進める。`0` は「未採番」sentinel なので
 /// 払い出さず (最低 `1`)、溢れは頭打ち。model の各 `alloc_*_id` はこれを通す。
-pub(crate) fn take_next_id(counter: &mut u32) -> u32 {
-    let id = (*counter).max(1);
-    *counter = id.saturating_add(1);
+pub(crate) fn take_next_id<T: IdNum>(counter: &mut T) -> T {
+    let id = (*counter).max(T::FIRST);
+    *counter = id.succ();
     id
 }
 
@@ -64,12 +89,10 @@ impl IdAllocators {
         take_next_id(&mut self.next_content_id)
     }
 
-    /// 新しい device / chain id を採番する ([`take_next_id`] と同じ規則の u64 版)。`Song` 全体を
+    /// 新しい device / chain id を採番する。`Song` 全体を
     /// 可変借用せずに呼べるので、正規化が `tracks` / `master_fx_chain` を可変で歩きながら組み込みを補える。
     pub fn alloc_device_id(&mut self) -> u64 {
-        let id = self.next_device_id.max(1);
-        self.next_device_id = id.saturating_add(1);
-        id
+        take_next_id(&mut self.next_device_id)
     }
 
     /// 各 allocator を `other` との大きい方へ上げる (下げない)。

@@ -99,6 +99,8 @@ pub struct Pipeline {
     tempo_epoch: u64,
     /// 直前に出したブロックは録音中だった。
     recorded: bool,
+    /// 直近に始めた録音の、録る範囲がもう聞こえた。
+    record_heard: bool,
     /// 直近の回の長さと、同じ長さが続いた回数。
     period: (usize, u32),
     /// 試聴シーケンスの時計 (frames) と作業場。
@@ -133,6 +135,7 @@ impl Pipeline {
             run: None,
             tempo_epoch: 0,
             recorded: false,
+            record_heard: false,
             period: (0, 0),
             audition_frames: 0,
             audition: Vec::with_capacity(MAX_PREVIEWS),
@@ -343,10 +346,11 @@ impl ProjectRt {
         self.last_known_playhead = playhead;
         self.playhead_beats = beat;
         self.playing = playing;
-        self.launcher.on_transport_jump(jumped - self.launcher.jumped_beats());
+        self.launcher.rewind_to(jumped);
         self.pipe.rest = rest;
         self.mod_tick.request_locate();
-        if preroll > 0 {
+        // 録音をやめていれば、count-in もそこで終わり。
+        if preroll > 0 && self.shared.recording_requested.load(Ordering::Acquire) {
             self.shared.preroll_remaining_samples.store(preroll, Ordering::Release);
         }
         // 捨てたブロックで鳴り始めたかもしれない音を止める。
@@ -425,6 +429,17 @@ impl ProjectRt {
             }
             _ => {}
         }
+    }
+
+    /// ランチャーの操作を積む。
+    pub(super) fn push_launch(&mut self, req: crate::launcher::runtime::LaunchRequest) {
+        use common::protocol::RowRecording;
+        let starts = matches!(req, crate::launcher::runtime::LaunchRequest::Recording { recording, .. } if recording != RowRecording::Off);
+        // 録音がもう聞こえていれば、返した行はアレンジのまま鳴っていた: 描き溜めはそのまま出す。
+        if self.launcher.push_request(req) && !self.pipe.record_heard {
+            self.rewind(true);
+        }
+        self.pipe.record_heard &= !starts;
     }
 
     fn prime(&mut self) {
@@ -679,12 +694,10 @@ impl ProjectRt {
         let preroll = self.shared.preroll_remaining_samples.load(Ordering::Acquire);
         let playing = self.playing;
         let counting_in = preroll > 0 && playing;
-        let head = if counting_in {
-            None
-        } else {
-            self.advance_transport_head(song, playhead, sample_rate);
-            song.and_then(|s| self.mod_head(s, playhead, sample_rate))
-        };
+        // count-in のブロックも、出発する位置の拍を持つ。
+        self.advance_transport_head(song, playhead, sample_rate);
+        self.last_known_playhead = playhead;
+        let head = song.filter(|_| !counting_in).and_then(|s| self.mod_head(s, playhead, sample_rate));
         // count-in もその終わりで割る: 曲は最後のクリックのちょうど 1 拍後から始まる。
         let to_song = usize::try_from(preroll).unwrap_or(usize::MAX);
         let n = if counting_in { room.min(to_song) } else { self.block_len(song, head, playhead, room, period, sample_rate) };
@@ -705,7 +718,7 @@ impl ProjectRt {
             *s.cancelled.get_mut() = false;
             (s.frames, s.playing, s.playhead, s.preroll, s.opened) = (n, playing, playhead, 0, opened);
             (s.click, s.ends, s.last, s.fade_out, s.fade_in, s.rendered) = (false, false, false, None, fade_in, false);
-            (s.due, s.tempo_epoch, s.jumped) = (due, tempo_epoch, self.launcher.jumped_beats());
+            (s.due, s.tempo_epoch, s.jumped) = (due, tempo_epoch, self.launcher.jump_mark());
             (s.rest, s.left, s.input_at) = (rest, room - n, at);
             // count-in の次は曲の位置へ跳ぶ。
             s.cut = counting_in && n == to_song;
@@ -724,8 +737,8 @@ impl ProjectRt {
             let elapsed = self.shared.preroll_total_samples.load(Ordering::Acquire).saturating_sub(preroll);
             let left = preroll.saturating_sub(n as u64);
             self.shared.preroll_remaining_samples.store(left, Ordering::Release);
-            // count-in 中のローンチ操作は溜めない。
-            self.launcher.clear_requests();
+            // count-in 中のローンチ操作は溜めない (録音の開始で返す行だけは預かる)。
+            self.launcher.hold_through_count_in();
             let (beat, bpm) = (self.playhead_beats, song.map_or(120.0, |s| s.bpm).max(1.0));
             let s = &mut self.pipe.slots[slot_index(seq)];
             (s.click, s.click_at, s.preroll, s.bpm) = (true, elapsed, preroll, bpm);
@@ -798,9 +811,12 @@ impl ProjectRt {
         // r.md #87: 行ごとの時間軸。r.md #161: フォローアクションの on/off は「聴き方」(Song の外)。
         let span = crate::launcher::runtime::BufferSpan::new(self.playhead_beats, bpm, sample_rate, n as u32);
         self.launcher.set_follow_enabled(self.shared.follow_actions_enabled.load(Ordering::Acquire));
+        let recording = playing && self.shared.recording_requested.load(Ordering::Acquire);
+        self.launcher.hold_recorded_rows(song, &self.song_index, recording, &self.recording_lanes);
         self.launcher.update(song, &self.song_index, span, song.global_launch_quantize, self.was_playing);
         self.was_playing = playing;
         self.pipe.slots[i].index = Some(Arc::clone(&self.song_index));
+        self.pipe.slots[i].jumped = self.launcher.jump_mark();
         self.pipe.slots[i].launcher.rows.copy_from(self.launcher.rows());
         self.run_mod_ticks(song, seq, n as u32, bpm, sample_rate);
         self.mod_tick.snapshot_into(&mut self.pipe.slots[i].mods);
@@ -817,6 +833,7 @@ impl ProjectRt {
         let native_io = NativeIo {
             sc_listen: self.shared.sc_listen_device.load(Ordering::Acquire),
             delta: std::array::from_fn(|k| self.shared.delta_devices[k].load(Ordering::Acquire)),
+            rings_bypassed: true,
             ..NativeIo::default()
         };
         let master_gain = f32::from_bits(self.shared.master_gain.load(Ordering::Relaxed));

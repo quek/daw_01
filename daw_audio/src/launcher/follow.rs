@@ -107,17 +107,32 @@ fn drawn(action: &FollowAction) -> impl Iterator<Item = FollowActionKind> {
     [(a, action.a), (b, action.b)].into_iter().filter(|x| action.enabled && x.0).map(|x| x.1)
 }
 
-/// 発火したとき、移りうる列。
-pub fn destinations(
+/// 発火したときに起こりうること。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Outcome(FollowOutcome),
+    /// 塊の中の、2 つ以上の列のどれか (塊の列にはどれもセルがある)。
+    OneOfGroup,
+}
+
+/// 発火したときに起こりうることを全部 (高々 2 つ)。
+pub fn reaches(
     action: &FollowAction,
     occupied: &[bool],
     from: usize,
     scene_pos: impl Fn(u32) -> Option<usize> + Copy,
-) -> impl Iterator<Item = usize> {
-    // 塊の中から引く種類 (Any / Other) は代表の 1 つ。塊の列にはどれもセルがあるので、「セルのある列へ移りうるか」は変わらない。
-    drawn(action).filter_map(move |kind| match apply(kind, occupied, from, scene_pos, 0, 0) {
-        FollowOutcome::Go(to) => Some(to),
-        FollowOutcome::Keep | FollowOutcome::Stop => None,
+) -> impl Iterator<Item = Reach> {
+    drawn(action).map(move |kind| {
+        let choices = match kind {
+            FollowActionKind::Any => 1,
+            FollowActionKind::Other => 2,
+            _ => usize::MAX,
+        };
+        if launch_group(occupied, from).is_some_and(|(start, end)| end - start > choices) {
+            Reach::OneOfGroup
+        } else {
+            Reach::Outcome(apply(kind, occupied, from, scene_pos, 0, 0))
+        }
     })
 }
 
@@ -201,7 +216,8 @@ pub fn due_beat(action: &FollowAction, launch_beat: f64, loop_len: f64) -> Optio
 }
 
 /// 発火の周期 (拍)。`None` = 発火しない (無効 / 周期が定まらない)。
-fn span_beats(action: &FollowAction, loop_len: f64) -> Option<f64> {
+#[must_use]
+pub fn span_beats(action: &FollowAction, loop_len: f64) -> Option<f64> {
     if !action.enabled {
         return None;
     }

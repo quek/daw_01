@@ -439,6 +439,7 @@ impl AppData {
         });
         if outermost {
             self.resume_renders_in_other_tabs(project);
+            self.resume_held_state_requests();
         }
         // edit_song が export 中拒否を予約していたら status に表示する
         // (song 凍結の単一保証点は SongDoc::edit、 旧 allow-list gate の置換)。
@@ -469,8 +470,7 @@ impl AppData {
         //   - `PluginEvent::SlotPluginLoaded`   … plugin load 完了適用
         //   - `PluginEvent::AllPluginStates`    … Deferred edit 適用 (reconcile→LoadSong)
         //   - `AudioEvent::BounceClipFxComplete`… bounce 完了適用 (engine song 復元)
-        // 宙吊りになった round-trip は #64 watchdog (state round-trip) が export 後に
-        // 回収する。 判断に迷う event は block しない (安全側 = 流す) ので、
+        // 捨てた round-trip は描画の後で頼み直す。 判断に迷う event は block しない (安全側 = 流す) ので、
         // 「新 variant の分類し忘れ = deadlock」 という故障モードが構造的に消える。
         // r.md #54: 範囲ラウドネス解析も同じ freewheel 経路 (engine の
         // `export_running` を共有) なので、同じ block-list を適用する。
@@ -486,6 +486,12 @@ impl AppData {
             );
             if block {
                 tracing::debug!(?event, "event blocked during export (host-reconfig round-trip)");
+                // こちらが捨てた応答を「答えない」と数えない。描画の後で頼み直す (`resume_held_state_requests`)。
+                if let AppEvent::Plugin(common::protocol::PluginEvent::AllPluginStates { request, .. }) = event
+                    && self.cur.pipc.awaited_state_request == Some(request)
+                {
+                    self.cur.pipc.forget_state_request();
+                }
                 return;
             }
         }
@@ -528,6 +534,7 @@ impl AppData {
             AppEvent::DirtyGuardDiscard => self.guard_discard(),
             AppEvent::DirtyGuardCancel => {
                 self.ui_ephemeral.dirty_guard = None;
+                self.reset_held_over();
             }
             AppEvent::Play => {
                 self.play();

@@ -24,32 +24,8 @@
 
 use std::fmt;
 
+use super::ids::IdNum;
 use super::*;
-
-/// 安定 id の整数型。
-trait IdNum: Copy + Ord {
-    /// counter がこれを超えた空間は上限に近すぎる (1 から 1 つずつ数えて届く数ではない)。
-    const LIMIT: Self;
-    /// 空の空間の counter を戻す先 (`0` は未採番 sentinel)。
-    const FIRST: Self;
-    fn succ(self) -> Self;
-}
-
-impl IdNum for u32 {
-    const LIMIT: Self = u32::MAX / 2;
-    const FIRST: Self = 1;
-    fn succ(self) -> Self {
-        self.saturating_add(1)
-    }
-}
-
-impl IdNum for u64 {
-    const LIMIT: Self = u64::MAX / 2;
-    const FIRST: Self = 1;
-    fn succ(self) -> Self {
-        self.saturating_add(1)
-    }
-}
 
 /// 要素が 1 つも無い空間の counter が上限に近いときの扱い (module doc の 3)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,14 +73,8 @@ fn ensure_session_ids<T>(counter: &mut u32, items: &mut [T], id: impl Fn(&mut T)
         *counter = renumber(items.iter_mut().map(&id));
         return;
     }
-    let mut seen = std::collections::HashSet::new();
-    for t in items {
-        let slot = id(t);
-        if *slot == 0 || !seen.insert(*slot) {
-            *slot = super::ids::take_next_id(counter);
-            seen.insert(*slot);
-        }
-    }
+    let used: Vec<u32> = items.iter_mut().map(|t| *id(t)).collect();
+    super::id_reassign::reassign(counter, used.into_iter(), items.iter_mut().map(id));
 }
 
 /// 読み込みを拒む理由: 外から指される id 空間の番号が上限に近すぎる。

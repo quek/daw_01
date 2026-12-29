@@ -258,11 +258,14 @@ impl AppData {
         self.send_plugin(PluginCommand::ReinitDevices { project: self.pk(), device_ids, request });
     }
 
-    /// `AudioEvent::BakeReleasesPlugins`: 焼き終えたので、plugin を実時間の処理に戻す。host は命令を順に片付けるので、空の
-    /// 初期化の返事が、戻し終えた知らせになる。
+    /// `AudioEvent::BakeReleasesPlugins`: 焼き終えたので、plugin を実時間の処理に戻す。engine は、戻った知らせ
+    /// (`PluginEvent::BakeReleased`) まで全部のタブの再生を止めているので、host が居なければ待たせない。
     pub(crate) fn release_plugins_from_bake(&mut self, request: u64) {
-        self.send_plugin(PluginCommand::SetRenderMode(common::protocol::RenderMode::Realtime));
-        self.send_plugin(PluginCommand::ReinitDevices { project: self.pk(), device_ids: Vec::new(), request });
+        if self.ipc.plugin_tx.is_some() {
+            self.send_plugin(PluginCommand::ReleaseFromBake { request });
+        } else {
+            self.send_audio(AudioCommand::BakePluginsReleased { request });
+        }
     }
 
     /// track の builtin VOICEVOX device の安定 device id を返す

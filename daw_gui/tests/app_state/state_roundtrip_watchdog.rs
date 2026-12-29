@@ -43,68 +43,20 @@ fn far_future() -> Instant {
     Instant::now() + Duration::from_secs(120)
 }
 
-/// 「保存して終了」 で plugin state 待ちに入った直後に host が hang した場合、
-/// watchdog が round-trip を破棄し、 ガードが再び機能する。
-///
-/// (r.md #61) 終了意図は **捨てずに聞き直す**。旧実装は warn ログ 1 行だけ残して
-/// 黙って捨てており、ユーザーからは「✕ が effective でなかった」ようにしか見えな
-/// かった。かといって保存が成立していないまま終了させるのも誤り (未保存変更を失う)
-/// ので、queue が空になった最新状態でガードをやり直す — 正常系
-/// (`on_all_states_from_child` 末尾) とまったく同じ扱い。
+/// 応答が来なくても、閾値までは待つ (重い処理の途中の host を見限らない)。
 #[test]
-fn hang_during_save_and_quit_reasks_the_guard() {
+fn a_slow_host_is_not_given_up_before_the_timeout() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("proj.daw");
-
     let (mut app, _rx) = build_app();
     load_instrument(&mut app);
-    app.cur.song_doc.file_path = Some(path.clone());
+    app.cur.song_doc.file_path = Some(dir.path().join("proj.daw"));
     app.cur.song_doc.normalize(|_| {});
     app.handle_event(AppEvent::Quit(QuitRequest::USER));
-
-    // 「保存して終了」: plugin 有りなので state 取得待ちの非同期保存 (round-trip in flight)。
     app.handle_event(AppEvent::DirtyGuardSave);
-    assert!(!app.cur.pipc.pending_state_queue.is_empty(), "save round-trip in flight");
-    assert_eq!(
-        app.ui_ephemeral.guard_after_save,
-        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) }),
-        "quit-after-save intent pending"
-    );
-
-    // 閾値前は何もしない (slow render / busy host を誤って中止しない)。
     app.poll_state_roundtrip_watchdog(Instant::now() + Duration::from_secs(5));
-    assert!(
-        !app.cur.pipc.pending_state_queue.is_empty(),
-        "watchdog must not fire before the timeout"
-    );
-    assert_eq!(
-        app.ui_ephemeral.guard_after_save,
-        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) }),
-        "intent intact before timeout"
-    );
-
-    // 応答が来ないまま閾値超過 → watchdog 発火で脱出。
-    app.poll_state_roundtrip_watchdog(far_future());
-    assert!(
-        app.cur.pipc.pending_state_queue.is_empty(),
-        "stale state-request queue cleared by watchdog"
-    );
-    assert!(
-        app.ui_ephemeral.guard_after_save.is_none(),
-        "stuck quit-after-save action is no longer pending on the round-trip"
-    );
-    assert!(!app.shutdown.is_shutting_down(), "watchdog does not silently quit");
-    assert_eq!(
-        app.ui_ephemeral.dirty_guard,
-        Some(DirtyGuardAction::Quit(QuitRequest::USER)),
-        "quit intent survives: the guard is re-asked with the current (unsaved) state"
-    );
-    assert!(!path.exists(), "nothing saved (host never returned state)");
-
-    // 「保存せず終了」 を選べば、 hang した host を待たずに抜けられる。
-    app.handle_event(AppEvent::DirtyGuardDiscard);
-    assert!(app.shutdown.is_draining(), "discard quits without waiting for the hung host");
-    assert!(app.ui_ephemeral.dirty_guard.is_none(), "modal closed");
+    assert!(!app.cur.pipc.pending_state_queue.is_empty());
+    let waits = GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) };
+    assert_eq!(app.ui_ephemeral.guard_after_save, Some(waits));
 }
 
 /// Deferred edit (track 削除) の round-trip 中に host が hang し、 さらにその間に
@@ -224,9 +176,9 @@ fn watchdog_suppressed_during_export_then_fires_after() {
 /// review finding #2: plugin host が居ない (crash 後 respawn 断念で plugin_tx=None) のに
 /// song に plugin が在る degraded 状態で Save すると、 旧実装は届かない RequestAllStates に
 /// 30s 武装してから中止していた。 host 不在は dispatch 時点で分かるので、 30s 待たず
-/// **即** round-trip を破棄して脱出する。
+/// **即** round-trip を破棄し、最後に受け取った設定で書く。
 #[test]
-fn roundtrip_with_no_plugin_host_aborts_immediately() {
+fn saving_without_a_plugin_host_writes_the_last_settings_immediately() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("proj.daw");
 
@@ -244,8 +196,8 @@ fn roundtrip_with_no_plugin_host_aborts_immediately() {
         app.cur.pipc.pending_state_queue.is_empty(),
         "no doomed round-trip is armed when there is no host to answer"
     );
-    assert!(!app.ui_ephemeral.status_message.is_empty(), "user is notified immediately");
-    assert!(!path.exists(), "save did not complete (no plugin states available)");
+    assert!(app.ui_ephemeral.status_message.contains("最後に受け取った設定で保存しました"), "{}", app.ui_ephemeral.status_message);
+    assert!(path.exists() && !app.cur.song_doc.is_dirty());
 
     // 以後もガードは生きている (恒久ロックしない)。
     app.cur.song_doc.normalize(|_| {});
@@ -366,19 +318,30 @@ fn export_gate_flows_default_events_but_blocks_host_reconfig() {
     );
 }
 
-/// 焼き終えた知らせには、プラグインを実時間の処理に戻し、戻し終えてから返事をする (engine はそれを待って再生を続ける)。
+/// 焼き終えた知らせには、プラグインを実時間の処理に戻し、戻し終えてから返事をする (engine はそれを待って、全部のタブの
+/// 再生を続ける)。焼いていたタブがもう閉じていても、返事をする。host が居なければ、待たせない。
 #[test]
 fn 焼き終えたら_プラグインを戻し終えてから_engine_に知らせる() {
-    use common::protocol::RenderMode;
     let (mut app, mut plugin_rx, mut audio_rx) = build_app_with_audio();
+    let baked = app.pk();
+    app.handle_event(AppEvent::Tab(TabEvent::New));
+    app.handle_event(AppEvent::Tab(TabEvent::Close(baked)));
+    assert!(app.tab(baked).is_none(), "前提: 閉じた");
+    let released = |rx: &mut UnboundedReceiver<AudioCommand>, n: u64| {
+        drain(rx).iter().any(|m| matches!(m, AudioCommand::BakePluginsReleased { request } if *request == n))
+    };
+    drain(&mut plugin_rx);
+    app.handle_event(AppEvent::Audio(AudioEvent::BakeReleasesPlugins { request: 7 }));
+    assert!(matches!(drain(&mut plugin_rx)[..], [PluginCommand::ReleaseFromBake { request: 7 }]));
+    assert!(!released(&mut audio_rx, 7));
+    // 中止した初期化の、遅れて届いた返事では再開しない。
     let project = app.pk();
-    app.handle_event(AppEvent::Audio(AudioEvent::BakeReleasesPlugins { project, request: 7 }));
-    let asked = drain(&mut plugin_rx);
-    let back = asked.iter().position(|m| matches!(m, PluginCommand::SetRenderMode(RenderMode::Realtime)));
-    let barrier = asked.iter().position(|m| matches!(m, PluginCommand::ReinitDevices { device_ids, request: 7, .. } if device_ids.is_empty()));
-    assert!(back.is_some() && back < barrier, "{asked:?}");
-    let ready = |m: &AudioCommand| matches!(m, AudioCommand::BakePluginsReady { request: 7, .. });
-    assert!(!drain(&mut audio_rx).iter().any(ready));
     app.handle_event(AppEvent::Plugin(PluginEvent::DevicesReinitDone { project, request: 7 }));
-    assert!(drain(&mut audio_rx).iter().any(ready));
+    assert!(!released(&mut audio_rx, 7));
+    app.handle_event(AppEvent::Plugin(PluginEvent::BakeReleased { request: 7 }));
+    assert!(released(&mut audio_rx, 7));
+
+    app.ipc.plugin_tx = None;
+    app.handle_event(AppEvent::Audio(AudioEvent::BakeReleasesPlugins { request: 8 }));
+    assert!(released(&mut audio_rx, 8), "host が居ない");
 }

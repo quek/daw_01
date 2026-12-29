@@ -262,14 +262,14 @@ impl AppData {
     }
 
     /// 終了の前にまだ待つ / 聞くことがあるタブか。次の起動へ持ち越すと決まったタブ (`handler::hold_over`) は
-    /// 未保存のままでよく、round-trip の drain と録音の終わりだけを待つ。
+    /// 未保存のままでよく、round-trip の drain と録音の終わりだけを待つ (決めた後に窓で変えた plugin があれば、決め直す)。
     fn tab_blocks_quit(&mut self, key: ProjectKey) -> bool {
-        if self.tab(key).is_some_and(Self::is_held_over) {
-            return self
-                .tab(key)
-                .is_some_and(|ps| !ps.pipc.pending_state_queue.is_empty() || ps.recording.is_unsettled());
-        }
-        self.tab_needs_guard(key)
+        let settled = |app: &mut Self| {
+            let answered = Self::saved_with_old_settings(&app.cur).is_some()
+                || (Self::is_held_over(&app.cur) && app.stale_plugin_names().is_none());
+            answered.then(|| !app.cur.pipc.pending_state_queue.is_empty() || app.cur.recording.is_unsettled())
+        };
+        self.with_project(key, settled).flatten().unwrap_or_else(|| self.tab_needs_guard(key))
     }
 
     /// 確認を通った (or clean な) タブを実際に閉じる。書き出し / 解析中のタブは閉じない。
@@ -299,6 +299,7 @@ impl AppData {
             }
         }
         // ここで `key` は parked。engine / host 側の実体を畳んでから捨てる。
+        self.stop_midi_capture_preview_of(key);
         self.with_project(key, |app| {
             app.stop();
             app.silence_monitor_notes();

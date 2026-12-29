@@ -38,7 +38,7 @@ pub mod step;
 pub mod voices;
 
 pub use compile::tail::{DeviceTails, Ring, song_ring};
-pub use compile::{DeviceLatencies, GraphError, LoadingDevices, compile_schedule, executable_tracks};
+pub use compile::{DeviceLatencies, GraphError, LoadingDevices, compile_schedule, executable_tracks, silent_schedule};
 #[cfg(test)]
 pub(crate) use compile::{compile_devices_for_test, compile_schedule_for_test};
 pub use delay_line::DelayLine;

@@ -489,6 +489,26 @@ impl WorkerPoolSpec {
     }
 }
 
+/// 行の主導権をアレンジへ返す拍 ([`AudioCommand::SwitchRowToArranger`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::Decode)]
+pub enum ArrangerReturn {
+    /// 次のグローバル量子化の境界 (停止中はその場)。
+    Quantized,
+    /// 量子化を待たず今すぐ。
+    Now,
+}
+
+/// トラックの行をアレンジへ録るか ([`AudioCommand::SetRowRecording`])。録っている間、行はフォローアクションでは動かない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::Decode)]
+pub enum RowRecording {
+    /// 録る。録音が始まる所 (もう始まっていれば今) で、量子化を待たずアレンジへ返す。始まらなければ返さない。
+    Return,
+    /// 録るが、アレンジへは返さない (録音の始まりを待つ間に、その行のセルを撃った)。
+    Stay,
+    /// 録らない。`Song` に書かれる前に engine だけが返していたら、`Song` の供給元へ戻す。
+    Off,
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub enum AudioCommand {
@@ -638,8 +658,10 @@ pub enum AudioCommand {
         /// 描く plugin が無いのですぐ描く。
         clean_start: Option<u64>,
     },
-    /// [`AudioEvent::BakeAwaitsPlugins`] / [`AudioEvent::BakeReleasesPlugins`] への返事: plugin の用意が済んだ。`request` は echo (違う番号は効かない)。
+    /// [`AudioEvent::BakeAwaitsPlugins`] への返事: plugin の用意が済んだ。`request` は echo (違う番号は効かない)。
     BakePluginsReady { project: ProjectKey, request: u64 },
+    /// [`AudioEvent::BakeReleasesPlugins`] への返事: plugin が実時間の処理に戻った (か、戻す plugin host が居ない)。
+    BakePluginsReleased { request: u64 },
     /// Reposition the audio engine's playhead. `samples` is the absolute
     /// frame offset at the engine sample rate. Takes effect on the next
     /// audio buffer regardless of `playing` state.
@@ -856,7 +878,9 @@ pub enum AudioCommand {
     StopAllRows { project: ProjectKey, immediate: bool },
     /// r.md #87: 1 行の主導権をアレンジへ返す
     /// ([`RowPlayback::Arranger`](crate::model::RowPlayback))。
-    SwitchRowToArranger { project: ProjectKey, track_id: u32, lane_id: u32 },
+    SwitchRowToArranger { project: ProjectKey, track_id: u32, lane_id: u32, when: ArrangerReturn },
+    /// トラックの行を、いまの録音でアレンジへ録るかを伝える。録音が終われば、どの行も録っていないことになる。
+    SetRowRecording { project: ProjectKey, track_id: u32, recording: RowRecording },
     /// r.md #87: 全行の主導権をアレンジへ返す。
     SwitchAllToArranger { project: ProjectKey },
     /// r.md #161: クリップと列のフォローアクションを全体で効かせるか (Live の Enable Follow Actions Globally)。
@@ -964,6 +988,7 @@ impl AudioCommand {
             | StopRow { project, .. }
             | StopAllRows { project, .. }
             | SwitchRowToArranger { project, .. }
+            | SetRowRecording { project, .. }
             | SwitchAllToArranger { project }
             | SetFollowActionsEnabled { project, .. }
             | PreviewSequence { project, .. }
@@ -974,6 +999,7 @@ impl AudioCommand {
             | Panic
             | PanicRelease
             | CancelExport
+            | BakePluginsReleased { .. }
             | SetAppActive(_)
             | SetRenderAhead(_)
             | OpenDevice { .. }
@@ -1077,9 +1103,10 @@ pub enum AudioEvent {
     /// 焼き込みが live を止め、plugin の初期化を待っている (`AudioCommand::BounceClipFxOnline::clean_start` の echo)。
     /// 止めてから初期化するので、再生中に焼いても、初期化した後の音源に live のノートが届かない。
     BakeAwaitsPlugins { project: ProjectKey, request: u64 },
-    /// 焼き終えて、plugin が実時間の処理に戻るのを待っている (`request` は [`Self::BakeAwaitsPlugins`] と同じ番号。返事も同じ)。
-    /// 戻すときに声の消える plugin があるので、live はその後で再開する。
-    BakeReleasesPlugins { project: ProjectKey, request: u64 },
+    /// 焼き終えて (中止も)、plugin が実時間の処理に戻るのを待っている。返事は [`AudioCommand::BakePluginsReleased`]
+    /// (`request` は [`Self::BakeAwaitsPlugins`] と同じ番号)。戻すときに声の消える plugin があるので、live はその後で再開する。
+    /// 止まっているのは全 project の live なので、project を持たない (焼いていたタブは、もう閉じているかもしれない)。
+    BakeReleasesPlugins { request: u64 },
     /// Offline plugin-FX bounce finished (or failed).
     BounceClipFxComplete {
         project: ProjectKey,
@@ -1116,7 +1143,6 @@ impl AudioEvent {
             | LoudnessAnalysisComplete { project, .. }
             | BounceClipFxComplete { project, .. }
             | BakeAwaitsPlugins { project, .. }
-            | BakeReleasesPlugins { project, .. }
             | AudioTakesFinished { project, .. }
             | AudioTakeProgress { project, .. } => Some(*project),
             PluginUnresponsive { device } => Some(device.project),
@@ -1125,6 +1151,7 @@ impl AudioEvent {
             | AudioDevices(_)
             | DeviceRestartRequired { .. }
             | ChildDisconnected
+            | BakeReleasesPlugins { .. }
             | WorkerPoolStalled => None,
         }
     }
@@ -1171,6 +1198,8 @@ pub enum PluginCommand {
     /// 全 loaded plugin の CLAP render mode を切り替える (export bookend)。
     /// オフライン描画はエンジン全体で 1 本なので project を持たない。
     SetRenderMode(RenderMode),
+    /// 焼き込みの終わり: 全 plugin を `RenderMode::Realtime` に戻し、[`PluginEvent::BakeReleased`] を返す (`request` は echo)。
+    ReleaseFromBake { request: u64 },
     /// Builtin plugin (`PluginFormat::Builtin`) に per-note metadata を
     /// flush する (`docs/plan_voicevox_synth.md` PR-V2.2)。
     SetBuiltinPluginNoteMetadata {
@@ -1410,6 +1439,8 @@ pub enum PluginEvent {
     EditorPointer { down: bool },
     /// Reply to `PluginCommand::ReinitAllPlugins` (`project` は要求の echo)。
     PluginsReinitDone { project: Option<ProjectKey>, request: u64 },
+    /// Reply to `PluginCommand::ReleaseFromBake`.
+    BakeReleased { request: u64 },
     /// Reply to `PluginCommand::ReinitDevices`.
     DevicesReinitDone { project: ProjectKey, request: u64 },
     /// `PrepareVocalSynth` への返事 (`request` は echo)。`finished` = 要求の時点の歌を描き終えた。`false` は、
@@ -1452,6 +1483,8 @@ pub enum PluginEvent {
     /// 載っていた plugin を初期化し直せず、外した (音は出ない)。設定を持った instance は host に残り、同じ plugin の
     /// `SetSlotPlugin` でもう一度起こす。初期化を頼んだもの (`ReinitAllPlugins` / `ReinitDevices`) なら、完了の返事より先に届く。
     SlotPluginLost { device: DeviceAddr, reason: String },
+    /// 作り直した plugin に、直前の設定を全部は引き継げなかった (取り出しに失敗した。前に保存した・読み込んだ設定で補う)。
+    PluginStateNotCarried { device: DeviceAddr, reason: String },
     /// Reply to `RequestAllStates { project, request }`: one entry per loaded device of that project.
     /// `request` は要求の番号をそのまま返す。
     AllPluginStates { project: ProjectKey, request: u64, entries: Vec<SlotState> },
@@ -1563,6 +1596,7 @@ impl PluginEvent {
             | SlotPluginLoaded { device, .. }
             | SlotPluginLoadFailed { device, .. }
             | SlotPluginLost { device, .. }
+            | PluginStateNotCarried { device, .. }
             | SlotGuiGeometry { device, .. }
             | SlotGuiResizeRefused { device }
             | SlotGuiClosed { device }
@@ -1579,7 +1613,7 @@ impl PluginEvent {
             | VoicevoxSynthStatus { device, .. } => Some(device.project),
             AllPluginStates { project, .. } | DevicesReinitDone { project, .. } => Some(*project),
             PluginsReinitDone { project, .. } => *project,
-            Hello { .. } | ChildDisconnected | HostWindowsActive(_) | EditorPointer { .. } => None,
+            Hello { .. } | ChildDisconnected | HostWindowsActive(_) | EditorPointer { .. } | BakeReleased { .. } => None,
         }
     }
 }

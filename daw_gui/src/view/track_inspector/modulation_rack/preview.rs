@@ -123,7 +123,7 @@ impl<'a> MovedSource<'a> {
         // 行の供給元 (アレンジかセルか) は engine の走行状態で解く。
         let timeline = self.live.timeline_at(beat);
         let ctx = TickCtx { beat, secs: tick as f64 * self.dt_secs, bpm, dt_beats, dt_secs, tick_index: self.steps };
-        common::mod_graph::tick(&self.plan, rt, None, ctx, |_, target| {
+        common::mod_graph::tick(&self.plan, rt, ctx, |_, target| {
             let &(owner, lane) = self.lanes.iter().find(|(_, l)| l.target == *target)?;
             // 録音中のつまみは、いまの値で鳴る。通り過ぎた所は、録れた線のとおりに鳴っていた。
             Some(if beat < self.beat { timeline.lane_value(owner, lane, song) } else { timeline.param_value(owner, Some(lane), song, 0.0) })
@@ -304,7 +304,7 @@ mod tests {
             }
             let secs = k as f64 * DT;
             let ctx = TickCtx { beat: secs * 2.0, secs, bpm: 120.0, dt_beats: DT * 2.0, dt_secs: DT, tick_index: k };
-            common::mod_graph::tick(&plan, &mut rt, None, ctx, |at, target| {
+            common::mod_graph::tick(&plan, &mut rt, ctx, |at, target| {
                 let lane = song.param_stores(at)?.0.iter().find(|l| l.target == *target)?;
                 Some(common::automation::lane_value_at(lane, &song.clip_contents, secs * 2.0))
             });

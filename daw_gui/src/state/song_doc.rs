@@ -602,7 +602,12 @@ impl SongDoc {
     /// dirty = 「保存したファイルと中身が違う」 の O(1) 派生: Song が保存時点の state でない、または plugin の
     /// 中身が保存より後に変わったと報告された (r.md #160)。
     pub fn is_dirty(&self) -> bool {
-        self.state_id != self.saved_state_id || self.plugin_edits.any_unsaved()
+        self.is_song_dirty() || self.plugin_edits.any_unsaved()
+    }
+
+    /// Song (plugin の窓での変更は除く) が、保存したファイルと違うか。
+    pub fn is_song_dirty(&self) -> bool {
+        self.state_id != self.saved_state_id
     }
 
     /// いまの中身 (Song も plugin も) を保存済みベースラインにする。「保存せず終了」で未保存を捨てるときに

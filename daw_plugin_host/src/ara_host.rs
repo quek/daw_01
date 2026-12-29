@@ -41,8 +41,10 @@ impl PluginHost {
         if published {
             rec.plugin.stop_processing();
         }
+        let started = std::time::Instant::now();
         match rec.plugin.setup_ara(edit) {
             Some(retired) => {
+                rec.restarts.activated_since(started);
                 tracing::info!(
                     ?device,
                     n = clips.len(),
@@ -79,7 +81,11 @@ impl PluginHost {
                 rec.plugin.stop_processing();
             }
             rec.unbuilt_ara = None;
-            rec.plugin.clear_ara();
+            let started = std::time::Instant::now();
+            if rec.plugin.has_ara_session() {
+                rec.plugin.clear_ara();
+                rec.restarts.activated_since(started);
+            }
             if published && let Err(e) = rec.plugin.start_processing() {
                 tracing::error!(error = ?e, ?device, "ClearAraDocument: start_processing failed");
             }

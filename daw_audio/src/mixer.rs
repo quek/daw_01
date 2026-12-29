@@ -213,7 +213,7 @@ impl Default for TrackScratch {
     }
 }
 
-/// schedule がこの行を実行しないか (r.md #131)。組めなかった曲 (`Schedule::empty`) は行を持たない = どの行も実行しない。
+/// schedule がこの行を実行しないか (r.md #131)。行を持たない schedule (`Schedule::empty`) はどの行も実行しない。
 pub(crate) fn row_is_idle(program: Option<&crate::graph::ChainProgram>) -> bool {
     program.is_none_or(|p| p.role == crate::graph::program::TrackRole::Disabled)
 }

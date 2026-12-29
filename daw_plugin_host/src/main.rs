@@ -72,6 +72,7 @@ fn tests_are_detached_from_the_user_session() {
 #[cfg(test)]
 mod surge_tests;
 mod quiesce;
+mod restart;
 mod selftest;
 mod shell_link;
 mod run_loop;
@@ -94,10 +95,9 @@ mod vst3_units;
 mod wsl_quirks;
 
 use std::collections::HashMap;
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::Result;
 use common::plugin_format::PluginFormat;
@@ -116,39 +116,9 @@ use crate::process_server::{
 /// pump every loaded ARA document's `notifyModelUpdates`.
 pub(crate) const ARA_NOTIFY_TIMER_MS: u32 = 30;
 
-/// plugin 発 restart 要求の per-plugin cooldown 窓 (Melda 型 reinit 無限
-/// ループの構造的防御): この窓内に [`RESTART_MAX_IN_WINDOW`] 回を超える
-/// 要求は無視 + warn。
-const RESTART_WINDOW: Duration = Duration::from_secs(10);
-const RESTART_MAX_IN_WINDOW: usize = 3;
-
 // ====================================================================
 // plugin-main thread bookkeeping
 // ====================================================================
-
-/// per-plugin restart cooldown (10 秒窓 / 3 回)。
-#[derive(Default)]
-struct RestartWindowTracker {
-    times: VecDeque<Instant>,
-}
-
-impl RestartWindowTracker {
-    /// この restart 要求を実行してよいか。許可時は履歴に記録する。
-    fn allow(&mut self, now: Instant) -> bool {
-        while let Some(&front) = self.times.front() {
-            if now.duration_since(front) > RESTART_WINDOW {
-                self.times.pop_front();
-            } else {
-                break;
-            }
-        }
-        if self.times.len() >= RESTART_MAX_IN_WINDOW {
-            return false;
-        }
-        self.times.push_back(now);
-        true
-    }
-}
 
 /// 1 ロード済み plugin instance の全 bookkeeping (`docs/plan_arch_refactor.md`
 /// §6)。旧 4 並行 map + shmem map + editor map を 1 record に併合。
@@ -179,8 +149,10 @@ struct InstanceRecord {
     /// この instantiation の token (`docs/plan_project_tabs.md` §1.3) — worker registry /
     /// metrics slot / shmem 名の incarnation を兼ねる。プロセス生存中に再利用しない。
     token: InstanceToken,
-    /// plugin 発 restart 要求の cooldown。
-    restarts: RestartWindowTracker,
+    /// plugin が頼んだ作り直し。
+    restarts: restart::Restarts,
+    /// 最後に聞いた遅れ (サンプル)。
+    latency: u32,
     /// r.md #138: 最後に daw_gui へ送った鍵盤ごとの名前 (取り直しの変化検出用)。
     key_names: Vec<common::protocol::KeyName>,
     /// 作り直す前の実体の、最新の ARA アーカイブ。document を組むまでの間だけ持つ。daw_gui が渡すアーカイブは最後に
@@ -356,14 +328,18 @@ impl PluginHost {
             on_restart_component: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move |flags: i32| {
-                    tx.send(HostNotify::Restart(device, RestartKind::Vst3(flags)));
+                    tx.send(HostNotify::Restart(device, RestartKind::Vst3(flags), Instant::now()));
                 })
             },
             on_request_restart: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move || {
-                    tx.send(HostNotify::Restart(device, RestartKind::Full));
+                    tx.send(HostNotify::Restart(device, RestartKind::Full, Instant::now()));
                 })
+            },
+            on_state_not_carried: {
+                let tx = self.evt_tx.clone();
+                Arc::new(move |reason| _ = tx.send(PluginEvent::PluginStateNotCarried { device, reason }))
             },
             on_request_callback: {
                 let tx = notify(&self.notify_tx);
@@ -450,13 +426,20 @@ impl PluginHost {
 
     /// `device` の plugin latency と響きの長さを再 query して `PluginLatencyChanged` / `PluginTailChanged`
     /// を emit する (activate 直後 / 載ったままの plugin の言い直し / restart / reinit / CLAP latency.changed
-    /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。
-    fn requery_latency_and_emit(&mut self, device: DeviceAddr) {
+    /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。遅れが前に聞いた値と違えば `true`。初期化に失敗して
+    /// 外したままの plugin は鳴らないので、窓から知らせてきても 0 のまま。
+    fn requery_latency_and_emit(&mut self, device: DeviceAddr) -> bool {
+        if !self.is_attached(device) {
+            return false;
+        }
         let Some(rec) = self.instances.get_mut(&device) else {
-            return;
+            return false;
         };
         let (samples, from_song, tail) = (rec.plugin.query_latency(), rec.plugin.plays_from_song(), rec.plugin.query_tail());
+        let changed = std::mem::replace(&mut rec.latency, samples) != samples;
+        rec.restarts.latency_asked();
         self.emit_latency(device, samples, from_song, tail);
+        changed
     }
 
     fn emit_latency(&self, device: DeviceAddr, samples: u32, from_song: bool, tail: TailLength) {
@@ -473,10 +456,12 @@ impl PluginHost {
     /// 外れたままの plugin をもう一度初期化して、registry に載せる。
     fn revive(&mut self, device: DeviceAddr) -> bool {
         let Some(rec) = self.instances.get_mut(&device) else { return false };
+        let started = Instant::now();
         if let Err(e) = clean_state::reactivate(&mut *rec.plugin, f64::from(self.session.sample_rate), self.session.max_frames) {
             tracing::error!(error = ?e, ?device, "外れた plugin の初期化にまた失敗した。作り直す");
             return false;
         }
+        rec.restarts.activated_since(started);
         let entry = rec.registry_entry(device);
         registry_insert(&self.registry, rec.token, entry);
         true
@@ -540,16 +525,11 @@ impl PluginHost {
             PluginCommand::CloseWorkerPool => {
                 self.close_worker_pool();
             }
-            PluginCommand::SetRenderMode(mode) => {
-                self.rendering = mode == common::protocol::RenderMode::Offline;
-                let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
-                let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
-                // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
-                // 無いので、ここで戻す。
-                if mode == common::protocol::RenderMode::Realtime {
-                    restart.into_iter().for_each(|device| _ = self.reactivate_attached(device));
-                }
-                tracing::info!(?mode, "render mode broadcast to all plugins");
+            PluginCommand::SetRenderMode(mode) => self.set_render_mode(mode),
+            PluginCommand::ReleaseFromBake { request } => {
+                self.set_render_mode(common::protocol::RenderMode::Realtime);
+                self.settle_restarts_after_render();
+                self.emit(PluginEvent::BakeReleased { request });
             }
             PluginCommand::ReinitAllPlugins { project, request } => self.reinit_all_plugins(project, request),
             PluginCommand::ReinitDevices { project, device_ids, request } => {
@@ -798,12 +778,13 @@ impl PluginHost {
 
         let kept = self.instances.get(&device).filter(|rec| rebuild && rec.unrestored().is_none());
         let controller_state = kept.and_then(|rec| rec.plugin.controller_state_save()).or(controller_state);
-        let kept = kept.and_then(|rec| match rec.plugin.state_save() {
-            Ok(state) => state,
-            Err(e) => {
-                tracing::error!(error = ?e, ?device, "外れた plugin の設定を取れない。保存済みの設定で作り直す");
-                None
+        let kept = kept.and_then(|rec| {
+            let (state, failed) = rec.plugin.state_save_partial().unwrap_or_else(|e| (None, Some(format!("{e:#}"))));
+            if let Some(reason) = failed {
+                tracing::error!(%reason, ?device, "外れた plugin の設定を全部は取れない。取れない分は保存済みの設定で作り直す");
+                self.emit(PluginEvent::PluginStateNotCarried { device, reason });
             }
+            state
         });
         let initial_state = kept.or(initial_state);
 
@@ -956,7 +937,8 @@ impl PluginHost {
             shmem,
             shmem_id: shmem_id.clone(),
             token,
-            restarts: RestartWindowTracker::default(),
+            restarts: restart::Restarts::loaded_since(t_load),
+            latency: latency_samples,
             key_names: Vec::new(),
             // まだ何も載せていない document の空のアーカイブで、保存した物を隠さない。
             unbuilt_ara: replaced.and_then(InstanceRecord::ara_archive).filter(|a| !a.ids.is_empty()),
@@ -1102,12 +1084,14 @@ impl PluginHost {
             // SAFETY: `ProcessData` は record の shmem が生きている間有効。読むだけ。
             let transport =
                 TransportContext::from_process_data(unsafe { &*rec.shmem.ptr() }, rec.plugin.has_ara_session());
+            let started = Instant::now();
             // SAFETY: 上で registry から外し、quiesce で worker が抜けている。
             if let Err(e) = unsafe { clean_state::restore(&mut *rec.plugin, sr, mf, transport, limit) } {
                 // 失敗した plugin は publish しない (ゾンビ防止 — worker は無音バイパス)。
                 self.emit_lost(*device, &e);
                 continue;
             }
+            rec.restarts.activated_since(started);
             reinitialised.push(*device);
             restored.insert(token, entry);
         }
@@ -1128,65 +1112,16 @@ impl PluginHost {
         tracing::info!(plugins = n, "reinitialised plugins to clean state (render prep / panic)");
     }
 
-    /// plugin 発 restart (CLAP `request_restart` / VST3 `restartComponent`)
-    /// の実行部。cooldown 超過は無視 + warn。
-    fn handle_restart(&mut self, device: DeviceAddr, kind: RestartKind) {
-        // VST3 RestartFlags の反応:
-        //   kReloadComponent=1 / kIoChanged=2 → full reinit。
-        //   kLatencyChanged=8 → latency 再 query のみ (deactivate→activate
-        //     すると Melda 系が kLatencyChanged を再送 → 無限 reinit ループ。
-        //     実機で 10k+ reinit/97s を観測済み)。
-        //   cosmetic flags は無視。
-        use vst3::Steinberg::Vst::RestartFlags_;
-        let latency_only = match kind {
-            RestartKind::Full => false,
-            RestartKind::Vst3(flags) => {
-                const VST3_REACTIVATE: i32 =
-                    RestartFlags_::kReloadComponent | RestartFlags_::kIoChanged;
-                let reinit = flags & VST3_REACTIVATE != 0;
-                let latency = flags & RestartFlags_::kLatencyChanged != 0;
-                if !reinit && !latency {
-                    return;
-                }
-                !reinit && latency
-            }
-        };
-        if !self.instances.contains_key(&device) {
-            return;
+    fn set_render_mode(&mut self, mode: common::protocol::RenderMode) {
+        self.rendering = mode == common::protocol::RenderMode::Offline;
+        let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
+        let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
+        // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
+        // 無いので、ここで戻す。
+        if mode == common::protocol::RenderMode::Realtime {
+            restart.into_iter().for_each(|device| _ = self.reactivate_attached(device));
         }
-        if latency_only {
-            // plugin は active のままなので query 可能。
-            self.requery_latency_and_emit(device);
-            return;
-        }
-        // full reinit — per-plugin cooldown (3 回 / 10s)。activate 中に
-        // kIoChanged / kReloadComponent を再送する plugin への構造的防御。
-        if let Some(rec) = self.instances.get_mut(&device)
-            && !rec.restarts.allow(Instant::now())
-        {
-            tracing::warn!(
-                ?device,
-                "plugin restart request ignored: exceeded {RESTART_MAX_IN_WINDOW} restarts in {RESTART_WINDOW:?} (reinit loop guard)"
-            );
-            return;
-        }
-        if self.reactivate_attached(device) {
-            tracing::info!(?device, ?kind, "plugin restart: reinitialised");
-        }
-    }
-
-    /// 載っている plugin を worker から外して activate し直す。registry に居ない (初期化し直しに失敗して外れたまま) なら対象外。
-    fn reactivate_attached(&mut self, device: DeviceAddr) -> bool {
-        let Ok(Some(entry)) = self.detach_and_quiesce(device) else { return false };
-        let Some(rec) = self.instances.get_mut(&device) else { return false };
-        if let Err(e) = clean_state::reactivate(&mut *rec.plugin, f64::from(self.session.sample_rate), self.session.max_frames) {
-            // 失敗した plugin は republish しない (ゾンビ防止)。
-            self.emit_lost(device, &e);
-            return false;
-        }
-        self.republish(device, entry);
-        self.requery_latency_and_emit(device);
-        true
+        tracing::info!(?mode, "render mode broadcast to all plugins");
     }
 
     /// bounce / 曲全体の WAV 書き出しの前に、直前に渡された歌を描き終えるのを待ち、`VocalSynthReady` を返す
@@ -1341,8 +1276,14 @@ mod tests {
 
 
     pub(super) fn test_host() -> (PluginHost, tmpsc::UnboundedReceiver<PluginEvent>) {
+        let (host, evt_rx, _) = test_host_with_notify();
+        (host, evt_rx)
+    }
+
+    /// plugin からの頼みも受け取る [`test_host`]。
+    pub(super) fn test_host_with_notify() -> (PluginHost, tmpsc::UnboundedReceiver<PluginEvent>, tmpsc::UnboundedReceiver<HostNotify>) {
         let (evt_tx, evt_rx) = tmpsc::unbounded_channel();
-        let (notify_tx, _notify_rx) = tmpsc::unbounded_channel();
+        let (notify_tx, notify_rx) = tmpsc::unbounded_channel();
         let (wake, _inbox) = loop_wake::pair().expect("loop_wake");
         let notify_tx = NotifySender::new(notify_tx, wake);
         let session = AudioSession {
@@ -1356,10 +1297,10 @@ mod tests {
             channels: 2,
             mute_output: false,
         };
-        (PluginHost::new(session, evt_tx, notify_tx), evt_rx)
+        (PluginHost::new(session, evt_tx, notify_tx), evt_rx, notify_rx)
     }
 
-    fn set_silence(host: &mut PluginHost, device: DeviceAddr) {
+    pub(super) fn set_silence(host: &mut PluginHost, device: DeviceAddr) {
         host.handle_command(PluginCommand::SetSlotPlugin {
             device,
             format: PluginFormat::Builtin,
@@ -1369,6 +1310,33 @@ mod tests {
             controller_state: None,
             generation: 1,
         });
+    }
+
+    /// 描いている間に plugin が頼んだ作り直しは、描き終えてから 1 回だけ行う (途中で外すと、その音が抜ける)。
+    #[test]
+    fn 描いている間の作り直しは_描き終えてから行う() {
+        use common::protocol::RenderMode;
+        let (mut host, mut evt_rx) = test_host();
+        let a = DeviceAddr::new(ProjectKey(1), 7_702);
+        set_silence(&mut host, a);
+        let mut restarts = move || {
+            let said = std::iter::from_fn(|| evt_rx.try_recv().ok());
+            said.filter(|e| matches!(e, PluginEvent::PluginLatencyChanged { .. })).count()
+        };
+        restarts();
+        host.handle_command(PluginCommand::SetRenderMode(RenderMode::Offline));
+        let now = Instant::now();
+        for _ in 0..2 {
+            host.note_restart(a, RestartKind::Full, now, now);
+        }
+        host.run_due_restarts(now);
+        assert_eq!((restarts(), host.next_restart()), (0, None));
+        host.handle_command(PluginCommand::SetRenderMode(RenderMode::Realtime));
+        host.run_due_restarts(now);
+        assert_eq!(restarts(), 1);
+        host.run_due_restarts(now);
+        assert_eq!(restarts(), 0);
+        host.shutdown();
     }
 
     /// 載ったままの plugin は載せ直さず、遅れを言い直す。初期化し直しに失敗して registry から外れたままなら、
@@ -1432,6 +1400,20 @@ mod tests {
         crate::builtin::REFUSE_STATE.set(false);
         assert!(host.is_attached(a) && host.instances[&a].state_load_error.is_some(), "前提: 作り直して、戻せなかった");
         assert_eq!(host.collect_all_states(a.project).remove(0).editor_touch, 0);
+
+        // 外れた実体が設定を返せなければ、保存済みの設定で作り直し、引き継げなかったと知らせる。
+        host.teardown_device(a, false);
+        set_silence(&mut host, a);
+        crate::builtin::REFUSE_ACTIVATE.set(1);
+        host.reinit_plugins(vec![a]);
+        while evt_rx.try_recv().is_ok() {}
+        crate::builtin::REFUSE_ACTIVATE.set(1);
+        crate::builtin::REFUSE_SAVE.set(true);
+        set_silence(&mut host, a);
+        crate::builtin::REFUSE_SAVE.set(false);
+        assert!(host.is_attached(a), "前提: 作り直した");
+        let said: Vec<_> = std::iter::from_fn(|| evt_rx.try_recv().ok()).collect();
+        assert!(said.iter().any(|e| matches!(e, PluginEvent::PluginStateNotCarried { device, .. } if *device == a)), "{said:?}");
     }
 
     /// `docs/plan_project_tabs.md` §4: 同じ `device_id` でも project が違えば別 instance。
@@ -1508,22 +1490,8 @@ mod tests {
             .any(|ev| matches!(ev, PluginEvent::DevicesReinitDone { project: ProjectKey(1), request: 7 }));
         assert!(done);
         assert_eq!(host.registry.snapshot().len(), 2, "初期化した device も registry へ戻る");
+        host.handle_command(PluginCommand::ReleaseFromBake { request: 7 });
+        assert!(std::iter::from_fn(|| evt_rx.try_recv().ok()).any(|ev| matches!(ev, PluginEvent::BakeReleased { request: 7 })));
         host.shutdown();
-    }
-
-    /// restart cooldown: 10 秒窓で 3 回まで許可、4 回目は拒否、窓が過ぎれば
-    /// 再び許可 (Melda 型 reinit 無限ループの構造的防御)。
-    #[test]
-    fn restart_cooldown_limits_bursts() {
-        let mut w = RestartWindowTracker::default();
-        let t0 = Instant::now();
-        assert!(w.allow(t0));
-        assert!(w.allow(t0 + Duration::from_secs(1)));
-        assert!(w.allow(t0 + Duration::from_secs(2)));
-        // 4 回目 (窓内) は拒否。
-        assert!(!w.allow(t0 + Duration::from_secs(3)));
-        assert!(!w.allow(t0 + Duration::from_secs(9)));
-        // 窓 (10s) が過ぎた要求は最古が expire して再び許可される。
-        assert!(w.allow(t0 + Duration::from_secs(11)));
     }
 }

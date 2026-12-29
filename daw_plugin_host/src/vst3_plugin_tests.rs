@@ -548,3 +548,208 @@ fn a_resting_plugin_starts_again_with_the_next_block() {
     process(&plugin, 64);
     assert_eq!(said(&model), [true]);
 }
+
+/// 1 周回す: (最後に届いた遅れ, 動かし直した回数)。
+type Turn = Box<dyn FnMut(&mut crate::PluginHost, Instant) -> (Option<u32>, usize)>;
+
+/// `model` を載せた host と、届いた知らせが尽きるまで周回を回す関数 (module は、載せている間は手放さない)。
+fn host_of_a_latent_plugin(model: &Rc<Model>, device_id: u64) -> (crate::PluginHost, std::sync::Arc<Vst3Module>, Turn) {
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    let (mut host, mut events, mut notes) = crate::tests::test_host_with_notify();
+    let module = split_module(model);
+    host.modules.seed(path, Some(&module), None);
+    host.handle_command(PluginCommand::SetSlotPlugin {
+        device: DeviceAddr::new(ProjectKey(1), device_id),
+        format: PluginFormat::Vst3,
+        path: path.to_path_buf(),
+        plugin_id: String::new(),
+        initial_state: None,
+        controller_state: None,
+        generation: 1,
+    });
+    let model = Rc::clone(model);
+    let turn = move |host: &mut crate::PluginHost, now: Instant| {
+        let before = model.activations.get();
+        for _ in 0..20 {
+            let asked: Vec<_> = std::iter::from_fn(|| notes.try_recv().ok()).collect();
+            let quiet = asked.is_empty();
+            for note in asked {
+                let crate::host_notify::HostNotify::Restart(device, kind, at) = note else { continue };
+                host.note_restart(device, kind, at, now);
+            }
+            host.run_due_restarts(now);
+            if quiet {
+                break;
+            }
+        }
+        let told = std::iter::from_fn(|| events.try_recv().ok());
+        let latency = told.filter_map(|e| if let PluginEvent::PluginLatencyChanged { samples, .. } = e { Some(samples) } else { None }).last();
+        (latency, model.activations.get() - before)
+    };
+    (host, module, Box::new(turn))
+}
+
+/// worker が 1 block 処理させたのと同じ。
+fn play_block(host: &mut crate::PluginHost, device_id: u64) {
+    let half = host.instances[&DeviceAddr::new(ProjectKey(1), device_id)].plugin.audio_half();
+    // SAFETY: worker は居ない。
+    unsafe { half.get() }.process(64, &[], &[], &[], &[], &stopped()).unwrap();
+    half.count_block();
+}
+
+/// 窓で動かした値が発音側へ渡る前に、遅れが変わったと知らせてくる (controller が `performEdit` に続けて自分で
+/// `restartComponent` を呼ぶ): 渡ってから聞く。鳴っていれば次の block を待ち、鳴っていなければ周期の仕事が渡すのを待つ。
+#[test]
+fn a_latency_that_follows_an_edit_is_asked_after_the_edit_arrives() {
+    let model = Model::with_params(1);
+    model.latency_from_param.set(true);
+    let (mut host, _module, mut run) = host_of_a_latent_plugin(&model, 7_842);
+    let start = Instant::now();
+    run(&mut host, start);
+    let edit = |value: f64| {
+        turn(&model, 0, value);
+        model.say_latency_changed();
+    };
+
+    edit(0.2);
+    assert_eq!(run(&mut host, start), (None, 0), "まだ渡っていない");
+    assert!(host.next_restart().is_some(), "渡ったかを見に来る");
+    play_block(&mut host, 7_842);
+    assert_eq!(run(&mut host, start), (Some(200), 1));
+
+    // 鳴っていない。
+    edit(0.3);
+    assert_eq!(run(&mut host, start), (None, 0));
+    host.flush_stalled_edits();
+    std::thread::sleep(Duration::from_millis(120));
+    host.flush_stalled_edits();
+    assert_eq!(run(&mut host, start), (Some(300), 1));
+    host.shutdown();
+}
+
+/// つまみを掴んでいる間は、遅れのためには作り直さない (activate すると、掴んでいる印が消える)。
+#[test]
+fn a_restart_for_the_latency_waits_until_the_knob_is_released() {
+    let model = Model::with_params(1);
+    let (mut host, _module, mut run) = host_of_a_latent_plugin(&model, 7_843);
+    let start = Instant::now();
+    run(&mut host, start);
+    unsafe { model.handler().beginEdit(0) };
+    model.next_latency.set(200);
+    model.say_latency_changed();
+    assert_eq!(run(&mut host, start), (Some(0), 0));
+    assert_eq!(host.next_restart(), None, "離した知らせで起きる");
+    unsafe { model.handler().endEdit(0) };
+    assert_eq!(run(&mut host, start), (Some(200), 1));
+    host.shutdown();
+}
+
+/// 作り直しの枠が空くのを待っていても、いまの値を答える plugin の遅れは、すぐ届く。
+#[test]
+fn a_latency_is_asked_while_a_restart_waits_for_its_turn() {
+    let model = Model::with_params(1);
+    let (mut host, _module, mut run) = host_of_a_latent_plugin(&model, 7_844);
+    let start = Instant::now();
+    run(&mut host, start);
+    let mut restarts = 0;
+    for _ in 0..4 {
+        unsafe { model.handler().restartComponent(RestartFlags_::kIoChanged) };
+        restarts += run(&mut host, start).1;
+    }
+    assert_eq!(restarts, 3, "4 回目は待つ");
+    model.latency.set(300);
+    model.next_latency.set(300);
+    model.say_latency_changed();
+    assert_eq!(run(&mut host, start), (Some(300), 0));
+    assert_eq!(run(&mut host, start + Duration::from_secs(11)).1, 1, "待っていた作り直しも行う");
+    host.shutdown();
+}
+
+/// 焼き込みの間に頼まれた作り直しは、焼き終えた返事 (engine が再生を戻す) より先に済ませる。
+#[test]
+fn a_restart_asked_while_baking_is_done_before_playback_resumes() {
+    use common::protocol::RenderMode;
+    let model = Model::with_params(1);
+    model.latency_from_param.set(true);
+    let (mut host, _module, mut run) = host_of_a_latent_plugin(&model, 7_845);
+    run(&mut host, Instant::now());
+    host.handle_command(PluginCommand::SetRenderMode(RenderMode::Offline));
+    let before = model.activations.get();
+    turn(&model, 0, 0.2);
+    model.say_latency_changed();
+    assert_eq!(run(&mut host, Instant::now()), (None, 0), "描いている間は触らない");
+    host.handle_command(PluginCommand::ReleaseFromBake { request: 5 });
+    assert_eq!((model.activations.get() - before, model.latency.get()), (1, 200));
+    assert_eq!(host.next_restart(), None);
+    host.shutdown();
+}
+
+/// `process()` から抜けない plugin への頼みは、消えずに残り、処理が進んでから行う。前の頼みは、その activate で済んでいる。
+#[test]
+fn a_restart_is_kept_while_the_plugin_is_stuck_in_process() {
+    let model = Model::with_params(1);
+    let device = DeviceAddr::new(ProjectKey(1), 7_846);
+    let (mut host, _module, mut run) = host_of_a_latent_plugin(&model, 7_846);
+    let start = Instant::now();
+    run(&mut host, start);
+    let token = host.instances[&device].token;
+    host.wedged.push(token);
+    let asked = Instant::now();
+    unsafe { model.handler().restartComponent(RestartFlags_::kIoChanged) };
+    assert_eq!(run(&mut host, start).1, 0);
+    assert!(host.next_restart().is_some());
+    host.wedged.clear();
+    assert_eq!(run(&mut host, start).1, 0, "処理が進んでいない");
+    play_block(&mut host, 7_846);
+    assert_eq!(run(&mut host, start).1, 1);
+
+    host.note_restart(device, crate::host_notify::RestartKind::Full, asked, start);
+    assert_eq!(run(&mut host, start).1, 0, "作り直しの前に出た頼み");
+    host.shutdown();
+}
+
+/// 初期化に失敗して外したままの plugin は鳴らないので、窓から遅れを知らせてきても、0 のまま。
+#[test]
+fn a_plugin_that_is_out_of_the_chain_reports_no_latency() {
+    let model = Model::with_params(1);
+    let device = DeviceAddr::new(ProjectKey(1), 7_847);
+    let (mut host, _module, mut run) = host_of_a_latent_plugin(&model, 7_847);
+    let start = Instant::now();
+    run(&mut host, start);
+    let _entry = host.detach_and_quiesce(device).unwrap().unwrap();
+    model.latency.set(500);
+    model.say_latency_changed();
+    assert_eq!(run(&mut host, start), (None, 0));
+    host.handle_notify(crate::host_notify::HostNotify::LatencyChanged(device));
+    assert_eq!(run(&mut host, start), (None, 0), "CLAP の知らせ");
+    host.shutdown();
+}
+
+/// 遅れが変わったと知らされたら聞き直し、答えが前と同じときだけ、1 回動かし直してから聞く (新しい値を `setActive(true)` で
+/// 決める作り)。作り直しても変わらなければ、しばらくは聞き直すだけ。動かし直すたびに知らせてくる物でも、作り直し続けない。
+#[test]
+fn a_latency_fixed_on_activation_is_asked_after_a_restart() {
+    let model = Model::with_params(1);
+    let (mut host, _module, mut turn) = host_of_a_latent_plugin(&model, 7_841);
+    let start = Instant::now();
+    turn(&mut host, start);
+
+    model.next_latency.set(200);
+    model.say_latency_changed();
+    assert_eq!(turn(&mut host, start), (Some(200), 1), "動かし直してから聞く");
+    model.latency.set(300);
+    model.next_latency.set(300);
+    model.say_latency_changed();
+    assert_eq!(turn(&mut host, start), (Some(300), 0), "いまの値を答えるなら、止めない");
+
+    model.nags.set(true);
+    model.say_latency_changed();
+    assert_eq!(turn(&mut host, start), (Some(300), 1), "変わらなかった");
+    model.say_latency_changed();
+    assert_eq!(turn(&mut host, start), (Some(300), 0), "すぐ後の同じ知らせでは、止めない");
+    model.next_latency.set(400);
+    model.say_latency_changed();
+    let later = start + Duration::from_secs(11);
+    assert_eq!(turn(&mut host, later), (Some(400), 1));
+    host.shutdown();
+}

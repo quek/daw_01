@@ -130,7 +130,7 @@ fn play(song: &Song, start: u32, chunks: &[u32]) -> Vec<Point> {
     let secs = |beat: f64| beat * 60.0 / f64::from(song.bpm);
     let beats = |secs: f64| secs * f64::from(song.bpm) / 60.0;
     let mut runner = ModTickRunner::new();
-    runner.install(ModPlanDelivery::new(Arc::new(common::mod_graph::build_plan(song, 1, secs))));
+    runner.install(ModPlanDelivery::new(Arc::new(common::mod_graph::build_plan(song, 1, secs))), 0);
     runner.locate(song, &index, u64::from(start), beats(f64::from(start) / f64::from(SR)), SR);
 
     let mut voices = VoiceTable::new(DEVICE, true);
@@ -289,7 +289,7 @@ fn ノートごとの値は確保しない() {
     let song = with_modulation(with_lane(song, ModParam::LfoPhase, 0.3), ModParam::Rate, 0.07);
     let index = SongIndex::build(&song);
     let mut runner = ModTickRunner::new();
-    runner.install(ModPlanDelivery::new(Arc::new(common::mod_graph::build_plan(&song, 1, |b| b * 0.5))));
+    runner.install(ModPlanDelivery::new(Arc::new(common::mod_graph::build_plan(&song, 1, |b| b * 0.5))), 0);
     runner.locate(&song, &index, 0, 0.0, SR);
     let mut voices = VoiceTable::new(DEVICE, true);
     for v in 0..16 {

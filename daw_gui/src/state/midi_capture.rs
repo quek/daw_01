@@ -55,7 +55,8 @@ pub struct MidiCaptureState {
     /// スイープ表示の位相 (1 周に対する割合 `[0, 1)`)。Sampler と同じ操作 (「半周ずらす」/
     /// ホイール) だが、音声リングとは周回の起点が違うので別に持つ。session のみ。
     pub sweep_shift: f32,
-    pub preview_until: Option<std::time::Instant>,
+    /// 試聴を始めたタブと、選択の長さが過ぎる時刻。タブを替えても鳴り続けるので、止めるのは始めたタブに向けて。
+    pub preview: Option<(common::protocol::ProjectKey, std::time::Instant)>,
     /// 帯の「今」を止めた時刻 (`None` = 流れている)。
     frozen_at: Option<u64>,
 }
@@ -73,7 +74,7 @@ impl MidiCaptureState {
             paused: false,
             selection: None,
             sweep_shift: 0.0,
-            preview_until: None,
+            preview: None,
             frozen_at: None,
         }
     }

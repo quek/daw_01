@@ -217,7 +217,7 @@ impl DeviceRt {
         batch.store_transport(&p.shared);
         if let Some(p) = self.project_mut(key) {
             for req in batch.launches() {
-                p.launcher.push_request(req);
+                p.push_launch(req);
             }
         }
     }

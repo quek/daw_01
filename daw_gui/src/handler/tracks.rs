@@ -351,7 +351,7 @@ impl AppData {
             // しまい、 paste 側の param 系イベントが誤配される)。
             {
                 let device_remap = common::model::renumber_devices(&mut t.devices, || song.alloc_device_id());
-                Self::remap_pasted_device_refs(&mut t, &device_remap);
+                common::model::retarget_bound_nodes(&mut t.automation_lanes, &mut t.mod_routings, &device_remap);
                 node_remap.extend(device_remap);
             }
             // ARA のアーカイブは元の content / 素材の id で書かれたまま運ばれてくる。 目次の今の id をこのトラックの
@@ -409,29 +409,6 @@ impl AppData {
         old: u32,
     ) -> Option<u32> {
         track_remap.get(&old).copied().or_else(|| song.kept_track(same_project, old))
-    }
-
-    /// [`Self::build_pasted_tracks`] step 3.5: 複製した device / chain の新 id へ、track 内の
-    /// automation lane / mod routing を貼り替える。
-    fn remap_pasted_device_refs(
-        t: &mut common::model::Track,
-        device_remap: &std::collections::HashMap<u64, u64>,
-    ) {
-        // id で束縛する住所 (plugin / 内蔵 / chain / Parallel) の種類はここで列挙しない
-        // (`bound_node_id_mut` が SSoT)。組み込みは組み込みのまま新しい id になる。
-        let remap_target = |target: &mut common::model::AutomationTarget| {
-            if let Some(id) = target.bound_node_id_mut()
-                && let Some(&nid) = device_remap.get(id)
-            {
-                *id = nid;
-            }
-        };
-        for lane in &mut t.automation_lanes {
-            remap_target(&mut lane.target);
-        }
-        for r in &mut t.mod_routings {
-            remap_target(&mut r.target);
-        }
     }
 
     /// [`Self::build_pasted_tracks`] step 4: 貼り付け集合の **変調参照**を解決する。

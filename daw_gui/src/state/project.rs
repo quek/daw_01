@@ -219,10 +219,9 @@ pub struct ProjectIpc {
     /// タブごとに独立した queue でよい (in-flight は host 側も project ごと)。
     pub pending_state_queue: std::collections::VecDeque<PendingStateRequest>,
     /// いま in-flight な `RequestAllStates` (plugin-state round-trip) を送った時刻。
-    /// `dispatch_front_state_request` が送信の瞬間に `Some(now)` を立て、
-    /// `on_all_states_from_child` で応答が来たら `None` に戻す。plugin host が crash
-    /// でなく **hang** した場合は応答が永久に来ないので、`on_tick` の watchdog が
-    /// この時刻からの無応答経過を見て round-trip を破棄し、脱出口を作る。
+    /// 送信の瞬間に `Some(now)` を立て、応答が来たら `None` に戻す。plugin host が crash
+    /// でなく **hang** した場合は応答が永久に来ないので、この時刻からの経過を見て諦める
+    /// (`AppData::settings_unreachable`)。
     pub(crate) state_request_sent_at: Option<std::time::Instant>,
     /// いま応答を待っている `RequestAllStates` の番号 (`PluginCommand::RequestAllStates::request`)。
     /// `dispatch_front_state_request` が送るときに立て、その番号の応答か往復の破棄で `None` に戻す。
@@ -257,6 +256,19 @@ pub struct ProjectIpc {
     /// `flush_pending_host_sync` 経路の置換)。 初期値 0 (SongDoc の epoch は 1 始まり
     /// なので初回 flush が必ず走る)。 session-only。
     pub last_synced_epoch: u64,
+}
+
+impl ProjectIpc {
+    /// 送った `RequestAllStates` の応答を、もう待たない (届いた / 諦めた / こちらが捨てた)。
+    pub(crate) fn forget_state_request(&mut self) {
+        self.awaited_state_request = None;
+        self.state_request_sent_at = None;
+    }
+
+    /// 待ち行列があるのに、まだ頼んでいない (応答を受け取れない間に積まれた / 応答をこちらが捨てた)。
+    pub(crate) fn holds_state_request(&self) -> bool {
+        !self.pending_state_queue.is_empty() && self.awaited_state_request.is_none()
+    }
 }
 
 /// 口パクの発注 1 つ ([`ProjectVoicevox::lipsync_inflight`]) を指す札。同じ入力で出し直しても、別の発注になる。
@@ -967,6 +979,7 @@ impl ProjectState {
                 next_audio_take_id: 1,
                 audio_rec_region: None,
                 deferred_audio_takes: Vec::new(),
+                recorded_rows: Vec::new(),
                 unwritten_takes: Vec::new(),
             },
             // r.md #87: ランチャーの一時状態 (フォーカス / hover / MIDI bind)。

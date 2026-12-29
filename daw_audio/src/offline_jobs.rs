@@ -8,7 +8,7 @@
 //! `main.rs::recv_loop` から分離したのは不変条件 9 (`main.rs` の budget)。
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use common::audio_bridge::AudioBridgeHandle;
 use common::protocol::{AudioEvent, ProjectKey};
@@ -281,15 +281,15 @@ const CLEAN_PLUGINS_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// 焼いた plugin が実時間の処理に戻るのを待つ上限。過ぎたら、そのまま live を再開する。
 const RELEASE_PLUGINS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// `request` 番の用意が済む (`AudioCommand::BakePluginsReady`) まで待つ。中止 (`cancellable` のとき) と時間切れは `Err`。
-fn wait_for_plugins(engine_shared: &EngineShared, request: u64, timeout: std::time::Duration, cancellable: bool) -> anyhow::Result<()> {
+/// `request` 番の返事が `answered` に届くまで待つ。中止 (`cancel`) と時間切れは `Err`。
+fn wait_for_plugins(answered: &AtomicU64, request: u64, timeout: std::time::Duration, cancel: Option<&AtomicBool>) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + timeout;
-    while engine_shared.bake_ready.load(Ordering::Acquire) != request {
-        if cancellable && engine_shared.export_cancel.load(Ordering::Acquire) {
+    while answered.load(Ordering::Acquire) != request {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             anyhow::bail!("中止しました");
         }
         if std::time::Instant::now() >= deadline {
-            anyhow::bail!("プラグインの初期化が終わりません");
+            anyhow::bail!("プラグインの用意が終わりません");
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -355,7 +355,8 @@ pub fn bounce_clip_fx(
             let clean = clean_start.map_or(Ok(()), |request| {
                 export::wait_for_live_exit(&engine_shared_clone)?;
                 let _ = out_tx_clone.send(AudioEvent::BakeAwaitsPlugins { project: key, request });
-                wait_for_plugins(&engine_shared_clone, request, CLEAN_PLUGINS_TIMEOUT, true)
+                let shared = &engine_shared_clone;
+                wait_for_plugins(&shared.bake_ready, request, CLEAN_PLUGINS_TIMEOUT, Some(&shared.export_cancel))
             });
             let result = clean.and_then(|()| {
                 export::run_export(
@@ -374,9 +375,8 @@ pub fn bounce_clip_fx(
                 )
             });
             if let Some(request) = clean_start {
-                engine_shared_release.bake_ready.store(0, Ordering::Release);
-                let _ = out_tx_clone.send(AudioEvent::BakeReleasesPlugins { project: key, request });
-                if let Err(e) = wait_for_plugins(&engine_shared_release, request, RELEASE_PLUGINS_TIMEOUT, false) {
+                let _ = out_tx_clone.send(AudioEvent::BakeReleasesPlugins { request });
+                if let Err(e) = wait_for_plugins(&engine_shared_release.bake_released, request, RELEASE_PLUGINS_TIMEOUT, None) {
                     tracing::warn!(error = ?e, "resuming live playback before the baked plugins are back in realtime mode");
                 }
             }
@@ -430,9 +430,12 @@ mod tests {
         loop {
             match rx.blocking_recv().expect("焼き込みの知らせ") {
                 AudioEvent::BakeAwaitsPlugins { request, .. } => seen.push(("初期化", request)),
-                AudioEvent::BakeReleasesPlugins { request, .. } => {
+                AudioEvent::BakeReleasesPlugins { request } => {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                     seen.push(("戻す", request));
+                    assert!(running(), "初期化の返事では再開しない");
+                    engine.bake_released.store(3, Ordering::Release);
+                    continue;
                 }
                 AudioEvent::BounceClipFxComplete { error, .. } => break assert_eq!(error, None),
                 _ => continue,

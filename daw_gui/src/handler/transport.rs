@@ -59,9 +59,7 @@ impl AppData {
         // 画像 / 動画サムネイルの decode 中 (= GPU 再初期化後の再読込を含む) は
         // 待たせない。
         if self.audio_decode_pending() {
-            self.cur.transport.pending_play = Some(from);
-            self.cur.transport.pending_play_record = record;
-            self.cur.transport.pending_play_cell_from = None;
+            self.queue_play(record, from);
             self.ui_ephemeral.status_message = "プロジェクト読込中...".into();
             return PlayOutcome::Queued;
         }
@@ -72,9 +70,7 @@ impl AppData {
         // Without this the just-loaded tracks render silent for the
         // first few buffers / first loop.
         if !self.cur.pipc.pending_plugin_loads.is_empty() {
-            self.cur.transport.pending_play = Some(from);
-            self.cur.transport.pending_play_record = record;
-            self.cur.transport.pending_play_cell_from = None;
+            self.queue_play(record, from);
             self.ui_ephemeral.status_message = format!(
                 "プラグイン読み込み中... (残 {})",
                 self.cur.pipc.pending_plugin_loads.len()
@@ -100,20 +96,25 @@ impl AppData {
             let samples = self.beat_to_engine_samples(start);
             self.send_audio(AudioCommand::SeekTo { project: self.pk(), samples });
         }
+        let play = match from {
+            PlayFrom::Continue => AudioCommand::PlayContinue { project: self.pk() },
+            PlayFrom::Home => AudioCommand::Play { project: self.pk() },
+        };
         if let Some(preroll_samples) = record {
             // 録音の開始は Play より先に届ける必要がある (engine は届いた順に
             // 消費するので、逆順だと 1 バッファぶん曲が進んでから count-in / 録音に
             // 入る)。 count-in 無し (`0`) でも必ず送る — engine はこれで
             // 「録音中」を知り、曲末 auto-stop の抑止と `recording_live` の
             // publish を始める。オーディオ入力の録音の書き先も一緒に渡す (r.md #156)。
-            self.send_start_recording(preroll_samples);
+            self.send_atomic(|app| {
+                app.send_start_recording(preroll_samples);
+                app.send_audio(play);
+            });
+        } else {
+            // r.md #118: 停止位置からの再開はセッションのセルも頭出しせず続きから鳴らす
+            // (engine は `PlayContinue` で launcher の再シードを飛ばす)。
+            self.send_audio(play);
         }
-        // r.md #118: 停止位置からの再開はセッションのセルも頭出しせず続きから鳴らす
-        // (engine は `PlayContinue` で launcher の再シードを飛ばす)。
-        self.send_audio(match from {
-            PlayFrom::Continue => AudioCommand::PlayContinue { project: self.pk() },
-            PlayFrom::Home => AudioCommand::Play { project: self.pk() },
-        });
         // r.md #50: 走り出すたびに積算ラウドネス一式をリセットする
         // (Cubase の "Reset on Start" 相当)。曲を頭から通せば「この曲の
         // ラウドネス」がそのまま出る、という grill-me の決定。
@@ -125,6 +126,17 @@ impl AppData {
         // `is_playing` はここでは書かない。engine が走り出したことを `on_tick` が
         // 観測して立てる (r.md #51 — 状態の所有者は engine)。
         PlayOutcome::Started
+    }
+
+    /// 読み込みが揃うまで再生を預かる。録音を預かっている間の再生 (Space・セルの発火) は、録音のまま待つ — 録音なしに
+    /// 置き換えると、Rec が点いたまま何も録れない。
+    fn queue_play(&mut self, record: Option<u64>, from: PlayFrom) {
+        let transport = &mut self.cur.transport;
+        let recording = transport.pending_play.is_some() && transport.pending_play_record.is_some();
+        if record.is_some() || !recording {
+            (transport.pending_play, transport.pending_play_record) = (Some(from), record);
+        }
+        transport.pending_play_cell_from = None;
     }
 
     /// `f` が送る transport の要求 (seek / Play) とランチャーの操作を、engine の **同じ buffer で**

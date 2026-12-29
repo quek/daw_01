@@ -40,9 +40,13 @@ fn env_path(var: &str) -> PathBuf {
 }
 
 fn load_from(bundle: &std::path::Path, uri: &str, sample_rate: f64) -> Lv2Plugin {
+    load_with(bundle, uri, sample_rate, HostCallbacks::noop())
+}
+
+fn load_with(bundle: &std::path::Path, uri: &str, sample_rate: f64, callbacks: HostCallbacks) -> Lv2Plugin {
     let world = Arc::new(Lv2World::load_all().unwrap());
     let format = LoadAudioFormat { sample_rate, max_frames: FRAMES };
-    Lv2Plugin::load(world, bundle, uri, format, HostCallbacks::noop()).unwrap()
+    Lv2Plugin::load(world, bundle, uri, format, callbacks).unwrap()
 }
 
 fn load(uri: &str, sample_rate: f64) -> Lv2Plugin {
@@ -338,7 +342,8 @@ fn a_failed_state_save_keeps_the_knobs_and_says_so() {
 #[test]
 fn a_failed_state_save_keeps_the_properties_saved_before() {
     use lv2_sys::{LV2_Feature, LV2_State_Handle, LV2_State_Interface, LV2_State_Retrieve_Function, LV2_State_Store_Function};
-    static FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// save の答え。`NO_PROPERTY` のときは、保存してから答える。
+    static STATUS: AtomicU32 = AtomicU32::new(0);
     /// `atom:String` と鍵の URID。
     static URIDS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
     const FILE: &[u8] = b"/tmp/piano.sf2\0";
@@ -350,11 +355,12 @@ fn a_failed_state_save_keeps_the_properties_saved_before() {
         flags: u32,
         _: *const *const LV2_Feature,
     ) -> u32 {
-        if FAILS.load(Ordering::Relaxed) {
-            return lv2_sys::LV2_State_Status_LV2_STATE_ERR_UNKNOWN;
+        let status = STATUS.load(Ordering::Relaxed);
+        if status == lv2_sys::LV2_State_Status_LV2_STATE_ERR_UNKNOWN {
+            return status;
         }
         let [ty, key] = [0, 1].map(|i| URIDS[i].load(Ordering::Relaxed));
-        unsafe { store.unwrap()(state, key, FILE.as_ptr().cast(), FILE.len(), ty, flags) }
+        status.max(unsafe { store.unwrap()(state, key, FILE.as_ptr().cast(), FILE.len(), ty, flags) })
     }
     unsafe extern "C" fn restore(
         _: LV2_Handle,
@@ -374,8 +380,12 @@ fn a_failed_state_save_keeps_the_properties_saved_before() {
         static STATE: LV2_State_Interface = LV2_State_Interface { save: Some(save), restore: Some(restore) };
         (&raw const STATE).cast()
     }
+    let not_carried = Arc::new(AtomicU32::new(0));
     let with_file = || {
-        let p = load(EPIANO, 48_000.0);
+        let told = Arc::clone(&not_carried);
+        let on_state_not_carried = Arc::new(move |_| _ = told.fetch_add(1, Ordering::Relaxed));
+        let callbacks = HostCallbacks { on_state_not_carried, ..HostCallbacks::noop() };
+        let p = load_with(&env_path("DAW01_TEST_LV2_MDA"), EPIANO, 48_000.0, callbacks);
         p.replace_extension_data(extension);
         let urid = p.world_urid();
         URIDS[0].store(urid.map_bytes(lv2_sys::LV2_ATOM__String), Ordering::Relaxed);
@@ -395,18 +405,30 @@ fn a_failed_state_save_keeps_the_properties_saved_before() {
     let saved = p.state_save().unwrap().unwrap();
     assert_eq!(restored(&saved), (FILE.to_vec(), Some(0.25)), "前提: ふつうに保存できる");
 
+    // ほかに値の無い物があると答えても、保存した物は残す。
+    STATUS.store(lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_PROPERTY, Ordering::Relaxed);
+    let (part, reason) = p.state_save_partial().unwrap();
+    assert!(reason.is_none());
+    assert_eq!(restored(&part.unwrap()).0, FILE);
+
     // 保存できた後の失敗と、開いた曲の設定のままの失敗。
     let mut opened = with_file();
     opened.state_load(&saved).unwrap();
     start(&mut opened, 48_000.0);
-    FAILS.store(true, Ordering::Relaxed);
-    for (p, value) in [(p, 0.5f32), (opened, 0.75)] {
+    STATUS.store(lv2_sys::LV2_State_Status_LV2_STATE_ERR_UNKNOWN, Ordering::Relaxed);
+    for (mut p, value) in [(p, 0.5f32), (opened, 0.75)] {
         set(&p, value.into());
         for _ in 0..2 {
             let (saved, reason) = p.state_save_partial().unwrap();
             assert!(reason.is_some(), "失敗は知らせる");
             assert_eq!(restored(&saved.unwrap()), (FILE.to_vec(), Some(value)));
         }
+        // sample rate が変わって作り直すときも、同じ物で補い、知らせる。
+        let told = not_carried.load(Ordering::Relaxed);
+        p.stop_processing();
+        p.deactivate();
+        start(&mut p, 44_100.0);
+        assert_eq!((p.control_value(EPIANO_DECAY), not_carried.load(Ordering::Relaxed) - told), (Some(value), 1));
     }
 }
 

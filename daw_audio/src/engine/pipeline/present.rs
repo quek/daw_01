@@ -33,6 +33,7 @@ impl ProjectRt {
         let recording = self.shared.recording_requested.load(Ordering::Acquire) || last;
         let live = recording && s.playing && s.preroll == 0;
         self.pipe.recorded = live;
+        self.pipe.record_heard |= live;
         let s = &mut self.pipe.slots[i];
         let n = s.frames;
         // r.md #156: オーディオ入力の録音の範囲は、実際にデバイスへ渡す時刻で決まる。

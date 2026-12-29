@@ -460,7 +460,6 @@ impl Schedule {
                 let moved = from.track_id != p.track_id;
                 let before = &mut from.note_inputs[at as usize];
                 input.voices.adopt_state_from(&before.voices);
-                input.life = before.life;
                 if !moved && let (Some(new), Some(old)) = (&mut input.delay, &mut before.delay) {
                     new.adopt_state_from(old);
                 }

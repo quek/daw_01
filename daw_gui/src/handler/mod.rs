@@ -63,6 +63,7 @@ pub mod grouping;
 pub mod history;
 /// 一度も保存していないプロジェクトを、終了のときに聞かずに次の起動へ持ち越す。
 pub mod hold_over;
+mod last_settings;
 /// r.md #158: トラックインスペクタの帯の開閉 / 表示 / 幅。
 pub mod inspector_view;
 /// r.md #158: トラックインスペクタのタイトル (選んでいるもの) と帯の対象の表示。
@@ -82,6 +83,8 @@ pub mod launcher_cells;
 pub mod launcher_cells_automation;
 /// r.md #87: ランチャーのセルの copy / cut / paste。
 pub mod launcher_clipboard;
+/// アレンジへ録る行を、録音の始まりでアレンジへ返す。
+mod launcher_recording;
 /// 列 (シーン) を丸ごとアレンジへ置く (見出しのドラッグ)。
 pub mod launcher_scene_drop;
 pub mod launcher_scenes;

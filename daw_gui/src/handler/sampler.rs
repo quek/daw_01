@@ -196,7 +196,7 @@ impl AppData {
         if self.sampler.preview_until.is_some_and(|t| t <= now) {
             self.stop_sampler_preview();
         }
-        if self.midi_capture.preview_until.is_some_and(|t| t <= now) {
+        if self.midi_capture.preview.is_some_and(|(_, until)| until <= now) {
             self.stop_midi_capture_preview();
         }
         let seconds = self.sampler_seconds();
@@ -282,7 +282,7 @@ impl AppData {
 
     /// 選択ノートを cursor track のインストで鳴らす (buffer 精度、engine 側)。
     pub(crate) fn toggle_midi_capture_preview(&mut self) {
-        if self.midi_capture.preview_until.is_some() {
+        if self.midi_capture.preview.is_some() {
             self.stop_midi_capture_preview();
             return;
         }
@@ -316,14 +316,21 @@ impl AppData {
         }
         notes.sort_by_key(|n| n.offset_frames);
         let secs = (end_ns - start_ns) as f64 / 1e9;
-        self.midi_capture.preview_until =
-            Some(std::time::Instant::now() + std::time::Duration::from_secs_f64(secs));
+        self.midi_capture.preview =
+            Some((self.pk(), std::time::Instant::now() + std::time::Duration::from_secs_f64(secs)));
         self.send_audio(AudioCommand::PreviewSequence { project: self.pk(), track_id, notes });
     }
 
     fn stop_midi_capture_preview(&mut self) {
-        if self.midi_capture.preview_until.take().is_some() {
-            self.send_audio(AudioCommand::PreviewSequenceStop { project: self.pk() });
+        if let Some((project, _)) = self.midi_capture.preview.take() {
+            self.send_audio(AudioCommand::PreviewSequenceStop { project });
+        }
+    }
+
+    /// `project` で鳴らしている試聴を止める (曲の差し替え・タブを閉じるとき)。
+    pub(crate) fn stop_midi_capture_preview_of(&mut self, project: common::protocol::ProjectKey) {
+        if self.midi_capture.preview.is_some_and(|(owner, _)| owner == project) {
+            self.stop_midi_capture_preview();
         }
     }
 
@@ -503,4 +510,62 @@ pub(crate) fn materialize_capture(
         },
         display_name: stem.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::protocol::ProjectKey;
+
+    /// 試聴中のアプリ (cursor track で 60 秒ぶんを鳴らしている) と、audio へ送った停止の宛先を引く受け口。
+    fn auditioning() -> (AppData, tokio::sync::mpsc::UnboundedReceiver<AudioCommand>) {
+        let mut app = crate::test_support::headless_app();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        app.ipc.audio_tx = Some(tx);
+        let t1 = app.cur.song_doc.song().tracks[0].id;
+        app.select_track(t1);
+        let start = wall_clock_ns() - 60_000_000_000;
+        app.midi_capture.note_on(start, 0, 60, 100, None);
+        app.set_midi_capture_selection(Some((start, start + 60_000_000_000)));
+        app.toggle_midi_capture_preview();
+        assert!(app.midi_capture.preview.is_some());
+        (app, rx)
+    }
+
+    fn stopped(rx: &mut tokio::sync::mpsc::UnboundedReceiver<AudioCommand>) -> Vec<ProjectKey> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|c| match c {
+                AudioCommand::PreviewSequenceStop { project } => Some(project),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// タブを替えただけでは鳴り続け、止めるボタンは始めたタブに効く。始めたタブを閉じればボタンも消える。
+    #[test]
+    fn 試聴の停止は始めたタブに効く() {
+        let (mut app, mut rx) = auditioning();
+        let first = app.pk();
+        app.new_tab().expect("2 つ目のタブ");
+        assert!(stopped(&mut rx).is_empty());
+        app.toggle_midi_capture_preview();
+        assert_eq!(stopped(&mut rx), [first]);
+
+        let (mut app, mut rx) = auditioning();
+        let first = app.pk();
+        app.new_tab().expect("2 つ目のタブ");
+        app.close_tab_now(first);
+        assert_eq!(stopped(&mut rx), [first]);
+        assert!(app.midi_capture.preview.is_none());
+    }
+
+    /// 同じタブの曲が替わったら止める (残りのノートが、新しい曲の同じ番号のトラックで鳴らない)。
+    #[test]
+    fn 曲が替わると試聴を止める() {
+        let (mut app, mut rx) = auditioning();
+        let tab = app.pk();
+        app.after_song_replaced();
+        assert_eq!(stopped(&mut rx), [tab]);
+        assert!(app.midi_capture.preview.is_none());
+    }
 }

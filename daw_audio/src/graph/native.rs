@@ -196,6 +196,9 @@ pub struct NativeIo<'a> {
     pub input: Option<&'a crate::graph::input_stage::InputStage>,
     /// r.md #157: 再生中のコードの試聴の計画。live 描画だけ `Some` — 書き出しに試聴音は入らない。
     pub chord_audition: Option<&'a crate::chord_audition::ChordAuditionPlan>,
+    /// バイパス中の plugin を鳴り止むまで裏で回すか (`super::bypass`)。書き出しでは回さない: 音に関係の無い plugin が
+    /// 固まって、書き出しが失敗する。
+    pub rings_bypassed: bool,
 }
 
 impl NativeIo<'_> {

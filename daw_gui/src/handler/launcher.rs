@@ -19,6 +19,7 @@
 //! undo step を積まない**ため (押すたびに履歴が伸びると undo が使い物にならない)。
 
 use common::model::{ClipKey, LaunchQuantize, RowPlayback, MASTER_TRACK_ID};
+use common::protocol::{ArrangerReturn, RowRecording};
 
 use crate::event_launcher::{
     LauncherAudioCommand, LauncherCellKey, LauncherEvent, LauncherRow,
@@ -227,9 +228,12 @@ impl AppData {
                 A::StopRow { project: self.pk(), track_id, lane_id, immediate }
             }
             LauncherAudioCommand::StopAllRows { immediate } => A::StopAllRows { project: self.pk(), immediate },
-            LauncherAudioCommand::SwitchRowToArranger { row } => {
+            LauncherAudioCommand::SwitchRowToArranger { row, when } => {
                 let (track_id, lane_id) = Self::launcher_row_ids(row);
-                A::SwitchRowToArranger { project: self.pk(), track_id, lane_id }
+                A::SwitchRowToArranger { project: self.pk(), track_id, lane_id, when }
+            }
+            LauncherAudioCommand::SetRowRecording { track, recording } => {
+                A::SetRowRecording { project: self.pk(), track_id: track, recording }
             }
             LauncherAudioCommand::SwitchAllToArranger => A::SwitchAllToArranger { project: self.pk() },
         };
@@ -350,7 +354,14 @@ impl AppData {
 
     /// 行の主導権を書く。再生状態なので undo にも `*` にも入れない
     /// (`edit_playback`、計画書 §1.3)。戻り値 = 実際に書き換わったか。
-    fn set_row_playback(&mut self, row: LauncherRow, next: RowPlayback) -> bool {
+    pub(super) fn set_row_playback(&mut self, row: LauncherRow, next: RowPlayback) -> bool {
+        // 録音の開始を待つ間に撃ったセルは、自動で返すのより優先する。
+        if let (LauncherRow::Track(track), RowPlayback::Launcher { .. }) = (row, next)
+            && let Some(r) = self.cur.recording.recorded_rows.iter_mut().find(|r| r.track == track && r.returning)
+        {
+            r.returning = false;
+            self.send_launcher_audio(LauncherAudioCommand::SetRowRecording { track, recording: RowRecording::Stay });
+        }
         self.edit_playback(|song| match row {
             LauncherRow::Track(id) => song.track_by_id_mut(id).is_some_and(|t| {
                 let changed = t.launcher != next;
@@ -469,11 +480,11 @@ impl AppData {
         // **停止中は「鳴っている」ではない。** ランチャーの走行状態は停止で消えない
         // (計画書 §0) ので、Space で止めた行の publish は `Cell` のまま残る。それを
         // そのまま Toggle の「もう一度押した」と読むと、停止 → ▶ が停止予約になり
-        // その行だけ 1 回鳴らない。engine の `press_cell` も同じ値
+        // その行だけ 1 回鳴らない。カウントインの間も同じ (曲もセルもまだ鳴っていない)。engine の `press_cell` も同じ値
         // (`FireAt::is_playing` = transport 要求を消費する前の `playing`) で判断する
         // ので、**両側を同時に直さないと** GUI が書いた `LauncherStopped` を
         // `sync_saved_rows` が後から適用してセルが消える。
-        let playing_this = self.cur.transport.is_playing
+        let playing_this = self.cur.transport.song_advances()
             && self.running_playback(row) == RowPlayback::Launcher { clip_id };
         // Gate の離しは **その行がまだこのセルを起点にしているとき**だけ止める。
         // 間に別のセルを撃った行を止めてしまうと、engine (`release_cell` の
@@ -498,7 +509,7 @@ impl AppData {
     /// 1 buffer 挟まると、engine は再生開始の buffer で発火を知らず、次の buffer で受けた発火を
     /// 「小節頭を過ぎた」として次の量子化境界まで待たせる (稀に 1 小節鳴らない)。
     /// 1 つの操作で複数を撃つときも同じ (割れると、即時の発火が 1 buffer ずれる)。再生中の 1 件は括らない。
-    fn send_launches(&mut self, start: bool, launches: Vec<LauncherAudioCommand>) {
+    pub(super) fn send_launches(&mut self, start: bool, launches: Vec<LauncherAudioCommand>) {
         let start = start && !self.cur.transport.is_playing;
         if start || launches.len() > 1 {
             self.send_atomic(|app| {
@@ -715,7 +726,7 @@ impl AppData {
         let mut switches = Vec::new();
         for row in self.rows_driven_by(row) {
             self.set_row_playback(row, RowPlayback::Arranger);
-            switches.push(LauncherAudioCommand::SwitchRowToArranger { row });
+            switches.push(LauncherAudioCommand::SwitchRowToArranger { row, when: ArrangerReturn::Quantized });
         }
         self.send_launches(false, switches);
     }
