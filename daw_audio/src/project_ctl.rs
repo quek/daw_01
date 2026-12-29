@@ -1044,6 +1044,8 @@ fn load_song(
             .device_latencies
             .store(Arc::new(crate::graph::DeviceLatencies::new()));
         shared.device_tails.store(Arc::default());
+        // 試聴の残りのノートも track_id で行き先を持つ。
+        shared.preview_sequence.store(None);
     }
     let project_dir_g = shared.project_dir.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
     let project_dir: Option<std::path::PathBuf> =
@@ -1190,6 +1192,7 @@ fn set_loading_devices(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::protocol::PreviewNote;
 
     fn empty_bundle() -> RtBundle {
         RtBundle {
@@ -1285,9 +1288,10 @@ mod tests {
         assert_eq!(Arc::strong_count(&old_renderer), 1, "housekeeping (off-thread) が捨てる");
     }
 
-    /// 曲より先に届いた遅れの報告は、初めての曲には使う。別の曲に替わったら捨てる。
+    /// 曲より先に届いた遅れの報告は、初めての曲には使う。別の曲に替わったら、試聴の残りと
+    /// 一緒に捨てる。
     #[test]
-    fn 曲より先に届いた報告は初めての曲に使い_別の曲では捨てる() {
+    fn 曲より先に届いた報告は初めての曲に使い_別の曲では試聴ごと捨てる() {
         let engine = EngineShared::new();
         let bridge = AudioBridgeHandle::create(&format!("daw01_test_ctl_early_{}", std::process::id())).unwrap();
         let (mut project_tx, _project_rx) = rtrb::RingBuffer::new(4);
@@ -1306,6 +1310,19 @@ mod tests {
             kept.push(**ctl.shared.device_latencies.load() != crate::graph::DeviceLatencies::new()); // arch-lint: allow-arcswap-load (test)
         }
         assert_eq!(kept, [true, true, true, false]);
+
+        let preview = AudioCommand::PreviewSequence {
+            project,
+            track_id: 1,
+            notes: vec![PreviewNote { offset_frames: 0, duration_frames: 48_000, pitch: 60, velocity: 100 }],
+        };
+        let songs = [8, 9].map(|project_id| AudioCommand::LoadSong { project, song: common::model::Song { project_id, ..Default::default() } });
+        let mut playing = Vec::new();
+        for cmd in std::iter::once(preview).chain(songs) {
+            handle_project_command(ctl, cmd, 48_000, &mut cmd_tx, &decode_tx, &phase_tables);
+            playing.push(ctl.shared.preview_sequence.load().is_some()); // arch-lint: allow-arcswap-load (test)
+        }
+        assert_eq!(playing, [true, true, false], "試聴は編集では続き、別の曲では止まる");
     }
 
     /// transport 要求とランチャー操作は command ring で audio thread へ渡る。括りの中身は閉じたときの 1 件に
