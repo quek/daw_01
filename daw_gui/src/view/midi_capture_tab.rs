@@ -146,7 +146,7 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, header: Rect) {
         ("midi_capture_pause", app.midi_capture.paused, AppEvent::Sampler(SamplerEvent::ToggleMidiPaused)),
         (
             "midi_capture_preview",
-            app.midi_capture.preview_until.is_some(),
+            app.midi_capture.preview.is_some(),
             app.midi_capture.selection.is_some(),
             AppEvent::Sampler(SamplerEvent::ToggleMidiPreview),
         ),

@@ -480,11 +480,11 @@ impl AppData {
         // **停止中は「鳴っている」ではない。** ランチャーの走行状態は停止で消えない
         // (計画書 §0) ので、Space で止めた行の publish は `Cell` のまま残る。それを
         // そのまま Toggle の「もう一度押した」と読むと、停止 → ▶ が停止予約になり
-        // その行だけ 1 回鳴らない。engine の `press_cell` も同じ値
+        // その行だけ 1 回鳴らない。カウントインの間も同じ (曲もセルもまだ鳴っていない)。engine の `press_cell` も同じ値
         // (`FireAt::is_playing` = transport 要求を消費する前の `playing`) で判断する
         // ので、**両側を同時に直さないと** GUI が書いた `LauncherStopped` を
         // `sync_saved_rows` が後から適用してセルが消える。
-        let playing_this = self.cur.transport.is_playing
+        let playing_this = self.cur.transport.song_advances()
             && self.running_playback(row) == RowPlayback::Launcher { clip_id };
         // Gate の離しは **その行がまだこのセルを起点にしているとき**だけ止める。
         // 間に別のセルを撃った行を止めてしまうと、engine (`release_cell` の

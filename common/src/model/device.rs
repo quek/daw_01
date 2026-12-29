@@ -864,14 +864,7 @@ pub fn renumber_devices(devices: &mut [Device], mut alloc: impl FnMut() -> u64) 
             ids.insert(old, *id);
         }
     });
-    for_each_parallel_mut(devices, &mut |r| {
-        if let Split::Selector { active_chain, .. } = &mut r.split
-            && let Some(&new) = ids.get(active_chain)
-        {
-            *active_chain = new;
-        }
-    });
-    retarget_chain_taps(devices, |chain| ids.get(&chain).copied());
+    super::id_reassign::retarget_within(devices, &ids);
     ids
 }
 

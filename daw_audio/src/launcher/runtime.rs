@@ -12,14 +12,14 @@ use common::model::{FollowAction, FollowActionKind, LaunchMode, LaunchQuantize, 
 use common::protocol::{ArrangerReturn, RowRecording};
 use common::song_index::SongIndex;
 
-use super::follow::{self, FollowOutcome};
+use super::follow::{self, FollowOutcome, Reach};
 use super::quantize;
 use super::{RowKey, RowPhase, RowSourceTable, RowTimeSource, is_positive, row_capacity};
 
 // 列 (シーン) のフォローアクション: 走行状態 `SceneRun` と張り / 張り直し / 発火。
 // 行のそれ (`RowRuntime` / `arm_timers` / `apply_follow`) と対の、独立した寿命。
 mod scene_follow;
-use scene_follow::{SceneRun, scene_longest};
+use scene_follow::{SceneRun, SceneWalk, scene_longest};
 
 // 行のセル列 / 発火判断用のセル (`RowCells` / `CellRef`)。
 mod cells;
@@ -284,8 +284,8 @@ pub struct LauncherRuntime {
     table: RowSourceTable,
     /// [`common::model::launch_group`] へ渡す作業領域 (事前確保)。
     occupied: Vec<bool>,
-    /// 列のフォローアクションをたどるときの作業領域 (たどった列、容量 [`MAX_SCENES`])。
-    scene_walk: Vec<usize>,
+    /// 列のフォローアクションをたどるときの作業領域。
+    scene_walk: SceneWalk,
     scene: SceneRun,
     /// 直近の `Song` snapshot の `last_launched_scene_id`。行の
     /// [`RowRuntime::seeded`] と同じ役割 (列版の差分検出)。
@@ -300,6 +300,9 @@ pub struct LauncherRuntime {
     /// **毎周同じ目が出る** (r.md #155: `Any` が自分を引いたセル / 列は二度と動かない)。
     /// 書き出しは跳ばないので常に 0 = 「同じ起点から同じ遷移列」(Q9) は変わらない。
     jumped_beats: f64,
+    /// いまアレンジへ録っているトラック (id の昇順。[`Self::hold_recorded_rows`])。行の走行状態は、トラックを無効にすると行ごと
+    /// 消えるので、行とは別に持つ。
+    recorded_tracks: Vec<u32>,
     /// [`Self::has_cells`]。
     has_cells: bool,
     /// r.md #161: クリップと列のフォローアクションを発火させるか ([`Self::set_follow_enabled`])。
@@ -328,10 +331,11 @@ impl LauncherRuntime {
     fn with_growth(growth: LauncherGrowth) -> Self {
         Self {
             rows: growth.rows,
+            recorded_tracks: growth.recorded_tracks,
             inbox: Vec::with_capacity(INBOX_CAP),
             table: growth.table,
             occupied: vec![false; MAX_SCENES],
-            scene_walk: Vec::with_capacity(MAX_SCENES),
+            scene_walk: SceneWalk::new(),
             scene: SceneRun::NONE,
             seeded_scene: 0,
             last_project_id: 0,
@@ -475,10 +479,10 @@ impl LauncherRuntime {
     #[must_use]
     pub fn any_cell_playing_or_due(&mut self, song: &Song, index: &SongIndex) -> bool {
         let song = SongRef { song, index };
-        let sounds = |r: &RowRuntime| {
-            matches!(r.phase, RowPhase::Cell { .. }) || matches!(r.queued, Some(Queued { target: QueueTarget::Cell(_), .. }))
-        };
-        self.rows.iter().any(sounds) || (self.follow_enabled && (self.scene_follow_starts_cell(song) || self.row_follow_starts_cell(song)))
+        let playing = |r: &RowRuntime| matches!(r.phase, RowPhase::Cell { .. });
+        self.rows.iter().any(playing)
+            || self.reserved_cell_survives(song)
+            || (self.follow_enabled && (self.scene_follow_starts_cell(song) || self.row_follow_starts_cell(song)))
     }
 
     /// ワンショットが鳴り終わった行のフォローアクションが、この先セルを鳴らしうるか。
@@ -489,7 +493,11 @@ impl LauncherRuntime {
             let Some(cell) = cells.find_by_clip(r.follow_clip_id) else { return false };
             let n = fill_row_occupancy(occupied, &song, &cells);
             let from = song.index.scene_pos(cell.scene_id).unwrap_or(0);
-            follow::destinations(&cell.follow, &occupied[..n], from, |id| song.index.scene_pos(id)).any(|to| occupied[..n].get(to) != Some(&false))
+            follow::reaches(&cell.follow, &occupied[..n], from, |id| song.index.scene_pos(id)).any(|reach| match reach {
+                Reach::OneOfGroup => true,
+                Reach::Outcome(FollowOutcome::Go(to)) => occupied[..n].get(to) != Some(&false),
+                Reach::Outcome(_) => false,
+            })
         })
     }
 
@@ -549,12 +557,6 @@ impl LauncherRuntime {
     #[must_use]
     pub fn has_cells(&self) -> bool {
         self.has_cells
-    }
-
-    /// 起点から後にトランスポートが跳んだ量の累計 (拍)。
-    #[must_use]
-    pub fn jumped_beats(&self) -> f64 {
-        self.jumped_beats
     }
 
     // ---- 内部 ---------------------------------------------------------------
@@ -789,9 +791,7 @@ impl LauncherRuntime {
                 self.queue(song.index, key, QueueTarget::Arranger, at, false);
             }
             LaunchRequest::Recording { key, recording } => {
-                if let Some(idx) = self.row_idx(song.index, key) {
-                    self.rows[idx].recorded = true;
-                }
+                self.mark_recorded(song.index, key);
                 if recording == RowRecording::Return {
                     self.queue(song.index, key, QueueTarget::Arranger, now_at, false);
                 }
@@ -1803,6 +1803,34 @@ mod tests {
         }
     }
 
+    /// 録っているトラックを無効にして戻しても (行は作り直される)、録っている行のまま。録音が終われば、次からは動く。
+    #[test]
+    fn 録っているトラックは行が作り直されてもフォローで動かない() {
+        use crate::engine_shared::RecordingLanes;
+        let mut song = chained_song();
+        song.scenes[1].follow = FollowAction { a: FollowActionKind::Previous, ..song.scenes[0].follow };
+        let mut without = song.clone();
+        without.tracks[0].enabled = false;
+        let mut rt = LauncherRuntime::for_song(&song);
+        let mut walk = |song: &Song, recording: bool, from: u32, to: u32| {
+            let index = SongIndex::build(song);
+            for beat in (from * 100..to * 100).map(|i| f64::from(i) / 100.0) {
+                rt.hold_recorded_rows(song, &index, recording, &RecordingLanes::default());
+                rt.update(song, &index, span_at(beat), LaunchQuantize::Off, true);
+                if beat == 0.0 {
+                    rt.push_request(LaunchRequest::Recording { key: RowKey::track(1), recording: RowRecording::Return });
+                }
+            }
+            rt.rows().track_row(0).tail
+        };
+        walk(&song, true, 0, 1);
+        walk(&without, true, 1, 2);
+        let mut back = song.clone();
+        back.tracks[0].launcher = RowPlayback::Arranger;
+        assert_eq!(walk(&back, true, 2, 5), RowPhase::Arranger, "列の移り変わり (4 拍) をまたいだ");
+        assert_ne!(walk(&back, false, 5, 13), RowPhase::Arranger, "録り終えた後");
+    }
+
     /// **書き出しはシーンの連鎖を再現する** (Q9 / §2.5)。`export.rs` は
     /// `LauncherRuntime` を新品で作って `arm_reseed` するだけなので、
     /// 「ユーザーが最後に撃った列」(`Song.last_launched_scene_id`) を
@@ -2125,6 +2153,53 @@ mod tests {
             rt.push_request(LaunchRequest::Scene { scene_id: 3, pressed: true, immediate: false });
             step(&mut rt, &song, 0.0);
             assert_eq!(rt.any_cell_playing_or_due(&song, &SongIndex::build(&song)), counts, "{k}");
+        }
+    }
+
+    /// 列を回り続けるだけで、セルの予約が量子化の境目より先に毎回取り消されるなら、鳴り出す予定に数えない (数えると、無音の
+    /// まま曲末で止まらない)。いつか鳴る組み合わせは、鳴るまで数え続ける。
+    #[test]
+    fn 境目より先に毎回取り消される予約は_鳴り出す予定に数えない() {
+        let follow = |to, time_beats| FollowAction {
+            enabled: true,
+            linked: false,
+            a: FollowActionKind::Jump { scene_id: to },
+            chance_a: 100,
+            time_beats,
+            ..FollowAction::default()
+        };
+        let bar = LaunchQuantize::Bars(1);
+        // (列 1 のセルの量子化, 列 1 の間隔, 列 3 の間隔, いつか鳴るか)
+        let cases = [
+            (bar, 2.0, 2.0, false),
+            (bar, 1.0, 3.0, false),
+            (bar, 1.0, 2.0, true),
+            (bar, 4.0, 2.0, true),
+            (LaunchQuantize::Global, 2.0, 2.0, true),
+            (LaunchQuantize::Note { div: 2, triplet: false }, 2.0, 2.0, true),
+            (LaunchQuantize::Note { div: 2, triplet: false }, 1.0, 1.0, false),
+            (LaunchQuantize::Note { div: 2, triplet: false }, 1.0, 3.0, false),
+        ];
+        for (quantize, first, third, sounds) in cases {
+            let mut song = two_rows();
+            song.tracks[0].session_clips.pop();
+            song.tracks[1].session_clips.clear();
+            song.tracks[0].session_clips[0].launch.quantize = quantize;
+            song.scenes.push(Scene::new(3));
+            (song.scenes[0].follow, song.scenes[2].follow) = (follow(3, first), follow(1, third));
+            let index = SongIndex::build(&song);
+            let mut rt = LauncherRuntime::for_song(&song);
+            step(&mut rt, &song, 0.0);
+            rt.push_request(LaunchRequest::Scene { scene_id: 3, pressed: true, immediate: false });
+            let (mut beat, mut heard) = (0.0, false);
+            while beat < 24.0 && !heard {
+                let span = span_at(beat);
+                rt.update(&song, &index, span, LaunchQuantize::Off, true);
+                heard = rt.rows().track_row(0).tail.cell_clip_id().is_some();
+                assert_eq!(rt.any_cell_playing_or_due(&song, &index), sounds, "{quantize:?} {first} {third}: {beat} 拍");
+                beat = span.end_beat();
+            }
+            assert_eq!(heard, sounds, "{quantize:?} {first} {third}");
         }
     }
 

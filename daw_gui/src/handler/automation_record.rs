@@ -274,16 +274,14 @@ impl AppData {
         if self.cur.transport.song_advances()
             && !self.lost_its_place(key, &last)
             && let Some(value) = self.moved_value(key, &last)
+            && (last.pass.is_none() || last.value != Some(value))
         {
-            if last.pass.is_none() || last.value != Some(value) {
-                let played = (last.beat, self.playhead_now(&last));
-                self.write_played(key, &mut last, &[played], value);
-            }
-            last.moved = true;
+            let played = (last.beat, self.playhead_now(&last));
+            self.write_played(key, &mut last, &[played], value);
         }
         if let AutomationTarget::PluginParam { device_id, param_id, .. } = key.1
             && let Some((owner, Some(_))) = self.recording_lane(key)
-            && let Some(rest) = last.rest.filter(|_| last.moved)
+            && let Some(rest) = last.rest.filter(|_| last.returned)
         {
             self.edit_song_checked(|song| song.set_own_param(owner, device_id, param_id, rest));
         }
@@ -335,16 +333,18 @@ impl AppData {
     }
 
     /// `key` の動きを書く状態か (`moved` = 触ってから動いた)。プレビューで動かしているものは、録音モードにも再生にも
-    /// 関わらず書く。Latch / Write は、動かしたものを離した後も停止まで書く。
+    /// 関わらず書く。Latch / Write は、動かしたものを離した後も停止まで書く。カウントインの間は、握っているものの動きを覚える
+    /// だけ (明けたら、覚えた値で曲の頭から録る。明ける前に離せば録らない)。
     fn writes(&self, key: &RecordingKey, moved: bool) -> bool {
         let rec = &self.cur.recording;
+        let transport = &self.cur.transport;
         let held = rec.active_param_gestures.get(key);
         let by_mode = match rec.recording_mode {
             RecordingMode::Read => false,
             RecordingMode::Touch => held.is_some(),
-            RecordingMode::Latch | RecordingMode::Write => held.is_some() || moved,
+            RecordingMode::Latch | RecordingMode::Write => held.is_some() || (moved && transport.song_advances()),
         };
-        held == Some(&ParamSurface::VideoPreview) || (self.cur.transport.song_advances() && by_mode)
+        held == Some(&ParamSurface::VideoPreview) || (transport.is_playing && by_mode)
     }
 
     /// `key` の動きを書くレーン (まだ無ければ `None`) と、その持ち主 (tempo / master fx の device は `song_lanes`、持ち主の
@@ -390,7 +390,7 @@ impl AppData {
             ..last
         };
         if !self.cur.transport.song_advances() {
-            if changed {
+            if changed && self.cur.recording.active_param_gestures.get(key) == Some(&ParamSurface::VideoPreview) {
                 self.set_key_at_playhead(key, here.rest.unwrap_or(value), (playhead, value));
             }
             return Some(here);
@@ -750,6 +750,30 @@ mod tests {
             play(&mut app, (0.0, 1.0), |b| 0.3 + b * 0.3);
             assert_eq!(lane(&app).launcher, RowPlayback::Arranger, "{mode:?} / レーン {has_lane}: 明けたら録る");
             assert_eq!(lane(&app).clips.len(), 1);
+        }
+    }
+
+    /// カウントインの間に動かして握ったまま録音が始まったら、その値で曲の頭から録る。明ける前に離したものは録らない。
+    #[test]
+    fn カウントインの間に動かして握ったままなら曲の頭から録る() {
+        for (mode, released) in [RecordingMode::Touch, RecordingMode::Latch].into_iter().flat_map(|m| [(m, false), (m, true)]) {
+            let mut app = holding_the_fader(mode);
+            with_volume_lane(&mut app, &[(0.0, 16.0)], &[(0.0, 0.5, AutomationCurve::Hold)]);
+            let track = app.cur.song_doc.song().tracks[0].id;
+            app.cur.transport.preroll_remaining = 48_000;
+            app.record_automation_tick(0.0);
+            app.handle_event(AppEvent::SetTrackVolume { track, amp: at_height(0.8) as f32 });
+            app.record_automation_tick(0.0);
+            assert!(app.currently_recording_lanes().is_empty(), "まだ書いていない");
+            if released {
+                fader(&mut app, false);
+            }
+            app.cur.transport.preroll_remaining = 0;
+            (0..=15).for_each(|i| app.record_automation_tick(f64::from(i) / 15.0));
+            let want = if released { 0.5 } else { 0.8 };
+            for beat in near(0.0..0.9) {
+                assert!((plays(&app, beat) - want).abs() < 0.01, "{mode:?} / 離した {released}: {beat} 拍で {}", plays(&app, beat));
+            }
         }
     }
 
@@ -1550,38 +1574,41 @@ mod tests {
         }
     }
 
-    /// 停止中にプレビューで画像を動かすと、プレイヘッドの点だけがその位置になる。動かしていない項目と、同じトラックの
+    /// 停止中にプレビューで画像を動かすと、プレイヘッドの点だけがその位置になる (カウントインの間も)。動かしていない項目と、同じトラックの
     /// 別の画像の値は混ざらない。
     #[test]
     fn dragging_a_stopped_preview_sets_one_key() {
-        let mut app = crate::test_support::headless_app();
-        let x = AutomationTarget::ImageBuiltin(ImageBuiltinParam::X);
-        let y = AutomationTarget::ImageBuiltin(ImageBuiltinParam::Y);
-        with_image(&mut app, 0.0, ImageEvent { x: 0.9, y: 0.3, ..ImageEvent::default() }, &x);
-        let clip = with_image(&mut app, 8.0, ImageEvent { x: 0.1, y: 0.3, ..ImageEvent::default() }, &y);
-        app.select_clip(clip, false);
-        app.cur.transport.playhead_beat = Some(9.25);
-        app.handle_event(AppEvent::BeginImagePiPDrag);
-        app.record_automation_tick(9.25);
-        for i in 1..=5_u8 {
-            app.handle_event(AppEvent::SetClipImageParam { target: clip, param: common::model::ImageBuiltinParam::X, value: 0.1 + f32::from(i) * 0.1 });
-            if i % 2 == 0 {
-                app.record_automation_tick(9.25);
+        for counting_in in [false, true] {
+            let mut app = crate::test_support::headless_app();
+            (app.cur.transport.is_playing, app.cur.transport.preroll_remaining) = (counting_in, u64::from(counting_in) * 48_000);
+            let x = AutomationTarget::ImageBuiltin(ImageBuiltinParam::X);
+            let y = AutomationTarget::ImageBuiltin(ImageBuiltinParam::Y);
+            with_image(&mut app, 0.0, ImageEvent { x: 0.9, y: 0.3, ..ImageEvent::default() }, &x);
+            let clip = with_image(&mut app, 8.0, ImageEvent { x: 0.1, y: 0.3, ..ImageEvent::default() }, &y);
+            app.select_clip(clip, false);
+            app.cur.transport.playhead_beat = Some(9.25);
+            app.handle_event(AppEvent::BeginImagePiPDrag);
+            app.record_automation_tick(9.25);
+            for i in 1..=5_u8 {
+                app.handle_event(AppEvent::SetClipImageParam { target: clip, param: common::model::ImageBuiltinParam::X, value: 0.1 + f32::from(i) * 0.1 });
+                if i % 2 == 0 {
+                    app.record_automation_tick(9.25);
+                }
             }
+            app.handle_event(AppEvent::EndImagePiPDrag);
+            let song = app.cur.song_doc.song();
+            let lanes = &song.tracks[0].automation_lanes;
+            let keys = |target: &AutomationTarget| -> Vec<(f64, f64)> {
+                let lane = lanes.iter().find(|l| l.target == *target).expect("レーン");
+                let points = lane.clips.iter().flat_map(|c| {
+                    let points = song.clip_contents[&c.content_id].automation_points().unwrap_or_default();
+                    points.iter().map(|p| (p.time_beat + c.content_origin_beat(), p.value))
+                });
+                points.collect()
+            };
+            let moved = keys(&x);
+            assert!(moved.len() == 1 && moved[0].0 == 9.25 && (moved[0].1 - 0.6).abs() < 1e-6, "{moved:?}");
+            assert_eq!(keys(&y), [], "動かしていない項目");
         }
-        app.handle_event(AppEvent::EndImagePiPDrag);
-        let song = app.cur.song_doc.song();
-        let lanes = &song.tracks[0].automation_lanes;
-        let keys = |target: &AutomationTarget| -> Vec<(f64, f64)> {
-            let lane = lanes.iter().find(|l| l.target == *target).expect("レーン");
-            let points = lane.clips.iter().flat_map(|c| {
-                let points = song.clip_contents[&c.content_id].automation_points().unwrap_or_default();
-                points.iter().map(|p| (p.time_beat + c.content_origin_beat(), p.value))
-            });
-            points.collect()
-        };
-        let moved = keys(&x);
-        assert!(moved.len() == 1 && moved[0].0 == 9.25 && (moved[0].1 - 0.6).abs() < 1e-6, "{moved:?}");
-        assert_eq!(keys(&y), [], "動かしていない項目");
     }
 }

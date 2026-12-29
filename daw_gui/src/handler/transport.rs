@@ -59,9 +59,7 @@ impl AppData {
         // 画像 / 動画サムネイルの decode 中 (= GPU 再初期化後の再読込を含む) は
         // 待たせない。
         if self.audio_decode_pending() {
-            self.cur.transport.pending_play = Some(from);
-            self.cur.transport.pending_play_record = record;
-            self.cur.transport.pending_play_cell_from = None;
+            self.queue_play(record, from);
             self.ui_ephemeral.status_message = "プロジェクト読込中...".into();
             return PlayOutcome::Queued;
         }
@@ -72,9 +70,7 @@ impl AppData {
         // Without this the just-loaded tracks render silent for the
         // first few buffers / first loop.
         if !self.cur.pipc.pending_plugin_loads.is_empty() {
-            self.cur.transport.pending_play = Some(from);
-            self.cur.transport.pending_play_record = record;
-            self.cur.transport.pending_play_cell_from = None;
+            self.queue_play(record, from);
             self.ui_ephemeral.status_message = format!(
                 "プラグイン読み込み中... (残 {})",
                 self.cur.pipc.pending_plugin_loads.len()
@@ -130,6 +126,17 @@ impl AppData {
         // `is_playing` はここでは書かない。engine が走り出したことを `on_tick` が
         // 観測して立てる (r.md #51 — 状態の所有者は engine)。
         PlayOutcome::Started
+    }
+
+    /// 読み込みが揃うまで再生を預かる。録音を預かっている間の再生 (Space・セルの発火) は、録音のまま待つ — 録音なしに
+    /// 置き換えると、Rec が点いたまま何も録れない。
+    fn queue_play(&mut self, record: Option<u64>, from: PlayFrom) {
+        let transport = &mut self.cur.transport;
+        let recording = transport.pending_play.is_some() && transport.pending_play_record.is_some();
+        if record.is_some() || !recording {
+            (transport.pending_play, transport.pending_play_record) = (Some(from), record);
+        }
+        transport.pending_play_cell_from = None;
     }
 
     /// `f` が送る transport の要求 (seek / Play) とランチャーの操作を、engine の **同じ buffer で**

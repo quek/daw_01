@@ -397,7 +397,7 @@ fn 描き溜めた折返しは止めたら無かったことになる() {
     p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: 0.0, end_beat: 1.0 };
     p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
     let until = Instant::now() + Duration::from_secs(5);
-    while p.project().launcher.jumped_beats() == 0.0 {
+    while p.project().launcher.jump_mark() == 0.0 {
         assert!(Instant::now() < until, "折り返さない");
         p.run(1);
     }
@@ -405,7 +405,7 @@ fn 描き溜めた折返しは止めたら無かったことになる() {
     assert!(heard > p.shared.playhead.load(Ordering::Acquire), "前提: 折返しはまだ聞こえていない");
     p.shared.playback.store(PlaybackCommand::Stop as u8, Ordering::Release);
     p.run(8);
-    assert_eq!(p.project().launcher.jumped_beats(), 0.0);
+    assert_eq!(p.project().launcher.jump_mark(), 0.0);
     assert_eq!(p.shared.playhead.load(Ordering::Acquire), heard + N as u64);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1511,6 +1511,83 @@ fn 録音で返す行は_count_in_明けからアレンジで鳴る() {
             assert_eq!(onsets(&out), want, "{what}");
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// カウントインは出発する拍を見せる (前に止まっていた拍ではない)。描き溜めが曲の頭まで進んだ所で録音をやめても、録らない行の
+/// セルは曲の頭から数えたまま続く。
+#[test]
+fn カウントインの終わり際にやめても_録らない行の時計は動かない() {
+    use common::model::{Clip, SessionClip, Track};
+    use common::protocol::RowRecording;
+    let dir = bounce_temp_dir("pipeline_count_in_clock");
+    let mut song = bar_song(&dir, 120.0, &[], false);
+    song.tracks[0].launcher = RowPlayback::LauncherStopped;
+    let (track_id, content_id) = (song.tracks[0].id, song.tracks[0].clips[0].content_id);
+    let (other, scene_id) = (song.alloc_track_id(), song.push_scene());
+    let mut cell_track = Track { id: other, launcher: RowPlayback::Launcher { clip_id: 70 }, ..Track::default() };
+    let clip = Clip { id: 70, length_beats: 4.0, content_id, ..Clip::default() };
+    cell_track.put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+    song.tracks.push(cell_track);
+    let bar = u64::from(SR) * 2;
+    for runners in [None, Some(2)] {
+        let mut p = player(&format!("count_in_clock_{}", runners.is_some()), &dir, &song, &DeviceLatencies::new(), runners);
+        p.run(4);
+        (p.send)(AudioCommand::SeekTo { project: KEY, samples: 16 * bar });
+        p.run(4);
+        for cmd in [
+            AudioCommand::BeginAtomic { project: KEY },
+            AudioCommand::SeekTo { project: KEY, samples: bar },
+            AudioCommand::StartRecording { project: KEY, preroll_samples: bar / 2 },
+            AudioCommand::SetRowRecording { project: KEY, track_id, recording: RowRecording::Return },
+            AudioCommand::Play { project: KEY },
+            AudioCommand::EndAtomic { project: KEY },
+        ] {
+            (p.send)(cmd);
+        }
+        let seen = |p: &Player| {
+            let telemetry = p.bridge.find_project(KEY).unwrap();
+            (telemetry.preroll_remaining(), telemetry.playhead_beat())
+        };
+        while seen(&p).0 == 0 {
+            p.run(1);
+        }
+        while seen(&p).0 > 2 * N as u64 {
+            assert_eq!(seen(&p).1, 4.0, "count-in の拍 (runner {runners:?})");
+            p.run(1);
+        }
+        (p.send)(AudioCommand::StopRecording { project: KEY });
+        (p.send)(AudioCommand::SetRowRecording { project: KEY, track_id, recording: RowRecording::Off });
+        p.run(16);
+        let rt = p.project();
+        let crate::launcher::RowPhase::Cell { launch_beat, .. } = rt.launcher.rows().track_row(1).tail else { panic!("セルが鳴っていない") };
+        assert_eq!(launch_beat, 4.0, "runner {runners:?}");
+        let (at, beat) = (rt.shared.playhead.load(Ordering::Acquire), rt.playhead_beats);
+        assert!(at > bar && (beat - rt.tempo_map.samples_to_beat(at, SR)).abs() < 1e-6, "{at} → {beat} 拍");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// もう聞こえている録音をやめても、描き溜めを捨てない (全体が途切れない)。
+#[test]
+fn 聞こえている録音をやめても音は途切れない() {
+    use common::protocol::RowRecording;
+    let dir = bounce_temp_dir("pipeline_punch_out");
+    let mut song = bar_song(&dir, 120.0, &[], false);
+    song.tracks[0].launcher = RowPlayback::LauncherStopped;
+    let track_id = song.tracks[0].id;
+    let mut p = player("punch_out", &dir, &song, &DeviceLatencies::new(), Some(2));
+    p.run(4);
+    (p.send)(AudioCommand::Play { project: KEY });
+    p.run(16);
+    (p.send)(AudioCommand::StartRecording { project: KEY, preroll_samples: 0 });
+    (p.send)(AudioCommand::SetRowRecording { project: KEY, track_id, recording: RowRecording::Return });
+    p.run(4);
+    let planned = p.project().pipe.planned_frames;
+    (p.send)(AudioCommand::StopRecording { project: KEY });
+    (p.send)(AudioCommand::SetRowRecording { project: KEY, track_id, recording: RowRecording::Off });
+    p.run(1);
+    assert!(p.project().pipe.planned_frames - planned <= N as u64, "描き溜めを捨てて描き直した");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
