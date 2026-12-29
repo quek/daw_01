@@ -10,6 +10,7 @@
 //! Class as its own picker entry — mirroring how CLAP exposes multiple
 //! descriptors inside a single `.clap` file.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -46,6 +47,8 @@ const MAX_DEPTH: u8 = 8;
 /// Roots that don't exist are not an error; a root that exists but can't be
 /// read is logged and skipped, so "not installed" and "couldn't look" stay
 /// distinguishable.
+///
+/// 並びは探す順 (root の順、その中はパスの順)。同じ class をどれから使うかがこの順で決まる ([`first_of_each_class`])。
 pub fn scan_system_vst3_directory() -> Result<Vec<Vst3Entry>> {
     let roots = crate::plugin_paths::vst3_search_roots();
     if roots.is_empty() {
@@ -63,11 +66,6 @@ pub fn scan_system_vst3_directory() -> Result<Vec<Vst3Entry>> {
             ),
         }
     }
-    plugins.sort_by(|a, b| a.bundle_path.cmp(&b.bundle_path));
-    // 仕様の優先度は User → Global → Application で「同じ Processor UID なら
-    // 最初に見つかったもの」。 ここは bundle_path が同一のものだけを畳む
-    // (別ルートの同名 bundle は別プラグインでありうるので UID では畳まない)。
-    plugins.dedup_by(|a, b| a.bundle_path == b.bundle_path);
     Ok(plugins)
 }
 
@@ -231,7 +229,23 @@ pub fn scan_vst3_classes() -> Result<Vec<Vst3ClassEntry>> {
             }
         }
     }
-    Ok(out)
+    Ok(first_of_each_class(out))
+}
+
+/// 同じ class は、先に見つけた 1 つだけを使う (VST3 Developer Portal「Plug-in Locations」: 「First found plug-in (for a given
+/// Processor UID) has to be used.」)。
+fn first_of_each_class(classes: Vec<Vst3ClassEntry>) -> Vec<Vst3ClassEntry> {
+    let mut used: HashMap<String, PathBuf> = HashMap::new();
+    let mut out = Vec::with_capacity(classes.len());
+    for class in classes {
+        if let Some(first) = used.get(&class.cid_hex) {
+            tracing::info!(name = %class.name, used = %first.display(), hidden = %class.bundle_path.display(), "same VST3 class found twice");
+            continue;
+        }
+        used.insert(class.cid_hex.clone(), class.bundle_path.clone());
+        out.push(class);
+    }
+    out
 }
 
 fn scan_one_vst3_file(bundle_path: &Path, dso_path: &Path) -> Result<Vec<Vst3ClassEntry>> {
