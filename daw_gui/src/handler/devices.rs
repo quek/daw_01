@@ -195,10 +195,14 @@ impl AppData {
             tracing::warn!(device_id, %id, "SlotPluginLoaded for a device no longer in the song");
             return;
         };
-        // r.md #165: 開いた直後なら、設定を戻せたかを一覧のために控える。
-        self.cur.load_report.note_state_load(device_id, state_load_error.as_deref());
-        self.cur.pipc.plugin_state_baseline.note_loaded(device_id, state_load_error.is_none());
-        if let Some(reason) = state_load_error {
+        // 載ったままの plugin の言い直し (engine を起こし直した後など) なら、設定を戻せたかは前に聞いている。
+        let said_again = self.cur.pipc.loaded_devices.get(&device_id).is_some_and(|d| d.token == token);
+        if !said_again {
+            // r.md #165: 開いた直後なら、設定を戻せたかを一覧のために控える。
+            self.cur.load_report.note_state_load(device_id, state_load_error.as_deref());
+            self.cur.pipc.plugin_state_baseline.note_loaded(device_id, state_load_error.is_none());
+        }
+        if let Some(reason) = state_load_error.filter(|_| !said_again) {
             // 利用者に見せる文言なのでトラックは表示名で出す (id はヘッダのどこにも出ていない、r.md #133)。
             let msg = format!(
                 "Plugin state 復元失敗 (トラック「{}」 device {index}, id={id}): {reason}",
@@ -1142,6 +1146,7 @@ impl AppData {
         let write_back = PluginStateWriteBack::new(&states, self.cur.pipc.plugin_state_baseline.unrestored());
         self.cur.song_doc.write_back_plugin_state(|song| write_back.apply(song));
         write_back.warn_missing(self.cur.song_doc.song());
+        self.note_window_edits(&states);
         // r.md #160: この応答が確実に含むのは、要求を送った時点までに報告された変更。
         let plugin_edits = self.cur.pipc.state_request_plugin_edits;
         self.cur.song_doc.note_plugin_state_written_back(plugin_edits);

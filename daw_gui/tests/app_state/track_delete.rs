@@ -414,6 +414,7 @@ fn deferred_delete_captures_plugin_state_before_removing() {
             ara_archive: None,
             error: None,
             editor_touch: 0,
+            window_edits: Default::default(),
         }],
     }));
     assert!(

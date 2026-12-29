@@ -425,16 +425,31 @@ impl Lv2AudioHalf {
         }
     }
 
-    /// UI が送った atom のメッセージを、その atom 入力の頭 (frame 0) に積む。
-    fn write_ui_atoms(&mut self) {
+    /// UI が送った atom のメッセージを、その atom 入力の頭 (frame 0) に積む。積んだか。
+    fn write_ui_atoms(&mut self) -> bool {
         let Some(ui) = &mut self.ui else {
-            return;
+            return false;
         };
+        if ui.link.from_ui.is_empty() {
+            return false;
+        }
+        ui.link.taking.store(true, Ordering::Release);
         while let Some((port, atom)) = packet::read_port_atom(&mut ui.link.from_ui, &mut ui.atom) {
             let type_ = u32::from_ne_bytes([atom[4], atom[5], atom[6], atom[7]]);
             if let Some(a) = self.atoms.iter_mut().find(|a| a.input && a.port == port) {
                 a.append_event(0, type_, &atom[std::mem::size_of::<LV2_Atom>()..]);
             }
+        }
+        true
+    }
+
+    /// [`Self::write_ui_atoms`] が積んだ atom を、`run` が受け取った。
+    fn ui_atoms_taken(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.note_edits_taken();
+        }
+        if let Some(ui) = &self.ui {
+            ui.link.taking.store(false, Ordering::Release);
         }
     }
 
@@ -526,9 +541,12 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         copy_input_planar(&mut self.audio_in, input_audio, n);
         copy_aux_inputs_planar(&mut self.side_chain, aux_inputs, n);
         self.write_transport(transport, frames);
-        self.write_ui_atoms();
+        let from_ui = self.write_ui_atoms();
         self.write_notes(events, frames);
         self.run(frames);
+        if from_ui {
+            self.ui_atoms_taken();
+        }
         self.read_notes(frames);
         self.forward_atoms_to_ui();
         self.publish_outputs();

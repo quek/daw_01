@@ -18,6 +18,7 @@ use super::audio::{ControlShared, Lv2AudioHalf, RtInstance};
 use super::ports::{PortLayout, db_features};
 use super::time::TimeUrids;
 use super::ui::{UiInfo, UiLink};
+use super::worker::{Worker, WorkerRt};
 use super::world::Urids;
 use super::{Lv2Plugin, Lv2World};
 
@@ -308,17 +309,74 @@ fn fail_state(p: &Lv2Plugin) {
     p.replace_extension_data(extension);
 }
 
-/// save / restore の失敗は失敗として返る (曲の前の設定を残すのは daw_gui)。前の版に無い値があるだけなら失敗にしない。
+/// プラグインの save が失敗しても、つまみ (ポートの値) は保存し、理由を添える。restore の失敗は失敗として返る。「値が無い」
+/// だけ (まだファイルを選んでいない、前の版に無い) なら、どちらも失敗にしない。
 #[test]
-fn a_failed_state_save_or_restore_is_an_error() {
+fn a_failed_state_save_keeps_the_knobs_and_says_so() {
     let mut p = load(EPIANO, 48_000.0);
+    start(&mut p, 48_000.0);
+    process(&p, &[], &[TimedParamEvent::global(0, EPIANO_DECAY, 0.25, ParamEventKind::Value)], &[]);
     fail_state(&p);
-    let saved = p.state_save().unwrap().unwrap();
-    STATE_STATUS.store(lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_FEATURE, Ordering::Relaxed);
-    assert!(p.state_save().is_err());
-    assert!(p.state_load(&saved).is_err());
+    let mut fresh = load(EPIANO, 48_000.0);
+    for (status, failed) in
+        [(lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_PROPERTY, false), (lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_FEATURE, true)]
+    {
+        STATE_STATUS.store(status, Ordering::Relaxed);
+        let (saved, reason) = p.state_save_partial().unwrap();
+        assert_eq!(reason.is_some(), failed, "{reason:?}");
+        fresh.state_load(&saved.unwrap()).unwrap();
+        assert_eq!(fresh.control_value(EPIANO_DECAY), Some(0.25));
+    }
+    let saved = fresh.state_save().unwrap().unwrap();
+    fail_state(&fresh);
+    assert!(fresh.state_load(&saved).is_err());
     STATE_STATUS.store(lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_PROPERTY, Ordering::Relaxed);
-    p.state_load(&saved).unwrap();
+    fresh.state_load(&saved).unwrap();
+}
+
+/// 窓からのメッセージを受けた `run` が worker に頼んだ仕事 (ファイルの読み込み) は、応答がプラグインに渡るまで「処理を
+/// 待っている編集」。頼み続けるプラグインでも、編集の後に頼んだ分は待たない。
+#[test]
+fn work_requested_by_an_edit_is_waited_for() {
+    use lv2_sys::{LV2_Worker_Interface, LV2_Worker_Respond_Function, LV2_Worker_Respond_Handle, LV2_Worker_Status};
+    unsafe extern "C" fn work(
+        _: LV2_Handle,
+        respond: LV2_Worker_Respond_Function,
+        to: LV2_Worker_Respond_Handle,
+        size: u32,
+        data: *const c_void,
+    ) -> LV2_Worker_Status {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        unsafe { respond.unwrap()(to, size, data) }
+    }
+    unsafe extern "C" fn response(handle: LV2_Handle, _: u32, _: *const c_void) -> LV2_Worker_Status {
+        unsafe { *handle.cast::<u32>() += 1 };
+        0
+    }
+    static IFACE: LV2_Worker_Interface = LV2_Worker_Interface { work: Some(work), work_response: Some(response), end_run: None };
+    let mut answered = 0u32;
+    let handle: LV2_Handle = (&raw mut answered).cast();
+    let mut worker = Worker::new("test").unwrap();
+    let mut rt = worker.bind(&raw const IFACE, handle).unwrap();
+    let schedule = unsafe { &*worker.schedule_feature().cast::<lv2_sys::LV2_Worker_Schedule>() };
+    // `run()` の 1 回: 仕事を頼み、応答を受け取る。
+    let run = |rt: &mut WorkerRt| {
+        unsafe { schedule.schedule_work.unwrap()(schedule.handle, 4, (&raw const answered).cast()) };
+        rt.after_run(handle);
+    };
+    run(&mut rt);
+    assert!(!worker.has_unfinished_edits(), "編集でない仕事は待たない");
+    run(&mut rt);
+    rt.note_edits_taken();
+    assert!(worker.has_unfinished_edits());
+    let started = std::time::Instant::now();
+    while worker.has_unfinished_edits() {
+        assert!(started.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        run(&mut rt);
+    }
+    assert!(unsafe { *handle.cast::<u32>() } >= 2, "編集の頼んだ仕事の応答は渡っている");
+    worker.stop();
 }
 
 /// 作り直しで戻せなかった設定は、起こし直すときにもう一度戻す。戻せた後は、今の値を保存する。

@@ -282,7 +282,10 @@ impl Lv2Plugin {
             self.gui_destroy();
             (self.callbacks.on_closed)();
         }
-        let saved = self.save_state_string()?;
+        let (saved, failed) = self.save_state_string()?;
+        if let Some(reason) = failed {
+            tracing::warn!(plugin = %self.name, %reason, "LV2 state was only partly carried over to the new instance");
+        }
         // `lv2:sampleRate` のポートの範囲は sample rate の倍数 — 新しい rate で読み直す。
         let layout = Arc::new(PortLayout::read(&self.world, self.plugin, format.sample_rate)?);
         let (new, worker_rt) = Instance::new(&self.world, self.plugin, &self.name, format, &layout)?;
@@ -314,10 +317,11 @@ impl Lv2Plugin {
         PortValueCtx { layout: &self.layout, shared: &self.shared, types: self.value_types, scratch: std::cell::Cell::new(0.0) }
     }
 
-    /// lilv の state を Turtle の文字列で。
-    fn save_state_string(&self) -> Result<CString> {
+    /// lilv の state を Turtle の文字列で。プラグインの save が失敗しても、ポートの値は入っている (lilv はプロパティだけを
+    /// 捨てる)。そのときは理由も返す。
+    fn save_state_string(&self) -> Result<(CString, Option<String>)> {
         if let Some(kept) = &self.unrestored {
-            return Ok(kept.clone());
+            return Ok((kept.clone(), None));
         }
         let urid = self.world.urid();
         let ctx = self.port_value_ctx();
@@ -338,10 +342,6 @@ impl Lv2Plugin {
             )
         });
         anyhow::ensure!(!state.is_null(), "lilv_state_new_from_instance failed");
-        if let Err(e) = super::state::check("save", status) {
-            unsafe { ffi::lilv_state_free(state) };
-            return Err(e);
-        }
         let s = unsafe {
             ffi::lilv_state_to_string(self.world.raw(), urid.map_ptr(), urid.unmap_ptr(), state, STATE_URI.as_ptr(), std::ptr::null())
         };
@@ -349,7 +349,7 @@ impl Lv2Plugin {
         anyhow::ensure!(!s.is_null(), "lilv_state_to_string failed");
         let out = unsafe { CStr::from_ptr(s) }.to_owned();
         unsafe { ffi::lilv_free(s.cast()) };
-        Ok(out)
+        Ok((out, super::state::check("save", status).err().map(|e| e.to_string())))
     }
 
     fn restore_state_string(&mut self, turtle: &CStr) -> Result<()> {
@@ -397,11 +397,6 @@ impl Lv2Plugin {
             );
             ffi::lilv_state_free(state);
         });
-        if status == lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_PROPERTY {
-            // 前の版が保存していない値があるだけ (その値は既定のまま)。
-            tracing::info!(plugin = %self.name, "LV2 state has no value for some properties");
-            return Ok(());
-        }
         super::state::check("restore", status)
     }
 
@@ -600,12 +595,23 @@ impl LoadedPlugin for Lv2Plugin {
     }
 
     fn unprocessed_edits(&self) -> Option<u32> {
-        let waiting = self.processing && self.ui_link.as_ref().is_some_and(|link| link.has_unprocessed_atoms());
+        // この順で読む: 取り出した側は、頼んだ仕事を数えてから `taking` を降ろす。
+        let atoms = self.ui_link.as_ref().is_some_and(|link| link.has_unprocessed_atoms());
+        let waiting = self.processing && (atoms || self.edits_wait_for_worker());
         waiting.then_some(crate::plugin_instance::MIN_BLOCK_FRAMES)
     }
 
+    fn edits_wait_for_worker(&self) -> bool {
+        self.instance.worker.as_ref().is_some_and(Worker::has_unfinished_edits)
+    }
+
     fn state_save(&self) -> Result<Option<Vec<u8>>> {
-        Ok(Some(self.save_state_string()?.into_bytes()))
+        Ok(self.state_save_partial()?.0)
+    }
+
+    fn state_save_partial(&self) -> Result<(Option<Vec<u8>>, Option<String>)> {
+        let (saved, failed) = self.save_state_string()?;
+        Ok((Some(saved.into_bytes()), failed))
     }
 
     /// 読み込み直後 (activate の前) にだけ呼ばれる。restore は `run` と並行に呼べない (module doc)。

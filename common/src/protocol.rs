@@ -322,7 +322,7 @@ pub mod plugin_param_flags {
 /// `data` is the plugin's serialized state (= bytes blob), `None` if:
 /// - plugin doesn't implement the state extension (= state save unsupported)
 /// - state save returned `Ok(None)` (= plugin opted out)
-/// - `error` is `Some(...)` (= state save failed)
+/// - `error` is `Some(...)` (= state save failed)。一部だけ取れたとき (LV2 のポートの値) は両方入る
 ///
 /// `error` is set when `state_save()` returned `Err(...)`. daw_gui surfaces
 /// the aggregated error list in `status_message` so the user notices that
@@ -348,6 +348,20 @@ pub struct SlotState {
     /// r.md #160: この device のエディタ窓へ届いた最後のユーザーの入力の印 (`0` = 届いていない。前に受け取った
     /// 値と違えば、その間に窓を触った)。daw_gui は閉じるときの state の比較を、これが変わった device に絞る。
     pub editor_touch: u64,
+    pub window_edits: WindowEdits,
+}
+
+/// plugin が処理を待たせていた窓での編集が、この応答の state に入ったか。処理の来ていない plugin (バイパス中など) の分は、
+/// 応答を集める直前に host が受け取らせる。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Encode, Decode)]
+pub enum WindowEdits {
+    /// 言うことは無い (編集は普段どおり [`PluginEvent::PluginStateChanged`] で報告した)。
+    #[default]
+    Reported,
+    /// いま受け取らせたので入っている。`PluginStateChanged` は送っていない。
+    Taken,
+    /// 受け取らせられなかったので、入っていない。
+    Left,
 }
 
 /// plug-in host が書いた ARA アーカイブと、その **目次** (中にある audio source / audio modification の persistent id)。
@@ -1867,6 +1881,7 @@ mod tests {
                     ara_archive: None,
                     error: None,
                     editor_touch: 3,
+                    window_edits: WindowEdits::Taken,
                 },
                 SlotState {
                     device_id: 9,
@@ -1875,6 +1890,7 @@ mod tests {
                     ara_archive: None,
                     error: Some("state save failed".to_string()),
                     editor_touch: 0,
+                    window_edits: WindowEdits::Reported,
                 },
             ],
         };

@@ -28,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use common::model::{AutomationTarget, Song};
-use common::protocol::SlotState;
+use common::protocol::{SlotState, WindowEdits};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
 use crate::state::AppData;
@@ -176,6 +176,23 @@ impl AppData {
     /// (遅れて届いた報告) は捨てる。
     pub(crate) fn on_plugin_state_changed(&mut self, device_id: u64) {
         if self.cur.song_doc.plugin_by_id(device_id).is_some() {
+            self.cur.song_doc.note_plugin_edit();
+        }
+    }
+
+    /// 応答を集める直前に host が受け取らせた窓での編集を、報告された変更として数える。
+    pub(crate) fn note_window_edits(&mut self, states: &[SlotState]) {
+        let any = |edits| states.iter().any(|s| s.window_edits == edits);
+        // 応答の state に入っている。要求の後に別の報告が来ていたら、その分は入っていないので、済みにしない。
+        if any(WindowEdits::Taken) {
+            let all_included = self.cur.song_doc.plugin_edits() == self.cur.pipc.state_request_plugin_edits;
+            self.cur.song_doc.note_plugin_edit();
+            if all_included {
+                self.cur.pipc.state_request_plugin_edits = self.cur.song_doc.plugin_edits();
+            }
+        }
+        // 入っていない編集が残っている。保存しても未保存のままにする。
+        if any(WindowEdits::Left) {
             self.cur.song_doc.note_plugin_edit();
         }
     }
@@ -351,7 +368,7 @@ mod tests {
 
     /// 入力の印が `editor_touch` の state。
     fn touched(device_id: u64, data: &[u8], editor_touch: u64) -> SlotState {
-        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch }
+        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch, window_edits: Default::default() }
     }
 
     /// `states` を保存した直後 (それが基準で、手が届いた device は無い)。

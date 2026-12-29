@@ -15,7 +15,7 @@ use clap_sys::process::{CLAP_PROCESS_CONTINUE, clap_process, clap_process_status
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 use common::plugin_format::PluginFormat;
-use common::protocol::{DeviceAddr, PluginCommand, PluginEvent, ProjectKey};
+use common::protocol::{DeviceAddr, PluginCommand, PluginEvent, ProjectKey, RenderMode, WindowEdits};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::PluginHost;
@@ -271,4 +271,31 @@ fn an_edit_reaches_the_plugin_and_the_gui_without_processing() {
     assert_eq!(BLOCKS.take(), [1]);
     let said: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
     assert!(matches!(said[..], [PluginEvent::PluginParamValueChanged { device: DEVICE, param_id: 0, value: 0.5 }]), "{said:?}");
+}
+
+/// 書き出しの間は、処理が来なくても外から処理させない (描く側が途中で待っているだけかもしれない)。保存には「入っていない」と
+/// 知らせ、書き出しが済んだら届ける。
+#[test]
+fn an_edit_during_a_render_waits_for_its_end() {
+    let mut test = test_host();
+    let model = Model::with_params(1);
+    let module = split_module(&model);
+    test.0.modules.seed(Path::new(PATH), Some(&module), None);
+    load(&mut test, device(7_806), PluginFormat::Vst3, "");
+    let mut host = test.0;
+    let tick = |host: &mut PluginHost| {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        host.idle_plugins();
+    };
+    host.handle_command(PluginCommand::SetRenderMode(RenderMode::Offline));
+    turn(&model, 0, 0.75);
+    (0..3).for_each(|_| tick(&mut host));
+    let state = host.collect_all_states(ProjectKey(1)).remove(0);
+    assert_eq!(state.window_edits, WindowEdits::Left);
+    assert!(model.blocks.borrow().is_empty(), "割り込まない");
+
+    host.handle_command(PluginCommand::SetRenderMode(RenderMode::Realtime));
+    (0..3).for_each(|_| tick(&mut host));
+    let state = host.collect_all_states(ProjectKey(1)).remove(0);
+    assert_eq!((state.window_edits, state.data), (WindowEdits::Reported, Some(0.75f64.to_le_bytes().to_vec())));
 }

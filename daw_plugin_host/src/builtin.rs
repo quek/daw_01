@@ -150,6 +150,8 @@ impl Silence {
 thread_local! {
     /// この thread で、[`Silence`] の activate があと何回失敗するか。
     pub(crate) static REFUSE_ACTIVATE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// この thread の [`Silence`] は、設定を戻せない。
+    pub(crate) static REFUSE_STATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// この thread で次に作る [`Silence`] 1 つの、利用者が触った跡。
     pub(crate) static SEED: std::cell::RefCell<Seed> = std::cell::RefCell::default();
 }
@@ -226,6 +228,7 @@ impl LoadedPlugin for Silence {
     fn state_load(&mut self, _data: &[u8]) -> Result<()> {
         #[cfg(test)]
         {
+            anyhow::ensure!(!REFUSE_STATE.get(), "設定を断った");
             self.state = Some(_data.to_vec());
         }
         Ok(())

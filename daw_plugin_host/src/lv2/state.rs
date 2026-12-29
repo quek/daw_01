@@ -49,11 +49,11 @@ pub fn with_status<T>(real: RtInstance, f: impl FnOnce(*mut LilvInstance) -> T) 
 /// status を `Result` に。`what` = save / restore。
 pub fn check(what: &str, status: LV2_State_Status) -> Result<()> {
     let reason = match status {
-        lv2_sys::LV2_State_Status_LV2_STATE_SUCCESS => return Ok(()),
+        // `NO_PROPERTY` は値が無いだけ: 前の版が保存していない (restore)、まだ選んでいない (save。a-fluidsynth の SF2)。
+        lv2_sys::LV2_State_Status_LV2_STATE_SUCCESS | lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_PROPERTY => return Ok(()),
         lv2_sys::LV2_State_Status_LV2_STATE_ERR_BAD_TYPE => "unsupported type",
         lv2_sys::LV2_State_Status_LV2_STATE_ERR_BAD_FLAGS => "unsupported flags",
         lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_FEATURE => "missing feature",
-        lv2_sys::LV2_State_Status_LV2_STATE_ERR_NO_PROPERTY => "missing property",
         _ => "unknown error",
     };
     anyhow::bail!("LV2 state {what} failed: {reason} ({status})")

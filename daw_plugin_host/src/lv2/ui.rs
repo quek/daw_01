@@ -145,6 +145,8 @@ pub struct DspLink {
     pub ui_open: Arc<AtomicBool>,
     /// UI が開いている間に、プラグインが `state:StateChanged` を出した。
     pub state_changed: Arc<AtomicBool>,
+    /// `from_ui` から取り出した atom を、いまの `run` に渡している。
+    pub taking: Arc<AtomicBool>,
 }
 
 /// main half の側の口 (`write_function` の controller / `ui:resize` 等の handle が指す先。`Box` でアドレスを固定)。
@@ -156,6 +158,7 @@ pub struct UiLink {
     from_dsp: UnsafeCell<rtrb::Consumer<u8>>,
     ui_open: Arc<AtomicBool>,
     state_changed: Arc<AtomicBool>,
+    taking: Arc<AtomicBool>,
     callbacks: HostCallbacks,
     event_transfer: LV2_URID,
     /// ring の大きさ (UI 側の読み出しの置き場も同じ大きさにする)。
@@ -179,6 +182,7 @@ impl UiLink {
         let (to_ui, from_dsp) = rtrb::RingBuffer::<u8>::new(ring_bytes);
         let ui_open = Arc::new(AtomicBool::new(false));
         let state_changed = Arc::new(AtomicBool::new(false));
+        let taking = Arc::new(AtomicBool::new(false));
         let last_sent = (0..layout.ports.len()).map(|_| Cell::new(f32::NAN)).collect();
         let link = Box::new(Self {
             layout,
@@ -188,13 +192,14 @@ impl UiLink {
             from_dsp: UnsafeCell::new(from_dsp),
             ui_open: Arc::clone(&ui_open),
             state_changed: Arc::clone(&state_changed),
+            taking: Arc::clone(&taking),
             callbacks,
             event_transfer,
             ring_bytes,
             last_sent,
             sizer: RefCell::new(None),
         });
-        (link, DspLink { gestures, from_ui, to_ui, ui_open, state_changed }, ring_bytes)
+        (link, DspLink { gestures, from_ui, to_ui, ui_open, state_changed, taking }, ring_bytes)
     }
 
     /// sample rate の変更で読み直したポート構成に替える (UI は閉じてある)。
@@ -245,10 +250,12 @@ impl UiLink {
         }
     }
 
-    /// UI からの atom のメッセージが、まだ `run` に渡っていないか。
+    /// UI からの atom のメッセージが、まだ `run` に渡り切っていないか。
     pub(super) fn has_unprocessed_atoms(&self) -> bool {
         // SAFETY: producer は plugin-main からだけ触る。
-        unsafe { &*self.to_dsp.get() }.slots() < self.ring_bytes
+        let queued = unsafe { &*self.to_dsp.get() }.slots() < self.ring_bytes;
+        // この順で読む: 取り出す側は、取り出す前に `taking` を立てる。
+        queued || self.taking.load(Ordering::Acquire)
     }
 
     /// UI からの atom のメッセージ (`write_function` の `atom:eventTransfer`。`buffer` は `LV2_Atom` + 本体)。

@@ -145,16 +145,17 @@ impl PluginStateWriteBack {
             .filter(|s| !unrestored.contains(&s.device_id))
             .filter(|s| {
                 // Phase 6 review (silent corruption fix): plugin_host が `state_save()` で `Err` を返したエントリは
-                // `error` 付きで来る (`data` は None)。書くと **過去に保存した state が消える** (旧バグ: save 失敗 →
-                // 次 save で空 state 確定) ので、飛ばして既存の state を保つ。
-                if s.error.is_some() {
+                // `error` 付きで来る (`data` は None。一部だけ取れたら両方入っているので書く)。書くと **過去に保存した
+                // state が消える** (旧バグ: save 失敗 → 次 save で空 state 確定) ので、飛ばして既存の state を保つ。
+                let lost = s.error.is_some() && s.data.is_none();
+                if lost {
                     tracing::warn!(
                         device_id = s.device_id,
                         error = s.error.as_deref(),
                         "plugin state write-back: state save errored, preserving previous state",
                     );
                 }
-                s.error.is_none()
+                !lost
             })
             .map(|s| {
                 let state = s.data.as_deref().map(Arc::from);

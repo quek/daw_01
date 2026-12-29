@@ -780,6 +780,12 @@ pub trait LoadedPlugin: Send {
         None
     }
 
+    /// [`Self::unprocessed_edits`] のうち、別スレッドの仕事 (LV2 の worker) が終わるのを待っている物か。block の数では
+    /// 終わらない。
+    fn edits_wait_for_worker(&self) -> bool {
+        false
+    }
+
     /// 頼み続ける plugin でも、これだけの block を処理すれば、その前の編集は受け取り終えている。1 回目は、編集の前に始まって
     /// いた block かもしれない。
     fn blocks_to_take_edits(&self) -> u64 {
@@ -787,6 +793,10 @@ pub trait LoadedPlugin: Send {
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>>;
+    /// [`Self::state_save`] と、一部だけ取れたときの理由。
+    fn state_save_partial(&self) -> Result<(Option<Vec<u8>>, Option<String>)> {
+        Ok((self.state_save()?, None))
+    }
     fn state_load(&mut self, data: &[u8]) -> Result<()>;
     /// 画面側だけが持つ設定 (`PluginInstance::controller_state`)。空 = 無い。`None` = 取れなかった (理由は
     /// ログ。音は変わらない) か、画面側が別になっていない plugin。

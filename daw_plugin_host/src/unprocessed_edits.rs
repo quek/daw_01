@@ -5,9 +5,10 @@
 //! 来ないと分かったら、worker から外した状態で plugin-main が 1 回だけ処理させる。音は捨て、param の event は普段と同じ
 //! ように daw_gui へ送る。
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use common::protocol::{DeviceAddr, ProjectKey};
+use common::protocol::{DeviceAddr, PluginEvent, ProjectKey, WindowEdits};
 
 use crate::audio_thread::as_audio_thread;
 use crate::plugin_instance::TransportContext;
@@ -15,6 +16,12 @@ use crate::{PluginHost, process_server};
 
 /// 編集を待たせたまま処理が来ない時間が、これを超えたら「並びに居ない」とみなす (下限)。
 const STALLED_AFTER: Duration = Duration::from_millis(100);
+
+/// 書き出しの間に保存が重なったとき、書き出しの側の次の block を待つ上限。
+const RENDER_WAIT: Duration = Duration::from_secs(1);
+
+/// 設定を取り出す前に、編集の頼んだ別スレッドの仕事 (ファイルの読み込みなど) を待つ上限。
+const WORKER_WAIT: Duration = Duration::from_secs(2);
 
 /// [`PluginHost::flush_edits`] が続けて処理させる回数の上限 (plugin が [`LoadedPlugin::blocks_to_take_edits`] でもっと要ると
 /// 言えば、その回数)。
@@ -41,6 +48,8 @@ struct Settling {
     /// 最後に見た数と、それに変わった時刻。
     blocks: u64,
     moved: Instant,
+    /// 別スレッドの仕事を待っている (`LoadedPlugin::edits_wait_for_worker`)。
+    worker: bool,
 }
 
 impl PluginHost {
@@ -50,25 +59,33 @@ impl PluginHost {
     }
 
     /// 処理の並びに居ないと分かった plugin へ、溜まった編集を届ける (周期の仕事)。
+    ///
+    /// 書き出しの間は手を出さない: 描く側が途中で待つことがあり (動画の絵を待つなど)、来ない block と見分けられない。割り込んだ
+    /// 1 回は書き出す音に残る。
     pub(crate) fn flush_stalled_edits(&mut self) {
+        if self.rendering {
+            return;
+        }
         let devices: Vec<DeviceAddr> = self.instances.keys().copied().collect();
         for device in devices {
             if self.edits_stalled(device) {
-                self.flush_edits(device);
+                let (events, _) = self.flush_edits(device, Instant::now());
+                events.into_iter().for_each(|e| self.emit(e));
             }
         }
     }
 
     /// `project` の plugin へ、いま溜まっている編集を届け終える (設定を取り出す直前)。鳴っている plugin は続く block で受け取る
-    /// ので、それを待つ。
-    pub(crate) fn settle_edits(&mut self, project: ProjectKey) {
-        let stalled_after = self.stalled_after();
+    /// ので、それを待つ。返すのは、普段の報告と違う扱いになった device。
+    pub(crate) fn settle_edits(&mut self, project: ProjectKey) -> HashMap<DeviceAddr, WindowEdits> {
+        let stalled_after = if self.rendering { RENDER_WAIT } else { self.stalled_after() };
+        let deadline = Instant::now() + WORKER_WAIT;
         let mut waiting: Vec<Settling> = Vec::new();
         for (&device, rec) in self.instances.iter().filter(|(d, _)| d.project == project) {
             if rec.plugin.unprocessed_edits().is_some() {
                 let blocks = rec.plugin.audio_half().blocks();
                 let enough = blocks + rec.plugin.blocks_to_take_edits();
-                waiting.push(Settling { device, pending_at: blocks, enough, blocks, moved: Instant::now() });
+                waiting.push(Settling { device, pending_at: blocks, enough, blocks, moved: Instant::now(), worker: false });
             }
         }
         loop {
@@ -76,6 +93,7 @@ impl PluginHost {
                 let Some(rec) = self.instances.get(&s.device) else { return false };
                 // この順で読む: 逆だと、残っているのを見る前に終わった block を、受け取った block と取り違える。
                 let pending = rec.plugin.unprocessed_edits().is_some();
+                s.worker = rec.plugin.edits_wait_for_worker();
                 let blocks = rec.plugin.audio_half().blocks();
                 if blocks != s.blocks {
                     (s.blocks, s.moved) = (blocks, Instant::now());
@@ -83,16 +101,30 @@ impl PluginHost {
                 if pending {
                     s.pending_at = blocks;
                 }
-                (pending || blocks <= s.pending_at) && blocks < s.enough
+                (pending || blocks <= s.pending_at) && (s.worker || blocks < s.enough)
             });
-            if waiting.iter().all(|s| s.moved.elapsed() >= stalled_after || self.edits_stalled(s.device)) {
+            let given_up = |s: &Settling| s.worker && Instant::now() >= deadline;
+            let stalled = |s: &Settling| s.moved.elapsed() >= stalled_after;
+            if waiting.iter().all(|s| given_up(s) || stalled(s) || !self.rendering && self.edits_stalled(s.device)) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        let mut out = HashMap::new();
         for s in waiting {
-            self.flush_edits(s.device);
+            let playing = s.worker && s.moved.elapsed() < stalled_after;
+            let (events, taken) =
+                if self.rendering || playing { (Vec::new(), false) } else { self.flush_edits(s.device, deadline) };
+            let (edited, events): (Vec<_>, Vec<_>) = events.into_iter().partition(|e| matches!(e, PluginEvent::PluginStateChanged { .. }));
+            events.into_iter().for_each(|e| self.emit(e));
+            if !taken {
+                tracing::warn!(device = ?s.device, "窓での編集を、設定に入れられない");
+                out.insert(s.device, WindowEdits::Left);
+            } else if !edited.is_empty() {
+                out.insert(s.device, WindowEdits::Taken);
+            }
         }
+        out
     }
 
     /// 鳴っている plugin には、この間に必ず block が来る。
@@ -119,22 +151,26 @@ impl PluginHost {
         }
     }
 
-    fn flush_edits(&mut self, device: DeviceAddr) {
+    /// worker から外して処理させ、溜まった編集を届ける。別スレッドの仕事が終わるのは `deadline` まで待つ。返すのは、その間に
+    /// plugin が出した event と、届け終えたか。
+    fn flush_edits(&mut self, device: DeviceAddr, deadline: Instant) -> (Vec<PluginEvent>, bool) {
+        let mut events = Vec::new();
         if self.instances.get(&device).and_then(|rec| rec.waiting.as_ref()).is_some_and(|w| w.stuck) {
-            return;
+            return (events, false);
         }
         let entry = match self.detach_and_quiesce(device) {
             Ok(Some(entry)) => entry,
             // 初期化に失敗して外れたまま。
-            Ok(None) => return,
+            Ok(None) => return (events, true),
             Err(()) => {
                 if let Some(rec) = self.instances.get_mut(&device) {
                     let blocks = rec.plugin.audio_half().blocks();
                     rec.waiting = Some(Waiting { blocks, since: Instant::now(), stuck: true });
                 }
-                return;
+                return (events, false);
             }
         };
+        let mut taken = true;
         if let Some(rec) = self.instances.get_mut(&device) {
             rec.waiting = None;
             // SAFETY: `ProcessData` は record の shmem が生きている間有効。読むだけ。
@@ -143,24 +179,36 @@ impl PluginHost {
             let half = rec.plugin.audio_half();
             // SAFETY: 上で registry から外し、quiesce で worker が抜けている。
             let audio = unsafe { half.get() };
-            let mut events = Vec::new();
             // region の無い ARA の plugin にも、この間だけは呼んで渡す。
             let ara_idle = audio.ara_idle();
             audio.set_ara_idle(false);
             // 1 回に載らない分は次の回で渡る。頼み続ける plugin のために回数は切る。
-            for _ in 0..rec.plugin.blocks_to_take_edits().max(MAX_ROUNDS) {
-                let Some(frames) = rec.plugin.unprocessed_edits() else { break };
+            let mut rounds = rec.plugin.blocks_to_take_edits().max(MAX_ROUNDS);
+            while let Some(frames) = rec.plugin.unprocessed_edits() {
                 let silence = vec![0.0; frames as usize];
                 if let Err(e) = as_audio_thread(|| audio.process(frames, &[], &[], &[&silence, &silence], &[], &transport)) {
                     tracing::warn!(error = ?e, ?device, "処理の並びに居ない plugin へ編集を届けられない");
+                    taken = false;
                     break;
                 }
                 audio.drain_out_notes_into(&mut Vec::new());
                 events.append(&mut process_server::take_param_events(audio, device));
+                if rec.plugin.edits_wait_for_worker() {
+                    if Instant::now() >= deadline {
+                        taken = false;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                rounds -= 1;
+                if rounds == 0 {
+                    break;
+                }
             }
             audio.set_ara_idle(ara_idle);
-            events.into_iter().for_each(|e| self.emit(e));
         }
         self.republish(device, entry);
+        (events, taken)
     }
 }

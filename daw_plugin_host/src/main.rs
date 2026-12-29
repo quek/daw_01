@@ -277,6 +277,8 @@ struct PluginHost {
     /// pool を閉じても止まらなかった worker が `process()` の中にいる plugin の token。空でなくなったら plugin_host は
     /// pool を作り直せない (その plugin を別の worker が並行に呼ぶことになる) ので終わり、daw_gui の respawn に任せる。
     wedged: Vec<InstanceToken>,
+    /// 書き出し / 焼き込みの最中 (`PluginCommand::SetRenderMode`)。
+    rendering: bool,
     /// 開いているプロジェクト (= タブ) の帳簿。instance は `DeviceAddr.project` で
     /// 帰属するので、ここには project 単位の情報だけ。
     projects: HashMap<ProjectKey, ProjectCtx>,
@@ -309,6 +311,7 @@ impl PluginHost {
             registry: PluginRegistry::default(),
             worker_pool: None,
             wedged: Vec::new(),
+            rendering: false,
             projects: HashMap::new(),
             ara_states: ara::states::AraStates::default(),
         }
@@ -533,6 +536,7 @@ impl PluginHost {
                 self.close_worker_pool();
             }
             PluginCommand::SetRenderMode(mode) => {
+                self.rendering = mode == common::protocol::RenderMode::Offline;
                 let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
                 let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
                 // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
@@ -606,8 +610,6 @@ impl PluginHost {
                 self.modules.prune();
             }
             PluginCommand::RequestAllStates { project, request } => {
-                // r.md #160: 以後の「中身が変わった」はまた報告させる (集める前に — `user_edit` の doc)。
-                user_edit::note_state_requested();
                 let entries = self.collect_all_states(project);
                 self.emit(PluginEvent::AllPluginStates { project, request, entries });
             }
@@ -933,6 +935,7 @@ impl PluginHost {
         let query_ms = t_query.elapsed().as_millis();
         let t_publish = Instant::now();
 
+        let restored = state_load_error.is_none();
         // 作り直すときの、まだ残っている元の実体。
         let replaced = self.instances.get(&device).filter(|_| rebuild);
         let rec = InstanceRecord {
@@ -952,7 +955,8 @@ impl PluginHost {
             key_names: Vec::new(),
             // まだ何も載せていない document の空のアーカイブで、保存した物を隠さない。
             unbuilt_ara: replaced.and_then(InstanceRecord::ara_archive).filter(|a| !a.ids.is_empty()),
-            carried_touch: replaced.map_or(0, InstanceRecord::editor_touch),
+            // 設定を戻せなかったら、窓で触った中身はこの実体に無い。
+            carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
             waiting: None,
         };
         let entry = rec.registry_entry(device);
@@ -1200,7 +1204,9 @@ impl PluginHost {
     }
 
     fn collect_all_states(&mut self, project: ProjectKey) -> Vec<SlotState> {
-        self.settle_edits(project);
+        let window_edits = self.settle_edits(project);
+        // r.md #160: 以後の「中身が変わった」はまた報告させる (集める前に — `user_edit` の doc)。
+        user_edit::note_state_requested();
         let mut out = Vec::new();
         // Iterate in deterministic device order so save files diff cleanly.
         let mut ids: Vec<DeviceAddr> = self
@@ -1216,8 +1222,13 @@ impl PluginHost {
             };
             // r.md #160: state を集める前に読む — 集めている最中の入力は次の応答に載せる。
             let editor_touch = rec.editor_touch();
-            let (data, error) = match rec.plugin.state_save() {
-                Ok(s) => (s, None),
+            let (data, error) = match rec.plugin.state_save_partial() {
+                Ok((data, error)) => {
+                    if let Some(reason) = &error {
+                        tracing::error!(?device, plugin = rec.plugin.name(), error = %reason, "state was only partly saved");
+                    }
+                    (data, error)
+                }
                 Err(e) => {
                     let reason = format!("{e:#}");
                     tracing::error!(
@@ -1236,6 +1247,7 @@ impl PluginHost {
                 ara_archive: rec.ara_archive(),
                 error,
                 editor_touch,
+                window_edits: window_edits.get(&device).copied().unwrap_or_default(),
             });
         }
         out
@@ -1403,6 +1415,16 @@ mod tests {
         assert_eq!(reload_after(2), (true, false, true), "作り直しも失敗したら、元の実体を残す");
         let state = host.collect_all_states(a.project).remove(0);
         assert_eq!((state.editor_touch, state.ara_archive), (3, Some(ara)), "窓を触った印と、最新の ARA の編集も失わない");
+
+        // 作り直しで設定を戻せなければ、触った中身はもう無い。印を渡すと、daw_gui が既定の値を曲に書く。
+        crate::builtin::REFUSE_ACTIVATE.set(1);
+        host.reinit_plugins(vec![a]);
+        crate::builtin::REFUSE_ACTIVATE.set(1);
+        crate::builtin::REFUSE_STATE.set(true);
+        set_silence(&mut host, a);
+        crate::builtin::REFUSE_STATE.set(false);
+        assert!(host.is_attached(a) && host.instances[&a].state_load_error.is_some(), "前提: 作り直して、戻せなかった");
+        assert_eq!(host.collect_all_states(a.project).remove(0).editor_touch, 0);
     }
 
     /// `docs/plan_project_tabs.md` §4: 同じ `device_id` でも project が違えば別 instance。

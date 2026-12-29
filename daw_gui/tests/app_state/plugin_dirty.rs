@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::protocol::{PluginCommand, PluginEvent, ProjectKey, SlotState};
+use common::protocol::{PluginCommand, PluginEvent, ProjectKey, SlotState, WindowEdits};
 
 use daw_gui::app::{AppData, AppEvent, DirtyGuardAction};
 use daw_gui::event_tabs::TabEvent;
@@ -38,7 +38,7 @@ fn respond_to(app: &mut AppData, project: ProjectKey, device_id: u64, data: &[u8
 
 /// 要求の番号を指定して応答する (待っていない番号 = 破棄した要求の遅れた応答)。
 fn respond_as(app: &mut AppData, project: ProjectKey, request: u64, device_id: u64, data: &[u8], editor_touch: u64) {
-    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch }];
+    let entries = vec![SlotState { device_id, data: Some(data.to_vec()), controller_state: None, ara_archive: None, error: None, editor_touch, window_edits: Default::default() }];
     app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries }));
 }
 
@@ -127,6 +127,20 @@ fn plugin_の窓での変更は未保存になり_保存の往復の間に来た
     app.handle_event(AppEvent::SetTrackVolume { track, amp: 0.5 });
     app.handle_event(AppEvent::Undo);
     assert!(app.cur.song_doc.is_dirty());
+}
+
+/// host が応答の直前に受け取らせた編集は、その保存に入る。受け取らせられなかった編集が残っていれば、保存しても未保存のまま。
+#[test]
+fn 保存の直前に受け取らせた編集は保存で降り_残った編集は降りない() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _plugin_rx, device_id) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
+    for (window_edits, dirty) in [(WindowEdits::Taken, false), (WindowEdits::Left, true), (WindowEdits::Reported, false)] {
+        app.handle_event(AppEvent::Save);
+        let entry = SlotState { device_id, data: Some(vec![2]), controller_state: None, ara_archive: None, error: None, editor_touch: 0, window_edits };
+        let (project, request) = (app.pk(), app.awaited_state_request());
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries: vec![entry] }));
+        assert_eq!(app.cur.song_doc.is_dirty(), dirty, "{window_edits:?}");
+    }
 }
 
 #[test]
