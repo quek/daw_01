@@ -1531,6 +1531,12 @@ pub enum PluginEvent {
         device: DeviceAddr,
         names: Vec<KeyName>,
     },
+    /// 全 param の今の値 (`(id, 値)`、単位は [`PluginParamInfo`] と同じ)。読み込み・初期化し直しの後と、値がまとめて変わったと
+    /// plugin が知らせたとき (プリセットの切り替えなど) に来る。ユーザーのつまみの操作ではない。
+    PluginParamValues {
+        device: DeviceAddr,
+        values: Vec<(u32, f64)>,
+    },
     /// Plugin GUI で knob を **touch** した通知。
     PluginParamTouched {
         device: DeviceAddr,
@@ -1583,6 +1589,7 @@ impl PluginEvent {
             | PluginTailChanged { device, .. }
             | PluginParamList { device, .. }
             | PluginKeyNames { device, .. }
+            | PluginParamValues { device, .. }
             | PluginParamTouched { device, .. }
             | PluginParamValueChanged { device, .. }
             | PluginParamGestureEnd { device, .. }

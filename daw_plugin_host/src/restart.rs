@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::protocol::DeviceAddr;
 
-use crate::host_notify::RestartKind;
+use crate::host_notify::{Rescan, RestartKind};
 use crate::{PluginHost, clean_state};
 
 const WINDOW: Duration = Duration::from_secs(10);
@@ -150,6 +150,11 @@ impl Restarts {
 impl PluginHost {
     pub(crate) fn note_restart(&mut self, device: DeviceAddr, kind: RestartKind, at: Instant, now: Instant) {
         use vst3::Steinberg::Vst::RestartFlags_ as Flags;
+        if let RestartKind::Vst3(flags) = kind
+            && flags & Flags::kParamValuesChanged != 0
+        {
+            self.note_rescan(device, Rescan::Values);
+        }
         let Some(rec) = self.instances.get_mut(&device) else { return };
         match kind {
             RestartKind::Full => rec.restarts.note_rebuild(at, now),
@@ -262,6 +267,7 @@ impl PluginHost {
         rec.restarts.activated_since(started);
         self.republish(device, entry);
         self.requery_latency_and_emit(device);
+        self.refresh_param_values(device);
         Ok(true)
     }
 }

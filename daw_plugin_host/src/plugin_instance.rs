@@ -154,9 +154,8 @@ pub struct HostCallbacks {
     /// CLAP `clap_host_latency.changed` — latency 再 query +
     /// `PluginLatencyChanged` 再 emit の要求。
     pub on_latency_changed: Arc<dyn Fn() + Send + Sync>,
-    /// CLAP `clap_host_params.rescan` — param 一覧再送 (`PluginParamList`)
-    /// の要求。
-    pub on_params_rescan: Arc<dyn Fn() + Send + Sync>,
+    /// CLAP `clap_host_params.rescan`: param の値か一覧の聞き直しの要求。
+    pub on_params_rescan: Arc<dyn Fn(crate::host_notify::Rescan) + Send + Sync>,
     /// r.md #138: CLAP `clap_host_note_name.changed` / VST3
     /// `IUnitHandler::notifyProgramListChange` — 鍵盤の名前を取り直して
     /// `PluginKeyNames` を再送する要求。
@@ -337,7 +336,7 @@ impl HostCallbacks {
             on_state_not_carried: Arc::new(|_| {}),
             on_request_callback: Arc::new(|| {}),
             on_latency_changed: Arc::new(|| {}),
-            on_params_rescan: Arc::new(|| {}),
+            on_params_rescan: Arc::new(|_| {}),
             on_key_names_changed: Arc::new(|| {}),
             on_param_gesture_begin: Arc::new(|_| {}),
             on_param_value: Arc::new(|_, _| {}),
@@ -571,10 +570,6 @@ pub trait AudioProcessorHalf: Send {
         false
     }
 
-    /// param の今の値 (変調を畳む基準値、変調を外したときに戻す値) を入れ直す。読み込んだ state の値が既定値と違う
-    /// ので、main half が読み込みのたびに渡す。Quiesced window / publish 前のみ。
-    fn set_param_bases(&mut self, _values: &[(u32, f64)]) {}
-
     /// Mirror of the main half's processing gate (defensive check inside
     /// `process()`). Quiesced window のみ。
     fn set_processing(&mut self, _on: bool) {}
@@ -800,6 +795,12 @@ pub trait LoadedPlugin: Send {
     }
 
     fn enumerate_params(&self) -> Vec<PluginParamInfo> {
+        Vec::new()
+    }
+
+    /// 全 param の今の値を聞き直す (変調を畳む前、[`PluginParamInfo`] と同じ単位)。変調を畳む基準値もこれに合わせる。
+    /// 値を Song が持つ内蔵の plugin は空。[main-thread]
+    fn ask_param_values(&self) -> Vec<(u32, f64)> {
         Vec::new()
     }
 

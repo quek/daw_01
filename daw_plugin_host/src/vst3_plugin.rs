@@ -56,6 +56,7 @@ use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
 use crate::vst3_host::{Vst3ComponentHandler, Vst3PlugFrame};
 use crate::vst3_parts::{Vst3Parts, is_realtime_only, select_audio_class, set_controller_state};
 use crate::gui_param_edits::{self, GuiParamEdits};
+use crate::param_board::ParamBoard;
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{MAX_EDITS_PER_BUFFER, ParamFold, Vst3InParamChanges};
 use crate::out_notes::OutNotes;
@@ -377,10 +378,6 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         self.collected_out_notes.drain_into(out);
     }
 
-    fn set_param_bases(&mut self, values: &[(u32, f64)]) {
-        self.params.set_bases(values);
-    }
-
     fn set_ara_idle(&mut self, idle: bool) {
         self.ara_idle = idle;
     }
@@ -486,6 +483,7 @@ pub struct Vst3Plugin {
     /// Cross-half shared diagnostics (audio half stores, this half drains).
     gui_param_edits: Arc<GuiParamEdits>,
     controller_feed: Arc<ControllerFeed>,
+    param_board: Arc<ParamBoard>,
     param_pool_overflowed: Arc<AtomicBool>,
     process_status_err: Arc<AtomicI32>,
     /// 書き出しと伝えない: 実時間でしか動かないと名乗るか、`kOffline` を断った。
@@ -591,8 +589,8 @@ impl Vst3Plugin {
         let values = vst3_param_values(&controller);
         let controller_feed = Arc::new(ControllerFeed::new(values.iter().map(|v| v.0)));
         component_handler.bind(Arc::clone(&controller_feed), controller.clone());
-        let mut params = ParamFold::new(Arc::clone(&controller_feed));
-        params.set_bases(&values);
+        let params = ParamFold::new(&values, !parts.is_separate(), Arc::clone(&controller_feed));
+        let param_board = Arc::clone(&params.board);
 
         // パラアウト port 数 = 1 (main) + extra bus 数 (multi-out のみ)。
         let paraout_port_count = if extra_output_channels.is_empty() {
@@ -659,6 +657,7 @@ impl Vst3Plugin {
             aux_input_port_count,
             gui_param_edits,
             controller_feed,
+            param_board,
             param_pool_overflowed,
             process_status_err,
             realtime_only: is_realtime_only(factory, &class_cid),
@@ -1042,6 +1041,10 @@ impl LoadedPlugin for Vst3Plugin {
         enumerate_vst3_params(&self.controller)
     }
 
+    fn ask_param_values(&self) -> Vec<(u32, f64)> {
+        self.param_board.ask(|id| Some(unsafe { self.controller.getParamNormalized(id) }))
+    }
+
     fn key_names(&self) -> Vec<common::protocol::KeyName> {
         crate::vst3_units::key_names(&self.controller)
     }
@@ -1287,8 +1290,6 @@ impl LoadedPlugin for Vst3Plugin {
         }
         // 読み込む前の値へ、溜まっていた編集で戻さない。
         self.gui_param_edits.clear();
-        // SAFETY: state の読み込みは publish 前 (`LoadedPlugin::state_load`)。
-        unsafe { self.audio_half.get() }.set_param_bases(&vst3_param_values(&self.controller));
         Ok(())
     }
 

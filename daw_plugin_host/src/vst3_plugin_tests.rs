@@ -19,7 +19,7 @@ use vst3::Steinberg::{FUnknown, kResultTrue};
 use vst3::{Class, ComPtr, ComWrapper};
 
 use crate::module_cache::Vst3Module;
-use crate::plugin_instance::{HostCallbacks, LoadedPlugin, TransportContext};
+use crate::plugin_instance::{HostCallbacks, LoadedPlugin, ParamEventKind, TimedParamEvent, TransportContext};
 use crate::vst3_plugin::{Vst3Plugin, probe_factory};
 
 /// 期限が来た回数だけ数えるタイマー。
@@ -372,6 +372,51 @@ fn a_preset_change_is_not_undone_by_an_edit_made_before_it() {
     plugin.state_load(&saved).unwrap();
     process(&plugin, 64);
     assert_eq!(*model.dsp.borrow(), [0.3, 0.3]);
+}
+
+/// 読み込みの後と、値がまとめて変わったと知らされた後に、全 param の今の値を 1 度だけ送る。変調の中心と、変調を外した後の
+/// 値も新しい値になる。
+#[test]
+fn values_changed_by_the_plugin_reach_the_daw_and_the_modulation() {
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    let device = DeviceAddr::new(ProjectKey(1), 7_851);
+    let model = Model::with_params(1);
+    let (mut host, mut events, mut notes) = crate::tests::test_host_with_notify();
+    let module = split_module(&model);
+    host.modules.seed(path, Some(&module), None);
+    host.handle_command(PluginCommand::SetSlotPlugin {
+        device,
+        format: PluginFormat::Vst3,
+        path: path.to_path_buf(),
+        plugin_id: String::new(),
+        initial_state: Some(0.5f64.to_le_bytes().to_vec()),
+        controller_state: None,
+        generation: 1,
+    });
+    let mut sent = || -> Vec<_> {
+        let told = std::iter::from_fn(|| events.try_recv().ok());
+        told.filter_map(|e| if let PluginEvent::PluginParamValues { values, .. } = e { Some(values) } else { None }).collect()
+    };
+    assert_eq!(sent(), [[(0, 0.5)]]);
+
+    let wobble = [TimedParamEvent::global(0, 0, 0.125, ParamEventKind::Mod)];
+    let block = |host: &crate::PluginHost, params: &[TimedParamEvent]| {
+        let half = host.instances[&device].plugin.audio_half();
+        // SAFETY: worker は居ない。
+        unsafe { half.get() }.process(64, &[], params, &[], &[], &stopped()).unwrap();
+        model.dsp.borrow()[0]
+    };
+    assert_eq!(block(&host, &wobble), 0.625);
+    model.ui.borrow_mut()[0] = 0.75;
+    for _ in 0..3 {
+        unsafe { model.handler().restartComponent(RestartFlags_::kParamValuesChanged) };
+    }
+    std::iter::from_fn(|| notes.try_recv().ok()).for_each(|n| host.handle_notify(n));
+    host.run_due_rescans();
+    assert_eq!(sent(), [[(0, 0.75)]]);
+    assert_eq!(block(&host, &wobble), 0.875);
+    assert_eq!(block(&host, &[]), 0.75);
+    host.shutdown();
 }
 
 /// 画面側だけが持つ設定 (開いているページ) は、発音側の設定と別に集まり、発音側の設定を戻した後に戻る。1 つの物が両方を

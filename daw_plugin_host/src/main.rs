@@ -40,6 +40,7 @@ mod main_loop;
 mod os_loop;
 mod out_notes;
 mod plugin_env;
+mod param_board;
 mod param_fold;
 mod plugin_instance;
 mod plugin_thread;
@@ -106,7 +107,7 @@ use common::plugin_ref::process_data_shmem_id;
 use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength};
 use tokio::sync::mpsc as tmpsc;
 
-use crate::host_notify::{HostNotify, NotifySender, RestartKind};
+use crate::host_notify::{HostNotify, NotifySender, Rescan, RestartKind};
 use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, TransportContext, load_plugin};
 use crate::process_server::{
     METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_holds, registry_insert, registry_release_metric_slot,
@@ -163,6 +164,8 @@ struct InstanceRecord {
     carried_touch: u64,
     /// 窓での編集が処理を待っている。
     waiting: Option<unprocessed_edits::Waiting>,
+    /// param を聞き直すよう知らされた。
+    rescan: Option<Rescan>,
 }
 
 impl InstanceRecord {
@@ -356,8 +359,8 @@ impl PluginHost {
             },
             on_params_rescan: {
                 let tx = notify(&self.notify_tx);
-                Arc::new(move || {
-                    tx.send(HostNotify::ParamsRescan(device));
+                Arc::new(move |what| {
+                    tx.send(HostNotify::ParamsRescan(device, what));
                 })
             },
             on_key_names_changed: {
@@ -479,6 +482,32 @@ impl PluginHost {
         tracing::error!(error = ?e, ?device, "plugin を初期化し直せない。外したままにする");
         self.emit(PluginEvent::PluginLatencyChanged { device, samples: 0, from_song: false });
         self.emit(PluginEvent::SlotPluginLost { device, reason: format!("初期化し直しに失敗しました: {e:#}") });
+    }
+
+    /// param の値か一覧が変わったと知らされた。続けて来る知らせは、周回の終わりに 1 回へまとめる ([`Self::run_due_rescans`])。
+    fn note_rescan(&mut self, device: DeviceAddr, what: Rescan) {
+        if let Some(rec) = self.instances.get_mut(&device) {
+            rec.rescan = rec.rescan.max(Some(what));
+        }
+    }
+
+    fn run_due_rescans(&mut self) {
+        let due: Vec<_> = self.instances.iter_mut().filter_map(|(&d, rec)| Some((d, rec.rescan.take()?))).collect();
+        for (device, what) in due {
+            if what == Rescan::List {
+                self.emit_param_list(device);
+            }
+            self.refresh_param_values(device);
+        }
+    }
+
+    /// 全 param の今の値を聞き直し、変調の基準値と daw_gui の控えを合わせる (読み込み・初期化し直し・知らせの後)。
+    fn refresh_param_values(&self, device: DeviceAddr) {
+        let Some(rec) = self.instances.get(&device) else { return };
+        let values = rec.plugin.ask_param_values();
+        if !values.is_empty() {
+            self.emit(PluginEvent::PluginParamValues { device, values });
+        }
     }
 
     /// param 一覧を (再) 送信する (activate 直後 / CLAP params.rescan)。
@@ -946,6 +975,7 @@ impl PluginHost {
             // 設定を戻せなかったら、窓で触った中身はこの実体に無い。
             carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
             waiting: None,
+            rescan: None,
         };
         let entry = rec.registry_entry(device);
         if rebuild {
@@ -986,6 +1016,7 @@ impl PluginHost {
             tracing::info!(?device, count = params.len(), "plugin enumerated params");
         }
         self.emit(PluginEvent::PluginParamList { device, params });
+        self.refresh_param_values(device);
         self.emit_key_names(device);
     }
 
@@ -1109,6 +1140,7 @@ impl PluginHost {
         let n = reinitialised.len();
         for device in reinitialised {
             self.requery_latency_and_emit(device);
+            self.refresh_param_values(device);
         }
         tracing::info!(plugins = n, "reinitialised plugins to clean state (render prep / panic)");
     }

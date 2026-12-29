@@ -313,9 +313,7 @@ impl PluginHost {
             HostNotify::LatencyChanged(device) => {
                 self.requery_latency_and_emit(device);
             }
-            HostNotify::ParamsRescan(device) => {
-                self.emit_param_list(device);
-            }
+            HostNotify::ParamsRescan(device, what) => self.note_rescan(device, what),
             HostNotify::KeyNamesChanged(device) => {
                 self.emit_key_names(device);
             }

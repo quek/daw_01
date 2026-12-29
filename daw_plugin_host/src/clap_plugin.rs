@@ -393,10 +393,6 @@ impl AudioProcessorHalf for ClapAudioHalf {
         self.aux_output_ptrs.clear();
     }
 
-    fn set_param_bases(&mut self, values: &[(u32, f64)]) {
-        self.params.set_bases(values);
-    }
-
     fn rest(&mut self) {
         if self.processing != Processing::Running {
             return;
@@ -465,6 +461,7 @@ pub struct ClapPlugin {
     state_ext: Option<*const clap_plugin_state>,
     latency_ext: Option<*const clap_plugin_latency>,
     params_ext: Option<*const clap_plugin_params>,
+    param_board: Arc<crate::param_board::ParamBoard>,
     /// Audio half (shared with the worker registry via `audio_half()`).
     audio: Arc<AudioHalf>,
     /// 共有モジュール (`entry.init` + factory)。**最後に宣言** して最後に drop する —
@@ -615,7 +612,7 @@ impl ClapPlugin {
         // thread, before the instance is ever published) so process() never
         // allocates.
         let infos = enumerate_clap_params(plugin_ptr, params_ext);
-        let params = ClapParamFeed::new(infos.iter().map(|info| {
+        let params: Vec<_> = infos.iter().map(|info| {
             use common::protocol::plugin_param_flags as f;
             let has = |flag| info.flags & flag != 0;
             let value = clap_param_value(plugin_ptr, params_ext, info.id).unwrap_or(info.default_value);
@@ -627,8 +624,10 @@ impl ClapPlugin {
                 has(f::MODULATABLE_PER_NOTE_ID),
                 has(f::READONLY),
             );
-            (info.id, meta)
-        }));
+            (info.id, meta, has(f::STEPPED))
+        }).collect();
+        let params = ClapParamFeed::new(&params);
+        let param_board = Arc::clone(&params.board);
 
         // パラアウト port 数 = 1 (main) + aux bus 数 (multi-out のみ)。
         let paraout_port_count = if aux_output_channels.is_empty() {
@@ -692,6 +691,7 @@ impl ClapPlugin {
             state_ext,
             latency_ext,
             params_ext,
+            param_board,
             audio,
             _module: module,
         }))
@@ -920,6 +920,10 @@ impl LoadedPlugin for ClapPlugin {
         enumerate_clap_params(self.plugin, self.params_ext)
     }
 
+    fn ask_param_values(&self) -> Vec<(u32, f64)> {
+        self.param_board.ask(|id| clap_param_value(self.plugin, self.params_ext, id))
+    }
+
     /// r.md #138: `clap.note-name` (`ext/note-name.h`) の `count` / `get` [main-thread]。
     fn key_names(&self) -> Vec<common::protocol::KeyName> {
         crate::key_names::from_clap(self.plugin)
@@ -971,12 +975,6 @@ impl LoadedPlugin for ClapPlugin {
         };
         let ok = unsafe { load(self.plugin, &stream) };
         anyhow::ensure!(ok, "plugin_state.load returned false");
-        let values: Vec<(u32, f64)> = enumerate_clap_params(self.plugin, self.params_ext)
-            .iter()
-            .filter_map(|p| Some((p.id, clap_param_value(self.plugin, self.params_ext, p.id)?)))
-            .collect();
-        // SAFETY: state の読み込みは publish 前 (`LoadedPlugin::state_load`)。
-        unsafe { self.audio.get() }.set_param_bases(&values);
         Ok(())
     }
 

@@ -240,7 +240,7 @@ impl Lv2AudioHalf {
         ui: Option<(DspLink, usize)>,
     ) -> Self {
         let control: Box<[f32]> = (0..layout.ports.len()).map(|i| shared.get(i as u32).unwrap_or(0.0)).collect();
-        let params = control.iter().map(|&v| FoldedParam::new(f64::from(v))).collect();
+        let params = control.iter().map(|&v| FoldedParam::new(f64::from(v), 0)).collect();
         let mut atoms = Vec::new();
         let mut cv = Vec::new();
         for p in &layout.ports {

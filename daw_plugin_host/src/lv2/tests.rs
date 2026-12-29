@@ -219,6 +219,7 @@ fn dropped_modulation_returns_the_port_to_its_value() {
     let control = |p: &Lv2Plugin| unsafe { p.audio_half_mut() }.control_port(EPIANO_DECAY);
     process(&p, &[], &[TimedParamEvent::global(0, EPIANO_DECAY, 0.5, ParamEventKind::Mod)], &[]);
     assert_eq!(control(&p), 0.75);
+    assert!(p.ask_param_values().contains(&(EPIANO_DECAY, 0.25)), "今の値は、変調を畳む前の値");
     process(&p, &[], &[], &[]);
     assert_eq!(control(&p), 0.25);
 }

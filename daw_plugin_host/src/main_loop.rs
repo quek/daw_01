@@ -75,6 +75,7 @@ pub(crate) fn plugin_main_loop(
             host.handle_notify(n);
         }
         host.run_due_restarts(std::time::Instant::now());
+        host.run_due_rescans();
 
         if let Some(s) = &mut shell
             && let Some(lost) = s.poll()

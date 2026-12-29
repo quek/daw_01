@@ -60,13 +60,15 @@ pub struct FoldedParam {
     offset: f64,
     /// 最後に変調が来た buffer ([`ModLedger`] の印)。
     mod_epoch: u64,
+    /// [`ParamBoard`](crate::param_board::ParamBoard) の行。
+    pub row: usize,
     /// 最後に積んだ点の (buffer, 時刻, 置き場)。
     last: Option<(u64, u32, usize)>,
 }
 
 impl FoldedParam {
-    pub fn new(base: f64) -> Self {
-        Self { base, ..Self::default() }
+    pub fn new(base: f64, row: usize) -> Self {
+        Self { base, row, ..Self::default() }
     }
 
     /// 今の buffer に変調が来る ([`ModLedger::mark`])。
@@ -111,7 +113,7 @@ mod tests {
     #[test]
     fn 畳んだ値は範囲に収め_変調が来ない間と掴んでいる間は元の値() {
         let mut ledger = ModLedger::default();
-        let mut p = FoldedParam::new(0.9);
+        let mut p = FoldedParam::new(0.9, 0);
         let epoch = ledger.begin();
         p.mark(1, &mut ledger);
         p.set_offset(0.5);
