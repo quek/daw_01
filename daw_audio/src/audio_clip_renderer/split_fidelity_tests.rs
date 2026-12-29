@@ -38,13 +38,7 @@ fn source(sample_rate: u32, frames: u64) -> Arc<AudioSourceBuffer> {
             })
             .collect()
     };
-    Arc::new(AudioSourceBuffer {
-        origin: std::path::PathBuf::from(ORIGIN),
-        sample_rate,
-        channels: 2,
-        frames,
-        samples: vec![plane(1.0), plane(1.01)],
-    })
+    Arc::new(AudioSourceBuffer::decoded(std::path::PathBuf::from(ORIGIN), sample_rate, vec![plane(1.0), plane(1.01)]))
 }
 
 /// 1 つの audio event を置いた曲の作り方。
@@ -71,8 +65,8 @@ impl Scene {
             AudioSource {
                 path: AudioSourcePath::Absolute(std::path::PathBuf::from(ORIGIN)),
                 sample_rate: self.source.sample_rate,
-                channels: self.source.channels,
-                frames: self.source.frames,
+                channels: 2,
+                frames: self.source.frames(),
                 original_bpm: None,
                 root_key: None,
             },
@@ -141,7 +135,7 @@ fn compile(song: &Song, source: &Arc<AudioSourceBuffer>) -> AudioClipRenderer {
     let mut cached = HashMap::new();
     cached.insert(1u32, Arc::clone(source));
     let prev = AudioClipRenderer::new(Vec::new(), cached);
-    let renderer = compile_audio_schedule(song, Some(&prev), None, ENGINE_SR, false);
+    let renderer = compile_audio_schedule(song, Some(&prev), &RecordingSources::default(), None, ENGINE_SR, false);
     assert!(renderer.sources.contains_key(&1), "素材は decode せずに引き継ぐ");
     renderer
 }
@@ -474,13 +468,7 @@ fn クロスフェードは隣の片を二度鳴らさず音量も落ち込ま�
 
 /// 値が 1 のままの素材。 出力がそのままゲインになる。
 fn constant_source() -> Arc<AudioSourceBuffer> {
-    Arc::new(AudioSourceBuffer {
-        origin: ORIGIN.into(),
-        sample_rate: ENGINE_SR,
-        channels: 2,
-        frames: 96_000,
-        samples: vec![vec![1.0; 96_000]; 2],
-    })
+    Arc::new(AudioSourceBuffer::decoded(ORIGIN.into(), ENGINE_SR, vec![vec![1.0; 96_000]; 2]))
 }
 
 /// アレンジに描く fade の線 (`Clip::fades`) の、曲の拍 `beat` での高さ。 クリップの無い所は 0。
@@ -873,7 +861,7 @@ fn 片の引き継ぎと_fade_ランプは_audio_thread_で確保しない() {
     split(&mut song, Split::Clips, &CUTS, 5.5);
     let mut cached = HashMap::new();
     cached.insert(1u32, Arc::clone(&src));
-    let renderer = compile_audio_schedule(&song, Some(&AudioClipRenderer::new(Vec::new(), cached)), None, ENGINE_SR, false);
+    let renderer = compile_audio_schedule(&song, Some(&AudioClipRenderer::new(Vec::new(), cached)), &RecordingSources::default(), None, ENGINE_SR, false);
     assert_eq!(renderer.engines_per_track.first().copied(), Some(1), "片は重ならないのでエンジンは 1 基");
     let mut engines = vec![StretchEngine::new(ENGINE_SR).expect("engine")];
     let mut accum = vec![TapeCursor::IDLE; MAX_TAPE_STREAMS_PER_TRACK];
@@ -932,13 +920,7 @@ fn テンポが動いても読む位置は跳ばない() {
     let frames = 480_000u64;
     // 値 = 読んでいる位置。
     let plane: Vec<f32> = (0..frames).map(|i| i as f32 / frames as f32).collect();
-    let src = Arc::new(AudioSourceBuffer {
-        origin: std::path::PathBuf::from(ORIGIN),
-        sample_rate: ENGINE_SR,
-        channels: 1,
-        frames,
-        samples: vec![plane],
-    });
+    let src = Arc::new(AudioSourceBuffer::decoded(std::path::PathBuf::from(ORIGIN), ENGINE_SR, vec![plane]));
     let onsets = vec![0, 100_000, 200_000, 300_000];
     for (mode, onsets, jumps) in [
         (StretchMode::Raw, vec![], 0),

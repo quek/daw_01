@@ -18,7 +18,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::Result;
 use common::audio_render::{
     fade_envelope, pitch_factor, sample_rate_ratio, stretch_ratio_for, tempo_follow_ratio,
 };
@@ -27,8 +26,10 @@ use common::model::{
     clamp_semitones, same_beat, FORMANT_SEMITONES_LIMIT, PITCH_SEMITONES_LIMIT,
 };
 
+use crate::audio_source::{AudioSourceBuffer, decode_audio};
 use crate::buffer_tempo::BufferTempo;
 use crate::pitch_map::PitchMap;
+use crate::recording_sources::RecordingSources;
 use crate::stretch_engine::{StretchEngine, Voice};
 
 mod engine_pool;
@@ -36,26 +37,6 @@ mod take_position;
 pub use take_position::TapeCursor;
 use engine_pool::{StreamAt, acquire_engine};
 use take_position::{EngineShare, Placed, RawLine, TakeSpan, Timeline, place_take};
-
-/// Decoded sample buffer for a single `AudioSource`. Planar storage
-/// (`samples[channel][frame_idx]`). Shared via `Arc` between the IPC
-/// receive loop, the decode worker, and the audio render thread —
-/// the audio thread only ever clones the `Arc`, never the bytes.
-pub struct AudioSourceBuffer {
-    /// **このバッファの同一性**: decode 元の解決済み絶対パス。
-    ///
-    /// `AudioClipRenderer::sources` の key である `AudioSourceId` は
-    /// **Song スコープの名前**でしかない (`IdAllocators::next_audio_source_id`
-    /// は project ごとに 1 から再採番される)。id 一致だけで前 renderer の
-    /// バッファを再利用すると、別 project を開いたとき **前の project の音源が
-    /// 鳴る**。再利用の可否はこの origin の一致で判定する (= キャッシュの
-    /// 同一性はキャッシュされた値自身が持つ)。
-    pub origin: std::path::PathBuf,
-    pub sample_rate: u32,
-    pub channels: u16,
-    pub frames: u64,
-    pub samples: Vec<Vec<f32>>,
-}
 
 /// One playable event flattened from an `AudioEvent` for the render
 /// loop。
@@ -331,26 +312,8 @@ impl Default for AudioClipRenderer {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 1 PR6: schedule compilation + WAV decode + render loop
+// Phase 1 PR6: schedule compilation + render loop
 // ---------------------------------------------------------------------------
-
-/// Decode an audio file into a planar `AudioSourceBuffer`. Delegates format
-/// handling to `common::audio_decode` (symphonia), so daw_audio plays back
-/// every format the GUI can import — WAV / AIFF / FLAC / MP3 / OGG / M4A
-/// (r.md #19). File-backed sources are decoded **independently per process**
-/// (no bulk PCM crosses the IPC wire — arch invariant #2 / §6.1 / §8.3); this
-/// is the audio engine's copy of that decode.
-pub fn decode_audio(path: &Path) -> Result<AudioSourceBuffer> {
-    let decoded = common::audio_decode::decode_audio_file(path)
-        .map_err(|e| anyhow::anyhow!("decode {}: {e}", path.display()))?;
-    Ok(AudioSourceBuffer {
-        origin: path.to_path_buf(),
-        sample_rate: decoded.sample_rate,
-        channels: decoded.channels,
-        frames: decoded.frames,
-        samples: decoded.samples,
-    })
-}
 
 /// Build an `AudioClipRenderer` snapshot from the current Song. Walks
 /// `Song.audio_sources` (decoding file-backed entries via `common::audio_decode`), then
@@ -369,6 +332,8 @@ pub fn decode_audio(path: &Path) -> Result<AudioSourceBuffer> {
 /// schedule (= momentarily silent) until the worker fills them in. This is the
 /// fast, non-blocking path the IPC receive loop takes on `LoadSong`.
 ///
+/// `recordings` にある素材は、`prev` より先に、録音中のメモリをそのまま鳴らす (ファイルは読まない)。
+///
 /// PR-V4: `AudioSourcePath::Generated` 経路 (= 旧 VOICEVOX `SetGenerated
 /// Audio` 経由で渡される generated buffer の参照) は廃止。 VOICEVOX 合成
 /// は builtin instrument plugin (`PluginFormat::Builtin`) 内で完結する。
@@ -377,6 +342,7 @@ pub fn decode_audio(path: &Path) -> Result<AudioSourceBuffer> {
 pub fn compile_audio_schedule(
     song: &Song,
     prev: Option<&AudioClipRenderer>,
+    recordings: &RecordingSources,
     project_dir: Option<&Path>,
     engine_sample_rate: u32,
     decode_missing: bool,
@@ -394,6 +360,12 @@ pub fn compile_audio_schedule(
 
     // -- Resolve every AudioSource into a decoded buffer ----------------------
     for (&id, source) in song.media.audio_sources.iter().filter(|(id, _)| !parked.contains(id)) {
+        // 録音中の素材。曲が今指すパスを名乗らせるので、表から外れた後 (セルが本物になった) も下の (A) で引き継がれる。
+        if let Some(memory) = recordings.get(id) {
+            let origin = source.path.resolve(project_dir).unwrap_or_default();
+            sources.insert(id, Arc::new(AudioSourceBuffer::recording(origin, Arc::clone(memory))));
+            continue;
+        }
         // 解決 (= decode 元、かつキャッシュ再利用の同一性) は [`has_undecoded_sources`] と同じ
         // `AudioSourcePath::resolve` — ここがズレると「再利用もされず decode も予約されない源」が生まれて恒久的に無音になる。
         let Some(abs) = source.path.resolve(project_dir) else {
@@ -776,15 +748,16 @@ fn count_engines_per_track(schedule: &mut [RenderedEvent]) -> Vec<u16> {
 /// 「decode 済み」の判定は `compile_audio_schedule` の再利用条件と**同一**
 /// (id 一致 **かつ** origin 一致) でなければならない。id だけで見ると、別
 /// project の同 id バッファが「decode 済み」に見えて decode が予約されず、
-/// 前 project の音が鳴り続ける。
+/// 前 project の音が鳴り続ける。録音中の素材 (`recordings`) も同じく decode しない。
 pub fn has_undecoded_sources(
     song: &Song,
     renderer: &AudioClipRenderer,
+    recordings: &RecordingSources,
     project_dir: Option<&Path>,
 ) -> bool {
     // r.md #131: 無効トラックだけが参照する素材は decode しない (`compile_audio_schedule` と同じ除外)。
     let parked = sources_only_on_disabled_tracks(song, &song.effectively_enabled_mask());
-    song.media.audio_sources.iter().filter(|(id, _)| !parked.contains(id)).any(|(id, source)| {
+    song.media.audio_sources.iter().filter(|(id, _)| !parked.contains(id) && recordings.get(**id).is_none()).any(|(id, source)| {
         let Some(abs) = source.path.resolve(project_dir) else {
             // Generated (廃止) / project_dir 未設定の ProjectRelative は
             // そもそも decode 対象外なので「未 decode」に数えない。
@@ -908,9 +881,6 @@ pub fn render_audio_events<'p>(
         let Some(buffer) = renderer.sources.get(&event.source_id) else {
             continue;
         };
-        if buffer.samples.is_empty() {
-            continue;
-        }
 
         // Compute the beat-domain overlap of [event.start_beat, event.end_beat)
         // with the buffer's beat range, then convert to per-buffer sample
@@ -951,20 +921,13 @@ pub fn render_audio_events<'p>(
             .source_end_frames
             .saturating_sub(event.source_start_frames);
 
-        // Channel layout: planar samples[ch][frame].
-        let l_plane: &[f32] = buffer
-            .samples
-            .first()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let r_plane: &[f32] = if buffer.channels >= 2 {
-            buffer
-                .samples
-                .get(1)
-                .map(Vec::as_slice)
-                .unwrap_or(l_plane)
-        } else {
-            l_plane
+        // 録音中の素材は描いている間にも伸びるので、読める長さはここで 1 度だけ決める (先に取った L の方が短い)。
+        let l_plane = buffer.plane(0);
+        let buffer_frames = l_plane.len() as u64;
+        // モノは両方に同じ音。
+        let r_plane = match buffer.plane(1) {
+            [] => l_plane,
+            r => r,
         };
 
         // トラックと同じ pan 則 (中央 0 dB の等パワー則、SSoT は `common::audio_render::pan_gains`)。
@@ -1106,7 +1069,7 @@ pub fn render_audio_events<'p>(
         let read = |el: u64, position: Option<&mut TapeCursor>| {
             let (start, end) = (event.source_start_frames, event.source_end_frames);
             if event.stretch_mode == StretchMode::Slice {
-                let (onsets, frames) = (&event.onsets, buffer.frames);
+                let (onsets, frames) = (&event.onsets, buffer_frames);
                 // テンポが動く曲では、切れ目の拍から鳴らした sample 数で進む (`stretch_u_of` と同じ、拍の配置)。いま居る拍も同じ表で
                 // sample に写す — `el` は鳴らした数なので、変調で速さが変わった曲や、曲がループしても鳴り続けるセルでは、表の値と別の
                 // ものになる。
@@ -1153,7 +1116,7 @@ pub fn render_audio_events<'p>(
                 r_plane,
                 start,
                 end,
-                buffer.frames,
+                buffer_frames,
                 source_len,
                 event.reversed,
                 position,
@@ -1194,7 +1157,7 @@ pub fn render_audio_events<'p>(
                                 r_plane,
                                 event.source_start_frames,
                                 event.source_end_frames,
-                                buffer.frames,
+                                buffer_frames,
                                 source_len,
                                 u,
                                 event.reversed,
@@ -1595,13 +1558,7 @@ mod render_tests {
     fn ramp_source(source_sr: u32) -> AudioSourceBuffer {
         let frames = u64::from(source_sr);
         let samples: Vec<f32> = (0..frames).map(|i| i as f32 / (frames - 1) as f32).collect();
-        AudioSourceBuffer {
-            origin: std::path::PathBuf::from("test://ramp"),
-            sample_rate: source_sr,
-            channels: 1,
-            frames,
-            samples: vec![samples],
-        }
+        AudioSourceBuffer::decoded(std::path::PathBuf::from("test://ramp"), source_sr, vec![samples])
     }
 
     /// 1 秒ぶんの 440 Hz サイン × 直線エンベロープ (0.0 → 1.0)。
@@ -1618,13 +1575,7 @@ mod render_tests {
                 (phase.sin() as f32) * env
             })
             .collect();
-        AudioSourceBuffer {
-            origin: std::path::PathBuf::from("test://ramped-sine"),
-            sample_rate: source_sr,
-            channels: 1,
-            frames,
-            samples: vec![samples],
-        }
+        AudioSourceBuffer::decoded(std::path::PathBuf::from("test://ramped-sine"), source_sr, vec![samples])
     }
 
     /// `center` 周りの局所 RMS (= その地点の音量)。
@@ -1646,13 +1597,7 @@ mod render_tests {
                 (std::f64::consts::TAU * freq * i as f64 / f64::from(source_sr)).sin() as f32 * 0.5
             })
             .collect();
-        AudioSourceBuffer {
-            origin: std::path::PathBuf::from("test://sine"),
-            sample_rate: source_sr,
-            channels: 1,
-            frames,
-            samples: vec![samples],
-        }
+        AudioSourceBuffer::decoded(std::path::PathBuf::from("test://sine"), source_sr, vec![samples])
     }
 
     fn render_clip(source_sr: u32, mode: StretchMode, onsets: Vec<u64>) -> Vec<f32> {
@@ -1692,7 +1637,7 @@ mod render_tests {
         transpose: Option<i32>,
     ) -> (Vec<f32>, Vec<f32>) {
         let source_sr = buffer.sample_rate;
-        let source_frames = buffer.frames;
+        let source_frames = buffer.frames();
         let schedule = vec![RenderedEvent {
             track_idx: 0,
             cell_clip_id: 0,
@@ -1790,7 +1735,7 @@ mod render_tests {
     #[test]
     fn clip_window_gate_mutes_outside_and_keeps_inside_identical() {
         let source = Arc::new(ramped_sine_source(ENGINE_SR));
-        let source_frames = source.frames;
+        let source_frames = source.frames();
         let samples_per_beat = f64::from(ENGINE_SR) * 60.0 / f64::from(BPM);
         let render = |gate: (f64, f64)| -> Vec<f32> {
             let schedule = vec![RenderedEvent {
@@ -1898,13 +1843,7 @@ mod render_tests {
     fn buffer_の境界で音に穴が空かない() {
         const SOURCE_SR: u32 = 44_100;
         let frames_src = 75_853u64;
-        let source = Arc::new(AudioSourceBuffer {
-            origin: std::path::PathBuf::from("test://dc"),
-            sample_rate: SOURCE_SR,
-            channels: 1,
-            frames: frames_src,
-            samples: vec![vec![0.5f32; frames_src as usize]],
-        });
+        let source = Arc::new(AudioSourceBuffer::decoded(std::path::PathBuf::from("test://dc"), SOURCE_SR, vec![vec![0.5f32; frames_src as usize]]));
         let samples_per_beat = f64::from(ENGINE_SR) * 60.0 / f64::from(BPM);
         let (start, len) = (4.0, frames_src as f64 / f64::from(SOURCE_SR) * f64::from(BPM) / 60.0);
         for buffer in [256u32, 441, 480, 512, 1024] {
@@ -2033,13 +1972,7 @@ mod render_tests {
                 (v / norm * 0.8) as f32
             })
             .collect();
-        AudioSourceBuffer {
-            origin: std::path::PathBuf::from("test://vowel"),
-            sample_rate: source_sr,
-            channels: 1,
-            frames,
-            samples: vec![samples],
-        }
+        AudioSourceBuffer::decoded(std::path::PathBuf::from("test://vowel"), source_sr, vec![samples])
     }
 
     /// `f0` の倍音のうち最も強いものの周波数 = スペクトル包絡の山の位置。
@@ -2204,13 +2137,7 @@ mod render_tests {
         let sine: Vec<f32> = (0..96_000).map(|i| (std::f64::consts::TAU * 440.0 * f64::from(i) / 48_000.0).sin() as f32 * 0.5).collect();
         ids.iter()
             .map(|&id| {
-                let buf = AudioSourceBuffer {
-                    origin: std::path::PathBuf::from(format!("test://sine-{id}")),
-                    sample_rate: 48_000,
-                    channels: 1,
-                    frames: 96_000,
-                    samples: vec![sine.clone()],
-                };
+                let buf = AudioSourceBuffer::decoded(std::path::PathBuf::from(format!("test://sine-{id}")), 48_000, vec![sine.clone()]);
                 (id, Arc::new(buf))
             })
             .collect()
@@ -2615,13 +2542,7 @@ mod render_tests {
         let r: Vec<f32> = (0..frames)
             .map(|i| (std::f64::consts::TAU * 660.0 * i as f64 / 48_000.0).sin() as f32 * 0.5)
             .collect();
-        let buffer = AudioSourceBuffer {
-            origin: std::path::PathBuf::from("test://stereo"),
-            sample_rate: 48_000,
-            channels: 2,
-            frames,
-            samples: vec![l, r],
-        };
+        let buffer = AudioSourceBuffer::decoded(std::path::PathBuf::from("test://stereo"), 48_000, vec![l, r]);
         let (out_l, out_r) =
             render_clip_stereo(buffer, StretchMode::Stretch, Vec::new(), 0.0, 0.0, None);
 
@@ -2689,7 +2610,7 @@ mod render_tests {
         buffers: u64,
     ) {
         let buffer = ramped_sine_source(48_000);
-        let source_frames = buffer.frames;
+        let source_frames = buffer.frames();
         let schedule = vec![RenderedEvent {
             track_idx: 0,
             cell_clip_id: 0,
@@ -2860,13 +2781,7 @@ mod wave_span_binding_tests {
         let samples: Vec<f32> = (0..frames)
             .map(|i| i as f32 / (frames - 1) as f32)
             .collect();
-        AudioSourceBuffer {
-            origin: std::path::PathBuf::from("test://wave-span-ramp"),
-            sample_rate: source_sr,
-            channels: 1,
-            frames,
-            samples: vec![samples],
-        }
+        AudioSourceBuffer::decoded(std::path::PathBuf::from("test://wave-span-ramp"), source_sr, vec![samples])
     }
 
     /// 振幅エンベロープ = 位置 のサイン波素材 (spectral 経路用)。
@@ -2879,13 +2794,7 @@ mod wave_span_binding_tests {
                 (phase.sin() as f32) * env
             })
             .collect();
-        AudioSourceBuffer {
-            origin: std::path::PathBuf::from("test://wave-span-ramped-sine"),
-            sample_rate: source_sr,
-            channels: 1,
-            frames,
-            samples: vec![samples],
-        }
+        AudioSourceBuffer::decoded(std::path::PathBuf::from("test://wave-span-ramped-sine"), source_sr, vec![samples])
     }
 
     fn local_rms(x: &[f32], center: usize, half_width: usize) -> f64 {
@@ -3585,6 +3494,8 @@ mod wave_span_binding_tests {
 #[cfg(test)]
 mod split_fidelity_tests;
 #[cfg(test)]
+mod recording_source_tests;
+#[cfg(test)]
 mod original_speed_tests;
 #[cfg(test)]
 mod tempo_position_tests;
@@ -3622,13 +3533,7 @@ mod source_identity_tests {
         let mut sources = HashMap::new();
         sources.insert(
             1u32,
-            Arc::new(AudioSourceBuffer {
-                origin: origin.to_path_buf(),
-                sample_rate: ENGINE_SR,
-                channels: 1,
-                frames: 8,
-                samples: vec![vec![0.5; 8]],
-            }),
+            Arc::new(AudioSourceBuffer::decoded(origin.to_path_buf(), ENGINE_SR, vec![vec![0.5; 8]])),
         );
         AudioClipRenderer::new(Vec::new(), sources)
     }
@@ -3641,13 +3546,13 @@ mod source_identity_tests {
         let song = song_with_source("samples/kick.wav");
         let prev = renderer_with_cached(&dir.join("samples/kick.wav"));
 
-        let out = compile_audio_schedule(&song, Some(&prev), Some(dir), ENGINE_SR, false);
+        let out = compile_audio_schedule(&song, Some(&prev), &RecordingSources::default(), Some(dir), ENGINE_SR, false);
         assert!(
             out.sources.contains_key(&1),
             "origin 一致なら decode_missing=false でも再利用される"
         );
         assert!(
-            !has_undecoded_sources(&song, &out, Some(dir)),
+            !has_undecoded_sources(&song, &out, &RecordingSources::default(), Some(dir)),
             "再利用できた source は未 decode 扱いにしない"
         );
     }
@@ -3661,13 +3566,13 @@ mod source_identity_tests {
         // 前 project A の同 id バッファが live renderer に残っている状況。
         let prev = renderer_with_cached(Path::new("C:/projects/A/samples/kick.wav"));
 
-        let out = compile_audio_schedule(&song_b, Some(&prev), Some(dir_b), ENGINE_SR, false);
+        let out = compile_audio_schedule(&song_b, Some(&prev), &RecordingSources::default(), Some(dir_b), ENGINE_SR, false);
         assert!(
             !out.sources.contains_key(&1),
             "別 project の同 id バッファを id 一致だけで再利用してはいけない"
         );
         assert!(
-            has_undecoded_sources(&song_b, &out, Some(dir_b)),
+            has_undecoded_sources(&song_b, &out, &RecordingSources::default(), Some(dir_b)),
             "再利用できなかった source は decode job の対象になること \
              (ここが false だと恒久的に前 project の音が鳴り続ける)"
         );
@@ -3707,15 +3612,15 @@ mod source_identity_tests {
             let cached = renderer_with_cached(&dir.join(format!("samples/{id}.wav")));
             prev.sources.insert(id, Arc::clone(&cached.sources[&1]));
         }
-        let out = compile_audio_schedule(&song, Some(&prev), Some(dir), ENGINE_SR, false);
+        let out = compile_audio_schedule(&song, Some(&prev), &RecordingSources::default(), Some(dir), ENGINE_SR, false);
         assert!(!out.sources.contains_key(&1), "無効トラックだけの素材は手放す");
         assert!(out.sources.contains_key(&2) && out.sources.contains_key(&3));
         assert!(out.schedule.iter().all(|e| e.track_idx == 1), "無効トラックのクリップは載らない");
         assert_eq!(out.schedule.len(), 1);
-        assert!(!has_undecoded_sources(&song, &out, Some(dir)), "手放した素材を decode し直そうとしない");
+        assert!(!has_undecoded_sources(&song, &out, &RecordingSources::default(), Some(dir)), "手放した素材を decode し直そうとしない");
 
         song.tracks[0].enabled = true;
-        assert!(has_undecoded_sources(&song, &out, Some(dir)), "有効に戻すと decode の対象に戻る");
+        assert!(has_undecoded_sources(&song, &out, &RecordingSources::default(), Some(dir)), "有効に戻すと decode の対象に戻る");
     }
 
     /// `project_dir` が未設定だと `ProjectRelative` は解決できない。decode 対象に
@@ -3723,9 +3628,9 @@ mod source_identity_tests {
     #[test]
     fn unresolvable_project_relative_is_not_counted_as_undecoded() {
         let song = song_with_source("samples/kick.wav");
-        let out = compile_audio_schedule(&song, None, None, ENGINE_SR, false);
+        let out = compile_audio_schedule(&song, None, &RecordingSources::default(), None, ENGINE_SR, false);
         assert!(out.sources.is_empty());
-        assert!(!has_undecoded_sources(&song, &out, None));
+        assert!(!has_undecoded_sources(&song, &out, &RecordingSources::default(), None));
     }
 
     /// r.md #130: tape の event にスペクトルエンジンを用意するのは **移調が 0 以外になりうる曲の、追従する
@@ -3758,7 +3663,7 @@ mod source_identity_tests {
         }
         song.tracks[0].follow_transpose = false;
         let plan = |song: &Song| {
-            let out = compile_audio_schedule(song, Some(&prev), Some(dir), ENGINE_SR, false);
+            let out = compile_audio_schedule(song, Some(&prev), &RecordingSources::default(), Some(dir), ENGINE_SR, false);
             let mut by_track: Vec<(usize, bool, bool)> =
                 out.schedule.iter().map(|e| (e.track_idx, e.transposable, e.needs_engine)).collect();
             by_track.sort_unstable();
