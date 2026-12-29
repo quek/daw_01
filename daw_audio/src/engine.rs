@@ -1897,7 +1897,7 @@ mod multi_project_tests {
     }
 
     /// 1/16 拍の格子に乗らない段差ではテンポ表が約 500 サンプル (1 buffer の 2 倍) ずれる。
-    /// 折り返しは表ではなく鳴っている拍で判定するので、端を越えた最初の buffer で巻き戻る。
+    /// 折り返しは表ではなく鳴っている拍で判定するので、端で巻き戻り、同じ buffer の残りは始まりから続く。
     #[test]
     fn 段差テンポの曲のループは鳴っている拍で折り返す() {
         let mut r = rig("tempo_step");
@@ -1914,7 +1914,7 @@ mod multi_project_tests {
             let now = r.dev.projects[0].playhead_beats;
             if now < last {
                 assert!(last < 9.0, "ひとつ前の buffer で端を越えていた: {last}");
-                assert!((now - 8.0).abs() < 1e-3, "拍 8 へ戻る: {now}");
+                assert!(now > 8.0 - 1e-3 && now < 8.02, "拍 8 へ戻って続く: {now}");
                 return;
             }
             last = now;

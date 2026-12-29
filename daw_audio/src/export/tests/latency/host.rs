@@ -21,6 +21,7 @@ pub(super) const SINGER: &str = "歌";
 /// 1 ブロックで受け取った曲の位置と、つまみの値 (最後の 1 つ)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Seen {
+    pub frames: u32,
     pub playing: bool,
     pub beat: f64,
     /// 鳴らしているセル (0 = アレンジ)。
@@ -178,7 +179,7 @@ impl Host {
                     let param = events.iter().rfind(|e| e.kind == EventKind::ParamValue).map(|e| e.value);
                     let mods = pd.param_mods_head as usize..(pd.param_mods_head + pd.n_param_mods) as usize;
                     let note_mod = mods.map(|i| pd.param_mods[i % pd.param_mods.len()]).rfind(|m| m.note_id >= 0).map(|m| m.value);
-                    let now = Seen { playing: pd.playing != 0, beat: pd.row.pos_beats, cell: pd.row.cell_clip_id, bpm: pd.bpm, loop_end: pd.loop_end_beats, param, note_mod };
+                    let now = Seen { frames: pd.frames, playing: pd.playing != 0, beat: pd.row.pos_beats, cell: pd.row.cell_clip_id, bpm: pd.bpm, loop_end: pd.loop_end_beats, param, note_mod };
                     seen.lock().unwrap().entry(token.0).or_default().push(now);
                     fake.process();
                     ch.complete(req, &done);

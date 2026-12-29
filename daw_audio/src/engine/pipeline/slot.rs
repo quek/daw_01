@@ -96,6 +96,8 @@ pub(super) struct BlockSlot {
     /// 頭の時点の [`Pipeline::tempo_epoch`] と、ランチャーが跳んだ量の累計。
     pub(super) tempo_epoch: u64,
     pub(super) jumped: f64,
+    /// 頭の時点の [`Pipeline::rest`]。
+    pub(super) rest: usize,
     /// このブロックで曲末に着いて止まる。
     pub(super) ends: bool,
     /// `ends` のとき: 走り出した位置がもう曲末かその後ろだった (`ProjectTelemetry::stopped_past_end`)。
@@ -142,6 +144,7 @@ impl BlockSlot {
             beats_per_bar: 4,
             tempo_epoch: 0,
             jumped: 0.0,
+            rest: 0,
             ends: false,
             past_end: false,
             flush_notes: false,

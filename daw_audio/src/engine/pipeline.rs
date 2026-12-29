@@ -8,6 +8,7 @@
 //! 流れているブロックの手が触る物 (`scratch` / `cached_schedule` / slot / 便の `Arc` の中身) に、進行役は触らない。
 //! 差し替えは流れが空のとき ([`ProjectRt::install_pending`])、便の旧い `Arc` は使っていたブロックが終わってから返す。
 
+mod loop_edge;
 mod present;
 mod slot;
 
@@ -66,6 +67,10 @@ pub struct Pipeline {
     play: u64,
     /// `play` のブロックのうち出し終えたフレーム数。
     offset: usize,
+    /// 回の途中で切れたブロック (`loop_edge`) の後の、その回の残り (frames)。`0` = 次のブロックは新しい回の頭から。
+    rest: usize,
+    /// 回の途中で間に合わなかった: 残りのブロックを、次の回の同じ所から出す (回の頭とのそろいを保つ)。
+    resume_at: usize,
     /// 次に計画するブロックは、前のブロックと辺でつながらない。
     fresh: bool,
     /// 流しているブロックが使う rig。
@@ -107,6 +112,8 @@ impl Pipeline {
             next: 0,
             play: 0,
             offset: 0,
+            rest: 0,
+            resume_at: 0,
             fresh: true,
             rig: None,
             pending: None,
@@ -325,14 +332,15 @@ impl ProjectRt {
     /// 捨てたブロック `first` の頭の時点へ transport を戻す。
     fn restore_transport(&mut self, first: u64) {
         let s = self.pipe.slot(first);
-        let (playhead, beat, playing, preroll, jumped) =
-            (self.slot_sample(s, s.playhead, s.beat), s.beat, s.playing, s.preroll, s.jumped);
+        let (playhead, beat, playing, preroll, jumped, rest) =
+            (self.slot_sample(s, s.playhead, s.beat), s.beat, s.playing, s.preroll, s.jumped, s.rest);
         self.shared.playhead.store(playhead, Ordering::Release);
         // 戻しはユーザーの seek ではない: 位置の跳びとして検出させず、ランチャーの時計は捨てた分の跳びだけを戻す。
         self.last_known_playhead = playhead;
         self.playhead_beats = beat;
         self.playing = playing;
         self.launcher.on_transport_jump(jumped - self.launcher.jumped_beats());
+        self.pipe.rest = rest;
         self.mod_tick.request_locate();
         if preroll > 0 {
             self.shared.preroll_remaining_samples.store(preroll, Ordering::Release);
@@ -668,8 +676,9 @@ impl ProjectRt {
         tick.wrapping_add(before as u32)
     }
 
-    /// 次のブロックを計画して流す。`false` = 今は計画できない (差し替え待ち / 前のブロック待ち / 器が無い)。
-    fn plan_block(&mut self, ctx: &mut DeviceCtx<'_>, sample_rate: u32, n: usize) -> bool {
+    /// 次のブロックを計画して流す (`period` = デバイスの 1 回の長さ。ブロックはそれか、ループの端で割った長さ)。
+    /// `false` = 今は計画できない (差し替え待ち / 前のブロック待ち / 器が無い)。
+    fn plan_block(&mut self, ctx: &mut DeviceCtx<'_>, sample_rate: u32, period: usize) -> bool {
         if self.pipe.next - self.pipe.play >= BLOCK_SLOTS as u64 - 1 {
             return false;
         }
@@ -681,7 +690,9 @@ impl ProjectRt {
             }
             return false;
         }
-        if self.waits_for_rendered(self.shared.playhead.load(Ordering::Acquire), n) {
+        let rest = self.pipe.rest;
+        let room = if rest > 0 { rest.min(period) } else { period };
+        if self.waits_for_rendered(self.shared.playhead.load(Ordering::Acquire), room) {
             return false;
         }
         let seq = self.pipe.next;
@@ -691,6 +702,15 @@ impl ProjectRt {
         let playhead = self.shared.playhead.load(Ordering::Acquire);
         let preroll = self.shared.preroll_remaining_samples.load(Ordering::Acquire);
         let playing = self.playing;
+        let counting_in = preroll > 0 && playing;
+        let head = if counting_in {
+            None
+        } else {
+            self.advance_transport_head(song, playhead, sample_rate);
+            song.and_then(|s| self.mod_head(s, playhead, sample_rate))
+        };
+        let n = if counting_in { room } else { self.block_len(song, head, playhead, room, sample_rate) };
+        self.pipe.rest = room - n;
         {
             let (flush, clear) =
                 (std::mem::take(&mut self.pipe.flush_next), std::mem::take(&mut self.pipe.clear_next));
@@ -707,7 +727,7 @@ impl ProjectRt {
             *s.cancelled.get_mut() = false;
             (s.frames, s.playing, s.playhead, s.preroll, s.opened) = (n, playing, playhead, 0, opened);
             (s.click, s.ends, s.last, s.fade_out, s.fade_in, s.rendered) = (false, false, false, false, fade_in, false);
-            (s.due, s.tempo_epoch, s.jumped) = (due, tempo_epoch, self.launcher.jumped_beats());
+            (s.due, s.tempo_epoch, s.jumped, s.rest) = (due, tempo_epoch, self.launcher.jumped_beats(), rest);
             s.latency = self.cached_schedule.master_latency_samples;
             s.beats_per_bar = i64::from(song.map_or(4, |s| s.time_sig.0).max(1));
             (s.flush_notes, s.clear_ledger) = (flush, clear);
@@ -718,7 +738,7 @@ impl ProjectRt {
         self.pipe.planned_frames += n as u64;
 
         // Phase 7 B4 Step C: count-in — 曲は描かずクリックだけ。Stop が届いていればここには来ない。
-        if preroll > 0 && playing {
+        if counting_in {
             let elapsed = self.shared.preroll_total_samples.load(Ordering::Acquire).saturating_sub(preroll);
             let left = preroll.saturating_sub(n as u64);
             self.shared.preroll_remaining_samples.store(left, Ordering::Release);
@@ -738,8 +758,6 @@ impl ProjectRt {
             return true;
         }
 
-        self.advance_transport_head(song, playhead, sample_rate);
-        let head = song.and_then(|s| self.mod_head(s, playhead, sample_rate));
         if let Some(head) = head {
             self.playhead_beats = head.beat;
         }
@@ -752,10 +770,10 @@ impl ProjectRt {
             Some(s) if tempo_recording => s.bpm,
             _ => head.map_or(120.0, |h| h.bpm as f32),
         };
-        let (beat, jumped) = (self.playhead_beats, self.launcher.jumped_beats());
+        let beat = self.playhead_beats;
         {
             let s = self.pipe.slot_mut(seq);
-            (s.beat, s.bpm, s.jumped) = (beat, bpm, jumped);
+            (s.beat, s.bpm) = (beat, bpm);
             (s.click, s.click_at) = (playing, playhead);
         }
         let run = self.pipe.run.filter(|r| r.next == playhead);
@@ -970,21 +988,8 @@ impl ProjectRt {
         if self.playing {
             new_ph = playhead + n as u64;
             let head_beat = self.playhead_beats;
-            let region = self.loop_region;
-            let bounds = self.song_bounds.samples;
-            let loop_bounds = if region.enabled {
-                effective_loop_bounds(song, region, sample_rate, &self.tempo_map, bounds)
-            } else {
-                None
-            };
-            // テンポが動く曲は**鳴っている拍**で判定する。sample の端はテンポ表で換算した値で、表は変調を含まず
-            // 1/16 拍より細かい段差も丸めるので、指定した拍から外れる。
             let end = self.mod_tick.mark_at(new_ph, sample_rate).map(|m| m.beat);
-            let rendered_beat = end.filter(|_| self.tempo_map.varies());
-            let (loop_end, song_end) = match rendered_beat {
-                Some(beat) => self.song_bounds.reached_at_beat(beat, region, loop_bounds.is_some()),
-                None => (loop_bounds.map(|(_, end)| new_ph >= end), ended_at(bounds, new_ph)),
-            };
+            let (loop_bounds, loop_end, song_end) = self.reached_ends(song, new_ph, end, sample_rate);
             // r.md #89: 拍は **刻みが進める**。末尾の拍を入れておくのは、次のブロックの前に plan が差し替わったとき
             // `locate` がこれを起点に張り直すため。song が無いときだけブロック定数で進める。
             if song.is_none() {
@@ -1000,12 +1005,10 @@ impl ProjectRt {
             if reached_transport_end(keep, loop_end, song_end) {
                 self.pipe.flush_next = true;
                 if let Some((start, _)) = loop_bounds {
-                    // 巻き戻しの起点は **このブロックの末尾**。
-                    let prev = rendered_beat.unwrap_or_else(|| self.tempo_map.samples_to_beat(new_ph, sample_rate));
+                    let tail = end.filter(|_| self.tempo_map.varies());
+                    let tail = tail.unwrap_or_else(|| self.tempo_map.samples_to_beat(new_ph, sample_rate));
                     new_ph = start;
-                    self.playhead_beats = self.tempo_map.samples_to_beat(new_ph, sample_rate);
-                    self.launcher.on_transport_jump(self.playhead_beats - prev);
-                    self.locate_mod(song, new_ph, sample_rate);
+                    self.wrap_to(song, start, head_beat, tail, sample_rate);
                 } else {
                     self.playing = false;
                     self.pipe.ended = true;
@@ -1093,6 +1096,9 @@ impl ProjectRt {
                 done = n;
             }
         }
+        if done == 0 {
+            done = std::mem::take(&mut self.pipe.resume_at).min(n);
+        }
         while done < n {
             if !self.skip_cancelled() {
                 // 捨てたブロックの、走りかけの手だけが残っている。
@@ -1127,6 +1133,9 @@ impl ProjectRt {
             if self.pipe.offset == self.pipe.slot(seq).frames {
                 self.finish_head();
             }
+        }
+        if done < n {
+            self.pipe.resume_at = done;
         }
         self.skip_cancelled();
         while self.pipe.next - self.pipe.play < ahead && self.plan_block(&mut ctx, sample_rate, n) {}
