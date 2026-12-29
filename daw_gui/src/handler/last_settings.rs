@@ -114,11 +114,19 @@ impl AppData {
         if self.ipc.plugin_tx.is_none() {
             return Some(NoAnswer::HostGone);
         }
-        let waited = |since: Instant| now.saturating_duration_since(since) > ANSWER_LIMIT;
-        // 固まっていると分かっていれば、頼んでから待ち直さない。
-        let stuck = self.ipc.stuck_plugin.as_ref().is_some_and(|stuck| waited(stuck.since));
-        let timed_out = stuck || self.cur.pipc.state_request_sent_at.is_some_and(waited);
-        (!self.export_or_analysis_busy() && timed_out).then_some(NoAnswer::TimedOut)
+        (self.answer_time_left(now) == Some(Duration::ZERO)).then_some(NoAnswer::TimedOut)
+    }
+
+    /// 返事を諦めるまで。`None` = 待っていないか、書き出しの間で、返事をこちらが捨てる。
+    pub(crate) fn answer_time_left(&self, now: Instant) -> Option<Duration> {
+        if self.export_or_analysis_busy() {
+            return None;
+        }
+        // 固まっていると分かっていれば、頼んでから待ち直さない。名指しの後すぐには諦めない: 重い読み込みなどは戻ることがあり、
+        // main thread は 1 本なので、諦めると答えられるはずのほかの plugin の新しい設定まで失う。
+        let stuck = self.ipc.stuck_plugin.as_ref().map(|stuck| stuck.since);
+        let since = stuck.into_iter().chain(self.cur.pipc.state_request_sent_at).min()?;
+        Some(ANSWER_LIMIT.saturating_sub(now.saturating_duration_since(since)))
     }
 
     /// 今の設定をもう受け取れなければ、このタブの往復を諦めて後始末する。戻り値 = 諦めたか。

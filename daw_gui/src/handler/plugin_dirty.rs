@@ -38,7 +38,7 @@ use crate::state::plugin_edits::PluginEdits;
 use crate::state::AppData;
 
 /// 閉じる前の比較 (module doc の B) の応答を待つ間、status に出す文言。
-const CHECKING_PLUGIN_STATE: &str = "プラグインに未保存の変更が無いか確認しています…";
+pub(crate) const CHECKING_PLUGIN_STATE: &str = "プラグインに未保存の変更が無いか確認しています…";
 
 /// plugin が返した state の指紋 (`device_id` → hash)。blob そのものは持たない (正本は plugin と Song)。
 /// hash はこのプロセスの中でしか比べない。
@@ -333,8 +333,9 @@ impl AppData {
         self.cur.pipc.guard_pending_action = Some(action);
         // 応答はふつう数 ms で来る。host が詰まっていると最長で watchdog の 30 秒待つので、閉じる操作が
         // 効いていないように見えないよう理由を出しておく。
-        self.ui_ephemeral.status_message = CHECKING_PLUGIN_STATE.into();
+        self.ui_ephemeral.status_message = self.waiting_note(CHECKING_PLUGIN_STATE);
         self.enqueue_state_request(PendingStateRequest::UnreportedCheck);
+        self.refresh_answer_wait(std::time::Instant::now());
     }
 
     /// 待っている間だけの知らせ `note` を status から外す。ほかの知らせの後ろに並べてあれば、そちらは残す。
@@ -348,7 +349,7 @@ impl AppData {
     /// `PendingStateRequest::UnreportedCheck` の応答。基準と違えば未保存にする (続く再評価が確認モーダルを出す)。
     /// 同じなら、この閉じる / 終了の間はもう比べない。
     pub(crate) fn finish_unreported_check(&mut self, states: &[SlotState]) {
-        self.withdraw_status(CHECKING_PLUGIN_STATE);
+        self.end_waiting_note(CHECKING_PLUGIN_STATE);
         if !self.note_unreported_changes(states) {
             self.cur.pipc.unreported_check_passed = true;
         }
@@ -383,7 +384,7 @@ impl AppData {
     pub(crate) fn settle_aborted_plugin_state_request(&mut self, dropped: PendingStateRequest, given_up: &GivenUp) {
         match dropped {
             PendingStateRequest::UnreportedCheck => {
-                self.withdraw_status(CHECKING_PLUGIN_STATE);
+                self.end_waiting_note(CHECKING_PLUGIN_STATE);
                 self.note_unreported_changes(given_up.states());
                 self.count_as_changed(&given_up.missed);
             }

@@ -11,17 +11,38 @@ use std::time::Instant;
 use common::model::PluginInstance;
 use common::protocol::{ChildKind, DeviceAddr, PLUGIN_STUCK_AFTER};
 
+use crate::handler::hold_over::FETCHING_PLUGIN_STATE;
+use crate::handler::plugin_dirty::CHECKING_PLUGIN_STATE;
 use crate::state::{AppData, PluginProblem};
+
+/// 閉じる / 終了の前に、プラグインの答えを待つ間だけ画面下に出す知らせ。
+const WAITING_NOTES: [&str; 2] = [CHECKING_PLUGIN_STATE, FETCHING_PLUGIN_STATE];
 
 /// 戻ってこない呼び出し。
 #[derive(Debug, Clone)]
 pub struct StuckPlugin {
     /// `None` = どのプラグインか分からない。
     device: Option<DeviceAddr>,
+    /// 画面に出す名前。
+    name: String,
     /// 呼び出しの始まり。
     pub(crate) since: Instant,
     /// 画面下に出した知らせ。
     note: String,
+}
+
+/// 固まった物の答えを、保存や、閉じる前の確かめが待っている。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AnswerWait {
+    name: String,
+    /// 諦めるまで。
+    pub(crate) seconds: u64,
+}
+
+impl std::fmt::Display for AnswerWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} の答えを待っています。あと {} 秒", self.name, self.seconds)
+    }
 }
 
 impl AppData {
@@ -31,15 +52,62 @@ impl AppData {
         let name = device.and_then(|d| self.plugin_name_at(d)).unwrap_or_else(|| "プラグイン".into());
         let note = format!("{name} が応答していません (インスペクタの「再読込」で、全部のプラグインを読み直します)");
         tracing::error!(?device, %name, "a plugin call does not return; the plugin host answers nothing");
-        self.ui_ephemeral.status_message.clone_from(&note);
+        // 待っている間の知らせは、下でこの名前が付く。
+        if !WAITING_NOTES.iter().any(|n| self.ui_ephemeral.status_message.ends_with(&self.waiting_note(n))) {
+            self.ui_ephemeral.status_message.clone_from(&note);
+        }
         let now = Instant::now();
-        self.ipc.stuck_plugin = Some(StuckPlugin { device, since: now.checked_sub(PLUGIN_STUCK_AFTER).unwrap_or(now), note });
+        self.ipc.stuck_plugin = Some(StuckPlugin { device, name, since: now.checked_sub(PLUGIN_STUCK_AFTER).unwrap_or(now), note });
+        self.refresh_answer_wait(now);
     }
 
     /// `PluginEvent::PluginHostBack`。
     pub(crate) fn on_plugin_host_back(&mut self) {
         self.withdraw_stuck_note();
         self.ipc.stuck_plugin = None;
+        self.refresh_answer_wait(Instant::now());
+    }
+
+    /// このタブが固まった物の答えを待っているかと残りの秒数を、数え直す。`Tick` ごとに呼ぶ (画面を描き直すのは、秒が変わった
+    /// ときだけ — [`Self::tick_visual_fingerprint`])。
+    pub(crate) fn refresh_answer_wait(&mut self, now: Instant) {
+        let pipc = &self.cur.pipc;
+        let waits = !pipc.pending_state_queue.is_empty() && (pipc.guard_pending_action.is_some() || self.is_async_save_pending());
+        let wait = self.ipc.stuck_plugin.as_ref().filter(|_| waits).and_then(|stuck| {
+            let left = self.answer_time_left(now)?;
+            Some(AnswerWait { name: stuck.name.clone(), seconds: left.as_millis().div_ceil(1000) as u64 })
+        });
+        if wait == pipc.answer_wait {
+            return;
+        }
+        let shown = WAITING_NOTES.map(|note| self.waiting_note(note));
+        self.cur.pipc.answer_wait = wait;
+        for (note, shown) in WAITING_NOTES.iter().zip(shown) {
+            let now_shown = self.waiting_note(note);
+            let status = &mut self.ui_ephemeral.status_message;
+            if let Some(rest) = status.strip_suffix(&shown) {
+                *status = format!("{rest}{now_shown}");
+            }
+        }
+    }
+
+    /// 待っている間の知らせ `note` に、固まった物を待っているなら、その名前と残りを付ける。
+    pub(crate) fn waiting_note(&self, note: &str) -> String {
+        self.cur.pipc.answer_wait.as_ref().map_or_else(|| note.into(), |wait| format!("{note} ({wait})"))
+    }
+
+    /// 待ち終えた: `note` を外す。まだ固まっていれば、その知らせを出し直す。
+    pub(crate) fn end_waiting_note(&mut self, note: &str) {
+        self.withdraw_status(&self.waiting_note(note));
+        if let Some(stuck) = self.ipc.stuck_plugin.as_ref().filter(|_| self.ui_ephemeral.status_message.is_empty()) {
+            self.ui_ephemeral.status_message.clone_from(&stuck.note);
+        }
+    }
+
+    /// 保存がプラグインの設定を待っている間の表示。
+    #[must_use]
+    pub fn saving_note(&self) -> Option<String> {
+        self.is_async_save_pending().then(|| self.waiting_note("保存中…"))
     }
 
     fn withdraw_stuck_note(&mut self) {

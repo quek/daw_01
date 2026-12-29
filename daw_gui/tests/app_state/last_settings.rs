@@ -507,6 +507,46 @@ fn 答えない物があっても_待つ間に変えた曲を書いてから終�
     assert_eq!(settings_in(&w.path), Some((99.0, Some(BEFORE.to_vec()))));
 }
 
+/// 固まった物の答えを待つ間は、その名前と残りの秒数を出す。戻れば普段の文に戻る。画面は、秒が変わったときだけ描き直す。
+#[test]
+fn 固まった物を待つ間は_名前と残りの秒数を出す() {
+    const WAITS: &str = " (Test Synth の答えを待っています。あと ";
+    let shown = |w: &World, act| match act {
+        Act::Save => w.app.saving_note().unwrap_or_default(),
+        _ => w.app.ui_ephemeral.status_message.clone(),
+    };
+    for (act, note) in [(Act::Save, "保存中…"), (Act::Quit(Answer::Save), "プラグインに未保存の変更が無いか確認しています…")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = World::new(dir.path(), Case { edit: Edit::OnlyUnreported, ..plain(act, Host::Hangs) });
+        let device = Some(common::protocol::DeviceAddr::new(w.main, w.devices[&w.main]));
+        let tick = AppEvent::Tick { project: w.main, samples: 0, beat: 0.0, preroll: 0, playing: false, recording_live: false };
+        w.app.handle_event(if act == Act::Save { AppEvent::Save } else { AppEvent::Quit(QuitRequest::USER) });
+        w.app.handle_event(tick.clone());
+        assert_eq!(shown(&w, act), note, "名指しの前");
+        w.app.handle_event(AppEvent::Plugin(PluginEvent::PluginHostStuck { device }));
+        w.app.handle_event(tick.clone());
+        let first = shown(&w, act);
+        assert!(first.starts_with(&format!("{note}{WAITS}")) && first.ends_with(" 秒)"), "{first}");
+
+        let mut redrawn = 0;
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            let before = w.app.tick_visual_fingerprint();
+            w.app.handle_event(tick.clone());
+            redrawn += u32::from(w.app.tick_visual_fingerprint() != before);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!((1..=2).contains(&redrawn), "{redrawn} 回");
+        assert!(shown(&w, act).starts_with(&format!("{note}{WAITS}")) && shown(&w, act) != first);
+
+        w.app.handle_event(AppEvent::Plugin(PluginEvent::PluginHostBack));
+        assert_eq!(shown(&w, act), note, "戻った");
+        w.app.handle_event(AppEvent::Plugin(PluginEvent::PluginHostStuck { device }));
+        give_up(&mut w);
+        assert!(!shown(&w, act).contains("待っています"), "{}", shown(&w, act));
+    }
+}
+
 fn error_answer(w: &mut World, editor_touch: u64) {
     for msg in drain(&mut w.rx) {
         let PluginCommand::RequestAllStates { project, request } = msg else { continue };

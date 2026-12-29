@@ -38,7 +38,7 @@ const MAX_FETCHES: u8 = 3;
 
 /// plugin の state の応答を待つ間の status (応答はふつう数 ms。host が詰まっていると watchdog まで待つので、
 /// 終了が効いていないように見せない)。
-const FETCHING_PLUGIN_STATE: &str = "終了の前にプラグインの状態を取得しています…";
+pub(crate) const FETCHING_PLUGIN_STATE: &str = "終了の前にプラグインの状態を取得しています…";
 
 impl AppData {
     /// アクティブなタブは終了のときに持ち越せるか: 保存先が無く、書く場所 (per-user データフォルダ) があり、
@@ -97,14 +97,15 @@ impl AppData {
         if due && self.song_has_plugin() {
             if self.ipc.plugin_tx.is_some() && !self.export_or_analysis_busy() {
                 self.cur.pipc.guard_pending_action = Some(action);
-                self.ui_ephemeral.status_message = FETCHING_PLUGIN_STATE.into();
+                self.ui_ephemeral.status_message = self.waiting_note(FETCHING_PLUGIN_STATE);
                 self.request_plugin_state_for_autosave();
+                self.refresh_answer_wait(std::time::Instant::now());
                 return;
             }
             // 取り直せない (host が居ない / 終了で止める書き出しの途中)。
             self.count_all_as_changed();
         }
-        self.withdraw_status(FETCHING_PLUGIN_STATE);
+        self.end_waiting_note(FETCHING_PLUGIN_STATE);
         if self.refuse_hold_over_without_settings() {
             self.request_guarded_action(action);
         } else {
