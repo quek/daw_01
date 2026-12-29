@@ -36,7 +36,7 @@
 use std::sync::Arc;
 
 use common::mod_graph::{
-    LaneSlot, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, Reseed, SlotHead, TempoSource, TickCtx,
+    LaneSlot, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, PlanLane, Reseed, SlotHead, TempoSource, TickCtx,
 };
 use common::song_index::SongIndex;
 
@@ -475,11 +475,11 @@ impl ModTickRunner {
             }
         }
 
-        // 表は曲の位置だけで決まる位相。それで鳴っていない間は、続きのまま進む (次のシークから使う)。
+        // 表は曲の位置だけで決まる位相。それで鳴っていないソースは、続きのまま進む (次のシークから使う)。
         if std::mem::take(&mut self.table_arrived)
             && self.plan.needs_table()
-            && self.follows_the_arrangement(song, index, rows, inputs.recording_lanes)
         {
+            self.detach_from_table(song, index, rows, inputs.recording_lanes);
             let next = self.first_tick + self.marks.len() as i64;
             common::mod_graph::locate(
                 &self.plan,
@@ -489,7 +489,7 @@ impl ModTickRunner {
                 index,
                 sample_rate,
                 next,
-                Reseed::KeepAudio,
+                Reseed::Keep,
             );
         }
 
@@ -527,15 +527,17 @@ impl ModTickRunner {
         self.build_spans(frames, MOD_TICK_FRAMES - rem);
     }
 
-    /// 速さや深さのレーンが、この buffer でどれもアレンジの線のとおりに鳴っているか (セルも、録音中のつまみも無い)。
-    fn follows_the_arrangement(&self, song: &Song, index: &SongIndex, rows: &RowSourceTable, recording: Option<&RecordingLanes>) -> bool {
-        self.plan.lanes.iter().all(|l| {
-            let Some(at) = index.store_at(l.owner) else { return true };
-            let Some(view) = index.store(song, at).enabled_lane(&l.target) else { return true };
+    /// 速さや深さのレーンが、この buffer でアレンジの線のとおりに鳴っていない (セル・停止中の行・録音中のつまみ) ソースに印を付ける。
+    fn detach_from_table(&mut self, song: &Song, index: &SongIndex, rows: &RowSourceTable, recording: Option<&RecordingLanes>) {
+        let off = |l: &PlanLane| {
+            let Some(at) = index.store_at(l.owner) else { return false };
+            let Some(view) = index.store(song, at).enabled_lane(&l.target) else { return false };
             let row = rows.store_rows(at).lane(view.pos);
-            [phase_at_frame(row, 0), row.tail] == [RowPhase::Arranger; 2]
-                && !recording.is_some_and(|lanes| is_recording(lanes, l.owner, &l.target))
-        })
+            [phase_at_frame(row, 0), row.tail] != [RowPhase::Arranger; 2]
+                || recording.is_some_and(|lanes| is_recording(lanes, l.owner, &l.target))
+        };
+        let tempo = index.song_store(song).routings_for(&AutomationTarget::SongTempo);
+        self.rt.detach(&self.plan, off, tempo.iter());
     }
 
     /// 1 刻み評価して行を積む。
@@ -1141,23 +1143,35 @@ mod tests {
         }
     }
 
-    /// 起点を変えたソースは、引き継がずにその起点から始まる。
+    /// 起点か拍の長さを変えたソースは、引き継がずに張り直したのと同じ所から始まる。Hz だけを変えたなら、続きから進む。
     #[test]
-    fn 起点を変えたlfoは新しい起点から始まる() {
+    fn 起点か拍の長さを変えたlfoだけが張り直される() {
+        use common::model::{ModRate, ModRateMode, RetriggerMode};
         let song = note_driven_song();
-        let mut moved = song.clone();
-        retrigger(&mut moved.mod_sources[0], common::model::RetriggerMode::FromBeat { anchor_beat: 0.3 });
-        let run = |swap: bool| {
+        let rate = |song: &mut Song, rate: ModRate| {
+            let common::model::ModSourceKind::Lfo(c) = &mut song.mod_sources[0].kind else { panic!("LFO") };
+            c.rate = rate;
+        };
+        // 戻り値 = (差し替える前の最後の値, 差し替えた後の 1 buffer)。
+        let run = |to: &Song, swap: bool| {
             let mut r = runner(&song, &SongIndex::build(&song));
-            run_on(&mut r, &song, 0..40, 960, |_, _| {});
-            r.install(ModPlanDelivery::new(plan_of(&moved, 2)), 38_400);
+            let last = run_on(&mut r, &song, 0..40, 960, |_, _| {})[79 * 960 - 1];
+            r.install(ModPlanDelivery::new(plan_of(to, 2)), 38_400);
             if !swap {
                 r.request_locate();
             }
-            let frames = 960;
-            run_on(&mut r, &moved, 40..41, frames, |_, _| {})[..frames as usize].to_vec()
+            (last, run_on(&mut r, to, 40..41, 960, |_, _| {})[..960].to_vec())
         };
-        assert_same(&run(false), &run(true));
+        let (mut moved, mut half, mut fast) = (song.clone(), song.clone(), song.clone());
+        retrigger(&mut moved.mod_sources[0], RetriggerMode::FromBeat { anchor_beat: 0.3 });
+        rate(&mut half, ModRate { mode: ModRateMode::Sync, numerator: 1, denominator: 2, hz: 2.0 });
+        rate(&mut fast, ModRate { mode: ModRateMode::Free, numerator: 1, denominator: 4, hz: 5.0 });
+        for to in [&moved, &half] {
+            assert_same(&run(to, false).1, &run(to, true).1);
+        }
+        let ((last, next), (_, seeded)) = (run(&fast, true), run(&fast, false));
+        assert!((next[0] - last).abs() < 1e-2, "続き: {last} → {}", next[0]);
+        assert!((seeded[0] - last).abs() > 0.1, "前提: 張り直すと跳ぶ ({last} → {})", seeded[0]);
     }
 
     /// 前の計画の位相表が残っていても、位相表に載る LFO が無い計画のシークには使わない。
@@ -1347,14 +1361,13 @@ mod tests {
         }
     }
 
-    /// セルが速さのレーンを鳴らしている間に位相表が届いても、アレンジの線の位相へは跳ばない。
+    /// セルが速さのレーンを鳴らしている間に位相表が届いても、その LFO はアレンジの線の位相へ跳ばない。レーンに関わらない
+    /// LFO は表に合う。
     #[test]
-    fn 位相表が届いてもセルで動くlfoは跳ばない() {
-        let mut song = Song {
-            tracks: vec![Track { id: 1, ..Default::default() }],
-            mod_sources: vec![lfo(1, 1, 2.0)],
-            ..Default::default()
-        };
+    fn 位相表が届いてもセルで動くlfoだけは跳ばない() {
+        let mut song = note_driven_song();
+        // LFO 1 はセルだけが、LFO 2 は LFO 3 だけが動かす。
+        song.tracks[0].mod_routings.retain(|r| r.source_id == 3);
         let mut lane = AutomationLane::new(AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 2.0);
         let scene_id = song.push_scene();
         let clip = curve_clip(&mut song, 1, 4.0, &[(0.0, 5.0)]);
@@ -1363,25 +1376,38 @@ mod tests {
         song.push_lane(1, lane);
         song.enforce_edit_invariants();
         let index = SongIndex::build(&song);
-        let run = |arrives: bool| {
+        // 表が `arrives` で届く (無ければ初めからある) ときの、LFO 1 と 2 の値。
+        let run = |arrives: Option<u64>| {
             let (mut r, mut launcher) = (runner(&song, &index), LauncherRuntime::for_song(&song));
             assert!(r.plan.needs_table(), "前提: 位相表に載る");
-            let mut out = Vec::new();
-            for at in (0..30_u64).map(|b| b * 700) {
-                if arrives && at == 10_500 {
-                    let table = r.table.clone();
-                    r.set_table(table);
+            let mut table = r.table.clone();
+            if arrives.is_some() {
+                r.set_table(None);
+            }
+            r.locate(&song, &index, 70_000, 70_000.0 / f64::from(SR) * 2.0, SR);
+            let mut out = [const { Vec::new() }; 2];
+            for at in (100..130_u64).map(|b| b * 700) {
+                if arrives == Some(at) {
+                    r.set_table(table.take());
                 }
                 let head = r.mark_at(at, SR).expect("続きの位置");
                 #[allow(clippy::cast_possible_truncation)]
                 let span = BufferSpan::new(head.beat, head.bpm as f32, SR, 700);
                 let rows = launcher.update(&song, &index, span, LaunchQuantize::Off, true);
                 r.run_buffer(&song, &index, rows, at, 700, SR, TickInputs::default());
-                out.extend((0..700).map(|f| r.plane().scalar_at_frame(1, f)));
+                for (out, id) in out.iter_mut().zip([1, 2]) {
+                    out.extend((0..700).map(|f| r.plane().scalar_at_frame(id, f)));
+                }
             }
             out
         };
-        assert_same(&run(false), &run(true));
+        let ([by_cell, tabled], [_, seeded]) = (run(None), run(Some(u64::MAX)));
+        let [kept, joined] = run(Some(80_500));
+        assert_same(&by_cell, &kept);
+        // 届いた buffer の頭の刻みは、もう前の buffer が評価してある。
+        let after = 10_500 + 128..;
+        assert_same(&tabled[after.clone()], &joined[after.clone()]);
+        assert!(tabled[after.clone()].iter().zip(&seeded[after]).any(|(a, b)| (a - b).abs() > 0.05), "前提: 表が無いとずれる");
     }
 
     /// 区間割りは buffer 頭が刻みの途中でも、以降の境界が絶対位置に揃う。

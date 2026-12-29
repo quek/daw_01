@@ -12,7 +12,7 @@ use common::model::{
     AutomationLane, AutomationTarget, LaunchSettings, ModRouting, Polarity, RowPlayback, SessionAutomationClip,
     TrackBuiltinParam,
 };
-use common::protocol::AudioCommand;
+use common::protocol::{AudioCommand, CellPress};
 use common::worker_bridge::WorkerBridgeHandle;
 
 mod bypass;
@@ -549,7 +549,8 @@ fn transport_acts() -> [(&'static str, Act); 7] {
         p.shared.playback.store(cmd as u8, Ordering::Release);
     }
     fn cell(p: &mut Player, lane_id: u32, pressed: bool) {
-        (p.send)(AudioCommand::LaunchCell { project: KEY, track_id: 3, lane_id, clip_id: 2, pressed, immediate: true });
+        let press = if pressed { CellPress::Fire } else { CellPress::Release };
+        (p.send)(AudioCommand::LaunchCell { project: KEY, track_id: 3, lane_id, clip_id: 2, press, immediate: true });
     }
     [
         ("通し", |_, _, _| {}),
