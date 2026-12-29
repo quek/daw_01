@@ -22,10 +22,10 @@ pub(super) enum Zone {
     GlobalStop,
     /// 見出し行の返す列 (= 全行をアレンジへ)。
     GlobalReturn,
-    /// シーン見出しの ▶。
-    SceneLaunch(u32),
+    /// シーン見出しの ▶ (実体の無い列は `scene_id == 0`)。
+    SceneLaunch { scene_id: u32, index: u32 },
     /// シーン見出しの本体 (ドラッグで並べ替え / アレンジへ置く)。
-    SceneBody { scene_id: u32, index: u32 },
+    SceneBody { scene_id: u32 },
     /// 行の停止列。
     RowStop(ArrangementRowKey),
     /// 行の返す列。
@@ -89,11 +89,8 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
             w: (l.col_w - 2.0).max(2.0),
             h: (l.scene_head.h - 2.0).max(2.0),
         };
-        let btn = layout::head_launch_button_rect(Rect {
-            x: head_cell.x + 3.0,
-            w: (head_cell.w - 3.0).max(2.0),
-            ..head_cell
-        });
+        #[allow(clippy::cast_possible_truncation)]
+        let index = i as u32;
         // **押せる場所は列の実体の有無で変わらない** — プレースホルダ列も実体のある
         // 列と見た目がほぼ同じ (名前も ▶ も出る) ので、当たり判定だけ違うと
         // 「同じに見えるのに押した結果が違う」になる。
@@ -101,16 +98,15 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
         // 以前はプレースホルダの本体ぜんぶを `SceneLaunch(0)` (= 全行停止) に倒して
         // いた。列の空き部分をクリックしただけで全行が止まり、しかも `launch_scene` が
         // transport を回すので「止めるつもりで再生が始まる」という形で出ていた。
-        if btn.contains(x, y) {
-            return Some(Zone::SceneLaunch(scene_id));
+        if scene_head::launch_rect(head_cell).contains(x, y) {
+            return Some(Zone::SceneLaunch { scene_id, index });
         }
         if scene_id == 0 {
             // 実体の無い列は並び順も id も持たないので、掴めず選べない。
             // 列を足したいときは右クリックメニュー (「シーンを追加」) が担う。
             return None;
         }
-        #[allow(clippy::cast_possible_truncation)]
-        return Some(Zone::SceneBody { scene_id, index: i as u32 });
+        return Some(Zone::SceneBody { scene_id });
     }
     let row = layout::row_at_y(f, y)?;
     // マスター行はクリップを持たないので、停止 / 返す / セルのどれも押せない
@@ -157,6 +153,7 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
 /// press 振り分け本体。`claim.splitter` を立てたフレームは、以降の
 /// clip / ruler / header / automation 分岐が丸ごと止まる (既存のゲートをそのまま使う)。
 pub(crate) fn dispatch(
+    app: &AppData,
     ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
     hit: &PressHit,
@@ -168,7 +165,7 @@ pub(crate) fn dispatch(
     // (`Ui::pointer_blocked_by_modal_popup`)。メニューはポインタ位置から下へ開くので、
     // 項目は必ず anchor の外 = 帯の下の行のセルに重なる。ガードが無いと「削除」を
     // 選んだだけで無関係なセルが発火し (`ensure_transport_rolling` で再生まで始まる)、
-    // ▶ の外なら `cell_drag` が起動して選択がそのセルに置き換わる。
+    // ▶ の外なら掴み ([`carry`]) が起動して選択がそのセルに置き換わる。
     // アレンジ側の同種の口 (`press_lanes::range_zone` / `press_header::dispatch` /
     // `release.rs` のクリップ短クリック) と同じガード。
     if claim.splitter || ui.has_open_popups() {
@@ -177,13 +174,12 @@ pub(crate) fn dispatch(
     let Some(zone) = zone_at(f, hit.px, hit.py) else {
         return;
     };
-    let (px, py) = (hit.px, hit.py);
+    let px = hit.px;
     let ctrl = hit.ctrl;
     let shift = hit.shift;
     let alt = f.pointer.modifiers.alt;
     let pane_w = f.launcher.pane.w;
     let col_w = f.launcher.col_w;
-    let selected = selected_cells(f);
     let state: &mut ArrangementState = ui.widget_state(f.wid);
     let s = &mut state.launcher;
     match zone {
@@ -221,21 +217,13 @@ pub(crate) fn dispatch(
             s.pending_intents.push(LauncherIntent::SwitchRowToArranger(row));
             claim.session = true;
         }
-        Zone::SceneLaunch(scene_id) => {
+        Zone::SceneLaunch { scene_id, index } => {
             s.pending_intents.push(LauncherIntent::LaunchScene { scene_id, immediate: alt });
-            s.held_button = Some(LauncherButton::Scene(scene_id));
+            s.held_button = Some(LauncherButton::Scene(index));
             claim.session = true;
         }
-        Zone::SceneBody { scene_id, index } => {
-            s.scene_drag = Some(SceneDragSession {
-                scene_id,
-                anchor_index: index,
-                anchor_mouse: (px, py),
-                last_mouse: (px, py),
-                last_ctrl: ctrl,
-                last_shift: shift,
-                last_alt: alt,
-            });
+        Zone::SceneBody { scene_id } => {
+            carry::grab_scene(app, ui, f.wid, LauncherPane::Band, scene_id);
             claim.session = true;
         }
         Zone::CellLaunch(cell) => {
@@ -266,67 +254,29 @@ pub(crate) fn dispatch(
             claim.session = true;
         }
         Zone::CellBody(cell) => {
-            // 掴んだセルが選択に含まれていれば選択全部を運ぶ (クリップの drag と同 idiom)。
-            let cells = if selected.contains(&cell) { selected } else { vec![cell] };
-            s.cell_drag = Some(CellDragSession {
-                primary: cell,
-                cells,
-                anchor_mouse: (px, py),
-                last_mouse: (px, py),
-                last_ctrl: ctrl,
-                last_shift: shift,
-                last_alt: alt,
-            });
+            let size = ((col_w - 2.0).max(8.0), f.view.track_row_h.max(8.0) - 4.0);
+            let grab = carry::Grab { owner: f.wid, pane: LauncherPane::Band, primary: cell, cells: grab_set(f, cell), size };
+            carry::grab(app, ui, grab);
             claim.session = true;
         }
     }
 }
 
-/// いま選択されているセル (このフレームの格子の上に居るものだけ)。
-///
-/// 照合先は **帯が自分で運んできた集合** ([`LauncherView::selected`]) 1 本
-/// (`draw::is_cell_selected` と同じ)。
-///
-/// **走査順は (行の表示順, 列の表示 index) で決定的**。`LauncherView::rows` と
-/// `LauncherRowView::cells` はどちらも `HashMap` なので、そこを走査順にすると
-/// 運ぶセルの並びがフレームごとに変わる。この並びは `CellDragSession::cells` を通って
-/// handler の `MoveCells` にそのまま渡り、**同じ行 / 列を通過する移動の適用順**を決める
-/// ので、非決定だと「同じ操作なのにセルが消えたり残ったりする」形で出る。
-/// 行を `f.rows` から引くので、畳んだグループの子など**このフレームの格子に居ない行**は
-/// 自然に落ちる (どのみち `release::row_index` が `None` にして運べない)。
-fn selected_cells(f: &ArrangementFrame<'_>) -> Vec<LauncherCellKey> {
-    let mut out = Vec::new();
-    for row in &f.rows {
-        let Some(view) = f.launcher_view.rows.get(&row.key) else {
-            continue;
-        };
-        for (index, scene) in f.launcher_view.scenes.iter().enumerate() {
-            let Some(cell) = view.cells.get(&scene.id) else {
-                continue;
-            };
-            #[allow(clippy::cast_possible_truncation)]
-            let key = LauncherCellKey {
-                row: row.key,
-                scene_index: index as u32,
-                scene_id: scene.id,
-                clip_id: cell.clip_id,
-            };
-            let hit = key.model_key().is_some_and(|k| f.launcher_view.selected.contains(&k));
-            if hit {
-                out.push(key);
-            }
-        }
-    }
-    out
+/// 帯で `cell` を掴んだときに運ぶセル ([`carry::grab_set`])。
+fn grab_set(f: &ArrangementFrame<'_>, cell: LauncherCellKey) -> Vec<LauncherCellKey> {
+    let view = f.launcher_view;
+    let clip_at = |row, scene_id| Some(view.rows.get(&row)?.cells.get(&scene_id)?.clip_id);
+    carry::grab_set(cell, f.rows.iter().map(|r| r.key), &view.scenes, clip_at, |k| view.selected.contains(&k))
 }
 
 /// 帯のカーソル形状。`cursor::apply` の **後**に呼び、帯の上にいるときと、帯のものをドラッグしている間だけ
 /// 上書きする (アレンジ側の判定を壊さない)。
 pub(crate) fn cursor(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
-    let (resizing, carrying) = {
+    let carrying = carry::current(ui).is_some() || carry::current_scene(ui).is_some();
+    let resizing = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         let s = &state.launcher;
-        (s.pane_width_drag.is_some() || s.col_width_drag.is_some(), s.carrying())
+        s.pane_width_drag.is_some() || s.col_width_drag.is_some()
     };
     if resizing {
         ui.set_cursor(CursorIcon::EwResize);

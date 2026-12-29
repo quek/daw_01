@@ -219,6 +219,10 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         }
         (state.edge_scroll_press, arrangement_edge_scroll_axes(state))
     };
+    // クリップを Mixer の上へ運び出している間は、裏で行を送らない。
+    if axes.is_some() && pointer.pos.is_some_and(|p| launcher::carry::is_over_mixer(ui, p)) && carries_clips(ui, f) {
+        return;
+    }
     let cfg = daw_ui_core::widgets::edge_scroll::EdgeScrollCfg::default();
     let (dx, dy) = if xfer_drag {
         daw_ui_core::widgets::edge_scroll::edge_scroll_delta(pointer.pos, f.lanes, cfg, true, true)
@@ -275,6 +279,12 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         }
         ui.request_redraw();
     }
+}
+
+/// クリップの Move ドラッグの途中か (Mixer の格子へ落とせるもの)。
+fn carries_clips(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> bool {
+    let state: &mut ArrangementState = ui.widget_state(f.wid);
+    launcher::clip_carry::ClipCarry::of(state.clip_drag.as_ref(), state.automation_clip_drag.as_ref()).is_some()
 }
 
 /// arrangement の active drag session について edge auto-scroll の有効軸

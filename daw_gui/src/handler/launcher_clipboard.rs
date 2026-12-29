@@ -21,6 +21,7 @@ use common::model::{AutomationClipKey, ClipKey};
 use super::automation_clips::LaneScales;
 use crate::event_launcher::{LauncherCellKey, LauncherRow};
 use crate::state::{AppData, LauncherFocus};
+use super::launcher_carry::CarryInto;
 
 impl AppData {
     /// 選択中のセルを clipboard envelope (JSON) にする。
@@ -115,6 +116,13 @@ impl AppData {
         let media = &imported;
         let mut made: Vec<LauncherCellKey> = Vec::new();
         let scales = self.lane_scales(rows.iter().copied().filter_map(LauncherRow::lane_key));
+        // 置けない分は、シーンを実体化する前に外す (後で外すと、貼れていないのにシーンだけ増え、undo もできない —
+        // `edit_song_checked` は snapshot を捨てるだけで巻き戻さない)。
+        let placed: Vec<(LauncherRow, &LauncherCellCopy)> = cells
+            .iter()
+            .filter_map(|cc| Some((*rows.get(base_row + cc.row_offset as usize)?, cc)))
+            .filter(|(row, cc)| self.can_put_copy(cc.is_lane(), *row, CarryInto::Cells))
+            .collect();
         self.edit_song_checked(|song| {
             // 別プロジェクトからなら媒体を先に取り込む (content の source_id を張り替える)。
             let media_remap = if same_project {
@@ -126,30 +134,7 @@ impl AppData {
                 common::model::ContentId,
                 common::model::ContentId,
             > = std::collections::HashMap::new();
-            for cc in &cells {
-                let Some(row) = rows.get(base_row + cc.row_offset as usize).copied() else {
-                    continue;
-                };
-                // 種別が合わない (MIDI セル → オートメーションレーン行) 組み合わせは
-                // **列を実体化する前**に弾く。後で弾くと、貼れなかったのに列だけが
-                // 増えた状態が残る (`edit_song_checked` は snapshot を捨てるだけで
-                // 編集を巻き戻さない)。
-                let compatible = matches!(
-                    (&cc.cell, row),
-                    (LauncherCellPayload::Track(_), LauncherRow::Track(_))
-                        | (LauncherCellPayload::Lane(_), LauncherRow::Lane(_))
-                );
-                if !compatible {
-                    continue;
-                }
-                // **行がセルを持てるかも列を実体化する前に確かめる。** 後で失敗すると
-                // 「貼れていないのに列だけ増え、undo もできない」状態が残る
-                // (`edit_song_checked` は snapshot を捨てるだけで巻き戻さない)。
-                if !crate::handler::launcher_cells::row_accepts_cells(song, row)
-                    || row.lane_key().is_some_and(|lane| !scales.contains_key(&lane))
-                {
-                    continue;
-                }
+            for &(row, cc) in &placed {
                 let scene_id = song.ensure_scene_at(dest.scene_index + cc.scene_offset as usize);
                 let ctx = PasteCtx {
                     same_project,
@@ -183,6 +168,21 @@ struct PasteCtx<'a> {
     scales: &'a LaneScales,
 }
 
+/// 貼るセルのローンチ設定。`Jump` の飛び先は、同じ曲に残っているシーンのときだけ引き継ぐ (シーンの id は曲ごとの番号なので、
+/// 別の曲では無関係なシーンを指す)。
+fn pasted_launch(song: &common::model::Song, launch: &common::model::LaunchSettings, same_project: bool) -> common::model::LaunchSettings {
+    use common::model::FollowActionKind;
+    let mut launch = launch.clone();
+    for kind in [&mut launch.follow.a, &mut launch.follow.b] {
+        if let FollowActionKind::Jump { scene_id } = *kind
+            && !(same_project && song.scene_index(scene_id).is_some())
+        {
+            *kind = FollowActionKind::NoAction;
+        }
+    }
+    launch
+}
+
 /// セル 1 つを貼る。行の種別と payload の種別が食い違うときは置かない
 /// (MIDI セルをオートメーションレーン行へ貼っても意味が無い)。
 fn paste_one(
@@ -210,24 +210,26 @@ fn paste_one(
                     id
                 }
             };
+            let launch = pasted_launch(song, &cc.launch, same_project);
             let track = song.track_by_id_mut(track_id)?;
             let id = track.alloc_clip_id();
             track.put_session_clip(common::model::SessionClip {
                 scene_id,
                 clip: Clip { id, ..c.to_clip(0.0, content_id, same_project) },
-                launch: cc.launch.clone(),
+                launch,
             });
             Some(LauncherCellKey::Track(common::model::ClipKey { track_id, clip_id: id }))
         }
         (LauncherCellPayload::Lane(a), LauncherRow::Lane(lk)) => {
             // 値は対象に依るので **常に独立採番** (`paste_automation_clips_at` と同じ方針)。
             let content_id = a.add_content(song, *scales.get(&lk)?);
+            let launch = pasted_launch(song, &cc.launch, same_project);
             let lane = song.automation_lane_by_key_mut(lk.track, lk.lane)?;
             let id = lane.alloc_clip_id();
             lane.put_session_clip(common::model::SessionAutomationClip {
                 scene_id,
                 clip: AutomationClip { id, ..a.to_clip(0.0, content_id) },
-                launch: cc.launch.clone(),
+                launch,
             });
             Some(LauncherCellKey::Lane(common::model::AutomationClipKey {
                 track: lk.track,

@@ -112,6 +112,8 @@ pub(super) struct BlockSlot {
     pub(super) past_end: bool,
     pub(super) flush_notes: bool,
     pub(super) clear_ledger: bool,
+    /// シークして最初のブロック: 前の位置で鳴りかけのクリックを捨ててから出す。
+    pub(super) drop_click: bool,
     /// 巻き戻しの前に残した、最後の 1 回のブロック。
     pub(super) last: bool,
     /// 頭の時点の、fade-out の `(進んだ frames, 長さ)`。
@@ -162,6 +164,7 @@ impl BlockSlot {
             past_end: false,
             flush_notes: false,
             clear_ledger: false,
+            drop_click: false,
             last: false,
             fade_out: None,
             fade_in: false,

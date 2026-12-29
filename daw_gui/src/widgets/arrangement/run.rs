@@ -20,6 +20,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // 入力ビューは `arrangement()` のスタックに置いたまま、 `frame` がそこから借りる。
     let built = view_build::build(app, area);
     let f = frame::build(&built, area, ui);
+    launcher::carry::begin_frame(app, ui);
     let mut response = ArrangementResponse {
         ruler_rect: f.ruler,
         arranger_rect: f.arranger_rect,
@@ -29,7 +30,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // 1. レイアウトを app にミラー (auto-fit / 縦ズーム用)。
     frame::mirror_layout(app, ui, &f, &mut response);
     // 2. press 振り分け (splitter → clip → arranger → ruler → header → automation)。
-    press::dispatch(ui, &f);
+    press::dispatch(app, ui, &f);
     // 2b. ボタンを押したまま Esc / 離したのを見られなかった → 生きている drag session を全部捨てる (r.md #127)。
     cancel::dispatch(ui, &f);
     // 2c. `docs/plan_project_tabs.md` §5.6: タブ帯の上に留まる / Ctrl+Tab → 運んでいる
@@ -42,7 +43,8 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     drag::advance(ui, &f);
     launcher::drag::advance(ui, &f);
     // 4. session の overlay 用スナップショットと release take。
-    let (live, mut released) = sessions::take(ui, app, &f);
+    let (mut live, mut released) = sessions::take(ui, app, &f);
+    let clips = launcher::drag::offer_clips(ui, &f, &mut live, &released);
     let launcher_sessions = launcher::drag::take(ui, &f);
     let overlays = sessions::overlays(app, &f, &live, &released);
     // 5. hover 判定 → cursor 決定 (cursor は hover が書いた response を読む)。
@@ -51,13 +53,12 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // ランチャーから運んでいるもの (止めないと、狙った拍がポインタの下から流れていく)。
     response.follow_paused_by_drag = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
-        drag::arrangement_edge_scroll_axes(state).is_some() || state.launcher.carrying()
+        drag::arrangement_edge_scroll_axes(state).is_some() || launcher_sessions.live_scene_drag.is_some() || launcher_sessions.live_cell_drag.is_some()
     };
     response.xfer_drag_active = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         state.clip_drag.as_ref().is_some_and(|d| d.kind == ClipDragKind::Move)
             || state.track_reorder.is_some()
-            || state.launcher.cell_drag.is_some()
     };
     cursor::apply(ui, &f, &live, &response);
     launcher::press::cursor(ui, &f);
@@ -67,7 +68,8 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     camera_lane::run(ui, app, &f);
     // 6. heavy 描画 → release commit → track header 描画 (この 3 つの順が z 順)。
     render::dispatch(ui, app, &f, &overlays, &response);
-    release::commit_releases(ui, &f, &mut response, released);
+    launcher::release::take_clip_drop(app, ui, &f, &mut released, &mut response);
+    release::commit_releases(app, ui, &f, &mut response, released);
     let clicks = header::draw_rows(ui, &f, &live, &mut response);
     header::commit_clicks(ui, &f, clicks, &mut response);
     // 6a. r.md #157: コードの帯の見出しのボタン・Arranger 帯の見出しの表示トグル・箱をレーンへ
@@ -81,8 +83,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
         app,
         &f,
         &launcher_sessions,
-        live.clip_drag.as_ref(),
-        live.automation_clip_drag.as_ref(),
+        clips.as_ref(),
         &mut response,
     );
     // 6b'. Launchpad の受け持ち範囲 (枠) と、枠が動いたときのスクロール (`docs/plan_midi_devices_launchpad.md` Q7)。
@@ -94,7 +95,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     disabled_rows::draw(ui, &f);
     // 6d. r.md #156: オーディオ入力を録音中の区間 (レーンのクリップの上に乗る)。
     rec_region::draw(ui, app, &f);
-    launcher::release::commit(ui, &f, launcher_sessions, &mut response);
+    launcher::release::commit(app, ui, &f, launcher_sessions, &mut response);
     // 7. caller 向け rect 群の収集。
     rects::collect(&f, &live, &mut response);
 

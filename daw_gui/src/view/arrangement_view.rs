@@ -370,17 +370,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         }
     }
 
-    // automation lane header の右クリックメニュー (track header の「色... / クリップ色を
-    // トラックに揃える」のレーン版)。widget は rect を返すだけ (track_header_rects と同 idiom)。
+    // automation lane header の右クリックメニュー。widget は rect を返すだけ (track_header_rects と同 idiom)。
     for (lane_key, rect) in &resp.automation_lane_header_rects {
-        let (lane_key, rect) = (*lane_key, *rect);
-        ui.context_menu_for(rect, &["色...", "クリップ色をレーンに揃える"], move |idx, ui| {
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| match idx {
-                0 => app.open_color_picker(ColorPickerTarget::AutomationLane(lane_key), rect),
-                1 => app.handle_event(AppEvent::ResetAutomationLaneClipColors { lane: lane_key }),
-                _ => {}
-            }));
-        });
+        crate::view::track_header_menu::lane_menu(ui, RenameSurface::Header, *lane_key, *rect);
     }
 
     device_drag_over_headers(app, ui, &resp);
@@ -448,12 +440,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         .or_else(|| ui.take_file_drop_in_rect(canvas_area))
         .and_then(|drop| file_drop_target(app, &resp, drop.position).map(|t| (drop, t)));
     if let Some((drop, target)) = file_drop {
-        // docs/plan_video.md P2: 同じ drop 内で audio file と video file が
-        // 混在する場合は extension で partition して個別 AppEvent を発火する。
-        // `import_video::looks_like_video` が `mp4 / mov / mkv / webm / m4v /
-        // avi` を判定 (= P2.7 wire)。 マッチしない path は従来通り Audio
-        // import パイプラインに流す (= `common::audio_decode` が WAV / AIFF /
-        // FLAC / MP3 / OGG / M4A をコンテンツ判定でデコード、 r.md #19)。
         // ドロップ X 位置 → beat。 import で生成する clip を「先頭 (playhead) では
         // なくドロップしたカーソル位置」 に置く。 hover-beat (下) と同じ pixel→beat
         // 変換 (canvas 左端基準) + 既存 snap 設定を適用。 header 上に落とした等で
@@ -464,59 +450,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                 + ((drop.position.0 - canvas_area.x) as f64 / zoom as f64);
             Some(arr_snap.snap_beat(raw.max(0.0), /* alt: */ false, zoom))
         };
-        // docs/plan_image_overlay.md P2 + r.md #66: 4-way partition (MIDI →
-        // video → image → audio). Audio is the fallback
-        // bucket (`common::audio_decode` handles WAV/AIFF/FLAC/MP3/OGG/M4A,
-        // r.md #19)。 audio が「残り全部」のバケツなので、 MIDI
-        // (`docs/plan_midi_import.md`) は その手前で拡張子判定して抜く
-        // (でないと .mid が audio decode に落ちて "Audio import 失敗" になる)。
-        let (midi_paths, non_midi_paths): (Vec<_>, Vec<_>) = drop
-            .paths
-            .into_iter()
-            .partition(|p| crate::midi_import::looks_like_midi(p));
-        let (video_paths, non_video_paths): (Vec<_>, Vec<_>) = non_midi_paths
-            .into_iter()
-            .partition(|p| crate::import_video::looks_like_video(p));
-        let (image_paths, audio_paths): (Vec<_>, Vec<_>) = non_video_paths
-            .into_iter()
-            .partition(|p| crate::import_image::is_supported_extension(p));
-
-        if !audio_paths.is_empty() {
-            let paths = audio_paths;
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::ImportAudio {
-                    paths,
-                    target,
-                    target_beat,
-                });
-            }));
-        }
-        if !video_paths.is_empty() {
-            let paths = video_paths;
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::ImportVideo { paths, target, target_beat });
-            }));
-        }
-        if !image_paths.is_empty() {
-            let paths = image_paths;
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::ImportImage {
-                    paths,
-                    target,
-                    target_beat,
-                });
-            }));
-        }
-        if !midi_paths.is_empty() {
-            let paths = midi_paths;
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::ImportMidi {
-                    paths,
-                    target,
-                    target_beat,
-                });
-            }));
-        }
+        crate::view::session_drop::import_files(ui, drop.paths, target, target_beat);
     }
     crate::view::capture_drop::take_capture_drops(app, ui, &resp, canvas_area, scroll_beat, zoom, &arr_snap);
 

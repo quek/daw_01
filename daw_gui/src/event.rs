@@ -546,6 +546,8 @@ pub enum AppEvent {
 
     // -------- Arrangement / clip operations -------------------------------
     SelectClip { target: ClipKey, additive: bool },
+    /// Shift+クリック: 起点 (`SelectionState::range_anchor`) から、ここまでを選ぶ。
+    SelectRangeTo(crate::state::RangeEnd),
     SetClipSelection(Vec<ClipKey>),
     /// 範囲選択を差し替える (`docs/plan_range_selection.md`)。 `lanes` が空なら選択解除。
     /// アレンジャーの範囲ドラッグ / 伸縮がこれを発火する。
@@ -1156,6 +1158,15 @@ pub enum AppEvent {
         /// drag&drop の drop X 位置から計算した beat (snap 済み)。 生成する
         /// clip をこの beat に置く (= ドロップしたカーソル位置に貼る)。 `None`
         /// なら handler 側で playhead にフォールバック (= dialog / File menu 経由)。
+        target_beat: Option<f64>,
+    },
+
+    /// ファイルを画面へ落とした (種類は混ざっていてよい)。1 つの並びとして数え、1 ファイルずつ次の場所へ置く
+    /// (`handler::import_files`)。
+    ImportFiles {
+        paths: Vec<PathBuf>,
+        target: ImportTrackTarget,
+        /// drop した拍 (snap 済み)。セル行きでは使わない。
         target_beat: Option<f64>,
     },
 
@@ -1812,6 +1823,7 @@ impl AppEvent {
 
             // ---- メディア読み込み ----
             // ファイルダイアログから選んだときも同じ読み込み (`handler::file_dialog`)。
+            E::ImportFiles { .. } => "ファイルを取り込む",
             E::ImportAudio { .. } | E::FileDialogResult { kind: FileDialogKind::ImportAudio, .. } => {
                 "オーディオ読み込み"
             }

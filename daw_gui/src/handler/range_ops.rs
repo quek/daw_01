@@ -98,6 +98,12 @@ fn carried_lanes(
     lanes
 }
 
+/// 範囲 `lanes` を `track_map` で動かすとき、`track` は (行ごと置けなくて) 元の所に残るか。範囲に入っていないトラックは残るとは
+/// 言わない (レーンだけを選んで動かせる)。
+fn stays_behind(lanes: &[LaneRef], track_map: &[(u32, u32)], track: u32) -> bool {
+    lanes.contains(&LaneRef::Track(track)) && track_map.iter().all(|(from, _)| *from != track)
+}
+
 /// トラック `tracks` とレーン `lanes` の `[a, b)` に、クリップが掛かっているか。無ければ範囲の編集は何も変えない。
 fn has_clips_in(
     song: &common::model::Song,
@@ -205,7 +211,12 @@ impl AppData {
             RangeEvent::Mute => self.apply_mute_time_selection(),
             RangeEvent::Nudge { delta_beats } => self.nudge_time_selection(delta_beats),
             RangeEvent::Duplicate { unique } => self.duplicate_time_selection(unique),
-            RangeEvent::Move { range, delta_beats, rows, mode } => self.move_range_to_rows(range, delta_beats, &rows, mode),
+            RangeEvent::Move { range, delta_beats, rows, mode, grabbed } => {
+                if let Some(key) = grabbed {
+                    self.cur.selection.range_anchor = Some(RangeEnd::Clip(key));
+                }
+                self.move_range_to_rows(range, delta_beats, &rows, mode);
+            }
         }
     }
 
@@ -281,22 +292,21 @@ impl AppData {
         self.move_time_range(sel.start_beat, sel.end_beat, delta_beats, &map);
     }
 
+    /// `[a, b)` × `track_map` の移動が、いま選んでいる範囲を動かすものなら、その範囲。選んでいないクリップを掴んだときは、拍が
+    /// たまたま同じでも `None`。
+    fn selection_moved_by(&self, (a, b): (f64, f64), track_map: &[(u32, u32)]) -> Option<&TimeSelection> {
+        let sel = self.cur.selection.time.as_ref().filter(|t| !is_note_range(t))?;
+        let selected = track_map.iter().all(|(from, _)| sel.has_lane(LaneRef::Track(*from)));
+        (selected && same_span((sel.start_beat, sel.end_beat), (a, b))).then_some(sel)
+    }
+
     /// いま選んでいる範囲が**まさに** `[a, b)` なら、そこに入っているオートメーション
     /// レーン行を返す。 行として明示的に選ばれているので、追従設定に依らず動く / 複製される。
-    fn range_automation_lanes(&self, a: f64, b: f64) -> Vec<common::model::AutomationLaneKey> {
-        self.cur.selection
-            .time
-            .as_ref()
-            .filter(|t| same_span((t.start_beat, t.end_beat), (a, b)))
-            .map_or_else(Vec::new, |t| {
-                t.lanes
-                    .iter()
-                    .filter_map(|l| match l {
-                        LaneRef::Automation(k) => Some(*k),
-                        _ => None,
-                    })
-                    .collect()
-            })
+    /// 残るトラック ([`stays_behind`]) のレーンは入らない。
+    fn range_automation_lanes(&self, (a, b): (f64, f64), track_map: &[(u32, u32)]) -> Vec<AutomationLaneKey> {
+        let Some(sel) = self.selection_moved_by((a, b), track_map) else { return Vec::new() };
+        let lane_key = |l: &LaneRef| if let LaneRef::Automation(k) = l { Some(*k) } else { None };
+        sel.lanes.iter().filter_map(lane_key).filter(|k| !stays_behind(&sel.lanes, track_map, k.track)).collect()
     }
 
     /// **範囲の中身を動かす唯一の口** (`docs/plan_range_selection.md` §6)。
@@ -328,12 +338,11 @@ impl AppData {
             return;
         }
         let follow = self.ui_prefs.automation_follows_clips;
-        let same_range = self.cur.selection.time.as_ref().filter(|t| !is_note_range(t)).is_some_and(|t| {
-            same_span((t.start_beat, t.end_beat), (a, b))
-        });
-        let auto_lanes = self.range_automation_lanes(a, b);
+        let same_range = self.selection_moved_by((a, b), track_map).is_some();
+        let auto_lanes = self.range_automation_lanes((a, b), track_map);
         let lanes = carried_lanes(self.cur.song_doc.song(), track_map, follow, auto_lanes);
         let sources: Vec<u32> = track_map.iter().map(|&(from, _)| from).collect();
+        let anchor = self.anchor_landing((a, b), delta, track_map);
         // 中身の無い範囲なら、動くのは範囲そのものだけ。
         let filled = has_clips_in(self.cur.song_doc.song(), (a, b), sources.iter().copied(), &lanes);
         let edit = |song: &mut common::model::Song| {
@@ -363,6 +372,13 @@ impl AppData {
             if let Some(sel) = self.cur.selection.time.as_mut() {
                 sel.start_beat += delta;
                 sel.end_beat += delta;
+                // 動かさなかったトラックの行は、範囲からも外す (残すと、動かしていない所を次の操作が触る)。
+                let was = sel.lanes.clone();
+                sel.lanes.retain(|lane| match lane {
+                    LaneRef::Track(id) => !stays_behind(&was, track_map, *id),
+                    LaneRef::Automation(key) => !stays_behind(&was, track_map, key.track),
+                    _ => true,
+                });
                 for lane in &mut sel.lanes {
                     if let LaneRef::Track(id) = lane
                         && let Some(&(_, to)) = track_map.iter().find(|(from, _)| from == id)
@@ -381,6 +397,7 @@ impl AppData {
             }
             self.set_time_selection(TimeSelection::new(a + delta, b + delta, lanes));
         }
+        self.anchor_at_landing(anchor);
     }
 
     /// 範囲の中身を**複製**して行き先へ置く (クリップヘッダの Ctrl+ドラッグ)。
@@ -401,7 +418,8 @@ impl AppData {
         }
         let delta = delta_beats.max(-a);
         let follow = self.ui_prefs.automation_follows_clips;
-        let auto_lanes = self.range_automation_lanes(a, b);
+        let anchor = self.anchor_landing((a, b), delta, track_map);
+        let auto_lanes = self.range_automation_lanes((a, b), track_map);
         let song = self.cur.song_doc.song();
         let lanes = carried_lanes(song, track_map, follow, auto_lanes.clone());
         if has_clips_in(song, (a, b), track_map.iter().map(|&(from, _)| from), &lanes) {
@@ -435,6 +453,7 @@ impl AppData {
             }
         }
         self.set_time_selection(TimeSelection::new(a + delta, b + delta, lanes));
+        self.anchor_at_landing(anchor);
     }
 
     /// 範囲がアクティブなときの Shift+←→ = **範囲の右端を伸縮**する
@@ -613,10 +632,7 @@ impl AppData {
             return;
         };
         let index_of = |row: &crate::widgets::arrangement::ArrangementRow| -> Option<usize> {
-            let lane = match row.key {
-                crate::widgets::arrangement::ArrangementRowKey::Track(id) => LaneRef::Track(id),
-                crate::widgets::arrangement::ArrangementRowKey::Lane(k) => LaneRef::Automation(k),
-            };
+            let lane = row.key.lane_ref();
             sel.lanes.iter().position(|l| *l == lane)
         };
         let included: Vec<usize> = rows
@@ -632,10 +648,7 @@ impl AppData {
         let Some(next) = next.filter(|i| *i < rows.len()) else {
             return;
         };
-        let lane = match rows[next].key {
-            crate::widgets::arrangement::ArrangementRowKey::Track(id) => LaneRef::Track(id),
-            crate::widgets::arrangement::ArrangementRowKey::Lane(k) => LaneRef::Automation(k),
-        };
+        let lane = rows[next].key.lane_ref();
         if !sel.lanes.contains(&lane) {
             sel.lanes.push(lane);
         }

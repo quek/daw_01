@@ -74,7 +74,9 @@ pub(crate) fn interactive_indicator(p: &Palette, bg: Color, hovered: bool, held:
     // インクを引き直すので、濃くしてもコントラストは保たれる。
     let extra = if held { p.scrim } else { p.scrim.with_alpha(p.scrim.a * 0.5) };
     let eff_bg = composite_over(extra, base.eff_bg);
-    Indicator { chip: base.chip, eff_bg, ink: p.adapt_on(eff_bg, p.ink_for(eff_bg)) }
+    // 2 枚を 1 枚にまとめた濃さ (同じ色の重ね塗り)。
+    let chip = p.scrim.with_alpha(1.0 - (1.0 - base.chip.a) * (1.0 - extra.a));
+    Indicator { chip, eff_bg, ink: p.adapt_on(eff_bg, p.ink_for(eff_bg)) }
 }
 
 /// セルのボタン (▶ / ■ / ●) の材料。**平常時はチップを敷かない** (`chip` は透明、
@@ -123,8 +125,6 @@ pub(crate) fn push_chip(hctx: &mut HeavyCtx<'_, '_, AppData>, btn: Rect, ind: In
     }
 }
 
-/// ▶ (発火)。`striped` でボタン矩形に斜線を重ねる = フォローアクションが設定されている印
-/// (Live と同じ視覚言語)。
 /// r.md #143: セルの ▶ の押せる範囲 ([`launch_hit_rect`]) に乗っている間、その範囲を薄く起こす
 /// (記号より広い範囲が押せることを見せる)。色は記号のインク (背景に対してコントラストが保証された色) を薄めたもの。
 pub(crate) fn push_launch_hover_wash(
@@ -139,6 +139,8 @@ pub(crate) fn push_launch_hover_wash(
     }
 }
 
+/// ▶ (発火)。`striped` でボタン矩形に斜線を重ねる = フォローアクションが設定されている印
+/// (Live と同じ視覚言語)。
 pub(crate) fn push_launch_glyph(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     btn: Rect,

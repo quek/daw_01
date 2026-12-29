@@ -26,7 +26,6 @@ pub(super) struct ArrangementFrame<'a> {
     pub view: ArrangementView,
     pub style: &'a ArrangementStyle,
     /// `Option` を落とさないこと — `commit_releases` が `Option<&ArrangementMasterRow>` で受ける。
-    pub master_row: Option<&'a ArrangementMasterRow>,
     pub selected_clips: &'a [ClipKey],
     /// 選択の SSoT (時間範囲)。`None` なら選択なし。
     pub time_selection: Option<&'a common::model::TimeSelection>,
@@ -94,6 +93,11 @@ pub(super) struct ArrangementFrame<'a> {
 }
 
 impl ArrangementFrame<'_> {
+    /// レーンの列 (上のルーラーなども含む全高)。シーンの見出しを落とせる所。
+    pub(super) fn lanes_column(&self) -> Rect {
+        Rect { y: self.rect.y, h: self.rect.h, ..self.lanes }
+    }
+
     /// 端のドラッグで縮められる下限 (拍): スナップの 1 目盛。スナップが切れていれば model の下限
     /// (`resize_clip` の clamp と同じ値)。`alt` は session の `last_alt`。
     ///
@@ -129,7 +133,6 @@ pub(super) fn build<'a>(
     let selected_automation_clips: &[AutomationClipKey] = &built.selected_automation_clips;
     let selected_automation_points: &[AutomationPointKey] = &built.selected_automation_points;
     let style: &ArrangementStyle = &built.style;
-    let master_row: Option<&ArrangementMasterRow> = Some(&built.master_row);
     let rect = area;
     let id = "arrangement";
     let wid = arrangement_state_id(built.project);
@@ -206,9 +209,7 @@ pub(super) fn build<'a>(
     // この Vec は変更しない (= 後段の clone source は `tracks` だが master 経路は別ロジック)。
     let mut visible_tracks: Vec<ArrangementTrack> =
         visible_indices.iter().map(|&i| tracks[i].clone()).collect();
-    if let Some(master) = master_row {
-        visible_tracks.insert(0, synthesize_master_track(master));
-    }
+    visible_tracks.insert(0, synthesize_master_track(&built.master_row));
     // M14 Phase 63n-1 (#028): visible track の prefix-sum row tops。 lane 0 個 (= 既存挙動)
     // では `tops[i] = lanes.y - track_top + i * track_row_h` と等価。 expand 中の lane 群が
     // ある track 以降は次 track 以降の row top が下にずれる (= 描画 / hit-test SSoT)。
@@ -227,7 +228,6 @@ pub(super) fn build<'a>(
         sections,
         view,
         style,
-        master_row,
         selected_clips,
         time_selection,
         selected_tracks,

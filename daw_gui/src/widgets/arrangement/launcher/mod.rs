@@ -29,6 +29,9 @@ use std::collections::{HashMap, HashSet};
 use common::model::{LauncherLayout, RowPlayback};
 
 use super::*;
+use crate::event_launcher::LauncherPane;
+use carry::CellDragSession;
+use scene_head::SceneDragSession;
 
 /// 未確定の矩形 (`Rect` は `Default` を持たない — 「原点にある 0x0」を暗黙の既定に
 /// させない設計なので、必要な側が明示する)。
@@ -36,6 +39,12 @@ pub(super) const ZERO_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 
 /// セルのビューの組み立て (Mixer の格子も使う)。
 pub(crate) mod build;
+/// セルを掴んで運ぶ session。帯と Mixer の格子で 1 つを共有する。
+pub(crate) mod carry;
+/// 掴んだセルを、別のタブと別のプロセスの窓へ持ち出す。
+pub(crate) mod carry_out;
+/// アレンジのクリップをセルへ運ぶ (Mixer の格子も使う)。
+pub(crate) mod clip_carry;
 /// セルの中身の写像と曲線。
 mod cell_curve;
 /// クリップのあるセルの描き方 (Mixer の格子も使う)。
@@ -52,6 +61,8 @@ pub(super) mod release;
 pub(super) mod reveal;
 pub(super) mod ring;
 pub(super) mod scene_drag;
+/// シーンの見出し (Mixer の格子も使う)。
+pub(crate) mod scene_head;
 pub(super) mod xfer;
 
 // 帯の幾何 / 標識のコントラスト / グループ展開の検査。**帯を畳んだら戻せない**
@@ -101,7 +112,7 @@ pub(crate) const MAX_COL_W: f32 = 400.0;
 /// 横スクロールで到達できる列の上限 (表示 index)。プレースホルダ列は無限に続くが、
 /// engine 側のフォローアクションが見る列数の上限 (`daw_audio` の `MAX_SCENES` = 512) と
 /// 揃えて、そこより先へは掴めないようにする。
-pub(super) const MAX_SCROLL_SCENES: f32 = 512.0;
+pub(crate) const MAX_SCROLL_SCENES: f32 = 512.0;
 
 /// 「両方」レイアウトが成立する最小の面幅 (px)。帯側は
 /// 「停止列 + 列 1 本 + 返す列 + つかみ代」で、アレンジ側にも同じ値を最低幅として要求する。
@@ -244,10 +255,23 @@ pub enum ArrangementClipRef {
     Lane(AutomationClipKey),
 }
 
+impl ArrangementClipRef {
+    /// クリップが居る行。
+    #[must_use]
+    pub fn row(self) -> ArrangementRowKey {
+        match self {
+            Self::Track(k) => ArrangementRowKey::Track(k.track_id),
+            Self::Lane(k) => ArrangementRowKey::Lane(k.lane_key()),
+        }
+    }
+}
+
 /// アレンジのクリップをセルへ落とした 1 件。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ClipToCellDrop {
     pub from: ArrangementClipRef,
+    /// 運ぶ区間 (曲の拍)。
+    pub span: (f64, f64),
     pub to_row: ArrangementRowKey,
     pub to_scene_index: u32,
 }
@@ -294,7 +318,7 @@ pub enum LauncherIntent {
     /// セル本体クリックによる選択。`additive` = `Ctrl`、`range` = `Shift`。
     SelectCell { cell: LauncherCellKey, additive: bool, range: bool },
     /// シーン見出しの本体を **短くクリック**した = 列 (シーン) の選択。
-    /// 動かせば並べ替え (`ReorderScene`) かアレンジへの drop (`DropSceneToArranger`) になるので、
+    /// 動かせば並べ替え (`ReorderScenes`) かアレンジへの drop (`DropSceneToArranger`) になるので、
     /// セル本体の drag → 選択への格下げと同じ修飾キー規約を通る。
     SelectScene { scene_id: u32, additive: bool, range: bool },
     /// 空セルのダブルクリック → 空クリップを作る。
@@ -310,7 +334,7 @@ pub enum LauncherIntent {
     /// セルをアレンジのレーンへ落とした。
     DropCellsToArranger { drops: Vec<CellToClipDrop>, mode: ClipCopyMode },
     /// シーン列を並べ替えた (`scene_id` を表示順 `to_index` へ)。
-    ReorderScene { scene_id: u32, to_index: u32 },
+    ReorderScenes { scene_ids: Vec<u32>, gap: u32 },
     /// シーンの見出しをアレンジへ落とした (列のセルを全部、それぞれの行の `to_start_beat` へ)。
     DropSceneToArranger { scene_id: u32, to_start_beat: f64, mode: ClipCopyMode },
 }
@@ -484,7 +508,7 @@ impl LauncherRowView {
 
 /// 1 列 (シーン) の描画情報。
 #[derive(Clone, Debug)]
-pub(super) struct LauncherSceneView {
+pub(crate) struct LauncherSceneView {
     pub id: u32,
     /// 表示名 (未命名は並び順の番号)。
     pub name: Arc<str>,
@@ -503,7 +527,7 @@ impl LauncherSceneView {
     ///
     /// `id == 0` が「まだ実体が無い」印。撃つと全行が停止になる (その列のセルは
     /// 定義上どれも空なので、`Q11` の「空セル = 停止」がそのまま効く)。
-    pub(super) fn placeholder(index: usize, color: Color) -> Self {
+    pub(crate) fn placeholder(index: usize, color: Color) -> Self {
         Self {
             id: 0,
             name: Arc::from(common::model::Scene::new(0).display_name(index)),
@@ -637,41 +661,11 @@ pub(super) struct ColWidthDragSession {
     pub last_emitted_w: f32,
 }
 
-/// シーン見出しを掴んだ drag (列の並べ替え / アレンジへの持ち出し、[`scene_drag`])。
-#[derive(Clone, Copy, Debug)]
-pub(super) struct SceneDragSession {
-    pub scene_id: u32,
-    /// drag 開始時の表示 index。
-    pub anchor_index: u32,
-    pub anchor_mouse: (f32, f32),
-    pub last_mouse: (f32, f32),
-    /// 修飾キー (セルの drag と同 idiom)。release フレームでは更新しない (`drag` module doc の race)。
-    pub last_ctrl: bool,
-    pub last_shift: bool,
-    pub last_alt: bool,
-}
-
-/// セルを掴んだ drag (ランチャー内の移動 / 複製 / アレンジへの持ち出し)。
-#[derive(Clone, Debug)]
-pub(super) struct CellDragSession {
-    /// 掴んだセル。
-    pub primary: LauncherCellKey,
-    /// 運ぶセル群 (掴んだセルが選択に含まれていれば選択全部、そうでなければ 1 つ)。
-    pub cells: Vec<LauncherCellKey>,
-    pub anchor_mouse: (f32, f32),
-    pub last_mouse: (f32, f32),
-    /// drag 中の最終 ctrl / shift (`ClipDragSession.last_ctrl` と同じ持ち回し方 —
-    /// release フレームで `pointer.modifiers` を生読みすると ModifiersChanged
-    /// 先行 race で修飾が落ちる)。
-    pub last_ctrl: bool,
-    pub last_shift: bool,
-    pub last_alt: bool,
-}
-
 /// 押している ▶。押している間の見た目に使う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LauncherButton {
     Cell(LauncherCellKey),
+    /// シーンの見出し (表示 index — 実体の無い列はどれも id が 0 なので、id では見分けられない)。
     Scene(u32),
 }
 
@@ -680,8 +674,6 @@ pub(super) enum LauncherButton {
 pub(crate) struct LauncherState {
     pub(super) pane_width_drag: Option<PaneWidthDragSession>,
     pub(super) col_width_drag: Option<ColWidthDragSession>,
-    pub(super) scene_drag: Option<SceneDragSession>,
-    pub(super) cell_drag: Option<CellDragSession>,
     /// 押しっぱなしのボタン。
     pub(super) held_button: Option<LauncherButton>,
     /// press / release が積んだ意図。`release::commit` が `ArrangementResponse` へ移す。
@@ -689,13 +681,6 @@ pub(crate) struct LauncherState {
     /// press ブロック中は `widget_state` を借りていて `push_edit` も `response` への
     /// 書き込みもできないので、いったんここへ貯める (`PressActions` と同じ理由)。
     pub(super) pending_intents: Vec<LauncherIntent>,
-}
-
-impl LauncherState {
-    /// 帯から何か (シーンの見出し / セル) を運んでいるか。
-    pub(super) fn carrying(&self) -> bool {
-        self.scene_drag.is_some() || self.cell_drag.is_some()
-    }
 }
 
 /// このフレームに生きている / 離した session (`LiveSessions` / `ReleasedSessions` と同 idiom)。
@@ -717,11 +702,13 @@ pub(super) struct LauncherSessions {
 ///
 /// **列 / 行の解き方は落とす側 (`view::launcher_bridge::cell_drop_target`) と同じ式**。
 /// 列は `floor((x - grid.x) / col_w + scroll)` の「セルの中」規則 — 並べ替え用の
-/// `scene_drag::drop_scene_index` (`(rel + 0.5).floor()` = 列と列の**境界**規則 + 既存列への clamp) を
+/// `scene_head::reorder_gap` (`(rel + 0.5).floor()` = 列と列の**境界**規則 + 既存列への clamp) を
 /// 使うと、セルの右半分で 1 列右にゴーストが出て、まだ実体の無い右の列には一生出ない
 /// (落とすと `ensure_scene_at` が実体化するので、**見えている位置と落ちる位置が食い違う**)。
 /// 行はセルを持てる行だけ (マスター行 / グループ行 / レーン行は落とす側が拒否する)。
-pub(super) fn xfer_slot_at(f: &ArrangementFrame<'_>, pos: (f32, f32)) -> Option<(ArrangementRowKey, u32)> {
+///
+/// 行の `None` = 最後の行より下の余白。
+pub(super) fn xfer_slot_at(f: &ArrangementFrame<'_>, pos: (f32, f32)) -> Option<(Option<ArrangementRowKey>, u32)> {
     if f.launcher.grid.w <= 0.0 || !f.launcher.grid.contains(pos.0, pos.1) {
         return None;
     }
@@ -735,6 +722,5 @@ pub(super) fn xfer_slot_at(f: &ArrangementFrame<'_>, pos: (f32, f32)) -> Option<
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let col = rel.floor() as u32;
-    let row = layout::row_at_y(f, pos.1)?.key;
-    Some((row, col))
+    Some((layout::row_at_y(f, pos.1).map(|r| r.key), col))
 }

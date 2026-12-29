@@ -17,6 +17,7 @@ use daw_ui_renderer::Rect;
 use crate::app::{AppData, AppEvent, ImportTrackTarget};
 use crate::state::{HeldPress, LauncherFocus, RenameSurface, RenameTarget};
 use crate::view::clip_menu::{self, ClipMenuTarget};
+use crate::view::session_drop::CellPoint;
 use crate::view::{mouse_hold, push_event};
 use crate::event_launcher::{
     ArrangementClipRef as EvClipRef, CellToArrangerDrop as EvCellToArranger,
@@ -73,6 +74,9 @@ pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arrangeme
         .hovered_cell
         .map(|k| LauncherFocus { row: row_of(k.row), scene_index: k.scene_index as usize });
     mirror_hover(app, ui, LauncherPane::Band, hover);
+    let on_head = !ui.has_open_popups()
+        && ui.hover_pos().is_some_and(|(x, y)| resp.launcher.scene_rects.iter().any(|(_, _, r)| r.contains(x, y)));
+    mirror_scene_hover(app, ui, LauncherPane::Band, on_head);
     let events: Vec<LauncherEvent> = resp.launcher.intents.iter().filter_map(convert).collect();
     let press = HeldPress::launch(app.pk(), &events);
     for ev in events {
@@ -91,8 +95,15 @@ pub(super) fn mirror_hover(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Launch
     }
 }
 
+/// 面 `pane` のシーンの見出しにポインタが乗っているかを `AppData` へ移す ([`mirror_hover`] と同じ)。
+pub(super) fn mirror_scene_hover(app: &AppData, ui: &mut Ui<'_, AppData>, pane: LauncherPane, on_head: bool) {
+    if on_head != app.cur.launcher.hover_scenes[pane as usize] {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.launcher.hover_scenes[pane as usize] = on_head));
+    }
+}
+
 /// intent 1 件を `LauncherEvent` へ。`None` = このフレームでは何もしない。
-fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
+pub(super) fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
     Some(match intent {
         LauncherIntent::Launch { cell, immediate } => match cell_of(*cell) {
             Some(c) => LauncherEvent::LaunchCell { cell: c, pressed: true, immediate: *immediate },
@@ -162,6 +173,7 @@ fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
                 .iter()
                 .map(|d| EvClipToCell {
                     from: clip_ref_of(d.from),
+                    span: d.span,
                     to_row: row_of(d.to_row),
                     to_scene_index: d.to_scene_index as usize,
                 })
@@ -194,10 +206,9 @@ fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
                 mode: drop_mode_of(*mode),
             }
         }
-        LauncherIntent::ReorderScene { scene_id, to_index } => LauncherEvent::MoveScene {
-            scene_id: *scene_id,
-            to_index: *to_index as usize,
-        },
+        LauncherIntent::ReorderScenes { scene_ids, gap } => {
+            LauncherEvent::MoveScenes { scene_ids: scene_ids.clone(), gap: *gap as usize }
+        }
     })
 }
 
@@ -223,54 +234,18 @@ pub(crate) fn cell_drop_target(
     resp: &ArrangementResponse,
     pos: (f32, f32),
 ) -> Option<ImportTrackTarget> {
-    let grid = resp.launcher.grid_rect;
-    if grid.w <= 0.0 || !grid.contains(pos.0, pos.1) {
-        // 停止列 / 返す列 / 見出し行 / つかみ代の上に落ちた。格子ではないので
-        // **セルにもアレンジにも置かない** (帯の上に落としたものがアレンジの
-        // 拍 0 へ飛ぶ方が事故が大きい)。
-        return None;
-    }
-    let (row, scene_index) = cell_slot_at(resp, pos)?;
-    // 行の境目はその位置に新しいトラック (アレンジのレーンと同じ判定、`view::track_gap`)。
-    if let Some((slot, _)) = crate::view::track_gap::launcher_gap_at(app, resp, pos.1) {
-        return Some(ImportTrackTarget::NewTrack { slot, scene_index: Some(scene_index) });
-    }
-    match row {
-        Some(ArrangementRowKey::Track(track_id)) => {
-            // グループ行 / マスター行はセルを持てない (置いても鳴らない)。
-            let row = LauncherRow::Track(track_id);
-            crate::handler::launcher_cells::row_accepts_cells(app.cur.song_doc.song(), row)
-                .then_some(ImportTrackTarget::LauncherCell { track_id, scene_index })
-        }
-        // オートメーションレーン行にはオーディオ / 画像 / MIDI を置けない。
-        Some(ArrangementRowKey::Lane(_)) => None,
-        None => Some(ImportTrackTarget::NewTrack {
-            slot: common::model::TrackSlot::Bottom,
-            scene_index: Some(scene_index),
-        }),
-    }
+    cell_point(app, resp, pos)?.import_target(app.cur.song_doc.song())
 }
 
-/// 帯の格子の上の点 → `(行, 列)`。行が `None` なら **行が 1 つも無い下の余白**
-/// (呼ぶ側が「一番下に新しいトラックを作る」を選ぶ)。格子の外 (停止列 / 返す列 /
-/// 見出し / つかみ代) は `None`。
+/// 帯の格子の上の点が指す行・シーン・トラックの境目。格子の外 (停止列 / 返す列 / 見出し / つかみ代) は `None`。
 ///
-/// 落とし先の解決 ([`cell_drop_target`]) と、別タブからの持ち込み
-/// (`view::capture_drop`) が **この 1 本**を共有する — 列の解き方 (セルの rect に
-/// 当たらない隙間でも列は決まる) と行の解き方 (`row_bands` = セルを置けない行も
-/// 含む y 帯) を 2 箇所に書くと、ゴーストと着地が静かに食い違う。
-pub(crate) fn cell_slot_at(
-    resp: &ArrangementResponse,
-    pos: (f32, f32),
-) -> Option<(Option<ArrangementRowKey>, u32)> {
+/// ファイルの落とし先 ([`cell_drop_target`]) と、別タブからの持ち込み (`view::capture_drop`) が **この 1 本**を共有する
+/// — 列の解き方 (セルの rect に当たらない隙間でも列は決まる) と行の解き方 (`row_bands` = セルを置けない行も含む y 帯) を
+/// 2 箇所に書くと、ゴーストと着地が静かに食い違う。
+pub(crate) fn cell_point(app: &AppData, resp: &ArrangementResponse, pos: (f32, f32)) -> Option<CellPoint> {
     let grid = resp.launcher.grid_rect;
-    if grid.w <= 0.0 || !grid.contains(pos.0, pos.1) {
-        return None;
-    }
-    // 列は**セルの rect に当たらなくても**解く (列と列の 2px の隙間、行が 1 つも
-    // 無い下の余白、行と行の隙間 — どこに落ちても列は決まる)。
     let col_w = resp.launcher.col_w;
-    if col_w <= 0.0 {
+    if grid.w <= 0.0 || col_w <= 0.0 || !grid.contains(pos.0, pos.1) {
         return None;
     }
     let rel = (pos.0 - grid.x) / col_w + resp.launcher.scroll_scene;
@@ -279,15 +254,9 @@ pub(crate) fn cell_slot_at(
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let scene_index = rel.floor() as u32;
-    // 行は「その y を含む行の帯」から引く。**行が 1 つも無い下の余白**のときだけ
-    // `None` (アレンジ側の `NEW_TRACK_BOTTOM` と同じ約束を、ランチャーの語彙で持つ)。
-    let row = resp
-        .launcher
-        .row_bands
-        .iter()
-        .find(|(_, r)| pos.1 >= r.y && pos.1 < r.y + r.h)
-        .map(|(k, _)| *k);
-    Some((row, scene_index))
+    let row = resp.launcher.row_bands.iter().find(|(_, r)| pos.1 >= r.y && pos.1 < r.y + r.h).map(|(k, _)| row_of(*k));
+    let gap = crate::view::track_gap::launcher_gap_at(app, resp, pos.1).map(|(slot, _)| slot);
+    Some(CellPoint { row, scene_index, gap })
 }
 
 /// 空セルの右クリックメニュー (トラック行)。
@@ -378,37 +347,40 @@ fn scene_menu_edit(idx: usize, scene_id: u32, rect: Rect, surface: RenameSurface
 /// (track / clip の rename と同 idiom)。これが無いと「列を右クリックしても何も出ない /
 /// 名前を変えられない」になる。
 pub(crate) fn scene_overlays(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
-    for (scene_id, index, rect) in &resp.launcher.scene_rects {
-        let scene_id = *scene_id;
-        let index = *index as usize;
-        let rect = *rect;
-        // まだ実体化していない列 (プレースホルダ) は名前も色も持てないので、
-        // メニューは「ここに列を作る」意味を持つ Insert だけにする。
-        if scene_id == 0 {
-            ui.context_menu_for(rect, PLACEHOLDER_MENU, move |idx, ui| {
-                if idx == 0 {
-                    // **押した列に**生やす (末尾追加だと「列 5 を右クリックしたのに
-                    // 列 1 が生える」)。
-                    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(index)));
-                    }));
-                }
-            });
-            continue;
-        }
-        scene_menu(app, ui, scene_id, rect, RenameSurface::Header);
+    for &(scene_id, index, rect) in &resp.launcher.scene_rects {
+        scene_menu(app, ui, (scene_id, index as usize), rect, RenameSurface::Header);
     }
 }
 
-/// 実体のある列 (シーン) 1 つの右クリックメニューと、rename 中の inline text input。ランチャー帯 (`Header`) と
+/// シーンの見出し 1 つ (`scene` = id と表示 index。まだ実体の無い列は id 0) の右クリックメニューと、rename 中の inline text input。ランチャー帯 (`Header`) と
 /// Mixer の格子 (`Mixer`) がこの 1 本を使う。入力欄は rename を始めた面にだけ出す — 両方に同じ列の入力欄を出すと、
 /// 片方の欄の中を押しただけでもう片方が「外を押された」と確定してしまう。
-pub(crate) fn scene_menu(app: &AppData, ui: &mut Ui<'_, AppData>, scene_id: u32, rect: Rect, surface: RenameSurface) {
-    ui.context_menu_for(rect, SCENE_MENU, move |idx, ui| {
+pub(crate) fn scene_menu(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    (scene_id, index): (u32, usize),
+    rect: Rect,
+    surface: RenameSurface,
+) {
+    // id は座標ではなくシーンから作る (まだ実体の無い列は番号)。座標で作ると、開いたまま行を送ったとき、同じ場所へ来た
+    // 別のシーンのメニューになる。
+    let menu = (b"scene_menu", surface, scene_id, if scene_id == 0 { index } else { 0 });
+    let open_at = ui.take_secondary_click_in_rect(rect);
+    // まだ実体の無い列は名前も色も持てないので、項目は「ここに列を作る」だけ。**押した位置に**生やす
+    // (末尾追加だと「列 5 を右クリックしたのに列 1 が生える」)。
+    if scene_id == 0 {
+        ui.context_menu_at(menu, open_at, PLACEHOLDER_MENU, move |_, ui| {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                app.handle_event(AppEvent::Launcher(LauncherEvent::AddSceneAt(index)));
+            }));
+        });
+        return;
+    }
+    ui.context_menu_at(menu, open_at, SCENE_MENU, move |idx, ui| {
         ui.push_edit(scene_menu_edit(idx, scene_id, rect, surface));
     });
     // 見出しの上に重ねる (Enter でも外クリックでも確定)。
-    let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 1.0, w: rect.w - 4.0, h: 20.0 };
+    let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 1.0, w: rect.w - 4.0, h: 20.0_f32.min(rect.h - 2.0) };
     crate::view::rename_input::draw(app, ui, RenameTarget::Scene(scene_id), surface, input_rect);
 }
 

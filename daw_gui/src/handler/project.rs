@@ -292,6 +292,8 @@ impl AppData {
         // 削除/undo で消えた section id を選択から除外。
         self.cur.selection.selected_section_ids
             .retain(|id| self.cur.song_doc.song().sections.iter().any(|s| s.id == *id));
+        // セルとシーンも。
+        self.prune_launcher_selection();
         // selected_track_ids: 消えた track を除外 (master は `tracks` に居ない)。 それで
         // 空になったら「最後の track をカーソル」 にフォールバック (UI が
         // 完全選択ゼロでフリーズしないため)。

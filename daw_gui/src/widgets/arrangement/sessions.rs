@@ -25,6 +25,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct LiveSessions {
     pub clip_drag: Option<ClipDragSession>,
+    /// クリップを運んでいるポインタが、アレンジの着地する所に無い (Mixer の上 / 浮かぶ窓の上)。レーンにゴーストを出さない。
+    pub clip_away: bool,
     /// 時間範囲のドラッグ (描画中のプレビュー帯に使う)。
     pub range_drag: Option<RangeDragSession>,
     pub loop_drag: Option<LoopDragSession>,
@@ -111,7 +113,7 @@ pub(super) fn take(
         let is_move = matches!(nd.kind, ClipDragKind::Move);
         let demote = is_move && !nd.last_alt && dist < CLIP_CLICK_DRAG_SLOP_PX;
         if demote {
-            if let Some(key) = nd.origin_automation {
+            if let ArrangementClipRef::Lane(key) = nd.grabbed {
                 released.automation_short_click = Some((key, nd.last_shift, nd.last_ctrl));
             } else {
                 released.clip_short_click_pos =
@@ -359,10 +361,7 @@ pub(super) fn overlays(
             if top + row.height <= y0 || top >= y1 {
                 continue;
             }
-            lanes.push(match row.key {
-                ArrangementRowKey::Track(id) => common::model::LaneRef::Track(id),
-                ArrangementRowKey::Lane(key) => common::model::LaneRef::Automation(key),
-            });
+            lanes.push(row.key.lane_ref());
         }
         common::model::TimeSelection {
             start_beat: a.min(b).max(0.0),
@@ -370,7 +369,7 @@ pub(super) fn overlays(
             lanes,
         }
     });
-    let clip: Option<(ClipDragSession, f64, i32)> = live.clip_drag.as_ref().map(|nd| {
+    let clip: Option<(ClipDragSession, f64, i32)> = live.clip_drag.as_ref().filter(|_| !live.clip_away).map(|nd| {
         let dx = nd.last_mouse.0 - nd.anchor_mouse.0;
         let raw = f64::from(dx) * f.beat_per_px;
         // **絶対位置 snap** (= Cubase / Live と同じ「nearest grid alignment」 動作):
@@ -384,7 +383,9 @@ pub(super) fn overlays(
             compute_clip_drag_beat_delta(nd, raw, &f.view.snap, f.zoom_x_px_per_beat);
         // track 方向は y→visible 行 index 解決の差 (per-track 行高 / lane 展開対応)。
         let track_delta = compute_clip_drag_track_delta(nd, &f.tops, f.view.track_row_h);
-        (nd.clone(), beat_delta, track_delta)
+        let mut nd = nd.clone();
+        nd.keep_landing(app, &f.visible_tracks, (beat_delta, track_delta));
+        (nd, beat_delta, track_delta)
     });
 
     // M14 Phase 63j (#024): overlay の preview range も `compute_loop_drag_endpoints` で
@@ -439,7 +440,7 @@ pub(super) fn overlays(
         clip_min_len,
         fade: live.fade_drag,
         edited_clips: lane_line::edited_clips(f, live),
-        automation_clip: live.automation_clip_drag.clone(),
+        automation_clip: live.automation_clip_drag.clone().filter(|_| !live.clip_away),
         // M14 Phase 127 (daw_01 #105): Arranger レーン overlay 用 capture。
         section: live.section_drag,
         reorder,

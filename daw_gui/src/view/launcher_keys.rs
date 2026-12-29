@@ -30,6 +30,7 @@ use daw_ui_core::{Edit, Ui};
 
 use crate::app::{AppData, AppEvent, EditSurface};
 use crate::event_launcher::LauncherEvent;
+use crate::widgets::arrangement::launcher::carry::is_over_mixer;
 
 /// 1 フレームに積める repeat 数の上限 (`dispatch_note_nudge` と同じ理由)。
 const MAX_REPEATS_PER_FRAME: usize = 64;
@@ -78,11 +79,11 @@ pub(crate) fn dispatch_launcher_keys(
     ui: &mut Ui<'_, AppData>,
     surface: Option<EditSurface>,
 ) {
-    // Tab は文脈に関係なく効く (帯の見せ方はいつでも切り替えたい)。
+    // Tab は選択に関係なく効く (見せ方はいつでも切り替えたい)。ポインタが Mixer の上なら、そこの格子を開閉する。
     if ui.take_shortcut("daw.cycle_launcher_layout") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Launcher(LauncherEvent::CycleLayout));
-        }));
+        let over_mixer = ui.pointer().pos.is_some_and(|at| is_over_mixer(ui, at));
+        let event = if over_mixer { LauncherEvent::ToggleMixerGrid } else { LauncherEvent::CycleLayout };
+        crate::view::push_event(ui, AppEvent::Launcher(event));
     }
     // ここから下は **ランチャーが今の操作対象** のときだけ ([`launcher_is_target`])。
     if !launcher_is_target(app, surface) {
@@ -124,7 +125,7 @@ pub(crate) fn dispatch_launcher_keys(
 }
 
 /// `Ctrl+A` (既存 name = `select_all`) をランチャーが取るか。取ったら
-/// **セルを全部選択**して `true` を返す (呼び側は従来の文脈別全選択へ落とさない)。
+/// **セルを全部選択** (直近にシーンを選んでいるか、ポインタが見出しの上なら、シーンを全部選択) して `true` を返す (呼び側は従来の文脈別全選択へ落とさない)。
 ///
 /// これが無いと帯の上での `Ctrl+A` が `SelectAllArrangement` に落ち、アレンジの
 /// 時間範囲が張られて `last_edit_select` が範囲面へ移る — 画面上は何も変わらないのに
@@ -143,6 +144,11 @@ pub(crate) fn select_all_cells_if_launcher(
     ui: &mut Ui<'_, AppData>,
     surface: Option<EditSurface>,
 ) -> bool {
+    // 直近にシーンを選んでいるか、ポインタが見出しの上なら、シーンの全選択 (続く Delete が別の面のものを消さないように)。
+    if surface == Some(EditSurface::Scenes) || app.cur.launcher.hover_scenes.contains(&true) {
+        ui.push_edit(Edit::mutate(AppData::select_all_scenes));
+        return true;
+    }
     // **ここだけポインタが先**。`Ctrl+A` は選択を*作る*操作なので、既存の文脈別
     // 全選択と同じく「いまどこを指しているか」が文脈 (選択前なので非空集合では
     // 振り分けられない、`root.rs` の `select_all` の doc)。 last-wins だけで判定

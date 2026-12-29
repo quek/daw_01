@@ -221,6 +221,22 @@ fn プレースホルダ列の記号は全行停止を出す() {
     );
 }
 
+/// 空きの列の ▶ に乗ると、その列の ▶ だけが濃くなる (空きの列はどれも id が 0)。
+#[test]
+fn 空きの列の記号は乗った列だけ濃くなる() {
+    let (mut app, _a, _p) = build_app();
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let (_, ph) = scene_head_rects(&mut host, &mut app);
+    let mut fills = |x: f32| -> Vec<Color> {
+        let pointer = PointerFrame { pos: Some((x, ph.y + ph.h * 0.5)), ..PointerFrame::default() };
+        let inside = |r: &&RectCommand| r.rect.y >= ph.y && r.rect.y + r.rect.h <= ph.y + ph.h && r.rect.x >= ph.x;
+        drive_scene(&mut host, &mut app, pointer).iter_rects().filter(inside).map(|r| r.fill).collect()
+    };
+    let (away, over) = (fills(body_x(ph)), fills(glyph_x(ph)));
+    let changed = away.iter().zip(&over).filter(|(a, b)| a != b).count();
+    assert_eq!((away.len(), changed), (over.len(), 1));
+}
+
 /// 実体のある列も同じ分割 — 本体は発火せず、**列の選択**になる。
 #[test]
 fn 実シーンの本体を押すと発火ではなく列の選択になる() {
@@ -378,12 +394,14 @@ fn 見出しはアレンジの上で離すとアレンジへ置く() {
             "見出しと同じ高さのルーラーの上でも、トラックの行の上でも、下の余白でも置く (y = {y}): {intents:?}"
         );
     }
-    let (dragging, intents) = drop_at((grid.x + 110.0, grid.y + 60.0));
-    assert_eq!(intents, [LauncherIntent::ReorderScene { scene_id, to_index: 1 }], "帯の中は並べ替え");
+    let (_, intents) = drop_at((grid.x + 110.0, grid.y + 60.0));
+    assert_eq!(intents, [], "隣との境目は今の位置のまま");
+    let (dragging, intents) = drop_at((grid.x + 96.0 * 1.8, grid.y + 60.0));
+    assert_eq!(intents, [LauncherIntent::ReorderScenes { scene_ids: vec![scene_id], gap: 2 }], "帯の中は並べ替え");
     let lines: Vec<Rect> = dragging.iter_rects().filter(|r| r.fill == line).map(|r| r.rect).collect();
     assert!(
-        matches!(lines[..], [r] if (r.x + r.w * 0.5 - (grid.x + 96.0)).abs() < 0.5),
-        "着地する列の左端に縦線が 1 本出る: {lines:?}"
+        matches!(lines[..], [r] if (r.x + r.w * 0.5 - (grid.x + 96.0 * 2.0)).abs() < 0.5),
+        "入る境目に縦線が 1 本出る: {lines:?}"
     );
     assert_eq!(drop_at((x, lanes.y + lanes.h + 40.0)).1, [], "アレンジより下では何もしない");
 }
@@ -400,7 +418,7 @@ fn ランチャーのみの右端ではアレンジへ置かない() {
     let edge = (lanes.x + lanes.w * 0.5, lanes.y + 60.0);
 
     let (_, intents) = drag_head(&mut host, &mut app, edge, Modifiers::default());
-    assert_eq!(intents, [LauncherIntent::ReorderScene { scene_id, to_index: 1 }]);
+    assert_eq!(intents, [LauncherIntent::ReorderScenes { scene_ids: vec![scene_id], gap: 2 }]);
 
     let (cell, _) = drag_cells(&mut host, &mut app);
     drive(&mut host, &mut app, press(cell.x + cell.w - 8.0, cell.y + cell.h * 0.5));
@@ -553,4 +571,26 @@ fn 並べ替えの縦線は格子の外へ出ない() {
     let (dragging, _) = drag_head(&mut host, &mut app, (grid.x + 1.0, grid.y + 60.0), Modifiers::default());
     let lines: Vec<Rect> = dragging.iter_rects().filter(|r| r.fill == line).map(|r| r.rect).collect();
     assert!(matches!(lines[..], [r] if (r.x + r.w * 0.5 - grid.x).abs() < 0.5), "{lines:?} / {grid:?}");
+}
+
+/// 帯の左の外で離すと、隠れている列の先頭ではなく、見えている左の端に入る。
+#[test]
+fn 帯の左の外で離しても見えている端に入る() {
+    let (mut app, _a, _p) = build_app();
+    app.edit_song(|song| {
+        for _ in 0..8 {
+            song.push_scene();
+        }
+    });
+    app.cur.view.look.launcher_scroll_scene = 4.0;
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let resp = drive(&mut host, &mut app, PointerFrame::default());
+    let grid = resp.launcher.grid_rect;
+    let ids: Vec<u32> = app.cur.song_doc.song().scenes.iter().map(|s| s.id).collect();
+    let head = resp.launcher.scene_rects.iter().find(|(id, ..)| *id == ids[6]).expect("見えている見出し").2;
+    drive(&mut host, &mut app, press(body_x(head), head.y + head.h * 0.5));
+    let to = (grid.x - 300.0, grid.y + 60.0);
+    drive(&mut host, &mut app, hold(to.0, to.1));
+    let intents = drive(&mut host, &mut app, release(to.0, to.1)).launcher.intents;
+    assert_eq!(intents, [LauncherIntent::ReorderScenes { scene_ids: vec![ids[6]], gap: 4 }]);
 }

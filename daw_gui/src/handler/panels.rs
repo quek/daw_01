@@ -23,6 +23,14 @@ impl AppData {
         self.unfold_arrangement_if_alone();
     }
 
+    /// Mixer の格子を開閉する。Mixer の段が閉じていて格子が見えていなければ、段ごと開く (`toggle_editor_tab` と同じ
+    /// 「見えていれば閉じる」)。
+    pub(crate) fn toggle_mixer_grid(&mut self) {
+        let shown = self.launcher_pane_shown(LauncherPane::Mixer);
+        self.cur.view.look.mixer_launcher_open = !shown;
+        self.cur.view.look.panels.mixer_open = true;
+    }
+
     /// `Alt+B`: エディタの段を開閉する (開くと前に見ていたタブ)。
     pub(crate) fn toggle_editor_panel(&mut self) {
         self.cur.view.look.panels.editor_open = !self.cur.view.look.panels.editor_open;
@@ -81,7 +89,7 @@ impl AppData {
             && empty(peph.chord_band.lane.rect)
             && peph.arrange_hover_content.is_none()
             && peph.arrange_hovered_automation_lane.is_none()
-            && self.cur.launcher.hover[LauncherPane::Band as usize].is_none()
+            && self.cur.launcher.pointer_is_clear(LauncherPane::Band)
     }
 
     /// アレンジを描かない (畳んでいる) 間、アレンジの widget が毎フレーム書き直していた状態を空にする。描かなければ
@@ -104,7 +112,7 @@ impl AppData {
         peph.chord_band.lane = crate::state::chord_band::ChordLaneGeom::default();
         peph.arrange_hover_content = None;
         peph.arrange_hovered_automation_lane = None;
-        self.cur.launcher.hover[LauncherPane::Band as usize] = None;
+        self.cur.launcher.clear_pointer(LauncherPane::Band);
     }
 
     /// Mixer が毎フレーム書き直す「ポインタ直下の状態」が、全部空か。
@@ -114,7 +122,7 @@ impl AppData {
         peph.mixer_hovered_track.is_none()
             && peph.mixer_hovered_column.is_none()
             && peph.mixer_hovered_native.is_none()
-            && self.cur.launcher.hover[LauncherPane::Mixer as usize].is_none()
+            && self.cur.launcher.pointer_is_clear(LauncherPane::Mixer)
     }
 
     /// Mixer を描かない (閉じている) 間、Mixer のポインタ直下の状態を空にする ([`Self::clear_arrangement_pointer_state`] と
@@ -124,7 +132,7 @@ impl AppData {
         peph.mixer_hovered_track = None;
         peph.mixer_hovered_column = None;
         peph.mixer_hovered_native = None;
-        self.cur.launcher.hover[LauncherPane::Mixer as usize] = None;
+        self.cur.launcher.clear_pointer(LauncherPane::Mixer);
     }
 
     /// アレンジにしか出ないもの (範囲 / アレンジのクリップと点 / セクション / コード) が見えているか。

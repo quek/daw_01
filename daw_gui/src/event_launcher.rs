@@ -253,8 +253,9 @@ impl ArrangementClipRef {
 /// アレンジのクリップを**セルへ**落とした 1 件。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipToCellDrop {
-    /// 掴んだアレンジのクリップ。
     pub from: ArrangementClipRef,
+    /// 運ぶ区間 (曲の拍)。クリップの一部だけなら、残りはアレンジに残る。
+    pub span: (f64, f64),
     pub to_row: LauncherRow,
     /// [`LauncherCellMove::to_scene_index`] と同じ理由で **表示順 index**。
     pub to_scene_index: usize,
@@ -350,6 +351,8 @@ pub enum LauncherEvent {
     SetLayout(common::model::LauncherLayout),
     /// `Tab` / View メニュー: 両方 → ランチャーのみ → アレンジのみ。
     CycleLayout,
+    /// Mixer の格子を開閉する (Mixer の上の `Tab` / View メニュー / 格子の下の名前の帯のクリック)。
+    ToggleMixerGrid,
 
     // ---- 選択とフォーカス ---------------------------------------------
     /// セル本体クリック = 選択 (修飾キーは既存のクリップ規約どおり)。`pane` = クリックした面
@@ -394,7 +397,7 @@ pub enum LauncherEvent {
     /// (Live の Duplicate Scene)。`unique` の意味は [`Self::DuplicateCells`] と同じ。
     DuplicateScenes { scene_ids: Vec<u32>, unique: bool },
     /// 表示順の並べ替え (見出しのドラッグ)。
-    MoveScene { scene_id: u32, to_index: usize },
+    MoveScenes { scene_ids: Vec<u32>, gap: usize },
     SetSceneColor { scene_id: u32, color: [f32; 3] },
     /// 「今鳴っているセルを新しいシーンとして取り込む」 (Capture)。
     CaptureScene,
@@ -454,7 +457,7 @@ impl LauncherEvent {
             E::AddScene | E::AddSceneAt(..) | E::CaptureScene => "シーン追加",
             E::DeleteScenes(..) => "シーン削除",
             E::DuplicateScenes { .. } => "シーン複製",
-            E::MoveScene { .. } => "シーン並べ替え",
+            E::MoveScenes { .. } => "シーン並べ替え",
             E::SetSceneColor { .. } => "シーン色変更",
             E::CreateCell { .. } => "セル作成",
             E::CreateTextCell { .. } => "テキストクリップ追加",

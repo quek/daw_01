@@ -74,10 +74,6 @@ impl AppData {
         } else if *tag == Some(EditSurface::Shots) {
             *tag = None;
         }
-        let tag = *tag;
-        if let Some(a) = &mut self.cur.camera.applied {
-            a.screen.screen.selection.last_edit_select = tag;
-        }
     }
 
     // ---- ショットの編集 ----------------------------------------------------------------------------
@@ -524,6 +520,18 @@ mod tests {
             app.stop_camera();
             assert_eq!(app.cur.selection.selected_track_ids, tracks);
         }
+    }
+
+    /// アレンジの空きのクリックは、キーの宛先が変わるだけで画面を動かしていない。
+    #[test]
+    fn clicking_an_empty_spot_does_not_detach() {
+        let mut app = following();
+        app.start_camera();
+        settle(&mut app);
+        app.leave_launcher_for_arrangement();
+        app.drive_camera(FREE);
+        assert_eq!(app.cur.camera.mode, CameraMode::Following);
+        assert!(app.cur.selection.last_edit_select.is_some());
     }
 
     #[test]

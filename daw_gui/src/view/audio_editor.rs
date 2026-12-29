@@ -24,6 +24,7 @@ use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
 use common::model::same_beat;
 use common::snap::SnapConfig;
+use crate::state::RangeEnd;
 use crate::view::clip_ruler;
 use crate::app::{AppData, AppEvent, AudioEventTrimSide, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
 
@@ -799,26 +800,19 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                     }));
                 }
             } else if drag.start_modifiers.shift || drag.start_modifiers.ctrl {
-                // r.md #35: 旧実装は Shift のみをトグルに使い、 Ctrl は素通り (= 無修飾と同じ
-                // 単一選択) だった。 全選択面共通の `SelectModifier` に統一する —
-                // Ctrl = Toggle / Shift = RangeFromAnchor。 event は 1 clip 内で時間順に
-                // 並ぶ index なので範囲は 1 次元 (`range_ordered`)。
                 if kind == DragKind::Started {
-                    // 選択の SSoT は範囲 1 本なので、修飾キーの意味は 2 つだけ:
-                    // 無修飾 = その event だけ / Ctrl・Shift = 外接まで広げる
-                    // (`docs/plan_range_selection.md` §3.1)。
-                    let additive =
-                        drag.start_modifiers.shift || drag.start_modifiers.ctrl;
+                    // Ctrl = 外接まで広げる / Shift = 起点からそこまで (`docs/plan_range_selection.md` §3.1)。
+                    let (shift, end) = (drag.start_modifiers.shift, RangeEnd::AudioEvent { clip: target, event: event.id });
                     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        let mut next = if additive {
-                            app.selected_audio_event_indices()
-                        } else {
-                            Vec::new()
-                        };
+                        if shift {
+                            return app.handle_event(AppEvent::SelectRangeTo(end));
+                        }
+                        let mut next = app.selected_audio_event_indices();
                         if !next.contains(&idx) {
                             next.push(idx);
                         }
                         app.handle_event(AppEvent::SetAudioEditorEventSelection(next));
+                        app.anchor_audio_event(idx);
                     }));
                 }
             } else if kind == DragKind::Started {

@@ -141,6 +141,39 @@ impl Fixture {
         });
     }
 
+    /// 別のタブの 2 トラック分のセルを `pos` へ運んで離す。離す前のフレームのゴーストの数を返す。
+    fn drop_cells_from_other_tab(&mut self, pos: (f32, f32)) -> usize {
+        use daw_gui::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
+        let cell = |row: i64| {
+            let clip = serde_json::json!({ "track_offset": 0, "start_beat": 0.0, "length_beats": 4.0, "content_id": 1, "content": { "type": "Midi", "notes": [] } });
+            daw_gui::clipboard::LauncherCellCopy {
+                row_offset: row,
+                scene_offset: 0,
+                cell: daw_gui::clipboard::LauncherCellPayload::Track(Box::new(serde_json::from_value(clip).expect("写し"))),
+                launch: common::model::LaunchSettings::default(),
+            }
+        };
+        let payload = daw_gui::clipboard::ClipboardPayload::LauncherCells(vec![cell(0), cell(1)]);
+        let envelope = daw_gui::clipboard::ClipboardEnvelope::new((u64::MAX, 0), payload);
+        let mut p = Some(ProjectTransferPayload::new(envelope));
+        let mut ghosts = 0;
+        for released in [false, true] {
+            let pointer = daw_ui_core::PointerFrame { pos: Some(pos), primary_pressed: !released, primary_just_released: released, ..Default::default() };
+            let mut scene = Scene::new();
+            self.host.frame(&mut self.app, &mut scene, screen(), FrameInput { pointer, ..FrameInput::default() }, |app, ui| {
+                if let Some(p) = p.take() {
+                    ui.begin_drag(PROJECT_XFER_DRAG_KIND, p);
+                }
+                arrangement_view::draw(app, ui, AREA);
+            });
+            if !released {
+                let border = daw_gui::widgets::arrangement::ArrangementStyle::from_theme(&self.app.theme).clip_clone_indep_border;
+                ghosts = scene.iter_rects().filter(|r| r.border == border).count();
+            }
+        }
+        ghosts
+    }
+
     /// (トラック数, アレンジのクリップ総数, セルの総数)。
     fn placement(&self) -> (usize, usize, usize) {
         let song = self.app.cur.song_doc.song();
@@ -286,4 +319,40 @@ fn アレンジのレーンの余白へのdropは新トラックのアレンジ�
     let x = lanes.x + lanes.w * 0.5;
     fx.drop_wav_at((x, y));
     assert_eq!(fx.placement(), (3, 1, 0), "(トラック数, アレンジのクリップ数, セル数)");
+}
+
+// ============================================================
+// 別のタブから運んだ複数トラックのセル
+// ============================================================
+
+/// 帯の行より下の余白に落とすと、要る本数の新しいトラックのセルになる。ゴーストもその数だけ出る。
+#[test]
+fn 帯の余白へ運んだ複数トラックのセルは新しいトラックに入る() {
+    let mut fx = fixture(LauncherLayout::Both);
+    let resp = fx.geometry();
+    let last = resp.launcher.row_bands.last().expect("行").1;
+    let pos = (resp.launcher.grid_rect.x + resp.launcher.col_w * 0.5, last.y + last.h + 10.0);
+    assert_eq!(fx.drop_cells_from_other_tab(pos), 2);
+    assert_eq!(fx.placement(), (4, 0, 2), "{}", fx.app.ui_ephemeral.status_message);
+    let song = fx.app.cur.song_doc.song();
+    assert!(song.tracks[2..].iter().all(|t| t.session_clips.len() == 1));
+}
+
+/// 縦のスクロールで隠れた行に当たる分も入る。
+#[test]
+fn 隠れた行に当たるセルも捨てない() {
+    let mut fx = fixture(LauncherLayout::Both);
+    fx.app.edit_song(|song| {
+        let track = song.tracks[0].clone();
+        song.tracks = (1..=30).map(|id| common::model::Track { id, ..track.clone() }).collect();
+        song.ids.next_track_id = 31;
+    });
+    let resp = fx.geometry();
+    let grid = resp.launcher.grid_rect;
+    let (key, band) = *resp.launcher.row_bands.last().expect("見えている最後の行");
+    let daw_gui::widgets::arrangement::ArrangementRowKey::Track(last) = key else { panic!("{key:?}") };
+    assert!(last < 30, "前提: 隠れた行がある");
+    fx.drop_cells_from_other_tab((grid.x + resp.launcher.col_w * 0.5, band.y + band.h * 0.5));
+    let with_cells: Vec<u32> = fx.app.cur.song_doc.song().tracks.iter().filter(|t| !t.session_clips.is_empty()).map(|t| t.id).collect();
+    assert_eq!(with_cells, [last, last + 1]);
 }

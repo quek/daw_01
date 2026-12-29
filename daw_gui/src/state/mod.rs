@@ -66,7 +66,7 @@ pub use song_doc::{EditScope, GestureOwner, HistoryJump, SongDoc, StreamGesture}
 pub use plugin_params::PluginParamTable;
 pub use activity::ActivityState;
 pub use transport::{PendingRender, PlayFrom, TransportState};
-pub use selection::{PianorollOpened, SelectionState};
+pub use selection::{PianorollOpened, RangeEnd, SelectionState};
 pub use ipc::{DeviceParamKey, IpcState};
 pub use voicevox::VoicevoxState;
 pub use media::MediaState;

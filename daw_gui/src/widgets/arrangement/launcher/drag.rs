@@ -6,11 +6,11 @@
 //! `last_ctrl` / `last_shift` も同じ理由で release フレームは据え置く
 //! (`ModifiersChanged` が `MouseInput(Released)` より先に届く race)。
 
+use super::clip_carry::ClipCarry;
 use super::*;
 
 /// drag 継続 + 帯の view 状態 (幅 / 列幅 / 横スクロール) の per-frame 反映。
 pub(crate) fn advance(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
-    update_sessions(ui, f);
     emit_pane_width(ui, f);
     emit_col_width(ui, f);
     zoom_cols(ui, f);
@@ -45,29 +45,6 @@ fn zoom_cols(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         app.cur.view.look.launcher_scene_col_w = next_w;
         app.cur.view.look.launcher_scroll_scene = next_scroll;
     }));
-}
-
-fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
-    let is_release = f.pointer.primary_just_released;
-    let Some(pos) = f.pointer.pos else { return };
-    let m = f.pointer.modifiers;
-    let state: &mut ArrangementState = ui.widget_state(f.wid);
-    let s = &mut state.launcher;
-    if is_release {
-        return;
-    }
-    if let Some(d) = s.cell_drag.as_mut() {
-        d.last_mouse = pos;
-        d.last_ctrl = m.ctrl;
-        d.last_shift = m.shift;
-        d.last_alt = m.alt;
-    }
-    if let Some(d) = s.scene_drag.as_mut() {
-        d.last_mouse = pos;
-        d.last_ctrl = m.ctrl;
-        d.last_shift = m.shift;
-        d.last_alt = m.alt;
-    }
 }
 
 /// 帯幅 drag の per-frame 反映。**端まで寄せたらレイアウトそのものを切り替える**
@@ -180,9 +157,30 @@ fn scroll_scenes(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     }));
 }
 
+/// アレンジのクリップの Move ドラッグを、セルへ運ぶ形にする (浮かぶ窓の上では `None`)。Mixer の上なら Mixer へ渡す。
+pub(crate) fn offer_clips(
+    ui: &mut Ui<'_, AppData>,
+    f: &ArrangementFrame<'_>,
+    live: &mut LiveSessions,
+    released: &ReleasedSessions,
+) -> Option<ClipCarry> {
+    let clips = if f.pointer.primary_just_released {
+        ClipCarry::of(released.clip_drag.as_ref(), released.automation_clip_drag.as_ref())
+    } else {
+        ClipCarry::of(live.clip_drag.as_ref(), live.automation_clip_drag.as_ref())
+    };
+    let hidden = f.pointer.pos.is_none() && !f.pointer.primary_just_released;
+    let over_mixer = clips.as_ref().is_some_and(|c| carry::is_over_mixer(ui, c.at));
+    live.clip_away = clips.is_some() && (hidden || over_mixer);
+    let clips = clips.filter(|_| !hidden);
+    carry::offer_clips(ui, clips.clone().filter(|_| over_mixer));
+    clips
+}
+
 /// session の overlay 用スナップショットと release take。
 pub(crate) fn take(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> LauncherSessions {
     let released = f.pointer.primary_just_released;
+    let (cell_drag, scene_drag) = (carry::current(ui), carry::current_scene(ui));
     // 浮かぶ窓の上や別のタブで離しても、押した見た目を残さない。
     let button_up = !ui.raw_pointer().primary_pressed;
     let state: &mut ArrangementState = ui.widget_state(f.wid);
@@ -190,15 +188,14 @@ pub(crate) fn take(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> Launch
     if button_up {
         s.held_button = None;
     }
-    let mut out = LauncherSessions {
-        live_cell_drag: s.cell_drag.clone(),
-        live_scene_drag: s.scene_drag,
+    let out = LauncherSessions {
+        released_cell_drag: cell_drag.clone().filter(|_| released),
+        live_cell_drag: cell_drag,
+        live_scene_drag: scene_drag,
+        released_scene_drag: scene_drag.filter(|_| released),
         live_held_button: s.held_button,
-        ..LauncherSessions::default()
     };
     if released {
-        out.released_cell_drag = s.cell_drag.take();
-        out.released_scene_drag = s.scene_drag.take();
         // 幅 / 列幅は per-frame で最終値まで書き終わっているので take して捨てるだけ
         // (アレンジの `header_resize_drag` / `track_row_resize_drag` と同 idiom)。
         s.pane_width_drag = None;

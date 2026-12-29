@@ -180,7 +180,7 @@ pub(crate) fn style_send_prepost(theme: &Theme) -> ToggleButtonStyle {
 pub fn extra_head_height(app: &AppData) -> f32 {
     // 常設の帯の分は段の高さの記憶に入っている。
     use crate::view::mixer_launcher as ml;
-    extra_head_height_without_launcher(app) + ml::grid_height(app) + ml::BUTTON_ROW_H
+    extra_head_height_without_launcher(app) + ml::fold_height(app)
 }
 
 /// [`extra_head_height`] のうち、ストリップ自身が積むもの (EQ / Comp の帯と Sends 帯。Mixer の格子を除く)。
@@ -262,14 +262,27 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     let strip_h = area.h - launcher_head - bar_h;
     // 格子と帯もストリップと同じ横スクロールに載せる (列がストリップと揃う)。
     let scroll_rect = Rect { x: scroll_x, y: area.y, w: scroll_w, h: area.h };
+    crate::widgets::arrangement::launcher::carry::begin_frame(app, ui);
     let mut lview = ml::build(app, &cols, area.h - bar_h);
     lview.handle = ml::boundary_rect(app, area);
     let grid_h = ml::grid_height(app);
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
-    ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
+    let wheel_x = ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
+    let head = Rect { h: ml::fold_height(app), ..area };
+    if ml::take_band_double_click(ui, area, head.h) {
+        // 何も押せない (境目のつかみ代と同じ避け方)。
+        lview.handle = head;
+    }
     // 位置の持ち主は `ScreenLook` (カメラのショットが当てる)。下の追従はこの上から動かす。
     let stored_x = app.cur.view.look.mixer_scroll_x;
-    ui.set_scroll_offset(STRIPS_SCROLL_ID, (stored_x, 0.0));
+    // 横のホイールは、マスターのレーンの固定域の上ならその中を、ほかはストリップを動かす (端で止めるのは `scroll_area`)。
+    let over_master = ptr.is_some_and(|(px, _)| (scroll_x + scroll_w..scroll_x + scroll_w + master_w).contains(&px));
+    let strips_dx = if over_master { 0.0 } else { wheel_x };
+    if over_master && wheel_x != 0.0 {
+        let (x, _) = ui.scroll_offset(MASTER_LANES_SCROLL_ID);
+        ui.set_scroll_offset(MASTER_LANES_SCROLL_ID, (x - wheel_x, 0.0));
+    }
+    ui.set_scroll_offset(STRIPS_SCROLL_ID, (stored_x - strips_dx, 0.0));
     ml::follow_ring(app, ui, &lview, &cols, STRIPS_SCROLL_ID, scroll_w);
     ml::follow_focus(app, ui, &lview, &cols, (STRIPS_SCROLL_ID, scroll_w), (MASTER_LANES_SCROLL_ID, master_w));
     let head_clip = Rect { x: scroll_x, y: area.y, w: scroll_w, h: launcher_head };
@@ -321,7 +334,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
                     app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Mixer });
                 }));
             }
-            ml::draw_column(app, ui, &lview, MixerColumn { x, ..col }, area.y, head_clip);
+            ml::draw_column(app, ui, &lview, &cols, MixerColumn { x, ..col }, area.y, head_clip);
             let strip_rect = Rect { x, y: strip_y, w: STRIP_WIDTH, h: strip_h };
             // scroll_rect で clip して当たり判定 (はみ出した strip の不可視部分を除外)。
             if let Some((px, py)) = ptr
@@ -340,8 +353,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
             if col.x + col.w < scroll_x || col.x > scroll_x + scroll_w {
                 continue;
             }
-            ml::draw_column(app, ui, &lview, col, area.y, head_clip);
-            draw_lane_name(app, ui, col, name_band_y);
+            ml::draw_column(app, ui, &lview, &cols, col, area.y, head_clip);
+            draw_lane_name(app, ui, col, name_band_y, scroll_rect);
         }
     });
     if (new_x - stored_x).abs() > f32::EPSILON {
@@ -356,8 +369,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
             master_off.set(offset.0);
             for col in &cols.master {
                 let col = MixerColumn { x: master.x - offset.0 + col.x, ..*col };
-                ml::draw_column(app, ui, &lview, col, area.y, master_head);
-                draw_lane_name(app, ui, col, name_band_y);
+                ml::draw_column(app, ui, &lview, &cols, col, area.y, master_head);
+                draw_lane_name(app, ui, col, name_band_y, area);
             }
         });
     }
@@ -370,10 +383,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     };
     let whole = ml::GridPlace { grid: scroll_rect, master, ..place };
     ml::mirror_pointer(app, ui, &lview, &cols, place, whole);
-    ml::finish_cell_drag(app, ui, &lview, &cols, place);
+    crate::view::mixer_cell_drag::land(app, ui, &lview, &cols, place);
+    crate::view::mixer_drop::run(app, ui, &lview, &cols, place, area);
     ml::draw_rings(app, ui, &lview, &cols, place);
     let scene_x = master.x + master.w;
-    ml::draw_scene_column(app, ui, &lview, Rect { x: scene_x, y: area.y, w: area.x + area.w - scene_x, h: launcher_head });
+    let scene_col = Rect { x: scene_x, y: area.y, w: area.x + area.w - scene_x, h: launcher_head };
+    crate::view::mixer_scene_column::draw(app, ui, &lview, scene_col, area);
     ml::drag_boundary(app, ui, area, column_h);
 
     if let Some((grabbed, info)) = reorder.get() {
@@ -423,6 +438,12 @@ fn reveal_renaming_strip(
     crate::view::mixer_launcher::reveal_x(ui, (STRIPS_SCROLL_ID, viewport_w), (col.x, col.x + col.w));
 }
 
+/// トラックが入る所の縦線 (並べ替えと、別のタブやファイルの持ち込み)。
+pub(super) fn insert_line(app: &AppData, rect: Rect, clip: Rect) -> RectCommand {
+    let fill = app.theme.core.accent_line_on(app.theme.core.panel);
+    RectCommand { rect, fill, border: Color::TRANSPARENT, border_width: 0.0, radius: [1.5; 4], clip_rect: Some(clip) }
+}
+
 /// r.md #145: 並べ替えのドラッグをクリック (選択) と分ける横移動量 (px)。
 const REORDER_DRAG_THRESHOLD_PX: f32 = 8.0;
 
@@ -453,14 +474,7 @@ fn handle_name_band_drag(
         return;
     }
     if !released {
-        ui.push_rect(RectCommand {
-            rect: line,
-            fill: app.theme.core.accent_line_on(app.theme.core.panel),
-            border: Color::TRANSPARENT,
-            border_width: 0.0,
-            radius: [1.5; 4],
-            clip_rect: Some(scroll_rect),
-        });
+        ui.push_rect(insert_line(app, line, scroll_rect));
         return;
     }
     if let Some((track_ids, parent_id, anchor_after)) = mixer_drop(app, grabbed, below) {
@@ -472,7 +486,7 @@ fn handle_name_band_drag(
 
 /// r.md #164: レーンの列の名前 (ストリップの名前の帯と同じ高さ)。レーンの列はフェーダーを持たないので、その下は空き。
 /// 名前と左端の色の帯はアレンジのレーンの見出しと同じ (`view_build::lane_label` / `effective_lane_color`)。
-fn draw_lane_name(app: &AppData, ui: &mut Ui<'_, AppData>, col: MixerColumn, name_band_y: f32) {
+fn draw_lane_name(app: &AppData, ui: &mut Ui<'_, AppData>, col: MixerColumn, name_band_y: f32, clip: Rect) {
     let LauncherRow::Lane(k) = col.row else {
         return;
     };
@@ -496,6 +510,7 @@ fn draw_lane_name(app: &AppData, ui: &mut Ui<'_, AppData>, col: MixerColumn, nam
     let x = rect.x + COLOR_STRIP_W + STRIP_PAD * 0.5;
     let text = Rect { x, y: rect.y + STRIP_PAD, w: (rect.x + rect.w - STRIP_PAD * 0.5 - x).max(1.0), h: TOP_LABEL_H };
     ui.label_at_clipped(("mixer_lane_name", col.row), &name, text, STRIP_NAME_FONT, p.text);
+    crate::view::track_header_menu::lane_menu(ui, RenameSurface::Mixer, k, rect.intersect(clip));
 }
 
 /// ミキサーの drop を `SetTrackParent` の `(track_ids, parent_id, anchor_after)` に直す。

@@ -953,6 +953,7 @@ impl AppData {
             AppEvent::SelectClip { target, additive } => {
                 self.select_clip(target, additive);
             }
+            AppEvent::SelectRangeTo(to) => self.select_range_to(to),
             AppEvent::SetClipSelection(targets) => {
                 self.set_clip_selection(targets);
             }
@@ -964,7 +965,11 @@ impl AppData {
             }
             AppEvent::SetTimeSelection { start_beat, end_beat, lanes } => {
                 let next = common::model::TimeSelection::new(start_beat, end_beat, lanes);
+                let cleared = next.is_none();
                 self.set_time_selection(next);
+                if cleared {
+                    self.leave_launcher_for_arrangement();
+                }
                 // 範囲を引いたら、ピアノロールは**その範囲**を映す (掛かったクリップ全体
                 // ではない)。 ビューが曲頭のままだとノートが画面外で空に見えるので、
                 // 範囲を張り直すたびに合わせ直す。
@@ -975,11 +980,7 @@ impl AppData {
             }
             AppEvent::ClearSelection => {
                 self.set_time_selection(None);
-                self.cur.selection.selected_launcher_cells.clear();
-                // 選択を捨てたら Shift+click 範囲選択の基点も捨てる。ランチャーの焦点も (焦点と選択は 1 つ — 空セルに
-                // 居る焦点の枠と、それが掴んでいた矢印 / `Enter` を離す)。
-                self.cur.selection.launcher_cell_anchor = None;
-                self.cur.launcher.focus = None;
+                self.clear_launcher_selection();
             }
             AppEvent::ResizeClip {
                 target,
@@ -998,9 +999,11 @@ impl AppData {
                 self.select_note(note, additive);
             }
             AppEvent::PressFaintNote { note, additive } => {
-                let target = self.pianoroll_target_clip();
+                // 押しただけでは起点を動かさない (離したときの Shift が使う)。
+                let (target, anchor) = (self.pianoroll_target_clip(), self.live_range_anchor());
                 self.select_note(note, additive);
                 self.cur.peph.pianoroll_focus_clip = target;
+                self.cur.selection.range_anchor = anchor;
             }
             AppEvent::ClearNoteSelection => self.clear_note_selection(),
             AppEvent::DrawNote { key, at, len, pitch, alt } => self.draw_note(key, at, len, pitch, alt),
@@ -1418,6 +1421,9 @@ impl AppData {
             AppEvent::ExportMidi => {
                 self.action_export_midi();
             }
+            AppEvent::ImportFiles { paths, target, target_beat } => {
+                self.action_import_files(paths, target, target_beat);
+            }
             AppEvent::ImportAudio { paths, target, target_beat } => {
                 self.action_import_audio(paths, target, target_beat);
             }
@@ -1577,6 +1583,9 @@ impl AppData {
             }
             AppEvent::SelectAudioEditorEvent(idx) => {
                 self.set_audio_event_selection(&idx.into_iter().collect::<Vec<usize>>());
+                if let Some(idx) = idx {
+                    self.anchor_audio_event(idx);
+                }
                 if !self.selected_audio_event_indices().is_empty() {
                     self.cur.selection.last_edit_select = Some(EditSurface::AudioEvents);
                 }
