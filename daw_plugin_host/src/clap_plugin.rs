@@ -1863,6 +1863,7 @@ mod tests {
             // 真の拍位置 999.0 (= tempo automation で累積が sample×bpm の
             // 線形換算と一致しないケースを模擬)。
             song_pos_beats: 999.0,
+            song_pos_samples: 48_000 * 700,
             tsig_num: 4,
             tsig_denom: 4,
             is_playing: true,
@@ -1885,9 +1886,8 @@ mod tests {
         let ev = build_clap_transport_event(&ctx(), 256);
         let expected = (999.0_f64 * CLAP_BEATTIME_FACTOR as f64) as i64;
         assert_eq!(ev.song_pos_beats, expected);
-        // seconds も song_pos_beats から導出。999 拍 ÷ (120bpm/60) = 499.5 秒。
-        let expected_sec = (999.0_f64 * 60.0 / 120.0 * CLAP_SECTIME_FACTOR as f64) as i64;
-        assert_eq!(ev.song_pos_seconds, expected_sec);
+        // 秒も、いまのテンポでの逆算 (499.5 秒) ではなく、積み上げたサンプル数から。
+        assert_eq!(ev.song_pos_seconds, 700 * CLAP_SECTIME_FACTOR);
         assert_eq!(ev.tempo, 120.0);
         assert_ne!(ev.flags & CLAP_TRANSPORT_IS_PLAYING, 0);
         // loop region 未定義 → IS_LOOP_ACTIVE は立たない。

@@ -33,6 +33,7 @@ fn transport() -> TransportContext {
         bpm: 120.0,
         sample_rate: 48_000,
         song_pos_beats: 0.0,
+        song_pos_samples: 0,
         tsig_num: 4,
         tsig_denom: 4,
         is_playing: true,

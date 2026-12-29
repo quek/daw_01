@@ -142,10 +142,11 @@ pub struct TransportBlock {
     /// この行のタイムライン上の拍位置 (sanitized)。CLAP
     /// `clap_event_transport.song_pos_beats` / VST3 `projectTimeMusic` へ入る。
     pub pos_beats: f64,
-    /// 同じ位置の秒表現 (= beats × 60 / bpm、sanitized)。engine は
-    /// `steady_time` を設定しないので sample 由来の秒は使えない。
+    /// 同じ位置の秒表現 (= samples / sample_rate)。
     pub pos_seconds: f64,
-    /// 同じ位置の sample 表現 (= seconds × sample_rate。ブロックの頭はサンプルの境目なので、拍から戻すときの誤差を四捨五入で落とす)。曲の頭より前 (遅れのある所の、鳴り始める前) は負。
+    /// 同じ位置の sample 表現。曲の頭より前 (遅れのある所の、鳴り始める前) は負。曲の時刻は engine が積み上げたもの (拍をいまの
+    /// テンポで割り戻すと、テンポの変わる曲で前後に跳ぶ)。セルの行だけは拍から出す (ブロックの頭はサンプルの境目なので、
+    /// 戻すときの誤差を四捨五入で落とす)。
     pub pos_samples: i64,
     /// 現在の小節 index。
     pub bar_number: f64,
@@ -168,8 +169,9 @@ impl TransportBlock {
         // (アレンジ主導の行 / ARA では曲の値と同値)。
         let tl = t.plugin_timeline();
         let pos_beats = sanitize_pos(tl.pos_beats);
-        let pos_seconds = sanitize_pos(pos_beats * 60.0 / bpm);
-        let pos_samples = (pos_seconds * sample_rate.max(0.0)).round() as i64;
+        let sample_rate = sample_rate.max(1.0);
+        let pos_samples = tl.pos_samples.unwrap_or_else(|| (pos_beats * 60.0 / bpm * sample_rate).round() as i64);
+        let pos_seconds = pos_samples as f64 / sample_rate;
         let bar_beats = common::note_value::beats_per_bar((t.tsig_num, t.tsig_denom));
         let bar_number = (pos_beats / bar_beats).floor();
         let bar_start_beats = bar_number * bar_beats;
@@ -359,6 +361,7 @@ mod tests {
             bpm: 120.0,
             sample_rate: 48_000,
             song_pos_beats: 999.0,
+            song_pos_samples: 48_000 * 700,
             tsig_num: 4,
             tsig_denom: 4,
             is_playing: true,
@@ -375,12 +378,11 @@ mod tests {
     }
 
     #[test]
-    fn transport_block_derives_seconds_and_bars_from_beats() {
+    fn transport_block_takes_time_from_the_engine_and_bars_from_beats() {
         let b = TransportBlock::derive(&ctx(), 48_000.0);
         assert_eq!(b.pos_beats, 999.0);
-        // 999 拍 ÷ (120bpm/60) = 499.5 秒。
-        assert!((b.pos_seconds - 499.5).abs() < 1e-9);
-        assert_eq!(b.pos_samples, (499.5 * 48_000.0) as i64);
+        // いまのテンポで拍を割り戻した値 (499.5 秒) ではない。
+        assert_eq!((b.pos_seconds, b.pos_samples), (700.0, 48_000 * 700));
         // 999 / 4 = 249.75 → bar 249、小節頭 = 996 拍。
         assert_eq!(b.bar_number, 249.0);
         assert_eq!(b.bar_start_beats, 996.0);
@@ -399,14 +401,15 @@ mod tests {
         }
     }
 
-    /// 遅れのある所の plugin には、曲の頭の音が届くまで負の位置が渡る。小節は 0 へ向けて切らず、下へ丸める。サンプルは、拍から
-    /// 戻すときの誤差で 1 ずれない。
+    /// 遅れのある所の plugin には、曲の頭の音が届くまで負の位置が渡る。小節は 0 へ向けて切らず、下へ丸める。セルの行のサンプルは、
+    /// 拍から戻すときの誤差で 1 ずれない。
     #[test]
     fn 曲の頭より前は下へ丸める() {
         let mut c = ctx();
         c.row.pos_beats = -0.01;
         let b = TransportBlock::derive(&c, 48_000.0);
-        assert_eq!((b.bar_number, b.bar_start_beats, b.pos_samples), (-1.0, -4.0, -240));
+        assert_eq!((b.bar_number, b.bar_start_beats), (-1.0, -4.0));
+        c.row.cell_clip_id = 7;
         c.bpm = 128.0;
         for at in -5_000..5_000 {
             c.row.pos_beats = at as f64 * (128.0 / (60.0 * 48_000.0));
@@ -455,8 +458,6 @@ mod tests {
         c.is_looping = true;
         let b = TransportBlock::derive(&c, 48_000.0);
         assert_eq!(b.pos_beats, 0.0);
-        assert_eq!(b.pos_seconds, 0.0);
-        assert_eq!(b.pos_samples, 0);
         assert_eq!(b.loop_start_beats, 0.0);
         assert!(!b.cycle_active, "inf loop range must not activate cycle");
     }

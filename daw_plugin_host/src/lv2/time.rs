@@ -162,6 +162,7 @@ mod tests {
             bpm,
             sample_rate: 48_000,
             song_pos_beats: pos_beats,
+            song_pos_samples: (pos_beats * 60.0 / f64::from(bpm) * 48_000.0).round() as i64,
             tsig_num: 4,
             tsig_denom: 4,
             is_playing: playing,
