@@ -63,6 +63,33 @@ fn 端で割れた回も_1_回前から全部走り先読みは浅くならな�
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 1 回より短いループでも、1 回に曲を何度も描かない。
+#[test]
+fn 極端に短いループでも_1_回に描くのは_2_ブロックまで() {
+    let dir = bounce_temp_dir("turns_short");
+    for (tag, varied) in [("turns_short", false), ("turns_short_varied", true)] {
+        let mut p = looping(tag, &dir, None, |song| {
+            if varied {
+                let mut lane = AutomationLane::new(AutomationTarget::SongTempo, 120.0);
+                lane.id = 1;
+                lane.clips.push(curve_clip(song, 1, 4.0, &[(0.0, 120.0), (4.0, 130.0)]));
+                song.song_lanes.push(lane);
+            }
+        });
+        // 1 周 48 サンプル。
+        set_loop(&mut p, 0.1, 0.102);
+        for k in 0..100 {
+            let before = p.project().pipe.next;
+            p.callback();
+            let blocks = p.project().pipe.next - before;
+            assert!(blocks <= 2, "{tag}: {k} 回目に {blocks} ブロック描いた");
+        }
+        let at = p.shared.playhead.load(Ordering::Acquire);
+        assert!(p.project().playing && (2_300..2_700).contains(&at), "{tag}: ループの中で鳴り続ける ({at})");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 次に出す回が割れた回になるまで鳴らす (`nth` 個は見送る)。戻り値 = 出した回の数。
 fn play_to_split(p: &mut Player, nth: usize) -> usize {
     let (mut last, mut seen) = (0, 0);

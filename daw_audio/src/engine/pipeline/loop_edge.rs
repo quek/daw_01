@@ -20,15 +20,20 @@ impl ProjectRt {
     }
 
     /// 位置 `playhead` (transport は `head`) から描くブロックの長さ。回の残り `room` か、ループの端まで。
+    ///
+    /// 1 回 (`period`) より短いループは割らない: 1 回に何度も折り返すと、そのたびに曲全体を描く。
     pub(super) fn block_len(
         &self,
         song: Option<&Song>,
         head: Option<PhaseMark>,
         playhead: u64,
         room: usize,
+        period: usize,
         sample_rate: u32,
     ) -> usize {
-        let Some((_, end)) = self.loop_bounds(song, sample_rate).filter(|_| self.playing) else { return room };
+        let long_enough = |&(start, end): &(u64, u64)| end.saturating_sub(start) >= period as u64;
+        let bounds = self.loop_bounds(song, sample_rate).filter(|_| self.playing).filter(long_enough);
+        let Some((_, end)) = bounds else { return room };
         if !self.tempo_map.varies() {
             let left = usize::try_from(end.saturating_sub(playhead)).unwrap_or(usize::MAX);
             // 端より後ろから走り出したら、今までどおり 1 ブロック鳴らして戻る。

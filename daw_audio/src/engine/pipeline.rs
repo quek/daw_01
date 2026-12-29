@@ -675,7 +675,7 @@ impl ProjectRt {
         };
         // count-in もその終わりで割る: 曲は最後のクリックのちょうど 1 拍後から始まる。
         let to_song = usize::try_from(preroll).unwrap_or(usize::MAX);
-        let n = if counting_in { room.min(to_song) } else { self.block_len(song, head, playhead, room, sample_rate) };
+        let n = if counting_in { room.min(to_song) } else { self.block_len(song, head, playhead, room, period, sample_rate) };
         self.pipe.rest = room - n;
         {
             let (flush, clear) =
