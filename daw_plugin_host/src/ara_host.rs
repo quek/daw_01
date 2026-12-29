@@ -102,8 +102,16 @@ impl PluginHost {
         self.ask_after_activation(device);
     }
 
-    /// 畳む直前の `device` の document の状態を取っておく (ARA session が無ければ何もしない)。
+    /// 畳む直前の `device` の document の状態を取っておく (ARA session が無ければ何もしない)。worker から外すので、続けて畳むこと。
     pub(crate) fn keep_ara_document(&mut self, device: DeviceAddr) {
+        if self.instances.get(&device).is_none_or(|rec| rec.plugin.ara_session().is_none()) {
+            return;
+        }
+        // 畳めるほど待てるなら、聞ける (長い block の途中で、編集を取らずに畳まない)。
+        if self.detach_and_quiesce(device).is_err() {
+            tracing::error!(?device, "plugin is stuck in process(); its ARA edits are not kept");
+            return;
+        }
         if let Some(session) = self.instances.get(&device).and_then(|rec| rec.plugin.ara_session()) {
             self.ara_states.keep_document(device.project, session);
         }
@@ -125,10 +133,17 @@ impl PluginHost {
     }
 }
 
-/// plug-in host に居る ARA session (device 順 = 引き当ての順序を決める)。
+/// plug-in host に居る ARA session (device 順 = 引き当ての順序を決める)。`process()` から戻らない物は除く。
 fn ara_sessions(instances: &std::collections::HashMap<DeviceAddr, crate::InstanceRecord>) -> Vec<(DeviceAddr, &AraSession)> {
     let mut sessions: Vec<(DeviceAddr, &AraSession)> =
         instances.iter().filter_map(|(addr, rec)| rec.plugin.ara_session().map(|s| (*addr, s))).collect();
+    sessions.retain(|(addr, _)| {
+        let reachable = instances[addr].plugin.audio_half().watch().settle_or_give_up();
+        if !reachable {
+            tracing::warn!(device = ?addr, "plugin is stuck in process(); its ARA edits are not read");
+        }
+        reachable
+    });
     sessions.sort_unstable_by_key(|(addr, _)| *addr);
     sessions
 }

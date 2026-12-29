@@ -39,6 +39,7 @@ mod editor_window;
 mod loop_wake;
 mod main_loop;
 mod os_loop;
+mod owed;
 mod out_notes;
 mod plugin_env;
 mod param_board;
@@ -50,6 +51,7 @@ mod plugin_instance;
 mod plugin_thread;
 mod process_scaffold;
 mod process_server;
+mod process_watch;
 mod startup;
 /// 実物のプラグインを読み込むテストを、ユーザーの画面から切り離す。環境変数を書き換えてよいのはスレッドが 1 本の間だけなので、
 /// テストのスレッドができる前 (`main` より前) に行う。
@@ -78,7 +80,9 @@ fn tests_are_detached_from_the_user_session() {
 #[cfg(test)]
 mod surge_tests;
 mod quiesce;
+mod render_mode;
 mod restart;
+mod scan_worker;
 mod selftest;
 mod shell_link;
 mod run_loop;
@@ -109,7 +113,7 @@ use anyhow::Result;
 use common::model::ParamKey;
 use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
-use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength};
+use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength, WindowEdits};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::host_notify::{HostNotify, NotifySender, Rescan, RestartKind};
@@ -169,6 +173,8 @@ struct InstanceRecord {
     carried_touch: u64,
     /// 窓での編集が処理を待っている。
     waiting: Option<unprocessed_edits::Waiting>,
+    /// `process()` の中に居ない間にする仕事。
+    owed: owed::Owed,
     /// param を聞き直すよう知らされた。
     rescan: Option<Rescan>,
     lost_values: param_rescan::LostValues,
@@ -187,6 +193,20 @@ impl InstanceRecord {
         match self.plugin.editor_touch() {
             0 => self.carried_touch,
             mark => mark,
+        }
+    }
+
+    /// `process()` から戻らないので、今の設定を聞けない。
+    fn unanswered_state(&self, device_id: u64, window_edits: WindowEdits) -> SlotState {
+        SlotState {
+            device_id,
+            data: None,
+            controller_state: None,
+            param_keys: self.plugin.param_keys(),
+            ara_archive: None,
+            error: Some("応答していません".into()),
+            editor_touch: self.editor_touch(),
+            window_edits,
         }
     }
 
@@ -603,7 +623,11 @@ impl PluginHost {
                 let entries = self.collect_all_states(project);
                 self.emit(PluginEvent::AllPluginStates { project, request, entries });
             }
-            PluginCommand::RefreshKeyNames { device } => self.refresh_key_names(device),
+            PluginCommand::RefreshKeyNames { device } => {
+                if let Some(rec) = self.instances.get_mut(&device) {
+                    rec.owed.key_names.get_or_insert(false);
+                }
+            }
             PluginCommand::OpenSlotGuiEmbedded {
                 device,
                 title,
@@ -716,6 +740,9 @@ impl PluginHost {
             }
             PluginCommand::UpdateAraRegions { device, regions } => {
                 match self.instances.get(&device) {
+                    Some(rec) if !rec.plugin.audio_half().watch().settle_or_give_up() => {
+                        tracing::warn!(?device, "plugin is stuck in process(); ARA regions not updated");
+                    }
                     Some(rec) => {
                         rec.plugin.update_ara_regions(&regions);
                         tracing::info!(?device, n = regions.len(), "ARA regions updated");
@@ -960,6 +987,7 @@ impl PluginHost {
             // 設定を戻せなかったら、窓で触った中身はこの実体に無い。
             carried_touch: replaced.filter(|_| restored).map_or(0, InstanceRecord::editor_touch),
             waiting: None,
+            owed: Default::default(),
             rescan: None,
             lost_values: param_rescan::LostValues::default(),
             refit_params: false,
@@ -1131,34 +1159,6 @@ impl PluginHost {
         tracing::info!(plugins = n, "reinitialised plugins to clean state (render prep / panic)");
     }
 
-    /// 焼き込みを終えたと答える ([`PluginCommand::ReleaseFromBake`])。焼き込みの間と、終える処理の中で頼まれた作り直しは、
-    /// 再生が戻る前に済ませる (戻ってから外すと、その音が抜ける)。周回が、頼みの知らせを受け取ってから呼ぶ。
-    fn finish_bake_release(&mut self) {
-        let Some(request) = self.bake_released.take() else { return };
-        self.run_due_restarts(Instant::now());
-        self.emit(PluginEvent::BakeReleased { request });
-    }
-
-    fn set_render_mode(&mut self, mode: common::protocol::RenderMode) {
-        if mode == common::protocol::RenderMode::Realtime {
-            // 描く間に処理が来なかった plugin の、届いていない編集。activate し直す前に渡さないと、編集の前の遅れを聞く。
-            let pending = |(d, rec): (&DeviceAddr, &InstanceRecord)| rec.plugin.unprocessed_edits().is_some().then_some(*d);
-            for device in self.instances.iter().filter_map(pending).collect::<Vec<_>>() {
-                let (events, _) = self.flush_edits(device, Instant::now());
-                events.into_iter().for_each(|e| self.emit(e));
-            }
-        }
-        self.rendering = mode == common::protocol::RenderMode::Offline;
-        let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
-        let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
-        // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
-        // 無いので、ここで戻す。
-        if mode == common::protocol::RenderMode::Realtime {
-            restart.into_iter().for_each(|device| _ = self.reactivate_attached(device));
-        }
-        tracing::info!(?mode, "render mode broadcast to all plugins");
-    }
-
     /// bounce / 曲全体の WAV 書き出しの前に、直前に渡された歌を描き終えるのを待ち、`VocalSynthReady` を返す
     /// (待ちの規則は `plugin_instance::spawn_vocal_synth_wait`)。
     fn prepare_vocal_synth(&mut self, device: DeviceAddr, request: u64) {
@@ -1195,6 +1195,11 @@ impl PluginHost {
             let Some(rec) = self.instances.get_mut(&device) else {
                 continue;
             };
+            if !rec.plugin.audio_half().watch().settle_or_give_up() {
+                tracing::error!(?device, plugin = rec.plugin.name(), "plugin is stuck in process(); its state is not asked");
+                out.push(rec.unanswered_state(device.device_id, window_edits.get(&device).copied().unwrap_or_default()));
+                continue;
+            }
             // r.md #160: state を集める前に読む — 集めている最中の入力は次の応答に載せる。
             let editor_touch = rec.editor_touch();
             let (data, error) = match rec.plugin.state_save_partial() {
@@ -1244,20 +1249,14 @@ impl PluginHost {
         self.instances.values().map(|r| r.plugin.idle_rate()).fold(watch, Ord::max)
     }
 
-    /// 周期の仕事を要る instance の `idle()` を呼ぶ。
+    /// 周期の仕事を要る instance の `idle()` を、時刻を待たずに呼ぶ。
     pub(crate) fn idle_plugins(&mut self) {
         for rec in self.instances.values_mut() {
-            if rec.plugin.idle_rate() != plugin_instance::IdleRate::None {
+            if rec.plugin.idle_rate() != plugin_instance::IdleRate::None && rec.plugin.audio_half().watch().settle() {
                 rec.plugin.idle();
             }
         }
         self.flush_stalled_edits();
-    }
-
-    fn notify_ara_model_updates(&mut self) {
-        for rec in self.instances.values_mut() {
-            rec.plugin.notify_ara_model_updates();
-        }
     }
 
     /// process 終了時の teardown。worker pool を先に閉じてから plugin を
@@ -1299,10 +1298,12 @@ impl PluginHost {
 /// gui_destroy → drop) を実行する。呼び出し側は事前に registry detach +
 /// `WorkerPool::quiesce` を済ませて、worker からの参照が無いことを保証する。
 pub(crate) fn teardown_plugin(mut plugin: Box<dyn LoadedPlugin>) {
+    let watch = std::sync::Arc::clone(plugin.audio_half().watch());
     plugin.stop_processing();
     plugin.deactivate();
     plugin.gui_destroy();
     drop(plugin);
+    watch.retire();
 }
 
 

@@ -204,7 +204,6 @@ FN-NESTING | daw_gui/src/handler/automation.rs::AppData::paste_clips_at         
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxAudioHalf[AudioProcessorHalf]::process | 7/27 | FFI/状態機械。未起票
 FN-NESTING | daw_plugin_host/src/editor_host.rs::PluginHost::poll_editor_close_requests            | 7/12   | FFI/状態機械。未起票 (main.rs から移動しただけ)
-FN-NESTING | daw_plugin_host/src/plugin_scan.rs::scan_system                                       | 7/7    | FFI/状態機械。未起票
 
 # 6. daw_audio のオーディオグラフ構築 / バッファ合成。
 #    `for track` → `for device` → `for port` → `for frame` と下がる。RT 制約

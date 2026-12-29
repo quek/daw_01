@@ -106,6 +106,37 @@ fn closing_one_editor_keeps_the_run_loop_of_the_other() {
     assert!(!shared.timer.fires(), "DSO を畳んだ後");
 }
 
+/// `process()` から戻らない instance しか居ない間は、DSO の登録に配らない。戻るか、別の instance が載れば、また配る。手放した
+/// instance は、いつ戻っても数えない。
+#[test]
+fn a_module_whose_instances_are_all_stuck_gets_no_events() {
+    let _entered = crate::run_loop::enter();
+    let shared = Rc::new(SharedLoop::default());
+    let module = Vst3Module::from_factory(as_factory(&FakeFactory::new(vec![plugin_class(&shared)])));
+    let (mut a, b) = (load(&module), load(&module));
+    open_editor(&mut a);
+    let half = a.audio_half();
+    half.watch().enter();
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(shared.timer.fires(), "もう 1 つが動いている");
+    drop(b);
+    assert!(!shared.timer.fires());
+    assert!(crate::run_loop::next_deadline().is_some(), "戻ってきたかを見に起きる");
+    half.watch().leave();
+    assert!(shared.timer.fires(), "戻ってきた");
+
+    half.watch().enter();
+    half.watch().abandon();
+    a.abandon();
+    half.watch().leave();
+    assert!(!shared.timer.fires());
+    assert_eq!(crate::run_loop::next_deadline(), None, "もう見に行かない");
+    let c = load(&module);
+    assert!(shared.timer.fires(), "載せ直した instance のために配る");
+    drop(c);
+    std::mem::forget(a);
+}
+
 /// 1 byte 書いてある pipe の読む側。誰も読まない限り、読めるまま。
 struct ReadyPipe([i32; 2]);
 
@@ -813,6 +844,7 @@ fn a_plugin_that_is_out_of_the_chain_reports_no_latency() {
     model.say_latency_changed();
     assert_eq!(run(&mut host, start), (None, 0));
     host.handle_notify(crate::host_notify::HostNotify::LatencyChanged(device));
+    host.run_owed(start, true);
     assert_eq!(run(&mut host, start), (None, 0), "CLAP の知らせ");
     host.shutdown();
 }

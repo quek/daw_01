@@ -6,6 +6,7 @@
 //! 畳むときは、外してから `terminate`。
 
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use vst3::Steinberg::Vst::{
@@ -17,6 +18,7 @@ use vst3::Steinberg::{
 };
 use vst3::{ComPtr, ComWrapper, Interface};
 
+use crate::process_watch::{Gate, ProcessWatch};
 use crate::run_loop::{Owner, Registrations};
 use crate::vst3_host::Vst3HostApp;
 use crate::vst3_scan::{c_array_to_string, tuid_to_hex};
@@ -66,6 +68,7 @@ pub struct Vst3Parts {
     host_app: ComWrapper<Vst3HostApp>,
     /// `initialize` に渡した context。参照を持たずに覚えるプラグインのため、畳むまで残す。
     context: ComPtr<FUnknown>,
+    watch: Arc<ProcessWatch>,
 }
 
 struct Controller {
@@ -80,7 +83,8 @@ impl Vst3Parts {
     /// component を作って `initialize` する。
     pub fn open(factory: &ComPtr<IPluginFactory>, class_cid: &TUID) -> Result<Self> {
         let component = create_instance::<IComponent>(factory, class_cid).context("factory.createInstance for IComponent failed")?;
-        let host_app = ComWrapper::new(Vst3HostApp::new());
+        let watch = Arc::<ProcessWatch>::default();
+        let host_app = ComWrapper::new(Vst3HostApp::new(Gate::of(&watch)));
         let context = Vst3HostApp::context(&host_app).context("host_app has no FUnknown")?;
         let run_loop = Registrations::of(host_app.run_loop_owner());
         let res = unsafe { component.initialize(context.as_ptr()) };
@@ -89,7 +93,7 @@ impl Vst3Parts {
             drop(run_loop);
             anyhow::bail!("IComponent::initialize returned {res:#x}");
         }
-        Ok(Self { _run_loop: run_loop, component, controller: None, host_app, context })
+        Ok(Self { _run_loop: run_loop, component, controller: None, host_app, context, watch })
     }
 
     /// controller を取り、component とつなぐ。別のクラスなら作って `initialize` する。
@@ -139,6 +143,11 @@ impl Vst3Parts {
     /// controller が component と別の物か。
     pub fn is_separate(&self) -> bool {
         self.controller.as_ref().is_some_and(|c| c.separate)
+    }
+
+    /// この instance の `process()` の出入り。
+    pub fn watch(&self) -> &Arc<ProcessWatch> {
+        &self.watch
     }
 
     /// `initialize` の context から取った run loop への登録の持ち主。

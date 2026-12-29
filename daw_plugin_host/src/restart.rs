@@ -188,7 +188,13 @@ impl PluginHost {
                 continue;
             }
             // 作り直しは待っていても、plugin は active なので聞ける。
-            let Some(ask) = self.instances.get(&device).and_then(|r| r.restarts.ask) else { continue };
+            let Some(rec) = self.instances.get_mut(&device) else { continue };
+            let Some(ask) = rec.restarts.ask else { continue };
+            let blocks = rec.plugin.audio_half().blocks();
+            if !rec.plugin.audio_half().watch().settle() {
+                rec.restarts.wait = Some(Wait::Stuck { blocks });
+                continue;
+            }
             let changed = self.requery_latency_and_emit(device);
             let Some(rec) = self.instances.get_mut(&device) else { continue };
             let rebuild = &mut rec.restarts.rebuild;
