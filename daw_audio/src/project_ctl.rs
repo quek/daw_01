@@ -576,6 +576,12 @@ impl ProjectCtl {
         self.republish(sample_rate, phase_tables);
     }
 
+    /// 載っている plugin の登録を全部外す (plugin host が居なくなった)。
+    pub fn forget_plugins(&mut self, sample_rate: u32, phase_tables: &ModPhaseTableBuilder) {
+        self.shared.plugin_refs.store(Arc::default());
+        self.republish(sample_rate, phase_tables);
+    }
+
     /// 現在の song をそのまま値のみ bundle で送り直す (mirror が変わったとき)。
     pub fn republish(
         &mut self,

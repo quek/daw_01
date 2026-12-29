@@ -2,7 +2,7 @@
 //! `tests/launch/odd_plugins.rs`。
 
 use common::model::PluginInstance;
-use common::protocol::{AudioEvent, ChildKind, PluginCommand, PluginEvent};
+use common::protocol::{AudioEvent, ChildKind, InstanceToken, PluginCommand, PluginEvent};
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::event_device::DeviceEvent;
 use daw_gui::event_tabs::TabEvent;
@@ -110,8 +110,14 @@ fn 再読込は固まった物のほかを戻す() {
     assert!(app.plugin_trouble(&a).is_some() && app.plugin_trouble(&b).is_none());
 
     // 起こし直す前の host についての知らせが後から届いても、起こし直した host が落ちても、まだ読まない。
-    let device = app.dev(a.id);
-    app.handle_event(AppEvent::Audio(AudioEvent::PluginUnresponsive { device }));
+    let late = |app: &mut AppData, id| {
+        let (device, token) = (app.dev(id), InstanceToken(id));
+        app.handle_event(AppEvent::Audio(AudioEvent::PluginUnresponsive { device, token }));
+    };
+    late(&mut app, a.id);
+    late(&mut app, b.id);
+    assert!(app.plugin_trouble(&b).is_none(), "読み直している物を、前の host の知らせで止まったことにしない");
+    assert!(app.ui_ephemeral.status_message.contains("読み込んでいません"), "{}", app.ui_ephemeral.status_message);
     app.handle_event(AppEvent::Plugin(PluginEvent::ChildDisconnected));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     app.ipc.plugin_tx = Some(tx);

@@ -195,12 +195,13 @@ impl AppData {
         }
         // r.md #160: plugin の中身は、state を取り直す要求を送った時点までがファイルに入った。往復の間に
         // 報告された変更は入っている保証が無いので降ろさない (下の再保存 loop / 次の保存が確定する)。
-        let (mut plugins_missed, mut old, mut plugin_notes) = (false, None, Vec::new());
+        let (mut plugins_missed, mut answers_missed, mut old, mut plugin_notes) = (false, false, None, Vec::new());
         match plugin_state {
             Some(saved) => {
                 let edits = &mut self.cur.song_doc.plugin_edits;
                 edits.mark_saved(saved.through_edits, &saved.missed);
                 plugins_missed = saved.missed.iter().any(|&id| edits.is_unsaved(id));
+                answers_missed = saved.missed.difference(&saved.unanswered).any(|&id| edits.is_unsaved(id));
                 (old, plugin_notes) = (saved.old, saved.notes);
                 self.rebase_plugin_state_on_save(saved.digest);
             }
@@ -255,12 +256,12 @@ impl AppData {
         if self.guard_waits_for_cur() {
             let quits = matches!(&self.ui_ephemeral.guard_after_save, Some(g) if matches!(g.action, DirtyGuardAction::Quit(_)));
             // 答えない host は、待っても取れないので、終われなくしない。host が居なければ、タブを開いたままにしても取れない。
-            // 答えた host の設定が揃っていないときは、下の判断に任せる。
+            // 答えた plugin の設定が揃っていないときは、待てば取れるので、下の判断に任せる。
             let dirty = self.cur.song_doc.is_dirty();
             // 書き出し / 解析中のタブは閉じられない。
             let closes = !quits && !self.export_or_analysis_busy();
             let goes_on = |old: &OldSettings| match old.is_unanswered() {
-                true => quits || (closes && old.is_final()),
+                true => !answers_missed && (quits || (closes && old.is_final())),
                 false => !plugins_missed && !dirty,
             };
             if edited_since_snapshot && failures.is_empty() {
@@ -269,7 +270,7 @@ impl AppData {
             } else if let Some(old) = old.filter(|old| failures.is_empty() && goes_on(old)) {
                 if quits {
                     // 設定が古いことは次の起動で知らせる。
-                    self.cur.pipc.quit_hold = QuitHold::SavedWithOldSettings(old);
+                    self.cur.pipc.quit_hold = QuitHold::SavedWithOldSettings { old, content: self.cur.song_doc.content_mark() };
                 }
                 let told = self.ui_ephemeral.status_message.clone();
                 if let Some(guard) = self.ui_ephemeral.guard_after_save.take() {

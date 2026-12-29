@@ -26,8 +26,9 @@ pub(crate) enum QuitHold {
     Held { fetches: u8 },
     /// 持ち越しを書けなかった・プラグインの設定を取れなかった。このタブは確認モーダルで聞く。
     Failed,
-    /// 「保存して終了」で保存したが、最新の設定は入っていない。もう聞かずに終わり、次の起動で知らせる。
-    SavedWithOldSettings(OldSettings),
+    /// 「保存して終了」で保存したが、最新の設定は入っていない。もう聞かずに終わり、次の起動で知らせる。`content` は
+    /// `Discarded` と同じ。
+    SavedWithOldSettings { old: OldSettings, content: (u64, u64) },
     /// 「保存せず終了」と答えた。`content` = そのときの中身の印 (その後に変えたら、もう一度聞く)。未保存の印と控えは、
     /// 本当に終わるときに捨てる ([`AppData::drop_discarded_docs`]) — ほかのタブの確認で取りやめるかもしれない。
     Discarded { content: (u64, u64) },
@@ -81,7 +82,7 @@ impl AppData {
     #[must_use]
     pub(crate) fn saved_with_old_settings(ps: &ProjectState) -> Option<&OldSettings> {
         match &ps.pipc.quit_hold {
-            QuitHold::SavedWithOldSettings(old) if !ps.song_doc.is_song_dirty() => Some(old),
+            QuitHold::SavedWithOldSettings { old, content } if *content == ps.song_doc.content_mark() => Some(old),
             _ => None,
         }
     }

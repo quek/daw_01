@@ -262,6 +262,15 @@ fn main() -> Result<()> {
 
 // --- Plugin-main thread host state ------------------------------------------
 
+/// [`InstanceToken`] の数え始め: 起動からの時刻 (ns)。前の host が使った番号は、どれもこれより小さい (載せるたびに 1 つしか
+/// 進まず、1 つ載せるのに 1 ns では済まない)。
+fn first_incarnation() -> u64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: 局所の構造体に書かせるだけ。
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
 /// plugin-main thread の全状態 + command handler 群。
 struct PluginHost {
     session: AudioSession,
@@ -273,7 +282,7 @@ struct PluginHost {
     /// `ProcessData` shmem 名の世代カウンタ (`process_data_shmem_id` の
     /// `incarnation`)。**リソースの作成者が名前を所有する = SSoT** なので
     /// daw_gui 側の `generation` (stale 応答ガード用の client 側カウンタ) は
-    /// 借りない。instantiate ごとに bump するだけで、名前は不透明 String と
+    /// 借りない。[`first_incarnation`] から instantiate ごとに bump するだけで、名前は不透明 String と
     /// して daw_gui → daw_audio へ素通しされる。
     /// 契約は `common::plugin_ref` の module doc を参照。
     next_shmem_incarnation: u64,
@@ -318,7 +327,7 @@ impl PluginHost {
             evt_tx,
             notify_tx,
             pid: std::process::id(),
-            next_shmem_incarnation: 0,
+            next_shmem_incarnation: first_incarnation(),
             instances: HashMap::new(),
             modules: module_cache::ModuleCache::default(),
             registry: PluginRegistry::default(),

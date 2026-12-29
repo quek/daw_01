@@ -70,6 +70,8 @@ impl PluginStateDigest {
 pub(crate) struct SavedPluginState {
     /// 今の設定を取れなかった device ([`missed_devices`])。その窓での変更は、未保存のまま残す。
     pub missed: HashSet<u64>,
+    /// `missed` のうち、待っても答えない device。
+    pub unanswered: HashSet<u64>,
     /// その `RequestAllStates` を送った時点の [`PluginEdits::last`] (`missed` のほかは、ここまでがファイルに入った)。
     pub through_edits: u64,
     pub digest: PluginStateDigest,
@@ -147,6 +149,16 @@ impl PluginStateBaseline {
         self.windows = open.collect();
     }
 
+    /// 答えの途中までを受け取った。`missed` = まだ今の設定が分からない device。残りを答えている間、窓は動かない。
+    pub(crate) fn note_answered_so_far(&mut self, missed: &HashSet<u64>) {
+        self.windows.retain(|id| missed.contains(id));
+    }
+
+    /// host がまた動く。`open` = いま開いている窓 (答えを受け取らないまま、この先に変わる)。
+    pub(crate) fn note_running_again(&mut self, open: impl Iterator<Item = u64>) {
+        self.windows.extend(open);
+    }
+
     /// daw_gui が plugin の値を書いた。
     fn note_written(&mut self, device_id: u64) {
         self.reached.insert(device_id);
@@ -201,6 +213,11 @@ impl PluginStateBaseline {
 pub(crate) fn missed_devices(states: &[SlotState]) -> HashSet<u64> {
     let missed = states.iter().filter(|s| s.error.is_some() || s.window_edits == WindowEdits::Left);
     missed.map(|s| s.device_id).collect()
+}
+
+/// 応答のうち、`process()` から戻らず答えられなかった device。
+pub(crate) fn unanswered_devices(states: &[SlotState]) -> HashSet<u64> {
+    states.iter().filter(|s| s.unanswered).map(|s| s.device_id).collect()
 }
 
 impl AppData {
@@ -422,12 +439,17 @@ impl AppData {
         let lost = |id: &u64| doc.plugin_edits.is_stale(*id) || windows.contains(id);
         let ids: Vec<u64> = doc.song().all_plugins().map(|p| p.id).filter(lost).collect();
         let discarded = Self::discarded_on_quit(&self.cur);
+        // 古い設定で保存したときに知らせた物だけなら、聞き直さない。
+        let known = ids.iter().all(|&id| doc.plugin_edits.is_stale(id));
+        let saved = Self::saved_with_old_settings(&self.cur).filter(|_| known).cloned();
         for &id in &ids {
             self.cur.song_doc.plugin_edits.note(id);
         }
         if discarded {
             // 捨てると答えた曲のことなので、聞き直さない。
             self.cur.pipc.quit_hold = QuitHold::Discarded { content: self.cur.song_doc.content_mark() };
+        } else if let Some(old) = saved {
+            self.cur.pipc.quit_hold = QuitHold::SavedWithOldSettings { old, content: self.cur.song_doc.content_mark() };
         }
         let baseline = &mut self.cur.pipc.plugin_state_baseline;
         baseline.windows.clear();

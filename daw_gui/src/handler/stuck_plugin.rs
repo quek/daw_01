@@ -65,7 +65,13 @@ impl AppData {
     pub(crate) fn on_plugin_host_back(&mut self) {
         self.withdraw_stuck_note();
         self.ipc.stuck_plugin = None;
+        self.for_each_tab(Self::note_windows_run_again);
         self.refresh_answer_wait(Instant::now());
+    }
+
+    pub(crate) fn note_windows_run_again(&mut self) {
+        let pipc = &mut self.cur.pipc;
+        pipc.plugin_state_baseline.note_running_again(pipc.open_plugin_guis.keys().copied());
     }
 
     /// このタブが固まった物の答えを待っているかと残りの秒数を、数え直す。`Tick` ごとに呼ぶ (画面を描き直すのは、秒が変わった

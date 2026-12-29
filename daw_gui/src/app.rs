@@ -483,6 +483,7 @@ impl AppData {
                 event,
                 AppEvent::Plugin(common::protocol::PluginEvent::SlotPluginLoaded { .. })
                     | AppEvent::Plugin(common::protocol::PluginEvent::AllPluginStates { .. })
+                    | AppEvent::Plugin(common::protocol::PluginEvent::PluginStatesSoFar { .. })
                     | AppEvent::Audio(common::protocol::AudioEvent::BounceClipFxComplete { .. })
             );
             if block {

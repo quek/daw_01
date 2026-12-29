@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use common::protocol::{PluginCommand, PluginEvent, ProjectKey, SlotState};
 use daw_gui::app::{AppData, AppEvent, ExportStage};
 use daw_gui::app_types::PendingStateRequest;
+use daw_gui::event_device::DeviceEvent;
 use daw_gui::event_tabs::TabEvent;
 use daw_gui::handler::glue::PendingGlueBake;
 use daw_gui::shutdown::QuitRequest;
@@ -505,6 +506,132 @@ fn 答えない物があっても_待つ間に変えた曲を書いてから終�
     w.reply(Host::OneIsStuck, &NOW, 1);
     assert!(w.app.shutdown.is_shutting_down(), "{}", w.app.ui_ephemeral.status_message);
     assert_eq!(settings_in(&w.path), Some((99.0, Some(BEFORE.to_vec()))));
+}
+
+/// 2 つ目の plugin (`test.fx`) を載せる。
+fn load_fx(w: &mut World) -> u64 {
+    let track = w.app.cur.song_doc.song().tracks[0].id;
+    w.app.handle_event(AppEvent::OpenPluginPicker { chain: None });
+    w.app.handle_event(AppEvent::SelectPluginFromDb { id: "test.fx".into(), keep_open: false, open_gui: false });
+    send_plugin_loaded(&mut w.app, track, 1, "test.fx", None);
+    let fx = w.app.cur.song_doc.song().tracks[0].plugins().nth(1).expect("fx").id;
+    reply_both(w, fx, |_| {});
+    fx
+}
+
+fn asked_states(w: &mut World) -> Option<(ProjectKey, u64)> {
+    drain(&mut w.rx).into_iter().find_map(|m| if let PluginCommand::RequestAllStates { project, request } = m { Some((project, request)) } else { None })
+}
+
+fn state(device_id: u64, data: Option<&[u8]>) -> SlotState {
+    SlotState {
+        device_id,
+        data: data.map(<[u8]>::to_vec),
+        controller_state: None,
+        param_keys: vec![],
+        ara_archive: None,
+        error: data.is_none().then(|| "取れません".into()),
+        unanswered: false,
+        editor_touch: 1,
+        window_edits: Default::default(),
+    }
+}
+
+/// 出ている要求に、2 つとも答える。`fx_answer` で 2 つ目の答えを変える。
+fn reply_both(w: &mut World, fx: u64, fx_answer: impl Fn(&mut Vec<SlotState>)) {
+    while let Some((project, request)) = asked_states(w) {
+        let mut entries = vec![state(w.devices[&project], Some(&NOW)), state(fx, Some(&NOW))];
+        fx_answer(&mut entries);
+        w.app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries }));
+    }
+}
+
+fn changed(w: &mut World, device_id: u64) {
+    let device = common::protocol::DeviceAddr::new(w.main, device_id);
+    w.app.handle_event(AppEvent::Plugin(PluginEvent::PluginStateChanged { device }));
+}
+
+/// 固まった物があっても、答えた物の設定を取れていなければ、「保存して終了」は終わらずに知らせる (待てば取れる)。
+#[test]
+fn 答えた物の設定が取れなければ_固まった物があっても終わらない() {
+    for fx_fails in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = World::new(dir.path(), plain(Act::Quit(Answer::Save), Host::Answers));
+        let fx = load_fx(&mut w);
+        changed(&mut w, fx);
+        w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        w.answer_modal(Answer::Save);
+        reply_both(&mut w, fx, |entries| {
+            entries[0] = SlotState { unanswered: true, ..state(entries[0].device_id, None) };
+            if fx_fails {
+                entries[1] = state(fx, None);
+            }
+        });
+        assert_eq!(w.app.shutdown.is_shutting_down(), !fx_fails, "{}", w.app.ui_ephemeral.status_message);
+        assert!(!fx_fails || w.app.cur.song_doc.is_dirty());
+    }
+}
+
+/// 「保存して終了」で古い設定のまま保存したタブも、ほかのタブの確認の間に窓で変えたら、もう一度聞く。host が落ちただけなら聞かない
+/// (古いままなのは、もう知らせることになっている)。
+#[test]
+fn 古い設定で保存したタブを_その後に変えたら聞き直す() {
+    for (changes, dies) in [(false, false), (true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = World::new(dir.path(), Case { other: Other::Right, ..plain(Act::Quit(Answer::Save), Host::OneIsStuck) });
+        w.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        for _ in 0..4 {
+            if w.app.ui_ephemeral.dirty_guard.is_some() && w.app.pk() == w.main {
+                w.answer_modal(Answer::Save);
+            }
+            w.reply(Host::OneIsStuck, &NOW, 1);
+        }
+        assert!(w.app.ui_ephemeral.dirty_guard.is_some() && w.app.pk() != w.main, "もう 1 つのタブを聞いている");
+        assert_eq!(w.asked, [w.main]);
+        if changes {
+            let device = w.devices[&w.main];
+            changed(&mut w, device);
+        }
+        if dies {
+            w.kill_host();
+        }
+        w.answer_modal(Answer::Discard);
+        assert_eq!(w.app.shutdown.is_shutting_down(), !changes);
+        assert_eq!(w.app.ui_ephemeral.dirty_guard.is_some() && w.app.pk() == w.main, changes, "{}", w.app.ui_ephemeral.status_message);
+    }
+}
+
+/// 保存の途中か、諦めて保存した後に host が居なくなっても、もう答えていた物の変更はファイルに入っている。失ったと言わず、未保存にも
+/// 残さない。諦めた後に host がまた動いたら、その後の変更は受け取っていない。
+#[test]
+fn 途中まで答えて落ちたら_答えた物は失ったと言わない() {
+    for (gives_up, back) in [(false, false), (true, false), (true, true)] {
+        途中まで答えて落ちる(gives_up, back);
+    }
+}
+
+fn 途中まで答えて落ちる(gives_up: bool, back: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new(dir.path(), plain(Act::Save, Host::Answers));
+    let fx = load_fx(&mut w);
+    let synth = w.devices[&w.main];
+    w.app.handle_event(AppEvent::Device(DeviceEvent::ToggleSlotGui { device_id: fx }));
+    changed(&mut w, synth);
+    changed(&mut w, fx);
+    w.app.handle_event(AppEvent::Save);
+    let (project, request) = asked_states(&mut w).expect("頼んでいる");
+    w.app.handle_event(AppEvent::Plugin(PluginEvent::PluginStatesSoFar { project, request, entries: vec![state(fx, Some(&NOW))] }));
+    if gives_up {
+        give_up(&mut w);
+    }
+    if back {
+        w.app.handle_event(AppEvent::Plugin(PluginEvent::PluginHostBack));
+    }
+    w.kill_host();
+    let status = &w.app.ui_ephemeral.status_message;
+    assert!(status.contains("Test Synth") && status.contains("Test FX") == back, "{status}");
+    let edits = &w.app.cur.song_doc.plugin_edits;
+    assert!(edits.is_unsaved(synth) && edits.is_unsaved(fx) == back);
 }
 
 /// 固まった物の答えを待つ間は、その名前と残りの秒数を出す。戻れば普段の文に戻る。画面は、秒が変わったときだけ描き直す。

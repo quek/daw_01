@@ -162,7 +162,7 @@ pub struct RespawnedAudio {
 }
 
 /// `respawn_plugin` の結果。 呼び出し側 (AppData) は `tx` を差し替え、
-/// 生存側 daw_audio へ `CloseWorkerPool` + `OpenWorkerPool(pool)` を送る。
+/// 生存側 daw_audio へ `OpenWorkerPool(pool)` を送る (`CloseWorkerPool` は host が居なくなった時点で送ってある)。
 pub struct RespawnedPlugin {
     pub tx: UnboundedSender<PluginCommand>,
     pub pool: WorkerPoolSpec,

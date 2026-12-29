@@ -8,7 +8,7 @@ use crate::state::*;
 use crate::app_types::*;
 use crate::handler::device_guard::{self, DeviceOp};
 use crate::handler::history::PluginStateWriteBack;
-use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState, missed_devices};
+use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState, missed_devices, unanswered_devices};
 use common::model::InstrumentSource;
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, EditorRoute, PluginCommand, SlotState};
@@ -416,10 +416,6 @@ impl AppData {
     /// (再読込で戻せる)、その音が抜けたまま描かないように、進行中の描画を中止して知らせる。戻るまで描画は始められない
     /// ([`Self::refuse_render`])。
     pub(crate) fn on_plugin_silenced(&mut self, device_id: u64, problem: PluginProblem) {
-        if self.is_set_aside(device_id) {
-            // 起こし直す前の host についての知らせが、後から届いた。読んでいないことは知らせてある。
-            return;
-        }
         tracing::error!(device_id, ?problem, "plugin silenced");
         let song = self.cur.song_doc.song();
         let name = song.plugin_by_id(device_id).map_or_else(|| format!("device {device_id}"), |p| self.resolve_name(p));
@@ -1139,6 +1135,7 @@ impl AppData {
                 awaited = ?self.cur.pipc.awaited_state_request,
                 "dropping a plugin-state response nobody is waiting for (late reply to an aborted request)"
             );
+            self.note_windows_run_again();
             return;
         }
         let project = self.cur.key;
@@ -1224,8 +1221,8 @@ impl AppData {
                     notes.push(format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください"));
                 }
                 let digest = PluginStateDigest::of(&states);
-                let old = self.old_settings(&path, &states, &missed);
-                let saved = SavedPluginState { missed, through_edits: plugin_edits, digest, old, notes };
+                let old = self.old_settings(&path, &states);
+                let saved = SavedPluginState { unanswered: unanswered_devices(&states), missed, through_edits: plugin_edits, digest, old, notes };
                 self.finish_save(snapshot, path, snap_epoch, Some(saved));
             }
             PendingStateRequest::Baseline => self.finish_plugin_state_baseline(&states),

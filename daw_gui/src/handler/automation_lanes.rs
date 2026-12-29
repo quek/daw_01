@@ -494,6 +494,8 @@ impl AppData {
                 }
             }
             ChildKind::PluginHost => {
+                // 描画の中止 (上) より後に: 先に外すと、プラグインの抜けた音で描き終えてしまう。
+                self.send_audio(common::protocol::AudioCommand::CloseWorkerPool);
                 self.set_stuck_plugin_aside();
                 let mut lost: Vec<String> = Vec::new();
                 // 帳簿は全タブぶん落とす (host が消えた = どのタブの instance も無い)。
@@ -595,7 +597,7 @@ impl AppData {
         };
         // v29: pipe の型分割に伴い respawn も kind 別 API。 どちらも
         // worker pool を新世代で mint するので、 生き残っている側の子にも
-        // `CloseWorkerPool` + 新世代 `OpenWorkerPool` を送って pair を
+        // `CloseWorkerPool` (daw_audio へは、host が居なくなった時点で上で送った) + 新世代 `OpenWorkerPool` を送って pair を
         // 揃える (旧世代の poisoned pair / stale auto-reset signal を
         // 名前空間ごと捨てる — `common::plugin_ref` の contract)。
         let respawn_result: anyhow::Result<()> = match kind {
@@ -626,7 +628,6 @@ impl AppData {
             }),
             ChildKind::PluginHost => supervisor.respawn_plugin().map(|r| {
                 self.ipc.plugin_tx = Some(r.tx);
-                self.send_audio(common::protocol::AudioCommand::CloseWorkerPool);
                 self.send_audio(common::protocol::AudioCommand::OpenWorkerPool(r.pool));
             }),
         };

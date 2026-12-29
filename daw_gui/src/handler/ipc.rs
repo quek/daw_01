@@ -121,7 +121,10 @@ impl AppData {
             // r.md #156: オーディオ入力の録音を engine が書き終えた (handler::audio_rec)。
             AudioEvent::AudioTakesFinished { result, .. } => self.handle_audio_takes_finished(*result),
             AudioEvent::AudioTakeProgress { progress, .. } => self.handle_audio_take_progress(*progress),
-            AudioEvent::PluginUnresponsive { device: DeviceAddr { device_id, .. } } => {
+            // 起こし直す前の plugin host の物・載せ直す前の物についての知らせは、もう関係ない。
+            AudioEvent::PluginUnresponsive { device, token }
+                if self.cur.pipc.loaded_devices.get(&device.device_id).is_none_or(|loaded| loaded.token != token) => {}
+            AudioEvent::PluginUnresponsive { device: DeviceAddr { device_id, .. }, .. } => {
                 // (v29 §4) dispatch timeout → 該当 device は quarantine 済み (解除は respawn / 再ロード)。
                 self.on_plugin_silenced(device_id, PluginProblem::Unresponsive);
             }

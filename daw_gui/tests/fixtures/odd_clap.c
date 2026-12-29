@@ -4,6 +4,7 @@
 //   STUCK        process() がロックを握ったまま戻らない。タイマー・on_main_thread()・設定の保存は同じロックを取る。
 //   HANGS_TIMER  タイマーの 10 回目 (1 秒後) から戻らない。
 //   HANGS_SAVE   設定の保存の 2 回目から戻らない。
+//   MARKS_TWICE  再生中に、同じ位置で 2 回続けて process() が呼ばれたら、ファイル <id>.twice を作る (場所は環境変数 ODD_CLAP_DIR)。
 //   ABORTS       読み込むと落ちる。
 //   SLEEPS       読み込むと、孫プロセスを残して戻ってこない。
 //
@@ -11,6 +12,7 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -24,6 +26,8 @@ typedef struct host {
 typedef struct { bool (*add)(const host_t *, uint32_t, uint32_t *), (*remove)(const host_t *, uint32_t); } host_timer_t;
 typedef struct { version_t version; const char *id, *name, *vendor, *url, *manual, *support, *plugin_version, *description; const char *const *features; } desc_t;
 typedef struct { const desc_t *desc; void *data; void *calls[10]; } plugin_t;
+typedef struct { uint32_t size, time; uint16_t space, type; uint32_t event_flags, flags; int64_t beats; } transport_t;
+typedef struct { int64_t steady_time; uint32_t frames; const transport_t *transport; } process_t;
 typedef struct ostream { void *ctx; int64_t (*write)(const struct ostream *, const void *, uint64_t); } ostream_t;
 typedef struct istream { void *ctx; int64_t (*read)(const struct istream *, void *, uint64_t); } istream_t;
 
@@ -51,7 +55,16 @@ static bool init(const plugin_t *p) {
 static void nothing(const plugin_t *p) {}
 static bool yes(const plugin_t *p) { return true; }
 static bool activate(const plugin_t *p, double rate, uint32_t min, uint32_t max) { return true; }
-static int32_t process(const plugin_t *p, const void *process) {
+static int32_t process(const plugin_t *p, const process_t *process) {
+#ifdef MARKS_TWICE
+    static int64_t last = -1;
+    const transport_t *t = process->transport;
+    int64_t now = t && (t->flags & 1 << 4) ? t->beats : -1;
+    char path[4096];
+    snprintf(path, sizeof path, "%s/%s.%s", getenv("ODD_CLAP_DIR"), ID, now >= 0 && now == last ? "twice" : "played");
+    if (now >= 0) fclose(fopen(path, "w"));
+    last = now;
+#endif
 #ifdef STUCK
     pthread_mutex_lock(&lock);
     host->request_callback(host);

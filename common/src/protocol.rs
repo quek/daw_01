@@ -85,13 +85,14 @@ impl DeviceAddr {
     }
 }
 
-/// plugin_host が `SetSlotPlugin` ごとに採番する **プロセス生存中に一意な** インスタンス番号
+/// plugin_host が `SetSlotPlugin` ごとに採番する **一意な** インスタンス番号
 /// (`docs/plan_project_tabs.md` §1.3)。`ProcessData` shmem 名の incarnation と同じ値。
 ///
 /// **worker dispatch (`WorkerBridge.channels[i].task`) と `MetricsBridge` の per-plugin slot は
 /// これで引く** — どちらも「1 ワードで instance を名指しする」必要があり、`DeviceAddr`
 /// (2 ワード) をそのまま atomic に載せられない。再利用されないので、閉じたタブの
-/// instance を新しい instance と取り違えることも無い。`0` = 未割当。
+/// instance を新しい instance と取り違えることも無い。起こし直した host の番号とも重ならない (host は、起きた時刻から
+/// 数え始める) ので、前の host の登録が残っていても、別の instance は走らない。`0` = 未割当。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Encode, Decode)]
 pub struct InstanceToken(pub u64);
 
@@ -827,7 +828,8 @@ pub enum AudioCommand {
     /// Stand up the per-buffer plugin process worker pool ([`WorkerPoolSpec`]、plugin host にも同じものを送る)。
     /// pool はデバイス全体で 1 つ (全 project が共有)。
     OpenWorkerPool(WorkerPoolSpec),
-    /// Tear down the worker pool started by `OpenWorkerPool`.
+    /// plugin host が居なくなった: worker pool を畳み、その host の plugin の登録 (`OpenPluginShmem`) を全 project から外す。
+    /// 残すと、読み直さなかった device の登録が、次の host へ依頼し続ける。
     CloseWorkerPool,
     /// Map a `ProcessData` shmem region into the audio engine. 配置
     /// (track / chain 位置) は Song 側の `PluginInstance::id` から解決する
@@ -1142,7 +1144,9 @@ pub enum AudioEvent {
     /// `DISPATCH_TIMEOUT_MS` 内に完了せず、該当 device を quarantine した
     /// (以後 mix から外して無音バイパス)。 GUI は該当デバイスを可視化し、
     /// plugin_host respawn / 再ロードで解除する。
-    PluginUnresponsive { device: DeviceAddr },
+    ///
+    /// `token` = 答えなかった instance。起こし直す前の plugin host の物についての知らせが、載せ直した後に届くことがある。
+    PluginUnresponsive { device: DeviceAddr, token: InstanceToken },
     /// (v29) worker pool 全体の完了待ちが timeout した、または plugin_host の worker が詰まったまま予備の pair も
     /// 尽きた状態が続いた = plugin_host が応答不能 (ハード crash / ハング)。 GUI は plugin_host を respawn する。
     WorkerPoolStalled,
@@ -1163,7 +1167,7 @@ impl AudioEvent {
             | BakeAwaitsPlugins { project, .. }
             | AudioTakesFinished { project, .. }
             | AudioTakeProgress { project, .. } => Some(*project),
-            PluginUnresponsive { device } => Some(device.project),
+            PluginUnresponsive { device, .. } => Some(device.project),
             Hello { .. }
             | DeviceInfo(_)
             | AudioDevices(_)
@@ -1799,7 +1803,7 @@ mod tests {
             Some(P1)
         );
         assert_eq!(
-            AudioEvent::PluginUnresponsive { device: DeviceAddr::new(P2, 7) }.project(),
+            AudioEvent::PluginUnresponsive { device: DeviceAddr::new(P2, 7), token: InstanceToken(3) }.project(),
             Some(P2)
         );
         assert_eq!(AudioEvent::WorkerPoolStalled.project(), None);
@@ -1894,7 +1898,7 @@ mod tests {
 
     #[test]
     fn plugin_unresponsive_roundtrip() {
-        let msg = AudioEvent::PluginUnresponsive { device: DeviceAddr::new(P1, 77) };
+        let msg = AudioEvent::PluginUnresponsive { device: DeviceAddr::new(P1, 77), token: InstanceToken(3) };
         assert_eq!(roundtrip(&msg), msg);
         assert_eq!(roundtrip(&AudioEvent::WorkerPoolStalled), AudioEvent::WorkerPoolStalled);
     }

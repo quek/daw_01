@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use common::protocol::SlotState;
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
-use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState, missed_devices};
+use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState, missed_devices, unanswered_devices};
 use crate::state::{AppData, ProjectState};
 
 /// 返事を待つ長さ。plugin の `state_save` はふつう 1 秒未満で、host の main thread が別の重い操作 (エディタを開くなど) で
@@ -145,15 +145,9 @@ impl AppData {
             !r.is_background() && !matches!(r, Save { .. } | RestoreRecovery(_) | UnreportedCheck)
         };
         let cancelled = waiting.iter().any(cancels);
-        let states = std::mem::take(&mut self.cur.pipc.states_so_far);
+        let missed = self.devices_without_answer();
+        let given_up = GivenUp { why, states: std::mem::take(&mut self.cur.pipc.states_so_far), missed };
         self.cur.pipc.forget_state_request();
-        let unread = missed_devices(&states);
-        let answered = |id: u64| states.iter().any(|s| s.device_id == id) && !unread.contains(&id);
-        let missed = self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|&id| !answered(id)).collect();
-        let given_up = GivenUp { why, states, missed };
-        if !given_up.states.is_empty() {
-            self.take_in_states(&given_up.states, &given_up.missed);
-        }
         if cancelled {
             self.ui_ephemeral.status_message.clear();
         }
@@ -212,8 +206,19 @@ impl AppData {
     /// `PluginEvent::PluginStatesSoFar`。
     pub(crate) fn on_states_so_far(&mut self, request: u64, states: Vec<SlotState>) {
         if self.cur.pipc.awaited_state_request == Some(request) {
-            self.cur.pipc.states_so_far.extend(states);
+            self.cur.pipc.states_so_far.extend_from_slice(&states);
+            let missed = self.devices_without_answer();
+            self.take_in_states(&states, &missed);
+            self.cur.pipc.plugin_state_baseline.note_answered_so_far(&missed);
         }
+    }
+
+    /// 曲の plugin のうち、途中まで届いた設定 (`states_so_far`) では、今の設定が分からない物。
+    pub(crate) fn devices_without_answer(&self) -> HashSet<u64> {
+        let states = &self.cur.pipc.states_so_far;
+        let unread = missed_devices(states);
+        let answered = |id: u64| states.iter().any(|s| s.device_id == id) && !unread.contains(&id);
+        self.cur.song_doc.song().all_plugins().map(|p| p.id).filter(|&id| !answered(id)).collect()
     }
 
     /// 答えの来なかった物は最後に受け取った設定 (無ければ、開いたときの設定) で、`path` に書く。live の Song は応答のたびに書き戻すので、前に保存した
@@ -227,6 +232,7 @@ impl AppData {
         let old = OldSettings::new(&path, named.map(|p| self.resolve_name(p)).collect(), given_up.why);
         let saved = SavedPluginState {
             missed: given_up.missed.clone(),
+            unanswered: given_up.missed.clone(),
             through_edits: through,
             digest: PluginStateDigest::of(&given_up.states),
             old: Some(old),
@@ -237,14 +243,16 @@ impl AppData {
     }
 
     /// 今の設定が揃っていないまま保存するなら、その記録。`process()` から戻らない物は待っても答えないので、ほかの物が答えて
-    /// いても、[`NoAnswer::TimedOut`] と同じに扱う (「保存して終了」を取りやめない)。
-    pub(crate) fn old_settings(&self, path: &Path, states: &[SlotState], missed: &HashSet<u64>) -> Option<OldSettings> {
+    /// いても、[`NoAnswer::TimedOut`] と同じに扱う (「保存して終了」を取りやめない)。答えた物は、揃っていなくても数えない: 待って
+    /// 保存し直せば取れる。
+    pub(crate) fn old_settings(&self, path: &Path, states: &[SlotState]) -> Option<OldSettings> {
         let lost = self.lost_settings(path);
-        if !states.iter().any(|s| s.unanswered) {
+        let unanswered = unanswered_devices(states);
+        if unanswered.is_empty() {
             return lost;
         }
-        let missed = self.cur.song_doc.song().all_plugins().filter(|p| missed.contains(&p.id));
-        let mut plugins: Vec<String> = missed.map(|p| self.resolve_name(p)).collect();
+        let unanswered = self.cur.song_doc.song().all_plugins().filter(|p| unanswered.contains(&p.id));
+        let mut plugins: Vec<String> = unanswered.map(|p| self.resolve_name(p)).collect();
         plugins.extend(lost.into_iter().flat_map(|old| old.plugins).filter(|name| !plugins.contains(name)).collect::<Vec<_>>());
         Some(OldSettings::new(path, plugins, NoAnswer::TimedOut))
     }
