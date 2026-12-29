@@ -698,12 +698,13 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col: &Col
     match playing {
         Some(c) => {
             push_box(ui, r, c.color, Color::TRANSPARENT, clip);
-            let ink = p.ink_for(c.color);
-            let text = Rect { x: r.x + 4.0, w: (r.w - 4.0).max(0.0), ..r };
-            ui.label_at_clipped(("mixer_launcher_band", row), &cell_label(view, c), text_row(text), FONT, ink);
             if let Some(t) = col.live.progress {
                 push_progress(app, ui, r, c.color, t, clip);
             }
+            // 名前は進み具合の上に、格子のセルの名前と同じ色で。
+            let ink = parts::strong_ink(p, c.color);
+            let text = Rect { x: r.x + 4.0, w: (r.w - 4.0).max(0.0), ..r };
+            ui.label_at_clipped(("mixer_launcher_band", row), &cell_label(view, c), text_row(text), FONT, ink);
         }
         None => push_box(ui, r, p.header, p.border, clip),
     }
