@@ -1,8 +1,7 @@
 //! `drag_list` — **可変高・異種行**の縦リストに「行 (とその後続ブロック) を掴んで
 //! スロットへ落とす」 drag&drop を付けた widget (daw_01 r.md #110)。
 //!
-//! [`crate::widgets::reorderable_list`] は「一様行 + permutation」 の並べ替えで、行の種類が
-//! 混ざるリスト (見出し行 / 子行 / 操作行) や「ブロックごと運ぶ」 にはならない。ここでは
+//! 行の種類が混ざるリスト (見出し行 / 子行 / 操作行) を「ブロックごと運ぶ」 ために、
 //! **並べ替えの意味論を widget が持たない**: caller が
 //!
 //! - 行ごとの高さと「掴めるか」「掴んだとき一緒に運ぶ後続行数」 ([`DragListRow`])、
@@ -15,7 +14,7 @@
 //!
 //! 外部 drag ([`Ui::begin_drag`] で始めた運搬) の受け入れも同じスロット表で行う
 //! (`accept_drag_kind`)。内部 drag で矩形の **横へ** 出たら [`DragListResponse::dragged_out`]
-//! で caller に運搬を引き継がせる (reorderable_list と同じ契約)。
+//! で caller に運搬を引き継がせる。
 //!
 //! スクロールは持たない (caller が `scroll_area` の中に置く。`rect.h` = 内容の全高)。
 
@@ -27,12 +26,11 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::id::WidgetId;
 use crate::ui::Ui;
 
-/// drag commit 判定の最小移動量 (px)。これ未満では click 扱いに格下げ
-/// (`reorderable_list` と同値)。
+/// drag commit 判定の最小移動量 (px)。これ未満では click 扱いに格下げ。
 const DRAG_THRESHOLD_PX: f32 = 16.0;
 
-/// 掴んだ行をリスト矩形の **横へ** 出したと判定する余白 (px)。理由は
-/// `reorderable_list::CARRY_OUT_MARGIN_PX` と同じ (縦は「先頭 / 末尾へ」 の途中経過)。
+/// 掴んだ行をリスト矩形の **横へ** 出したと判定する余白 (px)。
+/// 縦へのはみ出しは「先頭 / 末尾へ」 の途中経過なので数えない。
 const CARRY_OUT_MARGIN_PX: f32 = 24.0;
 
 /// 1 行の仕様。

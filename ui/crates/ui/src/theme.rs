@@ -211,9 +211,6 @@ palette! {
         marquee_fill: Color::rgba(0.32, 0.78, 0.95, 0.20), srgba(0.118, 0.498, 0.769, 0.18);
         /// 同 枠線。
         marquee_border: Color::rgba(0.32, 0.78, 0.95, 0.85), srgba(0.090, 0.404, 0.624, 0.85);
-        /// キーボード focus の 1px リング (`Ui::draw_focus_ring`)。`border_focus` (欄の枠) とは
-        /// 別レイヤの「いまキーボードがここ」標識なので独立トークンにしてある。
-        focus_ring: Color::rgb(0.55, 0.78, 0.95), srgb(0.173, 0.498, 0.839);
 
         // ===== グリッド / lane hairline =====
 

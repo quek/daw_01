@@ -1,6 +1,6 @@
 //! widget / view をまたぐ drag&drop の payload チャネル。
 //!
-//! `reorderable_list` の内部 reorder session が「1 widget の中で閉じた drag」なのに対し、
+//! `drag_list` の内部 drag が「1 widget の中で閉じた drag」なのに対し、
 //! こちらは **掴んだ場所と落とす場所が別 widget** の drag を成立させるための唯一の口。
 //! core はペイロードの中身を知らない (型消去 = `Arc<dyn Any>`)。`kind` は
 //! 「この drag は誰のものか」を表す静的な札で、drop 側は自分の札とだけ照合する。

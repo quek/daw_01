@@ -690,9 +690,8 @@ impl OffscreenRenderer {
     ///
     /// # 契約 (token 回収)
     /// 払い出した `PendingReadback` は必ず `finish_readback` で回収すること。 回収しないと
-    /// その slot は in-flight のまま残り再利用されない (staging buffer が leak する)。 in-flight 数は
-    /// [`in_flight_readbacks`](Self::in_flight_readbacks) で観測でき、 double-buffer なら 2、 triple でも
-    /// 3 で頭打ちになるはず。 [`clear_readback_cache`](Self::clear_readback_cache) で全 slot を破棄できる。
+    /// その slot は in-flight のまま残り再利用されない (staging buffer が leak する)。
+    /// [`clear_readback_cache`](Self::clear_readback_cache) で全 slot を破棄できる。
     ///
     /// # Errors
     /// device 消失時に [`RenderError::DeviceLost`] (= 以降のフレームは全部黒になるので export を
@@ -812,14 +811,6 @@ impl OffscreenRenderer {
         // 真っ黒な mp4」 を出さないよう、 ここでも DeviceLost を優先して返す。
         self.guard_device_lost()?;
         Ok(out)
-    }
-
-    /// M14 Phase 106 (daw_01 #077): 現在 in-flight (submit 済 / finish 未回収) な readback の数。
-    /// double-buffer なら 2、 triple でも 3 で頭打ちのはず。 単調増加するなら `PendingReadback` の
-    /// 回収漏れ (leak) を示すので、 daw_01 側で assert / backpressure に使える。
-    #[must_use]
-    pub fn in_flight_readbacks(&self) -> usize {
-        self.readback.slots.iter().filter(|s| s.in_flight).count()
     }
 
     /// M14 Phase 106 (daw_01 #077): readback ring の全 slot を破棄して GPU リソースを即解放する

@@ -14,8 +14,6 @@
 //!   - ダブルクリックで `default_value` に戻る (~300ms × 5px 以内の 2 回目 press)
 //!   - Ctrl + ドラッグで感度 1/10 (高精度)。Mid-drag toggle で値が jump しないよう再 anchor
 
-use std::hash::Hash;
-
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
 use crate::edit::Edit;
@@ -27,7 +25,6 @@ use crate::widgets::level_meter::MeterScale;
 use crate::widgets::scrubable_number::{ModEntry, Modulation};
 use crate::widgets::value_drag::{DragAxis, ValueDrag, ValueDragSpec};
 
-const TRACK_PAD: f32 = 8.0;
 const THUMB_W: f32 = 28.0;
 const THUMB_H: f32 = 10.0;
 
@@ -68,58 +65,22 @@ pub struct FaderResponse {
 }
 
 impl<'a, M: ?Sized + 'static> Ui<'a, M> {
-    /// 矩形指定で垂直 fader を描画 + ドラッグ + ヒットテスト。
+    /// [`Ui::channel_fader_meter`] の fader (描画 + ドラッグ + Edit 発行)。
     ///
-    /// 値が変わったとき `on_change(new_value)` を呼んで `Edit<M>` を発行する。
-    /// drag 中の各フレームで forward Mutate を発行し、drag 終端で最終値を 1 度発行する。
-    /// undo/redo はアプリ層の責務 (S4a で lib undo 撤去)。
+    /// `scale = None` のとき `value` / `default_value` / `on_change` 引数はすべて `0.0..=1.0` fraction、
+    /// `Some(s)` のときは dB 値 (`f32::NEG_INFINITY` と目盛の下端以下は最下端 = 無音)。
     ///
-    /// `scale = None` のとき `value` / `default_value` / `on_change` 引数はすべて `0.0..=1.0` fraction。
-    /// `scale = Some(s)` のとき `value` / `default_value` / `on_change` 引数はすべて dB 値。
-    ///   - `f32::NEG_INFINITY`（または目盛の下端以下）はフェーダ最下端（無音）。
-    ///   - widget が `s` で dB→fraction 変換してハンドル位置を決定し、
-    ///     fraction→dB 逆変換して `on_change(db)` を呼ぶ。
-    ///   - `level_meter_stereo` に渡す `MeterScale` と同一インスタンスを使うとカーソルが必ず一致する。
-    ///
-    /// 操作:
-    /// - thumb をドラッグで値編集 (track 1 本分 = 0→1 fraction)
+    /// - thumb をドラッグで値編集 (track 1 本分 = 0→1 fraction)。各フレームで `on_change` を呼び、終端で最終値を 1 度発行する
     /// - thumb をダブルクリック (~300ms / 5px 以内) で `default_value` に戻る
     /// - Ctrl + ドラッグで感度 1/10
     ///
-    /// `modulation`: `Some` で Bitwig 流 modulation を表示・編集する (daw_01 #110、 #109 knob の fader 版)。
-    ///   `None` で従来描画・従来挙動 (完全回帰)。 depth / live_value / current_depth は **フェーダーの
-    ///   正規化トラック位置 0..=1** で渡す (絶対 live は 0..=1、 符号付き depth は base からの増減、 dB/log
-    ///   写像でなく位置の frac、 polarity は caller が解決)。 詳細は [`Ui::channel_fader_meter`] の doc 参照。
-    #[allow(clippy::too_many_arguments)]
-    pub fn fader_at<F>(
-        &mut self,
-        id: impl Hash,
-        rect: Rect,
-        value: f32,
-        default_value: f32,
-        scale: Option<MeterScale>,
-        on_change: F,
-        modulation: Option<Modulation<'_, M>>,
-    ) -> FaderResponse
-    where
-        F: Fn(f32) -> Edit<M>,
-    {
-        // track 領域は rect から TRACK_PAD インセットで導出 (従来挙動と byte 互換)。
-        let wid = WidgetId::ROOT.child((b"fader", &id));
-        let track_top = rect.y + TRACK_PAD;
-        let track_h = (rect.h - TRACK_PAD * 2.0).max(1.0);
-        self.fader_core(
-            wid, rect, track_top, track_h, value, default_value, scale, on_change, modulation,
-        )
-    }
-
-    /// `fader_at` / `channel_fader_meter` 共有の fader コア (描画 + ドラッグ + Edit 発行)。
+    /// `modulation` の depth / live_value は、フェーダーの正規化トラック位置 0..=1 (絶対 live は 0..=1、 符号付き depth は base からの
+    /// 増減)。`None` なら描画も挙動も modulation 抜き。
     ///
     /// track 領域を **明示指定** する: `col` が背景パネル + thumb の横列 rect、
     /// `[track_top, track_top+track_h]` が thumb 中心の可動域 (= dB→y region)。 thumb 中心は
     /// `track_top + track_h * (1.0 - frac)`。 `channel_fader_meter` は meter と共有する region を
-    /// 渡して画素整合させる (daw_01 #083)。 `scale` の dB↔fraction 変換と Edit 発行機構は
-    /// `fader_at` と同一。
+    /// 渡して画素整合させる (daw_01 #083)。
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     pub(crate) fn fader_core<F>(
         &mut self,
@@ -233,32 +194,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             mod_dragging,
         }
     }
-
-    /// vstack カーソル位置に固定高さで垂直 fader を追加 (高さ 120 px)。
-    /// レイアウト調整が必要なら `fader_at` を直接使う。
-    pub fn fader<F>(
-        &mut self,
-        id: impl Hash,
-        value: f32,
-        default_value: f32,
-        scale: Option<MeterScale>,
-        on_change: F,
-    ) -> FaderResponse
-    where
-        F: Fn(f32) -> Edit<M>,
-    {
-        let pad = 8.0;
-        let h = 120.0;
-        let rect = Rect {
-            x: self.cursor.x + pad,
-            y: self.cursor.y + self.next_y,
-            w: 32.0,
-            h,
-        };
-        let resp = self.fader_at(id, rect, value, default_value, scale, on_change, None);
-        self.next_y += h + pad;
-        resp
-    }
 }
 
 fn draw_fader<M: ?Sized + 'static>(
@@ -349,6 +284,27 @@ mod tests {
     use crate::FrameInput;
     use crate::input::PointerFrame;
     use crate::ui::UiHost;
+
+    const TRACK_PAD: f32 = 8.0;
+
+    impl<M: ?Sized + 'static> Ui<'_, M> {
+        /// `rect` の上下に [`TRACK_PAD`] を残した track で [`Ui::fader_core`] を動かす。
+        #[allow(clippy::too_many_arguments)]
+        fn fader_at(
+            &mut self,
+            id: &str,
+            rect: Rect,
+            value: f32,
+            default_value: f32,
+            scale: Option<MeterScale>,
+            on_change: impl Fn(f32) -> Edit<M>,
+            modulation: Option<Modulation<'_, M>>,
+        ) -> FaderResponse {
+            let track_h = (rect.h - TRACK_PAD * 2.0).max(1.0);
+            let wid = WidgetId::ROOT.child((b"fader", id));
+            self.fader_core(wid, rect, rect.y + TRACK_PAD, track_h, value, default_value, scale, on_change, modulation)
+        }
+    }
 
     /// 単純な値 1 個の Model。
     struct VolModel {

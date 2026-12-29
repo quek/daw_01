@@ -416,7 +416,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         let style = WaveformStyle {
             fg,
             fg_clipped: p.waveform_for(wf_bg, WaveformInk::Peak),
-            fill: None,
             // r.md #41: 中央線は波形区間ごとではなく event 全幅に 1 度描く (下記)。
             // 区間ごとに任せると Slice の gap (= 音が鳴らない隙間) だけ中央線が
             // 途切れ、「描画が抜けている」 ように見えてしまう。

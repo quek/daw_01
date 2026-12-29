@@ -71,30 +71,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
         CheckboxResponse { toggled: click, hovered: inside }
     }
-
-    /// vstack カーソル位置に 1 行 checkbox を追加 (高さ 24px、幅は cursor 幅)。
-    pub fn checkbox<F>(
-        &mut self,
-        id: impl Hash,
-        checked: bool,
-        label: &str,
-        on_toggle: F,
-    ) -> CheckboxResponse
-    where
-        F: FnOnce(bool) -> Edit<M>,
-    {
-        let pad = 8.0;
-        let h = 24.0;
-        let rect = Rect {
-            x: self.cursor.x + pad,
-            y: self.cursor.y + self.next_y,
-            w: self.cursor.w - pad * 2.0,
-            h,
-        };
-        let resp = self.checkbox_at(id, rect, checked, label, on_toggle);
-        self.next_y += h + pad;
-        resp
-    }
 }
 
 fn draw_checkbox<M: ?Sized + 'static>(

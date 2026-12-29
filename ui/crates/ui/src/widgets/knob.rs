@@ -275,31 +275,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             mod_dragging,
         }
     }
-
-    /// vstack カーソル位置に固定サイズで knob を追加 (64×64 px)。
-    pub fn knob<F>(
-        &mut self,
-        id: impl Hash,
-        value: f32,
-        default_value: f32,
-        style: &KnobStyle,
-        on_change: F,
-    ) -> KnobResponse
-    where
-        F: Fn(f32) -> Edit<M>,
-    {
-        let pad = 8.0;
-        let size = 64.0;
-        let rect = Rect {
-            x: self.cursor.x + pad,
-            y: self.cursor.y + self.next_y,
-            w: size,
-            h: size,
-        };
-        let resp = self.knob_at(id, rect, value, default_value, style, on_change, None);
-        self.next_y += size + pad;
-        resp
-    }
 }
 
 /// 正規化値 (0..=1) → 弧の角度 (rad、 12 時起点・時計回り正)。 value=0 → -150° (7 時)、

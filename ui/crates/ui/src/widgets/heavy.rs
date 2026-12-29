@@ -42,7 +42,7 @@ use crate::scenegraph::hash_inputs;
 use crate::ui::Ui;
 use crate::widgets::drag_rect::DragRect;
 use crate::widgets::waveform::{
-    WaveformLod, WaveformResponse, WaveformSegment, WaveformSource, WaveformStyle, WaveformView,
+    WaveformLod, WaveformResponse, WaveformSegment, WaveformSource, WaveformStyle,
 };
 
 impl<'a, M: ?Sized + 'static> Ui<'a, M> {
@@ -189,18 +189,6 @@ impl<'b, 'a, M: ?Sized + 'static> HeavyCtx<'b, 'a, M> {
     }
 
     // === 既存 widget の delegate (heavy 内でも呼べる) ===
-
-    /// `Ui::waveform` の delegate。heavy() の中で複数クリップ波形を一括描画する用途。
-    pub fn waveform<'s>(
-        &mut self,
-        id: impl Hash,
-        rect: Rect,
-        source: WaveformSource<'s>,
-        view: WaveformView,
-        style: WaveformStyle,
-    ) -> WaveformResponse {
-        self.ui.waveform(id, rect, source, view, style)
-    }
 
     /// `Ui::waveform_segments` の delegate。1 クリップの波形を複数区間 (スライス配置 /
     /// warp 区間 / 逆再生) で描くときに使う。

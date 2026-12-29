@@ -653,8 +653,7 @@ pub struct ProjectEphemeral {
     /// (`InspectorScrollFloor::next`)。session-only。
     pub inspector_scroll_floor: Option<crate::state::inspector_view::InspectorScrollFloor>,
     /// r.md #129: Rack の Par パネルの実測高 (px、前フレーム測定値、`RackPanelKey` ごと)。
-    /// `reorderable_list_expandable` の `row_extra_h` に渡して開いた行の直下に確保する展開高に
-    /// 使う (lag-by-one)。plugin / 映像 FX / VOICEVOX / 字幕 / Transform の Par だけが入る
+    /// 開いた行の直下に確保する高さに使う (lag-by-one)。plugin / 映像 FX / VOICEVOX / 字幕 / Transform の Par だけが入る
     /// (native と Limiter の Par は式で決まる)。実測値 `0.0` もそのまま保持する。session-only。
     pub rack_panel_heights: std::collections::HashMap<common::model::RackPanelKey, f32>,
     /// auto-fit (`X` キー / `Fit` ボタン / SelectClip 経由) で参照する piano_roll

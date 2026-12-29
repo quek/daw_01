@@ -3,8 +3,8 @@
 //! ユーザのアプリループ:
 //! ```ignore
 //! let edits = host.frame_to_edits(&model, &mut scene, &input, |m, ui| {
-//!     ui.label("title", "Mixer");
-//!     ui.button("mute", "Mute", || Edit::mutate(|m: &mut MixerModel| m.mute = !m.mute));
+//!     ui.label_at("title", "Mixer", 8.0, 8.0, 16.0, color);
+//!     ui.button_at("mute", "Mute", rect, || Edit::mutate(|m: &mut MixerModel| m.mute = !m.mute));
 //! });
 //! for e in edits { e.apply(&mut model); }
 //! ```
@@ -17,7 +17,7 @@ use std::sync::Arc;
 use cosmic_text::FontSystem;
 use daw_ui_platform::{CursorIcon, KeyEvent, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::{
-    GlyphArea, LineBatch, LineSegment, Primitive, Rect, RectCommand, Scene, TexturedQuad,
+    GlyphArea, LineBatch, Primitive, Rect, RectCommand, Scene, TexturedQuad,
 };
 
 use crate::clipboard::ClipboardProvider;
@@ -662,7 +662,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             self.secondary_press_pos = None;
         }
 
-        let cursor = Rect::new(0.0, 0.0, screen.width as f32, screen.height as f32);
         let focused_at_start = self.focused;
         self.seen_widgets.clear();
         let mut redraw_requested = false;
@@ -699,9 +698,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             keyboard_events: &mut keyboard_events,
             grabbed_keys: &mut grabbed_keys,
             ime_events: &mut ime_events,
-            cursor,
             screen,
-            next_y: 0.0,
             focused: focused_at_start,
             pending_focus: focused_at_start,
             focus_changed_this_frame: false,
@@ -877,11 +874,7 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     grabbed_keys: &'a mut Vec<GrabbedKey>,
     /// このフレーム分の IME イベント (フォーカスを持つ widget が消費する)。
     ime_events: &'a mut Vec<ImeEvent>,
-    /// 現在の利用可能領域 (シンプルな vstack 用)。
-    pub(crate) cursor: Rect,
     pub(crate) screen: PhysicalSize,
-    /// vstack 内で次に積むウィジェットの y 位置。
-    pub(crate) next_y: f32,
     /// このフレーム開始時点でキーを受けるもの。
     focused: Focus,
     /// このフレーム内で widget が `set_focus` / `clear_focus` を呼んだ結果。
@@ -1788,28 +1781,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             return;
         }
         *self.typing_focus = typing;
-    }
-
-    /// 現在 focus を持っているなら 1px の青系 ring を `rect` 周囲に描画する。
-    /// `wid` を渡し、self が focused かを内部で判定する想定だが、`is_focused` を呼んで
-    /// 利用者側で判定するスタイルでも動く (描画のみ行う、判定はしない)。
-    pub fn draw_focus_ring(&mut self, rect: Rect) {
-        let color = self.palette().focus_ring;
-        let segments = vec![
-            LineSegment { a: [rect.x, rect.y], b: [rect.x + rect.w, rect.y], color },
-            LineSegment {
-                a: [rect.x + rect.w, rect.y],
-                b: [rect.x + rect.w, rect.y + rect.h],
-                color,
-            },
-            LineSegment {
-                a: [rect.x + rect.w, rect.y + rect.h],
-                b: [rect.x, rect.y + rect.h],
-                color,
-            },
-            LineSegment { a: [rect.x, rect.y + rect.h], b: [rect.x, rect.y], color },
-        ];
-        self.push_lines(LineBatch { segments: segments.into(), line_width_px: 1.0, clip_rect: None });
     }
 
     /// `name` に登録された shortcut を表記文字列で返す ("Ctrl+Z" 等)。menu 右端の表示用。
