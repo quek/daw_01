@@ -100,8 +100,7 @@ impl AppData {
     fn reserve_take_audio(&mut self, track_id: u32, source: AudioSourceId, input: TrackInput) -> Option<TakeAudio> {
         let sample_rate = self.audio_device.info.as_ref()?.sample_rate;
         let name = self.cur.song_doc.song().track_by_id(track_id)?.name.clone();
-        #[allow(clippy::cast_precision_loss)]
-        let pitch_semitones = -(self.live_transpose(track_id) as f32);
+        let pitch_semitones = self.recorded_pitch(track_id);
         let (file, path) = self.reserve_take_path(&name)?;
         Some(TakeAudio { source, input, file, path, sample_rate, pitch_semitones, peaks: Vec::new() })
     }

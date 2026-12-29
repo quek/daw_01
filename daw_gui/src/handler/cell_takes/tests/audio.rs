@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use common::audio_device::{AudioChannelInfo, AudioDeviceInfo, ChannelRange};
 use common::audio_take::{AudioTakeResult, is_unfinished_take};
 use common::cell_take::CellTakeAudio;
-use common::model::{AudioEvent, AudioSource, StretchMode, TrackInput};
+use common::model::{
+    AudioEvent, AudioSource, AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint, AutomationTarget, ClipContent,
+    StretchMode, TrackInput,
+};
 use common::protocol::AudioEvent as AudioEvt;
 
 use super::*;
@@ -73,7 +76,7 @@ impl Bench {
 /// トラック `track` の最初のセルの音と素材。
 fn cell_audio(song: &common::model::Song, track: u32) -> Option<(AudioEvent, AudioSource)> {
     let cell = song.track_by_id(track)?.session_clips.first()?;
-    let common::model::ClipContent::Audio(content) = &song.clip_contents[&cell.clip.content_id] else { return None };
+    let ClipContent::Audio(content) = &song.clip_contents[&cell.clip.content_id] else { return None };
     let event = content.events.first()?.clone();
     let source = song.media.audio_sources[&event.source_id].clone();
     Some((event, source))
@@ -141,7 +144,29 @@ fn a_take_undoes_the_transpose_it_was_recorded_under() {
         song.track_by_id_mut(2).unwrap().follow_transpose = false;
     });
     let pitch = |b: &mut Bench, track| b.start_audio(track).2.0.pitch_semitones;
-    assert_eq!([pitch(&mut b, 1), pitch(&mut b, 2)], [-2.0, 0.0]);
+    let got = [pitch(&mut b, 1), pitch(&mut b, 2)];
+    assert_eq!(got, [-2.0, 0.0]);
+    assert!(got[1].is_sign_positive(), "画面に -0.0 と出ない");
+}
+
+/// 止まっているときに押すと、止まっている位置ではなく、録り始めるホームの移調を打ち消す。
+#[test]
+fn a_take_started_from_rest_undoes_the_transpose_at_home() {
+    let (mut b, _tmp) = audio_bench();
+    b.app.edit_song(|song| {
+        // 0 拍から移調 0、80 拍から +2。
+        let point = |(id, time_beat, value)| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Hold };
+        let points = [(1, 0.0, 0.0), (2, 80.0, 2.0)].map(point).to_vec();
+        let content_id = song.alloc_content(ClipContent::Automation(AutomationContent { points, next_point_id: 3 }), String::new());
+        let clips = vec![AutomationClip { id: 1, length_beats: 160.0, content_id, ..AutomationClip::default() }];
+        song.song_lanes.push(AutomationLane { id: 1, clips, ..AutomationLane::new(AutomationTarget::SongTranspose, 0.0) });
+    });
+    let mut pitch = |playhead, home, playing| {
+        let transport = &mut b.app.cur.transport;
+        (transport.playhead_beat, transport.home_beat, transport.is_playing) = (Some(playhead), Some(home), playing);
+        b.app.recorded_pitch(1)
+    };
+    assert_eq!([pitch(84.0, 0.0, false), pitch(4.0, 80.0, false), pitch(84.0, 0.0, true)], [0.0, -2.0, -2.0]);
 }
 
 /// 始まる前にやめた録音とトラックを消した録音は、ファイルも残さず、知らせも出さない。

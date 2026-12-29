@@ -73,7 +73,7 @@ pub struct TakeAudio {
     pub path: AudioSourcePath,
     /// デバイスのサンプルレート = ファイルのレート。
     pub sample_rate: u32,
-    /// セルの音程 (半音): 録り始めたときの移調の逆。入力は移調を通らずに聞こえるので、録ったとおりの高さで鳴るように打ち消す。
+    /// event に付ける音程 (`AppData::recorded_pitch`)。
     pub pitch_semitones: f32,
     /// 録れている波形の山 ([`common::audio_take::TAKE_PEAK_FRAMES`] フレームごと)。
     pub peaks: Vec<u8>,

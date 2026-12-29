@@ -136,20 +136,31 @@ impl AppData {
     /// [`Self::preview_key`] の **移調だけ** (コードへの追従なし)。コードの試聴 (r.md #157 Q7) は書いた音で鳴らすので
     /// こちらを使う。
     pub(crate) fn transposed_preview_key(&self, track_id: u32, pitch: u8) -> Option<u8> {
-        match self.live_transpose(track_id) {
+        match self.live_transpose(track_id, self.preview_beat()) {
             0 => Some(pitch),
             semitones => common::transpose::sounding_key(pitch, semitones),
         }
     }
 
-    /// トラック `track_id` の音を、いま playhead の位置で何半音移調するか (追従しないトラックは 0)。
-    pub(crate) fn live_transpose(&self, track_id: u32) -> i32 {
+    /// トラック `track_id` へ録るオーディオの event に付ける音程 (半音): 録り始める所の移調の逆。入力は移調を通らずに聞こえるので、
+    /// 録ったとおりの高さで鳴るように打ち消す。後で移調を変えれば、変えた分だけ動く。
+    pub(crate) fn recorded_pitch(&self, track_id: u32) -> f32 {
+        // 止まっていれば、録音はホームから始まる。
+        let transport = &self.cur.transport;
+        let from = transport.home_beat.filter(|_| !transport.is_playing).unwrap_or_else(|| self.preview_beat());
+        #[allow(clippy::cast_precision_loss)]
+        let pitch = -self.live_transpose(track_id, from) as f32;
+        pitch
+    }
+
+    /// トラック `track_id` の音を、曲の拍 `beat` で何半音移調するか (追従しないトラックは 0)。
+    fn live_transpose(&self, track_id: u32, beat: f64) -> i32 {
         let song = self.cur.song_doc.song();
         if !song.track_follows_transpose(track_id) {
             return 0;
         }
         let plane = self.cur.transport.live.mod_plane.as_ref();
-        common::transpose::transpose_at(song, self.preview_beat(), |id| plane.scalar_opt(id), |r| {
+        common::transpose::transpose_at(song, beat, |id| plane.scalar_opt(id), |r| {
             plane.depth(r.id).unwrap_or(r.depth)
         })
     }
