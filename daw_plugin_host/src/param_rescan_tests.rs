@@ -51,6 +51,12 @@ impl Bench {
     }
 
     pub(crate) fn load_with(&mut self, format: PluginFormat, plugin_id: &str, initial_state: Option<Vec<u8>>) {
+        self.request(format, plugin_id, initial_state);
+        assert!(self.host.is_attached(self.device), "前提: 載った");
+        self.told();
+    }
+
+    pub(crate) fn request(&mut self, format: PluginFormat, plugin_id: &str, initial_state: Option<Vec<u8>>) {
         self.host.handle_command(PluginCommand::SetSlotPlugin {
             device: self.device,
             format,
@@ -62,8 +68,6 @@ impl Bench {
             wired_inputs: 0,
             generation: 1,
         });
-        assert!(self.host.is_attached(self.device), "前提: 載った");
-        self.told();
     }
 
     /// plugin-main の 1 周: 頼みを受けて、聞き直す。
@@ -148,6 +152,31 @@ fn a_vst3_that_changes_its_parameters_is_listed_again() {
     bench.host.rendering = false;
     bench.turn();
     assert_eq!(bench.told(), (vec![], vec![vec![(0, 0.5), (1, 0.75), (2, 0.25), (3, 0.5)]]));
+    bench.host.shutdown();
+}
+
+/// 表を合わせようとした plugin が `process()` から抜けなければ、触らずに待ち、出てきてから合わせる。
+#[test]
+fn a_parameter_table_is_refitted_after_the_plugin_comes_out_of_process() {
+    let model = Model::with_params(1);
+    let module = split_module(&model);
+    let mut bench = Bench::new(7_866);
+    bench.host.modules.seed(Path::new(PATH), Some(&module), None);
+    bench.load(PluginFormat::Vst3, "");
+    model.ui.borrow_mut().push(0.5);
+    model.dsp.borrow_mut().push(0.5);
+    let token = bench.host.instances[&bench.device].token;
+    bench.host.wedged.push(token);
+    unsafe { model.handler().restartComponent(RestartFlags_::kParamTitlesChanged) };
+    bench.turn();
+    let (lists, values) = bench.told();
+    assert_eq!((lists.len(), values), (1, vec![]), "固まった plugin に、値は聞かない");
+    assert!(bench.host.is_attached(bench.device));
+    bench.host.wedged.clear();
+    bench.turn();
+    assert_eq!(bench.told().1, [[(0, 0.0), (1, 0.5)]]);
+    bench.block(&[wobble(1, 0.125)]);
+    assert_eq!(model.dsp.borrow()[1], 0.625);
     bench.host.shutdown();
 }
 
