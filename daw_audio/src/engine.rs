@@ -148,6 +148,16 @@ impl EngineCommandSender {
     }
 }
 
+/// 曲に入る前に数える count-in。持ち主は再生: `Play` で始まり、曲に入るか、Stop か打ち切りで終わる。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CountIn {
+    /// 数え始めの長さ (samples)。**曲に入った後も残り**、Stop か打ち切りで 0 になる — 描き溜めを捨てて count-in の途中へ
+    /// 戻るとき、まだ数えるかがこれで決まる。
+    pub total: u64,
+    /// まだ計画していない残り (samples)。
+    pub left: u64,
+}
+
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackCommand {
@@ -343,7 +353,7 @@ impl RtBundle {
 /// `OpenProject` で off-thread に丸ごと確保され、[`ProjectDelivery`] で RT へ渡る。
 pub struct ProjectRt {
     pub key: ProjectKey,
-    /// この project の共有面 (transport / preroll / master_gain / renderer)。
+    /// この project の共有面 (transport / master_gain / renderer)。
     pub shared: Arc<ProjectShared>,
     /// `AudioBridge` の slot index (claim 時に確定)。
     pub telemetry_slot: usize,
@@ -357,6 +367,8 @@ pub struct ProjectRt {
     /// detect Play/Stop transitions and reset the playhead / queue
     /// note-offs cleanly.
     pub playing: bool,
+    /// 数えている count-in。
+    pub count_in: CountIn,
     /// [`Self::begin_buffer`] が transport 要求を消費する**前**の `playing`
     /// (r.md #87: 「停止中に撃ったか」の判定に要る)。
     was_playing: bool,
@@ -503,6 +515,7 @@ impl ProjectRt {
             stretch_pool_recycle_tx,
             scratch,
             playing: false,
+            count_in: CountIn::default(),
             was_playing: false,
             playhead_beats: 0.0,
             last_known_playhead: u64::MAX,

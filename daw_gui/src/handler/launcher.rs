@@ -19,12 +19,12 @@
 //! undo step を積まない**ため (押すたびに履歴が伸びると undo が使い物にならない)。
 
 use common::model::{ClipKey, LaunchQuantize, RowPlayback, MASTER_TRACK_ID};
-use common::protocol::{ArrangerReturn, CellPress, RowRecording};
+use common::protocol::{ArrangerReturn, CellPress};
 
 use crate::event_launcher::{
     LauncherAudioCommand, LauncherCellKey, LauncherEvent, LauncherRow,
 };
-use crate::state::{AppData, HeldPress, LauncherFocus};
+use crate::state::{AppData, HeldPress, LauncherFocus, PlayFrom, PlayRequest};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// engine が publish した行の状態 → 主導権。`LAUNCHER_STATE_ARRANGER` と未知の値 (= 世代違いの子プロセス) は
@@ -355,16 +355,10 @@ impl AppData {
     /// 行の主導権を書く。再生状態なので undo にも `*` にも入れない
     /// (`edit_playback`、計画書 §1.3)。戻り値 = 実際に書き換わったか。
     pub(super) fn set_row_playback(&mut self, row: LauncherRow, next: RowPlayback) -> bool {
-        // 録音の開始を待つ間に撃ったセルは、自動で返すのより優先する。
-        if let (LauncherRow::Track(track), RowPlayback::Launcher { .. }) = (row, next)
-            && let Some(r) = self.cur.recording.recorded_rows.iter_mut().find(|r| r.track == track && r.returning)
-        {
-            r.returning = false;
-            self.send_launcher_audio(LauncherAudioCommand::SetRowRecording { track, recording: RowRecording::Stay });
+        if let LauncherRow::Track(track) = row {
+            self.recorded_row_was_set(track, matches!(next, RowPlayback::Launcher { .. }));
         }
-        if let (LauncherRow::Track(track), RowPlayback::Launcher { .. }, Some(_)) = (row, next, self.cur.transport.pending_play_record) {
-            self.cur.recording.fired_before_recording.push(track);
-        }
+        self.forget_queued_cell(row, next);
         self.edit_playback(|song| match row {
             LauncherRow::Track(id) => song.track_by_id_mut(id).is_some_and(|t| {
                 let changed = t.launcher != next;
@@ -698,7 +692,7 @@ impl AppData {
     /// 「どこで止めたか」で鳴り出す拍が変わり、Space の頭出しと食い違う。
     fn ensure_transport_rolling(&mut self) {
         if !self.cur.transport.is_playing {
-            self.start_transport(None, crate::state::PlayFrom::Home);
+            self.start_transport(PlayRequest::plain(PlayFrom::Home));
         }
     }
 

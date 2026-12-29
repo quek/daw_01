@@ -87,7 +87,7 @@ pub struct ProjectTelemetry {
     pub playing: AtomicU32,
     /// Phase 7 B4 Step C (2026-05-13): count-in 残り samples mirror (audio
     /// thread が `process_buffer` で書く、 GUI が on_tick で poll)。
-    /// 0 = count-in 中ではない / 完了済。 `StartRecording` 受信時に audio
+    /// 0 = count-in 中ではない / 完了済。 `Play` の `preroll_samples` で audio
     /// thread が値を立てる。 **これ単体で「count-in が終わったか」を判定しては
     /// いけない** — 0 は「まだ始まっていない」も意味するので、録音実体の開始判定は
     /// [`Self::recording_live`] を見る (r.md #51)。
@@ -95,7 +95,7 @@ pub struct ProjectTelemetry {
     /// r.md #51: 今この瞬間 MIDI ノートを記録してよいか (0/1)。
     ///
     /// `録音要求あり && 再生中 && count-in 完了` を engine が判定して publish する。
-    /// GUI が preroll ミラーの 0 を見て自前で導出すると、`StartRecording` 送信直後に
+    /// GUI が preroll ミラーの 0 を見て自前で導出すると、`Play` 送信直後に
     /// 届いた stale な Tick (まだ preroll が立つ前の 0) で count-in を丸ごと飛ばす。
     pub recording_live: AtomicU32,
     /// 曲末を通り過ぎたからではなく、位置が初めから曲末かその後ろで、鳴らすセルも無いので止まった (0/1)。daw_gui が読んで
@@ -233,7 +233,7 @@ impl ProjectTelemetry {
     }
 
     /// Phase 7 B4 Step C: count-in 残り samples を audio thread が更新。
-    /// `StartRecording` 受信時に audio thread が preroll を立て、
+    /// `Play` の `preroll_samples` で audio thread が preroll を立て、
     /// `process_buffer` が preroll > 0 ループ内で毎 buffer 更新する。
     /// 0 到達で通常再生に戻る。
     pub fn set_preroll_remaining(&self, n: u64) {

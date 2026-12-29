@@ -76,7 +76,7 @@ fn play_after_edit_syncs_latest_song_before_play() {
         .unwrap_or_else(|| panic!("編集後の Play は最新 song を LoadSong で先に送る: {msgs:?}"));
     let play_idx = msgs
         .iter()
-        .position(|m| matches!(m, AudioCommand::Play { project: _ }))
+        .position(|m| matches!(m, AudioCommand::Play { .. }))
         .unwrap_or_else(|| panic!("Play コマンドが送られる: {msgs:?}"));
     assert!(
         load_idx < play_idx,
@@ -98,7 +98,7 @@ fn play_after_edit_syncs_latest_song_before_play() {
         "編集の無い Play は LoadSong を再送しない: {replay:?}"
     );
     assert!(
-        replay.iter().any(|m| matches!(m, AudioCommand::Play { project: _ })),
+        replay.iter().any(|m| matches!(m, AudioCommand::Play { .. })),
         "2 回目 Play も Play コマンドは送る: {replay:?}"
     );
 }

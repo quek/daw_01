@@ -130,6 +130,36 @@ fn 折り返しの回で止めても飛んでもなめらかに落ちる() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 間に合わなかった回は、出せた所の続きを、次の回の同じ所から出す。無音が挟まるだけで、音は欠けも重なりもしない。
+#[test]
+fn 間に合わなかった回の続きは次の回の同じ所から出る() {
+    const TURNS: usize = 200;
+    let dir = bounce_temp_dir("turns_late");
+    let still = heard(&mut looping("turns_late_none", &dir, Some(2), |_| {}), TURNS);
+    let mut p = looping("turns_late", &dir, Some(2), |_| {});
+    p.next_heard(0);
+    let mut split = 0;
+    for (turn, want) in still.chunks(N).enumerate().skip(1) {
+        // 1 つ目か 2 つ目の断片で間に合わない (割れていない回の 2 つ目は無い)。
+        p.project().pipe.late.store(1 << (turn % 2), Ordering::Relaxed);
+        p.callback();
+        let mut got: Vec<f32> = p.output().map(|(l, _)| l).collect();
+        let resume_at = p.project().pipe.resume_at;
+        assert!(turn % 2 == 0 || p.dev.missed == (resume_at > 0), "{turn} 回目: 2 つ目で遅れたなら途中から");
+        assert_eq!(got[resume_at..].iter().any(|x| *x != 0.0), !p.dev.missed, "{turn} 回目: 遅れた所からは無音");
+        split += usize::from(resume_at > 0);
+        p.project().pipe.late.store(0, Ordering::Relaxed);
+        if p.dev.missed {
+            p.callback();
+            assert!(p.output().take(resume_at).all(|x| x.0 == 0.0), "{turn} 回目: 出し終えた所を二度鳴らす");
+            got.iter_mut().zip(p.output()).for_each(|(sum, (l, _))| *sum += l);
+        }
+        assert_eq!(got.iter().zip(want).position(|(g, w)| g.to_bits() != w.to_bits()), None, "{turn} 回目");
+    }
+    assert!(split > 20, "前提: 回の途中でも遅れる ({split})");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 描く手が進行役しか居なくても、割れた回を挟んで鳴り続け、直列に描いた音と一致する。
 #[test]
 fn 進行役だけでも割れた回を描き切る() {

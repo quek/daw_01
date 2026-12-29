@@ -85,6 +85,8 @@ pub(crate) struct VideoLayers {
     /// いま描くコマの、出力の先頭からの秒と、その拍 ([`Self::seek`])。
     frame_secs: f64,
     frame_beat: f64,
+    /// 止めて映し続ける絵なら、値を読む終わりの拍 ([`RowTimeline::settling_at`])。
+    settle: Option<f64>,
     /// `docs/plan_daw_screen_mv.md` P4: 可視化の音 (`.vis` sidecar) と絵の器。sidecar が無ければ無音で描く。
     vis: crate::visualizer::VisExport,
 }
@@ -130,6 +132,7 @@ impl VideoLayers {
             start_secs,
             frame_secs: 0.0,
             frame_beat: start_beat,
+            settle: None,
             vis: crate::visualizer::VisExport::load(audio_wav).unwrap_or_default(),
         }
     }
@@ -145,11 +148,15 @@ impl VideoLayers {
     }
 
     /// 描くコマを出力の先頭から `frame_secs` 秒にする: その時刻の変調と行の走行状態を引く。コマごとに 1 回、描く前に呼ぶ。
-    pub(crate) fn seek(&mut self, frame_secs: f64) {
+    /// `settle` は、最後に止めて映す絵のときの、書き出し窓の終わりの拍 ([`RowTimeline::settling_at`])。
+    pub(crate) fn seek(&mut self, frame_secs: f64, settle: Option<f64>) {
         let playhead_beat = self.beat_at(frame_secs);
-        (self.frame_secs, self.frame_beat) = (frame_secs, playhead_beat);
+        (self.frame_secs, self.frame_beat, self.settle) = (frame_secs, playhead_beat, settle);
         // docs/plan_modulation.md §7: 焼いた follower env をこのフレームの拍で引く (live と同じ合成)。
-        self.mod_sidecar.sample_at(playhead_beat, &mut self.mod_plane_buf);
+        match settle {
+            Some(end) => self.mod_sidecar.sample_before(end, &mut self.mod_plane_buf),
+            None => self.mod_sidecar.sample_at(playhead_beat, &mut self.mod_plane_buf),
+        }
         // r.md #87 (計画書 Q9 / §2.5): 書き出しは「範囲の先頭で今の `Track.launcher` を一斉に撃った」
         // 状態から始まり、フォローアクションの遷移列は sidecar が持つ (音と絵が同じ走行を見る)。
         self.launcher_sidecar.sample_at(playhead_beat, &mut self.launcher_states_buf);
@@ -161,7 +168,7 @@ impl VideoLayers {
 
     /// いまのコマ ([`Self::seek`]) で DAW の画面へかける効果。
     pub(crate) fn screen_effects(&self, song: &Song) -> crate::video_fx::TimedChain {
-        let rows = RowTimeline::with_running(self.start_beat, self.frame_beat, &self.launcher_rows_buf);
+        let rows = frame_rows(self.start_beat, self.frame_beat, self.settle, &self.launcher_rows_buf);
         crate::video_fx::TimedChain {
             effects: crate::video_fx::resolve_master_effects(song, &rows, self.mod_plane_buf.as_ref()),
             secs: (self.start_secs + self.frame_secs) as f32,
@@ -179,7 +186,7 @@ impl VideoLayers {
         scene: &mut Scene,
     ) {
         let frame_secs = self.frame_secs;
-        let rows = RowTimeline::with_running(self.start_beat, self.frame_beat, &self.launcher_rows_buf);
+        let rows = frame_rows(self.start_beat, self.frame_beat, self.settle, &self.launcher_rows_buf);
         build_frame_scene(
             song,
             project_dir,
@@ -212,6 +219,12 @@ impl VideoLayers {
         self.fx_engine.clear(canvas);
         self.vis.release(canvas);
     }
+}
+
+/// 1 コマの行の時刻。
+fn frame_rows(origin: f64, beat: f64, settle: Option<f64>, running: &[crate::launcher_time::RunningRow]) -> RowTimeline<'_> {
+    let rows = RowTimeline::with_running(origin, beat, running);
+    settle.map_or(rows, |end| rows.settling_at(end))
 }
 
 /// 曲の画像のうち `ready` に無いものを全部 decode して `canvas` へ上げる (docs/plan_image_overlay.md §P3: MV の画像は 10 枚未満なので常駐させる)。

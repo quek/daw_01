@@ -12,7 +12,7 @@
 //!   from `video_playback::active_sources_at` by `z_index`.
 
 use common::model::{
-    AutomationTarget, ImageBuiltinParam, ImageEvent, ImageSourceId, Song, TimedEvent,
+    AutomationTarget, ImageBuiltinParam, ImageSourceId, Song, TimedEvent,
 };
 
 use crate::launcher_time::RowTimeline;
@@ -152,7 +152,7 @@ pub fn active_image_sources_at(
                 if event.muted {
                     continue;
                 }
-                let env = event_alpha_envelope(event, clip_local);
+                let env = scan.fade_gain(&event.fade(), clip_local - event.event_start_in_clip_beats);
                 // lane override (`docs/plan_image_automation.md` §3.1)。
                 // track-level lane の時間軸は track-global beats、 lane
                 // が無い field は ImageEvent.field をそのまま使う。
@@ -192,13 +192,6 @@ pub fn active_image_sources_at(
         }
     }
     out
-}
-
-/// Per-event fade envelope at the given clip-local beat. Range `0.0..=1.0`.
-/// 式は映像 / 字幕 / 音と共通の [`common::model::EventFade::gain_at`] (分割の片が切り口を跨ぐ
-/// ランプの続きを持つのもそこが扱う)。
-fn event_alpha_envelope(event: &ImageEvent, clip_local_beat: f64) -> f32 {
-    event.fade().gain_at(clip_local_beat - event.event_start_in_clip_beats)
 }
 
 #[cfg(test)]

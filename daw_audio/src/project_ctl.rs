@@ -761,9 +761,17 @@ pub fn handle_project_command(
         // transport 要求は共有面へ直接書かず、command ring で audio thread へ渡す (`BatchGate`) —
         // ランチャー操作と同じ ring を通るので前後が決まり、括りの中身は同じ buffer で効く。
         // r.md #118: `PlayContinue` は launcher を再シードしない (engine 側で分岐)。
-        AudioCommand::Play { .. } => {
-            tracing::info!(project = key.0, "received Play");
-            ctl.atomic.submit(key, cmd_tx, BatchItem::Playback(engine::PlaybackCommand::Play));
+        AudioCommand::Play { preroll_samples, .. } => {
+            tracing::info!(project = key.0, preroll_samples, "received Play");
+            let play = match preroll_samples {
+                0 => BatchItem::Playback(engine::PlaybackCommand::Play),
+                n => BatchItem::PlayAfterCountIn(n),
+            };
+            ctl.atomic.submit(key, cmd_tx, play);
+        }
+        AudioCommand::CancelCountIn { .. } => {
+            tracing::info!(project = key.0, "received CancelCountIn");
+            ctl.atomic.submit(key, cmd_tx, BatchItem::CancelCountIn);
         }
         AudioCommand::PlayContinue { .. } => {
             tracing::info!(project = key.0, "received PlayContinue");
@@ -890,24 +898,14 @@ pub fn handle_project_command(
                 ctl.atomic.submit(key, cmd_tx, BatchItem::Launch(req));
             }
         }
-        AudioCommand::StartRecording { preroll_samples, .. } => {
-            // r.md #51: 録音セッションの開始。 `recording_requested` は
-            // 曲末 auto-stop の抑止と `recording_live` の publish に使う。
-            // preroll > 0 なら process_buffer が「dispatch / clip render skip +
-            // metronome のみ render」 の count-in ループに入り、 0 到達で
-            // 通常再生に復帰する (= その瞬間に recording_live が立つ)。
-            shared.preroll_total_samples.store(preroll_samples, Ordering::Release);
-            shared.preroll_remaining_samples.store(preroll_samples, Ordering::Release);
+        // r.md #51: 録音セッションの開始 / 終了。曲末 auto-stop の抑止と `recording_live` の publish に使うだけで、
+        // transport と count-in には触らない。
+        AudioCommand::StartRecording { .. } => {
             shared.recording_requested.store(true, Ordering::Release);
-            tracing::info!(project = key.0, preroll_samples, "received StartRecording");
+            tracing::info!(project = key.0, "received StartRecording");
         }
         AudioCommand::StopRecording { .. } => {
-            // r.md #51: 録音セッションの終了 (パンチアウト / 停止 / count-in
-            // 取り消し)。 transport はここでは止めない — パンチアウトは
-            // 再生を続けるのが参照 DAW 共通の挙動で、停止は `Stop` の仕事。
             shared.recording_requested.store(false, Ordering::Release);
-            shared.preroll_remaining_samples.store(0, Ordering::Release);
-            shared.preroll_total_samples.store(0, Ordering::Release);
             // r.md #156: オーディオ入力の録音も終わり。描画側が次の block で取り込みの範囲を閉じる
             // (`recording_requested` の一瞬の上げ下げを RT が見逃しても閉じるよう、録音ごとの旗で伝える)。
             if let Some(take) = &ctl.audio_take {
@@ -1336,7 +1334,7 @@ mod tests {
 
         send(ctl, AudioCommand::BeginAtomic { project });
         send(ctl, AudioCommand::SeekTo { project, samples: 4_800 });
-        send(ctl, AudioCommand::Play { project });
+        send(ctl, AudioCommand::Play { project, preroll_samples: 0 });
         send(ctl, AudioCommand::LaunchCellFrom { project, track_id: 1, lane_id: 0, clip_id: 9, phase_beats: 1.5 });
         send(ctl, AudioCommand::RephaseLauncherRows { project, phase_beats: 1.5 });
         assert!(cmd_rx.pop().is_err(), "括りが閉じる前に出た");

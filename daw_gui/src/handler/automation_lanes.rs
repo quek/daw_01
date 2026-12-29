@@ -453,7 +453,6 @@ impl AppData {
             app.cur.transport.is_playing = false;
             app.cur.transport.preroll_remaining = 0;
             app.cur.transport.pending_play = None;
-            app.cur.transport.pending_play_record = None;
             app.cur.transport.pending_play_cell_from = None;
             app.close_recording_session();
             app.cur.recording.ended_by_render = false;

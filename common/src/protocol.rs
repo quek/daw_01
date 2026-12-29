@@ -542,7 +542,12 @@ pub enum AudioCommand {
     /// ソースが書く master をこの project にする (= アクティブなタブ)。
     /// タブ切替で daw_gui が送る。
     SetScopeProject { project: ProjectKey },
-    Play { project: ProjectKey },
+    /// 再生を始める。`preroll_samples > 0` なら、その長さだけ count-in を数えてから曲に入る (count-in の間は曲を描かず
+    /// クリックだけを鳴らす)。count-in の持ち主は再生で、曲に入るか [`Stop`](Self::Stop) か
+    /// [`CancelCountIn`](Self::CancelCountIn) で終わる。もう走っていれば何もしない。
+    Play { project: ProjectKey, preroll_samples: u64 },
+    /// 数えている count-in を打ち切り、すぐ曲に入る。数えていなければ何もしない。
+    CancelCountIn { project: ProjectKey },
     /// r.md #118: 停止した位置から続ける再生 (Shift+Space)。 `Play` と違いランチャーのセルを
     /// 撃ち直さず、 止まったときの位相のまま鳴らす。
     PlayContinue { project: ProjectKey },
@@ -556,7 +561,7 @@ pub enum AudioCommand {
     /// 括りの中身を溜め、`EndAtomic` で audio thread へ 1 件として渡す
     /// (daw_audio の `engine::BatchGate`)。
     ///
-    /// **まとめるのは `SeekTo` / `Play` / `PlayContinue` / `Stop` とランチャーの操作だけ。**
+    /// **まとめるのは `SeekTo` / `Play` / `PlayContinue` / `CancelCountIn` / `Stop` とランチャーの操作だけ。**
     /// それ以外 (`LoadSong` / `StartRecording` / `SetLoop` 等) は括りの中でも届いた時点で処理される。
     /// 括りは必ず閉じること — 開いている間、上の要求は engine に効かない。入れ子にはできない。
     /// 1 つの括りに載るランチャーの操作には上限があり (daw_audio の `ATOMIC_BATCH_LAUNCHES`)、
@@ -804,17 +809,14 @@ pub enum AudioCommand {
     /// 鍵盤プレビューの note-off。
     PreviewNoteOff { project: ProjectKey, track_id: u32, pitch: u8 },
     /// r.md #51: 録音セッションの開始。 engine はこれを受けて
-    /// 1. `preroll_samples > 0` なら count-in に入る (preroll 中は dispatch /
-    ///    clip render を skip して metronome のみ render)、
-    /// 2. 曲末の auto-stop を抑止する (録音は曲の後ろへ継ぎ足せる)、
-    /// 3. `recording_live` (= 録音要求 && 再生中 && count-in 完了) を publish する。
+    /// 1. 曲末の auto-stop を抑止する (録音は曲の後ろへ継ぎ足せる)、
+    /// 2. `recording_live` (= 録音要求 && 再生中 && count-in 完了) を publish する。
     ///
-    /// 「count-in の開始」ではなく **録音そのもの**を運ぶ。engine が曲末 auto-stop を
-    /// 抑止するにも、count-in 明けを GUI に知らせるにも「録音中か」が要るため。
-    StartRecording { project: ProjectKey, preroll_samples: u64 },
-    /// r.md #51: 録音セッションの終了 (パンチアウト / 停止 / count-in 取り消し)。
-    /// engine は preroll を捨て、auto-stop の抑止と `recording_live` を解除する。
-    /// transport は **止めない** — 停止は `Stop` の仕事 (パンチアウトは再生継続)。
+    /// count-in は運ばない (`Play` が持つ)。停止中から録るときは、`Play` より先に送る。
+    StartRecording { project: ProjectKey },
+    /// r.md #51: 録音セッションの終了 (パンチアウト / 停止 / 取り消し)。auto-stop の抑止と `recording_live` を解除する。
+    /// transport も count-in も **止めない** — 停止は `Stop`、count-in の打ち切りは `CancelCountIn` の仕事
+    /// (パンチアウトは再生継続)。
     StopRecording { project: ProjectKey },
     /// r.md #156: オーディオ入力の録音の準備。**`StartRecording` より前に送る**。engine は書き先の WAV を作り、
     /// 録音が実際に始まった (`recording_live`) ところから `StopRecording` まで、各トラックの入力 ch を書く。
@@ -942,7 +944,8 @@ impl AudioCommand {
             OpenProject { project }
             | CloseProject { project }
             | SetScopeProject { project }
-            | Play { project }
+            | Play { project, .. }
+            | CancelCountIn { project }
             | BeginAtomic { project }
             | EndAtomic { project }
             | PlayContinue { project }
@@ -989,7 +992,7 @@ impl AudioCommand {
             | SetMetronomeEnabled { project, .. }
             | PreviewNoteOn { project, .. }
             | PreviewNoteOff { project, .. }
-            | StartRecording { project, .. }
+            | StartRecording { project }
             | StopRecording { project }
             | StartAudioTakes { project, .. }
             | OpenPluginShmem { project, .. }
@@ -1727,7 +1730,8 @@ mod tests {
     #[test]
     fn audio_command_transport_roundtrip() {
         assert_eq!(roundtrip(&AudioCommand::Ack), AudioCommand::Ack);
-        assert_eq!(roundtrip(&AudioCommand::Play { project: P1 }), AudioCommand::Play { project: P1 });
+        let play = AudioCommand::Play { project: P1, preroll_samples: 7 };
+        assert_eq!(roundtrip(&play), play);
         assert_eq!(roundtrip(&AudioCommand::Stop { project: P2 }), AudioCommand::Stop { project: P2 });
     }
 

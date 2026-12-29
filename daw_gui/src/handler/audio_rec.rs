@@ -221,9 +221,9 @@ impl AppData {
     /// **`StartRecording` を送るのはここだけ** (パンチイン / 停止からの録音 / 読み込み待ち明けの録音)。
     /// 録るトラックは、録音の開始でアレンジへ返す。止まった所から始めるなら、続く `Play` と同じ `send_atomic` の中で呼ぶ
     /// (engine は、再生していない間に届いた「返す」を捨てる)。
-    pub(crate) fn send_start_recording(&mut self, preroll_samples: u64) {
+    pub(crate) fn send_start_recording(&mut self) {
         let audio = self.request_audio_takes();
-        self.send_audio(AudioCommand::StartRecording { project: self.pk(), preroll_samples });
+        self.send_audio(AudioCommand::StartRecording { project: self.pk() });
         self.start_recorded_rows(audio);
     }
 
