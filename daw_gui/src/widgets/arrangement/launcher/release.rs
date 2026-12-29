@@ -6,7 +6,8 @@
 
 use super::*;
 use crate::handler::launcher_carry::CarryInto;
-use crate::view::launcher_bridge::row_of;
+use super::carry::{Landing, carried_to};
+use super::clip_carry::ClipCarry;
 
 /// `run.rs` の最後の方で呼ぶ。press が積んだ意図の回収も含めてここが唯一の出口。
 pub(crate) fn commit(
@@ -93,43 +94,35 @@ fn commit_cell_drag(
 ) {
     if !cd.moved() {
         // 短クリックは選択に格下げ (クリップの drag と同じ demote)。Mixer で掴んだものは Mixer が選ぶ。
-        if cd.pane == LauncherPane::Band {
-            let m = cd.modifiers();
+        if cd.grip.pane == LauncherPane::Band {
+            let m = cd.grip.modifiers();
             response.launcher.intents.push(LauncherIntent::SelectCell { cell: cd.primary, additive: m.ctrl && !m.shift, range: m.shift });
         }
         return;
     }
-    let mode = cd.mode();
-    let (x, y) = cd.last_mouse;
-    let over = layout::drop_cell_at(f, x, y).map(|c| c.row);
-    if let Some(to) = over.or_else(|| arrangement_row_at_y(f, y).filter(|_| f.lanes.contains(x, y))) {
-        carry::explain_refusal(app, ui, cd, to);
+    let mode = cd.grip.mode();
+    let CellLanding { moves, drops } = cell_landing(app, f, cd);
+    moves.explain(ui);
+    drops.explain(ui);
+    if !moves.items.is_empty() {
+        response.launcher.intents.push(LauncherIntent::MoveCells { moves: moves.items, mode });
     }
-    let intent = match cell_landing(app, f, cd) {
-        CellLanding::Cells(moves) => LauncherIntent::MoveCells { moves, mode },
-        CellLanding::Arranger(drops) => LauncherIntent::DropCellsToArranger { drops, mode },
-        CellLanding::Nowhere => return,
-    };
-    response.launcher.intents.push(intent);
+    if !drops.items.is_empty() {
+        response.launcher.intents.push(LauncherIntent::DropCellsToArranger { drops: drops.items, mode });
+    }
 }
 
-/// 運んでいるセルを今の位置で離したら、この面で起きること。見た目 (`draw::cell_ghosts`) と確定が同じこれを通る。
-pub(super) enum CellLanding {
+/// 運んでいるセルを今の位置で離したら、この面で起きること。見た目 (`draw::cell_ghosts`) と確定が同じこれを通る。帯と
+/// アレンジは重ならないので、どちらかは必ず空。
+pub(super) struct CellLanding {
     /// 帯のセルへ。
-    Cells(Vec<LauncherCellMove>),
+    pub moves: Landing<LauncherCellMove>,
     /// アレンジのレーンへ。
-    Arranger(Vec<CellToClipDrop>),
-    /// この面には落ちない。
-    Nowhere,
+    pub drops: Landing<CellToClipDrop>,
 }
 
 pub(super) fn cell_landing(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession) -> CellLanding {
-    let moves = plan_cell_moves(app, f, cd);
-    if !moves.is_empty() {
-        return CellLanding::Cells(moves);
-    }
-    let drops = plan_arranger_drops(app, f, cd);
-    if drops.is_empty() { CellLanding::Nowhere } else { CellLanding::Arranger(drops) }
+    CellLanding { moves: plan_cell_moves(app, f, cd), drops: plan_arranger_drops(app, f, cd) }
 }
 
 /// アレンジのレーンへ運んでいるセルの **着地先** (行 + スナップ済の開始拍)。
@@ -138,39 +131,29 @@ pub(super) fn cell_landing(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDra
 /// グループ / マスター) に当たる分は運ばない。
 /// 同じ行のセルは、列の順に前の終わりから続けて並べる (重ねると後のものが前を上書きする)。
 #[must_use]
-fn plan_arranger_drops(
-    app: &AppData,
-    f: &ArrangementFrame<'_>,
-    cd: &CellDragSession,
-) -> Vec<CellToClipDrop> {
-    let (mx, my) = cd.last_mouse;
-    if !f.lanes.contains(mx, my) || !layout::arranger_shown(f) {
-        return Vec::new();
-    }
-    let Some(base_row) = arrangement_row_at_y(f, my) else {
-        return Vec::new();
+fn plan_arranger_drops(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession) -> Landing<CellToClipDrop> {
+    let mut out = Landing::default();
+    let Some((mx, my)) = cd.grip.at().filter(|&(x, y)| f.lanes.contains(x, y) && layout::arranger_shown(f)) else {
+        return out;
     };
-    let Some(base_idx) = row_index(f, base_row) else {
-        return Vec::new();
+    let Some(target) = arrangement_row_at_y(f, my) else {
+        return out;
     };
-    let Some(anchor_idx) = row_index(f, cd.primary.row) else {
-        return Vec::new();
-    };
-    let start = arranger_drop_beat(f, mx, cd.modifiers().alt);
+    let rows = row_keys(f);
+    let start = arranger_drop_beat(f, mx, cd.grip.modifiers().alt);
     let mut cells: Vec<LauncherCellKey> = cd.cells.clone();
     cells.sort_by_key(|cell| cell.scene_index);
     let mut ends: Vec<(ArrangementRowKey, f64)> = Vec::new();
-    let mut drops = Vec::with_capacity(cells.len());
     for cell in cells {
-        let to = row_index(f, cell.row).and_then(|idx| shift_row(f, idx, base_idx, anchor_idx));
-        let Some(to_row) = to.filter(|&to| app.can_carry(row_of(cell.row), row_of(to), CarryInto::Arranger)) else {
+        let to = carried_to(&rows, cd.primary.row, cell.row, target);
+        let Some(to_row) = to.filter(|to| out.accepts(app, cell.row, *to, CarryInto::Arranger)) else {
             continue;
         };
         let to_start_beat = ends.iter().rev().find(|(row, _)| *row == to_row).map_or(start, |(_, end)| *end);
         ends.push((to_row, to_start_beat + cell_len_beats(f, cell)));
-        drops.push(CellToClipDrop { from: cell, to_row, to_start_beat });
+        out.items.push(CellToClipDrop { from: cell, to_row, to_start_beat });
     }
-    drops
+    out
 }
 
 /// セルの長さ (= アレンジへ置いたときのクリップの長さ)。
@@ -186,210 +169,58 @@ pub(super) fn arranger_drop_beat(f: &ArrangementFrame<'_>, x: f32, alt: bool) ->
 }
 
 /// 運んでいるセルを帯の格子で離したときの着地先 ([`carry::plan_moves`])。
-fn plan_cell_moves(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession) -> Vec<LauncherCellMove> {
-    let (mx, my) = cd.last_mouse;
-    let Some(target) = layout::drop_cell_at(f, mx, my) else {
-        return Vec::new();
-    };
-    let rows: Vec<ArrangementRowKey> = f.rows.iter().map(|r| r.key).collect();
-    carry::plan_moves(app, cd, &rows, (target.row, target.scene_index))
+fn plan_cell_moves(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession) -> Landing<LauncherCellMove> {
+    match cd.grip.at().and_then(|(x, y)| layout::drop_cell_at(f, x, y)) {
+        Some(at) => carry::plan_moves(app, cd, &row_keys(f), (at.row, at.scene_index)),
+        None => Landing::default(),
+    }
 }
 
 // ============================================================
-// アレンジのクリップを帯へ落とす
+// アレンジのクリップをセルへ落とす
 // ============================================================
 
-/// **アレンジのクリップドラッグがランチャー帯の上で離された**ときに、アレンジ側の
-/// `MoveClips` を出さずセルへの drop 意図に振り替える。
+/// アレンジのクリップを、帯の格子で離したときの着地先 ([`ClipCarry::plan`])。
+pub(super) fn plan_clip_drops(app: &AppData, f: &ArrangementFrame<'_>, clips: &ClipCarry) -> Landing<ClipToCellDrop> {
+    match layout::drop_cell_at(f, clips.at.0, clips.at.1) {
+        Some(at) => clips.plan(app, &row_keys(f), (at.row, at.scene_index)),
+        None => Landing::default(),
+    }
+}
+
+/// アレンジのクリップを **帯か Mixer の上で離した** ら、アレンジ側の移動を取り上げ、帯の格子ならセルへの drop 意図を積む
+/// (Mixer の格子は `view::mixer_cell_drag`)。`release::commit_releases` の手前で呼ぶ。
 ///
-/// `release::commit_releases` の clip drag ブロックの手前で呼ばれ、`true` を返した
-/// フレームは `clip_drag_release` を落とす (= アレンジ側の移動は起きない)。
-pub(crate) fn take_arrangement_drop(
+/// 格子の外 (帯の停止列 / 見出し、Mixer のフェーダーなど) では何も起きない。素通りさせるとアレンジ側の移動が走り、帯なら掴んだ
+/// クリップが拍 0 へ飛び、Mixer なら隠れた行か新しいトラックへ移る。
+pub(crate) fn take_clip_drop(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
-    nd: &ClipDragSession,
+    released: &mut ReleasedSessions,
     response: &mut ArrangementResponse,
-) -> bool {
-    take_drop(f, nd.kind, nd.last_mouse, (nd.last_ctrl, nd.last_shift), response, || {
-        plan_clip_drops(f, nd)
-    })
-}
-
-/// [`take_arrangement_drop`] のオートメーションクリップ版 (レーン行 → レーン行のセル)。
-/// `release::commit_releases` の automation_clip_drag ブロックの手前で呼ばれる。
-pub(crate) fn take_automation_drop(
-    f: &ArrangementFrame<'_>,
-    acd: &AutomationClipDragSession,
-    response: &mut ArrangementResponse,
-) -> bool {
-    take_drop(f, acd.kind, acd.last_mouse, (acd.last_ctrl, acd.last_shift), response, || {
-        plan_automation_clip_drops(f, acd)
-    })
-}
-
-/// 2 種のドラッグで共通の「帯の上で離したか」判定と意図の積み込み。
-fn take_drop(
-    f: &ArrangementFrame<'_>,
-    kind: ClipDragKind,
-    last_mouse: (f32, f32),
-    (ctrl, shift): (bool, bool),
-    response: &mut ArrangementResponse,
-    plan: impl FnOnce() -> Vec<ClipToCellDrop>,
-) -> bool {
-    if f.launcher.collapsed || !matches!(kind, ClipDragKind::Move) {
-        return false;
-    }
-    let (mx, my) = last_mouse;
-
-    // **帯の上で離したら必ずここで受け止める。** 格子の外 (停止列 / 返す列 /
-    // 見出し行 / つかみ代) はセルにできないので「移動をキャンセル」として吸収する
-    // — 素通りさせるとアレンジ側の move が走り、掴んだクリップが帯まで戻した
-    // ぶんだけ左へ飛んで **拍 0 にワープする**。
-    if !f.launcher.pane.contains(mx, my) {
-        return false;
-    }
-    let drops = plan();
-    let mode = ClipCopyMode::from_modifiers(ctrl, shift);
-    if !drops.is_empty() {
-        response.launcher.intents.push(LauncherIntent::DropClipsToCells { drops, mode });
-    }
-    true
-}
-
-/// 帯へ運んでいるクリップ 1 つ (行 / 開始拍 / 何を掴んだか)。2 種のドラッグ session を
-/// 同じ写像に通すための共通形。
-struct DropSource {
-    row: ArrangementRowKey,
-    start_beat: f64,
-    from: ArrangementClipRef,
-}
-
-/// アレンジから帯へ運んでいる (MIDI / オーディオ) クリップの **着地先**。
-///
-/// プレビューと確定が共有する 1 本
-/// (`draw::drag_overlays` がこれを rect に直してゴーストを置く)。格子の外
-/// (停止列 / 返す列 / 見出し行) を指しているときは空 = 落ちる先が無いので
-/// ゴーストも出ない。
-#[must_use]
-pub(super) fn plan_clip_drops(
-    f: &ArrangementFrame<'_>,
-    nd: &ClipDragSession,
-) -> Vec<ClipToCellDrop> {
-    let mut sources: Vec<DropSource> = nd
-        .anchors
-        .iter()
-        .map(|a| DropSource {
-            row: ArrangementRowKey::Track(a.key.track_id),
-            start_beat: a.start_beat,
-            from: ArrangementClipRef::Track(a.key),
-        })
-        .collect();
-    // トラック行のクリップが行けるのはトラック行だけ (handler の `drop_one_clip_to_cell`
-    // と同じ規約)。レーン行へ写った分は落とせないのでゴーストも出さない。
-    plan_drops(f, nd.kind, nd.last_mouse, &mut sources, |row| {
-        matches!(row, ArrangementRowKey::Track(_))
-    })
-}
-
-/// [`plan_clip_drops`] のオートメーションクリップ版。行き先はレーン行だけ。
-#[must_use]
-pub(super) fn plan_automation_clip_drops(
-    f: &ArrangementFrame<'_>,
-    acd: &AutomationClipDragSession,
-) -> Vec<ClipToCellDrop> {
-    let mut sources: Vec<DropSource> = acd
-        .anchors()
-        .map(|a| DropSource {
-            row: ArrangementRowKey::Lane(a.key.lane_key()),
-            start_beat: a.start_beat,
-            from: ArrangementClipRef::Lane(a.key),
-        })
-        .collect();
-    plan_drops(f, acd.kind, acd.last_mouse, &mut sources, |row| {
-        matches!(row, ArrangementRowKey::Lane(_))
-    })
-}
-
-/// 掴んだクリップ群を、指している格子のセルを起点に行 / 列へ写す。
-///
-/// 同じ行の複数クリップは、開始拍の順に隣の列へ並べる (Live と同じ「時間軸を列に
-/// 開く」写像)。ランチャーには時間軸が無いので、これ以外に複数クリップを 1 列へ
-/// 落とすと必ずどれかが上書きになる。行は「掴んだ行 → 落とした行」のずれぶん
-/// 全体を平行移動し、`accepts` を満たさない行 (種別違い) へ写ったものは捨てる。
-fn plan_drops(
-    f: &ArrangementFrame<'_>,
-    kind: ClipDragKind,
-    last_mouse: (f32, f32),
-    sources: &mut [DropSource],
-    accepts: impl Fn(ArrangementRowKey) -> bool,
-) -> Vec<ClipToCellDrop> {
-    // 端を掴んだ resize は帯へ落とせない (`take_drop` と同じゲート)。
-    // ここを緩めると「ゴーストは出るのに離しても何も起きない」になる。
-    if f.launcher.collapsed || !matches!(kind, ClipDragKind::Move) {
-        return Vec::new();
-    }
-    let (mx, my) = last_mouse;
-    let Some(target) = layout::drop_cell_at(f, mx, my) else {
-        return Vec::new();
+) {
+    let Some(clips) = ClipCarry::of(released.clip_drag.as_ref(), released.automation_clip_drag.as_ref()) else {
+        return;
     };
-    let Some(base_idx) = row_index(f, target.row) else {
-        return Vec::new();
-    };
-    let Some(anchor_idx) = sources.first().and_then(|s| row_index(f, s.row)) else {
-        return Vec::new();
-    };
-    sources.sort_by(|a, b| {
-        row_index(f, a.row)
-            .cmp(&row_index(f, b.row))
-            .then(a.start_beat.total_cmp(&b.start_beat))
-    });
-    let mut rank_row: Option<ArrangementRowKey> = None;
-    let mut rank = 0u32;
-    let mut drops: Vec<ClipToCellDrop> = Vec::new();
-    for s in sources.iter() {
-        if rank_row != Some(s.row) {
-            rank_row = Some(s.row);
-            rank = 0;
-        }
-        let Some(idx) = row_index(f, s.row) else {
-            continue;
-        };
-        let Some(to_row) = shift_row(f, idx, base_idx, anchor_idx) else {
-            continue;
-        };
-        if !accepts(to_row) {
-            continue;
-        }
-        let to_scene_index = target.scene_index.saturating_add(rank);
-        drops.push(ClipToCellDrop { from: s.from, to_row, to_scene_index });
-        rank += 1;
+    let over_band = !f.launcher.collapsed && f.launcher.pane.contains(clips.at.0, clips.at.1);
+    if !over_band && !carry::is_over_mixer(ui, clips.at) {
+        return;
     }
-    drops
+    (released.clip_drag, released.automation_clip_drag) = (None, None);
+    let landing = plan_clip_drops(app, f, &clips);
+    landing.explain(ui);
+    if !landing.items.is_empty() {
+        response.launcher.intents.push(LauncherIntent::DropClipsToCells { drops: landing.items, mode: clips.mode });
+    }
 }
 
 // ============================================================
 // 行 index の写像
 // ============================================================
 
-/// 行キー → `ArrangementFrame::rows` の index。
-fn row_index(f: &ArrangementFrame<'_>, key: ArrangementRowKey) -> Option<usize> {
-    f.rows.iter().position(|r| r.key == key)
-}
-
-/// `idx` の行を「掴んだ行 → 落とした行」のぶんだけずらした先の行キー。
-/// 範囲外へ出たら `None` (= そのセルは運ばない)。
-fn shift_row(
-    f: &ArrangementFrame<'_>,
-    idx: usize,
-    base_idx: usize,
-    anchor_idx: usize,
-) -> Option<ArrangementRowKey> {
-    let delta = base_idx as i64 - anchor_idx as i64;
-    let next = idx as i64 + delta;
-    if next < 0 {
-        return None;
-    }
-    #[allow(clippy::cast_sign_loss)]
-    f.rows.get(next as usize).map(|r| r.key)
+fn row_keys(f: &ArrangementFrame<'_>) -> Vec<ArrangementRowKey> {
+    f.rows.iter().map(|r| r.key).collect()
 }
 
 /// アレンジのレーン側の y にある行 (帯の格子と同じ行モデルで引く)。

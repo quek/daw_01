@@ -1327,6 +1327,11 @@ pub struct ProjectTransferPayload {
     pub envelope: crate::clipboard::ClipboardEnvelope,
     pub grab_beat_offset: f64,
     pub grab_track_offset: usize,
+    /// セルの群で、掴んだセルのシーン − 一番手前のシーン。
+    pub grab_scene_offset: usize,
+    /// セルの群で、レーンのセルの順番 (envelope のセルと同じ並び。トラックのセルは `None`)。セルの `row_offset` は、持ち主の
+    /// トラックの差だけを運ぶ。
+    pub lane_steps: Vec<Option<crate::handler::launcher_carry::LaneStep>>,
 }
 
 /// (talk) Text clip の読み上げスケール 1 項目 (`AppEvent::SetClipTalkParam`)。

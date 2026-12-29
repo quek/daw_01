@@ -25,6 +25,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct LiveSessions {
     pub clip_drag: Option<ClipDragSession>,
+    /// クリップを運んでいるポインタが、アレンジの着地する所に無い (Mixer の上 / 浮かぶ窓の上)。レーンにゴーストを出さない。
+    pub clip_away: bool,
     /// 時間範囲のドラッグ (描画中のプレビュー帯に使う)。
     pub range_drag: Option<RangeDragSession>,
     pub loop_drag: Option<LoopDragSession>,
@@ -370,7 +372,7 @@ pub(super) fn overlays(
             lanes,
         }
     });
-    let clip: Option<(ClipDragSession, f64, i32)> = live.clip_drag.as_ref().map(|nd| {
+    let clip: Option<(ClipDragSession, f64, i32)> = live.clip_drag.as_ref().filter(|_| !live.clip_away).map(|nd| {
         let dx = nd.last_mouse.0 - nd.anchor_mouse.0;
         let raw = f64::from(dx) * f.beat_per_px;
         // **絶対位置 snap** (= Cubase / Live と同じ「nearest grid alignment」 動作):
@@ -439,7 +441,7 @@ pub(super) fn overlays(
         clip_min_len,
         fade: live.fade_drag,
         edited_clips: lane_line::edited_clips(f, live),
-        automation_clip: live.automation_clip_drag.clone(),
+        automation_clip: live.automation_clip_drag.clone().filter(|_| !live.clip_away),
         // M14 Phase 127 (daw_01 #105): Arranger レーン overlay 用 capture。
         section: live.section_drag,
         reorder,

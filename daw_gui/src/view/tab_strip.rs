@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use common::protocol::ProjectKey;
 use daw_ui_core::widgets::drag_in_rect::DragKind;
-use daw_ui_core::{Ui, WidgetId};
+use daw_ui_core::{Edit, Ui, WidgetId};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
@@ -45,12 +45,53 @@ const FONT: f32 = 12.0;
 /// ドラッグ並べ替えとみなす移動量。
 const DRAG_THRESHOLD: f32 = 4.0;
 /// D&D 中にタブの上へ留まると切り替わるまでの時間 (spring-loaded、Q10)。
-pub const SPRING_LOAD: Duration = Duration::from_millis(500);
+const SPRING_LOAD: Duration = Duration::from_millis(500);
 
 /// タブ帯の高さ (`app.tabs.len() < 2` なら 0)。root のレイアウトが呼ぶ。
 #[must_use]
 pub fn height(app: &AppData) -> f32 {
     if app.tabs.len() >= 2 { TAB_H } else { 0.0 }
+}
+
+/// 掴んだまま (別のタブへの持ち込みに変わる前) 乗っているタブと、乗り始めた時刻。
+#[derive(Default)]
+struct Spring(Option<(ProjectKey, Instant)>);
+
+fn spring<'u>(ui: &'u mut Ui<'_, AppData>) -> &'u mut Option<(ProjectKey, Instant)> {
+    &mut ui.widget_state::<Spring>(WidgetId::ROOT.child("tab_strip_spring")).0
+}
+
+/// クリップ / トラック / セルを掴んでいる間に毎フレーム呼ぶ: アクティブ以外のタブの上に [`SPRING_LOAD`] 留まったら、そのタブ。
+pub(crate) fn spring_target(app: &AppData, ui: &mut Ui<'_, AppData>) -> Option<ProjectKey> {
+    let now = app.ui_ephemeral.frame_now;
+    let strip = Rect { x: 0.0, y: crate::view::root::MENU_H, w: ui.screen().width as f32, h: height(app) };
+    let pos = ui.pointer().pos;
+    let under = |(x, y): (f32, f32)| layout(app, strip).into_iter().find(|(_, r)| r.contains(x, y));
+    let over = pos.and_then(under).map(|(k, _)| k).filter(|k| *k != app.pk());
+    let state = spring(ui);
+    let since = state.filter(|(k, _)| Some(*k) == over).map_or(now, |(_, since)| since);
+    *state = over.map(|k| (k, since));
+    let key = over?;
+    if now.duration_since(since) >= SPRING_LOAD {
+        return Some(key);
+    }
+    // 止めたままでも時間が来るように描き続ける。
+    ui.request_redraw();
+    None
+}
+
+/// 離したら計時をやめる。root が毎フレーム呼ぶ。
+pub(crate) fn end_spring(ui: &mut Ui<'_, AppData>) {
+    if !ui.pointer().primary_pressed {
+        *spring(ui) = None;
+    }
+}
+
+/// 掴んでいる間の Ctrl+Tab で保留した切り替え先を受け取る (`AppData::switch_tab_or_defer_during_drag`)。
+pub(crate) fn take_pending_switch(app: &AppData, ui: &mut Ui<'_, AppData>) -> Option<ProjectKey> {
+    let pending = app.ui_ephemeral.pending_tab_switch?;
+    ui.push_edit(Edit::mutate(|app: &mut AppData| app.ui_ephemeral.pending_tab_switch = None));
+    Some(pending)
 }
 
 /// 各タブの rect (表示順)。幅は均等で、余裕があるうちは 80..=200 px。入りきらなく

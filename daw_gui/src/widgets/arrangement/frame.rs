@@ -94,6 +94,11 @@ pub(super) struct ArrangementFrame<'a> {
 }
 
 impl ArrangementFrame<'_> {
+    /// レーンの列 (上のルーラーなども含む全高)。シーンの見出しを落とせる所。
+    pub(super) fn lanes_column(&self) -> Rect {
+        Rect { y: self.rect.y, h: self.rect.h, ..self.lanes }
+    }
+
     /// 端のドラッグで縮められる下限 (拍): スナップの 1 目盛。スナップが切れていれば model の下限
     /// (`resize_clip` の clamp と同じ値)。`alt` は session の `last_alt`。
     ///

@@ -14,6 +14,68 @@ pub(crate) enum CarryInto {
     Arranger,
 }
 
+/// まとめて運ぶもの 1 つの行を、掴んだものの行から見た位置。トラックの差とレーンの順番を別々に数える — 並んだ行の差で
+/// 数えると、レーンを開いているかどうかで隣のものが別のトラックに当たる。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct CarriedRow {
+    /// 持ち主のトラックの差。
+    pub track: i64,
+    /// レーンの行のものなら、持ち主のレーンの中での順番。
+    pub lane: Option<LaneStep>,
+}
+
+/// 運ぶレーンの順番。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LaneStep {
+    /// 掴んだのがトラックの行: 上から何本目か。
+    Nth(i64),
+    /// 掴んだのがレーンの行: そのレーンの順番との差。
+    By(i64),
+}
+
+/// `rows` に並ぶ持ち主のトラックと、その中での `track` の位置。
+fn owner_at(rows: &[LauncherRow], track: u32) -> Option<(Vec<u32>, i64)> {
+    let mut owners: Vec<u32> = rows.iter().map(|r| r.track_id()).collect();
+    owners.dedup();
+    let at = owners.iter().position(|id| *id == track)?;
+    Some((owners, at as i64))
+}
+
+/// `track` のレーンの行と、その中での `lane` の位置。
+fn lane_index(rows: &[LauncherRow], lane: LauncherRow) -> Option<i64> {
+    let mut lanes = rows.iter().filter(|r| r.lane_key().is_some() && r.track_id() == lane.track_id());
+    lanes.position(|r| *r == lane).map(|i| i as i64)
+}
+
+impl CarriedRow {
+    /// 面の行の並び `rows` で、`grabbed` を掴んだときの `row`。
+    #[must_use]
+    pub(crate) fn of(rows: &[LauncherRow], grabbed: LauncherRow, row: LauncherRow) -> Option<Self> {
+        let (owners, from) = owner_at(rows, grabbed.track_id())?;
+        let track = owners.iter().position(|id| *id == row.track_id())? as i64 - from;
+        let lane = match (row.lane_key(), grabbed.lane_key()) {
+            (None, _) => None,
+            (Some(_), None) => Some(LaneStep::Nth(lane_index(rows, row)?)),
+            (Some(_), Some(_)) => Some(LaneStep::By(lane_index(rows, row)? - lane_index(rows, grabbed)?)),
+        };
+        Some(Self { track, lane })
+    }
+
+    /// 掴んだものが `target` の行へ行くときの、これの行き先 (`rows` = 落とす面の行の並び)。
+    #[must_use]
+    pub(crate) fn land(self, rows: &[LauncherRow], target: LauncherRow) -> Option<LauncherRow> {
+        let (owners, at) = owner_at(rows, target.track_id())?;
+        let owner = *owners.get(usize::try_from(at + self.track).ok()?)?;
+        let nth = match self.lane {
+            None => return rows.iter().find(|r| **r == LauncherRow::Track(owner)).copied(),
+            Some(LaneStep::Nth(n)) => n,
+            Some(LaneStep::By(by)) => target.lane_key().and_then(|_| lane_index(rows, target))? + by,
+        };
+        let mut lanes = rows.iter().filter(|r| r.lane_key().is_some() && r.track_id() == owner);
+        lanes.nth(usize::try_from(nth).ok()?).copied()
+    }
+}
+
 /// 行 `row` のアレンジにクリップを置けるか。純粋なグループは自分のクリップを鳴らさず、マスターはクリップを持てない。
 fn row_accepts_clips(song: &Song, row: LauncherRow) -> bool {
     match row {

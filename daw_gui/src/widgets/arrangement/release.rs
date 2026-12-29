@@ -88,10 +88,6 @@ pub(super) fn commit_releases(
         // 化けることがあるため信用しない。 `last_alt` は continuation frame で更新され release frame
         // では `allow_update = false` で保持されるので OS event 順序に依存しない。 overlay の snap
         // 判定とも同一値で確定し、 「release で grid に飛ぶ」 不整合が起きない。
-        // r.md #87: ランチャー帯の上で離したら、アレンジ側の移動ではなく
-        // 「セルへ落とした」意図 (`DropClipsToCells`) に振り替える。
-        let clip_drag_release = clip_drag_release
-            .filter(|nd| !launcher::release::take_arrangement_drop(f, nd, response));
         if let Some(nd) = clip_drag_release {
             let release_alt = nd.last_alt;
             let (beat_delta, track_delta): (f64, i32) = {
@@ -182,11 +178,7 @@ pub(super) fn commit_releases(
         }
 
         // ---- M14 Phase 63n-3 (#028): automation_clip_drag release ----
-        // r.md #87: ランチャー帯の上で離したら、レーン行のセルへ落とした意図
-        // (`DropClipsToCells`) に振り替える (MIDI / オーディオの clip drag と同じ口)。
-        if let Some(acd) = automation_clip_drag_release
-            && !launcher::release::take_automation_drop(f, &acd, response)
-        {
+        if let Some(acd) = automation_clip_drag_release {
             acd.commit(ui, f, response);
         }
 

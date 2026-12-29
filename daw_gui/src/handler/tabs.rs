@@ -102,10 +102,10 @@ impl AppData {
         Some(key)
     }
 
-    /// Ctrl+Tab / Ctrl+Shift+Tab (§5.6): クリップ / トラックを運んでいる最中なら、先に
-    /// アレンジ widget に payload へ昇格させるため保留する (widget が消費して切り替える)。
+    /// Ctrl+Tab / Ctrl+Shift+Tab (§5.6): クリップ / トラック / セルを運んでいる最中なら、先に
+    /// widget に payload へ昇格させるため保留する (widget が消費して切り替える)。
     fn switch_tab_or_defer_during_drag(&mut self, key: ProjectKey) {
-        if self.cur.peph.arrange_xfer_drag_active {
+        if self.cur.peph.arrange_xfer_drag_active || self.cur.peph.cell_xfer_drag_active {
             self.ui_ephemeral.pending_tab_switch = Some(key);
         } else {
             self.switch_tab(key);

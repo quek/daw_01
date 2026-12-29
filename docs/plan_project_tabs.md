@@ -410,7 +410,7 @@ payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別�
 アレンジの着地解決に通す」**。タブ間も同じ「別ペイン」扱いにする。
 
 - **payload 型**: `ProjectTransferPayload { envelope: ClipboardEnvelope, grab_beat_offset: f64,
-  grab_track_offset: usize }`、札 `PROJECT_XFER_DRAG_KIND`。`envelope` は copy と同じ
+  grab_track_offset: usize, .. }` (セルの群は、掴んだセルのシーンとレーンの順番も持つ)、札 `PROJECT_XFER_DRAG_KIND`。`envelope` は copy と同じ
   `ClipboardEnvelope` (`Clips` / `Tracks`) を**メモリ上でそのまま持つ** (serialize しないので
   `CLIPBOARD_BLOB_BUDGET` の 4MB 制限は掛からない。プラグイン state の大きいトラックも運べる)。
 - **変換のタイミング** (= 元タブ側の内部ドラッグを payload へ昇格させる瞬間):
@@ -421,6 +421,7 @@ payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別�
   どちらも: ドラッグ中の選択 (クリップ集合 / トラック集合) を `ClipboardEnvelope` に写す
   (`copy` と同じ関数) → `ui.begin_drag(PROJECT_XFER_DRAG_KIND, payload)` → 元タブの
   arrangement drag session を cancel (Song は変更しない) → `TabEvent::Switch`。
+  セルの分は `launcher::carry_out` が受け持ち、Mixer で掴んでも、アレンジを畳んでいても効く。
 - **落とす側** (`capture_drop.rs` に arm を足す): `Clips` は pointer の beat / track へ
   (`grab_*_offset` を引いて掴んだ位置関係を保つ)、`Tracks` はヘッダの挿入位置へ。着地処理は
   **既存の cross-project paste** (`source_project_id` 不一致 → 独立コピー) をそのまま呼ぶ。
@@ -430,7 +431,9 @@ payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別�
   レーン行」を 1 本にまとめた帯を組んで解く (= `ArrangementFrame::tops` と同じ区切り)。
   `track_header_rects` は **使わない** — 高さがトラック本体だけで画面外の行も落ちており、
   レーンを展開した行の上でゴーストと別の行に着地する / 最下段のレーンの上で「余白」と
-  誤判定して勝手にトラックが増える。帯 (ランチャー) 側は `launcher.row_bands`。payload の
+  誤判定して勝手にトラックが増える。帯 (ランチャー) 側も `ArrangementResponse::rows`、Mixer は自分の列の並び。セルの
+  行差は**持ち主のトラックの差**と**レーンの順番**に分けて運ぶ (`handler::launcher_carry::CarriedRow`。並んだ行の差で
+  数えると、レーンを開いているかどうかで隣のセルが別のトラックに当たる)。タブの中の移動も同じ数え方。payload の
   `track_offset` / `row_offset` は運ぶ前に表示行の差へ翻訳し、落とす側も同じ並びで解いてから
   貼り付け API が使う単位 (`song.tracks` の index / `all_launcher_rows` の index) へ戻す。
   `song.tracks` の index のまま運ぶと、畳んだグループ・master 行・オートメーションレーン行の

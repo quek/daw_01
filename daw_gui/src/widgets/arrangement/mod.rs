@@ -1515,8 +1515,6 @@ pub(crate) struct RangeDragSession {
 #[derive(Debug, Default)]
 pub(crate) struct ArrangementState {
     clip_drag: Option<ClipDragSession>,
-    /// §5.6: 内部ドラッグ中にタブ帯のタブへ乗り始めた時刻 (spring-loaded 昇格の計時)。
-    tab_hover: Option<(common::protocol::ProjectKey, std::time::Instant)>,
     /// 時間範囲のドラッグ (矩形選択 / 投げ縄を置き換えたもの)。
     range_drag: Option<RangeDragSession>,
     loop_drag: Option<LoopDragSession>,
@@ -1583,7 +1581,6 @@ impl ArrangementState {
             || self.section_drag.is_some()
             || self.launcher.pane_width_drag.is_some()
             || self.launcher.col_width_drag.is_some()
-            || self.launcher.scene_drag.is_some()
     }
 }
 

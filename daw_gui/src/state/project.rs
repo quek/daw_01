@@ -445,6 +445,8 @@ pub struct ProjectEphemeral {
     /// (`ArrangementResponse.xfer_drag_active` の mirror)。この間の Ctrl+Tab は
     /// 即切替ではなく `ui_ephemeral.pending_tab_switch` に積む。
     pub arrange_xfer_drag_active: bool,
+    /// 同じく、ランチャーのセルを掴んでいるか (`launcher::carry_out` が書く。アレンジを畳んでいても効く)。
+    pub cell_xfer_drag_active: bool,
     /// ポインタ下のトラック id (`ArrangementResponse.hovered_track` の
     /// mirror)。トラック paste の挿入先 (= マウス下トラックの直上) に使う。
     /// `arrangement_view::draw` が毎フレーム更新。ヘッダ列・クリップレーンどちらの
@@ -1045,6 +1047,7 @@ impl ProjectState {
                 arrange_drag_active: false,
                 clip_editor_drag_active: false,
                 arrange_xfer_drag_active: false,
+                cell_xfer_drag_active: false,
                 arrange_hovered_track: None,
                 arrange_hovered_header_track: None,
                 arrange_arranger_rect: daw_ui_renderer::Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },

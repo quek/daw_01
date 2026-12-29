@@ -11,7 +11,7 @@ use crate::state::RenameSurface;
 use crate::view::mixer_launcher::{self as ml, CELL_H, View};
 use crate::widgets::arrangement::launcher::LauncherSceneView;
 use crate::widgets::arrangement::launcher::cell_face::INLINE_NAME_FONT;
-use crate::widgets::arrangement::launcher::scene_head::{self, SceneDragSession};
+use crate::widgets::arrangement::launcher::{carry, scene_head};
 use crate::widgets::select_modifier::SelectModifier;
 
 fn drag_wid() -> WidgetId {
@@ -72,46 +72,27 @@ fn head(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, index: usize, 
         let pos = ui.pointer().pos;
         if !over_launch(pos)
             && ml::pressed(ui, drag_wid(), r, view.handle)
-            && let Some(pos) = pos
         {
-            let session = SceneDragSession::begin(scene.id, pos, m);
-            *ui.widget_state(drag_wid()) = Some(session);
+            carry::grab_scene(app, ui, drag_wid(), LauncherPane::Mixer, scene.id);
         }
     }
     crate::view::launcher_bridge::scene_menu(app, ui, (scene.id, index), r, RenameSurface::Mixer);
 }
 
-/// 掴んでいる見出しを進める: 動かさずに離した = 選ぶ、Mixer の中で離した = 並べ替え (入る境目に線)。Esc と、
-/// 離したのを見られなかった掴みは捨てる。掴んだ見出しがスクロールで隠れても続く。
+/// 掴んでいる見出し (帯で掴んだものも): 動かさずに離した = 選ぶ、Mixer の上で離した = 並べ替え (入る境目に線)。アレンジへ
+/// 運んだ分は帯の側が置く (`launcher::scene_drag`)。掴んだ見出しがスクロールで隠れても続く。
 fn drag(ui: &mut Ui<'_, AppData>, view: &View<'_>, grid: Rect, pane: Rect) {
-    let dropped = ui.drag_cancel_requested() || ui.press_taken_from(drag_wid());
-    let pointer = ui.pointer();
-    let slot: &mut Option<SceneDragSession> = ui.widget_state(drag_wid());
-    if dropped {
-        *slot = None;
-    }
-    let Some(d) = slot.as_mut() else {
-        return;
-    };
-    let released = pointer.primary_just_released;
-    if !released && let Some(pos) = pointer.pos {
-        d.follow(pos, pointer.modifiers);
-    }
-    let d = *d;
-    if released {
-        *slot = None;
-    }
+    let Some(d) = carry::current_scene(ui) else { return };
+    let released = ui.pointer().primary_just_released;
     if !d.moved() {
-        if released {
-            let modifier = SelectModifier::from_modifiers(d.last_shift, d.last_ctrl);
+        if released && d.grip.pane == LauncherPane::Mixer {
+            let m = d.grip.modifiers();
+            let modifier = SelectModifier::from_modifiers(m.shift, m.ctrl);
             ml::send(ui, LauncherEvent::SelectScene { scene_id: d.scene_id, modifier });
         }
         return;
     }
-    let (x, y) = d.last_mouse;
-    if !pane.contains(x, y) {
-        return;
-    }
+    let Some((_, y)) = d.grip.at().filter(|_| d.grip.over_mixer) else { return };
     // 段が格子より低いと、格子の下は見えていない。
     let seen_h = grid.h.min(pane.y + pane.h - grid.y);
     #[allow(clippy::cast_precision_loss)]
@@ -122,7 +103,6 @@ fn drag(ui: &mut Ui<'_, AppData>, view: &View<'_>, grid: Rect, pane: Rect) {
         }
         return;
     }
-    ui.set_cursor(CursorIcon::Move);
     let h = view.style.reorder_drop_indicator_h;
     let line = row_y(view, grid, gap as usize).clamp(grid.y, grid.y + seen_h);
     fill(ui, Rect { x: pane.x, y: line - h * 0.5, w: pane.w, h }, view.style.reorder_drop_indicator);

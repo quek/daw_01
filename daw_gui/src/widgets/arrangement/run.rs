@@ -43,7 +43,8 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     drag::advance(ui, &f);
     launcher::drag::advance(ui, &f);
     // 4. session の overlay 用スナップショットと release take。
-    let (live, mut released) = sessions::take(ui, app, &f);
+    let (mut live, mut released) = sessions::take(ui, app, &f);
+    let clips = launcher::drag::offer_clips(ui, &f, &mut live, &released);
     let launcher_sessions = launcher::drag::take(ui, &f);
     let overlays = sessions::overlays(app, &f, &live, &released);
     // 5. hover 判定 → cursor 決定 (cursor は hover が書いた response を読む)。
@@ -52,13 +53,12 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // ランチャーから運んでいるもの (止めないと、狙った拍がポインタの下から流れていく)。
     response.follow_paused_by_drag = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
-        drag::arrangement_edge_scroll_axes(state).is_some() || state.launcher.carrying_scene() || launcher_sessions.live_cell_drag.is_some()
+        drag::arrangement_edge_scroll_axes(state).is_some() || launcher_sessions.live_scene_drag.is_some() || launcher_sessions.live_cell_drag.is_some()
     };
     response.xfer_drag_active = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         state.clip_drag.as_ref().is_some_and(|d| d.kind == ClipDragKind::Move)
             || state.track_reorder.is_some()
-            || launcher_sessions.live_cell_drag.is_some()
     };
     cursor::apply(ui, &f, &live, &response);
     launcher::press::cursor(ui, &f);
@@ -68,6 +68,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     camera_lane::run(ui, app, &f);
     // 6. heavy 描画 → release commit → track header 描画 (この 3 つの順が z 順)。
     render::dispatch(ui, app, &f, &overlays, &response);
+    launcher::release::take_clip_drop(app, ui, &f, &mut released, &mut response);
     release::commit_releases(ui, &f, &mut response, released);
     let clicks = header::draw_rows(ui, &f, &live, &mut response);
     header::commit_clicks(ui, &f, clicks, &mut response);
@@ -82,8 +83,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
         app,
         &f,
         &launcher_sessions,
-        live.clip_drag.as_ref(),
-        live.automation_clip_drag.as_ref(),
+        clips.as_ref(),
         &mut response,
     );
     // 6b'. Launchpad の受け持ち範囲 (枠) と、枠が動いたときのスクロール (`docs/plan_midi_devices_launchpad.md` Q7)。

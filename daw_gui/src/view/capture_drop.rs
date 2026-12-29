@@ -130,7 +130,7 @@ fn take_project_transfer_drop(
                 drop_into_new_tracks(ui, &cell_clips, src_pid, &media, at);
                 return;
             }
-            let base = hovered_row.unwrap_or(rows.len().saturating_sub(1));
+            let base = hovered_row.unwrap_or(rows.len().saturating_sub(1)).saturating_sub(p.grab_track_offset);
             let Some((clips, track_id)) = retarget_clips(app, rows, base, &cell_clips) else {
                 return;
             };

@@ -37,7 +37,7 @@ pub(super) fn draw(
         }
         ClipboardPayload::LauncherCells(cells) => {
             let clips = clips_from_cells(cells);
-            draw_clip_ghosts(hctx, f, pos, &clips, 0.0, 0);
+            draw_clip_ghosts(hctx, f, pos, &clips, 0.0, p.grab_track_offset);
         }
         ClipboardPayload::Tracks(_) => {
             // 落とした行の直上に入る (余白なら末尾) — その位置に挿入線。
