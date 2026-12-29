@@ -220,6 +220,19 @@ fn グループの列はまとめセルで子を撃つ() {
     assert!(g.app.cur.selection.selected_launcher_cells.is_empty());
 }
 
+/// 格子の上の X は何もしない (見ていないアレンジのズームを動かさない)。格子を出たら今までどおり効く。
+#[test]
+fn 格子の上の_x_は何もしない() {
+    let mut g = Grid::open();
+    g.app.cur.view.look.arrange_zoom_x *= 3.0;
+    let zoomed = g.app.cur.view.look.arrange_zoom_x;
+    let on_grid = g.at(1, 1, 50.0);
+    g.key_at(on_grid, PhysicalKey::Char('X'), Modifiers::default());
+    assert_eq!(g.app.cur.view.look.arrange_zoom_x, zoomed);
+    g.key_at((on_grid.0, g.origin.1 - 60.0), PhysicalKey::Char('X'), Modifiers::default());
+    assert_ne!(g.app.cur.view.look.arrange_zoom_x, zoomed, "アレンジの上では効く");
+}
+
 /// 格子の下の境目 (高さを変えるつかみ代) の上では、いちばん下の行の空セルを押したことにならない。
 #[test]
 fn 境目の上では空セルより境目が先() {

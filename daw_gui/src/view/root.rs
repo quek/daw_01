@@ -873,7 +873,10 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
             }
         }));
     }
-    if ui.take_shortcut("daw.fit_view") {
+    // Mixer の格子の上の X は受けるだけで何もしない (見ていないアレンジのズームを動かさない)。
+    let on_mixer_grid = mixer_active
+        && ui.pointer().pos.is_some_and(|(_, y)| y < mixer_rect.y + crate::view::mixer_launcher::grid_height(app));
+    if ui.take_shortcut("daw.fit_view") && !on_mixer_grid {
         // ポインタがランチャー帯 (セッションビュー) の上なら帯の全体表示 (全シーンを列幅に
         // 収め、 行も lanes 高に収める)。 `R` の Arranger 判定と同じ「ポインタ位置の rect」 流儀。
         // 帯が畳まれている (格子が零 rect) ときは帯の上でもアレンジ側へ倒す。
