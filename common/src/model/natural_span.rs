@@ -37,7 +37,7 @@ pub enum ImportedSound {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NaturalSpan {
     pub length_beats: f64,
-    /// 既定は [`StretchMode::NEW_CLIP`]。テンポを変調で揺らす曲では、どの拍で鳴ったかを後から求められないので、元の速さのまま。
+    /// 既定は [`StretchMode::NEW_CLIP`]。テンポを変調で揺らす曲のアレンジでは、どの拍で鳴ったかを後から求められないので、元の速さのまま。
     pub stretch_mode: StretchMode,
     /// 音の頭からの拍と素材の位置。直線で足りれば (テンポが一定なら) 空。
     pub markers: Vec<BeatMarker>,
@@ -83,10 +83,11 @@ impl Song {
         #[allow(clippy::cast_precision_loss)]
         let secs = frames as f64 / sr;
         let at_base = || NaturalSpan::straight(secs * f64::from(self.bpm.max(1.0)) / 60.0);
+        let Some(start_beat) = start_beat else { return at_base() };
         let modulated = crate::tempo_map::has_tempo_modulation(self);
-        let Some(start_beat) = start_beat.filter(|_| crate::tempo_map::has_tempo_automation(self)) else {
+        if !crate::tempo_map::has_tempo_automation(self) {
             return if modulated { at_base().raw() } else { at_base() };
-        };
+        }
         let tempo = TempoMap::from_song(self);
         let end = tempo.seconds_to_beat(tempo.beat_to_seconds(start_beat) + secs);
         let nodes = tempo.marks_between(start_beat, end).chain([end]).map(|beat| (beat - start_beat, tempo.seconds_between(start_beat, beat)));
@@ -132,7 +133,16 @@ pub(super) fn straight_marks(nodes: impl IntoIterator<Item = (f64, f64)>, slack:
     marks
 }
 
-/// 拍の印 `markers` (`locked_beat` の昇順) のとおりに読む音が、曲のいまのテンポで元の速さのまま鳴らしたのと同じか。同じなら、
+/// Stretch の event が従う拍の印。印の無い event は、take の両端に印があるのと同じ (直線)。`source` = source 窓 (frame)。
+#[must_use]
+pub fn marks_of(markers: &[BeatMarker], source: (u64, u64), take_beats: f64) -> std::borrow::Cow<'_, [BeatMarker]> {
+    if markers.len() >= 2 {
+        return markers.into();
+    }
+    vec![BeatMarker { source_frame: source.0, locked_beat: 0.0 }, BeatMarker { source_frame: source.1, locked_beat: take_beats }].into()
+}
+
+/// 拍の印 `markers` ([`marks_of`]、`locked_beat` の昇順) のとおりに読む音が、曲のいまのテンポで元の速さのまま鳴らしたのと同じか。同じなら、
 /// 0 拍から元の速さで数えた位置に足すずれ (素材のフレーム。`source_start` から)。
 ///
 /// `origin` = 印の 0 拍が居る曲の拍、`window` = 鳴らす範囲 (曲の拍)。
@@ -216,7 +226,8 @@ mod tests {
         assert!((flat.length_beats - 3.0).abs() < 1e-9 && flat.markers.is_empty(), "{flat:?}");
     }
 
-    /// セルは曲の基本のテンポで測る。変調で揺れるテンポの上の音は、どの拍で鳴ったか分からないので、元の速さのまま。
+    /// セルは曲の基本のテンポで測る (小節に合わせてループするので、変調で揺れる曲でもテンポに付いて来る)。変調で揺れるアレンジの音は、
+    /// どの拍で鳴ったか分からないので、元の速さのまま。
     #[test]
     fn セルと_テンポを変調する曲() {
         let mut song = song(&[(0.0, 60.0), (32.0, 180.0)]);
@@ -233,7 +244,8 @@ mod tests {
         });
         let raw = song.natural_span(Some(2.0), SR, 0, 480_000);
         assert_eq!((raw.stretch_mode, raw.length_beats, raw.markers.len()), (StretchMode::Raw, before.length_beats, 0));
-        assert_eq!(song.imported_span(ImportedSound::File, None, SR, 480_000).stretch_mode, StretchMode::Raw);
+        assert_eq!(song.imported_span(ImportedSound::File, Some(2.0), SR, 480_000).stretch_mode, StretchMode::Raw);
+        assert_eq!(song.imported_span(ImportedSound::File, None, SR, 480_000), NaturalSpan::straight(20.0));
     }
 
     #[test]

@@ -181,8 +181,8 @@ pub struct RenderedEvent {
     /// dedup 済)。 Stretch mode のスペクトル render が `warp_source_frame` で
     /// 非一様タイムストレッチに使う (r.md #8 B12)。 < 2 件なら uniform stretch。
     pub beat_markers: Vec<common::model::BeatMarker>,
-    /// 拍の印のとおりに読む Stretch が、いまの曲のテンポでは元の速さで鳴らしたのと同じか。同じなら、元の速さで数えた位置に
-    /// 足すずれ ([`common::model::natural_span::natural_shift`])。compile の終わりに決める。
+    /// 拍の印のとおりに読む Stretch と、テンポの動く曲の Stretch が、いまの曲のテンポでは元の速さで鳴らしたのと同じか。同じなら、
+    /// 元の速さで数えた位置に足すずれ ([`common::model::natural_span::natural_shift`])。compile の終わりに決める。
     pub natural: Option<f64>,
     /// 元の速さで読む event の錨 (`(take 内の拍, source 窓の頭からの frame)`、[`common::model::Clip::raw_anchor`])。
     pub raw_head: Option<(f64, f64)>,
@@ -220,10 +220,10 @@ impl RenderedEvent {
         self.stretch_mode == StretchMode::Slice || self.plays_at_native_rate()
     }
 
-    /// 伸び縮みする Stretch が、`follow` 倍の速さで鳴っている間は元の速さとみなせるか。印のある event は、鳴る範囲の全体で
-    /// 決めてある ([`Self::natural`])。
+    /// 伸び縮みする Stretch が、`follow` 倍の速さで鳴っている間は元の速さとみなせるか。印のある event と、テンポが動いても全体では
+    /// 元の速さと変わらない event は、鳴る範囲の全体で決めてある ([`Self::natural`])。
     fn is_at_original_speed(&self, follow: f64) -> bool {
-        if self.beat_markers.len() >= 2 {
+        if self.beat_markers.len() >= 2 || self.natural.is_some() {
             return self.natural.is_some();
         }
         let secs = (self.end_beat - self.origin_beat) * 60.0 / f64::from(self.nominal_bpm);
@@ -234,23 +234,25 @@ impl RenderedEvent {
 /// 元の速さとみなす、速さの差の上限 (0.2 cent)。
 const MAX_SPEED_ERROR: f64 = 1e-4;
 
-/// 拍の印のある Stretch が、元の速さで鳴らしたのと同じかを決める ([`RenderedEvent::natural`])。セルは曲のどこで鳴るか決まって
-/// いないので、テンポが動く曲では決められない。
+/// Stretch が、元の速さで鳴らしたのと同じかを決める ([`RenderedEvent::natural`])。セルは曲のどこで鳴るか決まって
+/// いないので、テンポが動く曲では決められない。印が無くテンポも動かないなら、鳴らす速さだけで決まる
+/// ([`RenderedEvent::is_at_original_speed`])。
 fn mark_natural(schedule: &mut [RenderedEvent], sources: &HashMap<AudioSourceId, Arc<AudioSourceBuffer>>, tempo: &common::tempo_map::TempoMap) {
+    use common::model::natural_span::{marks_of, natural_shift};
     for ev in schedule.iter_mut() {
-        if ev.stretch_mode != StretchMode::Stretch || ev.beat_markers.len() < 2 || (ev.cell_clip_id != 0 && tempo.varies()) {
+        if ev.stretch_mode != StretchMode::Stretch || (ev.cell_clip_id != 0 && tempo.varies()) || (ev.beat_markers.len() < 2 && !tempo.varies()) {
             continue;
         }
         let Some(source) = sources.get(&ev.source_id) else { continue };
         let window = (ev.start_beat.max(ev.gate_start_beat), ev.end_beat.min(ev.gate_end_beat));
-        ev.natural = common::model::natural_span::natural_shift(
-            tempo,
-            &ev.beat_markers,
-            ev.origin_beat,
-            window,
-            source.sample_rate,
-            ev.source_start_frames,
-        );
+        let frames = (ev.source_start_frames, ev.source_end_frames);
+        #[allow(clippy::cast_precision_loss)]
+        let take_beats = frames.1.saturating_sub(frames.0) as f64 / ev.source_frames_per_beat(source.sample_rate);
+        if ev.beat_markers.len() < 2 && !(take_beats.is_finite() && take_beats > 0.0) {
+            continue;
+        }
+        let marks = marks_of(&ev.beat_markers, frames, take_beats);
+        ev.natural = natural_shift(tempo, &marks, ev.origin_beat, window, source.sample_rate, ev.source_start_frames);
     }
 }
 

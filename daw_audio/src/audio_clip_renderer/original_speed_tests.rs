@@ -89,6 +89,26 @@ fn テンポのカーブの上で録った音は_そのままなら_raw_と違�
     assert!(play_from(&raw, &src, 0.0, blocks) != play_from(&stretch, &src, 0.0, blocks), "カーブを変えれば伸び縮みする");
 }
 
+/// ゆるい坂の上で録った短い音は、直線とほとんど変わらないので印が付かない。それでも、テンポがそのままなら Raw と同じ。
+#[test]
+fn ゆるい坂の上で録った印の無い音も_raw_と違わない() {
+    use AutomationCurve::Linear;
+    let src = tone(ENGINE_SR, 1);
+    let mut raw = Scene { tempo: Some((120.0, 124.0)), ..Scene::new(whole(&src, StretchMode::Raw), Arc::clone(&src)) }.song();
+    set_tempo(&mut raw, &[(0.0, 120.0, Linear), (64.0, 124.0, Linear)]);
+    let clip = &mut raw.tracks[0].clips[0];
+    clip.start_beat = 8.0;
+    let span = raw.natural_span(Some(8.0), ENGINE_SR, 0, src.frames);
+    assert!(span.markers.is_empty() && span.stretch_mode == StretchMode::Stretch, "前提: 印は付かない {span:?}");
+    raw.tracks[0].clips[0].length_beats = span.length_beats;
+    event_of(&mut raw).event_length_beats = span.length_beats;
+    let mut stretch = raw.clone();
+    event_of(&mut stretch).stretch_mode = StretchMode::Stretch;
+    for from in [8.0, 9.2] {
+        assert!(play_from(&raw, &src, from, 60) == play_from(&stretch, &src, from, 60), "拍 {from} から");
+    }
+}
+
 /// 正弦波なので、隣のサンプルとの差には上限がある。それを大きく越える差は、途切れか跳び。
 fn assert_no_click(what: &str, out: &[f32]) {
     let steepest = 0.5 * (std::f64::consts::TAU * 457.7 / f64::from(ENGINE_SR)) as f32;
