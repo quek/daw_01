@@ -192,7 +192,7 @@ pub struct PatchSide {
     ask: bool,
     /// 今の値を聞いた buffer (`clock`)。
     asked_at: u64,
-    /// 状態を戻してから、まだ最初の buffer を終えていない。
+    /// 状態を戻してから、まだ 1 度も処理していない。
     pub restoring: bool,
     /// 窓でつまみを押しているので、送らずにいる。JUCE は、こちらの送った値で窓の値を上書きする。
     pub paused: bool,
@@ -256,6 +256,11 @@ impl PatchSide {
     /// 知らせの値 `value` が、こちらの送った値の写しか。`answer` = いまの `run` の返事 (段に丸めて返す物がある)。
     pub fn is_echo(&self, i: usize, value: f32, prop: &PropInfo, answer: bool) -> bool {
         (answer && self.sent_at[i] == self.clock) || (value - self.sent[i]).abs() <= (prop.max - prop.min) * ECHO
+    }
+
+    /// プラグインの値が、見せている値 `shown` と違うと分かっている。
+    pub fn differs(&self, i: usize, shown: f32, prop: &PropInfo) -> bool {
+        (self.sent[i] - shown).abs() > (prop.max - prop.min) * ECHO
     }
 
     /// まだ一致を確かめていない値 `shown` (既定値か控え) が、知らせの値と同じだった。

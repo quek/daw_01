@@ -259,9 +259,10 @@ impl PropValues<'_> {
             if self.patch.confirms(i, value, shown, prop) {
                 return;
             }
-            // 変調の掛かったまま保存した状態を戻すと、変調を足した値を言う。控えてある元の値に直す。
+            // 変調の掛かったまま保存した状態を戻すと、変調を足した値を言う。変調が掛かっているかは、処理するまで分からない
+            // ([`Lv2AudioHalf::take_restored_values`])。
             if self.patch.restoring && shown.is_finite() {
-                self.patch.touch(slot);
+                self.patch.sent[i] = value;
                 return;
             }
             // こちらが聞いた答えなら、動かしたのではない。
@@ -510,6 +511,24 @@ impl Lv2AudioHalf {
             self.control[i] = self.params[i].value(epoch, held, (min, max)) as f32;
             self.patch.touch(port);
         }
+        if std::mem::take(&mut self.patch.restoring) {
+            self.take_restored_values();
+        }
+    }
+
+    /// 状態を戻したときにプラグインの言った値を取り込む。これから送る値のある物 (変調・レーン) は、控えの値のままにする。
+    #[allow(clippy::cast_possible_truncation)]
+    fn take_restored_values(&mut self) {
+        let ports = self.layout.ports.len();
+        for (i, prop) in self.layout.props.iter().enumerate() {
+            let p = &mut self.params[ports + i];
+            if !self.patch.is_queued(i) && self.patch.differs(i, p.base as f32, prop) {
+                let value = self.patch.sent[i];
+                p.base = f64::from(value);
+                self.control[ports + i] = value;
+                self.shared.note_moved(i, value, false);
+            }
+        }
     }
 
     fn held_in_ui(&self, param_id: u32) -> bool {
@@ -697,7 +716,6 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         }
         self.read_props();
         self.patch.clock += u64::from(frames);
-        self.patch.restoring = false;
         self.read_notes(frames);
         self.forward_atoms_to_ui();
         self.publish_outputs();

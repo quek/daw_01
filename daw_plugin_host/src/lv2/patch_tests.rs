@@ -319,23 +319,35 @@ fn values_come_back_with_the_state() {
     assert_eq!(resent.process(&[], &[]), [(resent.urid("cutoff"), 40.0)]);
 }
 
-/// 変調の掛かったまま保存した状態には、変調を足した値が入る。JUCE は読み込みの後にそれを言うが、元の値は書き換わらず、
-/// プラグインの方を直す。
+/// 変調の掛かったまま保存した状態には、変調を足した値が入り、JUCE は読み込みの後 (`activate` の中の `run`) にそれを言う。
+/// 変調が掛かっていれば、元の値は控えのまま。掛かっていなければ、言われた値を取り込む (控えより新しいことがある)。
 #[test]
-fn a_value_saved_while_modulated_comes_back_unmodulated() {
+fn a_restored_value_is_taken_unless_it_is_modulated() {
     let mut b = Bench::new(&[("cutoff", CUTOFF)], true);
     b.start();
     b.process(&[(b.id("cutoff"), 40.0, Value)], &[]);
-    b.process(&[(b.id("cutoff"), 0.25, Mod)], &[]);
     let saved = b.plugin.state_save().unwrap().unwrap();
+    let reopened = || {
+        let mut b = Bench::new(&[("cutoff", CUTOFF)], true);
+        b.plugin.state_load(&saved).unwrap();
+        b.plugin_says("cutoff", 65.0);
+        b.start();
+        b
+    };
 
-    let mut again = Bench::new(&[("cutoff", CUTOFF)], true);
-    again.plugin.state_load(&saved).unwrap();
-    again.start();
-    again.plugin_says("cutoff", 65.0);
-    again.process(&[], &[]);
-    assert_eq!(again.value("cutoff"), Some(40.0));
-    assert_eq!(again.process(&[], &[]), [(again.urid("cutoff"), 40.0)]);
+    let modulated = reopened();
+    modulated.process(&[(modulated.id("cutoff"), 0.1, Mod)], &[]);
+    assert_eq!(modulated.value("cutoff"), Some(40.0));
+    assert_eq!(modulated.process(&[], &[]), [(modulated.urid("cutoff"), 40.0)], "変調が終われば、元の値");
+
+    let plain = reopened();
+    assert_eq!((plain.process(&[], &[]), plain.value("cutoff")), (vec![], Some(65.0)));
+
+    // 処理の来ない間 (バイパス中) に窓で動かした分は、最初の buffer で言われる。
+    let moved = reopened();
+    moved.plugin_says("cutoff", 70.0);
+    moved.process(&[], &[]);
+    assert_eq!((moved.process(&[], &[]), moved.value("cutoff")), (vec![], Some(70.0)));
 }
 
 /// 毎 buffer 変わる変調が掛かっていても、窓で動かせる。押している間は送らず、離した後は、手で決めた値から掛ける。
