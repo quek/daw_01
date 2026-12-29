@@ -678,6 +678,25 @@ fn plugin_param_panel_draws_only_the_visible_rows() {
         })
         .collect();
     h.app.cur.pipc.plugin_params.insert(device_id, infos);
+    // 自前のエディタを持たない plugin だけが Par を開ける (一覧に無い plugin は、持つとみなす)。
+    let entry = common::plugin_db::PluginEntry {
+        id: "com.example.big".into(),
+        format: common::plugin_format::PluginFormat::Clap,
+        name: "Big".into(),
+        vendor: String::new(),
+        version: String::new(),
+        features: Vec::new(),
+        path: "/fake/big.clap".into(),
+        descriptor_index: 0,
+        has_note_input: false,
+        has_note_output: false,
+        has_audio_output: true,
+        has_audio_input: true,
+        has_video_input: false,
+        has_video_output: false,
+        has_embedded_gui: false,
+    };
+    h.app.ipc.plugin_db = Some(std::sync::Arc::new(common::plugin_db::PluginDatabase::new(vec![entry], None, 0)));
     h.dev(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(device_id)));
     let rows = |scene: &Scene| {
         let mut v: Vec<Glyph> = inspector_glyphs(scene).into_iter().filter(|g| g.text.starts_with("pp-")).collect();
