@@ -798,7 +798,7 @@ pub(super) fn drag_preview_geometry(
 ) -> (f64, f64, usize) {
     match kind {
         ClipDragKind::Move => {
-            let new_start = (anchor.start_beat + beat_delta).max(0.0);
+            let new_start = anchor.start_beat + beat_delta;
             // 置けない行 (master など) に当たる分は、`ClipDragSession::keep_landing` が先に外している。
             // **下側は clamp しない** — 最終行より下は「落とすと増える新しいトラックの
             // 行」で、commit (`release.rs`) もその行へ着地させる (Ableton Live と同じ)。

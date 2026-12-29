@@ -32,7 +32,7 @@ pub struct SelectionState {
     /// 「レーン」 は面ごとに読み替える — アレンジャーはトラック行 /
     /// オートメーションレーン行、 ピアノロールは鍵盤行、 オーディオエディタは波形行。
     pub time: Option<common::model::TimeSelection>,
-    /// Shift+クリックで [`Self::time`] を伸縮する起点。素のクリックと Ctrl+クリックで動く。範囲から外れたら無いのと同じ
+    /// Shift+クリックで [`Self::time`] を伸縮する起点。最後にクリックした (素か Ctrl)・動かした・描いた物。範囲から外れたら無いのと同じ
     /// (`AppData::live_range_anchor`)。
     pub range_anchor: Option<RangeEnd>,
     /// 直接クリックして選んだ、クリップの窓の外に隠れたノート。隠れたノートは範囲に入っていても選ばれず

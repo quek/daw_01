@@ -1745,6 +1745,44 @@ fn 追従_off_ならオートメーションはセルへ運ばない() {
     assert_eq!(lane.clips.len(), 1, "レーンのクリップもそのまま");
 }
 
+/// クリップと一緒に、オートメーションを同じトラックの別のレーンへ運ぶ。付いて動く設定でも、元のレーンや行き先のレーンにあった
+/// オートメーションが、運んだものの代わりにセルへ入らない。
+#[test]
+fn 行き先のあるオートメーションはクリップに付いて動かない() {
+    use common::model::{AutomationClip, AutomationClipKey, AutomationLane, AutomationLaneKey, AutomationTarget, ClipKey, TrackBuiltinParam};
+    use daw_gui::event_launcher::{ArrangementClipRef, ClipToCellDrop, LauncherDropMode};
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 1, 1);
+    app.ui_prefs.automation_follows_clips = true;
+    let mut carried = 0;
+    app.edit_song(|song| {
+        let content_id = song.alloc_content(ClipContent::Midi(common::model::MidiContent::default()), String::new());
+        song.tracks[0].clips.push(Clip { id: 1, content_id, length_beats: 4.0, ..Clip::default() });
+        for id in 1..=2 {
+            let content_id = song.alloc_content(ClipContent::Automation(common::model::AutomationContent::default()), String::new());
+            let clips = vec![AutomationClip { id: 1, length_beats: 4.0, content_id, ..AutomationClip::default() }];
+            let lane = AutomationLane::new(AutomationTarget::TrackBuiltin(TrackBuiltinParam::Pan), 0.0);
+            song.tracks[0].automation_lanes.push(AutomationLane { id, clips, ..lane });
+            if id == 1 {
+                carried = content_id;
+            }
+        }
+    });
+    let lane = |lane| LauncherRow::Lane(AutomationLaneKey { track: 1, lane });
+    let drop = |from, to_row| ClipToCellDrop { from, span: (0.0, 4.0), to_row, to_scene_index: 0 };
+    let drops = vec![
+        drop(ArrangementClipRef::Track(ClipKey { track_id: 1, clip_id: 1 }), LauncherRow::Track(1)),
+        drop(ArrangementClipRef::Lane(AutomationClipKey { track: 1, lane: 1, clip: 1 }), lane(2)),
+    ];
+    app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells { drops, mode: LauncherDropMode::Move }));
+    let track = &app.cur.song_doc.song().tracks[0];
+    assert_eq!(track.session_clips.len(), 1);
+    let cells = |lane: usize| track.automation_lanes[lane].session_clips.iter().map(|c| c.clip.content_id).collect::<Vec<_>>();
+    assert_eq!((cells(0), cells(1)), (vec![], vec![carried]));
+    assert!(track.automation_lanes[0].clips.is_empty(), "運んだ分は元のレーンから抜ける");
+    assert_eq!(track.automation_lanes[1].clips.len(), 1, "行き先のレーンにあった分はアレンジに残る");
+}
+
 /// アレンジの**オートメーションクリップ**もレーン行のセルへ落とせる (MIDI / オーディオと
 /// 同じ `DropClipsToCells` の口)。モデルと engine はレーン行のセルを持てるのに、drop の
 /// 経路だけが `ClipKey` しか運べず、レーンのクリップは帯へ持ち込めなかった。

@@ -81,8 +81,8 @@ struct MouseGestureDef {
 static MOUSE_GESTURES: &[MouseGestureDef] = &[
     // 選択・再生位置
     MouseGestureDef { category: MouseCategory::Select, gesture: "クリック", description: "選択 (上書き)" },
-    MouseGestureDef { category: MouseCategory::Select, gesture: "Shift+クリック", description: "アンカー (最後にクリックした物) から範囲を選択" },
-    MouseGestureDef { category: MouseCategory::Select, gesture: "Ctrl+クリック", description: "選択に足す・外す (クリップとノートは、間も含めて足すだけ)" },
+    MouseGestureDef { category: MouseCategory::Select, gesture: "Shift+クリック", description: "アンカー (最後にクリックした・動かした・描いた物) から範囲を選択" },
+    MouseGestureDef { category: MouseCategory::Select, gesture: "Ctrl+クリック", description: "選択に足す・外す (クリップ・ノート・オーディオイベントは、間も含めて足すだけ)" },
     MouseGestureDef { category: MouseCategory::Select, gesture: "ドラッグ (空き)", description: "矩形選択" },
     MouseGestureDef { category: MouseCategory::Select, gesture: "クリック (ルーラー)", description: "再生位置を移動" },
     MouseGestureDef { category: MouseCategory::Select, gesture: "Shift+ドラッグ (ルーラー)", description: "ループ範囲を設定" },

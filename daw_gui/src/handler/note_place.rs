@@ -12,7 +12,7 @@ use common::model::{
 };
 
 use crate::note_ops::{NoteKey, NoteLookup, NotePlacement, NoteRef, PlaceKind};
-use crate::state::AppData;
+use crate::state::{AppData, RangeEnd};
 
 pub(crate) const BLOCKED: &str = "ノートの入らないクリップの上には置けません";
 
@@ -137,6 +137,7 @@ impl AppData {
         let keys: Vec<NoteKey> = placed.iter().map(|p| p.to).collect();
         let Some(first) = keys.first() else { return false };
         self.cur.peph.pianoroll_focus_clip = Some(first.clip);
+        self.cur.selection.range_anchor = Some(RangeEnd::Note(*first));
         self.set_note_selection(&keys);
         true
     }
@@ -163,6 +164,7 @@ impl AppData {
             if let Some(first) = placed.first().filter(|p| p.from.map(|from| from.clip) == target) {
                 self.cur.peph.pianoroll_focus_clip = Some(first.to.clip);
             }
+            self.cur.selection.range_anchor = placed.first().map(|p| RangeEnd::Note(p.to));
             self.set_note_selection(&keys);
         }
         // 端を引いた長さは、次に描くノートの既定長になる。

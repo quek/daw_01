@@ -209,9 +209,7 @@ pub(super) fn draw_range_ghosts(
     let mode = ClipCopyMode::from_modifiers(nd.last_ctrl, nd.last_shift);
     for a in nd.automation_anchors.iter().filter(|a| !a.follow || track_delta == 0) {
         let Some(body) = LaneLayout::of(f).lane(a.key.lane_key()) else { continue };
-        // 曲頭より前へは出ない (`drag_preview_geometry` の Move と同じ clamp)。
-        let start = (a.start_beat + beat_delta).max(0.0);
-        draw_ghost(hctx, f, mode, a.key, body, (start, a.len_beats), start - a.start_beat);
+        draw_ghost(hctx, f, mode, a.key, body, (a.start_beat + beat_delta, a.len_beats), beat_delta);
     }
 }
 

@@ -95,13 +95,12 @@ impl ClipDragSession {
 
     /// Move を `(拍, 行)` だけ動かすとき、動かないものを外す。ゴーストと確定が同じこれを通る。
     ///
-    /// 置けない行 (マスター・グループ) に当たる行と、残る行のクリップに重なる行は、元の所に残る。掴んだクリップが残るなら、全体を
-    /// 動かさない。最後の行の先は新しいトラックになるので置ける。
+    /// 置けない行 (マスター・グループ) に当たる行と、残る行のクリップに重なる行は、レーンごと元の所に残る。掴んだクリップの
+    /// トラックが残るなら、全体を動かさない。最後の行の先は新しいトラックになるので置ける。
     pub(super) fn keep_landing(&mut self, app: &AppData, visible: &[ArrangementTrack], (beats, rows): (f64, i32)) {
         if rows == 0 || !matches!(self.kind, ClipDragKind::Move) {
             return;
         }
-        let beats = beats.max(-self.move_range.0);
         let from = LauncherRow::Track(self.grabbed_track());
         let dest = |idx: usize| {
             let to = usize::try_from(i64::try_from(idx).ok()? + i64::from(rows)).ok()?;
@@ -123,12 +122,15 @@ impl ClipDragSession {
             }
             moves = next;
         }
-        self.track_rows.retain(|(_, i)| moves.iter().any(|(from, _)| from == i));
-        let stays = |id: u32| self.track_rows.iter().all(|(row, _)| *row != id);
-        if matches!(self.grabbed, ArrangementClipRef::Track(k) if stays(k.track_id)) {
-            self.automation_anchors.clear();
+        let (go, stay): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.track_rows).into_iter().partition(|(_, i)| moves.iter().any(|(from, _)| from == i));
+        self.track_rows = go;
+        let stays = |id: u32| stay.iter().any(|(row, _)| *row == id);
+        if stays(self.grabbed_track()) {
             self.anchors.clear();
+            self.automation_anchors.clear();
         }
         self.anchors.retain(|a| !stays(a.key.track_id));
+        self.automation_anchors.retain(|a| !stays(a.key.track));
     }
 }

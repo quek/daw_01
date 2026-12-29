@@ -182,13 +182,20 @@ impl AppData {
         let homes = self.note_homes(&self.shown_pianoroll_clips());
         let mut lookup = NoteLookup::new(song);
         let mut notes: Vec<NoteRef<'_>> = Vec::with_capacity(keys.len());
+        let mut anchor = self.cur.selection.range_anchor;
         for &key in keys {
             let Some(n) = lookup.get(key) else { continue };
-            notes.extend(lookup.get(homes.of(&n)));
+            let home = homes.of(&n);
+            if anchor == Some(RangeEnd::Note(key)) {
+                anchor = Some(RangeEnd::Note(home));
+            }
+            notes.extend(lookup.get(home));
         }
         let keys: Vec<NoteKey> = notes.iter().map(|n| n.key).collect();
         let next = range_covering(song, notes.into_iter());
         self.set_note_range(next);
+        self.cur.selection.range_anchor = anchor;
+        self.anchor_among(keys.iter().copied().map(RangeEnd::Note));
         self.hold_hidden_note(&keys);
     }
 
@@ -221,7 +228,7 @@ impl AppData {
         pitch_lo: u8,
         pitch_hi: u8,
     ) {
-        let lanes = self.key_rows_between(pitch_lo, pitch_hi);
+        let lanes = self.key_rows_between(&self.shown_pianoroll_clips(), pitch_lo, pitch_hi);
         // 幅ゼロのドラッグ (= ただのクリック) はノート選択の解除。
         self.set_note_range(TimeSelection::new(start_beat, end_beat, lanes));
     }
@@ -377,7 +384,11 @@ impl AppData {
             let (s, e) = clip.song_window();
             common::model::TimeSelection::new(s, e, vec![LaneRef::Track(key.track_id)])
         };
+        let events = self.audio_events(key);
+        let picked: Vec<_> =
+            indices.iter().filter_map(|i| events.get(*i)).map(|e| RangeEnd::AudioEvent { clip: key, event: e.id }).collect();
         self.set_time_selection(next);
+        self.anchor_among(picked);
     }
 }
 

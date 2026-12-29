@@ -635,7 +635,8 @@ fn commit_clip_move(
     // 行の無い余白へ落ちた行のぶんだけトラックを作ってから動かす。足す編集と動かす編集は
     // 1 event = **1 undo 手** (ユーザーの操作は 1 回の drop)。
     let rows = resolve_row_dests(&dest_rows, &visible_ids, new_tracks);
-    let ev = RangeEvent::Move { range: (ra, rb), delta_beats: beat_delta, rows, mode };
+    let grabbed = if let ArrangementClipRef::Track(key) = nd.grabbed { Some(key) } else { None };
+    let ev = RangeEvent::Move { range: (ra, rb), delta_beats: beat_delta, rows, mode, grabbed };
     ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Range(ev))));
 }
 

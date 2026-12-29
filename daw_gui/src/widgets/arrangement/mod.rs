@@ -1605,14 +1605,18 @@ fn compute_clip_drag_beat_delta(
     snap: &SnapConfig,
     zoom_x_px_per_beat: f32,
 ) -> f64 {
-    let Some(a0) = nd.anchors.first() else {
-        return raw_beat_delta;
-    };
-    let pivot = match nd.kind {
-        ClipDragKind::Move | ClipDragKind::ResizeLeft => a0.start_beat,
-        ClipDragKind::ResizeRight => a0.start_beat + a0.len_beats,
-    };
-    snap.snap_delta_at_pivot(pivot, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat)
+    let delta = nd.anchors.first().map_or(raw_beat_delta, |a0| {
+        let pivot = match nd.kind {
+            ClipDragKind::Move | ClipDragKind::ResizeLeft => a0.start_beat,
+            ClipDragKind::ResizeRight => a0.start_beat + a0.len_beats,
+        };
+        snap.snap_delta_at_pivot(pivot, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat)
+    });
+    match nd.kind {
+        // 曲の頭では範囲ごと止まる (`AppData::move_time_range` と同じ。クリップごとに止めると、間隔が詰まって見える)。
+        ClipDragKind::Move => delta.max(-nd.move_range.0),
+        _ => delta,
+    }
 }
 
 /// clip Move の track 移動量 (visible 行数)。 press 時と現在の pointer y をそれぞれ

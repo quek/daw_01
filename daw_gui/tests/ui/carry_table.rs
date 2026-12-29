@@ -166,8 +166,6 @@ impl Table {
             look.master_row_automation_expanded = true;
             (look.arrange_zoom_x, look.arrange_track_row_h) = (ZOOM, 24.0);
         }
-        // レーンが付いて動く分は、別の検査が見る。
-        g.app.ui_prefs.automation_follows_clips = false;
         g.app.ui_prefs.mixer_launcher_rows = 4;
         let places = places(&mut g);
         Self { g, here, other, places }
@@ -306,11 +304,12 @@ fn hovered(g: &mut Grid, pos: (f32, f32)) -> Option<LauncherRow> {
 type Shift = (usize, Face, bool, i64);
 
 /// まとめて選ぶ行の組。
-const GROUPS: [&[LauncherRow]; 7] = [&[T1], &[T2], &[L1], &[T1, T2], &[T1, L1], &[T2, L1], &[T2, MASTER_LANE]];
+const GROUPS: [&[LauncherRow]; 8] = [&[T1], &[T2], &[L1], &[T1, T2], &[T1, L1], &[T2, L1], &[T1, L1, T2], &[T2, MASTER_LANE]];
 
-/// 掴む物の面ごとに、全部の組を通す。
-fn check(from: Face) {
+/// 掴む物の面ごとに、全部の組を通す。`follow` = アレンジのクリップに、そのトラックのオートメーションも付いて動く設定。
+fn check(from: Face, follow: bool) {
     let mut t = Table::open();
+    t.g.app.ui_prefs.automation_follows_clips = follow;
     let (here0, other0) = (items(&song(0)), items(&song(40)));
     let tag_of = |row| here0.iter().find(|i| (i.0, i.1) == (from == Face::Arranger, row)).expect("掴む物").3;
     let mut wrong = Vec::new();
@@ -330,9 +329,10 @@ fn check(from: Face) {
                     if other && here != here0 {
                         fail("元のタブが変わった");
                     }
-                    // 選ばなかった物は動かない。
+                    // 選ばなかった物は動かない (付いて動くレーンのほか)。
                     let moved: Vec<i64> = rows.iter().map(|r| tag_of(*r)).collect();
-                    if before.iter().any(|i| (other || !moved.contains(&i.3)) && !after.contains(i)) {
+                    let follows = |i: &Item| follow && i.0 && is_lane(i.1) && rows.contains(&LauncherRow::Track(i.1.track_id()));
+                    if before.iter().any(|i| (other || !(moved.contains(&i.3) || follows(i))) && !after.contains(i)) {
                         fail("運ばなかった物が無くなった");
                     }
                     // 選んだ物は、同じタブなら 1 つのまま、別のタブなら増えても 1 つ。
@@ -356,10 +356,28 @@ fn check(from: Face) {
                     } else {
                         None
                     };
-                    // まとめて選んだオートメーションクリップは、アレンジの中では縦に動かない。
-                    let want = if in_arranger && is_lane(grabbed) && rows.len() > 1 { Some(grabbed) } else { want };
+                    // まとめて選んだオートメーションクリップは、アレンジの中では縦に動かない。持ち主のトラックを置けなければ、一緒に残る。
+                    let want = if in_arranger && is_lane(grabbed) && rows.len() > 1 {
+                        let owner_stays = rows.contains(&LauncherRow::Track(grabbed.track_id()))
+                            && [GROUP, MASTER].contains(&LauncherRow::Track(pointed.track_id()));
+                        (!owner_stays).then_some(grabbed)
+                    } else {
+                        want
+                    };
                     if landed.map(|i| i.1) != want {
                         fail(&format!("掴んだ物が {:?} に入った ({want:?} のはず)", landed.map(|i| i.1)));
+                    }
+                    // セルに置いた物は、指したシーンに居る。
+                    if into != Face::Arranger && landed.is_some_and(|i| i.2 != TO_SCENE as i64) {
+                        fail("掴んだ物が指したシーンに居ない");
+                    }
+                    // 残ったトラックのオートメーションも、元の所に残る。
+                    let stayed = |i: &Item| i.0 && after.contains(i);
+                    let owners = before.iter().filter(|i| in_arranger && stayed(i) && rows.contains(&i.1) && !is_lane(i.1));
+                    for owner in owners {
+                        if before.iter().any(|i| i.0 && is_lane(i.1) && i.1.track_id() == owner.1.track_id() && !stayed(i)) {
+                            fail("残ったトラックのオートメーションだけが動いた");
+                        }
                     }
                     if landed.is_none() && after != before {
                         fail("掴んだ物が動かないのに、ほかの物が動いた");
@@ -376,23 +394,28 @@ fn check(from: Face) {
             }
         }
     }
-    println!("{from:?}: {tried} 組");
+    println!("{from:?} (付いて動く {follow}): {tried} 組");
     assert!(wrong.is_empty(), "{} / {tried} 組\n{}", wrong.len(), wrong.join("\n"));
 }
 
 #[test]
 fn アレンジのクリップを運ぶ表() {
-    check(Face::Arranger);
+    check(Face::Arranger, false);
+}
+
+#[test]
+fn アレンジのクリップをオートメーションごと運ぶ表() {
+    check(Face::Arranger, true);
 }
 
 #[test]
 fn 帯のセルを運ぶ表() {
-    check(Face::Band);
+    check(Face::Band, false);
 }
 
 #[test]
 fn 格子のセルを運ぶ表() {
-    check(Face::Mixer);
+    check(Face::Mixer, false);
 }
 
 /// 範囲で選んだクリップの一部をセルへ運ぶと、その分だけがセルになり、残りはアレンジに残る。Ctrl (写し) なら元はそのまま。範囲に
@@ -424,6 +447,77 @@ fn 選んだ範囲の分だけをセルへ運ぶ() {
         assert_eq!(lane.session_clip(scene).expect("レーンのセル").clip.length_beats, 2.0);
         assert_eq!((track.session_clips.len(), lane.session_clips.len()), (2, 2), "ほかのシーンには入らない");
     }
+}
+
+/// 範囲で選んだオートメーションは、時間の重なるトラックのクリップと同じシーンへ入る (`follow` に依らず、別のトラックへ運んでも)。
+/// どのクリップとも重ならないオートメーションを掴んだら、それが指したセルに入り、クリップは次のシーンへ回る。
+#[test]
+fn オートメーションは重なるクリップと同じシーンへ入る() {
+    let mut t = Table::open();
+    for (follow, (track, lane), alone) in
+        [false, true].into_iter().flat_map(|f| [(T1, L1), (T2, L2)].map(|to| (f, to))).flat_map(|(f, to)| [(f, to, false), (f, to, true)])
+    {
+        t.reset();
+        t.g.app.ui_prefs.automation_follows_clips = follow;
+        // トラックは拍 0 から 4 と 4 から 8、レーンは後ろのクリップの下 (`alone` なら、その後ろの 8 から 12) だけ。
+        let at = if alone { 8.0 } else { 4.0 };
+        t.g.app.edit_song(|song| {
+            let t1 = song.tracks.iter_mut().find(|t| t.id == 1).expect("T1");
+            t1.automation_lanes[0].clips[0].start_beat = at;
+            let second = common::model::Clip { id: 9, start_beat: 4.0, ..t1.clips[0].clone() };
+            t1.clips.push(second);
+        });
+        let lanes = vec![LaneRef::Track(1), LaneRef::Automation(L1.lane_key().unwrap())];
+        t.g.app.cur.selection.time = TimeSelection::new(0.0, 12.0, lanes);
+        let (grab, pointed) = if alone { (L1, lane) } else { (T1, track) };
+        #[allow(clippy::cast_possible_truncation)]
+        let grab = (t.places.x0 + (if alone { at as f32 } else { 0.0 } + 2.0) * ZOOM, t.places.rows[&grab].0 + 5.0);
+        let to = t.places.cells[&(Face::Mixer, pointed, 0)];
+        t.g.frame(PointerFrame { pos: Some(grab), ..PointerFrame::default() });
+        t.g.press(grab, Modifiers::default());
+        t.g.hold(to, Modifiers::default());
+        t.g.hold(to, Modifiers::default());
+        t.g.release(to);
+        let base = items(&song(0));
+        let tag_of = |row| base.iter().find(|i| (i.0, i.1) == (true, row)).expect("運ぶ物").3;
+        let after = items(t.g.app.cur.song_doc.song());
+        let scenes = |row, tag| after.iter().filter(|i| (i.0, i.1, i.3) == (false, row, tag)).map(|i| i.2).collect::<Vec<_>>();
+        let name = format!("付いて動く {follow} / {track:?} / 重ならない {alone}");
+        assert_eq!(scenes(track, tag_of(T1)), if alone { [1, 2] } else { [0, 1] }, "{name}: クリップ");
+        assert_eq!(scenes(lane, tag_of(L1)), [if alone { 0 } else { 1 }], "{name}: オートメーション");
+        assert!(!after.iter().any(|i| i.0 && [tag_of(T1), tag_of(L1)].contains(&i.3)), "{name}: アレンジには残らない");
+    }
+}
+
+/// 同じ中身を見る 2 つのクリップの一部をまとめてセルへ運んでも、中身は共有したまま。割った音符は両方のセルとアレンジの残りに出る。
+#[test]
+fn リンクしたクリップの一部を運んでもリンクは切れない() {
+    let mut t = Table::open();
+    t.reset();
+    t.g.app.edit_song(|song| {
+        let content_id = song.tracks[0].clips[0].content_id;
+        song.tracks[1].clips[0].content_id = content_id;
+        let Some(ClipContent::Midi(m)) = song.clip_contents.get_mut(&content_id) else { panic!("MIDI") };
+        // 範囲の頭を跨ぐ。
+        m.notes[0].duration_beats = 2.0;
+    });
+    t.g.app.cur.selection.time = TimeSelection::new(1.0, 3.0, vec![LaneRef::Track(1), LaneRef::Track(2)]);
+    let (at, to) = (t.grab_at(Face::Arranger, T1), t.places.cells[&(Face::Mixer, T1, TO_SCENE)]);
+    t.g.press(at, Modifiers::default());
+    t.g.hold(to, Modifiers::default());
+    t.g.hold(to, Modifiers::default());
+    t.g.release(to);
+    let song = t.g.app.cur.song_doc.song();
+    let scene = song.scenes[TO_SCENE].id;
+    let seen = song.tracks[..2].iter().flat_map(|t| {
+        let cell = t.session_clip(scene).expect("セル").clip.content_id;
+        t.clips.iter().map(|c| c.content_id).chain([cell])
+    });
+    let seen: Vec<_> = seen.collect();
+    assert_eq!(seen.len(), 6, "2 つのセルと、アレンジの残り 4 つ");
+    assert!(seen.iter().all(|id| *id == seen[0]), "同じ中身を見る: {seen:?}");
+    let ClipContent::Midi(m) = &song.clip_contents[&seen[0]] else { panic!("MIDI") };
+    assert_eq!(m.notes.len(), 2, "音符は範囲の頭で割れる");
 }
 
 /// まとめて選んだクリップを上へ動かすと、上に行のない分は元の所に残る。残ったクリップに重なる所へは動かさない (上書きして

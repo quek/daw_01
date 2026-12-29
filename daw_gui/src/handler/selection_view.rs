@@ -989,6 +989,7 @@ impl AppData {
     fn apply_clip_range(&mut self, targets: &[ClipKey], jump_view: bool) {
         let next = clip_range(self.cur.song_doc.song(), targets);
         self.set_time_selection(next);
+        self.anchor_among(targets.iter().copied().map(RangeEnd::Clip));
         self.cur.recording.step_run = None;
         if jump_view
             && let Some(p) = self.selected_clip_ref()
