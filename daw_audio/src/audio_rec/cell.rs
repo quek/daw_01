@@ -18,6 +18,10 @@ use crate::device::clock::{DeviceClock, ns_per_frame};
 const POLL: Duration = Duration::from_millis(10);
 /// 閉じるよう頼んでから、描画側の返事をこれだけ待つ (デバイスが止まっていると来ない)。
 const ABANDON_AFTER: Duration = Duration::from_secs(1);
+/// 最後の印が聞こえてから、その前に弾いた音が GUI に届くまで待つ間。
+const LAST_NOTES: Duration = Duration::from_millis(30);
+/// 終わりが聞こえるのを待つ上限。
+const MAX_HEARING: Duration = Duration::from_secs(2);
 /// 読まれるまで置いておける印の数。
 const MARKS: usize = 256;
 
@@ -221,7 +225,15 @@ fn run(ctl: &CellTakeCtl, sample_rate: u32, out_tx: &UnboundedSender<AudioEvent>
         }
         std::thread::sleep(POLL);
     };
-    let result = CellTakeFinished { take_id: ctl.take_id, end, marks: timed(&marks, sample_rate) };
+    let marks = timed(&marks, sample_rate);
+    if let Some(last) = marks.last() {
+        // 出し終えても、聞こえるのは出力のレイテンシと遅延補償の後。それまでに弾いた音も、この録音に入る。
+        let hearing = Duration::from_nanos(last.heard_ns.saturating_sub(common::mono_time::now_ns()));
+        if !hearing.is_zero() {
+            std::thread::sleep((hearing + LAST_NOTES).min(MAX_HEARING));
+        }
+    }
+    let result = CellTakeFinished { take_id: ctl.take_id, end, marks };
     let _ = out_tx.send(AudioEvent::CellTakeFinished { project, result: Box::new(result) });
 }
 
@@ -276,6 +288,26 @@ mod tests {
             hub.release_cells();
         }
         assert!(rx.try_recv().is_err());
+    }
+
+    /// 終わりは、最後の印が聞こえるまで知らせない (それまでに弾いた音が GUI に届く)。
+    #[test]
+    fn 終わりは聞こえてから届く() {
+        let mut hub = hub();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctl = hub.start_cell(ProjectKey(3), &CellTakeRequest { take_id: 9, track_id: 1, clip_id: 2 }, 48_000, tx).unwrap();
+        #[allow(clippy::cast_precision_loss)]
+        let clock = DeviceClock { zero_ns: common::mono_time::now_ns() as f64, epoch: 1 };
+        for (beat, frame) in [(0.0, 0), (1.0, 9_600)] {
+            ctl.push_mark(HeardMark { beat, frame, heard_frame: frame, clock });
+        }
+        ctl.finish(CellTakeEnd::Closed { length_beats: 1.0 });
+        let result = loop {
+            if let AudioEvent::CellTakeFinished { result, .. } = next(&mut rx) {
+                break result;
+            }
+        };
+        assert!(common::mono_time::now_ns() >= result.marks[1].heard_ns);
     }
 
     /// デバイスが止まっていて描画側から返事が無くても、閉じる頼みには分かっている所までで返事をする。

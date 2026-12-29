@@ -204,19 +204,15 @@ fn 停止とカウントインから録ると_ホームの拍から始まる() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// カウントインの間に、録る行へ効く操作が来たら始まらない。ほかの行の操作では始まる。
+/// カウントインの間に取り消したら始まらない。押し直しただけなら始まる。
 #[test]
-fn カウントインの間に行を動かすと録らない() {
+fn カウントインの間に取り消すと録らない() {
     let dir = bounce_temp_dir("rec_count_in");
     let song = song(&dir, 120.0, &[]);
-    let id = song.tracks[0].id;
     let project = KEY;
     type Cmd = (&'static str, AudioCommand, bool);
-    let cases: [Cmd; 5] = [
+    let cases: [Cmd; 2] = [
         ("取り消し", AudioCommand::CancelCellTake { project, take_id: 1 }, false),
-        ("■", AudioCommand::StopRow { project, track_id: id, lane_id: 0, immediate: false }, false),
-        ("アレンジへ戻す", AudioCommand::SwitchAllToArranger { project }, false),
-        ("別の行の ■", AudioCommand::StopRow { project, track_id: id + 50, lane_id: 0, immediate: false }, true),
         ("押し直し", AudioCommand::RecordCell { project, take_id: 1 }, true),
     ];
     for (k, (what, cmd, starts)) in cases.into_iter().enumerate() {
@@ -567,5 +563,29 @@ fn 止まっている間は始まらない() {
     r.arrive(1, CLIP);
     r.press(1);
     assert_eq!(r.done(0).end, CellTakeEnd::Withdrawn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 録っている間に止めたら、録ったセルが行に載ったまま止まる。曲にそのセルが入って届いても、撃つのを待つ形にならない。
+#[test]
+fn 止めた録音のセルは撃つのを待たない() {
+    let dir = bounce_temp_dir("rec_stopped");
+    let mut song = song(&dir, 120.0, &[]);
+    let mut r = Rec::new("stopped", &dir, &song, N, Some(2));
+    r.arrive(1, CLIP);
+    r.play_from(3.9, 0, Some(1));
+    r.until_beat(9.0);
+    r.stop();
+    r.turns(8);
+    assert!(matches!(r.done(0).end, CellTakeEnd::Closed { length_beats } if length_beats > 4.0));
+    let scene_id = song.push_scene();
+    let mut cell = song.tracks[0].session_clips.iter().find(|c| c.clip.id == CLIP).unwrap().clone();
+    song.tracks[0].session_clips.retain(|c| c.clip.id != CLIP);
+    (cell.scene_id, cell.clip.length_beats) = (scene_id, 8.0);
+    song.tracks[0].put_session_clip(cell);
+    song.tracks[0].launcher = RowPlayback::Launcher { clip_id: CLIP };
+    (r.p.send)(AudioCommand::LoadSong { project: KEY, song });
+    r.turns(50);
+    assert!(matches!(r.phase(), RowPhase::Cell { clip_id: CLIP, loop_len, .. } if loop_len == 8.0), "{:?}", r.phase());
     let _ = std::fs::remove_dir_all(&dir);
 }

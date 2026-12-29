@@ -400,8 +400,24 @@ impl LauncherRuntime {
         }
         self.inbox.retain(|r| !matches!(r, LaunchRequest::Record { .. } | LaunchRequest::CancelRecord { .. }));
         for at in 0..MAX_CELL_TAKES {
+            let recorded = self.recorded_cell(at);
             self.close_take(at);
+            // 曲がこのセルを行に書いて届くまで無音にしておくと、止まっている間、撃つのを待っているように見える。
+            if let Some((key, cell)) = recorded
+                && let Some(row) = self.rows.iter_mut().find(|r| r.key == key)
+            {
+                row.phase = cell;
+            }
         }
+    }
+
+    /// 録っている録音 `at` を今の所で閉じたときに出来る、次の小節の区切りまで伸ばしたセル。
+    fn recorded_cell(&self, at: usize) -> Option<(RowKey, RowPhase)> {
+        let e = self.takes.entries[at].as_ref().filter(|e| e.heard.started)?;
+        let Stage::Recording(range) = e.stage else { return None };
+        let loop_len = range.finish_length(range.start + e.heard.beat);
+        let cell = RowPhase::Cell { clip_id: e.ctl.clip_id, launch_beat: range.start, loop_len, cell_start_beat: 0.0, looping: true };
+        Some((e.key, cell))
     }
 
     /// 録音 `at` を聞こえている所で閉じる。録っていた行は無音にする (続きから再生しても録音に戻らない)。
@@ -560,22 +576,12 @@ impl LauncherRuntime {
     }
 
     /// count-in のブロック (`update` を呼ばない): 録音の開始を待つ物と、次の小節から録る予約の操作だけを預かり、ほかは
-    /// [`Self::clear_requests`] と同じく捨てる。預かっている間に来た操作が録音の行へ効くなら、録音はやめる。
+    /// [`Self::clear_requests`] と同じく捨てる。取り消しだけはすぐ効く。
     pub fn hold_through_count_in(&mut self) {
         for i in 0..self.inbox.len() {
-            let take_id = match self.inbox[i] {
-                LaunchRequest::Record { take_id } | LaunchRequest::CancelRecord { take_id } => take_id,
-                _ => continue,
-            };
-            let Some(at) = self.takes.position(take_id) else { continue };
-            let Some(key) = self.takes.entries[at].as_ref().map(|e| e.key) else { continue };
-            let withdrawn = matches!(self.inbox[i], LaunchRequest::CancelRecord { .. })
-                || self.inbox[i + 1..]
-                    .iter()
-                    .rev()
-                    .find(|&&r| self.replaces(r, key))
-                    .is_some_and(|&r| r != LaunchRequest::Record { take_id });
-            if withdrawn {
+            if let LaunchRequest::CancelRecord { take_id } = self.inbox[i]
+                && let Some(at) = self.takes.position(take_id)
+            {
                 self.close_take(at);
             }
         }
@@ -585,19 +591,5 @@ impl LauncherRuntime {
             LaunchRequest::Record { take_id } => takes.position(*take_id).is_some(),
             _ => false,
         });
-    }
-
-    /// 操作 `req` が、トラックの行 `key` の予約を置き換えるか。
-    fn replaces(&self, req: LaunchRequest, key: RowKey) -> bool {
-        match req {
-            LaunchRequest::Cell { key: k, press, .. } => k == key && press != CellPress::Release,
-            LaunchRequest::CellFrom { key: k, .. } | LaunchRequest::StopRow { key: k, .. } | LaunchRequest::RowToArranger { key: k, .. } => k == key,
-            LaunchRequest::Scene { pressed, .. } => pressed,
-            LaunchRequest::StopAll { .. } | LaunchRequest::AllToArranger => true,
-            LaunchRequest::Record { take_id } | LaunchRequest::CancelRecord { take_id } => {
-                self.takes.position(take_id).and_then(|at| self.takes.entries[at].as_ref()).is_some_and(|e| e.key == key)
-            }
-            LaunchRequest::RephaseRunning { .. } | LaunchRequest::Recording { .. } => false,
-        }
     }
 }
