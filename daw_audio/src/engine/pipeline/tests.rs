@@ -1368,3 +1368,34 @@ fn ループの端で割ってもブロックは回の頭とそろう() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// count-in のクリックと曲のクリックは、同じ間隔で続く (count-in の長さがブロックで割り切れないテンポで)。
+#[test]
+fn count_in_から曲へクリックの間隔は変わらない() {
+    let dir = bounce_temp_dir("pipeline_countin_grid");
+    let mut song = bar_song(&dir, 133.0, &[], false);
+    song.tracks[0].muted = true;
+    for runners in [None, Some(2)] {
+        let mut p = player(&format!("countin_{}", runners.is_some()), &dir, &song, &DeviceLatencies::new(), runners);
+        p.run(4);
+        p.shared.metronome_enabled.store(true, Ordering::Release);
+        let bar = (4.0 * 60.0 * f64::from(SR) / 133.0) as u64;
+        p.shared.preroll_total_samples.store(bar, Ordering::Release);
+        p.shared.preroll_remaining_samples.store(bar, Ordering::Release);
+        p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+        let mut out = Vec::new();
+        while out.len() < 2 * bar as usize {
+            p.callback();
+            out.extend(p.output().map(|(l, _)| l));
+            if runners.is_some() {
+                std::thread::sleep(Duration::from_micros(300));
+            }
+        }
+        let clicks: Vec<usize> = onsets(&out).into_iter().map(|x| x.0).collect();
+        let beat = bar as f64 / 4.0;
+        // 高さの違うクリック (小節の頭) は、立ち上がりの見え方が数サンプル違う。
+        let steady = clicks.windows(2).all(|w| ((w[1] - w[0]) as f64 - beat).abs() < 8.0);
+        assert!(clicks.len() >= 7 && steady, "{runners:?}: {clicks:?} (1 拍 {beat})");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

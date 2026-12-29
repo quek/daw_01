@@ -709,7 +709,9 @@ impl ProjectRt {
             self.advance_transport_head(song, playhead, sample_rate);
             song.and_then(|s| self.mod_head(s, playhead, sample_rate))
         };
-        let n = if counting_in { room } else { self.block_len(song, head, playhead, room, sample_rate) };
+        // count-in もその終わりで割る: 曲は最後のクリックのちょうど 1 拍後から始まる。
+        let to_song = usize::try_from(preroll).unwrap_or(usize::MAX);
+        let n = if counting_in { room.min(to_song) } else { self.block_len(song, head, playhead, room, sample_rate) };
         self.pipe.rest = room - n;
         {
             let (flush, clear) =
