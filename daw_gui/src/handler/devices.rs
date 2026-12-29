@@ -1151,6 +1151,7 @@ impl AppData {
         let plugin_edits = self.cur.pipc.state_request_plugin_edits;
         let missed = missed_devices(&states);
         self.cur.song_doc.plugin_edits.mark_written_back(plugin_edits, &missed);
+        let autosave = matches!(self.cur.pipc.pending_state_queue.front(), Some(PendingStateRequest::Autosave));
         // Phase 6 review (silent corruption fix): plugin_host 側で
         // `state_save()` が `Err` を返したエントリは `SlotState.error`
         // 経由で報告される。 旧コードはこれを `.ok().flatten()` で握り
@@ -1163,6 +1164,8 @@ impl AppData {
         let failed: Vec<&SlotState> = states
             .iter()
             .filter(|s| s.error.is_some())
+            // 自動保存は、触った変更を取れなかったことだけを、変更ごとに 1 回知らせる。
+            .filter(|s| !autosave || self.cur.song_doc.plugin_edits.wants_autosave(s.device_id))
             .collect();
         if !failed.is_empty() {
             let mut msg = format!("Plugin state 保存失敗 ({} 件): ", failed.len());
@@ -1181,6 +1184,10 @@ impl AppData {
             tracing::error!(failed_count = failed.len(), %msg, "plugin state save failures");
             self.ui_ephemeral.status_message = msg;
         }
+        if autosave {
+            self.cur.song_doc.plugin_edits.give_up(plugin_edits, &missed);
+        }
+        let failed = !failed.is_empty();
         let Some(req) = self.cur.pipc.pending_state_queue.pop_front() else {
             return;
         };
@@ -1206,9 +1213,10 @@ impl AppData {
                 // 変更を報告しない plugin も、触った後の設定を取れなければ、変わったかもしれない。
                 let unread: Vec<SlotState> = states.iter().filter(|s| missed.contains(&s.device_id)).cloned().collect();
                 self.note_unreported_changes(&unread);
-                if let Some(names) = self.unsaved_plugin_names(&missed) {
-                    self.ui_ephemeral.status_message =
-                        format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください");
+                if let Some(names) = self.late_plugin_names(&states) {
+                    let late = format!("{names}: 窓で変えた設定が、まだ保存に入っていません。もう一度保存してください");
+                    let status = &mut self.ui_ephemeral.status_message;
+                    *status = if failed { format!("{status} / {late}") } else { late };
                 }
                 let digest = PluginStateDigest::of(&states);
                 let saved = SavedPluginState { missed, through_edits: plugin_edits, digest };

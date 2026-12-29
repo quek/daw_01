@@ -196,9 +196,8 @@ impl AppData {
         let edits = &mut self.cur.song_doc.plugin_edits;
         for s in states {
             match s.window_edits {
-                WindowEdits::Taken => edits.note_included(s.device_id, through),
-                // 入っていない編集が残っている。保存しても未保存のままにする。
-                WindowEdits::Left => edits.note(s.device_id),
+                // `Left` = 入っていない編集が残っている ([`missed_devices`] なので、保存しても未保存のまま)。
+                WindowEdits::Taken | WindowEdits::Left => edits.note_included(s.device_id, through),
                 WindowEdits::Reported => {}
             }
         }
@@ -245,10 +244,10 @@ impl AppData {
         self.cur.pipc.unreported_check_passed = true;
     }
 
-    /// 窓での変更が保存に入らない plugin の名前。`missed` = 今の設定を取れなかった device。
-    pub(crate) fn unsaved_plugin_names(&self, missed: &HashSet<u64>) -> Option<String> {
-        let doc = &self.cur.song_doc;
-        let left = doc.song().all_plugins().filter(|p| missed.contains(&p.id) && doc.plugin_edits.is_unsaved(p.id));
+    /// 窓での変更をまだ受け取っておらず、保存に入らない plugin の名前 (設定を返せなかった物は、失敗として別に知らせる)。
+    pub(crate) fn late_plugin_names(&self, states: &[SlotState]) -> Option<String> {
+        let late = |id: u64| states.iter().any(|s| s.device_id == id && s.error.is_none() && s.window_edits == WindowEdits::Left);
+        let left = self.cur.song_doc.song().all_plugins().filter(|p| late(p.id));
         let names: Vec<String> = left.map(|p| self.resolve_name(p)).collect();
         (!names.is_empty()).then(|| names.join("、"))
     }
@@ -305,7 +304,8 @@ impl AppData {
         if !changed.is_empty() {
             tracing::info!(device_ids = ?changed, "plugin state differs from the saved baseline; treating the project as unsaved");
         }
-        changed.iter().for_each(|&id| self.cur.song_doc.plugin_edits.note(id));
+        let through = self.cur.pipc.state_request_plugin_edits;
+        changed.iter().for_each(|&id| self.cur.song_doc.plugin_edits.note_included(id, through));
         !changed.is_empty()
     }
 
@@ -351,13 +351,13 @@ impl AppData {
     // ---- autosave -------------------------------------------------------------
 
     /// autosave の前に plugin の state を取り直す必要があるか: 報告された変更が live の Song の blob に
-    /// まだ入っていない。host が居なければ取り直せないので、今ある blob のまま書く。
+    /// まだ入っていない (取り直しても取れなかった変更は除く)。host が居なければ取り直せないので、今ある blob のまま書く。
     ///
     /// 保存確認の最中 (モーダル表示中 / 「保存」の完了待ち / 閉じる前の待ち) も取り直さない — 待ち行列に
     /// 往復が居ると「保存しない」で閉じる操作が待たされ、その応答が捨てたはずの autosave を書き直す。
     #[must_use]
     pub(crate) fn autosave_needs_plugin_state(&self) -> bool {
-        self.cur.song_doc.plugin_edits.any_stale()
+        self.cur.song_doc.plugin_edits.any_wants_autosave()
             && self.ipc.plugin_tx.is_some()
             && !self.export_or_analysis_busy()
             && self.song_has_plugin()
