@@ -377,11 +377,11 @@
 
 | 不具合 | 置き場所 | 形 |
 |---|---|---|
-| 空白クリック → Delete でクリップが消える | `tests/pr_widget.rs` | 1 音のクリップで空白を `click` → `delete_current_surface(true)`。クリップとノートが残り、`edit_surface` が None、取り消しの段が増えない。D でも増えない |
+| 空白クリック → Delete でクリップが消える | `tests/ui/pr_widget.rs` | 1 音のクリップで空白を `click` → `delete_current_surface(true)`。クリップとノートが残り、`edit_surface` が None、取り消しの段が増えない。D でも増えない |
 | 左を詰めたクリップの Ctrl+A 2 回 → Delete | `handler/note_selection.rs` の mod tests | offset 4・長さ 4、拍 0〜7 に C4。拍 0〜3 の 4 音と、頭をまたぐ 3.5〜4.5 の音が残る |
 | 割った片方だけ開いて同じ操作 | `tests/app_state/grid_split.rs` | 8 拍を 4 で割り、左だけ開いて範囲を張り Delete。もう片方の音が残る |
-| 2 つ開いてノートをクリック → 片方が消える | `tests/pr_widget.rs` (別トラック)、`range_edit.rs` (同じトラック) | 出ているクリップが 2 つのまま、選択は 1 音だけ |
-| 左へ伸ばした空きに描くと頭へ飛ぶ | `tests/pr_widget.rs` | 1 つだけ開くと px と拍の換算が直す前後で変わるので、2 つ開いた形で書く。中身の負の拍に入り、拍 0 の音が無傷 |
+| 2 つ開いてノートをクリック → 片方が消える | `tests/ui/pr_widget.rs` (別トラック)、`range_edit.rs` (同じトラック) | 出ているクリップが 2 つのまま、選択は 1 音だけ |
+| 左へ伸ばした空きに描くと頭へ飛ぶ | `tests/ui/pr_widget.rs` | 1 つだけ開くと px と拍の換算が直す前後で変わるので、2 つ開いた形で書く。中身の負の拍に入り、拍 0 の音が無傷 |
 
 - 頭 ≠ 0 かつ offset ≠ 0 のクリップで、描く・動かす・貼る・D・伸ばすを 1 本の表で見る。今はこの形のテストが 1 つも無く、単位を半分だけ直しても全部通る。
 - 負の拍のノート: 動かす・高さを変える (`note_nudge_lock.rs`)、クオンタイズ (`quantize.rs` の mod tests)、クリップごと切り取って貼る (`range_edit.rs`。ノートだけの切り貼りは先頭を 0 に揃えるので、直す前でも通る)。
@@ -438,7 +438,7 @@ main へ入る順の見込みは scene-drop → curves → copy-time → sidecha
 
 ### 確かめ方
 
-- 名指しで回す: `cargo test -p common --lib note_landing`、`cargo test -p daw_gui --test pr_widget`、`--test app_state note_nudge_lock::`、`--test app_state`、`--test app_state view_state::`。
+- 名指しで回す: `cargo test -p common --lib note_landing`、`cargo test -p daw_gui --test ui pr_widget::`、`--test app_state note_nudge_lock::`、`--test app_state`、`--test app_state view_state::`。
 - 段ごとに `direnv exec . make clippy` と `make arch-lint`。
 - 画面は `scripts/wl_headless.sh` の中で撮り、明るいクリップ色と暗いクリップ色の両方を見る。
 - 場面 1〜19 を `daw_gui --script` で通し、ノートの位置・クリップの端・取り消し後の状態を確かめる。

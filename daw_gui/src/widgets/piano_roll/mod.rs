@@ -1111,7 +1111,7 @@ pub(crate) struct PianoRollState {
 }
 
 // ============================================================
-// Tests (pure functions のみ。 widget interaction は tests/pr_widget.rs へ)
+// Tests (pure functions のみ。 widget interaction は tests/ui/pr_widget.rs へ)
 // ============================================================
 
 #[cfg(test)]

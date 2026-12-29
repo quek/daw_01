@@ -29,8 +29,7 @@ TEST_PKGS_NO_GUI := $(patsubst %,-p %,$(filter-out daw_gui,$(TEST_PKG_NAMES)))
 # daw_gui を起動しない test target (test-nolaunch 用)。daw_gui のテストのプログラムは app_state / ui / launch / real /
 # wayland の 5 本で、起動するのは後ろの 3 本。本数と、この 2 本が起動しないことは `make arch-lint` が見る
 # (scripts/test_targets.py)。
-# `pr_widget` は、ui へ移すまで直下に残っている 1 本 (移したら外す)。
-DAW_GUI_SAFE_TESTS := --test app_state --test ui --test pr_widget
+DAW_GUI_SAFE_TESTS := --test app_state --test ui
 
 help:
 	@echo "daw_01 makefile targets (cargo ラッパー):"
