@@ -65,29 +65,13 @@ impl AppData {
                         // 映像 render には進まない。
                         self.remove_export_temp_wav();
                         self.ui_ephemeral.status_message = "動画の書き出しをキャンセルしました".into();
-                    } else if let Some(err) = error.as_ref().filter(|_| pending.opts.screen) {
-                        // 画面の表示値とエディタの絵も音と一緒に途切れているので、映像だけで続けない。
+                    } else if let Some(err) = &error {
+                        // 音の無い映像を出来上がりにしない (画面ごと撮るなら、表示値とエディタの絵も途切れている)。
                         self.remove_export_temp_wav();
                         self.ui_ephemeral.status_message = format!("動画の書き出しに失敗: {err}");
                     } else {
-                        // 1 ステップ video export の音声レンダリング完了 → video
-                        // export を開始（音声失敗時は映像のみで続行）。
-                        let wav = match &error {
-                            Some(err) => {
-                                tracing::warn!(
-                                    error = %err,
-                                    "audio render for video export failed; video-only"
-                                );
-                                self.ui_ephemeral.status_message = format!(
-                                    "音声レンダリング失敗 ({err}); 映像のみで書き出します"
-                                );
-                                self.remove_export_temp_wav();
-                                None
-                            }
-                            None => self.cur.transport.export_temp_wav.clone(),
-                        };
                         // 音声と同じ拍範囲 + picker で選んだ解像度 / fps で video を render する。
-                        self.start_video_stage(pending, wav);
+                        self.start_video_stage(pending);
                     }
                 } else if cancelled {
                     self.ui_ephemeral.status_message = "WAV 書き出しをキャンセルしました".into();

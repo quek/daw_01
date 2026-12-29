@@ -93,7 +93,7 @@ impl AppData {
     pub(crate) fn begin_screen_export(
         &mut self,
         path: std::path::PathBuf,
-        audio_wav: Option<std::path::PathBuf>,
+        audio_wav: std::path::PathBuf,
         range_beats: Option<(f64, f64)>,
         opts: crate::state::transport::VideoExportOpts,
         reel: Option<crate::editor_reel::EditorReel>,

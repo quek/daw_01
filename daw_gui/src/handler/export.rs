@@ -619,11 +619,11 @@ impl AppData {
     /// Cancel を出す。
     /// 音声の前段が終わった映像の書き出しの後段を始める: 画面ごと (runner が回す) か、映像トラックだけ
     /// (render スレッド) か。
-    pub(crate) fn start_video_stage(
-        &mut self,
-        mut pending: crate::state::transport::PendingVideoExport,
-        wav: Option<PathBuf>,
-    ) {
+    pub(crate) fn start_video_stage(&mut self, mut pending: crate::state::transport::PendingVideoExport) {
+        let Some(wav) = self.cur.transport.export_temp_wav.clone() else {
+            self.ui_ephemeral.status_message = "動画の書き出しに失敗: 音声のファイルがありません".into();
+            return;
+        };
         let opts = pending.opts;
         let editors = pending.capture.as_ref().map(|c| c.devices.clone()).unwrap_or_default();
         let reel = match pending.capture.take().map(crate::editor_reel::EditorCapture::finish).transpose() {
@@ -650,7 +650,7 @@ impl AppData {
     pub(crate) fn action_export_mp4(
         &mut self,
         output_path: PathBuf,
-        audio_wav: Option<PathBuf>,
+        audio_wav: PathBuf,
         range_beats: Option<(f64, f64)>,
         // picker で選んだ出力解像度 / fps の per-export override。
         // `None` ならプロジェクト値 (`Song.video_resolution` / `video_framerate`) を使う。
@@ -687,7 +687,7 @@ impl AppData {
             };
             let cfg = crate::render_video::RenderConfig::new(&song, &output_path)
                 .with_project_dir(project_dir.as_deref())
-                .with_audio_wav(audio_wav.as_deref())
+                .with_audio_wav(Some(&audio_wav))
                 .with_range_beats(range_beats)
                 .with_output_resolution(override_res)
                 .with_output_framerate(override_fps);
