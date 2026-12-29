@@ -113,9 +113,9 @@ pub struct Vst3AudioHalf {
     /// `stop_processing()` (off the RT path).
     param_pool_overflowed: Arc<AtomicBool>,
     process_status_err: Arc<AtomicI32>,
-    /// Render mode shared with the main half (`set_render_mode` writes,
-    /// process() reads per buffer). `true` = offline.
-    offline: Arc<AtomicBool>,
+    /// 最後の `setupProcessing` に渡した `processMode`。`process()` にも同じ値を渡す
+    /// (`ivstaudioprocessor.h`: 切り替えは `setupProcessing` で知らせる)。書くのは main half の activate。
+    process_mode: Arc<AtomicI32>,
     /// Transport block the plugin reads via `ProcessData.processContext`.
     process_context: ProcessContext,
     /// [`AudioProcessorHalf::set_ara_idle`]。
@@ -293,14 +293,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         // param だけを渡す呼び出しは、音の口を 1 つも渡さない。
         let audio_ports = frames > 0;
         let mut data = ProcessData {
-            // export 中 (`set_render_mode(Offline)`) は per-buffer processMode
-            // を kOffline に切替える (spec 準拠の代替 — `setIoMode` は
-            // initialize 前限定)。
-            processMode: if self.offline.load(Ordering::Relaxed) {
-                vst3_enums::PROCESS_OFFLINE
-            } else {
-                vst3_enums::PROCESS_REALTIME
-            },
+            processMode: self.process_mode.load(Ordering::Relaxed),
             symbolicSampleSize: vst3_enums::SAMPLE_32,
             numSamples: frames as i32,
             numInputs: if audio_ports { num_inputs } else { 0 },
@@ -450,13 +443,14 @@ pub struct Vst3Plugin {
     /// r.md #110: sidechain 候補 (`is_main=false` audio 入力 bus) 数。
     aux_input_port_count: usize,
 
-    /// Cross-half shared diagnostics / render mode (audio half stores,
-    /// this half drains / sets).
+    /// Cross-half shared diagnostics (audio half stores, this half drains).
     gui_param_edits: Arc<GuiParamEdits>,
     controller_feed: Arc<ControllerFeed>,
     param_pool_overflowed: Arc<AtomicBool>,
     process_status_err: Arc<AtomicI32>,
-    offline: Arc<AtomicBool>,
+    /// 次の activate で渡す `processMode` と、いまの activate で渡した物。
+    wanted_mode: i32,
+    process_mode: Arc<AtomicI32>,
 
     // --- GUI state -----------------------------------------------------
     view: Option<ComPtr<IPlugView>>,
@@ -568,7 +562,7 @@ impl Vst3Plugin {
 
         let param_pool_overflowed = Arc::new(AtomicBool::new(false));
         let process_status_err = Arc::new(AtomicI32::new(kResultOk));
-        let offline = Arc::new(AtomicBool::new(false));
+        let process_mode = Arc::new(AtomicI32::new(vst3_enums::PROCESS_REALTIME));
 
         let audio_half = AudioHalf::new(Box::new(Vst3AudioHalf {
             audio_raw: audio.as_ptr(),
@@ -599,7 +593,7 @@ impl Vst3Plugin {
             gui_edit_scratch: Vec::with_capacity(MAX_EDITS_PER_BUFFER),
             param_pool_overflowed: Arc::clone(&param_pool_overflowed),
             process_status_err: Arc::clone(&process_status_err),
-            offline: Arc::clone(&offline),
+            process_mode: Arc::clone(&process_mode),
             process_context: unsafe { std::mem::zeroed() },
             ara_idle: false,
             controller_is_processor: !parts.is_separate(),
@@ -625,7 +619,8 @@ impl Vst3Plugin {
             controller_feed,
             param_pool_overflowed,
             process_status_err,
-            offline,
+            wanted_mode: vst3_enums::PROCESS_REALTIME,
+            process_mode,
             view: None,
             plug_frame: None,
             gui_attached: std::cell::Cell::new(false),
@@ -1074,7 +1069,7 @@ impl LoadedPlugin for Vst3Plugin {
 
         // 2. setupProcessing
         let mut setup = ProcessSetup {
-            processMode: vst3_enums::PROCESS_REALTIME,
+            processMode: self.wanted_mode,
             symbolicSampleSize: vst3_enums::SAMPLE_32,
             maxSamplesPerBlock: max_frames as i32,
             sampleRate: sample_rate,
@@ -1085,6 +1080,7 @@ impl LoadedPlugin for Vst3Plugin {
             "IAudioProcessor::setupProcessing -> {:#x}",
             res
         );
+        self.process_mode.store(self.wanted_mode, Ordering::Relaxed);
 
         // 3. Activate every audio + event bus.
         for dir in [vst3_enums::INPUT, vst3_enums::OUTPUT] {
@@ -1178,13 +1174,11 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn set_render_mode(&mut self, mode: RenderMode) -> bool {
-        // VST3 spec の `IComponent::setIoMode` は `initialize` 前限定なので、
-        // spec 準拠の代替として per-buffer `ProcessData::processMode` を
-        // 切替える (audio half が shared atomic を毎 buffer 読む)。
-        self.offline
-            .store(mode == RenderMode::Offline, Ordering::Relaxed);
-        tracing::info!(name = %self.name, ?mode, "VST3 render mode updated");
-        true
+        self.wanted_mode = match mode {
+            RenderMode::Realtime => vst3_enums::PROCESS_REALTIME,
+            RenderMode::Offline => vst3_enums::PROCESS_OFFLINE,
+        };
+        self.active && self.process_mode.load(Ordering::Relaxed) != self.wanted_mode
     }
 
     fn query_latency(&mut self) -> u32 {

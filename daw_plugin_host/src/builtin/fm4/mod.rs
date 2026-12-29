@@ -110,7 +110,7 @@ impl LoadedPlugin for Fm4 {
 
     fn set_render_mode(&mut self, _mode: RenderMode) -> bool {
         // live と書き出しで同じ計算をする。
-        true
+        false
     }
 
     fn query_latency(&mut self) -> u32 {

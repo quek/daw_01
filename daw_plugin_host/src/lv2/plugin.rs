@@ -554,15 +554,14 @@ impl LoadedPlugin for Lv2Plugin {
         self.call_activate();
     }
 
-    /// 書き出し (offline) の間は `lv2:freeWheeling` のポートに 1 を立て、worker をその場で回す。ポートが無ければ
-    /// プラグインへ伝える口は無い (`false`)。
+    /// 書き出し (offline) の間は `lv2:freeWheeling` のポートに 1 を立て、worker をその場で回す。
     fn set_render_mode(&mut self, mode: RenderMode) -> bool {
         let offline = mode == RenderMode::Offline;
         self.shared.set_freewheel(offline);
         if let Some(w) = &self.instance.worker {
             w.set_offline(offline);
         }
-        !self.layout.freewheel_inputs.is_empty()
+        false
     }
 
     /// `lv2:reportsLatency` の出力ポートの値 (activate の `run(0)` と、各 `run` の後に更新される)。

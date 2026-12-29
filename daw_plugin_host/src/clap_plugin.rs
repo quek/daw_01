@@ -851,7 +851,8 @@ impl LoadedPlugin for ClapPlugin {
         let Some(set_fn) = set_fn else {
             return false;
         };
-        unsafe { set_fn(self.plugin, render_mode) }
+        unsafe { set_fn(self.plugin, render_mode) };
+        false
     }
 
     /// Query CLAP plugin's reported latency. Spec: `[main-thread & active]`.

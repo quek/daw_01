@@ -116,6 +116,9 @@ pub struct Model {
     pub page: Cell<u8>,
     /// `process()` ごとの frame 数。
     pub blocks: RefCell<Vec<int32>>,
+    /// `setupProcessing` に届いた `processMode` と、`process()` の `processMode` が食い違った回数。
+    pub modes: RefCell<Vec<int32>>,
+    pub mode_mismatches: Cell<usize>,
     /// ホストから受けた `IComponentHandler`。
     pub handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
@@ -283,7 +286,8 @@ impl<I> IAudioProcessorTrait for Fake<I> {
         0
     }
 
-    unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
+    unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
+        self.model.modes.borrow_mut().push(unsafe { (*setup).processMode });
         kResultOk
     }
 
@@ -295,6 +299,9 @@ impl<I> IAudioProcessorTrait for Fake<I> {
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         let data = unsafe { &*data };
         self.model.blocks.borrow_mut().push(data.numSamples);
+        if self.model.modes.borrow().last() != Some(&data.processMode) {
+            self.model.mode_mismatches.update(|n| n + 1);
+        }
         let Some(changes) = (unsafe { ComRef::from_raw(data.inputParameterChanges) }) else { return kResultOk };
         for i in 0..unsafe { changes.getParameterCount() } {
             let queue = unsafe { ComRef::from_raw(changes.getParameterData(i)) }.unwrap();

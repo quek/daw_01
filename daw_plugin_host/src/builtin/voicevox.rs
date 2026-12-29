@@ -661,7 +661,7 @@ impl LoadedPlugin for VoicevoxBuiltin {
 
     fn set_render_mode(&mut self, mode: RenderMode) -> bool {
         self.synth.set_offline(matches!(mode, RenderMode::Offline));
-        true
+        false
     }
 
     fn query_latency(&mut self) -> u32 {

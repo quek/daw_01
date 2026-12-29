@@ -528,10 +528,12 @@ impl PluginHost {
                 self.close_worker_pool();
             }
             PluginCommand::SetRenderMode(mode) => {
-                // Forward the render hint to every loaded plugin
-                // (best-effort)。
-                for rec in self.instances.values_mut() {
-                    let _ = rec.plugin.set_render_mode(mode);
+                let restart = |(&device, rec): (&DeviceAddr, &mut InstanceRecord)| rec.plugin.set_render_mode(mode).then_some(device);
+                let restart: Vec<DeviceAddr> = self.instances.iter_mut().filter_map(restart).collect();
+                // 描く plugin は、この後の初期化 (`ReinitAllPlugins` / `ReinitDevices`) で書き出しの側になる。終わりには初期化が
+                // 無いので、ここで戻す。
+                if mode == common::protocol::RenderMode::Realtime {
+                    restart.into_iter().for_each(|device| _ = self.reactivate_attached(device));
                 }
                 tracing::info!(?mode, "render mode broadcast to all plugins");
             }
@@ -1159,17 +1161,23 @@ impl PluginHost {
             );
             return;
         }
-        // registry に居ない (初期化し直しに失敗して外れたまま) なら対象外。
-        let Ok(Some(entry)) = self.detach_and_quiesce(device) else { return };
-        let Some(rec) = self.instances.get_mut(&device) else { return };
+        if self.reactivate_attached(device) {
+            tracing::info!(?device, ?kind, "plugin restart: reinitialised");
+        }
+    }
+
+    /// 載っている plugin を worker から外して activate し直す。registry に居ない (初期化し直しに失敗して外れたまま) なら対象外。
+    fn reactivate_attached(&mut self, device: DeviceAddr) -> bool {
+        let Ok(Some(entry)) = self.detach_and_quiesce(device) else { return false };
+        let Some(rec) = self.instances.get_mut(&device) else { return false };
         if let Err(e) = clean_state::reactivate(&mut *rec.plugin, f64::from(self.session.sample_rate), self.session.max_frames) {
             // 失敗した plugin は republish しない (ゾンビ防止)。
             self.emit_lost(device, &e);
-            return;
+            return false;
         }
-        tracing::info!(?device, ?kind, "plugin restart: reinitialised");
         self.republish(device, entry);
         self.requery_latency_and_emit(device);
+        true
     }
 
     /// bounce / 曲全体の WAV 書き出しの前に、直前に渡された歌を描き終えるのを待ち、`VocalSynthReady` を返す

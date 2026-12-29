@@ -744,9 +744,7 @@ pub trait LoadedPlugin: Send {
     fn idle(&mut self) {}
 
     // --- render-mode hint -------------------------------------------------
-    /// Realtime / Offline hint. CLAP は `clap_plugin_render.set`、VST3 は
-    /// per-buffer `ProcessData::processMode` 切替 (audio half と共有の
-    /// atomic 経由)。
+    /// 書き出し中かを伝える。戻り値 = 伝え切るには activate し直しが要る (VST3 は `setupProcessing` で伝える)。
     fn set_render_mode(&mut self, mode: RenderMode) -> bool;
 
     /// PDC: query the plugin's reported processing latency in samples.

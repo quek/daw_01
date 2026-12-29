@@ -204,7 +204,7 @@ impl LoadedPlugin for Silence {
 
     fn set_render_mode(&mut self, _mode: RenderMode) -> bool {
         // No internal state changes between Realtime / Offline.
-        true
+        false
     }
 
     fn query_latency(&mut self) -> u32 {

@@ -415,3 +415,42 @@ fn the_controllers_own_state_is_saved_and_restored() {
     let mut host = open(7_813, &Vst3Module::from_factory(as_factory(&factory)), None);
     assert_eq!(host.collect_all_states(ProjectKey(1)).remove(0).controller_state, None);
 }
+
+/// 書き出しの間は `setupProcessing` にも offline と伝え、終わったら実時間に戻す。`process()` の値はいつもそれと同じ。
+#[test]
+fn a_render_is_announced_through_setup_processing() {
+    use crate::vst3_enums::{PROCESS_OFFLINE, PROCESS_REALTIME};
+    use common::protocol::RenderMode;
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    let model = Model::with_params(1);
+    let (mut host, _events) = crate::tests::test_host();
+    let module = split_module(&model);
+    host.modules.seed(path, Some(&module), None);
+    let project = ProjectKey(1);
+    let device = DeviceAddr::new(project, 7_821);
+    host.handle_command(PluginCommand::SetSlotPlugin {
+        device,
+        format: PluginFormat::Vst3,
+        path: path.to_path_buf(),
+        plugin_id: String::new(),
+        initial_state: None,
+        controller_state: None,
+        generation: 1,
+    });
+    let play = |host: &crate::PluginHost| {
+        let half = host.instances[&device].plugin.audio_half();
+        // SAFETY: worker の居ない host。
+        crate::audio_thread::as_audio_thread(|| unsafe { half.get() }.process(64, &[], &[], &[], &[], &stopped())).unwrap();
+    };
+    play(&host);
+    host.handle_command(PluginCommand::SetRenderMode(RenderMode::Offline));
+    host.handle_command(PluginCommand::ReinitAllPlugins { project: Some(project), request: 1 });
+    play(&host);
+    assert_eq!(*model.modes.borrow(), [PROCESS_REALTIME, PROCESS_OFFLINE]);
+    host.handle_command(PluginCommand::SetRenderMode(RenderMode::Realtime));
+    play(&host);
+    assert_eq!(*model.modes.borrow(), [PROCESS_REALTIME, PROCESS_OFFLINE, PROCESS_REALTIME]);
+    host.handle_command(PluginCommand::SetRenderMode(RenderMode::Realtime));
+    assert_eq!(model.modes.borrow().len(), 3, "変わらなければ動かし直さない");
+    assert_eq!(model.mode_mismatches.get(), 0);
+}
