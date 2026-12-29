@@ -548,3 +548,62 @@ fn a_resting_plugin_starts_again_with_the_next_block() {
     process(&plugin, 64);
     assert_eq!(said(&model), [true]);
 }
+
+/// 遅れが変わったと知らされたら聞き直し、答えが前と同じときだけ、1 回動かし直してから聞く (新しい値を `setActive(true)` で
+/// 決める作り)。作り直しても変わらなければ、しばらくは聞き直すだけ。動かし直すたびに知らせてくる物でも、作り直し続けない。
+#[test]
+fn a_latency_fixed_on_activation_is_asked_after_a_restart() {
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    let model = Model::with_params(1);
+    let (mut host, mut events, mut notes) = crate::tests::test_host_with_notify();
+    let module = split_module(&model);
+    host.modules.seed(path, Some(&module), None);
+    host.handle_command(PluginCommand::SetSlotPlugin {
+        device: DeviceAddr::new(ProjectKey(1), 7_841),
+        format: PluginFormat::Vst3,
+        path: path.to_path_buf(),
+        plugin_id: String::new(),
+        initial_state: None,
+        controller_state: None,
+        generation: 1,
+    });
+    // 届いた知らせが尽きるまで、周回を回す。(最後に届いた遅れ, 動かし直した回数)
+    let mut turn = |host: &mut crate::PluginHost, now: std::time::Instant| {
+        let before = model.activations.get();
+        for _ in 0..20 {
+            let asked: Vec<_> = std::iter::from_fn(|| notes.try_recv().ok()).collect();
+            if asked.is_empty() {
+                break;
+            }
+            for note in asked {
+                let crate::host_notify::HostNotify::Restart(device, kind, at) = note else { continue };
+                host.note_restart(device, kind, at, now);
+            }
+            host.run_due_restarts(now);
+        }
+        let told = std::iter::from_fn(|| events.try_recv().ok());
+        let latency = told.filter_map(|e| if let PluginEvent::PluginLatencyChanged { samples, .. } = e { Some(samples) } else { None }).last();
+        (latency, model.activations.get() - before)
+    };
+    let start = std::time::Instant::now();
+    turn(&mut host, start);
+
+    model.next_latency.set(200);
+    model.say_latency_changed();
+    assert_eq!(turn(&mut host, start), (Some(200), 1), "動かし直してから聞く");
+    model.latency.set(300);
+    model.next_latency.set(300);
+    model.say_latency_changed();
+    assert_eq!(turn(&mut host, start), (Some(300), 0), "いまの値を答えるなら、止めない");
+
+    model.nags.set(true);
+    model.say_latency_changed();
+    assert_eq!(turn(&mut host, start), (Some(300), 1), "変わらなかった");
+    model.say_latency_changed();
+    assert_eq!(turn(&mut host, start), (Some(300), 0), "すぐ後の同じ知らせでは、止めない");
+    model.next_latency.set(400);
+    model.say_latency_changed();
+    let later = start + std::time::Duration::from_secs(11);
+    assert_eq!(turn(&mut host, later), (Some(400), 1));
+    host.shutdown();
+}

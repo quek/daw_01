@@ -151,6 +151,8 @@ struct InstanceRecord {
     token: InstanceToken,
     /// plugin が頼んだ作り直し。
     restarts: restart::Restarts,
+    /// 最後に聞いた遅れ (サンプル)。
+    latency: u32,
     /// r.md #138: 最後に daw_gui へ送った鍵盤ごとの名前 (取り直しの変化検出用)。
     key_names: Vec<common::protocol::KeyName>,
     /// 作り直す前の実体の、最新の ARA アーカイブ。document を組むまでの間だけ持つ。daw_gui が渡すアーカイブは最後に
@@ -424,13 +426,15 @@ impl PluginHost {
 
     /// `device` の plugin latency と響きの長さを再 query して `PluginLatencyChanged` / `PluginTailChanged`
     /// を emit する (activate 直後 / 載ったままの plugin の言い直し / restart / reinit / CLAP latency.changed
-    /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。
-    fn requery_latency_and_emit(&mut self, device: DeviceAddr) {
+    /// の共通関数 — `docs/plan_arch_refactor.md` §6 の非対称是正)。遅れが前に聞いた値と違えば `true`。
+    fn requery_latency_and_emit(&mut self, device: DeviceAddr) -> bool {
         let Some(rec) = self.instances.get_mut(&device) else {
-            return;
+            return false;
         };
         let (samples, from_song, tail) = (rec.plugin.query_latency(), rec.plugin.plays_from_song(), rec.plugin.query_tail());
+        let changed = std::mem::replace(&mut rec.latency, samples) != samples;
         self.emit_latency(device, samples, from_song, tail);
+        changed
     }
 
     fn emit_latency(&self, device: DeviceAddr, samples: u32, from_song: bool, tail: TailLength) {
@@ -928,6 +932,7 @@ impl PluginHost {
             shmem_id: shmem_id.clone(),
             token,
             restarts: restart::Restarts::loaded_since(t_load),
+            latency: latency_samples,
             key_names: Vec::new(),
             // まだ何も載せていない document の空のアーカイブで、保存した物を隠さない。
             unbuilt_ara: replaced.and_then(InstanceRecord::ara_archive).filter(|a| !a.ids.is_empty()),
@@ -1265,8 +1270,14 @@ mod tests {
 
 
     pub(super) fn test_host() -> (PluginHost, tmpsc::UnboundedReceiver<PluginEvent>) {
+        let (host, evt_rx, _) = test_host_with_notify();
+        (host, evt_rx)
+    }
+
+    /// plugin からの頼みも受け取る [`test_host`]。
+    pub(super) fn test_host_with_notify() -> (PluginHost, tmpsc::UnboundedReceiver<PluginEvent>, tmpsc::UnboundedReceiver<HostNotify>) {
         let (evt_tx, evt_rx) = tmpsc::unbounded_channel();
-        let (notify_tx, _notify_rx) = tmpsc::unbounded_channel();
+        let (notify_tx, notify_rx) = tmpsc::unbounded_channel();
         let (wake, _inbox) = loop_wake::pair().expect("loop_wake");
         let notify_tx = NotifySender::new(notify_tx, wake);
         let session = AudioSession {
@@ -1280,7 +1291,7 @@ mod tests {
             channels: 2,
             mute_output: false,
         };
-        (PluginHost::new(session, evt_tx, notify_tx), evt_rx)
+        (PluginHost::new(session, evt_tx, notify_tx), evt_rx, notify_rx)
     }
 
     pub(super) fn set_silence(host: &mut PluginHost, device: DeviceAddr) {

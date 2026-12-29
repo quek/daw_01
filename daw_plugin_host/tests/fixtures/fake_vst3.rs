@@ -7,8 +7,8 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use vst3::Steinberg::Vst::{
-    BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentTrait, IConnectionPoint,
-    IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IParamValueQueueTrait, IParameterChangesTrait, IoMode, MediaType, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo,
+    BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint,
+    IConnectionPointTrait, IEditController, IEditControllerTrait, IMessage, IParamValueQueueTrait, IParameterChangesTrait, IoMode, MediaType, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RestartFlags_, RoutingInfo,
     SpeakerArrangement, String128, TChar,
 };
 use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait};
@@ -133,6 +133,13 @@ pub struct Model {
     pub refuses_offline: Cell<bool>,
     /// `setProcessing` に届いた値。
     pub processing: RefCell<Vec<bool>>,
+    /// `getLatencySamples` の答えと、次の `setActive(true)` でそうなる値。
+    pub latency: Cell<uint32>,
+    pub next_latency: Cell<uint32>,
+    /// `setActive(true)` の回数。
+    pub activations: Cell<usize>,
+    /// `setActive(true)` のたびに `kLatencyChanged` を知らせる。
+    pub nags: Cell<bool>,
     /// ホストから受けた `IComponentHandler`。
     pub handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
@@ -144,6 +151,10 @@ impl Model {
 
     pub fn handler(&self) -> ComPtr<IComponentHandler> {
         self.handler.borrow().clone().expect("setComponentHandler が呼ばれた")
+    }
+
+    pub fn say_latency_changed(&self) {
+        unsafe { self.handler().restartComponent(RestartFlags_::kLatencyChanged as int32) };
     }
 }
 
@@ -263,7 +274,14 @@ impl<I> IComponentTrait for Fake<I> {
         kInvalidArgument
     }
 
-    unsafe fn setActive(&self, _state: TBool) -> tresult {
+    unsafe fn setActive(&self, state: TBool) -> tresult {
+        if state != 0 {
+            self.model.latency.set(self.model.next_latency.get());
+            self.model.activations.update(|n| n + 1);
+            if self.model.nags.get() {
+                self.model.say_latency_changed();
+            }
+        }
         kResultOk
     }
 
@@ -297,7 +315,7 @@ impl<I> IAudioProcessorTrait for Fake<I> {
     }
 
     unsafe fn getLatencySamples(&self) -> uint32 {
-        0
+        self.model.latency.get()
     }
 
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {

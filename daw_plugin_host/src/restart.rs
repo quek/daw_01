@@ -20,6 +20,11 @@ const MAX_IN_WINDOW: usize = 3;
 enum Wanted {
     /// 遅れを聞き直す。
     Latency,
+    /// 遅れを聞き直し、前と同じなら [`Self::LatencyByRebuild`]。
+    ChangedLatency,
+    /// 遅れが変わったと言うのに、答えが前と同じ: 止めて動かし直してから聞く。新しい遅れは `setActive(true)` の後に返せば
+    /// よい (`ivsteditcontroller.h` の `kLatencyChanged`)。
+    LatencyByRebuild,
     /// 止めて動かし直す。
     Rebuild,
 }
@@ -31,12 +36,14 @@ pub(crate) struct Restarts {
     done: VecDeque<Instant>,
     /// 最後に activate した間 (読み込み・作り直し・初期化)。
     activated: (Instant, Instant),
+    /// 遅れのために作り直しても、答えが変わらなかった時刻。
+    futile: Option<Instant>,
 }
 
 impl Restarts {
     /// `started` に読み込みを始めて、いま載せた plugin。
     pub(crate) fn loaded_since(started: Instant) -> Self {
-        Self { wanted: None, done: VecDeque::new(), activated: (started, Instant::now()) }
+        Self { wanted: None, done: VecDeque::new(), activated: (started, Instant::now()), futile: None }
     }
 
     /// `started` から activate し直した。それまでの頼みは、これで済んだ。
@@ -55,12 +62,18 @@ impl Restarts {
     }
 
     /// `at` に頼まれた。activate の間の頼みは、枠が空いていなければ捨てる — 待たせると、activate のたびに頼む plugin を
-    /// 作り直し続ける。
-    fn note(&mut self, wanted: Wanted, at: Instant, now: Instant) {
+    /// 作り直し続ける。遅れの知らせは、activate の間の物と、作り直しても変わらなかったばかりの物なら、聞き直すだけにする
+    /// (Melda の製品は、動かし直すたびに知らせてくる)。
+    fn note(&mut self, mut wanted: Wanted, at: Instant, now: Instant) {
         let (from, to) = self.activated;
-        if wanted == Wanted::Rebuild && (from..=to).contains(&at) && !self.is_free(now) {
+        let while_activating = (from..=to).contains(&at);
+        if wanted == Wanted::Rebuild && while_activating && !self.is_free(now) {
             tracing::warn!("plugin asks for a restart on every activation; ignored");
             return;
+        }
+        let futile = self.futile.is_some_and(|t| now < t + WINDOW);
+        if wanted == Wanted::ChangedLatency && (while_activating || futile) {
+            wanted = Wanted::Latency;
         }
         self.wanted = self.wanted.max(Some(wanted));
     }
@@ -73,7 +86,7 @@ impl PluginHost {
         let wanted = match kind {
             RestartKind::Full => Wanted::Rebuild,
             RestartKind::Vst3(flags) if flags & (Flags::kReloadComponent | Flags::kIoChanged) != 0 => Wanted::Rebuild,
-            RestartKind::Vst3(flags) if flags & Flags::kLatencyChanged != 0 => Wanted::Latency,
+            RestartKind::Vst3(flags) if flags & Flags::kLatencyChanged != 0 => Wanted::ChangedLatency,
             RestartKind::Vst3(_) => return,
         };
         rec.restarts.note(wanted, at, now);
@@ -86,24 +99,38 @@ impl PluginHost {
         }
         let due: Vec<DeviceAddr> = self.instances.iter().filter(|(_, r)| r.restarts.wanted.is_some()).map(|(d, _)| *d).collect();
         for device in due {
-            let Some(rec) = self.instances.get_mut(&device) else { continue };
-            if rec.restarts.wanted == Some(Wanted::Latency) {
-                rec.restarts.wanted = None;
-                // plugin は active のままなので聞ける。
-                self.requery_latency_and_emit(device);
+            let Some(asked) = self.instances.get(&device).and_then(|r| r.restarts.wanted) else { continue };
+            if asked >= Wanted::LatencyByRebuild {
+                self.rebuild_if_free(device, now);
                 continue;
             }
-            if !rec.restarts.is_free(now) {
-                continue;
+            // plugin は active のままなので聞ける。
+            let changed = self.requery_latency_and_emit(device);
+            let rebuilds = asked == Wanted::ChangedLatency && !changed;
+            if let Some(rec) = self.instances.get_mut(&device) {
+                rec.restarts.wanted = rebuilds.then_some(Wanted::LatencyByRebuild);
             }
-            rec.restarts.wanted = None;
-            if rec.restarts.done.len() == MAX_IN_WINDOW {
-                rec.restarts.done.pop_front();
+            if rebuilds {
+                self.rebuild_if_free(device, now);
             }
-            rec.restarts.done.push_back(now);
-            if self.reactivate_attached(device) {
-                tracing::info!(?device, "plugin restart: reinitialised");
-            }
+        }
+    }
+
+    /// 頼まれた作り直しを、枠が空いていれば行う。
+    fn rebuild_if_free(&mut self, device: DeviceAddr, now: Instant) {
+        let Some(rec) = self.instances.get_mut(&device).filter(|r| r.restarts.is_free(now)) else { return };
+        let for_latency = rec.restarts.wanted.take() == Some(Wanted::LatencyByRebuild);
+        let before = rec.latency;
+        if rec.restarts.done.len() == MAX_IN_WINDOW {
+            rec.restarts.done.pop_front();
+        }
+        rec.restarts.done.push_back(now);
+        if !self.reactivate_attached(device) {
+            return;
+        }
+        tracing::info!(?device, "plugin restart: reinitialised");
+        if let Some(rec) = self.instances.get_mut(&device) {
+            rec.restarts.futile = (for_latency && rec.latency == before).then_some(now);
         }
     }
 
