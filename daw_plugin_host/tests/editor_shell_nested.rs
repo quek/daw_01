@@ -204,3 +204,28 @@ fn a_drag_reaches_the_plugins_child_window() {
     drag(&vptr_bin, grab, (ex + 200, ey + 150));
     assert_eq!(plugin.expect("DROP", T), format!("DROP file://{}", file.display()));
 }
+
+/// 検査用の VST3 (`tests/fixtures/editor_vst3.rs`)。拡張子が形式を決めるので、`.vst3` の名前で置き直す。
+fn editor_vst3() -> std::path::PathBuf {
+    let so = std::path::Path::new(HOST).with_file_name("examples").join("libeditor_vst3.so");
+    let vst3 = std::path::PathBuf::from(std::env::var_os("WL_HEADLESS_DIR").unwrap()).join("editor.vst3");
+    let _ = std::fs::remove_file(&vst3);
+    std::fs::copy(&so, &vst3).unwrap_or_else(|e| panic!("{}: {e} (scripts/test_wayland.sh が作る)", so.display()));
+    vst3
+}
+
+/// プラグインが続けて `resizeView` を呼ぶと、毎回 `onSize` が返る。`getSize` が `onSize` の前から新しい大きさを答える
+/// プラグイン (JUCE) でも省かない。
+#[test]
+#[ignore = "make test-wayland"]
+fn every_resize_view_is_answered_with_on_size() {
+    require_headless();
+    let mut host = Proc::spawn(Command::new(HOST).args(["--editor-shell", "nested", "--editor-selftest"]).arg(editor_vst3()).args([
+        "52525252525252525252525252525252",
+        "3",
+    ]));
+    for size in ["400x300", "500x350", "300x200", "450x320"] {
+        host.expect(&format!("resizeView {size}"), T);
+        host.expect(&format!("onSize {size}"), Duration::from_millis(100));
+    }
+}

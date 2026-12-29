@@ -709,7 +709,7 @@ pub fn plugin_requested_resize(window: u64, width: u32, height: u32) -> PluginRe
         return log(PluginResizeOutcome::NotApplicable, "no live sizer (gui not attached)");
     };
     let want = (clamp_dim(width), clamp_dim(height));
-    // 判定はコンテナ窓のサイズで (プラグインの view サイズではない — `EditorSizer::plugin_view_size`、r.md #65)。
+    // 判定はコンテナ窓のサイズで (プラグインの view が名乗るサイズではない — r.md #65)。
     if shared.size.get() == want {
         return log(PluginResizeOutcome::Applied, "container already at the requested size");
     }
@@ -718,9 +718,7 @@ pub fn plugin_requested_resize(window: u64, width: u32, height: u32) -> PluginRe
     x.resize(shared.window, want.0, want.1);
     shared.size.set(want);
     shared.geometry_changed_at.set(Some(Instant::now()));
-    if sizer.plugin_view_size() != Some(want) {
-        sizer.notify_client_size(want.0, want.1);
-    }
+    sizer.notify_client_size(want.0, want.1);
     shared.in_plugin_resize.set(false);
     log(PluginResizeOutcome::Applied, "resized")
 }
@@ -1004,9 +1002,7 @@ fn on_configure(x: &X11, shared: &EditorShared, now: (u32, u32)) {
         x.resize(shared.window, constrained.0, constrained.1);
         shared.size.set(constrained);
     }
-    if sizer.plugin_view_size() != Some(constrained) {
-        sizer.notify_client_size(constrained.0, constrained.1);
-    }
+    sizer.notify_client_size(constrained.0, constrained.1);
 }
 
 #[cfg(test)]

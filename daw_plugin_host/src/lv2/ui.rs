@@ -271,13 +271,9 @@ impl EditorSizer for Lv2Sizer {
         if self.0.resizable { (w, h) } else { self.0.size().unwrap_or((w, h)) }
     }
 
-    fn plugin_view_size(&self) -> Option<(u32, u32)> {
-        self.0.size()
-    }
-
     /// ホスト起点のリサイズ: 子窓を直し、UI が `ui:resize` を出していればそれでも知らせる。
     fn notify_client_size(&self, w: u32, h: u32) {
-        if !self.is_alive() {
+        if !self.is_alive() || self.0.size() == Some((w, h)) {
             return;
         }
         self.0.set_size(w, h);

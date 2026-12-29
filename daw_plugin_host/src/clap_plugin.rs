@@ -1135,15 +1135,14 @@ impl EditorSizer for ClapSizer {
         }
     }
 
-    fn plugin_view_size(&self) -> Option<(u32, u32)> {
-        let gui = self.gui()?;
-        let f = gui.get_size?;
-        let (mut w, mut h) = (0u32, 0u32);
-        (unsafe { f(self.plugin, &mut w, &mut h) } && w > 0 && h > 0).then_some((w, h))
-    }
-
     fn notify_client_size(&self, w: u32, h: u32) {
         let Some(gui) = self.gui() else { return };
+        // プラグインが `request_resize` で頼んだ大きさなら、もうその大きさ (`gui.h`: "The host doesn't have to call
+        // set_size()")。
+        let (mut now_w, mut now_h) = (0u32, 0u32);
+        if gui.get_size.is_some_and(|f| unsafe { f(self.plugin, &mut now_w, &mut now_h) }) && (now_w, now_h) == (w, h) {
+            return;
+        }
         let Some(f) = gui.set_size else { return };
         // r.md #65: VST3 の `onSize` と同じく戻り値を info で残す
         // (「呼んだ」と「受け入れられた」は別の事実)。

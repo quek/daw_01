@@ -1687,16 +1687,8 @@ impl EditorSizer for Vst3Sizer {
         }
     }
 
-    fn plugin_view_size(&self) -> Option<(u32, u32)> {
-        let view = self.view()?;
-        let mut rect = ViewRect { left: 0, top: 0, right: 0, bottom: 0 };
-        if unsafe { view.getSize(&mut rect) } != kResultOk {
-            return None;
-        }
-        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-        (w > 0 && h > 0).then_some((w as u32, h as u32))
-    }
-
+    /// `getSize` の答えで省かない: JUCE は `onSize` の前から新しい大きさを答えるのに、自分の X の窓は `onSize` でしか
+    /// 直さない (`iplugview.h`: "Afterwards the host has to call IPlugView::onSize ()")。
     fn notify_client_size(&self, w: u32, h: u32) {
         let Some(view) = self.view() else { return };
         let mut rect = ViewRect {
