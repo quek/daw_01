@@ -6,7 +6,7 @@ use std::time::Instant;
 use common::app_dirs::AppDirs;
 use common::audio_device::{AudioChannelInfo, AudioDeviceInfo, ChannelRange};
 use common::audio_take::{
-    AudioTakePeaks, AudioTakeProgress, AudioTakeResult, AudioTakeSegment, AudioTakesFinished, is_unfinished_take, recover_take,
+    AudioTakeFailure, AudioTakePeaks, AudioTakeProgress, AudioTakeResult, AudioTakeSegment, AudioTakesFinished, is_unfinished_take, recover_take,
 };
 use common::model::{Track, TrackInput};
 use common::protocol::{AudioEvent, ProjectKey};
@@ -72,7 +72,7 @@ impl Bench {
         let take = app.cur.recording.audio_takes.last().expect("録音が始まる");
         let (take_id, file) = (take.take_id, take.tracks[0].file.clone());
         write_partial(&file);
-        let progress = AudioTakeProgress { take_id, sample_rate: 48_000, new_segments: vec![SEGMENT], tracks: vec![] };
+        let progress = AudioTakeProgress { take_id, sample_rate: 48_000, new_segments: vec![SEGMENT], tracks: vec![], failures: vec![] };
         let project = app.pk();
         app.handle_event(AppEvent::Audio(AudioEvent::AudioTakeProgress { project, progress: Box::new(progress) }));
         file
@@ -859,7 +859,7 @@ fn a_wrap_lost_with_the_engine_does_not_run_past_the_loop_end() {
         let (project, take_id) = (b.app.pk(), b.app.cur.recording.next_audio_take_id - 1);
         for sent in heard {
             let tracks = sent.iter().map(|&(track_id, n)| AudioTakePeaks { track_id, peaks: vec![0; n] }).collect();
-            let progress = AudioTakeProgress { take_id, sample_rate: 48_000, new_segments: vec![], tracks };
+            let progress = AudioTakeProgress { take_id, sample_rate: 48_000, new_segments: vec![], tracks, failures: vec![] };
             b.app.handle_event(AppEvent::Audio(AudioEvent::AudioTakeProgress { project, progress: Box::new(progress) }));
         }
         b.app.handle_event(AppEvent::Audio(AudioEvent::ChildDisconnected));
@@ -923,4 +923,35 @@ fn a_save_as_that_cannot_carry_the_recording_keeps_it() {
     b.app.finish_save(snapshot, daw, epoch, None);
     settle_autosaves();
     assert!(file.exists(), "{}", b.status());
+}
+
+/// 録っている途中で書けなくなったら、その場で知らせて録音は続ける。録り終えたときは同じ理由を繰り返さず、録っている間に
+/// 知らせていない理由は出す。
+#[test]
+fn a_take_that_cannot_be_written_is_reported_once_while_recording() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    let progress = AudioTakeProgress {
+        take_id: b.app.cur.recording.next_audio_take_id - 1,
+        sample_rate: 48_000,
+        new_segments: vec![],
+        tracks: vec![],
+        failures: vec![AudioTakeFailure { track_id: 1, error: "disk full".into() }],
+    };
+    let project = b.app.pk();
+    b.app.handle_event(AppEvent::Audio(AudioEvent::AudioTakeProgress { project, progress: Box::new(progress) }));
+    assert_eq!(b.status(), "「Vox」はこの先を録れていません: disk full");
+    assert!(b.app.cur.recording.requested && b.app.cur.recording.audio_rec_region.is_some(), "録音は続く");
+
+    b.app.ui_ephemeral.status_message.clear();
+    let event = b.finished(&file, Some("disk full"));
+    b.app.handle_event(event);
+    assert_eq!(b.app.cur.song_doc.song().tracks[0].clips.len(), 1, "録れた所まではクリップになる");
+    assert!(!b.status().contains("disk full"), "{}", b.status());
+
+    let mut b = Bench::new(true);
+    let file = b.record();
+    let event = b.finished(&file, Some("disk full"));
+    b.app.handle_event(event);
+    assert!(b.status().contains("disk full"), "{}", b.status());
 }

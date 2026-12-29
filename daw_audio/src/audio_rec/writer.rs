@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use common::audio_take::{AudioTakePeaks, AudioTakeProgress, AudioTakeResult, AudioTakesFinished};
+use common::audio_take::{AudioTakeFailure, AudioTakePeaks, AudioTakeProgress, AudioTakeResult, AudioTakesFinished};
 use common::protocol::AudioEvent;
 
 use super::TakeCtl;
@@ -70,6 +70,11 @@ impl TakeFile {
         self.peaks.take().map(|peaks| AudioTakePeaks { track_id: self.track_id, peaks })
     }
 
+    /// 前に取り出した後で書けなくなっていれば、その理由。
+    fn take_failure(&mut self) -> Option<AudioTakeFailure> {
+        self.wav.take_failure().map(|error| AudioTakeFailure { track_id: self.track_id, error })
+    }
+
     fn flush(&mut self) {
         self.wav.flush();
     }
@@ -109,8 +114,8 @@ pub(super) fn spawn(
     }
 }
 
-/// 取り込みが終わるまで ring を WAV へ書き続け、結果を組む。録っている間は、波形の山と区間を小刻みに
-/// `out_tx` へ送る (増えていなければ送らない)。
+/// 取り込みが終わるまで ring を WAV へ書き続け、結果を組む。録っている間は、波形の山と区間と、書けなくなったトラックを
+/// 小刻みに `out_tx` へ送る (増えていなければ送らない)。
 fn run(
     ctl: &TakeCtl,
     mut files: Vec<TakeFile>,
@@ -147,8 +152,9 @@ fn run(
             let new_segments = ctl.segments_from(sent_segments);
             sent_segments += new_segments.len();
             let tracks: Vec<AudioTakePeaks> = files.iter_mut().filter_map(TakeFile::take_peaks).collect();
-            if !new_segments.is_empty() || !tracks.is_empty() {
-                let progress = AudioTakeProgress { take_id: ctl.take_id, sample_rate, new_segments, tracks };
+            let failures: Vec<AudioTakeFailure> = files.iter_mut().filter_map(TakeFile::take_failure).collect();
+            if !new_segments.is_empty() || !tracks.is_empty() || !failures.is_empty() {
+                let progress = AudioTakeProgress { take_id: ctl.take_id, sample_rate, new_segments, tracks, failures };
                 let _ = out_tx
                     .send(AudioEvent::AudioTakeProgress { project: ctl.project, progress: Box::new(progress) });
             }

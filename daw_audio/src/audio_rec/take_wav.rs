@@ -18,12 +18,14 @@ pub(super) struct TakeWav {
     /// 書けるフレーム数の上限 ([`MAX_DATA_BYTES`])。
     max_frames: u64,
     error: Option<String>,
+    /// `error` を [`Self::take_failure`] で渡した。
+    told: bool,
 }
 
 impl TakeWav {
     pub(super) fn new(path: PathBuf, channels: u16) -> Self {
         let max_frames = MAX_DATA_BYTES / (u64::from(channels.max(1)) * size_of::<f32>() as u64);
-        Self { path, channels, wav: None, frames: 0, max_frames, error: None }
+        Self { path, channels, wav: None, frames: 0, max_frames, error: None, told: false }
     }
 
     pub(super) fn open(&mut self, sample_rate: u32) {
@@ -54,6 +56,11 @@ impl TakeWav {
 
     pub(super) fn is_failed(&self) -> bool {
         self.error.is_some()
+    }
+
+    /// 書けなくなった理由。渡すのは 1 度だけ。
+    pub(super) fn take_failure(&mut self) -> Option<String> {
+        if std::mem::replace(&mut self.told, self.error.is_some()) { None } else { self.error.clone() }
     }
 
     /// ch が交互に並ぶ音 (フレーム単位) を続きに書く。書けなければ (前に書けなくなっていても) false。上限を越える分は書かず、
