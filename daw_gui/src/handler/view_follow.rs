@@ -101,9 +101,10 @@ impl AppData {
         self.follow_clip_editor_if_shown(mode);
     }
 
-    /// クリップのエディタが見えていて、その中をドラッグしていなければ追従させる。
+    /// クリップのエディタが見えていて、その中をドラッグしているか歌詞の帯で打っているのでなければ追従させる。
     pub(crate) fn follow_clip_editor_if_shown(&mut self, mode: FollowMode) {
-        if self.cur.view.look.panels.clip_editor_shown() && !self.cur.peph.clip_editor_drag_active {
+        let held = self.cur.peph.clip_editor_drag_active || self.cur.peph.lyric_strip.edit.is_some();
+        if self.cur.view.look.panels.clip_editor_shown() && !held {
             self.follow_clip_editor(mode);
         }
     }

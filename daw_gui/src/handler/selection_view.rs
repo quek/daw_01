@@ -1091,6 +1091,10 @@ impl AppData {
             self.cur.peph.pending_pianoroll_fit = true;
             return;
         }
+        // 歌詞の帯が出入りすると、グリッドの高さが変わる。測り直してからもう 1 度合わせる。
+        if self.cur.peph.lyric_strip.measured_with_vocal != self.lyric_strip_track(&shown).is_some() {
+            self.cur.peph.pending_pianoroll_fit = true;
+        }
         let multi = shown.len() >= 2;
         let origin = self.pianoroll_origin_in(&shown);
 

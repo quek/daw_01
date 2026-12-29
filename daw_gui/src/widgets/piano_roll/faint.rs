@@ -5,7 +5,7 @@
 //! セルは曲の時間軸に居ないので、どちらも出さない。
 
 use super::draw::{clip_to, row_backdrops};
-use super::view_build::{SungLabels, TrackLook, sung_labels, widget_note};
+use super::view_build::{SungContents, TrackLook, sung_label, widget_note};
 use super::*;
 use daw_ui_core::widgets::heavy::HeavyCtx;
 use crate::app::AppData;
@@ -19,7 +19,7 @@ const NARROW: f32 = 4.0;
 const EDGE_W: f32 = 1.5;
 
 /// `shown` と同じトラックの、開いていないクリップの、画面に掛かるノート。`start_beat` 昇順。
-pub(super) fn build(app: &AppData, shown: &[ClipKey], view: PianoRollView, target_track: u32, labels: &mut SungLabels) -> Vec<Note> {
+pub(super) fn build(app: &AppData, shown: &[ClipKey], view: PianoRollView, target_track: u32, sung: &mut SungContents) -> Vec<Note> {
     let song = app.cur.song_doc.song();
     let mut out = Vec::new();
     if shown.iter().any(|key| song.is_session_clip(*key)) {
@@ -41,8 +41,7 @@ pub(super) fn build(app: &AppData, shown: &[ClipKey], view: PianoRollView, targe
                 start <= view.start_beat + view.len_beats && start + n.note.duration_beats >= view.start_beat
             };
             let notes = NoteRef::in_clip(song, key).filter(|n| on_screen(n) && !n.is_hidden());
-            let lyrics = sung_labels(labels, song, clip.content_id);
-            out.extend(notes.map(|n| widget_note(&look, &n, lyrics.get(&n.key.note).cloned(), false)));
+            out.extend(notes.map(|n| widget_note(&look, &n, sung_label(sung, song, &look, &n), false)));
         }
     }
     out.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
@@ -67,22 +66,28 @@ pub(super) fn draw<M: ?Sized + 'static>(
             hctx.push_rect(note_rect_command(shown, ink.with_alpha(0.4), 0.0));
             continue;
         }
-        let mut line = |rect: Rect| {
-            if let Some(rect) = clip_to(rect, grid) {
-                hctx.push_rect(note_rect_command(rect, ink, 0.0));
-            }
-        };
-        for y in [r.y, r.y + r.h - 1.0] {
-            // 画面の外の分は作らない。破線の位置はノートの頭から数えるので、スクロールしても流れない。
-            let mut x = r.x + ((shown.x - r.x) / (DASH.0 + DASH.1)).floor() * (DASH.0 + DASH.1);
-            while x < shown.x + shown.w {
-                line(Rect { x, y, w: DASH.0.min(r.x + r.w - x), h: 1.0 });
-                x += DASH.0 + DASH.1;
-            }
+        dashed_outline(r, grid, |rect| hctx.push_rect(note_rect_command(rect, ink, 0.0)));
+    }
+}
+
+/// `r` の破線の輪郭 (上下は破線、左右は実線) を、`within` に見えている分だけ `push` へ渡す。
+pub(super) fn dashed_outline(r: Rect, within: Rect, mut push: impl FnMut(Rect)) {
+    let Some(shown) = clip_to(r, within) else { return };
+    let mut line = |rect: Rect| {
+        if let Some(rect) = clip_to(rect, within) {
+            push(rect);
         }
-        for x in [r.x, r.x + r.w - 1.0] {
-            line(Rect { x, y: r.y, w: 1.0, h: r.h });
+    };
+    for y in [r.y, r.y + r.h - 1.0] {
+        // 画面の外の分は作らない。破線の位置は頭から数えるので、スクロールしても流れない。
+        let mut x = r.x + ((shown.x - r.x) / (DASH.0 + DASH.1)).floor() * (DASH.0 + DASH.1);
+        while x < shown.x + shown.w {
+            line(Rect { x, y, w: DASH.0.min(r.x + r.w - x), h: 1.0 });
+            x += DASH.0 + DASH.1;
         }
+    }
+    for x in [r.x, r.x + r.w - 1.0] {
+        line(Rect { x, y: r.y, w: 1.0, h: r.h });
     }
 }
 

@@ -3,14 +3,24 @@
 //! [`AppEvent::Lyrics`](crate::event::AppEvent::Lyrics) が包む (「1 arm = 1 サブ enum」)。処理は
 //! `handler/lyric_text.rs`。
 
+use common::lyric_lines::LinePlace;
 use common::protocol::ProjectKey;
 
 use crate::app::ClipKey;
+use crate::handler::lyric_edit::LyricFinish;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LyricEvent {
     /// 歌声クリップの歌詞の本文を置き換える (読みの分からない漢字は VOICEVOX に聞く)。
     SetClipText { clip: ClipKey, text: String },
+    /// 歌詞の帯で、クリップ `clip` の行 `place` の欄を、カーソルを `caret` (行の中の byte) に置いて開く。
+    OpenEdit { clip: ClipKey, place: LinePlace, caret: usize },
+    /// 選んでいるノートの字の所にカーソルを置いて、歌詞の帯の欄を開く (`L`)。
+    OpenEditAtSelection,
+    /// 歌詞の帯の欄 `serial` で打っている文。
+    Typed { serial: u64, text: String },
+    /// 歌詞の帯の欄を閉じる。
+    FinishEdit(LyricFinish),
     /// 字幕クリップ `clips` を歌詞の字幕にする (`Some(歌声トラック)`) / 本文の字幕に戻す (`None`)。
     SetSubtitleTrack { clips: Vec<ClipKey>, track: Option<u32> },
     /// VOICEVOX から漢字の読みが届いた `(漢字の並び, ひらがな)`。発注したタブへ配る。
@@ -23,7 +33,7 @@ impl LyricEvent {
     pub fn project(&self) -> Option<ProjectKey> {
         match self {
             LyricEvent::ReadingsLoaded { project, .. } => Some(*project),
-            LyricEvent::SetClipText { .. } | LyricEvent::SetSubtitleTrack { .. } => None,
+            _ => None,
         }
     }
 }

@@ -11,6 +11,10 @@ impl AppData {
     pub(crate) fn handle_lyric_event(&mut self, ev: LyricEvent) {
         match ev {
             LyricEvent::SetClipText { clip, text } => self.set_clip_lyric_text(clip, text),
+            LyricEvent::OpenEdit { clip, place, caret } => self.open_lyric_edit(clip, place, caret),
+            LyricEvent::OpenEditAtSelection => self.open_lyric_edit_at_selection(),
+            LyricEvent::Typed { serial, text } => self.lyric_typed(serial, text),
+            LyricEvent::FinishEdit(finish) => self.finish_lyric_edit(finish),
             LyricEvent::ReadingsLoaded { readings, queried, answered, .. } => self.apply_lyric_readings(&readings, &queried, answered),
             LyricEvent::SetSubtitleTrack { clips, track } => {
                 for clip in clips {
@@ -22,7 +26,7 @@ impl AppData {
 
     /// クリップ `clip` の本文を `text` にする。読みの分からない漢字があれば VOICEVOX に聞く
     /// (届くまで、その漢字から先は歌わない)。ロック中トラックは変えない。
-    fn set_clip_lyric_text(&mut self, clip: ClipKey, text: String) {
+    pub(super) fn set_clip_lyric_text(&mut self, clip: ClipKey, text: String) {
         if self.reject_write_if_pianoroll_locked(clip) {
             return;
         }

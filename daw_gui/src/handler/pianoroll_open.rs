@@ -103,16 +103,33 @@ impl AppData {
     /// `None` = ノートの選択だけを外す (空白のクリック)。面はノートのままなので、続けて押した Delete や D には相手が無い
     /// (クリップの範囲へ戻すと、クリップが消えたり増えたりする)。
     pub(crate) fn set_note_range(&mut self, next: Option<TimeSelection>) {
-        let shown = self.shown_pianoroll_clips();
-        let opened = &mut self.cur.selection.opened;
-        if !shown.iter().any(|key| opened.clips.contains(key)) {
-            *opened = PianorollOpened { clips: shown.clone(), viewed: shown };
-        }
+        self.keep_opened_clips();
         self.cur.selection.time = next;
         self.cur.selection.hidden_note = None;
         self.follow_time_selection();
         self.cur.selection.last_edit_select = Some(EditSurface::Notes);
         self.open_selected_note_clips();
+    }
+
+    /// いま出ているクリップを、選択が替わっても開いたままにする。
+    fn keep_opened_clips(&mut self) {
+        let shown = self.shown_pianoroll_clips();
+        let opened = &mut self.cur.selection.opened;
+        if !shown.iter().any(|key| opened.clips.contains(key)) {
+            *opened = PianorollOpened { clips: shown.clone(), viewed: shown };
+        }
+    }
+
+    /// クリップ `clip` を、出ているクリップに足して開く (選択と、描く先のクリップは変えない)。
+    pub(super) fn open_in_piano_roll(&mut self, clip: ClipKey) {
+        let shown = self.shown_pianoroll_clips();
+        if shown.contains(&clip) {
+            return;
+        }
+        let target = self.pianoroll_target_in(&shown);
+        self.keep_opened_clips();
+        self.cur.selection.opened.clips.push(clip);
+        self.cur.peph.pianoroll_focus_clip = target;
     }
 
     /// 選んでいるノートのクリップを、開いているクリップの末尾へ足す。

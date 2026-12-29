@@ -176,6 +176,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     if tiers.editor.h > 0.0 {
         editor_panel::draw(app, ui, tiers.editor);
     }
+    crate::widgets::piano_roll::lyric_strip::close_if_unseen(app, ui);
     right_column::draw_handles(ui, &tiers);
 
     // r.md #50: マスターパネル (右端フル高)。段の後に描くのは、

@@ -64,6 +64,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             kbd,
             ruler,
             chord_lane,
+            lyric_lane,
+            lyric_track,
+            mut sung,
             vel_area,
             zoom_x,
             zoom_y,
@@ -92,10 +95,13 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 現フレームの grid 領域サイズを記録 (X キー / Fit ボタン / SelectClip 経由の fit 用、1 frame 遅延 OK)。
         // pending_pianoroll_fit が立っていたら消費して fit を再実行。
         let grid_size = (grid.w, grid.h);
+        let with_vocal = lyric_track.is_some();
         if app.cur.peph.last_pianoroll_grid_size != grid_size
+            || app.cur.peph.lyric_strip.measured_with_vocal != with_vocal
             || app.cur.peph.pending_pianoroll_fit
         {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                app.cur.peph.lyric_strip.measured_with_vocal = with_vocal;
                 app.cur.peph.last_pianoroll_grid_size = grid_size;
                 if app.cur.peph.pending_pianoroll_fit {
                     app.cur.peph.pending_pianoroll_fit = false;
@@ -117,9 +123,16 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         let pointer = ui.pointer();
 
-        // L: 歌詞のタブを開く。
+        // L: 選んだノートの字の所で、歌詞の帯の欄を開く。エディタが低くて帯が出ていなければ、歌詞のタブを開く。
         if ui.take_shortcut("piano_roll.edit_lyric") {
-            ui.push_edit(Edit::mutate(|app: &mut AppData| app.show_editor_tab(common::model::EditorTab::Lyrics)));
+            let too_low = with_vocal && lyric_lane.h <= 0.0;
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                if too_low {
+                    app.show_editor_tab(common::model::EditorTab::Lyrics);
+                } else {
+                    app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::OpenEditAtSelection));
+                }
+            }));
         }
 
         // grid / kbd / ruler / vel_area は build() が算出済 (レイアウト SSoT、上で destructure)。
@@ -898,8 +911,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         };
         let copying = drag_session.as_ref().is_some_and(|nd| nd.last_ctrl);
         let plan_overlay = held_plan.clone();
-        // `docs/plan_daw_screen_mv.md` P6: 歌詞の本文の漢字 (ノートの上に添える)。
-        let kanji = super::kanji::kanji_labels(app, &shown);
         // (M14 Phase 64 / daw_01 #018) レーン drag preview: drag 中なら target の柱を current pointer.y →
         // 絶対値で描画 override。 None のときはノートの値で通常描画。
         let lane_drag_overlay = lane_drag_session.as_ref().and_then(|d| lane.preview(d, style.velocity_head_radius_px));
@@ -1025,7 +1036,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 &style_copy,
                 &selected_set,
             );
-            super::kanji::draw_kanji(hctx, &kanji, &visible_owned, view, grid, &style_copy);
             // 掴んでいる / 描いているノートと、離したときに変わること。
             for n in &still {
                 draw_placed_note(hctx, n.place(), n.sounding, view, grid, &style_copy, copying);
@@ -1094,6 +1104,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             plan.draw_label(ui, cursor, view, grid);
         }
         chord_strip::draw(app, ui, chord_lane, kbd.x, view);
+        let strip = lyric_strip::Place { lane: lyric_lane, gutter_x: kbd.x, grid, view, style };
+        lyric_strip::run(app, ui, strip, (lyric_track, &shown), &mut sung, notes, selected);
         lane::draw_switch(ui, lane_switch, lane.kind);
         // 離したフレームには出さない (click は Edit を積まず、次のフレームが来るまで画面に残る)。
         let held = lane_drag_session.as_ref().filter(|_| !pointer.primary_just_released);
@@ -1302,7 +1314,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         }
 
         // wheel handler — note drag / 作成中は無効。Ctrl=横ズーム, Alt=縦ズーム, Shift=横スクロール,
-        // plain=ピッチスクロール (Ableton Live / Reaper 流)。
+        // plain=ピッチスクロール (Ableton Live / Reaper 流)。歌詞の帯の上でも同じ (縦の anchor はグリッドの上端)。
         // (daw_01 #34) grid だけでなく鍵盤レーン (kbd) 上でも wheel を効かせる。kbd は grid と
         // 同じ y 範囲・高さ (view_build のレイアウト SSoT) なので、 縦 (pitch) スクロール / 縦ズーム
         // の anchor は py がそのまま grid 座標系で正しい。 横ズーム (Ctrl) の anchor x のみ kbd 上では
@@ -1310,8 +1322,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         if response.dragging.is_none() && !response.creating {
             let pointer = ui.pointer();
             if let Some((px, py)) = pointer.pos
-                && (grid.contains(px, py) || kbd.contains(px, py))
+                && (grid.contains(px, py) || kbd.contains(px, py) || lyric_lane.contains(px, py))
             {
+                let py = py.max(grid.y);
                 let (sx, sy) = pointer.scroll_delta;
                 if sy.abs() > 0.001 || sx.abs() > 0.001 {
                     let scroll_beat = app.pianoroll_scroll_beat();

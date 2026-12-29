@@ -136,6 +136,29 @@ pub fn paste_lines(text: &str, place: LinePlace, typed: &str, at: usize) -> Line
     LineEdit { text, open: LinePlace::Line(start + line), caret: at - line }
 }
 
+/// 書いた後の本文と、その前後の行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stepped {
+    pub text: String,
+    /// 次に開く行の始まり。端なら `None`。
+    pub line: Option<usize>,
+}
+
+/// `place` に `typed` を書き (`None` なら書かない)、次の (`back` なら前の) 歌う字のある行へ移る。
+#[must_use]
+pub fn write_then_step(text: &str, place: LinePlace, typed: Option<&str>, back: bool) -> Stepped {
+    let (LinePlace::Line(at) | LinePlace::New(at)) = place;
+    let (text, start) = typed.map_or_else(|| (text.to_string(), at), |typed| write_line(text, place, typed));
+    // 書いた行が残っていなければ、その位置には次の行が来ている。
+    let gone = match typed {
+        Some(typed) => typed.trim().is_empty(),
+        None => matches!(place, LinePlace::New(_)),
+    };
+    let mut starts = parse(&text).into_iter().map(|l| l.range.start);
+    let line = if back { starts.rfind(|s| *s < start) } else { starts.find(|s| *s > start || gone && *s == start) };
+    Stepped { text, line }
+}
+
 /// `place` の前の行の範囲。
 fn previous(text: &str, place: LinePlace) -> Option<Range<usize>> {
     let start = match place {

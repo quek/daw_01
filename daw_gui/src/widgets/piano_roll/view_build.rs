@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use common::lyric_text::Sung;
+use common::lyric_text::{Alignment, Sung};
 use common::model::{Clip, ClipContent, ContentId, MidiContent, Song, Track};
 use daw_ui_renderer::{Color, Rect};
 
@@ -34,6 +34,10 @@ pub(super) const RULER_H: f32 = 20.0;
 pub(super) const TOOLBAR_H: f32 = 24.0;
 /// r.md #157: ルーラー直下のコード帯の高さ (px)。曲にコードが 1 つも無ければ 0 (帯を出さない)。
 pub(super) const CHORD_LANE_H: f32 = 18.0;
+/// ルーラー (とコード帯) の下の歌詞の帯の高さ (px)。歌声トラックのクリップを開いていなければ 0 (帯を出さない)。
+pub(super) const LYRIC_LANE_H: f32 = 20.0;
+/// 低いエディタで縮めた帯がこれより低くなるなら出さない (px)。
+const LYRIC_LANE_MIN_H: f32 = 14.0;
 /// 複数クリップ同時表示時に右側へ出す legend パネルの幅 (px)。
 pub(super) const LEGEND_W: f32 = 152.0;
 
@@ -68,6 +72,12 @@ pub(super) struct PrContent {
     pub ruler: Rect,
     /// r.md #157: ルーラー直下のコード帯 (grid と同じ x 範囲)。出さないときは `h == 0`。
     pub chord_lane: Rect,
+    /// コード帯の下の歌詞の帯 (grid と同じ x 範囲)。出さないときは `h == 0`。
+    pub lyric_lane: Rect,
+    /// 帯に出す歌声トラック。
+    pub lyric_track: Option<u32>,
+    /// ノートの字を求めた中身 (歌詞の帯も同じものを見る)。
+    pub sung: SungContents,
     pub vel_area: Rect,
     /// 横ズーム (px/beat)。wheel handler が anchor 保持ズームに使う。
     pub zoom_x: f32,
@@ -137,12 +147,16 @@ pub(super) fn build(
     } else {
         0.0
     };
-    let top_h = ruler_h + chord_h;
+    let lyric_track = app.lyric_strip_track(&shown).map(|t| t.id);
+    let lyric_h = LYRIC_LANE_H.min((body.h - ruler_h - chord_h) * 0.25);
+    let lyric_h = if lyric_track.is_some() && lyric_h >= LYRIC_LANE_MIN_H { lyric_h } else { 0.0 };
+    let top_h = ruler_h + chord_h + lyric_h;
     let vel_h = VEL_LANE_H.max(0.0).min((body.h - top_h) * 0.5);
     let main_h = (body.h - top_h - vel_h).max(1.0);
     let ruler = Rect { x: body.x + kbd_w, y: body.y, w: (body.w - kbd_w).max(1.0), h: ruler_h };
     let chord_lane =
         Rect { x: body.x + kbd_w, y: body.y + ruler_h, w: (body.w - kbd_w).max(1.0), h: chord_h };
+    let lyric_lane = Rect { y: chord_lane.y + chord_h, h: lyric_h, ..chord_lane };
     let grid = Rect { x: body.x + kbd_w, y: body.y + top_h, w: (body.w - kbd_w).max(1.0), h: main_h };
     let kbd = Rect { x: body.x, y: body.y + top_h, w: kbd_w, h: main_h };
     let vel_area = Rect {
@@ -153,8 +167,8 @@ pub(super) fn build(
     };
 
     // dim は **トラック基準** (対象クリップのトラック以外を淡色)。
-    let mut labels = SungLabels::new();
-    let notes = build_widget_notes(app, &shown, Some(target.track_id), &mut labels);
+    let mut sung = SungContents::new();
+    let notes = build_widget_notes(app, &shown, Some(target.track_id), &mut sung);
     // 表示状態は 1 回だけ引く (accessor はそれぞれ表示中クリップの一覧を作り直す)。
     let pr_view = app.piano_roll_view_state();
     let zoom_x = pr_view.zoom_x.max(4.0);
@@ -212,7 +226,7 @@ pub(super) fn build(
         toolbar_rect,
         body_full,
         content: Some(PrContent {
-            faint: super::faint::build(app, &shown, view, target.track_id, &mut labels),
+            faint: super::faint::build(app, &shown, view, target.track_id, &mut sung),
             notes,
             view,
             style,
@@ -225,6 +239,9 @@ pub(super) fn build(
             kbd,
             ruler,
             chord_lane,
+            lyric_lane,
+            lyric_track,
+            sung,
             vel_area,
             zoom_x,
             zoom_y,
@@ -251,8 +268,9 @@ pub(super) struct TrackLook {
     color: Color,
     dimmed: bool,
     locked: bool,
+    /// 歌声トラックか。歌う字はここだけに書く (読みを聞くのも歌声トラックの歌詞だけなので、ほかでは「…」が残る)。
     /// r.md #163: 発音確率は歌唱トラック (事前合成) には効かないので、印もレーンも出さない。
-    probability_applies: bool,
+    vocal: bool,
 }
 
 impl TrackLook {
@@ -262,31 +280,42 @@ impl TrackLook {
             color: track_color::to_renderer(track_color::effective_track_color(track)),
             dimmed: Some(track.id) != target_track,
             locked: app.is_pianoroll_track_locked_in(shown, track.id),
-            probability_applies: !track.is_voicevox_vocal(),
+            vocal: track.is_voicevox_vocal(),
         }
     }
 }
 
-/// 中身ごとの、ノートに書く字 (id → 歌うかな。読みの分からない漢字から先は「…」)。1 フレームの間、中身ごとに 1 回だけ求める (割った
-/// 片は何十個でも同じ中身を見る)。
-pub(super) type SungLabels = HashMap<ContentId, HashMap<u32, Arc<str>>>;
+/// 中身の歌詞とノートの対応。
+pub(super) struct SungContent {
+    pub al: Alignment,
+    /// ノートに書く字 (id → 歌うかな。読みの分からない漢字から先は「…」)。
+    labels: HashMap<u32, Arc<str>>,
+}
 
-/// 中身 `content` のノートに書く字。
-pub(super) fn sung_labels<'a>(cache: &'a mut SungLabels, song: &Song, content: ContentId) -> &'a HashMap<u32, Arc<str>> {
-    cache.entry(content).or_insert_with(|| match song.clip_contents.get(&content) {
-        Some(ClipContent::Midi(c)) if !c.lyric_text.is_empty() => labels_of(c),
-        _ => HashMap::new(),
+/// 中身ごとの対応。1 フレームの間、中身ごとに 1 回だけ求める (割った片は何十個でも同じ中身を見る)。
+pub(super) type SungContents = HashMap<ContentId, SungContent>;
+
+/// 中身 `id` (`c`) の対応。
+pub(super) fn sung_content<'a>(cache: &'a mut SungContents, id: ContentId, c: &MidiContent) -> &'a SungContent {
+    cache.entry(id).or_insert_with(|| {
+        let al = common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
+        let label = |(id, sung)| match sung {
+            Sung::Kana(kana) => Some((id, Arc::from(kana))),
+            Sung::Waiting => Some((id, Arc::from("…"))),
+            Sung::NoLyric => None,
+        };
+        let labels = al.sung().into_iter().filter_map(label).collect();
+        SungContent { al, labels }
     })
 }
 
-fn labels_of(c: &MidiContent) -> HashMap<u32, Arc<str>> {
-    let al = common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
-    let label = |(id, sung)| match sung {
-        Sung::Kana(kana) => Some((id, Arc::from(kana))),
-        Sung::Waiting => Some((id, Arc::from("…"))),
-        Sung::NoLyric => None,
-    };
-    al.sung().into_iter().filter_map(label).collect()
+/// トラック `look` のノート `at` に書く字。
+pub(super) fn sung_label(cache: &mut SungContents, song: &Song, look: &TrackLook, at: &NoteRef<'_>) -> Option<Arc<str>> {
+    let id = at.clip.content_id;
+    match song.clip_contents.get(&id)? {
+        ClipContent::Midi(c) if look.vocal && !c.lyric_text.is_empty() => sung_content(cache, id, c).labels.get(&at.note.id).cloned(),
+        _ => None,
+    }
 }
 
 /// `at` を画面のノートにする。`inert` = 直接クリックして選ぶことしかできない。
@@ -302,7 +331,7 @@ pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, lyric: Option<Arc<
         lyric,
         muted: n.muted || at.clip.muted,
         sounding: at.clip.windowed_note_len(n),
-        probability: look.probability_applies.then_some(n.probability),
+        probability: (!look.vocal).then_some(n.probability),
         style: NoteStyle { color: Some(look.color), dimmed: look.dimmed, locked: look.locked, inert },
     }
 }
@@ -314,7 +343,7 @@ pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, lyric: Option<Arc<
 /// ノートもトラック色)、非対象 _トラック_ のノートは `dimmed`、ロック中トラックのノートは `locked`
 /// (widget 側で hit-test 除外)。窓の外に隠れたノートは、そこに別のクリップがあれば出さない (そのクリップのノートだけを
 /// 見せる)。直接クリックして選んだ 1 つは除く。
-pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track: Option<u32>, labels: &mut SungLabels) -> Vec<Note> {
+pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track: Option<u32>, sung: &mut SungContents) -> Vec<Note> {
     let mut out: Vec<Note> = Vec::new();
     let homes = app.note_homes(shown);
     let song = app.cur.song_doc.song();
@@ -325,8 +354,6 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
         };
         let look = TrackLook::of(app, shown, track, target_track);
         let is_cell = song.is_session_clip(r);
-        let Some(content) = song.clip_by_key(r).map(|c| c.content_id) else { continue };
-        let lyrics = sung_labels(labels, song, content);
         for at in NoteRef::in_clip(song, r).filter(|at| homes.of(at) == at.key) {
             let inert = !app.is_note_workable(&at);
             if inert && !is_cell {
@@ -337,7 +364,7 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
                     continue;
                 }
             }
-            out.push(widget_note(&look, &at, lyrics.get(&at.key.note).cloned(), inert));
+            out.push(widget_note(&look, &at, sung_label(sung, song, &look, &at), inert));
         }
     }
     // widget の `note_hit` は note が start_beat 昇順ソート済を仮定する。
@@ -400,6 +427,20 @@ mod tests {
         });
         app.set_clip_selection(vec![ClipKey { track_id: 1, clip_id: 10 }]);
         app
+    }
+
+    /// 漢字の歌詞の付いた MIDI を歌声でないトラックへ取り込んでも、来ない読みを待つ「…」をノートに出さない。
+    #[test]
+    fn 歌声でないトラックのノートには字を出さない() {
+        let mut app = app_with_chain();
+        app.edit_song(|song| {
+            let content = song.tracks[0].clips[0].content_id;
+            let common::model::ClipContent::Midi(c) = song.clip_contents.get_mut(&content).unwrap() else { panic!("midi") };
+            c.lyric_text = "雪".into();
+            c.notes = vec![common::model::Note { id: 1, duration_beats: 1.0, pitch: 60, ..Default::default() }];
+        });
+        let notes = content(&app).notes;
+        assert_eq!(notes.iter().map(|n| n.lyric.as_deref()).collect::<Vec<_>>(), [None]);
     }
 
     fn names(list: &[(u8, &str)]) -> Arc<KeyNames> {

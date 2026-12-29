@@ -487,6 +487,11 @@ impl AppData {
             }
         }
 
+        // キーで押すと、歌詞の帯の欄は外を押されたことに気付かない。
+        if matches!(event, AppEvent::Tab(_) | AppEvent::New | AppEvent::Open | AppEvent::Save | AppEvent::SaveAs | AppEvent::Quit(_)) {
+            self.write_typed_lyric();
+        }
+
         match event {
             // 中身は入口 (`handle_event_nested`) で取り出してある。
             AppEvent::Telemetry { .. } => {}

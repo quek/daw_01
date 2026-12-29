@@ -44,7 +44,16 @@ impl Screen {
         app.show_editor_tab(tab);
         let mut host: UiHost<AppData> = UiHost::no_redraw();
         *host.shortcut_map_mut() = crate::view::shortcuts::daw_shortcut_map();
-        Self { app, host }
+        let mut screen = Self { app, host };
+        screen.settle();
+        screen
+    }
+
+    /// 曲やクリップを替えた直後は、エディタの大きさを測って表示を合わせる。落ち着くまで回す。
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.frame(FrameInput::default());
+        }
     }
 
     fn frame(&mut self, input: FrameInput) -> Scene {
@@ -212,4 +221,164 @@ fn 歌詞タブの行を分けてつなぐ() {
     assert_eq!(s.lyric_text(), "あさ\nひ\nる");
     s.key_with(PhysicalKey::Char('Z'), CTRL);
     assert_eq!(s.lyric_text(), "あさ\nひる");
+}
+
+const SHIFT: Modifiers = Modifiers { ctrl: false, shift: true, alt: false, logo: false };
+const CTRL: Modifiers = Modifiers { ctrl: true, shift: false, alt: false, logo: false };
+
+impl Screen {
+    /// 歌詞の帯の字 `text` を押す (同じ字がノートの上にもある。帯はその上)。
+    fn click_strip(&mut self, text: &str) {
+        let at = self.find(text);
+        self.click(*at.first().unwrap_or_else(|| panic!("帯に「{text}」が無い")));
+    }
+
+    fn editing(&self) -> bool {
+        self.app.cur.peph.lyric_strip.edit.is_some()
+    }
+}
+
+/// 帯の字を押すと、その字の前にカーソルが来る。Enter で書き、Esc で捨て、外を押すと書く。
+#[test]
+fn 歌詞の帯で行を直す() {
+    let x = PhysicalKey::Char('X');
+    let mut s = Screen::vocal("あさ\nひる\nよる", 6, EditorTab::Clip);
+    s.click_strip("さ");
+    assert!(s.editing());
+    s.key(x);
+    s.key(PhysicalKey::Enter);
+    assert_eq!((s.lyric_text().as_str(), s.editing()), ("あxさ\nひる\nよる", false));
+
+    s.click_strip("ひ");
+    s.key(x);
+    s.key(PhysicalKey::Escape);
+    s.key(PhysicalKey::Enter);
+    assert_eq!((s.lyric_text().as_str(), s.editing()), ("あxさ\nひる\nよる", false));
+
+    s.click_strip("ひ");
+    s.key(x);
+    s.click_away();
+    assert_eq!((s.lyric_text().as_str(), s.editing()), ("あxさ\nxひる\nよる", false));
+
+    // 書いた直後の取り消しは、書いたことに効く。触っただけの欄は何も書かない。
+    let depth = s.app.cur.song_doc.history_current();
+    s.click_strip("よ");
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.app.cur.song_doc.history_current(), depth);
+    s.key_with(PhysicalKey::Char('Z'), CTRL);
+    assert_eq!(s.lyric_text(), "あxさ\nひる\nよる");
+}
+
+/// 打ったまま別の行を押すと、書いてからその行が開く。前の行が伸びても、押した行がずれない。
+#[test]
+fn 歌詞の帯で打ったまま別の行を押す() {
+    let mut s = Screen::vocal("あさ\nひる\nよる", 6, EditorTab::Clip);
+    s.click_strip("あ");
+    s.key(PhysicalKey::Char('X'));
+    s.key(PhysicalKey::Char('X'));
+    s.click_strip("よ");
+    s.key(PhysicalKey::Char('Y'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "xxあさ\nひる\nyよる");
+}
+
+/// Tab で書いて次の行へ、Shift+Tab で前の行へ。分ける・つなぐも歌詞タブと同じに効く。
+#[test]
+fn 歌詞の帯で行を渡る() {
+    let x = PhysicalKey::Char('X');
+    let mut s = Screen::vocal("あさ\nひる\nよる", 6, EditorTab::Clip);
+    s.click_strip("あ");
+    s.key(x);
+    s.key(PhysicalKey::Tab);
+    s.key(x);
+    s.key(PhysicalKey::Tab);
+    s.key_with(PhysicalKey::Tab, SHIFT);
+    s.key(PhysicalKey::Char('Y'));
+    s.key(PhysicalKey::Tab);
+    s.key(PhysicalKey::Tab);
+    assert_eq!((s.lyric_text().as_str(), s.editing()), ("xあさ\nyxひる\nよる", false), "最後の行の次は無い");
+
+    s.click_strip("さ");
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    assert_eq!(s.lyric_text(), "xあ\nさ\nyxひる\nよる");
+    s.key(PhysicalKey::Backspace);
+    assert_eq!(s.lyric_text(), "xあさ\nyxひる\nよる");
+    s.key(PhysicalKey::End);
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    s.key(x);
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "xあさ\nx\nyxひる\nよる", "行の終わりで分けると、間に足せる");
+}
+
+/// `L` は、選んだノートが歌う字の前にカーソルを置いて開く。歌う字の無いノートなら本文の終わり。
+#[test]
+fn 歌詞の帯を_l_で開く() {
+    for (note, want) in [(4, "あさ\nひxる"), (5, "あさ\nひるx")] {
+        let mut s = Screen::vocal("あさ\nひる", 5, EditorTab::Clip);
+        s.app.handle_event(AppEvent::SetNoteSelection(vec![NoteKey { clip: CLIP, note }]));
+        s.key(PhysicalKey::Char('L'));
+        s.key(PhysicalKey::Char('X'));
+        s.key(PhysicalKey::Enter);
+        assert_eq!(s.lyric_text(), want);
+    }
+}
+
+/// 歌詞が 1 つも無いクリップは、帯の空いた所を押すと書ける。ノートの足りない字 (赤) も、押せばその場で直せる。
+#[test]
+fn 歌詞の無いクリップと_ノートの足りない歌詞() {
+    let mut s = Screen::vocal("", 1, EditorTab::Clip);
+    let heading = *s.find("歌詞").last().unwrap();
+    s.click((heading.0 + 120.0, heading.1));
+    s.key(PhysicalKey::Char('X'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "x");
+
+    let mut s = Screen::vocal("あさ\nひる", 1, EditorTab::Clip);
+    s.click_strip("る");
+    s.key(PhysicalKey::Char('X'));
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさ\nひxる");
+}
+
+/// 打ったまま、キーで欄が見えなくなる操作をしても、打った字は曲に入る。
+#[test]
+fn 歌詞の帯が見えなくなっても_打った字は残る() {
+    let typing = || {
+        let mut s = Screen::vocal("あさ\nひる", 4, EditorTab::Clip);
+        s.click_strip("ひ");
+        s.key(PhysicalKey::Char('X'));
+        s
+    };
+    let mut s = typing();
+    s.app.show_editor_tab(EditorTab::Lyrics);
+    s.frame(FrameInput::default());
+    assert_eq!((s.lyric_text().as_str(), s.editing()), ("あさ\nxひる", false));
+
+    // 別のプロジェクトのタブ。
+    let mut s = typing();
+    s.key_with(PhysicalKey::Char('N'), CTRL);
+    s.key_with(PhysicalKey::Tab, CTRL);
+    assert_eq!(s.lyric_text(), "あさ\nxひる");
+}
+
+/// 開いていない隣のクリップの行を押すと、そのクリップも開いて、その行が直せる。描く先は元のクリップのまま。
+#[test]
+fn 隣のクリップの行を帯から直す() {
+    let mut s = Screen::vocal("あさ", 2, EditorTab::Clip);
+    let next = ClipKey { clip_id: 11, ..CLIP };
+    s.app.edit_song(|song| {
+        let notes = [1, 2].map(|id| Note { id, start_beat: f64::from(id - 1), duration_beats: 1.0, pitch: 60, ..Note::default() }).into();
+        let content = MidiContent { notes, lyric_text: "よる".into(), ..MidiContent::default() };
+        let content_id = song.alloc_content(ClipContent::Midi(content), String::new());
+        song.tracks[0].clips[0].length_beats = 4.0;
+        song.tracks[0].clips.push(Clip { id: 11, content_id, start_beat: 4.0, length_beats: 4.0, ..Clip::default() });
+    });
+    s.settle();
+    s.click_strip("よ");
+    assert_eq!(s.app.shown_pianoroll_clips(), [CLIP, next]);
+    assert_eq!(s.app.pianoroll_target_clip(), Some(CLIP));
+    s.key(PhysicalKey::Char('X'));
+    s.key(PhysicalKey::Enter);
+    let Some(ClipContent::Midi(c)) = s.app.cur.song_doc.song().content_by_key(next) else { panic!("midi") };
+    assert_eq!((c.lyric_text.as_str(), s.lyric_text().as_str()), ("xよる", "あさ"));
 }
