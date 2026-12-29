@@ -10,6 +10,7 @@
 //! ([`VoiceTable::set_away`])、戻ったときに同じ口で送る。
 //! RT 規約: 固定長配列のみ (確保・ロック・I/O なし)。 再 compile 跨ぎは device id で移送。
 
+use common::audio_bridge::VoiceSnapshot;
 use common::process_data::NOTE_ID_NONE;
 
 use crate::sequencer::{NoteTransition, TimedNoteEvent};
@@ -65,6 +66,8 @@ pub struct VoiceTable {
     voices: [Voice; MAX_VOICES],
     len: usize,
     next_seq: u64,
+    /// いまのブロックの頭で、曲の位置がここへ届いている音の所よりどれだけ先か (拍, 秒)。
+    pub ahead: (f64, f64),
 }
 
 const EMPTY_VOICE: Voice = Voice {
@@ -89,7 +92,18 @@ impl VoiceTable {
             voices: [EMPTY_VOICE; MAX_VOICES],
             len: 0,
             next_seq: 0,
+            ahead: (0.0, 0.0),
         }
+    }
+
+    /// 画面へ出すボイス。起点は届いた音の位置で数えているので、画面の再生位置から引けるように、曲の位置の軸へ直す。
+    pub fn shown(&self) -> impl Iterator<Item = VoiceSnapshot> + '_ {
+        let (beats, secs) = self.ahead;
+        self.iter().map(move |v| VoiceSnapshot {
+            on_beat: v.on_beat + beats,
+            on_secs: v.on_secs + secs,
+            off_secs: v.off_secs.map(|x| x + secs),
+        })
     }
 
     /// 鳴っているノート (追加順)。

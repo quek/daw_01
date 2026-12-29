@@ -750,6 +750,69 @@ fn 遅れのある所のプラグインには音の位置が渡る() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 画面へ出すボイスの起点は、画面の再生位置の軸にある: 遅れて鳴る音源 (遅れた鍵を待つ) でも、再生位置から起点を引いたものが、
+/// 鳴り始めてからの時間になる。
+#[test]
+fn 画面のボイスの起点は遅れて鳴る音源でも再生位置に揃う() {
+    use common::model::{AudioTap, AuxInputRoute, Clip, ClipContent, Device, MidiContent, Note, PluginInstance, TapPoint, TapSource, Track};
+    use common::port_config::PortConfig;
+    const BLOCKS: usize = 200;
+    const LATE: usize = 3;
+    let dir = bounce_temp_dir("pipeline_voice_origin");
+    let ports = PortConfig { has_note_input: true, has_audio_output: true, ..PortConfig::default() };
+    let key = AudioTap::new(TapSource::Track(2), TapPoint::PostFader);
+    let synth = PluginInstance {
+        id: FX,
+        aux_inputs: vec![Some(AuxInputRoute { tap: key })],
+        ..PluginInstance::with_ports("p".into(), common::plugin_format::PluginFormat::Clap, ports)
+    };
+    // トラック 3 は、遅れるトラック 2 を鍵にする楽器だけ。
+    let mut song = late_group(&dir, Track { id: 3, devices: vec![Device::Plugin(synth)], ..Track::default() });
+    song.tracks.iter_mut().for_each(|t| t.parent_group_id = None);
+    let mut midi = MidiContent::default();
+    for (start_beat, duration_beats) in [(0.15, 0.3), (0.6, 2.0)] {
+        let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
+        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60, velocity: 100, lyric: None, muted: false, probability });
+    }
+    let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+    song.place_clip(3, Clip { length_beats: 4.0, content_id, ..Clip::default() });
+    song.enforce_edit_invariants();
+
+    // ブロックごとの、鳴っているボイスの (押してからの拍, 押してからの秒, 離してからの秒)。`None` = 途中で折り返したブロック
+    // (画面の再生位置は末尾の位置なので、折り返した先になる)。
+    let ages = |tag: &str, latency: usize, act: Act| {
+        let latencies = [(9004, latency as u32)].into();
+        let host = Host::start(&song, &latencies);
+        let mut p = player_with(tag, &dir, &song, &latencies, None, Some(&host));
+        p.run(4);
+        p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+        let (mut peaks, mut voices, mut out, mut last) = (Vec::new(), Vec::new(), Vec::new(), 0);
+        for k in 0..BLOCKS {
+            act(&mut p, &song, k);
+            let end = p.callback();
+            let (secs, wrapped) = (end as f64 / f64::from(SR), end < last);
+            last = end;
+            let slot = p.bridge.find_project(KEY).unwrap();
+            let plane = common::audio_bridge::TelemetryPlane::open(p.bridge.os_id(), slot.plane_id()).unwrap();
+            assert!(plane.read_tracks(&mut peaks, &mut voices));
+            let age = |v: &common::audio_bridge::VoiceSnapshot| [slot.playhead_beat() - v.on_beat, secs - v.on_secs, v.off_secs.map_or(-1.0, |x| secs - x)];
+            out.push((!wrapped).then(|| voices.iter().filter(|v| v.0 == 3).map(|v| age(&v.1)).collect::<Vec<_>>()));
+        }
+        out
+    };
+    for (i, (what, act)) in transport_acts().into_iter().enumerate().filter(|a| matches!(a.1.0, "通し" | "ループ" | "seek" | "編集")) {
+        let now = ages(&format!("voice_{i}a"), 0, act);
+        let late = ages(&format!("voice_{i}b"), LATE * N, act);
+        assert!(now.iter().flatten().flatten().any(|a| a[2] >= 0.0), "前提: {what}: 離したノートもある");
+        for (k, (now, late)) in now.iter().zip(&late[LATE..]).enumerate() {
+            let (Some(now), Some(late)) = (now, late) else { continue };
+            let same = now.len() == late.len() && now.iter().flatten().zip(late.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6);
+            assert!(same, "{what}: ブロック {k} {late:?} (正しくは {now:?})");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 遅れて届くノートごとの変調 (ADSR) は、そのノートの位置で進む: 折り返し・seek・停止のとき、いまの位置が先に飛んでも、
 /// まだ鳴っているノートの値は飛ばない。
 #[test]
