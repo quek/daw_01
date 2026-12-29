@@ -1204,7 +1204,7 @@ mod tests {
         let index = SongIndex::build(song);
         let mut runner = crate::mod_tick::ModTickRunner::new();
         let plan = std::sync::Arc::new(common::mod_graph::build_plan(song, 1, |b| b * 0.5));
-        runner.install(crate::mod_plan_publish::ModPlanDelivery::new(plan));
+        runner.install(crate::mod_plan_publish::ModPlanDelivery::new(plan), 0);
         runner.locate(song, &index, 0, 0.0, SR);
         let mut launcher = LauncherRuntime::for_song(song);
         let buffers = (beat * 24_000.0 / f64::from(N)).round() as u32;
@@ -1227,7 +1227,7 @@ mod tests {
         let plan = common::mod_graph::build_plan(song, 1, |b| b);
         let mut rt = common::mod_graph::ModRuntime::default();
         rt.install(&plan);
-        common::mod_graph::tick(&plan, &mut rt, None, common::mod_graph::TickCtx { bpm: 120.0, ..Default::default() }, |_, _| None);
+        common::mod_graph::tick(&plan, &mut rt, common::mod_graph::TickCtx { bpm: 120.0, ..Default::default() }, |_, _| None);
         let mut rows = common::mod_plane::ModTickPlane::default();
         let slots = plan.note_slots();
         rows.reset(&plan.slot_ids, &[], &slots, 64);

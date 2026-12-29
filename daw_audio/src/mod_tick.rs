@@ -35,7 +35,9 @@
 
 use std::sync::Arc;
 
-use common::mod_graph::{LaneSlot, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, Reseed, TempoSource, TickCtx};
+use common::mod_graph::{
+    LaneSlot, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, Reseed, SlotHead, TempoSource, TickCtx,
+};
 use common::song_index::SongIndex;
 
 /// 制御グリッドの刻み幅 (サンプル)。定義の SSoT は `common::mod_graph` で、
@@ -96,6 +98,7 @@ pub struct TickSpan {
 #[derive(Debug, Default)]
 pub struct ModTickBuffers {
     plane: ModTickPlane,
+    heads: Vec<SlotHead>,
     row: Vec<f32>,
     depth_row: Vec<f32>,
     depth_ids: Vec<u32>,
@@ -116,6 +119,7 @@ impl ModTickBuffers {
         let note_cols = plan.note_slots();
         Self {
             plane: ModTickPlane::with_capacity(n, d, note_cols.len(), MAX_TICKS_PER_BUFFER),
+            heads: Vec::with_capacity(n * MAX_TICKS_PER_BUFFER),
             row: Vec::with_capacity(n),
             depth_row: Vec::with_capacity(d),
             depth_ids: plan.depth_groups.iter().map(|g| g.routing_id).collect(),
@@ -262,6 +266,8 @@ pub struct ModTickRunner {
     /// `marks[i]` = 刻み `first_tick + i` の入口の transport 状態。
     /// 行と 1:1 で、行を捨てるときに同じだけ捨てる。
     marks: Vec<PhaseMark>,
+    /// 同じ行の、刻みの頭での各ソースの走行状態 (列 = plan の slot)。計画を差し替えたとき、鳴っている所から続けるため。
+    heads: Vec<SlotHead>,
     /// 次に評価する刻み (= `first_tick + marks.len()`) の transport 状態。
     next_mark: PhaseMark,
 
@@ -291,7 +297,7 @@ impl ModTickRunner {
     pub fn new() -> Self {
         // 器は空の plan の大きさ (= 0)。実際の器は plan と一緒に届く ([`Self::install`])。
         let plan = Arc::new(ModPlan::default());
-        let ModTickBuffers { plane, row, depth_row, depth_ids, note_cols, follower_eff, follower_cols, publish } =
+        let ModTickBuffers { plane, heads, row, depth_row, depth_ids, note_cols, follower_eff, follower_cols, publish } =
             ModTickBuffers::for_plan(&plan);
         Self {
             plan,
@@ -300,6 +306,7 @@ impl ModTickRunner {
             rt: ModRuntime::default(),
             first_tick: i64::MIN,
             marks: Vec::with_capacity(MAX_TICKS_PER_BUFFER),
+            heads,
             next_mark: PhaseMark::default(),
             plane,
             row,
@@ -340,15 +347,29 @@ impl ModTickRunner {
 
     /// 新しい plan と、それに合わせて **off-thread で `install` 済み**の RT 状態と器を
     /// 差し込む (`ModRuntime::install` は `Vec::resize` するので RT では走らせない)。
-    /// 走行状態は捨てて次の buffer で張り直す。
+    ///
+    /// 絶対サンプル位置 `at` (= 次の buffer の頭) の刻みを前の計画で評価してあれば、位相も拍もそこから続ける
+    /// ([`ModRuntime::continue_from`])。シードし直すと、編集に関わらない音に依る LFO まで跳ぶ。評価していなければ (着地前 /
+    /// 折返しの直後 / [`Self::request_locate`] の後) 走行状態は捨てて、次の buffer で張り直す。
     ///
     /// 戻り値は **旧 plan と旧 RT 状態と旧器** — どれも `Vec` を抱えるので、
     /// audio thread で drop させず呼び出し側が recycle 経路へ渡すこと
     /// (`self.plan = plan` の代入で旧 `Arc` を落とすと、最後の参照だったときに
     /// `Vec<ModNode>` / 各 `in_edges` / MSEG の `points` が RT で free される)。
-    pub fn install(&mut self, delivery: ModPlanDelivery) -> ModPlanDelivery {
-        let ModPlanDelivery { plan, rt, mut bufs, blocks } = delivery;
+    pub fn install(&mut self, delivery: ModPlanDelivery, at: u64) -> ModPlanDelivery {
+        let ModPlanDelivery { plan, mut rt, mut bufs, blocks } = delivery;
+        let tick = tick_of(at);
+        let n = self.n_slots();
+        let row = if self.first_tick == i64::MIN { None } else { usize::try_from(tick - self.first_tick).ok() };
+        self.first_tick = i64::MIN;
+        if let Some(r) = row
+            && let (Some(&mark), Some(heads)) = (self.marks.get(r), self.heads.get(r * n..(r + 1) * n))
+        {
+            rt.continue_from(&plan, &self.plan, heads, tick);
+            (self.first_tick, self.next_mark) = (tick, mark);
+        }
         std::mem::swap(&mut self.plane, &mut bufs.plane);
+        std::mem::swap(&mut self.heads, &mut bufs.heads);
         std::mem::swap(&mut self.row, &mut bufs.row);
         std::mem::swap(&mut self.depth_row, &mut bufs.depth_row);
         std::mem::swap(&mut self.depth_ids, &mut bufs.depth_ids);
@@ -358,11 +379,16 @@ impl ModTickRunner {
         std::mem::swap(&mut self.publish, &mut bufs.publish);
         // `follower_cols` / `depth_ids` / `note_cols` は `ModTickBuffers::for_plan` が plan から解いて届けた列。
         let old_plan = std::mem::replace(&mut self.plan, plan);
-        self.marks.clear();
-        self.plane.reset(&[], &[], &[], MOD_TICK_FRAMES);
-        self.follower_eff.clear();
-        self.first_tick = i64::MIN;
+        self.clear_rows();
         ModPlanDelivery { plan: old_plan, rt: std::mem::replace(&mut self.rt, rt), bufs, blocks }
+    }
+
+    /// 評価済みの行を全部捨てる (列は今の計画のもの)。
+    fn clear_rows(&mut self) {
+        self.marks.clear();
+        self.heads.clear();
+        self.plane.reset(&self.plan.slot_ids, &self.depth_ids, &self.note_cols, MOD_TICK_FRAMES);
+        self.follower_eff.clear();
     }
 
     /// 位相表を差し替える (旧表を返す — 呼び出し側が recycle する)。
@@ -404,10 +430,7 @@ impl ModTickRunner {
         self.table_arrived = false;
         let bpm = f64::from(tempo.base_at(boundary_beat)).max(1.0);
         self.first_tick = k;
-        self.marks.clear();
-        let n = self.n_slots();
-        self.plane.reset(&self.plan.slot_ids[..n], &self.depth_ids, &self.note_cols, MOD_TICK_FRAMES);
-        self.follower_eff.clear();
+        self.clear_rows();
         self.next_mark = PhaseMark {
             beat: boundary_beat,
             secs: k as f64 * dt,
@@ -434,10 +457,7 @@ impl ModTickRunner {
         if self.first_tick == i64::MIN || k0 < self.first_tick {
             // 走行が途切れている (install 直後 / 巻き戻し)。次の評価から張り直す。
             self.first_tick = k0;
-            self.marks.clear();
-            let n = self.n_slots();
-            self.plane.reset(&self.plan.slot_ids[..n], &self.depth_ids, &self.note_cols, MOD_TICK_FRAMES);
-            self.follower_eff.clear();
+            self.clear_rows();
         } else {
             // 前 buffer から持ち越した、もう参照しない行を捨てる。
             let stale = usize::try_from(k0 - self.first_tick)
@@ -446,6 +466,7 @@ impl ModTickRunner {
             if stale > 0 {
                 self.plane.drop_leading_rows(stale);
                 self.marks.drain(..stale);
+                self.heads.drain(..(stale * self.n_slots()).min(self.heads.len()));
                 self.drop_leading_eff(stale);
                 self.first_tick += stale as i64;
             }
@@ -527,7 +548,6 @@ impl ModTickRunner {
         common::mod_graph::tick(
             &self.plan,
             &mut self.rt,
-            self.table.as_deref(),
             TickCtx {
                 beat: mark.beat,
                 secs: mark.secs,
@@ -563,6 +583,7 @@ impl ModTickRunner {
             });
         }
         self.marks.push(mark);
+        self.heads.extend_from_slice(self.rt.heads());
         self.next_mark = common::mod_graph::next_mark(tempo, &self.plan, &self.rt, mark, k, dt);
     }
 
@@ -772,12 +793,16 @@ mod tests {
 
     const SR: u32 = 48_000;
 
+    fn plan_of(song: &Song, generation: u64) -> Arc<ModPlan> {
+        Arc::new(common::mod_graph::build_plan(song, generation, |beat| beat * 60.0 / f64::from(song.bpm)))
+    }
+
     /// `song` の頭に着地した走行体 (位相表つき)。
     fn runner(song: &Song, index: &SongIndex) -> ModTickRunner {
-        let plan = Arc::new(common::mod_graph::build_plan(song, 1, |beat| beat * 60.0 / f64::from(song.bpm)));
+        let plan = plan_of(song, 1);
         let table = Arc::new(common::mod_graph::ModPhaseTable::build(&plan, &common::mod_graph::PhaseInputs::of(&plan, song, SR), 4.0));
         let mut r = ModTickRunner::new();
-        r.install(ModPlanDelivery::new(plan));
+        r.install(ModPlanDelivery::new(plan), 0);
         r.set_table(Some(table));
         r.locate(song, index, 0, 0.0, SR);
         r
@@ -941,19 +966,20 @@ mod tests {
         let export = walk(&song, &[1024, 1024, 1024]);
         let live = walk(&song, &[480, 544, 512, 1024, 512]);
         assert_same(&export, &live);
-        // plan を差し替えたら、buffer 末の拍で `locate` し直す。次の buffer の頭が同じ拍でないと、再生中に編集するたびに
-        // 拍軸が 1 buffer ずつ遅れる (音が遅れる退行の回帰)。
+        // plan を差し替えても、拍は続きから。次の buffer の頭が同じ拍でないと、再生中に編集するたびに拍軸が 1 buffer ずつ
+        // 遅れる (音が遅れる退行の回帰)。
         {
             let index = SongIndex::build(&song);
             let mut r = runner(&song, &index);
             r.run_buffer(&song, &index, &RowSourceTable::default(), 0, 480, SR, TickInputs::default());
             let end = r.mark_at(480, SR).expect("buffer 末は評価済み").beat;
             assert!((end - 480.0 / f64::from(SR) * 2.0).abs() < 1e-9, "120 BPM の 480 サンプル: {end}");
-            r.install(ModPlanDelivery::new(Arc::clone(&r.plan)));
-            assert_eq!(r.mark_at(480, SR), None, "着地するまでは解けない");
-            r.locate(&song, &index, 480, end, SR);
-            let head = r.mark_at(480, SR).expect("着地した刻み").beat;
+            r.install(ModPlanDelivery::new(Arc::clone(&r.plan)), 480);
+            let head = r.mark_at(480, SR).expect("続きの刻み").beat;
             assert!((head - end).abs() < 1e-9, "{head} vs {end}");
+            r.request_locate();
+            r.install(ModPlanDelivery::new(Arc::clone(&r.plan)), 480);
+            assert_eq!(r.mark_at(480, SR), None, "張り直しを待っている間は続けない");
         }
         // 全部 0 の自明一致ではない (LFO が実際に動いている)。
         let lo = export.iter().fold(f32::MAX, |a, v| a.min(*v));
@@ -1014,9 +1040,8 @@ mod tests {
         }
     }
 
-    /// 再生中に位相表だけが届いても、音に依る LFO は跳ばず、続きから進む。
-    #[test]
-    fn 位相表が届いても音に依るlfoは跳ばない() {
+    /// LFO 1 はノート起点の LFO 4 が動かすので音に依る。LFO 2 は LFO 3 が動かすので位相表に載る。
+    fn note_driven_song() -> Song {
         let rate_of = |id, source_id, target_id| ModRouting {
             id,
             source_id,
@@ -1026,14 +1051,44 @@ mod tests {
             enabled: true,
         };
         let mut note = lfo(4, 1, 2.0);
-        let common::model::ModSourceKind::Lfo(c) = &mut note.kind else { panic!("LFO") };
-        c.retrigger = common::model::RetriggerMode::Note;
-        // LFO 1 はノート起点の LFO 4 が動かすので音に依る。LFO 2 は LFO 3 が動かすので位相表に載る。
-        let song = Song {
+        retrigger(&mut note, common::model::RetriggerMode::Note);
+        Song {
             tracks: vec![Track { id: 1, mod_routings: vec![rate_of(1, 4, 1), rate_of(2, 3, 2)], ..Default::default() }],
             mod_sources: vec![lfo(1, 1, 2.0), lfo(2, 1, 1.0), lfo(3, 1, 0.7), note],
             ..Default::default()
-        };
+        }
+    }
+
+    fn retrigger(source: &mut common::model::ModSource, mode: common::model::RetriggerMode) {
+        let common::model::ModSourceKind::Lfo(c) = &mut source.kind else { panic!("LFO") };
+        c.retrigger = mode;
+    }
+
+    /// `at` から `frames` ずつ、続きの刻みを評価しながら `ids` のソースの値を並べる。`before` は各 buffer の前に呼ぶ。
+    fn run_on(
+        r: &mut ModTickRunner,
+        song: &Song,
+        blocks: std::ops::Range<u64>,
+        frames: u32,
+        mut before: impl FnMut(&mut ModTickRunner, u64),
+    ) -> Vec<f32> {
+        let index = SongIndex::build(song);
+        let mut out = Vec::new();
+        for at in blocks.map(|b| b * u64::from(frames)) {
+            before(r, at);
+            if r.mark_at(at, SR).is_none() {
+                r.locate(song, &index, at, at as f64 / f64::from(SR) * 2.0, SR);
+            }
+            r.run_buffer(song, &index, &RowSourceTable::default(), at, frames, SR, TickInputs::default());
+            out.extend([1, 2].iter().flat_map(|&id| (0..frames).map(move |f| (id, f))).map(|(id, f)| r.plane().scalar_at_frame(id, f)));
+        }
+        out
+    }
+
+    /// 再生中に位相表だけが届いても、音に依る LFO は跳ばず、続きから進む。
+    #[test]
+    fn 位相表が届いても音に依るlfoは跳ばない() {
+        let song = note_driven_song();
         let index = SongIndex::build(&song);
         let want = walk(&song, &[700; 80]);
         let mut r = runner(&song, &index);
@@ -1043,6 +1098,51 @@ mod tests {
         r.set_table(table);
         got.extend(play(&mut r, &song, &index, 35_000, &[700; 30]));
         assert_same(&want, &got);
+    }
+
+    /// 再生中に無関係のモジュレーターを足しても (評価順の番号がずれる)、ほかの LFO は続きから進む。何度差し替えても進み過ぎない。
+    #[test]
+    fn 計画を差し替えてもほかのlfoは跳ばない() {
+        let song = note_driven_song();
+        let index = SongIndex::build(&song);
+        let mut added = song.clone();
+        added.mod_sources.insert(0, lfo(5, 1, 3.0));
+        let plans = [plan_of(&song, 3), plan_of(&added, 2)];
+        assert_ne!(plans[0].slot_of(1), plans[1].slot_of(1), "前提: 番号がずれる");
+        for frames in [700, 960] {
+            let want = run_on(&mut runner(&song, &index), &song, 0..80, frames, |_, _| {});
+            // 1 回だけ (足した)、毎 buffer (足す・外すの繰り返し)。表は前の計画のまま。
+            for swaps in [40..41, 40..80] {
+                let mut r = runner(&song, &index);
+                let got = run_on(&mut r, &added, 0..80, frames, |r, at| {
+                    let block = at / u64::from(frames);
+                    if swaps.contains(&block) {
+                        let plan = Arc::clone(&plans[(block as usize + 1) % 2]);
+                        r.install(ModPlanDelivery::new(plan), at);
+                    }
+                });
+                assert_same(&want, &got);
+            }
+        }
+    }
+
+    /// 起点を変えたソースは、引き継がずにその起点から始まる。
+    #[test]
+    fn 起点を変えたlfoは新しい起点から始まる() {
+        let song = note_driven_song();
+        let mut moved = song.clone();
+        retrigger(&mut moved.mod_sources[0], common::model::RetriggerMode::FromBeat { anchor_beat: 0.3 });
+        let run = |swap: bool| {
+            let mut r = runner(&song, &SongIndex::build(&song));
+            run_on(&mut r, &song, 0..40, 960, |_, _| {});
+            r.install(ModPlanDelivery::new(plan_of(&moved, 2)), 38_400);
+            if !swap {
+                r.request_locate();
+            }
+            let frames = 960;
+            run_on(&mut r, &moved, 40..41, frames, |_, _| {})[..frames as usize].to_vec()
+        };
+        assert_same(&run(false), &run(true));
     }
 
     /// 前の計画の位相表が残っていても、位相表に載る LFO が無い計画のシークには使わない。
@@ -1074,10 +1174,22 @@ mod tests {
         song.bpm = 60.0;
         let index = SongIndex::build(&song);
         let seek = |table: Option<Arc<ModPhaseTable>>| {
-            let mut r = runner(&song, &index);
+            let mut r = ModTickRunner::new();
+            r.install(ModPlanDelivery::new(plan_of(&song, 2)), 0);
             r.set_table(table);
             r.locate(&song, &index, 96_000, 2.0, SR);
             play(&mut r, &song, &index, 96_000, &[512])
+        };
+        assert_same(&seek(None), &seek(old));
+        // 位相表に載る LFO が残る計画でも、別の計画の表は使わない。
+        let mut song = note_driven_song();
+        let old = runner(&song, &SongIndex::build(&song)).table;
+        song.mod_sources.insert(0, lfo(5, 1, 3.0));
+        let seek = |table: Option<Arc<ModPhaseTable>>| {
+            let mut r = ModTickRunner::new();
+            r.install(ModPlanDelivery::new(plan_of(&song, 2)), 0);
+            r.set_table(table);
+            run_on(&mut r, &song, 100..101, 960, |_, _| {})
         };
         assert_same(&seek(None), &seek(old));
     }

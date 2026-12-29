@@ -894,7 +894,7 @@ fn render_loop(
             &common::mod_graph::PhaseInputs::of(&plan, song, sample_rate),
             length_secs,
         ));
-        let _ = mod_tick.install(crate::mod_plan_publish::ModPlanDelivery::new(std::sync::Arc::clone(&plan)));
+        let _ = mod_tick.install(crate::mod_plan_publish::ModPlanDelivery::new(std::sync::Arc::clone(&plan)), walk_start);
         mod_tick.set_table(Some(table));
     }
     // r.md #89: 列のキーは `ModSource::id`。**値を出す面そのものから取る** —
