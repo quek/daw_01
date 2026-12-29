@@ -255,10 +255,23 @@ pub enum ArrangementClipRef {
     Lane(AutomationClipKey),
 }
 
+impl ArrangementClipRef {
+    /// クリップが居る行。
+    #[must_use]
+    pub fn row(self) -> ArrangementRowKey {
+        match self {
+            Self::Track(k) => ArrangementRowKey::Track(k.track_id),
+            Self::Lane(k) => ArrangementRowKey::Lane(k.lane_key()),
+        }
+    }
+}
+
 /// アレンジのクリップをセルへ落とした 1 件。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ClipToCellDrop {
     pub from: ArrangementClipRef,
+    /// 運ぶ区間 (曲の拍)。
+    pub span: (f64, f64),
     pub to_row: ArrangementRowKey,
     pub to_scene_index: u32,
 }

@@ -155,7 +155,7 @@ impl Fixture {
         };
         let payload = daw_gui::clipboard::ClipboardPayload::LauncherCells(vec![cell(0), cell(1)]);
         let envelope = daw_gui::clipboard::ClipboardEnvelope::new((u64::MAX, 0), payload);
-        let mut p = Some(ProjectTransferPayload { envelope, grab_beat_offset: 0.0, grab_track_offset: 0, grab_scene_offset: 0, lane_steps: Vec::new() });
+        let mut p = Some(ProjectTransferPayload::new(envelope));
         let mut ghosts = 0;
         for released in [false, true] {
             let pointer = daw_ui_core::PointerFrame { pos: Some(pos), primary_pressed: !released, primary_just_released: released, ..Default::default() };

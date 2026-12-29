@@ -21,6 +21,7 @@ use common::model::{AutomationClipKey, ClipKey};
 use super::automation_clips::LaneScales;
 use crate::event_launcher::{LauncherCellKey, LauncherRow};
 use crate::state::{AppData, LauncherFocus};
+use super::launcher_carry::CarryInto;
 
 impl AppData {
     /// 選択中のセルを clipboard envelope (JSON) にする。
@@ -120,7 +121,7 @@ impl AppData {
         let placed: Vec<(LauncherRow, &LauncherCellCopy)> = cells
             .iter()
             .filter_map(|cc| Some((*rows.get(base_row + cc.row_offset as usize)?, cc)))
-            .filter(|(row, cc)| self.can_put_cell(matches!(cc.cell, LauncherCellPayload::Track(_)), *row))
+            .filter(|(row, cc)| self.can_put_copy(cc.is_lane(), *row, CarryInto::Cells))
             .collect();
         self.edit_song_checked(|song| {
             // 別プロジェクトからなら媒体を先に取り込む (content の source_id を張り替える)。

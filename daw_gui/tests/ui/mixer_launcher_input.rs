@@ -16,12 +16,12 @@ use daw_ui_renderer::Scene;
 
 use crate::mixer_launcher_visual::{H, HEAD_H, W, build_app_with_audio, strip_tops};
 
-struct Grid {
-    app: AppData,
+pub(crate) struct Grid {
+    pub(crate) app: AppData,
     audio: UnboundedReceiver<AudioCommand>,
     host: UiHost<AppData>,
     /// 1 本目のストリップの左端と、格子の上端。
-    origin: (f32, f32),
+    pub(crate) origin: (f32, f32),
     /// シーンの列の左端。
     scene_x: f32,
 }
@@ -46,7 +46,7 @@ fn host() -> UiHost<AppData> {
 }
 
 impl Grid {
-    fn open() -> Self {
+    pub(crate) fn open() -> Self {
         let (mut app, audio) = build_app_with_audio("dark");
         app.cur.view.look.mixer_launcher_open = true;
         let mut g = Self { app, audio, host: host(), origin: (0.0, 0.0), scene_x: 0.0 };
@@ -60,7 +60,7 @@ impl Grid {
         g
     }
 
-    fn frame(&mut self, pointer: PointerFrame) -> Scene {
+    pub(crate) fn frame(&mut self, pointer: PointerFrame) -> Scene {
         self.input(FrameInput { pointer, ..FrameInput::default() })
     }
 
@@ -72,7 +72,7 @@ impl Grid {
         self.input(FrameInput { pointer, keyboard: vec![key], ..FrameInput::default() });
     }
 
-    fn input(&mut self, input: FrameInput) -> Scene {
+    pub(crate) fn input(&mut self, input: FrameInput) -> Scene {
         let mut scene = Scene::new();
         let screen = PhysicalSize { width: W, height: H };
         self.host.frame(&mut self.app, &mut scene, screen, input, |app, ui| {
@@ -94,7 +94,7 @@ impl Grid {
         self.origin.1 + grid_h + BUTTON_ROW_H * 0.5
     }
 
-    fn press(&mut self, pos: (f32, f32), modifiers: Modifiers) {
+    pub(crate) fn press(&mut self, pos: (f32, f32), modifiers: Modifiers) {
         self.frame(PointerFrame {
             pos: Some(pos),
             primary_just_pressed: true,
@@ -104,7 +104,7 @@ impl Grid {
         });
     }
 
-    fn release(&mut self, pos: (f32, f32)) {
+    pub(crate) fn release(&mut self, pos: (f32, f32)) {
         self.frame(PointerFrame { pos: Some(pos), primary_just_released: true, ..PointerFrame::default() });
     }
 
@@ -738,7 +738,7 @@ impl Grid {
         assert_eq!(self.app.cur.selection.selected_launcher_cells.len(), 2);
     }
 
-    fn hold(&mut self, pos: (f32, f32), modifiers: Modifiers) -> Scene {
+    pub(crate) fn hold(&mut self, pos: (f32, f32), modifiers: Modifiers) -> Scene {
         self.frame(PointerFrame { pos: Some(pos), primary_pressed: true, modifiers, ..PointerFrame::default() })
     }
 
@@ -1205,7 +1205,7 @@ fn 別のタブから運んで格子に落とす() {
     let payload = |json: &str| {
         let mut envelope = daw_gui::clipboard::ClipboardEnvelope::from_json(json).expect("写し");
         envelope.source_project_id = u64::MAX;
-        ProjectTransferPayload { envelope, grab_beat_offset: 0.0, grab_track_offset: 0, grab_scene_offset: 0, lane_steps: Vec::new() }
+        ProjectTransferPayload::new(envelope)
     };
     let mut g = Grid::open();
     g.select_both();
@@ -1269,7 +1269,7 @@ fn 別のタブの複数トラックのセルを落とす() {
             To::Band => ((grid.x + 40.0, y), [(1, 0, "Bright"), (2, 1, "Dark")]),
             To::PastLast => ((g.scene_x - 100.0, g.at(0, 2, 0.0).1), [(5, 2, "Bright"), (6, 3, "Dark")]),
         };
-        let payload = ProjectTransferPayload { envelope, grab_beat_offset: 0.0, grab_track_offset: 0, grab_scene_offset: 0, lane_steps: Vec::new() };
+        let payload = ProjectTransferPayload::new(envelope);
         let scene = g.hold_payload(PROJECT_XFER_DRAG_KIND, payload, pos);
         assert_eq!(independent_ghosts(&g, &scene), 2);
         g.release(pos);

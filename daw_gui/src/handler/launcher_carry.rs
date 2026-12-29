@@ -14,36 +14,57 @@ pub(crate) enum CarryInto {
     Arranger,
 }
 
-/// まとめて運ぶもの 1 つの行を、掴んだものの行から見た位置。トラックの差とレーンの順番を別々に数える — 並んだ行の差で
+/// まとめて運ぶもの 1 つの行を、掴んだものの行から見た位置。持ち主のトラックとレーンの順番を別々に数える — 並んだ行の差で
 /// 数えると、レーンを開いているかどうかで隣のものが別のトラックに当たる。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct CarriedRow {
-    /// 持ち主のトラックの差。
-    pub track: i64,
+pub struct CarriedRow {
+    owner: OwnerStep,
     /// レーンの行のものなら、持ち主のレーンの中での順番。
-    pub lane: Option<LaneStep>,
+    lane: Option<LaneStep>,
+}
+
+/// 運ぶものの持ち主。マスターはほかのトラックと並ばない (並ぶ場所が面で違い、レーンだけが出ることもある) ので、トラックの差に
+/// 数えない。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OwnerStep {
+    /// 掴んだものと同じ → 指した行の持ち主。
+    Same,
+    /// 掴んだもののトラックとの差 → 指した行のトラックとの差。
+    By(i64),
+    /// 掴んだのがマスターのレーンのときの、上から何本目かのトラック → マスターのレーンを指したときだけ、その場所。
+    Nth(i64),
+    /// マスターを、ほかのトラックのものを掴んで運ぶ → トラックを指したときだけ、マスターのまま。
+    Master,
 }
 
 /// 運ぶレーンの順番。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LaneStep {
-    /// 掴んだのがトラックの行: 上から何本目か。
+enum LaneStep {
+    /// 上から何本目か。
     Nth(i64),
-    /// 掴んだのがレーンの行: そのレーンの順番との差。
+    /// 掴んだレーンの順番との差 (指した行もレーンのときだけ行き先が決まる)。
     By(i64),
-    /// 掴んだレーンと同じ持ち主: 指したレーンの持ち主の中で、順番の差。
-    Beside(i64),
-    /// マスターのレーンを、ほかのトラックのものを掴んで運ぶ: 上から何本目か (持ち主は動かない)。
-    Master(i64),
 }
 
-/// `rows` に並ぶ持ち主のトラックと、その中での `track` の位置。マスターは数えない (最初のトラックと同じ位置) — 並ぶ場所が
-/// 面で違い、レーンだけが出ることもある。
-fn owner_at(rows: &[LauncherRow], track: u32) -> Option<(Vec<u32>, i64)> {
+/// 掴んだもの。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Grabbed {
+    /// この曲の、その行のもの。
+    Row(LauncherRow),
+    /// 別のタブから運んだ写し (`lane` = レーンのもの)。
+    Copy { lane: bool },
+}
+
+/// `rows` に並ぶトラックの中での `track` の位置。
+fn owner_at(rows: &[LauncherRow], track: u32) -> Option<i64> {
+    owners(rows).iter().position(|id| *id == track).map(|i| i as i64)
+}
+
+/// `rows` に並ぶトラック (マスターは数えない)。
+fn owners(rows: &[LauncherRow]) -> Vec<u32> {
     let mut owners: Vec<u32> = rows.iter().map(|r| r.track_id()).filter(|id| *id != MASTER_TRACK_ID).collect();
     owners.dedup();
-    let at = if track == MASTER_TRACK_ID { 0 } else { owners.iter().position(|id| *id == track)? };
-    Some((owners, at as i64))
+    owners
 }
 
 /// `track` のレーンの行と、その中での `lane` の位置。
@@ -56,37 +77,68 @@ impl CarriedRow {
     /// 面の行の並び `rows` で、`grabbed` を掴んだときの `row`。
     #[must_use]
     pub(crate) fn of(rows: &[LauncherRow], grabbed: LauncherRow, row: LauncherRow) -> Option<Self> {
-        let (owners, from) = owner_at(rows, grabbed.track_id())?;
-        let same_owner = row.track_id() == grabbed.track_id();
-        let master = row.track_id() == MASTER_TRACK_ID;
-        let track = match owners.iter().position(|id| *id == row.track_id()) {
-            Some(at) => at as i64 - from,
-            None if master => 0,
-            None => return None,
+        let (from, own) = (grabbed.track_id(), row.track_id());
+        let owner = if own == from {
+            OwnerStep::Same
+        } else if own == MASTER_TRACK_ID {
+            OwnerStep::Master
+        } else if from == MASTER_TRACK_ID {
+            OwnerStep::Nth(owner_at(rows, own)?)
+        } else {
+            OwnerStep::By(owner_at(rows, own)? - owner_at(rows, from)?)
         };
         let lane = match (row.lane_key(), grabbed.lane_key()) {
             (None, _) => None,
-            (Some(_), Some(_)) if same_owner => Some(LaneStep::Beside(lane_index(rows, row)? - lane_index(rows, grabbed)?)),
-            (Some(_), _) if master && !same_owner => Some(LaneStep::Master(lane_index(rows, row)?)),
-            (Some(_), None) => Some(LaneStep::Nth(lane_index(rows, row)?)),
-            (Some(_), Some(_)) => Some(LaneStep::By(lane_index(rows, row)? - lane_index(rows, grabbed)?)),
+            (Some(_), Some(_)) if owner != OwnerStep::Master => Some(LaneStep::By(lane_index(rows, row)? - lane_index(rows, grabbed)?)),
+            (Some(_), _) => Some(LaneStep::Nth(lane_index(rows, row)?)),
         };
-        Some(Self { track, lane })
+        Some(Self { owner, lane })
     }
 
-    /// 掴んだものが `target` の行へ行くときの、これの行き先 (`rows` = 落とす面の行の並び)。
+    /// トラックのものを掴んだときの、`by` 本下のトラックのもの。
     #[must_use]
-    pub(crate) fn land(self, rows: &[LauncherRow], target: LauncherRow) -> Option<LauncherRow> {
-        let (owners, at) = owner_at(rows, target.track_id())?;
-        let owner = usize::try_from(at + self.track).ok().and_then(|i| owners.get(i)).copied();
-        // レーンを掴んだものは、レーンの上でだけ行き先が決まる。
-        let pointed = || target.lane_key().and_then(|_| lane_index(rows, target));
-        let (owner, nth) = match self.lane {
-            None => return owner.map(LauncherRow::Track),
-            Some(LaneStep::Nth(n)) => (owner?, n),
-            Some(LaneStep::By(by)) => (owner?, pointed()? + by),
-            Some(LaneStep::Beside(by)) => (target.track_id(), pointed()? + by),
-            Some(LaneStep::Master(n)) => (MASTER_TRACK_ID, n),
+    pub(crate) fn track(by: i64) -> Self {
+        Self { owner: if by == 0 { OwnerStep::Same } else { OwnerStep::By(by) }, lane: None }
+    }
+
+    #[must_use]
+    pub(crate) fn is_lane(self) -> bool {
+        self.lane.is_some()
+    }
+}
+
+/// 掴んだものが指した行へ行くときの、一緒に運ぶものの行き先を解くもの。**指した行に掴んだものを置けなければ作れない**
+/// ([`AppData::aim_carry`]) — 残りだけを置くと、指した所と違うトラックに入って上書きする。
+#[derive(Clone, Debug)]
+pub(crate) struct CarryAim {
+    /// 落とす面の行の並び。
+    rows: Vec<LauncherRow>,
+    target: LauncherRow,
+}
+
+impl CarryAim {
+    /// 同じ並びの中を、`grabbed` を掴んで運ぶときの `row` の行き先。
+    #[must_use]
+    pub(crate) fn land_row(&self, grabbed: LauncherRow, row: LauncherRow) -> Option<LauncherRow> {
+        self.land(CarriedRow::of(&self.rows, grabbed, row)?)
+    }
+
+    #[must_use]
+    pub(crate) fn land(&self, carried: CarriedRow) -> Option<LauncherRow> {
+        let Self { rows, target } = self;
+        let pointed = target.track_id();
+        let nth_owner = |n: i64| owners(rows).get(usize::try_from(n).ok()?).copied();
+        let owner = match carried.owner {
+            OwnerStep::Same => pointed,
+            OwnerStep::By(by) => nth_owner(owner_at(rows, pointed)? + by)?,
+            OwnerStep::Nth(n) if pointed == MASTER_TRACK_ID => nth_owner(n)?,
+            OwnerStep::Master if pointed != MASTER_TRACK_ID => MASTER_TRACK_ID,
+            OwnerStep::Nth(_) | OwnerStep::Master => return None,
+        };
+        let nth = match carried.lane {
+            None => return (owner != MASTER_TRACK_ID).then_some(LauncherRow::Track(owner)),
+            Some(LaneStep::Nth(n)) => n,
+            Some(LaneStep::By(by)) => lane_index(rows, *target)? + by,
         };
         let mut lanes = rows.iter().filter(|r| r.lane_key().is_some() && r.track_id() == owner);
         lanes.nth(usize::try_from(nth).ok()?).copied()
@@ -101,22 +153,35 @@ fn row_accepts_clips(song: &Song, row: LauncherRow) -> bool {
     }
 }
 
+fn row_takes(song: &Song, row: LauncherRow, into: CarryInto) -> bool {
+    match into {
+        CarryInto::Cells => row_accepts_cells(song, row),
+        CarryInto::Arranger => row_accepts_clips(song, row),
+    }
+}
+
 impl AppData {
     /// 行 `from` のセルかクリップを、行 `to` の `into` へ運べるか。
     pub(crate) fn can_carry(&self, from: LauncherRow, to: LauncherRow, into: CarryInto) -> bool {
-        let song = self.cur.song_doc.song();
-        let takes = match into {
-            CarryInto::Cells => row_accepts_cells(song, to),
-            CarryInto::Arranger => row_accepts_clips(song, to),
-        };
-        takes && row_accepts(matches!(from, LauncherRow::Track(_)), to) && !self.lacks_scale_between(from, to)
+        row_takes(self.cur.song_doc.song(), to, into)
+            && row_accepts(matches!(from, LauncherRow::Track(_)), to)
+            && !self.lacks_scale_between(from, to)
     }
 
-    /// 写し (コピーしたもの、別のタブから運んだもの) のセルを、行 `to` に置けるか。`track_cell` = トラックの行のセル。
-    pub(crate) fn can_put_cell(&self, track_cell: bool, to: LauncherRow) -> bool {
-        row_accepts_cells(self.cur.song_doc.song(), to)
-            && row_accepts(track_cell, to)
+    /// 写し (コピーしたもの、別のタブから運んだもの) を、行 `to` の `into` に置けるか。`lane` = レーンのもの。
+    pub(crate) fn can_put_copy(&self, lane: bool, to: LauncherRow, into: CarryInto) -> bool {
+        row_takes(self.cur.song_doc.song(), to, into)
+            && row_accepts(!lane, to)
             && to.lane_key().is_none_or(|lane| self.lane_scale(lane).is_some())
+    }
+
+    /// 掴んだものを行 `target` へ運ぶ ([`CarryAim`])。`rows` = 落とす面の行の並び。
+    pub(crate) fn aim_carry(&self, rows: Vec<LauncherRow>, grabbed: Grabbed, target: LauncherRow, into: CarryInto) -> Option<CarryAim> {
+        let takes = match grabbed {
+            Grabbed::Row(from) => self.can_carry(from, target, into),
+            Grabbed::Copy { lane } => self.can_put_copy(lane, target, into),
+        };
+        takes.then_some(CarryAim { rows, target })
     }
 
     /// 値の範囲の分からないレーン (読み込めていないプラグイン) との間なので運べないか。
@@ -190,7 +255,8 @@ mod tests {
     }
 
     /// 隣のトラックのものは隣へ、レーンのものは対応するトラックの同じ順番のレーンへ行く。相手に無いレーンの分は、別の
-    /// トラックやマスターのレーンに入らない。マスターのレーンは面で並ぶ場所が違っても、トラックの差に数えない。
+    /// トラックやマスターのレーンに入らない。マスターとほかのトラックの間を移るときは、掴んだものと同じ持ち主の分だけが動く
+    /// (残りの行き先は決まらない)。マスターのレーンは面で並ぶ場所が違っても、トラックの差に数えない。
     #[test]
     fn carried_rows_follow_their_owners() {
         const M: u32 = MASTER_TRACK_ID;
@@ -206,15 +272,18 @@ mod tests {
             (lane(2, 1), lane(1, 1), lane(2, 1), Some(lane(1, 1))),
             (lane(1, 2), track(2), lane(2, 1), Some(track(3))),
             (lane(M, 1), track(1), lane(M, 1), Some(track(1))),
-            (lane(M, 1), track(1), lane(1, 1), Some(track(1))),
-            (lane(M, 1), track(2), lane(1, 1), Some(track(2))),
+            (lane(M, 1), track(1), lane(1, 1), None),
+            (lane(1, 1), track(1), lane(M, 1), None),
+            (lane(1, 1), track(2), lane(M, 1), None),
+            (lane(1, 1), lane(M, 1), lane(M, 1), None),
             (lane(M, 1), lane(M, 1), lane(1, 2), Some(lane(1, 2))),
             (track(2), lane(M, 1), track(1), Some(lane(M, 1))),
         ] {
             for from in [&band[..], &mixer] {
                 for to in [&band[..], &mixer] {
                     let carried = CarriedRow::of(from, grabbed, row).expect("運ぶ面にある行");
-                    assert_eq!(carried.land(to, target), want, "{grabbed:?} {row:?} → {target:?}");
+                    let aim = CarryAim { rows: to.to_vec(), target };
+                    assert_eq!(aim.land(carried), want, "{grabbed:?} {row:?} → {target:?}");
                 }
             }
         }

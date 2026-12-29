@@ -12,7 +12,8 @@ use daw_ui_platform::Modifiers;
 use super::clip_carry::ClipCarry;
 use super::*;
 use super::build::arrangement_row_key;
-use crate::handler::launcher_carry::{CarriedRow, CarryInto, settle};
+use crate::event_launcher::LauncherRow;
+use crate::handler::launcher_carry::{CarryAim, CarryInto, Grabbed, settle};
 use crate::view::launcher_bridge::row_of;
 
 /// 掴んでいるポインタ (セルとシーンの見出しに共通)。
@@ -297,10 +298,32 @@ impl<T> Default for Landing<T> {
 
 impl<T> Landing<T> {
     /// 行 `from` のものを `to` へ運べるか。運べない理由を覚える。
-    pub(super) fn accepts(&mut self, app: &AppData, from: ArrangementRowKey, to: ArrangementRowKey, into: CarryInto) -> bool {
-        let (from, to) = (row_of(from), row_of(to));
+    fn accepts(&mut self, app: &AppData, from: LauncherRow, to: LauncherRow, into: CarryInto) -> bool {
         self.unknown_scale |= app.lacks_scale_between(from, to);
         app.can_carry(from, to, into)
+    }
+
+    /// `grabbed` を掴んで `target` の行へ運ぶ。面は `rows` = 自分の行の並びだけを渡す。`None` = 掴んだもの自身を置けないので、
+    /// 何も運ばない。
+    pub(super) fn aim(
+        &mut self,
+        app: &AppData,
+        rows: &[ArrangementRowKey],
+        (grabbed, target): (ArrangementRowKey, ArrangementRowKey),
+        into: CarryInto,
+    ) -> Option<Aim> {
+        let (grabbed, target) = (row_of(grabbed), row_of(target));
+        self.unknown_scale |= app.lacks_scale_between(grabbed, target);
+        let rows = rows.iter().map(|r| row_of(*r)).collect();
+        let carry = app.aim_carry(rows, Grabbed::Row(grabbed), target, into)?;
+        Some(Aim { grabbed, carry, into })
+    }
+
+    /// 一緒に運ぶ `row` のものの行き先。
+    pub(super) fn row(&mut self, app: &AppData, aim: &Aim, row: ArrangementRowKey) -> Option<ArrangementRowKey> {
+        let row = row_of(row);
+        let to = aim.carry.land_row(aim.grabbed, row)?;
+        self.accepts(app, row, to, aim.into).then(|| arrangement_row_key(to))
     }
 
     /// 離したフレームに呼ぶ: 運べない分があれば、理由を知らせる。
@@ -311,16 +334,11 @@ impl<T> Landing<T> {
     }
 }
 
-/// `grabbed` を掴んで `target` の行へ運ぶときの、一緒に運ぶ `row` の行き先 ([`CarriedRow`])。
-#[must_use]
-pub(super) fn carried_to(
-    rows: &[ArrangementRowKey],
-    grabbed: ArrangementRowKey,
-    row: ArrangementRowKey,
-    target: ArrangementRowKey,
-) -> Option<ArrangementRowKey> {
-    let rows: Vec<_> = rows.iter().map(|r| row_of(*r)).collect();
-    CarriedRow::of(&rows, row_of(grabbed), row_of(row))?.land(&rows, row_of(target)).map(arrangement_row_key)
+/// 掴んだものと指した行 ([`Landing::aim`])。
+pub(super) struct Aim {
+    grabbed: LauncherRow,
+    carry: CarryAim,
+    into: CarryInto,
 }
 
 /// 格子のセル `target` の上で離したときの着地先。面は `rows` = 自分の行の並びだけを渡す。
@@ -336,15 +354,14 @@ pub(crate) fn plan_moves(
     target: (ArrangementRowKey, u32),
 ) -> Landing<LauncherCellMove> {
     let mut out = Landing::default();
-    if !out.accepts(app, cd.primary.row, target.0, CarryInto::Cells) {
+    let Some(aim) = out.aim(app, rows, (cd.primary.row, target.0), CarryInto::Cells) else {
         return out;
-    }
+    };
     let first = cd.cells.iter().map(|c| i64::from(c.scene_index)).min().unwrap_or(0);
     let shift = (i64::from(target.1) - i64::from(cd.primary.scene_index)).max(-first);
     let mut land = |cell: &LauncherCellKey| {
-        let to_row = carried_to(rows, cd.primary.row, cell.row, target.0)?;
-        let to_scene_index = u32::try_from(i64::from(cell.scene_index) + shift).ok()?;
-        out.accepts(app, cell.row, to_row, CarryInto::Cells).then_some((to_row, to_scene_index))
+        let to_row = out.row(app, &aim, cell.row)?;
+        Some((to_row, u32::try_from(i64::from(cell.scene_index) + shift).ok()?))
     };
     let slots: Vec<_> = cd.cells.iter().map(|c| ((c.row, c.scene_index), land(c))).collect();
     let lands = settle(&slots);

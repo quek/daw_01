@@ -15,7 +15,6 @@ use super::parts::push_rounded;
 use super::*;
 use crate::app_types::ProjectTransferPayload;
 use crate::clipboard::{ClipboardPayload, LauncherCellCopy};
-use crate::event_launcher::LauncherRow;
 use crate::view::launcher_bridge::row_of;
 use crate::view::session_drop::{self, CellPoint, CellSlot};
 
@@ -58,7 +57,7 @@ fn target_slots(app: &AppData, f: &ArrangementFrame<'_>, pos: (f32, f32), p: &Pr
     let Some((row, scene_index)) = super::xfer_slot_at(f, pos) else {
         return Vec::new();
     };
-    let rows: Vec<LauncherRow> = f.rows.iter().map(|r| row_of(r.key)).collect();
+    let rows = app.launcher_rows_in(LauncherPane::Band);
     let at = CellPoint { row: row.map(row_of), scene_index, gap: None };
     session_drop::transfer_slots(app, &rows, at, p, cells).into_iter().flatten().collect()
 }

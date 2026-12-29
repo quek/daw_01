@@ -69,7 +69,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // 6. heavy 描画 → release commit → track header 描画 (この 3 つの順が z 順)。
     render::dispatch(ui, app, &f, &overlays, &response);
     launcher::release::take_clip_drop(app, ui, &f, &mut released, &mut response);
-    release::commit_releases(ui, &f, &mut response, released);
+    release::commit_releases(app, ui, &f, &mut response, released);
     let clicks = header::draw_rows(ui, &f, &live, &mut response);
     header::commit_clicks(ui, &f, clicks, &mut response);
     // 6a. r.md #157: コードの帯の見出しのボタン・Arranger 帯の見出しの表示トグル・箱をレーンへ

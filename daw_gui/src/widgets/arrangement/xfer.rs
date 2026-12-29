@@ -13,6 +13,7 @@
 use super::*;
 use crate::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
 use crate::event_tabs::TabEvent;
+use crate::handler::launcher_carry::CarriedRow;
 use crate::view::{push_event, tab_strip};
 
 /// `drag::advance` の前に呼ぶ。昇格したフレームは session が消えているので、以降の
@@ -38,7 +39,7 @@ pub(super) fn promote(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFr
         return;
     }
     let payload = match (clip_move, track_ids) {
-        (Some((anchor_mouse, keys, range)), _) => clip_payload(app, f, anchor_mouse, &keys, range),
+        (Some((anchor_mouse, keys, range, grabbed)), _) => clip_payload(app, f, anchor_mouse, &keys, range, grabbed),
         (None, Some(ids)) => track_payload(app, &ids),
         (None, None) => None,
     };
@@ -51,10 +52,12 @@ pub(super) fn promote(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFr
 }
 
 /// いま昇格できるドラッグ (クリップの Move / トラックの並べ替え)。ランチャーのセルは `launcher::carry_out`。
-type ClipMove = ((f32, f32), Vec<ClipKey>, Option<(f64, f64)>);
+type ClipMove = ((f32, f32), Vec<ClipKey>, Option<(f64, f64)>, u32);
 fn promotable(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> (Option<ClipMove>, Option<Vec<u32>>) {
     let st: &mut ArrangementState = ui.widget_state(f.wid);
-    let clip_move = st.clip_drag.as_ref().filter(|d| d.kind == ClipDragKind::Move).map(|d| {
+    // オートメーションのクリップは別のタブへ運べないので、それを掴んだドラッグは (範囲ごとでも) 持ち出さない。
+    let on_track = |d: &&ClipDragSession| matches!(d.grabbed, ArrangementClipRef::Track(_));
+    let clip_move = st.clip_drag.as_ref().filter(|d| d.kind == ClipDragKind::Move).filter(on_track).map(|d| {
         (
             d.anchor_mouse,
             d.anchors.iter().map(|a| a.key).collect::<Vec<_>>(),
@@ -62,18 +65,20 @@ fn promotable(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> (Option<Cli
             // クリップ丸ごとを運ぶ (範囲が別の場所に残っているだけの状態で範囲側を
             // 運ぶと、掴んだクリップが 1 つも運ばれない)。
             d.range_move(),
+            d.grabbed_track(),
         )
     });
     (clip_move, st.track_reorder.as_ref().map(|t| t.source_track_ids.clone()))
 }
 
-/// 運んでいるクリップ群を envelope に写す。`grab_*_offset` は「掴んだ点 − 先頭クリップ」。
+/// 運んでいるクリップ群を envelope に写す。`grabbed` = 掴んだクリップが居るトラック。
 fn clip_payload(
     app: &AppData,
     f: &ArrangementFrame<'_>,
     anchor_mouse: (f32, f32),
     keys: &[ClipKey],
     range_move: Option<(f64, f64)>,
+    grabbed: u32,
 ) -> Option<ProjectTransferPayload> {
     let mut refs: Vec<ClipKey> = keys.to_vec();
     refs.sort_by_key(|k| (k.track_id, k.clip_id));
@@ -102,43 +107,27 @@ fn clip_payload(
     // 見えない行 (畳んだグループの子など) のクリップは **捨てる** — 着地側も置けない
     // 行の品目を捨てるので向きを揃える。`?` で中断すると、選択に畳んだ行のクリップが
     // 1 個混ざっているだけで**ドラッグそのものが無反応**になる。
-    let base_visible = {
-        let crate::clipboard::ClipboardPayload::Clips(clips) = &mut envelope.payload else {
-            return None;
-        };
-        let mut kept: Vec<(crate::clipboard::ClipCopy, usize)> = Vec::with_capacity(clips.len());
-        for cc in clips.iter() {
-            let Ok(song_idx) = usize::try_from(min_track as i64 + cc.track_offset) else {
-                continue;
-            };
-            if let Some(visible) = visible_of(song_idx) {
-                kept.push((cc.clone(), visible));
-            }
-        }
-        let base = kept.iter().map(|(_, v)| *v).min()?;
-        *clips = kept
-            .into_iter()
-            .map(|(mut cc, v)| {
-                cc.track_offset = v as i64 - base as i64;
-                cc
-            })
-            .collect();
-        base
+    let crate::clipboard::ClipboardPayload::Clips(clips) = &mut envelope.payload else {
+        return None;
     };
+    let mut rows: Vec<usize> = Vec::with_capacity(clips.len());
+    clips.retain(|cc| {
+        let row = usize::try_from(min_track as i64 + cc.track_offset).ok().and_then(visible_of);
+        rows.extend(row);
+        row.is_some()
+    });
+    let top = rows.iter().copied().min()?;
+    for (cc, row) in clips.iter_mut().zip(&rows) {
+        cc.track_offset = (row - top) as i64;
+    }
+    let grabbed = f.visible_tracks.iter().position(|t| t.id == grabbed)?;
+    let carried = rows.iter().map(|row| CarriedRow::track(*row as i64 - grabbed as i64)).collect();
     // 落とし先では常に独立コピー (§5.6)。**元タブへ戻して落としても独立コピー** —
     // 一致する id を載せたままだと、同じタブへ戻したときだけリンクした写しになり、
     // 「運んだ先で元を編集したら中身が変わった」が起きる (track / cell と同じ扱い)。
     envelope.source_project_id = 0;
     let grab_beat = px_to_beat(anchor_mouse.0, f.lanes.x, f.lanes.w, f.view);
-    let grab_visible =
-        track_index_from_y(anchor_mouse.1, f.lanes.y, &f.tops).unwrap_or(base_visible);
-    Some(ProjectTransferPayload {
-        envelope,
-        grab_beat_offset: (grab_beat - base_beat).max(0.0),
-        grab_track_offset: grab_visible.saturating_sub(base_visible),
-        grab_scene_offset: 0,
-        lane_steps: Vec::new(),
-    })
+    Some(ProjectTransferPayload { envelope, grab_beat_offset: (grab_beat - base_beat).max(0.0), grab_scene_offset: 0, grabbed_lane: false, carried })
 }
 
 /// 運んでいるトラック群を envelope に写す (plugin state は Song に保存済みのもの)。
@@ -151,7 +140,7 @@ fn track_payload(app: &AppData, ids: &[u32]) -> Option<ProjectTransferPayload> {
     // 落とし先では常に独立コピー (§5.6): 元 project と一致しない id (0) を載せる。
     let mut envelope = app.envelope_with_media(crate::clipboard::ClipboardPayload::Tracks(copy));
     envelope.source_project_id = 0;
-    Some(ProjectTransferPayload { envelope, grab_beat_offset: 0.0, grab_track_offset: 0, grab_scene_offset: 0, lane_steps: Vec::new() })
+    Some(ProjectTransferPayload::new(envelope))
 }
 
 // r.md #141: クリップの Move ドラッグ (アレンジ) / セルのドラッグ (セッションビュー) を OS のファイルドラッグにして、

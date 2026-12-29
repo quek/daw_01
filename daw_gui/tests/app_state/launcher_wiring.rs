@@ -998,7 +998,7 @@ fn テキストのセルは選ばれて_1_回の取り消しで列ごと戻る()
     let clip_id = app.cur.song_doc.song().tracks[0].clips[0].id;
     let from = ArrangementClipRef::Track(common::model::ClipKey { track_id: 1, clip_id });
     let mode = LauncherDropMode::CopyIndependent;
-    let drops = vec![ClipToCellDrop { from, to_row: row, to_scene_index: 0 }];
+    let drops = vec![ClipToCellDrop { from, span: (0.0, 4.0), to_row: row, to_scene_index: 0 }];
     app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells { drops, mode }));
     let from = cell_at(&app, 1, 0).expect("セルに写る");
     let drops = vec![CellToArrangerDrop { from, to_row: row, to_start_beat: 8.0 }];
@@ -1638,6 +1638,7 @@ fn クリップをセルへ運ぶとオートメーションが追従する() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells {
         drops: vec![ClipToCellDrop {
             from: ArrangementClipRef::Track(ClipKey { track_id: 1, clip_id: 1 }),
+            span: (8.0, 12.0),
             to_row: LauncherRow::Track(1),
             to_scene_index: 0,
         }],
@@ -1733,6 +1734,7 @@ fn 追従_off_ならオートメーションはセルへ運ばない() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells {
         drops: vec![ClipToCellDrop {
             from: ArrangementClipRef::Track(ClipKey { track_id: 1, clip_id: 1 }),
+            span: (8.0, 12.0),
             to_row: LauncherRow::Track(1),
             to_scene_index: 0,
         }],
@@ -1777,6 +1779,7 @@ fn オートメーションクリップをレーン行のセルへ落とせる()
     app.handle_event(AppEvent::Launcher(LauncherEvent::DropClipsToCells {
         drops: vec![ClipToCellDrop {
             from: ArrangementClipRef::Lane(AutomationClipKey { track: 1, lane: 1, clip: 5 }),
+            span: (8.0, 12.0),
             to_row: LauncherRow::Lane(lane_key),
             to_scene_index: 0,
         }],

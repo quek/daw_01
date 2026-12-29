@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::handler::launcher_carry::CarryInto;
-use super::carry::{Landing, carried_to};
+use super::carry::Landing;
 use super::clip_carry::ClipCarry;
 
 /// `run.rs` の最後の方で呼ぶ。press が積んだ意図の回収も含めてここが唯一の出口。
@@ -139,14 +139,15 @@ fn plan_arranger_drops(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSes
     let Some(target) = arrangement_row_at_y(f, my) else {
         return out;
     };
-    let rows = row_keys(f);
+    let Some(aim) = out.aim(app, &row_keys(f), (cd.primary.row, target), CarryInto::Arranger) else {
+        return out;
+    };
     let start = arranger_drop_beat(f, mx, cd.grip.modifiers().alt);
     let mut cells: Vec<LauncherCellKey> = cd.cells.clone();
     cells.sort_by_key(|cell| cell.scene_index);
     let mut ends: Vec<(ArrangementRowKey, f64)> = Vec::new();
     for cell in cells {
-        let to = carried_to(&rows, cd.primary.row, cell.row, target);
-        let Some(to_row) = to.filter(|to| out.accepts(app, cell.row, *to, CarryInto::Arranger)) else {
+        let Some(to_row) = out.row(app, &aim, cell.row) else {
             continue;
         };
         let to_start_beat = ends.iter().rev().find(|(row, _)| *row == to_row).map_or(start, |(_, end)| *end);

@@ -1320,18 +1320,34 @@ pub const PROJECT_XFER_DRAG_KIND: &str = "daw_01.project_xfer";
 
 /// [`PROJECT_XFER_DRAG_KIND`] の中身。`envelope` は copy と同じ [`crate::clipboard::ClipboardEnvelope`]
 /// (`Clips` / `Tracks`) を **メモリ上でそのまま** 持つ (serialize しないので clipboard の
-/// サイズ上限は掛からない)。`grab_*_offset` は掴んだ位置関係を落とし先で保つための差分
-/// (ポインタの拍 − 先頭クリップの拍 / ポインタのトラック − 先頭クリップのトラック)。
+/// サイズ上限は掛からない)。残りは、掴んだ位置関係を落とし先で保つための差分。
 #[derive(Debug, Clone)]
 pub struct ProjectTransferPayload {
     pub envelope: crate::clipboard::ClipboardEnvelope,
+    /// ポインタの拍 − 先頭クリップの拍。
     pub grab_beat_offset: f64,
-    pub grab_track_offset: usize,
     /// セルの群で、掴んだセルのシーン − 一番手前のシーン。
     pub grab_scene_offset: usize,
-    /// セルの群で、レーンのセルの順番 (envelope のセルと同じ並び。トラックのセルは `None`)。セルの `row_offset` は、持ち主の
-    /// トラックの差だけを運ぶ。
-    pub lane_steps: Vec<Option<crate::handler::launcher_carry::LaneStep>>,
+    /// 掴んだのがレーンのセルか。
+    pub(crate) grabbed_lane: bool,
+    /// クリップかセルの行を、掴んだものの行から見た位置 (envelope と同じ並び)。写しの `track_offset` / `row_offset` は、行の無い
+    /// 余白に作るトラックの並びにだけ使う。
+    pub(crate) carried: Vec<crate::handler::launcher_carry::CarriedRow>,
+}
+
+impl ProjectTransferPayload {
+    /// 一番上のトラックのものの頭を掴んだ形。
+    #[must_use]
+    pub fn new(envelope: crate::clipboard::ClipboardEnvelope) -> Self {
+        use crate::clipboard::ClipboardPayload as P;
+        use crate::handler::launcher_carry::CarriedRow;
+        let carried = match &envelope.payload {
+            P::Clips(clips) => clips.iter().map(|c| CarriedRow::track(c.track_offset)).collect(),
+            P::LauncherCells(cells) => cells.iter().map(|c| CarriedRow::track(c.row_offset)).collect(),
+            _ => Vec::new(),
+        };
+        Self { envelope, grab_beat_offset: 0.0, grab_scene_offset: 0, grabbed_lane: false, carried }
+    }
 }
 
 /// (talk) Text clip の読み上げスケール 1 項目 (`AppEvent::SetClipTalkParam`)。

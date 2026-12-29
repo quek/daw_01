@@ -363,6 +363,8 @@ impl AppData {
             if let Some(sel) = self.cur.selection.time.as_mut() {
                 sel.start_beat += delta;
                 sel.end_beat += delta;
+                // 動かさなかったトラックの行は、範囲からも外す (残すと、動かしていない所を次の操作が触る)。
+                sel.lanes.retain(|lane| !matches!(lane, LaneRef::Track(id) if track_map.iter().all(|(from, _)| from != id)));
                 for lane in &mut sel.lanes {
                     if let LaneRef::Track(id) = lane
                         && let Some(&(_, to)) = track_map.iter().find(|(from, _)| from == id)

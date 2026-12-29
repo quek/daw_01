@@ -34,6 +34,7 @@ fn section_edit(ev: SectionEvent) -> Edit<AppData> {
 /// **どちらに差し替えても現行と等価にならない**。
 /// `commit_releases` は毎フレーム呼ばれることを忘れないこと。
 pub(super) fn commit_releases(
+    app: &AppData,
     ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
     response: &mut ArrangementResponse,
@@ -42,7 +43,6 @@ pub(super) fn commit_releases(
     let pointer: PointerFrame = f.pointer;
     let view: ArrangementView = f.view;
     let style: &ArrangementStyle = f.style;
-    let master_row: Option<&ArrangementMasterRow> = f.master_row;
     let sections: &[SectionView] = f.sections;
     let visible_tracks: &[ArrangementTrack] = &f.visible_tracks;
     let press_tops: &[f32] = &f.tops;
@@ -88,7 +88,7 @@ pub(super) fn commit_releases(
         // 化けることがあるため信用しない。 `last_alt` は continuation frame で更新され release frame
         // では `allow_update = false` で保持されるので OS event 順序に依存しない。 overlay の snap
         // 判定とも同一値で確定し、 「release で grid に飛ぶ」 不整合が起きない。
-        if let Some(nd) = clip_drag_release {
+        if let Some(mut nd) = clip_drag_release {
             let release_alt = nd.last_alt;
             let (beat_delta, track_delta): (f64, i32) = {
                 let dx = nd.last_mouse.0 - nd.anchor_mouse.0;
@@ -106,6 +106,7 @@ pub(super) fn commit_releases(
                 (snapped, td)
             };
             let min_len = f.min_clip_len(release_alt);
+            nd.keep_landing(app, visible_tracks, (beat_delta, track_delta));
             match nd.kind {
                 // 動かすのは**常に範囲** (`docs/plan_range_selection.md` §6)。
                 // press 時に確定した `move_range` を、拍 delta とトラック写像で運ぶ。
@@ -114,7 +115,6 @@ pub(super) fn commit_releases(
                     ui,
                     &nd,
                     visible_tracks,
-                    master_row.is_some(),
                     beat_delta,
                     track_delta,
                 ),
@@ -578,21 +578,20 @@ pub(super) fn commit_releases(
 /// 行き先は **可視行の index** で解く。`docs/plan_project_tabs.md` §5.6:
 /// 最終行より下 (= 行の無い余白) に落ちた行は「新しいトラック」([`RowDest::NewTrack`]) で、
 /// id は編集の中で採ってから解決する (Ableton Live と同じ。ゴースト `drag_preview_geometry` も
-/// 同じ行に描く)。上端だけは master 行 (クリップを持てない) を避けて clamp する。
+/// 同じ行に描く)。置けない行に当たる分は、`ClipDragSession::keep_landing` が先に外している。
 fn commit_clip_move(
     ui: &mut Ui<'_, AppData>,
     nd: &ClipDragSession,
     visible_tracks: &[ArrangementTrack],
-    has_master_row: bool,
     beat_delta: f64,
     track_delta: i32,
 ) {
-    // master_row 有りなら visible_tracks[0] は synthetic master (id=MASTER_TRACK_ID)。
-    // clip drop 先から master を除外 (track_header drag / DoubleClickEmpty と同じ guard)。
-    let min_idx_i32 = i32::from(has_master_row);
     // 範囲が掛かっているトラック行の写像 `(移動元, 行き先の可視行 index)`。
     // `track_rows` は press 時に確定した範囲の全トラック行 (クリップの有無を問わない)。
     let visible_ids: Vec<u32> = visible_tracks.iter().map(|t| t.id).collect();
+    if nd.anchors.is_empty() && nd.automation_anchors.is_empty() {
+        return;
+    }
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     let n_visible = visible_ids.len() as i32;
     // **中身を運ぶ行だけ**が新しいトラックを要る。範囲に入っているだけの空の行まで
@@ -607,7 +606,7 @@ fn commit_clip_move(
     for &(from, t_idx) in &nd.track_rows {
         #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
         let press_i32 = t_idx as i32;
-        let new_idx = (press_i32 + track_delta).max(min_idx_i32);
+        let new_idx = press_i32 + track_delta;
         if carries(from) {
             new_tracks = new_tracks.max(new_idx - n_visible + 1);
         }

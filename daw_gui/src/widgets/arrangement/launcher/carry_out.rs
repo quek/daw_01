@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
-use crate::event_launcher::LauncherCellKey as CellKey;
+use crate::event_launcher::{LauncherCellKey as CellKey, LauncherRow};
 use crate::event_tabs::TabEvent;
 use crate::handler::launcher_carry::CarriedRow;
 use crate::view::launcher_bridge::row_of;
@@ -57,11 +57,15 @@ fn payload(app: &AppData, cd: &CellDragSession) -> Option<ProjectTransferPayload
     let min_all = cells.iter().filter_map(|c| all.iter().position(|r| *r == c.row())).min()?;
     let grabbed = row_of(cd.primary.row);
     let row_at = |offset: i64| all.get(usize::try_from(min_all as i64 + offset).ok()?).copied();
-    let carried: Vec<CarriedRow> =
-        copy.iter().map(|c| CarriedRow::of(&visible, grabbed, row_at(c.row_offset)?)).collect::<Option<_>>()?;
-    let top = carried.iter().map(|c| c.track).min()?;
-    for (c, at) in copy.iter_mut().zip(&carried) {
-        c.row_offset = at.track - top;
+    let rows: Vec<_> = copy.iter().map(|c| row_at(c.row_offset)).collect::<Option<_>>()?;
+    let carried = rows.iter().map(|row| CarriedRow::of(&visible, grabbed, *row)).collect::<Option<_>>()?;
+    // 行の無い余白では、トラックの並びの順に新しいトラックになる。
+    let mut owners: Vec<u32> = visible.iter().map(|r| r.track_id()).collect();
+    owners.dedup();
+    let owner = |row: &LauncherRow| owners.iter().position(|id| *id == row.track_id());
+    let top = rows.iter().filter_map(owner).min()?;
+    for (c, row) in copy.iter_mut().zip(&rows) {
+        c.row_offset = (owner(row)? - top) as i64;
     }
     let first_scene = cd.cells.iter().map(|c| c.scene_index).min()?;
     let mut envelope = app.envelope_with_media(crate::clipboard::ClipboardPayload::LauncherCells(copy));
@@ -70,9 +74,9 @@ fn payload(app: &AppData, cd: &CellDragSession) -> Option<ProjectTransferPayload
     Some(ProjectTransferPayload {
         envelope,
         grab_beat_offset: 0.0,
-        grab_track_offset: usize::try_from(-top).unwrap_or(0),
         grab_scene_offset: cd.primary.scene_index.saturating_sub(first_scene) as usize,
-        lane_steps: carried.iter().map(|c| c.lane).collect(),
+        grabbed_lane: grabbed.lane_key().is_some(),
+        carried,
     })
 }
 

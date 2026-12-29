@@ -113,7 +113,7 @@ pub(super) fn take(
         let is_move = matches!(nd.kind, ClipDragKind::Move);
         let demote = is_move && !nd.last_alt && dist < CLIP_CLICK_DRAG_SLOP_PX;
         if demote {
-            if let Some(key) = nd.origin_automation {
+            if let ArrangementClipRef::Lane(key) = nd.grabbed {
                 released.automation_short_click = Some((key, nd.last_shift, nd.last_ctrl));
             } else {
                 released.clip_short_click_pos =
@@ -383,7 +383,9 @@ pub(super) fn overlays(
             compute_clip_drag_beat_delta(nd, raw, &f.view.snap, f.zoom_x_px_per_beat);
         // track 方向は y→visible 行 index 解決の差 (per-track 行高 / lane 展開対応)。
         let track_delta = compute_clip_drag_track_delta(nd, &f.tops, f.view.track_row_h);
-        (nd.clone(), beat_delta, track_delta)
+        let mut nd = nd.clone();
+        nd.keep_landing(app, &f.visible_tracks, (beat_delta, track_delta));
+        (nd, beat_delta, track_delta)
     });
 
     // M14 Phase 63j (#024): overlay の preview range も `compute_loop_drag_endpoints` で

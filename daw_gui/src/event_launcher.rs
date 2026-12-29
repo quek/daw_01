@@ -253,8 +253,9 @@ impl ArrangementClipRef {
 /// アレンジのクリップを**セルへ**落とした 1 件。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipToCellDrop {
-    /// 掴んだアレンジのクリップ。
     pub from: ArrangementClipRef,
+    /// 運ぶ区間 (曲の拍)。クリップの一部だけなら、残りはアレンジに残る。
+    pub span: (f64, f64),
     pub to_row: LauncherRow,
     /// [`LauncherCellMove::to_scene_index`] と同じ理由で **表示順 index**。
     pub to_scene_index: usize,
