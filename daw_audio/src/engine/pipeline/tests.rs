@@ -415,7 +415,7 @@ fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
     let launch = &mut follow.tracks[0].session_clips[0];
     launch.clip.length_beats = 0.5;
     launch.launch.follow = FollowAction { enabled: true, a: FollowActionKind::PlayAgain, multiplier: 2, ..FollowAction::default() };
-    // 行き先の列が消えているフォローは、鳴り直しの所まで待って止まる。
+    // 行き先の列が消えているフォローは、待たずに止まる。
     let mut nowhere = follow.clone();
     nowhere.tracks[0].session_clips[0].launch.follow.a = FollowActionKind::Jump { scene_id: 99 };
     // (曲, 始める拍, 止まる拍。None = 止まらない)
@@ -424,7 +424,7 @@ fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
         ("曲末の手前から", with(cell, true), 1.5, None),
         ("ワンショット", with(cell, false), 2.5, Some(5)),
         ("フォローで鳴り直す", follow, 2.5, None),
-        ("行き先の無いフォロー", nowhere, 2.5, Some(5)),
+        ("行き先の無いフォロー", nowhere, 2.5, Some(4)),
         ("止めた行だけ", with(RowPlayback::LauncherStopped, true), 2.5, Some(2)),
         ("アレンジだけ", with(RowPlayback::Arranger, true), 2.5, Some(2)),
         ("アレンジだけ、手前から", with(RowPlayback::Arranger, true), 1.5, Some(2)),

@@ -20,8 +20,6 @@ pub(super) struct SceneRun {
     /// `at` を導いたときの列の設定。`Song` 側で変わったら走行中でも張り直す
     /// ([`LauncherRuntime::resync_scene_follow`]、行の `armed_follow` と対)。
     pub(super) armed: FollowAction,
-    /// `at` の発火がセルを鳴らしうるか (行の `follow_leads` と対)。
-    pub(super) leads: bool,
 }
 
 impl SceneRun {
@@ -39,7 +37,6 @@ impl SceneRun {
             time_beats: 4.0,
             multiplier: 1,
         },
-        leads: false,
     };
 }
 
@@ -77,7 +74,6 @@ impl LauncherRuntime {
             at: follow::due_beat(&follow, base, longest).unwrap_or(f64::INFINITY),
             longest,
             base,
-            leads: follow::may_start_cell(&follow),
             armed: follow,
         };
     }
@@ -96,7 +92,6 @@ impl LauncherRuntime {
             return;
         }
         self.scene.armed = scene.follow.clone();
-        self.scene.leads = follow::may_start_cell(&scene.follow);
         self.scene.at =
             follow::next_due_beat(&scene.follow, self.scene.base, self.scene.longest, now)
                 .unwrap_or(f64::INFINITY);
@@ -136,7 +131,6 @@ impl LauncherRuntime {
                 // 再武装は **初回と同じ長さ** (その列の最長セル) で張る。
                 let longest = self.scene.longest;
                 self.scene.base = fire;
-                self.scene.leads = follow::leads_somewhere(&follow, &self.occupied[..n], pos, scene_pos);
                 self.scene.at =
                     follow::due_beat(&follow, fire, longest).unwrap_or(f64::INFINITY);
             }
@@ -147,6 +141,37 @@ impl LauncherRuntime {
                 None => self.disarm_scene(),
             },
         }
+    }
+
+    /// 列のフォローアクションが、この先セルを鳴らしうるか。空の列へ移っても、その列のフォローが続きを決めるので、
+    /// セルのある列に行き着くかをたどる。
+    pub(super) fn scene_follow_starts_cell(&mut self, song: SongRef<'_>) -> bool {
+        if !self.scene.at.is_finite() {
+            return false;
+        }
+        let Some(from) = song.index.scene_pos(self.scene.scene_id) else { return false };
+        let n = self.fill_scene_occupancy(song);
+        let Self { occupied, scene_walk: walk, .. } = self;
+        let occupied = &occupied[..n];
+        walk.clear();
+        walk.push(from);
+        let mut next = 0;
+        while let Some(&at) = walk.get(next) {
+            next += 1;
+            let Some(follow) = song.scenes.get(at).map(|s| &s.follow) else { continue };
+            // 移った先の空の列が発火するのは、時間を指定したときだけ (Linked は列の長さから決まる)。
+            if at != from && follow::due_beat(follow, 0.0, 0.0).is_none() {
+                continue;
+            }
+            for to in follow::destinations(follow, occupied, at, |id| song.index.scene_pos(id)) {
+                match occupied.get(to) {
+                    Some(true) => return true,
+                    Some(false) if !walk.contains(&to) => walk.push(to),
+                    _ => {}
+                }
+            }
+        }
+        false
     }
 
     /// 「その列にどれかの行のセルがあるか」を作業領域へ埋め、有効長を返す。

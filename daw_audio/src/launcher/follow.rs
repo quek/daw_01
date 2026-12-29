@@ -107,21 +107,18 @@ fn drawn(action: &FollowAction) -> impl Iterator<Item = FollowActionKind> {
     [(a, action.a), (b, action.b)].into_iter().filter(|x| action.enabled && x.0).map(|x| x.1)
 }
 
-/// 発火したとき、セルを鳴らすことがあるか (停止か「何もしない」しか選ばれないなら `false`)。
-#[must_use]
-pub fn may_start_cell(action: &FollowAction) -> bool {
-    drawn(action).any(|kind| !matches!(kind, FollowActionKind::NoAction | FollowActionKind::Stop))
-}
-
-/// いまの列の並びで、行き先が解けることがあるか (消えた列への Jump や、空の列からの Next は解けない)。
-#[must_use]
-pub fn leads_somewhere(
+/// 発火したとき、移りうる列。
+pub fn destinations(
     action: &FollowAction,
     occupied: &[bool],
     from: usize,
     scene_pos: impl Fn(u32) -> Option<usize> + Copy,
-) -> bool {
-    drawn(action).any(|kind| matches!(apply(kind, occupied, from, scene_pos, 0, 0), FollowOutcome::Go(_)))
+) -> impl Iterator<Item = usize> {
+    // 塊の中から引く種類 (Any / Other) は代表の 1 つ。塊の列にはどれもセルがあるので、「セルのある列へ移りうるか」は変わらない。
+    drawn(action).filter_map(move |kind| match apply(kind, occupied, from, scene_pos, 0, 0) {
+        FollowOutcome::Go(to) => Some(to),
+        FollowOutcome::Keep | FollowOutcome::Stop => None,
+    })
 }
 
 /// 選ばれた 1 種を列 index へ落とす。

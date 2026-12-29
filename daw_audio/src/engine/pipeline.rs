@@ -963,7 +963,10 @@ impl ProjectRt {
                 self.playhead_beats = end;
             }
             // r.md #87: ランチャーが鳴っている / この先鳴り出す間は曲末で止めない。
-            let keep = self.shared.recording_requested.load(Ordering::Acquire) || self.launcher.any_cell_playing_or_due();
+            let keep = loop_end.is_none()
+                && song_end
+                && (self.shared.recording_requested.load(Ordering::Acquire)
+                    || song.is_some_and(|s| self.launcher.any_cell_playing_or_due(s, &self.song_index)));
             if reached_transport_end(keep, loop_end, song_end) {
                 self.pipe.flush_next = true;
                 if let Some((start, _)) = loop_bounds {
