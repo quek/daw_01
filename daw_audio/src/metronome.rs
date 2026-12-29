@@ -84,7 +84,7 @@ impl ClickGrid<'_> {
 /// (decay 40 ms / amp peak 0.25 = -12 dB / freq downbeat 880 Hz, 他 440 Hz)。
 /// stereo は同 sample を L/R に均等 mix (= mono click)。
 ///
-/// `buffer_start_samples` は **符号付き**: r.md #39 で PDC 補償 (= master に届く音の
+/// `buffer_start` (曲の sample 位置) は **符号付き**: r.md #39 で PDC 補償 (= master に届く音の
 /// 遅延ぶん click も遅らせる) を入れたため、曲頭付近では負の位置を取る。負の間は
 /// beat 境界を跨がないので click は鳴らず、position 0 を含む buffer で 1 回だけ
 /// 鳴る (`u64` の saturating clamp だと曲頭で beat 0 を毎 buffer 再 trigger して
@@ -102,7 +102,7 @@ pub fn render_metronome(
     master_l: &mut [f32],
     master_r: &mut [f32],
     frames: usize,
-    buffer_start_samples: i64,
+    buffer_start: f64,
     sample_rate: u32,
     grid: &ClickGrid<'_>,
     tsig_num: i64,
@@ -110,7 +110,6 @@ pub fn render_metronome(
     if frames == 0 || tsig_num < 1 || !grid.is_valid(sample_rate) {
         return;
     }
-    let buffer_start = buffer_start_samples as f64;
     let buffer_end = buffer_start + frames as f64;
     // この buffer 内に含まれる beat 境界を順次 trigger。 連続なら最後の trigger が
     // voice を overwrite (KISS: 同 buffer 多重 voice なし)。
@@ -128,8 +127,11 @@ pub fn render_metronome(
         if boundary_sample >= buffer_end {
             break;
         }
-        if boundary_sample >= buffer_start {
-            let buf_offset = (boundary_sample - buffer_start).floor() as u32;
+        // ノートと音声と同じ丸め (境界以降で最初の frame)。頭の位置は拍を丸めた sample なので、拍の直後 (1 sample 未満) から
+        // 始まる buffer もその拍を鳴らす。
+        let offset = common::timing::boundary_frame(boundary_sample - buffer_start, 1.0);
+        if offset >= 0.0 {
+            let buf_offset = offset as u32;
             if (buf_offset as usize) < frames {
                 let downbeat = beat_index.rem_euclid(tsig_num) == 0;
                 let decay = ((sample_rate as f32) * 0.04) as u32;
@@ -196,7 +198,7 @@ mod tests {
     ) -> (Vec<f32>, Vec<f32>) {
         let mut l = vec![0.0f32; frames];
         let mut r = vec![0.0f32; frames];
-        render_metronome(voice, &mut l, &mut r, frames, pos, SR, grid, 4);
+        render_metronome(voice, &mut l, &mut r, frames, pos as f64, SR, grid, 4);
         (l, r)
     }
 
