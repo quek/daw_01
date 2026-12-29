@@ -35,7 +35,12 @@ fn clicks_while(p: &mut Player, mut more: impl FnMut(&mut Player) -> bool) -> Ve
         out.extend(p.output().map(|(l, _)| l));
         std::thread::sleep(Duration::from_micros(200));
     }
-    onsets(&out).into_iter().map(|x| x.0).collect()
+    let clicks: Vec<usize> = onsets(&out).into_iter().map(|x| x.0).collect();
+    // クリックは 40ms。始まったブロックだけで切れていない。
+    for &at in clicks.iter().filter(|at| **at + 1_000 < out.len()) {
+        assert!(out[at + 900..at + 1_000].iter().any(|x| *x != 0.0), "{at} のクリックが途中で切れた");
+    }
+    clicks
 }
 
 /// 1 回より短いループは割らずに端を越えて描く。セルの時計は、越えて描いた分も進む。
@@ -173,6 +178,34 @@ fn テンポを変えてもクリックは拍ごとに_1_度だけ鳴る() {
             p.bridge.find_project(KEY).unwrap().playhead_beat() < 7.9
         });
         assert_eq!((next, clicks.len()), (bpms.len(), 8), "{bpms:?}: 拍 0〜7 {clicks:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 再生したままシークしても、鳴りかけだったクリックの残りは行き先で鳴らない。
+#[test]
+fn 再生中にシークしたクリックの残りは行き先で鳴らない() {
+    let dir = bounce_temp_dir("edges_click_seek");
+    for runners in [None, Some(2)] {
+        let mut p = player(&format!("edges_click_seek_{}", runners.is_some()), &dir, &silent(&dir, 120.0, &[]), &DeviceLatencies::new(), runners);
+        play_clicks(&mut p, 0.0);
+        let mut last = p.callback();
+        while p.output().all(|x| x.0 == 0.0) {
+            last = p.next_heard(last);
+        }
+        let to = p.project().tempo_map.beat_to_samples(4.5, SR);
+        p.shared.pending_seek.store(to, Ordering::Release);
+        // シークの回は、前の位置の音を fade-out する。
+        p.callback();
+        let (mut loudest, mut beat) = (0.0_f32, 0.0);
+        while beat < 4.9 {
+            p.run(1);
+            beat = p.project().playhead_beats;
+            if (4.5..4.9).contains(&beat) {
+                loudest = p.output().map(|x| x.0.abs()).fold(loudest, f32::max);
+            }
+        }
+        assert_eq!(loudest, 0.0, "{runners:?}: 前のクリックの続き");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
