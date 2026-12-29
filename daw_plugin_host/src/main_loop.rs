@@ -70,6 +70,7 @@ pub(crate) fn plugin_main_loop(
         while let Ok(n) = notify_rx.try_recv() {
             host.handle_notify(n);
         }
+        host.run_due_restarts(std::time::Instant::now());
 
         if let Some(s) = &mut shell
             && let Some(lost) = s.poll()

@@ -300,8 +300,8 @@ impl PluginHost {
                     }
                 }
             }
-            HostNotify::Restart(device, kind) => {
-                self.handle_restart(device, kind);
+            HostNotify::Restart(device, kind, at) => {
+                self.note_restart(device, kind, at, std::time::Instant::now());
             }
             HostNotify::MainThreadCallback(device) => {
                 // CLAP `request_callback` → `on_main_thread()` (この thread =

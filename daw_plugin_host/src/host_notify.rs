@@ -4,6 +4,8 @@
 //! からも呼ばれる)。plugin-main は OS の待ち (`os_loop`) で眠っているので、積んだだけでは次に何かが起こすまで
 //! 処理されない。積むたびに [`crate::loop_wake`] で起こす。
 
+use std::time::Instant;
+
 use common::protocol::DeviceAddr;
 use tokio::sync::mpsc as tmpsc;
 
@@ -19,8 +21,8 @@ pub(crate) enum HostNotify {
     Closed(DeviceAddr),
     Show(DeviceAddr, bool),
     /// plugin 発 restart。`Vst3(flags)` は RestartFlags、`Full` は CLAP
-    /// `request_restart` (= 全 reinit)。
-    Restart(DeviceAddr, RestartKind),
+    /// `request_restart` (= 全 reinit)。時刻は頼まれた時。
+    Restart(DeviceAddr, RestartKind, Instant),
     /// CLAP `request_callback` → `on_main_thread()` を 1 回呼ぶ。
     MainThreadCallback(DeviceAddr),
     /// CLAP `clap_host_latency.changed`。
@@ -31,7 +33,7 @@ pub(crate) enum HostNotify {
     KeyNamesChanged(DeviceAddr),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum RestartKind {
     Full,
     Vst3(i32),
