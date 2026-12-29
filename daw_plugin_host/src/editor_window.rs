@@ -819,15 +819,15 @@ pub fn poll_fd() -> Option<std::os::fd::RawFd> {
 pub fn next_deadline() -> Option<Instant> {
     let x = x11_if_connected()?;
     let now = Instant::now();
-    let owed = |e: &Rc<EditorShared>| match e.gate.borrow().reach() {
-        _ if !e.owes_size.get() => None,
+    let owed = |e: &&Rc<EditorShared>| e.owes_size.get();
+    let recheck = |e: &Rc<EditorShared>| match e.gate.borrow().reach() {
         Reach::Open => Some(now),
         Reach::Held(recheck) => Some(now + recheck),
         Reach::Gone => None,
     };
     let editors = x.editors.borrow();
     let settled = editors.iter().filter_map(|e| e.geometry_changed_at.get()).map(|at| at + GEOMETRY_SETTLE);
-    settled.chain(editors.iter().filter_map(owed)).min()
+    settled.chain(editors.iter().filter(owed).filter_map(recheck)).min()
 }
 
 /// X server に 2 往復する。Xwayland は、届いた要求と Wayland の event を処理した後、次に待ちに入る所で絵を出す。1 往復目の

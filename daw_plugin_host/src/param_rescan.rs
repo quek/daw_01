@@ -51,8 +51,9 @@ impl PluginHost {
         let rendering = self.rendering;
         for device in self.instances.keys().copied().collect::<Vec<_>>() {
             // 前の 1 つに聞いている間に次の block へ入りうるので、聞く直前に見る。
-            let Some(rec) = self.instances.get_mut(&device).filter(|rec| rec.is_reachable()) else { continue };
-            if rec.rescan.is_none() && (rendering || !rec.refit_params) {
+            let Some(rec) = self.instances.get_mut(&device) else { continue };
+            let is_due = rec.rescan.is_some() || (rec.refit_params && !rendering);
+            if !is_due || !rec.is_reachable() {
                 continue;
             }
             let what = rec.rescan.take();
