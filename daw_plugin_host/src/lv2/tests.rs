@@ -246,6 +246,19 @@ fn ui_features_are_read_from_the_files_the_ui_points_to() {
     assert!(!ui.resizable);
 }
 
+/// 大きさの固定を必須にする UI は、開けて、大きさを変えられない (`ui:noUserResize` と `ui:fixedSize` のどちらでも)。
+#[test]
+fn a_ui_that_requires_a_fixed_size_opens_and_is_not_resizable() {
+    for feature in ["ui:noUserResize", "ui:fixedSize"] {
+        let ui = format!("<urn:t:p> a lv2:Plugin ; lv2:binary <p.so> ; doap:name \"T\" ; ui:ui <urn:t:ui> . \
+             <urn:t:ui> a ui:X11UI ; lv2:binary <ui.so> ; lv2:requiredFeature {feature} .");
+        let dir = bundle(&[("manifest.ttl", &ui)]);
+        let world = Lv2World::of_bundle(dir.path());
+        let ui = UiInfo::find(&world, world.find_plugin("urn:t:p", dir.path()).unwrap()).unwrap();
+        assert!(ui.usable() && !ui.resizable, "{feature}");
+    }
+}
+
 /// 仕様の bundle (`lv2core.lv2`) が探索パスに無くても、音声入力も持つ楽器を楽器と読む (LV2 版の Surge XT)。
 #[test]
 fn an_instrument_with_an_audio_input_is_an_instrument_without_the_spec_bundle() {

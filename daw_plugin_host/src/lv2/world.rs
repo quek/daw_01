@@ -301,7 +301,6 @@ nodes! {
     worker_interface = lv2_sys::LV2_WORKER__interface,
     required_feature = lv2_sys::LV2_CORE__requiredFeature,
     optional_feature = lv2_sys::LV2_CORE__optionalFeature,
-    no_user_resize = lv2_sys::LV2_UI__noUserResize,
     load_default_state = lv2_sys::LV2_STATE__loadDefaultState,
     doap_name = DOAP_NAME,
     rdf_type = RDF_TYPE,

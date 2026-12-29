@@ -55,6 +55,7 @@ const UI_SUPPORTED: &[&[u8]] = &[
     lv2_sys::LV2_UI__touch,
     lv2_sys::LV2_UI__idleInterface,
     lv2_sys::LV2_UI__noUserResize,
+    lv2_sys::LV2_UI__fixedSize,
     // 古い UI が挙げる (非推奨 — 「UI の DSO を閉じない」)。`RTLD_NODELETE` で読むので満たしている。
     UI_MAKE_RESIDENT,
     lv2_sys::LV2_INSTANCE_ACCESS_URI,
@@ -62,6 +63,9 @@ const UI_SUPPORTED: &[&[u8]] = &[
     lv2_sys::LV2_OPTIONS__options,
     lv2_sys::LV2_LOG__log,
 ];
+
+/// 大きさを変えられない UI の名乗り。
+const UI_FIXED: &[&[u8]] = &[lv2_sys::LV2_UI__noUserResize, lv2_sys::LV2_UI__fixedSize];
 
 // ====================================================================
 // discovery
@@ -73,7 +77,7 @@ pub struct UiInfo {
     /// 末尾 `/` 付き (`ui.h` `instantiate` の `bundle_path`: 「MUST include the trailing directory separator」)。
     bundle: CString,
     binary: PathBuf,
-    /// `ui:noUserResize` を名乗らない。
+    /// [`UI_FIXED`] を名乗らない。
     pub(super) resizable: bool,
     /// このホストが満たさない `lv2:requiredFeature` (空なら開ける)。
     unsupported: Vec<String>,
@@ -106,8 +110,7 @@ impl UiInfo {
         let nodes = &world.nodes;
         let required = world.objects(uri_node, nodes.required_feature);
         let optional = world.objects(uri_node, nodes.optional_feature);
-        let no_resize = node_string(nodes.no_user_resize);
-        let resizable = !required.iter().chain(&optional).any(|f| *f == no_resize);
+        let resizable = !required.iter().chain(&optional).any(|f| uri_in(UI_FIXED, f));
         let unsupported = required.into_iter().filter(|f| !uri_in(UI_SUPPORTED, f)).collect();
         Some(Self { uri, bundle: CString::new(bundle).ok()?, binary, resizable, unsupported })
     }
