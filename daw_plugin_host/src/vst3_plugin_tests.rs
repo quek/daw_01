@@ -4,7 +4,7 @@
 #[allow(dead_code)]
 pub(crate) mod fake_vst3;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::Path;
 use std::rc::Rc;
@@ -278,15 +278,23 @@ fn a_scan_gets_a_host_context_without_a_run_loop() {
 }
 
 /// 走査は、controller が別のクラスで、component とつなぐまで `createView` が null を返すプラグイン (JUCE) の
-/// エディタも見つける。
+/// エディタも見つける。port は、controller を作って落ちるプラグインでも残るよう、その前に知らせる。
 #[test]
 fn a_scan_finds_the_editor_of_a_separate_controller() {
     let view = |connected: bool| connected.then(|| FakeView::create(Rc::<SharedLoop>::default()));
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let before_controller = Rc::clone(&reported);
     let factory = FakeFactory::new(vec![
         class(b'P', "Audio Module Class", || FakeComponent::unknown(Some(cid(b'C')), |_| None)),
-        class(b'C', "Component Controller Class", move || FakeController::unknown(None, view)),
+        class(b'C', "Component Controller Class", move || {
+            assert_eq!(before_controller.borrow().len(), 1);
+            FakeController::unknown(None, view)
+        }),
     ]);
-    assert!(probe_factory(&as_factory(&factory), "").unwrap().has_embedded_gui);
+    probe_factory(&as_factory(&factory), "", |probe| reported.borrow_mut().push(probe)).unwrap();
+    let reported = reported.borrow();
+    assert!(reported.len() == 2 && reported[1].has_embedded_gui);
+    assert_eq!(reported[0].ports, reported[1].ports);
 }
 
 /// 画面側と発音側が別の物で、値を別々に持つプラグイン。

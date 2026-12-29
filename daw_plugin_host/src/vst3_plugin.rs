@@ -849,18 +849,26 @@ pub(crate) fn vst3_port_config(component: &ComPtr<IComponent>) -> common::port_c
 /// **`createView` はここでしか呼ばない。** これがプラグインのクラス単位の性質で、
 /// instance ごとに呼ぶと 1 本あたり +130 MiB / +860 ms 払う
 /// (`common::port_config::PluginProbe::has_embedded_gui` の doc に実測)。
-pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::PluginProbe> {
+///
+/// 分かったところまでを `report` へ渡す: port を読んだ時点 (エディタは走査の暫定値と同じ「有る」) と、エディタまで調べた後。
+/// controller を作る所で落ちる・ハングするプラグインでも、port は残る。
+pub fn probe_ports(path: &Path, target_id: &str, report: impl FnMut(common::port_config::PluginProbe)) -> Result<()> {
     // 使い捨てプロセスなので cache はここだけの寿命。DSO の読み方 (`dlopen` →
     // `ModuleEntry` → `GetPluginFactory`、畳むときは逆順) の SSoT を `ModuleCache` に寄せる。
     let mut modules = ModuleCache::default();
-    probe_factory(modules.vst3(path)?.factory(), target_id)
+    probe_factory(modules.vst3(path)?.factory(), target_id, report)
 }
 
 /// [`probe_ports`] の、DSO を読んだ後。
-pub(crate) fn probe_factory(factory: &ComPtr<IPluginFactory>, target_id: &str) -> Result<common::port_config::PluginProbe> {
+pub(crate) fn probe_factory(
+    factory: &ComPtr<IPluginFactory>,
+    target_id: &str,
+    mut report: impl FnMut(common::port_config::PluginProbe),
+) -> Result<()> {
     let class_info = select_audio_class(factory, target_id)?;
     let mut parts = Vst3Parts::open(factory, &class_info.cid)?;
     let ports = vst3_port_config(parts.component());
+    report(common::port_config::PluginProbe { ports, has_embedded_gui: true });
 
     // controller が取れなければ、エディタは無し。
     let handler = ComWrapper::new(Vst3ComponentHandler::new(HostCallbacks::noop(), Arc::new(GuiParamEdits::new())));
@@ -872,7 +880,8 @@ pub(crate) fn probe_factory(factory: &ComPtr<IPluginFactory>, target_id: &str) -
             false
         }
     };
-    Ok(common::port_config::PluginProbe { ports, has_embedded_gui })
+    report(common::port_config::PluginProbe { ports, has_embedded_gui });
+    Ok(())
 }
 
 /// `IEditController::createView("editor")` して X11 の窓に埋め込めるか聞き、view を捨てる。
