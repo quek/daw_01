@@ -468,9 +468,13 @@ pub struct ProjectEphemeral {
     /// 零 rect は「未測定 / 畳まれている」 (fit を skip)。
     pub launcher_grid_rect: daw_ui_renderer::Rect,
     /// ミキサーでポインタ直下の strip の track id。`mixer_strips::draw`
-    /// が毎フレーム更新 (arrangement の `arrange_hovered_track` と同 idiom)。S キーで
-    /// マウス直下のストリップを solo するために `dispatch_shortcuts` が読む。
+    /// が毎フレーム更新 (arrangement の `arrange_hovered_track` と同 idiom)。`Q` が
+    /// マウス直下のストリップを無効にするのに読む。
     pub mixer_hovered_track: Option<u32>,
+    /// ミキサーでポインタ直下の **列** のトラック (ストリップに加えて、その上の格子と、トラックのレーンの列も。
+    /// マスターのレーンは `None`)。`S` のソロとトラックの貼り付け (列の左に入る) が読む。`Q` は
+    /// [`Self::mixer_hovered_track`] だけを見る (格子の上でトラックを無効にしない)。
+    pub mixer_hovered_column: Option<u32>,
     /// `S` キーの直前の 1 打 (S S = エクスクルーシブソロの判定、`AppData::solo_key_tap`)。
     pub solo_tap: Option<SoloTap>,
     /// r.md #129: Mixer 帯の組み込み Comp / EQ のセクションで、いまカーソルが乗っている device id
@@ -1038,6 +1042,7 @@ impl ProjectState {
                 launcher_pane_rect: daw_ui_renderer::Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
                 launcher_grid_rect: daw_ui_renderer::Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
                 mixer_hovered_track: None,
+                mixer_hovered_column: None,
                 solo_tap: None,
                 mixer_hovered_native: None,
                 inspector_hovered_row: None,

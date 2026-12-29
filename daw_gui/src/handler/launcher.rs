@@ -266,8 +266,8 @@ impl AppData {
             E::SelectSlot { row, scene_index, modifier, pane } => {
                 self.select_launcher_slot(LauncherFocus { row, scene_index }, modifier, pane);
             }
-            E::SetHover(at) => {
-                self.cur.launcher.hover =
+            E::SetHover { pane, at } => {
+                self.cur.launcher.hover[pane as usize] =
                     at.map(|(row, scene_index)| LauncherFocus { row, scene_index });
             }
             E::MoveFocus { dx, dy, extend } => self.move_launcher_focus(dx, dy, extend),
@@ -1017,12 +1017,14 @@ impl AppData {
         Some(LauncherFocus { row: cell.row(), scene_index })
     }
 
-    /// 矢印キーを受ける面: 焦点を最後に置いた面が見えていればその面、見えていなければもう片方の見えている面
+    /// 矢印キーを受ける面: 焦点を最後に置いた面 (焦点が無ければポインタのある面) が見えていればその面、見えていなければもう片方の見えている面
     /// (Mixer の格子を閉じたら、見えている帯の向きで動く)。どちらも見えていなければ置いた面のまま
     /// (そのときは矢印がランチャーに来ない — `launcher_keys::launcher_is_target`)。
     #[must_use]
     pub fn launcher_key_pane(&self) -> crate::event_launcher::LauncherPane {
-        let placed = self.cur.launcher.focus_pane;
+        let launcher = &self.cur.launcher;
+        let hovered = launcher.hovered().filter(|_| self.launcher_focus().is_none());
+        let placed = hovered.map_or(launcher.focus_pane, |(pane, _)| pane);
         if !self.launcher_pane_shown(placed) && self.launcher_pane_shown(placed.other()) {
             placed.other()
         } else {

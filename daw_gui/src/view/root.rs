@@ -172,6 +172,9 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     } else {
         // 格子の境目を掴んだまま Mixer が閉じても、離しを見て掴みを終える。
         crate::view::mixer_launcher::forget_boundary_drag(ui);
+        if !app.mixer_pointer_state_is_clear() {
+            ui.push_edit(Edit::mutate(|app: &mut AppData| app.clear_mixer_pointer_state()));
+        }
     }
     if tiers.editor.h > 0.0 {
         editor_panel::draw(app, ui, tiers.editor);
@@ -944,8 +947,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     //   (`pianoroll_target_clip` = 新規ノートの所属先・凡例の強調行) の所属 track。
     //   時間範囲選択から引くと、 ノートを選んだ瞬間 (レーンが KeyTrack に変わる) や
     //   ランチャーセル編集中に None になって効かない。
-    // - mixer (= pointer が Mixer の段の上): マウス直下のストリップ
-    //   (`mixer_hovered_track`)。 master strip / strip 外は None で no-op。
+    // - mixer (= pointer が Mixer の段の上): マウス直下の列
+    //   (`mixer_hovered_column`。 格子とレーンの列の上も)。 master / 列の外は None で no-op。
     // - inspector (= pointer がインスペクタの上): 表示中のトラック
     //   (`inspector_track_id` = タイトルに出ているトラック)。
     // - それ以外 (= pointer がアレンジ上): マウス直下のトラック
@@ -966,7 +969,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
                     .map(|t| t.id)
             }
         } else if mixer_active {
-            app.cur.peph.mixer_hovered_track
+            app.cur.peph.mixer_hovered_column
         } else if pointer_in(inspector_rect) {
             app.inspector_track_id(&app.inspector_selection())
         } else {

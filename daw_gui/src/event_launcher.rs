@@ -369,10 +369,10 @@ pub enum LauncherEvent {
     ///
     /// [`AppData::select_launcher_slot`]: crate::app::AppData::select_launcher_slot
     SelectSlot { row: LauncherRow, scene_index: usize, modifier: SelectModifier, pane: LauncherPane },
-    /// ポインタが乗っているセル (widget が毎フレーム更新、`None` = 帯の外)。
+    /// 面 `pane` でポインタが乗っているセル (描いた面が毎フレーム更新、`None` = その面の外)。
     /// **貼り付け先の解決**に使う — arrangement の `arrange_hovered_track` +
     /// `arrangement_hover_beat` と同じ役割。
-    SetHover(Option<(LauncherRow, usize)>),
+    SetHover { pane: LauncherPane, at: Option<(LauncherRow, usize)> },
     /// 矢印キー = 選択 (と焦点) を隣の位置へ移す。`dx` / `dy` は **画面の向き** (右 / 下が正) で、(行, シーン) への
     /// 読み替えは焦点を置いた面が決める ([`LauncherPane::row_scene_delta`])。`extend` = Shift (Shift+click と
     /// 同じ規則で範囲を広げる)。

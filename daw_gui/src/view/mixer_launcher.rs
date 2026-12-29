@@ -28,7 +28,7 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::{AppData, AppEvent};
 use crate::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use crate::handler::launcher::LauncherRowLive;
-use crate::state::HeldPress;
+use crate::state::{HeldPress, LauncherFocus};
 use crate::view::mixer_columns::{MixerColumn, MixerColumns};
 use crate::view::track_color;
 use crate::view::{icons, mouse_hold, push_event};
@@ -89,7 +89,7 @@ pub struct View {
     /// 共有セルの印 (名前の左の `⇌` / 連動ハイライト)・曲線の太さ・選択の枠。アレンジ / ランチャー帯と同じトークン。
     style: ArrangementStyle,
     /// 選択と同じ枠を描くキーボードの焦点 (`AppData::launcher_focus_ring`。空セルの上だけ描く)。
-    focus: Option<crate::state::LauncherFocus>,
+    focus: Option<LauncherFocus>,
     /// 境目のつかみ代 ([`boundary_rect`])。セルの ▶ / ドラッグはここで press を取らない (後勝ちの press の
     /// 取り合いで、セルを撃つのと境目のドラッグが両方始まらないように)。
     pub handle: Rect,
@@ -375,7 +375,7 @@ fn draw_cell(
             });
         }
         // 焦点が居れば選択と同じ枠。
-        if view.focus == Some(crate::state::LauncherFocus { row, scene_index }) {
+        if view.focus == Some(LauncherFocus { row, scene_index }) {
             push_selection_ring(ui, view, r);
         }
         empty_cell_input(app, ui, view, (row, col), (play_id, wid), scene_index, [r, launch, body]);
@@ -498,6 +498,44 @@ impl GridPlace {
         }
         None
     }
+
+    /// 画面の点 `(x, y)` にあるセルの位置と、その升目 (セルの間に隙間は無い)。
+    fn slot_at(self, view: &View, columns: &MixerColumns, x: f32, y: f32) -> Option<GridSlot> {
+        let (col, clip) = self.column_at(columns, x, y)?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let line = ((y - clip.y) / CELL_H).floor().max(0.0) as usize;
+        #[allow(clippy::cast_precision_loss)]
+        let rect = Rect { x: col.x, y: clip.y + line as f32 * CELL_H, w: col.w, h: CELL_H };
+        Some(GridSlot { at: LauncherFocus { row: col.row, scene_index: view.first_row + line }, rect, clip })
+    }
+}
+
+/// [`GridPlace::slot_at`] の答え。
+struct GridSlot {
+    at: LauncherFocus,
+    rect: Rect,
+    /// 升目を切る格子 (見えている範囲)。
+    clip: Rect,
+}
+
+/// ポインタの下の列とセルを `AppData` へ移す (貼り付け先・`Ctrl+A`・矢印・`S`・同じ中身の強調が読む)。`whole` =
+/// 縦を Mixer の全体に広げた [`GridPlace`] (ストリップの上も列に数える)。
+pub fn mirror_pointer(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, columns: &MixerColumns, place: GridPlace, whole: GridPlace) {
+    let pos = ui.hover_pos();
+    // 境目のつかみ代の上はセルでない (押しても境目が取る)。popup の下も同じ。
+    let on_cell = pos.filter(|&(x, y)| !ui.has_open_popups() && !view.handle.contains(x, y));
+    // ランチャーが握れない行 (テンポ / 拍子のレーン) にセルは無い。
+    let slot = on_cell
+        .and_then(|(x, y)| place.slot_at(view, columns, x, y))
+        .filter(|s| view.cols.get(&s.at.row).is_some_and(|c| c.launchable));
+    crate::view::launcher_bridge::mirror_hover(app, ui, LauncherPane::Mixer, slot.map(|s| s.at));
+    let column = pos
+        .and_then(|(x, y)| whole.column_at(columns, x, y))
+        .map(|(c, _)| c.row.track_id())
+        .filter(|id| *id != common::model::MASTER_TRACK_ID);
+    if app.cur.peph.mixer_hovered_column != column {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.peph.mixer_hovered_column = column));
+    }
 }
 
 /// 掴んでいるセルの行き先を決める: 動かさずに離した = 選ぶ、動かして離した = 運ぶ (ランチャー帯と同じ修飾:
@@ -518,25 +556,21 @@ pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, co
         return;
     }
     let (x, y) = d.current;
-    let Some((col, grid)) = place.column_at(columns, x, y) else {
+    let Some(GridSlot { at, rect: ghost, clip }) = place.slot_at(view, columns, x, y) else {
         return;
     };
-    let same_kind = crate::handler::launcher_cells::row_accepts(matches!(from, LauncherCellKey::Track(_)), col.row);
-    if !same_kind || !view.cols.get(&col.row).is_some_and(|c| c.takes_cells) {
+    let same_kind = crate::handler::launcher_cells::row_accepts(matches!(from, LauncherCellKey::Track(_)), at.row);
+    if !same_kind || !view.cols.get(&at.row).is_some_and(|c| c.takes_cells) {
         return;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let to_scene_index = view.first_row + ((y - grid.y) / CELL_H).floor().max(0.0) as usize;
     if !released {
-        #[allow(clippy::cast_precision_loss)]
-        let ghost = Rect { x: col.x, y: grid.y + (to_scene_index - view.first_row) as f32 * CELL_H, w: col.w, h: CELL_H };
         ui.push_rect(RectCommand {
             rect: ghost,
             fill: Color::TRANSPARENT,
             border: app.theme.core.accent_line_on(app.theme.core.panel),
             border_width: 2.0,
             radius: [3.0; 4],
-            clip_rect: Some(grid),
+            clip_rect: Some(clip),
         });
         return;
     }
@@ -546,7 +580,7 @@ pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, co
         (true, false) => crate::event_launcher::LauncherDropMode::CopyLinked,
         _ => crate::event_launcher::LauncherDropMode::Move,
     };
-    let moves = vec![crate::event_launcher::LauncherCellMove { from, to_row: col.row, to_scene_index }];
+    let moves = vec![crate::event_launcher::LauncherCellMove { from, to_row: at.row, to_scene_index: at.scene_index }];
     send(ui, LauncherEvent::MoveCells { moves, mode });
 }
 

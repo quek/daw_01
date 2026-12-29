@@ -147,11 +147,9 @@ fn device_drag_over_headers(
 /// gui_01 #068 / r.md #91: 今フレームにポインタが乗っている **共有 content** の候補
 /// (= 次フレームの連動ハイライト `active_share_groups` の hover 源)。
 ///
-/// hover 源は 3 面 — アレンジのクリップ / automation lane の clip / ランチャー帯のセル。
-/// ポインタは 1 か所にしか無いので同時に複数 `Some` にはならず、最初に当たった面を採る。
-/// どの面で触っても同じ held-value (`arrange_hover_content`) に入り、3 面すべての
-/// 同 content が光る。content を引く口は `clip_by_id` (= `all_clips` 契約: アレンジの
-/// クリップもセルも同じ id 空間)。
+/// ここで見るのはアレンジのクリップと automation lane の clip。セル (帯と Mixer の格子) の hover は
+/// `active_share_groups` が `LauncherUiState::hovered` から直接引く。どの面で触っても、全部の面の同 content が光る。
+/// content を引く口は `clip_by_id` (= `all_clips` 契約: アレンジのクリップもセルも同じ id 空間)。
 fn hovered_share_content(
     song: &common::model::Song,
     resp: &crate::widgets::arrangement::ArrangementResponse,
@@ -169,12 +167,6 @@ fn hovered_share_content(
     resp.hovered_clip
         .and_then(track_clip_content)
         .or_else(|| resp.hovered_automation_clip.and_then(lane_clip_content))
-        .or_else(|| {
-            let cell = resp.launcher.hovered_cell?;
-            cell.clip_key()
-                .and_then(track_clip_content)
-                .or_else(|| cell.automation_clip_key().and_then(lane_clip_content))
-        })
 }
 
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {

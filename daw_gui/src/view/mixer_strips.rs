@@ -364,6 +364,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
         master: Rect { h: grid_h, ..master },
         master_origin_x: master.x - master_off.get(),
     };
+    let whole = ml::GridPlace { grid: scroll_rect, master, ..place };
+    ml::mirror_pointer(app, ui, &lview, &cols, place, whole);
     ml::finish_cell_drag(app, ui, &lview, &cols, place);
     ml::draw_rings(app, ui, &lview, &cols, place);
     let scene_x = master.x + master.w;
@@ -381,7 +383,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     }
 
     // 算出した hover track を AppData に反映 (変化時のみ Edit、
-    // arrange_hovered_track と同じ diff-guard)。 dispatch_shortcuts が S キーで読む。
+    // arrange_hovered_track と同じ diff-guard)。 `Q` (`view::bypass_toggle`) が読む。
     if app.cur.peph.mixer_hovered_track != hovered_strip {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.cur.peph.mixer_hovered_track = hovered_strip;

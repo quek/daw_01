@@ -68,7 +68,7 @@ pub(crate) fn launcher_is_target(app: &AppData, surface: Option<EditSurface>) ->
     }
     let focus_held = app.launcher_focus_ring().is_some() && app.launcher_cells_shown();
     launcher_owns_surface(surface)
-        || (surface.is_none() && (focus_held || app.cur.launcher.hover.is_some()))
+        || (surface.is_none() && (focus_held || app.cur.launcher.hovered().is_some()))
 }
 
 /// ランチャーのキーボード操作を消費する。`dispatch_shortcuts` の途中から
@@ -124,7 +124,7 @@ pub(crate) fn dispatch_launcher_keys(
 }
 
 /// `Ctrl+A` (既存 name = `select_all`) をランチャーが取るか。取ったら
-/// **帯のセルを全部選択**して `true` を返す (呼び側は従来の文脈別全選択へ落とさない)。
+/// **セルを全部選択**して `true` を返す (呼び側は従来の文脈別全選択へ落とさない)。
 ///
 /// これが無いと帯の上での `Ctrl+A` が `SelectAllArrangement` に落ち、アレンジの
 /// 時間範囲が張られて `last_edit_select` が範囲面へ移る — 画面上は何も変わらないのに
@@ -146,10 +146,10 @@ pub(crate) fn select_all_cells_if_launcher(
     // **ここだけポインタが先**。`Ctrl+A` は選択を*作る*操作なので、既存の文脈別
     // 全選択と同じく「いまどこを指しているか」が文脈 (選択前なので非空集合では
     // 振り分けられない、`root.rs` の `select_all` の doc)。 last-wins だけで判定
-    // すると、帯にポインタを置いたままの `Ctrl+A` が `SelectAllArrangement` に落ちて
+    // すると、帯や Mixer の格子にポインタを置いたままの `Ctrl+A` が `SelectAllArrangement` に落ちて
     // アレンジの範囲が張られ、面が黙って範囲へ移る (画面は変わらない
     // のに、続く `Delete` がアレンジの全クリップを消す)。
-    if app.cur.launcher.hover.is_none() && !launcher_owns_surface(surface) {
+    if app.cur.launcher.hovered().is_none() && !launcher_owns_surface(surface) {
         return false;
     }
     let scene_ids = app.scene_ids();

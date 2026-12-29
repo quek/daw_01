@@ -11,7 +11,7 @@
 //! - 走行中の位置 (いま鳴っているセル) は engine が atomic で publish する
 //!   (計画書 §1.4 — `Song` にも ここにも 持たない)
 
-use crate::event_launcher::LauncherRow;
+use crate::event_launcher::{LauncherPane, LauncherRow};
 
 /// キーボード操作の起点になるセル位置。 **空セルにも置ける**ので id ではなく
 /// 「行 + 表示順の列 index」 で持つ (矢印で空きプレースホルダ列まで歩ける)。
@@ -29,17 +29,16 @@ pub struct LauncherUiState {
     /// 空セルに居るときは選択集合が空で、焦点だけがそこに居る (両面とも選択と同じ枠を描く)。
     pub focus: Option<LauncherFocus>,
     /// 焦点を最後に置いた面。矢印キーの向きと、Shift+矢印の長方形を解く行の並びを決める
-    /// ([`LauncherPane`](crate::event_launcher::LauncherPane))。
-    pub focus_pane: crate::event_launcher::LauncherPane,
+    /// ([`LauncherPane`])。
+    pub focus_pane: LauncherPane,
     /// 矢印で焦点を動かした後、まだ焦点が見える位置までスクロールしていない面 (`[帯, Mixer の格子]`、
     /// `LauncherPane as usize`)。動かしたときに見えている面だけ立て、追った面が下ろす — いつも追わせると、焦点の外を
     /// 見ようとしてスクロールしても戻されてしまう。プロジェクトごとに持つので、タブを切り替えても別のプロジェクトの
     /// スクロールを動かさない。
     pub focus_reveal_pending: [bool; 2],
-    /// ポインタが乗っているセル位置 (widget が毎フレーム更新)。
-    /// **貼り付け先の解決**に使う — arrangement の
-    /// `arrange_hovered_track` + `arrangement_hover_beat` と同じ役割。
-    pub hover: Option<LauncherFocus>,
+    /// ポインタが乗っているセル位置 (`[帯, Mixer の格子]`、`LauncherPane as usize`)。面ごとに、描いた面が自分の分だけを
+    /// 毎フレーム書く (1 つを両方が書くと、乗っていない側が消してしまう)。読む口は [`Self::hovered`]。
+    pub hover: [Option<LauncherFocus>; 2],
     /// Learn 待ち。`Some` の間、次に届いたノート / CC を `target` へ bind する。
     ///
     /// bind 表そのものは `Song.midi_bindings` (パラメータもランチャーも 1 本)。
@@ -63,6 +62,12 @@ pub struct LauncherUiState {
 }
 
 impl LauncherUiState {
+    /// ポインタが乗っているセル位置と、その面。貼り付け先・全選択・矢印の対象・同じ中身の強調が読む。
+    #[must_use]
+    pub fn hovered(&self) -> Option<(LauncherPane, LauncherFocus)> {
+        [LauncherPane::Band, LauncherPane::Mixer].into_iter().find_map(|p| Some((p, self.hover[p as usize]?)))
+    }
+
     /// **Song スコープの id を持つフィールドを全部落とす** (プロジェクトを開く /
     /// 保存版へ戻す / recovery 復元)。
     ///
@@ -76,7 +81,7 @@ impl LauncherUiState {
     /// `reset_song_scoped_state` 側を直し忘れても漏れない。
     pub fn reset_song_scoped(&mut self) {
         self.focus = None;
-        self.hover = None;
+        self.hover = [None; 2];
         self.learn_target = None;
         // engine は 30Hz で丸ごと入れ替えるが、次の tick までは前の曲の行を
         // 見せてしまう (グリッドが鳴ってもいないセルを光らせる)。
