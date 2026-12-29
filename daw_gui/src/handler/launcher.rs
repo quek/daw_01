@@ -1173,7 +1173,7 @@ impl AppData {
             return;
         }
         let ids = ids.to_vec();
-        self.edit_song_checked(|song| {
+        self.keep_launcher_slots(|app| app.edit_song_checked(|song| {
             let before = song.scenes.len();
             song.scenes.retain(|s| !ids.contains(&s.id));
             if song.scenes.len() == before {
@@ -1186,7 +1186,7 @@ impl AppData {
             // モデル側の正規化が SSoT。
             song.normalize_session();
             true
-        });
+        }));
         self.prune_launcher_selection();
     }
 

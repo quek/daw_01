@@ -1,7 +1,7 @@
 //! handler::launcher_scenes — シーン (列) の選択と並べ替え。
 
 use crate::app::EditSurface;
-use crate::state::AppData;
+use crate::state::{AppData, LauncherFocus};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// 並び `order` のうち `ids` を、いまの順のままひとまとめにして境目 `gap` (`0..=order.len()`、動かす前の番号) へ
@@ -55,6 +55,40 @@ impl AppData {
         self.drop_cell_selection();
     }
 
+    /// セルとシーンの選択を、範囲選択の基点とランチャーの焦点ごと捨てる (焦点と選択は 1 つ — 空セルに居る焦点の枠と、
+    /// それが掴んでいた矢印 / `Enter` を離す)。
+    pub(crate) fn clear_launcher_selection(&mut self) {
+        self.cur.selection.selected_launcher_cells.clear();
+        self.cur.selection.launcher_cell_anchor = None;
+        self.cur.launcher.focus = None;
+        self.drop_scene_selection();
+    }
+
+    /// アレンジの空きをクリックした: ランチャーの選択を外し、直前に触った面をアレンジにする (残すと、続く `Ctrl+A` と
+    /// `Delete` が、アレンジを触ったつもりの操作でランチャーのシーンやセルを消す)。
+    pub(crate) fn leave_launcher_for_arrangement(&mut self) {
+        self.clear_launcher_selection();
+        self.cur.selection.last_edit_select = Some(EditSurface::TimeRange);
+    }
+
+    /// 列の並びを変える編集 `f` の間、位置で持っているもの (焦点と、範囲選択の基点) を同じ列に付いて行かせる。列ごと
+    /// 消えたものは元の位置のまま。
+    pub(super) fn keep_launcher_slots<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let slots = |app: &Self| [app.cur.launcher.focus, app.cur.selection.launcher_cell_anchor];
+        let before = self.scene_ids();
+        let at = slots(self).map(|s| before.get(s?.scene_index).copied());
+        let out = f(self);
+        let after = self.scene_ids();
+        let moved = |slot: Option<LauncherFocus>, id: Option<u32>| {
+            let to = id.and_then(|id| after.iter().position(|s| *s == id));
+            slot.map(|s| LauncherFocus { scene_index: to.unwrap_or(s.scene_index), ..s })
+        };
+        let [focus, anchor] = slots(self);
+        self.cur.launcher.focus = moved(focus, at[0]);
+        self.cur.selection.launcher_cell_anchor = moved(anchor, at[1]);
+        out
+    }
+
     /// 列の選択を捨てる (`Esc`)。
     pub(crate) fn drop_scene_selection(&mut self) {
         self.cur.selection.selected_scene_ids.clear();
@@ -74,12 +108,14 @@ impl AppData {
     pub fn move_scenes(&mut self, scene_ids: &[u32], gap: usize) {
         let order = self.scene_ids();
         let next = moved_order(&order, scene_ids, gap);
-        self.edit_song_checked(|song| {
-            if next == order {
-                return false;
-            }
-            song.scenes.sort_by_key(|s| next.iter().position(|id| *id == s.id));
-            true
+        self.keep_launcher_slots(|app| {
+            app.edit_song_checked(|song| {
+                if next == order {
+                    return false;
+                }
+                song.scenes.sort_by_key(|s| next.iter().position(|id| *id == s.id));
+                true
+            })
         });
     }
 }

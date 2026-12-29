@@ -6,7 +6,7 @@ use daw_ui_platform::CursorIcon;
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
 use crate::app::AppData;
-use crate::event_launcher::LauncherEvent;
+use crate::event_launcher::{LauncherEvent, LauncherPane};
 use crate::state::RenameSurface;
 use crate::view::mixer_launcher::{self as ml, CELL_H, View};
 use crate::widgets::arrangement::launcher::LauncherSceneView;
@@ -22,6 +22,8 @@ fn drag_wid() -> WidgetId {
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, rect: Rect, pane: Rect) {
     let grid = Rect { h: ml::grid_height(app), ..rect };
     fill(ui, rect, app.theme.core.panel);
+    let on_head = ml::hovered(ui, grid, view.handle);
+    crate::view::launcher_bridge::mirror_scene_hover(app, ui, LauncherPane::Mixer, on_head);
     if grid.h > 0.0 {
         fill(ui, grid, view.style.header_bg);
         for i in view.first_row..view.first_row + view.rows {

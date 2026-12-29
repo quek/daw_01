@@ -638,8 +638,41 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col: &Col
     }
     let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| r.contains(x, y) && clip.contains(x, y));
     if ui.primary_click(WidgetId::ROOT.child((b"mixer_launcher_band", row)), inside).clicked {
+        *ui.widget_state(band_toggle_id()) = BandToggle::Toggled;
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.cur.view.look.mixer_launcher_open = !app.cur.view.look.mixer_launcher_open));
     }
+}
+
+/// 帯で開閉した直後の、同じ場所のもう 1 回のクリック。段が上へ伸びられないと開いた格子がポインタの下へ来るので、
+/// ダブルクリックの 2 回目がセルに当たる。
+#[derive(Default, PartialEq)]
+enum BandToggle {
+    #[default]
+    None,
+    /// 開閉した (次の press を見ている)。
+    Toggled,
+    /// 2 回目の press を取った (離しを待っている)。
+    Taken,
+}
+
+fn band_toggle_id() -> WidgetId {
+    WidgetId::ROOT.child(b"mixer_launcher_band_toggle")
+}
+
+/// 開閉した直後の 2 回目のクリックが、格子とボタンの段 `head` に当たっている間 `true` (帯に当たった 2 回目は帯が受けて、
+/// もう一度開閉する)。列を描く前に、毎フレーム 1 回だけ呼ぶ。
+#[must_use]
+pub fn band_double_click_on(ui: &mut Ui<'_, AppData>, head: Rect) -> bool {
+    let pointer = ui.pointer();
+    let mut state = std::mem::take(ui.widget_state::<BandToggle>(band_toggle_id()));
+    if state == BandToggle::Toggled && pointer.primary_just_pressed {
+        state = if ui.take_double_click_press_in_rect(head).is_some() { BandToggle::Taken } else { BandToggle::None };
+    }
+    let taken = state == BandToggle::Taken;
+    if !(taken && pointer.primary_just_released) {
+        *ui.widget_state(band_toggle_id()) = state;
+    }
+    taken
 }
 
 /// 格子の上のホイール: 縦 = 行 (シーン) のスクロール、横 (横ホイール / Shift+ホイール) = 列。ストリップの横スクロールより
@@ -651,8 +684,8 @@ pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, grid
     }
     let shift = ui.pointer().modifiers.shift;
     let (dx, dy) = match ui.take_scroll_in_rect(grid) {
-        (0.0, dy) if shift => (dy, 0.0),
-        (dx, dy) if shift || dx.abs() > dy.abs() => (dx, 0.0),
+        (dx, dy) if dx.abs() > dy.abs() => (dx, 0.0),
+        (_, dy) if shift => (dy, 0.0),
         (_, dy) => (0.0, dy),
     };
     #[derive(Default)]

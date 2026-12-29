@@ -73,6 +73,9 @@ pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arrangeme
         .hovered_cell
         .map(|k| LauncherFocus { row: row_of(k.row), scene_index: k.scene_index as usize });
     mirror_hover(app, ui, LauncherPane::Band, hover);
+    let on_head = !ui.has_open_popups()
+        && ui.hover_pos().is_some_and(|(x, y)| resp.launcher.scene_rects.iter().any(|(_, _, r)| r.contains(x, y)));
+    mirror_scene_hover(app, ui, LauncherPane::Band, on_head);
     let events: Vec<LauncherEvent> = resp.launcher.intents.iter().filter_map(convert).collect();
     let press = HeldPress::launch(app.pk(), &events);
     for ev in events {
@@ -88,6 +91,13 @@ pub(super) fn mirror_hover(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Launch
     if hover != app.cur.launcher.hover[pane as usize] {
         let at = hover.map(|f| (f.row, f.scene_index));
         push_event(ui, AppEvent::Launcher(LauncherEvent::SetHover { pane, at }));
+    }
+}
+
+/// 面 `pane` のシーンの見出しにポインタが乗っているかを `AppData` へ移す ([`mirror_hover`] と同じ)。
+pub(super) fn mirror_scene_hover(app: &AppData, ui: &mut Ui<'_, AppData>, pane: LauncherPane, on_head: bool) {
+    if on_head != app.cur.launcher.hover_scenes[pane as usize] {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.launcher.hover_scenes[pane as usize] = on_head));
     }
 }
 

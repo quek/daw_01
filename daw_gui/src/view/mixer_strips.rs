@@ -268,6 +268,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     let grid_h = ml::grid_height(app);
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
     let wheel_x = ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
+    let head = Rect { h: ml::fold_height(app), ..area };
+    if ml::band_double_click_on(ui, head) {
+        // 何も押せない (境目のつかみ代と同じ避け方)。
+        lview.handle = head;
+    }
     // 位置の持ち主は `ScreenLook` (カメラのショットが当てる)。下の追従はこの上から動かす。
     let stored_x = app.cur.view.look.mixer_scroll_x;
     // 横のホイールは、マスターのレーンの固定域の上ならその中を、ほかはストリップを動かす (端で止めるのは `scroll_area`)。

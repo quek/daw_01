@@ -6,7 +6,7 @@ use common::protocol::AudioCommand;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use daw_gui::app::AppData;
-use daw_gui::event_launcher::{LauncherPane, LauncherRow};
+use daw_gui::event_launcher::{LauncherEvent, LauncherPane, LauncherRow};
 use daw_gui::state::{LauncherFocus, RenameSurface, RenameTarget};
 use daw_gui::view::mixer_launcher::{self, BAND_H, BUTTON_ROW_H, CELL_H, DEFAULT_ROWS};
 use daw_gui::widgets::select_modifier::SelectModifier;
@@ -603,7 +603,7 @@ fn 格子の上のホイールは縦にも横にも効く() {
     };
     assert_eq!(wheel((0.0, -5.0 * CELL_H), false), (5, 0.0));
     assert_eq!(wheel((-30.0, 0.0), false), (5, 30.0));
-    assert_eq!(wheel((0.0, -40.0), true), (5, 70.0));
+    assert_eq!(wheel((0.5, -40.0), true), (5, 70.0), "Shift のときも大きい方の軸");
     // タッチパッドで横に送る間の縦のぶれは行を送らず、縦に送る間の横のぶれは列を送らない。
     for _ in 0..20 {
         wheel((-3.0, -2.0), false);
@@ -879,4 +879,94 @@ fn 格子のセルをアレンジと帯へ運ぶ() {
     g.hold(to, Modifiers::default());
     g.release(to);
     assert_eq!(g.cells(), cells(&[(4, 2, "Dark")]));
+}
+
+/// アレンジの空きをクリックすると、ランチャーの選択 (シーンもセルも) は外れ、続く Ctrl+A はアレンジの全選択になる。
+#[test]
+fn アレンジの空きのクリックでランチャーの選択は外れる() {
+    for scenes in [true, false] {
+        let mut g = Grid::open();
+        if scenes {
+            g.click(g.head(1), Modifiers::default());
+        } else {
+            g.select_both();
+        }
+        g.app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+        // 全選択の相手になるアレンジのクリップ (T2 に 1 つ)。
+        g.app.edit_song(|song| {
+            let clip = song.tracks[1].session_clips.first().or(song.tracks[2].session_clips.first()).expect("セル").clip.clone();
+            song.place_clip(2, common::model::Clip { id: 0, start_beat: 0.0, ..clip });
+        });
+        let y = g.arranger_y("T1");
+        let pane = g.app.cur.peph.launcher_pane_rect;
+        let empty = (pane.x + pane.w + 40.0, y);
+        g.click(empty, Modifiers::default());
+        let selection = &g.app.cur.selection;
+        assert!(selection.selected_scene_ids.is_empty() && selection.selected_launcher_cells.is_empty());
+        g.key_at(empty, PhysicalKey::Delete, Modifiers::default());
+        g.key_at(empty, PhysicalKey::Char('A'), CTRL);
+        assert!(g.app.cur.selection.selected_scene_ids.is_empty() && g.app.cur.selection.time.is_some(), "アレンジの全選択");
+        g.key_at(empty, PhysicalKey::Delete, Modifiers::default());
+        assert_eq!(g.scene_ids(), [1, 2, 3]);
+        assert!(!g.cells().is_empty(), "セルは残る");
+        assert!(g.app.cur.song_doc.song().tracks[1].clips.is_empty(), "消えるのはアレンジのクリップ");
+    }
+}
+
+/// 選択が空でも、ポインタが見出しの上なら Ctrl+A は全部のシーン。複製を取り消したら、消えたシーンは選択に残らない。
+#[test]
+fn 見出しの上の全選択と複製の取り消し() {
+    let mut g = Grid::open();
+    let head = g.head(1);
+    g.click(head, Modifiers::default());
+    g.key_at(head, PhysicalKey::Delete, Modifiers::default());
+    assert_eq!(g.scene_ids(), [1, 3]);
+    g.key_at(head, PhysicalKey::Char('A'), CTRL);
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 3], "消した直後");
+    g.key_at(head, PhysicalKey::Escape, Modifiers::default());
+    g.key_at(head, PhysicalKey::Char('A'), CTRL);
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [1, 3], "Esc の後");
+
+    let duplicate = LauncherEvent::DuplicateScenes { scene_ids: vec![1], unique: false };
+    g.app.handle_event(daw_gui::app::AppEvent::Launcher(duplicate));
+    assert_eq!(g.app.cur.selection.selected_scene_ids.len(), 1);
+    g.app.handle_event(daw_gui::app::AppEvent::Undo);
+    assert_eq!(g.app.cur.selection.selected_scene_ids, [0_u32; 0]);
+}
+
+/// セルを選んだままそのシーンの見出しを動かすと、焦点もセルに付いて行く (Enter は空きになった元の位置の行を止めない)。
+#[test]
+fn 見出しを動かすと焦点も付いて行く() {
+    let mut g = Grid::open();
+    g.click(g.at(1, 0, 40.0), Modifiers::default());
+    let cell = g.app.cur.selection.selected_launcher_cells.clone();
+    assert_eq!(cell.len(), 1);
+    let below = g.head(2);
+    g.carry(g.head(0), (below.0, below.1 + CELL_H * 0.4));
+    assert_eq!(g.scene_ids(), [2, 3, 1]);
+    assert_eq!(g.app.cur.launcher.focus.map(|f| f.scene_index), Some(2));
+    g.key_at((1.0, 1.0), PhysicalKey::Enter, Modifiers::default());
+    assert_eq!(g.sent(), [], "行を止めない");
+    assert!(matches!(g.playback(1), RowPlayback::Launcher { .. }), "{:?}", g.playback(1));
+}
+
+/// 段が上へ伸びられないときの帯のダブルクリックは、開いた格子のセルに当たらない。その後のクリックは普通に効く。
+#[test]
+fn 帯のダブルクリックは格子に当たらない() {
+    let mut g = Grid::open();
+    g.app.cur.view.look.panels.arrangement_collapsed = true;
+    let strip = strip_tops(&g.frame(PointerFrame::default()))[0];
+    let top = strip.1 - mixer_launcher::head_height(&g.app);
+    for dx in [10.0, 50.0] {
+        g.app.cur.view.look.mixer_launcher_open = false;
+        g.frame(PointerFrame::default());
+        let pos = (strip.0 + dx, top + BAND_H * 0.5);
+        g.click(pos, Modifiers::default());
+        assert!(g.app.cur.view.look.mixer_launcher_open, "前提: 帯で開く");
+        g.click(pos, Modifiers::default());
+        assert_eq!((g.sent(), g.app.cur.launcher.focus), (vec![], None), "2 回目");
+        assert!(g.app.cur.song_doc.song().tracks[0].session_clips.is_empty());
+    }
+    g.click((strip.0 + 10.0, top + CELL_H * 1.5), Modifiers::default());
+    assert_eq!(g.sent(), [(1, false)], "その後は止まる");
 }

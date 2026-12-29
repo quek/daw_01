@@ -963,7 +963,11 @@ impl AppData {
             }
             AppEvent::SetTimeSelection { start_beat, end_beat, lanes } => {
                 let next = common::model::TimeSelection::new(start_beat, end_beat, lanes);
+                let cleared = next.is_none();
                 self.set_time_selection(next);
+                if cleared {
+                    self.leave_launcher_for_arrangement();
+                }
                 // 範囲を引いたら、ピアノロールは**その範囲**を映す (掛かったクリップ全体
                 // ではない)。 ビューが曲頭のままだとノートが画面外で空に見えるので、
                 // 範囲を張り直すたびに合わせ直す。
@@ -974,12 +978,7 @@ impl AppData {
             }
             AppEvent::ClearSelection => {
                 self.set_time_selection(None);
-                self.cur.selection.selected_launcher_cells.clear();
-                // 選択を捨てたら Shift+click 範囲選択の基点も捨てる。ランチャーの焦点も (焦点と選択は 1 つ — 空セルに
-                // 居る焦点の枠と、それが掴んでいた矢印 / `Enter` を離す)。
-                self.cur.selection.launcher_cell_anchor = None;
-                self.cur.launcher.focus = None;
-                self.drop_scene_selection();
+                self.clear_launcher_selection();
             }
             AppEvent::ResizeClip {
                 target,
