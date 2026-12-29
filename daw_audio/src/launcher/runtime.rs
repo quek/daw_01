@@ -468,7 +468,7 @@ impl LauncherRuntime {
             let Some(cell) = cells.find_by_clip(r.follow_clip_id) else { return false };
             let n = fill_row_occupancy(occupied, &song, &cells);
             let from = song.index.scene_pos(cell.scene_id).unwrap_or(0);
-            follow::destinations(&cell.follow, &occupied[..n], from, |id| song.index.scene_pos(id)).any(|to| occupied[..n].get(to) == Some(&true))
+            follow::destinations(&cell.follow, &occupied[..n], from, |id| song.index.scene_pos(id)).any(|to| occupied[..n].get(to) != Some(&false))
         })
     }
 

@@ -149,8 +149,8 @@ impl LauncherRuntime {
         if !self.scene.at.is_finite() {
             return false;
         }
-        let Some(from) = song.index.scene_pos(self.scene.scene_id) else { return false };
         let n = self.fill_scene_occupancy(song);
+        let Some(from) = song.index.scene_pos(self.scene.scene_id).filter(|&p| p < n) else { return false };
         let Self { occupied, scene_walk: walk, .. } = self;
         let occupied = &occupied[..n];
         walk.clear();
@@ -165,9 +165,10 @@ impl LauncherRuntime {
             }
             for to in follow::destinations(follow, occupied, at, |id| song.index.scene_pos(id)) {
                 match occupied.get(to) {
-                    Some(true) => return true,
-                    Some(false) if !walk.contains(&to) => walk.push(to),
-                    _ => {}
+                    Some(false) if walk.contains(&to) => {}
+                    Some(false) => walk.push(to),
+                    // `None` = 上限 ([`MAX_SCENES`]) の先の列。中を見ていないので、鳴る方に倒す。
+                    Some(true) | None => return true,
                 }
             }
         }

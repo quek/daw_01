@@ -684,7 +684,7 @@ impl ProjectRt {
         }
         self.shared.playhead.store(moved, Ordering::Release);
         self.last_known_playhead = moved;
-        self.pipe.tempo_changed();
+        self.pipe.tempo_changed(p, moved);
         // 刻みの連番 (sample 由来) が跳ぶので、次の buffer で今の拍から張り直す。ランチャーの拍は
         // 動かさない (拍は連続している)。
         self.mod_tick.request_locate();

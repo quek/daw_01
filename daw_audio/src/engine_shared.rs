@@ -120,13 +120,13 @@ pub fn buffer_is_idle(
 ///   という紛らわしい症状になる)。
 #[must_use]
 pub fn reached_transport_end(
-    keep_rolling: bool,
+    keep_rolling: impl FnOnce() -> bool,
     loop_end_reached: Option<bool>,
     song_has_ended: bool,
 ) -> bool {
     match loop_end_reached {
         Some(reached) => reached,
-        None => !keep_rolling && song_has_ended,
+        None => song_has_ended && !keep_rolling(),
     }
 }
 
@@ -747,7 +747,7 @@ mod idle_park_tests {
         ];
         for (keep_rolling, loop_end, playhead, ended, expect) in cases {
             assert_eq!(
-                reached_transport_end(keep_rolling, loop_end.map(|end: u64| playhead >= end), ended),
+                reached_transport_end(|| keep_rolling, loop_end.map(|end: u64| playhead >= end), ended),
                 expect,
                 "keep_rolling={keep_rolling} loop_end={loop_end:?} ph={playhead} ended={ended}"
             );

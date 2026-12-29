@@ -47,6 +47,17 @@ const MAX_RETIRED: usize = 16;
 const FADE_MS: usize = 5;
 
 
+/// 途切れずに再生している区間。
+#[derive(Clone, Copy)]
+struct Run {
+    /// 頭の位置。
+    start: u64,
+    /// 次に続く位置。
+    next: u64,
+    /// 走り出したとき、もう曲末かその後ろだった。
+    past_end: bool,
+}
+
 /// 描き溜めの状態。ブロックは通し番号で数え、器は `番号 % BLOCK_SLOTS`。
 pub struct Pipeline {
     slots: Box<[BlockSlot]>,
@@ -73,8 +84,8 @@ pub struct Pipeline {
     /// 描き溜めを待って無音にしている残り (frames)。
     priming: u64,
     planned_frames: u64,
-    /// 前のブロックから続けて再生している区間の頭と、次に続く位置 (`None` = 次の再生ブロックで始め直す)。
-    run: Option<(u64, u64)>,
+    /// 前のブロックから続けて再生している区間 (`None` = 次の再生ブロックで始め直す)。
+    run: Option<Run>,
     /// テンポの写像で位置を引き直した回数 ([`Self::tempo_changed`])。
     tempo_epoch: u64,
     /// 直前に出したブロックは録音中だった。
@@ -133,9 +144,11 @@ impl Pipeline {
         self.pool().is_none_or(|p| p.is_done(lane, slot_index(seq)))
     }
 
-    /// テンポの写像が替わって、再生位置を引き直した。流し済みのブロックの位置は古い写像の値 ([`ProjectRt::slot_sample`])。
-    pub(super) fn tempo_changed(&mut self) {
+    /// テンポの写像が替わって、再生位置を `from` から `to` へ引き直した。流し済みのブロックの位置は古い写像の値
+    /// ([`ProjectRt::slot_sample`])。
+    pub(super) fn tempo_changed(&mut self, from: u64, to: u64) {
         self.tempo_epoch += 1;
+        self.run = self.run.filter(|r| r.next == from).map(|r| Run { start: to, next: to, ..r });
     }
 
     /// 捨てていないブロックのうち、`from` 以後で一番早い物。
@@ -601,7 +614,7 @@ impl ProjectRt {
             // 曲頭より前は、記録を見ずに無音。
             return false;
         }
-        let Some((start, _)) = self.pipe.run.filter(|r| self.playing && r.1 == playhead) else { return true };
+        let Some(Run { start, .. }) = self.pipe.run.filter(|r| self.playing && r.next == playhead) else { return true };
         first <= tick_of(start)
             || (self.pipe.play..self.pipe.next)
                 .any(|q| !self.pipe.is_done(lane, q) && tick_of(self.pipe.slot(q).playhead) < last)
@@ -738,8 +751,9 @@ impl ProjectRt {
             (s.beat, s.bpm, s.jumped) = (beat, bpm, jumped);
             (s.click, s.click_at) = (playing, playhead);
         }
-        let start = self.pipe.run.filter(|r| r.1 == playhead).map_or(playhead, |r| r.0);
-        self.pipe.run = playing.then_some((start, playhead + n as u64));
+        let run = self.pipe.run.filter(|r| r.next == playhead);
+        let run = run.unwrap_or_else(|| Run { start: playhead, next: playhead, past_end: self.at_song_end(playhead, beat) });
+        self.pipe.run = playing.then_some(Run { next: playhead + n as u64, ..run });
         match song {
             Some(song) => self.submit_block(ctx, song, seq, sample_rate, n, bpm),
             None => self.pipe.fresh = true,
@@ -934,6 +948,15 @@ impl ProjectRt {
         }
     }
 
+    /// 位置 `sample` (拍 `beat`) が曲末か、その後ろか。拍と sample の選び方は [`Self::advance_transport_tail`]。
+    fn at_song_end(&self, sample: u64, beat: f64) -> bool {
+        if self.tempo_map.varies() {
+            self.song_bounds.reached_at_beat(beat, self.loop_region, false).1
+        } else {
+            ended_at(self.song_bounds.samples, sample)
+        }
+    }
+
     /// 再生位置を進める (曲末の停止 / ループの折返しを含む)。
     fn advance_transport_tail(&mut self, song: Option<&Song>, seq: u64, playhead: u64, n: usize, bpm: f32, sample_rate: u32) {
         let mut new_ph = playhead;
@@ -963,10 +986,10 @@ impl ProjectRt {
                 self.playhead_beats = end;
             }
             // r.md #87: ランチャーが鳴っている / この先鳴り出す間は曲末で止めない。
-            let keep = loop_end.is_none()
-                && song_end
-                && (self.shared.recording_requested.load(Ordering::Acquire)
-                    || song.is_some_and(|s| self.launcher.any_cell_playing_or_due(s, &self.song_index)));
+            let keep = || {
+                self.shared.recording_requested.load(Ordering::Acquire)
+                    || song.is_some_and(|s| self.launcher.any_cell_playing_or_due(s, &self.song_index))
+            };
             if reached_transport_end(keep, loop_end, song_end) {
                 self.pipe.flush_next = true;
                 if let Some((start, _)) = loop_bounds {
@@ -979,10 +1002,8 @@ impl ProjectRt {
                 } else {
                     self.playing = false;
                     self.pipe.ended = true;
-                    // 走り出した位置 (続けて再生している区間の頭)。
-                    let start = self.pipe.run.map_or(playhead, |r| r.0);
-                    let past_end = ended_at(bounds, start);
-                    if past_end && start == playhead {
+                    let past_end = self.pipe.run.is_some_and(|r| r.past_end);
+                    if past_end && self.pipe.run.is_some_and(|r| r.start == playhead) {
                         // 走り出した最初のブロックで止まる。画面には走ったことが出ないので、位置も動かさない (動かすと、再生を
                         // 押すたびに画面の位置から 1 ブロックずつ離れる)。
                         (new_ph, self.playhead_beats) = (playhead, head_beat);

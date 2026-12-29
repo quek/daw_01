@@ -463,6 +463,64 @@ fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 「走り出した位置が曲末以降だったか」は、再生中のテンポの編集でも、テンポに変調が掛かって表と実際の拍がずれる曲でも変わらない。
+#[test]
+fn 曲末以降から走り出したかはテンポが動いても変わらない() {
+    use common::model::{AutomationTarget, Clip, ModRouting, ModSource, ModSourceKind, Polarity, SessionClip, StepsConfig};
+    let dir = bounce_temp_dir("pipeline_past_end_tempo");
+    let (song, latencies) = busy_song(&dir);
+    // 止まるまで回す。戻り値 = 曲末以降で止まったという知らせが出たか。
+    let until_stop = |p: &mut Player, at: &mut dyn FnMut(&mut Player)| {
+        for k in 0..2_000 {
+            at(p);
+            p.callback();
+            if k > 0 && p.shared.playback.load(Ordering::Acquire) == PlaybackCommand::Stop as u8 {
+                p.run(4);
+                return p.bridge.find_project(KEY).unwrap().take_stopped_past_end();
+            }
+        }
+        panic!("止まらない");
+    };
+
+    // 曲の中から走り、曲末 (2 拍) の後ろの 4 拍からワンショットが鳴る。その間 (3 拍) にテンポを変える。
+    let mut shot = song.clone();
+    let scene_id = shot.push_scene();
+    let clip = Clip { id: 7, start_beat: 0.0, length_beats: 1.0, ..shot.tracks[0].clips[0].clone() };
+    shot.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings { looping: false, ..LaunchSettings::default() } });
+    shot.tracks[0].launcher = RowPlayback::Launcher { clip_id: 7 };
+    let mut p = player("past_end_edit", &dir, &shot, &latencies, None);
+    p.run(4);
+    p.shared.pending_seek.store(36_000, Ordering::Release); // 1.5 拍
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    let edited = Song { bpm: 100.0, ..shot };
+    let sent = std::cell::Cell::new(false);
+    let mut edit = |p: &mut Player| {
+        if !sent.get() && p.bridge.find_project(KEY).unwrap().playhead_beat() > 3.0 {
+            (p.send)(AudioCommand::LoadSong { project: KEY, song: edited.clone() });
+            sent.set(true);
+        }
+    };
+    assert!(!until_stop(&mut p, &mut edit), "曲の中から走り出した");
+    assert!(sent.get() && p.bridge.find_project(KEY).unwrap().playhead_beat() > 4.9, "前提: 編集した後にワンショットが鳴り終えた");
+
+    // 変調で速くなる曲を最後まで鳴らし、止まった所から続ける。
+    let mut fast = song;
+    let steps = StepsConfig { values: vec![1.0], ..StepsConfig::default() };
+    fast.mod_sources.push(ModSource { id: 90, owner_track_id: common::model::MASTER_TRACK_ID, color: [1.0; 3], kind: ModSourceKind::Steps(steps), enabled: true });
+    let target = AutomationTarget::SongTempo;
+    fast.song_mod_routings.push(ModRouting { id: 91, target, source_id: 90, depth: 0.1, polarity: Polarity::Unipolar, enabled: true });
+    let mut p = player("past_end_fast", &dir, &fast, &latencies, None);
+    p.run(4);
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    assert!(!until_stop(&mut p, &mut |_| {}), "頭から走り出した");
+    let stopped = p.bridge.find_project(KEY).unwrap().playhead_samples();
+    assert!(stopped < 47_000, "前提: 表の曲末 (48000) より手前で止まる: {stopped}");
+    p.shared.playback.store(PlaybackCommand::PlayContinue as u8, Ordering::Release);
+    assert!(until_stop(&mut p, &mut |_| {}), "曲末から走り出した");
+    assert_eq!(p.bridge.find_project(KEY).unwrap().playhead_samples(), stopped, "走り出さずに止まったら動かない");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// ブロック `k` の前にすること。
 type Act = fn(&mut Player, &Song, usize);
 
@@ -821,7 +879,7 @@ fn 画面のボイスの起点は遅れて鳴る音源でも再生位置に揃�
     for (i, (what, act)) in transport_acts().into_iter().enumerate().filter(|a| matches!(a.1.0, "通し" | "ループ" | "seek" | "編集")) {
         let now = ages(&format!("voice_{i}a"), 0, act);
         let late = ages(&format!("voice_{i}b"), LATE * N, act);
-        // ブロックの長さで割り切れない遅れ: 位置の飛びがブロックの途中に届く。起点のずれは 1 ブロックに収まる。
+        // ブロックの長さで割り切れない遅れ: 位置の飛びがブロックの途中に届く。
         let odd = ages(&format!("voice_{i}c"), LATE * N + 200, act);
         assert!(now.iter().flatten().flatten().any(|a| a[2] >= 0.0), "前提: {what}: 離したノートもある");
         for (k, (now, late)) in now.iter().zip(&late[LATE..]).enumerate() {
@@ -829,12 +887,19 @@ fn 画面のボイスの起点は遅れて鳴る音源でも再生位置に揃�
             let same = now.len() == late.len() && now.iter().flatten().zip(late.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6);
             assert!(same, "{what}: ブロック {k} {late:?} (正しくは {now:?})");
         }
-        let block = N as f64 / 24_000.0;
-        let near = |(a, b): (&f64, &f64)| *a < 0.0 || *b < 0.0 || (a - b).abs() <= block;
+        // 位置揃えの残り (1 ブロック未満) だけ、押してからの拍と秒がずれる。
+        let (beats, secs) = (N as f64 / 24_000.0, N as f64 / f64::from(SR));
+        let near = |(a, b): (&[f64; 3], &[f64; 3])| {
+            let released = a[2] < 0.0 || b[2] < 0.0 || (a[2] - b[2]).abs() <= secs;
+            (a[0] - b[0]).abs() <= beats && (a[1] - b[1]).abs() <= secs && released
+        };
         for (k, (now, odd)) in now.iter().zip(&odd[LATE..]).enumerate() {
             let (Some(now), Some(odd)) = (now, odd) else { continue };
             // 鳴り始めと消え際は、どちらかの本数が 1 ブロック先に変わる。
-            let same = now.len() != odd.len() || now.iter().flatten().zip(odd.iter().flatten()).all(near);
+            if now.len() != odd.len() {
+                continue;
+            }
+            let same = now.iter().zip(odd).all(near);
             assert!(same, "{what}: 半端な遅れのブロック {k} {odd:?} (正しくは {now:?} の近く)");
         }
     }
