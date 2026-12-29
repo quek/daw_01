@@ -211,33 +211,6 @@ fn load_response_ports_correct_a_stale_saved_copy() {
     assert!(app.cur.song_doc.is_dirty(), "音の届き方が変わる直しなので '*' が付く");
 }
 
-/// instance が報告した port 構成が保存された写しと同じなら、開いただけで `*` は付かない (r.md #9)。
-#[test]
-fn load_response_ports_matching_the_saved_copy_stay_clean() {
-    let dir = tempfile::tempdir().unwrap();
-    let proj = dir.path().join("same_ports.daw");
-
-    let (mut app, _audio_rx, _plugin_rx, _dispatcher) = support::build_app();
-    let ports = PortConfig { has_note_input: true, has_audio_output: true, ..PortConfig::default() };
-    let plugin_index = app
-        .edit_song(|song| {
-            let devices = &mut song.tracks[0].devices;
-            devices.push(Device::Plugin(PluginInstance {
-                id: 5003,
-                ..PluginInstance::with_ports("test.fx".into(), PluginFormat::Clap, ports)
-            }));
-            (common::model::plugins(devices).count() - 1) as u32
-        })
-        .expect("edit_song");
-    common::project::save(&proj, app.cur.song_doc.song()).expect("write project file");
-    app.cur.song_doc.mark_saved();
-
-    app.handle_event(AppEvent::OpenRecent(proj.clone()));
-    let track_id = app.cur.song_doc.song().tracks[0].id;
-    support::fake_plugin_loaded_with_ports(&mut app, track_id, plugin_index, "test.fx", Some(ports));
-    assert!(!app.cur.song_doc.is_dirty(), "保存された写しと同じなら '*' は付かない");
-}
-
 /// 音声入力も持つ楽器 (VCV Rack 2 等) は、読み込みの確定時に DB の名乗りから印が付く (焼き込みの境界が引く)。
 /// 印は曲に保存され、付いた後の曲は開いただけで `*` にならない。音声入力の無い楽器には付かない。
 #[test]

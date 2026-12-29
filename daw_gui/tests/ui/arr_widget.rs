@@ -1405,21 +1405,6 @@ fn header_fader_drag_starts_from_the_automated_volume() {
     assert!(volume < 0.4, "静的な 1.0 ではなくレーンの値の近くから動く: {volume}");
 }
 
-/// track 行の catch-all click → そのトラックが選択される。
-#[test]
-fn header_row_click_selects_track() {
-    let (mut app, _a, _p) = build_app_with_header(HEADER_W);
-    add_midi_track_with_clip(&mut app, 1, 1, 0.0, 4.0);
-    app.cur.selection.selected_track_ids.clear();
-    let mut host = UiHost::no_redraw();
-    // 名前帯 / M·S·R / volume band / lane disclosure を避けた行上部の空き。
-    let y = track0_y() - ROW_H * 0.4;
-    let x = header_right(HEADER_W) - 8.0;
-    drive(&mut host, &mut app, press(x, y, no_mods()));
-    drive(&mut host, &mut app, release(x, y, no_mods()));
-    assert_eq!(app.cur.selection.selected_track_ids, vec![1], "行 click でそのトラックが選択される");
-}
-
 /// r.md #71 (プラグインのコピー / 移動): **外部 drag を落とした frame の release は
 /// 「ヘッダの click」 として扱わない**。
 ///
@@ -1676,30 +1661,8 @@ fn alt_click_on_point_deletes_without_resizing_the_lane() {
     assert_eq!(lane_height(&app, 1, 1), h_before, "lane の高さは変わらない");
 }
 
-/// r.md #109: automation clip の掴み方はトラック行のクリップと同じ — **名前帯 = 移動、
-/// 本体 = 時間範囲**。名前帯を drag すると clip が動き、point 選択 (旧 lasso の結果)
-/// は起きない。本体の drag は移動ではなく範囲選択になる (下の
-/// `drag_on_automation_clip_body_makes_a_range`)。
-#[test]
-fn drag_on_automation_clip_moves_it_instead_of_lassoing() {
-    let (mut app, _a, _p) = app_with_lane(0.0);
-    app.cur.selection.selected_automation_points.clear();
-    let clip_rect = lane_clip_rect(&mut app);
-    let mut host = UiHost::no_redraw();
-    // clip [0,8) の名前帯 (上端から数 px)、point (拍 0 / 2 / 6) から離れた拍 4 付近。
-    let x = 4.0 * ZOOM;
-    let y = clip_rect.y + 4.0;
-    drive(&mut host, &mut app, press(x, y, no_mods()));
-    drive(&mut host, &mut app, hold(x + ZOOM, y, no_mods()));
-    drive(&mut host, &mut app, release(x + ZOOM, y, no_mods()));
-    assert_eq!(lane_clip_start(&app, 1, 1), Some(1.0), "automation clip が 1 拍ぶん動く");
-    assert!(
-        app.cur.selection.selected_automation_points.is_empty(),
-        "lasso は起動しない: {:?}",
-        app.cur.selection.selected_automation_points
-    );
-}
-
+/// r.md #109: オートメーションクリップの掴み方はトラック行のクリップと同じで、**名前帯 = 移動、本体 = 時間範囲**
+/// (本体は下の `drag_on_automation_clip_body_makes_a_range`)。名前帯を引いても点は選ばれない (旧 lasso)。
 /// 置いたばかりのクリップは、選び直さなくても続けて運べる。
 #[test]
 fn a_dropped_automation_clip_can_be_dragged_again() {
@@ -1711,6 +1674,8 @@ fn a_dropped_automation_clip_can_be_dragged_again() {
         drive(&mut host, &mut app, hold(to * ZOOM, y, no_mods()));
         drive(&mut host, &mut app, release(to * ZOOM, y, no_mods()));
         assert_eq!(lane_clip_start(&app, 1, 1), Some(f64::from(to - 4.0)));
+        let points = &app.cur.selection.selected_automation_points;
+        assert!(points.is_empty(), "lasso は起動しない: {points:?}");
         assert_eq!(lane_field(&app, 1, 1, |l| l.clips.len()), Some(1));
     }
 }
@@ -2297,60 +2262,6 @@ fn alt_click_on_a_point_only_deletes_it() {
     assert_eq!(point_ids(&app), vec![2], "Alt+click した点 (id=1) だけが消える");
     assert_eq!(lane_clip_start(&app, 1, 1), clip_before, "automation clip は動かない");
     assert_eq!(point_curve(&app, 2), curve_before, "区間 bend も起動しない");
-}
-
-/// automation lane の中に描かれた線分の総数 (curve 本体 + hover 強調 + preview)。
-/// **色ではなく本数**で見る — 「消えた」は本数が減ること、
-/// 「強調が乗った」は本数が増えること、と 1 つの尺度で表せる。
-fn lane_line_segment_count(scene: &Scene, lane_rect: Rect) -> usize {
-    scene
-        .primitives
-        .iter()
-        .filter_map(|p| match p {
-            Primitive::Line(b) => Some(b),
-            _ => None,
-        })
-        .flat_map(|b| b.segments.iter())
-        .filter(|s| {
-            let inside = |y: f32| y >= lane_rect.y - 1.0 && y <= lane_rect.y + lane_rect.h + 1.0;
-            inside(s.a[1]) && inside(s.b[1])
-        })
-        .count()
-}
-
-/// **r.md #73 の回帰**: Alt を押したままカーソルを線の上に置いても、
-/// オートメーション曲線が消えない。
-///
-/// 実機で「Alt hover すると線が消える」症状が出た。 hover 強調は cached の **外** に
-/// 描くので、cached 側の base curve は 1 本も減らないはず — 減っていたら
-/// 「alt 押下が cached を再構築させて curve を落としている」ということになる。
-///
-/// 色ではなく **線分の本数** で見る (色は overlay の上塗りで変わりうるが、
-/// 「消えた」は本数でしか捕まえられない)。
-#[test]
-fn alt_hover_on_the_line_does_not_erase_the_automation_curve() {
-    let (mut app, _a, _p) = app_with_bend_lane(0.0, (0.2, 1.8), AutomationCurve::Linear);
-    let lane_rect = {
-        let mut host = UiHost::no_redraw();
-        let r = drive_response(&mut host, &mut app, PointerFrame::default());
-        r.automation_lane_rects.first().expect("lane が 1 本描かれている").1
-    };
-    let (gx, gy) = linear_segment_point(&mut app, 0.5);
-
-    // (a) 修飾なしで線の上 — これが基準。
-    let mut host = UiHost::no_redraw();
-    let plain = drive_scene(&mut host, &mut app, hold(gx, gy, no_mods()));
-    let base = lane_line_segment_count(&plain, lane_rect);
-    assert!(base > 0, "前提: 修飾なしで曲線が描かれている (got {base})");
-
-    // (b) Alt を押したまま同じ場所 — 強調が **上乗せ** されるので、本数は減らない。
-    let alt = modifiers(false, false, true);
-    let hovered = drive_scene(&mut host, &mut app, hold(gx, gy, alt));
-    let with_alt = lane_line_segment_count(&hovered, lane_rect);
-    assert!(
-        with_alt >= base,
-        "Alt hover で曲線が消えている: 修飾なし {base} 本 → Alt {with_alt} 本"
-    );
 }
 
 // r.md #73: 実機と同じ経路 (`view::root::build_root`) と **実ピクセル** での

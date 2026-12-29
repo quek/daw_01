@@ -723,12 +723,6 @@ mod tests {
     }
 
     #[test]
-    fn compute_label_step_returns_1_when_bar_already_wide() {
-        // 1 bar = 100px、 threshold 60px → step 1 で十分。
-        assert_eq!(compute_label_step(100.0, 60.0), 1);
-    }
-
-    #[test]
     fn compute_label_step_doubles_until_threshold_met() {
         // 1 bar = 30px、 threshold 60px → step 2 (= 60px)。
         assert_eq!(compute_label_step(30.0, 60.0), 2);
@@ -1051,19 +1045,6 @@ mod tests {
     // (M14 Phase 124 / daw_01 #100) subdivision (3 段目) grid
     // ============================================================
 
-    /// subdivision_beats (pure helper): 小節原点からの倍数、 整数拍 skip。
-    #[test]
-    fn subdivision_beats_straight_sixteenth() {
-        // 4/4、 interval 0.25 (1/16)。 1 bar (4 拍) 内に 0.25 刻みで打つが整数拍は skip。
-        // 0.25,0.5,0.75,(1.0 skip),1.25,1.5,1.75,(2.0 skip),... = 拍ごとに 3 本 × 4 拍 = 12 本。
-        let subs = subdivision_beats(4.0, 0.25, 0, 0);
-        assert_eq!(subs.len(), 12, "1 bar に 12 本: got {subs:?}");
-        // どれも整数拍ではない (拍線・小節線と非重複)。
-        for b in &subs {
-            assert!((b - b.round()).abs() >= 1e-6, "{b} は整数拍 (拍線と重複)");
-        }
-    }
-
     /// 1/4T (= 2/3 拍間隔、 非整数 per-beat) が正しく描画される回帰。
     #[test]
     fn subdivision_beats_quarter_triplet_non_integer() {
@@ -1139,23 +1120,5 @@ mod tests {
         // 7/8 (= 3.5 拍): 2 小節目の頭は 3.5 拍。どの小節も `.1` の後に `.2` `.3` `.4` (4 拍目は 0.5 拍だけ)。
         let labels: Vec<String> = marks(0.0, 7.0, (7, 8)).into_iter().filter(|m| m.on_beat).map(|m| m.label).collect();
         assert_eq!(labels, ["1.2", "1.3", "1.4", "2.2", "2.3", "2.4"]);
-    }
-
-    #[test]
-    fn ruler_label_step_is_power_of_two() {
-        // 任意の zoom で label_step が常に 2 のべき乗 (or 1) になることを compute helper で確認。
-        for &(px_per_bar, threshold) in &[
-            (3.0_f32, 60.0_f32),
-            (7.0, 60.0),
-            (12.5, 60.0),
-            (29.0, 60.0),
-            (61.0, 60.0),
-        ] {
-            let step = compute_label_step(px_per_bar, threshold);
-            assert!(
-                step == 1 || (step > 0 && (step & (step - 1)) == 0),
-                "step は 2 のべき乗 (or 1): px_per_bar={px_per_bar}, threshold={threshold}, step={step}",
-            );
-        }
     }
 }

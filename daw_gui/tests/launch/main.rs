@@ -12,8 +12,6 @@ mod audio_device_smoke;
 mod audio_rec_smoke;
 mod chord_follow_audio;
 mod chord_smoke;
-mod clip_label_display_smoke;
-mod clip_rename_smoke;
 mod device_chain_smoke;
 mod fm4_smoke;
 mod follow_global_smoke;

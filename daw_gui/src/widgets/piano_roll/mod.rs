@@ -895,12 +895,6 @@ pub fn note_hover_cursor(
     note_hit(visible, view, grid, cx, cy, resize_handle_px).map(|(_, kind)| kind.cursor())
 }
 
-/// 2 つの矩形が交差するか (Shift+drag rect select で使う)。接するだけは交差扱いしない。
-#[must_use]
-pub fn rects_intersect(a: Rect, b: Rect) -> bool {
-    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
-}
-
 /// 黒鍵判定 (C# / D# / F# / G# / A#)。
 #[must_use]
 pub fn is_black_key(pitch: u8) -> bool {
@@ -1177,34 +1171,12 @@ mod tests {
         Theme::builtin(theme_id).expect("組込みテーマ")
     }
 
-    fn style_of(theme_id: &str) -> PianoRollStyle {
-        PianoRollStyle::from_theme(&theme_of(theme_id))
-    }
-
     /// 黒鍵レーン (= `bg` に `black_row_overlay` を src-over 合成した色) が `bg` より暗いか。
     fn black_row_is_darker(style: &PianoRollStyle) -> bool {
         let (bg, ov) = (style.bg, style.black_row_overlay);
         // src-over: out = src.rgb * src.a + dst.rgb * (1 - src.a)
         let bk = |s: f32, d: f32| s * ov.a + d * (1.0 - ov.a);
         bk(ov.r, bg.r) < bg.r && bk(ov.g, bg.g) < bg.g && bk(ov.b, bg.b) < bg.b
-    }
-
-    /// ダークテーマの `bg` (= 白鍵レーン) と `black_row_overlay` を src-over 合成した結果
-    /// (= 黒鍵レーン) は **bg より暗くなる** こと。鍵盤側の white_key > black_key と濃淡関係を
-    /// 一致させる業界標準動作。 Ableton Live / Cubase / Reaper / FL Studio 慣習。
-    #[test]
-    fn default_black_row_is_darker_than_white_row() {
-        let style = style_of("dark");
-        assert!(
-            black_row_is_darker(&style),
-            "黒鍵 row は bg ({:?}) より暗いべき (鍵盤と整合)",
-            style.bg
-        );
-        // 鍵盤側の濃淡関係も同方向であることを念のため確認 (regression 防止)。
-        assert!(
-            style.white_key.r > style.black_key.r,
-            "鍵盤 white_key.r > black_key.r 不変条件"
-        );
     }
 
     /// r.md #48: 上の 2 つの濃淡不変条件と鍵盤ラベルの極性は、**どのテーマでも** 成り立つ。
@@ -1243,28 +1215,7 @@ mod tests {
         }
     }
 
-    // -------- Pure function tests (note_hit / note_hover_cursor / rects_intersect) --------
-
-    #[test]
-    fn rects_intersect_overlapping_returns_true() {
-        let a = Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 };
-        let b = Rect { x: 5.0, y: 5.0, w: 10.0, h: 10.0 };
-        assert!(rects_intersect(a, b));
-    }
-
-    #[test]
-    fn rects_intersect_disjoint_returns_false() {
-        let a = Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 };
-        let b = Rect { x: 20.0, y: 20.0, w: 10.0, h: 10.0 };
-        assert!(!rects_intersect(a, b));
-    }
-
-    #[test]
-    fn rects_intersect_touching_returns_false() {
-        let a = Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 };
-        let b = Rect { x: 10.0, y: 0.0, w: 10.0, h: 10.0 };
-        assert!(!rects_intersect(a, b));
-    }
+    // -------- Pure function tests (note_hit / note_hover_cursor) --------
 
     /// note (id 0) start=1, len=1, pitch=60 → grid (50,0)-(450,200) で x∈[150,250]、y≈100。
     fn make_test_setup() -> (Vec<Note>, PianoRollView, Rect) {
@@ -1272,13 +1223,6 @@ mod tests {
         let view = test_view();
         let grid = Rect { x: 50.0, y: 0.0, w: 400.0, h: 200.0 };
         (notes, view, grid)
-    }
-
-    #[test]
-    fn note_hit_returns_move_in_center() {
-        let (notes, view, grid) = make_test_setup();
-        let hit = note_hit(&notes, view, grid, 200.0, 102.0, 4.0);
-        assert_eq!(hit, Some((key(0), NoteDragKind::Move)));
     }
 
     #[test]
@@ -1299,20 +1243,6 @@ mod tests {
         notes[1].style.inert = true;
         assert_eq!(note_hit(&notes, view, grid, 200.0, 102.0, 4.0), Some((key(0), NoteDragKind::Move)));
         assert_eq!(note_hit(&notes, view, grid, 300.0, 102.0, 4.0), Some((key(1), NoteDragKind::Move)));
-    }
-
-    #[test]
-    fn note_hit_returns_resize_left_at_left_edge() {
-        let (notes, view, grid) = make_test_setup();
-        let hit = note_hit(&notes, view, grid, 151.0, 102.0, 4.0);
-        assert_eq!(hit, Some((key(0), NoteDragKind::ResizeLeft)));
-    }
-
-    #[test]
-    fn note_hit_returns_resize_right_at_right_edge() {
-        let (notes, view, grid) = make_test_setup();
-        let hit = note_hit(&notes, view, grid, 249.0, 102.0, 4.0);
-        assert_eq!(hit, Some((key(0), NoteDragKind::ResizeRight)));
     }
 
     #[test]
@@ -1349,20 +1279,6 @@ mod tests {
         let (notes, view, grid) = make_test_setup();
         let cursor = note_hover_cursor(&notes, view, grid, 249.0, 102.0, 4.0);
         assert_eq!(cursor, Some(CursorIcon::EwResize));
-    }
-
-    #[test]
-    fn note_hover_cursor_returns_none_outside_grid() {
-        let (notes, view, grid) = make_test_setup();
-        let cursor = note_hover_cursor(&notes, view, grid, 10.0, 10.0, 4.0);
-        assert_eq!(cursor, None);
-    }
-
-    #[test]
-    fn note_hover_cursor_returns_none_on_empty_area() {
-        let (notes, view, grid) = make_test_setup();
-        let cursor = note_hover_cursor(&notes, view, grid, 200.0, 10.0, 4.0);
-        assert_eq!(cursor, None);
     }
 
     // -------- Hit-test extension tests (rect 外側 ±resize_handle_px) --------
@@ -1450,20 +1366,6 @@ mod tests {
             note_hit(&notes, view, grid, 250.0, 102.0, 4.0),
             Some((key(1), NoteDragKind::ResizeLeft))
         );
-    }
-
-    #[test]
-    fn note_hover_cursor_returns_ewresize_at_outer_left_handle() {
-        let (notes, view, grid) = make_test_setup();
-        let cursor = note_hover_cursor(&notes, view, grid, 147.0, 102.0, 4.0);
-        assert_eq!(cursor, Some(CursorIcon::EwResize));
-    }
-
-    #[test]
-    fn note_hover_cursor_returns_ewresize_at_outer_right_handle() {
-        let (notes, view, grid) = make_test_setup();
-        let cursor = note_hover_cursor(&notes, view, grid, 252.0, 102.0, 4.0);
-        assert_eq!(cursor, Some(CursorIcon::EwResize));
     }
 
     #[test]

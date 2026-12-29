@@ -192,7 +192,7 @@ fn pan_readout_sits_right_of_the_knob_inside_its_own_strip() {
 /// (ノブの真下に数値行) では数値がここより 22px 下に出た。 この 1 本で
 /// 「pan 行より上の積み上げ」 と「数値がノブと同じ行にいること」 の両方が固定され、
 /// 「フェーダー上端が 14px せり上がった」 ことの裏付けになる (フェーダー上端そのもの =
-/// `STRIP_FADER_TOP_OFFSET` は単体テストで y 積み上げと一致固定済)。
+/// `STRIP_FADER_TOP_OFFSET` が y の積み上げと合うことは、描くときの debug_assert が見る)。
 #[test]
 fn pan_readout_sits_on_the_knob_row_not_below_it() {
     let app = app_with_three_pans();

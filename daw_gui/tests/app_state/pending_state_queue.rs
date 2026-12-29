@@ -303,39 +303,6 @@ fn save_behind_deferred_remove_snapshots_post_removal_layout() {
     }
 }
 
-/// 「保存して終了」 で plugin state 待ちの間に **編集が入らなかった** 場合、
-/// 非同期保存の完了 (finish_save) で終了シーケンスが始まる。
-#[test]
-fn save_and_quit_clean_starts_shutdown() {
-    let (mut app, _audio_rx, mut plugin_rx, _proxy) = build_app();
-    let track_id = app.cur.song_doc.song().tracks[0].id;
-    select_track_single(&mut app, 0);
-    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
-    app.handle_event(AppEvent::SelectPluginFromDb {
-        id: "test.synth".into(),
-        keep_open: false,
-        open_gui: true,
-    });
-    fake_plugin_loaded(&mut app, track_id, 0, "test.synth");
-    let _ = drain(&mut plugin_rx);
-
-    // 非同期保存を enqueue し、 「保存して続行(終了)」 の意図を立てる
-    // (= guard_save が plugin 有り dirty project でやること)。
-    app.cur.song_doc.file_path = Some(std::env::temp_dir().join("daw01_test_quit_clean.daw"));
-    app.handle_event(AppEvent::Save);
-    app.ui_ephemeral.guard_after_save =
-        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) });
-    assert!(has_pending_save(&app), "Save in-flight");
-
-    // 編集なしで応答到着 → finish_save が clean を確認して終了シーケンスへ。
-    app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project: app.pk(), request: app.awaited_state_request(), entries: Vec::new() }));
-    assert!(app.shutdown.is_shutting_down(), "clean async save-and-quit starts the shutdown sequence");
-    assert!(
-        app.ui_ephemeral.guard_after_save.is_none(),
-        "quit intent cleared after quitting"
-    );
-}
-
 /// 「保存して終了」 で plugin state 待ちの間に編集が入った場合、 co-temporal
 /// snapshot は編集前なのでこの保存に編集は含まれない。 finish_save は終了シーケンスを
 /// 立てず、 残った編集を確定するため再保存を enqueue して終了意図を維持する

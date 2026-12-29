@@ -334,6 +334,7 @@ fn quit_cancel_on_the_second_tab_keeps_everything() {
     assert_eq!(app.pk(), b);
     app.handle_event(AppEvent::DirtyGuardCancel);
 
+    assert!(app.ui_ephemeral.dirty_guard.is_none(), "確認の窓は閉じる");
     assert!(!app.shutdown.is_shutting_down(), "cancel stops the quit");
     assert_eq!(app.tabs.order, vec![a, b], "終了を取り消してもタブは畳まれない");
     assert!(!app.tab(a).unwrap().song_doc.is_dirty(), "A の変更は捨てられた");

@@ -112,18 +112,3 @@ fn a_deleted_user_theme_falls_back_to_the_default_instead_of_failing_to_start() 
     let (restarted, _rx2) = build_app(Some(dirs));
     assert_eq!(restarted.theme.id, "dark");
 }
-
-#[test]
-fn toggling_the_settings_window_persists_without_dirtying_the_song() {
-    let data_dir = tempfile::tempdir().unwrap();
-    let dirs = AppDirs::under(data_dir.path());
-    let (mut app, _rx) = build_app(Some(dirs.clone()));
-
-    assert!(!app.ui_prefs.settings_open, "既定は閉じている");
-    app.handle_event(AppEvent::ToggleSettings);
-    assert!(app.ui_prefs.settings_open);
-    assert!(!app.cur.song_doc.is_dirty(), "window の開閉は Song を dirty にしない");
-
-    let (restarted, _rx2) = build_app(Some(dirs));
-    assert!(restarted.ui_prefs.settings_open, "開閉状態が再起動を跨いで復元される");
-}

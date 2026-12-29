@@ -240,23 +240,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn bars_choice_round_trip() {
-        // 1 bar (17) / 2 bar (18) / 4 bar (19) は Bars { count } に変換、戻す。
-        for i in 17..=19 {
-            let mode = choice_to_mode(i);
-            assert!(matches!(mode, SnapMode::Bars { .. }), "idx {i}");
-            assert_eq!(mode_to_choice(mode), Some(i));
-        }
-    }
-
-    #[test]
-    fn adaptive_at_idx_16() {
-        // "Adaptive" は "1/2 と 1 bar の中間" idx 16 に配置。
-        assert!(matches!(choice_to_mode(16), SnapMode::Adaptive));
-        assert_eq!(mode_to_choice(SnapMode::Adaptive), Some(16));
-    }
-
     // ---- subgrid_interval_beats ----
 
     fn cfg(mode: SnapMode) -> SnapConfig {

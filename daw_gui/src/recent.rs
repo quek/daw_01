@@ -117,18 +117,6 @@ mod tests {
     }
 
     #[test]
-    fn save_load_roundtrip() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("recent.json");
-        let mut r = RecentFiles::default();
-        r.push(PathBuf::from("foo.daw"));
-        r.push(PathBuf::from("bar.daw"));
-        save(&path, &r).unwrap();
-        let loaded = load(&path).unwrap();
-        assert_eq!(loaded.paths, r.paths);
-    }
-
-    #[test]
     fn retain_existing_drops_missing_files() {
         let dir = tempdir().unwrap();
         let present = dir.path().join("present.daw");

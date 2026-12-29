@@ -70,6 +70,12 @@ fn save_persists_recent_into_injected_dir() {
     let data_dir = tempfile::tempdir().unwrap();
     let proj_dir = tempfile::tempdir().unwrap();
     let dirs = AppDirs::under(data_dir.path());
+    // 前から一覧にある 2 件 (新しい順)。読み直しても順番が変わらない。
+    let older = ["b.daw", "a.daw"].map(|name| proj_dir.path().join(name));
+    for path in &older {
+        std::fs::write(path, b"x").unwrap();
+    }
+    daw_gui::recent::save(dirs.recent(), &daw_gui::recent::RecentFiles { paths: older.to_vec() }).unwrap();
 
     let (mut app, _rx) = build_app(Some(dirs.clone()));
     let proj_path = save_fresh_project(&mut app, proj_dir.path());
@@ -79,11 +85,11 @@ fn save_persists_recent_into_injected_dir() {
     assert!(!app.cur.song_doc.is_dirty(), "is_dirty cleared after save");
 
     // 本題: recent / recent_saved は **注入した data_dir** に書かれ、
-    // 中身は今保存した proj.daw 1 件 (実 ユーザーのデータの置き場 ではない)。
+    // 先頭が今保存した proj.daw (実 ユーザーのデータの置き場 ではない)。
     let recent = daw_gui::recent::load(dirs.recent()).unwrap();
     assert_eq!(
         recent.paths,
-        vec![proj_path.clone()],
+        [std::slice::from_ref(&proj_path), &older].concat(),
         "recent.json は注入 dir ({}) に書かれ proj.daw を含む",
         dirs.recent().display()
     );

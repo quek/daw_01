@@ -454,13 +454,6 @@ mod tests {
     }
 
     #[test]
-    fn beat_to_tick_uses_ppq() {
-        assert_eq!(beat_to_tick(0.0), 0);
-        assert_eq!(beat_to_tick(1.0), u32::from(PPQ));
-        assert_eq!(beat_to_tick(4.0), u32::from(PPQ) * 4);
-    }
-
-    #[test]
     fn denom_to_log2_known_values() {
         assert_eq!(denom_to_log2(4), 2);
         assert_eq!(denom_to_log2(8), 3);

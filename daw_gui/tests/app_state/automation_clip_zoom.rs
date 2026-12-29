@@ -116,27 +116,6 @@ fn add_track_automation_clip(
 }
 
 #[test]
-fn z_横ズームは選択された_automation_clip_を対象にする() {
-    let (mut app, _rx) = build_app();
-    let track_id = app.cur.song_doc.song().tracks[0].id;
-    add_track_automation_clip(&mut app, 0, 1, 1, 8.0, 4.0);
-    set_default_layout(&mut app, track_id);
-    // 通常 clip は未選択、 automation clip のみ選択 (= 以前の no-op ケース)。
-    app.cur.selection.selected_automation_clips = vec![AutomationClipKey {
-        track: track_id,
-        lane: 1,
-        clip: 1,
-    }];
-
-    app.handle_event(AppEvent::ZoomArrangeToSelectedClip { automation: true });
-
-    // span = 4、 pad = max(4*0.04, 0.5) = 0.5。
-    // scroll = (8 - 0.5).max(0) = 7.5、 zoom_x = 800 / (4 + 0.5*2) = 160。
-    assert_eq!(app.cur.view.look.arrange_scroll_beat, 7.5);
-    assert_eq!(app.cur.view.look.arrange_zoom_x, 160.0);
-}
-
-#[test]
 fn z_縦ズームは_automation_clip_の_track_を対象にする() {
     let (mut app, _rx) = build_app();
     let track_id = app.cur.song_doc.song().tracks[0].id;

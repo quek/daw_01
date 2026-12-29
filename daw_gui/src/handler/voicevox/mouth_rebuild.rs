@@ -510,20 +510,6 @@ mod rebuild_mouth_clip_tests {
     }
 
     #[test]
-    fn rebuild_is_idempotent() {
-        // 同じ入力での再構築は clip を作り直さず false を返す (load collapse /
-        // 無変更再生成で '*' を付けない = r.md #9 の contract)。
-        let mut song = tachie_song(99);
-        assert!(rebuild_mouth_clip(&mut song, 3, vec![(2.0, 4.0, 5)]));
-        let before = mouth_triples(&song);
-        assert!(
-            !rebuild_mouth_clip(&mut song, 3, vec![(2.0, 4.0, 5)]),
-            "同一入力の再構築は no-op"
-        );
-        assert_eq!(mouth_triples(&song), before);
-    }
-
-    #[test]
     fn closed_unassigned_leaves_gaps_and_no_tachie_extend() {
         // 閉じ口 未割当 (closed=0) → 隙間を埋めず、 立ち絵範囲へも広げない。
         // clip は open span [2,4) だけ (従来どおり隙間は口なし)。
@@ -562,6 +548,7 @@ mod rebuild_mouth_clip_tests {
         assert_eq!(mouth_triples(&song), vec![(0.0, 8.0, 99)]);
         // 同じ状態なら no-op。
         assert!(!rebuild_mouth_clip(&mut song, 3, Vec::new()));
+        assert_eq!(mouth_triples(&song), vec![(0.0, 8.0, 99)]);
     }
 
     #[test]

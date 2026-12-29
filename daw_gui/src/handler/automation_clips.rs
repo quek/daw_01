@@ -619,7 +619,7 @@ mod tests {
         }
     }
 
-    /// コピーと貼り付けも、窓・色・リンクを運ぶ。中身は元と共有しない。
+    /// コピーと貼り付けも、窓・色・名前・リンクを運ぶ。中身は元と共有しない。
     #[test]
     fn pasted_clips_are_like_the_copied_ones() {
         let (mut app, clip) = app_with_a_curve();
@@ -633,6 +633,7 @@ mod tests {
         };
         assert_eq!(count, 2);
         let source = lane(&app, &VOLUME).clips[0].content_id;
+        assert!(copies.iter().all(|c| c.source_content_id == source), "共有を見分ける id が JSON を通っても残る");
 
         for target in [VOLUME, PAN] {
             let to = key(&app, &target);
@@ -641,6 +642,7 @@ mod tests {
             assert_eq!(pasted.iter().map(|c| (c.start_beat, c.length_beats, c.content_offset_beats)).collect::<Vec<_>>(), [(30.0, 4.0, 2.0), (34.0, 4.0, 2.0)]);
             assert_eq!(pasted[0].content_id, pasted[1].content_id, "コピー元で共有していたものは貼った先でも共有");
             assert_ne!(pasted[0].content_id, source);
+            assert_eq!(app.cur.song_doc.song().content_name(pasted[0].content_id), "形", "名前も運ぶ");
             assert!(pasted.iter().all(|c| c.color == Some(COLOR)));
             let height = |t: &AutomationTarget, beat: f64| target_range(t, None).to_norm(plays(&app, t, beat));
             for d in [0.1, 1.7, 3.9] {

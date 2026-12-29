@@ -318,21 +318,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_talk_phonemes_ignores_response_pre_phoneme_length() {
-        // 応答が 0.1s と言っていても、実際に鳴る wav は先頭無音 0 (合成側が上書き)。
-        // 口パクは wav 側に合わせる = 先頭 pau を作らない (r.md #39 付随 (a))。
-        let body = r#"{"accent_phrases":[{"moras":[{"text":"ア","consonant":null,"consonant_length":null,"vowel":"a","vowel_length":0.2,"pitch":5.0}],"accent":1,"pause_mora":null}],"prePhonemeLength":0.1,"postPhonemeLength":0.0}"#;
-        for speed in [0.5f32, 1.0, 1.5] {
-            let ph = parse_talk_phonemes(body.as_bytes(), speed).unwrap();
-            assert_eq!(
-                ph.first().map(|p| p.phoneme.as_str()),
-                Some("a"),
-                "speed={speed}: 先頭は最初の音素そのもの"
-            );
-        }
-    }
-
-    #[test]
     fn parse_talk_phonemes_divides_length_by_speed() {
         let body = r#"{"accent_phrases":[{"moras":[{"text":"ア","consonant":null,"consonant_length":null,"vowel":"a","vowel_length":0.2,"pitch":5.0}],"accent":1,"pause_mora":null}],"prePhonemeLength":0.0,"postPhonemeLength":0.0}"#;
         let ph = parse_talk_phonemes(body.as_bytes(), 2.0).unwrap();

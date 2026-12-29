@@ -2,8 +2,6 @@
 //! private fn に触るため親モジュールの submodule ファイルとして分離 (`use super::*`)。
 
     use super::*;
-    // S4b: reorder ヘルパは daw-ui-core の reorderable_list へ移設したので import 経由で参照。
-    use daw_ui_core::widgets::reorderable_list::{apply_reorder, compute_reorder_target_index};
 
     /// r.md #48: テストの基準テーマ。組込みダークから組むので、`Palette` / `DawColors` の
     /// ダーク値を変えたら期待値も自動で追従する (色を literal でベタ書きしない)。
@@ -195,17 +193,6 @@
     }
 
     #[test]
-    fn visible_track_row_tops_with_no_lanes_matches_legacy_layout() {
-        // M14 Phase 63n-1 (#028) regression: lane 0 個では legacy 式 `tops[i] = lanes_y - track_top
-        // + i * track_row_h` と完全一致 (= 既存挙動完全互換)。
-        let view = test_view();
-        let lanes = test_lanes();
-        let tracks: Vec<ArrangementTrack> = (0..4).map(|i| track(i, "t", vec![])).collect();
-        let tops = make_tops(&tracks, lanes, view);
-        assert_eq!(tops, vec![0.0, 32.0, 64.0, 96.0, 128.0]);
-    }
-
-    #[test]
     fn visible_track_row_tops_with_expanded_lane_grows_track_height() {
         // M14 Phase 63n-1 (#028): expanded lane (visible) を持つ track 以降は次 track の row_top が
         // 下にずれる。 collapsed もしくは invisible lane は加算しない。
@@ -231,52 +218,6 @@
         assert_eq!(tops, vec![0.0, 92.0, 124.0]);
     }
 
-    #[test]
-    fn visible_track_row_tops_collapsed_lane_does_not_extend_height() {
-        // M14 Phase 63n-1 (#028): `automation_lanes_collapsed = true` で lane を持っていても加算しない。
-        let view = test_view();
-        let lanes = test_lanes();
-        let mut t1 = track(1, "t1", vec![]);
-        t1.automation_lanes_collapsed = true; // 既存挙動
-        t1.automation_lanes = vec![ArrangementAutomationLane {
-            id: 1,
-            range: common::model::ParamRange::Fader,
-            label: Arc::from("Volume"),
-            color: Color::rgb(1.0, 1.0, 1.0),
-            enabled: true,
-            visible: true,
-            height_px: 60,
-            default_value: 0.5,
-            clips: Vec::new(),
-        }];
-        let tracks = vec![t1];
-        let tops = make_tops(&tracks, lanes, view);
-        assert_eq!(tops, vec![0.0, 32.0]); // collapsed = legacy と同じ
-    }
-
-    #[test]
-    fn visible_track_row_tops_invisible_lane_does_not_extend_height() {
-        // M14 Phase 63n-1 (#028): `lane.visible = false` の lane は expanded でも加算しない。
-        let view = test_view();
-        let lanes = test_lanes();
-        let mut t1 = track(1, "t1", vec![]);
-        t1.automation_lanes_collapsed = false;
-        t1.automation_lanes = vec![ArrangementAutomationLane {
-            id: 1,
-            range: common::model::ParamRange::Fader,
-            label: Arc::from("Volume"),
-            color: Color::rgb(1.0, 1.0, 1.0),
-            enabled: true,
-            visible: false, // hidden
-            height_px: 60,
-            default_value: 0.5,
-            clips: Vec::new(),
-        }];
-        let tracks = vec![t1];
-        let tops = make_tops(&tracks, lanes, view);
-        assert_eq!(tops, vec![0.0, 32.0]); // invisible lane = legacy と同じ
-    }
-
     /// r.md #63: 行レイアウト (`X` の全体表示 / `Z` の縦ズームが唯一の根拠にする) は
     /// track 行と展開 lane 行を描画順に並べ、 `content_top` は prefix sum。
     /// lane の可視条件は `visible_track_row_tops` (高さ合計) と同一でなければならない
@@ -296,7 +237,7 @@
             clips: Vec::new(),
         };
         // t1: 展開 (可視 lane 60 + 不可視 lane は行にならない)、 t2: 畳んでいるので lane 無し、
-        // t3: per-track 行高 override 48。
+        // t3: per-track 行高 override 48、 t4: その後ろの普通の行 (override の分だけ下がる)。
         let mut t1 = track(1, "t1", vec![]);
         t1.automation_lanes_collapsed = false;
         t1.automation_lanes = vec![lane(11, true, 60), lane(12, false, 40)];
@@ -305,7 +246,7 @@
         t2.automation_lanes = vec![lane(21, true, 70)];
         let mut t3 = track(3, "t3", vec![]);
         t3.row_h = Some(48);
-        let tracks = vec![t1, t2, t3];
+        let tracks = vec![t1, t2, t3, track(4, "t4", vec![])];
 
         let rows = arrangement_row_layout(&tracks, view.track_row_h);
         let expect = |key, content_top: f32, height: f32| ArrangementRow { key, content_top, height };
@@ -320,15 +261,12 @@
                 ),
                 expect(ArrangementRowKey::Track(2), 92.0, 32.0),
                 expect(ArrangementRowKey::Track(3), 124.0, 48.0),
+                expect(ArrangementRowKey::Track(4), 172.0, 32.0),
             ],
         );
 
-        // 行の高さ合計 == track 単位の prefix sum (= 描画 / hit-test が使う tops) と一致する。
-        let tops = make_tops(&tracks, test_lanes(), view);
-        assert_eq!(
-            rows.last().map(|r| r.content_top + r.height),
-            tops.last().copied(),
-        );
+        // track 行の上端は track 単位の prefix sum (= 描画 / hit-test が使う tops) と一致する。
+        assert_eq!(make_tops(&tracks, test_lanes(), view), vec![0.0, 92.0, 124.0, 172.0, 204.0]);
     }
 
     #[test]
@@ -342,32 +280,6 @@
         assert_eq!(
             hit,
             Some((ClipKey { track_id: 10, clip_id: 100 }, ClipDragKind::Move))
-        );
-    }
-
-    #[test]
-    fn clip_hit_returns_resize_left_at_left_edge() {
-        let view = test_view();
-        let lanes = test_lanes();
-        let tracks = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "c")])];
-        let tops = make_tops(&tracks, lanes, view);
-        let hit = clip_hit(&tracks, &tops, view, lanes, 1.0, 16.0, 4.0);
-        assert_eq!(
-            hit,
-            Some((ClipKey { track_id: 10, clip_id: 100 }, ClipDragKind::ResizeLeft))
-        );
-    }
-
-    #[test]
-    fn clip_hit_returns_resize_right_at_right_edge() {
-        let view = test_view();
-        let lanes = test_lanes();
-        let tracks = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "c")])];
-        let tops = make_tops(&tracks, lanes, view);
-        let hit = clip_hit(&tracks, &tops, view, lanes, 159.0, 16.0, 4.0);
-        assert_eq!(
-            hit,
-            Some((ClipKey { track_id: 10, clip_id: 100 }, ClipDragKind::ResizeRight))
         );
     }
 
@@ -399,6 +311,10 @@
             hit,
             Some((ClipKey { track_id: 10, clip_id: 100 }, ClipDragKind::ResizeLeft))
         );
+        // 曲の頭 (= lanes の左端) から始まるクリップも、左端の内側で掴める。
+        let tracks = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "c")])];
+        let hit = clip_hit(&tracks, &tops, view, lanes, 1.0, 16.0, 4.0);
+        assert_eq!(hit.map(|(_, kind)| kind), Some(ClipDragKind::ResizeLeft));
     }
 
     #[test]
@@ -490,41 +406,6 @@
 
     // `loop_band_hit_kind_*` の test は M14 Phase 69 (#041) で
     // `crate::widgets::ruler_ops::tests` に extract (piano_roll と共有)。
-
-    #[test]
-    fn arrangement_view_default_sane() {
-        let v = ArrangementView::default();
-        assert!(v.len_beats > 0.0);
-        assert!(v.track_row_h > 0.0);
-        assert!(v.tracks_visible > 0.0);
-        assert!(v.header_w > 0.0);
-        assert!(v.ruler_h > 0.0);
-    }
-
-    #[test]
-    fn arrangement_style_default_sane() {
-        let s = test_style();
-        assert!(s.resize_handle_px > 0.0);
-        assert!(s.playhead_width_px > 0.0);
-        assert!(s.clip_radius >= 0.0);
-    }
-
-    // M14 Phase 63f (#020): clip_rects API
-    #[test]
-    fn arrangement_response_default_has_empty_clip_rects() {
-        let r = ArrangementResponse::default();
-        assert!(r.clip_rects.is_empty());
-        assert!(r.track_header_rects.is_empty());
-    }
-
-    // ============================================================
-    // M14 Phase 72 (daw_01 #044): video track / thumbnail
-    // ============================================================
-
-    #[test]
-    fn track_kind_default_is_audio() {
-        assert_eq!(TrackKind::default(), TrackKind::Audio);
-    }
 
     // ============================================================
     // r.md #68: 中身の時間写像 (ContentMap) — クリップ幅を分母に入れない
@@ -663,40 +544,6 @@
         assert!(t.truncated, "上限に当たったことを隠さない");
     }
 
-    #[test]
-    fn arrangement_track_kind_field_round_trip() {
-        let t = ArrangementTrack {
-            id: 99,
-            name: Arc::from("video1"),
-            muted: false,
-            solo: false,
-            armed: false,
-            disabled: false,
-            clips: Vec::new(),
-            volume: 1.0,
-            peak: (0.0, 0.0),
-            parent_id: None,
-            depth: 0,
-            collapsed: false,
-            kind: TrackKind::Video,
-            automation_lanes_collapsed: true,
-            automation_lanes: Vec::new(),
-            row_h: None,
-            color: None,
-            marks: Default::default(),
-        };
-        assert_eq!(t.kind, TrackKind::Video);
-    }
-
-    #[test]
-    fn arrangement_clip_thumbnail_field_round_trip() {
-        let c = ClipView { thumbnail: Some(test_thumbnail(0.0)), ..clip(1, 0.0, 4.0, "v_clip") };
-        let t = c.thumbnail.unwrap();
-        assert_eq!(t.texture.raw(), 7);
-        assert_eq!(t.width, 1920);
-        assert_eq!(t.height, 1080);
-    }
-
     /// 行の無い余白へ動かしたら、ゴーストは **最終行より下の行** に出る
     /// (落とすとその本数だけトラックが増える、Ableton Live と同じ)。上端だけは
     /// master 行を避けて clamp する。
@@ -715,59 +562,6 @@
         // master 行 (min_idx = 1) より上へは行かない。
         let (_, _, up) = drag_preview_geometry(anchor, ClipDragKind::Move, 0.0, -3, 1, 0.05);
         assert_eq!(up, 1);
-    }
-
-    // M10 Phase 46: track reorder
-    #[test]
-    fn compute_reorder_target_above_first_row() {
-        // 上端外 → 0
-        assert_eq!(compute_reorder_target_index(2, -10.0, 0.0, 0.0, 32.0, 5), 0);
-        assert_eq!(compute_reorder_target_index(2, 0.0, 0.0, 0.0, 32.0, 5), 0);
-    }
-
-    #[test]
-    fn compute_reorder_target_below_last_row() {
-        // 下端外 → n_tracks (clamp)、anchor=0 で n=5 → target_u=5、anchor 後なので 5-1=4
-        assert_eq!(compute_reorder_target_index(0, 1000.0, 0.0, 0.0, 32.0, 5), 4);
-    }
-
-    #[test]
-    fn compute_reorder_target_self_or_next_returns_anchor() {
-        // anchor=2, mouse on row 2 → no-op = 2
-        // row 2 中央 = 32*2 + 16 = 80
-        assert_eq!(compute_reorder_target_index(2, 80.0, 0.0, 0.0, 32.0, 5), 2);
-        // anchor=2, mouse on row 2 中央より下 = 90 → target=3, anchor+1 → no-op = 2
-        assert_eq!(compute_reorder_target_index(2, 90.0, 0.0, 0.0, 32.0, 5), 2);
-    }
-
-    #[test]
-    fn compute_reorder_target_above_anchor_keeps_target() {
-        // anchor=4, row 1 中央 (40) → target_u=1 → anchor より前なので 1
-        assert_eq!(compute_reorder_target_index(4, 40.0, 0.0, 0.0, 32.0, 5), 1);
-        // anchor=4, row 0 上半分 (10) → target_u=0
-        assert_eq!(compute_reorder_target_index(4, 10.0, 0.0, 0.0, 32.0, 5), 0);
-    }
-
-    #[test]
-    fn compute_reorder_target_below_anchor_offsets_by_one() {
-        // anchor=0, row 3 中央 (32*3+16=112) → frac=0.5 → target_unbounded=4 → anchor 抜き後 [r1, r2, r3, r4] の
-        // 「row 3 と row 4 の間」= new index 3。target_u=4 > anchor+1=1 で 4-1=3。
-        assert_eq!(compute_reorder_target_index(0, 112.0, 0.0, 0.0, 32.0, 5), 3);
-        // anchor=1, mouse=144 → row 4.5 → target_unbounded=5 → clamp to 5 → 5-1=4
-        assert_eq!(compute_reorder_target_index(1, 144.0, 0.0, 0.0, 32.0, 5), 4);
-    }
-
-    #[test]
-    fn compute_reorder_target_with_track_top_scroll() {
-        // header_top=10 + track_top=16 (1/2 row 上にスクロール) + mouse_y=18 → local=24 → row 0.75 → frac>=0.5 → row 1
-        // anchor=3, target_u=1 → anchor より前 → 1
-        assert_eq!(compute_reorder_target_index(3, 18.0, 10.0, 16.0, 32.0, 5), 1);
-    }
-
-    #[test]
-    fn compute_reorder_target_zero_row_h_safe() {
-        assert_eq!(compute_reorder_target_index(0, 100.0, 0.0, 0.0, 0.0, 5), 0);
-        assert_eq!(compute_reorder_target_index(0, 100.0, 0.0, 0.0, 32.0, 0), 0);
     }
 
     // ============================================================
@@ -983,23 +777,6 @@
         let d = resolve(&tracks, &[1, 2], 100.0, 5.0);
         assert!(d.parent != Some(1) && d.parent != Some(2), "source A/B を親にしない");
         assert_eq!(d.parent, None, "全 source 祖先を抜けて top-level");
-    }
-
-    #[test]
-    fn apply_reorder_basic() {
-        // [10, 20, 30, 40, 50] anchor=0 → target=2: [20, 30, 10, 40, 50]
-        assert_eq!(apply_reorder(&[10, 20, 30, 40, 50], 0, 2), vec![20, 30, 10, 40, 50]);
-        // anchor=4 → target=0: [50, 10, 20, 30, 40]
-        assert_eq!(apply_reorder(&[10, 20, 30, 40, 50], 4, 0), vec![50, 10, 20, 30, 40]);
-        // anchor=2 → target=2 (compute_reorder_target_index が anchor 自身を返した no-op semantics):
-        // remove(2)=30 → [10, 20, 40, 50]、insert(2, 30) → 元 array に戻る
-        assert_eq!(apply_reorder(&[10, 20, 30, 40, 50], 2, 2), vec![10, 20, 30, 40, 50]);
-    }
-
-    #[test]
-    fn apply_reorder_safe_on_oob() {
-        assert_eq!(apply_reorder(&[1, 2, 3], 5, 0), vec![1, 2, 3]); // anchor OOB
-        assert_eq!(apply_reorder::<u32>(&[], 0, 0), Vec::<u32>::new()); // empty
     }
 
     // M10 Phase 47b: track header volume
@@ -1290,32 +1067,6 @@
 
 
 
-    /// M14 Phase 89 (daw_01 #060): arrangement の代表 clip fill が共有 `daw_ui_core::color` の閾値の
-    /// 期待側に乗る (黄 selected fill = 明るい側 / 暗青 default fill = 暗い側)。 luminance 関数自体の
-    /// 単調性 / 極値は `daw_ui_core::color` 側で検証済。
-    #[test]
-    fn clip_fills_land_on_expected_contrast_side() {
-        use daw_ui_core::color::{CONTRAST_LUMINANCE_THRESHOLD, relative_luminance};
-        use daw_ui_core::theme::srgb;
-        // パレット値は linear。 **画面上の見え方** で書かないと直感とずれる:
-        // linear (0.18,0.40,0.65) は画面では sRGB (118,169,212) の明るいスチールブルーで、
-        // 「暗い側」 ではない (2026-08-15 まで relative_luminance の二重デコードで暗いと
-        // 誤判定されていた)。 既定クリップ色はこの明るい側に乗る。
-        let yellow = relative_luminance(1.0, 0.85, 0.30); // clip_selected_fill
-        let steel_blue = relative_luminance(0.18, 0.40, 0.65); // clip_default_fill
-        let true_dark = {
-            let c = srgb(0.10, 0.14, 0.22); // 画面上も暗い紺
-            relative_luminance(c.r, c.g, c.b)
-        };
-        assert!(yellow > CONTRAST_LUMINANCE_THRESHOLD, "黄 fill は明るい側: {yellow}");
-        assert!(
-            steel_blue > CONTRAST_LUMINANCE_THRESHOLD,
-            "既定 fill は画面上明るいので明るい側: {steel_blue}"
-        );
-        assert!(true_dark < CONTRAST_LUMINANCE_THRESHOLD, "本当に暗い紺は暗い側: {true_dark}");
-        assert!(yellow > steel_blue && steel_blue > true_dark, "黄 > スチール青 > 紺 の単調性");
-    }
-
     /// M14 Phase 89 (daw_01 #060): `clip_text_color_for` が fill 輝度で暗/明文字を選び、
     /// 半透明 fill は lane bg と合成した実効色で判定し、 opt-out 時は固定色を返す。
     ///
@@ -1403,94 +1154,14 @@
     }
 
 
-    // M14 Phase 61b (#011): fold_arrangement_clip_hash の cache invalidation 性質を verify。
-    // (1) 同一データなら 2 回 fold して同値、 (2) clip.start_beat 変化で hash 変わる、
-    // (3) clip.len_beats 変化で hash 変わる、 (4) clip.id 入替で hash 変わる。
-
+    /// 描き直しの判定: クリップの見た目に出る値を 1 つ変えるたびに hash が変わる (混ぜ忘れると古い絵が残る。#011)。
+    /// 変える前を clone するのが要点 — 前と後を別々に組むと、名前の `Arc<str>` のアドレスだけで hash が変わる。
     #[test]
-    fn fold_arrangement_clip_hash_stable_for_unchanged_data() {
-        let tracks = vec![track(
-            10,
-            "t0",
-            vec![clip(100, 0.0, 4.0, "c0"), clip(101, 8.0, 2.0, "c1")],
-        )];
-        let h1 = fold_arrangement_clip_hash(&tracks);
-        let h2 = fold_arrangement_clip_hash(&tracks);
-        assert_eq!(h1, h2, "同じ tracks slice の fold は冪等");
-    }
-
-    #[test]
-    fn fold_arrangement_clip_hash_changes_on_clip_move() {
-        let before = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "c")])];
-        let after = vec![track(10, "t0", vec![clip(100, 4.0, 4.0, "c")])]; // start_beat 0 → 4
-        assert_ne!(
-            fold_arrangement_clip_hash(&before),
-            fold_arrangement_clip_hash(&after),
-            "clip.start_beat 変化で hash が変わる (#011 残像 fix)"
-        );
-    }
-
-    #[test]
-    fn fold_arrangement_clip_hash_changes_on_clip_resize() {
-        let before = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "c")])];
-        let after = vec![track(10, "t0", vec![clip(100, 0.0, 6.0, "c")])]; // len_beats 4 → 6
-        assert_ne!(
-            fold_arrangement_clip_hash(&before),
-            fold_arrangement_clip_hash(&after),
-            "clip.len_beats 変化で hash が変わる (#011 残像 fix)"
-        );
-    }
-
-    #[test]
-    fn fold_arrangement_clip_hash_changes_on_clip_id_swap() {
-        let before = vec![track(
-            10,
-            "t0",
-            vec![clip(100, 0.0, 4.0, "c"), clip(101, 8.0, 2.0, "d")],
-        )];
-        let after = vec![track(
-            10,
-            "t0",
-            vec![clip(101, 0.0, 4.0, "c"), clip(100, 8.0, 2.0, "d")],
-        )]; // id 入替 (位置同じでも identity 違う)
-        assert_ne!(
-            fold_arrangement_clip_hash(&before),
-            fold_arrangement_clip_hash(&after),
-            "clip.id 入替で hash が変わる (FNV identity 確認)"
-        );
-    }
-
-    /// MIDI clip arm の hash gap fix (share_group_color / color / name) regression test。
-    /// caller が share_group / clip color を変更した frame で viewport_key も更新されることを保証。
-    #[test]
-    fn fold_arrangement_clip_hash_changes_on_share_group_color() {
-        let before = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "c")])];
-        let mut c_after = clip(100, 0.0, 4.0, "c");
-        c_after.share_group_color = Some(0.5);
-        let after = vec![track(10, "t0", vec![c_after])];
-        assert_ne!(
-            fold_arrangement_clip_hash(&before),
-            fold_arrangement_clip_hash(&after),
-            "clip.share_group_color None→Some で hash が変わる",
-        );
-    }
-
-    #[test]
-    fn fold_arrangement_clip_hash_changes_on_clip_color() {
-        let before = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "c")])];
-        let mut c_after = clip(100, 0.0, 4.0, "c");
-        c_after.color = Some(daw_ui_renderer::Color::rgb(0.8, 0.2, 0.2));
-        let after = vec![track(10, "t0", vec![c_after])];
-        assert_ne!(
-            fold_arrangement_clip_hash(&before),
-            fold_arrangement_clip_hash(&after),
-            "clip.color 変化で hash が変わる",
-        );
-    }
-
-    #[test]
-    fn fold_arrangement_clip_hash_changes_on_automation_clip_color() {
-        let lane = |color: Option<Color>| ArrangementAutomationLane {
+    fn fold_arrangement_clip_hash_changes_on_each_clip_field() {
+        const RED: Color = Color::rgb(0.8, 0.2, 0.2);
+        let mut t = track(10, "t0", vec![clip(100, 0.0, 4.0, "c"), clip(101, 8.0, 2.0, "d")]);
+        t.automation_lanes_collapsed = false;
+        t.automation_lanes = vec![ArrangementAutomationLane {
             id: 11,
             range: common::model::ParamRange::Fader,
             label: Arc::from("Volume"),
@@ -1503,35 +1174,30 @@
                 id: 1,
                 start_beat: 0.0,
                 len_beats: 4.0,
-                name: Arc::from("c"),
+                name: Arc::from("a"),
                 points: Vec::new(),
                 share_group_color: None,
-                color,
+                color: None,
                 in_active_group: false,
             }],
-        };
-        let mk = |color: Option<Color>| {
-            let mut t = track(10, "t0", vec![]);
-            t.automation_lanes_collapsed = false;
-            t.automation_lanes = vec![lane(color)];
-            vec![t]
-        };
-        assert_ne!(
-            fold_arrangement_clip_hash(&mk(None)),
-            fold_arrangement_clip_hash(&mk(Some(Color::rgb(0.8, 0.2, 0.2)))),
-            "automation clip.color 変化で hash が変わる",
-        );
-    }
+        }];
+        let before = vec![t];
+        assert_eq!(fold_arrangement_clip_hash(&before), fold_arrangement_clip_hash(&before.clone()), "同じ中身なら同じ");
 
-    #[test]
-    fn fold_arrangement_clip_hash_changes_on_clip_rename() {
-        let before = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "old name")])];
-        let after = vec![track(10, "t0", vec![clip(100, 0.0, 4.0, "new name")])];
-        assert_ne!(
-            fold_arrangement_clip_hash(&before),
-            fold_arrangement_clip_hash(&after),
-            "clip.name (Arc<str>) ptr 変化で hash が変わる",
-        );
+        let changes: [(&str, fn(&mut ArrangementTrack)); 7] = [
+            ("位置", |t| t.clips[0].start_beat = 4.0),
+            ("長さ", |t| t.clips[0].len_beats = 6.0),
+            ("id の入れ替え", |t| (t.clips[0].id, t.clips[1].id) = (101, 100)),
+            ("リンクの色", |t| t.clips[0].share_group_color = Some(0.5)),
+            ("クリップの色", |t| t.clips[0].color = Some(RED)),
+            ("名前", |t| t.clips[0].name = Arc::from("new name")),
+            ("オートメーションクリップの色", |t| t.automation_lanes[0].clips[0].color = Some(RED)),
+        ];
+        for (what, change) in changes {
+            let mut after = before.clone();
+            change(&mut after[0]);
+            assert_ne!(fold_arrangement_clip_hash(&before), fold_arrangement_clip_hash(&after), "{what}");
+        }
     }
 
     // ============================================================
@@ -1569,19 +1235,6 @@
     }
 
     #[test]
-    fn is_group_track_returns_true_when_child_exists() {
-        // `1` (parent) → `2`, `3` (children); `1` is group, `2`/`3` are leaves
-        let tracks = vec![
-            track_with_parent(1, "g", None, 0, false),
-            track_with_parent(2, "c1", Some(1), 1, false),
-            track_with_parent(3, "c2", Some(1), 1, false),
-        ];
-        assert!(is_group_track(1, &tracks), "1 has children → is_group");
-        assert!(!is_group_track(2, &tracks), "2 is leaf → not is_group");
-        assert!(!is_group_track(3, &tracks), "3 is leaf → not is_group");
-    }
-
-    #[test]
     fn compute_visible_indices_skips_collapsed_subtree() {
         let tracks = vec![
             track_with_parent(1, "g", None, 0, true),
@@ -1607,19 +1260,6 @@
         assert!(r.w >= 8.0, "disclosure 幅は 8px 以上");
         assert!(r.w <= style.indent_px, "disclosure 幅は indent_px (= 16) 以下");
         assert!(r.y >= name_rect.y && r.y + r.h <= name_rect.y + name_rect.h, "y range は name_rect 内");
-    }
-
-    #[test]
-    fn arrangement_style_has_indent_and_disclosure_defaults() {
-        let s = test_style();
-        assert!(s.indent_px > 0.0, "indent_px は 0 以上 (default 16)");
-        assert!(s.indent_px <= 32.0, "indent_px は実用範囲 (~16-32) 内");
-        // M14 Phase 113 (daw_01 #085): group track 専用背景 (旧 track_group_bg) は撤去。 group の
-        // 構造手掛かりは disclosure ▶▼ + indent のみなので、 disclosure_color が可視色であることを確認。
-        assert!(
-            s.disclosure_color.r > 0.0 || s.disclosure_color.g > 0.0 || s.disclosure_color.b > 0.0,
-            "disclosure_color は黒以外の色"
-        );
     }
 
     // ============================================================

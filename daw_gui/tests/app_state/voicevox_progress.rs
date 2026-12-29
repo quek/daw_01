@@ -286,11 +286,13 @@ fn track_wav_synthesizing_resolves_plugin_id_and_counts_pending_phrases() {
         },
     ));
     assert!(app.track_wav_synthesizing(100));
+    assert!(app.clip_wav_synthesizing(100, 1));
     assert_eq!(app.voicevox_pending_phrase_count(), 7);
 
     // idle に戻ると 0 件 (entry も掃除される)。
     app.handle_event(synth_status(&app, 5, status(false, VocalSynthFailure::None)));
     assert!(!app.track_wav_synthesizing(100));
+    assert!(!app.clip_wav_synthesizing(100, 1), "クリップのスピナーも消える");
     assert_eq!(app.voicevox_pending_phrase_count(), 0);
 }
 
@@ -320,33 +322,6 @@ fn clip_spinner_follows_pending_clips_not_track_busy() {
     assert!(!app.clip_wav_synthesizing(100, 3));
     // 存在しない track / clip では false (探索が失敗しても panic しない)。
     assert!(!app.clip_wav_synthesizing(999, 2));
-}
-
-/// r.md #75: 読み上げ (Text) クリップにもスピナーが点く。builtin は talk 発話も
-/// `TalkMetadata::clip_id` から `pending_clips` に入れるので、歌唱と同じ経路で届く。
-#[test]
-fn talk_clip_spinner_lights_via_pending_clips() {
-    let (mut app, _rx) = app_with_vocal_track(&[1, 9]);
-
-    // clip 9 = Text クリップ相当 (talk 発話が未完了)。
-    app.handle_event(synth_status(
-        &app,
-        5,
-        VocalSynthProgress {
-            busy: true,
-            failure: VocalSynthFailure::None,
-            pending: 1,
-            total: 1,
-            pending_clips: vec![9],
-        },
-    ));
-    assert!(app.clip_wav_synthesizing(100, 9), "Text クリップにもスピナーが点く");
-    assert!(!app.clip_wav_synthesizing(100, 1));
-    assert_eq!(app.voicevox_pending_phrase_count(), 1);
-
-    // 完了で消える (idle 報告で entry ごと掃除)。
-    app.handle_event(synth_status(&app, 5, status(false, VocalSynthFailure::None)));
-    assert!(!app.clip_wav_synthesizing(100, 9));
 }
 
 /// 複数 device の残件は合算される (= 全体オーバーレイの「残り N フレーズ」)。

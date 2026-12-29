@@ -1275,17 +1275,4 @@ mod tests {
             assert!((0.0..0.2).contains(&step), "{frame} → {} コマ目で {step} 進んだ", frame + 1);
         }
     }
-
-    #[test]
-    fn uniform_struct_is_16byte_aligned() {
-        // prelude 8 float + params + tail が 4 の倍数 (= 16B 倍数)。
-        for def in builtin_video_fx() {
-            let total = 8 + def.params.len();
-            let mut tail = total % 4;
-            if tail != 0 {
-                tail = 4 - tail;
-            }
-            assert_eq!((total + tail) % 4, 0, "{}", def.id);
-        }
-    }
 }

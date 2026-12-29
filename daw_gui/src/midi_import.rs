@@ -1213,33 +1213,6 @@ mod tests {
         assert_eq!(drums.lyric_text, "", "ドラム channel には付かない");
     }
 
-    #[test]
-    fn ノートを持たない歌詞トラックの歌詞も紐付く() {
-        // .kar の「melody track と Words track が分かれている」構成。歌詞は Text meta で、
-        // 先頭に KAR のヘッダ行 (`@KMIDI KARAOKE FILE`) を持つ (実ファイルと同じ形)。
-        let bytes = build_smf(
-            Format::Parallel,
-            Timing::Metrical(u15::from(480u16)),
-            vec![
-                vec![
-                    note_on(0, 0, 60, 100),
-                    note_off(480, 0, 60),
-                    note_on(0, 0, 62, 100),
-                    note_off(480, 0, 62),
-                    eot(),
-                ],
-                vec![
-                    meta(0, MetaMessage::Text(b"@KMIDI KARAOKE FILE")),
-                    meta(0, MetaMessage::Text(b"do")),
-                    meta(480, MetaMessage::Text(b"re")),
-                    eot(),
-                ],
-            ],
-        );
-        let parsed = parse(&bytes);
-        assert_eq!(parsed.tracks[0].lyric_text, "do re");
-    }
-
     /// `.kar` と自称していないファイルの Text meta (著作権表示 / 制作者名 / 区間名) は
     /// 歌詞にしない。conductor track の "Produced by ..." が先頭ノートの歌詞になると、
     /// VOICEVOX がそれを歌い、クリップ表示もその文字列に化ける。
@@ -1326,39 +1299,40 @@ mod tests {
     /// 歌のパートへ回す。
     #[test]
     fn 歌詞専用トラックの歌詞はドラムでなくメロディに回る() {
-        let bytes = build_smf(
-            Format::Parallel,
-            Timing::Metrical(u15::from(480u16)),
+        let tracks = vec![
+            vec![meta(0, MetaMessage::TrackName(b"Conductor")), eot()],
             vec![
-                vec![meta(0, MetaMessage::TrackName(b"Conductor")), eot()],
-                vec![
-                    meta(0, MetaMessage::TrackName(b"Drums")),
-                    note_on(0, 9, 36, 110),
-                    note_off(480, 9, 36),
-                    note_on(0, 9, 38, 110),
-                    note_off(480, 9, 38),
-                    eot(),
-                ],
-                vec![
-                    meta(0, MetaMessage::TrackName(b"Melody")),
-                    note_on(0, 0, 60, 100),
-                    note_off(480, 0, 60),
-                    note_on(0, 0, 62, 100),
-                    note_off(480, 0, 62),
-                    eot(),
-                ],
-                vec![
-                    meta(0, MetaMessage::Text(b"@KMIDI KARAOKE FILE")),
-                    meta(0, MetaMessage::Text(b"do")),
-                    meta(480, MetaMessage::Text(b"re")),
-                    eot(),
-                ],
+                meta(0, MetaMessage::TrackName(b"Drums")),
+                note_on(0, 9, 36, 110),
+                note_off(480, 9, 36),
+                note_on(0, 9, 38, 110),
+                note_off(480, 9, 38),
+                eot(),
             ],
-        );
-        let parsed = parse(&bytes);
-        let melody = parsed.tracks.iter().find(|t| t.channel == 0).unwrap();
-        let drums = parsed.tracks.iter().find(|t| t.channel == 9).unwrap();
-        assert_eq!((melody.lyric_text.as_str(), drums.lyric_text.as_str()), ("do re", ""));
+            vec![
+                meta(0, MetaMessage::TrackName(b"Melody")),
+                note_on(0, 0, 60, 100),
+                note_off(480, 0, 60),
+                note_on(0, 0, 62, 100),
+                note_off(480, 0, 62),
+                eot(),
+            ],
+            vec![
+                meta(0, MetaMessage::Text(b"@KMIDI KARAOKE FILE")),
+                meta(0, MetaMessage::Text(b"do")),
+                meta(480, MetaMessage::Text(b"re")),
+                eot(),
+            ],
+        ];
+        // 後ろの 2 本だけ = メロディと歌詞だけの .kar (メロディが SMF の先頭の track)。
+        for tracks in [tracks.clone(), tracks[2..].to_vec()] {
+            let count = tracks.len();
+            let parsed = parse(&build_smf(Format::Parallel, Timing::Metrical(u15::from(480u16)), tracks));
+            for track in &parsed.tracks {
+                assert_eq!(track.lyric_text, if track.channel == 0 { "do re" } else { "" }, "{count} 本, ch {}", track.channel);
+            }
+            assert!(parsed.tracks.iter().any(|t| t.channel == 0), "{count} 本");
+        }
     }
 
     /// 壊れた delta で非現実的な長さになったファイルは取り込まない

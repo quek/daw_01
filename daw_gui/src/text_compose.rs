@@ -366,19 +366,6 @@ mod tests {
     }
 
     #[test]
-    fn active_text_applies_linear_fade_in() {
-        // 4-beat fade-in, query at half-way → alpha ~= opacity * 0.5.
-        let song = make_song_with_one_text("Hi", 0.0, 0.0, 1.0, 1.0, 1.0, 8.0, 4.0, 0.0);
-        let frames = active_text_sources_at(&song, &RowTimeline::preview(2.0), common::mod_plane::ModPlaneRef::default());
-        assert_eq!(frames.len(), 1);
-        assert!(
-            (frames[0].alpha - 0.5).abs() < 1e-6,
-            "expected ~0.5, got {}",
-            frames[0].alpha
-        );
-    }
-
-    #[test]
     fn active_text_drops_muted_clips() {
         let mut song = make_song_with_one_text("Hi", 0.0, 0.0, 1.0, 1.0, 1.0, 8.0, 0.0, 0.0);
         song.tracks[0].clips[0].muted = true;

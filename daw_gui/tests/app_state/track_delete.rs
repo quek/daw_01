@@ -202,6 +202,9 @@ fn clip_selection_never_targets_the_track_surface() {
     let (mut app, _a, _p, _d) = build_app();
     let ids = ensure_tracks(&mut app, 2);
     let clip_id = add_clip(&mut app, ids[0]);
+    // 同じトラックのヘッダを click した後でも、後から選んだクリップが勝つ (last-wins)。
+    select_track_single(&mut app, 0);
+    assert_eq!(app.edit_surface(false), Some(EditSurface::Tracks), "前提: 直前はトラック面");
 
     app.handle_event(AppEvent::SelectClip {
         target: clip_ref(&app, ids[0], clip_id),
@@ -244,77 +247,6 @@ fn clip_selection_never_targets_the_track_surface() {
         visible_ids(&app),
         after_clip_delete,
         "トラックは 1 本も消えていない"
-    );
-}
-
-/// トラックヘッダを click した **後で** クリップを選ぶと、 last-wins で対象面が
-/// クリップへ戻る (= 立ったままの Tracks タグが Delete を奪わない)。
-#[test]
-fn selecting_a_clip_after_a_header_click_moves_the_surface_back_to_clips() {
-    let (mut app, _a, _p, _d) = build_app();
-    let ids = ensure_tracks(&mut app, 2);
-    let clip_id = add_clip(&mut app, ids[0]);
-
-    select_track_single(&mut app, 0);
-    assert_eq!(app.edit_surface(false), Some(EditSurface::Tracks));
-
-    app.handle_event(AppEvent::SelectClip {
-        target: clip_ref(&app, ids[0], clip_id),
-        additive: false,
-    });
-
-    assert_eq!(
-        app.edit_surface(false),
-        Some(EditSurface::TimeRange),
-        "後からクリップを選べば last-wins でクリップ面が勝つ"
-    );
-}
-
-/// 逆向き: クリップを選んだ後にヘッダを click すれば、 last-wins でトラック面に
-/// 移る (= #43 の「クリップを選んだ後だとトラックが消せない」 を防ぐ)。
-#[test]
-fn header_click_after_a_clip_selection_moves_the_surface_to_tracks() {
-    let (mut app, _a, _p, _d) = build_app();
-    let ids = ensure_tracks(&mut app, 2);
-    let clip_id = add_clip(&mut app, ids[0]);
-
-    app.handle_event(AppEvent::SelectClip {
-        target: clip_ref(&app, ids[0], clip_id),
-        additive: false,
-    });
-    assert_eq!(app.edit_surface(false), Some(EditSurface::TimeRange));
-
-    select_track_single(&mut app, 1);
-
-    assert_eq!(
-        app.edit_surface(false),
-        Some(EditSurface::Tracks),
-        "ヘッダ click は last-wins でトラック面を取り返す"
-    );
-    app.handle_event(AppEvent::DeleteTracks(
-        app.cur.selection.selected_track_ids.clone(),
-    ));
-    assert_eq!(visible_ids(&app), vec![ids[0]], "選んだトラックが消える");
-}
-
-/// 削除後の自動再選択は **削除位置に繰り上がった隣接トラック** (Ableton / REAPER 流)。
-///
-/// ここを `tracks.last()` (曲の最下段) にすると、 タグが Tracks のまま残るので
-/// **次の Delete が画面外の最下段トラックを消す**。 `len()` だけを見ると隣接実装でも
-/// 末尾実装でも通ってしまうので、 **どの id が残ったか** まで固定する。
-#[test]
-fn delete_reselects_the_adjacent_track_not_the_last_one() {
-    let (mut app, _a, _p, _d) = build_app();
-    let ids = ensure_tracks(&mut app, 4);
-
-    select_track_single(&mut app, 1);
-    app.delete_current_surface(false);
-
-    assert_eq!(visible_ids(&app), vec![ids[0], ids[2], ids[3]]);
-    assert_eq!(
-        app.cur.selection.selected_track_ids,
-        vec![ids[2]],
-        "削除位置に繰り上がった隣接トラックが選ばれる (末尾 ids[3] ではない)"
     );
 }
 

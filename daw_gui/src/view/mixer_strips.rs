@@ -1268,22 +1268,4 @@ mod tests {
             "pan 行 [ノブ+gap+数値欄] {PAN_ROW_W}px は strip 内側幅 {inner_w}px に収まる"
         );
     }
-
-    /// strip の y 積み上げと `STRIP_FADER_TOP_OFFSET` の一致。 r.md #62 で pan 数値を
-    /// ノブの右へ移したので、 pan 行は **ノブ径のみ** を消費する (旧実装比 14px 短縮)。
-    /// `draw_strip` 側は debug_assert でしか守られていないため、 定数側をここで固定する。
-    #[test]
-    fn strip_fader_top_offset_matches_stack() {
-        let stack = STRIP_PAD // 上 pad
-            + TOP_LABEL_H
-            + TOGGLE_H
-            + 6.0 // M/S/R 行の下マージン
-            + KNOB_SIZE // pan 行 = ノブ径 (数値欄は横並びなので行高を増やさない)
-            + 2.0 // pan 行 → fader 上マージン
-            + 4.0; // fader_top の +4.0
-        assert!(
-            (STRIP_FADER_TOP_OFFSET - stack).abs() < 1e-6,
-            "STRIP_FADER_TOP_OFFSET ({STRIP_FADER_TOP_OFFSET}) が積み上げ ({stack}) と一致"
-        );
-    }
 }

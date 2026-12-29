@@ -37,13 +37,6 @@ mod tests {
     use super::subsequence_match;
 
     #[test]
-    fn matches_abbreviation_across_words() {
-        // 本機能の要件: "murv" で "MTurboReverb" がヒットする。
-        // m -> M, u -> tUrbo, r -> tuRbo, v -> reVerb の subsequence。
-        assert!(subsequence_match("MTurboReverb", "murv"));
-    }
-
-    #[test]
     fn parametric_cases() {
         let cases: &[(&str, &str, bool)] = &[
             ("MTurboReverb", "murv", true),            // 要件の核

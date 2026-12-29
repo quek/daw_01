@@ -6,8 +6,7 @@
 //!   元の名前に張り付いていた)。 クリア後は共有名が消え、 再度 dirty 化する。
 //!
 //! dirty 状態 (`SongDoc::is_dirty`) は JS script レイヤーに getter が無いので
-//! ここ (handler レイヤー) で検証する。 名前自体の挙動 (clear / 再リネーム) は
-//! `tests/scripts/clip_rename_smoke.js` が inspectSongJson で別途担保する。
+//! ここ (handler レイヤー) で検証する。 名前自体の挙動 (空白を落とす / clear / 再リネーム) も見る。
 
 use daw_gui::app::AppEvent;
 use daw_gui::app_types::ClipKey;
@@ -53,20 +52,6 @@ fn clip0_name(app: &daw_gui::app::AppData) -> String {
     app.cur.song_doc.song().content_name(cid).to_string()
 }
 
-/// #12: 同じ名前に付け直しても dirty にならない。
-#[test]
-fn rename_to_same_name_is_not_dirty() {
-    let (mut app, target) = app_with_named_clip("Verse A");
-
-    rename(&mut app, target, "Verse A");
-
-    assert!(
-        !app.cur.song_doc.is_dirty(),
-        "renaming to the identical name must not mark the project dirty (r.md #12)"
-    );
-    assert_eq!(clip0_name(&app), "Verse A", "name unchanged");
-}
-
 /// #12: 未編集のまま確定 (begin で seed された現在名をそのまま commit) しても
 /// no-op。 production の「Rename をクリックしたが何もタイプせず確定」経路。
 #[test]
@@ -86,10 +71,29 @@ fn commit_without_editing_is_not_dirty() {
 fn rename_to_different_name_is_dirty() {
     let (mut app, target) = app_with_named_clip("Verse A");
 
-    rename(&mut app, target, "Bridge");
+    rename(&mut app, target, "  Bridge  ");
 
     assert!(app.cur.song_doc.is_dirty(), "a real rename dirties");
-    assert_eq!(clip0_name(&app), "Bridge");
+    assert_eq!(clip0_name(&app), "Bridge", "前後の空白は落とす");
+}
+
+/// #69: 歌詞のある MIDI クリップも、名前の無い所から名前が付き、付け直せる (歌詞は変わらない)。
+#[test]
+fn a_clip_with_lyrics_can_be_named_and_renamed() {
+    let (mut app, target) = app_with_named_clip("");
+    app.edit_song(|song| {
+        let midi = common::model::MidiContent { lyric_text: "あかねに".into(), ..Default::default() };
+        song.tracks[0].clips[0].content_id = song.alloc_content(common::model::ClipContent::Midi(midi), String::new());
+    });
+    assert_eq!(clip0_name(&app), "");
+
+    for name in ["サビ", "ベル"] {
+        rename(&mut app, target, name);
+        assert_eq!(clip0_name(&app), name);
+    }
+    let cid = app.cur.song_doc.song().tracks[0].clips[0].content_id;
+    let common::model::ClipContent::Midi(midi) = &app.cur.song_doc.song().clip_contents[&cid] else { panic!("MIDI") };
+    assert_eq!(midi.lyric_text, "あかねに");
 }
 
 /// #15: 空文字は共有名をクリアする (元の名前に張り付かない) + dirty 化する。
@@ -107,6 +111,12 @@ fn rename_to_empty_clears_name_and_dirties() {
         !app.cur.song_doc.song().clip_content_names.contains_key(&cid),
         "cleared name removes the map entry entirely"
     );
+
+    // クリアした後にも付けられ、空白だけでも消える。
+    rename(&mut app, target, "Outro");
+    assert_eq!(clip0_name(&app), "Outro");
+    rename(&mut app, target, "   ");
+    assert_eq!(clip0_name(&app), "", "空白だけは空文字と同じ");
 }
 
 /// #15 + #12: 既にクリア済み (名前 "") の clip を空文字で確定しても no-op。
