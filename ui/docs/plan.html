@@ -212,21 +212,11 @@ app.notify_audio_process(&amp;gui_model);
 │   │   └── src\{lib,event,window,winit_backend}.rs
 │   ├── renderer\                    # daw-ui-renderer (wgpu 29、自前パイプライン rect/line/glyph + OffscreenRenderer)
 │   │   └── src\{lib,device,offscreen,scene}.rs + pipelines\{mod,rect,line,glyph}.rs + *.wgsl
-│   ├── ui\                          # daw-ui-core (Ui/UiHost/Edit/history/shortcut/clipboard/dialog/popup/time/viewport/widgets/scenegraph/heavy)
-│   │   └── src\{lib,edit,history,shortcut,clipboard,dialog,id,input,layout,popup,scenegraph,time,ui,viewport}.rs
-│   │       └── widgets\{mod,button,checkbox,drag_rect,dropdown,fader,heavy,knob,label,level_meter,
-│   │                    menu,scroll_area,split_view,tab_view,text_input,time_grid,
-│   │                    waveform,automation}.rs
-│   └── examples\                    # 9 example (M7 で daw_prototype 追加、M8 で全 example に shortcut/file drop 等を配備)
-│       ├── mixer\                   # 8ch fader / button / IME
-│       ├── waveform_validation\     # 128 widget LOD ストレステスト + ViewportState1D
-│       ├── sample_editor\           # 選択範囲 + カーソル + RmsBars + ViewportState1D
-│       ├── piano_roll\              # 100k notes + heavy() cached (5.77x) — M9 Phase 41 で note edit 統合予定
-│       ├── arrangement\             # 500 widgets + heavy() cached (9367x)
-│       ├── automation\              # cubic Bezier flatten + Catmull-Rom 点ドラッグ
-│       ├── embedded_host\           # OffscreenRenderer で PNG snapshot (プラグイン UI 埋め込み実証)
-│       ├── sample_edit_ops\         # 波形 trim / linear fade in/out + ViewportState1D — M9 Phase 42 で Undoable 化予定
-│       └── daw_prototype\           # M7 visual prototype + M8 shortcut/file drop/dialog 統合
+│   └── ui\                          # daw-ui-core (Ui/UiHost/Edit/history/shortcut/clipboard/dialog/popup/time/viewport/widgets/scenegraph/heavy)
+│       └── src\{lib,edit,history,shortcut,clipboard,dialog,id,input,layout,popup,scenegraph,time,ui,viewport}.rs
+│           └── widgets\{mod,button,checkbox,drag_rect,dropdown,fader,heavy,knob,label,level_meter,
+│                        menu,scroll_area,split_view,tab_view,text_input,time_grid,
+│                        waveform,automation}.rs
 </code></pre>
 <p>外部 project: <code>F:\dev\daw_01</code> (実 DAW プロトタイプ) が gui_01 を path 依存で利用中。Phase 44 で実利用フィードバックを集約。</p>
 <hr>

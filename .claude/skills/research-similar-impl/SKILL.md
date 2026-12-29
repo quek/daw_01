@@ -44,8 +44,7 @@ gui_01 (daw-ui) は **`ui/`** に置いてある同梱プロジェクトなの�
 
 ### 3. 自プロジェクトの参照
 
-- gui_01 のサンプル: `ui/crates/examples/{mixer, automation, embedded_host, sample_editor,
-  ...}` — daw-ui の使い方の reference。DAW 固有 widget (arrangement / piano_roll) は
+- daw-ui の使い方の実例: `daw_gui/src/view/`。DAW 固有 widget (arrangement / piano_roll) は
   `daw_gui/src/widgets/` にある (CLAUDE.md 不変条件 8)
 - gui_01 のコア: `ui/crates/{platform,renderer,ui}/src/` — Widget API、scene 構造、
   HeavyCtx、LayoutPass の挙動を確認
@@ -118,5 +117,5 @@ API が違うことがある。**main だけ見てレポートすると誤った
 - VST3 に関わる機能では `vst3_pluginterfaces` のヘッダと `vst3_public_sdk` の editorhost を最優先で参照する
 - Rust 設計パターンは `clack` / `nih-plug` を参照する
 - 自プロジェクト前作 (`sing_like_coding`) の既存パターンも参照する
-- gui_01 関連は `ui/crates/examples/` と `ui/crates/ui/src/` を参照
+- gui_01 関連は `ui/crates/ui/src/` と `daw_gui/src/view/` を参照
 - 調査対象が x11rb / smithay / clap-sys / gui_01 の API に触れるなら、そのシグネチャ確認 (手順 5) は省略しない

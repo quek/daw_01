@@ -1,11 +1,7 @@
 //! `ViewportState1D` — 1 次元 (時間軸 / pitch / track index 等) の表示範囲 + pan/zoom 状態。
 //!
-//! M5 までは sample_editor / waveform_validation / sample_edit_ops / piano_roll / arrangement の
-//! 各 example が同じ式 (`pan_pixels` / `zoom_at` / `unit_to_px` / `px_to_unit`) を独立に書いていた。
-//! M7 Phase 22 で library に集約 (DRY、`feedback_use_new_abstractions` 適合)。
-//!
 //! 単位 (`unit`) は呼び出し側のドメインに依存:
-//! - sample_editor / waveform_validation: 1 unit = 1 sample (frame)
+//! - 波形: 1 unit = 1 sample (frame)
 //! - piano_roll: 1 unit = 1 beat (X 軸) / 1 semitone (Y 軸)
 //! - arrangement: 1 unit = 1 sample (X 軸) / 1 track (Y 軸)
 //!

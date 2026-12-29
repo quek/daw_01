@@ -233,23 +233,17 @@ FN-NESTING | daw_gui/src/view/runner.rs::Runner::sync_preview_window            
 FN-NESTING | daw_gui/src/midi_import.rs::scan_track          | 8/40 | モデル変換。未起票
 FN-NESTING | common/src/project.rs::migrate_legacy_clip_content | 7/3 | モデル変換。未起票
 
-# 9. daw-ui (ui/crates) の widget と examples。
+# 9. daw-ui (ui/crates) の widget。
 #    immediate-mode の widget は「入力判定 → 状態更新 → 描画」を 1 関数に持つので、
-#    `if hover` → `if drag` → `for item` → `if 選択` と下がる。examples は
-#    サンプルなので分割の優先度は低いが、同じ閾値で測る (非対称を作らないため)。
+#    `if hover` → `if drag` → `for item` → `if 選択` と下がる。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | ui/crates/ui/src/widgets/reorderable_list.rs::Ui::reorderable_list_core                | 8/85 | daw-ui core。未起票
-FN-NESTING | ui/crates/examples/mixer/src/main.rs::App::build_ui                                    | 9/91  | daw-ui example。未起票
-FN-NESTING | ui/crates/examples/automation/src/main.rs::App::build_ui                               | 9/9   | daw-ui example。未起票
 FN-NESTING | ui/crates/renderer/src/pipelines/glyph.rs::GlyphPipeline::prepare_renderer             | 8/11  | daw-ui core。未起票
-FN-NESTING | ui/crates/examples/sample_edit_ops/src/main.rs::App::build_ui                          | 7/22  | daw-ui example。未起票
-FN-NESTING | ui/crates/examples/sample_editor/src/main.rs::App::build_ui                            | 7/22  | daw-ui example。未起票
 FN-NESTING | ui/crates/renderer/src/device.rs::Renderer::acquire_frame                              | 7/20  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/list_view.rs::Ui::list_view                                   | 7/18  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/color_picker.rs::Ui::color_picker                             | 7/19  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/waveform.rs::peak_in_raw                                      | 7/16  | daw-ui core。未起票
 FN-NESTING | ui/crates/renderer/src/pipelines/texture.rs::TexturePipeline::new                      | 7/15  | daw-ui core。未起票
-FN-NESTING | ui/crates/examples/waveform_validation/src/main.rs::App::build_ui                      | 7/8   | daw-ui example。未起票
 FN-NESTING | ui/crates/ui/src/shortcut.rs::Shortcut::try_parse                                      | 7/6   | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/goniometer.rs::Ui::goniometer                                 | 7/5   | daw-ui core。未起票
 # --- 時間範囲選択 (docs/plan_range_selection.md) で増えた分 ---------------------
