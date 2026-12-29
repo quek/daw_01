@@ -32,6 +32,8 @@ mod worker;
 mod world;
 
 #[cfg(test)]
+mod port_groups_tests;
+#[cfg(test)]
 mod tests;
 
 pub use plugin::Lv2Plugin;

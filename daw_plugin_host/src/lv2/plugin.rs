@@ -200,7 +200,7 @@ impl Lv2Plugin {
             ports = layout.ports.len(),
             audio_in = layout.main_in.len(),
             audio_out = layout.main_out.len(),
-            side_chain = layout.side_chain_in.len(),
+            aux_in = layout.aux_in.len(),
             midi_in = layout.midi_in.is_some(),
             midi_out = layout.midi_out.is_some(),
             ui = ui_info.is_some(),
@@ -675,7 +675,7 @@ impl LoadedPlugin for Lv2Plugin {
     }
 
     fn aux_input_port_count(&self) -> usize {
-        usize::from(!self.layout.side_chain_in.is_empty())
+        self.layout.aux_in.len()
     }
 
     fn port_config(&self) -> Option<common::port_config::PortConfig> {

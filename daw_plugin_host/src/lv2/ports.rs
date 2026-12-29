@@ -1,11 +1,12 @@
 //! LV2 プラグインのポート構成 (TTL に書かれたもの。インスタンスを作らずに読める)。
 //!
 //! 一次情報: `lv2core.ttl` (ポートの class / property / designation)、`atom.ttl` (`atom:supports`)、
-//! `resize-port.ttl` (`rsz:minimumSize`)、`port-props.ttl` (`pprops:notOnGUI` / `notAutomatic`)。
+//! `resize-port.ttl` (`rsz:minimumSize`)、`port-groups.ttl` (`pg:group` / `mainInput` / `sideChainOf`)、`port-props.ttl` (`pprops:notOnGUI` / `notAutomatic`)。
 //!
 //! daw_01 の音の口との対応:
-//! - main の音声入力 = `lv2:isSideChain` の付かない AudioPort 入力 (先頭から ch 0, 1, …)、出力も同じ。
-//! - sidechain = `lv2:isSideChain` の AudioPort 入力 (aux 入力 port 0)。
+//! - 副入力 (sidechain) = `lv2:isSideChain` か `pg:sideChainOf` の付く AudioPort 入力と、`pg:mainInput` を名乗るプラグインの、
+//!   ほかのグループの物 (JUCE の書き出しは、これでしか分からない)。グループごとに 1 つの aux 入力 port。
+//! - main の音声入力 = 残りの AudioPort 入力 (先頭から ch 0, 1, …)。出力は全部。
 //! - note の入力 / 出力 = `midi:MidiEvent` を `atom:supports` する AtomPort (それぞれ最初の 1 つ)。
 //! - param = 指定 (designation) の無い ControlPort 入力。番号は [`ParamIds`] が決める。
 //!
@@ -59,7 +60,10 @@ pub struct PortInfo {
     pub input: bool,
     pub kind: PortKind,
     pub designation: Designation,
+    /// 副入力のポート。
     pub side_chain: bool,
+    /// `pg:group` (グループの URI)。
+    pub group: Option<String>,
     /// `lv2:integer` / `lv2:toggled` / `lv2:enumeration` — 離散値。
     pub stepped: bool,
     /// `lv2:sampleRate` — 範囲は sample rate の倍数 (読むときに掛けてある。sample rate が変われば読み直す)。
@@ -81,7 +85,8 @@ pub struct PortLayout {
     pub ports: Vec<PortInfo>,
     pub main_in: Vec<u32>,
     pub main_out: Vec<u32>,
-    pub side_chain_in: Vec<u32>,
+    /// 副入力。port (グループ) ごとの、ポートの index。
+    pub aux_in: Vec<Vec<u32>>,
     pub midi_in: Option<u32>,
     pub midi_out: Option<u32>,
     pub latency_port: Option<u32>,
@@ -101,10 +106,12 @@ impl PortLayout {
     pub fn read(world: &Lv2World, plugin: *const LilvPlugin, sample_rate: f64) -> Result<Self> {
         let n = unsafe { ffi::lilv_plugin_get_num_ports(plugin) };
         let mut layout = PortLayout::default();
+        let main_input = world.objects(unsafe { ffi::lilv_plugin_get_uri(plugin) }, world.nodes.main_input).into_iter().next();
         for index in 0..n {
             let port = unsafe { ffi::lilv_plugin_get_port_by_index(plugin, index) };
             anyhow::ensure!(!port.is_null(), "port {index} missing");
-            let info = read_port(world, plugin, port, index, sample_rate)?;
+            let mut info = read_port(world, plugin, port, index, sample_rate)?;
+            info.side_chain |= main_input.is_some() && info.group.is_some() && info.group != main_input;
             layout.classify(&info);
             layout.ports.push(info);
         }
@@ -122,7 +129,13 @@ impl PortLayout {
     fn classify(&mut self, p: &PortInfo) {
         let i = p.index;
         match p.kind {
-            PortKind::Audio if p.input && p.side_chain => self.side_chain_in.push(i),
+            PortKind::Audio if p.input && p.side_chain => {
+                let same_group = |aux: &&mut Vec<u32>| self.ports[aux[0] as usize].group == p.group;
+                match self.aux_in.iter_mut().find(same_group) {
+                    Some(aux) => aux.push(i),
+                    None => self.aux_in.push(vec![i]),
+                }
+            }
             PortKind::Audio if p.input => self.main_in.push(i),
             PortKind::Audio => self.main_out.push(i),
             PortKind::Atom { midi, time, .. } if p.input => {
@@ -275,6 +288,10 @@ fn read_port(
         anyhow::bail!("port {symbol_s}: unsupported port type (not Audio / Control / CV / Atom)");
     };
 
+    let group = OwnedNode::from_raw(unsafe { ffi::lilv_port_get(plugin, port, nodes.group) });
+    let side_chain_of = OwnedNode::from_raw(unsafe { ffi::lilv_port_get(plugin, port, nodes.side_chain_of) });
+    let in_side_chain = |g: &OwnedNode| !world.objects(g.as_ptr(), nodes.side_chain_of).is_empty();
+
     Ok(PortInfo {
         index,
         symbol,
@@ -282,7 +299,8 @@ fn read_port(
         input,
         kind,
         designation,
-        side_chain: has(nodes.is_side_chain),
+        side_chain: has(nodes.is_side_chain) || side_chain_of.is_some() || group.as_ref().is_some_and(in_side_chain),
+        group: group.map(|g| node_string(g.as_ptr())),
         stepped: has(nodes.integer) || has(nodes.toggled) || has(nodes.enumeration),
         sample_rate_relative,
         not_on_gui: has(nodes.not_on_gui),

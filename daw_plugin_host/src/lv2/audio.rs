@@ -206,8 +206,8 @@ pub struct Lv2AudioHalf {
     mods: ModLedger,
     audio_in: Vec<Vec<f32>>,
     audio_out: Vec<Vec<f32>>,
-    /// sidechain (aux 入力 port 0) の ch ごとの buffer (`copy_aux_inputs_planar` の形に合わせて port の列)。
-    side_chain: [Vec<Vec<f32>>; 1],
+    /// 副入力の port ごと・ch ごとの buffer。
+    aux_in: Vec<Vec<Vec<f32>>>,
     /// CV ポート (入力は無音、出力は捨てる)。`(port, buffer)`。
     cv: Vec<(u32, Vec<f32>)>,
     atoms: Vec<AtomBuf>,
@@ -267,7 +267,7 @@ impl Lv2AudioHalf {
             mods: ModLedger::default(),
             audio_in: Vec::new(),
             audio_out: Vec::new(),
-            side_chain: [Vec::new()],
+            aux_in: Vec::new(),
             cv,
             atoms,
             collected_out_notes: OutNotes::new(),
@@ -305,7 +305,7 @@ impl Lv2AudioHalf {
                 con(port, buf.as_mut_ptr().cast());
             }
         }
-        for (&port, buf) in self.layout.side_chain_in.iter().zip(self.side_chain[0].iter_mut()) {
+        for (&port, buf) in self.layout.aux_in.iter().flatten().zip(self.aux_in.iter_mut().flatten()) {
             con(port, buf.as_mut_ptr().cast());
         }
         for (port, buf) in &mut self.cv {
@@ -539,7 +539,7 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         self.prepare_run();
         self.apply_params(param_events);
         copy_input_planar(&mut self.audio_in, input_audio, n);
-        copy_aux_inputs_planar(&mut self.side_chain, aux_inputs, n);
+        copy_aux_inputs_planar(&mut self.aux_in, aux_inputs, n);
         self.write_transport(transport, frames);
         let from_ui = self.write_ui_atoms();
         self.write_notes(events, frames);
@@ -570,7 +570,7 @@ impl AudioProcessorHalf for Lv2AudioHalf {
         self.max_frames = max_frames;
         self.audio_in = alloc_planar(self.layout.main_in.len(), mf).0;
         self.audio_out = alloc_planar(self.layout.main_out.len(), mf).0;
-        self.side_chain[0] = alloc_planar(self.layout.side_chain_in.len(), mf).0;
+        self.aux_in = self.layout.aux_in.iter().map(|ports| alloc_planar(ports.len(), mf).0).collect();
         for (_, buf) in &mut self.cv {
             *buf = vec![0.0; mf];
         }
