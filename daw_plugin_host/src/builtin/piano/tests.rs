@@ -203,3 +203,20 @@ fn letting_go_of_a_key_makes_a_soft_low_thump() {
     let highs: Vec<f32> = thump.windows(2).map(|w| w[1] - w[0]).collect();
     assert!(rms_db(&highs) < rms_db(&thump) - 25.0, "高い成分が多い");
 }
+
+/// 押さえている鍵の弦は、ほかの鍵を弾くと共鳴して残る (押さえていなければ、ダンパーがすぐ止める)。
+#[test]
+fn a_held_key_rings_along_with_the_others() {
+    // C4 を短く弾いた音に、共鳴が足したもの。C3 を押さえておくと、2 番目の倍音が C4 と同じ高さなので鳴る。
+    let added = |notes: &[TimedNoteEvent]| {
+        let play = |resonance: f64| render(&mut Synth::new(), 96_000, 512, notes, &[(param::RESONANCE, resonance)]);
+        let ([with, _], [without, _]) = (play(50.0), play(0.0));
+        with.iter().zip(&without).map(|(a, b)| a - b).collect::<Vec<f32>>()
+    };
+    let low = on(0, 1, 48, 0.4);
+    let high = [on(14_400, 2, 60, 0.8), off(24_000, 2, 60)];
+    let (both, low_only, high_only) = (added(&[low, high[0], high[1]]), added(&[low]), added(&high));
+    let from_low: Vec<f32> = both.iter().zip(&low_only).map(|(a, b)| a - b).collect();
+    let (held, free) = (rms_db(&from_low[60_000..]), rms_db(&high_only[60_000..]));
+    assert!(held > free + 6.0 && held > -80.0, "押さえているとき {held:.1} dB, いないとき {free:.1} dB");
+}

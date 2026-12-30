@@ -108,6 +108,17 @@ fn wobble(key: u8, n: usize) -> f32 {
     (h & 0xFFFF) as f32 / 32_768.0 - 1.0
 }
 
+/// `n` 番目の倍音の高さ [Hz] (弦の硬さで、高いほど上へずれる)。
+pub fn partial_hz(spec: &KeySpec, n: f32) -> f32 {
+    spec.hz * n * ((1.0 + spec.inharmonicity * n * n) / (1.0 + spec.inharmonicity)).sqrt()
+}
+
+/// 弦 1 本の減衰の内訳 [1/s]: (弦そのもの, 駒を通って逃げる分)。揃って動く弦では、逃げる分が本数倍になる。
+/// `damping` = 減衰の速さの倍率。
+pub fn losses(spec: &KeySpec, damping: f32) -> (f32, f32) {
+    (0.35 * spec.sigma0 * damping, 2.4 * spec.sigma0 * damping / spec.strings as f32)
+}
+
 impl KeyStrings {
     pub fn new() -> Self {
         Self { partials: [NO_PARTIALS; GROUPS], active: 0, strings: 0, weight: [0.0; STRINGS], hammer: NO_HAMMER, dt: 1.0 }
@@ -131,16 +142,13 @@ impl KeyStrings {
         self.strings = spec.strings.max(2);
         self.weight = if single { [1.0, 0.25, 0.0] } else { [1.0; STRINGS] };
         let top = TOP_HZ.min(sample_rate * 0.45);
-        // 揃った動きの減衰は、弦そのものと駒への逃げの和。
-        let own = 0.35 * spec.sigma0 * s.damping;
-        let shared = 2.4 * spec.sigma0 * s.damping / spec.strings as f32;
-        let root = (1.0 + spec.inharmonicity).sqrt();
+        let (own, shared) = losses(spec, s.damping);
         let mut give = 0.0;
         let mut used = 0;
         for i in 0..PARTIALS {
             let (g, lane) = (&mut self.partials[i / LANES], i % LANES);
             let n = (i + 1) as f32;
-            let hz = spec.hz * s.tune * n * (1.0 + spec.inharmonicity * n * n).sqrt() / root;
+            let hz = partial_hz(spec, n) * s.tune;
             if hz >= top {
                 // 使わない席 (前の打鍵の残りも消す)。
                 for j in 0..STRINGS {

@@ -1,15 +1,16 @@
 //! 内蔵の物理モデルのピアノ (`builtin://daw_01.piano`)。サンプルは使わず、全部計算で鳴らす。
 //!
 //! - パラメーター表は [`common::piano`]、鍵ごとの弦とハンマーの値は [`keys`]、弦とハンマーは [`string`]、響板は [`body`]、鍵とアクションの
-//!   雑音は [`noise`]、
+//!   雑音は [`noise`]、弾いていない弦の共鳴は [`resonance`]、
 //!   全体は [`engine`]。
 //! - 値の持ち主は Song の device (`PluginInstance::param_values`。engine が毎 buffer 送ってくる)。ここは state を持たない。
-//! - ペダルと、弾いていない弦の共鳴は持たない。
+//! - ペダルは持たない。
 
 mod body;
 mod engine;
 mod keys;
 mod noise;
+mod resonance;
 mod string;
 
 use std::sync::Arc;

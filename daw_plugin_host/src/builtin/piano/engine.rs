@@ -13,6 +13,7 @@ use common::protocol::PluginParamInfo;
 use super::body::{Body, Drive};
 use super::keys::{self, HIGHEST, KeySpec, LOWEST};
 use super::noise::{self, Burst};
+use super::resonance::{KEYS, KeyState, Resonance};
 use super::string::{BLOCK, KeyStrings, Strike};
 use crate::plugin_instance::{NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent};
 
@@ -80,9 +81,15 @@ struct Smooth {
     target: f32,
 }
 
+/// 鍵の弦の力を、低音側・高音側の駒へ分ける倍率 (音量の補正込み)。
+fn to_bridges(key: u8, spec: &KeySpec) -> [f32; 2] {
+    let place = f32::from(key.clamp(LOWEST, HIGHEST) - LOWEST) / f32::from(HIGHEST - LOWEST) * 0.6 + 0.2;
+    [(1.0 - place).sqrt(), place.sqrt()].map(|share| share * spec.gain * OUTPUT)
+}
+
 pub struct Synth {
     sample_rate: f32,
-    keys: [KeySpec; (HIGHEST - LOWEST + 1) as usize],
+    keys: [KeySpec; KEYS],
     table: &'static [PluginParamInfo],
     base: [f32; PARAMS],
     mods: [f32; PARAMS],
@@ -92,7 +99,12 @@ pub struct Synth {
     width: Smooth,
     voices: Vec<Voice>,
     next_seq: u64,
+    resonance: Resonance,
+    resonance_mix: Smooth,
+    /// 鍵ごとの、低音側・高音側の駒への分け方。
+    bridges: [[f32; 2]; KEYS],
     body: Body,
+    /// 響板か共鳴する弦が、まだ鳴っている。
     body_rings: bool,
     /// 刻みの残り [frame]。
     tick_left: usize,
@@ -104,9 +116,13 @@ pub struct Synth {
 impl Synth {
     pub fn new() -> Self {
         let table = param::param_table();
+        let keys = std::array::from_fn(|i| keys::spec(LOWEST + i as u8));
         let mut s = Self {
             sample_rate: 48_000.0,
-            keys: std::array::from_fn(|i| keys::spec(LOWEST + i as u8)),
+            resonance: Resonance::new(&keys, 48_000.0),
+            resonance_mix: Smooth::default(),
+            bridges: std::array::from_fn(|i| to_bridges(LOWEST + i as u8, &keys[i])),
+            keys,
             table,
             base: std::array::from_fn(|i| table[i].default_value as f32),
             mods: [0.0; PARAMS],
@@ -130,6 +146,7 @@ impl Synth {
         self.sample_rate = sample_rate.max(1.0);
         self.smooth = 1.0 - (-(TICK as f32) / (SMOOTH_SECS * self.sample_rate)).exp();
         self.body = Body::new(self.sample_rate);
+        self.resonance = Resonance::new(&self.keys, self.sample_rate);
         self.reset();
     }
 
@@ -140,6 +157,7 @@ impl Synth {
             v.strings.silence();
         }
         self.body.silence();
+        self.resonance.silence();
         self.body_rings = false;
         self.tick_left = 0;
         self.n_ended = 0;
@@ -223,22 +241,18 @@ impl Synth {
             None => self.free_voice(pos),
         };
         let spec = self.spec(key);
-        // つまみの 50 が基準。
-        let around = |id: u32, octaves: f32| ((self.value(id) - 50.0) / 50.0 * octaves).exp2();
         let dynamics = self.value(param::DYNAMICS) * 0.02;
         let strike = Strike {
             // 弱く 0.5 m/s 〜 強く 5 m/s。中心の強さ (0.75) は Dynamics で動かない。
             speed: 2.8 * 10f32.powf((velocity.clamp(0.0, 1.0) - 0.75) * dynamics),
-            hardness: around(param::HARDNESS, 4.0),
-            damping: 1.0 / around(param::DECAY, 2.0),
+            hardness: self.around(param::HARDNESS, 4.0),
+            damping: self.damping(),
             unison: self.value(param::UNISON),
-            tune: (self.value(param::TUNE) / 1200.0).exp2(),
+            tune: self.tuning(),
         };
         let noisy = self.noise_gain();
-        let place = (f32::from(key.clamp(LOWEST, HIGHEST) - LOWEST) / f32::from(HIGHEST - LOWEST)) * 0.6 + 0.2;
         let v = &mut self.voices[slot];
-        let gain = spec.gain * OUTPUT;
-        (v.to_bass, v.to_treble) = ((1.0 - place).sqrt() * gain, place.sqrt() * gain);
+        [v.to_bass, v.to_treble] = to_bridges(key, &spec);
         (v.stage, v.note_id, v.key, v.seq) = (Stage::Held, note_id, key, self.next_seq);
         (v.knock, v.age, v.speed) = (spec.knock * strike.speed, 0, strike.speed);
         v.noises[0] = Burst::start(&noise::strike(key), spec.noise * strike.speed * noisy, note_id.wrapping_mul(256) + u32::from(key), self.sample_rate);
@@ -316,6 +330,19 @@ impl Synth {
         }
     }
 
+    /// 50 を 1 倍として、端で `octaves` 回の 2 倍 / 半分になる倍率。
+    fn around(&self, id: u32, octaves: f32) -> f32 {
+        ((self.value(id) - 50.0) / 50.0 * octaves).exp2()
+    }
+
+    fn damping(&self) -> f32 {
+        1.0 / self.around(param::DECAY, 2.0)
+    }
+
+    fn tuning(&self) -> f32 {
+        (self.value(param::TUNE) / 1200.0).exp2()
+    }
+
     /// 変調込みの実値。
     fn value(&self, id: u32) -> f32 {
         let i = id as usize;
@@ -332,7 +359,10 @@ impl Synth {
         self.volume.target = if volume <= 0.0 { 0.0 } else { db_to_amp(-0.6 * (100.0 - volume)) };
         self.body_mix.target = self.value(param::BODY) * 0.01;
         self.width.target = self.value(param::WIDTH) * 0.02;
-        for s in [&mut self.volume, &mut self.body_mix, &mut self.width] {
+        self.resonance_mix.target = (self.value(param::RESONANCE) * 0.02).powf(1.3);
+        let (tune, damping) = (self.tuning(), self.damping());
+        self.resonance.tune(&self.keys, tune, damping);
+        for s in [&mut self.volume, &mut self.body_mix, &mut self.width, &mut self.resonance_mix] {
             let diff = s.target - s.now;
             s.now = if settled || diff.abs() < 1e-5 { s.target } else { s.now + diff * self.smooth };
         }
@@ -352,8 +382,9 @@ impl Synth {
             self.voices[i].stage = Stage::Free;
             self.voices[i].strings.silence();
         }
-        if !sounding && self.body.is_silent() {
+        if !sounding && self.body.is_silent() && self.resonance.is_silent() {
             self.body.silence();
+            self.resonance.silence();
             self.body_rings = false;
         }
     }
@@ -362,9 +393,15 @@ impl Synth {
         let n = left.len();
         let knock_len = KNOCK_SECS * self.sample_rate;
         let mut drive = Drive::SILENT;
-        for v in self.voices.iter_mut().filter(|v| v.stage != Stage::Free) {
-            let mut force = [0.0; BLOCK];
+        let mut forces = [[0.0; BLOCK]; VOICES];
+        let mut total = [0.0; BLOCK];
+        for (v, force) in self.voices.iter_mut().zip(&mut forces).filter(|(v, _)| v.stage != Stage::Free) {
             v.strings.render(&mut force[..n]);
+            for (i, f) in force[..n].iter().enumerate() {
+                total[i] += f;
+                drive.bass[i] += f * v.to_bass;
+                drive.treble[i] += f * v.to_treble;
+            }
             for b in &mut v.noises {
                 b.render(&mut drive.knock[..n]);
             }
@@ -375,11 +412,18 @@ impl Synth {
                 *k += v.knock * (std::f32::consts::PI * v.age as f32 / knock_len).sin().powi(2);
                 v.age += 1;
             }
-            for (i, f) in force[..n].iter().enumerate() {
-                drive.bass[i] += f * v.to_bass;
-                drive.treble[i] += f * v.to_treble;
+        }
+        for (t, k) in total.iter_mut().zip(&drive.knock) {
+            *t += k / OUTPUT;
+        }
+        let mut keys: [KeyState<'_>; KEYS] = std::array::from_fn(|i| KeyState { own: None, open: self.keys[i].damper == 0.0, to: self.bridges[i] });
+        for (v, force) in self.voices.iter().zip(&forces).filter(|(v, _)| v.is_note()) {
+            if let Some(key) = v.key.checked_sub(LOWEST).and_then(|i| keys.get_mut(usize::from(i))) {
+                key.own = Some(force);
+                key.open |= v.stage == Stage::Held;
             }
         }
+        self.resonance.render(&total[..n], &keys, self.resonance_mix.now, &mut drive.bass, &mut drive.treble);
         self.body.render(&drive, self.body_mix.now, left, right);
         for (l, r) in left.iter_mut().zip(right) {
             let mid = 0.5 * (*l + *r) * self.volume.now;
