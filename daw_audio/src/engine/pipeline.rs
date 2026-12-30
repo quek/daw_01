@@ -22,7 +22,7 @@ use crate::graph::notes::{NoteBlock, run_modulation};
 use crate::graph::prepare_block;
 use crate::graph::native::ScopeSink;
 use crate::graph::render_graph::BLOCK_SLOTS;
-use crate::graph::step::{BlockEvents, BlockIo, BufferParams, LiveNotes, MasterMeters, run_serial};
+use crate::graph::step::{BlockEvents, BlockIo, BufferParams, FlushNotes, LiveNotes, MasterMeters, run_serial};
 use crate::launcher::LauncherBlock;
 use crate::mixer::{HeldJob, LiveTracks, MAX_FRAMES, TrackOut, add_into};
 use crate::mod_tick::{ModBlock, tick_of};
@@ -85,7 +85,7 @@ pub struct Pipeline {
     retired: Vec<(u64, RtBundle)>,
     /// 別のファイルを開いた回数。前の曲のブロックの値は、id が同じでも別の物なので画面へ出さない。
     opened: u64,
-    flush_next: bool,
+    flush_next: FlushNotes,
     clear_next: bool,
     /// 次のブロックで、鳴りかけのクリックを捨てる ([`BlockSlot::drop_click`])。
     drop_click_next: bool,
@@ -130,7 +130,7 @@ impl Pipeline {
             pending: None,
             retired: Vec::with_capacity(MAX_RETIRED),
             opened: 0,
-            flush_next: false,
+            flush_next: FlushNotes::Keep,
             clear_next: false,
             drop_click_next: false,
             fade_in_next: false,
@@ -369,7 +369,7 @@ impl ProjectRt {
             self.count_in.left = preroll;
         }
         // 捨てたブロックで鳴り始めたかもしれない音を止める。
-        self.pipe.flush_next = true;
+        self.pipe.flush_next = FlushNotes::All;
         self.pipe.run = None;
     }
 
@@ -415,7 +415,7 @@ impl ProjectRt {
         if seek != NO_PENDING_SEEK || stop {
             self.rewind(true);
             // 跳び越した Off は二度と出ないので、seek でも Stop と同じ一括消音を通す。
-            self.pipe.flush_next = true;
+            self.pipe.flush_next = FlushNotes::All;
         }
         if seek != NO_PENDING_SEEK {
             shared.playhead.store(seek, Ordering::Release);
@@ -1028,7 +1028,7 @@ impl ProjectRt {
                     || song.is_some_and(|s| self.launcher.any_cell_playing_or_due(s, &self.song_index))
             };
             if reached_transport_end(keep, loop_end, song_end) {
-                self.pipe.flush_next = true;
+                self.pipe.flush_next = if loop_bounds.is_some() { FlushNotes::Wrapped } else { FlushNotes::All };
                 if let Some((start, _)) = loop_bounds {
                     let tail = end.filter(|_| self.tempo_map.varies());
                     let tail = tail.unwrap_or_else(|| self.tempo_map.samples_to_beat(new_ph, sample_rate));

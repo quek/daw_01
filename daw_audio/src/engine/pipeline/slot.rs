@@ -112,7 +112,7 @@ pub(super) struct BlockSlot {
     pub(super) ends: bool,
     /// `ends` のとき: 走り出した位置がもう曲末かその後ろだった (`ProjectTelemetry::stopped_past_end`)。
     pub(super) past_end: bool,
-    pub(super) flush_notes: bool,
+    pub(super) flush_notes: FlushNotes,
     pub(super) clear_ledger: bool,
     /// シークして最初のブロック: 前の位置で鳴りかけのクリックを捨ててから出す。
     pub(super) drop_click: bool,
@@ -165,7 +165,7 @@ impl BlockSlot {
             cut: false,
             ends: false,
             past_end: false,
-            flush_notes: false,
+            flush_notes: FlushNotes::Keep,
             clear_ledger: false,
             drop_click: false,
             last: false,

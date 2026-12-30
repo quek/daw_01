@@ -276,3 +276,49 @@ fn 止めたクリックの残りは次の再生で鳴らない() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 曲のループがセルより短くても、折返しでセルのノートを切らず、鳴らし直さない。アレンジのノートは折返しで切れて、頭から鳴る。
+#[test]
+fn 曲の折返しでセルのノートは鳴り直さない() {
+    use common::model::{Clip, ClipContent, Device, MidiContent, Note, PluginInstance, RowPlayback, SessionClip, Track};
+    use common::port_config::PortConfig;
+    // 1 拍 = 24,000 フレーム。どの端もブロックの切れ目に乗らない。
+    const NOTE: usize = 91_200;
+    const LAP: usize = 96_000;
+    const LOOP: usize = 45_013;
+    let dir = bounce_temp_dir("edges_cell_notes");
+    let ports = PortConfig { has_note_input: true, has_audio_output: true, ..PortConfig::default() };
+    let synth = PluginInstance { id: 9100, ..PluginInstance::with_ports("p".into(), common::plugin_format::PluginFormat::Clap, ports) };
+    let mut song = Song { bpm: 120.0, tracks: vec![Track { id: 1, devices: vec![Device::Plugin(synth)], ..Track::default() }], ..Song::default() };
+    let mut midi = MidiContent::default();
+    let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
+    midi.notes.push(Note { id, start_beat: 0.0, duration_beats: 3.8, pitch: 64, velocity: 100, muted: false, probability });
+    let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+    song.place_clip(1, Clip { length_beats: 4.0, content_id, ..Clip::default() });
+    let scene_id = song.push_scene();
+    let clip = Clip { id: 77, length_beats: 4.0, content_id, ..Clip::default() };
+    song.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+    song.enforce_edit_invariants();
+
+    for cell in [true, false] {
+        song.tracks[0].launcher = if cell { RowPlayback::Launcher { clip_id: 77 } } else { RowPlayback::Arranger };
+        let host = Host::start(&song, &DeviceLatencies::new());
+        let mut p = player_with(&format!("edges_cell_notes_{cell}"), &dir, &song, &DeviceLatencies::new(), None, Some(&host));
+        p.run(4);
+        set_loop(&mut p, 0.0, LOOP as f64 / 24_000.0);
+        // 偽の楽器は、ノートの頭で +1、終わりで -0.5 の 1 サンプルを出す。
+        let out = p.listen(4 * LAP / N);
+        let edges: Vec<(usize, bool)> = out.iter().enumerate().filter(|(_, x)| x.0.abs() > 1e-3).map(|(k, x)| (k, x.0 > 0.0)).collect();
+        let first = edges.first().expect("鳴る").0;
+        let got: Vec<_> = edges.iter().map(|&(k, on)| (k - first, on)).collect();
+        // 折返しの Off と On は同じサンプルに重なり、正に見える。
+        let want: Vec<_> = if cell {
+            (0..4).flat_map(|lap| [(lap * LAP, true), (lap * LAP + NOTE, false)]).collect()
+        } else {
+            (0..=4 * LAP / LOOP).map(|k| (k * LOOP, true)).collect()
+        };
+        let want: Vec<_> = want.into_iter().filter(|x| first + x.0 < out.len()).collect();
+        assert_eq!(got, want, "セル: {cell}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
