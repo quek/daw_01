@@ -147,7 +147,7 @@ mod imp {
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma")))]
-compile_error!("FM4 は x86-64-v3 (AVX2 / FMA) が要る。`.cargo/config.toml` の rustflags が効いているか確かめる");
+compile_error!("内蔵音源は x86-64-v3 (AVX2 / FMA) が要る。`.cargo/config.toml` の rustflags が効いているか確かめる");
 
 pub use imp::{F8, Phase8};
 

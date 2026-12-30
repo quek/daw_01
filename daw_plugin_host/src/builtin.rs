@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use common::plugin_db::{BUILTIN_ID_FM4, BUILTIN_ID_SILENCE, BUILTIN_ID_VOICEVOX};
+use common::plugin_db::{BUILTIN_ID_FM4, BUILTIN_ID_PIANO, BUILTIN_ID_SILENCE, BUILTIN_ID_VOICEVOX};
 use common::protocol::{RenderMode, TailLength};
 
 use crate::plugin_instance::{
@@ -31,6 +31,8 @@ use crate::plugin_instance::{
 };
 
 mod fm4;
+mod piano;
+mod simd;
 mod voicevox;
 #[cfg(test)]
 mod voicevox_fake_engine;
@@ -57,6 +59,7 @@ pub fn load_builtin(
     match uri {
         BUILTIN_ID_SILENCE => Ok(Box::new(Silence::new()) as Box<dyn LoadedPlugin>),
         BUILTIN_ID_FM4 => Ok(Box::new(fm4::Fm4::new(callbacks.fm4_view)) as Box<dyn LoadedPlugin>),
+        BUILTIN_ID_PIANO => Ok(Box::new(piano::Piano::new()) as Box<dyn LoadedPlugin>),
         BUILTIN_ID_VOICEVOX => Ok(Box::new(VoicevoxBuiltin::new(
             callbacks.on_vocal_synth_status.clone(),
         )) as Box<dyn LoadedPlugin>),

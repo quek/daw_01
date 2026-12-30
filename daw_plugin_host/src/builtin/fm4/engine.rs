@@ -19,7 +19,7 @@ use common::fm4::{self, CARRIERS, ENVS, FEEDBACK_TURNS, FILTER_ENV, Fm4Param, MO
 use common::fm4_view::{Fm4View, MAX_VOICES, Sound, VoiceView};
 
 use super::filter::{Filter, Mode};
-use super::simd::{F8, LANES, Phase8, approach, sin_turns};
+use crate::builtin::simd::{F8, LANES, Phase8, approach, sin_turns};
 use crate::plugin_instance::{NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent};
 
 /// 同時発音数。

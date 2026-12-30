@@ -196,10 +196,15 @@ impl AppData {
     pub fn value_display(&self, target: &AutomationTarget) -> AutomationValueDisplay {
         let range = self.plugin_param_range(target);
         if let AutomationTarget::PluginParam { device_id, param_id, .. } = target
-            && self.is_fm4(*device_id)
+            && let Some((plugin, _)) = self.plugin_node(*device_id)
         {
-            let display = fm4_display(*param_id, common::automation::target_range(target, range));
-            return AutomationValueDisplay { whole: self.param_is_whole(target), ..display };
+            let plain = common::automation::target_range(target, range);
+            if plugin.is_fm4() {
+                return AutomationValueDisplay { whole: self.param_is_whole(target), ..fm4_display(*param_id, plain) };
+            }
+            if plugin.plugin_id == common::plugin_db::BUILTIN_ID_PIANO {
+                return describe((common::piano::unit(*param_id), ScrubableNumberFormat::Decimal(1), id, id), plain);
+            }
         }
         automation_value_display(target, range)
     }

@@ -261,10 +261,19 @@ impl PluginInstance {
         self.plugin_id == crate::plugin_db::BUILTIN_ID_FM4
     }
 
+    /// 内蔵音源の param の表 (静的に決まっている)。ほかの device は `None`。
+    #[must_use]
+    pub fn builtin_param_table(&self) -> Option<&'static [crate::protocol::PluginParamInfo]> {
+        match self.plugin_id.as_str() {
+            crate::plugin_db::BUILTIN_ID_FM4 => Some(crate::fm4::param_table()),
+            crate::plugin_db::BUILTIN_ID_PIANO => Some(crate::piano::param_table()),
+            _ => None,
+        }
+    }
+
     /// [`Self::param_values`] を param の表に揃える: 無い param は既定値で足し、壊れた値は直し、表に無い id は捨てる。
     pub fn complete_param_values(&mut self) {
-        if self.is_fm4() {
-            let table = crate::fm4::param_table();
+        if let Some(table) = self.builtin_param_table() {
             self.complete_from(table.iter().map(|p| (p.id, p.min_value, p.max_value, p.default_value)));
         } else {
             let params = crate::video_fx::def_by_id(&self.plugin_id).map_or(&[][..], |d| d.params);

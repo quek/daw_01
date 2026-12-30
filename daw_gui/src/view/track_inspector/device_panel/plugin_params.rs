@@ -62,7 +62,7 @@ pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: P
             let fmt = if row.stepped && row.value_real.fract() == 0.0 {
                 ScrubableNumberFormat::Decimal(0)
             } else {
-                ScrubableNumberFormat::Decimal(3)
+                app.value_display(&target).format
             };
             let on_text = crate::view::automation_value_input::typed_param_edit(&target);
             let spelled = text.as_deref().map(|text| SpelledValue { text, on_text: &on_text });
