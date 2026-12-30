@@ -160,3 +160,15 @@ fn every_key_survives_the_ends_of_every_knob() {
         }
     }
 }
+
+/// 最高音は、弦の音 (4 kHz〜) に木を叩く「コッ」という音が付く。録音した実物では、弾いた瞬間の 2.5 kHz より下が全体の
+/// -2〜-9 dB ある。無いと、硬さのない笛のような音になる。
+#[test]
+fn the_top_keys_knock() {
+    let attack = &one(SR, 108, 0.6, 0.03, &[])[..];
+    let low_pass = common::dsp::Biquad::low_pass(SR, 2_500.0, 0.707);
+    let mut state = common::dsp::BiquadState::default();
+    let low: Vec<f32> = attack.iter().map(|v| state.process(&low_pass, *v)).collect();
+    let share = rms_db(&low) - rms_db(attack);
+    assert!((-12.0..-1.0).contains(&share), "打鍵の衝撃の割合 {share:.1} dB");
+}

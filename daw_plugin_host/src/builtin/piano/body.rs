@@ -18,7 +18,7 @@ const SILENT: f32 = 1e-6;
 type Lane = [f32; LANES];
 const ZERO: Lane = [0.0; LANES];
 
-/// 響板への入力: 低音側の駒・高音側の駒・打鍵の衝撃。
+/// 響板への入力: 低音側の駒・高音側の駒・打鍵の衝撃 (鍵盤の底と枠から響板へ直接伝わる)。
 #[derive(Clone, Copy)]
 pub struct Drive {
     pub bass: [f32; BLOCK],
@@ -98,23 +98,23 @@ impl Body {
             let (bass, treble) = (TAU * dice.roll()).sin_cos();
             let (left, right) = (TAU * dice.roll()).sin_cos();
             (g.bass[lane], g.treble[lane]) = (size * bass, size * treble);
-            // 打鍵の衝撃は、低い揺れ方だけを動かす。
-            g.knock[lane] = size * (TAU * dice.roll()).sin() / (1.0 + (hz / 350.0).powi(2));
+            // 打鍵の衝撃は木の「コッ」という音: ごく高い揺れ方はあまり動かさない。
+            g.knock[lane] = size * (TAU * dice.roll()).sin() / (1.0 + (hz / 3_500.0).powi(2));
             (g.left[lane], g.right[lane]) = (left, right);
         }
         let pole = |hz: f32| 1.0 - (-TAU * hz * dt).exp();
         Self { modes, direct: [Direct::default(); 2], low_k: pole(70.0), high_k: pole(5_500.0) }
     }
 
-    /// `input` を鳴らして左右を上書きする。`body` = 共鳴の割合 (0..=1)、`knock` = 打鍵の衝撃の強さ。
-    pub fn render(&mut self, input: &Drive, knock: f32, body: f32, left: &mut [f32], right: &mut [f32]) {
+    /// `input` を鳴らして左右を上書きする。`body` = 共鳴の割合 (0..=1)。
+    pub fn render(&mut self, input: &Drive, body: f32, left: &mut [f32], right: &mut [f32]) {
         let n = left.len().min(BLOCK);
         let (mut l, mut r) = ([F8::splat(0.0); BLOCK], [F8::splat(0.0); BLOCK]);
         for g in &mut self.modes {
             let (mut re, mut im) = (F8::load(&g.re), F8::load(&g.im));
             let (cos, sin) = (F8::load(&g.cos), F8::load(&g.sin));
             let (bass, treble) = (F8::load(&g.bass), F8::load(&g.treble));
-            let thump = F8::load(&g.knock).mul(F8::splat(knock));
+            let thump = F8::load(&g.knock);
             let (to_l, to_r) = (F8::load(&g.left), F8::load(&g.right));
             for i in 0..n {
                 let turned = re.mul(cos).sub(im.mul(sin));

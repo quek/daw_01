@@ -23,7 +23,7 @@ const CONTACT_SECS: f32 = 0.015;
 /// フェルトが弦に触れる幅 [m] (これより短い波は打ち消し合う)。
 const FELT_WIDTH: f32 = 0.008;
 /// 弦ごとの打たれ方の差 (フェルトの面は平らではない)。
-const EVENNESS: [f32; STRINGS] = [1.0, 0.94, 0.97];
+const EVENNESS: [f32; STRINGS] = [1.0, 0.82, 0.93];
 /// 弦ごとの調律のずれ (`Unison` に掛ける)。和は 0。
 const SPREAD: [f32; STRINGS] = [-0.58, 0.14, 0.44];
 
@@ -132,8 +132,8 @@ impl KeyStrings {
         self.weight = if single { [1.0, 0.25, 0.0] } else { [1.0; STRINGS] };
         let top = TOP_HZ.min(sample_rate * 0.45);
         // 揃った動きの減衰は、弦そのものと駒への逃げの和。
-        let own = 0.4 * spec.sigma0 * s.damping;
-        let shared = 1.3 * spec.sigma0 * s.damping / spec.strings as f32;
+        let own = 0.35 * spec.sigma0 * s.damping;
+        let shared = 2.4 * spec.sigma0 * s.damping / spec.strings as f32;
         let root = (1.0 + spec.inharmonicity).sqrt();
         let mut give = 0.0;
         let mut used = 0;
@@ -212,13 +212,11 @@ impl KeyStrings {
         }
     }
 
-    /// 駒を押す力を `out` に、ハンマーの力を `knock` に足す 。
-    pub fn render(&mut self, out: &mut [f32], knock: &mut [f32]) {
+    /// 駒を押す力を `out` に足す。
+    pub fn render(&mut self, out: &mut [f32]) {
         let mut from = 0;
         while from < out.len() && self.hammer.left > 0 {
-            let (y, f) = self.contact_step();
-            out[from] += y;
-            knock[from] += f;
+            out[from] += self.contact_step();
             from += 1;
         }
         let rest = &mut out[from..];
@@ -274,8 +272,8 @@ impl KeyStrings {
         }
     }
 
-    /// ハンマーが触れている 1 サンプル。`(駒を押す力, ハンマーの力)`。
-    fn contact_step(&mut self) -> (f32, f32) {
+    /// ハンマーが触れている 1 サンプルの、駒を押す力。
+    fn contact_step(&mut self) -> f32 {
         let hit = self.hit();
         let w: [F8; STRINGS] = self.weight.map(F8::splat);
         let mut bridge = F8::splat(0.0);
@@ -313,7 +311,7 @@ impl KeyStrings {
                 }
             }
         }
-        (bridge.sum(), force)
+        bridge.sum()
     }
 
     /// 消えた倍音の組を外し、残りの大きさ (駒を押す力の上限) を返す。`floor` より小さい組は消えたものとみなす。

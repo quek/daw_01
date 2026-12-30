@@ -25,8 +25,8 @@ const TICK: usize = BLOCK;
 const OUTPUT: f32 = 0.04;
 /// これより小さい駒の力は消えたものとみなす ([`OUTPUT`] を掛けて約 -100 dB)。
 const SILENT_FORCE: f32 = 3e-4;
-/// ハンマーの力のうち、鍵盤と枠を伝って響板を直接叩く割合。
-const KNOCK: f32 = 0.02;
+/// 打鍵の衝撃の長さ [秒]。弦の音が短く細い高音ほど目立ち、音の硬さになる。
+const KNOCK_SECS: f32 = 0.000_4;
 /// 奪った鍵を消す減衰 [1/s] (約 5 ms)。
 const KILL: f32 = 1_400.0;
 /// 音量などの平滑化の時定数 [秒]。
@@ -50,11 +50,14 @@ struct Voice {
     to_bass: f32,
     to_treble: f32,
     strings: KeyStrings,
+    /// 打鍵の衝撃の大きさと、打ってからの長さ [frame]。
+    knock: f32,
+    age: u32,
 }
 
 impl Voice {
     fn new() -> Self {
-        Self { stage: Stage::Free, note_id: 0, key: 0, seq: 0, to_bass: 0.0, to_treble: 0.0, strings: KeyStrings::new() }
+        Self { stage: Stage::Free, note_id: 0, key: 0, seq: 0, to_bass: 0.0, to_treble: 0.0, strings: KeyStrings::new(), knock: 0.0, age: 0 }
     }
 
     /// host から見て鳴っているノートか。
@@ -229,6 +232,7 @@ impl Synth {
         let gain = spec.gain * OUTPUT;
         (v.to_bass, v.to_treble) = ((1.0 - place).sqrt() * gain, place.sqrt() * gain);
         (v.stage, v.note_id, v.key, v.seq) = (Stage::Held, note_id, key, self.next_seq);
+        (v.knock, v.age) = (spec.knock * strike.speed, 0);
         v.strings.strike(key, &spec, &strike, self.sample_rate);
         self.next_seq += 1;
         self.body_rings = true;
@@ -338,16 +342,24 @@ impl Synth {
 
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         let n = left.len();
+        let knock_len = KNOCK_SECS * self.sample_rate;
         let mut drive = Drive::SILENT;
         for v in self.voices.iter_mut().filter(|v| v.stage != Stage::Free) {
             let mut force = [0.0; BLOCK];
-            v.strings.render(&mut force[..n], &mut drive.knock[..n]);
+            v.strings.render(&mut force[..n]);
+            for k in &mut drive.knock[..n] {
+                if v.age as f32 >= knock_len {
+                    break;
+                }
+                *k += v.knock * (std::f32::consts::PI * v.age as f32 / knock_len).sin().powi(2);
+                v.age += 1;
+            }
             for (i, f) in force[..n].iter().enumerate() {
                 drive.bass[i] += f * v.to_bass;
                 drive.treble[i] += f * v.to_treble;
             }
         }
-        self.body.render(&drive, KNOCK * OUTPUT, self.body_mix.now, left, right);
+        self.body.render(&drive, self.body_mix.now, left, right);
         for (l, r) in left.iter_mut().zip(right) {
             let mid = 0.5 * (*l + *r) * self.volume.now;
             let side = 0.5 * (*l - *r) * self.volume.now * self.width.now;
