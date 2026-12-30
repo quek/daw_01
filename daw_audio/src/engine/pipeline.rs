@@ -745,7 +745,7 @@ impl ProjectRt {
             // count-in の次は曲の位置へ跳ぶ。
             s.cut = counting_in && n == to_song;
             s.latency = self.cached_schedule.master_latency_samples;
-            s.beats_per_bar = i64::from(song.map_or(4, |s| s.time_sig.0).max(1));
+            s.time_sig = song.map_or((4, 4), |s| s.time_sig);
             (s.flush_notes, s.clear_ledger) = (flush, clear);
             s.drop_click = std::mem::take(&mut self.pipe.drop_click_next);
             s.l[..n].fill(0.0);

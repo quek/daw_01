@@ -94,9 +94,9 @@ pub(super) struct BlockSlot {
     /// クリックを鳴らす。`click_at` = count-in の数え始めからの、頭の位置。
     pub(super) click: bool,
     pub(super) click_at: u64,
-    /// 計画したときの master の遅延補償と拍子の分子。
+    /// 計画したときの master の遅延補償と拍子。
     pub(super) latency: u32,
-    pub(super) beats_per_bar: i64,
+    pub(super) time_sig: (u8, u8),
     /// 頭の時点の [`Pipeline::tempo_epoch`] と、ランチャーが跳んだ量の累計。
     pub(super) tempo_epoch: u64,
     pub(super) jumped: f64,
@@ -156,7 +156,7 @@ impl BlockSlot {
             click: false,
             click_at: 0,
             latency: 0,
-            beats_per_bar: 4,
+            time_sig: (4, 4),
             tempo_epoch: 0,
             jumped: 0.0,
             rest: 0,

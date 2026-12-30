@@ -2,6 +2,8 @@
 //! `docs/plan_arch_refactor.md` §5)。monitoring 専用: live 再生と count-in
 //! preroll だけが呼び、offline export (`render_master_buffer`) は通さない。
 
+use common::note_value::{NoteKind, NoteValue};
+
 /// メトロノーム click voice (sine + linear envelope decay)。 1 voice mono。
 /// beat 境界で trigger され、 `samples_remaining` が 0 になるまで sine を
 /// mix。 連続 beat で前 voice が decay 中なら新 voice で overwrite (= 短
@@ -109,11 +111,12 @@ impl Metronome {
         self.until = f64::NEG_INFINITY;
     }
 
-    /// 1 ブロック (`master_l` の長さ) ぶんの click を重ねる。`window` の中の全ての拍で click voice を trigger し、既存 voice が
+    /// 1 ブロック (`master_l` の長さ) ぶんの click を重ねる。`window` の中の、拍子 `time_sig` の分母の音符ごとに click voice を
+    /// trigger し (小節の頭は高い音)、既存 voice が
     /// decay 中なら overwrite する (= 短 decay 1 voice の業界標準 idiom)。
     ///
     /// RT 安全: heap 確保なし、 浮動小数演算・`TempoMap` の表引き・sin() のみ。
-    /// sample_rate = 0 / bpm <= 0 / tsig_num < 1 で no-op (defensive)。
+    /// sample_rate = 0 / bpm <= 0 で no-op (defensive)。
     ///
     /// 同じブロックに 2 個以上の拍が含まれる場合 (= 高速 tempo / 大 buffer)、後の trigger が voice を overwrite し
     /// 前の voice の残響は失われる。 通常使用範囲 (~600 BPM @ 11.6 ms buffer = 1.16 beat/buffer) では起きない。
@@ -124,10 +127,10 @@ impl Metronome {
         window: ClickWindow,
         sample_rate: u32,
         grid: &ClickGrid<'_>,
-        tsig_num: i64,
+        time_sig: (u8, u8),
     ) {
         let frames = master_l.len().min(master_r.len());
-        if frames == 0 || tsig_num < 1 || !grid.is_valid(sample_rate) || window.end <= window.start {
+        if frames == 0 || !grid.is_valid(sample_rate) || window.end <= window.start {
             return;
         }
         // 位置が跳んだ後の頭は、拍を丸めた sample なので、拍の直後 (1 sample 未満) から始まる窓もその拍を鳴らす。続きの窓は、
@@ -141,9 +144,11 @@ impl Metronome {
         // 探索開始は `ceil` ではなく **`floor`**: tempo map の beat↔sample 往復は補間
         // 誤差を持つので、境界ちょうどの buffer で `ceil` を使うと 1 拍まるごと取りこぼす
         // ことがある。1 拍手前から始めて弾けば取りこぼさない (余分な反復は高々 1 回)。
-        let mut beat_index = grid.beat_at(from, sample_rate).floor().max(0.0) as i64;
+        let unit = NoteValue::new(u32::from(time_sig.1), NoteKind::Straight).beats();
+        let per_bar = i64::from(time_sig.0.max(1));
+        let mut index = (grid.beat_at(from, sample_rate) / unit).floor().max(0.0) as i64;
         loop {
-            let at = grid.sample_at(beat_index as f64, sample_rate);
+            let at = grid.sample_at(index as f64 * unit, sample_rate);
             if at >= end {
                 break;
             }
@@ -154,12 +159,12 @@ impl Metronome {
                 self.voice = Some(ClickVoice {
                     samples_remaining: decay,
                     decay_samples: decay,
-                    freq: if beat_index.rem_euclid(tsig_num) == 0 { 880.0 } else { 440.0 },
+                    freq: if index % per_bar == 0 { 880.0 } else { 440.0 },
                     phase: 0.0,
                     start_offset: offset as u32,
                 });
             }
-            beat_index += 1;
+            index += 1;
         }
         self.mix(master_l, master_r, frames, sample_rate);
     }
@@ -216,7 +221,7 @@ mod tests {
         let mut l = vec![0.0f32; frames];
         let mut r = vec![0.0f32; frames];
         let start = pos as f64;
-        m.render(&mut l, &mut r, ClickWindow { start, end: start + frames as f64, cut: false }, SR, grid, 4);
+        m.render(&mut l, &mut r, ClickWindow { start, end: start + frames as f64, cut: false }, SR, grid, (4, 4));
         (l, r)
     }
 

@@ -756,8 +756,7 @@ impl AppData {
         if bars == 0 {
             return 0;
         }
-        let beats_per_bar = f64::from(self.cur.song_doc.song().time_sig.0.max(1));
-        let preroll_beats = f64::from(bars) * beats_per_bar;
+        let preroll_beats = f64::from(bars) * common::note_value::beats_per_bar(self.cur.song_doc.song().time_sig);
         let sr = f64::from(self.ipc.sample_rate);
         let bpm = f64::from(self.cur.song_doc.song().bpm.max(1.0));
         (preroll_beats * 60.0 / bpm * sr).round().max(0.0) as u64

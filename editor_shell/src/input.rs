@@ -149,11 +149,7 @@ impl Shell {
         if self.is_toplevel(x11.window_id()) {
             self.last_toplevel = Some(x11.window_id());
         }
-        // Xwayland は、pointer の下の X 窓を X の重なり順で選ぶ。エディタはどれも screen の中央に重なっているので、
-        // 上げないと別のエディタに届く。
-        if let Some(Err(e)) = self.xwm.as_mut().map(|wm| wm.raise_window(&x11)) {
-            warn!(%e, "X 窓を上げられない");
-        }
+        self.bring_to_front(x11.window_id());
     }
 
     /// 自分の窓の上で動いた。窓に入った後に、本体の中のエディタの分が遅れて届いていたら、取り戻す。

@@ -62,6 +62,8 @@ pub(crate) struct Shell {
     pub mapped: Vec<u32>,
     /// 直近に hover / focus した toplevel (popup の親の既定。§6.4)。
     pub last_toplevel: Option<u32>,
+    /// X の重なりで一番上にまとめてあるエディタの toplevel (`Shell::bring_to_front`)。
+    pub front: Option<u32>,
     /// clipboard の橋渡しの状態 (`selection.rs`)。
     pub sel: crate::selection::Selection,
     /// 本体窓の import (`ShellCmd::SetOwner`)。あれば新しい toplevel の親にする (`foreign.rs`)。
@@ -166,6 +168,7 @@ fn run(
         wins: Vec::new(),
         mapped: Vec::new(),
         last_toplevel: None,
+        front: None,
         owner: None,
         sel: Default::default(),
         synth_frames: Vec::new(),

@@ -60,6 +60,22 @@ impl AppData {
         Some((content_id, if selected.is_empty() { shown } else { selected }))
     }
 
+    /// Audio Editor で選んでいた event を窓の端で切った後、選択を見えている片だけにする (隠れた片しか選んでいなければ、そのまま)。
+    pub(crate) fn narrow_audio_event_selection(&mut self) {
+        let selected = self.selected_audio_event_indices();
+        let clip = self.cur.peph.audio_editor_clip.and_then(|key| self.cur.song_doc.song().clip_by_key(key));
+        let Some(clip) = clip.filter(|_| !selected.is_empty()) else {
+            return;
+        };
+        let Some(events) = self.cur.song_doc.song().clip_contents.get(&clip.content_id).and_then(ClipContent::audio_events) else {
+            return;
+        };
+        let shown = fade_targets(events, &selected, clip.content_window());
+        if shown.len() < selected.len() {
+            self.set_audio_event_selection(&shown);
+        }
+    }
+
     /// `targets` (content `content_id` の event の index) を、窓の中でひと続きの片ごとに `f` で編集する
     /// (1 回の `edit_song`)。 値が変わらなければ履歴にも dirty にも残さない。
     pub(crate) fn edit_event_runs<E: TimedEvent>(

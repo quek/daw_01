@@ -158,6 +158,37 @@ fn count_in_の終わりの拍は曲の頭で鳴らない() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// クリックは拍子の分母の音符ごとに鳴り、小節の頭だけ高い。曲でも count-in でも同じ。
+#[test]
+fn クリックは分母の音符ごとに鳴り小節の頭が強い() {
+    let dir = bounce_temp_dir("edges_click_meter");
+    // (拍子, 1 小節の拍)。
+    for (sig, bar) in [((4, 4), 4.0), ((3, 4), 3.0), ((5, 4), 5.0), ((6, 8), 3.0), ((7, 8), 3.5), ((2, 2), 4.0)] {
+        let mut song = silent(&dir, 120.0, &[]);
+        song.time_sig = sig;
+        let mut p = player(&format!("edges_click_meter_{}_{}", sig.0, sig.1), &dir, &song, &DeviceLatencies::new(), None);
+        play_clicks(&mut p, 0.0);
+        let frames = (bar * 24_000.0) as usize;
+        p.shared.pending_count_in.store(frames as u64, Ordering::Release);
+        let mut out = Vec::new();
+        while out.len() < 3 * frames + 4 * N {
+            p.callback();
+            out.extend(p.output().map(|(l, _)| l));
+        }
+        let clicks: Vec<usize> = onsets(&out).into_iter().map(|x| x.0).filter(|at| at + 1_000 < out.len()).collect();
+        // 880 Hz と 440 Hz を、始まりから 20ms の間に 0 を跨ぐ回数で見分ける。
+        let strong = |at: usize| out[at..at + 960].windows(2).filter(|w| w[0] * w[1] < 0.0).count() > 26;
+        let per_bar = usize::from(sig.0);
+        for (k, &at) in clicks.iter().enumerate().take(3 * per_bar) {
+            assert_eq!(strong(at), k % per_bar == 0, "{sig:?}: {k} 個目 {clicks:?}");
+            let want = clicks[0] + k * frames / per_bar;
+            assert!(at.abs_diff(want) < 16, "{sig:?}: {k} 個目が {at} (期待 {want})");
+        }
+        assert!(clicks.len() >= 3 * per_bar, "{sig:?}: {clicks:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 再生中にテンポを変えても、描き溜めの間のクリックは抜けず、二度鳴りもしない。
 #[test]
 fn テンポを変えてもクリックは拍ごとに_1_度だけ鳴る() {

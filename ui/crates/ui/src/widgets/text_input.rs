@@ -174,6 +174,8 @@ pub struct TextInputResponse {
     /// focus 解除では false** (Esc は cancel なので blur に昇格させない)。 前フレームに描かれて
     /// いなかった widget でも false (見えない間に外れた focus で確定しない)。 blur frame でも
     /// [`Self::committed_text`] に確定 text を載せる (typing の source-of-truth = buffer)。
+    ///
+    /// [`Ui::commit_typing`] で確定を求められたフレームにも立つ (focus は残る)。
     pub blurred: bool,
     /// (M14 Phase 86 / daw_01 #057) focus 中にこのフレームで ↑↓ が押された段数 (↓ が正、↑ が負)。
     /// 押しっぱなしや続け打ちは 1 フレームに何回も届くので、回数ぶん動かす。
@@ -307,7 +309,9 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         }
         // 次フレームの gained_focus / `lost_focus_elsewhere` の基準 = この呼び出しの終わりに focus を持っているか。
         // Esc と自分で検知した blur はここで落ちるので、 次フレームに 2 度目の合図を出さない。
-        self.widget_state::<TextInputState>(wid).last_focused = self.is_focused(wid);
+        let still_focused = self.is_focused(wid);
+        self.widget_state::<TextInputState>(wid).last_focused = still_focused;
+        let blurred = blurred || lost_focus_elsewhere || (self.commit_typing && still_focused);
 
         if was_focused {
             self.text_input_show_focused(wid, rect, text, style);
@@ -321,7 +325,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // 届いた IME の確定を反映済み)。
         let state: &mut TextInputState = self.widget_state(wid);
         let committed_text =
-            (keys.committed || keys.line.is_some() || blurred || lost_focus_elsewhere).then(|| state.editor.text().to_string());
+            (keys.committed || keys.line.is_some() || blurred).then(|| state.editor.text().to_string());
         let retyped = committed_text.as_ref().is_some_and(|t| *t != state.opened_text);
         if keys.changed {
             let edit = on_change(state.editor.text().to_string());
@@ -333,7 +337,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             committed: keys.committed,
             committed_text,
             retyped,
-            blurred: blurred || lost_focus_elsewhere,
+            blurred,
             nav: keys.nav,
             typed: keys.typed,
             line: keys.line,

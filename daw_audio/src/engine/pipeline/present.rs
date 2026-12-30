@@ -93,7 +93,7 @@ impl ProjectRt {
             } else {
                 crate::metronome::ClickGrid::Song(&self.tempo_map)
             };
-            self.metronome.render(&mut s.l[..n], &mut s.r[..n], window, sample_rate, &grid, s.beats_per_bar);
+            self.metronome.render(&mut s.l[..n], &mut s.r[..n], window, sample_rate, &grid, s.time_sig);
         }
         if let Some((at, len)) = s.fade_out {
             s.fade_tail(0, at, len);
