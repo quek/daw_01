@@ -1111,7 +1111,7 @@ fn run_worker(
                 note_id: m.note_id,
             });
         }
-        events_in.sort_unstable_by_key(|e| e.time);
+        sort_by_time(&mut events_in);
         // r.md #89: 同時刻は **Value を先に**。Mod は「その時刻の automation 値」を
         // base に畳むので、同時刻の Value より先に来ると 1 刻み古い base で畳まれる。
         param_events_in.sort_unstable_by_key(|e| {
@@ -1257,8 +1257,40 @@ fn run_worker(
     tracing::info!(worker_idx = idx, "plugin worker exiting");
 }
 
+/// 時刻順に並べる。同時刻は届いた順のまま (engine は同じノートの Off → On をこの順で積む。入れ替わると、鳴らし直しが
+/// すぐ止まる)。`sort_unstable` は順を保たず、安定な `sort` は確保するので挿入ソートで書く (件数は `MAX_EVENTS` まで、
+/// 普段は既に並んでいる)。
+fn sort_by_time(events: &mut [TimedNoteEvent]) {
+    for i in 1..events.len() {
+        let mut j = i;
+        while j > 0 && events[j - 1].time > events[j].time {
+            events.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn events_at_the_same_time_keep_their_order() {
+        // 時刻は 3 種類だけ、届いた順は note_id で分かる。`sort_unstable` が順を崩す件数 (20 を超える)。
+        let mut events: Vec<_> = (0..200u32)
+            .map(|i| super::TimedNoteEvent { time: (i * 7) % 3, event: super::NoteTransition::Off { note_id: i, key: 60 } })
+            .collect();
+        let ids = |events: &[super::TimedNoteEvent]| -> Vec<(u32, u32)> {
+            let id = |e: &super::TimedNoteEvent| match e.event {
+                super::NoteTransition::Off { note_id, .. } => (e.time, note_id),
+                _ => unreachable!(),
+            };
+            events.iter().map(id).collect()
+        };
+        let mut want = ids(&events);
+        want.sort_unstable();
+        super::sort_by_time(&mut events);
+        assert_eq!(ids(&events), want);
+    }
+
     use super::*;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};

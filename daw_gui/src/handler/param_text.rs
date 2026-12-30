@@ -15,7 +15,7 @@ impl AppData {
     pub(crate) fn param_text(&self, target: &AutomationTarget, plain: f64, site: TextSite) -> ParamText {
         match target {
             AutomationTarget::PluginParam { device_id, param_id, .. }
-                if self.plugin_node(*device_id).is_none_or(|(p, _)| p.builtin_param_table().is_none()) =>
+                if self.plugin_node(*device_id).is_none_or(|(p, _)| !p.song_owns_param_values()) =>
             {
                 self.cur.pipc.plugin_params.text(*device_id, *param_id, plain, site)
             }

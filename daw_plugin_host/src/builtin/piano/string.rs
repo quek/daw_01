@@ -7,7 +7,7 @@
 //!   高い倍音が増える。弦から返ってくる波がハンマーを押し返すのもここで起きる。
 
 use super::keys::KeySpec;
-use crate::builtin::simd::{F8, LANES};
+use crate::builtin::simd::{F8, LANES, Lane, ZERO, drop_dust};
 
 /// 1 本の弦の倍音数の上限。
 const PARTIALS: usize = 128;
@@ -26,9 +26,6 @@ const FELT_WIDTH: f32 = 0.008;
 const EVENNESS: [f32; STRINGS] = [1.0, 0.82, 0.93];
 /// 弦ごとの調律のずれ (`Unison` に掛ける)。和は 0。
 const SPREAD: [f32; STRINGS] = [-0.58, 0.14, 0.44];
-
-type Lane = [f32; LANES];
-const ZERO: Lane = [0.0; LANES];
 
 /// 倍音 8 本ぶん。
 #[derive(Clone, Copy)]
@@ -94,8 +91,11 @@ pub struct KeyStrings {
     /// 音の残っている組 (前から)。高い倍音は早く消えるので、後ろから減る。
     active: usize,
     strings: usize,
-    /// 駒を動かす割合 (弦ごと)。
+    /// 駒を動かす割合 (弦ごと。無い弦は 0 で、駒を動かさず、駒からも動かされない)。
     weight: [f32; STRINGS],
+    /// ハンマーに打たれる割合 (弦ごと) と、ハンマーが感じる変位への寄与 (和の重み)。
+    hit: [f32; STRINGS],
+    feel: [f32; STRINGS],
     hammer: Hammer,
     dt: f32,
 }
@@ -108,20 +108,36 @@ fn wobble(key: u8, n: usize) -> f32 {
     (h & 0xFFFF) as f32 / 32_768.0 - 1.0
 }
 
-/// `n` 番目の倍音の高さ [Hz] (弦の硬さで、高いほど上へずれる)。
-pub fn partial_hz(spec: &KeySpec, n: f32) -> f32 {
-    spec.hz * n * ((1.0 + spec.inharmonicity * n * n) / (1.0 + spec.inharmonicity)).sqrt()
+/// 弦 1 本の、1 つの倍音。
+pub struct Partial {
+    /// 高さ [Hz] (弦の硬さで、高い倍音ほど上へずれる)。
+    pub hz: f32,
+    /// 弦そのものの減衰 [1/s] ([`bridge_loss`] を除く)。
+    pub loss: f32,
+    /// 変位 → 駒を押す力。
+    pub force: f32,
 }
 
-/// 弦 1 本の減衰の内訳 [1/s]: (弦そのもの, 駒を通って逃げる分)。揃って動く弦では、逃げる分が本数倍になる。
-/// `damping` = 減衰の速さの倍率。
-pub fn losses(spec: &KeySpec, damping: f32) -> (f32, f32) {
-    (0.35 * spec.sigma0 * damping, 2.4 * spec.sigma0 * damping / spec.strings as f32)
+/// `n` 番目 (1 から) の倍音。`tune` / `damping` = 高さと、減衰の速さの倍率。
+pub fn partial(spec: &KeySpec, n: usize, tune: f32, damping: f32) -> Partial {
+    let x = n as f32;
+    let k = x * std::f32::consts::PI / spec.length;
+    Partial {
+        hz: spec.hz * x * ((1.0 + spec.inharmonicity * x * x) / (1.0 + spec.inharmonicity)).sqrt() * tune,
+        loss: (0.35 * spec.sigma0 + spec.sigma1 * k * k) * damping,
+        force: spec.tension * k * if n % 2 == 1 { 1.0 } else { -1.0 },
+    }
+}
+
+/// 弦 1 本の振動が、駒を通って逃げる速さ [1/s]。揃って動く弦では本数倍になる。
+pub fn bridge_loss(spec: &KeySpec, damping: f32) -> f32 {
+    2.4 * spec.sigma0 * damping / spec.strings as f32
 }
 
 impl KeyStrings {
     pub fn new() -> Self {
-        Self { partials: [NO_PARTIALS; GROUPS], active: 0, strings: 0, weight: [0.0; STRINGS], hammer: NO_HAMMER, dt: 1.0 }
+        let none = [0.0; STRINGS];
+        Self { partials: [NO_PARTIALS; GROUPS], active: 0, strings: 0, weight: none, hit: none, feel: none, hammer: NO_HAMMER, dt: 1.0 }
     }
 
     /// 弦を止める。
@@ -139,48 +155,45 @@ impl KeyStrings {
         let dt = 1.0 / sample_rate;
         self.dt = dt;
         let single = spec.strings == 1;
-        self.strings = spec.strings.max(2);
-        // 無い弦は 0 (駒を動かさず、駒からも動かされない)。
-        self.weight = match spec.strings {
-            1 => [1.0, 0.25, 0.0],
-            2 => [1.0, 1.0, 0.0],
-            _ => [1.0; STRINGS],
+        let [a, b, c] = EVENNESS;
+        (self.strings, self.weight, self.hit) = match spec.strings {
+            1 => (2, [1.0, 0.25, 0.0], [1.0, 0.35, 0.0]),
+            2 => (2, [1.0, 1.0, 0.0], [a, b, 0.0]),
+            _ => (3, [1.0; STRINGS], [a, b, c]),
         };
+        let total: f32 = self.hit.iter().map(|h| h * h).sum();
+        self.feel = self.hit.map(|h| h / total);
         let top = TOP_HZ.min(sample_rate * 0.45);
-        let (own, shared) = losses(spec, s.damping);
+        let shared = bridge_loss(spec, s.damping);
         let mut give = 0.0;
         let mut used = 0;
         for i in 0..PARTIALS {
-            let (g, lane) = (&mut self.partials[i / LANES], i % LANES);
-            let n = (i + 1) as f32;
-            let hz = partial_hz(spec, n) * s.tune;
+            let Partial { hz, loss, force } = partial(spec, i + 1, s.tune, s.damping);
             if hz >= top {
-                // 使わない席 (前の打鍵の残りも消す)。
-                for j in 0..STRINGS {
-                    (g.re[j][lane], g.im[j][lane], g.cos[j][lane], g.sin[j][lane]) = (0.0, 0.0, 0.0, 0.0);
-                }
-                (g.leak[lane], g.force[lane], g.shape[lane], g.push[lane]) = (0.0, 0.0, 0.0, 0.0);
-                continue;
+                break;
             }
-            used = i / LANES + 1;
-            let k = n * PI / spec.length;
-            let decay = own + spec.sigma1 * k * k * s.damping;
-            let magnitude = (-decay * dt).exp();
-            let mut step = [0.0; 2];
+            let (g, lane) = (&mut self.partials[i / LANES], i % LANES);
+            if lane == 0 {
+                // 揺れだけを残して作り直す (使わない席は回転が 0 なので、残った揺れも次のサンプルで消える)。
+                *g = Partials { re: g.re, im: g.im, ..NO_PARTIALS };
+                used += 1;
+            }
+            let n = (i + 1) as f32;
+            let magnitude = (-loss * dt).exp();
+            let mut last_sin = 0.0;
             for j in 0..self.strings {
                 let cents = if single { 0.4 * j as f32 } else { SPREAD[j] * s.unison };
                 let angle = TAU * hz * (cents / 1200.0).exp2() * dt;
                 let (sin, cos) = angle.sin_cos();
                 (g.cos[j][lane], g.sin[j][lane]) = (cos * magnitude, sin * magnitude);
-                step = [cos, sin];
+                last_sin = sin;
             }
             let half_width = n * PI * FELT_WIDTH / (2.0 * spec.length);
             let shape = (n * PI * spec.strike).sin() * half_width.sin() / half_width;
             let push = dt * shape / (0.5 * spec.mass * TAU * hz);
             g.leak[lane] = shared * dt * (1.0 + 0.45 * wobble(key, i));
-            g.force[lane] = spec.tension * k * if i % 2 == 0 { 1.0 } else { -1.0 };
-            (g.shape[lane], g.push[lane]) = (shape, push);
-            give += shape * push * step[1];
+            (g.force[lane], g.shape[lane], g.push[lane]) = (force, shape, push);
+            give += shape * push * last_sin;
         }
         self.active = used;
         for g in &mut self.partials[used..] {
@@ -197,19 +210,13 @@ impl KeyStrings {
         };
     }
 
-    fn hit(&self) -> [f32; STRINGS] {
-        if self.weight[1] == 1.0 { EVENNESS } else { [1.0, 0.35, 0.0] }
-    }
-
     /// 打点の変位 (主に打たれる弦の平均)。
     fn struck_point(&self) -> f32 {
-        let hit = self.hit();
-        let total: f32 = hit[..self.strings].iter().map(|h| h * h).sum();
         let mut y = F8::splat(0.0);
         for g in &self.partials[..self.active] {
             let shape = F8::load(&g.shape);
-            for (re, h) in g.re.iter().zip(hit).take(self.strings) {
-                y = F8::load(re).mul_add(shape.mul(F8::splat(h / total)), y);
+            for (re, feel) in g.re.iter().zip(self.feel).take(self.strings) {
+                y = F8::load(re).mul_add(shape.mul(F8::splat(feel)), y);
             }
         }
         y.sum()
@@ -287,7 +294,6 @@ impl KeyStrings {
 
     /// ハンマーが触れている 1 サンプルの、駒を押す力。
     fn contact_step(&mut self) -> f32 {
-        let hit = self.hit();
         let w: [F8; STRINGS] = self.weight.map(F8::splat);
         let mut bridge = F8::splat(0.0);
         for g in &mut self.partials[..self.active] {
@@ -318,7 +324,7 @@ impl KeyStrings {
             for g in &mut self.partials[..self.active] {
                 let push = F8::load(&g.push).mul(F8::splat(force));
                 for j in 0..self.strings {
-                    let p = push.mul(F8::splat(hit[j]));
+                    let p = push.mul(F8::splat(self.hit[j]));
                     p.mul_add(F8::load(&g.sin[j]), F8::load(&g.re[j])).store(&mut g.re[j]);
                     p.mul_add(F8::load(&g.cos[j]), F8::load(&g.im[j])).store(&mut g.im[j]);
                 }
@@ -331,6 +337,9 @@ impl KeyStrings {
     pub fn settle(&mut self, floor: f32) -> f32 {
         if self.hammer.left > 0 {
             return f32::MAX;
+        }
+        for v in self.partials[..self.active].iter_mut().flat_map(|g| g.re.iter_mut().chain(&mut g.im)) {
+            drop_dust(v);
         }
         let mut total = 0.0;
         for i in (0..self.active).rev() {

@@ -4,6 +4,9 @@
 //! (`opt-level = 1`) は自動ベクトル化をしないので、書いた形のまま速いことが要る。
 
 pub const LANES: usize = 8;
+/// メモリに置いた 8 レーン。
+pub type Lane = [f32; LANES];
+pub const ZERO: Lane = [0.0; LANES];
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"))]
 mod imp {
@@ -173,6 +176,13 @@ pub fn sin_turns(x: F8, gain: F8) -> F8 {
 pub fn approach(from: F8, target: F8, smooth: F8) -> F8 {
     let diff = target.sub(from);
     diff.mul_add(smooth, from).replace_where_small(diff, 1e-6, target)
+}
+
+/// 減衰しきった値を 0 にする (非正規化数は 1 演算が桁違いに遅い)。
+#[inline(always)]
+pub fn drop_dust(v: &mut Lane) {
+    let x = F8::load(v);
+    x.replace_where_small(x, 1e-20, F8::splat(0.0)).store(v);
 }
 
 /// `2^x` (`x` は -126..=126)。誤差は相対 4e-6 以下 (高さにして 0.01 cent 未満)。

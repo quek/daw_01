@@ -4,8 +4,10 @@
 //! と減衰に合わせてあり、どの駒の位置にどれだけ乗るかと、左右の耳への届き方はモードごとに違う。高い方は揺れ方が細かく
 //! 重なって平らになるので、そのまま出す音 ([`Direct`]) が受け持つ。
 
-use crate::builtin::simd::{F8, LANES};
+use common::dsp::one_pole_coeff;
+
 use super::string::BLOCK;
+use crate::builtin::simd::{F8, LANES, Lane, ZERO, drop_dust};
 
 const MODES: usize = 192;
 const GROUPS: usize = MODES / LANES;
@@ -14,9 +16,6 @@ const LOWEST_HZ: f32 = 58.0;
 const SPACING_HZ: f32 = 20.0;
 /// これを下回ったら無音とみなす (-120 dB)。
 const SILENT: f32 = 1e-6;
-
-type Lane = [f32; LANES];
-const ZERO: Lane = [0.0; LANES];
 
 /// 響板への入力: 低音側の駒・高音側の駒・打鍵の衝撃 (鍵盤の底と枠から響板へ直接伝わる)。
 #[derive(Clone, Copy)]
@@ -53,6 +52,11 @@ const SPREAD_GAIN: f32 = 0.55;
 /// 時間差の置き場 [frame] (192 kHz まで足りる)。
 const LINE: usize = 1024;
 
+/// 減衰しきった値を 0 にする (非正規化数は 1 演算が桁違いに遅い)。
+fn without_dust(v: f32) -> f32 {
+    if v.abs() < 1e-20 { 0.0 } else { v }
+}
+
 #[derive(Clone, Copy)]
 struct AllPass {
     line: [f32; LINE],
@@ -63,7 +67,7 @@ impl AllPass {
     /// `at` = 通しの時刻 (置き場の添字は `LINE` で折り返す)。
     fn step(&mut self, x: f32, at: usize) -> f32 {
         let old = self.line[at.wrapping_sub(self.delay) % LINE];
-        let into = x + SPREAD_GAIN * old;
+        let into = without_dust(x + SPREAD_GAIN * old);
         self.line[at % LINE] = into;
         old - SPREAD_GAIN * into
     }
@@ -84,8 +88,8 @@ impl Direct {
     }
 
     fn step(&mut self, x: f32, low_k: f32, high_k: f32) -> f32 {
-        self.low += low_k * (x - self.low);
-        self.high += high_k * (x - self.low - self.high);
+        self.low = without_dust(self.low + low_k * (x - self.low));
+        self.high = without_dust(self.high + high_k * (x - self.low - self.high));
         self.at = self.at.wrapping_add(1);
         self.spread.iter_mut().fold(self.high, |x, a| a.step(x, self.at))
     }
@@ -110,15 +114,26 @@ pub struct Body {
     high_k: f32,
 }
 
-/// 再現できる乱数 (0..1)。響板のむらは起動ごとに変わってはいけない。
-struct Dice(u32);
+/// 再現できる乱数 (xorshift)。響板のむらも打鍵の雑音も、起動ごとに変わってはいけない。
+#[derive(Clone, Copy)]
+pub struct Dice(u32);
 
 impl Dice {
-    fn roll(&mut self) -> f32 {
+    /// `seed` は 0 以外。
+    pub const fn new(seed: u32) -> Self {
+        Self(seed)
+    }
+
+    pub fn next(&mut self) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
         self.0 ^= self.0 << 5;
-        (self.0 >> 8) as f32 / 16_777_216.0
+        self.0
+    }
+
+    /// 0..1。
+    fn roll(&mut self) -> f32 {
+        (self.next() >> 8) as f32 / 16_777_216.0
     }
 }
 
@@ -126,7 +141,7 @@ impl Body {
     pub fn new(sample_rate: f32) -> Self {
         use std::f32::consts::{PI, TAU};
         let dt = 1.0 / sample_rate;
-        let mut dice = Dice(0x5EED_1A2B);
+        let mut dice = Dice::new(0x5EED_1A2B);
         let mut modes = [NO_MODES; GROUPS];
         for i in 0..MODES {
             let (g, lane) = (&mut modes[i / LANES], i % LANES);
@@ -144,12 +159,16 @@ impl Body {
             g.knock[lane] = size * (TAU * dice.roll()).sin() / (1.0 + (hz / 3_500.0).powi(2));
             (g.left[lane], g.right[lane]) = (left, right);
         }
-        let pole = |hz: f32| 1.0 - (-TAU * hz * dt).exp();
-        Self { modes, direct: SPREAD_SECS.map(|secs| Direct::new(sample_rate, secs)), low_k: pole(70.0), high_k: pole(5_500.0) }
+        Self {
+            modes,
+            direct: SPREAD_SECS.map(|secs| Direct::new(sample_rate, secs)),
+            low_k: one_pole_coeff(70.0, sample_rate),
+            high_k: one_pole_coeff(5_500.0, sample_rate),
+        }
     }
 
-    /// `input` を鳴らして左右を上書きする。`body` = 共鳴の割合 (0..=1)。
-    pub fn render(&mut self, input: &Drive, body: f32, left: &mut [f32], right: &mut [f32]) {
+    /// `input` を鳴らして左右を上書きする。`body` = 1 サンプルごとの、共鳴の割合 (0..=1)。
+    pub fn render(&mut self, input: &Drive, body: &[f32; BLOCK], left: &mut [f32], right: &mut [f32]) {
         let n = left.len().min(BLOCK);
         let (mut l, mut r) = ([F8::splat(0.0); BLOCK], [F8::splat(0.0); BLOCK]);
         for g in &mut self.modes {
@@ -170,12 +189,20 @@ impl Body {
             re.store(&mut g.re);
             im.store(&mut g.im);
         }
-        let dry = 1.0 - 0.7 * body;
         for i in 0..n {
+            let dry = 1.0 - 0.7 * body[i];
             let direct_l = self.direct[0].step(input.bass[i], self.low_k, self.high_k);
             let direct_r = self.direct[1].step(input.treble[i], self.low_k, self.high_k);
-            left[i] = dry * direct_l + body * l[i].sum();
-            right[i] = dry * direct_r + body * r[i].sum();
+            left[i] = dry * direct_l + body[i] * l[i].sum();
+            right[i] = dry * direct_r + body[i] * r[i].sum();
+        }
+    }
+
+    /// 消えかけの揺れを片付ける (刻みごとに呼ぶ)。
+    pub fn tidy(&mut self) {
+        for g in &mut self.modes {
+            drop_dust(&mut g.re);
+            drop_dust(&mut g.im);
         }
     }
 

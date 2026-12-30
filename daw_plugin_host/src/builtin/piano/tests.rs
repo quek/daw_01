@@ -16,16 +16,26 @@ fn off(time: u32, note_id: u32, key: u8) -> TimedNoteEvent {
     TimedNoteEvent { time, event: NoteTransition::Off { note_id, key } }
 }
 
-/// `len` サンプルを `block` ごとに区切って描く (イベントの時刻は通し)。
+/// `len` サンプルを `block` ごとに区切って描く (イベントの時刻は通し)。値は、engine と同じく buffer ごとにその頭で送り直す。
 fn render(s: &mut Synth, len: usize, block: usize, notes: &[TimedNoteEvent], params: &[(u32, f64)]) -> [Vec<f32>; 2] {
-    // engine と同じく、値は buffer ごとにその頭で送り直す。
     let params: Vec<_> = params.iter().map(|&(id, v)| TimedParamEvent::global(0, id, v, ParamEventKind::Value)).collect();
+    draw_with(s, len, block, notes, |_| params.clone())
+}
+
+/// `params(その buffer の範囲)` = buffer の頭からの時刻の、値と変調。
+fn draw_with(
+    s: &mut Synth,
+    len: usize,
+    block: usize,
+    notes: &[TimedNoteEvent],
+    params: impl Fn(std::ops::Range<u32>) -> Vec<TimedParamEvent>,
+) -> [Vec<f32>; 2] {
     let (mut l, mut r) = (vec![0.0; len], vec![0.0; len]);
     for (i, (l, r)) in l.chunks_mut(block).zip(r.chunks_mut(block)).enumerate() {
         let (from, to) = ((i * block) as u32, (i * block + l.len()) as u32);
         let inside = notes.iter().filter(|e| (from..to).contains(&e.time));
         let n: Vec<_> = inside.map(|e| TimedNoteEvent { time: e.time - from, ..*e }).collect();
-        s.process(l, r, &n, &params);
+        s.process(l, r, &n, &params(from..to));
     }
     [l, r]
 }
@@ -100,6 +110,19 @@ fn the_output_does_not_depend_on_the_buffer_size() {
     for block in [64, 100, 441, 1024] {
         assert!(draw(block) == whole, "{block} frame ごとに切ると音が変わる");
     }
+    // 値が途中で動いても同じ (離鍵の直前に Release と音量が動く)。
+    let moves = [(4_110, param::RELEASE, 100.0), (4_115, param::VOLUME, 60.0), (9_000, param::RESONANCE, 0.0), (15_000, param::RESONANCE, 80.0)];
+    let moving = |block| {
+        let notes = [on(0, 1, 40, 0.9), on(777, 2, 64, 0.5), off(4_120, 2, 64), on(16_000, 3, 52, 0.7)];
+        draw_with(&mut Synth::new(), 30_000, block, &notes, |range| {
+            let inside = moves.iter().filter(|m| range.contains(&m.0));
+            inside.map(|&(t, id, v)| TimedParamEvent::global(t - range.start, id, v, ParamEventKind::Value)).collect()
+        })
+    };
+    let whole = moving(30_000);
+    for block in [64, 1024, 4_115, 4_118] {
+        assert!(moving(block) == whole, "{block} frame ごとに切ると、動く値の音が変わる");
+    }
 }
 
 /// 離すとダンパーで止まり、終わりを host へ伝え、最後は完全な無音になる。一番上の弦はダンパーが無いので鳴り続ける。
@@ -123,7 +146,7 @@ fn releasing_a_key_stops_it_except_at_the_very_top() {
             _ => vec![],
         };
         s.process(&mut l, &mut r, &notes, &[]);
-        ends += s.ended().iter().filter(|e| matches!(e.event, NoteTransition::End { note_id: 7, key: 60 })).count();
+        ends += s.ended().as_slice().iter().filter(|e| matches!(e.event, NoteTransition::End { note_id: 7, key: 60 })).count();
     }
     assert_eq!((ends, s.sounding()), (1, 0));
     assert!(l.iter().chain(&r).all(|v| *v == 0.0));
@@ -135,7 +158,7 @@ fn a_key_has_one_set_of_strings_and_the_oldest_key_gives_way() {
     let mut s = Synth::new();
     render(&mut s, 4_800, 4_800, &[on(0, 1, 60, 0.8), on(2_400, 2, 60, 0.8)], &[]);
     assert_eq!(s.sounding(), 1);
-    assert!(matches!(s.ended(), [TimedNoteEvent { time: 2_400, event: NoteTransition::End { note_id: 1, key: 60 } }]));
+    assert!(matches!(s.ended().as_slice(), [TimedNoteEvent { time: 2_400, event: NoteTransition::End { note_id: 1, key: 60 } }]));
 
     let all: Vec<_> = (0..88).map(|i| on(i * 50, i, 21 + i as u8, 0.9)).collect();
     let mut s = Synth::new();
@@ -148,14 +171,22 @@ fn a_key_has_one_set_of_strings_and_the_oldest_key_gives_way() {
 #[test]
 fn every_key_survives_the_ends_of_every_knob() {
     let ends = |i: u32| param::param_table().iter().map(move |p| (p.id, if i >> p.id & 1 == 0 { p.min_value } else { p.max_value }));
-    // Volume は最大で固定し、残りを端の組み合わせで。
-    for combo in [0b0_0000_0001, 0b1_1111_1111, 0b0_1010_1011, 0b1_0101_0101, 0b0_0000_0011, 0b0_0011_0101] {
+    // Volume (bit 0) は最大で固定し、残りを端の組み合わせで。
+    // 上限は、Volume・Noise (どちらも基準の +12 dB) などの倍率が最高音で全部重なった 20 倍ほどより上。
+    const ALL: u32 = (1 << param::PARAMS) - 1;
+    for (combo, sample_rate) in
+        [(1, SR), (ALL, SR), (0x2AB, SR), (0x555, SR), (0x003, SR), (0x635, SR), (ALL, 192_000.0), (ALL, 22_050.0), (1, 22_050.0)]
+    {
         let params: Vec<_> = ends(combo).collect();
         for key in [0, 21, 45, 60, 84, 108, 127] {
+            // 鍵 127 (12.5 kHz) は、低い sample rate では出せない高さ。
+            if key == 127 && sample_rate < SR {
+                continue;
+            }
             for velocity in [0.01, 1.0] {
-                let x = one(SR, key, velocity, 0.5, &params);
+                let x = one(sample_rate, key, velocity, 0.4, &params);
                 let loudest = peak(&x);
-                assert!(loudest.is_finite() && (1e-5..16.0).contains(&loudest), "鍵 {key} 強さ {velocity} {combo:b}: peak {loudest}");
+                assert!(loudest.is_finite() && (1e-5..32.0).contains(&loudest), "鍵 {key} 強さ {velocity} {combo:b} {sample_rate} Hz: peak {loudest}");
             }
         }
     }
@@ -243,7 +274,92 @@ fn resonance_neither_swallows_nor_swamps_the_note() {
     let dry = loudness(0.0);
     for (resonance, most) in [(50.0, 2.0), (100.0, 5.0)] {
         let change = loudness(resonance) - dry;
-        eprintln!("Resonance {resonance}: {change:+.2} dB");
         assert!((-0.3..most).contains(&change), "Resonance {resonance} で {change:+.1} dB 変わる");
     }
+}
+
+/// 全体の変調だけが効く。ノート宛の変調は同じ値が全体宛にも届くので、混ざっていても音は変わらない。
+#[test]
+fn modulation_meant_for_one_note_does_not_move_the_whole_piano() {
+    let play = |mods: &[(i32, f64)]| {
+        let params: Vec<_> = mods
+            .iter()
+            .map(|&(note_id, v)| TimedParamEvent { note_id, ..TimedParamEvent::global(0, param::VOLUME, v, ParamEventKind::Mod) })
+            .collect();
+        draw_with(&mut Synth::new(), 12_000, 512, &[on(0, 1, 60, 0.8)], |_| params.clone())
+    };
+    let global = play(&[(-1, 0.1)]);
+    assert!(play(&[]) != global);
+    assert!(play(&[(-1, 0.1), (7, -0.5)]) == global);
+    assert!(play(&[(7, -0.5)]) == play(&[]));
+}
+
+/// 音量を急に動かしても、段にならずに滑らかに動く。
+#[test]
+fn the_volume_moves_without_steps() {
+    let play = |to: f64| {
+        let [l, _] = draw_with(&mut Synth::new(), 26_000, 1_000, &[on(0, 1, 60, 0.8)], |range| {
+            vec![TimedParamEvent::global(0, param::VOLUME, if range.start < 24_000 { 100.0 } else { to }, ParamEventKind::Value)]
+        });
+        l
+    };
+    let (moved, still) = (play(80.0), play(100.0));
+    let gains: Vec<f32> = moved[24_000..].iter().zip(&still[24_000..]).filter(|(_, s)| s.abs() > 1e-3).map(|(m, s)| m / s).collect();
+    let step = gains.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+    assert!(gains[gains.len() - 1] < 0.26 && step < 0.02, "1 サンプルで {step:.3} 動く");
+}
+
+/// 雑音の大きさは sample rate に依らない。
+#[test]
+fn the_noise_is_as_loud_at_every_sample_rate() {
+    let noise = |sr: f32| {
+        // 乱数のばらつきを、ノートの数でならす。
+        let sum: f32 = (0..24)
+            .map(|seed| {
+                let mut burst = super::noise::Burst::start(&super::noise::strike(60), 1.0, seed, sr);
+                let mut out = vec![0.0; (0.1 * sr) as usize];
+                burst.render(&mut out);
+                rms_db(&out)
+            })
+            .sum();
+        sum / 24.0
+    };
+    let base = noise(48_000.0);
+    for sr in [22_050.0, 96_000.0, 192_000.0] {
+        assert!((noise(sr) - base).abs() < 1.5, "{sr} Hz: {:+.1} dB", noise(sr) - base);
+    }
+}
+
+/// `rest()` は残響も消し、続きは新しい音源と同じ音になる。
+#[test]
+fn resting_drops_everything_that_still_rings() {
+    use crate::plugin_instance::LoadedPlugin;
+    let mut piano = super::new();
+    piano.activate(f64::from(SR), 1, 512).unwrap();
+    let audio = piano.audio_half();
+    // SAFETY: この検査だけが触る。
+    let audio = unsafe { audio.get() };
+    let transport = crate::vst3_plugin_tests::stopped();
+    let mut block = |notes: &[TimedNoteEvent]| {
+        audio.process(512, notes, &[], &[], &[], &transport).unwrap();
+        let out = audio.output_buffer(0).unwrap().to_vec();
+        audio.rest();
+        out
+    };
+    let first = block(&[on(0, 1, 60, 0.8)]);
+    assert!(peak(&first) > 0.0);
+    assert!(block(&[]).iter().all(|v| *v == 0.0));
+    assert!(block(&[on(0, 1, 60, 0.8)]) == first);
+}
+
+/// 音を短くするほど共鳴が大きくなる、ということが無い。
+#[test]
+fn a_shorter_decay_does_not_raise_the_resonance() {
+    let added = |decay: f64| {
+        let play = |resonance: f64| one(SR, 84, 0.8, 0.3, &[(param::DECAY, decay), (param::RESONANCE, resonance)]);
+        let (with, without) = (play(50.0), play(0.0));
+        rms_db(&with.iter().zip(&without).map(|(a, b)| a - b).collect::<Vec<f32>>())
+    };
+    let (short, normal) = (added(0.0), added(50.0));
+    assert!(short < normal + 1.0, "短いとき {short:.1} dB, 基準 {normal:.1} dB");
 }

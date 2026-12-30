@@ -6,8 +6,8 @@
 /// 鍵の範囲 (外の鍵は端の弦の値を使い、高さだけ延ばす)。
 pub const LOWEST: u8 = 21;
 pub const HIGHEST: u8 = 108;
-/// これより上の鍵はダンパーを持たない (離しても鳴り続ける)。
-const LAST_DAMPER: u8 = 89;
+/// この鍵から上はダンパーを持たない (離しても鳴り続ける)。
+const FIRST_OPEN: u8 = 89;
 
 /// 1 本の弦と、その弦の受け持ちぶんのハンマー。
 #[derive(Clone, Copy, Debug)]
@@ -37,22 +37,27 @@ pub struct KeySpec {
     pub knock: f32,
     /// 弾いた瞬間の雑音の大きさ。ハンマーの速さ 1 m/s あたり。
     pub noise: f32,
-    /// 鍵ごとの音量の補正。
-    pub gain: f32,
+    /// 弦の力を、低音側・高音側の駒へ分ける倍率 (鍵ごとの音量の補正込み)。
+    pub to: [f32; 2],
 }
 
-/// `(鍵, 値)` の列を鍵 `x` で直線補間する。
-fn lerp(points: &[(f32, f32)], x: f32) -> f32 {
+/// `(鍵, 値)` の列から、鍵 `x` を挟む 2 つの値と、その間の位置 (0..=1)。
+fn around(points: &[(f32, f32)], x: f32) -> (f32, f32, f32) {
     let i = points.partition_point(|p| p.0 <= x).clamp(1, points.len() - 1);
     let ((x0, y0), (x1, y1)) = (points[i - 1], points[i]);
-    y0 + (y1 - y0) * ((x - x0) / (x1 - x0)).clamp(0.0, 1.0)
+    (y0, y1, ((x - x0) / (x1 - x0)).clamp(0.0, 1.0))
+}
+
+/// 直線の補間。
+fn lerp(points: &[(f32, f32)], x: f32) -> f32 {
+    let (y0, y1, t) = around(points, x);
+    y0 + (y1 - y0) * t
 }
 
 /// [`lerp`] の対数版 (値は正)。
 fn log_lerp(points: &[(f32, f32)], x: f32) -> f32 {
-    let i = points.partition_point(|p| p.0 <= x).clamp(1, points.len() - 1);
-    let ((x0, y0), (x1, y1)) = (points[i - 1], points[i]);
-    y0 * (y1 / y0).powf(((x - x0) / (x1 - x0)).clamp(0.0, 1.0))
+    let (y0, y1, t) = around(points, x);
+    y0 * (y1 / y0).powf(t)
 }
 
 fn inharmonicity(key: f32) -> f32 {
@@ -99,15 +104,17 @@ pub fn spec(key: u8) -> KeySpec {
         hammer_mass: log_lerp(&[(21.0, 1.0e-2), (36.0, 4.9e-3), (60.0, 2.97e-3), (84.0, 2.1e-3), (96.0, 1.5e-3), (108.0, 1.0e-3)], k),
         felt_k: log_lerp(&[(21.0, 2.0e8), (36.0, 4.0e8), (60.0, 4.5e9), (96.0, 2.0e12), (108.0, 9.0e12)], k),
         felt_p: lerp(&[(21.0, 2.2), (36.0, 2.3), (60.0, 2.5), (96.0, 3.0), (108.0, 3.1)], k),
-        damper: if inside >= LAST_DAMPER { 0.0 } else { log_lerp(&[(21.0, 9.0), (48.0, 20.0), (72.0, 40.0), (88.0, 50.0)], k) },
+        damper: if inside >= FIRST_OPEN { 0.0 } else { log_lerp(&[(21.0, 9.0), (48.0, 20.0), (72.0, 40.0), (88.0, 50.0)], k) },
         // 弦の音に対する割合が、録音した実物 (スタインウェイとヤマハ) と同じくらいになる値。
         knock: log_lerp(&[(21.0, 0.2), (60.0, 0.26), (72.0, 0.45), (84.0, 1.5), (96.0, 1.8), (102.0, 3.5), (108.0, 4.0)], k),
         noise: log_lerp(&[(21.0, 1.2), (60.0, 1.4), (72.0, 1.7), (84.0, 2.6), (96.0, 4.5), (108.0, 5.0)], k),
-        gain: key_gain(k),
+        to: to_bridges(k),
     }
 }
 
-/// 鍵ごとの音量の補正 (同じ強さで弾いたときの聞こえを、鍵盤の端から端までなだらかにする)。
-fn key_gain(key: f32) -> f32 {
-    common::dsp::db_to_amp(lerp(&[(21.0, 0.0), (72.0, 0.0), (84.0, 1.0), (96.0, 4.0), (108.0, 5.0)], key))
+/// 鍵盤の左端は低音側、右端は高音側の駒に近い。音量の補正は、同じ強さで弾いたときの聞こえを端から端までなだらかにする。
+fn to_bridges(key: f32) -> [f32; 2] {
+    let gain = common::dsp::db_to_amp(lerp(&[(21.0, 0.0), (72.0, 0.0), (84.0, 1.0), (96.0, 4.0), (108.0, 5.0)], key));
+    let place = lerp(&[(21.0, 0.2), (108.0, 0.8)], key);
+    [(1.0 - place).sqrt() * gain, place.sqrt() * gain]
 }

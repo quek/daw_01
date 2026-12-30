@@ -48,9 +48,11 @@ pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: P
             let (min, max) = (row.min, row.max);
             #[allow(clippy::cast_possible_truncation)]
             let sens = (((max - min) / 220.0).max(0.0001)) as f32;
+            let display = app.value_display(&target);
             let style = ScrubableNumberStyle {
                 sensitivity: sens,
                 range: Some((min, max)),
+                unit: display.unit,
                 ..scrub_style(&app.theme)
             };
             // 表示値 = レーンの値 (実値)。
@@ -62,7 +64,7 @@ pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: P
             let fmt = if row.stepped && row.value_real.fract() == 0.0 {
                 ScrubableNumberFormat::Decimal(0)
             } else {
-                app.value_display(&target).format
+                display.format
             };
             let on_text = crate::view::automation_value_input::typed_param_edit(&target);
             let spelled = text.as_deref().map(|text| SpelledValue { text, on_text: &on_text });

@@ -340,6 +340,12 @@ pub fn smoothing_coeff(ms: f32, sample_rate: f32) -> f32 {
     (-1.0 / (ms * 0.001 * sample_rate)).exp()
 }
 
+/// 内蔵音源の Volume (0..=100) → 振幅。100 = 0 dB、80 = -12 dB (和音で割れない既定)、0 = 無音。
+#[must_use]
+pub fn synth_volume_amp(volume: f32) -> f32 {
+    if volume <= 0.0 { 0.0 } else { db_to_amp(-0.6 * (100.0 - volume)) }
+}
+
 /// 4 点の 3 次補間 (Catmull-Rom)。`t` は `p1`→`p2` の位置 (0..=1)。
 #[inline]
 #[must_use]

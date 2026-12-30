@@ -4,6 +4,9 @@
 
 use crate::protocol::{PluginParamInfo, plugin_param_flags as flags};
 
+// 弦とハンマーの値 (Hardness / Dynamics / Decay / Unison / Tune) は打鍵のときに読む: 実物と同じく、鳴っている弦の性質は
+// 変わらず、つまみや変調は次の打鍵から効く。Release と Noise は打鍵と離鍵のとき、ほかは鳴っている音にもすぐ効く。
+
 /// パラメーターの id。プロジェクトに保存されるので並べ替えない (足すときは末尾)。
 pub const VOLUME: u32 = 0;
 /// ハンマーのフェルトの硬さ (50 = 基準)。

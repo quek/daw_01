@@ -3,11 +3,15 @@
 //! 音程の無い雑音を、短く鳴らして響板へ送る。高さの分布・長さ・大きさは、実物の録音 (ヤマハ C5 の単音と離鍵の音、
 //! スタインウェイの単音) に合わせてある。
 
+use common::dsp::{one_pole_coeff, smoothing_coeff};
+
+use super::body::Dice;
+
 /// 雑音の質。
 #[derive(Clone, Copy)]
 pub struct Kind {
     /// ここより上を 12 dB/oct で落とす [Hz]。
-    pub top_hz: f32,
+    top_hz: f32,
     /// 立ち上がりと、消えていく時定数 [秒]。
     rise: f32,
     fall: f32,
@@ -21,11 +25,11 @@ pub fn strike(key: u8) -> Kind {
 pub const RELEASE: Kind = Kind { top_hz: 170.0, rise: 0.012, fall: 0.035 };
 
 /// 雑音 1 発。
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Burst {
     /// 残り [frame]。
     left: u32,
-    dice: u32,
+    dice: Dice,
     /// 消えていく包絡と、それを追いかける (= 立ち上がりを丸める) 値。
     fading: f32,
     shaped: f32,
@@ -36,18 +40,24 @@ pub struct Burst {
 }
 
 impl Burst {
-    /// `size` = 大きさ。`seed` が同じなら同じ雑音 (live と書き出しで同じ音になる)。
+    pub const NONE: Self =
+        Self { left: 0, dice: Dice::new(1), fading: 0.0, shaped: 0.0, fade: 0.0, follow: 0.0, low: [0.0; 2], low_k: 0.0 };
+
+    /// `size` = 大きさ (0 なら何も鳴らさない)。`seed` が同じなら同じ雑音 (live と書き出しで同じ音になる)。
     pub fn start(kind: &Kind, size: f32, seed: u32, sample_rate: f32) -> Self {
-        let toward = |secs: f32| 1.0 - (-1.0 / (secs * sample_rate)).exp();
+        if size <= 0.0 {
+            return Self::NONE;
+        }
         Self {
             left: (kind.fall * 9.0 * sample_rate) as u32,
-            dice: (seed ^ 0x9E37_79B9).wrapping_mul(0x2C1B_3C6D) | 1,
-            fading: size,
+            dice: Dice::new((seed ^ 0x9E37_79B9).wrapping_mul(0x2C1B_3C6D) | 1),
+            // 白色雑音の力は 0 Hz から sample rate の半分までに散るので、低域に残る分を sample rate に依らずそろえる。
+            fading: size * (sample_rate / 48_000.0).sqrt(),
             shaped: 0.0,
-            fade: 1.0 - toward(kind.fall),
-            follow: toward(kind.rise),
+            fade: smoothing_coeff(kind.fall * 1_000.0, sample_rate),
+            follow: 1.0 - smoothing_coeff(kind.rise * 1_000.0, sample_rate),
             low: [0.0; 2],
-            low_k: toward(1.0 / (std::f32::consts::TAU * kind.top_hz)),
+            low_k: one_pole_coeff(kind.top_hz, sample_rate),
         }
     }
 
@@ -55,13 +65,17 @@ impl Burst {
         self.left == 0
     }
 
+    /// 以後、毎秒 `rate` の速さで消す。
+    pub fn cut(&mut self, rate: f32, sample_rate: f32) {
+        self.fade = (-rate / sample_rate).exp();
+        self.follow = 1.0 - self.fade;
+        self.left = self.left.min((9.0 / rate * sample_rate) as u32);
+    }
+
     /// `out` に足す。
     pub fn render(&mut self, out: &mut [f32]) {
         for o in out.iter_mut().take(self.left as usize) {
-            self.dice ^= self.dice << 13;
-            self.dice ^= self.dice >> 17;
-            self.dice ^= self.dice << 5;
-            let white = self.dice as f32 / 2_147_483_648.0 - 1.0;
+            let white = self.dice.next() as f32 / 2_147_483_648.0 - 1.0;
             self.fading *= self.fade;
             self.shaped += self.follow * (self.fading - self.shaped);
             self.low[0] += self.low_k * (white * self.shaped - self.low[0]);

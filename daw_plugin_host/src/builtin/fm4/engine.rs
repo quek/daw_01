@@ -14,12 +14,13 @@
 //!
 //! 制御の刻み ([`TICK`]) は buffer をまたいで数え、ノートはそのサンプルで効かせる (live と書き出しで同じ音)。
 
-use common::dsp::db_to_amp;
+use common::dsp::synth_volume_amp;
 use common::fm4::{self, CARRIERS, ENVS, FEEDBACK_TURNS, FILTER_ENV, Fm4Param, MOD_TURNS, MODULATORS, OPS, OpParam, PARAMS};
 use common::fm4_view::{Fm4View, MAX_VOICES, Sound, VoiceView};
 
 use super::filter::{Filter, Mode};
 use crate::builtin::simd::{F8, LANES, Phase8, approach, sin_turns};
+use crate::builtin::synth::EndedNotes;
 use crate::plugin_instance::{NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent};
 
 /// 同時発音数。
@@ -261,8 +262,7 @@ pub struct Synth {
     /// オペレーターごとの出力 (描画の作業場所)。
     scratch: [[F8; BLOCK]; OPS],
     /// 鳴り終わったノート (`NoteEnd` として host へ返す)。
-    ended: [TimedNoteEvent; common::process_data::MAX_EVENTS],
-    n_ended: usize,
+    ended: EndedNotes,
 }
 
 impl Synth {
@@ -298,9 +298,7 @@ impl Synth {
             dc: 0.0,
             dc_follow: 0.0,
             scratch: [[F8::splat(0.0); BLOCK]; OPS],
-            ended: [TimedNoteEvent { time: 0, event: NoteTransition::End { note_id: 0, key: 0 } };
-                common::process_data::MAX_EVENTS],
-            n_ended: 0,
+            ended: EndedNotes::new(),
         };
         s.update_globals(ALL_PARAMS);
         s.set_sample_rate(48_000.0);
@@ -325,12 +323,12 @@ impl Synth {
         self.dc = 0.0;
         self.tick_left = 0;
         self.tail = 0;
-        self.n_ended = 0;
+        self.ended.clear();
     }
 
     /// 直前の [`Self::process`] で鳴り終わったノート。
-    pub fn ended(&self) -> &[TimedNoteEvent] {
-        &self.ended[..self.n_ended]
+    pub fn ended(&self) -> &EndedNotes {
+        &self.ended
     }
 
     /// いまの中身 (読む側 = 画面か書き出しがいるときだけ、buffer の終わりに呼ばれる)。
@@ -384,7 +382,7 @@ impl Synth {
 
     /// `out` を描く。`notes` / `params` は時刻順。
     pub fn process(&mut self, out: &mut [f32], notes: &[TimedNoteEvent], params: &[TimedParamEvent]) {
-        self.n_ended = 0;
+        self.ended.clear();
         self.drop_stale_mods(params);
         let n = out.len();
         // buffer の外の時刻は末尾のサンプルに丸める (取りこぼすと音が鳴りっぱなしになる)。
@@ -542,10 +540,7 @@ impl Synth {
 
     fn push_end(&mut self, i: usize, pos: usize) {
         let Voice { note_id, key, .. } = self.voices[i];
-        if let Some(slot) = self.ended.get_mut(self.n_ended) {
-            *slot = TimedNoteEvent { time: pos as u32, event: NoteTransition::End { note_id, key } };
-            self.n_ended += 1;
-        }
+        self.ended.push(pos, note_id, key);
     }
 
     // ---- パラメーター --------------------------------------------------------
@@ -623,9 +618,7 @@ impl Synth {
 
     fn update_globals(&mut self, changed: u64) {
         if changed & bit(fm4::VOLUME) != 0 {
-            // 80 = -12 dB (和音で割れない既定)、100 = 0 dB。
-            let v = self.value(fm4::VOLUME, None);
-            self.volume_target = if v <= 0.0 { 0.0 } else { db_to_amp(-0.6 * (100.0 - v)) };
+            self.volume_target = synth_volume_amp(self.value(fm4::VOLUME, None));
         }
         if changed & bit(fm4::ALGORITHM) != 0 {
             self.algorithm_target = self.value(fm4::ALGORITHM, None) as usize - 1;

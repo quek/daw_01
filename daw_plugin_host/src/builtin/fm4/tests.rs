@@ -354,10 +354,10 @@ fn a_released_note_ends_and_reports_it_once() {
     assert_eq!(s.sounding(), 1, "押している間は鳴り続ける");
     let mut out = [0.0; 480];
     s.process(&mut out, &[off(0, 7, 60)], &pure_sine());
-    let mut ends = s.ended().to_vec();
+    let mut ends = s.ended().as_slice().to_vec();
     for _ in 0..20 {
         s.process(&mut out, &[], &pure_sine());
-        ends.extend_from_slice(s.ended());
+        ends.extend_from_slice(s.ended().as_slice());
     }
     assert!(matches!(ends[..], [TimedNoteEvent { event: NoteTransition::End { note_id: 7, key: 60 }, .. }]));
     assert_eq!(s.sounding(), 0);
@@ -695,7 +695,7 @@ fn decay_falls_straight_in_decibels_over_its_time() {
 #[test]
 fn resting_drops_the_release_tail() {
     use crate::plugin_instance::LoadedPlugin;
-    let mut fm4 = super::Fm4::new(None);
+    let mut fm4 = super::new(None);
     fm4.activate(f64::from(SR), 1, 512).unwrap();
     let half = fm4.audio_half();
     // SAFETY: このスレッドだけが触る。
