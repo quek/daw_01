@@ -231,3 +231,19 @@ fn a_reset_leaves_nothing_behind() {
     s.reset();
     assert!(render(&mut s, 24_000, 512, &phrase, &[]) == clean);
 }
+
+/// 共鳴は音のまわりに響きを足すもので、基準の量では音の大きさをほぼ変えず、増やしても元の音を打ち消して小さくしない。
+#[test]
+fn resonance_neither_swallows_nor_swamps_the_note() {
+    let chord: Vec<_> = [41, 48, 60, 64, 67, 72, 79].iter().zip(0..).map(|(key, id)| on(id * 3_000, id, *key, 0.7)).collect();
+    let loudness = |resonance: f64| {
+        let [l, r] = render(&mut Synth::new(), 72_000, 512, &chord, &[(param::RESONANCE, resonance)]);
+        (rms_db(&l) + rms_db(&r)) * 0.5
+    };
+    let dry = loudness(0.0);
+    for (resonance, most) in [(50.0, 2.0), (100.0, 5.0)] {
+        let change = loudness(resonance) - dry;
+        eprintln!("Resonance {resonance}: {change:+.2} dB");
+        assert!((-0.3..most).contains(&change), "Resonance {resonance} で {change:+.1} dB 変わる");
+    }
+}

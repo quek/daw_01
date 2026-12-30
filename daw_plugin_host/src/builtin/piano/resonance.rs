@@ -4,7 +4,10 @@
 //! ダンパーの無い一番上の弦は長く響き、残りはダンパーに触れたまま短くかすかに鳴る。
 //!
 //! 伝わる強さは [`losses`] から決まる: 自分の力 `f q` が `q` を毎秒 `shared` だけ減らすのだから、よその力 `F` は
-//! `q` を毎秒 `shared F / f` だけ動かす。自分の鍵の力は、ボイスの側が既に計算しているので除く。
+//! `q` を毎秒 `shared F / f` だけ動かす (離れた場所なので [`TRANSFER`] 倍)。自分の鍵の力は、ボイスの側が既に計算しているので除く。
+//!
+//! 同じ高さの倍音は、元の音とちょうど逆向きに揺れる。実物では鍵ごとに駒の別の場所を押すので、響板の上ではきれいに
+//! 打ち消し合わない。ここでは 1/4 周期ずらして (変位ではなく速度の側を) 出し、共鳴が元の音を小さくしないようにする。
 
 use super::keys::{HIGHEST, KeySpec, LOWEST};
 use super::string::{BLOCK, losses, partial_hz};
@@ -16,6 +19,8 @@ const GROUPS: usize = 2;
 const TOP_HZ: f32 = 7_000.0;
 /// ダンパーは弦を完全には押さえない: 弾いた音を止めるときの減衰に対する割合。
 const LIGHT_TOUCH: f32 = 0.35;
+/// 駒を揺らす力が、離れた場所の弦に届く割合 (足元の弦を 1 として)。録音した実物に残る響きの量とも合う値。
+const TRANSFER: f32 = 0.65;
 /// 駒を押す力がこれを下回ったら無音とみなす [N]。
 const SILENT: f32 = 2.5e-5;
 
@@ -95,7 +100,7 @@ impl Resonance {
                 let (sin, cos) = (std::f32::consts::TAU * hz * dt).sin_cos();
                 (g.cos[lane], g.sin[lane]) = (cos * magnitude, sin * magnitude);
                 let force = spec.tension * k * if i % 2 == 0 { 1.0 } else { -1.0 };
-                g.push[lane] = -shared * dt / force;
+                g.push[lane] = -TRANSFER * shared * dt / force;
                 g.force[lane] = force * strings;
             }
         }
@@ -122,8 +127,8 @@ impl Resonance {
                     let turned = re.mul_add(cos, im.mul(sin));
                     im = im.mul(cos).sub(re.mul(sin));
                     re = push.mul_add(F8::splat(drive[i]), turned);
-                    to_bass[i] = re.mul_add(b, to_bass[i]);
-                    to_treble[i] = re.mul_add(t, to_treble[i]);
+                    to_bass[i] = im.mul_add(b, to_bass[i]);
+                    to_treble[i] = im.mul_add(t, to_treble[i]);
                 }
                 re.store(&mut g.re);
                 im.store(&mut g.im);

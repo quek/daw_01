@@ -25,6 +25,8 @@ const VOICES: usize = POLYPHONY + 8;
 const TICK: usize = BLOCK;
 /// 駒を押す力 [N] → 音の大きさ。
 const OUTPUT: f32 = 0.04;
+/// 全体の音量。共鳴の足す分 (曲で約 1 dB) を差し引く。
+const LEVEL: f32 = 0.9;
 /// これより小さい駒の力は消えたものとみなす ([`OUTPUT`] を掛けて約 -100 dB)。
 const SILENT_FORCE: f32 = 3e-4;
 /// 打鍵の衝撃の長さ [秒]。弦の音が短く細い高音ほど目立ち、音の硬さになる。
@@ -356,7 +358,7 @@ impl Synth {
     fn tick(&mut self, pos: usize, settled: bool) {
         // 80 = -12 dB (和音で割れない既定)、100 = 0 dB。
         let volume = self.value(param::VOLUME);
-        self.volume.target = if volume <= 0.0 { 0.0 } else { db_to_amp(-0.6 * (100.0 - volume)) };
+        self.volume.target = if volume <= 0.0 { 0.0 } else { LEVEL * db_to_amp(-0.6 * (100.0 - volume)) };
         self.body_mix.target = self.value(param::BODY) * 0.01;
         self.width.target = self.value(param::WIDTH) * 0.02;
         self.resonance_mix.target = (self.value(param::RESONANCE) * 0.02).powf(1.3);
