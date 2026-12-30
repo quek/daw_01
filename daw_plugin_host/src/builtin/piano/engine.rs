@@ -153,8 +153,8 @@ impl Synth {
     /// 鳴っている音を全部捨てる (値は残す)。
     pub fn reset(&mut self) {
         for v in &mut self.voices {
-            v.stage = Stage::Free;
             v.strings.silence();
+            (v.stage, v.age, v.knock, v.noises) = (Stage::Free, 0, 0.0, [Burst::default(); 2]);
         }
         self.body.silence();
         self.resonance.silence();

@@ -59,10 +59,16 @@ for (let waited = 0; hardness === null; waited += 50) {
   daw.sleepMs(50);
 }
 
-daw.exportWav(daw.scriptArgs.output, 60000);
+// 画面からの書き出しと同じく、前の余韻 (弾いていない弦の響き) を消してから書き出す。
+function exportClean(path) {
+  daw.reinitForExport();
+  daw.exportWav(path, 60000);
+}
+
+exportClean(daw.scriptArgs.output);
 daw.appSetPluginParam(1, 0, hardness.id, 100);
 daw.sleepMs(300);
-daw.exportWav(daw.scriptArgs.output + ".edit.wav", 60000);
+exportClean(daw.scriptArgs.output + ".edit.wav");
 daw.appUndo();
 daw.sleepMs(300);
-daw.exportWav(daw.scriptArgs.output + ".undo.wav", 60000);
+exportClean(daw.scriptArgs.output + ".undo.wav");

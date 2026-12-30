@@ -140,7 +140,12 @@ impl KeyStrings {
         self.dt = dt;
         let single = spec.strings == 1;
         self.strings = spec.strings.max(2);
-        self.weight = if single { [1.0, 0.25, 0.0] } else { [1.0; STRINGS] };
+        // 無い弦は 0 (駒を動かさず、駒からも動かされない)。
+        self.weight = match spec.strings {
+            1 => [1.0, 0.25, 0.0],
+            2 => [1.0, 1.0, 0.0],
+            _ => [1.0; STRINGS],
+        };
         let top = TOP_HZ.min(sample_rate * 0.45);
         let (own, shared) = losses(spec, s.damping);
         let mut give = 0.0;

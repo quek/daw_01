@@ -220,3 +220,14 @@ fn a_held_key_rings_along_with_the_others() {
     let (held, free) = (rms_db(&from_low[60_000..]), rms_db(&high_only[60_000..]));
     assert!(held > free + 6.0 && held > -80.0, "押さえているとき {held:.1} dB, いないとき {free:.1} dB");
 }
+
+/// 鳴っている途中で初期化したら、次の音に何も残らない (弦・雑音・共鳴・響板のどれも)。
+#[test]
+fn a_reset_leaves_nothing_behind() {
+    let phrase = [on(0, 1, 40, 0.9), on(100, 2, 67, 0.7), off(4_000, 1, 40)];
+    let clean = render(&mut Synth::new(), 24_000, 512, &phrase, &[]);
+    let mut s = Synth::new();
+    render(&mut s, 5_000, 512, &[on(0, 8, 90, 1.0), on(0, 9, 45, 1.0), off(4_500, 9, 45), off(4_600, 8, 90)], &[]);
+    s.reset();
+    assert!(render(&mut s, 24_000, 512, &phrase, &[]) == clean);
+}
