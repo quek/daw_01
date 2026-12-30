@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use common::automation::LaneReader;
 use common::mod_graph::{ModNode, NoteParams};
-use common::mod_plane::ModTickPlaneRef;
+use common::mod_plane::{ModTickPlaneRef, Wrapped};
 use common::model::{AutomationLane, AutomationTarget, ClipContent, ContentId, Device, LoopRegion, MASTER_TRACK_ID, ModRouting, ParamStoreAt, PluginInstance, Song};
 use common::song_index::{LaneView, ParamStore, ParamSubject, SongIndex};
 
@@ -277,6 +277,7 @@ impl LateValues {
             playing: now.playing,
             first_sample: now.plane.first_sample() as i64,
             beat: now.playhead_beats,
+            wrapped: now.plane.wrapped,
             bpm: now.bpm,
             loop_region: now.loop_region,
             row: now.rows.store_rows(at).track(),
@@ -435,6 +436,12 @@ impl<'a> ValuePlane<'a> {
     #[must_use]
     pub fn with_notes_late_by(self, lag: u32) -> Self {
         Self { notes_lag: lag, ..self }
+    }
+
+    /// ここまでの折返しで戻った量。
+    #[must_use]
+    pub fn wrapped(&self) -> Wrapped {
+        self.now.wrapped
     }
 
     /// `frame` に鳴っているノートの所の時刻 (拍, 秒)。遅れが無ければ `None` (いまの時刻のまま)。

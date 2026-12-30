@@ -62,6 +62,8 @@ impl PerTrackState {
 pub struct NoteClock {
     pub first_sample: u64,
     pub beat: f64,
+    /// ここまでの折返しで戻った量。
+    pub wrapped: common::mod_plane::Wrapped,
     pub bpm: f32,
     pub sample_rate: u32,
 }
@@ -70,6 +72,7 @@ pub struct NoteClock {
 /// (`mod_tick::TickInputs::latest_note`)。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LatestNote {
+    /// 折返しで戻らない時刻 ([`common::mod_plane::Wrapped`])。
     pub anchor: Option<common::mod_graph::NoteAnchor>,
     /// `(note_id, key)` (note-off の対応付け。 同じ key の重なりでも別ノートの Off で release を書かない)。
     id: (u32, u8),
@@ -80,10 +83,10 @@ impl LatestNote {
     pub fn hear(&mut self, ev: &TimedNoteEvent, clock: &NoteClock) {
         let (t, sr) = (f64::from(ev.time), f64::from(clock.sample_rate.max(1)));
         // 整数のまま足す (ブロックの切り方で丸めが変わらない)。
-        let secs = (clock.first_sample + u64::from(ev.time)) as f64 / sr;
+        let secs = (clock.first_sample as i64 + clock.wrapped.samples + i64::from(ev.time)) as f64 / sr;
         match ev.event {
             NoteTransition::On { note_id, key, .. } => {
-                let beat = clock.beat + t * (f64::from(clock.bpm) / (60.0 * sr));
+                let beat = clock.beat + clock.wrapped.beats + t * (f64::from(clock.bpm) / (60.0 * sr));
                 *self = Self {
                     anchor: Some(common::mod_graph::NoteAnchor { beat, secs, release_secs: None }),
                     id: (note_id, key),
@@ -275,7 +278,7 @@ fn emit_note_events(
                 }
             }
             // r.md #120 (note chase): 窓の先頭を **跨いで鳴っているはずなのに台帳に無い** note は、その場で
-            // On を出す。「台帳に無い」は Play の起点 / seek / loop wrap / ランチャー区間の切れ目 (どれも台帳を
+            // On を出す。「台帳に無い」は Play の起点 / seek / アレンジの行の loop wrap / ランチャー区間の切れ目 (どれも台帳を
             // 空にする) と、範囲書き出しの走査開始と、再生中の分割で生まれた後ろの片を全部同じ条件で拾う
             // (= 経路ごとの「chase して」 flag を配らない)。定常再生中は On を出した時点で台帳に入るので
             // 二度は鳴らない。

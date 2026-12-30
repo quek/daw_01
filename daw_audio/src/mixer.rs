@@ -454,7 +454,7 @@ pub fn pass_strip(scratch: &mut TrackOut, n: usize) {
 /// NoteOff として予約し、追跡集合を空にする。
 ///
 /// 書き出しの走査が `write_end` を越えた瞬間 (= live の Stop に対応する点) に通る。live の Stop / loop wrap / seek は、
-/// ノートを集めるときに行ごとの [`queue_notes_off`] を通る (`BlockEvents::flush_notes`)。
+/// ノートを集めるときに行ごとの [`queue_notes_off`] を通る (どの行かは `FlushNotes`)。
 ///
 /// RT-safe: 行ごとの [`queue_notes_off`] を参照。
 pub fn queue_all_notes_off(scratch: &mut [TrackScratch]) {

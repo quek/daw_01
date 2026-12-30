@@ -597,7 +597,8 @@ fn push_per_note_param_mods(
 ) {
     use common::modulators::ModTime;
     let sr = f64::from(sample_rate.max(1));
-    let secs0 = values.first_sample() as f64 / sr;
+    let back = values.wrapped();
+    let (beat0, secs0) = (playhead_beats + back.beats, (values.first_sample() as i64 + back.samples) as f64 / sr);
     let beats_per_frame = current_bpm / (60.0 * sr);
     // 同一 target は 1 度だけ (索引が target ごとに束ねてある)。
     for (target, routings) in store.targets_of(ParamSubject::Plugin(device_id)) {
@@ -620,7 +621,7 @@ fn push_per_note_param_mods(
                 }
                 let ft = f64::from(f);
                 let (beat, secs) =
-                    values.late_note_time(f).unwrap_or((playhead_beats + ft * beats_per_frame, secs0 + ft / sr));
+                    values.late_note_time(f).unwrap_or((beat0 + ft * beats_per_frame, secs0 + ft / sr));
                 let time = ModTime::at_note(beat, secs, v.on_beat, v.on_secs, v.off_secs);
                 let offset = per_note_offset_at(routings, values, f, time);
                 if last.is_nan() || (offset - last).abs() > 1e-6 {

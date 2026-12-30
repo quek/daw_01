@@ -312,6 +312,7 @@ pub struct ModTickPlane {
     lead: u32,
     /// r.md #117: buffer 先頭の絶対 song サンプル位置。
     first_sample: u64,
+    wrapped: Wrapped,
 }
 
 impl ModTickPlane {
@@ -329,6 +330,7 @@ impl ModTickPlane {
             note_params: Vec::with_capacity(note_cols * ticks),
             lead: crate::mod_graph::MOD_TICK_FRAMES,
             first_sample: 0,
+            wrapped: Wrapped { beats: 0.0, samples: 0 },
         }
     }
 
@@ -415,7 +417,7 @@ impl ModTickPlane {
         copy(&mut self.note_cols, &src.note_cols);
         copy(&mut self.note_params, &src.note_params);
         self.lead = src.lead;
-        self.first_sample = src.first_sample;
+        (self.first_sample, self.wrapped) = (src.first_sample, src.wrapped);
     }
 
     pub fn set_lead(&mut self, lead: u32) {
@@ -445,14 +447,23 @@ impl ModTickPlane {
             note_params: &self.note_params,
             lead: self.lead,
             first_sample: self.first_sample,
+            wrapped: self.wrapped,
             nodes: &[],
         }
     }
 
     /// r.md #117: buffer 先頭の絶対 song サンプル位置 (runner が `set_lead` と一緒に書く)。
-    pub fn set_first_sample(&mut self, first_sample: u64) {
-        self.first_sample = first_sample;
+    pub fn set_first_sample(&mut self, first_sample: u64, wrapped: Wrapped) {
+        (self.first_sample, self.wrapped) = (first_sample, wrapped);
     }
+}
+
+/// 曲のループの折返しで、位置が戻った量の累計。ノートは折返しをまたいで鳴り続けられるので、起点と経過は、曲の位置に
+/// これを足した「戻らない時刻」で測る。
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Wrapped {
+    pub beats: f64,
+    pub samples: i64,
 }
 
 /// [`ModTickPlane`] の `Copy` な借用ビュー (RT パスはこれを回す)。
@@ -477,6 +488,7 @@ pub struct ModTickPlaneRef<'a> {
     /// r.md #117: この buffer の先頭の **絶対 song サンプル位置** (ボイスの起点秒と ADSR の
     /// 時間軸)。 面と一緒に運ぶので runner の引数を増やさない。
     pub first_sample: u64,
+    pub wrapped: Wrapped,
     /// 列 (= plan の slot) ごとのソース ([`crate::mod_graph::ModPlan::nodes`])。per-note の経路が id から
     /// ソースの種類を引く ([`Self::source_node`]、`Song::mod_sources` を id で線形に探さない)。空なら引けない。
     pub nodes: &'a [crate::mod_graph::ModNode],
@@ -570,6 +582,7 @@ impl<'a> ModTickPlaneRef<'a> {
             note_params: &[],
             lead,
             first_sample: 0,
+            wrapped: Wrapped { beats: 0.0, samples: 0 },
             nodes: &[],
         }
     }

@@ -82,9 +82,13 @@ impl ProjectRt {
         (bounds, at_loop_end, at_song_end)
     }
 
-    /// ループの始まり `start` へ戻る。`tail_beat` = 端に達したブロックの末尾の拍、`bpm` = そこのテンポ。
-    pub(super) fn wrap_to(&mut self, song: Option<&Song>, start: u64, tail_beat: f64, bpm: f32, sample_rate: u32) {
+    /// ループの始まり `start` へ戻る。`tail` = 端に達したブロックの末尾の拍と sample、`bpm` = そこのテンポ。
+    pub(super) fn wrap_to(&mut self, song: Option<&Song>, start: u64, tail: (f64, u64), bpm: f32, sample_rate: u32) {
+        let (tail_beat, tail_sample) = tail;
         self.playhead_beats = self.tempo_map.samples_to_beat(start, sample_rate);
+        let wrapped = &mut self.mod_tick.wrapped;
+        wrapped.beats += tail_beat - self.playhead_beats;
+        wrapped.samples += tail_sample as i64 - start as i64;
         // セルの時計は、端で終わったなら**ループの長さちょうど**だけ戻す。sample へ丸めた位置の差で戻すと、1 周ごとの
         // 端数 (1 サンプル未満) が積もって、セルが曲から離れていく。割らずに端を越えて描いたとき (`block_len`) は、
         // 描いた末尾から戻す (越えた分もセルは鳴っている)。

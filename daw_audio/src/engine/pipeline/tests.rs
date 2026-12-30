@@ -969,8 +969,10 @@ fn 画面のボイスの起点は遅れて鳴る音源でも再生位置に揃�
         // 位置揃えの残り (1 ブロック未満) だけ、押してからの拍と秒がずれる。
         let (beats, secs) = (N as f64 / 24_000.0, N as f64 / f64::from(SR));
         let near = |(a, b): (&[f64; 3], &[f64; 3])| {
+            // 折返しで鳴らし直したばかり: 遅れて届く方では、前に鳴らした同じノートがまだ続いている。
+            let just_struck = a[1] <= secs && b[1] > 2.0 * secs;
             let released = a[2] < 0.0 || b[2] < 0.0 || (a[2] - b[2]).abs() <= secs;
-            (a[0] - b[0]).abs() <= beats && (a[1] - b[1]).abs() <= secs && released
+            just_struck || (a[0] - b[0]).abs() <= beats && (a[1] - b[1]).abs() <= secs && released
         };
         for (k, (now, odd)) in now.iter().zip(&odd[LATE..]).enumerate() {
             let (Some(now), Some(odd)) = (now, odd) else { continue };

@@ -22,7 +22,7 @@ use crate::graph::notes::{NoteBlock, run_modulation};
 use crate::graph::prepare_block;
 use crate::graph::native::ScopeSink;
 use crate::graph::render_graph::BLOCK_SLOTS;
-use crate::graph::step::{BlockEvents, BlockIo, BufferParams, LiveNotes, MasterMeters, run_serial};
+use crate::graph::step::{BlockEvents, BlockIo, BufferParams, FlushNotes, LiveNotes, MasterMeters, run_serial};
 use crate::launcher::LauncherBlock;
 use crate::mixer::{HeldJob, LiveTracks, MAX_FRAMES, TrackOut, add_into};
 use crate::mod_tick::{ModBlock, tick_of};
@@ -85,7 +85,7 @@ pub struct Pipeline {
     retired: Vec<(u64, RtBundle)>,
     /// 別のファイルを開いた回数。前の曲のブロックの値は、id が同じでも別の物なので画面へ出さない。
     opened: u64,
-    flush_next: bool,
+    flush_next: FlushNotes,
     clear_next: bool,
     /// 次のブロックで、鳴りかけのクリックを捨てる ([`BlockSlot::drop_click`])。
     drop_click_next: bool,
@@ -130,7 +130,7 @@ impl Pipeline {
             pending: None,
             retired: Vec::with_capacity(MAX_RETIRED),
             opened: 0,
-            flush_next: false,
+            flush_next: FlushNotes::Keep,
             clear_next: false,
             drop_click_next: false,
             fade_in_next: false,
@@ -356,6 +356,7 @@ impl ProjectRt {
         let s = self.pipe.slot(first);
         let (playhead, beat, playing, preroll, jumped, rest) =
             (self.slot_sample(s, s.playhead, s.beat), s.beat, s.playing, s.preroll, s.jumped, s.rest);
+        self.mod_tick.wrapped = s.wrapped;
         self.shared.playhead.store(playhead, Ordering::Release);
         // 戻しはユーザーの seek ではない: 位置の跳びとして検出させず、ランチャーの時計は捨てた分の跳びだけを戻す。
         self.last_known_playhead = playhead;
@@ -369,7 +370,7 @@ impl ProjectRt {
             self.count_in.left = preroll;
         }
         // 捨てたブロックで鳴り始めたかもしれない音を止める。
-        self.pipe.flush_next = true;
+        self.pipe.flush_next = FlushNotes::All;
         self.pipe.run = None;
     }
 
@@ -415,7 +416,7 @@ impl ProjectRt {
         if seek != NO_PENDING_SEEK || stop {
             self.rewind(true);
             // 跳び越した Off は二度と出ないので、seek でも Stop と同じ一括消音を通す。
-            self.pipe.flush_next = true;
+            self.pipe.flush_next = FlushNotes::All;
         }
         if seek != NO_PENDING_SEEK {
             shared.playhead.store(seek, Ordering::Release);
@@ -741,7 +742,7 @@ impl ProjectRt {
             (s.frames, s.playing, s.playhead, s.preroll, s.opened) = (n, playing, playhead, 0, opened);
             (s.click, s.ends, s.last, s.fade_out, s.fade_in, s.rendered) = (false, false, false, None, fade_in, false);
             (s.due, s.tempo_epoch, s.jumped) = (due, tempo_epoch, self.launcher.jump_mark());
-            (s.rest, s.left, s.input_at) = (rest, room - n, at);
+            (s.rest, s.left, s.input_at, s.wrapped) = (rest, room - n, at, self.mod_tick.wrapped);
             // count-in の次は曲の位置へ跳ぶ。
             s.cut = counting_in && n == to_song;
             s.latency = self.cached_schedule.master_latency_samples;
@@ -951,7 +952,7 @@ impl ProjectRt {
             index: &self.song_index,
             playing: self.playing,
             frames,
-            clock: NoteClock { first_sample: s.playhead, beat: s.beat, bpm, sample_rate },
+            clock: NoteClock { first_sample: s.playhead, beat: s.beat, wrapped: self.mod_tick.wrapped, bpm, sample_rate },
             transpose: 0,
             chord_audition: Some(&self.chord_audition),
             // 生で弾くノートはまだ無い: 描く手が足し、変調には次のブロックから効く。
@@ -1028,11 +1029,11 @@ impl ProjectRt {
                     || song.is_some_and(|s| self.launcher.any_cell_playing_or_due(s, &self.song_index))
             };
             if reached_transport_end(keep, loop_end, song_end) {
-                self.pipe.flush_next = true;
+                self.pipe.flush_next = if loop_bounds.is_some() { FlushNotes::Wrapped } else { FlushNotes::All };
                 if let Some((start, _)) = loop_bounds {
                     let tail = end.filter(|_| self.tempo_map.varies());
                     let tail = tail.unwrap_or_else(|| self.tempo_map.samples_to_beat(new_ph, sample_rate));
-                    new_ph = start;
+                    let tail = (tail, std::mem::replace(&mut new_ph, start));
                     self.pipe.slot_mut(seq).cut = true;
                     self.wrap_to(song, start, tail, bpm, sample_rate);
                 } else {

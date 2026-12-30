@@ -1050,6 +1050,7 @@ fn render_loop(
             clock: crate::sequencer::NoteClock {
                 first_sample: playhead,
                 beat: playhead_beats,
+                wrapped: Default::default(),
                 bpm: smoothed_current_bpm_freewheel as f32,
                 sample_rate,
             },

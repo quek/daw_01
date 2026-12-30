@@ -94,11 +94,21 @@ impl LiveNotes {
     }
 }
 
+/// ブロックの頭で、鳴っている note をどこまで止めるか。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FlushNotes {
+    #[default]
+    Keep,
+    /// ループの折返し: 曲の拍で鳴っている音だけ。セルは折返しをまたいで続くので、止めない (止めると鳴り直す)。
+    Wrapped,
+    /// Stop / seek / 描き溜めの取り消し: 全部。
+    All,
+}
+
 /// ブロックの頭で起きること。書き出しは既定値 (何も起きない)。
 #[derive(Clone, Copy, Default)]
 pub struct BlockEvents<'a> {
-    /// 鳴っている全 note を止める (Stop / seek / ループの折返しの次のブロック)。
-    pub flush_notes: bool,
+    pub flush_notes: FlushNotes,
     /// 発音台帳だけを空にする (Play)。
     pub clear_ledger: bool,
     /// 鍵盤プレビューのノート (`(トラックの id, ノート)`)。
@@ -346,7 +356,7 @@ impl<'a> RenderCtx<'a> {
             transpose: _,
             master_gain: _,
         } = params;
-        let ModTickPlaneRef { ids, col_of, values, depth_ids, depth_col_of, depths, depth_bases, note_cols, note_params, lead: _, first_sample: _, nodes: mod_nodes } =
+        let ModTickPlaneRef { ids, col_of, values, depth_ids, depth_col_of, depths, depth_bases, note_cols, note_params, lead: _, first_sample: _, wrapped: _, nodes: mod_nodes } =
             mod_plane;
         let FollowerDrive { spans, first_sample: _, col_of_slot, eff, n_cols: _ } = follower_drive;
         let NativeIo { sc_listen: _, scopes, delta: _, input, chord_audition, rings_bypassed: _ } = native_io;

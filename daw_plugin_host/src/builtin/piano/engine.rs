@@ -11,6 +11,7 @@ use common::piano::{self as param, PARAMS};
 use common::protocol::PluginParamInfo;
 
 use super::body::{Body, Drive};
+use super::case::Case;
 use super::keys::{self, HIGHEST, KeySpec, LOWEST};
 use super::noise::{self, Burst};
 use super::resonance::{KEYS, KeyState, Resonance};
@@ -30,7 +31,9 @@ const OUTPUT: f32 = 0.04;
 const LEVEL: f32 = 0.9;
 /// これより小さい駒の力は消えたものとみなす ([`OUTPUT`] を掛けて約 -100 dB)。
 const SILENT_FORCE: f32 = 3e-4;
-/// 打鍵の衝撃の長さ [秒]。弦の音が短く細い高音ほど目立ち、音の硬さになる。
+/// 打鍵の衝撃の音の大きさ (駒を押す大きさに対して)。
+const CASE: f32 = 0.025;
+/// 打鍵の衝撃が駒を揺らす長さ [秒] (弾いていない弦の共鳴を起こす。衝撃そのものの音は [`Case`])。
 const KNOCK_SECS: f32 = 0.000_4;
 /// 奪った鍵を消す減衰 [1/s] (約 5 ms)。
 const KILL: f32 = 1_400.0;
@@ -54,7 +57,7 @@ struct Voice {
     key: u8,
     seq: u64,
     strings: KeyStrings,
-    /// 打鍵の衝撃の大きさと、打ってからの長さ [frame]。
+    /// 打鍵の衝撃が駒を押す大きさと、打ってからの長さ [frame]。
     knock: f32,
     age: u32,
     /// 弾いた強さ [m/s] (離したときの音も、強く弾いた鍵ほど大きい)。
@@ -131,7 +134,8 @@ pub struct Synth {
     next_seq: u64,
     resonance: Resonance,
     body: Body,
-    /// 何か (弦・雑音・響板・共鳴) がまだ鳴っている。
+    case: Case,
+    /// 何か (弦・雑音・衝撃・響板・共鳴) がまだ鳴っている。
     rings: bool,
     /// 刻みの残り [frame]。
     tick_left: usize,
@@ -157,6 +161,7 @@ impl Synth {
             voices: (0..VOICES).map(|_| Voice::new()).collect(),
             next_seq: 0,
             body: Body::new(48_000.0),
+            case: Case::new(48_000.0),
             rings: false,
             tick_left: 0,
             ended: EndedNotes::new(),
@@ -169,6 +174,7 @@ impl Synth {
         self.sample_rate = sample_rate.max(1.0);
         self.smooth = 1.0 - smoothing_coeff(SMOOTH_MS, self.sample_rate / TICK as f32);
         self.body = Body::new(self.sample_rate);
+        self.case = Case::new(self.sample_rate);
         self.resonance = Resonance::new(piano_keys(&self.keys), self.sample_rate);
         self.reset();
     }
@@ -177,6 +183,7 @@ impl Synth {
     pub fn reset(&mut self) {
         self.voices.iter_mut().for_each(|v| *v = Voice::new());
         self.body.silence();
+        self.case.silence();
         self.resonance.silence();
         self.rings = false;
         self.tick_left = 0;
@@ -270,10 +277,12 @@ impl Synth {
         };
         self.resonance.tune(piano_keys(&self.keys), strike.tune, strike.damping);
         let noisy = self.noise_gain();
+        let seed = note_id.wrapping_mul(256) + u32::from(key);
+        self.case.strike(key, CASE * spec.knock * strike.speed * noisy, strike.speed, seed);
         let v = &mut self.voices[slot];
         (v.stage, v.note_id, v.key, v.seq) = (Stage::Held, note_id, key, self.next_seq);
-        (v.knock, v.age, v.speed) = (spec.knock * strike.speed, 0, strike.speed);
-        v.noises[0] = Burst::start(&noise::strike(key), spec.noise * strike.speed * noisy, note_id.wrapping_mul(256) + u32::from(key), self.sample_rate);
+        (v.knock, v.age, v.speed) = (spec.knock * strike.speed * noisy, 0, strike.speed);
+        v.noises[0] = Burst::start(&noise::strike(key), spec.noise * strike.speed * noisy, seed, self.sample_rate);
         v.strings.strike(key, &spec, &strike, self.sample_rate);
         self.next_seq += 1;
         self.rings = true;
@@ -385,6 +394,7 @@ impl Synth {
             self.resonance.silence();
         }
         self.body.tidy();
+        self.case.tidy();
         self.resonance.tidy();
         let mut sounding = false;
         for i in 0..self.voices.len() {
@@ -402,7 +412,7 @@ impl Synth {
             self.voices[i].stage = Stage::Free;
             self.voices[i].strings.silence();
         }
-        if !sounding && self.body.is_silent() && self.resonance.is_silent() {
+        if !sounding && self.case.is_silent() && self.body.is_silent() && self.resonance.is_silent() {
             self.body.silence();
             self.resonance.silence();
             self.rings = false;
@@ -428,11 +438,11 @@ impl Synth {
             for b in &mut v.noises {
                 b.render(&mut drive.knock[..n]);
             }
-            for k in &mut drive.knock[..n] {
+            for t in &mut total[..n] {
                 if v.age as f32 >= knock_len {
                     break;
                 }
-                *k += v.knock * (std::f32::consts::PI * v.age as f32 / knock_len).sin().powi(2);
+                *t += v.knock / OUTPUT * (std::f32::consts::PI * v.age as f32 / knock_len).sin().powi(2);
                 v.age += 1;
             }
         }
@@ -452,6 +462,7 @@ impl Synth {
             *x *= OUTPUT;
         }
         self.body.render(&drive, &self.body_mix.ramp(at), left, right);
+        self.case.render(left, right);
         let (volume, width) = (self.volume.ramp(at), self.width.ramp(at));
         for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
             let mid = 0.5 * (*l + *r) * volume[i];

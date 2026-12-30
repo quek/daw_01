@@ -7,7 +7,7 @@
 use common::model::Song;
 use common::song_index::SongIndex;
 
-use super::step::BlockEvents;
+use super::step::{BlockEvents, FlushNotes};
 use super::Schedule;
 use crate::chord_audition::{ChordAuditionPlan, sort_bus};
 use crate::engine_shared::RecordingLanes;
@@ -89,8 +89,11 @@ impl<'a> NoteBlock<'a> {
         } else {
             scratch.midi_bus_a.clear();
         }
-        if self.events.flush_notes {
-            crate::mixer::queue_notes_off(scratch);
+        match self.events.flush_notes {
+            FlushNotes::Keep => {}
+            // 曲のコードの試聴は、曲の拍で鳴っている。
+            FlushNotes::Wrapped if row.head.cell_clip_id().is_some() => scratch.chord_audition.release_all(),
+            FlushNotes::Wrapped | FlushNotes::All => crate::mixer::queue_notes_off(scratch),
         }
         if self.events.clear_ledger {
             scratch.state.active_notes.clear();
@@ -252,7 +255,7 @@ mod tests {
 
     fn block<'a>(song: &'a Song, index: &'a SongIndex, k: u64, events: BlockEvents<'a>) -> NoteBlock<'a> {
         let first_sample = k * u64::from(FRAMES);
-        let clock = NoteClock { first_sample, beat: first_sample as f64 / 24_000.0, bpm: 120.0, sample_rate: 48_000 };
+        let clock = NoteClock { first_sample, beat: first_sample as f64 / 24_000.0, wrapped: Default::default(), bpm: 120.0, sample_rate: 48_000 };
         let events = BlockEvents { number: k, ..events };
         NoteBlock { song: Some(song), index, playing: true, frames: FRAMES, clock, transpose: 0, chord_audition: None, events }
     }
@@ -281,7 +284,7 @@ mod tests {
         for k in 0..20 {
             // 途中で止める (そこでも弾く)。
             let playing = k < 18;
-            let events = BlockEvents { live: matches!(k, 3 | 19).then_some(&live), flush_notes: k == 18, ..BlockEvents::default() };
+            let events = BlockEvents { live: matches!(k, 3 | 19).then_some(&live), flush_notes: if k == 18 { FlushNotes::All } else { FlushNotes::Keep }, ..BlockEvents::default() };
             let drawn = NoteBlock { playing, ..block(&song, &index, k, events) };
             let planned = BlockEvents { live: None, ..drawn.events };
             NoteBlock { events: planned, ..drawn }.collect_ahead(0, RowTimeSource::default(), &mut ahead);

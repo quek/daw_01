@@ -39,6 +39,7 @@ use crate::buffer_tempo::BufferTempo;
 use common::mod_graph::{
     LaneSlot, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, PlanLane, Reseed, SlotHead, TempoSource, TickCtx,
 };
+use common::mod_plane::Wrapped;
 use common::song_index::SongIndex;
 
 /// 制御グリッドの刻み幅 (サンプル)。定義の SSoT は `common::mod_graph` で、
@@ -291,6 +292,8 @@ pub struct ModTickRunner {
     publish: ModPlane,
     /// この buffer の区間割り。
     spans: Vec<TickSpan>,
+    /// ここまでの折返しで戻った量。
+    pub wrapped: Wrapped,
 }
 
 impl ModTickRunner {
@@ -318,6 +321,7 @@ impl ModTickRunner {
             follower_cols,
             publish,
             spans: Vec::with_capacity(MAX_TICKS_PER_BUFFER),
+            wrapped: Wrapped::default(),
         }
     }
 
@@ -530,7 +534,7 @@ impl ModTickRunner {
         }
 
         self.plane.set_lead(MOD_TICK_FRAMES - rem);
-        self.plane.set_first_sample(start_sample);
+        self.plane.set_first_sample(start_sample, self.wrapped);
         self.build_spans(frames, MOD_TICK_FRAMES - rem);
     }
 
@@ -565,7 +569,14 @@ impl ModTickRunner {
             // buffer の末尾の次の刻みまで評価するので、その刻みに間に合うか分からないノートは使えない。1 つ前の刻みまでの
             // ノートを使えば、いつも揃っていて、buffer の長さに依らない。
             if node.kind.is_per_note() {
-                self.rt.set_note_anchor(s, inputs.latest_note(lanes.index.track_pos(node.owner_track_id), (k - 1) * i64::from(MOD_TICK_FRAMES)));
+                let anchor = inputs.latest_note(lanes.index.track_pos(node.owner_track_id), (k - 1) * i64::from(MOD_TICK_FRAMES));
+                // 刻みの時刻は曲の位置なので、起点もその軸へ直す。
+                let (beats, secs) = (self.wrapped.beats, self.wrapped.samples as f64 * dt / f64::from(MOD_TICK_FRAMES));
+                self.rt.set_note_anchor(s, anchor.map(|a| NoteAnchor {
+                    beat: a.beat - beats,
+                    secs: a.secs - secs,
+                    release_secs: a.release_secs.map(|x| x - secs),
+                }));
             }
         }
         let mark = self.next_mark;
