@@ -175,6 +175,29 @@ impl Shell {
             .any(|w| w.xid == xid && w.popup_parent().is_none())
     }
 
+    /// `xid` のエディタを、開いているメニューごと X の重なりの一番上にする。Xwayland は pointer の下の X 窓を重なり順で選び、
+    /// エディタはどれも screen の中央に重なっているので、上げないと別のエディタに届く。
+    ///
+    /// 同じエディタの中 (メニューとの行き来) では何もしない。上げるのは X の接続、押したことは Wayland の接続で届くので、
+    /// 入るたびに重ね直すと、押した方が先に着いて下の窓に届くことがある。
+    pub(crate) fn bring_to_front(&mut self, xid: u32) {
+        let root = self.root_of(xid);
+        if self.front.replace(root) == Some(root) {
+            return;
+        }
+        // wins は作った順なので、メニューは親より後 (上) になる。
+        let tree: Vec<X11Surface> = self.wins.iter().filter(|w| self.root_of(w.xid) == root).map(|w| w.x11.clone()).collect();
+        for x11 in &tree {
+            self.raise(x11);
+        }
+    }
+
+    fn raise(&mut self, x11: &X11Surface) {
+        if let Some(Err(e)) = self.xwm.as_mut().map(|wm| wm.raise_window(x11)) {
+            warn!(%e, "X 窓を上げられない");
+        }
+    }
+
     /// 親側の surface を持たない窓を表に足し、今の絵を流す。
     fn show_inner(&mut self, x11: &X11Surface, nested: NestedSurface, role: Role, panel: bool) {
         self.push_win(x11, nested, role, panel);
@@ -195,6 +218,10 @@ impl Shell {
             mirror: Default::default(),
             frames: Vec::new(),
         });
+        // 使い回すメニューの窓は、前に上げたエディタの下に残っていることがある。
+        self.raise(x11);
+        let root = self.root_of(x11.window_id());
+        self.front = (root == x11.window_id() || self.front == Some(root)).then_some(root);
         if panel {
             self.announce_panel(self.wins.len() - 1);
         }
