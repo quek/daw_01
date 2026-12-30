@@ -15,6 +15,9 @@ const GROUPS: usize = MODES / LANES;
 /// モードの高さの範囲 [Hz]。
 const LOWEST_HZ: f32 = 60.0;
 const HIGHEST_HZ: f32 = 3_600.0;
+/// ハンマーの速さ 1 m/s で叩いたとき、揺れが急に小さくなり始める高さ [Hz]。実物では 2 kHz から上がほとんど無く、残すと
+/// メトロノームのような、硬い「カチッ」という音になる。
+const CORNER_HZ: f32 = 900.0;
 /// 鍵 1 つ分の場所の違いで、揺れ方の向きが回る角度の上限 [rad]。
 const PLACE_TURN: f32 = 0.45;
 /// 打つたびのばらつきの角度の上限 [rad]。
@@ -76,11 +79,11 @@ impl Case {
             return;
         }
         let mut dice = Dice::new((seed ^ 0x51ED_270B).wrapping_mul(0x2C1B_3C6D) | 1);
-        let corner = 1_600.0 * speed.max(0.0).sqrt();
+        let corner = CORNER_HZ * speed.max(0.0).sqrt();
         for (i, t) in self.touches.iter().enumerate() {
             let place = t.start + t.turn * f32::from(key) + STRIKE_TURN * (2.0 * dice.roll() - 1.0);
             // 速度の側を動かすので、音は 0 から始まる。
-            self.modes[i / LANES].im[i % LANES] += size * t.size * place.sin() / (1.0 + (t.hz / corner).powi(2));
+            self.modes[i / LANES].im[i % LANES] += size * t.size * place.sin() / (1.0 + (t.hz / corner).powi(6));
         }
         self.rings = true;
     }

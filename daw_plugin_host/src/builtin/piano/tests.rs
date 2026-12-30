@@ -389,3 +389,22 @@ fn each_key_knocks_in_its_own_voice() {
     assert!((0.75..0.99).contains(&again), "同じ鍵 {again:.2}");
     assert!(apart < 0.5, "1 オクターブ上の鍵 {apart:.2}");
 }
+
+/// 弦の倍音のほかに 2〜3.2 kHz で鳴る物は、ごく小さい (録音した実物では、C5〜C7 の平均で全体の -27〜-44 dB)。大きいと、
+/// 音符のたびにメトロノームを叩いているように聞こえる。
+#[test]
+fn the_knock_is_wood_and_not_a_metronome() {
+    let band = |x: &[f32]| {
+        let (up, down) = (common::dsp::Biquad::high_pass(SR, 2_000.0, 0.707), common::dsp::Biquad::low_pass(SR, 3_200.0, 0.707));
+        let mut states = [common::dsp::BiquadState::default(); 2];
+        x.iter().map(|v| { let v = states[0].process(&up, *v); states[1].process(&down, v) }).collect::<Vec<f32>>()
+    };
+    let shares: Vec<f32> = (72..=96).map(|key| {
+        let play = |noise: f64| one(SR, key, 100.0 / 127.0, 0.12, &[(param::NOISE, noise)]);
+        let (with, without) = (play(50.0), play(0.0));
+        let knock: Vec<f32> = with.iter().zip(&without).map(|(a, b)| a - b).collect();
+        rms_db(&band(&knock)) - rms_db(&with)
+    }).collect();
+    let mean = shares.iter().sum::<f32>() / shares.len() as f32;
+    assert!(mean < -26.0 && shares.iter().all(|s| *s < -20.0), "平均 {mean:.1} dB: {shares:.1?}");
+}
