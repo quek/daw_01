@@ -18,7 +18,7 @@ pub const RELEASE: u32 = 4;
 pub const UNISON: u32 = 5;
 /// 響板の響きの割合。
 pub const BODY: u32 = 6;
-/// 左右の広がり。
+/// 左右の広がり (50 = 基準、0 = モノラル)。
 pub const WIDTH: u32 = 7;
 /// 全体の高さ [cent]。
 pub const TUNE: u32 = 8;
@@ -35,7 +35,7 @@ const TABLE: [(&str, f64, f64, f64, &str); PARAMS] = [
     ("Release", 0.0, 100.0, 50.0, ""),
     ("Unison", 0.0, 20.0, 0.8, "c"),
     ("Body", 0.0, 100.0, 50.0, "%"),
-    ("Width", 0.0, 100.0, 60.0, "%"),
+    ("Width", 0.0, 100.0, 50.0, ""),
     ("Tune", -100.0, 100.0, 0.0, "c"),
 ];
 

@@ -172,3 +172,18 @@ fn the_top_keys_knock() {
     let share = rms_db(&low) - rms_db(attack);
     assert!((-12.0..-1.0).contains(&share), "打鍵の衝撃の割合 {share:.1} dB");
 }
+
+/// 左右は別々の波形になる (録音した実物の左右の相関は -0.9〜0.8 で、多くは 0.5 以下)。`Width` 0 ではモノラル。
+#[test]
+fn the_two_sides_are_different_waves() {
+    let correlation = |key: u8, width: f64| {
+        let [l, r] = render(&mut Synth::new(), 24_000, 512, &[on(0, 1, key, 0.6)], &[(param::WIDTH, width)]);
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        dot(&l, &r) / (dot(&l, &l) * dot(&r, &r)).sqrt()
+    };
+    let mut all: Vec<f32> = (21..=108).step_by(3).map(|key| correlation(key, 50.0)).collect();
+    all.sort_by(f32::total_cmp);
+    let middle = all[all.len() / 2];
+    assert!((-0.2..0.65).contains(&middle), "左右の相関の中央値 {middle:.2}");
+    assert!(correlation(60, 0.0) > 0.9999);
+}

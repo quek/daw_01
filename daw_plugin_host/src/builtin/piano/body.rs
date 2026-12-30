@@ -46,18 +46,60 @@ struct Modes {
 const NO_MODES: Modes =
     Modes { re: ZERO, im: ZERO, cos: ZERO, sin: ZERO, bass: ZERO, treble: ZERO, knock: ZERO, left: ZERO, right: ZERO };
 
-/// 響板の共鳴を通らずに出る音: 低い方と、ごく高い方を落とす。
-#[derive(Clone, Copy, Default)]
+/// 響板の広い面から出た音は、左右の耳 (マイク) に別々の時間差で届く。全域通過を重ねて、どの高さの大きさも変えずに
+/// 時間だけを散らす [秒]。左右で長さを変えるので、左右の波形が別物になる (同じ波形だと、真ん中に固まって聞こえる)。
+const SPREAD_SECS: [[f32; 3]; 2] = [[0.000_61, 0.001_37, 0.002_93], [0.000_83, 0.001_79, 0.002_41]];
+const SPREAD_GAIN: f32 = 0.55;
+/// 時間差の置き場 [frame] (192 kHz まで足りる)。
+const LINE: usize = 1024;
+
+#[derive(Clone, Copy)]
+struct AllPass {
+    line: [f32; LINE],
+    delay: usize,
+}
+
+impl AllPass {
+    /// `at` = 通しの時刻 (置き場の添字は `LINE` で折り返す)。
+    fn step(&mut self, x: f32, at: usize) -> f32 {
+        let old = self.line[at.wrapping_sub(self.delay) % LINE];
+        let into = x + SPREAD_GAIN * old;
+        self.line[at % LINE] = into;
+        old - SPREAD_GAIN * into
+    }
+}
+
+/// 響板の共鳴を通らずに出る音 (片耳ぶん): 低い方と、ごく高い方を落とし、時間を散らす。
 struct Direct {
     low: f32,
     high: f32,
+    spread: [AllPass; 3],
+    at: usize,
 }
 
 impl Direct {
+    fn new(sample_rate: f32, secs: [f32; 3]) -> Self {
+        let line = |s: f32| AllPass { line: [0.0; LINE], delay: ((s * sample_rate) as usize).clamp(1, LINE - 1) };
+        Self { low: 0.0, high: 0.0, spread: secs.map(line), at: 0 }
+    }
+
     fn step(&mut self, x: f32, low_k: f32, high_k: f32) -> f32 {
         self.low += low_k * (x - self.low);
         self.high += high_k * (x - self.low - self.high);
-        self.high
+        self.at = self.at.wrapping_add(1);
+        self.spread.iter_mut().fold(self.high, |x, a| a.step(x, self.at))
+    }
+
+    fn is_silent(&self) -> bool {
+        let quiet = |v: &f32| v.abs() < SILENT;
+        quiet(&self.low) && quiet(&self.high) && self.spread.iter().all(|a| a.line.iter().all(quiet))
+    }
+
+    fn silence(&mut self) {
+        (self.low, self.high) = (0.0, 0.0);
+        for a in &mut self.spread {
+            a.line.fill(0.0);
+        }
     }
 }
 
@@ -103,7 +145,7 @@ impl Body {
             (g.left[lane], g.right[lane]) = (left, right);
         }
         let pole = |hz: f32| 1.0 - (-TAU * hz * dt).exp();
-        Self { modes, direct: [Direct::default(); 2], low_k: pole(70.0), high_k: pole(5_500.0) }
+        Self { modes, direct: SPREAD_SECS.map(|secs| Direct::new(sample_rate, secs)), low_k: pole(70.0), high_k: pole(5_500.0) }
     }
 
     /// `input` を鳴らして左右を上書きする。`body` = 共鳴の割合 (0..=1)。
@@ -139,7 +181,7 @@ impl Body {
 
     /// 響きが消えたか。
     pub fn is_silent(&self) -> bool {
-        self.direct.iter().all(|d| d.low.abs() < SILENT && d.high.abs() < SILENT)
+        self.direct.iter().all(Direct::is_silent)
             && self.modes.iter().flat_map(|g| g.re.iter().chain(&g.im)).all(|v| v.abs() < SILENT)
     }
 
@@ -147,6 +189,6 @@ impl Body {
         for g in &mut self.modes {
             (g.re, g.im) = (ZERO, ZERO);
         }
-        self.direct = [Direct::default(); 2];
+        self.direct.iter_mut().for_each(Direct::silence);
     }
 }

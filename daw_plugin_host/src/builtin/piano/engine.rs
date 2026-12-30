@@ -314,7 +314,7 @@ impl Synth {
         let volume = self.value(param::VOLUME);
         self.volume.target = if volume <= 0.0 { 0.0 } else { db_to_amp(-0.6 * (100.0 - volume)) };
         self.body_mix.target = self.value(param::BODY) * 0.01;
-        self.width.target = self.value(param::WIDTH) * 0.01;
+        self.width.target = self.value(param::WIDTH) * 0.02;
         for s in [&mut self.volume, &mut self.body_mix, &mut self.width] {
             let diff = s.target - s.now;
             s.now = if settled || diff.abs() < 1e-5 { s.target } else { s.now + diff * self.smooth };
