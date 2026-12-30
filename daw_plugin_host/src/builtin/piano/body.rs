@@ -132,7 +132,7 @@ impl Dice {
     }
 
     /// 0..1。
-    fn roll(&mut self) -> f32 {
+    pub fn roll(&mut self) -> f32 {
         (self.next() >> 8) as f32 / 16_777_216.0
     }
 }

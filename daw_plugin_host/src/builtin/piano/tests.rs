@@ -3,6 +3,7 @@
 use common::meter::compute_block_peak as peak;
 use common::piano as param;
 
+use super::case::Case;
 use super::engine::{POLYPHONY, Synth};
 use crate::plugin_instance::{NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent};
 
@@ -362,4 +363,29 @@ fn a_shorter_decay_does_not_raise_the_resonance() {
     };
     let (short, normal) = (added(0.0), added(50.0));
     assert!(short < normal + 1.0, "短いとき {short:.1} dB, 基準 {normal:.1} dB");
+}
+
+/// 打鍵の衝撃の波形は、同じ鍵なら打つたびに少しだけ違い、離れた鍵とは大きく違う (録音した実物の一致は、同じ鍵で 0.83〜0.99、
+/// 3 つ隣で 0.48〜0.83)。どの鍵でも同じ波形だと、同じ雑音を貼り付けたように機械的に聞こえる。
+#[test]
+fn each_key_knocks_in_its_own_voice() {
+    let knock = |key: u8, seed: u32| {
+        let mut case = Case::new(SR);
+        case.strike(key, 1.0, 2.0, seed);
+        let mut out = vec![0.0; 4_800];
+        out.chunks_mut(32).for_each(|chunk| case.render(chunk, &mut [0.0; 32][..]));
+        out
+    };
+    let alike = |a: &[f32], b: &[f32]| {
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
+    };
+    let middle = |mut all: Vec<f32>| {
+        all.sort_by(f32::total_cmp);
+        all[all.len() / 2]
+    };
+    let again = middle((84..=108).map(|key| alike(&knock(key, 1), &knock(key, 2))).collect());
+    let apart = middle((84..=96).map(|key| alike(&knock(key, 1), &knock(key + 12, 1))).collect());
+    assert!((0.75..0.99).contains(&again), "同じ鍵 {again:.2}");
+    assert!(apart < 0.5, "1 オクターブ上の鍵 {apart:.2}");
 }
