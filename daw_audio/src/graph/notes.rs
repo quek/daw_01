@@ -255,7 +255,7 @@ mod tests {
 
     fn block<'a>(song: &'a Song, index: &'a SongIndex, k: u64, events: BlockEvents<'a>) -> NoteBlock<'a> {
         let first_sample = k * u64::from(FRAMES);
-        let clock = NoteClock { first_sample, beat: first_sample as f64 / 24_000.0, bpm: 120.0, sample_rate: 48_000 };
+        let clock = NoteClock { first_sample, beat: first_sample as f64 / 24_000.0, wrapped: Default::default(), bpm: 120.0, sample_rate: 48_000 };
         let events = BlockEvents { number: k, ..events };
         NoteBlock { song: Some(song), index, playing: true, frames: FRAMES, clock, transpose: 0, chord_audition: None, events }
     }

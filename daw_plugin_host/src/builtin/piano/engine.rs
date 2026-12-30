@@ -135,7 +135,7 @@ pub struct Synth {
     resonance: Resonance,
     body: Body,
     case: Case,
-    /// 何か (弦・雑音・響板・共鳴) がまだ鳴っている。
+    /// 何か (弦・雑音・衝撃・響板・共鳴) がまだ鳴っている。
     rings: bool,
     /// 刻みの残り [frame]。
     tick_left: usize,

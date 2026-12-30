@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::launcher::BlockTakes;
+use common::mod_plane::Wrapped;
 
 /// 可視化 device の音を、聞こえる時まで slot に置く。
 pub(super) struct ScopeCapture {
@@ -100,6 +101,7 @@ pub(super) struct BlockSlot {
     /// 頭の時点の [`Pipeline::tempo_epoch`] と、ランチャーが跳んだ量の累計。
     pub(super) tempo_epoch: u64,
     pub(super) jumped: f64,
+    pub(super) wrapped: Wrapped,
     /// 頭の時点の [`Pipeline::rest`]。
     pub(super) rest: usize,
     /// 末尾の後の、同じ回の残り (frames)。`0` = 回の最後のブロック。
@@ -159,6 +161,7 @@ impl BlockSlot {
             time_sig: (4, 4),
             tempo_epoch: 0,
             jumped: 0.0,
+            wrapped: Wrapped::default(),
             rest: 0,
             left: 0,
             input_at: 0,

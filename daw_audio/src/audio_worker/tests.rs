@@ -893,6 +893,7 @@ fn 器が進行役のスタックを指したまま流すと_スタックに居�
             note_params: &note_params,
             lead: 0,
             first_sample: 0,
+            wrapped: Default::default(),
             nodes: &mod_nodes,
         },
         follower_drive: crate::mod_tick::FollowerDrive { spans: &spans, first_sample: 0, col_of_slot: &col_of_slot, eff: &eff, n_cols: 1 },

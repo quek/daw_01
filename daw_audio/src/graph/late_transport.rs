@@ -12,6 +12,7 @@
 
 use std::collections::VecDeque;
 
+use common::mod_plane::Wrapped;
 use common::model::LoopRegion;
 
 use crate::launcher::RowTimeSource;
@@ -23,6 +24,8 @@ pub struct Moment {
     /// 曲の頭からのサンプル数 (曲の頭より前は負)。
     pub first_sample: i64,
     pub beat: f64,
+    /// ここまでの折返しで戻った量。
+    pub wrapped: Wrapped,
     pub bpm: f32,
     pub loop_region: LoopRegion,
     /// トラックの行の供給元。
@@ -76,11 +79,11 @@ impl Here {
         self.moment.beat_at(self.offset)
     }
 
-    /// ノートの起点と経過を測る時刻 (拍, 秒)。止まっていても、ブロックの中では進む。
+    /// ノートの起点と経過を測る時刻 (拍, 秒)。止まっていても、ブロックの中では進む。折返しでは戻らない ([`Wrapped`])。
     #[must_use]
     pub fn note_time(&self) -> (f64, f64) {
         let (m, frames, sr) = (&self.moment, self.offset as f64, f64::from(self.moment.sample_rate.max(1)));
-        (m.beat + frames * (f64::from(m.bpm) / (60.0 * sr)), m.first_sample as f64 / sr + frames / sr)
+        (m.beat + m.wrapped.beats + frames * (f64::from(m.bpm) / (60.0 * sr)), (m.first_sample + m.wrapped.samples) as f64 / sr + frames / sr)
     }
 
     /// 曲の頭からの秒。
@@ -210,7 +213,7 @@ mod tests {
     fn moment(playing: bool, first_sample: i64) -> Moment {
         let beat = first_sample as f64 / 24_000.0;
         let (loop_region, row) = (LoopRegion::default(), RowTimeSource::default());
-        Moment { playing, first_sample, beat, bpm: 120.0, loop_region, row, sample_rate: SR }
+        Moment { playing, first_sample, beat, wrapped: Wrapped::default(), bpm: 120.0, loop_region, row, sample_rate: SR }
     }
 
     /// 止まっている → 頭から再生 → 飛ぶ → 止める、を 300 サンプル遅れて読む。どの所も、300 サンプル前の状態そのもの。

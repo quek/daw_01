@@ -200,7 +200,7 @@ pub fn process_track_owned(
     let sampler_tap = events.sampler_tap.filter(|&(t, _)| t == track_idx).map(|(_, tap)| tap);
 
     // ---- Sequencer: assemble this buffer's MIDI bus ----
-    let clock = NoteClock { first_sample: values.first_sample(), beat: playhead_beats, bpm: current_bpm, sample_rate };
+    let clock = NoteClock { first_sample: values.first_sample(), beat: playhead_beats, wrapped: values.wrapped(), bpm: current_bpm, sample_rate };
     let block =
         NoteBlock { song, index, playing, frames, clock, transpose: song_transpose, chord_audition: native_io.chord_audition, events };
     block.settle(track_idx, rows.track(), scratch);
@@ -868,6 +868,7 @@ mod sidechain_tests {
             first_sample: 0,
             // constant-tempo 逆算とは無関係な「真の拍」。
             beat: 12.5,
+            wrapped: common::mod_plane::Wrapped::default(),
             bpm: 90.0,
             loop_region: region,
             row: crate::launcher::RowTimeSource::default(),

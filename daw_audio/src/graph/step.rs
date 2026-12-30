@@ -356,7 +356,7 @@ impl<'a> RenderCtx<'a> {
             transpose: _,
             master_gain: _,
         } = params;
-        let ModTickPlaneRef { ids, col_of, values, depth_ids, depth_col_of, depths, depth_bases, note_cols, note_params, lead: _, first_sample: _, nodes: mod_nodes } =
+        let ModTickPlaneRef { ids, col_of, values, depth_ids, depth_col_of, depths, depth_bases, note_cols, note_params, lead: _, first_sample: _, wrapped: _, nodes: mod_nodes } =
             mod_plane;
         let FollowerDrive { spans, first_sample: _, col_of_slot, eff, n_cols: _ } = follower_drive;
         let NativeIo { sc_listen: _, scopes, delta: _, input, chord_audition, rings_bypassed: _ } = native_io;

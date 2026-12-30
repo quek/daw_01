@@ -553,7 +553,7 @@ pub struct ProgramCtx<'a> {
 impl<'a> ProgramCtx<'a> {
     /// buffer の頭の絶対秒 (ボイスの起点と同じ軸)。
     pub(super) fn buffer_secs(&self) -> f64 {
-        self.values.first_sample() as f64 / f64::from(self.sample_rate.max(1))
+        self.here(0).note_time().1
     }
 
     /// buffer の `frame` 番目の拍 (buffer の中のテンポは一定)。
@@ -583,6 +583,7 @@ impl<'a> ProgramCtx<'a> {
             playing: self.playing,
             first_sample: self.values.first_sample() as i64,
             beat: self.playhead_beats,
+            wrapped: self.values.wrapped(),
             bpm: self.current_bpm,
             loop_region: self.loop_region,
             row: self.rows.track(),
@@ -1152,7 +1153,8 @@ fn run_plugin(
     // 終わりで測る: 折り返しや seek がこのブロックの途中へ届くなら、その後に鳴り始めるノートの軸に合わせる。
     let last = ctx.frames.saturating_sub(1);
     let (here, now) = (note_time(last), ctx.transport(0, last).note_time());
-    voices.ahead = (now.0 - here.0, now.1 - here.1);
+    let back = ctx.values.wrapped();
+    voices.ahead = (now.0 - here.0 - back.beats, now.1 - here.1 - back.samples as f64 / f64::from(ctx.sample_rate.max(1)));
     let Some((entry, lease, ws)) = usable_plugin(ctx, device_id) else {
         voices.skip(note_path, secs0, notes);
         // 載っているのに依頼できなかった (依頼口がどれも塞がっている)。

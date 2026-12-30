@@ -26,7 +26,7 @@ pub struct Voice {
     pub note_id: u32,
     pub key: u8,
     pub channel: u8,
-    /// note-on の曲位置 (拍 / 絶対秒) = per-note ソースの起点。
+    /// note-on の位置 (拍 / 秒。折返しで戻らない時刻、[`common::mod_plane::Wrapped`]) = per-note ソースの起点。
     pub on_beat: f64,
     pub on_secs: f64,
     /// note-off の絶対秒 (`None` = 押している)。
@@ -68,7 +68,7 @@ pub struct VoiceTable {
     voices: [Voice; MAX_VOICES],
     len: usize,
     next_seq: u64,
-    /// いまのブロックの終わりで、曲の位置がここへ届いている音の所よりどれだけ先か (拍, 秒)。
+    /// いまのブロックの終わりで、曲の位置が、ここへ届いている音の所の (戻らない) 時刻よりどれだけ先か (拍, 秒)。
     pub ahead: (f64, f64),
 }
 

@@ -17,7 +17,7 @@ const SPACING_HZ: f32 = 20.0;
 /// これを下回ったら無音とみなす (-120 dB)。
 const SILENT: f32 = 1e-6;
 
-/// 響板への入力: 低音側の駒・高音側の駒・打鍵の衝撃 (鍵盤の底と枠から響板へ直接伝わる)。
+/// 響板への入力: 低音側の駒・高音側の駒・弾いた・離した瞬間の雑音 (鍵盤の底と枠から響板へ直接伝わる)。
 #[derive(Clone, Copy)]
 pub struct Drive {
     pub bass: [f32; BLOCK],
@@ -155,7 +155,7 @@ impl Body {
             let (bass, treble) = (TAU * dice.roll()).sin_cos();
             let (left, right) = (TAU * dice.roll()).sin_cos();
             (g.bass[lane], g.treble[lane]) = (size * bass, size * treble);
-            // 打鍵の衝撃は木の「コッ」という音: ごく高い揺れ方はあまり動かさない。
+            // 雑音は木を伝わる音: ごく高い揺れ方はあまり動かさない。
             g.knock[lane] = size * (TAU * dice.roll()).sin() / (1.0 + (hz / 3_500.0).powi(2));
             (g.left[lane], g.right[lane]) = (left, right);
         }

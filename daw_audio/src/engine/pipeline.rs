@@ -356,6 +356,7 @@ impl ProjectRt {
         let s = self.pipe.slot(first);
         let (playhead, beat, playing, preroll, jumped, rest) =
             (self.slot_sample(s, s.playhead, s.beat), s.beat, s.playing, s.preroll, s.jumped, s.rest);
+        self.mod_tick.wrapped = s.wrapped;
         self.shared.playhead.store(playhead, Ordering::Release);
         // 戻しはユーザーの seek ではない: 位置の跳びとして検出させず、ランチャーの時計は捨てた分の跳びだけを戻す。
         self.last_known_playhead = playhead;
@@ -741,7 +742,7 @@ impl ProjectRt {
             (s.frames, s.playing, s.playhead, s.preroll, s.opened) = (n, playing, playhead, 0, opened);
             (s.click, s.ends, s.last, s.fade_out, s.fade_in, s.rendered) = (false, false, false, None, fade_in, false);
             (s.due, s.tempo_epoch, s.jumped) = (due, tempo_epoch, self.launcher.jump_mark());
-            (s.rest, s.left, s.input_at) = (rest, room - n, at);
+            (s.rest, s.left, s.input_at, s.wrapped) = (rest, room - n, at, self.mod_tick.wrapped);
             // count-in の次は曲の位置へ跳ぶ。
             s.cut = counting_in && n == to_song;
             s.latency = self.cached_schedule.master_latency_samples;
@@ -951,7 +952,7 @@ impl ProjectRt {
             index: &self.song_index,
             playing: self.playing,
             frames,
-            clock: NoteClock { first_sample: s.playhead, beat: s.beat, bpm, sample_rate },
+            clock: NoteClock { first_sample: s.playhead, beat: s.beat, wrapped: self.mod_tick.wrapped, bpm, sample_rate },
             transpose: 0,
             chord_audition: Some(&self.chord_audition),
             // 生で弾くノートはまだ無い: 描く手が足し、変調には次のブロックから効く。
@@ -1032,7 +1033,7 @@ impl ProjectRt {
                 if let Some((start, _)) = loop_bounds {
                     let tail = end.filter(|_| self.tempo_map.varies());
                     let tail = tail.unwrap_or_else(|| self.tempo_map.samples_to_beat(new_ph, sample_rate));
-                    new_ph = start;
+                    let tail = (tail, std::mem::replace(&mut new_ph, start));
                     self.pipe.slot_mut(seq).cut = true;
                     self.wrap_to(song, start, tail, bpm, sample_rate);
                 } else {

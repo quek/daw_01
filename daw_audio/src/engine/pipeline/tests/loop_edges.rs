@@ -277,10 +277,13 @@ fn 止めたクリックの残りは次の再生で鳴らない() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 曲のループがセルより短くても、折返しでセルのノートを切らず、鳴らし直さない。アレンジのノートは折返しで切れて、頭から鳴る。
+/// 曲のループがセルより短くても、折返しでセルのノートを切らず、鳴らし直さない。ノートから数える変調も、折返しをまたいで続く。
+/// アレンジのノートは折返しで切れて、頭から鳴る。
 #[test]
 fn 曲の折返しでセルのノートは鳴り直さない() {
-    use common::model::{Clip, ClipContent, Device, MidiContent, Note, PluginInstance, RowPlayback, SessionClip, Track};
+    use common::model::{
+        AdsrConfig, Clip, ClipContent, Device, MidiContent, ModSource, ModSourceKind, Note, PluginInstance, RowPlayback, SessionClip, Track,
+    };
     use common::port_config::PortConfig;
     // 1 拍 = 24,000 フレーム。どの端もブロックの切れ目に乗らない。
     const NOTE: usize = 91_200;
@@ -298,6 +301,10 @@ fn 曲の折返しでセルのノートは鳴り直さない() {
     let scene_id = song.push_scene();
     let clip = Clip { id: 77, length_beats: 4.0, content_id, ..Clip::default() };
     song.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+    let adsr = AdsrConfig { attack_ms: 300.0, decay_ms: 10.0, sustain: 1.0, release_ms: 10.0 };
+    song.mod_sources.push(ModSource { id: 1, owner_track_id: 1, color: [0.0; 3], kind: ModSourceKind::Adsr(adsr), enabled: true });
+    let target = AutomationTarget::PluginParam { device_id: 9100, param_id: 1, legacy_device_index: None };
+    song.tracks[0].mod_routings = vec![ModRouting { id: 1, target, source_id: 1, depth: 0.8, polarity: Polarity::Unipolar, enabled: true }];
     song.enforce_edit_invariants();
 
     for cell in [true, false] {
@@ -307,7 +314,11 @@ fn 曲の折返しでセルのノートは鳴り直さない() {
         p.run(4);
         set_loop(&mut p, 0.0, LOOP as f64 / 24_000.0);
         // 偽の楽器は、ノートの頭で +1、終わりで -0.5 の 1 サンプルを出す。
-        let out = p.listen(4 * LAP / N);
+        let (mut out, mut track) = (Vec::new(), Vec::new());
+        for _ in 0..4 * LAP / N {
+            out.extend(p.listen(1));
+            track.push((out.len(), p.project().mod_tick.publish_plane().as_ref().scalar(1)));
+        }
         let edges: Vec<(usize, bool)> = out.iter().enumerate().filter(|(_, x)| x.0.abs() > 1e-3).map(|(k, x)| (k, x.0 > 0.0)).collect();
         let first = edges.first().expect("鳴る").0;
         let got: Vec<_> = edges.iter().map(|&(k, on)| (k - first, on)).collect();
@@ -319,6 +330,20 @@ fn 曲の折返しでセルのノートは鳴り直さない() {
         };
         let want: Vec<_> = want.into_iter().filter(|x| first + x.0 < out.len()).collect();
         assert_eq!(got, want, "セル: {cell}");
+        if !cell {
+            continue;
+        }
+        // 立ち上がり (300ms) の後、離すまで、ノートごとの値もトラックの値も上がりきったまま。
+        let held = |at: usize| at.checked_sub(first).is_some_and(|at| (15_000..NOTE - 2 * N).contains(&(at % LAP)));
+        let mut at = 0;
+        for s in host.seen(9100).iter().skip_while(|s| !s.playing) {
+            if held(first + at) {
+                assert!(s.note_mod.is_none_or(|v| (v - 0.8).abs() < 1e-3), "ノートごと {at}: {:?}", s.note_mod);
+            }
+            at += s.frames as usize;
+        }
+        let track: Vec<_> = track.iter().filter(|x| held(x.0 - N)).collect();
+        assert!(track.len() > 1_000 && track.iter().all(|x| x.1 > 0.999), "トラック {:?}", track.iter().find(|x| x.1 <= 0.999));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
