@@ -45,6 +45,7 @@ pub mod modulators;
 pub mod note_value;
 pub mod onset;
 pub mod lipsync;
+pub mod piano;
 pub mod plugin_db;
 pub mod plugin_format;
 pub mod plugin_metadata;

@@ -19,11 +19,15 @@
 //! 2. Register it in `common::plugin_db::builtin_descriptors` with a unique
 //!    `builtin://...` URI as `id`.
 //! 3. Add a constructor branch to [`load_builtin`].
+//! 4. If it has params, add its table to `PluginInstance::builtin_param_table` (Song owns the values of every
+//!    builtin, and refuses to write a param that is not in the table), and its units to `AppData::value_display`.
+//!
+//! A plain instrument (no state, no embedded GUI) gets step 1 from [`synth::BuiltinSynth`].
 
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use common::plugin_db::{BUILTIN_ID_FM4, BUILTIN_ID_SILENCE, BUILTIN_ID_VOICEVOX};
+use common::plugin_db::{BUILTIN_ID_FM4, BUILTIN_ID_PIANO, BUILTIN_ID_SILENCE, BUILTIN_ID_VOICEVOX};
 use common::protocol::{RenderMode, TailLength};
 
 use crate::plugin_instance::{
@@ -31,6 +35,9 @@ use crate::plugin_instance::{
 };
 
 mod fm4;
+mod piano;
+mod simd;
+mod synth;
 mod voicevox;
 #[cfg(test)]
 mod voicevox_fake_engine;
@@ -56,7 +63,8 @@ pub fn load_builtin(
     }
     match uri {
         BUILTIN_ID_SILENCE => Ok(Box::new(Silence::new()) as Box<dyn LoadedPlugin>),
-        BUILTIN_ID_FM4 => Ok(Box::new(fm4::Fm4::new(callbacks.fm4_view)) as Box<dyn LoadedPlugin>),
+        BUILTIN_ID_FM4 => Ok(Box::new(fm4::new(callbacks.fm4_view)) as Box<dyn LoadedPlugin>),
+        BUILTIN_ID_PIANO => Ok(Box::new(piano::new()) as Box<dyn LoadedPlugin>),
         BUILTIN_ID_VOICEVOX => Ok(Box::new(VoicevoxBuiltin::new(
             callbacks.on_vocal_synth_status.clone(),
         )) as Box<dyn LoadedPlugin>),
@@ -289,6 +297,16 @@ mod tests {
     fn load_silence_succeeds() {
         let p = load_builtin(BUILTIN_ID_SILENCE, HostCallbacks::noop()).unwrap();
         assert_eq!(p.id(), BUILTIN_ID_SILENCE);
+    }
+
+    /// Song が値を持つ param の表と、音を出す側の表は同じもの (片方の登録を忘れると、つまみを動かしても黙って効かない)。
+    #[test]
+    fn every_builtin_has_its_params_in_the_song_table() {
+        for entry in common::plugin_db::builtin_descriptors().iter().filter(|e| e.id.starts_with(BUILTIN_URI_PREFIX)) {
+            let host = load_builtin(&entry.id, HostCallbacks::noop()).unwrap().enumerate_params();
+            let device = common::model::PluginInstance::new(entry.id.clone(), entry.format);
+            assert_eq!(host, device.builtin_param_table().unwrap_or_default(), "{}", entry.id);
+        }
     }
 
     #[test]

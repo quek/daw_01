@@ -70,8 +70,7 @@ impl AppData {
     pub fn plugin_param_infos(&self, device_id: u64) -> &[PluginParamInfo] {
         match self.cur.pipc.plugin_params.get(&device_id) {
             Some(infos) => infos,
-            None if self.is_fm4(device_id) => common::fm4::param_table(),
-            None => &[],
+            None => self.plugin_node(device_id).and_then(|(p, _)| p.builtin_param_table()).unwrap_or(&[]),
         }
     }
 
@@ -340,9 +339,11 @@ mod tests {
     /// 挿した直後の自動オープン: 窓の無い内蔵シンセは host へ窓を頼まず Par を開く。窓のある plugin は今までどおり。
     #[test]
     fn auto_open_shows_the_panel_only_for_plugins_without_a_window() {
-        for (id, format, has_window) in
-            [(common::plugin_db::BUILTIN_ID_FM4, PluginFormat::Builtin, false), ("com.example.synth", PluginFormat::Clap, true)]
-        {
+        for (id, format, has_window) in [
+            (common::plugin_db::BUILTIN_ID_FM4, PluginFormat::Builtin, false),
+            (common::plugin_db::BUILTIN_ID_PIANO, PluginFormat::Builtin, false),
+            ("com.example.synth", PluginFormat::Clap, true),
+        ] {
             let mut app = crate::test_support::headless_app();
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             app.ipc.plugin_tx = Some(tx);
@@ -360,6 +361,27 @@ mod tests {
             assert_eq!(asked, has_window, "{id}");
             assert_eq!(app.cur.view.look.open_rack_panels.contains(&RackPanelKey::Device(device_id)), !has_window, "{id}");
         }
+    }
+
+    /// 内蔵のピアノの値は、host の返事を待たずに既定値と単位で出る。
+    #[test]
+    fn the_piano_shows_its_values_with_units() {
+        let mut app = crate::test_support::headless_app();
+        let track = app.cur.song_doc.song().tracks[0].id;
+        let mut device_id = 0;
+        app.edit_song(|song| {
+            let mut inst = PluginInstance::new(common::plugin_db::BUILTIN_ID_PIANO.into(), PluginFormat::Builtin);
+            inst.id = song.alloc_device_id();
+            device_id = inst.id;
+            song.insert_device(ChainRef::Track(track), 0, Device::Plugin(inst));
+        });
+        let panel = app.plugin_params_panel(device_id).expect("Par");
+        assert_eq!(panel.params.len(), common::piano::PARAMS);
+        let shown = |param_id: u32| {
+            let target = common::model::AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
+            app.value_text(&target, panel.params[param_id as usize].value_real, crate::state::param_texts::TextSite::Base)
+        };
+        assert_eq!([shown(common::piano::UNISON), shown(common::piano::HARDNESS)], ["0.8 c", "50.0"]);
     }
 
     /// Ctrl+Shift+W: 内蔵シンセの画面はその場で消え、エディタの絵は host が閉じた後に消える。カメラ OFF で戻る見方にも残らない。

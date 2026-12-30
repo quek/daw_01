@@ -6,7 +6,7 @@
 
 use common::fm4::{CUTOFF_MIN_HZ, CUTOFF_OCTAVES, CUTOFF_RATE_LIMIT, FILTER_FLAT_24, FILTER_MIX, filter_damping};
 
-use super::simd::{F8, LANES, approach, exp2, sin_turns};
+use crate::builtin::simd::{F8, LANES, approach, exp2, sin_turns};
 
 /// 種類と傾き (全ボイス共通)。
 #[derive(Clone, Copy, PartialEq, Eq, Default)]

@@ -388,6 +388,8 @@ pub const BUILTIN_ID_SILENCE: &str = "builtin://daw_01.silence";
 pub const BUILTIN_ID_VOICEVOX: &str = "builtin://daw_01.voicevox";
 /// 4 オペレーター FM シンセ (パラメーター表は [`crate::fm4`])。
 pub const BUILTIN_ID_FM4: &str = "builtin://daw_01.fm4";
+/// 物理モデルのピアノ (パラメーター表は [`crate::piano`])。
+pub const BUILTIN_ID_PIANO: &str = "builtin://daw_01.piano";
 /// r.md #110: プラグインピッカーに並ぶ「Parallel」 (並列 chain の container) の id。
 /// plugin ではない (host に load しない、 `PluginDatabase` にも載らない) — picker が
 /// この id を選んだら `Device::Parallel` を挿す。
@@ -424,73 +426,30 @@ pub fn is_subtitle(format: PluginFormat, plugin_id: &str) -> bool {
 /// receives them.
 pub fn builtin_descriptors() -> Vec<PluginEntry> {
     let version = env!("CARGO_PKG_VERSION");
-    let instrument_features = vec![
-        "instrument".to_string(),
-        "synthesizer".to_string(),
-    ];
+    // 純粋音源: note を受けて audio を出す。audio を加工しない (= audio 入力なし) ので instrument 扱い。
+    // features は CLAP の分類に合わせる (picker の絞り込みが使う)。
+    let instrument = |id: &str, name: &str, features: &[&str]| PluginEntry {
+        id: id.to_string(),
+        format: PluginFormat::Builtin,
+        name: name.to_string(),
+        vendor: "daw_01".to_string(),
+        version: version.to_string(),
+        features: ["instrument", "synthesizer"].iter().chain(features).map(ToString::to_string).collect(),
+        path: PathBuf::from(id),
+        descriptor_index: 0,
+        has_note_input: true,
+        has_note_output: false,
+        has_audio_output: true,
+        has_audio_input: false,
+        has_video_input: false,
+        has_video_output: false,
+        has_embedded_gui: false,
+    };
     let mut entries = vec![
-        PluginEntry {
-            id: BUILTIN_ID_SILENCE.to_string(),
-            format: PluginFormat::Builtin,
-            name: "Silence (builtin)".to_string(),
-            vendor: "daw_01".to_string(),
-            version: version.to_string(),
-            // Mirror CLAP feature taxonomy so pickers that filter by
-            // category route this to the instrument list.
-            features: instrument_features.clone(),
-            path: PathBuf::from(BUILTIN_ID_SILENCE),
-            descriptor_index: 0,
-            // 純粋音源: note を受け、 audio を出す。 note 出力は持たない。
-            // audio を加工しない (= audio 入力なし) ので instrument 扱い。
-            has_note_input: true,
-            has_note_output: false,
-            has_audio_output: true,
-            has_audio_input: false,
-            has_video_input: false,
-            has_video_output: false,
-            has_embedded_gui: false,
-        },
-        PluginEntry {
-            id: BUILTIN_ID_VOICEVOX.to_string(),
-            format: PluginFormat::Builtin,
-            name: "VOICEVOX (builtin)".to_string(),
-            vendor: "daw_01".to_string(),
-            version: version.to_string(),
-            features: {
-                let mut f = instrument_features.clone();
-                f.push("vocal".to_string());
-                f
-            },
-            path: PathBuf::from(BUILTIN_ID_VOICEVOX),
-            descriptor_index: 0,
-            // 純粋音源 (歌唱合成): note を受け、 audio を出す。
-            // audio を加工しない (= audio 入力なし) ので instrument 扱い。
-            has_note_input: true,
-            has_note_output: false,
-            has_audio_output: true,
-            has_audio_input: false,
-            has_video_input: false,
-            has_video_output: false,
-            has_embedded_gui: false,
-        },
-        PluginEntry {
-            id: BUILTIN_ID_FM4.to_string(),
-            format: PluginFormat::Builtin,
-            name: "FM4 (builtin)".to_string(),
-            vendor: "daw_01".to_string(),
-            version: version.to_string(),
-            features: instrument_features,
-            path: PathBuf::from(BUILTIN_ID_FM4),
-            descriptor_index: 0,
-            // 純粋音源: note を受け、 audio を出す。
-            has_note_input: true,
-            has_note_output: false,
-            has_audio_output: true,
-            has_audio_input: false,
-            has_video_input: false,
-            has_video_output: false,
-            has_embedded_gui: false,
-        },
+        instrument(BUILTIN_ID_SILENCE, "Silence (builtin)", &[]),
+        instrument(BUILTIN_ID_VOICEVOX, "VOICEVOX (builtin)", &["vocal"]),
+        instrument(BUILTIN_ID_FM4, "FM4 (builtin)", &[]),
+        instrument(BUILTIN_ID_PIANO, "Piano (builtin)", &[]),
         // (talk) 字幕(テキスト表示)デバイス。video overlay marker。挿さっている
         // トラックの `ClipContent::Text` だけが画面に出る (`text_compose` が gate)。
         // video in/out を立てて audio engine / plugin host から skip させる。
