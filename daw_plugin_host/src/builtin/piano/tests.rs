@@ -187,3 +187,19 @@ fn the_two_sides_are_different_waves() {
     assert!((-0.2..0.65).contains(&middle), "左右の相関の中央値 {middle:.2}");
     assert!(correlation(60, 0.0) > 0.9999);
 }
+
+/// 離すと、ダンパーと鍵が戻る低い音がする (実物の録音では、中くらいの強さの音より 25〜35 dB 小さい)。`Noise` 0 で消える。
+#[test]
+fn letting_go_of_a_key_makes_a_soft_low_thump() {
+    let play = |noise: f64| {
+        let notes = [on(0, 1, 60, 0.6), off(48_000, 1, 60)];
+        let [l, _] = render(&mut Synth::new(), 72_000, 512, &notes, &[(param::NOISE, noise)]);
+        l
+    };
+    let (with, without) = (play(50.0), play(0.0));
+    let thump: Vec<f32> = with[48_000..].iter().zip(&without[48_000..]).map(|(a, b)| a - b).collect();
+    let below = 20.0 * (peak(&thump) / peak(&with)).log10();
+    assert!((-38.0..-20.0).contains(&below), "離鍵の音 {below:.1} dB");
+    let highs: Vec<f32> = thump.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(rms_db(&highs) < rms_db(&thump) - 25.0, "高い成分が多い");
+}

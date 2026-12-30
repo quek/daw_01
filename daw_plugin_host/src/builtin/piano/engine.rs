@@ -12,6 +12,7 @@ use common::protocol::PluginParamInfo;
 
 use super::body::{Body, Drive};
 use super::keys::{self, HIGHEST, KeySpec, LOWEST};
+use super::noise::{self, Burst};
 use super::string::{BLOCK, KeyStrings, Strike};
 use crate::plugin_instance::{NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent};
 
@@ -27,6 +28,8 @@ const OUTPUT: f32 = 0.04;
 const SILENT_FORCE: f32 = 3e-4;
 /// 打鍵の衝撃の長さ [秒]。弦の音が短く細い高音ほど目立ち、音の硬さになる。
 const KNOCK_SECS: f32 = 0.000_4;
+/// 離したときの雑音の大きさ (弾いた速さ 1 m/s あたり)。
+const RELEASE_NOISE: f32 = 1.0;
 /// 奪った鍵を消す減衰 [1/s] (約 5 ms)。
 const KILL: f32 = 1_400.0;
 /// 音量などの平滑化の時定数 [秒]。
@@ -53,11 +56,15 @@ struct Voice {
     /// 打鍵の衝撃の大きさと、打ってからの長さ [frame]。
     knock: f32,
     age: u32,
+    /// 弾いた強さ [m/s] (離したときの音も、強く弾いた鍵ほど大きい)。
+    speed: f32,
+    /// 弾いた瞬間と、離したときの雑音。
+    noises: [Burst; 2],
 }
 
 impl Voice {
     fn new() -> Self {
-        Self { stage: Stage::Free, note_id: 0, key: 0, seq: 0, to_bass: 0.0, to_treble: 0.0, strings: KeyStrings::new(), knock: 0.0, age: 0 }
+        Self { stage: Stage::Free, note_id: 0, key: 0, seq: 0, to_bass: 0.0, to_treble: 0.0, strings: KeyStrings::new(), knock: 0.0, age: 0, speed: 0.0, noises: [Burst::default(); 2] }
     }
 
     /// host から見て鳴っているノートか。
@@ -227,12 +234,14 @@ impl Synth {
             unison: self.value(param::UNISON),
             tune: (self.value(param::TUNE) / 1200.0).exp2(),
         };
+        let noisy = self.noise_gain();
         let place = (f32::from(key.clamp(LOWEST, HIGHEST) - LOWEST) / f32::from(HIGHEST - LOWEST)) * 0.6 + 0.2;
         let v = &mut self.voices[slot];
         let gain = spec.gain * OUTPUT;
         (v.to_bass, v.to_treble) = ((1.0 - place).sqrt() * gain, place.sqrt() * gain);
         (v.stage, v.note_id, v.key, v.seq) = (Stage::Held, note_id, key, self.next_seq);
-        (v.knock, v.age) = (spec.knock * strike.speed, 0);
+        (v.knock, v.age, v.speed) = (spec.knock * strike.speed, 0, strike.speed);
+        v.noises[0] = Burst::start(&noise::strike(key), spec.noise * strike.speed * noisy, note_id.wrapping_mul(256) + u32::from(key), self.sample_rate);
         v.strings.strike(key, &spec, &strike, self.sample_rate);
         self.next_seq += 1;
         self.body_rings = true;
@@ -266,11 +275,19 @@ impl Synth {
     fn note_off(&mut self, note_id: u32, key: u8) {
         let length = ((self.value(param::RELEASE) - 50.0) / 50.0 * 3.0).exp2();
         let damper = self.spec(key).damper;
+        // ダンパーの無い鍵は、鍵の戻る音だけ。
+        let size = RELEASE_NOISE * self.noise_gain() * if damper > 0.0 { 1.0 } else { 0.5 };
         let held = self.voices.iter_mut().find(|v| v.stage == Stage::Held && v.note_id == note_id && v.key == key);
         if let Some(v) = held {
             v.stage = Stage::Released;
             v.strings.damp(damper / length);
+            v.noises[1] = Burst::start(&noise::RELEASE, size * v.speed, !(note_id.wrapping_mul(256) + u32::from(key)), self.sample_rate);
         }
+    }
+
+    /// `Noise` の倍率 (50 で 1 倍、100 で +12 dB)。
+    fn noise_gain(&self) -> f32 {
+        (self.value(param::NOISE) * 0.02).powi(2)
     }
 
     fn push_end(&mut self, i: usize, pos: usize) {
@@ -324,7 +341,8 @@ impl Synth {
             if self.voices[i].stage == Stage::Free {
                 continue;
             }
-            if self.voices[i].strings.settle(SILENT_FORCE) > SILENT_FORCE {
+            let noisy = self.voices[i].noises.iter().any(|b| !b.is_over());
+            if self.voices[i].strings.settle(SILENT_FORCE) > SILENT_FORCE || noisy {
                 sounding = true;
                 continue;
             }
@@ -347,6 +365,9 @@ impl Synth {
         for v in self.voices.iter_mut().filter(|v| v.stage != Stage::Free) {
             let mut force = [0.0; BLOCK];
             v.strings.render(&mut force[..n]);
+            for b in &mut v.noises {
+                b.render(&mut drive.knock[..n]);
+            }
             for k in &mut drive.knock[..n] {
                 if v.age as f32 >= knock_len {
                     break;

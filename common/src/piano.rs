@@ -22,9 +22,11 @@ pub const BODY: u32 = 6;
 pub const WIDTH: u32 = 7;
 /// 全体の高さ [cent]。
 pub const TUNE: u32 = 8;
+/// 鍵とアクションの雑音 (50 = 基準、0 = 無し)。
+pub const NOISE: u32 = 9;
 
 /// パラメーター総数 (id は `0..PARAMS` の連番)。
-pub const PARAMS: usize = 9;
+pub const PARAMS: usize = 10;
 
 /// (名前, 最小, 最大, 既定値, 単位)。添字 = id。
 const TABLE: [(&str, f64, f64, f64, &str); PARAMS] = [
@@ -37,6 +39,7 @@ const TABLE: [(&str, f64, f64, f64, &str); PARAMS] = [
     ("Body", 0.0, 100.0, 50.0, "%"),
     ("Width", 0.0, 100.0, 50.0, ""),
     ("Tune", -100.0, 100.0, 0.0, "c"),
+    ("Noise", 0.0, 100.0, 50.0, ""),
 ];
 
 /// 値の単位 (画面の表示)。
