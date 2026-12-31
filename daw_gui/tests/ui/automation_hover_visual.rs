@@ -709,3 +709,31 @@ fn check_single_stroke(theme_id: &str, select_clip: bool, do_drag: bool) {
         }
     }
 }
+
+/// 曲の頭の、値域の上端の点が、レーンの上と左隣の帯に隠れず丸ごと見える。
+#[test]
+fn the_dot_at_the_song_start_is_not_cut() {
+    let Some(mut renderer) = gpu::open(W, H) else { return };
+    let (mut app, _rx) = build_app();
+    add_automation_lane(&mut app);
+    app.edit_song(|song| {
+        if let Some(ClipContent::Automation(c)) = song.clip_contents.get_mut(&CONTENT_ID) {
+            c.points[0].value = at_height(1.0);
+        }
+    });
+    let scene = drive_root(&mut UiHost::no_redraw(), &mut app, PointerFrame::default());
+    let start = automation_curve_batch(&scene).segments[0].a;
+    let px = renderer.render_to_rgba(&scene).expect("offscreen render");
+    let at = |dx: f32| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let i = ((start[1] as u32 * W + (start[0] + dx) as u32) * 4) as usize;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    assert_eq!(at(-2.0), at(0.0), "点の左半分が塗られていない");
+    let is_dot = |r: &&daw_ui_renderer::RectCommand| {
+        r.rect.w < 20.0 && (r.rect.x + r.rect.w * 0.5 - start[0]).abs() < 0.01 && (r.rect.y + r.rect.h * 0.5 - start[1]).abs() < 0.01
+    };
+    let dot = scene.iter_rects().find(is_dot).expect("点");
+    let lane = dot.clip_rect.expect("レーンの端で切る");
+    assert!(dot.rect.y >= lane.y, "点の上がレーンの外: {:?} / {lane:?}", dot.rect);
+}

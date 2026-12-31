@@ -202,12 +202,15 @@ impl<'a> LaneBody<'a> {
     pub(super) fn plot_from(&self, start: f64) -> LinePlot {
         let band = self.span_rect(start, 0.0);
         let px_per_beat = self.px_per_beat();
+        // 上端 / 下端の値の点の丸が、レーンの端で欠けないように空ける。
+        let radius = self.style.automation_point_radius_selected_px + 1.0;
+        let inset = (radius - self.style.automation_clip_v_pad_px).clamp(0.0, band.h * 0.25);
         LinePlot {
             range: self.lane.range,
             x0: f64::from(self.rect.x) + (start - self.view.start_beat) * px_per_beat,
             px_per_beat,
-            top: band.y,
-            h: band.h,
+            top: band.y + inset,
+            h: band.h - inset * 2.0,
         }
     }
 

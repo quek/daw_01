@@ -973,3 +973,23 @@ fn アレンジのクリップは曲の拍で再生位置を出し_セルは鳴�
     assert_eq!(app.automation_editor_playhead_beat(ARR), Some(18.0));
     assert_eq!(app.automation_editor_playhead_beat(CELL), None);
 }
+
+/// 表示と値域の四隅にある点も、丸が欠けない。
+#[test]
+fn 端の点の丸が切れない() {
+    let corners = [(0.0, 1.0), (0.0, 0.0), (CLIP_LEN, 0.0), (CLIP_LEN, 1.0)];
+    let points = corners.iter().zip(1..).map(|(&(beat, h), id)| point(id, beat, at_height(h), AutomationCurve::Linear));
+    let (mut app, _rx) = app_with_cell(points.collect());
+    app.handle_event(AppEvent::SelectAutomationPoints(vec![key(3)]));
+    let scene = drive(&mut UiHost::no_redraw(), &mut app, PointerFrame::default());
+    for (beat, h) in corners {
+        let (x, y) = at(beat, h);
+        let is_dot = |r: &&daw_ui_renderer::RectCommand| {
+            let c = (r.rect.x + r.rect.w * 0.5, r.rect.y + r.rect.h * 0.5);
+            r.rect.w < 20.0 && (c.0 - x).abs() < 0.01 && (c.1 - y).abs() < 0.01
+        };
+        let dot = scene.iter_rects().find(is_dot).unwrap_or_else(|| panic!("({beat}, {h}) の点"));
+        let shown = dot.clip_rect.map_or(dot.rect, |c| c.intersect(dot.rect));
+        assert_eq!(shown, dot.rect, "({beat}, {h})");
+    }
+}

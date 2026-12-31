@@ -31,6 +31,8 @@ use crate::widgets::arrangement::ArrangementStyle;
 
 /// 値域の上下の余白。上端 / 下端の点の丸が切れず、掴める。
 const PLOT_V_PAD: f32 = 10.0;
+/// 表示の左右の端の余白 (ruler の外)。端の拍の点の丸が切れない。
+const PLOT_H_PAD: f32 = 6.0;
 /// 点の右クリックメニューの id。点ごとに開かず 1 枚にする (当たりが重なる点で同時に開かない)。
 pub const POINT_MENU_ID: &str = "automation_editor_point_menu";
 
@@ -40,7 +42,7 @@ pub struct EditorLayout {
     pub ruler: Rect,
     /// ドラッグ / ダブルクリックを受ける領域。
     pub body: Rect,
-    /// 値域 (上端 = norm 1、下端 = norm 0)。`body` の内側。
+    /// 値域 (上端 = norm 1、下端 = norm 0) と、表示の拍の範囲 (ruler と同じ幅)。`body` の内側。
     pub plot: Rect,
 }
 
@@ -49,14 +51,20 @@ impl EditorLayout {
     pub fn new(area: Rect) -> Self {
         let w = (area.w - PAD * 2.0).max(0.0);
         let body_y = area.y + HEADER_H + RULER_H;
-        let body = Rect { x: area.x + PAD, y: body_y, w, h: (area.h - HEADER_H - RULER_H - PAD).max(0.0) };
+        let body = Rect {
+            x: area.x + PAD - PLOT_H_PAD,
+            y: body_y,
+            w: w + PLOT_H_PAD * 2.0,
+            h: (area.h - HEADER_H - RULER_H - PAD).max(0.0),
+        };
+        let ruler = Rect { x: area.x + PAD, y: area.y + HEADER_H, w, h: RULER_H };
         Self {
-            ruler: Rect { x: area.x + PAD, y: area.y + HEADER_H, w, h: RULER_H },
+            ruler,
             body,
             plot: Rect {
-                x: body.x,
+                x: ruler.x,
                 y: body.y + PLOT_V_PAD,
-                w: body.w,
+                w: ruler.w,
                 h: (body.h - PLOT_V_PAD * 2.0).max(2.0),
             },
         }
@@ -118,9 +126,10 @@ impl Frame<'_> {
         self.plot.segment_at(self.key, &self.points, (0.0, self.clip_len), pos, &self.style)
     }
 
-    /// 線のうち見えている拍の範囲。
+    /// 線のうち見えている拍の範囲 (左右の余白まで)。
     fn window(&self) -> (f64, f64) {
-        (self.view_start.max(0.0), (self.view_start + self.view_len).min(self.clip_len))
+        let body = self.layout.body;
+        (self.plot.beat(body.x).max(0.0), self.plot.beat(body.x + body.w).min(self.clip_len))
     }
 
     fn point_rect(&self, p: &AutomationPoint, radius: f32) -> Rect {
@@ -151,7 +160,7 @@ fn build_frame<'a>(app: &'a AppData, key: AutomationClipKey, area: Rect) -> Opti
         is_cell: app.automation_editor_is_cell(key),
         view_start,
         view_len,
-        min_view_len: app.clip_editor_min_view_len(layout.body.w),
+        min_view_len: app.clip_editor_min_view_len(layout.plot.w),
         target: &lane.target,
         default_value: lane.default_value,
         plot: LinePlot {
@@ -367,11 +376,11 @@ fn wheel(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     if ui.has_open_popups() {
         return;
     }
-    let body = fr.layout.body;
-    let (sx, sy) = ui.take_scroll_in_rect(body);
+    let (sx, sy) = ui.take_scroll_in_rect(fr.layout.body);
     if sx.abs() <= 0.001 && sy.abs() <= 0.001 {
         return;
     }
+    let plot = fr.layout.plot;
     let pointer = ui.pointer();
     let m = pointer.modifiers;
     let key = fr.key;
@@ -380,7 +389,7 @@ fn wheel(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     let (new_start, new_len) = if m.ctrl {
         let frac = pointer
             .pos
-            .map_or(0.5, |(px, _)| f64::from(((px - body.x) / body.w.max(1.0)).clamp(0.0, 1.0)));
+            .map_or(0.5, |(px, _)| f64::from(((px - plot.x) / plot.w.max(1.0)).clamp(0.0, 1.0)));
         crate::view::clip_ruler::wheel_zoom(start, len, total, sy, frac, fr.min_view_len)
     } else if m.alt {
         return;
@@ -405,7 +414,8 @@ fn draw_value_scale(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     const FONT: f32 = 10.0;
     const H: f32 = FONT * 1.2;
     const GAP: f32 = 2.0;
-    let body = fr.layout.body;
+    // 縦は面の端、横は拍の範囲の端に寄せる。
+    let body = Rect { x: fr.layout.plot.x, w: fr.layout.plot.w, ..fr.layout.body };
     if body.h < (H + GAP) * 3.0 {
         return;
     }
@@ -495,7 +505,9 @@ fn push_points(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, points: 
 fn draw_body(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, session: Option<&Session>) {
     let body = fr.layout.body;
     let p = &app.theme.core;
-    clip_ruler::draw_grid(app, ui, "automation_editor", body, fr.ruler_view(), fr.snap, &fr.style);
+    ui.panel("automation_editor_body", body, fr.style.automation_lane_bg, 0.0);
+    let grid = Rect { x: fr.layout.plot.x, w: fr.layout.plot.w, ..body };
+    clip_ruler::draw_grid(app, ui, "automation_editor", grid, fr.ruler_view(), fr.snap, &fr.style);
     draw_value_scale(app, ui, fr);
     // レーンの既定値 (クリップの外 / セルが鳴っていないときの値)。
     let default_y = fr.plot.y(fr.default_value);
@@ -593,9 +605,9 @@ fn point_menu(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
 /// この面が出す数値入力の点の画面位置。ビューの外へ出たら `None` (入力を取り消す)。
 fn editing_point_rect(fr: &Frame<'_>, edit_key: AutomationPointKey) -> Option<Rect> {
     let p = fr.points.iter().find(|p| fr.point_key(p) == edit_key)?;
-    let body = fr.layout.body;
+    let shown = fr.layout.plot;
     let x = fr.plot.x(p.time_beat);
-    (x >= body.x && x <= body.x + body.w)
+    (x >= shown.x && x <= shown.x + shown.w)
         .then(|| fr.point_rect(p, fr.style.automation_point_radius_px))
 }
 
@@ -659,7 +671,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         .cur.peph
         .editing_automation_point
         .filter(|k| app.automation_editor_owns_point(*k));
-    if fr.layout.body.w <= 0.0 || fr.layout.body.h <= 0.0 {
+    if fr.layout.plot.w <= 0.0 || fr.layout.body.h <= 0.0 {
         // 本体が描けないなら入力欄も出せない。開いたままにせず取り消す。
         if let Some(edit_key) = editing {
             automation_value_input::draw_value_input(app, ui, edit_key, None, area.y);

@@ -1128,7 +1128,7 @@ pub(super) fn draw_automation_lane<M: ?Sized + 'static>(
     }
     for c in body.clips().filter(|c| !edited.iter().any(|e| e.key == body.clip_key(c))) {
         body.draw_line(hctx, c);
-        body.draw_points(hctx, c);
+        body.draw_points(hctx, c, body_rect);
     }
 }
 

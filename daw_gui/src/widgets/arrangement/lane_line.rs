@@ -56,11 +56,12 @@ impl LaneBody<'_> {
         &self,
         hctx: &mut HeavyCtx<'_, '_, M>,
         clip: &ArrangementAutomationClip,
+        clip_rect: Rect,
     ) {
         let ink = hctx.palette().ink_for(self.clip_bg(clip));
         // 縁は逆の極性にして、線から浮いた点に見せる。
         let look = (self.style.automation_point_radius_px, ink, hctx.palette().ink_for(ink));
-        self.draw_dots(hctx, clip, look, 1.0, |_| true);
+        self.draw_dots(hctx, clip, look, 1.0, clip_rect, |_| true);
     }
 
     fn draw_selected_points<M: ?Sized + 'static>(
@@ -68,26 +69,29 @@ impl LaneBody<'_> {
         hctx: &mut HeavyCtx<'_, '_, M>,
         clip: &ArrangementAutomationClip,
         selected: &HashSet<AutomationPointKey>,
+        clip_rect: Rect,
     ) {
         let key = self.clip_key(clip);
         let (fill, border) = automation_point_selected_colors(hctx.palette(), self.style);
         let look = (self.style.automation_point_radius_selected_px, fill, border);
-        self.draw_dots(hctx, clip, look, 1.5, |p| selected.contains(&AutomationPointKey { clip: key, point: p.id }));
+        self.draw_dots(hctx, clip, look, 1.5, clip_rect, |p| selected.contains(&AutomationPointKey { clip: key, point: p.id }));
     }
 
-    /// 窓の中の点のうち `include` が選ぶものを、丸で描く。クリップの端の点も欠けないように、切るのはレーンの端だけ。
+    /// 窓の中の点のうち `include` が選ぶものを、丸で描く。クリップの端の点も欠けないように、`clip_rect` はレーンの端。
+    /// 左端からはみ出す分は、隣の帯の後に [`draw_start_dots`] が描く。
     fn draw_dots<M: ?Sized + 'static>(
         &self,
         hctx: &mut HeavyCtx<'_, '_, M>,
         clip: &ArrangementAutomationClip,
         (r, fill, border): (f32, Color, Color),
         border_width: f32,
+        clip_rect: Rect,
         include: impl Fn(&AutomationPoint) -> bool,
     ) {
         let plot = self.plot(clip);
         for p in clip.shown_points().filter(|p| include(p)) {
             let (x, y) = plot.at(p);
-            if x + r < self.rect.x || x - r > self.rect.x + self.rect.w {
+            if x + r < clip_rect.x || x - r > clip_rect.x + clip_rect.w {
                 continue;
             }
             hctx.push_rect(RectCommand {
@@ -96,7 +100,7 @@ impl LaneBody<'_> {
                 border,
                 border_width,
                 radius: [r; 4],
-                clip_rect: Some(self.rect),
+                clip_rect: Some(clip_rect),
             });
         }
     }
@@ -181,9 +185,29 @@ pub(super) fn draw_overlays(
             }
             // 線を描き直した上に、点を戻す。
             if edit.is_some() || accent.is_some() {
-                body.draw_points(hctx, clip);
+                body.draw_points(hctx, clip, body.rect);
             }
-            body.draw_selected_points(hctx, clip, selected);
+            body.draw_selected_points(hctx, clip, selected, body.rect);
         }
     }
+}
+
+/// レーンの左端にかかる点の、はみ出した分。曲の頭の点は、それより左へスクロールして全体を見ることができない。
+/// 左隣の帯が塗った後に呼ぶ。
+pub(super) fn draw_start_dots(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, edited: &[EditedClip]) {
+    let r = f.style.automation_point_radius_selected_px;
+    let selected: HashSet<AutomationPointKey> = f.selected_automation_points.iter().copied().collect();
+    ui.heavy(("arrangement_start_dots", &f.id), |hctx| {
+        hctx.with_clip_rect(Rect { x: f.lanes.x - r, w: r, ..f.lanes }, |hctx| {
+            for body in LaneLayout::of(f).on_screen() {
+                let strip = Rect { x: body.rect.x - r, w: r, ..body.rect };
+                for clip in body.clips() {
+                    let key = body.clip_key(clip);
+                    let clip = edited.iter().find(|e| e.key == key).map_or(clip, |e| &e.clip);
+                    body.draw_points(hctx, clip, strip);
+                    body.draw_selected_points(hctx, clip, &selected, strip);
+                }
+            }
+        });
+    });
 }

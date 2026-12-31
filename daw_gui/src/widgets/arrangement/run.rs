@@ -86,6 +86,8 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
         clips.as_ref(),
         &mut response,
     );
+    // 6b0. レーンの左端の点が、帯に半分隠れないように。
+    lane_line::draw_start_dots(ui, &f, &overlays.edited_clips);
     // 6b'. Launchpad の受け持ち範囲 (枠) と、枠が動いたときのスクロール (`docs/plan_midi_devices_launchpad.md` Q7)。
     launcher::ring::draw(ui, app, &f);
     launcher::ring::follow(ui, app, &f);
