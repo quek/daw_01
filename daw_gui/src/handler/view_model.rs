@@ -457,7 +457,7 @@ impl AppData {
     /// | `PluginParam` | `"<device 名>: <param 名>"` (CLAP が `module` を報告していれば `"<device 名>: <module>/<param 名>"`) |
     /// | `NativeParam` | `native_param_label(display_name, p)` = `"Comp 2: Thr"` |
     /// | `ChainGain` / `ChainPan` | `"<chain 名>: Gain"` / `"<chain 名>: Pan"` |
-    /// | `SendGain` | `"Send <宛先のトラック名>"` |
+    /// | `SendGain` | `"→<宛先のトラック名>"` (ミキサーのセンドの行と同じ書き方) |
     /// | `ParallelOutGain` / `ParallelSplitFreq` / `ParallelSelect` | `"<Parallel 名>: Out"` / `"<Parallel 名>: Split Low\|Mid"` / `"<Parallel 名>: Active"` |
     ///
     /// ノード名を必ず付けるのが要点で、 これが無いと MPhaser の "Dry/Wet" と
@@ -507,7 +507,7 @@ impl AppData {
             T::TrackBuiltin(B::SendGain { send_id, .. }) => {
                 let song = doc.song();
                 let send = song.track_by_id(owner)?.sends.iter().find(|s| s.id == *send_id)?;
-                return Some(format!("Send {}", song.track_display_name(send.dest_track_id)));
+                return Some(format!("\u{2192}{}", song.track_display_name(send.dest_track_id)));
             }
             T::TrackBuiltin(B::Volume | B::Pan | B::Mute)
             | T::MasterLimiter(_)
@@ -1040,8 +1040,8 @@ mod live_value_tests {
             let lane = app.cur.song_doc.song().track_by_id(track).expect("track").automation_lanes[0].id;
             app.arrangement_labels().lane_node_label(common::model::AutomationLaneKey { track, lane })
         };
-        assert_eq!(label(1).as_deref(), Some("Send reverb"));
-        assert_eq!(label(2).as_deref(), Some("Send delay"));
+        assert_eq!(label(1).as_deref(), Some("→reverb"));
+        assert_eq!(label(2).as_deref(), Some("→delay"));
     }
 
     /// レーン見出しの完全修飾名は世代キャッシュから引くが、ノードの名前を変える編集の後は必ず新しい名前になる

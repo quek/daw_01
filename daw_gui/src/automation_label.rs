@@ -38,7 +38,7 @@ pub fn automation_target_display_name(
             format!("Device {device_id} Mix")
         }
         AutomationTarget::TrackBuiltin(TrackBuiltinParam::SendGain { send_id, .. }) => {
-            // 宛先のトラック名 ("Send Reverb") は `AppData::device_param_name` が補う。
+            // 宛先のトラック名 ("→Reverb") は `AppData::device_param_name` が補う。
             format!("Send {send_id}")
         }
         // r.md #129: 内蔵 device。song 非依存なので番号の無い種類名 ("Comp: Thr")。

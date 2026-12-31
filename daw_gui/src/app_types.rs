@@ -1027,7 +1027,7 @@ pub(crate) struct ArrLabelCache {
     /// 引いた側がこのキャッシュの `Ref` を握らずに持ち回れるよう `Arc` で持つ (`AppData::content_refcounts`)。
     pub(crate) content_refcounts: Arc<std::collections::HashMap<common::model::ContentId, usize>>,
     /// r.md #129: ノード (plugin / 内蔵 device / chain / Parallel / send) で束縛するレーンの完全修飾名
-    /// ("Comp 2: Thr" / "Synth: Cutoff" / "Send Reverb"、`AppData::device_param_name`)。毎フレームの node の引き・param 表と
+    /// ("Comp 2: Thr" / "Synth: Cutoff" / "→Reverb"、`AppData::device_param_name`)。毎フレームの node の引き・param 表と
     /// plugin DB の探索・`format!` をしない。名前は Song に加えて host の param 表と plugin DB からも決まるので、
     /// `epoch` とは別の鍵 `lane_labels_key` で作り直す。
     pub(crate) lane_node_labels:
