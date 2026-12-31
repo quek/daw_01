@@ -184,12 +184,12 @@ fn cross_track_routing_is_listed_under_its_source() {
 #[test]
 fn plugin_param_label_is_device_qualified() {
     let (app, _source_id) = build_app_with_two_fx_tracks();
-    let label_a = app.automation_target_label(&AutomationTarget::PluginParam {
+    let label_a = app.automation_target_label(TRACK_A, &AutomationTarget::PluginParam {
         device_id: DEVICE_A,
         param_id: PARAM_ID,
         legacy_device_index: None,
     });
-    let label_b = app.automation_target_label(&AutomationTarget::PluginParam {
+    let label_b = app.automation_target_label(TRACK_B, &AutomationTarget::PluginParam {
         device_id: DEVICE_B,
         param_id: PARAM_ID,
         legacy_device_index: None,

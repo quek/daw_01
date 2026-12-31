@@ -229,9 +229,9 @@ fn draw_switches(app: &AppData, ui: &mut Ui<'_, AppData>, c: &MixCols, y: f32, t
     y + FORM_ROW_PITCH
 }
 
-/// センド 1 本 1 行と「+ センド」。
+/// センド 1 本 1 行 (宛先のトラックの並び順) と「+ センド」。
 fn draw_sends(app: &AppData, ui: &mut Ui<'_, AppData>, c: &MixCols, mut y: f32, track: &Track, scope: &LiveParamScope) -> f32 {
-    for send in &track.sends {
+    for send in app.cur.song_doc.song().sends_in_track_order(track) {
         draw_send(app, ui, c, y, track, scope, send);
         y += FORM_ROW_PITCH;
     }

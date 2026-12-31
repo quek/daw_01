@@ -266,7 +266,7 @@ impl AppData {
         if let common::model::AutomationTarget::PluginParam { device_id, .. } = target {
             self.note_plugin_value_written(device_id);
         }
-        let display_name = self.automation_target_label(&target);
+        let display_name = self.automation_target_label(track_id, &target);
         self.cur.peph.last_touched_param = Some(TouchedParam {
             track_id,
             target,

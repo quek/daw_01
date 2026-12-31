@@ -407,7 +407,7 @@ impl AppData {
         if length_beats < MIN_CLIP_LEN_BEATS {
             return;
         }
-        let name = format!("{} curve", self.automation_target_label(&lane.target));
+        let name = format!("{} curve", self.automation_target_label(lane_key.track, &lane.target));
         self.edit_song(|song| {
             let content_id = song.alloc_content(ClipContent::Automation(AutomationContent::default()), name);
             if let Some(lane) = song.automation_lane_by_key_mut(lane_key.track, lane_key.lane) {

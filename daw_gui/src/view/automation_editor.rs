@@ -586,7 +586,7 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, area: Re
         .automation_lane_by_key(fr.key.track, fr.key.lane)
         .and_then(|l| l.clip_by_id(fr.key.clip))
         .map_or_else(String::new, |c| song.content_name(c.content_id).to_string());
-    let label = app.automation_target_label(fr.target);
+    let label = app.automation_target_label(fr.key.track, fr.target);
     let subject = if name.is_empty() { label } else { format!("{label} / {name}") };
     if clip_ruler::draw_header(ui, "automation_editor", area, &subject, fr.clip_len) {
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.close_automation_editor()));

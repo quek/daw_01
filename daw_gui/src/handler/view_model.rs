@@ -379,7 +379,7 @@ impl AppData {
         let mut out: Vec<ModRoutingRow> = Vec::new();
         for (track_id, routings) in scan {
             for r in routings.iter().filter(|r| r.source_id == source_id) {
-                let label = self.automation_target_label(&r.target);
+                let label = self.automation_target_label(track_id, &r.target);
                 let label = if track_id == owner {
                     label
                 } else {
@@ -457,6 +457,7 @@ impl AppData {
     /// | `PluginParam` | `"<device 名>: <param 名>"` (CLAP が `module` を報告していれば `"<device 名>: <module>/<param 名>"`) |
     /// | `NativeParam` | `native_param_label(display_name, p)` = `"Comp 2: Thr"` |
     /// | `ChainGain` / `ChainPan` | `"<chain 名>: Gain"` / `"<chain 名>: Pan"` |
+    /// | `SendGain` | `"Send <宛先のトラック名>"` |
     /// | `ParallelOutGain` / `ParallelSplitFreq` / `ParallelSelect` | `"<Parallel 名>: Out"` / `"<Parallel 名>: Split Low\|Mid"` / `"<Parallel 名>: Active"` |
     ///
     /// ノード名を必ず付けるのが要点で、 これが無いと MPhaser の "Dry/Wet" と
@@ -468,9 +469,11 @@ impl AppData {
     /// マニフェスト) ので、 そちらから引く。 ノードで束縛しない target / ノードが消えて
     /// いる / host 未送 / 空名 は `None` (caller が song 非依存の名前へ fallback)。
     ///
+    /// `owner` は target だけでは決まらない住所 (`SendGain`) のトラック。
+    ///
     /// ノードは `SongDoc` の id 構造の世代つき索引で引き、param は id の索引で引く (曲全体の木も param 表も
     /// 走査しない)。modulation ラックの接続行のように毎フレーム行ごとに呼ばれるため。
-    pub fn device_param_name(&self, target: &common::model::AutomationTarget) -> Option<String> {
+    pub fn device_param_name(&self, owner: u32, target: &common::model::AutomationTarget) -> Option<String> {
         use common::model::{AutomationTarget as T, TrackBuiltinParam as B};
         let doc = &self.cur.song_doc;
         let (device_id, param_id) = match target {
@@ -501,7 +504,12 @@ impl AppData {
                 };
                 return Some(format!("{name}: Mix"));
             }
-            T::TrackBuiltin(B::Volume | B::Pan | B::Mute | B::SendGain { .. })
+            T::TrackBuiltin(B::SendGain { send_id, .. }) => {
+                let song = doc.song();
+                let send = song.track_by_id(owner)?.sends.iter().find(|s| s.id == *send_id)?;
+                return Some(format!("Send {}", song.track_display_name(send.dest_track_id)));
+            }
+            T::TrackBuiltin(B::Volume | B::Pan | B::Mute)
             | T::MasterLimiter(_)
             | T::SongTempo
             | T::SongTimeSigNumerator
@@ -532,15 +540,15 @@ impl AppData {
     /// `automation_target_display_name` の song-aware 版 (B6 / r.md #8)。
     /// ノードで束縛する target は完全修飾名 (`device_param_name`: "Comp 2: Thr" /
     /// "Chain 1: Pan") を、 解決できなければ song 非依存の名前を返す。
-    /// status_message / last touched / clip 名 / mod routing 表示用。
-    pub fn automation_target_label(&self, target: &common::model::AutomationTarget) -> String {
+    /// status_message / last touched / clip 名 / mod routing 表示用。`owner` は [`Self::device_param_name`] と同じ。
+    pub fn automation_target_label(&self, owner: u32, target: &common::model::AutomationTarget) -> String {
         // r.md #89: モジュレーターは song を引かないと種別も通し番号も出せない
         // (`automation_target_display_name` は song 非依存の pure label なので
         // "変調 3 ▸ 速さ" までしか出せない)。ここが人間向け表示の SSoT。
         if let Some(name) = self.mod_target_label(target) {
             return name;
         }
-        self.device_param_name(target)
+        self.device_param_name(owner, target)
             .unwrap_or_else(|| automation_target_display_name(target))
     }
 
@@ -554,13 +562,13 @@ impl AppData {
                 Some(format!("{} \u{25b8} {}", self.mod_source_name(*source_id)?, param.label()))
             }
             T::ModRoutingDepth { routing_id } => {
-                let r = song.all_mod_routings().find(|r| r.id == *routing_id)?;
+                let stores = song.tracks.iter().map(|t| (t.id, &t.mod_routings));
+                let (owner, r) = stores
+                    .chain([(common::model::MASTER_TRACK_ID, &song.song_mod_routings)])
+                    .find_map(|(id, routings)| Some((id, routings.iter().find(|r| r.id == *routing_id)?)))?;
                 let src = self.mod_source_name(r.source_id)?;
                 // 深さの表示は「どのソースが何を変調しているか」が読めないと意味が無い。
-                let dest = self.device_param_name(&r.target).unwrap_or_else(|| {
-                    self.mod_target_label(&r.target)
-                        .unwrap_or_else(|| automation_target_display_name(&r.target))
-                });
+                let dest = self.automation_target_label(owner, &r.target);
                 Some(format!("{src} \u{2192} {dest} の深さ"))
             }
             _ => None,
@@ -911,21 +919,20 @@ impl AppData {
         })
     }
 
-    /// [`ArrLabelCache::lane_node_labels`] を作り直す (全トラック + master のレーンのうち、ノードで束縛する target)。
+    /// [`ArrLabelCache::lane_node_labels`] を作り直す (全トラック + master のレーンのうち、song を引く名前のもの)。
     /// 名前の組み立ては [`Self::device_param_name`] 1 本。
     fn fill_lane_node_labels(
         &self,
-        labels: &mut std::collections::HashMap<common::model::AutomationTarget, std::sync::Arc<str>>,
+        labels: &mut std::collections::HashMap<common::model::AutomationLaneKey, std::sync::Arc<str>>,
     ) {
         labels.clear();
         let song = self.cur.song_doc.song();
-        let lanes = song.tracks.iter().flat_map(|t| &t.automation_lanes).chain(&song.song_lanes);
-        for lane in lanes {
-            if !labels.contains_key(&lane.target)
-                && let Some(name) = self.device_param_name(&lane.target)
-            {
-                labels.insert(lane.target.clone(), std::sync::Arc::from(name));
-            }
+        let stores = song.tracks.iter().map(|t| (t.id, &t.automation_lanes));
+        for (track, lanes) in stores.chain([(common::model::MASTER_TRACK_ID, &song.song_lanes)]) {
+            labels.extend(lanes.iter().filter_map(|lane| {
+                let name = self.device_param_name(track, &lane.target)?;
+                Some((common::model::AutomationLaneKey { track, lane: lane.id }, std::sync::Arc::from(name)))
+            }));
         }
     }
 }
@@ -1002,6 +1009,41 @@ mod live_value_tests {
         assert_eq!(label(&app), "2bar");
     }
 
+    /// master のレーンのうち `target` のものの見出しの名前。
+    fn master_lane_label(app: &crate::state::AppData, target: &AutomationTarget) -> Option<std::sync::Arc<str>> {
+        let lane = app.cur.song_doc.song().song_lanes.iter().find(|l| l.target == *target).expect("レーン").id;
+        app.arrangement_labels().lane_node_label(common::model::AutomationLaneKey { track: MASTER_TRACK_ID, lane })
+    }
+
+    /// 別のトラックの同じ番号の send どうしでも、レーンの名前はそれぞれの宛先のトラック名になる。
+    #[test]
+    fn send_lanes_are_named_after_their_destination_track() {
+        let mut app = crate::test_support::headless_app();
+        let target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::SendGain { send_id: 1, legacy_send_idx: None });
+        app.edit_song(|song| {
+            song.tracks.clear();
+            for (id, name, dest) in [(1, "arp", Some(4)), (2, "bass", Some(3)), (3, "delay", None), (4, "reverb", None)] {
+                let mut track = common::model::Track { id, name: name.into(), ..Default::default() };
+                track.sends.extend(dest.map(|dest_track_id| common::model::Send {
+                    id: 1,
+                    dest_track_id,
+                    gain: 1.0,
+                    mode: common::model::SendMode::PostFader,
+                    enabled: true,
+                }));
+                song.tracks.push(track);
+            }
+            song.push_lane(1, AutomationLane::new(target.clone(), 1.0));
+            song.push_lane(2, AutomationLane::new(target.clone(), 1.0));
+        });
+        let label = |track: u32| {
+            let lane = app.cur.song_doc.song().track_by_id(track).expect("track").automation_lanes[0].id;
+            app.arrangement_labels().lane_node_label(common::model::AutomationLaneKey { track, lane })
+        };
+        assert_eq!(label(1).as_deref(), Some("Send reverb"));
+        assert_eq!(label(2).as_deref(), Some("Send delay"));
+    }
+
     /// レーン見出しの完全修飾名は世代キャッシュから引くが、ノードの名前を変える編集の後は必ず新しい名前になる
     /// (キャッシュが古い名前を返さない)。
     #[test]
@@ -1015,9 +1057,9 @@ mod live_value_tests {
             song.insert_device(ChainRef::Track(MASTER_TRACK_ID), 0, Device::Parallel(parallel));
             song.push_lane(MASTER_TRACK_ID, AutomationLane::new(chain_gain.clone(), 0.3));
         });
-        let label = |app: &crate::state::AppData| app.arrangement_labels().lane_node_label(&chain_gain);
+        let label = |app: &crate::state::AppData| master_lane_label(app, &chain_gain);
         let before = label(&app).expect("chain のレーンに名前が付く");
-        assert_eq!(Some(before.clone()), app.device_param_name(&chain_gain).map(std::sync::Arc::from), "device_param_name と同じ名前");
+        assert_eq!(Some(before.clone()), app.device_param_name(MASTER_TRACK_ID, &chain_gain).map(std::sync::Arc::from), "device_param_name と同じ名前");
 
         app.edit_song(|song| {
             song.chain_by_id_mut(9_002).expect("chain").name = "Bass".into();
@@ -1044,7 +1086,7 @@ mod live_value_tests {
             song.push_lane(MASTER_TRACK_ID, AutomationLane::new(target, 0.5));
         });
         let target = AutomationTarget::PluginParam { device_id, param_id: 7, legacy_device_index: None };
-        let label = |app: &crate::state::AppData| app.arrangement_labels().lane_node_label(&target);
+        let label = |app: &crate::state::AppData| master_lane_label(app, &target);
         assert_eq!(label(&app), None, "host が param 表を送る前は名前が無い (見出しは song 非依存の名前)");
 
         let cutoff = PluginParamInfo {
@@ -1065,7 +1107,7 @@ mod live_value_tests {
         .expect("plugin DB");
         app.ipc.plugin_db = Some(std::sync::Arc::new(db));
         assert_eq!(label(&app).as_deref(), Some("Synth: Cutoff"), "plugin DB を差し替えたら DB の名前");
-        assert_eq!(label(&app), app.device_param_name(&target).map(std::sync::Arc::from), "device_param_name と同じ名前");
+        assert_eq!(label(&app), app.device_param_name(MASTER_TRACK_ID, &target).map(std::sync::Arc::from), "device_param_name と同じ名前");
 
         app.cur.pipc.plugin_params.remove(&device_id);
         assert_eq!(label(&app), None, "param 表が捨てられたら名前も消える");

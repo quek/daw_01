@@ -217,7 +217,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
                 t,
                 lane_build_data,
                 &|tgt| app.target_scale(tgt),
-                &|tgt| labels.lane_node_label(tgt),
+                &|lane| labels.lane_node_label(lane),
             ),
             row_h: app.cur.view.look.track_row_overrides.get(&t.id).copied(),
             color: Some(track_color::to_renderer(track_color::effective_track_color(t))),
@@ -301,7 +301,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
         common::model::MASTER_TRACK_ID,
         lane_build_data,
         &|tgt| app.target_scale(tgt),
-        &|tgt| labels.lane_node_label(tgt),
+        &|lane| labels.lane_node_label(lane),
     );
     let master_row = ArrangementMasterRow {
         automation_lanes_collapsed: !app.automation_lanes_expanded(common::model::MASTER_TRACK_ID),
@@ -661,7 +661,7 @@ fn build_arrangement_automation_lanes(
     track: &common::model::Track,
     data: LaneBuildData<'_>,
     range_of: &dyn Fn(&common::model::AutomationTarget) -> common::model::ParamRange,
-    param_name_of: &dyn Fn(&common::model::AutomationTarget) -> Option<Arc<str>>,
+    param_name_of: &dyn Fn(common::model::AutomationLaneKey) -> Option<Arc<str>>,
 ) -> Vec<ArrangementAutomationLane> {
     build_arrangement_lanes_from_slice(&track.automation_lanes, track.id, data, range_of, param_name_of)
 }
@@ -671,7 +671,7 @@ fn build_arrangement_lanes_from_slice(
     track_id: u32,
     data: LaneBuildData<'_>,
     range_of: &dyn Fn(&common::model::AutomationTarget) -> common::model::ParamRange,
-    param_name_of: &dyn Fn(&common::model::AutomationTarget) -> Option<Arc<str>>,
+    param_name_of: &dyn Fn(common::model::AutomationLaneKey) -> Option<Arc<str>>,
 ) -> Vec<ArrangementAutomationLane> {
     let LaneBuildData {
         song,
@@ -685,7 +685,7 @@ fn build_arrangement_lanes_from_slice(
     lanes
         .iter()
         .map(|lane| {
-            let param_name = param_name_of(&lane.target);
+            let param_name = param_name_of(common::model::AutomationLaneKey { track: track_id, lane: lane.id });
             let display = lane_target_display(&lane.target, param_name);
             let clips: Vec<ArrangementAutomationClip> = lane
                 .clips
@@ -742,8 +742,12 @@ fn build_arrangement_lanes_from_slice(
 
 /// レーンの名前 (アレンジのレーンの見出しと同じ 1 本)。Mixer の格子のレーンの列の見出しが使う。
 #[must_use]
-pub(crate) fn lane_label(app: &AppData, target: &common::model::AutomationTarget) -> Arc<str> {
-    lane_target_display(target, app.arrangement_labels().lane_node_label(target)).label
+pub(crate) fn lane_label(
+    app: &AppData,
+    lane: common::model::AutomationLaneKey,
+    target: &common::model::AutomationTarget,
+) -> Arc<str> {
+    lane_target_display(target, app.arrangement_labels().lane_node_label(lane)).label
 }
 
 /// レーンの識別色 (対象種別ごとの固定色)。`AutomationClip::color == None` のときの実効色で、
@@ -768,9 +772,6 @@ thread_local! {
     /// lane label の per-frame `Arc::from` 解消用 intern テーブル。
     static LANE_LABEL_INTERN: std::cell::RefCell<HashMap<Box<str>, Arc<str>>> =
         std::cell::RefCell::new(HashMap::new());
-    /// SendGain "Send N" を安定 send id で intern。
-    static SEND_LABEL_INTERN: std::cell::RefCell<HashMap<u32, Arc<str>>> =
-        std::cell::RefCell::new(HashMap::new());
 }
 
 fn intern_label(s: &str) -> Arc<str> {
@@ -782,15 +783,6 @@ fn intern_label(s: &str) -> Arc<str> {
         let a: Arc<str> = Arc::from(s);
         m.insert(Box::from(s), a.clone());
         a
-    })
-}
-
-fn intern_send_label(send_id: u32) -> Arc<str> {
-    SEND_LABEL_INTERN.with(|c| {
-        c.borrow_mut()
-            .entry(send_id)
-            .or_insert_with(|| Arc::from(format!("Send {send_id}")))
-            .clone()
     })
 }
 
@@ -864,8 +856,8 @@ fn lane_target_display(
             label: intern_label("Mute"),
             color: Color::rgb(0.92, 0.45, 0.40),
         },
-        AutomationTarget::TrackBuiltin(TrackBuiltinParam::SendGain { send_id, .. }) => LaneDisplay {
-            label: intern_send_label(*send_id),
+        AutomationTarget::TrackBuiltin(TrackBuiltinParam::SendGain { .. }) => LaneDisplay {
+            label: node_label(device_param_name, || intern_label("Send")),
             color: Color::rgb(0.85, 0.75, 0.40),
         },
         // r.md #129 (§7.4): 内蔵 device。EQ 系は青緑 / コンプ系は橙で、fx (紫) や volume (水色)

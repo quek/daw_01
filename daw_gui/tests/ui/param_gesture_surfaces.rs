@@ -660,7 +660,6 @@ fn インスペクタのセンドは量_pre_post_ミュート_削除ができ_�
     for (id, name) in dests.iter().zip(["RevBus", "DlyBus"]) {
         app.edit_song(|song| song.track_by_id_mut(*id).expect("宛先").name = name.into());
     }
-    app.handle_event(AppEvent::ToggleSendsBand);
 
     // 2 本目だけが動く。
     let scene = settle(&mut host, &mut app);
@@ -713,4 +712,31 @@ fn インスペクタのマスターは音量だけで_マスターパネルが�
     assert!(gain < 0.5 && gain > 0.0, "{gain}");
     assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "1 ドラッグ = 1 undo step");
     assert_eq!(app.cur.peph.scrub_gesture, None, "離したら閉じる");
+}
+
+#[test]
+fn インスペクタとミキサーのセンドは_足した順ではなくトラックの並び順() {
+    let mut app = build_app();
+    let track = first_track(&app);
+    for _ in 0..2 {
+        app.handle_event(AppEvent::AddSendToNewTrack { src_track_id: track });
+    }
+    let dests: Vec<u32> = app.cur.song_doc.song().tracks[0].sends.iter().map(|s| s.dest_track_id).collect();
+    app.edit_song(|song| {
+        for (id, name) in dests.iter().zip(["RevBus", "DlyBus"]) {
+            song.track_by_id_mut(*id).expect("宛先").name = name.into();
+        }
+        // 宛先のトラックを入れ替える (送りは足した順のまま)。
+        let at = |id: u32| song.tracks.iter().position(|t| t.id == id).expect("宛先");
+        let (a, b) = (at(dests[0]), at(dests[1]));
+        song.tracks.swap(a, b);
+    });
+    let scene = settle(&mut UiHost::no_redraw(), &mut app);
+    let y = |text: &str, inspector: bool| {
+        find_glyph(&scene, |t, x, _| t.starts_with(text) && (x < INSPECTOR_DEFAULT_W) == inspector)
+            .unwrap_or_else(|| panic!("`{text}`"))
+            .1
+    };
+    assert!(y("DlyBus", true) < y("RevBus", true), "インスペクタ");
+    assert!(y("\u{2192}Dly", false) < y("\u{2192}Rev", false), "ミキサー");
 }

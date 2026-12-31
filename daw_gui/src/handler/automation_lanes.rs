@@ -375,7 +375,7 @@ impl AppData {
         // 表示名は `automation_target_label` 1 本に寄せる (r.md #72 / #78)。
         // かつてここだけ `format!("{module} {name}")` を手組みしていたため、
         // 同じ param が経路によって別名で出ていた。
-        let display_name = self.automation_target_label(&target);
+        let display_name = self.automation_target_label(track_id, &target);
         self.note_param_written(track_id, target, display_name);
     }
 

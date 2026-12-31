@@ -506,7 +506,7 @@ fn draw_lane_name(app: &AppData, ui: &mut Ui<'_, AppData>, col: MixerColumn, nam
         clip_rect: None,
     });
     // ストリップの名前と同じ高さ・大きさ (細い列なので左右の余白は半分)。
-    let name = crate::widgets::arrangement::view_build::lane_label(app, &lane.target);
+    let name = crate::widgets::arrangement::view_build::lane_label(app, k, &lane.target);
     let x = rect.x + COLOR_STRIP_W + STRIP_PAD * 0.5;
     let text = Rect { x, y: rect.y + STRIP_PAD, w: (rect.x + rect.w - STRIP_PAD * 0.5 - x).max(1.0), h: TOP_LABEL_H };
     ui.label_at_clipped(("mixer_lane_name", col.row), &name, text, STRIP_NAME_FONT, p.text);
@@ -1098,7 +1098,7 @@ fn draw_sends_rows(
     let inner_x = rect.x + pad;
     let inner_w = rect.w - pad * 2.0;
 
-    for send in &src_track.sends {
+    for send in app.cur.song_doc.song().sends_in_track_order(src_track) {
         let send_id = send.id;
         let dest_name = format!("\u{2192}{}", app.cur.song_doc.song().track_display_name(send.dest_track_id));
         // 矢印の後ろに空白を置かない: 名前欄は 51px しかなく (80px strip − pad − ×)、

@@ -1187,6 +1187,14 @@ impl Song {
             .map_or(std::borrow::Cow::Borrowed("(削除済み)"), |(i, t)| t.display_name(i))
     }
 
+    /// `track` の send を、宛先のトラックの並び順で (同じ宛先どうしは足した順)。画面の並びと「先頭の send」はこの順。
+    #[must_use]
+    pub fn sends_in_track_order<'t>(&self, track: &'t Track) -> Vec<&'t Send> {
+        let mut sends: Vec<&Send> = track.sends.iter().collect();
+        sends.sort_by_key(|s| self.tracks.iter().position(|t| t.id == s.dest_track_id).unwrap_or(usize::MAX));
+        sends
+    }
+
     /// [`ClipKey`] が指すクリップ。 アレンジのクリップとランチャーのセルの
     /// **どちらも**引ける ([`Track::clip_by_id`])。
     #[must_use]

@@ -83,7 +83,7 @@ impl AppData {
         let Some(track_id) = param_owner(&self.cur.song_doc, &target, fallback_owner) else {
             return;
         };
-        let display_name = self.automation_target_label(&target);
+        let display_name = self.automation_target_label(track_id, &target);
         self.note_param_written(track_id, target, display_name);
     }
 

@@ -1026,21 +1026,21 @@ pub(crate) struct ArrLabelCache {
     /// アレンジ / ランチャー帯 / Mixer の格子が毎フレーム引くので、全クリップの走査は世代ごとに 1 度だけ。
     /// 引いた側がこのキャッシュの `Ref` を握らずに持ち回れるよう `Arc` で持つ (`AppData::content_refcounts`)。
     pub(crate) content_refcounts: Arc<std::collections::HashMap<common::model::ContentId, usize>>,
-    /// r.md #129: ノード (plugin / 内蔵 device / chain / Parallel) で束縛するレーンの完全修飾名
-    /// ("Comp 2: Thr" / "Synth: Cutoff"、`AppData::device_param_name`)。毎フレームの node の引き・param 表と
+    /// r.md #129: ノード (plugin / 内蔵 device / chain / Parallel / send) で束縛するレーンの完全修飾名
+    /// ("Comp 2: Thr" / "Synth: Cutoff" / "Send Reverb"、`AppData::device_param_name`)。毎フレームの node の引き・param 表と
     /// plugin DB の探索・`format!` をしない。名前は Song に加えて host の param 表と plugin DB からも決まるので、
     /// `epoch` とは別の鍵 `lane_labels_key` で作り直す。
     pub(crate) lane_node_labels:
-        std::collections::HashMap<common::model::AutomationTarget, std::sync::Arc<str>>,
+        std::collections::HashMap<common::model::AutomationLaneKey, std::sync::Arc<str>>,
     /// `lane_node_labels` を作ったときの入力の世代 (`None` = まだ作っていない)。
     pub(crate) lane_labels_key: Option<HostDerivedKey>,
 }
 
 impl ArrLabelCache {
-    /// レーン見出しに出す、ノードで束縛する target の完全修飾名 (`AppData::device_param_name` と同じ名前)。
+    /// レーン `lane` の見出しに出す、ノードで束縛する target の完全修飾名 (`AppData::device_param_name` と同じ名前)。
     /// ノードで束縛しない target / ノードが消えた / 名前が決まらない (host 未送) は `None`。
-    pub(crate) fn lane_node_label(&self, target: &common::model::AutomationTarget) -> Option<std::sync::Arc<str>> {
-        self.lane_node_labels.get(target).cloned()
+    pub(crate) fn lane_node_label(&self, lane: common::model::AutomationLaneKey) -> Option<std::sync::Arc<str>> {
+        self.lane_node_labels.get(&lane).cloned()
     }
 }
 

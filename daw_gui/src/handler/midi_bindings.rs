@@ -57,7 +57,7 @@ impl AppData {
             | BindingTarget::SwitchAllToArranger
             | BindingTarget::ToggleFollowActions => return phrase().into(),
         };
-        let name = self.automation_target_label(&param);
+        let name = self.automation_target_label(track.unwrap_or(common::model::MASTER_TRACK_ID), &param);
         match track {
             Some(id) => format!("{}: {name}", song.track_display_name(id)),
             None => name,

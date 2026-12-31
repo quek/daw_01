@@ -40,7 +40,7 @@ impl AppData {
     fn note_touched_param(&mut self, track_id: u32, target: common::model::AutomationTarget) {
         self.cur.peph.last_touched_param = Some(TouchedParam {
             track_id,
-            display_name: self.automation_target_label(&target),
+            display_name: self.automation_target_label(track_id, &target),
             target,
             touched_at: std::time::Instant::now(),
         });

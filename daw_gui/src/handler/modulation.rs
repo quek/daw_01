@@ -339,7 +339,7 @@ impl AppData {
         let Some(source_id) = self.cur.peph.armed_mod_source else {
             return;
         };
-        let label = self.automation_target_label(&target);
+        let label = self.automation_target_label(track_id, &target);
         let added = self.add_mod_routing(track_id, target, source_id);
         self.cur.peph.armed_mod_source = None;
         // 既に繋がっていた param を再ドラッグしただけのときに「割り当てました」と

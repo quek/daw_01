@@ -571,9 +571,9 @@ impl AppData {
         // send gain も track/master と同じ +6dB 上限 (MAX_TRACK_GAIN) を共有する
         // (r.md #11 sibling: 定数を SSoT にして ceiling を一箇所で決める)。
         let g = gain.clamp(0.0, MAX_TRACK_GAIN);
-        let Some(position) = self.send_position(track_id, send_id) else {
+        if !self.has_send(track_id, send_id) {
             return;
-        };
+        }
         // 値が変わったときだけ dirty (edit_song_checked が epoch を bump)。
         let changed = self.edit_song_checked(|song| {
             let Some(send) = send_mut(song, track_id, send_id) else {
@@ -592,12 +592,14 @@ impl AppData {
             });
         }
         let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::SendGain { send_id, legacy_send_idx: None });
-        self.note_param_written(track_id, target, format!("Send {}", position + 1));
+        let display_name = self.automation_target_label(track_id, &target);
+        self.note_param_written(track_id, target, display_name);
     }
 
-    /// 先頭のセンドの `gain` を設定 (コントローラのセンドのフェーダーは先頭の 1 本を動かす)。
+    /// 画面で先頭のセンドの `gain` を設定 (コントローラのセンドのフェーダーは先頭の 1 本を動かす)。
     pub(crate) fn set_first_send_gain(&mut self, track_id: u32, gain: f32) {
-        let first = self.cur.song_doc.song().track_by_id(track_id).and_then(|t| t.sends.first()).map(|s| s.id);
+        let song = self.cur.song_doc.song();
+        let first = song.track_by_id(track_id).and_then(|t| song.sends_in_track_order(t).first().map(|s| s.id));
         if let Some(send_id) = first {
             self.set_send_gain(track_id, send_id, gain);
         }
@@ -606,7 +608,7 @@ impl AppData {
     /// センド `send_id` の `enabled` を設定 + realtime IPC。 `set_send_gain` と
     /// 同 idiom、 full-song resend しない (= 配線は維持したまま mute)。
     pub(crate) fn set_send_enabled(&mut self, track_id: u32, send_id: u32, enabled: bool) {
-        if self.send_position(track_id, send_id).is_none() {
+        if !self.has_send(track_id, send_id) {
             return;
         }
         let changed = self.edit_song_checked(|song| {
@@ -627,9 +629,8 @@ impl AppData {
         }
     }
 
-    /// センドの並びの中の位置 (表示名の番号用)。 無ければ `None`。
-    fn send_position(&self, track_id: u32, send_id: u32) -> Option<usize> {
-        self.cur.song_doc.song().track_by_id(track_id)?.sends.iter().position(|s| s.id == send_id)
+    fn has_send(&self, track_id: u32, send_id: u32) -> bool {
+        self.cur.song_doc.song().track_by_id(track_id).is_some_and(|t| t.sends.iter().any(|s| s.id == send_id))
     }
 
     pub(crate) fn toggle_track_mute(&mut self, track_id: u32) {

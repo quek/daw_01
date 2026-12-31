@@ -38,9 +38,7 @@ pub fn automation_target_display_name(
             format!("Device {device_id} Mix")
         }
         AutomationTarget::TrackBuiltin(TrackBuiltinParam::SendGain { send_id, .. }) => {
-            // v29: 安定 send id (1 始まり)。 位置ベースの連番表示は S3b で
-            // 「track の sends 内位置」 を引く形に戻す予定 (ここは song 非依存
-            // の pure label なので id をそのまま出す)。
+            // 宛先のトラック名 ("Send Reverb") は `AppData::device_param_name` が補う。
             format!("Send {send_id}")
         }
         // r.md #129: 内蔵 device。song 非依存なので番号の無い種類名 ("Comp: Thr")。
