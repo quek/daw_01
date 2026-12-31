@@ -639,7 +639,7 @@ pub enum AppEvent {
         open_gui: bool,
     },
     /// プラグインピッカーの検索ボックスが 1 文字毎に発行する。 query を更新し
-    /// `refresh_picker_visible` で subsequence 絞り込みを再計算する。
+    /// `refresh_picker_visible` で絞り込みを再計算する。
     SetPluginPickerQuery(String),
     /// 検索結果リスト ([`AppData::plugin_picker_visible`]) のカーソルを `delta` だけ
     /// 移動し `[0, visible.len()-1]` で clamp。 visible が空なら no-op。

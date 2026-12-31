@@ -3,7 +3,7 @@
 //!
 //! 検証する model 操作:
 //! - `FontFamiliesLoaded` で visible 構築、 先頭にデフォルト行 (`""`)
-//! - `SetFontPickerQuery` で subsequence 絞り込み + デフォルト行は非表示
+//! - `SetFontPickerQuery` で絞り込み + デフォルト行は非表示
 //! - 開いた直後はいまの書体の行を強調し、見える所まで送る。Enter なら変えずに閉じる
 //! - `MoveFontPickerCursor` で `[0, visible.len()-1]` clamp
 //!
@@ -87,7 +87,7 @@ fn families() -> Vec<String> {
 #[test]
 fn query_filters_and_drops_default_row() {
     let mut app = open_picker();
-    // "Aria" は "Arial" にのみ subsequence マッチ (case-insensitive)。
+    // "Aria" は "Arial" にのみ一致 (case-insensitive)。
     app.handle_event(AppEvent::SetFontPickerQuery("Aria".into()));
     assert_eq!(visible(&app), ["Arial"]);
     assert_eq!(cursor(&app), Some(0));

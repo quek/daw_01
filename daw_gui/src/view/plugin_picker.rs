@@ -9,10 +9,17 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, PluginCategory, PluginPickEntry};
 
-const PANEL_W: f32 = 560.0;
+/// 末尾だけが違う長い名前 ("LSP Sidechain Multiband Dynamics Processor LeftRight x8" と "... MidSide x8") が全部見える幅。
+const PANEL_W: f32 = 720.0;
 const PANEL_H: f32 = 460.0;
 const TITLE_H: f32 = 36.0;
 const SEARCH_H: f32 = 26.0;
+
+/// 行の列の左端 (行の右端からの距離)。名前は残りの幅に入れ、はみ出す分は「…」で切る。
+const TAG_COL: f32 = 290.0;
+const VENDOR_COL: f32 = 200.0;
+const FORMAT_COL: f32 = 50.0;
+const COL_GAP: f32 = 8.0;
 
 /// 種別タグ (INST / FX / MIDI / 映像 / 内蔵) の色。分類色はテーマの `daw.tag_*` が SSoT
 /// (ライトでは同じ色相のまま暗く沈む)。内蔵 device は audio FX なので FX と同じ色。
@@ -101,7 +108,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             // 検索ボックス (タイトルと一覧の間)。 modal を開くと
             // text_input_at_focused が初回表示で自動 focus を取るので、 開いて
             // すぐタイプして絞り込める。 1 文字毎に SetPluginPickerQuery を発行し、
-            // refresh_picker_visible が name / vendor の subsequence マッチで
+            // refresh_picker_visible が name / vendor で絞り込み、よく一致した順に並べて
             // visible を再計算する (controlled mode)。
             let search_rect = Rect {
                 x: panel.x + pad,
@@ -203,35 +210,35 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                         (p.text, p.text, app.theme.daw.tag_format)
                     };
                     if let Some(why) = entry.unreadable {
-                        ui.label_at(("pp_row_unreadable", i), why, row_rect.x + row_rect.w - 290.0, row_rect.y + 6.0, 10.0, vendor_color);
+                        ui.label_at(("pp_row_unreadable", i), why, row_rect.x + row_rect.w - TAG_COL, row_rect.y + 6.0, 10.0, vendor_color);
                     }
-                    ui.label_at(
+                    let cell = |x: f32, right: f32| Rect { x, y: row_rect.y + 6.0, w: (right - COL_GAP - x).max(0.0), h: row_rect.h - 6.0 };
+                    let right = row_rect.x + row_rect.w;
+                    ui.label_at_clipped(
                         ("pp_row_name", i),
                         &entry.name,
-                        row_rect.x + 10.0,
-                        row_rect.y + 6.0,
+                        cell(row_rect.x + 10.0, right - TAG_COL),
                         12.0,
                         name_color,
                     );
-                    ui.label_at(
+                    ui.label_at_clipped(
                         ("pp_row_vendor", i),
                         &entry.vendor,
-                        row_rect.x + row_rect.w - 200.0,
-                        row_rect.y + 6.0,
+                        cell(right - VENDOR_COL, right - FORMAT_COL),
                         10.0,
                         vendor_color,
                     );
                     ui.label_at(
                         ("pp_row_format", i),
                         &entry.format_label,
-                        row_rect.x + row_rect.w - 50.0,
+                        right - FORMAT_COL,
                         row_rect.y + 6.0,
                         10.0,
                         format_color,
                     );
                     // 種別タグ (INST / FX / MIDI / 映像 / 内蔵)。名乗っている種別を全部並べる。
                     // 分類色はテーマの `daw.tag_*` が SSoT (ライトでは同じ色相のまま暗く沈む)。
-                    let mut tag_x = row_rect.x + row_rect.w - 290.0;
+                    let mut tag_x = right - TAG_COL;
                     for (k, &category) in entry.categories.iter().enumerate() {
                         let color = if is_selected { p.ink_on_accent() } else { tag_color(category, &app.theme) };
                         ui.label_at(("pp_row_tag", i, k), category.tag(), tag_x, row_rect.y + 6.0, 10.0, color);

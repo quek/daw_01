@@ -232,3 +232,17 @@ fn an_unreadable_plugin_is_listed_last_and_cannot_be_chosen() {
     assert!(!app.ui_ephemeral.is_plugin_picker_open);
     assert_eq!(app.cur.song_doc.song().tracks[0].devices.len(), devices + 1);
 }
+
+/// 末尾だけが違う長い名前は、切らずに全部見える。
+#[test]
+fn a_long_name_is_shown_to_its_end() {
+    let (mut app, _, _) = build_app(1);
+    let name = "LSP Sidechain Multiband Dynamics Processor LeftRight x8";
+    let mut entry = app.ipc.plugin_db.as_ref().unwrap().entries()[0].clone();
+    entry.name = name.into();
+    *app.ipc.rescan_result.lock().unwrap() = Some(PluginDatabase::new(vec![entry], None, 0));
+    app.handle_event(AppEvent::PluginDbRescanCompleted);
+    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
+    let rows = picker_window()(&mut app, Vec::new());
+    assert!(rows.contains(&name.to_string()), "{rows:?}");
+}

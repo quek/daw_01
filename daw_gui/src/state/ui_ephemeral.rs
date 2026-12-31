@@ -127,7 +127,7 @@ pub struct UiEphemeral {
     pub plugin_picker_visible: Vec<PluginPickEntry>,
     /// プラグインピッカーの検索ボックスに入力中の絞り込みクエリ。
     /// 1 文字毎に [`AppEvent::SetPluginPickerQuery`] で更新し、
-    /// [`AppData::refresh_picker_visible`] で subsequence マッチに使う。
+    /// [`AppData::refresh_picker_visible`] で絞り込みに使う。
     pub plugin_picker_query: String,
     pub is_plugin_picker_open: bool,
     /// r.md #110: picker を開いた `+ プラグイン` の chain (挿入先)。 `None` = cursor track の

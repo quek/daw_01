@@ -746,12 +746,11 @@ impl AppData {
         // 選択中は FX / Video を名乗るものだけ出す (instrument / midi-fx だけのものは master に
         // 挿せない)。通常トラックは全種別を混ぜて見せる。
         let master = self.cursor_track_id() == Some(common::model::MASTER_TRACK_ID);
-        // 検索クエリ (前後空白を除去)。 空なら (master フィルタを除き) 全件、 非空なら
-        // name / vendor のいずれかへの subsequence マッチで AND 絞り込みする。
+        // 検索クエリは name / vendor に当てる (当て方と並べ方は `fuzzy::search`)。
         // r.md #101: 先頭の `v ` / `i ` / `f ` / `m ` は種別 (Video / Instrument /
         // FX / MIDI FX) の絞り込みで、 残りが name / vendor のクエリ。
         let (category, query) = split_picker_query(&self.ui_ephemeral.plugin_picker_query);
-        let visible: Vec<PluginPickEntry> = self
+        let candidates = self
             .ui_ephemeral.plugin_picker_entries
             .iter()
             .filter(|e| {
@@ -761,14 +760,8 @@ impl AppData {
                         // master の映像 device は画面にかける shader だけ (配置・可視化・字幕は master では何もしない)。
                         && (!e.categories.contains(&PluginCategory::Video) || crate::video_fx::shader_def(&e.id).is_some()))
             })
-            .filter(|e| e.unreadable.is_some() || category.is_none_or(|want| e.categories.iter().any(|c| c.matches_filter(want))))
-            .filter(|e| {
-                query.is_empty()
-                    || crate::fuzzy::subsequence_match(&e.name, query)
-                    || crate::fuzzy::subsequence_match(&e.vendor, query)
-            })
-            .cloned()
-            .collect();
+            .filter(|e| e.unreadable.is_some() || category.is_none_or(|want| e.categories.iter().any(|c| c.matches_filter(want))));
+        let visible = crate::fuzzy::search(candidates, query, |e| [&e.name, &e.vendor]).into_iter().cloned().collect();
         self.ui_ephemeral.plugin_picker_visible = visible;
         // 絞り込み再計算後はカーソルを先頭に戻す (要件 7)。 query 変更 / target 切替 /
         // rescan 完了で呼ばれるため、 「絞り込みが変わったら先頭にリセット」 が自然。

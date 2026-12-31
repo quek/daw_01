@@ -470,7 +470,7 @@ impl AppData {
         picker.visible = if query.is_empty() {
             std::iter::once("".into()).chain(families.iter().cloned()).collect()
         } else {
-            families.iter().filter(|f| crate::fuzzy::subsequence_match(f, query)).cloned().collect()
+            crate::fuzzy::search(families, query, |f| [f]).into_iter().cloned().collect()
         };
         picker.cursor = (!query.is_empty() && !picker.visible.is_empty()).then_some(0);
         picker.reveal = true;
