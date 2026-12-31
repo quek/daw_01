@@ -31,7 +31,7 @@ use crate::widgets::arrangement::ArrangementStyle;
 
 /// 値域の上下の余白。上端 / 下端の点の丸が切れず、掴める。
 const PLOT_V_PAD: f32 = 10.0;
-/// 表示の左右の端の余白 (ruler の外)。端の拍の点の丸が切れない。
+/// 表示の拍の範囲の左右に、ruler と面を続けて描く余白。端の拍の点の丸が切れない。
 const PLOT_H_PAD: f32 = 6.0;
 /// 点の右クリックメニューの id。点ごとに開かず 1 枚にする (当たりが重なる点で同時に開かない)。
 pub const POINT_MENU_ID: &str = "automation_editor_point_menu";
@@ -39,6 +39,7 @@ pub const POINT_MENU_ID: &str = "automation_editor_point_menu";
 /// 面の配置。テストが画面座標を出すのにも使う。
 #[derive(Clone, Copy, Debug)]
 pub struct EditorLayout {
+    /// 表示の拍の範囲 (描くのは、左右へ [`PLOT_H_PAD`] ずつ広い)。
     pub ruler: Rect,
     /// ドラッグ / ダブルクリックを受ける領域。
     pub body: Rect,
@@ -97,7 +98,7 @@ struct Frame<'a> {
 
 impl Frame<'_> {
     fn ruler_view(&self) -> RulerView {
-        RulerView { start_song: self.clip_start + self.view_start, len_beats: self.view_len }
+        RulerView { start_song: self.clip_start + self.view_start, len_beats: self.view_len, pad: PLOT_H_PAD }
     }
 
     /// 窓ローカル拍を、窓の中へ収めて snap する。
@@ -505,7 +506,6 @@ fn push_points(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, points: 
 fn draw_body(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, session: Option<&Session>) {
     let body = fr.layout.body;
     let p = &app.theme.core;
-    ui.panel("automation_editor_body", body, fr.style.automation_lane_bg, 0.0);
     let grid = Rect { x: fr.layout.plot.x, w: fr.layout.plot.w, ..body };
     clip_ruler::draw_grid(app, ui, "automation_editor", grid, fr.ruler_view(), fr.snap, &fr.style);
     draw_value_scale(app, ui, fr);

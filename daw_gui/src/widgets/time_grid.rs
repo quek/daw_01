@@ -43,6 +43,8 @@ pub struct TimeRulerStyle {
     /// これ未満では beat tick を描かず bar tick のみ。 0.0 以下なら常に描画。
     /// default 4.0。
     pub min_beat_tick_px: f32,
+    /// 目盛りから右端までがこれより狭いラベルは出さない (px)。既定の 0 なら、端で切れるラベルも出す。
+    pub min_label_room_px: f32,
 }
 
 impl TimeRulerStyle {
@@ -61,6 +63,7 @@ impl TimeRulerStyle {
             beat_tick_height: 5.0,
             min_label_spacing_px: 60.0,
             min_beat_tick_px: 4.0,
+            min_label_room_px: 0.0,
         }
     }
 }
@@ -308,7 +311,7 @@ impl<'a, M: ?Sized + 'static> TimeGridExt for Ui<'a, M> {
             (mapping.sample_rate.to_bits(), mapping.tempo_bpm.to_bits(), mapping.time_sig),
             (viewport.view_start.to_bits(), viewport.view_len.to_bits()),
             // M14 Phase 63m: 間引き threshold が変わると描画される label/tick 数も変わるので hash に含める。
-            (style.min_label_spacing_px.to_bits(), style.min_beat_tick_px.to_bits()),
+            (style.min_label_spacing_px.to_bits(), style.min_beat_tick_px.to_bits(), style.min_label_room_px.to_bits()),
         ));
         self.with_widget_node(wid, input_hash, |ui| {
             // 背景
@@ -387,7 +390,8 @@ impl<'a, M: ?Sized + 'static> TimeGridExt for Ui<'a, M> {
                     clip_rect: Some(rect),
                 });
             }
-            for mark in sub_marks {
+            let label_fits = |tick_x: f32| rect.x + rect.w - tick_x >= style.min_label_room_px;
+            for mark in sub_marks.into_iter().filter(|m| label_fits(rect.x + m.x)) {
                 ui.push_text(GlyphArea {
                     text: mark.label.into(),
                     left: rect.x + mark.x + RULER_LABEL_PAD_X,
@@ -414,6 +418,9 @@ impl<'a, M: ?Sized + 'static> TimeGridExt for Ui<'a, M> {
                 }
                 let local_x = viewport.unit_to_px(s, rect.w);
                 let x = rect.x + local_x;
+                if !label_fits(x) {
+                    continue;
+                }
                 let label = match mapping.display {
                     // 小節番号は **整数の bar index から直接** (1-based)。以前は
                     // `s` (= bar × samples_per_bar) を `samples_to_bar_beat` で

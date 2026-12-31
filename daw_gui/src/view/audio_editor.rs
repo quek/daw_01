@@ -223,6 +223,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let ruler_view = clip_ruler::RulerView {
         start_song: clip.content_to_song_beat(view_start_beat),
         len_beats: view_len_beats,
+        pad: 0.0,
     };
     clip_ruler::draw(
         app,

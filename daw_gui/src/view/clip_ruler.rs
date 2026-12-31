@@ -27,6 +27,18 @@ pub(crate) fn wheel_zoom(start: f64, len: f64, total: f64, sy: f32, frac: f64, m
 pub(crate) struct RulerView {
     pub start_song: f64,
     pub len_beats: f64,
+    /// 範囲の左右に、同じ縮尺のまま続けて描く余白 (px)。余白を押しても、指す拍は範囲の端まで。
+    pub pad: f32,
+}
+
+/// `view` を映す `rect` を、余白 ([`RulerView::pad`]) まで広げたもの。
+fn widened(rect: Rect, view: RulerView) -> (Rect, RulerView) {
+    let pad = view.pad;
+    let beats = f64::from(pad / rect.w.max(1.0)) * view.len_beats;
+    (
+        Rect { x: rect.x - pad, w: rect.w + pad * 2.0, ..rect },
+        RulerView { start_song: view.start_song - beats, len_beats: view.len_beats + beats * 2.0, pad: 0.0 },
+    )
 }
 
 /// 描画 + 操作 (plain drag = 連続 seek / Shift+drag = release でループ範囲)。
@@ -42,10 +54,12 @@ pub(crate) fn draw(
     if rect.w <= 0.0 || view.len_beats <= 0.0 {
         return;
     }
-    let RulerView { start_song, len_beats } = view;
     let p = &app.theme.core;
-    let (mapping, viewport) = mapping_and_viewport(app, view);
-    ui.time_ruler(("clip_ruler", id), rect, mapping, viewport, TimeRulerStyle::from_palette(p));
+    let (outer, shown) = widened(rect, view);
+    let (mapping, viewport) = mapping_and_viewport(app, shown);
+    // 右の余白に、欠けた字だけが覗かないようにする。
+    let style = TimeRulerStyle { min_label_room_px: view.pad * 2.0, ..TimeRulerStyle::from_palette(p) };
+    ui.time_ruler(("clip_ruler", id), outer, mapping, viewport, style);
     if !interactive {
         return;
     }
@@ -53,6 +67,7 @@ pub(crate) fn draw(
     // ----- 既存 loop region overlay (ruler 上に半透明バンド) -----
     // arrangement view と同色の cyan、 view 範囲との交差のみ描画。
     if let Some((lstart, lend)) = app.cur.transport.loop_region.range() {
+        let RulerView { start_song, len_beats, .. } = shown;
         let visible_start = lstart.max(start_song);
         let visible_end = lend.min(start_song + len_beats);
         if visible_end > visible_start {
@@ -62,27 +77,27 @@ pub(crate) fn draw(
             let nend = ((visible_end - start_song) / len_beats) as f32;
             ui.push_rect(daw_ui_renderer::RectCommand {
                 rect: Rect {
-                    x: rect.x + nstart * rect.w,
-                    y: rect.y,
-                    w: ((nend - nstart) * rect.w).max(1.0),
-                    h: rect.h,
+                    x: outer.x + nstart * outer.w,
+                    y: outer.y,
+                    w: ((nend - nstart) * outer.w).max(1.0),
+                    h: outer.h,
                 },
                 fill: p.loop_band.with_alpha(0.18),
                 border: p.loop_band.with_alpha(0.55),
                 border_width: 1.0,
                 radius: [0.0; 4],
-                clip_rect: Some(rect),
+                clip_rect: Some(outer),
             });
         }
     }
 
     // ----- 操作 (arrangement と同じ操作感) -----
-    let Some(drag) = ui.take_drag_in_rect(("clip_ruler_drag", id), rect) else {
+    let Some(drag) = ui.take_drag_in_rect(("clip_ruler_drag", id), outer) else {
         return;
     };
     let to_song_beat = |x_px: f32| -> f64 {
         let local_x = (x_px - rect.x).clamp(0.0, rect.w);
-        (start_song + f64::from(local_x / rect.w) * len_beats).max(0.0)
+        (view.start_song + f64::from(local_x / rect.w) * view.len_beats).max(0.0)
     };
     let cur_beat = to_song_beat(drag.current.0);
     if drag.start_modifiers.shift {
@@ -163,6 +178,7 @@ pub(crate) fn draw_grid(
     snap: SnapConfig,
     style: &ArrangementStyle,
 ) {
+    let (body, view) = widened(body, view);
     ui.panel((id, "bg"), body, style.automation_lane_bg, 0.0);
     let (mapping, viewport) = mapping_and_viewport(app, view);
     #[allow(clippy::cast_possible_truncation)]
