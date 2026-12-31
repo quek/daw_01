@@ -16,7 +16,7 @@
 
 use common::dsp::synth_volume_amp;
 use common::fm4::{self, CARRIERS, ENVS, FEEDBACK_TURNS, FILTER_ENV, Fm4Param, MOD_TURNS, MODULATORS, OPS, OpParam, PARAMS};
-use common::fm4_view::{Fm4View, MAX_VOICES, Sound, VoiceView};
+use common::fm4_view::{Fm4View, MAX_VOICES, Sound, VoiceView, shown_decay};
 
 use super::filter::{Filter, Mode};
 use crate::builtin::simd::{F8, LANES, Phase8, approach, sin_turns};
@@ -134,6 +134,25 @@ enum Stage {
     Dying,
 }
 
+/// 頂点に着いてからの時間 (画面が使う。Decay の長さ = 1)。長さが変わったときだけ `done` に足し込むので、刻みごとの
+/// 費用は無い。
+#[derive(Clone, Copy)]
+struct Decayed {
+    /// 刻み `since` までに経った分。
+    done: f32,
+    since: u64,
+    /// 1 刻みで進む量 (頂点に着くまで 0)。
+    per_tick: f32,
+}
+
+impl Decayed {
+    const START: Self = Self { done: 0.0, since: 0, per_tick: 0.0 };
+
+    fn at(&self, tick: u64) -> f32 {
+        self.done + (tick - self.since) as f32 * self.per_tick
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Voice {
     stage: Stage,
@@ -145,6 +164,7 @@ struct Voice {
     seq: u64,
     /// attack 中のエンベロープ。
     attacking: u8,
+    decayed: [Decayed; ENVS],
     /// 離した瞬間のエンベロープ (画面が使う)。
     released_from: [f32; ENVS],
     /// 内部の Nyquist を越えたオペレーター (丸ごと折り返すので鳴らさない)。
@@ -164,6 +184,7 @@ const FREE_VOICE: Voice = Voice {
     velocity: 0.0,
     seq: 0,
     attacking: 0,
+    decayed: [Decayed::START; ENVS],
     released_from: [0.0; ENVS],
     too_high: 0,
     dirty: 0,
@@ -250,6 +271,8 @@ pub struct Synth {
     groups: [Group; GROUPS],
     voices: [Voice; VOICES],
     next_seq: u64,
+    /// これまでの刻みの数。
+    ticks: u64,
     tick_left: usize,
     tail: usize,
     halfband: Halfband,
@@ -290,6 +313,7 @@ impl Synth {
             groups: [Group::default(); GROUPS],
             voices: [FREE_VOICE; VOICES],
             next_seq: 0,
+            ticks: 0,
             tick_left: 0,
             tail: 0,
             halfband: Halfband::new(),
@@ -338,6 +362,7 @@ impl Synth {
             let Some(slot) = view.voices.get_mut(view.n_voices) else { break };
             *slot = VoiceView {
                 env: self.envelopes(i),
+                decayed: v.decayed.map(|d| shown_decay(d.at(self.ticks), d.per_tick.recip() * TICK as f32 / self.sample_rate)),
                 released_from: v.released_from,
                 attacking: v.attacking,
                 released: v.stage == Stage::Released,
@@ -765,8 +790,14 @@ impl Synth {
         } else if v.attacking & (1 << e) != 0 {
             (1.0, TICK as f32 / (secs(OpParam::Attack) * self.sample_rate))
         } else {
-            let k = decay_factor(secs(OpParam::Decay), self.sample_rate);
-            (k, self.value(fm4::env_param(e, OpParam::Sustain), Some(v)) * 0.01 * (1.0 - k))
+            let (decay, sustain) = (secs(OpParam::Decay), self.value(fm4::env_param(e, OpParam::Sustain), Some(v)) * 0.01);
+            self.voices[i].decayed[e] = Decayed {
+                done: v.decayed[e].at(self.ticks),
+                since: self.ticks,
+                per_tick: TICK as f32 / (decay * self.sample_rate),
+            };
+            let k = decay_factor(decay, self.sample_rate);
+            (k, sustain * (1.0 - k))
         };
         let (g, lane) = (&mut self.groups[i / LANES], i % LANES);
         (g.env_k[e][lane], g.env_b[e][lane]) = (k, b);
@@ -776,6 +807,7 @@ impl Synth {
 
     /// 制御の 1 刻み: 鳴り終わりを片付け、係数を更新し、エンベロープを進める。
     fn tick(&mut self, pos: usize) {
+        self.ticks += 1;
         self.volume += (self.volume_target - self.volume) * self.smooth;
         if (self.volume_target - self.volume).abs() < 1e-6 {
             self.volume = self.volume_target;

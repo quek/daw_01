@@ -185,28 +185,40 @@ mod tests {
         println!("波形 1 枚 {:.1} us", start.elapsed().as_secs_f64() * 100.0);
     }
 
-    /// 点は attack / decay / 保持 / release で左から右へ進む (離した高さが Sustain でなくても)。押している間は線の上を
-    /// 離す位置まで進んで待つ。
+    /// 点は attack / decay / 保持 / release で左から右へ、線の上を進む。押している間は離す位置まで進んで待つ。Decay の途中で
+    /// 離した音も、リリースの線の始まりから進む。
     #[test]
-    fn dots_move_rightwards_through_the_stages() {
+    fn dots_move_rightwards_along_the_line() {
         let axes = EnvAxes::new(Rect { x: 0.0, y: 0.0, w: 323.0, h: 88.0 });
         let values = [40.0, 60.0, 50.0, 60.0];
-        let v = |level: f32, attacking: u8, from: Option<f32>| VoiceView {
+        let v = |level: f32, attacking: u8, decayed: f32, from: Option<f32>| VoiceView {
             env: [level; fm4::ENVS],
+            decayed: [decayed; fm4::ENVS],
             released_from: [from.unwrap_or(0.0); fm4::ENVS],
             attacking,
             released: from.is_some(),
         };
+        let at = |v: VoiceView| axes.voice(values, &v, 0);
         let stages = [
-            v(0.1, 1, None), v(0.9, 1, None), v(0.99, 0, None), v(0.6, 0, None), v(0.5005, 0, None), v(0.5, 0, None),
-            v(0.7, 0, Some(0.8)), v(0.1, 0, Some(0.8)), v(0.0, 0, Some(0.8)),
-        ];
-        let xs: Vec<f32> = stages.iter().map(|v| axes.voice(values, v, 0).0).collect();
-        assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
+            v(0.1, 1, 0.0, None), v(0.9, 1, 0.0, None), v(0.97, 0, 0.01, None), v(0.6, 0, 0.23, None),
+            v(0.5005, 0, 1.0, None), v(0.5, 0, 1.2, None), v(0.5, 0, 4.0, None),
+            v(0.7, 0, 0.2, Some(0.8)), v(0.1, 0, 0.2, Some(0.8)), v(0.0, 0, 0.2, Some(0.8)),
+        ]
+        .map(at);
+        assert!(stages.windows(2).all(|w| w[0].0 < w[1].0), "{stages:?}");
         let [_, hold, end] = axes.points(values);
-        let decayed = axes.voice(values, &stages[4], 0);
-        assert!((decayed.0 - hold.0).hypot(decayed.1 - hold.1) < 0.1, "Decay の時間が経った点: {decayed:?} / {hold:?}");
-        let released = axes.voice(values, &v(0.8, 0, Some(0.8)), 0).0;
-        assert_eq!((xs[5], xs[8]), (released, end.0));
+        assert!((stages[4].0 - hold.0).hypot(stages[4].1 - hold.1) < 0.1, "Decay の時間が経った点: {stages:?} / {hold:?}");
+        // どの高さで離しても、押し続けて待っていた所から始まり、終わりの点で終わる。
+        for from in [0.8, 0.5] {
+            let start = at(v(from, 0, 0.2, Some(from)));
+            assert!((start.0 - stages[6].0).hypot(start.1 - stages[6].1) < 0.1, "{from}: {start:?} / {stages:?}");
+        }
+        assert_eq!(stages[9].0, end.0);
+        // どのつまみの値でも、止めた時間 (`shown_decay`) で離す位置まで着く。
+        for (a, d) in (0..=100).flat_map(|a| (0..=100).map(move |d| (a as f32, d as f32))) {
+            let shown = common::fm4_view::shown_decay(f32::INFINITY, fm4::env_seconds(d));
+            let x = axes.voice([a, d, 50.0, 60.0], &v(0.5, 0, shown, None), 0).0;
+            assert!((x - stages[6].0).abs() < 0.01, "Attack {a} / Decay {d}: {x}");
+        }
     }
 }

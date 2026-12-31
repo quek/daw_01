@@ -711,3 +711,25 @@ fn resting_drops_the_release_tail() {
     half.rest();
     assert_eq!(heard(half, &[], &[]), 0.0);
 }
+
+/// 画面へ送る Decay の時間は、音量がもう動かない Sustain の手前でも一定の速さで進み、鳴らしながら Decay を変えても
+/// 戻ったり跳んだりしない。
+#[test]
+fn the_shown_decay_time_advances_evenly() {
+    let (sr, buffer) = (48_000.0, 480);
+    let mut s = synth(sr);
+    let decay = |v| set(fm4::op_param(0, OpParam::Decay), v);
+    let mut params = pure_sine();
+    params.extend([set(fm4::op_param(0, OpParam::Attack), 0.0), set(fm4::op_param(0, OpParam::Sustain), 60.0), decay(75.0)]);
+    render(&mut s, buffer, buffer, &[on(0, 1, 69)], &params);
+    let mut last = s.view().voices[0].decayed[0];
+    for (value, buffers) in [(75.0, 150), (50.0, 5)] {
+        let step = buffer as f32 / sr / fm4::env_seconds(value);
+        for i in 0..buffers {
+            render(&mut s, buffer, buffer, &[], &[decay(value)]);
+            let now = s.view().voices[0].decayed[0];
+            assert!((now - last - step).abs() < step * 0.05, "Decay {value} の {i}: {last} → {now} (1 回で {step})");
+            last = now;
+        }
+    }
+}

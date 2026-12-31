@@ -1087,7 +1087,7 @@ fn sounding() -> Fm4View {
         damping: 0.3,
         ..Sound::default()
     };
-    view.voices[0] = VoiceView { env: [0.7, 0.5, 0.6, 0.2, 0.4], ..VoiceView::default() };
+    view.voices[0] = VoiceView { env: [0.7, 0.5, 0.6, 0.2, 0.4], decayed: [0.3; ENVS], ..VoiceView::default() };
     view.voices[1] = VoiceView { env: [0.6; ENVS], attacking: 0b11111, ..VoiceView::default() };
     view.voices[2] =
         VoiceView { env: [0.2, 0.1, 0.2, 0.05, 0.1], released_from: [0.5; ENVS], released: true, ..VoiceView::default() };

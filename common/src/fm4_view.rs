@@ -54,6 +54,9 @@ pub struct Sound {
 #[derive(Debug, Clone, Copy, PartialEq, Default, Encode, Decode)]
 pub struct VoiceView {
     pub env: [f32; ENVS],
+    /// 頂点に着いてからの時間 (Decay の長さ = 1、上限は [`shown_decay`])。Sustain の手前では `env` がほとんど動かず、
+    /// `env` からは時間が分からない。
+    pub decayed: [f32; ENVS],
     /// 離した瞬間の値 (`released` のときだけ意味を持つ)。
     pub released_from: [f32; ENVS],
     /// attack 中のエンベロープ (bit = 添字)。
@@ -74,6 +77,13 @@ impl Fm4View {
     pub fn voices(&self) -> &[VoiceView] {
         &self.voices[..self.n_voices.min(MAX_VOICES)]
     }
+}
+
+/// 頂点に着いてからの時間 `t` (Decay の長さ `secs` 秒 = 1) を、図の点がリリースの始まりへ着くまでで止める。着いた後も
+/// 進めると、絵が変わらないのに描き直し続ける。Decay が短いほど、着くまでの `t` は大きい。
+#[must_use]
+pub fn shown_decay(t: f32, secs: f32) -> f32 {
+    t.min((1.0 / secs).max(4.0))
 }
 
 const RELEASED: u32 = 1 << 8;
@@ -97,6 +107,7 @@ struct VoiceCell {
     /// 下位 8 bit = `attacking`、[`RELEASED`]。
     flags: AtomicU32,
     env: [AtomicU32; ENVS],
+    decayed: [AtomicU32; ENVS],
     released_from: [AtomicU32; ENVS],
 }
 
@@ -254,6 +265,7 @@ fn store_view(slot: &Slot, view: &Fm4View) {
     for (cell, v) in slot.voices.iter().zip(view.voices()) {
         cell.flags.store(u32::from(v.attacking) | if v.released { RELEASED } else { 0 }, Ordering::Relaxed);
         store_f32s(&cell.env, v.env);
+        store_f32s(&cell.decayed, v.decayed);
         store_f32s(&cell.released_from, v.released_from);
     }
 }
@@ -284,6 +296,7 @@ fn load_view(slot: &Slot) -> Fm4View {
         let flags = cell.flags.load(Ordering::Relaxed);
         *v = VoiceView {
             env: std::array::from_fn(|e| load_f32(&cell.env[e], 1.0)),
+            decayed: std::array::from_fn(|e| load_f32(&cell.decayed[e], f32::MAX)),
             released_from: std::array::from_fn(|e| load_f32(&cell.released_from[e], 1.0)),
             attacking: (flags & 0xff) as u8,
             released: flags & RELEASED != 0,
@@ -430,8 +443,13 @@ mod tests {
             cutoff: 60.0,
             damping: 0.5,
         };
-        view.voices[1] =
-            VoiceView { env: [level; ENVS], released_from: [0.75; ENVS], attacking: 0b10010, released: true };
+        view.voices[1] = VoiceView {
+            env: [level; ENVS],
+            decayed: [1.5; ENVS],
+            released_from: [0.75; ENVS],
+            attacking: 0b10010,
+            released: true,
+        };
         view
     }
 

@@ -1,7 +1,7 @@
 //! エンベロープの図と、図の点の直接操作。
 //!
 //! 横は秒ではなく**つまみの値**に比例させる (1 ms〜10 秒の対数)。秒に比例させると短い Attack が掴めない。リリースの
-//! 始まりは固定 = Decay を動かしてもリリースの形が横へ逃げない。
+//! 始まりは固定 = Decay を動かしてもリリースの形が横へ逃げない。Decay の点はそこまでの幅を全部使う (最大で重なる)。
 //!
 //! 縦は振幅で、Sustain のつまみの値に比例する (50% がちょうど真ん中)。線の形は音と同じ: Attack は直線、
 //! Decay / Release は -60 dB までの指数。
@@ -26,10 +26,8 @@ pub const STAGES: [(OpParam, &str); 4] = [
 
 /// 図の縁から線までの余白 (端の点の丸が欠けない)。
 const MARGIN: f32 = 8.0;
-/// 横幅の割り当て: Attack / (ピークと Decay の点の最小の間) / Decay / 保持の最小 / Release。
-const SPANS: [f32; 5] = [80.0, 10.0, 100.0, 20.0, 97.0];
-/// Sustain がこれを下回るとリリースの線が底に潰れて読めないので、上端から落ちる目安の線を添える。
-const FLAT_SUSTAIN: f32 = 5.0;
+/// 横幅の割り当て: Attack / (ピークと Decay の点の最小の間) / Attack が最大のときの Decay / Release。
+const SPANS: [f32; 4] = [80.0, 10.0, 120.0, 97.0];
 
 /// `from` から `to` へ近づく指数の、時間 `t` での大きさ (`t` = 1 で差が -60 dB)。
 fn falling(from: f32, to: f32, t: f32) -> f32 {
@@ -61,46 +59,57 @@ impl EnvAxes {
     }
 
     fn release_x(&self) -> f32 {
-        self.inner.x + self.unit * (SPANS[0] + SPANS[1] + SPANS[2] + SPANS[3])
+        self.inner.x + self.unit * (SPANS[0] + SPANS[1] + SPANS[2])
     }
 
     /// 掴める点: ピーク (Attack) / 保持の始まり (Decay・Sustain) / 終わり (Release)。
     #[must_use]
     pub fn points(&self, [a, d, s, r]: [f32; 4]) -> [(f32, f32); 3] {
         let peak = self.inner.x + self.unit * SPANS[0] * a * 0.01;
-        let hold = peak + self.unit * (SPANS[1] + SPANS[2] * d * 0.01);
-        [(peak, self.y(1.0)), (hold, self.y(s * 0.01)), (self.release_x() + self.unit * SPANS[4] * r * 0.01, self.bottom())]
+        let (from, room) = self.decay_range(peak);
+        [(peak, self.y(1.0)), (from + room * d * 0.01, self.y(s * 0.01)), (self.release_x() + self.unit * SPANS[3] * r * 0.01, self.bottom())]
     }
 
-    /// ボイスの、エンベロープ `env` の図の上の位置 (途中で離した音は Sustain より高い所から落ちるので、リリースの線から
-    /// 外れる)。
+    /// 頂点が `peak` のときに Decay の点が動ける範囲 (左端、幅)。
+    fn decay_range(&self, peak: f32) -> (f32, f32) {
+        let from = peak + self.unit * SPANS[1];
+        (from, self.release_x() - from)
+    }
+
+    /// 頂点からリリースの始まりまでの、横の位置 `x` での大きさ。Decay の時間が経っても、離すまで Sustain へ近づき続ける。
+    fn held(&self, values: [f32; 4], x: f32) -> f32 {
+        let [peak, hold, _] = self.points(values);
+        falling(1.0, values[2] * 0.01, (x - peak.0) / (hold.0 - peak.0))
+    }
+
+    /// ボイスの、エンベロープ `env` の線の上の位置。途中で離した音も、リリースの線の始まりから進む (実際の大きさは線より
+    /// 高いことがある)。
     pub(super) fn voice(&self, values: [f32; 4], v: &VoiceView, env: usize) -> (f32, f32) {
         let level = v.env[env];
         let [peak, hold, end] = self.points(values);
         let (start, off) = (self.inner.x, self.release_x());
-        // [`falling`] の逆: `from` から `to` への線を、いまの高さまで進んだ時間。
-        let fallen = |from: f32, to: f32| {
-            let left = (level - to) / (from - to);
-            if from > to { (-left.max(f32::MIN_POSITIVE).log10() / 3.0).max(0.0) } else { f32::INFINITY }
-        };
-        let x = if v.released {
-            off + (end.0 - off) * fallen(v.released_from[env], 0.0).min(1.0)
+        if v.released {
+            // [`falling`] の逆: 離した高さから 0 への線を、いまの高さまで進んだ時間。
+            let from = v.released_from[env];
+            let fallen = if from > 0.0 { -(level / from).max(f32::MIN_POSITIVE).log10() / 3.0 } else { 1.0 };
+            let t = fallen.clamp(0.0, 1.0);
+            (off + (end.0 - off) * t, self.y(falling(self.held(values, off), 0.0, t)))
         } else if v.attacking & (1 << env) != 0 {
-            start + (peak.0 - start) * level
+            (start + (peak.0 - start) * level, self.y(level))
         } else {
-            (peak.0 + (hold.0 - peak.0) * fallen(1.0, values[2] * 0.01)).min(off)
-        };
-        (x, self.y(level))
+            let x = (peak.0 + (hold.0 - peak.0) * v.decayed[env]).min(off);
+            (x, self.y(self.held(values, x)))
+        }
     }
 
     /// 点ごとの可動範囲 (値の 0..=100 の幅。点が線から離れない)。
     fn reach(&self, i: usize, peak: f32) -> Rect {
         let (x, w) = match i {
-            0 => (self.inner.x, SPANS[0]),
-            1 => (peak + self.unit * SPANS[1], SPANS[2]),
-            _ => (self.release_x(), SPANS[4]),
+            0 => (self.inner.x, self.unit * SPANS[0]),
+            1 => self.decay_range(peak),
+            _ => (self.release_x(), self.unit * SPANS[3]),
         };
-        Rect { x, w: self.unit * w, ..self.inner }
+        Rect { x, w, ..self.inner }
     }
 
     fn attack_at(&self, x: f32) -> f32 {
@@ -108,7 +117,8 @@ impl EnvAxes {
     }
 
     fn decay_at(&self, x: f32, peak: f32) -> f32 {
-        (((x - peak) / self.unit - SPANS[1]) / SPANS[2] * 100.0).clamp(0.0, 100.0)
+        let (from, room) = self.decay_range(peak);
+        ((x - from) / room * 100.0).clamp(0.0, 100.0)
     }
 
     fn sustain_at(&self, y: f32) -> f32 {
@@ -116,24 +126,18 @@ impl EnvAxes {
     }
 
     fn release_at(&self, x: f32) -> f32 {
-        ((x - self.release_x()) / (self.unit * SPANS[4]) * 100.0).clamp(0.0, 100.0)
+        ((x - self.release_x()) / (self.unit * SPANS[3]) * 100.0).clamp(0.0, 100.0)
     }
 }
 
-/// 大きさ `from` で離した後の線を、離した点の積んである `line` に足す。
-fn release(axes: &EnvAxes, end: f32, from: f32, line: &mut Vec<(f32, f32)>) {
-    let y = |t: f32| axes.y(falling(from, 0.0, t));
-    flatten(|t| y(t as f32), (axes.release_x(), y(0.0)), (end, y(1.0)), line);
-}
-
 fn curve(axes: &EnvAxes, values: [f32; 4]) -> Vec<(f32, f32)> {
-    let [peak, hold, end] = axes.points(values);
+    let [peak, _, end] = axes.points(values);
     let off = axes.release_x();
     let mut line = vec![(axes.inner.x, axes.bottom()), peak];
-    // Decay の時間が経っても、離すまで Sustain へ近づき続ける。
-    let held = |x: f32| falling(1.0, values[2] * 0.01, (x - peak.0) / (hold.0 - peak.0));
+    let held = |x: f32| axes.held(values, x);
     flatten(|t| axes.y(held(peak.0 + (off - peak.0) * t as f32)), peak, (off, axes.y(held(off))), &mut line);
-    release(axes, end.0, held(off), &mut line);
+    let released = |t: f32| axes.y(falling(held(off), 0.0, t));
+    flatten(|t| released(t as f32), (off, released(0.0)), (end.0, released(1.0)), &mut line);
     line
 }
 
@@ -164,11 +168,6 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>, r
     }
     let values = panel.envelope(env);
     let points = axes.points(values);
-    if values[2] < FLAT_SUSTAIN {
-        let mut hint = vec![(axes.release_x(), axes.y(1.0))];
-        release(&axes, points[2].0, 1.0, &mut hint);
-        stroke(ui, segments(&hint, color(env, 0.3)), 1.0, rect);
-    }
     stroke(ui, segments(&curve(&axes, values), color(env, 1.0)), 2.0, rect);
     if let Some(moved) = panel.modulated_envelope(app, env) {
         stroke(ui, segments(&curve(&axes, moved), p.modulation_live), 1.0, rect);
@@ -236,7 +235,11 @@ mod tests {
             for (a, b) in values.iter().zip(back) {
                 assert!((a - b).abs() < 0.01, "{values:?} -> {back:?}");
             }
-            assert!(hold.0 < axes.release_x() && end.0 >= axes.release_x() - 0.01);
+            assert!(hold.0 <= axes.release_x() + 0.01 && end.0 >= axes.release_x() - 0.01);
+        }
+        for attack in [0.0, 100.0] {
+            let hold = axes.points([attack, 100.0, 50.0, 60.0])[1];
+            assert!((hold.0 - axes.release_x()).abs() < 0.01, "Attack {attack}: Decay の最大はリリースの始まり");
         }
     }
 }
