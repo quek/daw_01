@@ -7,7 +7,7 @@
 //! 対象は安定 id (`AutomationClipKey`) で持ち、クリップが消えたときの貼り替えはしない。
 //! 読む側が [`AppData::automation_editor_target`] で実在を確かめる。
 
-use common::model::{AudioEditorViewState, AutomationClipKey, AutomationPointKey, window_shows};
+use common::model::{AudioEditorViewState, AutomationClipKey, AutomationLaneKey, AutomationPointKey, window_shows};
 
 use crate::app_types::{EditSurface, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
 use crate::state::AppData;
@@ -63,6 +63,14 @@ impl AppData {
         self.drop_undisplayed_automation_points();
     }
 
+    /// レーンの行が開いているか (トラックがレーンを畳んでいる / 畳んだグループの中 / 隠したレーンなら `false`)。
+    #[must_use]
+    pub(crate) fn automation_lane_is_open(&self, lane: AutomationLaneKey) -> bool {
+        self.automation_lanes_expanded(lane.track)
+            && !self.is_hidden_under_collapsed_group(lane.track)
+            && !self.cur.view.look.hidden_automation_lanes.contains(&lane)
+    }
+
     /// この点はいまどこかに描かれているか: クリップの窓の中にあって、アレンジのクリップなら開いているレーンに、セルなら
     /// Automation Editor がタブに見えているとき。実在しない点は `false`。
     #[must_use]
@@ -72,9 +80,7 @@ impl AppData {
         let lane = k.clip.lane_key();
         let in_arrangement = || {
             self.arrangement_shown()
-                && self.automation_lanes_expanded(lane.track)
-                && !self.is_hidden_under_collapsed_group(lane.track)
-                && !self.cur.view.look.hidden_automation_lanes.contains(&lane)
+                && self.automation_lane_is_open(lane)
                 && !song.is_session_automation_clip(k.clip)
         };
         window_shows(point.time_beat - clip.content_offset_beats, clip.length_beats)

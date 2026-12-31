@@ -1181,13 +1181,14 @@
         assert_eq!(fold_arrangement_clip_hash(&before), fold_arrangement_clip_hash(&before.clone()), "同じ中身なら同じ");
 
         type Change = fn(&mut ArrangementTrack);
-        let changes: [(&str, Change); 7] = [
+        let changes: [(&str, Change); 8] = [
             ("位置", |t| t.clips[0].start_beat = 4.0),
             ("長さ", |t| t.clips[0].len_beats = 6.0),
             ("id の入れ替え", |t| (t.clips[0].id, t.clips[1].id) = (101, 100)),
             ("リンクの色", |t| t.clips[0].share_group_color = Some(0.5)),
             ("クリップの色", |t| t.clips[0].color = Some(RED)),
             ("名前", |t| t.clips[0].name = Arc::from("new name")),
+            ("オートメーションクリップの名前", |t| t.automation_lanes[0].clips[0].name = Arc::from("new name")),
             ("オートメーションクリップの色", |t| t.automation_lanes[0].clips[0].color = Some(RED)),
         ];
         for (what, change) in changes {

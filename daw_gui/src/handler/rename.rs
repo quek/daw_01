@@ -1,11 +1,13 @@
-//! handler::rename — inline 改名 (トラック / セクション / クリップ / Parallel・chain / ランチャーの列見出し) を始める・
-//! 打つ・確定する唯一の口 (`AppEvent::BeginRename` / `RenameTextChanged` / `CommitRename`)。取り消しは
-//! `ProjectState::cancel_inline_renames`。
+//! handler::rename — inline 改名 (トラック / セクション / クリップ / オートメーションクリップ / Parallel・chain /
+//! ランチャーの列見出し) を始める・打つ・確定する唯一の口 (`AppEvent::BeginRename` / `RenameTextChanged` /
+//! `CommitRename`)。取り消しは `ProjectState::cancel_inline_renames`。
 //!
 //! 状態は `ProjectEphemeral::inline_rename` 1 つ (`state::InlineRename`)。種類ごとに状態を持っていた頃は、取消 / undo /
 //! 対象の消滅 / 面の判定のたびに種類を列挙し、漏れた種類で不具合が出ていた (chain 名の編集中に Delete が削除に化けた)。
 //! 入力欄の event は対象つきで来て、いま編集中の対象と同じときだけ効く — 入力欄が描かれた後に別の改名が始まって
 //! いたら、古い入力欄から遅れて届いた確定 (外を押した blur) で新しい改名を確定しない。
+use common::model::{AutomationClipKey, ContentId};
+
 use crate::app::AppEvent;
 use crate::app_types::*;
 use crate::state::*;
@@ -55,6 +57,7 @@ impl AppData {
             RenameTarget::Track(id) => self.rename_track_to(id, &r.text),
             RenameTarget::Section(id) => self.rename_section_to(id, &r.text),
             RenameTarget::Clip(key) => self.rename_clip_to(key, &r.text),
+            RenameTarget::AutomationClip(key) => self.rename_automation_clip_to(key, &r.text),
             // 空名は無視 (Parallel / chain は未命名の自動名を持たない)。
             RenameTarget::Parallel(id) if !r.text.trim().is_empty() => self.rename_parallel(id, r.text),
             RenameTarget::Chain(id) if !r.text.trim().is_empty() => self.rename_parallel_chain(id, r.text),
@@ -80,6 +83,7 @@ impl AppData {
             RenameTarget::Track(id) => song.track_by_id(id).is_some(),
             RenameTarget::Section(id) => song.sections.iter().any(|s| s.id == id),
             RenameTarget::Clip(key) => song.track_by_id(key.track_id).and_then(|t| t.clip_by_id(key.clip_id)).is_some(),
+            RenameTarget::AutomationClip(key) => song.automation_clip(key).is_some(),
             RenameTarget::Parallel(id) => song.parallel_by_id(id).is_some(),
             RenameTarget::Chain(id) => song.chain_by_id(id).is_some(),
             RenameTarget::Scene(id) => song.scene_index(id).is_some(),
@@ -101,6 +105,9 @@ impl AppData {
             RenameTarget::Clip(key) => {
                 let content_id = song.track_by_id(key.track_id)?.clip_by_id(key.clip_id)?.content_id;
                 Some(self.clip_rename_current(key, content_id))
+            }
+            RenameTarget::AutomationClip(key) => {
+                song.automation_clip(key).map(|(clip, _)| song.content_name(clip.content_id).to_string())
             }
             RenameTarget::Parallel(id) => song.parallel_by_id(id).map(|p| p.name.clone()),
             RenameTarget::Chain(id) => song.chain_by_id(id).map(|(_, c)| c.name.clone()),
@@ -154,7 +161,7 @@ impl AppData {
     /// clip rename の編集バッファ seed / no-op 判定の比較基準となる現在の表示名。
     /// Text clip は字幕の本文 (確定先は `set_clip_text_content`)、 それ以外は content_name (未設定は "")。開始の初期値と確定の同名判定で共有する
     /// (両者が同じ「現在名」を見ることで、 未編集 commit が確実に no-op になる)。
-    fn clip_rename_current(&self, target: ClipKey, content_id: common::model::ContentId) -> String {
+    fn clip_rename_current(&self, target: ClipKey, content_id: ContentId) -> String {
         self.clip_text(target)
             .map(|t| t.text.as_str())
             .filter(|t| !t.is_empty())
@@ -162,42 +169,43 @@ impl AppData {
             .to_string()
     }
 
-    /// clip rename を確定。 clip 名は表示専用 (audio / plugin processing に無関係)
-    /// なので `flush_song_sync` は呼ばない。 名前は `content_id` 単位の SSoT
-    /// (`Song.clip_content_names`) に書くので、 同 content を共有する linked clip
-    /// 全部が同時に rename される。
-    ///
-    /// r.md #12: リネーム前後で名前が同じなら **`edit_song` を一切呼ばず** 早期
-    /// return する (= epoch を bump しない = dirty マークが付かない)。
-    /// r.md #15: 空文字は「名前をクリア」として通す (共有名を削除して derived / 空表示へ戻す)。
-    /// 字幕は本文が名前なので、空文字では何もしない。
+    /// クリップの改名を確定する。字幕は本文がそのまま表示名なので、前後の空白も中身。空文字で本文を丸ごと消すのは
+    /// 破壊的なので何もしない (空にしたいときはインスペクタの本文の編集を使う)。
     fn rename_clip_to(&mut self, target: ClipKey, text: &str) {
         let Some(content_id) = self.cur.song_doc.song().clip_by_key(target).map(|c| c.content_id) else {
             return;
         };
-        // 字幕は本文がそのまま表示名なので、前後の空白も中身。名前は前後の空白を落とす。
-        let is_text = self.clip_text(target).is_some();
-        let new_name = if is_text { text } else { text.trim() };
-        // 同名なら no-op (r.md #12: dirty 化させない)。 開始と同じ「現在名」で
-        // 比較するので、 未編集のまま確定した場合も必ず一致して no-op になる。
-        if new_name == self.clip_rename_current(target, content_id) {
+        if self.clip_text(target).is_none() {
+            return self.rename_content_to(content_id, text);
+        }
+        // 開始の初期値と同じ「現在名」で比べるので、未編集のまま確定すれば必ず no-op になる。
+        if !text.trim().is_empty() && text != self.clip_rename_current(target, content_id) {
+            // inspector の本文の編集と同じ口。
+            self.set_clip_text_content(target, text.to_string());
+        }
+    }
+
+    /// オートメーションクリップの改名を確定する。
+    fn rename_automation_clip_to(&mut self, target: AutomationClipKey, text: &str) {
+        if let Some(content_id) = self.cur.song_doc.song().automation_clip(target).map(|(clip, _)| clip.content_id) {
+            self.rename_content_to(content_id, text);
+        }
+    }
+
+    /// クリップの共有名 (`Song.clip_content_names`) を書く。`content_id` 単位なので、中身を共有するリンククリップの名前も
+    /// 揃って変わる。名前は表示専用 (音に無関係) なので `flush_song_sync` は呼ばない。
+    ///
+    /// 前後の空白は落とす。同名なら `edit_song` を呼ばない (r.md #12: dirty 化させない)。空文字は名前を消し、
+    /// 表示は歌詞などから導いた名前 / 空に戻る (r.md #15)。
+    fn rename_content_to(&mut self, content_id: ContentId, text: &str) {
+        let name = text.trim();
+        if name == self.cur.song_doc.song().content_name(content_id) {
             return;
         }
-        if is_text {
-            // 空文字リネームで本文を丸ごと消すのは破壊的なので **no-op** にする (字幕を空に
-            // したいときは inspector の本文編集を使う)。 r.md #15 の「空でクリア」は
-            // 名前を別に持つ非 Text clip 向けの挙動。
-            if !new_name.trim().is_empty() {
-                // inspector の本文の編集と同じ口。
-                self.set_clip_text_content(target, new_name.to_string());
-            }
-        } else if new_name.is_empty() {
-            // r.md #15: 共有名を削除 → content_name が "" になり、 clip_display_label は
-            // derived (歌詞) / 空へ fallback する。
+        if name.is_empty() {
             self.edit_song(|song| song.clear_content_name(content_id));
         } else {
-            let new_name = new_name.to_string();
-            self.edit_song(|song| song.set_content_name(content_id, new_name));
+            self.edit_song(|song| song.set_content_name(content_id, name.to_string()));
         }
     }
 

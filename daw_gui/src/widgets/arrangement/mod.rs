@@ -1869,6 +1869,9 @@ fn fold_arrangement_clip_hash(tracks: &[ArrangementTrack]) -> u64 {
                 h = h.wrapping_mul(PRIME);
                 h ^= ac.len_beats.to_bits();
                 h = h.wrapping_mul(PRIME);
+                // 名前の無いクリップは毎フレーム新しい Arc なので、ptr でなく中身で見る。
+                h ^= daw_ui_core::hash_inputs(&*ac.name);
+                h = h.wrapping_mul(PRIME);
                 // color: 通常 clip と同じ marker。「clip 個別の変化は widget が吸収」 の
                 // 契約どおり fold 側でも拾う。
                 h ^= clip_color_marker(ac.color);

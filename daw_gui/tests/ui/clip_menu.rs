@@ -2,13 +2,17 @@
 
 use std::sync::Arc;
 
-use common::model::{AudioContent, AudioEvent, Clip, ClipContent, ClipKey, LauncherLayout};
+use common::model::{
+    AudioContent, AudioEvent, AutomationClip, AutomationClipKey, AutomationContent, AutomationLane, AutomationTarget, Clip,
+    ClipContent, ClipKey, LaunchSettings, LauncherLayout, MASTER_TRACK_ID, SessionAutomationClip, TrackBuiltinParam,
+};
 use tokio::sync::mpsc;
 
-use daw_gui::app::{AppData, AppEvent};
+use daw_gui::app::{AppData, AppEvent, EditSurface};
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
 use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use daw_gui::state::{RenameSurface, RenameTarget};
+use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::Scene;
@@ -67,6 +71,59 @@ impl Rig {
         *rig.host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
         rig.idle();
         rig
+    }
+
+    /// 音量のレーンを開き、アレンジに "auto-arr"、列 0 に "auto-cell" を置く。戻り値はその住所。
+    fn add_lane(&mut self) -> [AutomationClipKey; 2] {
+        let track = self.track;
+        self.app.edit_song(|song| {
+            let scene_id = song.scenes[0].id;
+            let clips = [(1, "auto-arr"), (2, "auto-cell")].map(|(id, name)| {
+                let content = ClipContent::Automation(AutomationContent::default());
+                let content_id = song.alloc_content(content, name.to_string());
+                AutomationClip { id, length_beats: 8.0, content_id, ..AutomationClip::default() }
+            });
+            let [arranged, clip] = clips;
+            song.tracks[0].automation_lanes = vec![AutomationLane {
+                id: 1,
+                height_px: 80,
+                clips: vec![arranged],
+                session_clips: vec![SessionAutomationClip { scene_id, clip, launch: LaunchSettings::default() }],
+                next_clip_id: 3,
+                ..AutomationLane::new(AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume), 1.0)
+            }];
+        });
+        self.app.cur.view.look.expanded_automation_tracks.insert(track);
+        // Mixer が開いているとレーンの行が隠れる。
+        self.app.cur.view.look.panels.mixer_open = false;
+        self.idle();
+        [1, 2].map(|clip| AutomationClipKey { track, lane: 1, clip })
+    }
+
+    fn keys(&mut self, keyboard: Vec<KeyEvent>) -> Scene {
+        let mut scene = Scene::new();
+        let input = FrameInput { keyboard, ..FrameInput::default() };
+        self.host.frame(&mut self.app, &mut scene, SCREEN, input, |app, ui| {
+            daw_gui::view::root::build_root(app, ui, SCREEN);
+        });
+        scene
+    }
+
+    fn press_key(&mut self, physical_key: PhysicalKey) {
+        self.keys(vec![KeyEvent { state: ElementState::Pressed, text: None, physical_key, repeat: false }]);
+        self.idle();
+    }
+
+    /// 出ている入力欄に `text` を打って Enter で確定する。
+    fn type_name(&mut self, text: &str) {
+        let key = |c: char| KeyEvent {
+            state: ElementState::Pressed,
+            text: Some(c.to_string()),
+            physical_key: PhysicalKey::Other(0),
+            repeat: false,
+        };
+        self.keys(text.chars().map(key).collect());
+        self.press_key(PhysicalKey::Enter);
     }
 
     fn frame(&mut self, pointer: PointerFrame) -> Scene {
@@ -235,14 +292,130 @@ fn f2_はセルが見えているときだけセルの改名を始める() {
         rig.app.cur.selection.selected_launcher_cells = vec![LauncherCellKey::Track(key)];
         rig.app.cur.view.look.mixer_launcher_open = false;
         rig.app.cur.view.look.launcher_layout = layout;
-        let f2 = KeyEvent { state: ElementState::Pressed, text: None, physical_key: PhysicalKey::F(2), repeat: false };
-        let mut scene = Scene::new();
-        let input = FrameInput { keyboard: vec![f2], ..FrameInput::default() };
-        rig.host.frame(&mut rig.app, &mut scene, SCREEN, input, |app, ui| {
-            daw_gui::view::root::build_root(app, ui, SCREEN);
-        });
-        rig.idle();
+        rig.press_key(PhysicalKey::F(2));
         let renaming = rig.app.cur.peph.renaming(RenameTarget::Clip(key), RenameSurface::Header).is_some();
         assert_eq!(renaming, expected, "{layout:?}");
     }
+}
+
+/// オートメーションクリップも、アレンジのレーンと帯のセルの両方で、右クリックと F2 から改名できる。
+#[test]
+fn オートメーションクリップの名前を変更できる() {
+    for (at, old) in ["auto-arr", "auto-cell"].into_iter().enumerate() {
+        let mut rig = Rig::new();
+        let key = rig.add_lane()[at];
+        let target = RenameTarget::AutomationClip(key);
+        let editing = |rig: &Rig| rig.app.cur.peph.renaming(target, RenameSurface::Header).map(str::to_string);
+        let shown = |rig: &mut Rig, name: &str| rig.idle().iter_glyphs().any(|g| g.text.contains(name));
+
+        rig.choose(old, "名前を変更");
+        assert_eq!(editing(&rig).as_deref(), Some(old), "いまの名前から打ち始める");
+        rig.type_name("Swell");
+        assert_eq!(editing(&rig), None, "Enter で閉じる");
+        assert!(shown(&mut rig, "Swell") && !shown(&mut rig, old), "{old} の名前が変わって見える");
+
+        if at == 0 {
+            rig.app.handle_event(AppEvent::SelectAutomationClips(vec![key]));
+        } else {
+            rig.app.cur.selection.selected_launcher_cells = vec![LauncherCellKey::Lane(key)];
+        }
+        rig.press_key(PhysicalKey::F(2));
+        assert_eq!(editing(&rig).as_deref(), Some("Swell"), "F2 で始まる");
+        rig.type_name("Dip");
+        assert!(shown(&mut rig, "Dip"));
+
+        // レーンを畳むと入力欄を出す場所が無いので、F2 はクリップの改名を始めない (見えない改名は Delete を止める)。
+        rig.app.cur.view.look.expanded_automation_tracks.clear();
+        rig.press_key(PhysicalKey::F(2));
+        assert_eq!(editing(&rig), None, "{old}");
+    }
+}
+
+/// Mixer の格子のレーンの細い列でも、押した面に入力欄が出て、打った名前が見える。
+#[test]
+fn mixer_の格子のオートメーションのセルを改名できる() {
+    let mut rig = Rig::new();
+    let [_, key] = rig.add_lane();
+    rig.app.cur.view.look.panels.mixer_open = true;
+    rig.app.cur.view.look.mixer_launcher_open = true;
+    rig.app.cur.view.look.launcher_layout = LauncherLayout::ArrangerOnly;
+    rig.app.cur.launcher.focus_pane = LauncherPane::Mixer;
+    rig.app.cur.selection.selected_launcher_cells = vec![LauncherCellKey::Lane(key)];
+    rig.press_key(PhysicalKey::F(2));
+    let target = RenameTarget::AutomationClip(key);
+    assert_eq!(rig.app.cur.peph.renaming(target, RenameSurface::Mixer), Some("auto-cell"));
+    rig.type_name("Up");
+    assert!(rig.idle().iter_glyphs().any(|g| g.text.contains("Up")));
+}
+
+/// マスター行のレーンのクリップも、確定した名前がすぐ描かれる (描画のキャッシュに古い名前が残らない)。
+#[test]
+fn マスター行のオートメーションクリップの新しい名前が描かれる() {
+    let mut rig = Rig::new();
+    rig.app.edit_song(|song| {
+        let content_id = song.alloc_content(ClipContent::Automation(AutomationContent::default()), "tempo-old".into());
+        song.song_lanes = vec![AutomationLane {
+            id: 1,
+            height_px: 80,
+            clips: vec![AutomationClip { id: 1, length_beats: 8.0, content_id, ..AutomationClip::default() }],
+            next_clip_id: 2,
+            ..AutomationLane::new(AutomationTarget::SongTempo, 120.0)
+        }];
+    });
+    rig.app.cur.view.look.master_row_automation_expanded = true;
+    rig.app.cur.view.look.panels.mixer_open = false;
+    rig.choose("tempo-old", "名前を変更");
+    let target = RenameTarget::AutomationClip(AutomationClipKey { track: MASTER_TRACK_ID, lane: 1, clip: 1 });
+    assert!(rig.app.cur.peph.renaming(target, RenameSurface::Header).is_some());
+    rig.type_name("tempo-new");
+    let scene = rig.idle();
+    let shown = |name: &str| scene.iter_glyphs().any(|g| g.text.contains(name));
+    assert!(shown("tempo-new") && !shown("tempo-old"));
+}
+
+/// F2 は最後に選んだものを改名する。クリップを選んだ後で別のトラックを押したなら、そのトラック。
+#[test]
+fn f2_は最後に選んだものを改名する() {
+    let mut rig = Rig::new();
+    let [auto, _] = rig.add_lane();
+    rig.app.handle_event(AppEvent::AddInstrumentTrack);
+    let other = rig.app.cur.song_doc.song().tracks[1].id;
+    let clip = ClipKey { track_id: rig.track, clip_id: 100 };
+    let mut f2 = |select: &dyn Fn(&mut AppData)| {
+        select(&mut rig.app);
+        rig.press_key(PhysicalKey::F(2));
+        let target = rig.app.cur.peph.inline_rename.as_ref().map(|r| r.target);
+        rig.app.cur.cancel_inline_renames();
+        rig.idle();
+        target
+    };
+    let pick_auto = |app: &mut AppData| app.handle_event(AppEvent::SelectAutomationClips(vec![auto]));
+    let pick_clip = |app: &mut AppData| app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
+    assert_eq!(f2(&pick_clip), Some(RenameTarget::Clip(clip)));
+    assert_eq!(f2(&pick_auto), Some(RenameTarget::AutomationClip(auto)));
+    let pick_track = |app: &mut AppData| {
+        pick_auto(app);
+        app.apply_select_tracks(other, SelectModifier::Single, &[other]);
+        // 続けてそのトラックのインスペクタを触っても変わらない。
+        app.cur.selection.last_edit_select = Some(EditSurface::Devices);
+    };
+    assert_eq!(f2(&pick_track), Some(RenameTarget::Track(other)));
+    // 「ランチャーのみ」ではクリップの場所が無いので、見えない改名を始めない。
+    let launcher_only = |app: &mut AppData| {
+        pick_auto(app);
+        app.cur.view.look.launcher_layout = LauncherLayout::LauncherOnly;
+    };
+    assert_eq!(f2(&launcher_only), Some(RenameTarget::Track(auto.track)));
+}
+
+/// 改名中のオートメーションクリップを消すと、改名も終わる。
+#[test]
+fn 改名中のオートメーションクリップを消すと改名も終わる() {
+    let mut rig = Rig::new();
+    let [key, _] = rig.add_lane();
+    let target = RenameTarget::AutomationClip(key);
+    rig.app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Header });
+    assert!(rig.app.cur.inline_rename_active());
+    rig.app.handle_event(AppEvent::DeleteAutomationClips { keys: vec![key] });
+    assert!(!rig.app.cur.inline_rename_active());
 }

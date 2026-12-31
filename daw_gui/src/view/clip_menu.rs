@@ -32,6 +32,13 @@ impl ClipMenuTarget {
             Self::Cell(LauncherCellKey::Lane(_)) => None,
         }
     }
+
+    fn rename_target(self) -> RenameTarget {
+        match self {
+            Self::Arranged(k) | Self::Cell(LauncherCellKey::Track(k)) => RenameTarget::Clip(k),
+            Self::Cell(LauncherCellKey::Lane(k)) => RenameTarget::AutomationClip(k),
+        }
+    }
 }
 
 /// メニュー項目。並び順は [`ClipMenuItem::ALL`] が正本。
@@ -87,9 +94,9 @@ impl ClipMenuItem {
     /// `target` に出すか。中身の種類 (MIDI / オーディオ …) では項目を省かない (対象外なら handler が理由を status に出す)。
     fn available(self, target: ClipMenuTarget) -> bool {
         match self {
-            Self::Open | Self::Color | Self::MakeUnique | Self::Delete => true,
-            // オートメーションのクリップは名前も音も持たない。
-            Self::Rename | Self::Reverse | Self::AutoFade | Self::BounceInPlace | Self::BounceWithFx => {
+            Self::Open | Self::Rename | Self::Color | Self::MakeUnique | Self::Delete => true,
+            // オートメーションのクリップは音を持たない。
+            Self::Reverse | Self::AutoFade | Self::BounceInPlace | Self::BounceWithFx => {
                 target.clip().is_some()
             }
             Self::AutoCrossfade | Self::ExtractChords | Self::FreezePitch => matches!(target, ClipMenuTarget::Arranged(_)),
@@ -123,9 +130,7 @@ pub(crate) fn draw_rename_input(
     surface: RenameSurface,
     rect: Rect,
 ) {
-    if let Some(key) = target.clip() {
-        crate::view::rename_input::draw(app, ui, RenameTarget::Clip(key), surface, rect);
-    }
+    crate::view::rename_input::draw(app, ui, target.rename_target(), surface, rect);
 }
 
 fn apply(app: &mut AppData, item: ClipMenuItem, target: ClipMenuTarget, surface: RenameSurface, rect: Rect) {
@@ -152,6 +157,9 @@ fn apply(app: &mut AppData, item: ClipMenuItem, target: ClipMenuTarget, surface:
                 ClipMenuTarget::Cell(_) => AppEvent::Launcher(LauncherEvent::DeleteCells(app.live_launcher_cells())),
             });
         }
+        (ClipMenuItem::Rename, _) => {
+            return app.handle_event(AppEvent::BeginRename { target: target.rename_target(), surface });
+        }
         (ClipMenuItem::Color, ClipMenuTarget::Cell(LauncherCellKey::Lane(k))) => {
             return app.open_color_picker(ColorPickerTarget::AutomationClip(k), rect);
         }
@@ -163,7 +171,6 @@ fn apply(app: &mut AppData, item: ClipMenuItem, target: ClipMenuTarget, surface:
     // 残りはトラックのクリップにだけ出る (`available`)。
     let Some(key) = target.clip() else { return };
     let event = match item {
-        ClipMenuItem::Rename => AppEvent::BeginRename { target: RenameTarget::Clip(key), surface },
         ClipMenuItem::Color => return app.open_color_picker(ColorPickerTarget::Clip(key), rect),
         ClipMenuItem::MakeUnique => AppEvent::MakeClipUnique(key),
         // 右クリックしたクリップ 1 つだけ (Bitwig と同じ)。
@@ -180,7 +187,7 @@ fn apply(app: &mut AppData, item: ClipMenuItem, target: ClipMenuTarget, surface:
         ClipMenuItem::BounceWithFx => AppEvent::BounceClipWithFx(key),
         ClipMenuItem::ExtractChords => return app.open_chord_extract_dialog(key),
         ClipMenuItem::FreezePitch => return app.freeze_clip_pitch(key),
-        ClipMenuItem::Open | ClipMenuItem::Delete => return,
+        ClipMenuItem::Open | ClipMenuItem::Rename | ClipMenuItem::Delete => return,
     };
     app.handle_event(event);
 }

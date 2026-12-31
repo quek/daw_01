@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use common::model::Song;
+use common::model::{AutomationClipKey, Song};
 use common::protocol::ProjectKey;
 
 use crate::app::{
@@ -600,7 +600,7 @@ pub struct ProjectEphemeral {
     /// `Some(target)` で Automation Editor が開いている (Piano Roll タブの中身を置き換える。
     /// Audio Editor とは排他)。 読むときは実在を確かめる
     /// [`AppData::automation_editor_target`] を通す。
-    pub automation_editor_clip: Option<common::model::AutomationClipKey>,
+    pub automation_editor_clip: Option<AutomationClipKey>,
     /// Automation Editor の本体上のポインタ位置 (窓ローカル拍、スナップ済み)。貼り付けの基準。
     /// 本体の外では `None`。
     pub automation_editor_hover_beat: Option<f64>,
@@ -801,6 +801,8 @@ pub enum RenameTarget {
     /// Arranger のセクション帯。
     Section(u32),
     Clip(ClipKey),
+    /// オートメーションのクリップ (アレンジのレーン / ランチャーのレーン行のセル)。
+    AutomationClip(AutomationClipKey),
     /// インスペクタの Parallel (device id)。
     Parallel(u64),
     /// Parallel の中の chain (chain id)。
@@ -830,6 +832,7 @@ impl RenameTarget {
             Self::Track(_) => "トラック名変更",
             Self::Section(_) => "セクション名変更",
             Self::Clip(_) => "クリップ名変更",
+            Self::AutomationClip(_) => "オートメーションクリップ名変更",
             Self::Parallel(_) | Self::Chain(_) => "名前変更",
             Self::Scene(_) => "シーン名変更",
             Self::Shot(_) => "ショット名変更",

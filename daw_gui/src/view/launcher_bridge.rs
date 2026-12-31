@@ -273,6 +273,9 @@ pub(crate) fn cell_point(app: &AppData, resp: &ArrangementResponse, pos: (f32, f
     Some(CellPoint { row, scene_index, gap })
 }
 
+/// セルの改名の入力欄を ▶ の右だけに収める、最小の幅。
+const RENAME_INPUT_MIN_W: f32 = 40.0;
+
 /// 空セルの右クリックメニュー (トラック行)。
 const EMPTY_CELL_MENU: &[&str] = &["空のクリップを作る", "Text クリップ"];
 
@@ -314,8 +317,9 @@ pub(crate) fn cell_menu(
     };
     let target = ClipMenuTarget::Cell(cell);
     clip_menu::menu(ui, target, surface, rect);
-    // 左端の ▶ は空けておく (改名中の click で撃たない)。
-    let input = Rect { x: rect.x + LAUNCH_HIT_W, w: (rect.w - LAUNCH_HIT_W).max(0.0), h: rect.h.min(18.0), ..rect };
+    // 左端の ▶ は空けておく。Mixer のレーンの細い列では打った字が見えなくなるので、▶ の上まで使う (欄が press を取るので撃たない)。
+    let left = if rect.w - LAUNCH_HIT_W < RENAME_INPUT_MIN_W { 0.0 } else { LAUNCH_HIT_W };
+    let input = Rect { x: rect.x + left, w: rect.w - left, h: rect.h.min(18.0), ..rect };
     clip_menu::draw_rename_input(app, ui, target, surface, input);
 }
 

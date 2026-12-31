@@ -329,8 +329,9 @@ fn draw_project_xfer_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
     ui.label_at("project_xfer_label", &label, chip.x + 8.0, chip.y + 5.0, 11.0, core.text);
 }
 
-/// `F2`: シーンを選んだところならシーン、clip が選択されていれば clip rename、そうでなければ (track header のみ選択 / フォーカス時) cursor track の
-/// 名前を rename。どちらも単一対象 (selected_clip = 末尾カーソル clip、track は cursor_track_index)。track header の
+/// `F2`: シーンを選んだところならシーン、clip (オートメーションのクリップも) が選択されていれば clip rename、
+/// そうでなければ (track header のみ選択 / フォーカス時) cursor track の名前を rename。どちらも単一対象
+/// (clip は選択の代表 = [`renaming_clip`]、track は cursor_track_index)。track header の
 /// double-click が効かない場面でも F2 で確実に rename を開始できる。
 ///
 /// 入力欄は見えている面にだけ出す: カーソルが Mixer の上ならトラック名は Mixer の strip に (strip が横スクロールの外
@@ -342,6 +343,8 @@ fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, edit_surface: Op
         return;
     }
     let arrangement = app.arrangement_shown();
+    // 「ランチャーのみ」では、アレンジのクリップの場所が掴み代の幅しか残らない。
+    let clips_shown = arrangement && app.cur.view.look.launcher_layout != common::model::LauncherLayout::LauncherOnly;
     // シーンが最後に選んだものなら、その見出しに (ポインタのある面。見出しが無ければもう片方)。
     if edit_surface == Some(EditSurface::Scenes) {
         let panes = if mixer_active { [LauncherPane::Mixer, LauncherPane::Band] } else { [LauncherPane::Band, LauncherPane::Mixer] };
@@ -356,14 +359,12 @@ fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, edit_surface: Op
     if app.has_live_launcher_cells() {
         let last = app.cur.launcher.focus_pane;
         let shown = [last, last.other()].into_iter().find(|p| app.launcher_pane_shown(*p));
-        if let (Some(pane), Some(clip)) = (shown, app.selected_clip_ref()) {
+        if let (Some(pane), Some(target)) = (shown, renaming_clip(app, edit_surface)) {
             let surface = pane.surface();
-            let target = RenameTarget::Clip(clip);
             ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::BeginRename { target, surface })));
             return;
         }
-    } else if arrangement && let Some(clip) = app.selected_clip_ref() {
-        let target = RenameTarget::Clip(clip);
+    } else if clips_shown && let Some(target) = renaming_clip(app, edit_surface) {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Header });
         }));
@@ -378,6 +379,17 @@ fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, edit_surface: Op
     }
     let target = RenameTarget::Track(track_id);
     ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::BeginRename { target, surface })));
+}
+
+/// `F2` が改名するクリップ。トラックのクリップとオートメーションのクリップの両方が選択に入っていれば、オートメーションの
+/// クリップを最後に選んだときだけそちら。クリップを選んだ後でトラックを押したなら、残っているオートメーションの選択は見ない。
+fn renaming_clip(app: &AppData, edit_surface: Option<EditSurface>) -> Option<RenameTarget> {
+    let clip = || app.selected_clip_ref().map(RenameTarget::Clip);
+    let automation = || {
+        let key = if app.cur.selection.track_pressed { None } else { app.selected_automation_clip_ref() };
+        key.map(RenameTarget::AutomationClip)
+    };
+    if edit_surface == Some(EditSurface::AutomationClips) { automation().or_else(clip) } else { clip().or_else(automation) }
 }
 
 /// 右カラムの段の開閉キー: `B` = Mixer (r.md #96、Bitwig の B と同キー) / `Alt+B` = エディタ / `Ctrl+Alt+B` =
@@ -1113,10 +1125,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     }
 
     // ----- Clip rename (F2) -------------------------------------------------
-    // 選択中 clip を inline rename (右クリックメニュー "Rename" と同経路)。
-    // rename は単一対象なので selected_clip (= 末尾カーソル clip) を使う。
-    // 選択 clip が無ければ no-op。 text_input focus 中は gui_01 が shortcut を
-    // 抑制するので rename 編集中の F2 は発火しない。
+    // text_input focus 中は gui_01 が shortcut を抑制するので rename 編集中の F2 は発火しない。
     dispatch_rename_key(app, ui, surface, mixer_active);
 
     // ----- Automation: A キー (gui_01 #028 §7.3) ----------------------------

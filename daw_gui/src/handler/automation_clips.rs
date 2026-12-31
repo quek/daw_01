@@ -13,6 +13,7 @@ use common::model::{
 
 use crate::app_types::{AutomationClipDrop, DEFAULT_CLIP_LENGTH, EditSurface, ResizeAutomationClipEntry};
 use crate::clipboard::{AutomationClipCopy, ClipboardEnvelope, ClipboardPayload, FollowingAutomation};
+use crate::event_launcher::LauncherCellKey;
 use crate::event_range::RangeMoveMode;
 use crate::state::AppData;
 use crate::widgets::arrangement::ArrangementRowKey;
@@ -158,6 +159,27 @@ impl AppData {
             self.cur.selection.last_edit_select = Some(EditSurface::AutomationClips);
         }
         self.cur.selection.selected_automation_clips = keys;
+    }
+
+    /// 選んでいるオートメーションクリップの代表 ([`Self::selected_clip_ref`] のレーン版。レーンの行が開いているものだけ)。
+    /// ランチャーのセルを選んでいればその最初、でなければ選んだクリップ (範囲だけ張ったときは、範囲に掛かるもの) の
+    /// 一番早いもの。
+    #[must_use]
+    pub(crate) fn selected_automation_clip_ref(&self) -> Option<AutomationClipKey> {
+        let open = |k: &AutomationClipKey| self.automation_lane_is_open(k.lane_key());
+        if self.has_live_launcher_cells() {
+            let lane_cell = |cell| match cell {
+                LauncherCellKey::Lane(k) => Some(k),
+                LauncherCellKey::Track(_) => None,
+            };
+            return self.live_launcher_cells().into_iter().filter_map(lane_cell).find(open);
+        }
+        // 範囲は選んだクリップ群の外接区間なので、間に居る選んでいないクリップにも掛かる。
+        let picked = &self.cur.selection.selected_automation_clips;
+        self.arrangement_selected_automation_clip_refs()
+            .into_iter()
+            .filter(|k| picked.is_empty() || picked.contains(k))
+            .find(open)
     }
 
     /// 選択中のクリップ群を clipboard の JSON に (拍は最も早いクリップの頭から数える)。戻り値は `(json, 個数)`。
