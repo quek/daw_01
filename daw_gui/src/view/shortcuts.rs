@@ -127,8 +127,8 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // - `repeatable`: 終了は離散コマンド。押しっぱなしで連発する意味が無い。
     ShortcutDef { name: "quit", keys: &["Ctrl+Q"], category: ShortcutCategory::File, description: "終了", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // 保存の確認 (`dirty_guard_modal`) だけが取る。
-    ShortcutDef { name: CONFIRM_YES, keys: &["Y"], category: ShortcutCategory::File, description: "保存の確認: 保存して閉じる / 終了", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: CONFIRM_NO, keys: &["N"], category: ShortcutCategory::File, description: "保存の確認: 保存せず閉じる / 終了", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: CONFIRM_YES, keys: &["Y"], category: ShortcutCategory::File, description: "保存の確認: 保存して閉じる / 終了、保存した時点に戻す", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: CONFIRM_NO, keys: &["N"], category: ShortcutCategory::File, description: "保存の確認: 保存せず閉じる / 終了、戻すのをやめる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // ----- 編集 -----
     ShortcutDef { name: "undo", keys: &["Ctrl+Z"], category: ShortcutCategory::Edit, description: "元に戻す", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
     ShortcutDef { name: "redo", keys: &["Ctrl+Shift+Z", "Ctrl+Y"], category: ShortcutCategory::Edit, description: "やり直し", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },

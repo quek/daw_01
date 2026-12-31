@@ -191,3 +191,24 @@ fn 検索欄を開いたままでも_n_で答えられる() {
     assert_eq!(app.ui_ephemeral.plugin_picker_query, "a", "検索欄へは入らない");
     assert!(app.shutdown.is_shutting_down(), "N で終了へ進む");
 }
+
+/// 「保存した時点に戻す」の確認は Y で戻り、N ではやめる (「保存せず〜」の N と違い、変更を捨てない)。
+#[test]
+fn 保存した時点に戻す確認は_y_で戻り_n_でやめる() {
+    let (mut app, _audio_rx, _plugin_rx) = build_app();
+    let mut host: UiHost<AppData> =
+        UiHost::no_redraw().with_shortcut_map(daw_gui::view::shortcuts::daw_shortcut_map());
+    let dir = tempfile::tempdir().unwrap();
+    app.cur.song_doc.file_path = Some(dir.path().join("a.daw"));
+    app.handle_event(AppEvent::Save);
+    let saved = app.cur.song_doc.song().bpm;
+    app.edit_song(|song| song.bpm = saved + 10.0);
+
+    for (key, bpm) in [('N', saved + 10.0), ('Y', saved)] {
+        app.handle_event(AppEvent::Tab(TabEvent::Revert));
+        frame(&mut host, &mut app, FrameInput::default());
+        press(&mut host, &mut app, key);
+        assert!(app.ui_ephemeral.dirty_guard.is_none(), "{key}");
+        assert_eq!(app.cur.song_doc.song().bpm, bpm, "{key}");
+    }
+}

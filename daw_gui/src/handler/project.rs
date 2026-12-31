@@ -1190,6 +1190,10 @@ impl AppData {
             self.cur.pipc.guard_pending_action = Some(action);
             return;
         }
+        if action == DirtyGuardAction::Revert {
+            self.ask_guard(action);
+            return;
+        }
         if matches!(action, DirtyGuardAction::Quit(_)) && Self::answered_on_quit(&self.cur) {
             self.perform_guard_action(action);
             return;
@@ -1211,33 +1215,37 @@ impl AppData {
                 self.hold_over_on_quit(action);
                 return;
             }
-            // 待ち行列の再評価 (`advance_state_queue`) は背景タブ宛の応答からも来る。待っている間に別のタブへ
-            // 切り替えられていても、聞くのはこのタブのこと。
-            self.activate_visited_tab();
-            self.close_pickers();
-            self.ui_ephemeral.dirty_guard = Some(action);
+            self.ask_guard(action);
         } else {
             self.perform_guard_action(action);
         }
     }
 
+    /// 確認モーダルを出す。
+    fn ask_guard(&mut self, action: DirtyGuardAction) {
+        // 待ち行列の再評価 (`advance_state_queue`) は背景タブ宛の応答からも来る。待っている間に別のタブへ
+        // 切り替えられていても、聞くのはこのタブのこと。
+        self.activate_visited_tab();
+        self.close_pickers();
+        self.ui_ephemeral.dirty_guard = Some(action);
+    }
+
     /// ガード確認を抜けた (= 保存済 / 破棄選択 / clean) あとに、 保留していた
     /// 操作を実際に実行する。
     pub(crate) fn perform_guard_action(&mut self, action: DirtyGuardAction) {
-        // データ破壊ガード: タブを閉じるのは Song / 帳簿を破壊的に捨てる。
+        let quits = matches!(action, DirtyGuardAction::Quit(_));
+        // データ破壊ガード: タブを閉じる / 保存した時点に戻すのは Song / 帳簿を破壊的に捨てる。
         // pending_state_queue に未完了 round-trip (Save / Deferred edit / Copy) が
         // 残っている間に実行すると、 その完了処理が別のタブ (`with_project` は閉じた
         // タブへ配らないので実際は捨てられる) の save を失う。 queue が drain するまで
         // 保留し、 完了ハンドラ (`on_all_states_from_child` 末尾) が queue 空の状態で
         // 再評価する。 (Quit は `continue_quit` が round-trip 中のタブを自分で待つ。)
-        if !self.cur.pipc.pending_state_queue.is_empty()
-            && matches!(action, DirtyGuardAction::CloseTabs(_))
-        {
+        if !self.cur.pipc.pending_state_queue.is_empty() && !quits {
             self.cur.pipc.guard_pending_action = Some(action);
             return;
         }
         // 保存先を選んでいる間に録り始めた。クリップになってから聞き直す。
-        if self.cur.recording.is_unsettled() && matches!(action, DirtyGuardAction::CloseTabs(_)) {
+        if self.cur.recording.is_unsettled() && !quits {
             self.request_guarded_action(action);
             return;
         }
@@ -1253,6 +1261,7 @@ impl AppData {
                 }
                 self.continue_close_tabs(keys);
             }
+            DirtyGuardAction::Revert => self.revert_to_saved(),
         }
     }
 
@@ -1332,7 +1341,7 @@ impl AppData {
         }
     }
 
-    /// ガードモーダルで「保存せず閉じる / 終了」 を選んだ処理。このタブの未保存変更を
+    /// ガードモーダルで「保存せず閉じる / 終了」「(保存した時点に) 戻す」 を選んだ処理。このタブの未保存変更を
     /// 破棄する = その変更を写した autosave (sidecar / session recovery file) を消してから
     /// 操作を実行する。 残すと、 同じ file を開き直したとき / 次回起動時に recovery 機構が
     /// 「破棄したはずの変更を復元しますか？」 と聞いてしまう (実機検証で発覚)。
@@ -1343,17 +1352,20 @@ impl AppData {
         self.end_param_recordings();
         // r.md #160: 答えは出た。このタブの plugin の中身をもう一度比べて聞き直さない。
         self.cur.pipc.unreported_check_passed = true;
-        if matches!(action, DirtyGuardAction::Quit(_)) {
-            // 終了の途中 (Q9): 「保存せず終了」 と答えたタブは **もう聞かない**。`continue_quit` は次の未保存タブへ進む。
-            //
-            // **タブを閉じてはいけない。** 閉じる経路は書き出し / 解析中のタブを拒否するので、
-            // 拒否されると dirty が残ったまま `continue_quit` が同じタブをまた聞き、
-            // 確認モーダルが永久に出続ける (答えても終われない)。アプリごと終わるのだから
-            // タブを畳む必要も無い (`begin_shutdown` が全タブ分の Stop と子プロセスの
-            // teardown を担う)。
-            self.cur.pipc.quit_hold = QuitHold::Discarded { content: self.cur.song_doc.content_mark() };
-        } else {
-            self.discard_current_autosave();
+        match action {
+            DirtyGuardAction::Quit(_) => {
+                // 終了の途中 (Q9): 「保存せず終了」 と答えたタブは **もう聞かない**。`continue_quit` は次の未保存タブへ進む。
+                //
+                // **タブを閉じてはいけない。** 閉じる経路は書き出し / 解析中のタブを拒否するので、
+                // 拒否されると dirty が残ったまま `continue_quit` が同じタブをまた聞き、
+                // 確認モーダルが永久に出続ける (答えても終われない)。アプリごと終わるのだから
+                // タブを畳む必要も無い (`begin_shutdown` が全タブ分の Stop と子プロセスの
+                // teardown を担う)。
+                self.cur.pipc.quit_hold = QuitHold::Discarded { content: self.cur.song_doc.content_mark() };
+            }
+            DirtyGuardAction::CloseTabs(_) => self.discard_current_autosave(),
+            // ファイルを読めたと分かってから、元のタブを閉じるときに消す。
+            DirtyGuardAction::Revert => {}
         }
         self.perform_guard_action(action);
     }

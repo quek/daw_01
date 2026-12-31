@@ -1320,7 +1320,7 @@ pub struct LipsyncClipResult {
 /// (= 同じ「破棄する前に確認」 セマンティクス)。
 ///
 /// `docs/plan_project_tabs.md` §5.2: New / Open はタブを置き換えないのでガード不要になり、
-/// 残るのは **終了** と **タブを閉じる** だけ。どちらも対象タブを順に (Q9) 確認する —
+/// 残るのは **終了**・**タブを閉じる**・**保存した時点に戻す**。前の 2 つは対象タブを順に (Q9) 確認する —
 /// 確認モーダルは常に **アクティブなタブ** (`AppData::cur`) について出るので、
 /// 呼び出し側は対象タブへ切り替えてから `request_guarded_action` を呼ぶ。
 #[derive(Debug, Clone, PartialEq)]
@@ -1332,6 +1332,9 @@ pub enum DirtyGuardAction {
     /// タブを順に閉じる (先頭 = いま確認しているタブ = アクティブ)。1 つ閉じるごとに
     /// 残りで `AppData::continue_close_tabs` を続け、キャンセルで残りも中断する。
     CloseTabs(Vec<common::protocol::ProjectKey>),
+    /// アクティブなタブを、最後に保存した時点に戻す (`AppData::revert_to_saved`)。変更を捨てるための操作なので、
+    /// 保存するかは聞かず、未保存の印が無くても必ず確認する。
+    Revert,
 }
 
 /// `docs/plan_project_tabs.md` §5.6: タブをまたいでクリップ / トラックを運ぶ drag の札。

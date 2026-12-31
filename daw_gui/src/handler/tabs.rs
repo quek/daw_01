@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use common::protocol::{AudioCommand, ProjectKey};
+use common::protocol::{AudioCommand, ProjectKey, SamplerSource};
 
 use crate::app_types::{DirtyGuardAction, PendingStateRequest};
 use crate::event_tabs::TabEvent;
@@ -76,6 +76,8 @@ impl AppData {
                 let keys = self.tabs.order.clone();
                 self.request_close_tabs(keys);
             }
+            TabEvent::Revert if self.cur.song_doc.file_path.is_some() => self.request_guarded_action(DirtyGuardAction::Revert),
+            TabEvent::Revert => {}
             TabEvent::Move { key, to } => self.tabs.move_to(key, to),
         }
     }
@@ -320,7 +322,7 @@ impl AppData {
         // project の buffer」を待ち続けて **リングに何も書かれない** —
         // 波形も MIDI Capture の時間軸も、理由の分からないまま止まる。
         if self.sampler.source.project() == Some(key) {
-            self.set_sampler_source(common::protocol::SamplerSource::Master);
+            self.set_sampler_source(SamplerSource::Master);
             self.ui_ephemeral.status_message =
                 "録音源のタブを閉じたので Global Sampler を Master に戻しました".into();
         }
@@ -330,6 +332,42 @@ impl AppData {
         // retained widget state (drag session / scroll) は root が次フレームで捨てる。
         self.ui_ephemeral.retained_state_to_drop.push(key);
         tracing::info!(project = key.0, tabs = self.tabs.len(), "closed tab");
+    }
+
+    // ---- 保存した時点に戻す ----------------------------------------------------
+
+    /// アクティブなタブの変更を捨て、保存したファイルを開き直す。新しいタブに開いて元のタブを閉じ、同じ位置に置く
+    /// (閉じて開き直すのと同じ経路なので、前の中身の plugin・再生・往復待ちが残らない)。
+    /// ファイルを読めなければ、何も捨てない。
+    pub(crate) fn revert_to_saved(&mut self) {
+        let old = self.cur.key;
+        let Some(path) = self.cur.song_doc.file_path.clone() else {
+            return;
+        };
+        if self.export_or_analysis_busy() {
+            self.ui_ephemeral.status_message = "書き出し / 解析中は、保存した時点に戻せません".into();
+            return;
+        }
+        let Some(loaded) = self.load_project_file(&path) else {
+            return;
+        };
+        let place = self.tabs.order.iter().position(|k| *k == old);
+        let sampler = self.sampler.source;
+        let Some(new) = self.new_tab() else {
+            return;
+        };
+        self.close_tab_now(old);
+        if let Some(place) = place {
+            self.tabs.move_to(new, place);
+        }
+        self.ui_ephemeral.status_message = "保存した時点に戻しました".into();
+        self.install_loaded_project(path, loaded);
+        // 録音源がこのタブのトラックなら、戻した後の同じトラックを録り続ける。
+        if let SamplerSource::Track { project, tap } = sampler
+            && project == old
+        {
+            self.set_sampler_source(SamplerSource::Track { project: new, tap });
+        }
     }
 
     // ---- 終了 --------------------------------------------------------------

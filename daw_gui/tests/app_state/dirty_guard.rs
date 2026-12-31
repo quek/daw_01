@@ -616,3 +616,71 @@ fn discard_then_reopen_same_file_has_no_recovery_modal() {
     );
     assert_eq!(app.tabs.len(), 1, "reopened into the pristine Untitled left by the close");
 }
+
+// ---------------------------------------------------------------------------
+// 「保存した時点に戻す」 (`TabEvent::Revert`)。
+// ---------------------------------------------------------------------------
+
+/// 保存済み (bpm 100、synth 入り) の曲を開いたタブ。
+fn open_saved(app: &mut AppData, path: &std::path::Path) {
+    load_instrument(app);
+    let mut song = app.cur.song_doc.song().clone();
+    song.bpm = 100.0;
+    common::project::save_project(path, &song, None).unwrap();
+    app.handle_event(AppEvent::Tab(TabEvent::New));
+    app.handle_event(AppEvent::Tab(TabEvent::Open(path.to_path_buf())));
+    assert_eq!((app.cur.song_doc.song().bpm, app.cur.song_doc.is_dirty()), (100.0, false));
+}
+
+/// 確認してから、ファイルの中身を同じ並びの位置に開き直す。やめれば変更は残る。
+#[test]
+fn revert_asks_then_reopens_the_saved_file_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("proj.daw");
+    let (mut app, mut plugin_rx) = build_app();
+    open_saved(&mut app, &path);
+    let (first, old) = (app.tabs.order[0], app.pk());
+    app.handle_event(AppEvent::Tab(TabEvent::New));
+    let last = app.pk();
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(old)));
+    app.edit_song(|song| song.bpm = 90.0);
+
+    app.handle_event(AppEvent::Tab(TabEvent::Revert));
+    assert_eq!(app.ui_ephemeral.dirty_guard, Some(DirtyGuardAction::Revert));
+    app.handle_event(AppEvent::DirtyGuardCancel);
+    assert_eq!((app.pk(), app.cur.song_doc.song().bpm), (old, 90.0), "やめたら変更は残る");
+
+    while plugin_rx.try_recv().is_ok() {}
+    app.handle_event(AppEvent::Tab(TabEvent::Revert));
+    app.handle_event(AppEvent::DirtyGuardDiscard);
+    let new = app.pk();
+    assert_eq!(app.tabs.order, [first, new, last], "同じ位置");
+    assert_eq!(app.cur.song_doc.song().bpm, 100.0);
+    assert_eq!(app.cur.song_doc.file_path.as_deref(), Some(path.as_path()));
+    assert!(!app.cur.song_doc.is_dirty() && !app.cur.song_doc.can_undo());
+    assert!(app.ui_ephemeral.dirty_guard.is_none());
+    let sent: Vec<_> = std::iter::from_fn(|| plugin_rx.try_recv().ok()).collect();
+    let unload = sent.iter().position(|c| matches!(c, PluginCommand::UnloadProject { project } if *project == old));
+    let load = sent.iter().position(|c| matches!(c, PluginCommand::SetSlotPlugin { device, .. } if device.project == new));
+    assert!(unload.is_some() && unload < load, "前の中身を降ろしてから載せ直す: {sent:?}");
+}
+
+/// 保存したファイルを読めなければ、変更は捨てない。一度も保存していない曲では何も聞かない。
+#[test]
+fn revert_keeps_the_edits_when_there_is_nothing_to_go_back_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("proj.daw");
+    let (mut app, _rx) = build_app();
+    app.handle_event(AppEvent::Tab(TabEvent::Revert));
+    assert!(app.ui_ephemeral.dirty_guard.is_none(), "保存先が無い");
+
+    open_saved(&mut app, &path);
+    let (key, order) = (app.pk(), app.tabs.order.clone());
+    app.edit_song(|song| song.bpm = 90.0);
+    std::fs::write(&path, "broken").unwrap();
+    app.handle_event(AppEvent::Tab(TabEvent::Revert));
+    app.handle_event(AppEvent::DirtyGuardDiscard);
+    assert_eq!((app.pk(), &app.tabs.order), (key, &order));
+    assert_eq!(app.cur.song_doc.song().bpm, 90.0);
+    assert!(app.cur.song_doc.is_dirty() && app.ui_ephemeral.status_message.contains("失敗"), "{}", app.ui_ephemeral.status_message);
+}

@@ -166,6 +166,12 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
             m.separator();
             event_item(m, "Save", "save", AppEvent::Save);
             event_item(m, "Save As...", "save_as", AppEvent::SaveAs);
+            m.item_with(daw_ui_core::MenuItemSpec {
+                label: "保存した時点に戻す...",
+                on_click: Box::new(|ui| push_event(ui, AppEvent::Tab(crate::event_tabs::TabEvent::Revert))),
+                enabled: app.cur.song_doc.file_path.is_some(),
+                shortcut_hint: None,
+            });
             m.separator();
             m.item("Import Audio...", |ui| {
                 ui.push_edit(Edit::mutate(|app: &mut AppData| {

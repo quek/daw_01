@@ -28,6 +28,8 @@ pub enum TabEvent {
     CloseOthers(ProjectKey),
     /// 全部閉じる (右クリックメニュー)。最後に空の Untitled が残る。
     CloseAll,
+    /// アクティブなタブを、最後に保存した時点に戻す (File メニュー)。確認してから、ファイルを開き直す。
+    Revert,
     /// タブ帯のドラッグ並べ替え: `key` を `to` 番目へ。
     Move { key: ProjectKey, to: usize },
 }

@@ -179,6 +179,7 @@ impl AppData {
         match quit.into_iter().chain(close).next() {
             Some(DirtyGuardAction::Quit(req)) => self.continue_quit(req),
             Some(DirtyGuardAction::CloseTabs(keys)) => self.continue_close_tabs(keys),
+            Some(DirtyGuardAction::Revert) => self.request_guarded_action(DirtyGuardAction::Revert),
             None => {}
         }
     }

@@ -140,6 +140,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("switchTab", tabs::daw_switch_tab, 1),
     ("tabsJson", tabs::daw_tabs_json, 0),
     ("appCloseTab", tabs::daw_app_close_tab, 0),
+    ("appRevert", tabs::daw_app_revert, 0),
     ("appCloseGuardJson", tabs::daw_app_close_guard_json, 0),
     ("pluginParamsJson", tabs::daw_plugin_params_json, 2),
     ("appSetPluginParam", tabs::daw_app_set_plugin_param, 4),

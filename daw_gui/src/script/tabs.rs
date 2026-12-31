@@ -82,7 +82,16 @@ pub(super) fn daw_app_close_tab(_this: &JsValue, _args: &[JsValue], _ctx: &mut C
     Ok(JsValue::undefined())
 }
 
-/// `daw.appCloseGuardJson()` — `{modal, stateRequests}`: 保存確認モーダルが開いているか (`"close"` / `"quit"` /
+/// `daw.appRevert()` — File メニューの「保存した時点に戻す」を選び、確認で「戻す」と答える。
+pub(super) fn daw_app_revert(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    with_app(|app, _side, _io| {
+        app.handle_event(crate::app::AppEvent::Tab(crate::event_tabs::TabEvent::Revert));
+        app.handle_event(crate::app::AppEvent::DirtyGuardDiscard);
+    });
+    Ok(JsValue::undefined())
+}
+
+/// `daw.appCloseGuardJson()` — `{modal, stateRequests}`: 保存確認モーダルが開いているか (`"close"` / `"quit"` / `"revert"` /
 /// `null`) と、応答待ちの plugin state の取り寄せの数 (アクティブなタブ)。
 pub(super) fn daw_app_close_guard_json(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     use crate::app::DirtyGuardAction;
@@ -90,6 +99,7 @@ pub(super) fn daw_app_close_guard_json(_this: &JsValue, _args: &[JsValue], _ctx:
         let modal = app.ui_ephemeral.dirty_guard.as_ref().map(|a| match a {
             DirtyGuardAction::CloseTabs(_) => "close",
             DirtyGuardAction::Quit(_) => "quit",
+            DirtyGuardAction::Revert => "revert",
         });
         serde_json::json!({ "modal": modal, "stateRequests": app.cur.pipc.pending_state_queue.len() }).to_string()
     });
