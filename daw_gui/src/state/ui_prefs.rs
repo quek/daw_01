@@ -121,6 +121,8 @@ pub struct UiPrefs {
     pub screen_overlay_visible: bool,
     /// 画像 / Transform の大きさを変えるとき縦横比を保つか (`AppConfig::aspect_locked`)。配置編集のドラッグでは Shift で反対になる。
     pub aspect_locked: bool,
+    /// 前回の書き出しの設定 (app_config で永続)。
+    pub export: crate::app_config::ExportPrefs,
 
     /// r.md #113: 仮想鍵盤ウィンドウの位置 (app_config で永続)。 `None` = 未配置
     /// (初回は画面中央下)。 サイズは固定なので rect の w / h は描画側が決める。

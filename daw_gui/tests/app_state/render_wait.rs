@@ -328,6 +328,42 @@ fn 動画の保存先の選択が開いたままでも押し直せて_前の答�
     assert_eq!(app.ui_ephemeral.export_dialog.answer(second), Some(()), "新しい方はまだ待っている");
 }
 
+/// 動画の形 (fps と解像度) と、選んだ保存先のフォルダは、次の書き出しと次の起動へ持ち越す。フォルダは種類ごと。
+#[test]
+fn 前の書き出しの設定と保存先を覚えている() {
+    let (mut app, _audio_rx, _plugin_rx, _proxy) = build_app();
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = common::app_dirs::AppDirs::under(dir.path());
+    app.ui_prefs.app_dirs = Some(dirs.clone());
+    app.handle_event(AppEvent::OpenExportMp4Dialog);
+    let picker = app.ui_ephemeral.export_range_picker.expect("範囲の選択");
+    assert_eq!((picker.resolution, picker.framerate), ((1920, 1080), 30.0), "はじめは曲の値");
+    app.handle_event(AppEvent::SetExportFramerate(60.0));
+    app.handle_event(AppEvent::SetExportResolution(1080, 1920));
+    // 保存先の選択が開いている印を立てておく (検査で OS の窓を開かない)。
+    let request = app.ui_ephemeral.export_dialog.press((), &mut app.ui_ephemeral.status_message).unwrap();
+    app.handle_event(AppEvent::ConfirmExportRange);
+
+    let opts = VideoExportOpts { resolution: (1080, 1920), framerate: 60.0, screen: true };
+    for (kind, path) in [
+        (FileDialogKind::ExportMp4 { request, range_beats: None, opts }, "/videos/a.mp4"),
+        (FileDialogKind::ExportMidi, "/nonexistent/midi/a.mid"),
+    ] {
+        app.handle_event(AppEvent::FileDialogResult { owner: app.dialog_owner(), kind, paths: vec![path.into()] });
+    }
+    let saved = daw_gui::app_config::load(dirs.app_config()).export;
+    assert_eq!(saved, app.ui_prefs.export);
+    assert_eq!(saved.video_dir.as_deref(), Some(std::path::Path::new("/videos")));
+    assert_eq!(saved.midi_dir.as_deref(), Some(std::path::Path::new("/nonexistent/midi")));
+    assert_eq!(saved.wav_dir, None);
+
+    let (mut next, _audio_rx, _plugin_rx, _proxy) = build_app();
+    next.ui_prefs.export = saved;
+    next.handle_event(AppEvent::OpenExportMp4Dialog);
+    let picker = next.ui_ephemeral.export_range_picker.expect("範囲の選択");
+    assert_eq!((picker.resolution, picker.framerate), ((1080, 1920), 60.0));
+}
+
 /// plugin が 1 つでも初期化し直せずに外れたら、その音が抜けた書き出し・解析を作らない。外れた plugin はインスペクタに
 /// 理由を出し、同じ plugin の載せ直しを頼めば消える。plugin host ごと落ちたときも、描いている途中の書き出しを止める。
 #[test]

@@ -631,13 +631,13 @@ pub struct ExportRangePicker {
     pub end_beat: f64,
     /// 確定後に戻る export 種別。
     pub kind: ExportRangeKind,
-    /// video export の出力解像度 `(width, height)`。 picker を開いた
-    /// 時点で `Song.video_resolution` を seed し、 dropdown で変更する。 確定時に
+    /// video export の出力解像度 `(width, height)`。 前回の書き出しの値
+    /// (無ければ `Song.video_resolution`) から始め、 dropdown で変更する。 確定時に
     /// `RenderConfig.output_resolution` へ渡る per-export override (Song /
     /// preview には永続しない)。 `Wav` では未使用。
     pub resolution: (u32, u32),
-    /// video export の出力フレームレート。 picker を開いた時点で
-    /// `Song.video_framerate` を seed し、 dropdown で変更する。 `Wav` では未使用。
+    /// video export の出力フレームレート。 始まりの値は `resolution` と同じ決め方で、 dropdown で変更する。
+    /// `Wav` では未使用。
     pub framerate: f32,
     /// DAW の画面ごと書き出すか (`docs/plan_daw_screen_mv.md` P3)。`Mp4` だけ。
     pub screen: bool,

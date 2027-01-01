@@ -1,6 +1,7 @@
 //! handler::export — WAV/MIDI/MP4 export の range/実行 + file dialog
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+use crate::app_config::VideoFormat;
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
@@ -115,14 +116,15 @@ impl AppData {
             return;
         }
         let (start_beat, end_beat) = self.default_export_range();
+        let song = self.cur.song_doc.song();
+        let of_song = VideoFormat { resolution: song.video_resolution, framerate: song.video_framerate };
+        let VideoFormat { resolution, framerate } = self.ui_prefs.export.video.unwrap_or(of_song);
         self.ui_ephemeral.export_range_picker = Some(ExportRangePicker {
             start_beat,
             end_beat,
             kind,
-            // 既定はプロジェクト現在値 (= 1920x1080 / 30)。 dropdown で
-            // 変更した値は per-export override として確定時に運ばれる。
-            resolution: self.cur.song_doc.song().video_resolution,
-            framerate: self.cur.song_doc.song().video_framerate,
+            resolution,
+            framerate,
             screen,
         });
     }
@@ -147,6 +149,10 @@ impl AppData {
             // r.md #54: ファイルを書かないのでダイアログ無しでそのまま走る。
             ExportRangeKind::Loudness => self.begin_loudness_analysis(range_beats),
             ExportRangeKind::Mp4 => {
+                let format = VideoFormat { resolution: picker.resolution, framerate: picker.framerate };
+                if self.ui_prefs.export.video.replace(format) != Some(format) {
+                    self.persist_app_config();
+                }
                 // picker で選んだ出力解像度 / fps / 画面ごとかを後段へ運ぶ。
                 let opts = crate::state::transport::VideoExportOpts {
                     resolution: picker.resolution,

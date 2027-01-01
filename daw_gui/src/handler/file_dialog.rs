@@ -4,7 +4,7 @@
 //! どうかは、ここだけで決める (ファイルの種類ごとには決めない)。Save As は上書きの確認と「保存して閉じる」があるので
 //! `handler::save_as` が持つ。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::app_types::*;
 use crate::event::AppEvent;
@@ -22,16 +22,22 @@ impl AppData {
     /// GUI スレッドで同期に開くと、 dialog を閉じるまで event loop が
     /// 止まり、 描画も入力も固まる。 構築済み dialog (`rfd::FileDialog` は `Send`) を
     /// 専用スレッドへ move して開く。 答えは、開いたときのタブと曲を添えた `FileDialogResult` で
-    /// GUI スレッドへ返し、 `on_file_dialog_result` が受ける。
+    /// GUI スレッドへ返し、 `on_file_dialog_result` が受ける。書き出しの保存先は、前に選んだフォルダから始める。
     pub(crate) fn spawn_file_dialog(
-        &self,
+        &mut self,
         dialog: rfd::FileDialog,
         mode: FileDialogMode,
         kind: FileDialogKind,
     ) {
+        let last_dir = self.ui_prefs.export.dir_mut(&kind).and_then(|dir| dir.clone());
         let owner = self.dialog_owner();
         let proxy = self.ipc.event_proxy.clone();
         std::thread::spawn(move || {
+            // 繋がらない NAS のフォルダは、在るかを見るだけで何秒も止まる。
+            let dialog = match last_dir.filter(|dir| dir.is_dir()) {
+                Some(dir) => dialog.set_directory(dir),
+                None => dialog,
+            };
             let paths: Vec<PathBuf> = match mode {
                 FileDialogMode::Save => dialog.save_file().into_iter().collect(),
                 FileDialogMode::PickFile => dialog.pick_file().into_iter().collect(),
@@ -102,6 +108,12 @@ impl AppData {
         let Some(path) = paths.first().cloned() else {
             return;
         };
+        if let Some(last) = self.ui_prefs.export.dir_mut(&kind)
+            && last.as_deref() != path.parent()
+        {
+            *last = path.parent().map(Path::to_path_buf);
+            self.persist_app_config();
+        }
         match kind {
             FileDialogKind::OpenProject => self.open_path_in_tab(path),
             FileDialogKind::ExportMp4 { range_beats, opts, .. } => self.action_begin_export_mp4(path, range_beats, opts),

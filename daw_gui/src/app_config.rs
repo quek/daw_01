@@ -3,10 +3,12 @@
 //! 表示 on/off のみ。 `window_state` と同じ load/save 流儀だが、 設定は常に
 //! 有効値が欲しいので load 失敗は `Option` でなく `Default` で吸収する。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::app_types::FileDialogKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,10 +95,42 @@ pub struct AppConfig {
     pub screen_overlay_visible: bool,
     /// 画像 / Transform の大きさを変えるとき縦横比を保つか (インスペクタの「縦横比 固定」)。default = true。
     pub aspect_locked: bool,
+    /// 前回の書き出しの設定。
+    pub export: ExportPrefs,
     /// トラック名に合わせて色を付けるか (`track_color_rules`)。default = true。
     pub track_colors_by_name: bool,
     /// 名前と色の表。`None` = はじめの表のまま。
     pub track_color_rules: Option<Vec<crate::track_color_rules::ColorRule>>,
+}
+
+/// 書き出しの画面が次に開くときの初期値。どの曲でも同じ所へ同じ形で書き出すことが多いので、曲ではなくアプリ設定に持つ。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportPrefs {
+    /// 動画の形。`None` = まだ書き出していない (曲の値を使う)。
+    pub video: Option<VideoFormat>,
+    /// 保存先のフォルダ。
+    pub video_dir: Option<PathBuf>,
+    pub wav_dir: Option<PathBuf>,
+    pub midi_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct VideoFormat {
+    pub resolution: (u32, u32),
+    pub framerate: f32,
+}
+
+impl ExportPrefs {
+    /// `kind` の選択で前に選んだフォルダ。覚えない種類なら `None`。
+    pub fn dir_mut(&mut self, kind: &FileDialogKind) -> Option<&mut Option<PathBuf>> {
+        match kind {
+            FileDialogKind::ExportMp4 { .. } => Some(&mut self.video_dir),
+            FileDialogKind::ExportWav { .. } => Some(&mut self.wav_dir),
+            FileDialogKind::ExportMidi => Some(&mut self.midi_dir),
+            _ => None,
+        }
+    }
 }
 
 impl AppConfig {
@@ -171,6 +205,7 @@ impl AppConfig {
             mixer_launcher_rows: prefs.mixer_launcher_rows,
             screen_overlay_visible: prefs.screen_overlay_visible,
             aspect_locked: prefs.aspect_locked,
+            export: prefs.export.clone(),
             track_colors_by_name: prefs.track_color_rules.enabled,
             track_color_rules: prefs.track_color_rules.to_saved(),
         }
@@ -228,6 +263,7 @@ impl Default for AppConfig {
             mixer_launcher_rows: crate::view::mixer_launcher::DEFAULT_ROWS,
             screen_overlay_visible: false,
             aspect_locked: true,
+            export: ExportPrefs::default(),
             track_colors_by_name: true,
             track_color_rules: None,
         }
@@ -336,6 +372,12 @@ mod tests {
             mixer_launcher_rows: 5,
             screen_overlay_visible: true,
             aspect_locked: false,
+            export: ExportPrefs {
+                video: Some(VideoFormat { resolution: (1080, 1920), framerate: 60.0 }),
+                video_dir: Some("/videos".into()),
+                wav_dir: Some("/music".into()),
+                midi_dir: None,
+            },
             track_colors_by_name: false,
             track_color_rules: Some(vec![crate::track_color_rules::ColorRule { words: "笛".into(), color: [0.1, 0.2, 0.3] }]),
         };

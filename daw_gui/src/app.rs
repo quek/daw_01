@@ -212,6 +212,7 @@ impl AppData {
                 mixer_launcher_rows: app_config.mixer_launcher_rows,
                 screen_overlay_visible: app_config.screen_overlay_visible,
                 aspect_locked: app_config.aspect_locked,
+                export: app_config.export.clone(),
                 // r.md #113: 仮想鍵盤の位置 / オクターブ / ベロシティ (load 側でクランプ済)。
                 virtual_keyboard_rect: app_config.virtual_keyboard_pos.map(|[x, y]| daw_ui_renderer::Rect { x, y, w: 0.0, h: 0.0 }),
                 virtual_keyboard_base_pitch: app_config.virtual_keyboard_base_pitch,
