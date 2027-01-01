@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use crate::handler::pianoroll_open::is_note_range;
 use crate::note_ops::{NoteKey, NoteLookup, NoteRef};
 use crate::state::*;
-use common::model::{ClipKey, ContentId, LaneRef, Song, TimeSelection};
+use common::model::{ClipKey, ContentId, LaneRef, Song, TimeSelection, TimedEvent};
 
 /// [`NoteKey`] を解決した 1 件 ([`AppData::resolve_note_entries`])。
 pub(crate) struct NoteEntry<'s, T> {
@@ -306,38 +306,11 @@ impl AppData {
 impl AppData {
     /// オーディオエディタで選択されている event の index。 **範囲からの導出**。
     ///
-    /// レーンは波形行 ([`LaneRef::AudioLane`]) 1 本。 index は
+    /// レーンは波形行 ([`LaneRef::AudioLane`]) 1 本で、クリップの窓に見えている所だけ ([`Self::audio_range`])。 index は
     /// `ui_ephemeral.audio_editor_clip` が指すクリップの `AudioContent.events` への添字。
     #[must_use]
     pub fn selected_audio_event_indices(&self) -> Vec<usize> {
-        let Some(key) = self.cur.peph.audio_editor_clip else {
-            return Vec::new();
-        };
-        let Some(sel) = self.cur.selection.time.as_ref() else {
-            return Vec::new();
-        };
-        if !sel.has_lane(LaneRef::AudioLane(key)) {
-            return Vec::new();
-        }
-        let song = self.cur.song_doc.song();
-        let Some(clip) = song.clip_by_key(key) else {
-            return Vec::new();
-        };
-        let Some(common::model::ClipContent::Audio(audio)) =
-            song.clip_contents.get(&clip.content_id)
-        else {
-            return Vec::new();
-        };
-        audio
-            .events
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| {
-                let start = clip.content_to_song_beat(e.event_start_in_clip_beats);
-                sel.intersects(start, e.event_length_beats)
-            })
-            .map(|(i, _)| i)
-            .collect()
+        self.audio_range().map_or_else(Vec::new, |(key, span)| self.cur.song_doc.song().audio_in_span(key, span))
     }
 
     /// オーディオエディタの event 選択を差し替える = **範囲を張り直す**。
@@ -349,32 +322,16 @@ impl AppData {
         let Some(key) = self.cur.peph.audio_editor_clip else {
             return;
         };
+        let events = self.audio_events(key);
+        let spans = indices.iter().filter_map(|&i| events.get(i)).map(|e| (e.start(), e.end()));
+        if let Some(span) = spans.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) {
+            return self.select_audio_span(key, span);
+        }
         let song = self.cur.song_doc.song();
-        let Some(clip) = song.clip_by_key(key).cloned() else {
+        let Some(clip) = song.clip_by_key(key) else {
             return;
         };
-        let mut start = f64::INFINITY;
-        let mut end = f64::NEG_INFINITY;
-        if let Some(common::model::ClipContent::Audio(audio)) =
-            song.clip_contents.get(&clip.content_id)
-        {
-            for i in indices {
-                let Some(e) = audio.events.get(*i) else {
-                    continue;
-                };
-                let s = clip.content_to_song_beat(e.event_start_in_clip_beats);
-                start = start.min(s);
-                end = end.max(s + e.event_length_beats);
-            }
-        }
-        let cell = song.is_session_clip(key);
-        let next = if start.is_finite() && end > start {
-            common::model::TimeSelection::new(
-                start,
-                end,
-                song.content_lanes_for(key, LaneRef::AudioLane(key)).collect(),
-            )
-        } else if cell {
+        let next = if song.is_session_clip(key) {
             // セルは曲の時間軸に居ないので落とせる区間が無い
             // ([`Song::content_lanes_for`] と同じ理由)。 エディタの表示は
             // `ui_ephemeral.audio_editor_clip` が支えるので範囲は捨てる。
@@ -382,13 +339,9 @@ impl AppData {
         } else {
             // 選択解除: クリップの区間へ落とす (エディタの表示は保つ)。
             let (s, e) = clip.song_window();
-            common::model::TimeSelection::new(s, e, vec![LaneRef::Track(key.track_id)])
+            TimeSelection::new(s, e, vec![LaneRef::Track(key.track_id)])
         };
-        let events = self.audio_events(key);
-        let picked: Vec<_> =
-            indices.iter().filter_map(|i| events.get(*i)).map(|e| RangeEnd::AudioEvent { clip: key, event: e.id }).collect();
         self.set_time_selection(next);
-        self.anchor_among(picked);
     }
 }
 

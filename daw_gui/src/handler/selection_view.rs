@@ -945,8 +945,8 @@ impl AppData {
 
     /// いまの範囲を `targets` まで広げる。広げる範囲が無ければ `false`。
     fn extend_to_clips(&mut self, targets: &[ClipKey]) -> bool {
-        // ピアノロールを触っていて、クリップの範囲を持っていない: いまの相手のクリップに足す。
-        if !self.cur.selection.opened.clips.is_empty() {
+        // クリップの中 (ノート / 波形の一部) を触っていた: いまの相手のクリップに足す。
+        if !self.cur.selection.opened.clips.is_empty() || self.audio_range().is_some() {
             let mut all = self.selected_clip_refs();
             all.extend_from_slice(targets);
             self.apply_clip_range(&all, true);

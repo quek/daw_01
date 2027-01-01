@@ -392,7 +392,7 @@ fn 隠して戻した_event_の頭の素材は変わらない() {
     let mut doc = Doc::new(slower_from_16(song(raw_event(), 48_000)));
     doc.edit(|s| s.cut_clip_contents(&[(A, vec![3.0])]));
     doc.edit(|s| s.clip_by_key_mut(A).expect("クリップ").start_beat = 14.0);
-    doc.edit(|s| s.move_audio_event(A, 1, 4.0));
+    doc.edit(|s| s.move_audio_span(A, (3.0, 8.0), 1.0));
     let want = doc.heard(A, 4.0);
     doc.edit(|s| s.trim_clip(A, |c| c.length_beats = 2.0));
     doc.edit(|s| s.clip_by_key_mut(A).expect("クリップ").start_beat = 0.0);
@@ -725,4 +725,42 @@ fn テンポの変わり目をまたぐ音は_伸縮に替えても途中がず�
     let was = beats.map(|b| doc.heard(A, b));
     set_mode(&mut doc, StretchMode::Stretch);
     beats.iter().zip(was).for_each(|(&b, was)| close(&format!("{b} 拍"), doc.heard(A, b), was));
+}
+
+/// 範囲 (content の拍 5〜6) を同じ片の中で動かす・写す・頭を消すと、触っていない所の素材は、同じ中身を見る別のクリップでも変わらない。
+/// 動かした所は、どちらのクリップでも動かす前の素材のまま。
+#[test]
+fn 範囲を動かしても消しても_残りと見ているクリップの素材は変わらない() {
+    const B: ClipKey = ClipKey { track_id: 1, clip_id: 2 };
+    for (what, event, sample_rate) in variants() {
+        // A は頭の 2 拍を縮めてテンポの違う所へ、B はテンポの変わり目をまたぐ所へ。
+        let mut doc = Doc::new(slower_from_16(song(event, sample_rate)));
+        doc.edit(|s| s.trim_clip(A, |c| (c.content_offset_beats, c.start_beat, c.length_beats) = (2.0, 2.0, 6.0)));
+        doc.edit(|s| s.clip_by_key_mut(A).expect("A").start_beat = 30.0);
+        doc.edit(|s| {
+            let b = Clip { id: 2, start_beat: 12.0, length_beats: 8.0, content_offset_beats: 0.0, raw_heads: Vec::new(), ..clip(s, A).clone() };
+            s.tracks[0].clips.push(b);
+        });
+        // 中身の拍 `beat` で鳴る素材。
+        let at = |doc: &Doc, key: ClipKey, beat: f64| doc.heard(key, beat - clip(&doc.song, key).content_window().0);
+        let rest = [4.5, 7.5];
+        let before = [A, B].map(|k| (rest.map(|b| at(&doc, k, b)), at(&doc, k, 5.0)));
+        for (edit, moved) in [("動かす", Some(6.0)), ("写す", Some(6.0)), ("消す", None)] {
+            let mut doc = Doc::new(doc.song.clone());
+            doc.edit(|s| match edit {
+                "動かす" => assert_eq!(s.move_audio_span(A, (5.0, 6.0), 1.0), Some(1.0)),
+                "写す" => assert!(s.copy_audio_span(A, (5.0, 6.0), 1.0)),
+                _ => assert!(s.delete_audio_span(A, (2.0, 4.0))),
+            });
+            for (key, (rest_before, head)) in [A, B].into_iter().zip(before) {
+                for (b, want) in rest.into_iter().zip(rest_before) {
+                    close(&format!("{what} {edit} {key:?}: 拍 {b}"), at(&doc, key, b), want);
+                }
+                // 写しは、写した元のクリップの素材を全部のクリップで鳴らす。
+                if let Some(to) = moved.filter(|_| edit == "動かす" || key == A) {
+                    close(&format!("{what} {edit} {key:?}: 着いた所"), at(&doc, key, to), head);
+                }
+            }
+        }
+    }
 }

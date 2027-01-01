@@ -22,15 +22,16 @@ impl AppData {
     ///
     /// 端を縮めたクリップでは、先に窓の端で切って、見えている所だけを裏返す (隠した所の音が見えている所へ来ない)。
     pub(crate) fn set_clip_audio_event_reversed(&mut self, targets: &[ClipKey], reversed: bool) {
+        for &key in targets {
+            self.cut_at_audio_range(key, |e| e.reversed != reversed);
+        }
         let turns = |&key: &ClipKey| {
             let (content, events) = self.audio_edit_targets(key)?;
             let all = self.cur.song_doc.song().clip_contents.get(&content)?.audio_events()?;
             Some(events.iter().any(|&i| all[i].reversed != reversed))
         };
         let turned: Vec<ClipKey> = targets.iter().copied().filter(|key| turns(key) == Some(true)).collect();
-        if self.edit_song_checked(|song| song.cut_audio_at_windows(&turned)) {
-            self.narrow_audio_event_selection();
-        }
+        self.edit_song_checked(|song| song.cut_audio_at_windows(&turned));
         if self.mutate_audio_event_mapping(targets, |e| e.reversed != reversed, |e| e.reversed = reversed) {
             for &target in targets {
                 self.detect_onsets_for_clip(target, |e| !e.onsets.is_empty());
@@ -127,19 +128,46 @@ impl AppData {
     /// `detect_onsets`、 grid 整列は純関数 `warp_markers_from_onsets`。 warp が効くよう
     /// 該当 event を `Stretch` mode に切替える。 transient が無い event は触らない。 OFF-RT。 buffer 未 decode の event は skip。
     pub(crate) fn auto_warp_clip(&mut self, target: ClipKey) {
-        let Some((content_id, targets)) = self.audio_edit_targets(target) else {
+        let Some(mut found) = self.warp_to_grid(target) else { return };
+        if found.is_empty() {
+            self.ui_ephemeral.status_message = "Auto-Warp: 0 event を beat grid に整列".to_string();
             return;
-        };
-        // Phase A: 窓の中でひと続きの片ごとに、source range + **take** の配置 beat 長 (immutable borrow)。
-        // warp marker の拍は take の座標なので、ひと続きの片には take 全体で 1 組を掛けて片同士で揃える。
-        let Some(runs) = self.audio_runs(content_id, &targets) else {
-            return;
-        };
+        }
+        // 範囲の端で切ったら、片の番号が変わるので求め直す。
+        if self.audio_range().is_some_and(|(key, span)| key == target && self.cur.song_doc.song().audio_span_crosses(key, span)) {
+            self.cut_at_audio_range(target, |_| true);
+            found = self.warp_to_grid(target).unwrap_or_default();
+        }
 
-        // Phase B: onset 検出 → grid snap warp markers (OFF-RT)。
-        let mut results: Vec<(Vec<usize>, Vec<common::model::BeatMarker>)> = Vec::new();
+        // 書き戻し (warp 有効な take は Stretch mode へ) + engine 再 sync。
+        let warped = found.len();
+        let changed = self.edit_song(move |song| {
+            let content = song.clip_by_key(target).map(|c| c.content_id).and_then(|id| song.clip_contents.get_mut(&id));
+            let Some(common::model::ClipContent::Audio(a)) = content else {
+                return false;
+            };
+            for (run, markers) in found {
+                common::model::edit_run(&mut a.events, &run, |ev| {
+                    ev.stretch_mode = common::model::StretchMode::Stretch;
+                    ev.beat_markers = markers;
+                });
+            }
+            true
+        });
+        if changed == Some(true) {
+            self.ui_ephemeral.status_message = format!("Auto-Warp: {warped} event を beat grid に整列");
+        }
+    }
+
+    /// 編集が効く片のひと続きごとの、立ち上がりを拍の格子に揃える warp marker (立ち上がりの無いひと続きは入らない)。
+    /// 調べられる音が無ければ `None`。
+    #[allow(clippy::type_complexity)]
+    fn warp_to_grid(&self, target: ClipKey) -> Option<Vec<(Vec<usize>, Vec<common::model::BeatMarker>)>> {
+        let (content_id, targets) = self.audio_edit_targets(target)?;
+        let mut found = Vec::new();
         let mut heard = false;
-        for (run, e) in runs {
+        // warp marker の拍は take の座標なので、ひと続きの片には take 全体で 1 組を掛けて片同士で揃える。
+        for (run, e) in self.audio_runs(content_id, &targets)? {
             let Some(buf) = self.cur.media.audio_source_cache.get(e.source_id) else {
                 continue;
             };
@@ -154,33 +182,10 @@ impl AppData {
             heard = true;
             // anchor 2 件のみ = transient 無し → いまの並びのまま (テンポの動く所で録った音の印も消さない)。
             if markers.len() > 2 {
-                results.push((run, markers));
+                found.push((run, markers));
             }
         }
-        if results.is_empty() {
-            if heard {
-                self.ui_ephemeral.status_message = "Auto-Warp: 0 event を beat grid に整列".to_string();
-            }
-            return;
-        }
-
-        // Phase C: 書き戻し (warp 有効な take は Stretch mode へ) + engine 再 sync。
-        let warped = results.len();
-        let changed = self.edit_song(move |song| {
-            let Some(common::model::ClipContent::Audio(a)) = song.clip_contents.get_mut(&content_id) else {
-                return false;
-            };
-            for (run, markers) in results {
-                common::model::edit_run(&mut a.events, &run, |ev| {
-                    ev.stretch_mode = common::model::StretchMode::Stretch;
-                    ev.beat_markers = markers;
-                });
-            }
-            true
-        });
-        if changed == Some(true) {
-            self.ui_ephemeral.status_message = format!("Auto-Warp: {warped} event を beat grid に整列");
-        }
+        heard.then_some(found)
     }
 
     /// content `content_id` の audio event `targets` を、窓の中でひと続きの片ごとに (index 列, つないだ event)。
@@ -290,7 +295,12 @@ impl AppData {
     /// 宛先には選んでいるクリップが全部来るので、`kind` でないものには効かせない (帯の「… だけに効く」)。
     pub(crate) fn edit_clip_fades(&mut self, target: ClipKey, kind: ClipBandKind, f: impl Fn(EventFade) -> EventFade) {
         let targets = match kind {
-            ClipBandKind::Audio => self.audio_edit_targets(target).map(|(_, targets)| targets),
+            ClipBandKind::Audio => {
+                if self.audio_range_fades(target).iter().any(|fade| f(*fade) != *fade) {
+                    self.cut_at_audio_range(target, |_| true);
+                }
+                self.audio_edit_targets(target).map(|(_, targets)| targets)
+            }
             ClipBandKind::Image => self.clip_shown_targets(target, ClipContent::image_events).map(|(_, targets)| targets),
             ClipBandKind::Text => self.clip_text(target).map(|_| Vec::new()),
             // フェードの欄の無い種類。

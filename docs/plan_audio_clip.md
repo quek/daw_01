@@ -283,18 +283,23 @@ piano_roll が開くのと並列で、 audio clip ダブルクリックで Audio
 
 | 操作 | 動作 |
 |---|---|
-| event 中央 drag | event の clip 内位置 (`event_start_in_clip_beats`) を変更 |
-| event 左端 drag | event 左 trim (`source_start_frames` 連動) |
-| event 右端 drag | event 右 trim (`source_end_frames` / `event_length_beats`) |
+| 片の上端の帯を drag | 移動 (選択範囲に掛かっていれば範囲ごと)。`Ctrl` で写しを置く |
+| 片の左端 / 右端を drag | 長さを変える (`source_start_frames` / `source_end_frames` 連動) |
+| 波形の上 (片の無い所も) を drag | 時間の範囲を選ぶ |
+| `Alt` を押して drag を始める | 帯や端の上からでも、時間の範囲を選ぶ |
+| 片をクリック / `Ctrl` / `Shift`+クリック | その片を選ぶ / 外接まで広げる / 起点からそこまで |
+| 波形を `Alt`+クリック | warp marker を足す (marker の上なら消す) |
 | 空白領域へ file system からファイル drag&drop | 新規 event 追加 (drop 位置 = `event_start_in_clip_beats`) |
-| event 右クリック → Duplicate / `Ctrl+D` | 同 source の event を直後に複製 |
-| event を選択 → `Delete` | event 削除 |
+| 右クリック | 選択範囲 (範囲の外なら、その片) の逆再生 / 複製 / 削除 / ファイルから追加 |
+| `Ctrl+D` / `Ctrl+X` / `Ctrl+C` / `Delete` | 選択範囲に効く (片の途中なら端で切る、[plan_range_selection.md](plan_range_selection.md) §8.1) |
 | event 角 drag | Fade In/Out length / curve (arrangement の clip と同じ操作) |
 | event 中央 dB handle drag | Gain |
 | event ダブルクリック | Inspector の event フィールドにフォーカス |
 
-複数 event の重なりは許容 (= 同時再生で mix される)。 重なり区間で fade を切れば
-crossfade になる。
+移動・長さ・範囲はグリッドに吸着する (drag 中の `Alt` で外れる)。
+
+片の端を隣へ伸ばした重なりは許容 (= 同時再生で mix される)。 重なり区間で fade を切れば
+crossfade になる。 移動・複製・貼り付けは、着いた所の音を上書きする。
 
 #### 3.10.3 audio event の追加経路
 
@@ -1085,7 +1090,7 @@ audio clip 関連の shortcut。 既存 MIDI clip 系 ([daw_gui/src/view/shortcu
 | `Drag` (clip 中央 dB handle) | Gain (±24 dB) | arrangement |
 | ダブルクリック (audio clip) | **Audio Editor** を開く (§3.10) | arrangement |
 | `Esc` (Audio Editor 内) | Audio Editor を閉じる | Audio Editor focus |
-| `Ctrl+D` (event 選択中) | event を Duplicate (同 source で直後に複製) | Audio Editor focus |
+| `Ctrl+D` / `D` (範囲選択中) | 選択範囲の音を範囲の長さだけ後ろへ写す (§3.10.2) | Audio Editor focus |
 
 `Ctrl+Z` / `Ctrl+Y` (Undo / Redo) は既存。 1 操作 = 1 step (§16)。
 

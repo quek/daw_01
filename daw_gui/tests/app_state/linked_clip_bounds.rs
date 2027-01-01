@@ -8,6 +8,7 @@
 use common::model::{AudioContent, AudioEvent, Clip, ClipContent, MidiContent, Note};
 
 use daw_gui::app::AppEvent;
+use daw_gui::event_audio_editor::AudioEditorEvent;
 use daw_gui::app_types::ClipKey;
 
 use super::support;
@@ -216,7 +217,10 @@ fn shared_duplicate_carries_the_window() {
 fn moving_an_event_past_the_window_extends_it_up_to_the_next_clip() {
     let mut app = app_with_two_linked_audio_clips();
     let move_to = |app: &mut daw_gui::app::AppData, new_start_beats: f64| {
-        app.handle_event(AppEvent::SetAudioEventStart { clip: A, event_idx: 0, new_start_beats });
+        app.cur.peph.audio_editor_clip = Some(A);
+        app.handle_event(AppEvent::SelectAudioEditorEvent(Some(0)));
+        let delta_beats = new_start_beats - shared_event(app).event_start_in_clip_beats;
+        app.handle_event(AppEvent::AudioEditor(AudioEditorEvent::Move { delta_beats, copy: false }));
         [A, B].map(|k| clip(app, k).song_window())
     };
     assert_eq!(move_to(&mut app, 2.0), [(0.0, 10.0), (16.0, 24.0)]);

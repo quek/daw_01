@@ -1291,6 +1291,8 @@ pub enum AppEvent {
     /// r.md #132: 分割 (`E` / `Alt+E` / `Shift+E`) と結合 (`J`)。 ノート / クリップ /
     /// オーディオ event の全部をこの 1 本で運ぶ (「1 arm = 1 サブ enum」)。
     SplitJoin(crate::event_split::SplitJoinEvent),
+    /// オーディオエディタの範囲の操作。
+    AudioEditor(crate::event_audio_editor::AudioEditorEvent),
 
     // -------- 貼り付け / 範囲 / セクション ------------------------------------
     // view が handler を直に呼ぶと undo 履歴に操作名が付かず、1 操作 = 1 undo step も
@@ -1445,13 +1447,7 @@ pub enum AppEvent {
     /// ときは no-op。 view state なので非 undoable。
     SelectAudioEditorEvent(Option<usize>),
 
-    /// 現在 Audio Editor で開いている clip + 選択中 event を Duplicate
-    /// (= 同 source の event を直後に複製)。 spec §3.10.2 の `Ctrl+D`
-    /// 動作。 `audio_editor_clip` / `audio_editor_selected_event` が
-    /// `Some` でないと no-op。 新 event は元 event の右隣 (= clip 内
-    /// 位置 = `src.event_start_in_clip_beats + src.event_length_beats`)、
-    /// 同 source + 同パラメータ。 clip.length_beats が足りなければ自動
-    /// で伸ばす。 selection は新 event に移る。
+    /// オーディオエディタの選択範囲の音を、範囲の長さだけ後ろへ写す (`Ctrl+D`)。
     DuplicateAudioEditorEvent,
     /// B12 (r.md #8): 選択オーディオクリップを auto-warp。 transient を検出し拍
     /// グリッド (16th) に snap した warp markers を生成、 該当 event を Stretch
@@ -1468,7 +1464,7 @@ pub enum AppEvent {
         marker_idx: usize,
         new_locked_beat: f64,
     },
-    /// Audio Editor で warp marker を追加 (= 波形ダブルクリック)。 `source_frame` (source 内
+    /// Audio Editor で warp marker を追加 (= 波形を Alt+クリック)。 `source_frame` (source 内
     /// frame) を `locked_beat` (event-local 拍) に pin。 `locked_beat` 昇順を保って挿入、
     /// 退化 (同拍) は skip。 `audio_editor_clip` の `event_idx` 番目 event を対象。
     AddWarpMarker {
@@ -1476,21 +1472,11 @@ pub enum AppEvent {
         source_frame: u64,
         locked_beat: f64,
     },
-    /// Audio Editor で warp marker `marker_idx` を削除 (= 右クリック / Alt+クリック)。
+    /// Audio Editor で warp marker `marker_idx` を削除 (= marker を Alt+クリック)。
     /// 2 件未満になれば warp は uniform に degrade。 `audio_editor_clip` の `event_idx` 番目。
     DeleteWarpMarker { event_idx: usize, marker_idx: usize },
 
     // ---- Audio Editor event 単位編集 (Phase 2 PR-D 段階 3) -----------
-    /// Audio Editor で event の clip 内 start position を変更
-    /// (= 中央 drag 移動)。 `clip` の `event_idx` 番目の event の
-    /// `event_start_in_clip_beats` を `new_start_beats` (クリップの左端まで) に
-    /// 設定。 範囲外 / 非 audio clip / event_idx 範囲外なら no-op。
-    /// clip.length_beats は新 event の終端を含むよう自動拡張。
-    SetAudioEventStart {
-        clip: ClipKey,
-        event_idx: usize,
-        new_start_beats: f64,
-    },
     /// Audio Editor で event 端 trim (= 左右端 drag)。 `side == Left`
     /// なら `event_start_in_clip_beats` + `event_length_beats` +
     /// `source_start_frames` を delta で連動更新、 `side == Right` なら
@@ -1514,14 +1500,12 @@ pub enum AppEvent {
         path: PathBuf,
         position_in_clip_beats: f64,
     },
-    /// Audio Editor の event 選択集合を `indices` で置き換える (= 矩形
-    /// 選択 / Shift+click トグル / Ctrl+A 全選択)。 index は clip 内
+    /// Audio Editor の event 選択集合を `indices` で置き換える (= Ctrl+click / Ctrl+A
+    /// 全選択)。 index は clip 内
     /// events Vec への index。 重複は handler 側で除外。 view state なので
     /// 非 undoable。
     SetAudioEditorEventSelection(Vec<usize>),
-    /// Audio Editor で選択中の全 event を削除 (= Delete key、 複数選択
-    /// 対応)。 `audio_editor_clip` が開いていて選択が空でないときのみ。
-    /// 削除後 selection は clear。
+    /// オーディオエディタの選択範囲の音を消す (`Delete`)。
     DeleteAudioEditorSelection,
 
     // -------- Phase 7 B5 (`docs/plan_scale.html`): Scale & Root ------------
@@ -1644,6 +1628,7 @@ impl AppEvent {
             E::MakeClipUnique(..) => "クリップを独立化",
             // ラベルの SSoT はサブ enum 側 (`Launcher` と同じ)。
             E::SplitJoin(ev) => ev.undo_label(),
+            E::AudioEditor(ev) => ev.undo_label(),
             E::Clipboard(ev) => ev.undo_label(),
             E::Range(ev) => ev.undo_label(),
             E::Section(ev) => ev.undo_label(),
@@ -1791,7 +1776,6 @@ impl AppEvent {
             // ---- Audio Editor (波形編集) ----
             E::DuplicateAudioEditorEvent => "オーディオイベント複製",
             E::DeleteAudioEditorSelection => "オーディオイベント削除",
-            E::SetAudioEventStart { .. } => "オーディオイベント移動",
             E::SetAudioEventTrim { .. } => "オーディオイベントトリム",
             E::AddAudioEventFromFile { .. } => "オーディオイベント追加",
             E::AutoWarpSelectedClip => "オートワープ",

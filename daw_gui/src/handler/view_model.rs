@@ -661,29 +661,17 @@ impl AppData {
     // プラグイン自身の窓の中のツマミは `plugin_window_gesture_begin` が拾う
     // (`handler/param_gesture.rs`)。 どちらも `connect_armed_mod_source_to` に集まる。
 
-    /// PR-D 段階 2: Audio Editor の event 選択を `delta` (= +1 / -1) 分
-    /// 進める / 戻す helper。 wrap-around (= 末尾 +1 で 0 に戻る、 0
-    /// -1 で末尾)。 events が空 / audio_editor_clip が None のときは
-    /// `None`、 1 event のときは Some(0) (= 動かない)。 root.rs から
-    /// shortcut handler 経由で呼ばれて `SelectAudioEditorEvent` の
-    /// 引数を組み立てる用。
+    /// `Ctrl+]` / `Ctrl+[`: いま選んでいる片の次 (`delta` = 1) / 前 (-1) の片の番号。端まで行ったら反対の端へ。
     pub fn next_audio_editor_event_idx(&self, delta: i32) -> Option<usize> {
         let target = self.cur.peph.audio_editor_clip?;
-        let track = self.cur.song_doc.song().track_by_id(target.track_id)?;
-        let clip = track.clip_by_id(target.clip_id)?;
-        let common::model::ClipContent::Audio(audio) =
-            self.cur.song_doc.song().clip_contents.get(&clip.content_id)?
-        else {
-            return None;
-        };
-        let n = audio.events.len();
-        if n == 0 {
-            return None;
-        }
-        let cur = self.audio_editor_anchor_event().unwrap_or(0).min(n - 1);
-        let n_i = n as i32;
-        let next = (cur as i32).wrapping_add(delta).rem_euclid(n_i);
-        Some(next as usize)
+        let window = self.cur.song_doc.song().clip_by_key(target)?.content_window();
+        // 窓に見えている片だけを回る (見えない片は選べない)。
+        let shown = common::model::shown_indices(self.audio_events(target), window);
+        let len = i32::try_from(shown.len()).ok().filter(|&n| n > 0)?;
+        let at = self.audio_editor_anchor_event().and_then(|a| shown.iter().position(|&i| i == a)).and_then(|at| i32::try_from(at).ok());
+        // 何も選んでいなければ、進むなら先頭、戻るなら末尾から。
+        let next = at.map_or(if delta > 0 { 0 } else { -1 }, |at| at + delta).rem_euclid(len);
+        shown.get(usize::try_from(next).ok()?).copied()
     }
 
     /// Audio Editor の選択 anchor (= Inspector / footer / nav の代表 event
@@ -696,7 +684,12 @@ impl AppData {
     /// ([`Self::audio_edit_targets`] = Audio Editor の選択、無ければ窓に見えている片) を、窓の中で
     /// ひと続きの片ごとに 1 つの event として `f` で編集する (`common::model::edit_runs`)。 audio clip で
     /// なければ何もしない。
-    pub(crate) fn mutate_audio_events_in_clip(&mut self, target: ClipKey, f: impl FnMut(&mut common::model::AudioEvent)) {
+    pub(crate) fn mutate_audio_events_in_clip(&mut self, target: ClipKey, f: impl Fn(&mut common::model::AudioEvent)) {
+        self.cut_at_audio_range(target, |e| {
+            let mut after = e.clone();
+            f(&mut after);
+            after != *e
+        });
         if let Some(targets) = self.audio_edit_targets(target) {
             self.edit_event_runs(targets, common::model::ClipContent::audio_events_mut, f);
         }
@@ -710,6 +703,9 @@ impl AppData {
         changes: impl Fn(&common::model::AudioEvent) -> bool,
         f: impl Fn(&mut common::model::AudioEvent),
     ) -> bool {
+        for &key in targets {
+            self.cut_at_audio_range(key, &changes);
+        }
         let targets: Vec<(ClipKey, Vec<usize>)> =
             targets.iter().filter_map(|&key| Some((key, self.audio_edit_targets(key)?.1))).collect();
         !targets.is_empty() && self.edit_song_checked(|song| song.remap_audio_events(&targets, changes, f))

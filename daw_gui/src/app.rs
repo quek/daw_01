@@ -1607,9 +1607,6 @@ impl AppData {
                     common::audio_render::delete_warp_marker(m, marker_idx);
                 });
             }
-            AppEvent::SetAudioEventStart { clip, event_idx, new_start_beats } => {
-                self.set_audio_event_start(clip, event_idx, new_start_beats);
-            }
             AppEvent::SetAudioEventTrim { clip, event_idx, side, delta_beats } => {
                 self.set_audio_event_trim(clip, event_idx, side, delta_beats);
             }
@@ -1634,6 +1631,7 @@ impl AppData {
             }
             AppEvent::BroadcastDiscreteClipEdit { targets, edit } => self.broadcast_discrete_clip_edit(&targets, edit),
             AppEvent::SplitJoin(ev) => self.handle_split_join_event(ev),
+            AppEvent::AudioEditor(ev) => self.handle_audio_editor_event(ev),
             AppEvent::Clipboard(ev) => self.handle_clipboard_event(ev),
             AppEvent::Range(ev) => self.handle_range_event(ev),
             AppEvent::Section(ev) => self.handle_section_event(ev),

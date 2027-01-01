@@ -10,6 +10,7 @@
 mod support;
 
 mod ara_copy;
+mod audio_range;
 mod automation_clip_zoom;
 mod baked_tail;
 mod clip_rename;

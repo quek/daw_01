@@ -1151,9 +1151,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     video_view_shortcuts(ui);
     camera_shortcuts(ui);
     // Phase 2 PR-D 段階 1: Audio Editor 開いているとき Ctrl+D で
-    // 選択中 event を Duplicate。 audio_editor_clip is None のときは
-    // 消費しない (= 既存 D / Alt+D の clip duplicate と紛らわしくない
-    // よう、 Audio Editor 内限定の shortcut として gate する)。
+    // 選択範囲の音を複製する (audio_editor_clip is None のときは何もしない)。
     //
     // r.md #87: ランチャーのセルを選んでいるときは **セルの複製が勝つ**
     // (計画書 §3.5 の「Ctrl+D で複製」)。 同じキーに 2 つ目の binding を

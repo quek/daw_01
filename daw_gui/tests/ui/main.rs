@@ -7,6 +7,7 @@ mod gpu;
 
 mod about_visual;
 mod arr_widget;
+mod audio_editor_pointer;
 mod arrange_fit_layout;
 mod auto_filter_panel;
 mod automation_editor;

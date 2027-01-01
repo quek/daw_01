@@ -146,68 +146,6 @@ impl AppData {
         entry.len_beats = len;
     }
 
-    /// PR-D 段階 1: Audio Editor で開いている clip + 選択中 event を
-    /// Duplicate (= 同 source の event を直後に複製、 spec §3.10.2 の
-    /// `Ctrl+D`)。 audio_editor_clip と audio_editor_selected_event の
-    /// どちらかが None なら no-op。 新 event は src.event_start +
-    /// src.event_length_beats の位置に配置、 同 source / 同パラメータ。
-    /// clip.length_beats は新 event の終端を超えないように自動拡張。
-    /// selection は新 event index に進む。
-    pub(crate) fn duplicate_audio_editor_event(&mut self) {
-        let Some(target) = self.cur.peph.audio_editor_clip else {
-            return;
-        };
-        let Some(idx) = self.audio_editor_anchor_event() else {
-            return;
-        };
-        let Some(Some(insert_at)) = self.edit_song(|song| {
-            let heads = song.carried_event_heads(target, &[idx]);
-            let content_id = song.clip_by_key(target)?.content_id;
-            let Some(common::model::ClipContent::Audio(audio)) =
-                song.clip_contents.get_mut(&content_id)
-            else {
-                return None;
-            };
-            let src = audio.events.get(idx).cloned()?;
-            let new_start = src.event_start_in_clip_beats + src.event_length_beats;
-            let mut new_event = src.clone();
-            // 複製した take は元の take の Melodyne の編集から始める (id / take を採り直す前に記録する)。
-            new_event.record_copied_from(song.project_id, content_id);
-            new_event.event_start_in_clip_beats = new_start;
-            // clone は src の非 0 `id` も複製する。 per-content 一意 id 不変条件
-            // (invariant #1) を守るため新規採番する — さもないと同 content に同 id の
-            // event が 2 つでき、 id addressing が壊れる。
-            new_event.id = audio.alloc_event_id();
-            // 複製は元とは別の take (以後は ARA の編集を共有しない、`AudioContent::adopt_events` と同じ規則)。
-            new_event.take_id = 0;
-            let insert_at = idx + 1;
-            if insert_at >= audio.events.len() {
-                audio.events.push(new_event);
-            } else {
-                audio.events.insert(insert_at, new_event);
-            }
-            song.place_event_heads(content_id, &heads, &[((src.id, src.event_start_in_clip_beats), insert_at)]);
-            song.extend_clip_to(target, new_start + src.event_length_beats);
-            Some(insert_at)
-        }) else {
-            return;
-        };
-        self.set_audio_event_selection(&[insert_at]);
-    }
-
-    /// PR-D 段階 3: Audio Editor で event の clip 内位置を変更 (= 中央
-    /// drag 移動)。 `event_start_in_clip_beats` を `new_start_beats`
-    /// ([`common::model::Clip::leftmost_beat`] まで) に設定。 範囲外 / 非 audio clip / event_idx 範囲外
-    /// なら no-op。 clip の窓は新 event 終端を含むよう自動拡張 ([`common::model::Song::extend_clip_to`])。
-    pub(crate) fn set_audio_event_start(
-        &mut self,
-        target: ClipKey,
-        event_idx: usize,
-        new_start_beats: f64,
-    ) {
-        self.edit_song_checked(|song| song.move_audio_event(target, event_idx, new_start_beats));
-    }
-
     /// PR-D 段階 3: Audio Editor で event 端 trim (= 左右端 drag)。
     ///
     /// **窓を動かすだけ** ([`common::model::Song::trim_audio_event`]): 見えている音は 1 frame も
@@ -227,7 +165,14 @@ impl AppData {
             AudioEventTrimSide::Left => common::model::TakeEdge::Head,
             AudioEventTrimSide::Right => common::model::TakeEdge::Tail,
         };
-        self.edit_song_checked(|song| song.trim_audio_event(target, event_idx, edge, delta_beats, MIN_LEN_BEATS));
+        let id = self.audio_events(target).get(event_idx).map(|e| e.id);
+        if self.edit_song_checked(|song| song.trim_audio_event(target, event_idx, edge, delta_beats, MIN_LEN_BEATS))
+            && self.audio_range().is_some_and(|(key, _)| key == target)
+        {
+            // 選択も新しい長さに (古い長さのままだと、次の編集が片を途中で切る)。
+            let now: Vec<usize> = self.audio_events(target).iter().position(|e| Some(e.id) == id).into_iter().collect();
+            self.set_audio_event_selection(&now);
+        }
     }
 
     /// PR-D 段階 3: Audio Editor の空白領域 file drop で新 event 追加。
@@ -321,46 +266,6 @@ impl AppData {
         if !self.selected_audio_event_indices().is_empty() {
             self.cur.selection.last_edit_select = Some(EditSurface::AudioEvents);
         }
-    }
-
-    /// Audio Editor で選択中の全 event を削除 (= Delete key、 複数選択
-    /// 対応)。 高い index から `remove` して shift を回避。 削除後は
-    /// selection を clear。 events が空になっても content は保持。
-    pub(crate) fn delete_audio_editor_selection(&mut self) {
-        let Some(target) = self.cur.peph.audio_editor_clip else {
-            return;
-        };
-        let Some(content_id) = self
-            .cur.song_doc.song()
-            .track_by_id(target.track_id)
-            .and_then(|t| t.clip_by_id(target.clip_id))
-            .map(|c| c.content_id)
-        else {
-            return;
-        };
-        let mut indices: Vec<usize> = self.selected_audio_event_indices();
-        indices.sort_unstable();
-        indices.dedup();
-        if indices.is_empty() {
-            return;
-        }
-        let removed = self.edit_song_checked(move |song| {
-            let Some(common::model::ClipContent::Audio(audio)) =
-                song.clip_contents.get_mut(&content_id)
-            else {
-                return false;
-            };
-            for &i in indices.iter().rev() {
-                if i < audio.events.len() {
-                    audio.events.remove(i);
-                }
-            }
-            true
-        });
-        if !removed {
-            return;
-        }
-        self.set_audio_event_selection(&[]);
     }
 
     /// 全選択 audio clip に短 fade を一括適用 (`docs/plan_audio_clip

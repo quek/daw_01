@@ -54,6 +54,8 @@ pub mod chord_audio_detect;
 pub mod event_section;
 /// r.md #132: 分割 / 結合キーのイベント (`AppEvent::SplitJoin` の中身)。
 pub mod event_split;
+/// オーディオエディタの範囲の操作のイベント (`AppEvent::AudioEditor` の中身)。
+pub mod event_audio_editor;
 pub mod event_tabs;
 pub mod event_virtual_keyboard;
 /// r.md #158: トラックインスペクタの帯の開閉 / 表示 / 幅。

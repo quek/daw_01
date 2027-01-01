@@ -440,6 +440,16 @@ if (dup_shared || dup_unique) && matches!(app.edit_surface(is_pianoroll_active),
     ui.push_edit(Edit::mutate(|app: &mut AppData| app.duplicate_selected_chords()));
     return;
 }
+// オーディオエディタの波形で選んだ範囲なら D / Alt+D はその音の複製 (`Ctrl+D` と同じ。音に共有 / 独立の区別は無い)。
+if (dup_shared || dup_unique)
+    && is_pianoroll_active
+    && !matches!(app.edit_surface(is_pianoroll_active), Some(EditSurface::Tracks))
+    && matches!(app.time_selection_surface(), Some(EditSurface::AudioEvents))
+{
+    // 範囲に音が無くても、クリップの複製へは落とさない (面が違う)。
+    ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::DuplicateAudioEditorEvent)));
+    return;
+}
 if dup_shared && !dup_devices {
     // 対象面は copy/cut/delete と同じ last-wins (`edit_surface`)。トラック面なら
     // トラックをリンク複製 (D = 共有、 クリップ複製と同規約)。 それ以外は従来通り。

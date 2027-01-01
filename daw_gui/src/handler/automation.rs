@@ -427,19 +427,20 @@ impl AppData {
 
     /// オーディオエディタで選択中のイベントを clipboard envelope
     /// (`ClipboardPayload::AudioEvents`) JSON に。最早 start を 0 とした相対に正規化。
+    ///
+    /// 範囲が片の途中に掛かっていれば、範囲に入った分だけを写す (曲は変えない)。
     pub fn copy_events_clip(&self) -> Option<(String, usize)> {
-        let r = self.cur.peph.audio_editor_clip?;
-        if self.selected_audio_event_indices().is_empty() {
-            return None;
+        let (r, span) = self.audio_range()?;
+        let mut song = std::borrow::Cow::Borrowed(self.cur.song_doc.song());
+        if song.audio_span_crosses(r, span) {
+            song.to_mut().cut_audio_span(r, span);
         }
-        let track = self.cur.song_doc.song().track_by_id(r.track_id)?;
-        let clip = track.clip_by_id(r.clip_id)?;
-        let content = self.cur.song_doc.song().clip_contents.get(&clip.content_id)?;
-        let events = content.audio_events()?;
+        let indices = song.audio_in_span(r, span);
+        let clip = song.clip_by_key(r)?;
+        let events = song.clip_contents.get(&clip.content_id)?.audio_events()?;
         // 貼った take は元の take の編集から始める (`AudioEvent::take_origins`)。
-        let project_id = self.cur.song_doc.song().project_id;
-        let indices = self.selected_audio_event_indices();
-        let mut raw_heads = self.cur.song_doc.song().carried_event_heads(r, &indices);
+        let project_id = song.project_id;
+        let mut raw_heads = song.carried_event_heads(r, &indices);
         let mut copied: Vec<AudioEvent> = indices
             .iter()
             .filter_map(|i| events.get(*i).cloned())
@@ -482,7 +483,7 @@ impl AppData {
         media: &common::model::MediaManifest,
         at_beat: f64,
     ) -> usize {
-        let crate::clipboard::AudioEventsCopy { mut events, raw_heads } = copy;
+        let crate::clipboard::AudioEventsCopy { mut events, mut raw_heads } = copy;
         if events.is_empty() {
             return 0;
         }
@@ -518,36 +519,24 @@ impl AppData {
         let media = &imported;
         let anchor = at_beat.max(leftmost);
         let count = events.len();
-        let Some(Some(new_indices)) = self.edit_song(move |song| {
+        let end = events.iter().map(|e| anchor + e.event_start_in_clip_beats + e.event_length_beats).fold(anchor, f64::max);
+        let placed = self.edit_song(move |song| {
             let remap = song.import_media(media);
-            let Some(common::model::ClipContent::Audio(audio)) =
-                song.clip_contents.get_mut(&content_id)
-            else {
-                return None;
-            };
-            let mut max_end = 0.0f64;
-            let copied: Vec<(u32, f64)> = events.iter().map(|e| (e.id, e.event_start_in_clip_beats)).collect();
             for e in &mut events {
                 if let Some(&id) = remap.audio.get(&e.source_id) {
                     e.source_id = id;
                 }
                 e.event_start_in_clip_beats += anchor;
-                max_end = max_end.max(e.event_start_in_clip_beats + e.event_length_beats);
             }
-            // clipboard の AudioEvent は元 content の id / take を持つ。 貼り付け先 content で
-            // per-content 一意 id 不変条件 (invariant #1) を守るため新しい id と take で足す
-            // (一緒に貼った同じ take の片は同じ take のまま、paste_points_at と同 idiom、 M4 sibling)。
-            let new_indices = audio.adopt_events(events);
-            let placed: Vec<_> = copied.into_iter().zip(new_indices.iter().copied()).collect();
-            song.place_event_heads(content_id, &raw_heads, &placed);
-            // 貼った音まで見えるように窓を伸ばす (`max_end` は content-local、r.md #44)。
-            song.extend_clip_to(target, max_end);
-            Some(new_indices)
-        }) else {
+            raw_heads.iter_mut().for_each(|h| h.beat += anchor);
+            // 下の音は上書きする。
+            song.land_audio(target, events, &raw_heads)
+        });
+        if placed != Some(true) {
             return 0;
-        };
+        }
         self.decode_imported_media(media);
-        self.set_audio_event_selection(&(new_indices));
+        self.select_audio_span(target, (anchor, end));
         count
     }
 

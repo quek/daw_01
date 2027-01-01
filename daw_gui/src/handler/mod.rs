@@ -6,6 +6,7 @@ pub mod activity;
 pub mod audio_device;
 pub mod arrange_zoom;
 pub mod audio_editor;
+pub mod audio_range;
 pub mod automation;
 /// レーンのクリップの操作 (コピー / 貼り付け / ドラッグ / 端 / 独立化 / 新規)。
 mod automation_clips;

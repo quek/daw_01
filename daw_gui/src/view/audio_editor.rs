@@ -1,157 +1,22 @@
-//! Audio Editor (Phase 2 PR6 minimal viewer)。
+//! Audio Editor: 音声クリップの中の片を、波形の上で編集する (エディタの段のクリップのタブ)。
 //!
-//! audio clip ダブルクリックでエディタの段のクリップのタブに Piano Roll の代わりに
-//! 表示される波形 view。 `docs/plan_audio_clip.md` §3.10 の Audio Editor。
-//!
-//! Phase 2 PR6 はミニマル版 (read-only viewer):
-//! - clip 内の first event の波形を全幅で描画 (gui_01 `Ui::waveform`)
-//! - clip 名 + length / source 情報のヘッダ
-//! - 「閉じる」 ボタン (`AppEvent::CloseAudioEditor`)
-//! - Esc shortcut で閉じる (= `view/shortcuts.rs` で wire)
-//!
-//! event 単位の trim / 移動 / 追加 / 削除、 dB handle、 fade 角 drag 等の
-//! 編集機能は後続 PR (PR8 以降) で。 編集はそれまで Inspector 経由
-//! (Phase 2 PR1-3)。
+//! 座標は [`surface`]、片の描画は [`events`]、ポインタの操作は [`pointer`]。編集の規則は `docs/plan_audio_clip.md` §3.10 と
+//! `docs/plan_range_selection.md` §8.1、処理は `handler::audio_range` / `handler::audio_editor`。
+
+mod events;
+mod pointer;
+mod surface;
 
 use std::sync::Arc;
 
-
-use daw_ui_core::{
-    ChannelLayout, DragKind, Edit, SampleSlices, Ui, WaveformInk,
-    WaveformRenderMode, WaveformSegment, WaveformSource, WaveformStyle, WaveformView, WidgetId,
-};
+use common::model::{TimedEvent, same_beat, span_within, spans_overlap};
+use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
-use common::model::same_beat;
-use common::snap::SnapConfig;
-use crate::state::RangeEnd;
+use crate::app::{AppData, AppEvent, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
 use crate::view::clip_ruler;
-use crate::app::{AppData, AppEvent, AudioEventTrimSide, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
-
-/// common な mono / stereo source 用の borrowed-plane スタック配列サイズ。
-/// channel 数がこれ以下なら event ループ内の毎フレーム `Vec` 確保を消せる。
-/// これを超える source (5.1 等) は Vec フォールバックで全 plane を描く。
-const MAX_WAVEFORM_CHANNELS: usize = 2;
-
-/// r.md #70: event ループ中に確定した「ドラッグ中の予告」 を溜めておく箱。
-///
-/// レンダラは call order = z-order (`ui/crates/renderer/src/scene.rs`) なので、
-/// event ループの中で ghost を push すると **後続 index の event の波形 / 選択枠 /
-/// slice マーカーがその上に描かれる** (= 右隣の event に重なると ghost が隠れる)。
-/// Arranger のセクション帯 (r.md #70 本体) と完全同型なので、 同じ「base を全部
-/// 描いてから ghost」 規律に揃える。 同時にアクティブなドラッグは 1 本なので
-/// `Option` 1 つで足りる。
-enum PendingGhost {
-    /// 中央 drag = event 移動 (矩形の予告)。
-    Move { event_rect: Rect, dx: f32 },
-    /// 端 trim = 掴んでいる端の縦線。
-    Trim { event_rect: Rect, dx: f32, is_left: bool },
-    /// warp marker 移動 = 現在ポインタ位置の縦線。
-    WarpMarker { event_rect: Rect, x: f32 },
-}
-
-impl PendingGhost {
-    fn emit(self, ui: &mut Ui<'_, AppData>, wf_area: Rect) {
-        match self {
-            Self::Move { event_rect, dx } => push_move_ghost(ui, event_rect, wf_area, dx),
-            Self::Trim { event_rect, dx, is_left } => {
-                push_trim_ghost(ui, event_rect, wf_area, dx, is_left);
-            }
-            Self::WarpMarker { event_rect, x } => {
-                let ghost = ui.palette().loop_band.with_alpha(0.6);
-                ui.push_lines(LineBatch {
-                    segments: Arc::from(vec![LineSegment {
-                        a: [x, event_rect.y],
-                        b: [x, event_rect.y + event_rect.h],
-                        color: ghost,
-                    }]),
-                    line_width_px: 1.5,
-                    clip_rect: Some(wf_area),
-                });
-            }
-        }
-    }
-}
-
-/// PR-D 段階 3: 中央 drag 中の event ghost (rectangle outline)。 dx は
-/// drag.delta.0 (px)。 描画は wf_area で clip。
-fn push_move_ghost(ui: &mut Ui<'_, AppData>, event_rect: Rect, wf_area: Rect, dx: f32) {
-    // ghost は「いま掴んでいる対象」 の予告なので選択と同じ warm
-    // (波形の寒色ブルーと補色の関係で、 どちらのテーマでも波形の上で分離する)。
-    let ghost = ui.palette().selection_warm.with_alpha(0.85);
-    let g = Rect {
-        x: event_rect.x + dx,
-        y: event_rect.y,
-        w: event_rect.w,
-        h: event_rect.h,
-    };
-    ui.push_lines(LineBatch {
-        segments: Arc::from(vec![
-            LineSegment { a: [g.x, g.y], b: [g.x + g.w, g.y], color: ghost },
-            LineSegment {
-                a: [g.x, g.y + g.h],
-                b: [g.x + g.w, g.y + g.h],
-                color: ghost,
-            },
-            LineSegment { a: [g.x, g.y], b: [g.x, g.y + g.h], color: ghost },
-            LineSegment {
-                a: [g.x + g.w, g.y],
-                b: [g.x + g.w, g.y + g.h],
-                color: ghost,
-            },
-        ]),
-        line_width_px: 2.0,
-        clip_rect: Some(wf_area),
-    });
-}
-
-/// PR-D 段階 3: 端 trim drag 中の縦線 ghost (左 = event_rect.x + dx、
-/// 右 = event_rect.x + event_rect.w + dx)。
-fn push_trim_ghost(
-    ui: &mut Ui<'_, AppData>,
-    event_rect: Rect,
-    wf_area: Rect,
-    dx: f32,
-    is_left: bool,
-) {
-    let ghost = ui.palette().selection_warm.with_alpha(0.85);
-    let x = if is_left {
-        event_rect.x + dx
-    } else {
-        event_rect.x + event_rect.w + dx
-    };
-    ui.push_lines(LineBatch {
-        segments: Arc::from(vec![LineSegment {
-            a: [x, event_rect.y],
-            b: [x, event_rect.y + event_rect.h],
-            color: ghost,
-        }]),
-        line_width_px: 2.0,
-        clip_rect: Some(wf_area),
-    });
-}
-
-/// 2 つの矩形が交差するか (lasso 矩形と event_rect の hit-test)。
-fn rects_intersect(a: Rect, b: Rect) -> bool {
-    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
-}
-
-/// warp marker の当たり帯の半幅 (px、縦は event の全高)。
-const WARP_MARKER_HIT_HALF_W: f32 = 5.0;
-
-/// press フレームに warp marker を掴むなら、どの marker か。`marker_xs` は描画順の `(marker 位置, 画面 x)`。
-/// 当たり帯は隣の marker と重なるので、帯の中の近い 1 本 (同じ距離なら後に描いた marker、
-/// `daw_ui_core::NearestHit`)。press フレームでなければ `None`。
-fn pressed_warp_marker(pointer: daw_ui_core::PointerFrame, marker_xs: &[(usize, f32)]) -> Option<usize> {
-    let px = pointer.pos.filter(|_| pointer.primary_just_pressed)?.0;
-    marker_xs
-        .iter()
-        .map(|&(marker_idx, mx)| (marker_idx, (px - mx).abs()))
-        .filter(|&(_, d)| d <= WARP_MARKER_HIT_HALF_W)
-        .collect::<daw_ui_core::NearestHit<_>>()
-        .best()
-        .map(|(marker_idx, _)| marker_idx)
-}
+use pointer::Preview;
+use surface::Surface;
 
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // Audio Editor の面はパレットのクローム面 (panel)。 この上に載る文字は
@@ -205,10 +70,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // が縮んだ等で view が clip 外に飛び出すケース)。
     // 軸 (content-local) と clamp の規則は `AppData::audio_editor_view` が持つ。
     let (view_start_beat, view_len_beats) = app.audio_editor_view(clip);
-    // ホイールのスクロール / ズームが動ける範囲 (端で no-op の Edit を積まないため)。
-    let total_beats = clip.length_beats.max(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS);
-    let min_view_start = clip.content_offset_beats;
-    let max_view_start = min_view_start + (total_beats - view_len_beats).max(0.0);
 
     // ----- Ruler (MIDI エディタ同様、 song 全体の絶対 bar 番号を表示) -
     // viewport は view_start_beat .. view_start_beat + view_len_beats を
@@ -248,774 +109,58 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
 
     // 波形の無い所 (無音・event の隙間) も編集面だと分かるように、地とグリッドを敷く。
     let grid_style = crate::widgets::arrangement::ArrangementStyle::from_theme(&app.theme);
-    // event の移動 / トリムは吸着しないので、スナップの細分線は出さない (線に合うと読めてしまう)。
-    let snap = SnapConfig { enabled: false, ..crate::view::snap::arrange_snap_config(app) };
+    let snap = crate::view::snap::arrange_snap_config(app);
     clip_ruler::draw_grid(app, ui, "audio_editor", wf_area, ruler_view, snap, &grid_style);
 
-    // ----- Multi-event 対応 (Phase 2 PR-D 段階 1) ---------------------
-    // events.iter().enumerate() で各 event ごとに rect を分割描画。
-    // event の rect = wf_area を `(event_start / clip.length_beats)` 〜
-    // `((event_start + event_length) / clip.length_beats)` で割り当てる。
-    // 選択中 event (= `audio_editor_selected_event`、 None なら 0 を
-    // default) は border highlight。 Click 検出 / drag は段階 2 以降。
     if audio.events.is_empty() {
-        ui.label_at(
-            "audio_editor_no_event",
-            "音声が入っていません",
-            wf_area.x + 4.0,
-            wf_area.y + 8.0,
-            11.0,
-            p.text,
-        );
-        return;
+        ui.label_at("audio_editor_no_event", "音声が入っていません", wf_area.x + 4.0, wf_area.y + 8.0, 11.0, p.text);
     }
-    let selected_set: std::collections::HashSet<usize> =
-        app.selected_audio_event_indices().iter().copied().collect();
-    let anchor_idx = app.audio_editor_anchor_event();
-    // 矩形選択 (lasso) の hit-test 用に、 描画した event の rect を収集する。
-    let mut event_rects: Vec<(usize, Rect)> = Vec::new();
-    // view ベース px → beats 換算係数。 view_len_beats は zoom 中に変動
-    // するので毎フレーム再計算。 wf_area.w (px) は view_len_beats (beats)
-    // 分の幅を表示している。 1 px = beats_per_px。
-    let beats_per_px = (view_len_beats / wf_area.w as f64).max(1e-9);
-    // `target` は冒頭 (clip 解決時) に bind 済み。 `app` は &AppData で
-    // 不変なので `audio_editor_clip` は変化せず、 再 resolve は不要。
-    let clip_id = clip.id;
     let zoom_view = clip_ruler::ZoomView {
         start: view_start_beat,
         len: view_len_beats,
-        origin: min_view_start,
-        total: total_beats,
+        origin: clip.content_offset_beats,
+        total: clip.length_beats.max(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS),
         min_len: app.clip_editor_min_view_len(wf_area.w),
     };
+    let s = Surface { app, target, clip, audio, area: wf_area, start: view_start_beat, len: view_len_beats, snap };
+    wheel(ui, &s, zoom_view);
 
-    // ----- Wheel scroll / zoom (Bitwig 流) -------------------------------
-    // 素 wheel = 水平 scroll、 Ctrl+wheel = anchor 保持 zoom、
-    // Shift+wheel = 高速 scroll (3x)、 Alt+wheel は scope 外 (no-op)。
-    // drag 中 (`take_drag_in_rect` で active session) はこの handler
-    // より後で event walk が走るため、 drag は通常通り進む。 ただし
-    // wheel と drag が同 frame に来るケースは pointer.scroll_delta を
-    // 消費して drag 計算には影響しない (gui_01 が分離管理)。
-    {
-        let pointer = ui.pointer();
-        if let Some((px, py)) = pointer.pos
-            && wf_area.contains(px, py)
-            && wf_area.w > 0.0
-        {
-            let (sx, sy) = pointer.scroll_delta;
-            if sy.abs() > 0.001 || sx.abs() > 0.001 {
-                let m = pointer.modifiers;
-                if m.ctrl {
-                    // Ctrl+wheel: 水平 zoom。 マウス位置の beat を anchor として保持。
-                    let anchor_frac = ((px - wf_area.x) / wf_area.w).clamp(0.0, 1.0) as f64;
-                    let (new_start, new_len) = zoom_view.wheel(sy, anchor_frac);
-                    if (new_len - view_len_beats).abs() > 1e-6 {
-                        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                            app.handle_event(AppEvent::SetAudioEditorZoom {
-                                view_start_beat: new_start,
-                                view_len_beats: new_len,
-                            });
-                        }));
-                    }
-                } else if m.alt {
-                    // B13 (r.md #8): Alt+wheel = 波形の縦 gain zoom (振幅表示の拡大率)。
-                    // 描画スケールのみで model / 音声には非影響。 0.25..16x に clamp。
-                    let factor = (((sx + sy) as f64) * 0.01).exp() as f32;
-                    if (factor - 1.0).abs() > 1e-6 {
-                        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                            app.cur.view.look.audio_editor_vertical_gain =
-                                (app.cur.view.look.audio_editor_vertical_gain * factor).clamp(0.25, 16.0);
-                        }));
-                    }
-                } else {
-                    // 素 wheel / Shift+wheel: 水平 scroll。 piano_roll と
-                    // 同じ符号 (wheel up = view_start 減少 = timeline 左へ)。
-                    let speed = if m.shift { 3.0 } else { 1.0 };
-                    let dx_beats = -((sx + sy) as f64) * beats_per_px * speed;
-                    let new_start =
-                        (view_start_beat + dx_beats).clamp(min_view_start, max_view_start);
-                    if !same_beat(new_start, view_start_beat) {
-                        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                            app.handle_event(AppEvent::SetAudioEditorScroll(new_start));
-                        }));
-                    }
-                }
-            }
-        }
+    let preview = pointer::handle(ui, &s);
+    let range = match preview {
+        Some(Preview::Range(span)) => Some(span).filter(|(lo, hi)| hi > lo),
+        _ => app.audio_range().map(|(_, span)| span),
+    };
+    let window = clip.content_window();
+    let tempo = s.tempo();
+    let mut wave_spans = Vec::new();
+    for (idx, event, piece) in s.pieces() {
+        // 見えている分が範囲に丸ごと入る片だけを、選んだ片として光らせる (途中まで掛かった片は、範囲の帯が示す)。
+        let shown = (event.start().max(window.0), event.end().min(window.1));
+        let selected = range.is_some_and(|span| span_within(shown, span));
+        events::draw(ui, &s, (idx, event, piece), selected, grid_style.automation_lane_bg, (&tempo, &mut wave_spans));
     }
-
-    // (r.md #35) Shift+click の範囲選択が使う「event の並び」。 index が時間順なので
-    // 0..len がそのまま順序列 (`range_ordered` の入力)。
-    // r.md #41: 波形描画の span 列 (event ごとに `event_wave_spans` で埋め直す
-    // 使い回しバッファ。 毎フレーム全 event ぶん確保しないため)。
-    let mut wave_spans: Vec<common::audio_render::WaveSpan> = Vec::new();
-    // SongTempo automation 込みで engine と同じ tempo 写像を得る (native rate 再生は
-    // current_bpm に依存する)。 lane が無ければ定数 = 従来と同コスト。
-    let is_cell = app.cur.peph.audio_editor_clip.is_some_and(|key| app.cur.song_doc.song().is_session_clip(key));
-    let tempo_map = if is_cell { app.cell_wave_tempo() } else { app.wave_tempo() };
-    // r.md #70: ドラッグ中の予告はループ内で push せず、 全 event を描き終えてから
-    // 最前面に出す (`PendingGhost` の doc 参照)。
-    let mut pending_ghost: Option<PendingGhost> = None;
-    for (idx, event) in audio.events.iter().enumerate() {
-        // event rect (view 範囲を wf_area 全幅にマップ、 view 外 event は
-        // [0,1] clamp で端に貼り付く)。 zoom 中も view_start_beat /
-        // view_len_beats が更新されているので毎フレーム正しく追従。
-        let evt_norm_start =
-            ((event.event_start_in_clip_beats - view_start_beat) / view_len_beats) as f32;
-        let evt_norm_end = ((event.event_start_in_clip_beats + event.event_length_beats
-            - view_start_beat)
-            / view_len_beats) as f32;
-        let evt_x_start_clamped = evt_norm_start.clamp(0.0, 1.0);
-        let evt_x_end_clamped = evt_norm_end.clamp(0.0, 1.0);
-        if evt_x_end_clamped <= evt_x_start_clamped {
-            // 完全に view 外 → skip (描画 / hit-test 不要、 cache 効率化)。
-            continue;
-        }
-        let event_rect = Rect {
-            x: wf_area.x + evt_x_start_clamped * wf_area.w,
-            y: wf_area.y,
-            w: ((evt_x_end_clamped - evt_x_start_clamped) * wf_area.w).max(2.0),
-            h: wf_area.h,
-        };
-        let is_selected = selected_set.contains(&idx);
-        // 画面の端で切れている側には枠の線を引かない (そこで片が終わっているように見える)。
-        let cut = (evt_norm_start < 0.0, evt_norm_end > 1.0);
-        let Some(buffer) = app.cur.media.audio_source_cache.get(event.source_id) else {
-            // 波形を出せない片。空白のままだと「無音」と見分けが付かない。
-            push_event_frame(ui, event_rect, cut, is_selected, wf_area);
-            let text = if app.audio_decode_pending() { "音声を読み込み中..." } else { "音声ファイルを読めません (ファイルの場所を確認してください)" };
-            let r = Rect { x: event_rect.x + 8.0, y: event_rect.y + 8.0, w: event_rect.w - 16.0, h: 12.0 * 1.2 };
-            if r.w > 0.0 {
-                ui.label_at_clipped(("audio_editor_unavailable", idx), text, r, 12.0, p.text_dim);
-            }
-            continue;
-        };
-        event_rects.push((idx, event_rect));
-
-        // SampleSlices::Planar 用の borrowed-plane。 common な mono/stereo は
-        // スタック配列で event ループ内の毎フレーム heap 確保を消し、 稀な
-        // >2ch source のときだけ Vec にフォールバックして全 plane を描く
-        // (= channel を黙って捨てない)。
-        let mut planes_buf: [&[f32]; MAX_WAVEFORM_CHANNELS] = [&[]; MAX_WAVEFORM_CHANNELS];
-        let planes_fallback: Vec<&[f32]>;
-        let planes_borrowed: &[&[f32]] = if buffer.samples.len() <= MAX_WAVEFORM_CHANNELS {
-            for (i, plane) in buffer.samples.iter().enumerate() {
-                planes_buf[i] = plane.as_slice();
-            }
-            &planes_buf[..buffer.samples.len()]
-        } else {
-            planes_fallback = buffer.samples.iter().map(Vec::as_slice).collect();
-            &planes_fallback
-        };
-        // r.md #48: 波形インクは **テーマではなく「何の上に描くか」** で決まる。
-        // Audio Editor は clip 色を敷かず編集面の地に描くので、 その色を
-        // `waveform_for` に渡して明暗を選ばせる (旧実装は暗背景用の色を無条件に
-        // 選んでいたので、 ライトテーマでは波形が背景に溶けて消えていた)。
-        let wf_bg = grid_style.automation_lane_bg;
-        let fg = if is_selected {
-            p.waveform_for(wf_bg, WaveformInk::Selected).with_alpha(0.95)
-        } else {
-            p.waveform_for(wf_bg, WaveformInk::Normal).with_alpha(0.85)
-        };
-        let style = WaveformStyle {
-            fg,
-            fg_clipped: p.waveform_for(wf_bg, WaveformInk::Peak),
-            // r.md #41: 中央線は波形区間ごとではなく event 全幅に 1 度描く (下記)。
-            // 区間ごとに任せると Slice の gap (= 音が鳴らない隙間) だけ中央線が
-            // 途切れ、「描画が抜けている」 ように見えてしまう。
-            baseline: None,
-            channel_layout: ChannelLayout::Stack,
-            render_mode: WaveformRenderMode::Auto,
-            line_width_px: 1.0,
-        };
-
-        // 中央線 (無音の直線) を event 可視範囲の全幅に channel ごと 1 本。 Slice の
-        // gap / ピッチで鳴り終わったあとの余りも「無音がそこにある」 と読める。
-        {
-            let n_ch = planes_borrowed.len().max(1);
-            #[allow(clippy::cast_precision_loss)]
-            let ch_h = event_rect.h / n_ch as f32;
-            let base_color = p.grid_line.with_alpha(0.15);
-            let baselines: Vec<LineSegment> = (0..n_ch)
-                .map(|i| {
-                    #[allow(clippy::cast_precision_loss)]
-                    let y = event_rect.y + ch_h * (i as f32 + 0.5);
-                    LineSegment {
-                        a: [event_rect.x, y],
-                        b: [event_rect.x + event_rect.w, y],
-                        color: base_color,
-                    }
-                })
-                .collect();
-            ui.push_lines(LineBatch {
-                segments: Arc::from(baselines),
-                line_width_px: 1.0,
-                clip_rect: Some(wf_area),
-            });
-        }
-
-        // ----- 波形 (r.md #41: 全 mode 共通の span 列 1 経路) -----
-        // engine と同じ時間写像 (`event_wave_spans`) が返す「鳴る拍区間 → source 範囲」
-        // をそのまま区間として描く。 Slice のスライス配置 / gap、 Stretch の warp 区分
-        // 線形、 逆再生、 ピッチで早く鳴り終わる Raw / Repitch を **すべて同じ経路** で
-        // 表す (旧実装は `markers.len() >= 2` で分岐しており、 再生が marker を無視する
-        // Raw / Repitch / Slice でも warp 形状を描いてしまっていた)。 LOD ピラミッドは
-        // 素材のバッファに 1 つ (`AudioSourceBuffer::lod`) で、 区間を増やしても複製されない。
-        // `event_rect` は hit-test / 選択枠の slot なので縮めない。
-        common::audio_render::event_wave_spans(
-            event,
-            buffer.sample_rate,
-            &tempo_map,
-            clip.content_to_song_beat(event.event_start_in_clip_beats),
-            clip.raw_anchor(event),
-            &mut wave_spans,
-        );
-        let view_end_beat = view_start_beat + view_len_beats;
-        // f64 のまま画面へ切り詰める (高倍率で端が画面から遠いと、f32 の Rect に入れた時点で丸まり
-        // 波形が横にずれる)。
-        let span_x = |clip_beat: f64| f64::from(wf_area.x) + (clip_beat - view_start_beat) / beats_per_px;
-        let mut segs: Vec<WaveformSegment> = Vec::with_capacity(wave_spans.len());
-        for sp in &wave_spans {
-            let b0 = event.event_start_in_clip_beats + sp.start_beat;
-            let b1 = event.event_start_in_clip_beats + sp.end_beat;
-            // view 外の区間は捨てる (可視部分の切り詰めは widget 側のカリングが行う)。
-            if b1 <= view_start_beat || b0 >= view_end_beat {
-                continue;
-            }
-            let (x0, x1) = (span_x(b0), span_x(b1));
-            let view = WaveformView {
-                start_sample: sp.source_start,
-                len_samples: sp.source_end.saturating_sub(sp.source_start).max(1),
-                vertical_gain: app.cur.view.look.audio_editor_vertical_gain,
-                reversed: sp.reversed,
-            };
-            segs.extend(WaveformSegment::from_span(x0, x1.max(x0 + 1.0), wf_area.y, wf_area.h, view, wf_area));
-        }
-        if !segs.is_empty() {
-            let source = WaveformSource {
-                samples: SampleSlices::Planar(planes_borrowed),
-                valid_len: buffer.frames as usize,
-                generation: buffer.generation(),
-                sample_rate: buffer.sample_rate,
-            };
-            // scissor = wf_area。 zoom 中に画面外へ大きくはみ出す区間の pixel ループを
-            // widget 側カリングで有界化する (旧手書きクリップ計算の置き換え)。
-            ui.with_clip_rect(wf_area, |ui| {
-                let _ = ui.waveform_segments_with_lod(
-                    ("audio_editor_wf", clip.id, idx),
-                    &buffer.lod,
-                    source,
-                    &segs,
-                    style,
-                );
-            });
-        }
-
-        push_event_frame(ui, event_rect, cut, is_selected, wf_area);
-
-        // ----- r.md #41: slice 境界 (transient) マーカー -----
-        // Slice mode は onset ごとに音が切り替わるので、 「どこで切れているか」 を
-        // Ableton の Beats モード同様に縦線で示す。 warp marker (`loop_band` の空色・
-        // 3px/1.5px) とは色 (`daw.slice_divider` の amber) と太さ (2.5px/1.0px) で区別する。
-        // 可変背景 (波形) 上でも読めるよう極性固定の暗い `scrim` を backing に敷いて
-        // 2 層で描く (`feedback_ui_indicator_contrast_on_variable_bg`)。
-        if matches!(event.stretch_mode, common::model::StretchMode::Slice) && wave_spans.len() > 1 {
-            // event 左端と一致する先頭スライスの頭は event 境界そのものなので出さない。
-            // tempo 曲線で分割された継続 span (`head == false`) は音の切れ目ではない。
-            // 密なスライス (長尺素材の onset は数百〜数千本) は縦線だけで領域が埋まり
-            // 波形が読めなくなるので、 アレンジビューと同じ最小間隔で間引く。
-            #[allow(clippy::cast_possible_truncation)]
-            let span_x = |clip_beat: f64| span_x(clip_beat) as f32;
-            let event_x0 = span_x(event.event_start_in_clip_beats);
-            let slice_xs = crate::widgets::thin_slice_dividers(
-                wave_spans
-                    .iter()
-                    .filter(|sp| sp.head)
-                    .map(|sp| span_x(event.event_start_in_clip_beats + sp.start_beat))
-                    .filter(|x| (*x - event_x0).abs() > 0.5)
-                    .filter(|x| *x >= wf_area.x - 0.5 && *x <= wf_area.x + wf_area.w + 0.5),
-            );
-            if !slice_xs.is_empty() {
-                let mut backing: Vec<LineSegment> = Vec::with_capacity(slice_xs.len());
-                let mut bright: Vec<LineSegment> = Vec::with_capacity(slice_xs.len());
-                for &x in &slice_xs {
-                    backing.push(LineSegment {
-                        a: [x, event_rect.y],
-                        b: [x, event_rect.y + event_rect.h],
-                        color: p.scrim,
-                    });
-                    bright.push(LineSegment {
-                        a: [x, event_rect.y],
-                        b: [x, event_rect.y + event_rect.h],
-                        color: app.theme.daw.slice_divider.with_alpha(0.85),
-                    });
-                }
-                ui.push_lines(LineBatch {
-                    segments: Arc::from(backing),
-                    line_width_px: 2.5,
-                    clip_rect: Some(wf_area),
-                });
-                ui.push_lines(LineBatch {
-                    segments: Arc::from(bright),
-                    line_width_px: 1.0,
-                    clip_rect: Some(wf_area),
-                });
-            }
-        }
-
-        // ----- B12-manual: warp marker 描画 + 手動編集 -----
-        // 各 marker を locked_beat の x に縦線で描く。 可変な波形/背景上でも
-        // 視認できるよう極性固定の `scrim` を backing (太) に敷き、 その上に
-        // `loop_band` の空色 (細) を重ねる 2 層
-        // (`feedback_ui_indicator_contrast_on_variable_bg`)。 x は draw と
-        // 下記 hit-test で共有 (DRY)。
-        let marker_xs: Vec<(usize, f32)> = event
-            .beat_markers
-            .iter()
-            .enumerate()
-            .map(|(mi, m)| {
-                // marker の拍は take の頭から (分割の片では見えている頭より手前が 0)。
-                let clip_beat = event.take_start_in_clip_beats() + m.locked_beat;
-                let x = wf_area.x + ((clip_beat - view_start_beat) / beats_per_px) as f32;
-                (mi, x)
-            })
-            .filter(|&(_, x)| x >= wf_area.x - 0.5 && x <= wf_area.x + wf_area.w + 0.5)
-            .collect();
-        if !marker_xs.is_empty() {
-            let mut backing: Vec<LineSegment> = Vec::with_capacity(marker_xs.len());
-            let mut bright: Vec<LineSegment> = Vec::with_capacity(marker_xs.len());
-            for &(_, x) in &marker_xs {
-                backing.push(LineSegment {
-                    a: [x, event_rect.y],
-                    b: [x, event_rect.y + event_rect.h],
-                    color: p.scrim,
-                });
-                bright.push(LineSegment {
-                    a: [x, event_rect.y],
-                    b: [x, event_rect.y + event_rect.h],
-                    color: p.loop_band.with_alpha(0.92),
-                });
-            }
-            ui.push_lines(LineBatch {
-                segments: Arc::from(backing),
-                line_width_px: 3.0,
-                clip_rect: Some(wf_area),
-            });
-            ui.push_lines(LineBatch {
-                segments: Arc::from(bright),
-                line_width_px: 1.5,
-                clip_rect: Some(wf_area),
-            });
-        }
-
-        // ----- Hit-test (PR-D 段階 3 / gui_01 #026) -----
-        // event_rect を [left grip, center, right grip] に分割。 left/right
-        // grip は trim drag、 center は move drag。 grip 幅は 6 px、 event
-        // が 18 px 未満なら grip を出さず center のみ。 event の端が view
-        // 外にクリップされている場合 (= zoom 中に event が画面端を超えた)
-        // は対応 grip を無効化 (= grip rect が view 端にあって誤った beat
-        // を返すのを防ぐ)。
-        const GRIP_W: f32 = 6.0;
-        let usable_w = event_rect.w.max(0.0);
-        let left_edge_in_view = evt_norm_start >= 0.0;
-        let right_edge_in_view = evt_norm_end <= 1.0;
-        let (lw, rw) = if usable_w >= GRIP_W * 3.0 {
-            (
-                if left_edge_in_view { GRIP_W } else { 0.0 },
-                if right_edge_in_view { GRIP_W } else { 0.0 },
-            )
-        } else {
-            (0.0, 0.0)
-        };
-        let left_grip = Rect {
-            x: event_rect.x,
-            y: event_rect.y,
-            w: lw,
-            h: event_rect.h,
-        };
-        let right_grip = Rect {
-            x: event_rect.x + event_rect.w - rw,
-            y: event_rect.y,
-            w: rw,
-            h: event_rect.h,
-        };
-        let center_band = Rect {
-            x: event_rect.x + lw,
-            y: event_rect.y,
-            w: (event_rect.w - lw - rw).max(0.0),
-            h: event_rect.h,
-        };
-
-        // 左端 trim
-        if lw > 0.0
-            && let Some(drag) =
-                ui.take_drag_in_rect(("audio_editor_trim_l", clip_id, idx), left_grip)
-        {
-            let dx = drag.delta.0;
-            let kind = drag.kind;
-            if kind == DragKind::Started {
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SelectAudioEditorEvent(Some(idx)));
-                }));
-            } else if kind == DragKind::Continuing {
-                pending_ghost =
-                    Some(PendingGhost::Trim { event_rect, dx, is_left: true });
-            } else if kind == DragKind::Released && dx.abs() >= 1.0 {
-                // 0px release (= grip を click しただけ) は no-op trim を commit
-                // しない (undo 汚染 + 再同期を避ける。 実 drag は 1px から反映)。
-                let dbeats = (dx as f64) * beats_per_px;
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SetAudioEventTrim {
-                        clip: target,
-                        event_idx: idx,
-                        side: AudioEventTrimSide::Left,
-                        delta_beats: dbeats,
-                    });
-                }));
-            }
-        }
-
-        // 右端 trim
-        if rw > 0.0
-            && let Some(drag) =
-                ui.take_drag_in_rect(("audio_editor_trim_r", clip_id, idx), right_grip)
-        {
-            let dx = drag.delta.0;
-            let kind = drag.kind;
-            if kind == DragKind::Started {
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SelectAudioEditorEvent(Some(idx)));
-                }));
-            } else if kind == DragKind::Continuing {
-                pending_ghost =
-                    Some(PendingGhost::Trim { event_rect, dx, is_left: false });
-            } else if kind == DragKind::Released && dx.abs() >= 1.0 {
-                // 0px release (= grip を click しただけ) は no-op trim を commit
-                // しない (undo 汚染 + 再同期を避ける。 実 drag は 1px から反映)。
-                let dbeats = (dx as f64) * beats_per_px;
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SetAudioEventTrim {
-                        clip: target,
-                        event_idx: idx,
-                        side: AudioEventTrimSide::Right,
-                        delta_beats: dbeats,
-                    });
-                }));
-            }
-        }
-
-        // warp marker drag (移動) / Alt+click (削除)。 center_band より先に
-        // 登録し、 narrow hit rect で press を先取りする (= marker 上の press は
-        // marker が、 それ以外は center が取る)。 trim grip より後なので端
-        // marker は trim に譲る。 release は 1 回だけなので各ジェスチャ = 1 undo。
-        // 当たり帯 (±5 px) は隣の marker と重なるので、 press フレームは近い 1 本だけが名乗る
-        // (`pressed_warp_marker`)。 session 中のフレームは帯を見ないので全 marker を回す。
-        let press_marker = pressed_warp_marker(ui.pointer(), &marker_xs);
-        for &(marker_idx, mx) in &marker_xs {
-            if ui.pointer().primary_just_pressed && press_marker != Some(marker_idx) {
-                continue;
-            }
-            let hit = Rect { x: mx - WARP_MARKER_HIT_HALF_W, y: event_rect.y, w: WARP_MARKER_HIT_HALF_W * 2.0, h: event_rect.h };
-            let Some(drag) = ui.take_drag_in_rect(
-                ("audio_editor_warp_marker", clip_id, idx, marker_idx),
-                hit,
-            ) else {
-                continue;
-            };
-            if drag.start_modifiers.alt {
-                // Alt+click = この marker を削除。
-                if drag.kind == DragKind::Started {
-                    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        app.handle_event(AppEvent::DeleteWarpMarker {
-                            event_idx: idx,
-                            marker_idx,
-                        });
-                    }));
-                }
-            } else if drag.kind == DragKind::Continuing {
-                // ghost: 現在ポインタ位置に縦線。
-                pending_ghost =
-                    Some(PendingGhost::WarpMarker { event_rect, x: drag.current.0 });
-            } else if drag.kind == DragKind::Released {
-                // release x → take-local beat (見えている窓の中へ収める)。
-                let clip_beat =
-                    view_start_beat + (drag.current.0 - wf_area.x) as f64 * beats_per_px;
-                let new_local = (clip_beat - event.take_start_in_clip_beats())
-                    .clamp(event.take_head_beats, event.take_head_beats + event.event_length_beats);
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::MoveWarpMarker {
-                        event_idx: idx,
-                        marker_idx,
-                        new_locked_beat: new_local,
-                    });
-                }));
-            }
-        }
-
-        // 中央 drag。 plain = 移動 (start = 単一選択、 continuing = ghost、
-        // released = SetAudioEventStart commit)。 Shift = 選択トグル
-        // (move せず、 Started で 1 度だけ集合に add/remove)。 Alt = ここに
-        // warp marker 追加 (marker 以外の波形上 Alt+click)。
-        if center_band.w > 0.0
-            && let Some(drag) =
-                ui.take_drag_in_rect(("audio_editor_move", clip_id, idx), center_band)
-        {
-            let dx = drag.delta.0;
-            let kind = drag.kind;
-            if drag.start_modifiers.alt {
-                // Alt+click on waveform (marker 以外) = press 位置に warp marker
-                // 追加。 source frame は **描いた波形と同じ写像** (`source_frame_at_beat`
-                // = `event_wave_spans` の逆) で取る → 見えている波形の位置に pin される
-                // (r.md #41。 旧実装は `local / event_length × 窓` の uniform 近似
-                // 直書きで、 Slice / ピッチ変更したクリップでは別の source を指していた)。
-                // span の外 (無音の隙間) を掴んだときだけ uniform 近似に degrade。
-                if kind == DragKind::Started {
-                    let clip_beat =
-                        view_start_beat + (drag.anchor.0 - wf_area.x) as f64 * beats_per_px;
-                    let local = (clip_beat - event.event_start_in_clip_beats)
-                        .clamp(0.0, event.event_length_beats);
-                    let window = event
-                        .source_end_frames
-                        .saturating_sub(event.source_start_frames)
-                        as f64;
-                    let src = common::audio_render::source_frame_at_beat(&wave_spans, local)
-                        .unwrap_or_else(|| {
-                            event.source_start_frames as f64
-                                + ((event.take_head_beats + local) / event.take_length_beats().max(1e-9)) * window
-                        });
-                    // span の source 範囲は「実際に鳴る」 (= 逆再生なら反転後) 座標だが、
-                    // warp marker は engine が **反転前** の座標で解釈し、
-                    // `source_frame_lerp` が改めて反転する。 逆再生 event では
-                    // forward ドメインに戻してから保存しないと鏡像の位置に pin される。
-                    let src = if event.reversed {
-                        let base = event.source_start_frames as f64;
-                        base + (window - 1.0 - (src - base)).max(0.0)
-                    } else {
-                        src
-                    };
-                    // marker の拍は take の頭から (見えている先頭 = `take_head_beats`)。
-                    let (source_frame, locked_beat) = (src.max(0.0) as u64, event.take_head_beats + local);
-                    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        app.handle_event(AppEvent::AddWarpMarker {
-                            event_idx: idx,
-                            source_frame,
-                            locked_beat,
-                        });
-                    }));
-                }
-            } else if drag.start_modifiers.shift || drag.start_modifiers.ctrl {
-                if kind == DragKind::Started {
-                    // Ctrl = 外接まで広げる / Shift = 起点からそこまで (`docs/plan_range_selection.md` §3.1)。
-                    let (shift, end) = (drag.start_modifiers.shift, RangeEnd::AudioEvent { clip: target, event: event.id });
-                    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        if shift {
-                            return app.handle_event(AppEvent::SelectRangeTo(end));
-                        }
-                        let mut next = app.selected_audio_event_indices();
-                        if !next.contains(&idx) {
-                            next.push(idx);
-                        }
-                        app.handle_event(AppEvent::SetAudioEditorEventSelection(next));
-                        app.anchor_audio_event(idx);
-                    }));
-                }
-            } else if kind == DragKind::Started {
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SelectAudioEditorEvent(Some(idx)));
-                }));
-            } else if kind == DragKind::Continuing && dx.abs() > 1.0 {
-                pending_ghost = Some(PendingGhost::Move { event_rect, dx });
-            } else if kind == DragKind::Released && dx.abs() >= 4.0 {
-                // 4px 未満は click (選択のみ) に格下げ — delta≈0 の
-                // SetAudioEventStart を commit すると選択クリックのたびに
-                // undo snapshot + redo 破棄 + 不要な plugin-host 再同期が走る
-                // (ui/CLAUDE.md の Move 4px jitter 閾値ガイド、 review)。
-                let dbeats = (dx as f64) * beats_per_px;
-                let new_start = event.event_start_in_clip_beats + dbeats;
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SetAudioEventStart {
-                        clip: target,
-                        event_idx: idx,
-                        new_start_beats: new_start,
-                    });
-                }));
-            }
-        }
-
-        // 単発 click による選択は中央 drag / 端 grip の `DragKind::Started`
-        // が担う (press frame に consume_pointer_click 済 + event_rect 全域を
-        // center+grip でカバー)。 別途の take_primary_press_in_rect は不要。
-
-        // 右クリック context menu。
-        let evt_end_beats = event.event_start_in_clip_beats + event.event_length_beats;
-        ui.context_menu_for(
-            event_rect,
-            &["複製", "削除", "ファイルから追加..."],
-            move |menu_idx, ui| {
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| match menu_idx {
-                    0 => {
-                        app.handle_event(AppEvent::SelectAudioEditorEvent(Some(idx)));
-                        app.handle_event(AppEvent::DuplicateAudioEditorEvent);
-                    }
-                    1 => {
-                        // 右クリックした event を選択に collapse してから
-                        // 選択集合 delete (Delete キーと同じ DeleteAudioEditorSelection
-                        // 経路に統一)。 Duplicate と同じ select-then-act パターン。
-                        app.handle_event(AppEvent::SelectAudioEditorEvent(Some(idx)));
-                        app.handle_event(AppEvent::DeleteAudioEditorSelection);
-                    }
-                    2 => {
-                        app.action_open_audio_event_dialog(target, evt_end_beats);
-                    }
-                    _ => {}
-                }));
-            },
-        );
+    // 重なった片に隠れないよう、範囲と予告は全部の片の後に描く。
+    if let Some(span) = range {
+        draw_range(ui, &s, span, (grid_style.time_range_fill, grid_style.time_range_edge));
     }
-
-    // r.md #70: ここが drag パス。 全 event を描き終えたあとに ghost を出すので、
-    // 右隣の event に重なっても隠れない。
-    if let Some(g) = pending_ghost {
-        g.emit(ui, wf_area);
+    if let Some(preview) = &preview {
+        draw_preview(ui, &s, preview);
     }
+    pointer::context_menu(ui, &s);
 
-    // ----- 矩形選択 (lasso) -----------------------------------------
-    // 空き領域からの primary drag で複数 event をまとめて選択。 event の
-    // grip/center が press を consume_pointer_click 済なので、 event 上から
-    // 始まる drag はここに来ない (= 空き領域専用)。 Shift で既存選択に
-    // 加算、 plain は置換 (空 drag / 空クリック = 全解除)。 cyan overlay は
-    // take_drag_rect_in_rect が自動描画。
-    if let Some(dr) = ui.take_drag_rect_in_rect(
-        WidgetId::ROOT.child((b"audio_editor_lasso", clip_id)),
-        wf_area,
-    ) && dr.finished
-    {
-        let r = dr.rect();
-        // r.md #35: 投げ縄の修飾も他面と揃える — 無修飾 = REPLACE / Shift = UNION / Ctrl = XOR
-        // (旧実装は Ctrl を見ておらず REPLACE に落ちていた)。
-        let (union, xor) = (dr.modifiers.shift, dr.modifiers.ctrl);
-        let hit: Vec<usize> = event_rects
-            .iter()
-            .filter(|(_, er)| rects_intersect(r, *er))
-            .map(|(i, _)| *i)
-            .collect();
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            let prev = app.selected_audio_event_indices();
-            let next: Vec<usize> = if union {
-                let mut out = prev.clone();
-                for i in &hit {
-                    if !out.contains(i) {
-                        out.push(*i);
-                    }
-                }
-                out
-            } else if xor {
-                let mut out: Vec<usize> =
-                    prev.iter().copied().filter(|i| !hit.contains(i)).collect();
-                for i in &hit {
-                    if !prev.contains(i) {
-                        out.push(*i);
-                    }
-                }
-                out
-            } else {
-                hit
-            };
-            if next != prev {
-                app.handle_event(AppEvent::SetAudioEditorEventSelection(next));
-            }
-        }));
-    }
-
-    // 空白領域 (= waveform area で event 上にない場所) への file drop
-    // で、 drop 位置を `position_in_clip_beats` に変換して
-    // AddAudioEventFromFile を発火。 1 path のみ採用 (= multi-drop は
-    // 先頭ファイルのみ; 残りは無視、 status_message に noted せず
-    // 静かにスキップ)。
+    // ファイルのドロップは、落とした所に足す (先頭の 1 本だけ)。
     if let Some(drop) = ui.take_file_drop_in_rect(wf_area)
         && let Some(path) = drop.paths.into_iter().next()
     {
-        // drop x 位置を view 内 ratio → clip-local beat に換算。
-        let pos_beats = view_start_beat
-            + ((drop.position.0 - wf_area.x).max(0.0) as f64) * beats_per_px;
+        let position_in_clip_beats = s.beat_at(drop.position.0.max(wf_area.x));
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::AddAudioEventFromFile {
-                clip: target,
-                path,
-                position_in_clip_beats: pos_beats,
-            });
+            app.handle_event(AppEvent::AddAudioEventFromFile { clip: target, path, position_in_clip_beats });
         }));
     }
 
-    // ----- Mouse hover → clip 内 beat (E キー split / 将来の波形操作用) -----
-    // wf_area 内のマウス位置を **content-local** 拍 (event の `event_start_in_clip_beats` と
-    // 同じ軸、r.md #44) に変換し、クリップの窓 `[content_offset, +length)` に収める。
-    // E キー (`AppData::split_clips`) は audio editor 開いてる時
-    // 既存の arrangement_hover ではなく **この値** を優先採用する
-    // (= エディタの段にマウスがある時点で arrangement hover は更新
-    // されないため、 そのままだと「マウスを arrangement に置いて」 status
-    // で no-op に陥る)。 マウスが waveform 外なら None で push し、
-    // E キーは fallback (playhead / selection) に流れる。
-    let hover_in_clip: Option<f64> = ui.pointer().pos.and_then(|(px, py)| {
-        if !wf_area.contains(px, py) {
-            return None;
-        }
-        let in_clip = view_start_beat
-            + ((px - wf_area.x).max(0.0) as f64) * beats_per_px;
-        // 窓は content 原点から `content_offset` ずれている (左端 trim / 分割した後ろの片)。
-        // `[0, length)` に収めると、ポインタの下ではなく窓の頭で切っていた。
-        let (w0, w1) = clip.content_window();
-        Some(in_clip.clamp(w0, w1))
-    });
-    if app.cur.peph.audio_editor_hover_beat_in_clip != hover_in_clip {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.cur.peph.audio_editor_hover_beat_in_clip = hover_in_clip;
-        }));
-    }
-    // r.md #132: `Shift+E` のグリッド単位 (Adaptive はズームで変わる) を handler が求めるための写し。
-    #[allow(clippy::cast_possible_truncation)]
-    let zoom_x = (1.0 / beats_per_px) as f32;
-    if app.cur.peph.audio_editor_zoom_x.to_bits() != zoom_x.to_bits() {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.cur.peph.audio_editor_zoom_x = zoom_x;
-        }));
-    }
-
-    // ----- Playhead 線 (Phase 2 PR7) -----
-    // 再生中 / Stop 後 (= playhead_beat is Some) かつ playhead が現
-    // clip の範囲内なら、 wf_area 上に縦線を重ねる。 視覚的に「曲全体の
-    // どこを再生しているか」 が Audio Editor 内でも分かる。 view は
-    // event.event_start_in_clip_beats から event_length_beats まで
-    // (= 1 event = clip 全体) を全幅マッピングしているので、
-    // x = wf_area.x + (in_clip_beats / clip.length_beats) * wf_area.w。
-    // r.md #87: **ランチャーのセルを開いているときはセル内の位相**を出す。
-    // セルは song の playhead とは別の時間軸で回るので、song 拍をそのまま
-    // 写すと編集面の外を指して線が 1 本も出ない (ピアノロールと同じ扱い)。
-    if let Some(ph_beat) = app.editor_playhead_beat(target) {
-        // playhead の content-local 位置。 view 範囲外 (zoom 中で
-        // playhead が画面外) なら描画 skip。
-        let in_clip = clip.song_to_content_beat(ph_beat);
-        let view_end_beat = view_start_beat + view_len_beats;
-        if in_clip >= view_start_beat
-            && in_clip < view_end_beat
-            && view_len_beats > 0.0
-        {
-            let norm = (in_clip - view_start_beat) / view_len_beats;
-            let x = wf_area.x + norm as f32 * wf_area.w;
-            let color = app.theme.daw.playhead.with_alpha(0.9);
-            ui.push_lines(LineBatch {
-                segments: std::sync::Arc::from(vec![LineSegment {
-                    a: [x, wf_area.y],
-                    b: [x, wf_area.y + wf_area.h],
-                    color,
-                }]),
-                line_width_px: 1.5,
-                clip_rect: Some(wf_area),
-            });
-        }
-    }
-
-    draw_source_info(app, ui, audio, anchor_idx, Rect { x: area.x + pad, y: area.y + area.h - 18.0, w: area.w - pad * 2.0, h: 12.0 });
+    publish_hover(ui, &s);
+    draw_playhead(ui, &s);
+    draw_source_info(app, ui, audio, app.audio_editor_anchor_event(), Rect { x: area.x + pad, y: area.y + area.h - 18.0, w: area.w - pad * 2.0, h: 12.0 });
 
     let press = Rect { y: ruler_rect.y, h: wf_area.y + wf_area.h - ruler_rect.y, ..wf_area };
     if let Some((view_start_beat, view_len_beats)) = zoom_view.drag(ui, "audio_editor", press, wf_area) {
@@ -1023,6 +168,119 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             app.handle_event(AppEvent::SetAudioEditorZoom { view_start_beat, view_len_beats });
         }));
     }
+}
+
+/// 素 = 横スクロール (`Shift` で 3 倍) / `Ctrl` = ポインタの拍を保つ横ズーム / `Alt` = 波形の縦の拡大 (音は変えない)。
+fn wheel(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, zoom: clip_ruler::ZoomView) {
+    let pointer = ui.pointer();
+    let Some((px, _)) = pointer.pos.filter(|&(x, y)| s.area.contains(x, y)) else { return };
+    let (sx, sy) = pointer.scroll_delta;
+    if sy.abs() <= 0.001 && sx.abs() <= 0.001 {
+        return;
+    }
+    let m = pointer.modifiers;
+    if m.ctrl {
+        let frac = f64::from(((px - s.area.x) / s.area.w).clamp(0.0, 1.0));
+        let (view_start_beat, view_len_beats) = zoom.wheel(sy, frac);
+        if (view_len_beats - s.len).abs() > 1e-6 {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                app.handle_event(AppEvent::SetAudioEditorZoom { view_start_beat, view_len_beats });
+            }));
+        }
+    } else if m.alt {
+        let factor = ((sx + sy) * 0.01).exp();
+        if (factor - 1.0).abs() > 1e-6 {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                let gain = &mut app.cur.view.look.audio_editor_vertical_gain;
+                *gain = (*gain * factor).clamp(0.25, 16.0);
+            }));
+        }
+    } else {
+        // ピアノロールと同じ符号 (上へ回すと、前の拍へ)。
+        let speed = if m.shift { 3.0 } else { 1.0 };
+        let to = s.start - f64::from(sx + sy) * s.beats_per_px() * speed;
+        let to = to.clamp(zoom.origin, zoom.origin + (zoom.total - zoom.len).max(0.0));
+        if !same_beat(to, s.start) {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::SetAudioEditorScroll(to))));
+        }
+    }
+}
+
+/// 選択範囲の帯 (アレンジの時間範囲と同じ見た目)。
+fn draw_range(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, (lo, hi): (f64, f64), (fill, edge): (Color, Color)) {
+    let (left, right) = (s.area.x, s.area.x + s.area.w);
+    let (x0, x1) = (s.x_of(lo), s.x_of(hi));
+    let (a, b) = (x0.max(left), x1.min(right));
+    if b <= a {
+        return;
+    }
+    let mut rect = |x: f32, w: f32, fill: Color| {
+        ui.push_rect(RectCommand {
+            rect: Rect { x, w, ..s.area },
+            fill,
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
+            radius: [0.0; 4],
+            clip_rect: Some(s.area),
+        });
+    };
+    rect(a, b - a, fill);
+    // 画面の外へ続いている側には、端の線を引かない。
+    if x0 >= left {
+        rect(x0, 1.0, edge);
+    }
+    if x1 <= right + 0.5 {
+        rect(x1 - 1.0, 1.0, edge);
+    }
+}
+
+/// 引いている間の予告。掴んでいる物は選択と同じ warm (波形の寒色と、どちらのテーマでも分かれる)。
+fn draw_preview(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, preview: &Preview) {
+    let warm = ui.palette().selection_warm.with_alpha(0.85);
+    let (top, bottom) = (s.area.y, s.area.y + s.area.h);
+    let vertical = |x: f32, color| LineSegment { a: [x, top], b: [x, bottom], color };
+    let (segments, line_width_px) = match *preview {
+        Preview::Range(_) => return,
+        Preview::Line { beat, marker: true } => (vec![vertical(s.x_of(beat), ui.palette().loop_band.with_alpha(0.6))], 1.5),
+        Preview::Line { beat, marker: false } => (vec![vertical(s.x_of(beat), warm)], 2.0),
+        Preview::Move { span, delta } => {
+            let moving = s.audio.events.iter().map(|e| (e.start(), e.end())).filter(|&e| spans_overlap(e, span));
+            let outline = |(a, b): (f64, f64)| {
+                let (x0, x1) = (s.x_of(a.max(span.0) + delta), s.x_of(b.min(span.1) + delta));
+                let across = |y: f32| LineSegment { a: [x0, y], b: [x1, y], color: warm };
+                [vertical(x0, warm), vertical(x1, warm), across(top), across(bottom)]
+            };
+            (moving.flat_map(outline).collect(), 2.0)
+        }
+    };
+    ui.push_lines(LineBatch { segments: Arc::from(segments), line_width_px, clip_rect: Some(s.area) });
+}
+
+/// `E` / 貼り付けが使うポインタの拍 (中身の拍、クリップの窓まで) と、`Shift+E` のグリッドを決める倍率を写す。
+fn publish_hover(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) {
+    let (lo, hi) = s.clip.content_window();
+    let hover = ui.pointer().pos.filter(|&(x, y)| s.area.contains(x, y)).map(|(x, _)| s.beat_at(x).clamp(lo, hi));
+    if s.app.cur.peph.audio_editor_hover_beat_in_clip != hover {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.peph.audio_editor_hover_beat_in_clip = hover));
+    }
+    let zoom_x = s.zoom_x();
+    if s.app.cur.peph.audio_editor_zoom_x.to_bits() != zoom_x.to_bits() {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.peph.audio_editor_zoom_x = zoom_x));
+    }
+}
+
+/// 再生位置の線。セルを開いているときはセル内の位相 (r.md #87)。
+fn draw_playhead(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) {
+    let Some(at) = s.app.editor_playhead_beat(s.target).map(|beat| s.clip.song_to_content_beat(beat)) else { return };
+    if at < s.start || at >= s.start + s.len {
+        return;
+    }
+    let (x, color) = (s.x_of(at), s.app.theme.daw.playhead.with_alpha(0.9));
+    ui.push_lines(LineBatch {
+        segments: Arc::from(vec![LineSegment { a: [x, s.area.y], b: [x, s.area.y + s.area.h], color }]),
+        line_width_px: 1.5,
+        clip_rect: Some(s.area),
+    });
 }
 
 /// 選択中 (無ければ先頭) の event の音源の情報を下端に出す。
@@ -1050,23 +308,4 @@ fn draw_source_info(
     let pieces = if audio.events.len() > 1 { format!("  ·  このクリップに {} 片", audio.events.len()) } else { String::new() };
     let text = format!("{path}  ·  {secs:.1} 秒  ·  {} Hz  ·  {channels}{pieces}", source.sample_rate);
     ui.label_at_clipped("audio_editor_meta", &text, rect, 10.0, app.theme.core.text_dim);
-}
-
-/// event の枠。選択していなくても薄く出す (隣り合う片の境目と、掴める範囲が分かるように)。
-/// `cut` = 左 / 右が表示範囲の外へ続いているか。その側の線は `clip` の外へ逃がす。
-fn push_event_frame(ui: &mut Ui<'_, AppData>, rect: Rect, cut: (bool, bool), selected: bool, clip: Rect) {
-    const OUT: f32 = 4.0;
-    let p = ui.palette();
-    let (border, border_width) =
-        if selected { (p.selection_warm.with_alpha(0.85), 1.5) } else { (p.text_dim.with_alpha(0.45), 1.0) };
-    let left = if cut.0 { OUT } else { 0.0 };
-    let right = if cut.1 { OUT } else { 0.0 };
-    ui.push_rect(RectCommand {
-        rect: Rect { x: rect.x - left, w: rect.w + left + right, ..rect },
-        fill: Color::TRANSPARENT,
-        border,
-        border_width,
-        radius: [0.0; 4],
-        clip_rect: Some(clip),
-    });
 }

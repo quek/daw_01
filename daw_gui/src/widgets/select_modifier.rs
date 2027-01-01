@@ -17,7 +17,7 @@
 ///
 /// - `row`: 行の順序値。 クリップ = 可視トラック行 index、 ノート = pitch、
 ///   automation clip = 可視 lane 行 index、 1 次元面 (時間のみ) は全要素 0。
-/// - `start` / `end`: 時間範囲 (拍)。 交差判定は「触れていれば入る」 (投げ縄と同じ)。
+/// - `start` / `end`: 時間範囲 (拍)。 交差判定は「重なっていれば入る」。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RangeItem<T> {
     pub key: T,
@@ -91,7 +91,7 @@ impl SelectModifier {
 /// 行は `[min(row), max(row)]` の閉区間、 時間は 2 要素の時間範囲の和
 /// `[min(start), max(end)]` と**重なる**要素。
 ///
-/// 時間の判定は投げ縄 (`view/audio_editor.rs` の `rects_intersect`) と同じ **strict** な重なり
+/// 時間の判定は **strict** な重なり
 /// (`start < t_hi && end > t_lo`)。 端が接するだけ (前の clip の終端 == 範囲の始端) は
 /// 入れない — clip / note は隣接要素が端点を共有するのが普通なので、 閉区間で判定すると
 /// 範囲の外側にある隣の要素まで毎回 1 つ余計に拾ってしまう。

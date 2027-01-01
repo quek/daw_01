@@ -13,6 +13,7 @@ use crate::scale::ScaleChange;
 // (invariant #7: fingerprint handshake の検出網に穴を開けない)。wire に載らない `Song` の
 // ロジックを切り出したファイル (section_ops / load_normalize / source_pools 等) は登録しない
 // (ロジックの変更で fingerprint を動かさない、build.rs 冒頭)。
+mod audio_span;
 mod audio_take;
 mod automation;
 mod beats;

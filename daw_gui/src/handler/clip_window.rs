@@ -39,8 +39,8 @@ impl AppData {
         Some((clip.content_id, shown_indices(events, clip.content_window())))
     }
 
-    /// audio 版 [`Self::clip_shown_targets`]: Audio Editor が `target` を開いて event を選んでいれば選んだ
-    /// event (範囲外の index は捨てる)、そうでなければ窓に見えている片。 どちらも開始拍順。
+    /// audio 版 [`Self::clip_shown_targets`]: Audio Editor が `target` を開いて範囲を選んでいれば、範囲に
+    /// 掛かる event (音の無い所だけを選んでいれば空)、そうでなければ窓に見えている片。 どちらも開始拍順。
     pub(crate) fn audio_edit_targets(&self, target: ClipKey) -> Option<(ContentId, Vec<usize>)> {
         self.audio_edit_targets_of(target, self.cur.song_doc.song().clip_by_key(target)?)
     }
@@ -52,28 +52,12 @@ impl AppData {
         clip: &common::model::Clip,
     ) -> Option<(ContentId, Vec<usize>)> {
         let (content_id, shown) = self.clip_shown_targets_of(clip, ClipContent::audio_events)?;
-        if self.cur.peph.audio_editor_clip != Some(target) {
+        if self.audio_range().is_none_or(|(key, _)| key != target) {
             return Some((content_id, shown));
         }
         let events = self.cur.song_doc.song().clip_contents.get(&content_id)?.audio_events()?;
         let selected = sorted_by_start(events, &self.selected_audio_event_indices());
-        Some((content_id, if selected.is_empty() { shown } else { selected }))
-    }
-
-    /// Audio Editor で選んでいた event を窓の端で切った後、選択を見えている片だけにする (隠れた片しか選んでいなければ、そのまま)。
-    pub(crate) fn narrow_audio_event_selection(&mut self) {
-        let selected = self.selected_audio_event_indices();
-        let clip = self.cur.peph.audio_editor_clip.and_then(|key| self.cur.song_doc.song().clip_by_key(key));
-        let Some(clip) = clip.filter(|_| !selected.is_empty()) else {
-            return;
-        };
-        let Some(events) = self.cur.song_doc.song().clip_contents.get(&clip.content_id).and_then(ClipContent::audio_events) else {
-            return;
-        };
-        let shown = fade_targets(events, &selected, clip.content_window());
-        if shown.len() < selected.len() {
-            self.set_audio_event_selection(&shown);
-        }
+        Some((content_id, selected))
     }
 
     /// `targets` (content `content_id` の event の index) を、窓の中でひと続きの片ごとに `f` で編集する

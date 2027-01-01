@@ -236,20 +236,6 @@ impl Song {
         true
     }
 
-    /// クリップ `key` の `index` 番目の event を、content の拍 `start` へ動かす ([`Clip::leftmost_beat`] まで)。
-    pub fn move_audio_event(&mut self, key: ClipKey, index: usize, start: f64) -> bool {
-        let Some(clip) = self.clip_by_key(key) else { return false };
-        let (content_id, leftmost) = (clip.content_id, clip.leftmost_beat());
-        let Some(ClipContent::Audio(audio)) = self.clip_contents.get_mut(&content_id) else { return false };
-        let Some(event) = audio.events.get_mut(index) else { return false };
-        let from = event.event_start_in_clip_beats;
-        event.event_start_in_clip_beats = start.max(leftmost.min(from));
-        let (id, to, end) = (event.id, event.event_start_in_clip_beats, event.event_start_in_clip_beats + event.event_length_beats);
-        self.shift_raw_heads(content_id, id, to - from);
-        self.extend_clip_to(key, end);
-        true
-    }
-
     /// クリップ `clip` の中身を `factor` 倍に伸縮したもの ([`ClipContent::apply_time_stretch`])。元の速さで読んでいた音は、伸ばす前に
     /// 鳴っていた位置から伸び縮みする。`tempo` = そのクリップの場所のテンポ、`origin` = content の 0 拍が居る拍。
     #[must_use]

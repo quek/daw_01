@@ -8,6 +8,7 @@ use common::model::{
     sanitize_audio_events,
 };
 use daw_gui::app::{AppData, AppEvent, ClipEventRef};
+use daw_gui::event_audio_editor::AudioEditorEvent;
 use daw_gui::event::AudioEventTrimSide;
 use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent, LauncherRow};
 use daw_gui::image_compose::active_image_sources_at;
@@ -242,17 +243,19 @@ fn 負の拍から始まる音も_コピーと編集で動かない() {
         events(app)[0].event_start_in_clip_beats
     };
     let trim = |delta_beats| AppEvent::SetAudioEventTrim { clip: key(1), event_idx: 0, side: AudioEventTrimSide::Left, delta_beats };
-    let place = |new_start_beats| AppEvent::SetAudioEventStart { clip: key(1), event_idx: 0, new_start_beats };
+    let shift = |delta_beats| AppEvent::AudioEditor(AudioEditorEvent::Move { delta_beats, copy: false });
     assert_eq!(start_after(&mut app, trim(0.25)), -0.75);
     assert_eq!(start_after(&mut app, trim(-0.25)), -1.0);
-    assert_eq!(start_after(&mut app, place(-0.75)), -0.75);
-    assert_eq!(start_after(&mut app, place(-3.0)), -1.0, "クリップの左端で止まる");
+    app.cur.peph.audio_editor_clip = Some(key(1));
+    app.handle_event(AppEvent::SelectAudioEditorEvent(Some(0)));
+    assert_eq!(start_after(&mut app, shift(0.25)), -0.75);
+    assert_eq!(start_after(&mut app, shift(-3.0)), -1.0, "クリップの左端で止まる");
 }
 
-/// 分割した片方を Audio Editor で開いて全部選ぶと、窓に隠れたもう片方の片も選ばれる。それでも欄に入れた fade は見えて
-/// いる端に付き、欄はその値を示す。
+/// 分割した片方を Audio Editor で開いて中身の全部に掛かる範囲を選んでも、選ばれるのは見えている片だけ。欄に入れた fade は
+/// 見えている端に付き、欄はその値を示す。
 #[test]
-fn 隠れた片ごと選んで入れた_fade_は欄に出る() {
+fn 隠れた片に掛かる範囲で入れた_fade_は欄に出る() {
     let event = AudioEvent { id: 1, event_length_beats: 4.0, ..AudioEvent::default() };
     let audio = ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 });
     for (start, edge) in [(0.0, FadeEdge::Out), (2.0, FadeEdge::In)] {
@@ -261,7 +264,7 @@ fn 隠れた片ごと選んで入れた_fade_は欄に出る() {
         let half = app.cur.song_doc.song().tracks[0].clips.iter().find(|c| c.start_beat == start).expect("片方").id;
         app.cur.peph.audio_editor_clip = Some(key(half));
         app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 4.0, lanes: vec![LaneRef::AudioLane(key(half))] });
-        assert_eq!(app.selected_audio_event_indices(), [0, 1], "前提: 隠れた片も選ばれている");
+        assert_eq!(app.selected_audio_event_indices(), [usize::from(edge == FadeEdge::In)], "見えている片だけ");
         app.handle_event(AppEvent::SetClipFadeBeats { target: key(half), kind: ClipBandKind::Audio, edge, beats: 0.5 });
         let fade = app.audio_first_fade(key(half)).expect("fade");
         assert_eq!((fade.span(), fade.visible_beats(edge)), ((start, start + 2.0), 0.5), "{edge:?}");
