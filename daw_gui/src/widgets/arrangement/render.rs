@@ -461,33 +461,7 @@ fn render_arrangement_heavy(
             f.style,
         );
     }
-    // r.md #121: ホーム印は playhead 線より奥 (同じ位置なら線が上に乗る)。
-    if let Some(home) = f.view.home_beat {
-        crate::widgets::ruler_ops::draw_home_marker(
-            hctx,
-            home,
-            f.view.start_beat,
-            f.view.len_beats,
-            ruler,
-            f.style.playhead_color,
-        );
-    }
-    if let Some(b) = f.view.playhead_beat
-        && b >= f.view.start_beat
-        && b <= f.view.start_beat + f.view.len_beats
-    {
-        let beat_to_px = f64::from(lanes.w) / f.view.len_beats.max(1e-6);
-        #[allow(clippy::cast_possible_truncation)]
-        let x = lanes.x + ((b - f.view.start_beat) * beat_to_px) as f32;
-        draw_playhead_line(
-            hctx,
-            x,
-            ruler.y,
-            lanes.y + lanes.h,
-            f.style.playhead_color,
-            f.style.playhead_width_px,
-        );
-    }
+    draw_transport_marks(hctx, f);
 
     // === M10 Phase 46 → 101 (daw_01 #072): track reorder drop indicator + preview ===
     // M14 Phase 77 (daw_01 #048): reorder overlay は header_pane + lanes を跨ぐ (横 1 行帯)
@@ -532,4 +506,45 @@ fn render_arrangement_heavy(
             );
         });
     }
+}
+
+/// ホーム印と再生位置の線。
+fn draw_transport_marks(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>) {
+    let (lanes, ruler) = (f.lanes, f.ruler);
+    // r.md #121: ホーム印は playhead 線より奥 (同じ位置なら線が上に乗る)。
+    if let Some(home) = f.view.home_beat {
+        crate::widgets::ruler_ops::draw_home_marker(
+            hctx,
+            home,
+            f.view.start_beat,
+            f.view.len_beats,
+            ruler,
+            f.style.playhead_color,
+        );
+    }
+    if let Some(b) = f.view.playhead_beat
+        && b >= f.view.start_beat
+        && b <= f.view.start_beat + f.view.len_beats
+    {
+        let beat_to_px = f64::from(lanes.w) / f.view.len_beats.max(1e-6);
+        #[allow(clippy::cast_possible_truncation)]
+        let x = lanes.x + ((b - f.view.start_beat) * beat_to_px) as f32;
+        draw_playhead_line(
+            hctx,
+            x,
+            ruler.y,
+            lanes.y + lanes.h,
+            f.style.playhead_color,
+            f.style.playhead_width_px,
+        );
+    }
+}
+
+/// 曲の頭の [`draw_transport_marks`] が左へはみ出した分。左隣の帯が塗った後に呼ぶ。
+pub(super) fn draw_start_marks(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
+    let w = crate::widgets::ruler_ops::HOME_MARKER_W * 0.5;
+    let strip = Rect { x: f.lanes.x - w, w, y: f.ruler.y, h: f.lanes.y + f.lanes.h - f.ruler.y };
+    ui.heavy(("arrangement_start_marks", &f.id), |hctx| {
+        hctx.with_clip_rect(strip, |hctx| draw_transport_marks(hctx, f));
+    });
 }
