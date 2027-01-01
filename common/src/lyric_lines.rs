@@ -165,6 +165,18 @@ pub fn paste_lines(text: &str, place: LinePlace, typed: &str, at: usize) -> Line
     LineEdit { text, open: LinePlace::Line(start + line), caret: at - line }
 }
 
+/// `place` を確定した後に続けて打つ行。終わりの行の次は、まだ無い行。空のまま確定したまだ無い行からは、そこに来る行へ (終わりなら
+/// `None` = 打ち終わり)。
+#[must_use]
+pub fn next_line(text: &str, place: LinePlace) -> Option<LinePlace> {
+    let next = match place {
+        LinePlace::Line(at) => line_at(text, at).end + 1,
+        LinePlace::New(at) if at < text.len() => at,
+        LinePlace::New(_) => return None,
+    };
+    Some(if next > text.len() { LinePlace::New(next) } else { LinePlace::Line(next) })
+}
+
 /// 欄の外で本文が `old` から `new` に変わった (取り消しなど) ときの、`place` の行とカーソル `caret` の行き先。変わっていない行には付いて
 /// 行き、行ごと無くなったら、そこに入る新しい行になる。
 #[must_use]
@@ -379,5 +391,22 @@ mod tests {
         };
         assert_eq!(paste("あ/い/う", 1, "いえ/お/か|き"), "あ/いえ/お/か|き/う");
         assert_eq!(paste("", 0, "え/お|"), "え/お|");
+    }
+
+    #[test]
+    fn 確定した後に続けて打つ行() {
+        use LinePlace::{Line, New};
+        let cases = [
+            ("あ\nいう", Line(0), Some(Line(4))),
+            ("あ\nいう", Line(4), Some(New(11))),
+            ("あ\n", Line(0), Some(Line(4))),
+            ("あ\n", Line(4), Some(New(5))),
+            ("あ\nいう", New(4), Some(Line(4))),
+            ("あ\nいう", New(11), None),
+            ("", New(0), None),
+        ];
+        for (text, place, want) in cases {
+            assert_eq!(next_line(text, place), want, "{text:?} {place:?}");
+        }
     }
 }

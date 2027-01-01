@@ -31,7 +31,7 @@ mod keys;
 mod pointer;
 
 use keys::KeyOutcome;
-pub(crate) use keys::{is_paste, splits_line};
+pub(crate) use keys::is_paste;
 use pointer::DragSelect;
 
 /// text_input の永続状態。

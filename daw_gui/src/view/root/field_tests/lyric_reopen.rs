@@ -17,8 +17,8 @@ impl Screen {
 #[test]
 fn 打ったまま閉じて開き直しても_2_度は書かれない() {
     let end = |s: &mut Screen| {
-        let (number, line) = (*s.find("+").last().unwrap(), s.find("ひる")[0]);
-        s.click((line.0, number.1));
+        s.click_text("ひる");
+        s.key(PhysicalKey::Enter);
     };
     let blank = |s: &mut Screen| {
         s.click_text("あさ");

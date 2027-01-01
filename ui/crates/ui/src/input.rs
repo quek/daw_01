@@ -116,7 +116,7 @@ pub struct FrameInput {
 /// - IME は、先に押したキーとも分ける (欄は 1 フレームに届いた分を IME → キーの順に読む)。
 ///
 /// **IME の作る押しっぱなし**: 入力中の IME は繰り返しを「離す + 押す」で送り、`repeat` の印が無い。離してすぐの押下
-/// ([`HELD_GAP`]) は、欄がそれを押し直しと取り違えると困るキー (`UiHost::joins_or_splits_lines`) のときだけ、繰り返しとして渡す。
+/// ([`HELD_GAP`]) は、欄がそれを押し直しと取り違えると困るキー (`UiHost::crosses_lines`) のときだけ、繰り返しとして渡す。
 /// 描画が止まっている間に本当に押し直した分も、まとめて届いて同じに見えるので、ほかのキーは押した数だけ効くままにする。
 #[derive(Debug, Default)]
 pub struct InputAccumulator {
@@ -217,7 +217,7 @@ impl InputAccumulator {
         };
         while let Some(mut next) = self.queue.pop_front() {
             if let AppEvent::Keyboard(k) = &mut next.ev {
-                k.repeat |= next.held && ui.joins_or_splits_lines(k.physical_key, frame.pointer.modifiers);
+                k.repeat |= next.held && ui.crosses_lines(k.physical_key);
             }
             if self.starts_next_frame(&frame, &next.ev, ui) {
                 self.queue.push_front(next);

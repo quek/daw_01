@@ -180,17 +180,67 @@ fn 歌詞タブで待っている行は_全部自分の行に入る() {
         s.key(PhysicalKey::Home);
         s.key(PhysicalKey::Delete);
     }
-    s.click_row("+");
+    // 打っていない行からの Enter は、書けない間も次の行へ移る。終わりに足す行も待つ。
+    s.click_row("よる");
+    s.key(PhysicalKey::Enter);
+    s.key(PhysicalKey::Char('Z'));
     s.click_row("よる");
     s.key(PhysicalKey::End);
     s.key(PhysicalKey::Char('Y'));
     s.click_away();
     assert_eq!(s.lyric_text(), "あさ\nひる\nよる");
-    assert!(!s.find("あさx").is_empty() && !s.find("よるy").is_empty(), "打った字が見えたまま");
+    assert!(!s.find("あさx").is_empty() && !s.find("よるy").is_empty() && !s.find("z").is_empty(), "打った字が見えたまま");
     s.baked();
-    assert_eq!((s.lyric_text().as_str(), s.waiting()), ("あさx\nよるy", false));
+    assert_eq!((s.lyric_text().as_str(), s.waiting()), ("あさx\nよるy\nz", false));
     s.undo();
     assert_eq!(s.lyric_text(), "あさ\nひる\nよる");
+}
+
+/// 書けない間でも、打っていない欄の Enter は次の行の、見えている字の終わりへ移る。間に待っている空の行は消えず、行を分けるキーは
+/// 理由を出して欄に残る。
+#[test]
+fn 書けない間の_enter() {
+    let dir = tempfile::tempdir().unwrap();
+    let x = PhysicalKey::Char('X');
+    let mut s = screen(dir.path(), "あさ\nひる\nよる", EditorTab::Lyrics);
+    s.click_row("あさ");
+    s.key(PhysicalKey::End);
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    s.bake(&[OTHER], BounceMode::WithFx);
+    s.key(PhysicalKey::Char('Z'));
+    s.click_row("よる");
+    s.key(PhysicalKey::End);
+    s.key(x);
+    s.click_row("ひる");
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    assert_eq!(s.status(), BUSY);
+    s.key(PhysicalKey::Enter);
+    assert!(!s.find("z").is_empty(), "待っている行は見えたまま");
+    s.key(PhysicalKey::Char('Y'));
+    s.click_away();
+    s.baked();
+    assert_eq!((s.lyric_text().as_str(), s.waiting()), ("あさ\nz\nひる\nよるxy", false), "{}", s.status());
+}
+
+/// 空の欄を開いたまま、下の行をダブルクリックすると、その行の語を選ぶ (空の欄が消えて行がずれるのは、その後)。
+#[test]
+fn 空の欄から下の行をダブルクリックする() {
+    let dir = tempfile::tempdir().unwrap();
+    for mods in [SHIFT, Modifiers::default()] {
+        let mut s = screen(dir.path(), "あさ\nひる", EditorTab::Lyrics);
+        let set = crate::event_lyrics::LyricEvent::SetClipText { clip: OTHER, text: "はる\nなつ".into() };
+        s.app.handle_event(AppEvent::Lyrics(set));
+        s.click_row(if mods.shift { "あさ" } else { "ひる" });
+        s.key(PhysicalKey::End);
+        s.key_with(PhysicalKey::Enter, mods);
+        let (at, below) = (s.find("はる")[0], s.find("なつ")[0]);
+        s.click(at);
+        s.click(at);
+        s.key(PhysicalKey::Char('X'));
+        s.click_away();
+        assert_eq!((text_of(&s, OTHER).as_str(), s.lyric_text().as_str()), ("x\nなつ", "あさ\nひる"), "{mods:?}");
+        assert!(s.find("なつ")[0].1 < below.1 - 20.0, "空の欄は消えた");
+    }
 }
 
 /// 帯で打って待っている字は歌詞タブにも見え、続きを打てる。違う行を打てば、両方とも入る。

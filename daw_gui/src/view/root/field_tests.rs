@@ -590,8 +590,8 @@ fn 歌詞タブの足す行で保存して続けて打つ() {
         assert_eq!(s.lyric_text(), done);
     };
     let mut s = Screen::vocal("あさ\nひる", 6, EditorTab::Lyrics);
-    let (number, line) = (*s.find("+").last().unwrap(), s.find("ひる")[0]);
-    s.click((line.0, number.1));
+    s.click_text("ひる");
+    s.key(PhysicalKey::Enter);
     go_on(s, "あさ\nひる\nx", "あさ\nひる\nx空");
 
     let mut s = Screen::vocal("あさ\nひる", 6, EditorTab::Lyrics);
@@ -599,6 +599,65 @@ fn 歌詞タブの足す行で保存して続けて打つ() {
     s.key(PhysicalKey::End);
     s.key_with(PhysicalKey::Enter, SHIFT);
     go_on(s, "あさ\nx\nひる", "あさ\nx空\nひる");
+}
+
+/// 歌詞タブの Enter は次の行へ移る。終わりの行の次には空の欄が開き、打たずに離れれば消える。
+#[test]
+fn 歌詞タブの_enter_は次の行へ移る() {
+    let (enter, x, y) = (PhysicalKey::Enter, PhysicalKey::Char('X'), PhysicalKey::Char('Y'));
+    let mut s = Screen::vocal("あさ\nひる", 6, EditorTab::Lyrics);
+    let blanks = s.find("+").len();
+    let new_line = |s: &mut Screen| s.find("+").len() - blanks;
+    s.click_text("あさ");
+    s.key(PhysicalKey::End);
+    s.key(x);
+    s.key(enter);
+    assert_eq!(s.lyric_text(), "あさx\nひる");
+    s.key(y);
+    assert_eq!(new_line(&mut s), 0);
+    s.key(enter);
+    assert_eq!((s.lyric_text().as_str(), new_line(&mut s)), ("あさx\nひるy", 1));
+    s.key(x);
+    s.key(enter);
+    assert_eq!((s.lyric_text().as_str(), new_line(&mut s)), ("あさx\nひるy\nx", 1), "続けて足せる");
+    // いま足した行を取り消しても、終わりの行に残る。
+    s.key_with(PhysicalKey::Char('Z'), CTRL);
+    assert_eq!((s.lyric_text().as_str(), new_line(&mut s)), ("あさx\nひるy", 1));
+    s.key(enter);
+    assert_eq!((s.lyric_text().as_str(), new_line(&mut s)), ("あさx\nひるy", 0), "空のままの Enter は打ち終わり");
+
+    for leave in [&Screen::click_away as &dyn Fn(&mut Screen), &|s| s.key(PhysicalKey::Escape), &|s| s.click_text("あさx")] {
+        s.click_text("ひるy");
+        s.key(enter);
+        assert_eq!(new_line(&mut s), 1);
+        leave(&mut s);
+        assert_eq!((s.lyric_text().as_str(), new_line(&mut s)), ("あさx\nひるy", 0));
+    }
+    // 空の欄の頭の Backspace は、前の行の終わりに戻る。
+    s.click_text("ひるy");
+    s.key(enter);
+    s.key(PhysicalKey::Backspace);
+    assert_eq!(new_line(&mut s), 0);
+    s.key(PhysicalKey::Backspace);
+    s.key(enter);
+    assert_eq!(s.lyric_text(), "あさx\nひる");
+
+    // 空にした行は消え、そこに来た行へ移る。
+    let mut s = Screen::vocal("あ\nひる\nよる", 6, EditorTab::Lyrics);
+    // 同じ字が読みにも出る。欄はその左。
+    let first = s.find("あ").into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    s.click(first);
+    s.key(PhysicalKey::End);
+    s.key(PhysicalKey::Backspace);
+    s.key(enter);
+    s.key(enter);
+    s.key(x);
+    s.key(enter);
+    assert_eq!(s.lyric_text(), "ひる\nよるx");
+
+    // 歌詞の無いクリップには、1 行目を打つ欄がいつもある。
+    let mut s = Screen::vocal("", 4, EditorTab::Lyrics);
+    assert_eq!(new_line(&mut s), 1);
 }
 
 /// 歌詞タブで、保存の後に打った字を戻せば、戻したとおりに入る。Esc で取り消した字は、後の保存でも入らない。
@@ -800,6 +859,21 @@ fn 押しっぱなしの_backspace_は行の頭で止まる() {
         s.key(PhysicalKey::Enter);
         assert_eq!(s.lyric_text(), "あ", "{tab:?}: 続きは前の行の終わりから");
     }
+}
+
+/// 歌詞タブの Enter を押しっぱなしにしても、進むのは 1 行だけ。
+#[test]
+fn 押しっぱなしの_enter_は_1_行だけ進む() {
+    let enter = PhysicalKey::Enter;
+    let mut s = Screen::vocal("あさ\nひる\nよる", 6, EditorTab::Lyrics);
+    s.click_text("あさ");
+    s.type_at_once(&[(enter, ElementState::Pressed)]);
+    for _ in 0..4 {
+        s.type_at_once(&[(enter, ElementState::Released), (enter, ElementState::Pressed)]);
+    }
+    s.key(PhysicalKey::Char('X'));
+    s.click_away();
+    assert_eq!(s.lyric_text(), "あさ\nひるx\nよる");
 }
 
 /// 描画が遅くて、続けて押したキーがまとめて届いても、押した分だけ効く。

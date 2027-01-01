@@ -49,7 +49,7 @@ pub(crate) fn is_paste(key: &KeyEvent, mods: Modifiers, shortcut: Option<&str>) 
 }
 
 /// Enter で行を分ける修飾キーか。
-pub(crate) fn splits_line(mods: Modifiers) -> bool {
+fn splits_line(mods: Modifiers) -> bool {
     mods.alt || mods.ctrl || mods.shift
 }
 
