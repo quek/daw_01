@@ -52,10 +52,13 @@ fn payload(app: &AppData, cd: &CellDragSession) -> Option<ProjectTransferPayload
     let cells = cell_keys(cd);
     let mut copy = app.launcher_cells_copy(&cells)?;
     let all = app.all_launcher_rows();
-    let visible = app.launcher_rows_in(cd.grip.pane);
+    // まとめセルは、一番上の子のセルを掴んだのと同じに運ぶ。畳んで見えない子も運ぶので、曲の全行で数える。
+    let (visible, grabbed) = match cd.group() {
+        Some(_) => (all.clone(), cells.first()?.row()),
+        None => (app.launcher_rows_in(cd.grip.pane), row_of(cd.primary.row)),
+    };
     // 写しの原点 = 運ぶ群の一番上の行と、一番手前のシーン。
     let min_all = cells.iter().filter_map(|c| all.iter().position(|r| *r == c.row())).min()?;
-    let grabbed = row_of(cd.primary.row);
     let row_at = |offset: i64| all.get(usize::try_from(min_all as i64 + offset).ok()?).copied();
     let rows: Vec<_> = copy.iter().map(|c| row_at(c.row_offset)).collect::<Option<_>>()?;
     let carried = rows.iter().map(|row| CarriedRow::of(&visible, grabbed, *row)).collect::<Option<_>>()?;

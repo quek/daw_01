@@ -13,6 +13,7 @@ use super::clip_carry::ClipCarry;
 use super::*;
 use super::build::arrangement_row_key;
 use crate::event_launcher::LauncherRow;
+use crate::handler::launcher::cells_of_group;
 use crate::handler::launcher_carry::{CarryAim, CarryInto, Grabbed, settle};
 use crate::view::launcher_bridge::row_of;
 
@@ -106,6 +107,29 @@ impl CellDragSession {
     pub(crate) fn moved(&self) -> bool {
         let (dx, dy) = self.grip.delta();
         dx.abs() + dy.abs() >= CELL_DRAG_SLOP_PX
+    }
+
+    /// まとめセルを掴んでいるなら、そのグループ。受け持つセルをそれぞれの行のまま運ぶ (変わるのはシーンか、アレンジの拍だけ)。
+    #[must_use]
+    pub(crate) fn group(&self) -> Option<u32> {
+        match self.primary.row {
+            ArrangementRowKey::Track(id) if self.primary.is_empty() => Some(id),
+            _ => None,
+        }
+    }
+
+    /// セルへ落としたときのゴーストの位置。まとめセルなら、グループの行にも出す (畳んでいると、行き先の行が見えない)。
+    #[must_use]
+    pub(crate) fn ghost_slots(&self, moves: &[LauncherCellMove]) -> Vec<(ArrangementRowKey, u32)> {
+        let group = self.group_lands_at(moves).map(|c| (c.row, c.scene_index));
+        moves.iter().map(|m| (m.to_row, m.to_scene_index)).chain(group).collect()
+    }
+
+    /// まとめセルを運んだ先のまとめセル。離した後はここを選ぶ (畳んだグループの子を選ぶと、見えない行に焦点が移る)。
+    #[must_use]
+    pub(crate) fn group_lands_at(&self, moves: &[LauncherCellMove]) -> Option<LauncherCellKey> {
+        self.group()?;
+        Some(LauncherCellKey { scene_index: moves.first()?.to_scene_index, ..self.primary })
     }
 }
 
@@ -282,6 +306,21 @@ pub(crate) fn grab_set(
     out
 }
 
+/// 空のセル `primary` がまとめセルなら、掴んだときに運ぶセル (畳んで見えない子の分も)。運ぶものが無ければ空。
+#[must_use]
+pub(crate) fn group_set(song: &common::model::Song, primary: LauncherCellKey) -> Vec<LauncherCellKey> {
+    use crate::event_launcher::LauncherCellKey as Model;
+    let ArrangementRowKey::Track(group) = primary.row else { return Vec::new() };
+    if !song.track_is_pure_group(group) {
+        return Vec::new();
+    }
+    let key = |cell| match cell {
+        Model::Track(k) => Some(LauncherCellKey { row: ArrangementRowKey::Track(k.track_id), clip_id: k.clip_id, ..primary }),
+        Model::Lane(_) => None,
+    };
+    cells_of_group(song, group, primary.scene_id).into_iter().filter_map(key).collect()
+}
+
 /// 離したときの着地先。ゴーストと確定が同じものを通る。
 #[derive(Debug)]
 pub(crate) struct Landing<T> {
@@ -345,7 +384,7 @@ pub(super) struct Aim {
 ///
 /// 掴んだセルが指した所へ行き、残りは相対の位置を保つ。置けない分と、残るセルに重なる分は運ばない (元の所に残る。
 /// 判断は `handler::launcher_carry`)。掴んだセル自身が置けないなら空。最初のシーンより手前へはみ出すときは、全体をまとめて
-/// 止める (1 件ずつ詰めると、別々のセルが同じ所に重なって消える)。
+/// 止める (1 件ずつ詰めると、別々のセルが同じ所に重なって消える)。まとめセルは行を動かさず、`target` のシーンだけを見る。
 #[must_use]
 pub(crate) fn plan_moves(
     app: &AppData,
@@ -354,13 +393,17 @@ pub(crate) fn plan_moves(
     target: (ArrangementRowKey, u32),
 ) -> Landing<LauncherCellMove> {
     let mut out = Landing::default();
-    let Some(aim) = out.aim(app, rows, (cd.primary.row, target.0), CarryInto::Cells) else {
+    let aim = if cd.group().is_some() {
+        None
+    } else if let Some(aim) = out.aim(app, rows, (cd.primary.row, target.0), CarryInto::Cells) {
+        Some(aim)
+    } else {
         return out;
     };
     let first = cd.cells.iter().map(|c| i64::from(c.scene_index)).min().unwrap_or(0);
     let shift = (i64::from(target.1) - i64::from(cd.primary.scene_index)).max(-first);
     let mut land = |cell: &LauncherCellKey| {
-        let to_row = out.row(app, &aim, cell.row)?;
+        let to_row = aim.as_ref().map_or(Some(cell.row), |aim| out.row(app, aim, cell.row))?;
         let scene = u32::try_from(i64::from(cell.scene_index) + shift).ok()?;
         (!app.cell_is_recording(row_of(to_row), scene as usize)).then_some((to_row, scene))
     };

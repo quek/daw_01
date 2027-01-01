@@ -1574,3 +1574,115 @@ fn 浮かぶ窓の上では裏の格子に落ちない() {
     g.release(hidden);
     assert_eq!(g.cells(), before);
 }
+
+/// まとめセルを掴むと、受け持つ子のセルを全部、それぞれの行のまま運ぶ (畳んで見えない子の分も)。格子の中なら別のシーンへ、
+/// アレンジなら、グループの行の上で離しても子の行へ置く。帯と Mixer で同じ。動かさなければ位置を選ぶだけ。
+#[test]
+fn まとめセルで子のセルをまとめて運ぶ() {
+    for (collapsed, band) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut g = Grid::open();
+        g.app.edit_song(|song| {
+            for id in [2, 3] {
+                song.track_by_id_mut(id).unwrap().parent_group_id = Some(1);
+            }
+            // 子のセルと、グループになる前から同じ列に残っている (見えず、鳴らない) グループ自身のセル。
+            for id in [2, 1] {
+                let clip = common::model::Clip { id: 9, content_id: 2, length_beats: 4.0, ..common::model::Clip::default() };
+                let launch = common::model::LaunchSettings::default();
+                song.track_by_id_mut(id).unwrap().put_session_clip(common::model::SessionClip { scene_id: 2, clip, launch });
+            }
+        });
+        if collapsed {
+            g.app.cur.view.look.collapsed_groups.insert(1);
+        }
+        g.app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+        g.app.cur.view.look.arrange_track_row_h = 24.0; // 子の行まで見えるように
+        let y = g.arranger_y("T1");
+        let pane = g.app.cur.peph.launcher_pane_rect;
+        let band_x = pane.x + 60.0;
+        let col_w = 96.0; // 既定の列幅
+        let group_at = |g: &Grid, scene: usize| if band { (band_x + scene as f32 * col_w, y) } else { g.at(0, scene, 40.0) };
+        let case = format!("畳む = {collapsed}, 帯 = {band}");
+
+        let from = group_at(&g, 1);
+        g.press(from, Modifiers::default());
+        g.release(from);
+        assert_eq!(g.app.launcher_focus(), Some(LauncherFocus { row: LauncherRow::Track(1), scene_index: 1 }), "{case}");
+        assert!(g.app.cur.selection.selected_launcher_cells.is_empty(), "{case}");
+
+        let to = group_at(&g, 2);
+        g.press(from, Modifiers::default());
+        let scene = g.hold(to, Modifiers::default());
+        assert_eq!(g.ghosts(&scene, false).len(), if collapsed { 1 } else { 3 }, "{case}: グループの行と、見えている子の行");
+        g.release(to);
+        assert_eq!(g.cells(), cells(&[(1, 1, "Dark"), (2, 0, "Bright"), (2, 2, "Dark"), (3, 2, "Dark")]), "{case}");
+        assert_eq!(g.app.launcher_focus(), Some(LauncherFocus { row: LauncherRow::Track(1), scene_index: 2 }), "{case}");
+        assert!(g.app.cur.selection.selected_launcher_cells.is_empty(), "{case}: 見えない子のセルは選ばない");
+
+        let lane = (pane.x + pane.w + 40.0, y);
+        g.press(to, Modifiers::default());
+        g.hold(lane, CTRL);
+        g.release(lane);
+        assert_eq!(g.cells().len(), 4, "{case}: Ctrl なら元のセルは残る");
+        let song = g.app.cur.song_doc.song();
+        let clips: Vec<(u32, usize)> = song.tracks.iter().map(|t| (t.id, t.clips.len())).collect();
+        assert!(matches!(clips[..], [(1, 0), (2, 1..), (3, 1..), (4, 0)]), "{case}: {clips:?}");
+        let ends = |id| song.track_by_id(id).unwrap().clips.iter().map(|c| c.start_beat + c.length_beats).fold(0.0, f64::max);
+        assert!((ends(2) - ends(3)).abs() < 1e-6, "{case}: 短いループも、いちばん長いセルまで");
+
+        g.press(to, Modifiers::default());
+        g.hold(lane, Modifiers::default());
+        g.release(lane);
+        assert_eq!(g.cells(), cells(&[(1, 1, "Dark"), (2, 0, "Bright")]), "{case}: 運んだセルはアレンジへ移る");
+    }
+}
+
+/// まとめセルを Ctrl+Tab で別のタブへ運ぶと、畳んで見えない子のセルも、一番上の子を掴んだのと同じに並んで入る。
+#[test]
+fn まとめセルを別のタブへ運ぶ() {
+    use daw_gui::event_tabs::TabEvent;
+    let mut g = Grid::open();
+    let source = g.app.pk();
+    let look = g.app.cur.view.look.clone();
+    g.app.handle_event(AppEvent::Tab(TabEvent::New));
+    let target = g.app.pk();
+    g.app.cur.view.look = look;
+    g.app.edit_song(|song| {
+        let track = song.tracks[0].clone();
+        song.tracks = (1..=4).map(|id| common::model::Track { id, name: format!("N{id}"), ..track.clone() }).collect();
+        song.ids.next_track_id = 5;
+    });
+    g.app.handle_event(AppEvent::Tab(TabEvent::Switch(source)));
+    g.app.edit_song(|song| {
+        for id in [2, 3] {
+            song.track_by_id_mut(id).unwrap().parent_group_id = Some(1);
+        }
+        let clip = common::model::Clip { id: 9, content_id: 1, length_beats: 4.0, ..common::model::Clip::default() };
+        let launch = common::model::LaunchSettings::default();
+        song.track_by_id_mut(2).unwrap().put_session_clip(common::model::SessionClip { scene_id: 2, clip, launch });
+    });
+    g.app.cur.view.look.collapsed_groups.insert(1);
+    let strips = strip_tops(&g.frame(PointerFrame::default()));
+    let grid_y = |top: f32| top - HEAD_H - DEFAULT_ROWS as f32 * CELL_H;
+    g.origin = (strips[0].0, grid_y(strips[0].1));
+    let before = g.cells();
+
+    let from = g.at(0, 1, 40.0);
+    g.press(from, Modifiers::default());
+    g.hold((from.0 + 20.0, from.1), Modifiers::default());
+    let pointer = PointerFrame { pos: Some(from), primary_pressed: true, modifiers: CTRL, ..PointerFrame::default() };
+    let key = KeyEvent { physical_key: PhysicalKey::Tab, state: ElementState::Pressed, repeat: false, text: None };
+    g.input(FrameInput { pointer, keyboard: vec![key], ..FrameInput::default() });
+    g.hold(from, Modifiers::default());
+    assert_eq!(g.app.pk(), target);
+    let strips = strip_tops(&g.hold(from, Modifiers::default()));
+    g.origin.1 = grid_y(strips[0].1);
+    let to = g.at(1, 2, 40.0);
+    let scene = g.hold(to, Modifiers::default());
+    assert_eq!(independent_ghosts(&g, &scene), 2);
+    g.release(to);
+    let slots: Vec<(u32, u32)> = g.cells().into_iter().map(|(track, scene, _)| (track, scene)).collect();
+    assert_eq!(slots, [(2, 2), (3, 2)]);
+    g.app.handle_event(AppEvent::Tab(TabEvent::Switch(source)));
+    assert_eq!(g.cells(), before, "元のタブはそのまま");
+}

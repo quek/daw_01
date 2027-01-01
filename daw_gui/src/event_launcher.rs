@@ -428,7 +428,8 @@ pub enum LauncherEvent {
     /// セルをアレンジのレーンへ運んだ。
     DropCellsToArranger { drops: Vec<CellToArrangerDrop>, mode: LauncherDropMode },
     /// 列 (シーン) の見出しをアレンジへ運んだ: 列のセルを全部、それぞれの行へ置く。
-    DropSceneToArranger { scene_id: u32, to_start_beat: f64, mode: LauncherDropMode },
+    /// `group` があれば、そのグループのまとめセルを運んだ: 受け持つセルだけを置く。
+    DropSceneToArranger { scene_id: u32, group: Option<u32>, to_start_beat: f64, mode: LauncherDropMode },
 
     // ---- ローンチ設定 (計画書 §3.4) ------------------------------------
     SetLaunchSettings { cells: Vec<LauncherCellKey>, edit: LaunchEdit },
@@ -475,7 +476,8 @@ impl LauncherEvent {
             E::MoveCells { .. } => "セル移動",
             E::DropClipsToCells { .. } => "セルへ運ぶ",
             E::DropCellsToArranger { .. } => "アレンジへ運ぶ",
-            E::DropSceneToArranger { .. } => "シーンをアレンジへ運ぶ",
+            E::DropSceneToArranger { group: Some(_), .. } => "アレンジへ運ぶ",
+            E::DropSceneToArranger { group: None, .. } => "シーンをアレンジへ運ぶ",
             E::SetLaunchSettings { .. } => "ローンチ設定",
             E::SetCellLength { .. } => "セルの長さ",
             E::SetCellLoop { .. } => "セルのループ範囲",

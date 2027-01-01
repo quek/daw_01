@@ -134,7 +134,7 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
     //
     // グループ行の「まとめセル」 (`clip_id == 0` なので `is_empty`) も同じ分割。純粋な
     // グループトラックは自分のクリップを鳴らさない (`Song::track_is_pure_group`)
-    // ので運ぶ中身は無いが、**本体ぜんぶをボタンにすると子が鳴る列を
+    // ので、運ぶのは受け持つ子のセル ([`carry::group_set`])。**本体ぜんぶをボタンにすると子が鳴る列を
     // 掴もうとしただけで再生が始まる** (空セル / シーン見出しで潰したのと同じ症状)。
     if key.is_empty() {
         return Some(if layout::launch_hit_rect(rect, f.style).contains(x, y) {
@@ -241,7 +241,15 @@ pub(crate) fn dispatch(
             s.held_button = Some(LauncherButton::Cell(cell));
             claim.session = true;
         }
-        Zone::CellBody(cell) if cell.is_empty() => {
+        Zone::CellBody(cell) => {
+            // まとめセルは、受け持つセルを運ぶ。
+            let cells = if cell.is_empty() { carry::group_set(app.cur.song_doc.song(), cell) } else { grab_set(f, cell) };
+            claim.session = true;
+            if !cells.is_empty() {
+                let size = ((col_w - 2.0).max(8.0), f.view.track_row_h.max(8.0) - 4.0);
+                carry::grab(app, ui, carry::Grab { owner: f.wid, pane: LauncherPane::Band, primary: cell, cells, size });
+                return;
+            }
             // 空セルの本体には運ぶ実体が無いので drag は始めない。**位置を選ぶ**
             // (`launcher_bridge` が空セルの `SelectCell` を `SelectSlot` に倒す。焦点と選択は 1 つ) ので、
             // 矢印 / `Enter` の起点は押した場所に付いてくる。修飾はセルの click と同じ (Shift = 基点から
@@ -251,13 +259,6 @@ pub(crate) fn dispatch(
                 additive: ctrl && !shift,
                 range: shift,
             });
-            claim.session = true;
-        }
-        Zone::CellBody(cell) => {
-            let size = ((col_w - 2.0).max(8.0), f.view.track_row_h.max(8.0) - 4.0);
-            let grab = carry::Grab { owner: f.wid, pane: LauncherPane::Band, primary: cell, cells: grab_set(f, cell), size };
-            carry::grab(app, ui, grab);
-            claim.session = true;
         }
     }
 }
@@ -267,6 +268,12 @@ fn grab_set(f: &ArrangementFrame<'_>, cell: LauncherCellKey) -> Vec<LauncherCell
     let view = f.launcher_view;
     let clip_at = |row, scene_id| Some(view.rows.get(&row)?.cells.get(&scene_id)?.clip_id);
     carry::grab_set(cell, f.rows.iter().map(|r| r.key), &view.scenes, clip_at, |k| view.selected.contains(&k))
+}
+
+/// 空のセル `cell` が、受け持つセルのあるまとめセルか。
+fn group_has_cells(f: &ArrangementFrame<'_>, cell: LauncherCellKey) -> bool {
+    let group = f.launcher_view.rows.get(&cell.row).and_then(|r| r.group.as_ref());
+    group.and_then(|g| g.get(&cell.scene_id)).is_some_and(|c| !c.stripes.is_empty())
 }
 
 /// 帯のカーソル形状。`cursor::apply` の **後**に呼び、帯の上にいるときと、帯のものをドラッグしている間だけ
@@ -291,7 +298,7 @@ pub(crate) fn cursor(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     match zone_at(f, x, y) {
         Some(Zone::PaneSplitter | Zone::ColSplitter(_)) => ui.set_cursor(CursorIcon::EwResize),
         // 空セルの本体は運ぶ実体が無い (焦点が動くだけ) ので Move を出さない。
-        Some(Zone::CellBody(c)) if c.is_empty() => {}
+        Some(Zone::CellBody(c)) if c.is_empty() && !group_has_cells(f, c) => {}
         Some(Zone::SceneBody { .. } | Zone::CellBody(_)) => ui.set_cursor(CursorIcon::Move),
         _ => {}
     }

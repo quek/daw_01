@@ -39,12 +39,16 @@ fn drop_of(f: &ArrangementFrame<'_>, sd: &SceneDragSession) -> SceneDrop {
     if x < f.lanes.x || !layout::arranger_shown(f) {
         return if f.launcher.collapsed { SceneDrop::Nowhere } else { SceneDrop::Reorder(drop_gap(f, x)) };
     }
-    // 置く行はセルが決めるので、縦はどこでもよい。見出しからまっすぐ右へ引くと、最初に入るのはルーラーの上。
-    if f.lanes_column().contains(x, y) {
-        SceneDrop::Arranger(release::arranger_drop_beat(f, x, sd.grip.modifiers().alt))
-    } else {
-        SceneDrop::Nowhere
-    }
+    arranger_start(f, &sd.grip).map_or(SceneDrop::Nowhere, SceneDrop::Arranger)
+}
+
+/// 列かまとめセルを今の位置で離したときに、アレンジへ置く開始拍 (スナップ済み)。アレンジの上でなければ `None`。
+///
+/// 置く行はセルが決めるので、縦はどこでもよい。見出しからまっすぐ右へ引くと、最初に入るのはルーラーの上。
+pub(super) fn arranger_start(f: &ArrangementFrame<'_>, grip: &carry::Grip) -> Option<f64> {
+    let (x, y) = grip.at().filter(|_| !grip.over_mixer)?;
+    (layout::arranger_shown(f) && f.lanes_column().contains(x, y))
+        .then(|| release::arranger_drop_beat(f, x, grip.modifiers().alt))
 }
 
 /// 並べ替えの落とし先 (列の境目)。
@@ -69,6 +73,7 @@ pub(super) fn commit(f: &ArrangementFrame<'_>, sd: &SceneDragSession, response: 
         }
         SceneDrop::Arranger(to_start_beat) => LauncherIntent::DropSceneToArranger {
             scene_id,
+            group: None,
             to_start_beat,
             mode: sd.grip.mode(),
         },
@@ -88,13 +93,23 @@ pub(super) fn overlay(
         SceneDrop::Click | SceneDrop::Nowhere => {}
         SceneDrop::Reorder(gap) => reorder_line(hctx, f, gap),
         SceneDrop::Arranger(start) => {
-            let (fill, border) = ghost_style(f.style, sd.grip.mode());
-            let (shown, hidden) = lane_ghosts(f, &scene_runs(song, sd.scene_id, start), start);
-            push_lane_ghosts(hctx, f, shown.into_iter(), (fill, border));
-            // 見えない行に置かれる分は枠だけ (塗ると、その行にクリップが置かれるように見える)。
-            push_lane_ghosts(hctx, f, hidden.into_iter(), (Color::TRANSPARENT, border));
+            run_ghosts(hctx, f, &scene_runs(song, sd.scene_id, None, start), start, ghost_style(f.style, sd.grip.mode()));
         }
     }
+}
+
+/// `start` 拍へ落としたときに置かれるクリップのゴースト。
+pub(super) fn run_ghosts(
+    hctx: &mut HeavyCtx<'_, '_, AppData>,
+    f: &ArrangementFrame<'_>,
+    runs: &[SceneCellRun],
+    start: f64,
+    (fill, border): (Color, Color),
+) {
+    let (shown, hidden) = lane_ghosts(f, runs, start);
+    push_lane_ghosts(hctx, f, shown.into_iter(), (fill, border));
+    // 見えない行に置かれる分は枠だけ (塗ると、その行にクリップが置かれるように見える)。
+    push_lane_ghosts(hctx, f, hidden.into_iter(), (Color::TRANSPARENT, border));
 }
 
 /// 入る境目の縦線。横スクロールの外なら、近い側の端に出す。

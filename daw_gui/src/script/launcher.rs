@@ -37,7 +37,12 @@ pub(super) fn daw_app_drop_scene_to_arranger(
     let to_start_beat = f64::try_from_js(args.get_or_undefined(1), ctx)?;
     with_app(move |app, _side, _io| {
         let mode = LauncherDropMode::Move;
-        app.handle_event(AppEvent::Launcher(LauncherEvent::DropSceneToArranger { scene_id, to_start_beat, mode }));
+        app.handle_event(AppEvent::Launcher(LauncherEvent::DropSceneToArranger {
+            scene_id,
+            group: None,
+            to_start_beat,
+            mode,
+        }));
     });
     Ok(JsValue::undefined())
 }

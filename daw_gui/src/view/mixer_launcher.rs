@@ -467,7 +467,7 @@ fn draw_cell(
 }
 
 /// 空セルとまとめセルの入力。記号 = 録音待機なら録り、ほかは行を止める (まとめセルは子孫を一斉に撃つ)、本体 = 位置を選ぶ (ダブルクリックで作る)。どちらも押した瞬間に、押した時点の
-/// 修飾で (掴む実体が無いので drag と区別しない)。ランチャーが握れない行には何もしない。`[r, launch, body]` = セル・記号の押せる範囲・その右。
+/// 修飾で (掴む実体が無いので drag と区別しない。子のセルがあるまとめセルの本体だけは掴める)。ランチャーが握れない行には何もしない。`[r, launch, body]` = セル・記号の押せる範囲・その右。
 fn empty_cell_input(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
@@ -487,7 +487,10 @@ fn empty_cell_input(
     } else {
         press_launch(app, ui, play_id, launch, view.handle, LauncherEvent::PressSlot { row, scene_index, immediate: m.alt });
     }
-    if pressed(ui, body_id, body, view.handle) {
+    // まとめセルは、受け持つセルがあれば掴める (動かさずに離せば位置を選ぶ)。
+    if col.group.as_ref().and_then(|g| g.get(&scene_id)).is_some_and(|c| !c.stripes.is_empty()) {
+        crate::view::mixer_cell_drag::press_group(app, ui, view, (row, scene_index, scene_id), body);
+    } else if pressed(ui, body_id, body, view.handle) {
         let modifier = SelectModifier::from_modifiers(m.shift, m.ctrl);
         send(ui, LauncherEvent::SelectSlot { row, scene_index, modifier, pane: LauncherPane::Mixer });
     }

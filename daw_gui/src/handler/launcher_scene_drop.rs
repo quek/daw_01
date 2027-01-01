@@ -1,4 +1,5 @@
-//! handler::launcher_scene_drop — 列 (シーン) を丸ごとアレンジへ置く (見出しのドラッグ)。
+//! handler::launcher_scene_drop — 列 (シーン) を丸ごとアレンジへ置く (見出しのドラッグ)。グループのまとめセルなら、その列の
+//! 受け持つセルだけを同じ並べ方で置く。
 //!
 //! アレンジのクリップはループしないので、短いループのセルは **中身を共有したクリップを繰り返して** 列の長さまで置く。
 //! 音声・ノート・オートメーションは、その列を撃ったときと同じに鳴る (`tests/launch/launcher_scene_drop_smoke.rs`)。違って
@@ -6,7 +7,7 @@
 
 use common::model::{AutomationLaneKey, ClipKey, ClipWindow, MIN_CLIP_LEN_BEATS, Song};
 
-use super::launcher::{cell_loop_of, cells_in_scene};
+use super::launcher::{cell_loop_of, cells_in_scene, cells_of_group};
 use super::launcher_cells::row_accepts_cells;
 use crate::event_launcher::{CellToArrangerDrop, LauncherCellKey, LauncherDropMode, LauncherRow};
 use crate::state::AppData;
@@ -19,10 +20,11 @@ pub(crate) struct SceneCellRun {
     pub spans: Vec<(f64, f64)>,
 }
 
-/// 列 `scene_id` を `start` 拍へ置くときの、セルの並べ方。ドラッグ中の見た目と確定
+/// 列 `scene_id` (`group` があれば、そのグループのまとめセル) を `start` 拍へ置くときの、セルの並べ方。ドラッグ中の見た目と確定
 /// ([`AppData::drop_scene_to_arranger`]) が同じこの 1 本を通る。
-pub(crate) fn scene_runs(song: &Song, scene_id: u32, start: f64) -> Vec<SceneCellRun> {
-    let cells: Vec<(LauncherCellKey, f64, bool)> = cells_in_scene(song, scene_id)
+pub(crate) fn scene_runs(song: &Song, scene_id: u32, group: Option<u32>, start: f64) -> Vec<SceneCellRun> {
+    let cells: Vec<(LauncherCellKey, f64, bool)> = group
+        .map_or_else(|| cells_in_scene(song, scene_id), |group| cells_of_group(song, group, scene_id))
         .into_iter()
         .filter(|cell| row_accepts_cells(song, cell.row()))
         .filter_map(|cell| cell_loop_of(song, cell).map(|(len, looping)| (cell, len, looping)))
@@ -57,12 +59,12 @@ fn run_spans(start: f64, len: f64, looping: bool, longest: f64) -> Vec<(f64, f64
 }
 
 impl AppData {
-    /// 列 `scene_id` のセルを全部、それぞれの行のアレンジへ `to_start_beat` から置く。
+    /// 列 `scene_id` のセルを全部 (`group` があれば、そのまとめセルが受け持つ分だけ)、それぞれの行のアレンジへ `to_start_beat` から置く。
     ///
     /// `Move` で空になった列も消さない (名前 / 色 / フォローアクション / MIDI の割り当てを持っている)。
-    pub fn drop_scene_to_arranger(&mut self, scene_id: u32, to_start_beat: f64, mode: LauncherDropMode) {
+    pub fn drop_scene_to_arranger(&mut self, scene_id: u32, group: Option<u32>, to_start_beat: f64, mode: LauncherDropMode) {
         let start = to_start_beat.max(0.0);
-        let runs = scene_runs(self.cur.song_doc.song(), scene_id, start);
+        let runs = scene_runs(self.cur.song_doc.song(), scene_id, group, start);
         if runs.is_empty() {
             self.ui_ephemeral.status_message = "シーンが空なので、アレンジに置くものがありません".into();
             return;

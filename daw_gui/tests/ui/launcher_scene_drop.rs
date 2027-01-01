@@ -90,6 +90,7 @@ fn drop_scene(app: &mut AppData, start: f64, mode: LauncherDropMode) {
     let scene_id = song(app).scenes[0].id;
     app.handle_event(AppEvent::Launcher(LauncherEvent::DropSceneToArranger {
         scene_id,
+        group: None,
         to_start_beat: start,
         mode,
     }));
@@ -358,4 +359,26 @@ fn 見出しを掴んで運ぶと見えているとおりに置かれる() {
         let same = |r: Rect| [r.x - g.x, r.y - g.y, r.w - g.w, r.h - g.h].iter().all(|d| d.abs() < 0.5);
         assert!(after.iter_rects().any(|r| same(r.rect)), "ゴースト {g:?} の所にクリップがある");
     }
+}
+
+/// まとめセルを落とすと、受け持つ子のセルだけを置く。長さも、グループの外のセルには合わせない。子のレーンのセルは、撃つときと
+/// 同じく含めない。取り消しは 1 回。
+#[test]
+fn まとめセルは受け持つセルだけを置く() {
+    let mut app = app_with_scene(&[(4.0, true), (2.0, true), (4.0, true), (16.0, true)]);
+    app.edit_song(|song| {
+        for id in [2, 3] {
+            song.track_by_id_mut(id).unwrap().parent_group_id = Some(1);
+        }
+        push_lane(song, 2, 1.0, &[]);
+    });
+    let (scene_id, before) = (song(&app).scenes[0].id, app.cur.song_doc.history_current());
+    let drop = LauncherEvent::DropSceneToArranger { scene_id, group: Some(1), to_start_beat: 8.0, mode: LauncherDropMode::Move };
+    app.handle_event(AppEvent::Launcher(drop));
+    assert_eq!([1, 2, 3, 4].map(|id| placed(&app, id)), [vec![], vec![(8.0, 2.0), (10.0, 2.0)], vec![(8.0, 4.0)], vec![]]);
+    assert!(track(&app, 2).automation_lanes[0].clips.is_empty());
+    let left: Vec<u32> = song(&app).tracks.iter().filter(|t| !t.session_clips.is_empty()).map(|t| t.id).collect();
+    assert_eq!(left, [1, 4], "グループに残った自分のセルと、外のセルは動かない");
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(app.cur.song_doc.history_current(), before);
 }

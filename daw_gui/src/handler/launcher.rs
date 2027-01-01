@@ -267,8 +267,8 @@ impl AppData {
             E::MoveCells { moves, mode } => self.move_launcher_cells(&moves, mode),
             E::DropClipsToCells { drops, mode } => self.drop_clips_to_cells(&drops, mode),
             E::DropCellsToArranger { drops, mode } => self.drop_cells_to_arranger(&drops, mode),
-            E::DropSceneToArranger { scene_id, to_start_beat, mode } => {
-                self.drop_scene_to_arranger(scene_id, to_start_beat, mode);
+            E::DropSceneToArranger { scene_id, group, to_start_beat, mode } => {
+                self.drop_scene_to_arranger(scene_id, group, to_start_beat, mode);
             }
             E::SetLaunchSettings { cells, edit } => self.set_launch_settings(&cells, edit),
             E::SetCellLength { cells, beats } => self.set_cell_length(&cells, beats),
@@ -1278,6 +1278,16 @@ pub(crate) fn cells_in_scene(song: &common::model::Song, scene_id: u32) -> Vec<L
                 }
             };
             Some(crate::handler::launcher_cells::cell_key_in_row(row, clip_id))
+        })
+        .collect()
+}
+
+/// グループ `group` のまとめセルが、列 `scene_id` で受け持つセル (曲の並び順。レーンのセルは、撃つときと同じく含めない)。
+pub(crate) fn cells_of_group(song: &common::model::Song, group: u32, scene_id: u32) -> Vec<LauncherCellKey> {
+    song.group_cell_tracks(group)
+        .filter_map(|t| {
+            let clip_id = t.session_clip(scene_id)?.clip.id;
+            Some(crate::handler::launcher_cells::cell_key_in_row(LauncherRow::Track(t.id), clip_id))
         })
         .collect()
 }

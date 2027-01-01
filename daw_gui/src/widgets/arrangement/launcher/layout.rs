@@ -392,6 +392,13 @@ pub(crate) fn drop_cell_at(
     Some(cell_key(f.launcher_view, row.key, col))
 }
 
+/// 格子の中なら、その x にある列 (まとめセルの落とし先。行はセルが決めるので、縦はどこでもよい)。
+#[must_use]
+pub(super) fn drop_scene_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<u32> {
+    let col = f.launcher.col_index_at_x(x).filter(|_| f.launcher.grid.contains(x, y))?;
+    u32::try_from(col).ok()
+}
+
 // ============================================================
 // スプリッタ
 // ============================================================

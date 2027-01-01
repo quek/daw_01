@@ -70,6 +70,8 @@ pub(in crate::widgets::arrangement) fn build(
         let cells: HashMap<u32, LauncherCellView> = mt
             .session_clips
             .iter()
+            // グループになる前のセルが残っていても、鳴らず、見えない。載せると、まとめセルの代わりに掴める。
+            .filter(|_| group.is_none())
             .map(|sc| (sc.scene_id, track_cell_view(app, rgb, sc, !t.disabled, shares)))
             .collect();
         rows.insert(

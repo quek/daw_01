@@ -26,11 +26,7 @@ pub(super) fn press(
     (row, scene_index, clip_id): (LauncherRow, usize, u32),
     body: Rect,
 ) {
-    if ml::hovered(ui, body, view.handle) {
-        ui.set_cursor(CursorIcon::Move);
-    }
-    let owner = WidgetId::ROOT.child(b"mixer_launcher_cell_drag");
-    if !ml::pressed(ui, owner, body, view.handle) {
+    if !pressed(ui, view, body) {
         return;
     }
     let Some(scene) = view.scenes.get(scene_index) else { return };
@@ -44,7 +40,36 @@ pub(super) fn press(
     };
     let selected = &app.cur.selection.selected_launcher_cells;
     let cells = carry::grab_set(primary, columns.rows().map(arrangement_row_key), &view.scenes, clip_at, |k| selected.contains(&k));
-    carry::grab(app, ui, carry::Grab { owner, pane: LauncherPane::Mixer, primary, cells, size: (body.w, body.h) });
+    carry::grab(app, ui, carry::Grab { owner: owner(), pane: LauncherPane::Mixer, primary, cells, size: (body.w, body.h) });
+}
+
+/// 列 `scene` (`scene_index` 行目) のまとめセルの本体の press = 受け持つセルを掴む。
+pub(super) fn press_group(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    view: &View<'_>,
+    (row, scene_index, scene_id): (LauncherRow, usize, u32),
+    body: Rect,
+) {
+    if !pressed(ui, view, body) {
+        return;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let primary = LauncherCellKey { row: arrangement_row_key(row), scene_index: scene_index as u32, scene_id, clip_id: 0 };
+    let cells = carry::group_set(app.cur.song_doc.song(), primary);
+    carry::grab(app, ui, carry::Grab { owner: owner(), pane: LauncherPane::Mixer, primary, cells, size: (body.w, body.h) });
+}
+
+fn owner() -> WidgetId {
+    WidgetId::ROOT.child(b"mixer_launcher_cell_drag")
+}
+
+/// 掴める本体 `body` を押したか。乗っていれば、掴める形のカーソルにする。
+fn pressed(ui: &mut Ui<'_, AppData>, view: &View<'_>, body: Rect) -> bool {
+    if ml::hovered(ui, body, view.handle) {
+        ui.set_cursor(CursorIcon::Move);
+    }
+    ml::pressed(ui, owner(), body, view.handle)
 }
 
 /// 格子の上を運んでいる間は着地先にゴーストを出し、離したら確定する。動かさずに離したら選ぶ。列を全部描いた後に呼ぶ
@@ -71,8 +96,11 @@ pub(super) fn land(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col
     if !cd.moved() {
         if released && cd.grip.pane == LauncherPane::Mixer {
             let m = cd.grip.modifiers();
-            let cell = cell_key_in_row(row_of(cd.primary.row), cd.primary.clip_id);
-            ml::send(ui, LauncherEvent::SelectCell { cell, modifier: SelectModifier::from_modifiers(m.shift, m.ctrl), pane: LauncherPane::Mixer });
+            let (row, modifier, pane) = (row_of(cd.primary.row), SelectModifier::from_modifiers(m.shift, m.ctrl), LauncherPane::Mixer);
+            ml::send(ui, match cd.group() {
+                Some(_) => LauncherEvent::SelectSlot { row, scene_index: cd.primary.scene_index as usize, modifier, pane },
+                None => LauncherEvent::SelectCell { cell: cell_key_in_row(row, cd.primary.clip_id), modifier, pane },
+            });
         }
         return;
     }
@@ -80,10 +108,15 @@ pub(super) fn land(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col
     let landing = carry::plan_moves(app, &cd, &rows(), target);
     if released {
         landing.explain(ui);
+        let group = cd.group_lands_at(&landing.items);
         send(ui, &LauncherIntent::MoveCells { moves: landing.items, mode: cd.grip.mode() });
+        if let Some(at) = group {
+            let (row, scene_index) = (row_of(at.row), at.scene_index as usize);
+            ml::send(ui, LauncherEvent::SelectSlot { row, scene_index, modifier: SelectModifier::Single, pane: LauncherPane::Mixer });
+        }
     } else if !landing.items.is_empty() {
         carry::mark_landed(ui);
-        let slots = landing.items.iter().map(|m| (CellSlot::Row(row_of(m.to_row)), m.to_scene_index));
+        let slots = cd.ghost_slots(&landing.items).into_iter().map(|(row, scene)| (CellSlot::Row(row_of(row)), scene));
         ghosts(ui, view, columns, place, slots, cd.grip.mode());
     }
 }

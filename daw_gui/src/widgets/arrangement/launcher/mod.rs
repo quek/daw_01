@@ -337,7 +337,8 @@ pub enum LauncherIntent {
     /// シーン列を並べ替えた (`scene_id` を表示順 `to_index` へ)。
     ReorderScenes { scene_ids: Vec<u32>, gap: u32 },
     /// シーンの見出しをアレンジへ落とした (列のセルを全部、それぞれの行の `to_start_beat` へ)。
-    DropSceneToArranger { scene_id: u32, to_start_beat: f64, mode: ClipCopyMode },
+    /// `group` = まとめセルを運んだとき、そのグループ。
+    DropSceneToArranger { scene_id: u32, group: Option<u32>, to_start_beat: f64, mode: ClipCopyMode },
 }
 
 /// `ArrangementResponse` に載せるランチャー帯の戻り値。

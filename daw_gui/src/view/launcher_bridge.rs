@@ -213,9 +213,10 @@ pub(super) fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
             }
             LauncherEvent::DropCellsToArranger { drops, mode: drop_mode_of(*mode) }
         }
-        LauncherIntent::DropSceneToArranger { scene_id, to_start_beat, mode } => {
+        LauncherIntent::DropSceneToArranger { scene_id, group, to_start_beat, mode } => {
             LauncherEvent::DropSceneToArranger {
                 scene_id: *scene_id,
+                group: *group,
                 to_start_beat: *to_start_beat,
                 mode: drop_mode_of(*mode),
             }

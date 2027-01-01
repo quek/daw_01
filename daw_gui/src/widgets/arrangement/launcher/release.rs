@@ -101,28 +101,44 @@ fn commit_cell_drag(
         return;
     }
     let mode = cd.grip.mode();
-    let CellLanding { moves, drops } = cell_landing(app, f, cd);
+    let CellLanding { moves, drops, group_drop } = cell_landing(app, f, cd);
     moves.explain(ui);
     drops.explain(ui);
     if !moves.items.is_empty() {
+        let group = cd.group_lands_at(&moves.items);
         response.launcher.intents.push(LauncherIntent::MoveCells { moves: moves.items, mode });
+        let select = |cell| LauncherIntent::SelectCell { cell, additive: false, range: false };
+        response.launcher.intents.extend(group.map(select));
     }
     if !drops.items.is_empty() {
         response.launcher.intents.push(LauncherIntent::DropCellsToArranger { drops: drops.items, mode });
     }
+    if let Some((group, to_start_beat)) = group_drop {
+        let scene_id = cd.primary.scene_id;
+        response.launcher.intents.push(LauncherIntent::DropSceneToArranger { scene_id, group: Some(group), to_start_beat, mode });
+    }
 }
 
 /// 運んでいるセルを今の位置で離したら、この面で起きること。見た目 (`draw::cell_ghosts`) と確定が同じこれを通る。帯と
-/// アレンジは重ならないので、どちらかは必ず空。
+/// アレンジは重ならないので、あるのはどれか 1 つ。
 pub(super) struct CellLanding {
     /// 帯のセルへ。
     pub moves: Landing<LauncherCellMove>,
     /// アレンジのレーンへ。
     pub drops: Landing<CellToClipDrop>,
+    /// まとめセルをアレンジへ: `(グループ, 開始拍)`。列を丸ごと置くのと同じ並べ方にする ([`scene_drag`])。
+    pub group_drop: Option<(u32, f64)>,
+}
+
+impl CellLanding {
+    pub fn is_empty(&self) -> bool {
+        self.moves.items.is_empty() && self.drops.items.is_empty() && self.group_drop.is_none()
+    }
 }
 
 pub(super) fn cell_landing(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession) -> CellLanding {
-    CellLanding { moves: plan_cell_moves(app, f, cd), drops: plan_arranger_drops(app, f, cd) }
+    let group_drop = cd.group().and_then(|group| Some((group, scene_drag::arranger_start(f, &cd.grip)?)));
+    CellLanding { moves: plan_cell_moves(app, f, cd), drops: plan_arranger_drops(app, f, cd), group_drop }
 }
 
 /// アレンジのレーンへ運んでいるセルの **着地先** (行 + スナップ済の開始拍)。
@@ -133,6 +149,9 @@ pub(super) fn cell_landing(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDra
 #[must_use]
 fn plan_arranger_drops(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession) -> Landing<CellToClipDrop> {
     let mut out = Landing::default();
+    if cd.group().is_some() {
+        return out;
+    }
     let Some((mx, my)) = cd.grip.at().filter(|&(x, y)| f.lanes.contains(x, y) && layout::arranger_shown(f)) else {
         return out;
     };
@@ -171,8 +190,12 @@ pub(super) fn arranger_drop_beat(f: &ArrangementFrame<'_>, x: f32, alt: bool) ->
 
 /// 運んでいるセルを帯の格子で離したときの着地先 ([`carry::plan_moves`])。
 fn plan_cell_moves(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession) -> Landing<LauncherCellMove> {
-    match cd.grip.at().and_then(|(x, y)| layout::drop_cell_at(f, x, y)) {
-        Some(at) => carry::plan_moves(app, cd, &row_keys(f), (at.row, at.scene_index)),
+    let target = |(x, y)| match cd.group() {
+        Some(_) => layout::drop_scene_at(f, x, y).map(|scene| (cd.primary.row, scene)),
+        None => layout::drop_cell_at(f, x, y).map(|at| (at.row, at.scene_index)),
+    };
+    match cd.grip.at().and_then(target) {
+        Some(target) => carry::plan_moves(app, cd, &row_keys(f), target),
         None => Landing::default(),
     }
 }

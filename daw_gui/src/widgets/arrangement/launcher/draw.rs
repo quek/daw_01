@@ -12,6 +12,7 @@
 //! 出さず、中身のノート / 波形をセル全幅に描く)、hover / 押下 / 点滅のときだけ
 //! チップを敷いて沈める。どちらもインクは合成後の背景から選ぶので沈まない。
 
+use crate::handler::launcher_scene_drop::scene_runs;
 use super::*;
 
 use super::cell_face::{CellBody, CellDraw, CellFace, draw_filled_cell, draw_take_cell, queued_for_cell};
@@ -91,7 +92,7 @@ pub(crate) fn dispatch(
     };
     let song = app.cur.song_doc.song();
     let cell_drag = sessions.live_cell_drag.as_ref().filter(|cd| cd.moved()).map(|cd| (cd, release::cell_landing(app, f, cd)));
-    if cell_drag.as_ref().is_some_and(|(_, l)| !l.moves.items.is_empty() || !l.drops.items.is_empty()) {
+    if cell_drag.as_ref().is_some_and(|(_, l)| !l.is_empty()) {
         carry::mark_landed(ui);
     }
     let cell_drag = cell_drag.as_ref().map(|(cd, l)| (*cd, l));
@@ -454,7 +455,7 @@ fn row_cells(
         if takes_cells && take.is_none() && hit.w > 1.0 && hit.h > 1.0 {
             out.cell_rects.push((key, hit));
         }
-        let cell = (view.group.is_none() && key.scene_id != 0).then(|| view.cells.get(&key.scene_id)).flatten();
+        let cell = (key.scene_id != 0).then(|| view.cells.get(&key.scene_id)).flatten();
         if let Some(cell) = cell {
             let is_playing = playing == Some(cell.clip_id);
             let d = CellDraw {
@@ -539,14 +540,24 @@ fn drag_overlays(
         super::scene_drag::overlay(hctx, f, song, sd);
     }
     if let Some((cd, landing)) = cell_drag {
-        cell_ghosts(hctx, f, landing, ghost_style(f.style, cd.grip.mode()));
+        let style = ghost_style(f.style, cd.grip.mode());
+        cell_ghosts(hctx, f, cd, landing, style);
+        if let Some((group, start)) = landing.group_drop {
+            let runs = scene_runs(song, cd.primary.scene_id, Some(group), start);
+            super::scene_drag::run_ghosts(hctx, f, &runs, start, style);
+        }
     }
 }
 
 /// 運んでいるセルの、この面での着地先 (スロット / 落ちる拍・行・長さ)。落ちない所のゴーストは [`carry::end_frame`]。
-fn cell_ghosts(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>, landing: &CellLanding, style: (Color, Color)) {
-    let slots: Vec<(ArrangementRowKey, u32)> = landing.moves.items.iter().map(|m| (m.to_row, m.to_scene_index)).collect();
-    push_slot_ghosts(hctx, f, &slots, style);
+fn cell_ghosts(
+    hctx: &mut HeavyCtx<'_, '_, AppData>,
+    f: &ArrangementFrame<'_>,
+    cd: &CellDragSession,
+    landing: &CellLanding,
+    style: (Color, Color),
+) {
+    push_slot_ghosts(hctx, f, &cd.ghost_slots(&landing.moves.items), style);
     push_arranger_ghosts(hctx, f, &landing.drops.items, style);
 }
 
