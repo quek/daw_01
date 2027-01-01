@@ -154,6 +154,8 @@ pub enum AppEvent {
     /// [`AppData::note_quantize_grid`](crate::app::AppData::note_quantize_grid) で決める
     /// (ピアノロールのツールバーで選んでいる分割。スナップ OFF でも同じ)。
     QuantizeSelectedNotes { grid_beats: f64 },
+    /// 選んだノートのストラム / ヒューマナイズ。
+    NoteShape(crate::handler::note_shape::NoteShapeEvent),
     /// 鍵盤レーン click のピッチプレビュー (gui_01 #055,
     /// `docs/plan_pianoroll_keyboard_preview.md`)。 piano_roll widget が毎フレーム
     /// `resp.keyboard_active_pitch` を `preview_note` の pitch と比較し、 変化した
@@ -1615,6 +1617,7 @@ impl AppEvent {
             E::MakeClipUnique(..) => "クリップを独立化",
             // ラベルの SSoT はサブ enum 側 (`Launcher` と同じ)。
             E::SplitJoin(ev) => ev.undo_label(),
+            E::NoteShape(ev) => ev.undo_label(),
             E::AudioEditor(ev) => ev.undo_label(),
             E::Clipboard(ev) => ev.undo_label(),
             E::Range(ev) => ev.undo_label(),

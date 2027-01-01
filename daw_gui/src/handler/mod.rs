@@ -113,6 +113,7 @@ pub mod native_edit;
 pub mod note_selection;
 pub mod note_nudge;
 pub mod note_place;
+pub mod note_shape;
 pub mod notes;
 pub(crate) mod pianoroll_open;
 mod range_anchor;

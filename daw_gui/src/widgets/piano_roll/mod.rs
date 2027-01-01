@@ -72,6 +72,7 @@ mod run;
 mod step_input;
 mod toolbar;
 mod zoom_area;
+pub(crate) use run::snap_toggle_style;
 pub use run::{piano_roll, piano_roll_state_id};
 
 // ============================================================

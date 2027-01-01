@@ -18,7 +18,7 @@ use crate::view::track_color;
 
 /// Snap toolbar / legend の小さめトグル (標準の角丸 6px・14px 文字より 1 段小さい)。
 /// 色は毎フレームのパレットから引く (r.md #48: `const` はテーマ切替に追従できない)。
-pub(super) fn snap_toggle_style(p: &Palette) -> ToggleButtonStyle {
+pub(crate) fn snap_toggle_style(p: &Palette) -> ToggleButtonStyle {
     ToggleButtonStyle { radius: 3.0, font_size: 12.0, ..ToggleButtonStyle::from_palette(p) }
 }
 

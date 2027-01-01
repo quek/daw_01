@@ -201,6 +201,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     crate::view::color_picker_overlay::render(app, ui);
     // r.md #157: コードのポップアップ (コードの帯の箱の直下)。アレンジを畳んでいる間も呼ぶ (帯が無いので閉じる)。
     crate::view::chord_popup::draw(app, ui);
+    crate::view::note_shape_panel::draw(app, ui);
     crate::view::fm4::preset::draw(app, ui);
 
     status_bar::draw(app, ui, status_rect);
@@ -1256,6 +1257,8 @@ fn escape_is_taken(app: &AppData) -> bool {
         || app.ui_ephemeral.track_preset_dialog.is_some()
         // r.md #157: コードのポップアップ (`view::chord_popup`)。
         || app.cur.peph.chord_band.popup.is_some()
+        // ストラム / ヒューマナイズのパネル (`view::note_shape_panel`)。
+        || app.note_shape_session().is_some()
         // 音色の一覧と保存の画面 (`view::fm4::preset`)。
         || app.cur.peph.fm4_preset.is_open()
 }
@@ -1784,6 +1787,31 @@ mod tests {
         app.show_editor_tab(common::model::EditorTab::Clip);
         dispatch_escape(&mut app);
         assert!(app.selected_note_ids().is_empty());
+    }
+
+    /// ヒューマナイズのパネルを開いている間の Esc は、パネルだけを閉じる (選択は残す)。
+    #[test]
+    fn escape_closes_note_shape_panel_and_keeps_the_selection() {
+        use crate::handler::note_shape::NoteShapeEvent;
+        let mut app = app_with_selected_note(4.0);
+        app.show_editor_tab(common::model::EditorTab::Clip);
+        let (kind, anchor) = (crate::note_shape::NoteShapeKind::Humanize, Rect { x: 300.0, y: 10.0, w: 60.0, h: 20.0 });
+        app.handle_event(AppEvent::NoteShape(NoteShapeEvent::Open { kind, anchor }));
+        let mut host: UiHost<AppData> = UiHost::no_redraw();
+        let escape = KeyEvent { state: ElementState::Pressed, text: None, physical_key: PhysicalKey::Escape, repeat: false };
+        for (keyboard, open) in [(Vec::new(), true), (vec![escape], false)] {
+            let screen = PhysicalSize { width: 1280, height: 720 };
+            let input = FrameInput { keyboard, ..FrameInput::default() };
+            let edits = host.frame_to_edits(&app, &mut Scene::new(), screen, input, |app, ui| {
+                dispatch_shortcuts(app, ui, NO_PANE, Rect { x: 0.0, y: 400.0, w: 1280.0, h: 320.0 }, NO_PANE);
+                crate::view::note_shape_panel::draw(app, ui);
+            });
+            for e in edits {
+                e.apply(&mut app);
+            }
+            assert_eq!(app.note_shape_session().is_some(), open);
+        }
+        assert_eq!(app.selected_note_ids(), [SELECTED_NOTE]);
     }
 
     #[test]

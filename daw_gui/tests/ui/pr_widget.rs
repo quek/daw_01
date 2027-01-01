@@ -117,12 +117,15 @@ fn pointer_input(p: PointerFrame) -> FrameInput {
 /// 1 フレーム走らせ、widget が発行した `Edit<AppData>` を `app` に自動 apply する。
 /// 描いた scene を返す (描画の検査用)。
 fn drive(host: &mut UiHost<AppData>, app: &mut AppData, input: FrameInput) -> Scene {
+    drive_in(host, app, input, WIDGET_RECT)
+}
+fn drive_in(host: &mut UiHost<AppData>, app: &mut AppData, input: FrameInput, rect: Rect) -> Scene {
     let mut scene = Scene::new();
-    let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
+    let screen = PhysicalSize { width: rect.w as u32, height: rect.h as u32 };
     // 本番の runner と同じく、毎フレームのパレットを host に渡す (heavy 内の描画が読む)。
     host.set_palette(app.theme.core.clone());
     host.frame(app, &mut scene, screen, input, |app, ui| {
-        let _ = piano_roll(app, ui, WIDGET_RECT);
+        let _ = piano_roll(app, ui, rect);
     });
     scene
 }
@@ -1810,7 +1813,8 @@ fn following_track_overlays_the_sounding_note_frame() {
             app.edit_song(|s| s.tracks[0].follow_chords = follow);
             place_chord(&mut app, 0.0, 4.0, Chord::new(9, ChordKind::Minor), None);
             let mut host = UiHost::<AppData>::no_redraw();
-            let scene = drive(&mut host, &mut app, FrameInput::default());
+            // 「鳴る音で確定」のボタンも出るので、帯が 1 段に収まる幅で見る。
+            let scene = drive_in(&mut host, &mut app, FrameInput::default(), Rect { w: 1000.0, ..WIDGET_RECT });
             let frame = rects_at(&scene, beat_x(0.0), chord_row_top(69))
                 .into_iter()
                 .find(|r| r.fill.a < 0.5 && r.border_width > 0.0);
@@ -1987,6 +1991,154 @@ fn 薄いノートの_shift_クリックも起点から選ぶ() {
     click_with(&mut host, &mut app, (1.5, 64), modifiers(false, true, false));
     let got: std::collections::BTreeSet<_> = app.selected_note_ids().iter().map(|n| (n.clip.clip_id, n.note)).collect();
     assert_eq!(got.into_iter().collect::<Vec<_>>(), [(20, 1), (21, 1), (21, 2)]);
+}
+
+// ---- ストラム / ヒューマナイズ ----
+
+/// 和音 (60 / 64 / 67、2〜3 拍) と、離れた 1 音 (72、6 拍)。全部選んである。
+fn chord_app() -> (AppData, UiHost<AppData>) {
+    let (mut app, _a, _p) = build_app();
+    let notes = vec![mk_note(64, 2.0, 1.0, 100), mk_note(60, 2.0, 1.0, 100), mk_note(67, 2.0, 1.0, 100), mk_note(72, 6.0, 1.0, 100)];
+    setup_clip(&mut app, 1, 10, notes);
+    app.edit_song(|song| song.bpm = 120.0);
+    app.handle_event(AppEvent::SetNoteSelection((1..=4).map(note_key).collect()));
+    (app, UiHost::no_redraw())
+}
+
+/// 本番と同じく、ピアノロールの上に量を決めるパネルを重ねた 1 フレーム。
+fn shape_frame(host: &mut UiHost<AppData>, app: &mut AppData, input: FrameInput) {
+    host.set_palette(app.theme.core.clone());
+    let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
+    host.frame(app, &mut Scene::new(), screen, input, |app, ui| {
+        let _ = piano_roll(app, ui, WIDGET_RECT);
+        daw_gui::view::note_shape_panel::draw(app, ui);
+    });
+}
+
+/// `from` を押して `to` で離す (同じ所ならクリック)。
+fn shape_drag(host: &mut UiHost<AppData>, app: &mut AppData, from: (f32, f32), to: (f32, f32)) {
+    let m = no_mods();
+    let mid = ((from.0 + to.0) * 0.5, (from.1 + to.1) * 0.5);
+    for p in [hold(from.0, from.1, m), press(from.0, from.1, m), hold(mid.0, mid.1, m), hold(to.0, to.1, m), release(to.0, to.1, m)] {
+        shape_frame(host, app, pointer_input(PointerFrame { primary_pressed: p.primary_pressed && p.pos != Some(from) || p.primary_just_pressed, ..p }));
+    }
+    shape_frame(host, app, pointer_input(PointerFrame { pos: Some(to), ..PointerFrame::default() }));
+}
+
+/// `(始まり, 終わり, 強さ)` (ノートの id 順)。
+fn shapes(app: &AppData) -> Vec<(f64, f64, u8)> {
+    let round = |beat: f64| (beat * 1e6).round() / 1e6;
+    clip_notes(app, 1, 10).iter().map(|n| (round(n.start_beat), round(n.start_beat + n.duration_beats), n.velocity)).collect()
+}
+
+const STRUM: (f32, f32) = (265.0, 12.0);
+const HUMANIZE: (f32, f32) = (330.0, 12.0);
+
+/// Strum のパネルで量を引くと、和音の音が下から順に遅れ、終わりは揃ったまま。向きを変えると逆順。離れた 1 音は動かない。
+/// 0 へ戻せば元の形で、何度動かしても Ctrl+Z 1 回で戻る。
+#[test]
+fn ストラムは和音を順にずらし_1_手で戻る() {
+    let (mut app, mut host) = chord_app();
+    let before = shapes(&app);
+    let depth = app.cur.song_doc.undo_depth();
+    shape_drag(&mut host, &mut app, STRUM, STRUM);
+    assert!(app.note_shape_session().is_some(), "{}", app.ui_ephemeral.status_message);
+    assert_eq!(app.cur.song_doc.undo_depth(), depth, "開いただけでは何も変えない");
+
+    // 1 行目 = 量のスライダー (ボタンの真下)。右端まで = 80 ms = 0.16 拍。
+    let (left, right) = ((328.0, 42.0), (780.0, 42.0));
+    shape_drag(&mut host, &mut app, left, right);
+    assert_eq!(shapes(&app), [(2.16, 3.0, 100), (2.0, 3.0, 100), (2.32, 3.0, 100), (6.0, 7.0, 100)]);
+    assert_eq!(app.selected_note_ids().len(), 4, "選んだまま");
+    // 2 行目の右 = 上の音から。
+    shape_drag(&mut host, &mut app, (480.0, 70.0), (480.0, 70.0));
+    assert_eq!(shapes(&app), [(2.16, 3.0, 100), (2.32, 3.0, 100), (2.0, 3.0, 100), (6.0, 7.0, 100)]);
+    shape_drag(&mut host, &mut app, (460.0, 42.0), (10.0, 42.0));
+    assert_eq!(shapes(&app), before, "0 へ戻した");
+    shape_drag(&mut host, &mut app, left, right);
+
+    // 外のクリックで閉じ、形は残る。
+    shape_drag(&mut host, &mut app, (700.0, 400.0), (700.0, 400.0));
+    assert!(app.note_shape_session().is_none(), "閉じた");
+    assert_ne!(shapes(&app), before);
+    assert_eq!(app.cur.song_doc.undo_depth(), depth + 1);
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(shapes(&app), before);
+}
+
+/// Humanize は始まりと強さを別々に散らす。長さは変えず、幅は決めた量まで。振り直すと別の散り方になる。
+#[test]
+fn ヒューマナイズは始まりと強さを散らす() {
+    let (mut app, mut host) = chord_app();
+    let before = shapes(&app);
+    shape_drag(&mut host, &mut app, HUMANIZE, HUMANIZE);
+    // ボタンの左端 296 + 余白 10 + 名前 74 + 溝の余白。1 行目 = タイミング (最大 50 ms = 0.1 拍)。
+    shape_drag(&mut host, &mut app, (386.0, 42.0), (790.0, 42.0));
+    let timed = shapes(&app);
+    assert!(timed.iter().zip(&before).any(|(a, b)| a.0 != b.0), "{timed:?}");
+    for (a, b) in timed.iter().zip(&before) {
+        assert!((a.0 - b.0).abs() <= 0.1 + 1e-6 && (a.1 - a.0 - 1.0).abs() < 1e-5 && a.2 == b.2, "{a:?}");
+    }
+    // 2 行目 = 強さ (最大 40)。タイミングの散り方はそのまま。
+    shape_drag(&mut host, &mut app, (386.0, 70.0), (790.0, 70.0));
+    let hit = shapes(&app);
+    assert!(hit.iter().any(|n| n.2 != 100) && hit.iter().all(|n| (60..=127).contains(&n.2)), "{hit:?}");
+    assert!(hit.iter().zip(&timed).all(|(a, b)| a.0 == b.0), "{hit:?}");
+    // 3 行目 = 振り直す。
+    shape_drag(&mut host, &mut app, (400.0, 98.0), (400.0, 98.0));
+    assert_ne!(shapes(&app), hit);
+    // 開いたまま Ctrl+Z を押すと、元へ戻って閉じる。
+    app.handle_event(AppEvent::Undo);
+    shape_frame(&mut host, &mut app, FrameInput::default());
+    assert_eq!(shapes(&app), before);
+    assert!(app.cur.peph.note_shape.is_none());
+}
+
+/// 選んでいない / 和音が無いときは、開かずに理由を出す。
+#[test]
+fn 掛けられないときは理由を出す() {
+    let (mut app, mut host) = chord_app();
+    app.handle_event(AppEvent::SetNoteSelection(vec![note_key(4)]));
+    shape_drag(&mut host, &mut app, STRUM, STRUM);
+    assert!(app.note_shape_session().is_none() && app.ui_ephemeral.status_message.contains("同時に鳴る音"));
+    app.handle_event(AppEvent::SetNoteSelection(Vec::new()));
+    shape_drag(&mut host, &mut app, HUMANIZE, HUMANIZE);
+    assert!(app.note_shape_session().is_none() && app.ui_ephemeral.status_message.contains("選んでください"));
+}
+
+/// つまみを押したまま止めている間は曲を書き換えず、ほかの所の編集ではパネルは閉じない。すぐ後ろに続く同じ高さの和音は、
+/// 掛けた後も選ばれない。
+#[test]
+fn ヒューマナイズは隣の和音を巻き込まない() {
+    let (mut app, _a, _p) = build_app();
+    let chord = |at: f64| [60, 64, 67].map(|pitch| mk_note(pitch, at, 4.0, 100));
+    setup_clip(&mut app, 1, 10, [chord(0.0), chord(4.0)].concat());
+    app.handle_event(AppEvent::SetNoteSelection((1..=3).map(note_key).collect()));
+    let mut host = UiHost::no_redraw();
+    shape_drag(&mut host, &mut app, HUMANIZE, HUMANIZE);
+
+    let m = no_mods();
+    for p in [hold(386.0, 42.0, m), press(386.0, 42.0, m), hold(450.0, 42.0, m), hold(501.3, 42.0, m), hold(501.3, 42.0, m)] {
+        shape_frame(&mut host, &mut app, pointer_input(p));
+    }
+    let mark = app.cur.song_doc.content_mark().0;
+    for _ in 0..3 {
+        shape_frame(&mut host, &mut app, pointer_input(hold(501.3, 42.0, m)));
+    }
+    assert_eq!(app.cur.song_doc.content_mark().0, mark, "止めている間");
+    shape_frame(&mut host, &mut app, pointer_input(release(501.3, 42.0, m)));
+
+    use daw_gui::{handler::note_shape::NoteShapeEvent, note_shape::NoteShape};
+    let mut reached = false;
+    for seed in 1..=8 {
+        app.handle_event(AppEvent::NoteShape(NoteShapeEvent::Set(NoteShape::Humanize { timing_ms: 50, velocity: 0, seed })));
+        reached |= shapes(&app)[..3].iter().any(|n| n.1 > 4.0);
+        assert_eq!(app.selected_note_ids().len(), 3, "{:?}", shapes(&app));
+    }
+    assert!(reached, "後ろの和音へ食い込む音がある");
+    app.edit_song(|song| song.tracks[0].name = "ほか".into());
+    shape_frame(&mut host, &mut app, FrameInput::default());
+    assert!(app.note_shape_session().is_some(), "ほかの所の編集");
 }
 
 /// 空きから左へ、画面の左端の外まで引いても、範囲は曲の頭から。

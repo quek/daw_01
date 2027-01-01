@@ -4,6 +4,8 @@ use super::*;
 use super::run::snap_toggle_style;
 use super::view_build::TOOLBAR_H;
 use crate::app::{AppData, AppEvent};
+use crate::handler::note_shape::NoteShapeEvent;
+use crate::note_shape::NoteShapeKind;
 use crate::view::snap::SNAP_LABELS;
 
 const PAD: f32 = 6.0;
@@ -14,6 +16,8 @@ enum Item {
     Snap,
     SnapUnit,
     Quantize,
+    Strum,
+    Humanize,
     Fit,
     Fold,
     SnapDraw,
@@ -30,6 +34,8 @@ fn items(freeze: bool) -> impl Iterator<Item = (Item, f32, f32)> {
         (Item::SnapUnit, 90.0, PAD),
         // "Quantize" = 8 字 * 12 * 0.527 = 50.6px + 余白。
         (Item::Quantize, 66.0, PAD),
+        (Item::Strum, 50.0, PAD),
+        (Item::Humanize, 70.0, PAD),
         (Item::Fit, 50.0, PAD),
         (Item::Fold, 50.0, PAD * 2.0),
         (Item::SnapDraw, 100.0, PAD),
@@ -71,6 +77,12 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     });
 }
 
+fn open_shape(ui: &mut Ui<'_, AppData>, label: &str, anchor: Rect, kind: NoteShapeKind) {
+    ui.button_at(("pr_shape", label), label, anchor, || {
+        Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::NoteShape(NoteShapeEvent::Open { kind, anchor })))
+    });
+}
+
 fn draw_item(app: &AppData, ui: &mut Ui<'_, AppData>, item: Item, rect: Rect) {
     let send = |ev: AppEvent| Edit::mutate(move |app: &mut AppData| app.handle_event(ev));
     let style = &snap_toggle_style(&app.theme.core);
@@ -96,6 +108,9 @@ fn draw_item(app: &AppData, ui: &mut Ui<'_, AppData>, item: Item, rect: Rect) {
                 })
             });
         }
+        // 真下に量を決める小さなパネルを開く (`view::note_shape_panel`)。
+        Item::Strum => open_shape(ui, "Strum", rect, NoteShapeKind::Strum),
+        Item::Humanize => open_shape(ui, "Humanize", rect, NoteShapeKind::Humanize),
         Item::Fit => {
             ui.button_at("pr_fit", "Fit", rect, || send(AppEvent::FitPianoRollToClip));
         }
@@ -138,7 +153,7 @@ mod tests {
             assert_eq!(place(2000.0, freeze).last().unwrap().1.y, 3.0, "広ければ 1 段");
             for width in (120..900).step_by(7).map(|w| w as f32) {
                 let placed = place(width, freeze);
-                assert_eq!(placed.len(), if freeze { 9 } else { 8 });
+                assert_eq!(placed.len(), if freeze { 11 } else { 10 });
                 for (i, (item, r)) in placed.iter().enumerate() {
                     assert!(r.x >= PAD && r.x + r.w + PAD <= width, "{item:?} {width}");
                     assert!(placed[..i].iter().all(|(_, o)| o.y < r.y || o.x + o.w < r.x), "{item:?} {width}");

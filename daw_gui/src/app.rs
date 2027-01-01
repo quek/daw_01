@@ -1625,6 +1625,7 @@ impl AppData {
             }
             AppEvent::BroadcastDiscreteClipEdit { targets, edit } => self.broadcast_discrete_clip_edit(&targets, edit),
             AppEvent::SplitJoin(ev) => self.handle_split_join_event(ev),
+            AppEvent::NoteShape(ev) => self.handle_note_shape_event(ev),
             AppEvent::AudioEditor(ev) => self.handle_audio_editor_event(ev),
             AppEvent::Clipboard(ev) => self.handle_clipboard_event(ev),
             AppEvent::Range(ev) => self.handle_range_event(ev),

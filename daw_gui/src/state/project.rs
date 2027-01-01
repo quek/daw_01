@@ -769,6 +769,8 @@ pub struct ProjectEphemeral {
     pub font_picker: Option<crate::app_types::FontPickerState>,
     /// r.md #157: コードトラックの帯のポップアップ / 右クリックメニュー / 帯の位置の mirror。
     pub chord_band: crate::state::chord_band::ChordBandEphemeral,
+    /// 開いているストラム / ヒューマナイズのパネル。
+    pub note_shape: Option<crate::handler::note_shape::NoteShapeSession>,
     /// 内蔵 FM シンセの音色の一覧 / 保存の画面。
     pub fm4_preset: crate::state::fm4_preset::Fm4PresetUi,
 }
@@ -1159,6 +1161,7 @@ impl ProjectState {
                 send_picker: None,
                 font_picker: None,
                 chord_band: crate::state::chord_band::ChordBandEphemeral::default(),
+                note_shape: None,
                 fm4_preset: crate::state::fm4_preset::Fm4PresetUi::default(),
             },
         }
