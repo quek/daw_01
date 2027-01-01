@@ -2,10 +2,14 @@
 //!
 //! 重なり (他の窓・モーダル・開いた一覧) の判定は daw-ui の floating window に任せ、エディタの上に来たフレームだけ、
 //! X 窓の座標に直して送る。押し始めたら全部のボタンを離すまで、その X 窓が受け続ける (窓の外へ出ても)。
+//! ファイルのドラッグは pointer と別に届ける (自分のドラッグなら、落とすのは `runner::os_file_drag`)。
 //! キーの行き先は `super::device_windows::focused`。
 
-use daw_ui_core::{Edit, LINE_HEIGHT_PX, PointerFrame, Ui};
+use std::path::PathBuf;
+
+use daw_ui_core::{DroppedFiles, Edit, LINE_HEIGHT_PX, PointerFrame, Ui};
 use daw_ui_platform::CursorIcon;
+use daw_ui_platform::winit_backend::path_to_file_uri;
 use daw_ui_renderer::Rect;
 use editor_wire::{BTN_LEFT, BTN_RIGHT, ToShell};
 
@@ -29,19 +33,28 @@ impl Shown {
     }
 }
 
+fn uris(paths: &[PathBuf]) -> Vec<String> {
+    paths.iter().filter_map(|p| path_to_file_uri(p)).collect()
+}
+
 /// 1 フレームぶんの行き先を集める。
 #[derive(Default)]
 pub(super) struct Router {
     shown: Vec<Shown>,
     hovered: Option<Shown>,
+    /// 他のアプリから、この X 窓に落とされたファイル。
+    dropped: Option<(Shown, DroppedFiles)>,
 }
 
 impl Router {
     /// `window` を、その floating region の中で申告する (下から上の順)。
-    pub(super) fn offer(&mut self, ui: &Ui<'_, AppData>, window: Shown) {
+    pub(super) fn offer(&mut self, ui: &mut Ui<'_, AppData>, window: Shown) {
         self.shown.push(window);
         if ui.pointer().pos.is_some_and(|(x, y)| window.rect.contains(x, y)) {
             self.hovered = Some(window);
+        }
+        if let Some(files) = ui.take_file_drop_in_rect(window.rect) {
+            self.dropped = Some((window, files));
         }
     }
 
@@ -49,6 +62,24 @@ impl Router {
     pub(super) fn finish(self, app: &AppData, ui: &mut Ui<'_, AppData>) {
         let input = &app.ui_ephemeral.editor_input;
         let raw = ui.raw_pointer();
+        if let Some((w, files)) = self.dropped {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                app.ui_ephemeral.editor_input.drop_files(w.xid, w.local(files.position), &files.paths);
+            }));
+        }
+        let over = self.hovered.is_some();
+        if over != input.over {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.ui_ephemeral.editor_input.over = over));
+        }
+        // 自分のドラッグの間は、その位置が pointer の位置 (`runner::os_file_drag`)。
+        let carried = !app.ui_ephemeral.own_file_drag.is_empty();
+        let files = self.hovered.filter(|_| carried).and_then(|w| Some((w.xid, w.local(raw.pos?))));
+        if files != input.files {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                let ui = &mut app.ui_ephemeral;
+                ui.editor_input.carry_files(files, &ui.own_file_drag);
+            }));
+        }
         let pressed = input.pressed.and_then(|xid| self.shown.iter().copied().find(|w| w.xid == xid));
         // 他の所で押したまま通り過ぎるドラッグは、エディタへは届けない。
         let elsewhere = pressed.is_none()
@@ -78,6 +109,22 @@ impl Router {
 }
 
 impl EditorInput {
+    /// 自分のファイルのドラッグが `at` に来た (`None` = どのエディタの上でもない)。
+    fn carry_files(&mut self, at: Option<(u32, (f64, f64))>, paths: &[PathBuf]) {
+        let before = std::mem::replace(&mut self.files, at);
+        self.outbox.push(match at {
+            Some((xid, at)) if before.is_some_and(|(b, _)| b == xid) => ToShell::FilesMoved { at },
+            Some((xid, at)) => ToShell::FilesEntered { xid, at, uris: uris(paths) },
+            None => ToShell::FilesLeft,
+        });
+    }
+
+    /// 他のアプリからのファイルが落とされた。
+    fn drop_files(&mut self, xid: u32, at: (f64, f64), paths: &[PathBuf]) {
+        self.outbox.push(ToShell::FilesEntered { xid, at, uris: uris(paths) });
+        self.outbox.push(ToShell::FilesDropped);
+    }
+
     fn apply(&mut self, at: Option<(Shown, (f32, f32))>, p: &PointerFrame, lost: bool) {
         let others = std::mem::take(&mut self.others);
         if lost {

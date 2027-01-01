@@ -36,7 +36,7 @@ use daw_gui::view::{root, tab_strip};
 use common::fm4_presets::{Category, factory};
 use daw_gui::view::track_inspector::{layout as inspector_layout, native_panel};
 use daw_gui::widgets::select_modifier::SelectModifier;
-use daw_ui_core::{FrameInput, PointerFrame, UiHost};
+use daw_ui_core::{DroppedFiles, FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::{Rect, Scene, TextureHandle};
 
@@ -772,6 +772,47 @@ fn an_editor_takes_the_focus_when_its_picture_arrives() {
         let _ = h.settle();
         assert_eq!(h.colored(), [if busy { other } else { late }], "busy={busy}");
     }
+}
+
+/// 運んでいるファイルは、pointer の下の一番上のエディタ (開いているメニューも) に届く。ファイルを運んでいない、ただ押した
+/// ままの動きは届かない。他のアプリから落とされたファイルは、エディタへ渡り、裏のアレンジには入らない。
+#[test]
+fn carried_files_go_to_the_editor_under_the_pointer() {
+    use editor_wire::ToShell;
+    let mut h = Harness::new();
+    let id = h.add_plugin_with_editor();
+    h.toggle_window(id);
+    let (body, xid) = (h.window(id), 10 * id as u32);
+    let (x, y) = (body.x + 50.0, body.y + 60.0);
+    let _ = h.settle();
+    let sent = |h: &mut Harness| -> Vec<ToShell> {
+        let out = std::mem::take(&mut h.app.ui_ephemeral.editor_input.outbox);
+        out.into_iter().filter(|m| format!("{m:?}").starts_with("Files")).collect()
+    };
+    let uris = vec!["file:///s/a%20b.wav".to_string()];
+    h.press(BACKGROUND);
+    h.hold((x, y));
+    assert_eq!(sent(&mut h), [], "ファイルを運んでいない");
+    h.app.ui_ephemeral.own_file_drag = vec!["/s/a b.wav".into()];
+    h.hold((x, y));
+    assert_eq!(sent(&mut h), [ToShell::FilesEntered { xid, at: (50.0, 60.0), uris: uris.clone() }]);
+    h.hold((x, y));
+    assert_eq!(sent(&mut h), [], "動いていない");
+    h.hold((x + 10.0, y));
+    assert_eq!(sent(&mut h), [ToShell::FilesMoved { at: (60.0, 60.0) }]);
+    h.hold((body.x + 410.0, body.y + 10.0));
+    assert!(matches!(sent(&mut h)[..], [ToShell::FilesEntered { xid: menu, .. }] if menu == xid + 1), "メニュー");
+    h.hold(BACKGROUND);
+    assert_eq!(sent(&mut h), [ToShell::FilesLeft]);
+    h.app.ui_ephemeral.own_file_drag.clear();
+    h.release(BACKGROUND);
+    assert_eq!(sent(&mut h), []);
+
+    let depth = h.app.cur.song_doc.undo_depth();
+    let file_drop = Some(DroppedFiles { paths: vec!["/s/a b.wav".into()], position: (x, y) });
+    let _ = h.input(FrameInput { file_drop, ..FrameInput::default() });
+    assert_eq!(sent(&mut h), [ToShell::FilesEntered { xid, at: (50.0, 60.0), uris }, ToShell::FilesDropped]);
+    assert_eq!(h.app.cur.song_doc.undo_depth(), depth);
 }
 
 /// 画面に focus があっても、閉じるキー以外は本体のもの (Space = 再生)。

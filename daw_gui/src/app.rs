@@ -269,6 +269,7 @@ impl AppData {
                 editor_input: Default::default(),
                 focus_on_open: None,
                 pending_os_file_drag: Vec::new(),
+                own_file_drag: Vec::new(),
             },
             // r.md #49: 起動直後は「アクティブ」から始める。winit は起動時の
             // `Focused(true)` を必ずしも送らないので、false 始まりだと最初の

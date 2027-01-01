@@ -205,6 +205,8 @@ pub struct UiEphemeral {
     /// `AppData::request_os_file_drag` が積み、runner がフレームの後に取り出して
     /// OS のドラッグを始める (空 = 予約なし)。
     pub pending_os_file_drag: Vec<PathBuf>,
+    /// いま自分が出している OS のファイルドラッグのファイル (runner が書く。出していなければ空)。
+    pub own_file_drag: Vec<PathBuf>,
     /// 動画の書き出し先の選択の返事待ち。
     pub export_dialog: DialogSlot<()>,
     /// Save As の保存先の選択の返事待ち。持ち主 = 保存するタブ (待つ間に別のタブへ移っても、そのタブを保存する)。

@@ -40,6 +40,10 @@ pub struct EditorInput {
     pub pressed: Option<u32>,
     /// 押しているボタン (evdev の番号)。
     pub buttons: Vec<u32>,
+    /// pointer が、最後のフレームに入力を受けるエディタの上にあった (他の所で押したままのドラッグでも)。
+    pub over: bool,
+    /// 自分のファイルのドラッグが、最後のフレームに乗っていた X 窓と、その左上からの位置。
+    pub files: Option<(u32, (f64, f64))>,
     /// このフレームにエディタへ送る入力 (フレームの終わりに、キーの focus の後で送る)。
     pub outbox: Vec<editor_wire::ToShell>,
     /// このフレームに変わった、左右以外のボタン (evdev の番号、押したか)。UI は扱わないので runner が書く。

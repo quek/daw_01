@@ -1,7 +1,7 @@
 //! D&D の橋渡し (docs/plan_wayland_native.md §8.1)。
 //!
 //! **親 → 入れ子の X 窓** (外部アプリ / daw_gui → エディタ): 親 (session の compositor) が toplevel / popup の surface に
-//! `wl_data_device.enter` を送ってきたら、その offer を smithay の [`Source`] として包み ([`ParentOfferSource`])、入れ子の
+//! `wl_data_device.enter` を送ってきたら、その offer を smithay の [`Source`] として包み ([`IncomingSource`])、入れ子の
 //! X 窓に `DndFocus` を直に呼ぶ (enter / motion / leave / drop)。親が drag している間は入れ子に button が来ないので、
 //! smithay の `DnDGrab` は使わない。X11Surface の `DndFocus` が XdndEnter / Position / Drop を送り、X の受け手が
 //! `XConvertSelection` すると XWM が [`Source::send`] を呼ぶ → 親の offer の `receive` へ fd をそのまま渡す。
@@ -9,6 +9,9 @@
 //! finish の条件 (外すと親の compositor が致命的なエラーで接続 B ごと切る — smithay の `InvalidFinish` など):
 //! offer の version ≥ 3、親の drop を受けた後、最後の accept が non-null、最後に受けた action が none 以外。
 //! 条件を満たさなければ finish せずに destroy する (ドラッグ元には `cancelled` が届く)。
+//!
+//! **本体の中のエディタ**の上では、親の drag は daw_gui に届く。daw_gui がファイルの URI と位置を専用の口で送ってくるので
+//! ([`Shell::panel_files_entered`])、同じ X 窓への受け渡しに、親の offer の代わりにその URI を載せる。
 //!
 //! **穴**: smithay の XWM は X の `XdndStatus` の accept bit を [`Source::accepted`] へ流さない
 //! (`xwm/dnd.rs` の `handle_status`)。親へは enter の時点で accept を返し、それを変えない (エディタのどこの上でも accept の
@@ -66,15 +69,24 @@ impl Default for OfferState {
     }
 }
 
-/// 親の drag の offer を入れ子の X 窓に見せる [`Source`]。
+/// 中身の出どころ。
 #[derive(Debug)]
-pub(crate) struct ParentOfferSource {
-    offer: WlDataOffer,
+enum Origin {
+    /// 親の drag の offer。
+    Parent(WlDataOffer),
+    /// daw_gui が送ってきたファイル (`text/uri-list` の中身)。
+    Panel(Arc<str>),
+}
+
+/// 外から来た drag を入れ子の X 窓に見せる [`Source`]。
+#[derive(Debug)]
+pub(crate) struct IncomingSource {
+    origin: Origin,
     metadata: SourceMetadata,
     st: Mutex<OfferState>,
 }
 
-impl ParentOfferSource {
+impl IncomingSource {
     fn state(&self) -> std::sync::MutexGuard<'_, OfferState> {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -83,20 +95,22 @@ impl ParentOfferSource {
     fn abandon(&self, why: &str) {
         let mut st = self.state();
         if !st.done {
-            debug!(why, "parent drag offer destroyed without finish");
+            debug!(why, "incoming drag ended without finish");
             st.done = true;
-            self.offer.destroy();
+            if let Origin::Parent(offer) = &self.origin {
+                offer.destroy();
+            }
         }
     }
 }
 
-impl IsAlive for ParentOfferSource {
+impl IsAlive for IncomingSource {
     fn alive(&self) -> bool {
         !self.state().done
     }
 }
 
-impl Source for ParentOfferSource {
+impl Source for IncomingSource {
     fn metadata(&self) -> Option<SourceMetadata> {
         Some(self.metadata.clone())
     }
@@ -110,11 +124,11 @@ impl Source for ParentOfferSource {
         if self.state().done {
             return;
         }
-        debug!(
-            mime_type,
-            "X target requested drag data from the parent offer"
-        );
-        receive_to_fd(&self.offer, mime_type.to_string(), fd);
+        debug!(mime_type, "X target requested the data of an incoming drag");
+        match &self.origin {
+            Origin::Parent(offer) => receive_to_fd(offer, mime_type.to_string(), fd),
+            Origin::Panel(list) => crate::selection::write_text(list.clone(), fd),
+        }
     }
 
     fn drop_performed(&self) {
@@ -131,24 +145,25 @@ impl Source for ParentOfferSource {
             return;
         }
         st.done = true;
-        let ok = self.offer.version() >= 3
+        let Origin::Parent(offer) = &self.origin else { return };
+        let ok = offer.version() >= 3
             && st.dropped
             && st.accepted.is_some()
             && !st.action.is_empty();
-        debug!(ok, version = self.offer.version(), dropped = st.dropped, accepted = ?st.accepted, action = ?st.action, "X target finished the drop");
+        debug!(ok, version = offer.version(), dropped = st.dropped, accepted = ?st.accepted, action = ?st.action, "X target finished the drop");
         if ok {
-            self.offer.finish();
+            offer.finish();
         }
-        self.offer.destroy();
+        offer.destroy();
     }
 }
 
-/// 親の drag が入れ子の X 窓の上にある間の状態。
+/// 外からの drag が入れ子の X 窓の上にある間の状態。
 pub(crate) struct IncomingDrag {
     target: X11Surface,
-    source: Arc<ParentOfferSource>,
+    source: Arc<IncomingSource>,
     /// X の受け手が XDND を話さないときは None (親へは reject を返してある)。
-    offer: Option<XwmOfferData<ParentOfferSource>>,
+    offer: Option<XwmOfferData<IncomingSource>>,
 }
 
 fn drag_offer(data_device: &WlDataDevice) -> Option<DragOffer> {
@@ -173,24 +188,9 @@ impl Shell {
             .find(|m| *m == URI_LIST)
             .or(mimes.first())
             .cloned();
-        let source = Arc::new(ParentOfferSource {
-            offer: offer.inner().clone(),
-            metadata: SourceMetadata {
-                mime_types: mimes,
-                dnd_actions: [DndAction::Copy, DndAction::Move].into_iter().collect(),
-            },
-            st: Mutex::default(),
-        });
-        let serial = SERIAL_COUNTER.next_serial();
-        let dh = self.dh.clone();
-        let seat = self.seat.clone();
-        let xoffer = DndFocus::enter(&target, self, &dh, source.clone(), &seat, loc, &serial);
-        let accepted = if xoffer.is_some() { mime } else { None };
-        debug!(
-            xid = target.window_id(),
-            ?accepted,
-            "parent drag entered an X window"
-        );
+        let actions = [DndAction::Copy, DndAction::Move];
+        let (source, taken) = self.enter_x_window(target, Origin::Parent(offer.inner().clone()), mimes, &actions, loc);
+        let accepted = mime.filter(|_| taken);
         offer.accept_mime_type(offer.serial, accepted.clone());
         let actions = if accepted.is_some() {
             WlDndAction::Copy | WlDndAction::Move
@@ -206,11 +206,107 @@ impl Shell {
             },
         );
         source.state().accepted = accepted;
-        self.incoming = Some(IncomingDrag {
-            target,
-            source,
-            offer: xoffer,
+    }
+
+    /// `target` に drag を入れる。戻り値の `bool` = 受け手が XDND を話す。
+    fn enter_x_window(
+        &mut self,
+        target: X11Surface,
+        origin: Origin,
+        mime_types: Vec<String>,
+        actions: &[DndAction],
+        loc: Point<f64, Logical>,
+    ) -> (Arc<IncomingSource>, bool) {
+        let metadata = SourceMetadata { mime_types, dnd_actions: actions.iter().copied().collect() };
+        let source = Arc::new(IncomingSource { origin, metadata, st: Mutex::default() });
+        let (dh, seat, serial) = (self.dh.clone(), self.seat.clone(), SERIAL_COUNTER.next_serial());
+        let offer = DndFocus::enter(&target, self, &dh, source.clone(), &seat, loc, &serial);
+        let taken = offer.is_some();
+        debug!(xid = target.window_id(), taken, "a drag entered an X window");
+        self.incoming = Some(IncomingDrag { target, source: source.clone(), offer });
+        (source, taken)
+    }
+
+    /// 前の drag の残りを捨てる。
+    fn discard_incoming(&mut self) {
+        // daw_gui から来た drag は別の口なので、その leave より先に親の enter が来る。X の受け手に出たと知らせる。
+        if self.carries_panel_files() {
+            self.leave_incoming();
+            return;
+        }
+        if let Some(old) = self.incoming.take()
+            && !old.source.state().dropped
+        {
+            old.source.abandon("superseded by a new enter");
+        }
+    }
+
+    fn move_incoming(&mut self, loc: Point<f64, Logical>) {
+        self.incoming_with(|s, d| {
+            let seat = s.seat.clone();
+            DndFocus::motion(&d.target, s, d.offer.as_mut(), &seat, loc, InputTime::now());
         });
+    }
+
+    fn leave_incoming(&mut self) {
+        let Some(mut d) = self.incoming.take() else {
+            return;
+        };
+        if d.source.state().dropped {
+            // drop の後の leave は終わりの合図ではない (受け手の finish を待つ)。
+            return;
+        }
+        let seat = self.seat.clone();
+        DndFocus::leave(&d.target, self, d.offer.as_mut(), &seat);
+        d.source.state().done = true; // 親の offer は、親が destroy する (drop の前の leave)。
+    }
+
+    fn drop_incoming(&mut self) {
+        self.incoming_with(|s, d| {
+            if std::mem::replace(&mut d.source.state().dropped, true) {
+                return;
+            }
+            if d.offer.is_none() {
+                d.source
+                    .abandon("dropped on an X window that does not speak XDND");
+                return;
+            }
+            debug!(xid = d.target.window_id(), "a drag was dropped on an X window");
+            let seat = s.seat.clone();
+            DndFocus::drop(&d.target, s, d.offer.as_mut(), &seat);
+        });
+    }
+
+    /// daw_gui が持っているファイルの drag が、本体の中に出している `target` に入った。
+    pub(crate) fn panel_files_entered(&mut self, target: X11Surface, (x, y): (f64, f64), uris: &[String]) {
+        self.leave_incoming();
+        // RFC 2483: 1 行に 1 つ、行末は CRLF。
+        let list: String = uris.iter().flat_map(|u| [u.as_str(), "\r\n"]).collect();
+        let origin = Origin::Panel(list.into());
+        self.enter_x_window(target, origin, vec![URI_LIST.into()], &[DndAction::Copy], Shell::location(x, y));
+    }
+
+    pub(crate) fn panel_files_moved(&mut self, (x, y): (f64, f64)) {
+        if self.carries_panel_files() {
+            self.move_incoming(Shell::location(x, y));
+        }
+    }
+
+    pub(crate) fn panel_files_left(&mut self) {
+        if self.carries_panel_files() {
+            self.leave_incoming();
+        }
+    }
+
+    pub(crate) fn panel_files_dropped(&mut self) {
+        if self.carries_panel_files() {
+            self.drop_incoming();
+        }
+    }
+
+    /// いまの drag が、daw_gui から来たものか (親から来たものには触らない)。
+    fn carries_panel_files(&self) -> bool {
+        self.incoming.as_ref().is_some_and(|d| matches!(d.source.origin, Origin::Panel(_)))
     }
 
     fn incoming_with(&mut self, f: impl FnOnce(&mut Shell, &mut IncomingDrag)) {
@@ -233,37 +329,24 @@ impl DataDeviceHandler for Shell {
         y: f64,
         surface: &WlSurface,
     ) {
-        // 前の drag の残り (drop 前に leave しないまま新しい enter が来ることは無いが、念のため捨てる)。
-        if let Some(old) = self.incoming.take()
-            && !old.source.state().dropped
-        {
-            old.source.abandon("superseded by a new enter");
-        }
+        self.discard_incoming();
         if let Some(offer) = drag_offer(dd) {
             self.incoming_enter(offer, surface, Shell::location(x, y));
         }
     }
 
+    // 以下、daw_gui から来た drag には触らない (別の窓から本体の中のエディタへ移ると、親の leave の方が後に来うる)。
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
-        let Some(mut d) = self.incoming.take() else {
-            return;
-        };
-        if d.source.state().dropped {
-            // drop の後の leave は終わりの合図ではない (受け手の finish を待つ)。
-            return;
+        if !self.carries_panel_files() {
+            self.leave_incoming();
         }
-        let seat = self.seat.clone();
-        DndFocus::leave(&d.target, self, d.offer.as_mut(), &seat);
-        d.source.state().done = true; // 親が offer を destroy する (drop の前の leave)。
     }
 
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, x: f64, y: f64) {
         // popup の境界は親でも別の surface なので (leave / enter が来る)、motion の間は同じ X 窓のまま。
-        let loc = Shell::location(x, y);
-        self.incoming_with(|s, d| {
-            let seat = s.seat.clone();
-            DndFocus::motion(&d.target, s, d.offer.as_mut(), &seat, loc, InputTime::now());
-        });
+        if !self.carries_panel_files() {
+            self.move_incoming(Shell::location(x, y));
+        }
     }
 
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, dd: &WlDataDevice) {
@@ -271,20 +354,9 @@ impl DataDeviceHandler for Shell {
     }
 
     fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
-        self.incoming_with(|s, d| {
-            d.source.state().dropped = true;
-            if d.offer.is_none() {
-                d.source
-                    .abandon("dropped on an X window that does not speak XDND");
-                return;
-            }
-            debug!(
-                xid = d.target.window_id(),
-                "parent drag dropped on an X window"
-            );
-            let seat = s.seat.clone();
-            DndFocus::drop(&d.target, s, d.offer.as_mut(), &seat);
-        });
+        if !self.carries_panel_files() {
+            self.drop_incoming();
+        }
     }
 }
 
@@ -306,7 +378,7 @@ impl DataOfferHandler for Shell {
         action: WlDndAction,
     ) {
         if let Some(d) = &self.incoming
-            && d.source.offer == *offer.inner()
+            && matches!(&d.source.origin, Origin::Parent(o) if o == offer.inner())
         {
             trace!(?action, "parent compositor selected action");
             d.source.state().action = action;

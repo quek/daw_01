@@ -37,6 +37,25 @@ fn is_x_internal(mime: &str) -> bool {
     )
 }
 
+/// daw_gui から受けた文字列を、読みに来た X の client へ渡す。相手が読むまで塞がりうるので、別のスレッドで書く。
+pub(crate) fn write_text(text: std::sync::Arc<str>, fd: OwnedFd) {
+    let spawned = std::thread::Builder::new().name("hand over text".into()).spawn(move || {
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd as _;
+        // XWM の pipe は非ブロックで来る。そのままだと、pipe に入りきらない分が途中で切れる。
+        // SAFETY: 自分が持っている fd の flag を変えるだけ (読む側の fd の flag は別)。
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, 0) } != 0 {
+            warn!(error = %std::io::Error::last_os_error(), "pipe をブロックにできない");
+        }
+        if let Err(error) = std::fs::File::from(fd).write_all(text.as_bytes()) {
+            debug!(%error, "相手が文字列を最後まで読まなかった");
+        }
+    });
+    if let Err(e) = spawned {
+        warn!(%e, "文字列を渡す thread を作れない");
+    }
+}
+
 /// 状態 (`Shell::sel`)。
 #[derive(Default)]
 pub(crate) struct Selection {
@@ -153,19 +172,41 @@ impl Shell {
     /// X の client が (親の) selection を読みに来た。
     pub(crate) fn x_reads_parent_selection(&mut self, mime: String, fd: OwnedFd) {
         if let Some(text) = self.sel.from_gui.clone() {
-            // 相手が読むまで塞がりうるので、別のスレッドで書く。
-            let spawned = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
-                use std::io::Write as _;
-                let _ = std::fs::File::from(fd).write_all(text.as_bytes());
-            });
-            if let Err(e) = spawned {
-                warn!(%e, "clipboard を渡す thread を作れない");
-            }
+            write_text(text, fd);
             return;
         }
         match &self.sel.parent {
             Some(offer) => receive_to_fd(offer.inner(), mime, fd),
             None => debug!("親の selection が無い"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+
+    /// pipe (64 KiB) に入りきらない文字列も、遅れて読む相手に全部届く。XWM と同じ非ブロックの pipe で。
+    #[test]
+    fn text_longer_than_the_pipe_arrives_whole() {
+        let mut fds = [0; 2];
+        // SAFETY: 2 要素の配列に書かせ、できた fd を 1 回ずつ所有する。
+        let (read, write) = unsafe {
+            assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK), 0);
+            (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
+        };
+        let text = "file:///a%20b.wav\r\n".repeat(10_000);
+        super::write_text(text.as_str().into(), write);
+        let (mut read, mut got) = (std::fs::File::from(read), Vec::new());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            match read.read_to_end(&mut got) {
+                Ok(_) => break,
+                Err(e) => assert!(e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < end, "{e}"),
+            }
+        }
+        assert_eq!(got.len(), text.len());
     }
 }

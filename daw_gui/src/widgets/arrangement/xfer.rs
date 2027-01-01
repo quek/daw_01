@@ -162,11 +162,13 @@ fn track_payload(app: &AppData, ids: &[u32]) -> Option<ProjectTransferPayload> {
 
 /// [`promote`] の後・`drag::advance` の前に呼ぶ。セルは `launcher::carry_out`。
 pub(super) fn promote_to_os_file_drag(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
+    let raw = ui.raw_pointer().pos;
     let st: &mut ArrangementState = ui.widget_state(f.wid);
     let Some(d) = st.clip_drag.as_ref().filter(|d| d.kind == ClipDragKind::Move) else {
         return;
     };
-    let (x, y) = f.pointer.pos.unwrap_or(d.last_mouse);
+    // 浮かぶ窓の上にいる間、面の pointer には位置が無い。つまんですぐプラグインのエディタの上へ入っても始める。
+    let (x, y) = raw.unwrap_or(d.last_mouse);
     if (x - d.anchor_mouse.0).abs() + (y - d.anchor_mouse.1).abs() < super::geometry::CLIP_CLICK_DRAG_SLOP_PX {
         return;
     }

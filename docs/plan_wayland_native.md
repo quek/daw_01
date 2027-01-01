@@ -433,7 +433,7 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
 | 外部アプリ → daw_gui (今の不具合) | winit 0.31: `DragEntered{id, position}` の handler で、同期的に uri-list を持つか見て `set_valid_dnd_actions(Copy)`。`DragPosition` で位置を更新。`DragDropped` で `fetch_data_transfer(id, UriList)`。`DataTransferReceived` を path に戻し (file: で host が空 / localhost のものだけ)、中立の `FileDragDropped{paths, pos}` を出す。drop の位置は最後の `DragPosition` (物理 px) | verified (API) |
 | daw_gui → 外部アプリ | audio source を持つクリップ / セルを動かして slop を超えた時点で `start_drag(paths を uri-list で)`。渡すのは今と同じく素材ファイルそのもの (`widgets/arrangement/xfer.rs:278-333`)。§16 の決定 5 | verified |
 | daw_gui → 自分 (窓の中の移動) | §8.2 の `OwnDragSession` が、自窓の上の `DragPosition` を合成の `PointerMoved` に、自窓の `DragDropped` を確定に写す。arrangement の drag の session コードは変えない。`OutgoingDragDropped` だけが来たら外へ落ちたものとして窓の中の移動を取り消す (今の昇格と同じく、クリップは元の位置に残る) | likely |
-| 外部アプリ / daw_gui → エディタ (#141) | niri が plugin_host の toplevel に `wl_data_device.enter` を送る。wl-shell は親の offer を smithay の `Source` として包み (`ParentOfferSource`)、入れ子の seat に合成の drag を置く (親の compositor が drag している間は入れ子に button event が来ないので、smithay の `DnDGrab` は開始データと release を合成するか、pub の `DndFocus` の enter / motion / drop を直に呼ぶ [verified: smithay `input/dnd/grab.rs:85-105, 369-376`、`input/dnd/mod.rs:102-136`])。親の motion / drop を入れ子へ流すと、`X11Surface: DndFocus` が XdndEnter / Position / Drop を送る。`ParentOfferSource` の写像: send = `offer.receive`、choose_action = `set_actions`、**finished = (offer の version ≥ 3、drop 済み、最後の accept が non-null、最後に受けた `wl_data_offer.action` が none 以外) のときだけ `offer.finish`、その後 destroy**、cancel = finish せずに destroy。条件を外れた finish は致命的なエラー (smithay の `InvalidFinish`) で接続 B ごと切れる [verified]。**穴**: X の `XdndStatus` が `Source::accepted` を呼ばない [verified: smithay `xwm/dnd.rs:303-345`]。smithay は accept bit と無関係に action を選ぶので、merge までは**事実上いつも accept する** (エディタのどこの上でも accept のカーソルが出る)。受け手の拒否は drop の時点で `cancel` として分かり、親の offer は finish せずに destroy する (ドラッグ元には `dnd_drop_performed` の後に `cancelled` が届く)。upstream に数行の patch を P2 で出す。**fallback** (合成の drag が成り立たなかったとき): drop の時点で親の offer を受け切り、その位置の X 窓へ wl-shell が X 側の source として XdndEnter / Position / Drop を一度に送る (途中の accept の表示は失われる) | verified (部品) / inferred (組み合わせ) |
+| 外部アプリ / daw_gui → エディタ (#141) | niri が plugin_host の toplevel に `wl_data_device.enter` を送る。wl-shell は親の offer を smithay の `Source` として包み (`IncomingSource`)、入れ子の seat に合成の drag を置く (親の compositor が drag している間は入れ子に button event が来ないので、smithay の `DnDGrab` は開始データと release を合成するか、pub の `DndFocus` の enter / motion / drop を直に呼ぶ [verified: smithay `input/dnd/grab.rs:85-105, 369-376`、`input/dnd/mod.rs:102-136`])。親の motion / drop を入れ子へ流すと、`X11Surface: DndFocus` が XdndEnter / Position / Drop を送る。`IncomingSource` の写像: send = `offer.receive`、choose_action = `set_actions`、**finished = (offer の version ≥ 3、drop 済み、最後の accept が non-null、最後に受けた `wl_data_offer.action` が none 以外) のときだけ `offer.finish`、その後 destroy**、cancel = finish せずに destroy。条件を外れた finish は致命的なエラー (smithay の `InvalidFinish`) で接続 B ごと切れる [verified]。**穴**: X の `XdndStatus` が `Source::accepted` を呼ばない [verified: smithay `xwm/dnd.rs:303-345`]。smithay は accept bit と無関係に action を選ぶので、merge までは**事実上いつも accept する** (エディタのどこの上でも accept のカーソルが出る)。受け手の拒否は drop の時点で `cancel` として分かり、親の offer は finish せずに destroy する (ドラッグ元には `dnd_drop_performed` の後に `cancelled` が届く)。upstream に数行の patch を P2 で出す。**fallback** (合成の drag が成り立たなかったとき): drop の時点で親の offer を受け切り、その位置の X 窓へ wl-shell が X 側の source として XdndEnter / Position / Drop を一度に送る (途中の accept の表示は失われる) | verified (部品) / inferred (組み合わせ) |
 | エディタ → daw_gui / 外部アプリ | X のプラグインが XdndSelection を持つと、smithay が入れ子の seat に `DnDGrab<XwmDndSource>` を作る。wl-shell の `PointerFocus` に `ParentHandoff` を足し、親の pointer が toplevel の外へ出たら focus をそこへ移す。`ParentHandoff::enter` で親の data source (mime + wl-shell の nonce) を作り、押したときの serial で親の `start_drag` を呼ぶ。親の `send(mime, fd)` は `XConvertSelection` へ流す。**先例が無い**ので、失敗したら WDL の catcher 方式 (受けた時点で uri-list / text をコピーし、自分の drag として出し直す) に倒す | inferred |
 | エディタ A → エディタ B | 親の offer に wl-shell の nonce があれば自分の drag なので、元の `XwmDndSource` のまま入れ子の focus を B へ移す (X → X は smithay の中で閉じる) | inferred |
 | エディタ → 同じエディタ | smithay の XWM の中で閉じる (今の X11 と同じ) | likely |
@@ -813,7 +813,7 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 
 - 目的: 先例が無く、入れ子の設計を選んだ理由の中心でもある D&D の bridge を、P3 以降に積む前に確かめる。
 - sway headless の上で 2 つの向き:
-  - Wayland → X: GTK3 の dragon-drop を Wayland で起こして source にし、`ParentOfferSource` と合成の drag (または `DndFocus` を直に呼ぶ形) を通して、
+  - Wayland → X: GTK3 の dragon-drop を Wayland で起こして source にし、`IncomingSource` と合成の drag (または `DndFocus` を直に呼ぶ形) を通して、
     試験 X client が XdndDrop と uri-list を受ける。X の target が拒否したとき接続 B が切れない (finish の条件、§8.1)。
   - X → Wayland: 試験 X client の XDND source から `ParentHandoff` を通り、dragon-drop の target が受ける。
 - 合否の基準: 両方向で path が届き、どちらの失敗でも接続 B が残ること。Wayland → X が成り立たなければ §8.1 の fallback (drop の時点で一度に送る) に、
@@ -822,7 +822,7 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 - **状態 (2026-12-13、実装と自動の検証は済み)**: 両方向とも**合成の drag を使わず、`DndFocus` を直に呼ぶ形 / `DnDGrab` に Handoff の focus を渡す形**で成り立った
   (`editor_shell/src/dnd.rs` / `focus.rs`)。`make test-wayland` の 4 本: Wayland → X で uri-list が届く / 受け手が拒む・XDND を話さない窓・落とさずに
   外へ出る、のどれでも接続 B が切れず次の drag が通る / X → Wayland で path が届く / 外の何もない所で離しても接続が切れない。
-  - Wayland → X: `ParentOfferSource` は §8.1 の通り。finish の条件を満たしたときだけ `offer.finish` する。XWM が `accepted` を呼ばない件は
+  - Wayland → X: `IncomingSource` は §8.1 の通り。finish の条件を満たしたときだけ `offer.finish` する。XWM が `accepted` を呼ばない件は
     pin した rev でも同じ (`handle_status`) で、エディタのどこの上でも accept のカーソルが出る。受け手の拒否は drop の後の `cancel` で分かる
     (試験で確認)。**upstream への patch の提出はユーザーの操作が要るので未提出** (外部への公開になる)。
   - X → Wayland で**設計に無かった事実**: smithay の XWM の proxy は `Source::choose_action` が None のあいだ `XdndStatus` で「受けない」と返し、X の source は
@@ -970,7 +970,7 @@ seat を使うので、本体窓が focus を得るまで待つ。検証: `clip_
 
 ### P7 D&D を全方向に (約 800)
 
-- P2 の spike を本番の形にする: `ParentOfferSource` と合成の drag、`ParentHandoff` と親の `start_drag`、nonce による A→B、`XdndStatus` の扱い
+- P2 の spike を本番の形にする: `IncomingSource` と合成の drag、`ParentHandoff` と親の `start_drag`、nonce による A→B、`XdndStatus` の扱い
   (upstream の状況に合わせる)、失敗時の fallback。daw_gui との統合。
 - 検証 (sway headless): helper の Wayland source → エディタ内の試験 X の XDND target にパスが届く (拒否なら drop しない)。試験 X の XDND source → helper の
   Wayland target。X source → daw_gui (`--script`) でクリップができる。daw_gui のクリップ → エディタ内の X target。エディタ A → B。実機: niri で sampler への

@@ -217,6 +217,7 @@ impl Shell {
         self.gui.key_focus = None;
         self.gui.catch_up = None;
         self.release_panel_buttons();
+        self.panel_files_left();
         self.pointer_leave(InputSource::Panel);
         self.key_leave(InputSource::Panel);
         let mut cbs = Vec::new();
@@ -298,6 +299,13 @@ impl Shell {
             ToShell::KeyLocks { locked, group } => self.key_locks(locked, group),
             ToShell::PlacePopup { xid, at } => self.popup_configured(xid, at),
             ToShell::Clipboard(text) => self.panel_clipboard(text),
+            ToShell::FilesEntered { xid, at, uris } => match self.panel_window(xid) {
+                Some(x11) => self.panel_files_entered(x11, at, &uris),
+                None => self.panel_files_left(),
+            },
+            ToShell::FilesMoved { at } => self.panel_files_moved(at),
+            ToShell::FilesLeft => self.panel_files_left(),
+            ToShell::FilesDropped => self.panel_files_dropped(),
             // 入力元が自分の窓へ移った後に届いた分。
             ToShell::Button { .. } | ToShell::Wheel { .. } | ToShell::Scroll { .. } | ToShell::Relative { .. } | ToShell::Key { .. } => {}
         }

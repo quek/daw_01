@@ -126,6 +126,14 @@ pub enum ToShell {
     PlacePopup { xid: u32, at: (i32, i32) },
     /// クリップボードの文字列 (プラグインでの貼り付け用)。
     Clipboard(String),
+    /// ファイル (`file://` の URI) のドラッグが `xid` に入った。`at` はその左上からの位置。
+    FilesEntered { xid: u32, at: (f64, f64), uris: Vec<String> },
+    /// 入っている X 窓の中で動いた。
+    FilesMoved { at: (f64, f64) },
+    /// 落とさずに出た。
+    FilesLeft,
+    /// 最後の位置に落とした。
+    FilesDropped,
 }
 
 fn cvt(r: libc::ssize_t) -> io::Result<usize> {

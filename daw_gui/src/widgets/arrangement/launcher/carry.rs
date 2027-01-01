@@ -105,8 +105,14 @@ impl CellDragSession {
     /// クリックでなく運んでいるか。
     #[must_use]
     pub(crate) fn moved(&self) -> bool {
-        let (dx, dy) = self.grip.delta();
-        dx.abs() + dy.abs() >= CELL_DRAG_SLOP_PX
+        self.moved_to(self.grip.last)
+    }
+
+    /// `at` まで来たら運んでいるか (浮かぶ窓の上の位置は `grip` に入らない)。
+    #[must_use]
+    pub(super) fn moved_to(&self, at: (f32, f32)) -> bool {
+        let (x, y) = self.grip.anchor;
+        (at.0 - x).abs() + (at.1 - y).abs() >= CELL_DRAG_SLOP_PX
     }
 
     /// まとめセルを掴んでいるなら、そのグループ。受け持つセルをそれぞれの行のまま運ぶ (変わるのはシーンか、アレンジの拍だけ)。

@@ -136,6 +136,16 @@ pub(super) fn send_frame_input(state: &mut RunnerState) {
     send_motion(state);
 }
 
+/// 自分のファイルのドラッグが落とされた。最後に描いたフレームでエディタの上にいたら、そこへ落として `true`。
+pub(super) fn drop_carried_files(state: &mut RunnerState) -> bool {
+    let over = state.app.ui_ephemeral.editor_input.files.take();
+    if let Some((xid, _)) = over {
+        tracing::info!(xid, "files dropped on an editor in the main window");
+        send_input(&ToShell::FilesDropped);
+    }
+    over.is_some()
+}
+
 /// キーを受けるエディタを知らせる (変わったときだけ)。
 fn sync_key_focus(state: &mut RunnerState) {
     let app = &state.app;

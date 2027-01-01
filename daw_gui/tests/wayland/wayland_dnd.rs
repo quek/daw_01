@@ -165,7 +165,7 @@ fn second_launch_hands_its_activation_token_to_the_first() {
 }
 
 /// 小さな 16bit mono の WAV。
-fn write_wav(path: &std::path::Path) {
+pub(crate) fn write_wav(path: &std::path::Path) {
     let samples: Vec<u8> = (0..4800i32).flat_map(|i| (((i % 100) * 100 - 5000) as i16).to_le_bytes()).collect();
     let mut out = Vec::new();
     out.extend_from_slice(b"RIFF");

@@ -368,8 +368,11 @@ pub fn frame_drawn() {
 }
 
 fn send(link: &Link, msg: &ToShell) {
-    if let Err(e) = link.send_or_cut(msg, &[]) {
-        tracing::debug!(%e, "wl-shell へ送れない");
+    match link.send_or_cut(msg, &[]) {
+        // 1 message に入りきらない (千を超えるファイルをまとめて落とした など)。口はそのまま使える。
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => tracing::warn!(%e, "wl-shell へ送れない"),
+        Err(e) => tracing::debug!(%e, "wl-shell へ送れない"),
+        Ok(()) => {}
     }
 }
 

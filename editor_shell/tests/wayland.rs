@@ -744,3 +744,46 @@ fn a_moving_picture_keeps_moving_after_the_editor_changes_places() {
     });
     assert!(moving.is_some(), "自分の窓へ戻した後に絵が止まった: {seen:?}");
 }
+
+/// 本体の中に出しているエディタへ、daw_gui が運んでいるファイルを渡す: 入る・動く・出る・落とすが X の受け手に届く。入った直後に
+/// 落としても、落とし物は届く。入っていないのに落としても、何も起きない。
+#[test]
+#[ignore = "make test-wayland"]
+fn files_carried_over_an_editor_in_the_main_window_reach_it() {
+    use editor_wire::ToShell;
+    require_headless();
+    let listener = editor_wire::listen(std::env::temp_dir().join(format!("es_f{}.sock", std::process::id()))).unwrap();
+    let mut h = Proc::spawn(
+        Command::new(HARNESS)
+            .env(editor_wire::SOCKET_ENV, listener.path())
+            .stdin(Stdio::piped())
+            .args(["--", CLIENT, "--title", "files", "--size", "400x300", "--fixed", "--xdnd-target"]),
+    );
+    let mut gui =
+        Gui { link: listener.accept().unwrap(), buffers: Default::default(), windows: Default::default(), commits: 0 };
+    let xid: u32 = h.expect("MAPPED", T).split(' ').nth(1).unwrap().parse().unwrap();
+    let mut stdin = h.child.stdin.take().unwrap();
+    writeln!(stdin, "ROUTE {xid} 0 1").unwrap();
+    gui.until("本体へ", |g| g.windows.get(&xid).is_some_and(|w| w.2.is_some()));
+
+    let send = |msg: ToShell| gui.link.send(&msg, &[]).unwrap();
+    let entered = |at| ToShell::FilesEntered { xid, at, uris: vec!["file:///a%20b.wav".into(), "file:///c.wav".into()] };
+    let position = |line: String| -> Vec<i32> { line.split(' ').skip(1).map(|v| v.parse().unwrap()).collect() };
+    send(ToShell::FilesDropped);
+    send(entered((10.0, 20.0)));
+    assert_eq!(h.expect("XDND_ENTER", T), "XDND_ENTER text/uri-list");
+    let from = position(h.expect("XDND_POSITION", T));
+    send(ToShell::FilesMoved { at: (110.0, 70.0) });
+    let to = position(h.expect("XDND_POSITION", T));
+    assert_eq!((to[0] - from[0], to[1] - from[1]), (100, 50));
+    send(ToShell::FilesLeft);
+    h.expect("XDND_LEAVE", T);
+    for _ in 0..2 {
+        send(entered((200.0, 150.0)));
+        send(ToShell::FilesDropped);
+        assert!(h.expect("DROP", T).starts_with("DROP file:///a%20b.wav"));
+        // XWM が覚えるドロップは 1 つ。受け手の XdndFinished が届く前に次を始めると、次の方が終わったことになる。
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(h.child.try_wait().unwrap().is_none(), "wl-shell が先に終わった");
+}

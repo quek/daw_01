@@ -87,7 +87,10 @@ fn payload(app: &AppData, cd: &CellDragSession) -> Option<ProjectTransferPayload
 fn to_os_file_drag(app: &AppData, ui: &mut Ui<'_, AppData>, cd: &CellDragSession) {
     // OS のドラッグの間はホイールが届かないので、Mixer の上にいる間は切り替えない (運びながら格子を送る)。ただし、別の窓で
     // 開いたエディタがあれば切り替える: 本体に重なっていても位置は本体の中としてしか届かず、上で離すと裏のセルに落ちる。
-    if !cd.moved() || (cd.grip.over_mixer && !app.has_editor_in_own_window()) {
+    // 本体の中のエディタは、上に来たときに切り替える。
+    let to_editor = app.has_editor_in_own_window() || app.ui_ephemeral.editor_input.over;
+    let moved = ui.raw_pointer().pos.map_or_else(|| cd.moved(), |at| cd.moved_to(at));
+    if !moved || (cd.grip.over_mixer && !to_editor) {
         return;
     }
     // セルのクリップも同じ id 空間 (`Track::clip_by_id` がセルも引く)。

@@ -4,7 +4,8 @@
 //! ドラッグは動かし始めから compositor が握り、終わるまで pointer の入力は届かない (docs/plan_wayland_native.md §8.2)。
 //! widget のクリップの移動はそのまま続けさせ、代わりに drag の event を写す ([`Runner::own_drag_event`]):
 //! 自分の窓の上の位置 = pointer の移動、自分の窓への drop = ボタンを離した (移動の確定)、それ以外の終わり方
-//! (他の窓へ落ちた / 取り消し) = 移動の取り消し (クリップは元の位置に残る)。
+//! (他の窓へ落ちた / 取り消し) = 移動の取り消し (クリップは元の位置に残る)。本体の中のプラグインエディタに落としたら、
+//! 他の窓と同じようにファイルを渡して、移動は取り消す。
 
 use super::*;
 
@@ -39,7 +40,7 @@ impl Runner {
     fn start_file_drag(&mut self, event_loop: &dyn ActiveEventLoop, paths: Vec<std::path::PathBuf>) {
         use winit::data_transfer::{DataTransferSendBuilder, SendData, TypeHint};
         use winit::event_loop::DndAction;
-        let Some(state) = self.state.as_ref() else { return };
+        let Some(state) = self.state.as_mut() else { return };
         let uris: Vec<String> = paths.iter().filter_map(|p| daw_ui_platform::winit_backend::path_to_file_uri(p)).collect();
         if uris.is_empty() {
             return;
@@ -52,6 +53,7 @@ impl Runner {
             tracing::warn!(error = ?e, "OS file drag failed");
             return;
         }
+        state.app.ui_ephemeral.own_file_drag = paths;
         let now = state.input.latest_modifiers();
         self.own_drag = Some(OwnDrag { modifiers: [now; 2], ..OwnDrag::default() });
     }
@@ -82,7 +84,8 @@ impl Runner {
                 true
             }
             WindowEvent::DragDropped { .. } => {
-                self.end_own_drag(true);
+                let on_editor = self.state.as_mut().is_some_and(editor_panels::drop_carried_files);
+                self.end_own_drag(!on_editor);
                 true
             }
             WindowEvent::OutgoingDragDropped { .. } => {
@@ -115,7 +118,7 @@ impl Runner {
                 if map_button_source(button) == Some(daw_ui_platform::MouseButton::Left) =>
             {
                 if *state == winit::event::ElementState::Released {
-                    let lost = self.own_drag.take().is_some_and(|d| d.focus_lost);
+                    let lost = self.take_own_drag().is_some_and(|d| d.focus_lost);
                     if lost {
                         self.dispatch_platform_event(PlatformEvent::Focus(false));
                     }
@@ -128,9 +131,16 @@ impl Runner {
         }
     }
 
+    fn take_own_drag(&mut self) -> Option<OwnDrag> {
+        if let Some(state) = self.state.as_mut() {
+            state.app.ui_ephemeral.own_file_drag.clear();
+        }
+        self.own_drag.take()
+    }
+
     /// ドラッグが終わった。`commit` = 自分の窓に落ちた (移動を確定する)。
     fn end_own_drag(&mut self, commit: bool) {
-        let Some(drag) = self.own_drag.take() else { return };
+        let Some(drag) = self.take_own_drag() else { return };
         tracing::info!(moved_inside = commit, "OS file drag end");
         crate::os_file_drag::set_main_pointer_down(false);
         crate::os_file_drag::set_main_pointer_outside(false);

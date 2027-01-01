@@ -103,7 +103,8 @@ daw_gui  ◀─ PluginEvent::SlotGuiGeometry / SlotGuiClosed
   そのデバイスの「全キーをプラグインへ」。文字キーが届かないなら X の focus (④) を疑う。
 - **日本語入力**: 効くのは XIM を使うプラグインだけ (fcitx5 を `:N` へ橋渡しする。`ime.rs`)。JUCE / VSTGUI は XIM を使わない。
 - **ドロップ**: `XdndAware` はプラグインの子窓に付くので、容れ物が中継する (`editor_dnd.rs`)。本体の中に出した
-  エディタへは落とせない (別の窓で)。
+  エディタへは、daw_gui (`view/editor_input.rs` / `runner/os_file_drag.rs`) が `ToShell::Files*` を送り、`editor_shell` の
+  `dnd.rs` (`panel_files_*`) が XDND にする。
 
 ### ⑪ プラグインが panic / 不正終了 / ハング
 - main-thread 系の CLAP / VST3 呼び出しが **plugin-main で直列化**されているか (tokio に混ぜない)。`process()` だけは

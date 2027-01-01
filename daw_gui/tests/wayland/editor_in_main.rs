@@ -243,3 +243,66 @@ fn one_of_the_windows_in_the_main_window_has_the_focus() {
     only("ctrl_shift_w", moved, (false, false));
     assert!(p.child.try_wait().unwrap().is_none());
 }
+
+/// アレンジのクリップや Mixer のセルを本体の中のエディタへ落とすと、素材のファイルがプラグインに渡り、クリップは動かない。エディタの外へ
+/// 落とすと、ふだんどおり動く。他のアプリからのファイルも、落とした先がエディタならプラグインに渡る。
+#[test]
+#[ignore = "make test-wayland"]
+fn files_dropped_on_an_editor_in_the_main_window_reach_the_plugin() {
+    wl_support::write_empty_plugin_db();
+    let vptr = es_vptr();
+    // winit の `start_drag` は keyboard focus のある seat を使う。
+    let _devices = keep_devices(&vptr);
+    let wav = std::path::PathBuf::from(std::env::var_os("WL_HEADLESS_DIR").unwrap()).join("onto editor.wav");
+    crate::wayland_dnd::write_wav(&wav);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/clip_onto_editor.js");
+    let mut p = Proc::spawn(
+        Command::new(env!("CARGO_BIN_EXE_daw_gui"))
+            .arg("--script")
+            .arg(script)
+            .args(["--gui", "--mute", "--arg"])
+            .arg(format!("plugin={}", fil4()))
+            .arg("--arg")
+            .arg(format!("wav={}", wav.display()))
+            .env("RUST_LOG", "info")
+            .env_remove("DISPLAY"),
+    );
+    p.expect("CLIP_MOVED=0", T);
+    let display = p.seen.iter().find_map(|l| l.split("DISPLAY=").nth(1)).expect("入れ子の X の DISPLAY が log に無い").trim().to_owned();
+    // エディタの右下の角を内へ引いて、クリップ (x 868..940 / y 260..) と、帯を押して開く Mixer の格子の 1 つ目のセル
+    // (x 361..439 / y 297..315) を見える所に出す。エディタの下端は、そのセルに少しだけ掛かる。
+    wl_support::drag(&vptr, (1146, 542), (846, 303));
+    run(&vptr, "abs 400 486 sleep 200 click 272 sleep 800");
+    // プラグインの画面の役。
+    let mut plugin = Proc::spawn(
+        Command::new(Path::new(&vptr).with_file_name("es_test_client"))
+            .env("DISPLAY", display)
+            .args(["--child-of", "daw_plugin_host", "--size", "400x300", "--xdnd-target"]),
+    );
+    plugin.expect("MAPPED", T);
+    std::thread::sleep(Duration::from_millis(500));
+    screenshot("clip_onto_editor");
+    let uri = format!("DROP file://{}", wav.display().to_string().replace(' ', "%20"));
+    let (clip, editor) = ((890, 270), (560, 250));
+    // 2 つ目は、Mixer のセル。
+    for from in [clip, (410, 306)] {
+        wl_support::drag(&vptr, from, editor);
+        plugin.expect("XDND_ENTER text/uri-list", T);
+        plugin.expect("XDND_POSITION", T);
+        assert_eq!(plugin.expect("DROP", T), uri);
+    }
+    // セルを押した手ぶれで、エディタの縁に入っただけなら渡さない。
+    run(&vptr, "abs 410 301 sleep 200 down 272 sleep 100 abs 410 299 sleep 400 up 272 sleep 300");
+    // エディタへ落とした間に動いていれば、先に別の値が出ている。
+    std::thread::sleep(Duration::from_millis(400));
+    wl_support::drag(&vptr, clip, (clip.0 + 48, clip.1));
+    p.expect("CLIP_MOVED=2", T);
+    let moves = p.seen.iter().filter(|l| l.starts_with("CLIP_MOVED=")).count();
+    assert_eq!(moves, 2, "エディタへ落としたクリップが動いた: {:?}", p.seen);
+    let drops = p.seen.iter().filter(|l| l.contains("files dropped on an editor")).count();
+    assert_eq!(drops, 2, "手ぶれでエディタに渡った: {:?}", p.seen);
+
+    let (_source, grab) = wl_support::dragon_source(&wav, 20, 560);
+    wl_support::drag(&vptr, grab, editor);
+    assert_eq!(plugin.expect("DROP", T), uri);
+}
