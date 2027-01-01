@@ -232,7 +232,7 @@ impl CellTake {
                 pitch: n.pitch,
                 velocity: n.velocity,
                 muted: false,
-                probability: FULL_NOTE_PROBABILITY,
+                probability: FULL_NOTE_PROBABILITY, feel: Default::default(),
             })
         };
         self.notes.iter().enumerate().filter_map(note).collect()

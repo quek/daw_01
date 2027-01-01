@@ -4,7 +4,7 @@
 //!
 //! Migrated from `daw_plugin_host` as part of A2 (audio-engine refactor).
 
-use common::model::{Clip, FULL_NOTE_PROBABILITY, Note, Song};
+use common::model::{Clip, FULL_NOTE_PROBABILITY, Note, Song, at_or_after};
 use common::process_data::MAX_EVENTS;
 use common::song_index::{RangeIndex, SongIndex};
 
@@ -156,16 +156,16 @@ fn for_each_in_window<T, const N: usize>(
     items: &[T],
     ranges: Option<&RangeIndex>,
     window: Option<(f64, f64)>,
-    f: impl FnMut(&T),
+    mut f: impl FnMut(usize, &T),
 ) {
     if let (Some(ranges), Some((lo, hi))) = (ranges.filter(|r| r.built_for(items.len())), window) {
         let mut candidates = [0u32; N];
         if let Some(n) = ranges.overlapping(lo, hi, &mut candidates) {
-            candidates[..n].iter().filter_map(|&i| items.get(i as usize)).for_each(f);
+            candidates[..n].iter().filter_map(|&i| Some((i as usize, items.get(i as usize)?))).for_each(|(i, item)| f(i, item));
             return;
         }
     }
-    items.iter().for_each(f);
+    items.iter().enumerate().for_each(|(i, item)| f(i, item));
 }
 
 /// 台帳の発音 `s` を `time` で止める Off。
@@ -180,7 +180,7 @@ fn push_on(out: &mut Vec<TimedNoteEvent>, ledger: &mut NoteLedger, clip: &Clip, 
         return;
     }
     if let Some(note_id) = ledger.note_on(clip.id, note.id, key, time) {
-        let velocity = f64::from(note.velocity) / 127.0;
+        let velocity = f64::from(note.played_velocity()) / 127.0;
         out.push(TimedNoteEvent { time, event: NoteTransition::On { note_id, key, velocity } });
     }
 }
@@ -212,7 +212,7 @@ fn start_pass(
 
 /// 1 つの note の On / chase / 鳴らし直し / Off をこの窓で emit する ([`collect_events_for_buffer`] の本体)。
 /// `note` は呼び出し側で muted / 長さ 0 / clip 窓外を除外済み。`key` はこの窓で鳴るべき鍵盤
-/// (移調込み、範囲外で鳴らさないなら `None`)。`probability` はこの note の発音確率 (%、確率の対象外の
+/// (移調込み、範囲外で鳴らさないなら `None`)。`(start, end)` は鳴る区間 (content-local 拍)。`probability` はこの note の発音確率 (%、確率の対象外の
 /// トラックでは 100。r.md #163)。
 ///
 /// 台帳 ([`NoteLedger`]) は note の住所 `(clip.id, note.id)` で引き、Off と鳴らし直しは **台帳の voice id と
@@ -224,6 +224,7 @@ fn emit_note_events(
     clip: &Clip,
     clip_end_beats: f64,
     note: &Note,
+    (start, end): (f64, f64),
     key: Option<u8>,
     probability: u8,
     out: &mut Vec<TimedNoteEvent>,
@@ -231,8 +232,8 @@ fn emit_note_events(
 ) {
     // beat-domain で note の絶対 beat 位置を求める。 Off は clip 末端
     // で clamp (= 旧 sample-domain ロジックと同 idiom)。
-    let on_abs_beat = clip.content_to_song_beat(note.start_beat);
-    let raw_off_abs_beat = clip.content_to_song_beat(note.start_beat + note.duration_beats);
+    let on_abs_beat = clip.content_to_song_beat(start);
+    let raw_off_abs_beat = clip.content_to_song_beat(end);
     let off_abs_beat = raw_off_abs_beat.min(clip_end_beats);
     let sounding = ledger.get(clip.id, note.id);
 
@@ -347,6 +348,8 @@ pub fn collect_events_for_buffer<'p>(
     time_offset: u32,
     // r.md #130 / #157: 書いた音 → 鳴らす鍵盤 (追従 → 移調、`crate::pitch_map`)。`i32` は移調だけ。
     pitch: impl Into<PitchMap<'p>>,
+    // 曲の続きを描かない拍 ([`crate::graph::step::BlockEvents::ends_at`])。
+    ends_at: Option<f64>,
     out: &mut Vec<TimedNoteEvent>,
     ledger: &mut NoteLedger,
 ) {
@@ -369,7 +372,7 @@ pub fn collect_events_for_buffer<'p>(
     // note の住所は `(clip.id, note.id)` (安定 id、アーキ不変条件 1)。 プラグインへ渡す note_id は
     // 台帳が note-on ごとに振る (`note_ledger`)。 通し番号の bookkeeping は要らない
     // (どの clip を skip しても影響しない)。
-    for_each_in_window::<_, MAX_WINDOW_CLIPS>(clips, clip_ranges, window, |clip| {
+    for_each_in_window::<_, MAX_WINDOW_CLIPS>(clips, clip_ranges, window, |_, clip| {
         if clip.length_beats <= 0.0 {
             return;
         }
@@ -393,14 +396,20 @@ pub fn collect_events_for_buffer<'p>(
         // 別の窓で鳴らしても off が取り違わない。
         let local = window.map(|(lo, hi)| (clip.song_to_content_beat(lo), clip.song_to_content_beat(hi)));
         let note_ranges = index.content_ranges(clip.content_id);
-        for_each_in_window::<_, MAX_WINDOW_NOTES>(notes, note_ranges, local, |note| {
+        let played = index.played_spans(clip.content_id);
+        for_each_in_window::<_, MAX_WINDOW_NOTES>(notes, note_ranges, local, |i, note| {
             // 鳴らない note (ミュート / 窓の外 / 長さ 0) は On も Off も出さない (On だけ出すと stuck note になる)。
             if clip.sounding_note_len(note).is_none() {
                 return;
             }
+            let written = (note.start_beat, note.start_beat + note.duration_beats);
+            let Some(mut span) = played.get(i).map_or(Some(written), |&p| clip.played_span(note, p)) else { return };
+            if ends_at.is_some_and(|end| at_or_after(clip.content_to_song_beat(note.start_beat), end)) {
+                span.0 = span.0.max(note.start_beat);
+            }
             let key = pitch.note_key(clip, note, clip.content_to_song_beat(note.start_beat));
             let probability = if probability_applies { note.probability } else { FULL_NOTE_PROBABILITY };
-            emit_note_events(win, clip, clip_end_beats, note, key, probability, out, ledger);
+            emit_note_events(win, clip, clip_end_beats, note, span, key, probability, out, ledger);
         });
     });
     // 窓に鳴らすべき note が見つからなかった発音 (再生中に分割で前半の片が短くなった / 短くした / 消した /
@@ -425,7 +434,7 @@ pub fn collect_events_for_buffer<'p>(
     // 衝突しない。
     if index.is_voicevox_vocal(track_idx as usize) {
         // 発火するのは clip の頭なので、窓に掛からない clip は何も出さない。
-        for_each_in_window::<_, MAX_WINDOW_CLIPS>(clips, clip_ranges, window, |clip| {
+        for_each_in_window::<_, MAX_WINDOW_CLIPS>(clips, clip_ranges, window, |_, clip| {
             if clip.length_beats > 0.0
                 && let Some(time) = win.frame_in(clip.start_beat)
                 && song.clip_contents.get(&clip.content_id).and_then(|c| clip.reading(c)).is_some()
@@ -507,6 +516,7 @@ mod tests {
             frames,
             0,
             transpose,
+            None,
             out,
             active_notes,
         );
@@ -554,7 +564,7 @@ mod tests {
                     pitch,
                     velocity: 100,
                     muted: false,
-                    probability: 100,
+                    probability: 100, feel: Default::default(),
                 }],
                 next_note_id: 2,
                 ..Default::default()
@@ -604,6 +614,52 @@ mod tests {
             }
             assert_eq!((ons, offs), (1, 1), "frames {frames}: On / Off は 1 回ずつ");
             assert!(active.is_empty(), "frames {frames}: 鳴りっぱなしの note が残った");
+        }
+    }
+
+    /// ずれ (ストラム / ヒューマナイズ) の付いた note は、ずれた frame で 1 回だけ鳴り、終わりは書いたまま。どこから再生しても
+    /// 二重に鳴らず、鳴り残らない。
+    #[test]
+    fn ずれた_note_はずれた所で_1_回だけ鳴る() {
+        use common::model::NoteFeel;
+        // (ずれ, 鳴る拍)。書いた位置は 2..3 拍。
+        for (strum, timing, at) in [(0.25, 0.0, 2.25), (0.0, -0.1, 1.9), (0.5, -0.1, 2.4)] {
+            let mut song = one_note_song(2.0, 1.0, 60);
+            let notes = song.clip_contents.values_mut().next().and_then(|c| c.notes_mut()).unwrap();
+            notes[0].feel = NoteFeel { strum, timing, velocity: -20 };
+            for frames in [480u32, 1024] {
+                let mut active = NoteLedger::default();
+                let (mut ons, mut offs) = (Vec::new(), Vec::new());
+                for i in 0..(4 * SPB / u64::from(frames)) {
+                    let (mut out, head) = (Vec::new(), i * u64::from(frames));
+                    collect(Some(&song), 0, SR, head as f64 / SPB as f64, 120.0, frames, &mut out, &mut active);
+                    for e in &out {
+                        match e.event {
+                            NoteTransition::On { velocity, .. } => ons.push((head + u64::from(e.time), (velocity * 127.0).round())),
+                            NoteTransition::Off { .. } => offs.push(head + u64::from(e.time)),
+                        }
+                    }
+                }
+                assert_eq!(ons, [((at * SPB as f64).round() as u64, 80.0)], "{at} 拍、{frames} frames");
+                assert_eq!(offs, [3 * SPB]);
+                assert!(active.is_empty());
+            }
+        }
+    }
+
+    /// ループの端 (書き出す範囲の終わり) ちょうどに書いたノートは、早く鳴るずれがあっても端の手前に漏れない。
+    #[test]
+    fn 端に書いたノートは早まっても手前で鳴らない() {
+        let mut song = one_note_song(2.0, 1.0, 60);
+        song.clip_contents.values_mut().next().and_then(|c| c.notes_mut()).unwrap()[0].feel.timing = -0.1;
+        let index = SongIndex::build(&song);
+        for (ends_at, leaks) in [(None, 1), (Some(2.0), 0), (Some(3.0), 1)] {
+            let (mut out, mut ledger) = (Vec::new(), NoteLedger::default());
+            // 1.5 拍から 2 拍の端まで。
+            collect_events_for_buffer(
+                Some(&song), &index, 0, &song.tracks[0].clips, None, SR, 1.5, 120.0, 12_000, 0, 0, ends_at, &mut out, &mut ledger,
+            );
+            assert_eq!(out.len(), leaks, "{ends_at:?}");
         }
     }
 
@@ -666,7 +722,7 @@ mod tests {
                 pitch: 64,
                 velocity: 100,
                 muted: false,
-                probability: 100,
+                probability: 100, feel: Default::default(),
             });
         }
         let mut out = Vec::new();
@@ -733,7 +789,7 @@ mod tests {
                     pitch: 48,
                     velocity: 100,
                     muted: false,
-                    probability: 100,
+                    probability: 100, feel: Default::default(),
                 },
             );
             m.next_note_id = 8;
@@ -758,7 +814,7 @@ mod tests {
             pitch: 64,
             velocity: 100,
             muted: false,
-            probability: 100,
+            probability: 100, feel: Default::default(),
         });
         let mut out = Vec::new();
         let mut active = NoteLedger::default();
@@ -821,7 +877,7 @@ mod tests {
             pitch: 64,
             velocity: 100,
             muted: false,
-            probability: 100,
+            probability: 100, feel: Default::default(),
         });
         let mut active = NoteLedger::default();
         let mut out = Vec::new();
@@ -906,7 +962,7 @@ mod tests {
                 pitch: 64,
                 velocity: 100,
                 muted: false,
-                probability: 100,
+                probability: 100, feel: Default::default(),
             });
         let mut out = Vec::new();
         let mut active = NoteLedger::default();
@@ -981,7 +1037,7 @@ mod tests {
         let index = SongIndex::build(&song);
         collect_events_for_buffer(
             Some(&song), &index, 0, &song.tracks[0].clips, index.track_clips(0), SR, 1.5, 120.0, 512, 512, 0,
-            &mut out, &mut active,
+            None, &mut out, &mut active,
         );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].time, 512);
@@ -1236,7 +1292,7 @@ mod tests {
                 pitch: 64,
                 velocity: 100,
                 muted: false,
-                probability: 100,
+                probability: 100, feel: Default::default(),
             });
         // 左端を 2 拍 trim: start 0→2 / length 4→2 / 窓 offset 0→2。
         {
@@ -1279,7 +1335,7 @@ mod tests {
                 pitch: 64,
                 velocity: 100,
                 muted: false,
-                probability: 100,
+                probability: 100, feel: Default::default(),
             });
         {
             let clip = &mut song.tracks[0].clips[0];
@@ -1351,7 +1407,7 @@ mod tests {
                         pitch: 60,
                         velocity: 100,
                         muted: false,
-                        probability: 100,
+                        probability: 100, feel: Default::default(),
                     },
                     Note {
                         id: 2,
@@ -1360,7 +1416,7 @@ mod tests {
                         pitch: 60,
                         velocity: 100,
                         muted: false,
-                        probability: 100,
+                        probability: 100, feel: Default::default(),
                     },
                 ],
                 next_note_id: 3,

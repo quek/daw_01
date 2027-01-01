@@ -28,8 +28,8 @@ pub use ranges::{CoverIndex, EndTree, RangeIndex, Reaching};
 
 use crate::chord_follow::{OwnChordsMemo, OwnScope};
 use crate::model::{
-    AutomationTarget, ChordFollow, ContentId, Device, MASTER_TRACK_ID, NativeDevice, Parallel, ParallelChain, ParamStoreAt, Send, SessionClip, Song,
-    SourceChord, Track,
+    AutomationTarget, ChordFollow, ContentId, Device, MASTER_TRACK_ID, NativeDevice, Parallel, ParallelChain, Note, ParamStoreAt, Send, SessionClip, Song,
+    SourceChord, Track, played_spans,
 };
 use params::position;
 
@@ -71,6 +71,26 @@ struct TrackIndex {
     cells: CellIndex,
 }
 
+/// 1 つの content の MIDI の note (content-local 拍)。
+#[derive(Debug, Clone, Default, PartialEq)]
+struct NotesIndex {
+    /// 書いた始まりと鳴る始まりの早い方から、終わりまで。
+    ranges: RangeIndex,
+    /// 鳴る区間 ([`played_spans`])。ずれた note が無ければ空。
+    played: Vec<(f64, f64)>,
+}
+
+impl NotesIndex {
+    fn build(notes: &[Note]) -> Self {
+        let played = played_spans(notes);
+        let range = |(i, n): (usize, &Note)| {
+            let start = played.get(i).map_or(n.start_beat, |p| p.0.min(n.start_beat));
+            (start, n.start_beat + n.duration_beats)
+        };
+        Self { ranges: RangeIndex::build(notes.iter().enumerate().map(range)), played }
+    }
+}
+
 /// `Song` 1 枚ぶんの索引。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SongIndex {
@@ -82,8 +102,8 @@ pub struct SongIndex {
     track_pos: Vec<(u32, u32)>,
     scene_pos: Vec<(u32, u32)>,
     nodes: nodes::NodeIndex,
-    /// content id → MIDI の note `[start, start + duration)` (content-local 拍)。
-    contents: HashMap<ContentId, RangeIndex>,
+    /// content id → MIDI の note。
+    contents: HashMap<ContentId, NotesIndex>,
     launcher: launcher::LauncherIndex,
 }
 
@@ -136,10 +156,7 @@ impl SongIndex {
         let contents = song
             .clip_contents
             .iter()
-            .filter_map(|(&id, content)| {
-                let notes = content.notes()?;
-                Some((id, RangeIndex::build(notes.iter().map(|n| (n.start_beat, n.start_beat + n.duration_beats)))))
-            })
+            .filter_map(|(&id, content)| Some((id, NotesIndex::build(content.notes()?))))
             .collect();
         memo.sweep();
         let mut index = Self {
@@ -270,7 +287,13 @@ impl SongIndex {
     /// content の note の区間索引 (content-local 拍)。
     #[must_use]
     pub fn content_ranges(&self, content_id: ContentId) -> Option<&RangeIndex> {
-        self.contents.get(&content_id)
+        self.contents.get(&content_id).map(|c| &c.ranges)
+    }
+
+    /// content の note それぞれが鳴る区間 (content-local 拍、note の並びのまま)。ずれた note が無ければ空 (= 書いたまま)。
+    #[must_use]
+    pub fn played_spans(&self, content_id: ContentId) -> &[(f64, f64)] {
+        self.contents.get(&content_id).map_or(&[], |c| &c.played)
     }
 
     /// `Song::device_by_id` と同じ device。

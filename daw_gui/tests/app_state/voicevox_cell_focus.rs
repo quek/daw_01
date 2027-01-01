@@ -49,7 +49,7 @@ fn sing_content(song: &mut common::model::Song, lyric: &str) -> common::model::C
                 pitch: 60,
                 velocity: 100,
                 muted: false,
-                probability: 100,
+                probability: 100, feel: Default::default(),
             }],
             next_note_id: 2,
             lyric_text: lyric.into(),

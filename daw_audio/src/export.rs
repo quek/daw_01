@@ -274,6 +274,7 @@ pub(crate) fn export_wav(
             write_start,
             write_end,
             walk_start,
+            win.end_beat,
             video,
             window_close_timeout,
             &mut sink,
@@ -358,6 +359,8 @@ struct RenderWindow {
     write_end: u64,
     /// 走査を開始する位置 (cold = write_start、warm/full = 0)。
     walk_start: u64,
+    /// `write_end` の拍。
+    end_beat: f64,
     /// 走査の終端 (= write_end + tail、tail 無しなら write_end)。
     total_samples: u64,
 }
@@ -380,6 +383,10 @@ impl RenderWindow {
         );
         let to_frames = |beat: f64| {
             common::automation::beats_to_samples(song, sample_rate, beat.max(0.0))
+        };
+        let end_beat = match span {
+            RenderSpan::Full => common::timing::song_end_beat(song),
+            RenderSpan::RangeCold { end_beat, .. } | RenderSpan::RangeWarm { end_beat, .. } => end_beat,
         };
         // `write_*` = the window handed to the sink; `walk_start` = where the
         // render starts processing. Cold range starts the walk at `write_start`
@@ -406,7 +413,7 @@ impl RenderWindow {
         } else {
             write_end
         };
-        Ok(Self { song_length_samples, write_start, write_end, walk_start, total_samples })
+        Ok(Self { song_length_samples, write_start, write_end, walk_start, end_beat, total_samples })
     }
 }
 
@@ -516,6 +523,7 @@ pub fn run_loudness_analysis(
         win.write_start,
         win.write_end,
         win.walk_start,
+        win.end_beat,
         None,
         WINDOW_CLOSE_TIMEOUT,
         &mut sink,
@@ -648,6 +656,8 @@ struct BufferTransport {
     playhead_beats: f64,
     /// buffer 頭の絶対サンプル位置 (フォロワーの刻み境界)。
     playhead: u64,
+    /// 書き出す範囲の終わり ([`crate::graph::step::BlockEvents::ends_at`])。
+    end_beat: f64,
 }
 
 /// [`Walk`] の唯一の持ち主。drop のとき、最後の描画の窓がまだ開いていれば中身を解放せずに忘れる (leak) — 生き残りが
@@ -725,7 +735,7 @@ impl Walk {
                 master_l: &mut self.master_l[..frames],
                 master_r: &mut self.master_r[..frames],
                 meters: &mut self.meters,
-                events: crate::graph::step::BlockEvents { number: t.playhead, ..crate::graph::step::BlockEvents::default() },
+                events: crate::graph::step::BlockEvents { number: t.playhead, ends_at: Some(t.end_beat), ..crate::graph::step::BlockEvents::default() },
                 cancelled: None,
                 due: 0,
                 next_slot: None,
@@ -775,6 +785,7 @@ fn render_loop(
     write_start: u64,
     write_end: u64,
     walk_start: u64,
+    end_beat: f64,
     // `Some` = 動画の後段が読む記録も取る。
     video: Option<VideoRecords<'_>>,
     // stall の窓が閉じるのを待つ上限 (本番は [`WINDOW_CLOSE_TIMEOUT`])。
@@ -1056,7 +1067,7 @@ fn render_loop(
             },
             transpose: 0,
             chord_audition: None,
-            events: crate::graph::step::BlockEvents { number: playhead, ..crate::graph::step::BlockEvents::default() },
+            events: crate::graph::step::BlockEvents { number: playhead, ends_at: Some(end_beat), ..crate::graph::step::BlockEvents::default() },
         };
         crate::graph::notes::run_modulation(
             &mut w.mod_tick,
@@ -1074,6 +1085,7 @@ fn render_loop(
             tempo: w.mod_tick.buffer_tempo(smoothed_current_bpm_freewheel as f32, playhead, frames as u32, sample_rate),
             playhead_beats,
             playhead,
+            end_beat,
         };
         match w.render(engine_shared, project, sample_rate, frames, &transport) {
             PoolRun::Finished => {
@@ -1246,6 +1258,7 @@ pub(crate) mod tests {
                 win.write_start,
                 win.write_end,
                 win.walk_start,
+                win.end_beat,
                 None,
                 WINDOW_CLOSE_TIMEOUT,
                 &mut sink,
@@ -1406,6 +1419,7 @@ pub(crate) mod tests {
             win.write_start,
             win.write_end,
             win.walk_start,
+            win.end_beat,
             None,
             WINDOW_CLOSE_TIMEOUT,
             &mut sink,

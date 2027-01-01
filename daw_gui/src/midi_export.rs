@@ -150,10 +150,15 @@ fn build_midi_track(song: &Song, track: &common::model::Track) -> Option<Vec<Tra
             continue;
         };
         has_any_midi = true;
-        for note in &midi.notes {
+        let played = common::model::played_spans(&midi.notes);
+        for (i, note) in midi.notes.iter().enumerate() {
             // 再生 (daw_audio/src/sequencer.rs) と同じ門。 これが無いと「聞こえないはずのノート」 が SMF に入り、
             // トリムした clip もフル尺で出る。
             let Some(len) = clip.sounding_note_len(note) else {
+                continue;
+            };
+            let written = (note.start_beat, note.start_beat + len);
+            let Some((start, end)) = played.get(i).map_or(Some(written), |&p| clip.played_span(note, p)) else {
                 continue;
             };
             // content-local beat → song-domain beat → tick。
@@ -161,14 +166,14 @@ fn build_midi_track(song: &Song, track: &common::model::Track) -> Option<Vec<Tra
             let Some(key) = transpose.key(clip, note, Some(on_beat)) else {
                 continue;
             };
-            let off_beat = on_beat + len;
-            let on_tick = beat_to_tick(on_beat);
-            let off_tick = beat_to_tick(off_beat).max(on_tick + 1);
+            // 鍵盤は書いた拍で決まり、鳴るときのずれは位置と強さにだけ掛かる。
+            let on_tick = beat_to_tick(clip.content_to_song_beat(start));
+            let off_tick = beat_to_tick(clip.content_to_song_beat(end)).max(on_tick + 1);
             events.push((
                 on_tick,
                 MidiMessage::NoteOn {
                     key: u7::from(key.min(127)),
-                    vel: u7::from(note.velocity.min(127)),
+                    vel: u7::from(note.played_velocity().min(127)),
                 },
             ));
             events.push((
@@ -248,7 +253,7 @@ mod tests {
             pitch,
             velocity: vel,
             muted: false,
-            probability: 100,
+            probability: 100, feel: Default::default(),
         }
     }
 
@@ -266,6 +271,31 @@ mod tests {
         // track 0 = meta + EndOfTrack (3 events: tempo, timesig, EOT)。
         assert_eq!(parsed.tracks.len(), 1);
         assert_eq!(parsed.tracks[0].len(), 3);
+    }
+
+    /// 書き出すのは鳴る位置と強さ (ストラム / ヒューマナイズ込み)。
+    #[test]
+    fn shifted_notes_are_written_where_they_sound() {
+        let mut song = Song::default();
+        let feel = common::model::NoteFeel { strum: 0.5, timing: 0.0, velocity: 10 };
+        let notes = vec![Note { id: 1, feel, ..note(60, 100, 1.0, 1.0) }, Note { id: 2, ..note(64, 100, 1.0, 1.0) }];
+        let content_id = song.alloc_content(ClipContent::Midi(MidiContent { notes, next_note_id: 3, ..MidiContent::default() }), String::new());
+        let clips = vec![Clip { id: 1, length_beats: 4.0, content_id, ..Clip::default() }];
+        let track = common::model::Track { id: 1, clips, ..Default::default() };
+        song.tracks.push(track.clone());
+        let (mut tick, mut got) = (0, Vec::new());
+        for e in build_midi_track(&song, &track).expect("MIDI のトラック") {
+            tick += e.delta.as_int();
+            if let TrackEventKind::Midi { message, .. } = e.kind {
+                got.push(match message {
+                    MidiMessage::NoteOn { key, vel } => (tick, key.as_int(), vel.as_int()),
+                    MidiMessage::NoteOff { key, .. } => (tick, key.as_int(), 0),
+                    other => panic!("{other:?}"),
+                });
+            }
+        }
+        got.sort_unstable();
+        assert_eq!(got, [(480, 64, 100), (720, 60, 110), (960, 60, 0), (960, 64, 0)]);
     }
 
     /// A3 (r.md #8): SongTempo curve を複数の Tempo meta event に展開する

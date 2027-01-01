@@ -41,7 +41,7 @@ pub(super) fn build(app: &AppData, shown: &[ClipKey], view: PianoRollView, targe
                 start <= view.start_beat + view.len_beats && start + n.note.duration_beats >= view.start_beat
             };
             let notes = NoteRef::in_clip(song, key).filter(|n| on_screen(n) && !n.is_hidden());
-            out.extend(notes.map(|n| widget_note(&look, &n, sung_label(sung, song, &look, &n), false)));
+            out.extend(notes.map(|n| widget_note(&look, &n, sung_label(sung, song, &look, &n), false, None)));
         }
     }
     out.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));

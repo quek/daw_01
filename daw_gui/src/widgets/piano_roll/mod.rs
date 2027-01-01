@@ -106,6 +106,10 @@ pub struct Note {
     /// クリップの窓に見えている長さ ([`common::model::Clip::windowed_note_len`])。窓の終わりを越えた尻は鳴らないので薄く
     /// 描き、右端しか掴めない。`None` = 始まりが窓の外に隠れていて鳴らない (全体を沈める)。`len_beats` はいつも元の長さ。
     pub sounding: Option<f64>,
+    /// 鳴り始めの、書いた始まり (`start_beat`) からのずれ (拍、負 = 早い。ストラム / ヒューマナイズ)。
+    pub onset: f64,
+    /// 鳴る強さ ([`common::model::Note::played_velocity`])。
+    pub played_velocity: u8,
     /// r.md #163: 発音確率 (%、`Note.probability`)。`None` = 確率の効かないノート (VOICEVOX の歌唱トラック、
     /// 事前合成)。100% 未満のノートの右上に印を出し、下段レーンを「確率」にしたとき値を見せて編集する
     /// (`None` のノートは確率のレーンに出さない)。
@@ -872,12 +876,13 @@ pub fn note_hit(
 
 /// 画面に掛かるノートか。
 fn is_on_screen(n: &Note, view: PianoRollView) -> bool {
-    n.start_beat <= view.start_beat + view.len_beats && n.start_beat + n.len_beats >= view.start_beat
+    n.start_beat + n.onset.min(0.0) <= view.start_beat + view.len_beats && n.start_beat + n.len_beats >= view.start_beat
 }
 
 /// `notes` (`start_beat` 昇順) のうち、画面に掛かるもの。長いノートの後ろに短いノートが並ぶので、終わりは昇順ではない。
 fn on_screen(notes: &[Note], view: PianoRollView) -> impl Iterator<Item = &Note> {
-    let end = notes.partition_point(|n| n.start_beat <= view.start_beat + view.len_beats);
+    // 早く鳴るノートは、書いた始まりが画面の右の外でも掛かる (ずれは 1 拍に届かない)。
+    let end = notes.partition_point(|n| n.start_beat <= view.start_beat + view.len_beats + 1.0);
     notes[..end].iter().filter(move |n| is_on_screen(n, view))
 }
 
@@ -1132,6 +1137,8 @@ mod tests {
             lyric: None,
             muted: false,
             sounding: Some(len),
+            onset: 0.0,
+            played_velocity: 96,
             probability: Some(100),
             style: NoteStyle::default(),
         }

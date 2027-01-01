@@ -537,7 +537,7 @@ impl AppData {
                     pitch,
                     velocity,
                     muted: false,
-                    probability: common::model::FULL_NOTE_PROBABILITY,
+                    probability: common::model::FULL_NOTE_PROBABILITY, feel: Default::default(),
                 });
                 // 歌詞の本文があれば、録った分だけ後ろのノートの歌う字もずれる (`docs/plan_note_ownership.md` §3)。
                 Some((note_id, !content.lyric_text.is_empty()))

@@ -282,6 +282,7 @@ impl Host {
             win.write_start,
             win.write_end,
             win.walk_start,
+            win.end_beat,
             None,
             WINDOW_CLOSE_TIMEOUT,
             &mut sink,

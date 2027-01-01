@@ -29,7 +29,7 @@ fn note(pitch: u8, start: f64, dur: f64) -> Note {
         pitch,
         velocity: 100,
         muted: false,
-        probability: 100,
+        probability: 100, feel: Default::default(),
     }
 }
 

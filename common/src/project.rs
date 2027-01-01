@@ -1613,7 +1613,7 @@ mod tests {
         let path = dir.path().join("v47.daw");
         let mut song = Song::default();
         let cid = song.alloc_content_id();
-        let note = |id, pitch| Note { id, start_beat: 0.0, duration_beats: 1.0, pitch, velocity: 100, muted: false, probability: 100 };
+        let note = |id, pitch| Note { id, start_beat: 0.0, duration_beats: 1.0, pitch, velocity: 100, muted: false, probability: 100, feel: Default::default() };
         song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: vec![note(1, 76), note(2, 77)], next_note_id: 3, ..Default::default() }));
         song.tracks.push(Track {
             id: 1,
@@ -1662,7 +1662,7 @@ mod tests {
         for case in ["lineage", "id", "next"] {
             let mut song = Song::default();
             let cid = song.alloc_content_id();
-            let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 64, velocity: 100, muted: false, probability: 100 };
+            let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 64, velocity: 100, muted: false, probability: 100, feel: Default::default() };
             song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2, ..Default::default() }));
             song.tracks.push(Track {
                 id: 1,
@@ -2105,7 +2105,7 @@ mod tests {
                         pitch: 60,
                         velocity: 100,
                         muted: false,
-                        probability: 100,
+                        probability: 100, feel: Default::default(),
                     },
                     Note {
                         id: 0,
@@ -2114,7 +2114,7 @@ mod tests {
                         pitch: 62,
                         velocity: 100,
                         muted: false,
-                        probability: 100,
+                        probability: 100, feel: Default::default(),
                     },
                 ],
                 lyric_text: "こん".into(),

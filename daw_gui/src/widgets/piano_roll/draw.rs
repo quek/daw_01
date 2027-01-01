@@ -526,7 +526,12 @@ fn uncovered((mut at, end): (f64, f64), pitch: u8, notes: &[Note]) -> Vec<(f64, 
     out
 }
 
-/// note rect (塗り = クリップ色) の、鳴る所。鳴らない所は [`draw_silent`]。
+/// ずれて鳴るノートの、実際に鳴る所のグリッドに入る部分 (早く鳴るなら、書いた始まりの左へ出る)。
+fn played_rect(note: &Note, view: PianoRollView, grid: Rect) -> Option<Rect> {
+    clip_to(note_geometry_to_rect(note.start_beat + note.onset, note.main_len() - note.onset, note.pitch, view, grid), grid)
+}
+
+/// note rect (塗り = クリップ色) の、鳴る所。鳴らない所は [`draw_silent`]。遅れて鳴るノートは、鳴り始めるまでを薄く描く。
 pub(super) fn draw_notes<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
     visible: &[Note],
@@ -535,7 +540,12 @@ pub(super) fn draw_notes<M: ?Sized + 'static>(
     style: &PianoRollStyle,
 ) {
     for note in visible.iter().filter(|n| n.sounding.is_some()) {
-        if let Some(r) = main_rect(note, view, grid) {
+        if note.onset > 0.0
+            && let Some(r) = main_rect(note, view, grid)
+        {
+            push_body(hctx, &Note { sounding: None, ..note.clone() }, r, view, style);
+        }
+        if let Some(r) = played_rect(note, view, grid) {
             push_body(hctx, note, r, view, style);
         }
     }
@@ -600,17 +610,17 @@ pub(super) fn draw_selection_overlay<M: ?Sized + 'static>(
     // の後ろ側の塗りが前の枠を覆って 1 本の黄色い塊に見える。 枠を後から重ねれば継ぎ目に
     // 両方の枠が残り、 「2 本」 と分かる。
     let pad = style.note_selected_pad_px;
-    let rect_of = |note: &Note, len: f64| {
-        let r = note_geometry_to_rect(note.start_beat, len, note.pitch, view, grid);
+    let rect_of = |note: &Note, start: f64, len: f64| {
+        let r = note_geometry_to_rect(start, len, note.pitch, view, grid);
         Rect { x: r.x - pad, y: r.y - pad, w: r.w + pad * 2.0, h: r.h + pad * 2.0 }
     };
     // grid で clip する — 他 pass (draw_notes / drag preview / lyrics) は全て clamp/clip 済みで、
     // ここだけ無 clip だと視界端の選択 note のハイライトが keyboard / ruler / velocity lane に
     // はみ出す (review)。
-    // 塗るのは鳴る所だけ。隠れたノートと尻は、選んでいても枠だけにして、鳴らないことが分かるようにする。
+    // 塗るのは鳴る所だけ。遅れて鳴るノートの鳴り始めるまでと、隠れたノートと尻は、選んでいても枠だけにして、鳴らないことが分かるようにする。
     for (note, len) in visible.iter().filter(|n| selected_set.contains(&n.id)).filter_map(|n| Some((n, n.sounding?))) {
         hctx.push_rect(RectCommand {
-            rect: rect_of(note, len),
+            rect: rect_of(note, note.start_beat + note.onset, len - note.onset),
             fill: style.note_selected_fill,
             border: Color::TRANSPARENT,
             border_width: 0.0,
@@ -620,7 +630,7 @@ pub(super) fn draw_selection_overlay<M: ?Sized + 'static>(
     }
     for note in visible.iter().filter(|n| selected_set.contains(&n.id)) {
         hctx.push_rect(RectCommand {
-            rect: rect_of(note, note.len_beats),
+            rect: rect_of(note, note.start_beat, note.len_beats),
             fill: Color::TRANSPARENT,
             border: style.note_selected_border,
             border_width: style.note_selected_border_w,

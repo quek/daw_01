@@ -57,6 +57,7 @@ const WIRE_SOURCES: &[&str] = &[
     "src/model/master_limiter.rs",
     "src/model/modulation.rs",
     "src/model/content.rs",
+    "src/model/note_feel.rs",
     // 字幕の中身 (ClipContent::Text) と、クリップの窓の端に付く fade (Clip::fade)。
     "src/model/text_content.rs",
     "src/model/automation.rs",

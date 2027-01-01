@@ -236,7 +236,7 @@ fn split_clips_at_は窓を割り跨ぐノートだけを切る() {
                     pitch: 60,
                     velocity: 100,
                     muted: false,
-                    probability: 100,
+                    probability: 100, feel: Default::default(),
                 },
                 Note {
                     id: 2,
@@ -245,7 +245,7 @@ fn split_clips_at_は窓を割り跨ぐノートだけを切る() {
                     pitch: 62,
                     velocity: 100,
                     muted: false,
-                    probability: 100,
+                    probability: 100, feel: Default::default(),
                 },
             ],
             next_note_id: 3,
@@ -300,7 +300,7 @@ fn split_clips_at_は跨ぐノートを切って後半を鳴らせるように�
                 pitch: 60,
                 velocity: 100,
                 muted: false,
-                probability: 100,
+                probability: 100, feel: Default::default(),
             }],
             next_note_id: 2,
             ..Default::default()
@@ -1032,7 +1032,7 @@ fn vocal_clip_roundtrip() {
                     pitch: 60,
                     velocity: 100,
                     muted: false,
-                    probability: 100,
+                    probability: 100, feel: Default::default(),
                 },
                 Note {
                     id: 0,
@@ -1041,7 +1041,7 @@ fn vocal_clip_roundtrip() {
                     pitch: 62,
                     velocity: 100,
                     muted: false,
-                    probability: 100,
+                    probability: 100, feel: Default::default(),
                 },
             ],
             lyric_text: "こん".into(),
@@ -1145,7 +1145,8 @@ fn current_version_is_pinned() {
     // v57: 速さの段のレーン (旧ファイルには存在しない)。
     // v58: `Clip.tempo_stop` (serde default の無しで読める)。
     // v59: 歌詞は本文だけ (旧ファイルのノートごとのかなは `project::lyric_migration` が本文へ移す)。
-    assert_eq!(CURRENT_VERSION, 60);
+    // v61: `Note.feel` (serde default のずれなしで読める)。
+    assert_eq!(CURRENT_VERSION, 61);
 }
 
 #[test]

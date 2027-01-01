@@ -20,7 +20,7 @@ mod lipsync_fingerprint_tests {
             pitch,
             velocity: vel,
             muted: false,
-            probability: 100,
+            probability: 100, feel: Default::default(),
         }
     }
 

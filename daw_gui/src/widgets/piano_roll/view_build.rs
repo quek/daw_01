@@ -319,9 +319,10 @@ pub(super) fn sung_label(cache: &mut SungContents, song: &Song, look: &TrackLook
     }
 }
 
-/// `at` を画面のノートにする。`inert` = 直接クリックして選ぶことしかできない。
-pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, lyric: Option<Arc<str>>, inert: bool) -> Note {
+/// `at` を画面のノートにする。`played` = ずれたノートのある中身なら、鳴る区間 ([`common::model::played_spans`])。`inert` = 直接クリックして選ぶことしかできない。
+pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, lyric: Option<Arc<str>>, inert: bool, played: Option<(f64, f64)>) -> Note {
     let n = at.note;
+    let sounding = at.clip.windowed_note_len(n);
     Note {
         id: at.key,
         // 軸の拍へ: 中身の拍 + 中身の 0 拍。
@@ -331,7 +332,9 @@ pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, lyric: Option<Arc<
         velocity: n.velocity,
         lyric,
         muted: n.muted || at.clip.muted,
-        sounding: at.clip.windowed_note_len(n),
+        sounding,
+        onset: played.and_then(|p| at.clip.played_span(n, p)).map_or(0.0, |(start, _)| start - n.start_beat),
+        played_velocity: n.played_velocity(),
         probability: (!look.vocal).then_some(n.probability),
         style: NoteStyle { color: Some(look.color), dimmed: look.dimmed, locked: look.locked, inert },
     }
@@ -355,6 +358,8 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
         };
         let look = TrackLook::of(app, shown, track, target_track);
         let is_cell = song.is_session_clip(r);
+        let notes = song.clip_by_key(r).map_or(&[][..], |c| song.clip_notes(c));
+        let played: HashMap<u32, (f64, f64)> = notes.iter().map(|n| n.id).zip(common::model::played_spans(notes)).collect();
         for at in NoteRef::in_clip(song, r).filter(|at| homes.of(at) == at.key) {
             let inert = !app.is_note_workable(&at);
             if inert && !is_cell {
@@ -365,7 +370,7 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
                     continue;
                 }
             }
-            out.push(widget_note(&look, &at, sung_label(sung, song, &look, &at), inert));
+            out.push(widget_note(&look, &at, sung_label(sung, song, &look, &at), inert, played.get(&at.note.id).copied()));
         }
     }
     // widget の `note_hit` は note が start_beat 昇順ソート済を仮定する。

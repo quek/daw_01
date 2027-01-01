@@ -26,7 +26,7 @@ fn send(ev: NoteShapeEvent) -> Edit<AppData> {
 
 /// root が毎フレーム呼ぶ (ピアノロールを隠しても、開いたままの overlay を残さない)。
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>) {
-    let Some(session) = app.note_shape_session() else {
+    let Some((anchor, shape)) = app.note_shape_panel() else {
         if ui.is_overlay_open(OVERLAY_ID) {
             ui.close_overlay(OVERLAY_ID);
         }
@@ -35,11 +35,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>) {
         }
         return;
     };
-    let (shape, rows) = match session.shape {
-        s @ NoteShape::Strum { .. } => (s, 2.0),
-        s @ NoteShape::Humanize { .. } => (s, 3.0),
+    let rows = match shape {
+        NoteShape::Strum { .. } => 2.0,
+        NoteShape::Humanize { .. } => 3.0,
     };
-    let rect = popup_rect_below_or_above(session.anchor, W, PAD * 2.0 + rows * (ROW_H + ROW_GAP) - ROW_GAP, ui.screen());
+    let rect = popup_rect_below_or_above(anchor, W, PAD * 2.0 + rows * (ROW_H + ROW_GAP) - ROW_GAP, ui.screen());
     if !ui.is_overlay_open(OVERLAY_ID) {
         ui.open_overlay(OVERLAY_ID);
     }
@@ -64,19 +64,16 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>) {
                     });
                 }
             }
-            NoteShape::Humanize { timing_ms, velocity, seed } => {
-                let set = move |timing_ms| NoteShape::Humanize { timing_ms, velocity, seed };
+            NoteShape::Humanize { timing_ms, velocity } => {
+                let set = move |timing_ms| NoteShape::Humanize { timing_ms, velocity };
                 amount(app, ui, row(0.0), "タイミング", (timing_ms, NoteShape::MAX_TIMING_MS), &format!("±{timing_ms} ms"), set);
                 #[allow(clippy::cast_possible_truncation)]
-                let set = move |v: u32| NoteShape::Humanize { timing_ms, velocity: v as u8, seed };
+                let set = move |v: u32| NoteShape::Humanize { timing_ms, velocity: v as u8 };
                 let range = (u32::from(velocity), u32::from(NoteShape::MAX_VELOCITY));
                 amount(app, ui, row(1.0), "強さ", range, &format!("±{velocity}"), set);
                 let at = row(2.0);
                 let again = Rect { x: at.x + LABEL_W, w: 90.0, ..at };
-                ui.button_at("note_shape_again", "振り直す", again, || {
-                    let seed = common::model::fresh_nonzero_id();
-                    send(NoteShapeEvent::Set(NoteShape::Humanize { timing_ms, velocity, seed }))
-                });
+                ui.button_at("note_shape_again", "振り直す", again, || send(NoteShapeEvent::Reroll));
             }
         }
     });
@@ -93,7 +90,7 @@ fn label(app: &AppData, ui: &mut Ui<'_, AppData>, row: Rect, text: &str) {
     ui.label_at(("note_shape_label", text), text, row.x, row.y + (ROW_H - FONT) * 0.5 - 1.0, FONT, app.theme.core.text);
 }
 
-/// 名前・横スライダー・値の 1 行。`range` = `(いまの値, 最大)`、`set` = 値 → 掛け方。
+/// 名前・横スライダー・値の 1 行。左ほど細かく動く (値 = 位置の 2 乗)。`range` = `(いまの値, 最大)`、`set` = 値 → 掛け方。
 fn amount(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
@@ -108,8 +105,8 @@ fn amount(
     let (now, max) = (range.0 as f32, range.1 as f32);
     let slider = Rect { x: row.x + LABEL_W, w: row.w - LABEL_W - VALUE_W - ROW_GAP, ..row };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let change = |v: f32| send(NoteShapeEvent::Set(set((v * max).round() as u32)));
-    ui.slider_at(("note_shape", name), slider, now / max, 0.0, &SliderStyle::UNIPOLAR, change, None);
+    let change = |v: f32| send(NoteShapeEvent::Set(set((v * v * max).round() as u32)));
+    ui.slider_at(("note_shape", name), slider, (now / max).min(1.0).sqrt(), 0.0, &SliderStyle::UNIPOLAR, change, None);
     let y = row.y + (ROW_H - FONT) * 0.5 - 1.0;
     ui.label_at(("note_shape_value", name), value, row.x + row.w - VALUE_W, y, FONT, app.theme.core.text);
 }

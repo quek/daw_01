@@ -1995,6 +1995,9 @@ fn 薄いノートの_shift_クリックも起点から選ぶ() {
 
 // ---- ストラム / ヒューマナイズ ----
 
+use daw_gui::handler::note_shape::NoteShapeEvent;
+use daw_gui::note_shape::{NoteShape, NoteShapeKind};
+
 /// 和音 (60 / 64 / 67、2〜3 拍) と、離れた 1 音 (72、6 拍)。全部選んである。
 fn chord_app() -> (AppData, UiHost<AppData>) {
     let (mut app, _a, _p) = build_app();
@@ -2025,73 +2028,159 @@ fn shape_drag(host: &mut UiHost<AppData>, app: &mut AppData, from: (f32, f32), t
     shape_frame(host, app, pointer_input(PointerFrame { pos: Some(to), ..PointerFrame::default() }));
 }
 
-/// `(始まり, 終わり, 強さ)` (ノートの id 順)。
+/// 鳴る `(始まり, 終わり, 強さ)` (ノートの id 順)。
 fn shapes(app: &AppData) -> Vec<(f64, f64, u8)> {
-    let round = |beat: f64| (beat * 1e6).round() / 1e6;
-    clip_notes(app, 1, 10).iter().map(|n| (round(n.start_beat), round(n.start_beat + n.duration_beats), n.velocity)).collect()
+    let round = |beat: f64| (beat * 1e5).round() / 1e5;
+    let notes = clip_notes(app, 1, 10);
+    let played = common::model::played_spans(&notes);
+    let of = |(i, n): (usize, &common::model::Note)| {
+        let (start, end) = played.get(i).copied().unwrap_or((n.start_beat, n.start_beat + n.duration_beats));
+        (round(start), round(end), n.played_velocity())
+    };
+    notes.iter().enumerate().map(of).collect()
+}
+
+fn written(app: &AppData) -> Vec<(f64, f64, u8)> {
+    clip_notes(app, 1, 10).iter().map(|n| (n.start_beat, n.duration_beats, n.velocity)).collect()
+}
+
+fn set_shape(app: &mut AppData, shape: NoteShape) {
+    app.handle_event(AppEvent::NoteShape(NoteShapeEvent::Set(shape)));
 }
 
 const STRUM: (f32, f32) = (265.0, 12.0);
 const HUMANIZE: (f32, f32) = (330.0, 12.0);
 
-/// Strum のパネルで量を引くと、和音の音が下から順に遅れ、終わりは揃ったまま。向きを変えると逆順。離れた 1 音は動かない。
-/// 0 へ戻せば元の形で、何度動かしても Ctrl+Z 1 回で戻る。
+/// Strum のパネルで量を引くと、和音の音が下から順に遅れて鳴り、終わりは揃ったまま。書いた位置は動かない。離れた 1 音はそのまま。
+/// 大きくずらした後に開き直しても、いまの量と向きから続けられ、0 へ戻せば元の鳴り方。開いている間は Ctrl+Z 1 回で戻る。
 #[test]
-fn ストラムは和音を順にずらし_1_手で戻る() {
+fn ストラムは何度でも掛け直せる() {
     let (mut app, mut host) = chord_app();
-    let before = shapes(&app);
+    let (before, wrote) = (shapes(&app), written(&app));
     let depth = app.cur.song_doc.undo_depth();
     shape_drag(&mut host, &mut app, STRUM, STRUM);
-    assert!(app.note_shape_session().is_some(), "{}", app.ui_ephemeral.status_message);
+    assert!(app.note_shape_panel().is_some(), "{}", app.ui_ephemeral.status_message);
     assert_eq!(app.cur.song_doc.undo_depth(), depth, "開いただけでは何も変えない");
 
-    // 1 行目 = 量のスライダー (ボタンの真下)。右端まで = 80 ms = 0.16 拍。
+    // 1 行目 = 量のスライダー (ボタンの真下)。右端 = 500 ms。
     let (left, right) = ((328.0, 42.0), (780.0, 42.0));
     shape_drag(&mut host, &mut app, left, right);
-    assert_eq!(shapes(&app), [(2.16, 3.0, 100), (2.0, 3.0, 100), (2.32, 3.0, 100), (6.0, 7.0, 100)]);
-    assert_eq!(app.selected_note_ids().len(), 4, "選んだまま");
+    assert_eq!(app.note_shape_panel().unwrap().1, NoteShape::Strum { step_ms: 500, from_top: false });
+    set_shape(&mut app, NoteShape::Strum { step_ms: 200, from_top: false });
+    // 200 ms = 0.4 拍。
+    assert_eq!(shapes(&app), [(2.4, 3.0, 100), (2.0, 3.0, 100), (2.8, 3.0, 100), (6.0, 7.0, 100)]);
+    assert_eq!((written(&app), app.selected_note_ids().len()), (wrote.clone(), 4), "書いた位置と選択はそのまま");
+
+    // 外のクリックで閉じ、形は残る。開き直すと、いまの量から。
+    shape_drag(&mut host, &mut app, (700.0, 400.0), (700.0, 400.0));
+    assert!(app.note_shape_panel().is_none(), "閉じた");
+    assert_eq!(app.cur.song_doc.undo_depth(), depth + 1);
+    app.handle_event(AppEvent::SetNoteSelection((1..=4).map(note_key).collect()));
+    shape_drag(&mut host, &mut app, STRUM, STRUM);
+    assert_eq!(app.note_shape_panel().unwrap().1, NoteShape::Strum { step_ms: 200, from_top: false });
     // 2 行目の右 = 上の音から。
     shape_drag(&mut host, &mut app, (480.0, 70.0), (480.0, 70.0));
-    assert_eq!(shapes(&app), [(2.16, 3.0, 100), (2.32, 3.0, 100), (2.0, 3.0, 100), (6.0, 7.0, 100)]);
+    assert_eq!(shapes(&app), [(2.4, 3.0, 100), (2.8, 3.0, 100), (2.0, 3.0, 100), (6.0, 7.0, 100)]);
+    assert_eq!(app.note_shape_panel().unwrap().1, NoteShape::Strum { step_ms: 200, from_top: true });
     shape_drag(&mut host, &mut app, (460.0, 42.0), (10.0, 42.0));
     assert_eq!(shapes(&app), before, "0 へ戻した");
-    shape_drag(&mut host, &mut app, left, right);
-
-    // 外のクリックで閉じ、形は残る。
-    shape_drag(&mut host, &mut app, (700.0, 400.0), (700.0, 400.0));
-    assert!(app.note_shape_session().is_none(), "閉じた");
-    assert_ne!(shapes(&app), before);
-    assert_eq!(app.cur.song_doc.undo_depth(), depth + 1);
     app.handle_event(AppEvent::Undo);
-    assert_eq!(shapes(&app), before);
+    shape_frame(&mut host, &mut app, FrameInput::default());
+    assert_eq!(app.note_shape_panel().unwrap().1, NoteShape::Strum { step_ms: 200, from_top: false }, "開いたまま 1 手戻る");
+    app.handle_event(AppEvent::Undo);
+    assert_eq!((shapes(&app), written(&app)), (before, wrote));
 }
 
-/// Humanize は始まりと強さを別々に散らす。長さは変えず、幅は決めた量まで。振り直すと別の散り方になる。
+/// Humanize は始まりと強さを別々に散らす。いちばん大きくずれる音が決めた量。振り直すと、量はそのままで別の散り方になる。
+/// 開き直しても同じ散り方のまま量だけを変えられる。
 #[test]
 fn ヒューマナイズは始まりと強さを散らす() {
     let (mut app, mut host) = chord_app();
-    let before = shapes(&app);
+    let wrote = written(&app);
     shape_drag(&mut host, &mut app, HUMANIZE, HUMANIZE);
-    // ボタンの左端 296 + 余白 10 + 名前 74 + 溝の余白。1 行目 = タイミング (最大 50 ms = 0.1 拍)。
+    // ボタンの左端 296 + 余白 10 + 名前 74 + 溝の余白。1 行目 = タイミング、2 行目 = 強さ。どちらも右端まで。
     shape_drag(&mut host, &mut app, (386.0, 42.0), (790.0, 42.0));
+    assert_eq!(app.note_shape_panel().unwrap().1, NoteShape::Humanize { timing_ms: 50, velocity: 0 });
     let timed = shapes(&app);
-    assert!(timed.iter().zip(&before).any(|(a, b)| a.0 != b.0), "{timed:?}");
-    for (a, b) in timed.iter().zip(&before) {
-        assert!((a.0 - b.0).abs() <= 0.1 + 1e-6 && (a.1 - a.0 - 1.0).abs() < 1e-5 && a.2 == b.2, "{a:?}");
-    }
-    // 2 行目 = 強さ (最大 40)。タイミングの散り方はそのまま。
     shape_drag(&mut host, &mut app, (386.0, 70.0), (790.0, 70.0));
+    assert_eq!(app.note_shape_panel().unwrap().1, NoteShape::Humanize { timing_ms: 50, velocity: 40 });
     let hit = shapes(&app);
-    assert!(hit.iter().any(|n| n.2 != 100) && hit.iter().all(|n| (60..=127).contains(&n.2)), "{hit:?}");
-    assert!(hit.iter().zip(&timed).all(|(a, b)| a.0 == b.0), "{hit:?}");
+    // 50 ms = 0.1 拍。
+    let largest = |of: &dyn Fn(usize) -> f64| (0..4).map(|i| of(i).abs()).fold(0.0, f64::max);
+    assert!((largest(&|i| hit[i].0 - wrote[i].0) - 0.1).abs() < 1e-4, "{hit:?}");
+    assert!(hit.iter().zip(&timed).all(|(a, b)| a.0 == b.0), "強さを変えても始まりはそのまま");
+    assert!(hit.iter().any(|n| n.2 == 60 || n.2 == 127), "{hit:?}");
+
+    shape_drag(&mut host, &mut app, (700.0, 400.0), (700.0, 400.0));
+    app.handle_event(AppEvent::SetNoteSelection((1..=4).map(note_key).collect()));
+    shape_drag(&mut host, &mut app, HUMANIZE, HUMANIZE);
+    set_shape(&mut app, NoteShape::Humanize { timing_ms: 25, velocity: 40 });
+    for (now, (was, w)) in shapes(&app).iter().zip(hit.iter().zip(&wrote)) {
+        assert!(((now.0 - w.0) * 2.0 - (was.0 - w.0)).abs() < 1e-4, "散り方はそのままで半分: {now:?} {was:?}");
+    }
     // 3 行目 = 振り直す。
+    let half = shapes(&app);
     shape_drag(&mut host, &mut app, (400.0, 98.0), (400.0, 98.0));
-    assert_ne!(shapes(&app), hit);
-    // 開いたまま Ctrl+Z を押すと、元へ戻って閉じる。
+    assert_ne!(shapes(&app), half);
+    assert_eq!(app.note_shape_panel().unwrap().1, NoteShape::Humanize { timing_ms: 25, velocity: 40 });
+    set_shape(&mut app, NoteShape::Humanize { timing_ms: 0, velocity: 0 });
+    assert!(clip_notes(&app, 1, 10).iter().all(|n| n.feel.is_none()), "0 なら何も残らない");
+    assert_eq!(written(&app), wrote);
+}
+
+/// 和音から離れた音に残った遅れも、Strum で選べば 0 に戻せる。
+#[test]
+fn 和音から離れた音の遅れも_strum_で消せる() {
+    let (mut app, mut host) = chord_app();
+    app.edit_song(|song| {
+        let notes = song.clip_contents.values_mut().find_map(|c| c.notes_mut()).unwrap();
+        notes.iter_mut().find(|n| n.id == 4).unwrap().feel.strum = 0.4;
+    });
+    app.handle_event(AppEvent::SetNoteSelection(vec![note_key(4)]));
+    shape_drag(&mut host, &mut app, STRUM, STRUM);
+    assert_eq!(app.note_shape_panel().unwrap().1, NoteShape::Strum { step_ms: 200, from_top: false });
+    set_shape(&mut app, NoteShape::Strum { step_ms: 0, from_top: false });
+    assert!(clip_notes(&app, 1, 10).iter().all(|n| n.feel.is_none()));
+}
+
+/// 振り直しを取り消してから量を変えると、取り消した散り方ではなく、いま見えている散り方のまま変わる。
+#[test]
+fn 振り直しを取り消すと前の散り方に戻る() {
+    let (mut app, mut host) = chord_app();
+    let wrote = written(&app);
+    shape_drag(&mut host, &mut app, HUMANIZE, HUMANIZE);
+    set_shape(&mut app, NoteShape::Humanize { timing_ms: 20, velocity: 0 });
+    app.handle_event(AppEvent::NoteShape(NoteShapeEvent::Close));
+    let first = shapes(&app);
+    shape_drag(&mut host, &mut app, HUMANIZE, HUMANIZE);
+    app.handle_event(AppEvent::NoteShape(NoteShapeEvent::Reroll));
+    assert_ne!(shapes(&app), first);
     app.handle_event(AppEvent::Undo);
-    shape_frame(&mut host, &mut app, FrameInput::default());
-    assert_eq!(shapes(&app), before);
-    assert!(app.cur.peph.note_shape.is_none());
+    assert_eq!(shapes(&app), first);
+    set_shape(&mut app, NoteShape::Humanize { timing_ms: 40, velocity: 0 });
+    for (now, (was, w)) in shapes(&app).iter().zip(first.iter().zip(&wrote)) {
+        assert!(((now.0 - w.0) - (was.0 - w.0) * 2.0).abs() < 1e-4, "{now:?} {was:?}");
+    }
+}
+
+/// リンクした 2 つのクリップを並べて全部選んでも、ノートは 1 回ずつ数える。
+#[test]
+fn リンクしたクリップを両方選んでもストラムは_1_回だけ掛かる() {
+    let (mut app, _host) = chord_app();
+    app.edit_song(|song| {
+        let mut twin = song.tracks[0].clips[0].clone();
+        twin.id = 11;
+        twin.start_beat = twin.length_beats;
+        song.tracks[0].clips.push(twin);
+    });
+    let keys = [10, 11].map(|clip_id| ClipKey { track_id: 1, clip_id });
+    app.handle_event(AppEvent::SetClipSelection(keys.to_vec()));
+    app.handle_event(AppEvent::SetNoteSelection(keys.iter().flat_map(|&clip| (1..=4).map(move |note| NoteKey { clip, note })).collect()));
+    assert_eq!(app.selected_note_ids().len(), 8);
+    app.handle_event(AppEvent::NoteShape(NoteShapeEvent::Open { kind: NoteShapeKind::Strum, anchor: WIDGET_RECT }));
+    set_shape(&mut app, NoteShape::Strum { step_ms: 200, from_top: false });
+    assert_eq!(shapes(&app), [(2.4, 3.0, 100), (2.0, 3.0, 100), (2.8, 3.0, 100), (6.0, 7.0, 100)]);
+    assert_eq!(app.note_shape_panel().unwrap().1, NoteShape::Strum { step_ms: 200, from_top: false });
 }
 
 /// 選んでいない / 和音が無いときは、開かずに理由を出す。
@@ -2100,45 +2189,51 @@ fn 掛けられないときは理由を出す() {
     let (mut app, mut host) = chord_app();
     app.handle_event(AppEvent::SetNoteSelection(vec![note_key(4)]));
     shape_drag(&mut host, &mut app, STRUM, STRUM);
-    assert!(app.note_shape_session().is_none() && app.ui_ephemeral.status_message.contains("同時に鳴る音"));
+    assert!(app.note_shape_panel().is_none() && app.ui_ephemeral.status_message.contains("同時に始まる音"));
     app.handle_event(AppEvent::SetNoteSelection(Vec::new()));
     shape_drag(&mut host, &mut app, HUMANIZE, HUMANIZE);
-    assert!(app.note_shape_session().is_none() && app.ui_ephemeral.status_message.contains("選んでください"));
+    assert!(app.note_shape_panel().is_none() && app.ui_ephemeral.status_message.contains("選んでください"));
 }
 
-/// つまみを押したまま止めている間は曲を書き換えず、ほかの所の編集ではパネルは閉じない。すぐ後ろに続く同じ高さの和音は、
-/// 掛けた後も選ばれない。
+/// つまみを押したまま止めている間は曲を書き換えない。
 #[test]
-fn ヒューマナイズは隣の和音を巻き込まない() {
-    let (mut app, _a, _p) = build_app();
-    let chord = |at: f64| [60, 64, 67].map(|pitch| mk_note(pitch, at, 4.0, 100));
-    setup_clip(&mut app, 1, 10, [chord(0.0), chord(4.0)].concat());
-    app.handle_event(AppEvent::SetNoteSelection((1..=3).map(note_key).collect()));
-    let mut host = UiHost::no_redraw();
+fn つまみを止めている間は曲を書かない() {
+    let (mut app, mut host) = chord_app();
     shape_drag(&mut host, &mut app, HUMANIZE, HUMANIZE);
-
     let m = no_mods();
     for p in [hold(386.0, 42.0, m), press(386.0, 42.0, m), hold(450.0, 42.0, m), hold(501.3, 42.0, m), hold(501.3, 42.0, m)] {
         shape_frame(&mut host, &mut app, pointer_input(p));
     }
+    assert!(clip_notes(&app, 1, 10).iter().any(|n| !n.feel.is_none()));
     let mark = app.cur.song_doc.content_mark().0;
     for _ in 0..3 {
         shape_frame(&mut host, &mut app, pointer_input(hold(501.3, 42.0, m)));
     }
-    assert_eq!(app.cur.song_doc.content_mark().0, mark, "止めている間");
-    shape_frame(&mut host, &mut app, pointer_input(release(501.3, 42.0, m)));
+    assert_eq!(app.cur.song_doc.content_mark().0, mark);
+}
 
-    use daw_gui::{handler::note_shape::NoteShapeEvent, note_shape::NoteShape};
-    let mut reached = false;
-    for seed in 1..=8 {
-        app.handle_event(AppEvent::NoteShape(NoteShapeEvent::Set(NoteShape::Humanize { timing_ms: 50, velocity: 0, seed })));
-        reached |= shapes(&app)[..3].iter().any(|n| n.1 > 4.0);
-        assert_eq!(app.selected_note_ids().len(), 3, "{:?}", shapes(&app));
-    }
-    assert!(reached, "後ろの和音へ食い込む音がある");
-    app.edit_song(|song| song.tracks[0].name = "ほか".into());
-    shape_frame(&mut host, &mut app, FrameInput::default());
-    assert!(app.note_shape_session().is_some(), "ほかの所の編集");
+/// 遅れて鳴るノートは、書いた位置に薄く、鳴る所だけ濃く描く。早く鳴るノートは、書いた始まりの左へ濃い所が出る。
+#[test]
+fn ずれたノートは書いた位置と鳴る所の両方が見える() {
+    let (mut app, mut host) = chord_app();
+    app.handle_event(AppEvent::SetNoteSelection(Vec::new()));
+    app.edit_song(|song| {
+        let notes = song.clip_contents.values_mut().find_map(|c| c.notes_mut()).unwrap();
+        notes.iter_mut().find(|n| n.pitch == 64).unwrap().feel.strum = 0.5;
+        notes.iter_mut().find(|n| n.pitch == 67).unwrap().feel.timing = -0.25;
+    });
+    let scene = drive(&mut host, &mut app, FrameInput::default());
+    let fills = |beat: f64, pitch: u8| -> Vec<(f32, daw_ui_renderer::Color)> {
+        let y = pitch_y(pitch);
+        let here = |r: &&daw_ui_renderer::RectCommand| (r.rect.x - beat_x(beat)).abs() < 0.6 && r.rect.y <= y && y < r.rect.y + r.rect.h && r.rect.h < 40.0 && r.rect.w < 200.0;
+        scene.iter_rects().filter(here).map(|r| (r.rect.w, r.fill)).collect()
+    };
+    let beat_w = beat_x(1.0) - beat_x(0.0);
+    let plain = fills(2.0, 60).into_iter().find(|f| (f.0 - beat_w).abs() < 1.0).expect("ずれていないノート").1;
+    let faint = fills(2.0, 64).into_iter().find(|f| (f.0 - beat_w).abs() < 1.0).expect("書いた位置").1;
+    assert_ne!(faint, plain, "鳴り始めるまでは薄い");
+    assert!(fills(2.5, 64).iter().any(|f| f.1 == plain && (f.0 - beat_w * 0.5).abs() < 1.0), "鳴る所は濃い");
+    assert!(fills(1.75, 67).iter().any(|f| f.1 == plain && (f.0 - beat_w * 1.25).abs() < 1.0), "早い分は左へ出る");
 }
 
 /// 空きから左へ、画面の左端の外まで引いても、範囲は曲の頭から。

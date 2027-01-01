@@ -275,7 +275,7 @@ mod tests {
             let notes = [60u8, 64, 67]
                 .iter()
                 .zip(1u32..)
-                .map(|(&pitch, id)| Note { id, start_beat: 0.0, duration_beats: 2.0, pitch, velocity: 100, muted: false, probability: 100 })
+                .map(|(&pitch, id)| Note { id, start_beat: 0.0, duration_beats: 2.0, pitch, velocity: 100, muted: false, probability: 100, feel: Default::default() })
                 .collect();
             song.clip_contents.insert(content_id, ClipContent::Midi(MidiContent { notes, next_note_id: 4, ..Default::default() }));
             let track = song.track_by_id_mut(track_id).expect("track");
@@ -305,7 +305,7 @@ mod tests {
                 let notes: Vec<Note> = notes
                     .into_iter()
                     .zip(1u32..)
-                    .map(|((start, len, pitch), id)| Note { id, start_beat: start, duration_beats: len, pitch, velocity: 100, muted: false, probability: 100 })
+                    .map(|((start, len, pitch), id)| Note { id, start_beat: start, duration_beats: len, pitch, velocity: 100, muted: false, probability: 100, feel: Default::default() })
                     .collect();
                 let next_note_id = u32::try_from(notes.len()).unwrap_or(0) + 1;
                 song.clip_contents.insert(content_id, ClipContent::Midi(MidiContent { notes, next_note_id, ..Default::default() }));

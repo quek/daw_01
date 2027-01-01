@@ -120,6 +120,9 @@ pub struct BlockEvents<'a> {
     pub sampler_tap: Option<(u32, TapPoint)>,
     /// ブロックの番号 (先に集めたノートがこのブロックの物かを見分ける。[`super::notes::Collected`])。
     pub number: u64,
+    /// 曲の続きを描かない拍 (ループの端 / 書き出す範囲の終わり)。そこ以降に書いたノートは、早く鳴るずれがあっても手前で
+    /// 鳴り出さない。
+    pub ends_at: Option<f64>,
 }
 
 /// master の段が残す表示用の値。
@@ -338,7 +341,7 @@ impl<'a> RenderCtx<'a> {
             next_slot: _,
             _borrow: _,
         } = self;
-        let BlockEvents { flush_notes: _, clear_ledger: _, previews, live, monitored, sampler_tap: _, number: _ } = events;
+        let BlockEvents { flush_notes: _, clear_ledger: _, previews, live, monitored, sampler_tap: _, number: _, ends_at: _ } = events;
         let BufferParams {
             sample_rate: _,
             frames: _,

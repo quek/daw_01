@@ -109,7 +109,7 @@ fn one_note(dir: &std::path::Path, beats: f64) -> Song {
         pitch: 60,
         velocity: 100,
         muted: false,
-        probability: common::model::FULL_NOTE_PROBABILITY,
+        probability: common::model::FULL_NOTE_PROBABILITY, feel: Default::default(),
     });
     let content = song.alloc_content(ClipContent::Midi(midi), String::new());
     keep_one_clip(&mut song);

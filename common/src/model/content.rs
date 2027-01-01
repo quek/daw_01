@@ -1496,6 +1496,9 @@ pub struct Note {
     /// なので対象外 (engine は歌唱トラックでは振らない)。MIDI ファイルへの書き出しには載せない。
     #[serde(default = "full_note_probability", skip_serializing_if = "is_full_note_probability")]
     pub probability: u8,
+    /// 鳴るときのずれ (ストラム / ヒューマナイズ)。書いた位置と強さは変えない ([`super::NoteFeel`])。
+    #[serde(default, skip_serializing_if = "super::NoteFeel::is_none")]
+    pub feel: super::NoteFeel,
 }
 
 /// 描いて足したノートの [`Note::velocity`]。レーンのダブルクリックが戻す先でもある。
@@ -1522,6 +1525,7 @@ impl Default for Note {
             velocity: 0,
             muted: false,
             probability: FULL_NOTE_PROBABILITY,
+            feel: super::NoteFeel::default(),
         }
     }
 }

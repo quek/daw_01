@@ -45,6 +45,7 @@ mod native_param;
 pub mod natural_span;
 mod note_landing;
 mod note_outcome;
+mod note_feel;
 mod note_overlap;
 mod note_room;
 mod note_slots;
@@ -100,6 +101,7 @@ pub use native::*;
 pub use native_param::*;
 pub use note_landing::*;
 pub use note_outcome::{NoteOutcome, NoteShape};
+pub use note_feel::{NoteFeel, played_spans};
 pub use note_overlap::*;
 pub use note_room::{NoteLimits, NoteRoom, NoteStop};
 pub use note_slots::NoteSlots;
@@ -438,7 +440,9 @@ pub use window_edit::{
 /// v60: 元の速さで鳴る音声 (Raw と切れ目の無い Slice) の、見えている頭の素材の位置 ([`Clip::raw_heads`])。旧ファイルは
 /// [`Song::adopt_beat_counted_raw_heads`] が、旧い規則で鳴っていた位置を書き込む。旧ビルドはこれを捨て、割った後ろの片が違う所から
 /// 鳴るので版で断る。
-pub const CURRENT_VERSION: u32 = 60;
+/// v61: ノートの鳴るときのずれ ([`Note::feel`]、ストラムとヒューマナイズ)。旧ファイルには存在しないので migration は要らない。
+/// 旧ビルドは黙って捨て、書いた位置で鳴らして保存し直すので版で断る。
+pub const CURRENT_VERSION: u32 = 61;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.
@@ -635,6 +639,12 @@ impl LoopRegion {
     /// 定義済なら `(start, end)`。 未定義なら `None` (= 描画しない / 全曲を既定にする)。
     pub fn range(&self) -> Option<(f64, f64)> {
         self.has_range().then_some((self.start_beat, self.end_beat))
+    }
+
+    /// ループが効いているときの、巻き戻る拍。
+    #[must_use]
+    pub fn wraps_at(&self) -> Option<f64> {
+        self.range().filter(|_| self.enabled).map(|(_, end)| end)
     }
 
     /// 信頼境界 (disk からの load / IPC 受信) 用の値域正規化。 `NaN` / 負値は

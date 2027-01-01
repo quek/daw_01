@@ -1258,7 +1258,7 @@ fn escape_is_taken(app: &AppData) -> bool {
         // r.md #157: コードのポップアップ (`view::chord_popup`)。
         || app.cur.peph.chord_band.popup.is_some()
         // ストラム / ヒューマナイズのパネル (`view::note_shape_panel`)。
-        || app.note_shape_session().is_some()
+        || app.note_shape_panel().is_some()
         // 音色の一覧と保存の画面 (`view::fm4::preset`)。
         || app.cur.peph.fm4_preset.is_open()
 }
@@ -1809,7 +1809,7 @@ mod tests {
             for e in edits {
                 e.apply(&mut app);
             }
-            assert_eq!(app.note_shape_session().is_some(), open);
+            assert_eq!(app.note_shape_panel().is_some(), open);
         }
         assert_eq!(app.selected_note_ids(), [SELECTED_NOTE]);
     }

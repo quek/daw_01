@@ -33,6 +33,7 @@ pub fn sanitize_notes(notes: &mut Vec<Note>) {
         n.pitch = n.pitch.min(127);
         n.velocity = n.velocity.clamp(1, 127);
         n.probability = n.probability.min(FULL_NOTE_PROBABILITY);
+        n.feel.sanitize();
         usable(n.start_beat, n.duration_beats)
     });
 }

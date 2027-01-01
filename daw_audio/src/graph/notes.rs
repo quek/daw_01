@@ -127,6 +127,7 @@ impl<'a> NoteBlock<'a> {
             bpm,
             self.frames,
             self.pitch(track),
+            self.events.ends_at,
             &mut scratch.midi_bus_a,
             &mut scratch.state.active_notes,
         );
@@ -246,7 +247,7 @@ mod tests {
         for k in 0..8 {
             let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
             let start_beat = 0.02 * f64::from(k);
-            midi.notes.push(Note { id, start_beat, duration_beats: 0.015, pitch: 60 + k as u8, velocity: 100, muted: false, probability });
+            midi.notes.push(Note { id, start_beat, duration_beats: 0.015, pitch: 60 + k as u8, velocity: 100, muted: false, probability, feel: Default::default() });
         }
         let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
         song.place_clip(1, Clip { length_beats: 4.0, content_id, ..Clip::default() });

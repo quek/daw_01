@@ -25,8 +25,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use super::note_feel::onset;
 use crate::model::{
-    AudioContent, AudioEvent, BEAT_EPS, Clip, ClipContent, ClipKey, ClipWindow, ContentId, MidiContent, Note, Song,
+    AudioContent, AudioEvent, BEAT_EPS, Clip, ClipContent, ClipKey, ClipWindow, ContentId, MidiContent, Note, NoteFeel, Song,
     TimedEvent, VideoContent, at_or_after, cuts_span, same_beat, split_pieces,
 };
 
@@ -64,7 +65,7 @@ impl MidiContent {
     ///
     /// - 先頭の片が元の `id` を持つ。 後ろの片は新しい `id`。
     /// - 歌詞の本文は変えないので、後ろのノートが歌う字は片の数だけずれる ([`crate::lyric_text`])。
-    /// - pitch / velocity / muted は全片が継ぐ。 片同士は隣接するだけなので同じ音程の
+    /// - pitch / velocity / muted は全片が継ぐ (遅れて鳴るノートの、鳴り出す前の片だけは黙る)。 片同士は隣接するだけなので同じ音程の
     ///   重なりは作らない (重なり解消は要らない)。
     ///
     /// 返り値は後ろの片ごとの `(元のノートの id, 片の id)` (r.md #159: 置いた時点のコードの記録を片へ写す
@@ -79,13 +80,17 @@ impl MidiContent {
             let Some(&first) = kept.first() else {
                 continue;
             };
-            let note = note.clone();
+            let (note, onset) = (note.clone(), onset(note));
             self.notes[i].duration_beats = first - note.start_beat;
+            self.notes[i].muted |= at_or_after(onset, first);
             for (j, &at) in kept.iter().enumerate() {
                 let to = kept.get(j + 1).copied().unwrap_or(end);
                 let id = self.alloc_note_id();
                 pairs.push((note.id, id));
-                pieces.push(Note { id, start_beat: at, duration_beats: to - at, ..note.clone() });
+                // 前の片に続けて切り口から鳴る。遅れて鳴るノートは、鳴り出す所までの片を黙らせて、残りの遅れを持つ。
+                let feel = NoteFeel { strum: (onset - at).max(0.0), timing: 0.0, velocity: note.feel.velocity };
+                let muted = note.muted || at_or_after(onset, to);
+                pieces.push(Note { id, start_beat: at, duration_beats: to - at, feel, muted, ..note.clone() });
             }
         }
         if !pairs.is_empty() {

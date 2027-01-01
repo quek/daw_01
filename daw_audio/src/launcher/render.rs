@@ -41,6 +41,8 @@ pub fn collect_row_midi<'p>(
     // r.md #130 / #157: この行の鳴らす音の写像 (追従 → 移調)。移調量はアレンジ区間もセルの区間も同じ値
     // (曲のタイムラインのパラメーターで、セルの位相には依らない)。コードはセルの区間では曲の playhead の位置で引く。
     pitch: impl Into<PitchMap<'p>>,
+    // 曲の続きを描かない拍 ([`crate::graph::step::BlockEvents::ends_at`])。セルには効かない。
+    ends_at: Option<f64>,
     out: &mut Vec<TimedNoteEvent>,
     active_notes: &mut NoteLedger,
 ) {
@@ -98,6 +100,7 @@ pub fn collect_row_midi<'p>(
             seg.frames(),
             seg.start_frame,
             seg_pitch,
+            ends_at.filter(|_| seg.cell_clip_id == 0),
             out,
             active_notes,
         );
@@ -420,7 +423,7 @@ mod tests {
         let src = RowTimeSource::uniform(RowKey::track(1), cell_phase(0.0));
         let mut out = Vec::with_capacity(256);
         let mut active = NoteLedger::default();
-        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 3.99, 120.0, 512, 0, &mut out, &mut active);
+        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 3.99, 120.0, 512, 0, None, &mut out, &mut active);
 
         let ons: Vec<u32> = out
             .iter()
@@ -455,7 +458,7 @@ mod tests {
         // 1 周 = 96,000 frame = 375 buffer。
         for block in 0..375 * 8 + 1_u32 {
             let mut out = Vec::with_capacity(256);
-            collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 256, 0, &mut out, &mut active);
+            collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 256, 0, None, &mut out, &mut active);
             got.extend(out.iter().map(|e| (block * 256 + e.time, matches!(e.event, crate::sequencer::NoteTransition::On { .. }))));
             beat += 256.0 * beats_per_frame(120.0, 48_000);
         }
@@ -487,7 +490,7 @@ mod tests {
         // 撃った直後の buffer: On が出る。
         let mut out = Vec::with_capacity(256);
         let mut active = NoteLedger::default();
-        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 0.0, 120.0, 512, 0, &mut out, &mut active);
+        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 0.0, 120.0, 512, 0, None, &mut out, &mut active);
         assert!(
             out.iter().any(|e| matches!(
                 e.event,
@@ -497,7 +500,7 @@ mod tests {
         );
         // ループ端を跨ぐ buffer: Off と次の周の On が両方出る。
         let mut out = Vec::with_capacity(256);
-        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 3.99, 120.0, 512, 0, &mut out, &mut active);
+        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 3.99, 120.0, 512, 0, None, &mut out, &mut active);
         assert!(
             out.iter().any(|e| matches!(
                 e.event,
@@ -543,7 +546,7 @@ mod tests {
         while beat < launch + 11.0 {
             let mut out = Vec::with_capacity(64);
             collect_row_midi(
-                Some(&song), &index, 0, src, 48_000, beat, 120.0, 512, 0, &mut out, &mut active,
+                Some(&song), &index, 0, src, 48_000, beat, 120.0, 512, 0, None, &mut out, &mut active,
             );
             ons += out
                 .iter()
@@ -573,7 +576,7 @@ mod tests {
         // 最後の周の note (拍 0..0.5) が閉じるところまで刻む。
         while beat < f64::from(loops - 1) * 4.0 + 1.0 {
             let mut out = Vec::with_capacity(64);
-            collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 512, 0, &mut out, &mut active);
+            collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 512, 0, None, &mut out, &mut active);
             for e in &out {
                 match e.event {
                     crate::sequencer::NoteTransition::On { key: 60, .. } => ons += 1,
@@ -644,7 +647,7 @@ mod tests {
 
         // 1 buffer 目: セルが鳴り出す。
         let playing = RowTimeSource::uniform(RowKey::track(1), cell_phase(0.0));
-        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,playing, 48_000, 0.0, 120.0, 512, 0, &mut out, &mut active);
+        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,playing, 48_000, 0.0, 120.0, 512, 0, None, &mut out, &mut active);
         assert_eq!(active.len(), 1, "セルの note が鳴っていない: {out:?}");
         assert_eq!(active.iter().next().map(|s| s.key), Some(60), "セルの note が鳴っていない: {out:?}");
 
@@ -656,7 +659,7 @@ mod tests {
             tail: RowPhase::Arranger,
             switch_frame: 0,
         };
-        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,switch, 48_000, 2.0, 120.0, 512, 0, &mut out, &mut active);
+        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,switch, 48_000, 2.0, 120.0, 512, 0, None, &mut out, &mut active);
         let offs: Vec<u32> = out
             .iter()
             .filter(|e| {
@@ -703,7 +706,7 @@ mod tests {
         while beat < 10.5 {
             let mut out = Vec::with_capacity(256);
             let pitch = crate::pitch_map::PitchMap::for_track(&song, &index, 0, 0);
-            collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 512, pitch, &mut out, &mut active);
+            collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 512, pitch, None, &mut out, &mut active);
             ons.extend(out.iter().filter_map(|e| match e.event {
                 crate::sequencer::NoteTransition::On { key, .. } => Some(key),
                 crate::sequencer::NoteTransition::Off { .. } => None,
@@ -741,7 +744,7 @@ mod tests {
         let mut active = NoteLedger::default();
         let mut out = Vec::with_capacity(256);
         let pitch = crate::pitch_map::PitchMap::for_track(&song, &index, 0, 0);
-        collect_row_midi(Some(&song), &index, 0, src, 48_000, 8.0, 120.0, 512, pitch, &mut out, &mut active);
+        collect_row_midi(Some(&song), &index, 0, src, 48_000, 8.0, 120.0, 512, pitch, None, &mut out, &mut active);
         let ons: Vec<u8> = out
             .iter()
             .filter_map(|e| match e.event {
@@ -780,7 +783,7 @@ mod tests {
             while beat < launch + 20.0 - 1e-9 {
                 let mut out = Vec::with_capacity(256);
                 let pitch = crate::pitch_map::PitchMap::for_track(&song, &index, 0, 0);
-                collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 512, pitch, &mut out, &mut active);
+                collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 512, pitch, None, &mut out, &mut active);
                 ons.extend(out.iter().filter_map(|e| match e.event {
                     crate::sequencer::NoteTransition::On { key, .. } => Some(key),
                     crate::sequencer::NoteTransition::Off { .. } => None,
@@ -837,7 +840,7 @@ mod tests {
                 split_done = true;
             }
             let mut out = Vec::with_capacity(256);
-            collect_row_midi(Some(&song), &SongIndex::build(&song), 0, src, 48_000, beat, 120.0, 512, 2, &mut out, &mut active);
+            collect_row_midi(Some(&song), &SongIndex::build(&song), 0, src, 48_000, beat, 120.0, 512, 2, None, &mut out, &mut active);
             let trans: Vec<(u32, bool, u8)> = out
                 .iter()
                 .map(|e| match e.event {
@@ -867,7 +870,7 @@ mod tests {
         let src = RowTimeSource::uniform(RowKey::track(1), RowPhase::Arranger);
         let mut out = Vec::with_capacity(256);
         let mut active = NoteLedger::default();
-        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 0.0, 120.0, 512, 0, &mut out, &mut active);
+        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 0.0, 120.0, 512, 0, None, &mut out, &mut active);
         assert!(out.is_empty(), "アレンジには clip が無いのに鳴った: {out:?}");
     }
 
@@ -877,7 +880,7 @@ mod tests {
         let src = RowTimeSource::uniform(RowKey::track(1), RowPhase::Silent);
         let mut out = Vec::with_capacity(256);
         let mut active = NoteLedger::default();
-        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 0.0, 120.0, 512, 0, &mut out, &mut active);
+        collect_row_midi(Some(&song), &SongIndex::build(&song), 0,src, 48_000, 0.0, 120.0, 512, 0, None, &mut out, &mut active);
         assert!(out.is_empty());
     }
 
@@ -997,7 +1000,7 @@ mod tests {
                     120.0,
                     512,
                     0,
-                    &mut out,
+                    None, &mut out,
                     &mut active,
                 );
                 for e in &out {
@@ -1166,7 +1169,7 @@ mod rt_assert_tests {
                 let transpose = if (i / 16) % 2 == 0 { 0 } else { 3 };
                 let (midi_song, midi_index) = if (i / 24) % 2 == 0 { (&song, &index) } else { (&split_song, &split_index) };
                 collect_row_midi(
-                    Some(midi_song), midi_index, 0, src, 48_000, beat, 120.0, 512, transpose, &mut out, &mut active,
+                    Some(midi_song), midi_index, 0, src, 48_000, beat, 120.0, 512, transpose, None, &mut out, &mut active,
                 );
                 render_row_audio(
                     &renderer,

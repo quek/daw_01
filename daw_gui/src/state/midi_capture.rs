@@ -219,7 +219,7 @@ pub fn build_clip_notes(state: &MidiCaptureState, win: CaptureWindow) -> Option<
                 pitch: n.pitch,
                 velocity: n.velocity,
                 muted: false,
-                probability: common::model::FULL_NOTE_PROBABILITY,
+                probability: common::model::FULL_NOTE_PROBABILITY, feel: Default::default(),
             });
         }
     } else {
@@ -233,7 +233,7 @@ pub fn build_clip_notes(state: &MidiCaptureState, win: CaptureWindow) -> Option<
                 pitch: n.pitch,
                 velocity: n.velocity,
                 muted: false,
-                probability: common::model::FULL_NOTE_PROBABILITY,
+                probability: common::model::FULL_NOTE_PROBABILITY, feel: Default::default(),
             });
         }
     }

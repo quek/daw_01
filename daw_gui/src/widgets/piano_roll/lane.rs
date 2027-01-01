@@ -336,6 +336,17 @@ impl NoteLane {
                 radius: [r; 4],
                 clip_rect: Some(outer),
             });
+            // 強さをずらしてあるノート: 実際に鳴る強さの高さに横線。
+            if self.kind == PianoRollLane::Velocity && n.played_velocity != n.velocity && value == n.velocity {
+                hctx.push_rect(RectCommand {
+                    rect: Rect { x: cx - r * 1.5, y: self.head_y(n.played_velocity, r) - 1.0, w: r * 3.0, h: 2.0 },
+                    fill,
+                    border: Color::TRANSPARENT,
+                    border_width: 0.0,
+                    radius: [0.0; 4],
+                    clip_rect: Some(outer),
+                });
+            }
         };
         for n in visible.iter().filter(|n| !selected.contains(&n.id)) {
             lollipop(n, false);

@@ -126,11 +126,15 @@ fn collect_sing_metadata(
     // 区間の原点が 0 なのはアレンジのクリップだけ ([`synth_clips_with_base`])。
     let in_song = base_beat == 0.0;
     let Some(common::model::ClipContent::Midi(content)) = song.clip_contents.get(&clip.content_id) else { return Vec::new() };
+    let played = common::model::played_spans(&content.notes);
     content
         .notes
         .iter()
-        .filter_map(|n| {
-            let duration_beats = clip.sounding_note_len(n)?;
+        .enumerate()
+        .filter_map(|(i, n)| {
+            let written = (n.start_beat, clip.sounding_note_len(n)?);
+            let shifted = |&p| clip.played_span(n, p).map(|(start, end)| (start, end - start));
+            let (start, duration_beats) = played.get(i).map_or(Some(written), shifted)?;
             let lyric = match sung.get(&n.id)? {
                 Sung::Kana(kana) => (*kana).to_string(),
                 Sung::NoLyric => String::new(),
@@ -138,10 +142,10 @@ fn collect_sing_metadata(
             };
             Some(common::plugin_metadata::NoteMetadata {
                 note_id: common::plugin_metadata::sing_note_id(clip.id, n.id),
-                start_beat: base_beat + clip.content_to_song_beat(n.start_beat),
+                start_beat: base_beat + clip.content_to_song_beat(start),
                 duration_beats,
                 pitch: sung_pitch(transpose, clip, in_song, n)?,
-                velocity: n.velocity,
+                velocity: n.played_velocity(),
                 lyric,
                 clip_id: clip.id,
                 speaker_id: clip.speaker_id,

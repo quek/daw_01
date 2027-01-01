@@ -269,7 +269,7 @@ impl Song {
                     pitch,
                     velocity: velocity.clamp(1, 127),
                     muted: false,
-                    probability: crate::model::FULL_NOTE_PROBABILITY,
+                    probability: crate::model::FULL_NOTE_PROBABILITY, feel: Default::default(),
                 });
             }
         }

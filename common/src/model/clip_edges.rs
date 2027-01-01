@@ -348,6 +348,8 @@ impl ClipContent {
                 for n in &mut c.notes {
                     n.start_beat *= factor;
                     n.duration_beats *= factor;
+                    n.feel.strum *= factor;
+                    n.feel.timing *= factor;
                 }
             }
             ClipContent::Text(_) | ClipContent::Automation(_) => {}

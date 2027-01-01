@@ -222,7 +222,7 @@ impl Scene {
                 pitch: (30 + 5 * (id % 16) + k) as u8,
                 velocity: 100,
                 muted: false,
-                probability: common::model::FULL_NOTE_PROBABILITY,
+                probability: common::model::FULL_NOTE_PROBABILITY, feel: Default::default(),
             });
         }
         let content = self.song.alloc_content(ClipContent::Midi(midi), String::new());
@@ -901,7 +901,7 @@ fn ノートで動くつまみはブロックの長さに依らない() {
                 let (id, muted) = (midi.alloc_note_id(), !sounds && k % 4 == 1);
                 let probability = if sounds || muted { common::model::FULL_NOTE_PROBABILITY } else { 0 };
                 let duration_beats = if sounds { 0.08 } else { 0.01 };
-                midi.notes.push(Note { id, start_beat: at + 0.0003, duration_beats, pitch: 60, velocity: 100, muted, probability });
+                midi.notes.push(Note { id, start_beat: at + 0.0003, duration_beats, pitch: 60, velocity: 100, muted, probability, feel: Default::default() });
             }
         }
         let content = s.song.alloc_content(ClipContent::Midi(midi), String::new());

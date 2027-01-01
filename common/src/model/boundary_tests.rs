@@ -371,7 +371,7 @@ fn one_note_song(clip_start: f64, clip_len: f64, offset: f64, at: f64, len: f64)
         pitch: 60,
         velocity: 100,
         muted: false,
-        probability: 100,
+        probability: 100, feel: Default::default(),
     };
     let midi = MidiContent { notes: vec![note], next_note_id: 2, ..MidiContent::default() };
     let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());

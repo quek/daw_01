@@ -52,7 +52,7 @@ fn app_with_clips(specs: &[(u32, f64, f64)]) -> AppData {
                     pitch: 60,
                     velocity: 100,
                     muted: false,
-                    probability: 100,
+                    probability: 100, feel: Default::default(),
                 })
                 .collect();
             let cid = song.alloc_content(
@@ -327,7 +327,7 @@ fn ピアノロールの_d_は範囲の長さぶん送る() {
                 pitch: 60,
                 velocity: 100,
                 muted: false,
-                probability: 100,
+                probability: 100, feel: Default::default(),
             }];
             midi.next_note_id = 2;
         }
@@ -380,8 +380,8 @@ fn ピアノロールの複製は行き先のノートを上書きする() {
         let cid = song.tracks[0].clips[0].content_id;
         if let Some(common::model::ClipContent::Midi(midi)) = song.clip_contents.get_mut(&cid) {
             midi.notes = vec![
-                Note { id: 1, start_beat: 1.5, duration_beats: 0.5, pitch: 60, velocity: 100, muted: false, probability: 100 },
-                Note { id: 2, start_beat: 5.0, duration_beats: 0.5, pitch: 60, velocity: 100, muted: false, probability: 100 },
+                Note { id: 1, start_beat: 1.5, duration_beats: 0.5, pitch: 60, velocity: 100, muted: false, probability: 100, feel: Default::default() },
+                Note { id: 2, start_beat: 5.0, duration_beats: 0.5, pitch: 60, velocity: 100, muted: false, probability: 100, feel: Default::default() },
             ];
             midi.next_note_id = 3;
         }

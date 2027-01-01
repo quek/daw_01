@@ -907,6 +907,7 @@ impl ProjectRt {
                     monitored: &s.live.monitored,
                     sampler_tap,
                     number: seq,
+                    ends_at: self.loop_region.wraps_at(),
                 },
                 cancelled: Some(&s.cancelled),
                 due: s.due,
@@ -961,6 +962,7 @@ impl ProjectRt {
                 clear_ledger: s.clear_ledger,
                 previews: &s.previews,
                 number: seq,
+                ends_at: self.loop_region.wraps_at(),
                 ..BlockEvents::default()
             },
         };

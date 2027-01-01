@@ -1383,6 +1383,8 @@ fn fold_piano_roll_note_hash(notes: &[Note]) -> u64 {
         h = h.wrapping_mul(PRIME);
         h ^= n.sounding.map_or(u64::MAX, f64::to_bits);
         h = h.wrapping_mul(PRIME);
+        h ^= n.onset.to_bits();
+        h = h.wrapping_mul(PRIME);
         h ^= u64::from(n.pitch);
         h = h.wrapping_mul(PRIME);
         h ^= u64::from(n.velocity);

@@ -295,7 +295,7 @@ fn 曲の折返しでセルのノートは鳴り直さない() {
     let mut song = Song { bpm: 120.0, tracks: vec![Track { id: 1, devices: vec![Device::Plugin(synth)], ..Track::default() }], ..Song::default() };
     let mut midi = MidiContent::default();
     let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
-    midi.notes.push(Note { id, start_beat: 0.0, duration_beats: 3.8, pitch: 64, velocity: 100, muted: false, probability });
+    midi.notes.push(Note { id, start_beat: 0.0, duration_beats: 3.8, pitch: 64, velocity: 100, muted: false, probability, feel: Default::default() });
     let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
     song.place_clip(1, Clip { length_beats: 4.0, content_id, ..Clip::default() });
     let scene_id = song.push_scene();
