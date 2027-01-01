@@ -60,16 +60,18 @@ impl AppData {
         let unsaved = self.ui_prefs.app_dirs.clone().map(|d| (d, self.cur.song_doc.unsaved.id()));
         if !self.offline_render_busy() {
             self.normalize_song(|song| {
+                media_bundle::adopt_other_bundles(song, project_dir);
                 if let Some((dirs, own)) = &unsaved {
                     media_bundle::migrate_unsaved(song, project_dir, dirs, *own, keep_sources, failures);
                 }
             });
         }
-        if let Some((dirs, own)) = &unsaved {
-            self.cur.song_doc.rewrite_history(|song| {
+        self.cur.song_doc.rewrite_history(|song| {
+            media_bundle::adopt_other_bundles(song, project_dir);
+            if let Some((dirs, own)) = &unsaved {
                 media_bundle::migrate_unsaved(song, project_dir, dirs, *own, keep_sources, failures);
-            });
-        }
+            }
+        });
     }
 
     /// `project_dir` へ運ぶとき、 自分の置き場の実体も移さずに複製するか: Song が凍っていて live が置き場を指し続ける /
@@ -142,6 +144,7 @@ impl AppData {
             self.drop_guard_of_cur();
             return;
         };
+        let not_adopted = media_bundle::adopt_other_bundles(&mut snapshot, &dir);
         // serialize する snapshot の path を ProjectRelative に書き換え、 実ファイル
         // 運搬の plan を取る (= ここでは I/O しない、 破棄しても無害)。
         let moves = self.plan_unsaved_migrations(&mut snapshot, &dir);
@@ -233,7 +236,8 @@ impl AppData {
             self.write_autosave();
         }
         // この保存の知らせは、ここで 1 度に出す (長いと端で切れるので、失った物から)。
-        let told = Self::transfer_failure_note(&failures).into_iter().chain(not_copied).chain(plugin_notes);
+        let not_adopted = (not_adopted > 0).then(|| format!("ほかのプロジェクトの素材 {not_adopted} 件を複製できませんでした (ログ参照)"));
+        let told = Self::transfer_failure_note(&failures).into_iter().chain(not_adopted).chain(not_copied).chain(plugin_notes);
         let told: Vec<String> = told.chain(old.as_ref().map(OldSettings::on_screen)).chain(swept).collect();
         if !told.is_empty() {
             self.ui_ephemeral.status_message = told.join(" — ");

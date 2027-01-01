@@ -147,7 +147,7 @@ impl AppData {
         let mut media = payload.media_manifest(&song, Some(&dir));
         // 素材をこの曲の置き場へ写す。1 つでも写せなければ足さない (理由は写す側が status に出した) —
         // プリセットの中を指したまま足すと、プリセットを消したときに曲の素材が消える。
-        if !self.adopt_foreign_unsaved_media(&mut media) {
+        if !self.adopt_foreign_media(&mut media) {
             return;
         }
         let ClipboardPayload::Tracks(copies) = payload else { return };

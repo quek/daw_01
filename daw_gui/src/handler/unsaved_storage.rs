@@ -37,13 +37,13 @@ impl AppData {
     }
 
     /// 別の文書から運んできた媒体の写し (clipboard / タブ間ドラッグ) のうち、**別の文書の未保存の
-    /// 置き場** かトラックプリセットの中にあるものをこの文書の置き場 (保存済みなら bundle) へ複製し、写しのパスを張り替える。
+    /// 置き場** か、別のプロジェクトのフォルダか、トラックプリセットの中にあるものをこの文書の置き場 (保存済みなら bundle) へ複製し、写しのパスを張り替える。
     ///
-    /// 置き場はその文書のもの (保存で自分の bundle へ移し、要らなくなれば消す) なので、パスを
+    /// 置き場も bundle もその文書のもの (保存で自分の bundle へ移し、自分が使わなくなれば消す) なので、パスを
     /// 借りたまま取り込むと、持ち主の保存 / 破棄で貼り先の音源が消える。複製できなかったもの
     /// (元が既に無い) はパスを変えない (decode が「見つからない」を出す)。戻り値 = 複製が
     /// 要るものを全部複製できたか。
-    pub(crate) fn adopt_foreign_unsaved_media(&mut self, media: &mut MediaManifest) -> bool {
+    pub(crate) fn adopt_foreign_media(&mut self, media: &mut MediaManifest) -> bool {
         let Some(dirs) = self.ui_prefs.app_dirs.clone() else { return true };
         let own = self.cur.song_doc.unsaved.id();
         let saved = self.project_dir().is_some();
@@ -53,11 +53,11 @@ impl AppData {
         let foreign = |pool: MediaPool, abs: &Path| match pool.transfer_mode(abs, &dirs, own) {
             Some(TransferMode::Copy) => true,
             Some(TransferMode::Move) => saved,
-            None => false,
+            None => MediaPool::of_bundle(abs).is_some(),
         };
         for (_, a) in &mut media.audio {
             let AudioSourcePath::Absolute(abs) = &a.path else { continue };
-            let pool = MediaPool::of_unsaved_audio(abs, &dirs).unwrap_or(MediaPool::Samples);
+            let pool = MediaPool::of_unsaved_audio(abs, &dirs).or_else(|| MediaPool::of_bundle(abs)).unwrap_or(MediaPool::Samples);
             if !foreign(pool, abs) {
                 continue;
             }
@@ -100,7 +100,7 @@ impl AppData {
         match copied {
             Ok(_) => Some((dest, name)),
             Err(e) => {
-                tracing::warn!(error = %e, src = %src.display(), "failed to copy pasted media from another document's unsaved place");
+                tracing::warn!(error = %e, src = %src.display(), "failed to copy pasted media from another document");
                 self.ui_ephemeral.status_message =
                     format!("貼り付けた素材を複製できません ({}): {e}", src.display());
                 None
@@ -344,6 +344,57 @@ mod tests {
         app.close_tab_now(a_key);
         assert!(!in_a.exists() && !place_exists(&dirs, a), "閉じた A の置き場は消えた");
         assert!(crate::import_audio::decode_audio(&in_b).is_ok(), "B の音源は残る");
+    }
+
+    /// 保存済みのプロジェクトから貼った素材は、貼ったときに貼り先へ複製する。元のプロジェクトが使わなくなって保存で
+    /// 片付けても、貼り先の音源は残る。複製せずに貼ってあった曲も、保存すれば自分のフォルダを指す。
+    #[test]
+    fn media_pasted_from_a_saved_project_survives_its_sweep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("snare.wav");
+        write_wav(&wav);
+        let dirs = AppDirs::under(tmp.path().join("appdata"));
+        let mut app = headless_app_with_data_root(dirs.root());
+        let a_key = app.cur.key;
+        import(&mut app, &wav);
+        let daw_a = tmp.path().join("a").join("a.daw");
+        save(&mut app, &daw_a);
+        let only_source = |app: &AppData| app.cur.song_doc.song().media.audio_sources.values().next().unwrap().path.clone();
+        let AudioSourcePath::ProjectRelative(rel) = only_source(&app) else { panic!("bundle の中") };
+        let in_a = daw_a.with_file_name("").join(&rel);
+        let track = &app.cur.song_doc.song().tracks[0];
+        let key = ClipKey { track_id: track.id, clip_id: track.clips[0].id };
+        let (envelope, _, _) = app.clips_copy_envelope(&[key]).unwrap();
+        let crate::clipboard::ClipboardPayload::Clips(clips) = envelope.payload else { unreachable!() };
+
+        app.new_tab().unwrap();
+        let b_key = app.cur.key;
+        let daw_b = tmp.path().join("b").join("b.daw");
+        save(&mut app, &daw_b);
+        let track_id = app.cur.song_doc.song().tracks[0].id;
+        assert_eq!(app.paste_clips_at(clips, envelope.source_project_id, track_id, 0.0, &envelope.media), 1);
+        assert_eq!(only_source(&app), AudioSourcePath::ProjectRelative(rel.clone()));
+        let in_b = daw_b.with_file_name("").join(&rel);
+        assert!(in_b.exists(), "保存する前に、もう複製してある");
+
+        // 元を指したまま貼ってあった曲。
+        std::fs::remove_file(&in_b).unwrap();
+        app.edit_song(|song| {
+            song.media.audio_sources.values_mut().next().unwrap().path = AudioSourcePath::Absolute(in_a.clone());
+        });
+        save(&mut app, &daw_b);
+        assert_eq!(only_source(&app), AudioSourcePath::ProjectRelative(rel.clone()));
+        let saved = common::project::load_project(&daw_b).unwrap().song;
+        assert_eq!(saved.media.audio_sources.values().next().unwrap().path, AudioSourcePath::ProjectRelative(rel));
+
+        app.switch_tab(a_key);
+        app.edit_song(|song| song.tracks[0].clips.clear());
+        let daw_empty = app.cur.song_doc.song().clone();
+        app.cur.song_doc.replace_song(daw_empty);
+        save(&mut app, &daw_a);
+        assert!(!in_a.exists(), "前提: 元のプロジェクトは片付けた");
+        app.switch_tab(b_key);
+        assert!(crate::import_audio::decode_audio(&in_b).is_ok(), "貼り先の音源は残る");
     }
 
     /// 落ちた後: recovery が残っていれば起動時の掃除は置き場を残し、復元は id ごと引き継ぐ

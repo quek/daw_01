@@ -101,6 +101,16 @@ impl MediaPool {
         }
     }
 
+    /// `abs` がどれかのプロジェクトの bundle の素材なら、そのプール。持ち主の保存の掃除
+    /// ([`crate::media_bundle::orphan_media_files`]) が消しうるもの = 借りたまま指してはいけないもの。
+    pub fn of_bundle(abs: &Path) -> Option<Self> {
+        let subdir = abs.parent()?;
+        let pool = [Self::Samples, Self::Images, Self::Bounce]
+            .into_iter()
+            .find(|p| subdir.file_name().is_some_and(|name| name == p.bundle_subdir()))?;
+        crate::media_bundle::holds_project(subdir.parent()?).then_some(pool)
+    }
+
     /// 音声ファイル `abs` が未保存の置き場にあるなら、そのプール (Bounce の出力か取り込みか)。
     pub fn of_unsaved_audio(abs: &Path, dirs: &AppDirs) -> Option<Self> {
         [Self::Bounce, Self::Samples].into_iter().find(|p| abs.starts_with(p.unsaved_root(dirs)))

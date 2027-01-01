@@ -161,6 +161,33 @@ pub fn migrate_unsaved(
     });
 }
 
+/// `song` が別のプロジェクトの bundle を直に指している媒体を `project_dir` の bundle へ複製し、 そちらを指させる。
+///
+/// 貼ったときに複製している (`AppData::adopt_foreign_media`) ので、 普段は何もしない。 複製せずに貼っていた版で
+/// 保存した曲を、 保存したときに直す (持ち主の掃除が、 この曲の素材をゴミ箱へ送る)。 複製は元を変えないので、 曲を
+/// 書き出す前にしてよい。 複製できなかったものは元を指したまま残す。 戻り値 = 元はあるのに複製できなかった数。
+pub fn adopt_other_bundles(song: &mut Song, project_dir: &Path) -> usize {
+    let mut failed = 0;
+    rewrite_media_paths(song, |path, _| {
+        let MediaPath::Absolute(abs) = path else { return None };
+        let rel = MediaPool::of_bundle(abs)?.bundle_rel(abs)?;
+        let dst = project_dir.join(&rel);
+        if !dst.exists() && !abs.exists() {
+            return None;
+        }
+        let copied = dst.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| common::atomic_file::copy_new(abs, &dst));
+        match copied {
+            Ok(_) => Some(MediaPath::Relative(rel)),
+            Err(e) => {
+                tracing::warn!(error = %e, src = %abs.display(), "failed to copy another project's media into the bundle");
+                failed += 1;
+                None
+            }
+        }
+    });
+    failed
+}
+
 /// 未保存の置き場を指す `song` の媒体を 1 件ずつ `transfer` に渡し、 `true` を返したものを bundle 相対へ
 /// 書き換える ([`plan_unsaved_migration`] / [`migrate_unsaved`] の走査の SSoT)。
 fn rewrite_unsaved_sources(
@@ -464,11 +491,19 @@ pub fn orphan_media_files(
 /// sidecar (`<file>.daw.autosave.daw`) も拡張子は `.daw` なので、 suffix で除く。
 fn sibling_project_file(project_dir: &Path, project_file: &Path) -> Option<PathBuf> {
     let own = project_file.file_name()?;
-    fs::read_dir(project_dir).ok()?.flatten().map(|e| e.path()).find(|p| {
-        p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("daw"))
-            && !common::recovery::is_autosave_file(p)
-            && p.file_name().is_some_and(|n| n != own)
+    project_files(project_dir).find(|p| p.file_name().is_some_and(|n| n != own))
+}
+
+/// `dir` 直下の `.daw` (autosave の控えは除く)。
+fn project_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| {
+        p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("daw")) && !common::recovery::is_autosave_file(p)
     })
+}
+
+/// `dir` がプロジェクトのフォルダか。
+pub fn holds_project(dir: &Path) -> bool {
+    project_files(dir).next().is_some()
 }
 
 /// ファイルを **ゴミ箱へ** 送る (削除しない)。 freedesktop Trash spec
