@@ -81,7 +81,7 @@ pub(in crate::widgets::arrangement) fn take_clip_drop(
     }
     let Some(d) = released.clip_drag.take() else { return };
     let mut clips: Vec<(u32, u32)> = Vec::new();
-    for a in &d.anchors {
+    for a in d.carried() {
         let k = (a.key.track_id, a.key.clip_id);
         if !clips.contains(&k) {
             clips.push(k);

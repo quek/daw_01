@@ -83,7 +83,7 @@ impl Grid {
 
     /// トラック `col` 列 / 上から `row` 行目のセルの、左端から `dx` の点。
     #[allow(clippy::cast_precision_loss)]
-    fn at(&self, col: usize, row: usize, dx: f32) -> (f32, f32) {
+    pub(crate) fn at(&self, col: usize, row: usize, dx: f32) -> (f32, f32) {
         (self.origin.0 + col as f32 * 80.0 + dx, self.origin.1 + (row as f32 + 0.5) * CELL_H)
     }
 
@@ -730,7 +730,7 @@ impl Grid {
         scene.iter_popup_glyphs().find(|t| &*t.text == label).map(|t| (t.left + 4.0, t.top + 4.0))
     }
 
-    fn click(&mut self, pos: (f32, f32), modifiers: Modifiers) {
+    pub(crate) fn click(&mut self, pos: (f32, f32), modifiers: Modifiers) {
         self.press(pos, modifiers);
         self.release(pos);
     }
@@ -819,7 +819,7 @@ fn 見出しは選んだ全部を見えている端まで運ぶ() {
 
 impl Grid {
     /// 鳴らせるセルの `(トラック, シーン, 名前)` (トラックの順、シーンの順)。
-    fn cells(&self) -> Vec<(u32, u32, String)> {
+    pub(crate) fn cells(&self) -> Vec<(u32, u32, String)> {
         let song = self.app.cur.song_doc.song();
         let scenes = &song.scenes;
         let of_track = |t: &common::model::Track| {
@@ -845,7 +845,7 @@ impl Grid {
     }
 
     /// `mode` のゴーストの塗りの矩形。
-    fn ghosts(&self, scene: &Scene, linked: bool) -> Vec<daw_ui_renderer::Rect> {
+    pub(crate) fn ghosts(&self, scene: &Scene, linked: bool) -> Vec<daw_ui_renderer::Rect> {
         let s = daw_gui::widgets::arrangement::ArrangementStyle::from_theme(&self.app.theme);
         let border = if linked { s.clip_clone_linked_border } else { s.clip_selected_border };
         scene.iter_rects().filter(|r| r.border == border && r.fill.a > 0.0 && r.fill.a < 1.0).map(|r| r.rect).collect()

@@ -144,8 +144,26 @@ impl AppData {
             (LaneRef::Track(_), LaneRef::Track(_)) => {
                 let rows: Vec<LaneRef> = self.cur.peph.last_arrange_rows.iter().map(|r| r.key.lane_ref()).collect();
                 let at = |lane| rows.iter().position(|r| *r == lane);
-                let (a, b) = (at(a)?, at(b)?);
-                Some(rows[a.min(b)..=a.max(b)].to_vec())
+                // 畳まれて見えない行 (グループの行の帯で選んだ子) は、見えている親の行で数え、その親の子を全部入れる。
+                let song = self.cur.song_doc.song();
+                let parent = |lane: &LaneRef| {
+                    let LaneRef::Track(id) = lane else { return None };
+                    song.track_by_id(*id)?.parent_group_id.map(LaneRef::Track)
+                };
+                let shown = |lane| std::iter::successors(Some(lane), parent).take(64).find(|l| at(*l).is_some());
+                let (sa, sb) = (shown(a)?, shown(b)?);
+                let (ia, ib) = (at(sa)?, at(sb)?);
+                let mut lanes = rows[ia.min(ib)..=ia.max(ib)].to_vec();
+                for (lane, shown) in [(a, sa), (b, sb)] {
+                    if let LaneRef::Track(group) = shown
+                        && lane != shown
+                    {
+                        let children = song.group_cell_tracks(group).map(|t| LaneRef::Track(t.id));
+                        let new: Vec<_> = children.filter(|l| !lanes.contains(l)).collect();
+                        lanes.extend(new);
+                    }
+                }
+                Some(lanes)
             }
             (LaneRef::KeyTrack { clip: ca, pitch: pa }, LaneRef::KeyTrack { clip: cb, pitch: pb }) => {
                 let mut clips = self.shown_pianoroll_clips();

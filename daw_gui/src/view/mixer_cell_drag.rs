@@ -85,9 +85,11 @@ pub(super) fn land(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col
         let landing = clips.plan(app, &rows(), target);
         if released {
             landing.explain(ui);
+            let group = clips.group_lands_at(&landing.items);
             send(ui, &LauncherIntent::DropClipsToCells { drops: landing.items, mode: clips.mode });
+            select_group(ui, group);
         } else {
-            let slots = landing.items.iter().map(|d| (CellSlot::Row(row_of(d.to_row)), d.to_scene_index));
+            let slots = clips.ghost_slots(&landing.items).into_iter().map(|(row, scene)| (CellSlot::Row(row_of(row)), scene));
             ghosts(ui, view, columns, place, slots, clips.mode);
         }
         return;
@@ -110,14 +112,19 @@ pub(super) fn land(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, col
         landing.explain(ui);
         let group = cd.group_lands_at(&landing.items);
         send(ui, &LauncherIntent::MoveCells { moves: landing.items, mode: cd.grip.mode() });
-        if let Some(at) = group {
-            let (row, scene_index) = (row_of(at.row), at.scene_index as usize);
-            ml::send(ui, LauncherEvent::SelectSlot { row, scene_index, modifier: SelectModifier::Single, pane: LauncherPane::Mixer });
-        }
+        select_group(ui, group.map(|at| (at.row, at.scene_index)));
     } else if !landing.items.is_empty() {
         carry::mark_landed(ui);
         let slots = cd.ghost_slots(&landing.items).into_iter().map(|(row, scene)| (CellSlot::Row(row_of(row)), scene));
         ghosts(ui, view, columns, place, slots, cd.grip.mode());
+    }
+}
+
+/// 子をまとめて運んだ後は、その先のまとめセルを選ぶ。
+fn select_group(ui: &mut Ui<'_, AppData>, at: Option<(ArrangementRowKey, u32)>) {
+    if let Some((row, scene_index)) = at {
+        let (row, scene_index) = (row_of(row), scene_index as usize);
+        ml::send(ui, LauncherEvent::SelectSlot { row, scene_index, modifier: SelectModifier::Single, pane: LauncherPane::Mixer });
     }
 }
 

@@ -221,6 +221,8 @@ pub(super) fn commit_releases(
                 };
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
                 response.selection_changed = true;
+            } else if group_bars::click(ui, f, (cx, cy), (click_ctrl, click_shift)) {
+                response.selection_changed = true;
             } else if had_range {
                 // 空きレーンの短 click → 選択クリア。
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
@@ -512,7 +514,7 @@ pub(super) fn commit_releases(
                 clip_hit(visible_tracks, press_tops, view, lanes, cx, cy, style.resize_handle_px)
             {
                 ui.push_edit({ let v_key = hit_key; Edit::mutate(move |app: &mut AppData| { if let Some(target) = live_clip_key(app, v_key) { app.open_arranged_clip(target); } }) });
-            } else if release_lanes::double_click(ui, f, (cx, cy)) {
+            } else if group_bars::double_click(ui, f, (cx, cy)) || release_lanes::double_click(ui, f, (cx, cy)) {
             } else if let Some(idx) = track_index_from_y(cy, press_tops)
                 && let Some(t) = visible_tracks.get(idx)
                 // M14 Phase 63n-10 (#034): master row 上で MIDI clip 作成 (`DoubleClickEmpty`) を発火しない
@@ -589,7 +591,7 @@ fn commit_clip_move(
     // 範囲が掛かっているトラック行の写像 `(移動元, 行き先の可視行 index)`。
     // `track_rows` は press 時に確定した範囲の全トラック行 (クリップの有無を問わない)。
     let visible_ids: Vec<u32> = visible_tracks.iter().map(|t| t.id).collect();
-    if nd.anchors.is_empty() && nd.automation_anchors.is_empty() {
+    if nd.anchors.is_empty() && nd.hidden.is_empty() && nd.automation_anchors.is_empty() {
         return;
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
@@ -634,7 +636,11 @@ fn commit_clip_move(
     let mode = RangeMoveMode::from_modifiers(nd.last_ctrl, nd.last_shift);
     // 行の無い余白へ落ちた行のぶんだけトラックを作ってから動かす。足す編集と動かす編集は
     // 1 event = **1 undo 手** (ユーザーの操作は 1 回の drop)。
-    let rows = resolve_row_dests(&dest_rows, &visible_ids, new_tracks);
+    let mut rows = resolve_row_dests(&dest_rows, &visible_ids, new_tracks);
+    // 畳まれて見えないトラックは、横だけの移動なら一緒に動く。
+    if track_delta == 0 {
+        rows.extend(nd.hidden_tracks.iter().map(|&id| (id, RowDest::Track(id))));
+    }
     let grabbed = if let ArrangementClipRef::Track(key) = nd.grabbed { Some(key) } else { None };
     let ev = RangeEvent::Move { range: (ra, rb), delta_beats: beat_delta, rows, mode, grabbed };
     ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Range(ev))));

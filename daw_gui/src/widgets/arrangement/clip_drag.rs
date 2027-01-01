@@ -76,9 +76,21 @@ pub(super) struct ClipDragSession {
     /// 掴んだクリップ (一緒に動くものの行き先は、これが指した行へ行くことから決まる)。範囲の移動は automation クリップの名前帯
     /// からも始まり、その短 click はそのクリップを選ぶ。
     pub(super) grabbed: ArrangementClipRef,
+    /// グループの行の帯を掴んだなら、そのグループ。子はそれぞれの行のまま、拍だけが動く。
+    pub(super) group: Option<u32>,
+    /// 範囲に入っている、畳まれて見えないトラックと、その断片 (`track_index` は使わない)。行が無いので縦には運べず、横だけの
+    /// ドラッグのときに一緒に動く。
+    pub(super) hidden_tracks: Vec<u32>,
+    pub(super) hidden: Vec<ClipDragAnchor>,
 }
 
 impl ClipDragSession {
+    /// 面の外 (セル / 別のタブ / OS のファイルドラッグ) へ運ぶ断片。見えない子は、グループの行の帯を掴んだときだけ付いて行く
+    /// (ほかの行は、掴んだ行から数えた位置へ運ぶので、行の無いものは行き先が決まらない)。
+    pub(super) fn carried(&self) -> impl Iterator<Item = &ClipDragAnchor> {
+        self.anchors.iter().chain(self.hidden.iter().filter(|_| self.group.is_some()))
+    }
+
     /// 時間範囲を掴んで動かしているなら、その範囲 (`docs/plan_project_tabs.md` §5.6)。
     /// クリップ本体を掴んだだけなら `None` (= 掴んだクリップを丸ごと運ぶ)。
     pub(super) fn range_move(&self) -> Option<(f64, f64)> {

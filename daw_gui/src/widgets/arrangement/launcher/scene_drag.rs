@@ -149,8 +149,6 @@ fn visible_row(f: &ArrangementFrame<'_>, key: ArrangementRowKey) -> Option<Arran
 
 /// トラックの行。畳まれて見えなければ、見えているいちばん近い親グループの行。
 fn nearest_visible_row(f: &ArrangementFrame<'_>, track_id: u32) -> Option<ArrangementRow> {
-    let parent = |id: &u32| f.tracks.iter().find(|t| t.id == *id).and_then(|t| t.parent_id);
-    std::iter::successors(Some(track_id), parent)
-        .take(64)
-        .find_map(|id| visible_row(f, ArrangementRowKey::Track(id)))
+    let track = f.visible_tracks.get(group_bars::shown_row(f, track_id)?)?;
+    visible_row(f, ArrangementRowKey::Track(track.id))
 }

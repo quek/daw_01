@@ -52,7 +52,8 @@ pub(super) fn promote(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFr
 }
 
 /// いま昇格できるドラッグ (クリップの Move / トラックの並べ替え)。ランチャーのセルは `launcher::carry_out`。
-type ClipMove = ((f32, f32), Vec<ClipKey>, Option<(f64, f64)>, u32);
+/// 最後の `bool` = グループの行の帯を掴んだ。
+type ClipMove = ((f32, f32), Vec<ClipKey>, Option<(f64, f64)>, (u32, bool));
 fn promotable(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> (Option<ClipMove>, Option<Vec<u32>>) {
     let st: &mut ArrangementState = ui.widget_state(f.wid);
     // オートメーションのクリップは別のタブへ運べないので、それを掴んだドラッグは (範囲ごとでも) 持ち出さない。
@@ -60,25 +61,26 @@ fn promotable(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> (Option<Cli
     let clip_move = st.clip_drag.as_ref().filter(|d| d.kind == ClipDragKind::Move).filter(on_track).map(|d| {
         (
             d.anchor_mouse,
-            d.anchors.iter().map(|a| a.key).collect::<Vec<_>>(),
+            d.carried().map(|a| a.key).collect::<Vec<_>>(),
             // press で確定した「時間範囲を掴んでいるか」。掴んだのが範囲でなければ
             // クリップ丸ごとを運ぶ (範囲が別の場所に残っているだけの状態で範囲側を
             // 運ぶと、掴んだクリップが 1 つも運ばれない)。
             d.range_move(),
-            d.grabbed_track(),
+            (d.grabbed_track(), d.group.is_some()),
         )
     });
     (clip_move, st.track_reorder.as_ref().map(|t| t.source_track_ids.clone()))
 }
 
-/// 運んでいるクリップ群を envelope に写す。`grabbed` = 掴んだクリップが居るトラック。
+/// 運んでいるクリップ群を envelope に写す。`grabbed` = 掴んだクリップが居るトラック。`whole` = グループの行の帯を掴んだので、
+/// 畳まれて見えない子も運ぶ。
 fn clip_payload(
     app: &AppData,
     f: &ArrangementFrame<'_>,
     anchor_mouse: (f32, f32),
     keys: &[ClipKey],
     range_move: Option<(f64, f64)>,
-    grabbed: u32,
+    (grabbed, whole): (u32, bool),
 ) -> Option<ProjectTransferPayload> {
     let mut refs: Vec<ClipKey> = keys.to_vec();
     refs.sort_by_key(|k| (k.track_id, k.clip_id));
@@ -99,10 +101,15 @@ fn clip_payload(
     // そのまま使うと、折り畳んだグループ / master 行 / レーン行のぶんだけゴーストの行と
     // 着地の行がずれる (畳まれて見えない子トラックにクリップが落ちる)。ユーザーが見て
     // 操作しているのは表示行なので、運ぶ前に表示行の差へ翻訳しておく。
+    // 帯を掴んだなら、全部を開いたときの行で数える (子を 1 つずつ見て掴んだのと同じ並びになる)。
+    let row_index = |id: u32| {
+        let rows = if whole { f.tracks } else { &f.visible_tracks[..] };
+        rows.iter().position(|t| t.id == id)
+    };
     let song = app.cur.song_doc.song();
     let visible_of = |song_idx: usize| -> Option<usize> {
         let id = song.tracks.get(song_idx)?.id;
-        f.visible_tracks.iter().position(|t| t.id == id)
+        row_index(id)
     };
     // 見えない行 (畳んだグループの子など) のクリップは **捨てる** — 着地側も置けない
     // 行の品目を捨てるので向きを揃える。`?` で中断すると、選択に畳んだ行のクリップが
@@ -120,7 +127,7 @@ fn clip_payload(
     for (cc, row) in clips.iter_mut().zip(&rows) {
         cc.track_offset = (row - top) as i64;
     }
-    let grabbed = f.visible_tracks.iter().position(|t| t.id == grabbed)?;
+    let grabbed = row_index(grabbed)?;
     let carried = rows.iter().map(|row| CarriedRow::track(*row as i64 - grabbed as i64)).collect();
     // 落とし先では常に独立コピー (§5.6)。**元タブへ戻して落としても独立コピー** —
     // 一致する id を載せたままだと、同じタブへ戻したときだけリンクした写しになり、
@@ -163,7 +170,7 @@ pub(super) fn promote_to_os_file_drag(app: &AppData, ui: &mut Ui<'_, AppData>, f
     if (x - d.anchor_mouse.0).abs() + (y - d.anchor_mouse.1).abs() < super::geometry::CLIP_CLICK_DRAG_SLOP_PX {
         return;
     }
-    let keys = d.anchors.iter().map(|a| a.key).collect();
+    let keys = d.carried().map(|a| a.key).collect();
     start_os_file_drag(app, ui, keys);
 }
 

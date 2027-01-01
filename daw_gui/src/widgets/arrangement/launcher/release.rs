@@ -206,10 +206,12 @@ fn plan_cell_moves(app: &AppData, f: &ArrangementFrame<'_>, cd: &CellDragSession
 
 /// アレンジのクリップを、帯の格子で離したときの着地先 ([`ClipCarry::plan`])。
 pub(super) fn plan_clip_drops(app: &AppData, f: &ArrangementFrame<'_>, clips: &ClipCarry) -> Landing<ClipToCellDrop> {
-    match layout::drop_cell_at(f, clips.at.0, clips.at.1) {
-        Some(at) => clips.plan(app, &row_keys(f), (at.row, at.scene_index)),
-        None => Landing::default(),
-    }
+    let (x, y) = clips.at;
+    let target = match clips.grabbed_group() {
+        Some(group) => layout::drop_scene_at(f, x, y).map(|scene| (ArrangementRowKey::Track(group), scene)),
+        None => layout::drop_cell_at(f, x, y).map(|at| (at.row, at.scene_index)),
+    };
+    target.map_or_else(Landing::default, |target| clips.plan(app, &row_keys(f), target))
 }
 
 /// アレンジのクリップを **帯か Mixer の上で離した** ら、アレンジ側の移動を取り上げ、帯の格子ならセルへの drop 意図を積む
@@ -235,7 +237,14 @@ pub(crate) fn take_clip_drop(
     let landing = plan_clip_drops(app, f, &clips);
     landing.explain(ui);
     if !landing.items.is_empty() {
+        let group = clips.group_lands_at(&landing.items);
         response.launcher.intents.push(LauncherIntent::DropClipsToCells { drops: landing.items, mode: clips.mode });
+        let select = |(row, scene_index)| LauncherIntent::SelectCell {
+            cell: LauncherCellKey { row, scene_index, scene_id: 0, clip_id: 0 },
+            additive: false,
+            range: false,
+        };
+        response.launcher.intents.extend(group.map(select));
     }
 }
 

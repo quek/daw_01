@@ -105,6 +105,7 @@ mod drag;
 mod fade;
 use fade::*;
 mod frame;
+mod group_bars;
 use frame::*;
 pub use frame::arrangement_state_id;
 mod header;
@@ -1607,7 +1608,9 @@ fn compute_clip_drag_beat_delta(
 ) -> f64 {
     let lanes = &nd.automation_anchors;
     let lane = lanes.iter().find(|a| nd.grabbed == ArrangementClipRef::Lane(a.key)).or(lanes.first());
-    let anchor = nd.anchors.first().map(|a| (a.start_beat, a.len_beats)).or(lane.map(|a| (a.start_beat, a.len_beats)));
+    // 帯は、塊の頭を吸着させる。
+    let head = if nd.group.is_some() { nd.carried().min_by(|a, b| a.start_beat.total_cmp(&b.start_beat)) } else { nd.anchors.first() };
+    let anchor = head.map(|a| (a.start_beat, a.len_beats)).or(lane.map(|a| (a.start_beat, a.len_beats)));
     let delta = anchor.map_or(raw_beat_delta, |(start_beat, len_beats)| {
         let pivot = match nd.kind {
             ClipDragKind::Move | ClipDragKind::ResizeLeft => start_beat,
@@ -1631,6 +1634,9 @@ fn compute_clip_drag_beat_delta(
 /// ghost / commit が着地していた (automation clip drag の y→lane 解決と非対称)。
 /// lanes 外へはみ出した y は端の行に clamp (従来の clamp 挙動を維持)。
 fn compute_clip_drag_track_delta(nd: &ClipDragSession, tops: &[f32], row_h: f32) -> i32 {
+    if nd.group.is_some() {
+        return 0;
+    }
     let idx_at = |y: f32| -> Option<i32> {
         if tops.len() < 2 {
             return None;

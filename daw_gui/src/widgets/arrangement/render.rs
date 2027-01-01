@@ -47,7 +47,7 @@ pub(super) fn dispatch(
     // 除外 + synthetic master prepend 済み) を対象にする。 旧実装は master row
     // (song_lanes) が hash 対象外で、 テンポ等の master automation 編集・折り畳み・
     // 高さ変更が cached 層で stale になっていた (cached は master 行も描く)。
-    let internal_clip_hash = fold_arrangement_clip_hash(&f.visible_tracks);
+    let internal_clip_hash = hash_inputs((fold_arrangement_clip_hash(&f.visible_tracks), group_bars::cache_key(f)));
     let selected_tracks_hash: u64 =
         f.selected_tracks.iter().fold(0xCBF2_9CE4_8422_2325_u64, |a, &x| {
             a.wrapping_mul(0x100_0000_01B3).wrapping_add(u64::from(x))
@@ -268,6 +268,7 @@ fn render_arrangement_heavy(
                 heavy.grid_style,
                 heavy.grid_lines,
             );
+            group_bars::draw(hctx, f);
             draw_clips(hctx, &f.visible_tracks, &f.tops, f.view, lanes, f.style);
         });
         // M14 Phase 77 (daw_01 #048): ruler scope (static、 track_top に依存しない static
@@ -419,6 +420,7 @@ fn render_arrangement_heavy(
                 &heavy.clip_content,
                 &heavy.stretch_ghost_content,
             );
+            group_bars::draw_ghosts(hctx, f, nd, (*bd, *td));
             // 範囲と一緒に動く automation クリップの断片 (Move のみ、関数内で判定)。
             lane_clip_drag::draw_range_ghosts(hctx, f, nd, *bd, *td);
         }

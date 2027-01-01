@@ -22,6 +22,8 @@ pub(super) struct ArrangementFrame<'a> {
     // ---- 入力ビュー (`view_build::build` の結果からの借用) ----
     /// caller の全 track list (visible filter 前)。 `is_group_set` 生成と `resolve_track_drop` が使う。
     pub tracks: &'a [ArrangementTrack],
+    /// グループの行に帯を出す子孫 ([`group_bars`])。
+    pub group_members: &'a group_bars::GroupMembers,
     pub sections: &'a [SectionView],
     pub view: ArrangementView,
     pub style: &'a ArrangementStyle,
@@ -225,6 +227,7 @@ pub(super) fn build<'a>(
 
     ArrangementFrame {
         tracks,
+        group_members: &built.group_members,
         sections,
         view,
         style,

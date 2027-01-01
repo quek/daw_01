@@ -21,6 +21,7 @@ mod clip_menu;
 mod dirty_guard_click;
 mod fm4_panel;
 mod font_picker;
+mod group_bars;
 mod import_drop_launcher;
 mod inspector_bands;
 mod inspector_visual;

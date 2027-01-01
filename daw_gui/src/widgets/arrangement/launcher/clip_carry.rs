@@ -18,6 +18,8 @@ struct Source {
 #[derive(Clone, Debug)]
 pub(crate) struct ClipCarry {
     grabbed: ArrangementClipRef,
+    /// グループの行の帯を掴んだなら、そのグループ。子はそれぞれの行のセルになる (指した所から使うのはシーンだけ)。
+    group: Option<u32>,
     sources: Vec<Source>,
     /// ポインタの位置。
     pub at: (f32, f32),
@@ -31,17 +33,17 @@ impl ClipCarry {
         let is_move = |kind| matches!(kind, ClipDragKind::Move);
         let source = |from, start: f64, len: f64| Source { from, span: (start, start + len) };
         if let Some(d) = clips.filter(|d| is_move(d.kind)) {
-            let tracks = d.anchors.iter().map(|a| source(ArrangementClipRef::Track(a.key), a.start_beat, a.len_beats));
+            let tracks = d.carried().map(|a| source(ArrangementClipRef::Track(a.key), a.start_beat, a.len_beats));
             // トラックの行に付いて動く分は、置く側が運ぶ (`automation_follows_clips`)。
             let lanes = d.automation_anchors.iter().filter(|a| !a.follow);
             let lanes = lanes.map(|a| source(ArrangementClipRef::Lane(a.key), a.start_beat, a.len_beats));
             let mode = ClipCopyMode::from_modifiers(d.last_ctrl, d.last_shift);
-            return Some(Self { grabbed: d.grabbed, sources: tracks.chain(lanes).collect(), at: d.last_mouse, mode });
+            return Some(Self { grabbed: d.grabbed, group: d.group, sources: tracks.chain(lanes).collect(), at: d.last_mouse, mode });
         }
         let d = lanes.filter(|d| is_move(d.kind))?;
         let lane = |a: &AutomationClipDragAnchor| source(ArrangementClipRef::Lane(a.key), a.start_beat, a.len_beats);
         let mode = ClipCopyMode::from_modifiers(d.last_ctrl, d.last_shift);
-        Some(Self { grabbed: ArrangementClipRef::Lane(d.grabbed.key), sources: d.anchors().map(lane).collect(), at: d.last_mouse, mode })
+        Some(Self { grabbed: ArrangementClipRef::Lane(d.grabbed.key), group: None, sources: d.anchors().map(lane).collect(), at: d.last_mouse, mode })
     }
 
     /// セル `target` の上で離したときの着地先。面は `rows` = 自分の行の並びだけを渡す。
@@ -56,13 +58,22 @@ impl ClipCarry {
     #[must_use]
     pub(crate) fn plan(&self, app: &AppData, rows: &[ArrangementRowKey], target: (ArrangementRowKey, u32)) -> Landing<ClipToCellDrop> {
         let mut out = Landing::default();
-        let Some(aim) = out.aim(app, rows, (self.grabbed.row(), target.0), CarryInto::Cells) else {
+        let own_rows = self.own_rows();
+        let (rows, aim) = if self.group.is_some() {
+            (&own_rows[..], None)
+        } else if let Some(aim) = out.aim(app, rows, (self.grabbed.row(), target.0), CarryInto::Cells) {
+            (rows, Some(aim))
+        } else {
             return out;
         };
         let mut sources: Vec<(Source, ArrangementRowKey)> = Vec::new();
         for row in rows {
             let mut on_row: Vec<Source> = self.sources.iter().filter(|s| s.from.row() == *row).copied().collect();
-            if let Some(to) = out.row(app, &aim, *row).filter(|_| !on_row.is_empty()) {
+            let to = match &aim {
+                Some(aim) => out.row(app, aim, *row),
+                None => out.own_row(app, *row, CarryInto::Cells),
+            };
+            if let Some(to) = to.filter(|_| !on_row.is_empty()) {
                 on_row.sort_by(|a, b| a.span.0.total_cmp(&b.span.0));
                 sources.extend(on_row.into_iter().map(|s| (s, to)));
             }
@@ -115,6 +126,36 @@ impl ClipCarry {
             }
         }
         out
+    }
+
+    /// グループの行の帯を運んでいるなら、そのグループ。
+    #[must_use]
+    pub(crate) fn grabbed_group(&self) -> Option<u32> {
+        self.group
+    }
+
+    /// 運んでいるものの行 (重複なし)。
+    fn own_rows(&self) -> Vec<ArrangementRowKey> {
+        let mut rows = Vec::new();
+        for s in &self.sources {
+            if !rows.contains(&s.from.row()) {
+                rows.push(s.from.row());
+            }
+        }
+        rows
+    }
+
+    /// 帯を運んだ先のまとめセル `(行, シーンの位置)`。離した後はここを選ぶ (畳んだグループの子を選ぶと、見えない行に焦点が移る)。
+    #[must_use]
+    pub(crate) fn group_lands_at(&self, drops: &[ClipToCellDrop]) -> Option<(ArrangementRowKey, u32)> {
+        let first = drops.iter().map(|d| d.to_scene_index).min()?;
+        Some((ArrangementRowKey::Track(self.group?), first))
+    }
+
+    /// ゴーストの位置。帯なら、グループの行にも出す。
+    #[must_use]
+    pub(crate) fn ghost_slots(&self, drops: &[ClipToCellDrop]) -> Vec<(ArrangementRowKey, u32)> {
+        drops.iter().map(|d| (d.to_row, d.to_scene_index)).chain(self.group_lands_at(drops)).collect()
     }
 }
 

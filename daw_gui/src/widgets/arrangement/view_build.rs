@@ -34,6 +34,7 @@ pub(super) struct BuiltArrangement {
     /// 混ぜるタブの住所。タブごとに独立させ、切替で他タブのドラッグ状態が混ざらない。
     pub project: common::protocol::ProjectKey,
     pub tracks: Vec<ArrangementTrack>,
+    pub group_members: super::group_bars::GroupMembers,
     pub sections: Vec<SectionView>,
     pub view: ArrangementView,
     pub style: ArrangementStyle,
@@ -344,6 +345,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
 
     BuiltArrangement {
         project: app.pk(),
+        group_members: super::group_bars::members(app.cur.song_doc.song(), &tracks),
         tracks,
         sections,
         view,

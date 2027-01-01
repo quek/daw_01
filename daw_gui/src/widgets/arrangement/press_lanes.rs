@@ -100,7 +100,7 @@ pub(super) fn clip_zone(
                 Some(sel) => sel.track_row_ids().collect(),
                 None => vec![hit_key.track_id],
             };
-            if start_range_move(ui, f, live_range, (ra, rb), &tracks, (px, py), ArrangementClipRef::Track(hit_key)) {
+            if start_range_move(ui, f, live_range, (ra, rb), &tracks, (px, py), (ArrangementClipRef::Track(hit_key), None)) {
                 claim.session = true;
             }
             return;
@@ -135,9 +135,31 @@ pub(super) fn clip_zone(
             track_rows: Vec::new(),
             automation_anchors: Vec::new(),
             grabbed: ArrangementClipRef::Track(hit_key),
+            group: None,
+            hidden_tracks: Vec::new(),
+            hidden: Vec::new(),
         });
         claim.session = true;
+    } else if !claim.splitter && hit.in_lanes && !f.pointer.modifiers.alt {
+        group_bar(ui, f, (px, py), claim);
     }
+}
+
+/// グループの行の帯を掴む。いまの範囲が塊の全部に掛かっていれば、その範囲を動かす。
+fn group_bar(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, pos: (f32, f32), claim: &mut PressClaim) {
+    // 帯の上に開いたメニューの項目を押しても、下の帯は掴まない (`range_zone` と同じ)。
+    if ui.has_open_popups() {
+        return;
+    }
+    let Some(block) = group_bars::block_at(f, pos) else { return };
+    let live_range = f.time_selection.filter(|sel| block.is_within(sel));
+    let (range, tracks) = match live_range {
+        Some(sel) => ((sel.start_beat, sel.end_beat), sel.track_row_ids().collect()),
+        None => (block.span, block.tracks()),
+    };
+    // 行き先の基準は一番上の子 (セッションビューのまとめセルと同じ)。
+    let grabbed = (ArrangementClipRef::Track(block.clips[0]), Some(block.group));
+    claim.session |= start_range_move(ui, f, live_range, range, &tracks, pos, grabbed);
 }
 
 /// **範囲移動の drag session を張る唯一の口** (`docs/plan_range_selection.md` §6)。
@@ -157,15 +179,22 @@ fn start_range_move(
     (ra, rb): (f64, f64),
     tracks: &[u32],
     (px, py): (f32, f32),
-    grabbed: ArrangementClipRef,
+    (grabbed, group): (ArrangementClipRef, Option<u32>),
 ) -> bool {
     let mut anchors: Vec<ClipDragAnchor> = Vec::new();
     let mut track_rows: Vec<(u32, usize)> = Vec::new();
-    for (t_idx, t) in f.visible_tracks.iter().enumerate() {
-        if !tracks.contains(&t.id) {
-            continue;
-        }
-        track_rows.push((t.id, t_idx));
+    let (mut hidden_tracks, mut hidden): (Vec<u32>, Vec<ClipDragAnchor>) = (Vec::new(), Vec::new());
+    let shown: HashSet<u32> = f.visible_tracks.iter().map(|t| t.id).collect();
+    let rows = f.visible_tracks.iter().enumerate().map(|(i, t)| (Some(i), t));
+    let rows = rows.chain(f.tracks.iter().filter(|t| !shown.contains(&t.id)).map(|t| (None, t)));
+    for (row, t) in rows.filter(|(_, t)| tracks.contains(&t.id)) {
+        let anchors = if let Some(i) = row {
+            track_rows.push((t.id, i));
+            &mut anchors
+        } else {
+            hidden_tracks.push(t.id);
+            &mut hidden
+        };
         for c in &t.clips {
             let (s, e) = (c.start_beat, c.start_beat + c.len_beats);
             let (cs, ce) = (s.max(ra), e.min(rb));
@@ -176,12 +205,12 @@ fn start_range_move(
                 key: ClipKey { track_id: t.id, clip_id: c.id },
                 start_beat: cs,
                 len_beats: ce - cs,
-                track_index: t_idx,
+                track_index: row.unwrap_or_default(),
             });
         }
     }
     let automation_anchors = collect_automation_anchors(f, live_range, tracks, (ra, rb));
-    if anchors.is_empty() && automation_anchors.is_empty() {
+    if anchors.is_empty() && hidden.is_empty() && automation_anchors.is_empty() {
         return false;
     }
     let state: &mut ArrangementState = ui.widget_state(f.wid);
@@ -198,6 +227,9 @@ fn start_range_move(
         track_rows,
         automation_anchors,
         grabbed,
+        group,
+        hidden_tracks,
+        hidden,
     });
     true
 }
@@ -226,6 +258,7 @@ fn collect_automation_anchors(
         let Some(lane) = f
             .visible_tracks
             .iter()
+            .chain(f.tracks)
             .find(|t| t.id == key.track)
             .and_then(|t| t.automation_lanes.iter().find(|l| l.id == key.lane))
         else {
@@ -402,7 +435,7 @@ fn automation_clip(
     {
         let tracks: Vec<u32> = sel.track_row_ids().collect();
         let range = (sel.start_beat, sel.end_beat);
-        claim.session |= start_range_move(ui, f, Some(sel), range, &tracks, pos, ArrangementClipRef::Lane(key));
+        claim.session |= start_range_move(ui, f, Some(sel), range, &tracks, pos, (ArrangementClipRef::Lane(key), None));
         return;
     }
     // #071: 掴んだ clip が選択集合に含まれていれば選択中の全 clip を一括で。

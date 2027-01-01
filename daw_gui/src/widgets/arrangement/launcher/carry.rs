@@ -365,6 +365,11 @@ impl<T> Landing<T> {
         self.accepts(app, row, to, aim.into).then(|| arrangement_row_key(to))
     }
 
+    /// 行を動かさずに運ぶ `row` のものの行き先 (グループの行の帯)。
+    pub(super) fn own_row(&mut self, app: &AppData, row: ArrangementRowKey, into: CarryInto) -> Option<ArrangementRowKey> {
+        self.accepts(app, row_of(row), row_of(row), into).then_some(row)
+    }
+
     /// 離したフレームに呼ぶ: 運べない分があれば、理由を知らせる。
     pub(crate) fn explain(&self, ui: &mut Ui<'_, AppData>) {
         if self.unknown_scale {

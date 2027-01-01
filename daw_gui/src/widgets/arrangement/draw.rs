@@ -403,7 +403,17 @@ pub(crate) fn selection_ring_rects(
     radius: f32,
     clip_rect: Option<Rect>,
 ) -> impl Iterator<Item = RectCommand> {
-    let w = style.clip_selected_border_w;
+    ring_rects(r, style, style.clip_selected_border_w, radius, clip_rect)
+}
+
+/// [`selection_ring_rects`] の、線幅 `w` を選べる形。
+pub(super) fn ring_rects(
+    r: Rect,
+    style: &ArrangementStyle,
+    w: f32,
+    radius: f32,
+    clip_rect: Option<Rect>,
+) -> impl Iterator<Item = RectCommand> {
     // 外側: 明線 (暗い lane 背景 / 暗い clip 色に対して光る)。
     let outer = RectCommand {
         rect: r,

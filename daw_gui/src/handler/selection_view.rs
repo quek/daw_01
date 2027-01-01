@@ -923,29 +923,46 @@ impl AppData {
     /// 既に範囲がそのクリップだけを覆っているところへ additive で同じクリップを
     /// 指した場合は選択解除 (トグル)。
     pub(crate) fn select_clip(&mut self, target: ClipKey, additive: bool) {
-        let Some(clip) = self.clip_at(target) else {
+        if self.clip_at(target).is_none() {
             return;
-        };
-        let (start, end) = clip.song_window();
+        }
         self.cur.selection.range_anchor = Some(RangeEnd::Clip(target));
+        if !additive || !self.extend_to_clips(&[target]) {
+            self.apply_clip_range(&[target], true);
+        }
+    }
+
+    /// グループの行の帯をクリックした: 塊のクリップ `block` を全部選ぶ。Ctrl / Shift は、いまの範囲を塊まで広げる (Shift は
+    /// 起点を動かさない)。
+    pub(crate) fn select_clip_block(&mut self, block: Vec<ClipKey>, (ctrl, shift): (bool, bool)) {
+        if !shift {
+            self.cur.selection.range_anchor = block.first().copied().map(RangeEnd::Clip);
+        }
+        if !(ctrl || shift) || !self.extend_to_clips(&block) {
+            self.apply_clip_range(&block, true);
+        }
+    }
+
+    /// いまの範囲を `targets` まで広げる。広げる範囲が無ければ `false`。
+    fn extend_to_clips(&mut self, targets: &[ClipKey]) -> bool {
         // ピアノロールを触っていて、クリップの範囲を持っていない: いまの相手のクリップに足す。
-        if additive && !self.cur.selection.opened.clips.is_empty() {
-            let mut targets = self.selected_clip_refs();
-            targets.push(target);
-            return self.apply_clip_range(&targets, true);
+        if !self.cur.selection.opened.clips.is_empty() {
+            let mut all = self.selected_clip_refs();
+            all.extend_from_slice(targets);
+            self.apply_clip_range(&all, true);
+            return true;
         }
-        if additive && let Some(sel) = self.cur.selection.time.as_mut() {
-            sel.extend(start, end, [common::model::LaneRef::Track(target.track_id)]);
-            self.cur.selection.last_edit_select = Some(EditSurface::TimeRange);
-            self.cur.selection.track_pressed = false;
-            self.drop_cell_selection_if_arrangement();
-            if let Some(tid) = self.time_selection_home_track() {
-                self.select_track(tid);
-            }
-            self.cur.recording.step_run = None;
-            return;
+        let next = clip_range(self.cur.song_doc.song(), targets);
+        let (Some(sel), Some(next)) = (self.cur.selection.time.as_mut(), next) else { return false };
+        sel.extend(next.start_beat, next.end_beat, next.lanes);
+        self.cur.selection.last_edit_select = Some(EditSurface::TimeRange);
+        self.cur.selection.track_pressed = false;
+        self.drop_cell_selection_if_arrangement();
+        if let Some(tid) = self.time_selection_home_track() {
+            self.select_track(tid);
         }
-        self.apply_clip_range(&[target], true);
+        self.cur.recording.step_run = None;
+        true
     }
 
     /// クリップ群を「選択」する = 範囲をその**外接区間 × それらのトラック**へ張り直す。

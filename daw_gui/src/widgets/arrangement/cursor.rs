@@ -209,6 +209,9 @@ pub(super) fn apply(
         // M14 Phase 117 (daw_01 #091): header / lanes 境界 hover で EwResize (discoverability)。
         // lane/row splitter (NsResize) を上で先に判定済なので角の競合は NsResize 優先。
         ui.set_cursor(CursorIcon::EwResize);
+    } else if response.hovered_clip.is_none() && f.hover_pos.is_some_and(|pos| group_bars::block_at(f, pos).is_some()) {
+        // グループの行の帯はどこでも掴める (`press_lanes::group_bar`)。
+        ui.set_cursor(if f.pointer.modifiers.alt { CursorIcon::Text } else { CursorIcon::Move });
     } else if let Some((cx, cy)) = f.hover_pos
         && let Some((body, clip, kind)) = layout.clip_zone_at((cx, cy), f.style.resize_handle_px)
     {

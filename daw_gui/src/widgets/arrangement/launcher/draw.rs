@@ -99,7 +99,7 @@ pub(crate) fn dispatch(
     // アレンジのゴーストはレーンの中だけに描かれるので、帯の上へ運んできた分はここで描く。
     let clip_drops = clips.map(|c| {
         let landing = release::plan_clip_drops(app, f, c);
-        (landing.items.iter().map(|d| (d.to_row, d.to_scene_index)).collect::<Vec<_>>(), c.mode)
+        (c.ghost_slots(&landing.items), c.mode)
     });
     if f.launcher.collapsed {
         // つかみ代だけまで畳んだ状態。格子は描かないが、**ランチャー主導の行の減光は
