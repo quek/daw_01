@@ -302,8 +302,8 @@ fn 録音中のセルは帯と_mixer_で同じに見える() {
         for (track, scene_index) in [(1, 0), (2, 1)] {
             app.handle_event(AppEvent::Launcher(LauncherEvent::PressSlot { row: LauncherRow::Track(track), scene_index, immediate: false }));
         }
-        // 120 BPM で 3 拍前に始まった (1 小節目の途中)。
-        let heard_ns = common::mono_time::now_ns() - 1_500_000_000;
+        // 120 BPM で いま始まった (1 小節 = 2 秒の間に下の 4 枚を描く)。
+        let heard_ns = common::mono_time::now_ns();
         let take_id = app.cur.recording.cell_takes.iter().next().expect("録音がある").id;
         let progress = Box::new(CellTakeProgress { take_id, from: 0, marks: vec![CellTakeMark { beat: 0.0, frame: 0, heard_ns }], peaks: vec![] });
         app.handle_event(AppEvent::Audio(AudioEvent::CellTakeProgress { project, progress }));
