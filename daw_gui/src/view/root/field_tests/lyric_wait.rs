@@ -222,6 +222,79 @@ fn 書けない間の_enter() {
     assert_eq!((s.lyric_text().as_str(), s.waiting()), ("あさ\nz\nひる\nよるxy", false), "{}", s.status());
 }
 
+/// 歌詞タブの Tab / Shift+Tab は、クリップをまたいで次 / 前の欄の終わりへ移る。打った字は確定し、行が増減してもずれない。端では動かない。
+#[test]
+fn 歌詞タブを_tab_で渡る() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tab, x, y, back) = (PhysicalKey::Tab, PhysicalKey::Char('X'), PhysicalKey::Char('Y'), PhysicalKey::Backspace);
+    let mut s = screen(dir.path(), "あさ\nひる\nよる", EditorTab::Lyrics);
+    s.click_row("あさ");
+    s.key(PhysicalKey::End);
+    s.key_with(tab, SHIFT);
+    s.key(x);
+    s.key(tab);
+    s.key(x);
+    s.key(tab);
+    s.key(tab);
+    s.key(y);
+    assert_eq!(s.lyric_text(), "あさx\nひるx\nよる");
+    s.key(tab);
+    s.key(x);
+    s.key_with(tab, SHIFT);
+    assert_eq!(text_of(&s, OTHER), "らyx", "終わりの欄では動かない");
+    // 空にした行は消え、その次へ移る。
+    s.key_with(tab, SHIFT);
+    s.key(back);
+    s.key(back);
+    s.key(back);
+    s.key(tab);
+    s.key(x);
+    s.key_with(tab, SHIFT);
+    assert_eq!(s.lyric_text(), "あさx\nよるx");
+    // 間に開いた空の行と、終わりの空の行からも。
+    s.key_with(PhysicalKey::Enter, SHIFT);
+    s.key(y);
+    s.key(tab);
+    s.key(y);
+    s.key(PhysicalKey::Enter);
+    assert_eq!(s.lyric_text(), "あさx\ny\nよるxy");
+    s.key(tab);
+    s.key(x);
+    s.click_away();
+    assert_eq!((s.lyric_text().as_str(), text_of(&s, OTHER).as_str()), ("あさx\ny\nよるxy", "らyxx"));
+    // まとめて届いても、押した分だけ進む。
+    s.click_row("あさx");
+    s.type_at_once(&[(tab, ElementState::Pressed), (tab, ElementState::Released), (tab, ElementState::Pressed)]);
+    s.settle();
+    s.key(x);
+    s.click_away();
+    assert_eq!(s.lyric_text(), "あさx\ny\nよるxyx");
+
+    // 空の行だけが残ると本文は空になるが、欄は開いたまま。
+    let mut s = screen(dir.path(), "\nひる", EditorTab::Lyrics);
+    s.click_row("ひる");
+    s.key(PhysicalKey::End);
+    s.key(back);
+    s.key(back);
+    s.key_with(tab, SHIFT);
+    s.key(x);
+    s.click_away();
+    assert_eq!(s.lyric_text(), "x");
+
+    // 曲に書けない間は、打った欄では理由を出して残り、打っていない欄からは移る。
+    let mut s = screen(dir.path(), "あさ\nひる\nよる", EditorTab::Lyrics);
+    s.bake(&[OTHER], BounceMode::WithFx);
+    s.click_row("あさ");
+    s.key(tab);
+    s.key(x);
+    s.key(tab);
+    assert_eq!(s.status(), BUSY);
+    s.key(x);
+    s.click_away();
+    s.baked();
+    assert_eq!(s.lyric_text(), "あさ\nひるxx\nよる");
+}
+
 /// 空の欄を開いたまま、下の行をダブルクリックすると、その行の語を選ぶ (空の欄が消えて行がずれるのは、その後)。
 #[test]
 fn 空の欄から下の行をダブルクリックする() {

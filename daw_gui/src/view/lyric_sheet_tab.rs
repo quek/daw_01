@@ -5,7 +5,7 @@
 //! 入力欄は 1 行ずつ (本文の 1 行 = 1 フレーズ)。Enter / 外クリックで確定し (確定する前に保存・終了・タブの切り替えをしても、
 //! 打った字は曲に入る。`handler::lyric_edit`)、空にして確定するとその行を
 //! 消す。Enter は次の行へ移る。終わりの行の次には空の欄が開き、書くと行を足す (打たずに離れれば消える。歌詞の無いクリップだけは、
-//! 空の欄をいつも出す)。行を分ける (Alt / Ctrl / Shift + Enter)・前の行につなぐ (行の頭の Backspace)・
+//! 空の欄をいつも出す)。Tab / Shift+Tab は、クリップをまたいで次 / 前の欄へ移る。行を分ける (Alt / Ctrl / Shift + Enter)・前の行につなぐ (行の頭の Backspace)・
 //! 複数の行を貼るのも、歌詞の帯と同じ (書き換えの計算は `common::lyric_lines`)。確定は `LyricEvent::SetClipText` (本文の正本は
 //! `MidiContent::lyric_text`、ノートとの対応は `common::lyric_text`)。リンクしたクリップは中身を共有する
 //! ので 1 回だけ出す (アレンジにもセルにもあれば、アレンジの側に)。
@@ -17,6 +17,7 @@ use common::lyric_lines::{self, LineEdit, LinePlace};
 use common::lyric_text::{Alignment, UnitKind};
 use common::model::{Clip, ClipContent, ContentId, MidiContent, Song, Track};
 use daw_ui_core::{Edit, LineOfText, LineStep, TextInputStyle, Ui, WidgetId, reveal_offset, text_input_wid};
+use daw_ui_platform::PhysicalKey;
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ClipKey};
@@ -98,6 +99,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         let (x, y) = ui.scroll_offset("lyric_sheet_scroll");
         ui.set_scroll_offset("lyric_sheet_scroll", (x, reveal_offset(y, body.h, top, top + ROW_H)));
     }
+    take_tab(app, ui, &sheets);
     ui.scroll_area("lyric_sheet_scroll", body, (body.w, content_h), |ui, offset| {
         let mut y = body.y - offset.1;
         for (s, rows) in &sheets {
@@ -123,7 +125,7 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, header: Rect, vocals: &[
     let hint = if pending > 0 {
         format!("VOICEVOX に読みを問い合わせ中 ({pending})…")
     } else {
-        "1 行 = 1 フレーズ。ルビは 明日(あした)・迷う(お)、伸ばすノートは ー。Enter で次の行へ、Shift+Enter で行を分ける".to_string()
+        "1 行 = 1 フレーズ。ルビは 明日(あした)・迷う(お)、伸ばすノートは ー。Enter / Tab で次の行へ、Shift+Enter で行を分ける".to_string()
     };
     ui.label_at("lyric_sheet_hint", &hint, rect.x + rect.w + PAD * 2.0, y + 5.0, FONT, p.text_dim);
 }
@@ -221,6 +223,49 @@ fn opening_top(sheets: &[(Sheet<'_>, Vec<Row<'_>>)]) -> Option<f32> {
         y += ROW_H * rows.len() as f32;
     }
     None
+}
+
+/// Tab / Shift+Tab: 打っている欄を放し (書くのは [`draw_row`])、次 / 前の欄を開く。端では動かない。欄を描く前に呼ぶ。
+fn take_tab(app: &AppData, ui: &mut Ui<'_, AppData>, sheets: &[(Sheet<'_>, Vec<Row<'_>>)]) {
+    let all = || sheets.iter().flat_map(|(s, rows)| rows.iter().map(move |row| (s, row)));
+    let Some((from, row)) = all().find(|(s, row)| ui.is_focused(text_input_wid(row_id(app, s, row.key)))) else { return };
+    let mods = ui.pointer().modifiers;
+    if mods.ctrl || mods.alt {
+        return;
+    }
+    let wid = text_input_wid(row_id(app, from, row.key));
+    // 描画が遅いと、続けて押した分が 1 フレームにまとまる。
+    let steps = ui.take_focused_key_presses(wid, &[PhysicalKey::Tab]).len();
+    if steps == 0 {
+        return;
+    }
+    let typing = app.cur.peph.lyric_sheet.iter().find(|e| (e.clip, e.serial) == (from.clip, row.key));
+    if typing.is_some() && app.lyric_must_wait(from.clip) {
+        send(ui, LyricEvent::Refused { clip: from.clip });
+        return;
+    }
+    // 打っていない空の欄は、離れれば消えるので、行き先にしない (歌詞の無いクリップの 1 行目と、字が待っている欄は残る)。
+    let is_from = |s: &Sheet<'_>, r: &Row<'_>| (s.clip, r.key) == (from.clip, row.key);
+    let stays = |s: &Sheet<'_>, r: &Row<'_>| {
+        r.line.is_some() || s.content.lyric_text.is_empty() || app.waiting_lyric(s.clip, r.place).is_some()
+    };
+    let fields: Vec<_> = all().filter(|(s, r)| is_from(s, r) || stays(s, r)).collect();
+    let Some(now) = fields.iter().position(|(s, r)| is_from(s, r)) else { return };
+    let to = if mods.shift { now.saturating_sub(steps) } else { (now + steps).min(fields.len() - 1) };
+    if to == now {
+        return;
+    }
+    let (sheet, target) = fields[to];
+    let mut place = target.place;
+    if let Some(edit) = typing.filter(|_| sheet.clip == from.clip) {
+        // いまの欄を書くと、同じ本文の下の行がずれる。
+        let text = &from.content.lyric_text;
+        let wrote = edit.place_in(text).unwrap_or(row.place);
+        let (new, _) = lyric_lines::retype_line(text, wrote, edit.shown(row.line.map_or("", |(_, line)| line)));
+        place = lyric_lines::after_write(place, wrote, new.len().cast_signed() - text.len().cast_signed());
+    }
+    ui.clear_focus_if_focused(wid);
+    ui.widget_state::<LineKeys>(keys_id(app, sheet)).opening = Some((place, usize::MAX));
 }
 
 /// 本文の行 (改行で割っただけ。空行も 1 行)。空の本文は 0 行。
@@ -425,6 +470,8 @@ impl LineKeys {
                 self.blank = Some((at, self.fresh()));
                 (place, caret)
             }
+            // 空の行だけが残る本文は、行が無いのと同じ。
+            LinePlace::Line(_) if text.is_empty() => (end, caret),
             LinePlace::Line(_) => (place, caret),
         });
         let gap = self.blank.and_then(|(at, key)| Some((at, key, rows.iter().position(|r| r.place == LinePlace::Line(at))?)));
