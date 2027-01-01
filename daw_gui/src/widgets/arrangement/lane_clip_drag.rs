@@ -157,13 +157,13 @@ fn draw_ghost(
         clip_rect: Some(f.lanes),
     });
     // 下地 (クリップの色と塗り) が変わるので、線とバッジの色は重ねた後の色から決める。
-    let ink = clip_ink_for(hctx.palette(), fill, style.automation_lane_bg);
+    let line_ink = automation_line_ink(hctx.palette(), automation_clip_eff_bg(fill, style));
     if let Some((from, clip)) = LaneLayout::of(f).clip(key) {
         let origin = clip.start_beat + shift;
         let plot = LinePlot { range: from.lane.range, ..body.plot_from(origin) };
         let line = plot.line(&clip.points, (start - origin, start - origin + len));
         let inside = rect.intersect(f.lanes);
-        hctx.push_lines(curve::line_batch(&line, ink, style.automation_curve_line_width_px, inside));
+        hctx.push_lines(curve::line_batch(&line, line_ink, style.automation_curve_line_width_px, inside));
     }
     let badge = match mode {
         ClipCopyMode::Move => return,
@@ -178,7 +178,7 @@ fn draw_ghost(
             top: rect.y + 2.0,
             font_size: size,
             line_height: size * 1.2,
-            color: ink,
+            color: clip_ink_for(hctx.palette(), fill, style.automation_lane_bg),
             clip_rect: Some(rect.intersect(f.lanes)),
             ..GlyphArea::default()
         });

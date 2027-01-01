@@ -35,7 +35,7 @@ impl LaneBody<'_> {
         clip: &ArrangementAutomationClip,
     ) {
         let line = self.plot(clip).line(&clip.points, self.window(clip));
-        let ink = hctx.palette().ink_for(self.clip_bg(clip));
+        let ink = automation_line_ink(hctx.palette(), self.clip_bg(clip));
         self.stroke(hctx, clip, &line, ink, self.style.automation_curve_line_width_px);
     }
 
@@ -58,7 +58,7 @@ impl LaneBody<'_> {
         clip: &ArrangementAutomationClip,
         clip_rect: Rect,
     ) {
-        let ink = hctx.palette().ink_for(self.clip_bg(clip));
+        let ink = automation_line_ink(hctx.palette(), self.clip_bg(clip));
         // 縁は逆の極性にして、線から浮いた点に見せる。
         let look = (self.style.automation_point_radius_px, ink, hctx.palette().ink_for(ink));
         self.draw_dots(hctx, clip, look, 1.0, clip_rect, |_| true);

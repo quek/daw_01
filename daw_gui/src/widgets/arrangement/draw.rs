@@ -172,7 +172,7 @@ pub(super) fn automation_clip_colors(
 }
 
 /// automation clip の塗りを lane 面に合成した **実効背景**。
-/// curve のインク・point dot の極性・bend 強調の色は、すべてこの輝度から決める。
+/// curve と point dot のインク ([`automation_line_ink`])・bend 強調の色は、すべてこの輝度から決める。
 #[must_use]
 pub(super) fn automation_clip_eff_bg(fill: Color, style: &ArrangementStyle) -> Color {
     daw_ui_core::color::composite_over(fill, style.automation_lane_bg)
@@ -256,6 +256,17 @@ pub(super) fn waveform_colors_for(
     let bg = daw_ui_core::color::composite_over(clip_bg, lane_bg);
     let body = if is_selected { WaveformInk::Selected } else { WaveformInk::Normal };
     (p.waveform_for(bg, body), p.waveform_for(bg, WaveformInk::Peak))
+}
+
+/// clip の上の波形の濃さ (選んでいないとき)。
+pub(super) const WAVEFORM_ALPHA: f32 = 0.85;
+
+/// オートメーションの線と点の色: 同じ `bg` (実際に見えている塗り) の上の波形と同じ色。波形の色が沈む中間の明るさの塗りの
+/// 上でだけ、読める所まで寄せる。
+#[must_use]
+pub(super) fn automation_line_ink(p: &Palette, bg: Color) -> Color {
+    let wave = p.waveform_for(bg, WaveformInk::Normal).with_alpha(WAVEFORM_ALPHA);
+    p.adapt_on(bg, daw_ui_core::color::composite_over(wave, bg))
 }
 
 // ---------------------------------------------------------------------------

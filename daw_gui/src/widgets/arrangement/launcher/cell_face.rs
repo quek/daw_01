@@ -379,7 +379,7 @@ fn cell_content(
         // 値が上限・下限に張り付いた線が、セルの枠に重ならないように空ける。
         let top = inset.max(2.0);
         let band = (area.y + top, (area.h - top - 2.0).max(1.0));
-        let ink = clip_ink_for(hctx.palette(), fill, face.ground);
+        let ink = automation_line_ink(hctx.palette(), composite_over(fill, face.ground));
         if let Some(batch) = cell_line(cell, area, band, ink, style.automation_curve_line_width_px) {
             hctx.push_lines(batch);
         }

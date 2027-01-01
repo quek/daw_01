@@ -124,7 +124,7 @@ pub(super) fn draw_clip_waveform_inner<M: ?Sized + 'static>(
     // r.md #45: 波形色は clip の実塗り色からの auto-contrast (固定ブルーだと
     // 明るい clip 色の上で消えていた)。 alpha は従来どおり選択で少し濃く。
     let (base_fg, fg_clipped) = waveform_colors_for(p, clip_bg, style.bg, is_selected);
-    let fg = base_fg.with_alpha(if is_selected { 0.95 } else { 0.85 });
+    let fg = base_fg.with_alpha(if is_selected { 0.95 } else { WAVEFORM_ALPHA });
     let wstyle = WaveformStyle {
         fg,
         fg_clipped,
