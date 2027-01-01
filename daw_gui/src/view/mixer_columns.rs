@@ -118,12 +118,6 @@ impl MixerColumns {
         self.tracks.get(i).map(|&c| self.scrolled[c])
     }
 
-    /// トラック `track_id` の列 (畳んだグループの配下なら `None`)。
-    #[must_use]
-    pub fn track_column(&self, track_id: u32) -> Option<MixerColumn> {
-        self.tracks.iter().map(|&c| self.scrolled[c]).find(|c| c.row == LauncherRow::Track(track_id))
-    }
-
     /// トラック `first..=last` 本目の列が占める中身の x 範囲 (`first` の左端 〜 `last` のストリップの右端。
     /// 間に挟まったレーンの列は含み、`last` の右隣のレーンの列は含まない)。Launchpad の枠が囲む範囲 —
     /// パッドが撃つのはトラックの列だけで、枠の中のレーンの列はトラックの間に並んでいるから入るだけ。

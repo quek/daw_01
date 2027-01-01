@@ -105,20 +105,3 @@ pub(crate) fn reorder_gap(at: f32, len: f32, step: f32, scroll: f32, scenes: usi
     let rel = at.clamp(0.0, len.max(0.0)) / step.max(1.0) + scroll;
     ((rel + 0.5).floor() as u32).min(scenes as u32)
 }
-
-/// `surface` でシーンの改名を始めた直後のフレームだけ、そのシーンの表示位置 (見出しが隠れていると入力欄が出ないまま
-/// 改名だけが始まるので、面はここまでスクロールする)。始めた 1 回だけなので、改名中に自分でスクロールしても戻さない。
-pub(crate) fn rename_to_reveal(app: &AppData, ui: &mut Ui<'_, AppData>, surface: crate::state::RenameSurface) -> Option<usize> {
-    #[derive(Default)]
-    struct Seen(Option<u32>);
-    let renaming = app.cur.peph.inline_rename.as_ref().and_then(|r| match r.target {
-        crate::state::RenameTarget::Scene(id) if r.surface == surface => Some(id),
-        _ => None,
-    });
-    let seen = ui.widget_state::<Seen>(daw_ui_core::WidgetId::ROOT.child((b"scene_rename_reveal", surface)));
-    if seen.0 == renaming {
-        return None;
-    }
-    seen.0 = renaming;
-    app.cur.song_doc.song().scene_index(renaming?)
-}

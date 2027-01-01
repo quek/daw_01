@@ -351,41 +351,13 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         crate::view::automation_value_input::draw_drag_readout(app, ui, &lane.target, drag.value, drag.cursor, area);
     }
 
-    // gui_01 #028 (M14 Phase 63n-3): automation clip 上の右クリック →
-    // 名前を変更 / 独立化 / 削除 / 色... / レーン色に戻す。点の上なら点のメニューだけを開く。
-    if resp.automation_point_menu.is_none() {
-        for (key, rect) in &resp.automation_clip_rects {
-            let key = *key;
-            // color_picker の anchor 用 (通常 clip の「色...」と同じ)。
-            let menu_rect = *rect;
-            ui.context_menu_for(
-                *rect,
-                &["名前を変更", "独立化", "削除", "色...", "レーン色に戻す"],
-                move |idx, ui| {
-                    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        match idx {
-                            0 => app.handle_event(AppEvent::BeginRename {
-                                target: RenameTarget::AutomationClip(key),
-                                surface: RenameSurface::Header,
-                            }),
-                            1 => app.handle_event(AppEvent::MakeAutomationClipUnique(key)),
-                            2 => app.handle_event(AppEvent::DeleteAutomationClips { keys: vec![key] }),
-                            // 個別 clip 色の上書き (通常 clip の「色...」と同じ picker)。
-                            3 => app.open_color_picker(ColorPickerTarget::AutomationClip(key), menu_rect),
-                            // 上書きを外してレーン識別色へ (レーンには header メニューが
-                            // 無いので、通常 clip の「トラックに揃える」に当たる口をここに置く)。
-                            4 => app.handle_event(AppEvent::SetAutomationClipColor { target: key, color: None }),
-                            _ => {}
-                        }
-                    }));
-                },
-            );
-        }
-    }
-
+    // オートメーションクリップの右クリックメニューと改名の入力欄。点の上なら点のメニューだけを開く。
     for (key, rect) in &resp.automation_clip_rects {
-        let target = RenameTarget::AutomationClip(*key);
-        crate::view::rename_input::draw(app, ui, target, RenameSurface::Header, clip_name_input_rect(*rect));
+        let target = ClipMenuTarget::ArrangedLane(*key);
+        if resp.automation_point_menu.is_none() {
+            clip_menu::menu(ui, target, RenameSurface::Header, *rect);
+        }
+        clip_menu::draw_rename_input(app, ui, target, RenameSurface::Header, clip_name_input_rect(*rect));
     }
 
     // automation lane header の右クリックメニュー。widget は rect を返すだけ (track_header_rects と同 idiom)。

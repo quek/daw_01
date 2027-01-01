@@ -334,8 +334,8 @@ fn draw_project_xfer_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
 /// (clip は選択の代表 = [`renaming_clip`]、track は cursor_track_index)。track header の
 /// double-click が効かない場面でも F2 で確実に rename を開始できる。
 ///
-/// 入力欄は見えている面にだけ出す: カーソルが Mixer の上ならトラック名は Mixer の strip に (strip が横スクロールの外
-/// なら Mixer が見える位置へ送る — `mixer_strips::reveal_renaming_strip`)。アレンジを畳んでいる間は、アレンジにしか
+/// 入力欄は見えている面にだけ出す: カーソルが Mixer の上ならトラック名は Mixer の strip に。対象がスクロールの外なら、
+/// 面が見える所まで送る (`launcher::reveal::rename_to_reveal`)。アレンジを畳んでいる間は、アレンジにしか
 /// 出ないクリップ名を改名せず、トラック名は Mixer に出す (Mixer も閉じていれば何もしない — 見えない改名は Esc まで
 /// Delete / コピー / 貼り付けを止める)。
 fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, edit_surface: Option<EditSurface>, mixer_active: bool) {

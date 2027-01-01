@@ -220,7 +220,7 @@ bump も無し。
   「レーン色に戻す」 (= `SetAutomationClipColor { color: None }`、伝播) も置く。
 - **UI 入口**: lane header 右クリック「色...」 (`ColorPickerTarget::AutomationLane`、widget は
   `automation_lane_header_rects` を返すだけ)、アレンジの automation clip 右クリック
-  「色...」/「レーン色に戻す」、ランチャーのレーン行セル右クリック「色...」
+  とランチャーのレーン行セル右クリックの「色...」/「レーン色に戻す」
   (`ColorPickerTarget::AutomationClip`)。picker の初期値は各実効色。
 - `AutomationLane::clip_by_id` は `Track::clip_by_id` と同じ **`all_clips` 契約** (session の
   セルも引く)。arrangement だけを見ていたため、セルの「色...」が対象を見つけられず picker が

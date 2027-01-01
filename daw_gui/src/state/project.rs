@@ -825,6 +825,17 @@ pub struct InlineRename {
 }
 
 impl RenameTarget {
+    /// クリップを、ランチャーのセルとして指す住所 (実際にセルかは引いて確かめる)。クリップでなければ `None`。
+    #[must_use]
+    pub(crate) fn cell(self) -> Option<crate::event_launcher::LauncherCellKey> {
+        use crate::event_launcher::LauncherCellKey;
+        match self {
+            Self::Clip(k) => Some(LauncherCellKey::Track(k)),
+            Self::AutomationClip(k) => Some(LauncherCellKey::Lane(k)),
+            _ => None,
+        }
+    }
+
     /// 確定した編集の履歴ラベル (r.md #29、`AppEvent::CommitRename`)。
     #[must_use]
     pub fn undo_label(self) -> &'static str {

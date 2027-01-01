@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use common::model::{
     AudioContent, AudioEvent, AutomationClip, AutomationClipKey, AutomationContent, AutomationLane, AutomationTarget, Clip,
-    ClipContent, ClipKey, LaunchSettings, LauncherLayout, MASTER_TRACK_ID, SessionAutomationClip, TrackBuiltinParam,
+    ClipContent, ClipKey, FollowMode, LaneRef, LaunchSettings, LauncherLayout, MASTER_TRACK_ID, SessionAutomationClip, TrackBuiltinParam,
 };
 use tokio::sync::mpsc;
 
@@ -12,6 +12,7 @@ use daw_gui::app::{AppData, AppEvent, EditSurface};
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
 use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use daw_gui::state::{RenameSurface, RenameTarget};
+use daw_gui::widgets::arrangement::ArrangementRowKey;
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, PhysicalSize};
@@ -22,6 +23,7 @@ const ARRANGED: [&str; 12] = [
     "エディタで開く", "名前を変更", "色...", "独立化", "Reverse", "Auto-Fade", "Auto-Crossfade", "Bounce In Place",
     "Bounce (with FX)", "コードを抽出…", "鳴る音で確定", "削除",
 ];
+const LANE: [&str; 6] = ["エディタで開く", "名前を変更", "色...", "レーン色に戻す", "独立化", "削除"];
 const CELL: [&str; 9] = [
     "エディタで開く", "名前を変更", "色...", "独立化", "Reverse", "Auto-Fade", "Bounce In Place", "Bounce (with FX)", "削除",
 ];
@@ -194,6 +196,46 @@ fn 共通の項目は両方に出てアレンジ専用の項目はセルに出�
     assert_eq!(names(rig.open("cell-a")), CELL);
     let mut rig = Rig::new();
     assert_eq!(names(rig.open("arr-a")), ARRANGED);
+    for clip in ["auto-arr", "auto-cell"] {
+        let mut rig = Rig::new();
+        rig.add_lane();
+        assert_eq!(names(rig.open(clip)), LANE, "オートメーションはどちらの面でも同じ");
+    }
+}
+
+/// アレンジのオートメーションクリップの項目が効く。削除は、選択に入っていれば選択全部、外ならそれだけ。
+#[test]
+fn アレンジのオートメーションクリップのメニューが効く() {
+    let mut rig = Rig::new();
+    let [first, _] = rig.add_lane();
+    let second = AutomationClipKey { clip: 3, ..first };
+    rig.app.edit_song(|song| {
+        let content_id = song.alloc_content(ClipContent::Automation(AutomationContent::default()), "auto-two".into());
+        let lane = &mut song.tracks[0].automation_lanes[0];
+        lane.clips[0].color = Some([1.0, 0.0, 0.0]);
+        lane.clips.push(AutomationClip { id: 3, start_beat: 8.0, length_beats: 4.0, content_id, ..AutomationClip::default() });
+        lane.next_clip_id = 4;
+    });
+    let lane_clips = |rig: &Rig| rig.app.cur.song_doc.song().tracks[0].automation_lanes[0].clips.clone();
+
+    rig.choose("auto-arr", "レーン色に戻す");
+    assert_eq!(lane_clips(&rig)[0].color, None);
+    rig.choose("auto-two", "エディタで開く");
+    assert_eq!(rig.app.automation_editor_target(), Some(second));
+    assert_eq!(rig.app.cur.selection.selected_automation_clips, [second], "開いたクリップを選ぶ");
+
+    rig.choose("auto-arr", "削除");
+    assert_eq!(lane_clips(&rig).iter().map(|c| c.id).collect::<Vec<_>>(), [3], "選択の外ならそれだけ");
+    rig.app.handle_event(AppEvent::Undo);
+    assert_eq!(lane_clips(&rig).len(), 2);
+    rig.app.handle_event(AppEvent::SelectAutomationClips(vec![first, second]));
+    rig.choose("auto-arr", "削除");
+    assert!(lane_clips(&rig).is_empty(), "選択に入っていれば全部");
+    rig.app.handle_event(AppEvent::Undo);
+    let lanes = vec![LaneRef::Automation(first.lane_key())];
+    rig.app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 12.0, lanes });
+    rig.choose("auto-arr", "削除");
+    assert!(lane_clips(&rig).is_empty(), "範囲を引いて選んだものも全部");
 }
 
 /// 空セルの「Text クリップ」は、帯でも Mixer の格子でも押した位置にセルを作り、選んで、押した面を焦点の面にする。
@@ -418,4 +460,78 @@ fn 改名中のオートメーションクリップを消すと改名も終わ�
     assert!(rig.app.cur.inline_rename_active());
     rig.app.handle_event(AppEvent::DeleteAutomationClips { keys: vec![key] });
     assert!(!rig.app.cur.inline_rename_active());
+}
+
+/// 画面の外のものに F2 を押すと、見える所まで動いて入力欄が出る。見えていれば画面は動かない。
+#[test]
+fn 画面の外のものを改名すると見える所まで動く() {
+    let setup = || {
+        let mut rig = Rig::new();
+        let [arranged, cell] = rig.add_lane();
+        (rig, arranged, cell)
+    };
+    let typed = |rig: &mut Rig, name: &str| {
+        rig.press_key(PhysicalKey::F(2));
+        rig.idle();
+        assert!(rig.app.cur.peph.inline_rename.is_some(), "{name}: 改名が始まる");
+        rig.type_name(name);
+        assert!(rig.idle().iter_glyphs().any(|g| g.text.contains(name)), "{name} が打てて、見えている");
+    };
+
+    // 横: アレンジのクリップを左の外へ。再生中でも、追従に戻されない。
+    for lane in [false, true] {
+        let (mut rig, arranged, _) = setup();
+        if lane {
+            rig.app.handle_event(AppEvent::SelectAutomationClips(vec![arranged]));
+        } else {
+            let target = ClipKey { track_id: rig.track, clip_id: 100 };
+            rig.app.handle_event(AppEvent::SelectClip { target, additive: false });
+        }
+        rig.app.cur.view.look.arrange_scroll_beat = 200.0;
+        rig.app.cur.transport.is_playing = true;
+        rig.app.cur.view.look.arrange_follow = FollowMode::Scroll;
+        typed(&mut rig, "Side");
+        assert_eq!(rig.app.cur.view.look.arrange_follow, FollowMode::Off);
+    }
+    // 縦: レーンの行を上の外へ。
+    let (mut rig, arranged, _) = setup();
+    rig.app.handle_event(AppEvent::SelectAutomationClips(vec![arranged]));
+    rig.app.cur.view.look.arrange_track_top = 2000.0;
+    typed(&mut rig, "Down");
+    // 帯のセルを横と縦の外へ。
+    let (mut rig, _, cell) = setup();
+    rig.app.cur.selection.selected_launcher_cells = vec![LauncherCellKey::Lane(cell)];
+    rig.app.cur.view.look.launcher_scroll_scene = 20.0;
+    rig.app.cur.view.look.arrange_track_top = 2000.0;
+    typed(&mut rig, "Cell");
+    // 格子のセルを縦の外へ。
+    let (mut rig, _, cell) = setup();
+    rig.app.edit_song(|song| {
+        song.ensure_scene_at(30);
+    });
+    rig.app.cur.view.look.panels.mixer_open = true;
+    rig.app.cur.view.look.mixer_launcher_open = true;
+    rig.app.cur.launcher.focus_pane = LauncherPane::Mixer;
+    rig.app.cur.selection.selected_launcher_cells = vec![LauncherCellKey::Lane(cell)];
+    rig.app.cur.view.look.mixer_launcher_scroll = 20;
+    typed(&mut rig, "Grid");
+
+    // トラックの名前は行の上端に出るので、高い行の下側だけが見えていても送る。
+    let (mut rig, ..) = setup();
+    rig.app.cur.view.look.track_row_overrides.insert(rig.track, 300);
+    rig.idle();
+    let row = ArrangementRowKey::Track(rig.track);
+    let top = rig.app.cur.peph.last_arrange_rows.iter().find(|r| r.key == row).unwrap().content_top;
+    rig.app.cur.view.look.arrange_track_top = top + 200.0;
+    rig.app.handle_event(AppEvent::BeginRename { target: RenameTarget::Track(rig.track), surface: RenameSurface::Header });
+    rig.idle();
+    rig.idle();
+    assert_eq!(rig.app.cur.view.look.arrange_track_top, top);
+
+    // 頭だけ外に出た長いクリップは、見えている所に入力欄が出るので動かさない。
+    let (mut rig, arranged, _) = setup();
+    rig.app.handle_event(AppEvent::SelectAutomationClips(vec![arranged]));
+    rig.app.cur.view.look.arrange_scroll_beat = 2.0;
+    typed(&mut rig, "Stay");
+    assert_eq!(rig.app.cur.view.look.arrange_scroll_beat, 2.0);
 }

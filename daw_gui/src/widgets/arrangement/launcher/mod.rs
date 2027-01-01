@@ -58,7 +58,7 @@ pub(super) mod layout;
 pub(crate) mod parts;
 pub(super) mod press;
 pub(super) mod release;
-pub(super) mod reveal;
+pub(crate) mod reveal;
 pub(super) mod ring;
 pub(super) mod scene_drag;
 /// シーンの見出し (Mixer の格子も使う)。

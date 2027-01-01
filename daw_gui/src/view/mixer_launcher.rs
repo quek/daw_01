@@ -29,14 +29,15 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::{AppData, AppEvent};
 use crate::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use crate::handler::launcher::LauncherRowLive;
-use crate::state::LauncherFocus;
+use crate::state::{LauncherFocus, RenameTarget};
 use crate::view::mixer_columns::{MixerColumn, MixerColumns, STRIP_GAP, STRIP_WIDTH};
 use crate::view::{mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
 use crate::widgets::arrangement::launcher::build::{CellShares, group_columns, lane_cell_view, track_cell_view};
 use crate::widgets::arrangement::launcher::cell_face::{CellBody, CellDraw, CellFace, INLINE_NAME_FONT as FONT, draw_filled_cell, draw_take_cell, queued_for_cell};
 use crate::widgets::arrangement::launcher::parts::{self, CellTouch};
-use crate::widgets::arrangement::launcher::scene_head::{rename_to_reveal, scene_views};
+use crate::widgets::arrangement::launcher::reveal::rename_to_reveal;
+use crate::widgets::arrangement::launcher::scene_head::scene_views;
 use crate::widgets::arrangement::launcher::{GroupColumns, LauncherCellView, LauncherSceneView, MAX_SCROLL_SCENES, QueuedView};
 use crate::widgets::select_modifier::SelectModifier;
 
@@ -916,7 +917,8 @@ pub(crate) fn reveal_x(ui: &mut Ui<'_, AppData>, (scroll_id, viewport_w): (&str,
 /// 矢印で焦点を動かした直後のフレームだけ (`LauncherUiState::focus_reveal_pending`)、焦点のセルが見えるまで格子の行・
 /// ストリップの横・マスターのレーンの固定域の横をスクロールし、追ったら印を下ろす (帯で動かしたときも — 焦点は両面で
 /// 1 つ。帯の `launcher::reveal::follow_focus` と同じ規則)。`strips` / `master` = (横スクロールの id, 窓の幅)。
-/// ストリップを描く前に呼ぶ。Mixer で改名を始めたシーンの見出しも見せる。
+/// ストリップを描く前に呼ぶ。Mixer で改名を始めたシーンの見出し・
+/// セル・トラックのストリップも見せる (畳んだグループの配下は列が無いので送らない)。
 pub fn follow_focus(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
@@ -925,8 +927,28 @@ pub fn follow_focus(
     strips: (&str, f32),
     master: (&str, f32),
 ) {
-    if let Some(i) = rename_to_reveal(app, ui, LauncherPane::Mixer.surface()) {
-        reveal_rows(app, ui, view, i, i + 1);
+    let reveal_column = |ui: &mut Ui<'_, AppData>, row: LauncherRow| {
+        let find = |cols: &[MixerColumn]| cols.iter().find(|c| c.row == row).map(|c| (c.x, c.x + c.w));
+        if let Some(span) = find(&columns.scrolled) {
+            reveal_x(ui, strips, span);
+        } else if let Some(span) = find(&columns.master) {
+            reveal_x(ui, master, span);
+        }
+    };
+    match rename_to_reveal(app, ui, LauncherPane::Mixer.surface()) {
+        Some(RenameTarget::Scene(id)) => {
+            if let Some(i) = app.cur.song_doc.song().scene_index(id) {
+                reveal_rows(app, ui, view, i, i + 1);
+            }
+        }
+        Some(RenameTarget::Track(id)) => reveal_column(ui, LauncherRow::Track(id)),
+        Some(target) => {
+            if let Some(at) = target.cell().and_then(|cell| app.launcher_slot_of(cell)) {
+                reveal_rows(app, ui, view, at.scene_index, at.scene_index + 1);
+                reveal_column(ui, at.row);
+            }
+        }
+        None => {}
     }
     if !app.cur.launcher.focus_reveal_pending[LauncherPane::Mixer as usize] {
         return;
@@ -938,10 +960,5 @@ pub fn follow_focus(
         return;
     };
     reveal_rows(app, ui, view, focus.scene_index, focus.scene_index + 1);
-    let find = |cols: &[MixerColumn]| cols.iter().find(|c| c.row == focus.row).map(|c| (c.x, c.x + c.w));
-    if let Some(span) = find(&columns.scrolled) {
-        reveal_x(ui, strips, span);
-    } else if let Some(span) = find(&columns.master) {
-        reveal_x(ui, master, span);
-    }
+    reveal_column(ui, focus.row);
 }

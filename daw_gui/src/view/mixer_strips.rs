@@ -10,7 +10,7 @@
 use common::model::{AutomationTarget, SendMode, TrackBuiltinParam};
 use daw_ui_core::{
     DragInfo, DragKind, Edit, KnobStyle, LevelMeterStyle, MeterBallistic, SCROLLBAR_W,
-    ScrubableNumberStyle, ToggleButtonStyle, Ui, WidgetId,
+    ScrubableNumberStyle, ToggleButtonStyle, Ui,
 };
 
 use common::automation::{norm_to_plain, plain_to_norm};
@@ -298,7 +298,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
         RenameTarget::Track(id) if r.surface == RenameSurface::Mixer => Some(id),
         _ => None,
     });
-    reveal_renaming_strip(ui, renaming, &cols, scroll_w);
     let (new_x, _) = ui.scroll_area(STRIPS_SCROLL_ID, scroll_rect, (content_w, area.h), |ui, offset| {
         scroll_off.set(offset.0);
         for (i, entry) in strips.iter().enumerate() {
@@ -414,29 +413,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
 const STRIPS_SCROLL_ID: &str = "mixer_strips";
 /// マスターのレーンの固定域の横スクロール (収まらないときだけ動く) の id。
 const MASTER_LANES_SCROLL_ID: &str = "mixer_master_lanes";
-
-/// Mixer で改名を始めたとき、その strip が横スクロールの外なら見える位置へ送る (F2 / メニューの Rename は
-/// 見えていない strip でも始まる。送らないと入力欄がどこにも出ないまま改名だけが始まる)。送るのは始めた 1 回
-/// だけ — 改名中に自分でスクロールして外へ出したら引き戻さない (入力欄は戻したときに再び出る)。
-/// ストリップを描く前 (= `scroll_area` の前) に呼ぶ。畳んだ group の配下 (列が無い) は送らない。
-fn reveal_renaming_strip(
-    ui: &mut Ui<'_, AppData>,
-    renaming: Option<u32>,
-    cols: &MixerColumns,
-    viewport_w: f32,
-) {
-    #[derive(Default)]
-    struct Revealed(Option<u32>);
-    let seen = ui.widget_state::<Revealed>(WidgetId::ROOT.child(b"mixer_rename_reveal"));
-    if seen.0 == renaming {
-        return;
-    }
-    seen.0 = renaming;
-    let Some(col) = renaming.and_then(|id| cols.track_column(id)) else {
-        return;
-    };
-    crate::view::mixer_launcher::reveal_x(ui, (STRIPS_SCROLL_ID, viewport_w), (col.x, col.x + col.w));
-}
 
 /// トラックが入る所の縦線 (並べ替えと、別のタブやファイルの持ち込み)。
 pub(super) fn insert_line(app: &AppData, rect: Rect, clip: Rect) -> RectCommand {

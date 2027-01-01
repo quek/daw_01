@@ -723,10 +723,8 @@ pub struct ArrangementResponse {
     /// このフレームに右クリックした位置と、そこに一番近い点 (当たり判定は左クリックと同じ)。caller がメニューを開く。
     pub automation_point_menu: Option<((f32, f32), AutomationPointKey)>,
     /// M14 Phase 63n-3 (#028): 全 visible automation clip の rect (lane body 内、 縦 padding 適用済)。
-    /// caller は `for (key, rect) in &resp.automation_clip_rects { ui.context_menu_for(*rect,
-    /// &["Make Unique", "Delete", ...], ...) }` で右クリック context menu を毎 frame 呼ぶ idiom
-    /// (`clip_rects` と同 pattern)。 collapsed group / hidden lane / 完全
-    /// off-screen の clip は除外。
+    /// caller が右クリックメニューと改名の入力欄を重ねる (`view::clip_menu`、`clip_rects` と同じ)。
+    /// collapsed group / hidden lane / 完全 off-screen の clip は除外。
     pub automation_clip_rects: Vec<(AutomationClipKey, Rect)>,
     /// daw_01 #086: 全 visible automation lane の行 rect (= [`LaneBody::rect`]、
     /// lanes pane 内の縦 `[lane_y, lane_y + height_px)`)。 `automation_clip_rects` と同 semantics
