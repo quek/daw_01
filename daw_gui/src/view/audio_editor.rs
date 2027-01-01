@@ -281,9 +281,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // `target` は冒頭 (clip 解決時) に bind 済み。 `app` は &AppData で
     // 不変なので `audio_editor_clip` は変化せず、 再 resolve は不要。
     let clip_id = clip.id;
-    let min_view_len = app.clip_editor_min_view_len(wf_area.w);
-    let wheel_zoom = |sy: f32, frac: f64| {
-        clip_ruler::wheel_zoom(view_start_beat, view_len_beats, total_beats, sy, frac, min_view_len)
+    let zoom_view = clip_ruler::ZoomView {
+        start: view_start_beat,
+        len: view_len_beats,
+        origin: min_view_start,
+        total: total_beats,
+        min_len: app.clip_editor_min_view_len(wf_area.w),
     };
 
     // ----- Wheel scroll / zoom (Bitwig 流) -------------------------------
@@ -305,7 +308,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                 if m.ctrl {
                     // Ctrl+wheel: 水平 zoom。 マウス位置の beat を anchor として保持。
                     let anchor_frac = ((px - wf_area.x) / wf_area.w).clamp(0.0, 1.0) as f64;
-                    let (new_start, new_len) = wheel_zoom(sy, anchor_frac);
+                    let (new_start, new_len) = zoom_view.wheel(sy, anchor_frac);
                     if (new_len - view_len_beats).abs() > 1e-6 {
                         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                             app.handle_event(AppEvent::SetAudioEditorZoom {
@@ -1013,6 +1016,13 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
 
     draw_source_info(app, ui, audio, anchor_idx, Rect { x: area.x + pad, y: area.y + area.h - 18.0, w: area.w - pad * 2.0, h: 12.0 });
+
+    let press = Rect { y: ruler_rect.y, h: wf_area.y + wf_area.h - ruler_rect.y, ..wf_area };
+    if let Some((view_start_beat, view_len_beats)) = zoom_view.drag(ui, "audio_editor", press, wf_area) {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            app.handle_event(AppEvent::SetAudioEditorZoom { view_start_beat, view_len_beats });
+        }));
+    }
 }
 
 /// 選択中 (無ければ先頭) の event の音源の情報を下端に出す。

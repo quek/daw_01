@@ -859,8 +859,7 @@ pub enum AppEvent {
     FitPianoRollToClip,
     FitArrangeToContent,
     /// `Z` キー: 選択素材への段階ズーム。 1 回目で横ズーム、 2 回目で縦ズーム
-    /// (automation clip ならレーンを viewport 高いっぱいに拡大、 通常 clip なら
-    /// その track 群を viewport に収める)、 3 回目以降は no-op。 選択 / view 変化で
+    /// (選んだ行 = トラック、クリップか範囲でレーンだけを選んでいればそのレーンを、高さいっぱいに)、 3 回目以降は no-op。 選択 / view 変化で
     /// 段階を仕切り直す。 `automation` は対象面 (通常 clip / automation clip) を root
     /// の `edit_surface` arbiter が解決した結果 (= Del/Cut と同じ last-selection-wins、
     /// 「MIDI clip を選んでも残存 automation 選択へズームしてしまう」 を防ぐ)。

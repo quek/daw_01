@@ -97,6 +97,7 @@ mod cancel;
 mod clip_drag;
 mod xfer;
 mod xfer_ghost;
+mod zoom_area;
 mod cursor;
 // r.md #131: 無効トラックの行 (レーン帯 / ランチャーのセル) を沈める overlay。
 mod disabled_rows;

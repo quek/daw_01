@@ -11,15 +11,42 @@ use daw_ui_renderer::Rect;
 use crate::app::{AppData, AppEvent};
 use crate::widgets::arrangement::ArrangementStyle;
 use crate::widgets::time_grid::{BarBeatGridStyle, GridLines, TimeGridExt, TimeRulerStyle};
+use crate::widgets::zoom_drag::{ZoomDrag, zoom_drag};
 
-/// クリップ編集面の Ctrl+wheel ズーム。窓の中で `frac` (0..1、ポインタの位置) にある拍を保ったまま、窓の長さを
-/// `exp(sy·0.005)` 分の 1 にする (`total` 拍のクリップの中に収める)。戻り値は新しい `(start, len)`。
-/// `min_len` は寄れる限界の表示幅 (拍、[`AppData::clip_editor_min_view_len`])。
-pub(crate) fn wheel_zoom(start: f64, len: f64, total: f64, sy: f32, frac: f64, min_len: f64) -> (f64, f64) {
-    let factor = f64::from((sy * 0.005).exp());
-    let new_len = (len / factor).clamp(min_len.min(total), total);
-    let anchor = start + frac * len;
-    ((anchor - frac * new_len).clamp(0.0, (total - new_len).max(0.0)), new_len)
+/// クリップ編集面の、横の表示範囲 (拍) と、それが動ける範囲。
+#[derive(Clone, Copy)]
+pub(crate) struct ZoomView {
+    /// いま映している範囲の左端と長さ。
+    pub start: f64,
+    pub len: f64,
+    /// 映せる範囲 (クリップの窓) の左端と長さ。
+    pub origin: f64,
+    pub total: f64,
+    /// 寄れる限界の表示幅 ([`AppData::clip_editor_min_view_len`])。
+    pub min_len: f64,
+}
+
+impl ZoomView {
+    /// 長さを `len` にし、窓の中で `frac` (0..1) にある所に拍 `anchor` が来るように置く。戻り値は新しい `(start, len)`。
+    fn place(self, len: f64, anchor: f64, frac: f64) -> (f64, f64) {
+        let len = len.clamp(self.min_len.min(self.total), self.total);
+        let end = self.origin + (self.total - len).max(0.0);
+        ((anchor - frac * len).clamp(self.origin, end), len)
+    }
+
+    /// Ctrl+wheel: `frac` (ポインタの位置) にある拍を保ったまま、長さを `exp(sy·0.005)` 分の 1 にする。
+    pub(crate) fn wheel(self, sy: f32, frac: f64) -> (f64, f64) {
+        self.place(self.len / f64::from((sy * 0.005).exp()), self.start + frac * self.len, frac)
+    }
+
+    /// ホイールボタンのドラッグ (`widgets::zoom_drag`): `press` の中で引いた範囲を `plot` (表示範囲の描画幅) いっぱいに映す。
+    /// 離したフレームだけ新しい `(start, len)` を返す。
+    pub(crate) fn drag(self, ui: &mut Ui<'_, AppData>, id: &'static str, press: Rect, plot: Rect) -> Option<(f64, f64)> {
+        let ZoomDrag::Done(area) = zoom_drag::<()>(ui, id, press, plot, |_| None) else { return None };
+        let (x0, x1) = area.x?;
+        let beat = |px: f32| self.start + f64::from((px - plot.x) / plot.w.max(1.0)) * self.len;
+        Some(self.place(beat(x1) - beat(x0), (beat(x0) + beat(x1)) * 0.5, 0.5))
+    }
 }
 
 /// ruler が映す範囲。`start_song` は左端の song 拍。

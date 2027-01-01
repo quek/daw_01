@@ -635,21 +635,21 @@ pub struct ProjectEphemeral {
     /// ので **view しか知らない**が、`Shift+E` のグリッド単位 (Adaptive はズームで変わる) は
     /// handler が求めるので、ここへ写す (`pianoroll_viewport` と同じ理由)。
     pub audio_editor_zoom_x: f32,
-    /// `Z` キーの段階ズーム履歴。 1 回目 push で横ズーム前の view、
-    /// 2 回目 push で縦ズーム前の view を積む。 `X` が pop して 1 段ずつ戻し、
+    /// ズームの履歴 (変える前の view)。 `Z` は横と縦で 1 つずつ、 ホイールボタンのドラッグは
+    /// 両方の向きをまとめて 1 つ積む。 `X` が pop して 1 段ずつ戻し、
     /// 空になったら全体フィットに落ちる。 load / new / recovery で clear。
     pub(crate) arrange_zoom_history: Vec<ArrangeViewSnapshot>,
     /// `Z` 段階ズームの現在アンカー (直近 Z が適用した選択 + view + 段数)。
     /// 次の Z で選択 or view が食い違えば段階 0 (横) から仕切り直す。 session-only。
     pub(crate) arrange_zoom_anchor: Option<ArrangeZoomAnchor>,
-    /// `Z` の縦ズームがレーンを viewport 高いっぱいへ広げた**その 1 行**。
+    /// 縦ズーム (`Z` / 範囲へのズーム) がレーンを viewport 高に合わせて広げた**その行**。
     ///
     /// 拡大は `ui_prefs.automation_lane_row_overrides` に書くが、あの map には
     /// **fit (`X`) が縮めた行高**も同居する。 どちらが書いたかを持たずに map ごと
     /// 捨てると、fit で縮めたレーンが次の `Z` で model 高さへ跳ね上がる
     /// (実機報告「1 回目の Z でオートメーションレーンが高くなる」)。 誰が書いたかは
     /// ここが持つ。 session-only。
-    pub(crate) zoom_lane_fill: Option<common::model::AutomationLaneKey>,
+    pub(crate) zoom_lane_fill: Vec<common::model::AutomationLaneKey>,
     /// inspector の param セクション (title 下〜chain 上) の実描画高さ
     /// (px)。 immediate-mode なので「前フレームに測った高さ」を `scroll_area` の
     /// content_size として使う (= lag-by-one)。 描画末尾で実測値に更新。
@@ -1133,7 +1133,7 @@ impl ProjectState {
                 audio_editor_zoom_x: 0.0,
                 arrange_zoom_history: Vec::new(),
                 arrange_zoom_anchor: None,
-                zoom_lane_fill: None,
+                zoom_lane_fill: Vec::new(),
                 inspector_body_h: 800.0,
                 inspector_scroll_floor: None,
                 rack_panel_heights: std::collections::HashMap::new(),

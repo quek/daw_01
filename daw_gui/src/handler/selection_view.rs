@@ -1306,15 +1306,14 @@ impl AppData {
             self.cur.view.look.automation_lane_row_overrides.insert(k, lane_px);
         }
         // ここから先の override は fit が所有する (Z が捨ててよいものは無い)。
-        self.cur.peph.zoom_lane_fill = None;
+        self.cur.peph.zoom_lane_fill.clear();
     }
 
     /// `Z` キーの段階ズーム。 選択素材 (通常 clip + automation
     /// clip) を arrangement に framing する。
     /// - 1 回目: bounding beat span を幅いっぱいに **横ズーム**。
-    /// - 2 回目: **縦ズーム**。 automation clip を選んでいればその primary レーンを
-    ///   viewport の高さいっぱいに拡大 + 上端へ scroll (`automation_lane_row_overrides`
-    ///   の session override)。 そうでなければ選択 clip の track 群を viewport に収める。
+    /// - 2 回目: **縦ズーム**。 選んだ行 (トラック / オートメーションのレーン) を viewport の高さ
+    ///   いっぱいに収める ([`Self::zoom_arrange_vertical`])。
     /// - 3 回目以降: 何もしない (横+縦ズーム済み)。
     ///
     /// **仕切り直し**: 直近 Z 以降に選択が変わった or ユーザーが手動で
@@ -1365,121 +1364,6 @@ impl AppData {
         // new_stage == None: 適用不能 (選択無し等)。 アンカーは None のまま (= 次も仕切り直し)。
     }
 
-    /// `Z` 1 段目: 対象面 (`automation`) の選択素材の bounding beat span を幅いっぱいに
-    /// 横ズーム。 適用したら `true`、 選択無し / canvas 過小なら `false` (view 不変)。
-    pub(crate) fn zoom_arrange_horizontal(&mut self, automation: bool) -> bool {
-        let Some((min_start, max_end)) = self.arrange_selection_beat_span(automation) else {
-            return false;
-        };
-        let (lanes_w, _) = self.cur.peph.last_arrange_lanes_size;
-        if lanes_w < 16.0 {
-            return false;
-        }
-        // **1 段目は横だけ。 行高には他人の分まで触らない。**
-        //
-        // 以前はここで `automation_lane_row_overrides` を map ごと捨てていた
-        // (前セッションの lane 拡大を持ち越さないため)。 だがあの map には `Z` の
-        // 縦ズームが広げた行だけでなく **fit (`X`) が縮めた行高**も同居するので、
-        // 捨てると「1 回目の Z でオートメーションレーンだけ急に高くなる」
-        // (= model の `height_px` へ戻る) になる (実機で報告)。 捨ててよいのは
-        // **自分が広げた 1 行だけ**で、誰が書いたかは `ui_ephemeral.zoom_lane_fill`
-        // が持つ。 fit は自分で clear + 張り直し、 `X` は履歴の snapshot
-        // (`lane_row_overrides` 込み) を丸ごと復元するので、そちらの後始末は不要。
-        if let Some(key) = self.cur.peph.zoom_lane_fill.take() {
-            self.cur.view.look.automation_lane_row_overrides.remove(&key);
-        }
-        let snap = self.capture_arrange_view();
-        self.cur.peph.arrange_zoom_history.push(snap);
-        let span = max_end - min_start;
-        // clip が canvas 幅の ~92% を占めるよう左右に proportional padding
-        // (短い clip でも極端に拡大しすぎないよう最小 0.5 beat)。
-        let pad = (span * 0.04).max(0.5);
-        self.cur.view.look.arrange_scroll_beat = (min_start - pad).max(0.0);
-        self.cur.view.look.arrange_zoom_x = self.clamp_arrange_zoom((f64::from(lanes_w) / (span + pad * 2.0)) as f32);
-        true
-    }
-
-    /// `Z` 2 段目: 縦ズーム。 automation clip 選択時は primary レーンを viewport
-    /// いっぱいに拡大 (lane height override) + 上端へ scroll、 それ以外は選択 track
-    /// 群を viewport に収める。 適用したら `true`、 lanes 過小 / 対象解決不能なら
-    /// `false` (view 不変)。
-    pub(crate) fn zoom_arrange_vertical(&mut self, automation: bool) -> bool {
-        use crate::widgets::arrangement::ArrangementRowKey;
-        let lanes_h = self.cur.peph.last_arrange_lanes_size.1;
-        if lanes_h < 16.0 {
-            return false;
-        }
-        // 対象面が automation clip なら、 そのレーンを viewport 高いっぱいに拡大する
-        // (= MIDI track の縦ズームの「レーン版」)。 レーンの content-Y 上端は widget が
-        // 積んだ行そのもの (`last_arrange_rows`) から引く。
-        if automation
-            && let Some(lane_key) = self
-                .cur.selection
-                .selected_automation_clips
-                .last()
-                .map(|k| k.lane_key())
-            && let Some(row) = self
-                .cur.peph
-                .last_arrange_rows
-                .iter()
-                .find(|r| r.key == ArrangementRowKey::Lane(lane_key))
-        {
-            let content_top = row.content_top;
-            let snap = self.capture_arrange_view();
-            self.cur.peph.arrange_zoom_history.push(snap);
-            // レーン高 = viewport 高 (u16 へ saturating)。 レーンより上の行高は
-            // 変わらないので content_top はそのままレーン上端の絶対 y。
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let lane_px = lanes_h.clamp(MIN_ARRANGE_ROW_H, f32::from(u16::MAX)) as u16;
-            self.cur.view.look.automation_lane_row_overrides.insert(lane_key, lane_px);
-            // 「この 1 行は Z が広げた」と記録する (次の fresh な Z が捨てる対象)。
-            self.cur.peph.zoom_lane_fill = Some(lane_key);
-            self.cur.view.look.arrange_track_top = content_top.max(0.0);
-            return true;
-        }
-        // 通常 clip 選択: 選択 track 群 (と、 その track が展開している automation lane) が
-        // viewport いっぱいになるよう track 行を uniform 行高にし、 先頭行へ scroll する。
-        //
-        // lane 行の高さは据え置き、 **残りを track 行で割る** (Ardour `Editor::fit_tracks` の
-        // `child_heights` と同じ扱い — 選択 track の子レーンぶんを viewport 高から先に引く)。
-        // 行の高さも content-Y も widget が積んだ行から引くので、 選択 track の上に展開中の
-        // レーンがあっても scroll 位置がズレない (一様行高の掛け算で再導出すると外れる)。
-        let Some((first, last)) = self.selected_row_span(automation) else {
-            return false;
-        };
-        let rows = &self.cur.peph.last_arrange_rows;
-        let span = &rows[first..=last];
-        let lane_h_in_span: f32 = span
-            .iter()
-            .filter(|r| matches!(r.key, ArrangementRowKey::Lane(_)))
-            .map(|r| r.height)
-            .sum();
-        let track_rows_in_span =
-            span.iter().filter(|r| matches!(r.key, ArrangementRowKey::Track(_))).count();
-        if track_rows_in_span == 0 {
-            return false;
-        }
-        // fit と同じく上限は設けない (viewport 高さそのものが実質の上限)。
-        #[allow(clippy::cast_precision_loss)]
-        let row_h =
-            ((lanes_h - lane_h_in_span) / track_rows_in_span as f32).max(MIN_ARRANGE_ROW_H);
-        // 新しい行高で数え直した「先頭行より上の高さ合計」 が scroll 位置
-        // (track 行は全部 row_h に、 lane 行は現在高のまま)。
-        let track_top: f32 = rows[..first]
-            .iter()
-            .map(|r| match r.key {
-                ArrangementRowKey::Track(_) => row_h,
-                ArrangementRowKey::Lane(_) => r.height,
-            })
-            .sum();
-        let snap = self.capture_arrange_view();
-        self.cur.peph.arrange_zoom_history.push(snap);
-        self.cur.view.look.track_row_overrides.clear();
-        self.cur.view.look.arrange_track_row_h = row_h;
-        self.cur.view.look.arrange_track_top = track_top;
-        true
-    }
-
     /// `Z` 段階ズームの選択シグネチャ (通常 clip 群 / primary clip / automation clip 群
     /// / 対象面)。 これが変わると別対象とみなして段階 0 (横ズーム) から仕切り直す。
     pub(crate) fn current_zoom_selection_sig(&self, automation: bool) -> ZoomSelectionSig {
@@ -1495,50 +1379,6 @@ impl AppData {
     /// ズーム / スクロール / 行高変更をしていないか)。 段階ズームの仕切り直し判定に使う。
     pub(crate) fn arrange_view_matches(&self, snap: &ArrangeViewSnapshot) -> bool {
         self.capture_arrange_view() == *snap
-    }
-
-    /// r.md #63: 対象面 (`automation`) の選択素材が乗っている track 群を、 widget が積んだ行
-    /// (`last_arrange_rows`) の index 範囲 `(first, last)` (両端含む) で返す。
-    ///
-    /// `first` は最初の選択 track の **track 行**、 `last` は最後の選択 track の行群の末尾
-    /// (= その track が展開している automation lane 行まで含む。 Ardour `Editor::fit_tracks` が
-    /// 選択 track の `child_heights` を viewport 高さから先に引くのと同じ範囲)。 選択と選択の
-    /// 間に挟まる非選択 track の行も範囲に入る (画面上そこに居るので収める対象)。
-    /// master 行に乗る automation clip (`track == MASTER_TRACK_ID`) は master 行に対応する。
-    /// 選択無し / どれも可視行に居ない / widget 未描画なら `None`。
-    pub(crate) fn selected_row_span(&self, automation: bool) -> Option<(usize, usize)> {
-        use crate::widgets::arrangement::ArrangementRowKey;
-        // 対象 track id を対象面の選択から集める (master 行は `MASTER_TRACK_ID` で表現)。
-        let mut track_ids: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        if automation {
-            track_ids.extend(self.cur.selection.selected_automation_clips.iter().map(|k| k.track));
-        } else {
-            // 範囲が掛かっている行のトラック (クリップが 1 つも無い行でも数える)。
-            if let Some(sel) = self.cur.selection.time.as_ref() {
-                track_ids.extend(sel.track_ids());
-            }
-        }
-        if track_ids.is_empty() {
-            return None;
-        }
-        let (mut first, mut last) = (None, None);
-        for (i, r) in self.cur.peph.last_arrange_rows.iter().enumerate() {
-            let owner = match r.key {
-                ArrangementRowKey::Track(id) => id,
-                ArrangementRowKey::Lane(k) => k.track,
-            };
-            if !track_ids.contains(&owner) {
-                continue;
-            }
-            // 起点は必ず track 行 (lane 行だけ選択されている track の途中から始めない)。
-            if first.is_none() && matches!(r.key, ArrangementRowKey::Track(_)) {
-                first = Some(i);
-            }
-            if first.is_some() {
-                last = Some(i);
-            }
-        }
-        first.zip(last)
     }
 
     /// 対象面 (`automation`) の選択素材の bounding beat 範囲。 通常 clip と automation
@@ -1608,7 +1448,7 @@ impl AppData {
             self.cur.view.look.track_row_overrides = v.row_overrides;
             self.cur.view.look.automation_lane_row_overrides = v.lane_row_overrides;
             // 復元した行高は snapshot の持ち物 (Z が捨ててよいものは無い)。
-            self.cur.peph.zoom_lane_fill = None;
+            self.cur.peph.zoom_lane_fill.clear();
         } else {
             self.fit_arrange_to_content();
         }

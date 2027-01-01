@@ -941,7 +941,7 @@ pub struct PendingVocalSynthBounce {
     pub sung: Option<crate::state::SungMetadata>,
 }
 
-/// `Z` キーの段階ズームが復元用に積む arrangement の view 状態スナップショット。
+/// `Z` とホイールボタンのドラッグのズームが復元用に積む arrangement の view 状態スナップショット。
 /// `X` (= `ArrangeZoomBack`) が pop して 1 段ずつ巻き戻す。 縦ズームは
 /// `track_row_overrides` / `automation_lane_row_overrides` を書き換えるので、
 /// per-track / per-lane override も一緒に捕まえる。 `PartialEq` は「ユーザーが

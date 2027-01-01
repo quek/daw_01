@@ -98,6 +98,8 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // 6d. r.md #156: オーディオ入力を録音中の区間 (レーンのクリップの上に乗る)。
     rec_region::draw(ui, app, &f);
     launcher::release::commit(app, ui, &f, launcher_sessions, &mut response);
+    // 6e. ホイールボタンのドラッグ (囲みは行の上に乗る)。
+    response.follow_paused_by_drag |= zoom_area::run(ui, &f);
     // 7. caller 向け rect 群の収集。
     rects::collect(&f, &live, &mut response);
 

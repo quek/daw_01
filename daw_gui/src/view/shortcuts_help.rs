@@ -118,8 +118,9 @@ static MOUSE_GESTURES: &[MouseGestureDef] = &[
     // ズーム・スクロール
     MouseGestureDef { category: MouseCategory::Zoom, gesture: "ホイール", description: "スクロール" },
     MouseGestureDef { category: MouseCategory::Zoom, gesture: "Shift+ホイール", description: "横スクロール" },
-    MouseGestureDef { category: MouseCategory::Zoom, gesture: "Ctrl+ホイール", description: "ピアノロールを縦ズーム" },
-    MouseGestureDef { category: MouseCategory::Zoom, gesture: "Alt+ホイール", description: "トラック行とオートメーションレーンの高さを変更" },
+    MouseGestureDef { category: MouseCategory::Zoom, gesture: "Ctrl+ホイール", description: "横ズーム" },
+    MouseGestureDef { category: MouseCategory::Zoom, gesture: "Alt+ホイール", description: "縦ズーム (トラックの行とレーン / 鍵盤の行 / 波形の高さ)" },
+    MouseGestureDef { category: MouseCategory::Zoom, gesture: "ホイールボタン+ドラッグ", description: "囲んだ範囲を画面いっぱいに表示" },
     // 映像・立ち絵プレビュー
     MouseGestureDef { category: MouseCategory::Preview, gesture: "ドラッグ (枠)", description: "移動" },
     MouseGestureDef { category: MouseCategory::Preview, gesture: "ドラッグ (四隅)", description: "拡大・縮小" },

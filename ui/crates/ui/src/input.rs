@@ -42,6 +42,12 @@ pub struct PointerFrame {
     /// 現在押下中 (右ボタン)。 右ドラッグの session を持つ widget と、「ボタンを押したまま Esc =
     /// ドラッグのキャンセル」 (daw_01 r.md #127 / #162) の判定が読む。
     pub secondary_pressed: bool,
+    /// このフレーム内で中ボタン (ホイール) が押下された ([`crate::Ui::take_middle_drag_in_rect`])。
+    pub middle_just_pressed: bool,
+    /// このフレーム内で中ボタンが離された。
+    pub middle_just_released: bool,
+    /// 現在押下中 (中ボタン)。
+    pub middle_pressed: bool,
     /// 現在の修飾キー状態 (Ctrl / Shift / Alt / Logo)。Ctrl+drag による高精度モードなどに使う。
     pub modifiers: Modifiers,
     /// このフレーム内に蓄積されたスクロール量 (物理 px)。
@@ -204,9 +210,9 @@ impl InputAccumulator {
     /// **1 フレームに 1 回だけ呼ぶ**。呼ぶたびに次のフレームぶんへ進むので、2 回呼ぶと 1 回目を読んだ処理が、2 回目の側に
     /// 載った press / release を見落とす。
     pub fn take_input<M: ?Sized + 'static>(&mut self, ui: &UiHost<M>) -> FrameInput {
-        let PointerFrame { pos, primary_pressed, secondary_pressed, modifiers, .. } = self.last;
+        let PointerFrame { pos, primary_pressed, secondary_pressed, middle_pressed, modifiers, .. } = self.last;
         let mut frame = FrameInput {
-            pointer: PointerFrame { pos, primary_pressed, secondary_pressed, modifiers, ..PointerFrame::default() },
+            pointer: PointerFrame { pos, primary_pressed, secondary_pressed, middle_pressed, modifiers, ..PointerFrame::default() },
             ..FrameInput::default()
         };
         while let Some(mut next) = self.queue.pop_front() {
@@ -292,6 +298,16 @@ impl InputAccumulator {
                     p.secondary_pressed = false;
                 }
             },
+            AppEvent::PointerInput { button: MouseButton::Middle, state } => match state {
+                ElementState::Pressed => {
+                    p.middle_just_pressed |= !p.middle_pressed;
+                    p.middle_pressed = true;
+                }
+                ElementState::Released => {
+                    p.middle_just_released |= p.middle_pressed;
+                    p.middle_pressed = false;
+                }
+            },
             AppEvent::Scroll(delta) => {
                 let (dx, dy) = match delta {
                     ScrollDelta::Lines { x, y } => (x * LINE_HEIGHT_PX, y * LINE_HEIGHT_PX),
@@ -333,6 +349,8 @@ impl InputAccumulator {
                 p.primary_pressed = false;
                 p.secondary_just_released |= p.secondary_pressed;
                 p.secondary_pressed = false;
+                p.middle_just_released |= p.middle_pressed;
+                p.middle_pressed = false;
             }
             _ => {}
         }
@@ -353,7 +371,12 @@ fn moves_pointer(now: &PointerFrame, ev: &AppEvent) -> bool {
 }
 
 fn has_button_transition(p: &PointerFrame) -> bool {
-    p.primary_just_pressed || p.primary_just_released || p.secondary_just_pressed || p.secondary_just_released
+    p.primary_just_pressed
+        || p.primary_just_released
+        || p.secondary_just_pressed
+        || p.secondary_just_released
+        || p.middle_just_pressed
+        || p.middle_just_released
 }
 
 /// 新しく押したキーか (押しっぱなしの repeat は数えない)。
@@ -480,12 +503,16 @@ mod tests {
     #[test]
     fn no_order_of_events_loses_a_press_or_leaves_a_button_down() {
         let button = |button, state| AppEvent::PointerInput { button, state };
-        let (l, r, down, up) = (MouseButton::Left, MouseButton::Right, ElementState::Pressed, ElementState::Released);
+        let (down, up) = (ElementState::Pressed, ElementState::Released);
+        let buttons = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
+        let [l, r, m] = buttons;
         let kinds = [
             button(l, down),
             button(l, up),
             button(r, down),
             button(r, up),
+            button(m, down),
+            button(m, up),
             moved(9.0, 9.0),
             AppEvent::PointerLeft,
             AppEvent::Focus(false),
@@ -496,33 +523,36 @@ mod tests {
             let events: Vec<&AppEvent> = (0..5).map(|i| &kinds[order / kinds.len().pow(i) % kinds.len()]).collect();
             let mut acc = InputAccumulator::new();
             acc.ingest(&moved(5.0, 5.0));
-            // 届いた順に 1 つずつ数えた、押した回数と、最後に押したままか ([左, 右])。
-            let (mut held, mut pressed) = ([false; 2], [0; 2]);
+            // 届いた順に 1 つずつ数えた、押した回数と、最後に押したままか ([左, 右, 中])。
+            let (mut held, mut pressed) = ([false; 3], [0; 3]);
             for ev in &events {
                 acc.ingest(ev);
                 match ev {
                     AppEvent::PointerInput { button, state } => {
-                        let i = usize::from(*button == r);
+                        let i = buttons.iter().position(|b| b == button).unwrap();
                         pressed[i] += usize::from(*state == down && !held[i]);
                         held[i] = *state == down;
                     }
-                    AppEvent::Focus(false) => held = [false; 2],
+                    AppEvent::Focus(false) => held = [false; 3],
                     _ => {}
                 }
             }
-            let mut seen = [0; 2];
+            let mut seen = [0; 3];
             loop {
                 let FrameInput { pointer: p, input_backlog, .. } = acc.take_input(&ui);
                 seen[0] += usize::from(p.primary_just_pressed);
                 seen[1] += usize::from(p.secondary_just_pressed);
-                let repressed = (p.primary_just_released && p.primary_pressed) || (p.secondary_just_released && p.secondary_pressed);
+                seen[2] += usize::from(p.middle_just_pressed);
+                let repressed = (p.primary_just_released && p.primary_pressed)
+                    || (p.secondary_just_released && p.secondary_pressed)
+                    || (p.middle_just_released && p.middle_pressed);
                 assert!(!repressed, "離した後の押下は次のフレーム: {events:?}");
                 if !input_backlog {
                     break;
                 }
             }
             assert!(acc.queue.is_empty(), "{events:?}");
-            assert_eq!((seen, [acc.last.primary_pressed, acc.last.secondary_pressed]), (pressed, held), "{events:?}");
+            assert_eq!((seen, [acc.last.primary_pressed, acc.last.secondary_pressed, acc.last.middle_pressed]), (pressed, held), "{events:?}");
         }
     }
 

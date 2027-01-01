@@ -63,6 +63,10 @@ fn clipped(real: Inputs, rect: Rect) -> Inputs {
                 // (中で始めた右ドラッグが終われなくならないように。位置が無ければ click にはならない)。
                 secondary_just_released: p.secondary_just_released,
                 secondary_pressed: p.secondary_pressed && !p.secondary_just_pressed,
+                // 中ボタンも同じ。
+                middle_just_pressed: false,
+                middle_just_released: p.middle_just_released,
+                middle_pressed: p.middle_pressed && !p.middle_just_pressed,
                 modifiers: p.modifiers,
                 scroll_delta: (0.0, 0.0),
             }

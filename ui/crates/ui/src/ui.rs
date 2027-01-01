@@ -540,8 +540,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // ここで keyboard_events から抜くので shortcut 層の "escape" (選択解除 / 窓を閉じる)
         // には届かない — キャンセルしたいのはドラッグであって、選択や窓ではない。
         // 運搬中の札 (widget を跨ぐ drag) も同時に捨てる。
-        // 右ボタンも同じ (r.md #162: ピアノロールの右ドラッグ削除)。
-        let esc_while_pressed = (pointer.primary_pressed || pointer.secondary_pressed)
+        // 右ボタン (r.md #162: ピアノロールの右ドラッグ削除) と中ボタン (範囲へのズーム) も同じ。
+        let esc_while_pressed = (pointer.primary_pressed || pointer.secondary_pressed || pointer.middle_pressed)
             && keyboard_events.iter().any(|ev| {
                 ev.physical_key == PhysicalKey::Escape
                     && matches!(ev.state, daw_ui_platform::ElementState::Pressed)
@@ -2182,6 +2182,9 @@ pub(crate) fn masked_pointer(p: PointerFrame) -> PointerFrame {
         secondary_just_pressed: false,
         secondary_just_released: false,
         secondary_pressed: false,
+        middle_just_pressed: false,
+        middle_just_released: false,
+        middle_pressed: false,
         modifiers: p.modifiers,
         scroll_delta: (0.0, 0.0),
     }

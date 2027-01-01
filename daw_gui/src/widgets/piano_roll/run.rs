@@ -1298,6 +1298,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }));
         }
 
+        zoom_area::run(app, ui, view, grid, ruler, vel_area.y + vel_area.h);
         // wheel handler — note drag / 作成中は無効。Ctrl=横ズーム, Alt=縦ズーム, Shift=横スクロール,
         // plain=ピッチスクロール (Ableton Live / Reaper 流)。歌詞の帯の上でも同じ (縦の anchor はグリッドの上端)。
         // (daw_01 #34) grid だけでなく鍵盤レーン (kbd) 上でも wheel を効かせる。kbd は grid と

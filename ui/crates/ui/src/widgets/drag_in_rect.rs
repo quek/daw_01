@@ -37,20 +37,59 @@
 //! ```
 
 use daw_ui_platform::Modifiers;
+use daw_ui_renderer::Rect;
+
+use crate::id::WidgetId;
+use crate::ui::Ui;
+
+impl<M: ?Sized + 'static> Ui<'_, M> {
+    /// [`Self::take_drag_in_rect`] の **中ボタン (ホイール)** 版。`rect` の中で押して始め、離すまで毎フレーム返す。
+    /// 他のボタンを押している間は始まらず、途中で他のボタンを押す / 押したまま Esc / 離したのを見られなかった、なら
+    /// 何も返さずに終わる。始めた後は浮かぶ窓の上を通っても続く。
+    pub fn take_middle_drag_in_rect(&mut self, id: impl std::hash::Hash, rect: Rect) -> Option<DragInfo> {
+        let wid = WidgetId::ROOT.child((b"middle_drag_in_rect", &id));
+        let raw = self.raw_pointer();
+        let other = raw.primary_pressed || raw.primary_just_pressed || raw.secondary_pressed || raw.secondary_just_pressed;
+        if other || self.middle_idle() || self.drag_cancel_requested() || self.pointer_blocked_by_modal_popup() {
+            self.widget_state::<DragInRectState>(wid).anchor = None;
+            return None;
+        }
+        let shown = self.pointer();
+        let started = shown.pos.filter(|&(x, y)| shown.middle_just_pressed && rect.contains(x, y));
+        let state: &mut DragInRectState = self.widget_state(wid);
+        if let Some(at) = started {
+            state.anchor = Some(at);
+            state.start_modifiers = raw.modifiers;
+        }
+        let anchor = state.anchor?;
+        let start_modifiers = state.start_modifiers;
+        let kind = if raw.middle_just_released {
+            state.anchor = None;
+            DragKind::Released
+        } else if started.is_some() {
+            DragKind::Started
+        } else {
+            DragKind::Continuing
+        };
+        let current = raw.pos.unwrap_or(anchor);
+        let delta = (current.0 - anchor.0, current.1 - anchor.1);
+        Some(DragInfo { anchor, current, delta, kind, start_modifiers, modifiers: raw.modifiers })
+    }
+}
 
 /// drag session の lifecycle。 1 フレームに 1 値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragKind {
-    /// 当該フレームに primary が押下されて drag が始まった (anchor が rect 内に入った frame)。
+    /// 当該フレームにボタンが押下されて drag が始まった (anchor が rect 内に入った frame)。
     Started,
     /// 既に drag 中で、 まだ release されていない。
     Continuing,
-    /// 当該フレームに primary が release されて drag が終了した。
-    /// この値は **1 度だけ** 返り、 次フレーム以降は `take_drag_in_rect` が `None` に戻る。
+    /// 当該フレームにボタンが release されて drag が終了した。
+    /// この値は **1 度だけ** 返り、 次フレーム以降は `None` に戻る。
     Released,
 }
 
-/// `Ui::take_drag_in_rect` の戻り値。 1 フレーム分の snapshot。
+/// `Ui::take_drag_in_rect` / `Ui::take_middle_drag_in_rect` の戻り値。 1 フレーム分の snapshot。
 #[derive(Debug, Clone, Copy)]
 pub struct DragInfo {
     /// drag 開始時 (= press) の pointer 座標。 frame 越しで固定。
@@ -72,7 +111,7 @@ pub struct DragInfo {
     pub modifiers: Modifiers,
 }
 
-/// `Ui::take_drag_in_rect` の内部 state (frame 越しに保持、 widget_state HashMap に格納)。
+/// 上の 2 つの内部 state (frame 越しに保持、 widget_state HashMap に格納)。
 #[derive(Debug, Default)]
 pub(crate) struct DragInRectState {
     /// drag 開始位置 (None = drag していない、 Some = drag 中で press 位置を記録済)。

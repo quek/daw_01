@@ -71,6 +71,7 @@ pub(crate) use geometry::{clamp_shared_pitch_delta, shared_slack};
 mod run;
 mod step_input;
 mod toolbar;
+mod zoom_area;
 pub use run::{piano_roll, piano_roll_state_id};
 
 // ============================================================

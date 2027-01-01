@@ -16,6 +16,7 @@ pub mod ruler_ops;
 pub mod select_modifier;
 pub(crate) mod span_stretch;
 pub mod time_grid;
+pub(crate) mod zoom_drag;
 
 /// r.md #142: 無効トラックの面 (アレンジの行 / ヘッダ / ランチャーのセル / ミキサーの strip) に重ねる斜線。
 /// `row_dim_ink` で沈めた上に重ね、「暗いだけ」で読み違えないようにする。色は `text_dim` を薄めたもの

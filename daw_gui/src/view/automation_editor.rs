@@ -101,6 +101,16 @@ impl Frame<'_> {
         RulerView { start_song: self.clip_start + self.view_start, len_beats: self.view_len, pad: PLOT_H_PAD }
     }
 
+    fn zoom_view(&self) -> clip_ruler::ZoomView {
+        clip_ruler::ZoomView {
+            start: self.view_start,
+            len: self.view_len,
+            origin: 0.0,
+            total: self.clip_len.max(crate::app_types::MIN_AUDIO_EDITOR_VIEW_LEN_BEATS),
+            min_len: self.min_view_len,
+        }
+    }
+
     /// 窓ローカル拍を、窓の中へ収めて snap する。
     #[allow(clippy::cast_possible_truncation)]
     fn snapped_beat(&self, beat: f64, alt: bool) -> f64 {
@@ -385,13 +395,13 @@ fn wheel(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     let pointer = ui.pointer();
     let m = pointer.modifiers;
     let key = fr.key;
-    let total = fr.clip_len.max(crate::app_types::MIN_AUDIO_EDITOR_VIEW_LEN_BEATS);
-    let (start, len) = (fr.view_start, fr.view_len);
+    let view = fr.zoom_view();
+    let clip_ruler::ZoomView { start, len, total, .. } = view;
     let (new_start, new_len) = if m.ctrl {
         let frac = pointer
             .pos
             .map_or(0.5, |(px, _)| f64::from(((px - plot.x) / plot.w.max(1.0)).clamp(0.0, 1.0)));
-        crate::view::clip_ruler::wheel_zoom(start, len, total, sy, frac, fr.min_view_len)
+        view.wheel(sy, frac)
     } else if m.alt {
         return;
     } else {
@@ -402,6 +412,19 @@ fn wheel(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     if !same_span((new_start, new_len), (start, len)) {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.handle_event(AppEvent::SetAutomationEditorView { key, start_beat: new_start, len_beats: new_len });
+        }));
+    }
+}
+
+/// ホイールボタンのドラッグ: 引いた範囲を幅いっぱいに (ルーラーからでも引ける)。
+fn zoom_area(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
+    let EditorLayout { ruler, body, plot } = fr.layout;
+    let press = Rect { y: ruler.y, h: body.y + body.h - ruler.y, ..body };
+    let area = Rect { x: plot.x, w: plot.w, ..body };
+    if let Some((start_beat, len_beats)) = fr.zoom_view().drag(ui, "automation_editor", press, area) {
+        let key = fr.key;
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            app.handle_event(AppEvent::SetAutomationEditorView { key, start_beat, len_beats });
         }));
     }
 }
@@ -687,6 +710,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     publish_hover(app, ui, &fr);
     draw_body(app, ui, &fr, session.as_ref());
     draw_point_overlays(app, ui, &fr, session.as_ref(), area);
+    zoom_area(ui, &fr);
     point_menu(app, ui, &fr);
 }
 

@@ -72,9 +72,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
 /// (ドラッグ中にポインタがエディタの外へ出ても端スクロールは続くので)。
 fn mirror_clip_editor_drag(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect) {
     let p = ui.pointer();
-    let active = if !p.primary_pressed {
+    let active = if !(p.primary_pressed || p.middle_pressed) {
         false
-    } else if p.primary_just_pressed {
+    } else if p.primary_just_pressed || p.middle_just_pressed {
         p.pos.is_some_and(|(x, y)| pane.contains(x, y))
     } else {
         app.cur.peph.clip_editor_drag_active

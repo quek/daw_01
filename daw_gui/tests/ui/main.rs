@@ -48,3 +48,4 @@ mod settings_window;
 mod theme_visual;
 mod video_fx_executor;
 mod vis_figures;
+mod zoom_drag;

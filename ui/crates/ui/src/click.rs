@@ -214,7 +214,13 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         self.ongoing_input_dropped || !(raw.secondary_pressed || raw.secondary_just_pressed || raw.secondary_just_released)
     }
 
-    /// daw_01 r.md #127: このフレームに「ボタン (左 / 右) を押したまま Esc」 が来た。 drag session を
+    /// [`Self::primary_idle`] の中ボタン版。
+    pub(crate) fn middle_idle(&self) -> bool {
+        let raw = self.pointer_raw;
+        self.ongoing_input_dropped || !(raw.middle_pressed || raw.middle_just_pressed || raw.middle_just_released)
+    }
+
+    /// daw_01 r.md #127: このフレームに「ボタン (左 / 右 / 中) を押したまま Esc」 が来た。 drag session を
     /// 持つ widget は session を捨てる (値を per-frame で流していた widget は press 時の値へ
     /// 戻す)。 Esc 自体は `UiHost` が shortcut 層の手前で抜くので、 選択解除や窓の close
     /// には化けない。
