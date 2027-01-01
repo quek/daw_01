@@ -1,9 +1,5 @@
 //! track header pane (`f.header_pane`) の press 振り分け。 track 行 (volume band /
 //! M·S·R 除外 / group disclosure / lane disclosure / reorder) と lane 行 (✕) に分岐する。
-//!
-//! **popup が開いているフレームは丸ごと止める** (`ui.has_open_popups()`)。 context menu は
-//! `capture_input == false` で背景 pointer を mask しないので、 menu item の press が背後の行に
-//! 届いて volume band drag / reorder session が起動する (r.md #43 の同件)。
 
 use super::*;
 
@@ -30,7 +26,7 @@ pub(super) fn dispatch(
     actions: &mut PressActions,
 ) {
     let (px, py) = (hit.px, hit.py);
-    if !(f.header_w > 0.0 && !ui.has_open_popups() && f.header_pane.contains(px, py)) {
+    if !(f.header_w > 0.0 && f.header_pane.contains(px, py)) {
         return;
     }
     let Some(idx) = track_index_from_y(py, &f.tops) else { return };

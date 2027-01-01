@@ -159,16 +159,7 @@ pub(crate) fn dispatch(
     hit: &PressHit,
     claim: &mut PressClaim,
 ) {
-    // popup (コンテキストメニュー等) が開いている間は背景の press を拾わない。
-    // daw-ui の context menu は `open_popup(.., modal = true)` だが
-    // `capture_input == false` なので、背景の pointer をマスクするのは **anchor の中だけ**
-    // (`Ui::pointer_blocked_by_modal_popup`)。メニューはポインタ位置から下へ開くので、
-    // 項目は必ず anchor の外 = 帯の下の行のセルに重なる。ガードが無いと「削除」を
-    // 選んだだけで無関係なセルが発火し (`ensure_transport_rolling` で再生まで始まる)、
-    // ▶ の外なら掴み ([`carry`]) が起動して選択がそのセルに置き換わる。
-    // アレンジ側の同種の口 (`press_lanes::range_zone` / `press_header::dispatch` /
-    // `release.rs` のクリップ短クリック) と同じガード。
-    if claim.splitter || ui.has_open_popups() {
+    if claim.splitter {
         return;
     }
     let Some(zone) = zone_at(f, hit.px, hit.py) else {

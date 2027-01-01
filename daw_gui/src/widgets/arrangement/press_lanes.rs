@@ -164,10 +164,6 @@ fn start_resize(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, grabbed: Cli
 
 /// グループの行の帯を掴む。いまの範囲が塊の全部に掛かっているか、範囲の中を掴んだなら、その範囲を動かす。
 fn group_bar(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, pos: (f32, f32), claim: &mut PressClaim) {
-    // 帯の上に開いたメニューの項目を押しても、下の帯は掴まない (`range_zone` と同じ)。
-    if ui.has_open_popups() {
-        return;
-    }
     let Some(block) = group_bars::block_at(f, pos) else { return };
     let beat = px_to_beat(pos.0, f.lanes.x, f.lanes.w, f.view);
     let live_range = f.time_selection.filter(|sel| block.is_carried_by(sel, beat));
@@ -492,13 +488,6 @@ pub(super) fn range_zone(
     claim: &mut PressClaim,
 ) {
     if claim.splitter || claim.session || claim.point || !hit.in_lanes {
-        return;
-    }
-    // popup (コンテキストメニュー等) が開いている間は背景の press を拾わない。
-    // context menu は `capture_input == false` で背景 pointer を mask しないので、
-    // item の click が下の arrangement にも届き、範囲が張り直されて選択が消える
-    // (`feedback_popup_click_leaks_to_background`)。
-    if ui.has_open_popups() {
         return;
     }
     let anchor_beat = px_to_beat(hit.px, f.lanes.x, f.lanes.w, f.view);

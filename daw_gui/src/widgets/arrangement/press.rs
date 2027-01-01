@@ -138,6 +138,12 @@ pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementF
     if !f.pointer.primary_just_pressed {
         return;
     }
+    // popup (コンテキストメニュー / ドロップダウン) が開いている間の press は、背景のどこでも受けない。context menu は
+    // `capture_input == false` で背景の pointer を mask せず、項目はポインタ位置から下へ開くので、項目を選ぶ press が下の
+    // クリップ / 点 / セル / 帯 / 見出しに届くと、選び直し (Delete の宛先と下の編集面が移る) やドラッグ・発火になる。
+    if ui.has_open_popups() {
+        return;
+    }
     let Some((px, py)) = f.pointer.pos else { return };
     let hit = PressHit {
         px,
