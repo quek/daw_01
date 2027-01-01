@@ -85,12 +85,14 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         len_beats: view_len_beats,
         pad: 0.0,
     };
+    let snap = crate::view::snap::arrange_snap_config(app);
     clip_ruler::draw(
         app,
         ui,
-        ("audio_editor", clip.id),
+        ("audio_editor", target.track_id, target.clip_id),
         ruler_rect,
         ruler_view,
+        snap,
         // セルは曲の上に居ないので、seek / ループ範囲の操作は出さない (Automation Editor と同じ)。
         !app.cur.song_doc.song().is_session_clip(target),
     );
@@ -108,7 +110,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
 
     // 波形の無い所 (無音・event の隙間) も編集面だと分かるように、地とグリッドを敷く。
     let grid_style = crate::widgets::arrangement::ArrangementStyle::from_theme(&app.theme);
-    let snap = crate::view::snap::arrange_snap_config(app);
     clip_ruler::draw_grid(app, ui, "audio_editor", wf_area, ruler_view, snap, &grid_style);
 
     if audio.events.is_empty() {

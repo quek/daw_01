@@ -261,8 +261,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         }
 
         // ----- ruler press 振り分け (M14 Phase 69 / daw_01 #041) -----
-        // arrangement #024 と完全同 idiom: plain (= Shift 非保持) は playhead seek、
-        // Shift 押下で loop range edit (NewRange / Start/End/Middle drag)。
+        // 素 = 再生位置、 Shift = ループ範囲 (セルの帯は素で掴む)。規則は `RulerDrag`。
         // ruler_h <= 0 のときは一切処理しない (= 既存挙動完全互換)。
         // grid / vel_area とは y 軸で完全分離されているので note_drag / lane_drag と
         // 競合せず、 振り分け順序の制約はない (= 独立 block)。
@@ -271,21 +270,25 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 0.0 になり ruler.h も 0、 ruler.contains は y 1 行を判定するが帯がないので普通の
         // pointer.pos は決して入らない (= defensive で skip しなくても安全)。 ただし明示的に
         // gate しておく方が読みやすいので `ruler_h > 0.0` 条件を入れる。
-        let mut press_seek_beat: Option<f64> = None;
+        let ruler_axis = RulerAxis {
+            rect: ruler,
+            start_beat: view.start_beat,
+            len_beats: view.len_beats,
+            snap: view.snap,
+            reach: None,
+        };
         if ruler_h > 0.0
             && pointer.primary_just_pressed
             && let Some((px, py)) = pointer.pos
             && ruler.contains(px, py)
         {
-            press_seek_beat = press_ruler::press(
-                ui, wid, app, &view, ruler, beat_per_px, zoom_x_px_per_beat, px,
-                pointer.modifiers.alt, pointer.modifiers.shift,
-            );
-        }
-        if let Some(beat) = press_seek_beat {
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.seek_playhead_to(beat);
-            }));
+            let playhead = app.cur.transport.playhead_beat;
+            let state: &mut PianoRollState = ui.widget_state(wid);
+            let seek =
+                state.ruler_drag.press(&ruler_axis, view.loop_owner, view.loop_range, playhead, px, pointer.modifiers);
+            if let Some(beat) = seek {
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| app.seek_playhead_to(beat)));
+            }
         }
 
         // drag 継続中は毎 continuation frame で `last_mouse` / `last_alt` を update。
@@ -353,34 +356,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             {
                 vd.last_mouse = (px, py);
             }
-            // (M14 Phase 69 / daw_01 #041) loop_drag continuation:
-            // last_mouse_x / last_alt を update (arrangement と完全同 idiom)。 release frame で alt を
-            // 上書きしないのは ModifiersChanged 先行の race 回避 (note_drag と同根)。
-            if let Some(ref mut ld) = state.loop_drag {
-                if pointer.primary_just_released {
-                    // release frame は winit が pointer.pos を press 位置に巻き戻す場合があるため、
-                    // anchor_mouse_x と同値 (= exact f32 equality) のときは update を skip し、
-                    // continuation 由来の last_mouse_x を保持する (note_drag の `(px, py) != nd.anchor_mouse`
-                    // tuple 比較と同 idiom)。 ここは exact equality が意味を持つ (winit の巻き戻しは
-                    // bit-perfect な復元なので f32::EPSILON より厳しい比較を要求するわけではない)。
-                    #[allow(clippy::float_cmp)]
-                    let pos_moved = px != ld.anchor_mouse_x;
-                    if pos_moved {
-                        ld.last_mouse_x = px;
-                    }
-                } else {
-                    ld.last_mouse_x = px;
-                    ld.last_alt = alt_now;
-                }
-            }
-            // playhead_drag は release では emit しないので last_mouse_x の release frame 巻き戻し
-            // を気にする必要が無い (continuation の最後の `last_emitted_beat` が真値)。 ただし
-            // continuation frame では update して将来の visual debug を可能にする。
-            if let Some(ref mut pd) = state.playhead_drag
-                && !pointer.primary_just_released
-            {
-                pd.last_mouse_x = px;
-            }
         }
 
         // ---- ドラッグ端オートスクロール (piano roll) ----
@@ -405,7 +380,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             let mut zone = grid;
             let axes: Option<(bool, bool)> = {
                 let state: &mut PianoRollState = ui.widget_state(wid);
-                if state.loop_drag.is_some() || state.playhead_drag.is_some() {
+                if state.ruler_drag.is_live() {
                     zone = Rect { y: ruler.y, h: grid.y + grid.h - ruler.y, ..grid };
                 }
                 if let Some(nd) = state.note_drag.as_ref() {
@@ -414,8 +389,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         NoteDragKind::ResizeLeft | NoteDragKind::ResizeRight => (true, false),
                     })
                 } else if state.note_create.as_ref().is_some_and(|nc| nc.warp_settled)
-                    || state.loop_drag.is_some()
-                    || state.playhead_drag.is_some()
+                    || state.ruler_drag.is_live()
                 {
                     // 新規作成 (warp 着地後) / ruler の loop / playhead: いずれも横軸のみ。
                     Some((true, false))
@@ -511,34 +485,12 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }
         }
 
-        // (M14 Phase 69 / daw_01 #041) playhead_drag continuation の per-frame live update。
-        // press frame は press block 内で発火済 (`press_seek_beat`)、 ここは continuation のみ。
-        // release frame は emit せず、 後段で take して discard する (commit-by-release 無し)。
-        // `last_emitted_beat` で同値発火を抑制 (1e-6 拍 = ~10μs @ 120BPM 以下は ignore)。
-        if let Some((px, _py)) = pointer.pos
-            && !pointer.primary_just_pressed
-            && !pointer.primary_just_released
-        {
-            let alt = pointer.modifiers.alt;
-            let mut emit_beat: Option<f64> = None;
-            {
-                let state: &mut PianoRollState = ui.widget_state(wid);
-                if let Some(ref mut pd) = state.playhead_drag {
-                    let raw = view.start_beat + f64::from(px - ruler.x) * beat_per_px;
-                    let next = view
-                        .snap
-                        .snap_beat(raw, alt, zoom_x_px_per_beat)
-                        .max(0.0);
-                    if (next - pd.last_emitted_beat).abs() > 1e-6 {
-                        emit_beat = Some(next);
-                        pd.last_emitted_beat = next;
-                    }
-                }
-            }
-            if let Some(beat) = emit_beat {
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.seek_playhead_to(beat);
-                }));
+        // ルーラーのドラッグを進める。再生位置は拍が変わったフレームに流す (押したフレームの分は上の press)。
+        if let Some((px, _py)) = pointer.pos {
+            let state: &mut PianoRollState = ui.widget_state(wid);
+            let seek = state.ruler_drag.follow(&ruler_axis, px, pointer.modifiers.alt, pointer.primary_just_released);
+            if let Some(beat) = seek {
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| app.seek_playhead_to(beat)));
             }
         }
 
@@ -561,21 +513,11 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         } else {
             None
         };
-        // (M14 Phase 69 / daw_01 #041) loop_drag overlay & release 用 clone / take。
-        let loop_drag_session: Option<LoopDragSession> = {
-            let state: &mut PianoRollState = ui.widget_state(wid);
-            state.loop_drag
-        };
-        let loop_drag_release: Option<LoopDragSession> = if pointer.primary_just_released {
-            let state: &mut PianoRollState = ui.widget_state(wid);
-            state.loop_drag.take()
-        } else {
-            None
-        };
-        // playhead_drag は release frame で take して discard (commit-by-release 無し)。
+        // ルーラーのドラッグ。離したフレームは、引いていた範囲をそのまま確定する。
+        let ruler_drag = ui.widget_state::<PianoRollState>(wid).ruler_drag;
+        let loop_drag_preview_range = ruler_drag.loop_range(&ruler_axis);
         if pointer.primary_just_released {
-            let state: &mut PianoRollState = ui.widget_state(wid);
-            let _ = state.playhead_drag.take();
+            ui.widget_state::<PianoRollState>(wid).ruler_drag = RulerDrag::default();
         }
         // drag release で取り出すが、drag 距離が 16px 未満なら **click に格下げ** する
         // (= 短い「press → release」は note 中央上の click として selection 切替に振り向ける)。
@@ -685,7 +627,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 None => CursorIcon::Default,
             };
             ui.set_cursor(cursor);
-        } else if let Some(cursor) = press_ruler::cursor(&view, ruler, loop_drag_session, ui.hover_pos()) {
+        } else if let Some(cursor) = ruler_cell::cursor(&view, &ruler_axis, ruler_drag, ui.hover_pos()) {
             ui.set_cursor(cursor);
         } else if let Some((cx, cy)) = ui.hover_pos()
             && let Some(cursor) =
@@ -899,13 +841,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 絶対値で描画 override。 None のときはノートの値で通常描画。
         let lane_drag_overlay = lane_drag_session.as_ref().and_then(|d| lane.preview(d, style.velocity_head_radius_px));
 
-        // (M14 Phase 69 / daw_01 #041) loop drag overlay の preview range も snap 適用済
-        // (commit と同一値で確定、 release 時の「カクッ」 ずれを回避)。 alt は session の `last_alt`
-        // を真値とし、 `pointer.modifiers.alt` を直接見ない (clip_drag / loop_drag in arrangement と
-        // 同 pattern)。
-        let loop_drag_preview_range: Option<(f64, f64)> = loop_drag_session.map(|ld| {
-            press_ruler::drag_range(&ld, &view, ruler, zoom_x_px_per_beat)
-        });
         let loop_band_color = style.loop_band;
         let loop_handle_color = style.loop_handle;
         let loop_handle_w = style.loop_handle_w;
@@ -964,7 +899,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             });
 
             edges.draw(hctx, view, grid, &style_copy);
-            press_ruler::draw_outside_loop(hctx, &view, loop_drag_preview_range, grid, style_copy.outside_loop_overlay);
+            ruler_cell::draw_outside_loop(hctx, &view, loop_drag_preview_range, grid, style_copy.outside_loop_overlay);
 
             // === cached の外: 動的 overlay (selection / 下段レーン / drag preview / lyric / cursor / playhead) ===
             // (M14 Phase 64 / daw_01 #018) 下段レーンは cached の外。 drag preview の override 値を毎 frame
@@ -1017,37 +952,14 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             if let Some(plan) = plan_overlay {
                 plan.draw(hctx, view, grid, &style_copy, copying);
             }
-            // (M14 Phase 69 / daw_01 #041) loop band overlay (ruler 上、 cached の外で毎 frame 描画)。
-            // drag preview range があれば preview を、 無ければ `view.loop_range` を描画。 ruler_h <= 0
-            // のときは `ruler.h = 0` なので描画 helper 内で band_w = 0 となり no-op (= 旧 API 互換)。
-            // arrangement と完全同 helper (`crate::widgets::ruler_ops::draw_loop_band`)、 daw_01 が
-            // ruler_h > 0 + loop_range Some を渡したときのみ表示される。
-            if ruler_h > 0.0
-                && let Some(range) = loop_drag_preview_range.or(view.loop_range)
-            {
-                crate::widgets::ruler_ops::draw_loop_band(
-                    hctx,
-                    range,
-                    view.start_beat,
-                    view.len_beats,
-                    ruler,
-                    loop_band_color,
-                    loop_handle_color,
-                    loop_handle_w,
-                );
-            }
-            // r.md #121: ホーム印 (ruler 下辺の ▽)。 loop band の上、 playhead 線の奥。
-            if ruler_h > 0.0
-                && let Some(home) = view.home_beat
-            {
-                crate::widgets::ruler_ops::draw_home_marker(
-                    hctx,
-                    home,
-                    view.start_beat,
-                    view.len_beats,
-                    ruler,
-                    style_copy.playhead_color,
-                );
+            // ループの帯 (引いている間は予告の範囲) と、その手前のホーム印 (r.md #121)。 playhead 線はさらに手前。
+            if ruler_h > 0.0 {
+                if let Some(range) = loop_drag_preview_range.or(view.loop_range) {
+                    draw_loop_band(hctx, &ruler_axis, range, loop_band_color, loop_handle_color, loop_handle_w);
+                }
+                if let Some(home) = view.home_beat {
+                    draw_home_marker(hctx, &ruler_axis, home, style_copy.playhead_color);
+                }
             }
             // 時間範囲の帯は **ノートより手前・playhead より奥**。 範囲がノートを部分的に
             // 覆っているとき、どこからどこまでが範囲かが見える。
@@ -1189,13 +1101,11 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             ui.warp_cursor(nc.press_x, nc.anchor_mouse.1);
         }
 
-        // ----- loop drag release → SetLoopRange (M14 Phase 69 / daw_01 #041) -----
-        // snap 適用済 endpoints を overlay と共通の helper で計算 (release frame で grid に飛ぶ
-        // 不整合を構造的に回避、 arrangement #024 と同 idiom)。 alt は `ld.last_alt` を真値とし、
-        // release frame の `pointer.modifiers.alt` を直接見ない (ModifiersChanged 先行 race 回避)。
-        if let Some(ld) = loop_drag_release {
-            let range = press_ruler::drag_range(&ld, &view, ruler, zoom_x_px_per_beat);
-            let event = press_ruler::commit_event(view.loop_owner, range);
+        // ----- ルーラーで引き終えたループ範囲 -----
+        if pointer.primary_just_released
+            && let Some(range) = loop_drag_preview_range
+        {
+            let event = view.loop_owner.commit_event(range);
             ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
         }
 

@@ -100,6 +100,11 @@ impl ArrangementFrame<'_> {
         Rect { y: self.rect.y, h: self.rect.h, ..self.lanes }
     }
 
+    pub(super) fn ruler_axis(&self) -> RulerAxis {
+        let view = &self.view;
+        RulerAxis { rect: self.ruler, start_beat: view.start_beat, len_beats: view.len_beats, snap: view.snap, reach: None }
+    }
+
     /// 端のドラッグで縮められる下限 (拍): スナップの 1 目盛。スナップが切れていれば model の下限
     /// (`resize_clips` の clamp と同じ値)。`alt` は session の `last_alt`。
     ///
@@ -188,9 +193,7 @@ pub(super) fn build<'a>(
         h: lanes_h,
     };
 
-    // M9 Phase 45f / M14 Phase 63j (#024): snap 用 zoom = lanes.w / view.len_beats。
-    // press 振り分け (ruler の playhead seek) でも snap 計算に必要なため、 後の overlay 計算と
-    // 共有する目的で 1 度計算する。
+    // snap 用 zoom = lanes.w / view.len_beats。 press の振り分けと overlay の計算が共有する。
     let beat_per_px = view.len_beats / f64::from(lanes.w.max(1.0));
     #[allow(clippy::cast_possible_truncation)]
     let zoom_x_px_per_beat: f32 = (1.0 / beat_per_px) as f32;

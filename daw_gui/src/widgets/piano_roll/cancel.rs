@@ -27,14 +27,12 @@ pub(super) fn dispatch(ui: &mut Ui<'_, AppData>, wid: WidgetId) {
         state.note_drag = None;
         state.range_drag = None;
         state.lane_drag = None;
-        state.loop_drag = None;
         state.note_create = None;
         state.edge_scroll_press = None;
         state.edge_pitch_accum = 0.0;
-        // 離したのなら、離した所のまま。
-        state.playhead_drag.take().filter(|_| escape)
+        state.ruler_drag.cancel(escape)
     };
-    if let Some(beat) = playhead.and_then(|pd| pd.anchor_beat) {
+    if let Some(beat) = playhead {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.seek_playhead_to(beat);
         }));

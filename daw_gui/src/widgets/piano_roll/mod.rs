@@ -41,8 +41,7 @@ use daw_ui_core::ui::Ui;
 use daw_ui_core::viewport::ViewportState1D;
 use daw_ui_core::widgets::playhead::draw_playhead_line;
 use crate::widgets::ruler_ops::{
-    LoopBandHit, LoopDragKind, LoopDragSession, PlayheadDragSession,
-    compute_loop_drag_endpoints, loop_band_hit_kind,
+    LoopDragKind, LoopOwner, RulerAxis, RulerDrag, draw_home_marker, draw_loop_band,
 };
 use crate::widgets::time_grid::{BarBeatGridStyle, GridLines, TimeGridExt, TimeRulerStyle};
 
@@ -61,7 +60,7 @@ mod note_drag;
 mod faint;
 mod held_plan;
 use lane::{LaneDragSession, NoteLane};
-mod press_ruler;
+mod ruler_cell;
 use draw::*;
 mod geometry;
 use geometry::*;
@@ -271,15 +270,6 @@ impl PianoRollScale {
     }
 }
 
-/// ルーラーの帯が示すループの持ち主。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoopOwner {
-    /// 曲のループ範囲 (Shift+ドラッグで編集、素のドラッグは再生位置)。
-    Song,
-    /// 開いているランチャーのセルのループ (帯をそのままドラッグ)。
-    Cell(ClipKey),
-}
-
 /// piano roll の view 状態 (pan / zoom)。値渡し (Copy) で widget に渡す。
 /// pan/zoom の更新は user 側 (widget は描画と drag のみ担う)。
 ///
@@ -326,8 +316,7 @@ pub struct PianoRollView {
     /// `Default::default()` は `Adaptive` ON。 raw 動作を保ちたい caller は `SnapConfig::OFF` を渡す。
     /// drag 中 `pointer.modifiers.alt` で一時無効化。
     pub snap: SnapConfig,
-    /// (M14 Phase 69 / daw_01 #041) loop range `(start_beat, end_beat)`。この view の拍。以下の掴み方は
-    /// 曲のループ (`LoopOwner::Song`) のとき。セルのループは `press_ruler` の module doc。
+    /// (M14 Phase 69 / daw_01 #041) loop range `(start_beat, end_beat)`。この view の拍。掴み方は [`LoopOwner`]。
     /// `Some((s, e))` で ruler に loop band overlay を描画 + Shift+drag による edit (Start/End/Middle
     /// handle drag) を受け付ける。 `None` で loop band 非表示 + edit 不可。 `view.ruler_h > 0.0` の
     /// ときのみ active (`ruler_h = 0.0` では描画 / hit-test ともに skip = 旧 API 完全互換)。
@@ -1090,14 +1079,8 @@ pub(crate) struct PianoRollState {
     /// 直前の下段レーンの press が、値を変えない click で終わったか。ダブルクリックで既定値に戻すのはこのときだけ
     /// (daw-ui のダブルクリックは 5px 未満の移動を click に数えるので、小さいドラッグの直後に掴み直すと当たる)。
     lane_clicked: bool,
-    /// (M14 Phase 69 / daw_01 #041) ruler 上の plain (= Shift 非保持) click / drag による
-    /// playhead seek session。 press / continuation で `SetPlayheadBeat` を逐次発火、
-    /// release で take して discard (commit-by-release 無し、 arrangement #024 と同 idiom)。
-    playhead_drag: Option<PlayheadDragSession>,
-    /// (M14 Phase 69 / daw_01 #041) ruler 上の Shift + drag による loop range edit session。
-    /// release frame で `compute_loop_drag_endpoints` 経由で snap 適用済 endpoints を計算し、
-    /// `SetLoopRange` を 1 度だけ発火 (arrangement #024 と同 idiom)。
-    loop_drag: Option<LoopDragSession>,
+    /// ルーラーのドラッグ (再生位置 / ループ範囲)。
+    ruler_drag: RulerDrag,
     /// (M14 Phase 84 / daw_01 #055) 鍵盤レーン press session。press 開始が kbd rect 内のとき
     /// `true`、release で `false`。grid の note drag とは独立 (領域が x で排他)。押下中の pitch は
     /// 毎フレーム pointer.y から計算するので held 値は持たず、「press 開始が鍵盤か」だけを track する。

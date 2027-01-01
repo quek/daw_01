@@ -498,28 +498,13 @@ fn render_arrangement_heavy(
 /// ループ範囲の帯、ホーム印、再生位置の線。
 fn draw_transport_marks(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>, loop_range: Option<(f64, f64)>) {
     let (lanes, ruler) = (f.lanes, f.ruler);
+    let axis = f.ruler_axis();
     if let Some(range) = loop_range {
-        draw_loop_band(
-            hctx,
-            range,
-            f.view.start_beat,
-            f.view.len_beats,
-            ruler,
-            f.style.loop_band,
-            f.style.loop_handle,
-            f.style.loop_handle_w,
-        );
+        draw_loop_band(hctx, &axis, range, f.style.loop_band, f.style.loop_handle, f.style.loop_handle_w);
     }
     // r.md #121: ホーム印は playhead 線より奥 (同じ位置なら線が上に乗る)。
     if let Some(home) = f.view.home_beat {
-        crate::widgets::ruler_ops::draw_home_marker(
-            hctx,
-            home,
-            f.view.start_beat,
-            f.view.len_beats,
-            ruler,
-            f.style.playhead_color,
-        );
+        draw_home_marker(hctx, &axis, home, f.style.playhead_color);
     }
     if let Some(b) = f.view.playhead_beat
         && b >= f.view.start_beat

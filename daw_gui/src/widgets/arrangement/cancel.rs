@@ -22,7 +22,8 @@ pub(super) fn dispatch(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     // session を張った press には、離すまで必ず持ち主がいる (見出しの行が引き継ぐことはある)。どこで離しても release
     // フレームの末尾で消えるので、持ち主がいないのに残っている session は、離したのを見られていない。
     let lost = ui.press_owner().is_none();
-    if !lost && !ui.drag_cancel_requested() {
+    let escaped = ui.drag_cancel_requested();
+    if !lost && !escaped {
         return;
     }
     let restores: Vec<Edit<AppData>> = {
@@ -62,7 +63,7 @@ pub(super) fn dispatch(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
                 app.handle_event(AppEvent::SetArrangeHeaderW(hd.anchor_header_w));
             }));
         }
-        if let Some(beat) = state.playhead_drag.take().and_then(|pd| pd.anchor_beat) {
+        if let Some(beat) = state.ruler_drag.cancel(escaped) {
             edits.push(Edit::mutate(move |app: &mut AppData| {
                 app.seek_playhead_to(beat);
             }));
@@ -84,7 +85,6 @@ pub(super) fn dispatch(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         // ---- commit-by-release の session: 捨てるだけ ----
         state.clip_drag = None;
         state.range_drag = None;
-        state.loop_drag = None;
         state.track_reorder = None;
         state.fade_drag = None;
         state.automation_point_drag = None;

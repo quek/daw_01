@@ -53,7 +53,7 @@ pub(super) fn dispatch(
 /// 起動する / 描画済ボタンの click が reorder に化ける 等)。 draw と同 indent にして
 /// press↔draw を SSoT 化 (depth==0 は indent=0 で byte 完全互換)。
 ///
-/// `track_volume_drag` / `track_reorder` はどちらも 11 列挙内なので、 起動したら
+/// `track_volume_drag` / `track_reorder` はどちらも `PressClaim::from_live` の列挙内なので、 起動したら
 /// `claim.session = true`。
 fn track_row(
     ui: &mut Ui<'_, AppData>,

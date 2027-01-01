@@ -688,6 +688,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         "automation_editor",
         fr.layout.ruler,
         fr.ruler_view(),
+        fr.snap,
         !fr.is_cell,
     );
     let editing = app

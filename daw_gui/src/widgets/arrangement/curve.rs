@@ -5,6 +5,7 @@
 //! レーンと Automation Editor とランチャーのセルが、同じ [`LinePlot`] で描く。
 
 use super::*;
+use crate::widgets::release_rewind::{RewindAxes, accept_release_pos};
 use common::curve::{MAX_BEND, arc_through};
 use common::model::{AutomationCurve, AutomationPoint, ParamRange};
 use daw_ui_core::polyline;
@@ -267,7 +268,7 @@ impl Bend {
 
     /// 指が `y` に来た。離したフレームは、位置が押した所へ巻き戻ることがある。
     pub(crate) fn follow(&mut self, y: f32, is_release: bool) {
-        if drag::accept_release_pos(is_release, drag::RewindAxes::Y { cur: y, anchor: self.press_y }) {
+        if accept_release_pos(is_release, RewindAxes::Y { cur: y, anchor: self.press_y }) {
             self.drag_to(y);
         }
     }

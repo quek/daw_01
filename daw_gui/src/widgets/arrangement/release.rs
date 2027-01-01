@@ -25,14 +25,6 @@ fn section_edit(ev: SectionEvent) -> Edit<AppData> {
 /// 同じ名前で借り直しているだけで、 新しい状態の複製ではない
 /// (旧 `*_copy` / `*_clone` 別名群は render / run 側の話で、 ここには 1 つも無い)。
 ///
-/// **本体の `ui.widget_state(wid)` 読みを `released.*` / `live.*` に置き換えないこと。**
-/// `marquee_press` は 11 session の `is_none()` を **`widget_state` から**読む。 この読みは
-/// `marquee_zone_ok` が `pointer.primary_just_pressed` を要求するので **press フレームで走る**
-/// — つまり「同フレームの `press::dispatch` が起動したばかりの session」 を見なければ
-/// 正しくない。 しかも読む 11 個には `LiveSessions` が意図的に外した
-/// `automation_lane_resize_drag` / `track_row_resize_drag` / `playhead_drag` が含まれる。
-/// `released.*` は release フレームでしか埋まらず、 `live` は 3 つを持たないので、
-/// **どちらに差し替えても現行と等価にならない**。
 /// `commit_releases` は毎フレーム呼ばれることを忘れないこと。
 pub(super) fn commit_releases(
     app: &AppData,
@@ -48,7 +40,6 @@ pub(super) fn commit_releases(
     let visible_tracks: &[ArrangementTrack] = &f.visible_tracks;
     let press_tops: &[f32] = &f.tops;
     let lanes: Rect = f.lanes;
-    let ruler: Rect = f.ruler;
     let arranger_rect: Rect = f.arranger_rect;
     let arranger_lane_h: f32 = f.arranger_lane_h;
     let beat_per_px: f64 = f.beat_per_px;
@@ -64,7 +55,7 @@ pub(super) fn commit_releases(
         automation_segment_bend: automation_segment_bend_release,
         lane_resize: lane_resize_drag_release,
         section_drag: section_drag_release,
-        loop_drag: loop_drag_release,
+        loop_range: loop_range_release,
         pending_drop,
         // `viewport_key` に混ぜるための hash で、 読むのは `render::dispatch` (`Overlays` 経由)。
         // release commit 側の消費者はいない。
@@ -226,14 +217,9 @@ pub(super) fn commit_releases(
         }
 
         // ---- loop drag release → SetLoopRange ----
-        // M14 Phase 63j (#024): snap 適用済 endpoints を overlay と共通の helper で計算。
-        // alt は `ld.last_alt` を真値とし、 release frame の `pointer.modifiers.alt` を直接見ない
-        // (clip_drag と同じ理由 — OS event 順序で false 化する race を回避)。
-        if let Some(ld) = loop_drag_release {
-            let cur_beat = px_to_beat(ld.last_mouse_x, ruler.x, ruler.w, view);
-            let (start, end) =
-                compute_loop_drag_endpoints(&ld, cur_beat, &view.snap, zoom_x_px_per_beat);
-            ui.push_edit({ let v_s = start; let v_e = end; Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::SetLoopRange { start: v_s, end: v_e }); }) });
+        if let Some(range) = loop_range_release {
+            let event = LoopOwner::Song.commit_event(range);
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
         }
 
         // ---- M14 Phase 63c (#016): track header drag release → SetTrackParent ----

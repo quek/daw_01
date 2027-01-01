@@ -29,14 +29,14 @@ pub(super) struct PressHit {
 ///   なので、 r.md #77 の等価性の根拠は壊れない。
 /// - `session`       = 旧 `no_session` の否定。
 ///
-/// **`session` の列挙は 11 種で、 `section_drag` / `header_resize_drag` を意図的に含まない** (旧実装と同一)。
+/// **`session` の列挙 (`from_live`) は `section_drag` / `header_resize_drag` を意図的に含まない** (旧実装と同一)。
 /// 含まなくて正しい理由:
 /// - `section_drag`: arranger 帯は `lanes` / `header_pane` と y 排他なので、 この bit を読む
 ///   2 つの fallback のゲート (`in_arr` / `in_lanes`) が先に false になる。
 /// - `header_resize_drag`: 起動時に必ず `splitter` が立つので `!splitter` ゲートで弾かれる。
 ///
 /// `session` / `point` は press 分岐に入る**前**の live session (前フレームからの残存を含む) で
-/// seed し、 以降は 11 種のいずれかを起動した分岐が `= true` を立てる。 旧実装が各ゲートで
+/// seed し、 以降は列挙のいずれかを起動した分岐が `= true` を立てる。 旧実装が各ゲートで
 /// `widget_state` を読み直していたのと**厳密に等価**: press ブロック内で session を `None` に
 /// 戻す箇所は 1 つも無い ので、 「seed + 単調に立てる」 と「毎回読み直す」 の結果は必ず一致する。
 ///
@@ -50,8 +50,8 @@ pub(super) struct PressClaim {
 
 impl PressClaim {
     /// press 分岐に入る前の live session から seed する。
-    /// **旧 `no_session` の 11 列挙はここ 1 か所だけ。**
-    /// **11 種を 13 種に「直さない」** (退化ケースで挙動が変わる)。
+    /// **旧 `no_session` の列挙はここ 1 か所だけ。**
+    /// **`section_drag` / `header_resize_drag` を足して「直さない」** (退化ケースで挙動が変わる)。
     fn from_live(s: &ArrangementState) -> Self {
         Self {
             splitter: false,
@@ -64,8 +64,7 @@ impl PressClaim {
                 || s.automation_clip_drag.is_some()
                 || s.automation_lane_resize_drag.is_some()
                 || s.track_row_resize_drag.is_some()
-                || s.playhead_drag.is_some()
-                || s.loop_drag.is_some()
+                || s.ruler_drag.is_live()
                 // r.md #73: 旧 `automation_curve_param_drag` (中央ハンドル) の差し替え。
                 || s.automation_segment_bend.is_some(),
         }
@@ -80,7 +79,7 @@ impl PressClaim {
 #[derive(Default)]
 pub(super) struct PressActions {
     /// M14 Phase 63j (#024): ruler の plain click は press frame で `SetPlayheadBeat` を 1 度
-    /// 発火する (continuation は `drag::emit_playhead` 経由)。
+    /// 発火する (continuation は `drag::follow_ruler` 経由)。
     pub seek_beat: Option<f64>,
     /// M14 Phase 63n-1 (#028): track 行右端の lane disclosure click 検出。
     pub lane_toggle: Option<u32>,
@@ -132,7 +131,7 @@ impl PressActions {
 ///
 /// **`claim` は全分岐に `&mut` で渡す。** 旧実装は `no_session` を読む地点で
 /// `widget_state` を読み直しており、 **同フレームでそれより前の分岐が起動した session も
-/// 見えていた**。 これを値で持ち回るには、 11 列挙のどれかを起動した分岐がその場で
+/// 見えていた**。 これを値で持ち回るには、 `from_live` の列挙のどれかを起動した分岐がその場で
 /// `claim.session = true` を立てる必要がある。 共有参照で渡すと立てられず、 旧挙動を再現できない。
 pub(super) fn dispatch(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     if !f.pointer.primary_just_pressed {
@@ -199,8 +198,8 @@ fn snapshot_modifiers(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 /// (= fade の正方形 / clip drag / point hit / track header と排他)。 modifier 無視 (Shift+drag /
 /// Ctrl+drag でも resize は同じ意味で、 既存 modifier semantics と衝突する余地が無い)。
 ///
-/// `automation_lane_resize_drag` / `track_row_resize_drag` は 11 列挙内なので起動したら
-/// `claim.session` も立てる。 `header_resize_drag` は 11 列挙外なので立てない。
+/// `automation_lane_resize_drag` / `track_row_resize_drag` は `from_live` の列挙内なので起動したら
+/// `claim.session` も立てる。 `header_resize_drag` は `from_live` の列挙外なので立てない。
 fn splitter(
     ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
@@ -262,7 +261,7 @@ fn splitter(
             last_mouse_x: px,
             last_emitted_w: header_w,
         });
-        // `header_resize_drag` は 11 列挙外なので `claim.session` は立てない。
+        // `header_resize_drag` は `from_live` の列挙外なので `claim.session` は立てない。
         true
     } else {
         false
@@ -273,7 +272,7 @@ fn splitter(
 /// lanes / header_pane と y 領域が排他なので独立 block で扱う。 header 幅 splitter
 /// (全高に張る) との競合のみ `!claim.splitter` で回避 (clip / ruler と同 gate)。
 ///
-/// **`section_drag` は 11 列挙外なので `claim.session` は立てない。**
+/// **`section_drag` は `from_live` の列挙外なので `claim.session` は立てない。**
 fn arranger(
     ui: &mut Ui<'_, AppData>,
     f: &ArrangementFrame<'_>,
@@ -334,9 +333,7 @@ fn arranger(
     }
 }
 
-/// ruler の press。 Shift で loop 編集 (Start/End/Middle/NewRange)、 plain で playhead seek
-/// session + `actions.seek_beat`。 `loop_drag` / `playhead_drag` は 11 列挙内なので
-/// 起動したら `claim.session = true`。
+/// ruler の press ([`RulerDrag`]: 素 = 再生位置、 Shift = ループ範囲)。 起動したら `claim.session = true`。
 ///
 /// M14 Phase 117 (daw_01 #091): header splitter は arrangement 全高に張るので ruler 行の
 /// 左端 (boundary ±handle/2) で `claim.splitter` が立つ。 その frame は header 幅 resize を
@@ -351,70 +348,14 @@ fn ruler(
     if !hit.in_ruler || claim.splitter {
         return;
     }
-    let px = hit.px;
-    let press_beat = px_to_beat(px, f.ruler.x, f.ruler.w, f.view);
-    let press_alt = f.pointer.modifiers.alt;
-    // M14 Phase 63j (#024): plain (= Shift 非保持) ruler 操作は **playhead seek**
-    // (Bitwig / Reaper / Ableton 流)、 Shift 修飾で従来の loop range edit に振り分け。
-    //
-    // 旧設計 (M9 Phase 45e〜): plain ruler drag = loop NewRange / Middle drag、 loop 端
-    // ハンドル drag = Start/End。 これでは「再生中の任意位置で split したい」 UX で
-    // ruler 上に playhead を置く手段が無く、 daw_01 #024 で「ユーザビリティが壊滅的」 と報告。
-    //
-    // 新設計:
-    //   - **plain ruler click/drag** → `SetPlayheadBeat` 連続発火 (snap 適用 + clamp ≥ 0)
-    //   - **Shift + ruler drag** → loop edit (NewRange / 既存 loop の Start/End/Middle)
-    // multi-track 系 widget で Shift は加算選択用なので潰さない設計判断、 ruler は
-    // 単一軸で Shift の他用途が無いので loop ops 専用 modifier として再利用する。
-    if hit.shift {
-        let kind = if let Some(range) = f.view.loop_range {
-            match loop_band_hit_kind(range, f.view.start_beat, f.view.len_beats, f.ruler, px, 4.0)
-            {
-                Some(LoopBandHit::Start) => LoopDragKind::Start,
-                Some(LoopBandHit::End) => LoopDragKind::End,
-                Some(LoopBandHit::Middle) => LoopDragKind::Middle,
-                None => LoopDragKind::NewRange,
-            }
-        } else {
-            LoopDragKind::NewRange
-        };
-        // M14 Phase 63j (#024): NewRange の anchor 端点は press 時 snap で
-        // grid に着地させる (caller 側 boilerplate を強要しない設計、 release 端点も
-        // `compute_loop_drag_endpoints` で snap される)。 既存 loop の Start/End/Middle
-        // drag は anchor が `view.loop_range` 由来 (= 既に commit 済 = grid 上前提) なので
-        // press 時 snap 不要、 raw `press_beat` を保持して Middle の delta 計算に使う。
-        let anchor_press_beat_for_session = match kind {
-            LoopDragKind::NewRange => {
-                f.view.snap.snap_beat(press_beat, press_alt, f.zoom_x_px_per_beat)
-            }
-            _ => press_beat,
-        };
-        let anchor_loop = f
-            .view
-            .loop_range
-            .unwrap_or((anchor_press_beat_for_session, anchor_press_beat_for_session));
-        let state: &mut ArrangementState = ui.widget_state(f.wid);
-        state.loop_drag = Some(LoopDragSession {
-            kind,
-            anchor_loop,
-            anchor_press_beat: anchor_press_beat_for_session,
-            anchor_mouse_x: px,
-            last_mouse_x: px,
-            last_alt: press_alt,
-        });
-        claim.session = true;
-    } else {
-        // playhead seek session 開始 + press frame で 1 度発火 (continuation 発火は
-        // `drag::emit_playhead` が担当)。 snap は `MoveClips` と同 policy: alt 押下で
-        // 一時 OFF、 zoom_x_px_per_beat に対する Adaptive grid。
-        let snapped = f.view.snap.snap_beat(press_beat, press_alt, f.zoom_x_px_per_beat).max(0.0);
-        let state: &mut ArrangementState = ui.widget_state(f.wid);
-        state.playhead_drag = Some(PlayheadDragSession {
-            last_mouse_x: px,
-            last_emitted_beat: snapped,
-            anchor_beat: f.view.playhead_beat,
-        });
-        claim.session = true;
-        actions.seek_beat = Some(snapped);
-    }
+    let state: &mut ArrangementState = ui.widget_state(f.wid);
+    actions.seek_beat = state.ruler_drag.press(
+        &f.ruler_axis(),
+        LoopOwner::Song,
+        f.view.loop_range,
+        f.view.playhead_beat,
+        hit.px,
+        f.pointer.modifiers,
+    );
+    claim.session = true;
 }

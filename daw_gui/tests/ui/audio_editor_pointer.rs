@@ -82,12 +82,15 @@ fn x(beat: f64) -> f32 {
 
 impl Rig {
     fn frame(&mut self, pointer: PointerFrame) -> Scene {
+        self.frame_with(FrameInput { pointer, ..FrameInput::default() })
+    }
+
+    fn frame_with(&mut self, input: FrameInput) -> Scene {
         let mut scene = Scene::new();
         let screen = PhysicalSize { width: AREA.w as u32, height: AREA.h as u32 };
         if self.host.set_palette(self.app.theme.core.clone()) {
             self.host.invalidate_scene_cache();
         }
-        let input = FrameInput { pointer, ..FrameInput::default() };
         self.host.frame(&mut self.app, &mut scene, screen, input, |app, ui| audio_editor::draw(app, ui, AREA));
         scene
     }
@@ -98,6 +101,13 @@ impl Rig {
 
     fn hold(&mut self, pos: (f32, f32), modifiers: Modifiers) -> Scene {
         self.frame(PointerFrame { pos: Some(pos), primary_pressed: true, modifiers, ..PointerFrame::default() })
+    }
+
+    /// 押したまま Esc。
+    fn hold_esc(&mut self, pos: (f32, f32)) {
+        let pointer = PointerFrame { pos: Some(pos), primary_pressed: true, ..PointerFrame::default() };
+        let esc = KeyEvent { physical_key: PhysicalKey::Escape, state: ElementState::Pressed, repeat: false, text: None };
+        self.frame_with(FrameInput { pointer, keyboard: vec![esc], ..FrameInput::default() });
     }
 
     fn up(&mut self, pos: (f32, f32)) {
@@ -160,6 +170,63 @@ fn 帯を引くと動き_波形を引くと範囲になる() {
     rig.drag((x(17.0), WAVE_Y), (x(19.0), WAVE_Y), NONE, NONE);
     rig.drag((x(18.0), STRIP_Y), (x(22.0), STRIP_Y), NONE, NONE);
     assert_eq!((rig.spans(), rig.range()), (vec![(8.0, 4.0), (15.0, 2.0), (19.0, 2.0), (21.0, 2.0)], Some((21.0, 23.0))));
+}
+
+/// 窓の左端 (中身の 8 拍) が曲の 16 拍。
+#[test]
+fn ルーラーの_seek_とループ範囲はグリッドに寄り_alt_で切れる() {
+    const RULER_Y: f32 = 34.0;
+    const SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, logo: false };
+    const SHIFT_ALT: Modifiers = Modifiers { alt: true, ..SHIFT };
+    let mut rig = rig();
+    let playhead = |rig: &Rig| rig.app.cur.transport.playhead_beat.unwrap();
+
+    rig.click((x(10.3), RULER_Y), NONE);
+    assert_eq!(playhead(&rig), 18.0);
+    rig.drag((x(10.3), RULER_Y), (x(13.6), RULER_Y), NONE, NONE);
+    assert_eq!(playhead(&rig), 22.0);
+    rig.click((x(10.3), RULER_Y), ALT);
+    assert!((playhead(&rig) - 18.3).abs() < 0.01, "{}", playhead(&rig));
+
+    // 押したまま止めている間は、進んだ再生位置を引き戻さない。
+    rig.press((x(10.3), RULER_Y), NONE);
+    rig.app.cur.transport.playhead_beat = Some(18.5);
+    rig.hold((x(10.4), RULER_Y), NONE);
+    assert_eq!(playhead(&rig), 18.5);
+    rig.up((x(10.4), RULER_Y));
+
+    rig.drag((x(9.2), RULER_Y), (x(12.7), RULER_Y), SHIFT, SHIFT);
+    assert_eq!(rig.app.cur.transport.loop_region.range(), Some((17.0, 21.0)));
+    rig.drag((x(14.2), RULER_Y), (x(16.7), RULER_Y), SHIFT_ALT, SHIFT_ALT);
+    let (start, end) = rig.app.cur.transport.loop_region.range().unwrap();
+    assert!((start - 22.2).abs() < 0.01 && (end - 24.7).abs() < 0.01, "{start} {end}");
+
+    // Esc で、押す前の再生位置に戻る。離しても置き直さない。
+    rig.app.cur.transport.playhead_beat = Some(20.0);
+    rig.press((x(9.0), RULER_Y), NONE);
+    rig.hold((x(10.0), RULER_Y), NONE);
+    assert_eq!(playhead(&rig), 18.0);
+    rig.hold_esc((x(10.0), RULER_Y));
+    rig.hold((x(11.0), RULER_Y), NONE);
+    rig.up((x(11.0), RULER_Y));
+    assert_eq!(playhead(&rig), 20.0);
+
+    // 浮かぶ窓の上では位置が届かない。押した所へは戻さない。
+    rig.press((x(9.0), RULER_Y), NONE);
+    rig.hold((x(12.0), RULER_Y), NONE);
+    rig.frame(PointerFrame { primary_pressed: true, ..PointerFrame::default() });
+    assert_eq!(playhead(&rig), 20.0);
+    rig.up((x(12.0), RULER_Y));
+
+    // 帯の端を掴めば、その端だけが動く。
+    rig.app.handle_event(AppEvent::SetLoopRange { start: 18.0, end: 22.0 });
+    rig.drag((x(14.0), RULER_Y), (x(16.2), RULER_Y), SHIFT, SHIFT);
+    assert_eq!(rig.app.cur.transport.loop_region.range(), Some((18.0, 24.0)));
+
+    // 押すのと離すのが同じフレームに届く Shift+クリックも、遅いクリックと同じく範囲を消す。
+    let pos = Some((x(20.0), RULER_Y));
+    rig.frame(PointerFrame { pos, primary_just_pressed: true, primary_just_released: true, modifiers: SHIFT, ..PointerFrame::default() });
+    assert_eq!(rig.app.cur.transport.loop_region.range(), None);
 }
 
 #[test]
@@ -282,11 +349,7 @@ fn esc_で取りやめる() {
         rig.click((x(9.0), WAVE_Y), NONE);
         rig.press((x(10.0), y), NONE);
         rig.hold((x(15.0), y), NONE);
-        let pointer = PointerFrame { pos: Some((x(15.0), y)), primary_pressed: true, ..PointerFrame::default() };
-        let esc = KeyEvent { physical_key: PhysicalKey::Escape, state: ElementState::Pressed, repeat: false, text: None };
-        let screen = PhysicalSize { width: AREA.w as u32, height: AREA.h as u32 };
-        let input = FrameInput { pointer, keyboard: vec![esc], ..FrameInput::default() };
-        rig.host.frame(&mut rig.app, &mut Scene::new(), screen, input, |app, ui| audio_editor::draw(app, ui, AREA));
+        rig.hold_esc((x(15.0), y));
         rig.up((x(15.0), y));
         assert_eq!((rig.spans(), rig.range()), (BEFORE.to_vec(), Some((8.0, 12.0))));
     }

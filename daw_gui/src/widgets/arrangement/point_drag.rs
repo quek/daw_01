@@ -7,7 +7,7 @@ use daw_ui_platform::Modifiers;
 
 use super::ArrangementStyle;
 use super::curve::LinePlot;
-use super::drag::{RewindAxes, accept_release_pos};
+use crate::widgets::release_rewind::{RewindAxes, accept_release_pos};
 use crate::app::{AppData, AppEvent, MoveAutomationPointEntry};
 use crate::widgets::select_modifier::{SelectModifier, range_ordered};
 

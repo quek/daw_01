@@ -404,9 +404,6 @@
         );
     }
 
-    // `loop_band_hit_kind_*` の test は M14 Phase 69 (#041) で
-    // `crate::widgets::ruler_ops::tests` に extract (piano_roll と共有)。
-
     // ============================================================
     // r.md #68: 中身の時間写像 (ContentMap) — クリップ幅を分母に入れない
     // ============================================================
@@ -1260,18 +1257,6 @@
         assert!(r.w <= style.indent_px, "disclosure 幅は indent_px (= 16) 以下");
         assert!(r.y >= name_rect.y && r.y + r.h <= name_rect.y + name_rect.h, "y range は name_rect 内");
     }
-
-    // ============================================================
-    // M14 Phase 63j (#024): ruler click / drag による playhead seek
-    // ============================================================
-
-    // ============================================================
-    // M14 Phase 63j (#024): loop range edit に snap 適用
-    // ============================================================
-    //
-    // `compute_loop_drag_endpoints` の unit test 7 件 (Start/End/Middle/NewRange の
-    // snap 適用 / alt bypass / snap OFF) は M14 Phase 69 (#041) で
-    // `crate::widgets::ruler_ops::tests` に extract (piano_roll と共有)。
 
     // -------- r.md #45 / #46: 可変背景 (clip 色) 上のコントラスト ----------------
 

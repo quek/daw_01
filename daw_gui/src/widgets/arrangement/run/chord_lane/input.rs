@@ -12,6 +12,7 @@ use daw_ui_renderer::Rect;
 
 use super::gesture::{ChordDrag, EdgeMode, Grab, RangeDrag, Resolved, Scale};
 use super::{ChordBox, ChordLaneState, Live, box_rect};
+use crate::widgets::release_rewind::{RewindAxes, accept_release_pos};
 use crate::app::{AppData, AppEvent};
 use crate::event_chord::ChordTrackEvent;
 use crate::handler::chord_band::RangeSelectMode;
@@ -156,7 +157,7 @@ pub(super) fn advance(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     }
     let Some((px, py)) = p.pos else { return };
     let is_release = p.primary_just_released;
-    let moved = |anchor: f32| !is_release || (px - anchor).abs() > f32::EPSILON;
+    let moved = |anchor: f32| accept_release_pos(is_release, RewindAxes::X { cur: px, anchor });
     if let Some(d) = s.drag.as_mut() {
         if moved(d.anchor_mouse.0) {
             d.last_mouse = (px, py);

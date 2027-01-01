@@ -3,7 +3,7 @@
 //! 操作はミキサーのフェーダーと同じ: つかんだ所からの相対移動 (押しただけでは変わらない)、
 //! Ctrl で 1/10、ダブルクリックで 0dB。値は `FADER_SCALE` 上の位置 (0..1) で持つ。
 
-use super::drag::{RewindAxes, accept_release_pos};
+use crate::widgets::release_rewind::{RewindAxes, accept_release_pos};
 use super::*;
 use crate::view::FADER_SCALE;
 use common::fader::{SILENCE_DB, amp_to_frac, frac_to_amp, frac_to_db};

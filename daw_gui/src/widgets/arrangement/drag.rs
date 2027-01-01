@@ -3,6 +3,7 @@
 //! anchor を逆補正した結果を per-frame 発火が読む)。
 
 use super::*;
+use crate::widgets::release_rewind::{RewindAxes, accept_release_pos};
 
 pub(super) fn advance(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     update_sessions(ui, f);
@@ -10,40 +11,11 @@ pub(super) fn advance(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     emit_lane_height(ui, f);
     emit_row_height(ui, f);
     emit_header_w(ui, f);
-    emit_playhead(ui, f);
+    follow_ruler(ui, f);
     header_fader::advance(ui, f);
 }
 
-/// release フレームで winit が pointer を press 位置へ巻き戻す現象への対処。
-/// **判定軸は対象ごとに違うので引数で受ける** (現行の 4 通りをそのまま表現する。
-/// 規則そのものの統一は「離した瞬間の最後のわずかな動きが反映されるか」 が対象ごとに
-/// 変わる = ユーザーに見える挙動の変更なので、 別件として扱う)。
-#[derive(Clone, Copy)]
-pub(super) enum RewindAxes {
-    /// タプル完全一致で「巻き戻っていない」 と判定する。
-    BothExact { cur: (f32, f32), anchor: (f32, f32) },
-    /// x のみ `f32::EPSILON` 比較。
-    X { cur: f32, anchor: f32 },
-    /// y のみ `f32::EPSILON` 比較。
-    Y { cur: f32, anchor: f32 },
-}
-
-/// `last_*` を `cur` で更新してよいか。
-/// - 継続フレーム (`!is_release`) は常に true。
-/// - release フレームは pointer が anchor から動いている (= 巻き戻っていない) ときだけ true。
-pub(super) fn accept_release_pos(is_release: bool, axes: RewindAxes) -> bool {
-    if !is_release {
-        return true;
-    }
-    match axes {
-        RewindAxes::BothExact { cur, anchor } => cur != anchor,
-        RewindAxes::X { cur, anchor } | RewindAxes::Y { cur, anchor } => {
-            (cur - anchor).abs() > f32::EPSILON
-        }
-    }
-}
-
-/// 音量フェーダー ([`header_fader::advance`]) 以外の 13 個の session の `last_mouse` / `last_alt` / `last_ctrl` / `last_shift` を更新する。
+/// 音量フェーダー ([`header_fader::advance`]) ・ルーラー ([`follow_ruler`]) 以外の 11 個の session の `last_mouse` / `last_alt` / `last_ctrl` / `last_shift` を更新する。
 ///
 /// drag 中なら continuation frame で `last_mouse` / `last_alt` (および各 drag の last_*) を
 /// update。 **release frame の `last_alt` は update しない** — 同 frame に
@@ -54,7 +26,7 @@ pub(super) fn accept_release_pos(is_release: bool, axes: RewindAxes) -> bool {
 /// ように見える)。 その判定 (`accept_release_pos`) の **軸は対象ごとに 4 通りに割れている**
 /// ので、 `RewindAxes` で受ける。 規則自体は 1 つも変えていない。
 ///
-/// `ui.widget_state(f.wid)` を 1 度だけ取り、 その `&mut ArrangementState` で 13 個を順に
+/// `ui.widget_state(f.wid)` を 1 度だけ取り、 その `&mut ArrangementState` で 11 個を順に
 /// 処理する。 **`push_edit` をこのブロック内で呼ばない** (borrow が閉じていない)。
 #[allow(clippy::too_many_lines)]
 fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
@@ -104,18 +76,6 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
             sd.last_shift = shift_now;
         }
     }
-    if let Some(ref mut ld) = state.loop_drag {
-        // release frame で pointer.pos が press 位置と異なる = winit が press 位置に
-        // 巻き戻していない → 真値として update (clip_drag と同 pattern)。
-        if accept_release_pos(is_release, RewindAxes::X { cur: px, anchor: ld.anchor_mouse_x }) {
-            ld.last_mouse_x = px;
-        }
-        if !is_release {
-            // M14 Phase 63j (#024): last_alt は continuation で update、 release は
-            // skip (clip_drag と同じ pattern、 OS event 順序による false 化 race を回避)。
-            ld.last_alt = alt_now;
-        }
-    }
     if let Some(ref mut tr) = state.track_reorder {
         // continuation は常に update。 release 時は winit 巻き戻し検知のため
         // anchor と differ する場合のみ update (clip_drag と同 pattern)。
@@ -127,14 +87,6 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         if accept_release_pos(is_release, RewindAxes::X { cur: px, anchor: tr.anchor_mouse_x }) {
             tr.last_mouse_x = px;
         }
-    }
-    // M14 Phase 63j (#024): playhead_drag continuation で last_mouse_x を track。
-    // release frame は session を後段で `take()` するため update 不要
-    // (= **巻き戻し判定を通さない**。 通すと挙動が変わる)。
-    if let Some(ref mut pd) = state.playhead_drag
-        && !is_release
-    {
-        pd.last_mouse_x = px;
     }
     if let Some(fade) = state.fade_drag.as_mut() {
         fade.follow((px, py), is_release);
@@ -317,7 +269,7 @@ pub(super) fn arrangement_edge_scroll_axes(state: &ArrangementState) -> Option<(
     if state.track_reorder.is_some() {
         return Some((false, true)); // track 並べ替えは縦のみ (横は indent 相対)。
     }
-    if state.loop_drag.is_some() || state.playhead_drag.is_some() {
+    if state.ruler_drag.is_live() {
         return Some((true, false)); // ruler の loop / playhead seek は横のみ。
     }
     None
@@ -465,35 +417,12 @@ fn emit_header_w(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     }
 }
 
-/// M14 Phase 63j (#024): playhead drag continuation の per-frame live update。
-/// press frame は press block 内で発火済 (`actions.seek_beat`)、 ここは continuation のみ。
-/// release frame は emit せず session を `sessions::take` が take して discard する
-/// (commit-by-release 無し)。 `last_emitted_beat` で同値発火を抑制
-/// (1e-6 拍 = ~10μs @ 120BPM 以下は ignore)。
-fn emit_playhead(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
+/// ルーラーのドラッグを進める。再生位置は拍が変わったフレームに流す (押したフレームの分は `actions.seek_beat`)。
+fn follow_ruler(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     let Some((px, _py)) = f.pointer.pos else { return };
-    if f.pointer.primary_just_pressed || f.pointer.primary_just_released {
-        return;
-    }
-    let alt = f.pointer.modifiers.alt;
-    let mut emit_beat: Option<f64> = None;
-    {
-        let state: &mut ArrangementState = ui.widget_state(f.wid);
-        if let Some(ref mut pd) = state.playhead_drag {
-            let raw = px_to_beat(px, f.ruler.x, f.ruler.w, f.view);
-            let next = f.view.snap.snap_beat(raw, alt, f.zoom_x_px_per_beat).max(0.0);
-            if (next - pd.last_emitted_beat).abs() > 1e-6 {
-                emit_beat = Some(next);
-                pd.last_emitted_beat = next;
-            }
-        }
-    }
-    if let Some(beat) = emit_beat {
-        ui.push_edit({
-            let v_beat = beat;
-            Edit::mutate(move |app: &mut AppData| {
-                app.seek_playhead_to(v_beat);
-            })
-        });
+    let state: &mut ArrangementState = ui.widget_state(f.wid);
+    let seek = state.ruler_drag.follow(&f.ruler_axis(), px, f.pointer.modifiers.alt, f.pointer.primary_just_released);
+    if let Some(beat) = seek {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.seek_playhead_to(beat)));
     }
 }

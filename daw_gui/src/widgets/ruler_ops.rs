@@ -1,64 +1,17 @@
-//! Ruler 上の playhead seek / loop drag セッションと helper 群。
+//! ルーラーの操作 (再生位置 / ループ範囲) と、その印の描画。
 //!
-//! arrangement と piano_roll の双方が **完全に同じ ruler 操作 UX** (#024 / #041) を
-//! 持つため、 session struct / hit-test / snap 適用 endpoint 計算を 1 箇所に集約する。
-//! widget-neutral な形 (`start_beat` / `len_beats` を引数で受ける) で expose する。
-//!
-//! - [`PlayheadDragSession`] : plain (Shift 非保持) ruler click / drag による seek session
-//! - [`LoopDragSession`] / [`LoopDragKind`] : Shift + ruler drag による loop range edit session
-//! - [`LoopBandHit`] / [`loop_band_hit_kind`] : 既存 loop range の handle hit-test
-//! - [`compute_loop_drag_endpoints`] : drag 中 / release 時の snap 適用済 `(start, end)` 計算
+//! アレンジ・ピアノロール・クリップ編集面 (`view::clip_ruler`) の 3 つのルーラーが、同じ [`RulerDrag`] で操作を受ける。
+//! グリッドへの吸着・掴み方・取りやめの規則はここだけにあり、widget は位置を渡して結果の拍を流すだけ。
 
+use common::model::ClipKey;
 use common::snap::SnapConfig;
+use daw_ui_core::Modifiers;
 use daw_ui_core::widgets::heavy::HeavyCtx;
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
-/// loop band の hit 種別 (start handle / end handle / 中央 / 範囲外)。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoopBandHit {
-    Start,
-    End,
-    Middle,
-}
-
-/// ruler 上に既存 loop range `(start_beat, end_beat)` が描画されている前提で、
-/// `px` 位置が start handle / end handle / 中央帯 / 範囲外のどれにあたるかを返す。
-///
-/// `start_beat` / `len_beats` は ruler の表示 view (px → beat 変換用)。 `handle_radius_px`
-/// は端 handle の hit 半径 (4px が arrangement/piano_roll 共通 default)。 ruler 帯自体の
-/// vertical hit (y 軸方向) もここで判定する。
-#[must_use]
-#[allow(clippy::cast_possible_truncation)]
-pub fn loop_band_hit_kind(
-    range: (f64, f64),
-    start_beat: f64,
-    len_beats: f64,
-    ruler: Rect,
-    px: f32,
-    handle_radius_px: f32,
-) -> Option<LoopBandHit> {
-    if !ruler.contains(px, ruler.y + ruler.h * 0.5) {
-        return None;
-    }
-    let beat_to_px = f64::from(ruler.w) / len_beats.max(1e-6);
-    let start_x = ruler.x + ((range.0 - start_beat) * beat_to_px) as f32;
-    let end_x = ruler.x + ((range.1 - start_beat) * beat_to_px) as f32;
-    let edge = handle_radius_px.max(1.0);
-    // 短い loop (ズームアウト) では両端の当たりが重なる。近い端を掴み、同じ距離なら後に描いた End
-    // ([`draw_loop_band`] の描画順、`daw_ui_core::NearestHit`)。
-    let handle = [(LoopBandHit::Start, (px - start_x).abs()), (LoopBandHit::End, (px - end_x).abs())]
-        .into_iter()
-        .filter(|&(_, d)| d <= edge)
-        .collect::<daw_ui_core::NearestHit<_>>()
-        .best();
-    if let Some((hit, _)) = handle {
-        Some(hit)
-    } else if px > start_x && px < end_x {
-        Some(LoopBandHit::Middle)
-    } else {
-        None
-    }
-}
+use super::release_rewind::{RewindAxes, accept_release_pos};
+use crate::app::AppEvent;
+use crate::event_launcher::LauncherEvent;
 
 /// loop drag の sub-mode (どの端点を動かすか)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,101 +26,239 @@ pub enum LoopDragKind {
     NewRange,
 }
 
-/// M14 Phase 63j (#024) / Phase 69 (#041): Shift + ruler drag による loop range edit session。
-///
-/// arrangement / piano_roll で完全同形。 press frame で `Some(...)` 化、 continuation frame で
-/// `last_mouse_x` / `last_alt` を update、 release frame で `take()` して `SetLoopRange` を発行。
-/// drag overlay (preview) と release commit が **同じ `compute_loop_drag_endpoints` helper を共有**
-/// することで、 「release で grid に飛ぶ」 不整合を構造的に回避する。
+/// ループ範囲のドラッグ。引いている間の予告と離したときの確定が、同じ [`compute_loop_drag_endpoints`] を通る。
 #[derive(Clone, Copy, Debug)]
-pub struct LoopDragSession {
-    pub kind: LoopDragKind,
-    pub anchor_loop: (f64, f64),
-    pub anchor_press_beat: f64,
-    /// press 時 mouse x (release frame の巻き戻し検知用、 ClipDragSession.anchor_mouse と同 idiom)。
-    pub anchor_mouse_x: f32,
-    /// drag 中の最終 mouse x 位置 (release frame の `pointer.pos` に頼らない保険、
-    /// `ClipDragSession.last_mouse` と同じ理由)。
-    pub last_mouse_x: f32,
-    /// drag 中の最終 alt 状態。 `ClipDragSession.last_alt` と同じ仕組みで track
-    /// (continuation で update、 release で skip)。 release frame の
-    /// `pointer.modifiers.alt` が ModifiersChanged 先行で false 化する race を回避。
-    pub last_alt: bool,
+struct LoopDragSession {
+    owner: LoopOwner,
+    kind: LoopDragKind,
+    anchor_loop: (f64, f64),
+    anchor_press_beat: f64,
+    /// 押した x (離したフレームに winit が位置を巻き戻したのを見分ける)。
+    anchor_mouse_x: f32,
+    last_mouse_x: f32,
+    /// 離す前の `Alt` (離したフレームでは、先に離れていることがある)。
+    last_alt: bool,
 }
 
-/// M14 Phase 63j (#024) / Phase 69 (#041): ruler 上の plain (= Shift 非保持) click / drag による
-/// playhead seek セッション。 press frame で `Some(...)` 化、 continuation frame で毎 frame
-/// `SetPlayheadBeat` を発行 (`last_emitted_beat` で同値発火を抑制)。 release frame で `take()` して
-/// discard (commit-by-release 無し、 既に逐次発行済)。
+/// 帯の端を掴める半幅 (px)。
+const LOOP_HANDLE_RADIUS_PX: f32 = 4.0;
+
+/// ルーラーの矩形と、そこに映している拍の範囲、吸着の設定。
 #[derive(Clone, Copy, Debug)]
-pub struct PlayheadDragSession {
-    /// drag 中の最終 mouse x 位置 (release frame の `pointer.pos` に頼らない保険、
-    /// `ClipDragSession.last_mouse` と同理由)。 release では emit しないので現状未使用だが、
-    /// 他 drag session と field 構成を揃えて将来の visual debug を容易にする。
-    pub last_mouse_x: f32,
-    /// drag 中に最後に発火した snap 適用済 beat 値 (毎 frame 同値発火を抑制)。
-    /// press frame で初期化済み (= press 即発行値)、 continuation で differ 時のみ更新 + emit。
-    pub last_emitted_beat: f64,
-    /// r.md #127: press 直前のプレイヘッド位置。 Esc でキャンセルしたらここへ戻す
-    /// (`None` = 位置未設定だったので戻し先が無い)。
-    pub anchor_beat: Option<f64>,
+pub struct RulerAxis {
+    pub rect: Rect,
+    pub start_beat: f64,
+    pub len_beats: f64,
+    pub snap: SnapConfig,
+    /// 指せる拍の範囲 (`None` = 縛らない)。ルーラーの外まで引いても、左右の余白を押しても、ここまで。
+    pub reach: Option<(f64, f64)>,
 }
 
-/// loop band overlay の描画 (背景帯 + 左右 handle bar)。 arrangement / piano_roll 両 widget が
-/// ruler 上に同 idiom で loop range を表示するための共有 helper。
-///
-/// - `range`: 描画する `(start_beat, end_beat)` (順序は内部で正規化)
-/// - `start_beat` / `len_beats`: ruler の表示 view (px 変換用)
-/// - `ruler`: ruler rect (band の x range をここに clip、 handle bar の y/h もここに揃える)
-/// - `band_color`: 帯部分の塗り色 (半透明推奨、 arrangement style default は cyan ~0.20 alpha)
-/// - `handle_color`: 左右 handle bar の色 (不透明 cyan 系)
-/// - `handle_w`: handle bar の幅 (px)
-#[allow(clippy::too_many_arguments)]
+impl RulerAxis {
+    fn px_per_beat(&self) -> f64 {
+        f64::from(self.rect.w.max(1.0)) / self.len_beats.max(1e-6)
+    }
+
+    /// 吸着の粗さを決める横の倍率。
+    #[allow(clippy::cast_possible_truncation)]
+    fn zoom(&self) -> f32 {
+        self.px_per_beat() as f32
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn x_of(&self, beat: f64) -> f32 {
+        self.rect.x + ((beat - self.start_beat) * self.px_per_beat()) as f32
+    }
+
+    fn beat_at(&self, px: f32) -> f64 {
+        let beat = self.start_beat + f64::from(px - self.rect.x) / self.px_per_beat();
+        self.reach.map_or(beat, |(lo, hi)| beat.clamp(lo, hi.max(lo)))
+    }
+
+    fn snapped_beat(&self, px: f32, alt: bool) -> f64 {
+        self.snap.snap_beat(self.beat_at(px), alt, self.zoom())
+    }
+
+    /// `px` がループの帯 `range` のどこを掴むか (帯の外・ルーラーの外は `None`)。
+    #[must_use]
+    pub fn band_at(&self, range: (f64, f64), px: f32) -> Option<LoopDragKind> {
+        if px < self.rect.x || px >= self.rect.x + self.rect.w {
+            return None;
+        }
+        let (start_x, end_x) = (self.x_of(range.0), self.x_of(range.1));
+        // 短い loop (ズームアウト) では両端の当たりが重なる。近い端を掴み、同じ距離なら後に描いた End
+        // ([`draw_loop_band`] の描画順、`daw_ui_core::NearestHit`)。
+        let handle = [(LoopDragKind::Start, (px - start_x).abs()), (LoopDragKind::End, (px - end_x).abs())]
+            .into_iter()
+            .filter(|&(_, d)| d <= LOOP_HANDLE_RADIUS_PX)
+            .collect::<daw_ui_core::NearestHit<_>>()
+            .best();
+        handle.map(|(kind, _)| kind).or_else(|| (px > start_x && px < end_x).then_some(LoopDragKind::Middle))
+    }
+}
+
+/// ルーラーの帯が示すループの持ち主。掴み方と書き戻し先が変わる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopOwner {
+    /// 曲のループ範囲。素のドラッグは再生位置、`Shift`+ドラッグで帯を掴む / 範囲を引き直す。
+    Song,
+    /// 開いているランチャーのセルのループ。素のドラッグで帯を掴み、`Shift`+ドラッグで引き直す。セルの拍 (content の拍
+    /// そのもの) は曲の拍ではないので、再生位置は動かさない。
+    Cell(ClipKey),
+}
+
+impl LoopOwner {
+    /// 引き終えた範囲の書き戻し。
+    #[must_use]
+    pub fn commit_event(self, (start, end): (f64, f64)) -> AppEvent {
+        match self {
+            Self::Song => AppEvent::SetLoopRange { start, end },
+            Self::Cell(cell) => AppEvent::Launcher(LauncherEvent::SetCellLoop { cell, start, end }),
+        }
+    }
+
+    /// 範囲を置ける最初の拍 (曲に 0 より前は無い。セルは中身の頭より前へも出せる)。
+    fn first_beat(self) -> f64 {
+        match self {
+            Self::Song => 0.0,
+            Self::Cell(_) => f64::NEG_INFINITY,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RulerSession {
+    Seek {
+        /// 最後に置いた拍。変わったときだけ置き直す (押したまま止めている間に、進む再生を引き戻し続けない)。
+        sought: f64,
+        /// 押す前の再生位置 (取りやめたらここへ戻す)。
+        before: Option<f64>,
+    },
+    Loop(LoopDragSession),
+}
+
+/// ルーラーのドラッグ 1 つ (widget がフレームを跨いで持つ)。再生位置は動かしながら置き、ループ範囲は離したときに確定する。
+/// どちらもグリッドに寄り、`Alt` を押している間は寄らない。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RulerDrag(Option<RulerSession>);
+
+impl RulerDrag {
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// 掴んでいる帯の場所。
+    #[must_use]
+    pub fn loop_kind(&self) -> Option<LoopDragKind> {
+        match self.0 {
+            Some(RulerSession::Loop(ld)) => Some(ld.kind),
+            _ => None,
+        }
+    }
+
+    /// ルーラーの `px` を押した。戻り値は再生位置を置く拍。`playhead` = 押す前の再生位置。
+    pub fn press(
+        &mut self,
+        axis: &RulerAxis,
+        owner: LoopOwner,
+        loop_range: Option<(f64, f64)>,
+        playhead: Option<f64>,
+        px: f32,
+        held: Modifiers,
+    ) -> Option<f64> {
+        let hit = || loop_range.and_then(|range| axis.band_at(range, px));
+        let kind = match (owner, held.shift) {
+            (LoopOwner::Song, false) => {
+                let sought = axis.snapped_beat(px, held.alt).max(0.0);
+                self.0 = Some(RulerSession::Seek { sought, before: playhead });
+                return Some(sought);
+            }
+            (LoopOwner::Song, true) => hit().unwrap_or(LoopDragKind::NewRange),
+            (LoopOwner::Cell(_), true) => LoopDragKind::NewRange,
+            (LoopOwner::Cell(_), false) => hit()?,
+        };
+        // 引き直しの始点は押した所で吸着させる。帯を掴んだときは、押した所からの動きを測るので生の拍。
+        let anchor_press_beat =
+            if kind == LoopDragKind::NewRange { axis.snapped_beat(px, held.alt).max(owner.first_beat()) } else { axis.beat_at(px) };
+        self.0 = Some(RulerSession::Loop(LoopDragSession {
+            owner,
+            kind,
+            anchor_loop: loop_range.unwrap_or((anchor_press_beat, anchor_press_beat)),
+            anchor_press_beat,
+            anchor_mouse_x: px,
+            last_mouse_x: px,
+            last_alt: held.alt,
+        }));
+        None
+    }
+
+    /// 引いている間と離したフレームに、ポインタの位置を渡す。戻り値は再生位置を置き直す拍 (変わったときだけ)。
+    pub fn follow(&mut self, axis: &RulerAxis, px: f32, alt: bool, released: bool) -> Option<f64> {
+        match self.0.as_mut()? {
+            RulerSession::Seek { sought, .. } => {
+                let next = axis.snapped_beat(px, alt).max(0.0);
+                if released || (next - *sought).abs() <= 1e-6 {
+                    return None;
+                }
+                *sought = next;
+                Some(next)
+            }
+            RulerSession::Loop(ld) => {
+                if accept_release_pos(released, RewindAxes::X { cur: px, anchor: ld.anchor_mouse_x }) {
+                    ld.last_mouse_x = px;
+                }
+                if !released {
+                    ld.last_alt = alt;
+                }
+                None
+            }
+        }
+    }
+
+    /// 引いているループ範囲。引いている間の予告にも、離したフレームの確定にも使う。
+    #[must_use]
+    pub fn loop_range(&self, axis: &RulerAxis) -> Option<(f64, f64)> {
+        let Some(RulerSession::Loop(ld)) = &self.0 else { return None };
+        Some(compute_loop_drag_endpoints(ld, axis.beat_at(ld.last_mouse_x), &axis.snap, axis.zoom()))
+    }
+
+    /// 途中で捨てる。`escaped` = `Esc` で取りやめた (戻り値の、押す前の再生位置へ戻す)。離したのを見られなかっただけなら、
+    /// 離した所のまま。
+    pub fn cancel(&mut self, escaped: bool) -> Option<f64> {
+        match self.0.take()? {
+            RulerSession::Seek { before, .. } => before.filter(|_| escaped),
+            RulerSession::Loop(_) => None,
+        }
+    }
+}
+
+/// ループ範囲の帯と、両端の縦棒 (幅 `handle_w`)。帯はルーラーの中だけ、縦棒は端に半分掛かっていても描く。
 pub fn draw_loop_band<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
+    axis: &RulerAxis,
     range: (f64, f64),
-    start_beat: f64,
-    len_beats: f64,
-    ruler: Rect,
     band_color: Color,
     handle_color: Color,
     handle_w: f32,
 ) {
-    let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
-    let beat_to_px = f64::from(ruler.w) / len_beats.max(1e-6);
-    #[allow(clippy::cast_possible_truncation)]
-    let x0 = ruler.x + ((lo - start_beat) * beat_to_px) as f32;
-    #[allow(clippy::cast_possible_truncation)]
-    let x1 = ruler.x + ((hi - start_beat) * beat_to_px) as f32;
+    let ruler = axis.rect;
+    let (x0, x1) = (axis.x_of(range.0.min(range.1)), axis.x_of(range.0.max(range.1)));
     let band_x = x0.max(ruler.x);
     let band_w = (x1.min(ruler.x + ruler.w) - band_x).max(0.0);
     if band_w > 0.0 {
-        push_filled_rect(
-            hctx,
-            Rect { x: band_x, y: ruler.y, w: band_w, h: ruler.h },
-            band_color,
-        );
+        push_filled_rect(hctx, Rect { x: band_x, w: band_w, ..ruler }, band_color);
     }
     let hw = handle_w * 0.5;
-    if x0 >= ruler.x - hw && x0 <= ruler.x + ruler.w + hw {
-        push_filled_rect(
-            hctx,
-            Rect { x: x0 - hw, y: ruler.y, w: handle_w, h: ruler.h },
-            handle_color,
-        );
-    }
-    if x1 >= ruler.x - hw && x1 <= ruler.x + ruler.w + hw {
-        push_filled_rect(
-            hctx,
-            Rect { x: x1 - hw, y: ruler.y, w: handle_w, h: ruler.h },
-            handle_color,
-        );
+    for x in [x0, x1] {
+        if x >= ruler.x - hw && x <= ruler.x + ruler.w + hw {
+            push_filled_rect(hctx, Rect { x: x - hw, w: handle_w, ..ruler }, handle_color);
+        }
     }
 }
 
 /// ホーム印 (r.md #121): Space が再生を始める位置を ruler の下辺に ▽ (下向き三角) で描く。
 /// Live の insert marker と同じ役割。 プレイヘッド線と同じ色だが形が違うので見分けがつく。
-/// arrangement / piano_roll と、クリップ編集面の ruler (`view::clip_ruler`) が同じ形で描くための共有 helper。
 ///
 /// 三角は線の primitive だけで描く (glyph は font 不在で不可視になる — `ui/CLAUDE.md`
 /// の disclosure 罠)。 幅 [`HOME_MARKER_W`] / 高さ [`HOME_MARKER_H`] を 1px の水平線で
@@ -175,18 +266,15 @@ pub fn draw_loop_band<M: ?Sized + 'static>(
 /// (幅の半分は ruler の外へ出る)。
 pub fn draw_home_marker<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
+    axis: &RulerAxis,
     beat: f64,
-    start_beat: f64,
-    len_beats: f64,
-    ruler: Rect,
     color: Color,
 ) {
-    if ruler.h <= 0.0 || beat < start_beat || beat > start_beat + len_beats {
+    let ruler = axis.rect;
+    if ruler.h <= 0.0 || beat < axis.start_beat || beat > axis.start_beat + axis.len_beats {
         return;
     }
-    let beat_to_px = f64::from(ruler.w) / len_beats.max(1e-6);
-    #[allow(clippy::cast_possible_truncation)]
-    let x = (ruler.x + ((beat - start_beat) * beat_to_px) as f32).round();
+    let x = axis.x_of(beat).round();
     let h = HOME_MARKER_H.min(ruler.h);
     let bottom = ruler.y + ruler.h;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -229,12 +317,12 @@ fn push_filled_rect<M: ?Sized + 'static>(hctx: &mut HeavyCtx<'_, '_, M>, r: Rect
 /// - **Start / End drag**: 掴んだ端を、押した所からの移動ぶん動かして grid に乗せる。反対の端は越えない。
 /// - **Middle drag**: `anchor_loop.0` を grid に乗せた差分を両端に足す (長さは変わらない)。
 /// - ↑ の 3 つは [`SnapConfig::snap_delta_at_pivot`] を通るので、クリックしただけでは動かない。
-/// - **NewRange**: `anchor_press_beat` は press 時に snap 済 (caller 側責務)、 ここは cur_beat だけ
-///   snap。 両端を独立に snap してから順序正規化。 duration 0 でも問題なし (caller 側で扱う)。
+/// - **NewRange**: `anchor_press_beat` は [`RulerDrag::press`] が snap 済、 ここは cur_beat だけ
+///   snap。 両端を独立に snap してから順序正規化。 duration 0 なら範囲なし。
+/// - どれも [`LoopOwner::first_beat`] より前へは出ない (Middle は止まるだけで、縮まない)。
 ///
 /// `last_alt = true` で snap 一時無効 (raw 通過、 `MoveClips` と同じ alt 直交 policy)。
-#[must_use]
-pub fn compute_loop_drag_endpoints(
+fn compute_loop_drag_endpoints(
     ld: &LoopDragSession,
     cur_beat_raw: f64,
     snap: &SnapConfig,
@@ -242,17 +330,18 @@ pub fn compute_loop_drag_endpoints(
 ) -> (f64, f64) {
     let alt = ld.last_alt;
     let (start, end) = ld.anchor_loop;
+    let first = ld.owner.first_beat();
     let delta_of =
         |pivot: f64| snap.snap_delta_at_pivot(pivot, cur_beat_raw - ld.anchor_press_beat, alt, zoom_x_px_per_beat);
     match ld.kind {
-        LoopDragKind::Start => ((start + delta_of(start)).min(end), end),
+        LoopDragKind::Start => ((start + delta_of(start)).max(first).min(end), end),
         LoopDragKind::End => (start, (end + delta_of(end)).max(start)),
         LoopDragKind::Middle => {
-            let delta = delta_of(start);
+            let delta = delta_of(start).max(first - start);
             (start + delta, end + delta)
         }
         LoopDragKind::NewRange => {
-            let other = snap.snap_beat(cur_beat_raw, alt, zoom_x_px_per_beat);
+            let other = snap.snap_beat(cur_beat_raw, alt, zoom_x_px_per_beat).max(first);
             (ld.anchor_press_beat.min(other), ld.anchor_press_beat.max(other))
         }
     }
@@ -272,49 +361,50 @@ mod tests {
         }
     }
 
-    /// `loop_band_hit_kind`: start handle 上 (px 距離 < 4px) は `Start`。
-    #[test]
-    fn loop_band_hit_kind_start_handle() {
-        let ruler = Rect { x: 0.0, y: 0.0, w: 400.0, h: 16.0 };
-        // start_beat=0.0, len_beats=8.0, ruler.w=400 → 1 beat = 50 px、 range start=2.0 → x=100
-        let hit = loop_band_hit_kind((2.0, 6.0), 0.0, 8.0, ruler, 100.0, 4.0);
-        assert_eq!(hit, Some(LoopBandHit::Start));
+    /// 拍 0〜8 を 400 px に映す (1 拍 = 50 px)。
+    fn axis() -> RulerAxis {
+        let rect = Rect { x: 0.0, y: 0.0, w: 400.0, h: 16.0 };
+        RulerAxis { rect, start_beat: 0.0, len_beats: 8.0, snap: snap_quarter_beat(), reach: None }
     }
 
-    /// `loop_band_hit_kind`: end handle 上 (px 距離 < 4px) は `End`。
+    /// `band_at`: start handle 上 (px 距離 < 4px) は `Start`。
     #[test]
-    fn loop_band_hit_kind_end_handle() {
-        let ruler = Rect { x: 0.0, y: 0.0, w: 400.0, h: 16.0 };
+    fn band_at_start_handle() {
+        // range start=2.0 → x=100
+        let hit = axis().band_at((2.0, 6.0), 100.0);
+        assert_eq!(hit, Some(LoopDragKind::Start));
+    }
+
+    /// `band_at`: end handle 上 (px 距離 < 4px) は `End`。
+    #[test]
+    fn band_at_end_handle() {
         // range end=6.0 → x=300
-        let hit = loop_band_hit_kind((2.0, 6.0), 0.0, 8.0, ruler, 300.0, 4.0);
-        assert_eq!(hit, Some(LoopBandHit::End));
+        let hit = axis().band_at((2.0, 6.0), 300.0);
+        assert_eq!(hit, Some(LoopDragKind::End));
     }
 
-    /// `loop_band_hit_kind`: 中央帯 (start_x < px < end_x、 handle 外) は `Middle`。
+    /// `band_at`: 中央帯 (start_x < px < end_x、 handle 外) は `Middle`。
     #[test]
-    fn loop_band_hit_kind_middle() {
-        let ruler = Rect { x: 0.0, y: 0.0, w: 400.0, h: 16.0 };
-        let hit = loop_band_hit_kind((2.0, 6.0), 0.0, 8.0, ruler, 200.0, 4.0);
-        assert_eq!(hit, Some(LoopBandHit::Middle));
+    fn band_at_middle() {
+        let hit = axis().band_at((2.0, 6.0), 200.0);
+        assert_eq!(hit, Some(LoopDragKind::Middle));
     }
 
     /// ズームアウトで loop が数 px になり両端の当たり (±4px) が重なると、**近い端**を掴む
     /// (先に判定する Start ではない)。同じ距離なら後に描いた End。
     #[test]
-    fn loop_band_hit_kind_overlapping_handles_pick_the_nearer_edge() {
-        let ruler = Rect { x: 0.0, y: 0.0, w: 400.0, h: 16.0 };
+    fn band_at_overlapping_handles_pick_the_nearer_edge() {
         // 1 beat = 50 px。range 2.0..2.1 → start_x = 100 / end_x = 105。
-        let hit = |px: f32| loop_band_hit_kind((2.0, 2.1), 0.0, 8.0, ruler, px, 4.0);
-        assert_eq!(hit(101.0), Some(LoopBandHit::Start), "Start に 1px / End に 4px");
-        assert_eq!(hit(104.0), Some(LoopBandHit::End), "Start に 4px / End に 1px");
-        assert_eq!(hit(102.5), Some(LoopBandHit::End), "同じ距離は後に描いた End");
+        let hit = |px: f32| axis().band_at((2.0, 2.1), px);
+        assert_eq!(hit(101.0), Some(LoopDragKind::Start), "Start に 1px / End に 4px");
+        assert_eq!(hit(104.0), Some(LoopDragKind::End), "Start に 4px / End に 1px");
+        assert_eq!(hit(102.5), Some(LoopDragKind::End), "同じ距離は後に描いた End");
     }
 
-    /// `loop_band_hit_kind`: 範囲外 (end_x より右) は `None`。
+    /// `band_at`: 範囲外 (end_x より右) は `None`。
     #[test]
-    fn loop_band_hit_kind_outside() {
-        let ruler = Rect { x: 0.0, y: 0.0, w: 400.0, h: 16.0 };
-        let hit = loop_band_hit_kind((2.0, 6.0), 0.0, 8.0, ruler, 380.0, 4.0);
+    fn band_at_outside() {
+        let hit = axis().band_at((2.0, 6.0), 380.0);
         assert_eq!(hit, None);
     }
 
@@ -322,6 +412,7 @@ mod tests {
     #[test]
     fn loop_endpoints_start_drag_snaps_moving_endpoint() {
         let ld = LoopDragSession {
+            owner: LoopOwner::Song,
             kind: LoopDragKind::Start,
             anchor_loop: (4.0, 12.0),
             anchor_press_beat: 4.0,
@@ -339,6 +430,7 @@ mod tests {
     #[test]
     fn loop_endpoints_end_drag_snaps_moving_endpoint() {
         let ld = LoopDragSession {
+            owner: LoopOwner::Song,
             kind: LoopDragKind::End,
             anchor_loop: (4.0, 12.0),
             anchor_press_beat: 12.0,
@@ -357,6 +449,7 @@ mod tests {
     #[test]
     fn loop_endpoints_middle_drag_preserves_duration_with_snap() {
         let ld = LoopDragSession {
+            owner: LoopOwner::Song,
             kind: LoopDragKind::Middle,
             anchor_loop: (4.0, 12.0),
             anchor_press_beat: 6.0,
@@ -375,11 +468,30 @@ mod tests {
         );
     }
 
+    /// 曲の先頭より左へは出ず、そこで止まる (長さは変わらない)。セルは中身の頭より前へも出せる。
+    #[test]
+    fn a_moved_loop_stops_at_the_song_head_without_shrinking() {
+        let cell = LoopOwner::Cell(ClipKey { track_id: 1, clip_id: 1 });
+        for (owner, want) in [(LoopOwner::Song, (0.0, 4.0)), (cell, (-2.0, 2.0))] {
+            let ld = LoopDragSession {
+                owner,
+                kind: LoopDragKind::Middle,
+                anchor_loop: (1.0, 5.0),
+                anchor_press_beat: 4.0,
+                anchor_mouse_x: 0.0,
+                last_mouse_x: 0.0,
+                last_alt: false,
+            };
+            assert_eq!(compute_loop_drag_endpoints(&ld, 1.0, &snap_quarter_beat(), 50.0), want, "{owner:?}");
+        }
+    }
+
     /// NewRange は anchor_press_beat は press 時 snap 済前提、 helper は cur_beat だけ snap。
     /// 両端を順序 (min, max) で正規化。
     #[test]
     fn loop_endpoints_newrange_snaps_both_endpoints() {
         let ld = LoopDragSession {
+            owner: LoopOwner::Song,
             kind: LoopDragKind::NewRange,
             anchor_loop: (2.0, 2.0),
             anchor_press_beat: 2.0,
@@ -397,6 +509,7 @@ mod tests {
     #[test]
     fn loop_endpoints_newrange_normalizes_reversed_drag() {
         let ld = LoopDragSession {
+            owner: LoopOwner::Song,
             kind: LoopDragKind::NewRange,
             anchor_loop: (8.0, 8.0),
             anchor_press_beat: 8.0,
@@ -415,6 +528,7 @@ mod tests {
     #[test]
     fn loop_endpoints_alt_disables_snap() {
         let ld = LoopDragSession {
+            owner: LoopOwner::Song,
             kind: LoopDragKind::Start,
             anchor_loop: (4.0, 12.0),
             anchor_press_beat: 4.0,
@@ -433,6 +547,7 @@ mod tests {
         let snap = snap_quarter_beat();
         for (kind, press) in [(LoopDragKind::Start, 4.1), (LoopDragKind::End, 12.4), (LoopDragKind::Middle, 8.0)] {
             let ld = LoopDragSession {
+                owner: LoopOwner::Song,
                 kind,
                 anchor_loop: (4.1, 12.4),
                 anchor_press_beat: press,
@@ -449,6 +564,7 @@ mod tests {
     #[test]
     fn loop_endpoints_snap_off_returns_raw() {
         let ld = LoopDragSession {
+            owner: LoopOwner::Song,
             kind: LoopDragKind::Start,
             anchor_loop: (4.0, 12.0),
             anchor_press_beat: 4.0,

@@ -10,7 +10,7 @@ use common::model::{EventFade, FadeCurve};
 use common::snap::CLICK_SLOP_PX;
 use daw_ui_core::{Palette, polyline};
 
-use super::drag::{RewindAxes, accept_release_pos};
+use crate::widgets::release_rewind::{RewindAxes, accept_release_pos};
 use super::*;
 
 /// 掴む正方形の大きさ (px)。

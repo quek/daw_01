@@ -5,12 +5,12 @@ use std::hash::Hash;
 
 use common::snap::SnapConfig;
 use common::time::{TimeDisplay, TimeMapping};
-use daw_ui_core::{DragKind, Edit, Ui, ViewportState1D};
+use daw_ui_core::{DragKind, Edit, Ui, ViewportState1D, WidgetId};
 use daw_ui_renderer::Rect;
 
-use crate::app::{AppData, AppEvent};
+use crate::app::AppData;
 use crate::widgets::arrangement::ArrangementStyle;
-use crate::widgets::ruler_ops::draw_home_marker;
+use crate::widgets::ruler_ops::{LoopOwner, RulerAxis, RulerDrag, draw_home_marker, draw_loop_band};
 use crate::widgets::time_grid::{BarBeatGridStyle, GridLines, TimeGridExt, TimeRulerStyle};
 use crate::widgets::zoom_drag::{ZoomDrag, zoom_drag};
 
@@ -69,7 +69,7 @@ fn widened(rect: Rect, view: RulerView) -> (Rect, RulerView) {
     )
 }
 
-/// 描画 + 操作 (plain drag = 連続 seek / Shift+drag = release でループ範囲)。
+/// 描画 + 操作 (アレンジ / ピアノロールと同じ [`RulerDrag`])。`snap` = グリッドへの寄せ方。
 /// `interactive = false` なら表示だけ (セルは song の時間軸に居ないので seek の意味が無い)。
 pub(crate) fn draw(
     app: &AppData,
@@ -77,6 +77,7 @@ pub(crate) fn draw(
     id: impl Hash + Copy,
     rect: Rect,
     view: RulerView,
+    snap: SnapConfig,
     interactive: bool,
 ) {
     if rect.w <= 0.0 || view.len_beats <= 0.0 {
@@ -92,69 +93,70 @@ pub(crate) fn draw(
         return;
     }
 
-    // ----- 既存 loop region overlay (ruler 上に半透明バンド) -----
-    // arrangement view と同色の cyan、 view 範囲との交差のみ描画。
-    if let Some((lstart, lend)) = app.cur.transport.loop_region.range() {
-        let RulerView { start_song, len_beats, .. } = shown;
-        let visible_start = lstart.max(start_song);
-        let visible_end = lend.min(start_song + len_beats);
-        if visible_end > visible_start {
-            #[allow(clippy::cast_possible_truncation)]
-            let nstart = ((visible_start - start_song) / len_beats) as f32;
-            #[allow(clippy::cast_possible_truncation)]
-            let nend = ((visible_end - start_song) / len_beats) as f32;
-            ui.push_rect(daw_ui_renderer::RectCommand {
-                rect: Rect {
-                    x: outer.x + nstart * outer.w,
-                    y: outer.y,
-                    w: ((nend - nstart) * outer.w).max(1.0),
-                    h: outer.h,
-                },
-                fill: p.loop_band.with_alpha(0.18),
-                border: p.loop_band.with_alpha(0.55),
-                border_width: 1.0,
-                radius: [0.0; 4],
-                clip_rect: Some(outer),
-            });
+    let axis = RulerAxis {
+        rect: outer,
+        start_beat: shown.start_song,
+        len_beats: shown.len_beats,
+        snap,
+        reach: Some((view.start_song, view.start_song + view.len_beats)),
+    };
+    // ループ範囲は、引いている間は予告の範囲。
+    let loop_range = app.cur.transport.loop_region.range();
+    let band = operate(app, ui, id, &axis, loop_range).or(loop_range);
+    let style = ArrangementStyle::from_theme(&app.theme);
+    ui.heavy(("clip_ruler_marks", id), |hctx| {
+        if let Some(range) = band {
+            draw_loop_band(hctx, &axis, range, style.loop_band, style.loop_handle, style.loop_handle_w);
         }
-    }
+        // r.md #121: ホーム印 (Space が再生を始める位置)。
+        if let Some(home) = app.cur.transport.home_beat {
+            draw_home_marker(hctx, &axis, home, style.playhead_color);
+        }
+    });
+}
 
-    // r.md #121: ホーム印 (Space が再生を始める位置)。アレンジ / ピアノロールと同じ ▽ を、ループの帯より手前に。
-    // セルは song の時間軸に居ないので、上の `interactive` で返している。
-    if let Some(home) = app.cur.transport.home_beat {
-        ui.heavy(("clip_ruler_home", id), |hctx| {
-            draw_home_marker(hctx, home, shown.start_song, shown.len_beats, outer, app.theme.daw.playhead);
-        });
-    }
-
-    // ----- 操作 (arrangement と同じ操作感) -----
-    let Some(drag) = ui.take_drag_in_rect(("clip_ruler_drag", id), outer) else {
-        return;
-    };
-    let to_song_beat = |x_px: f32| -> f64 {
-        let local_x = (x_px - rect.x).clamp(0.0, rect.w);
-        (view.start_song + f64::from(local_x / rect.w) * view.len_beats).max(0.0)
-    };
-    let cur_beat = to_song_beat(drag.current.0);
-    if drag.start_modifiers.shift {
-        // Shift+drag: release frame に commit。
-        if drag.kind == DragKind::Released {
-            let anchor_beat = to_song_beat(drag.anchor.0);
-            let (start, end) =
-                if anchor_beat <= cur_beat { (anchor_beat, cur_beat) } else { (cur_beat, anchor_beat) };
-            if (end - start).abs() > 1e-6 {
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SetLoopRange { start, end });
-                }));
+/// ポインタの操作。戻り値は引いている途中のループ範囲。
+fn operate(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    id: impl Hash + Copy,
+    axis: &RulerAxis,
+    loop_range: Option<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    let wid = WidgetId::ROOT.child(("clip_ruler_state", id));
+    // 速いクリックは、押すのと離すのが同じフレームに届く。
+    let up = ui.pointer().primary_just_released;
+    // 浮かぶ窓の上では位置が無い。その間は動かさない。
+    let px = ui.pointer().pos.map(|(x, _)| x);
+    let drag = ui.take_drag_in_rect(("clip_ruler_drag", id), axis.rect);
+    let escaped = ui.drag_cancel_requested();
+    let state: &mut RulerDrag = ui.widget_state(wid);
+    let mut range = None;
+    let seek = match drag.filter(|_| !escaped) {
+        None => state.cancel(escaped),
+        Some(drag) => {
+            let released = drag.kind == DragKind::Released || up;
+            let seek = if drag.kind == DragKind::Started {
+                let playhead = app.cur.transport.playhead_beat;
+                state.press(axis, LoopOwner::Song, loop_range, playhead, drag.anchor.0, drag.start_modifiers)
+            } else {
+                px.and_then(|px| state.follow(axis, px, drag.modifiers.alt, released))
+            };
+            range = state.loop_range(axis);
+            if released {
+                *state = RulerDrag::default();
+                if let Some(range) = range {
+                    let event = LoopOwner::Song.commit_event(range);
+                    ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
+                }
             }
+            seek
         }
-    } else if drag.kind != DragKind::Released {
-        // 素 drag / 単発 click: Started + Continuing で連続 seek。
-        // seek_playhead_to は「停止で戻るホーム」も更新する。
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.seek_playhead_to(cur_beat);
-        }));
+    };
+    if let Some(beat) = seek {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.seek_playhead_to(beat)));
     }
+    range
 }
 
 /// `view` を ruler とグリッドの座標に写す (2 つは必ず同じ範囲を指す)。

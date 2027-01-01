@@ -11,6 +11,7 @@ use daw_ui_core::color::composite_over;
 use daw_ui_core::{CursorIcon, Edit, Ui, WidgetId};
 use daw_ui_renderer::{Color, GlyphArea, Rect};
 
+use crate::widgets::release_rewind::{RewindAxes, accept_release_pos};
 use crate::app::{AppData, AppEvent};
 use crate::event_camera::CameraEvent;
 use crate::state::camera::CameraMode;
@@ -206,7 +207,7 @@ fn advance(
     let Some(d) = st.drag.as_mut() else { return (None, None) };
     if p.primary_just_released {
         // release は press の位置へ巻き戻って届くことがあるので、直前の位置で確定する。
-        if let Some((x, _)) = p.pos.filter(|(x, _)| (x - d.anchor_x).abs() > f32::EPSILON) {
+        if let Some((x, _)) = p.pos.filter(|&(x, _)| accept_release_pos(true, RewindAxes::X { cur: x, anchor: d.anchor_x })) {
             d.last_x = x;
         }
         let d = st.drag.take();

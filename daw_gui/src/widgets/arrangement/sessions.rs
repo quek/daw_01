@@ -7,21 +7,13 @@ use super::*;
 
 /// このフレームに生きている session (overlay / hover / cursor / heavy / header / rects が読む)。
 ///
-/// **14 session のうち 4 つを意図的に入れていない。 理由は 2 種類ある**:
+/// **session のうち 3 つを意図的に入れていない**:
 ///
 /// - `automation_lane_resize_drag` / `track_row_resize_drag` / `header_resize_drag` —
 ///   cursor がこの 3 つを読むのは release take の **後** なので (`cursor::apply` の
 ///   `resize_active` / `header_resize_active`)、 live snapshot に入れると release フレームで
 ///   `Some` に化けてカーソル形状が 1 フレーム変わる。
 ///   `cursor::apply` 内で `ui.widget_state` を読む形を維持する。
-/// - `playhead_drag` — **live snapshot を読む消費者が 1 つも無い**。 widget 内の
-///   `playhead_drag` 参照は press の起動 / `PressClaim` の 11 列挙 / drag continuation /
-///   per-frame emit / release take の discard、 および `release.rs` の marquee ゲートと
-///   `mod.rs` の端スクロール軸判定だけで、 後者 2 つはどちらも `&ArrangementState` を
-///   直接読む。 最終値は per-frame emit (`drag::emit_playhead`) が出しているので release
-///   commit も無く、 take して捨てるだけ。
-///   **「読む人がいないから入れない」であって「入れ忘れ」ではない。**
-///   復活させたくなったら、 まず消費者を 1 つ挙げること。
 #[derive(Default)]
 pub(super) struct LiveSessions {
     pub clip_drag: Option<ClipDragSession>,
@@ -29,7 +21,8 @@ pub(super) struct LiveSessions {
     pub clip_away: bool,
     /// 時間範囲のドラッグ (描画中のプレビュー帯に使う)。
     pub range_drag: Option<RangeDragSession>,
-    pub loop_drag: Option<LoopDragSession>,
+    /// ルーラーで引いているループ範囲 (吸着済み)。
+    pub loop_range: Option<(f64, f64)>,
     pub section_drag: Option<SectionDragSession>,
     pub track_reorder: Option<TrackReorderSession>,
     pub track_volume: Option<TrackVolumeDragSession>,
@@ -59,7 +52,8 @@ pub(super) struct ReleasedSessions {
     pub automation_segment_bend: Option<SegmentBend>,
     pub lane_resize: Option<AutomationLaneResizeDragSession>,
     pub section_drag: Option<SectionDragSession>,
-    pub loop_drag: Option<LoopDragSession>,
+    /// ルーラーで引き終えたループ範囲。
+    pub loop_range: Option<(f64, f64)>,
     /// `(source_track_ids, parent, anchor_after)`。 `resolve_track_drop` で解決済。
     pub pending_drop: Option<(Vec<u32>, Option<u32>, Option<u32>)>,
     /// `pending_drop` の hash。 release フレームの optimistic preview で cache miss を強制するため
@@ -69,7 +63,7 @@ pub(super) struct ReleasedSessions {
 
 /// session の clone (overlay 用) と release take を 1 度に行う。
 ///
-/// **`playhead_drag` / `track_row_resize_drag` / `header_resize_drag` は release フレームで
+/// **`track_row_resize_drag` / `header_resize_drag` は release フレームで
 /// `take()` して捨てるだけ** (per-frame emit で最終値が出ているので release commit は不要)。
 pub(super) fn take(
     ui: &mut Ui<'_, AppData>,
@@ -134,19 +128,15 @@ pub(super) fn take(
     } else {
         None
     };
-    live.loop_drag = {
-        let state: &mut ArrangementState = ui.widget_state(wid);
-        state.loop_drag
-    };
-    released.loop_drag = if pointer.primary_just_released {
-        let state: &mut ArrangementState = ui.widget_state(wid);
-        state.loop_drag.take()
-    } else {
-        None
-    };
+    let state: &mut ArrangementState = ui.widget_state(wid);
+    live.loop_range = state.ruler_drag.loop_range(&f.ruler_axis());
+    if pointer.primary_just_released {
+        released.loop_range = live.loop_range;
+        state.ruler_drag = RulerDrag::default();
+    }
 
     // M14 Phase 127 (daw_01 #105): section drag の overlay 用 copy (SectionDragSession は Copy) と
-    // release 取り出し (`loop_drag` と同 idiom)。
+    // release 取り出し。
     live.section_drag = {
         let state: &mut ArrangementState = ui.widget_state(wid);
         state.section_drag
@@ -212,13 +202,6 @@ pub(super) fn take(
     if pointer.primary_just_released {
         let state: &mut ArrangementState = ui.widget_state(wid);
         state.track_volume_drag = None;
-    }
-
-    // M14 Phase 63j (#024): playhead_drag は release frame で take して discard。
-    // continuous emit は per-frame block で完了済、 release 専用 commit は不要。
-    if pointer.primary_just_released {
-        let state: &mut ArrangementState = ui.widget_state(wid);
-        let _ = state.playhead_drag.take();
     }
 
     live.fade_drag = {
@@ -364,14 +347,6 @@ pub(super) fn overlays(
         (nd, beat_delta, track_delta)
     });
 
-    // M14 Phase 63j (#024): overlay の preview range も `compute_loop_drag_endpoints` で
-    // snap 適用済 (commit と同一値で確定、 release 時の「カクッ」 ずれを回避)。 alt は session の
-    // `last_alt` を真値とし、 `pointer.modifiers.alt` を直接見ない (clip_drag と同じ pattern)。
-    let loop_preview: Option<(f64, f64)> = live.loop_drag.map(|ld| {
-        let cur_beat = px_to_beat(ld.last_mouse_x, f.ruler.x, f.ruler.w, f.view);
-        compute_loop_drag_endpoints(&ld, cur_beat, &f.view.snap, f.zoom_x_px_per_beat)
-    });
-
     // 縮められる下限は確定 (`release`) と同じ。ドラッグしていなければ使われない。
     let clip_min_len = f.min_clip_len(clip.as_ref().is_some_and(|(nd, _, _)| nd.last_alt));
 
@@ -420,7 +395,7 @@ pub(super) fn overlays(
         // M14 Phase 127 (daw_01 #105): Arranger レーン overlay 用 capture。
         section: live.section_drag,
         reorder,
-        loop_preview,
+        loop_preview: live.loop_range,
         range_preview,
         reorder_hash: released.pending_reorder_hash,
     }

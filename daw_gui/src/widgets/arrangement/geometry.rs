@@ -478,9 +478,6 @@ pub fn track_index_from_y(y: f32, tops: &[f32]) -> Option<usize> {
     Some(i - 1)
 }
 
-// `LoopBandHit` / `loop_band_hit_kind` は M14 Phase 69 (#041) で
-// `crate::widgets::ruler_ops` に extract (piano_roll と共有)。
-
 #[inline]
 pub(super) fn px_to_beat(px: f32, lanes_x: f32, lanes_w: f32, view: ArrangementView) -> f64 {
     let beat_per_px = view.len_beats / f64::from(lanes_w.max(1.0));

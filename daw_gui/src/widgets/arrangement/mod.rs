@@ -38,10 +38,7 @@ use daw_ui_core::viewport::ViewportState1D;
 use daw_ui_core::widgets::heavy::HeavyCtx;
 use daw_ui_core::widgets::{muted_dim_fill, push_muted_hatch};
 use daw_ui_core::widgets::playhead::draw_playhead_line;
-use crate::widgets::ruler_ops::{
-    LoopBandHit, LoopDragKind, LoopDragSession, PlayheadDragSession,
-    compute_loop_drag_endpoints, draw_loop_band, loop_band_hit_kind,
-};
+use crate::widgets::ruler_ops::{LoopOwner, RulerAxis, RulerDrag, draw_home_marker, draw_loop_band};
 use crate::widgets::time_grid::{BarBeatGridStyle, GridLines, TimeGridExt, TimeRulerStyle};
 use daw_ui_core::widgets::toggle_button::ToggleButtonStyle;
 use daw_ui_core::{
@@ -90,8 +87,7 @@ use geometry::*;
 // r.md #77: `run.rs` (2,699 行 1 関数) をフェーズ軸で分割した兄弟モジュール群。
 // 子ファイルは `use super::*;` しか書かない流儀なので、 兄弟へ型を出すモジュールは
 // **glob re-export が必須** (既存の `use draw::*;` / `use geometry::*;` と同じ仕掛け)。
-// glob を足すのは「型を兄弟へ出すモジュール」だけ — `drag::RewindAxes` /
-// `header::HeaderClicks` / `render::HeavyInput` はモジュール内で閉じるので足さない
+// glob を足すのは「型を兄弟へ出すモジュール」だけ — `header::HeaderClicks` / `render::HeavyInput` はモジュール内で閉じるので足さない
 // (足すと `unused_imports` が `-D warnings` で落ちる)。
 mod cancel;
 mod clip_drag;
@@ -1410,9 +1406,6 @@ struct SectionDragSession {
     last_shift: bool,
 }
 
-// `LoopDragKind` / `LoopDragSession` は M14 Phase 69 (#041) で
-// `crate::widgets::ruler_ops` に extract (piano_roll と共有)。
-
 /// M10 Phase 46 / M14 Phase 63c (#016): track header drag&drop session。 release frame で
 /// **drop target に応じた `SetTrackParent`** (sibling の並べ替えは parent 不変 + `anchor_after`、parent 変更も同じ variant) を出す。
 /// multi-select 時は `source_track_ids` に selected_tracks をそのまま乗せて一括移動する。
@@ -1433,9 +1426,6 @@ struct TrackReorderSession {
     /// drag 中の最終 mouse x 位置 (`last_mouse_y` と同理由で release frame の巻き戻し対策に保持)。
     last_mouse_x: f32,
 }
-
-// `PlayheadDragSession` は M14 Phase 69 (#041) で
-// `crate::widgets::ruler_ops` に extract (piano_roll と共有)。
 
 /// M14 Phase 63n-5 (#030): lane 下端 splitter drag session (lane height 変更)。
 /// per-frame `SetLaneHeight` emit + release で
@@ -1514,12 +1504,10 @@ pub(crate) struct ArrangementState {
     clip_drag: Option<ClipDragSession>,
     /// 時間範囲のドラッグ (矩形選択 / 投げ縄を置き換えたもの)。
     range_drag: Option<RangeDragSession>,
-    loop_drag: Option<LoopDragSession>,
     track_reorder: Option<TrackReorderSession>,
     track_volume_drag: Option<TrackVolumeDragSession>,
-    /// M14 Phase 63j (#024): ruler plain click / drag による playhead seek セッション。
-    /// `Shift` 修飾無しの ruler 内 press で開始、 release で `take()` して discard。
-    playhead_drag: Option<PlayheadDragSession>,
+    /// ルーラーのドラッグ (再生位置 / ループ範囲)。
+    ruler_drag: RulerDrag,
     /// fade の正方形のドラッグ (クリップの移動 / リサイズより先に掴む)。
     fade_drag: Option<FadeDrag>,
     /// M14 Phase 63n-2 (#028): lane 内 point の drag session (release で MoveAutomationPoints 1 件)。
@@ -1564,10 +1552,9 @@ impl ArrangementState {
     fn any_drag_live(&self) -> bool {
         self.clip_drag.is_some()
             || self.range_drag.is_some()
-            || self.loop_drag.is_some()
             || self.track_reorder.is_some()
             || self.track_volume_drag.is_some()
-            || self.playhead_drag.is_some()
+            || self.ruler_drag.is_live()
             || self.fade_drag.is_some()
             || self.automation_point_drag.is_some()
             || self.automation_lane_resize_drag.is_some()
@@ -1715,9 +1702,6 @@ fn compute_section_drag_beat_delta(
     };
     snap.snap_delta_at_pivot(pivot, raw_beat_delta, sd.last_alt, zoom_x_px_per_beat)
 }
-
-// `compute_loop_drag_endpoints` は M14 Phase 69 (#041) で
-// `crate::widgets::ruler_ops` に extract (piano_roll と共有)。
 
 /// M14 Phase 61b (#011): caller の `data_generation` は track 構成 (順序 / mute / solo /
 /// volume / name / clip 個数) のみの責務に整理し、 clip 個別の `(id, start_beat, len_beats)`

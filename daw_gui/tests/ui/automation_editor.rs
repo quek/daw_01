@@ -972,6 +972,18 @@ fn アレンジのクリップは曲の拍で再生位置を出し_セルは鳴�
     assert_eq!(app.automation_editor_playhead_beat(CELL), None);
 }
 
+/// アレンジのクリップは曲の 16 拍から。
+#[test]
+fn ルーラーの_seek_はグリッドに寄る() {
+    let (mut app, _rx) = app_with_cell(Vec::new());
+    app.cur.view.arrange_snap_enabled = true;
+    app.cur.view.arrange_snap_choice = 1; // 1/4 = 1 拍
+    app.open_automation_editor(ARR);
+    let on_ruler = |beat: f64| (at(beat, 0.0).0, layout().ruler.y + 4.0);
+    run(&mut app, &drag(on_ruler(1.3), on_ruler(4.7), no_mods()));
+    assert_eq!(app.cur.transport.playhead_beat, Some(21.0));
+}
+
 /// 表示と値域の四隅にある点も、丸が欠けない。
 #[test]
 fn 端の点の丸が切れない() {
