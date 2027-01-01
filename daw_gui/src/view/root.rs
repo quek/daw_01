@@ -205,7 +205,6 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     crate::view::fm4::preset::draw(app, ui);
 
     status_bar::draw(app, ui, status_rect);
-    crate::view::automation_editor::clear_stale_target(app, ui);
 
     // Undo 履歴 window (r.md #29): inline な true-floating window の本体描画
     // (背景描画の後 = z-order 最前面)。 pointer 占有予約は build_root 冒頭の
@@ -881,85 +880,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     }
     clipboard_ops::dispatch_time_shortcuts(app, ui);
 
-    // ----- Grid snap / fit -----
-    // active view 判定は上で算出した `is_pianoroll_active` を共有する
-    // (マウスがエディタの段の上 AND クリップのタブで Piano Roll を見せている)。
-    if ui.take_shortcut("daw.toggle_snap") {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if is_pianoroll_active {
-                app.handle_event(AppEvent::TogglePianoRollSnap);
-            } else {
-                app.handle_event(AppEvent::ToggleArrangeSnap);
-            }
-        }));
-    }
-    // Mixer の格子の上の X は受けるだけで何もしない (見ていないアレンジのズームを動かさない)。
-    let on_mixer_grid = mixer_active
-        && ui.pointer().pos.is_some_and(|(_, y)| y < mixer_rect.y + crate::view::mixer_launcher::grid_height(app));
-    if ui.take_shortcut("daw.fit_view") && !on_mixer_grid {
-        // ポインタがランチャー帯 (セッションビュー) の上なら帯の全体表示 (全シーンを列幅に
-        // 収め、 行も lanes 高に収める)。 `R` の Arranger 判定と同じ「ポインタ位置の rect」 流儀。
-        // 帯が畳まれている (格子が零 rect) ときは帯の上でもアレンジ側へ倒す。
-        let launcher_pane = app.cur.peph.launcher_pane_rect;
-        let is_launcher_active = !is_pianoroll_active
-            && app.cur.peph.launcher_grid_rect.w > 0.0
-            && ui.pointer().pos.is_some_and(|(px, py)| launcher_pane.contains(px, py));
-        let fit_automation_editor = automation_editor_active.is_some();
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if fit_automation_editor {
-                app.fit_automation_editor();
-            } else if is_pianoroll_active {
-                app.handle_event(AppEvent::FitPianoRollToClip);
-            } else if is_launcher_active {
-                // `delete_current_surface` と同じく handler を直接呼ぶ (handle_event の
-                // match は FN-BUDGET 上限に張り付いており、 1 行 arm でも超過する)。
-                app.fit_launcher_to_scenes();
-            } else {
-                // arrangement: 直前のズームに戻る (履歴が空なら全体フィット)。
-                app.handle_event(AppEvent::ArrangeZoomBack);
-            }
-        }));
-    }
-    // Z: arrangement の段階ズーム (1 回目=横、 2 回目=縦)。 piano roll が active
-    // (= pointer が piano roll 上) のときは clip ズーム概念が無いので発火しない。
-    // text_input focus 中は gui_01 が単キーを抑制する。
-    if ui.take_shortcut("daw.zoom_selected_clip") {
-        let in_clip_editor = is_pianoroll_active || automation_editor_active.is_some();
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if !in_clip_editor {
-                app.handle_event(AppEvent::ZoomArrangeToSelectedClip {
-                    automation: zoom_automation,
-                });
-            }
-        }));
-    }
-    if ui.take_shortcut("daw.narrow_grid") {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if is_pianoroll_active {
-                app.handle_event(AppEvent::NarrowPianoRollGrid);
-            } else {
-                app.handle_event(AppEvent::NarrowArrangeGrid);
-            }
-        }));
-    }
-    if ui.take_shortcut("daw.widen_grid") {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if is_pianoroll_active {
-                app.handle_event(AppEvent::WidenPianoRollGrid);
-            } else {
-                app.handle_event(AppEvent::WidenArrangeGrid);
-            }
-        }));
-    }
-    if ui.take_shortcut("daw.toggle_triplet") {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if is_pianoroll_active {
-                app.handle_event(AppEvent::TogglePianoRollTriplet);
-            } else {
-                app.handle_event(AppEvent::ToggleArrangeTriplet);
-            }
-        }));
-    }
+    dispatch_grid_and_view_keys(app, ui, is_pianoroll_active, automation_editor_active.is_some(), mixer_rect, zoom_automation);
 
     // ----- Track solo (S): piano roll + arrangement / mixer / inspector -----
     // S キーで「マウス直下のトラック」を solo toggle する (mixer / arrangement の
@@ -1269,6 +1190,99 @@ fn give_escape_to_field(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let closed_by_state = app.cur.inline_rename_active() || app.cur.peph.editing_automation_point.is_some();
     if !closed_by_state && !escape_is_taken(app) && !app.loudness_in_progress() {
         ui.hand_escape_to_field();
+    }
+}
+
+/// グリッド (`G` / 細かく / 粗く / 三連) と表示の寄せ (`X` / `Z`) のキー。相手はポインタの下の面で決まる: Piano Roll の
+/// 上ならノートのグリッド、Audio Editor / Automation Editor とアレンジの上ならアレンジのグリッド。
+fn dispatch_grid_and_view_keys(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    is_pianoroll_active: bool,
+    in_automation_editor: bool,
+    mixer_rect: Rect,
+    zoom_automation: bool,
+) {
+    // Audio Editor はポインタの下の判定では Piano Roll の側だが、アレンジのグリッドを使い、寄せる表示も別。
+    let audio_editor_active = is_pianoroll_active && app.cur.peph.audio_editor_clip.is_some();
+    let piano_roll_grid = is_pianoroll_active && !audio_editor_active;
+    let mixer_active = ui.pointer().pos.is_some_and(|(px, py)| mixer_rect.contains(px, py));
+    if ui.take_shortcut("daw.toggle_snap") {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            if piano_roll_grid {
+                app.handle_event(AppEvent::TogglePianoRollSnap);
+            } else {
+                app.handle_event(AppEvent::ToggleArrangeSnap);
+            }
+        }));
+    }
+    // Mixer の格子の上の X は受けるだけで何もしない (見ていないアレンジのズームを動かさない)。
+    let on_mixer_grid = mixer_active
+        && ui.pointer().pos.is_some_and(|(_, y)| y < mixer_rect.y + crate::view::mixer_launcher::grid_height(app));
+    if ui.take_shortcut("daw.fit_view") && !on_mixer_grid {
+        // ポインタがランチャー帯 (セッションビュー) の上なら帯の全体表示 (全シーンを列幅に
+        // 収め、 行も lanes 高に収める)。 `R` の Arranger 判定と同じ「ポインタ位置の rect」 流儀。
+        // 帯が畳まれている (格子が零 rect) ときは帯の上でもアレンジ側へ倒す。
+        let launcher_pane = app.cur.peph.launcher_pane_rect;
+        let is_launcher_active = !is_pianoroll_active
+            && app.cur.peph.launcher_grid_rect.w > 0.0
+            && ui.pointer().pos.is_some_and(|(px, py)| launcher_pane.contains(px, py));
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            if in_automation_editor {
+                app.fit_automation_editor();
+            } else if audio_editor_active {
+                app.fit_audio_editor();
+            } else if is_pianoroll_active {
+                app.handle_event(AppEvent::FitPianoRollToClip);
+            } else if is_launcher_active {
+                // `delete_current_surface` と同じく handler を直接呼ぶ (handle_event の
+                // match は FN-BUDGET 上限に張り付いており、 1 行 arm でも超過する)。
+                app.fit_launcher_to_scenes();
+            } else {
+                // arrangement: 直前のズームに戻る (履歴が空なら全体フィット)。
+                app.handle_event(AppEvent::ArrangeZoomBack);
+            }
+        }));
+    }
+    // Z: arrangement の段階ズーム (1 回目=横、 2 回目=縦)。 piano roll が active
+    // (= pointer が piano roll 上) のときは clip ズーム概念が無いので発火しない。
+    // text_input focus 中は gui_01 が単キーを抑制する。
+    if ui.take_shortcut("daw.zoom_selected_clip") {
+        let in_clip_editor = is_pianoroll_active || in_automation_editor;
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            if !in_clip_editor {
+                app.handle_event(AppEvent::ZoomArrangeToSelectedClip {
+                    automation: zoom_automation,
+                });
+            }
+        }));
+    }
+    if ui.take_shortcut("daw.narrow_grid") {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            if piano_roll_grid {
+                app.handle_event(AppEvent::NarrowPianoRollGrid);
+            } else {
+                app.handle_event(AppEvent::NarrowArrangeGrid);
+            }
+        }));
+    }
+    if ui.take_shortcut("daw.widen_grid") {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            if piano_roll_grid {
+                app.handle_event(AppEvent::WidenPianoRollGrid);
+            } else {
+                app.handle_event(AppEvent::WidenArrangeGrid);
+            }
+        }));
+    }
+    if ui.take_shortcut("daw.toggle_triplet") {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            if piano_roll_grid {
+                app.handle_event(AppEvent::TogglePianoRollTriplet);
+            } else {
+                app.handle_event(AppEvent::ToggleArrangeTriplet);
+            }
+        }));
     }
 }
 

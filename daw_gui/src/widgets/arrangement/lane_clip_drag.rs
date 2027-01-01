@@ -234,12 +234,13 @@ pub(super) fn click(
     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
         let anchor = app.cur.selection.automation_clip_anchor;
         let next = modifier.resolve(&prev, key, || range_block(&items, anchor?, key));
-        if next != prev {
-            app.handle_event(AppEvent::SelectAutomationClips(next));
-        }
+        // 顔ぶれが同じでも選び直す (トラック見出し等を触った後でも Delete の宛先がこのクリップに戻り、手で引いた範囲で
+        // 選ばれていた分も選んだクリップに入る)。
+        app.handle_event(AppEvent::SelectAutomationClips(next));
         if modifier.updates_anchor() {
             app.cur.selection.automation_clip_anchor = Some(key);
         }
+        app.follow_clicked_clip(crate::event_launcher::LauncherCellKey::Lane(key));
     }));
     response.selection_changed = true;
 }

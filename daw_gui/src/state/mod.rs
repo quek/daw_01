@@ -235,10 +235,23 @@ impl AppData {
     /// export 中は `None` (編集拒否 + status message 予約)。
     /// id 構造が変わった編集の後は、消えた id を指す session 状態を掃除する (`reconcile_song_refs_after`)。
     pub fn edit_song<R>(&mut self, f: impl FnOnce(&mut common::model::Song) -> R) -> Option<R> {
+        self.edit_song_rekeying(f, |_, _| {})
+    }
+
+    /// [`AppData::edit_song`] の、曲の中の id を張り替える編集用: `rekey` を編集の直後、消えた参照の掃除
+    /// (`reconcile_song_refs_after`) の前に呼ぶ。掃除の後に写すと、移っただけの対象が消えた物として外される。
+    pub(crate) fn edit_song_rekeying<R>(
+        &mut self,
+        f: impl FnOnce(&mut common::model::Song) -> R,
+        rekey: impl FnOnce(&mut Self, &R),
+    ) -> Option<R> {
         self.sync_export_lock();
         let scope = self.cur.song_doc.event_scope();
         let structure = self.cur.song_doc.structure_epoch();
         let r = self.cur.song_doc.edit(scope, f);
+        if let Some(r) = &r {
+            rekey(self, r);
+        }
         self.reconcile_song_refs_after(structure);
         r
     }

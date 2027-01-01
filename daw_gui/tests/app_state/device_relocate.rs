@@ -15,7 +15,8 @@
 
 use common::model::Device;
 use common::model::{
-    AutomationLane, AutomationLaneKey, AutomationTarget, InstrumentSource, PluginInstance,
+    AutomationClip, AutomationClipKey, AutomationContent, AutomationLane, AutomationLaneKey, AutomationTarget, ClipContent,
+    InstrumentSource, PluginInstance,
 };
 use common::plugin_format::PluginFormat;
 use common::protocol::PluginCommand;
@@ -225,6 +226,45 @@ fn move_across_tracks_rekeys_lane_row_override() {
         Some(123),
         "新キーへ写る"
     );
+}
+
+/// Automation Editor で開いているクリップのレーンが運ばれても、エディタは移った先のそのクリップを開いたまま。
+#[test]
+fn move_across_tracks_keeps_the_automation_editor_open() {
+    let (mut app, _audio_rx, _plugin_rx, _proxy) = build_app();
+    let t0 = app.cur.song_doc.song().tracks[0].id;
+    let t1 = add_empty_track(&mut app);
+    let dev = add_plugin(&mut app, t0, "test.fx");
+    let lane = add_plugin_param_lane(&mut app, t0, dev);
+    app.edit_song(|song| {
+        let content = song.alloc_content(ClipContent::Automation(AutomationContent::default()), "cutoff".into());
+        let track = song.track_by_id_mut(t0).unwrap();
+        let lane = track.automation_lanes.iter_mut().find(|l| l.id == lane).unwrap();
+        lane.clips.push(AutomationClip {
+            id: 1,
+            name: "cutoff".into(),
+            start_beat: 0.0,
+            length_beats: 4.0,
+            content_id: content,
+            content_offset_beats: 0.0,
+            color: None,
+        });
+        lane.next_clip_id = 2;
+    });
+    app.open_automation_editor(AutomationClipKey { track: t0, lane, clip: 1 });
+
+    app.handle_event(AppEvent::Device(DeviceEvent::RelocateDevices(RelocateDevices {
+        device_ids: vec![dev],
+        dest: common::model::ChainRef::Track(t1),
+        dest_index: InsertAt::Index(0),
+        copy: false,
+    })));
+    app.handle_event(AppEvent::Plugin(
+        common::protocol::PluginEvent::AllPluginStates { project: app.pk(), request: app.awaited_state_request(), entries: Vec::new() },
+    ));
+
+    let moved = app.cur.song_doc.song().track_by_id(t1).unwrap().automation_lanes.first().expect("moved lane").id;
+    assert_eq!(app.automation_editor_target(), Some(AutomationClipKey { track: t1, lane: moved, clip: 1 }));
 }
 
 /// ARA アーカイブはトラックを跨いだら捨てる (同一トラック内の移動では残る)。

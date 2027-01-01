@@ -172,6 +172,27 @@ fn 帯のクリックで選びその範囲を動かす() {
     }
 }
 
+/// クリップのタブを見ている間は、帯のクリックで下の編集面も指したクリップの物に替わる。
+#[test]
+fn 帯のクリックで下の編集面も替わる() {
+    let mut g = grouped(true);
+    let voice = ClipKey { track_id: 2, clip_id: 19 };
+    g.app.edit_song(|song| {
+        let audio = common::model::AudioContent { events: Vec::new(), next_event_id: 1 };
+        let content_id = song.alloc_content(common::model::ClipContent::Audio(audio), "声".into());
+        let clip = Clip { id: voice.clip_id, content_id, length_beats: 4.0, ..Clip::default() };
+        let cell = common::model::SessionClip { scene_id: 1, clip, launch: Default::default() };
+        song.track_by_id_mut(voice.track_id).unwrap().session_clips.push(cell);
+    });
+    g.app.cur.view.look.panels =
+        common::model::PanelLayout { mixer_open: false, editor_open: true, ..Default::default() };
+    g.app.handle_event(AppEvent::OpenAudioEditor(voice));
+    let pos = g.bar(5.0, 0.0);
+    assert_eq!(g.app.cur.peph.audio_editor_clip, Some(voice));
+    g.click(pos, NONE);
+    assert_eq!(g.app.cur.peph.audio_editor_clip, None, "指したのは MIDI なのでピアノロール");
+}
+
 /// ダブルクリックは、指した帯のクリップを開く (グループの行に鳴らないクリップを作らない)。
 #[test]
 fn 帯のダブルクリックで子のクリップを開く() {

@@ -282,8 +282,8 @@ impl AppData {
     }
 
     /// 曲から消えたもの (トラック / クリップ / セクション …) を指す選択・改名・開いているエディタを落とす。Undo / Redo の
-    /// 後と、退避していた画面へ戻した後に呼ぶ。`audio_editor_key` = 開いていた audio editor の対象。
-    pub(crate) fn drop_dead_song_refs(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
+    /// 後と、退避していた画面へ戻した後に呼ぶ。
+    pub(crate) fn drop_dead_song_refs(&mut self) {
         // selected_clip が undo 後も存在するなら維持、消えていれば None。
         // (常に None にすると undo のたびにピアノロールがプレースホルダに戻ってしまう)
         // stable ClipKey 保持なので並べ替え / undo を跨いでも追従する。 clip が
@@ -296,11 +296,7 @@ impl AppData {
         // 選択に持っていた時代の名残で clear しており、undo のたびに範囲ごと消えて
         // **ピアノロールが閉じていた** (実機で報告)。
         self.drop_undisplayed_automation_points();
-        // audio_editor_clip は安定 id (`ClipKey`) なので、undo で track/clip の
-        // 並びが詰まっても別 clip を指すことは無い。残る失敗は「対象そのものが
-        // 消える / audio でなくなる」なので、退避した key で引き直して解決不能なら
-        // 閉じる (track 削除経路と共通のガード = `reanchor_audio_editor`)。
-        self.reanchor_audio_editor(audio_editor_key);
+        self.close_dead_clip_editors();
         // 削除/undo で消えた section id を選択から除外。
         self.cur.selection.selected_section_ids
             .retain(|id| self.cur.song_doc.song().sections.iter().any(|s| s.id == *id));
@@ -339,12 +335,9 @@ impl AppData {
         self.reconcile_song_refs();
     }
 
-    /// `audio_editor_key` は song を差し替える **前** に退避した安定 `ClipKey`
-    /// (`AppData::audio_editor_target_key`)。 audio editor の対象は positional な
-    /// `ClipKey` なので、 これで貼り直さないと index が詰まって別クリップを指す。
-    pub(crate) fn after_undo_redo(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
+    pub(crate) fn after_undo_redo(&mut self) {
         // (epoch bump / gesture chain 切断は SongDoc::undo/redo が実施済み。)
-        self.drop_dead_song_refs(audio_editor_key);
+        self.drop_dead_song_refs();
         self.follow_lyric_edit();
         // 入力中の値と名前は取り消す (undo で対象が消えれば commit 先が無くなり、入力欄も描かれなくなる)。
         self.cur.peph.editing_automation_point = None;
@@ -381,8 +374,22 @@ impl AppData {
         if self.cur.song_doc.structure_epoch() != structure_epoch {
             self.keep_camera_through(Self::reconcile_song_refs);
         }
-        // 改名の対象のうちセクション / クリップ / 列は構造 epoch の外で消えるので、編集のたびに確かめる。
+        // 改名の対象のうちセクション / クリップ / 列と、下の段のエディタの対象のクリップは構造 epoch の外で消える
+        // (中身の種類も替わる) ので、編集のたびに確かめる。
         self.drop_dead_rename();
+        self.keep_camera_through(Self::close_dead_clip_editors);
+    }
+
+    /// Audio Editor / Automation Editor の対象が曲から居なくなっていたら (Audio Editor は中身が音声でなくなっても)
+    /// 閉じる。[`Self::reconcile_song_refs_after`] と [`Self::drop_dead_song_refs`] が呼ぶので、消す経路ごとに
+    /// 閉じる処理を書かない。残しておくと、undo でクリップが戻った瞬間に、別のものを見ているタブがエディタへ変わる。
+    fn close_dead_clip_editors(&mut self) {
+        if self.cur.peph.audio_editor_clip.is_some_and(|key| !self.is_audio_clip(key)) {
+            self.close_audio_editor();
+        }
+        if self.cur.peph.automation_editor_clip.is_some() && self.automation_editor_target().is_none() {
+            self.close_automation_editor();
+        }
     }
 
     /// Song の id を指す session 状態のうち、指す先が居なくなったものを外す。**Song を変える AppData の口

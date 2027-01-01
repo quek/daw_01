@@ -178,7 +178,6 @@ impl AppData {
     /// 漏れていた) ので 1 本にする。
     ///
     /// - `plan`: 外す**前**の Song から組んだ device teardown の IPC 列 ([`Self::plan_track_removal_ipc`])。
-    /// - `audio_editor_key`: 外す前に退避した audio editor の対象 (`audio_editor_target_key`)。
     /// - `live_before`: 外す前の [`AppData::live_before`]。外したことで実効的に有効へ戻ったトラック (無効な group を
     ///   解いた子) の plugin を載せる。
     ///
@@ -188,7 +187,6 @@ impl AppData {
     pub(crate) fn after_tracks_removed(
         &mut self,
         plan: &[TrackRemovalIpc],
-        audio_editor_key: Option<common::model::ClipKey>,
         live_before: &super::track_enable::LiveBefore,
     ) {
         // トラックを外した構造 (LoadSong) を plugin を降ろすより先に engine へ届ける (各経路の doc の「song update →
@@ -205,7 +203,6 @@ impl AppData {
         self.cur.view.look.collapsed_groups.retain(|id| song.track_by_id(*id).is_some());
         // 範囲は「区間 × 行」しか持たないので、消えた行 (トラック / 生成物のクリップ) を落とすだけ。
         self.prune_selection_lanes();
-        self.reanchor_audio_editor(audio_editor_key);
         self.resize_track_peak_display();
     }
 
@@ -276,8 +273,6 @@ impl AppData {
         let removal_plan =
             Self::plan_track_removal_ipc(self.cur.song_doc.song(), &groups_to_ungroup);
         let live_before = self.live_before();
-        // group がクリップを持つこともある (group は「子を持つトラック」の暗黙の役割)。
-        let audio_editor_key = self.audio_editor_target_key();
 
         let mut new_selection: Vec<u32> = Vec::new();
         for group_id in &groups_to_ungroup {
@@ -315,7 +310,7 @@ impl AppData {
         // 削除させ、 audio worker が destroyed plugin を dispatch しないように
         // する。 順序は `plan_track_removal_ipc` が持っている。
         // r.md #131: 無効だった group を解くと子が実効的に有効へ戻る = その plugin を載せる (`after_tracks_removed`)。
-        self.after_tracks_removed(&removal_plan, audio_editor_key, &live_before);
+        self.after_tracks_removed(&removal_plan, &live_before);
         // selection: ungroup 後は元 group の子を選択 (Live 互換)。 明示的な
         // トラック面操作なので last-wins タグも Tracks に倒す。
         if !new_selection.is_empty() {

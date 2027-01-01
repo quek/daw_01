@@ -182,9 +182,7 @@ impl AppData {
     ///
     /// 片は全部選択される。 割り方は [`split_clips_by_hand`]。
     pub(crate) fn split_clips(&mut self, at: SplitAt) {
-        if self.cur.peph.audio_editor_clip.is_some()
-            && self.cur.peph.audio_editor_hover_beat_in_clip.is_some()
-        {
+        if self.audio_editor_hover().is_some() {
             self.split_audio_editor_events(at);
             return;
         }
@@ -272,9 +270,7 @@ impl AppData {
     ///   グリッド線 (単位はオーディオエディタの表示倍率で決まる)。
     /// - `Cursor` は後ろの片を、`Grid` は全片を選択する。
     fn split_audio_editor_events(&mut self, at: SplitAt) {
-        let (Some(target), Some(hover)) =
-            (self.cur.peph.audio_editor_clip, self.cur.peph.audio_editor_hover_beat_in_clip)
-        else {
+        let Some((target, hover)) = self.audio_editor_hover() else {
             return;
         };
         let unit = crate::view::snap::arrange_snap_config(self)

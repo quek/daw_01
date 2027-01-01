@@ -713,13 +713,3 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     zoom_area(ui, &fr);
     point_menu(app, ui, &fr);
 }
-
-/// 毎フレーム呼ぶ (エディタの段が閉じていても)。対象のクリップが消えていたら本当に閉じる。
-/// 残しておくと、undo でクリップが戻った瞬間に、別のものを見ているタブがエディタへ変わる。
-pub fn clear_stale_target(app: &AppData, ui: &mut Ui<'_, AppData>) {
-    if app.cur.peph.automation_editor_clip.is_some() && app.automation_editor_target().is_none() {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.close_automation_editor();
-        }));
-    }
-}

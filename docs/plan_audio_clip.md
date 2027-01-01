@@ -272,6 +272,11 @@ piano_roll が開くのと並列で、 audio clip ダブルクリックで Audio
 | Audio clip ダブルクリック | **Audio Editor** (新規) |
 | Vocal (VOICEVOX) clip ダブルクリック | piano_roll (lyric 編集付き、 既存) |
 
+エディタの段がクリップのタブを見せている間は、クリップ (アレンジの名前帯・グループの帯・オートメーション
+クリップ・ランチャーのセル) を**クリックするだけ**で、下の編集面もその中身の物に替わる
+(音声 = Audio Editor / オートメーション = Automation Editor / それ以外 = piano_roll)。別のタブと閉じた段は
+変えない (そこを開くのはダブルクリックか「エディタで開く」)。
+
 #### 3.10.1 Audio Editor の表示
 
 - arrangement の下半分 (or 別 panel) に切替表示、 piano_roll の領域を流用

@@ -91,15 +91,12 @@ impl AppData {
     /// 始まっていたら動かさない (編集と同じく、ロックは動かす直前に transport から同期する)。
     pub(crate) fn execute_history_jump(&mut self, jump: HistoryJump) {
         self.sync_export_lock();
-        // audio editor の対象は song を差し替えると消えている可能性があるので、**前** に key を退避して
-        // `after_undo_redo` で引き直す。
-        let key = self.audio_editor_target_key();
         if !self.cur.song_doc.export_locked() {
             self.forget_lipsync_replaced_by(jump);
         }
         // シーンの削除や並べ替えが戻ると位置がずれるので、ランチャーの焦点は同じシーンに付いて行かせる。
         if self.keep_launcher_slots(|app| app.keep_piano_roll_heads(|app| app.cur.song_doc.jump(jump))) {
-            self.after_undo_redo(key);
+            self.after_undo_redo();
             // 行き先の本文に、まだ聞けていない漢字があるかもしれない。
             self.cur.pvv.lyric_readings_due = true;
         }

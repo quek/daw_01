@@ -190,7 +190,10 @@ pub(super) fn commit_releases(
                 } else {
                     AppEvent::SelectClip { target: hit_key, additive: click_ctrl }
                 };
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                    app.handle_event(event);
+                    app.follow_clicked_clip(crate::event_launcher::LauncherCellKey::Track(hit_key));
+                }));
                 response.selection_changed = true;
             } else if group_bars::click(ui, f, (cx, cy), (click_ctrl, click_shift)) {
                 response.selection_changed = true;

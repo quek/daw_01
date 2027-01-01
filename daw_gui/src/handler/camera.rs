@@ -178,7 +178,7 @@ impl AppData {
         self.cur.camera.applied = None;
         self.release_view_base();
         // 退避していた間に消えたトラック / クリップを指す選択を落とす。
-        self.drop_dead_song_refs(self.audio_editor_target_key());
+        self.drop_dead_song_refs();
     }
 
     /// 再生 / シーク: 手で動かして待っていたカメラを戻す。

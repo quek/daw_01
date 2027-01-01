@@ -214,7 +214,31 @@ impl AppData {
     pub fn open_cell_editor(&mut self, cell: LauncherCellKey) {
         // 面はダブルクリックの 1 回目のクリックが置いたまま (どちらの面でも同じ `OpenCellEditor` が来る)。
         self.select_launcher_cell(cell, SelectModifier::Single, self.cur.launcher.focus_pane);
-        match cell {
+        self.open_editor_of(cell);
+    }
+
+    /// クリップ / セル `clicked` を (動かさずに) クリックした。クリップのタブを見ていれば、下の編集面をその中身の物に
+    /// 替える (別のタブと閉じた段はそのまま)。Ctrl+クリックで選択から外した物には替えない。アレンジのクリップも
+    /// ランチャーのセルと同じ id の空間なので、[`LauncherCellKey`] で指す。
+    pub(crate) fn follow_clicked_clip(&mut self, clicked: LauncherCellKey) {
+        if !self.cur.view.look.panels.clip_editor_shown() {
+            return;
+        }
+        let selected = match clicked {
+            LauncherCellKey::Track(key) => self.selected_clip_refs().contains(&key),
+            LauncherCellKey::Lane(key) => {
+                self.cur.selection.selected_automation_clips.contains(&key)
+                    || self.cur.selection.selected_launcher_cells.contains(&clicked)
+            }
+        };
+        if selected {
+            self.open_editor_of(clicked);
+        }
+    }
+
+    /// 中身の種類に合う編集面 (選択は呼び手が済ませる)。
+    fn open_editor_of(&mut self, clip: LauncherCellKey) {
+        match clip {
             LauncherCellKey::Lane(key) => self.open_automation_editor(key),
             LauncherCellKey::Track(key) => self.open_clip_editor(key),
         }
@@ -226,7 +250,7 @@ impl AppData {
         self.open_clip_editor(key);
     }
 
-    /// 中身の種類に合う編集面 (選択は呼び手が済ませる)。
+    /// 音声はオーディオエディタ、それ以外はピアノロール。
     fn open_clip_editor(&mut self, key: ClipKey) {
         if self.is_audio_clip(key) {
             self.handle_event(AppEvent::OpenAudioEditor(key));

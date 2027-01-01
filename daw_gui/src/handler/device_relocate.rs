@@ -45,27 +45,10 @@ impl AppData {
         self.enqueue_deferred_edit(DeferredEdit::RelocateDevices(req));
     }
 
-    /// 運搬の本体。 **Song の書き換えは 1 回の `edit_song` に閉じ込める**
-    /// (不変条件 5、undo 1 step、epoch bump 1 回)。
-    pub(crate) fn relocate_devices_inner(&mut self, req: &RelocateDevices) {
-        let RelocateDevices { device_ids, dest, dest_index, copy } = req.clone();
-        let Some(dest_track) = self.cur.song_doc.song().chain_owner_track(dest) else {
-            return;
-        };
-        let live_before = self.live_before();
-        let Some(outcome) = self
-            .edit_song(move |song| {
-                // `Default` はここ (実行時の Song) で解決する — deferred 実行でも古くならない。
-                let dest_index = u32::try_from(dest_index.resolve(song, dest)?).ok()?;
-                relocate_in_song(song, &device_ids, dest, dest_index, copy)
-            })
-            .flatten()
-        else {
-            return;
-        };
-
-        // lane の再キーに伴う session 状態の写し替え (B-4)。
-        for &(src_track, old_lane, dst_track, new_lane) in &outcome.lane_remap {
+    /// 運搬でレーンの鍵 `(track, lane)` が替わった分を、その鍵を持つ session 状態へ写す (B-4)。`lane_remap` =
+    /// `(移す前のトラック, レーン, 移した先のトラック, レーン)`。
+    fn rekey_moved_lanes(&mut self, lane_remap: &[(u32, u32, u32, u32)]) {
+        for &(src_track, old_lane, dst_track, new_lane) in lane_remap {
             let from = common::model::AutomationLaneKey { track: src_track, lane: old_lane };
             let to = common::model::AutomationLaneKey { track: dst_track, lane: new_lane };
             // 行高 override は session-only だが、 鍵 (track, lane) が両方変わるので
@@ -119,7 +102,7 @@ impl AppData {
                 }
             }
         }
-        if !outcome.lane_remap.is_empty() {
+        if !lane_remap.is_empty() {
             // 「いまポインタがどこを指しているか」 の観測値は写像せず捨てる
             // (次のフレームで再計算される)。
             //
@@ -129,6 +112,33 @@ impl AppData {
             // も描かれている間」)。
             self.cur.peph.arrange_hovered_automation_lane = None;
         }
+    }
+
+    /// 運搬の本体。 **Song の書き換えは 1 回の `edit_song` に閉じ込める**
+    /// (不変条件 5、undo 1 step、epoch bump 1 回)。
+    pub(crate) fn relocate_devices_inner(&mut self, req: &RelocateDevices) {
+        let RelocateDevices { device_ids, dest, dest_index, copy } = req.clone();
+        let Some(dest_track) = self.cur.song_doc.song().chain_owner_track(dest) else {
+            return;
+        };
+        let live_before = self.live_before();
+        let Some(outcome) = self
+            .edit_song_rekeying(
+                move |song| {
+                    // `Default` はここ (実行時の Song) で解決する — deferred 実行でも古くならない。
+                    let dest_index = u32::try_from(dest_index.resolve(song, dest)?).ok()?;
+                    relocate_in_song(song, &device_ids, dest, dest_index, copy)
+                },
+                |app, outcome| {
+                    if let Some(outcome) = outcome {
+                        app.rekey_moved_lanes(&outcome.lane_remap);
+                    }
+                },
+            )
+            .flatten()
+        else {
+            return;
+        };
 
         for &(src_track, dst_track, device_id) in &outcome.moved_devices {
             rekey_param_gestures(&mut self.cur.recording, src_track, dst_track, device_id);

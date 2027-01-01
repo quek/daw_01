@@ -64,10 +64,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
 
     // ----- View state (scroll / zoom) ------------------------------------
-    // 表示の開始と幅 (`AppData::audio_editor_view_state`) は `OpenAudioEditor` で 0 / clip.length_beats にセット済み (= 全体表示
-    // 初期状態)。 wheel handler が以降 SetAudioEditorScroll / SetAudioEditorZoom
-    // を発火する。 描画前に clamp し直して視覚的に無効値を防ぐ (= clip
-    // が縮んだ等で view が clip 外に飛び出すケース)。
+    // 表示の開始と幅 (`AppData::audio_editor_view_state`) は、記憶が無ければクリップ全体。wheel handler が
+    // SetAudioEditorScroll / SetAudioEditorZoom を発火すると記憶ができる。描画前に clamp し直して視覚的に無効値を
+    // 防ぐ (= clip が縮んだ等で view が clip 外に飛び出すケース)。
     // 軸 (content-local) と clamp の規則は `AppData::audio_editor_view` が持つ。
     let (view_start_beat, view_len_beats) = app.audio_editor_view(clip);
 

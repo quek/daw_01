@@ -94,8 +94,8 @@ pub struct ScreenLook {
     /// 増減。 session-only (描画スケールのみ、 model / 音声には非影響)。
     pub audio_editor_vertical_gain: f32,
     /// Audio Editor の表示状態を **クリップごと** (`ClipKey`) に記憶する
-    /// (Ableton Live / Bitwig 流)。 entry が無い (= 初回) クリップは
-    /// `open_audio_editor` がクリップ全長を見せる初期 view を入れる。 値域は
+    /// (Ableton Live / Bitwig 流)。 entry が無いクリップはクリップ全体を映す (開くだけでは
+    /// 作らない。寄せるか送ると作り、`X` で捨てる。`len_beats == 0` はクリップの長さ)。 値域は
     /// `audio_editor_view_state` / `set_audio_editor_*` 経由で読み書きし、 描画前に
     /// clip 長で clamp する。 `ViewState.audio_editor_views` として永続化される。
     pub audio_editor_views:

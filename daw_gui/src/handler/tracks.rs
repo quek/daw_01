@@ -208,8 +208,6 @@ impl AppData {
             return 0;
         }
         tracks.sort_by_key(|t| t.order);
-        // audio editor の対象が消える編集なので、退避した key で引き直して畳む。
-        let audio_editor_key = self.audio_editor_target_key();
         let Some((new_ids, dropped)) = self.edit_song(|song| {
             let same_project = src_pid == song.project_id;
             // 別プロジェクトからなら媒体を先に取り込む (content の source_id を張り替える)。
@@ -255,7 +253,6 @@ impl AppData {
         self.restore_plugins_for_tracks(&new_ids);
         // 歌声トラックを連れて来なかった口トラックの生成物は、元の曲の歌のタイミングで口だけ動く。
         self.reap_orphan_lipsync();
-        self.reanchor_audio_editor(audio_editor_key);
         self.resize_track_peak_display();
         if src_pid != self.cur.song_doc.song().project_id {
             self.decode_imported_media(media);
@@ -777,10 +774,6 @@ impl AppData {
         let Some(idx) = self.cur.song_doc.song().track_index_by_id(track_id) else {
             return;
         };
-        // Audio Editor が開いていたら、対象が消える / audio でなくなる場合に閉じる
-        // (undo 経路 `after_undo_redo` と同じガード)。key は安定 id なので
-        // 「詰まって別トラックのクリップを指す」 ことは無い。
-        let audio_editor_key = self.audio_editor_target_key();
         let idx = idx as u32;
         if idx as usize >= self.cur.song_doc.song().tracks.len() {
             return;
@@ -831,10 +824,10 @@ impl AppData {
         // を防ぐため。 順序は `plan_track_removal_ipc` が持っている。
         //
         // 孤児モジュレーター (r.md #78)・口パクの生成物 (r.md #87: ソースを失った口 track の `auto_lipsync`
-        // の clip / セル。残すと歌が無いのに口だけ動き、二度と片付かない)・選択範囲の行・折り畳み・
-        // Audio Editor の対象は、トラックを外す 3 経路共通の 1 本が担う (ここで「消した id の集合」から
-        // 作り直すと経路ごとに分岐が増え、実際にグループ解除 / 末尾削除で漏れていた)。
-        self.after_tracks_removed(&removal_plan, audio_editor_key, &live_before);
+        // の clip / セル。残すと歌が無いのに口だけ動き、二度と片付かない)・選択範囲の行・折り畳みは、トラックを外す
+        // 3 経路共通の 1 本が担う (ここで「消した id の集合」から作り直すと経路ごとに分岐が増え、実際にグループ解除 /
+        // 末尾削除で漏れていた)。
+        self.after_tracks_removed(&removal_plan, &live_before);
 
         // selected_track_ids: subtree に含まれていた id を全て除外。
         // 残りが空なら **削除位置に繰り上がった隣接トラック** を選ぶ

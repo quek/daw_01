@@ -134,7 +134,6 @@ FN-BUDGET | daw_gui/src/widgets/arrangement/release.rs::commit_releases         
 # handle_event も #74 の arm で +5 だが、#71 が -7 していたので **#71 統合後の実測は
 # 1621** (旧天井 1623 より低い)。締まる方向なので実測値へ下げる。
 FN-BUDGET | daw_gui/src/app.rs::AppData::dispatch_app_event                           | 1347 | 巨大 draw / match。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で +1。 2026-09-06: ParamGestureBegin/End を handler/param_gesture.rs へ移して 1601 (実測値へ下げた)。 同日: Alt+A (全レーン表示切替) と時間範囲操作の dispatch arm (各 1 行) で +2。 r.md #113 で `VirtualKeyboard(ev)` の委譲 arm +1。 r.md #117 で `TrackVoicesTick` の 1 行 arm +1。 2026-09-15 (undo の event 経路): 旧 `handle_event` の match 本体をこの名前へ移し、`handle_event` は event の undo scope を開いて閉じる入口だけにした (arm の途中 return でも閉じるため)。天井は据え置き。
-FN-BUDGET | daw_gui/src/view/root.rs::dispatch_shortcuts                              |  349 | 巨大 draw / match。未起票。 r.md #113 (仮想鍵盤) で `K` の dispatch と Esc の分岐 +5。 2026-12-22: 「押されたら event を 1 つ発火」の 25 箇所を on_shortcut へ畳んで 350。
 # `daw_gui/src/view/transport.rs::draw` は r.md #87 で解消した。 ランチャー用の
 # コントロール (グローバルローンチ量子化 / アレンジに戻す) を足す前に、
 # 左詰め列を 4 つの `draw_*(app, ui, [area,] x, cy, bh) -> f32` へ割って running x を

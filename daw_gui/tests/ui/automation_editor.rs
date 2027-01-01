@@ -291,9 +291,7 @@ fn タブを隠すとセルの点はdeleteの宛先から外れる() {
 fn クリップが消えたら閉じundoで戻っても開き直さない() {
     let (mut app, _rx) = app_with_cell(two_points());
     app.delete_launcher_cells(&[LauncherCellKey::Lane(CELL)]);
-    let mut host = UiHost::no_redraw();
-    drive_root_with(&mut host, &mut app, Vec::new());
-    assert_eq!(app.cur.peph.automation_editor_clip, None, "描画のフレームで閉じる");
+    assert_eq!(app.cur.peph.automation_editor_clip, None, "消した編集で閉じる");
 
     app.handle_event(AppEvent::Undo);
     assert!(

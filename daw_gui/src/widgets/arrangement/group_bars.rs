@@ -135,7 +135,10 @@ pub(super) fn block_at(f: &ArrangementFrame<'_>, (x, y): (f32, f32)) -> Option<B
 /// 帯の (動かさない) クリック: 塊のクリップを全部選ぶ ([`AppData::select_clip_block`])。帯に当たらなければ `false`。
 pub(super) fn click(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, pos: (f32, f32), (ctrl, shift): (bool, bool)) -> bool {
     let Some(block) = block_at(f, pos) else { return false };
-    ui.push_edit(Edit::mutate(move |app: &mut AppData| app.select_clip_block(block.clips, (ctrl, shift))));
+    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+        app.select_clip_block(block.clips, (ctrl, shift));
+        app.follow_clicked_clip(crate::event_launcher::LauncherCellKey::Track(block.under));
+    }));
     true
 }
 

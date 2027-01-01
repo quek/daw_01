@@ -167,7 +167,7 @@ pub fn draw_loop_band<M: ?Sized + 'static>(
 
 /// ホーム印 (r.md #121): Space が再生を始める位置を ruler の下辺に ▽ (下向き三角) で描く。
 /// Live の insert marker と同じ役割。 プレイヘッド線と同じ色だが形が違うので見分けがつく。
-/// arrangement / piano_roll 両 widget が ruler 上に同 idiom で描くための共有 helper。
+/// arrangement / piano_roll と、クリップ編集面の ruler (`view::clip_ruler`) が同じ形で描くための共有 helper。
 ///
 /// 三角は線の primitive だけで描く (glyph は font 不在で不可視になる — `ui/CLAUDE.md`
 /// の disclosure 罠)。 幅 [`HOME_MARKER_W`] / 高さ [`HOME_MARKER_H`] を 1px の水平線で

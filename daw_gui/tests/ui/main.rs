@@ -18,6 +18,7 @@ mod chain_split_click;
 mod chord_band_visual;
 mod chord_band_widget;
 mod chord_popup;
+mod clip_editor_follow;
 mod clip_menu;
 mod dirty_guard_click;
 mod fm4_panel;

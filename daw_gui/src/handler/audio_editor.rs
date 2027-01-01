@@ -10,7 +10,7 @@ use common::model::natural_span::ImportedSound;
 use crate::import_audio;
 
 impl AppData {
-    /// audio clip ダブルクリックで Audio Editor を開く。 `target` が
+    /// Audio Editor を開く (ダブルクリック / クリップのタブを見ている時のクリック)。 `target` が
     /// 非 audio (MIDI / Vocal / 範囲外) なら silent no-op。 エディタの段を
     /// クリップのタブ (= 通常 Piano Roll、 audio_editor_clip is Some なら
     /// audio_editor view に切り替わる) で開く (Mixer はそのまま)。
@@ -20,38 +20,27 @@ impl AppData {
         }
         // 同じタブを取り合う Automation Editor とは排他。
         self.close_automation_editor();
-        // 別 clip を開くときは前 clip の event 選択 (クリップ内 index) が stale に
-        // なるので clear する (同 clip の再 open は選択を保持)。 = close / undo と同方針。
-        if self.cur.peph.audio_editor_clip != Some(target) {
-            self.set_audio_event_selection(&[]);
-        }
         self.cur.peph.audio_editor_clip = Some(target);
         self.show_editor_tab(common::model::EditorTab::Clip);
-        // per-clip 記憶。 初回 (entry 無し) のクリップだけ「全体表示」の初期 view を
-        // 入れる。 既に記憶があればその view を復元 (= map をそのまま読む)。
-        let Some(key) = self.live_clip_key(target) else { return };
-        if !self.cur.view.look.audio_editor_views.contains_key(&key) {
-            // r.md #44: view は content-local 軸なので、初期 view は clip の窓
-            // (`[content_offset_beats, +length_beats)`) をそのまま全体表示する。
-            let (start_beat, len_beats) = self
-                .cur.song_doc.song()
-                .track_by_id(target.track_id)
-                .and_then(|t| t.clip_by_id(target.clip_id))
-                .map_or((0.0, 0.0), |c| (c.content_offset_beats, c.length_beats));
-            self.cur.view.look.audio_editor_views.insert(
-                key,
-                common::model::AudioEditorViewState {
-                    start_beat,
-                    len_beats: len_beats.max(0.0),
-                },
-            );
+        // 表示の記憶は、寄せるか送るまで作らない (無ければクリップ全体。ここで長さを覚えると、後で
+        // 伸ばしたクリップが古い長さで映る)。
+    }
+
+    /// `X`: クリップ全体を映す (表示の記憶を捨てる)。
+    pub(crate) fn fit_audio_editor(&mut self) {
+        if let Some(key) = self.cur.peph.audio_editor_clip {
+            self.cur.view.look.audio_editor_views.remove(&key);
         }
     }
 
     pub(crate) fn close_audio_editor(&mut self) {
+        // 波形の上の選択を最後に触ったまま閉じるなら、クリップの区間に落とす (面が無くなるので、残すと Delete / Copy が
+        // どこにも効かない)。対象が `None` になる前に。別の面を触った後なら、その面の選択を上書きしない。
+        if self.cur.selection.last_edit_select == Some(EditSurface::AudioEvents) && self.audio_range().is_some() {
+            self.set_audio_event_selection(&[]);
+        }
         // view 状態は `audio_editor_views` に残す (= 次回 open で復元)。
         self.cur.peph.audio_editor_clip = None;
-        self.set_audio_event_selection(&[]);
         self.cur.peph.audio_editor_hover_beat_in_clip = None;
         // 面そのものが消えたので last-wins タグも降ろす。 残すと
         // 「閉じた audio editor の面」 を指したまま `edit_surface` が空判定で
@@ -61,41 +50,14 @@ impl AppData {
         }
     }
 
-    /// Audio Editor の編集対象を指す **安定 `ClipKey`**。 track / clip の Vec が
-    /// 詰まる編集の **直前** に退避しておき、 編集後に
-    /// [`Self::reanchor_audio_editor`] へ渡す。
-    pub(crate) fn audio_editor_target_key(&self) -> Option<common::model::ClipKey> {
-        self.cur.peph
-            .audio_editor_clip
-            .and_then(|r| self.live_clip_key(r))
-    }
-
-    /// `ui_ephemeral.audio_editor_clip` は安定 id (`ClipKey`) なので、トラック削除 /
-    /// undo / redo / load で Vec が詰まっても**別のクリップを指すことはない**
-    /// (index 時代はここが黙ってずれ、エディタ上の Delete が無関係なクリップの
-    /// イベントを消していた)。残る失敗は「対象そのものが消える / 種別が変わる」で、
-    /// それをここで畳む。
-    ///
-    /// 編集前に退避した key (`audio_editor_target_key`) で引き直し、同じクリップが
-    /// 生きていて **まだ audio なら開いたまま**、消えた / audio でなくなった /
-    /// そもそも key が取れなかったなら閉じる。
-    pub(crate) fn reanchor_audio_editor(&mut self, key: Option<common::model::ClipKey>) {
-        if self.cur.peph.audio_editor_clip.is_none() {
-            return;
+    /// Audio Editor の波形の上のポインタ (対象クリップと、その中身の拍)。段を見せていなければ `None` (描かない間は
+    /// 書き直されず、古い値が残る)。
+    #[must_use]
+    pub fn audio_editor_hover(&self) -> Option<(ClipKey, f64)> {
+        if !self.cur.view.look.panels.clip_editor_shown() {
+            return None;
         }
-        let Some(key) = key else {
-            self.close_audio_editor();
-            return;
-        };
-        let still_audio = self
-            .clip_at(key)
-            .map(|c| c.content_id)
-            .and_then(|cid| self.cur.song_doc.song().clip_contents.get(&cid))
-            .is_some_and(|c| matches!(c, common::model::ClipContent::Audio(_)));
-        match self.live_clip_key(key) {
-            Some(r) if still_audio => self.cur.peph.audio_editor_clip = Some(r),
-            _ => self.close_audio_editor(),
-        }
+        Some((self.cur.peph.audio_editor_clip?, self.cur.peph.audio_editor_hover_beat_in_clip?))
     }
 
     /// 開いている `clip` を Audio Editor が見せる範囲 `(start, len)` (content-local 拍)。

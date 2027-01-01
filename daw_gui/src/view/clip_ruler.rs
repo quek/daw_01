@@ -10,6 +10,7 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
 use crate::widgets::arrangement::ArrangementStyle;
+use crate::widgets::ruler_ops::draw_home_marker;
 use crate::widgets::time_grid::{BarBeatGridStyle, GridLines, TimeGridExt, TimeRulerStyle};
 use crate::widgets::zoom_drag::{ZoomDrag, zoom_drag};
 
@@ -116,6 +117,14 @@ pub(crate) fn draw(
                 clip_rect: Some(outer),
             });
         }
+    }
+
+    // r.md #121: ホーム印 (Space が再生を始める位置)。アレンジ / ピアノロールと同じ ▽ を、ループの帯より手前に。
+    // セルは song の時間軸に居ないので、上の `interactive` で返している。
+    if let Some(home) = app.cur.transport.home_beat {
+        ui.heavy(("clip_ruler_home", id), |hctx| {
+            draw_home_marker(hctx, home, shown.start_song, shown.len_beats, outer, app.theme.daw.playhead);
+        });
     }
 
     // ----- 操作 (arrangement と同じ操作感) -----

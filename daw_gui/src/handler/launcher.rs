@@ -237,7 +237,12 @@ impl AppData {
             E::ToggleMixerGrid => self.toggle_mixer_grid(),
 
             // ---- 選択とフォーカス ----
-            E::SelectCell { cell, modifier, pane } => self.select_launcher_cell(cell, modifier, pane),
+            E::SelectCell { cell, modifier, pane } => {
+                self.select_launcher_cell(cell, modifier, pane);
+                // `SelectCell` が来るのは中身のあるセルのクリックだけ (空セル / まとめセルは `SelectSlot`) なので、
+                // ここで下の編集面を合わせる。
+                self.follow_clicked_clip(cell);
+            }
             E::SelectScene { scene_id, modifier } => self.select_scene(scene_id, modifier),
             E::OpenCellEditor(cell) => self.open_cell_editor(cell),
             E::SelectSlot { row, scene_index, modifier, pane } => {
