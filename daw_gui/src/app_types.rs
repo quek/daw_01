@@ -62,8 +62,7 @@ pub struct TrackMixEntry {
     /// このトラックの depth (parent_group_id を辿った段数)。 0 = master 直下、
     /// 1 = 1 段ネスト、… mixer strip / arrangement view が階層インデント描画に使う。
     pub depth: u8,
-    /// このトラックの effective 色 (明示上書き or id 由来の導出パレット色、
-    /// `track_color::effective_track_color`)。 mixer strip が左端の縦カラー
+    /// このトラックの effective 色 (`track_color::effective_track_color`)。 mixer strip が左端の縦カラー
     /// ストライプに使う (arrangement header の色ストライプと同じ idiom)。
     /// master strip は色を持たず neutral 背景なので使わない。
     pub color: [f32; 3],

@@ -268,7 +268,7 @@ impl AppData {
                     peak_r_raw: r,
                     is_group: is_group_set.contains(&t.id),
                     depth: compute_depth(t.id),
-                    color: crate::view::track_color::effective_track_color(t),
+                    color: crate::view::track_color::effective_track_color(&self.ui_prefs.track_color_rules, t),
                 }
             })
             .collect()
@@ -780,7 +780,10 @@ impl AppData {
     /// gesture をここで閉じる — 閉じ忘れると以後の離散編集が同じ gesture id に squash され
     /// 1 undo step に潰れる (旧実装は view が target を None にするだけで End が無かった)。
     pub fn close_color_picker(&mut self) {
-        self.cur.peph.color_picker_target = None;
+        // 表の色は選んでいる間に何度も変わるので、閉じたときに 1 回だけ保存する。
+        if let Some(ColorPickerTarget::TrackColorRule(_)) = self.cur.peph.color_picker_target.take() {
+            self.persist_app_config();
+        }
         self.cur.peph.color_picker_anchor = None;
         self.cur.song_doc.end_gesture(GestureOwner::ColorPicker);
     }

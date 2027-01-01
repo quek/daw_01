@@ -278,7 +278,7 @@ impl TrackLook {
     /// `target_track` = 編集対象クリップのトラックの id (それ以外のトラックは淡色)。
     pub(super) fn of(app: &AppData, shown: &[ClipKey], track: &Track, target_track: Option<u32>) -> Self {
         Self {
-            color: track_color::to_renderer(track_color::effective_track_color(track)),
+            color: track_color::to_renderer(track_color::effective_track_color(&app.ui_prefs.track_color_rules, track)),
             dimmed: Some(track.id) != target_track,
             locked: app.is_pianoroll_track_locked_in(shown, track.id),
             vocal: track.is_voicevox_vocal(),

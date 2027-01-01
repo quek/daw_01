@@ -26,6 +26,8 @@ enum TrackMenuItem {
     DuplicateUnique,
     DuplicateShared,
     Color,
+    /// 自分で選んだ色を外す (名前の表か、id のパレットの色に戻る)。
+    AutoColor,
     ResetClipColors,
     /// r.md #130: チェック付きの「移調に追従」。
     FollowTranspose,
@@ -44,11 +46,12 @@ enum TrackMenuItem {
 }
 
 impl TrackMenuItem {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Rename,
         Self::DuplicateUnique,
         Self::DuplicateShared,
         Self::Color,
+        Self::AutoColor,
         Self::ResetClipColors,
         Self::FollowTranspose,
         Self::FollowChords(ChordFollow::Off),
@@ -70,6 +73,7 @@ impl TrackMenuItem {
             Self::DuplicateUnique => "複製 (独立)".into(),
             Self::DuplicateShared => "複製 (リンク)".into(),
             Self::Color => "色...".into(),
+            Self::AutoColor => "色を自動に戻す".into(),
             Self::ResetClipColors => "クリップ色をトラックに揃える".into(),
             Self::FollowTranspose => checked("移調に追従", state.follows),
             Self::FollowChords(mode) => {
@@ -117,7 +121,7 @@ pub(crate) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementRe
 pub(crate) fn menu(app: &AppData, ui: &mut Ui<'_, AppData>, surface: RenameSurface, track_id: u32, rect: Rect) {
     let id = ("track_menu", surface, track_id);
     let open_at = ui.take_secondary_click_in_rect(rect);
-    // 右クリックも開いたメニューも無いフレームは何もしない (見えている行ごとに毎フレーム 16 本のラベルを組まない)。
+    // 右クリックも開いたメニューも無いフレームは何もしない (見えている行ごとに毎フレーム 17 本のラベルを組まない)。
     if open_at.is_none() && !ui.is_context_menu_open(id) {
         return;
     }
@@ -166,6 +170,7 @@ fn apply(
         // v18 (`docs/plan_track_clip_color.md`): color_picker を開く
         // (anchor = 右クリックした track header rect)。
         TrackMenuItem::Color => app.open_color_picker(ColorPickerTarget::Track(track_id), rect),
+        TrackMenuItem::AutoColor => app.handle_event(AppEvent::SetTrackColor { track_ids: target_ids(app), color: None }),
         // Ableton 流: track の全 clip の色上書きを外して track 色継承に戻す。
         TrackMenuItem::ResetClipColors => app.handle_event(AppEvent::ResetTrackClipColors { track: track_id }),
         // 右クリックしたトラックのチェックを反転した値に、対象全部を揃える (混在していても 1 回で揃う)。

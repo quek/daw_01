@@ -1518,7 +1518,7 @@ fn draw_legend(
                 ));
             }
             // 色 swatch (= トラック実効色)。
-            let color = track_color::to_renderer(track_color::effective_track_color(track));
+            let color = track_color::to_renderer(track_color::effective_track_color(&app.ui_prefs.track_color_rules, track));
             ui.push_rect(RectCommand {
                 rect: Rect {
                     x: row.x + 8.0,

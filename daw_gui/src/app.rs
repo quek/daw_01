@@ -191,6 +191,7 @@ impl AppData {
                 // r.md #48: 設定 window の開閉/位置/サイズ。
                 settings_open: app_config.settings_open,
                 editors_in_main: app_config.editors_in_main,
+                track_color_rules: app_config.track_color_rules(),
                 settings_rect: app_config
                     .settings_rect
                     .map(|[x, y, w, h]| daw_ui_renderer::Rect { x, y, w, h }),
@@ -1206,7 +1207,7 @@ impl AppData {
             AppEvent::SetTrackPan { track, pan } => {
                 self.set_track_pan(track, pan);
             }
-            AppEvent::SetTrackColor { track, color } => self.set_track_color(track, color),
+            AppEvent::SetTrackColor { track_ids, color } => self.set_track_color(&track_ids, color),
             AppEvent::ResetTrackClipColors { track } => self.reset_track_clip_colors(track),
             AppEvent::ToggleTrackMute(track) => {
                 self.toggle_track_mute(track);

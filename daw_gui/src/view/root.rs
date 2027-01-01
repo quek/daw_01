@@ -813,8 +813,6 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // r.md #158: I で画面左のインスペクタを開閉 (Logic Pro の I と同キー)。
     on_shortcut(ui, "daw.toggle_inspector", AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible));
     dispatch_panel_keys(ui);
-    // r.md #48: Ctrl+P で設定を開閉 (Edit メニュー「設定...」 と同じイベント)。
-    on_shortcut(ui, "daw.toggle_settings", AppEvent::ToggleSettings);
     // r.md #54: Ctrl+L で範囲ラウドネス解析 (Tools メニューと同じイベント)。
     on_shortcut(ui, "daw.analyze_loudness", AppEvent::AnalyzeLoudness);
     // ----- Clipboard / Delete (統一 arbiter) -----
@@ -1193,7 +1191,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     dispatch_escape_key(app, ui);
 }
 
-/// プロジェクトを保存する・離れるキー。打ちかけの欄の字も入るように、**どの欄よりも先に**呼び、操作は欄の確定の後に回す。
+/// プロジェクトを保存する・離れるキーと、欄のある窓を閉じるキー。打ちかけの欄の字も入るように、**どの欄よりも先に**呼び、操作は欄の確定の後に回す。
 fn dispatch_file_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
     // ラウドネスの解析中は Esc のほかを通さない (`dispatch_shortcuts` の冒頭)。
     if app.loudness_in_progress() {
@@ -1209,6 +1207,8 @@ fn dispatch_file_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
         ("save_as", AppEvent::SaveAs),
         // r.md #61: File > 終了 / ✕ / Alt+F4 と同じ `AppEvent::Quit` に合流する。
         ("quit", AppEvent::Quit(crate::shutdown::QuitRequest::USER)),
+        // r.md #48: 設定を開閉 (Edit メニュー「設定...」 と同じイベント)。
+        ("daw.toggle_settings", AppEvent::ToggleSettings),
     ];
     for (name, event) in keys {
         if ui.take_shortcut(name) {

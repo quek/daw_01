@@ -46,7 +46,7 @@ fn app_with_two_tracks() -> AppData {
 
 /// 直前の別の編集 (トラック 1 の色)。戻り値 = その後の履歴位置。
 fn prior_edit(app: &mut AppData) -> usize {
-    app.handle_event(AppEvent::SetTrackColor { track: 1, color: Some(TRACK_COLOR) });
+    app.handle_event(AppEvent::SetTrackColor { track_ids: vec![1], color: Some(TRACK_COLOR) });
     app.cur.song_doc.history_current()
 }
 
@@ -108,7 +108,7 @@ fn undo_and_redo_step_once_per_press() {
     let start = app.cur.song_doc.history_current();
     for red in [0.1, 0.2, 0.3] {
         prior_edit(&mut app);
-        app.handle_event(AppEvent::SetTrackColor { track: 2, color: Some([red, 0.0, 0.0]) });
+        app.handle_event(AppEvent::SetTrackColor { track_ids: vec![2], color: Some([red, 0.0, 0.0]) });
     }
     let end = app.cur.song_doc.history_current();
     assert!(end >= start + 3);

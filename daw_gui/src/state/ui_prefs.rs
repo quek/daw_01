@@ -13,11 +13,14 @@ pub enum SettingsCategory {
     /// プラグインのエディタの開き先。
     Plugins,
     Theme,
+    /// トラック名から自動で付ける色。
+    TrackColors,
 }
 
 impl SettingsCategory {
     /// 左の一覧に出す順。
-    pub const ALL: [Self; 5] = [Self::Audio, Self::Midi, Self::Voicevox, Self::Plugins, Self::Theme];
+    pub const ALL: [Self; 6] =
+        [Self::Audio, Self::Midi, Self::Voicevox, Self::Plugins, Self::Theme, Self::TrackColors];
 
     /// 一覧と、ページの見出しに出す名前。
     #[must_use]
@@ -28,6 +31,7 @@ impl SettingsCategory {
             Self::Voicevox => "VOICEVOX",
             Self::Plugins => "プラグイン",
             Self::Theme => "テーマ",
+            Self::TrackColors => "トラックの色",
         }
     }
 
@@ -40,6 +44,7 @@ impl SettingsCategory {
             Self::Voicevox => "voicevox",
             Self::Plugins => "plugins",
             Self::Theme => "theme",
+            Self::TrackColors => "track_colors",
         }
     }
 
@@ -83,6 +88,8 @@ pub struct UiPrefs {
     /// r.md #48: 設定 window が開いているか (app_config で永続)。
     /// Edit メニュー「設定...」 / Esc / ✕ で toggle。
     pub settings_open: bool,
+    /// トラック名から自動で付ける色の表 (app_config で永続)。
+    pub track_color_rules: crate::track_color_rules::TrackColorRules,
     /// プラグインのエディタを本体の中で開くか (既定。device ごとの選択が優先)。
     pub editors_in_main: bool,
     /// r.md #48: 設定 window の位置・サイズ (app_config で永続)。 `None` = 未配置。

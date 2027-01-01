@@ -66,10 +66,11 @@ pub(in crate::widgets::arrangement) fn build(
         // 自分の楽器を鳴らすので、普通のトラックと同じく自分のセルを描く (`row_accepts_cells` と
         // 同じ 1 本の判定)。その下に普通の子トラックを入れても、親行からのまとめ発火は無い。
         let group = song.track_is_pure_group(t.id).then(|| group_columns(app, t.id, &disabled));
+        let rgb = track_color::effective_track_color(&app.ui_prefs.track_color_rules, mt);
         let cells: HashMap<u32, LauncherCellView> = mt
             .session_clips
             .iter()
-            .map(|sc| (sc.scene_id, track_cell_view(app, mt, sc, !t.disabled, shares)))
+            .map(|sc| (sc.scene_id, track_cell_view(app, rgb, sc, !t.disabled, shares)))
             .collect();
         rows.insert(
             ArrangementRowKey::Track(t.id),
@@ -148,9 +149,10 @@ pub(crate) fn group_columns(app: &AppData, group: u32, disabled: &HashSet<u32>) 
     let song = app.cur.song_doc.song();
     let mut out = GroupColumns::new();
     for t in song.group_cell_tracks(group) {
+        let rgb = track_color::effective_track_color(&app.ui_prefs.track_color_rules, t);
         for sc in &t.session_clips {
             let column = out.entry(sc.scene_id).or_default();
-            column.stripes.push(track_cell_color(t, sc, !disabled.contains(&t.id)));
+            column.stripes.push(track_cell_color(rgb, sc, !disabled.contains(&t.id)));
         }
     }
     for sc in song.group_launch_tracks(group).flat_map(|t| &t.session_clips) {
@@ -162,20 +164,20 @@ pub(crate) fn group_columns(app: &AppData, group: u32, disabled: &HashSet<u32>) 
     out
 }
 
-/// トラックのセルの塗り (無効なトラックは灰色)。
-fn track_cell_color(track: &common::model::Track, sc: &common::model::SessionClip, enabled: bool) -> Color {
+/// トラックのセルの塗り (`track_rgb` = トラックの実効色。無効なトラックは灰色)。
+fn track_cell_color(track_rgb: [f32; 3], sc: &common::model::SessionClip, enabled: bool) -> Color {
     crate::widgets::arrangement::view_build::clip_color_for(
-        track_color::to_renderer(track_color::effective_clip_color(track, &sc.clip)),
+        track_color::to_renderer(track_color::effective_clip_color(track_rgb, &sc.clip)),
         enabled,
     )
 }
 
 /// トラック行のセル 1 個のビュー。ランチャー帯 ([`build`]) と Mixer の格子 (`view::mixer_launcher`) が
 /// 共有する 1 本 (面ごとに組むと、名前・色・共有マークのどれかが片方だけ古い式で残る)。
-/// `enabled` = トラックが実効的に有効か (r.md #142: 無効トラックのセルはアレンジのクリップと同じく灰色)。
+/// `track_rgb` = トラックの実効色、`enabled` = トラックが実効的に有効か (r.md #142: 無効トラックのセルはアレンジのクリップと同じく灰色)。
 pub(crate) fn track_cell_view(
     app: &AppData,
-    track: &common::model::Track,
+    track_rgb: [f32; 3],
     sc: &common::model::SessionClip,
     enabled: bool,
     shares: CellShares<'_>,
@@ -184,7 +186,7 @@ pub(crate) fn track_cell_view(
     LauncherCellView {
         clip_id: sc.clip.id,
         name: crate::widgets::arrangement::view_build::clip_display_label(&sc.clip, song),
-        color: track_cell_color(track, sc, enabled),
+        color: track_cell_color(track_rgb, sc, enabled),
         muted: sc.clip.muted,
         linked: is_shared(shares.refcounts, sc.clip.content_id),
         in_active_group: shares.active_groups.contains(&sc.clip.content_id),

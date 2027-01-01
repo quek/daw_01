@@ -38,4 +38,6 @@ pub enum ColorPickerTarget {
     /// r.md #157: コードトラックの箱 (`ChordEvent::id`)。帯の右クリックから開き、選んだ色は
     /// その時点の選択 (右クリックした箱を含む) 全部に付く。
     Chord(u32),
+    /// 名前から自動で付ける色の表の 1 行 (`track_color_rules::RuleRow::id`)。曲ではなくアプリの設定を変える。
+    TrackColorRule(u32),
 }

@@ -23,19 +23,20 @@ pub(crate) fn render(app: &AppData, ui: &mut Ui<'_, AppData>) {
     };
     let style = ColorPickerStyle::from_palette(&app.theme.core);
     let palette = track_color::palette_colors();
+    let rules = &app.ui_prefs.track_color_rules;
 
     // 対象の現在色を引く。対象が消えていれば picker を閉じる。
     let current: Option<Color> = match target {
         ColorPickerTarget::Track(track_id) => app
             .cur.song_doc.song()
             .track_by_id(track_id)
-            .map(|t| track_color::to_renderer(track_color::effective_track_color(t))),
+            .map(|t| track_color::to_renderer(track_color::effective_track_color(rules, t))),
         ColorPickerTarget::Clip(clip_ref) => app
             .cur.song_doc.song()
             .track_by_id(clip_ref.track_id)
             .and_then(|t| {
                 t.clip_by_id(clip_ref.clip_id).map(|c| {
-                    track_color::to_renderer(track_color::effective_clip_color(t, c))
+                    track_color::to_renderer(track_color::effective_clip_color(track_color::effective_track_color(rules, t), c))
                 })
             }),
         ColorPickerTarget::AutomationClip(k) => app
@@ -79,6 +80,9 @@ pub(crate) fn render(app: &AppData, ui: &mut Ui<'_, AppData>) {
             .song()
             .chord_by_id(id)
             .map(|c| crate::widgets::chord_colors::chord_box_fill(&app.theme.core, c)),
+        ColorPickerTarget::TrackColorRule(id) => {
+            rules.rows().iter().find(|r| r.id == id).map(|r| track_color::to_renderer(r.rule.color))
+        }
     };
 
     let Some(current) = current else {
@@ -91,7 +95,7 @@ pub(crate) fn render(app: &AppData, ui: &mut Ui<'_, AppData>) {
         let rgb = track_color::from_renderer(c);
         ui.push_edit(Edit::mutate(move |app: &mut AppData| match target {
             ColorPickerTarget::Track(track) => {
-                app.handle_event(AppEvent::SetTrackColor { track, color: Some(rgb) });
+                app.handle_event(AppEvent::SetTrackColor { track_ids: vec![track], color: Some(rgb) });
             }
             ColorPickerTarget::Clip(clip_ref) => {
                 app.handle_event(AppEvent::SetClipColor { target: clip_ref, color: Some(rgb) });
@@ -118,6 +122,7 @@ pub(crate) fn render(app: &AppData, ui: &mut Ui<'_, AppData>) {
                 app.handle_event(AppEvent::Device(DeviceEvent::SetParallelColor { parallel_id, color: Some(rgb) }));
             }
             ColorPickerTarget::Chord(id) => app.set_selected_chord_color(id, Some(rgb)),
+            ColorPickerTarget::TrackColorRule(id) => app.preview_track_color_rules(|r| r.set_color(id, rgb)),
         }));
     }
     if r.dismissed {
@@ -143,5 +148,6 @@ fn target_id_hash(target: ColorPickerTarget) -> u64 {
         ColorPickerTarget::ParallelChain(id) => (1u64 << 58) ^ id,
         ColorPickerTarget::Parallel(id) => (1u64 << 57) ^ id,
         ColorPickerTarget::Chord(id) => (1u64 << 56) | u64::from(id),
+        ColorPickerTarget::TrackColorRule(id) => (1u64 << 55) | u64::from(id),
     }
 }

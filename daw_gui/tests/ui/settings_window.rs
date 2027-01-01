@@ -21,9 +21,11 @@ use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
 use daw_gui::state::SettingsCategory;
+use daw_gui::track_color_rules::{ColorRule, TrackColorRules};
+use daw_gui::view::track_color::{PALETTE, effective_track_color};
 use daw_gui::view::settings;
-use daw_ui_core::{FrameInput, PointerFrame, UiHost};
-use daw_ui_platform::PhysicalSize;
+use daw_ui_core::{FrameInput, ImeEvent, PointerFrame, UiHost};
+use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::{Rect, Scene};
 
 use crate::gpu;
@@ -191,6 +193,13 @@ fn fallback_state(app: &mut AppData) {
     }
 }
 
+/// 語の欄は長い文を中でスクロールして見せるので、文字切れの検査には短い語を使う。
+fn short_color_rules(app: &mut AppData) {
+    let rule = |words: &str, i: usize| ColorRule { words: words.into(), color: PALETTE[i] };
+    app.ui_prefs.track_color_rules =
+        TrackColorRules::new(true, Some(vec![rule("ベース", 0), rule("ギター", 1), rule("ドラム", 2)]));
+}
+
 /// 設定 window に出しうる画面 1 つ: `(名前, カテゴリ, 状態の作り方)`。
 type PageCase = (&'static str, SettingsCategory, fn(&mut AppData));
 
@@ -204,6 +213,7 @@ fn pages() -> Vec<PageCase> {
         ("audio_fallback", SettingsCategory::Audio, fallback_state),
         ("voicevox", SettingsCategory::Voicevox, |_| {}),
         ("theme", SettingsCategory::Theme, |_| {}),
+        ("track_colors", SettingsCategory::TrackColors, short_color_rules),
     ]
 }
 
@@ -609,4 +619,100 @@ fn an_open_dropdown_list_is_drawn_in_front_even_outside_the_window() {
         }
     }
     assert!(changed > 200, "window の外の一覧が描かれていない (変わった画素 {changed})");
+}
+
+/// 「トラックの色」のページ: 行をドラッグで並べ替え、色見本から色を選び、語を打ち替え、✕ で消す。どれもすぐトラックの
+/// 色に効き、起動し直しても残る。曲は変わらない。
+#[test]
+fn editing_the_track_color_table_recolors_tracks_at_once_and_is_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut app, _rx) = build_app(Some(AppDirs::under(tmp.path())));
+    app.edit_song(|song| song.tracks[0].name = "ベースギター".into());
+    let edits = app.cur.song_doc.history_current();
+    short_color_rules(&mut app);
+    app.ui_prefs.settings_rect = Some(Rect { x: 300.0, y: 60.0, w: 660.0, h: 520.0 });
+    app.handle_event(AppEvent::SetSettingsCategory(SettingsCategory::TrackColors));
+    app.handle_event(AppEvent::ToggleSettings);
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    *host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
+    for _ in 0..3 {
+        frame(&mut host, &mut app, PointerFrame::default());
+    }
+    let color = |app: &AppData| effective_track_color(&app.ui_prefs.track_color_rules, &app.cur.song_doc.song().tracks[0]);
+    let words = |app: &AppData| -> Vec<String> {
+        app.ui_prefs.track_color_rules.rows().iter().map(|r| r.rule.words.clone()).collect()
+    };
+    assert_eq!(color(&app), PALETTE[0], "上の行 (ベース) が優先");
+
+    // 「ギター」の行を左端でつまんで、一番上へ。
+    let page = settings::layout(settings::window_rect(&app, SCREEN_RECT)).page;
+    let row_y = |host: &mut UiHost<AppData>, app: &mut AppData, text: &str| {
+        let scene = frame(host, app, PointerFrame::default());
+        scene.iter_glyphs().find(|g| g.text.as_ref() == text && g.left > page.x).map(|g| g.top + 6.0).unwrap()
+    };
+    let grip = page.x + 20.0;
+    let (from, to) = (row_y(&mut host, &mut app, "ギター"), row_y(&mut host, &mut app, "ベース") - 10.0);
+    let held = |y: f32| PointerFrame { primary_pressed: true, ..hover((grip, y)) };
+    frame(&mut host, &mut app, PointerFrame { primary_just_pressed: true, ..held(from) });
+    frame(&mut host, &mut app, held(to));
+    frame(&mut host, &mut app, PointerFrame { primary_just_released: true, ..hover((grip, to)) });
+    assert_eq!(words(&app), ["ギター", "ベース", "ドラム"]);
+    assert_eq!(color(&app), PALETTE[1]);
+
+    // 色見本を押すと色の選択が設定の窓の上に開き、選ぶとすぐ変わる (下の行は押されない)。
+    let swatch = (page.x + 40.0, row_y(&mut host, &mut app, "ギター"));
+    click(&mut host, &mut app, swatch);
+    assert!(app.cur.peph.color_picker_target.is_some());
+    let scene = frame(&mut host, &mut app, PointerFrame::default());
+    let want = daw_gui::view::track_color::to_renderer(PALETTE[7]);
+    let cell = scene.iter_popup_rects().find(|r| r.fill == want).expect("選択の中の色見本").rect;
+    click(&mut host, &mut app, center(cell));
+    assert_eq!(color(&app), PALETTE[7]);
+    click(&mut host, &mut app, (page.x + page.w - 20.0, page.y + page.h - 10.0));
+    assert!(app.cur.peph.color_picker_target.is_none(), "外を押すと閉じる");
+
+    // 語を打ち替えて欄の外を押すと決まる。
+    let field = (page.x + 90.0, row_y(&mut host, &mut app, "ギター"));
+    click(&mut host, &mut app, field);
+    let mut scene = Scene::new();
+    let typed = FrameInput { ime: vec![ImeEvent::Commit("x".into())], pointer: hover(field), ..FrameInput::default() };
+    host.frame(&mut app, &mut scene, SCREEN, typed, |app, ui| daw_gui::view::root::build_root(app, ui, SCREEN));
+    click(&mut host, &mut app, (page.x + page.w - 20.0, page.y + page.h - 10.0));
+    assert!(words(&app)[0].len() > "ギター".len() && words(&app)[0].contains('x'), "書き足す: {:?}", words(&app));
+    assert_eq!(color(&app), PALETTE[0], "当たらなくなった行の下の「ベース」になる");
+
+    // 打ちかけのまま、押すと離すが 1 フレームに届く速いクリックで別の行の ✕ を押しても、打った字も残る。
+    let field = (page.x + 90.0, row_y(&mut host, &mut app, "ベース"));
+    click(&mut host, &mut app, field);
+    let typed = FrameInput { ime: vec![ImeEvent::Commit("y".into())], pointer: hover(field), ..FrameInput::default() };
+    host.frame(&mut app, &mut Scene::new(), SCREEN, typed, |app, ui| daw_gui::view::root::build_root(app, ui, SCREEN));
+    let y = row_y(&mut host, &mut app, "ドラム");
+    let scene = frame(&mut host, &mut app, PointerFrame::default());
+    let x = scene.iter_glyphs().find(|g| g.text.as_ref() == "✕" && (g.top + 6.0 - y).abs() < 8.0).unwrap().left + 4.0;
+    let tap = PointerFrame { primary_just_pressed: true, primary_just_released: true, ..hover((x, y)) };
+    frame(&mut host, &mut app, tap);
+    frame(&mut host, &mut app, hover((x, y)));
+    assert!(words(&app).len() == 2 && words(&app)[1].contains('y'), "{:?}", words(&app));
+
+    // 打ちかけのまま Ctrl+P で設定を閉じても、打った字は残る。
+    let last = words(&app)[1].clone();
+    let field = (page.x + 90.0, row_y(&mut host, &mut app, &last));
+    click(&mut host, &mut app, field);
+    let typed = FrameInput { ime: vec![ImeEvent::Commit("z".into())], pointer: hover(field), ..FrameInput::default() };
+    host.frame(&mut app, &mut Scene::new(), SCREEN, typed, |app, ui| daw_gui::view::root::build_root(app, ui, SCREEN));
+    let ctrl = Modifiers { ctrl: true, ..Modifiers::default() };
+    let key = KeyEvent { physical_key: PhysicalKey::Char('P'), state: ElementState::Pressed, repeat: false, text: None };
+    let close = FrameInput {
+        pointer: PointerFrame { modifiers: ctrl, ..hover(field) },
+        keyboard: vec![key],
+        ..FrameInput::default()
+    };
+    host.frame(&mut app, &mut Scene::new(), SCREEN, close, |app, ui| daw_gui::view::root::build_root(app, ui, SCREEN));
+    frame(&mut host, &mut app, PointerFrame::default());
+    assert!(!app.ui_prefs.settings_open && words(&app)[1].contains('z'), "{:?}", words(&app));
+
+    assert_eq!(app.cur.song_doc.history_current(), edits, "曲は変わらない");
+    let (restarted, _rx) = build_app(Some(AppDirs::under(tmp.path())));
+    assert_eq!(words(&restarted), words(&app));
+    assert_eq!(restarted.ui_prefs.track_color_rules.rows()[0].rule.color, PALETTE[7]);
 }

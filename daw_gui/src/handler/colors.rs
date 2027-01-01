@@ -5,15 +5,32 @@
 
 use crate::app_types::{ClipKey, propagate_clip_color};
 use crate::state::*;
+use crate::track_color_rules::TrackColorRules;
 
 impl AppData {
-    /// `Track.color` の上書き (`None` = id 由来の導出色へ戻す)。
-    pub(crate) fn set_track_color(&mut self, track: u32, color: Option<[f32; 3]>) {
-        self.edit_song(|song| {
-            if let Some(t) = song.track_by_id_mut(track) {
+    /// `Track.color` の上書き (`None` = 名前の表 / id から決まる色へ戻す)。
+    pub(crate) fn set_track_color(&mut self, track_ids: &[u32], color: Option<[f32; 3]>) {
+        self.edit_song_checked(|song| {
+            let mut changed = false;
+            for t in song.tracks.iter_mut().filter(|t| track_ids.contains(&t.id) && t.color != color) {
                 t.color = color;
+                changed = true;
             }
+            changed
         });
+    }
+
+    /// 名前から自動で付ける色の表 (設定の「トラックの色」) を変えて保存する。曲は変わらない。
+    pub(crate) fn edit_track_color_rules(&mut self, f: impl FnOnce(&mut TrackColorRules)) {
+        self.preview_track_color_rules(f);
+        self.persist_app_config();
+    }
+
+    /// [`Self::edit_track_color_rules`] の、まだ保存しないもの (色を選んでいる間。閉じたときに保存する)。
+    pub(crate) fn preview_track_color_rules(&mut self, f: impl FnOnce(&mut TrackColorRules)) {
+        f(&mut self.ui_prefs.track_color_rules);
+        // 曲の編集ではないので、Launchpad の色は自分で揃え直させる。
+        self.midi.synced_fingerprint = None;
     }
 
     /// track の全 clip (arrangement + session) の上書きを外す (= track 色継承)。

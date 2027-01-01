@@ -873,9 +873,9 @@ pub enum AppEvent {
     SetTrackVolume { track: u32, amp: f32 },
     SetTrackPan { track: u32, pan: f32 },
     /// v18 (`docs/plan_track_clip_color.md`): track の表示色を設定。
-    /// `color == None` で id 由来の導出パレット色 (auto) に戻す。音響的な
+    /// `color == None` で自動の色 (名前の表 / id 由来のパレット) に戻す。音響的な
     /// 意味はなく model field のみ更新 (= audio engine への送信不要)。Undo 対象。
-    SetTrackColor { track: u32, color: Option<[f32; 3]> },
+    SetTrackColor { track_ids: Vec<u32>, color: Option<[f32; 3]> },
     /// v18 (`docs/plan_track_clip_color.md`): Ableton 流に、track の全 clip の
     /// 色上書き (`Clip.color`) を外して track 色継承に戻す (= 一括 reset)。
     /// track 自身の color は変えない。track header context menu から発火。Undo 対象。

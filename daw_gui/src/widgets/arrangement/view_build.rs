@@ -109,6 +109,9 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
     let follows = app.cur.song_doc.song().follows_transpose_mask();
     let live_scope = app.live_param_scope();
     let volume_target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume);
+    let rules = &app.ui_prefs.track_color_rules;
+    let track_rgb: Vec<[f32; 3]> =
+        app.cur.song_doc.song().tracks.iter().map(|t| track_color::effective_track_color(rules, t)).collect();
     let tracks: Vec<ArrangementTrack> = app
         .cur.song_doc
         .song()
@@ -172,7 +175,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
                             .cloned()
                             .unwrap_or_else(|| clip_display_label(c, app.cur.song_doc.song())),
                         color: Some(clip_color_for(
-                            track_color::to_renderer(track_color::effective_clip_color(t, c)),
+                            track_color::to_renderer(track_color::effective_clip_color(track_rgb[track_idx], c)),
                             enabled[track_idx],
                         )),
                         share_group_color: if refcount_by_content
@@ -220,7 +223,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
                 &|lane| labels.lane_node_label(lane),
             ),
             row_h: app.cur.view.look.track_row_overrides.get(&t.id).copied(),
-            color: Some(track_color::to_renderer(track_color::effective_track_color(t))),
+            color: Some(track_color::to_renderer(track_rgb[track_idx])),
             marks: super::header::TrackMarks::of(app, t, follows[track_idx]),
         })
         .collect();

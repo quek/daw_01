@@ -239,6 +239,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
 
     // クリップの右クリックメニュー (セルと共通、`clip_menu`) と、クリップの上に重ねる表示。
+    let mut track_rgb = track_color::LastTrackRgb::default();
     for (clip_key, rect) in &resp.clip_rects {
         let menu_target = ClipMenuTarget::Arranged(*clip_key);
         clip_menu::menu(ui, menu_target, RenameSurface::Header, *rect);
@@ -249,7 +250,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         // clip の左端がヘッダの下に潜っている状態でも、 値ラベルが M/S/R ボタンの
         // 上に載らないようにするための下限。
         let lanes_left = area.x + app.cur.view.look.arrange_header_w.max(0.0);
-        draw_audio_clip_value_overlay(app, ui, *clip_key, *rect, lanes_left);
+        draw_audio_clip_value_overlay(app, ui, *clip_key, *rect, lanes_left, &mut track_rgb);
 
         // VOICEVOX 生成中マーカー。歌唱/読み上げトラックが合成中なら
         // そのトラックの全 clip に、口パク再生成中なら口 track の auto_lipsync clip に、
@@ -869,6 +870,7 @@ fn draw_audio_clip_value_overlay(
     clip_key: ClipKey,
     clip_rect: Rect,
     lanes_left: f32,
+    track_rgb: &mut track_color::LastTrackRgb,
 ) {
     if clip_rect.w < 60.0 || clip_rect.h < 24.0 {
         return;
@@ -909,7 +911,7 @@ fn draw_audio_clip_value_overlay(
     // なく極性固定インクを `ink_for` で選ぶ (明るいクリップ色 / ライトテーマで
     // ラベルが消えるのを構造的に防ぐ。 clip の実効色は widget 側の描画と同じ
     // `effective_clip_color` を SSoT にする)。
-    let clip_bg = track_color::to_renderer(track_color::effective_clip_color(track, clip));
+    let clip_bg = track_color::to_renderer(track_color::effective_clip_color(track_rgb.of(&app.ui_prefs.track_color_rules, track), clip));
     let text_color = app.theme.core.ink_for(clip_bg).with_alpha(0.85);
     let font_size = 9.0;
     let pad = 3.0;

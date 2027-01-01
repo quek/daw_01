@@ -160,7 +160,10 @@ impl AppData {
             return InspectorTitle {
                 main,
                 main_swatch: Some(TitleSwatch {
-                    rgb: track_color::effective_clip_color(one.track, one.clip),
+                    rgb: track_color::effective_clip_color(
+                        track_color::effective_track_color(&self.ui_prefs.track_color_rules, one.track),
+                        one.clip,
+                    ),
                     target: ColorPickerTarget::Clip(one.key),
                 }),
                 sub: self.track_line(Some(one.key.track_id), heads),
@@ -249,7 +252,7 @@ impl AppData {
             return None;
         }
         let track = self.cur.song_doc.song().track_by_id(id)?;
-        Some(TitleSwatch { rgb: track_color::effective_track_color(track), target: ColorPickerTarget::Track(id) })
+        Some(TitleSwatch { rgb: track_color::effective_track_color(&self.ui_prefs.track_color_rules, track), target: ColorPickerTarget::Track(id) })
     }
 
     /// クリップの表示名 (アレンジのクリップに出る名前と同じ 1 本)。アレンジと同じラベルキャッシュ

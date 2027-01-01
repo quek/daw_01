@@ -93,6 +93,10 @@ pub struct AppConfig {
     pub screen_overlay_visible: bool,
     /// 画像 / Transform の大きさを変えるとき縦横比を保つか (インスペクタの「縦横比 固定」)。default = true。
     pub aspect_locked: bool,
+    /// トラック名に合わせて色を付けるか (`track_color_rules`)。default = true。
+    pub track_colors_by_name: bool,
+    /// 名前と色の表。`None` = はじめの表のまま。
+    pub track_color_rules: Option<Vec<crate::track_color_rules::ColorRule>>,
 }
 
 impl AppConfig {
@@ -167,7 +171,15 @@ impl AppConfig {
             mixer_launcher_rows: prefs.mixer_launcher_rows,
             screen_overlay_visible: prefs.screen_overlay_visible,
             aspect_locked: prefs.aspect_locked,
+            track_colors_by_name: prefs.track_color_rules.enabled,
+            track_color_rules: prefs.track_color_rules.to_saved(),
         }
+    }
+
+    /// 保存してある、名前から色を決める表。
+    #[must_use]
+    pub fn track_color_rules(&self) -> crate::track_color_rules::TrackColorRules {
+        crate::track_color_rules::TrackColorRules::new(self.track_colors_by_name, self.track_color_rules.clone())
     }
 
     /// 保存してある MIDI 機器の OFF。
@@ -216,6 +228,8 @@ impl Default for AppConfig {
             mixer_launcher_rows: crate::view::mixer_launcher::DEFAULT_ROWS,
             screen_overlay_visible: false,
             aspect_locked: true,
+            track_colors_by_name: true,
+            track_color_rules: None,
         }
     }
 }
@@ -322,6 +336,8 @@ mod tests {
             mixer_launcher_rows: 5,
             screen_overlay_visible: true,
             aspect_locked: false,
+            track_colors_by_name: false,
+            track_color_rules: Some(vec![crate::track_color_rules::ColorRule { words: "笛".into(), color: [0.1, 0.2, 0.3] }]),
         };
         save(&path, &cfg).unwrap();
         let loaded = load(&path);
@@ -349,6 +365,8 @@ mod tests {
         assert_eq!(loaded.virtual_keyboard_velocity, 80);
         assert!(!loaded.render_ahead);
         assert_eq!(loaded.audio_device, cfg.audio_device);
+        assert!(!loaded.track_colors_by_name);
+        assert_eq!(loaded.track_color_rules, cfg.track_color_rules);
     }
 
     /// r.md #113: 手書きの `app_config.json` で C 揃えでない / 範囲外の鍵盤設定が来ても

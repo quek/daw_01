@@ -668,6 +668,8 @@ impl Runner {
         }
         crate::editor_link::close();
         let Some(state) = self.state.as_ref() else { return };
+        // 色を選んでいる途中の、閉じたときに保存するつもりだった設定も残す。
+        state.app.persist_app_config();
         // r.md #107: preview が開いたまま終了したら、その窓のいまの geometry を保存する
         // (閉じてから終了した場合は閉じる直前に取った値が `preview_geometry` に残る)。
         let preview = state

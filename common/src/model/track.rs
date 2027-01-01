@@ -177,11 +177,11 @@ pub struct Track {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mod_routings: Vec<ModRouting>,
     /// v18 (`docs/plan_track_clip_color.md`): user-facing track color
-    /// (RGB, opaque). `None` ⇒ the view layer derives a stable palette
-    /// color from `id` (auto-assignment, reorder-stable). `Some(rgb)` ⇒
+    /// (RGB, opaque). `None` ⇒ the view layer picks the color
+    /// (`track_color::effective_track_color`: by name, else by `id`). `Some(rgb)` ⇒
     /// explicit user override. The color carries no audio/engine meaning;
     /// only `daw_gui` reads it (arrangement header tint + clip inherit).
-    /// v17 files forward-migrate to `None` (= derived palette color).
+    /// v17 files forward-migrate to `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[f32; 3]>,
     /// v19 (`docs/plan_tachie_group_transform.md`): 親グループトラックが合成済み

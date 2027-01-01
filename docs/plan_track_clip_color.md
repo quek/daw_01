@@ -13,6 +13,7 @@
   - `None` = トラック id から導出した安定パレット色 (`PALETTE[(id - 1) % N]`)。
     新規トラックは自動でパレット色が付く (= 自動割り当て)。reorder しても
     id ベースなので色が動かない。**導出可能な値は保存しない** (SSoT)。
+    名前の表に当たるトラックはその色が先 (下の「名前から自動で色を付ける」)。
   - `Some(rgb)` = ユーザー上書き。
 - `Clip.color: Option<[f32; 3]>`
   - `None` = トラック色を継承 (= `effective_track_color(track)`)。
@@ -238,6 +239,22 @@ bump も無し。
   あるので常に描く。arrangement / session view は header pane を共有するので 1 箇所。
 - **複製 / クローン / 貼り付けは色を引き継ぐ** (D / Alt+D / Ctrl+drag / Ctrl+Shift+drag /
   clipboard `AutomationClipCopy.color` / セルのコピー)。
+
+## 追加要件 (2027-01-01): 名前から自動で色を付ける
+
+REAPER の SWS「Auto Color」と Ableton Live の M4L (Auto Track Colors など) と同じ、トラック名の語で色を決める機能。
+
+- **色は保存せず、描くたびに導く**。優先順は「自分で選んだ色 (`Track.color`) > 名前の表で最初に当たった行 >
+  id 由来のパレット」(`track_color::effective_track_color` 1 本)。改名・表の変更はすぐ効き、曲は変わらない
+  (Undo にも載らない)。クリップ・ミキサー・ピアノロール・Launchpad も同じ色になる。
+- **表は曲でなくアプリの設定** (`app_config.json` の `track_colors_by_name` / `track_color_rules`、
+  `daw_gui/src/track_color_rules.rs`)。変えていなければ保存しないので、はじめの表を直せば届く。既定は入。
+- **当て方**: 大文字と小文字・全角と半角の英数字・ひらがなとカタカナを区別しない。英字は単語として (`hat` は `That` に
+  当たらない。`LeadVox` は Lead と Vox に切る。複数形の s は可)、日本語は名前のどこにあってもよい。上の行が優先。
+  正規表現は持たない。
+- **画面**: 設定の「トラックの色」。入 / 切、行の並べ替え (ドラッグ)・追加・削除、色、語 (「、」区切り)、はじめの表に戻す。
+- トラックの右クリックに「色を自動に戻す」(`Track.color = None`、選んでいるトラック全部)。
+- 名前の無いトラック (「Track 1」と見えるだけのもの) には当てない。グループの色は子へ継がない。
 
 ## 参考
 

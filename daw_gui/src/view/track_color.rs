@@ -3,15 +3,17 @@
 //! model (`common`) は色値を `Option<[f32; 3]>` (RGB, 不透明) でしか持たない。
 //! ここ (view 層) がパレット + 継承ロジック + renderer `Color` への変換を
 //! 担う。SSoT: 「導出可能な値は保存しない」ので、トラック色は `None` のとき
-//! id から安定導出する (auto-assignment)。
+//! 名前に当たる表の色 (`track_color_rules`)、無ければ id から導出する (auto-assignment)。
 //!
-//! - `Track.color == None`  ⇒ `derived_track_color(id)` (パレット巡回)
+//! - `Track.color == None`  ⇒ 名前の表の色、無ければ `derived_track_color(id)` (パレット巡回)
 //! - `Track.color == Some`  ⇒ ユーザー上書き
 //! - `Clip.color  == None`  ⇒ 所属トラックの effective 色を継承
 //! - `Clip.color  == Some`  ⇒ クリップ個別上書き
 
 use common::model::{AutomationClip, AutomationLane, Clip, Track};
 use daw_ui_renderer::Color;
+
+use crate::track_color_rules::TrackColorRules;
 
 /// トラック / クリップの自動割り当て + ピッカーで共有する 16 色パレット
 /// (Ableton Live のデフォルトパレットを参考にした、暗背景で映える彩度高め)。
@@ -61,16 +63,30 @@ pub fn effective_scene_color(scene: &common::model::Scene) -> [f32; 3] {
     scene.color.unwrap_or_else(|| derived_palette_color(scene.id))
 }
 
-/// トラックの実効色: 明示上書き (`Some`) か、無ければ id 由来の導出色。
+/// トラックの実効色: 明示上書き (`Some`) か、無ければ名前に当たる表の色、それも無ければ id 由来の導出色。
 #[must_use]
-pub fn effective_track_color(track: &Track) -> [f32; 3] {
-    track.color.unwrap_or_else(|| derived_track_color(track.id))
+pub fn effective_track_color(rules: &TrackColorRules, track: &Track) -> [f32; 3] {
+    track.color.or_else(|| rules.color_for(&track.name)).unwrap_or_else(|| derived_track_color(track.id))
 }
 
-/// クリップの実効色: 明示上書き (`Some`) か、無ければ所属トラックの実効色を継承。
+/// 直前のトラックの実効色 (クリップを並んだ順に描くとき、同じトラックの間は表を引き直さない)。
+#[derive(Default)]
+pub(crate) struct LastTrackRgb(Option<(u32, [f32; 3])>);
+
+impl LastTrackRgb {
+    pub(crate) fn of(&mut self, rules: &TrackColorRules, track: &Track) -> [f32; 3] {
+        match self.0 {
+            Some((id, rgb)) if id == track.id => rgb,
+            _ => self.0.insert((track.id, effective_track_color(rules, track))).1,
+        }
+    }
+}
+
+/// クリップの実効色: 明示上書き (`Some`) か、無ければ所属トラックの実効色 `track_rgb` を継承 (クリップごとに名前の表を
+/// 引き直さないよう、トラックの色は呼び手が 1 回だけ求める)。
 #[must_use]
-pub fn effective_clip_color(track: &Track, clip: &Clip) -> [f32; 3] {
-    clip.color.unwrap_or_else(|| effective_track_color(track))
+pub fn effective_clip_color(track_rgb: [f32; 3], clip: &Clip) -> [f32; 3] {
+    clip.color.unwrap_or(track_rgb)
 }
 
 /// オートメーションレーンの実効色: 明示上書き (`Some`) か、無ければ対象種別ごとの
@@ -125,25 +141,24 @@ mod tests {
         assert_eq!(derived_track_color(0), PALETTE[0]);
     }
 
+    /// 自分で選んだ色 > 名前の表 > id のパレット。クリップは自分の色 > トラックの色。
     #[test]
-    fn effective_track_color_prefers_override() {
+    fn effective_colors_prefer_the_override_then_the_name_then_the_id() {
+        let mut rules = TrackColorRules::new(true, None);
         let mut track = crate::app::track_with(|t| t.id = 3);
-        assert_eq!(effective_track_color(&track), derived_track_color(3));
+        assert_eq!(effective_track_color(&rules, &track), derived_track_color(3));
+        track.name = "Bass".into();
+        let by_name = effective_track_color(&rules, &track);
+        assert_eq!(Some(by_name), rules.color_for("Bass"));
+        rules.enabled = false;
+        assert_eq!(effective_track_color(&rules, &track), derived_track_color(3));
+        rules.enabled = true;
         track.color = Some([0.1, 0.2, 0.3]);
-        assert_eq!(effective_track_color(&track), [0.1, 0.2, 0.3]);
-    }
+        assert_eq!(effective_track_color(&rules, &track), [0.1, 0.2, 0.3]);
 
-    #[test]
-    fn effective_clip_color_inherits_then_overrides() {
-        let track = crate::app::track_with(|t| {
-            t.id = 5;
-            t.color = Some([0.4, 0.5, 0.6]);
-        });
-        // clip.color == None ⇒ トラック実効色を継承。
         let mut clip = Clip { id: 1, color: None, ..Clip::default() };
-        assert_eq!(effective_clip_color(&track, &clip), [0.4, 0.5, 0.6]);
-        // clip.color == Some ⇒ 個別上書き。
+        assert_eq!(effective_clip_color(by_name, &clip), by_name);
         clip.color = Some([0.7, 0.8, 0.9]);
-        assert_eq!(effective_clip_color(&track, &clip), [0.7, 0.8, 0.9]);
+        assert_eq!(effective_clip_color(by_name, &clip), [0.7, 0.8, 0.9]);
     }
 }

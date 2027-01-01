@@ -212,12 +212,13 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
             };
             let playing = live.playback.playing_clip_id();
             let enabled = !ctx.disabled.contains(&id);
+            let rgb = crate::view::track_color::effective_track_color(&app.ui_prefs.track_color_rules, t);
             let cells = t
                 .session_clips
                 .iter()
                 .filter(|_| group.is_none())
                 .filter(|sc| keep(sc.scene_id, sc.clip.id, playing))
-                .map(|sc| (sc.scene_id, track_cell_view(app, t, sc, enabled, ctx.shares)))
+                .map(|sc| (sc.scene_id, track_cell_view(app, rgb, sc, enabled, ctx.shares)))
                 .collect();
             (live, cells, true, t.armed, group)
         }

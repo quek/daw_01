@@ -269,7 +269,7 @@ impl AppData {
             id: t.id,
             group,
             cells: if group { self.surface_group_cells(t.id) } else { self.surface_cells(t, enabled) },
-            color: led_rgb(track_color::to_renderer(track_color::effective_track_color(t))),
+            color: led_rgb(track_color::to_renderer(track_color::effective_track_color(&self.ui_prefs.track_color_rules, t))),
             armed: t.armed,
             muted: t.muted,
             soloed: t.solo,
@@ -290,8 +290,9 @@ impl AppData {
         let live = self.launcher_row_live(t.id, 0, t.launcher, |_| None);
         let playing = live.playback.playing_clip_id();
         let queued = live.queued.map(|(id, _)| id);
+        let track_rgb = track_color::effective_track_color(&self.ui_prefs.track_color_rules, t);
         let cell = |sc: &common::model::SessionClip| {
-            let color = track_color::to_renderer(track_color::effective_clip_color(t, &sc.clip));
+            let color = track_color::to_renderer(track_color::effective_clip_color(track_rgb, &sc.clip));
             let color = crate::widgets::arrangement::view_build::clip_color_for(color, enabled);
             let state = if queued == Some(sc.clip.id) {
                 CellState::Queued

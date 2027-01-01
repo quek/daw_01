@@ -122,6 +122,7 @@ pub mod subprocess;
 #[cfg(test)]
 pub mod test_ffmpeg;
 pub mod theme;
+pub mod track_color_rules;
 pub mod placement_edit;
 pub mod video_compositor;
 pub mod video_fx;

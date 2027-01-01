@@ -21,6 +21,7 @@ mod midi;
 mod page;
 mod plugins;
 mod theme;
+mod track_colors;
 mod voicevox;
 
 use std::cell::Cell;
@@ -292,6 +293,7 @@ fn draw_page(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             SettingsCategory::Voicevox => voicevox::draw(ui, &mut pg),
             SettingsCategory::Plugins => plugins::draw(ui, &mut pg),
             SettingsCategory::Theme => theme::draw(ui, &mut pg),
+            SettingsCategory::TrackColors => track_colors::draw(ui, &mut pg),
         }
         measured.set(pg.y + page::PAD - top);
     });
