@@ -55,6 +55,11 @@ impl Piece {
 }
 
 impl Surface<'_> {
+    /// 縦の線 (再生位置・予告・印) を切り抜く面。面の端に乗る線が半分にならないように、左右へ少し広い。
+    pub(super) fn line_clip(&self) -> Rect {
+        Rect { x: self.area.x - 2.0, w: self.area.w + 4.0, ..self.area }
+    }
+
     pub(super) fn beats_per_px(&self) -> f64 {
         (self.len / f64::from(self.area.w)).max(1e-9)
     }

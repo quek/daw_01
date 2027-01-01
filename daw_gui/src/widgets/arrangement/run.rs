@@ -86,9 +86,9 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
         clips.as_ref(),
         &mut response,
     );
-    // 6b0. レーンの左端の点・曲の頭のホーム印と再生位置の線が、帯に半分隠れないように。
+    // 6b0. レーンの左端の点と、曲の頭のループの端・ホーム印・再生位置の線が、帯に半分隠れないように。
     lane_line::draw_start_dots(ui, &f, &overlays.edited_clips);
-    render::draw_start_marks(ui, &f);
+    render::draw_start_marks(ui, &f, overlays.loop_preview.or(f.view.loop_range));
     // 6b'. Launchpad の受け持ち範囲 (枠) と、枠が動いたときのスクロール (`docs/plan_midi_devices_launchpad.md` Q7)。
     launcher::ring::draw(ui, app, &f);
     launcher::ring::follow(ui, app, &f);

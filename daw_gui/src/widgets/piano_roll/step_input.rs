@@ -24,11 +24,13 @@ pub(super) fn draw_mark(app: &AppData, ui: &mut Ui<'_, AppData>, shown: &[ClipKe
     #[allow(clippy::cast_possible_truncation)]
     let w = (app.cur.recording.step_size_beats * px_per_beat) as f32;
     let clip = Rect { x: grid.x, y: ruler.y, w: grid.w, h: grid.y + grid.h - ruler.y };
+    // 線は左端でも半分にならないように、1px 左まで残す (鍵盤の上に乗る)。
+    let line_clip = Rect { x: clip.x - 1.0, w: clip.w + 1.0, ..clip };
     let color = app.theme.daw.record;
-    for rect in [
-        Rect { x: x - 1.0, y: ruler.y, w: 2.0, h: clip.h },
-        Rect { x, y: ruler.y + ruler.h - 4.0, w: w.max(3.0), h: 4.0 },
+    for (rect, within) in [
+        (Rect { x: x - 1.0, y: ruler.y, w: 2.0, h: clip.h }, line_clip),
+        (Rect { x, y: ruler.y + ruler.h - 4.0, w: w.max(3.0), h: 4.0 }, clip),
     ] {
-        ui.push_rect(RectCommand { clip_rect: Some(clip), ..RectCommand::uniform_radius(rect, color, 0.0) });
+        ui.push_rect(RectCommand { clip_rect: Some(within), ..RectCommand::uniform_radius(rect, color, 0.0) });
     }
 }

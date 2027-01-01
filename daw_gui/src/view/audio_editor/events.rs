@@ -215,12 +215,12 @@ fn draw_wave(
             ui.push_lines(LineBatch {
                 segments: Arc::from(backing),
                 line_width_px: 2.5,
-                clip_rect: Some(wf_area),
+                clip_rect: Some(s.line_clip()),
             });
             ui.push_lines(LineBatch {
                 segments: Arc::from(bright),
                 line_width_px: 1.0,
-                clip_rect: Some(wf_area),
+                clip_rect: Some(s.line_clip()),
             });
         }
     }
@@ -249,12 +249,12 @@ fn draw_wave(
         ui.push_lines(LineBatch {
             segments: Arc::from(backing),
             line_width_px: 3.0,
-            clip_rect: Some(wf_area),
+            clip_rect: Some(s.line_clip()),
         });
         ui.push_lines(LineBatch {
             segments: Arc::from(bright),
             line_width_px: 1.5,
-            clip_rect: Some(wf_area),
+            clip_rect: Some(s.line_clip()),
         });
     }
 }

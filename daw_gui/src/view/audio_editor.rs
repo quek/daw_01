@@ -253,7 +253,7 @@ fn draw_preview(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, preview: &Preview) {
             (moving.flat_map(outline).collect(), 2.0)
         }
     };
-    ui.push_lines(LineBatch { segments: Arc::from(segments), line_width_px, clip_rect: Some(s.area) });
+    ui.push_lines(LineBatch { segments: Arc::from(segments), line_width_px, clip_rect: Some(s.line_clip()) });
 }
 
 /// `E` / 貼り付けが使うポインタの拍 (中身の拍、クリップの窓まで) と、`Shift+E` のグリッドを決める倍率を写す。
@@ -269,8 +269,7 @@ fn publish_hover(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) {
     }
 }
 
-/// 再生位置の線。セルを開いているときはセル内の位相 (r.md #87)。表示の先頭でも線の半分が欠けないように、
-/// 面では切り抜かない。
+/// 再生位置の線。セルを開いているときはセル内の位相 (r.md #87)。
 fn draw_playhead(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) {
     let Some(at) = s.app.editor_playhead_beat(s.target).map(|beat| s.clip.song_to_content_beat(beat)) else { return };
     if at < s.start || at >= s.start + s.len {
@@ -280,7 +279,7 @@ fn draw_playhead(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) {
     ui.push_lines(LineBatch {
         segments: Arc::from(vec![LineSegment { a: [x, s.area.y], b: [x, s.area.y + s.area.h], color }]),
         line_width_px: 1.5,
-        clip_rect: None,
+        clip_rect: Some(s.line_clip()),
     });
 }
 

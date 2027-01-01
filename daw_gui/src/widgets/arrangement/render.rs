@@ -432,22 +432,8 @@ fn render_arrangement_heavy(
             acd.draw_ghosts(hctx, f);
         }
     }); // end with_clip_rect(below_ruler)  for selection / drag overlays
-    // loop band: drag preview がある場合は preview を描く、無ければ view.loop_range
-    // M14 Phase 77: loop_band は ruler 領域、 track_top 不変なので scope 外で defensive wrap。
-    if let Some(range) = overlays.loop_preview.or(f.view.loop_range) {
-        draw_loop_band(
-            hctx,
-            range,
-            f.view.start_beat,
-            f.view.len_beats,
-            ruler,
-            f.style.loop_band,
-            f.style.loop_handle,
-            f.style.loop_handle_w,
-        );
-    }
-    // M14 Phase 127 (daw_01 #105): Arranger レーン (背景 + section 帯 + drag preview)。 loop band と
-    // 同じく cached 外・track scroll 非依存なので below_ruler scope の外で描画 (ruler と lanes の間)。
+    // M14 Phase 127 (daw_01 #105): Arranger レーン (背景 + section 帯 + drag preview)。
+    // cached 外・track scroll 非依存なので below_ruler scope の外で描画 (ruler と lanes の間)。
     if f.arranger_lane_h > 0.0 {
         draw_sections_lane(
             hctx,
@@ -461,7 +447,8 @@ fn render_arrangement_heavy(
             f.style,
         );
     }
-    draw_transport_marks(hctx, f);
+    // ループ範囲はドラッグ中なら予告の範囲。
+    draw_transport_marks(hctx, f, overlays.loop_preview.or(f.view.loop_range));
 
     // === M10 Phase 46 → 101 (daw_01 #072): track reorder drop indicator + preview ===
     // M14 Phase 77 (daw_01 #048): reorder overlay は header_pane + lanes を跨ぐ (横 1 行帯)
@@ -508,9 +495,21 @@ fn render_arrangement_heavy(
     }
 }
 
-/// ホーム印と再生位置の線。
-fn draw_transport_marks(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>) {
+/// ループ範囲の帯、ホーム印、再生位置の線。
+fn draw_transport_marks(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFrame<'_>, loop_range: Option<(f64, f64)>) {
     let (lanes, ruler) = (f.lanes, f.ruler);
+    if let Some(range) = loop_range {
+        draw_loop_band(
+            hctx,
+            range,
+            f.view.start_beat,
+            f.view.len_beats,
+            ruler,
+            f.style.loop_band,
+            f.style.loop_handle,
+            f.style.loop_handle_w,
+        );
+    }
     // r.md #121: ホーム印は playhead 線より奥 (同じ位置なら線が上に乗る)。
     if let Some(home) = f.view.home_beat {
         crate::widgets::ruler_ops::draw_home_marker(
@@ -541,10 +540,10 @@ fn draw_transport_marks(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFra
 }
 
 /// 曲の頭の [`draw_transport_marks`] が左へはみ出した分。左隣の帯が塗った後に呼ぶ。
-pub(super) fn draw_start_marks(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
+pub(super) fn draw_start_marks(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, loop_range: Option<(f64, f64)>) {
     let w = crate::widgets::ruler_ops::HOME_MARKER_W * 0.5;
-    let strip = Rect { x: f.lanes.x - w, w, y: f.ruler.y, h: f.lanes.y + f.lanes.h - f.ruler.y };
+    let strip = Rect { x: f.lanes.x - w, w, ..f.lanes_column() };
     ui.heavy(("arrangement_start_marks", &f.id), |hctx| {
-        hctx.with_clip_rect(strip, |hctx| draw_transport_marks(hctx, f));
+        hctx.with_clip_rect(strip, |hctx| draw_transport_marks(hctx, f, loop_range));
     });
 }

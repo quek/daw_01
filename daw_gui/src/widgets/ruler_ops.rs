@@ -121,7 +121,7 @@ pub struct PlayheadDragSession {
 /// - `ruler`: ruler rect (band の x range をここに clip、 handle bar の y/h もここに揃える)
 /// - `band_color`: 帯部分の塗り色 (半透明推奨、 arrangement style default は cyan ~0.20 alpha)
 /// - `handle_color`: 左右 handle bar の色 (不透明 cyan 系)
-/// - `handle_w`: handle bar の幅 (px、 default 6.0)
+/// - `handle_w`: handle bar の幅 (px)
 #[allow(clippy::too_many_arguments)]
 pub fn draw_loop_band<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
@@ -171,8 +171,8 @@ pub fn draw_loop_band<M: ?Sized + 'static>(
 ///
 /// 三角は線の primitive だけで描く (glyph は font 不在で不可視になる — `ui/CLAUDE.md`
 /// の disclosure 罠)。 幅 [`HOME_MARKER_W`] / 高さ [`HOME_MARKER_H`] を 1px の水平線で
-/// 下辺から積み上げる。 ruler の外 (view の左右) なら描かない。端の拍 (曲の先頭など) でも欠けないように、
-/// 横は切り抜かない (幅の半分は ruler の外へ出る)。
+/// 下辺から積み上げる。 ruler の外 (view の左右) なら描かない。曲の先頭でも欠けないように、横は切り抜かない
+/// (幅の半分は ruler の外へ出る)。
 pub fn draw_home_marker<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
     beat: f64,
