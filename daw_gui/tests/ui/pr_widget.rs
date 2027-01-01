@@ -1087,6 +1087,26 @@ fn 範囲ドラッグは修飾キーに関係なく引き直す() {
     }
 }
 
+/// 範囲の左端は、ノートを描くときと同じく、押したマスの左の線。右端は最寄りの線。クリックだけなら選択は立たない。
+#[test]
+fn 範囲の左端はマスの左の線に寄る() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
+    app.cur.view.pianoroll_snap_enabled = true;
+    app.cur.view.pianoroll_snap_choice = 3; // 1/16
+    let mut host = UiHost::<AppData>::no_redraw();
+    for (from, to) in [(1.7, 3.3), (3.3, 1.7)] {
+        drive_pointer(&mut host, &mut app, press(beat_x(from), 100.0, no_mods()));
+        drive_pointer(&mut host, &mut app, hold(beat_x(to), 400.0, no_mods()));
+        drive_pointer(&mut host, &mut app, release(beat_x(to), 400.0, no_mods()));
+        let sel = app.cur.selection.time.as_ref().expect("範囲");
+        assert_eq!((sel.start_beat, sel.end_beat), (1.5, 3.25), "{from} から {to}");
+    }
+    drive_pointer(&mut host, &mut app, press(beat_x(1.7), 100.0, no_mods()));
+    drive_pointer(&mut host, &mut app, release(beat_x(1.7), 100.0, no_mods()));
+    assert!(app.selected_note_ids().is_empty(), "クリックは外す");
+}
+
 /// Ctrl はその行だけを足し、Shift は起点からそこまでの長方形にする。どちらかは押した瞬間のキーで決まる (離すときはキーを
 /// 先に放していてよい)。
 #[test]

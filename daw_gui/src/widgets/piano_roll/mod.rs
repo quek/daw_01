@@ -1052,6 +1052,18 @@ pub(crate) struct PrRangeDragSession {
     last_alt: bool,
 }
 
+impl PrRangeDragSession {
+    /// いま離したときの `(拍の範囲, 一番低い音程, 一番高い音程)` (ドラッグ中の帯と確定が同じこれを通る)。
+    fn selection(&self, view: PianoRollView, grid: Rect, zoom_x_px_per_beat: f32) -> ((f64, f64), u8, u8) {
+        let beat = view.start_beat + f64::from(self.last_mouse.0 - grid.x) * view.len_beats / f64::from(grid.w.max(1.0));
+        let moved = common::snap::range_drag_moved((beat - self.anchor_beat, zoom_x_px_per_beat), self.last_mouse.1 - self.anchor_y);
+        let span = view.snap.snap_range(self.anchor_beat, beat, moved, self.last_alt, zoom_x_px_per_beat);
+        let geom = RowGeometry::compute(view, grid);
+        let (top, bottom) = (self.anchor_y.min(self.last_mouse.1), self.anchor_y.max(self.last_mouse.1));
+        (span, geom.y_to_pitch(bottom), geom.y_to_pitch(top))
+    }
+}
+
 /// piano_roll widget の永続状態 (`UiHost.state` に置かれる)。
 #[derive(Debug, Default)]
 pub(crate) struct PianoRollState {

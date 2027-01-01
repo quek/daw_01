@@ -167,9 +167,9 @@ fn move_delta(s: &Surface<'_>, event: &AudioEvent, raw: f64, alt: bool) -> ((f64
 
 /// 引いた範囲 (クリップの窓まで)。
 fn dragged_range(s: &Surface<'_>, grab: Grab, raw: f64) -> (f64, f64) {
-    let (a, b) = (s.snap(grab.anchor, grab.held.alt), s.snap(grab.anchor + raw, grab.held.alt));
+    let (start, end) = s.snap_range(grab.anchor, grab.anchor + raw, grab.moved, grab.held.alt);
     let (lo, hi) = s.clip.content_window();
-    (a.min(b).clamp(lo, hi), a.max(b).clamp(lo, hi))
+    (start.clamp(lo, hi), end.clamp(lo, hi))
 }
 
 fn preview(s: &Surface<'_>, grab: Grab, raw: f64) -> Option<Preview> {

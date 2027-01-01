@@ -431,3 +431,22 @@ fn quantize_in_window_reaches_lines_before_content_zero() {
         assert_eq!(quantize(beat, 8.0, 0.5, (-2.0, 4.0)), want, "{beat}");
     }
 }
+
+/// 引いた範囲の左端はマスの左の線、右端は最寄りの線。短くても 1 マスで、動かさなければ幅ゼロ。
+#[test]
+fn 範囲の左端はマスの左の線に吸着する() {
+    let cfg = SnapConfig { mode: SnapMode::Straight { div: 4 }, enabled: true, min_beat_unit: 1.0 / 128.0, time_sig: (4, 4) };
+    for (a, b, want) in [
+        (1.9, 4.1, (1.0, 4.0)),
+        (1.9, 4.6, (1.0, 5.0)),
+        (4.6, 1.9, (1.0, 5.0)),
+        (2.0, 3.0, (2.0, 3.0)),
+        (1.1, 1.3, (1.0, 2.0)),
+        (1.9, 1.7, (1.0, 2.0)),
+    ] {
+        assert_eq!(cfg.snap_range(a, b, true, false, 64.0), want, "{a} から {b}");
+    }
+    let (start, end) = cfg.snap_range(1.9, 1.91, false, false, 64.0);
+    assert!((end - start).abs() < 1e-12, "クリックは幅ゼロ");
+    assert_eq!(cfg.snap_range(4.6, 1.9, true, true, 64.0), (1.9, 4.6), "Alt");
+}

@@ -166,6 +166,17 @@ impl SnapConfig {
         }
     }
 
+    /// `a` から `b` まで (どちら向きでも) 引いた範囲。左端はマスの左の線 ([`Self::snap_beat_to_cell_start`])、右端は最寄りの線で、
+    /// 短くても 1 マス (ノートを描くときと同じ)。`moved` = クリックの遊び ([`CLICK_SLOP_PX`]) を越えて動かしたか。越えるまでは
+    /// 幅ゼロ (ただのクリック)。吸着が無ければ引いたまま。
+    #[must_use]
+    pub fn snap_range(&self, a: f64, b: f64, moved: bool, alt_pressed: bool, zoom_x_px_per_beat: f32) -> (f64, f64) {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let Some(unit) = self.beat_unit(zoom_x_px_per_beat).filter(|_| !alt_pressed) else { return (lo, hi) };
+        let start = self.snap_beat_to_cell_start(lo, false, zoom_x_px_per_beat);
+        (start, if moved { round_to_grid(hi, unit).max(start + unit) } else { start })
+    }
+
     /// drag の移動量を **絶対位置で** snap する: 掴んだ端 `pivot` を `raw_delta` だけ動かした
     /// 位置を grid に吸着させ、その差分を返す。複数選択は全 anchor にこの差分を足す
     /// (anchor 0 が grid に乗り、相対関係は保たれる)。delta 自体を丸めると、既に grid から
@@ -200,6 +211,12 @@ impl Default for SnapConfig {
 #[must_use]
 pub fn round_to_grid(raw: f64, unit: f64) -> f64 {
     (raw / unit).round() * unit
+}
+
+/// 範囲を引くドラッグが、クリックの遊び ([`CLICK_SLOP_PX`]) を越えて動いたか。`(beats, zoom)` = 押した所からの拍と、1 拍の px。
+#[must_use]
+pub fn range_drag_moved((beats, zoom): (f64, f32), dy_px: f32) -> bool {
+    (beats * f64::from(zoom)).abs() + f64::from(dy_px).abs() >= f64::from(CLICK_SLOP_PX)
 }
 
 /// クオンタイズ: content-local 拍 `content_beat` (content の原点 = song 拍 `origin`、

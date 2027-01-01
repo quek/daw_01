@@ -142,11 +142,11 @@ const BEFORE: [(f64, f64); 2] = [(8.0, 4.0), (14.0, 6.0)];
 #[test]
 fn 帯を引くと動き_波形を引くと範囲になる() {
     let mut rig = rig();
-    // 波形の上: グリッドに寄る。クリップの端は越えない。片の隙間からも始められる。
+    // 波形の上: 左端は押したマスの左の線、右端は最寄りの線に寄る。クリップの端は越えない。片の隙間からも始められる。
     rig.drag((x(9.1), WAVE_Y), (x(10.9), WAVE_Y), NONE, NONE);
     assert_eq!((rig.range(), rig.spans()), (Some((9.0, 11.0)), BEFORE.to_vec()));
     rig.drag((x(12.9), WAVE_Y), (x(24.0) + 40.0, WAVE_Y), NONE, NONE);
-    assert_eq!(rig.range(), Some((13.0, 24.0)));
+    assert_eq!(rig.range(), Some((12.0, 24.0)));
 
     // Alt の間は寄らない (離すフレームで先に外れていても)。
     rig.drag((x(9.1), WAVE_Y), (x(10.4), WAVE_Y), NONE, ALT);

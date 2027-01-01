@@ -79,10 +79,12 @@ impl Surface<'_> {
         (1.0 / self.beats_per_px()) as f32
     }
 
-    /// 中身の拍 `beat` を、画面のグリッド (曲の拍) に合わせる。
-    pub(super) fn snap(&self, beat: f64, alt: bool) -> f64 {
-        let song = self.clip.content_to_song_beat(beat);
-        beat + (self.snap.snap_beat(song, alt, self.zoom_x()) - song)
+    /// 中身の拍 `a` から `b` まで引いた範囲を、画面のグリッド (曲の拍) に合わせる ([`SnapConfig::snap_range`])。
+    pub(super) fn snap_range(&self, a: f64, b: f64, moved: bool, alt: bool) -> (f64, f64) {
+        let song = |beat: f64| self.clip.content_to_song_beat(beat);
+        let (start, end) = self.snap.snap_range(song(a), song(b), moved, alt, self.zoom_x());
+        let origin = song(0.0);
+        (start - origin, end - origin)
     }
 
     /// 中身の拍 `pivot` を `raw` 動かすときの、グリッドに合わせた動き。

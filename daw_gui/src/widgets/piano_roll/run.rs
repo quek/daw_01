@@ -915,18 +915,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // ドラッグ中は **release の commit と同じ式** でプレビュー帯を出す
         // (preview ≠ commit にならないよう、snap も同じ)。
         let range_preview: Option<((f64, f64), Vec<u8>)> = range_live.map(|rd| {
-            let beat_per_px_local = view.len_beats / f64::from(grid.w.max(1.0));
-            let cur = view.start_beat + f64::from(rd.last_mouse.0 - grid.x) * beat_per_px_local;
-            let a = view.snap.snap_beat(rd.anchor_beat, rd.last_alt, zoom_x_px_per_beat);
-            let b = view.snap.snap_beat(cur, rd.last_alt, zoom_x_px_per_beat);
-            let geom = RowGeometry::compute(view, grid);
-            let (y0, y1) = if rd.anchor_y <= rd.last_mouse.1 {
-                (rd.anchor_y, rd.last_mouse.1)
-            } else {
-                (rd.last_mouse.1, rd.anchor_y)
-            };
-            let (lo, hi) = (geom.y_to_pitch(y1), geom.y_to_pitch(y0));
-            ((a.min(b), a.max(b)), (lo..=hi).collect::<Vec<u8>>())
+            let (span, lo, hi) = rd.selection(view, grid, zoom_x_px_per_beat);
+            (span, (lo..=hi).collect::<Vec<u8>>())
         });
         let time_range: Option<((f64, f64), Vec<u8>)> = app.cur.selection.time.as_ref().and_then(|sel| {
             let mut pitches: Vec<u8> = sel
@@ -1215,19 +1205,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // y は描画と同じ写像 (`RowGeometry`) で鍵盤行に落とす。 ドラッグ中の Alt で
         // スナップを一時無効にできる (離す = 有効 / 押す = 無効)。
         if let Some(rd) = range_release {
-            let beat_per_px_local = view.len_beats / f64::from(grid.w.max(1.0));
-            let cur_beat = view.start_beat + f64::from(rd.last_mouse.0 - grid.x) * beat_per_px_local;
-            let a_beat = view.snap.snap_beat(rd.anchor_beat, rd.last_alt, zoom_x_px_per_beat);
-            let b_beat = view.snap.snap_beat(cur_beat, rd.last_alt, zoom_x_px_per_beat);
-            let geom = RowGeometry::compute(view, grid);
-            let (y0, y1) = if rd.anchor_y <= rd.last_mouse.1 {
-                (rd.anchor_y, rd.last_mouse.1)
-            } else {
-                (rd.last_mouse.1, rd.anchor_y)
-            };
-            let hi = geom.y_to_pitch(y0);
-            let lo = geom.y_to_pitch(y1);
-            let (s0, s1) = (a_beat.min(b_beat), a_beat.max(b_beat));
+            let ((s0, s1), lo, hi) = rd.selection(view, grid, zoom_x_px_per_beat);
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 app.set_pianoroll_rect_selection(s0, s1, lo, hi);
             }));

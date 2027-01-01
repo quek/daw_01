@@ -11,6 +11,7 @@ use super::{
 use crate::event_launcher::LauncherRow;
 use crate::handler::launcher_carry::CarryInto;
 use common::model::{TimeSelection, spans_overlap};
+use common::snap::range_drag_moved;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ClipDragAnchor {
@@ -160,19 +161,22 @@ impl RangeDragSession {
     /// いま離したときの範囲 (ドラッグ中の帯と確定が同じこれを通る)。「掴んだ拍 〜 いまの拍」 × 「掴んだ y 〜 いまの y が横切った行」。
     ///
     /// 行はトラック行とオートメーションレーン行の両方で、**実際に横切った行だけ**が入る (追従設定は編集にだけ効き、範囲の見た目は
-    /// 変えない)。グループの行だけは、中のトラックも入る ([`common::model::Song::with_group_contents`])。スナップは drag 中の Alt が真値
+    /// 変えない)。グループの行だけは、中のトラックも入る ([`common::model::Song::with_group_contents`])。端の吸着は
+    /// [`common::snap::SnapConfig::snap_range`] で、drag 中の Alt が真値
     /// (`last_alt`、離す = 有効 / 押す = 無効)。
     pub(super) fn selection(&self, app: &AppData, f: &ArrangementFrame<'_>) -> TimeSelection {
-        let snap = |beat: f64| f.view.snap.snap_beat(beat, self.last_alt, f.zoom_x_px_per_beat);
-        let (a, b) = (snap(self.anchor_beat), snap(px_to_beat(self.last_mouse.0, f.lanes.x, f.lanes.w, f.view)));
+        let (x, zoom) = (self.last_mouse.0, f.zoom_x_px_per_beat);
+        let beat = px_to_beat(x, f.lanes.x, f.lanes.w, f.view);
+        let moved = range_drag_moved((beat - self.anchor_beat, zoom), self.last_mouse.1 - self.anchor_y);
+        let (start, end) = f.view.snap.snap_range(self.anchor_beat, beat, moved, self.last_alt, zoom);
         let (y0, y1) = (self.anchor_y.min(self.last_mouse.1), self.anchor_y.max(self.last_mouse.1));
         let crossed = f.rows.iter().filter(|row| {
             let top = f.lanes.y - f.view.track_top + row.content_top;
             top + row.height > y0 && top < y1
         });
         TimeSelection {
-            start_beat: a.min(b).max(0.0),
-            end_beat: a.max(b).max(0.0),
+            start_beat: start.max(0.0),
+            end_beat: end.max(0.0),
             lanes: app.cur.song_doc.song().with_group_contents(crossed.map(|row| row.key.lane_ref()).collect()),
         }
     }
