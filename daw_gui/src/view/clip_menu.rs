@@ -85,7 +85,7 @@ impl ClipMenuItem {
             Self::Color => "色...",
             Self::LaneColor => "レーン色に戻す",
             Self::MakeUnique => "独立化",
-            Self::Reverse => "Reverse",
+            Self::Reverse => "逆再生",
             Self::AutoFade => "Auto-Fade",
             Self::AutoCrossfade => "Auto-Crossfade",
             Self::BounceInPlace => "Bounce In Place",

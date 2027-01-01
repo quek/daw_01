@@ -20,12 +20,12 @@ use daw_ui_renderer::Scene;
 
 const SCREEN: PhysicalSize = PhysicalSize { width: 1600, height: 1000 };
 const ARRANGED: [&str; 12] = [
-    "エディタで開く", "名前を変更", "色...", "独立化", "Reverse", "Auto-Fade", "Auto-Crossfade", "Bounce In Place",
+    "エディタで開く", "名前を変更", "色...", "独立化", "逆再生", "Auto-Fade", "Auto-Crossfade", "Bounce In Place",
     "Bounce (with FX)", "コードを抽出…", "鳴る音で確定", "削除",
 ];
 const LANE: [&str; 6] = ["エディタで開く", "名前を変更", "色...", "レーン色に戻す", "独立化", "削除"];
 const CELL: [&str; 9] = [
-    "エディタで開く", "名前を変更", "色...", "独立化", "Reverse", "Auto-Fade", "Bounce In Place", "Bounce (with FX)", "削除",
+    "エディタで開く", "名前を変更", "色...", "独立化", "逆再生", "Auto-Fade", "Bounce In Place", "Bounce (with FX)", "削除",
 ];
 
 struct Rig {
@@ -277,7 +277,7 @@ fn 選択の外のクリップにはそれだけに効く() {
     assert_eq!(rig.event_of(cells[1]).fade_in_beats, 0.0);
     assert_eq!(rig.event_of(101).fade_in_beats, 0.0, "前に選んでいたアレンジのクリップには掛からない");
 
-    rig.choose("cell-b", "Reverse");
+    rig.choose("cell-b", "逆再生");
     assert!(rig.event_of(cells[1]).reversed && !rig.event_of(cells[0]).reversed);
 
     rig.choose("cell-b", "削除");
