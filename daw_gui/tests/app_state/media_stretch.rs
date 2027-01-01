@@ -1,7 +1,7 @@
 //! r.md #152: 動画クリップ / アニメーション画像クリップの **time-stretch** (Shift + 端 drag)。
 //!
 //! 伸縮は source の範囲を固定して再生速度を変える — 伸ばす前に各拍で映っていた絵が、伸ばした後の
-//! 対応する拍で映る。 ここではコマンド層 (`AppEvent::ResizeClip { stretch: true }`) を通し、
+//! 対応する拍で映る。 ここではコマンド層 (`AppEvent::ResizeClips { stretch: true }`) を通し、
 //! preview と書き出しが共有する解決 (`video_playback` / `image_compose`) が返す時刻で確かめる。
 
 use common::audio_render::{TempoMap, event_wave_spans, source_frame_at_beat};
@@ -10,6 +10,7 @@ use common::model::{
     ImageEvent, MidiContent, Note, StretchMode, VideoContent, VideoEvent,
 };
 
+use daw_gui::app_types::ResizeClipEntry;
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::image_compose::active_image_sources_at;
 use daw_gui::launcher_time::RowTimeline;
@@ -46,7 +47,7 @@ fn video_content() -> ClipContent {
 }
 
 fn stretch(app: &mut AppData, target: ClipKey, start_beat: f64, length: f64) {
-    app.handle_event(AppEvent::ResizeClip { target, start_beat, length, stretch: true });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: target, start_beat, len_beats: length }], stretch: true });
 }
 
 /// 拍 `[start, start + len)` を等分した各点で映る source 時刻 (µs)。 映らない点があれば panic。
@@ -130,12 +131,12 @@ fn 左端の伸縮と分割済み_trim_済みの映像も同じ絵を映す() {
 
     // trim 済み: 左端を 2 拍 trim して窓を [6, 12) にしてから、右端を 2 倍に伸ばす。
     let mut app = app_with_clip(video_content(), 4.0, 8.0);
-    app.handle_event(AppEvent::ResizeClip { target: CLIP, start_beat: 6.0, length: 6.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: CLIP, start_beat: 6.0, len_beats: 6.0 }], stretch: false });
     let before = video_times(&app, 6.0, 6.0);
     stretch(&mut app, CLIP, 6.0, 12.0);
     assert_same_times(&before, &video_times(&app, 6.0, 12.0), "trim 済みを右端で伸ばす");
     // 左端を戻す (trim) と、隠れていた頭も同じ速度で続いている。
-    app.handle_event(AppEvent::ResizeClip { target: CLIP, start_beat: 4.0, length: 14.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: CLIP, start_beat: 4.0, len_beats: 14.0 }], stretch: false });
     let head = VideoPlaybackEngine::active_sources_at(app.cur.song_doc.song(), &RowTimeline::preview(4.0));
     assert_eq!(head[0].source_micros, 500_000, "拍 4 = 伸縮前の content 1 拍目 (0.5 秒)");
 }
@@ -178,7 +179,7 @@ fn 左端を_trim_したクリップの伸縮は隠れている中身を窓へ�
     let content = ClipContent::Midi(MidiContent { notes: vec![note(1, 0.0), note(2, 3.0)], next_note_id: 3, ..Default::default() });
     let mut app = app_with_clip(content, 4.0, 8.0);
     // 窓を [6, 12) に: content 0 拍のノートは隠れ、3 拍のノートは song 7 拍で鳴る。
-    app.handle_event(AppEvent::ResizeClip { target: CLIP, start_beat: 6.0, length: 6.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: CLIP, start_beat: 6.0, len_beats: 6.0 }], stretch: false });
     stretch(&mut app, CLIP, 6.0, 12.0);
 
     let song = app.cur.song_doc.song();

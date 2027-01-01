@@ -344,31 +344,7 @@ pub(super) fn overlays(
     // `draw_drag_preview` が **中身入りの半透明コピー** を描くようにしたため (旧: 中身の無い
     // 不透明 ghost が元 clip を覆い隠していた = #24 の主因)。 閾値ゲートは張らない
     // (張ると mouse down のハイライトが消える)。
-    // 時間範囲: release の commit (`release::commit_releases`) と同じ式で先に組む。
-    // 値が食い違うと「ドラッグ中に見えていた範囲と確定した範囲が違う」 になる。
-    let range_preview: Option<common::model::TimeSelection> = live.range_drag.map(|rd| {
-        let cur_beat = px_to_beat(rd.last_mouse.0, f.lanes.x, f.lanes.w, f.view);
-        let a = f.view.snap.snap_beat(rd.anchor_beat, rd.last_alt, f.zoom_x_px_per_beat);
-        let b = f.view.snap.snap_beat(cur_beat, rd.last_alt, f.zoom_x_px_per_beat);
-        let (y0, y1) = if rd.anchor_y <= rd.last_mouse.1 {
-            (rd.anchor_y, rd.last_mouse.1)
-        } else {
-            (rd.last_mouse.1, rd.anchor_y)
-        };
-        let mut lanes: Vec<common::model::LaneRef> = Vec::new();
-        for row in &f.rows {
-            let top = f.lanes.y - f.view.track_top + row.content_top;
-            if top + row.height <= y0 || top >= y1 {
-                continue;
-            }
-            lanes.push(row.key.lane_ref());
-        }
-        common::model::TimeSelection {
-            start_beat: a.min(b).max(0.0),
-            end_beat: a.max(b).max(0.0),
-            lanes,
-        }
-    });
+    let range_preview = live.range_drag.map(|rd| rd.selection(app, f));
     let clip: Option<(ClipDragSession, f64, i32)> = live.clip_drag.as_ref().filter(|_| !live.clip_away).map(|nd| {
         let dx = nd.last_mouse.0 - nd.anchor_mouse.0;
         let raw = f64::from(dx) * f.beat_per_px;

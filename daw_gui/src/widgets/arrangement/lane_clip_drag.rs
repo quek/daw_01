@@ -67,10 +67,7 @@ impl AutomationClipDragSession {
                 let (start_beat, len_beats) = if moving {
                     (a.start_beat + delta.max(-earliest), a.len_beats)
                 } else {
-                    let (start, len) = resize_preview_start_len(a.start_beat, a.len_beats, self.kind, delta, min_len);
-                    let (from, to) = self.room(a);
-                    let (start, end) = (start.max(from), (start + len).min(to));
-                    (start, end - start)
+                    resize_within((a.start_beat, a.len_beats), self.kind, delta, min_len, self.room(a))
                 };
                 Some(AutomationClipDragTarget { from: *a, body, start_beat, len_beats })
             })

@@ -319,14 +319,14 @@ fn 帯の外と_alt_は範囲でグループ自身のクリップが手前() {
     let (from, to) = (g.bar(13.0, 0.0), g.bar(20.0, 0.0));
     g.drag(from, to, NONE);
     assert_eq!(g.placed(), BEFORE);
-    assert!(g.app.cur.selection.time.as_ref().is_some_and(|s| s.lanes == [LaneRef::Track(1)]));
+    assert_eq!(g.range().map(|r| r.2), Some(vec![1, 2, 3]), "中のトラックも入る");
 
     let (from, to) = (g.bar(1.0, 0.0), g.bar(5.0, 0.0));
     g.press(from, ALT);
     g.hold(to, ALT);
     g.release(to);
     assert_eq!(g.placed(), BEFORE);
-    assert!(g.app.cur.selection.time.as_ref().is_some_and(|s| s.lanes == [LaneRef::Track(1)]), "Alt");
+    assert_eq!(g.range().map(|r| r.2), Some(vec![1, 2, 3]), "Alt");
 
     g.app.edit_song(|song| {
         let t = song.track_by_id_mut(1).unwrap();
@@ -339,6 +339,110 @@ fn 帯の外と_alt_は範囲でグループ自身のクリップが手前() {
     let mut want = BEFORE.to_vec();
     want.insert(0, (1, 16.0, 4.0));
     assert_eq!(g.placed(), want, "グループ自身のクリップだけが動く");
+}
+
+/// グループの行の上で引いた範囲は、中のトラックのクリップごと写る・複製される・消える。塊の一部だけの範囲も、その中を掴めば
+/// 範囲で切った中身が動く。
+#[test]
+fn グループの行で引いた範囲を写す() {
+    for collapsed in [false, true] {
+        let case = format!("畳む = {collapsed}");
+        let ranged = || {
+            let mut g = grouped(collapsed);
+            let (from, to) = (g.bar(16.0, 0.0), g.bar(8.0, 0.0));
+            g.drag(from, to, NONE);
+            assert_eq!(g.range(), Some((8.0, 16.0, vec![1, 2, 3])), "{case}");
+            g
+        };
+        let mut want = BEFORE.to_vec();
+        want.extend([(2, 24.0, 4.0), (3, 24.0, 4.0)]);
+        want.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut g = ranged();
+        let (from, to) = (g.bar(9.0, 0.0), g.bar(25.0, 0.0));
+        g.drag(from, to, CTRL);
+        assert_eq!(g.placed(), want, "{case}: Ctrl+ドラッグ");
+        assert_eq!(g.range(), Some((24.0, 32.0, vec![1, 2, 3])), "{case}");
+        g.app.handle_event(AppEvent::Undo);
+        assert_eq!(g.placed(), BEFORE, "{case}: 1 手");
+
+        let mut g = ranged();
+        g.app.handle_event(AppEvent::Range(daw_gui::event_range::RangeEvent::Duplicate { unique: false }));
+        assert_eq!(g.placed().iter().filter(|c| c.1 == 16.0).count(), 2, "{case}: 複製");
+        let mut g = ranged();
+        g.app.handle_event(AppEvent::DeleteTimeSelection);
+        assert_eq!(g.placed(), [BEFORE[0], BEFORE[2]], "{case}: 削除");
+
+        // Ctrl+C して、同じグループの行の 24 拍に貼る: 子はそれぞれ元のトラックへ。
+        let mut g = ranged();
+        let (from, to) = (g.bar(14.0, 0.0), g.bar(24.0, 0.0));
+        g.key_at(from, PhysicalKey::Char('C'), CTRL);
+        g.key_at(to, PhysicalKey::Char('V'), CTRL);
+        assert_eq!(g.placed(), want, "{case}: 貼り付け");
+
+        // 塊 (0〜6 拍) の一部。
+        let mut g = grouped(collapsed);
+        g.app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 4.0, lanes: [1, 2, 3].map(LaneRef::Track).to_vec() });
+        let (from, to) = (g.bar(3.0, 0.0), g.bar(19.0, 0.0));
+        g.drag(from, to, CTRL);
+        let copies: Placed = g.placed().into_iter().filter(|c| c.1 >= 16.0).collect();
+        assert_eq!(copies, [(2, 16.0, 4.0), (3, 18.0, 2.0)], "{case}: 範囲で切る");
+    }
+}
+
+/// 選んでいるクリップの端を引くと、選んでいるクリップ全部の端が同じだけ動く。同じトラックの仲間どうしは、互いの手前で止まる。
+/// 選んでいないクリップの端なら、それだけ。
+#[test]
+fn 選んだクリップの端をまとめて引く() {
+    let all = || [(2, 10), (2, 11), (3, 12), (3, 13)].map(|(track_id, clip_id)| ClipKey { track_id, clip_id }).to_vec();
+    let mut g = grouped(false);
+    g.app.handle_event(AppEvent::SetClipSelection(all()));
+    let (from, to) = (g.bar(11.8, 24.0), g.bar(15.8, 24.0));
+    g.press(from, NONE);
+    let scene = g.hold(to, NONE);
+    let edge = g.bar(16.0, 0.0).0;
+    let ghosts = scene.iter_rects().filter(|r| r.fill.a > 0.0 && r.fill.a < 1.0 && (r.rect.x + r.rect.w - edge).abs() < 1.5);
+    let mut rows: Vec<i32> = ghosts.map(|r| r.rect.y.round() as i32).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    assert_eq!(rows.len(), 2, "伸びた先のゴーストが 2 行とも出る");
+    g.release(to);
+    assert_eq!(g.placed(), vec![(2, 0.0, 8.0), (2, 8.0, 8.0), (3, 2.0, 6.0), (3, 8.0, 8.0)], "右端");
+    assert_eq!(g.range(), Some((0.0, 16.0, vec![2, 3])), "選択も付いて行く");
+    g.app.handle_event(AppEvent::Undo);
+    assert_eq!(g.placed(), BEFORE, "1 手");
+
+    g.app.handle_event(AppEvent::SetClipSelection(vec![all()[1], all()[3]]));
+    let (from, to) = (g.bar(8.2, 24.0), g.bar(4.2, 24.0));
+    g.drag(from, to, NONE);
+    assert_eq!(g.placed(), vec![(2, 0.0, 4.0), (2, 4.0, 8.0), (3, 2.0, 2.0), (3, 4.0, 8.0)], "左端。選んでいない隣は上書き");
+
+    let mut g = grouped(false);
+    g.app.handle_event(AppEvent::SetClipSelection(vec![all()[0], all()[2]]));
+    let (from, to) = (g.bar(11.8, 24.0), g.bar(15.8, 24.0));
+    g.drag(from, to, NONE);
+    assert_eq!(g.placed(), vec![(2, 0.0, 4.0), (2, 8.0, 8.0), (3, 2.0, 4.0), (3, 8.0, 4.0)], "選んでいないクリップ");
+}
+
+/// 畳んで見えない子も、選んでいれば一緒に端が動き、グループの帯にゴーストが出る。
+#[test]
+fn 見えない子の端も一緒に引く() {
+    let mut g = grouped(true);
+    g.app.edit_song(|song| {
+        let t = song.track_by_id_mut(4).unwrap();
+        t.clips.push(Clip { id: 40, start_beat: 0.0, length_beats: 12.0, content_id: 1, ..Clip::default() });
+        t.next_clip_id = 41;
+    });
+    let lanes = [1, 2, 3, 4].map(LaneRef::Track).to_vec();
+    g.app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 12.0, lanes });
+    let (from, to) = (g.bar(11.8, 24.0), g.bar(15.8, 24.0));
+    g.press(from, NONE);
+    let scene = g.hold(to, NONE);
+    let on_bars = |scene: &_, g: &Grid| g.ghosts(scene, false).iter().filter(|r| r.y < from.1 - 12.0).count();
+    assert_eq!(on_bars(&scene, &g), 4, "帯のゴースト");
+    let scene = g.hold((to.0, to.1 + 48.0), NONE);
+    assert_eq!(on_bars(&scene, &g), 4, "縦にずれても");
+    g.release(to);
+    assert_eq!(g.placed(), vec![(2, 0.0, 8.0), (2, 8.0, 8.0), (3, 2.0, 6.0), (3, 8.0, 8.0), (4, 0.0, 16.0)]);
 }
 
 /// セッションビュー (帯と Mixer) へ落とすと、子はそれぞれ自分の行の、指したシーンのセルになる。離した後はまとめセルを選ぶ。

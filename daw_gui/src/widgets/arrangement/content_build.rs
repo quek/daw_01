@@ -19,7 +19,7 @@ use common::model::{BEAT_EPS, Clip, ClipContent};
 use crate::app::AppData;
 
 use super::clip_content::{AudioEventDraw, ClipContentDraw, MidiNoteDraw};
-use super::geometry::resize_preview_start_len;
+use super::geometry::resize_within;
 use super::{
     ArrangementTrack, ClipDragAnchor, ClipDragKind, ClipDragSession, ClipKey, ClipThumbnail,
     ClipView, MASTER_TRACK_ID,
@@ -58,7 +58,7 @@ fn stretch_factor(nd: &ClipDragSession, anchor: &ClipDragAnchor, new_len: f64) -
 
 /// 端 drag のゴーストの **窓の起点** (`content_offset_beats`) を確定後と一致させる。
 ///
-/// - トリム: `resize_clip` が `content_offset_beats += Δstart` を行う (content 原点は不動)。
+/// - トリム: `resize_clips` が `content_offset_beats += Δstart` を行う (content 原点は不動)。
 /// - time-stretch: content の拍の軸ごと伸縮するので、起点も同じ倍率になる
 ///   (`Song::stretch_clip`)。
 pub(super) fn resize_ghost_offset(
@@ -140,15 +140,9 @@ pub(super) fn build_stretch_ghost_content(
     };
     let mut spans: Vec<WaveSpan> = Vec::new();
     for a in &nd.anchors {
-        // ゴースト矩形 / release commit と **同じ** `resize_preview_start_len`。
+        // ゴースト矩形 / release commit と **同じ** `resize_within`。
         // 別々に写経すると、伸縮した中身とゴースト枠が食い違う。
-        let (new_start, new_len) = resize_preview_start_len(
-            a.start_beat,
-            a.len_beats,
-            nd.kind,
-            beat_delta,
-            min_len,
-        );
+        let (new_start, new_len) = resize_within((a.start_beat, a.len_beats), nd.kind, beat_delta, min_len, a.room);
         let factor = stretch_factor(nd, a, new_len);
         if factor.is_none() && new_len <= a.len_beats {
             continue;

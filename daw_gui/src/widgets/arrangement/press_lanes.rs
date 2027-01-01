@@ -84,7 +84,7 @@ pub(super) fn clip_zone(
         // 動かす」操作は無く、クリップ 1 つを選んだ状態は範囲がその占有区間と
         // 一致しているだけ。 掴んだクリップに範囲が掛かっていなければ、そのクリップの
         // 占有区間を範囲として扱う (release で選択もそこへ張り直る)。
-        // Resize (端ハンドル) はクリップの窓そのものを変える操作なので範囲に関与しない。
+        // Resize (端ハンドル) はクリップの窓そのものを変える操作なので、範囲では切らない ([`start_resize`])。
         // 掴んだクリップの**トラック行**に範囲が掛かっているときだけ、その範囲を採る。
         // オートメーションレーン行だけ掛かっている状態はクリップに関与しない。
         let live_range = f.time_selection.filter(|sel| {
@@ -105,54 +105,72 @@ pub(super) fn clip_zone(
             }
             return;
         }
-        let Some((t_idx, t)) =
-            f.visible_tracks.iter().enumerate().find(|(_, t)| t.id == hit_key.track_id)
-        else {
-            return;
-        };
-        let Some(c) = t.clips.iter().find(|c| c.id == hit_key.clip_id) else {
-            return;
-        };
-        // visible_tracks の visible-idx を anchor.track_index に保存 (release frame の
-        // delta 計算 + draw_drag_preview の new_idx も同じ visible-idx で動く)。
-        let anchors = vec![ClipDragAnchor {
-            key: hit_key,
-            start_beat: c.start_beat,
-            len_beats: c.len_beats,
-            track_index: t_idx,
-        }];
-        let state: &mut ArrangementState = ui.widget_state(f.wid);
-        state.clip_drag = Some(ClipDragSession {
-            kind,
-            anchor_mouse: (px, py),
-            last_mouse: (px, py),
-            last_alt: f.pointer.modifiers.alt,
-            last_ctrl: f.pointer.modifiers.ctrl,
-            last_shift: f.pointer.modifiers.shift,
-            move_range: (c.start_beat, c.start_beat + c.len_beats),
-            from_time_selection: false,
-            anchors,
-            track_rows: Vec::new(),
-            automation_anchors: Vec::new(),
-            grabbed: ArrangementClipRef::Track(hit_key),
-            group: None,
-            hidden_tracks: Vec::new(),
-            hidden: Vec::new(),
-        });
-        claim.session = true;
+        claim.session |= start_resize(ui, f, hit_key, kind, (px, py));
     } else if !claim.splitter && hit.in_lanes && !f.pointer.modifiers.alt {
         group_bar(ui, f, (px, py), claim);
     }
 }
 
-/// グループの行の帯を掴む。いまの範囲が塊の全部に掛かっていれば、その範囲を動かす。
+/// クリップの端を掴む。選んでいるクリップの端なら、選んでいるクリップ全部の端を同じだけ引く (オートメーションクリップの
+/// `automation_clip` と同じ)。掴んだクリップが無ければ `false`。
+fn start_resize(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, grabbed: ClipKey, kind: ClipDragKind, pos: (f32, f32)) -> bool {
+    let selected: HashSet<ClipKey> = f.selected_clips.iter().copied().collect();
+    let together = |key: ClipKey| key == grabbed || (selected.contains(&grabbed) && selected.contains(&key));
+    let (mut anchors, mut hidden): (Vec<ClipDragAnchor>, Vec<ClipDragAnchor>) = (Vec::new(), Vec::new());
+    for t in f.tracks {
+        let row = f.visible_tracks.iter().position(|v| v.id == t.id);
+        let clips = t.clips.iter().filter(|c| together(ClipKey { track_id: t.id, clip_id: c.id }));
+        let mut of_track: Vec<ClipDragAnchor> = clips
+            .map(|c| ClipDragAnchor {
+                key: ClipKey { track_id: t.id, clip_id: c.id },
+                start_beat: c.start_beat,
+                len_beats: c.len_beats,
+                track_index: row.unwrap_or_default(),
+                room: clip_drag::FREE_ROOM,
+            })
+            .collect();
+        of_track.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+        // 仲間どうしは、互いの手前で止まる。
+        for i in 1..of_track.len() {
+            let (end, next) = (of_track[i - 1].start_beat + of_track[i - 1].len_beats, of_track[i].start_beat);
+            of_track[i - 1].room.1 = next.max(end);
+            of_track[i].room.0 = end.min(next);
+        }
+        if row.is_some() { &mut anchors } else { &mut hidden }.extend(of_track);
+    }
+    let Some(at) = anchors.iter().position(|a| a.key == grabbed) else { return false };
+    anchors.swap(0, at);
+    let move_range = (anchors[0].start_beat, anchors[0].start_beat + anchors[0].len_beats);
+    let state: &mut ArrangementState = ui.widget_state(f.wid);
+    state.clip_drag = Some(ClipDragSession {
+        kind,
+        anchor_mouse: pos,
+        last_mouse: pos,
+        last_alt: f.pointer.modifiers.alt,
+        last_ctrl: f.pointer.modifiers.ctrl,
+        last_shift: f.pointer.modifiers.shift,
+        move_range,
+        from_time_selection: false,
+        anchors,
+        track_rows: Vec::new(),
+        automation_anchors: Vec::new(),
+        grabbed: ArrangementClipRef::Track(grabbed),
+        group: None,
+        hidden_tracks: Vec::new(),
+        hidden,
+    });
+    true
+}
+
+/// グループの行の帯を掴む。いまの範囲が塊の全部に掛かっているか、範囲の中を掴んだなら、その範囲を動かす。
 fn group_bar(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, pos: (f32, f32), claim: &mut PressClaim) {
     // 帯の上に開いたメニューの項目を押しても、下の帯は掴まない (`range_zone` と同じ)。
     if ui.has_open_popups() {
         return;
     }
     let Some(block) = group_bars::block_at(f, pos) else { return };
-    let live_range = f.time_selection.filter(|sel| block.is_within(sel));
+    let beat = px_to_beat(pos.0, f.lanes.x, f.lanes.w, f.view);
+    let live_range = f.time_selection.filter(|sel| block.is_carried_by(sel, beat));
     let (range, tracks) = match live_range {
         Some(sel) => ((sel.start_beat, sel.end_beat), sel.track_row_ids().collect()),
         None => (block.span, block.tracks()),
@@ -206,6 +224,7 @@ fn start_range_move(
                 start_beat: cs,
                 len_beats: ce - cs,
                 track_index: row.unwrap_or_default(),
+                room: clip_drag::FREE_ROOM,
             });
         }
     }

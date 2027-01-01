@@ -818,16 +818,10 @@ pub(super) fn drag_preview_geometry(
             let new_idx_u = new_idx.max(0) as usize;
             (new_start, anchor.len_beats, new_idx_u)
         }
-        // 端 drag は `resize_preview_start_len` が SSoT (release commit / ゴーストの
+        // 端 drag は `resize_within` が SSoT (release commit / ゴーストの
         // 中身も同じ関数を通る)。 track は動かない。
         ClipDragKind::ResizeLeft | ClipDragKind::ResizeRight => {
-            let (start, len) = resize_preview_start_len(
-                anchor.start_beat,
-                anchor.len_beats,
-                kind,
-                beat_delta,
-                min_len,
-            );
+            let (start, len) = resize_within((anchor.start_beat, anchor.len_beats), kind, beat_delta, min_len, anchor.room);
             (start, len, anchor.track_index)
         }
     }
@@ -914,7 +908,7 @@ pub(super) fn draw_drag_preview<M: ?Sized + 'static>(
         let src_kind = src.map_or(TrackKind::Audio, |(k, _)| k);
         // r.md #68: ゴーストの **content 原点** を確定後と一致させる。
         // - Move: 窓ごと動く = offset 据え置き (原点も同じだけ動く)。
-        // - ResizeLeft / ResizeRight: `resize_clip` が `content_offset_beats += Δstart` を
+        // - ResizeLeft / ResizeRight: `resize_clips` が `content_offset_beats += Δstart` を
         //   行うので原点は不動 (time-stretch は起点も倍率ぶん動く。 `resize_ghost_offset`)。
         // これで「トリムしても中身は 1px も動かない」 が式として成り立ち、 中身は
         // ゴースト矩形で切り抜かれるだけになる。

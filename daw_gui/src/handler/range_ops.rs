@@ -150,6 +150,7 @@ impl AppData {
             return None;
         }
         let mut envelope = self.envelope_with_media(crate::clipboard::ClipboardPayload::Clips(clips));
+        envelope.top_track = Some(top_track);
         envelope.automation = FollowingAutomation::of(song, top_track, (a, b), lanes);
         Some((envelope.to_json()?, count))
     }
@@ -653,8 +654,10 @@ impl AppData {
             return;
         };
         let lane = rows[next].key.lane_ref();
-        if !sel.lanes.contains(&lane) {
-            sel.lanes.push(lane);
+        for lane in self.cur.song_doc.song().with_group_contents(vec![lane]) {
+            if !sel.lanes.contains(&lane) {
+                sel.lanes.push(lane);
+            }
         }
         self.follow_edited_time_selection();
     }

@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::event_range::{RangeEvent, RangeMoveMode, RowDest};
+use crate::app_types::ResizeClipEntry;
 use crate::event_section::SectionEvent;
 use daw_ui_core::PointerFrame;
 
@@ -81,7 +82,7 @@ pub(super) fn commit_releases(
         // ---- clip drag release → MoveClips / ResizeClips ----
         // M9 Phase 60: anchor 0 の掴んだ端を `view.snap.snap_delta_at_pivot` で絶対位置に吸着させ、
         // その差分を全 anchor に適用。 Resize の min_len は snap unit に合わせる。 下限は model の
-        // `MIN_CLIP_LEN_BEATS` (= `resize_clip` の clamp と同じ値。 r.md #68: overlay 側と
+        // `MIN_CLIP_LEN_BEATS` (= `resize_clips` の clamp と同じ値。 r.md #68: overlay 側と
         // 揃えないと最小長付近で preview ≠ commit)。
         // **alt は drag 中の最終 `nd.last_alt` を真値とする** — release frame の `pointer.modifiers.alt`
         // は OS event 順序 (ModifiersChanged が MouseInput(Released) より先に届く) によって false に
@@ -118,37 +119,7 @@ pub(super) fn commit_releases(
                     beat_delta,
                     track_delta,
                 ),
-                // r.md #68: 端 drag の (start, len) は **preview と同じ関数** で出す
-                // (`resize_preview_start_len` = ゴーストの矩形 / ゴーストの中身 /
-                // ここ の 3 箇所の SSoT)。 以前は左右で別々に同じ式を写経していて、
-                // 片方の clamp を直すと preview ≠ commit に割れる構造だった。
-                ClipDragKind::ResizeRight | ClipDragKind::ResizeLeft => {
-                    let mut deltas: Vec<ResizeClipDelta> = Vec::new();
-                    for a in &nd.anchors {
-                        let (new_start, new_len) = resize_preview_start_len(
-                            a.start_beat,
-                            a.len_beats,
-                            nd.kind,
-                            beat_delta,
-                            min_len,
-                        );
-                        if (new_start - a.start_beat).abs() > 1e-6
-                            || (new_len - a.len_beats).abs() > 1e-6
-                        {
-                            deltas.push(ResizeClipDelta {
-                                key: a.key,
-                                prev_start: a.start_beat,
-                                prev_len: a.len_beats,
-                                next_start: new_start,
-                                next_len: new_len,
-                                stretch: nd.last_shift,
-                            });
-                        }
-                    }
-                    if !deltas.is_empty() {
-                        ui.push_edit({ let v_d = deltas; Edit::mutate(move |app: &mut AppData| { for d in &v_d { if let Some(target) = live_clip_key(app, d.key) { app.handle_event(AppEvent::ResizeClip { target, start_beat: d.next_start, length: d.next_len, stretch: d.stretch }); } } }) });
-                    }
-                }
+                ClipDragKind::ResizeRight | ClipDragKind::ResizeLeft => commit_clip_resize(ui, &nd, beat_delta, min_len),
             }
         }
 
@@ -242,37 +213,11 @@ pub(super) fn commit_releases(
         // 旧・矩形選択 (marquee) と投げ縄 (lasso) を置き換えた 1 本
         // (`docs/plan_range_selection.md` §3.1 / §3.3)。 起動は `press_lanes::range_zone`。
         //
-        // 範囲 = 「掴んだ拍 〜 いまの拍」 × 「掴んだ y 〜 いまの y が横切った行」。
-        // 行はトラック行とオートメーションレーン行の両方で、**実際に横切った行だけ**が
-        // 入る (追従設定は編集にだけ効き、範囲の見た目は変えない)。
-        // スナップは drag 中の Alt が真値 (`rd.last_alt`、離す = 有効 / 押す = 無効)。
-        // 幅ゼロ (= ただのクリック) なら選択解除。
+        // 範囲の決め方は [`RangeDragSession::selection`]。幅ゼロ (= ただのクリック) なら選択解除。
         if let Some(rd) = range_drag_release {
-            let cur_beat = px_to_beat(rd.last_mouse.0, lanes.x, lanes.w, view);
-            let (a_beat, b_beat) = (
-                view.snap.snap_beat(rd.anchor_beat, rd.last_alt, zoom_x_px_per_beat),
-                view.snap.snap_beat(cur_beat, rd.last_alt, zoom_x_px_per_beat),
-            );
-            let (y0, y1) = if rd.anchor_y <= rd.last_mouse.1 {
-                (rd.anchor_y, rd.last_mouse.1)
-            } else {
-                (rd.last_mouse.1, rd.anchor_y)
-            };
-            let rows = arrangement_row_layout(visible_tracks, view.track_row_h);
-            let mut lane_refs: Vec<common::model::LaneRef> = Vec::new();
-            for row in &rows {
-                let top = lanes.y - view.track_top + row.content_top;
-                if top + row.height <= y0 || top >= y1 {
-                    continue;
-                }
-                lane_refs.push(row.key.lane_ref());
-            }
+            let common::model::TimeSelection { start_beat, end_beat, lanes } = rd.selection(app, f);
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::SetTimeSelection {
-                    start_beat: a_beat.min(b_beat).max(0.0),
-                    end_beat: a_beat.max(b_beat).max(0.0),
-                    lanes: lane_refs,
-                });
+                app.handle_event(AppEvent::SetTimeSelection { start_beat, end_beat, lanes });
             }));
             response.selection_changed = true;
         }
@@ -572,6 +517,21 @@ pub(super) fn commit_releases(
                 }
             }
         }
+}
+
+/// クリップの端のドラッグを確定する。(start, len) は **preview と同じ関数** で出す ([`resize_within`] = ゴーストの矩形 /
+/// ゴーストの中身 / ここ の 3 箇所の SSoT、r.md #68)。一緒に引いたクリップ全部で 1 手。
+fn commit_clip_resize(ui: &mut Ui<'_, AppData>, nd: &ClipDragSession, beat_delta: f64, min_len: f64) {
+    let resized = |a: &ClipDragAnchor| {
+        let (start_beat, len_beats) = resize_within((a.start_beat, a.len_beats), nd.kind, beat_delta, min_len, a.room);
+        let changed = (start_beat - a.start_beat).abs() > 1e-6 || (len_beats - a.len_beats).abs() > 1e-6;
+        changed.then_some(ResizeClipEntry { key: a.key, start_beat, len_beats })
+    };
+    let clips: Vec<_> = nd.anchors.iter().chain(&nd.hidden).filter_map(resized).collect();
+    let stretch = nd.last_shift;
+    if !clips.is_empty() {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::ResizeClips { clips, stretch })));
+    }
 }
 
 /// クリップ / 範囲の Move を確定する (`commit_releases` から切り出し — 関数の

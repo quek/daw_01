@@ -101,7 +101,7 @@ impl ArrangementFrame<'_> {
     }
 
     /// 端のドラッグで縮められる下限 (拍): スナップの 1 目盛。スナップが切れていれば model の下限
-    /// (`resize_clip` の clamp と同じ値)。`alt` は session の `last_alt`。
+    /// (`resize_clips` の clamp と同じ値)。`alt` は session の `last_alt`。
     ///
     /// ゴーストと確定が同じ値を使う (r.md #68: 別々に持つと、最小長の近くで見えていた長さと確定した長さがずれる)。
     pub(super) fn min_clip_len(&self, alt: bool) -> f64 {

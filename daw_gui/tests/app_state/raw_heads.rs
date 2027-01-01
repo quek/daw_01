@@ -6,6 +6,7 @@ use common::model::{
     AudioContent, AudioEvent, AudioSource, AudioSourcePath, AutomationClip, AutomationContent, AutomationCurve,
     AutomationLane, AutomationPoint, AutomationTarget, Clip, ClipContent, ClipKey, StretchMode,
 };
+use daw_gui::app_types::ResizeClipEntry;
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::clipboard::{ClipboardEnvelope, ClipboardPayload};
 use daw_gui::event::AudioEventTrimSide;
@@ -129,12 +130,7 @@ fn どの編集を通っても_隠れた頭の素材の位置を持つ() {
         close("頭を削られた片", head(&app, &at(&app, 6.0)), source(6.0));
 
         // 端の移動と、オーディオエディタの端の移動。
-        app.handle_event(AppEvent::ResizeClip {
-            target: ClipKey { track_id: TRACK, clip_id: at(&app, 6.0).id },
-            start_beat: 6.5,
-            length: 1.5,
-            stretch: false,
-        });
+        app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: ClipKey { track_id: TRACK, clip_id: at(&app, 6.0).id }, start_beat: 6.5, len_beats: 1.5 }], stretch: false });
         check(&app, "左端の移動");
         close("左端を縮めた片", head(&app, &at(&app, 6.5)), source(6.5));
         app.handle_event(AppEvent::SetAudioEventTrim { clip: CLIP, event_idx: 0, side: AudioEventTrimSide::Left, delta_beats: 0.5 });

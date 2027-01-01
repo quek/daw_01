@@ -2,6 +2,7 @@
 //! 別の字幕が入らず、クリップが見えている間ずっと、そのクリップの文が画面に出る。
 
 use common::model::{Clip, ClipContent, ClipFade, Device, FadeEdge, PluginInstance, TextContent};
+use daw_gui::app_types::ResizeClipEntry;
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::clipboard::{ClipboardEnvelope, ClipboardPayload};
 use daw_gui::event_clipboard::ClipboardEvent;
@@ -66,7 +67,7 @@ fn 分割した片は別々の字幕で_端を伸ばすと自分の文が出る(
 
     select(&mut app, 6.0, 10.0);
     app.handle_event(AppEvent::DeleteTimeSelection);
-    app.handle_event(AppEvent::ResizeClip { target: key(1), start_beat: 0.0, length: 9.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: key(1), start_beat: 0.0, len_beats: 9.0 }], stretch: false });
     assert_eq!(layout(&app), owned(&[(0.0, 9.0, "A")]));
     for beat in [0.5, 3.0, 8.5] {
         assert_eq!(shown(&app, beat), [("A".to_string(), 1.0)], "拍 {beat}");
@@ -122,7 +123,7 @@ fn 範囲のコピーは_fade_と続きの印を運ぶ() {
 fn リンクした字幕は_shift_で端を動かしても切れない() {
     let mut app = app_with(&[(0.0, 2.0, "A"), (4.0, 2.0, "A")]);
     app.edit_song(|song| song.tracks[0].clips[1].content_id = song.tracks[0].clips[0].content_id);
-    app.handle_event(AppEvent::ResizeClip { target: key(1), start_beat: 0.0, length: 3.0, stretch: true });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: key(1), start_beat: 0.0, len_beats: 3.0 }], stretch: true });
     app.handle_event(AppEvent::SetClipTextContent { target: key(2), value: "B".into() });
     assert_eq!(layout(&app), owned(&[(0.0, 3.0, "B"), (4.0, 6.0, "B")]));
 }
@@ -138,12 +139,12 @@ fn 端の_fade_は端と一緒に動き_割った片を戻すと元に戻る() {
     let right = clips(&app)[1].id;
     assert_eq!([6.0, 7.5].map(|beat| alpha(&app, beat)), whole[1..3], "割っても見え方は同じ");
 
-    app.handle_event(AppEvent::ResizeClip { target: key(right), start_beat: 4.0, length: 8.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: key(right), start_beat: 4.0, len_beats: 8.0 }], stretch: false });
     assert_eq!(layout(&app), owned(&[(4.0, 12.0, "A")]));
     assert_eq!([4.5, 6.0, 7.5, 8.0].map(|beat| alpha(&app, beat)), whole);
-    app.handle_event(AppEvent::ResizeClip { target: key(right), start_beat: 2.0, length: 10.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: key(right), start_beat: 2.0, len_beats: 10.0 }], stretch: false });
     assert_eq!([2.5, 4.0, 5.5, 6.0].map(|beat| alpha(&app, beat)), whole, "外へ動かした端に付いてくる");
-    app.handle_event(AppEvent::ResizeClip { target: key(right), start_beat: 3.0, length: 9.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: key(right), start_beat: 3.0, len_beats: 9.0 }], stretch: false });
     assert_eq!([3.5, 5.0, 6.5, 7.0].map(|beat| alpha(&app, beat)), whole, "内へ動かしても長さを保つ");
 }
 

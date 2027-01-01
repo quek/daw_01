@@ -7,6 +7,7 @@ use common::model::{
     AudioContent, AudioEvent, AudioSource, AudioSourcePath, AutomationTarget, ClipContent, FadeEdge, ImageBuiltinParam, ImageContent, ImageEvent, LaneRef, TextContent, VideoContent, VideoEvent,
     sanitize_audio_events,
 };
+use daw_gui::app_types::ResizeClipEntry;
 use daw_gui::app::{AppData, AppEvent, ClipEventRef};
 use daw_gui::event_audio_editor::AudioEditorEvent;
 use daw_gui::event::AudioEventTrimSide;
@@ -36,7 +37,7 @@ fn faded_image(len: f64, fade: f64) -> ClipContent {
 }
 
 fn resize(app: &mut AppData, clip_id: u32, start_beat: f64, end_beat: f64) {
-    app.handle_event(AppEvent::ResizeClip { target: key(clip_id), start_beat, length: end_beat - start_beat, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: key(clip_id), start_beat, len_beats: end_beat - start_beat }], stretch: false });
 }
 
 /// 拍 `beat` に映っている画像の、アニメーションの経過秒 (映っていなければ空)。

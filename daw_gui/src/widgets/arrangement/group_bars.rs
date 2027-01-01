@@ -87,10 +87,11 @@ impl Block {
         ids
     }
 
-    /// いまの範囲が塊の全部に掛かっているか (掛かっていれば、動かすのはその範囲)。
-    pub(super) fn is_within(&self, sel: &TimeSelection) -> bool {
-        at_or_after(self.span.0, sel.start_beat)
-            && at_or_after(sel.end_beat, self.span.1)
+    /// `beat` 拍を掴んだとき、動かすのはいまの範囲か: 塊のトラックが全部範囲に入っていて、塊の全部に掛かっているか、範囲の中を
+    /// 掴んだ。塊の一部だけに掛かる範囲も、その中を掴めば、範囲で切った中身が動く (クリップの見出しと同じ)。
+    pub(super) fn is_carried_by(&self, sel: &TimeSelection, beat: f64) -> bool {
+        let covers = at_or_after(self.span.0, sel.start_beat) && at_or_after(sel.end_beat, self.span.1);
+        (covers || (sel.start_beat..sel.end_beat).contains(&beat))
             && self.tracks().iter().all(|id| sel.has_lane(LaneRef::Track(*id)))
     }
 }
@@ -233,17 +234,19 @@ pub(super) fn draw_ghosts(
     f: &ArrangementFrame<'_>,
     nd: &ClipDragSession,
     (beat_delta, track_delta): (f64, i32),
+    min_len: f64,
 ) {
     if track_delta != 0 || (nd.group.is_none() && nd.hidden.is_empty()) {
         return;
     }
     let shown = nd.anchors.iter().filter(|_| nd.group.is_some());
     let carried: HashMap<ClipKey, &ClipDragAnchor> = shown.chain(&nd.hidden).map(|a| (a.key, a)).collect();
-    let (_, border) = ghost_style(f.style, ClipCopyMode::from_modifiers(nd.last_ctrl, nd.last_shift));
+    let (_, border) = ghost_style(f.style, ClipCopyMode::from_modifiers(nd.last_ctrl && matches!(nd.kind, ClipDragKind::Move), nd.last_shift));
     for row in rows(f) {
         for (slot, key, c) in row.clips() {
             let Some(a) = carried.get(&key) else { continue };
-            let rect = row.rect(f, slot, (a.start_beat + beat_delta, a.len_beats));
+            let (start, len, _) = draw::drag_preview_geometry(**a, nd.kind, beat_delta, 0, min_len);
+            let rect = row.rect(f, slot, (start, len));
             if !in_lanes(f, rect) {
                 continue;
             }

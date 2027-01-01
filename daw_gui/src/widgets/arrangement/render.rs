@@ -420,7 +420,7 @@ fn render_arrangement_heavy(
                 &heavy.clip_content,
                 &heavy.stretch_ghost_content,
             );
-            group_bars::draw_ghosts(hctx, f, nd, (*bd, *td));
+            group_bars::draw_ghosts(hctx, f, nd, (*bd, *td), overlays.clip_min_len);
             // 範囲と一緒に動く automation クリップの断片 (Move のみ、関数内で判定)。
             lane_clip_drag::draw_range_ghosts(hctx, f, nd, *bd, *td);
         }

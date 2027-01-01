@@ -4,10 +4,13 @@
 //! `mod.rs` から切り出したのはファイル budget (不変条件 9) のため。中身は移動前と
 //! 同じで、兄弟モジュールから読めるようフィールドに `pub(super)` を付けただけ。
 
-use super::{AppData, ArrangementClipRef, ArrangementTrack, AutomationClipKey, ClipDragKind, ClipKey};
+use super::{
+    AppData, ArrangementClipRef, ArrangementFrame, ArrangementTrack, AutomationClipKey, ClipDragKind, ClipKey, RangeDragSession,
+    px_to_beat,
+};
 use crate::event_launcher::LauncherRow;
 use crate::handler::launcher_carry::CarryInto;
-use common::model::spans_overlap;
+use common::model::{TimeSelection, spans_overlap};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ClipDragAnchor {
@@ -15,7 +18,12 @@ pub(super) struct ClipDragAnchor {
     pub(super) start_beat: f64,
     pub(super) len_beats: f64,
     pub(super) track_index: usize,
+    /// 端を引くときに伸ばせる範囲 ([`super::geometry::resize_within`])。Move では使わない。
+    pub(super) room: (f64, f64),
 }
+
+/// 端を引くときに、止めるものが無い。
+pub(super) const FREE_ROOM: (f64, f64) = (0.0, f64::INFINITY);
 
 /// 範囲移動 (`ClipDragSession` の Move) で**一緒に動く automation クリップの断片**。
 /// ゴースト専用 — commit は `move_time_range` / `copy_time_range` が範囲から自分で
@@ -65,6 +73,7 @@ pub(super) struct ClipDragSession {
     /// `false` なら掴んだクリップの占有区間そのもの。タブ間 D&D はこの区別で
     /// 「範囲で切った写し」と「クリップ丸ごと」を選ぶ (`docs/plan_project_tabs.md` §5.6)。
     pub(super) from_time_selection: bool,
+    /// 先頭は掴んだクリップ (Resize のとき。スナップの基準)。
     pub(super) anchors: Vec<ClipDragAnchor>,
     /// Move が動かす範囲に掛かっている**トラック行** `(track_id, visible-idx)` 全部
     /// (クリップの有無を問わない)。 release の `track_map` はここから組む — anchor
@@ -79,7 +88,7 @@ pub(super) struct ClipDragSession {
     /// グループの行の帯を掴んだなら、そのグループ。子はそれぞれの行のまま、拍だけが動く。
     pub(super) group: Option<u32>,
     /// 範囲に入っている、畳まれて見えないトラックと、その断片 (`track_index` は使わない)。行が無いので縦には運べず、横だけの
-    /// ドラッグのときに一緒に動く。
+    /// ドラッグのときに一緒に動く。端を引くときは、選んでいる見えないクリップ。
     pub(super) hidden_tracks: Vec<u32>,
     pub(super) hidden: Vec<ClipDragAnchor>,
 }
@@ -144,5 +153,27 @@ impl ClipDragSession {
         }
         self.anchors.retain(|a| !stays(a.key.track_id));
         self.automation_anchors.retain(|a| !stays(a.key.track));
+    }
+}
+
+impl RangeDragSession {
+    /// いま離したときの範囲 (ドラッグ中の帯と確定が同じこれを通る)。「掴んだ拍 〜 いまの拍」 × 「掴んだ y 〜 いまの y が横切った行」。
+    ///
+    /// 行はトラック行とオートメーションレーン行の両方で、**実際に横切った行だけ**が入る (追従設定は編集にだけ効き、範囲の見た目は
+    /// 変えない)。グループの行だけは、中のトラックも入る ([`common::model::Song::with_group_contents`])。スナップは drag 中の Alt が真値
+    /// (`last_alt`、離す = 有効 / 押す = 無効)。
+    pub(super) fn selection(&self, app: &AppData, f: &ArrangementFrame<'_>) -> TimeSelection {
+        let snap = |beat: f64| f.view.snap.snap_beat(beat, self.last_alt, f.zoom_x_px_per_beat);
+        let (a, b) = (snap(self.anchor_beat), snap(px_to_beat(self.last_mouse.0, f.lanes.x, f.lanes.w, f.view)));
+        let (y0, y1) = (self.anchor_y.min(self.last_mouse.1), self.anchor_y.max(self.last_mouse.1));
+        let crossed = f.rows.iter().filter(|row| {
+            let top = f.lanes.y - f.view.track_top + row.content_top;
+            top + row.height > y0 && top < y1
+        });
+        TimeSelection {
+            start_beat: a.min(b).max(0.0),
+            end_beat: a.max(b).max(0.0),
+            lanes: app.cur.song_doc.song().with_group_contents(crossed.map(|row| row.key.lane_ref()).collect()),
+        }
     }
 }

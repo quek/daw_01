@@ -6,9 +6,7 @@ use crate::app_types::*;
 use common::model::{Clip, ClipContent};
 
 impl AppData {
-    /// Clip の左右端 trim ハンドラ。 caller (arrangement widget) は
-    /// `ResizeClipDelta { prev_start, next_start, prev_len, next_len }`
-    /// から `next_start` / `next_len` を直接渡す。
+    /// クリップの左右端のドラッグを離した。`clips` は一緒に引いたクリップの新しい窓。
     ///
     /// **r.md #44: trim は clip の窓だけを動かす。**
     /// clip は共有 content への「窓」 (`[content_offset_beats, +length_beats)`) であり、
@@ -30,27 +28,26 @@ impl AppData {
     ///
     /// `stretch == true` (Shift + 端 drag) は trim ではなく
     /// **time-stretch** (= 内容を新 clip 長に伸縮、[`Song::stretch_clip`])。
-    pub(crate) fn resize_clip(
-        &mut self,
-        target: ClipKey,
-        new_start_beat: f64,
-        new_length_beats: f64,
-        stretch: bool,
-    ) {
-        // r.md #68: 下限は widget の drag preview と共有する (`MIN_CLIP_LEN_BEATS`)。
-        // 別リテラルにすると最小長付近で「ゴーストより短く確定する」 ずれが出る。
-        let new_length_beats = new_length_beats.max(common::model::MIN_CLIP_LEN_BEATS);
-        let new_start_beat = new_start_beat.max(0.0);
-        let window = |clip: &mut Clip| {
+    pub(crate) fn resize_clips(&mut self, clips: &[ResizeClipEntry], stretch: bool) {
+        let keys: Vec<ClipKey> = clips.iter().map(|c| c.key).collect();
+        let window = |key: ClipKey, clip: &mut Clip| {
+            let Some(to) = clips.iter().find(|c| c.key == key) else { return };
+            let start_beat = to.start_beat.max(0.0);
             // 左端の移動量ぶんだけ窓を content 上で進める (右端 drag は δ=0)。
-            clip.content_offset_beats += new_start_beat - clip.start_beat;
-            clip.start_beat = new_start_beat;
-            clip.length_beats = new_length_beats;
+            clip.content_offset_beats += start_beat - clip.start_beat;
+            clip.start_beat = start_beat;
+            // r.md #68: 下限は widget の drag preview と共有する (`MIN_CLIP_LEN_BEATS`)。
+            // 別リテラルにすると最小長付近で「ゴーストより短く確定する」 ずれが出る。
+            clip.length_beats = to.len_beats.max(common::model::MIN_CLIP_LEN_BEATS);
         };
         self.keep_piano_roll_heads(|app| {
             app.keeping_range_on_clips(|app| {
                 app.edit_song_checked(|song| {
-                    if stretch { song.stretch_clip(target, window) } else { song.trim_clip(target, window) }
+                    if stretch {
+                        keys.iter().fold(false, |changed, &key| song.stretch_clip(key, |clip| window(key, clip)) | changed)
+                    } else {
+                        song.trim_clips(&keys, window)
+                    }
                 });
             });
         });

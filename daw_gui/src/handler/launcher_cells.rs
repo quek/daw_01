@@ -66,7 +66,7 @@ fn resize_cells(song: &mut Song, cells: &[LauncherCellKey], beats: f64) -> bool 
             }
         }
     }
-    song.trim_clips(&clips, |clip| clip.length_beats = beats) | changed
+    song.trim_clips(&clips, |_, clip| clip.length_beats = beats) | changed
 }
 
 impl AppData {
@@ -192,7 +192,7 @@ impl AppData {
     /// (窓の開始 `content_offset_beats` は据え置き = 「どこから鳴らすか」は
     /// 変えずに「どこまで鳴らすか」だけを変える)。
     ///
-    /// アレンジの `resize_clip` と同じく、画像 / 映像は伸ばした分にも続く (続かないと**セルの後半だけ絵が
+    /// アレンジの `resize_clips` と同じく、画像 / 映像は伸ばした分にも続く (続かないと**セルの後半だけ絵が
     /// 消える**、[`Song::trim_clips`])。
     pub fn set_cell_length(&mut self, cells: &[LauncherCellKey], beats: f64) {
         if cells.is_empty() || !beats.is_finite() {

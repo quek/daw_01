@@ -975,14 +975,7 @@ impl AppData {
                 self.set_time_selection(None);
                 self.clear_launcher_selection();
             }
-            AppEvent::ResizeClip {
-                target,
-                start_beat,
-                length,
-                stretch,
-            } => {
-                self.resize_clip(target, start_beat, length, stretch);
-            }
+            AppEvent::ResizeClips { clips, stretch } => self.resize_clips(&clips, stretch),
             AppEvent::CreateClip { track, start_beat } => {
                 self.create_clip(track, start_beat);
             }

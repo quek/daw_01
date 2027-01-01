@@ -427,7 +427,7 @@
         );
     }
 
-    /// 左端トリム = `start_beat` と `content_offset_beats` が同量動く (`resize_clip`)。
+    /// 左端トリム = `start_beat` と `content_offset_beats` が同量動く (`resize_clips`)。
     /// このとき content 原点は不動なので、 中身は掴んだ端に付いてこない
     /// (旧実装は原点が窓の左端だったので波形が端に張り付いて滑っていた)。
     #[test]
@@ -553,6 +553,7 @@
             start_beat: 4.0,
             len_beats: 2.0,
             track_index: 0,
+            room: clip_drag::FREE_ROOM,
         };
         let (s, l, idx) = drag_preview_geometry(anchor, ClipDragKind::Move, 1.5, 5, 0.05);
         assert!((s - 5.5).abs() < 1e-9);

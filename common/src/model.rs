@@ -1350,6 +1350,25 @@ impl Song {
             .filter(move |t| t.id != group && !self.track_is_pure_group(t.id) && self.track_is_within(t.id, group))
     }
 
+    /// 範囲の行 `lanes` に、純粋なグループの行があれば、その中のトラック全部の行を足す。グループの行に見えているのは子のクリップ
+    /// なので、その行を範囲に入れたら中身も入る (Live と同じ)。
+    #[must_use]
+    pub fn with_group_contents(&self, mut lanes: Vec<LaneRef>) -> Vec<LaneRef> {
+        for i in 0..lanes.len() {
+            let LaneRef::Track(group) = lanes[i] else { continue };
+            if !self.track_is_pure_group(group) {
+                continue;
+            }
+            for track in self.tracks.iter().filter(|t| self.track_is_within(t.id, group)) {
+                let lane = LaneRef::Track(track.id);
+                if !lanes.contains(&lane) {
+                    lanes.push(lane);
+                }
+            }
+        }
+        lanes
+    }
+
     /// `group` のまとめセルが撃つトラック: [`Self::group_cell_tracks`] のうち、無効でないもの。
     ///
     /// この中の誰もセルを持たない列には**撃つセルが無い**: まとめセルは ■ になり、押すと止める。画面の記号と、押したときの

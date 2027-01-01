@@ -163,7 +163,7 @@ impl AppData {
                         lanes.extend(new);
                     }
                 }
-                Some(lanes)
+                Some(song.with_group_contents(lanes))
             }
             (LaneRef::KeyTrack { clip: ca, pitch: pa }, LaneRef::KeyTrack { clip: cb, pitch: pb }) => {
                 let mut clips = self.shown_pianoroll_clips();

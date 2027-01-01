@@ -212,6 +212,19 @@ pub(super) fn resize_preview_start_len(
     }
 }
 
+/// 一緒に端を引くクリップ 1 つの、いまの `(start, len)`。`room` = 伸ばせる範囲 (仲間どうしは互いの手前で止まり、食い合わない)。
+pub(super) fn resize_within(
+    (start, len): (f64, f64),
+    kind: ClipDragKind,
+    beat_delta: f64,
+    min_len: f64,
+    room: (f64, f64),
+) -> (f64, f64) {
+    let (new_start, new_len) = resize_preview_start_len(start, len, kind, beat_delta, min_len);
+    let (from, to) = (new_start.max(room.0), (new_start + new_len).min(room.1));
+    (from, to - from)
+}
+
 /// 内部 helper: cursor 位置がこの clip のどの zone (Move / ResizeLeft / ResizeRight)
 /// に該当するかを返す。`clip_hit` から呼ばれる。
 ///

@@ -759,6 +759,14 @@ pub struct AutomationClipDrop {
     pub start_beat: f64,
 }
 
+/// 端をドラッグしたクリップ 1 つの、新しい窓 (`AppEvent::ResizeClips`)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResizeClipEntry {
+    pub key: ClipKey,
+    pub start_beat: f64,
+    pub len_beats: f64,
+}
+
 /// 端をドラッグしたクリップ 1 つの、新しい窓 (`AppEvent::ResizeAutomationClips`)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResizeAutomationClipEntry {

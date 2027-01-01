@@ -13,6 +13,7 @@ use common::model::PianoRollViewState;
 use common::protocol::PluginCommand;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
+use daw_gui::app_types::ResizeClipEntry;
 use daw_gui::app::{AppData, AppEvent, ClipKey};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
@@ -271,7 +272,7 @@ fn クリップを動かす_伸縮する_とピアノロールの左端が付い
     app.cur.view.look.piano_roll_views.insert(CLIP_A, PianoRollViewState { scroll_beat: 2.0, ..Default::default() });
     assert_eq!(head(&app), 2.0);
 
-    app.handle_event(AppEvent::ResizeClip { target: CLIP_A, start_beat: 16.0, length: 8.0, stretch: true });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: CLIP_A, start_beat: 16.0, len_beats: 8.0 }], stretch: true });
     assert_eq!(app.cur.song_doc.song().clip_by_key(CLIP_A).expect("clip").content_offset_beats, 8.0, "2 倍に伸びた");
     assert_eq!(head(&app), 2.0);
     app.handle_event(AppEvent::Undo);

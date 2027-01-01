@@ -49,7 +49,7 @@ impl AppData {
         self.drop_cell_selection_if_arrangement();
     }
 
-    /// 1 トラックの全行 (トラック行 + 全 automation lane) を、そのクリップの外接で
+    /// 1 トラックの全行 (トラック行 + 全 automation lane。グループなら中のトラックの分も) を、そのクリップの外接で
     /// 覆う範囲。 `MASTER_TRACK_ID` は song lane 行だけ。 クリップが 1 つも無ければ `None`。
     fn all_in_track_selection(&self, track_id: u32) -> Option<common::model::TimeSelection> {
         let song = self.cur.song_doc.song();
@@ -57,11 +57,17 @@ impl AppData {
         let (automation, _) = song.param_stores(track_id)?;
         let mut lanes = Vec::new();
         if track_id != common::model::MASTER_TRACK_ID {
-            lanes.push(common::model::LaneRef::Track(track_id));
+            lanes = song.with_group_contents(vec![common::model::LaneRef::Track(track_id)]);
         }
-        lanes.extend(automation.iter().map(|l| {
-            common::model::LaneRef::Automation(common::model::AutomationLaneKey { track: track_id, lane: l.id })
-        }));
+        let inside = lanes.iter().filter_map(|l| if let common::model::LaneRef::Track(id) = *l { song.track_by_id(id) } else { None });
+        let inside = inside.filter(|t| t.id != track_id).map(|t| (t.id, t.automation_lanes.as_slice()));
+        let automation: Vec<_> = std::iter::once((track_id, automation))
+            .chain(inside)
+            .flat_map(|(track, lanes)| {
+                lanes.iter().map(move |l| common::model::LaneRef::Automation(common::model::AutomationLaneKey { track, lane: l.id }))
+            })
+            .collect();
+        lanes.extend(automation);
         self.arrangement_lanes_extent(lanes)
     }
 

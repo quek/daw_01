@@ -206,7 +206,7 @@ pub(crate) fn paste_from_clipboard(
                 automation,
                 source_project_id,
                 media,
-                dest: ClipPasteDest::Track(track),
+                dest: ClipPasteDest::Track(app.clip_paste_track(track, env.top_track, source_project_id)),
                 at,
             })
         }

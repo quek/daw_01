@@ -3,6 +3,7 @@
 use common::model::{
     AudioContent, AudioEvent, AudioSource, AudioSourcePath, Clip, ClipContent, ClipKey, StretchMode, shown_indices,
 };
+use daw_gui::app_types::ResizeClipEntry;
 use daw_gui::app::{AppData, AppEvent};
 
 use super::support::build_app;
@@ -31,7 +32,7 @@ fn app(stretch_mode: StretchMode) -> AppData {
 }
 
 fn trim(app: &mut AppData, start_beat: f64, length: f64) {
-    app.handle_event(AppEvent::ResizeClip { target: CLIP, start_beat, length, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: CLIP, start_beat, len_beats: length }], stretch: false });
 }
 
 /// クリップに見えている片の (content の頭と終わりの拍, 読む素材の頭と終わりの拍, 逆か)。

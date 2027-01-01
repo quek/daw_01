@@ -610,21 +610,6 @@ pub struct MoveClipDelta {
     pub next_start_beat: f64,
 }
 
-/// `ResizeClips` の delta 1 件。`ResizeLeft` は両方変化、`ResizeRight` は `next_start == prev_start`。
-#[derive(Clone, Copy, Debug)]
-pub struct ResizeClipDelta {
-    pub key: ClipKey,
-    pub prev_start: f64,
-    pub prev_len: f64,
-    pub next_start: f64,
-    pub next_len: f64,
-    /// Shift 修飾で開始した端 drag は **time-stretch** (= 内容を
-    /// 新しい長さに伸縮)、 無印は **trim** (= 再生範囲を変える)。 geometry
-    /// (`next_start` / `next_len`) は両者同一で、 解釈だけ caller (daw_01) が
-    /// 分岐する。 `Ableton` 流 (plain=trim / Shift=stretch)。
-    pub stretch: bool,
-}
-
 /// 選択 modifier は全選択面 (クリップ / ノート / オートメーション / トラック / セクション /
 /// オーディオイベント) 共通なので `crate::widgets::select_modifier` が SSoT。 ここは
 /// 既存 caller 向けの re-export (`docs/plan_selection_modifiers.md` §4.2)。
@@ -1634,7 +1619,8 @@ fn compute_clip_drag_beat_delta(
 /// ghost / commit が着地していた (automation clip drag の y→lane 解決と非対称)。
 /// lanes 外へはみ出した y は端の行に clamp (従来の clamp 挙動を維持)。
 fn compute_clip_drag_track_delta(nd: &ClipDragSession, tops: &[f32], row_h: f32) -> i32 {
-    if nd.group.is_some() {
+    // 帯と、端のドラッグは、行を移らない。
+    if nd.group.is_some() || !matches!(nd.kind, ClipDragKind::Move) {
         return 0;
     }
     let idx_at = |y: f32| -> Option<i32> {

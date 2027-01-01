@@ -64,6 +64,9 @@ pub struct ClipboardEnvelope {
     /// `ClipboardPayload::Clips` に付いてくるオートメーション。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<FollowingAutomation>,
+    /// `ClipboardPayload::Clips` の一番上の行 (`ClipCopy::track_offset == 0`) だったトラック。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_track: Option<u32>,
 }
 
 /// 範囲のクリップと一緒に写したオートメーション。範囲の移動 / 複製と同じく、元のトラックへ貼ったときだけ付いていく
@@ -595,6 +598,7 @@ impl ClipboardEnvelope {
             payload,
             media: MediaManifest::default(),
             automation: None,
+            top_track: None,
         }
     }
 

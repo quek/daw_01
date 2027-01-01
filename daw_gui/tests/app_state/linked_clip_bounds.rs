@@ -7,6 +7,7 @@
 
 use common::model::{AudioContent, AudioEvent, Clip, ClipContent, MidiContent, Note};
 
+use daw_gui::app_types::ResizeClipEntry;
 use daw_gui::app::AppEvent;
 use daw_gui::event_audio_editor::AudioEditorEvent;
 use daw_gui::app_types::ClipKey;
@@ -82,12 +83,7 @@ fn right_trim_of_a_linked_audio_clip_leaves_the_sibling_untouched() {
     let mut app = app_with_two_linked_audio_clips();
     let before = shared_event(&app);
 
-    app.handle_event(AppEvent::ResizeClip {
-        target: A,
-        start_beat: 0.0,
-        length: 4.0,
-        stretch: false,
-    });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: A, start_beat: 0.0, len_beats: 4.0 }], stretch: false });
 
     assert_eq!(
         shared_event(&app),
@@ -112,12 +108,7 @@ fn left_trim_moves_the_window_not_the_content() {
     let mut app = app_with_two_linked_audio_clips();
     let before = shared_event(&app);
 
-    app.handle_event(AppEvent::ResizeClip {
-        target: A,
-        start_beat: 2.0,
-        length: 6.0,
-        stretch: false,
-    });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: A, start_beat: 2.0, len_beats: 6.0 }], stretch: false });
 
     assert_eq!(shared_event(&app), before, "左端 trim も content を触らない");
     let a = clip(&app, A);
@@ -139,8 +130,8 @@ fn left_trim_is_reversible_because_content_is_never_destroyed() {
     let mut app = app_with_two_linked_audio_clips();
     let before = shared_event(&app);
 
-    app.handle_event(AppEvent::ResizeClip { target: A, start_beat: 3.0, length: 5.0, stretch: false });
-    app.handle_event(AppEvent::ResizeClip { target: A, start_beat: 0.0, length: 8.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: A, start_beat: 3.0, len_beats: 5.0 }], stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: A, start_beat: 0.0, len_beats: 8.0 }], stretch: false });
 
     assert_eq!(shared_event(&app), before, "往復しても content は元のまま");
     let a = clip(&app, A);
@@ -176,7 +167,7 @@ fn left_trim_of_a_midi_clip_hides_notes_without_moving_them() {
     let cid = app.cur.song_doc.song().tracks[0].clips[0].content_id;
     let before = app.cur.song_doc.song().clip_contents.get(&cid).cloned();
 
-    app.handle_event(AppEvent::ResizeClip { target: A, start_beat: 2.0, length: 6.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: A, start_beat: 2.0, len_beats: 6.0 }], stretch: false });
 
     assert_eq!(
         app.cur.song_doc.song().clip_contents.get(&cid).cloned(),
@@ -194,7 +185,7 @@ fn left_trim_of_a_midi_clip_hides_notes_without_moving_them() {
 #[test]
 fn shared_duplicate_carries_the_window() {
     let mut app = app_with_two_linked_audio_clips();
-    app.handle_event(AppEvent::ResizeClip { target: A, start_beat: 2.0, length: 4.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: A, start_beat: 2.0, len_beats: 4.0 }], stretch: false });
     app.handle_event(AppEvent::SelectClip { target: A, additive: false });
     // D = 範囲を 1 つ後ろへ複製 (`docs/plan_range_selection.md` §6)。 窓 [2,6) が
     // そのまま [6,10) へ写る。
@@ -237,4 +228,27 @@ fn pasting_events_past_the_window_extends_it_up_to_the_next_clip() {
     let project = app.cur.song_doc.song().project_id;
     assert_eq!(app.paste_events_at(daw_gui::clipboard::AudioEventsCopy { events: vec![event], raw_heads: Vec::new() }, project, &common::model::MediaManifest::default(), 12.0), 1);
     assert_eq!([A, B].map(|k| clip(&app, k).song_window()), [(0.0, 16.0), (16.0, 24.0)]);
+}
+
+/// リンクしたクリップの端を一緒に引くと、端の拍の丸めが置き場所ごとに違っても、リンクしたまま同じ所の fade が付いて行く。
+#[test]
+fn 一緒に端を引いたリンクは切れない() {
+    use common::model::MIN_CLIP_LEN_BEATS;
+    let mut app = app_with_two_linked_audio_clips();
+    app.edit_song(|song| {
+        song.tracks[0].clips[1].start_beat = 9.0;
+        for content in song.clip_contents.values_mut() {
+            if let ClipContent::Audio(a) = content {
+                a.events[0].fade_out_beats = 1.0;
+            }
+        }
+    });
+    // 3 連符の格子の上の右端。`(頭 + 長さ) - 頭` の丸めが、2 つのクリップで違う長さを選ぶ。
+    let len = |start: f64, third: f64| (start + third / 3.0) - start;
+    let third = (2..24).map(f64::from).find(|t| len(0.0, *t) != len(9.0, *t) && t / 3.0 > MIN_CLIP_LEN_BEATS).expect("丸めが違う長さ");
+    let clips = [(A, 0.0), (B, 9.0)].map(|(key, start_beat)| ResizeClipEntry { key, start_beat, len_beats: len(start_beat, third) });
+    app.handle_event(AppEvent::ResizeClips { clips: clips.to_vec(), stretch: false });
+    assert_eq!(clip(&app, A).content_id, clip(&app, B).content_id, "リンクしたまま");
+    let event = shared_event(&app);
+    assert!((event.event_length_beats - third / 3.0).abs() < 1e-9, "fade は端と一緒に動く: {event:?}");
 }

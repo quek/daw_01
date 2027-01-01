@@ -65,7 +65,7 @@ impl Grid {
     }
 
     /// ポインタを `pos` に置いてから (前のフレームの位置がキーの宛先になる)、そこでキーを押す。
-    fn key_at(&mut self, pos: (f32, f32), physical_key: PhysicalKey, modifiers: Modifiers) {
+    pub(crate) fn key_at(&mut self, pos: (f32, f32), physical_key: PhysicalKey, modifiers: Modifiers) {
         let pointer = PointerFrame { pos: Some(pos), modifiers, ..PointerFrame::default() };
         self.frame(pointer);
         let key = KeyEvent { physical_key, state: ElementState::Pressed, repeat: false, text: None };

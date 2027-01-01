@@ -16,7 +16,7 @@
 use super::window_edit::on_timed_events;
 use super::{
     BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, ContentId, EventFade, FadeEdge, Song, TimedEvent, at_or_after, cuts_span,
-    event_piece, moved_by, same_beat, spans_overlap,
+    event_piece, moved_by, same_beat, same_span, spans_overlap,
 };
 
 /// 区間 `(頭, 末尾)` (content-local 拍)。
@@ -26,15 +26,15 @@ impl Song {
     /// クリップ `key` の窓 (`start_beat` / `length_beats` / `content_offset_beats`) を `edit` で書き換え、後始末をする
     /// (module doc)。 窓が変わらなければ `false`。
     pub fn trim_clip(&mut self, key: ClipKey, edit: impl Fn(&mut Clip)) -> bool {
-        self.trim_clips(&[key], edit)
+        self.trim_clips(&[key], |_, clip| edit(clip))
     }
 
     /// [`Self::trim_clip`] を複数のクリップへ。 同じ中身を同じ窓で見ていたクリップが同じ窓へ動くなら**一緒に**後始末し、
     /// リンクを保つ (1 つずつだと、まだ動いていない仲間の見え方を守るために切り離してしまう)。
-    pub fn trim_clips(&mut self, keys: &[ClipKey], edit: impl Fn(&mut Clip)) -> bool {
+    pub fn trim_clips(&mut self, keys: &[ClipKey], edit: impl Fn(ClipKey, &mut Clip)) -> bool {
         let mut moved: Vec<((ContentId, Span, Span), Vec<ClipKey>)> = Vec::new();
         for &key in keys {
-            let Some((prev, next)) = self.move_clip_window(key, &edit) else {
+            let Some((prev, next)) = self.move_clip_window(key, |clip| edit(key, clip)) else {
                 continue;
             };
             let Some(clip) = self.clip_by_key_mut(key) else {
@@ -44,7 +44,8 @@ impl Song {
             let before = EventFade { start_in_clip_beats: prev.0, len_beats: prev.1 - prev.0, ..clip.window_fade() };
             clip.fade = ClipFade::of(&before.with_edges_moved(moved_by(prev.0, next.0), moved_by(next.1, prev.1)));
             let view = (clip.content_id, prev, next);
-            match moved.iter_mut().find(|(v, _)| *v == view) {
+            // 置き場所の違う仲間は、端の拍の丸めが最下位の桁で違う。
+            match moved.iter_mut().find(|((id, p, n), _)| *id == clip.content_id && same_span(*p, prev) && same_span(*n, next)) {
                 Some((_, linked)) => linked.push(key),
                 None => moved.push((view, vec![key])),
             }

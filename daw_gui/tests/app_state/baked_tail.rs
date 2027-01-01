@@ -2,6 +2,7 @@
 
 use common::model::{AudioContent, AudioEvent, AudioSourcePath, BakedWav, Clip, ClipContent};
 
+use daw_gui::app_types::ResizeClipEntry;
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::app_types::ClipKey;
 
@@ -33,7 +34,7 @@ fn event(app: &AppData) -> AudioEvent {
 }
 
 fn resize(app: &mut AppData, length: f64) {
-    app.handle_event(AppEvent::ResizeClip { target: CLIP, start_beat: 0.0, length, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: CLIP, start_beat: 0.0, len_beats: length }], stretch: false });
 }
 
 #[test]

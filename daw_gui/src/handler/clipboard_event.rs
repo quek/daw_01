@@ -63,6 +63,16 @@ impl AppData {
         }
     }
 
+    /// トラック `hovered` の行に貼るとき、写しの一番上の行が入るトラック。グループの行なら、そのグループから写した物
+    /// (`top_track` = 写したときの一番上の行) は、元の子のトラックへ戻る: グループの行に見えているのは子のクリップなので。
+    pub(crate) fn clip_paste_track(&self, hovered: u32, top_track: Option<u32>, source_project_id: u64) -> u32 {
+        let song = self.cur.song_doc.song();
+        let from_here = |top: &u32| {
+            source_project_id == song.project_id && song.track_is_pure_group(hovered) && song.track_is_within(*top, hovered)
+        };
+        top_track.filter(from_here).unwrap_or(hovered)
+    }
+
     /// クリップと、付いてきたオートメーションを貼る。行の無い余白 ([`ClipPasteDest::NewTracks`]) なら、要る本数の
     /// トラックを足してから貼る (同じ undo step)。
     #[allow(clippy::too_many_arguments)]

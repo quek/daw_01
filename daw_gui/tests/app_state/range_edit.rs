@@ -11,6 +11,7 @@ use common::model::{
     ClipContent, ClipKey, LaneRef, MidiContent, Note, NoteSource, NoteWant, Track, TrackBuiltinParam,
 };
 
+use daw_gui::app_types::ResizeClipEntry;
 use daw_gui::app::{AppData, AppEvent, NoteKey, NotePlacement, PlaceKind};
 use daw_gui::clipboard::{ClipboardEnvelope, ClipboardPayload};
 use daw_gui::event_clipboard::{ClipPasteDest, ClipboardEvent, PasteContent, PasteOrigin};
@@ -546,7 +547,7 @@ fn レーンの行だけの範囲は_オートメーションクリップとし�
 fn 選んだクリップの端を動かすと_選択もその幅に付いてくる() {
     let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
     app.handle_event(AppEvent::SelectClip { target: key(1), additive: false });
-    app.handle_event(AppEvent::ResizeClip { target: key(1), start_beat: 0.0, length: 6.0, stretch: false });
+    app.handle_event(AppEvent::ResizeClips { clips: vec![ResizeClipEntry { key: key(1), start_beat: 0.0, len_beats: 6.0 }], stretch: false });
     // 前の幅 (8 拍) のままだと、複製は 2 拍空いた 8 拍目から始まる。
     app.handle_event(AppEvent::Range(daw_gui::event_range::RangeEvent::Duplicate { unique: false }));
     assert_eq!(spans(&app), vec![(0.0, 6.0), (6.0, 6.0)]);

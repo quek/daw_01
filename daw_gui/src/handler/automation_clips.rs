@@ -372,7 +372,7 @@ impl AppData {
     }
 
     /// クリップの端のドラッグを離した。中身は曲の同じ拍に留まり (左端を動かしたぶん窓を進める)、伸ばした先に居た
-    /// クリップは上書きする ([`Self::resize_clip`] と同じ)。一緒に引いた仲間どうしは削り合わない。
+    /// クリップは上書きする ([`Self::resize_clips`] と同じ)。一緒に引いた仲間どうしは削り合わない。
     pub(crate) fn resize_automation_clips(&mut self, deltas: &[ResizeAutomationClipEntry]) {
         self.keeping_range_on_clips(|app| {
             app.edit_song_checked(|song| {

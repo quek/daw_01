@@ -557,24 +557,11 @@ pub enum AppEvent {
     /// selection のみ更新で非 undoable (`AppData::select_all_arrangement`)。
     SelectAllArrangement { track: Option<u32> },
     ClearSelection,
-    /// Clip の右端 trim (= `start_beat` 同値、 `length_beats` のみ更新) と
-    /// 左端 trim (= `start_beat` を進めて `length_beats` を縮める) の両方を
-    /// カバー。 audio clip の場合は handler が delta_start を計算して各
-    /// `AudioEvent.event_start_in_clip_beats` / `source_start_frames` /
-    /// `event_length_beats` を追従させる (Bitwig spec §3.2)。 gui_01
-    /// `ResizeClipDelta` の `next_start` / `next_len` 両方をそのまま流す。
+    /// クリップの端のドラッグを離した (右端なら長さだけ、左端なら開始と長さが変わる)。一緒に引いたクリップ全部で 1 手。
     ///
-    /// `stretch == false` は **trim** (= 再生範囲を変える。 audio は
-    /// source 窓と event 長を lockstep、 MIDI は clip 長で note を gate)、
-    /// `stretch == true` は **time-stretch** (= 内容を新長さに伸縮。 audio は
-    /// source 窓固定で event 長のみ変更し render が stretch_ratio で warp、 MIDI は
-    /// note の start/length を比例 scale)。 Shift + 端 drag で `true` (Ableton 流)。
-    ResizeClip {
-        target: ClipKey,
-        start_beat: f64,
-        length: f64,
-        stretch: bool,
-    },
+    /// `stretch == false` は **trim** (= 中身は動かず、見える範囲が変わる)、`stretch == true` (Shift + 端 drag) は
+    /// **time-stretch** (= 中身を新しい長さに伸縮)。Ableton 流。
+    ResizeClips { clips: Vec<ResizeClipEntry>, stretch: bool },
     CreateClip { track: u32, start_beat: f64 },
     /// 範囲がアクティブなときの Delete: 範囲の境界で分割し、範囲部分だけを消す
     /// (`docs/plan_range_selection.md` §8)。時間は詰めない。
@@ -1623,7 +1610,7 @@ impl AppEvent {
             // ---- クリップ ----
             E::CreateClip { .. } => "クリップ作成",
             E::AddTextClipAt { .. } => "テキストクリップ追加",
-            E::ResizeClip { .. } => "クリップ長さ変更",
+            E::ResizeClips { .. } => "クリップ長さ変更",
             E::DeleteTimeSelection => "範囲の削除",
             E::MakeClipUnique(..) => "クリップを独立化",
             // ラベルの SSoT はサブ enum 側 (`Launcher` と同じ)。
