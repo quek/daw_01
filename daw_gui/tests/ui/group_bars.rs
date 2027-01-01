@@ -401,6 +401,12 @@ fn 範囲の左端はマスの左の線() {
     let pos = g.bar(15.75, 24.0);
     g.click(pos, NONE);
     assert_eq!(g.range(), None, "クリック");
+    // 最初のマスの左半分から、左端の外まで (マスを広げて、左隣の境界の掴み代を避ける)。
+    g.app.cur.view.look.arrange_zoom_x = 23.0;
+    g.app.edit_song(|song| song.track_by_id_mut(2).unwrap().clips.clear());
+    let (from, to) = (g.bar(0.45, 24.0), g.bar(-0.1, 24.0));
+    g.drag(from, to, NONE);
+    assert_eq!(g.range(), Some((0.0, 1.0, vec![2])), "左端の外");
 }
 
 /// 選んでいるクリップの端を引くと、選んでいるクリップ全部の端が同じだけ動く。同じトラックの仲間どうしは、互いの手前で止まる。

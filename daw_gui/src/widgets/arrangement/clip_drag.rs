@@ -168,7 +168,7 @@ impl RangeDragSession {
         let (x, zoom) = (self.last_mouse.0, f.zoom_x_px_per_beat);
         let beat = px_to_beat(x, f.lanes.x, f.lanes.w, f.view);
         let moved = range_drag_moved((beat - self.anchor_beat, zoom), self.last_mouse.1 - self.anchor_y);
-        let (start, end) = f.view.snap.snap_range(self.anchor_beat, beat, moved, self.last_alt, zoom);
+        let (start, end) = f.view.snap.snap_range(self.anchor_beat, beat.max(0.0), moved, self.last_alt, zoom);
         let (y0, y1) = (self.anchor_y.min(self.last_mouse.1), self.anchor_y.max(self.last_mouse.1));
         let crossed = f.rows.iter().filter(|row| {
             let top = f.lanes.y - f.view.track_top + row.content_top;

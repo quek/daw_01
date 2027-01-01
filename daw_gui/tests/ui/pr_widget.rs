@@ -1988,3 +1988,18 @@ fn 薄いノートの_shift_クリックも起点から選ぶ() {
     let got: std::collections::BTreeSet<_> = app.selected_note_ids().iter().map(|n| (n.clip.clip_id, n.note)).collect();
     assert_eq!(got.into_iter().collect::<Vec<_>>(), [(20, 1), (21, 1), (21, 2)]);
 }
+
+/// 空きから左へ、画面の左端の外まで引いても、範囲は曲の頭から。
+#[test]
+fn 左端の外まで引いた範囲は曲の頭から() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 0.0, 1.0, 100)]);
+    app.cur.view.pianoroll_snap_enabled = true;
+    let mut host = UiHost::<AppData>::no_redraw();
+    let (m, from, to) = (no_mods(), (beat_x(4.0), pitch_y(62)), (GRID_X - 3.0, pitch_y(58)));
+    for p in [hold(from.0, from.1, m), press(from.0, from.1, m), hold(beat_x(2.0), to.1, m), hold(to.0, to.1, m), release(to.0, to.1, m)] {
+        drive(&mut host, &mut app, pointer_input(p));
+    }
+    let sel = app.cur.selection.time.as_ref().expect("範囲");
+    assert_eq!((sel.start_beat, sel.end_beat), (0.0, 4.0));
+}

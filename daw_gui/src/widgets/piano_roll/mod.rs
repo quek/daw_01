@@ -1057,7 +1057,8 @@ impl PrRangeDragSession {
     fn selection(&self, view: PianoRollView, grid: Rect, zoom_x_px_per_beat: f32) -> ((f64, f64), u8, u8) {
         let beat = view.start_beat + f64::from(self.last_mouse.0 - grid.x) * view.len_beats / f64::from(grid.w.max(1.0));
         let moved = common::snap::range_drag_moved((beat - self.anchor_beat, zoom_x_px_per_beat), self.last_mouse.1 - self.anchor_y);
-        let span = view.snap.snap_range(self.anchor_beat, beat, moved, self.last_alt, zoom_x_px_per_beat);
+        // 左の端の外まで引いても、画面に出ないマスを範囲に入れない。
+        let span = view.snap.snap_range(self.anchor_beat, beat.max(view.min_start_beat), moved, self.last_alt, zoom_x_px_per_beat);
         let geom = RowGeometry::compute(view, grid);
         let (top, bottom) = (self.anchor_y.min(self.last_mouse.1), self.anchor_y.max(self.last_mouse.1));
         (span, geom.y_to_pitch(bottom), geom.y_to_pitch(top))
