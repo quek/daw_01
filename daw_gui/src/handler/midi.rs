@@ -721,7 +721,7 @@ impl AppData {
         } else {
             let count_in = self.arm_count_in();
             // `StartRecording` + `Play` の送信は start_transport が順序込みで行う。
-            let request = PlayRequest { from: PlayFrom::Home, record: true, count_in };
+            let request = PlayRequest { record: true, count_in, ..PlayRequest::plain(PlayFrom::Home) };
             if self.start_transport(request) == PlayOutcome::Refused {
                 // 書き出し中。 status_message は start_transport が出している。
                 self.restore_metronome();

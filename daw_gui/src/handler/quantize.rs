@@ -4,8 +4,7 @@
 //! 格子は **曲の拍 0 を原点にした** 絶対位置 ([`common::snap::round_to_grid`])。clip が格子の上から
 //! 始まらなくても / content のオフセットがあっても、曲の上で格子に載る (ドラッグのスナップと同じ)。
 //! ランチャーのセルのノートは content の拍 0 が原点 (= ピアノロールに見えている格子)、点はループの頭が原点。
-//! 格子の幅は送り手が決めて event に載せる ([`AppData::note_quantize_grid`] /
-//! [`AppData::automation_point_quantize_grid`]) — 分割はスナップの ON / OFF に依らない (`SnapConfig::grid_unit`)。
+//! 格子の幅は送り手が、その面のスナップ設定から決めて event に載せる (ノートは [`AppData::note_quantize_grid`]) — 分割はスナップの ON / OFF に依らない (`SnapConfig::grid_unit`)。
 use crate::note_ops::NoteRef;
 use crate::state::*;
 use crate::app_types::*;
@@ -21,31 +20,24 @@ impl AppData {
     /// ピアノロールで選んでいる分割 1 つ分 (拍)。スナップ OFF でも同じ値 (`Adaptive` はピアノロールのズーム)。
     #[must_use]
     pub fn note_quantize_grid(&self) -> Option<f64> {
-        crate::view::snap::piano_roll_snap_config(self).grid_unit(self.pianoroll_zoom_x())
-    }
-
-    /// オートメーションの点の格子 (拍) = 点のドラッグと同じアレンジのスナップ設定の分割 1 つ分。
-    /// `zoom_x` は `Adaptive` の段を決める、点が描かれている面の px/拍。
-    #[must_use]
-    pub fn automation_point_quantize_grid(&self, zoom_x: f32) -> Option<f64> {
-        crate::view::snap::arrange_snap_config(self).grid_unit(zoom_x)
+        crate::view::snap::editor_snap_config(self).grid_unit(self.pianoroll_zoom_x())
     }
 
     /// `Ctrl+U` の宛先: 編集面 ([`Self::edit_surface`] — 最後に選んだ面) がノートならノート、
     /// オートメーションの点なら点を寄せる event。それ以外の面 / 分割が決まらないときは `None`。
-    /// `point_zoom_x` = 点の `Adaptive` の段を決める、ポインタが乗っている面の px/拍 (Automation Editor の上なら
-    /// エディタの、それ以外はアレンジの — 右クリックの「格子に揃える」と同じ格子)。
+    /// `point_grid` = 点の格子 (拍)。ポインタが乗っている面のもの (Automation Editor の上ならエディタの、それ以外は
+    /// アレンジの — 右クリックの「格子に揃える」と同じ)。
     #[must_use]
     pub fn quantize_selection_event(
         &self,
         surface: Option<EditSurface>,
-        point_zoom_x: f32,
+        point_grid: Option<f64>,
     ) -> Option<crate::event::AppEvent> {
         use crate::event::AppEvent;
         match surface? {
             EditSurface::Notes => Some(AppEvent::QuantizeSelectedNotes { grid_beats: self.note_quantize_grid()? }),
             EditSurface::AutomationPoints => Some(AppEvent::QuantizeSelectedAutomationPoints {
-                grid_beats: self.automation_point_quantize_grid(point_zoom_x)?,
+                grid_beats: point_grid?,
             }),
             _ => None,
         }

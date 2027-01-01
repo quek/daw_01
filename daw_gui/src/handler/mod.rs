@@ -73,6 +73,8 @@ pub mod inspector_title;
 /// r.md #158: インスペクタが 1 フレームに 1 回だけ作る選択のスナップショットと、欄の値の取り出し。
 pub mod inspector_selection;
 pub mod ipc;
+/// ランチャーのセルに置いたホーム (次の Space がセルを鳴らし始める拍)。
+mod cell_home;
 /// r.md #87: クリップランチャーの発火 / 行の主導権 / 列 (シーン) の CRUD。
 pub mod launcher;
 /// セルの場所を押した意味。

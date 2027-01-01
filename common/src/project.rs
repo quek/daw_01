@@ -1070,8 +1070,8 @@ mod tests {
             loop_region: LoopRegion { enabled: true, start_beat: 8.0, end_beat: 24.0 },
             arrange_snap_enabled: false,
             arrange_snap_choice: 4,
-            pianoroll_snap_enabled: true,
-            pianoroll_snap_choice: 2,
+            editor_snap_enabled: true,
+            editor_snap_choice: 2,
             piano_roll_fold: true,
             snap_on_draw: true,
             piano_roll_chord_guide: false,
@@ -1124,6 +1124,16 @@ mod tests {
                 ..crate::model::ChordToolsView::default()
             },
         }
+    }
+
+    /// ピアノロールだけの設定だった頃の名前のスナップも読む。
+    #[test]
+    fn 旧名のエディタのスナップを読む() {
+        let saved = serde_json::to_string(&sample_view_state()).unwrap();
+        let old = saved.replace("\"editor_snap_", "\"pianoroll_snap_");
+        assert_ne!(saved, old);
+        let view: ViewState = serde_json::from_str(&old).unwrap();
+        assert_eq!((view.editor_snap_enabled, view.editor_snap_choice), (true, 2));
     }
 
     /// ViewState は save_project → load_project で完全に往復する。

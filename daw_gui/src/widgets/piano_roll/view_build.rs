@@ -30,8 +30,6 @@ pub(super) const KEYBOARD_W: f32 = 56.0;
 pub(super) const VEL_LANE_H: f32 = 60.0;
 /// ruler 領域の高さ (px)。
 pub(super) const RULER_H: f32 = 20.0;
-/// 上部 Snap toolbar の 1 段の高さ (px)。
-pub(super) const TOOLBAR_H: f32 = 24.0;
 /// r.md #157: ルーラー直下のコード帯の高さ (px)。曲にコードが 1 つも無ければ 0 (帯を出さない)。
 pub(super) const CHORD_LANE_H: f32 = 18.0;
 /// ルーラー (とコード帯) の下の歌詞の帯の高さ (px)。歌声トラックのクリップを開いていなければ 0 (帯を出さない)。
@@ -191,7 +189,7 @@ pub(super) fn build(
     let view_start_beat = f64::from(pr_view.scroll_beat) + app.pianoroll_origin_in(&shown);
     let view_min_start = app.pianoroll_scroll_floor_in(&shown);
 
-    let snap_cfg = snap::piano_roll_snap_config(app);
+    let snap_cfg = snap::editor_snap_config(app);
     #[allow(clippy::cast_possible_truncation)]
     let view = PianoRollView {
         start_beat: view_start_beat,

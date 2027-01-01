@@ -87,13 +87,13 @@ impl AppData {
         takes.own_row(id);
         // セルを撃ったときと同じく、この行は上部の Rec の始まりでアレンジへ返さない。
         self.recorded_row_was_set(track_id, true);
-        self.forget_queued_cell(LauncherRow::Track(track_id), RowPlayback::LauncherStopped);
+        self.forget_replaced_cell_home(LauncherRow::Track(track_id), RowPlayback::LauncherStopped);
         if self.cur.transport.is_playing {
             self.reserve_cell_takes();
         } else {
             let count_in = self.arm_count_in();
             // 予約は、再生が本当に始まるときに Play と同じ括りで届く。断られたら台帳ごと捨てる (どちらも `start_transport`)。
-            self.start_transport(PlayRequest { from: PlayFrom::Home, record: false, count_in });
+            self.start_transport(PlayRequest { count_in, ..PlayRequest::plain(PlayFrom::Home) });
         }
     }
 

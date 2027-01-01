@@ -374,9 +374,9 @@ pub struct ProjectView {
     /// `SetNoteSelection` で更新。
     pub last_note_duration_beats: f64,
     /// piano_roll の Snap on/off (Snap toggle / `G` キー)。
-    pub pianoroll_snap_enabled: bool,
+    pub editor_snap_enabled: bool,
     /// `view::snap::SNAP_LABELS` の index。`view::snap::choice_to_mode` で SnapMode に変換。
-    pub pianoroll_snap_choice: u8,
+    pub editor_snap_choice: u8,
     pub arrange_snap_enabled: bool,
     pub arrange_snap_choice: u8,
     /// Phase 7 B5 (`docs/plan_scale.html` §5.1): Snap on Draw toggle。 ON のとき
@@ -1070,8 +1070,8 @@ impl ProjectState {
                 look: super::camera::ScreenLook::default(),
                 locked_pr_tracks: std::collections::HashSet::new(),
                 last_note_duration_beats: DEFAULT_NOTE_DURATION,
-                pianoroll_snap_enabled: true,
-                pianoroll_snap_choice: crate::view::snap::CHOICE_PIANOROLL_DEFAULT,
+                editor_snap_enabled: true,
+                editor_snap_choice: crate::view::snap::CHOICE_EDITOR_DEFAULT,
                 arrange_snap_enabled: true,
                 arrange_snap_choice: crate::view::snap::CHOICE_ARRANGE_DEFAULT,
                 snap_on_draw: false,

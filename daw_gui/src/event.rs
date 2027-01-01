@@ -296,8 +296,7 @@ pub enum AppEvent {
     SelectAutomationPoints(Vec<common::model::AutomationPointKey>),
     /// `selected_automation_points` の時刻を `grid_beats` 拍の格子へ寄せる (`QuantizeSelectedNotes`
     /// と同じ規則: アレンジのクリップは曲の拍で、ランチャーのセルはセルの先頭から)。1 undo step。`grid_beats` は送り手が
-    /// [`AppData::automation_point_quantize_grid`](crate::app::AppData::automation_point_quantize_grid)
-    /// で決める (点のドラッグと同じアレンジのスナップ設定。スナップ OFF でも同じ)。
+    /// 決める (その面で点をドラッグするときと同じスナップ設定。スナップ OFF でも同じ)。
     QuantizeSelectedAutomationPoints { grid_beats: f64 },
     /// 右クリック menu「独立化」 → 共有中 (`refcount >= 2`) の
     /// automation clip の content を deep clone (新 `ContentId`)、独立化。
@@ -828,20 +827,20 @@ pub enum AppEvent {
     SetLoopRange { start: f64, end: f64 },
 
     // -------- Grid snap ---------------------------------------------------
-    SetPianoRollSnapEnabled(bool),
-    SetPianoRollSnapChoice(u8),
+    SetEditorSnapEnabled(bool),
+    SetEditorSnapChoice(u8),
     SetArrangeSnapEnabled(bool),
     SetArrangeSnapChoice(u8),
-    TogglePianoRollSnap,
+    ToggleEditorSnap,
     ToggleArrangeSnap,
     /// `1` キー (Ableton Live "Narrow Grid" 互換): snap unit を 1 段細かく。
-    NarrowPianoRollGrid,
+    NarrowEditorGrid,
     NarrowArrangeGrid,
     /// `2` キー (Widen Grid): snap unit を 1 段粗く。
-    WidenPianoRollGrid,
+    WidenEditorGrid,
     WidenArrangeGrid,
     /// `3` キー (Toggle Triplet): Straight ↔ Triplet (div は維持)。
-    TogglePianoRollTriplet,
+    ToggleEditorTriplet,
     ToggleArrangeTriplet,
     /// `X` キー / "Fit" ボタン / SelectClip 経由の auto-fit zoom。
     /// piano_roll は selected_clip のノート bbox に、arrangement は全 clip に fit。

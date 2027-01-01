@@ -268,8 +268,8 @@ fn オーディオエディタの片の_trim_は窓を動かし_移調は片の�
     };
     let whole = events(&app)[0].clone();
     app.handle_event(AppEvent::OpenAudioEditor(CLIP));
-    app.cur.view.arrange_snap_choice = GRID_2_BEATS;
-    app.cur.view.arrange_snap_enabled = true;
+    app.cur.view.editor_snap_choice = GRID_2_BEATS;
+    app.cur.view.editor_snap_enabled = true;
     app.cur.peph.audio_editor_hover_beat_in_clip = Some(1.0);
     app.cur.peph.audio_editor_zoom_x = 100.0;
     app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Clips, at: SplitAt::Grid }));
@@ -623,8 +623,8 @@ fn assert_same_audio(label: &str, got: &[AudioEvent], want: &[AudioEvent]) {
 /// オーディオエディタで唯一のクリップの event を 2 拍ごとに割る。
 fn split_events_in_audio_editor(app: &mut AppData) {
     app.handle_event(AppEvent::OpenAudioEditor(CLIP));
-    app.cur.view.arrange_snap_choice = GRID_2_BEATS;
-    app.cur.view.arrange_snap_enabled = true;
+    app.cur.view.editor_snap_choice = GRID_2_BEATS;
+    app.cur.view.editor_snap_enabled = true;
     app.cur.peph.audio_editor_hover_beat_in_clip = Some(1.0);
     app.cur.peph.audio_editor_zoom_x = 100.0;
     app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Clips, at: SplitAt::Grid }));

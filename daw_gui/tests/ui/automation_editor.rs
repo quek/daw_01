@@ -116,7 +116,7 @@ fn seed(app: &mut AppData, target: AutomationTarget, cell_points: Vec<Automation
             }];
         }));
     });
-    app.cur.view.arrange_snap_enabled = false;
+    app.cur.view.editor_snap_enabled = false;
 }
 
 fn volume() -> AutomationTarget {
@@ -365,8 +365,8 @@ fn 空のセルにダブルクリックで点を足せる() {
 fn 点の追加はスナップしaltで切れる() {
     for (m, want) in [(no_mods(), 2.0), (alt(), 2.3)] {
         let (mut app, _rx) = app_with_cell(Vec::new());
-        app.cur.view.arrange_snap_enabled = true;
-        app.cur.view.arrange_snap_choice = 1; // 1/4 = 1 拍
+        app.cur.view.editor_snap_enabled = true;
+        app.cur.view.editor_snap_choice = 1; // 1/4 = 1 拍
         run(&mut app, &double_click(at(2.3, 0.5), m));
         let pts = points_of(&app, CELL_CONTENT);
         assert_eq!(pts.len(), 1, "alt={}: {pts:?}", m.alt);
@@ -976,12 +976,25 @@ fn アレンジのクリップは曲の拍で再生位置を出し_セルは鳴�
 #[test]
 fn ルーラーの_seek_はグリッドに寄る() {
     let (mut app, _rx) = app_with_cell(Vec::new());
-    app.cur.view.arrange_snap_enabled = true;
-    app.cur.view.arrange_snap_choice = 1; // 1/4 = 1 拍
+    app.cur.view.editor_snap_enabled = true;
+    app.cur.view.editor_snap_choice = 1; // 1/4 = 1 拍
     app.open_automation_editor(ARR);
     let on_ruler = |beat: f64| (at(beat, 0.0).0, layout().ruler.y + 4.0);
     run(&mut app, &drag(on_ruler(1.3), on_ruler(4.7), no_mods()));
     assert_eq!(app.cur.transport.playhead_beat, Some(21.0));
+}
+
+/// セルのルーラーは、曲の再生位置ではなくセルのホームを置く。
+#[test]
+fn セルのルーラーはセルのホームを置く() {
+    let (mut app, _rx) = app_with_cell(Vec::new());
+    app.cur.view.editor_snap_enabled = true;
+    app.cur.view.editor_snap_choice = 1; // 1/4 = 1 拍
+    let playhead = app.cur.transport.playhead_beat;
+    let on_ruler = |beat: f64| (at(beat, 0.0).0, layout().ruler.y + 4.0);
+    run(&mut app, &drag(on_ruler(1.3), on_ruler(2.7), no_mods()));
+    assert_eq!(app.cell_home_phase(LauncherCellKey::Lane(CELL)), Some(3.0));
+    assert_eq!(app.cur.transport.playhead_beat, playhead);
 }
 
 /// 表示と値域の四隅にある点も、丸が欠けない。

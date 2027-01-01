@@ -88,8 +88,8 @@ fn ids_of(app: &AppData, key: ClipKey) -> Vec<u32> {
 }
 
 fn piano_grid(app: &mut AppData, choice: u8, snap: bool) {
-    app.cur.view.pianoroll_snap_choice = choice;
-    app.cur.view.pianoroll_snap_enabled = snap;
+    app.cur.view.editor_snap_choice = choice;
+    app.cur.view.editor_snap_enabled = snap;
 }
 
 fn last_label(app: &AppData) -> &'static str {
@@ -254,8 +254,8 @@ fn オーディオエディタの_shift_e_は_event_をグリッド線で割る(
             vec![Clip { id: 1, start_beat: 0.0, length_beats: 4.0, content_id: cid, ..Clip::default() }];
     });
     app.handle_event(AppEvent::OpenAudioEditor(A));
-    app.cur.view.arrange_snap_choice = GRID_1_2;
-    app.cur.view.arrange_snap_enabled = true;
+    app.cur.view.editor_snap_choice = GRID_1_2;
+    app.cur.view.editor_snap_enabled = true;
     app.cur.peph.audio_editor_hover_beat_in_clip = Some(1.0);
     app.cur.peph.audio_editor_zoom_x = 100.0;
 

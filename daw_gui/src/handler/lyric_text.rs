@@ -502,10 +502,10 @@ mod tests {
         app.cur.transport.export_stage = Some(crate::app_types::ExportStage::AudioRender { done: 0, total: 0 });
         app.handle_event(arrives(&app));
         assert_eq!(lyrics(&app, A), pair("雪", "…・…"), "前提: 書き出し中は入らない");
-        app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        app.handle_event(AppEvent::SetEditorSnapEnabled(true));
         assert!(app.voicevox.lyric_reading_inflight.is_empty(), "書き出し中は聞かない");
         app.cur.transport.export_stage = None;
-        app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        app.handle_event(AppEvent::SetEditorSnapEnabled(true));
         assert!(app.voicevox.lyric_reading_inflight.contains_key("雪"), "終わったら聞く");
     }
 
@@ -558,7 +558,7 @@ mod tests {
     fn 応答しなかったエンジンには_つながったと分かってから聞き直す() {
         let singer = || crate::voicevox_client::VoiceVoxSinger { name: "声".into(), styles: Vec::new() };
         let mut app = app_with(sung("雪", 2, 60), sung("", 0, 62));
-        let other = |app: &mut AppData| app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        let other = |app: &mut AppData| app.handle_event(AppEvent::SetEditorSnapEnabled(true));
         let asked = |app: &AppData| app.voicevox.lyric_reading_inflight.contains_key("雪");
         let unread = |app: &AppData, answered| {
             AppEvent::Lyrics(LyricEvent::ReadingsLoaded { project: app.pk(), readings: Vec::new(), queried: vec!["雪".into()], answered })
@@ -604,10 +604,10 @@ mod tests {
         app.voicevox.lyric_reading_inflight.insert("雪".into(), std::time::Instant::now());
         app.request_lyric_readings();
         let first = app.voicevox.lyric_reading_inflight["雪"];
-        app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        app.handle_event(AppEvent::SetEditorSnapEnabled(true));
         assert_eq!(app.voicevox.lyric_reading_inflight["雪"], first, "前提: 待っている");
         app.voicevox.lyric_reading_inflight.clear();
-        app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        app.handle_event(AppEvent::SetEditorSnapEnabled(true));
         assert!(app.voicevox.lyric_reading_inflight.contains_key("雪"));
     }
 

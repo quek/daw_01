@@ -138,7 +138,7 @@ impl AppData {
 
     /// ピアノロールの切り口を解決する。 解決できなければ理由をステータスバーに出して `None`。
     fn note_cut(&mut self, at: SplitAt) -> Option<NoteCut> {
-        let cfg = crate::view::snap::piano_roll_snap_config(self);
+        let cfg = crate::view::snap::editor_snap_config(self);
         let zoom = self.pianoroll_zoom_x();
         let cut = match at {
             SplitAt::Cursor { snap } => self
@@ -266,14 +266,14 @@ impl AppData {
 
     /// オーディオエディタで、ポインタが乗っている event を割る。
     ///
-    /// - 切り口: `Cursor` = ポインタの拍 (吸着なし) / `Grid` = アレンジのスナップ設定の
+    /// - 切り口: `Cursor` = ポインタの拍 (吸着なし) / `Grid` = エディタのスナップ設定の
     ///   グリッド線 (単位はオーディオエディタの表示倍率で決まる)。
     /// - `Cursor` は後ろの片を、`Grid` は全片を選択する。
     fn split_audio_editor_events(&mut self, at: SplitAt) {
         let Some((target, hover)) = self.audio_editor_hover() else {
             return;
         };
-        let unit = crate::view::snap::arrange_snap_config(self)
+        let unit = crate::view::snap::editor_snap_config(self)
             .grid_unit(self.cur.peph.audio_editor_zoom_x.max(1.0));
         let Some((content_id, origin)) = self
             .cur

@@ -9,18 +9,11 @@
 
 use super::*;
 
-use daw_ui_core::{ButtonTextAlign, SCROLLBAR_W, ToggleButtonStyle};
+use daw_ui_core::{ButtonTextAlign, SCROLLBAR_W};
 
 use crate::app::{AppData, AppEvent, ClipKey};
-use crate::theme::Palette;
 use crate::view::snap;
 use crate::view::track_color;
-
-/// Snap toolbar / legend の小さめトグル (標準の角丸 6px・14px 文字より 1 段小さい)。
-/// 色は毎フレームのパレットから引く (r.md #48: `const` はテーマ切替に追従できない)。
-pub(crate) fn snap_toggle_style(p: &Palette) -> ToggleButtonStyle {
-    ToggleButtonStyle { radius: 3.0, font_size: 12.0, ..ToggleButtonStyle::from_palette(p) }
-}
 
 /// retained state (`PianoRollState`) の id。`docs/plan_project_tabs.md` §5.6: タブごとに
 /// 独立 (root がタブを閉じたときに `Ui::remove_widget_state` で捨てる)。
@@ -261,7 +254,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         }
 
         // ----- ruler press 振り分け (M14 Phase 69 / daw_01 #041) -----
-        // 素 = 再生位置、 Shift = ループ範囲 (セルの帯は素で掴む)。規則は `RulerDrag`。
+        // 素 = 再生位置、 Shift = ループ範囲 (セルは素のクリックがホーム、帯は素で掴む)。規則は `RulerDrag`。
         // ruler_h <= 0 のときは一切処理しない (= 既存挙動完全互換)。
         // grid / vel_area とは y 軸で完全分離されているので note_drag / lane_drag と
         // 競合せず、 振り分け順序の制約はない (= 独立 block)。
@@ -516,6 +509,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // ルーラーのドラッグ。離したフレームは、引いていた範囲をそのまま確定する。
         let ruler_drag = ui.widget_state::<PianoRollState>(wid).ruler_drag;
         let loop_drag_preview_range = ruler_drag.loop_range(&ruler_axis);
+        let mark_preview = ruler_cell::mark(&view, &ruler_axis, ruler_drag);
         if pointer.primary_just_released {
             ui.widget_state::<PianoRollState>(wid).ruler_drag = RulerDrag::default();
         }
@@ -957,7 +951,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 if let Some(range) = loop_drag_preview_range.or(view.loop_range) {
                     draw_loop_band(hctx, &ruler_axis, range, loop_band_color, loop_handle_color, loop_handle_w);
                 }
-                if let Some(home) = view.home_beat {
+                if let Some(home) = mark_preview.or(view.home_beat) {
                     draw_home_marker(hctx, &ruler_axis, home, style_copy.playhead_color);
                 }
             }
@@ -1109,6 +1103,12 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
         }
 
+        if pointer.primary_just_released
+            && let Some(beat) = mark_preview
+        {
+            ruler_cell::place_home(ui, &view, beat);
+        }
+
         // ----- 時間範囲のドラッグ release → 範囲を張り直す -----
         // 旧・矩形選択 (cyan の矩形 + REPLACE/UNION/XOR) を置き換えた 1 本
         // (`docs/plan_range_selection.md` §3.1)。 x は **グリッドにスナップ**し、
@@ -1148,7 +1148,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }
             let beat_to_px = f64::from(grid.w) / view.len_beats.max(1e-6);
             let beat_raw = view.start_beat + f64::from(px - grid.x) / beat_to_px;
-            let cfg = snap::piano_roll_snap_config(app);
+            let cfg = snap::editor_snap_config(app);
             let alt = ui.pointer().modifiers.alt;
             Some(cfg.snap_beat(beat_raw, alt, app.pianoroll_zoom_x()))
         });
@@ -1332,7 +1332,7 @@ fn draw_legend(
     target: ClipKey,
 ) {
     let p = &*app.theme.core;
-    let toggle_style = snap_toggle_style(p);
+    let toggle_style = snap::toolbar_toggle_style(p);
     ui.panel("pr_legend_bg", rect, p.header, 0.0);
     let pad = 6.0;
     let row_h = 28.0;

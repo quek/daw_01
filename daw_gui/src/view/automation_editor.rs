@@ -21,6 +21,7 @@ use daw_ui_platform::Modifiers;
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
 use crate::app::{AppData, AppEvent, MoveAutomationPointEntry};
+use crate::event_launcher::LauncherCellKey;
 use crate::state::param_texts::TextSite;
 use crate::view::{automation_point_menu, automation_value_input};
 use crate::view::clip_ruler::{self, RulerView, HEADER_H, PAD, RULER_H};
@@ -183,7 +184,7 @@ fn build_frame<'a>(app: &'a AppData, key: AutomationClipKey, area: Rect) -> Opti
         },
         points: curve::clip_points(song, clip),
         selected: &app.cur.selection.selected_automation_points,
-        snap: snap::arrange_snap_config(app),
+        snap: snap::editor_snap_config(app),
         style,
         ink,
     })
@@ -611,7 +612,7 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, area: Re
         .map_or_else(String::new, |c| song.content_name(c.content_id).to_string());
     let label = app.automation_target_label(fr.key.track, fr.target);
     let subject = if name.is_empty() { label } else { format!("{label} / {name}") };
-    if clip_ruler::draw_header(ui, "automation_editor", area, &subject, fr.clip_len) {
+    if clip_ruler::draw_header(app, ui, "automation_editor", area, &subject, fr.clip_len) {
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.close_automation_editor()));
     }
 }
@@ -621,8 +622,8 @@ fn point_menu(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     let clicked = ui.take_secondary_click_in_rect(fr.layout.body);
     let clicked = clicked.and_then(|pos| Some((pos, fr.point_at(pos)?)));
     #[allow(clippy::cast_possible_truncation)]
-    let zoom_x = fr.plot.px_per_beat as f32;
-    automation_point_menu::draw(app, ui, POINT_MENU_ID, clicked, zoom_x);
+    let grid = fr.snap.grid_unit(fr.plot.px_per_beat as f32);
+    automation_point_menu::draw(app, ui, POINT_MENU_ID, clicked, grid);
 }
 
 /// この面が出す数値入力の点の画面位置。ビューの外へ出たら `None` (入力を取り消す)。
@@ -689,7 +690,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         fr.layout.ruler,
         fr.ruler_view(),
         fr.snap,
-        !fr.is_cell,
+        if fr.is_cell {
+            let window = (fr.clip_start, fr.clip_start + fr.clip_len);
+            clip_ruler::RulerTarget::Cell { cell: LauncherCellKey::Lane(fr.key), window }
+        } else {
+            clip_ruler::RulerTarget::Song
+        },
     );
     let editing = app
         .cur.peph

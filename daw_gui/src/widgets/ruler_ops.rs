@@ -4,7 +4,7 @@
 //! グリッドへの吸着・掴み方・取りやめの規則はここだけにあり、widget は位置を渡して結果の拍を流すだけ。
 
 use common::model::ClipKey;
-use common::snap::SnapConfig;
+use common::snap::{CLICK_SLOP_PX, SnapConfig, quantize_content_beat_in_window};
 use daw_ui_core::Modifiers;
 use daw_ui_core::widgets::heavy::HeavyCtx;
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
@@ -38,6 +38,15 @@ struct LoopDragSession {
     last_mouse_x: f32,
     /// 離す前の `Alt` (離したフレームでは、先に離れていることがある)。
     last_alt: bool,
+    /// クリックの遊びを越えて動かしたか (セルの帯は、動かさずに離せばホームを置くクリック)。
+    moved: bool,
+}
+
+impl LoopDragSession {
+    /// セルの帯を素で押して、まだ動かしていない = ホームを置くクリックかもしれない。
+    fn is_click(&self) -> bool {
+        matches!(self.owner, LoopOwner::Cell(_)) && self.kind != LoopDragKind::NewRange && !self.moved
+    }
 }
 
 /// 帯の端を掴める半幅 (px)。
@@ -102,8 +111,8 @@ impl RulerAxis {
 pub enum LoopOwner {
     /// 曲のループ範囲。素のドラッグは再生位置、`Shift`+ドラッグで帯を掴む / 範囲を引き直す。
     Song,
-    /// 開いているランチャーのセルのループ。素のドラッグで帯を掴み、`Shift`+ドラッグで引き直す。セルの拍 (content の拍
-    /// そのもの) は曲の拍ではないので、再生位置は動かさない。
+    /// 開いているランチャーのセルのループ。素のドラッグで帯を掴み、`Shift`+ドラッグで引き直す。素のクリックと帯の外の
+    /// ドラッグは、そのセルのホームを置く ([`RulerDrag::mark`])。
     Cell(ClipKey),
 }
 
@@ -135,6 +144,8 @@ enum RulerSession {
         before: Option<f64>,
     },
     Loop(LoopDragSession),
+    /// セルのホーム。再生位置と違い、置くのは離したとき (鳴っているセルを、引いている間に何度も撃ち直さない)。
+    Mark { anchor_x: f32, last_x: f32, last_alt: bool },
 }
 
 /// ルーラーのドラッグ 1 つ (widget がフレームを跨いで持つ)。再生位置は動かしながら置き、ループ範囲は離したときに確定する。
@@ -176,7 +187,13 @@ impl RulerDrag {
             }
             (LoopOwner::Song, true) => hit().unwrap_or(LoopDragKind::NewRange),
             (LoopOwner::Cell(_), true) => LoopDragKind::NewRange,
-            (LoopOwner::Cell(_), false) => hit()?,
+            (LoopOwner::Cell(_), false) => match hit() {
+                Some(kind) => kind,
+                None => {
+                    self.press_mark(px, held);
+                    return None;
+                }
+            },
         };
         // 引き直しの始点は押した所で吸着させる。帯を掴んだときは、押した所からの動きを測るので生の拍。
         let anchor_press_beat =
@@ -189,8 +206,34 @@ impl RulerDrag {
             anchor_mouse_x: px,
             last_mouse_x: px,
             last_alt: held.alt,
+            moved: false,
         }));
         None
+    }
+
+    /// セルのルーラーの `px` を、ホームを置くために押した。
+    pub fn press_mark(&mut self, px: f32, held: Modifiers) {
+        self.0 = Some(RulerSession::Mark { anchor_x: px, last_x: px, last_alt: held.alt });
+    }
+
+    /// 引いているセルのホーム (窓 `window` の中の拍)。引いている間の予告にも、離したフレームの確定にも使う。
+    #[must_use]
+    pub fn mark(&self, axis: &RulerAxis, window: (f64, f64)) -> Option<f64> {
+        let (px, alt) = match self.0.as_ref()? {
+            RulerSession::Mark { last_x, last_alt, .. } => (*last_x, *last_alt),
+            RulerSession::Loop(ld) if ld.is_click() => (ld.anchor_mouse_x, ld.last_alt),
+            _ => return None,
+        };
+        // 窓の終わりは鳴らない (ループなら頭と同じ所) ので、その手前まで。余りは、中身の拍へ足し戻しても丸めで消えない幅。
+        let beat = axis.beat_at(px).clamp(window.0, (window.1 - 1e-6).max(window.0));
+        Some(match axis.snap.beat_unit(axis.zoom()).filter(|_| !alt) {
+            Some(unit) => {
+                let line = quantize_content_beat_in_window(beat, 0.0, unit, window).max(window.0);
+                // ループの頭は、グリッドの線の上に無くても寄れる。
+                if beat - window.0 < (line - beat).abs() { window.0 } else { line }
+            }
+            None => beat,
+        })
     }
 
     /// 引いている間と離したフレームに、ポインタの位置を渡す。戻り値は再生位置を置き直す拍 (変わったときだけ)。
@@ -208,8 +251,20 @@ impl RulerDrag {
                 if accept_release_pos(released, RewindAxes::X { cur: px, anchor: ld.anchor_mouse_x }) {
                     ld.last_mouse_x = px;
                 }
+                // px ではなく拍で測る: 端で画面が送られると、ポインタが止まっていても帯は動く。
+                let moved_px = (axis.beat_at(ld.last_mouse_x) - ld.anchor_press_beat).abs() * axis.px_per_beat();
+                ld.moved |= moved_px >= f64::from(CLICK_SLOP_PX);
                 if !released {
                     ld.last_alt = alt;
+                }
+                None
+            }
+            RulerSession::Mark { anchor_x, last_x, last_alt } => {
+                if accept_release_pos(released, RewindAxes::X { cur: px, anchor: *anchor_x }) {
+                    *last_x = px;
+                }
+                if !released {
+                    *last_alt = alt;
                 }
                 None
             }
@@ -220,6 +275,9 @@ impl RulerDrag {
     #[must_use]
     pub fn loop_range(&self, axis: &RulerAxis) -> Option<(f64, f64)> {
         let Some(RulerSession::Loop(ld)) = &self.0 else { return None };
+        if ld.is_click() {
+            return None;
+        }
         Some(compute_loop_drag_endpoints(ld, axis.beat_at(ld.last_mouse_x), &axis.snap, axis.zoom()))
     }
 
@@ -228,7 +286,7 @@ impl RulerDrag {
     pub fn cancel(&mut self, escaped: bool) -> Option<f64> {
         match self.0.take()? {
             RulerSession::Seek { before, .. } => before.filter(|_| escaped),
-            RulerSession::Loop(_) => None,
+            RulerSession::Loop(_) | RulerSession::Mark { .. } => None,
         }
     }
 }
@@ -418,7 +476,7 @@ mod tests {
             anchor_press_beat: 4.0,
             anchor_mouse_x: 0.0,
             last_mouse_x: 0.0,
-            last_alt: false,
+            last_alt: false, moved: true,
         };
         let snap = snap_quarter_beat();
         let (s, e) = compute_loop_drag_endpoints(&ld, 1.7, &snap, 50.0);
@@ -436,7 +494,7 @@ mod tests {
             anchor_press_beat: 12.0,
             anchor_mouse_x: 0.0,
             last_mouse_x: 0.0,
-            last_alt: false,
+            last_alt: false, moved: true,
         };
         let snap = snap_quarter_beat();
         let (s, e) = compute_loop_drag_endpoints(&ld, 13.4, &snap, 50.0);
@@ -455,7 +513,7 @@ mod tests {
             anchor_press_beat: 6.0,
             anchor_mouse_x: 0.0,
             last_mouse_x: 0.0,
-            last_alt: false,
+            last_alt: false, moved: true,
         };
         let snap = snap_quarter_beat();
         let (s, e) = compute_loop_drag_endpoints(&ld, 7.7, &snap, 50.0);
@@ -480,7 +538,7 @@ mod tests {
                 anchor_press_beat: 4.0,
                 anchor_mouse_x: 0.0,
                 last_mouse_x: 0.0,
-                last_alt: false,
+                last_alt: false, moved: true,
             };
             assert_eq!(compute_loop_drag_endpoints(&ld, 1.0, &snap_quarter_beat(), 50.0), want, "{owner:?}");
         }
@@ -497,7 +555,7 @@ mod tests {
             anchor_press_beat: 2.0,
             anchor_mouse_x: 0.0,
             last_mouse_x: 0.0,
-            last_alt: false,
+            last_alt: false, moved: true,
         };
         let snap = snap_quarter_beat();
         let (s, e) = compute_loop_drag_endpoints(&ld, 9.4, &snap, 50.0);
@@ -515,7 +573,7 @@ mod tests {
             anchor_press_beat: 8.0,
             anchor_mouse_x: 0.0,
             last_mouse_x: 0.0,
-            last_alt: false,
+            last_alt: false, moved: true,
         };
         let snap = snap_quarter_beat();
         // cur_beat raw = 3.3 → snap → 3.0、 anchor_press = 8.0 → (min=3.0, max=8.0)
@@ -534,7 +592,7 @@ mod tests {
             anchor_press_beat: 4.0,
             anchor_mouse_x: 0.0,
             last_mouse_x: 0.0,
-            last_alt: true,
+            last_alt: true, moved: true,
         };
         let snap = snap_quarter_beat();
         let (s, _e) = compute_loop_drag_endpoints(&ld, 1.7, &snap, 50.0);
@@ -553,7 +611,7 @@ mod tests {
                 anchor_press_beat: press,
                 anchor_mouse_x: 0.0,
                 last_mouse_x: 0.0,
-                last_alt: false,
+                last_alt: false, moved: true,
             };
             // 50 px/拍なので 0.04 拍 = 2 px の手ぶれ。
             assert_eq!(compute_loop_drag_endpoints(&ld, press + 0.04, &snap, 50.0), (4.1, 12.4), "{kind:?}");
@@ -570,7 +628,7 @@ mod tests {
             anchor_press_beat: 4.0,
             anchor_mouse_x: 0.0,
             last_mouse_x: 0.0,
-            last_alt: false,
+            last_alt: false, moved: true,
         };
         let (s, e) = compute_loop_drag_endpoints(&ld, 2.345, &SnapConfig::OFF, 50.0);
         assert!((s - 2.345).abs() < 1e-6, "snap OFF で raw 通過: got {s}");

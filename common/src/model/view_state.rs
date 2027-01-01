@@ -68,10 +68,11 @@ pub struct ViewState {
     pub arrange_snap_enabled: bool,
     #[serde(default)]
     pub arrange_snap_choice: u8,
-    #[serde(default)]
-    pub pianoroll_snap_enabled: bool,
-    #[serde(default)]
-    pub pianoroll_snap_choice: u8,
+    /// エディタの段 (ピアノロール / Audio Editor / Automation Editor) のグリッド。旧名は、ピアノロールだけの設定だった頃のもの。
+    #[serde(default, alias = "pianoroll_snap_enabled")]
+    pub editor_snap_enabled: bool,
+    #[serde(default, alias = "pianoroll_snap_choice")]
+    pub editor_snap_choice: u8,
     #[serde(default)]
     pub piano_roll_fold: bool,
     #[serde(default)]

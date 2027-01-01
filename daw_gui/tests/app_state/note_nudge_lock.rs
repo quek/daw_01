@@ -79,8 +79,8 @@ fn notes_of(app: &AppData, track: usize) -> Vec<Note> {
 
 /// 既定グリッド (1/16 = 0.25 拍) を使うため snap を明示的に有効化する。
 fn enable_grid(app: &mut AppData) {
-    app.cur.view.pianoroll_snap_enabled = true;
-    app.cur.view.pianoroll_snap_choice = daw_gui::view::snap::CHOICE_PIANOROLL_DEFAULT; // 1/16
+    app.cur.view.editor_snap_enabled = true;
+    app.cur.view.editor_snap_choice = daw_gui::view::snap::CHOICE_EDITOR_DEFAULT; // 1/16
 }
 
 // ============================================================
@@ -375,7 +375,7 @@ fn fine_step_is_one_sixteenth_of_the_grid() {
     );
 
     // スナップを切ると無修飾 ←/→ も同じ微移動になる (「グリッド」 が定義できないため)。
-    app.cur.view.pianoroll_snap_enabled = false;
+    app.cur.view.editor_snap_enabled = false;
     app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Grid, steps: 1 });
     assert!(
         (notes_of(&app, 0)[0].start_beat - 4.031_25).abs() < 1e-9,

@@ -21,8 +21,8 @@
 
 ### main が決めた細部 (ユーザーに報告済み)
 - **グリッドの単位** = スナップ単位 (`SnapConfig::beat_unit`)。スナップ OFF のときは選んでいる分割値を `enabled: true` にして求める
-  (ナッジの前例 `handler/note_nudge.rs:27-33`)。Adaptive は現在のズームの単位。ピアノロールは `piano_roll_snap_config`、
-  アレンジ / オーディオエディタは `arrange_snap_config` (それぞれの画面の設定)。
+  (ナッジの前例 `handler/note_nudge.rs:27-33`)。Adaptive は現在のズームの単位。ピアノロール / オーディオエディタは
+  `editor_snap_config` (エディタの段で 1 つ)、アレンジは `arrange_snap_config`。
 - **分割後の選択**: 分割片はすべて選択されたまま (E と同じ)。
 - **リンクしたクリップ**: 各画面の E と同じ扱い (ノート編集はその場、クリップ分割は `Song::split_clips` — fork するのは MIDI だけ。 下の「残件の続き」)。
 - velocity / muted は全片が継ぐ。重なり解消は不要 (分割は新しい同音程の重なりを作らない、`plan_fixme_83_note_overlap.md:68-70`)。

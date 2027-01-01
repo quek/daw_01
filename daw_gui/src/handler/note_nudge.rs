@@ -64,7 +64,7 @@ impl AppData {
     /// 戻り値は必ず正の有限値。
     #[must_use]
     pub fn nudge_beat_unit(&self, step: NudgeStep) -> f64 {
-        let cfg = crate::view::snap::piano_roll_snap_config(self);
+        let cfg = crate::view::snap::editor_snap_config(self);
         let zoom = self.pianoroll_zoom_x();
         // スナップ OFF でも「選ばれている分割」 は決まっている (`SnapConfig::grid_unit`)。
         let selected_unit = cfg

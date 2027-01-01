@@ -754,7 +754,7 @@ fn 読み込み待ちの録音をやめたら_後から録音は始まらない(
     app.handle_event(AppEvent::ToggleMidiRecording);
     // 読み込み待ちの形にする。
     app.cur.transport.pending_play =
-        Some(daw_gui::state::PlayRequest { from: daw_gui::state::PlayFrom::Home, record: true, count_in: 48_000 });
+        Some(daw_gui::state::PlayRequest { from: daw_gui::state::PlayFrom::Home, record: true, count_in: 48_000, cell_home: false });
     drain(&mut audio_rx);
     app.handle_event(AppEvent::ToggleMidiRecording);
     let sent = drain(&mut audio_rx);

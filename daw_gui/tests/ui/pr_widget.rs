@@ -53,7 +53,7 @@ fn build_app() -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<P
         48_000,
     );
     // 決定的な pixel→beat 変換のため snap を無効化 (zoom 等は per-clip default = 64/14/84/0)。
-    app.cur.view.pianoroll_snap_enabled = false;
+    app.cur.view.editor_snap_enabled = false;
     (app, audio_rx, plugin_rx)
 }
 
@@ -199,7 +199,7 @@ fn clip_notes(app: &AppData, track_id: u32, clip_id: u32) -> Vec<Note> {
 fn insert_shortcut_adds_note_at_cursor() {
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![]);
-    app.cur.view.pianoroll_snap_enabled = true; // 既定の 1/16 (0.25 拍)
+    app.cur.view.editor_snap_enabled = true; // 既定の 1/16 (0.25 拍)
     let mut host = UiHost::<AppData>::no_redraw();
     host.shortcut_map_mut().bind("add_note", "Insert");
     let mut input = pointer_input(PointerFrame {
@@ -219,7 +219,7 @@ fn insert_shortcut_adds_note_at_cursor() {
 fn double_click_empty_creates_note() {
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![]);
-    app.cur.view.pianoroll_snap_enabled = true; // 既定の 1/16 (0.25 拍)
+    app.cur.view.editor_snap_enabled = true; // 既定の 1/16 (0.25 拍)
     let mut host = UiHost::<AppData>::no_redraw();
     let x = beat_x(3.2); // マスの右寄り。始まりはそのマスの左の線 (3.0)
     let y = pitch_y(64);
@@ -888,7 +888,7 @@ fn stretch_ignores_notes_of_a_locked_track() {
 #[test]
 fn shift_click_on_an_off_grid_edge_does_not_stretch() {
     let (mut app, _a, _p) = build_app();
-    app.cur.view.pianoroll_snap_enabled = true;
+    app.cur.view.editor_snap_enabled = true;
     let notes = vec![(2.0, 0.6), (4.0, 1.0)];
     setup_clip(&mut app, 1, 10, notes.iter().map(|&(s, l)| mk_note(60, s, l, 100)).collect());
     app.handle_event(AppEvent::SetNoteSelection([1, 2].map(note_key).to_vec()));
@@ -900,7 +900,7 @@ fn shift_click_on_an_off_grid_edge_does_not_stretch() {
 #[test]
 fn left_edge_of_a_short_note_at_the_head_can_be_grabbed() {
     let (mut app, _a, _p) = build_app();
-    app.cur.view.pianoroll_snap_enabled = true;
+    app.cur.view.editor_snap_enabled = true;
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 0.0, 0.2, 100)]);
     drag_edge(&mut app, 0.0, 0.1, 60, no_mods());
     assert_eq!(clip_notes(&app, 1, 10).len(), 1);
@@ -912,8 +912,8 @@ fn an_off_grid_note_edge_moves_only_when_dragged() {
     // (引いた先 - 掴んだ端, 離した後の長さ)。ノートは [2.1, 2.2)、格子は 0.25 拍。
     for (edge, dx, want) in [(2.2, 0.0, (2.1, 0.1)), (2.1, 0.0, (2.1, 0.1)), (2.2, 0.25, (2.1, 0.4))] {
         let (mut app, _a, _p) = build_app();
-        app.cur.view.pianoroll_snap_enabled = true;
-        app.cur.view.pianoroll_snap_choice = 3; // 1/16
+        app.cur.view.editor_snap_enabled = true;
+        app.cur.view.editor_snap_choice = 3; // 1/16
         setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.1, 0.1, 100)]);
         drag_edge(&mut app, edge, edge + dx, 60, no_mods());
         assert_spans(&app, 1, 10, &[want]);
@@ -1095,8 +1095,8 @@ fn 範囲ドラッグは修飾キーに関係なく引き直す() {
 fn 範囲の左端はマスの左の線に寄る() {
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
-    app.cur.view.pianoroll_snap_enabled = true;
-    app.cur.view.pianoroll_snap_choice = 3; // 1/16
+    app.cur.view.editor_snap_enabled = true;
+    app.cur.view.editor_snap_choice = 3; // 1/16
     let mut host = UiHost::<AppData>::no_redraw();
     for (from, to) in [(1.7, 3.3), (3.3, 1.7)] {
         drive_pointer(&mut host, &mut app, press(beat_x(from), 100.0, no_mods()));
@@ -1453,7 +1453,7 @@ fn セルのルーラーの帯でループを編集する() {
     near(window(&app), (-1.0, 5.0));
     drag_ruler(&mut app, 2.0, 3.0, no_mods());
     near(window(&app), (0.0, 6.0));
-    // 帯の外の素のドラッグは何もしない (曲の再生位置も動かさない)。
+    // 帯の外の素のドラッグは、ループも曲の再生位置も動かさない。
     let playhead = app.cur.transport.playhead_beat;
     drag_ruler(&mut app, 8.0, 9.0, no_mods());
     near(window(&app), (0.0, 6.0));
@@ -1463,6 +1463,33 @@ fn セルのルーラーの帯でループを編集する() {
     near(window(&app), (2.0, 5.0));
     let after = app.cur.transport.loop_region;
     assert_eq!((after.start_beat, after.end_beat), (song_loop.start_beat, song_loop.end_beat), "曲のループは触らない");
+}
+
+/// 帯の上でも外でも、素のクリックはセルのホームを置く。帯の端でも、動かさなければループは変わらない。
+#[test]
+fn セルのルーラーのクリックでホームを置く() {
+    let (mut app, _a, _p) = build_app();
+    let key = open_cell(&mut app, vec![mk_note(60, 1.0, 1.0, 100)]);
+    drag_ruler(&mut app, 4.0, 8.0, no_mods());
+    drag_ruler(&mut app, 0.0, 2.0, no_mods());
+    app.cur.view.editor_snap_enabled = true;
+    app.cur.view.editor_snap_choice = 1; // 1/4 = 1 拍
+    let cell = daw_gui::event_launcher::LauncherCellKey::Track(key);
+    let window = app.cur.song_doc.song().clip_by_key(key).expect("cell").content_window();
+    let playhead = app.cur.transport.playhead_beat;
+    // 窓は 2〜8 拍。(押す拍, ▽ の拍)。終わりより後ろは最後の線、前は頭。
+    for (at, home) in [(5.1, 5.0), (2.0, 2.0), (8.0, 7.0), (10.0, 7.0), (1.0, 2.0)] {
+        drag_ruler(&mut app, at, at, no_mods());
+        assert!(app.editor_home_beat(key).is_some_and(|b| (b - home).abs() < 1e-3), "{at} 拍: {:?}", app.editor_home_beat(key));
+        assert_eq!(app.cell_home_phase(cell).map(f64::round), Some(home - 2.0));
+    }
+    assert_eq!(app.cur.song_doc.song().clip_by_key(key).expect("cell").content_window(), window);
+    assert_eq!(app.cur.transport.playhead_beat, playhead, "曲の再生位置を動かした");
+
+    // ループの頭を動かしても、▽ は同じ拍に残る。
+    drag_ruler(&mut app, 5.0, 5.0, no_mods());
+    drag_ruler(&mut app, 2.0, 3.0, no_mods());
+    assert!(app.editor_home_beat(key).is_some_and(|b| (b - 5.0).abs() < 1e-3), "{:?}", app.editor_home_beat(key));
 }
 
 // ============================================================
@@ -2241,7 +2268,7 @@ fn ずれたノートは書いた位置と鳴る所の両方が見える() {
 fn 左端の外まで引いた範囲は曲の頭から() {
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 0.0, 1.0, 100)]);
-    app.cur.view.pianoroll_snap_enabled = true;
+    app.cur.view.editor_snap_enabled = true;
     let mut host = UiHost::<AppData>::no_redraw();
     let (m, from, to) = (no_mods(), (beat_x(4.0), pitch_y(62)), (GRID_X - 3.0, pitch_y(58)));
     for p in [hold(from.0, from.1, m), press(from.0, from.1, m), hold(beat_x(2.0), to.1, m), hold(to.0, to.1, m), release(to.0, to.1, m)] {

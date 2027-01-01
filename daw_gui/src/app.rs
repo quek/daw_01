@@ -544,7 +544,7 @@ impl AppData {
                 self.reset_held_over();
             }
             AppEvent::Play => {
-                self.play();
+                self.play_from_marks();
             }
             AppEvent::Stop => {
                 self.stop();
@@ -553,7 +553,7 @@ impl AppData {
                 if self.cur.transport.is_playing {
                     self.stop();
                 } else {
-                    self.play();
+                    self.play_from_marks();
                 }
             }
             AppEvent::Panic => {
@@ -1675,11 +1675,11 @@ impl AppData {
                 self.set_clip_talk_param(&clips, param, value);
             }
             AppEvent::SetClipTextReads { clip, reads } => self.set_clip_text_reads(clip, reads),
-            AppEvent::SetPianoRollSnapEnabled(b) => {
-                self.cur.view.pianoroll_snap_enabled = b;
+            AppEvent::SetEditorSnapEnabled(b) => {
+                self.cur.view.editor_snap_enabled = b;
             }
-            AppEvent::SetPianoRollSnapChoice(c) => {
-                self.cur.view.pianoroll_snap_choice = clamp_snap_choice(c);
+            AppEvent::SetEditorSnapChoice(c) => {
+                self.cur.view.editor_snap_choice = clamp_snap_choice(c);
             }
             AppEvent::SetArrangeSnapEnabled(b) => {
                 self.cur.view.arrange_snap_enabled = b;
@@ -1687,31 +1687,31 @@ impl AppData {
             AppEvent::SetArrangeSnapChoice(c) => {
                 self.cur.view.arrange_snap_choice = clamp_snap_choice(c);
             }
-            AppEvent::TogglePianoRollSnap => {
-                self.cur.view.pianoroll_snap_enabled = !self.cur.view.pianoroll_snap_enabled;
+            AppEvent::ToggleEditorSnap => {
+                self.cur.view.editor_snap_enabled = !self.cur.view.editor_snap_enabled;
             }
             AppEvent::ToggleArrangeSnap => {
                 self.cur.view.arrange_snap_enabled = !self.cur.view.arrange_snap_enabled;
             }
-            AppEvent::NarrowPianoRollGrid => {
-                self.cur.view.pianoroll_snap_choice =
-                    crate::view::snap::narrow_choice(self.cur.view.pianoroll_snap_choice);
+            AppEvent::NarrowEditorGrid => {
+                self.cur.view.editor_snap_choice =
+                    crate::view::snap::narrow_choice(self.cur.view.editor_snap_choice);
             }
             AppEvent::NarrowArrangeGrid => {
                 self.cur.view.arrange_snap_choice =
                     crate::view::snap::narrow_choice(self.cur.view.arrange_snap_choice);
             }
-            AppEvent::WidenPianoRollGrid => {
-                self.cur.view.pianoroll_snap_choice =
-                    crate::view::snap::widen_choice(self.cur.view.pianoroll_snap_choice);
+            AppEvent::WidenEditorGrid => {
+                self.cur.view.editor_snap_choice =
+                    crate::view::snap::widen_choice(self.cur.view.editor_snap_choice);
             }
             AppEvent::WidenArrangeGrid => {
                 self.cur.view.arrange_snap_choice =
                     crate::view::snap::widen_choice(self.cur.view.arrange_snap_choice);
             }
-            AppEvent::TogglePianoRollTriplet => {
-                self.cur.view.pianoroll_snap_choice =
-                    crate::view::snap::toggle_triplet_choice(self.cur.view.pianoroll_snap_choice);
+            AppEvent::ToggleEditorTriplet => {
+                self.cur.view.editor_snap_choice =
+                    crate::view::snap::toggle_triplet_choice(self.cur.view.editor_snap_choice);
             }
             AppEvent::ToggleArrangeTriplet => {
                 self.cur.view.arrange_snap_choice =

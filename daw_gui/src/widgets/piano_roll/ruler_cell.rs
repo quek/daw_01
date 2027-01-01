@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::AppData;
+use crate::event_launcher::LauncherCellKey;
 use daw_ui_core::widgets::heavy::HeavyCtx;
 
 /// セルの帯の上 / ドラッグ中のカーソル。曲のループの帯は従来どおり (Shift が要るので素の hover では示さない)。
@@ -18,8 +19,19 @@ pub(super) fn cursor(
         let (x, _) = pos.filter(|&(x, y)| axis.rect.contains(x, y))?;
         axis.band_at(view.loop_range?, x)
     };
-    let kind = drag.loop_kind().or_else(hovered)?;
+    let kind = if drag.is_live() { drag.loop_kind() } else { hovered() }?;
     Some(if kind == LoopDragKind::Middle { CursorIcon::Move } else { CursorIcon::EwResize })
+}
+
+/// 引いている途中のセルのホーム。
+pub(super) fn mark(view: &PianoRollView, axis: &RulerAxis, drag: RulerDrag) -> Option<f64> {
+    drag.mark(axis, view.loop_range?)
+}
+
+/// セルのホームを `beat` (この view の拍) に置く。
+pub(super) fn place_home(ui: &mut Ui<'_, AppData>, view: &PianoRollView, beat: f64) {
+    let (LoopOwner::Cell(cell), Some((head, _))) = (view.loop_owner, view.loop_range) else { return };
+    ui.push_edit(Edit::mutate(move |app: &mut AppData| app.place_cell_home(LauncherCellKey::Track(cell), beat - head)));
 }
 
 /// ループの外 (鳴らない区間) を沈める。ノートは見えるが、編集できるのは直接クリックして選んだ 1 つだけ。

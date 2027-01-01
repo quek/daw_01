@@ -167,8 +167,8 @@ impl AppData {
             collapsed_groups: self.persisted_collapsed_groups(base),
             arrange_snap_enabled: self.cur.view.arrange_snap_enabled,
             arrange_snap_choice: self.cur.view.arrange_snap_choice,
-            pianoroll_snap_enabled: self.cur.view.pianoroll_snap_enabled,
-            pianoroll_snap_choice: self.cur.view.pianoroll_snap_choice,
+            editor_snap_enabled: self.cur.view.editor_snap_enabled,
+            editor_snap_choice: self.cur.view.editor_snap_choice,
             piano_roll_fold: base.piano_roll_fold,
             snap_on_draw: self.cur.view.snap_on_draw,
             piano_roll_chord_guide: base.piano_roll_chord_guide,
@@ -282,8 +282,8 @@ impl AppData {
         self.cur.view.look.master_row_automation_expanded = v.master_row_automation_expanded;
         self.cur.view.arrange_snap_enabled = v.arrange_snap_enabled;
         self.cur.view.arrange_snap_choice = v.arrange_snap_choice.min(max_choice);
-        self.cur.view.pianoroll_snap_enabled = v.pianoroll_snap_enabled;
-        self.cur.view.pianoroll_snap_choice = v.pianoroll_snap_choice.min(max_choice);
+        self.cur.view.editor_snap_enabled = v.editor_snap_enabled;
+        self.cur.view.editor_snap_choice = v.editor_snap_choice.min(max_choice);
         self.cur.view.look.piano_roll_fold = v.piano_roll_fold;
         self.cur.view.snap_on_draw = v.snap_on_draw;
         self.cur.view.look.piano_roll_chord_guide = v.piano_roll_chord_guide;

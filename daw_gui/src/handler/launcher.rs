@@ -328,7 +328,7 @@ impl AppData {
             self.recorded_row_was_set(track, matches!(next, RowPlayback::Launcher { .. }));
             self.cur.recording.cell_takes.disown_row(track);
         }
-        self.forget_queued_cell(row, next);
+        self.forget_replaced_cell_home(row, next);
         self.edit_playback(|song| match row {
             LauncherRow::Track(id) => song.track_by_id_mut(id).is_some_and(|t| {
                 let changed = t.launcher != next;
@@ -525,6 +525,8 @@ impl AppData {
     /// 読み込み待ちで預かりになったら (`TransportState::pending_play`) 2 / 3 も一緒に預け、
     /// 再発火した `Play` と同じ括りで送る — 先に送ると、後から届く `Play` の撃ち直し (reseed) が
     /// 位相を捨て、セルは次の境界で頭から鳴る。
+    ///
+    /// `cell` のホームもその拍へ置く (アレンジの `f` が曲のホームを置くのと同じ)。
     pub fn play_from_cell_beat(&mut self, cell: LauncherCellKey, phase_beats: f64) {
         let row = cell.row();
         let clip_id = cell.clip_id();
@@ -541,12 +543,13 @@ impl AppData {
                 Some(song_beat) => app.action_play_from_cursor(song_beat),
                 None => app.ensure_transport_rolling(),
             }
-            if app.cur.transport.pending_play.is_some() {
-                app.cur.transport.pending_play_cell_from = Some((cell, phase_beats));
-                return;
+            match &mut app.cur.transport.pending_play {
+                Some(waiting) => waiting.cell_home = true,
+                None => app.send_play_from_cell(cell, phase_beats),
             }
-            app.send_play_from_cell(cell, phase_beats);
         });
+        // 上の seek は曲のホームを置く (= セルのホームを消す) ので、最後に。
+        self.set_cell_home(cell, phase_beats);
     }
 
     /// [`Self::play_from_cell_beat`] の 2 / 3 を engine へ送る。**呼び出しは `send_atomic` の中で** —
@@ -822,14 +825,16 @@ impl AppData {
 
     /// r.md #121: クリップ編集面の ruler に描くホーム (Space が再生を始める位置)。
     /// アレンジのクリップは song の拍そのもの。 ランチャーのセルは自分の時間軸で回る
-    /// (= song の拍を写すと無意味な位置を指す) ので `None`。
+    /// (= song の拍を写すと無意味な位置を指す) ので、そのセルに置いたホーム (ピアノロールの軸の拍)。
     #[must_use]
     pub fn editor_home_beat(&self, target: ClipKey) -> Option<f64> {
         let song = self.cur.song_doc.song();
         if song.is_session_clip(target) {
-            return None;
+            let (head, _) = self.pianoroll_window_of(target)?;
+            return Some(head + self.cell_home_phase(LauncherCellKey::Track(target))?);
         }
-        self.cur.transport.home_beat}
+        self.cur.transport.home_beat
+    }
 
     /// 行の走行状態 (engine 観測値)。`None` = engine がその行を publish していない
     /// (= 停止中 / まだ届いていない) ので、呼び側は `Song.launcher` へ倒す。

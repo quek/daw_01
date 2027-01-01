@@ -29,14 +29,14 @@ struct MenuState {
     opened_on: Option<AutomationPointKey>,
 }
 
-/// `menu_id` の面のメニュー (毎フレーム呼ぶ)。`clicked` = このフレームに右クリックした位置と点。`zoom_x` = その面の
-/// px/拍 (`Adaptive` の格子の段)。
+/// `menu_id` の面のメニュー (毎フレーム呼ぶ)。`clicked` = このフレームに右クリックした位置と点。`grid` = その面の
+/// グリッド 1 つ分 (拍。点のドラッグと同じスナップ設定の `SnapConfig::grid_unit`)。
 pub(crate) fn draw(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
     menu_id: &'static str,
     clicked: Option<((f32, f32), AutomationPointKey)>,
-    zoom_x: f32,
+    grid: Option<f64>,
 ) {
     let state = ui.widget_state::<MenuState>(WidgetId::ROOT.child(menu_id.as_bytes()));
     if let Some((_, key)) = clicked {
@@ -66,7 +66,7 @@ pub(crate) fn draw(
                 let curves = targets.iter().filter_map(edit).collect();
                 app.handle_event(AppEvent::SetAutomationCurves(curves));
             }
-            None => quantize(app, targets, zoom_x),
+            None => quantize(app, targets, grid),
         }));
     });
 }
@@ -79,8 +79,8 @@ fn segment_to(song: &Song, key: AutomationPointKey) -> Option<(f64, f64)> {
 }
 
 /// 「格子に揃える」。Ctrl+U と同じ handler は選択に効くので、選択の外の点なら選び直してから寄せる。
-fn quantize(app: &mut AppData, targets: Vec<AutomationPointKey>, zoom_x: f32) {
-    let Some(grid_beats) = app.automation_point_quantize_grid(zoom_x) else { return };
+fn quantize(app: &mut AppData, targets: Vec<AutomationPointKey>, grid: Option<f64>) {
+    let Some(grid_beats) = grid else { return };
     if app.cur.selection.selected_automation_points != targets {
         app.handle_event(AppEvent::SelectAutomationPoints(targets));
     }

@@ -141,6 +141,24 @@ fn クリックしたクリップの中身の編集面に替わる() {
     }
 }
 
+/// スナップの欄 (ON / OFF と間隔) は、どの編集面でも同じ所に出る。
+#[test]
+fn スナップの欄はどの編集面でも同じ所() {
+    let mut g = open();
+    g.app.cur.view.editor_snap_choice = 3; // 1/16 (アレンジの 1/4 と見分ける)
+    let mut at = |clip: &str| {
+        g.clip_at_name(clip, NONE);
+        let scene = g.frame(PointerFrame::default());
+        ["Snap", "1/16"].map(|text| {
+            let found = scene.iter_glyphs().filter(|g| &*g.text == text).max_by(|a, b| a.top.total_cmp(&b.top));
+            found.map(|g| (g.left, g.top)).unwrap_or_else(|| panic!("{clip}: {text} が見えない"))
+        })
+    };
+    let midi = at("arrM");
+    assert_eq!(at("arrA"), midi, "Audio Editor");
+    assert_eq!(at("autoA"), midi, "Automation Editor");
+}
+
 #[test]
 fn セッションビューのセルのクリックでも替わる() {
     // アレンジの帯。
@@ -189,13 +207,21 @@ fn audio_editor_の上のキーは波形の面に効く() {
     g.frame(PointerFrame { pos: Some(wave), ..PointerFrame::default() });
     assert!(g.app.cur.peph.audio_editor_hover_beat_in_clip.is_some());
 
-    // G はアレンジのスナップ (この面が使う方)、X は全体表示 (寄せた記憶を捨てる)。
+    // G はエディタのスナップ (この面が使う方)、X は全体表示 (寄せた記憶を捨てる)。
     g.app.handle_event(AppEvent::SetAudioEditorZoom { view_start_beat: 1.0, view_len_beats: 2.0 });
     assert!(g.app.cur.view.look.audio_editor_views.contains_key(&AUDIO_A));
-    let (arrange, piano_roll) = (g.app.cur.view.arrange_snap_enabled, g.app.cur.view.pianoroll_snap_enabled);
+    let (arrange, editor) = (g.app.cur.view.arrange_snap_enabled, g.app.cur.view.editor_snap_enabled);
     g.key_at(wave, PhysicalKey::Char('G'), NONE);
-    assert_eq!(g.app.cur.view.arrange_snap_enabled, !arrange);
-    assert_eq!(g.app.cur.view.pianoroll_snap_enabled, piano_roll);
+    assert_eq!(g.app.cur.view.arrange_snap_enabled, arrange);
+    assert_eq!(g.app.cur.view.editor_snap_enabled, !editor);
+    // 見出しの行の Snap も同じ設定。
+    let snap = {
+        let scene = g.frame(PointerFrame::default());
+        let found = scene.iter_glyphs().find(|g| &*g.text == "Snap" && (g.top - title.1).abs() < 12.0);
+        found.map(|g| (g.left + 4.0, g.top + 6.0)).expect("Audio Editor の Snap")
+    };
+    g.click(snap, NONE);
+    assert_eq!(g.app.cur.view.editor_snap_enabled, editor);
     g.key_at(wave, PhysicalKey::Char('X'), NONE);
     assert!(!g.app.cur.view.look.audio_editor_views.contains_key(&AUDIO_A));
 

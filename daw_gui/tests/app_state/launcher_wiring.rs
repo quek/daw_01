@@ -1137,6 +1137,98 @@ fn セルを途中から撃つと再生開始と位相付き発火が出る() {
     );
 }
 
+/// セルに置いたホームは、Space がそのセルをそこから鳴らす。曲は曲のホームから。止めてもう一度押しても同じ
+/// (止めた後も行の publish は「鳴っている」まま残るので、曲の方まで止まった所からずれていないこと)。
+#[test]
+fn セルのホームから_space_で鳴らす() {
+    let (mut app, mut audio_rx, _p) = build_app();
+    seed(&mut app, 1, 1);
+    let cell = put_cell(&mut app, 1, 0);
+    app.cur.transport.home_beat = Some(8.0);
+    app.place_cell_home(cell, 1.5);
+    let mut space = |app: &mut AppData| {
+        while audio_rx.try_recv().is_ok() {}
+        app.handle_event(AppEvent::PlayToggle);
+        std::iter::from_fn(|| audio_rx.try_recv().ok()).collect::<Vec<_>>()
+    };
+    let from = |sent: &[AudioCommand]| {
+        let play = sent.iter().position(|c| matches!(c, AudioCommand::Play { .. })).expect("Play");
+        sent[play..].iter().find_map(|c| match c {
+            AudioCommand::LaunchCellFrom { clip_id, phase_beats, .. } if *clip_id == cell.clip_id() => Some(*phase_beats),
+            _ => None,
+        })
+    };
+
+    assert_eq!(from(&space(&mut app)), Some(1.5));
+    assert_eq!(app.cur.transport.home_beat, Some(8.0));
+
+    let row = common::audio_bridge::LauncherRowSnapshot {
+        state: common::audio_bridge::LAUNCHER_STATE_PLAYING,
+        playing_clip_id: cell.clip_id(),
+        queued_clip_id: 0,
+        queued_at_beat: 0.0,
+        progress: 0.0,
+        launch_beat: 6.5,
+    };
+    app.cur.launcher.running = vec![(1 << 32, row)];
+    app.cur.transport.playhead_beat = Some(11.0);
+    assert_eq!(from(&space(&mut app)), Some(1.5));
+    assert_eq!(app.cur.transport.home_beat, Some(8.0), "曲のホームが動いた");
+
+    // 鳴っている間に置くと、すぐそこへ飛び、置いたホームも残る。
+    app.cur.transport.is_playing = true;
+    app.cur.transport.playhead_beat = Some(8.0);
+    app.place_cell_home(cell, 0.5);
+    assert_eq!(app.cell_home_phase(cell), Some(0.5));
+    assert_eq!(app.cur.transport.playhead_beat, Some(7.0));
+
+    // 曲が鳴っていても、そのセルが鳴っていなければ、置くだけ。
+    app.cur.launcher.running[0].1.state = common::audio_bridge::LAUNCHER_STATE_STOPPED;
+    app.place_cell_home(cell, 1.5);
+    assert_eq!(app.cell_home_phase(cell), Some(1.5));
+    assert_eq!(app.cur.transport.playhead_beat, Some(7.0), "鳴っていないセルへ飛んだ");
+    app.cur.transport.is_playing = false;
+
+    // 行を止めるか、曲のホームを置き直したら、もう鳴らさない。
+    for forget in [
+        AppEvent::Launcher(LauncherEvent::StopRow { row: cell.row(), immediate: true }),
+        AppEvent::PlayFromCursor { beat: 4.0 },
+    ] {
+        app.place_cell_home(cell, 1.5);
+        app.handle_event(forget);
+        assert_eq!(app.cell_home_phase(cell), None);
+        assert_eq!(from(&space(&mut app)), None);
+    }
+}
+
+/// 読み込みを待っている Space は、走り出すときのセルのホームから鳴らす (待つ間に置き直した方)。曲のホームを置いたら、曲だけ。
+#[test]
+fn 読み込み待ちの_space_は最後に置いたホームから鳴らす() {
+    for (song_home_last, want) in [(false, Some(2.0)), (true, None)] {
+        let (mut app, mut audio_rx, _p) = build_app();
+        seed(&mut app, 1, 1);
+        let cell = put_cell(&mut app, 1, 0);
+        app.place_cell_home(cell, 1.0);
+        app.cur.pipc.pending_plugin_loads.insert(99, daw_gui::state::PendingLoad::undecided(1));
+        app.handle_event(AppEvent::PlayToggle);
+        app.place_cell_home(cell, 2.0);
+        if song_home_last {
+            app.handle_event(AppEvent::GotoTimelineHome);
+        }
+        while audio_rx.try_recv().is_ok() {}
+        app.cur.pipc.pending_plugin_loads.clear();
+        let q = app.global_launch_quantize();
+        app.handle_event(AppEvent::Launcher(LauncherEvent::SetGlobalQuantize(q)));
+        let sent: Vec<_> = std::iter::from_fn(|| audio_rx.try_recv().ok()).collect();
+        assert!(sent.iter().any(|c| matches!(c, AudioCommand::Play { .. })), "{sent:?}");
+        let from = sent.iter().find_map(|c| match c {
+            AudioCommand::LaunchCellFrom { phase_beats, .. } => Some(*phase_beats),
+            _ => None,
+        });
+        assert_eq!(from, want);
+    }
+}
+
 /// 再生が読み込み待ちで預かりになったら、位相付きの発火も一緒に預け、再発火した `Play` の
 /// **後に** 送る。先に送ると、後から届く `Play` の撃ち直し (reseed) が位相を捨て、セルは次の
 /// 境界で頭から鳴る。

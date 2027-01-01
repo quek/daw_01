@@ -570,16 +570,16 @@ fn play_from_cursor_event(app: &AppData, alt: bool, is_pianoroll_active: bool) -
         return Some(AppEvent::PlayFromCursor { beat });
     }
     // エディタの段が Audio Editor なら、その hover (content-local 拍) を song 拍へ戻す。
-    // 吸着は Audio Editor の他のキー (Shift+E) と同じくアレンジのスナップ設定 + エディタの表示倍率。
+    // 吸着は Audio Editor のドラッグと同じ (エディタのスナップ設定 + 表示倍率)。
     let (target, beat) = match app.cur.peph.audio_editor_clip {
         Some(key) => {
             let raw = app.clip_at(key)?.content_to_song_beat(app.cur.peph.audio_editor_hover_beat_in_clip?);
             let zoom = app.cur.peph.audio_editor_zoom_x.max(1.0);
-            (Some(key), snap::arrange_snap_config(app).snap_beat(raw, alt, zoom))
+            (Some(key), snap::editor_snap_config(app).snap_beat(raw, alt, zoom))
         }
         None => {
             let raw = app.cur.peph.pianoroll_hover_beat_song_raw?;
-            let beat = snap::piano_roll_snap_config(app).snap_beat(raw, alt, app.pianoroll_zoom_x());
+            let beat = snap::editor_snap_config(app).snap_beat(raw, alt, app.pianoroll_zoom_x());
             (app.pianoroll_target_clip(), beat)
         }
     };
@@ -728,12 +728,13 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         }));
     }
     // Ctrl+U: 最後に選んだ面 (ノート / オートメーションの点) を格子へ寄せる (last-selection-wins)。
-    // 点の `Adaptive` の段は、ポインタが Automation Editor の上ならエディタの px/拍 (右クリックの「格子に揃える」と同じ)。
-    let point_zoom_x = automation_editor_active
-        .and(app.cur.peph.automation_editor_px_per_beat)
-        .unwrap_or(app.cur.view.look.arrange_zoom_x);
+    // 点の格子は、ポインタが Automation Editor の上ならエディタの、ほかはアレンジの (右クリックの「格子に揃える」と同じ)。
+    let point_grid = match automation_editor_active.and(app.cur.peph.automation_editor_px_per_beat) {
+        Some(zoom) => snap::editor_snap_config(app).grid_unit(zoom),
+        None => snap::arrange_snap_config(app).grid_unit(app.cur.view.look.arrange_zoom_x),
+    };
     if ui.take_shortcut("daw.quantize")
-        && let Some(ev) = app.quantize_selection_event(surface, point_zoom_x)
+        && let Some(ev) = app.quantize_selection_event(surface, point_grid)
     {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(ev)));
     }
@@ -1193,8 +1194,8 @@ fn give_escape_to_field(app: &AppData, ui: &mut Ui<'_, AppData>) {
     }
 }
 
-/// グリッド (`G` / 細かく / 粗く / 三連) と表示の寄せ (`X` / `Z`) のキー。相手はポインタの下の面で決まる: Piano Roll の
-/// 上ならノートのグリッド、Audio Editor / Automation Editor とアレンジの上ならアレンジのグリッド。
+/// グリッド (`G` / 細かく / 粗く / 三連) と表示の寄せ (`X` / `Z`) のキー。相手はポインタの下の面で決まる: エディタの
+/// 段 (Piano Roll / Audio Editor / Automation Editor) の上ならエディタのグリッド、ほかはアレンジのグリッド。
 fn dispatch_grid_and_view_keys(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
@@ -1203,14 +1204,14 @@ fn dispatch_grid_and_view_keys(
     mixer_rect: Rect,
     zoom_automation: bool,
 ) {
-    // Audio Editor はポインタの下の判定では Piano Roll の側だが、アレンジのグリッドを使い、寄せる表示も別。
+    // Audio Editor はポインタの下の判定では Piano Roll の側だが、寄せる表示は別。
     let audio_editor_active = is_pianoroll_active && app.cur.peph.audio_editor_clip.is_some();
-    let piano_roll_grid = is_pianoroll_active && !audio_editor_active;
+    let editor_grid = is_pianoroll_active || in_automation_editor;
     let mixer_active = ui.pointer().pos.is_some_and(|(px, py)| mixer_rect.contains(px, py));
     if ui.take_shortcut("daw.toggle_snap") {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if piano_roll_grid {
-                app.handle_event(AppEvent::TogglePianoRollSnap);
+            if editor_grid {
+                app.handle_event(AppEvent::ToggleEditorSnap);
             } else {
                 app.handle_event(AppEvent::ToggleArrangeSnap);
             }
@@ -1259,8 +1260,8 @@ fn dispatch_grid_and_view_keys(
     }
     if ui.take_shortcut("daw.narrow_grid") {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if piano_roll_grid {
-                app.handle_event(AppEvent::NarrowPianoRollGrid);
+            if editor_grid {
+                app.handle_event(AppEvent::NarrowEditorGrid);
             } else {
                 app.handle_event(AppEvent::NarrowArrangeGrid);
             }
@@ -1268,8 +1269,8 @@ fn dispatch_grid_and_view_keys(
     }
     if ui.take_shortcut("daw.widen_grid") {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if piano_roll_grid {
-                app.handle_event(AppEvent::WidenPianoRollGrid);
+            if editor_grid {
+                app.handle_event(AppEvent::WidenEditorGrid);
             } else {
                 app.handle_event(AppEvent::WidenArrangeGrid);
             }
@@ -1277,8 +1278,8 @@ fn dispatch_grid_and_view_keys(
     }
     if ui.take_shortcut("daw.toggle_triplet") {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            if piano_roll_grid {
-                app.handle_event(AppEvent::TogglePianoRollTriplet);
+            if editor_grid {
+                app.handle_event(AppEvent::ToggleEditorTriplet);
             } else {
                 app.handle_event(AppEvent::ToggleArrangeTriplet);
             }
@@ -1593,8 +1594,8 @@ mod tests {
             }));
         });
         app.set_clip_selection(vec![SELECTED_NOTE.clip]);
-        app.cur.view.pianoroll_snap_enabled = true;
-        app.cur.view.pianoroll_snap_choice = crate::view::snap::CHOICE_PIANOROLL_DEFAULT; // 1/16
+        app.cur.view.editor_snap_enabled = true;
+        app.cur.view.editor_snap_choice = crate::view::snap::CHOICE_EDITOR_DEFAULT; // 1/16
         app.handle_event(AppEvent::SetNoteSelection(vec![SELECTED_NOTE]));
         app
     }
@@ -1745,8 +1746,8 @@ mod tests {
     fn ctrl_u_quantizes_the_last_selected_surface() {
         use common::model::{AutomationClip, AutomationContent, AutomationLane, AutomationPoint, ClipContent};
         let mut app = app_with_selected_note(4.4);
-        app.cur.view.pianoroll_snap_enabled = false;
-        app.cur.view.pianoroll_snap_choice = 1; // 1/4
+        app.cur.view.editor_snap_enabled = false;
+        app.cur.view.editor_snap_choice = 1; // 1/4
         app.cur.view.arrange_snap_enabled = false;
         app.cur.view.arrange_snap_choice = 0; // 1/2
         app.cur.view.look.expanded_automation_tracks.insert(1);

@@ -71,6 +71,7 @@ impl AppData {
         self.stop();
         // r.md #121: ホーム (Space が再生を始める位置) は旧 Song の拍なので捨てる。
         self.cur.transport.home_beat = None;
+        self.cur.transport.cell_home = None;
         self.silence_monitor_notes();
         // r.md #67: カーソルキーの試聴音も止める (旧 Song の track id 宛の note-off が
         // 新 Song で宙に浮かないよう、モニター音と同じ扱いにする)。

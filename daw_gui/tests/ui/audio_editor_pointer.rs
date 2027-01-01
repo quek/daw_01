@@ -3,13 +3,14 @@
 
 use std::sync::Arc;
 
-use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, BeatMarker, Clip, ClipContent, ClipKey, StretchMode};
+use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, BeatMarker, Clip, ClipContent, ClipKey, LaunchSettings, SessionClip, StretchMode};
 use tokio::sync::mpsc;
 
 use daw_gui::app::{AppData, AppEvent, track_with};
 use daw_gui::audio_source_cache::AudioSourceBuffer;
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
 use daw_gui::event_audio_editor::AudioEditorEvent;
+use daw_gui::event_launcher::LauncherCellKey;
 use daw_gui::view::{audio_editor, automation_editor};
 use daw_ui_core::{FrameInput, Modifiers, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, PhysicalSize};
@@ -24,6 +25,7 @@ const SR: u32 = 48_000;
 const OFFSET: f64 = 8.0;
 const ALT: Modifiers = Modifiers { alt: true, ctrl: false, shift: false, logo: false };
 const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, logo: false };
+const SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, logo: false };
 const NONE: Modifiers = Modifiers { alt: false, ctrl: false, shift: false, logo: false };
 
 struct Rig {
@@ -64,12 +66,14 @@ fn rig() -> Rig {
         song.tracks.last_mut().unwrap().clips = vec![clip];
     });
     app.handle_event(AppEvent::OpenAudioEditor(CLIP));
+    app.cur.view.editor_snap_choice = 1; // 1/4 = 1 拍
     let mut rig = Rig { app, host: UiHost::no_redraw().with_shortcut_map(daw_gui::view::shortcuts::daw_shortcut_map()) };
     rig.frame(PointerFrame::default());
     rig
 }
 
-/// 帯と波形の y (波形の面は見出し・ruler の下から始まる)。
+/// ルーラー・帯・波形の y (波形の面は見出し・ruler の下から始まる)。
+const RULER_Y: f32 = 34.0;
 const STRIP_Y: f32 = 53.0;
 const WAVE_Y: f32 = 200.0;
 
@@ -175,8 +179,6 @@ fn 帯を引くと動き_波形を引くと範囲になる() {
 /// 窓の左端 (中身の 8 拍) が曲の 16 拍。
 #[test]
 fn ルーラーの_seek_とループ範囲はグリッドに寄り_alt_で切れる() {
-    const RULER_Y: f32 = 34.0;
-    const SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, logo: false };
     const SHIFT_ALT: Modifiers = Modifiers { alt: true, ..SHIFT };
     let mut rig = rig();
     let playhead = |rig: &Rig| rig.app.cur.transport.playhead_beat.unwrap();
@@ -227,6 +229,43 @@ fn ルーラーの_seek_とループ範囲はグリッドに寄り_alt_で切れ
     let pos = Some((x(20.0), RULER_Y));
     rig.frame(PointerFrame { pos, primary_just_pressed: true, primary_just_released: true, modifiers: SHIFT, ..PointerFrame::default() });
     assert_eq!(rig.app.cur.transport.loop_region.range(), None);
+}
+
+/// セルのルーラーは、曲の再生位置とループ範囲ではなく、セルのホームを置く。置くのは離したときで、`Esc` なら置かない。
+#[test]
+fn セルのルーラーはセルのホームを置く() {
+    let mut rig = rig();
+    rig.app.edit_song(|song| {
+        let scene_id = song.ensure_scene_at(0);
+        let track = song.tracks.last_mut().unwrap();
+        let clip = Clip { start_beat: 0.0, ..track.clips.pop().unwrap() };
+        track.session_clips = vec![SessionClip { scene_id, clip, launch: LaunchSettings::default() }];
+    });
+    rig.frame(PointerFrame::default());
+    let home = |rig: &Rig| rig.app.cell_home_phase(LauncherCellKey::Track(CLIP));
+    let before = (rig.app.cur.transport.playhead_beat, rig.app.cur.transport.loop_region);
+
+    rig.click((x(10.3), RULER_Y), NONE);
+    assert_eq!(home(&rig), Some(2.0));
+    rig.press((x(10.3), RULER_Y), NONE);
+    rig.hold((x(13.6), RULER_Y), NONE);
+    assert_eq!(home(&rig), Some(2.0), "離すまで置かない");
+    rig.up((x(13.6), RULER_Y));
+    assert_eq!(home(&rig), Some(6.0));
+    rig.click((x(10.3), RULER_Y), ALT);
+    assert!(home(&rig).is_some_and(|b| (b - 2.3).abs() < 0.02), "{:?}", home(&rig));
+    rig.click((x(23.9), RULER_Y), NONE);
+    assert_eq!(home(&rig), Some(15.0), "ループの終わりには置かない");
+    rig.drag((x(20.0), RULER_Y), (AREA.w + 50.0, RULER_Y), ALT, ALT);
+    assert!(home(&rig).is_some_and(|b| b > 15.9), "右の端まで引くと頭へ飛んだ: {:?}", home(&rig));
+    rig.click((x(23.0), RULER_Y), NONE);
+
+    rig.press((x(10.3), RULER_Y), NONE);
+    rig.hold_esc((x(12.0), RULER_Y));
+    rig.up((x(12.0), RULER_Y));
+    rig.drag((x(10.3), RULER_Y), (x(13.6), RULER_Y), SHIFT, SHIFT);
+    assert_eq!(home(&rig), Some(15.0));
+    assert_eq!((rig.app.cur.transport.playhead_beat, rig.app.cur.transport.loop_region), before);
 }
 
 #[test]

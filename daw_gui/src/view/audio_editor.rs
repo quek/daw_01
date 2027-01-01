@@ -14,6 +14,7 @@ use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
 use crate::app::{AppData, AppEvent, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
+use crate::event_launcher::LauncherCellKey;
 use crate::view::clip_ruler;
 use pointer::Preview;
 use surface::Surface;
@@ -59,7 +60,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         "" => "音声クリップ",
         name => name,
     };
-    if clip_ruler::draw_header(ui, "audio_editor", area, name, clip.length_beats) {
+    if clip_ruler::draw_header(app, ui, "audio_editor", area, name, clip.length_beats) {
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::CloseAudioEditor)));
     }
 
@@ -85,7 +86,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         len_beats: view_len_beats,
         pad: 0.0,
     };
-    let snap = crate::view::snap::arrange_snap_config(app);
+    let snap = crate::view::snap::editor_snap_config(app);
     clip_ruler::draw(
         app,
         ui,
@@ -93,8 +94,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         ruler_rect,
         ruler_view,
         snap,
-        // セルは曲の上に居ないので、seek / ループ範囲の操作は出さない (Automation Editor と同じ)。
-        !app.cur.song_doc.song().is_session_clip(target),
+        if app.cur.song_doc.song().is_session_clip(target) {
+            let window = (clip.start_beat, clip.start_beat + clip.length_beats);
+            clip_ruler::RulerTarget::Cell { cell: LauncherCellKey::Track(target), window }
+        } else {
+            clip_ruler::RulerTarget::Song
+        },
     );
 
     // ----- Waveform area --------------------------------------------

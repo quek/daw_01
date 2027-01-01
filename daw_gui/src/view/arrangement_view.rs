@@ -7,7 +7,7 @@
 
 use common::model::{FadeEdge, Song, Track};
 use crate::widgets::arrangement::ArrangementResponse;
-use daw_ui_core::{Edit, ScrubCurve, ScrubableNumberStyle, SpelledValue, ToggleButtonStyle, Ui};
+use daw_ui_core::{Edit, ScrubCurve, ScrubableNumberStyle, SpelledValue, Ui};
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
 use crate::app::{AppData, AppEvent, ClipKey, ColorPickerTarget, ImportTrackTarget, InsertAt};
@@ -15,7 +15,6 @@ use crate::event_device::DeviceEvent;
 use crate::event_section::SectionEvent;
 use crate::state::param_texts::TextSite;
 use crate::state::{RenameSurface, RenameTarget};
-use crate::theme::Theme;
 use crate::view::clip_menu::{self, ClipMenuTarget};
 use crate::view::{automation_point_menu, track_color, track_gap};
 use crate::view::snap::{self, SNAP_LABELS};
@@ -81,16 +80,6 @@ pub(crate) fn file_drop_target(
 // ここに定数を持たない。 領域が要るときは `ArrangementResponse` の実 rect
 // (`ruler_rect` / `arranger_rect` / `lanes_rect`) を使う。
 const TOOLBAR_H: f32 = 24.0;
-
-/// Snap toolbar の toggle スタイル。 面 / 枠 / 文字 / ON 色 (accent) はすべて
-/// パレット既定で、 toolbar の 18 px 行に収まるよう角丸と font だけ詰める。
-fn snap_toggle_style(theme: &Theme) -> ToggleButtonStyle {
-    ToggleButtonStyle {
-        radius: 3.0,
-        font_size: 12.0,
-        ..ToggleButtonStyle::from_palette(&theme.core)
-    }
-}
 
 /// r.md #71 (プラグインのコピー / 移動): チェーンから掴んだプラグインをトラック
 /// ヘッダの上に持っていくと、 インスペクタの表示をそのトラックのチェーンへ
@@ -262,8 +251,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
 
     // automation の点の右クリックメニュー。
-    let zoom_x = app.cur.view.look.arrange_zoom_x;
-    automation_point_menu::draw(app, ui, "arrange_automation_point_menu", resp.automation_point_menu, zoom_x);
+    let grid = snap::arrange_snap_config(app).grid_unit(app.cur.view.look.arrange_zoom_x);
+    automation_point_menu::draw(app, ui, "arrange_automation_point_menu", resp.automation_point_menu, grid);
 
     // ===== automation 値の数値入力 overlay 群 =====
     // widget は heavy 内で text_input / scrubable を出せないので、 widget が返す rect /
@@ -673,7 +662,7 @@ fn draw_snap_toolbar(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
         "Snap",
         toggle_rect,
         app.cur.view.arrange_snap_enabled,
-        &snap_toggle_style(&app.theme),
+        &snap::toolbar_toggle_style(&app.theme.core),
         |new| {
             Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::SetArrangeSnapEnabled(new));
@@ -714,7 +703,7 @@ fn draw_snap_toolbar(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
         "Auto 追従",
         follow_rect,
         app.ui_prefs.automation_follows_clips,
-        &snap_toggle_style(&app.theme),
+        &snap::toolbar_toggle_style(&app.theme.core),
         |new| {
             Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::SetAutomationFollowsClips(new));
@@ -733,7 +722,7 @@ fn draw_snap_toolbar(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
         "A",
         lanes_rect,
         lanes_visible,
-        &snap_toggle_style(&app.theme),
+        &snap::toolbar_toggle_style(&app.theme.core),
         |_| {
             Edit::mutate(|app: &mut AppData| {
                 app.handle_event(AppEvent::ToggleAllAutomationLanesVisible)

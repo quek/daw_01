@@ -1,15 +1,10 @@
 //! ピアノロールの上の帯のボタン。1 段に入らなければ、次の段へ折り返す (隠れて押せないボタンを作らない)。
 
 use super::*;
-use super::run::snap_toggle_style;
-use super::view_build::TOOLBAR_H;
 use crate::app::{AppData, AppEvent};
 use crate::handler::note_shape::NoteShapeEvent;
 use crate::note_shape::NoteShapeKind;
-use crate::view::snap::SNAP_LABELS;
-
-const PAD: f32 = 6.0;
-const BUTTON_H: f32 = 18.0;
+use crate::view::snap::{self, EDITOR_BAR_BUTTON_H as BUTTON_H, EDITOR_BAR_H as TOOLBAR_H, EDITOR_BAR_PAD as PAD};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
@@ -30,8 +25,8 @@ enum Item {
 /// `(ボタン, 幅, 左の隙間)`。
 fn items(freeze: bool) -> impl Iterator<Item = (Item, f32, f32)> {
     [
-        (Item::Snap, 60.0, PAD),
-        (Item::SnapUnit, 90.0, PAD),
+        (Item::Snap, snap::EDITOR_TOGGLE_W, PAD),
+        (Item::SnapUnit, snap::EDITOR_UNIT_W, PAD),
         // "Quantize" = 8 字 * 12 * 0.527 = 50.6px + 余白。
         (Item::Quantize, 66.0, PAD),
         (Item::Strum, 50.0, PAD),
@@ -85,19 +80,10 @@ fn open_shape(ui: &mut Ui<'_, AppData>, label: &str, anchor: Rect, kind: NoteSha
 
 fn draw_item(app: &AppData, ui: &mut Ui<'_, AppData>, item: Item, rect: Rect) {
     let send = |ev: AppEvent| Edit::mutate(move |app: &mut AppData| app.handle_event(ev));
-    let style = &snap_toggle_style(&app.theme.core);
+    let style = &snap::toolbar_toggle_style(&app.theme.core);
     match item {
-        Item::Snap => {
-            ui.toggle_button_at("pr_snap_toggle", "Snap", rect, app.cur.view.pianoroll_snap_enabled, style, |new| {
-                send(AppEvent::SetPianoRollSnapEnabled(new))
-            });
-        }
-        Item::SnapUnit => {
-            if let Some(idx) = ui.dropdown("pr_snap_unit", rect, SNAP_LABELS, app.cur.view.pianoroll_snap_choice as usize) {
-                #[allow(clippy::cast_possible_truncation)]
-                ui.push_edit(send(AppEvent::SetPianoRollSnapChoice(idx as u8)));
-            }
-        }
+        Item::Snap => snap::draw_editor_toggle(app, ui, rect),
+        Item::SnapUnit => snap::draw_editor_unit(app, ui, rect),
         // 選択ノートの始まりを左の分割へ寄せる (Ctrl+U と同じ。スナップ OFF でも選んでいる分割)。
         Item::Quantize => {
             ui.button_at("pr_quantize", "Quantize", rect, || {

@@ -23,12 +23,15 @@ pub struct PlayRequest {
     pub record: bool,
     /// 曲に入る前に数える長さ (samples、`0` = 数えない)。
     pub count_in: u64,
+    /// セルに置いたホーム ([`TransportState::cell_home`]) があれば、そのセルもそこから一緒に鳴らす。どこからかは走り出すときに
+    /// 読む (読み込みを待つ間に置き直しても効く)。
+    pub cell_home: bool,
 }
 
 impl PlayRequest {
     #[must_use]
     pub fn plain(from: PlayFrom) -> Self {
-        Self { from, record: false, count_in: 0 }
+        Self { from, record: false, count_in: 0, cell_home: false }
     }
 }
 
@@ -165,6 +168,10 @@ pub struct TransportState {
     /// (`draw_home_marker`)。 Shift+Space ([`crate::app::AppData::play_continue`]) はホームを
     /// 使わず `playhead_beat` から続ける。
     pub home_beat: Option<f64>,
+    /// ランチャーのセルに置いたホーム: 次の Space が、そのセルをこの拍 (中身の拍) から鳴らす。曲の残りは
+    /// `home_beat` から。最後に置いた方が効くので、曲のホームを置くか、その行を別のもの (停止・アレンジ・別のセル) に
+    /// 替えると消える。読むのは [`crate::app::AppData::cell_home_phase`] 経由。
+    pub cell_home: Option<(crate::event_launcher::LauncherCellKey, f64)>,
     /// パニックボタンが立てる「遅延 reinit」 の起点時刻。 `Some` の間、
     /// `on_tick` が [`PANIC_REINIT_DELAY`] 経過で `ReinitAllPlugins` を plugin host
     /// に送って `None` に戻す。 master の declick フェードアウト完了後に plugin の
@@ -185,12 +192,6 @@ pub struct TransportState {
     /// render は 1 本なので、待っている間はほかの描画を始めない)。読み込みが全部確定した event の終わりに
     /// `resume_after_plugin_loads` が入口から始め直す。
     pub pending_render: Option<PendingRender>,
-    /// queue された再生要求に付いていた「セルをこの拍から」 (ピアノロール / Automation Editor の `f`、
-    /// 値はセルとセル内の拍)。 `Play` より先に engine へ送ると、再生開始の撃ち直し (reseed) が
-    /// 位相を捨ててセルを頭から鳴らすので、再発火した `Play` の後に送る
-    /// (`fire_pending_play`)。 `None` = ただの再生。
-    pub pending_play_cell_from: Option<(crate::event_launcher::LauncherCellKey, f64)>,
-
     /// 進行中 export の現在フェーズ + 進捗 ([`ExportStage`])。音声 freewheel
     /// (標準 WAV export / video 前段) は daw_audio の `ExportWavProgress`、映像
     /// render (video 後段) は daw_gui の `ExportProgress` で更新。`None` = export
@@ -265,7 +266,7 @@ impl TransportState {
             panic_release_pending: false,
             live: LiveReadouts { track_peak_display, ..LiveReadouts::default() },
             pending_play: None,
-            pending_play_cell_from: None,
+            cell_home: None,
             pending_render: None,
             export_stage: None,
             export_progress_at: None,

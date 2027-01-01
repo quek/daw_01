@@ -9,7 +9,7 @@ use daw_ui_renderer::Rect;
 use crate::app::{AppData, AppEvent};
 use crate::handler::note_shape::NoteShapeEvent;
 use crate::note_shape::NoteShape;
-use crate::widgets::piano_roll::snap_toggle_style;
+use crate::view::snap::toolbar_toggle_style;
 
 const OVERLAY_ID: &str = "note_shape_panel";
 const W: f32 = 300.0;
@@ -55,7 +55,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>) {
                 let at = row(1.0);
                 label(app, ui, at, "向き");
                 let w = (at.w - LABEL_W - ROW_GAP) * 0.5;
-                let style = snap_toggle_style(p);
+                let style = toolbar_toggle_style(p);
                 for (i, (text, top)) in [("下の音から", false), ("上の音から", true)].into_iter().enumerate() {
                     #[allow(clippy::cast_precision_loss)]
                     let b = Rect { x: at.x + LABEL_W + i as f32 * (w + ROW_GAP), w, ..at };

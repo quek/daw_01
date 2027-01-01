@@ -5,7 +5,7 @@
 //! (`SNAP_LABELS` / `choice_to_mode` / `narrow_choice` 等) を持つ。
 //!
 //! 注意: `SnapConfig::default() == Adaptive ON` (gui_01 #010 で確定)。 daw_01 は
-//! `pianoroll_snap_choice` 等から明示的に SnapMode を組み立てるので Default に依存しない。
+//! `editor_snap_choice` 等から明示的に SnapMode を組み立てるので Default に依存しない。
 //!
 //! `1/1` (= whole note = 4 beats) は dropdown 候補から除外: 4/4 では `1 bar` と同値、
 //! 4/4 以外でも user の運用上不要のため (gui_01 SnapMode::Straight { div: 1 } 自体は残る)。
@@ -13,7 +13,12 @@
 
 pub use common::snap::{SnapConfig, SnapMode};
 
-use crate::app::AppData;
+use daw_ui_core::widgets::toggle_button::ToggleButtonStyle;
+use daw_ui_core::{Edit, Ui};
+use daw_ui_renderer::Rect;
+
+use crate::app::{AppData, AppEvent};
+use crate::theme::Palette;
 
 /// Snap dropdown に並ぶ choice 一覧。index は AppData.{pianoroll,arrange}_snap_choice と同期。
 pub const SNAP_LABELS: &[&str] = &[
@@ -24,10 +29,10 @@ pub const SNAP_LABELS: &[&str] = &[
     "1 bar", "2 bar", "4 bar",                            // 17..=19 Bars
 ];
 
-pub const CHOICE_PIANOROLL_DEFAULT: u8 = 3; // "1/16"
+pub const CHOICE_EDITOR_DEFAULT: u8 = 3; // "1/16"
 pub const CHOICE_ARRANGE_DEFAULT: u8 = 1; // "1/4"
 
-/// `pianoroll_snap_choice` / `arrange_snap_choice` index → SnapMode 変換。
+/// `editor_snap_choice` / `arrange_snap_choice` index → SnapMode 変換。
 /// 不正 index は SnapMode::Off を返す。
 pub fn choice_to_mode(idx: u8) -> SnapMode {
     match idx {
@@ -83,12 +88,46 @@ pub fn mode_to_choice(mode: SnapMode) -> Option<u8> {
     }
 }
 
-pub fn piano_roll_snap_config(app: &AppData) -> SnapConfig {
+/// エディタの段 (ピアノロール / Audio Editor / Automation Editor) のスナップ。3 つで 1 つの設定を使う: アレンジでクリップを並べる
+/// 細かさと、中身を編集する細かさを別々に選べるように。
+pub fn editor_snap_config(app: &AppData) -> SnapConfig {
     SnapConfig {
-        mode: choice_to_mode(app.cur.view.pianoroll_snap_choice),
-        enabled: app.cur.view.pianoroll_snap_enabled,
+        mode: choice_to_mode(app.cur.view.editor_snap_choice),
+        enabled: app.cur.view.editor_snap_enabled,
         min_beat_unit: 1.0 / 128.0,
         time_sig: app.cur.song_doc.song().time_sig,
+    }
+}
+
+/// 帯の 18 px の行に収まる小さめのトグル (標準の角丸 6px・14px 文字より 1 段小さい)。
+/// 色は毎フレームのパレットから引く (r.md #48: `const` はテーマ切替に追従できない)。
+pub(crate) fn toolbar_toggle_style(p: &Palette) -> ToggleButtonStyle {
+    ToggleButtonStyle { radius: 3.0, font_size: 12.0, ..ToggleButtonStyle::from_palette(p) }
+}
+
+/// エディタの段の上の帯。ピアノロールのボタンの帯と、Audio Editor / Automation Editor の見出しの行で共通
+/// (開いているクリップの種類が替わっても、スナップの欄が同じ所に出るように)。
+pub(crate) const EDITOR_BAR_H: f32 = 24.0;
+pub(crate) const EDITOR_BAR_PAD: f32 = 6.0;
+pub(crate) const EDITOR_BAR_BUTTON_H: f32 = 18.0;
+/// 帯の左端に並べる、スナップの ON / OFF とグリッド間隔の欄の幅。
+pub(crate) const EDITOR_TOGGLE_W: f32 = 60.0;
+pub(crate) const EDITOR_UNIT_W: f32 = 90.0;
+
+/// エディタのスナップの ON / OFF。
+pub(crate) fn draw_editor_toggle(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
+    let style = toolbar_toggle_style(&app.theme.core);
+    ui.toggle_button_at("editor_snap_toggle", "Snap", rect, app.cur.view.editor_snap_enabled, &style, |new| {
+        Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::SetEditorSnapEnabled(new)))
+    });
+}
+
+/// エディタのグリッド間隔の選択欄。
+pub(crate) fn draw_editor_unit(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
+    if let Some(idx) = ui.dropdown("editor_snap_unit", rect, SNAP_LABELS, app.cur.view.editor_snap_choice as usize) {
+        #[allow(clippy::cast_possible_truncation)]
+        let choice = idx as u8;
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::SetEditorSnapChoice(choice))));
     }
 }
 

@@ -22,7 +22,8 @@ pub(crate) enum PlayOutcome {
 impl AppData {
     // -------- Playback -----------------------------------------------------
 
-    /// Space: **ホーム** ([`TransportState::home_beat`]) から再生する。 録音開始
+    /// 曲を **ホーム** ([`TransportState::home_beat`]) から再生する (Space と再生ボタンは、セルのホームも見る
+    /// [`Self::play_from_marks`])。 録音開始
     /// (`start_recording`) も同じ [`Self::start_transport`] を通るので、書き出し中の拒否・
     /// 読み込み待ちの queue・ホームの確定が録音でも同じように効く。
     pub(crate) fn play(&mut self) -> PlayOutcome {
@@ -142,15 +143,14 @@ impl AppData {
         if request.record || !transport.waits_to_record() {
             transport.pending_play = Some(request);
         }
-        transport.pending_play_cell_from = None;
     }
 
-    /// 行 `row` の主導権を `next` に書いた: 預かっている「セルをこの拍から」が同じ行の別のもの (停止・アレンジ・別のセル) に
-    /// 替わったら忘れる。残すと、止めたセルが読み込みの後に鳴り出す。預かった再生そのものは残す。
-    pub(super) fn forget_queued_cell(&mut self, row: LauncherRow, next: RowPlayback) {
-        let queued = &mut self.cur.transport.pending_play_cell_from;
-        if queued.is_some_and(|(cell, _)| cell.row() == row && next != RowPlayback::Launcher { clip_id: cell.clip_id() }) {
-            *queued = None;
+    /// 行 `row` の主導権を `next` に書いた: セルのホームが同じ行にあって、別のもの (停止・アレンジ・別のセル) に替わったら
+    /// 忘れる。残すと、止めたセルが読み込みの後や次の Space で鳴り出す。
+    pub(super) fn forget_replaced_cell_home(&mut self, row: LauncherRow, next: RowPlayback) {
+        let home = &mut self.cur.transport.cell_home;
+        if home.is_some_and(|(cell, _)| cell.row() == row && next != RowPlayback::Launcher { clip_id: cell.clip_id() }) {
+            *home = None;
         }
     }
 
@@ -178,18 +178,7 @@ impl AppData {
     /// count-in が何拍か」を復元するので、録音開始が queue されても録音のまま再開する。
     pub(crate) fn fire_pending_play(&mut self) {
         let Some(request) = self.cur.transport.pending_play.take() else { return };
-        let Some((cell, phase_beats)) = self.cur.transport.pending_play_cell_from.take() else {
-            self.start_transport(request);
-            return;
-        };
-        // 「セルをこの拍から」は `Play` の後に、同じ buffer で
-        // (`TransportState::pending_play_cell_from` の doc)。
-        self.send_atomic(|app| match app.start_transport(request) {
-            PlayOutcome::Started => app.send_play_from_cell(cell, phase_beats),
-            // まだ揃っていない (queue し直した): 次の再発火まで持ち越す。
-            PlayOutcome::Queued => app.cur.transport.pending_play_cell_from = Some((cell, phase_beats)),
-            PlayOutcome::Refused => {}
-        });
+        self.start_from_marks(request);
     }
 
     /// プレイヘッドを `beat` に置き、 ホーム ([`TransportState::home_beat`] = Space が
@@ -208,6 +197,7 @@ impl AppData {
         self.resume_camera();
         self.cur.transport.playhead_beat = Some(beat);
         self.cur.transport.home_beat = Some(beat);
+        self.cur.transport.cell_home = None;
         self.recordings_follow_seek(beat);
         // ensure-synced: 換算は song のテンポカーブを使う。 直前の BPM 編集が
         // 未 flush だと engine の再生グリッドが旧 tempo のままで seek 位置がずれる。
@@ -351,7 +341,6 @@ impl AppData {
     /// 止めた後に読み込みが確定して (応答 / 失敗 / 読み込み中の device を消す undo) 勝手に走り出さないように。
     pub(crate) fn stop(&mut self) {
         self.cur.transport.pending_play = None;
-        self.cur.transport.pending_play_cell_from = None;
         self.drop_unreserved_cell_takes();
         self.end_param_recordings();
         self.send_audio(AudioCommand::Stop { project: self.pk() });

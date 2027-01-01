@@ -35,7 +35,7 @@ pub use shown::LauncherBlock;
 
 // 出来事の時計 (ワンショットの終端 / フォローの発火 / Repeat の撃ち直し)。
 mod timers;
-use timers::{arm_timers, one_shot_end, rearm_follow, repeat_queue};
+use timers::{arm_timers, just_after, one_shot_end, rearm_follow, repeat_queue};
 
 // セルへの録音の台帳。
 mod cell_takes;
@@ -619,7 +619,7 @@ impl LauncherRuntime {
                 {
                     q.target = QueueTarget::Cell(want);
                 }
-                arm_timers(row, &cells);
+                arm_timers(row, &cells, now);
                 return;
             }
             // 本当に消えた。停止 (`Silent`) へ落とし、その行の予定も全部捨てる。
@@ -627,7 +627,7 @@ impl LauncherRuntime {
             row.queued = row.queued.filter(|_| row.records_next());
             row.held_clip_id = 0;
             row.repeating = false;
-            arm_timers(row, &cells);
+            arm_timers(row, &cells, now);
         });
     }
 
@@ -992,7 +992,7 @@ impl LauncherRuntime {
         if self.scene.scene_id != 0 {
             let base = at - start_phase;
             self.scene.base = base;
-            self.scene.at = follow::next_due_beat(&self.scene.armed, base, self.scene.longest, at)
+            self.scene.at = follow::next_due_beat(&self.scene.armed, base, self.scene.longest, just_after(at))
                 .unwrap_or(f64::INFINITY);
         }
         for idx in 0..self.rows.len() {
@@ -1222,10 +1222,10 @@ impl LauncherRuntime {
                 }
                 phase
             }
-            FollowOutcome::Stop => self.set_phase(idx, RowPhase::Silent, cells),
+            FollowOutcome::Stop => self.set_phase(idx, RowPhase::Silent, fire, cells),
             FollowOutcome::Go(scene_idx) => {
                 let Some(scene_id) = song.scenes.get(scene_idx).map(|s| s.id) else {
-                    return self.set_phase(idx, RowPhase::Silent, cells);
+                    return self.set_phase(idx, RowPhase::Silent, fire, cells);
                 };
                 self.go_to_scene(idx, cells, song, scene_id, fire, phase, global_q)
             }
@@ -1249,7 +1249,7 @@ impl LauncherRuntime {
         global_q: LaunchQuantize,
     ) -> RowPhase {
         let Some(next) = cells.find_by_scene(scene_id) else {
-            return self.set_phase(idx, RowPhase::Silent, cells);
+            return self.set_phase(idx, RowPhase::Silent, fire, cells);
         };
         let (id, legato) = (next.clip_id, next.legato);
         let at = FireAt::Chain { fire }.beat(next.quantize, song.time_sig);
@@ -1281,17 +1281,17 @@ impl LauncherRuntime {
         time_sig: (u8, u8),
     ) -> RowPhase {
         if let Some(phase) = self.cross_take_edge(idx, target, at, legato, start_phase) {
-            return self.set_phase(idx, phase, cells);
+            return self.set_phase(idx, phase, at, cells);
         }
         let clip_id = match target {
-            QueueTarget::Arranger => return self.set_phase(idx, RowPhase::Arranger, cells),
+            QueueTarget::Arranger => return self.set_phase(idx, RowPhase::Arranger, at, cells),
             QueueTarget::Stop | QueueTarget::Record(_) | QueueTarget::FinishRecord(_) => {
-                return self.set_phase(idx, RowPhase::Silent, cells);
+                return self.set_phase(idx, RowPhase::Silent, at, cells);
             }
             QueueTarget::Cell(id) => id,
         };
         let Some(cell) = cells.find_by_clip(clip_id) else {
-            return self.set_phase(idx, RowPhase::Silent, cells);
+            return self.set_phase(idx, RowPhase::Silent, at, cells);
         };
         let prev = self.rows[idx].phase;
         let carry = legato
@@ -1302,7 +1302,7 @@ impl LauncherRuntime {
         } else {
             cell.phase_at(at, carry)
         };
-        let out = self.set_phase(idx, phase, cells);
+        let out = self.set_phase(idx, phase, at, cells);
         if self.rows[idx].repeating
             && self.rows[idx].held_clip_id == clip_id
             && let Some(q) = repeat_queue(target, at, &cell, global_q, time_sig)
@@ -1314,9 +1314,9 @@ impl LauncherRuntime {
 
     /// 供給元を差し替え、タイマーを張り直す。**行が新しい供給元へ入る唯一の口**
     /// なので、`follow_at` / `end_at` の張り直しもここに束ねる。
-    fn set_phase(&mut self, idx: usize, phase: RowPhase, cells: &RowCells<'_>) -> RowPhase {
+    fn set_phase(&mut self, idx: usize, phase: RowPhase, at: f64, cells: &RowCells<'_>) -> RowPhase {
         self.rows[idx].phase = phase;
-        arm_timers(&mut self.rows[idx], cells);
+        arm_timers(&mut self.rows[idx], cells, at);
         phase
     }
 }
@@ -1388,7 +1388,7 @@ fn seed_row(
             RowPhase::Silent
         }
     };
-    arm_timers(row, cells);
+    arm_timers(row, cells, now);
     fired
 }
 
@@ -1591,6 +1591,59 @@ mod tests {
         assert_eq!(rt.rows().track_row(1).tail, RowPhase::Silent, "停止の予約だけ境界に残った");
         // 列の連鎖の時計もセルと同じ起点 (10 拍) から 1 周 (4 拍) 後。
         assert!((rt.scene.at - 14.0).abs() < 1e-9, "{:?}", rt.scene);
+    }
+
+    /// 途中から撃ったセルのフォローアクションは、過ぎた周期では発火しない。周期ちょうどの拍から撃っても同じ。
+    #[test]
+    fn 途中から撃ってもフォローアクションは次の周期から() {
+        let mut song = two_rows();
+        song.tracks[0].session_clips[0].launch.follow = FollowAction {
+            enabled: true,
+            linked: false,
+            time_beats: 1.0,
+            a: FollowActionKind::Next,
+            chance_a: 100,
+            ..FollowAction::default()
+        };
+        for (phase, due) in [(2.5, 4.5), (2.0, 5.0)] {
+            let mut rt = LauncherRuntime::for_song(&song);
+            step(&mut rt, &song, 0.0);
+            press_from(&mut rt, 1, 10, phase);
+            step(&mut rt, &song, 4.0);
+            step(&mut rt, &song, due - 0.1);
+            assert_eq!(rt.rows().track_row(0).tail.cell_clip_id(), Some(10), "{phase} 拍から撃つとすぐ次へ移った");
+            step(&mut rt, &song, due);
+            assert_eq!(rt.rows().track_row(0).tail.cell_clip_id(), Some(11), "{phase} 拍から撃つと次の周期で移らない");
+        }
+    }
+
+    /// Legato で位相を引き継いだセルも、引き継いだ時点で過ぎている周期では次へ移らない。列の時計も、周期ちょうどへ揃えたら次の周期から。
+    #[test]
+    fn 位相を引き継いでもフォローアクションは次の周期から() {
+        let every_beat =
+            FollowAction { enabled: true, linked: false, time_beats: 1.0, a: FollowActionKind::Previous, chance_a: 100, ..FollowAction::default() };
+        let mut song = two_rows();
+        song.tracks[0].session_clips[1].launch.follow = every_beat.clone();
+        song.tracks[0].session_clips[1].launch.legato = true;
+        let mut rt = LauncherRuntime::for_song(&song);
+        step(&mut rt, &song, 0.0);
+        press(&mut rt, 1, 10, true);
+        step(&mut rt, &song, 0.0);
+        press(&mut rt, 1, 11, true);
+        for (beat, clip) in [(2.5, 11), (2.9, 11), (3.0, 10)] {
+            step(&mut rt, &song, beat);
+            assert_eq!(rt.rows().track_row(0).tail.cell_clip_id(), Some(clip), "{beat} 拍");
+        }
+
+        let mut song = two_rows();
+        song.scenes[0].follow = FollowAction { a: FollowActionKind::Next, ..every_beat };
+        let mut rt = LauncherRuntime::for_song(&song);
+        step(&mut rt, &song, 0.0);
+        rt.push_request(LaunchRequest::Scene { scene_id: 1, pressed: true, immediate: false });
+        step(&mut rt, &song, 0.0);
+        rt.push_request(LaunchRequest::RephaseRunning { phase_beats: 2.0 });
+        step(&mut rt, &song, 0.5);
+        assert!((rt.scene.at - 1.5).abs() < 1e-9, "{:?}", rt.scene);
     }
 
     /// 列 1 に「1 周したら次の列へ」を付け、`Song` 側は「列 1 を撃った状態」に
