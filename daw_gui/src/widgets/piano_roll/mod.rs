@@ -35,6 +35,7 @@ use crate::theme::Theme;
 use daw_ui_core::edit::Edit;
 use daw_ui_core::id::WidgetId;
 use daw_ui_core::scenegraph::hash_inputs;
+use common::model::NoteFeel;
 use common::snap::SnapConfig;
 use common::time::{TimeDisplay, TimeMapping};
 use daw_ui_core::ui::Ui;
@@ -106,8 +107,8 @@ pub struct Note {
     pub sounding: Option<f64>,
     /// 鳴り始めの、書いた始まり (`start_beat`) からのずれ (拍、負 = 早い。ストラム / ヒューマナイズ)。
     pub onset: f64,
-    /// 鳴る強さ ([`common::model::Note::played_velocity`])。
-    pub played_velocity: u8,
+    /// 鳴るときの強さのずれを引く ([`Self::played_velocity`])。始まりのずれは `onset`。
+    pub feel: NoteFeel,
     /// r.md #163: 発音確率 (%、`Note.probability`)。`None` = 確率の効かないノート (VOICEVOX の歌唱トラック、
     /// 事前合成)。100% 未満のノートの右上に印を出し、下段レーンを「確率」にしたとき値を見せて編集する
     /// (`None` のノートは確率のレーンに出さない)。
@@ -122,6 +123,11 @@ impl Note {
     /// `(開始, 長さ, 音程)`。掴んだ後に曲の側で変わったかの照合に使う ([`drop_outdated_drags`])。
     fn place(&self) -> (f64, f64, u8) {
         (self.start_beat, self.len_beats, self.pitch)
+    }
+
+    /// 鳴る強さ。
+    fn played_velocity(&self) -> u8 {
+        self.feel.played_velocity(self.velocity)
     }
 
     /// 薄い尻を除いた長さ。隠れたノートは全体。
@@ -1120,7 +1126,7 @@ mod tests {
             muted: false,
             sounding: Some(len),
             onset: 0.0,
-            played_velocity: 96,
+            feel: NoteFeel::default(),
             probability: Some(100),
             style: NoteStyle::default(),
         }

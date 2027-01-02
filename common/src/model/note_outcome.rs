@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::note_overlap::end_of;
 use super::note_room::Span;
-use super::{BEAT_EPS, ClipContent, ClipKey, ContentId, Note, NoteKey, NoteLanding, Song, beat_in_span};
+use super::{BEAT_EPS, ClipContent, ClipKey, ContentId, Note, NoteFeel, NoteKey, NoteLanding, Song, beat_in_span};
 
 /// 描くノート 1 つ (軸の拍)。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -17,6 +17,10 @@ pub struct NoteShape {
     /// クリップの窓に見えている長さ。`None` = 窓の外に隠れている。
     pub sounding: Option<f64>,
     pub pitch: u8,
+    pub velocity: u8,
+    pub feel: NoteFeel,
+    /// [`Note::probability`] (歌うトラックでも書いてある値のまま)。
+    pub probability: u8,
 }
 
 /// 置いた結果。
@@ -74,7 +78,8 @@ impl Song {
         let shape = |key: NoteKey, n: &Note, origin: f64, window: Span| {
             let start = origin + n.start_beat;
             let sounding = beat_in_span(start, window.0, window.1).then(|| n.duration_beats.min(window.1 - start).max(0.0));
-            NoteShape { key, start, len: n.duration_beats, sounding, pitch: n.pitch }
+            let Note { pitch, velocity, feel, probability, .. } = *n;
+            NoteShape { key, start, len: n.duration_beats, sounding, pitch, velocity, feel, probability }
         };
         let mut after = |key: NoteKey| {
             let (content, origin, _, window) = clip(key.clip)?;
