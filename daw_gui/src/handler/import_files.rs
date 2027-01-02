@@ -9,6 +9,7 @@ use common::model::TrackSlot;
 
 use super::media::import_cell_index;
 use crate::app_types::ImportTrackTarget;
+use crate::browser_index::FileKind as Kind;
 use crate::state::AppData;
 
 /// 次の 1 件を置く所 ([`AppData::begin_placement`])。
@@ -114,24 +115,11 @@ impl ImportReport {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Midi,
-    Video,
-    Image,
-    Audio,
-}
-
-/// 音声は中身で見分けるので、拡張子で分かるものを先に見る。
+/// 音声は中身で見分けるので、拡張子で決まらないものは音声として開いてみる。
 fn kind_of(path: &Path) -> Kind {
-    if crate::midi_import::looks_like_midi(path) {
-        Kind::Midi
-    } else if crate::import_video::looks_like_video(path) {
-        Kind::Video
-    } else if crate::import_image::is_supported_extension(path) {
-        Kind::Image
-    } else {
-        Kind::Audio
+    match Kind::of(path) {
+        Some(kind @ (Kind::Midi | Kind::Video | Kind::Image)) => kind,
+        _ => Kind::Audio,
     }
 }
 
@@ -157,7 +145,7 @@ impl AppData {
                 }
                 Kind::Video => self.import_video_files(same_kind, &mut at),
                 Kind::Image => self.import_image_files(same_kind, &mut at),
-                Kind::Audio => self.import_audio_files(same_kind, &mut at),
+                Kind::Audio | Kind::Project => self.import_audio_files(same_kind, &mut at),
             };
             let Some(one) = one else { return };
             placed_others |= one.files > 0;

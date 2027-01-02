@@ -59,12 +59,12 @@ fn launcher_owns_surface(surface: Option<EditSurface>) -> bool {
 /// `edit_surface` は面を返さない (`None`) が、直近確定面がセル面のまま焦点が見えていれば、矢印 / `Enter` は
 /// ランチャーが取る。
 ///
-/// **改名中は取らない** — `edit_surface` が改名中に面を返さない (`None`) のは、入力欄が画面外へ出て typing lock が
+/// **改名中と、ブラウザの一覧がキーを受け取っている間は取らない** — `edit_surface` が改名中に面を返さない (`None`) のは、入力欄が画面外へ出て typing lock が
 /// 外れた瞬間にキーを編集面へ抜かせないため。`None` を「焦点 / ポインタで決める」に読むと、その規則を逆向きに
 /// 通り抜けて、改名の `Enter` がセルを撃つ。
 #[must_use]
 pub(crate) fn launcher_is_target(app: &AppData, surface: Option<EditSurface>) -> bool {
-    if app.cur.inline_rename_active() {
+    if app.edit_keys_held() {
         return false;
     }
     let focus_held = app.launcher_focus_ring().is_some() && app.launcher_cells_shown();

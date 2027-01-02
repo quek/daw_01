@@ -77,7 +77,7 @@ impl AppData {
         // 新 Song で宙に浮かないよう、モニター音と同じ扱いにする)。
         self.expire_nudge_audition(true);
         self.set_note_drag_audition(None);
-        self.stop_midi_capture_preview_of(self.cur.key);
+        self.stop_note_previews_of(self.cur.key);
 
         // ---- (A) Song を差し替えたら常に無効になるもの --------------------
         // 同じ project の別スナップショット (保存版に戻す / recovery 復元) でも

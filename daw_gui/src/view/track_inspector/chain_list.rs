@@ -156,11 +156,16 @@ pub(super) fn draw_chain_list(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rec
     let external = ui
         .drag_payload::<DeviceDragPayload>(crate::app_types::DEVICE_DRAG_KIND)
         .map(|pl| (pl.device_ids.clone(), ui.drag_modifiers().map_or(internal_ctrl, |m| m.ctrl)));
+    let from_browser = crate::view::browser::drag::carries_devices(ui);
+    let browser_fits = from_browser
+        && crate::view::browser::drag::payload(ui)
+            .zip(cursor_tid)
+            .is_some_and(|(p, track)| crate::view::browser::drag::fits_track(app, &p, track));
     let carried: RefCell<Option<(usize, Vec<u64>)>> = RefCell::new(None);
     let valid_drop = |from: Option<usize>, slot: usize| -> bool {
         let (dest, _) = slot_targets[slot];
         let Some(from) = from else {
-            return external
+            return browser_fits || external
                 .as_ref()
                 .is_some_and(|(ids, copy)| device_guard::any_permitted(song, ids, DeviceOp::Relocate { dest, copy: *copy }));
         };
@@ -181,7 +186,7 @@ pub(super) fn draw_chain_list(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rec
         list_rect,
         &list_rows,
         &slots,
-        Some(crate::app_types::DEVICE_DRAG_KIND),
+        Some(if from_browser { crate::state::browser::BROWSER_DRAG_KIND } else { crate::app_types::DEVICE_DRAG_KIND }),
         &style,
         valid_drop,
         |ui, i, row_rect, hovered, dragging| {
@@ -241,6 +246,11 @@ pub(super) fn draw_chain_list(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rec
                 source_track: cursor_tid.unwrap_or(common::model::MASTER_TRACK_ID),
             },
         );
+    }
+    // ブラウザから。
+    if let Some(slot) = resp.external_dropped_slot.filter(|_| from_browser) {
+        let (chain, index) = slot_targets[slot];
+        crate::view::browser::drag::drop_on(ui, crate::event_browser::BrowserDest::Chain { chain, index });
     }
     // 外部 drop (別 track の chain から運ばれてきた)。
     if let Some(slot) = resp.external_dropped_slot

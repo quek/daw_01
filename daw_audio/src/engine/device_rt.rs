@@ -44,6 +44,8 @@ pub struct DeviceRt {
     pub sampler: Option<Arc<SamplerRig>>,
     /// Global Sampler の RT 走行状態 (セグメント / 試聴)。
     pub sampler_rt: SamplerRt,
+    /// ブラウザの試聴の RT 走行状態。
+    pub file_preview: crate::file_preview::FilePreviewRt,
     /// デバイスの回数 (`RenderCtx::due` の基準)。
     pub tick: u32,
     /// 先読みするか (環境設定。`OutputRenderer` が毎回写す)。
@@ -82,6 +84,7 @@ impl DeviceRt {
             worker: None,
             sampler: None,
             sampler_rt: SamplerRt::new(),
+            file_preview: crate::file_preview::FilePreviewRt::default(),
             tick: 0,
             render_ahead: true,
             missed: false,
@@ -107,6 +110,12 @@ impl DeviceRt {
     #[must_use]
     pub fn any_input_live(&self) -> bool {
         self.projects.iter().any(|p| p.input_stage.any_live())
+    }
+
+    /// どの project のものでもない音 (Sampler とブラウザの試聴) を鳴らしているか — idle park 判定用。
+    #[must_use]
+    pub fn is_auditioning(&self) -> bool {
+        self.file_preview.is_on() || (self.sampler.is_some() && self.sampler_rt.is_previewing())
     }
 
     /// `key` の project。窓の間 (凍結中) の project は引けない — RT はそれに触らない (module doc)。
@@ -248,6 +257,7 @@ impl DeviceRt {
             }
             EngineCommand::SamplerPreview { start, end } => self.sampler_rt.set_preview(start, end),
             EngineCommand::SamplerPreviewStop => self.sampler_rt.stop_preview(),
+            EngineCommand::FilePreview(cmd) => self.file_preview.apply(cmd),
             // 鍵盤プレビュー: 次に走らせられるブロックの頭で鳴らす。
             EngineCommand::PreviewNoteOn { project, track_id, pitch, velocity } => {
                 let on = NoteTransition::On { note_id: PREVIEW_NOTE_ID, key: pitch, velocity };
@@ -335,6 +345,7 @@ impl DeviceRt {
         // and plugin instances are exclusively driven by the export
         // render loop. **全 project が止まる**。
         if export_running {
+            self.file_preview.silence();
             for p in self.projects.iter_mut().filter(|p| !p.is_frozen()) {
                 p.idle_for_export(bridge.project(p.telemetry_slot), io, n);
             }
@@ -387,6 +398,7 @@ impl DeviceRt {
             let played = p.play(ctx, telemetry, sample_rate, &mut self.master_l[..n], &mut self.master_r[..n]);
             self.missed |= played == Played::Missed;
         }
+        self.file_preview.mix(&mut self.master_l[..n], &mut self.master_r[..n], sample_rate);
         if let Some(rig) = &self.worker {
             rig.profile.add_buffer(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
         }

@@ -188,10 +188,10 @@ impl OutputRenderer {
         // **描く処理の最後に置くこと** — publish を 0 に畳む処理が、上の meters / DSP load publish に
         // 上書きされてはならない。
         // r.md #156: デバイス入力を使っているトラック (モニター / 入力メーター) がある間は「走っている」扱いにする
-        // (park するとコールバックが止まり、入力の音もメーターも止まる)。
+        // (park するとコールバックが止まり、入力の音もメーターも止まる)。試聴も、素材の無音の間に止めない。
         let idle = engine::buffer_is_idle(
             self.shared.app_active.load(Ordering::Acquire),
-            self.local.any_rolling() || self.local.any_input_live(),
+            self.local.any_rolling() || self.local.any_input_live() || self.local.is_auditioning(),
             0,
             self.local.shared.export_running.load(Ordering::Acquire),
             peak_l,

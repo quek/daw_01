@@ -90,6 +90,8 @@ pub enum EngineCommand {
     /// `[start, end)` を master へ加算する。デバイス全体。
     SamplerPreview { start: u64, end: u64 },
     SamplerPreviewStop,
+    /// ブラウザの試聴 ([`crate::file_preview`])。RT で解放しない: 最後の参照は recv loop の `FilePreviewHub` が持つ。
+    FilePreview(crate::file_preview::PreviewCommand),
 }
 
 /// [`EngineCommand`] の ring の深さ (人の操作速度なら RT が 1 buffer 遅れても溢れない)。

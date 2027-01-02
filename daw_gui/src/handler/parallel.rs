@@ -18,17 +18,20 @@ impl AppData {
     /// `chain` の `at` に空の Parallel (chain 1 本) を挿す (picker の 「Parallel」)。
     /// `at` は closure の中 (実行時の Song) で解決する。挿す chain は呼び出し側が決める (picker は
     /// `select_plugin_from_db` が、トラックが無ければ足してから渡す)。無い chain なら何もしない。
-    pub(crate) fn add_parallel(&mut self, chain: ChainRef, at: InsertAt) {
-        self.edit_song_checked(move |song| {
+    pub(crate) fn add_parallel(&mut self, chain: ChainRef, at: InsertAt) -> Option<u64> {
+        let mut created = None;
+        self.edit_song_checked(|song| {
             let Some(index) = at.resolve(song, chain) else {
                 return false;
             };
             let mut parallel = Parallel::new();
             parallel.id = song.alloc_device_id();
+            created = Some(parallel.id);
             parallel.chains[0].id = song.alloc_device_id();
             color_new_parallel(song, chain, &mut parallel);
             song.insert_device(chain, index, Device::Parallel(parallel))
         });
+        created
     }
 
     /// Group (Live の Ctrl+G): 選んだ device を順に抜き、 先頭の位置に Parallel (chain 1 本に

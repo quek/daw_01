@@ -4,7 +4,7 @@
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
-use crate::event_device::DeviceEvent;
+use crate::device_addr::InsertAt;
 use crate::handler::project::SavedSlot;
 use std::sync::{Arc};
 use common::model::{InstrumentSource, MAX_TRACK_GAIN, SendMode, Song};
@@ -58,11 +58,11 @@ impl AppData {
             return;
         }
         let Some(dest) = self.plugin_insert_chain(picker_target) else { return };
-        self.add_plugin_from_db(&id, dest, open_gui);
+        self.add_plugin_from_db(&id, dest, InsertAt::Default, open_gui);
     }
 
     /// `id` を足せるか: Parallel / 内蔵 device の picker id か、plugin DB にある id。
-    fn is_addable_device_id(&self, id: &str) -> bool {
+    pub(crate) fn is_addable_device_id(&self, id: &str) -> bool {
         if id == common::plugin_db::PARALLEL_PICKER_ID || common::model::NativeKind::from_picker_id(id).is_some() {
             return true;
         }
@@ -77,27 +77,31 @@ impl AppData {
         found
     }
 
-    /// `DeviceEvent::AddPlugin` / picker の選択: `id` を chain `dest` の既定位置 (r.md #129 Q6: 組み込みの手前) に
-    /// 挿す。音源トラック化 / Transform の既定値 / 有効かどうかは、**挿す chain の持ち主** のトラックで決める。
-    pub(crate) fn add_plugin_from_db(&mut self, id: &str, dest: common::model::ChainRef, open_gui: bool) {
+    /// `DeviceEvent::AddPlugin` / picker の選択 / ブラウザ: `id` を chain `dest` の `at` (既定位置は r.md #129 Q6: 組み込みの
+    /// 手前) に挿す。音源トラック化 / Transform の既定値 / 有効かどうかは、**挿す chain の持ち主** のトラックで決める。
+    /// 戻り値 = 足した device の id。
+    pub(crate) fn add_plugin_from_db(
+        &mut self,
+        id: &str,
+        dest: common::model::ChainRef,
+        at: InsertAt,
+        open_gui: bool,
+    ) -> Option<u64> {
         // r.md #110: 「Parallel」 は plugin ではなく container、 r.md #129 (Q8): 内蔵 4 種は daw_audio が
         // in-process で処理する device。 どちらも DB を引かない。内蔵は Shift なし (= GUI を開く) なら Par を開く。
-        let native = common::model::NativeKind::from_picker_id(id);
-        if id == common::plugin_db::PARALLEL_PICKER_ID || native.is_some() {
-            let ev = match native {
-                Some(kind) => DeviceEvent::AddNative { chain: dest, kind, open_panel: open_gui },
-                None => DeviceEvent::AddParallel { chain: dest, at: InsertAt::Default },
-            };
-            self.handle_event(AppEvent::Device(ev));
-            return;
+        if let Some(kind) = common::model::NativeKind::from_picker_id(id) {
+            return self.add_native(dest, kind, at, open_gui);
+        }
+        if id == common::plugin_db::PARALLEL_PICKER_ID {
+            return self.add_parallel(dest, at);
         }
         let Some(db) = self.ipc.plugin_db.clone() else {
             tracing::warn!(id, "plugin_db not available");
-            return;
+            return None;
         };
         let Some(entry) = db.find_by_id(id) else {
             tracing::error!(id, "plugin id not in database");
-            return;
+            return None;
         };
         let entry_id = entry.id.clone();
         let entry_format = entry.format;
@@ -108,7 +112,7 @@ impl AppData {
         let is_voicevox = entry_id.as_str() == common::plugin_db::BUILTIN_ID_VOICEVOX;
         // 音源トラック化 / Transform の既定値 / 有効かどうかは、cursor ではなく **挿す chain の持ち主** のトラックで
         // 決める (picker を別トラックの chain で開いていても、宛先を持つ `AddPlugin` でも取り違えない)。
-        let Some(owner) = self.cur.song_doc.song().chain_owner_track(dest) else { return };
+        let owner = self.cur.song_doc.song().chain_owner_track(dest)?;
 
         // 内蔵映像効果は GUI 描画パスで処理する device。plugin_host に
         // load せず (load_builtin に該当無し)、モデルへ append するだけ。engine の
@@ -117,9 +121,7 @@ impl AppData {
         // 評価して描画に使う。
         // v29: 新規 device の安定 id を Song allocator で採番する
         // (0 のまま送る/積むのは禁止 — id addressing の根)。
-        let Some(device_id) = self.edit_song(|song| song.alloc_device_id()) else {
-            return;
-        };
+        let device_id = self.edit_song(|song| song.alloc_device_id())?;
 
         let is_video = ports.is_video();
         // r.md #131: 無効なトラックへ足した plugin は Song に置くだけ (有効に戻したとき reconcile が載せる)。
@@ -151,10 +153,10 @@ impl AppData {
         if let Some(seed) = common::video_fx::def_by_id(&new_device.plugin_id).and_then(|def| def.seed_param()) {
             new_device.param_values.insert(seed.id, seed.kind.real_to_norm(crate::video_fx::random_seed(None)));
         }
-        // r.md #129 (Q6): 挿す位置は組み込みの手前。closure の中 (実行時の Song) で解決する。
+        // 挿す位置は closure の中 (実行時の Song) で解決する。
         self.edit_song(move |song| {
             let added_transform = new_device.plugin_id == common::video_fx::TRANSFORM_ID;
-            let at = song.default_insert_index(dest).unwrap_or(0);
+            let at = at.resolve(song, dest).unwrap_or(0);
             song.insert_device(dest, at, common::model::Device::Plugin(new_device));
             // master (`master_fx_chain`) にはトラックとしての印が無い。
             let Some(track) = song.track_by_id_mut(owner) else { return };
@@ -176,6 +178,7 @@ impl AppData {
                 track.source = InstrumentSource::Vocal;
             }
         });
+        Some(device_id)
     }
 
     /// picker で選んだ device を挿す chain。picker を開いた chain (まだ在れば) > cursor のトラック (master を含む)。
@@ -184,7 +187,7 @@ impl AppData {
     /// — 挿す先が無いのに選べた「追加」を、空のトラックだけ残して捨てない。足すのは device の追加と同じ event の中
     /// なので、トラックと device は 1 undo step。master 宛て (master の chain で picker を開いた / cursor が master) は
     /// そのまま master に挿し、トラックは足さない。
-    fn plugin_insert_chain(&mut self, picker_target: Option<common::model::ChainRef>) -> Option<common::model::ChainRef> {
+    pub(crate) fn plugin_insert_chain(&mut self, picker_target: Option<common::model::ChainRef>) -> Option<common::model::ChainRef> {
         let existing = self.existing_insert_chain(picker_target);
         if existing.is_some() || !self.cur.song_doc.song().tracks.is_empty() {
             return existing;
@@ -738,14 +741,12 @@ impl AppData {
 
     pub(crate) fn rebuild_picker_entries(&mut self) {
         // DB が無くても内蔵 4 種と Parallel は出す (r.md #129)。
+        self.ui_ephemeral.browser.generation += 1;
         self.ui_ephemeral.plugin_picker_entries = PluginPickEntry::build_all(self.ipc.plugin_db.as_deref());
     }
 
     pub(crate) fn refresh_picker_visible(&mut self) {
-        // master bus は audio FX と **映像効果** を持てる (Wave1: master 映像
-        // チェーン = master_fx_chain の video device を DAW の画面 1 枚に apply_chain)。master
-        // 選択中は FX / Video を名乗るものだけ出す (instrument / midi-fx だけのものは master に
-        // 挿せない)。通常トラックは全種別を混ぜて見せる。
+        // master 選択中は master に挿せるものだけ出す。通常トラックは全種別を混ぜて見せる。
         let master = self.cursor_track_id() == Some(common::model::MASTER_TRACK_ID);
         // 検索クエリは name / vendor に当てる (当て方と並べ方は `fuzzy::search`)。
         // r.md #101: 先頭の `v ` / `i ` / `f ` / `m ` は種別 (Video / Instrument /
@@ -755,11 +756,7 @@ impl AppData {
             .ui_ephemeral.plugin_picker_entries
             .iter()
             .filter(|e| {
-                !master
-                    || e.unreadable.is_some()
-                    || (e.categories.iter().any(|c| matches!(c, PluginCategory::Fx | PluginCategory::Video | PluginCategory::Native))
-                        // master の映像 device は画面にかける shader だけ (配置・可視化・字幕は master では何もしない)。
-                        && (!e.categories.contains(&PluginCategory::Video) || crate::video_fx::shader_def(&e.id).is_some()))
+                !master || e.unreadable.is_some() || fits_master(e)
             })
             .filter(|e| e.unreadable.is_some() || category.is_none_or(|want| e.categories.iter().any(|c| c.matches_filter(want))));
         let visible = crate::fuzzy::search(candidates, query, |e| [&e.name, &e.vendor]).into_iter().cloned().collect();
@@ -776,6 +773,14 @@ impl AppData {
         crate::app::resolve_plugin_name(&self.ipc.plugin_db, inst)
     }
 
+}
+
+/// master に挿せるか。master bus は audio FX と **映像効果** を持てる (Wave1: master 映像チェーン = master_fx_chain の
+/// video device を DAW の画面 1 枚に apply_chain)。instrument / midi-fx だけのものは挿せない。
+pub(crate) fn fits_master(e: &PluginPickEntry) -> bool {
+    e.categories.iter().any(|c| matches!(c, PluginCategory::Fx | PluginCategory::Video | PluginCategory::Native))
+        // master の映像 device は画面にかける shader だけ (配置・可視化・字幕は master では何もしない)。
+        && (!e.categories.contains(&PluginCategory::Video) || crate::video_fx::shader_def(&e.id).is_some())
 }
 
 /// 読めなかったプラグインの、画面下の 1 行。

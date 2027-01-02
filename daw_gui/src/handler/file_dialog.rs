@@ -41,6 +41,7 @@ impl AppData {
             let paths: Vec<PathBuf> = match mode {
                 FileDialogMode::Save => dialog.save_file().into_iter().collect(),
                 FileDialogMode::PickFile => dialog.pick_file().into_iter().collect(),
+                FileDialogMode::PickFolders => dialog.pick_folders().unwrap_or_default(),
                 FileDialogMode::PickFiles => dialog.pick_files().unwrap_or_default(),
             };
             proxy.send(AppEvent::FileDialogResult { owner, kind, paths });
@@ -58,6 +59,9 @@ impl AppData {
             Some("選んでいる間にタブを閉じたので")
         } else if for_song && owner.document != self.cur.song_doc.id_session() {
             Some("選んでいる間にそのタブの曲が入れ替わったので")
+        } else if matches!(kind, FileDialogKind::AddBrowserPlaces) {
+            // タブも曲も替えない。
+            None
         } else if !for_song || self.tabs.visiting_from.is_some() {
             self.front_tab_must_stay()
         } else {
@@ -127,6 +131,7 @@ impl AppData {
                 self.handle_event(AppEvent::AddAudioEventFromFile { clip, path, position_in_clip_beats });
             }
             FileDialogKind::SaveChordPreset { ids } => self.save_chord_preset(&path, &ids),
+            FileDialogKind::AddBrowserPlaces => self.add_browser_places(paths),
             FileDialogKind::InsertChordPreset { at } => self.insert_chord_preset(&path, at),
         }
     }

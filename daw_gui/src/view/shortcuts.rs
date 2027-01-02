@@ -233,6 +233,15 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: "daw.toggle_arrangement_collapsed", keys: &["Ctrl+Alt+B"], category: ShortcutCategory::GridView, description: "アレンジを畳む / 戻す (Mixer とエディタで画面を使う)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // r.md #158: Logic Pro の `I` (View > Show Inspector) と同キー。素の英字キーなので typing 中は入力欄へ譲る。
     ShortcutDef { name: "daw.toggle_inspector", keys: &["I"], category: ShortcutCategory::GridView, description: "インスペクタを開く / 閉じる (画面左)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    // ブラウザ。`Ctrl+F` は Live の検索、`Ctrl+Shift+B` は `B` の仲間。
+    ShortcutDef { name: "daw.toggle_browser", keys: &["Ctrl+Shift+B"], category: ShortcutCategory::GridView, description: "ブラウザを開く / 閉じる (画面左端)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.browser_find", keys: &["Ctrl+F"], category: ShortcutCategory::GridView, description: "ブラウザで検索する", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    // 1〜3 はグリッドのキーが先に宣言されているので、ブラウザがその名前で受け取る (`view::browser::take_keys`)。
+    ShortcutDef { name: "daw.browser_tag_4", keys: &["4"], category: ShortcutCategory::GridView, description: "ブラウザ: 選んだものをコレクションに入れる / 外す (1〜7)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_5", keys: &["5"], category: ShortcutCategory::GridView, description: "ブラウザ: コレクション 5 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_6", keys: &["6"], category: ShortcutCategory::GridView, description: "ブラウザ: コレクション 6 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_7", keys: &["7"], category: ShortcutCategory::GridView, description: "ブラウザ: コレクション 7 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.browser_clear_tags", keys: &["0"], category: ShortcutCategory::GridView, description: "ブラウザ: 選んだものをコレクションから全部外す", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // r.md #87 (クリップランチャー、計画書 Q5-b): 両方 → ランチャーのみ → アレンジのみ を巡回。
     // Ableton と同じ `Tab` 単体。daw-ui core の default binding には `tab_next` / `tab_prev`
     // (Tab focus traversal) があるが、**daw_gui はこの表からしか map を組まない**

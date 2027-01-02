@@ -101,6 +101,8 @@ pub struct AppConfig {
     pub track_colors_by_name: bool,
     /// 名前と色の表。`None` = はじめの表のまま。
     pub track_color_rules: Option<Vec<crate::track_color_rules::ColorRule>>,
+    /// ブラウザの開閉 / 幅 / 場所 / コレクション / 試聴の設定。`load` が範囲に畳む。
+    pub browser: crate::state::browser::BrowserPrefs,
 }
 
 /// 書き出しの画面が次に開くときの初期値。どの曲でも同じ所へ同じ形で書き出すことが多いので、曲ではなくアプリ設定に持つ。
@@ -208,6 +210,7 @@ impl AppConfig {
             export: prefs.export.clone(),
             track_colors_by_name: prefs.track_color_rules.enabled,
             track_color_rules: prefs.track_color_rules.to_saved(),
+            browser: prefs.browser.clone(),
         }
     }
 
@@ -266,6 +269,7 @@ impl Default for AppConfig {
             export: ExportPrefs::default(),
             track_colors_by_name: true,
             track_color_rules: None,
+            browser: crate::state::browser::BrowserPrefs::default(),
         }
     }
 }
@@ -306,6 +310,7 @@ pub fn load(path: impl AsRef<Path>) -> AppConfig {
     cfg.virtual_keyboard_velocity = cfg.virtual_keyboard_velocity.clamp(1, 127);
     // r.md #158: 手書き / 壊れた幅でもインスペクタの範囲に畳む (NaN は既定幅へ)。
     cfg.inspector_w = crate::handler::inspector_view::clamp_inspector_w(cfg.inspector_w);
+    cfg.browser.sanitize();
     cfg.mixer_launcher_rows = cfg.mixer_launcher_rows.clamp(1, crate::view::mixer_launcher::MAX_ROWS);
     cfg
 }
@@ -380,6 +385,7 @@ mod tests {
             },
             track_colors_by_name: false,
             track_color_rules: Some(vec![crate::track_color_rules::ColorRule { words: "笛".into(), color: [0.1, 0.2, 0.3] }]),
+            browser: crate::state::browser::BrowserPrefs { open: true, places: vec!["/samples".into()], ..Default::default() },
         };
         save(&path, &cfg).unwrap();
         let loaded = load(&path);
@@ -409,6 +415,7 @@ mod tests {
         assert_eq!(loaded.audio_device, cfg.audio_device);
         assert!(!loaded.track_colors_by_name);
         assert_eq!(loaded.track_color_rules, cfg.track_color_rules);
+        assert_eq!(loaded.browser, cfg.browser);
     }
 
     /// r.md #113: 手書きの `app_config.json` で C 揃えでない / 範囲外の鍵盤設定が来ても

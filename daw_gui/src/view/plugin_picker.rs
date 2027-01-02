@@ -23,7 +23,7 @@ const COL_GAP: f32 = 8.0;
 
 /// 種別タグ (INST / FX / MIDI / 映像 / 内蔵) の色。分類色はテーマの `daw.tag_*` が SSoT
 /// (ライトでは同じ色相のまま暗く沈む)。内蔵 device は audio FX なので FX と同じ色。
-fn tag_color(category: PluginCategory, theme: &crate::theme::Theme) -> daw_ui_renderer::Color {
+pub(crate) fn tag_color(category: PluginCategory, theme: &crate::theme::Theme) -> daw_ui_renderer::Color {
     match category {
         PluginCategory::Instrument => theme.daw.tag_instrument,
         PluginCategory::Fx | PluginCategory::Native => theme.daw.tag_fx,

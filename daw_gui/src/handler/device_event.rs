@@ -3,6 +3,7 @@
 //! 各 arm の本体は domain ごとの handler (`devices` / `device_relocate` / `parallel` /
 //! `automation_lanes` / `modulation`) のメソッドで、ここは振り分けるだけ。
 
+use crate::device_addr::InsertAt;
 use crate::event_device::DeviceEvent;
 use crate::state::AppData;
 
@@ -49,9 +50,13 @@ impl AppData {
             DeviceEvent::SetAuxInputTapPoint { device_id, port, tap_point } => {
                 self.set_aux_input_tap_point(device_id, port, tap_point);
             }
-            DeviceEvent::AddPlugin { chain, id, open_gui } => self.add_plugin_from_db(&id, chain, open_gui),
+            DeviceEvent::AddPlugin { chain, id, open_gui } => {
+                self.add_plugin_from_db(&id, chain, InsertAt::Default, open_gui);
+            }
             // ---- r.md #110 Parallel ----
-            DeviceEvent::AddParallel { chain, at } => self.add_parallel(chain, at),
+            DeviceEvent::AddParallel { chain, at } => {
+                self.add_parallel(chain, at);
+            }
             DeviceEvent::GroupDevices { device_ids } => self.group_devices(device_ids),
             DeviceEvent::UngroupParallel { parallel_id } => self.ungroup_parallel(parallel_id),
             DeviceEvent::AddParallelChain { parallel_id } => self.add_parallel_chain(parallel_id),
@@ -65,7 +70,9 @@ impl AppData {
             DeviceEvent::SetParallelSplit { parallel_id, split } => self.set_parallel_split(parallel_id, split),
             DeviceEvent::ToggleParallelNodeCollapsed { id } => self.toggle_parallel_node_collapsed(id),
             // ---- r.md #129 内蔵 device ----
-            DeviceEvent::AddNative { chain, kind, open_panel } => self.add_native(chain, kind, open_panel),
+            DeviceEvent::AddNative { chain, kind, open_panel } => {
+                self.add_native(chain, kind, InsertAt::Default, open_panel);
+            }
             DeviceEvent::NativeEdit { device_id, edit } => self.apply_native_edit(device_id, &edit),
             DeviceEvent::MasterLimiterEdit(edit) => self.apply_master_limiter_edit(edit),
             DeviceEvent::SetScListen { device_id } => self.request_sc_listen(device_id),

@@ -356,6 +356,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
 
     device_drag_over_headers(app, ui, &resp);
+    crate::view::browser::drag::over_headers(app, ui, &resp);
 
     // track header の右クリックメニューと改名 overlay (widget 外で重ねる)。
     crate::view::track_header_menu::draw(app, ui, &resp);

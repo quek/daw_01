@@ -37,6 +37,13 @@ pub struct SelectedClips<'s> {
 }
 
 impl AppData {
+    /// キーが編集面のものではない間 (inline リネーム中 / ブラウザの一覧が受け取っている)。編集面へ落ちるキーは全部ここで
+    /// 止める (ブラウザを使っている最中の Ctrl+X で、裏で選んだままのクリップを切り取らない)。
+    #[must_use]
+    pub fn edit_keys_held(&self) -> bool {
+        self.cur.inline_rename_active() || self.browser_has_keys()
+    }
+
     /// copy / cut / delete / duplicate / zoom が共有する **単一 arbiter**:
     /// 「いまキーボード操作の対象になっている編集面」 を 1 つに解決する
     /// (grill-me 2026-06-11)。 view ではなく `AppData` が持つ — 選択セマンティクスは
@@ -71,10 +78,11 @@ impl AppData {
     #[must_use]
     pub fn edit_surface(&self, is_pianoroll_active: bool) -> Option<EditSurface> {
         use EditSurface as S;
-        // 0. inline リネーム中はどの面も対象にしない (上記 doc 参照)。 対象の rename 状態の列挙は
+        // 0. inline リネーム中と、ブラウザの一覧がキーを受け取っている間は、どの面も対象にしない
+        //    (上記 doc 参照)。 対象の rename 状態の列挙は
         //    `ProjectState::inline_rename_active` が持つ (列見出し / インスペクタの chain 名のように、
         //    帯やインスペクタをスクロールするだけで入力欄が描かれなくなるものも全部)。
-        if self.cur.inline_rename_active() {
+        if self.edit_keys_held() {
             return None;
         }
         // 選択集合は面を跨いで共存できる (lasso は automation の点とクリップを両方拾う、

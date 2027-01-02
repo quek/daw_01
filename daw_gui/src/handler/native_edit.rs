@@ -11,6 +11,7 @@ use common::model::{
 };
 use common::protocol::AudioCommand;
 
+use crate::device_addr::InsertAt;
 use crate::event_native::{MasterLimiterEdit, NativeEdit};
 use crate::state::AppData;
 
@@ -66,13 +67,13 @@ impl AppData {
     /// picker の内蔵 4 種 (`DeviceEvent::AddNative`)。chain の既定位置 (Q6) へ追加分として挿す。
     /// 位置・id・番号はすべて closure の中で **実行時の Song** から求める。挿す chain は呼び出し側が決める
     /// (picker は `select_plugin_from_db` が、トラックが無ければ足してから渡す)。無い chain なら何もしない。
-    pub(crate) fn add_native(&mut self, chain: ChainRef, kind: NativeKind, open_panel: bool) {
+    pub(crate) fn add_native(&mut self, chain: ChainRef, kind: NativeKind, at: InsertAt, open_panel: bool) -> Option<u64> {
         let mut created = None;
         self.edit_song_checked(|song| {
             let Some(owner) = song.chain_owner_track(chain) else {
                 return false;
             };
-            let Some(at) = song.default_insert_index(chain) else {
+            let Some(at) = at.resolve(song, chain) else {
                 return false;
             };
             let id = song.alloc_device_id();
@@ -83,13 +84,12 @@ impl AppData {
             }
             inserted
         });
-        let Some(id) = created else {
-            return;
-        };
+        let id = created?;
         if open_panel {
             self.cur.view.look.open_rack_panels.insert(RackPanelKey::Device(id));
         }
         self.set_device_selection(vec![id]);
         self.cur.selection.device_anchor = Some(id);
+        Some(id)
     }
 }

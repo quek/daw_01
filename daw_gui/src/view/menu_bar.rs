@@ -287,6 +287,7 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 "daw.toggle_inspector",
                 AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible),
             );
+            event_item(m, "ブラウザ", "daw.toggle_browser", AppEvent::Browser(crate::event_browser::BrowserEvent::Toggle));
             add_panel_items(m);
             // r.md #55: Cubase の Window > Close All Plug-in Windows 相当。
             event_item(

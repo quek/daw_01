@@ -16,6 +16,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 mod audio_device;
 mod audio_rec;
+mod browser;
 mod camera;
 mod chords;
 mod chord_tools;
@@ -216,6 +217,9 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appDropSceneToArranger", launcher::daw_app_drop_scene_to_arranger, 2),
     ("appAllToArranger", launcher::daw_app_all_to_arranger, 0),
     ("launcherStateJson", launcher::daw_launcher_state_json, 0),
+    // ----- ブラウザ (`docs/plan_browser.md`) -----
+    ("browserEvent", browser::daw_browser_event, 2),
+    ("browserJson", browser::daw_browser_json, 0),
 ];
 
 fn register_daw_globals(ctx: &mut Context) -> Result<()> {

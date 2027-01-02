@@ -186,9 +186,7 @@ impl From<common::audio_decode::DecodeError> for ImportError {
             DecodeError::Io(s) => ImportError::IoError(s),
             DecodeError::Unsupported(s) => ImportError::UnsupportedFormat(s),
             DecodeError::Decode(s) => ImportError::DecodeFailed(s),
-            DecodeError::Empty => {
-                ImportError::DecodeFailed("audio file contained no samples".into())
-            }
+            e @ (DecodeError::Empty | DecodeError::Cancelled) => ImportError::DecodeFailed(e.to_string()),
         }
     }
 }

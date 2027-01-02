@@ -128,13 +128,22 @@ impl AppData {
                 format!("トラックプリセットを保存できません: {e:#}")
             }
         };
+        self.reload_browser_track_presets();
     }
 
     fn insert_track_preset(&mut self, id: DocId) {
         let Some(TrackPresetDialog::Browse(d)) = &self.ui_ephemeral.track_preset_dialog else { return };
         let above = d.above;
-        let Some(root) = self.track_presets_root() else { return };
+        if self.track_presets_root().is_none() {
+            return;
+        }
         self.ui_ephemeral.track_preset_dialog = None;
+        self.insert_track_preset_above(id, above);
+    }
+
+    /// プリセットを `above` のトラックの上に足す (`None` = 選んでいるトラックの上、居ない id = 一番下)。
+    pub(crate) fn insert_track_preset_above(&mut self, id: DocId, above: Option<u32>) {
+        let Some(root) = self.track_presets_root() else { return };
         let (common::project::LoadedProject { song, lyrics_changed, .. }, dir) = match store::load(&root, id) {
             Ok(loaded) => loaded,
             Err(e) => {
@@ -185,6 +194,7 @@ impl AppData {
             d.row_action = None;
             d.cursor = d.cursor.min(d.visible().len().saturating_sub(1));
         });
+        self.reload_browser_track_presets();
     }
 
     /// Esc / 外クリック。行の改名や確認の途中なら、それだけをやめて一覧に戻る。

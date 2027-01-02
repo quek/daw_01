@@ -1,0 +1,470 @@
+//! handler::browser — ブラウザ (`docs/plan_browser.md`) の開閉・分類・検索・選択・場所・コレクション。曲へ入れるのは
+//! [`super::browser_insert`]、試聴は [`super::browser_preview`]。
+//!
+//! 場所の走査は別スレッドでする (大きなフォルダや、繋がらない NAS で画面を止めない)。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use common::model::{AudioSourcePath, Song};
+
+use crate::app_types::{FileDialogKind, FileDialogMode};
+use crate::browser_index::{FileKind, FolderIndex, scan};
+use crate::browser_rows::{Sources, build};
+use crate::event::AppEvent;
+use crate::event_browser::BrowserEvent as Ev;
+use crate::state::AppData;
+use crate::state::browser::{COLLECTIONS, Label, RowId, RowsKey, Scan, Spot, clamp_w};
+use crate::widgets::select_modifier::SelectModifier;
+
+/// 見てきた分類を覚えておく数。
+const MAX_HISTORY: usize = 64;
+
+impl AppData {
+    pub(crate) fn handle_browser_event(&mut self, ev: Ev) {
+        match ev {
+            Ev::Toggle => self.set_browser_open(!self.ui_prefs.browser.open),
+            Ev::Find => {
+                self.set_browser_open(true);
+                self.show_browser_label(Label::All);
+                self.ui_ephemeral.browser.focus_search = true;
+            }
+            // ドラッグ中は状態だけ変え、離したときに保存する (インスペクタの幅と同じ)。
+            Ev::SetWidth { w, commit } => {
+                self.ui_prefs.browser.w = clamp_w(w);
+                if commit {
+                    self.persist_app_config();
+                }
+            }
+            Ev::Show(label) => self.show_browser_label(label),
+            Ev::Go(by) => self.go_browser_history(by),
+            Ev::SetQuery(query) => {
+                self.ui_ephemeral.browser.query = query;
+                // 選択も空にして、打ったらすぐ Enter / ↓ で一番上から選べるように。試聴はまだしない。
+                self.restart_browser_list();
+            }
+            Ev::Refresh => self.refresh_browser_rows(),
+            Ev::Focus(on) => self.ui_ephemeral.browser.focused = on,
+            Ev::SearchFocused => self.ui_ephemeral.browser.focus_search = false,
+            Ev::Click { row, at, modifier } => self.click_browser_row(Spot { row, at }, modifier),
+            Ev::PointAt { row, at } => {
+                let b = &mut self.ui_ephemeral.browser;
+                b.focused = true;
+                if b.selected.contains(&row) {
+                    return;
+                }
+                if let Some(at) = b.index_of(&Spot { row, at }) {
+                    self.choose_browser_row(at);
+                }
+            }
+            Ev::Move(by) => self.move_browser_cursor(by),
+            Ev::Inward => self.browser_inward(),
+            Ev::Outward => self.browser_outward(),
+            Ev::Activate => self.activate_browser_selection(),
+            Ev::AddSelected(dest) => {
+                let items = self.ui_ephemeral.browser.selected_items();
+                self.insert_browser_items(&items, dest);
+            }
+            Ev::Drop { items, dest } => {
+                // 落とした先で続けて編集する。
+                self.ui_ephemeral.browser.focused = false;
+                self.insert_browser_items(&items, dest);
+            }
+            Ev::ToggleTag(n) => self.toggle_browser_tag(n),
+            Ev::ClearTags => self.edit_browser_tags(|_| 0),
+            Ev::BeginRenameCollection(n) => {
+                let name = self.ui_prefs.browser.collections.get(usize::from(n)).cloned();
+                self.ui_ephemeral.browser.renaming = name.map(|name| (n, name));
+            }
+            Ev::SetCollectionName(new) => {
+                if let Some((_, name)) = &mut self.ui_ephemeral.browser.renaming {
+                    *name = new;
+                }
+            }
+            Ev::CommitCollectionName => {
+                if let Some((n, name)) = self.ui_ephemeral.browser.renaming.take()
+                    && !name.trim().is_empty()
+                    && let Some(slot) = self.ui_prefs.browser.collections.get_mut(usize::from(n))
+                {
+                    *slot = name.trim().to_string();
+                    self.persist_app_config();
+                }
+            }
+            Ev::CancelRenameCollection => self.ui_ephemeral.browser.renaming = None,
+            Ev::PickPlaces => {
+                let dialog = rfd::FileDialog::new().set_title("ブラウザに足すフォルダ");
+                self.spawn_file_dialog(dialog, FileDialogMode::PickFolders, FileDialogKind::AddBrowserPlaces);
+            }
+            Ev::AddPlaces(paths) => self.add_browser_places(paths),
+            Ev::RemovePlace(root) => self.remove_browser_place(&root),
+            Ev::Rescan => self.scan_browser_places(),
+            Ev::Scanned { request, root, index } => self.on_browser_scanned(request, root, index),
+            Ev::OpenFolder(path) => open_in_file_manager(path),
+            Ev::TogglePreview => self.toggle_browser_preview(),
+            Ev::SeekPreview(secs) => self.play_browser_preview(secs),
+            Ev::SetAutoPreview(on) => {
+                self.ui_prefs.browser.auto_preview = on;
+                self.persist_app_config();
+            }
+            Ev::SetPreviewVolume { volume, commit } => self.set_browser_preview_volume(volume, commit),
+            Ev::PreviewLoaded { request, content } => self.on_browser_preview_loaded(request, content),
+        }
+    }
+
+    fn set_browser_open(&mut self, open: bool) {
+        if self.ui_prefs.browser.open == open {
+            return;
+        }
+        self.ui_prefs.browser.open = open;
+        self.persist_app_config();
+        if open {
+            self.browser_shown();
+        } else {
+            self.stop_browser_preview();
+            let b = &mut self.ui_ephemeral.browser;
+            b.focused = false;
+            b.renaming = None;
+        }
+    }
+
+    /// 開いたとき (開いたまま起動したときも)。場所とプリセットを読むのは最初の 1 度だけ。
+    pub(crate) fn browser_shown(&mut self) {
+        if !std::mem::replace(&mut self.ui_ephemeral.browser.loaded, true) {
+            self.scan_browser_places();
+        }
+        self.refresh_browser_rows();
+    }
+
+    /// キーを一覧が受け取っている (見えていて、最後に押したのがブラウザ)。
+    #[must_use]
+    pub fn browser_has_keys(&self) -> bool {
+        self.ui_ephemeral.browser.focused && crate::view::browser::panel_width(self) > 0.0
+    }
+
+    /// 分類を替える。検索語はそのまま (「kick」と打ってから分類だけ替えられる)。
+    fn show_browser_label(&mut self, label: Label) {
+        let b = &mut self.ui_ephemeral.browser;
+        if b.label != label {
+            b.back.push((std::mem::replace(&mut b.label, label), b.query.clone()));
+            if b.back.len() > MAX_HISTORY {
+                b.back.remove(0);
+            }
+            b.forward.clear();
+            self.restart_browser_list();
+        }
+    }
+
+    fn go_browser_history(&mut self, by: i32) {
+        let b = &mut self.ui_ephemeral.browser;
+        let (from, to) = if by < 0 { (&mut b.back, &mut b.forward) } else { (&mut b.forward, &mut b.back) };
+        let Some((label, query)) = from.pop() else { return };
+        to.push((std::mem::replace(&mut b.label, label), std::mem::replace(&mut b.query, query)));
+        self.restart_browser_list();
+    }
+
+    /// 見るものが変わったので、選択を空にして頭から見せる。
+    fn restart_browser_list(&mut self) {
+        let b = &mut self.ui_ephemeral.browser;
+        b.selected.clear();
+        (b.cursor, b.anchor, b.reveal) = (None, None, true);
+        self.refresh_browser_rows();
+    }
+
+    // ---- 行 ----
+
+    fn browser_rows_key(&self) -> RowsKey {
+        let b = &self.ui_ephemeral.browser;
+        let project = (b.label == Label::ThisProject).then(|| (self.cur.key, self.cur.song_doc.sync_epoch()));
+        RowsKey { label: b.label.clone(), query: b.query.clone(), generation: b.generation, project }
+    }
+
+    /// 一覧の元が、行を作ったときから変わったか (再スキャン / 曲の編集 / タブの切り替え)。
+    #[must_use]
+    pub fn browser_rows_stale(&self) -> bool {
+        self.ui_ephemeral.browser.rows_key.as_ref() != Some(&self.browser_rows_key())
+    }
+
+    pub(crate) fn refresh_browser_rows(&mut self) {
+        let key = self.browser_rows_key();
+        if self.ui_ephemeral.browser.rows_key.as_ref() == Some(&key) {
+            return;
+        }
+        let b = &self.ui_ephemeral.browser;
+        let prefs = &self.ui_prefs.browser;
+        let sources = Sources {
+            prefs,
+            devices: &self.ui_ephemeral.plugin_picker_entries,
+            fm4: crate::state::fm4_preset::entries(&self.ui_prefs.fm4_presets),
+            track_presets: &b.track_presets,
+            places: prefs.places.iter().filter_map(|p| b.places.get(p)?.index.clone()).collect(),
+            project: if b.label == Label::ThisProject { self.project_media() } else { Vec::new() },
+        };
+        let built = build(&sources, &b.label, &b.query, &b.expanded);
+        let b = &mut self.ui_ephemeral.browser;
+        (b.rows, b.hidden_hits, b.rows_key) = (built.rows, built.hidden, Some(key));
+        if b.selected.is_empty() && b.cursor.is_none() && b.anchor.is_none() {
+            return;
+        }
+        let live: std::collections::HashSet<&RowId> = b.rows.iter().map(|r| &r.id).collect();
+        b.selected.retain(|id| live.contains(id));
+        b.cursor.take_if(|spot| !live.contains(&spot.row));
+        b.anchor.take_if(|spot| !live.contains(&spot.row));
+    }
+
+    /// 開閉 / 索引 / プリセット / コレクションが変わったので、行を作り直す。
+    fn rebuild_browser_rows(&mut self) {
+        self.ui_ephemeral.browser.generation += 1;
+        self.refresh_browser_rows();
+    }
+
+    /// 開いている曲が使っている素材のファイル (名前順、重複なし)。
+    fn project_media(&self) -> Vec<(String, PathBuf)> {
+        let dir = self.project_dir();
+        let mut out = media_files(self.cur.song_doc.song(), dir.as_deref());
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|(_, path)| seen.insert(path.clone()));
+        out.sort_by(|a, b| crate::browser_index::natural_cmp(&a.0, &b.0));
+        out
+    }
+
+    // ---- 選択 ----
+
+    /// `at` の行だけを選ぶ。
+    fn choose_browser_row(&mut self, at: usize) {
+        let b = &mut self.ui_ephemeral.browser;
+        let spot = Spot { row: b.rows[at].id.clone(), at };
+        b.selected = [spot.row.clone()].into();
+        b.anchor = Some(spot.clone());
+        b.cursor = Some(spot);
+    }
+
+    fn click_browser_row(&mut self, spot: Spot, modifier: SelectModifier) {
+        let b = &mut self.ui_ephemeral.browser;
+        b.focused = true;
+        let Some(clicked) = b.index_of(&spot) else { return };
+        if modifier == SelectModifier::Single {
+            let opens = b.rows[clicked].expanded.is_some();
+            self.choose_browser_row(clicked);
+            if opens {
+                self.toggle_browser_row(spot.row);
+            } else {
+                self.preview_browser_cursor();
+            }
+            return;
+        }
+        let prev: Vec<usize> = (0..b.rows.len()).filter(|&i| b.selected.contains(&b.rows[i].id)).collect();
+        let anchor = b.anchor.as_ref().and_then(|a| b.index_of(a));
+        let next = modifier.resolve(&prev, clicked, || anchor.map(|a| (a.min(clicked)..=a.max(clicked)).collect()));
+        b.selected = next.into_iter().map(|i| b.rows[i].id.clone()).collect();
+        let spot = Spot { at: clicked, ..spot };
+        if modifier.updates_anchor() {
+            b.anchor = Some(spot.clone());
+        }
+        b.cursor = Some(spot);
+    }
+
+    fn move_browser_cursor(&mut self, by: i32) {
+        let b = &self.ui_ephemeral.browser;
+        let Some(last) = b.rows.len().checked_sub(1) else { return };
+        // まだ選んでいなければ、↓ は先頭から、↑ は末尾から。
+        let next = match b.cursor_index() {
+            Some(now) => now.saturating_add_signed(by as isize).min(last),
+            None if by > 0 => (by as usize - 1).min(last),
+            None => last,
+        };
+        self.choose_browser_row(next);
+        self.ui_ephemeral.browser.reveal = true;
+        self.ui_ephemeral.browser.focused = true;
+        self.preview_browser_cursor();
+    }
+
+    fn toggle_browser_row(&mut self, row: RowId) {
+        let expanded = &mut self.ui_ephemeral.browser.expanded;
+        if !expanded.remove(&row) {
+            expanded.insert(row);
+        }
+        self.rebuild_browser_rows();
+    }
+
+    fn browser_inward(&mut self) {
+        let b = &self.ui_ephemeral.browser;
+        let Some(row) = b.cursor_index().map(|i| &b.rows[i]) else { return };
+        match row.expanded {
+            Some(false) => {
+                let id = row.id.clone();
+                self.toggle_browser_row(id);
+            }
+            Some(true) => self.move_browser_cursor(1),
+            None => self.toggle_browser_preview(),
+        }
+    }
+
+    fn browser_outward(&mut self) {
+        let b = &self.ui_ephemeral.browser;
+        let Some(at) = b.cursor_index() else { return };
+        let row = &b.rows[at];
+        if row.expanded == Some(true) {
+            let id = row.id.clone();
+            self.toggle_browser_row(id);
+        } else if let Some(parent) = b.rows[..at].iter().rposition(|r| r.depth < row.depth) {
+            self.move_browser_cursor(parent as i32 - at as i32);
+        }
+    }
+
+    fn activate_browser_selection(&mut self) {
+        let b = &self.ui_ephemeral.browser;
+        // 検索してすぐ Enter なら、一番よく当たったもの。
+        if b.cursor.is_none() && !b.query.trim().is_empty() {
+            self.move_browser_cursor(1);
+        }
+        let b = &self.ui_ephemeral.browser;
+        if let Some(row) = b.cursor_index().map(|i| &b.rows[i]).filter(|r| r.expanded.is_some()) {
+            let id = row.id.clone();
+            self.toggle_browser_row(id);
+            return;
+        }
+        let items = b.selected_items();
+        self.insert_browser_items(&items, crate::event_browser::BrowserDest::Selected);
+    }
+
+    // ---- コレクション ----
+
+    /// 選んでいるもの全部に付いていれば外し、そうでなければ全部に付ける。
+    fn toggle_browser_tag(&mut self, n: u8) {
+        if usize::from(n) >= COLLECTIONS {
+            return;
+        }
+        let (bit, prefs) = (1u8 << n, &self.ui_prefs.browser);
+        let all = self.browser_taggable().iter().all(|key| prefs.tagged.get(key).is_some_and(|bits| bits & bit != 0));
+        self.edit_browser_tags(|bits| if all { bits & !bit } else { bits | bit });
+    }
+
+    /// 選んでいるものの保存名 (見つからないプラグインも、外せるように含む)。
+    fn browser_taggable(&self) -> Vec<String> {
+        let b = &self.ui_ephemeral.browser;
+        b.rows.iter().filter(|r| b.selected.contains(&r.id)).filter_map(|r| r.item()?.key()).collect()
+    }
+
+    fn edit_browser_tags(&mut self, f: impl Fn(u8) -> u8) {
+        for key in self.browser_taggable() {
+            let tagged = &mut self.ui_prefs.browser.tagged;
+            match f(tagged.get(&key).copied().unwrap_or(0)) {
+                0 => drop(tagged.remove(&key)),
+                bits => drop(tagged.insert(key, bits)),
+            }
+        }
+        self.persist_app_config();
+        if matches!(self.ui_ephemeral.browser.label, Label::Collection(_)) {
+            self.rebuild_browser_rows();
+        }
+    }
+
+    // ---- 場所 ----
+
+    /// フォルダを足して、最後に足したものを見せる。ファイルと、もうある場所は足さない。
+    pub(crate) fn add_browser_places(&mut self, paths: Vec<PathBuf>) {
+        // 設定は文字で保存するので、文字にできないパスは覚えられない。
+        let (folders, unnamed): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().filter(|p| p.is_dir()).partition(|p| p.to_str().is_some());
+        let Some(last) = folders.last().cloned() else {
+            let why = if unnamed.is_empty() { "ブラウザに足せるのはフォルダです" } else { "名前に読めない文字のあるフォルダは足せません" };
+            self.ui_ephemeral.status_message = why.into();
+            return;
+        };
+        for root in folders {
+            if !self.ui_prefs.browser.places.contains(&root) {
+                self.ui_prefs.browser.places.push(root.clone());
+                self.scan_browser_place(root);
+            }
+        }
+        self.persist_app_config();
+        self.show_browser_label(Label::Place(last));
+    }
+
+    /// 場所を外す (ファイルは消さない)。
+    fn remove_browser_place(&mut self, root: &PathBuf) {
+        self.ui_prefs.browser.places.retain(|p| p != root);
+        self.persist_app_config();
+        let b = &mut self.ui_ephemeral.browser;
+        if let Some(scan) = b.places.remove(root).and_then(|p| p.scan) {
+            scan.cancel.store(true, Ordering::Relaxed);
+        }
+        let gone = Label::Place(root.clone());
+        let was_shown = b.label == gone;
+        if was_shown {
+            self.show_browser_label(Label::All);
+        }
+        let b = &mut self.ui_ephemeral.browser;
+        b.back.retain(|(label, _)| *label != gone);
+        b.forward.retain(|(label, _)| *label != gone);
+        self.rebuild_browser_rows();
+    }
+
+    fn scan_browser_places(&mut self) {
+        for root in self.ui_prefs.browser.places.clone() {
+            self.scan_browser_place(root);
+        }
+        self.reload_fm4_presets();
+        self.reload_browser_track_presets();
+        self.refresh_browser_rows();
+    }
+
+    /// トラックプリセットの一覧を読み直す (保存・改名・削除のあとも)。まだ開いていなければ、開いたときに読む。
+    pub(crate) fn reload_browser_track_presets(&mut self) {
+        let b = &mut self.ui_ephemeral.browser;
+        if let Some(dirs) = self.ui_prefs.app_dirs.as_ref().filter(|_| b.loaded) {
+            b.track_presets = crate::track_preset_store::list(&dirs.track_presets_dir());
+            b.generation += 1;
+        }
+    }
+
+    fn scan_browser_place(&mut self, root: PathBuf) {
+        let b = &mut self.ui_ephemeral.browser;
+        let (request, cancel) = (b.next_request(), Arc::new(AtomicBool::new(false)));
+        let scan_state = Scan { request, cancel: Arc::clone(&cancel) };
+        if let Some(old) = b.places.entry(root.clone()).or_default().scan.replace(scan_state) {
+            old.cancel.store(true, Ordering::Relaxed);
+        }
+        let proxy = self.ipc.event_proxy.clone();
+        std::thread::spawn(move || {
+            let index = if root.is_dir() {
+                let Some(index) = scan(&root, &|| !cancel.load(Ordering::Relaxed)) else { return };
+                Some(Arc::new(index))
+            } else {
+                None
+            };
+            proxy.send(AppEvent::Browser(Ev::Scanned { request, root, index }));
+        });
+    }
+
+    fn on_browser_scanned(&mut self, request: u64, root: PathBuf, index: Option<Arc<FolderIndex>>) {
+        let Some(place) = self.ui_ephemeral.browser.places.get_mut(&root) else { return };
+        if place.scan.take_if(|s| s.request == request).is_none() {
+            return;
+        }
+        place.index = index;
+        self.rebuild_browser_rows();
+    }
+}
+
+fn open_in_file_manager(path: PathBuf) {
+    let folder = if path.is_dir() { Some(path) } else { path.parent().map(PathBuf::from) };
+    let Some(folder) = folder else { return };
+    std::thread::spawn(move || {
+        if let Err(e) = std::process::Command::new("xdg-open").arg(&folder).status() {
+            tracing::warn!(error = %e, folder = %folder.display(), "failed to open the folder");
+        }
+    });
+}
+
+/// `song` の素材のうち、ファイルのあるもの (表示名、絶対パス)。合成した歌声のようにファイルを持たないものは無い。
+fn media_files(song: &Song, dir: Option<&std::path::Path>) -> Vec<(String, PathBuf)> {
+    let media = &song.media;
+    let audio = media.audio_sources.values().filter(|s| !matches!(s.path, AudioSourcePath::Generated { .. }));
+    let file_name = |p: PathBuf| Some((p.file_name()?.to_string_lossy().into_owned(), p));
+    let audio = audio.filter_map(|s| file_name(s.path.resolve(dir)?));
+    let video = media.video_sources.values().filter_map(|s| file_name(s.path.resolve(dir)?));
+    let image = media.image_sources.values().filter_map(|s| Some((s.display_name().into_owned(), s.path.resolve(dir)?)));
+    audio.chain(video).chain(image).filter(|(_, path)| FileKind::of(path).is_some()).collect()
+}

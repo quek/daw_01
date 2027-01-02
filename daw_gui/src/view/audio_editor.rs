@@ -303,14 +303,19 @@ fn draw_source_info(
         AudioSourcePath::ProjectRelative(p) | AudioSourcePath::Absolute(p) => p.display().to_string(),
         AudioSourcePath::Generated { id } => format!("生成した音声 #{id}"),
     };
-    let channels = match source.channels {
-        1 => "モノラル".to_string(),
-        2 => "ステレオ".to_string(),
-        n => format!("{n} ch"),
-    };
+    let channels = channels_text(source.channels);
     #[allow(clippy::cast_precision_loss)]
     let secs = source.frames as f64 / f64::from(source.sample_rate.max(1));
     let pieces = if audio.events.len() > 1 { format!("  ·  このクリップに {} 片", audio.events.len()) } else { String::new() };
     let text = format!("{path}  ·  {secs:.1} 秒  ·  {} Hz  ·  {channels}{pieces}", source.sample_rate);
     ui.label_at_clipped("audio_editor_meta", &text, rect, 10.0, app.theme.core.text_dim);
+}
+
+/// チャンネル数の表示名。
+pub(crate) fn channels_text(channels: u16) -> String {
+    match channels {
+        1 => "モノラル".into(),
+        2 => "ステレオ".into(),
+        n => format!("{n} ch"),
+    }
 }

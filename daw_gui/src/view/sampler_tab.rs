@@ -466,9 +466,5 @@ pub fn draw_drag_chip(app: &AppData, ui: &mut Ui<'_, AppData>) {
     } else {
         return;
     };
-    let Some((px, py)) = ui.pointer().pos else { return };
-    let core = &app.theme.core;
-    let chip = Rect { x: px + 12.0, y: py + 12.0, w: 130.0, h: 22.0 };
-    ui.panel_with_border("capture_drag_chip", chip, core.panel_raised, core.accent_line_on(core.panel_raised), 1.0, 3.0);
-    ui.label_at("capture_drag_label", &label, chip.x + 8.0, chip.y + 5.0, 11.0, core.text);
+    crate::view::root::drag_chip(app, ui, &label);
 }

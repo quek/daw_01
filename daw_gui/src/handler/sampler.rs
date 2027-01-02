@@ -190,7 +190,7 @@ impl AppData {
         self.sampler.prune_selection();
     }
 
-    /// `on_tick` から: 試聴の期限切れ (engine 側も止める) と MIDI Capture の古いノートの回収。
+    /// `on_tick` から: 試聴 (ブラウザのものも) の期限切れ (engine 側も止める) と MIDI Capture の古いノートの回収。
     pub(crate) fn sampler_housekeeping(&mut self) {
         let now = std::time::Instant::now();
         if self.sampler.preview_until.is_some_and(|t| t <= now) {
@@ -199,6 +199,7 @@ impl AppData {
         if self.midi_capture.preview.is_some_and(|(_, until)| until <= now) {
             self.stop_midi_capture_preview();
         }
+        self.browser_preview_housekeeping(now);
         let seconds = self.sampler_seconds();
         self.midi_capture.prune(wall_clock_ns(), seconds);
     }
@@ -287,6 +288,8 @@ impl AppData {
             return;
         }
         let Some((start_ns, end_ns)) = self.midi_capture.selection else { return };
+        // 試聴の口は曲に 1 つ。
+        self.stop_browser_preview();
         let Some(track_id) = self.cursor_track_id() else {
             self.ui_ephemeral.status_message = "MIDI Capture: 試聴するトラックを選んでください".into();
             return;
@@ -327,11 +330,12 @@ impl AppData {
         }
     }
 
-    /// `project` で鳴らしている試聴を止める (曲の差し替え・タブを閉じるとき)。
-    pub(crate) fn stop_midi_capture_preview_of(&mut self, project: common::protocol::ProjectKey) {
+    /// `project` の音源で鳴らしている試聴 (MIDI Capture / ブラウザの MIDI) を止める (曲の差し替え・タブを閉じるとき)。
+    pub(crate) fn stop_note_previews_of(&mut self, project: common::protocol::ProjectKey) {
         if self.midi_capture.preview.is_some_and(|(owner, _)| owner == project) {
             self.stop_midi_capture_preview();
         }
+        self.stop_browser_notes_of(project);
     }
 
     /// 選択範囲を MIDI clip にしてアレンジ / セルへ置く。

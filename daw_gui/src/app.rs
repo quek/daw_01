@@ -203,6 +203,7 @@ impl AppData {
                     .loudness_report_rect
                     .map(|[x, y, w, h]| daw_ui_renderer::Rect { x, y, w, h }),
                 side: app_config.side_panels(),
+                browser: app_config.browser.clone(),
                 side_base: None,
                 meter_settings: app_config.meter,
                 // r.md #75: VOICEVOX 合成の塊の長さ (秒)。load 側でクランプ済。
@@ -239,6 +240,7 @@ impl AppData {
                 resource_panel_open: false,
                 placement_edit: false,
                 track_preset_dialog: None,
+                browser: Default::default(),
                 capturing_screen: false,
                 screen_size: (0.0, 0.0),
                 export_size_view: false,
@@ -940,6 +942,7 @@ impl AppData {
             AppEvent::ToggleEditorPanel => self.toggle_editor_panel(),
             AppEvent::ToggleArrangementCollapsed => self.toggle_arrangement_collapsed(),
             AppEvent::Sampler(ev) => self.handle_sampler_event(ev),
+            AppEvent::Browser(ev) => self.handle_browser_event(ev),
             AppEvent::AudioRec(ev) => self.handle_audio_rec_event(ev),
             AppEvent::AudioDevice(ev) => self.handle_audio_device_event(ev),
             AppEvent::VirtualKeyboard(ev) => self.handle_virtual_keyboard_event(ev),

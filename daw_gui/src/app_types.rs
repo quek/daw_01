@@ -1149,6 +1149,8 @@ pub enum FileDialogKind {
     SaveChordPreset { ids: Vec<u32> },
     /// r.md #157: 挿入するコード進行プリセット。置く位置 (拍)。
     InsertChordPreset { at: f64 },
+    /// ブラウザに足すフォルダ。
+    AddBrowserPlaces,
 }
 
 impl FileDialogKind {
@@ -1156,13 +1158,14 @@ impl FileDialogKind {
     /// (`docs/plan_project_tabs.md` Q4)。
     #[must_use]
     pub fn is_for_song(&self) -> bool {
-        !matches!(self, Self::OpenProject)
+        !matches!(self, Self::OpenProject | Self::AddBrowserPlaces)
     }
 }
 
 /// `spawn_file_dialog` が走らせる rfd dialog の呼び出し種別。
 pub(crate) enum FileDialogMode {
     Save,
+    PickFolders,
     PickFile,
     PickFiles,
 }

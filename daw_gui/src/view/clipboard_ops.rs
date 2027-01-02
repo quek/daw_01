@@ -393,7 +393,7 @@ let dup_shared = ui.take_shortcut("daw.duplicate_clip_shared");
 let dup_unique = ui.take_shortcut("daw.duplicate_clip_unique");
 // inline rename 中は何も複製しない (Delete / Cut / Copy と同じ門 = `edit_surface` の手順 0。入力欄が画面外へ
 // 出て typing lock が外れても、D が複製に化けない)。下のセル / 範囲の分岐は `edit_surface` を通らないのでここで止める。
-if app.cur.inline_rename_active() {
+if app.edit_keys_held() {
     return;
 }
 // r.md #71 (プラグインのコピー / 移動): device 面は D / Alt+D で同じ動作

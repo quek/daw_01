@@ -17,7 +17,7 @@ pub(super) fn daw_audition_chord(_this: &JsValue, args: &[JsValue], ctx: &mut Co
 }
 
 /// `daw.pumpAssetDecode()` — 音源の decode の途中結果をキャッシュへ取り込む (`on_asset_decode_tick`)。
-/// script モードは裏スレッドの `AssetDecodeTick` を配らない (`RecordingDispatcher` が溜めるだけ) ので、
+/// script モードは裏スレッドの `AssetDecodeTick` を配らない (`ScriptHost::flush_after_call`) ので、
 /// 開いたプロジェクトの波形 / 解析を待つ script はこれを回す。取り込みが終わっていれば `true`。
 pub(super) fn daw_pump_asset_decode(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     let done = with_app(|app, _side, _io| {

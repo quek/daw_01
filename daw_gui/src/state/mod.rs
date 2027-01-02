@@ -19,6 +19,7 @@ pub mod node_index;
 pub mod plugin_params;
 /// plugin の返す、param の値の文字の控え (所有者は `PluginParamTable`)。
 pub mod param_texts;
+pub mod browser;
 pub mod transport;
 pub mod live_readouts;
 pub mod selection;

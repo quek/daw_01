@@ -12,12 +12,14 @@ use daw_ui_core::{Edit, Ui};
 use crate::app::{AppData, AppEvent};
 use crate::app_types::{ImportTrackTarget, ProjectTransferPayload};
 use crate::clipboard::{ClipCopy, ClipboardPayload, LauncherCellCopy, cells_from_clips, clips_from_cells, dense_ranks, dense_row_ranks};
+use crate::event_browser::BrowserDest;
 use crate::event_clipboard::{CellPasteDest, ClipPasteDest, ClipboardEvent, PasteContent, PasteOrigin};
 use crate::event_launcher::{LauncherPane, LauncherRow};
 use crate::event_sampler::SamplerEvent;
 use crate::handler::launcher_carry::{CarriedRow, CarryInto, Grabbed};
 use crate::handler::launcher_cells::row_accepts_cells;
 use crate::state::LauncherFocus;
+use crate::state::browser::BROWSER_DRAG_KIND;
 use crate::state::midi_capture::{MIDI_CAPTURE_DRAG_KIND, MidiCaptureDragPayload};
 use crate::state::sampler::{SAMPLER_DRAG_KIND, SamplerDragPayload};
 
@@ -57,17 +59,21 @@ pub(crate) fn import_files(ui: &mut Ui<'_, AppData>, paths: Vec<PathBuf>, target
     crate::view::push_event(ui, AppEvent::ImportFiles { paths, target, target_beat });
 }
 
-/// Sampler / MIDI Capture の範囲を運んでいるか。
+/// 着地先をファイルと同じに解くもの (Sampler / MIDI Capture の範囲、ブラウザから運ぶもの) を運んでいるか。
 pub(crate) fn is_capture_drag(ui: &Ui<'_, AppData>) -> bool {
-    matches!(ui.dragging_kind(), Some(SAMPLER_DRAG_KIND | MIDI_CAPTURE_DRAG_KIND))
+    matches!(ui.dragging_kind(), Some(SAMPLER_DRAG_KIND | MIDI_CAPTURE_DRAG_KIND | BROWSER_DRAG_KIND))
 }
 
-/// 運んできた Sampler / MIDI Capture の範囲を `target` へ置く (離したフレームに呼ぶ)。`None` = 置けない所なので捨てる。
+/// 運んできた範囲 / ブラウザのものを `target` へ置く (離したフレームに呼ぶ)。`None` = 置けない所なので捨てる。
 pub(crate) fn drop_capture(ui: &mut Ui<'_, AppData>, target: Option<ImportTrackTarget>, target_beat: Option<f64>) {
     let Some(target) = target else {
         ui.cancel_drag();
         return;
     };
+    if ui.dragging_kind() == Some(BROWSER_DRAG_KIND) {
+        crate::view::browser::drag::drop_on(ui, BrowserDest::Drop { target, beat: target_beat });
+        return;
+    }
     let event = if let Some(p) = ui.take_drag_payload::<SamplerDragPayload>(SAMPLER_DRAG_KIND) {
         SamplerEvent::Drop { start_frame: p.start_frame, end_frame: p.end_frame, target, target_beat }
     } else if let Some(p) = ui.take_drag_payload::<MidiCaptureDragPayload>(MIDI_CAPTURE_DRAG_KIND) {

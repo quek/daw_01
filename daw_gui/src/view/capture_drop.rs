@@ -11,13 +11,15 @@ use daw_ui_core::Ui;
 use daw_ui_renderer::Rect;
 
 use crate::app::AppData;
-use crate::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
+use crate::app_types::{ImportTrackTarget, PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
 use crate::clipboard::ClipboardPayload;
 use crate::event_launcher::{LauncherPane, LauncherRow};
 use crate::view::arrangement_view::file_drop_target;
+use crate::view::browser;
 use crate::view::launcher_bridge::row_of;
 use crate::view::session_drop;
 use crate::widgets::arrangement::ArrangementResponse;
+use crate::widgets::arrangement::launcher::LauncherCellKey;
 
 pub(crate) fn take_capture_drops(
     app: &AppData,
@@ -30,6 +32,10 @@ pub(crate) fn take_capture_drops(
 ) {
     let pointer = ui.pointer();
     if !pointer.primary_just_released {
+        draw_landing(app, ui, resp, canvas_area, |x| {
+            arr_snap.snap_beat((scroll_beat + f64::from((x - canvas_area.x) / zoom)).max(0.0), /* alt: */ false, zoom)
+                - scroll_beat
+        }, zoom);
         return;
     }
     let Some(pos) = pointer.pos else { return };
@@ -56,7 +62,7 @@ pub(crate) fn take_capture_drops(
     if !session_drop::is_capture_drag(ui) {
         return;
     }
-    let Some(target) = file_drop_target(app, resp, pos) else {
+    let Some((target, _)) = landing(app, ui, resp, pos) else {
         // 帯の停止列 / 見出しなど、置けない場所: 消費して何もしない (ファイルと同じ契約)。
         ui.cancel_drag();
         return;
@@ -64,6 +70,62 @@ pub(crate) fn take_capture_drops(
     let raw = scroll_beat + ((pos.0 - canvas_area.x) as f64 / zoom as f64);
     let target_beat = Some(arr_snap.snap_beat(raw.max(0.0), /* alt: */ false, zoom));
     session_drop::drop_capture(ui, Some(target), target_beat);
+}
+
+/// ファイル / サンプラー / MIDI Capture / ブラウザのものをレーンの上へ運んでいる間、落ちるトラックの行と拍を示す
+/// (行の境目なら [`crate::view::track_gap::draw_drop_gap`] の横線)。`beat_at` = 画面の x に落としたときの拍 (表示の左端から)。
+fn draw_landing(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    resp: &ArrangementResponse,
+    lanes: Rect,
+    beat_at: impl Fn(f32) -> f64,
+    zoom: f32,
+) {
+    let carried = ui.pointer().pos.filter(|_| session_drop::is_capture_drag(ui));
+    let Some(pos) = ui.file_hover_pos().or(carried) else { return };
+    let in_launcher = resp.launcher.pane_rect.w > 0.0 && resp.launcher.pane_rect.contains(pos.0, pos.1);
+    if !in_launcher && !lanes.contains(pos.0, pos.1) {
+        return;
+    }
+    let Some((target, Some(frame))) = landing(app, ui, resp, pos) else { return };
+    browser::drag::target_frame(app, ui, frame);
+    // デバイスやプリセットは、拍に関係なくトラックへ入る。
+    let has_beat = browser::drag::payload(ui).is_none_or(|p| p.has_files());
+    if has_beat && !in_launcher && matches!(target, ImportTrackTarget::Track(_)) {
+        let at = lanes.x + beat_at(pos.0) as f32 * zoom;
+        let line = app.theme.core.accent_line_on(app.theme.core.panel);
+        ui.panel("drop_landing_beat", Rect { x: (at - 1.0).max(lanes.x), w: 2.0, ..frame }, line, 0.0);
+    }
+}
+
+/// いま運んでいるものを `pos` で離したときの行き先と、その枠 (トラックの行 / セル。新しいトラックを作る所には無い)。
+/// 合図と着地が **この 1 本**を使う。
+fn landing(
+    app: &AppData,
+    ui: &Ui<'_, AppData>,
+    resp: &ArrangementResponse,
+    pos: (f32, f32),
+) -> Option<(ImportTrackTarget, Option<Rect>)> {
+    if let Some(carried) = browser::drag::payload(ui).filter(|p| !p.has_files()) {
+        return browser::drag::track_landing(app, resp, &carried, pos);
+    }
+    let target = file_drop_target(app, resp, pos)?;
+    let frame = match target {
+        ImportTrackTarget::Track(track) => {
+            let lanes = resp.lanes_rect;
+            resp.track_header_rects.iter().find(|(id, _)| *id == track).map(|(_, header)| {
+                let (top, bottom) = (header.y.max(lanes.y), (header.y + header.h).min(lanes.y + lanes.h));
+                Rect { y: top, h: (bottom - top).max(0.0), ..lanes }
+            })
+        }
+        ImportTrackTarget::LauncherCell { track_id, scene_index } => {
+            let here = |k: &LauncherCellKey| row_of(k.row) == LauncherRow::Track(track_id) && k.scene_index == scene_index;
+            resp.launcher.cell_rects.iter().find(|(key, _)| here(key)).map(|(_, r)| *r)
+        }
+        ImportTrackTarget::NewTrack { .. } | ImportTrackTarget::NoHint => None,
+    };
+    Some((target, frame))
 }
 
 /// `docs/plan_project_tabs.md` §5.6: 別のタブから運んできたクリップ / トラックを落とす。

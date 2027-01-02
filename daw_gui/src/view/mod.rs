@@ -19,6 +19,7 @@ pub(crate) mod clip_ruler;
 pub mod editor_panel;
 /// 右カラムを アレンジ / Mixer / エディタ の段に分ける (段の高さ・境目のドラッグ)。
 pub mod right_column;
+pub mod browser;
 /// `Q` (カーソル直下のものを無効化 / 有効化) の宛先解決と発行 (root.rs から分離)。
 pub mod bypass_toggle;
 pub mod capture_drop;

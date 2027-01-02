@@ -101,7 +101,8 @@ impl AppData {
         self.ui_prefs.app_dirs.as_ref().map(common::app_dirs::AppDirs::fm4_presets_dir)
     }
 
-    fn reload_fm4_presets(&mut self) {
+    pub(crate) fn reload_fm4_presets(&mut self) {
+        self.ui_ephemeral.browser.generation += 1;
         self.ui_prefs.fm4_presets = store::load(self.ui_prefs.app_dirs.as_ref());
     }
 
@@ -149,7 +150,7 @@ impl AppData {
     }
 
     /// 音色を読み込む。同じ音色をもう一度読み込むと、動かした値が元に戻る。何か変えたら `true`。
-    fn load_fm4_preset(&mut self, device_id: u64, preset: LoadedPreset) -> bool {
+    pub(crate) fn load_fm4_preset(&mut self, device_id: u64, preset: LoadedPreset) -> bool {
         if !self.is_fm4(device_id) {
             return false;
         }
@@ -241,7 +242,7 @@ impl AppData {
     }
 }
 
-fn loaded(e: Entry<'_>) -> LoadedPreset {
+pub(crate) fn loaded(e: Entry<'_>) -> LoadedPreset {
     let id = match e.key {
         PresetKey::User(id) => Some(id),
         PresetKey::Factory(_) => None,

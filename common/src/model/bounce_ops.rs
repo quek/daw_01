@@ -437,7 +437,8 @@ impl Song {
     }
 
     /// `root` とその子孫のうち、トラック列で最後に居るものの index。
-    pub(crate) fn subtree_end(&self, root: u32) -> Option<usize> {
+    #[must_use]
+    pub fn subtree_end(&self, root: u32) -> Option<usize> {
         self.tracks.iter().rposition(|t| self.track_is_within(t.id, root))
     }
 }

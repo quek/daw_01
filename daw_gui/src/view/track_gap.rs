@@ -79,10 +79,14 @@ pub(crate) fn arrange_gap_at(app: &AppData, resp: &ArrangementResponse, y: f32) 
     gap_at_y(app.cur.song_doc.song(), &track_bands(app, resp), resp.lanes_rect, y)
 }
 
+/// ランチャー帯の格子の、トラックの帯。
+pub(crate) fn launcher_bands(resp: &ArrangementResponse) -> Vec<(u32, Rect)> {
+    fold_lane_rows(resp.launcher.row_bands.iter().copied())
+}
+
 /// ランチャー帯の格子上の境目 (帯は格子でクリップ済みの `row_bands`)。
 pub(crate) fn launcher_gap_at(app: &AppData, resp: &ArrangementResponse, y: f32) -> Option<(TrackSlot, f32)> {
-    let bands = fold_lane_rows(resp.launcher.row_bands.iter().copied());
-    gap_at_y(app.cur.song_doc.song(), &bands, resp.launcher.grid_rect, y)
+    gap_at_y(app.cur.song_doc.song(), &launcher_bands(resp), resp.launcher.grid_rect, y)
 }
 
 /// Mixer の格子の、トラックの列と列の境目と、その画面 x。列の並びを縦横入れ替えて同じ判定に通す (レーンの列は持ち主の

@@ -8,9 +8,12 @@ use daw_ui_core::Ui;
 use daw_ui_renderer::Rect;
 
 use crate::app::AppData;
-use crate::app_types::{PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
+use crate::app_types::{ImportTrackTarget, PROJECT_XFER_DRAG_KIND, ProjectTransferPayload};
 use crate::clipboard::ClipboardPayload;
+use crate::event_browser::BrowserDest;
 use crate::event_launcher::LauncherRow;
+use crate::state::browser::BrowserDragPayload;
+use crate::view::browser;
 use crate::view::mixer_columns::{MixerColumns, STRIP_WIDTH};
 use crate::view::mixer_launcher::{CELL_H, GridPlace, View};
 use crate::view::session_drop::{self, CellPoint, CellSlot};
@@ -28,6 +31,12 @@ pub(super) fn run(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View<'_>, colu
     }
     let pointer = ui.pointer();
     let pos = pointer.pos.filter(|&(x, y)| pane.contains(x, y));
+    if let Some(pos) = pos
+        && let Some(carried) = browser::drag::payload(ui)
+    {
+        from_browser(app, ui, view, columns, (place, pane), &carried, pos);
+        return;
+    }
     let capture = pos.filter(|_| session_drop::is_capture_drag(ui));
     if let Some(pos) = capture.filter(|_| pointer.primary_just_released) {
         session_drop::drop_capture(ui, target(pos), None);
@@ -58,6 +67,44 @@ fn point(app: &AppData, view: &View<'_>, columns: &MixerColumns, place: GridPlac
     };
     #[allow(clippy::cast_possible_truncation)]
     Some(CellPoint { row, scene_index: place.scene_at(view, y) as u32, gap })
+}
+
+/// ブラウザから運んできたもの。素材は格子のセルへ (ファイルの drop と同じ)、デバイスとプリセットは指した列のトラックへ
+/// (グループとマスターも)。列の先には新しいトラックを作る。
+fn from_browser(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    view: &View<'_>,
+    columns: &MixerColumns,
+    (place, pane): (GridPlace, Rect),
+    carried: &BrowserDragPayload,
+    (x, y): (f32, f32),
+) {
+    let at = point(app, view, columns, place, (x, y));
+    let gap = at.is_some_and(|at| at.gap.is_some());
+    let to_cell = at.filter(|_| gap || carried.has_files());
+    let strips = Rect { y: pane.y, h: pane.h, ..place.grid };
+    let scrolled = strips.contains(x, y).then(|| columns.scrolled_at(x - place.origin_x).map(|c| (c, place.origin_x)));
+    let column = match scrolled {
+        Some(hit) => hit,
+        None => columns.master_at(x - place.master_origin_x).map(|c| (c, place.master_origin_x)),
+    };
+    let refused = column.is_some_and(|(c, _)| !browser::drag::fits_track(app, carried, c.row.track_id()));
+    if ui.pointer().primary_just_released {
+        let dest = match (to_cell, column) {
+            (Some(at), _) => at.import_target(app).map(|target| BrowserDest::Drop { target, beat: None }),
+            (None, Some((c, _))) => (!refused).then(|| BrowserDest::track(c.row.track_id())),
+            (None, None) => Some(BrowserDest::Drop { target: ImportTrackTarget::NEW_TRACK_BOTTOM, beat: None }),
+        };
+        match dest {
+            Some(dest) => browser::drag::drop_on(ui, dest),
+            None => ui.cancel_drag(),
+        }
+    } else if let Some((_, gap_x)) = track_gap::mixer_gap_at(app, columns, place, x).filter(|_| gap) {
+        insert_line(app, ui, gap_x, place.grid);
+    } else if let (None, Some((c, origin)), false) = (to_cell, column, refused) {
+        browser::drag::target_frame(app, ui, Rect { x: origin + c.x, y: pane.y, w: c.w, h: pane.h });
+    }
 }
 
 /// 別のタブから運んできたものの、着地の合図と確定。

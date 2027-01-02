@@ -149,6 +149,8 @@ pub struct UiPrefs {
     pub app_dirs: Option<common::app_dirs::AppDirs>,
     /// 内蔵 FM シンセの自分の音色 (`app_dirs.fm4_presets_dir()` の写し。一覧を開く / 変えるたびに読み直す)。
     pub fm4_presets: Vec<crate::fm4_preset_store::UserPreset>,
+    /// ブラウザの開閉 / 幅 / 場所 / コレクション / 試聴の設定 (app_config に保存)。
+    pub browser: crate::state::browser::BrowserPrefs,
     /// 「最近開いたファイル」 (= Open ダイアログ / OpenRecent 経由で読み込んだ
     /// .daw)。 File メニュー「Open Recent ►」 に表示。 永続化先は
     /// `app_dirs.recent()` (= `~/.local/share/daw_01/recent.json`)。

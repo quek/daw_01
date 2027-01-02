@@ -263,6 +263,8 @@ struct HeadlessLink {
     bootstrap: Bootstrap,
     app: AppData,
     side: ScriptSide,
+    /// 裏スレッドが app へ送った物。
+    background: Arc<RecordingDispatcher>,
 }
 
 /// app がどこに住んでいるか。
@@ -300,13 +302,14 @@ impl ScriptHost {
         // bootstrap 内の sender は production と同形なのでそのまま渡せる
         // (= app.handle_event 内の send_audio / send_plugin がそのまま
         // bootstrap が握る IPC channel に流れる)。 裏スレッドの送る
-        // `AppEvent` は script では配らない (Recording が溜めるだけ)。
+        // `AppEvent` は、ブラウザの答えのほかは script では配らない (`flush_after_call`)。
+        let background = RecordingDispatcher::new();
         let mut app = AppData::new(
             bootstrap.audio_tx.clone(),
             bootstrap.plugin_tx.clone(),
             None,
             None,
-            RecordingDispatcher::new(),
+            background.clone(),
             // 歌声のある曲を描くには VOICEVOX engine が要る (loadSongFile → 歌唱合成)。 production と
             // 同じ job の中に起こし、 script の終了と一緒に止める。
             Arc::new(crate::dispatcher::JobHandleDispatcher::new(Arc::clone(
@@ -327,7 +330,7 @@ impl ScriptHost {
         Self {
             script_args: ScriptArgs { output, extra },
             io,
-            link: Link::Headless(Box::new(HeadlessLink { bootstrap, app, side: ScriptSide::default() })),
+            link: Link::Headless(Box::new(HeadlessLink { bootstrap, app, side: ScriptSide::default(), background })),
         }
     }
 
@@ -388,6 +391,11 @@ impl ScriptHost {
     /// コントローラーの sync を回す (headless には frame loop が無い)。GUI では runner が手の後に回すので何もしない。
     pub(super) fn flush_after_call(&mut self) {
         if let Link::Headless(h) = &mut self.link {
+            for ev in h.background.drain() {
+                if matches!(ev, AppEvent::Browser(_)) {
+                    h.app.handle_event(ev);
+                }
+            }
             h.app.flush_all_song_sync();
             h.app.sync_surfaces();
         }

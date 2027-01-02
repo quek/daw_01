@@ -28,6 +28,10 @@ pub mod window_state;
 mod app_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod browser_index;
+pub mod browser_preview;
+pub mod browser_rows;
+pub mod event_browser;
 pub mod event;
 /// r.md #156: オーディオ入力の録音のイベント (`AppEvent::AudioRec` の中身)。
 pub mod event_audio_rec;

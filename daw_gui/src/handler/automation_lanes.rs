@@ -442,6 +442,8 @@ impl AppData {
             return;
         }
         let was_playing = self.any_tab_mut(|app| app.cur.transport.is_playing);
+        // 終わりの知らせも、もう来ない。
+        self.stop_browser_preview();
         // r.md #51: 通常 `is_playing` の writer は `on_tick` の観測だけだが、
         // 子プロセスが落ちた以上 Tick はもう来ない (= 観測が永久に止まる) ので、
         // ここだけは「走っていない」ことを直接書き込む。 録音セッションも同時に

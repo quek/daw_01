@@ -929,6 +929,14 @@ pub enum AudioCommand {
     /// 試聴音は再録されない。範囲がリングから押し出されたら engine が自分で止める。
     SamplerPreview { start_frame: u64, end_frame: u64 },
     SamplerPreviewStop,
+    /// ブラウザの試聴 (`docs/plan_browser.md` §5): 音声ファイル `path` を `start_secs` 秒から、元の速さのまま master
+    /// 出力へ加算する (Global Sampler には録られない)。前の試聴は止まる。デコードは daw_audio が自分でする (wire に PCM を
+    /// 載せない)。`request` は daw_gui が振る番号で、返事 ([`AudioEvent::FilePreviewStarted`] など) にそのまま付く。
+    /// `gain` は線形。
+    FilePreview { request: u64, path: std::path::PathBuf, start_secs: f64, gain: f32 },
+    FilePreviewStop,
+    /// 鳴っている試聴の音量 (線形)。
+    SetFilePreviewGain(f32),
     /// MIDI Capture の試聴: `track_id` のインストへノート列を送る。`offset_frames`
     /// は受信時点からのフレーム数。engine は buffer 頭で「この buffer に入る
     /// ノート」を鍵盤で弾いたのと同じ口へ流す (= buffer 精度)。
@@ -1043,6 +1051,9 @@ impl AudioCommand {
             | CloseWorkerPool
             | SamplerPreview { .. }
             | SamplerPreviewStop
+            | FilePreview { .. }
+            | FilePreviewStop
+            | SetFilePreviewGain(_)
             | Shutdown => None,
         }
     }
@@ -1169,6 +1180,12 @@ pub enum AudioEvent {
     /// (v29) worker pool 全体の完了待ちが timeout した、または plugin_host の worker が詰まったまま予備の pair も
     /// 尽きた状態が続いた = plugin_host が応答不能 (ハード crash / ハング)。 GUI は plugin_host を respawn する。
     WorkerPoolStalled,
+    /// [`AudioCommand::FilePreview`] の音が出始めた。
+    FilePreviewStarted { request: u64 },
+    /// 試聴が素材の終わりまで鳴った。
+    FilePreviewEnded { request: u64 },
+    /// 試聴できなかった (`reason` は人が読む 1 行)。
+    FilePreviewFailed { request: u64, reason: String },
 }
 
 impl AudioEvent {
@@ -1195,6 +1212,9 @@ impl AudioEvent {
             | DeviceRestartRequired { .. }
             | ChildDisconnected
             | BakeReleasesPlugins { .. }
+            | FilePreviewStarted { .. }
+            | FilePreviewEnded { .. }
+            | FilePreviewFailed { .. }
             | WorkerPoolStalled => None,
         }
     }
@@ -1835,6 +1855,7 @@ mod tests {
             AudioCommand::SetRenderAhead(true),
             AudioCommand::CloseWorkerPool,
             AudioCommand::SamplerPreviewStop,
+            AudioCommand::FilePreviewStop,
             AudioCommand::Shutdown,
         ] {
             assert_eq!(global.project(), None, "{global:?}");

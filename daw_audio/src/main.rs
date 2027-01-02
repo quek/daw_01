@@ -52,6 +52,7 @@ mod output_render;
 mod pitch_map;
 mod project_ctl;
 mod recording_sources;
+mod file_preview;
 mod sampler;
 mod sequencer;
 mod song_values;
@@ -234,6 +235,7 @@ async fn main() -> Result<()> {
             device_publisher: DevicePublisher { tx: device_tx, parked: None },
             device_recycle_rx,
             rec: rec_hub,
+            file_preview: file_preview::FilePreviewHub::default(),
         },
         &device,
     )
@@ -425,6 +427,7 @@ struct RecvLoop {
     device_recycle_rx: rtrb::Consumer<DeviceBundle>,
     /// r.md #156: オーディオ入力の録音を作って tap と書き手へ渡す口。
     rec: audio_rec::RecHub,
+    file_preview: file_preview::FilePreviewHub,
 }
 
 /// recv loop の周期処理 (メッセージ処理とは独立に走る)。
@@ -441,6 +444,7 @@ struct RecvLoop {
 /// 呼ぶことで上限を与える。RT 側は無変更 (push のみ)。
 fn recv_loop_housekeeping(
     rl: &mut RecvLoop,
+    device: &device::control::DeviceControl,
     projects: &mut HashMap<ProjectKey, ProjectCtl>,
     phase_tables: &ModPhaseTableBuilder,
 ) {
@@ -453,6 +457,10 @@ fn recv_loop_housekeeping(
     rl.cmd_tx.flush();
     // r.md #156: tap が手放した録音の取り込み口を解放する。
     rl.rec.housekeeping();
+    if rl.file_preview.housekeeping(&mut rl.cmd_tx, &rl.out_tx) {
+        // 読んでいる間に、静かだからと止めていることがある。
+        wake_stream(device, &rl.shared);
+    }
     let mut finished = phase_tables.take_finished();
     for ctl in projects.values_mut() {
         let key = ctl.key();
@@ -491,7 +499,7 @@ async fn recv_loop(
     // 取り戻す意味が無く、CPU を無駄に食うだけ)。
     housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        recv_loop_housekeeping(&mut rl, &mut projects, &phase_tables);
+        recv_loop_housekeeping(&mut rl, device, &mut projects, &phase_tables);
         // `read_msg` (= `read_exact` 2 回) は **cancel-safe ではない**ので、
         // select の枝に直接置くと timer が先に発火したときに読みかけの
         // length prefix / body を捨ててストリームを破壊する。future を
@@ -505,7 +513,7 @@ async fn recv_loop(
                     biased;
                     r = &mut read_fut => break r,
                     _ = housekeeping.tick() => {
-                        recv_loop_housekeeping(&mut rl, &mut projects, &phase_tables);
+                        recv_loop_housekeeping(&mut rl, device, &mut projects, &phase_tables);
                     }
                 }
             }
@@ -626,6 +634,9 @@ async fn recv_loop(
                     rl.device_publisher.publish(&rl.engine_shared);
                 }
             }
+            cmd @ (AudioCommand::FilePreview { .. }
+            | AudioCommand::FilePreviewStop
+            | AudioCommand::SetFilePreviewGain(_)) => rl.file_preview.handle(cmd, &mut rl.cmd_tx, &rl.out_tx),
             // CancelExport: raise the flag the freewheel loop polls. No-op
             // when no export is running (the next run clears it on entry).
             AudioCommand::CancelExport => {

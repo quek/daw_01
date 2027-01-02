@@ -1,0 +1,201 @@
+//! handler::browser_preview — ブラウザの試聴 (`docs/plan_browser.md` §5)。
+//!
+//! 音声は daw_audio がファイルを自分で読んで鳴らす (`AudioCommand::FilePreview`)。MIDI は、選んでいるトラックの音源へ
+//! ノートを送る (MIDI Capture の試聴と同じ口)。欄に描く波形 / ノートは、こちらが別スレッドで読む。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use common::protocol::{AudioCommand, PreviewNote, ProjectKey};
+
+use crate::browser_index::FileKind;
+use crate::event::AppEvent;
+use crate::event_browser::BrowserEvent as Ev;
+use crate::state::AppData;
+use crate::state::browser::{ItemId, Playback, Preview, PreviewContent, PreviewState};
+
+/// 1 度に送る MIDI の試聴のノートの上限。
+const MAX_NOTES: usize = 20_000;
+
+impl AppData {
+    /// 選んでいる行を試聴欄に出す。自動で試聴するなら鳴らす。
+    pub(crate) fn preview_browser_cursor(&mut self) {
+        let b = &self.ui_ephemeral.browser;
+        let item = b.cursor_index().and_then(|i| b.rows[i].item());
+        let Some(ItemId::File(path)) = item else {
+            self.clear_browser_preview();
+            return;
+        };
+        let path = path.clone();
+        match FileKind::of(&path) {
+            Some(kind @ (FileKind::Audio | FileKind::Midi | FileKind::Video)) => self.load_browser_preview(path, kind),
+            _ => self.clear_browser_preview(),
+        }
+    }
+
+    fn clear_browser_preview(&mut self) {
+        self.stop_browser_preview();
+        self.ui_ephemeral.browser.preview_wanted.store(0, Ordering::Relaxed);
+        self.ui_ephemeral.browser.preview = None;
+    }
+
+    fn load_browser_preview(&mut self, path: PathBuf, kind: FileKind) {
+        self.stop_browser_preview();
+        let b = &mut self.ui_ephemeral.browser;
+        // 同じファイルなら、読んだものを使う。
+        if b.preview.as_ref().is_none_or(|p| p.path != path || p.error.is_some()) {
+            let request = b.next_request();
+            b.preview_wanted.store(request, Ordering::Relaxed);
+            b.preview = Some(Preview { path: path.clone(), kind, request, content: None, sound: 0, state: PreviewState::Stopped, error: None });
+            let (wanted, proxy) = (Arc::clone(&b.preview_wanted), self.ipc.event_proxy.clone());
+            std::thread::spawn(move || {
+                let keep_going = || wanted.load(Ordering::Relaxed) == request;
+                if let Some(content) = crate::browser_preview::load(&path, kind, &keep_going) {
+                    proxy.send(AppEvent::Browser(Ev::PreviewLoaded { request, content: content.map(Arc::new) }));
+                }
+            });
+        }
+        // 動画は画を選んでいるだけのことが多いので、選んだだけでは鳴らさない。
+        if self.ui_prefs.browser.auto_preview && kind != FileKind::Video {
+            self.play_browser_preview(0.0);
+        }
+    }
+
+    pub(crate) fn on_browser_preview_loaded(&mut self, request: u64, content: Result<Arc<PreviewContent>, String>) {
+        let Some(p) = self.ui_ephemeral.browser.preview.as_mut().filter(|p| p.request == request) else { return };
+        match content {
+            Ok(content) => p.content = Some(content),
+            Err(reason) => p.error = Some(reason),
+        }
+        // MIDI は読めてから鳴らす。
+        if p.kind == FileKind::Midi
+            && let PreviewState::Starting { from } = p.state
+        {
+            self.play_browser_preview(from);
+        }
+    }
+
+    pub(crate) fn toggle_browser_preview(&mut self) {
+        let Some(p) = &self.ui_ephemeral.browser.preview else { return };
+        if p.is_on() {
+            self.stop_browser_preview();
+        } else {
+            self.play_browser_preview(0.0);
+        }
+    }
+
+    /// 試聴欄のものを `from` 秒から鳴らす。
+    pub(crate) fn play_browser_preview(&mut self, from: f64) {
+        self.stop_browser_preview();
+        let gain = self.ui_prefs.browser.gain();
+        let b = &mut self.ui_ephemeral.browser;
+        let sound = b.next_request();
+        let Some(p) = b.preview.as_mut().filter(|p| p.error.is_none()) else { return };
+        p.sound = sound;
+        p.state = PreviewState::Starting { from };
+        if p.kind == FileKind::Midi {
+            let Some(content) = p.content.clone() else { return };
+            self.play_browser_notes(&content, from);
+        } else {
+            let path = p.path.clone();
+            self.send_audio(AudioCommand::FilePreview { request: sound, path, start_secs: from, gain });
+        }
+    }
+
+    fn play_browser_notes(&mut self, content: &PreviewContent, from: f64) {
+        let PreviewContent::Notes(content) = content else { return };
+        let stopped = |app: &mut Self, why: &str| {
+            if let Some(p) = &mut app.ui_ephemeral.browser.preview {
+                p.state = PreviewState::Stopped;
+            }
+            app.ui_ephemeral.status_message = why.into();
+        };
+        let track = self.cursor_track_id().filter(|id| self.cur.song_doc.song().track_by_id(*id).is_some());
+        let Some(track_id) = track else {
+            return stopped(self, "MIDI の試聴: 鳴らすトラックを選んでください");
+        };
+        let secs_per_beat = 60.0 / f64::from(self.cur.song_doc.song().bpm).max(1.0);
+        let rate = f64::from(self.ipc.sample_rate.max(1));
+        let frames = |secs: f64| (secs * rate).round().max(0.0) as u64;
+        let notes: Vec<PreviewNote> = content
+            .notes
+            .iter()
+            .filter(|n| n.start_beat * secs_per_beat >= from - 1e-9)
+            .take(MAX_NOTES)
+            .filter_map(|n| {
+                Some(PreviewNote {
+                    offset_frames: frames(n.start_beat * secs_per_beat - from),
+                    duration_frames: frames(n.duration_beats * secs_per_beat).max(1),
+                    pitch: self.transposed_preview_key(track_id, n.pitch)?,
+                    velocity: n.velocity,
+                })
+            })
+            .collect();
+        if notes.is_empty() {
+            return stopped(self, "MIDI の試聴: ここから先にノートがありません");
+        }
+        self.stop_midi_capture_preview();
+        let project = self.pk();
+        if let Some(p) = &mut self.ui_ephemeral.browser.preview {
+            p.state = PreviewState::Playing { from, since: Instant::now(), by: Playback::Midi(project) };
+        }
+        self.send_audio(AudioCommand::PreviewSequence { project, track_id, notes });
+    }
+
+    /// 鳴らしていれば (鳴らし始めるところでも) 止める。
+    pub(crate) fn stop_browser_preview(&mut self) {
+        let Some(p) = &mut self.ui_ephemeral.browser.preview else { return };
+        match std::mem::take(&mut p.state) {
+            PreviewState::Stopped => {}
+            PreviewState::Playing { by: Playback::Midi(project), .. } => {
+                self.send_audio(AudioCommand::PreviewSequenceStop { project });
+            }
+            PreviewState::Starting { .. } | PreviewState::Playing { .. } => self.send_audio(AudioCommand::FilePreviewStop),
+        }
+    }
+
+    /// `project` の音源で鳴らしている MIDI の試聴を止める (曲の差し替え・タブを閉じるとき)。
+    pub(crate) fn stop_browser_notes_of(&mut self, project: ProjectKey) {
+        let state = self.ui_ephemeral.browser.preview.as_ref().map(|p| &p.state);
+        if matches!(state, Some(PreviewState::Playing { by: Playback::Midi(owner), .. }) if *owner == project) {
+            self.stop_browser_preview();
+        }
+    }
+
+    pub(crate) fn on_file_preview_started(&mut self, sound: u64) {
+        if let Some(p) = self.ui_ephemeral.browser.preview.as_mut().filter(|p| p.sound == sound)
+            && let PreviewState::Starting { from } = p.state
+        {
+            p.state = PreviewState::Playing { from, since: Instant::now(), by: Playback::Audio };
+        }
+    }
+
+    /// MIDI の試聴が終わりまで行ったら畳む (音声と違って、終わりを知らせる口が無い)。
+    pub(crate) fn browser_preview_housekeeping(&mut self, now: Instant) {
+        let Some(p) = &self.ui_ephemeral.browser.preview else { return };
+        let (PreviewState::Playing { by: Playback::Midi(_), .. }, Some(content)) = (&p.state, &p.content) else { return };
+        let secs = content.secs(f64::from(self.cur.song_doc.song().bpm));
+        if p.position(now).is_some_and(|at| at > secs) {
+            self.stop_browser_preview();
+        }
+    }
+
+    /// `sound` が終わった。鳴らせなかったのなら `error` に理由が入る。
+    pub(crate) fn on_browser_preview_finished(&mut self, sound: u64, error: Option<String>) {
+        if let Some(p) = self.ui_ephemeral.browser.preview.as_mut().filter(|p| p.sound == sound) {
+            p.state = PreviewState::Stopped;
+            // 欄の方で分かった理由があれば、そちら (日本語)。
+            p.error = p.error.take().or(error);
+        }
+    }
+
+    pub(crate) fn set_browser_preview_volume(&mut self, volume: f32, commit: bool) {
+        self.ui_prefs.browser.volume = volume.clamp(0.0, 1.0);
+        self.send_audio(AudioCommand::SetFilePreviewGain(self.ui_prefs.browser.gain()));
+        if commit {
+            self.persist_app_config();
+        }
+    }
+}

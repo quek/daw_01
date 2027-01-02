@@ -16,7 +16,7 @@ use crate::event_device::DeviceEvent;
 use crate::event_launcher::{LauncherCellKey, LauncherEvent};
 use crate::state::{RenameSurface, RenameTarget};
 use crate::view::{
-    about, arrangement_view, bypass_toggle, clipboard_ops, device_windows, dirty_guard_modal, editor_panel, export_overlay,
+    about, arrangement_view, browser, bypass_toggle, clipboard_ops, device_windows, dirty_guard_modal, editor_panel, export_overlay,
     export_range_modal, right_column,
     shutdown_overlay,
     font_picker, load_overlay, loudness_report, master_panel, menu_bar, mixer_strips, plugin_picker, push_event,
@@ -128,6 +128,10 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // r.md #50: 右端にマスターパネルを切り出してから、残りを inspector + 右カラムに配る。**アレンジと
     // Mixer / エディタの全部の右**に常駐させるので、切り出すのは center_bottom 帯の全高。
     // r.md #158: インスペクタは右端ドラッグで幅を変え、`I` で隠せる (隠すと 0 = 右の領域が広がる)。
+    // ブラウザはさらに左端 (開いているときだけ。残りをインスペクタから右で分ける)。
+    let browser_w = browser::panel_width(app).min(center_bottom_rect.w);
+    let browser_rect = Rect { w: browser_w, ..center_bottom_rect };
+    let center_bottom_rect = Rect { x: browser_w, w: center_bottom_rect.w - browser_w, ..center_bottom_rect };
     let inspector_w = track_inspector::panel_width(app).min(center_bottom_rect.w);
     let master_w = master_panel::panel_width(app).min((center_bottom_rect.w - inspector_w).max(0.0));
     let master_rect = Rect {
@@ -151,6 +155,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
 
     // inspector はフル高の左カラム。 global shortcut を消費する widget では
     // ないので右カラムの段より前に描いてよい。
+    browser::draw(app, ui, browser_rect);
     track_inspector::draw(app, ui, inspector_rect);
 
     // 押したままの ▶ / 鍵盤を、離したフレームで離す (押した部品を描かないフレームも)。
@@ -163,6 +168,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // 捌いて広域の挙動を確定させる。widget 描画時には消費済みになり、widget 内蔵の同名 shortcut handler は no-op
     // に縮退する。
     crate::view::fm4::preset::take_keys(app, ui);
+    browser::take_keys(app, ui);
     dispatch_shortcuts(app, ui, tiers.mixer, tiers.editor, inspector_rect);
     crate::widgets::arrangement::launcher::carry::set_mixer_area(ui, tiers.mixer);
     crate::widgets::arrangement::launcher::carry_out::run(app, ui, tiers.arrangement.h > 0.0);
@@ -298,6 +304,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     draw_device_drag_preview(app, ui);
     // Global Sampler / MIDI Capture の範囲を運んでいる最中のチップ (同じ理由で最後)。
     crate::view::sampler_tab::draw_drag_chip(app, ui);
+    browser::drag::draw_chip(app, ui);
     // ランチャーのセルを、置けない所へ運んでいる間のゴースト。
     crate::widgets::arrangement::launcher::carry::end_frame(app, ui);
     // 部品の説明とタブのパスの吹き出し (隣の部品の上に出るので最後)。
@@ -415,14 +422,18 @@ fn draw_device_drag_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
     else {
         return;
     };
-    let Some((px, py)) = ui.pointer().pos else {
-        return;
-    };
     let label = format!("デバイス {}", p.device_ids.len());
+    drag_chip(app, ui, &label);
+}
+
+/// 運んでいるものの名前を、ポインタの横に出す (最前面に描く)。
+pub(crate) fn drag_chip(app: &AppData, ui: &mut Ui<'_, AppData>, label: &str) {
+    let Some((px, py)) = ui.pointer().pos else { return };
     let core = &app.theme.core;
-    let chip = Rect { x: px + 12.0, y: py + 12.0, w: 120.0, h: 22.0 };
-    ui.panel_with_border("device_drag_chip", chip, core.panel_raised, core.accent_line_on(core.panel_raised), 1.0, 3.0);
-    ui.label_at("device_drag_label", &label, chip.x + 8.0, chip.y + 5.0, 11.0, core.text);
+    let w = (ui.measure_text(label, 11.0) + 16.0).min(280.0);
+    let chip = Rect { x: px + 12.0, y: py + 12.0, w, h: 22.0 };
+    ui.panel_with_border("drag_chip", chip, core.panel_raised, core.accent_line_on(core.panel_raised), 1.0, 3.0);
+    ui.label_at_clipped("drag_chip_label", label, Rect { x: chip.x + 8.0, y: chip.y + 5.0, w: w - 12.0, h: 14.0 }, 11.0, core.text);
 }
 
 /// r.md #67: カーソルキーで選択ノートを動かす / 伸縮する / 音程を変える。
@@ -756,7 +767,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // 多重選択を実装したので、 selection は `selected_track_ids` から
     // 直接取れる。 空なら no-op。
     // inline rename 中は何もしない (面が無いので、下の else で選択中のトラックをまとめてしまう)。
-    if ui.take_shortcut("daw.group_tracks") && !app.cur.inline_rename_active() {
+    if ui.take_shortcut("daw.group_tracks") && !app.edit_keys_held() {
         // r.md #110: 直近の選択面が device (インスペクタの chain 行) なら、選んだ device を
         // Parallel にまとめる (Live の Ctrl+G と同じ文脈依存)。 それ以外は track のグループ化。
         let device_ids = app.live_device_ids();
@@ -775,7 +786,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     }
     // Alt+G — ungroup the selected group tracks (Ableton Live の
     // Cmd/Ctrl+Shift+G に相当、 本 DAW はユーザー指定で Alt+G)。
-    if ui.take_shortcut("daw.ungroup_tracks") && !app.cur.inline_rename_active() {
+    if ui.take_shortcut("daw.ungroup_tracks") && !app.edit_keys_held() {
         let track_ids = app.cur.selection.selected_track_ids.clone();
         if !track_ids.is_empty() {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
@@ -813,6 +824,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     on_shortcut(ui, "daw.toggle_master_panel", AppEvent::ToggleMasterPanel);
     // r.md #158: I で画面左のインスペクタを開閉 (Logic Pro の I と同キー)。
     on_shortcut(ui, "daw.toggle_inspector", AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible));
+    on_shortcut(ui, "daw.toggle_browser", AppEvent::Browser(crate::event_browser::BrowserEvent::Toggle));
+    on_shortcut(ui, "daw.browser_find", AppEvent::Browser(crate::event_browser::BrowserEvent::Find));
     dispatch_panel_keys(ui);
     // r.md #54: Ctrl+L で範囲ラウドネス解析 (Tools メニューと同じイベント)。
     on_shortcut(ui, "daw.analyze_loudness", AppEvent::AnalyzeLoudness);
@@ -870,6 +883,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         clipboard_ops::cut_for_surface(app, ui, surface);
     }
     if ui.take_shortcut("paste")
+        && !app.browser_has_keys()
         && let Some(text) = ui.take_clipboard_paste()
     {
         clipboard_ops::paste_from_clipboard(app, ui, &text, is_pianoroll_active);
@@ -967,7 +981,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     //   トラック行上:      そのトラック (行 + 全 lane) → 全トラック
     //   automation lane 上: 点 → lane のクリップ → そのトラック → 全トラック
     // 「そのトラック」 はマウス下の行、行の外ならカーソルトラック (選択末尾)。
-    if ui.take_shortcut("select_all") {
+    if ui.take_shortcut("select_all") && !app.browser_has_keys() {
         // **エディタの段 (audio editor / piano roll) の上が最優先。** `Ctrl+A` は選択を*作る*
         // 操作なのでポインタ位置が文脈で、 帯の helper はポインタが帯に無いときの fallback に
         // 直近確定面 (= セル面) を見る。 これを先に通すと、 セルを開いて piano roll に

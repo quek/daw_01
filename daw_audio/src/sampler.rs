@@ -138,6 +138,11 @@ impl SamplerRt {
         self.preview = None;
     }
 
+    #[must_use]
+    pub fn is_previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
     /// 録音源が track の PreFx / PostFx のとき、snapshot を取らせる (track index, 点)
     /// (`Song` に無い tap なので compile 時に焼く `ChainProgram::snapshot_*` では拾えない)。ブロックを流す前に解く。
     #[must_use]

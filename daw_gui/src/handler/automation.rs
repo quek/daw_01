@@ -21,6 +21,11 @@ impl AppData {
         // (`TrackSlot::Before`)。基準が無い (= 選択無しで末尾挿入) ときだけ一番下の
         // 最上位。基準がグループ (子持ち) でも「同じ階層 = 兄弟」になる。
         let slot = self.cur.song_doc.song().tracks.get(insert_at).map_or(TrackSlot::Bottom, |t| TrackSlot::Before(t.id));
+        self.add_instrument_track_at(slot)
+    }
+
+    /// 空のトラックを `slot` に足して選ぶ。
+    pub(crate) fn add_instrument_track_at(&mut self, slot: TrackSlot) -> Option<u32> {
         let id = self.edit_song(|song| {
             let id = song.alloc_track_id();
             let track = track_with(|t| {
@@ -36,7 +41,7 @@ impl AppData {
         // Delete は「今足したトラック」 を消す。 Ableton と同じ)。
         self.set_track_selection(vec![id]);
         self.resize_track_peak_display();
-        tracing::info!(insert_at, ?slot, "added instrument track");
+        tracing::info!(?slot, "added instrument track");
         Some(id)
     }
 

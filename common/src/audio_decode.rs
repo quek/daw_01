@@ -78,6 +78,8 @@ pub enum DecodeError {
     Decode(String),
     /// The file reported 0 channels / 0 Hz or decoded to zero frames.
     Empty,
+    /// The caller asked [`decode_audio_prefix`] to stop.
+    Cancelled,
 }
 
 impl std::fmt::Display for DecodeError {
@@ -87,6 +89,7 @@ impl std::fmt::Display for DecodeError {
             DecodeError::Unsupported(s) => write!(f, "unsupported or unrecognized audio: {s}"),
             DecodeError::Decode(s) => write!(f, "decode failed: {s}"),
             DecodeError::Empty => write!(f, "audio file contained no samples"),
+            DecodeError::Cancelled => write!(f, "decode cancelled"),
         }
     }
 }
@@ -98,6 +101,88 @@ impl std::error::Error for DecodeError {}
 /// see the `symphonia` feature list in the root `Cargo.toml`). The container is
 /// detected by content; the extension is only a probe hint.
 pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio, DecodeError> {
+    decode_audio_prefix(path, None, &|| true).map(|(audio, _)| audio)
+}
+
+/// How much of a file the browser preview reads, in seconds: daw_audio plays and daw_gui draws the same range.
+pub const PREVIEW_MAX_SECS: f64 = 600.0;
+
+/// [`decode_audio_file`], but stop after roughly `max_secs` of audio (`None` = the whole file) and give up with
+/// [`DecodeError::Cancelled`] once `keep_going` returns false (asked per packet). The flag is true when the end of the
+/// file was reached, i.e. nothing was cut off. Used by the browser preview, which must start quickly on long files.
+pub fn decode_audio_prefix(
+    path: &Path,
+    max_secs: Option<f64>,
+    keep_going: &dyn Fn() -> bool,
+) -> Result<(DecodedAudio, bool), DecodeError> {
+    let mut samples: Vec<Vec<f32>> = Vec::new();
+    let (sample_rate, complete) = decode_blocks(path, max_secs, keep_going, &mut |planes| {
+        samples.resize_with(planes.len(), Vec::new);
+        for (plane, block) in samples.iter_mut().zip(planes) {
+            plane.extend_from_slice(block);
+        }
+    })?;
+    let (channels, frames) = (samples.len() as u16, samples[0].len() as u64);
+    Ok((DecodedAudio { sample_rate, channels, frames, samples }, complete))
+}
+
+/// The outline of a file, without its samples.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioOverview {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frames: u64,
+    /// (min, max) over all channels, left to right, each covering the same number of frames (the last may be cut short).
+    pub peaks: Vec<(f32, f32)>,
+}
+
+/// Decode up to `max_secs` of `path` into `detail`..`2 * detail` peaks (fewer when it has fewer frames), keeping only the
+/// peaks in memory.
+pub fn audio_overview(
+    path: &Path,
+    max_secs: f64,
+    detail: usize,
+    keep_going: &dyn Fn() -> bool,
+) -> Result<AudioOverview, DecodeError> {
+    let (mut channels, mut frames) = (0, 0u64);
+    let mut peaks: Vec<(f32, f32)> = Vec::with_capacity(2 * detail);
+    // Frames per peak; doubles whenever the peaks run out of room.
+    let (mut width, mut filled, mut now) = (1u64, 0u64, (0.0f32, 0.0f32));
+    let (sample_rate, _) = decode_blocks(path, Some(max_secs), keep_going, &mut |planes| {
+        channels = planes.len() as u16;
+        frames += planes[0].len() as u64;
+        for i in 0..planes[0].len() {
+            now = planes.iter().fold(now, |(lo, hi), plane| (lo.min(plane[i]), hi.max(plane[i])));
+            filled += 1;
+            if filled < width {
+                continue;
+            }
+            peaks.push(std::mem::take(&mut now));
+            filled = 0;
+            if peaks.len() == 2 * detail {
+                for k in 0..detail {
+                    let ((a, b), (c, d)) = (peaks[2 * k], peaks[2 * k + 1]);
+                    peaks[k] = (a.min(c), b.max(d));
+                }
+                peaks.truncate(detail);
+                width *= 2;
+            }
+        }
+    })?;
+    if filled > 0 {
+        peaks.push(now);
+    }
+    Ok(AudioOverview { sample_rate, channels, frames, peaks })
+}
+
+/// Decode `path` and hand each packet's planes (one equally long slice per channel, never none) to `on_block`. Returns
+/// the sample rate and whether the end of the file was reached within `max_secs`.
+fn decode_blocks(
+    path: &Path,
+    max_secs: Option<f64>,
+    keep_going: &dyn Fn() -> bool,
+    on_block: &mut dyn FnMut(&[&[f32]]),
+) -> Result<(u32, bool), DecodeError> {
     let file =
         File::open(path).map_err(|e| DecodeError::Io(format!("{}: {e}", path.display())))?;
     // `std::fs::File` already implements symphonia's `MediaSource` (Read + Seek).
@@ -134,9 +219,18 @@ pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio, DecodeError> {
 
     let mut sample_rate: u32 = 0;
     let mut channels: usize = 0;
-    let mut planar: Vec<Vec<f32>> = Vec::new();
+    let mut frames: u64 = 0;
+    let mut silence: Vec<f32> = Vec::new();
+    let mut complete = true;
 
     loop {
+        if !keep_going() {
+            return Err(DecodeError::Cancelled);
+        }
+        if frames > 0 && max_secs.is_some_and(|max| frames as f64 >= max * f64::from(sample_rate)) {
+            complete = false;
+            break;
+        }
         let packet = match format.next_packet() {
             Ok(p) => p,
             // symphonia signals a clean end-of-stream as an IoError with
@@ -169,15 +263,14 @@ pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio, DecodeError> {
             Err(e) => return Err(DecodeError::Decode(format!("{}: {e}", path.display()))),
         };
 
-        // Learn geometry from the first decoded buffer, then allocate the planes.
-        if planar.is_empty() {
+        // Learn geometry from the first decoded buffer.
+        if channels == 0 {
             let spec = *decoded.spec();
             sample_rate = spec.rate;
             channels = spec.channels.count();
             if channels == 0 || sample_rate == 0 {
                 return Err(DecodeError::Empty);
             }
-            planar = (0..channels).map(|_| Vec::new()).collect();
         }
 
         // Convert ANY source sample format (U8/S16/S24/S32/F32/F64/…) to an
@@ -195,29 +288,16 @@ pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio, DecodeError> {
         // the extra channels). Both keep planes equal-length and never panic.
         let this_channels = fbuf.spec().channels.count();
         let this_frames = if this_channels > 0 { fbuf.chan(0).len() } else { 0 };
-        for (ch, plane) in planar.iter_mut().enumerate() {
-            if ch < this_channels {
-                plane.extend_from_slice(fbuf.chan(ch));
-            } else {
-                plane.resize(plane.len() + this_frames, 0.0);
-            }
+        if this_frames == 0 {
+            continue;
         }
+        silence.resize(this_frames, 0.0);
+        let planes: Vec<&[f32]> =
+            (0..channels).map(|ch| if ch < this_channels { fbuf.chan(ch) } else { &silence[..] }).collect();
+        on_block(&planes);
+        frames += this_frames as u64;
     }
-
-    if planar.is_empty() || channels == 0 {
-        return Err(DecodeError::Empty);
-    }
-    let frames = planar[0].len() as u64;
-    if frames == 0 {
-        return Err(DecodeError::Empty);
-    }
-
-    Ok(DecodedAudio {
-        sample_rate,
-        channels: channels as u16,
-        frames,
-        samples: planar,
-    })
+    if frames == 0 { Err(DecodeError::Empty) } else { Ok((sample_rate, complete)) }
 }
 
 #[cfg(test)]
@@ -271,6 +351,27 @@ mod tests {
         for f in 0..8 {
             assert_eq!(inter[f * 2], dec.samples[0][f], "L at frame {f}");
             assert_eq!(inter[f * 2 + 1], dec.samples[1][f], "R at frame {f}");
+        }
+    }
+
+    /// The outline covers the whole file at any length, and a single loud frame survives the folding.
+    #[test]
+    fn overview_keeps_a_spike_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        for frames in [5usize, 40, 1_000, 10_001] {
+            let path = dir.path().join(format!("{frames}.wav"));
+            let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+            let mut w = hound::WavWriter::create(&path, spec).unwrap();
+            let at = frames * 3 / 4;
+            (0..frames).for_each(|i| w.write_sample(if i == at { i16::MIN } else { 0 }).unwrap());
+            w.finalize().unwrap();
+            let o = audio_overview(&path, PREVIEW_MAX_SECS, 16, &|| true).unwrap();
+            assert_eq!((o.frames, o.channels, o.sample_rate), (frames as u64, 1, 48_000));
+            assert!(o.peaks.len() >= frames.min(16) && o.peaks.len() <= 32, "{frames}: {}", o.peaks.len());
+            let spikes: Vec<usize> = (0..o.peaks.len()).filter(|&i| o.peaks[i].0 < -0.9).collect();
+            let wanted = at as f64 / frames as f64 * o.peaks.len() as f64;
+            assert_eq!(spikes.len(), 1);
+            assert!((spikes[0] as f64 - wanted).abs() <= 2.0, "{frames}: {} / {wanted}", spikes[0]);
         }
     }
 

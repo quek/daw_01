@@ -1022,6 +1022,13 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         self.pointer
     }
 
+    /// このフレームに、画面のどこかで左右どちらかのボタンを押したか。floating window や popup が受けた press も数える
+    /// (「ほかの所を押したら手放す」を、何に隠れていても決められるように)。
+    #[must_use]
+    pub fn pressed_anywhere(&self) -> bool {
+        self.pointer_raw.primary_just_pressed || self.pointer_raw.secondary_just_pressed
+    }
+
     /// 前のフレームからポインタが動いたか。乗っただけで選ぶ一覧が、止まっているポインタの下へ行の方が動いてきたのを
     /// 見分けるのに使う。
     #[must_use]

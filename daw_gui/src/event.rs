@@ -522,6 +522,8 @@ pub enum AppEvent {
     /// Global Sampler / MIDI Capture (`docs/plan_global_sampler.md`)。`Launcher` と同じ
     /// 「1 arm = 1 サブ enum」。
     Sampler(crate::event_sampler::SamplerEvent),
+    /// ブラウザ (`docs/plan_browser.md`)。
+    Browser(crate::event_browser::BrowserEvent),
     /// r.md #156: オーディオ入力の録音 (トラックの入力 / モニター、録音の取り込み)。同じく
     /// 「1 arm = 1 サブ enum」。
     AudioRec(crate::event_audio_rec::AudioRecEvent),
@@ -1559,6 +1561,9 @@ impl AppEvent {
         use AppEvent as E;
         matches!(
             self,
+            E::Browser(ev) if ev.may_open_project()
+        ) || matches!(
+            self,
             E::Tab(_) | E::New | E::OpenRecent(_) | E::Quit(_) | E::DirtyGuardSave | E::DirtyGuardDiscard | E::RecoveryRestore(_)
         )
     }
@@ -1669,6 +1674,7 @@ impl AppEvent {
             // ここに並べると「巨大 match」 が 2 か所に増える)。
             E::Launcher(ev) => ev.undo_label(),
             E::Sampler(ev) => ev.undo_label(),
+            E::Browser(_) => "ブラウザから追加",
             E::AudioRec(ev) => ev.undo_label(),
             E::AudioDevice(ev) => ev.undo_label(),
             E::Midi(ev) => ev.undo_label(),
