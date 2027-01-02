@@ -32,9 +32,9 @@ const DWELL: Duration = Duration::from_millis(250);
 /// 流し始めてから、いちばん速くなるまで。
 const RAMP: Duration = Duration::from_millis(300);
 /// 領域の端ちょうどでの速さ (content px / 秒)。
-const MAX_SPEED: f32 = 1080.0;
+pub(crate) const MAX_SPEED: f32 = 1080.0;
 /// 1 フレームで進める時間の上限。描画が詰まった後に、画面が跳ばないように。
-const MAX_STEP: Duration = Duration::from_millis(50);
+pub(crate) const MAX_STEP: Duration = Duration::from_millis(50);
 
 /// 端の帯にとどまっている間の、1 軸ぶんの記録。
 #[derive(Clone, Copy)]
@@ -66,8 +66,7 @@ impl EdgeHover {
             return 0.0;
         }
         let side = near.signum();
-        #[allow(clippy::float_cmp)]
-        let hover = self.0[axis].filter(|h| h.side == side).unwrap_or(Hover { side, since: now, last: now, seen: true });
+        let hover = self.0[axis].filter(|h| h.side * side > 0.0).unwrap_or(Hover { side, since: now, last: now, seen: true });
         self.0[axis] = Some(Hover { last: now, seen: true, ..hover });
         let flowing = now.saturating_duration_since(hover.since).saturating_sub(DWELL);
         let ramp = (flowing.as_secs_f32() / RAMP.as_secs_f32()).min(1.0);

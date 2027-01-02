@@ -57,6 +57,8 @@ pub(crate) struct TextInputState {
     /// rect で clip するので、 これが無いと欄からはみ出した入力が単に見えなくなる。
     /// focus を失ったら 0 に戻して先頭から見せる。
     scroll_x: f32,
+    /// 押したか、前に [`Ui::text_input_drag`] を通った時刻 (押している間)。
+    dragged_at: Option<std::time::Instant>,
     /// マウスか [`Ui::focus_text_input`] が決めた選択 `(anchor, cursor)`。欄に入れるのは [`Ui::text_input_sync_focus`]。
     placed_selection: Option<(usize, usize)>,
     /// 押したままドラッグして選択を伸ばしている間の、伸ばし方。
@@ -368,8 +370,13 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
 
         // 横スクロール: cursor が欄の内側に収まるよう最小限だけずらす (= OS / ブラウザの 1 行入力欄と同じ規則)。
         // テキストは rect で clip するので、これが無いと欄より長い入力が「打っているのに見えない」になる。
-        // 末尾を消した後に空白だけが見えている状態も作らない。
-        let shifted = if caret_x < state.scroll_x { caret_x } else { state.scroll_x.max(caret_x - visible_w) };
+        // 末尾を消した後に空白だけが見えている状態も作らない。 ドラッグで選んでいる間は動かさない — 送るのは
+        // `text_input_drag` だけ (両方が動かすと、フレームの数だけ余分に進む)。
+        let shifted = match state.drag {
+            Some(_) => state.scroll_x,
+            None if caret_x < state.scroll_x => caret_x,
+            None => state.scroll_x.max(caret_x - visible_w),
+        };
         let scroll_x = shifted.clamp(0.0, (layout.width() - visible_w).max(0.0));
         state.scroll_x = scroll_x;
 
@@ -1701,6 +1708,10 @@ mod tests {
         }
 
         fn mouse(&mut self, x: f32, press: bool, release: bool) {
+            self.mouse_at(None, x, press, release);
+        }
+
+        fn mouse_at(&mut self, now: Option<std::time::Instant>, x: f32, press: bool, release: bool) {
             let pointer = PointerFrame {
                 pos: Some((x, 20.0)),
                 primary_just_pressed: press,
@@ -1708,7 +1719,7 @@ mod tests {
                 primary_pressed: !release,
                 ..Default::default()
             };
-            self.frame(FrameInput { pointer, ..Default::default() });
+            self.frame(FrameInput { pointer, now, ..Default::default() });
         }
 
         fn click(&mut self, x: f32) {
@@ -1855,14 +1866,21 @@ mod tests {
         let mut f = Field::new(&long);
         f.key(PhysicalKey::Home, Modifiers::default());
         let start = f.text_left();
-        f.mouse(20.0, true, false);
-        f.mouse(230.0, false, false);
-        let first = f.text_left();
-        assert!(first < start && start - first <= 18.0, "1 フレームに少しずつ送る: {start} → {first}");
+        let t = std::time::Instant::now();
+        // `from` ミリ秒から `to` ミリ秒まで、`step` ミリ秒ごとに描く。
+        let hold = |f: &mut Field, from: u64, to: u64, step: usize| {
+            for ms in (from..=to).step_by(step) {
+                f.mouse_at(Some(t + std::time::Duration::from_millis(ms)), 230.0, false, false);
+            }
+            f.text_left()
+        };
+        // 送る速さは、画面の更新の頻度に依らない。
+        f.mouse_at(Some(t), 20.0, true, false);
+        let slow = hold(&mut f, 20, 200, 20);
+        let fast = hold(&mut f, 204, 400, 4);
+        assert!(slow < start && ((start - slow) - (slow - fast)).abs() < 2.0, "{start} → {slow} → {fast}");
         // マウスを止めたままでも、フレームが進めば端まで届く。
-        for _ in 0..400 {
-            f.mouse(230.0, false, false);
-        }
+        hold(&mut f, 420, 8_000, 20);
         assert!(f.selected().is_some_and(|s| long.ends_with(&s) && s.len() > 90));
     }
 
