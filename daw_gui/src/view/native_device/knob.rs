@@ -37,8 +37,8 @@ use crate::view::param_gesture::push_param_gesture;
 const VALUE_FONT: f32 = 10.0;
 /// 数値欄の左余白 (52px 幅に `-12.5 dB` が収まる詰め方)。
 const VALUE_PAD_X: f32 = 2.0;
-/// 沈めた (dimmed) つまみ / 数値欄に被せる面の色の不透明度。
-const DIM_ALPHA: f32 = 0.25;
+/// 効かない (dimmed) つまみ / 数値欄 / 選択欄に被せる面の色の不透明度。効くものの隣に並ぶので、はっきり薄くする。
+pub(crate) const DIM_ALPHA: f32 = 0.55;
 
 /// [`native_knob`] / [`native_knob_with_value`] の引数。
 pub struct NativeKnobSpec<'a> {
@@ -257,12 +257,14 @@ where
     let default_norm = plain_to_norm_ranged(target, f64::from(core.default_plain), range);
     let m = build_mod(app, target.clone(), f64::from(norm), ModControlDomain::Norm(range), core.owner);
     let event = core.event;
+    // 効かないつまみは、値弧の色も抜く (覆いだけでは、青い弧が残って効くつまみと見分けにくい)。
+    let accent = if core.dimmed { Some(app.theme.core.text_dim) } else { core.style.accent };
     let knob = ui.knob_at(
         wid(core.surface, core.panel, "knob", core.key),
         core.rect,
         norm,
         default_norm,
-        &KnobStyle { surface: Some(core.surface_bg), ..core.style },
+        &KnobStyle { surface: Some(core.surface_bg), accent, ..core.style },
         {
             let target = target.clone();
             move |v| dispatch(event(norm_to_plain_ranged(&target, v, range) as f32))
@@ -270,7 +272,7 @@ where
         Some(m.modulation()),
     );
     if core.dimmed {
-        dim(ui, core.rect, core.surface_bg, core.rect.w * 0.5);
+        dim(ui, core.rect, core.surface_bg, core.rect.w * 0.5, DIM_ALPHA);
     }
     // つまみの preview は model より 1 フレーム先行する (ドラッグ / ダブルクリック)。動いていなければ
     // 正規化の往復で丸めずに live 値そのものを使う。
@@ -297,7 +299,7 @@ where
             None,
         );
         if core.dimmed {
-            dim(ui, r, core.surface_bg, 3.0);
+            dim(ui, r, core.surface_bg, 3.0, DIM_ALPHA);
         }
         resp
     });
@@ -369,10 +371,10 @@ fn value_style(app: &AppData, display: &AutomationValueDisplay) -> ScrubableNumb
 }
 
 /// 載っている面の色を半透明に被せて沈める (触れるまま = 触ると自動で ON になる入口として残す)。
-pub(crate) fn dim(ui: &mut Ui<'_, AppData>, rect: Rect, surface_bg: Color, radius: f32) {
+pub(crate) fn dim(ui: &mut Ui<'_, AppData>, rect: Rect, surface_bg: Color, radius: f32, alpha: f32) {
     ui.push_rect(RectCommand {
         rect,
-        fill: surface_bg.with_alpha(DIM_ALPHA),
+        fill: surface_bg.with_alpha(alpha),
         border: Color::TRANSPARENT,
         border_width: 0.0,
         radius: [radius; 4],
