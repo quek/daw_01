@@ -53,6 +53,11 @@ pub fn height(app: &AppData) -> f32 {
     if app.tabs.len() >= 2 { TAB_H } else { 0.0 }
 }
 
+/// タブ帯の矩形 ([`height`] が 0 なら空)。
+pub(crate) fn rect(app: &AppData, ui: &Ui<'_, AppData>) -> Rect {
+    Rect { x: 0.0, y: crate::view::root::MENU_H, w: ui.screen().width as f32, h: height(app) }
+}
+
 /// 掴んだまま (別のタブへの持ち込みに変わる前) 乗っているタブと、乗り始めた時刻。
 #[derive(Default)]
 struct Spring(Option<(ProjectKey, Instant)>);
@@ -64,7 +69,7 @@ fn spring<'u>(ui: &'u mut Ui<'_, AppData>) -> &'u mut Option<(ProjectKey, Instan
 /// クリップ / トラック / セルを掴んでいる間に毎フレーム呼ぶ: アクティブ以外のタブの上に [`SPRING_LOAD`] 留まったら、そのタブ。
 pub(crate) fn spring_target(app: &AppData, ui: &mut Ui<'_, AppData>) -> Option<ProjectKey> {
     let now = app.ui_ephemeral.frame_now;
-    let strip = Rect { x: 0.0, y: crate::view::root::MENU_H, w: ui.screen().width as f32, h: height(app) };
+    let strip = rect(app, ui);
     let pos = ui.pointer().pos;
     let under = |(x, y): (f32, f32)| layout(app, strip).into_iter().find(|(_, r)| r.contains(x, y));
     let over = pos.and_then(under).map(|(k, _)| k).filter(|k| *k != app.pk());

@@ -214,6 +214,11 @@ pub(super) fn plan_clip_drops(app: &AppData, f: &ArrangementFrame<'_>, clips: &C
     target.map_or_else(Landing::default, |target| clips.plan(app, &row_keys(f), target))
 }
 
+/// セルの落とし先 (開いた帯 / Mixer) の上か。
+pub(in crate::widgets::arrangement) fn is_over_cells(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, at: (f32, f32)) -> bool {
+    !f.launcher.collapsed && f.launcher.pane.contains(at.0, at.1) || carry::is_over_mixer(ui, at)
+}
+
 /// アレンジのクリップを **帯か Mixer の上で離した** ら、アレンジ側の移動を取り上げ、帯の格子ならセルへの drop 意図を積む
 /// (Mixer の格子は `view::mixer_cell_drag`)。`release::commit_releases` の手前で呼ぶ。
 ///
@@ -229,8 +234,7 @@ pub(crate) fn take_clip_drop(
     let Some(clips) = ClipCarry::of(released.clip_drag.as_ref(), released.automation_clip_drag.as_ref()) else {
         return;
     };
-    let over_band = !f.launcher.collapsed && f.launcher.pane.contains(clips.at.0, clips.at.1);
-    if !over_band && !carry::is_over_mixer(ui, clips.at) {
+    if !is_over_cells(ui, f, clips.at) {
         return;
     }
     (released.clip_drag, released.automation_clip_drag) = (None, None);

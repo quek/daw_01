@@ -1859,6 +1859,30 @@ fn edge_autoscroll_horizontal_on_note_drag() {
     drive_pointer(&mut host, &mut app, release(796.0, y, no_mods()));
 }
 
+/// グリッドの外 (上のルーラー / 下のベロシティ / 左の鍵盤 / 右の隣) まで引いたら、待たずに流れ続け、ノートは付いてくる。
+#[test]
+fn dragging_outside_the_grid_keeps_scrolling() {
+    let x = beat_x(4.5);
+    for (what, to) in [("下", (x, 570.0)), ("上", (x, 10.0)), ("左", (10.0, pitch_y(70))), ("右", (830.0, pitch_y(70)))] {
+        let (mut app, _a, _p) = build_app();
+        setup_clip(&mut app, 1, 10, vec![mk_note(70, 4.0, 1.0, 100)]);
+        app.edit_song(|song| song.tracks[0].clips[0].start_beat = 8.0);
+        let mut host = UiHost::<AppData>::no_redraw();
+        drive_pointer(&mut host, &mut app, PointerFrame::default());
+        let before = (app.pianoroll_scroll_beat(), app.pianoroll_top_pitch());
+        drive_pointer(&mut host, &mut app, press(x, pitch_y(70), no_mods()));
+        linger(&mut host, &mut app, to, 200);
+        let (beat, top) = (app.pianoroll_scroll_beat(), app.pianoroll_top_pitch());
+        let ok = match what {
+            "下" => top < before.1,
+            "上" => top > before.1,
+            "左" => beat < before.0,
+            _ => beat > before.0,
+        };
+        assert!(ok, "{what}: {before:?} → {:?}", (beat, top));
+    }
+}
+
 /// 時間範囲のドラッグ (空き grid から) も端で自動スクロールし、 範囲は掴んだ拍から
 /// スクロール後の拍まで伸びる (旧・矩形選択の state を見ていて、 範囲に置き換えた後は動いていなかった)。
 #[test]

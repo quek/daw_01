@@ -1,15 +1,15 @@
 //! ドラッグ端オートスクロール (edge auto-scroll)。
 //!
-//! arrangement / piano_roll などの drag 中、ポインタが表示領域の**内側**の端の帯 ([`ZONE_PX`]) に入ったとき、そのフレームで
-//! view が動くべき content px を軸ごとに返す。
+//! arrangement / piano_roll などの drag 中、ポインタが表示領域の端の帯 (内側 [`ZONE_PX`]) に入るか外へ出たとき、その
+//! フレームで view が動くべき content px を軸ごとに返す。
 //!
-//! **端に [`DWELL`] とどまるまでは流さない** — 端ぎりぎりに置いて離すだけのドラッグで、画面が動かないように。そこから
-//! [`RAMP`] かけて、端への近さに比例した速さ (端で [`MAX_SPEED`]) まで上げる。帯から出たら数え直す。速さは時間で決まり、
-//! 画面の更新の頻度に依らない。
+//! - **外へ出たら、待たずに流す**。外まで引くのは、続きを見たいとき。
+//! - **内側の端では、[`DWELL`] とどまるまで流さない** — 端ぎりぎりに置いて離すだけのドラッグで、画面が動かないように。速さは
+//!   端への近さに比例する。
 //!
-//! **領域の外に出たら 0** — 隣のペイン (アレンジの左のランチャー帯、ピアノロールの鍵盤列) へ drag を持ち出した瞬間に
-//! 端スクロールが暴走しないため。帯は領域の内側にしか無い、が唯一のルール (外側に速度を残すと「持ち出し先で静止しても
-//! 巻き戻り続ける」)。
+//! どちらも [`RAMP`] かけて速くする。端から離れたら数え直す。速さは時間で決まり、画面の更新の頻度に依らない。
+//!
+//! 隣のペインへ落とせる物を運ぶ drag は、落とし先の上にいる間は呼ばないこと (呼ぶと、落とし先で静止していても流れ続ける)。
 //!
 //! widget 側は戻り値を使って scroll を emit し、相対 delta で対象位置を決める drag は同 px ぶん anchor を逆方向に shift して
 //! 「掴んでいる対象がカーソルに追従」 を実現する (= tldraw / 実 DAW 共通の「delta は content space」)。絶対 px→beat で
@@ -27,32 +27,33 @@ use crate::Ui;
 const ACTIVATE_PX: f32 = 4.0;
 /// 端からの帯の幅 (px)。
 const ZONE_PX: f32 = 12.0;
-/// 帯に入ってから流し始めるまで。
+/// 内側の帯に入ってから流し始めるまで。
 const DWELL: Duration = Duration::from_millis(250);
 /// 流し始めてから、いちばん速くなるまで。
 const RAMP: Duration = Duration::from_millis(300);
-/// 領域の端ちょうどでの速さ (content px / 秒)。
+/// 領域の端ちょうどと、その外での速さ (content px / 秒)。
 pub(crate) const MAX_SPEED: f32 = 1080.0;
 /// 1 フレームで進める時間の上限。描画が詰まった後に、画面が跳ばないように。
 pub(crate) const MAX_STEP: Duration = Duration::from_millis(50);
 
-/// 端の帯にとどまっている間の、1 軸ぶんの記録。
+/// 端にとどまっている間の、1 軸ぶんの記録。
 #[derive(Clone, Copy)]
 struct Hover {
     /// どちらの端か (`-1.0` / `1.0`)。
     side: f32,
-    since: Instant,
+    /// 流し始める時刻。
+    from: Instant,
     last: Instant,
-    /// このフレームも帯に居るか。
+    /// このフレームも端に居るか。
     seen: bool,
 }
 
-/// 端の帯にとどまった時間 (横 / 縦)。ポインタは 1 つなので `UiHost` が 1 つだけ持つ。
+/// 端にとどまった時間 (横 / 縦)。ポインタは 1 つなので `UiHost` が 1 つだけ持つ。
 #[derive(Default)]
 pub(crate) struct EdgeHover([Option<Hover>; 2]);
 
 impl EdgeHover {
-    /// フレームの頭で呼ぶ。前のフレームで帯に居なかった (ドラッグが終わった・別の所へ移った) 軸は数え直す。
+    /// フレームの頭で呼ぶ。前のフレームで端に居なかった (ドラッグが終わった・別の所へ移った) 軸は数え直す。
     pub(crate) fn next_frame(&mut self) {
         for slot in &mut self.0 {
             *slot = slot.filter(|h| h.seen).map(|h| Hover { seen: false, ..h });
@@ -66,34 +67,32 @@ impl EdgeHover {
             return 0.0;
         }
         let side = near.signum();
-        let hover = self.0[axis].filter(|h| h.side * side > 0.0).unwrap_or(Hover { side, since: now, last: now, seen: true });
-        self.0[axis] = Some(Hover { last: now, seen: true, ..hover });
-        let flowing = now.saturating_duration_since(hover.since).saturating_sub(DWELL);
+        let hover = self.0[axis].filter(|h| h.side * side > 0.0).unwrap_or(Hover { side, from: now + DWELL, last: now, seen: true });
+        let from = if near.abs() > 1.0 { hover.from.min(now) } else { hover.from };
+        self.0[axis] = Some(Hover { from, last: now, seen: true, ..hover });
+        let flowing = now.saturating_duration_since(from);
         let ramp = (flowing.as_secs_f32() / RAMP.as_secs_f32()).min(1.0);
-        near * MAX_SPEED * ramp * ramp * now.saturating_duration_since(hover.last).min(MAX_STEP).as_secs_f32()
+        near.clamp(-1.0, 1.0) * MAX_SPEED * ramp * ramp * now.saturating_duration_since(hover.last).min(MAX_STEP).as_secs_f32()
     }
 }
 
 /// 1 軸ぶんの端への近さ。`lo` = rect 左/上端、`hi` = rect 右/下端。`-1.0` = lo の端ちょうど、`1.0` = hi の端ちょうど、
-/// 帯の境界と中央は 0。
+/// 帯の境界と中央は 0。領域の外は `±1.0` を超える。
 fn axis_nearness(p: f32, lo: f32, hi: f32) -> f32 {
     // 領域幅の半分で頭打ち (狭パネルで両端の帯が重なり中央が一方向へ張り付くのを防ぐ + div-by-zero 回避)。
     let zone = ZONE_PX.clamp(1.0, ((hi - lo) * 0.5).max(1.0));
     if p < lo + zone {
-        -((lo + zone - p) / zone).min(1.0)
+        -(lo + zone - p) / zone
     } else if p > hi - zone {
-        ((p - hi + zone) / zone).min(1.0)
+        (p - hi + zone) / zone
     } else {
         0.0
     }
 }
 
-/// 軸ごとの端への近さ。`pos == None` / `rect` の外は 0。
+/// 軸ごとの端への近さ。`pos == None` は 0。
 fn nearness(pos: Option<(f32, f32)>, rect: Rect) -> [f32; 2] {
-    // 領域外は両軸 0 (端は含む)。片軸だけ外れていても、もう片方の軸も止める:
-    // ランチャー帯へ持ち出した drag が縦方向にだけ流れ続けるのも同じ暴走。
-    let inside = |&(x, y): &(f32, f32)| x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
-    pos.filter(inside).map_or([0.0; 2], |(x, y)| {
+    pos.map_or([0.0; 2], |(x, y)| {
         [axis_nearness(x, rect.x, rect.x + rect.w), axis_nearness(y, rect.y, rect.y + rect.h)]
     })
 }
@@ -166,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn 端への近さは帯の中だけで線形に増える() {
+    fn 端への近さは帯の内側の境から線形に増える() {
         for (pos, want) in [
             ((300.0, 200.0), [0.0, 0.0]),
             ((500.0, 200.0), [1.0, 0.0]),
@@ -175,20 +174,14 @@ mod tests {
             ((300.0, 50.0), [0.0, -1.0]),
             ((500.0, 350.0), [1.0, 1.0]),
             ((494.0, 200.0), [0.5, 0.0]),
+            // 外。もう片方の軸も効く。
+            ((512.0, 350.0), [2.0, 1.0]),
+            ((300.0, 26.0), [0.0, -3.0]),
             ((488.0, 200.0), [0.0, 0.0]),
         ] {
             assert_eq!(nearness(Some(pos), rect()), want, "{pos:?}");
         }
         assert_eq!(nearness(None, rect()), [0.0; 2]);
-    }
-
-    /// 領域の外は両軸 0。アレンジの lanes から左のランチャー帯へ clip を持ち出したとき、
-    /// 旧実装 (外側でも max で頭打ち) は帯の上で静止しても拍 0 まで巻き戻り続けた。
-    #[test]
-    fn 領域外はゼロ() {
-        for pos in [(99.0, 200.0), (0.0, 200.0), (600.0, 200.0), (300.0, 0.0), (300.0, 400.0), (600.0, 400.0)] {
-            assert_eq!(nearness(Some(pos), rect()), [0.0; 2], "{pos:?}");
-        }
     }
 
     /// `near` に `ms` とどまり、`hz` で描いたときに流れた px。
@@ -215,6 +208,16 @@ mod tests {
     }
 
     #[test]
+    fn 外へ出たら待たずに流れ_速さは端と同じで頭打ち() {
+        let t = Instant::now();
+        let want = MAX_SPEED * (0.3 / 3.0 + 0.7);
+        for near in [1.1, 50.0, -50.0] {
+            let px = stay(&mut EdgeHover::default(), t, near, 1_000, 60);
+            assert!((px - want * near.signum()).abs() < want * 0.03, "{near}: {px} / {want}");
+        }
+    }
+
+    #[test]
     fn 帯から出るか_反対の端へ移るか_ドラッグが途切れたら数え直す() {
         let t = Instant::now();
         let later = t + Duration::from_secs(2);
@@ -224,7 +227,7 @@ mod tests {
             hover.next_frame();
             hover
         };
-        // 帯から出た。
+        // 内側へ戻った。
         let mut hover = warmed();
         hover.step(0, 0.0, later);
         assert_eq!(stay(&mut hover, later, 1.0, 200, 60), 0.0);

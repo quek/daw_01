@@ -8,7 +8,6 @@
 //! - 箱のダブルクリックでポップアップ、右クリックでメニュー。
 
 use daw_ui_core::{CursorIcon, Edit, Ui, WidgetId};
-use daw_ui_renderer::Rect;
 
 use super::gesture::{ChordDrag, EdgeMode, Grab, RangeDrag, Resolved, Scale};
 use super::{ChordBox, ChordLaneState, Live, box_rect};
@@ -20,7 +19,7 @@ use crate::widgets::arrangement::frame::ArrangementFrame;
 use crate::widgets::arrangement::geometry::{
     beats_per_bar, header_resize_splitter_at, px_to_beat, section_zone_at,
 };
-use crate::widgets::arrangement::ClipDragKind;
+use crate::widgets::arrangement::{ArrangementState, ClipDragKind};
 use crate::widgets::select_modifier::SelectModifier;
 
 pub(super) fn state_id(f: &ArrangementFrame<'_>) -> WidgetId {
@@ -177,20 +176,18 @@ pub(super) fn advance(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 
 /// ドラッグ中にポインタが左右の端へ寄ったら横へ送る (Arranger 帯のドラッグと同じ横だけの端オートスクロール、
 /// `drag::edge_autoscroll` と同じ量と起動条件)。送った分だけ session の起点を逆へずらし、掴んだ箱を
-/// ポインタに付いてこさせる。範囲は帯からレーンの下端まで (箱をレーンへ運んでいる間も送る)。
+/// ポインタに付いてこさせる。
 pub(super) fn edge_scroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     if f.pointer.primary_just_released || f.beat_per_px <= 1e-6 {
         return;
     }
-    let anchor = {
-        let s: &mut ChordLaneState = ui.widget_state(state_id(f));
-        s.drag.as_ref().map(|d| d.anchor_mouse).or(s.range.map(|r| r.anchor_mouse))
-    };
-    if anchor.is_none() {
+    let s: &mut ChordLaneState = ui.widget_state(state_id(f));
+    if s.drag.is_none() && s.range.is_none() {
         return;
     }
-    let zone = Rect { x: f.lanes.x, y: f.chord_rect.y, w: f.lanes.w, h: f.lanes.y + f.lanes.h - f.chord_rect.y };
-    let (dx, _) = ui.drag_edge_scroll(anchor, f.pointer.pos, zone, true, false);
+    // session の起点は送った分だけずれるので、押した所は別に引く。
+    let press = ui.widget_state::<ArrangementState>(f.wid).edge_scroll_press;
+    let (dx, _) = ui.drag_edge_scroll(press, f.pointer.pos, f.lanes, true, false);
     if dx == 0.0 {
         return;
     }

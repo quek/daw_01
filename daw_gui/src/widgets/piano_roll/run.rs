@@ -352,7 +352,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         }
 
         // ---- ドラッグ端オートスクロール (piano roll) ----
-        // drag 中、pointer が grid 端の帯に少しとどまったら view を自動スクロールし、掴んでいる対象が
+        // drag 中、pointer が grid の外へ出るか端に少しとどまったら view を自動スクロールし、掴んでいる対象が
         // カーソルに追従し続ける。横 (beat) は `ScrollByBeats` delta、縦 (pitch) は `SetTopPitch` 絶対値
         // (top_pitch は u8 なので端数を `edge_pitch_accum` に貯めて整数 semitone 単位で発火)。note drag /
         // create は相対 delta なので実スクロール px ぶん anchor を逆 shift して追従させる (時間範囲は
@@ -368,13 +368,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 }
                 state.edge_scroll_press
             };
-            // ルーラーのドラッグは、ルーラーの上に居ても流す。
-            let mut zone = grid;
             let axes: Option<(bool, bool)> = {
                 let state: &mut PianoRollState = ui.widget_state(wid);
-                if state.ruler_drag.is_live() {
-                    zone = Rect { y: ruler.y, h: grid.y + grid.h - ruler.y, ..grid };
-                }
                 if let Some(nd) = state.note_drag.as_ref() {
                     Some(match nd.kind {
                         NoteDragKind::Move => (true, true), // 移動は横 + 縦 (pitch)。
@@ -392,7 +387,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 }
             };
             if let Some((ax, ay)) = axes {
-                let (dx, dy) = ui.drag_edge_scroll(press, pointer.pos, zone, ax, ay);
+                let (dx, dy) = ui.drag_edge_scroll(press, pointer.pos, grid, ax, ay);
                 // 横: view を min_start_beat で clamp して **実際に適用される** delta 拍を求める
                 // (arrangement と同パターン)。`AppData::set_piano_roll_scroll` の下限と同じ値で、
                 // 左端で anchor が要求 px 分だけ過剰 shift して対象が飛ぶ runaway を防ぐ。

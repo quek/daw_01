@@ -5,9 +5,9 @@
 use super::*;
 use crate::widgets::release_rewind::{RewindAxes, accept_release_pos};
 
-pub(super) fn advance(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
+pub(super) fn advance(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     update_sessions(ui, f);
-    edge_autoscroll(ui, f);
+    edge_autoscroll(app, ui, f);
     emit_lane_height(ui, f);
     emit_row_height(ui, f);
     emit_header_w(ui, f);
@@ -140,14 +140,14 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 
 /// ドラッグ端オートスクロール。
 ///
-/// drag 中、pointer が lanes 端の帯に少しとどまったら view を自動スクロールし、掴んでいる対象が
+/// drag 中、pointer が lanes の外へ出るか端に少しとどまったら view を自動スクロールし、掴んでいる対象が
 /// カーソルに追従し続ける (実 DAW 標準)。横 (beat) と縦 (track_top) の両軸。relative-delta で
 /// 位置を決める session (clip / section / automation point/clip / 時間範囲) は実
 /// スクロール px ぶん anchor を逆方向に shift して追従させる (= content space delta)。track 並べ
 /// 替え (live 行 top 再解決) と ruler の loop/playhead (絶対 px→beat 再解決) は anchor shift 不要。
 ///
-/// `state.edge_scroll_press` はこのブロックが唯一の所有者。
-fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
+/// `state.edge_scroll_press` を書くのはここだけ (コードの帯の端スクロールも読む)。
+fn edge_autoscroll(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     let pointer = f.pointer;
     if !pointer.primary_pressed || pointer.primary_just_released {
         return;
@@ -170,12 +170,14 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         }
         (state.edge_scroll_press, arrangement_edge_scroll_axes(state))
     };
-    // クリップを Mixer の上へ運び出している間は、裏で行を送らない。
-    if axes.is_some() && pointer.pos.is_some_and(|p| launcher::carry::is_over_mixer(ui, p)) && carries_clips(ui, f) {
+    if pointer.pos.is_some_and(|p| is_over_other_target(app, ui, f, p, xfer_drag)) {
         return;
     }
     let (dx, dy) = if xfer_drag {
-        ui.carried_edge_scroll(pointer.pos, f.lanes)
+        let (dx, dy) = ui.carried_edge_scroll(pointer.pos, f.lanes);
+        // ヘッダ列も落とし先。行を選ぶ間、時間の方は動かさない。
+        let on_headers = pointer.pos.is_some_and(|(x, y)| f.header_pane.contains(x, y));
+        (if on_headers { 0.0 } else { dx }, dy)
     } else if let Some((ax, ay)) = axes {
         ui.drag_edge_scroll(press, pointer.pos, f.lanes, ax, ay)
     } else {
@@ -206,9 +208,9 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         }
     }
     if dy != 0.0 {
-        // 縦 scroll は既存 SetTrackTop と同じく下限 0 のみ (上限 clamp は handler 非対象、
-        // wheel 挙動と互換)。
-        let new_top = (f.view.track_top + dy).max(0.0);
+        // 下は、最後の行の下に 1 行ぶんの余白 (新しいトラックを作る所) が見える所まで。ホイールでもっと下に居るなら、そこまで。
+        let bottom = f.rows.last().map_or(0.0, |r| r.content_top + r.height) + f.view.track_row_h - f.lanes.h;
+        let new_top = (f.view.track_top + dy).clamp(0.0, bottom.max(f.view.track_top).max(0.0));
         let ady = new_top - f.view.track_top;
         if ady != 0.0 {
             applied_track_px = ady;
@@ -227,10 +229,15 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     }
 }
 
-/// クリップの Move ドラッグの途中か (Mixer の格子へ落とせるもの)。
-fn carries_clips(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> bool {
+/// 運んでいる物の、レーン以外の落とし先の上か。その間は、裏で画面を送らない。`xfer` = 別のタブから運んできた物。
+fn is_over_other_target(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, pos: (f32, f32), xfer: bool) -> bool {
     let state: &mut ArrangementState = ui.widget_state(f.wid);
-    launcher::clip_carry::ClipCarry::of(state.clip_drag.as_ref(), state.automation_clip_drag.as_ref()).is_some()
+    let clips = state.clip_drag.as_ref().is_some_and(|d| d.kind == ClipDragKind::Move);
+    let automation = state.automation_clip_drag.as_ref().is_some_and(|d| d.kind == ClipDragKind::Move);
+    let tracks = state.track_reorder.is_some();
+    (xfer || clips || tracks) && crate::view::tab_strip::rect(app, ui).contains(pos.0, pos.1)
+        || (xfer || clips || automation) && launcher::release::is_over_cells(ui, f, pos)
+        || clips && f.chord_rect.contains(pos.0, pos.1)
 }
 
 /// arrangement の active drag session について edge auto-scroll の有効軸

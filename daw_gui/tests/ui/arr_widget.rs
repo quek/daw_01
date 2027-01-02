@@ -384,6 +384,17 @@ fn clip_drag_scrolls_only_toward_the_edge() {
     assert!(app.cur.view.look.arrange_scroll_beat < 8.0);
 }
 
+/// 全部の行が見えている曲で下へ引き続けても、行は画面の外へ流れない。
+#[test]
+fn dragging_below_the_rows_keeps_them_in_view() {
+    let (mut app, _a, _p) = build_app();
+    add_midi_track_with_clip(&mut app, 1, 10, 2.0, 4.0);
+    let mut host = UiHost::no_redraw();
+    drive(&mut host, &mut app, press(256.0, track0_y_top() + 2.0, no_mods()));
+    linger(&mut host, &mut app, (256.0, 2_000.0), 1_000);
+    assert_eq!(app.cur.view.look.arrange_track_top, 0.0);
+}
+
 /// 行の無い余白 (最終行より下) へ運んだら、**新しいトラックを作って**そこへ落ちる
 /// (Ableton Live と同じ。以前は一番下のトラックへ寄っていた)。
 /// どれだけ下まで引いても増えるのは掴んだ行のぶんだけで、undo は 1 手。
@@ -2476,8 +2487,8 @@ fn launcher_shift_wheel_reaches_placeholder_scenes_beyond_the_real_ones() {
 }
 
 /// クリップをレーンから帯 (ランチャー) へ持ち出しても、アレンジは横スクロールしない。
-/// 端オートスクロールの hot-zone は lanes の**内側**にしか無い — 旧実装は lanes の左の
-/// 半平面すべてで最大速度だったので、帯の上で静止しても拍 0 まで巻き戻り続けた。
+/// 端スクロールは lanes の外でも流れるが、落とし先の上では止める — 止めないと、帯の上で静止していても
+/// 拍 0 まで巻き戻り続ける。時間範囲のドラッグは帯へ落とせないので、帯の上でも流れる。
 #[test]
 fn dragging_a_clip_into_the_launcher_pane_does_not_autoscroll_the_lanes() {
     let (mut app, _a, _p) = app_with_launcher(HEADER_W, 200.0);
@@ -2516,6 +2527,13 @@ fn dragging_a_clip_into_the_launcher_pane_does_not_autoscroll_the_lanes() {
         app.cur.view.look.arrange_scroll_beat
     );
     drive(&mut host, &mut app, release(px, y, no_mods()));
+
+    app.cur.view.look.arrange_scroll_beat = 8.0;
+    let body_y = lanes.y + lanes.h - 20.0;
+    drive(&mut host, &mut app, press(lanes.x + 60.0, body_y, no_mods()));
+    linger(&mut host, &mut app, (px, body_y), 200);
+    assert!(app.cur.view.look.arrange_scroll_beat < 8.0, "時間範囲は帯の上でも流れる");
+    drive(&mut host, &mut app, release(px, body_y, no_mods()));
 }
 
 /// セルの ▶ を押す → `Launch` の意図が返る。**widget は `Song` を書かない**

@@ -40,7 +40,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     //     プラグインのエディタ窓 / ファイラへ渡す)。
     xfer::promote_to_os_file_drag(app, ui, &f);
     // 3. drag 継続 + 端オートスクロール + per-frame live 発火。
-    drag::advance(ui, &f);
+    drag::advance(app, ui, &f);
     launcher::drag::advance(ui, &f);
     // 4. session の overlay 用スナップショットと release take。
     let (mut live, mut released) = sessions::take(ui, app, &f);
