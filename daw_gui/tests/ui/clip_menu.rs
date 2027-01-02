@@ -421,8 +421,9 @@ fn f2_は最後に選んだものを改名する() {
     let mut rig = Rig::new();
     let [auto, _] = rig.add_lane();
     rig.app.handle_event(AppEvent::AddInstrumentTrack);
-    let other = rig.app.cur.song_doc.song().tracks[1].id;
+    let other = rig.app.cur.song_doc.song().tracks.iter().map(|t| t.id).find(|id| *id != rig.track).unwrap();
     let clip = ClipKey { track_id: rig.track, clip_id: 100 };
+    let rig_cell = rig.app.cur.song_doc.song().track_by_id(rig.track).unwrap().session_clips[0].clip.id;
     let mut f2 = |select: &dyn Fn(&mut AppData)| {
         select(&mut rig.app);
         rig.press_key(PhysicalKey::F(2));
@@ -442,6 +443,20 @@ fn f2_は最後に選んだものを改名する() {
         app.cur.selection.last_edit_select = Some(EditSurface::Devices);
     };
     assert_eq!(f2(&pick_track), Some(RenameTarget::Track(other)));
+    // ふつうのクリップとセルも同じ。そのクリップの居るトラックを押したときも、トラック。
+    let track = clip.track_id;
+    let cell = LauncherCellKey::Track(ClipKey { track_id: track, clip_id: rig_cell });
+    let pick_cell = |app: &mut AppData| app.select_launcher_cell(cell, SelectModifier::Single, LauncherPane::Band);
+    for pick in [&pick_clip as &dyn Fn(&mut AppData), &pick_cell] {
+        for pressed in [track, other] {
+            let then_track = |app: &mut AppData| {
+                pick(app);
+                app.apply_select_tracks(pressed, SelectModifier::Single, &[track, other]);
+            };
+            assert_eq!(f2(&then_track), Some(RenameTarget::Track(pressed)));
+        }
+        assert!(matches!(f2(pick), Some(RenameTarget::Clip(_))), "選び直せばクリップ");
+    }
     // 「ランチャーのみ」ではクリップの場所が無いので、見えない改名を始めない。
     let launcher_only = |app: &mut AppData| {
         pick_auto(app);

@@ -336,8 +336,8 @@ fn draw_project_xfer_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
     ui.label_at("project_xfer_label", &label, chip.x + 8.0, chip.y + 5.0, 11.0, core.text);
 }
 
-/// `F2`: シーンを選んだところならシーン、clip (オートメーションのクリップも) が選択されていれば clip rename、
-/// そうでなければ (track header のみ選択 / フォーカス時) cursor track の名前を rename。どちらも単一対象
+/// `F2`: シーンを選んだところならシーン、clip (オートメーションのクリップも) を選んでいれば clip rename、
+/// そうでなければ (clip を選んでいないか、その後で track を押した) cursor track の名前を rename。どちらも単一対象
 /// (clip は選択の代表 = [`renaming_clip`]、track は cursor_track_index)。track header の
 /// double-click が効かない場面でも F2 で確実に rename を開始できる。
 ///
@@ -389,13 +389,13 @@ fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, edit_surface: Op
 }
 
 /// `F2` が改名するクリップ。トラックのクリップとオートメーションのクリップの両方が選択に入っていれば、オートメーションの
-/// クリップを最後に選んだときだけそちら。クリップを選んだ後でトラックを押したなら、残っているオートメーションの選択は見ない。
+/// クリップを最後に選んだときだけそちら。クリップやセルを選んだ後でトラックを押したなら、残っている選択は見ない。
 fn renaming_clip(app: &AppData, edit_surface: Option<EditSurface>) -> Option<RenameTarget> {
+    if app.cur.selection.track_pressed {
+        return None;
+    }
     let clip = || app.selected_clip_ref().map(RenameTarget::Clip);
-    let automation = || {
-        let key = if app.cur.selection.track_pressed { None } else { app.selected_automation_clip_ref() };
-        key.map(RenameTarget::AutomationClip)
-    };
+    let automation = || app.selected_automation_clip_ref().map(RenameTarget::AutomationClip);
     if edit_surface == Some(EditSurface::AutomationClips) { automation().or_else(clip) } else { clip().or_else(automation) }
 }
 
