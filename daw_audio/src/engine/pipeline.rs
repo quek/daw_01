@@ -1115,14 +1115,18 @@ impl ProjectRt {
     ) -> Played {
         let (lane, n) = (self.lane(), out_l.len());
         self.last_sample_rate = sample_rate;
-        // 前の回の頭から数えてあるので、前の回の長さだけ近づく。
-        self.next_bar = self.next_bar.and_then(|b| b.checked_sub(self.pipe.period.0));
+        // 前の回の頭で測ってあるので、前の回の長さだけ進む。
+        if let Some((secs, _)) = &mut self.heard_at {
+            *secs += self.pipe.period.0 as f64 / f64::from(sample_rate.max(1));
+        }
         self.follow_period(n);
         let ahead = self.ahead(ctx.render_ahead, n);
         let mut result = Played::Ok;
         let mut done = 0;
         // Play / seek の直後は先に計画だけ進めて、できあがるのを待つ。
         if self.pipe.priming > 0 {
+            // 飛んだ先がまだ聞こえていない。
+            self.heard_at = None;
             self.skip_cancelled();
             while self.pipe.turns() < ahead && self.plan_block(&mut ctx, sample_rate, n, 0) {}
             // fade-out と、止まっている間の残り (余韻 / モニター) は出し切る。捨てたブロックは出さないので、見ない。

@@ -2,20 +2,14 @@
 
 use super::*;
 
-/// ブロックの中で、小節の頭が聞こえるフレーム。音は `latency` だけ遅れて聞こえる。
-fn next_bar(s: &BlockSlot, tempo: &common::tempo_map::TempoMap, sample_rate: u32) -> Option<usize> {
-    let rate = f64::from(sample_rate.max(1));
-    let head = tempo.beat_to_seconds(s.beat) - f64::from(s.latency) / rate;
-    let bar = common::note_value::beats_per_bar(s.time_sig);
-    let next = crate::launcher::quantize::next_boundary(tempo.seconds_to_beat(head), bar);
-    let frames = ((tempo.beat_to_seconds(next) - head) * rate).round().max(0.0) as usize;
-    (frames < s.frames).then_some(frames)
-}
-
 impl ProjectRt {
     /// 聞こえている曲の進み方。
     pub(in crate::engine) fn heard(&self) -> crate::file_preview::SongHeard {
-        crate::file_preview::SongHeard { rolling: self.playing, bar: self.next_bar }
+        let bar = self.heard_at.map(|(secs, bar)| {
+            let head = (self.tempo_map.seconds_to_beat(secs) / bar).round() * bar;
+            secs - self.tempo_map.beat_to_seconds(head)
+        });
+        crate::file_preview::SongHeard { rolling: self.playing, bar }
     }
 
     /// この回のデバイス入力の `at` フレーム目からを、slot `i` のブロックのために受け皿へ写す (まだ届いていない分は無音)。
@@ -84,11 +78,12 @@ impl ProjectRt {
                 ctx.sampler_rt.mix_preview(rig, &mut s.l[..n], &mut s.r[..n], n);
             }
         }
-        if !s.playing || s.preroll > 0 {
-            self.next_bar = None;
-        } else if self.next_bar.is_none() {
-            self.next_bar = next_bar(s, &self.tempo_map, sample_rate).map(|b| at + b);
-        }
+        // 止めた・飛んだ後に残した最後の 1 回は、もう次の位置ではない。
+        self.heard_at = (s.playing && s.preroll == 0 && !s.last).then(|| {
+            // 音は `latency` だけ遅れて聞こえる。
+            let late = (f64::from(s.latency) + at as f64) / f64::from(sample_rate.max(1));
+            (self.tempo_map.beat_to_seconds(s.beat) - late, common::note_value::beats_per_bar(s.time_sig))
+        });
         let click = metronome && s.click;
         if !click || s.drop_click {
             // 止まった・シークした所で、鳴りかけのクリックを捨てる (次に鳴らすときに続きが出ないように)。

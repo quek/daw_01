@@ -458,8 +458,8 @@ pub struct ProjectRt {
     pub input_stage: InputStage,
     /// r.md #156: オーディオ入力の録音の、描画側の状態 (どの block から / まで取り込むか)。
     pub take: TakeDrive,
-    /// 次の小節の頭が聞こえるまでのフレーム (`file_preview::SongHeard::bar`)。
-    next_bar: Option<usize>,
+    /// 回の頭で聞こえている曲の位置 (秒) と、1 小節の拍の数。数え始める前と止まっている間は `None`。
+    heard_at: Option<(f64, f64)>,
 }
 
 /// [`ProjectRt::play`] に渡す、デバイス側が所有する資源。
@@ -550,7 +550,7 @@ impl ProjectRt {
             pipe: Pipeline::new(max_frames),
             input_stage: InputStage::default(),
             take: TakeDrive::default(),
-            next_bar: None,
+            heard_at: None,
         }
     }
 

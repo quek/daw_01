@@ -61,16 +61,15 @@ check(daw.trackPeak(1, 200) < 1e-4, "止めたのに鳴っている");
 daw.browserEvent("click", broken);
 waitFor((s) => s.preview.state === "stopped" && s.preview.error !== null, 5000, "読めない理由が出ない");
 
-// 曲を再生中のループ (2 秒) は、小節の頭 (120 BPM で 2 秒ごと) を待って鳴り、曲が止まるまで繰り返す。
+// 曲を再生中のループ (2 秒) は、小節の頭 (120 BPM で 2 秒ごと) を待たずに鳴り、曲が止まるまで繰り返す。
 daw.browserEvent("click", dir + "/Click Loop 120bpm.wav");
 waitFor((s) => s.preview.state === "playing", 5000, "止まっている曲では、すぐ鳴る");
 waitFor((s) => s.preview.state === "stopped", 5000, "止まっている曲では、1 度で終わる");
 daw.play();
 daw.sleepMs(300);
 daw.browserEvent("togglePreview");
-daw.sleepMs(300);
-check(state().preview.state === "starting", "小節の頭を待たずに鳴った");
-waitFor((s) => s.preview.state === "playing", 4000, "小節の頭で鳴らない");
+waitFor((s) => s.preview.state === "playing", 500, "小節の頭まで待たされた");
+check(daw.trackPeak(1, 300) > 0.02, "すぐに音が出ていない");
 daw.sleepMs(3000);
 check(state().preview.state === "playing", "繰り返さない");
 daw.stop();

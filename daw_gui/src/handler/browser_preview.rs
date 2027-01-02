@@ -257,12 +257,9 @@ impl AppData {
             let (path, kind) = (p.path.clone(), p.kind);
             let bpm = self.synced_loop_bpm(&path).filter(|_| kind == FileKind::Audio);
             let sync = bpm.map(|bpm| PreviewSync { bpm, song_bpm: self.browser_song_bpm() });
-            // 小節の頭から鳴り始めるので、途中からなら素材の中の小節の頭へ寄せる。
+            // daw_audio が曲の小節に合わせてずらすので、途中からなら素材の中の小節の頭へ寄せる。
             let bar = bpm.filter(|_| self.cur.transport.is_playing).map(|bpm| beats_per_bar(self.cur.song_doc.song().time_sig) * 60.0 / bpm);
             let from = bar.map_or(from, |bar| (from / bar + 1e-6).floor() * bar);
-            if let Some(p) = &mut self.ui_ephemeral.browser.preview {
-                p.state = PreviewState::Starting { from };
-            }
             self.send_audio(AudioCommand::FilePreview { request: sound, path, start_secs: from, gain, sync });
         }
     }
@@ -272,7 +269,7 @@ impl AppData {
         if self.ui_prefs.browser.sync_preview { self.loop_bpm_near_song(path) } else { None }
     }
 
-    /// 曲が回り始めた: 止まっている間に鳴らし始めたループを、小節の頭から鳴らし直す。
+    /// 曲が回り始めた: 止まっている間に鳴らし始めたループを、曲の小節に合わせて鳴らし直す。
     pub(crate) fn realign_browser_preview(&mut self) {
         let state = self.ui_ephemeral.browser.preview.as_ref().map(|p| &p.state);
         if matches!(state, Some(PreviewState::Playing { by: Playback::Audio { repeat: Some(_), .. }, .. })) {
@@ -362,9 +359,9 @@ impl AppData {
         }
     }
 
-    pub(crate) fn on_file_preview_started(&mut self, sound: u64, rate: f64, repeat: Option<f64>) {
+    pub(crate) fn on_file_preview_started(&mut self, sound: u64, from: f64, rate: f64, repeat: Option<f64>) {
         if let Some(p) = self.ui_ephemeral.browser.preview.as_ref().filter(|p| p.sound == sound)
-            && let PreviewState::Starting { from } = p.state
+            && matches!(p.state, PreviewState::Starting { .. })
         {
             self.browser_preview_plays(from, Playback::Audio { rate, repeat });
         }

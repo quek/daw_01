@@ -935,7 +935,8 @@ pub enum AudioCommand {
     /// 出力へ加算する (Global Sampler には録られない)。前の試聴は止まる。デコードは daw_audio が自分でする (wire に PCM を
     /// 載せない)。`request` は daw_gui が振る番号で、返事 ([`AudioEvent::FilePreviewStarted`] など) にそのまま付く。
     /// `gain` は線形。
-    /// `sync` があれば、曲のテンポに伸縮して鳴らす。前に出ているタブの曲を再生中なら、次の小節の頭から、曲が止まるまで繰り返す。
+    /// `sync` があれば、曲のテンポに伸縮して鳴らす。前に出ているタブの曲を再生中なら、`start_secs` がいちばん近い
+    /// 小節の頭に重なるようにずらした所からすぐに鳴らし、曲が止まるまで繰り返す。
     FilePreview { request: u64, path: std::path::PathBuf, start_secs: f64, gain: f32, sync: Option<PreviewSync> },
     FilePreviewStop,
     /// 鳴っている試聴の音量 (線形)。
@@ -1190,8 +1191,8 @@ pub enum AudioEvent {
     /// (v29) worker pool 全体の完了待ちが timeout した、または plugin_host の worker が詰まったまま予備の pair も
     /// 尽きた状態が続いた = plugin_host が応答不能 (ハード crash / ハング)。 GUI は plugin_host を respawn する。
     WorkerPoolStalled,
-    /// [`AudioCommand::FilePreview`] の音が出始めた。実時間の 1 秒に素材は `rate` 秒進み、`repeat` 秒 (素材の) で頭へ戻る。
-    FilePreviewStarted { request: u64, rate: f64, repeat: Option<f64> },
+    /// [`AudioCommand::FilePreview`] の音が、素材の `from` 秒から出始めた。実時間の 1 秒に素材は `rate` 秒進み、`repeat` 秒 (素材の) で頭へ戻る。
+    FilePreviewStarted { request: u64, from: f64, rate: f64, repeat: Option<f64> },
     /// 試聴が素材の終わりまで鳴った。
     FilePreviewEnded { request: u64 },
     /// 試聴できなかった (`reason` は人が読む 1 行)。

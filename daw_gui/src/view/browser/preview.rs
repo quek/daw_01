@@ -68,7 +68,7 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     let _ = ui.toggle_button_at("browser_preview_auto", "自動", l.auto, prefs.auto_preview, &style, |on| edit(Ev::SetAutoPreview(on)));
     crate::view::hint::show(ui, l.auto, "選んだだけで試聴する");
     let _ = ui.toggle_button_at("browser_preview_sync", "同期", l.sync, prefs.sync_preview, &style, |on| edit(Ev::SetSyncPreview(on)));
-    crate::view::hint::show(ui, l.sync, "ループを曲のテンポに合わせ、再生中は小節の頭から鳴らす。曲へ入れるときも、合わせた長さで入れる");
+    crate::view::hint::show(ui, l.sync, "ループを曲のテンポに合わせ、再生中は曲の拍に重ねてすぐ鳴らす。曲へ入れるときも、合わせた長さで入れる");
 
     let name_x = l.play.x + l.play.w + 8.0;
     let name = Rect { x: name_x, y: l.play.y + 4.0, w: (l.sync.x - 6.0 - name_x).max(1.0), h: 16.0 };

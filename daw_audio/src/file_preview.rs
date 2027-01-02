@@ -41,8 +41,16 @@ pub struct PreviewPcm {
     cycle: Option<f64>,
     /// RT が鳴らし始めた。
     began: AtomicBool,
+    /// 鳴らし始めた位置 (`audio` のフレーム。f64 の bit)。`began` より先に書く。
+    began_at: AtomicU64,
     /// RT が終わりまで鳴らした。
     ended: AtomicBool,
+}
+
+impl PreviewPcm {
+    fn new(request: u64, audio: Arc<DecodedAudio>, whole: bool, cycle: Option<f64>) -> Self {
+        Self { request, audio, whole, cycle, began: AtomicBool::new(false), began_at: AtomicU64::new(0), ended: AtomicBool::new(false) }
+    }
 }
 
 #[derive(Debug)]
@@ -74,7 +82,7 @@ struct Voice {
     level: f32,
     /// 開いている途中。
     fade_in: bool,
-    /// 曲の小節の頭を待っている。
+    /// 曲の小節に合わせて鳴らし始めるのを待っている。
     waits: bool,
 }
 
@@ -83,8 +91,8 @@ struct Voice {
 pub struct SongHeard {
     /// 再生中 (出だしの描き溜めを待つ間と、カウントインも)。
     pub rolling: bool,
-    /// 次の小節の頭が聞こえるまでのフレーム (回の頭から)。この回の先のことは分からなければ `None`。
-    pub bar: Option<usize>,
+    /// 回の頭の、いちばん近い小節の頭からの秒 (その手前なら負)。まだ曲が聞こえていなければ `None`。
+    pub bar: Option<f64>,
 }
 
 /// 隣の 4 点を通る 3 次の補間。素材の外は 0。
@@ -231,13 +239,20 @@ impl FilePreviewRt {
         }
         let mut gain = Smoothed { now: self.gain, target: self.gain_target, coef };
         if let Some(v) = &mut self.voice {
-            // 曲が止まっていれば (待っている間に止まっても) すぐ鳴らす。
-            let from = if v.waits && song.rolling { song.bar.filter(|b| *b < out_l.len()) } else { Some(0) };
-            let Some(from) = from else { return };
-            v.waits = false;
-            v.pcm.began.store(true, Ordering::Release);
+            if v.waits {
+                // 曲が止まっていれば (待っている間に止まっても) 頼まれた所から鳴らす。
+                if let Some(cycle) = v.pcm.cycle.filter(|_| song.rolling) {
+                    let Some(bar) = song.bar else { return };
+                    v.pos = (v.pos + bar * f64::from(v.pcm.audio.sample_rate)).rem_euclid(cycle);
+                    v.fade_in = v.pos > 0.0;
+                    v.level = if v.fade_in { 0.0 } else { 1.0 };
+                }
+                v.waits = false;
+                v.pcm.began_at.store(v.pos.to_bits(), Ordering::Relaxed);
+                v.pcm.began.store(true, Ordering::Release);
+            }
             let at = Moment { sample_rate, fading: false, repeats: song.rolling };
-            if !v.mix(&mut out_l[from..], &mut out_r[from..], &mut gain, at) {
+            if !v.mix(out_l, out_r, &mut gain, at) {
                 self.voice = None;
             }
         }
@@ -319,7 +334,7 @@ struct Pending {
     start_secs: f64,
     gain: f32,
     started: bool,
-    /// 小節の頭で鳴り始めたら知らせる中身 (`rate`, `repeat`)。
+    /// 曲に合わせて鳴り始めたら知らせる中身 (`rate`, `repeat`)。
     tell: Option<(f64, f64)>,
 }
 
@@ -428,15 +443,15 @@ impl FilePreviewHub {
         let Some(p) = self.pending.as_mut().filter(|p| p.request == request) else { return };
         let (audio, cycle, rate) = (Arc::clone(&read.audio), read.cycle, read.rate());
         let repeat = cycle.map(|c| c / f64::from(audio.sample_rate.max(1)) * rate);
-        let pcm = Arc::new(PreviewPcm { request, audio, whole, cycle, began: AtomicBool::new(false), ended: AtomicBool::new(false) });
+        let pcm = Arc::new(PreviewPcm::new(request, audio, whole, cycle));
         self.held.push(Arc::clone(&pcm));
         let cmd = if p.started {
             PreviewCommand::Extend(pcm)
         } else {
-            // 曲に合わせるものは、鳴り始めてから知らせる (小節の頭を待つ)。
+            // 曲に合わせるものは、鳴り始めてから知らせる (どこから鳴るかは、そのときの曲の位置で決まる)。
             p.tell = repeat.map(|repeat| (rate, repeat));
             if repeat.is_none() {
-                let _ = events.send(AudioEvent::FilePreviewStarted { request, rate, repeat });
+                let _ = events.send(AudioEvent::FilePreviewStarted { request, from: p.start_secs, rate, repeat });
             }
             PreviewCommand::Start { pcm, start_secs: p.start_secs / rate, gain: p.gain }
         };
@@ -471,10 +486,11 @@ impl FilePreviewHub {
             }
         }
         if let Some(p) = &mut self.pending
-            && self.held.iter().any(|h| h.request == p.request && h.began.load(Ordering::Acquire))
+            && let Some(h) = self.held.iter().find(|h| h.request == p.request && h.began.load(Ordering::Acquire))
             && let Some((rate, repeat)) = p.tell.take()
         {
-            let _ = events.send(AudioEvent::FilePreviewStarted { request: p.request, rate, repeat: Some(repeat) });
+            let from = f64::from_bits(h.began_at.load(Ordering::Relaxed)) / f64::from(h.audio.sample_rate.max(1)) * rate;
+            let _ = events.send(AudioEvent::FilePreviewStarted { request: p.request, from, rate, repeat: Some(repeat) });
         }
         // RT は `ended` を立ててから手放す。**手放したかを先に見る** (逆だと、間に終わった物を、終わりに気付かずに捨てる)。
         let request = self.pending.as_ref().map(|p| p.request);
@@ -507,7 +523,7 @@ mod tests {
     fn pcm(request: u64, samples: Vec<f32>, sample_rate: u32, whole: bool) -> Arc<PreviewPcm> {
         let frames = samples.len() as u64;
         let audio = Arc::new(DecodedAudio { sample_rate, channels: 1, frames, samples: vec![samples] });
-        Arc::new(PreviewPcm { request, audio, whole, cycle: None, began: AtomicBool::new(false), ended: AtomicBool::new(false) })
+        Arc::new(PreviewPcm::new(request, audio, whole, None))
     }
 
     fn start(pcm: &Arc<PreviewPcm>, start_secs: f64) -> PreviewCommand {
@@ -572,9 +588,10 @@ mod tests {
         assert!(!dc.ended.load(Ordering::Acquire), "止めたのは終わりではない");
     }
 
-    /// 128 BPM の 4 拍を 100 BPM の曲に合わせる: 小節の頭から、曲の拍で、曲が止まるまで繰り返す。
+    /// 128 BPM の 4 拍を 100 BPM の曲に合わせる: 待たずに、いちばん近い小節の頭に素材の頭が来る所から、曲の拍で、曲が止まるまで
+    /// 繰り返す。
     #[test]
-    fn ループは小節の頭から曲の拍で繰り返し_曲が止まればその回で終わる() {
+    fn ループはすぐに曲の拍で繰り返し_曲が止まればその回で終わる() {
         let sync = PreviewSync { bpm: 128.0, song_bpm: 100.0 };
         let beat = f64::from(RATE) * 60.0 / sync.bpm;
         let mut samples = vec![0.0f32; (beat * 4.0) as usize];
@@ -588,33 +605,40 @@ mod tests {
         let (audio, cycle) = in_tempo(audio, sync, &|| true).unwrap();
         let song_beat = f64::from(RATE) * 60.0 / sync.song_bpm;
         assert!((cycle - song_beat * 4.0).abs() < 1e-6);
-        let pcm = Arc::new(PreviewPcm { request: 1, audio: Arc::new(audio), whole: true, cycle: Some(cycle), began: AtomicBool::new(false), ended: AtomicBool::new(false) });
-        let mut rt = FilePreviewRt::default();
-        rt.apply(start(&pcm, 0.0));
-        let mut out = Vec::new();
-        let mut run = |rt: &mut FilePreviewRt, buffers: usize, song: SongHeard| {
-            for _ in 0..buffers {
-                let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
-                rt.mix(&mut l, &mut r, RATE, song);
-                out.extend(l);
+        let audio = Arc::new(audio);
+        let buffers = |beats: f64| (song_beat * beats / 256.0) as usize;
+        // 小節の頭の 1.5 拍後 / 1.25 拍前に選んだ。
+        for late in [1.5, -1.25] {
+            let pcm = Arc::new(PreviewPcm::new(1, Arc::clone(&audio), true, Some(cycle)));
+            let mut rt = FilePreviewRt::default();
+            rt.apply(start(&pcm, 0.0));
+            let mut out = Vec::new();
+            let mut run = |rt: &mut FilePreviewRt, buffers: usize, song: SongHeard| {
+                for _ in 0..buffers {
+                    let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
+                    rt.mix(&mut l, &mut r, RATE, song);
+                    out.extend(l);
+                }
+            };
+            // 曲がまだ聞こえていない。
+            run(&mut rt, 2, SongHeard { rolling: true, bar: None });
+            assert!(!pcm.began.load(Ordering::Acquire));
+            run(&mut rt, buffers(6.0), SongHeard { rolling: true, bar: Some(late * 60.0 / sync.song_bpm) });
+            assert!(pcm.began.load(Ordering::Acquire));
+            let from = f64::from_bits(pcm.began_at.load(Ordering::Relaxed));
+            assert!((from - (late * song_beat).rem_euclid(cycle)).abs() < 1e-3);
+            run(&mut rt, buffers(4.0), SongHeard::default());
+            let first = 2 * 256;
+            assert!(out[..first].iter().all(|s| *s == 0.0));
+            // 曲の拍 (`late` の次の拍から) の上だけに音がある。
+            let next = late.ceil() - late;
+            for k in 0..5 {
+                let at = first + ((next + f64::from(k)) * song_beat) as usize;
+                let loud = |range: std::ops::Range<usize>| out[range].iter().fold(0.0f32, |a, s| a.max(s.abs()));
+                assert!(loud(at..at + 1_500) > 0.3, "{late}: {k} 拍目が無い");
+                assert!(loud(at + 8_000..at + 20_000) < 0.1, "{late}: {k} 拍目の後ろに音がある");
             }
-        };
-        run(&mut rt, 2, SongHeard { rolling: true, bar: None });
-        assert!(!pcm.began.load(Ordering::Acquire));
-        run(&mut rt, 1, SongHeard { rolling: true, bar: Some(100) });
-        assert!(pcm.began.load(Ordering::Acquire));
-        // 2 回目の途中で曲を止める。
-        run(&mut rt, (cycle * 1.5 / 256.0) as usize, SongHeard { rolling: true, bar: None });
-        run(&mut rt, (cycle / 256.0) as usize, SongHeard::default());
-        let head = 2 * 256 + 100;
-        assert!(out[..head].iter().all(|s| *s == 0.0), "小節の頭より前に鳴った");
-        for k in 0..8 {
-            let at = head + (f64::from(k) * song_beat) as usize;
-            let loud = |range: std::ops::Range<usize>| out[range].iter().fold(0.0f32, |a, s| a.max(s.abs()));
-            assert!(loud(at..at + 1_500) > 0.3, "{k} 拍目が無い");
-            assert!(loud(at + 8_000..at + 20_000) < 0.1, "{k} 拍目の後ろに音がある");
+            assert!(pcm.ended.load(Ordering::Acquire) && !rt.is_on(), "曲が止まった後も続いている");
         }
-        assert!(pcm.ended.load(Ordering::Acquire) && !rt.is_on());
-        assert!(out[head + (cycle * 2.0) as usize + 1..].iter().all(|s| *s == 0.0));
     }
 }

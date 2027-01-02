@@ -226,7 +226,7 @@ fn clicking_opens_folders_and_auditions_a_sample() {
     }
     let (request, path, from) = asked.expect("試聴を頼んでいない");
     assert_eq!((path, from), (h.samples().join("Drums/Kick 10.wav"), 0.0));
-    h.app.handle_event(AppEvent::Audio(AudioEvent::FilePreviewStarted { request, rate: 1.0, repeat: None }));
+    h.app.handle_event(AppEvent::Audio(AudioEvent::FilePreviewStarted { request, from: 0.0, rate: 1.0, repeat: None }));
     h.pump(|h| h.app.ui_ephemeral.browser.preview.as_ref().is_some_and(|p| p.content.is_some()));
     let preview = |h: &Harness| h.app.ui_ephemeral.browser.preview.clone().unwrap();
     assert!(matches!(preview(&h).state, PreviewState::Playing { .. }));

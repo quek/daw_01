@@ -1464,6 +1464,56 @@ fn 曲のループを何周してもセルとクリックとアレンジの頭�
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 試聴が合わせる小節の頭 ([`ProjectRt::heard`]) は、聞こえる音のもの: 遅延補償・テンポの坂・曲のループの端・先読みのどれでも、
+/// 小節の頭に置いた音が鳴るサンプルを指す。
+#[test]
+fn 試聴が合わせる小節の頭は聞こえる音の小節の頭() {
+    let dir = bounce_temp_dir("pipeline_heard_bar");
+    let (busy, _) = busy_song(&dir);
+    let late = common::model::plugins(&busy.tracks[1].devices).next().expect("遅れる plugin").clone();
+    for (name, tempo) in [("一定", &[][..]), ("坂", &[(0.0, 150.0), (4.0, 170.0), (8.0, 230.0), (16.0, 240.0)][..])] {
+        let mut song = bar_song(&dir, 133.0, tempo, false);
+        let id = song.alloc_track_id();
+        song.tracks.push(common::model::Track { id, devices: vec![common::model::Device::Plugin(late.clone())], ..Default::default() });
+        for (latency, runners) in [(0, None), (1_000, None), (1_000, Some(2))] {
+            let latencies = [(9004, latency)].into_iter().collect();
+            let mut p = player(&format!("bar_{}_{latency}_{}", tempo.len(), runners.is_some()), &dir, &song, &latencies, runners);
+            p.run(4);
+            p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: 4.0, end_beat: 8.0 };
+            p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+            let (mut out, mut last, mut told) = (Vec::new(), 0, Vec::new());
+            while out.len() < 5 * SR as usize {
+                last = p.next_heard(last);
+                let bar = p.project().heard().bar.expect("鳴っているのに位置が無い");
+                told.push((out.len() as f64 - bar * f64::from(SR)).round() as usize);
+                out.extend(p.output().map(|(l, _)| l));
+            }
+            let heard = onsets(&out);
+            assert!(heard.len() >= 2, "{name} {latency} {runners:?}: {heard:?}");
+            for (at, _) in heard {
+                // 音の出る回の頭で見た、いちばん近い小節の頭。
+                let bar = told[at / N];
+                assert!(at.abs_diff(bar) <= 1, "{name} {latency} {runners:?}: {at} で鳴るのに、小節の頭は {bar}");
+            }
+            // 飛んだ後は、飛んだ先が聞こえるまで、飛ぶ前の位置を渡さない。
+            let to = p.project().tempo_map.beat_to_samples(5.5, SR);
+            p.shared.pending_seek.store(to, Ordering::Release);
+            let until = Instant::now() + Duration::from_secs(5);
+            let bar = loop {
+                assert!(Instant::now() < until, "飛んだ先が鳴らない");
+                p.callback();
+                if let Some(bar) = p.project().heard().bar {
+                    break bar;
+                }
+            };
+            let map = &p.project().tempo_map;
+            let want = map.seconds_between(4.0, 5.5) - f64::from(latency) / f64::from(SR);
+            assert!((bar - want).abs() < 1e-3, "{name} {latency} {runners:?}: 飛んだ先は {want} なのに {bar}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 曲のループの端で折り返した残りは、アレンジの Raw のクリップならループの始まりの位置から読み直し、セルなら自分の周のまま
 /// 続きを読む。どちらも折り返しのほかでは途切れない。
 #[test]
