@@ -268,6 +268,23 @@ pub struct Picture {
     pub w: u32,
     pub h: u32,
     pub bgra: Vec<u8>,
+    pub film: Option<Film>,
+}
+
+/// 動画の続き。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Film {
+    pub secs: f64,
+    pub has_audio: bool,
+}
+
+/// GPU に載せてある絵。
+#[derive(Debug, Clone, Copy)]
+pub struct PictureTexture {
+    /// 絵を読んだ要求の番号 ([`Preview::request`])。
+    pub request: u64,
+    pub handle: daw_ui_renderer::TextureHandle,
+    pub size: (u32, u32),
 }
 
 #[derive(Debug, PartialEq)]
@@ -295,6 +312,8 @@ pub enum Playback {
     Audio,
     /// MIDI を、この曲の選んでいるトラックの音源で。
     Midi(ProjectKey),
+    /// 音の無い動画を、時計で。
+    Silent,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -330,6 +349,13 @@ impl Preview {
             PreviewState::Playing { from, since, .. } => Some(from + now.saturating_duration_since(*since).as_secs_f64()),
             _ => None,
         }
+    }
+
+    /// 中身の長さ (秒。まだ分からなければ 0)。MIDI は曲のテンポ `bpm` で数える。
+    #[must_use]
+    pub fn secs(&self, bpm: f64) -> f64 {
+        let film = self.picture.as_ref().and_then(|p| p.film).map_or(0.0, |f| f.secs);
+        self.content.as_ref().map_or(0.0, |c| c.secs(bpm)).max(film)
     }
 
     #[must_use]
@@ -377,8 +403,10 @@ pub struct BrowserState {
     pub places: HashMap<PathBuf, PlaceIndex>,
     pub track_presets: Vec<crate::track_preset_store::PresetEntry>,
     pub preview: Option<Preview>,
-    /// GPU に載せた [`Preview::picture`] と、それを読んだ要求の番号 (`view::browser::picture`)。
-    pub picture_texture: Option<(u64, daw_ui_renderer::TextureHandle)>,
+    /// `view::browser::picture` が載せる。
+    pub picture_texture: Option<PictureTexture>,
+    /// 鳴らしている動画の絵。
+    pub reel: Option<crate::browser_preview::Reel>,
     /// 試聴の中身を読んでいるスレッドが見る、いま欲しい番号。
     pub preview_wanted: Arc<AtomicU64>,
     pub last_request: u64,

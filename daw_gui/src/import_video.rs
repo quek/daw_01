@@ -50,6 +50,7 @@ pub struct VideoMetadata {
     /// which is already in AV_TIME_BASE = µs). Zero when the container didn't
     /// report a duration.
     pub duration_micros: u64,
+    pub has_audio: bool,
     /// Free-form codec label ("h264" / "hevc" / "vp9" / "av1" / "unknown").
     /// Used only for display and diagnostics.
     pub codec: String,
@@ -137,6 +138,7 @@ pub fn extract_metadata(path: &Path) -> Result<VideoMetadata, VideoImportError> 
         height,
         framerate,
         duration_micros,
+        has_audio: matches!(input.find_best_stream(ffi::AVMEDIA_TYPE_AUDIO), Ok(Some(_))),
         codec,
     })
 }

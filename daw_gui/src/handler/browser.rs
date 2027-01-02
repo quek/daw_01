@@ -119,11 +119,7 @@ impl AppData {
                 self.persist_app_config();
             }
             Ev::SetPreviewVolume { volume, commit } => self.set_browser_preview_volume(volume, commit),
-            Ev::PreviewPicture { request, picture } => {
-                if let Some(p) = self.ui_ephemeral.browser.preview.as_mut().filter(|p| p.request == request) {
-                    p.picture = Some(picture);
-                }
-            }
+            Ev::PreviewPicture { request, picture } => self.on_browser_picture_loaded(request, picture),
             Ev::PreviewLoaded { request, content } => self.on_browser_preview_loaded(request, content),
         }
     }

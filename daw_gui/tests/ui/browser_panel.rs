@@ -300,6 +300,29 @@ fn searching_again_replaces_the_last_words() {
     assert!(!h.app.ui_prefs.browser.open);
 }
 
+/// 動画は選ぶと動き、終わりまで行くと止まる (音の無いもの)。
+#[test]
+fn a_silent_video_plays_its_pictures() {
+    let mut h = Harness::new();
+    let film = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/smoke_test.mp4");
+    std::fs::copy(film, h.samples().join("film.mp4")).unwrap();
+    h.ev(Ev::Rescan);
+    h.pump(|h| !h.app.ui_ephemeral.browser.is_scanning());
+    let _ = h.settle();
+    h.click(h.row("film.mp4"));
+    let preview = |h: &Harness| h.app.ui_ephemeral.browser.preview.clone().unwrap();
+    h.pump(|h| preview(h).picture.is_some());
+    let film = preview(&h).picture.unwrap().film.unwrap();
+    assert!(!film.has_audio && film.secs > 0.0, "{film:?}");
+    assert!(matches!(preview(&h).state, PreviewState::Playing { .. }));
+    assert!(h.app.ui_ephemeral.browser.reel.is_some());
+    h.ev(Ev::SeekPreview(film.secs - 0.02));
+    std::thread::sleep(Duration::from_millis(60));
+    h.app.handle_event(AppEvent::Tick { project: h.app.pk(), samples: 0, beat: 0.0, preroll: 0, playing: false, recording_live: false });
+    assert!(!preview(&h).is_on());
+    assert!(h.app.ui_ephemeral.browser.reel.is_none());
+}
+
 /// 一覧を押した後だけ矢印と数字を一覧が受け取り、外を押すと元の面に戻る。
 #[test]
 fn keys_go_to_the_list_only_while_it_has_the_focus() {
@@ -515,6 +538,7 @@ fn shots() {
         let _ = h.settle();
         let cover = h.samples().join("cover.png");
         image::RgbImage::from_fn(1_600, 900, |x, y| image::Rgb([(x / 7) as u8, (y / 4) as u8, 160])).save(&cover).unwrap();
+        std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/smoke_test.mp4"), h.samples().join("film.mp4")).unwrap();
         h.ev(Ev::Rescan);
         h.pump(|h| !h.app.ui_ephemeral.browser.is_scanning());
         let _ = h.settle();
@@ -522,6 +546,11 @@ fn shots() {
         h.pump(|h| h.app.ui_ephemeral.browser.preview.as_ref().is_some_and(|p| p.picture.is_some()));
         browser::picture::sync_offscreen(&mut h.app, &mut renderer);
         shot(&mut h, &mut renderer, "picture");
+        h.click(h.row("film.mp4"));
+        h.pump(|h| h.app.ui_ephemeral.browser.reel.is_some());
+        std::thread::sleep(Duration::from_millis(300));
+        browser::picture::sync_offscreen(&mut h.app, &mut renderer);
+        shot(&mut h, &mut renderer, "film");
         h.press(h.row("Snare.wav"));
         let over = (LANE_X, 300.0);
         let _ = h.frame(PointerFrame { primary_pressed: true, ..hover((700.0, 300.0)) });

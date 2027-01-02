@@ -14,7 +14,8 @@ use crate::browser_index::FileKind;
 use crate::event::AppEvent;
 use crate::event_browser::BrowserEvent as Ev;
 use crate::state::AppData;
-use crate::state::browser::{ItemId, Playback, Preview, PreviewContent, PreviewState};
+use crate::browser_preview::Reel;
+use crate::state::browser::{ItemId, Picture, Playback, Preview, PreviewContent, PreviewState};
 
 /// 1 度に送る MIDI の試聴のノートの上限。
 const MAX_NOTES: usize = 20_000;
@@ -53,19 +54,24 @@ impl AppData {
             std::thread::spawn(move || {
                 let keep_going = || wanted.load(Ordering::Relaxed) == request;
                 match crate::browser_preview::picture(&path, kind, &keep_going) {
-                    Some(Ok(picture)) => proxy.send(AppEvent::Browser(Ev::PreviewPicture { request, picture: Arc::new(picture) })),
-                    Some(Err(reason)) if kind == FileKind::Image => {
-                        proxy.send(AppEvent::Browser(Ev::PreviewLoaded { request, content: Err(reason) }));
+                    Some(Ok(picture)) => {
+                        let silent = picture.film.is_some_and(|f| !f.has_audio);
+                        proxy.send(AppEvent::Browser(Ev::PreviewPicture { request, picture: Arc::new(picture) }));
+                        if silent {
+                            return;
+                        }
                     }
-                    _ => {}
+                    Some(Err(reason)) => {
+                        return proxy.send(AppEvent::Browser(Ev::PreviewLoaded { request, content: Err(reason) }));
+                    }
+                    None => {}
                 }
                 if let Some(content) = crate::browser_preview::load(&path, kind, &keep_going) {
                     proxy.send(AppEvent::Browser(Ev::PreviewLoaded { request, content: content.map(Arc::new) }));
                 }
             });
         }
-        // 動画は画を選んでいるだけのことが多いので、選んだだけでは鳴らさない。
-        if self.ui_prefs.browser.auto_preview && kind != FileKind::Video {
+        if self.ui_prefs.browser.auto_preview {
             self.play_browser_preview(0.0);
         }
     }
@@ -80,6 +86,15 @@ impl AppData {
         if p.kind == FileKind::Midi
             && let PreviewState::Starting { from } = p.state
         {
+            self.play_browser_preview(from);
+        }
+    }
+
+    pub(crate) fn on_browser_picture_loaded(&mut self, request: u64, picture: Arc<Picture>) {
+        let Some(p) = self.ui_ephemeral.browser.preview.as_mut().filter(|p| p.request == request) else { return };
+        p.picture = Some(picture);
+        // 動画は、音があるか分かってから鳴らす。
+        if let PreviewState::Starting { from } = p.state {
             self.play_browser_preview(from);
         }
     }
@@ -105,9 +120,23 @@ impl AppData {
         if p.kind == FileKind::Midi {
             let Some(content) = p.content.clone() else { return };
             self.play_browser_notes(&content, from);
+        } else if p.kind == FileKind::Video && p.picture.is_none() {
+            // 読めてから (`on_browser_picture_loaded`)。
+        } else if p.picture.as_ref().and_then(|v| v.film).is_some_and(|f| !f.has_audio) {
+            self.browser_preview_plays(from, Playback::Silent);
         } else {
             let path = p.path.clone();
             self.send_audio(AudioCommand::FilePreview { request: sound, path, start_secs: from, gain });
+        }
+    }
+
+    fn browser_preview_plays(&mut self, from: f64, by: Playback) {
+        let b = &mut self.ui_ephemeral.browser;
+        let Some(p) = &mut b.preview else { return };
+        let since = Instant::now();
+        p.state = PreviewState::Playing { from, since, by };
+        if p.kind == FileKind::Video {
+            b.reel = Some(Reel::start(p.path.clone(), from, since));
         }
     }
 
@@ -145,17 +174,16 @@ impl AppData {
         }
         self.stop_midi_capture_preview();
         let project = self.pk();
-        if let Some(p) = &mut self.ui_ephemeral.browser.preview {
-            p.state = PreviewState::Playing { from, since: Instant::now(), by: Playback::Midi(project) };
-        }
+        self.browser_preview_plays(from, Playback::Midi(project));
         self.send_audio(AudioCommand::PreviewSequence { project, track_id, notes });
     }
 
     /// 鳴らしていれば (鳴らし始めるところでも) 止める。
     pub(crate) fn stop_browser_preview(&mut self) {
+        self.ui_ephemeral.browser.reel = None;
         let Some(p) = &mut self.ui_ephemeral.browser.preview else { return };
         match std::mem::take(&mut p.state) {
-            PreviewState::Stopped => {}
+            PreviewState::Stopped | PreviewState::Playing { by: Playback::Silent, .. } => {}
             PreviewState::Playing { by: Playback::Midi(project), .. } => {
                 self.send_audio(AudioCommand::PreviewSequenceStop { project });
             }
@@ -172,18 +200,18 @@ impl AppData {
     }
 
     pub(crate) fn on_file_preview_started(&mut self, sound: u64) {
-        if let Some(p) = self.ui_ephemeral.browser.preview.as_mut().filter(|p| p.sound == sound)
+        if let Some(p) = self.ui_ephemeral.browser.preview.as_ref().filter(|p| p.sound == sound)
             && let PreviewState::Starting { from } = p.state
         {
-            p.state = PreviewState::Playing { from, since: Instant::now(), by: Playback::Audio };
+            self.browser_preview_plays(from, Playback::Audio);
         }
     }
 
-    /// MIDI の試聴が終わりまで行ったら畳む (音声と違って、終わりを知らせる口が無い)。
+    /// MIDI と音の無い動画の試聴が終わりまで行ったら畳む (音声と違って、終わりを知らせる口が無い)。
     pub(crate) fn browser_preview_housekeeping(&mut self, now: Instant) {
         let Some(p) = &self.ui_ephemeral.browser.preview else { return };
-        let (PreviewState::Playing { by: Playback::Midi(_), .. }, Some(content)) = (&p.state, &p.content) else { return };
-        let secs = content.secs(f64::from(self.cur.song_doc.song().bpm));
+        let PreviewState::Playing { by: Playback::Midi(_) | Playback::Silent, .. } = p.state else { return };
+        let secs = p.secs(f64::from(self.cur.song_doc.song().bpm));
         if p.position(now).is_some_and(|at| at > secs) {
             self.stop_browser_preview();
         }
@@ -191,8 +219,10 @@ impl AppData {
 
     /// `sound` が終わった。鳴らせなかったのなら `error` に理由が入る。
     pub(crate) fn on_browser_preview_finished(&mut self, sound: u64, error: Option<String>) {
-        if let Some(p) = self.ui_ephemeral.browser.preview.as_mut().filter(|p| p.sound == sound) {
+        let b = &mut self.ui_ephemeral.browser;
+        if let Some(p) = b.preview.as_mut().filter(|p| p.sound == sound) {
             p.state = PreviewState::Stopped;
+            b.reel = None;
             // 欄の方で分かった理由があれば、そちら (日本語)。
             p.error = p.error.take().or(error);
         }

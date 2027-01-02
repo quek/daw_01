@@ -105,6 +105,9 @@ fn info_text(app: &AppData, preview: Option<&Preview>) -> String {
 }
 
 fn sound_text(app: &AppData, v: &Preview) -> String {
+    if v.picture.as_ref().and_then(|p| p.film).is_some_and(|f| !f.has_audio) {
+        return format!("{}  音声なし", time_text(content_secs(app, v)));
+    }
     match v.content.as_deref() {
         None => "読んでいます…".into(),
         Some(PreviewContent::Wave(w)) => {
@@ -117,7 +120,7 @@ fn sound_text(app: &AppData, v: &Preview) -> String {
 
 /// 中身の長さ (まだ読んでいなければ 0)。
 fn content_secs(app: &AppData, v: &Preview) -> f64 {
-    v.content.as_ref().map_or(0.0, |c| c.secs(f64::from(app.cur.song_doc.song().bpm)))
+    v.secs(f64::from(app.cur.song_doc.song().bpm))
 }
 
 fn time_text(secs: f64) -> String {
@@ -136,14 +139,13 @@ fn draw_picture(app: &AppData, ui: &mut Ui<'_, AppData>, preview: Option<&Previe
         (Rect { w, ..rect }, Some(Rect { x, w: (rect.x + rect.w - x).max(1.0), ..rect }))
     };
     ui.panel_with_border("browser_picture_bg", frame, p.inset_bg, p.border, 1.0, 2.0);
-    let texture = app.ui_ephemeral.browser.picture_texture.filter(|(request, _)| *request == v.request);
-    if let (Some((_, texture)), Some(picture)) = (texture, &v.picture) {
-        let (w, h) = (picture.w.max(1) as f32, picture.h.max(1) as f32);
+    if let Some(texture) = app.ui_ephemeral.browser.picture_texture.filter(|t| t.request == v.request) {
+        let (w, h) = (texture.size.0.max(1) as f32, texture.size.1.max(1) as f32);
         // 小さい絵 (アイコン) は広げない。
         let scale = ((frame.w - 2.0) / w).min((frame.h - 2.0) / h).min(1.0);
         let (w, h) = (w * scale, h * scale);
         let at = Rect { x: (frame.x + (frame.w - w) * 0.5).round(), y: (frame.y + (frame.h - h) * 0.5).round(), w, h };
-        ui.push_textured_quad(TexturedQuad::new(at, texture));
+        ui.push_textured_quad(TexturedQuad::new(at, texture.handle));
     }
     wave
 }
@@ -151,12 +153,16 @@ fn draw_picture(app: &AppData, ui: &mut Ui<'_, AppData>, preview: Option<&Previe
 fn draw_wave(app: &AppData, ui: &mut Ui<'_, AppData>, preview: Option<&Preview>, rect: Rect) {
     let p = &app.theme.core;
     ui.panel_with_border("browser_preview_wave", rect, p.inset_bg, p.border, 1.0, 2.0);
-    let Some((v, content)) = preview.and_then(|v| Some((v, v.content.as_deref()?))) else { return };
-    match content {
-        PreviewContent::Wave(w) => draw_peaks(app, ui, w, rect),
-        PreviewContent::Notes(n) => draw_notes(app, ui, n, rect),
+    let Some(v) = preview else { return };
+    match v.content.as_deref() {
+        Some(PreviewContent::Wave(w)) => draw_peaks(app, ui, w, rect),
+        Some(PreviewContent::Notes(n)) => draw_notes(app, ui, n, rect),
+        None => {}
     }
-    let secs = content_secs(app, v).max(1e-6);
+    let secs = content_secs(app, v);
+    if secs <= 0.0 {
+        return;
+    }
     if let Some((x, _)) = ui.take_primary_press_in_rect(rect) {
         send(ui, Ev::SeekPreview(f64::from((x - rect.x) / rect.w).clamp(0.0, 1.0) * secs));
     }
