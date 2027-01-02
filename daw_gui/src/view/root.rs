@@ -901,8 +901,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // S キーで「マウス直下のトラック」を solo toggle する (mixer / arrangement の
     // S ボタンと同じ切替)。 同じトラックへの素早い 2 打目 (S S) はエクスクルーシブソロ
     // (判定は `AppData::solo_key_tap`)。 対象 track は pointer の位置で決まる:
-    // - piano roll active (= pointer がエディタの段の上 + クリップのタブ。 audio
-    //   editor は MIDI 編集文脈ではないので除外): **編集対象 clip**
+    // - クリップのエディタ (= pointer がエディタの段の上 + クリップのタブ):
+    //   Audio Editor なら開いている clip、 piano roll なら **編集対象 clip**
     //   (`pianoroll_target_clip` = 新規ノートの所属先・凡例の強調行) の所属 track。
     //   時間範囲選択から引くと、 ノートを選んだ瞬間 (レーンが KeyTrack に変わる) や
     //   ランチャーセル編集中に None になって効かない。
@@ -920,13 +920,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
             // 編集しているレーンのトラック (マスター行はソロが無い)。
             (key.track != common::model::MASTER_TRACK_ID).then_some(key.track)
         } else if is_pianoroll_active {
-            if app.cur.peph.audio_editor_clip.is_some() {
-                None
-            } else {
-                app.pianoroll_target_clip()
-                    .and_then(|c| app.cur.song_doc.song().track_by_id(c.track_id))
-                    .map(|t| t.id)
-            }
+            app.cur.peph.audio_editor_clip.or_else(|| app.pianoroll_target_clip()).map(|c| c.track_id)
         } else if mixer_active {
             app.cur.peph.mixer_hovered_column
         } else if pointer_in(inspector_rect) {

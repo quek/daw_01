@@ -225,6 +225,11 @@ fn audio_editor_の上のキーは波形の面に効く() {
     g.key_at(wave, PhysicalKey::Char('X'), NONE);
     assert!(!g.app.cur.view.look.audio_editor_views.contains_key(&AUDIO_A));
 
+    // S は開いているクリップのトラックのソロ。
+    g.key_at(wave, PhysicalKey::Char('S'), NONE);
+    let soloed: Vec<u32> = g.app.cur.song_doc.song().tracks.iter().filter(|t| t.solo).map(|t| t.id).collect();
+    assert_eq!(soloed, [AUDIO_A.track_id]);
+
     g.app.cur.view.look.panels.editor_open = false;
     g.frame(PointerFrame::default());
     assert_eq!(g.app.audio_editor_hover(), None);
