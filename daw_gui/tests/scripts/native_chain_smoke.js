@@ -100,6 +100,7 @@ const compId = builtinComp().id;
 expectEq(builtinComp().bypassed, true, "新しいトラックの組み込み Comp は OFF で始まる");
 daw.nativeEdit(compId, compParams([["Threshold", -40.0], ["Ratio", 10.0]]));
 expectEq(builtinComp().bypassed, false, "つまみに触ると組み込み Comp が自動で ON");
+daw.nativeEdit(compId, JSON.stringify({ CompMode: "Compressor" }));
 daw.sleepMs(300);
 
 daw.play();

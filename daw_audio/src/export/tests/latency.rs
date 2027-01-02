@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicU64;
 
 use common::model::{
     AudioTap, AutoFilterSettings, AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint, AutomationTarget,
-    AuxInputRoute, AuxOutputRoute, Clip, ClipContent, CompParam, CompSettings, ContentId, Device, FollowerConfig, LfoConfig, MidiContent, ModRate,
+    AuxInputRoute, AuxOutputRoute, Clip, ClipContent, CompMode, CompParam, CompSettings, ContentId, Device, FollowerConfig, LfoConfig, MidiContent, ModRate,
     ModRateMode, ModRouting, ModSource, ModSourceKind, NativeDevice, NativeKind, NativeParamId, NativeParams, Note, Parallel,
     ParallelChain, PluginInstance, Polarity, Send, SendMode, Split, SplitEdge, TapPoint, TapSource, Track, TrackBuiltinParam, for_each_native,
     for_each_native_mut, for_each_parallel, plugins,
@@ -96,7 +96,7 @@ fn native(params: NativeParams, key: Option<AudioTap>) -> Device {
 
 /// 鍵 `tap` で潰れる内蔵の Comp。
 fn comp(tap: AudioTap) -> Device {
-    native(NativeParams::Comp(CompSettings { threshold_db: -30.0, ratio: 8.0, ..CompSettings::default() }), Some(tap))
+    native(NativeParams::Comp(CompSettings { mode: CompMode::Compressor, threshold_db: -30.0, ratio: 8.0, ..CompSettings::default() }), Some(tap))
 }
 
 /// 音を変えずに遅れるだけの内蔵の Auto Filter ([`without_latency`] が遅れを取る)。

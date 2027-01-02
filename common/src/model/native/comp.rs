@@ -52,9 +52,9 @@ impl CompParam {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Encode, Decode)]
 pub enum CompMode {
     /// 低レシオ (2:1) + 速いリリース固定。アタックのみ可変。
+    #[default]
     Leveler,
     /// 全パラメータ可変。
-    #[default]
     Compressor,
     /// アタック 0.1ms 固定 + レシオ 20:1 下限 (つまみの上限も 20:1 なので、実際は 20:1 固定)。
     Limiter,
@@ -112,7 +112,7 @@ pub struct CompSettings {
 impl Default for CompSettings {
     fn default() -> Self {
         Self {
-            mode: CompMode::Compressor,
+            mode: CompMode::default(),
             threshold_db: 0.0,
             ratio: 2.0,
             attack_ms: 10.0,

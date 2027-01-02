@@ -120,7 +120,7 @@ EQ とコンプ**をミキサーに持たせる。折り畳んだ状態でも EQ
 
 | 行 | 内容 | レンジ |
 |----|------|--------|
-| Mode | `LEV` / `CMP` / `LIM` の 3 択 | Leveler = 低レシオ (2:1) 速リリース固定 / Compressor = 全可変 / Limiter = attack 0.1ms・ratio 20:1 以上 |
+| Mode | `LEV` (既定) / `CMP` / `LIM` の 3 択 | Leveler = 低レシオ (2:1) 速リリース固定 / Compressor = 全可変 / Limiter = attack 0.1ms・ratio 20:1 以上 |
 | — | Threshold / Ratio | -60–0dB / 1:1–20:1 |
 | — | Attack / Release | 0.1–100ms / 10–2000ms |
 | — | SC Freq / Gain (makeup) + `SC Listen` | §5.3 / 0–+20dB |
