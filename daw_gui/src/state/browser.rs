@@ -244,10 +244,20 @@ pub struct RowsKey {
     pub query: String,
     /// 開閉 / 索引 / プラグインの一覧 / プリセット / コレクションを変えた回数。
     pub generation: u64,
+    /// 素材を見せる分類なら、聴いた結果の版。
+    pub heard: u64,
     /// 「このプロジェクト」を見ているときだけ、曲の素材の版。
     pub project: Option<(ProjectKey, u64)>,
     pub wants: Wants,
     pub order: Order,
+}
+
+impl RowsKey {
+    /// 探していない間は木、探すか並べ替えるときは平らな一覧。
+    #[must_use]
+    pub fn is_tree(&self) -> bool {
+        self.query.trim().is_empty() && !self.wants.any() && self.order == Order::Best
+    }
 }
 
 /// 絞り込みの選び方 (曲のテンポとキーは、行を組むときに読む)。
@@ -445,8 +455,10 @@ pub struct BrowserState {
     /// 前に見た分類と検索語 (最後が直前) と、そこから戻ったときの、次に進む先。
     pub back: Vec<(Label, String)>,
     pub forward: Vec<(Label, String)>,
-    /// 場所とプリセットを 1 度読んだ (パネルを初めて開いたとき)。
+    /// パネルを 1 度開いた (プリセットはそのときに読む)。
     pub loaded: bool,
+    /// 場所を 1 度読んだ (開いていなくても、素材を聴くために読む)。
+    pub places_read: bool,
     pub filter: Filter,
     pub order: Order,
     /// 素材を聴いて回るスレッド (場所を読んだら起こす)。
@@ -458,6 +470,8 @@ pub struct BrowserState {
     /// 検索の当たりが多すぎて出していない数。
     pub hidden_hits: usize,
     pub generation: u64,
+    /// 素材を聴いた結果が届いた回数。
+    pub heard: u64,
     pub selected: HashSet<RowId>,
     /// Shift+クリックの起点。
     pub anchor: Option<Spot>,
@@ -476,10 +490,11 @@ pub struct BrowserState {
     /// 並べてある (`plugin_presets::arrange`)。
     pub plugin_presets: Vec<Listed>,
     pub collecting_presets: bool,
+    /// 集めている間に、もう 1 度頼まれた (プラグインの一覧が変わった)。
+    pub collect_again: bool,
     pub preview: Option<Preview>,
     /// 音色を鳴らした WAV の置き場。終わると消える。
     pub sounds_dir: Option<tempfile::TempDir>,
-    pub made_sounds: HashSet<PathBuf>,
     /// `view::browser::picture` が載せる。
     pub picture_texture: Option<PictureTexture>,
     /// 鳴らしている動画の絵。

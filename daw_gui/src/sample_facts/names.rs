@@ -315,23 +315,11 @@ fn tonic(token: &str) -> Option<(u8, bool, &str)> {
     let first = chars.next()?;
     // 小文字は、調と言い切れる形 (「a#min」「gmaj」) だけ。
     let spelled = chars.as_str().starts_with('#') || chars.as_str().ends_with("min") || chars.as_str().ends_with("maj");
-    let base = match if spelled { first.to_ascii_uppercase() } else { first } {
-        'C' => 0,
-        'D' => 2,
-        'E' => 4,
-        'F' => 5,
-        'G' => 7,
-        'A' => 9,
-        'B' => 11,
-        _ => return None,
-    };
-    let rest = chars.as_str();
-    for (mark, by) in [("#", 1), ("♯", 1), ("b", 11), ("♭", 11)] {
-        if let Some(rest) = rest.strip_prefix(mark) {
-            return Some(((base + by) % 12, true, rest));
-        }
+    if !spelled && !first.is_ascii_uppercase() {
+        return None;
     }
-    Some((base, false, rest))
+    let (pitch_class, _, rest) = common::chord_name::parse_note(token)?;
+    Some((pitch_class, rest.len() < chars.as_str().len(), rest))
 }
 
 #[cfg(test)]

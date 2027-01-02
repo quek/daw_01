@@ -317,10 +317,12 @@ impl AppData {
         // 応答待ちの device を頼み直すなら前の判定を引き継ぐ (置き場所に残す音があるかは頼み直しで変わらない)。
         let failed = self.cur.pipc.failed_plugin_loads.remove(&device_id);
         let previous = self.cur.pipc.pending_plugin_loads.get(&device_id);
+        // 載っている物の差し替えは、できあがるまで前の物が鳴っている (降りたら止める: `on_plugin_shmem_released_from_child`)。
+        let sounding = self.cur.pipc.loaded_devices.contains_key(&device_id);
         let load = PendingLoad {
             generation,
             lost: failed.as_ref().is_some_and(PluginProblem::is_lost) || previous.is_some_and(|load| load.lost),
-            holds_track: failed.map(|_| false).or(previous.and_then(|load| load.holds_track)),
+            holds_track: (failed.is_some() || sounding).then_some(false).or(previous.and_then(|load| load.holds_track)),
             sound,
         };
         self.cur.pipc.pending_plugin_loads.insert(device_id, load);

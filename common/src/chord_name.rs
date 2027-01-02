@@ -212,7 +212,7 @@ fn strip_ci<'a>(s: &'a str, tok: &str) -> Option<&'a str> {
 }
 
 /// 先頭の音名 (`C` / `F#` / `Bb` / `E♭`) を読む。返すのは (pitch class、綴り、残り)。
-fn parse_note(s: &str) -> Option<(u8, Spelling, &str)> {
+pub fn parse_note(s: &str) -> Option<(u8, Spelling, &str)> {
     let mut chars = s.chars();
     let base = match chars.next()?.to_ascii_uppercase() {
         'C' => 0,

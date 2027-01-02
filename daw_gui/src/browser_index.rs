@@ -41,7 +41,7 @@ impl FileKind {
         } else if common::audio_decode::SUPPORTED_AUDIO_EXTENSIONS.contains(&ext.as_str()) {
             Some(Self::Audio)
         } else {
-            (ext == "daw").then_some(Self::Project)
+            (ext == "daw" && !common::recovery::is_autosave_file(path)).then_some(Self::Project)
         }
     }
 }
@@ -79,6 +79,8 @@ struct Node {
     children: Range<u32>,
     /// 自分と中身の種類。
     holds: KindSet,
+    /// 名前から分かること (音声と MIDI)。
+    named: NameFacts,
 }
 
 /// 場所 1 つの索引。子は親の後ろに、兄弟どうし続けて並ぶ。
@@ -86,8 +88,6 @@ struct Node {
 pub struct FolderIndex {
     pub root: PathBuf,
     nodes: Vec<Node>,
-    /// `nodes` と同じ並びの、名前から分かること (音声と MIDI)。
-    names: Vec<NameFacts>,
     /// 上限に当たって、全部は載っていない。
     pub truncated: bool,
 }
@@ -153,7 +153,7 @@ impl FolderIndex {
     /// 名前だけからの見立て (索引の並び)。
     #[must_use]
     pub fn named_facts(&self) -> Vec<Facts> {
-        self.names.iter().map(|n| Facts::of(n, None)).collect()
+        self.nodes.iter().map(|n| Facts::of(&n.named, None)).collect()
     }
 
     /// 読み直した索引の見立て。前の索引 `old` にもあったファイルは、聴いた結果を引き継ぐ (聴き直すまで空に戻さない)。
@@ -174,8 +174,8 @@ impl FolderIndex {
     /// 中身を聴いた結果を、見立ての並び `facts` に入れる。
     pub fn hear(&self, facts: &mut [Facts], heard: &[(NodeId, SoundFacts)]) {
         for (id, sound) in heard {
-            if let (Some(slot), Some(name)) = (facts.get_mut(id.0 as usize), self.names.get(id.0 as usize)) {
-                *slot = Facts::of(name, Some(sound));
+            if let (Some(slot), Some(node)) = (facts.get_mut(id.0 as usize), self.nodes.get(id.0 as usize)) {
+                *slot = Facts::of(&node.named, Some(sound));
             }
         }
     }
@@ -233,6 +233,7 @@ pub fn scan(root: &Path, enter: &mut dyn FnMut(&Path) -> bool) -> Option<FolderI
         kind,
         children: 0..0,
         holds: kind.map_or(KindSet::default(), |k| KindSet::of(&[k])),
+        named: NameFacts::default(),
     };
     let mut nodes = vec![node(String::new(), name, 0, None)];
     let mut dirs: std::collections::VecDeque<(u32, PathBuf, u32)> = [(0, root.to_path_buf(), 0)].into();
@@ -272,16 +273,13 @@ pub fn scan(root: &Path, enter: &mut dyn FnMut(&Path) -> bool) -> Option<FolderI
         let (holds, parent) = (nodes[i].holds, nodes[i].parent as usize);
         nodes[parent].holds.add(holds);
     }
-    let mut index = FolderIndex { root: root.to_path_buf(), nodes, names: Vec::new(), truncated };
-    index.names = (0..index.nodes.len() as u32)
-        .map(NodeId)
-        .map(|id| match index.kind(id) {
-            Some(FileKind::Audio | FileKind::Midi) => {
-                names::read(&format!("{}/{}/{}", index.name(NodeId::ROOT), index.folder(id), index.name(id)))
-            }
-            _ => NameFacts::default(),
-        })
-        .collect();
+    let mut index = FolderIndex { root: root.to_path_buf(), nodes, truncated };
+    for id in (0..index.nodes.len() as u32).map(NodeId) {
+        if matches!(index.kind(id), Some(FileKind::Audio | FileKind::Midi)) {
+            let named = names::read(&format!("{}/{}/{}", index.name(NodeId::ROOT), index.folder(id), index.name(id)));
+            index.nodes[id.0 as usize].named = named;
+        }
+    }
     Some(index)
 }
 

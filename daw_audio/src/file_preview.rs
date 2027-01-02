@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::audio_decode::{DecodeError, DecodedAudio, PREVIEW_MAX_SECS, decode_audio_prefix};
 use common::dsp::{catmull_rom, smoothing_coeff};
+use common::model::natural_span::loop_beats;
 use common::protocol::{AudioCommand, AudioEvent, PreviewSync};
 
 use crate::engine::{EngineCommand, EngineCommandSender};
@@ -80,6 +81,7 @@ struct Voice {
 /// 前に出ているタブの曲が、いまの回でどう聞こえているか。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SongHeard {
+    /// 再生中 (出だしの描き溜めを待つ間と、カウントインも)。
     pub rolling: bool,
     /// 次の小節の頭が聞こえるまでのフレーム (回の頭から)。この回の先のことは分からなければ `None`。
     pub bar: Option<usize>,
@@ -106,22 +108,19 @@ impl Voice {
         let Some(left) = audio.samples.first() else { return false };
         let right = audio.samples.get(1).unwrap_or(left);
         let step = f64::from(audio.sample_rate) / f64::from(sample_rate);
+        let end = self.pcm.cycle.unwrap_or(audio.frames as f64);
         let fade = 1.0 / (FADE_SECS * sample_rate).max(1.0);
         for (l, r) in out_l.iter_mut().zip(out_r) {
-            if let Some(cycle) = self.pcm.cycle.filter(|c| self.pos >= *c) {
-                if !repeats {
+            if self.pos >= end {
+                if repeats && self.pcm.cycle.is_some() {
+                    self.pos -= end;
+                } else if self.pcm.whole {
                     self.pcm.ended.store(true, Ordering::Release);
                     return false;
+                } else {
+                    // 続きがまだ届かない。届いたらここから鳴らす。
+                    return !fading;
                 }
-                self.pos -= cycle;
-            }
-            if self.pos >= audio.frames as f64 && self.pcm.cycle.is_none() {
-                if self.pcm.whole {
-                    self.pcm.ended.store(true, Ordering::Release);
-                    return false;
-                }
-                // 続きがまだ届かない。届いたらここから鳴らす。
-                return !fading;
             }
             if fading {
                 self.level -= fade;
@@ -261,8 +260,7 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// ループ 1 回ぶんを、高さを変えずに曲の速さにする。戻り値 = 音と 1 回の長さ (フレーム)。`None` = やめた。
 fn in_tempo(audio: DecodedAudio, sync: PreviewSync, keep_going: &dyn Fn() -> bool) -> Option<(DecodedAudio, f64)> {
     let (rate, speed) = (f64::from(audio.sample_rate.max(1)), speed(sync));
-    // ファイルの端の丸めや余韻があっても、拍の数ちょうどで戻る。
-    let cycle = (audio.frames as f64 / rate * sync.bpm / 60.0).round().max(1.0) * 60.0 / sync.bpm * rate;
+    let cycle = loop_beats(audio.frames as f64 / rate, sync.bpm) * 60.0 / sync.bpm * rate;
     if (speed - 1.0).abs() < 1e-9 {
         return Some((audio, cycle));
     }

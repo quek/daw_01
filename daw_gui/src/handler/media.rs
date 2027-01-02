@@ -4,7 +4,7 @@
 use crate::state::*;
 use crate::app_types::*;
 use std::path::PathBuf;
-use common::model::natural_span::{ImportedSound, NaturalSpan};
+use common::model::natural_span::{ImportedSound, NaturalSpan, loop_beats};
 use common::model::{AudioContent, AudioEvent, Clip, ClipContent, TrackSlot};
 use crate::handler::import_files::{ImportPlacement, ImportReport, MidiTally};
 use crate::import_audio;
@@ -105,7 +105,7 @@ impl AppData {
             match import_audio::import_one(path, &dest) {
                 Ok(mut imported) => {
                     if at.from_browser {
-                        imported.source.original_bpm = self.browser_loop_bpm(path).map(|bpm| bpm as f32);
+                        imported.source.original_bpm = self.synced_loop_bpm(path).map(|bpm| bpm as f32);
                     }
                     if !self.place_imported_audio(at, imported) {
                         return None;
@@ -160,19 +160,26 @@ impl AppData {
         // 落とし先の列 (表示順 index)。`song` を要らないので閉包の外で解く
         // (edit_song の閉包の中に入れるとネストが 1 段深くなる)。
         let cell_index = p.cell_index();
-        let span = {
+        let (sample_rate, frames) = (imported.buffer.sample_rate, imported.buffer.frames);
+        let loop_bpm = imported.source.original_bpm;
+        let (span, event_len, clip_len) = {
+            let song = self.cur.song_doc.song();
             let start = cell_index.is_none().then_some(next_start_beat);
-            let sound = imported.source.original_bpm.map_or(ImportedSound::File, |bpm| ImportedSound::Loop { bpm });
-            self.cur.song_doc.song().imported_span(sound, start, imported.buffer.sample_rate, imported.buffer.frames)
+            let sound = loop_bpm.map_or(ImportedSound::File, |bpm| ImportedSound::Loop { bpm });
+            let span = song.imported_span(sound, start, sample_rate, frames);
+            let natural = span.length_beats;
+            let (event_len, clip_len) = match loop_bpm {
+                // 試聴で繰り返した拍の数。
+                Some(bpm) => (natural, loop_beats(frames as f64 / f64::from(sample_rate.max(1)), f64::from(bpm))),
+                // r.md #87: セルへ落としたファイルは小節にフィットさせる (`fit_cell` の doc)。
+                None if cell_index.is_some() => fit_cell(&span, song.time_sig),
+                None => (natural, natural),
+            };
+            (span, event_len, clip_len)
         };
-        let length_beats = span.length_beats;
         let Some((source_id, new_track_id)) = self.edit_song(|song| {
             let source_id = song.alloc_audio_source_id();
             song.media.audio_sources.insert(source_id, imported.source);
-
-            // r.md #87: セルへ落としたファイルは小節にフィットさせる (`fit_cell` の doc)。
-            let (event_len, clip_len) =
-                if cell_index.is_some() { fit_cell(&span, song.time_sig) } else { (length_beats, length_beats) };
 
             // v29: 新規 content の単一 event なので id=1 / allocator は 2 から。
             let event = AudioEvent {
@@ -206,7 +213,7 @@ impl AppData {
             return false;
         };
         self.cur.media.audio_source_cache.insert(source_id, imported.buffer.clone());
-        p.placed(length_beats, new_track_id);
+        p.placed(clip_len, new_track_id);
         true
     }
 

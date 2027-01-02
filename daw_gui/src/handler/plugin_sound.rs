@@ -15,10 +15,14 @@ use crate::plugin_presets::{self, Listed};
 use crate::state::AppData;
 
 impl AppData {
-    /// 集め始める (もう集めているなら何もしない)。まだ何も出していなければ、先に前の控えを出す。ブラウザを開くまでは集めない。
+    /// 集め始める (もう集めているなら、終わってからもう 1 度)。まだ何も出していなければ、先に前の控えを出す。ブラウザを開くまでは集めない。
     pub(crate) fn scan_plugin_presets(&mut self) {
         let b = &mut self.ui_ephemeral.browser;
-        if !b.loaded || std::mem::replace(&mut b.collecting_presets, true) {
+        if !b.loaded {
+            return;
+        }
+        if std::mem::replace(&mut b.collecting_presets, true) {
+            b.collect_again = true;
             return;
         }
         let first = b.plugin_presets.is_empty();
@@ -51,6 +55,9 @@ impl AppData {
         if let Some(presets) = presets.filter(|new| *new != b.plugin_presets) {
             b.plugin_presets = presets;
             self.rebuild_browser_rows();
+        }
+        if done && std::mem::take(&mut self.ui_ephemeral.browser.collect_again) {
+            self.scan_plugin_presets();
         }
     }
 

@@ -124,6 +124,19 @@ pub fn probe_plugin_ports(
     out.lines().rev().find_map(PluginProbe::parse_line)
 }
 
+/// daw_plugin_host を走査の使い捨てプロセスとして起こす形 (`mode` = `--scan-plugins` / `--scan-presets`)。
+fn scan_command(mode: &str, skip: &[PathBuf]) -> Option<std::process::Command> {
+    let mut cmd = plugin_host_command().ok()?;
+    cmd.arg(mode);
+    for path in skip {
+        cmd.arg("--skip").arg(path);
+    }
+    if crate::background_run::is_verification() {
+        cmd.env(common::plugin_db::SCAN_ONLY_ENV_PATHS, "1");
+    }
+    Some(cmd)
+}
+
 /// daw_plugin_host を `--scan-plugins` 使い捨てプロセスとして起動し、システムのプラグイン DB
 /// (builtin + CLAP + VST3 の enumerated descriptors) を得る。**sync** (cold-start / rescan の
 /// `std::thread` から呼ぶ)。プラグインの実ロードは **このサブプロセス** が行い、GUI プロセスは
@@ -134,16 +147,9 @@ pub fn scan_plugins(job: &dyn JobDispatcher, skip: &[PathBuf], patient: bool) ->
     const PATIENT_LIMIT: Duration = Duration::from_secs(120);
     // 固まるファイルは 1 つずつ走査の側が見切る (`daw_plugin_host::scan_worker::LIMIT`)。ここは、走査ごと戻らないときの上限。
     let timeout = Duration::from_secs(if patient { 3600 } else { 600 });
-    let mut cmd = plugin_host_command().ok()?;
-    cmd.arg("--scan-plugins");
-    for path in skip {
-        cmd.arg("--skip").arg(path);
-    }
+    let mut cmd = scan_command("--scan-plugins", skip)?;
     if patient {
         cmd.args(["--limit-ms", &PATIENT_LIMIT.as_millis().to_string()]);
-    }
-    if crate::background_run::is_verification() {
-        cmd.env(common::plugin_db::SCAN_ONLY_ENV_PATHS, "1");
     }
     // stdout を並行 drain して読む。 旧実装は wait 完了後に read していたため、
     // plugin DB JSON が pipe buffer を超える (プラグイン多数の) 環境で子が write で
@@ -157,14 +163,7 @@ pub fn scan_plugins(job: &dyn JobDispatcher, skip: &[PathBuf], patient: bool) ->
 /// プラグインが自分で持つプリセットを集める (`--scan-presets` の使い捨てプロセス)。失敗なら `None`。`skip` のファイルは読まない。
 pub fn scan_plugin_presets(job: &dyn JobDispatcher, skip: &[PathBuf]) -> Option<Vec<common::plugin_preset::PluginPreset>> {
     const TIMEOUT: Duration = Duration::from_secs(1800);
-    let mut cmd = plugin_host_command().ok()?;
-    cmd.arg("--scan-presets");
-    for path in skip {
-        cmd.arg("--skip").arg(path);
-    }
-    if crate::background_run::is_verification() {
-        cmd.env(common::plugin_db::SCAN_ONLY_ENV_PATHS, "1");
-    }
+    let cmd = scan_command("--scan-presets", skip)?;
     let out = run_capture_stdout(cmd, TIMEOUT, "plugin preset scan", job)?;
     out.lines().find_map(|line| serde_json::from_str(line).ok())
 }

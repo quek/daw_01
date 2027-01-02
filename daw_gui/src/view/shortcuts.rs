@@ -1,8 +1,8 @@
 //! daw_01 のキーボードショートカット定義 (SSoT)。
 //!
-//! 全ショートカットは [`SHORTCUTS`] テーブル 1 箇所で `(name, keys, category,
+//! 全ショートカットは [`SHORTCUTS`] と、面がキーを受け取っている間だけ効く [`SCOPED`] で `(name, keys, category,
 //! description)` を宣言する。実際のキー登録 ([`daw_shortcut_map`]) と F1 の一覧
-//! オーバーレイ (`shortcuts_help`) は **どちらもこのテーブルから派生** する。
+//! オーバーレイ (`shortcuts_help`) は **どちらもこの 2 つから派生** する。
 //! 将来キーバインドを設定可能にする際もこのテーブルが入口になる。
 //!
 //! `Ui::take_shortcut(name)` で root 末尾 (`root.rs::dispatch_shortcuts`) から拾って
@@ -308,7 +308,10 @@ const FM4_PRESET_KEYS: &[ShortcutDef] = &[
 
 /// いまキーを受け取っている面 (手前のものから)。
 fn key_scope(app: &AppData) -> Option<&'static str> {
-    if app.cur.peph.fm4_preset.browser.is_some() {
+    if app.loudness_in_progress() {
+        // Esc (中止) だけを通す (`root::dispatch_shortcuts`)。
+        None
+    } else if app.cur.peph.fm4_preset.browser.is_some() {
         Some(FM4_PRESETS_SCOPE)
     } else {
         app.browser_has_keys().then_some(BROWSER_SCOPE)

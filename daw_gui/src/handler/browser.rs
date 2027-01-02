@@ -11,7 +11,7 @@ use common::model::{AudioSourcePath, Song};
 
 use crate::app_types::{FileDialogKind, FileDialogMode};
 use crate::browser_index::{FileKind, FolderIndex, NodeId, Placed, scan};
-use crate::browser_rows::{OfPlugin, Sources, View, build};
+use crate::browser_rows::{OfPlugin, Sources, build};
 use crate::event::AppEvent;
 use crate::event_browser::BrowserEvent as Ev;
 use crate::folder_watch::FolderWatch;
@@ -55,9 +55,8 @@ impl AppData {
                 self.restart_browser_list();
             }
             Ev::ClearQuery => {
-                self.ui_ephemeral.browser.query.clear();
                 self.ui_ephemeral.browser.focus_search = true;
-                self.restart_browser_list();
+                self.handle_browser_event(Ev::SetQuery(String::new()));
             }
             Ev::SetFilter(filter) => {
                 self.ui_ephemeral.browser.filter = filter;
@@ -72,8 +71,7 @@ impl AppData {
             }
             Ev::Shuffle => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-                self.ui_ephemeral.browser.order = Order::Random(now.as_nanos() as u64);
-                self.restart_browser_list();
+                self.handle_browser_event(Ev::SetOrder(Order::Random(now.as_nanos() as u64)));
             }
             Ev::Heard { root, index, facts, left } => self.on_samples_heard(&root, &index, &facts, left),
             Ev::Refresh => self.refresh_browser_rows(),
@@ -151,7 +149,7 @@ impl AppData {
                 self.persist_app_config();
                 // 鳴らしているループは、いまの選び方で鳴らし直す。
                 let on = self.ui_ephemeral.browser.preview.as_ref().filter(|p| p.is_on() && p.kind == FileKind::Audio);
-                if on.is_some_and(|p| self.browser_loop_bpm_if_synced(&p.path).is_some()) {
+                if on.is_some_and(|p| self.loop_bpm_near_song(&p.path).is_some()) {
                     self.play_browser_preview(0.0);
                 }
             }
@@ -179,8 +177,12 @@ impl AppData {
 
     /// 開いたとき (開いたまま起動したときも)。場所とプリセットを読むのは最初の 1 度だけ。
     pub(crate) fn browser_shown(&mut self) {
-        if !std::mem::replace(&mut self.ui_ephemeral.browser.loaded, true) {
-            self.scan_browser_places();
+        let b = &mut self.ui_ephemeral.browser;
+        if !std::mem::replace(&mut b.loaded, true) {
+            if !b.places_read {
+                self.read_browser_places();
+            }
+            self.read_browser_presets();
         }
         self.refresh_browser_rows();
     }
@@ -225,7 +227,9 @@ impl AppData {
     fn browser_rows_key(&self) -> RowsKey {
         let b = &self.ui_ephemeral.browser;
         let project = (b.label == Label::ThisProject).then(|| (self.cur.key, self.cur.song_doc.sync_epoch()));
-        RowsKey { label: b.label.clone(), query: b.query.clone(), generation: b.generation, project, wants: self.browser_wants(), order: b.order }
+        let heard = if matches!(b.label, Label::Devices(_) | Label::Presets) { 0 } else { b.heard };
+        let (label, query, wants) = (b.label.clone(), b.query.clone(), self.browser_wants());
+        RowsKey { label, query, generation: b.generation, heard, project, wants, order: b.order }
     }
 
     /// 絞り込みを、いまの曲のテンポとキーで数にする。
@@ -281,8 +285,7 @@ impl AppData {
             places: self.browser_places(),
             project: if b.label == Label::ThisProject { self.project_media() } else { Vec::new() },
         };
-        let view = View { label: &b.label, query: &b.query, wants: key.wants, order: key.order, expanded: &b.expanded };
-        let built = build(&sources, &view);
+        let built = build(&sources, &key, &b.expanded);
         let b = &mut self.ui_ephemeral.browser;
         (b.rows, b.hidden_hits, b.rows_key) = (built.rows, built.hidden, Some(key));
         if b.selected.is_empty() && b.cursor.is_none() && b.anchor.is_none() {
@@ -485,13 +488,22 @@ impl AppData {
     }
 
     fn scan_browser_places(&mut self) {
+        self.read_browser_places();
+        self.read_browser_presets();
+        self.refresh_browser_rows();
+    }
+
+    fn read_browser_places(&mut self) {
+        self.ui_ephemeral.browser.places_read = true;
         for root in self.ui_prefs.browser.places.clone() {
             self.scan_browser_place(root);
         }
+    }
+
+    fn read_browser_presets(&mut self) {
         self.reload_fm4_presets();
         self.reload_browser_track_presets();
         self.scan_plugin_presets();
-        self.refresh_browser_rows();
     }
 
     /// トラックプリセットの一覧を読み直す (保存・改名・削除のあとも)。まだ開いていなければ、開いたときに読む。
@@ -511,6 +523,10 @@ impl AppData {
         let old = place.index.clone().map(|index| (index, place.facts.clone()));
         let proxy = self.ipc.event_proxy.clone();
         std::thread::spawn(move || {
+            // 読み直しは急がない (初めて読むときは、開いた人が待っている)。
+            if old.is_some() {
+                crate::sample_facts::worker::run_when_idle();
+            }
             let send = |ev| proxy.send(AppEvent::Browser(ev));
             let keep_going = || !cancel.load(Ordering::Relaxed);
             if !root.is_dir() {
@@ -559,7 +575,7 @@ impl AppData {
         place.unheard = left;
         if !facts.is_empty() {
             // 見えていれば、次のフレームで組み直す。
-            b.generation += 1;
+            b.heard += 1;
         }
     }
 
@@ -567,19 +583,18 @@ impl AppData {
     pub(crate) fn listen_to_samples_when_idle(&mut self) {
         /// 起動の仕事 (曲・プラグインの読み込み) が終わっているころ。
         const AFTER: std::time::Duration = std::time::Duration::from_secs(20);
-        let transport = &self.cur.transport;
-        let busy = transport.is_playing || transport.export_stage.is_some();
+        let busy = self.transport_rolling() || self.cur.transport.export_stage.is_some();
         let b = &mut self.ui_ephemeral.browser;
         let started = *b.first_tick.get_or_insert_with(std::time::Instant::now);
         if let Some(listener) = &b.listener {
             listener.rest(busy);
-        } else if !b.loaded
+        } else if !b.places_read
             && !busy
             && !self.ui_prefs.browser.places.is_empty()
             && !crate::background_run::is_verification()
             && started.elapsed() >= AFTER
         {
-            self.browser_shown();
+            self.read_browser_places();
         }
     }
 }

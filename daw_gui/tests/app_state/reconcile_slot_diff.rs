@@ -3,7 +3,7 @@
 //!
 //! r.md #71 (プラグインのコピー / 移動): アドレスは安定 `device_id` 一本
 //! (track / chain 内 index は出てこない)。3 ケース (host extra / song extra /
-//! plugin_id_str mismatch) + 完全一致 + state 伝搬を pure function 経由で固定する。
+//! plugin_id_str mismatch) + 完全一致を pure function 経由で固定する。
 
 use std::collections::HashMap;
 
@@ -53,13 +53,7 @@ fn plugin_id_mismatch_yields_load_action() {
     let actions = compute_slot_reconcile_actions(&song, &loaded_devices, &HashMap::new());
     assert_eq!(
         actions,
-        vec![SlotReconcileAction::LoadDevice {
-            device_id: 300,
-            plugin_id_str: "p.B".into(),
-            initial_state: None,
-            controller_state: None,
-            param_keys: vec![],
-        }],
+        vec![SlotReconcileAction::LoadDevice { device_id: 300 }],
         "plugin_id_str mismatch should trigger LoadDevice: {actions:?}"
     );
 }
@@ -80,24 +74,17 @@ fn removals_come_before_loads() {
         actions,
         vec![
             SlotReconcileAction::RemoveDevice { device_id: 601 },
-            SlotReconcileAction::LoadDevice {
-                device_id: 600,
-                plugin_id_str: "p.new".into(),
-                initial_state: None,
-                controller_state: None,
-                param_keys: vec![],
-            },
+            SlotReconcileAction::LoadDevice { device_id: 600 },
         ],
         "RemoveDevice が LoadDevice より先: {actions:?}"
     );
 }
 
 /// r.md #131: 実効的に無効なトラック (自分か祖先 group が無効) の device は host に居るべきでない —
-/// 無効化で `RemoveDevice`、有効に戻すと Song の state 付きで `LoadDevice`。
+/// 無効化で `RemoveDevice`、有効に戻すと `LoadDevice`。
 #[test]
-fn disabled_track_devices_are_removed_and_reloaded_with_state_when_enabled() {
-    let mut synth = make_instance(700, "p.synth");
-    synth.state = Some(vec![9, 8, 7].into());
+fn disabled_track_devices_are_removed_and_reloaded_when_enabled() {
+    let synth = make_instance(700, "p.synth");
     let mut song = make_song_with_one_track(20, vec![make_instance(701, "p.bus")]);
     song.tracks.push(daw_gui::app::track_with(|t| {
         t.id = 21;
@@ -117,14 +104,14 @@ fn disabled_track_devices_are_removed_and_reloaded_with_state_when_enabled() {
         vec![SlotReconcileAction::RemoveDevice { device_id: 700 }, SlotReconcileAction::RemoveDevice { device_id: 701 }],
     );
 
-    // 有効に戻す (host は空) → state 付きで載せ直す。
+    // 有効に戻す (host は空) → 載せ直す。
     song.set_tracks_enabled(&[20], true);
     let actions = compute_slot_reconcile_actions(&song, &HashMap::new(), &HashMap::new());
     assert_eq!(
         actions,
         vec![
-            SlotReconcileAction::LoadDevice { device_id: 701, plugin_id_str: "p.bus".into(), initial_state: None, controller_state: None, param_keys: vec![] },
-            SlotReconcileAction::LoadDevice { device_id: 700, plugin_id_str: "p.synth".into(), initial_state: Some(vec![9, 8, 7]), controller_state: None, param_keys: vec![] },
+            SlotReconcileAction::LoadDevice { device_id: 701 },
+            SlotReconcileAction::LoadDevice { device_id: 700 },
         ],
     );
 }

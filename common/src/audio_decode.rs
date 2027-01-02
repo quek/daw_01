@@ -116,11 +116,12 @@ pub fn decode_audio_prefix(
     keep_going: &dyn Fn() -> bool,
 ) -> Result<(DecodedAudio, bool), DecodeError> {
     let mut samples: Vec<Vec<f32>> = Vec::new();
-    let (sample_rate, complete) = decode_blocks(path, max_secs, keep_going, &mut |planes| {
-        samples.resize_with(planes.len(), Vec::new);
-        for (plane, block) in samples.iter_mut().zip(planes) {
-            plane.extend_from_slice(block);
+    let (sample_rate, complete) = decode_blocks(path, max_secs, keep_going, &mut |block| {
+        samples.resize_with(block.planes.len(), Vec::new);
+        for (plane, new) in samples.iter_mut().zip(block.planes) {
+            plane.extend_from_slice(new);
         }
+        true
     })?;
     let (channels, frames) = (samples.len() as u16, samples[0].len() as u64);
     Ok((DecodedAudio { sample_rate, channels, frames, samples }, complete))
@@ -134,18 +135,23 @@ pub struct MonoHead {
     pub samples: Vec<f32>,
 }
 
-/// Mix the first `keep_secs` of `path` to mono, and count its frames up to `max_secs`.
+/// Mix the first `keep_secs` of `path` to mono, and count its frames up to `max_secs` (reading on only when the file does
+/// not say how long it is).
 pub fn decode_mono_head(path: &Path, keep_secs: f64, max_secs: f64, keep_going: &dyn Fn() -> bool) -> Result<MonoHead, DecodeError> {
     let (mut samples, mut frames) = (Vec::new(), 0u64);
-    // The rate is known only when decoding ends; the highest common one bounds the memory.
-    let keep = (keep_secs * 192_000.0) as usize;
-    let (sample_rate, _) = decode_blocks(path, Some(max_secs), keep_going, &mut |planes| {
+    let (sample_rate, _) = decode_blocks(path, Some(max_secs), keep_going, &mut |block| {
+        let (planes, rate) = (block.planes, f64::from(block.sample_rate));
         frames += planes[0].len() as u64;
+        let keep = (keep_secs * rate) as usize;
         let room = planes[0].len().min(keep.saturating_sub(samples.len()));
         let gain = 1.0 / planes.len() as f32;
         samples.extend((0..room).map(|i| planes.iter().map(|p| p[i]).sum::<f32>() * gain));
+        if let Some(told) = block.told.filter(|told| samples.len() >= keep && *told >= frames) {
+            frames = told.min((max_secs * rate) as u64);
+            return false;
+        }
+        true
     })?;
-    samples.truncate((keep_secs * f64::from(sample_rate)) as usize);
     Ok(MonoHead { sample_rate, frames, samples })
 }
 
@@ -171,7 +177,8 @@ pub fn audio_overview(
     let mut peaks: Vec<(f32, f32)> = Vec::with_capacity(2 * detail);
     // Frames per peak; doubles whenever the peaks run out of room.
     let (mut width, mut filled, mut now) = (1u64, 0u64, (0.0f32, 0.0f32));
-    let (sample_rate, _) = decode_blocks(path, Some(max_secs), keep_going, &mut |planes| {
+    let (sample_rate, _) = decode_blocks(path, Some(max_secs), keep_going, &mut |block| {
+        let planes = block.planes;
         channels = planes.len() as u16;
         frames += planes[0].len() as u64;
         for i in 0..planes[0].len() {
@@ -191,6 +198,7 @@ pub fn audio_overview(
                 width *= 2;
             }
         }
+        true
     })?;
     if filled > 0 {
         peaks.push(now);
@@ -198,13 +206,22 @@ pub fn audio_overview(
     Ok(AudioOverview { sample_rate, channels, frames, peaks })
 }
 
-/// Decode `path` and hand each packet's planes (one equally long slice per channel, never none) to `on_block`. Returns
-/// the sample rate and whether the end of the file was reached within `max_secs`.
+/// One decoded packet.
+struct Block<'a> {
+    /// One equally long slice per channel, never none.
+    planes: &'a [&'a [f32]],
+    sample_rate: u32,
+    /// Length of the whole file in frames, when the file says so.
+    told: Option<u64>,
+}
+
+/// Decode `path` and hand each packet to `on_block`, until that returns false. Returns the sample rate and whether the
+/// end of the file was reached (within `max_secs`).
 fn decode_blocks(
     path: &Path,
     max_secs: Option<f64>,
     keep_going: &dyn Fn() -> bool,
-    on_block: &mut dyn FnMut(&[&[f32]]),
+    on_block: &mut dyn FnMut(&Block<'_>) -> bool,
 ) -> Result<(u32, bool), DecodeError> {
     let file =
         File::open(path).map_err(|e| DecodeError::Io(format!("{}: {e}", path.display())))?;
@@ -234,7 +251,7 @@ fn decode_blocks(
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
         .ok_or_else(|| DecodeError::Unsupported(format!("{}: no audio track", path.display())))?;
-    let track_id = track.id;
+    let (track_id, told) = (track.id, track.codec_params.n_frames);
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
@@ -317,8 +334,11 @@ fn decode_blocks(
         silence.resize(this_frames, 0.0);
         let planes: Vec<&[f32]> =
             (0..channels).map(|ch| if ch < this_channels { fbuf.chan(ch) } else { &silence[..] }).collect();
-        on_block(&planes);
         frames += this_frames as u64;
+        if !on_block(&Block { planes: &planes, sample_rate, told }) {
+            complete = false;
+            break;
+        }
     }
     if frames == 0 { Err(DecodeError::Empty) } else { Ok((sample_rate, complete)) }
 }

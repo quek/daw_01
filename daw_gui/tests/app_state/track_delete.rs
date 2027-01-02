@@ -408,6 +408,7 @@ fn deferred_delete_captures_plugin_state_before_removing() {
         project: app.pk(),
         request: app.awaited_state_request(),
         entries: vec![common::protocol::SlotState {
+            sound: 0,
             device_id,
             data: Some(b"knob-turned".to_vec()),
             controller_state: None,

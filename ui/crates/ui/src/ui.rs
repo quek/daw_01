@@ -539,7 +539,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
     where
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
-        self.key_scope = (self.key_scope_of)(model);
+        // dialog が開いている間のキーは dialog のもの。
+        self.key_scope = (self.key_scope_of)(model).filter(|_| !self.dialog_open());
         let mut edits = EditQueue::new();
         let FrameInput { pointer, keyboard, ime, file_drop, file_hover, input_backlog: _, now } = input;
         let now = now.unwrap_or_else(std::time::Instant::now);

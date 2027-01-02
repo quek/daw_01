@@ -28,7 +28,20 @@ pub(crate) struct SavedSlot {
     /// つながっているサイドチェイン ([`PluginInstance::wired_aux_inputs`])。
     pub wired_inputs: u8,
     /// 最後に読み込んだプリセット。`state` が無ければ読み込ませる。
-    pub sound: Option<std::sync::Arc<common::plugin_preset::LoadedSound>>,
+    pub sound: Option<Box<common::plugin_preset::LoadedSound>>,
+}
+
+impl SavedSlot {
+    fn of(inst: &common::model::PluginInstance) -> Self {
+        let bytes = |blob: &Option<std::sync::Arc<[u8]>>| blob.as_deref().map(<[u8]>::to_vec);
+        Self {
+            state: bytes(&inst.state),
+            controller_state: bytes(&inst.controller_state),
+            param_keys: inst.param_keys.to_vec(),
+            wired_inputs: inst.wired_aux_inputs(),
+            sound: inst.sound.clone(),
+        }
+    }
 }
 
 impl AppData {
@@ -857,8 +870,8 @@ impl AppData {
     ///
     /// [`AppData::loaded_devices`] と Song の device 集合を突き合わせ、
     /// host にあるが Song に無い device は `RemoveSlotPlugin`、 Song にあるが
-    /// host に無い / `plugin_id_str` が違う device は `SetSlotPlugin`。
-    /// plugin_host の SetSlotPlugin handler は同 device に同 plugin_id を置く
+    /// host に無い / 中身が違う device は `SetSlotPlugin`。
+    /// plugin_host の SetSlotPlugin handler は同 device に同じ plugin の同じ音 (`PluginInstance::sound_id`) を置く
     /// dedup logic を持つので、 一致 device に改めて送信しても載せ直さない
     /// (`SlotPluginLoaded` と遅れの報告を言い直すだけ)。
     ///
@@ -876,7 +889,14 @@ impl AppData {
         // 「未ロード」表示は host に居るべき device のものだけ残す (undo で消えた device / r.md #131 で無効にした
         // トラックの device は失敗表示を持ち越さない。有効に戻すと `LoadDevice` が読み込みをやり直す)。
         let live: std::collections::HashSet<u64> = self.cur.song_doc.song().live_plugins().map(|p| p.id).collect();
-        self.cur.pipc.failed_plugin_loads.retain(|id, _| live.contains(id));
+        let pipc = &mut self.cur.pipc;
+        pipc.failed_plugin_loads.retain(|id, _| live.contains(id));
+        // 差し替えに失敗した後で元に戻した device は、host に残っていた前の物がそのまま鳴っている。
+        let song = self.cur.song_doc.song();
+        pipc.failed_plugin_loads.retain(|id, problem| {
+            let held = pipc.loaded_devices.get(id).zip(song.plugin_by_id(*id)).is_some_and(|(info, inst)| info.holds(inst));
+            !(held && matches!(problem, PluginProblem::LoadFailed(_)))
+        });
     }
 
     /// [`compute_slot_reconcile_actions`] の action を IPC と帳簿へ適用する (reconcile 全体と、r.md #131 の
@@ -895,20 +915,21 @@ impl AppData {
     pub(crate) fn apply_slot_reconcile_actions(&mut self, actions: Vec<SlotReconcileAction>) {
         let mut removals = Vec::new();
         let mut loads = Vec::new();
-        let back: std::collections::HashSet<u64> =
-            actions.iter().filter(|a| matches!(a, SlotReconcileAction::LoadDevice { .. })).map(SlotReconcileAction::device_id).collect();
         for action in actions {
             match action {
                 SlotReconcileAction::RemoveDevice { device_id } => removals.push(device_id),
                 // plugin DB が無い / id が DB に無いときは `prepare_set_slot_plugin` が「未ロード」に入れて `None` を返す
                 // (開いたときと同じ扱い)。降ろす側 (`RemoveDevice`) は DB が要らないので、それとは関係なく済ませる。
-                SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state, controller_state, param_keys } => {
-                    tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
+                SlotReconcileAction::LoadDevice { device_id } => {
                     let Some(inst) = self.cur.song_doc.plugin_by_id(device_id).filter(|_| !self.is_set_aside(device_id)) else { continue };
-                    let (format, name, wired_inputs) = (inst.format, inst.name.clone(), inst.wired_aux_inputs());
-                    let sound = inst.sound.clone();
-                    let saved = SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs, sound };
-                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, (format, &name), saved));
+                    tracing::info!(device_id, plugin_id = %inst.plugin_id, "reconcile: loading device from song");
+                    let (plugin_id, name, saved) = (inst.plugin_id.clone(), inst.name.clone(), SavedSlot::of(inst));
+                    let cmd = self.prepare_set_slot_plugin(device_id, &plugin_id, (inst.format, &name), saved);
+                    // 差し替えると窓が閉じるので、載ったらまた開く。
+                    if cmd.is_some() && self.cur.pipc.open_plugin_guis.contains_key(&device_id) {
+                        self.cur.pipc.pending_added_plugin_finalize.insert(device_id, true);
+                    }
+                    loads.extend(cmd);
                 }
             }
         }
@@ -917,7 +938,6 @@ impl AppData {
             tracing::info!(device_id, "reconcile: removing extra host device");
             // close the editor before removing (see
             // remove_devices_inner for the ordering rationale).
-            let was_open = self.cur.pipc.open_plugin_guis.contains_key(&device_id);
             self.cleanup_slot_gui(device_id);
             // **`ClosePluginShmem` を `RemoveSlotPlugin` より先に送る**
             // (順序は死守。 audio worker が unmapped shmem を踏むと
@@ -928,13 +948,6 @@ impl AppData {
             self.send_audio(AudioCommand::ClosePluginShmem { project: self.pk(), device_id });
             self.send_plugin(PluginCommand::RemoveSlotPlugin { device: self.dev(device_id) });
             self.cur.pipc.loaded_devices.remove(&device_id);
-            if back.contains(&device_id) {
-                // 別の音で載せ直すだけ (応答待ちは、もう新しい方)。開いていた窓は、載ったらまた開く。
-                if was_open {
-                    self.cur.pipc.pending_added_plugin_finalize.insert(device_id, true);
-                }
-                continue;
-            }
             self.cur.pipc.pending_plugin_loads.remove(&device_id);
             // r.md #131: 追加直後の GUI 自動 open 予約も落とす (無効化したトラックの窓が load 応答後に開かない)。
             self.cur.pipc.pending_added_plugin_finalize.remove(&device_id);
@@ -1108,7 +1121,6 @@ impl AppData {
         let resolved_id = entry.id.clone();
         let SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs, sound } = saved;
         let generation = self.track_pending_load(device_id, sound.as_ref().map_or(0, |s| s.id));
-        let preset = sound.filter(|_| initial_state.is_none()).map(|s| s.addr.clone());
         self.cur.pipc.sent_wired_inputs.insert(device_id, wired_inputs);
         Some(PluginCommand::SetSlotPlugin {
             device: self.dev(device_id),
@@ -1118,7 +1130,7 @@ impl AppData {
             initial_state,
             controller_state,
             param_keys,
-            preset,
+            sound,
             wired_inputs,
             generation,
         })
@@ -1132,16 +1144,8 @@ impl AppData {
         if inst.ports.is_video() {
             return false;
         }
-        let bytes = |blob: &Option<std::sync::Arc<[u8]>>| blob.as_deref().map(<[u8]>::to_vec);
-        let saved = SavedSlot {
-            state: bytes(&inst.state),
-            controller_state: bytes(&inst.controller_state),
-            param_keys: inst.param_keys.to_vec(),
-            // 配線も `inst` から読む (曲を開くときは、まだ前の曲が据わっている)。
-            wired_inputs: inst.wired_aux_inputs(),
-            sound: inst.sound.clone(),
-        };
-        self.send_set_slot_plugin(inst.id, &inst.plugin_id, (inst.format, inst.name.as_str()), saved)
+        // 配線も `inst` から読む (曲を開くときは、まだ前の曲が据わっている)。
+        self.send_set_slot_plugin(inst.id, &inst.plugin_id, (inst.format, inst.name.as_str()), SavedSlot::of(inst))
     }
 
     pub(crate) fn restore_plugin_from_song(&mut self, song: &Song) {

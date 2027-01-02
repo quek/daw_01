@@ -65,7 +65,7 @@ impl Bench {
             initial_state,
             controller_state: None,
             param_keys: vec![],
-            preset: None,
+            sound: None,
             wired_inputs: 0,
             generation: 1,
         });

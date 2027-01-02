@@ -208,6 +208,7 @@ impl World {
             let PluginCommand::RequestAllStates { project, request } = msg else { continue };
             let unanswered = host == Host::OneIsStuck;
             let entry = SlotState {
+                sound: 0,
                 device_id: self.devices[&project],
                 data: (!unanswered).then(|| data.to_vec()),
                 controller_state: None,
@@ -525,6 +526,7 @@ fn asked_states(w: &mut World) -> Option<(ProjectKey, u64)> {
 
 fn state(device_id: u64, data: Option<&[u8]>) -> SlotState {
     SlotState {
+        sound: 0,
         device_id,
         data: data.map(<[u8]>::to_vec),
         controller_state: None,
@@ -678,6 +680,7 @@ fn error_answer(w: &mut World, editor_touch: u64) {
     for msg in drain(&mut w.rx) {
         let PluginCommand::RequestAllStates { project, request } = msg else { continue };
         let entry = SlotState {
+            sound: 0,
             device_id: w.devices[&project],
             data: None,
             controller_state: None,

@@ -261,7 +261,7 @@ fn log_command(cmd: &PluginCommand) {
             initial_state,
             controller_state,
             param_keys,
-            preset,
+            sound,
             wired_inputs,
             generation,
         } => {
@@ -273,7 +273,7 @@ fn log_command(cmd: &PluginCommand) {
                 has_state = initial_state.is_some(),
                 has_controller_state = controller_state.is_some(),
                 param_keys = param_keys.len(),
-                ?preset,
+                ?sound,
                 wired_inputs,
                 generation,
                 "received SetSlotPlugin"

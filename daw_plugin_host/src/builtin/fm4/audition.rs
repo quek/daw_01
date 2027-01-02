@@ -1,8 +1,10 @@
 //! 音色を 1 音だけ鳴らした WAV を作る (daw_gui のブラウザの試聴)。載っている FM4 とは関わらない。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use common::protocol::PluginEvent;
+use tokio::sync::mpsc::UnboundedSender;
 
 use super::engine::Synth;
 use crate::plugin_instance::{NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent};
@@ -15,7 +17,22 @@ const BLOCK: usize = 512;
 /// 聞こえなくなったとみなす大きさ。
 const SILENT: f32 = 2e-4;
 
-pub fn render(values: &[(u32, f64)], key: u8, path: &Path) -> Result<()> {
+/// 別スレッドで作り、済んだら [`PluginEvent::Fm4Rendered`]。
+pub fn spawn(out: UnboundedSender<PluginEvent>, request: u64, values: Vec<(u32, f64)>, key: u8, path: PathBuf) {
+    std::thread::spawn(move || {
+        let error = render(request, &values, key, &path).err().map(|e| format!("{e:#}"));
+        let _ = out.send(PluginEvent::Fm4Rendered { request, error });
+    });
+}
+
+/// `request` は書きかけのファイルの名前に使う (同じ音を続けて頼まれても、2 本で 1 つのファイルへ書かない)。
+fn render(request: u64, values: &[(u32, f64)], key: u8, path: &Path) -> Result<()> {
+    let part = path.with_extension(format!("{request}.part"));
+    write(values, key, &part)?;
+    Ok(std::fs::rename(&part, path)?)
+}
+
+fn write(values: &[(u32, f64)], key: u8, path: &Path) -> Result<()> {
     let spec = hound::WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
     let mut wav = hound::WavWriter::create(path, spec)?;
     for s in sound(values, key) {

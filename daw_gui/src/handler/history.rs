@@ -50,7 +50,7 @@ impl AppData {
     /// - 待ち行列に Song を変える要求 (往復待ちの編集 / 履歴ジャンプ) が居る — 発注の順に処理する (削除の往復を
     ///   待たずに undo すると、削除ではなくその前の操作が戻る)。行き先はそれが済むまで決まらないので相対のまま並べ、
     ///   前が済んで自分の往復を始める時点で固定する ([`Self::pin_front_history_jump`])。
-    /// - このジャンプで host から降りる **読み込み済みの** device がある (行き先の Song で [`compute_slot_removals`]、
+    /// - このジャンプで host から降りる **読み込み済みの** device がある (行き先の Song で [`drops_loaded`]、
     ///   reconcile と同じ導出。読み込み中の device は失う state が無いので数えない) — 行き先は今決まっているので state の識別子で固定して並べる (往復待ちの編集が id で対象を指すのと同じく、
     ///   待つ間に入った編集で「1 段前」がずれない)。
     /// - どちらでもなければ即時。
@@ -77,12 +77,9 @@ impl AppData {
         let Some(target) = doc.history_target(jump) else {
             return;
         };
-        // 取り寄せが要るのは **読み込みが確定した** device を降ろすときだけ。読み込み中の device は host に
+        // 取り寄せが要るのは **読み込みが確定した** device を失うときだけ。読み込み中の device は host に
         // まだ居ない (state は載せるときに送ったもののまま) ので、降ろしても失う値が無い。
-        let removes_loaded = compute_slot_removals(target, &pipc.loaded_devices, &pipc.pending_plugin_loads)
-            .iter()
-            .any(|id| pipc.loaded_devices.contains_key(id));
-        if !removes_loaded {
+        if !drops_loaded(target, &pipc.loaded_devices) {
             self.execute_history_jump(jump);
         } else if let Some(pinned) = doc.pin_jump(jump) {
             self.enqueue_state_request(PendingStateRequest::HistoryJump(pinned));
@@ -131,12 +128,11 @@ pub(crate) struct PluginStateWriteBack {
     states: HashMap<u64, DeviceState>,
     /// 設定を書かない device の分も入れる (param の番号の対応は、設定に依らない)。
     param_keys: HashMap<u64, Arc<[ParamKey]>>,
-    /// 答えた instance の音の番号 ([`LoadedDeviceInfo::sound`])。
-    sounds: HashMap<u64, u64>,
 }
 
 /// 1 device ぶんの書き戻し: `PluginInstance::state` と、plug-in が出したときだけの `controller_state` と ARA archive (とその目次)。
 struct DeviceState {
+    sound: u64,
     state: Option<Arc<[u8]>>,
     controller_state: Option<Arc<[u8]>>,
     ara_archive: Option<(Arc<[u8]>, Vec<String>)>,
@@ -144,10 +140,9 @@ struct DeviceState {
 
 impl PluginStateWriteBack {
     /// `unrestored` = 読み込みで設定を戻せず、まだ誰も触っていない device。中身は既定の値なので書かず、曲の設定を残す。
-    pub(crate) fn new(states: &[SlotState], unrestored: &HashSet<u64>, loaded: &HashMap<u64, LoadedDeviceInfo>) -> Self {
+    pub(crate) fn new(states: &[SlotState], unrestored: &HashSet<u64>) -> Self {
         let keyed = states.iter().filter(|s| !s.param_keys.is_empty());
         let param_keys = keyed.map(|s| (s.device_id, s.param_keys.as_slice().into())).collect();
-        let sounds = states.iter().filter_map(|s| Some((s.device_id, loaded.get(&s.device_id)?.sound))).collect();
         let states = states
             .iter()
             .filter(|s| !unrestored.contains(&s.device_id))
@@ -169,10 +164,10 @@ impl PluginStateWriteBack {
                 let state = s.data.as_deref().map(Arc::from);
                 let controller_state = s.controller_state.as_deref().map(Arc::from);
                 let ara_archive = s.ara_archive.as_ref().map(|a| (Arc::from(a.bytes.as_slice()), a.ids.clone()));
-                (s.device_id, DeviceState { state, controller_state, ara_archive })
+                (s.device_id, DeviceState { sound: s.sound, state, controller_state, ara_archive })
             })
             .collect();
-        Self { states, param_keys, sounds }
+        Self { states, param_keys }
     }
 
     /// `song` の同じ id の plugin へ書く。
@@ -184,12 +179,10 @@ impl PluginStateWriteBack {
             if let Some(keys) = self.param_keys.get(&p.id) {
                 p.param_keys = Arc::clone(keys);
             }
-            let Some(written) = self.states.get(&p.id) else {
+            // 別の音の設定は書かない (プリセットを替える前の曲と、替えた後の曲が、履歴に並んでいる)。
+            let Some(written) = self.states.get(&p.id).filter(|s| s.sound == p.sound_id()) else {
                 return;
             };
-            if self.sounds.get(&p.id).is_some_and(|sound| *sound != p.sound_id()) {
-                return;
-            }
             p.state = written.state.clone();
             // 取れなかったときは、前に保存した物を残す。空は「無くなった」。
             if let Some(controller_state) = &written.controller_state {

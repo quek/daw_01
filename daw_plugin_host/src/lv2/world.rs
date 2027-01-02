@@ -101,10 +101,14 @@ impl Lv2World {
             .with_context(|| format!("LV2 plugin {uri} not found (bundle {})", bundle.display()))
     }
 
-    fn plugin_by_uri(&self, uri: &str) -> Result<Option<*const LilvPlugin>> {
+    pub fn new_uri(&self, uri: &str) -> Result<OwnedNode> {
         let c = CString::new(uri).context("URI contains NUL")?;
-        let node = OwnedNode::from_raw(unsafe { ffi::lilv_new_uri(self.raw(), c.as_ptr()) })
-            .with_context(|| format!("lilv_new_uri failed for {uri}"))?;
+        OwnedNode::from_raw(unsafe { ffi::lilv_new_uri(self.raw(), c.as_ptr()) })
+            .with_context(|| format!("lilv_new_uri failed for {uri}"))
+    }
+
+    fn plugin_by_uri(&self, uri: &str) -> Result<Option<*const LilvPlugin>> {
+        let node = self.new_uri(uri)?;
         let plugins = unsafe { ffi::lilv_world_get_all_plugins(self.raw()) };
         let p = unsafe { ffi::lilv_plugins_get_by_uri(plugins, node.as_ptr()) };
         Ok((!p.is_null()).then_some(p))

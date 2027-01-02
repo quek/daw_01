@@ -136,7 +136,7 @@ impl AppData {
         let device_id = self.edit_song(|song| song.alloc_device_id())?;
 
         let is_video = ports.is_video();
-        let sound = preset.map(|addr| Arc::new(common::plugin_preset::LoadedSound::new(addr)));
+        let sound = preset.map(|addr| Box::new(common::plugin_preset::LoadedSound::new(addr)));
         // r.md #131: 無効なトラックへ足した plugin は Song に置くだけ (有効に戻したとき reconcile が載せる)。
         if !is_video && self.cur.song_doc.song().track_effectively_enabled(owner) {
             // ユーザーが手動追加した plugin は load 完了時に daw_audio 再 sync +

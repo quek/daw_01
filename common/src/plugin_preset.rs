@@ -28,10 +28,11 @@ pub struct PluginPreset {
     pub addr: PresetAddr,
 }
 
-/// device に読み込んだプリセット。曲には保存しない (読み込んだ後の音は `PluginInstance::state` が持つ)。
-#[derive(Debug, Clone, PartialEq)]
+/// device に読み込んだプリセット。ファイルに残すのは住所だけで、番号は開くたびに付け直す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
+#[serde(from = "PresetAddr", into = "PresetAddr")]
 pub struct LoadedSound {
-    /// 読み込むたびに違う番号。履歴の中の同じ device が、どの音の続きかを見分ける。
+    /// 読み込むたびに違う番号。同じ device の中身が、どの音の続きかを見分ける (履歴の曲どうしも、host の実体も)。
     pub id: u64,
     pub addr: PresetAddr,
 }
@@ -41,5 +42,34 @@ impl LoadedSound {
     pub fn new(addr: PresetAddr) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self { id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), addr }
+    }
+}
+
+impl From<PresetAddr> for LoadedSound {
+    fn from(addr: PresetAddr) -> Self {
+        Self::new(addr)
+    }
+}
+
+impl From<LoadedSound> for PresetAddr {
+    fn from(sound: LoadedSound) -> Self {
+        sound.addr
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PluginInstance;
+
+    /// 読み込みの済む前に保存しても、プリセットは曲に残る。
+    #[test]
+    fn a_preset_without_state_survives_saving() {
+        let mut device = PluginInstance::new("urn:p".into(), crate::plugin_format::PluginFormat::Lv2);
+        let addr = PresetAddr::Lv2 { uri: "urn:x".into() };
+        device.take_sound(addr.clone());
+        let saved = serde_json::to_string(&device).unwrap();
+        let opened: PluginInstance = serde_json::from_str(&saved).unwrap();
+        assert_eq!(opened.sound.map(|s| s.addr), Some(addr));
     }
 }

@@ -120,7 +120,7 @@ use std::time::Instant;
 use anyhow::Result;
 use common::model::ParamKey;
 use common::plugin_format::PluginFormat;
-use common::plugin_preset::PresetAddr;
+use common::plugin_preset::LoadedSound;
 use common::plugin_ref::process_data_shmem_id;
 use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength, WindowEdits};
 use tokio::sync::mpsc as tmpsc;
@@ -151,6 +151,8 @@ struct InstanceRecord {
     /// GUI が要求した plugin id 文字列 (dedup キー — picker double-fire /
     /// 同プロジェクト 2 度目 LoadSong の再 emit 判定)。
     requested_id: String,
+    /// 載せたときの音の番号 (`PluginInstance::sound_id`)。
+    sound: u64,
     /// 実際にロードされた descriptor id / 表示名 (dedup
     /// 再 emit 用キャッシュ)。
     loaded_id: String,
@@ -209,6 +211,7 @@ impl InstanceRecord {
     fn unanswered_state(&self, device_id: u64, window_edits: WindowEdits) -> SlotState {
         SlotState {
             device_id,
+            sound: self.sound,
             data: None,
             controller_state: None,
             param_keys: self.plugin.param_keys(),
@@ -596,7 +599,7 @@ impl PluginHost {
                 initial_state,
                 controller_state,
                 param_keys,
-                preset,
+                sound,
                 wired_inputs,
                 generation,
             } => {
@@ -608,7 +611,7 @@ impl PluginHost {
                     initial_state,
                     controller_state,
                     param_keys,
-                    preset.as_ref(),
+                    sound.as_deref(),
                     wired_inputs,
                     generation,
                 );
@@ -665,11 +668,7 @@ impl PluginHost {
                 self.read_param_text(device, request, param_id, &text);
             }
             PluginCommand::RenderFm4 { request, values, key, path } => {
-                let tx = self.evt_tx.clone();
-                std::thread::spawn(move || {
-                    let error = builtin::fm4::audition::render(&values, key, &path).err().map(|e| format!("{e:#}"));
-                    let _ = tx.send(PluginEvent::Fm4Rendered { request, error });
-                });
+                builtin::fm4::audition::spawn(self.evt_tx.clone(), request, values, key, path);
             }
             PluginCommand::OpenSlotGuiEmbedded {
                 device,
@@ -809,7 +808,7 @@ impl PluginHost {
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
         param_keys: Vec<ParamKey>,
-        preset: Option<&PresetAddr>,
+        sound: Option<&LoadedSound>,
         wired_inputs: u8,
         generation: u64,
     ) {
@@ -821,7 +820,8 @@ impl PluginHost {
         //
         // 初期化し直しに失敗して registry から外れたままなら、もう一度初期化する。それも失敗したら作り直す。どちらでも
         // 設定は元の実体の物 (`initial_state` は最後に保存した時点の物で、その後のつまみの変更を持たない)。
-        let same = self.instances.get(&device).is_some_and(|rec| rec.requested_id == plugin_id);
+        let sound_id = sound.map_or(0, |s| s.id);
+        let same = self.instances.get(&device).is_some_and(|rec| (rec.requested_id.as_str(), rec.sound) == (plugin_id, sound_id));
         // 応答しなくなった plugin の再読込: engine は言い直しを受けると、また走らせる。前の `process()` が抜けていなければ
         // 並行に走るので断る。
         if same && let Some(token) = self.instances.get(&device).map(|rec| rec.token) && !self.quiesce(&[token]).is_empty() {
@@ -909,9 +909,9 @@ impl PluginHost {
         // (silent corruption fix)。plugin 自体は default 状態で進む。
         let ara_ms = t_ara.elapsed().as_millis();
         let t_state = Instant::now();
-        let restored = match (&initial_state, preset) {
+        let restored = match (&initial_state, sound) {
             (Some(bytes), _) => plugin.state_load(bytes),
-            (None, Some(preset)) => plugin.load_preset(preset),
+            (None, Some(sound)) => plugin.load_preset(&sound.addr),
             (None, None) => Ok(()),
         };
         let state_load_error: Option<String> = restored.err().map(|e| {
@@ -1011,6 +1011,7 @@ impl PluginHost {
             plugin,
             editor: None,
             requested_id: plugin_id.to_string(),
+            sound: sound_id,
             loaded_id: loaded_id.clone(),
             name: loaded_name.clone(),
             ports,
@@ -1266,6 +1267,7 @@ impl PluginHost {
             };
             out.push(SlotState {
                 device_id: device.device_id,
+                sound: rec.sound,
                 data,
                 controller_state: rec.plugin.controller_state_save(),
                 param_keys: rec.plugin.param_keys(),
@@ -1392,7 +1394,7 @@ mod tests {
             initial_state: None,
             controller_state: None,
             param_keys: vec![],
-            preset: None,
+            sound: None,
             wired_inputs: 0,
             generation: 1,
         });

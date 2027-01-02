@@ -102,11 +102,11 @@ impl Flux {
         let rate = sample_rate as f32 / hop as f32;
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(LEN);
         let (mut input, mut out) = (fft.make_input_vec(), fft.make_output_vec());
+        let window: Vec<f32> = (0..LEN).map(|i| (std::f32::consts::PI * i as f32 / LEN as f32).sin()).collect();
         let mut before = vec![0.0f32; out.len()];
         let mut values = Vec::with_capacity(samples.len() / hop + 1);
         for start in (0..samples.len()).step_by(hop) {
-            for (i, slot) in input.iter_mut().enumerate() {
-                let window = (std::f32::consts::PI * i as f32 / LEN as f32).sin();
+            for (i, (slot, window)) in input.iter_mut().zip(&window).enumerate() {
                 *slot = samples.get(start + i).copied().unwrap_or(0.0) * window;
             }
             if fft.process(&mut input, &mut out).is_err() {

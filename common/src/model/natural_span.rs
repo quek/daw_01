@@ -29,7 +29,7 @@ impl StretchMode {
 pub enum ImportedSound {
     /// 音声のファイル (録った音の切り出しも)。
     File,
-    /// テンポの分かっているループ。曲のどこに置いても、その拍の数だけの長さになる。
+    /// テンポの分かっているループ。曲のどこに置いても、その拍の数だけの長さになる (繰り返す長さは [`loop_beats`])。
     Loop { bpm: f32 },
     /// 動画と対で置く音声。映像は実時間で進むので、音も元の速さのまま鳴らす (テンポに付いて来ると、口と声がずれる)。
     OfVideo,
@@ -41,6 +41,13 @@ pub fn whole_beats(secs: f64, bpm: f64) -> Option<f64> {
     let beats = secs * bpm / 60.0;
     let whole = beats.round();
     (whole >= 2.0 && (beats - whole).abs() <= 0.03 + beats * 0.0015).then_some(whole)
+}
+
+/// `secs` のループが、`bpm` で何拍ごとに繰り返すか。端の丸めや余韻があっても、拍の数ちょうどで戻る。試聴と、曲へ入れる長さが
+/// 同じになるように、両方ここで決める。
+#[must_use]
+pub fn loop_beats(secs: f64, bpm: f64) -> f64 {
+    (secs * bpm / 60.0).round().max(1.0)
 }
 
 /// 曲の上で実時間で鳴った音の、拍での姿と、新しく置くときの鳴らし方。

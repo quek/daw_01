@@ -41,7 +41,7 @@ fn load((host, events): &mut (PluginHost, UnboundedReceiver<PluginEvent>), devic
         initial_state: None,
         controller_state: None,
         param_keys: vec![],
-        preset: None,
+        sound: None,
         wired_inputs: 0,
         generation: 1,
     });

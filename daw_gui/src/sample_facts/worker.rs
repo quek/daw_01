@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use common::audio_decode::DecodeError;
+
 use super::sound::{SoundFacts, listen};
 use super::store::{Heard, Id, Stamp, Store, id_of};
 use crate::browser_index::{FolderIndex, NodeId};
@@ -60,7 +62,7 @@ impl Listener {
 }
 
 /// CPU もディスクも、ほかに使う人がいないときだけ使う (この先で起こすスレッドにも引き継がれる)。
-fn run_when_idle() {
+pub(crate) fn run_when_idle() {
     const IOPRIO_WHO_PROCESS: libc::c_int = 1;
     const IOPRIO_IDLE: libc::c_int = 3 << 13;
     // SAFETY: どちらもこのスレッドの優先度だけを変える。渡すポインタは呼び出しの間だけ生きる局所変数。
@@ -78,6 +80,8 @@ struct Work {
     new: VecDeque<NodeId>,
     /// 前に聴いたもの (変わっていないかを見る)。
     known: VecDeque<NodeId>,
+    /// 聴いて、まだ知らせていない分。
+    fresh: Vec<(NodeId, SoundFacts)>,
 }
 
 struct Ears {
@@ -90,7 +94,6 @@ struct Ears {
 
 impl Ears {
     fn run(mut self) {
-        let mut fresh = Vec::new();
         let mut told = Instant::now();
         loop {
             if self.queue.is_empty() {
@@ -109,10 +112,11 @@ impl Ears {
                 continue;
             }
             let Some(mut work) = self.queue.pop_front() else { continue };
-            self.step(&mut work, &mut fresh);
+            self.step(&mut work);
             let done = work.new.is_empty() && work.known.is_empty();
             if done || told.elapsed() >= REPORT {
-                self.tell(&work, std::mem::take(&mut fresh));
+                let fresh = std::mem::take(&mut work.fresh);
+                self.tell(&work, fresh);
                 told = Instant::now();
             }
             if !done {
@@ -131,13 +135,13 @@ impl Ears {
             if heard.is_some() { &mut known } else { &mut new }.push_back(id);
             facts.extend(heard.and_then(|h| Some((id, h.facts?))));
         }
-        let work = Work { place: place.root, index, new, known };
+        let work = Work { place: place.root, index, new, known, fresh: Vec::new() };
         self.tell(&work, facts);
         self.queue.push_back(work);
     }
 
     /// 次の何本かを聴く。
-    fn step(&mut self, work: &mut Work, fresh: &mut Vec<(NodeId, SoundFacts)>) {
+    fn step(&mut self, work: &mut Work) {
         let mut jobs: Vec<(NodeId, PathBuf, Id, Stamp)> = Vec::new();
         // 変わっていないものを飛ばすだけの所は、まとめて進める。
         let began = Instant::now();
@@ -150,15 +154,23 @@ impl Ears {
             }
         }
         let share = jobs.len().div_ceil(THREADS).max(1);
-        let heard: Vec<(NodeId, Id, Heard)> = std::thread::scope(|s| {
+        let rest = &*self.rest;
+        let heard: Vec<(NodeId, Id, Option<Heard>)> = std::thread::scope(|s| {
             let hands: Vec<_> = jobs
                 .chunks(share)
-                .map(|jobs| s.spawn(|| jobs.iter().map(|(id, path, key, stamp)| (*id, *key, hear(path, *stamp))).collect::<Vec<_>>()))
+                .map(|jobs| s.spawn(|| jobs.iter().map(|(id, path, key, stamp)| (*id, *key, hear(path, *stamp, rest))).collect::<Vec<_>>()))
                 .collect();
             hands.into_iter().filter_map(|h| h.join().ok()).flatten().collect()
         });
-        fresh.extend(heard.iter().filter_map(|(id, _, h)| Some((*id, h.facts?))));
-        let rows: Vec<(Id, Heard)> = heard.into_iter().map(|(_, key, h)| (key, h)).collect();
+        let mut rows: Vec<(Id, Heard)> = Vec::new();
+        for (id, key, heard) in heard {
+            let Some(heard) = heard else {
+                work.new.push_front(id);
+                continue;
+            };
+            work.fresh.extend(heard.facts.map(|facts| (id, facts)));
+            rows.push((key, heard));
+        }
         if !rows.is_empty() {
             self.store.put(&rows);
         }
@@ -170,10 +182,14 @@ impl Ears {
     }
 }
 
-fn hear(path: &std::path::Path, stamp: Stamp) -> Heard {
+/// `None` = 途中で休むことになった (後で聴き直す)。
+fn hear(path: &std::path::Path, stamp: Stamp, rest: &AtomicBool) -> Option<Heard> {
     // 壊れたファイルで decoder が落ちても、ほかの素材は聴く。
-    let facts = std::panic::catch_unwind(|| listen(path, &|| true)).ok().and_then(Result::ok);
-    Heard { stamp, facts }
+    let heard = std::panic::catch_unwind(|| listen(path, &|| !rest.load(Ordering::Relaxed)));
+    if matches!(heard, Ok(Err(DecodeError::Cancelled))) {
+        return None;
+    }
+    Some(Heard { stamp, facts: heard.ok().and_then(Result::ok) })
 }
 
 #[cfg(test)]

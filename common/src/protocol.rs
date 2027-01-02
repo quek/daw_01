@@ -337,6 +337,8 @@ pub mod plugin_param_flags {
 pub struct SlotState {
     /// 安定 device id (`PluginInstance::id`)。
     pub device_id: u64,
+    /// どの音の設定か (`PluginInstance::sound_id`)。曲の番号と違えば、別の音の物。
+    pub sound: u64,
     pub data: Option<Vec<u8>>,
     /// VST3 の画面側だけの設定 (`PluginInstance::controller_state`)。空 = 無くなった。`None` = 取れなかった (理由は host の
     /// ログ) か、画面側が別になっていない plugin で、前に保存した物を残す。
@@ -1337,8 +1339,8 @@ pub enum PluginCommand {
         controller_state: Option<Vec<u8>>,
         /// `PluginInstance::param_keys`。
         param_keys: Vec<ParamKey>,
-        /// 設定の代わりに読み込む、プラグイン自身のプリセット。
-        preset: Option<crate::plugin_preset::PresetAddr>,
+        /// `PluginInstance::sound`。`initial_state` が無ければ読み込む。載っている物と番号が違えば、同じ plugin でも載せ直す。
+        sound: Option<Box<crate::plugin_preset::LoadedSound>>,
         /// `PluginInstance::wired_aux_inputs`。
         wired_inputs: u8,
         generation: u64,
@@ -1994,7 +1996,7 @@ mod tests {
             initial_state: Some(vec![1, 2, 3]),
             controller_state: Some(vec![4]),
             param_keys: vec![(3, "gain".into())],
-            preset: Some(crate::plugin_preset::PresetAddr::Clap { file: None, load_key: Some("1".into()) }),
+            sound: Some(Box::new(crate::plugin_preset::LoadedSound::new(crate::plugin_preset::PresetAddr::Clap { file: None, load_key: Some("1".into()) }))),
             wired_inputs: 2,
             generation: 9,
         };
@@ -2043,6 +2045,7 @@ mod tests {
             request: 7,
             entries: vec![
                 SlotState {
+                    sound: 0,
                     device_id: 1,
                     data: Some(vec![1, 2, 3, 4]),
                     controller_state: Some(vec![5]),
@@ -2054,6 +2057,7 @@ mod tests {
                     window_edits: WindowEdits::Taken,
                 },
                 SlotState {
+                    sound: 0,
                     device_id: 9,
                     data: None,
                     controller_state: None,

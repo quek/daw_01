@@ -128,6 +128,14 @@ pub struct LoadedDeviceInfo {
     pub sound: u64,
 }
 
+impl LoadedDeviceInfo {
+    /// host の中身が、曲の `inst` の物か。違えば (別の plugin か、別の音の続き) 載せ直す。
+    #[must_use]
+    pub fn holds(&self, inst: &common::model::PluginInstance) -> bool {
+        self.plugin_id_str == inst.plugin_id && self.sound == inst.sound_id()
+    }
+}
+
 /// `reconcile_plugins_with_song` の Phase B が計算する action。
 /// IPC dispatch から独立した純粋データ型にすることで unit test しやすく
 /// する (4dc982c で導入した device-level diff の regression 防止)。
@@ -139,16 +147,9 @@ pub enum SlotReconcileAction {
     /// host にあるが Song に無い device を host から消す
     /// (= `PluginCommand::RemoveSlotPlugin` 相当)。
     RemoveDevice { device_id: u64 },
-    /// Song にあるが host に無い、 もしくは plugin_id_str が違う device を
-    /// (再) load する (= `PluginCommand::SetSlotPlugin` 相当)。 caller が
-    /// `plugin_db` から format / path を解決して IPC を組み立てる。
-    LoadDevice {
-        device_id: u64,
-        plugin_id_str: String,
-        initial_state: Option<Vec<u8>>,
-        controller_state: Option<Vec<u8>>,
-        param_keys: Vec<common::model::ParamKey>,
-    },
+    /// Song にあるが host に無いか、中身が違う ([`LoadedDeviceInfo::holds`]) device を (再) load する
+    /// (= `PluginCommand::SetSlotPlugin` 相当)。違う物は host が差し替える (新しい方ができるまで、前の物が鳴る)。
+    LoadDevice { device_id: u64 },
 }
 
 impl SlotReconcileAction {
@@ -156,7 +157,7 @@ impl SlotReconcileAction {
     #[must_use]
     pub fn device_id(&self) -> u64 {
         match self {
-            Self::RemoveDevice { device_id } | Self::LoadDevice { device_id, .. } => *device_id,
+            Self::RemoveDevice { device_id } | Self::LoadDevice { device_id } => *device_id,
         }
     }
 }
@@ -187,42 +188,38 @@ pub fn compute_slot_reconcile_actions(
         .collect();
     for inst in host_plugins(song) {
         // 応答待ちの load がある device は送り直さない (編集の直後に実体化した device をここで二重に load しない)。
-        let need_load = match (pending_loads.get(&inst.id), loaded_devices.get(&inst.id)) {
-            (Some(load), _) => load.sound != inst.sound_id(),
-            (None, Some(info)) => info.plugin_id_str != inst.plugin_id || info.sound != inst.sound_id(),
-            (None, None) => true,
+        let need_load = match pending_loads.get(&inst.id) {
+            Some(load) => load.sound != inst.sound_id(),
+            None => loaded_devices.get(&inst.id).is_none_or(|info| !info.holds(inst)),
         };
         if need_load {
-            out.push(SlotReconcileAction::LoadDevice {
-                device_id: inst.id,
-                plugin_id_str: inst.plugin_id.clone(),
-                initial_state: inst.state.as_deref().map(<[u8]>::to_vec),
-                controller_state: inst.controller_state.as_deref().map(<[u8]>::to_vec),
-                param_keys: inst.param_keys.to_vec(),
-            });
+            out.push(SlotReconcileAction::LoadDevice { device_id: inst.id });
         }
     }
     out
 }
 
-/// host に載っている / 読み込み応答待ちの device のうち、`song` では host に居るべきでないもの (別のプリセットを読み込んだ
-/// 同じ device も。降ろして載せ直す。id 昇順 = host 側 map の
-/// iteration 順に依存しない)。[`compute_slot_reconcile_actions`] の `RemoveDevice` と同じ集合で、履歴ジャンプが
-/// **動かす前に**「このジャンプで host から降りる device があるか」(= 降ろす前に plugin state を取り寄せるか) を
-/// 行き先の Song から求めるのにも使う。
-#[must_use]
-pub fn compute_slot_removals(
+/// host に載っている / 読み込み応答待ちの device のうち、`song` では host に居るべきでないもの (id 昇順 = host 側 map の
+/// iteration 順に依存しない)。
+fn compute_slot_removals(
     song: &common::model::Song,
     loaded_devices: &HashMap<u64, LoadedDeviceInfo>,
     pending_loads: &HashMap<u64, crate::state::PendingLoad>,
 ) -> Vec<u64> {
-    let host: HashMap<u64, u64> = host_plugins(song).map(|p| (p.id, p.sound_id())).collect();
-    let on_host = loaded_devices.iter().filter(|(id, _)| !pending_loads.contains_key(id)).map(|(&id, info)| (id, info.sound));
-    let asked = pending_loads.iter().map(|(&id, load)| (id, load.sound));
-    let mut extra: Vec<u64> = on_host.chain(asked).filter(|(id, sound)| host.get(id) != Some(sound)).map(|(id, _)| id).collect();
+    let host: std::collections::HashSet<u64> = host_plugins(song).map(|p| p.id).collect();
+    let mut extra: Vec<u64> =
+        loaded_devices.keys().chain(pending_loads.keys()).copied().filter(|id| !host.contains(id)).collect();
     extra.sort_unstable();
     extra.dedup();
     extra
+}
+
+/// 曲を `song` に替えると、host に載っている物のどれかが降りるか差し替わるか。履歴ジャンプが **動かす前に**
+/// (= 失う前に plugin state を取り寄せるかを) 行き先の Song から求めるのに使う。
+#[must_use]
+pub fn drops_loaded(song: &common::model::Song, loaded_devices: &HashMap<u64, LoadedDeviceInfo>) -> bool {
+    let kept = host_plugins(song).filter(|p| loaded_devices.get(&p.id).is_some_and(|info| info.holds(p))).count();
+    kept < loaded_devices.len()
 }
 
 /// `song` で plugin host に居るべき plugin (`Song::live_plugins` のうち映像でないもの)。内蔵映像効果は plugin_host に

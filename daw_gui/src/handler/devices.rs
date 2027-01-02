@@ -179,7 +179,7 @@ impl AppData {
         // device 単位での load 状態 cache。 reconcile の device-level diff
         // (Undo で plugin 構成が変化した場合の同期) と、 track 削除前の
         // `ClosePluginShmem` の対象確認 (use-after-free deadlock 防止) に使う。
-        self.cur.pipc.loaded_devices.insert(
+        let before = self.cur.pipc.loaded_devices.insert(
             device_id,
             LoadedDeviceInfo {
                 plugin_id_str: id.clone(),
@@ -187,6 +187,10 @@ impl AppData {
                 sound,
             },
         );
+        // 前の音のつまみの値は、もう違う (今の値は host がこの後に言う)。
+        if before.is_some_and(|d| d.sound != sound) {
+            self.cur.pipc.plugin_param_values.retain(|k, _| k.device_id != device_id);
+        }
         // 注意: ここでトラックを足してはいけない。 子プロセスの
         // 応答が Song の構造 (トラック) を作ると、 track を 1 本も持たず master fx
         // だけを持つプロジェクトを開いたときに、 その load 応答が幽霊トラック
@@ -420,6 +424,11 @@ impl AppData {
     /// なく live `self.ipc.audio_tx` から送る (audio respawn 後に dangling
     /// shmem 参照が残るのを防ぐ)。
     pub(crate) fn on_plugin_shmem_released_from_child(&mut self, device_id: u64) {
+        // 差し替えで降りた: 新しい方が載るまで、FX を素通しにした音を鳴らさない。
+        if let Some(load) = self.cur.pipc.pending_plugin_loads.get_mut(&device_id) {
+            load.holds_track = Some(true);
+            self.sync_loading_devices(true);
+        }
         self.send_audio(AudioCommand::ClosePluginShmem { project: self.pk(), device_id });
     }
 
@@ -1197,7 +1206,7 @@ impl AppData {
     pub(crate) fn take_in_states(&mut self, states: &[SlotState], missed: &HashSet<u64>) -> PluginStateWriteBack {
         // r.md #160: どの種類の応答でも、エディタ窓へ入力が届いた device を控える (閉じるときに比べる対象)。
         self.cur.pipc.plugin_state_baseline.observe_touches(states);
-        let write_back = PluginStateWriteBack::new(states, self.cur.pipc.plugin_state_baseline.unrestored(), &self.cur.pipc.loaded_devices);
+        let write_back = PluginStateWriteBack::new(states, self.cur.pipc.plugin_state_baseline.unrestored());
         self.cur.song_doc.write_back_plugin_state(|song| write_back.apply(song));
         self.note_window_edits(states);
         // r.md #160: この応答が確実に含むのは、要求を送った時点までに報告された変更。

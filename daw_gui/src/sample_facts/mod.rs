@@ -136,7 +136,7 @@ pub struct Key {
 impl Key {
     #[must_use]
     pub fn label(self) -> String {
-        let tonic = TONICS[usize::from(self.tonic % 12)];
+        let tonic = common::scale::pitch_class_name(self.tonic);
         match self.minor {
             Some(true) => format!("{tonic}m"),
             Some(false) => format!("{tonic} maj"),
@@ -154,8 +154,6 @@ impl Key {
         }
     }
 }
-
-pub const TONICS: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 /// 1 つの素材の見立て。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use common::fm4_presets::Category;
+use common::model::beats_per_bar;
 use common::protocol::{AudioCommand, PluginCommand, PreviewNote, PreviewSync, ProjectKey};
 
 use crate::browser_index::FileKind;
@@ -30,7 +31,7 @@ impl AppData {
         let item = b.cursor_index().and_then(|i| b.rows[i].item());
         match item {
             Some(ItemId::File(path)) if let Some(kind) = FileKind::of(path).filter(|k| *k != FileKind::Project) => {
-                self.load_browser_preview(path.clone(), kind);
+                self.show_browser_preview(path.clone(), kind, None, false);
             }
             Some(&ItemId::Fm4(key)) => self.load_browser_sound(key),
             _ => self.clear_browser_preview(),
@@ -52,7 +53,7 @@ impl AppData {
         let Some(dir) = &b.sounds_dir else { return self.clear_browser_preview() };
         // 同じ音は、作ってあるものを使う。
         let path = dir.path().join(format!("{:016x}.wav", Order::shuffled(u64::from(note), &bits)));
-        let made = b.made_sounds.contains(&path);
+        let made = path.exists();
         self.show_browser_preview(path.clone(), FileKind::Audio, Some(name), !made);
         if let Some(request) = self.ui_ephemeral.browser.preview.as_ref().filter(|p| p.rendering).map(|p| p.request) {
             self.send_plugin(PluginCommand::RenderFm4 { request, values, key: note, path });
@@ -68,7 +69,6 @@ impl AppData {
             return;
         }
         p.rendering = false;
-        b.made_sounds.insert(p.path.clone());
         let from = if let PreviewState::Starting { from } = p.state { Some(from) } else { None };
         self.read_browser_preview();
         if let Some(from) = from {
@@ -80,10 +80,6 @@ impl AppData {
         self.stop_browser_preview();
         self.ui_ephemeral.browser.preview_wanted.store(0, Ordering::Relaxed);
         self.ui_ephemeral.browser.preview = None;
-    }
-
-    fn load_browser_preview(&mut self, path: PathBuf, kind: FileKind) {
-        self.show_browser_preview(path, kind, None, false);
     }
 
     /// `rendering` = `path` はこれから作られる (`on_browser_sound_rendered` で読む)。
@@ -133,8 +129,8 @@ impl AppData {
             Ok(content) => p.content = Some(content),
             Err(reason) => p.error = Some(reason),
         }
-        // MIDI は読めてから鳴らす。
-        if p.kind == FileKind::Midi
+        // 読めてから鳴らすもの (絵の読めない動画は、ここで止まる)。
+        if (p.kind == FileKind::Midi || p.kind == FileKind::Video && p.picture.is_none())
             && let PreviewState::Starting { from } = p.state
         {
             self.play_browser_preview(from);
@@ -179,18 +175,32 @@ impl AppData {
             self.browser_preview_plays(from, Playback::Silent);
         } else {
             let (path, kind) = (p.path.clone(), p.kind);
-            let sync = self.browser_loop_bpm(&path).filter(|_| kind == FileKind::Audio);
-            let sync = sync.map(|bpm| PreviewSync { bpm, song_bpm: self.browser_song_bpm() });
+            let bpm = self.synced_loop_bpm(&path).filter(|_| kind == FileKind::Audio);
+            let sync = bpm.map(|bpm| PreviewSync { bpm, song_bpm: self.browser_song_bpm() });
+            // 小節の頭から鳴り始めるので、途中からなら素材の中の小節の頭へ寄せる。
+            let bar = bpm.filter(|_| self.cur.transport.is_playing).map(|bpm| beats_per_bar(self.cur.song_doc.song().time_sig) * 60.0 / bpm);
+            let from = bar.map_or(from, |bar| (from / bar + 1e-6).floor() * bar);
+            if let Some(p) = &mut self.ui_ephemeral.browser.preview {
+                p.state = PreviewState::Starting { from };
+            }
             self.send_audio(AudioCommand::FilePreview { request: sound, path, start_secs: from, gain, sync });
         }
     }
 
     /// `path` が曲のテンポに合わせるループなら、そのテンポ。倍と半分は、曲にいちばん近いものを取る。
-    pub(crate) fn browser_loop_bpm(&self, path: &Path) -> Option<f64> {
-        if self.ui_prefs.browser.sync_preview { self.browser_loop_bpm_if_synced(path) } else { None }
+    pub(crate) fn synced_loop_bpm(&self, path: &Path) -> Option<f64> {
+        if self.ui_prefs.browser.sync_preview { self.loop_bpm_near_song(path) } else { None }
     }
 
-    pub(crate) fn browser_loop_bpm_if_synced(&self, path: &Path) -> Option<f64> {
+    /// 曲が回り始めた: 止まっている間に鳴らし始めたループを、小節の頭から鳴らし直す。
+    pub(crate) fn realign_browser_preview(&mut self) {
+        let state = self.ui_ephemeral.browser.preview.as_ref().map(|p| &p.state);
+        if matches!(state, Some(PreviewState::Playing { by: Playback::Audio { repeat: Some(_), .. }, .. })) {
+            self.play_browser_preview(0.0);
+        }
+    }
+
+    pub(crate) fn loop_bpm_near_song(&self, path: &Path) -> Option<f64> {
         let facts = crate::browser_rows::facts_of(&self.browser_places(), path);
         let bpm = f64::from(facts.bpm.filter(|_| facts.shape == Some(Shape::Loop))?);
         let octaves = (self.browser_song_bpm() / bpm).log2().round();
@@ -199,10 +209,8 @@ impl AppData {
 
     /// 再生位置の曲のテンポ。
     fn browser_song_bpm(&self) -> f64 {
-        const STEP: f64 = 0.01;
         let beat = self.cur.transport.playhead_beat.unwrap_or(0.0);
-        let curve = self.tempo_map_cached().as_ref().map(|map| 60.0 * STEP / map.seconds_between(beat, beat + STEP));
-        curve.unwrap_or_else(|| f64::from(self.cur.song_doc.song().bpm)).clamp(1.0, 1_000.0)
+        f64::from(common::automation::evaluate_song_tempo(self.cur.song_doc.song(), beat))
     }
 
     fn browser_preview_plays(&mut self, from: f64, by: Playback) {

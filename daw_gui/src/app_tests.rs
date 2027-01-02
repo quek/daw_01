@@ -533,8 +533,7 @@ mod master_fx_tests {
         assert!(
             actions.iter().any(|a| matches!(
                 a,
-                SlotReconcileAction::LoadDevice { device_id, plugin_id_str, .. }
-                    if *device_id == expected_id && plugin_id_str == "vendor.reverb"
+                SlotReconcileAction::LoadDevice { device_id } if *device_id == expected_id
             )),
             "master fx に対する LoadDevice が emit されること: {actions:?}"
         );

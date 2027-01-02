@@ -532,7 +532,7 @@ mod tests {
 
     /// 入力の印が `editor_touch` の state。
     fn touched(device_id: u64, data: &[u8], editor_touch: u64) -> SlotState {
-        SlotState { device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, unanswered: false, editor_touch, window_edits: Default::default() }
+        SlotState { sound: 0, device_id, data: Some(data.to_vec()), controller_state: None, param_keys: vec![], ara_archive: None, error: None, unanswered: false, editor_touch, window_edits: Default::default() }
     }
 
     /// `states` を保存した直後 (それが基準で、手が届いた device は無い)。

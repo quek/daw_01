@@ -3,7 +3,6 @@
 //! LV2 はポート構成も UI も TTL に書いてあるので、DSO を読まずに (instantiate せずに) DB の行が全部埋まる。
 //! CLAP / VST3 のような port probe は要らない (daw_gui の rescan も LV2 には probe を出さない)。
 
-use std::ffi::CString;
 
 use common::plugin_db::PluginEntry;
 use common::plugin_format::PluginFormat;
@@ -100,8 +99,7 @@ pub(super) fn presets_in(world: &Lv2World) -> Vec<PluginPreset> {
     for plugin in world.all_plugins() {
         let plugin_id = node_string(unsafe { ffi::lilv_plugin_get_uri(plugin) });
         for uri in take_node_strings(unsafe { ffi::lilv_plugin_get_related(plugin, world.nodes.preset) }) {
-            let node = CString::new(uri.as_str()).ok().and_then(|c| OwnedNode::from_raw(unsafe { ffi::lilv_new_uri(world.raw(), c.as_ptr()) }));
-            let Some(node) = node else { continue };
+            let Ok(node) = world.new_uri(&uri) else { continue };
             // 名前は、ふつう `rdfs:seeAlso` の先に書いてある。
             unsafe { ffi::lilv_world_load_resource(world.raw(), node.as_ptr()) };
             let Some(name) = label(node.as_ptr()) else { continue };

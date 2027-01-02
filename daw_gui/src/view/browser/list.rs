@@ -109,7 +109,7 @@ fn draw_status(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     let (b, p) = (&app.ui_ephemeral.browser, &app.theme.core);
     let cut = b.places.values().any(|place| place.index.as_ref().is_some_and(|i| i.truncated));
     let unheard: usize = b.places.values().map(|place| place.unheard).sum();
-    let flat = !b.query.trim().is_empty() || b.filter != Filter::default() || b.order != Order::Best;
+    let flat = b.rows_key.as_ref().is_some_and(|k| !k.is_tree());
     let text = if b.is_scanning() {
         "フォルダを読んでいます…".to_string()
     } else if b.collecting_presets && b.plugin_presets.is_empty() && matches!(b.label, Label::All | Label::Presets) {

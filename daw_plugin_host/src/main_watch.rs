@@ -250,6 +250,7 @@ mod tests {
     #[test]
     fn states_collected_so_far_are_sent_while_the_rest_is_slow() {
         let state = |device_id| SlotState {
+            sound: 0,
             device_id,
             data: Some(vec![1]),
             controller_state: None,

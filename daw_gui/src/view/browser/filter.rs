@@ -6,7 +6,7 @@ use daw_ui_renderer::Rect;
 use super::{PAD, send};
 use crate::app::AppData;
 use crate::event_browser::BrowserEvent as Ev;
-use crate::sample_facts::{Order, Shape, TONICS, Tag};
+use crate::sample_facts::{Order, Shape, Tag};
 use crate::state::browser::{Filter, KeyChoice, TempoChoice};
 
 pub(super) const H: f32 = 26.0;
@@ -78,7 +78,7 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     if let Some(i) = pick(ui, 2, &tempos, now, "テンポで絞る。「曲に近い」は倍と半分も含む (いちばん上で解除)") {
         send(ui, Ev::SetFilter(Filter { tempo: i.checked_sub(1).map(|i| TEMPOS[i].1), ..f }));
     }
-    let keys: Vec<&str> = ["キー", "曲に合う"].into_iter().chain(TONICS).collect();
+    let keys: Vec<&str> = ["キー", "曲に合う"].into_iter().chain((0..12).map(common::scale::pitch_class_name)).collect();
     let now = match f.key {
         None => 0,
         Some(KeyChoice::Song) => 1,

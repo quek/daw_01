@@ -423,7 +423,7 @@ fn values_changed_by_the_plugin_reach_the_daw_and_the_modulation() {
         initial_state: Some(0.5f64.to_le_bytes().to_vec()),
         controller_state: None,
         param_keys: vec![],
-        preset: None,
+        sound: None,
         wired_inputs: 0,
         generation: 1,
     });
@@ -472,7 +472,7 @@ fn the_controllers_own_state_is_saved_and_restored() {
             initial_state,
             controller_state,
             param_keys: vec![],
-            preset: None,
+            sound: None,
             wired_inputs: 0,
             generation: 1,
         });
@@ -519,7 +519,7 @@ fn a_render_is_announced_through_setup_processing() {
         initial_state: None,
         controller_state: None,
         param_keys: vec![],
-        preset: None,
+        sound: None,
         wired_inputs: 0,
         generation: 1,
     });
@@ -602,7 +602,7 @@ fn the_tail_length_is_asked_again_before_a_render() {
         initial_state: None,
         controller_state: None,
         param_keys: vec![],
-        preset: None,
+        sound: None,
         wired_inputs: 0,
         generation: 1,
     };
@@ -655,7 +655,7 @@ fn host_of_a_latent_plugin(model: &Rc<Model>, device_id: u64) -> (crate::PluginH
         initial_state: None,
         controller_state: None,
         param_keys: vec![],
-        preset: None,
+        sound: None,
         wired_inputs: 0,
         generation: 1,
     });

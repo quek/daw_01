@@ -11,7 +11,7 @@ use common::plugin_db::PluginDatabase;
 /// 名前を引けるよう、ここで再輸出する。
 pub use crate::device_addr::{
     DEVICE_DRAG_KIND, DeviceDragPayload, InsertAt, LoadedDeviceInfo, RelocateDevices,
-    SlotReconcileAction, compute_slot_reconcile_actions, compute_slot_removals, device_id_at, device_owner_track,
+    SlotReconcileAction, compute_slot_reconcile_actions, device_id_at, drops_loaded, device_owner_track,
     find_device_by_id,
 };
 /// インスペクタの chain list の行モデルは [`crate::chain_rows`] が持つ (同じく不変条件 9 で

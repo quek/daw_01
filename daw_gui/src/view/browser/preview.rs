@@ -13,7 +13,7 @@ use super::{FONT, PAD, edit, send};
 use crate::app::AppData;
 use crate::browser_index::FileKind;
 use crate::event_browser::BrowserEvent as Ev;
-use crate::state::browser::{BrowserPrefs, Preview, PreviewContent, PreviewNotes};
+use crate::state::browser::{BrowserPrefs, ItemId, Preview, PreviewContent, PreviewNotes};
 use crate::view::icons::{play_triangle, stop_square};
 
 const TOP_H: f32 = 22.0;
@@ -110,7 +110,9 @@ fn facts_text(app: &AppData, v: &Preview) -> Option<String> {
     if !matches!(v.kind, FileKind::Audio | FileKind::Midi) {
         return None;
     }
-    let f = crate::browser_rows::facts_of(&app.browser_places(), &v.path);
+    let b = &app.ui_ephemeral.browser;
+    let row = b.cursor_index().map(|i| &b.rows[i]).filter(|r| matches!(r.item(), Some(ItemId::File(path)) if *path == v.path));
+    let f = row.and_then(|r| r.facts).unwrap_or_else(|| crate::browser_rows::facts_of(&app.browser_places(), &v.path));
     let mut parts: Vec<String> = f.shape.iter().map(|s| s.label().to_string()).collect();
     parts.extend(f.tags.iter().map(|t| t.label().to_string()));
     parts.extend(f.bpm.map(|b| {

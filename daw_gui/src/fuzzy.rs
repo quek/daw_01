@@ -54,6 +54,11 @@ pub fn search<'a, T, const N: usize>(items: impl IntoIterator<Item = &'a T>, que
 
 /// `word` (小文字) の文字を順序どおりに `text` から拾う拾い方のうち、一番良いものの悪さ。拾えなければ `None`。
 fn match_cost(text: &str, word: &[char]) -> Option<Cost> {
+    // ほとんどの候補は、文字が順に出そろわない。
+    let mut rest = text.chars().map(lower);
+    if !word.iter().all(|want| rest.any(|c| c == *want)) {
+        return None;
+    }
     let text: Vec<char> = text.chars().collect();
     // ends[i] = いま見ている文字までの `word` を、最後の文字を text[i] に当てて拾ったときの一番良い悪さ。
     let mut ends: Vec<Option<Cost>> = Vec::new();

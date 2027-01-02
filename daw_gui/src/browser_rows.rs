@@ -9,8 +9,8 @@ use common::plugin_preset::PluginPreset;
 use crate::app_types::{PluginCategory, PluginPickEntry};
 use crate::browser_index::{FileKind, Find, KindSet, NodeId, Placed, natural_cmp, place_name, search};
 use crate::plugin_presets::Listed;
-use crate::sample_facts::{Facts, Order, Wants};
-use crate::state::browser::{BrowserPrefs, COLLECTIONS, Group, ItemId, Label, Row, RowId};
+use crate::sample_facts::{Facts, Order};
+use crate::state::browser::{BrowserPrefs, COLLECTIONS, Group, ItemId, Label, Row, RowId, RowsKey};
 use crate::state::fm4_preset::Entry as Fm4Entry;
 use crate::track_preset_store::PresetEntry;
 
@@ -84,37 +84,21 @@ fn files_of(label: &Label) -> Option<KindSet> {
 }
 
 #[must_use]
-pub fn build(src: &Sources<'_>, view: &View<'_>) -> Built {
-    let mut out = Out { src, view, built: Built::default() };
+pub fn build(src: &Sources<'_>, view: &RowsKey, expanded: &HashSet<RowId>) -> Built {
+    let mut out = Out { src, view, expanded, built: Built::default() };
     if view.is_tree() {
-        out.browse(view.label);
+        out.browse(&view.label);
     } else {
-        out.find(view.label, view.query);
+        out.find(&view.label, &view.query);
         out.arrange();
     }
     out.built
 }
 
-/// 何をどう見るか。
-#[derive(Debug, Clone, Copy)]
-pub struct View<'a> {
-    pub label: &'a Label,
-    pub query: &'a str,
-    pub wants: Wants,
-    pub order: Order,
-    pub expanded: &'a HashSet<RowId>,
-}
-
-impl View<'_> {
-    /// 探していない間は木、探すか並べ替えるときは平らな一覧。
-    fn is_tree(&self) -> bool {
-        self.query.trim().is_empty() && !self.wants.any() && self.order == Order::Best
-    }
-}
-
 struct Out<'a> {
     src: &'a Sources<'a>,
-    view: &'a View<'a>,
+    view: &'a RowsKey,
+    expanded: &'a HashSet<RowId>,
     built: Built,
 }
 
@@ -126,7 +110,7 @@ impl Out<'_> {
 
     /// 開閉する行を足す。戻り値 = 中身も出すか。
     fn parent(&mut self, depth: u8, id: RowId, name: &str) -> bool {
-        let open = self.view.expanded.contains(&id);
+        let open = self.expanded.contains(&id);
         let row = Row { id, depth, name: name.to_string(), detail: String::new(), expanded: Some(open), missing: None, facts: None };
         self.built.rows.push(row);
         open
@@ -227,7 +211,8 @@ impl Out<'_> {
                 self.track_preset(depth + 1, p);
             }
         }
-        for OfPlugin { plugin, presets } in self.src.plugin_presets.clone() {
+        let src = self.src;
+        for OfPlugin { plugin, presets } in &src.plugin_presets {
             let open = self.parent(depth, RowId::Group(Group::PluginPresets { plugin_id: plugin.id.clone(), folder: Vec::new() }), &plugin.name);
             if let Some(row) = self.built.rows.last_mut() {
                 row.detail.clone_from(&plugin.format_label);
@@ -429,6 +414,10 @@ mod tests {
         }
     }
 
+    fn key(label: &Label, query: &str) -> RowsKey {
+        RowsKey { label: label.clone(), query: query.into(), generation: 0, heard: 0, project: None, wants: Default::default(), order: Order::Best }
+    }
+
     fn names(built: &Built) -> Vec<&str> {
         built.rows.iter().map(|r| r.name.as_str()).collect()
     }
@@ -463,7 +452,7 @@ mod tests {
         check(dir.path(), &mut BrowserPrefs::default(), &|prefs, label, query, expanded| {
             let places = places.iter().map(|index| Placed { index, facts: &[] }).collect();
             let (fm4, project, plugin_presets) = (vec![fm4], Vec::new(), OfPlugin::split(&listed, &devices));
-            build(&Sources { prefs, devices: &devices, fm4, track_presets: &preset, plugin_presets, places, project }, &View { label, query, wants: Wants::default(), order: Order::Best, expanded })
+            build(&Sources { prefs, devices: &devices, fm4, track_presets: &preset, plugin_presets, places, project }, &key(label, query), expanded)
         });
     }
 

@@ -15,7 +15,7 @@ fn next_bar(s: &BlockSlot, tempo: &common::tempo_map::TempoMap, sample_rate: u32
 impl ProjectRt {
     /// 聞こえている曲の進み方。
     pub(in crate::engine) fn heard(&self) -> crate::file_preview::SongHeard {
-        crate::file_preview::SongHeard { rolling: self.playing && self.heard.rolling, ..self.heard }
+        crate::file_preview::SongHeard { rolling: self.playing, bar: self.next_bar }
     }
 
     /// この回のデバイス入力の `at` フレーム目からを、slot `i` のブロックのために受け皿へ写す (まだ届いていない分は無音)。
@@ -84,9 +84,10 @@ impl ProjectRt {
                 ctx.sampler_rt.mix_preview(rig, &mut s.l[..n], &mut s.r[..n], n);
             }
         }
-        self.heard.rolling = s.playing && s.preroll == 0;
-        if self.heard.rolling && self.heard.bar.is_none() {
-            self.heard.bar = next_bar(s, &self.tempo_map, sample_rate).map(|b| at + b);
+        if !s.playing || s.preroll > 0 {
+            self.next_bar = None;
+        } else if self.next_bar.is_none() {
+            self.next_bar = next_bar(s, &self.tempo_map, sample_rate).map(|b| at + b);
         }
         let click = metronome && s.click;
         if !click || s.drop_click {

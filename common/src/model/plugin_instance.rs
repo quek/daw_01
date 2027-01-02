@@ -134,9 +134,9 @@ pub struct PluginInstance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<Box<LoadedPreset>>,
     /// 最後に読み込んだ、プラグイン自身のプリセット。`state` が無いうちは、載せるときにこれを読み込ませる。履歴の曲どうしで
-    /// 違えば `state` も別の音の物なので、host から取った設定は同じ番号の曲にだけ書く。ファイルにも wire にも載せない。
-    #[serde(skip)]
-    pub sound: Option<std::sync::Arc<crate::plugin_preset::LoadedSound>>,
+    /// 違えば `state` も別の音の物なので、host から取った設定は同じ番号の曲にだけ書く。wire (LoadSong) には載せない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<Box<crate::plugin_preset::LoadedSound>>,
     /// 内蔵シンセと内蔵映像効果の全 param の値 (param id → 値。単位は `PluginParam` レーンと同じで、シンセは実値、
     /// 映像効果は 0..=1)。他の plugin では空 (値は plugin 自身の `state`)。挿したとき ([`Self::with_ports`]) と読み込み時に
     /// 全部埋めるので、既定値のままの param も保存される。オートメーションのレーンがあればレーンの値が優先。書くのは
@@ -217,7 +217,7 @@ impl PluginInstance {
 
     /// プリセット `addr` を読み込んだことにする。前の音の設定は捨てる。
     pub fn take_sound(&mut self, addr: crate::plugin_preset::PresetAddr) {
-        self.sound = Some(std::sync::Arc::new(crate::plugin_preset::LoadedSound::new(addr)));
+        self.sound = Some(Box::new(crate::plugin_preset::LoadedSound::new(addr)));
         (self.state, self.controller_state) = (None, None);
     }
 

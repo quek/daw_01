@@ -44,7 +44,7 @@ use super::state::ValueNote;
 use super::time::TimeUrids;
 use super::ui::{InstantiateArgs, UiInfo, UiInstance, UiLibrary, UiLink};
 use super::worker::{Worker, WorkerRt};
-use super::world::{Lv2World, OwnedNode, Urids, take_node_strings};
+use super::world::{Lv2World, Urids, take_node_strings};
 
 /// lilv の state を Turtle にするときの state の URI (lilv.h `lilv_state_to_string` の `uri`。中身の識別には使わない)。
 const STATE_URI: &CStr = c"urn:daw01:lv2-state";
@@ -722,9 +722,7 @@ impl LoadedPlugin for Lv2Plugin {
 
     fn load_preset(&mut self, preset: &PresetAddr) -> Result<()> {
         let PresetAddr::Lv2 { uri } = preset else { anyhow::bail!("not an LV2 preset") };
-        let uri = CString::new(uri.as_str()).context("preset URI contains NUL")?;
-        let world = self.world.raw();
-        let node = OwnedNode::from_raw(unsafe { ffi::lilv_new_uri(world, uri.as_ptr()) }).context("not a URI")?;
+        let (world, node) = (self.world.raw(), self.world.new_uri(uri)?);
         // プリセットの中身は `rdfs:seeAlso` の先にある。
         anyhow::ensure!(unsafe { ffi::lilv_world_load_resource(world, node.as_ptr()) } >= 0, "the preset file cannot be read");
         let state = unsafe { ffi::lilv_state_new_from_world(world, self.world.urid().map_ptr(), node.as_ptr()) };

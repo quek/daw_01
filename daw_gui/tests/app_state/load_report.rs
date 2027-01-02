@@ -223,7 +223,7 @@ fn saving_writes_plugin_names_into_the_file() {
 
     app.handle_event(AppEvent::Save);
     let request = app.awaited_state_request();
-    let entries = vec![SlotState { device_id: synth, data: Some(vec![1]), controller_state: None, param_keys: vec![], ara_archive: None, error: None, unanswered: false, editor_touch: 0, window_edits: Default::default() }];
+    let entries = vec![SlotState { sound: 0, device_id: synth, data: Some(vec![1]), controller_state: None, param_keys: vec![], ara_archive: None, error: None, unanswered: false, editor_touch: 0, window_edits: Default::default() }];
     app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project: app.pk(), request, entries }));
     assert!(!app.cur.song_doc.is_dirty(), "saved: {}", app.ui_ephemeral.status_message);
 

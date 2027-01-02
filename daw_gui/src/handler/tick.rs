@@ -25,6 +25,7 @@ impl AppData {
         playing: bool,
         recording_live: bool,
     ) {
+        let front = self.cur.key;
         self.with_project(project, |app| {
             app.cur.transport.preroll_remaining = preroll;
             app.cur.recording.live = recording_live;
@@ -32,7 +33,11 @@ impl AppData {
                 app.sync_recorded_rows();
             }
             let stopped = app.cur.transport.is_playing && !playing;
+            let started = playing && !app.cur.transport.is_playing;
             app.cur.transport.is_playing = playing;
+            if started && app.cur.key == front {
+                app.realign_browser_preview();
+            }
             app.on_tick(samples, beat, stopped);
             if stopped {
                 // 手動停止・曲末 auto-stop・書き出し・パニックのどれで止まっても

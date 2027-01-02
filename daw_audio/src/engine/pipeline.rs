@@ -1115,7 +1115,8 @@ impl ProjectRt {
     ) -> Played {
         let (lane, n) = (self.lane(), out_l.len());
         self.last_sample_rate = sample_rate;
-        self.heard.bar = self.heard.bar.and_then(|b| b.checked_sub(n));
+        // 前の回の頭から数えてあるので、前の回の長さだけ近づく。
+        self.next_bar = self.next_bar.and_then(|b| b.checked_sub(self.pipe.period.0));
         self.follow_period(n);
         let ahead = self.ahead(ctx.render_ahead, n);
         let mut result = Played::Ok;
