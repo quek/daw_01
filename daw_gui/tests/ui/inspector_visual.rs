@@ -681,7 +681,10 @@ fn capture_track_inspector_states() {
         }
         let ids: Vec<u32> = h.app.mod_source_display().iter().map(|s| s.id).collect();
         h.app.handle_event(AppEvent::SetModSourceEnabled { id: ids[1], enabled: false });
-        h.app.cur.peph.expanded_mod_sources.insert(ids[0]);
+        h.app.cur.peph.expanded_mod_sources.remove(&ids[1]);
+        for target in [common::model::TrackBuiltinParam::Pan, common::model::TrackBuiltinParam::Volume].map(common::model::AutomationTarget::TrackBuiltin) {
+            h.app.handle_event(AppEvent::AddModRouting { track_id: h.project.synth, target, source_id: ids[0] });
+        }
         h.inspector(InspectorEvent::ToggleBand(InspectorBand::Rack));
     });
     // 7. ライトテーマ: Par の面 / 行の見出し / 札のコントラスト。

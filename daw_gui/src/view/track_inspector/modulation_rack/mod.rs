@@ -1,7 +1,7 @@
 //! トラック inspector のモジュレーションラックの **枠**。
 //!
 //! LFO / Random / MSEG / Steps / EnvelopeFollower の各ソースを折りたたみ行で並べ、
-//! ソース直下に routing (depth / polarity / remove) を出す。 親モジュール
+//! 名前の行のすぐ下に割り当て先 (depth / polarity / remove)、その下に展開した中身を出す。 親モジュール
 //! `track_inspector` の `draw()` から scroll viewport 末尾に 1 回だけ呼ばれる
 //! (`draw_modulation_rack`)。
 //!
@@ -134,9 +134,9 @@ fn song_secs_at_beat(app: &AppData, beat: f64) -> f64 {
 }
 
 /// モジュレーションラックを **スクロール viewport の top-down
-/// フロー** で描く (旧: 下端 pinned・2 個 cap)。各ソースは折りたたみ行で、クリックで
+/// フロー** で描く (旧: 下端 pinned・2 個 cap)。各ソースは折りたたみ行で、
 /// クリックで大きなグラフィカルエディタに展開する (`app.cur.peph.expanded_mod_sources`、 複数同時可)。
-/// 戻り値は `(描画後の y, Q の宛先 = ポインタ下のモジュレーター / routing 行)`。 見出しと追加メニューは
+/// 戻り値は `(描画後の y, Q の宛先 = ポインタ下のモジュレーター / routing 行, 足したばかりのモジュレーターの上下の y)`。 見出しと追加メニューは
 /// モジュレーションの帯 (r.md #158、 [`draw_add_source_menu`])、 hover の公開は `track_inspector::draw` の末尾。
 #[allow(clippy::too_many_lines)]
 pub(super) fn draw_modulation_rack(
@@ -145,7 +145,7 @@ pub(super) fn draw_modulation_rack(
     area: Rect,
     pad: f32,
     mut y: f32,
-) -> (f32, Option<ModRackHover>) {
+) -> (f32, Option<ModRackHover>, Option<(f32, f32)>) {
     use common::model::ModSourceKind as K;
 
     let p = &app.theme.core;
@@ -187,6 +187,7 @@ pub(super) fn draw_modulation_rack(
     // 描いた順に確定するので、 ここで一緒に判定して最後に 1 回 mirror する。
     let pointer_pos = ui.pointer().pos;
     let mut hover: Option<ModRackHover> = None;
+    let mut reveal = None;
     let hit = |r: Rect| pointer_pos.is_some_and(|(px, py)| r.contains(px, py));
 
     for src in &mod_sources {
@@ -289,6 +290,22 @@ pub(super) fn draw_modulation_rack(
         });
         y += 22.0;
 
+        // --- このソースの割り当て先を、◉ のある header 行のすぐ下に並べる (畳んでも見える) ---
+        //
+        // 押した ◉ と、つまみを動かして増えた行が隣り合う。本体の下に置くと、開いている間は離れる。
+        // r.md #78: 対象が**どのトラックにあっても**ここに並ぶ (`mod_source_routings`)。
+        // ◉ は他トラックのツマミにも効くので、 ソース所有トラック以外の routing が
+        // 実際に作れる。 旧実装はカーソルトラックの routing しか描かなかったため、
+        // それらはどこにも出ず削除できない孤児になっていた。
+        let mut over_route = None;
+        for row in app.mod_source_routings(sid) {
+            if hit(Rect { x: lx, y, w: row_w, h: ROW_PITCH }) {
+                over_route = Some(ModRackHover::Routing(row.id));
+            }
+            let g = RoutingRowGeom { area, pad, lx, y };
+            any_mod_drag |= draw_routing_row(ui, app, g, &row, sid);
+            y += ROW_PITCH;
+        }
         if expanded {
             // --- 展開: グラフィカルエディタ + 種別別コントロール ---
             //
@@ -308,24 +325,12 @@ pub(super) fn draw_modulation_rack(
             y = next_y;
             any_mod_drag |= drag;
         }
-        // ヘッダ行 + 展開した本体 = このモジュレーターの矩形。
+        // 割り当て先の行の外 (ヘッダ行 / 展開した本体) は、このモジュレーター。
         if hit(Rect { x: lx, y: block_top, w: row_w, h: y - block_top }) {
-            hover = Some(ModRackHover::Source(sid));
+            hover = over_route.or(Some(ModRackHover::Source(sid)));
         }
-
-        // --- このソースが駆動している routing をソース直下に表示 (畳んでも見える) ---
-        //
-        // r.md #78: 対象が**どのトラックにあっても**ここに並ぶ (`mod_source_routings`)。
-        // ◉ は他トラックのツマミにも効くので、 ソース所有トラック以外の routing が
-        // 実際に作れる。 旧実装はカーソルトラックの routing しか描かなかったため、
-        // それらはどこにも出ず削除できない孤児になっていた。
-        for row in app.mod_source_routings(sid) {
-            if hit(Rect { x: lx, y, w: row_w, h: ROW_PITCH }) {
-                hover = Some(ModRackHover::Routing(row.id));
-            }
-            let g = RoutingRowGeom { area, pad, lx, y };
-            any_mod_drag |= draw_routing_row(ui, app, g, &row, sid);
-            y += ROW_PITCH;
+        if app.cur.peph.reveal_mod_source == Some(sid) {
+            reveal = Some((block_top, y));
         }
         y += 4.0;
     }
@@ -343,11 +348,11 @@ pub(super) fn draw_modulation_rack(
         any_mod_drag,
     );
 
-    (y, hover)
+    (y, hover, reveal)
 }
 
 /// 見出しの右端の追加メニュー `[+ ▾]` (モジュレーションの帯の見出しに置く、r.md #158)。種別を選ぶと
-/// カーソルのトラックにソースを足し、帯を畳んでいれば同じ Edit の中で開く (足したソースが見出しの直下に出る)。
+/// カーソルのトラックにソースを足し、帯を畳んでいれば同じ Edit の中で開く。
 pub(super) fn draw_add_source_menu(ui: &mut Ui<'_, AppData>, rect: Rect) {
     // 先頭は現在の選択として表示されるラベル。 dropdown widget が右端に
     // シェブロンを描くので、 ここに `\u{25be}` を入れると下矢印が二重になる → "+" のみ。
@@ -432,7 +437,7 @@ struct RoutingRowGeom {
     y: f32,
 }
 
-/// ソース直下の routing 1 行 (対象名 / depth / 極性 / 削除) を描く。
+/// 割り当て先 1 行 (対象名 / depth / 極性 / 削除) を描く。
 ///
 /// 戻り値 = depth 欄をドラッグ / 数値入力中か。呼び側が集約して
 /// **1 ドラッグ = 1 undo step** の bracket を張る (束ねないと

@@ -763,6 +763,8 @@ pub struct ProjectEphemeral {
     /// 中身が下に開くので開示軸 Block = 折り畳み中 ▶ / 展開中 ▼) クリックで toggle。
     /// session-only (not persisted)。
     pub expanded_mod_sources: std::collections::HashSet<u32>,
+    /// 足したばかりのモジュレーター。インスペクタが見える所まで送ったら `None` に戻す。
+    pub reveal_mod_source: Option<u32>,
     /// 「＋ Send」 ボタンで開く宛先トラックピッカーの状態。 `Some` の間
     /// modal が開いており、 宛先選択 or 閉じる操作で `None` に戻る。
     /// plugin picker の `is_plugin_picker_open` と同 idiom。
@@ -1160,6 +1162,7 @@ impl ProjectState {
                 mod_follower_scrub_active: false,
                 armed_mod_source: None,
                 expanded_mod_sources: std::collections::HashSet::new(),
+                reveal_mod_source: None,
                 send_picker: None,
                 font_picker: None,
                 chord_band: crate::state::chord_band::ChordBandEphemeral::default(),

@@ -211,7 +211,7 @@ fn center(g: &Glyph) -> (f32, f32) {
 }
 
 /// Synth (トラック 0) の本文を縦に長くする: Reverb / Delay を足して組み込み EQ と一緒に Par を開き、
-/// LFO を 1 つ足して本体を開く (末尾のモジュレーションの帯に中身がある)。
+/// LFO を 1 つ足す (本体は開いている。末尾のモジュレーションの帯に中身がある)。
 fn tall_synth(h: &mut Harness) -> u32 {
     let synth = h.track(0);
     for kind in [NativeKind::Reverb, NativeKind::Delay] {
@@ -224,9 +224,32 @@ fn tall_synth(h: &mut Harness) -> u32 {
     let eq = h.app.cur.song_doc.song().builtin_native(synth, NativeKind::Eq).expect("組み込み EQ").id;
     h.app.handle_event(AppEvent::Device(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(eq))));
     h.app.handle_event(AppEvent::AddModSource { kind: ModSourceKindTag::Lfo });
-    let sid = h.app.mod_source_display().last().expect("足した LFO").id;
-    h.app.cur.peph.expanded_mod_sources.insert(sid);
+    h.app.cur.peph.reveal_mod_source = None; // 先頭から始める。
     synth
+}
+
+/// 足したモジュレーターは開いていて、見える所まで送られる。割り当て先は、◉ のある行のすぐ下に出る (開いていても)。
+#[test]
+fn an_added_modulator_is_open_in_view_with_its_targets_under_the_header() {
+    let mut h = Harness::new(None);
+    let synth = tall_synth(&mut h);
+    h.settle();
+    let before = h.app.cur.peph.inspector_body_h;
+    h.app.cur.view.look.inspector_scroll = 0.0;
+    h.app.handle_event(AppEvent::AddModSource { kind: ModSourceKindTag::Steps });
+    let source_id = h.app.mod_source_display().last().expect("足した Steps").id;
+    let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Pan);
+    h.app.handle_event(AppEvent::AddModRouting { track_id: synth, target, source_id });
+    let scene = h.settle();
+    // 最後の「Steps」が足した行 (LFO の中にも同じ名前の欄がある)。
+    let name = glyphs_left_of(&scene, panel_width(&h.app)).into_iter().rfind(|g| g.text == "Steps").expect("足した行");
+    assert!((0.0..H as f32 - 100.0).contains(&name.top), "見える所: {name:?}");
+    assert!(h.app.cur.peph.inspector_body_h > before + 100.0, "中身が開いている");
+    let row = glyphs_left_of(&scene, panel_width(&h.app)).into_iter().find(|g| g.text.starts_with('→') && g.top > name.top);
+    assert!((row.expect("割り当て先の行").top - name.top - 22.0).abs() < 2.0, "名前の行のすぐ下");
+    h.app.cur.view.look.inspector_scroll = 0.0;
+    h.settle();
+    assert_eq!(h.app.cur.view.look.inspector_scroll, 0.0, "送るのは足したときだけ");
 }
 
 /// 選択の帯の種類 (帯が無ければ `None`)。
@@ -1201,6 +1224,7 @@ fn clip_field_modulation_belongs_to_the_clip_track_not_the_cursor() {
     h.app.handle_event(AppEvent::AddModSource { kind: ModSourceKindTag::Lfo });
     let sid = h.app.mod_source_display().last().expect("足した LFO").id;
     h.app.handle_event(AppEvent::SetArmedModSource(Some(sid)));
+    h.app.cur.peph.reveal_mod_source = None; // クリップの欄を画面に残す。
     let scene = h.settle();
     let at = center(&field_value(&h, &scene, vocab::FIELD_X, "0.250"));
     let frame = |h: &mut Harness, pos: (f32, f32), jp: bool, pressed: bool, jr: bool| {

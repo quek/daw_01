@@ -252,12 +252,14 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
 }
 
-/// 帯の中身が返す Q の宛先と、見える所に描いた EQ。描かれなかった帯は空のまま。
+/// 帯の中身が返す Q の宛先と、見える所に描いた EQ と、見える所まで送る範囲。描かれなかった帯は空のまま。
 #[derive(Default)]
 struct InspectorHover {
     row: Option<BypassTarget>,
     module: Option<ModRackHover>,
     eq_scopes: Vec<u64>,
+    /// 見える所まで送る範囲 (画面の上下の y)。
+    reveal: Option<(f32, f32)>,
 }
 
 fn draw_panel(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> InspectorHover {
@@ -311,6 +313,14 @@ fn draw_panel(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> InspectorH
     if (offset.1 - stored).abs() > f32::EPSILON {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.look.inspector_scroll = offset.1));
     }
+    if let Some((top, bottom)) = hover.reveal {
+        let to_content = offset.1 - body_top;
+        let next = daw_ui_core::reveal_offset(offset.1, vp.h, top + to_content, bottom + to_content);
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            app.cur.view.look.inspector_scroll = next;
+            app.cur.peph.reveal_mod_source = None;
+        }));
+    }
     // 測定した本文の実高さと床を次フレーム用に保存 (変化時のみ edit を積む)。
     let measured = measured_body_h.get();
     if (app.cur.peph.inspector_body_h - measured).abs() > 0.5 {
@@ -328,7 +338,7 @@ fn draw_panel(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> InspectorH
 
 /// 帯を上から積む (r.md #158 仕様 2): 選択 (クリップ / セル) → 列 → 入力 → ミキサー → Rack → 口パク →
 /// モジュレーション。中身は各セクションの `(app, ui, area, pad, y) -> y` 契約の関数 (Rack とモジュレーションは
-/// Q の宛先も返す)。帯の対象がタイトルの 1 行目 (`title_main`) と同じ語なら省く — 1 本のトラックを選んだだけで
+/// Q の宛先も、モジュレーションは見える所まで送る範囲も返す)。帯の対象がタイトルの 1 行目 (`title_main`) と同じ語なら省く — 1 本のトラックを選んだだけで
 /// トラック名が 4 回並ばない (複数選択の「選択中の N トラック」/「… のみ」は 1 行目と違うので残る)。
 #[allow(clippy::too_many_arguments)]
 fn draw_bands(
@@ -410,8 +420,9 @@ fn draw_bands(
     let out = band::head(app, ui, area, y, &head);
     modulation_rack::draw_add_source_menu(ui, out.actions);
     let body_end = if out.open {
-        let (y, module) = modulation_rack::draw_modulation_rack(app, ui, area, PAD, out.body_y);
+        let (y, module, reveal) = modulation_rack::draw_modulation_rack(app, ui, area, PAD, out.body_y);
         hover.module = module;
+        hover.reveal = reveal;
         y
     } else {
         out.body_y

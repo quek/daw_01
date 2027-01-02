@@ -35,7 +35,7 @@ impl AppData {
         let follower_tap = cursor_track
             .filter(|&t| self.cur.song_doc.song().track_by_id(t).is_some())
             .map(common::model::AudioTap::post_fader);
-        let _ = self
+        let added = self
             .edit_song(move |song| {
                 let id = song.alloc_mod_source_id();
                 let color = common::model::ModSource::palette_color(song.mod_sources.len());
@@ -61,8 +61,13 @@ impl AppData {
                     kind,
                     enabled: true,
                 });
-            })
-            .is_some();
+                id
+            });
+        if let Some(id) = added {
+            // 足したら、ほぼ必ず設定を触る。
+            self.cur.peph.expanded_mod_sources.insert(id);
+            self.cur.peph.reveal_mod_source = Some(id);
+        }
     }
 
     /// envelope follower の `(tap, follower)` に `f` を適用する (generator

@@ -128,6 +128,7 @@ impl AppData {
         self.cur.peph.editing_automation_point = None;
         self.cur.peph.armed_mod_source = None;
         self.cur.peph.expanded_mod_sources.clear();
+        self.cur.peph.reveal_mod_source = None;
         // `A` キー / MIDI Learn の的も前の曲の id (device / track / 変調) を指す。残すと新しい曲の
         // 同じ id の別の対象にレーンや binding が付く。
         self.cur.peph.last_touched_param = None;
