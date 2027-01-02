@@ -24,11 +24,12 @@ pub enum Category {
     Pad,
     Bell,
     Pluck,
+    Drum,
     Effect,
 }
 
 impl Category {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::EPiano,
         Self::Organ,
         Self::Bass,
@@ -37,6 +38,7 @@ impl Category {
         Self::Pad,
         Self::Bell,
         Self::Pluck,
+        Self::Drum,
         Self::Effect,
     ];
 
@@ -51,6 +53,7 @@ impl Category {
             Self::Pad => "パッド",
             Self::Bell => "ベル",
             Self::Pluck => "プラック",
+            Self::Drum => "ドラム",
             Self::Effect => "効果音",
         }
     }
@@ -121,7 +124,7 @@ const OFF: Op = [1.0, 0.0, 0.0, 0.0, 0.0, 50.0, 0.0, 30.0, 0.0];
 /// フィルターを使わない音色 (種類 = Off。値は param の既定値になる)。
 const NO_FILTER: FilterRow = [0.0; PARAMS - fm4::FILTER_TYPE as usize];
 
-use Category::{Bass, Bell, Brass, EPiano, Effect, Lead, Organ, Pad, Pluck};
+use Category::{Bass, Bell, Brass, Drum, EPiano, Effect, Lead, Organ, Pad, Pluck};
 
 #[rustfmt::skip]
 const TABLE: &[Row] = &[
@@ -320,6 +323,12 @@ const TABLE: &[Row] = &[
         [1.0, 0.0, 7.0, 100.0, 0.0, 76.0, 0.0, 60.0, 100.0],
         [2.0, 0.0, 7.0, 84.0, 0.0, 76.0, 30.0, 58.0, 100.0],
     ], [1.0, 1.0, 38.0, 40.0, 50.0, 90.0, 70.0, 0.0, 66.0, 0.0, 62.0]),
+    row(Drum, "Wood Block", [2.0, 0.0, 0.0, 85.5], [
+        [2.0, 0.0, 0.0, 100.0, 0.0, 48.0, 0.0, 44.0, 100.0],
+        [3.0, 0.62, 0.0, 77.5, 0.0, 36.0, 0.0, 34.0, 100.0],
+        [1.0, 0.0, 0.0, 71.5, 0.0, 34.0, 0.0, 30.0, 100.0],
+        OFF,
+    ], NO_FILTER),
     row(Effect, "Metal Hit", [2.0, 60.0, 0.0, 80.0], [
         [1.0, 0.0, 0.0, 100.0, 0.0, 82.0, 0.0, 72.0, 100.0],
         [3.0, 0.73, 0.0, 91.5, 0.0, 80.0, 0.0, 74.0, 100.0],
@@ -331,12 +340,6 @@ const TABLE: &[Row] = &[
         [2.0, 0.76, 0.0, 79.5, 0.0, 78.0, 0.0, 74.0, 100.0],
         [2.0, 0.41, 8.0, 90.0, 0.0, 80.0, 0.0, 74.0, 100.0],
         [5.0, 0.4, 0.0, 75.5, 0.0, 64.0, 0.0, 60.0, 100.0],
-    ], NO_FILTER),
-    row(Effect, "Wood Block", [2.0, 0.0, 0.0, 85.5], [
-        [2.0, 0.0, 0.0, 100.0, 0.0, 48.0, 0.0, 44.0, 100.0],
-        [3.0, 0.62, 0.0, 77.5, 0.0, 36.0, 0.0, 34.0, 100.0],
-        [1.0, 0.0, 0.0, 71.5, 0.0, 34.0, 0.0, 30.0, 100.0],
-        OFF,
     ], NO_FILTER),
 ];
 

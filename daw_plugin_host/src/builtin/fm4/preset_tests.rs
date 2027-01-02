@@ -58,8 +58,8 @@ fn factory_presets_sound_alike_in_level_and_never_clip() {
 /// 叩く・弾く楽器は、弱く弾いたことが聞いて分かる (伸ばす音色とベースは、強さの違いを小さくしてある)。
 #[test]
 fn struck_and_plucked_presets_follow_the_velocity() {
-    use common::fm4_presets::Category::{Bell, EPiano, Effect, Pluck};
-    for p in factory().iter().filter(|p| matches!(p.category, EPiano | Bell | Pluck | Effect)) {
+    use common::fm4_presets::Category::{Bell, Drum, EPiano, Effect, Pluck};
+    for p in factory().iter().filter(|p| matches!(p.category, EPiano | Bell | Pluck | Drum | Effect)) {
         let range = loudness(p, 100.0 / 127.0) - loudness(p, 40.0 / 127.0);
         println!("{:18} {range:.1} dB", p.name);
         // 変調の深い音は、弱いほど基音に寄るぶん、大きさの差が縮む (代わりに音色が変わる)。
