@@ -204,6 +204,9 @@ fn block_bg(app: &AppData, on: bool) -> Color {
     if on { p.window_bg } else { p.panel_raised }
 }
 
+/// OFF のブロックに被せる面の色の不透明度。
+const OFF_ALPHA: f32 = 0.25;
+
 /// OFF のブロックを半透明のパネル色で覆って沈める (= バイパスされた
 /// プラグインがグレーアウトする DAW の作法)。ノブは触れるまま — 触ると自動で ON
 /// になるので、沈んでいても操作の入口として残す。
@@ -211,7 +214,7 @@ fn dim_if_off(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, on: bool) {
     if on {
         return;
     }
-    crate::view::native_device::knob::dim(ui, rect, app.theme.core.panel_raised, 2.0);
+    crate::view::native_device::knob::dim(ui, rect, app.theme.core.panel_raised, 2.0, OFF_ALPHA);
 }
 
 // ---------------------------------------------------------------------------

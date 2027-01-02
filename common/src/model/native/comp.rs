@@ -56,7 +56,7 @@ pub enum CompMode {
     /// 全パラメータ可変。
     #[default]
     Compressor,
-    /// アタック 0.1ms 固定 + レシオ 20:1 下限。
+    /// アタック 0.1ms 固定 + レシオ 20:1 下限 (つまみの上限も 20:1 なので、実際は 20:1 固定)。
     Limiter,
 }
 
@@ -78,7 +78,7 @@ impl CompMode {
         match self {
             Self::Leveler => matches!(param, CompParam::Ratio | CompParam::Release),
             Self::Compressor => false,
-            Self::Limiter => matches!(param, CompParam::Attack),
+            Self::Limiter => matches!(param, CompParam::Ratio | CompParam::Attack),
         }
     }
 }
@@ -174,6 +174,28 @@ impl CompSettings {
         ] {
             let v = self.param_mut(p);
             *v = if v.is_finite() { p.range().clamp(*v) } else { d.param(p) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 薄く見せるつまみ ([`CompMode::overrides`]) は、値域の端から端まで回しても音 ([`CompSettings::effective`]) が
+    /// 変わらないつまみとちょうど一致する。
+    #[test]
+    fn 薄く見せるのは回しても音が変わらないつまみだけ() {
+        for mode in CompMode::ALL {
+            for param in [CompParam::Ratio, CompParam::Attack, CompParam::Release] {
+                let (ParamRange::Linear { lo, hi } | ParamRange::Log { lo, hi }) = param.range() else { panic!("{param:?}") };
+                let at = |v: f64| {
+                    let mut s = CompSettings { mode, ..CompSettings::default() };
+                    *s.param_mut(param) = v as f32;
+                    s.effective()
+                };
+                assert_eq!(mode.overrides(param), at(lo) == at(hi), "{mode:?} {param:?}");
+            }
         }
     }
 }

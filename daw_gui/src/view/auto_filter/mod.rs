@@ -25,7 +25,7 @@ use crate::event_native::NativeEdit;
 use crate::handler::view_model::LiveParamScope;
 use crate::view::disclosure::{RevealAxis, disclosure_glyph};
 use crate::view::fm4::layout::{column, stacked_cell};
-use crate::view::native_device::knob::dim;
+use crate::view::native_device::knob::{DIM_ALPHA, dim};
 use crate::view::native_device::{NativeKnobSpec, ParamOwner, native_knob_with_value, wid};
 use crate::view::track_inspector::band::sub_heading;
 use crate::view::track_inspector::native_panel::layout::{HEAD, HEAD_FONT};
@@ -102,7 +102,7 @@ impl<'a> Panel<'a> {
             ui.push_edit(self.write(param, i as f32));
         }
         if idle {
-            dim(ui, rect, self.bg, 3.0);
+            dim(ui, rect, self.bg, 3.0, DIM_ALPHA);
         }
     }
 
