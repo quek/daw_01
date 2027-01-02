@@ -162,6 +162,10 @@ impl AppData {
         self.send_plugin(PluginCommand::Shutdown);
         self.send_audio(AudioCommand::Shutdown);
 
+        if let Some(auditioner) = &mut self.ui_ephemeral.browser.auditioner {
+            auditioner.close();
+        }
+
         // (5) VOICEVOX engine (我々が spawn したものだけ)。
         self.stop_spawned_voicevox_engine();
 
@@ -208,7 +212,8 @@ impl AppData {
         let live = self.ipc.supervisor.as_ref().map_or_else(Vec::new, |sup| sup.poll_live_children());
         let writing_video = self.any_tab_writing_video();
         let now = Instant::now();
-        if live.is_empty() && !writing_video {
+        let auditioning = self.is_closing_auditioner();
+        if live.is_empty() && !writing_video && !auditioning {
             tracing::info!(
                 elapsed_ms = self.shutdown.elapsed(now).as_millis() as u64,
                 "all child processes exited and no video is being written"
@@ -223,12 +228,18 @@ impl AppData {
             tracing::warn!(
                 stragglers = ?names,
                 writing_video,
+                auditioning,
                 timeout_ms = crate::shutdown::DRAIN_TIMEOUT.as_millis() as u64,
                 "shutdown did not complete in time; killing the remaining children and exiting without waiting"
             );
             self.shutdown.give_up();
             self.finish_shutdown();
         }
+    }
+
+    /// 試聴のプラグインを、まだ畳んでいるか。
+    pub(crate) fn is_closing_auditioner(&self) -> bool {
+        self.ui_ephemeral.browser.auditioner.as_ref().is_some_and(|a| !a.has_closed())
     }
 
     fn any_tab_writing_video(&self) -> bool {

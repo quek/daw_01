@@ -9,6 +9,7 @@ use common::model::ChainRef;
 use crate::app_types::ImportTrackTarget;
 use crate::browser_index::{FolderIndex, NodeId};
 use crate::plugin_presets::Listed;
+use common::plugin_preset::AuditionDone;
 use crate::sample_facts::{Facts, Order};
 use crate::sample_facts::sound::SoundFacts;
 use crate::state::browser::{Filter, ItemId, Label, Picture, PreviewContent, RowId};
@@ -104,6 +105,8 @@ pub enum BrowserEvent {
     SetPreviewVolume { volume: f32, commit: bool },
     PreviewPicture { request: u64, picture: Arc<Picture> },
     PreviewLoaded { request: u64, content: Result<Arc<PreviewContent>, String> },
+    /// プリセットを鳴らした WAV ができた (`error` = できなかった)。
+    PresetAuditioned(AuditionDone),
 }
 
 impl BrowserEvent {

@@ -4,6 +4,8 @@
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
+use crate::plugin_format::PluginFormat;
+
 /// プリセット 1 つの住所。形式ごとに、plugin へ渡す物が違う。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
 pub enum PresetAddr {
@@ -55,6 +57,45 @@ impl From<LoadedSound> for PresetAddr {
     fn from(sound: LoadedSound) -> Self {
         sound.addr
     }
+}
+
+/// `daw_plugin_host` を試聴の音を作るプロセスとして起こす引数。stdin に [`AuditionRequest`] を 1 行ずつ渡すと、stdout に
+/// [`AUDITION_MARK`] で始まる [`AuditionDone`] の行を返す (どちらも JSON)。stdin が閉じたら終わる。
+pub const AUDITION_MODE: &str = "--audition";
+/// 答えの行の印。プラグインやログが stdout に書いた物と見分ける。
+pub const AUDITION_MARK: &str = "daw01-audition ";
+
+/// プリセットを読み込んだプラグインで 1 音を鳴らし、`out` に WAV を作る。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditionRequest {
+    pub request: u64,
+    pub format: PluginFormat,
+    /// プラグインのファイル。
+    pub path: std::path::PathBuf,
+    pub plugin_id: String,
+    pub addr: PresetAddr,
+    pub key: u8,
+    /// アルペジオやディレイの速さ。
+    pub bpm: f64,
+    pub out: std::path::PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditionDone {
+    pub request: u64,
+    pub error: Option<AuditionError>,
+}
+
+/// 試聴の音を作れなかった理由。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuditionError {
+    /// 読み込めたが、音が出なかった。
+    Silent,
+    Failed(String),
+    /// 作っている途中で、プロセスごと落ちた。
+    Crashed,
+    /// 待っても戻ってこない。
+    Hung,
 }
 
 #[cfg(test)]

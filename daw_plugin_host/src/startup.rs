@@ -9,7 +9,7 @@ use tokio::sync::mpsc as tmpsc;
 use crate::plugin_thread::{self, MainLoopExit, PluginThread, PluginThreadSender};
 use crate::selftest::{ara_selftest, editor_selftest};
 use crate::shell_link::{Early, Note};
-use crate::{HostMsg, clap_plugin, load_bench, plugin_scan, preset_scan, scan_worker, vst3_plugin};
+use crate::{HostMsg, audition, clap_plugin, load_bench, plugin_scan, preset_scan, scan_worker, vst3_plugin};
 
 pub(crate) async fn run(early: Early) -> Result<()> {
     // probe (--probe-vst3 / --probe-clap) の早期 return より前に guard を束縛し、
@@ -101,6 +101,12 @@ pub(crate) async fn run(early: Early) -> Result<()> {
         let presets = mode == scan_worker::PRESET_MODE;
         let run = move || if presets { scan_worker::run(files, preset_scan::read_file) } else { scan_worker::run(files, plugin_scan::read_file) };
         return std::thread::spawn(run).join().unwrap_or_else(|_| Err(anyhow::anyhow!("scan worker panicked")));
+    }
+
+    // ブラウザの試聴: プリセットを読み込んで 1 音だけ鳴らした WAV を、頼まれるたびに作る。
+    if arg(1).as_deref() == Some(common::plugin_preset::AUDITION_MODE) {
+        scan_worker::leave_no_core()?;
+        return std::thread::spawn(audition::serve).join().unwrap_or_else(|_| Err(anyhow::anyhow!("audition panicked")));
     }
 
     // one-shot ARA bring-up self-test (r.md #5)。 Loads a plug-in and runs

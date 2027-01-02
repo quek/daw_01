@@ -10,6 +10,7 @@
 
 mod ara;
 mod audio_thread;
+mod audition;
 mod ara_host;
 mod builtin;
 mod clap_scan;

@@ -8,13 +8,13 @@ use common::plugin_format::PluginFormat;
 
 use crate::script;
 
-/// 見本を `dir/<name>.clap` に作る (id は `test.<name>`)。`behaviour` = 見本の先頭の説明にある `-D` の名前。
+/// 見本を `dir/<name>.clap` に作る (id は `test.<name>`)。`behaviour` = 見本の先頭の説明にある `-D` の名前 (空白区切り)。
 fn build(dir: &Path, name: &str, behaviour: Option<&str>) -> PathBuf {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/odd_clap.c");
     let out = dir.join(format!("{name}.clap"));
     let mut cc = Command::new("cc");
     cc.args(["-shared", "-fPIC", "-w", "-pthread", &format!("-DID=\"test.{name}\"")]);
-    cc.args(behaviour.map(|b| format!("-D{b}"))).arg("-o").arg(&out).arg(source);
+    cc.args(behaviour.iter().flat_map(|b| b.split(' ')).map(|b| format!("-D{b}"))).arg("-o").arg(&out).arg(source);
     assert!(cc.status().expect("cc").success());
     out
 }
@@ -99,10 +99,21 @@ fn reloading_a_plugin_that_does_not_answer_brings_the_rest_back() {
 /// プラグイン自身のプリセットを、ブラウザから入れて、替えて、元に戻す (`tests/scripts/plugin_presets.js`)。
 #[test]
 fn a_plugins_own_presets_are_added_replaced_and_undone_from_the_browser() {
+    with_preset_synth("plugin_presets.js");
+}
+
+/// プラグイン自身のプリセットを、曲に入れずに試聴する。落ちる・固まるプリセットがあっても、次が鳴る (`tests/scripts/plugin_audition.js`)。
+#[test]
+fn a_plugins_own_presets_are_heard_without_touching_the_song() {
+    with_preset_synth("plugin_audition.js");
+}
+
+fn with_preset_synth(script: &str) {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     build(dir, "synth", Some("PRESETS"));
-    script::run_with("plugin_presets.js", |cmd| {
+    build(dir, "stuck", Some("PRESETS STUCK"));
+    script::run_with(script, |cmd| {
         cmd.env("XDG_DATA_HOME", dir.join("data")).env("CLAP_PATH", dir).env("VST3_PATH", "").env_remove("LV2_PATH");
         cmd.args(["--arg".to_owned(), format!("song={}", dir.join("song.daw").display())]);
     });

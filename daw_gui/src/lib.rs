@@ -31,6 +31,7 @@ pub(crate) mod test_support;
 pub mod browser_index;
 pub mod browser_preview;
 pub mod browser_rows;
+pub mod plugin_audition;
 pub mod plugin_presets;
 pub mod event_browser;
 pub mod event;

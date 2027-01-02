@@ -214,7 +214,8 @@ fn words(part: &str) -> Vec<String> {
 }
 
 fn word_is(word: &str, known: &str) -> bool {
-    word == known || word.strip_suffix('s') == Some(known)
+    // 「basses」「crashes」も。
+    word == known || word.strip_suffix('s') == Some(known) || word.strip_suffix("es") == Some(known)
 }
 
 fn pair(words: &[String], a: &str, b: &str) -> bool {
@@ -336,6 +337,7 @@ mod tests {
         assert_eq!(tags_of("SD_SEISMIC_DrumSamplePack/One Shots/Snare/SD_SEISMIC_fat.wav"), [Tag::Snare]);
         assert_eq!(tags_of("Pack/Bass Drum 3.wav"), [Tag::Kick]);
         assert_eq!(tags_of("素材/キック集/01.wav"), [Tag::Kick]);
+        assert_eq!(tags_of("Factory/Basses/Attacky.wav"), [Tag::Bass]);
         // 音色の名前の一部に種類の語が入っていても、語の途中では当たらない。
         assert!(tags_of("Pack/Keypad Tomorrow Bride.wav").is_empty());
         let shape = |p: &str| read(p).shape;

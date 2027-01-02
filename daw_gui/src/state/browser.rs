@@ -13,13 +13,14 @@ use std::time::Instant;
 use common::audio_decode::AudioOverview;
 use common::fm4_presets::{Category, factory};
 use common::model::Note;
-use common::plugin_preset::PresetAddr;
+use common::plugin_preset::{AuditionRequest, PresetAddr};
 use common::protocol::ProjectKey;
 use common::recovery::DocId;
 use serde::{Deserialize, Serialize};
 
 use crate::app_types::PluginCategory;
 use crate::browser_index::{FileKind, FolderIndex};
+use crate::plugin_audition::Auditioner;
 use crate::plugin_presets::Listed;
 use crate::sample_facts::worker::Listener;
 use crate::sample_facts::{Facts, Order, Shape, Tag, Wants};
@@ -391,14 +392,24 @@ pub enum PreviewState {
     Playing { from: f64, since: Instant, by: Playback },
 }
 
+/// 鳴らして作った音。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MadeSound {
+    pub name: String,
+    /// 「FM シンセの音色」「Surge XT のプリセット」。
+    pub of: String,
+}
+
 /// 試聴欄に出ている 1 件。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
     pub path: PathBuf,
-    /// 音色の名前 (`path` は、鳴らして作った WAV)。ファイルなら `None`。
-    pub sound_name: Option<String>,
-    /// `path` がまだ無い (daw_plugin_host が作っている)。
+    /// `path` が、音色を鳴らして作った WAV なら、その音色。
+    pub made: Option<MadeSound>,
+    /// `path` がまだ無い (daw_plugin_host が作る)。
     pub rendering: bool,
+    /// 鳴らすときに頼む (プラグインを読み込むので、選んだだけでは頼まない)。頼んだら `None`。
+    pub to_ask: Option<Box<AuditionRequest>>,
     pub kind: FileKind,
     /// 中身を読む要求の番号。
     pub request: u64,
@@ -495,6 +506,8 @@ pub struct BrowserState {
     pub preview: Option<Preview>,
     /// 音色を鳴らした WAV の置き場。終わると消える。
     pub sounds_dir: Option<tempfile::TempDir>,
+    /// プラグインのプリセットを鳴らす。初めて頼むときに作る。
+    pub auditioner: Option<Auditioner>,
     /// `view::browser::picture` が載せる。
     pub picture_texture: Option<PictureTexture>,
     /// 鳴らしている動画の絵。

@@ -31,7 +31,7 @@ pub fn is_verification() -> bool {
     VERIFICATION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// 検証用の起動の daw_plugin_host (常駐・走査・probe) を、ユーザーの画面・session bus・ブラウザから切り離す
+/// 検証用の起動の daw_plugin_host (常駐・走査・probe) と、プリセットの試聴のプロセスを、ユーザーの画面・session bus・ブラウザから切り離す
 /// ([`common::verification::DETACHED_SESSION_ENV`])。
 ///
 /// 本体の窓を出す起動では、入れ子の compositor だけが `DAW01_PARENT_WAYLAND_DISPLAY` で本体と同じ画面につなぐ。

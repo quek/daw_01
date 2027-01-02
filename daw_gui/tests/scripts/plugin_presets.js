@@ -24,7 +24,7 @@ waitFor("プラグインが出ない", 20000, () => look().rows.includes("test.s
 daw.browserEvent("clickRow", "test.synth");
 daw.browserEvent("clickRow", "Factory");
 const rows = look().rows;
-if (rows.slice(-4).join() !== "test.synth,Factory,Cold Pad,Warm Pad") throw new Error(`一覧: ${rows}`);
+if (rows.slice(-7).join() !== "test.synth,Factory,Broken,Cold Pad,Hush,Low Bass,Warm Pad") throw new Error(`一覧: ${rows}`);
 
 daw.browserEvent("clickRow", "Warm Pad");
 daw.browserEvent("activateOnNewTrack");

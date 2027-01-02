@@ -99,6 +99,8 @@ impl BackgroundDispatcher for RecordingDispatcher {
 /// `'static` は、 lazy spawn する background thread に move するため。
 pub trait JobDispatcher: Send + Sync + 'static {
     fn spawn_std(&self, cmd: std::process::Command) -> Result<std::process::Child>;
+    /// stdin (パイプ) で頼みを受ける子。
+    fn spawn_listening(&self, cmd: std::process::Command) -> Result<std::process::Child>;
 }
 
 /// Production 実装: `JobHandle` をラップ。
@@ -116,6 +118,9 @@ impl JobDispatcher for JobHandleDispatcher {
     fn spawn_std(&self, cmd: std::process::Command) -> Result<std::process::Child> {
         self.job.spawn_std(cmd)
     }
+    fn spawn_listening(&self, cmd: std::process::Command) -> Result<std::process::Child> {
+        self.job.spawn_listening(cmd)
+    }
 }
 
 /// Test 実装: 子を起こさずに断る。声のトラックを持つ曲を流すだけで `ensure_voicevox_engine` まで届くので、起こすと
@@ -125,5 +130,8 @@ pub struct NoopJobDispatcher;
 impl JobDispatcher for NoopJobDispatcher {
     fn spawn_std(&self, _cmd: std::process::Command) -> Result<std::process::Child> {
         anyhow::bail!("テストでは子プロセスを起こさない")
+    }
+    fn spawn_listening(&self, cmd: std::process::Command) -> Result<std::process::Child> {
+        self.spawn_std(cmd)
     }
 }

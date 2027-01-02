@@ -136,6 +136,7 @@ impl AppData {
                     self.scan_browser_place(root);
                 }
             }
+            Ev::PresetAuditioned(done) => self.on_preset_auditioned(done),
             Ev::PluginPresets { presets, done } => self.on_plugin_presets(presets, done),
             Ev::OpenFolder(path) => open_in_file_manager(path),
             Ev::TogglePreview => self.toggle_browser_preview(),

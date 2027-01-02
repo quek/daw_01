@@ -168,6 +168,15 @@ pub fn scan_plugin_presets(job: &dyn JobDispatcher, skip: &[PathBuf]) -> Option<
     out.lines().find_map(|line| serde_json::from_str(line).ok())
 }
 
+/// プリセットの試聴の音を作るプロセス (`daw_plugin_host::audition`)。選んだだけで起きるので、プラグインが出そうとする窓やブラウザは
+/// ユーザーの画面に出さない。
+pub fn spawn_audition(job: &dyn JobDispatcher) -> Result<std::process::Child> {
+    let mut cmd = plugin_host_command()?;
+    crate::background_run::detach_plugin_host_from_session(&mut cmd);
+    cmd.arg(common::plugin_preset::AUDITION_MODE).stdout(Stdio::piped()).stderr(Stdio::null());
+    job.spawn_listening(cmd)
+}
+
 /// daw_plugin_host が「入れ子の compositor を失った」で終わるときの exit code (`daw_plugin_host::plugin_thread` と同じ値)。
 pub const EXIT_EDITOR_SHELL_LOST: i32 = 3;
 

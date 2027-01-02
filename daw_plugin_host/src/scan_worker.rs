@@ -169,13 +169,18 @@ pub(crate) fn leave_no_core() -> Result<()> {
     Ok(())
 }
 
-/// 子の側 ([`MODE`]): 読むファイルを受け取り、以後は親が居なくなれば終わるようにする。`main` のスレッドで呼ぶ。
-pub(crate) fn receive_files() -> Result<Vec<Candidate>> {
-    // プラグインが stdin を読んでも、親とのパイプに触れないように。
-    let mut parent = BufReader::new(File::from(std::io::stdin().as_fd().try_clone_to_owned()?));
+/// 親とのパイプを stdin から移す。プラグインが stdin を読んでも、触れないように。
+pub(crate) fn take_stdin() -> Result<BufReader<File>> {
+    let parent = BufReader::new(File::from(std::io::stdin().as_fd().try_clone_to_owned()?));
     let nothing = File::open("/dev/null")?;
     // SAFETY: 開いている fd を 0 番へ写すだけ。
     anyhow::ensure!(unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&nothing), 0) } == 0, "dup2");
+    Ok(parent)
+}
+
+/// 子の側 ([`MODE`]): 読むファイルを受け取り、以後は親が居なくなれば終わるようにする。`main` のスレッドで呼ぶ。
+pub(crate) fn receive_files() -> Result<Vec<Candidate>> {
+    let mut parent = take_stdin()?;
     let mut files = String::new();
     parent.read_line(&mut files)?;
     end_with_parent(parent)?;

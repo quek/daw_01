@@ -132,7 +132,18 @@ impl JobHandle {
     }
 
     /// `cmd` を job の中に起こす (std の子 — VOICEVOX engine や scan のように tokio に依らないもの)。
-    pub fn spawn_std(&self, cmd: std::process::Command) -> Result<std::process::Child> {
+    pub fn spawn_std(&self, mut cmd: std::process::Command) -> Result<std::process::Child> {
+        cmd.stdin(std::process::Stdio::null());
+        self.spawn_as_is(cmd)
+    }
+
+    /// stdin (パイプ) で頼みを受ける子を起こす。
+    pub fn spawn_listening(&self, mut cmd: std::process::Command) -> Result<std::process::Child> {
+        cmd.stdin(std::process::Stdio::piped());
+        self.spawn_as_is(cmd)
+    }
+
+    fn spawn_as_is(&self, cmd: std::process::Command) -> Result<std::process::Child> {
         let mut guard = self.lock();
         let live = guard.as_mut().ok_or_else(|| anyhow::anyhow!("job already closed"))?;
         live.forget_exited();
@@ -183,8 +194,8 @@ impl Live {
 
 /// spawner スレッド: 依頼を順に spawn する。job が閉じる (送り口が落ちる) まで終わらない。
 ///
-/// 子はどれも fork の後・exec の前に [`common::child_group::enter`] を通り、stdin は持たない (端末の前面に居ない process group
-/// が端末を読むと SIGTTIN で止まる。子はどれも stdin を使わない)。
+/// 子はどれも fork の後・exec の前に [`common::child_group::enter`] を通り、端末の stdin は持たない (端末の前面に居ない process
+/// group が端末を読むと SIGTTIN で止まる)。
 fn serve(rx: &mpsc::Receiver<Request>) {
     let parent = libc::pid_t::try_from(std::process::id()).unwrap_or(libc::pid_t::MAX);
     let mut empty: libc::sigset_t = unsafe { std::mem::zeroed() };
@@ -194,7 +205,6 @@ fn serve(rx: &mpsc::Receiver<Request>) {
     while let Ok(request) = rx.recv() {
         match request {
             Request::Std(mut cmd, reply) => {
-                cmd.stdin(std::process::Stdio::null());
                 // SAFETY: closure は async-signal-safe な呼び出しだけ ([`common::child_group::enter`])。
                 unsafe { cmd.pre_exec(enter) };
                 let _ = reply.send(cmd.spawn());

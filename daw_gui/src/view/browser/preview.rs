@@ -72,7 +72,7 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
 
     let name_x = l.play.x + l.play.w + 8.0;
     let name = Rect { x: name_x, y: l.play.y + 4.0, w: (l.sync.x - 6.0 - name_x).max(1.0), h: 16.0 };
-    let title = preview.and_then(|v| v.sound_name.as_deref().map(Into::into).or_else(|| Some(v.path.file_name()?.to_string_lossy())));
+    let title = preview.and_then(|v| v.made.as_ref().map(|m| m.name.as_str().into()).or_else(|| Some(v.path.file_name()?.to_string_lossy())));
     ui.label_at_clipped("browser_preview_name", title.as_deref().unwrap_or(""), name, FONT, p.text);
 
     if let Some(facts) = preview.and_then(|v| facts_text(app, v)) {
@@ -104,8 +104,8 @@ fn draw_volume(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
 
 /// 「ループ・キック・128 BPM・Am」。音からの推定には「約」「?」を付ける。
 fn facts_text(app: &AppData, v: &Preview) -> Option<String> {
-    if v.sound_name.is_some() {
-        return Some("FM シンセの音色".into());
+    if let Some(made) = &v.made {
+        return Some(made.of.clone());
     }
     if !matches!(v.kind, FileKind::Audio | FileKind::Midi) {
         return None;
@@ -142,6 +142,8 @@ fn sound_text(app: &AppData, v: &Preview) -> String {
         return format!("{}  音声なし", time_text(content_secs(app, v)));
     }
     match v.content.as_deref() {
+        None if v.to_ask.is_some() => "▶ を押すと、鳴らして聴けます".into(),
+        None if v.rendering => "鳴らしています…".into(),
         None => "読んでいます…".into(),
         Some(PreviewContent::Wave(w)) => {
             let channels = crate::view::audio_editor::channels_text(w.channels);

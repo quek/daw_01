@@ -88,7 +88,7 @@ pub(crate) fn pump_pending_messages() {
 /// plugin-main の run loop の 1 周: 命令の起こし (`inbox` の eventfd)・エディタ窓の X11 の接続・
 /// プラグインが登録した fd (`run_loop`) を `poll(2)` で待ち (最長 `deadline` まで。プラグインのタイマーと
 /// エディタ窓の位置の確定の期限でも起きる)、来たものを配る。
-fn pump_os(inbox: Option<&loop_wake::Inbox>, deadline: Option<Instant>) {
+pub(crate) fn pump_os(inbox: Option<&loop_wake::Inbox>, deadline: Option<Instant>) {
     // 接続に読み込み済みの event が残っていると fd は読めにならないので、寝る前に配る (残っていたら寝ない)。
     let had_pending = editor_window::dispatch_events();
     let mut fds = Vec::new();

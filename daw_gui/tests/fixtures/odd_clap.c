@@ -7,7 +7,9 @@
 //   MARKS_TWICE  再生中に、同じ位置で 2 回続けて process() が呼ばれたら、ファイル <id>.twice を作る (場所は環境変数 ODD_CLAP_DIR)。
 //   ABORTS       読み込むと落ちる。
 //   SLEEPS       読み込むと、孫プロセスを残して戻ってこない。
-//   PRESETS      プリセットを 2 つ (warm / cold) 持つ。設定は、読み込んだプリセットの名前だけ。
+//   PRESETS      音源になり、プリセットを 5 つ持つ。warm / cold / bass は、押している間だけ 0.5 / 0.25 / (C2 なら) 0.125 を出す。
+//                hush は音が出ない。crash は読み込むと落ちる。
+//                設定は、読み込んだプリセットの名前だけ。
 //
 // ID = plugin id。ヘッダー (clap 1.2) の形をそのまま書き写してある。
 #include <pthread.h>
@@ -28,11 +30,22 @@ typedef struct { bool (*add)(const host_t *, uint32_t, uint32_t *), (*remove)(co
 typedef struct { version_t version; const char *id, *name, *vendor, *url, *manual, *support, *plugin_version, *description; const char *const *features; } desc_t;
 typedef struct { const desc_t *desc; void *data; void *calls[10]; } plugin_t;
 typedef struct { uint32_t size, time; uint16_t space, type; uint32_t event_flags, flags; int64_t beats; } transport_t;
-typedef struct { int64_t steady_time; uint32_t frames; const transport_t *transport; } process_t;
+typedef struct { float **data32; double **data64; uint32_t channel_count, latency; uint64_t constant_mask; } audio_t;
+typedef struct { uint32_t size, time; uint16_t space, type; uint32_t flags; int32_t note_id; int16_t port, channel, key; } event_t;
+typedef struct events { void *ctx; uint32_t (*size)(const struct events *); const event_t *(*get)(const struct events *, uint32_t); } events_t;
+typedef struct {
+    int64_t steady_time; uint32_t frames; const transport_t *transport;
+    const audio_t *in; audio_t *out; uint32_t ins, outs; const events_t *in_events;
+} process_t;
 typedef struct ostream { void *ctx; int64_t (*write)(const struct ostream *, const void *, uint64_t); } ostream_t;
 typedef struct istream { void *ctx; int64_t (*read)(const struct istream *, void *, uint64_t); } istream_t;
 
+#ifdef PRESETS
+static const char *const features[] = {"instrument", 0};
+static char loaded[16] = "init";
+#else
 static const char *const features[] = {"audio-effect", 0};
+#endif
 static const desc_t desc = {{1, 2, 0}, ID, ID, "", "", "", "", "1", "", features};
 static const host_t *host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -65,6 +78,17 @@ static int32_t process(const plugin_t *p, const process_t *process) {
     snprintf(path, sizeof path, "%s/%s.%s", getenv("ODD_CLAP_DIR"), ID, now >= 0 && now == last ? "twice" : "played");
     if (now >= 0) fclose(fopen(path, "w"));
     last = now;
+#endif
+#ifdef PRESETS
+    static bool held;
+    static int key;
+    for (uint32_t i = 0; i < process->in_events->size(process->in_events); i++) {
+        const event_t *e = process->in_events->get(process->in_events, i);
+        if (e->space == 0 && e->type <= 1) held = e->type == 0, key = e->key;
+    }
+    float level = !held ? 0 : !strcmp(loaded, "warm") ? 0.5f : !strcmp(loaded, "cold") ? 0.25f : !strcmp(loaded, "bass") && key == 36 ? 0.125f : 0;
+    for (uint32_t c = 0; process->outs && c < process->out->channel_count; c++)
+        for (uint32_t i = 0; i < process->frames; i++) process->out->data32[c][i] = level;
 #endif
 #ifdef STUCK
     pthread_mutex_lock(&lock);
@@ -103,7 +127,6 @@ static bool load(const plugin_t *p, const istream_t *s) {
     return true;
 }
 #ifdef PRESETS
-static char loaded[16] = "init";
 static bool save_preset(const plugin_t *p, const ostream_t *s) { return s->write(s, loaded, strlen(loaded)) == (int64_t)strlen(loaded); }
 static bool restore_preset(const plugin_t *p, const istream_t *s) {
     memset(loaded, 0, sizeof loaded);
@@ -111,6 +134,7 @@ static bool restore_preset(const plugin_t *p, const istream_t *s) {
 }
 static bool from_location(const plugin_t *p, uint32_t kind, const char *location, const char *key) {
     if (kind != 1 || location) return false;
+    if (!strcmp(key, "crash")) abort();
     strcpy(loaded, key);
     return true;
 }
@@ -136,8 +160,8 @@ static bool provider_init(const void *p) {
 }
 static void provider_destroy(const void *p) {}
 static bool metadata(const void *p, uint32_t kind, const char *location, const receiver_t *r) {
-    static const char *const names[][2] = {{"Warm Pad", "warm"}, {"Cold Pad", "cold"}}, *const id[2] = {"clap", ID};
-    for (int i = 0; i < 2; i++)
+    static const char *const names[][2] = {{"Warm Pad", "warm"}, {"Cold Pad", "cold"}, {"Broken", "crash"}, {"Hush", "hush"}, {"Low Bass", "bass"}}, *const id[2] = {"clap", ID};
+    for (int i = 0; i < 5; i++)
         if (r->begin(r, names[i][0], names[i][1])) r->plugin_id(r, id);
     return true;
 }

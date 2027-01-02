@@ -10,15 +10,18 @@ use std::time::Instant;
 
 use common::fm4_presets::Category;
 use common::model::beats_per_bar;
+use common::plugin_preset::{AuditionDone, AuditionError, AuditionRequest, PresetAddr};
 use common::protocol::{AudioCommand, PluginCommand, PreviewNote, PreviewSync, ProjectKey};
 
+use crate::app_types::PluginCategory;
 use crate::browser_index::FileKind;
 use crate::event::AppEvent;
 use crate::event_browser::BrowserEvent as Ev;
-use crate::sample_facts::{Order, Shape};
+use crate::plugin_audition::Auditioner;
+use crate::sample_facts::{Order, Shape, Tag};
 use crate::state::AppData;
 use crate::browser_preview::Reel;
-use crate::state::browser::{ItemId, Picture, Playback, Preview, PreviewContent, PreviewState};
+use crate::state::browser::{ItemId, MadeSound, Picture, Playback, Preview, PreviewContent, PreviewState};
 use crate::state::fm4_preset::{PresetKey, entries};
 
 /// 1 度に送る MIDI の試聴のノートの上限。
@@ -31,9 +34,11 @@ impl AppData {
         let item = b.cursor_index().and_then(|i| b.rows[i].item());
         match item {
             Some(ItemId::File(path)) if let Some(kind) = FileKind::of(path).filter(|k| *k != FileKind::Project) => {
-                self.show_browser_preview(path.clone(), kind, None, false);
+                self.show_browser_preview(path.clone(), kind, None);
+                self.auto_play_browser_preview();
             }
             Some(&ItemId::Fm4(key)) => self.load_browser_sound(key),
+            Some(ItemId::PluginPreset { plugin_id, addr }) => self.load_browser_preset(&plugin_id.clone(), &addr.clone()),
             _ => self.clear_browser_preview(),
         }
     }
@@ -45,27 +50,93 @@ impl AppData {
         // ベースは、使う高さで。
         let note = if e.category == Category::Bass { 36 } else { 60 };
         let (name, bits) = (e.name.to_string(), values.iter().map(|(_, v)| v.to_bits()).collect::<Vec<_>>());
+        let Some(path) = self.sound_path(u64::from(note), &bits) else { return self.clear_browser_preview() };
+        let made = MadeSound { name, of: "FM シンセの音色".into() };
+        self.show_browser_preview(path.clone(), FileKind::Audio, Some(made));
+        // 頼みは host と一緒に消えることがあるので、選び直すたびに送る。
+        if let Some(request) = self.ui_ephemeral.browser.preview.as_ref().filter(|p| p.rendering).map(|p| p.request) {
+            self.send_plugin(PluginCommand::RenderFm4 { request, values, key: note, path });
+        }
+        self.auto_play_browser_preview();
+    }
+
+    /// 音源のプリセット: 別のプロセスで読み込んで 1 音鳴らした WAV を、音声のファイルと同じに試聴する。エフェクトは、鳴らす元の音が
+    /// 無いので断る。
+    fn load_browser_preset(&mut self, plugin_id: &str, addr: &PresetAddr) {
+        let Some(e) = self.ipc.plugin_db.as_ref().and_then(|db| db.find_by_id(plugin_id)) else { return self.clear_browser_preview() };
+        let (format, plugin, of) = (e.format, e.path.clone(), format!("{} のプリセット", e.name));
+        let instrument = PluginCategory::of_entry(e).contains(&PluginCategory::Instrument);
+        let listed = self.ui_ephemeral.browser.plugin_presets.iter().find(|l| l.preset.plugin_id == plugin_id && l.preset.addr == *addr);
+        let Some(preset) = listed.map(|l| &l.preset) else { return self.clear_browser_preview() };
+        // ベースは、使う高さで。
+        let is_bass = |told: &String| crate::sample_facts::names::read(told).tags.has(Tag::Bass);
+        let key = if preset.folder.iter().chain(&preset.tags).chain([&preset.name]).any(is_bass) { 36 } else { 60 };
+        let (made, bpm) = (MadeSound { name: preset.name.clone(), of }, self.browser_song_bpm());
+        // 上書き保存したプリセットは、鳴らし直す。
+        let file = match addr {
+            PresetAddr::Clap { file, .. } => file.as_deref(),
+            PresetAddr::Vst3 { file } => Some(file.as_str()),
+            PresetAddr::Lv2 { .. } => None,
+        };
+        let saved = file.and_then(|f| std::fs::metadata(f).ok()).map(|m| (m.modified().ok(), m.len()));
+        let Some(path) = self.sound_path(u64::from(key), &(plugin_id, addr, bpm.to_bits(), saved)) else { return self.clear_browser_preview() };
+        if self.show_browser_preview(path.clone(), FileKind::Audio, Some(made))
+            && let Some(p) = &mut self.ui_ephemeral.browser.preview
+        {
+            if instrument {
+                let (plugin_id, addr) = (plugin_id.to_string(), addr.clone());
+                p.to_ask = Some(Box::new(AuditionRequest { request: p.request, format, path: plugin, plugin_id, addr, key, bpm, out: path }));
+            } else {
+                p.error = Some("エフェクトのプリセットは、入れて聴きます".into());
+            }
+        }
+        self.auto_play_browser_preview();
+    }
+
+    /// 鳴らして作った音の置き場所。同じ音なら同じ所で、作ってあればそれを使う。
+    fn sound_path(&mut self, seed: u64, sound: &impl std::hash::Hash) -> Option<PathBuf> {
         let b = &mut self.ui_ephemeral.browser;
         if b.sounds_dir.is_none() {
             let made = tempfile::Builder::new().prefix("daw_01-sounds-").tempdir();
             b.sounds_dir = made.inspect_err(|e| tracing::warn!(error = %e, "no place for auditioned sounds")).ok();
         }
-        let Some(dir) = &b.sounds_dir else { return self.clear_browser_preview() };
-        // 同じ音は、作ってあるものを使う。
-        let path = dir.path().join(format!("{:016x}.wav", Order::shuffled(u64::from(note), &bits)));
-        let made = path.exists();
-        self.show_browser_preview(path.clone(), FileKind::Audio, Some(name), !made);
-        if let Some(request) = self.ui_ephemeral.browser.preview.as_ref().filter(|p| p.rendering).map(|p| p.request) {
-            self.send_plugin(PluginCommand::RenderFm4 { request, values, key: note, path });
-        }
+        Some(b.sounds_dir.as_ref()?.path().join(format!("{:016x}.wav", Order::shuffled(seed, sound))))
     }
 
-    pub(crate) fn on_browser_sound_rendered(&mut self, request: u64, error: Option<String>) {
+    /// 頼んでいない音を、鳴らして作らせる。
+    fn ask_for_browser_preset(&mut self) {
+        let b = &mut self.ui_ephemeral.browser;
+        let Some(request) = b.preview.as_mut().and_then(|p| p.to_ask.take()) else { return };
+        let (proxy, job) = (&self.ipc.event_proxy, &self.ipc.child_job);
+        let auditioner = b.auditioner.get_or_insert_with(|| {
+            let proxy = proxy.clone();
+            Auditioner::start(Arc::clone(job), move |done| proxy.send(AppEvent::Browser(Ev::PresetAuditioned(done))))
+        });
+        auditioner.ask(*request);
+    }
+
+    pub(crate) fn on_preset_auditioned(&mut self, done: AuditionDone) {
+        let why = done.error.map(|e| match e {
+            AuditionError::Silent => "1 音では鳴らないプリセットです",
+            AuditionError::Failed(_) => "プリセットを読み込めませんでした",
+            AuditionError::Crashed => "試聴中にプラグインが落ちました",
+            AuditionError::Hung => "プラグインが応答しないので、やめました",
+        });
+        self.on_browser_sound_rendered(done.request, why);
+    }
+
+    pub(crate) fn on_fm4_rendered(&mut self, request: u64, error: Option<String>) {
+        if let Some(e) = &error {
+            tracing::warn!(error = %e, "sound could not be auditioned");
+        }
+        self.on_browser_sound_rendered(request, error.map(|_| "試聴の音を作れませんでした"));
+    }
+
+    fn on_browser_sound_rendered(&mut self, request: u64, error: Option<&str>) {
         let b = &mut self.ui_ephemeral.browser;
         let Some(p) = b.preview.as_mut().filter(|p| p.request == request) else { return };
         if let Some(e) = error {
-            tracing::warn!(error = %e, "sound could not be auditioned");
-            (p.error, p.state) = (Some("試聴の音を作れませんでした".into()), PreviewState::Stopped);
+            (p.error, p.state) = (Some(e.into()), PreviewState::Stopped);
             return;
         }
         p.rendering = false;
@@ -82,18 +153,22 @@ impl AppData {
         self.ui_ephemeral.browser.preview = None;
     }
 
-    /// `rendering` = `path` はこれから作られる (`on_browser_sound_rendered` で読む)。
-    fn show_browser_preview(&mut self, path: PathBuf, kind: FileKind, sound_name: Option<String>, rendering: bool) {
+    /// 欄に出す。`made` の `path` がまだ無ければ、これから作る (`on_browser_sound_rendered` で読む)。戻り値 = 新しく出したので、
+    /// まだ無い音なら頼む。
+    fn show_browser_preview(&mut self, path: PathBuf, kind: FileKind, made: Option<MadeSound>) -> bool {
         self.stop_browser_preview();
         let b = &mut self.ui_ephemeral.browser;
+        let rendering = made.is_some() && !path.exists();
         // 同じファイルなら、読んだものを使う。
-        if b.preview.as_ref().is_none_or(|p| p.path != path || p.error.is_some()) {
+        let new = b.preview.as_ref().is_none_or(|p| p.path != path || p.error.is_some());
+        if new {
             let request = b.next_request();
             b.preview_wanted.store(request, Ordering::Relaxed);
             b.preview = Some(Preview {
                 path,
-                sound_name,
+                made,
                 rendering,
+                to_ask: None,
                 kind,
                 request,
                 content: None,
@@ -106,6 +181,10 @@ impl AppData {
                 self.read_browser_preview();
             }
         }
+        new && rendering
+    }
+
+    fn auto_play_browser_preview(&mut self) {
         if self.ui_prefs.browser.auto_preview {
             self.play_browser_preview(0.0);
         }
@@ -165,7 +244,8 @@ impl AppData {
         p.sound = sound;
         p.state = PreviewState::Starting { from };
         if p.rendering {
-            // できてから (`on_browser_sound_rendered`)。
+            // 鳴らすのは、できてから (`on_browser_sound_rendered`)。
+            self.ask_for_browser_preset();
         } else if p.kind == FileKind::Midi {
             let Some(content) = p.content.clone() else { return };
             self.play_browser_notes(&content, from);
