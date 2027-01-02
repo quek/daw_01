@@ -274,3 +274,13 @@ pub(super) fn daw_set_note_positions_json(
     });
     Ok(JsValue::undefined())
 }
+
+/// `daw.setNoteVelocity(trackId, clipId, noteId, velocity)` — ベロシティのレーンのドラッグを離したときと同じ口。
+pub(super) fn daw_set_note_velocity(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let id = |i: usize, ctx: &mut Context| u32::try_from_js(args.get_or_undefined(i), ctx);
+    let key = NoteKey { clip: ClipKey { track_id: id(0, ctx)?, clip_id: id(1, ctx)? }, note: id(2, ctx)? };
+    let velocity = u8::try_from_js(args.get_or_undefined(3), ctx)?;
+    let lane = common::model::PianoRollLane::Velocity;
+    with_app(move |app, _side, _io| app.handle_event(AppEvent::SetNoteLaneValues { lane, values: vec![(key, velocity)] }));
+    Ok(JsValue::undefined())
+}

@@ -181,6 +181,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("quantizePitchesToScale", editing::daw_quantize_pitches_to_scale, 1),
     ("addNote", editing::daw_add_note, 5),
     ("setNotePositionsJson", editing::daw_set_note_positions_json, 1),
+    ("setNoteVelocity", editing::daw_set_note_velocity, 4),
     // ----- r.md #129 内蔵 device (`docs/plan_rack_native_devices.md` §10.19) -----
     ("nativeDevices", native_device::daw_native_devices, 1),
     ("nativeEdit", native_device::daw_native_edit, 2),
