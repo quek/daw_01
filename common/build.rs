@@ -35,6 +35,7 @@ const WIRE_SOURCES: &[&str] = &[
     // model.rs から切り出した `PluginInstance` と blob を除外する手書き bincode
     // (Track.devices / master_fx_chain の要素として LoadSong の wire を渡る)。
     "src/model/plugin_instance.rs",
+    "src/plugin_preset.rs",
     "src/model/track.rs",
     // r.md #156: TrackInput / MonitorMode (Track.input / Track.monitor として LoadSong の wire を渡る)。
     "src/model/track_input.rs",

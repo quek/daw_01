@@ -19,6 +19,7 @@ pub mod bounce;
 pub mod bounce_batch;
 mod browser;
 mod browser_insert;
+mod plugin_sound;
 mod browser_preview;
 /// r.md #129: `Q` の宛先 (Mixer 帯 / マスターパネルの hover → device / Limiter)。
 pub mod bypass_target;

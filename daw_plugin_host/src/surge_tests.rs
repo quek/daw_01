@@ -227,3 +227,56 @@ fn an_lv2_starts_from_the_values_its_description_tells() {
     assert_eq!(state_after(&Some), untouched);
     assert_ne!(state_after(&|v| Some(if v == 0.5 { 0.6 } else { v })), untouched, "前提: 送った値は届く");
 }
+
+/// Surge XT の持つプリセットを集めて読み込むと、そのプリセットの設定になる。中から 2 つ。
+#[test]
+fn the_plugins_own_presets_are_listed_and_loaded() {
+    let _main = main_thread();
+    let clap = clap_path();
+    let file = crate::scan_worker::Candidate { format: common::plugin_format::PluginFormat::Clap, file: clap.clone(), path: clap.clone() };
+    let presets = crate::preset_scan::read_file(&file).unwrap();
+    let mut modules = ModuleCache::default();
+    let load = |modules: &mut ModuleCache| ClapPlugin::load(modules.clap(&clap).unwrap(), &clap, "", HostCallbacks::noop()).unwrap();
+    let id = "org.surge-synth-team.surge-xt";
+    let of_surge: Vec<_> = presets.iter().filter(|p| p.plugin_id == id).collect();
+    assert!(of_surge.len() > 500, "{}", of_surge.len());
+    let untouched = load(&mut modules).state_save().unwrap().unwrap();
+    for preset in [of_surge[0], of_surge[of_surge.len() / 2]] {
+        assert!(!preset.name.is_empty() && !preset.folder.is_empty(), "{preset:?}");
+        let mut p = load(&mut modules);
+        p.load_preset(&preset.addr).unwrap();
+        let state = p.state_save().unwrap().unwrap();
+        assert!(state != untouched, "設定が変わらない: {preset:?}");
+        let has_name = state.windows(preset.name.len()).any(|w| w == preset.name.as_bytes());
+        assert!(has_name, "別の音が入っている: {preset:?}");
+    }
+}
+
+/// VST3 の `.vstpreset` を決まった場所から見つけて読み込むと、中の設定になる。
+#[test]
+fn a_vst3_preset_file_is_found_and_loaded() {
+    let _main = main_thread();
+    let path = vst3_path();
+    let module = ModuleCache::default().vst3(&path).unwrap();
+    let load = || Vst3Plugin::load(module.clone(), &path, "", HostCallbacks::noop()).unwrap();
+    let mut a = load();
+    a.activate(48_000.0, 32, FRAMES).unwrap();
+    a.start_processing().unwrap();
+    let param = a.enumerate_params().into_iter().find(|p| p.name.ends_with("Volume")).expect("Volume の param");
+    process(&a, &[TimedParamEvent::global(0, param.id, 0.25, ParamEventKind::Value)]);
+    let sound = a.state_save().unwrap().unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Maker/Synth/Basses");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Low.vstpreset"), crate::vst3_preset::tests::file(a.id(), &[(b"Comp", &sound)])).unwrap();
+    std::fs::write(folder.join("broken.vstpreset"), "not a preset").unwrap();
+    let found = crate::preset_scan::vst3_presets(root.path());
+    let [preset] = &found[..] else { panic!("{found:?}") };
+    assert_eq!((&*preset.plugin_id, &*preset.name, &preset.folder[..]), (a.id(), "Low", &["Basses".to_string()][..]));
+
+    let mut b = load();
+    b.load_preset(&preset.addr).unwrap();
+    let now = b.param_now(param.id).unwrap();
+    assert!((now - 0.25).abs() < 0.01, "{now}");
+}

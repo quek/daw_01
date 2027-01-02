@@ -54,7 +54,7 @@ fn vocal_app(content: ClipContent, len: f64) -> (AppData, UnboundedReceiver<Plug
         VOICEVOX_DEVICE,
         daw_gui::app::LoadedDeviceInfo {
             plugin_id_str: common::plugin_db::BUILTIN_ID_VOICEVOX.to_string(),
-            token: common::protocol::InstanceToken(1),
+            token: common::protocol::InstanceToken(1), sound: 0,
         },
     );
     (app, plugin_rx)

@@ -28,6 +28,7 @@ use std::sync::{Arc, MutexGuard};
 use anyhow::{Context, Result};
 
 use common::model::ParamKey;
+use common::plugin_preset::PresetAddr;
 use common::protocol::{PluginParamInfo, RenderMode};
 
 use crate::plugin_instance::{
@@ -43,7 +44,7 @@ use super::state::ValueNote;
 use super::time::TimeUrids;
 use super::ui::{InstantiateArgs, UiInfo, UiInstance, UiLibrary, UiLink};
 use super::worker::{Worker, WorkerRt};
-use super::world::{Lv2World, Urids, take_node_strings};
+use super::world::{Lv2World, OwnedNode, Urids, take_node_strings};
 
 /// lilv の state を Turtle にするときの state の URI (lilv.h `lilv_state_to_string` の `uri`。中身の識別には使わない)。
 const STATE_URI: &CStr = c"urn:daw01:lv2-state";
@@ -717,6 +718,18 @@ impl LoadedPlugin for Lv2Plugin {
         anyhow::ensure!(!self.processing, "LV2 state restore while processing is not allowed (state.h: Instantiation class)");
         let turtle = CString::new(data).context("LV2 state contains NUL")?;
         self.restore_state_string(&turtle)
+    }
+
+    fn load_preset(&mut self, preset: &PresetAddr) -> Result<()> {
+        let PresetAddr::Lv2 { uri } = preset else { anyhow::bail!("not an LV2 preset") };
+        let uri = CString::new(uri.as_str()).context("preset URI contains NUL")?;
+        let world = self.world.raw();
+        let node = OwnedNode::from_raw(unsafe { ffi::lilv_new_uri(world, uri.as_ptr()) }).context("not a URI")?;
+        // プリセットの中身は `rdfs:seeAlso` の先にある。
+        anyhow::ensure!(unsafe { ffi::lilv_world_load_resource(world, node.as_ptr()) } >= 0, "the preset file cannot be read");
+        let state = unsafe { ffi::lilv_state_new_from_world(world, self.world.urid().map_ptr(), node.as_ptr()) };
+        anyhow::ensure!(!state.is_null(), "the preset is not in the LV2 bundles");
+        self.restore_state(state)
     }
 
     fn aux_output_port_count(&self) -> usize {

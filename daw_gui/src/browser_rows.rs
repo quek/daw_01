@@ -4,9 +4,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use common::fm4_presets::Category;
+use common::plugin_preset::PluginPreset;
 
 use crate::app_types::{PluginCategory, PluginPickEntry};
 use crate::browser_index::{FileKind, Find, KindSet, NodeId, Placed, natural_cmp, place_name, search};
+use crate::plugin_presets::Listed;
 use crate::sample_facts::{Facts, Order, Wants};
 use crate::state::browser::{BrowserPrefs, COLLECTIONS, Group, ItemId, Label, Row, RowId};
 use crate::state::fm4_preset::Entry as Fm4Entry;
@@ -35,10 +37,32 @@ pub struct Sources<'a> {
     /// 種類の順。
     pub fm4: Vec<Fm4Entry<'a>>,
     pub track_presets: &'a [PresetEntry],
+    /// プラグインごとの、自分で持つプリセット (プラグインの名前の順)。
+    pub plugin_presets: Vec<OfPlugin<'a>>,
     /// 走査の済んだ場所 (足した順)。
     pub places: Vec<Placed<'a>>,
     /// 開いている曲の素材 (名前、ファイル)。
     pub project: Vec<(String, PathBuf)>,
+}
+
+/// 1 つのプラグインのプリセット。
+#[derive(Debug, Clone, Copy)]
+pub struct OfPlugin<'a> {
+    pub plugin: &'a PluginPickEntry,
+    /// フォルダの順。
+    pub presets: &'a [Listed],
+}
+
+impl<'a> OfPlugin<'a> {
+    /// `presets` ([`crate::plugin_presets::arrange`] の並び) を、使えるプラグインごとに分ける。
+    #[must_use]
+    pub fn split(presets: &'a [Listed], devices: &'a [PluginPickEntry]) -> Vec<Self> {
+        let by_plugin = presets.chunk_by(|a, b| a.preset.plugin_id == b.preset.plugin_id);
+        let usable = |id: &str| devices.iter().find(|e| e.id == id && e.unreadable.is_none());
+        let mut out: Vec<Self> = by_plugin.filter_map(|presets| Some(Self { plugin: usable(&presets[0].preset.plugin_id)?, presets })).collect();
+        out.sort_by(|a, b| natural_cmp(&a.plugin.name, &b.plugin.name));
+        out
+    }
 }
 
 #[derive(Debug, Default)]
@@ -120,6 +144,11 @@ impl Out<'_> {
         self.item(depth, ItemId::TrackPreset(p.id), &p.name, &p.tracks.join("、"), None);
     }
 
+    fn plugin_preset(&mut self, depth: u8, p: &PluginPreset, detail: &str) {
+        let item = ItemId::PluginPreset { plugin_id: p.plugin_id.clone(), addr: p.addr.clone() };
+        self.item(depth, item, &p.name, detail, None);
+    }
+
     fn file(&mut self, depth: u8, path: PathBuf, name: &str, detail: &str, facts: Facts) {
         let id = RowId::Item(ItemId::File(path));
         let (name, detail) = (name.to_string(), detail.to_string());
@@ -198,6 +227,31 @@ impl Out<'_> {
                 self.track_preset(depth + 1, p);
             }
         }
+        for OfPlugin { plugin, presets } in self.src.plugin_presets.clone() {
+            let open = self.parent(depth, RowId::Group(Group::PluginPresets { plugin_id: plugin.id.clone(), folder: Vec::new() }), &plugin.name);
+            if let Some(row) = self.built.rows.last_mut() {
+                row.detail.clone_from(&plugin.format_label);
+            }
+            if open {
+                self.preset_folder(depth + 1, presets, 0);
+            }
+        }
+    }
+
+    /// `level` 番目までのフォルダが同じ `presets` を、フォルダを先に並べる。
+    fn preset_folder(&mut self, depth: u8, presets: &[Listed], level: usize) {
+        let (here, inside): (Vec<_>, Vec<_>) =
+            presets.chunk_by(|a, b| a.preset.folder.get(level) == b.preset.folder.get(level)).partition(|c| c[0].preset.folder.len() <= level);
+        for chunk in inside {
+            let first = &chunk[0].preset;
+            let id = Group::PluginPresets { plugin_id: first.plugin_id.clone(), folder: first.folder[..=level].to_vec() };
+            if self.parent(depth, RowId::Group(id), &first.folder[level]) {
+                self.preset_folder(depth.saturating_add(1), chunk, level + 1);
+            }
+        }
+        for p in here.into_iter().flatten() {
+            self.plugin_preset(depth, &p.preset, "");
+        }
     }
 
     fn places(&mut self, kinds: KindSet) {
@@ -252,6 +306,11 @@ impl Out<'_> {
                 let p = self.src.track_presets.iter().find(|p| p.id == *id)?;
                 (p.name.clone(), "トラックプリセット".to_string(), None)
             }
+            ItemId::PluginPreset { plugin_id, addr } => {
+                let of = self.src.plugin_presets.iter().find(|of| of.plugin.id == *plugin_id)?;
+                let p = &of.presets.iter().find(|p| p.preset.addr == *addr)?.preset;
+                (p.name.clone(), place_of(of.plugin, p), None)
+            }
             ItemId::File(path) => {
                 let folder = path.parent().map_or_else(String::new, place_name);
                 (path.file_name()?.to_string_lossy().into_owned(), folder, None)
@@ -261,7 +320,7 @@ impl Out<'_> {
         Some(Row { id: RowId::Item(item), depth: 0, name, detail, expanded: None, missing, facts })
     }
 
-    // ---- 検索中 (平らな一覧。デバイス、プリセット、ファイルの順) ----
+    // ---- 検索中 (平らな一覧。デバイス、プリセット、ファイル、プラグイン自身のプリセットの順) ----
 
     fn find(&mut self, label: &Label, query: &str) {
         let src = self.src;
@@ -297,6 +356,21 @@ impl Out<'_> {
         if let Some(kinds) = files_of(label) {
             self.find_files(label, query, kinds);
         }
+        // 1 つのプラグインに何千もあるので、素材の後ろ。
+        if matches!(label, Label::All | Label::Presets) && !only_samples {
+            self.find_plugin_presets(query);
+        }
+    }
+
+    fn find_plugin_presets(&mut self, query: &str) {
+        let all = self.src.plugin_presets.iter().flat_map(|of| of.presets.iter().map(move |p| (of.plugin, p)));
+        let all: Vec<_> = all.collect();
+        let hits = crate::fuzzy::search(&all, query, |(plugin, p)| [&p.preset.name, &plugin.name, &p.words]);
+        let (hits, rest) = hits.split_at(hits.len().min(MAX_HITS));
+        self.built.hidden += rest.len();
+        for (plugin, p) in hits {
+            self.plugin_preset(0, &p.preset, &place_of(plugin, &p.preset));
+        }
     }
 
     fn find_files(&mut self, label: &Label, query: &str, kinds: KindSet) {
@@ -312,8 +386,13 @@ impl Out<'_> {
             let detail = if folder.is_empty() { place_name(&index.root) } else { folder };
             self.file(0, index.path(id), index.name(id), &detail, places[at].facts(id));
         }
-        self.built.hidden = total - hits.len();
+        self.built.hidden += total - hits.len();
     }
+}
+
+/// 検索の結果に出す、プリセットの居場所。
+fn place_of(plugin: &PluginPickEntry, p: &PluginPreset) -> String {
+    std::iter::once(&plugin.name).chain(&p.folder).map(String::as_str).collect::<Vec<_>>().join(" / ")
 }
 
 fn is_in(e: &PluginPickEntry, category: PluginCategory) -> bool {
@@ -335,6 +414,7 @@ pub fn facts_of(places: &[Placed<'_>], path: &Path) -> Facts {
 mod tests {
     use super::*;
     use crate::state::fm4_preset::PresetKey;
+    use common::plugin_preset::PresetAddr;
     use common::recovery::DocId;
 
     fn device(id: &str, name: &str, category: PluginCategory) -> PluginPickEntry {
@@ -368,12 +448,22 @@ mod tests {
             device("com.b", "Beta Verb", PluginCategory::Fx),
         ];
         let preset = [PresetEntry { id: DocId::new(), name: "ピアノ一式".into(), tracks: vec!["左".into(), "右".into()] }];
+        let of_alpha = |name: &str, folder: &[&str]| PluginPreset {
+            plugin_id: "com.a".into(),
+            name: name.into(),
+            folder: folder.iter().map(|f| f.to_string()).collect(),
+            creator: String::new(),
+            tags: vec!["warm".into()],
+            addr: PresetAddr::Vst3 { file: name.into() },
+        };
+        let gone = PluginPreset { plugin_id: "com.gone".into(), ..of_alpha("使えない", &[]) };
+        let listed = crate::plugin_presets::arrange(vec![of_alpha("Bass 10", &["Factory", "Bass"]), gone, of_alpha("Init", &[]), of_alpha("Bass 2", &["Factory", "Bass"])]);
         let values = [0.0];
         let fm4 = Fm4Entry { key: PresetKey::Factory(0), name: "Soft Piano", category: Category::EPiano, values: &values };
         check(dir.path(), &mut BrowserPrefs::default(), &|prefs, label, query, expanded| {
             let places = places.iter().map(|index| Placed { index, facts: &[] }).collect();
-            let (fm4, project) = (vec![fm4], Vec::new());
-            build(&Sources { prefs, devices: &devices, fm4, track_presets: &preset, places, project }, &View { label, query, wants: Wants::default(), order: Order::Best, expanded })
+            let (fm4, project, plugin_presets) = (vec![fm4], Vec::new(), OfPlugin::split(&listed, &devices));
+            build(&Sources { prefs, devices: &devices, fm4, track_presets: &preset, plugin_presets, places, project }, &View { label, query, wants: Wants::default(), order: Order::Best, expanded })
         });
     }
 
@@ -395,12 +485,28 @@ mod tests {
     }
 
     #[test]
+    fn プラグインのプリセットはフォルダの木になり_フォルダと札でも見つかる() {
+        with_sources(|_, prefs, build| {
+            let group = |folder: &[&str]| {
+                RowId::Group(Group::PluginPresets { plugin_id: "com.a".into(), folder: folder.iter().map(|f| f.to_string()).collect() })
+            };
+            let mut expanded = HashSet::from([group(&[])]);
+            let closed = build(prefs, &Label::Presets, "", &expanded);
+            assert_eq!(names(&closed), ["FM シンセ", "トラックプリセット", "Alpha Piano", "Factory", "Init"]);
+            expanded.extend([group(&["Factory"]), group(&["Factory", "Bass"])]);
+            let open = build(prefs, &Label::Presets, "", &expanded);
+            assert_eq!(names(&open)[3..], ["Factory", "Bass", "Bass 2", "Bass 10", "Init"]);
+            assert_eq!(names(&build(prefs, &Label::Presets, "bass warm", &HashSet::new())), ["Bass 2", "Bass 10"]);
+        });
+    }
+
+    #[test]
     fn 検索は種類をまたいで平らに並べ_入れ子の場所の同じファイルは_1_度だけ() {
         with_sources(|_, prefs, build| {
             let all = build(prefs, &Label::All, "piano", &HashSet::new());
-            assert_eq!(names(&all), ["Alpha Piano", "Soft Piano", "piano loop.wav", "piano.mid"]);
+            assert_eq!(names(&all), ["Alpha Piano", "Soft Piano", "piano loop.wav", "piano.mid", "Init", "Bass 2", "Bass 10"]);
             assert_eq!(all.rows[2].detail, "inner");
-            assert_eq!(names(&build(prefs, &Label::Presets, "piano", &HashSet::new())), ["Soft Piano"]);
+            assert_eq!(names(&build(prefs, &Label::Presets, "piano", &HashSet::new())), ["Soft Piano", "Init", "Bass 2", "Bass 10"]);
         });
     }
 

@@ -142,6 +142,8 @@ unsafe extern "C" {
     pub fn lilv_plugin_get_author_name(plugin: *const LilvPlugin) -> *mut LilvNode;
     pub fn lilv_plugin_get_project(plugin: *const LilvPlugin) -> *mut LilvNode;
     pub fn lilv_plugin_get_bundle_uri(plugin: *const LilvPlugin) -> *const LilvNode;
+    /// `<related> lv2:appliesTo <plugin>` の subject のうち、`type` の物。
+    pub fn lilv_plugin_get_related(plugin: *const LilvPlugin, type_: *const LilvNode) -> *mut LilvNodes;
     pub fn lilv_plugin_get_num_ports(plugin: *const LilvPlugin) -> u32;
     pub fn lilv_plugin_get_port_by_index(plugin: *const LilvPlugin, index: u32) -> *const LilvPort;
     pub fn lilv_plugin_get_required_features(plugin: *const LilvPlugin) -> *mut LilvNodes;

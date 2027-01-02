@@ -1337,6 +1337,8 @@ pub enum PluginCommand {
         controller_state: Option<Vec<u8>>,
         /// `PluginInstance::param_keys`。
         param_keys: Vec<ParamKey>,
+        /// 設定の代わりに読み込む、プラグイン自身のプリセット。
+        preset: Option<crate::plugin_preset::PresetAddr>,
         /// `PluginInstance::wired_aux_inputs`。
         wired_inputs: u8,
         generation: u64,
@@ -1992,6 +1994,7 @@ mod tests {
             initial_state: Some(vec![1, 2, 3]),
             controller_state: Some(vec![4]),
             param_keys: vec![(3, "gain".into())],
+            preset: Some(crate::plugin_preset::PresetAddr::Clap { file: None, load_key: Some("1".into()) }),
             wired_inputs: 2,
             generation: 9,
         };

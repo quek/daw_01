@@ -48,6 +48,7 @@ pub mod lipsync;
 pub mod piano;
 pub mod plugin_db;
 pub mod plugin_format;
+pub mod plugin_preset;
 pub mod plugin_metadata;
 pub mod plugin_ref;
 pub mod port_config;

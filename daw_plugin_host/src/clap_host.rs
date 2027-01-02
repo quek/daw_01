@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +10,7 @@ use clap_sys::ext::note_name::{CLAP_EXT_NOTE_NAME, clap_host_note_name};
 use clap_sys::ext::note_ports::{CLAP_EXT_NOTE_PORTS, clap_host_note_ports};
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_RESCAN_INFO, CLAP_PARAM_RESCAN_VALUES,
     clap_host_params, clap_param_clear_flags, clap_param_rescan_flags};
+use clap_sys::ext::preset_load::{CLAP_EXT_PRESET_LOAD, CLAP_EXT_PRESET_LOAD_COMPAT, clap_host_preset_load};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_host_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
 use clap_sys::host::clap_host;
@@ -54,6 +55,9 @@ pub struct Host {
     pub clap_note_ports: clap_host_note_ports,
     pub clap_audio_ports: clap_host_audio_ports,
     pub clap_state: clap_host_state,
+    clap_preset_load: clap_host_preset_load,
+    /// 最後にプリセットを読み込めなかった理由。
+    pub preset_error: RefCell<Option<String>>,
     /// プラグインの GUI の fd / タイマーを plugin-main の run loop に載せる口 (`crate::run_loop`)。
     pub clap_posix_fd: clap_sys::ext::posix_fd_support::clap_host_posix_fd_support,
     pub clap_timer: clap_sys::ext::timer_support::clap_host_timer_support,
@@ -116,6 +120,8 @@ impl Host {
             clap_state: clap_host_state {
                 mark_dirty: Some(state_mark_dirty),
             },
+            clap_preset_load: clap_host_preset_load { on_error: Some(preset_load_error), loaded: Some(preset_loaded) },
+            preset_error: RefCell::default(),
             clap_posix_fd: clap_sys::ext::posix_fd_support::clap_host_posix_fd_support {
                 register_fd: Some(gui_loop::register_fd),
                 modify_fd: Some(gui_loop::modify_fd),
@@ -227,6 +233,9 @@ unsafe extern "C" fn get_extension(
     if id_cstr == CLAP_EXT_STATE {
         return std::ptr::from_ref(&this.clap_state) as *const c_void;
     }
+    if id_cstr == CLAP_EXT_PRESET_LOAD || id_cstr == CLAP_EXT_PRESET_LOAD_COMPAT {
+        return std::ptr::from_ref(&this.clap_preset_load) as *const c_void;
+    }
     if id_cstr == clap_sys::ext::posix_fd_support::CLAP_EXT_POSIX_FD_SUPPORT {
         return std::ptr::from_ref(&this.clap_posix_fd) as *const c_void;
     }
@@ -235,6 +244,24 @@ unsafe extern "C" fn get_extension(
     }
     std::ptr::null()
 }
+
+/// `ext/preset-load.h` の `on_error`。理由は [`Host::preset_error`] に控え、頼んだ側が読む。
+unsafe extern "C" fn preset_load_error(
+    host: *const clap_host,
+    _kind: u32,
+    _location: *const c_char,
+    _load_key: *const c_char,
+    os_error: i32,
+    msg: *const c_char,
+) {
+    // SAFETY: CLAP が渡した host と、この呼び出しの間だけ生きている文字列。
+    let Some(this) = (unsafe { Host::from_clap(host) }) else { return };
+    let msg = crate::clap_plugin::c_str_to_string(msg);
+    this.preset_error.replace(Some(if os_error == 0 { msg } else { format!("{msg} (OS error {os_error})") }));
+}
+
+/// `ext/preset-load.h` の `loaded`。プラグインの窓の中で選んだプリセットを、こちらの一覧に映すことはしていない。
+unsafe extern "C" fn preset_loaded(_host: *const clap_host, _kind: u32, _location: *const c_char, _load_key: *const c_char) {}
 
 /// `ext/posix-fd-support.h` / `ext/timer-support.h` の host 側 (`[main-thread]`)。登録簿は
 /// [`crate::run_loop`]、持ち主はこの host の番地。plugin-main 以外のスレッドからの登録は run loop が断る。

@@ -306,7 +306,7 @@ impl AppData {
     /// v29: 要求 generation を採番して返す (呼び出し側は `SetSlotPlugin`
     /// に載せる)。 応答 (`SlotPluginLoaded` / `SlotPluginLoadFailed`) は
     /// この generation と一致するものだけ受理される (stale 応答 race guard)。
-    pub(crate) fn track_pending_load(&mut self, device_id: u64) -> u64 {
+    pub(crate) fn track_pending_load(&mut self, device_id: u64, sound: u64) -> u64 {
         self.ipc.next_plugin_load_generation =
             self.ipc.next_plugin_load_generation.wrapping_add(1).max(1);
         let generation = self.ipc.next_plugin_load_generation;
@@ -321,6 +321,7 @@ impl AppData {
             generation,
             lost: failed.as_ref().is_some_and(PluginProblem::is_lost) || previous.is_some_and(|load| load.lost),
             holds_track: failed.map(|_| false).or(previous.and_then(|load| load.holds_track)),
+            sound,
         };
         self.cur.pipc.pending_plugin_loads.insert(device_id, load);
         if self.cur.transport.pending_play.is_some() {

@@ -144,7 +144,7 @@ fn 無効な_vocal_トラックの歌唱メタデータは送らない() {
         device_id,
         daw_gui::app::LoadedDeviceInfo {
             plugin_id_str: common::plugin_db::BUILTIN_ID_VOICEVOX.to_string(),
-            token: common::protocol::InstanceToken(1),
+            token: common::protocol::InstanceToken(1), sound: 0,
         },
     );
     let metadata = |msgs: &[PluginCommand]| {

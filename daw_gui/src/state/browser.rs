@@ -13,12 +13,14 @@ use std::time::Instant;
 use common::audio_decode::AudioOverview;
 use common::fm4_presets::{Category, factory};
 use common::model::Note;
+use common::plugin_preset::PresetAddr;
 use common::protocol::ProjectKey;
 use common::recovery::DocId;
 use serde::{Deserialize, Serialize};
 
 use crate::app_types::PluginCategory;
 use crate::browser_index::{FileKind, FolderIndex};
+use crate::plugin_presets::Listed;
 use crate::sample_facts::worker::Listener;
 use crate::sample_facts::{Facts, Order, Shape, Tag, Wants};
 use crate::state::fm4_preset::PresetKey;
@@ -121,6 +123,8 @@ pub enum ItemId {
     Device(String),
     /// 内蔵 FM シンセの音色。
     Fm4(PresetKey),
+    /// 外部プラグインが自分で持つプリセット。
+    PluginPreset { plugin_id: String, addr: PresetAddr },
     TrackPreset(DocId),
     File(PathBuf),
 }
@@ -133,6 +137,7 @@ impl ItemId {
             Self::Device(id) => format!("device:{id}"),
             Self::Fm4(PresetKey::Factory(i)) => format!("fm4_factory:{}", factory().get(*i)?.name),
             Self::Fm4(PresetKey::User(id)) => format!("fm4:{id}"),
+            Self::PluginPreset { plugin_id, addr } => format!("plugin_preset:{}", serde_json::to_string(&(plugin_id, addr)).ok()?),
             Self::TrackPreset(id) => format!("track_preset:{id}"),
             Self::File(path) => format!("file:{}", path.to_str()?),
         })
@@ -145,6 +150,10 @@ impl ItemId {
             "device" => Self::Device(rest.to_string()),
             "fm4_factory" => Self::Fm4(PresetKey::Factory(factory().iter().position(|f| f.name == rest)?)),
             "fm4" => Self::Fm4(PresetKey::User(DocId::parse(rest)?)),
+            "plugin_preset" => {
+                let (plugin_id, addr) = serde_json::from_str(rest).ok()?;
+                Self::PluginPreset { plugin_id, addr }
+            }
             "track_preset" => Self::TrackPreset(DocId::parse(rest)?),
             "file" => Self::File(rest.into()),
             _ => return None,
@@ -166,12 +175,14 @@ impl ItemId {
 }
 
 /// 一覧の見出し (開閉できる、フォルダではないまとまり)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Group {
     Devices(PluginCategory),
     Presets,
     Fm4,
     Fm4Category(Category),
+    /// プラグインのプリセットと、その中のフォルダ (外側から。空 = プラグインそのもの)。
+    PluginPresets { plugin_id: String, folder: Vec<String> },
     TrackPresets,
 }
 
@@ -462,6 +473,9 @@ pub struct BrowserState {
     pub renaming: Option<(u8, String)>,
     pub places: HashMap<PathBuf, PlaceIndex>,
     pub track_presets: Vec<crate::track_preset_store::PresetEntry>,
+    /// 並べてある (`plugin_presets::arrange`)。
+    pub plugin_presets: Vec<Listed>,
+    pub collecting_presets: bool,
     pub preview: Option<Preview>,
     /// 音色を鳴らした WAV の置き場。終わると消える。
     pub sounds_dir: Option<tempfile::TempDir>,
@@ -543,6 +557,7 @@ mod tests {
             ItemId::Fm4(PresetKey::Factory(3)),
             ItemId::Fm4(PresetKey::User(DocId::new())),
             ItemId::TrackPreset(DocId::new()),
+            ItemId::PluginPreset { plugin_id: "a:b".into(), addr: PresetAddr::Clap { file: None, load_key: Some("x:\"1".into()) } },
             ItemId::File("/a b/キック:1.wav".into()),
         ];
         for item in items {

@@ -123,8 +123,8 @@ impl AppData {
         // 応答のみ受理する。 A→B と連続差し替えしたとき、 A の stale 応答が
         // B を載せた song device を巻き戻すのを防ぐ。 entry が無い (= 既に
         // 最新世代を処理済み / disconnect で clear 済み) 場合も stale 扱い。
-        match self.cur.pipc.pending_plugin_loads.get(&device_id) {
-            Some(load) if load.generation == generation => {}
+        let sound = match self.cur.pipc.pending_plugin_loads.get(&device_id) {
+            Some(load) if load.generation == generation => load.sound,
             latest => {
                 tracing::warn!(
                     device_id,
@@ -134,7 +134,7 @@ impl AppData {
                 );
                 return;
             }
-        }
+        };
         // chain の該当位置に `PluginInstance` を書き戻すために、 いまの
         // 所属 track と位置を **その場で引き直す** (保持はしない)。
         let coords = find_device_by_id(self.cur.song_doc.song(), device_id);
@@ -164,10 +164,13 @@ impl AppData {
         }
         if let Some(reason) = state_load_error.filter(|_| !said_again) {
             // 利用者に見せる文言なのでトラックは表示名で出す (id はヘッダのどこにも出ていない、r.md #133)。
-            let msg = format!(
-                "Plugin state 復元失敗 (トラック「{}」 device {index}, id={id}): {reason}",
-                self.cur.song_doc.song().track_display_name(track_id)
-            );
+            let song = self.cur.song_doc.song();
+            let fresh = song.plugin_by_id(device_id).is_some_and(|p| p.sound.is_some() && p.state.is_none());
+            let msg = if fresh {
+                format!("プリセットを読み込めませんでした (元に戻すと、前の音に戻ります): {reason}")
+            } else {
+                format!("Plugin state 復元失敗 (トラック「{}」 device {index}, id={id}): {reason}", song.track_display_name(track_id))
+            };
             tracing::error!(track = track_id, index, %id, %reason, "state_load failed (notified by plugin host)");
             self.ui_ephemeral.status_message = msg;
         }
@@ -181,6 +184,7 @@ impl AppData {
             LoadedDeviceInfo {
                 plugin_id_str: id.clone(),
                 token,
+                sound,
             },
         );
         // 注意: ここでトラックを足してはいけない。 子プロセスの
@@ -1193,7 +1197,7 @@ impl AppData {
     pub(crate) fn take_in_states(&mut self, states: &[SlotState], missed: &HashSet<u64>) -> PluginStateWriteBack {
         // r.md #160: どの種類の応答でも、エディタ窓へ入力が届いた device を控える (閉じるときに比べる対象)。
         self.cur.pipc.plugin_state_baseline.observe_touches(states);
-        let write_back = PluginStateWriteBack::new(states, self.cur.pipc.plugin_state_baseline.unrestored());
+        let write_back = PluginStateWriteBack::new(states, self.cur.pipc.plugin_state_baseline.unrestored(), &self.cur.pipc.loaded_devices);
         self.cur.song_doc.write_back_plugin_state(|song| write_back.apply(song));
         self.note_window_edits(states);
         // r.md #160: この応答が確実に含むのは、要求を送った時点までに報告された変更。
@@ -1233,6 +1237,7 @@ impl AppData {
             DeferredEdit::DuplicateTracks { track_ids, linked } => {
                 self.duplicate_tracks_inner(&track_ids, linked)
             }
+            DeferredEdit::LoadPluginPreset { device_id, addr } => self.load_plugin_preset_inner(device_id, addr),
         }
     }
 

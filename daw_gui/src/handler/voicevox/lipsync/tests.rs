@@ -275,7 +275,7 @@ fn 声より先に作った口は声ができたら作り直す() {
             let vox = PluginInstance::with_ports(VOX.into(), PluginFormat::Builtin, PortConfig::default());
             s.tracks[0].devices.push(Device::Plugin(PluginInstance { id: DEVICE, ..vox }));
         });
-        let loaded = LoadedDeviceInfo { plugin_id_str: VOX.into(), token: InstanceToken(1) };
+        let loaded = LoadedDeviceInfo { plugin_id_str: VOX.into(), token: InstanceToken(1), sound: 0 };
         app.cur.pipc.loaded_devices.insert(DEVICE, loaded);
         deliver_as(&mut app, &order, true, guessed);
         assert!(has_mouth(&app) && is_latest(&app));

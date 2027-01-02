@@ -33,17 +33,20 @@ use clap_sys::ext::params::{
     CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID, CLAP_PARAM_IS_PERIODIC, CLAP_PARAM_IS_READONLY,
     CLAP_PARAM_IS_STEPPED, CLAP_PARAM_REQUIRES_PROCESS, clap_param_info, clap_plugin_params,
 };
+use clap_sys::ext::preset_load::{CLAP_EXT_PRESET_LOAD, CLAP_EXT_PRESET_LOAD_COMPAT, clap_plugin_preset_load};
 use clap_sys::ext::render::{
     CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME, clap_plugin_render,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
+use clap_sys::factory::preset_discovery::{CLAP_PRESET_DISCOVERY_LOCATION_FILE, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN};
 use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::{CLAP_PROCESS_ERROR, clap_process};
 use clap_sys::stream::{clap_istream, clap_ostream};
+use common::plugin_preset::PresetAddr;
 use common::protocol::{RenderMode, TailLength};
 
 use crate::clap_notes::{self, InNote};
@@ -926,6 +929,22 @@ impl LoadedPlugin for ClapPlugin {
         };
         let ok = unsafe { load(self.plugin, &stream) };
         anyhow::ensure!(ok, "plugin_state.load returned false");
+        Ok(())
+    }
+
+    fn load_preset(&mut self, preset: &PresetAddr) -> Result<()> {
+        let PresetAddr::Clap { file, load_key } = preset else { anyhow::bail!("not a CLAP preset") };
+        let get = unsafe { (*self.plugin).get_extension }.context("get_extension is null")?;
+        let find = |id: &CStr| unsafe { get(self.plugin, id.as_ptr()).cast::<clap_plugin_preset_load>().as_ref() };
+        let ext = find(CLAP_EXT_PRESET_LOAD).or_else(|| find(CLAP_EXT_PRESET_LOAD_COMPAT));
+        let load = ext.and_then(|e| e.from_location).context("the plugin cannot load presets from the host")?;
+        let text = |s: &Option<String>| s.as_deref().map(CString::new).transpose().context("preset address contains NUL");
+        let (file, load_key) = (text(file)?, text(load_key)?);
+        let kind = if file.is_some() { CLAP_PRESET_DISCOVERY_LOCATION_FILE } else { CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN };
+        let ptr = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        self.host.preset_error.take();
+        let ok = unsafe { load(self.plugin, kind, ptr(&file), ptr(&load_key)) };
+        anyhow::ensure!(ok, "{}", self.host.preset_error.take().unwrap_or_else(|| "the plugin refused the preset".into()));
         Ok(())
     }
 

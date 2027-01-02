@@ -112,6 +112,8 @@ fn draw_status(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     let flat = !b.query.trim().is_empty() || b.filter != Filter::default() || b.order != Order::Best;
     let text = if b.is_scanning() {
         "フォルダを読んでいます…".to_string()
+    } else if b.collecting_presets && b.plugin_presets.is_empty() && matches!(b.label, Label::All | Label::Presets) {
+        "プラグインのプリセットを集めています…".to_string()
     } else if b.hidden_hits > 0 && matches!(b.order, Order::Random(_)) {
         format!("{} 件から {} 件を選びました", b.rows.len() + b.hidden_hits, b.rows.len())
     } else if b.hidden_hits > 0 {
@@ -187,7 +189,7 @@ fn kind_color(app: &AppData, item: &ItemId) -> Color {
         entry.and_then(|e| e.categories.first()).map_or(p.text_faint, |c| tag_color(*c, &app.theme))
     };
     match item {
-        ItemId::Device(id) => of_device(id),
+        ItemId::Device(id) | ItemId::PluginPreset { plugin_id: id, .. } => of_device(id),
         ItemId::Fm4(_) | ItemId::TrackPreset(_) => daw.tag_instrument,
         ItemId::File(_) => match item.file_kind() {
             Some(FileKind::Audio) => p.waveform_for(p.panel, daw_ui_core::theme::WaveformInk::Normal),

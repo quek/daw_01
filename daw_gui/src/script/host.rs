@@ -392,7 +392,7 @@ impl ScriptHost {
     pub(super) fn flush_after_call(&mut self) {
         if let Link::Headless(h) = &mut self.link {
             for ev in h.background.drain() {
-                if matches!(ev, AppEvent::Browser(_)) {
+                if matches!(ev, AppEvent::Browser(_) | AppEvent::PluginDbRescanCompleted) {
                     h.app.handle_event(ev);
                 }
             }
@@ -514,6 +514,7 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
         | PluginEvent::SlotPluginShmemReleased { .. }
         | PluginEvent::SlotPluginLoadFailed { .. }
         | PluginEvent::SlotPluginLost { .. }
+        | PluginEvent::SlotPluginUnloaded { .. }
         | PluginEvent::AllPluginStates { .. }
         | PluginEvent::PluginStatesSoFar { .. }
         | PluginEvent::PluginHostStuck { .. }
@@ -532,10 +533,6 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
         // 落ちたことが隠れる (待ちが timeout する方が検証として正しい)。
         PluginEvent::ChildDisconnected if app.ipc.respawn_crashed_children => {
             app.handle_event(AppEvent::Plugin(msg.clone()));
-        }
-        PluginEvent::SlotPluginUnloaded { device: DeviceAddr { device_id, .. } } => {
-            app.on_plugin_latency_changed(*device_id, 0, false);
-            app.set_device_tail(*device_id, common::protocol::TailLength::Unknown);
         }
         PluginEvent::PluginLatencyChanged { device: DeviceAddr { device_id, .. }, samples, from_song } => {
             // GUI mode と同じく **device 単位のまま** engine へ中継する

@@ -16,6 +16,7 @@ mod clap_scan;
 mod clean_state;
 mod plugin_paths;
 mod plugin_scan;
+mod preset_scan;
 mod vst3_scan;
 mod clap_host;
 mod clap_out_events;
@@ -104,6 +105,7 @@ mod vst3_host;
 mod vst3_params;
 mod vst3_parts;
 mod vst3_plugin;
+mod vst3_preset;
 #[cfg(test)]
 mod vst3_plugin_tests;
 mod vst3_stream;
@@ -118,6 +120,7 @@ use std::time::Instant;
 use anyhow::Result;
 use common::model::ParamKey;
 use common::plugin_format::PluginFormat;
+use common::plugin_preset::PresetAddr;
 use common::plugin_ref::process_data_shmem_id;
 use common::protocol::{AraArchive, AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState, TailLength, WindowEdits};
 use tokio::sync::mpsc as tmpsc;
@@ -593,6 +596,7 @@ impl PluginHost {
                 initial_state,
                 controller_state,
                 param_keys,
+                preset,
                 wired_inputs,
                 generation,
             } => {
@@ -604,6 +608,7 @@ impl PluginHost {
                     initial_state,
                     controller_state,
                     param_keys,
+                    preset.as_ref(),
                     wired_inputs,
                     generation,
                 );
@@ -804,6 +809,7 @@ impl PluginHost {
         initial_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
         param_keys: Vec<ParamKey>,
+        preset: Option<&PresetAddr>,
         wired_inputs: u8,
         generation: u64,
     ) {
@@ -903,23 +909,16 @@ impl PluginHost {
         // (silent corruption fix)。plugin 自体は default 状態で進む。
         let ara_ms = t_ara.elapsed().as_millis();
         let t_state = Instant::now();
-        let state_load_error: Option<String> = if let Some(bytes) = initial_state {
-            match plugin.state_load(&bytes) {
-                Ok(()) => None,
-                Err(e) => {
-                    let reason = format!("{e:#}");
-                    tracing::error!(
-                        ?device,
-                        plugin = %plugin_id,
-                        error = %reason,
-                        "state_load failed (= plugin は default 状態で進む)",
-                    );
-                    Some(reason)
-                }
-            }
-        } else {
-            None
+        let restored = match (&initial_state, preset) {
+            (Some(bytes), _) => plugin.state_load(bytes),
+            (None, Some(preset)) => plugin.load_preset(preset),
+            (None, None) => Ok(()),
         };
+        let state_load_error: Option<String> = restored.err().map(|e| {
+            let reason = format!("{e:#}");
+            tracing::error!(?device, plugin = %plugin_id, error = %reason, "state / preset load failed (= plugin は default 状態で進む)");
+            reason
+        });
         if state_load_error.is_none() && let Some(bytes) = controller_state.filter(|bytes| !bytes.is_empty()) {
             plugin.controller_state_load(&bytes);
         }
@@ -1393,6 +1392,7 @@ mod tests {
             initial_state: None,
             controller_state: None,
             param_keys: vec![],
+            preset: None,
             wired_inputs: 0,
             generation: 1,
         });

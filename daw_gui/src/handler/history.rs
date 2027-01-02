@@ -15,6 +15,9 @@
 //! plugin state は履歴に属さない (host が持つ最新が正で、undo でツマミは戻らない)。往復の応答は live と undo / redo の
 //! 全 Song へ書き戻す ([`PluginStateWriteBack`] / `SongDoc::write_back_plugin_state`) ので、次に同じ device を載せ直す
 //! どの経路 (redo / undo / 履歴ジャンプ / 再有効化) も最新の値で載る。
+//!
+//! 例外はプラグイン自身のプリセットを読み込んだとき。前の音と後の音は別の物として (`PluginInstance::sound`)、設定は同じ音の
+//! Song にだけ書く。取り消すと、前の音で載せ直す。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -128,6 +131,8 @@ pub(crate) struct PluginStateWriteBack {
     states: HashMap<u64, DeviceState>,
     /// 設定を書かない device の分も入れる (param の番号の対応は、設定に依らない)。
     param_keys: HashMap<u64, Arc<[ParamKey]>>,
+    /// 答えた instance の音の番号 ([`LoadedDeviceInfo::sound`])。
+    sounds: HashMap<u64, u64>,
 }
 
 /// 1 device ぶんの書き戻し: `PluginInstance::state` と、plug-in が出したときだけの `controller_state` と ARA archive (とその目次)。
@@ -139,9 +144,10 @@ struct DeviceState {
 
 impl PluginStateWriteBack {
     /// `unrestored` = 読み込みで設定を戻せず、まだ誰も触っていない device。中身は既定の値なので書かず、曲の設定を残す。
-    pub(crate) fn new(states: &[SlotState], unrestored: &HashSet<u64>) -> Self {
+    pub(crate) fn new(states: &[SlotState], unrestored: &HashSet<u64>, loaded: &HashMap<u64, LoadedDeviceInfo>) -> Self {
         let keyed = states.iter().filter(|s| !s.param_keys.is_empty());
         let param_keys = keyed.map(|s| (s.device_id, s.param_keys.as_slice().into())).collect();
+        let sounds = states.iter().filter_map(|s| Some((s.device_id, loaded.get(&s.device_id)?.sound))).collect();
         let states = states
             .iter()
             .filter(|s| !unrestored.contains(&s.device_id))
@@ -166,7 +172,7 @@ impl PluginStateWriteBack {
                 (s.device_id, DeviceState { state, controller_state, ara_archive })
             })
             .collect();
-        Self { states, param_keys }
+        Self { states, param_keys, sounds }
     }
 
     /// `song` の同じ id の plugin へ書く。
@@ -181,6 +187,9 @@ impl PluginStateWriteBack {
             let Some(written) = self.states.get(&p.id) else {
                 return;
             };
+            if self.sounds.get(&p.id).is_some_and(|sound| *sound != p.sound_id()) {
+                return;
+            }
             p.state = written.state.clone();
             // 取れなかったときは、前に保存した物を残す。空は「無くなった」。
             if let Some(controller_state) = &written.controller_state {

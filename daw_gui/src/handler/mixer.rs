@@ -87,6 +87,18 @@ impl AppData {
         at: InsertAt,
         open_gui: bool,
     ) -> Option<u64> {
+        self.add_plugin_with_preset(id, dest, at, open_gui, None)
+    }
+
+    /// [`Self::add_plugin_from_db`]。`preset` = 載せるときに読み込ませる、プラグイン自身のプリセット。
+    pub(crate) fn add_plugin_with_preset(
+        &mut self,
+        id: &str,
+        dest: common::model::ChainRef,
+        at: InsertAt,
+        open_gui: bool,
+        preset: Option<common::plugin_preset::PresetAddr>,
+    ) -> Option<u64> {
         // r.md #110: 「Parallel」 は plugin ではなく container、 r.md #129 (Q8): 内蔵 4 種は daw_audio が
         // in-process で処理する device。 どちらも DB を引かない。内蔵は Shift なし (= GUI を開く) なら Par を開く。
         if let Some(kind) = common::model::NativeKind::from_picker_id(id) {
@@ -124,6 +136,7 @@ impl AppData {
         let device_id = self.edit_song(|song| song.alloc_device_id())?;
 
         let is_video = ports.is_video();
+        let sound = preset.map(|addr| Arc::new(common::plugin_preset::LoadedSound::new(addr)));
         // r.md #131: 無効なトラックへ足した plugin は Song に置くだけ (有効に戻したとき reconcile が載せる)。
         if !is_video && self.cur.song_doc.song().track_effectively_enabled(owner) {
             // ユーザーが手動追加した plugin は load 完了時に daw_audio 再 sync +
@@ -133,7 +146,7 @@ impl AppData {
             self.cur.pipc
                 .pending_added_plugin_finalize
                 .insert(device_id, open_gui);
-            self.send_set_slot_plugin(device_id, &entry_id, (entry_format, ""), SavedSlot::default());
+            self.send_set_slot_plugin(device_id, &entry_id, (entry_format, ""), SavedSlot { sound: sound.clone(), ..SavedSlot::default() });
         }
 
         // マスターの映像効果は、挿しただけでは手元に出ない。見る手を知らせる。
@@ -147,6 +160,7 @@ impl AppData {
         let mut new_device = common::model::PluginInstance {
             id: device_id,
             hybrid_instrument,
+            sound,
             ..common::model::PluginInstance::with_ports(entry_id, entry_format, ports)
         };
         // シードを持つ映像効果は、挿すたびに別の絵にする。
@@ -370,6 +384,7 @@ impl AppData {
         self.ipc.plugin_db = Some(Arc::new(new_db));
         self.rebuild_picker_entries();
         self.refresh_picker_visible();
+        self.scan_plugin_presets();
         // (r.md #5 ARA2) A rescan can reclassify an already-loaded plug-in as
         // ARA-capable (e.g. a cache that predated ARA detection). Re-resolve ARA
         // documents so such a plug-in gets its `SetupAraDocument` now instead of

@@ -8,6 +8,7 @@ use common::model::ChainRef;
 
 use crate::app_types::ImportTrackTarget;
 use crate::browser_index::{FolderIndex, NodeId};
+use crate::plugin_presets::Listed;
 use crate::sample_facts::{Facts, Order};
 use crate::sample_facts::sound::SoundFacts;
 use crate::state::browser::{Filter, ItemId, Label, Picture, PreviewContent, RowId};
@@ -90,6 +91,8 @@ pub enum BrowserEvent {
     Scanned { request: u64, root: PathBuf, index: Option<Arc<FolderIndex>>, facts: Vec<Facts> },
     /// 読み終えた場所の中身が変わった。
     PlaceChanged { request: u64, root: PathBuf },
+    /// プラグインが自分で持つプリセットの一覧 (`None` = 集められなかった)。`done` = 集め終わった (控えを読んだだけではない)。
+    PluginPresets { presets: Option<Vec<Listed>>, done: bool },
     /// ファイルマネージャーで、入っているフォルダを開く。
     OpenFolder(PathBuf),
     /// 試聴を始める / 止める。

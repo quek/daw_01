@@ -27,6 +27,8 @@ pub(crate) struct SavedSlot {
     pub param_keys: Vec<ParamKey>,
     /// つながっているサイドチェイン ([`PluginInstance::wired_aux_inputs`])。
     pub wired_inputs: u8,
+    /// 最後に読み込んだプリセット。`state` が無ければ読み込ませる。
+    pub sound: Option<std::sync::Arc<common::plugin_preset::LoadedSound>>,
 }
 
 impl AppData {
@@ -893,6 +895,8 @@ impl AppData {
     pub(crate) fn apply_slot_reconcile_actions(&mut self, actions: Vec<SlotReconcileAction>) {
         let mut removals = Vec::new();
         let mut loads = Vec::new();
+        let back: std::collections::HashSet<u64> =
+            actions.iter().filter(|a| matches!(a, SlotReconcileAction::LoadDevice { .. })).map(SlotReconcileAction::device_id).collect();
         for action in actions {
             match action {
                 SlotReconcileAction::RemoveDevice { device_id } => removals.push(device_id),
@@ -902,7 +906,8 @@ impl AppData {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
                     let Some(inst) = self.cur.song_doc.plugin_by_id(device_id).filter(|_| !self.is_set_aside(device_id)) else { continue };
                     let (format, name, wired_inputs) = (inst.format, inst.name.clone(), inst.wired_aux_inputs());
-                    let saved = SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs };
+                    let sound = inst.sound.clone();
+                    let saved = SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs, sound };
                     loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, (format, &name), saved));
                 }
             }
@@ -912,6 +917,7 @@ impl AppData {
             tracing::info!(device_id, "reconcile: removing extra host device");
             // close the editor before removing (see
             // remove_devices_inner for the ordering rationale).
+            let was_open = self.cur.pipc.open_plugin_guis.contains_key(&device_id);
             self.cleanup_slot_gui(device_id);
             // **`ClosePluginShmem` を `RemoveSlotPlugin` より先に送る**
             // (順序は死守。 audio worker が unmapped shmem を踏むと
@@ -922,6 +928,13 @@ impl AppData {
             self.send_audio(AudioCommand::ClosePluginShmem { project: self.pk(), device_id });
             self.send_plugin(PluginCommand::RemoveSlotPlugin { device: self.dev(device_id) });
             self.cur.pipc.loaded_devices.remove(&device_id);
+            if back.contains(&device_id) {
+                // 別の音で載せ直すだけ (応答待ちは、もう新しい方)。開いていた窓は、載ったらまた開く。
+                if was_open {
+                    self.cur.pipc.pending_added_plugin_finalize.insert(device_id, true);
+                }
+                continue;
+            }
             self.cur.pipc.pending_plugin_loads.remove(&device_id);
             // r.md #131: 追加直後の GUI 自動 open 予約も落とす (無効化したトラックの窓が load 応答後に開かない)。
             self.cur.pipc.pending_added_plugin_finalize.remove(&device_id);
@@ -1093,8 +1106,9 @@ impl AppData {
         let format = entry.format;
         let path = entry.path.clone();
         let resolved_id = entry.id.clone();
-        let generation = self.track_pending_load(device_id);
-        let SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs } = saved;
+        let SavedSlot { state: initial_state, controller_state, param_keys, wired_inputs, sound } = saved;
+        let generation = self.track_pending_load(device_id, sound.as_ref().map_or(0, |s| s.id));
+        let preset = sound.filter(|_| initial_state.is_none()).map(|s| s.addr.clone());
         self.cur.pipc.sent_wired_inputs.insert(device_id, wired_inputs);
         Some(PluginCommand::SetSlotPlugin {
             device: self.dev(device_id),
@@ -1104,6 +1118,7 @@ impl AppData {
             initial_state,
             controller_state,
             param_keys,
+            preset,
             wired_inputs,
             generation,
         })
@@ -1124,6 +1139,7 @@ impl AppData {
             param_keys: inst.param_keys.to_vec(),
             // 配線も `inst` から読む (曲を開くときは、まだ前の曲が据わっている)。
             wired_inputs: inst.wired_aux_inputs(),
+            sound: inst.sound.clone(),
         };
         self.send_set_slot_plugin(inst.id, &inst.plugin_id, (inst.format, inst.name.as_str()), saved)
     }

@@ -275,7 +275,7 @@ fn populate(app: &mut AppData) -> Project {
         voicevox,
         LoadedDeviceInfo {
             plugin_id_str: BUILTIN_ID_VOICEVOX.to_string(),
-            token: common::protocol::InstanceToken(1),
+            token: common::protocol::InstanceToken(1), sound: 0,
         },
     );
     let vocal_clip = place(
@@ -371,7 +371,7 @@ fn populate(app: &mut AppData) -> Project {
         talk_voicevox,
         LoadedDeviceInfo {
             plugin_id_str: BUILTIN_ID_VOICEVOX.to_string(),
-            token: common::protocol::InstanceToken(2),
+            token: common::protocol::InstanceToken(2), sound: 0,
         },
     );
     add_plugin(app, talk, SUBTITLE_ID);

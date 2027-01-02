@@ -7,6 +7,7 @@
 //   MARKS_TWICE  再生中に、同じ位置で 2 回続けて process() が呼ばれたら、ファイル <id>.twice を作る (場所は環境変数 ODD_CLAP_DIR)。
 //   ABORTS       読み込むと落ちる。
 //   SLEEPS       読み込むと、孫プロセスを残して戻ってこない。
+//   PRESETS      プリセットを 2 つ (warm / cold) 持つ。設定は、読み込んだプリセットの名前だけ。
 //
 // ID = plugin id。ヘッダー (clap 1.2) の形をそのまま書き写してある。
 #include <pthread.h>
@@ -101,10 +102,61 @@ static bool load(const plugin_t *p, const istream_t *s) {
     while (s->read(s, &byte, 1) > 0) {}
     return true;
 }
+#ifdef PRESETS
+static char loaded[16] = "init";
+static bool save_preset(const plugin_t *p, const ostream_t *s) { return s->write(s, loaded, strlen(loaded)) == (int64_t)strlen(loaded); }
+static bool restore_preset(const plugin_t *p, const istream_t *s) {
+    memset(loaded, 0, sizeof loaded);
+    return s->read(s, loaded, sizeof loaded - 1) > 0;
+}
+static bool from_location(const plugin_t *p, uint32_t kind, const char *location, const char *key) {
+    if (kind != 1 || location) return false;
+    strcpy(loaded, key);
+    return true;
+}
+static const struct { void *save, *load; } preset_state = {save_preset, restore_preset};
+static const struct { void *from_location; } preset_load = {from_location};
+
+typedef struct receiver {
+    void *data;
+    void (*on_error)(const struct receiver *, int32_t, const char *);
+    bool (*begin)(const struct receiver *, const char *name, const char *key);
+    void (*plugin_id)(const struct receiver *, const char *const id[2]);
+} receiver_t;
+typedef struct indexer {
+    version_t version; const char *info[4]; void *data;
+    void *filetype;
+    bool (*location)(const struct indexer *, const void *);
+} indexer_t;
+static const indexer_t *indexer;
+static const struct { version_t v; const char *id, *name, *vendor; } provider_desc = {{1, 2, 0}, "presets", "presets", ""};
+static bool provider_init(const void *p) {
+    static const struct { uint32_t flags; const char *name; uint32_t kind; const char *location; } inside = {1, "Factory", 1, 0};
+    return indexer->location(indexer, &inside);
+}
+static void provider_destroy(const void *p) {}
+static bool metadata(const void *p, uint32_t kind, const char *location, const receiver_t *r) {
+    static const char *const names[][2] = {{"Warm Pad", "warm"}, {"Cold Pad", "cold"}}, *const id[2] = {"clap", ID};
+    for (int i = 0; i < 2; i++)
+        if (r->begin(r, names[i][0], names[i][1])) r->plugin_id(r, id);
+    return true;
+}
+static const struct { const void *desc; void *data, *init, *destroy, *metadata, *extension; } provider =
+    {&provider_desc, 0, provider_init, provider_destroy, metadata, 0};
+static uint32_t providers(const void *f) { return 1; }
+static const void *provider_at(const void *f, uint32_t i) { return &provider_desc; }
+static const void *provider_create(const void *f, const indexer_t *i, const char *id) { indexer = i; return &provider; }
+static const struct { void *count, *get, *create; } presets = {providers, provider_at, provider_create};
+#endif
+
 static const struct { void *on_timer; } timer = {on_timer};
 static const struct { void *save, *load; } state = {save, load};
 static const void *get_extension(const plugin_t *p, const char *id) {
     if (!strcmp(id, "clap.timer-support")) return &timer;
+#ifdef PRESETS
+    if (!strcmp(id, "clap.state")) return &preset_state;
+    if (!strcmp(id, "clap.preset-load/2")) return &preset_load;
+#endif
     if (!strcmp(id, "clap.state")) return &state;
     return 0;
 }
@@ -128,5 +180,10 @@ static bool entry_init(const char *path) {
     return true;
 }
 static void entry_deinit(void) {}
-static const void *get_factory(const char *id) { return strcmp(id, "clap.plugin-factory") ? 0 : &factory; }
+static const void *get_factory(const char *id) {
+#ifdef PRESETS
+    if (!strcmp(id, "clap.preset-discovery-factory/2")) return &presets;
+#endif
+    return strcmp(id, "clap.plugin-factory") ? 0 : &factory;
+}
 __attribute__((visibility("default"))) const struct { version_t v; void *init, *deinit, *get_factory; } clap_entry = {{1, 2, 0}, entry_init, entry_deinit, get_factory};

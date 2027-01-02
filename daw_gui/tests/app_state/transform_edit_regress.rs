@@ -71,7 +71,7 @@ fn add_loaded_vocal_track(app: &mut daw_gui::app::AppData) {
         VOCAL_DEVICE_ID,
         LoadedDeviceInfo {
             plugin_id_str: common::plugin_db::BUILTIN_ID_VOICEVOX.to_string(),
-            token: common::protocol::InstanceToken(1),
+            token: common::protocol::InstanceToken(1), sound: 0,
         },
     );
 }

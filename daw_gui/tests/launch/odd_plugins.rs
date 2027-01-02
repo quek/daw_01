@@ -95,3 +95,15 @@ fn reloading_a_plugin_that_does_not_answer_brings_the_rest_back() {
     assert!(dir.path().join("test.good.played").exists(), "戻った物が再生で動く");
     assert!(!dir.path().join("test.good.twice").exists(), "読まずに残した物の代わりに、ほかの物を走らせない");
 }
+
+/// プラグイン自身のプリセットを、ブラウザから入れて、替えて、元に戻す (`tests/scripts/plugin_presets.js`)。
+#[test]
+fn a_plugins_own_presets_are_added_replaced_and_undone_from_the_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    build(dir, "synth", Some("PRESETS"));
+    script::run_with("plugin_presets.js", |cmd| {
+        cmd.env("XDG_DATA_HOME", dir.join("data")).env("CLAP_PATH", dir).env("VST3_PATH", "").env_remove("LV2_PATH");
+        cmd.args(["--arg".to_owned(), format!("song={}", dir.join("song.daw").display())]);
+    });
+}

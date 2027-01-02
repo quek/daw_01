@@ -9,7 +9,7 @@ use tokio::sync::mpsc as tmpsc;
 use crate::plugin_thread::{self, MainLoopExit, PluginThread, PluginThreadSender};
 use crate::selftest::{ara_selftest, editor_selftest};
 use crate::shell_link::{Early, Note};
-use crate::{HostMsg, clap_plugin, load_bench, plugin_scan, scan_worker, vst3_plugin};
+use crate::{HostMsg, clap_plugin, load_bench, plugin_scan, preset_scan, scan_worker, vst3_plugin};
 
 pub(crate) async fn run(early: Early) -> Result<()> {
     // probe (--probe-vst3 / --probe-clap) の早期 return より前に guard を束縛し、
@@ -63,9 +63,9 @@ pub(crate) async fn run(early: Early) -> Result<()> {
     // one-shot plugin scan モード (`--scan-plugins [--skip <path>]… [--limit-ms <n>]`)。daw_gui の cold-start / rescan が
     // このプロセスを使い捨てで起動し、システムの CLAP/VST3/LV2 を列挙した `PluginDatabase` (JSON) を stdout に出す。DSO の
     // 実ロードは、このプロセスが起こす子 ([`scan_worker::MODE`]) が担う。
+    let values = |name: &str| args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect::<Vec<_>>();
+    let skip: Vec<_> = values("--skip").into_iter().map(std::path::PathBuf::from).collect();
     if arg(1).as_deref() == Some("--scan-plugins") {
-        let values = |name: &str| args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect::<Vec<_>>();
-        let skip: Vec<_> = values("--skip").into_iter().map(std::path::PathBuf::from).collect();
         let limit = match values("--limit-ms").first() {
             Some(ms) => std::time::Duration::from_millis(ms.parse().context("--limit-ms")?),
             None => scan_worker::LIMIT,
@@ -82,10 +82,25 @@ pub(crate) async fn run(early: Early) -> Result<()> {
         return Ok(());
     }
 
-    if arg(1).as_deref() == Some(scan_worker::MODE) {
+    // プラグインが自分で持つプリセットの一覧 (`--scan-presets [--skip <path>]…`)。`Vec<PluginPreset>` (JSON) を stdout に出す。
+    if arg(1).as_deref() == Some("--scan-presets") {
+        // SAFETY: 引数は定数。読むのはほかの仕事が空いているときでよい (起こす子も同じになる)。
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 15) };
+        match std::thread::spawn(move || preset_scan::scan_system(&skip)).join() {
+            Ok(Ok(presets)) => println!("{}", serde_json::to_string(&presets)?),
+            Ok(Err(e)) => tracing::error!(error = ?e, "preset scan failed"),
+            Err(_) => tracing::error!("preset scan panicked"),
+        }
+        return Ok(());
+    }
+
+    let worker = arg(1);
+    if let Some(mode @ (scan_worker::MODE | scan_worker::PRESET_MODE)) = worker.as_deref() {
         scan_worker::leave_no_core()?;
         let files = scan_worker::receive_files()?;
-        return std::thread::spawn(move || scan_worker::run(files)).join().unwrap_or_else(|_| Err(anyhow::anyhow!("scan worker panicked")));
+        let presets = mode == scan_worker::PRESET_MODE;
+        let run = move || if presets { scan_worker::run(files, preset_scan::read_file) } else { scan_worker::run(files, plugin_scan::read_file) };
+        return std::thread::spawn(run).join().unwrap_or_else(|_| Err(anyhow::anyhow!("scan worker panicked")));
     }
 
     // one-shot ARA bring-up self-test (r.md #5)。 Loads a plug-in and runs
@@ -246,6 +261,7 @@ fn log_command(cmd: &PluginCommand) {
             initial_state,
             controller_state,
             param_keys,
+            preset,
             wired_inputs,
             generation,
         } => {
@@ -257,6 +273,7 @@ fn log_command(cmd: &PluginCommand) {
                 has_state = initial_state.is_some(),
                 has_controller_state = controller_state.is_some(),
                 param_keys = param_keys.len(),
+                ?preset,
                 wired_inputs,
                 generation,
                 "received SetSlotPlugin"

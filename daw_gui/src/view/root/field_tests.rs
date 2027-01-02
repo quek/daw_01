@@ -127,7 +127,7 @@ impl Screen {
         let device = self.app.cur.song_doc.song().tracks[0].devices[0].id();
         let loaded = crate::device_addr::LoadedDeviceInfo {
             plugin_id_str: common::plugin_db::BUILTIN_ID_VOICEVOX.into(),
-            token: common::protocol::InstanceToken(1),
+            token: common::protocol::InstanceToken(1), sound: 0,
         };
         self.app.cur.pipc.loaded_devices.insert(device, loaded);
         device

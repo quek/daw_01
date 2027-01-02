@@ -574,6 +574,26 @@ fn shots() {
         }
         h.ev(Ev::Click { row: RowId::Group(daw_gui::state::browser::Group::Devices(daw_gui::app_types::PluginCategory::Fx)), at: 0, modifier: SelectModifier::Single });
         shot(&mut h, &mut renderer, "all");
+        let preset = |name: &str, folder: &[&str]| common::plugin_preset::PluginPreset {
+            plugin_id: common::plugin_db::BUILTIN_ID_PIANO.into(),
+            name: name.into(),
+            folder: folder.iter().map(|f| f.to_string()).collect(),
+            creator: String::new(),
+            tags: Vec::new(),
+            addr: common::plugin_preset::PresetAddr::Lv2 { uri: name.into() },
+        };
+        let presets = vec![preset("Init", &[]), preset("Deep Sub", &["Factory", "Basses"]), preset("Soft Keys", &["Factory", "Keys"])];
+        h.ev(Ev::PluginPresets { presets: Some(daw_gui::plugin_presets::arrange(presets)), done: true });
+        h.ev(Ev::Show(Label::Presets));
+        for folder in [vec![], vec!["Factory".to_string()], vec!["Factory".to_string(), "Basses".to_string()]] {
+            let group = daw_gui::state::browser::Group::PluginPresets { plugin_id: common::plugin_db::BUILTIN_ID_PIANO.into(), folder };
+            h.ev(Ev::Click { row: RowId::Group(group), at: 0, modifier: SelectModifier::Single });
+        }
+        h.click(h.row("Deep Sub"));
+        shot(&mut h, &mut renderer, "presets");
+        h.ev(Ev::SetQuery("soft".into()));
+        shot(&mut h, &mut renderer, "presets_search");
+        h.ev(Ev::SetQuery(String::new()));
         h.ev(Ev::Show(Label::Collection(1)));
         shot(&mut h, &mut renderer, "empty_collection");
         h.ev(Ev::Show(Label::Place(h.samples())));

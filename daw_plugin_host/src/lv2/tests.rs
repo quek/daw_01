@@ -687,3 +687,22 @@ fn input_in_the_editor_marks_the_instance_as_touched() {
     crate::user_edit::note_mouse_input();
     assert_ne!(p.editor_touch(), 0);
 }
+
+/// プリセットを集めて読み込むと、書いてあるポートの値になる。
+#[test]
+fn the_presets_in_the_bundles_are_listed_and_loaded() {
+    let world = Lv2World::load_all().unwrap();
+    world.find_plugin(EPIANO, &env_path("DAW01_TEST_LV2_MDA")).unwrap();
+    let presets = super::scan::presets_in(&world);
+    let of_epiano: Vec<_> = presets.iter().filter(|p| p.plugin_id == EPIANO).collect();
+    assert!(of_epiano.len() > 1 && of_epiano.iter().all(|p| !p.name.is_empty()), "{of_epiano:?}");
+    let sounds: std::collections::HashSet<Vec<u64>> = of_epiano
+        .iter()
+        .map(|preset| {
+            let mut p = load(EPIANO, 48_000.0);
+            p.load_preset(&preset.addr).unwrap();
+            p.ask_param_values().into_iter().map(|(_, v)| v.to_bits()).collect()
+        })
+        .collect();
+    assert!(sounds.len() > 1, "どれを読んでも同じ値");
+}

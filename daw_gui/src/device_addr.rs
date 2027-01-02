@@ -124,6 +124,8 @@ pub struct LoadedDeviceInfo {
     /// plugin_host が採番した instance token (`docs/plan_project_tabs.md` §1.3)。
     /// `OpenPluginShmem` で daw_audio へ渡し、resource monitor の per-plugin μs もこれで引く。
     pub token: common::protocol::InstanceToken,
+    /// 載せたときの、読み込んだプリセットの番号 (`PluginInstance::sound_id`)。曲の番号と違えば、host の中は別の音の物。
+    pub sound: u64,
 }
 
 /// `reconcile_plugins_with_song` の Phase B が計算する action。
@@ -185,8 +187,11 @@ pub fn compute_slot_reconcile_actions(
         .collect();
     for inst in host_plugins(song) {
         // 応答待ちの load がある device は送り直さない (編集の直後に実体化した device をここで二重に load しない)。
-        let need_load = !pending_loads.contains_key(&inst.id)
-            && loaded_devices.get(&inst.id).is_none_or(|info| info.plugin_id_str != inst.plugin_id);
+        let need_load = match (pending_loads.get(&inst.id), loaded_devices.get(&inst.id)) {
+            (Some(load), _) => load.sound != inst.sound_id(),
+            (None, Some(info)) => info.plugin_id_str != inst.plugin_id || info.sound != inst.sound_id(),
+            (None, None) => true,
+        };
         if need_load {
             out.push(SlotReconcileAction::LoadDevice {
                 device_id: inst.id,
@@ -200,7 +205,8 @@ pub fn compute_slot_reconcile_actions(
     out
 }
 
-/// host に載っている / 読み込み応答待ちの device のうち、`song` では host に居るべきでないもの (id 昇順 = host 側 map の
+/// host に載っている / 読み込み応答待ちの device のうち、`song` では host に居るべきでないもの (別のプリセットを読み込んだ
+/// 同じ device も。降ろして載せ直す。id 昇順 = host 側 map の
 /// iteration 順に依存しない)。[`compute_slot_reconcile_actions`] の `RemoveDevice` と同じ集合で、履歴ジャンプが
 /// **動かす前に**「このジャンプで host から降りる device があるか」(= 降ろす前に plugin state を取り寄せるか) を
 /// 行き先の Song から求めるのにも使う。
@@ -210,9 +216,10 @@ pub fn compute_slot_removals(
     loaded_devices: &HashMap<u64, LoadedDeviceInfo>,
     pending_loads: &HashMap<u64, crate::state::PendingLoad>,
 ) -> Vec<u64> {
-    let host: std::collections::HashSet<u64> = host_plugins(song).map(|p| p.id).collect();
-    let mut extra: Vec<u64> =
-        loaded_devices.keys().chain(pending_loads.keys()).copied().filter(|id| !host.contains(id)).collect();
+    let host: HashMap<u64, u64> = host_plugins(song).map(|p| (p.id, p.sound_id())).collect();
+    let on_host = loaded_devices.iter().filter(|(id, _)| !pending_loads.contains_key(id)).map(|(&id, info)| (id, info.sound));
+    let asked = pending_loads.iter().map(|(&id, load)| (id, load.sound));
+    let mut extra: Vec<u64> = on_host.chain(asked).filter(|(id, sound)| host.get(id) != Some(sound)).map(|(id, _)| id).collect();
     extra.sort_unstable();
     extra.dedup();
     extra

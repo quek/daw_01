@@ -154,6 +154,21 @@ pub fn scan_plugins(job: &dyn JobDispatcher, skip: &[PathBuf], patient: bool) ->
         .find_map(|line| serde_json::from_str::<common::plugin_db::PluginDatabase>(line).ok())
 }
 
+/// プラグインが自分で持つプリセットを集める (`--scan-presets` の使い捨てプロセス)。失敗なら `None`。`skip` のファイルは読まない。
+pub fn scan_plugin_presets(job: &dyn JobDispatcher, skip: &[PathBuf]) -> Option<Vec<common::plugin_preset::PluginPreset>> {
+    const TIMEOUT: Duration = Duration::from_secs(1800);
+    let mut cmd = plugin_host_command().ok()?;
+    cmd.arg("--scan-presets");
+    for path in skip {
+        cmd.arg("--skip").arg(path);
+    }
+    if crate::background_run::is_verification() {
+        cmd.env(common::plugin_db::SCAN_ONLY_ENV_PATHS, "1");
+    }
+    let out = run_capture_stdout(cmd, TIMEOUT, "plugin preset scan", job)?;
+    out.lines().find_map(|line| serde_json::from_str(line).ok())
+}
+
 /// daw_plugin_host が「入れ子の compositor を失った」で終わるときの exit code (`daw_plugin_host::plugin_thread` と同じ値)。
 pub const EXIT_EDITOR_SHELL_LOST: i32 = 3;
 

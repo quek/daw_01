@@ -11,7 +11,7 @@ use common::model::{AudioSourcePath, Song};
 
 use crate::app_types::{FileDialogKind, FileDialogMode};
 use crate::browser_index::{FileKind, FolderIndex, NodeId, Placed, scan};
-use crate::browser_rows::{Sources, View, build};
+use crate::browser_rows::{OfPlugin, Sources, View, build};
 use crate::event::AppEvent;
 use crate::event_browser::BrowserEvent as Ev;
 use crate::folder_watch::FolderWatch;
@@ -138,6 +138,7 @@ impl AppData {
                     self.scan_browser_place(root);
                 }
             }
+            Ev::PluginPresets { presets, done } => self.on_plugin_presets(presets, done),
             Ev::OpenFolder(path) => open_in_file_manager(path),
             Ev::TogglePreview => self.toggle_browser_preview(),
             Ev::SeekPreview(secs) => self.play_browser_preview(secs),
@@ -276,6 +277,7 @@ impl AppData {
             devices: &self.ui_ephemeral.plugin_picker_entries,
             fm4: crate::state::fm4_preset::entries(&self.ui_prefs.fm4_presets),
             track_presets: &b.track_presets,
+            plugin_presets: OfPlugin::split(&b.plugin_presets, &self.ui_ephemeral.plugin_picker_entries),
             places: self.browser_places(),
             project: if b.label == Label::ThisProject { self.project_media() } else { Vec::new() },
         };
@@ -293,7 +295,7 @@ impl AppData {
     }
 
     /// 開閉 / 索引 / プリセット / コレクションが変わったので、行を作り直す。
-    fn rebuild_browser_rows(&mut self) {
+    pub(super) fn rebuild_browser_rows(&mut self) {
         self.ui_ephemeral.browser.generation += 1;
         self.refresh_browser_rows();
     }
@@ -488,6 +490,7 @@ impl AppData {
         }
         self.reload_fm4_presets();
         self.reload_browser_track_presets();
+        self.scan_plugin_presets();
         self.refresh_browser_rows();
     }
 

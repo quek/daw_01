@@ -77,6 +77,27 @@ fn standard_vst3_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// VST3 のプリセットの場所 (実在するものだけ。開発者ポータルの `Preset Locations`、この下は `会社/プラグイン/`):
+///
+/// ```text
+/// User            $HOME/.vst3/presets/
+/// Shared_Factory  /usr/share/vst3/presets/、/usr/local/share/vst3/presets/
+/// App_Factory     [$APPFOLDER]/vst3/presets/
+/// ```
+///
+/// 加えて、nix の profile の `share/vst3/presets` と、`VST3_PATH` の各場所の `presets`。
+pub fn vst3_preset_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = env_path_list("VST3_PATH").into_iter().map(|d| d.join("presets")).collect();
+    if !only_env_paths() {
+        roots.extend(dirs::home_dir().map(|home| home.join(".vst3/presets")));
+        roots.extend(["/usr/share/vst3/presets", "/usr/local/share/vst3/presets"].map(PathBuf::from));
+        let exe = std::env::current_exe().ok();
+        roots.extend(exe.as_deref().and_then(Path::parent).map(|dir| dir.join("vst3/presets")));
+        roots.extend(nix_profile_lib_dirs().iter().filter_map(|lib| Some(lib.parent()?.join("share/vst3/presets"))));
+    }
+    existing_unique(roots)
+}
+
 /// 環境変数で挙げた場所だけを見るか ([`common::plugin_db::SCAN_ONLY_ENV_PATHS`])。
 fn only_env_paths() -> bool {
     std::env::var_os(common::plugin_db::SCAN_ONLY_ENV_PATHS).is_some()

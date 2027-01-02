@@ -1239,6 +1239,7 @@ dependencies = [
  "pkg-config",
  "reqwest",
  "rtrb",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

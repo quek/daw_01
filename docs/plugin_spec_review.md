@@ -1,8 +1,8 @@
 # プラグインホストを規格と突き合わせた結果
 
 daw_plugin_host (VST3 / CLAP / LV2 を読み込んで動かす部分) を、規格の側から 1 項目ずつ見直した記録 (2026-12-29)。
-**高・中は、作らないと決めた 28・31・43 と ARA の 40 を除いて直した (2026-12-30)。** 下の「こちらの実装」と「合っているか」は、直す前の
-記録。低は、111 (`97337b35`) と、直した所で一緒に片付いた物だけ。決めたことと、残っている限界は [plan_plugin_spec_fixes.md](plan_plugin_spec_fixes.md)。
+**高・中は、作らないと決めた 28・31 と ARA の 40 を除いて直した (2026-12-30、43 は 2027-01-02)。** 下の「こちらの実装」と「合っているか」は、直す前の
+記録。低は、111 (`97337b35`) と、130 の一覧・適用 (43 と一緒) と、直した所で一緒に片付いた物だけ。決めたことと、残っている限界は [plan_plugin_spec_fixes.md](plan_plugin_spec_fixes.md)。
 
 - 見た要求は 464 項目に、反証の途中で見つけた 4 項目を足したもの。同じ原因の項目をまとめた結果、食い違いは 160 件 (高 16・中 32・低 112)。
 - 合っていた項目と当てはまらない項目 (224 項目) は [plugin_spec_review_ok.md](plugin_spec_review_ok.md)。
@@ -839,7 +839,7 @@ daw_plugin_host (VST3 / CLAP / LV2 を読み込んで動かす部分) を、規�
 
 | 項目 | 内容 |
 |---|---|
-| 決定 | 今回は作らない (2026-12-29 にユーザーが決定。サンプルの検索と合わせて、いつか作る) |
+| 決定 | 作った (2027-01-02、ブラウザの「プリセット」。[plan_browser.md](plan_browser.md) §3・§4)。書き出しと program list は無い |
 | 優先度・形式 | 中 ・ VST3 / CLAP ・ 直す手間 大 |
 | 規格の要求 (推奨) | VST3 では .vstpreset の読み書きの画面はホストの役目で、出荷時のプリセットは決まった場所に置かれる。CLAP は preset-discovery で一覧を、preset-load で読み込みを提供できる (任意)。<br>`vst3_dev_portal_pages/pages/Technical+Documentation/Presets+Program+Lists/Index.html` 「The host has to provide the GUI for loading and saving preset files.」<br>`vst3_dev_portal_pages/pages/Technical+Documentation/Locations+Format/Preset+Locations.html` 「Each path defined below should be scanned in the given priority, presets extracted and added to the preset list.」<br>`clap/include/clap/factory/preset-discovery.h:1-20` 「browse for presets from one central location」<br>`clap/include/clap/ext/preset-load.h:15-25` 「Loads a preset in the plugin native preset file format from a location.」 |
 | こちらの実装 | `daw_plugin_host/src/plugin_scan.rs:156` CLAP の factory は plugin-factory しか聞かない<br>`daw_plugin_host/src/clap_host.rs:155-192` ホスト側の preset-load を出していない<br>`daw_plugin_host/src/vst3_plugin.rs:1410` 設定を戻す口はあるが、.vstpreset を探す・読む・書く実装は無い |

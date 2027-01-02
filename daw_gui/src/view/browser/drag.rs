@@ -40,7 +40,7 @@ pub(crate) fn payload(ui: &Ui<'_, AppData>) -> Option<std::sync::Arc<BrowserDrag
 
 /// トラックのチェーンへ入れるもの (デバイス / 音色) だけを運んでいるか。
 pub(crate) fn carries_devices(ui: &Ui<'_, AppData>) -> bool {
-    payload(ui).is_some_and(|p| p.items.iter().all(|i| matches!(i, ItemId::Device(_) | ItemId::Fm4(_))))
+    payload(ui).is_some_and(|p| p.items.iter().all(|i| matches!(i, ItemId::Device(_) | ItemId::Fm4(_) | ItemId::PluginPreset { .. })))
 }
 
 /// 離したフレームに、運んできたものを `dest` へ入れる。

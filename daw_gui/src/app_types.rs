@@ -1293,6 +1293,8 @@ pub enum DeferredEdit {
     /// (copy → paste と同じ理由で deferred)。`linked=true` はクリップ中身を元と
     /// content_id 共有、 `false` は独立コピー。
     DuplicateTracks { track_ids: Vec<u32>, linked: bool },
+    /// 載っている plugin に、別のプリセットを読み込む (いまの設定を Song へ書き戻してから替えるので、取り消すと戻る)。
+    LoadPluginPreset { device_id: u64, addr: common::plugin_preset::PresetAddr },
 }
 
 /// builtin VOICEVOX (歌唱/読み上げ) 合成の 1 plugin 分の状態。

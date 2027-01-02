@@ -334,6 +334,8 @@ nodes! {
     control = lv2_sys::LV2_CORE__control,
     doap_name = DOAP_NAME,
     rdf_type = RDF_TYPE,
+    preset = lv2_sys::LV2_PRESETS__Preset,
+    preset_bank = lv2_sys::LV2_PRESETS__bank,
 }
 
 /// `lv2:isSideChain` / `lv2:enabled` は LV2 1.18.0 (`lv2-sys` の版) の header に無い (1.18.10 の `lv2core.ttl` /

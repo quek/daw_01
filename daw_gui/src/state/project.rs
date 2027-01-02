@@ -48,6 +48,8 @@ pub struct PendingLoad {
     /// この device を載せた構造を engine へ送る直前に `AppData::sync_loading_devices` が決める。応答待ちのまま別の
     /// トラックへ移したら決め直す (`None` に戻す)。
     pub holds_track: Option<bool>,
+    /// 頼んだ音の番号 ([`crate::app_types::LoadedDeviceInfo::sound`])。
+    pub sound: u64,
 }
 
 /// engine へ最後に送った構造で実行系に居たトラック 1 本 ([`ProjectIpc::sent_live_tracks`] の値)。
@@ -63,7 +65,7 @@ impl PendingLoad {
     /// 置き場所を見てから決める要求 ([`Self::holds_track`] = `None`)。
     #[must_use]
     pub fn undecided(generation: u64) -> Self {
-        Self { generation, lost: false, holds_track: None }
+        Self { generation, lost: false, holds_track: None, sound: 0 }
     }
 }
 

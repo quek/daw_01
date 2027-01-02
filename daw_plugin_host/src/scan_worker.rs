@@ -19,12 +19,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use common::child_group;
-use common::plugin_db::PluginEntry;
 use common::plugin_format::PluginFormat;
 use common::unreadable_plugin::ScanProblem;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-/// 子の起動の引数。
+/// 子の起動の引数 (プラグインの列挙 / プリセットの列挙)。
 pub(crate) const MODE: &str = "--scan-files";
+pub(crate) const PRESET_MODE: &str = "--scan-preset-files";
 /// 1 つのファイルを読むのを待つ長さ。
 pub(crate) const LIMIT: Duration = Duration::from_secs(15);
 /// 子の答えの行の印。プラグインが stdout に書いた物と見分ける。
@@ -40,17 +42,17 @@ pub(crate) struct Candidate {
     pub file: PathBuf,
 }
 
-type Outcome = Result<Vec<PluginEntry>, ScanProblem>;
+type Outcome<T> = Result<Vec<T>, ScanProblem>;
 
-/// 全部読む。返すのは渡した順。
-pub(crate) fn read_all(files: Vec<Candidate>, limit: Duration) -> Result<Vec<(Candidate, Outcome)>> {
+/// 全部、`mode` の子に読ませる。返すのは渡した順。
+pub(crate) fn read_all<T: DeserializeOwned>(mode: &str, files: Vec<Candidate>, limit: Duration) -> Result<Vec<(Candidate, Outcome<T>)>> {
     let mut left = VecDeque::from(files);
     let mut out = Vec::with_capacity(left.len());
     while !left.is_empty() {
-        let mut child = Reader::start(&left)?;
+        let mut child = Reader::start(mode, &left)?;
         let mut answered = false;
         while !left.is_empty() {
-            let outcome = child.next(limit);
+            let outcome = child.next::<T>(limit);
             if answered && matches!(outcome, Err(ScanProblem::Crashed | ScanProblem::Hung)) {
                 // 前に読んだプラグインの残り物のせいかもしれない。新しい子で読み直して決める。
                 break;
@@ -77,7 +79,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn start(files: &VecDeque<Candidate>) -> Result<Self> {
+    fn start(mode: &str, files: &VecDeque<Candidate>) -> Result<Self> {
         let parent = libc::pid_t::try_from(std::process::id()).context("pid")?;
         // SAFETY: 局所の sigset_t を空にするだけ。
         let empty = unsafe {
@@ -86,7 +88,7 @@ impl Reader {
             set
         };
         let mut command = Command::new(std::env::current_exe().context("current_exe")?);
-        command.arg(MODE).stdin(Stdio::piped()).stdout(Stdio::piped());
+        command.arg(mode).stdin(Stdio::piped()).stdout(Stdio::piped());
         // SAFETY: async-signal-safe な呼び出しだけ。このスレッドは子より長く生きる ([`read_all`] の中で落とす)。
         unsafe { command.pre_exec(move || child_group::enter(parent, &empty)) };
         let mut child = command.spawn().context("failed to start the scan worker")?;
@@ -104,7 +106,7 @@ impl Reader {
     }
 
     /// 次のファイルの答え。
-    fn next(&mut self, limit: Duration) -> Outcome {
+    fn next<T: DeserializeOwned>(&mut self, limit: Duration) -> Outcome<T> {
         const POLL: Duration = Duration::from_millis(20);
         let deadline = Instant::now() + limit;
         loop {
@@ -198,11 +200,11 @@ fn end_with_parent(mut parent: impl Read + Send + 'static) -> Result<()> {
     Ok(())
 }
 
-/// 子の側: 順に読み、1 つごとに答える。
-pub(crate) fn run(files: Vec<Candidate>) -> Result<()> {
+/// 子の側: 順に `read` で読み、1 つごとに答える。
+pub(crate) fn run<T: Serialize>(files: Vec<Candidate>, read: fn(&Candidate) -> Result<Vec<T>>) -> Result<()> {
     for (turn, file) in files.into_iter().enumerate() {
-        let read = std::panic::catch_unwind(|| crate::plugin_scan::read_file(&file));
-        let outcome: Outcome = match read {
+        let read = std::panic::catch_unwind(|| read(&file));
+        let outcome: Outcome<T> = match read {
             Ok(Ok(entries)) => Ok(entries),
             Ok(Err(e)) => Err(ScanProblem::Failed(format!("{e:#}"))),
             Err(_) => Err(ScanProblem::Failed("panic".into())),

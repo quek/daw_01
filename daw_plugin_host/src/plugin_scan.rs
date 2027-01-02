@@ -6,7 +6,7 @@
 //! enumerated DB を受け取るだけ、`daw_gui::subprocess::scan_plugins`)。純データ
 //! (`PluginDatabase` / `PluginEntry` / `builtin_descriptors`) は `common::plugin_db` に残る。
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,7 +35,7 @@ pub fn scan_system(skip: &[PathBuf], limit: Duration) -> Result<PluginDatabase> 
 
     let mut found = Vec::new();
     let mut unreadable = Vec::new();
-    for (file, outcome) in scan_worker::read_all(files, limit)? {
+    for (file, outcome) in scan_worker::read_all::<PluginEntry>(scan_worker::MODE, files, limit)? {
         let Candidate { format, path, file } = file;
         match outcome {
             Ok(entries) => {
@@ -73,56 +73,55 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// 読むためだけに開いた `.clap`。落とすと `deinit` してから外す。
+pub(crate) struct ClapFile {
+    entry: *const clap_plugin_entry,
+    _library: Library,
+}
+
+impl ClapFile {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let library = unsafe { Library::new(path) }.with_context(|| format!("failed to load {}", path.display()))?;
+        let entry_ptr: *const clap_plugin_entry = unsafe {
+            let sym: Symbol<*const clap_plugin_entry> = library.get(b"clap_entry\0").context("missing clap_entry symbol")?;
+            *sym
+        };
+        anyhow::ensure!(!entry_ptr.is_null(), "clap_entry is null");
+        let entry = unsafe { &*entry_ptr };
+        let version = entry.clap_version;
+        anyhow::ensure!(
+            clap_version_is_compatible(version),
+            "incompatible CLAP version {}.{}.{}",
+            version.major,
+            version.minor,
+            version.revision
+        );
+        let c_path = CString::new(path.as_os_str().as_encoded_bytes()).context("plugin path contains interior nul byte")?;
+        let init_fn = entry.init.context("entry.init is null")?;
+        anyhow::ensure!(unsafe { init_fn(c_path.as_ptr()) }, "entry.init returned false");
+        Ok(Self { entry: entry_ptr, _library: library })
+    }
+
+    /// `id` の factory。無ければ null。
+    pub(crate) fn factory<T>(&self, id: &CStr) -> Result<*const T> {
+        let get = unsafe { (*self.entry).get_factory }.context("get_factory is null")?;
+        Ok(unsafe { get(id.as_ptr()) }.cast())
+    }
+}
+
+impl Drop for ClapFile {
+    fn drop(&mut self) {
+        if let Some(deinit) = unsafe { (*self.entry).deinit } {
+            unsafe { deinit() };
+        }
+    }
+}
+
 /// Loads a `.clap` just long enough to query its descriptors, then unloads it cleanly.
 /// Does NOT instantiate any plugin (no `create_plugin` call).
 fn scan_one_file(path: &Path) -> Result<Vec<PluginEntry>> {
-    let library = unsafe { Library::new(path) }
-        .with_context(|| format!("failed to load {}", path.display()))?;
-
-    let entry_ptr: *const clap_plugin_entry = unsafe {
-        let sym: Symbol<*const clap_plugin_entry> = library
-            .get(b"clap_entry\0")
-            .context("missing clap_entry symbol")?;
-        *sym
-    };
-    anyhow::ensure!(!entry_ptr.is_null(), "clap_entry is null");
-    let entry = unsafe { &*entry_ptr };
-
-    if !clap_version_is_compatible(entry.clap_version) {
-        anyhow::bail!(
-            "incompatible CLAP version {}.{}.{}",
-            entry.clap_version.major,
-            entry.clap_version.minor,
-            entry.clap_version.revision
-        );
-    }
-
-    let path_str = path.to_string_lossy();
-    let c_path = CString::new(path_str.as_bytes())
-        .context("plugin path contains interior nul byte")?;
-    let init_fn = entry.init.context("entry.init is null")?;
-    anyhow::ensure!(
-        unsafe { init_fn(c_path.as_ptr()) },
-        "entry.init returned false"
-    );
-
-    // Always deinit + drop the library in this function's scope via a guard, even if later
-    // steps fail — otherwise the DSO leaks.
-    struct EntryGuard<'a> {
-        entry: &'a clap_plugin_entry,
-    }
-    impl<'a> Drop for EntryGuard<'a> {
-        fn drop(&mut self) {
-            if let Some(deinit) = self.entry.deinit {
-                unsafe { deinit() };
-            }
-        }
-    }
-    let _guard = EntryGuard { entry };
-
-    let get_factory = entry.get_factory.context("get_factory is null")?;
-    let factory_ptr = unsafe { get_factory(CLAP_PLUGIN_FACTORY_ID.as_ptr()) }
-        as *const clap_plugin_factory;
+    let file = ClapFile::open(path)?;
+    let factory_ptr: *const clap_plugin_factory = file.factory(CLAP_PLUGIN_FACTORY_ID)?;
     if factory_ptr.is_null() {
         return Ok(Vec::new());
     }
@@ -179,6 +178,5 @@ fn scan_one_file(path: &Path) -> Result<Vec<PluginEntry>> {
     }
 
     Ok(out)
-    // EntryGuard drops here: deinit runs, then library drops via the function-scope `library`.
 }
 

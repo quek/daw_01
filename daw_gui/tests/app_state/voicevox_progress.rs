@@ -258,7 +258,7 @@ fn app_with_vocal_track(clip_ids: &[u32]) -> (AppData, UnboundedReceiver<PluginC
         5,
         LoadedDeviceInfo {
             plugin_id_str: common::plugin_db::BUILTIN_ID_VOICEVOX.to_string(),
-            token: common::protocol::InstanceToken(1),
+            token: common::protocol::InstanceToken(1), sound: 0,
         },
     );
     (app, rx)

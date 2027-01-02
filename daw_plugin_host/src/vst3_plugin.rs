@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use anyhow::{Context, Result};
+use common::plugin_preset::PresetAddr;
 use common::protocol::{RenderMode, TailLength};
 use crate::module_cache::{ModuleCache, Vst3Module};
 use crate::vst3_scan::{c_array_to_string, tuid_to_hex, utf16_buf_to_string};
@@ -59,6 +60,7 @@ use crate::gui_param_edits::{self, GuiParamEdits};
 use crate::param_board::ParamBoard;
 use crate::param_text;
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
+use crate::vst3_preset::Vst3Preset;
 use crate::vst3_params::{MAX_EDITS_PER_BUFFER, ParamFold, Vst3InParamChanges};
 use crate::out_notes::OutNotes;
 use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, component_state, controller_state, restore_controller_state}};
@@ -1340,6 +1342,17 @@ impl LoadedPlugin for Vst3Plugin {
             return None;
         }
         controller_state(&self.controller)
+    }
+
+    fn load_preset(&mut self, preset: &PresetAddr) -> Result<()> {
+        let PresetAddr::Vst3 { file } = preset else { anyhow::bail!("not a VST3 preset") };
+        let preset = Vst3Preset::read(Path::new(file))?;
+        anyhow::ensure!(preset.class_id.eq_ignore_ascii_case(&self.id), "the preset is for another plugin ({})", preset.class_id);
+        self.state_load(&preset.component)?;
+        if let Some(controller) = &preset.controller {
+            self.controller_state_load(controller);
+        }
+        Ok(())
     }
 
     fn controller_state_load(&mut self, data: &[u8]) {

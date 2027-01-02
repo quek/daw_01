@@ -376,6 +376,7 @@ fn daw_set_slot_plugin(
             initial_state: None,
             controller_state: None,
             param_keys: Vec::new(),
+            preset: None,
             wired_inputs,
             generation,
         });

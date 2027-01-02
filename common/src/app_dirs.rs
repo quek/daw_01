@@ -143,6 +143,11 @@ impl AppDirs {
         self.root.join("plugin_database.json")
     }
 
+    /// `<root>/plugin_presets.json` — プラグインが自分で持つプリセットの一覧の控え (消しても、また集めるだけ)。
+    pub fn plugin_presets(&self) -> PathBuf {
+        self.root.join("plugin_presets.json")
+    }
+
     /// `<root>/sample_facts.bin` — ブラウザが素材を聴いて分かったこと (消しても、また聴き直すだけ)。
     pub fn sample_facts(&self) -> PathBuf {
         self.root.join("sample_facts.bin")

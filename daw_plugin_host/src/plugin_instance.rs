@@ -928,6 +928,10 @@ pub trait LoadedPlugin: Send {
         Ok((self.state_save()?, None))
     }
     fn state_load(&mut self, data: &[u8]) -> Result<()>;
+    /// 自分のプリセットを読み込む。`activate` の前に呼ぶ。
+    fn load_preset(&mut self, _preset: &common::plugin_preset::PresetAddr) -> Result<()> {
+        anyhow::bail!("this plugin has no presets")
+    }
     /// 画面側だけが持つ設定 (`PluginInstance::controller_state`)。空 = 無い。`None` = 取れなかった (理由は
     /// ログ。音は変わらない) か、画面側が別になっていない plugin。
     fn controller_state_save(&self) -> Option<Vec<u8>> {

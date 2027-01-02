@@ -50,6 +50,7 @@ impl AppData {
     fn insert_browser_devices(&mut self, items: &[ItemId], dest: BrowserDest) {
         let wanted = |i: &&ItemId| match i {
             ItemId::Device(id) => self.is_addable_device_id(id),
+            ItemId::PluginPreset { plugin_id, .. } => self.is_addable_device_id(plugin_id),
             ItemId::Fm4(_) => true,
             _ => false,
         };
@@ -72,6 +73,7 @@ impl AppData {
             let added = match item {
                 ItemId::Device(id) => self.add_plugin_from_db(id, chain, at, open_gui),
                 ItemId::Fm4(key) => self.insert_fm4_preset(*key, chain, at, open_gui),
+                ItemId::PluginPreset { plugin_id, addr } => self.insert_plugin_preset(plugin_id, addr, chain, at, open_gui),
                 _ => None,
             };
             if let (Some(_), InsertAt::Index(i)) = (added, &mut at) {
@@ -85,7 +87,7 @@ impl AppData {
     pub(crate) fn browser_item_fits(&self, item: &ItemId, track: u32) -> bool {
         let master = track == MASTER_TRACK_ID;
         match item {
-            ItemId::Device(id) if master => self.ui_ephemeral.plugin_picker_entries.iter().any(|e| e.id == *id && super::mixer::fits_master(e)),
+            ItemId::Device(id) | ItemId::PluginPreset { plugin_id: id, .. } if master => self.ui_ephemeral.plugin_picker_entries.iter().any(|e| e.id == *id && super::mixer::fits_master(e)),
             ItemId::Fm4(_) => !master,
             _ => true,
         }
@@ -95,18 +97,21 @@ impl AppData {
     /// 指して落としたなら、FM シンセを足す。足したらその id。
     fn insert_fm4_preset(&mut self, key: PresetKey, chain: ChainRef, at: InsertAt, open_gui: bool) -> Option<u64> {
         let preset: LoadedPreset = entries(&self.ui_prefs.fm4_presets).into_iter().find(|e| e.key == key).map(super::fm4_preset::loaded)?;
-        if let (InsertAt::Default, ChainRef::Track(track)) = (at, chain) {
-            let song = self.cur.song_doc.song();
-            let here: Vec<u64> = song.track_by_id(track).into_iter().flat_map(|t| t.plugins()).filter(|p| p.is_fm4()).map(|p| p.id).collect();
-            let chosen = here.iter().find(|id| self.cur.selection.selected_device_ids.contains(id)).or(here.first());
-            if let Some(&device_id) = chosen {
-                self.load_fm4_preset(device_id, preset);
-                return None;
-            }
+        if let Some(device_id) = self.device_to_change(BUILTIN_ID_FM4, chain, at) {
+            self.load_fm4_preset(device_id, preset);
+            return None;
         }
         let device_id = self.add_plugin_from_db(BUILTIN_ID_FM4, chain, at, open_gui)?;
         self.load_fm4_preset(device_id, preset);
         Some(device_id)
+    }
+
+    /// 音色を入れるときに、替える device。トラックへ入れるときだけで、選んでいる `plugin_id`、無ければ最初の物。
+    pub(super) fn device_to_change(&self, plugin_id: &str, chain: ChainRef, at: InsertAt) -> Option<u64> {
+        let (InsertAt::Default, ChainRef::Track(track)) = (at, chain) else { return None };
+        let devices = self.cur.song_doc.song().fx_chain_by_track_id(track)?;
+        let here: Vec<u64> = common::model::plugins(devices).filter(|p| p.plugin_id == plugin_id).map(|p| p.id).collect();
+        here.iter().find(|id| self.cur.selection.selected_device_ids.contains(id)).or(here.first()).copied()
     }
 
     /// デバイスの行き先。要ればトラックを足す。
