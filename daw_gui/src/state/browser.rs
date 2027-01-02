@@ -61,6 +61,8 @@ pub struct BrowserPrefs {
     pub tagged: BTreeMap<String, u8>,
     /// 選んだだけで試聴する。
     pub auto_preview: bool,
+    /// ループを曲のテンポに合わせて試聴し、そのとおりに曲へ入れる。
+    pub sync_preview: bool,
     /// 試聴の音量 (0..=1、[`Self::gain`])。
     pub volume: f32,
     /// 試聴欄の高さ。
@@ -76,6 +78,7 @@ impl Default for BrowserPrefs {
             collections: COLLECTION_NAMES.map(str::to_string).to_vec(),
             tagged: BTreeMap::new(),
             auto_preview: true,
+            sync_preview: true,
             volume: 0.8,
             preview_h: DEFAULT_PREVIEW_H,
         }
@@ -350,8 +353,8 @@ impl PreviewContent {
 /// 鳴らしている口。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Playback {
-    /// daw_audio がファイルを読んで。
-    Audio,
+    /// daw_audio がファイルを読んで (`AudioEvent::FilePreviewStarted` の速さと折り返し)。
+    Audio { rate: f64, repeat: Option<f64> },
     /// MIDI を、この曲の選んでいるトラックの音源で。
     Midi(ProjectKey),
     /// 音の無い動画を、時計で。
@@ -388,7 +391,13 @@ impl Preview {
     #[must_use]
     pub fn position(&self, now: Instant) -> Option<f64> {
         match &self.state {
-            PreviewState::Playing { from, since, .. } => Some(from + now.saturating_duration_since(*since).as_secs_f64()),
+            PreviewState::Playing { from, since, by } => {
+                let gone = now.saturating_duration_since(*since).as_secs_f64();
+                Some(match by {
+                    Playback::Audio { rate, repeat: Some(repeat) } => (from + gone * rate) % repeat.max(1e-3),
+                    _ => from + gone,
+                })
+            }
             _ => None,
         }
     }

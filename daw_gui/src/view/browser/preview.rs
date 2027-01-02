@@ -24,6 +24,7 @@ const FACTS_H: f32 = 14.0;
 pub struct PreviewLayout {
     pub play: Rect,
     pub auto: Rect,
+    pub sync: Rect,
     /// 見立て (形・種類・BPM・キー)。
     pub facts: Rect,
     pub wave: Rect,
@@ -39,6 +40,7 @@ pub fn layout(rect: Rect) -> PreviewLayout {
     PreviewLayout {
         play: Rect { x: rect.x + PAD, y: rect.y + PAD, w: 28.0, h: TOP_H },
         auto: Rect { x: right - 44.0, y: rect.y + PAD, w: 44.0, h: TOP_H },
+        sync: Rect { x: right - 92.0, y: rect.y + PAD, w: 44.0, h: TOP_H },
         facts: Rect { x: rect.x + PAD, y: facts_y, w: (rect.w - 2.0 * PAD).max(1.0), h: FACTS_H },
         wave: Rect { x: rect.x + PAD, y: wave_y, w: (rect.w - 2.0 * PAD).max(1.0), h: (bottom - 4.0 - wave_y).max(1.0) },
         volume: Rect { x: right - 110.0, y: bottom, w: 110.0, h: BOTTOM_H },
@@ -65,9 +67,11 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     let style = ToggleButtonStyle { font_size: 11.0, radius: 3.0, ..ToggleButtonStyle::from_palette(p) };
     let _ = ui.toggle_button_at("browser_preview_auto", "自動", l.auto, prefs.auto_preview, &style, |on| edit(Ev::SetAutoPreview(on)));
     crate::view::hint::show(ui, l.auto, "選んだだけで試聴する");
+    let _ = ui.toggle_button_at("browser_preview_sync", "同期", l.sync, prefs.sync_preview, &style, |on| edit(Ev::SetSyncPreview(on)));
+    crate::view::hint::show(ui, l.sync, "ループを曲のテンポに合わせ、再生中は小節の頭から鳴らす。曲へ入れるときも、合わせた長さで入れる");
 
     let name_x = l.play.x + l.play.w + 8.0;
-    let name = Rect { x: name_x, y: l.play.y + 4.0, w: (l.auto.x - 6.0 - name_x).max(1.0), h: 16.0 };
+    let name = Rect { x: name_x, y: l.play.y + 4.0, w: (l.sync.x - 6.0 - name_x).max(1.0), h: 16.0 };
     let title = preview.and_then(|v| v.path.file_name()).map(|n| n.to_string_lossy());
     ui.label_at_clipped("browser_preview_name", title.as_deref().unwrap_or(""), name, FONT, p.text);
 

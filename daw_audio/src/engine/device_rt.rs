@@ -398,7 +398,9 @@ impl DeviceRt {
             let played = p.play(ctx, telemetry, sample_rate, &mut self.master_l[..n], &mut self.master_r[..n]);
             self.missed |= played == Played::Missed;
         }
-        self.file_preview.mix(&mut self.master_l[..n], &mut self.master_r[..n], sample_rate);
+        let front = self.projects.iter().find(|p| p.key == scope_project && !p.is_frozen());
+        let song = front.map_or_else(Default::default, |p| p.heard());
+        self.file_preview.mix(&mut self.master_l[..n], &mut self.master_r[..n], sample_rate, song);
         if let Some(rig) = &self.worker {
             rig.profile.add_buffer(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
         }

@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use common::protocol::{AudioCommand, PreviewNote, ProjectKey};
+use common::protocol::{AudioCommand, PreviewNote, PreviewSync, ProjectKey};
 
 use crate::browser_index::FileKind;
 use crate::event::AppEvent;
 use crate::event_browser::BrowserEvent as Ev;
+use crate::sample_facts::Shape;
 use crate::state::AppData;
 use crate::browser_preview::Reel;
 use crate::state::browser::{ItemId, Picture, Playback, Preview, PreviewContent, PreviewState};
@@ -110,9 +111,31 @@ impl AppData {
         } else if p.picture.as_ref().and_then(|v| v.film).is_some_and(|f| !f.has_audio) {
             self.browser_preview_plays(from, Playback::Silent);
         } else {
-            let path = p.path.clone();
-            self.send_audio(AudioCommand::FilePreview { request: sound, path, start_secs: from, gain });
+            let (path, kind) = (p.path.clone(), p.kind);
+            let sync = self.browser_loop_bpm(&path).filter(|_| kind == FileKind::Audio);
+            let sync = sync.map(|bpm| PreviewSync { bpm, song_bpm: self.browser_song_bpm() });
+            self.send_audio(AudioCommand::FilePreview { request: sound, path, start_secs: from, gain, sync });
         }
+    }
+
+    /// `path` が曲のテンポに合わせるループなら、そのテンポ。倍と半分は、曲にいちばん近いものを取る。
+    pub(crate) fn browser_loop_bpm(&self, path: &Path) -> Option<f64> {
+        if self.ui_prefs.browser.sync_preview { self.browser_loop_bpm_if_synced(path) } else { None }
+    }
+
+    pub(crate) fn browser_loop_bpm_if_synced(&self, path: &Path) -> Option<f64> {
+        let facts = crate::browser_rows::facts_of(&self.browser_places(), path);
+        let bpm = f64::from(facts.bpm.filter(|_| facts.shape == Some(Shape::Loop))?);
+        let octaves = (self.browser_song_bpm() / bpm).log2().round();
+        Some(bpm * octaves.exp2())
+    }
+
+    /// 再生位置の曲のテンポ。
+    fn browser_song_bpm(&self) -> f64 {
+        const STEP: f64 = 0.01;
+        let beat = self.cur.transport.playhead_beat.unwrap_or(0.0);
+        let curve = self.tempo_map_cached().as_ref().map(|map| 60.0 * STEP / map.seconds_between(beat, beat + STEP));
+        curve.unwrap_or_else(|| f64::from(self.cur.song_doc.song().bpm)).clamp(1.0, 1_000.0)
     }
 
     fn browser_preview_plays(&mut self, from: f64, by: Playback) {
@@ -184,11 +207,11 @@ impl AppData {
         }
     }
 
-    pub(crate) fn on_file_preview_started(&mut self, sound: u64) {
+    pub(crate) fn on_file_preview_started(&mut self, sound: u64, rate: f64, repeat: Option<f64>) {
         if let Some(p) = self.ui_ephemeral.browser.preview.as_ref().filter(|p| p.sound == sound)
             && let PreviewState::Starting { from } = p.state
         {
-            self.browser_preview_plays(from, Playback::Audio);
+            self.browser_preview_plays(from, Playback::Audio { rate, repeat });
         }
     }
 

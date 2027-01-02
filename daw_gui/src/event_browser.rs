@@ -97,6 +97,7 @@ pub enum BrowserEvent {
     /// この秒から鳴らす。
     SeekPreview(f64),
     SetAutoPreview(bool),
+    SetSyncPreview(bool),
     SetPreviewVolume { volume: f32, commit: bool },
     PreviewPicture { request: u64, picture: Arc<Picture> },
     PreviewLoaded { request: u64, content: Result<Arc<PreviewContent>, String> },

@@ -11,6 +11,7 @@ use crate::app_types::{ImportTrackTarget, add_track_insert_index};
 use crate::browser_index::FileKind;
 use crate::device_addr::InsertAt;
 use crate::event::AppEvent;
+use crate::handler::import_files::ImportPlacement;
 use crate::event_browser::BrowserDest;
 use crate::event_launcher::LauncherRow;
 use crate::state::AppData;
@@ -36,7 +37,8 @@ impl AppData {
         }
         if !media.is_empty() {
             let (target, beat) = self.browser_file_target(dest);
-            self.action_import_files(media, target, beat);
+            let at = self.begin_placement(target, beat);
+            self.import_files_at(media, ImportPlacement { from_browser: true, ..at });
         }
         // 曲は 1 つだけ開く (何個も選んでいたら、最初のもの)。
         if let Some(path) = songs.into_iter().next() {

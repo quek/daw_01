@@ -5,6 +5,8 @@
 //!
 //! 長いファイルでも待たせないよう、頭だけ先に読んで鳴らし始め、全部読めたら同じ位置のまま差し替える。
 //!
+//! 曲のテンポに合わせるループは、読んだスレッドで 1 回ぶんを先に伸縮する (RT は繰り返すだけ)。
+//!
 //! PCM は `Arc` で渡し、**最後の参照は hub が持つ** (RT は数を減らすだけで解放しない)。hub は RT が手放したのを数で見て
 //! 解放する。
 
@@ -15,12 +17,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::audio_decode::{DecodeError, DecodedAudio, PREVIEW_MAX_SECS, decode_audio_prefix};
 use common::dsp::{catmull_rom, smoothing_coeff};
-use common::protocol::{AudioCommand, AudioEvent};
+use common::protocol::{AudioCommand, AudioEvent, PreviewSync};
 
 use crate::engine::{EngineCommand, EngineCommandSender};
+use crate::stretch_engine::{self, StretchEngine};
 
 /// 鳴らす所から先を、どれだけ読めたら鳴らし始めるか。
 const HEAD_SECS: f64 = 8.0;
+/// 曲のテンポに合わせるループの長さの上限。
+const SYNC_MAX_SECS: f64 = 60.0;
 /// 鳴り終わった素材を、もう一度鳴らすために残しておく長さ。
 const KEEP: Duration = Duration::from_secs(30);
 
@@ -31,6 +36,10 @@ pub struct PreviewPcm {
     audio: Arc<DecodedAudio>,
     /// 素材の終わり (か読む上限) まで入っている。`false` = 頭だけ (続きが後から届く)。
     whole: bool,
+    /// 曲に合わせて鳴らすループの、1 回の長さ (`audio` のフレーム)。
+    cycle: Option<f64>,
+    /// RT が鳴らし始めた。
+    began: AtomicBool,
     /// RT が終わりまで鳴らした。
     ended: AtomicBool,
 }
@@ -64,6 +73,16 @@ struct Voice {
     level: f32,
     /// 開いている途中。
     fade_in: bool,
+    /// 曲の小節の頭を待っている。
+    waits: bool,
+}
+
+/// 前に出ているタブの曲が、いまの回でどう聞こえているか。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SongHeard {
+    pub rolling: bool,
+    /// 次の小節の頭が聞こえるまでのフレーム (回の頭から)。この回の先のことは分からなければ `None`。
+    pub bar: Option<usize>,
 }
 
 /// 隣の 4 点を通る 3 次の補間。素材の外は 0。
@@ -81,14 +100,22 @@ fn sample_at(plane: &[f32], pos: f64) -> f32 {
 
 impl Voice {
     /// `false` = 鳴り終わった。
-    fn mix(&mut self, out_l: &mut [f32], out_r: &mut [f32], gain: &mut Smoothed, sample_rate: f32, fading: bool) -> bool {
+    fn mix(&mut self, out_l: &mut [f32], out_r: &mut [f32], gain: &mut Smoothed, at: Moment) -> bool {
+        let Moment { sample_rate, fading, repeats } = at;
         let audio = &*self.pcm.audio;
         let Some(left) = audio.samples.first() else { return false };
         let right = audio.samples.get(1).unwrap_or(left);
         let step = f64::from(audio.sample_rate) / f64::from(sample_rate);
         let fade = 1.0 / (FADE_SECS * sample_rate).max(1.0);
         for (l, r) in out_l.iter_mut().zip(out_r) {
-            if self.pos >= audio.frames as f64 {
+            if let Some(cycle) = self.pcm.cycle.filter(|c| self.pos >= *c) {
+                if !repeats {
+                    self.pcm.ended.store(true, Ordering::Release);
+                    return false;
+                }
+                self.pos -= cycle;
+            }
+            if self.pos >= audio.frames as f64 && self.pcm.cycle.is_none() {
                 if self.pcm.whole {
                     self.pcm.ended.store(true, Ordering::Release);
                     return false;
@@ -112,6 +139,15 @@ impl Voice {
         }
         true
     }
+}
+
+/// 1 回ぶんを描く条件。
+#[derive(Clone, Copy)]
+struct Moment {
+    sample_rate: f32,
+    fading: bool,
+    /// ループを頭へ戻して続ける。
+    repeats: bool,
 }
 
 /// 目標を追う音量。
@@ -147,7 +183,8 @@ impl FilePreviewRt {
                 let pos = (start_secs.max(0.0) * f64::from(pcm.audio.sample_rate)).floor();
                 // 頭から鳴らすときは絞らない (打ち込みの音の立ち上がりを鈍らせない)。
                 let fade_in = pos > 0.0;
-                self.voice = Some(Voice { pcm, pos, level: if fade_in { 0.0 } else { 1.0 }, fade_in });
+                let waits = pcm.cycle.is_some();
+                self.voice = Some(Voice { pcm, pos, level: if fade_in { 0.0 } else { 1.0 }, fade_in, waits });
                 (self.gain, self.gain_target) = (gain, gain);
             }
             PreviewCommand::Extend(pcm) => {
@@ -168,7 +205,7 @@ impl FilePreviewRt {
     }
 
     fn release(&mut self) {
-        if let Some(v) = self.voice.take() {
+        if let Some(v) = self.voice.take().filter(|v| !v.waits) {
             self.fading[self.next_fade] = Some(v);
             self.next_fade = (self.next_fade + 1) % MAX_FADING;
         }
@@ -180,7 +217,7 @@ impl FilePreviewRt {
         self.voice.is_some() || self.fading.iter().any(Option::is_some)
     }
 
-    pub fn mix(&mut self, out_l: &mut [f32], out_r: &mut [f32], sample_rate: u32) {
+    pub fn mix(&mut self, out_l: &mut [f32], out_r: &mut [f32], sample_rate: u32, song: SongHeard) {
         if !self.is_on() {
             return;
         }
@@ -188,13 +225,22 @@ impl FilePreviewRt {
         let coef = 1.0 - smoothing_coeff(GAIN_MS, sample_rate);
         for slot in &mut self.fading {
             let mut gain = Smoothed { now: self.gain, target: self.gain, coef };
-            if slot.as_mut().is_some_and(|v| !v.mix(out_l, out_r, &mut gain, sample_rate, true)) {
+            let at = Moment { sample_rate, fading: true, repeats: true };
+            if slot.as_mut().is_some_and(|v| !v.mix(out_l, out_r, &mut gain, at)) {
                 *slot = None;
             }
         }
         let mut gain = Smoothed { now: self.gain, target: self.gain_target, coef };
-        if self.voice.as_mut().is_some_and(|v| !v.mix(out_l, out_r, &mut gain, sample_rate, false)) {
-            self.voice = None;
+        if let Some(v) = &mut self.voice {
+            // 曲が止まっていれば (待っている間に止まっても) すぐ鳴らす。
+            let from = if v.waits && song.rolling { song.bar.filter(|b| *b < out_l.len()) } else { Some(0) };
+            let Some(from) = from else { return };
+            v.waits = false;
+            v.pcm.began.store(true, Ordering::Release);
+            let at = Moment { sample_rate, fading: false, repeats: song.rolling };
+            if !v.mix(&mut out_l[from..], &mut out_r[from..], &mut gain, at) {
+                self.voice = None;
+            }
         }
         self.gain = gain.now;
     }
@@ -212,10 +258,61 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some((path.to_path_buf(), meta.modified().ok(), meta.len()))
 }
 
+/// ループ 1 回ぶんを、高さを変えずに曲の速さにする。戻り値 = 音と 1 回の長さ (フレーム)。`None` = やめた。
+fn in_tempo(audio: DecodedAudio, sync: PreviewSync, keep_going: &dyn Fn() -> bool) -> Option<(DecodedAudio, f64)> {
+    let (rate, speed) = (f64::from(audio.sample_rate.max(1)), speed(sync));
+    // ファイルの端の丸めや余韻があっても、拍の数ちょうどで戻る。
+    let cycle = (audio.frames as f64 / rate * sync.bpm / 60.0).round().max(1.0) * 60.0 / sync.bpm * rate;
+    if (speed - 1.0).abs() < 1e-9 {
+        return Some((audio, cycle));
+    }
+    let (Some(left), Some(mut engine)) = (audio.samples.first(), StretchEngine::new(audio.sample_rate)) else { return Some((audio, cycle)) };
+    let right = audio.samples.get(1).unwrap_or(left);
+    // 端の先は頭の続き (折り返しで途切れない)。補間が端の先を読むので、少し余分に作る。
+    let len = (cycle / speed).ceil() as usize + 4;
+    let mut out = [vec![0.0; len], vec![0.0; len]];
+    let [out_l, out_r] = &mut out;
+    let voice = stretch_engine::Voice { key: 1, piece: 0, read: 0.0 };
+    let block = common::process_data::MAX_FRAMES;
+    for (i, (l, r)) in out_l.chunks_mut(block).zip(out_r.chunks_mut(block)).enumerate() {
+        if !keep_going() {
+            return None;
+        }
+        let fetch = |u: f64| {
+            let u = u.rem_euclid(cycle);
+            (sample_at(left, u), sample_at(right, u))
+        };
+        engine.render(voice, 0.0, 0.0, false, (i * block) as u64, 1.0, |el| el as f64 * speed, fetch, l, r);
+    }
+    let stretched = DecodedAudio { sample_rate: audio.sample_rate, channels: 2, frames: len as u64, samples: out.into() };
+    Some((stretched, cycle / speed))
+}
+
 enum Decoded {
     Head(DecodedAudio),
-    Whole(DecodedAudio, Option<Stamp>),
+    Whole(Cached),
     Failed(String),
+}
+
+/// 全部読んだ素材。波形を押して位置を変えるたびに読み直さない。
+#[derive(Clone)]
+struct Cached {
+    stamp: Option<Stamp>,
+    sync: Option<PreviewSync>,
+    audio: Arc<DecodedAudio>,
+    /// [`PreviewPcm::cycle`]。長すぎて合わせなかったら、`sync` があっても `None`。
+    cycle: Option<f64>,
+}
+
+impl Cached {
+    /// 実時間の 1 秒に進む、素材の秒数。
+    fn rate(&self) -> f64 {
+        self.sync.filter(|_| self.cycle.is_some()).map_or(1.0, speed)
+    }
+}
+
+fn speed(sync: PreviewSync) -> f64 {
+    sync.song_bpm / sync.bpm
 }
 
 /// 読んでいる途中の試聴。
@@ -224,6 +321,8 @@ struct Pending {
     start_secs: f64,
     gain: f32,
     started: bool,
+    /// 小節の頭で鳴り始めたら知らせる中身 (`rate`, `repeat`)。
+    tell: Option<(f64, f64)>,
 }
 
 pub struct FilePreviewHub {
@@ -232,8 +331,7 @@ pub struct FilePreviewHub {
     /// いま欲しい試聴の番号。違う番号を読んでいるスレッドは、そこでやめる。
     wanted: Arc<AtomicU64>,
     pending: Option<Pending>,
-    /// 直近に全部読んだ素材。波形を押して位置を変えるたびに読み直さない。
-    last: Option<(Stamp, Arc<DecodedAudio>)>,
+    last: Option<Cached>,
     last_used: Instant,
     /// RT に渡した物。RT が手放すまで持つ。
     held: Vec<Arc<PreviewPcm>>,
@@ -259,17 +357,18 @@ type Events = tokio::sync::mpsc::UnboundedSender<AudioEvent>;
 impl FilePreviewHub {
     pub fn handle(&mut self, cmd: AudioCommand, cmd_tx: &mut EngineCommandSender, events: &Events) {
         match cmd {
-            AudioCommand::FilePreview { request, path, start_secs, gain } => {
+            AudioCommand::FilePreview { request, path, start_secs, gain, sync } => {
                 self.wanted.store(request, Ordering::Release);
-                self.pending = Some(Pending { request, start_secs, gain, started: false });
+                self.pending = Some(Pending { request, start_secs, gain, started: false, tell: None });
+                let sync = sync.filter(|s| (0.25..=4.0).contains(&speed(*s)));
                 // 前の音は、次が読めるのを待たずに止める。
                 cmd_tx.send(EngineCommand::FilePreview(PreviewCommand::Stop));
-                let known = self.last.as_ref().filter(|(s, _)| s.0 == path && stamp(&path).as_ref() == Some(s));
-                if let Some(audio) = known.map(|(_, audio)| Arc::clone(audio)) {
-                    self.deliver(request, audio, true, cmd_tx, events);
+                let here = |c: &&Cached| c.sync == sync && c.stamp.as_ref().is_some_and(|s| s.0 == path) && c.stamp == stamp(&path);
+                if let Some(known) = self.last.as_ref().filter(here).cloned() {
+                    self.deliver(request, &known, true, cmd_tx, events);
                 } else {
                     self.last = None;
-                    self.spawn_decode(request, path, start_secs);
+                    self.spawn_decode(request, path, start_secs, sync);
                 }
             }
             AudioCommand::FilePreviewStop => {
@@ -287,7 +386,7 @@ impl FilePreviewHub {
         }
     }
 
-    fn spawn_decode(&self, request: u64, path: PathBuf, start_secs: f64) {
+    fn spawn_decode(&self, request: u64, path: PathBuf, start_secs: f64, sync: Option<PreviewSync>) {
         let (tx, wanted) = (self.tx.clone(), Arc::clone(&self.wanted));
         let spawned = std::thread::Builder::new().name("file-preview".into()).spawn(move || {
             let keep_going = || wanted.load(Ordering::Acquire) == request;
@@ -298,14 +397,26 @@ impl FilePreviewHub {
                     send(Decoded::Failed(e.to_string()));
                 }
             };
+            let whole = |audio, cycle| Decoded::Whole(Cached { stamp: stamp.clone(), sync, audio: Arc::new(audio), cycle });
+            if let Some(sync) = sync {
+                match decode_audio_prefix(&path, Some(SYNC_MAX_SECS), &keep_going) {
+                    Ok((audio, true)) => {
+                        let Some((audio, cycle)) = in_tempo(audio, sync, &keep_going) else { return };
+                        return send(whole(audio, Some(cycle)));
+                    }
+                    // ループにしては長すぎる: 元の速さのまま鳴らす。
+                    Ok((_, false)) => {}
+                    Err(e) => return failed(e),
+                }
+            }
             let head = (start_secs.max(0.0) + HEAD_SECS).min(PREVIEW_MAX_SECS);
             match decode_audio_prefix(&path, Some(head), &keep_going) {
-                Ok((audio, true)) => return send(Decoded::Whole(audio, stamp)),
+                Ok((audio, true)) => return send(whole(audio, None)),
                 Ok((audio, false)) => send(Decoded::Head(audio)),
                 Err(e) => return failed(e),
             }
             match decode_audio_prefix(&path, Some(PREVIEW_MAX_SECS), &keep_going) {
-                Ok((audio, _)) => send(Decoded::Whole(audio, stamp)),
+                Ok((audio, _)) => send(whole(audio, None)),
                 Err(e) => failed(e),
             }
         });
@@ -315,15 +426,21 @@ impl FilePreviewHub {
     }
 
     /// 読めた素材を RT へ渡す。最初の物なら鳴らし始め、2 つ目なら差し替える。
-    fn deliver(&mut self, request: u64, audio: Arc<DecodedAudio>, whole: bool, cmd_tx: &mut EngineCommandSender, events: &Events) {
+    fn deliver(&mut self, request: u64, read: &Cached, whole: bool, cmd_tx: &mut EngineCommandSender, events: &Events) {
         let Some(p) = self.pending.as_mut().filter(|p| p.request == request) else { return };
-        let pcm = Arc::new(PreviewPcm { request, audio, whole, ended: AtomicBool::new(false) });
+        let (audio, cycle, rate) = (Arc::clone(&read.audio), read.cycle, read.rate());
+        let repeat = cycle.map(|c| c / f64::from(audio.sample_rate.max(1)) * rate);
+        let pcm = Arc::new(PreviewPcm { request, audio, whole, cycle, began: AtomicBool::new(false), ended: AtomicBool::new(false) });
         self.held.push(Arc::clone(&pcm));
         let cmd = if p.started {
             PreviewCommand::Extend(pcm)
         } else {
-            let _ = events.send(AudioEvent::FilePreviewStarted { request });
-            PreviewCommand::Start { pcm, start_secs: p.start_secs, gain: p.gain }
+            // 曲に合わせるものは、鳴り始めてから知らせる (小節の頭を待つ)。
+            p.tell = repeat.map(|repeat| (rate, repeat));
+            if repeat.is_none() {
+                let _ = events.send(AudioEvent::FilePreviewStarted { request, rate, repeat });
+            }
+            PreviewCommand::Start { pcm, start_secs: p.start_secs / rate, gain: p.gain }
         };
         p.started = true;
         cmd_tx.send(EngineCommand::FilePreview(cmd));
@@ -339,11 +456,13 @@ impl FilePreviewHub {
             }
             delivered = true;
             match decoded {
-                Decoded::Head(audio) => self.deliver(request, Arc::new(audio), false, cmd_tx, events),
-                Decoded::Whole(audio, stamp) => {
-                    let audio = Arc::new(audio);
-                    self.last = stamp.map(|s| (s, Arc::clone(&audio)));
-                    self.deliver(request, audio, true, cmd_tx, events);
+                Decoded::Head(audio) => {
+                    let head = Cached { stamp: None, sync: None, audio: Arc::new(audio), cycle: None };
+                    self.deliver(request, &head, false, cmd_tx, events);
+                }
+                Decoded::Whole(read) => {
+                    self.deliver(request, &read, true, cmd_tx, events);
+                    self.last = Some(read);
                 }
                 Decoded::Failed(reason) => {
                     // 頭は読めて鳴らしている間に続きが読めなくなったときも、続きを待ち続けない。
@@ -352,6 +471,12 @@ impl FilePreviewHub {
                     let _ = events.send(AudioEvent::FilePreviewFailed { request, reason });
                 }
             }
+        }
+        if let Some(p) = &mut self.pending
+            && self.held.iter().any(|h| h.request == p.request && h.began.load(Ordering::Acquire))
+            && let Some((rate, repeat)) = p.tell.take()
+        {
+            let _ = events.send(AudioEvent::FilePreviewStarted { request: p.request, rate, repeat: Some(repeat) });
         }
         // RT は `ended` を立ててから手放す。**手放したかを先に見る** (逆だと、間に終わった物を、終わりに気付かずに捨てる)。
         let request = self.pending.as_ref().map(|p| p.request);
@@ -384,7 +509,7 @@ mod tests {
     fn pcm(request: u64, samples: Vec<f32>, sample_rate: u32, whole: bool) -> Arc<PreviewPcm> {
         let frames = samples.len() as u64;
         let audio = Arc::new(DecodedAudio { sample_rate, channels: 1, frames, samples: vec![samples] });
-        Arc::new(PreviewPcm { request, audio, whole, ended: AtomicBool::new(false) })
+        Arc::new(PreviewPcm { request, audio, whole, cycle: None, began: AtomicBool::new(false), ended: AtomicBool::new(false) })
     }
 
     fn start(pcm: &Arc<PreviewPcm>, start_secs: f64) -> PreviewCommand {
@@ -393,7 +518,7 @@ mod tests {
 
     fn render(rt: &mut FilePreviewRt, n: usize) -> Vec<f32> {
         let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
-        rt.mix(&mut l, &mut r, RATE);
+        rt.mix(&mut l, &mut r, RATE, SongHeard::default());
         assert_eq!(l, r, "モノラルは両方へ");
         l
     }
@@ -447,5 +572,51 @@ mod tests {
         assert!((out[900] - 1.0).abs() < 1e-3 && out[2_000] == 0.0);
         assert_eq!(Arc::strong_count(&dc), 1);
         assert!(!dc.ended.load(Ordering::Acquire), "止めたのは終わりではない");
+    }
+
+    /// 128 BPM の 4 拍を 100 BPM の曲に合わせる: 小節の頭から、曲の拍で、曲が止まるまで繰り返す。
+    #[test]
+    fn ループは小節の頭から曲の拍で繰り返し_曲が止まればその回で終わる() {
+        let sync = PreviewSync { bpm: 128.0, song_bpm: 100.0 };
+        let beat = f64::from(RATE) * 60.0 / sync.bpm;
+        let mut samples = vec![0.0f32; (beat * 4.0) as usize];
+        for k in 0..4 {
+            for i in 0..2_000 {
+                let t = i as f32 / RATE as f32;
+                samples[(k as f64 * beat) as usize + i] = (-t * 120.0).exp() * (t * 1_000.0 * std::f32::consts::TAU).sin();
+            }
+        }
+        let audio = DecodedAudio { sample_rate: RATE, channels: 1, frames: samples.len() as u64, samples: vec![samples] };
+        let (audio, cycle) = in_tempo(audio, sync, &|| true).unwrap();
+        let song_beat = f64::from(RATE) * 60.0 / sync.song_bpm;
+        assert!((cycle - song_beat * 4.0).abs() < 1e-6);
+        let pcm = Arc::new(PreviewPcm { request: 1, audio: Arc::new(audio), whole: true, cycle: Some(cycle), began: AtomicBool::new(false), ended: AtomicBool::new(false) });
+        let mut rt = FilePreviewRt::default();
+        rt.apply(start(&pcm, 0.0));
+        let mut out = Vec::new();
+        let mut run = |rt: &mut FilePreviewRt, buffers: usize, song: SongHeard| {
+            for _ in 0..buffers {
+                let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
+                rt.mix(&mut l, &mut r, RATE, song);
+                out.extend(l);
+            }
+        };
+        run(&mut rt, 2, SongHeard { rolling: true, bar: None });
+        assert!(!pcm.began.load(Ordering::Acquire));
+        run(&mut rt, 1, SongHeard { rolling: true, bar: Some(100) });
+        assert!(pcm.began.load(Ordering::Acquire));
+        // 2 回目の途中で曲を止める。
+        run(&mut rt, (cycle * 1.5 / 256.0) as usize, SongHeard { rolling: true, bar: None });
+        run(&mut rt, (cycle / 256.0) as usize, SongHeard::default());
+        let head = 2 * 256 + 100;
+        assert!(out[..head].iter().all(|s| *s == 0.0), "小節の頭より前に鳴った");
+        for k in 0..8 {
+            let at = head + (f64::from(k) * song_beat) as usize;
+            let loud = |range: std::ops::Range<usize>| out[range].iter().fold(0.0f32, |a, s| a.max(s.abs()));
+            assert!(loud(at..at + 1_500) > 0.3, "{k} 拍目が無い");
+            assert!(loud(at + 8_000..at + 20_000) < 0.1, "{k} 拍目の後ろに音がある");
+        }
+        assert!(pcm.ended.load(Ordering::Acquire) && !rt.is_on());
+        assert!(out[head + (cycle * 2.0) as usize + 1..].iter().all(|s| *s == 0.0));
     }
 }

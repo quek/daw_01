@@ -181,7 +181,7 @@ impl Facts {
         let secs = sound.secs;
         let shape = name.shape.or(sound.shape);
         // 「120」だけの数字は、その速さで長さが拍にちょうど収まるときに BPM と読む。
-        let counted = name.bpm_maybe.iter().flatten().copied().find(|bpm| whole_beats(secs, *bpm).is_some());
+        let counted = name.bpm_maybe.iter().flatten().copied().find(|bpm| is_whole_beats(secs, *bpm));
         let marked = (shape != Some(Shape::OneShot)).then_some(sound.marked_bpm).flatten();
         let written = name.bpm.or(counted).or(marked);
         let guess = (shape == Some(Shape::Loop)).then_some(sound.guessed_bpm).flatten();
@@ -201,12 +201,9 @@ impl Facts {
     }
 }
 
-/// `secs` が、`bpm` でちょうど何拍か (2 拍以上、半端はファイルの端の丸めの分だけ許す)。
-#[must_use]
-pub fn whole_beats(secs: f32, bpm: f32) -> Option<u32> {
-    let beats = secs * bpm / 60.0;
-    let whole = beats.round();
-    (whole >= 2.0 && (beats - whole).abs() <= 0.03 + beats * 0.0015).then_some(whole as u32)
+/// [`common::model::natural_span::whole_beats`]
+fn is_whole_beats(secs: f32, bpm: f32) -> bool {
+    common::model::natural_span::whole_beats(f64::from(secs), f64::from(bpm)).is_some()
 }
 
 /// 絞り込み (曲のテンポ・キーは数に直してある)。

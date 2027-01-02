@@ -25,12 +25,22 @@ impl StretchMode {
 }
 
 /// 取り込む音。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ImportedSound {
     /// 音声のファイル (録った音の切り出しも)。
     File,
+    /// テンポの分かっているループ。曲のどこに置いても、その拍の数だけの長さになる。
+    Loop { bpm: f32 },
     /// 動画と対で置く音声。映像は実時間で進むので、音も元の速さのまま鳴らす (テンポに付いて来ると、口と声がずれる)。
     OfVideo,
+}
+
+/// `secs` が、`bpm` でちょうど何拍か (2 拍以上、半端はファイルの端の丸めの分だけ許す)。
+#[must_use]
+pub fn whole_beats(secs: f64, bpm: f64) -> Option<f64> {
+    let beats = secs * bpm / 60.0;
+    let whole = beats.round();
+    (whole >= 2.0 && (beats - whole).abs() <= 0.03 + beats * 0.0015).then_some(whole)
 }
 
 /// 曲の上で実時間で鳴った音の、拍での姿と、新しく置くときの鳴らし方。
@@ -65,10 +75,15 @@ impl Song {
     /// **取り込みの既定を決める唯一の口** — アレンジ・ランチャー帯・Mixer のセル・オーディオエディタ・動画の対の音声が全部ここを通る。
     #[must_use]
     pub fn imported_span(&self, sound: ImportedSound, start_beat: Option<f64>, sample_rate: u32, frames: u64) -> NaturalSpan {
-        let span = self.natural_span(start_beat, sample_rate, 0, frames);
+        let natural = || self.natural_span(start_beat, sample_rate, 0, frames);
         match sound {
-            ImportedSound::File => span.for_import(self.time_sig),
-            ImportedSound::OfVideo => span.raw(),
+            ImportedSound::File => natural().for_import(self.time_sig),
+            ImportedSound::OfVideo => natural().raw(),
+            ImportedSound::Loop { bpm } => {
+                #[allow(clippy::cast_precision_loss)]
+                let (secs, bpm) = (frames as f64 / f64::from(sample_rate.max(1)), f64::from(bpm));
+                NaturalSpan::straight(whole_beats(secs, bpm).unwrap_or(secs * bpm / 60.0))
+            }
         }
     }
 

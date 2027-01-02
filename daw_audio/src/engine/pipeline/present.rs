@@ -2,7 +2,22 @@
 
 use super::*;
 
+/// ブロックの中で、小節の頭が聞こえるフレーム。音は `latency` だけ遅れて聞こえる。
+fn next_bar(s: &BlockSlot, tempo: &common::tempo_map::TempoMap, sample_rate: u32) -> Option<usize> {
+    let rate = f64::from(sample_rate.max(1));
+    let head = tempo.beat_to_seconds(s.beat) - f64::from(s.latency) / rate;
+    let bar = common::note_value::beats_per_bar(s.time_sig);
+    let next = crate::launcher::quantize::next_boundary(tempo.seconds_to_beat(head), bar);
+    let frames = ((tempo.beat_to_seconds(next) - head) * rate).round().max(0.0) as usize;
+    (frames < s.frames).then_some(frames)
+}
+
 impl ProjectRt {
+    /// 聞こえている曲の進み方。
+    pub(in crate::engine) fn heard(&self) -> crate::file_preview::SongHeard {
+        crate::file_preview::SongHeard { rolling: self.playing && self.heard.rolling, ..self.heard }
+    }
+
     /// この回のデバイス入力の `at` フレーム目からを、slot `i` のブロックのために受け皿へ写す (まだ届いていない分は無音)。
     pub(super) fn fill_input(&mut self, ctx: &DeviceCtx<'_>, i: usize, at: usize) {
         if let Some(song) = self.cached_song.as_deref() {
@@ -68,6 +83,10 @@ impl ProjectRt {
                 ctx.sampler_rt.write_block(rig, s.index.as_deref(), &s.outs, &s.l, &s.r, n, transport);
                 ctx.sampler_rt.mix_preview(rig, &mut s.l[..n], &mut s.r[..n], n);
             }
+        }
+        self.heard.rolling = s.playing && s.preroll == 0;
+        if self.heard.rolling && self.heard.bar.is_none() {
+            self.heard.bar = next_bar(s, &self.tempo_map, sample_rate).map(|b| at + b);
         }
         let click = metronome && s.click;
         if !click || s.drop_click {

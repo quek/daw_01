@@ -103,7 +103,10 @@ impl AppData {
         let mut report = ImportReport::default();
         for path in paths {
             match import_audio::import_one(path, &dest) {
-                Ok(imported) => {
+                Ok(mut imported) => {
+                    if at.from_browser {
+                        imported.source.original_bpm = self.browser_loop_bpm(path).map(|bpm| bpm as f32);
+                    }
                     if !self.place_imported_audio(at, imported) {
                         return None;
                     }
@@ -129,6 +132,7 @@ impl AppData {
             slot: fixed_dest.map_or(target.new_track_slot(), TrackSlot::After),
             next_start_beat: self.import_start_beat(target, target_beat),
             cell_offset: 0,
+            from_browser: false,
         }
     }
 
@@ -158,7 +162,8 @@ impl AppData {
         let cell_index = p.cell_index();
         let span = {
             let start = cell_index.is_none().then_some(next_start_beat);
-            self.cur.song_doc.song().imported_span(ImportedSound::File, start, imported.buffer.sample_rate, imported.buffer.frames)
+            let sound = imported.source.original_bpm.map_or(ImportedSound::File, |bpm| ImportedSound::Loop { bpm });
+            self.cur.song_doc.song().imported_span(sound, start, imported.buffer.sample_rate, imported.buffer.frames)
         };
         let length_beats = span.length_beats;
         let Some((source_id, new_track_id)) = self.edit_song(|song| {

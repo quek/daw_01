@@ -6,7 +6,7 @@ use std::path::Path;
 use common::audio_decode::{DecodeError, decode_mono_head};
 use realfft::RealFftPlanner;
 
-use super::{Key, Shape, Tag, TagSet, whole_beats};
+use super::{Key, Shape, Tag, TagSet, is_whole_beats};
 
 /// 聴く長さ (秒)。曲や長い録音は頭だけで決める。
 const HEAD_SECS: f64 = 40.0;
@@ -167,7 +167,7 @@ impl Flux {
         let free = best(&mut (0..460).map(|i| 65.0 + i as f32 * 0.25));
         match (cut, free) {
             (Some((a, bpm)), Some((b, _))) if secs < 70.0 && a > 0.25 && a > b * 0.7 => Some(Tempo { bpm, fits_length: true }),
-            (_, Some((b, bpm))) if b > 0.6 && secs > 8.0 => Some(Tempo { bpm, fits_length: whole_beats(secs, bpm).is_some() }),
+            (_, Some((b, bpm))) if b > 0.6 && secs > 8.0 => Some(Tempo { bpm, fits_length: is_whole_beats(secs, bpm) }),
             _ => None,
         }
     }

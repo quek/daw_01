@@ -23,6 +23,8 @@ pub(crate) struct ImportPlacement {
     pub(super) next_start_beat: f64,
     /// 既存のセルへの drop で、2 件目以降を次のシーンへ送る量。
     pub(super) cell_offset: usize,
+    /// ブラウザから: テンポの分かるループは、試聴したとおりの拍の数で置く。
+    pub(super) from_browser: bool,
 }
 
 impl ImportPlacement {
@@ -126,8 +128,11 @@ fn kind_of(path: &Path) -> Kind {
 impl AppData {
     /// 落としたファイル `paths` を、並びの順に置く。アレンジでは MIDI だけ最後に回す (全部の MIDI が落とした拍を原点に、下へ
     /// 積まれるため)。ほかの種類と一緒なら、MIDI は全部下の新しいトラックへ置く。
-    pub(crate) fn action_import_files(&mut self, mut paths: Vec<PathBuf>, target: ImportTrackTarget, target_beat: Option<f64>) {
-        let start = self.begin_placement(target, target_beat);
+    pub(crate) fn action_import_files(&mut self, paths: Vec<PathBuf>, target: ImportTrackTarget, target_beat: Option<f64>) {
+        self.import_files_at(paths, self.begin_placement(target, target_beat));
+    }
+
+    pub(super) fn import_files_at(&mut self, mut paths: Vec<PathBuf>, start: ImportPlacement) {
         let mut at = start;
         if at.cell_index().is_none() {
             paths.sort_by_key(|p| kind_of(p) == Kind::Midi);

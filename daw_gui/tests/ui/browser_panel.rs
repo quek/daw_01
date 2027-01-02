@@ -226,7 +226,7 @@ fn clicking_opens_folders_and_auditions_a_sample() {
     }
     let (request, path, from) = asked.expect("試聴を頼んでいない");
     assert_eq!((path, from), (h.samples().join("Drums/Kick 10.wav"), 0.0));
-    h.app.handle_event(AppEvent::Audio(AudioEvent::FilePreviewStarted { request }));
+    h.app.handle_event(AppEvent::Audio(AudioEvent::FilePreviewStarted { request, rate: 1.0, repeat: None }));
     h.pump(|h| h.app.ui_ephemeral.browser.preview.as_ref().is_some_and(|p| p.content.is_some()));
     let preview = |h: &Harness| h.app.ui_ephemeral.browser.preview.clone().unwrap();
     assert!(matches!(preview(&h).state, PreviewState::Playing { .. }));
@@ -235,6 +235,37 @@ fn clicking_opens_folders_and_auditions_a_sample() {
     assert!(preview(&h).is_on());
     h.app.handle_event(AppEvent::Audio(AudioEvent::FilePreviewEnded { request }));
     assert!(!preview(&h).is_on());
+}
+
+/// テンポの分かるループは、曲のテンポを添えて試聴を頼み、曲へは聞いたとおりの拍の数で入る。「同期」を切れば元のまま。
+#[test]
+fn a_loop_follows_the_song_in_the_audition_and_in_the_song() {
+    let mut h = Harness::new();
+    let path = h.samples().join("Beat Loop 90bpm.wav");
+    let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut out = hound::WavWriter::create(&path, spec).unwrap();
+    (0..256_000).for_each(|i| out.write_sample(if i % 32_000 < 400 { 9_000i16 } else { 0 }).unwrap());
+    out.finalize().unwrap();
+    h.pump(|h| {
+        let places = &h.app.ui_ephemeral.browser.places;
+        places.values().all(|p| p.index.as_ref().is_some_and(|i| i.find(&path).is_some()) && p.unheard == 0)
+    });
+    let _ = h.settle();
+    h.select_first_track();
+    h.click(h.row("Beat Loop 90bpm.wav"));
+    for (on, want, beats) in [(true, Some((90.0, 120.0)), 8.0), (false, None, 256_000.0 / 48_000.0 * 2.0)] {
+        h.ev(Ev::SetSyncPreview(on));
+        while h.audio.try_recv().is_ok() {}
+        h.ev(Ev::SeekPreview(0.0));
+        let asked: Vec<_> = std::iter::from_fn(|| h.audio.try_recv().ok())
+            .filter_map(|cmd| if let AudioCommand::FilePreview { sync, .. } = cmd { Some(sync.map(|s| (s.bpm, s.song_bpm))) } else { None })
+            .collect();
+        assert_eq!(asked, [want]);
+        h.key(PhysicalKey::Enter, Modifiers::default(), None);
+        let song = h.app.cur.song_doc.song();
+        let last = song.tracks.iter().flat_map(|t| &t.clips).max_by_key(|c| c.content_id).unwrap();
+        assert!((last.length_beats - beats).abs() < 1e-6, "{on}: {}", last.length_beats);
+    }
 }
 
 /// 場所のフォルダに増えたファイルは、読み直しを押さなくても出る。

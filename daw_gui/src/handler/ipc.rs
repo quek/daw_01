@@ -127,7 +127,7 @@ impl AppData {
             // 起こし直す前の plugin host の物・載せ直す前の物についての知らせは、もう関係ない。
             AudioEvent::PluginUnresponsive { device, token }
                 if self.cur.pipc.loaded_devices.get(&device.device_id).is_none_or(|loaded| loaded.token != token) => {}
-            AudioEvent::FilePreviewStarted { request } => self.on_file_preview_started(request),
+            AudioEvent::FilePreviewStarted { request, rate, repeat } => self.on_file_preview_started(request, rate, repeat),
             AudioEvent::FilePreviewEnded { request } => self.on_browser_preview_finished(request, None),
             AudioEvent::FilePreviewFailed { request, reason } => self.on_browser_preview_finished(request, Some(reason)),
             AudioEvent::PluginUnresponsive { device: DeviceAddr { device_id, .. }, .. } => {

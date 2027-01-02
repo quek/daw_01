@@ -145,6 +145,15 @@ impl AppData {
                 self.ui_prefs.browser.auto_preview = on;
                 self.persist_app_config();
             }
+            Ev::SetSyncPreview(on) => {
+                self.ui_prefs.browser.sync_preview = on;
+                self.persist_app_config();
+                // 鳴らしているループは、いまの選び方で鳴らし直す。
+                let on = self.ui_ephemeral.browser.preview.as_ref().filter(|p| p.is_on() && p.kind == FileKind::Audio);
+                if on.is_some_and(|p| self.browser_loop_bpm_if_synced(&p.path).is_some()) {
+                    self.play_browser_preview(0.0);
+                }
+            }
             Ev::SetPreviewVolume { volume, commit } => self.set_browser_preview_volume(volume, commit),
             Ev::PreviewPicture { request, picture } => self.on_browser_picture_loaded(request, picture),
             Ev::PreviewLoaded { request, content } => self.on_browser_preview_loaded(request, content),
