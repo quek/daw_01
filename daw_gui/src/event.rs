@@ -154,6 +154,8 @@ pub enum AppEvent {
     /// [`AppData::note_quantize_grid`](crate::app::AppData::note_quantize_grid) で決める
     /// (ピアノロールのツールバーで選んでいる分割。スナップ OFF でも同じ)。
     QuantizeSelectedNotes { grid_beats: f64 },
+    /// 選んだノートの並びを、選んでいる範囲の中で逆順にする。
+    ReverseSelectedNotes,
     /// 選んだノートのストラム / ヒューマナイズ。
     NoteShape(crate::handler::note_shape::NoteShapeEvent),
     /// 鍵盤レーン click のピッチプレビュー (gui_01 #055,
@@ -1379,6 +1381,7 @@ pub enum AppEvent {
     /// `target` clip の first event の `reversed` を反転 (= 右クリック
     /// メニュー「Reverse」 用 toggle、 `docs/plan_audio_clip.md` §3.8)。
     /// Reverse は destructive ではなく、 再生時に source を逆方向に走査する flag。 全 event に broadcast。
+    /// MIDI のクリップは、ノートの並びを逆順に書き換える (`handler::note_reverse`)。
     ToggleClipReversed(ClipKey),
 
     /// Bounce In Place (素材の音、 `docs/plan_audio_clip.md` §3.8)。
@@ -1607,6 +1610,7 @@ impl AppEvent {
             ) => "歌詞編集",
             E::Lyrics(crate::event_lyrics::LyricEvent::SetSubtitleTrack { .. }) => "字幕の歌詞",
             E::QuantizeSelectedNotes { .. } => "ノートをクオンタイズ",
+            E::ReverseSelectedNotes => "ノートの逆再生",
             E::QuantizePitchesToScale(..) => "ピッチをスケールに補正",
 
             // ---- クリップ ----

@@ -85,7 +85,7 @@ impl AppData {
     ///
     /// ロック中クリップのノートは除外する。 **除外を delta 決定の前に
     /// やる** のが要点で、 ロック中の音が端に居るせいで選択全体が動かない、 を防ぐ。
-    fn editable_selected_notes(&self) -> Vec<NoteRef<'_>> {
+    pub(super) fn editable_selected_notes(&self) -> Vec<NoteRef<'_>> {
         let shown = self.shown_pianoroll_clips();
         let target = self.pianoroll_target_in(&shown);
         let homes = self.note_homes(&shown);

@@ -13,6 +13,7 @@ enum Item {
     Quantize,
     Strum,
     Humanize,
+    Reverse,
     Fit,
     Fold,
     SnapDraw,
@@ -31,6 +32,8 @@ fn items(freeze: bool) -> impl Iterator<Item = (Item, f32, f32)> {
         (Item::Quantize, 66.0, PAD),
         (Item::Strum, 50.0, PAD),
         (Item::Humanize, 70.0, PAD),
+        // 幅 800 の帯で、「確定」の無い並びがちょうど 1 段に収まる。
+        (Item::Reverse, 48.0, PAD),
         (Item::Fit, 50.0, PAD),
         (Item::Fold, 50.0, PAD * 2.0),
         (Item::SnapDraw, 100.0, PAD),
@@ -97,6 +100,10 @@ fn draw_item(app: &AppData, ui: &mut Ui<'_, AppData>, item: Item, rect: Rect) {
         // 真下に量を決める小さなパネルを開く (`view::note_shape_panel`)。
         Item::Strum => open_shape(ui, "Strum", rect, NoteShapeKind::Strum),
         Item::Humanize => open_shape(ui, "Humanize", rect, NoteShapeKind::Humanize),
+        // 選んだノートの並びを、選んでいる範囲の中で逆順にする。
+        Item::Reverse => {
+            ui.button_at("pr_reverse", "逆再生", rect, || send(AppEvent::ReverseSelectedNotes));
+        }
         Item::Fit => {
             ui.button_at("pr_fit", "Fit", rect, || send(AppEvent::FitPianoRollToClip));
         }
@@ -139,7 +146,7 @@ mod tests {
             assert_eq!(place(2000.0, freeze).last().unwrap().1.y, 3.0, "広ければ 1 段");
             for width in (120..900).step_by(7).map(|w| w as f32) {
                 let placed = place(width, freeze);
-                assert_eq!(placed.len(), if freeze { 11 } else { 10 });
+                assert_eq!(placed.len(), if freeze { 12 } else { 11 });
                 for (i, (item, r)) in placed.iter().enumerate() {
                     assert!(r.x >= PAD && r.x + r.w + PAD <= width, "{item:?} {width}");
                     assert!(placed[..i].iter().all(|(_, o)| o.y < r.y || o.x + o.w < r.x), "{item:?} {width}");

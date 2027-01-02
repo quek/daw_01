@@ -687,6 +687,7 @@ impl AppData {
             // r.md #29: 履歴リストの行 click → その state へ一発 Undo/Redo。
             AppEvent::JumpHistory(index) => self.jump_history_to(index),
             AppEvent::QuantizeSelectedNotes { grid_beats } => self.quantize_selected_notes(grid_beats),
+            AppEvent::ReverseSelectedNotes => self.reverse_selected_notes(),
             AppEvent::SetNoteLaneValues { lane, values } => {
                 self.set_note_lane_values(lane, &values);
             }
@@ -1606,10 +1607,7 @@ impl AppData {
             AppEvent::AddAudioEventFromFile { clip, path, position_in_clip_beats } => {
                 self.add_audio_event_from_file(clip, path, position_in_clip_beats);
             }
-            AppEvent::ToggleClipReversed(target) => {
-                let cur = self.is_clip_audio_event_reversed(target);
-                self.set_clip_audio_event_reversed(&[target], !cur);
-            }
+            AppEvent::ToggleClipReversed(target) => self.toggle_clip_reversed(target),
             AppEvent::BounceClipInPlace(target) => {
                 self.bounce_clips(target, BounceMode::InPlace);
             }

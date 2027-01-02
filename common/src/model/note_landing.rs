@@ -593,7 +593,7 @@ impl Song {
         (landing.appeared, landing.silenced, landing.lost) = (appeared, silenced, lost);
     }
 
-    /// クリップ `key` の中身のノートを、窓も持ち主も変えずに書き換える (クオンタイズ・消す・結合)。`f` は書いたノートの id を
+    /// クリップ `key` の中身のノートを、窓も持ち主も変えずに書き換える (クオンタイズ・逆再生・消す・結合)。`f` は書いたノートの id を
     /// 返し (`None` = 何も変えない)、同じ高さで重なったらそちらが残る。歌詞の本文は変えない。
     /// 書いたら `true`。
     pub fn rewrite_notes(&mut self, key: ClipKey, f: impl FnOnce(&mut Vec<Note>) -> Option<Vec<u32>>) -> bool {
