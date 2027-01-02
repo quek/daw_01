@@ -518,6 +518,7 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
         | PluginEvent::PluginStatesSoFar { .. }
         | PluginEvent::PluginHostStuck { .. }
         | PluginEvent::PluginHostBack
+        | PluginEvent::Fm4Rendered { .. }
         | PluginEvent::PluginStateChanged { .. }
         // 焼き込みの前の初期化が済んだ返事 (通さないと Bounce / Glue が描き始めない)。
         | PluginEvent::DevicesReinitDone { .. }

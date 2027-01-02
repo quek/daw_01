@@ -1373,6 +1373,9 @@ pub enum PluginCommand {
     AskParamTexts { device: DeviceAddr, values: Vec<(u32, f64)> },
     /// ユーザーが打った文字を、plugin に値へ直してもらう。答えは同じ `request` の [`PluginEvent::PluginParamTextRead`]。
     ReadParamText { device: DeviceAddr, request: u64, param_id: u32, text: String },
+    /// 内蔵 FM シンセを `values` (`(param の id, 値)`) にして `key` を 1 音鳴らした WAV を `path` に作る (ブラウザの試聴)。載っている
+    /// plugin には触らない。済んだら同じ `request` の [`PluginEvent::Fm4Rendered`]。
+    RenderFm4 { request: u64, values: Vec<(u32, f64)>, key: u8, path: std::path::PathBuf },
     /// Open the plugin editor (top-level window は plugin-host プロセス所有)。
     /// `title` is the window caption daw_gui composed (プロジェクト名込み —
     /// 背景タブの窓も開いたまま残るので、どのタブの窓かはタイトルで区別する)。
@@ -1582,6 +1585,8 @@ pub enum PluginEvent {
     PluginHostStuck { device: Option<DeviceAddr> },
     /// [`Self::PluginHostStuck`] の後で、戻ってきた。
     PluginHostBack,
+    /// [`PluginCommand::RenderFm4`] が済んだ。できなかったら `error` に理由。
+    Fm4Rendered { request: u64, error: Option<String> },
     /// r.md #65: エディタ窓のジオメトリ。open 直後 / **rect が変わったとき** /
     /// close 直前に送る。ドラッグ中は変化が続くので、止まってから 1 回届く
     /// (`EditorWindow::take_geometry_change`)。
@@ -1728,7 +1733,7 @@ impl PluginEvent {
             | VoicevoxSynthStatus { device, .. } => Some(device.project),
             AllPluginStates { project, .. } | PluginStatesSoFar { project, .. } | DevicesReinitDone { project, .. } => Some(*project),
             PluginsReinitDone { project, .. } => *project,
-            Hello { .. } | ChildDisconnected | PluginHostStuck { .. } | PluginHostBack | HostWindowsActive(_) | EditorPointer { .. } | BakeReleased { .. } => None,
+            Hello { .. } | ChildDisconnected | PluginHostStuck { .. } | PluginHostBack | Fm4Rendered { .. } | HostWindowsActive(_) | EditorPointer { .. } | BakeReleased { .. } => None,
         }
     }
 }

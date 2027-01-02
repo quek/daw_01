@@ -659,6 +659,13 @@ impl PluginHost {
             PluginCommand::ReadParamText { device, request, param_id, text } => {
                 self.read_param_text(device, request, param_id, &text);
             }
+            PluginCommand::RenderFm4 { request, values, key, path } => {
+                let tx = self.evt_tx.clone();
+                std::thread::spawn(move || {
+                    let error = builtin::fm4::audition::render(&values, key, &path).err().map(|e| format!("{e:#}"));
+                    let _ = tx.send(PluginEvent::Fm4Rendered { request, error });
+                });
+            }
             PluginCommand::OpenSlotGuiEmbedded {
                 device,
                 title,

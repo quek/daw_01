@@ -34,7 +34,7 @@ use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, AuxInputBuf, HostCallbacks, LoadedPlugin, TimedNoteEvent,
 };
 
-mod fm4;
+pub mod fm4;
 mod piano;
 mod simd;
 mod synth;

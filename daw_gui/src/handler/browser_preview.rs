@@ -8,15 +8,17 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use common::protocol::{AudioCommand, PreviewNote, PreviewSync, ProjectKey};
+use common::fm4_presets::Category;
+use common::protocol::{AudioCommand, PluginCommand, PreviewNote, PreviewSync, ProjectKey};
 
 use crate::browser_index::FileKind;
 use crate::event::AppEvent;
 use crate::event_browser::BrowserEvent as Ev;
-use crate::sample_facts::Shape;
+use crate::sample_facts::{Order, Shape};
 use crate::state::AppData;
 use crate::browser_preview::Reel;
 use crate::state::browser::{ItemId, Picture, Playback, Preview, PreviewContent, PreviewState};
+use crate::state::fm4_preset::{PresetKey, entries};
 
 /// 1 度に送る MIDI の試聴のノートの上限。
 const MAX_NOTES: usize = 20_000;
@@ -26,14 +28,51 @@ impl AppData {
     pub(crate) fn preview_browser_cursor(&mut self) {
         let b = &self.ui_ephemeral.browser;
         let item = b.cursor_index().and_then(|i| b.rows[i].item());
-        let Some(ItemId::File(path)) = item else {
-            self.clear_browser_preview();
-            return;
-        };
-        let path = path.clone();
-        match FileKind::of(&path) {
-            Some(kind) if kind != FileKind::Project => self.load_browser_preview(path, kind),
+        match item {
+            Some(ItemId::File(path)) if let Some(kind) = FileKind::of(path).filter(|k| *k != FileKind::Project) => {
+                self.load_browser_preview(path.clone(), kind);
+            }
+            Some(&ItemId::Fm4(key)) => self.load_browser_sound(key),
             _ => self.clear_browser_preview(),
+        }
+    }
+
+    /// FM シンセの音色: daw_plugin_host に 1 音鳴らした WAV を作らせて、音声のファイルと同じに試聴する。
+    fn load_browser_sound(&mut self, key: PresetKey) {
+        let Some(e) = entries(&self.ui_prefs.fm4_presets).into_iter().find(|e| e.key == key) else { return };
+        let values: Vec<(u32, f64)> = (0u32..).zip(e.values).map(|(id, v)| (id, f64::from(*v))).collect();
+        // ベースは、使う高さで。
+        let note = if e.category == Category::Bass { 36 } else { 60 };
+        let (name, bits) = (e.name.to_string(), values.iter().map(|(_, v)| v.to_bits()).collect::<Vec<_>>());
+        let b = &mut self.ui_ephemeral.browser;
+        if b.sounds_dir.is_none() {
+            let made = tempfile::Builder::new().prefix("daw_01-sounds-").tempdir();
+            b.sounds_dir = made.inspect_err(|e| tracing::warn!(error = %e, "no place for auditioned sounds")).ok();
+        }
+        let Some(dir) = &b.sounds_dir else { return self.clear_browser_preview() };
+        // 同じ音は、作ってあるものを使う。
+        let path = dir.path().join(format!("{:016x}.wav", Order::shuffled(u64::from(note), &bits)));
+        let made = b.made_sounds.contains(&path);
+        self.show_browser_preview(path.clone(), FileKind::Audio, Some(name), !made);
+        if let Some(request) = self.ui_ephemeral.browser.preview.as_ref().filter(|p| p.rendering).map(|p| p.request) {
+            self.send_plugin(PluginCommand::RenderFm4 { request, values, key: note, path });
+        }
+    }
+
+    pub(crate) fn on_browser_sound_rendered(&mut self, request: u64, error: Option<String>) {
+        let b = &mut self.ui_ephemeral.browser;
+        let Some(p) = b.preview.as_mut().filter(|p| p.request == request) else { return };
+        if let Some(e) = error {
+            tracing::warn!(error = %e, "sound could not be auditioned");
+            (p.error, p.state) = (Some("試聴の音を作れませんでした".into()), PreviewState::Stopped);
+            return;
+        }
+        p.rendering = false;
+        b.made_sounds.insert(p.path.clone());
+        let from = if let PreviewState::Starting { from } = p.state { Some(from) } else { None };
+        self.read_browser_preview();
+        if let Some(from) = from {
+            self.play_browser_preview(from);
         }
     }
 
@@ -44,22 +83,48 @@ impl AppData {
     }
 
     fn load_browser_preview(&mut self, path: PathBuf, kind: FileKind) {
+        self.show_browser_preview(path, kind, None, false);
+    }
+
+    /// `rendering` = `path` はこれから作られる (`on_browser_sound_rendered` で読む)。
+    fn show_browser_preview(&mut self, path: PathBuf, kind: FileKind, sound_name: Option<String>, rendering: bool) {
         self.stop_browser_preview();
         let b = &mut self.ui_ephemeral.browser;
         // 同じファイルなら、読んだものを使う。
         if b.preview.as_ref().is_none_or(|p| p.path != path || p.error.is_some()) {
             let request = b.next_request();
             b.preview_wanted.store(request, Ordering::Relaxed);
-            b.preview = Some(Preview { path: path.clone(), kind, request, content: None, picture: None, sound: 0, state: PreviewState::Stopped, error: None });
-            let (wanted, proxy) = (Arc::clone(&b.preview_wanted), self.ipc.event_proxy.clone());
-            std::thread::spawn(move || {
-                let keep_going = || wanted.load(Ordering::Relaxed) == request;
-                read_file(&path, kind, request, &keep_going, &|ev| proxy.send(AppEvent::Browser(ev)));
+            b.preview = Some(Preview {
+                path,
+                sound_name,
+                rendering,
+                kind,
+                request,
+                content: None,
+                picture: None,
+                sound: 0,
+                state: PreviewState::Stopped,
+                error: None,
             });
+            if !rendering {
+                self.read_browser_preview();
+            }
         }
         if self.ui_prefs.browser.auto_preview {
             self.play_browser_preview(0.0);
         }
+    }
+
+    /// 欄に描く中身を、別スレッドで読む。
+    fn read_browser_preview(&self) {
+        let b = &self.ui_ephemeral.browser;
+        let Some(p) = &b.preview else { return };
+        let (path, kind, request) = (p.path.clone(), p.kind, p.request);
+        let (wanted, proxy) = (Arc::clone(&b.preview_wanted), self.ipc.event_proxy.clone());
+        std::thread::spawn(move || {
+            let keep_going = || wanted.load(Ordering::Relaxed) == request;
+            read_file(&path, kind, request, &keep_going, &|ev| proxy.send(AppEvent::Browser(ev)));
+        });
     }
 
     pub(crate) fn on_browser_preview_loaded(&mut self, request: u64, content: Result<Arc<PreviewContent>, String>) {
@@ -103,7 +168,9 @@ impl AppData {
         let Some(p) = b.preview.as_mut().filter(|p| p.error.is_none() && p.kind != FileKind::Image) else { return };
         p.sound = sound;
         p.state = PreviewState::Starting { from };
-        if p.kind == FileKind::Midi {
+        if p.rendering {
+            // できてから (`on_browser_sound_rendered`)。
+        } else if p.kind == FileKind::Midi {
             let Some(content) = p.content.clone() else { return };
             self.play_browser_notes(&content, from);
         } else if p.kind == FileKind::Video && p.picture.is_none() {

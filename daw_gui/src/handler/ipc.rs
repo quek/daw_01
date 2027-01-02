@@ -250,6 +250,7 @@ impl AppData {
             PluginEvent::PluginStatesSoFar { request, entries, .. } => self.on_states_so_far(request, entries),
             PluginEvent::PluginHostStuck { device } => self.on_plugin_host_stuck(device),
             PluginEvent::PluginHostBack => self.on_plugin_host_back(),
+            PluginEvent::Fm4Rendered { request, error } => self.on_browser_sound_rendered(request, error),
             PluginEvent::SlotGuiGeometry {
                 device: DeviceAddr { device_id, .. },
                 geometry,

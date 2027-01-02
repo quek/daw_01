@@ -4,6 +4,7 @@
 //! - 値の持ち主は Song の device (`PluginInstance::param_values`。engine が毎 buffer 送ってくる)。ここは state を持たない。
 //! - LFO は持たない: Level / Fine / Pitch 等が DAW の変調をノートごとに受ける。
 
+pub mod audition;
 mod engine;
 mod filter;
 

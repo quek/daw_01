@@ -76,6 +76,18 @@ check(state().preview.state === "playing", "繰り返さない");
 daw.stop();
 waitFor((s) => s.preview.state === "stopped", 5000, "曲を止めても終わらない");
 
+// FM シンセの音色も、選ぶだけで 1 音鳴る。
+daw.browserEvent("showPresets");
+daw.browserEvent("clickRow", "FM シンセ");
+daw.browserEvent("clickRow", state().rows[1]); // 種類の見出しを開く
+const sound = state().rows[2];
+daw.browserEvent("clickRow", sound);
+waitFor((s) => s.preview.state === "playing", 5000, "音色が鳴らない: " + sound);
+const soundPeak = daw.trackPeak(1, 300);
+check(soundPeak > 0.005, "音色の音が出ていない: " + soundPeak);
+waitFor((s) => s.preview.state === "stopped", 6000, "音色が終わらない");
+daw.browserEvent("showPlace", dir);
+
 // 試聴したまま書き出しても混ざらない。
 daw.setTrackMonitor(1, "off");
 daw.browserEvent("click", tone);

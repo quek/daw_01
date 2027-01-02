@@ -374,6 +374,10 @@ pub enum PreviewState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
     pub path: PathBuf,
+    /// 音色の名前 (`path` は、鳴らして作った WAV)。ファイルなら `None`。
+    pub sound_name: Option<String>,
+    /// `path` がまだ無い (daw_plugin_host が作っている)。
+    pub rendering: bool,
     pub kind: FileKind,
     /// 中身を読む要求の番号。
     pub request: u64,
@@ -459,6 +463,9 @@ pub struct BrowserState {
     pub places: HashMap<PathBuf, PlaceIndex>,
     pub track_presets: Vec<crate::track_preset_store::PresetEntry>,
     pub preview: Option<Preview>,
+    /// 音色を鳴らした WAV の置き場。終わると消える。
+    pub sounds_dir: Option<tempfile::TempDir>,
+    pub made_sounds: HashSet<PathBuf>,
     /// `view::browser::picture` が載せる。
     pub picture_texture: Option<PictureTexture>,
     /// 鳴らしている動画の絵。

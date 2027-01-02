@@ -72,7 +72,7 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
 
     let name_x = l.play.x + l.play.w + 8.0;
     let name = Rect { x: name_x, y: l.play.y + 4.0, w: (l.sync.x - 6.0 - name_x).max(1.0), h: 16.0 };
-    let title = preview.and_then(|v| v.path.file_name()).map(|n| n.to_string_lossy());
+    let title = preview.and_then(|v| v.sound_name.as_deref().map(Into::into).or_else(|| Some(v.path.file_name()?.to_string_lossy())));
     ui.label_at_clipped("browser_preview_name", title.as_deref().unwrap_or(""), name, FONT, p.text);
 
     if let Some(facts) = preview.and_then(|v| facts_text(app, v)) {
@@ -104,6 +104,9 @@ fn draw_volume(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
 
 /// 「ループ・キック・128 BPM・Am」。音からの推定には「約」「?」を付ける。
 fn facts_text(app: &AppData, v: &Preview) -> Option<String> {
+    if v.sound_name.is_some() {
+        return Some("FM シンセの音色".into());
+    }
     if !matches!(v.kind, FileKind::Audio | FileKind::Midi) {
         return None;
     }
