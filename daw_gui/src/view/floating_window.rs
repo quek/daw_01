@@ -34,7 +34,8 @@ pub(crate) fn default_size(screen: Rect, default_w: f32, default_h: f32, min_w: 
 pub(crate) fn clamp_to_screen(r: Rect, screen: Rect, min_w: f32, min_h: f32) -> Rect {
     let w = r.w.clamp(min_w, screen.w.max(min_w));
     let h = r.h.clamp(min_h, screen.h.max(min_h));
-    let x = r.x.clamp(screen.x + 60.0 - w, screen.x + screen.w - 60.0);
+    let left = screen.x + 60.0 - w;
+    let x = r.x.clamp(left, (screen.x + screen.w - 60.0).max(left));
     let y = r.y.clamp(screen.y + MENU_H, (screen.y + screen.h - TITLE_H).max(screen.y + MENU_H));
     Rect { x, y, w, h }
 }

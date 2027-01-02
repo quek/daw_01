@@ -70,6 +70,8 @@ pub struct AppConfig {
     /// r.md #113: 仮想鍵盤ウィンドウの位置 `[x, y]` (px)。 `None` = 未配置。
     /// 開閉は保存しない (起動時は常に閉)。
     pub virtual_keyboard_pos: Option<[f32; 2]>,
+    /// 字幕のフォントを選ぶダイアログの位置 `[x, y]` (px)。`None` = 画面中央。
+    pub font_picker_pos: Option<[f32; 2]>,
     /// r.md #113: 仮想鍵盤の下段 `Z` のピッチ (C 揃え)。 `load` で範囲に畳む。
     pub virtual_keyboard_base_pitch: u8,
     /// r.md #113: 仮想鍵盤の打鍵ベロシティ `1..=127`。 `load` で範囲に畳む。
@@ -173,6 +175,7 @@ impl AppConfig {
         Self {
             resource_monitor_enabled: prefs.resource_monitor_enabled,
             resource_panel_pos: prefs.resource_panel_pos,
+            font_picker_pos: prefs.font_picker_pos,
             automation_follows_clips: prefs.automation_follows_clips,
             undo_history_open: prefs.undo_history_open,
             undo_history_rect: prefs.undo_history_rect.map(|r| [r.x, r.y, r.w, r.h]),
@@ -257,6 +260,7 @@ impl Default for AppConfig {
             voicevox_chunk_secs: common::voicevox_phrase::DEFAULT_CHUNK_SECS,
             sampler_seconds: common::sampler_ring::DEFAULT_SECONDS,
             virtual_keyboard_pos: None,
+            font_picker_pos: None,
             virtual_keyboard_base_pitch: crate::virtual_keyboard::DEFAULT_BASE_PITCH,
             virtual_keyboard_velocity: crate::virtual_keyboard::DEFAULT_VELOCITY,
             render_ahead: true,
@@ -361,6 +365,7 @@ mod tests {
             voicevox_chunk_secs: 45.0,
             sampler_seconds: 60,
             virtual_keyboard_pos: Some([30.0, 40.0]),
+            font_picker_pos: Some([50.0, 60.0]),
             virtual_keyboard_base_pitch: 60,
             virtual_keyboard_velocity: 80,
             render_ahead: false,
@@ -409,6 +414,7 @@ mod tests {
         assert_eq!(loaded.loudness_report_rect, Some([5.0, 6.0, 720.0, 500.0]));
         assert_eq!(loaded.voicevox_chunk_secs, 45.0);
         assert_eq!(loaded.virtual_keyboard_pos, Some([30.0, 40.0]));
+        assert_eq!(loaded.font_picker_pos, Some([50.0, 60.0]));
         assert_eq!(loaded.virtual_keyboard_base_pitch, 60);
         assert_eq!(loaded.virtual_keyboard_velocity, 80);
         assert!(!loaded.render_ahead);

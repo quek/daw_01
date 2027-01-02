@@ -6,20 +6,22 @@
 //! (`label_at` は default フォント固定なので使わない)。↑↓ / ホバーで、選んでいる
 //! テキストクリップ全部がキャンバス上で即ライブプレビューされる (画面だけの仮の書体
 //! `FontPickerState::preview()`)。曲を書き換えるのは確定だけで、Esc / 外クリックなら何も残らない。
+//! 見たい字幕に被るので、タイトルの帯を掴んで動かせる (位置は `UiPrefs::font_picker_pos` が覚える)。
 
 use daw_ui_core::{Edit, ListViewStyle, ModalStyle, Ui};
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::{GlyphArea, Rect};
 
+use super::floating_window::{self, CLOSE_W, TITLE_H};
+use super::root::MENU_H;
 use crate::app::{AppData, AppEvent};
 
 const PANEL_W: f32 = 460.0;
 const PANEL_H: f32 = 480.0;
-const TITLE_H: f32 = 36.0;
 const SEARCH_H: f32 = 26.0;
 const ROW_FONT: f32 = 15.0;
 
-pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
+pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: PhysicalSize) {
     // `peph.font_picker` の有無を modal 可視性の SSoT にする (plugin_picker と同 idiom)。
     // commit / cancel がそれを落としたフレームで modal を閉じる。
     let state = app.cur.peph.font_picker.as_ref();
@@ -39,9 +41,17 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
     let list_style =
         ListViewStyle { row_height: 28.0, radius: 3.0, ..ListViewStyle::from_palette(p) };
 
-    ui.modal(
+    let screen = Rect { x: 0.0, y: 0.0, w: screen.width as f32, h: screen.height as f32 };
+    let (w, h) = (PANEL_W.min(screen.w), PANEL_H.min(screen.h - MENU_H).max(TITLE_H));
+    let clamp = move |r: Rect| floating_window::clamp_to_screen(r, screen, w, h);
+    let center = || [(screen.w - w) * 0.5, (screen.h - h) * 0.5];
+    let [x, y] = app.ui_prefs.font_picker_pos.unwrap_or_else(center);
+    let panel = clamp(Rect { x, y, w, h });
+    let handle = Rect { w: (panel.w - CLOSE_W).max(0.0), h: TITLE_H, ..panel };
+    let moved = ui.movable_modal(
         "font_picker",
-        (PANEL_W, PANEL_H),
+        (panel, handle),
+        clamp,
         &modal_style,
         // Esc / 外クリックで閉じたら cancel (仮の書体を捨てるだけ)。
         Some(Box::new(|| {
@@ -50,30 +60,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
         |ui, panel| {
             let pad = 12.0;
 
-            ui.label_at(
-                "fp_title",
-                "フォントを選ぶ",
-                panel.x + pad,
-                panel.y + pad,
-                16.0,
-                p.text,
-            );
-            let close_w = 32.0;
-            let close_x = panel.x + panel.w - pad - close_w;
-            // ✕ は close_modal → modal on_close が CloseFontPicker を 1 度発火する
-            // (二重発火回避のためここでは Edit を出さない、 plugin_picker #015 と同じ)。
-            if ui.button_at_clicked(
-                "fp_close",
-                "\u{2715}",
-                Rect { x: close_x, y: panel.y + pad - 2.0, w: close_w, h: 24.0 },
-            ) {
-                ui.close_modal("font_picker");
-            }
+            floating_window::draw_chrome(ui, p, "fp", panel, "フォントを選ぶ", |app| app.handle_event(AppEvent::CloseFontPicker));
 
             // 検索ボックス。
             let search_rect = Rect {
                 x: panel.x + pad,
-                y: panel.y + TITLE_H + 6.0,
+                y: panel.y + TITLE_H + 10.0,
                 w: panel.w - pad * 2.0,
                 h: SEARCH_H,
             };
@@ -194,4 +186,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             }
         },
     );
+    if let Some(to) = moved {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            app.ui_prefs.font_picker_pos = Some([to.x, to.y]);
+            app.persist_app_config();
+        }));
+    }
 }

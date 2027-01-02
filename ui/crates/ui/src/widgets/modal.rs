@@ -11,6 +11,7 @@
 //! - outside click: `popup_layer` の標準挙動で auto-close
 //! - `on_close: Option<Box<dyn FnOnce() -> Edit<M>>>` を modal 関数 local に保持し、
 //!   close を検出したフレームで `push_edit` する (popup_layer closure には move しない)
+//! - 動かせる modal は [`Ui::movable_modal`]: 位置は caller が持ち、掴んでいる間だけここでずらす
 //!
 //! file picker は `rfd` (OS native) で済ませる方針なので、modal は project 内 dialog
 //! (Plugin Picker / Save 確認 / Export 設定 / About) 専用。
@@ -23,6 +24,7 @@ use crate::WidgetId;
 use crate::edit::Edit;
 use crate::theme::Palette;
 use crate::ui::Ui;
+use crate::widgets::drag_in_rect::DragKind;
 
 /// `Ui::modal` の見た目スタイル。
 #[derive(Clone, Copy, Debug)]
@@ -128,10 +130,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     ) where
         F: FnOnce(&mut Self, Rect),
     {
-        if !self.is_modal_open(id) {
-            return;
-        }
-
         // 中央 panel rect 計算
         let screen = self.screen();
         let screen_w = screen.width as f32;
@@ -144,7 +142,55 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             w: panel_w,
             h: panel_h,
         };
-        let screen_rect = Rect { x: 0.0, y: 0.0, w: screen_w, h: screen_h };
+        self.modal_layer(id, panel_rect, style, on_close, |_, panel| panel, body);
+    }
+
+    /// 掴んで動かせる [`Self::modal`]。`panel` = いまの位置 (caller が持つ)、`handle` = 掴む所、`clamp` = 動かした先を画面に
+    /// 収める。離したフレームに、動かした先を返す (caller が覚えて、次のフレームから `panel` に渡す)。押しただけなら `None`。
+    ///
+    /// 中のどこで離しても欄の focus は外れない (動かした後も、検索欄の矢印と Enter が効く)。
+    #[must_use]
+    pub fn movable_modal<F>(
+        &mut self,
+        id: impl Hash + Copy,
+        (panel, handle): (Rect, Rect),
+        clamp: impl FnOnce(Rect) -> Rect,
+        style: &ModalStyle,
+        on_close: Option<Box<dyn FnOnce() -> Edit<M>>>,
+        body: F,
+    ) -> Option<Rect>
+    where
+        F: FnOnce(&mut Self, Rect),
+    {
+        let mut moved = None;
+        let drag = |ui: &mut Self, panel: Rect| {
+            ui.keep_focus();
+            let Some(d) = ui.take_drag_in_rect(("modal_move", &id), handle) else { return panel };
+            let to = clamp(Rect { x: panel.x + d.delta.0, y: panel.y + d.delta.1, ..panel });
+            if matches!(d.kind, DragKind::Released) && d.delta != (0.0, 0.0) {
+                moved = Some(to);
+            }
+            to
+        };
+        self.modal_layer(id, panel, style, on_close, drag, body);
+        moved
+    }
+
+    /// [`Self::modal`] と [`Self::movable_modal`] の共通部分。`place` が、このフレームに描く位置を決める (入力は dialog の中で読む)。
+    fn modal_layer(
+        &mut self,
+        id: impl Hash + Copy,
+        panel_rect: Rect,
+        style: &ModalStyle,
+        on_close: Option<Box<dyn FnOnce() -> Edit<M>>>,
+        place: impl FnOnce(&mut Self, Rect) -> Rect,
+        body: impl FnOnce(&mut Self, Rect),
+    ) {
+        if !self.is_modal_open(id) {
+            return;
+        }
+        let screen = self.screen();
+        let screen_rect = Rect { x: 0.0, y: 0.0, w: screen.width as f32, h: screen.height as f32 };
 
         // anchor を最新の panel_rect に更新 (window resize 対応)
         self.update_popup_anchor(("modal", &id), panel_rect);
@@ -153,8 +199,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         // popup_layer はこの直後に呼ぶので、同フレームの outside-click 判定にラグなく反映される。
         self.set_popup_dismiss_on_outside_click(("modal", &id), style.close_on_outside_click);
 
-        // popup_layer 前後の差分で close 検出 (ESC / outside click / body 内 close_modal)
-        let was_open = self.is_modal_open(id);
         let style_copy = *style;
 
         self.popup_layer(("modal", &id), |ui| {
@@ -169,6 +213,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 ui.close_modal(id);
                 return;
             }
+            let panel_rect = place(ui, panel_rect);
             // 1. 画面全体の overlay
             ui.push_rect(RectCommand {
                 rect: screen_rect,
@@ -178,7 +223,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 radius: [0.0; 4],
                 clip_rect: None,
             });
-            // 2. 中央 panel
+            // 2. panel
             ui.push_rect(RectCommand {
                 rect: panel_rect,
                 fill: style_copy.panel_bg,
@@ -192,9 +237,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         });
 
         // outside click / body 内 close_modal で閉じた場合 → on_close 発火
-        let now_open = self.is_modal_open(id);
-        if was_open
-            && !now_open
+        if !self.is_modal_open(id)
             && let Some(f) = on_close
         {
             let edit = f();

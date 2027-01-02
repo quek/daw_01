@@ -124,6 +124,8 @@ pub struct UiPrefs {
     /// 前回の書き出しの設定 (app_config で永続)。
     pub export: crate::app_config::ExportPrefs,
 
+    /// 字幕のフォントを選ぶダイアログの位置 `[x, y]` (app_config で永続)。`None` = 画面中央。
+    pub font_picker_pos: Option<[f32; 2]>,
     /// r.md #113: 仮想鍵盤ウィンドウの位置 (app_config で永続)。 `None` = 未配置
     /// (初回は画面中央下)。 サイズは固定なので rect の w / h は描画側が決める。
     pub virtual_keyboard_rect: Option<daw_ui_renderer::Rect>,

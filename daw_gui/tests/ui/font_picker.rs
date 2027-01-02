@@ -135,12 +135,16 @@ fn arrows_start_from_the_current_font() {
 
 const SCREEN: PhysicalSize = PhysicalSize { width: 800, height: 600 };
 
-/// 1 フレーム描いて、見えている `Font ...` の行の名前を返す。
-fn frame(host: &mut UiHost<AppData>, app: &mut AppData, pos: (f32, f32), keyboard: Vec<KeyEvent>) -> Vec<String> {
+fn draw(host: &mut UiHost<AppData>, app: &mut AppData, pointer: PointerFrame, keyboard: Vec<KeyEvent>) -> Scene {
     let mut scene = Scene::new();
-    let pointer = PointerFrame { pos: Some(pos), ..PointerFrame::default() };
     let input = FrameInput { pointer, keyboard, ..FrameInput::default() };
     host.frame(app, &mut scene, SCREEN, input, |app, ui| daw_gui::view::font_picker::draw(app, ui, SCREEN));
+    scene
+}
+
+/// 1 フレーム描いて、見えている `Font ...` の行の名前を返す。
+fn frame(host: &mut UiHost<AppData>, app: &mut AppData, pos: (f32, f32), keyboard: Vec<KeyEvent>) -> Vec<String> {
+    let scene = draw(host, app, PointerFrame { pos: Some(pos), ..PointerFrame::default() }, keyboard);
     let names = scene.popup_primitives.iter().filter_map(|p| match p {
         Primitive::Glyph(g) if g.text.starts_with("Font ") => Some(g.text.to_string()),
         _ => None,
@@ -234,4 +238,60 @@ fn a_mixed_selection_highlights_the_earliest_font() {
     let epoch = app.cur.song_doc.edit_epoch();
     app.handle_event(AppEvent::AcceptFontPicker);
     assert_eq!(app.cur.song_doc.edit_epoch(), epoch);
+}
+
+/// [`draw`] して、題名の左上を返す。`[押した, 押している, 離した]`。
+fn title_at(host: &mut UiHost<AppData>, app: &mut AppData, pos: (f32, f32), [down, held, up]: [bool; 3], key: Option<PhysicalKey>) -> (f32, f32) {
+    let pointer = PointerFrame { pos: Some(pos), primary_just_pressed: down, primary_just_released: up, primary_pressed: held, ..PointerFrame::default() };
+    let keyboard = key.map(|physical_key| KeyEvent { state: ElementState::Pressed, text: None, physical_key, repeat: false });
+    let scene = draw(host, app, pointer, keyboard.into_iter().collect());
+    let title = scene.popup_primitives.iter().find_map(|p| match p {
+        Primitive::Glyph(g) if &*g.text == "フォントを選ぶ" => Some((g.left, g.top)),
+        _ => None,
+    });
+    title.expect("開いている")
+}
+
+/// タイトルの帯を掴んで動かすと、離した所に残る。押しただけでは位置を決めず、押したまま Esc なら元へ戻る。どの後も検索欄の矢印が効く。
+#[test]
+fn dragging_the_title_moves_the_dialog_and_keeps_the_keyboard() {
+    const IDLE: [bool; 3] = [false; 3];
+    const DOWN: [bool; 3] = [true, true, false];
+    const HELD: [bool; 3] = [false, true, false];
+    const UP: [bool; 3] = [false, false, true];
+    let (grip, away) = ((300.0, 70.0), (200.0, 120.0));
+    for what in ["動かす", "押しただけ", "速いクリック", "Esc"] {
+        let mut app = open_picker();
+        let mut host: UiHost<AppData> = UiHost::no_redraw();
+        *host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
+        frame(&mut host, &mut app, (1.0, 1.0), Vec::new());
+        let from = title_at(&mut host, &mut app, grip, IDLE, None);
+        let moved = (from.0 - 100.0, from.1 + 50.0);
+        let mut run = |pos, buttons, key| title_at(&mut host, &mut app, pos, buttons, key);
+        match what {
+            "動かす" => {
+                run(grip, DOWN, None);
+                assert_eq!(run(away, HELD, None), moved, "掴んでいる間も付いてくる");
+                run(away, UP, None);
+            }
+            "押しただけ" => {
+                run(grip, DOWN, None);
+                run(grip, UP, None);
+            }
+            "速いクリック" => {
+                run(grip, [true, false, true], None);
+            }
+            _ => {
+                run(grip, DOWN, None);
+                run(away, HELD, None);
+                assert_eq!(run(away, HELD, Some(PhysicalKey::Escape)), from, "取りやめる");
+                run(away, UP, None);
+            }
+        }
+        let rests = if what == "動かす" { moved } else { from };
+        assert_eq!(run((1.0, 1.0), IDLE, None), rests, "{what}");
+        run((1.0, 1.0), IDLE, Some(PhysicalKey::ArrowDown));
+        assert_eq!(app.ui_prefs.font_picker_pos.is_some(), what == "動かす", "{what}: 覚える位置");
+        assert_eq!(cursor(&app), Some(1), "{what}: 矢印が効く");
+    }
 }

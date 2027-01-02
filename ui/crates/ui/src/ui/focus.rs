@@ -58,6 +58,11 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         self.focus_changed_this_frame = true;
     }
 
+    /// このフレームに離しても、欄の focus を外さない (誰も名乗らない所で離すと外れる、[`Self::commit_focus`])。
+    pub(crate) fn keep_focus(&mut self) {
+        self.focus_changed_this_frame = true;
+    }
+
     fn focus_with_window(&mut self, wid: WidgetId) {
         if !self.drawing_in_popup {
             self.move_window_focus(self.floating.drawing_window());
