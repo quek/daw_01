@@ -1,6 +1,7 @@
 //! r.md #163: piano_roll 下段のレーン — ノートの **ベロシティ** か **発音確率** を、同じロリポップ・同じドラッグの規則
-//! (押した柱が選択に入っていれば選択ノートをまとめて / 絶対値 / 3px 未満は何もしない / Esc で捨てる /
-//! ダブルクリックで既定値に戻す) で見せて編集する
+//! (押した柱が選択に入っていれば選択ノートをまとめて / 絶対値 / 3px 未満は何もしない / Esc で押す前の値へ戻す /
+//! ダブルクリックで既定値に戻す) で見せて編集する。引いている値は動かすたびに曲へ書く ([`NoteLane::follow`]) ので、
+//! 再生しながら引くと次の発音から音に出る (歌唱トラックの再生中の歌は、ベロシティを読まないので変わらない)
 //! (旧 velocity lane、M14 Phase 64 / daw_01 #018)。どちらを出すかはレーン左 (鍵盤の真下) の切り替えで選ぶ
 //! (`AppData::cur.view.look.piano_roll_lane`。見方の都合なので dirty は立てない)。
 //!
@@ -15,7 +16,8 @@ use daw_ui_core::widgets::heavy::HeavyCtx;
 use super::held_plan::HeldNotes;
 use super::*;
 use crate::app::{AppData, AppEvent, ClipKey};
-use crate::view::value_chip;
+use crate::state::ScrubGesture;
+use crate::view::{scrub_gesture, value_chip};
 
 /// 下段レーン 1 フレーム分: 何を見せるか (`kind`) と、描く / 掴む矩形 (`area`、レイアウト SSoT は `view_build`)。
 #[derive(Clone, Copy, Debug)]
@@ -27,7 +29,7 @@ pub(super) struct NoteLane {
 /// 下段レーンの drag session (note drag と独立: レーンでの press → release で完結する)。
 ///
 /// **絶対値 mode**: pointer.y を毎 frame `0..=上端` に直接 map する (Live / Cubase 流)。押した時点の値は
-/// 短い click の判定と「変化なしのノートを Edit から除く」ためだけに持つ。
+/// 元へ戻す (Esc / 押した所へ戻った) ために持つ。
 #[derive(Clone, Debug)]
 pub(super) struct LaneDragSession {
     /// 押した時点のレーンの種類 (drag 中に切り替わっても、押したときの意図で確定する)。
@@ -35,10 +37,12 @@ pub(super) struct LaneDragSession {
     /// 影響範囲 (target) と、押した時点のそれぞれの値。押した柱が選択に入っていれば選択全部 (このレーンに
     /// 出ないノートを除く)、入っていなければその 1 本。press 時に固定し、drag 中の選択の変化には追従しない。
     anchor_values: Vec<(NoteKey, u8)>,
+    /// 影響範囲のノートの、いま曲に書いてある値 (`anchor_values` と同じ並び)。
+    written: Vec<(NoteKey, u8)>,
     /// 押した柱のノートの、押した時点の値 (動かし始めるまで現値の表示に出す)。
     grabbed_value: u8,
-    /// ダブルクリックの 2 度目の press か。`true` なら pointer によらず既定値にする (確定は drag と同じ release、
-    /// Esc で捨てるのも同じ)。
+    /// ダブルクリックの 2 度目の press か。`true` なら pointer によらず既定値にする (Esc で戻るのは drag と
+    /// 同じ)。
     pub(super) reset: bool,
     /// 押した位置 (screen px)。短い click の判定の基準。
     pub(super) anchor_mouse: (f32, f32),
@@ -53,9 +57,22 @@ impl LaneDragSession {
         !self.reset && dx.abs() + dy.abs() < 3.0
     }
 
-    /// 影響範囲のノートの値が、どれも押した時点のままか。
+    /// 影響範囲のノートの値が、どれもこの drag が書いたままか (Undo などで外から変わっていないか)。
     pub(super) fn is_current(&self, now: &HashMap<NoteKey, &Note>) -> bool {
-        self.anchor_values.iter().all(|(id, v)| now.get(id).and_then(|n| lane_value(self.kind, n)) == Some(*v))
+        self.written.iter().all(|(id, v)| now.get(id).and_then(|n| lane_value(self.kind, n)) == Some(*v))
+    }
+
+    /// 曲の値を `values` (`anchor_values` と同じ並び) にする event。`None` = どれも変わらない。
+    fn write(&mut self, values: Vec<(NoteKey, u8)>) -> Option<AppEvent> {
+        let changed: Vec<_> = values.iter().zip(&self.written).filter(|(new, old)| new != old).map(|(new, _)| *new).collect();
+        self.written = values;
+        (!changed.is_empty()).then_some(AppEvent::SetNoteLaneValues { lane: self.kind, values: changed })
+    }
+
+    /// Esc: 押した時点の値へ戻す event。
+    pub(super) fn restore(mut self) -> Option<AppEvent> {
+        let anchors = std::mem::take(&mut self.anchor_values);
+        self.write(anchors)
     }
 }
 
@@ -209,6 +226,7 @@ impl NoteLane {
         let grabbed_value = anchor_values.iter().find(|(id, _)| *id == hit_id)?.1;
         Some(LaneDragSession {
             kind: self.kind,
+            written: anchor_values.clone(),
             anchor_values,
             grabbed_value,
             reset: false,
@@ -223,7 +241,7 @@ impl NoteLane {
         Self { kind: d.kind, ..self }
     }
 
-    /// いま離したら確定する値。`None` = 値を変えない (click)。preview / 読み値 / 確定はどれもここから引く。
+    /// いま引いている値。`None` = 値を変えない (click)。曲へ書く値も読み値もここから引く。
     fn dragged_value(self, d: &LaneDragSession, head_r: f32) -> Option<u8> {
         let lane = self.pressed(d);
         if d.reset {
@@ -232,17 +250,35 @@ impl NoteLane {
         (!d.is_click()).then(|| lane.value_from_y(d.last_mouse.1, head_r))
     }
 
-    /// drag 中の preview: 影響範囲のノートの値を、いま離したら確定する値にする (click なら今のまま)。確定は中身に書くので、
-    /// 同じ中身を見せるほかのクリップの同じノートも変える。
-    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32, song: &common::model::Song, visible: &mut [Note]) {
-        let Some(v) = self.dragged_value(d, head_r) else { return };
+    /// 引いている値を、変わったフレームだけ曲に書く (engine へはフレーム末の同期で 1 回届く)。離すまでに書いたものは全部
+    /// 1 undo step。押した所から 3px 未満へ戻っている間は、押した時点の値にする。戻り値は描くための写し。
+    pub(super) fn follow(self, app: &AppData, ui: &mut Ui<'_, AppData>, wid: WidgetId, head_r: f32) -> Option<LaneDragSession> {
+        let mut drag = ui.widget_state::<PianoRollState>(wid).lane_drag.clone();
+        // 束ね始めるのは引き始めてから: 押したフレームには、入力欄の打ちかけの確定が入りうる (別の undo step)。
+        let mut pulling = app.cur.peph.scrub_gesture == Some(ScrubGesture::NoteLane);
+        if let Some(d) = &mut drag {
+            let v = self.dragged_value(d, head_r);
+            pulling |= v.is_some();
+            let edit = d.write(d.anchor_values.iter().map(|&(id, anchor)| (id, v.unwrap_or(anchor))).collect());
+            ui.widget_state::<PianoRollState>(wid).lane_drag = Some(d.clone());
+            push_event(ui, edit);
+        }
+        let held = pulling && drag.is_some() && !ui.pointer().primary_just_released;
+        scrub_gesture::push(ui, app, ScrubGesture::NoteLane, held);
+        drag
+    }
+
+    /// このフレームで書いた値は次のフレームの曲に出るので、描くノートには先に入れておく。同じ中身を見せるほかのクリップの
+    /// 同じノートも変わる。
+    pub(super) fn preview(d: &LaneDragSession, song: &common::model::Song, visible: &mut [Note]) {
         let mut contents = HashMap::new();
-        let mut written = |key: NoteKey| {
+        let mut place = |key: NoteKey| {
             let content = contents.entry(key.clip).or_insert_with_key(|&clip| song.clip_by_key(clip).map(|c| c.content_id));
             content.map(|content| (content, key.note))
         };
-        let targets: HashSet<_> = d.anchor_values.iter().filter_map(|&(id, _)| written(id)).collect();
-        for n in visible.iter_mut().filter(|n| written(n.id).is_some_and(|at| targets.contains(&at))) {
+        let written: HashMap<_, u8> = d.written.iter().filter_map(|&(id, v)| Some((place(id)?, v))).collect();
+        for n in visible {
+            let Some(&v) = place(n.id).and_then(|at| written.get(&at)) else { continue };
             match d.kind {
                 PianoRollLane::Velocity => n.velocity = v,
                 // 確率の効かないノートには出さない。
@@ -262,21 +298,6 @@ impl NoteLane {
         // レーンの上下を越えて引いても、値の付いている高さに留める。
         let y = d.last_mouse.1.clamp(self.area.y, self.area.y + self.area.h);
         value_chip::draw(ui, "pr_lane_drag_readout", &text, (d.last_mouse.0, y), pane);
-    }
-
-    /// release: 押したときと値が変わった target を 1 batch で確定する (`SetNoteLaneValues`、1 drag = 1 Undo
-    /// step)。click は何もしない。
-    pub(super) fn release(self, ui: &mut Ui<'_, AppData>, d: &LaneDragSession, head_r: f32) {
-        let Some(v) = self.dragged_value(d, head_r) else { return };
-        let values: Vec<(NoteKey, u8)> =
-            d.anchor_values.iter().filter(|&&(_, anchor)| anchor != v).map(|&(id, _)| (id, v)).collect();
-        if values.is_empty() {
-            return;
-        }
-        let lane = d.kind;
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::SetNoteLaneValues { lane, values });
-        }));
     }
 
     /// レーン: note ごとのロリポップ (柱 + 頭の丸)。描き順は **非選択 → 選択 → 掴んでいる / 描いているノート `held` の
@@ -372,6 +393,13 @@ impl NoteLane {
                 clip_rect: Some(outer),
             });
         }
+    }
+}
+
+/// `event` があれば、フレーム末に送る。
+pub(super) fn push_event(ui: &mut Ui<'_, AppData>, event: Option<AppEvent>) {
+    if let Some(event) = event {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
     }
 }
 

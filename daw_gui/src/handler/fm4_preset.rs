@@ -106,7 +106,8 @@ impl AppData {
         self.ui_prefs.fm4_presets = store::load(self.ui_prefs.app_dirs.as_ref());
     }
 
-    /// 最後に読み込んだ音色の名前と値。まだ読み込んでいなければ既定の音色 (付属の先頭と同じ値)。
+    /// 最後に読み込んだ音色の名前と値。まだ読み込んでいなければ既定の音色 (付属の先頭と同じ値。既定値を変える
+    /// 前に挿したものは値が違うので、「変えた」印が付く)。
     #[must_use]
     pub fn loaded_fm4_preset(&self, device_id: u64) -> (&str, &[f32]) {
         let Some(p) = self.plugin_node(device_id).and_then(|(p, _)| p.preset.as_deref()) else {

@@ -2101,7 +2101,6 @@ mod tests {
                 start_beat: 0.0,
                 duration_beats: 1.0,
                 pitch: 60,
-                velocity: 100,
                 lyric: "あ".to_string(),
                 clip_id: 5,
                 speaker_id: 3061,

@@ -44,6 +44,8 @@ pub enum ScrubGesture {
     GroupTransform { device_id: u64, param: common::model::GroupTransformParam },
     /// マスターの音量 (`Song.master_gain`)。マスターパネルとインスペクタが同時に描くので面を含める。
     MasterGain { surface: crate::state::ParamSurface },
+    /// ピアノロールの下段レーン (ベロシティ / 発音確率) のドラッグ。
+    NoteLane,
 }
 
 /// r.md #115: 変調ラックでポインタが乗っているもの (`Q` のバイパス対象)。 住所は安定 id。

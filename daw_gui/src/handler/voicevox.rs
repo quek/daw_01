@@ -145,7 +145,6 @@ fn collect_sing_metadata(
                 start_beat: base_beat + clip.content_to_song_beat(start),
                 duration_beats,
                 pitch: sung_pitch(transpose, clip, in_song, n)?,
-                velocity: n.played_velocity(),
                 lyric,
                 clip_id: clip.id,
                 speaker_id: clip.speaker_id,

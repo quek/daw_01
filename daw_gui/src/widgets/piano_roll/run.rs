@@ -491,10 +491,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             let state: &mut PianoRollState = ui.widget_state(wid);
             state.note_drag.clone()
         };
-        let lane_drag_session: Option<LaneDragSession> = {
-            let state: &mut PianoRollState = ui.widget_state(wid);
-            state.lane_drag.clone()
-        };
+        let lane_drag_session = lane.follow(app, ui, wid, style.velocity_head_radius_px);
         // note_create overlay 用 clone と release 用 take。
         let note_create_session: Option<NoteCreateSession> = {
             let state: &mut PianoRollState = ui.widget_state(wid);
@@ -522,7 +519,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             None
         };
         // (M14 Phase 64 / daw_01 #018) lane_drag release: drag<3px は「click 単発 = no-op」
-        // として扱い何も発行しない。 後段の commit ブロック (`NoteLane::release`) で dist 判定 + Edit 発行。
+        // (値は引いている間に `NoteLane::follow` が書き終えている)。
         let lane_drag_release: Option<LaneDragSession> = if pointer.primary_just_released {
             let state: &mut PianoRollState = ui.widget_state(wid);
             state.lane_drag.take()
@@ -719,7 +716,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // ----- 描画 (heavy ブロック + cached + 動的 overlay) -----
         // (M14 Phase 64 / daw_01 #018) レーンの drag 中は、離したときの値で描く (グリッドのノートも、レーンの柱も)。
         if let Some(d) = &lane_drag_session {
-            lane.preview(d, style.velocity_head_radius_px, app.cur.song_doc.song(), &mut visible_owned);
+            NoteLane::preview(d, app.cur.song_doc.song(), &mut visible_owned);
         }
         // M9 Phase 45c: viewport_key に vel_h を追加 (velocity lane 高さ変化で cache 無効化)。
         // M13 Phase 55: ruler_h / bpm / time_sig を追加 + v2 に bump (cache 構造変化)。
@@ -1052,11 +1049,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }
         }
 
-        // ----- レーン drag release → SetNoteLaneValues 発行 (M14 Phase 64 / daw_01 #018、r.md #163) -----
-        // release frame では last_mouse を真値とする (note_drag と同パターン: winit が release frame で
-        // pointer.pos を press 位置に巻き戻す対策)。 3px 未満は no-op。
+        // ----- レーン drag release: 次の press がダブルクリックになりうるか -----
         if let Some(d) = lane_drag_release {
-            lane.release(ui, &d, style.velocity_head_radius_px);
             ui.widget_state::<PianoRollState>(wid).lane_clicked = d.is_click();
         }
 

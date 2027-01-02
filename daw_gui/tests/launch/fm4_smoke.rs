@@ -26,6 +26,19 @@ fn fm4_sounds_in_export_and_follows_knob_and_undo() {
     assert!(read(".back.wav") == default, "音色を undo しても音が戻らない");
 }
 
+/// 弱く弾いた音は小さく鳴る。再生を止めずに変えたベロシティも、次に鳴る音から効く (判定は script の中)。
+#[test]
+fn the_velocity_reaches_the_sound() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = dir.path().join("velocity.wav");
+    script::run_to("fm4_velocity.js", &out, &[]);
+    let (left, _) = wav::read_export(&out);
+    // 120 BPM の 6 拍 = 3 秒ごとに 1 音。
+    let (soft, loud) = (wav::peak(&left, 0..48_000), wav::peak(&left, 144_000..192_000));
+    eprintln!("peak: 弱 {soft:.4} / 強 {loud:.4}");
+    assert!(soft > 0.01 && loud > 3.0 * soft, "弱 {soft} / 強 {loud}");
+}
+
 /// 鳴っている中身が、host から画面へ共有メモリで届く (判定は script の中)。
 #[test]
 fn the_sounding_voices_reach_the_screen() {

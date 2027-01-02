@@ -889,9 +889,22 @@ const SONG_MIGRATIONS: &[Migration] = &[
     // (v48) 「和音を弾いているか」を持たないオーディオのコード検出結果を捨てる (追従するトラックの音源は
     // GUI が派生データとして測り直す — undo にも `*` にも載らない)。
     (CHORD_BASIS_VERSION, drop_audio_chords_without_chordal),
+    // (v54) 書いていない FM4 の値は、その頃の既定値で鳴っていた。今の既定値で埋まる (normalize) 前に書き込む。
+    (OWN_PARAM_VALUES_VERSION, write_old_fm4_defaults),
     // (v56) 目盛が広がったグループの X / Y への変調を、同じだけ動く深さに直す。
     (CURVE_VERSION, curve_migration::halve_group_shift_depths),
 ];
+
+/// v54 未満の FM4 に、後で変わった既定値を書く。レーンにある値は、この後の `Song::adopt_lane_values` が上書きする。
+fn write_old_fm4_defaults(song: &mut Song) {
+    song.for_each_plugin_mut(&mut |p| {
+        if p.is_fm4() {
+            for (id, value) in crate::fm4::DEFAULTS_BEFORE_V54 {
+                p.param_values.entry(id).or_insert(value);
+            }
+        }
+    });
+}
 
 /// v48 未満の `Song.audio_chords` を捨てる ([`CHORD_BASIS_VERSION`])。
 fn drop_audio_chords_without_chordal(song: &mut Song) {
@@ -2256,6 +2269,31 @@ mod tests {
         // audio_sources defaults to empty for v6 files.
         assert!(song.media.audio_sources.is_empty());
         assert!(song.ids.next_audio_source_id >= 1);
+    }
+
+    /// v53 までの曲は、FM4 の既定値のままの値を書いていない。既定値を変えた後も、その頃の既定値で鳴る。
+    #[test]
+    fn values_a_v53_file_left_out_keep_the_defaults_of_that_time() {
+        use crate::fm4::{DEFAULTS_BEFORE_V54, OpParam, VOLUME, op_param, param_table};
+        let dir = tempdir().unwrap();
+        let load_as = |version: u32| {
+            let path = dir.path().join(format!("v{version}.daw"));
+            let fm4 = serde_json::json!({ "id": 5, "plugin_id": crate::plugin_db::BUILTIN_ID_FM4, "format": "Builtin" });
+            let lane = serde_json::json!({
+                "id": 1, "default_value": 33.0, "clips": [],
+                "target": { "PluginParam": { "device_id": 5, "param_id": op_param(0, OpParam::Velocity) } },
+            });
+            let track = serde_json::json!({ "id": 1, "name": "EP", "volume": 1.0, "pan": 0.0, "clips": [], "devices": [fm4], "automation_lanes": [lane] });
+            let song = serde_json::json!({ "bpm": 120.0, "time_sig": [4, 4], "length_beats": 64.0, "tracks": [track] });
+            fs::write(&path, serde_json::json!({ "version": version, "song": song }).to_string()).unwrap();
+            load(&path).unwrap().plugin_by_id(5).expect("fm4").param_values.clone()
+        };
+        let old = load_as(53);
+        assert_eq!(old[&op_param(0, OpParam::Velocity)], 33.0, "レーンにあった値が優先");
+        for (id, value) in DEFAULTS_BEFORE_V54.into_iter().filter(|(id, _)| *id != op_param(0, OpParam::Velocity)) {
+            assert_eq!(old[&id], value, "{}", param_table()[id as usize].name);
+        }
+        assert_eq!(load_as(54)[&VOLUME], param_table()[VOLUME as usize].default_value);
     }
 
     #[test]

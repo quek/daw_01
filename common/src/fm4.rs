@@ -239,6 +239,17 @@ impl Fm4Param {
     }
 }
 
+/// v53 までの曲は、既定値のままの値を書いていない。その頃の既定値のうち、今と違うもの (param id, 値)。
+pub(crate) const DEFAULTS_BEFORE_V54: [(u32, f64); 7] = [
+    (VOLUME, 80.0),
+    (op_param(0, OpParam::Velocity), 50.0),
+    (op_param(1, OpParam::Level), 76.0),
+    (op_param(1, OpParam::Velocity), 70.0),
+    (op_param(2, OpParam::Velocity), 50.0),
+    (op_param(3, OpParam::Level), 70.0),
+    (op_param(3, OpParam::Velocity), 80.0),
+];
+
 /// 全パラメーター (添字 = id)。既定値は FM エレピ (アルゴリズム 5 = 2 組の 2 段 FM。片方は比 14 の打鍵音)。
 #[must_use]
 pub fn params() -> Vec<Fm4Param> {
@@ -247,14 +258,14 @@ pub fn params() -> Vec<Fm4Param> {
         Fm4Param { stepped: true, per_note: false, ..p("Algorithm".into(), 1.0, ALGORITHMS as f32, 5.0) },
         p("Feedback".into(), 0.0, 100.0, 0.0),
         p("Pitch".into(), -24.0, 24.0, 0.0),
-        Fm4Param { per_note: false, ..p("Volume".into(), 0.0, 100.0, 80.0) },
+        Fm4Param { per_note: false, ..p("Volume".into(), 0.0, 100.0, 82.0) },
     ];
     // Ratio, Fine, Detune, Level, Attack, Decay, Sustain, Release, Velocity
     const DEFAULTS: [[f32; 9]; OPS] = [
-        [1.0, 0.0, 0.0, 100.0, 0.0, 86.0, 0.0, 60.0, 50.0],
-        [1.0, 0.0, 0.0, 76.0, 0.0, 78.0, 20.0, 60.0, 70.0],
-        [1.0, 0.0, 0.0, 92.0, 0.0, 82.0, 0.0, 60.0, 50.0],
-        [14.0, 0.0, 0.0, 70.0, 0.0, 58.0, 0.0, 50.0, 80.0],
+        [1.0, 0.0, 0.0, 100.0, 0.0, 86.0, 0.0, 60.0, 100.0],
+        [1.0, 0.0, 0.0, 77.0, 0.0, 78.0, 20.0, 60.0, 100.0],
+        [1.0, 0.0, 0.0, 92.0, 0.0, 82.0, 0.0, 60.0, 100.0],
+        [14.0, 0.0, 0.0, 70.5, 0.0, 58.0, 0.0, 50.0, 100.0],
     ];
     for (op, d) in DEFAULTS.iter().enumerate() {
         for (kind, &default) in OpParam::ALL.iter().zip(d) {

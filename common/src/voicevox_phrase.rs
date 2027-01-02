@@ -422,7 +422,6 @@ mod tests {
             start_beat: start,
             duration_beats: dur,
             pitch: 60,
-            velocity: 100,
             lyric: lyric.to_string(),
             clip_id,
             speaker_id,
