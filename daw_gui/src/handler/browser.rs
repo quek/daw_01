@@ -37,11 +37,22 @@ impl AppData {
                     self.persist_app_config();
                 }
             }
+            Ev::SetPreviewHeight { h, commit } => {
+                self.ui_prefs.browser.preview_h = crate::state::browser::clamp_preview_h(h);
+                if commit {
+                    self.persist_app_config();
+                }
+            }
             Ev::Show(label) => self.show_browser_label(label),
             Ev::Go(by) => self.go_browser_history(by),
             Ev::SetQuery(query) => {
                 self.ui_ephemeral.browser.query = query;
                 // 選択も空にして、打ったらすぐ Enter / ↓ で一番上から選べるように。試聴はまだしない。
+                self.restart_browser_list();
+            }
+            Ev::ClearQuery => {
+                self.ui_ephemeral.browser.query.clear();
+                self.ui_ephemeral.browser.focus_search = true;
                 self.restart_browser_list();
             }
             Ev::Refresh => self.refresh_browser_rows(),
@@ -108,6 +119,11 @@ impl AppData {
                 self.persist_app_config();
             }
             Ev::SetPreviewVolume { volume, commit } => self.set_browser_preview_volume(volume, commit),
+            Ev::PreviewPicture { request, picture } => {
+                if let Some(p) = self.ui_ephemeral.browser.preview.as_mut().filter(|p| p.request == request) {
+                    p.picture = Some(picture);
+                }
+            }
             Ev::PreviewLoaded { request, content } => self.on_browser_preview_loaded(request, content),
         }
     }

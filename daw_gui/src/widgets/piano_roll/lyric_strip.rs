@@ -326,6 +326,7 @@ fn edit_field(app: &AppData, ui: &mut Ui<'_, AppData>, c: &Shown<'_>, edit: &Lyr
     let style = TextInputStyle {
         font_size: FONT_PX,
         pad_x: layout::PAD,
+        trailing: 0.0,
         select_all_on_focus: false,
         blur_on_enter: !refused,
         undo_to_app_until_edited: true,

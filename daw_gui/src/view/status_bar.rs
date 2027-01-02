@@ -1,11 +1,10 @@
 //! 画面下端のステータスバー: ファイルパス / MIDI 入力 / status_message +
 //! resource monitor (r.md #3) の常駐メーター (DSP / CPU / FPS / xrun)。
 
-use daw_ui_core::{Edit, ToggleButtonStyle, Ui};
+use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
-use crate::event_browser::BrowserEvent;
 use crate::view::resource_monitor::load_color;
 
 /// 常駐リソースメーターのバッジ幅。 左側テキストの clip 幅を先に決めるため、
@@ -44,7 +43,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // ソース色は暗いテーマ前提のパレットなので、 **文字には使わない**。
     // 色は小さなチップ (塗り矩形) だけに載せ、 文字はテーマの `text` に固定する
     // (明/暗どちらの背景でも読める)。
-    let mut left_x = draw_browser_button(app, ui, area);
+    let mut left_x = area.x + pad;
     if let Some((color, name)) = app.armed_mod_source_label() {
         let chip = 10.0;
         ui.panel(
@@ -233,18 +232,4 @@ fn draw_render_wait(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, left_x:
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::CancelPendingRender)));
     }
     button.x + button.w + 16.0
-}
-
-/// 左端の、ブラウザを開閉するボタン (ブラウザの真下。開閉しても動かない)。戻り値 = 続きを描ける左端。
-fn draw_browser_button(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> f32 {
-    if app.ui_ephemeral.capturing_screen {
-        return area.x + 12.0;
-    }
-    let rect = Rect { x: area.x + 6.0, y: area.y + 3.0, w: 64.0, h: area.h - 6.0 };
-    let style = ToggleButtonStyle { font_size: 11.0, radius: 3.0, ..ToggleButtonStyle::from_palette(&app.theme.core) };
-    let _ = ui.toggle_button_at("status_browser", "ブラウザ", rect, app.ui_prefs.browser.open, &style, |_| {
-        Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::Browser(BrowserEvent::Toggle)))
-    });
-    crate::view::hint::show_shortcut(ui, rect, "daw.toggle_browser");
-    rect.x + rect.w + 10.0
 }

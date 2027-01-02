@@ -17,7 +17,9 @@
 //! NOTE: `Shortcut::parse` が受理するキー表記は alphanumeric / 特殊キー / F1-F24 /
 //! 記号 11 種 (`/` `;` `,` `.` `-` `=` `[` `]` `\` `'` `` ` ``)。`+` は区切り文字。
 
-use daw_ui_core::ShortcutMap;
+use daw_ui_core::{ShortcutMap, UiHost};
+
+use crate::app::AppData;
 
 /// 一覧オーバーレイのカテゴリ。表示はこの enum 単位でグルーピングする。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,7 @@ pub enum ShortcutCategory {
     ClipNote,
     Automation,
     GridView,
+    Browser,
     AudioEditor,
     Help,
 }
@@ -45,6 +48,7 @@ impl ShortcutCategory {
             Self::ClipNote => "クリップ・ノート",
             Self::Automation => "オートメーション",
             Self::GridView => "グリッド・表示",
+            Self::Browser => "ブラウザ",
             Self::AudioEditor => "オーディオエディタ",
             Self::Help => "ヘルプ",
         }
@@ -233,15 +237,8 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: "daw.toggle_arrangement_collapsed", keys: &["Ctrl+Alt+B"], category: ShortcutCategory::GridView, description: "アレンジを畳む / 戻す (Mixer とエディタで画面を使う)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // r.md #158: Logic Pro の `I` (View > Show Inspector) と同キー。素の英字キーなので typing 中は入力欄へ譲る。
     ShortcutDef { name: "daw.toggle_inspector", keys: &["I"], category: ShortcutCategory::GridView, description: "インスペクタを開く / 閉じる (画面左)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    // ブラウザ。`Ctrl+F` は Live の検索、`Ctrl+Shift+B` は `B` の仲間。
-    ShortcutDef { name: "daw.toggle_browser", keys: &["Ctrl+Shift+B"], category: ShortcutCategory::GridView, description: "ブラウザを開く / 閉じる (画面左端)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.browser_find", keys: &["Ctrl+F"], category: ShortcutCategory::GridView, description: "ブラウザで検索する", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    // 1〜3 はグリッドのキーが先に宣言されているので、ブラウザがその名前で受け取る (`view::browser::take_keys`)。
-    ShortcutDef { name: "daw.browser_tag_4", keys: &["4"], category: ShortcutCategory::GridView, description: "ブラウザ: 選んだものをコレクションに入れる / 外す (1〜7)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.browser_tag_5", keys: &["5"], category: ShortcutCategory::GridView, description: "ブラウザ: コレクション 5 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.browser_tag_6", keys: &["6"], category: ShortcutCategory::GridView, description: "ブラウザ: コレクション 6 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.browser_tag_7", keys: &["7"], category: ShortcutCategory::GridView, description: "ブラウザ: コレクション 7 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.browser_clear_tags", keys: &["0"], category: ShortcutCategory::GridView, description: "ブラウザ: 選んだものをコレクションから全部外す", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.toggle_browser", keys: &["F4"], category: ShortcutCategory::Browser, description: "ブラウザを開く / 閉じる (画面左端)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.browser_find", keys: &["Ctrl+F"], category: ShortcutCategory::Browser, description: "ブラウザで検索する (前の検索語は選択済み)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // r.md #87 (クリップランチャー、計画書 Q5-b): 両方 → ランチャーのみ → アレンジのみ を巡回。
     // Ableton と同じ `Tab` 単体。daw-ui core の default binding には `tab_next` / `tab_prev`
     // (Tab focus traversal) があるが、**daw_gui はこの表からしか map を組まない**
@@ -271,13 +268,75 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // 載せない (= キー登録もしない)。再 synth は notes を編集すれば自動 trigger される。
 ];
 
-/// [`SHORTCUTS`] から実際の `ShortcutMap` を構築する。
+/// ある面がキーを受け取っている間だけ効く割り当て。[`SHORTCUTS`] と同じキーがあれば、こちらが先に取る。
+pub struct ScopedShortcuts {
+    /// [`key_scope`] の答え。
+    pub scope: &'static str,
+    pub defs: &'static [ShortcutDef],
+}
+
+const BROWSER_SCOPE: &str = "browser";
+const FM4_PRESETS_SCOPE: &str = "fm4_presets";
+
+pub const SCOPED: &[ScopedShortcuts] = &[
+    ScopedShortcuts { scope: BROWSER_SCOPE, defs: BROWSER_KEYS },
+    ScopedShortcuts { scope: FM4_PRESETS_SCOPE, defs: FM4_PRESET_KEYS },
+];
+
+/// ブラウザの一覧を最後に押した間のキー ([`AppData::browser_has_keys`])。
+const BROWSER_KEYS: &[ShortcutDef] = &[
+    ShortcutDef { name: "daw.browser_up", keys: &["Up"], category: ShortcutCategory::Browser, description: "一覧: 上の行", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
+    ShortcutDef { name: "daw.browser_down", keys: &["Down"], category: ShortcutCategory::Browser, description: "一覧: 下の行", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
+    ShortcutDef { name: "daw.browser_in", keys: &["Right"], category: ShortcutCategory::Browser, description: "一覧: 開く / 中へ / 試聴", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_out", keys: &["Left"], category: ShortcutCategory::Browser, description: "一覧: 閉じる / 親へ", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_activate", keys: &["Enter"], category: ShortcutCategory::Browser, description: "一覧: 選択中のトラックへ入れる", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_1", keys: &["1"], category: ShortcutCategory::Browser, description: "一覧: コレクション 1〜7 に入れる / 外す", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_2", keys: &["2"], category: ShortcutCategory::Browser, description: "一覧: コレクション 2 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_3", keys: &["3"], category: ShortcutCategory::Browser, description: "一覧: コレクション 3 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_4", keys: &["4"], category: ShortcutCategory::Browser, description: "一覧: コレクション 4 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_5", keys: &["5"], category: ShortcutCategory::Browser, description: "一覧: コレクション 5 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_6", keys: &["6"], category: ShortcutCategory::Browser, description: "一覧: コレクション 6 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_tag_7", keys: &["7"], category: ShortcutCategory::Browser, description: "一覧: コレクション 7 に入れる / 外す", hidden: true, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "daw.browser_clear_tags", keys: &["0"], category: ShortcutCategory::Browser, description: "一覧: コレクションから全部外す", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
+];
+
+/// FM シンセの音色の一覧を開いている間のキー。
+const FM4_PRESET_KEYS: &[ShortcutDef] = &[
+    ShortcutDef { name: "daw.fm4_preset_up", keys: &["Up"], category: ShortcutCategory::Browser, description: "", hidden: true, forward_from_external_window: false, typing_only: true, repeatable: true },
+    ShortcutDef { name: "daw.fm4_preset_down", keys: &["Down"], category: ShortcutCategory::Browser, description: "", hidden: true, forward_from_external_window: false, typing_only: true, repeatable: true },
+];
+
+/// いまキーを受け取っている面 (手前のものから)。
+fn key_scope(app: &AppData) -> Option<&'static str> {
+    if app.cur.peph.fm4_preset.browser.is_some() {
+        Some(FM4_PRESETS_SCOPE)
+    } else {
+        app.browser_has_keys().then_some(BROWSER_SCOPE)
+    }
+}
+
+/// 全部の割り当て (`None` = いつでも効く)。
+pub fn all() -> impl Iterator<Item = (Option<&'static str>, &'static ShortcutDef)> {
+    let scoped = SCOPED.iter().flat_map(|s| s.defs.iter().map(|d| (Some(s.scope), d)));
+    SHORTCUTS.iter().map(|d| (None, d)).chain(scoped)
+}
+
+/// 本体の窓のキーの割り当てを `host` に入れる。
+pub fn install(host: &mut UiHost<AppData>) {
+    *host.shortcut_map_mut() = daw_shortcut_map();
+    host.set_key_scope(key_scope);
+}
+
+/// [`SHORTCUTS`] と [`SCOPED`] から実際の `ShortcutMap` を構築する。面ごとのキーは [`install`] で入れた窓でだけ効く。
 #[must_use]
 pub fn daw_shortcut_map() -> ShortcutMap {
     let mut m = ShortcutMap::new();
-    for def in SHORTCUTS {
+    for (scope, def) in all() {
         for &key in def.keys {
-            m.bind(def.name, key);
+            match scope {
+                None => m.bind(def.name, key),
+                Some(scope) => m.bind_in(scope, def.name, key),
+            }
         }
         // 属性は name 単位 (alias が複数あっても 1 度で足りる)。
         if def.typing_only {
@@ -308,7 +367,7 @@ pub fn description(name: &str) -> Option<&'static str> {
 }
 
 fn find(name: &str) -> Option<&'static ShortcutDef> {
-    SHORTCUTS.iter().find(|d| d.name == name)
+    all().map(|(_, d)| d).find(|d| d.name == name)
 }
 
 /// プラグインのエディタ窓で押したとき、そのエディタだけを閉じるキー。本体窓の同じキーは、focus のある浮かぶ画面か、
@@ -433,9 +492,9 @@ mod tests {
     #[test]
     fn no_two_shortcuts_share_a_key() {
         let mut seen = std::collections::HashSet::new();
-        for def in SHORTCUTS {
+        for (scope, def) in all() {
             for &key in def.keys {
-                assert!(seen.insert(key), "キー {key:?} が重複している ({})", def.name);
+                assert!(seen.insert((scope, key)), "キー {key:?} が重複している ({})", def.name);
             }
         }
     }

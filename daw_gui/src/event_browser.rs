@@ -8,7 +8,7 @@ use common::model::ChainRef;
 
 use crate::app_types::ImportTrackTarget;
 use crate::browser_index::FolderIndex;
-use crate::state::browser::{ItemId, Label, PreviewContent, RowId};
+use crate::state::browser::{ItemId, Label, Picture, PreviewContent, RowId};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// 曲のどこへ入れるか。
@@ -37,11 +37,14 @@ pub enum BrowserEvent {
     /// 開いて「すべて」の検索欄へ。
     Find,
     SetWidth { w: f32, commit: bool },
+    SetPreviewHeight { h: f32, commit: bool },
     /// 左の欄の分類を選ぶ。
     Show(Label),
     /// 見てきた分類を戻る (-1) / 進む (1)。
     Go(i32),
     SetQuery(String),
+    /// 検索語を消して、打ち直せるように検索欄へ。
+    ClearQuery,
     /// 一覧の行を作り直す (元が変わったのを画面が見つけた)。
     Refresh,
     /// 一覧がキーを受け取るか。
@@ -84,6 +87,7 @@ pub enum BrowserEvent {
     SeekPreview(f64),
     SetAutoPreview(bool),
     SetPreviewVolume { volume: f32, commit: bool },
+    PreviewPicture { request: u64, picture: Arc<Picture> },
     PreviewLoaded { request: u64, content: Result<Arc<PreviewContent>, String> },
 }
 

@@ -71,7 +71,7 @@ impl Harness {
         let dirs = common::app_dirs::AppDirs::under(data.path());
         let app = AppData::new(audio_tx, plugin_tx, None, Some(db), event_dispatcher, job_dispatcher, None, Some(dirs), 48_000);
         let mut h = Self { app, host: UiHost::no_redraw(), track: 0, _audio: audio_rx, _plugin: plugin_rx, _data: data };
-        *h.host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
+        daw_gui::view::shortcuts::install(&mut h.host);
         h.theme("dark");
         h.show_rack();
         h

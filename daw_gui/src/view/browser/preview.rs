@@ -7,10 +7,11 @@ use common::audio_decode::AudioOverview;
 use daw_ui_core::theme::WaveformInk;
 use daw_ui_core::widgets::toggle_button::ToggleButtonStyle;
 use daw_ui_core::{SliderStyle, Ui};
-use daw_ui_renderer::{LineBatch, LineSegment, Rect};
+use daw_ui_renderer::{LineBatch, LineSegment, Rect, TexturedQuad};
 
 use super::{FONT, PAD, edit, send};
 use crate::app::AppData;
+use crate::browser_index::FileKind;
 use crate::event_browser::BrowserEvent as Ev;
 use crate::state::browser::{BrowserPrefs, Preview, PreviewContent, PreviewNotes};
 use crate::view::icons::{play_triangle, stop_square};
@@ -65,7 +66,10 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     let title = preview.and_then(|v| v.path.file_name()).map(|n| n.to_string_lossy());
     ui.label_at_clipped("browser_preview_name", title.as_deref().unwrap_or(""), name, FONT, p.text);
 
-    draw_wave(app, ui, preview, l.wave);
+    let wave = draw_picture(app, ui, preview, l.wave);
+    if let Some(wave) = wave {
+        draw_wave(app, ui, preview, wave);
+    }
     draw_volume(app, ui, l.volume);
     let info = Rect { x: l.wave.x, y: l.volume.y + 3.0, w: (l.volume.x - 8.0 - l.wave.x).max(1.0), h: 14.0 };
     ui.label_at_clipped("browser_preview_info", &info_text(app, preview), info, 10.0, p.text_dim);
@@ -88,9 +92,19 @@ fn draw_volume(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
 
 fn info_text(app: &AppData, preview: Option<&Preview>) -> String {
     let Some(v) = preview else { return String::new() };
+    let size = v.picture.as_ref().map(|p| format!("{} × {}", p.size.0, p.size.1));
     if let Some(error) = &v.error {
-        return error.clone();
+        return size.map_or_else(|| error.clone(), |size| format!("{size}  {error}"));
     }
+    let sound = sound_text(app, v);
+    match size {
+        Some(size) if v.kind == FileKind::Image => size,
+        Some(size) => format!("{size}  {sound}"),
+        None => sound,
+    }
+}
+
+fn sound_text(app: &AppData, v: &Preview) -> String {
     match v.content.as_deref() {
         None => "読んでいます…".into(),
         Some(PreviewContent::Wave(w)) => {
@@ -108,6 +122,30 @@ fn content_secs(app: &AppData, v: &Preview) -> f64 {
 
 fn time_text(secs: f64) -> String {
     if secs < 60.0 { format!("{secs:.2} 秒") } else { format!("{}:{:02}", secs as u64 / 60, secs as u64 % 60) }
+}
+
+/// 絵を `rect` に描き、波形を描く所 (画像なら無し) を返す。
+fn draw_picture(app: &AppData, ui: &mut Ui<'_, AppData>, preview: Option<&Preview>, rect: Rect) -> Option<Rect> {
+    let Some(v) = preview.filter(|v| matches!(v.kind, FileKind::Image | FileKind::Video)) else { return Some(rect) };
+    let p = &app.theme.core;
+    let (frame, wave) = if v.kind == FileKind::Image {
+        (rect, None)
+    } else {
+        let w = (rect.h * 16.0 / 9.0).min(rect.w * 0.5).floor();
+        let x = rect.x + w + PAD;
+        (Rect { w, ..rect }, Some(Rect { x, w: (rect.x + rect.w - x).max(1.0), ..rect }))
+    };
+    ui.panel_with_border("browser_picture_bg", frame, p.inset_bg, p.border, 1.0, 2.0);
+    let texture = app.ui_ephemeral.browser.picture_texture.filter(|(request, _)| *request == v.request);
+    if let (Some((_, texture)), Some(picture)) = (texture, &v.picture) {
+        let (w, h) = (picture.w.max(1) as f32, picture.h.max(1) as f32);
+        // 小さい絵 (アイコン) は広げない。
+        let scale = ((frame.w - 2.0) / w).min((frame.h - 2.0) / h).min(1.0);
+        let (w, h) = (w * scale, h * scale);
+        let at = Rect { x: (frame.x + (frame.w - w) * 0.5).round(), y: (frame.y + (frame.h - h) * 0.5).round(), w, h };
+        ui.push_textured_quad(TexturedQuad::new(at, texture));
+    }
+    wave
 }
 
 fn draw_wave(app: &AppData, ui: &mut Ui<'_, AppData>, preview: Option<&Preview>, rect: Rect) {

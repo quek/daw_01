@@ -94,6 +94,8 @@ pub struct TextInputStyle {
     /// rect 左端からテキスト開始までの内側余白 (px)。 cursor / 選択矩形 / IME 候補位置も
     /// この原点から測る。
     pub pad_x: f32,
+    /// 欄の右端に重ねる部品 (文字を消すボタンなど) の幅。文はその手前までに見せる。
+    pub trailing: f32,
     /// クリックで focus を取ったとき全選択するか (名前の変更など、打ち直すのが普通の欄)。`false` の欄は最初の
     /// 押下からカーソルを置き、そのままドラッグで選べる (長い文の一部を直す欄)。focus 中はどちらの欄も同じ。
     pub select_all_on_focus: bool,
@@ -127,7 +129,7 @@ pub enum LineStep {
 
 impl Default for TextInputStyle {
     fn default() -> Self {
-        Self { font_size: 14.0, pad_x: 8.0, select_all_on_focus: true, blur_on_enter: false, undo_to_app_until_edited: false, line_of_text: None }
+        Self { font_size: 14.0, pad_x: 8.0, trailing: 0.0, select_all_on_focus: true, blur_on_enter: false, undo_to_app_until_edited: false, line_of_text: None }
     }
 }
 
@@ -140,7 +142,7 @@ impl TextInputStyle {
 
     /// `rect` のうち文が見える幅。
     fn visible_w(self, rect: Rect) -> f32 {
-        (rect.w - self.pad_x * 2.0).max(1.0)
+        (rect.w - self.trailing - self.pad_x * 2.0).max(1.0)
     }
 }
 
@@ -206,6 +208,15 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let state: &mut TextInputState = self.widget_state(wid);
         state.last_focused = false;
         state.placed_selection = Some((caret, caret));
+    }
+
+    /// [`Self::text_input_at`] に `id` で描く欄の編集を、全部を選んだところから始める (もう focus があっても)。欄を描く前に呼ぶ。
+    pub fn focus_text_input_all(&mut self, id: impl Hash) {
+        let wid = text_input_wid(id);
+        self.set_focus(wid);
+        let state: &mut TextInputState = self.widget_state(wid);
+        state.last_focused = false;
+        state.placed_selection = None;
     }
 
     /// focus を取ったフレームなら編集モデルを `text` で始めて全選択し、決めてある選択があれば入れる
@@ -393,7 +404,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
     fn text_input_draw(&mut self, wid: WidgetId, rect: Rect, style: &TextInputStyle, shown: Shown<'_>) {
         let input_hash = hash_inputs((
             b"text_input",
-            [rect.x, rect.y, rect.w, rect.h, style.font_size, style.pad_x].map(f32::to_bits),
+            [rect.x, rect.y, rect.w, rect.h, style.font_size, style.pad_x, style.trailing].map(f32::to_bits),
             shown.text,
             shown.focused,
             [shown.scroll_x, shown.caret_x].map(f32::to_bits),
@@ -499,6 +510,7 @@ fn draw_text_input<M: ?Sized + 'static>(ui: &mut Ui<'_, M>, rect: Rect, style: T
         clip_rect: None,
     });
 
+    let inner = Rect { w: (rect.w - style.trailing).max(0.0), ..rect };
     let line_h = style.line_height();
     // 横スクロール分だけ内容を左へ。 rect で clip するので欄の外へは出ない。
     let tx = rect.x + style.pad_x - shown.scroll_x;
@@ -513,7 +525,7 @@ fn draw_text_input<M: ?Sized + 'static>(ui: &mut Ui<'_, M>, rect: Rect, style: T
             border: Color::TRANSPARENT,
             border_width: 0.0,
             radius: [0.0; 4],
-            clip_rect: Some(rect),
+            clip_rect: Some(inner),
         });
     }
 
@@ -528,7 +540,7 @@ fn draw_text_input<M: ?Sized + 'static>(ui: &mut Ui<'_, M>, rect: Rect, style: T
             line_height: line_h,
             color: p.text,
             // 欄に収まらないグリフを隣の widget の上に流さない (mixer strip のような狭い欄)。
-            clip_rect: Some(rect),
+            clip_rect: Some(inner),
             ..GlyphArea::default()
         });
     }
@@ -537,7 +549,7 @@ fn draw_text_input<M: ?Sized + 'static>(ui: &mut Ui<'_, M>, rect: Rect, style: T
         ui.push_lines(LineBatch {
             segments: vec![LineSegment { a, b, color }].into(),
             line_width_px: 1.5,
-            clip_rect: Some(rect),
+            clip_rect: Some(inner),
         });
     };
     // 変換中の下線 (IME 専用の色。r.md #48)。 縦位置は **テキスト行の下端** (font を下げても文字に重ならない)。

@@ -68,7 +68,7 @@ pub(super) fn draw_bar(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_
 pub fn take_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let Some(b) = app.cur.peph.fm4_preset.browser.as_ref() else { return };
     if let Some(action) = &b.row_action {
-        for name in ["delete", "daw.nudge_note_down", "daw.nudge_note_up"] {
+        for name in ["delete", "daw.fm4_preset_down", "daw.fm4_preset_up"] {
             ui.take_shortcut_count(name);
         }
         if ui.take_shortcut(crate::view::shortcuts::ENTER) {
@@ -79,7 +79,7 @@ pub fn take_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
         }
         return;
     }
-    let by = ui.take_shortcut_count("daw.nudge_note_down") as i32 - ui.take_shortcut_count("daw.nudge_note_up") as i32;
+    let by = ui.take_shortcut_count("daw.fm4_preset_down") as i32 - ui.take_shortcut_count("daw.fm4_preset_up") as i32;
     if by != 0 {
         ui.push_edit(send(Ev::Move(by)));
     }

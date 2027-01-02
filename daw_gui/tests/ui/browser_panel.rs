@@ -14,7 +14,7 @@ use daw_gui::dispatcher::{NoopJobDispatcher, RecordingDispatcher};
 use daw_gui::event_browser::BrowserEvent as Ev;
 use daw_gui::state::browser::{ItemId, Label, PreviewState, RowId};
 use daw_gui::widgets::select_modifier::SelectModifier;
-use daw_gui::view::{browser, root, shortcuts};
+use daw_gui::view::{browser, root};
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::{Rect, Scene};
@@ -52,7 +52,7 @@ impl Harness {
         let dirs = common::app_dirs::AppDirs::under(data.path().join("app"));
         let app = AppData::new(audio_tx, plugin_tx, None, Some(db), sent.clone(), Arc::new(NoopJobDispatcher), None, Some(dirs), 48_000);
         let mut h = Self { app, host: UiHost::no_redraw(), sent, audio, _plugin: plugin, data };
-        *h.host.shortcut_map_mut() = shortcuts::daw_shortcut_map();
+        daw_gui::view::shortcuts::install(&mut h.host);
         h.theme("dark");
         h.write_samples();
         h.ev(Ev::Toggle);
@@ -158,7 +158,7 @@ impl Harness {
     fn layout(&self) -> browser::Layout {
         let w = browser::panel_width(&self.app);
         let y = root::MENU_H + root::TRANSPORT_H;
-        browser::layout(Rect { x: 0.0, y, w, h: H as f32 - y - root::STATUS_H })
+        browser::layout(&self.app, Rect { x: 0.0, y, w, h: H as f32 - y - root::STATUS_H })
     }
 
     /// 名前が `name` の行の中 (一覧は送っていない)。
@@ -275,6 +275,29 @@ fn escape_steps_out_of_the_search() {
     h.key(PhysicalKey::Char('F'), CTRL, None);
     h.key(PhysicalKey::Char('Q'), Modifiers::default(), Some("q"));
     assert_eq!(h.app.ui_ephemeral.browser.query, "q");
+}
+
+/// 検索し直すときは前の文字が選ばれていて、× はそれを消して欄に残る。
+#[test]
+fn searching_again_replaces_the_last_words() {
+    let mut h = Harness::new();
+    let query = |h: &Harness| h.app.ui_ephemeral.browser.query.clone();
+    let typed = |h: &mut Harness, c: char| h.key(PhysicalKey::Char(c.to_ascii_uppercase()), Modifiers::default(), Some(&c.to_string()));
+    let find = |h: &mut Harness| h.key(PhysicalKey::Char('F'), CTRL, None);
+    find(&mut h);
+    typed(&mut h, 'f');
+    typed(&mut h, 'm');
+    find(&mut h);
+    assert_eq!(query(&h), "fm", "見ただけで消えた");
+    typed(&mut h, 'k');
+    assert_eq!(query(&h), "k");
+    let clear = h.layout().clear;
+    h.click((clear.x + clear.w * 0.5, clear.y + clear.h * 0.5));
+    assert_eq!(query(&h), "");
+    typed(&mut h, 's');
+    assert_eq!(query(&h), "s");
+    h.key(PhysicalKey::F(4), Modifiers::default(), None);
+    assert!(!h.app.ui_prefs.browser.open);
 }
 
 /// 一覧を押した後だけ矢印と数字を一覧が受け取り、外を押すと元の面に戻る。
@@ -467,7 +490,7 @@ fn shots() {
     for &(theme, _) in daw_gui::theme::BUILTIN_THEMES {
         let mut h = Harness::new();
         h.theme(theme);
-        let mut shot = |h: &mut Harness, name: &str| {
+        let shot = |h: &mut Harness, renderer: &mut gpu::Gpu, name: &str| {
             let rgba = renderer.render_to_rgba(&h.settle()).expect("render");
             image::save_buffer(dir.join(format!("{theme}_{name}.png")), &rgba, W, H, image::ColorType::Rgba8).expect("png");
         };
@@ -477,19 +500,28 @@ fn shots() {
         for n in [0, 3, 5] {
             h.ev(Ev::ToggleTag(n));
         }
-        shot(&mut h, "sample");
+        shot(&mut h, &mut renderer, "sample");
         h.key(PhysicalKey::Char('F'), CTRL, None);
         h.key(PhysicalKey::Char('E'), Modifiers::default(), Some("e"));
-        shot(&mut h, "search");
+        shot(&mut h, &mut renderer, "search");
         for _ in 0..2 {
             h.key(PhysicalKey::Escape, Modifiers::default(), None);
         }
         h.ev(Ev::Click { row: RowId::Group(daw_gui::state::browser::Group::Devices(daw_gui::app_types::PluginCategory::Fx)), at: 0, modifier: SelectModifier::Single });
-        shot(&mut h, "all");
+        shot(&mut h, &mut renderer, "all");
         h.ev(Ev::Show(Label::Collection(1)));
-        shot(&mut h, "empty_collection");
+        shot(&mut h, &mut renderer, "empty_collection");
         h.ev(Ev::Show(Label::Place(h.samples())));
         let _ = h.settle();
+        let cover = h.samples().join("cover.png");
+        image::RgbImage::from_fn(1_600, 900, |x, y| image::Rgb([(x / 7) as u8, (y / 4) as u8, 160])).save(&cover).unwrap();
+        h.ev(Ev::Rescan);
+        h.pump(|h| !h.app.ui_ephemeral.browser.is_scanning());
+        let _ = h.settle();
+        h.click(h.row("cover.png"));
+        h.pump(|h| h.app.ui_ephemeral.browser.preview.as_ref().is_some_and(|p| p.picture.is_some()));
+        browser::picture::sync_offscreen(&mut h.app, &mut renderer);
+        shot(&mut h, &mut renderer, "picture");
         h.press(h.row("Snare.wav"));
         let over = (LANE_X, 300.0);
         let _ = h.frame(PointerFrame { primary_pressed: true, ..hover((700.0, 300.0)) });

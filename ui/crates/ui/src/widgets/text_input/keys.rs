@@ -92,7 +92,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             .into_iter()
             .filter(|k| k.state == ElementState::Pressed)
             .map(|k| {
-                let command = Command::of(&k, mods, self.shortcut_map.matches(&k, mods));
+                let command = Command::of(&k, mods, self.shortcut_map.matches(&k, mods, None));
                 (k, command)
             })
             .collect();

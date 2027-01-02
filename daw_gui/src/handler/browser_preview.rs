@@ -30,7 +30,7 @@ impl AppData {
         };
         let path = path.clone();
         match FileKind::of(&path) {
-            Some(kind @ (FileKind::Audio | FileKind::Midi | FileKind::Video)) => self.load_browser_preview(path, kind),
+            Some(kind) if kind != FileKind::Project => self.load_browser_preview(path, kind),
             _ => self.clear_browser_preview(),
         }
     }
@@ -48,10 +48,17 @@ impl AppData {
         if b.preview.as_ref().is_none_or(|p| p.path != path || p.error.is_some()) {
             let request = b.next_request();
             b.preview_wanted.store(request, Ordering::Relaxed);
-            b.preview = Some(Preview { path: path.clone(), kind, request, content: None, sound: 0, state: PreviewState::Stopped, error: None });
+            b.preview = Some(Preview { path: path.clone(), kind, request, content: None, picture: None, sound: 0, state: PreviewState::Stopped, error: None });
             let (wanted, proxy) = (Arc::clone(&b.preview_wanted), self.ipc.event_proxy.clone());
             std::thread::spawn(move || {
                 let keep_going = || wanted.load(Ordering::Relaxed) == request;
+                match crate::browser_preview::picture(&path, kind, &keep_going) {
+                    Some(Ok(picture)) => proxy.send(AppEvent::Browser(Ev::PreviewPicture { request, picture: Arc::new(picture) })),
+                    Some(Err(reason)) if kind == FileKind::Image => {
+                        proxy.send(AppEvent::Browser(Ev::PreviewLoaded { request, content: Err(reason) }));
+                    }
+                    _ => {}
+                }
                 if let Some(content) = crate::browser_preview::load(&path, kind, &keep_going) {
                     proxy.send(AppEvent::Browser(Ev::PreviewLoaded { request, content: content.map(Arc::new) }));
                 }
@@ -92,7 +99,7 @@ impl AppData {
         let gain = self.ui_prefs.browser.gain();
         let b = &mut self.ui_ephemeral.browser;
         let sound = b.next_request();
-        let Some(p) = b.preview.as_mut().filter(|p| p.error.is_none()) else { return };
+        let Some(p) = b.preview.as_mut().filter(|p| p.error.is_none() && p.kind != FileKind::Image) else { return };
         p.sound = sound;
         p.state = PreviewState::Starting { from };
         if p.kind == FileKind::Midi {

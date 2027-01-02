@@ -109,6 +109,9 @@ pub struct UiHost<M: ?Sized + 'static> {
     redraw_suppressed: bool,
     /// M8 Phase 30: shortcut 登録テーブル。
     shortcut_map: ShortcutMap,
+    /// いまキーを受け取っている場面と、それを Model から決める関数 ([`Self::set_key_scope`])。
+    key_scope: Option<&'static str>,
+    key_scope_of: fn(&M) -> Option<&'static str>,
     /// daw_01 r.md #113: 生キー横取りの宣言 (詳細は [`crate::key_grab`])。 shortcut 層より
     /// 前に `keyboard_events` から取り除き、 `Ui::take_grabbed_keys` で渡す。
     key_grab: KeyGrab,
@@ -205,6 +208,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
             redraw_requested_in_last_frame: false,
             redraw_suppressed: false,
             shortcut_map: ShortcutMap::with_default_bindings(),
+            key_scope: None,
+            key_scope_of: |_| None,
             key_grab: KeyGrab::default(),
             clipboard: None,
             last_focusable: Vec::new(),
@@ -271,6 +276,12 @@ impl<M: ?Sized + 'static> UiHost<M> {
     pub fn with_shortcut_map(mut self, map: ShortcutMap) -> Self {
         self.shortcut_map = map;
         self
+    }
+
+    /// いまキーを受け取っている場面を Model から決める関数。[`ShortcutMap::bind_in`] の割り当ては、この答えが同じ scope の
+    /// 間だけ効く。
+    pub fn set_key_scope(&mut self, of: fn(&M) -> Option<&'static str>) {
+        self.key_scope_of = of;
     }
 
     /// M8 Phase 31: OS clipboard provider を設定。
@@ -528,6 +539,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     where
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
+        self.key_scope = (self.key_scope_of)(model);
         let mut edits = EditQueue::new();
         let FrameInput { pointer, keyboard, ime, file_drop, file_hover, input_backlog: _, now } = input;
         let now = now.unwrap_or_else(std::time::Instant::now);
@@ -592,7 +604,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // 押されたキーなので、 こちらのテキスト欄は入力対象ではない)。
         let mut pending_shortcuts: Vec<&'static str> = std::mem::take(&mut self.injected_shortcuts);
         keyboard_events.retain(|ev| {
-            let matched = self.shortcut_map.matches(ev, modifiers);
+            let matched = self.shortcut_map.matches(ev, modifiers, self.key_scope);
             if matches!(ev.state, daw_ui_platform::ElementState::Pressed) {
                 if !ev.repeat {
                     self.shortcut_held_key = None;

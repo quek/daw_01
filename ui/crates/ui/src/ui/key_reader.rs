@@ -31,7 +31,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         if !self.grab_blocked() && self.key_grab.takes_press(ev.physical_key, modifiers) {
             return KeyReader::InOrder;
         }
-        match self.shortcut_map.matches(ev, modifiers) {
+        match self.shortcut_map.matches(ev, modifiers, self.key_scope) {
             Some(name) if !self.stays_in_field(name, ev, modifiers) => {
                 let counted = self.shortcut_map.allows_repeat(name) || is_undo(name);
                 if counted { KeyReader::Counted } else { KeyReader::Single }

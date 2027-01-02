@@ -36,7 +36,6 @@ mod screen_export;
 mod screen_fx;
 mod video_plan;
 mod wake;
-use crate::view::shortcuts::daw_shortcut_map;
 use daw_ui_platform::WinitWindow;
 use daw_ui_platform::winit_backend::{
     FileDragTracker, map_button, map_button_source, map_key_event, map_modifiers, map_scroll,
@@ -431,8 +430,8 @@ impl Runner {
         // 変わらない。
         // undo は daw_gui の SongDoc snapshot が SSoT (lib 側 undo は S4a で撤去)。
         let mut ui = UiHost::<AppData>::with_window(dwin.clone())
-            .with_shortcut_map(daw_shortcut_map())
             .with_clipboard(ArboardClipboard::new());
+        crate::view::shortcuts::install(&mut ui);
         // r.md #103: 汎用 widget の文字サイズをアプリの読み出し文字 (12px) に揃える。
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
 
@@ -737,6 +736,7 @@ impl Runner {
         // 動画のサムネイル (docs/plan_video.md P3.5)。画像は main / preview の双方へ (preview の有無に依らない)。
         Self::drain_video_thumbnail_uploads(&mut state.app, &mut state.renderer);
         Self::drain_image_uploads(state);
+        crate::view::browser::picture::sync(&mut state.app, &mut state.renderer);
         editor_panels::sync(state);
     }
 

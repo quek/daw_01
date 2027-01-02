@@ -35,6 +35,16 @@ pub fn clamp_w(w: f32) -> f32 {
     if w.is_finite() { w.clamp(MIN_W, MAX_W) } else { DEFAULT_W }
 }
 
+pub const DEFAULT_PREVIEW_H: f32 = 168.0;
+pub const MIN_PREVIEW_H: f32 = 92.0;
+pub const MAX_PREVIEW_H: f32 = 640.0;
+
+/// 試聴欄の高さを有効範囲へ畳む (NaN は既定)。
+#[must_use]
+pub fn clamp_preview_h(h: f32) -> f32 {
+    if h.is_finite() { h.clamp(MIN_PREVIEW_H, MAX_PREVIEW_H) } else { DEFAULT_PREVIEW_H }
+}
+
 /// 保存する設定。曲ではなく「この人の作業のしかた」なので app_config に入る。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -51,6 +61,8 @@ pub struct BrowserPrefs {
     pub auto_preview: bool,
     /// 試聴の音量 (0..=1、[`Self::gain`])。
     pub volume: f32,
+    /// 試聴欄の高さ。
+    pub preview_h: f32,
 }
 
 impl Default for BrowserPrefs {
@@ -63,6 +75,7 @@ impl Default for BrowserPrefs {
             tagged: BTreeMap::new(),
             auto_preview: true,
             volume: 0.8,
+            preview_h: DEFAULT_PREVIEW_H,
         }
     }
 }
@@ -71,6 +84,7 @@ impl BrowserPrefs {
     /// 手書き / 壊れた値を有効な範囲に畳む。
     pub fn sanitize(&mut self) {
         self.w = clamp_w(self.w);
+        self.preview_h = clamp_preview_h(self.preview_h);
         self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { Self::default().volume };
         let given = std::mem::take(&mut self.collections);
         self.collections = COLLECTION_NAMES.map(str::to_string).to_vec();
@@ -245,6 +259,17 @@ pub enum PreviewContent {
     Notes(PreviewNotes),
 }
 
+/// 試聴欄に出す絵 (画像 / 動画の最初のコマ)。
+#[derive(Debug, PartialEq)]
+pub struct Picture {
+    /// 元の大きさ。
+    pub size: (u32, u32),
+    /// 縮めた絵の大きさと中身 (BGRA8)。
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Vec<u8>,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct PreviewNotes {
     /// 全トラックのノート (始まりの順)。
@@ -291,6 +316,7 @@ pub struct Preview {
     /// いまの音の番号。鳴らすたびに取り直す (前の音の終わりの知らせで、次の音を止めない)。
     pub sound: u64,
     pub content: Option<Arc<PreviewContent>>,
+    pub picture: Option<Arc<Picture>>,
     pub state: PreviewState,
     /// 読めなかった理由。
     pub error: Option<String>,
@@ -351,6 +377,8 @@ pub struct BrowserState {
     pub places: HashMap<PathBuf, PlaceIndex>,
     pub track_presets: Vec<crate::track_preset_store::PresetEntry>,
     pub preview: Option<Preview>,
+    /// GPU に載せた [`Preview::picture`] と、それを読んだ要求の番号 (`view::browser::picture`)。
+    pub picture_texture: Option<(u64, daw_ui_renderer::TextureHandle)>,
     /// 試聴の中身を読んでいるスレッドが見る、いま欲しい番号。
     pub preview_wanted: Arc<AtomicU64>,
     pub last_request: u64,

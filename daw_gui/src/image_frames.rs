@@ -115,6 +115,18 @@ pub fn decode_image_pixels(path: &Path) -> Result<ImagePixels, String> {
     Ok(pixels)
 }
 
+/// 先頭のフレームを、縦横 `max_side` に収まる大きさで読む。答えは縮める前の大きさと絵 (RGBA8)。
+pub fn decode_small(path: &Path, max_side: u32) -> Result<((u32, u32), image::RgbaImage), String> {
+    let reader = ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
+    let full = reader.decode().map_err(|e| e.to_string())?;
+    Ok(((full.width(), full.height()), shrink(full, max_side)))
+}
+
+/// 縦横 `max_side` に収める (小さいものは広げない)。
+pub fn shrink(full: image::DynamicImage, max_side: u32) -> image::RgbaImage {
+    if full.width().max(full.height()) > max_side { full.thumbnail(max_side, max_side) } else { full }.into_rgba8()
+}
+
 /// アニメーションなら全フレームを読む。静止画 (アニメーションでない PNG / WebP、
 /// その他の形式) は `Ok(None)`。
 fn decode_animation(
@@ -231,7 +243,7 @@ fn collect_frames<'a>(dec: impl AnimationDecoder<'a>) -> Result<ImagePixels, Str
     Ok(ImagePixels { width: size.0, height: size.1, frames, timing })
 }
 
-fn rgba_to_bgra(mut bytes: Vec<u8>) -> Vec<u8> {
+pub(crate) fn rgba_to_bgra(mut bytes: Vec<u8>) -> Vec<u8> {
     for px in bytes.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }

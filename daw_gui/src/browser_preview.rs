@@ -5,12 +5,39 @@ use std::path::Path;
 use common::audio_decode::{DecodeError, PREVIEW_MAX_SECS, audio_overview};
 
 use crate::browser_index::FileKind;
-use crate::state::browser::{PreviewContent, PreviewNotes};
+use crate::state::browser::{Picture, PreviewContent, PreviewNotes};
 
 /// 波形の横の細かさ (欄の最大幅より多い)。
 const PEAKS: usize = 1_024;
 
-/// `None` = やめた。
+/// 絵の長い方の辺の上限 (試聴欄より少し大きい)。
+const PICTURE_SIDE: u32 = 960;
+
+/// 画像と、動画の最初のコマ。絵の無い種類と、読む前にやめたら `None`。
+pub fn picture(path: &Path, kind: FileKind, keep_going: &dyn Fn() -> bool) -> Option<Result<Picture, String>> {
+    if !matches!(kind, FileKind::Image | FileKind::Video) {
+        return None;
+    }
+    // 矢印を押し続けて通り過ぎるだけの絵は読まない (大きな写真は 1 枚に 1 秒近くかかる)。
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    if !keep_going() {
+        return None;
+    }
+    let small = if kind == FileKind::Image {
+        crate::image_frames::decode_small(path, PICTURE_SIDE)
+    } else {
+        crate::import_video::extract_thumbnail(path).map_err(|e| e.to_string()).and_then(|t| {
+            let full = image::RgbaImage::from_raw(t.width, t.height, t.rgba).ok_or("frame size mismatch")?;
+            Ok(((t.width, t.height), crate::image_frames::shrink(full.into(), PICTURE_SIDE)))
+        })
+    };
+    Some(small.map_err(|e| reason(path, &e)).map(|(size, small)| {
+        let (w, h) = small.dimensions();
+        Picture { size, w, h, bgra: crate::image_frames::rgba_to_bgra(small.into_raw()) }
+    }))
+}
+
+/// 音とノート。`None` = やめた / 音の無い種類。
 pub fn load(path: &Path, kind: FileKind, keep_going: &dyn Fn() -> bool) -> Option<Result<PreviewContent, String>> {
     Some(match kind {
         FileKind::Audio | FileKind::Video => match audio_overview(path, PREVIEW_MAX_SECS, PEAKS, keep_going) {

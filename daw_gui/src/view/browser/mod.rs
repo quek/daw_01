@@ -3,24 +3,25 @@
 //! 上から 戻る / 進む / 検索、左の欄 (コレクション / ライブラリ / 場所) と一覧、試聴欄。試聴欄は中身が無くても同じ高さで
 //! 置いておく (選ぶたびに一覧が伸び縮みしない)。処理は `handler::browser*`、状態は `state::browser`。
 
-use daw_ui_core::{Edit, Orientation, Ui};
+use daw_ui_core::{Edit, Orientation, TextInputStyle, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
 use crate::event_browser::BrowserEvent as Ev;
 use crate::state::browser::COLLECTIONS;
-use crate::view::shortcuts::ENTER;
 
 pub(crate) mod drag;
 mod list;
 mod preview;
+pub mod picture;
 mod sidebar;
 
 const RESIZE_HANDLE_W: f32 = 5.0;
 const PAD: f32 = 6.0;
 const HEADER_H: f32 = 34.0;
 const SIDEBAR_W: f32 = 116.0;
-const PREVIEW_H: f32 = 92.0;
+/// 検索語を消すボタン (検索欄の中の右端)。
+const CLEAR_W: f32 = 20.0;
 const FONT: f32 = 12.0;
 pub const SEARCH_ID: &str = "browser_search";
 
@@ -45,6 +46,8 @@ pub struct Layout {
     pub back: Rect,
     pub forward: Rect,
     pub search: Rect,
+    /// 検索語を消すボタン (打ってあるときだけ)。
+    pub clear: Rect,
     pub rescan: Rect,
     pub sidebar: Rect,
     pub list: Rect,
@@ -54,22 +57,26 @@ pub struct Layout {
 }
 
 #[must_use]
-pub fn layout(area: Rect) -> Layout {
+pub fn layout(app: &AppData, area: Rect) -> Layout {
     let w = (area.w - RESIZE_HANDLE_W).max(1.0);
     let (y, h) = (area.y + PAD, HEADER_H - 2.0 * PAD);
     let button = |x: f32| Rect { x, y, w: 22.0, h };
     let (back, forward) = (button(area.x + PAD), button(area.x + PAD + 24.0));
     let rescan = button(area.x + w - PAD - 22.0);
     let search_x = forward.x + forward.w + PAD;
-    let preview = Rect { x: area.x, y: area.y + area.h - PREVIEW_H, w, h: PREVIEW_H };
+    // 低い窓では、一覧に半分を残す。
+    let preview_h = app.ui_prefs.browser.preview_h.min((area.h * 0.5).max(crate::state::browser::MIN_PREVIEW_H));
+    let preview = Rect { x: area.x, y: area.y + area.h - preview_h, w, h: preview_h };
     let body_y = area.y + HEADER_H;
     let body_h = (preview.y - body_y).max(0.0);
     let list_x = area.x + SIDEBAR_W;
     let status_h = 18.0;
+    let search = Rect { x: search_x, y, w: (rescan.x - PAD - search_x).max(1.0), h };
     Layout {
         back,
         forward,
-        search: Rect { x: search_x, y, w: (rescan.x - PAD - search_x).max(1.0), h },
+        search,
+        clear: Rect { x: search.x + search.w - CLEAR_W, w: CLEAR_W, ..search },
         rescan,
         sidebar: Rect { x: area.x, y: body_y, w: SIDEBAR_W, h: body_h },
         list: Rect { x: list_x, y: body_y, w: (area.x + w - list_x).max(1.0), h: (body_h - status_h).max(0.0) },
@@ -86,25 +93,24 @@ pub fn take_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
     if !app.browser_has_keys() || ui.has_open_popups() || app.loudness_in_progress() {
         return;
     }
-    let by = ui.take_shortcut_count("daw.nudge_note_down") as i32 - ui.take_shortcut_count("daw.nudge_note_up") as i32;
+    let by = ui.take_shortcut_count("daw.browser_down") as i32 - ui.take_shortcut_count("daw.browser_up") as i32;
     if by != 0 {
         send(ui, Ev::Move(by));
     }
     for (name, ev) in [
-        ("daw.nudge_note_right", Ev::Inward),
-        ("daw.nudge_note_left", Ev::Outward),
-        (ENTER, Ev::Activate),
+        ("daw.browser_in", Ev::Inward),
+        ("daw.browser_out", Ev::Outward),
+        ("daw.browser_activate", Ev::Activate),
         ("daw.browser_clear_tags", Ev::ClearTags),
     ] {
-        if ui.take_shortcut_count(name) > 0 {
+        if ui.take_shortcut(name) {
             send(ui, ev);
         }
     }
-    // 1〜3 はグリッドのキーと同じ (1 つのキーは 1 つの名前でしか届かない)。
     let tags: [&'static str; COLLECTIONS] = [
-        "daw.narrow_grid",
-        "daw.widen_grid",
-        "daw.toggle_triplet",
+        "daw.browser_tag_1",
+        "daw.browser_tag_2",
+        "daw.browser_tag_3",
         "daw.browser_tag_4",
         "daw.browser_tag_5",
         "daw.browser_tag_6",
@@ -144,11 +150,15 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     if ui.pressed_anywhere() && inside != b.focused && !ui.has_open_popups() {
         send(ui, Ev::Focus(inside));
     }
-    let l = layout(area);
+    let l = layout(app, area);
     draw_header(app, ui, &l);
     sidebar::draw(app, ui, l.sidebar);
     list::draw(app, ui, l.list, l.status);
     preview::draw(app, ui, l.preview);
+    let top = Rect { h: RESIZE_HANDLE_W, ..l.preview };
+    if let Some(drag) = ui.resize_handle("browser_preview_resize", top, Orientation::Vertical) {
+        send(ui, Ev::SetPreviewHeight { h: area.y + area.h - drag.handle_origin.1, commit: drag.released });
+    }
     drop_folders(app, ui, area);
 }
 
@@ -166,11 +176,23 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, l: &Layout) {
     crate::view::hint::show(ui, l.rescan, "場所とプリセットを読み直す");
 
     if b.focus_search {
-        ui.focus_text_input(SEARCH_ID, b.query.len());
+        ui.focus_text_input_all(SEARCH_ID);
         send(ui, Ev::SearchFocused);
     }
-    let style = ui.text_input_style();
+    // 欄より先に取る (欄の中を押したことにしない)。
+    let typed = !b.query.is_empty();
+    if typed && ui.take_primary_press_in_rect(l.clear).is_some() {
+        send(ui, Ev::ClearQuery);
+    }
+    let style = TextInputStyle { trailing: if typed { CLEAR_W } else { 0.0 }, ..ui.text_input_style() };
     let resp = ui.text_input_at(SEARCH_ID, l.search, &b.query, &style, |new| edit(Ev::SetQuery(new)));
+    if typed {
+        let over = ui.pointer().pos.is_some_and(|(x, y)| l.clear.contains(x, y));
+        let w = ui.measure_text("×", 15.0);
+        let at = (l.clear.x + (l.clear.w - w) * 0.5, l.clear.y + (l.clear.h - 18.0) * 0.5);
+        ui.label_at("browser_clear", "×", at.0, at.1, 15.0, if over { p.text } else { p.text_dim });
+        crate::view::hint::show(ui, l.clear, "検索文字を消す");
+    }
     if b.query.is_empty() && !resp.focused {
         ui.label_at("browser_search_hint", "検索", l.search.x + 8.0, l.search.y + 4.0, FONT, p.text_dim);
     }

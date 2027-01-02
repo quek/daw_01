@@ -192,6 +192,8 @@ fn parse_key_token(p: &str) -> Result<PhysicalKey, String> {
 #[derive(Debug, Default, Clone)]
 pub struct ShortcutMap {
     entries: Vec<(Shortcut, &'static str)>,
+    /// 場面 ([`Self::bind_in`]) の割り当て。
+    scoped: Vec<(&'static str, Shortcut, &'static str)>,
     /// typing 中 (前フレームに `Ui::set_typing_focus(true)`) は global 消費せず
     /// `keyboard_events` に残す name。
     typing_only: std::collections::HashSet<&'static str>,
@@ -260,6 +262,13 @@ impl ShortcutMap {
         self.entries.push((Shortcut::parse(spec), name));
     }
 
+    /// `scope` がキーを受け取っている間だけ効く割り当て。同じキーの [`Self::bind`] より先に取るので、キーが重なっていても
+    /// それぞれの名前で届く (一覧を使っている間の `1` は一覧のもの、ほかの間の `1` はグリッドのもの)。いまの scope は
+    /// [`crate::UiHost::set_key_scope`] が決める。
+    pub fn bind_in(&mut self, scope: &'static str, name: &'static str, spec: &str) {
+        self.scoped.push((scope, Shortcut::parse(spec), name));
+    }
+
     /// `name` を **typing-only** に宣言する: 前フレームに `Ui::set_typing_focus(true)` が
     /// 立っていたフレームでは shortcut layer が消費せず `keyboard_events` に残し、
     /// focus 中の text widget に届くようにする。
@@ -306,6 +315,7 @@ impl ShortcutMap {
     /// `name` の登録を全て削除。
     pub fn unbind(&mut self, name: &'static str) {
         self.entries.retain(|(_, n)| *n != name);
+        self.scoped.retain(|(_, _, n)| *n != name);
     }
 
     /// `name` の登録を unbind してから新しい `spec` で bind し直す (preference 反映用)。
@@ -314,9 +324,13 @@ impl ShortcutMap {
         self.bind(name, spec);
     }
 
-    /// `KeyEvent` + 現在 modifier に対して登録済 shortcut のうち先頭の name を返す。
+    /// `KeyEvent` + 現在 modifier に対して登録済 shortcut のうち先頭の name を返す (`scope` の割り当てが先)。
     #[must_use]
-    pub fn matches(&self, ev: &KeyEvent, current_mods: Modifiers) -> Option<&'static str> {
+    pub fn matches(&self, ev: &KeyEvent, current_mods: Modifiers, scope: Option<&str>) -> Option<&'static str> {
+        let own = self.scoped.iter().find(|(s, sc, _)| Some(*s) == scope && sc.matches(ev, current_mods));
+        if let Some((_, _, name)) = own {
+            return Some(*name);
+        }
         for (sc, name) in &self.entries {
             if sc.matches(ev, current_mods) {
                 return Some(*name);
@@ -395,6 +409,16 @@ mod tests {
         }
     }
 
+    /// 場面のキーは、その間だけ、同じキーのいつものものより先に取る。
+    #[test]
+    fn a_scope_takes_its_key_first() {
+        let mut m = ShortcutMap::new();
+        m.bind("grid", "1");
+        m.bind_in("list", "tag", "1");
+        let hit = |scope| m.matches(&key(PhysicalKey::Digit(1)), Modifiers::empty(), scope);
+        assert_eq!((hit(None), hit(Some("list")), hit(Some("other"))), (Some("grid"), Some("tag"), Some("grid")));
+    }
+
     #[test]
     fn parse_simple_alphabet() {
         let sc = Shortcut::parse("Ctrl+Z");
@@ -447,11 +471,11 @@ mod tests {
         let mods_ctrl = Modifiers { ctrl: true, ..Modifiers::empty() };
         let mods_ctrl_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::empty() };
         assert_eq!(
-            m.matches(&key(PhysicalKey::Char('Z')), mods_ctrl),
+            m.matches(&key(PhysicalKey::Char('Z')), mods_ctrl, None),
             Some("undo"),
         );
         assert_eq!(
-            m.matches(&key(PhysicalKey::Char('Z')), mods_ctrl_shift),
+            m.matches(&key(PhysicalKey::Char('Z')), mods_ctrl_shift, None),
             Some("redo"),
         );
     }
@@ -463,12 +487,12 @@ mod tests {
         let mods_ctrl = Modifiers { ctrl: true, ..Modifiers::empty() };
         let mods_ctrl_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::empty() };
         assert_eq!(
-            m.matches(&key(PhysicalKey::Char('Y')), mods_ctrl),
+            m.matches(&key(PhysicalKey::Char('Y')), mods_ctrl, None),
             Some("redo"),
         );
         m.unbind("redo");
-        assert!(m.matches(&key(PhysicalKey::Char('Y')), mods_ctrl).is_none());
-        assert!(m.matches(&key(PhysicalKey::Char('Z')), mods_ctrl_shift).is_none());
+        assert!(m.matches(&key(PhysicalKey::Char('Y')), mods_ctrl, None).is_none());
+        assert!(m.matches(&key(PhysicalKey::Char('Z')), mods_ctrl_shift, None).is_none());
     }
 
     #[test]
@@ -478,11 +502,11 @@ mod tests {
         let mods_ctrl = Modifiers { ctrl: true, ..Modifiers::empty() };
         let mods_ctrl_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::empty() };
         // 旧 Ctrl+S はもう save にマッチしない
-        assert!(m.matches(&key(PhysicalKey::Char('S')), mods_ctrl).is_none());
+        assert!(m.matches(&key(PhysicalKey::Char('S')), mods_ctrl, None).is_none());
         // 新 Ctrl+Shift+S が save にマッチ (save_as より先勝ち or 同列)
         // ※ rebind は entries の末尾に追加される。save_as の Ctrl+Shift+S が先に登録されている。
         // よって matches は "save_as" を返す。これは「先勝ち」の仕様通り。
-        let n = m.matches(&key(PhysicalKey::Char('S')), mods_ctrl_shift);
+        let n = m.matches(&key(PhysicalKey::Char('S')), mods_ctrl_shift, None);
         assert!(n == Some("save_as") || n == Some("save"), "got {n:?}");
     }
 

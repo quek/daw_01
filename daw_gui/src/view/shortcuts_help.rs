@@ -15,7 +15,7 @@ use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
 use crate::app::{AppData, AppEvent};
-use crate::view::shortcuts::{SHORTCUTS, ShortcutCategory};
+use crate::view::shortcuts::{self, ShortcutCategory};
 
 const MODAL_ID: &str = "shortcuts_help";
 
@@ -137,6 +137,7 @@ const KBD_ORDER: &[ShortcutCategory] = &[
     ShortcutCategory::ClipNote,
     ShortcutCategory::Automation,
     ShortcutCategory::GridView,
+    ShortcutCategory::Browser,
     ShortcutCategory::AudioEditor,
     ShortcutCategory::Help,
 ];
@@ -182,8 +183,8 @@ fn build_sections() -> Vec<Section> {
 /// Section に属する (キー/ジェスチャ表記, 説明) 行。
 fn section_rows(section: Section) -> Vec<(String, &'static str)> {
     match section {
-        Section::Kbd(cat) => SHORTCUTS
-            .iter()
+        Section::Kbd(cat) => shortcuts::all()
+            .map(|(_, d)| d)
             .filter(|d| d.category == cat && !d.hidden)
             .map(|d| (d.keys.join(" / "), d.description))
             .collect(),
