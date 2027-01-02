@@ -156,6 +156,21 @@ impl FolderIndex {
         self.names.iter().map(|n| Facts::of(n, None)).collect()
     }
 
+    /// 読み直した索引の見立て。前の索引 `old` にもあったファイルは、聴いた結果を引き継ぐ (聴き直すまで空に戻さない)。
+    #[must_use]
+    pub fn facts_after(&self, old: Option<(&Self, &[Facts])>) -> Vec<Facts> {
+        let mut facts = self.named_facts();
+        let Some((old, known)) = old else { return facts };
+        let heard: std::collections::HashMap<(&str, &str), Facts> =
+            old.nodes.iter().zip(known).filter(|(_, f)| f.secs.is_some()).map(|(n, f)| ((&*n.key, &*n.name), *f)).collect();
+        for (node, slot) in self.nodes.iter().zip(&mut facts) {
+            if let Some(f) = heard.get(&(&*node.key, &*node.name)) {
+                *slot = *f;
+            }
+        }
+        facts
+    }
+
     /// 中身を聴いた結果を、見立ての並び `facts` に入れる。
     pub fn hear(&self, facts: &mut [Facts], heard: &[(NodeId, SoundFacts)]) {
         for (id, sound) in heard {
@@ -208,8 +223,8 @@ fn folder_id(path: &Path) -> Option<(u64, u64)> {
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
-/// `root` を読む。`keep_going` が false を返したら途中でやめて `None`。無いフォルダは空の索引。
-pub fn scan(root: &Path, keep_going: &dyn Fn() -> bool) -> Option<FolderIndex> {
+/// `root` を読む。`enter` は各フォルダを読む直前に呼び、false を返したら途中でやめて `None`。無いフォルダは空の索引。
+pub fn scan(root: &Path, enter: &mut dyn FnMut(&Path) -> bool) -> Option<FolderIndex> {
     let name = place_name(root);
     let node = |key: String, name: String, parent, kind: Option<FileKind>| Node {
         key: key.into(),
@@ -224,15 +239,15 @@ pub fn scan(root: &Path, keep_going: &dyn Fn() -> bool) -> Option<FolderIndex> {
     let mut seen = HashSet::new();
     let mut truncated = false;
     while let Some((at, path, depth)) = dirs.pop_front() {
-        if !keep_going() {
-            return None;
-        }
         if !folder_id(&path).is_some_and(|id| seen.insert(id)) {
             continue;
         }
         if depth >= MAX_DEPTH {
             truncated = true;
             continue;
+        }
+        if !enter(&path) {
+            return None;
         }
         let start = nodes.len() as u32;
         for (name, kind) in entries(&path) {
@@ -428,7 +443,7 @@ mod tests {
         }
         // 自分の親を指すリンク (輪)。
         std::os::unix::fs::symlink(dir.path(), dir.path().join("Loops/back")).unwrap();
-        let index = scan(dir.path(), &|| true).unwrap();
+        let index = scan(dir.path(), &mut |_| true).unwrap();
         (dir, index)
     }
 
@@ -447,7 +462,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"").unwrap();
         }
-        let index = scan(dir.path(), &|| true).unwrap();
+        let index = scan(dir.path(), &mut |_| true).unwrap();
         let facts = index.named_facts();
         let found = |query: &str, wants: Wants, order: Order| -> Vec<&str> {
             let (hits, _) = search(&[Placed { index: &index, facts: &facts }], &Find { query, kinds: KindSet::ALL, wants, order }, 100);
@@ -502,8 +517,8 @@ mod tests {
     #[test]
     fn 途中でやめられ_無いフォルダは空() {
         let (dir, _) = library();
-        assert!(scan(dir.path(), &|| false).is_none());
-        let missing = scan(&dir.path().join("nothing"), &|| true).unwrap();
+        assert!(scan(dir.path(), &mut |_| false).is_none());
+        let missing = scan(&dir.path().join("nothing"), &mut |_| true).unwrap();
         assert!(!missing.holds(KindSet::ALL));
     }
 }

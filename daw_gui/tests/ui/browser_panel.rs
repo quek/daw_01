@@ -237,6 +237,17 @@ fn clicking_opens_folders_and_auditions_a_sample() {
     assert!(!preview(&h).is_on());
 }
 
+/// 場所のフォルダに増えたファイルは、読み直しを押さなくても出る。
+#[test]
+fn a_file_added_to_a_place_shows_up_by_itself() {
+    let mut h = Harness::new();
+    h.ev(Ev::SetQuery("new".into()));
+    let dir = h.samples().join("あとから");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::copy(h.samples().join("Drums/Snare.wav"), dir.join("New Snare.wav")).unwrap();
+    h.pump(|h| h.app.ui_ephemeral.browser.rows.iter().any(|r| r.name == "New Snare.wav"));
+}
+
 #[test]
 fn search_then_enter_adds_the_best_hit_in_one_undo_step() {
     let mut h = Harness::new();

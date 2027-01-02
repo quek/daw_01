@@ -3,7 +3,7 @@
 //!
 //! 場所の走査は別スレッドでする (大きなフォルダや、繋がらない NAS で画面を止めない)。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,9 +14,10 @@ use crate::browser_index::{FileKind, FolderIndex, NodeId, Placed, scan};
 use crate::browser_rows::{Sources, View, build};
 use crate::event::AppEvent;
 use crate::event_browser::BrowserEvent as Ev;
+use crate::folder_watch::FolderWatch;
 use crate::sample_facts::sound::SoundFacts;
 use crate::sample_facts::worker::{Listener, Place};
-use crate::sample_facts::{Key, Order, Tempo, Wants};
+use crate::sample_facts::{Facts, Key, Order, Tempo, Wants};
 use crate::state::AppData;
 use crate::state::browser::{COLLECTIONS, KeyChoice, Label, RowId, RowsKey, Scan, Spot, TempoChoice, clamp_w};
 use crate::widgets::select_modifier::SelectModifier;
@@ -130,7 +131,13 @@ impl AppData {
             Ev::AddPlaces(paths) => self.add_browser_places(paths),
             Ev::RemovePlace(root) => self.remove_browser_place(&root),
             Ev::Rescan => self.scan_browser_places(),
-            Ev::Scanned { request, root, index } => self.on_browser_scanned(request, root, index),
+            Ev::Scanned { request, root, index, facts } => self.on_browser_scanned(request, root, index, facts),
+            Ev::PlaceChanged { request, root } => {
+                let places = &self.ui_ephemeral.browser.places;
+                if places.get(&root).and_then(|p| p.watch.as_ref()).is_some_and(|w| w.request == request) {
+                    self.scan_browser_place(root);
+                }
+            }
             Ev::OpenFolder(path) => open_in_file_manager(path),
             Ev::TogglePreview => self.toggle_browser_preview(),
             Ev::SeekPreview(secs) => self.play_browser_preview(secs),
@@ -451,9 +458,7 @@ impl AppData {
         self.ui_prefs.browser.places.retain(|p| p != root);
         self.persist_app_config();
         let b = &mut self.ui_ephemeral.browser;
-        if let Some(scan) = b.places.remove(root).and_then(|p| p.scan) {
-            scan.cancel.store(true, Ordering::Relaxed);
-        }
+        b.places.remove(root);
         if let Some(listener) = &b.listener {
             listener.send(Place { root: root.clone(), index: None });
         }
@@ -489,29 +494,42 @@ impl AppData {
     fn scan_browser_place(&mut self, root: PathBuf) {
         let b = &mut self.ui_ephemeral.browser;
         let (request, cancel) = (b.next_request(), Arc::new(AtomicBool::new(false)));
-        let scan_state = Scan { request, cancel: Arc::clone(&cancel) };
-        if let Some(old) = b.places.entry(root.clone()).or_default().scan.replace(scan_state) {
-            old.cancel.store(true, Ordering::Relaxed);
-        }
+        let place = b.places.entry(root.clone()).or_default();
+        place.scan = Some(Scan { request, cancel: Arc::clone(&cancel) });
+        let old = place.index.clone().map(|index| (index, place.facts.clone()));
         let proxy = self.ipc.event_proxy.clone();
         std::thread::spawn(move || {
-            let index = if root.is_dir() {
-                let Some(index) = scan(&root, &|| !cancel.load(Ordering::Relaxed)) else { return };
-                Some(Arc::new(index))
-            } else {
-                None
+            let send = |ev| proxy.send(AppEvent::Browser(ev));
+            let keep_going = || !cancel.load(Ordering::Relaxed);
+            if !root.is_dir() {
+                return send(Ev::Scanned { request, root, index: None, facts: Vec::new() });
+            }
+            let mut watch = FolderWatch::new().inspect_err(|e| tracing::warn!(error = %e, "folders are not watched")).ok();
+            let mut enter = |dir: &Path| {
+                if let Some(watch) = &mut watch {
+                    watch.add(dir);
+                }
+                keep_going()
             };
-            proxy.send(AppEvent::Browser(Ev::Scanned { request, root, index }));
+            let Some(index) = scan(&root, &mut enter) else { return };
+            let facts = index.facts_after(old.as_ref().map(|(index, facts)| (&**index, &**facts)));
+            drop(old);
+            send(Ev::Scanned { request, root: root.clone(), index: Some(Arc::new(index)), facts });
+            if watch.is_some_and(|w| w.wait(&|name| FileKind::of(name).is_some(), &keep_going)) {
+                send(Ev::PlaceChanged { request, root });
+            }
         });
     }
 
-    fn on_browser_scanned(&mut self, request: u64, root: PathBuf, index: Option<Arc<FolderIndex>>) {
+    fn on_browser_scanned(&mut self, request: u64, root: PathBuf, index: Option<Arc<FolderIndex>>, facts: Vec<Facts>) {
         let Some(place) = self.ui_ephemeral.browser.places.get_mut(&root) else { return };
-        if place.scan.take_if(|s| s.request == request).is_none() {
-            return;
-        }
-        place.facts = index.as_ref().map_or_else(Vec::new, |i| i.named_facts());
-        place.unheard = index.as_ref().map_or(0, |i| i.sounds().count());
+        let Some(scan) = place.scan.take_if(|s| s.request == request) else { return };
+        place.watch = Some(scan);
+        place.unheard = index.as_ref().map_or(0, |index| {
+            let heard = Placed { index, facts: &facts };
+            index.sounds().filter(|id| heard.facts(*id).secs.is_none()).count()
+        });
+        place.facts = facts;
         place.index.clone_from(&index);
         let listener = self.ui_ephemeral.browser.listener.get_or_insert_with(|| {
             let store = self.ui_prefs.app_dirs.as_ref().map(common::app_dirs::AppDirs::sample_facts);

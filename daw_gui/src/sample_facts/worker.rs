@@ -74,7 +74,10 @@ fn run_when_idle() {
 struct Work {
     place: PathBuf,
     index: Arc<FolderIndex>,
-    todo: VecDeque<NodeId>,
+    /// まだ聴いていないもの。
+    new: VecDeque<NodeId>,
+    /// 前に聴いたもの (変わっていないかを見る)。
+    known: VecDeque<NodeId>,
 }
 
 struct Ears {
@@ -107,7 +110,7 @@ impl Ears {
             }
             let Some(mut work) = self.queue.pop_front() else { continue };
             self.step(&mut work, &mut fresh);
-            let done = work.todo.is_empty();
+            let done = work.new.is_empty() && work.known.is_empty();
             if done || told.elapsed() >= REPORT {
                 self.tell(&work, std::mem::take(&mut fresh));
                 told = Instant::now();
@@ -122,13 +125,15 @@ impl Ears {
         // 途中の分は、もう store にある。
         self.queue.retain(|w| w.place != place.root);
         let Some(index) = place.index else { return };
-        let todo: VecDeque<NodeId> = index.sounds().collect();
-        let known = todo.iter().filter_map(|&id| Some((id, self.store.get(&id_of(&index.path(id)))?.facts?))).collect();
-        let work = Work { place: place.root, index, todo };
-        self.tell(&work, known);
-        if !work.todo.is_empty() {
-            self.queue.push_back(work);
+        let (mut new, mut known, mut facts) = (VecDeque::new(), VecDeque::new(), Vec::new());
+        for id in index.sounds() {
+            let heard = self.store.get(&id_of(&index.path(id)));
+            if heard.is_some() { &mut known } else { &mut new }.push_back(id);
+            facts.extend(heard.and_then(|h| Some((id, h.facts?))));
         }
+        let work = Work { place: place.root, index, new, known };
+        self.tell(&work, facts);
+        self.queue.push_back(work);
     }
 
     /// 次の何本かを聴く。
@@ -137,7 +142,7 @@ impl Ears {
         // 変わっていないものを飛ばすだけの所は、まとめて進める。
         let began = Instant::now();
         while jobs.len() < THREADS * 4 && began.elapsed() < Duration::from_millis(200) {
-            let Some(id) = work.todo.pop_front() else { break };
+            let Some(id) = work.new.pop_front().or_else(|| work.known.pop_front()) else { break };
             let path = work.index.path(id);
             let (key, Some(stamp)) = (id_of(&path), Stamp::of(&path)) else { continue };
             if self.store.get(&key).is_none_or(|h| h.stamp != stamp) {
@@ -160,7 +165,7 @@ impl Ears {
     }
 
     fn tell(&self, work: &Work, facts: Vec<(NodeId, SoundFacts)>) {
-        let ev = BrowserEvent::Heard { root: work.place.clone(), index: Arc::clone(&work.index), facts, left: work.todo.len() };
+        let ev = BrowserEvent::Heard { root: work.place.clone(), index: Arc::clone(&work.index), facts, left: work.new.len() };
         self.out.send(AppEvent::Browser(ev));
     }
 }
@@ -199,21 +204,20 @@ mod tests {
         let hear_all = || {
             let sent = RecordingDispatcher::new();
             let listener = Listener::start(Some(dir.path().join("facts")), sent.clone());
-            let index = Arc::new(crate::browser_index::scan(&root, &|| true).unwrap());
+            let index = Arc::new(crate::browser_index::scan(&root, &mut |_| true).unwrap());
             let mut facts = index.named_facts();
             listener.send(Place { root: root.clone(), index: Some(Arc::clone(&index)) });
             let (mut sizes, limit) = (Vec::new(), Instant::now() + Duration::from_secs(20));
             loop {
                 assert!(Instant::now() < limit, "聴き終わらない");
                 std::thread::sleep(Duration::from_millis(5));
-                let mut done = false;
                 for ev in sent.drain() {
-                    let AppEvent::Browser(BrowserEvent::Heard { facts: heard, left, .. }) = ev else { continue };
+                    let AppEvent::Browser(BrowserEvent::Heard { facts: heard, .. }) = ev else { continue };
                     index.hear(&mut facts, &heard);
                     sizes.push(heard.len());
-                    done = left == 0;
                 }
-                if done {
+                // 残してあった分と、聴いた分。
+                if sizes.len() == 2 {
                     let secs: Vec<Option<f32>> = index.sounds().map(|id| crate::browser_index::Placed { index: &index, facts: &facts }.facts(id).secs).collect();
                     return (sizes, secs);
                 }

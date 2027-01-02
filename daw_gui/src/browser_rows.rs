@@ -361,7 +361,7 @@ mod tests {
         std::fs::write(inner.join("piano loop.wav"), b"").unwrap();
         std::fs::write(dir.path().join("piano.mid"), b"").unwrap();
         let places: Vec<_> =
-            [dir.path(), &inner].map(|p| crate::browser_index::scan(p, &|| true).unwrap()).into();
+            [dir.path(), &inner].map(|p| crate::browser_index::scan(p, &mut |_| true).unwrap()).into();
         let devices = [
             device("com.a", "Alpha Piano", PluginCategory::Instrument),
             device("native.comp", "Comp", PluginCategory::Native),

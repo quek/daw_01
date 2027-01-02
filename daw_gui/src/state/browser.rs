@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use common::audio_decode::AudioOverview;
@@ -260,14 +260,17 @@ pub enum KeyChoice {
 }
 
 /// 1 つの場所の索引。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct PlaceIndex {
     pub index: Option<Arc<FolderIndex>>,
     /// `index` の並びの見立て。
     pub facts: Vec<Facts>,
     /// まだ聴いていない素材の数。
     pub unheard: usize,
+    /// 読んでいる途中。
     pub scan: Option<Scan>,
+    /// `index` を読み終えて、変わるのを見張っている。
+    pub watch: Option<Scan>,
 }
 
 impl PlaceIndex {
@@ -278,11 +281,17 @@ impl PlaceIndex {
     }
 }
 
-/// 走査中の番号 (違う番号の答えは捨てる) と、やめさせる合図。
-#[derive(Debug, Clone)]
+/// 場所を読んで、そのあと見張るスレッド。番号が違う答えは捨てる。落とすとやめさせる。
+#[derive(Debug)]
 pub struct Scan {
     pub request: u64,
     pub cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// 試聴欄に描く中身。
