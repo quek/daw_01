@@ -29,7 +29,12 @@ pub(super) fn note_ink(
 ) -> Color {
     // 選択の塗りが乗るのは鳴る所だけ ([`draw_selection_overlay`])。
     let fill = if selected && note.sounding.is_some() { style.note_selected_fill } else { note_fill_color(note, style.velocity_ramp, style.bg) };
-    p.ink_for_all(&row_backdrops(style, scale, note.pitch).map(|under| daw_ui_core::color::composite_over(fill, under)))
+    ink_over(p, style, fill, note.pitch, scale)
+}
+
+/// 高さ `pitch` の行に置いた塗り `fill` の上のインク ([`note_ink`] の規則)。
+pub(super) fn ink_over(p: &Palette, style: &PianoRollStyle, fill: Color, pitch: u8, scale: Option<PianoRollScale>) -> Color {
+    p.ink_for_all(&row_backdrops(style, scale, pitch).map(|under| daw_ui_core::color::composite_over(fill, under)))
 }
 
 /// `pitch` の音が置かれる場所の地として取りうる見えている色 (行の帯 [`row_backdrop`] と、その上にコードのガイドの
@@ -640,35 +645,32 @@ pub(super) fn draw_selection_overlay<M: ?Sized + 'static>(
     }
 }
 
-/// 掴んでいる / 描いているノート 1 つを、置いた後の姿 (始まり・長さ・高さと、鳴る長さ) で描く。`copying` = Ctrl の複製
-/// (M14 Phase 83 / daw_01 #054: 緑系で、移動の黄と見分ける)。
+/// 掴んでいる / 描いているノート 1 つを、置いた後の姿 (始まり・長さ・高さと、鳴る長さ、発音確率の印) で描く。色は
+/// [`held_plan::HeldNotes::colors`]。下のノートの上に重なるので、印もここで塗りの上に描き直す。
 pub(super) fn draw_placed_note<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
-    place: (f64, f64, u8),
-    sounding: Option<f64>,
+    note: &Note,
     view: PianoRollView,
     grid: Rect,
     style: &PianoRollStyle,
-    copying: bool,
+    (fill, border): (Color, Color),
 ) {
-    let (fill, border) = if copying {
-        (style.note_clone_ghost_fill, style.note_clone_ghost_border)
-    } else {
-        (style.note_selected_fill, style.note_selected_border)
-    };
-    let (start, len, pitch) = place;
-    if let Some(r) = tail_rect(place, sounding, view, grid) {
+    let (start, len, pitch) = note.place();
+    if let Some(r) = tail_rect(note.place(), note.sounding, view, grid) {
         hctx.push_rect(note_rect_command(r, fill.with_alpha(0.35), style.note_border_radius_px));
     }
     // 窓の外に隠れたまま動かすノートは、枠だけ。
-    let main = clip_to(note_geometry_to_rect(start, sounding.unwrap_or(len), pitch, view, grid), grid);
-    if let Some(r) = main.filter(|_| sounding.is_some()) {
+    if let Some(r) = main_rect(note, view, grid).filter(|_| note.sounding.is_some()) {
         hctx.push_rect(note_rect_command(r, fill, style.note_border_radius_px));
     }
     if let Some(r) = clip_to(note_geometry_to_rect(start, len, pitch, view, grid), grid) {
         let mut cmd = note_rect_command(r, Color::TRANSPARENT, style.note_border_radius_px);
         (cmd.border, cmd.border_width) = (border, style.note_selected_border_w);
         hctx.push_rect(cmd);
+    }
+    if lane::has_probability_mark(note) {
+        let under = if note.sounding.is_some() { fill } else { Color::TRANSPARENT };
+        lane::draw_probability_mark(hctx, note, ink_over(hctx.palette(), style, under, pitch, view.scale), view, grid);
     }
 }
 

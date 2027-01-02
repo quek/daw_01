@@ -332,7 +332,7 @@ pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, lyric: Option<Arc<
         muted: n.muted || at.clip.muted,
         sounding,
         onset: played.and_then(|p| at.clip.played_span(n, p)).map_or(0.0, |(start, _)| start - n.start_beat),
-        played_velocity: n.played_velocity(),
+        feel: n.feel,
         probability: (!look.vocal).then_some(n.probability),
         style: NoteStyle { color: Some(look.color), dimmed: look.dimmed, locked: look.locked, inert },
     }

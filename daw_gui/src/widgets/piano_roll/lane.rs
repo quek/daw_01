@@ -10,7 +10,9 @@
 
 use common::model::{DEFAULT_NOTE_VELOCITY, FULL_NOTE_PROBABILITY, PianoRollLane};
 use daw_ui_core::ToggleButtonStyle;
+use daw_ui_core::widgets::heavy::HeavyCtx;
 
+use super::held_plan::HeldNotes;
 use super::*;
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::view::value_chip;
@@ -230,10 +232,23 @@ impl NoteLane {
         (!d.is_click()).then(|| lane.value_from_y(d.last_mouse.1, head_r))
     }
 
-    /// drag 中の preview: 押したときの種類、target、値。
-    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32) -> Option<(PianoRollLane, HashSet<NoteKey>, u8)> {
-        let v = self.dragged_value(d, head_r)?;
-        Some((d.kind, d.anchor_values.iter().map(|&(id, _)| id).collect(), v))
+    /// drag 中の preview: 影響範囲のノートの値を、いま離したら確定する値にする (click なら今のまま)。確定は中身に書くので、
+    /// 同じ中身を見せるほかのクリップの同じノートも変える。
+    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32, song: &common::model::Song, visible: &mut [Note]) {
+        let Some(v) = self.dragged_value(d, head_r) else { return };
+        let mut contents = HashMap::new();
+        let mut written = |key: NoteKey| {
+            let content = contents.entry(key.clip).or_insert_with_key(|&clip| song.clip_by_key(clip).map(|c| c.content_id));
+            content.map(|content| (content, key.note))
+        };
+        let targets: HashSet<_> = d.anchor_values.iter().filter_map(|&(id, _)| written(id)).collect();
+        for n in visible.iter_mut().filter(|n| written(n.id).is_some_and(|at| targets.contains(&at))) {
+            match d.kind {
+                PianoRollLane::Velocity => n.velocity = v,
+                // 確率の効かないノートには出さない。
+                PianoRollLane::Probability => n.probability = n.probability.map(|_| v),
+            }
+        }
     }
 
     /// 掴んでいる間、値をカーソルのそば (`pane` の中) に出す。
@@ -264,95 +279,98 @@ impl NoteLane {
         }));
     }
 
-    /// レーン: note ごとのロリポップ (柱 + 頭の丸)。描き順は **非選択 → 選択** で、選択中は
-    /// `note_selected_fill` の柱 / 頭 + `note_selected_border` の輪で最前面に来る。選択があるときは非選択を
-    /// `velocity_unselected_alpha` で沈める。`drag` は drag 中の target を pointer.y の値で描く preview
-    /// (`(押したときの種類, target, 値)`。種類が今のレーンと違えば描かない)。
+    /// レーン: note ごとのロリポップ (柱 + 頭の丸)。描き順は **非選択 → 選択 → 掴んでいる / 描いているノート `held` の
+    /// 置いた後の姿** で、選択中は `note_selected_fill` の柱 / 頭 + `note_selected_border` の輪で手前に来る。選択があるときは
+    /// 非選択を `velocity_unselected_alpha` で沈める。レーンの drag 中の値は [`Self::preview`] が `visible` に入れてある。
     pub(super) fn draw<M: ?Sized + 'static>(
         self,
-        hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+        hctx: &mut HeavyCtx<'_, '_, M>,
         visible: &[Note],
         selected: &HashSet<NoteKey>,
+        held: &HeldNotes,
         view: PianoRollView,
         style: &PianoRollStyle,
-        drag: Option<(PianoRollLane, &HashSet<NoteKey>, u8)>,
     ) {
-        let outer = self.outer();
         hctx.push_rect(RectCommand {
-            rect: outer,
+            rect: self.outer(),
             fill: style.velocity_lane_bg,
             border: Color::TRANSPARENT,
             border_width: 0.0,
             radius: [0.0; 4],
             clip_rect: None,
         });
-        let r = style.velocity_head_radius_px;
-        let stem_w = style.velocity_bar_width_px;
-        let bottom = self.area.y + self.area.h;
         // 選択があれば非選択を沈める。このレーンに出ない選択 (確率のレーンでの歌唱ノート) は数えない — 数えると
         // 強調するものが 1 本も無いまま全部沈む。画面外の選択は数える (従来どおり)。
         let hidden_selected = visible.iter().filter(|n| self.value(n).is_none() && selected.contains(&n.id)).count();
         let has_selection = selected.len() > hidden_selected;
-        let drag = drag.filter(|&(kind, _, _)| kind == self.kind);
-        let mut lollipop = |n: &Note, is_sel: bool| {
-            let Some(value) = self.value(n) else { return };
-            let value = match drag {
-                Some((_, ids, v)) if ids.contains(&n.id) => v,
-                _ => value,
+        for n in visible.iter().filter(|n| !selected.contains(&n.id)) {
+            // クリップ色 (無ければ velocity_bar_color) に dim / lock を反映する。柱の高さが既に値を表すので、ベロシティの
+            // 陰影は掛けない。
+            let base = match n.style.color {
+                Some(c) => dim_toward(c, style.velocity_lane_bg, sink_of(n)),
+                None => style.velocity_bar_color,
             };
-            let cx = self.stem_x(n, view);
-            // レーンの外は skip (visible は端に半分はみ出る note も含み得る)。
-            if cx + r < outer.x || cx - r > self.area.x + self.area.w {
-                return;
-            }
-            let head_y = self.head_y(value, r);
-            // 色: 選択中は選択色。それ以外はクリップ色 (無ければ velocity_bar_color) に dim / lock を反映し、選択が
-            // あるときは沈める。柱の高さが既に値を表すので、ベロシティの陰影は掛けない。
-            let (fill, ring) = if is_sel {
-                (style.note_selected_fill, Some(style.note_selected_border))
-            } else {
-                let base = match n.style.color {
-                    Some(c) => dim_toward(c, style.velocity_lane_bg, sink_of(n)),
-                    None => style.velocity_bar_color,
-                };
-                (if has_selection { base.with_alpha(style.velocity_unselected_alpha) } else { base }, None)
-            };
-            // 柱: 頭の中心からレーンの下端まで。左へスクロールアウトする note が鍵盤の真下の切り替えに
-            // 被らないよう、余白込みのレーンに閉じる。
+            let fill = if has_selection { base.with_alpha(style.velocity_unselected_alpha) } else { base };
+            self.draw_lollipop(hctx, n, view, style, (fill, None));
+        }
+        for n in visible.iter().filter(|n| selected.contains(&n.id)) {
+            self.draw_lollipop(hctx, n, view, style, (style.note_selected_fill, Some(style.note_selected_border)));
+        }
+        let (fill, ring) = held.colors(style);
+        for n in &held.notes {
+            self.draw_lollipop(hctx, n, view, style, (fill, Some(ring)));
+        }
+    }
+
+    /// `n` のロリポップ 1 本 (`ring` = 頭の輪の色)。このレーンに出さないノートと、レーンの外は描かない。
+    fn draw_lollipop<M: ?Sized + 'static>(
+        self,
+        hctx: &mut HeavyCtx<'_, '_, M>,
+        n: &Note,
+        view: PianoRollView,
+        style: &PianoRollStyle,
+        (fill, ring): (Color, Option<Color>),
+    ) {
+        let Some(value) = self.value(n) else { return };
+        let outer = self.outer();
+        let r = style.velocity_head_radius_px;
+        let stem_w = style.velocity_bar_width_px;
+        let bottom = self.area.y + self.area.h;
+        let cx = self.stem_x(n, view);
+        // レーンの外は skip (visible は端に半分はみ出る note も含み得る)。
+        if cx + r < outer.x || cx - r > self.area.x + self.area.w {
+            return;
+        }
+        let head_y = self.head_y(value, r);
+        // 柱: 頭の中心からレーンの下端まで。左へスクロールアウトする note が鍵盤の真下の切り替えに
+        // 被らないよう、余白込みのレーンに閉じる。
+        hctx.push_rect(RectCommand {
+            rect: Rect { x: cx - stem_w * 0.5, y: head_y, w: stem_w, h: (bottom - head_y).max(0.0) },
+            fill,
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
+            radius: [0.0; 4],
+            clip_rect: Some(outer),
+        });
+        // 頭: 直径 2r の角丸 = 円。
+        hctx.push_rect(RectCommand {
+            rect: Rect { x: cx - r, y: head_y - r, w: r * 2.0, h: r * 2.0 },
+            fill,
+            border: ring.unwrap_or(Color::TRANSPARENT),
+            border_width: if ring.is_some() { 1.5 } else { 0.0 },
+            radius: [r; 4],
+            clip_rect: Some(outer),
+        });
+        // 強さをずらしてあるノート: 実際に鳴る強さの高さに横線。
+        if self.kind == PianoRollLane::Velocity && n.played_velocity() != n.velocity {
             hctx.push_rect(RectCommand {
-                rect: Rect { x: cx - stem_w * 0.5, y: head_y, w: stem_w, h: (bottom - head_y).max(0.0) },
+                rect: Rect { x: cx - r * 1.5, y: self.head_y(n.played_velocity(), r) - 1.0, w: r * 3.0, h: 2.0 },
                 fill,
                 border: Color::TRANSPARENT,
                 border_width: 0.0,
                 radius: [0.0; 4],
                 clip_rect: Some(outer),
             });
-            // 頭: 直径 2r の角丸 = 円。選択中は輪を付ける。
-            hctx.push_rect(RectCommand {
-                rect: Rect { x: cx - r, y: head_y - r, w: r * 2.0, h: r * 2.0 },
-                fill,
-                border: ring.unwrap_or(Color::TRANSPARENT),
-                border_width: if ring.is_some() { 1.5 } else { 0.0 },
-                radius: [r; 4],
-                clip_rect: Some(outer),
-            });
-            // 強さをずらしてあるノート: 実際に鳴る強さの高さに横線。
-            if self.kind == PianoRollLane::Velocity && n.played_velocity != n.velocity && value == n.velocity {
-                hctx.push_rect(RectCommand {
-                    rect: Rect { x: cx - r * 1.5, y: self.head_y(n.played_velocity, r) - 1.0, w: r * 3.0, h: 2.0 },
-                    fill,
-                    border: Color::TRANSPARENT,
-                    border_width: 0.0,
-                    radius: [0.0; 4],
-                    clip_rect: Some(outer),
-                });
-            }
-        };
-        for n in visible.iter().filter(|n| !selected.contains(&n.id)) {
-            lollipop(n, false);
-        }
-        for n in visible.iter().filter(|n| selected.contains(&n.id)) {
-            lollipop(n, true);
         }
     }
 }
@@ -407,28 +425,43 @@ pub(super) fn probability_mark_rect(note_rect: Rect) -> Rect {
 /// 印をノートの角から離す量 (px): 輪郭の幅 + 1.5px の隙間。
 const MARK_INSET: f32 = super::harmony::OUTSIDE_RING_W + 1.5;
 
-/// 発音確率が 100% 未満のノートに印を出す (100% と、確率の効かない歌唱トラックのノートには出さない)。値そのものは
-/// レーンを「確率」に切り替えて見る。selection overlay の後に呼ぶ (選択中のノートでも隠れない)。
+/// 発音確率の印を出すノートか (100% と、確率の効かない歌唱トラックのノートには出さない)。
+pub(super) fn has_probability_mark(n: &Note) -> bool {
+    n.probability.is_some_and(|p| p < FULL_NOTE_PROBABILITY)
+}
+
+/// 止まっているノートの発音確率の印。値そのものはレーンを「確率」に切り替えて見る。selection overlay の後に呼ぶ
+/// (選択中のノートでも隠れない)。
 pub(super) fn draw_probability_marks<M: ?Sized + 'static>(
-    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+    hctx: &mut HeavyCtx<'_, '_, M>,
     visible: &[Note],
     selected: &HashSet<NoteKey>,
     view: PianoRollView,
     grid: Rect,
     style: &PianoRollStyle,
 ) {
-    // `HeavyCtx::palette` は host 寿命の参照なので、以降 `hctx` を可変で使っても衝突しない (draw_lyrics と同じ)。
-    let p = hctx.palette();
-    for n in visible.iter().filter(|n| n.probability.is_some_and(|p| p < FULL_NOTE_PROBABILITY)) {
-        let Some(shown) = main_rect(n, view, grid) else { continue };
-        let mark = probability_mark_rect(note_geometry_to_rect(n.start_beat, n.main_len(), n.pitch, view, grid));
-        hctx.push_rect(RectCommand {
-            rect: mark,
-            fill: note_ink(p, style, n, selected.contains(&n.id), view.scale),
-            border: Color::TRANSPARENT,
-            border_width: 0.0,
-            radius: [mark.w * 0.5; 4],
-            clip_rect: Some(shown),
-        });
+    for n in visible.iter().filter(|n| has_probability_mark(n)) {
+        let ink = note_ink(hctx.palette(), style, n, selected.contains(&n.id), view.scale);
+        draw_probability_mark(hctx, n, ink, view, grid);
     }
+}
+
+/// `n` の発音確率の印 1 つ。
+pub(super) fn draw_probability_mark<M: ?Sized + 'static>(
+    hctx: &mut HeavyCtx<'_, '_, M>,
+    n: &Note,
+    ink: Color,
+    view: PianoRollView,
+    grid: Rect,
+) {
+    let Some(shown) = main_rect(n, view, grid) else { return };
+    let mark = probability_mark_rect(note_geometry_to_rect(n.start_beat, n.main_len(), n.pitch, view, grid));
+    hctx.push_rect(RectCommand {
+        rect: mark,
+        fill: ink,
+        border: Color::TRANSPARENT,
+        border_width: 0.0,
+        radius: [mark.w * 0.5; 4],
+        clip_rect: Some(shown),
+    });
 }

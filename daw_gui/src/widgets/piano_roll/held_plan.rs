@@ -17,7 +17,11 @@ pub(super) struct HeldPlan {
     asked: NotePlacement,
     /// 置いた後の姿。`None` = 置けない。
     pub(super) landing: Option<Arc<NoteLanding>>,
-    /// 画面に描く結果 (この画面の時間軸に居ないクリップの分は除いてある)。
+    /// 置いたノート (同じ中身を見せる、開いているほかのクリップの分も)。
+    placed: Vec<Note>,
+    /// `placed` が、同じ中身を見せる開いていないクリップでも動く分。この画面の時間軸に居ないクリップの分は除いてある。
+    closed: Vec<Note>,
+    /// 画面に描く、そのほかの結果 (除き方は同じ)。
     outcome: NoteOutcome,
     /// 元と違う落ち先のクリップの、置いた後の窓。
     homes: Vec<(f64, f64)>,
@@ -45,7 +49,7 @@ impl HeldPlan {
         let song = app.cur.song_doc.song();
         let Ok(landing) = app.plan_on_roll(&asked) else {
             let label = Some(BLOCKED.to_string());
-            return Self { asked, landing: None, outcome: NoteOutcome::default(), homes: Vec::new(), label };
+            return Self { asked, landing: None, placed: Vec::new(), closed: Vec::new(), outcome: NoteOutcome::default(), homes: Vec::new(), label };
         };
         let mut outcome = song.note_outcome(&landing);
         // 別のクリップのものになるノートの `(元, 先)`。描くノートの元は、描く先のクリップ。
@@ -76,17 +80,19 @@ impl HeldPlan {
             notes.retain(|n| on_axis(n.key.clip));
         }
         let label = (!says.is_empty()).then(|| says.join("・"));
-        Self { asked, landing: Some(Arc::new(landing)), outcome, homes, label }
+        let (open, closed): (Vec<&NoteShape>, Vec<&NoteShape>) = outcome.copies.iter().partition(|n| shown.contains(&n.key.clip));
+        let placed = open.into_iter().chain(&outcome.placed).map(|n| placed_note(song, n)).collect();
+        let closed = closed.into_iter().map(|n| placed_note(song, n)).collect();
+        Self { asked, landing: Some(Arc::new(landing)), placed, closed, outcome, homes, label }
     }
 
-    /// 置いたノートのほかに変わること (落ち先・伸びる所・切れる / 鳴り出す / 鳴らなくなるノート) と、置いたノート。
+    /// 置いたノート ([`HeldNotes`]) のほかに変わること (落ち先・伸びる所・切れる / 鳴り出す / 鳴らなくなるノート)。
     pub(super) fn draw<M: ?Sized + 'static>(
         &self,
         hctx: &mut HeavyCtx<'_, '_, M>,
         view: PianoRollView,
         grid: Rect,
         style: &PianoRollStyle,
-        copying: bool,
     ) {
         let p = hctx.palette();
         let accent = p.accent_line_on(style.bg);
@@ -131,9 +137,6 @@ impl HeldPlan {
         for r in lost {
             daw_ui_core::widgets::push_muted_hatch(hctx, r, r, cut, 5.0, 1.0);
         }
-        for n in self.outcome.copies.iter().chain(&self.outcome.placed) {
-            draw_placed_note(hctx, (n.start, n.len, n.pitch), n.sounding, view, grid, style, copying);
-        }
     }
 
     /// カーソルのそばに、結果の札を出す。置いたノートを隠さないよう、カーソルのある行より上に。
@@ -141,6 +144,71 @@ impl HeldPlan {
         if let Some(label) = &self.label {
             let row = grid.h / view.pitch_visible.max(1.0);
             value_chip::draw(ui, "pr_held_plan", label, (x, y - row), grid);
+        }
+    }
+}
+
+/// 置いた後の姿 `n` を画面のノートにする。
+fn placed_note(song: &common::model::Song, n: &NoteShape) -> Note {
+    let sings = song.track_by_id(n.key.clip.track_id).is_some_and(common::model::Track::is_voicevox_vocal);
+    Note {
+        id: n.key,
+        start_beat: n.start,
+        len_beats: n.len,
+        pitch: n.pitch,
+        velocity: n.velocity,
+        lyric: None,
+        muted: false,
+        sounding: n.sounding,
+        onset: 0.0,
+        feel: n.feel,
+        probability: (!sings).then_some(n.probability),
+        style: NoteStyle::default(),
+    }
+}
+
+/// 掴んでいる / 描いているノートの、いま離したときの姿。グリッドと下段レーンが同じこれを描く。
+pub(super) struct HeldNotes {
+    pub(super) notes: Vec<Note>,
+    /// 開いていないクリップの分。止まっているときと同じく、下段レーンには出さない。
+    closed: Vec<Note>,
+    /// Ctrl の複製か。
+    copying: bool,
+}
+
+impl HeldNotes {
+    /// 押しただけでまだ動いていないノートは、今の所 (`visible`) に。
+    pub(super) fn new(drag: Option<&NoteDragSession>, plan: Option<&HeldPlan>, visible: &[Note]) -> Self {
+        let notes = match (plan, drag) {
+            (Some(plan), _) => plan.placed.clone(),
+            (None, Some(nd)) => {
+                let held: HashSet<NoteKey> = nd.anchors.iter().map(|a| a.id).collect();
+                visible.iter().filter(|n| held.contains(&n.id)).cloned().collect()
+            }
+            (None, None) => Vec::new(),
+        };
+        let closed = plan.map(|plan| plan.closed.clone()).unwrap_or_default();
+        Self { notes, closed, copying: drag.is_some_and(|nd| nd.last_ctrl) }
+    }
+
+    /// 塗りと縁の色。複製は緑系で、移動の黄と見分ける (M14 Phase 83 / daw_01 #054)。
+    pub(super) fn colors(&self, style: &PianoRollStyle) -> (Color, Color) {
+        if self.copying {
+            (style.note_clone_ghost_fill, style.note_clone_ghost_border)
+        } else {
+            (style.note_selected_fill, style.note_selected_border)
+        }
+    }
+
+    pub(super) fn draw<M: ?Sized + 'static>(
+        &self,
+        hctx: &mut HeavyCtx<'_, '_, M>,
+        view: PianoRollView,
+        grid: Rect,
+        style: &PianoRollStyle,
+    ) {
+        for n in self.closed.iter().chain(&self.notes) {
+            draw_placed_note(hctx, n, view, grid, style, self.colors(style));
         }
     }
 }

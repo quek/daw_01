@@ -128,7 +128,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // grid / kbd / ruler / vel_area は build() が算出済 (レイアウト SSoT、上で destructure)。
 
         // visible filter
-        let visible_owned: Vec<Note> = on_screen(notes, view).cloned().collect();
+        let mut visible_owned: Vec<Note> = on_screen(notes, view).cloned().collect();
         let visible: &[Note] = &visible_owned;
 
         // ----- press 振り分け (state 更新) -----
@@ -717,6 +717,10 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         };
 
         // ----- 描画 (heavy ブロック + cached + 動的 overlay) -----
+        // (M14 Phase 64 / daw_01 #018) レーンの drag 中は、離したときの値で描く (グリッドのノートも、レーンの柱も)。
+        if let Some(d) = &lane_drag_session {
+            lane.preview(d, style.velocity_head_radius_px, app.cur.song_doc.song(), &mut visible_owned);
+        }
         // M9 Phase 45c: viewport_key に vel_h を追加 (velocity lane 高さ変化で cache 無効化)。
         // M13 Phase 55: ruler_h / bpm / time_sig を追加 + v2 に bump (cache 構造変化)。
         // tuple Hash impl は 12 要素まで → bpm + time_sig を 1 つの組に纏めて 12 要素に収める。
@@ -724,7 +728,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 変化を widget 側で hash して 2 要素 outer tuple に wrap + v3 に bump (arrangement の
         // clip drag 残像と同根の予防、 caller の notes_generation は note 数や編集 epoch のみで
         // 不十分なケースを吸収)。
-        let internal_note_hash = (fold_piano_roll_note_hash(visible), fold_piano_roll_note_hash(&faint));
+        let internal_note_hash = (fold_piano_roll_note_hash(&visible_owned), fold_piano_roll_note_hash(&faint));
         // (M14 Phase 70 / daw_01 #042) `view.scale` を hash に含めて、 scale 切替 (root / mask / mode)
         // が起きたとき cache invalidate されるようにする。 None は (0, 0, 0) で表現 (= scale OFF
         // が連続するときは同じ hash 寄与で cache hit、 None ↔ Some の遷移時は差分が出る)。
@@ -821,19 +825,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         let style_copy = *style;
         // selected は heavy 内 borrow 不可なので Vec を所有権渡しで closure に取り込む
         let selected_set: HashSet<NoteKey> = selected.iter().copied().collect();
-        // 押しただけでまだ動いていないノートは、今の所に。
-        let still: Vec<Note> = match (&drag_session, &held_plan) {
-            (Some(nd), None) => {
-                let held: HashSet<NoteKey> = nd.anchors.iter().map(|a| a.id).collect();
-                visible.iter().filter(|n| held.contains(&n.id)).cloned().collect()
-            }
-            _ => Vec::new(),
-        };
-        let copying = drag_session.as_ref().is_some_and(|nd| nd.last_ctrl);
+        let held_notes = held_plan::HeldNotes::new(drag_session.as_ref(), held_plan.as_deref(), &visible_owned);
         let plan_overlay = held_plan.clone();
-        // (M14 Phase 64 / daw_01 #018) レーン drag preview: drag 中なら target の柱を current pointer.y →
-        // 絶対値で描画 override。 None のときはノートの値で通常描画。
-        let lane_drag_overlay = lane_drag_session.as_ref().and_then(|d| lane.preview(d, style.velocity_head_radius_px));
 
         let loop_band_color = style.loop_band;
         let loop_handle_color = style.loop_handle;
@@ -901,14 +894,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             // 毎 frame 描画でも負荷は軽微 (rect command ~100 個)、 model 更新時の cache 無効化を待たずに
             // 即時反映するメリットが上回る。
             if vel_h > 0.0 {
-                lane.draw(
-                    hctx,
-                    &visible_owned,
-                    &selected_set,
-                    view,
-                    &style_copy,
-                    lane_drag_overlay.as_ref().map(|(kind, ids, v)| (*kind, ids, *v)),
-                );
+                lane.draw(hctx, &visible_owned, &selected_set, &held_notes, view, &style_copy);
             }
             // selection overlay (note の上、lyric の下)
             if !selected_set.is_empty() {
@@ -940,12 +926,10 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 &selected_set,
             );
             // 掴んでいる / 描いているノートと、離したときに変わること。
-            for n in &still {
-                draw_placed_note(hctx, n.place(), n.sounding, view, grid, &style_copy, copying);
-            }
             if let Some(plan) = plan_overlay {
-                plan.draw(hctx, view, grid, &style_copy, copying);
+                plan.draw(hctx, view, grid, &style_copy);
             }
+            held_notes.draw(hctx, view, grid, &style_copy);
             // ループの帯 (引いている間は予告の範囲) と、その手前のホーム印 (r.md #121)。 playhead 線はさらに手前。
             if ruler_h > 0.0 {
                 if let Some(range) = loop_drag_preview_range.or(view.loop_range) {

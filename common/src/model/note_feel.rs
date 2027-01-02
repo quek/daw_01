@@ -36,6 +36,15 @@ impl NoteFeel {
         self.strum + self.timing
     }
 
+    /// 書いた強さ `written` を鳴らす強さ (1..=127)。
+    #[must_use]
+    pub fn played_velocity(&self, written: u8) -> u8 {
+        if self.velocity == 0 {
+            return written;
+        }
+        written.saturating_add_signed(self.velocity).clamp(1, 127)
+    }
+
     /// 外から来た値を使える範囲へ収める。
     pub(super) fn sanitize(&mut self) {
         self.strum = if self.strum.is_finite() { self.strum.max(0.0) } else { 0.0 };
@@ -47,10 +56,7 @@ impl Note {
     /// 鳴らす強さ (1..=127)。
     #[must_use]
     pub fn played_velocity(&self) -> u8 {
-        if self.feel.velocity == 0 {
-            return self.velocity;
-        }
-        self.velocity.saturating_add_signed(self.feel.velocity).clamp(1, 127)
+        self.feel.played_velocity(self.velocity)
     }
 }
 

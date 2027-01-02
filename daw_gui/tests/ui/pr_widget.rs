@@ -1340,6 +1340,130 @@ fn lane_switch_to_probability_then_drag_sets_probability() {
     assert_eq!(clip_notes(&app, 1, 10)[0].probability, 0);
 }
 
+/// ノートの上の発音確率の印 (丸) の左上 (グリッドに入るものだけ、描いた順)。
+fn probability_marks(scene: &Scene) -> Vec<(f32, f32)> {
+    let is_mark = |r: &&daw_ui_renderer::RectCommand| {
+        r.rect.w == r.rect.h && (3.0..=8.0).contains(&r.rect.w) && r.radius == [r.rect.w * 0.5; 4] && r.rect.y < 540.0
+    };
+    scene.iter_rects().filter(is_mark).map(|r| (r.rect.x, r.rect.y)).collect()
+}
+
+/// 掴んだノートの絵 (半透明の塗り) は元のノートの上に重なるので、印もその上に描く。押しただけでも、動かしても、写しても。
+#[test]
+fn 掴んで動かしているノートにも確率の印が出る() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![Note { probability: 40, ..mk_note(60, 2.0, 1.0, 100) }]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let scene = drive(&mut host, &mut app, FrameInput::default());
+    let [at] = probability_marks(&scene)[..] else { panic!("止まっているノートの印は 1 つ") };
+    // 塗りより後に描いた印だけが見える。
+    let style = daw_gui::widgets::piano_roll::PianoRollStyle::from_theme(&app.theme);
+    let on_top = |scene: &Scene, fill| {
+        let last = scene.iter_rects().collect::<Vec<_>>().iter().rposition(|r| r.fill == fill && r.rect.y < 540.0).expect("掴んだノートの塗り");
+        let mut after = Scene::new();
+        after.primitives = scene.iter_rects().skip(last + 1).map(|r| daw_ui_renderer::Primitive::Rect(*r)).collect();
+        probability_marks(&after)
+    };
+    let y = pitch_y(60);
+    let scene = drive(&mut host, &mut app, pointer_input(press(beat_x(2.5), y, no_mods())));
+    assert_eq!(on_top(&scene, style.note_selected_fill), [at], "押しただけ");
+    let moved = [(at.0 + 64.0, at.1 - 28.0)];
+    let to = (beat_x(3.5), pitch_y(62));
+    let scene = drive(&mut host, &mut app, pointer_input(hold(to.0, to.1, no_mods())));
+    assert_eq!(on_top(&scene, style.note_selected_fill), moved, "動かしている先");
+    let scene = drive(&mut host, &mut app, pointer_input(hold(to.0, to.1, modifiers(true, false, false))));
+    assert_eq!(on_top(&scene, style.note_clone_ghost_fill), moved, "写しの先");
+}
+
+/// 下段レーンの `beat` 拍の柱の頭の上端 (描いた順)。
+fn lane_heads(scene: &Scene, beat: f64) -> Vec<f32> {
+    let here = |r: &&daw_ui_renderer::RectCommand| r.rect.y > 540.0 && r.rect.w == 8.0 && (r.rect.x + 4.0 - beat_x(beat)).abs() < 0.5;
+    scene.iter_rects().filter(here).map(|r| r.rect.y).collect()
+}
+
+/// 下段レーンの柱も、ノートを動かす先に、置いた後の値で出る。
+#[test]
+fn 動かしているノートの値が下段レーンの行き先にも出る() {
+    use common::model::PianoRollLane;
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![Note { probability: 40, ..mk_note(60, 2.0, 1.0, 100) }]);
+    for lane in [PianoRollLane::Velocity, PianoRollLane::Probability] {
+        app.cur.view.look.piano_roll_lane = lane;
+        let mut host = UiHost::<AppData>::no_redraw();
+        let at = lane_heads(&drive(&mut host, &mut app, FrameInput::default()), 2.0);
+        assert_eq!(at.len(), 1);
+        drive_pointer(&mut host, &mut app, press(beat_x(2.5), pitch_y(60), no_mods()));
+        let scene = drive(&mut host, &mut app, pointer_input(hold(beat_x(4.5), pitch_y(60), no_mods())));
+        assert_eq!(lane_heads(&scene, 4.0), at, "{lane:?}");
+        let mut esc = pointer_input(hold(beat_x(4.5), pitch_y(60), no_mods()));
+        esc.keyboard = vec![key(PhysicalKey::Escape)];
+        assert_eq!(lane_heads(&drive(&mut host, &mut app, esc), 4.0), [0.0; 0], "やめたら消える");
+        drive_pointer(&mut host, &mut app, release(beat_x(4.5), pitch_y(60), no_mods()));
+    }
+}
+
+/// 下段レーンで値を引いている間、レーンの柱だけでなくグリッドのノートも離したときの姿になる (確率の印・強さの濃さ)。
+#[test]
+fn 下段レーンを引いている間グリッドのノートにも値が出る() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let body = |scene: &Scene| {
+        let r = scene.iter_rects().find(|r| (r.rect.x - beat_x(2.0)).abs() < 0.5 && (r.rect.w - 64.0).abs() < 1.5 && r.rect.y < 540.0);
+        r.expect("ノート").fill
+    };
+    let before = body(&drive(&mut host, &mut app, FrameInput::default()));
+    drive_pointer(&mut host, &mut app, press(184.0, 590.0, no_mods()));
+    let held = body(&drive(&mut host, &mut app, pointer_input(hold(184.0, VEL_Y_HIGH, no_mods()))));
+    drive_pointer(&mut host, &mut app, release(184.0, VEL_Y_HIGH, no_mods()));
+    let after = body(&drive(&mut host, &mut app, FrameInput::default()));
+    assert_ne!(before, after, "前提: 強さで濃さが変わる");
+    assert_eq!(held, after, "強さ");
+
+    app.cur.view.look.piano_roll_lane = common::model::PianoRollLane::Probability;
+    drive_pointer(&mut host, &mut app, press(184.0, 560.0, no_mods()));
+    let scene = drive(&mut host, &mut app, pointer_input(hold(184.0, 575.0, no_mods())));
+    let held = probability_marks(&scene);
+    drive_pointer(&mut host, &mut app, release(184.0, 575.0, no_mods()));
+    let after = probability_marks(&drive(&mut host, &mut app, FrameInput::default()));
+    assert_eq!(after.len(), 1, "前提: 離すと印が付く");
+    assert_eq!(held, after, "確率");
+}
+
+/// ノートを動かす間の柱は、同じ中身を見せる開いていないクリップの所には出ない (止まっているときと同じ)。
+#[test]
+fn 開いていない写しの柱は下段レーンに出ない() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 1.0, 1.0, 40)]);
+    app.edit_song(|song| {
+        let clips = &mut song.tracks[0].clips;
+        clips[0].length_beats = 4.0;
+        clips.push(Clip { id: 11, start_beat: 4.0, ..clips[0].clone() });
+    });
+    app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: 1, clip_id: 10 }]));
+    app.cur.peph.pending_pianoroll_fit = None;
+    let mut host = UiHost::<AppData>::no_redraw();
+    drive_pointer(&mut host, &mut app, press(beat_x(1.5), pitch_y(60), no_mods()));
+    let scene = drive(&mut host, &mut app, pointer_input(hold(beat_x(2.5), pitch_y(60), no_mods())));
+    assert_eq!([2.0, 6.0].map(|beat| lane_heads(&scene, beat).len()), [1, 0]);
+}
+
+/// レーンを引いている値は、一緒に開いている同じ中身のクリップの同じノートにも出る (確定はどちらも変える)。
+#[test]
+fn 下段レーンを引いている値は開いている写しにも出る() {
+    let mut app = app_with_two_clips(vec![mk_note(60, 1.0, 1.0, 40)], Vec::new(), true);
+    app.handle_event(AppEvent::SetNoteSelection(Vec::new()));
+    let mut host = UiHost::<AppData>::no_redraw();
+    let heads = |scene: &Scene| [1.0, 5.0].map(|beat| lane_heads(scene, beat));
+    let before = heads(&drive(&mut host, &mut app, FrameInput::default()));
+    drive_pointer(&mut host, &mut app, press(beat_x(1.0), 590.0, no_mods()));
+    let held = heads(&drive(&mut host, &mut app, pointer_input(hold(beat_x(1.0), VEL_Y_HIGH, no_mods()))));
+    drive_pointer(&mut host, &mut app, release(beat_x(1.0), VEL_Y_HIGH, no_mods()));
+    let after = heads(&drive(&mut host, &mut app, FrameInput::default()));
+    assert!(after.iter().all(|h| h.len() == 1) && before[1] != after[1], "前提: 離すと写しも変わる");
+    assert_eq!(held, after);
+}
+
 /// 歌唱トラック (VOICEVOX、事前合成) には発音確率が効かないので、表示中が歌唱クリップだけなら切り替えを出さず
 /// (押しても何も起きない)、保存された切り替えが「確率」でもレーンはベロシティを編集する。
 #[test]
