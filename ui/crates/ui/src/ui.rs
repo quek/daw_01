@@ -2016,7 +2016,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
         let pointer = self.pointer;
         let modifiers = pointer.modifiers;
-        if self.primary_idle() && self.state.contains_key(&wid) {
+        // 離したのを見られなかったか、押したまま Esc で取りやめた。
+        if (self.primary_idle() || self.drag_cancel_requested()) && self.state.contains_key(&wid) {
             let state: &mut DragInRectState = self.widget_state(wid);
             state.anchor = None;
         }

@@ -29,13 +29,19 @@ pub struct ResizeDrag {
     /// 縁の位置はここから出す (帯の右端の縁なら `handle_origin.0 + 帯の幅`)。掴んだ瞬間は帯の今の左上と
     /// 一致するので、帯のどこを掴んでも縁は跳ばない。
     pub handle_origin: (f32, f32),
-    /// このフレームで離した (= 値を確定して保存してよい)。
+    /// このフレームで離したか、押したまま Esc で取りやめた (= 値を確定して保存してよい。取りやめたときの位置は、押した時の所)。
     pub released: bool,
 }
 
-/// 押した瞬間の「帯の左上から押した位置まで」(ドラッグの間だけ持つ)。
+/// 押した瞬間の帯 (ドラッグの間だけ持つ)。
 #[derive(Debug, Clone, Copy, Default)]
-struct ResizeGrab {
+struct ResizeGrab(Option<Grabbed>);
+
+#[derive(Debug, Clone, Copy)]
+struct Grabbed {
+    /// 帯の左上。
+    origin: (f32, f32),
+    /// 帯の左上から押した位置まで。
     offset: (f32, f32),
 }
 
@@ -54,15 +60,16 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             Orientation::Vertical => CursorIcon::NsResize,
         };
         let drag = if self.has_open_popups() { None } else { self.take_drag_in_rect(wid, rect) };
+        let grab_id = wid.child("grab");
         if let Some(d) = drag {
-            let grab_id = wid.child("grab");
             if d.kind == DragKind::Started {
                 self.claim_press(wid);
                 // 帯は値に付いて動くので、押した位置を帯の今の左上からの差で覚える (帯の左上の絶対位置は
                 // 次のフレームには変わっている)。
-                self.widget_state::<ResizeGrab>(grab_id).offset = (d.anchor.0 - rect.x, d.anchor.1 - rect.y);
+                let offset = (d.anchor.0 - rect.x, d.anchor.1 - rect.y);
+                self.widget_state::<ResizeGrab>(grab_id).0 = Some(Grabbed { origin: (rect.x, rect.y), offset });
             }
-            let offset = self.widget_state::<ResizeGrab>(grab_id).offset;
+            let offset = self.widget_state::<ResizeGrab>(grab_id).0.map_or((0.0, 0.0), |g| g.offset);
             // ドラッグ中は帯から離れてもリサイズの形のまま (掴んでいる間の形を保つ)。
             self.set_cursor(cursor);
             return Some(ResizeDrag {
@@ -70,6 +77,12 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 handle_origin: (d.current.0 - offset.0, d.current.1 - offset.1),
                 released: d.kind == DragKind::Released,
             });
+        }
+        if let Some(g) = self.widget_state::<ResizeGrab>(grab_id).0.take()
+            && self.drag_cancel_requested()
+        {
+            let pointer = (g.origin.0 + g.offset.0, g.origin.1 + g.offset.1);
+            return Some(ResizeDrag { pointer, handle_origin: g.origin, released: true });
         }
         if self.hovers(rect) {
             self.set_cursor(cursor);
@@ -144,5 +157,26 @@ mod tests {
             out.set(ui.resize_handle("h", HANDLE, Orientation::Horizontal));
         });
         assert_eq!(out.get(), None);
+    }
+
+    /// 押したまま Esc なら、押した時の位置を 1 度だけ `released` で返し、その後は動かない。
+    #[test]
+    fn escape_puts_the_edge_back() {
+        use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey};
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut scene = Scene::new();
+        let mut run = |input: FrameInput| {
+            let got = std::cell::Cell::new(None);
+            host.frame_to_edits(&(), &mut scene, SCREEN, input, |(), ui| {
+                got.set(ui.resize_handle("edge", HANDLE, Orientation::Horizontal));
+            });
+            got.get().map(|d: ResizeDrag| (d.handle_origin.0, d.released))
+        };
+        run(frame((102.0, 50.0), true, true, false));
+        assert_eq!(run(frame((152.0, 50.0), true, false, false)), Some((150.0, false)));
+        let esc = KeyEvent { state: ElementState::Pressed, text: None, physical_key: PhysicalKey::Escape, repeat: false };
+        assert_eq!(run(FrameInput { keyboard: vec![esc], ..frame((152.0, 50.0), true, false, false) }), Some((100.0, true)));
+        assert_eq!(run(frame((160.0, 50.0), true, false, false)), None);
+        assert_eq!(run(frame((160.0, 50.0), false, false, true)), None);
     }
 }
