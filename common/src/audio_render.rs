@@ -554,18 +554,9 @@ fn slice_wave_spans(
     native: &dyn Fn(f64, f64) -> f64,
     constant_tempo: bool,
 ) {
-    // compile (`compile_audio_schedule`) と同じ sort + dedup。 既に厳密増加なら借用のまま。
-    let mut sorted_buf: Vec<u64>;
-    let onsets: &[u64] = if event.onsets.windows(2).all(|w| w[0] < w[1]) {
-        &event.onsets
-    } else {
-        sorted_buf = event.onsets.clone();
-        sorted_buf.sort_unstable();
-        sorted_buf.dedup();
-        &sorted_buf
-    };
+    let onsets = sorted_onsets(&event.onsets);
     let win = window as f64;
-    let triggers = slice_triggers(onsets, &sorted_markers(&event.beat_markers), source_start, place_fpb);
+    let triggers = slice_triggers(&onsets, &sorted_markers(&event.beat_markers), source_start, place_fpb);
     for (i, (&o, &start_beat)) in onsets.iter().zip(&triggers).enumerate() {
         let o_f = o as f64;
         if start_beat >= len_beats {
@@ -777,9 +768,7 @@ fn take_wave_spans(
         ),
         StretchMode::Repitch | StretchMode::Stretch => {
             let speed = if event.stretch_mode == StretchMode::Repitch { pitch } else { 1.0 };
-            if event.beat_markers.len() >= 2 {
-                warp_wave_spans(out, event, source_start, window, len_beats, speed);
-            }
+            warp_wave_spans(out, event, source_start, window, len_beats, speed);
             if out.is_empty() {
                 // marker が無いか、全部退化している → engine も一様な伸縮に戻る。
                 uniform(out, nominal_fpb * stretch * speed);
@@ -897,6 +886,25 @@ pub fn warp_source_frame(event_beat: f64, markers: &[BeatMarker]) -> Option<f64>
             .saturating_sub(1);
         lerp(&markers[i], &markers[i + 1])
     }
+}
+
+/// 伸び縮みする配置で、take の拍 `beat` に来る素材の位置 (source 窓の頭 `source_start` から、読む向きの frame)。`markers`
+/// ([`sorted_markers`]) で決まらなければ、1 拍あたり `frames_per_beat` の一様な配置。Repitch の移調は、呼ぶ側がこれに掛ける。
+#[must_use]
+pub fn placed_frame(beat: f64, markers: &[BeatMarker], source_start: u64, frames_per_beat: f64) -> f64 {
+    warp_source_frame(beat, markers).map_or(beat * frames_per_beat, |frame| frame - source_start as f64)
+}
+
+/// 昇順で重複の無い onset。揃っていれば借用のまま。
+#[must_use]
+pub fn sorted_onsets(onsets: &[u64]) -> std::borrow::Cow<'_, [u64]> {
+    if onsets.windows(2).all(|w| w[0] < w[1]) {
+        return onsets.into();
+    }
+    let mut sorted = onsets.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted.into()
 }
 
 /// [`warp_source_frame`] の前提 (`locked_beat` の厳密な昇順) に揃えた marker。揃っていれば借用のまま。

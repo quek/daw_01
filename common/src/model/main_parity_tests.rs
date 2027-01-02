@@ -300,7 +300,10 @@ fn raw_を含まない曲は_編集を重ねても錨が入る前と同じ() {
                     let targets = vec![(key, shown)];
                     let semitones = [-12.0, -5.0, 0.0, 7.0, 12.0][rng.below(5)];
                     let mode = if marked { StretchMode::Stretch } else { MODES[rng.below(3)] };
-                    let what = rng.below(4).max(usize::from(marked));
+                    // Repitch の片は、mode を替えるときだけ同じ。移調と逆再生は、錨が入る前は移調が 2 度掛かって速さが変わり、片の続きの素材も
+                    // 捨てていた (`audio_take::tests` が正しい動きを見る)。marker のある曲は、逆再生もしない。
+                    let tape = targets[0].1.iter().any(|&i| now.song.clip_contents[&clip.content_id].audio_events().unwrap()[i].stretch_mode == StretchMode::Repitch);
+                    let what = if tape { 1 } else { rng.below(4).max(usize::from(marked)) };
                     let changes = |e: &AudioEvent| match what {
                         0 => true,
                         1 => e.stretch_mode != mode,

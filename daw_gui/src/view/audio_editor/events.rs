@@ -132,10 +132,9 @@ fn draw_wave(
 
     // ----- 波形 (r.md #41: 全 mode 共通の span 列 1 経路) -----
     // engine と同じ時間写像 (`event_wave_spans`) が返す「鳴る拍区間 → source 範囲」
-    // をそのまま区間として描く。 Slice のスライス配置 / gap、 Stretch の warp 区分
+    // をそのまま区間として描く。 Slice のスライス配置 / gap、 warp marker の区分
     // 線形、 逆再生、 ピッチで早く鳴り終わる Raw / Repitch を **すべて同じ経路** で
-    // 表す (旧実装は `markers.len() >= 2` で分岐しており、 再生が marker を無視する
-    // Raw / Repitch / Slice でも warp 形状を描いてしまっていた)。 LOD ピラミッドは
+    // 表す。 LOD ピラミッドは
     // 素材のバッファに 1 つ (`AudioSourceBuffer::lod`) で、 区間を増やしても複製されない。
     // `event_rect` は hit-test / 選択枠の slot なので縮めない。
     s.wave_spans(event, buffer.sample_rate, tempo, wave_spans);

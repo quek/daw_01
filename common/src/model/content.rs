@@ -933,7 +933,7 @@ pub struct AudioEvent {
     /// (`take_head_beats`)。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub onsets: Vec<u64>,
-    /// `StretchMode::Stretch` の warp marker。 `locked_beat` は **take** の頭から数えた拍
+    /// 伸び縮みさせて読む mode (Stretch / Repitch / onset のある Slice) の warp marker。 `locked_beat` は **take** の頭から数えた拍
     /// (`take_head_beats`、分割していない event では event-local と同じ)。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beat_markers: Vec<BeatMarker>,
@@ -1041,7 +1041,8 @@ pub enum FadeCurve {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct BeatMarker {
-    /// Position inside the source file (sample frames).
+    /// Position inside the source file (sample frames). With `StretchMode::Repitch` the transpose is applied on top of the placement,
+    /// so the frame lands at the beat only when the event is not transposed.
     pub source_frame: u64,
     /// Position inside the event's **take** (take-local beats, v42
     /// [`AudioEvent::take_head_beats`]) where the source frame is locked to land.

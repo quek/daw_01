@@ -34,7 +34,7 @@ impl RemapAt<'_> {
         if !e.reads_in_real_time() {
             let fpb = self.mean_frames_per_beat(sample_rate);
             if turns || slices || !after.reads_in_real_time() {
-                e.rebase_take(fpb);
+                e.rebase_take(fpb, after);
             } else if e.take_head_beats > 0.0 {
                 // 元の速さで読むと、窓の終わりまでに要る素材の量が変わるので、尻は詰めない。
                 e.own_head(e.frame_sounding_at(e.take_head_beats, fpb));
@@ -371,7 +371,7 @@ impl Song {
 
 impl AudioEvent {
     /// 一様に伸び縮みしている take の両端に warp marker を置く。
-    fn pin_take(&mut self) {
+    pub(super) fn pin_take(&mut self) {
         let (start, end) = (self.source_start_frames, self.source_end_frames);
         self.beat_markers = vec![BeatMarker { source_frame: start, locked_beat: 0.0 }, BeatMarker { source_frame: end, locked_beat: self.take_length_beats() }];
     }
@@ -411,7 +411,18 @@ fn bake_raw_reading(clip: &Clip, e: &mut AudioEvent, origin: f64, tempo: &crate:
 /// 折れ線 `nodes` (拍, `source_start` からの frame) の印。素材の頭より手前は印にできないので、素材が始まる拍から。
 pub(super) fn marks_through(nodes: &[(f64, f64)], source_start: f64) -> Vec<BeatMarker> {
     let first = nodes.partition_point(|n| source_start + n.1 < 0.0);
-    let entry = first.checked_sub(1).and_then(|i| Some((nodes.get(i)?, nodes.get(first)?))).map(|(a, b)| (a.0 + (b.0 - a.0) * (-source_start - a.1) / (b.1 - a.1), -source_start));
+    // 素材が始まる拍と、そこでの 1 拍あたりの frame。
+    let crossing = |a: &(f64, f64), b: &(f64, f64)| {
+        let slope = (b.1 - a.1) / (b.0 - a.0);
+        (slope.is_finite() && slope > 0.0).then(|| ((a.0 + (-source_start - a.1) / slope, -source_start), slope))
+    };
+    if let [.., a, b] = nodes
+        && first == nodes.len()
+    {
+        // 全部が素材の頭より手前: 最後の傾きのまま、素材の頭から。
+        return crossing(a, b).map_or_else(Vec::new, |(at, slope)| marks_through(&[at, (at.0 + 1.0, at.1 + slope)], source_start));
+    }
+    let entry = first.checked_sub(1).and_then(|i| Some(crossing(nodes.get(i)?, nodes.get(first)?)?.0));
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let marker = |&(locked_beat, pos): &(f64, f64)| BeatMarker { source_frame: (source_start + pos).round().max(0.0) as u64, locked_beat };
     entry.iter().chain(&nodes[first..]).map(marker).collect()

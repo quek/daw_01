@@ -145,22 +145,31 @@ impl AudioEvent {
     /// 今の写像で求める (その mode が窓の頭と尻で読んでいる位置) ので、詰め直した直後の音は変わらない
     /// (テンポ曲線や stretch した slice の途中などの近似を除く — 直後に写像そのものを変える前提の操作)。
     /// 元の速さで読む event は [`Self::lay_on_beats`]。
-    pub fn rebase_take(&mut self, native_fpb: f64) {
+    ///
+    /// `after` = これから変える先 (mode と逆再生だけを見る)。Repitch のままなら、移調は窓と拍の比に**後から**掛かるので、比を変えずに
+    /// 窓を詰める (鳴っていた長さに合わせると、移調が 2 度掛かる)。移調だけを変えるなら要る素材の量が変わるので、尻は詰めない
+    /// ([`Self::own_head`] と同じ)。
+    pub fn rebase_take(&mut self, native_fpb: f64, after: &Self) {
+        let tape = self.stretch_mode == StretchMode::Repitch && after.stretch_mode == StretchMode::Repitch;
+        let keeps_tail = tape && after.reversed == self.reversed;
         // 素材の足りない分 (負の頭と尻) はそのまま残し、隠れている分だけを無くす。
         let (lead, trail) = (self.take_head_beats.min(0.0), self.take_tail_beats.min(0.0));
-        if self.take_head_beats <= 0.0 && self.take_tail_beats <= 0.0 {
+        if self.take_head_beats <= 0.0 && (keeps_tail || self.take_tail_beats <= 0.0) {
             return;
         }
+        let rate = self.take_frames_per_beat(native_fpb);
         #[allow(clippy::cast_precision_loss)]
         let win = self.source_window_frames() as f64;
         let (head, end) = (self.take_head_beats - lead, self.take_head_beats + self.event_length_beats + trail);
         let p0 = self.read_pos_at(head, native_fpb).clamp(0.0, win);
-        let p1 = self.read_pos_at(end, native_fpb).clamp(p0, win);
+        let p1 = if keeps_tail { win } else { self.read_pos_at(end, native_fpb).clamp(p0, win) };
         self.pin_slice_start(head, p0, native_fpb);
         self.take_head_beats = head;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         self.take_window(p0.round() as u64, p1.round() as u64);
-        (self.take_head_beats, self.take_tail_beats) = (lead, trail);
+        #[allow(clippy::cast_precision_loss)]
+        let take_len = self.source_window_frames() as f64 / rate;
+        (self.take_head_beats, self.take_tail_beats) = (lead, if tape { take_len - self.event_length_beats - lead } else { trail });
     }
 
     /// 元の速さで読む event の、逆再生と、拍で読む所の決まる mode への切り替えの前に、いま鳴っている所を take の写像に写す
@@ -249,9 +258,6 @@ impl AudioEvent {
     ///
     /// marker の frame は、窓の頭から読む向きに数える。Repitch の移調はその数に掛かるので、進んだ分は割り戻す。
     fn move_markers(&mut self, old_start: u64, shift: f64, beats: f64) {
-        if self.beat_markers.is_empty() {
-            return;
-        }
         let speed = if self.stretch_mode == StretchMode::Repitch { self.pitch_speed() } else { 1.0 };
         #[allow(clippy::cast_precision_loss)]
         let moved = |m: &super::BeatMarker| (m.locked_beat + beats, m.source_frame as f64 - old_start as f64 - shift / speed);
@@ -262,35 +268,40 @@ impl AudioEvent {
     }
 
     /// warp marker のある Slice の take の頭を、拍 `head` (素材の `read` を鳴らしている) へ移す前に、そこから鳴り始めるように
-    /// 留める。鳴っている slice の途中だけ (次の slice の鳴り始めは動かさない)。
+    /// 留める。鳴っている slice の途中だけ (後の slice の鳴り始めは動かさない)。
     fn pin_slice_start(&mut self, head: f64, read: f64, native_fpb: f64) {
-        if self.stretch_mode != StretchMode::Slice || self.beat_markers.len() < 2 {
+        if self.stretch_mode != StretchMode::Slice || self.beat_markers.len() < 2 || head <= 0.0 {
             return;
         }
         let (onsets, triggers) = self.slices(native_fpb);
-        let next = triggers.iter().position(|&t| t > head);
+        let next = triggers.partition_point(|&t| t <= head);
         #[allow(clippy::cast_precision_loss)]
-        let sounding = next != Some(0) && next.is_none_or(|i| read < onsets[i] as f64);
-        if !sounding {
+        if next == 0 || onsets.get(next).is_some_and(|&o| read >= o as f64) {
             return;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let start = super::BeatMarker { source_frame: self.source_start_frames + read.round() as u64, locked_beat: head };
-        let Some(i) = next else {
+        let (Some(onset), Some(&locked_beat)) = (onsets.get(next), triggers.get(next)) else {
             // 後に切れ目が無ければ、頭から鳴らすだけ。
             self.beat_markers.clear();
             return;
         };
-        let next = super::BeatMarker { source_frame: self.source_start_frames + onsets[i], locked_beat: triggers[i] };
-        self.beat_markers.retain(|m| m.locked_beat > next.locked_beat);
+        let next = super::BeatMarker { source_frame: self.source_start_frames + onset, locked_beat };
+        // 後ろに marker が無ければ、その先の傾きが変わらないように、いまの写像の点を 1 つ残す。
+        let far = self.take_length_beats().max(locked_beat + 1.0);
+        let beyond = crate::audio_render::warp_source_frame(far, &crate::audio_render::sorted_markers(&self.beat_markers));
+        self.beat_markers.retain(|m| m.locked_beat > locked_beat);
+        if self.beat_markers.is_empty() {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            self.beat_markers.extend(beyond.map(|f| super::BeatMarker { source_frame: f.round().max(0.0) as u64, locked_beat: far }));
+        }
         self.beat_markers.splice(0..0, [start, next]);
     }
 
     /// 昇順の onset と、それぞれが鳴り始める take の拍。
-    fn slices(&self, native_fpb: f64) -> (Vec<u64>, Vec<f64>) {
-        use crate::audio_render::{slice_triggers, sorted_markers};
-        let mut onsets = self.onsets.clone();
-        onsets.sort_unstable();
+    fn slices(&self, native_fpb: f64) -> (std::borrow::Cow<'_, [u64]>, Vec<f64>) {
+        use crate::audio_render::{slice_triggers, sorted_markers, sorted_onsets};
+        let onsets = sorted_onsets(&self.onsets);
         let rate = self.take_frames_per_beat(native_fpb);
         let triggers = slice_triggers(&onsets, &sorted_markers(&self.beat_markers), self.source_start_frames, rate);
         (onsets, triggers)
@@ -306,11 +317,7 @@ impl AudioEvent {
     fn read_pos_at(&self, beat: f64, native_fpb: f64) -> f64 {
         let rate = self.take_frames_per_beat(native_fpb);
         let pitch = crate::audio_render::pitch_factor(self.pitch_semitones);
-        #[allow(clippy::cast_precision_loss)]
-        let placed = || {
-            crate::audio_render::warp_source_frame(beat, &crate::audio_render::sorted_markers(&self.beat_markers))
-                .map_or(beat * rate, |sf| sf - self.source_start_frames as f64)
-        };
+        let placed = || crate::audio_render::placed_frame(beat, &crate::audio_render::sorted_markers(&self.beat_markers), self.source_start_frames, rate);
         match self.stretch_mode {
             StretchMode::Raw => beat * native_fpb * pitch,
             StretchMode::Repitch => placed() * pitch,
@@ -440,6 +447,10 @@ impl AudioEvent {
     /// take の頭に `beats` 拍 (`frames` frame) を足し、source 窓の頭を起点に持つ量 (slice の onset) と、take の頭を起点に持つ量
     /// (warp marker の拍) を同じだけずらす。 逆再生は take の頭が source 窓の **末尾** 側にあるので、末尾を伸ばす。
     fn grow_take_head(&mut self, frames: u64, beats: f64) {
+        if self.stretch_mode == StretchMode::Repitch && self.pitch_semitones != 0.0 && self.beat_markers.len() < 2 {
+            // 移調は窓の頭からの距離に掛かるので、頭を動かすと、鳴っている所がずれる。いまの並びを印に留めておく。
+            self.pin_take();
+        }
         let old_start = self.source_start_frames;
         if self.reversed {
             self.source_end_frames += frames;
@@ -558,9 +569,9 @@ mod tests {
         source_frame_at_beat(&spans, beat)
     }
 
-    /// warp marker のある音は、take の窓を詰めても、素材の残りへ伸ばしても、見えている音が変わらない。
+    /// warp marker のある音と、移調したテープは、take の窓を詰めても、素材の残りへ伸ばしても、見えている音が変わらない。
     #[test]
-    fn warp_marker_のある音は_窓を動かしても同じ素材を鳴らす() {
+    fn 窓を動かしても同じ素材を鳴らす() {
         let mark = |source_frame, locked_beat| BeatMarker { source_frame, locked_beat };
         let shown = AudioEvent {
             event_start_in_clip_beats: 10.0,
@@ -569,38 +580,61 @@ mod tests {
             take_tail_beats: 1.5,
             source_start_frames: 100_000,
             source_end_frames: 250_000,
-            beat_markers: vec![mark(100_000, 0.0), mark(128_000, 1.0), mark(150_000, 2.5), mark(205_000, 4.0), mark(250_000, 6.0)],
             ..AudioEvent::default()
         };
+        let markers = [
+            vec![mark(100_000, 0.0), mark(128_000, 1.0), mark(150_000, 2.5), mark(205_000, 4.0), mark(250_000, 6.0)],
+            // 見えている所より後ろに marker が無い。
+            vec![mark(100_000, 0.0), mark(128_000, 1.0)],
+            Vec::new(),
+        ];
         let reach = SourceReach::by_beats(24_000.0, 2_000_000);
         type Edit = fn(&mut AudioEvent, &SourceReach<'_>);
-        let edits: [(&str, f64, Edit); 3] = [
-            ("詰める", 0.0, |e, _| e.rebase_take(24_000.0)),
+        let edits: [(&str, f64, Edit); 4] = [
+            ("詰める", 0.0, |e, _| e.rebase_take(24_000.0, &e.clone())),
+            ("逆再生の前に詰める", 0.0, |e, _| e.rebase_take(24_000.0, &AudioEvent { reversed: !e.reversed, ..e.clone() })),
             ("頭を伸ばす", 2.5, |e, reach| e.trim_left(-2.5, reach, 0.1, 0.0)),
             ("尻を伸ばす", 0.0, |e, reach| e.trim_right(2.5, reach, 0.1)),
         ];
-        for stretch_mode in [StretchMode::Stretch, StretchMode::Repitch, StretchMode::Slice] {
-            for pitch_semitones in [0.0, 5.0, -5.0] {
-                for reversed in [false, true] {
-                    let onsets = if stretch_mode == StretchMode::Slice { vec![0, 20_000, 52_000, 90_000, 120_000] } else { Vec::new() };
-                    let before = AudioEvent { stretch_mode, pitch_semitones, reversed, onsets, ..shown.clone() };
-                    for (what, moved, edit) in &edits {
-                        let mut after = before.clone();
-                        edit(&mut after, &reach);
-                        assert_ne!(after, before, "前提: 変わる");
-                        for i in 0..60 {
-                            let beat = 0.025 + 0.05 * f64::from(i);
-                            let (was, now) = (heard(&before, beat), heard(&after, beat + moved));
-                            // 伸ばした素材が、鳴り終わった後の無音に続くのはよい。
-                            let same = match (was, now) {
-                                (Some(a), Some(b)) => (a - b).abs() < 4.0,
-                                (Some(_), None) => false,
-                                (None, now) => now.is_none() || *what != "詰める",
-                            };
-                            assert!(same, "{stretch_mode:?} 移調 {pitch_semitones} 逆 {reversed} {what} 拍 {beat}: {was:?} → {now:?}");
-                        }
+        for (stretch_mode, beat_markers) in [StretchMode::Stretch, StretchMode::Repitch, StretchMode::Slice].into_iter().flat_map(|m| markers.iter().map(move |b| (m, b))) {
+            // 印の無い Slice の途中を頭にするのは、近似 ([`AudioEvent::rebase_take`])。
+            if stretch_mode == StretchMode::Slice && beat_markers.is_empty() {
+                continue;
+            }
+            for (pitch_semitones, reversed) in [0.0, 5.0, -5.0].into_iter().flat_map(|p| [(p, false), (p, true)]) {
+                let onsets = if stretch_mode == StretchMode::Slice { vec![0, 20_000, 52_000, 90_000, 120_000] } else { Vec::new() };
+                let before = AudioEvent { stretch_mode, pitch_semitones, reversed, onsets, beat_markers: beat_markers.clone(), ..shown.clone() };
+                for (what, moved, edit) in &edits {
+                    let mut after = before.clone();
+                    edit(&mut after, &reach);
+                    assert_ne!(after, before, "前提: 変わる");
+                    for i in 0..60 {
+                        let beat = 0.025 + 0.05 * f64::from(i);
+                        let (was, now) = (heard(&before, beat), heard(&after, beat + moved));
+                        // 伸ばした素材が、鳴り終わった後の無音に続くのはよい。
+                        let same = match (was, now) {
+                            (Some(a), Some(b)) => (a - b).abs() < 4.0,
+                            (Some(_), None) => false,
+                            (None, now) => now.is_none() || !what.contains("詰める"),
+                        };
+                        assert!(same, "{stretch_mode:?} 印 {} 移調 {pitch_semitones} 逆 {reversed} {what} 拍 {beat}: {was:?} → {now:?}", beat_markers.len());
                     }
                 }
+            }
+        }
+    }
+
+    /// 下げて移調したテープの片は、移調を戻しても、片の終わりまで鳴る。
+    #[test]
+    fn 下げたテープの片は_移調を戻しても途中で切れない() {
+        let whole = AudioEvent { source_end_frames: 192_000, event_length_beats: 8.0, stretch_mode: StretchMode::Repitch, pitch_semitones: -12.0, ..AudioEvent::default() };
+        for beat_markers in [Vec::new(), vec![BeatMarker { source_frame: 0, locked_beat: 0.0 }, BeatMarker { source_frame: 24_000, locked_beat: 1.0 }]] {
+            let mut piece = AudioEvent { take_head_beats: 4.0, event_length_beats: 4.0, beat_markers, ..whole.clone() };
+            let after = AudioEvent { pitch_semitones: 0.0, ..piece.clone() };
+            piece.rebase_take(24_000.0, &after);
+            piece.pitch_semitones = 0.0;
+            for (beat, want) in [(0.5, 60_000.0), (3.9, 141_600.0)] {
+                assert!(heard(&piece, beat).is_some_and(|f| (f - want).abs() < 4.0), "拍 {beat}: {:?}", heard(&piece, beat));
             }
         }
     }

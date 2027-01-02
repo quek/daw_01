@@ -140,7 +140,7 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 
 /// ドラッグ端オートスクロール。
 ///
-/// drag 中、pointer が lanes 端の hot-zone に入ったら view を自動スクロールし、掴んでいる対象が
+/// drag 中、pointer が lanes 端の帯に少しとどまったら view を自動スクロールし、掴んでいる対象が
 /// カーソルに追従し続ける (実 DAW 標準)。横 (beat) と縦 (track_top) の両軸。relative-delta で
 /// 位置を決める session (clip / section / automation point/clip / 時間範囲) は実
 /// スクロール px ぶん anchor を逆方向に shift して追従させる (= content space delta)。track 並べ

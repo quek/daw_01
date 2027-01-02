@@ -38,9 +38,14 @@ fn comp(id: u64, s: CompSettings) -> NativeDevice {
     NativeDevice { params: NativeParams::Comp(s), ..NativeDevice::new_added(NativeKind::Comp, id, 1) }
 }
 
+/// ふつうの圧縮 (検査の数式が前提にする mode)。
+fn compressor() -> CompSettings {
+    CompSettings { mode: CompMode::Compressor, ..CompSettings::default() }
+}
+
 /// 深く潰す Comp (−40 dB / 20:1 / 0.1 ms)。
 fn hard_comp(id: u64) -> NativeDevice {
-    comp(id, CompSettings { mode: CompMode::Compressor, threshold_db: -40.0, ratio: 20.0, attack_ms: 0.1, release_ms: 50.0, ..CompSettings::default() })
+    comp(id, CompSettings { threshold_db: -40.0, ratio: 20.0, attack_ms: 0.1, release_ms: 50.0, ..compressor() })
 }
 
 fn eq_boost(id: u64) -> NativeDevice {
@@ -167,7 +172,7 @@ fn state_follows_the_device_id_across_a_reordering_recompile() {
     let n = 512;
     let slow = comp(
         10,
-        CompSettings { mode: CompMode::Compressor, threshold_db: -30.0, ratio: 10.0, attack_ms: 50.0, release_ms: 500.0, ..CompSettings::default() },
+        CompSettings { threshold_db: -30.0, ratio: 10.0, attack_ms: 50.0, release_ms: 500.0, ..compressor() },
     );
     let block = |s: &mut Schedule, devices: &[Device], b: usize| {
         let mut l = sine(n, b * n, 220.0, 0.9);
@@ -515,7 +520,7 @@ fn group_builtins_and_volume_follow_modulation_lanes_and_on_automation() {
     let none = HashSet::new();
     let plane = ModTickPlaneRef::new(&[7], &[1.0], common::mod_graph::MOD_TICK_FRAMES);
     let thr = AutomationTarget::NativeParam { device_id: 40, param: NativeParamId::Comp(CompParam::Threshold) };
-    let open = comp(40, CompSettings { mode: CompMode::Compressor, threshold_db: 0.0, ratio: 20.0, attack_ms: 0.1, ..CompSettings::default() });
+    let open = comp(40, CompSettings { threshold_db: 0.0, ratio: 20.0, attack_ms: 0.1, ..compressor() });
 
     // Threshold への変調 (正規化 −1 = −60 dB)。
     let s = group_song(open, vec![], vec![routing(thr.clone(), -1.0)]);
@@ -536,7 +541,7 @@ fn group_builtins_and_volume_follow_modulation_lanes_and_on_automation() {
 
     // On のレーン: 静的には bypass でもレーンで ON (フェードが終わる 2 block 目以降)、その逆も。
     let on = AutomationTarget::NativeParam { device_id: 40, param: NativeParamId::On(NativeKind::Comp) };
-    let deep = comp(40, CompSettings { mode: CompMode::Compressor, threshold_db: -60.0, ratio: 20.0, attack_ms: 0.1, ..CompSettings::default() });
+    let deep = comp(40, CompSettings { threshold_db: -60.0, ratio: 20.0, attack_ms: 0.1, ..compressor() });
     let s = group_song(NativeDevice { bypassed: true, ..deep }, vec![AutomationLane::new(on.clone(), 1.0)], vec![]);
     assert!(run_group(&s, &none, ModTickPlaneRef::default(), 2).0 < -20.0, "On レーンで有効になる");
     let s = group_song(deep, vec![AutomationLane::new(on, 0.0)], vec![]);
@@ -549,7 +554,7 @@ fn a_moving_value_follows_its_line_within_the_buffer() {
     let env = Env::new();
     let n = 1024;
     let param = NativeParamId::Comp(CompParam::Makeup);
-    let dev = comp(10, CompSettings { mode: CompMode::Compressor, threshold_db: 0.0, ratio: 1.0, ..CompSettings::default() });
+    let dev = comp(10, CompSettings { threshold_db: 0.0, ratio: 1.0, ..compressor() });
     let target = AutomationTarget::NativeParam { device_id: 10, param };
     let song = Song {
         tracks: vec![track(|t| {
@@ -583,7 +588,7 @@ fn sc_listen_replaces_the_chain_output_with_the_detection_signal_and_keeps_later
     let env = Env::new();
     let n = 128;
     let settings =
-        CompSettings { mode: CompMode::Compressor, sc_freq_hz: 1_000.0, threshold_db: -30.0, ratio: 8.0, attack_ms: 1.0, ..CompSettings::default() };
+        CompSettings { sc_freq_hz: 1_000.0, threshold_db: -30.0, ratio: 8.0, attack_ms: 1.0, ..compressor() };
     let devices = vec![Device::Native(comp(10, settings)), Device::Native(eq_boost(11))];
     let listen = |id| NativeIo { sc_listen: id, ..NativeIo::default() };
     let block = |p: &mut ChainProgram, devices: &[Device], io: NativeIo<'_>, b: usize| {

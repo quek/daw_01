@@ -154,13 +154,11 @@ pub struct RenderedEvent {
     pub stretch_mode: StretchMode,
     /// Phase 5 follow-up (StretchMode::Slice): source 内の transient sample
     /// 位置 (`AudioEvent.onsets` の clone)。 Slice mode の render path で、
-    /// 各 slice は native rate で再生され、 slice の trigger 位置は
-    /// `onsets[i] / tempo_ratio` で出力 sample 位置にマップされる。 Slice 以外
+    /// 各 slice は native rate で再生され、 鳴り始める拍は [`Self::slice_beats`]。 Slice 以外
     /// の mode では参照されない。 通常 ~10..100 件の小さな Vec。
     pub onsets: Vec<u64>,
-    /// 各 slice が鳴り始める所。warp marker の無い配置で、そこに来る素材の位置 (source 窓の頭からの frame) で表す — marker が
-    /// 無ければ `onsets` と同じ値。[`AudioClipRenderer::new`] が決める。
-    pub slice_at: Vec<f64>,
+    /// 各 slice (`onsets` と同じ並び) が鳴り始める take 内の拍。[`AudioClipRenderer::new`] が決める。
+    pub slice_beats: Vec<f64>,
     /// Warp markers (`AudioEvent.beat_markers` の clone、 `locked_beat` 昇順・
     /// dedup 済)。 Raw 以外の配置が `warp_source_frame` で非一様になる (r.md #8 B12)。 < 2 件なら一様な伸縮。
     pub beat_markers: Vec<common::model::BeatMarker>,
@@ -188,22 +186,18 @@ impl RenderedEvent {
         if nominal_bpm > 0.0 { f64::from(source_sample_rate) * 60.0 / nominal_bpm * self.stretch_ratio } else { 0.0 }
     }
 
-    /// warp marker で配置が決まるか (Raw は無視する)。
+    /// warp marker で配置が決まるか (元の速さで読む間は無視する)。
     fn is_warped(&self) -> bool {
-        self.beat_markers.len() >= 2 && self.stretch_mode != StretchMode::Raw
+        self.beat_markers.len() >= 2 && !self.plays_at_native_rate()
     }
 
-    /// 伸び縮みする配置で、take 内の拍 `beat` に来る素材の位置 (source 窓の頭から)。1 拍あたり `frames_per_beat` frame、
-    /// warp marker があればその写像 (marker は素材の位置を拍に留めるので、絶対位置を窓の頭へ寄せる)。
+    /// 伸び縮みする配置で、take 内の拍 `beat` に来る素材の位置 (source 窓の頭から)。Repitch は、移調の分だけ速く読む。
     ///
     /// **beat 領域**で持つのは、1 拍あたりの frame が **tempo に依らない**ため。tempo automation でも素材の位置が跳ばず、拍に
     /// ロックしたまま追従する。波形描画側 (`event_wave_spans` の `nominal_fpb * stretch`) と同一の量。
     fn placed_at(&self, beat: f64, frames_per_beat: f64) -> f64 {
-        #[allow(clippy::cast_precision_loss)]
-        match common::audio_render::warp_source_frame(beat, &self.beat_markers).filter(|_| self.is_warped()) {
-            Some(frame) => frame - self.source_start_frames as f64,
-            None => beat * frames_per_beat,
-        }
+        let speed = if self.stretch_mode == StretchMode::Repitch { self.pitch_factor } else { 1.0 };
+        common::audio_render::placed_frame(beat, &self.beat_markers, self.source_start_frames, frames_per_beat) * speed
     }
 
     /// 続きを見分けるための、この event の発音。
@@ -281,17 +275,12 @@ pub struct AudioClipRenderer {
     tempo: common::tempo_map::TempoMap,
 }
 
-/// 各 slice が鳴り始める所を決める ([`RenderedEvent::slice_at`])。
+/// 各 slice が鳴り始める拍を決める ([`RenderedEvent::slice_beats`])。
 fn place_slices(schedule: &mut [RenderedEvent], sources: &HashMap<AudioSourceId, Arc<AudioSourceBuffer>>) {
     for ev in schedule.iter_mut().filter(|ev| ev.stretch_mode == StretchMode::Slice) {
-        let per_beat = sources.get(&ev.source_id).map_or(0.0, |s| ev.source_frames_per_beat(s.sample_rate));
-        ev.slice_at = if ev.is_warped() && per_beat > 0.0 {
-            let triggers = common::audio_render::slice_triggers(&ev.onsets, &ev.beat_markers, ev.source_start_frames, per_beat);
-            triggers.iter().map(|beat| beat * per_beat).collect()
-        } else {
-            #[allow(clippy::cast_precision_loss)]
-            ev.onsets.iter().map(|&o| o as f64).collect()
-        };
+        let Some(source) = sources.get(&ev.source_id) else { continue };
+        let per_beat = ev.source_frames_per_beat(source.sample_rate);
+        ev.slice_beats = common::audio_render::slice_triggers(&ev.onsets, &ev.beat_markers, ev.source_start_frames, per_beat);
     }
 }
 
@@ -635,9 +624,6 @@ fn push_clip_events(
         // 経路次第で未 sort のまま入る可能性がある。 audio thread の
         // `slice_sample_at` は `partition_point` 前提で sorted を期待
         // するので、 compile 時 (off-RT) に一度 sort し直して保証する。
-        let mut onsets_sorted = event.onsets.clone();
-        onsets_sorted.sort_unstable();
-        onsets_sorted.dedup();
         schedule.push(RenderedEvent {
             track_idx,
             cell_clip_id,
@@ -673,8 +659,8 @@ fn push_clip_events(
             fade_out_end_beats: event.take_head_beats + event.event_length_beats + event.fade_out_trail_beats,
             reversed: event.reversed,
             stretch_mode: event.stretch_mode,
-            onsets: onsets_sorted,
-            slice_at: Vec::new(),
+            onsets: common::audio_render::sorted_onsets(&event.onsets).into_owned(),
+            slice_beats: Vec::new(),
             beat_markers: common::audio_render::sorted_markers(&event.beat_markers).into_owned(),
             natural: None,
             raw_head: clip.raw_anchor(event),
@@ -1062,8 +1048,6 @@ pub fn render_audio_events<'p>(
         // 伸縮率 1.0 近傍 (= 大多数) では正しい出力と一致する。
         let src_frames_per_beat = event.source_frames_per_beat(buffer.sample_rate);
         let stretch_map = |el: u64| event.placed_at(first_beat + el.saturating_sub(el_start) as f64 / samples_per_beat, src_frames_per_beat);
-        // warp marker のある Repitch も、移調の分だけ速く読む (波形の描画と同じ)。
-        let placed_speed = if event.stretch_mode == StretchMode::Repitch { read_stride / time_stride } else { 1.0 };
         // エンジンの `u` 座標系: Stretch は source 位置 (du = SR 比)、tape / slice は出力 sample (du = 1)。
         let at = if event.stretch_mode == StretchMode::Stretch {
             StreamAt { voice: event.voice(), el_start, du: time_stride, u: stretch_map(el_start) }
@@ -1073,7 +1057,7 @@ pub fn render_audio_events<'p>(
         // compile 時に移調されうると決まった event だけが移調 / 追従を受ける (容量計画と食い違う値は捨てる)。
         let transpose = if event.transposable {
             let placed = event.stretch_mode == StretchMode::Stretch || event.is_warped();
-            let pos = if placed { stretch_map(el_start) * placed_speed } else { anchor_el(el_start) as f64 * effective_pitch_ratio + raw_at };
+            let pos = if placed { stretch_map(el_start) } else { anchor_el(el_start) as f64 * effective_pitch_ratio + raw_at };
             let source_frame = crate::pitch_map::event_source_frame(event, pos);
             pitch.audio_semitones(event, source_frame, first_beat + event.origin_beat)
         } else {
@@ -1099,59 +1083,56 @@ pub fn render_audio_events<'p>(
         };
         // 拍の印に付いて伸び縮みしている間は、素の出力も印の所を読む (Stretch は、エンジンへ替わるときと、エンジンが無いとき)。
         let follows_marks = event.is_warped() && !at_original_speed;
-        // エンジンが、この区間の終わりから `ahead` sample 先で読む take 内の拍 (テンポの表で進む)。
-        let beat_ahead = |ahead: u64| table.beat_after(first_beat + span.beats, ahead as f64);
+        // エンジンは、この区間の終わりより先を読む。
+        let ahead_of = |el: u64| el.saturating_sub(el_start + span.frames as u64);
+        // take の頭から `el` sample 目の、take 内の拍。区間の中は buffer の頭から数え (平均のテンポで数えると、分割の切り口で読む位置が
+        // 変わる)、先はテンポの表で進む。
+        let beat_at = |el: u64| match ahead_of(el) {
+            ahead if ahead > 0 && table.tempo.varies() => table.beat_after(first_beat + span.beats, ahead as f64),
+            _ => playhead_beats + tempo.beats((first_i as u64 + el.saturating_sub(el_start)) as f64, sample_rate) - event.origin_beat,
+        };
         // take の頭から `el` sample 目の素の出力。stretch_mode ごとに source sample 取得経路を分岐する。
-        // - Raw / Repitch: 直接 source を読む (linear interp、 Repitch は比に tempo_ratio 込み)
+        // - Raw / Repitch: 直接 source を読む (linear interp、 Repitch は比にテンポと伸縮込み)
         // - Slice: transient slicing。 onset (event.onsets) を slice trigger に tempo 追従再生
         // - Stretch: 本来はスペクトル経路。 ここに来るのは engine 不在の degrade だけ
         let read = |el: u64, position: Option<&mut TapeCursor>| {
             let (start, end) = (event.source_start_frames, event.source_end_frames);
-            // エンジンはこの区間より先を読む。
-            let ahead = el.saturating_sub(el_start + span.frames as u64);
             if event.stretch_mode == StretchMode::Slice {
                 let (onsets, frames) = (&event.onsets, buffer_frames);
                 // テンポが動く曲では、切れ目の拍から鳴らした sample 数で進む ([`RenderedEvent::placed_at`] と同じ、拍の配置)。いま居る拍も同じ表で
                 // sample に写す — `el` は鳴らした数なので、変調で速さが変わった曲や、曲がループしても鳴り続けるセルでは、表の値と別の
                 // ものになる。
-                let moving = timeline.as_ref().filter(|t| t.tempo.varies() && src_frames_per_beat > 0.0);
-                let slice_el = if moving.is_some() && ahead > 0 { (beat_ahead(ahead) * samples_per_beat).max(0.0) as u64 } else { beat_el(el) };
-                let since = |onset: f64| {
-                    let t = moving?;
-                    let here = first_i as f64 + el.saturating_sub(el_start + ahead) as f64;
-                    let beat = first_beat + tempo.beats(here, sample_rate) - tempo.beats(first_i as f64, sample_rate);
-                    let since = t.elapsed(beat) + ahead as f64 - t.elapsed(onset / src_frames_per_beat);
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let since = (since - 1e-3).ceil().max(0.0) as u64;
-                    Some(since)
-                };
-                // slice 配置にも clip 長 stretch + tempo 追従を合成 (instant)。
+                let moving = table.tempo.varies();
+                let slice_el = if moving && ahead_of(el) > 0 { (beat_at(el) * samples_per_beat).max(0.0) as u64 } else { beat_el(el) };
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let since = |start: f64| moving.then(|| (table.elapsed(beat_at(el)) - table.elapsed(start) - 1e-3).ceil().max(0.0) as u64);
                 return slice_sample_at(
                     el,
                     slice_el,
                     raw_at,
-                    follow_instant,
-                    time_stride,
+                    samples_per_beat,
                     read_stride,
                     l_plane,
                     r_plane,
                     start,
                     end,
                     frames,
-                    (onsets, &event.slice_at),
+                    (onsets, &event.slice_beats),
                     event.reversed,
                     position,
                     since,
                 );
             }
             let (anchor, position) = if follows_marks {
-                // 拍は buffer の頭から数える (区間の平均のテンポで数えると、分割の切り口で読む位置が変わる)。
-                let beat = if ahead > 0 && table.tempo.varies() {
-                    beat_ahead(ahead)
-                } else {
-                    playhead_beats + tempo.beats((first_i as u64 + el.saturating_sub(el_start)) as f64, sample_rate) - event.origin_beat
+                let beat = match position {
+                    // 変調したテンポは表に無いので、先読みは鳴らした分を数え続ける (表で進むと、buffer ごとに跳ぶ)。
+                    Some(c) if table.tempo.is_modulated() => {
+                        let bpm = tempo.bpm_at(first_i as f64 + el.saturating_sub(el_start) as f64);
+                        c.beat_pos(el, beat_at(el), bpm / (60.0 * f64::from(sample_rate)))
+                    }
+                    _ => beat_at(el),
                 };
-                (event.placed_at(beat, src_frames_per_beat) * placed_speed, None)
+                (event.placed_at(beat, src_frames_per_beat), None)
             } else {
                 (anchor_el(el) as f64 * tape_ratio + event.natural.unwrap_or(raw_at), position)
             };
@@ -1438,9 +1419,7 @@ fn source_frame_lerp(
 /// Phase 5 follow-up (StretchMode::Slice): transient-based slice 再生。
 /// `onsets` (= source 内 transient sample 位置) で分割した slice を、 各 slice
 /// の trigger beat 位置で出力に流す。 slice は **native rate で再生** (= pitch
-/// 保持、 source 整数 index 直読)、 slice の trigger 位置は
-/// `onsets[i] / tempo_ratio` で出力 sample 位置にマップされる (= 拍子に
-/// ロック)。
+/// 保持、 source 整数 index 直読)、 slice の trigger 位置は拍 (`RenderedEvent::slice_beats`) で決まる。
 ///
 /// MVP scope (Ableton / Live 流の Slice mode):
 /// - tempo 上昇 (= ratio > 1): slice が出力上で詰まる → 1 つ前の slice が
@@ -1461,10 +1440,7 @@ fn slice_sample_at(
     event_local: u64,
     // 切れ目が無いとき、take の頭で読む素材の位置。
     raw_at: f64,
-    tempo_ratio: f64,
-    // **時間軸** の換算比 (= `source_sr / engine_sr`)。 slice の **trigger 位置の
-    // 写像** に効く。 落とすと source SR ≠ engine SR で slice 境界が出力上でずれる。
-    time_stride: f64,
+    samples_per_beat: f64,
     // slice **内部** の読み進み (= `time_stride × pitch_factor`)。 移調すると slice
     // 本体が速く / 遅くなる (= Ableton Beats mode の Transpose と同じで、 trigger
     // グリッドは動かず slice の鳴る長さだけ変わる)。
@@ -1474,11 +1450,11 @@ fn slice_sample_at(
     source_start: u64,
     source_end: u64,
     buffer_frames: u64,
-    // 切れ目と、それぞれが鳴り始める所 (`RenderedEvent::slice_at`)。
-    (onsets, slice_at): (&[u64], &[f64]),
+    // 切れ目と、それぞれが鳴り始める拍 (`RenderedEvent::slice_beats`)。
+    (onsets, slice_beats): (&[u64], &[f64]),
     reversed: bool,
     state: Option<&mut TapeCursor>,
-    // 切れ目 (鳴り始める所) から鳴らした sample 数。`None` = テンポが一定なので、`event_local` から求める。
+    // 切れ目 (鳴り始める拍) から鳴らした sample 数。`None` = テンポが一定なので、`event_local` から求める。
     timed: impl Fn(f64) -> Option<u64>,
 ) -> (f32, f32) {
     let source_len = source_end.saturating_sub(source_start);
@@ -1503,29 +1479,18 @@ fn slice_sample_at(
         .unwrap_or((0.0, 0.0));
     }
 
-    // 出力 sample 位置 event_local が含まれる slice を探す。 出力 sample →
-    // source frame の写像率 `map_rate` (= 時間軸の伸縮 × SR 比) で両空間を往復する:
-    // slice i の trigger 出力位置 = `slice_at[i] / map_rate`。 binary search で
-    // 「`slice_at[i] / map_rate <= event_local` を満たす最大 i」 を求める
-    // (map_rate > 0 なら monotonically increasing)。
-    let map_rate = tempo_ratio * time_stride;
-    if !map_rate.is_finite() || map_rate <= 0.0 {
+    // 出力 sample 位置 event_local が含まれる slice = 鳴り始めが event_local 以前の、最後の slice。丸めで 1 sample 手前に見えないよう、
+    // わずかに甘く見る。
+    #[allow(clippy::cast_precision_loss)]
+    let here = event_local as f64 + 1e-6;
+    let count = slice_beats.partition_point(|beat| beat * samples_per_beat <= here);
+    let Some(&start_beat) = count.checked_sub(1).and_then(|i| slice_beats.get(i)) else {
+        // まだ最初の slice の前。
         return (0.0, 0.0);
-    }
-    let threshold = event_local as f64 * map_rate;
-    // partition_point: slice_at[i] <= threshold な要素数 = i のとき返る。 i-1
-    // が「該当 slice index」 (= i == 0 なら slice 開始前で silence)。
-    let count = slice_at.partition_point(|&o| o <= threshold);
-    if count == 0 {
-        // event_local が onsets[0] / map_rate より前 (= まだ最初の slice 前)
-        // の場合は silence。 これは onsets[0] > 0 のときのみ起き、 通常は
-        // onsets[0] = 0 で event 開始と同時に最初の slice が triggered。
-        return (0.0, 0.0);
-    }
-    // slice trigger 出力位置 (sample 単位): `slice_at[i] / map_rate` の floor。
+    };
     // 整数化で 1 sample 単位の誤差。take の頭より手前で鳴り始めた slice は負。
-    let onset = slice_at[count - 1];
-    let since = || timed(onset).unwrap_or_else(|| (event_local as i64).saturating_sub((onset / map_rate).floor() as i64).max(0) as u64);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let since = || timed(start_beat).unwrap_or_else(|| (event_local as i64).saturating_sub((start_beat * samples_per_beat + 1e-6).floor() as i64).max(0) as u64);
     // slice 内 elapsed。 出力上の sample 数に read_stride を掛けて source frame
     // へ写す (= slice 本体は native rate 再生、 移調時のみその比で速くなる)。
     let (slice_idx, slice_local) = match state {
@@ -1689,7 +1654,7 @@ mod render_tests {
             reversed: false,
             stretch_mode: mode,
             onsets,
-            slice_at: Vec::new(),
+            slice_beats: Vec::new(),
             beat_markers: Vec::new(),
                 natural: None,
                 raw_head: None,
@@ -1790,7 +1755,7 @@ mod render_tests {
                 reversed: false,
                 stretch_mode: StretchMode::Raw,
                 onsets: Vec::new(),
-                slice_at: Vec::new(),
+                slice_beats: Vec::new(),
                 beat_markers: Vec::new(),
                 natural: None,
                 raw_head: None,
@@ -1900,7 +1865,7 @@ mod render_tests {
                 reversed: false,
                 stretch_mode: StretchMode::Raw,
                 onsets: Vec::new(),
-                slice_at: Vec::new(),
+                slice_beats: Vec::new(),
                 beat_markers: Vec::new(),
                 natural: None,
                 raw_head: None,
@@ -2317,7 +2282,7 @@ mod render_tests {
             reversed: false,
             stretch_mode: mode,
             onsets: Vec::new(),
-            slice_at: Vec::new(),
+            slice_beats: Vec::new(),
             beat_markers: Vec::new(),
                 natural: None,
                 raw_head: None,
@@ -2666,7 +2631,7 @@ mod render_tests {
             reversed: false,
             stretch_mode: mode,
             onsets: Vec::new(),
-            slice_at: Vec::new(),
+            slice_beats: Vec::new(),
             beat_markers: Vec::new(),
             natural: None,
             raw_head: None,
@@ -2921,7 +2886,7 @@ mod wave_span_binding_tests {
             reversed: event.reversed,
             stretch_mode: event.stretch_mode,
             onsets,
-            slice_at: Vec::new(),
+            slice_beats: Vec::new(),
             beat_markers,
                 natural: None,
                 raw_head: None,

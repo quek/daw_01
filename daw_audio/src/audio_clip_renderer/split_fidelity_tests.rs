@@ -407,6 +407,36 @@ fn warp_marker_のある_repitch_と_slice_も分割前と同じ音を読む() {
     }
 }
 
+/// テンポ宛の変調で、鳴るテンポが表と違っても、エンジンを通す Repitch は、一様な marker があっても無くても同じ音を読む (先読みの位置が
+/// buffer ごとに跳ばない)。
+#[test]
+fn 変調したテンポで鳴らしても_marker_のある_repitch_は跳ばない() {
+    let src = source(48_000, 96_000);
+    let plain = AudioEvent { formant_semitones: 3.0, ..event(StretchMode::Repitch, 4.0) };
+    let marker = |source_frame, locked_beat| BeatMarker { source_frame, locked_beat };
+    let marked = AudioEvent { beat_markers: vec![marker(0, 0.0), marker(96_000, 4.0)], ..plain.clone() };
+    let [plain, marked] = [plain, marked].map(|ev| {
+        let mut song = Scene::new(ev, Arc::clone(&src)).song();
+        song.song_mod_routings.push(common::model::ModRouting {
+            id: 1,
+            target: common::model::AutomationTarget::SongTempo,
+            source_id: 1,
+            depth: 0.1,
+            polarity: common::model::Polarity::Unipolar,
+            enabled: true,
+        });
+        let mut player = Player::new(&song, &src);
+        player.speed = 1.1;
+        let mut out = Vec::new();
+        while player.playhead < 4.0 {
+            out.extend(player.next(&song, 512, 0, None));
+        }
+        out
+    });
+    let (max, rel) = difference(&plain, &marked);
+    assert!(rel < 1e-3, "最大 {max:.3e} エネルギー比 {rel:.3e}");
+}
+
 /// 測定器の対照: 同じ分割でも後ろの片を **別のトラック** (= 別のエンジン pool で、ストリームを引き継げない)
 /// に置くと、切り口で prime し直した差が出て、スペクトル経路の許容を大きく超える。 上のテストが
 /// 「引き継ぎが切れたら落ちる」ことの確認。
@@ -875,11 +905,20 @@ fn 描いた_fade_の線は鳴る音のゲインと一致する() {
 #[test]
 fn 片の引き継ぎと_fade_ランプは_audio_thread_で確保しない() {
     let src = source(48_000, 96_000);
-    let ev = AudioEvent { pitch_semitones: 4.0, fade_in_beats: 2.0, fade_out_beats: 2.0, ..event(StretchMode::Stretch, 5.5) };
-    let mut song = Scene::new(ev, Arc::clone(&src)).song();
+    let faded = |mode| AudioEvent { pitch_semitones: 4.0, formant_semitones: 3.0, fade_in_beats: 2.0, fade_out_beats: 2.0, ..event(mode, 5.5) };
+    let marker = |source_frame, locked_beat| BeatMarker { source_frame, locked_beat };
+    let beat_markers = vec![marker(0, 0.0), marker(40_000, 3.0), marker(96_000, 5.5)];
+    assert_no_alloc_while_split(&src, faded(StretchMode::Stretch));
+    assert_no_alloc_while_split(&src, AudioEvent { beat_markers: beat_markers.clone(), ..faded(StretchMode::Repitch) });
+    assert_no_alloc_while_split(&src, AudioEvent { beat_markers, onsets: vec![0, 20_000, 45_000, 71_000], ..faded(StretchMode::Slice) });
+}
+
+#[cfg(feature = "rt-assert")]
+fn assert_no_alloc_while_split(src: &Arc<AudioSourceBuffer>, ev: AudioEvent) {
+    let mut song = Scene::new(ev, Arc::clone(src)).song();
     split(&mut song, Split::Clips, &CUTS, 5.5);
     let mut cached = HashMap::new();
-    cached.insert(1u32, Arc::clone(&src));
+    cached.insert(1u32, Arc::clone(src));
     let renderer = compile_audio_schedule(&song, Some(&AudioClipRenderer::new(Vec::new(), cached)), &RecordingSources::default(), None, ENGINE_SR, false);
     assert_eq!(renderer.engines_per_track.first().copied(), Some(1), "片は重ならないのでエンジンは 1 基");
     let mut engines = vec![StretchEngine::new(ENGINE_SR).expect("engine")];

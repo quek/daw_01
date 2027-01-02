@@ -352,7 +352,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         }
 
         // ---- ドラッグ端オートスクロール (piano roll) ----
-        // drag 中、pointer が grid 端の hot-zone に入ったら view を自動スクロールし、掴んでいる対象が
+        // drag 中、pointer が grid 端の帯に少しとどまったら view を自動スクロールし、掴んでいる対象が
         // カーソルに追従し続ける。横 (beat) は `ScrollByBeats` delta、縦 (pitch) は `SetTopPitch` 絶対値
         // (top_pitch は u8 なので端数を `edge_pitch_accum` に貯めて整数 semitone 単位で発火)。note drag /
         // create は相対 delta なので実スクロール px ぶん anchor を逆 shift して追従させる (時間範囲は

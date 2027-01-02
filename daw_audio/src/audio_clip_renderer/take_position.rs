@@ -42,6 +42,8 @@ pub struct TapeCursor {
     last_el: u64,
     /// `last_el` で読んだ素材の位置 (tape)。スライスを読んだ後は、続きが無い (`NaN`)。
     pos: f64,
+    /// `last_el` で読んだ take 内の拍 ([`Self::beat_pos`])。ほかの読み方をした後は、続きが無い (`NaN`)。
+    beat: f64,
     /// 鳴っているスライスの番号と、その頭の sample。
     slice: (usize, u64),
     /// 元の速さで読む発音の、素材の位置の起点 ([`RawLine::start`])。
@@ -100,7 +102,8 @@ impl TapeCursor {
         next_el: 0,
         next_on_timeline: 0.0,
         last_el: u64::MAX,
-        pos: 0.0,
+        pos: f64::NAN,
+        beat: f64::NAN,
         slice: (usize::MAX, 0),
         raw: RawStart::NONE,
         native: false,
@@ -137,8 +140,15 @@ impl TapeCursor {
     /// tape (Raw / Repitch) の素材の位置。続きなら `step` を足し、続きでなければ `anchor` から始める。
     pub(super) fn tape_pos(&mut self, el: u64, anchor: f64, step: f64) -> f64 {
         self.pos = if self.reads_on(el) && !self.pos.is_nan() { self.pos + step } else { anchor };
-        self.last_el = el;
+        (self.last_el, self.beat) = (el, f64::NAN);
         self.pos
+    }
+
+    /// 拍で位置が決まる読み方の、take 内の拍。続きなら `step` を足し、続きでなければ `anchor` から始める。
+    pub(super) fn beat_pos(&mut self, el: u64, anchor: f64, step: f64) -> f64 {
+        self.beat = if self.reads_on(el) && !self.beat.is_nan() { self.beat + step } else { anchor };
+        (self.last_el, self.pos) = (el, f64::NAN);
+        self.beat
     }
 
     /// 鳴らすスライスと、その頭からの sample 数。`found` は拍から求めた番号、`since` はその頭からの sample 数。
@@ -147,7 +157,7 @@ impl TapeCursor {
         let (playing, from) = self.slice;
         // 頭からの数だけで決まるので、読み飛ばした所 (フェードで音量が 0 の sample) があってもよい。
         let reads_on = self.last_el != u64::MAX && self.last_el.wrapping_add(1) <= el;
-        (self.last_el, self.pos) = (el, f64::NAN);
+        (self.last_el, self.pos, self.beat) = (el, f64::NAN, f64::NAN);
         if reads_on && (playing == found || playing == found + 1) {
             return (playing, el.wrapping_sub(from));
         }
