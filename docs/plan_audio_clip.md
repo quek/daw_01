@@ -226,9 +226,9 @@ import するファイルは **`<project_dir>/samples/<basename>_<hash8>.<ext>`*
 | Mode | 説明 | M1 実装 | 後続実装 |
 |---|---|---|---|
 | **Raw** | tempo / project BPM を無視、 source 元速度で再生 | ○ default | — |
-| **Repitch** | playback speed = pitch ratio (tape 風)。 Pitch field と project tempo 比に従って source frame stride を変える | ○ (linear interp) | sinc / Lanczos M3+ |
+| **Repitch** | playback speed = pitch ratio (tape 風)。 Pitch field と project tempo 比に従って source frame stride を変える。 warp marker の間ごとに速さが変わり、音の高さも一緒に変わる | ○ (linear interp) | sinc / Lanczos M3+ |
 | **Stretch** | スペクトル (位相ボコーダ)。 tempo に合わせ伸縮、 pitch / formant を独立に制御 | ○ (Signalsmith Stretch を vendoring、 r.md #40) | 時間変化 point 列 |
-| **Slice** | transient で割って各 slice を native rate 再生 | ○ (onset 自動検出 = r.md #8 B1) | beat markers 手編集 |
+| **Slice** | transient で割って各 slice を native rate 再生。 warp marker は slice の鳴り始めを動かす (中身は伸び縮みしない) | ○ (onset 自動検出 = r.md #8 B1) | — |
 
 Formant は全 mode で有効 (Stretch は「0 = 原音の声質を保持」、 テープ系は「0 = 素通し」)。
 詳細は `docs/plan_clip_stretch.md` §7。 grain size 等の Bitwig 詳細パラメータは未対応。
@@ -296,7 +296,7 @@ piano_roll が開くのと並列で、 audio clip ダブルクリックで Audio
 | `Alt` を押して drag を始める | 帯や端の上からでも、時間の範囲を選ぶ |
 | 片をクリック / `Ctrl` / `Shift`+クリック | その片を選ぶ / 外接まで広げる / 起点からそこまで |
 | 波形をダブルクリック / `Alt`+クリック | warp marker を足す (marker の上なら消す)。Raw は Stretch になり、両端にも置くので、1 つ引くだけで効く |
-| warp marker を drag | そこの音のタイミングをずらす (両隣の marker の間だけが伸び縮みする) |
+| warp marker を drag | そこの音のタイミングをずらす (両隣の marker の間だけが変わる。Repitch は音の高さも、Slice は切れ目の鳴り始めだけ) |
 | 空白領域へ file system からファイル drag&drop | 新規 event 追加 (drop 位置 = `event_start_in_clip_beats`) |
 | 右クリック | 選択範囲 (範囲の外なら、その片) の逆再生 / 複製 / 削除 / ファイルから追加 |
 | `Ctrl+D` / `Ctrl+X` / `Ctrl+C` / `Delete` | 選択範囲に効く (片の途中なら端で切る、[plan_range_selection.md](plan_range_selection.md) §8.1) |

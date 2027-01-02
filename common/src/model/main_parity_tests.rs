@@ -214,7 +214,11 @@ fn raw_を含まない曲は_編集を重ねても錨が入る前と同じ() {
             ..raw_event()
         };
         event.onsets = (0..8).map(|i| i * event.source_end_frames / 8).collect();
-        if rng.below(4) == 0 {
+        // warp marker は、当時は Stretch だけが読み (今は Repitch と Slice も読む)、逆再生の片では素材の頭に届いた所で伸縮がずれた
+        // ので、marker のある曲は、順に読む Stretch のまま (今の動きは `audio_take` の検査が見る)。
+        let marked = rng.below(4) == 0;
+        if marked {
+            (event.stretch_mode, event.reversed) = (StretchMode::Stretch, false);
             let mark = |source_frame, locked_beat| BeatMarker { source_frame, locked_beat };
             event.beat_markers = vec![mark(0, 0.0), mark(event.source_end_frames / 3, 4.0), mark(event.source_end_frames, 8.0)];
         }
@@ -295,8 +299,8 @@ fn raw_を含まない曲は_編集を重ねても錨が入る前と同じ() {
                     let shown = shown_indices(now.song.clip_contents[&clip.content_id].audio_events().unwrap(), clip.content_window());
                     let targets = vec![(key, shown)];
                     let semitones = [-12.0, -5.0, 0.0, 7.0, 12.0][rng.below(5)];
-                    let mode = MODES[rng.below(3)];
-                    let what = rng.below(4);
+                    let mode = if marked { StretchMode::Stretch } else { MODES[rng.below(3)] };
+                    let what = rng.below(4).max(usize::from(marked));
                     let changes = |e: &AudioEvent| match what {
                         0 => true,
                         1 => e.stretch_mode != mode,

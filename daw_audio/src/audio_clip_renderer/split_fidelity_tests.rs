@@ -388,6 +388,25 @@ fn stretch_と_warp_はストリームを引き継いで分割前と同じ音に
     }
 }
 
+#[test]
+fn warp_marker_のある_repitch_と_slice_も分割前と同じ音を読む() {
+    let src = source(48_000, 96_000);
+    let marker = |source_frame, locked_beat| BeatMarker { source_frame, locked_beat };
+    let markers = vec![marker(0, 0.0), marker(30_000, 1.8), marker(60_000, 2.6), marker(96_000, 4.0)];
+    let repitch = AudioEvent { beat_markers: markers.clone(), pitch_semitones: -2.0, ..event(StretchMode::Repitch, 4.0) };
+    let slice = AudioEvent { beat_markers: markers, onsets: vec![0, 20_000, 45_000, 71_000], ..event(StretchMode::Slice, 4.0) };
+    for how in [Split::Content, Split::Clips] {
+        for (label, ev) in [("repitch warp", &repitch), ("slice warp", &slice)] {
+            assert_tape_fidelity(label, &Scene::new(ev.clone(), Arc::clone(&src)), &CUTS, how);
+            let ramp = Scene { tempo: Some((90.0, 150.0)), ..Scene::new(ev.clone(), Arc::clone(&src)) };
+            assert_tape_fidelity(label, &ramp, &CUTS, how);
+            // エンジンを通す間 (フォルマント) は、先読みの読み方も続きになる。
+            let formant = AudioEvent { formant_semitones: 3.0, ..ev.clone() };
+            assert_spectral_fidelity(label, &Scene::new(formant, Arc::clone(&src)), &CUTS, how);
+        }
+    }
+}
+
 /// 測定器の対照: 同じ分割でも後ろの片を **別のトラック** (= 別のエンジン pool で、ストリームを引き継げない)
 /// に置くと、切り口で prime し直した差が出て、スペクトル経路の許容を大きく超える。 上のテストが
 /// 「引き継ぎが切れたら落ちる」ことの確認。

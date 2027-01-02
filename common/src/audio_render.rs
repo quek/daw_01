@@ -472,31 +472,17 @@ fn push_native_rate_spans(
     }
 }
 
-/// `StretchMode::Stretch` + warp marker (>= 2 本) の区分線形 span。
-/// `granular_sample_at` の warp path (`warp_source_frame` で beat → source frame)
-/// と同じ写像を、 marker 境界で区切った線形区間の列として返す。
+/// warp marker (>= 2 本) の区分線形 span (`Stretch` / `Repitch`)。[`warp_source_frame`] の写像を、 marker 境界で
+/// 区切った線形区間の列として返す。`speed` = 窓の頭から読む速さに掛かる倍率 (Repitch の移調。Stretch は 1)。
 fn warp_wave_spans(
     out: &mut Vec<WaveSpan>,
     event: &crate::model::AudioEvent,
     source_start: u64,
     window: u64,
     len_beats: f64,
+    speed: f64,
 ) {
-    // engine (compile) は locked_beat 昇順 + dedup 済を前提にするので、 描画も同じ
-    // 正規化を通す (未 sort データで描画と再生がずれるのを防ぐ)。
-    let mut sorted_buf: Vec<BeatMarker>;
-    let markers: &[BeatMarker] = if event
-        .beat_markers
-        .windows(2)
-        .all(|w| !at_or_after(w[0].locked_beat, w[1].locked_beat))
-    {
-        &event.beat_markers
-    } else {
-        sorted_buf = event.beat_markers.clone();
-        sorted_buf.sort_by(|a, b| a.locked_beat.total_cmp(&b.locked_beat));
-        sorted_buf.dedup_by(|a, b| same_beat(a.locked_beat, b.locked_beat));
-        &sorted_buf
-    };
+    let markers = &*sorted_markers(&event.beat_markers);
     if markers.len() < 2 {
         return;
     }
@@ -536,8 +522,8 @@ fn warp_wave_spans(
             event.reversed,
             b0,
             b1,
-            sf0 - base,
-            sf1 - base,
+            (sf0 - base) * speed,
+            (sf1 - base) * speed,
             head,
         );
         head = false;
@@ -546,7 +532,7 @@ fn warp_wave_spans(
 
 /// `StretchMode::Slice` の span 列 (`slice_sample_at` と同じ写像)。
 ///
-/// - trigger の event-local 拍 = `onsets[i] / place_fpb`
+/// - trigger の event-local 拍 = [`slice_triggers`] (warp marker が無ければ `onsets[i] / place_fpb`)
 ///   (`place_fpb = source_frames_per_beat × stretch`。 engine の
 ///   `onsets[i] / (tempo_ratio × time_stride)` を engine SR / current bpm が
 ///   約分された形で表したもの)
@@ -579,9 +565,9 @@ fn slice_wave_spans(
         &sorted_buf
     };
     let win = window as f64;
-    for (i, &o) in onsets.iter().enumerate() {
+    let triggers = slice_triggers(onsets, &sorted_markers(&event.beat_markers), source_start, place_fpb);
+    for (i, (&o, &start_beat)) in onsets.iter().zip(&triggers).enumerate() {
         let o_f = o as f64;
-        let start_beat = o_f / place_fpb;
         if start_beat >= len_beats {
             // trigger が event 外 → これ以降の slice は鳴らない (直前 slice の cut
             // だけは下の next_trigger_beat 経由で既に効いている)。
@@ -594,7 +580,7 @@ fn slice_wave_spans(
         if o_f >= win || src_end <= o_f {
             continue;
         }
-        let next_trigger_beat = next.map_or(f64::INFINITY, |n| n as f64 / place_fpb);
+        let next_trigger_beat = triggers.get(i + 1).copied().unwrap_or(f64::INFINITY);
         push_native_rate_spans(
             out,
             source_start,
@@ -608,6 +594,10 @@ fn slice_wave_spans(
             native,
         );
     }
+    // warp marker が頭より手前へ送った slice は、途中から鳴る。
+    if triggers.first().is_some_and(|&t| t < 0.0) {
+        crop_wave_spans(out, 0.0, len_beats);
+    }
 }
 
 /// 波形**描画**の SSoT: この audio event を「どの拍区間に source のどの範囲を描くか」
@@ -619,7 +609,7 @@ fn slice_wave_spans(
 /// `stretch =` [`stretch_ratio_for`]、 `pitch =` [`pitch_factor`]):
 /// - `Raw`: 流れた 1 秒あたり `source_sr × pitch` frame 消費
 ///   (伸縮に追従しない = **実時間** で source を消費するので tempo に依存する)
-/// - `Repitch`: 1 span、 `nominal_fpb × stretch × pitch` (tape 式、 tempo 不変)
+/// - `Repitch`: `Stretch` と同じ配置に `pitch` を掛けた速さ (tape 式、 tempo 不変)
 /// - `Stretch`: warp marker が 2 本以上なら marker 区間ごとの区分線形、 無ければ
 ///   1 span で `nominal_fpb × stretch` (ピッチ / フォルマントは長さに影響しない、
 ///   tempo 不変)。 r.md #40 でスペクトル方式 (signalsmith-stretch) に置換されたが、
@@ -628,7 +618,7 @@ fn slice_wave_spans(
 ///   engine 不在時の degrade 経路 (`tape_ratio = time_stride × follow_instant`) も
 ///   拍領域では同じ量なので、 どちらに落ちても描画は一致する
 /// - `Slice`: onset ごとに 1 slice。 trigger 拍 = `onsets[i] / (nominal_fpb × stretch)`
-///   で **tempo 不変**、 slice 本体は Raw と同じ native rate なので、
+///   (warp marker があればその写像の逆、 [`slice_triggers`]) で **tempo 不変**、 slice 本体は Raw と同じ native rate なので、
 ///   伸ばせば **gap**、 詰めれば **cut**
 ///
 /// `tempo` が曲線 (SongTempo automation) のときは、 native rate 区間だけ拍に対して
@@ -785,16 +775,14 @@ fn take_wave_spans(
             window as f64,
             &native,
         ),
-        StretchMode::Repitch => uniform(out, nominal_fpb * stretch * pitch),
-        StretchMode::Stretch => {
+        StretchMode::Repitch | StretchMode::Stretch => {
+            let speed = if event.stretch_mode == StretchMode::Repitch { pitch } else { 1.0 };
             if event.beat_markers.len() >= 2 {
-                warp_wave_spans(out, event, source_start, window, len_beats);
-                if out.is_empty() {
-                    // marker が全部退化 → granular も uniform に fallback する。
-                    uniform(out, nominal_fpb * stretch);
-                }
-            } else {
-                uniform(out, nominal_fpb * stretch);
+                warp_wave_spans(out, event, source_start, window, len_beats, speed);
+            }
+            if out.is_empty() {
+                // marker が無いか、全部退化している → engine も一様な伸縮に戻る。
+                uniform(out, nominal_fpb * stretch * speed);
             }
         }
         StretchMode::Slice => {
@@ -909,6 +897,40 @@ pub fn warp_source_frame(event_beat: f64, markers: &[BeatMarker]) -> Option<f64>
             .saturating_sub(1);
         lerp(&markers[i], &markers[i + 1])
     }
+}
+
+/// [`warp_source_frame`] の前提 (`locked_beat` の厳密な昇順) に揃えた marker。揃っていれば借用のまま。
+#[must_use]
+pub fn sorted_markers(markers: &[BeatMarker]) -> std::borrow::Cow<'_, [BeatMarker]> {
+    if markers.windows(2).all(|w| !at_or_after(w[0].locked_beat, w[1].locked_beat)) {
+        return markers.into();
+    }
+    let mut sorted = markers.to_vec();
+    sorted.sort_by(|a, b| a.locked_beat.total_cmp(&b.locked_beat));
+    sorted.dedup_by(|a, b| same_beat(a.locked_beat, b.locked_beat));
+    sorted.into()
+}
+
+/// [`warp_source_frame`] の逆: 素材の `frame` が鳴る event-local 拍。素材の進まない区間は決まらない (`None`)。
+fn warp_beat_of(frame: f64, markers: &[BeatMarker]) -> Option<f64> {
+    let last = markers.len().checked_sub(2)?;
+    let i = markers.partition_point(|m| m.source_frame as f64 <= frame).saturating_sub(1).min(last);
+    let (a, b) = (&markers[i], &markers[i + 1]);
+    let frames = b.source_frame as f64 - a.source_frame as f64;
+    (frames > 0.0).then(|| a.locked_beat + (frame - a.source_frame as f64) * (b.locked_beat - a.locked_beat) / frames)
+}
+
+/// Slice の各 slice が鳴り始める event-local 拍 (昇順)。`onsets` は source 窓の頭 `source_start` からの frame (昇順)、
+/// `markers` は [`sorted_markers`]、`place_fpb` は marker の無いときの 1 拍あたりの frame。描画と再生が共有する。
+#[must_use]
+pub fn slice_triggers(onsets: &[u64], markers: &[BeatMarker], source_start: u64, place_fpb: f64) -> Vec<f64> {
+    let warped: Option<Vec<f64>> = onsets.iter().map(|&o| warp_beat_of(source_start as f64 + o as f64, markers)).collect();
+    let mut triggers = warped.unwrap_or_else(|| onsets.iter().map(|&o| o as f64 / place_fpb).collect());
+    // 素材が逆に並ぶ marker でも、切れ目は順に鳴らす。
+    for i in 1..triggers.len() {
+        triggers[i] = triggers[i].max(triggers[i - 1]);
+    }
+    triggers
 }
 
 /// B12 (r.md #8): onset (source frame) を beat grid に snap した warp markers に
@@ -1287,7 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn wave_spans_follow_warp_markers_only_in_stretch_mode() {
+    fn wave_spans_follow_warp_markers_in_every_mode_but_raw() {
         // 0..2 拍が source 前半 8000 frame、 2..4 拍が残り 40000 frame という非一様 warp。
         let markers = vec![bm(0, 0.0), bm(8_000, 2.0), bm(48_000, 4.0)];
         let mut ev = span_event(StretchMode::Stretch, 48_000, 4.0, 0.0);
@@ -1299,13 +1321,22 @@ mod tests {
         assert!((spans[0].end_beat - 2.0).abs() < 1e-9);
         assert_eq!((spans[1].source_start, spans[1].source_end), (8_000, 48_000));
 
-        // 同じ marker が残ったまま Slice / Raw にすると、 再生は marker を無視する
-        // ので描画も無視しなければならない (= 旧 audio_editor の markers 優先分岐バグ)。
-        for mode in [StretchMode::Raw, StretchMode::Repitch, StretchMode::Slice] {
-            ev.stretch_mode = mode;
-            let spans = spans_of(&ev);
-            assert_eq!(spans.len(), 1, "{mode:?} は warp 形状を描かない: {spans:?}");
-        }
+        // Repitch は同じ区切りを、移調の分だけ速く読む。
+        ev.stretch_mode = StretchMode::Repitch;
+        assert_eq!(spans_of(&ev), spans);
+        ev.pitch_semitones = 12.0;
+        assert_eq!(spans_of(&ev)[0].source_end, 16_000);
+        ev.pitch_semitones = 0.0;
+
+        // Slice は切れ目の鳴り始めだけが動く (中身は 1 拍 24000 frame のまま)。
+        ev.stretch_mode = StretchMode::Slice;
+        ev.onsets = vec![0, 4_000, 28_000];
+        let slices: Vec<(f64, u64)> = spans_of(&ev).iter().map(|s| (s.start_beat, s.source_end - s.source_start)).collect();
+        assert_eq!(slices, [(0.0, 4_000), (1.0, 24_000), (3.0, 20_000)]);
+
+        // Raw は元の速さのまま。
+        ev.stretch_mode = StretchMode::Raw;
+        assert_eq!(spans_of(&ev).len(), 1);
     }
 
     #[test]
@@ -1801,6 +1832,22 @@ mod tests {
                 AudioEvent {
                     beat_markers: vec![bm(0, 0.0), bm(9_000, 1.2), bm(40_000, 2.9), bm(48_000, 4.0)],
                     ..base(StretchMode::Stretch, 4.0)
+                },
+            ),
+            (
+                "repitch warp",
+                AudioEvent {
+                    beat_markers: vec![bm(0, 0.0), bm(9_000, 1.2), bm(40_000, 2.9), bm(48_000, 4.0)],
+                    pitch_semitones: -3.0,
+                    ..base(StretchMode::Repitch, 4.0)
+                },
+            ),
+            (
+                "slice warp",
+                AudioEvent {
+                    beat_markers: vec![bm(3_000, 0.0), bm(9_000, 1.2), bm(40_000, 2.9), bm(48_000, 4.0)],
+                    onsets: vec![0, 11_000, 23_000, 37_000],
+                    ..base(StretchMode::Slice, 4.0)
                 },
             ),
             ("slice gaps", AudioEvent { onsets: vec![0, 11_000, 23_000, 37_000], ..base(StretchMode::Slice, 5.0) }),

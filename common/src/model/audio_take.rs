@@ -156,6 +156,7 @@ impl AudioEvent {
         let (head, end) = (self.take_head_beats - lead, self.take_head_beats + self.event_length_beats + trail);
         let p0 = self.read_pos_at(head, native_fpb).clamp(0.0, win);
         let p1 = self.read_pos_at(end, native_fpb).clamp(p0, win);
+        self.pin_slice_start(head, p0, native_fpb);
         self.take_head_beats = head;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         self.take_window(p0.round() as u64, p1.round() as u64);
@@ -238,16 +239,61 @@ impl AudioEvent {
         }
         self.source_end_frames = self.source_start_frames + new_window;
         self.rebase_onsets(shift, new_window);
-        let (ds, dw) = (self.source_start_frames as i128 - old_start as i128, new_window as i128 - old_window as i128);
-        for m in &mut self.beat_markers {
-            m.locked_beat -= head;
-            if self.reversed {
-                // 逆再生の読み位置 = 2・窓の頭 + 窓 − 1 − marker の frame を保つ。
-                let sf = i128::from(m.source_frame) + 2 * ds + dw;
-                m.source_frame = u64::try_from(sf.max(0)).unwrap_or(u64::MAX);
-            }
-        }
+        #[allow(clippy::cast_precision_loss)]
+        self.move_markers(old_start, shift as f64, -head);
         self.take_head_beats = 0.0;
+    }
+
+    /// source 窓の頭を `old_start` から動かした後、warp marker を、同じ音を指す所へ付け直す。`shift` = 読み始めが素材の先へ
+    /// 進んだ frame (手前へ伸ばしたら負)、`beats` = take の頭が動いた分の拍。
+    ///
+    /// marker の frame は、窓の頭から読む向きに数える。Repitch の移調はその数に掛かるので、進んだ分は割り戻す。
+    fn move_markers(&mut self, old_start: u64, shift: f64, beats: f64) {
+        if self.beat_markers.is_empty() {
+            return;
+        }
+        let speed = if self.stretch_mode == StretchMode::Repitch { self.pitch_speed() } else { 1.0 };
+        #[allow(clippy::cast_precision_loss)]
+        let moved = |m: &super::BeatMarker| (m.locked_beat + beats, m.source_frame as f64 - old_start as f64 - shift / speed);
+        let nodes: Vec<(f64, f64)> = crate::audio_render::sorted_markers(&self.beat_markers).iter().map(moved).collect();
+        #[allow(clippy::cast_precision_loss)]
+        let start = self.source_start_frames as f64;
+        self.beat_markers = marks_through(&nodes, start);
+    }
+
+    /// warp marker のある Slice の take の頭を、拍 `head` (素材の `read` を鳴らしている) へ移す前に、そこから鳴り始めるように
+    /// 留める。鳴っている slice の途中だけ (次の slice の鳴り始めは動かさない)。
+    fn pin_slice_start(&mut self, head: f64, read: f64, native_fpb: f64) {
+        if self.stretch_mode != StretchMode::Slice || self.beat_markers.len() < 2 {
+            return;
+        }
+        let (onsets, triggers) = self.slices(native_fpb);
+        let next = triggers.iter().position(|&t| t > head);
+        #[allow(clippy::cast_precision_loss)]
+        let sounding = next != Some(0) && next.is_none_or(|i| read < onsets[i] as f64);
+        if !sounding {
+            return;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let start = super::BeatMarker { source_frame: self.source_start_frames + read.round() as u64, locked_beat: head };
+        let Some(i) = next else {
+            // 後に切れ目が無ければ、頭から鳴らすだけ。
+            self.beat_markers.clear();
+            return;
+        };
+        let next = super::BeatMarker { source_frame: self.source_start_frames + onsets[i], locked_beat: triggers[i] };
+        self.beat_markers.retain(|m| m.locked_beat > next.locked_beat);
+        self.beat_markers.splice(0..0, [start, next]);
+    }
+
+    /// 昇順の onset と、それぞれが鳴り始める take の拍。
+    fn slices(&self, native_fpb: f64) -> (Vec<u64>, Vec<f64>) {
+        use crate::audio_render::{slice_triggers, sorted_markers};
+        let mut onsets = self.onsets.clone();
+        onsets.sort_unstable();
+        let rate = self.take_frames_per_beat(native_fpb);
+        let triggers = slice_triggers(&onsets, &sorted_markers(&self.beat_markers), self.source_start_frames, rate);
+        (onsets, triggers)
     }
 
     /// 拍で読む所が決まる event が、take の拍 `beat` で鳴らしている素材の位置 (絶対位置の frame)。
@@ -260,30 +306,26 @@ impl AudioEvent {
     fn read_pos_at(&self, beat: f64, native_fpb: f64) -> f64 {
         let rate = self.take_frames_per_beat(native_fpb);
         let pitch = crate::audio_render::pitch_factor(self.pitch_semitones);
+        #[allow(clippy::cast_precision_loss)]
+        let placed = || {
+            crate::audio_render::warp_source_frame(beat, &crate::audio_render::sorted_markers(&self.beat_markers))
+                .map_or(beat * rate, |sf| sf - self.source_start_frames as f64)
+        };
         match self.stretch_mode {
             StretchMode::Raw => beat * native_fpb * pitch,
-            StretchMode::Repitch => beat * rate * pitch,
-            StretchMode::Stretch => {
-                let mut markers = self.beat_markers.clone();
-                markers.sort_by(|a, b| a.locked_beat.total_cmp(&b.locked_beat));
-                #[allow(clippy::cast_precision_loss)]
-                crate::audio_render::warp_source_frame(beat, &markers)
-                    .map_or(beat * rate, |sf| sf - self.source_start_frames as f64)
-            }
+            StretchMode::Repitch => placed() * pitch,
+            StretchMode::Stretch => placed(),
             StretchMode::Slice => {
                 // 最後に鳴り始めた slice の頭から native rate で読み進めた位置 (次の slice の頭で止まる)。
-                #[allow(clippy::cast_precision_loss)]
-                let trigger = |o: u64| o as f64 / rate;
-                let mut onsets = self.onsets.clone();
-                onsets.sort_unstable();
-                match onsets.iter().rposition(|&o| trigger(o) <= beat) {
+                let (onsets, triggers) = self.slices(native_fpb);
+                match triggers.iter().rposition(|&t| t <= beat) {
                     #[allow(clippy::cast_precision_loss)]
                     Some(k) => {
-                        let read = onsets[k] as f64 + (beat - trigger(onsets[k])) * native_fpb * pitch;
+                        let read = onsets[k] as f64 + (beat - triggers[k]) * native_fpb * pitch;
                         onsets.get(k + 1).map_or(read, |&next| read.min(next as f64))
                     }
                     None if onsets.is_empty() => beat * native_fpb * pitch,
-                    None => beat * rate,
+                    None => placed(),
                 }
             }
         }
@@ -398,13 +440,9 @@ impl AudioEvent {
     /// take の頭に `beats` 拍 (`frames` frame) を足し、source 窓の頭を起点に持つ量 (slice の onset) と、take の頭を起点に持つ量
     /// (warp marker の拍) を同じだけずらす。 逆再生は take の頭が source 窓の **末尾** 側にあるので、末尾を伸ばす。
     fn grow_take_head(&mut self, frames: u64, beats: f64) {
+        let old_start = self.source_start_frames;
         if self.reversed {
             self.source_end_frames += frames;
-            // 逆再生の読み位置 = 窓の頭 + (窓 − 1 − u)、u = marker の frame − 窓の頭。 窓が伸びた分だけ
-            // u も進めないと同じ frame を読まない。
-            for m in &mut self.beat_markers {
-                m.source_frame = m.source_frame.saturating_add(frames);
-            }
         } else {
             self.source_start_frames -= frames;
         }
@@ -421,21 +459,18 @@ impl AudioEvent {
                 self.onsets.insert(0, 0);
             }
         }
-        for m in &mut self.beat_markers {
-            m.locked_beat += beats;
-        }
+        #[allow(clippy::cast_precision_loss)]
+        self.move_markers(old_start, -(frames as f64), beats);
         self.take_head_beats += beats;
     }
 
     /// take の尻に `beats` 拍 (`frames` frame) を足す。
     fn grow_take_tail(&mut self, frames: u64, beats: f64) {
         if self.reversed {
-            // 逆再生の尻は source 窓の頭側。 窓の頭が下がると同じ読み位置の u が変わらないよう、
-            // marker の frame を同じだけ下げる (読み位置 = 2・窓の頭 + 窓 − 1 − marker の frame)。
+            // 逆再生の尻は source 窓の頭側。
+            let old_start = self.source_start_frames;
             self.source_start_frames -= frames;
-            for m in &mut self.beat_markers {
-                m.source_frame = m.source_frame.saturating_sub(frames);
-            }
+            self.move_markers(old_start, 0.0, 0.0);
         } else {
             self.source_end_frames += frames;
         }
@@ -508,4 +543,65 @@ pub(super) fn take_extension(beats: f64, rate: f64, available: u64) -> Option<(u
     let frames = ((beats * rate).round().max(0.0) as u64).min(available);
     #[allow(clippy::cast_precision_loss)]
     (frames > 0).then(|| (frames, frames as f64 / rate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_render::{TempoMap, event_wave_spans, source_frame_at_beat};
+    use crate::model::BeatMarker;
+
+    /// 見えている拍 `beat` で鳴る素材。
+    fn heard(e: &AudioEvent, beat: f64) -> Option<f64> {
+        let mut spans = Vec::new();
+        event_wave_spans(e, 48_000, &TempoMap::constant(120.0), e.event_start_in_clip_beats, None, &mut spans);
+        source_frame_at_beat(&spans, beat)
+    }
+
+    /// warp marker のある音は、take の窓を詰めても、素材の残りへ伸ばしても、見えている音が変わらない。
+    #[test]
+    fn warp_marker_のある音は_窓を動かしても同じ素材を鳴らす() {
+        let mark = |source_frame, locked_beat| BeatMarker { source_frame, locked_beat };
+        let shown = AudioEvent {
+            event_start_in_clip_beats: 10.0,
+            event_length_beats: 3.0,
+            take_head_beats: 1.5,
+            take_tail_beats: 1.5,
+            source_start_frames: 100_000,
+            source_end_frames: 250_000,
+            beat_markers: vec![mark(100_000, 0.0), mark(128_000, 1.0), mark(150_000, 2.5), mark(205_000, 4.0), mark(250_000, 6.0)],
+            ..AudioEvent::default()
+        };
+        let reach = SourceReach::by_beats(24_000.0, 2_000_000);
+        type Edit = fn(&mut AudioEvent, &SourceReach<'_>);
+        let edits: [(&str, f64, Edit); 3] = [
+            ("詰める", 0.0, |e, _| e.rebase_take(24_000.0)),
+            ("頭を伸ばす", 2.5, |e, reach| e.trim_left(-2.5, reach, 0.1, 0.0)),
+            ("尻を伸ばす", 0.0, |e, reach| e.trim_right(2.5, reach, 0.1)),
+        ];
+        for stretch_mode in [StretchMode::Stretch, StretchMode::Repitch, StretchMode::Slice] {
+            for pitch_semitones in [0.0, 5.0, -5.0] {
+                for reversed in [false, true] {
+                    let onsets = if stretch_mode == StretchMode::Slice { vec![0, 20_000, 52_000, 90_000, 120_000] } else { Vec::new() };
+                    let before = AudioEvent { stretch_mode, pitch_semitones, reversed, onsets, ..shown.clone() };
+                    for (what, moved, edit) in &edits {
+                        let mut after = before.clone();
+                        edit(&mut after, &reach);
+                        assert_ne!(after, before, "前提: 変わる");
+                        for i in 0..60 {
+                            let beat = 0.025 + 0.05 * f64::from(i);
+                            let (was, now) = (heard(&before, beat), heard(&after, beat + moved));
+                            // 伸ばした素材が、鳴り終わった後の無音に続くのはよい。
+                            let same = match (was, now) {
+                                (Some(a), Some(b)) => (a - b).abs() < 4.0,
+                                (Some(_), None) => false,
+                                (None, now) => now.is_none() || *what != "詰める",
+                            };
+                            assert!(same, "{stretch_mode:?} 移調 {pitch_semitones} 逆 {reversed} {what} 拍 {beat}: {was:?} → {now:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
