@@ -10,7 +10,7 @@
 
 use daw_ui_core::{Edit, ListViewStyle, ModalStyle, Ui};
 use daw_ui_platform::PhysicalSize;
-use daw_ui_renderer::{GlyphArea, Rect};
+use daw_ui_renderer::{Color, GlyphArea, Rect};
 
 use super::floating_window::{self, CLOSE_W, TITLE_H};
 use super::root::MENU_H;
@@ -37,7 +37,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: PhysicalSize) {
     // スタイルは const にできない (runtime テーマを読めない、 r.md #48)。 パレット既定を
     // ベースに、 このピッカー固有の寸法 (行はフォント見本のぶん高い) を差分で上書きする。
     let p = &app.theme.core;
-    let modal_style = ModalStyle::from_palette(p);
+    // 後ろの字幕を見ながら選ぶので、画面を暗くしない。
+    let modal_style = ModalStyle { overlay_color: Color::TRANSPARENT, ..ModalStyle::from_palette(p) };
     let list_style =
         ListViewStyle { row_height: 28.0, radius: 3.0, ..ListViewStyle::from_palette(p) };
 
