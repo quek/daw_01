@@ -18,23 +18,28 @@ use crate::view::icons::{play_triangle, stop_square};
 
 const TOP_H: f32 = 22.0;
 const BOTTOM_H: f32 = 18.0;
+const FACTS_H: f32 = 14.0;
 
 /// 試聴欄の中の配置。
 pub struct PreviewLayout {
     pub play: Rect,
     pub auto: Rect,
+    /// 見立て (形・種類・BPM・キー)。
+    pub facts: Rect,
     pub wave: Rect,
     pub volume: Rect,
 }
 
 #[must_use]
 pub fn layout(rect: Rect) -> PreviewLayout {
-    let wave_y = rect.y + PAD + TOP_H + 4.0;
+    let facts_y = rect.y + PAD + TOP_H + 2.0;
+    let wave_y = facts_y + FACTS_H + 2.0;
     let bottom = rect.y + rect.h - 4.0 - BOTTOM_H;
     let right = rect.x + rect.w - PAD;
     PreviewLayout {
         play: Rect { x: rect.x + PAD, y: rect.y + PAD, w: 28.0, h: TOP_H },
         auto: Rect { x: right - 44.0, y: rect.y + PAD, w: 44.0, h: TOP_H },
+        facts: Rect { x: rect.x + PAD, y: facts_y, w: (rect.w - 2.0 * PAD).max(1.0), h: FACTS_H },
         wave: Rect { x: rect.x + PAD, y: wave_y, w: (rect.w - 2.0 * PAD).max(1.0), h: (bottom - 4.0 - wave_y).max(1.0) },
         volume: Rect { x: right - 110.0, y: bottom, w: 110.0, h: BOTTOM_H },
     }
@@ -66,6 +71,9 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     let title = preview.and_then(|v| v.path.file_name()).map(|n| n.to_string_lossy());
     ui.label_at_clipped("browser_preview_name", title.as_deref().unwrap_or(""), name, FONT, p.text);
 
+    if let Some(facts) = preview.and_then(|v| facts_text(app, v)) {
+        ui.label_at_clipped("browser_preview_facts", &facts, l.facts, 11.0, p.text);
+    }
     let wave = draw_picture(app, ui, preview, l.wave);
     if let Some(wave) = wave {
         draw_wave(app, ui, preview, wave);
@@ -88,6 +96,22 @@ fn draw_volume(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
         ui.push_edit(set(resp.displayed_value, true));
     }
     crate::view::hint::show(ui, rect, "試聴の音量 (MIDI には効きません)");
+}
+
+/// 「ループ・キック・128 BPM・Am」。音からの推定には「約」「?」を付ける。
+fn facts_text(app: &AppData, v: &Preview) -> Option<String> {
+    if !matches!(v.kind, FileKind::Audio | FileKind::Midi) {
+        return None;
+    }
+    let f = crate::browser_rows::facts_of(&app.browser_places(), &v.path);
+    let mut parts: Vec<String> = f.shape.iter().map(|s| s.label().to_string()).collect();
+    parts.extend(f.tags.iter().map(|t| t.label().to_string()));
+    parts.extend(f.bpm.map(|b| {
+        let digits = usize::from((b - b.round()).abs() > 0.05);
+        format!("{}{b:.digits$} BPM", if f.bpm_guessed { "約 " } else { "" })
+    }));
+    parts.extend(f.key.map(|k| format!("{}{}", k.label(), if f.key_guessed { "?" } else { "" })));
+    (!parts.is_empty()).then(|| parts.join("・"))
 }
 
 fn info_text(app: &AppData, preview: Option<&Preview>) -> String {

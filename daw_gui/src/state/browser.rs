@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::app_types::PluginCategory;
 use crate::browser_index::{FileKind, FolderIndex};
+use crate::sample_facts::worker::Listener;
+use crate::sample_facts::{Facts, Order, Shape, Tag, Wants};
 use crate::state::fm4_preset::PresetKey;
 
 /// コレクションの数 (数字キー 1〜7)。
@@ -35,8 +37,8 @@ pub fn clamp_w(w: f32) -> f32 {
     if w.is_finite() { w.clamp(MIN_W, MAX_W) } else { DEFAULT_W }
 }
 
-pub const DEFAULT_PREVIEW_H: f32 = 168.0;
-pub const MIN_PREVIEW_H: f32 = 92.0;
+pub const DEFAULT_PREVIEW_H: f32 = 184.0;
+pub const MIN_PREVIEW_H: f32 = 108.0;
 pub const MAX_PREVIEW_H: f32 = 640.0;
 
 /// 試聴欄の高さを有効範囲へ畳む (NaN は既定)。
@@ -207,6 +209,8 @@ pub struct Row {
     pub expanded: Option<bool>,
     /// 使えない理由 (読めなかった / 見つからないプラグイン)。
     pub missing: Option<&'static str>,
+    /// 素材の見立て。
+    pub facts: Option<Facts>,
 }
 
 impl Row {
@@ -228,12 +232,41 @@ pub struct RowsKey {
     pub generation: u64,
     /// 「このプロジェクト」を見ているときだけ、曲の素材の版。
     pub project: Option<(ProjectKey, u64)>,
+    pub wants: Wants,
+    pub order: Order,
+}
+
+/// 絞り込みの選び方 (曲のテンポとキーは、行を組むときに読む)。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Filter {
+    pub tag: Option<Tag>,
+    pub shape: Option<Shape>,
+    pub tempo: Option<TempoChoice>,
+    pub key: Option<KeyChoice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TempoChoice {
+    /// 曲のテンポに近い。
+    Song,
+    Between(f32, f32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyChoice {
+    /// 曲のキーに合う。
+    Song,
+    Tonic(u8),
 }
 
 /// 1 つの場所の索引。
 #[derive(Debug, Clone, Default)]
 pub struct PlaceIndex {
     pub index: Option<Arc<FolderIndex>>,
+    /// `index` の並びの見立て。
+    pub facts: Vec<Facts>,
+    /// まだ聴いていない素材の数。
+    pub unheard: usize,
     pub scan: Option<Scan>,
 }
 
@@ -381,6 +414,11 @@ pub struct BrowserState {
     pub forward: Vec<(Label, String)>,
     /// 場所とプリセットを 1 度読んだ (パネルを初めて開いたとき)。
     pub loaded: bool,
+    pub filter: Filter,
+    pub order: Order,
+    /// 素材を聴いて回るスレッド (場所を読んだら起こす)。
+    pub listener: Option<Listener>,
+    pub first_tick: Option<Instant>,
     pub expanded: HashSet<RowId>,
     pub rows: Vec<Row>,
     pub rows_key: Option<RowsKey>,

@@ -57,7 +57,7 @@ impl Harness {
         h.write_samples();
         h.ev(Ev::Toggle);
         h.ev(Ev::AddPlaces(vec![h.samples()]));
-        h.pump(|h| !h.app.ui_ephemeral.browser.is_scanning());
+        h.pump(|h| !h.app.ui_ephemeral.browser.is_scanning() && h.app.ui_ephemeral.browser.places.values().all(|p| p.unheard == 0));
         h.ev(Ev::Show(Label::Place(h.samples())));
         h.settle();
         h
@@ -551,6 +551,15 @@ fn shots() {
         std::thread::sleep(Duration::from_millis(300));
         browser::picture::sync_offscreen(&mut h.app, &mut renderer);
         shot(&mut h, &mut renderer, "film");
+        h.ev(Ev::SetFilter(daw_gui::state::browser::Filter { shape: Some(daw_gui::sample_facts::Shape::OneShot), ..Default::default() }));
+        h.ev(Ev::Shuffle);
+        let _ = h.settle();
+        h.click(h.row("Kick 2.wav"));
+        h.pump(|h| h.app.ui_ephemeral.browser.preview.as_ref().is_some_and(|p| p.content.is_some()));
+        shot(&mut h, &mut renderer, "filtered");
+        h.ev(Ev::SetFilter(Default::default()));
+        h.ev(Ev::SetOrder(daw_gui::sample_facts::Order::Best));
+        let _ = h.settle();
         h.press(h.row("Snare.wav"));
         let over = (LANE_X, 300.0);
         let _ = h.frame(PointerFrame { primary_pressed: true, ..hover((700.0, 300.0)) });

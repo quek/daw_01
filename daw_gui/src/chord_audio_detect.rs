@@ -134,6 +134,20 @@ pub fn detect_audio_chords(
     out
 }
 
+/// 全体の chroma (倍音を差し引いた、pitch class ごとの強さ)。0 = C。
+#[must_use]
+pub fn chroma(samples: &[Vec<f32>], sample_rate: u32) -> [f64; 12] {
+    let frames = samples.iter().map(Vec::len).max().unwrap_or(0);
+    let mut out = [0.0; 12];
+    if sample_rate > 0 {
+        let fft_len = fft_len_for(sample_rate);
+        for frame in analyse(samples, frames, sample_rate, fft_len, fft_len / 2) {
+            out.iter_mut().zip(frame.chroma).for_each(|(sum, c)| *sum += c);
+        }
+    }
+    out
+}
+
 /// 約 0.17 秒 (44.1 / 48 kHz で 8192) の 2 の冪。A1 (55 Hz) 付近の半音 (約 3 Hz) を分ける分解能。
 fn fft_len_for(sample_rate: u32) -> usize {
     let want = (f64::from(sample_rate) * 0.17) as usize;

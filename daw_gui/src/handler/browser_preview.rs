@@ -3,7 +3,7 @@
 //! 音声は daw_audio がファイルを自分で読んで鳴らす (`AudioCommand::FilePreview`)。MIDI は、選んでいるトラックの音源へ
 //! ノートを送る (MIDI Capture の試聴と同じ口)。欄に描く波形 / ノートは、こちらが別スレッドで読む。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -53,22 +53,7 @@ impl AppData {
             let (wanted, proxy) = (Arc::clone(&b.preview_wanted), self.ipc.event_proxy.clone());
             std::thread::spawn(move || {
                 let keep_going = || wanted.load(Ordering::Relaxed) == request;
-                match crate::browser_preview::picture(&path, kind, &keep_going) {
-                    Some(Ok(picture)) => {
-                        let silent = picture.film.is_some_and(|f| !f.has_audio);
-                        proxy.send(AppEvent::Browser(Ev::PreviewPicture { request, picture: Arc::new(picture) }));
-                        if silent {
-                            return;
-                        }
-                    }
-                    Some(Err(reason)) => {
-                        return proxy.send(AppEvent::Browser(Ev::PreviewLoaded { request, content: Err(reason) }));
-                    }
-                    None => {}
-                }
-                if let Some(content) = crate::browser_preview::load(&path, kind, &keep_going) {
-                    proxy.send(AppEvent::Browser(Ev::PreviewLoaded { request, content: content.map(Arc::new) }));
-                }
+                read_file(&path, kind, request, &keep_going, &|ev| proxy.send(AppEvent::Browser(ev)));
             });
         }
         if self.ui_prefs.browser.auto_preview {
@@ -234,5 +219,23 @@ impl AppData {
         if commit {
             self.persist_app_config();
         }
+    }
+}
+
+/// 別スレッドで: 絵、音とノートの順に読んで渡す。
+fn read_file(path: &Path, kind: FileKind, request: u64, keep_going: &dyn Fn() -> bool, send: &dyn Fn(Ev)) {
+    match crate::browser_preview::picture(path, kind, keep_going) {
+        Some(Ok(picture)) => {
+            let silent = picture.film.is_some_and(|f| !f.has_audio);
+            send(Ev::PreviewPicture { request, picture: Arc::new(picture) });
+            if silent {
+                return;
+            }
+        }
+        Some(Err(reason)) => return send(Ev::PreviewLoaded { request, content: Err(reason) }),
+        None => {}
+    }
+    if let Some(content) = crate::browser_preview::load(path, kind, keep_going) {
+        send(Ev::PreviewLoaded { request, content: content.map(Arc::new) });
     }
 }

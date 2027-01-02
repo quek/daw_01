@@ -8,9 +8,10 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
 use crate::event_browser::BrowserEvent as Ev;
-use crate::state::browser::COLLECTIONS;
+use crate::state::browser::{COLLECTIONS, Filter};
 
 pub(crate) mod drag;
+pub mod filter;
 mod list;
 mod preview;
 pub mod picture;
@@ -49,6 +50,8 @@ pub struct Layout {
     /// 検索語を消すボタン (打ってあるときだけ)。
     pub clear: Rect,
     pub rescan: Rect,
+    /// 絞り込みと並び順 ([`filter`])。
+    pub filter: Rect,
     pub sidebar: Rect,
     pub list: Rect,
     /// 一覧の下の 1 行 (件数 / 読み込み中)。
@@ -67,7 +70,8 @@ pub fn layout(app: &AppData, area: Rect) -> Layout {
     // 低い窓では、一覧に半分を残す。
     let preview_h = app.ui_prefs.browser.preview_h.min((area.h * 0.5).max(crate::state::browser::MIN_PREVIEW_H));
     let preview = Rect { x: area.x, y: area.y + area.h - preview_h, w, h: preview_h };
-    let body_y = area.y + HEADER_H;
+    let filter = Rect { x: area.x, y: area.y + HEADER_H, w, h: filter::H };
+    let body_y = filter.y + filter.h;
     let body_h = (preview.y - body_y).max(0.0);
     let list_x = area.x + SIDEBAR_W;
     let status_h = 18.0;
@@ -78,6 +82,7 @@ pub fn layout(app: &AppData, area: Rect) -> Layout {
         search,
         clear: Rect { x: search.x + search.w - CLEAR_W, w: CLEAR_W, ..search },
         rescan,
+        filter,
         sidebar: Rect { x: area.x, y: body_y, w: SIDEBAR_W, h: body_h },
         list: Rect { x: list_x, y: body_y, w: (area.x + w - list_x).max(1.0), h: (body_h - status_h).max(0.0) },
         status: Rect { x: list_x, y: preview.y - status_h, w: (area.x + w - list_x).max(1.0), h: status_h },
@@ -122,7 +127,13 @@ pub fn take_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
         }
     }
     if ui.take_shortcut("escape") {
-        send(ui, if b.query.is_empty() { Ev::Focus(false) } else { Ev::SetQuery(String::new()) });
+        send(ui, if !b.query.is_empty() {
+            Ev::SetQuery(String::new())
+        } else if b.filter != Filter::default() {
+            Ev::SetFilter(Filter::default())
+        } else {
+            Ev::Focus(false)
+        });
     }
 }
 
@@ -152,6 +163,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
     let l = layout(app, area);
     draw_header(app, ui, &l);
+    filter::draw(app, ui, l.filter);
     sidebar::draw(app, ui, l.sidebar);
     list::draw(app, ui, l.list, l.status);
     preview::draw(app, ui, l.preview);

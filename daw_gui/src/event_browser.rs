@@ -7,8 +7,10 @@ use std::sync::Arc;
 use common::model::ChainRef;
 
 use crate::app_types::ImportTrackTarget;
-use crate::browser_index::FolderIndex;
-use crate::state::browser::{ItemId, Label, Picture, PreviewContent, RowId};
+use crate::browser_index::{FolderIndex, NodeId};
+use crate::sample_facts::Order;
+use crate::sample_facts::sound::SoundFacts;
+use crate::state::browser::{Filter, ItemId, Label, Picture, PreviewContent, RowId};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// 曲のどこへ入れるか。
@@ -45,6 +47,12 @@ pub enum BrowserEvent {
     SetQuery(String),
     /// 検索語を消して、打ち直せるように検索欄へ。
     ClearQuery,
+    SetFilter(Filter),
+    SetOrder(Order),
+    /// ばらばらに並べ直す (押すたびに違う並び)。
+    Shuffle,
+    /// 素材を聴いた結果。
+    Heard { root: PathBuf, index: Arc<FolderIndex>, facts: Vec<(NodeId, SoundFacts)>, left: usize },
     /// 一覧の行を作り直す (元が変わったのを画面が見つけた)。
     Refresh,
     /// 一覧がキーを受け取るか。

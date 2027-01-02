@@ -2,12 +2,12 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use common::fm4_presets::Category;
 
 use crate::app_types::{PluginCategory, PluginPickEntry};
-use crate::browser_index::{FileKind, FolderIndex, KindSet, NodeId, place_name, search};
+use crate::browser_index::{FileKind, Find, KindSet, NodeId, Placed, natural_cmp, place_name, search};
+use crate::sample_facts::{Facts, Order, Wants};
 use crate::state::browser::{BrowserPrefs, COLLECTIONS, Group, ItemId, Label, Row, RowId};
 use crate::state::fm4_preset::Entry as Fm4Entry;
 use crate::track_preset_store::PresetEntry;
@@ -36,7 +36,7 @@ pub struct Sources<'a> {
     pub fm4: Vec<Fm4Entry<'a>>,
     pub track_presets: &'a [PresetEntry],
     /// 走査の済んだ場所 (足した順)。
-    pub places: Vec<Arc<FolderIndex>>,
+    pub places: Vec<Placed<'a>>,
     /// 開いている曲の素材 (名前、ファイル)。
     pub project: Vec<(String, PathBuf)>,
 }
@@ -60,32 +60,50 @@ fn files_of(label: &Label) -> Option<KindSet> {
 }
 
 #[must_use]
-pub fn build(src: &Sources<'_>, label: &Label, query: &str, expanded: &HashSet<RowId>) -> Built {
-    let mut out = Out { src, expanded, built: Built::default() };
-    if query.trim().is_empty() {
-        out.browse(label);
+pub fn build(src: &Sources<'_>, view: &View<'_>) -> Built {
+    let mut out = Out { src, view, built: Built::default() };
+    if view.is_tree() {
+        out.browse(view.label);
     } else {
-        out.find(label, query);
+        out.find(view.label, view.query);
+        out.arrange();
     }
     out.built
 }
 
+/// 何をどう見るか。
+#[derive(Debug, Clone, Copy)]
+pub struct View<'a> {
+    pub label: &'a Label,
+    pub query: &'a str,
+    pub wants: Wants,
+    pub order: Order,
+    pub expanded: &'a HashSet<RowId>,
+}
+
+impl View<'_> {
+    /// 探していない間は木、探すか並べ替えるときは平らな一覧。
+    fn is_tree(&self) -> bool {
+        self.query.trim().is_empty() && !self.wants.any() && self.order == Order::Best
+    }
+}
+
 struct Out<'a> {
     src: &'a Sources<'a>,
-    expanded: &'a HashSet<RowId>,
+    view: &'a View<'a>,
     built: Built,
 }
 
 impl Out<'_> {
     fn item(&mut self, depth: u8, item: ItemId, name: &str, detail: &str, missing: Option<&'static str>) {
         let (name, detail) = (name.to_string(), detail.to_string());
-        self.built.rows.push(Row { id: RowId::Item(item), depth, name, detail, expanded: None, missing });
+        self.built.rows.push(Row { id: RowId::Item(item), depth, name, detail, expanded: None, missing, facts: None });
     }
 
     /// 開閉する行を足す。戻り値 = 中身も出すか。
     fn parent(&mut self, depth: u8, id: RowId, name: &str) -> bool {
-        let open = self.expanded.contains(&id);
-        let row = Row { id, depth, name: name.to_string(), detail: String::new(), expanded: Some(open), missing: None };
+        let open = self.view.expanded.contains(&id);
+        let row = Row { id, depth, name: name.to_string(), detail: String::new(), expanded: Some(open), missing: None, facts: None };
         self.built.rows.push(row);
         open
     }
@@ -102,8 +120,28 @@ impl Out<'_> {
         self.item(depth, ItemId::TrackPreset(p.id), &p.name, &p.tracks.join("、"), None);
     }
 
-    fn file(&mut self, depth: u8, path: PathBuf, name: &str, detail: &str) {
-        self.item(depth, ItemId::File(path), name, detail, None);
+    fn file(&mut self, depth: u8, path: PathBuf, name: &str, detail: &str, facts: Facts) {
+        let id = RowId::Item(ItemId::File(path));
+        let (name, detail) = (name.to_string(), detail.to_string());
+        self.built.rows.push(Row { id, depth, name, detail, expanded: None, missing: None, facts: Some(facts) });
+    }
+
+    /// 合う・合わないを行ごとに見て、並べ替える (ファイルは [`search`] が先に選んである)。
+    fn arrange(&mut self) {
+        let (wants, order) = (self.view.wants, self.view.order);
+        let rows = &mut self.built.rows;
+        if wants.any() {
+            rows.retain(|r| r.facts.is_some_and(|f| wants.allow(&f)));
+        }
+        match order {
+            Order::Best => {}
+            Order::Name => rows.sort_by(|a, b| natural_cmp(&a.name, &b.name)),
+            Order::Bpm | Order::Length => {
+                let measure = |r: &Row| order.measure(&r.facts.unwrap_or_default());
+                rows.sort_by(|a, b| measure(a).total_cmp(&measure(b)));
+            }
+            Order::Random(seed) => rows.sort_by_cached_key(|r| Order::shuffled(seed, &r.id)),
+        }
     }
 
     // ---- 検索していないとき (木) ----
@@ -126,12 +164,12 @@ impl Out<'_> {
             Label::Samples | Label::Midi | Label::Visuals => self.places(files_of(label).unwrap_or(KindSet::ALL)),
             Label::ThisProject => {
                 for (name, path) in &self.src.project {
-                    self.file(0, path.clone(), name, "");
+                    self.file(0, path.clone(), name, "", facts_of(&self.src.places, path));
                 }
             }
             Label::Place(root) => {
-                if let Some(index) = self.src.places.iter().find(|p| p.root == *root) {
-                    self.folder(index, NodeId::ROOT, 0, KindSet::ALL);
+                if let Some(index) = self.src.places.iter().find(|p| p.index.root == *root) {
+                    self.folder(*index, NodeId::ROOT, 0, KindSet::ALL);
                 }
             }
             Label::Collection(n) => self.collection(*n, None),
@@ -163,20 +201,22 @@ impl Out<'_> {
     }
 
     fn places(&mut self, kinds: KindSet) {
-        for index in &self.src.places {
-            if index.holds(kinds) && self.parent(0, RowId::Folder(index.root.clone()), &place_name(&index.root)) {
-                self.folder(index, NodeId::ROOT, 1, kinds);
+        for place in &self.src.places {
+            let root = &place.index.root;
+            if place.index.holds(kinds) && self.parent(0, RowId::Folder(root.clone()), &place_name(root)) {
+                self.folder(*place, NodeId::ROOT, 1, kinds);
             }
         }
     }
 
-    fn folder(&mut self, index: &FolderIndex, at: NodeId, depth: u8, kinds: KindSet) {
+    fn folder(&mut self, place: Placed<'_>, at: NodeId, depth: u8, kinds: KindSet) {
+        let index = place.index;
         for id in index.children(at, kinds) {
             let path = index.path(id);
             if index.kind(id).is_some() {
-                self.file(depth, path, index.name(id), "");
+                self.file(depth, path, index.name(id), "", place.facts(id));
             } else if self.parent(depth, RowId::Folder(path), index.name(id)) {
-                self.folder(index, id, depth.saturating_add(1), kinds);
+                self.folder(place, id, depth.saturating_add(1), kinds);
             }
         }
     }
@@ -217,7 +257,8 @@ impl Out<'_> {
                 (path.file_name()?.to_string_lossy().into_owned(), folder, None)
             }
         };
-        Some(Row { id: RowId::Item(item), depth: 0, name, detail, expanded: None, missing })
+        let facts = if let ItemId::File(path) = &item { Some(facts_of(&self.src.places, path)) } else { None };
+        Some(Row { id: RowId::Item(item), depth: 0, name, detail, expanded: None, missing, facts })
     }
 
     // ---- 検索中 (平らな一覧。デバイス、プリセット、ファイルの順) ----
@@ -231,11 +272,12 @@ impl Out<'_> {
         if *label == Label::ThisProject {
             let hits = crate::fuzzy::search(&src.project, query, |(name, _)| [name.as_str()]);
             for (name, path) in hits {
-                self.file(0, path.clone(), name, "");
+                self.file(0, path.clone(), name, "", facts_of(&src.places, path));
             }
             return;
         }
-        if matches!(label, Label::All | Label::Devices(_)) {
+        let only_samples = self.view.wants.any();
+        if matches!(label, Label::All | Label::Devices(_)) && !only_samples {
             let devices = src.devices.iter().filter(|e| match label {
                 Label::Devices(category) => is_in(e, *category),
                 _ => true,
@@ -244,7 +286,7 @@ impl Out<'_> {
                 self.device(0, e);
             }
         }
-        if matches!(label, Label::All | Label::Presets) {
+        if matches!(label, Label::All | Label::Presets) && !only_samples {
             for e in crate::fuzzy::search(&src.fm4, query, |e| [e.name, e.category.label()]) {
                 self.fm4(0, e, &format!("FM シンセ / {}", e.category.label()));
             }
@@ -259,16 +301,16 @@ impl Out<'_> {
 
     fn find_files(&mut self, label: &Label, query: &str, kinds: KindSet) {
         let all = &self.src.places;
-        let places: Vec<&FolderIndex> = match label {
-            Label::Place(root) => all.iter().filter(|p| p.root == *root).map(|p| &**p).collect(),
+        let places: Vec<Placed<'_>> = match label {
+            Label::Place(root) => all.iter().filter(|p| p.index.root == *root).copied().collect(),
             // 別の場所の中にある場所は、同じファイルが 2 度出るので数えない。
-            _ => all.iter().filter(|p| !is_inside_another(&p.root, all)).map(|p| &**p).collect(),
+            _ => all.iter().filter(|p| !is_inside_another(&p.index.root, all)).copied().collect(),
         };
-        let (hits, total) = search(&places, query, kinds, MAX_HITS);
+        let (hits, total) = search(&places, &Find { query, kinds, wants: self.view.wants, order: self.view.order }, MAX_HITS);
         for &(at, id) in &hits {
-            let (index, folder) = (places[at], places[at].folder(id));
+            let (index, folder) = (places[at].index, places[at].index.folder(id));
             let detail = if folder.is_empty() { place_name(&index.root) } else { folder };
-            self.file(0, index.path(id), index.name(id), &detail);
+            self.file(0, index.path(id), index.name(id), &detail, places[at].facts(id));
         }
         self.built.hidden = total - hits.len();
     }
@@ -278,8 +320,15 @@ fn is_in(e: &PluginPickEntry, category: PluginCategory) -> bool {
     e.categories.iter().any(|c| c.matches_filter(category))
 }
 
-fn is_inside_another(root: &Path, all: &[Arc<FolderIndex>]) -> bool {
-    all.iter().any(|p| p.root != root && root.starts_with(&p.root))
+fn is_inside_another(root: &Path, all: &[Placed<'_>]) -> bool {
+    all.iter().any(|p| p.index.root != root && root.starts_with(&p.index.root))
+}
+
+/// `path` の見立て。場所の外のファイルは、名前だけから。
+#[must_use]
+pub fn facts_of(places: &[Placed<'_>], path: &Path) -> Facts {
+    let known = places.iter().find_map(|p| Some(p.facts(p.index.find(path)?)));
+    known.unwrap_or_else(|| Facts::of(&crate::sample_facts::names::read(&path.to_string_lossy()), None))
 }
 
 #[cfg(test)]
@@ -312,7 +361,7 @@ mod tests {
         std::fs::write(inner.join("piano loop.wav"), b"").unwrap();
         std::fs::write(dir.path().join("piano.mid"), b"").unwrap();
         let places: Vec<_> =
-            [dir.path(), &inner].map(|p| Arc::new(crate::browser_index::scan(p, &|| true).unwrap())).into();
+            [dir.path(), &inner].map(|p| crate::browser_index::scan(p, &|| true).unwrap()).into();
         let devices = [
             device("com.a", "Alpha Piano", PluginCategory::Instrument),
             device("native.comp", "Comp", PluginCategory::Native),
@@ -322,8 +371,9 @@ mod tests {
         let values = [0.0];
         let fm4 = Fm4Entry { key: PresetKey::Factory(0), name: "Soft Piano", category: Category::EPiano, values: &values };
         check(dir.path(), &mut BrowserPrefs::default(), &|prefs, label, query, expanded| {
-            let (fm4, places, project) = (vec![fm4], places.clone(), Vec::new());
-            build(&Sources { prefs, devices: &devices, fm4, track_presets: &preset, places, project }, label, query, expanded)
+            let places = places.iter().map(|index| Placed { index, facts: &[] }).collect();
+            let (fm4, project) = (vec![fm4], Vec::new());
+            build(&Sources { prefs, devices: &devices, fm4, track_presets: &preset, places, project }, &View { label, query, wants: Wants::default(), order: Order::Best, expanded })
         });
     }
 

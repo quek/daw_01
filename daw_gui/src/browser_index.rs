@@ -7,6 +7,10 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use crate::sample_facts::names::{self, Meaning, NameFacts};
+use crate::sample_facts::sound::SoundFacts;
+use crate::sample_facts::{Facts, Order, Wants};
+
 /// 1 つの場所に載せる数の上限。
 const MAX_NODES: usize = 300_000;
 /// 走査する深さの上限。
@@ -82,6 +86,8 @@ struct Node {
 pub struct FolderIndex {
     pub root: PathBuf,
     nodes: Vec<Node>,
+    /// `nodes` と同じ並びの、名前から分かること (音声と MIDI)。
+    names: Vec<NameFacts>,
     /// 上限に当たって、全部は載っていない。
     pub truncated: bool,
 }
@@ -137,6 +143,37 @@ impl FolderIndex {
     pub fn children(&self, id: NodeId, kinds: KindSet) -> impl Iterator<Item = NodeId> + '_ {
         let range = self.nodes[id.0 as usize].children.clone();
         range.filter(move |&i| self.nodes[i as usize].holds.meets(kinds)).map(NodeId)
+    }
+
+    /// 音声のファイル。
+    pub fn sounds(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.nodes.iter().enumerate().filter(|(_, n)| n.kind == Some(FileKind::Audio)).map(|(i, _)| NodeId(i as u32))
+    }
+
+    /// 名前だけからの見立て (索引の並び)。
+    #[must_use]
+    pub fn named_facts(&self) -> Vec<Facts> {
+        self.names.iter().map(|n| Facts::of(n, None)).collect()
+    }
+
+    /// 中身を聴いた結果を、見立ての並び `facts` に入れる。
+    pub fn hear(&self, facts: &mut [Facts], heard: &[(NodeId, SoundFacts)]) {
+        for (id, sound) in heard {
+            if let (Some(slot), Some(name)) = (facts.get_mut(id.0 as usize), self.names.get(id.0 as usize)) {
+                *slot = Facts::of(name, Some(sound));
+            }
+        }
+    }
+
+    /// `path` のファイルかフォルダ。
+    #[must_use]
+    pub fn find(&self, path: &Path) -> Option<NodeId> {
+        let mut at = NodeId::ROOT;
+        for part in path.strip_prefix(&self.root).ok()? {
+            let name = part.to_str()?;
+            at = self.children(at, KindSet::ALL).find(|&id| self.name(id) == name)?;
+        }
+        Some(at)
     }
 
     /// `kinds` のファイルを 1 つでも持つか。
@@ -220,7 +257,17 @@ pub fn scan(root: &Path, keep_going: &dyn Fn() -> bool) -> Option<FolderIndex> {
         let (holds, parent) = (nodes[i].holds, nodes[i].parent as usize);
         nodes[parent].holds.add(holds);
     }
-    Some(FolderIndex { root: root.to_path_buf(), nodes, truncated })
+    let mut index = FolderIndex { root: root.to_path_buf(), nodes, names: Vec::new(), truncated };
+    index.names = (0..index.nodes.len() as u32)
+        .map(NodeId)
+        .map(|id| match index.kind(id) {
+            Some(FileKind::Audio | FileKind::Midi) => {
+                names::read(&format!("{}/{}/{}", index.name(NodeId::ROOT), index.folder(id), index.name(id)))
+            }
+            _ => NameFacts::default(),
+        })
+        .collect();
+    Some(index)
 }
 
 /// サイドバーに出す場所の名前。
@@ -232,7 +279,7 @@ pub fn place_name(root: &Path) -> String {
 /// 検索の当たり具合。小さいほど上。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
-    /// 名前に無く、フォルダ名だけに当たった語の数。
+    /// 名前に無く、フォルダ名か見立てだけに当たった語の数。
     path_only: usize,
     /// 名前の、語の頭から始まらない当たりの数。
     mid_word: usize,
@@ -240,13 +287,13 @@ struct Rank {
     inside: bool,
 }
 
-fn rank(key: &str, words: &[String]) -> Option<Rank> {
-    if !words.iter().all(|w| key.contains(w.as_str())) {
+fn rank(key: &str, facts: &Facts, words: &[(String, Meaning)]) -> Option<Rank> {
+    if !words.iter().all(|(w, meaning)| key.contains(w.as_str()) || meaning.fits(facts)) {
         return None;
     }
     let name = key.rsplit('/').next().unwrap_or(key);
     let (mut path_only, mut mid_word) = (0, 0);
-    for w in words {
+    for (w, _) in words {
         let mut found = name.match_indices(w.as_str()).peekable();
         if found.peek().is_none() {
             path_only += 1;
@@ -254,28 +301,73 @@ fn rank(key: &str, words: &[String]) -> Option<Rank> {
             mid_word += 1;
         }
     }
-    let inside = !words.first().is_some_and(|w| name.starts_with(w.as_str()));
+    let inside = !words.first().is_some_and(|(w, _)| name.starts_with(w.as_str()));
     Some(Rank { path_only, mid_word, inside })
 }
 
-/// `indexes` の `kinds` のファイルから、空白で区切った語を **全部** (名前かフォルダ名に) 含むものを、よく当たった順に。
-/// 先頭 `limit` 件と、当たった総数。
+/// 検索する場所と、その見立て (索引の並び)。
+#[derive(Debug, Clone, Copy)]
+pub struct Placed<'a> {
+    pub index: &'a FolderIndex,
+    pub facts: &'a [Facts],
+}
+
+impl Placed<'_> {
+    #[must_use]
+    pub fn facts(&self, id: NodeId) -> Facts {
+        self.facts.get(id.0 as usize).copied().unwrap_or_default()
+    }
+}
+
+pub struct Find<'a> {
+    pub query: &'a str,
+    pub kinds: KindSet,
+    pub wants: Wants,
+    pub order: Order,
+}
+
+/// `places` のファイルから、空白で区切った語を **全部** (名前・フォルダ名・見立てのどれかに) 含み、絞り込みに合うものを、
+/// `order` の順に。先頭 `limit` 件と、当たった総数。
 #[must_use]
-pub fn search(indexes: &[&FolderIndex], query: &str, kinds: KindSet, limit: usize) -> (Vec<(usize, NodeId)>, usize) {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut hits: Vec<(Rank, &str, usize, NodeId)> = Vec::new();
-    for (at, index) in indexes.iter().enumerate() {
-        for (i, node) in index.nodes.iter().enumerate() {
-            if node.kind.is_some_and(|k| KindSet::of(&[k]).meets(kinds))
-                && let Some(rank) = rank(&node.key, &words)
-            {
-                hits.push((rank, &node.name, at, NodeId(i as u32)));
+pub fn search(places: &[Placed<'_>], find: &Find<'_>, limit: usize) -> (Vec<(usize, NodeId)>, usize) {
+    struct Hit<'a> {
+        rank: Rank,
+        /// 並べ方の数 (BPM / 長さ / ばらばらの順)。
+        measure: f32,
+        dice: u64,
+        name: &'a str,
+        at: (usize, u32),
+    }
+    let words: Vec<(String, Meaning)> =
+        find.query.split_whitespace().map(str::to_lowercase).map(|w| (Meaning::of(&w), w)).map(|(m, w)| (w, m)).collect();
+    let mut hits: Vec<Hit<'_>> = Vec::new();
+    for (at, place) in places.iter().enumerate() {
+        for (i, node) in place.index.nodes.iter().enumerate() {
+            if !node.kind.is_some_and(|k| KindSet::of(&[k]).meets(find.kinds)) {
+                continue;
             }
+            let facts = place.facts(NodeId(i as u32));
+            if !find.wants.allow(&facts) {
+                continue;
+            }
+            let Some(rank) = rank(&node.key, &facts, &words) else { continue };
+            let (measure, dice) = match find.order {
+                Order::Best | Order::Name => (0.0, 0),
+                Order::Bpm | Order::Length => (find.order.measure(&facts), 0),
+                Order::Random(seed) => (0.0, Order::shuffled(seed, &*node.key)),
+            };
+            hits.push(Hit { rank, measure, dice, name: &node.name, at: (at, i as u32) });
         }
     }
     let total = hits.len();
-    let order = |a: &(Rank, &str, usize, NodeId), b: &(Rank, &str, usize, NodeId)| {
-        a.0.cmp(&b.0).then_with(|| natural_cmp(a.1, b.1)).then_with(|| (a.2, a.3.0).cmp(&(b.2, b.3.0)))
+    let best = find.order == Order::Best;
+    let order = |a: &Hit<'_>, b: &Hit<'_>| {
+        let ranks = if best { a.rank.cmp(&b.rank) } else { Ordering::Equal };
+        ranks
+            .then_with(|| a.measure.total_cmp(&b.measure))
+            .then_with(|| a.dice.cmp(&b.dice))
+            .then_with(|| natural_cmp(a.name, b.name))
+            .then_with(|| a.at.cmp(&b.at))
     };
     // 当たりが何十万件でも、並べるのは出す分だけ。
     if total > limit {
@@ -283,7 +375,7 @@ pub fn search(indexes: &[&FolderIndex], query: &str, kinds: KindSet, limit: usiz
         hits.truncate(limit);
     }
     hits.sort_unstable_by(order);
-    (hits.into_iter().map(|(_, _, at, id)| (at, id)).collect(), total)
+    (hits.into_iter().map(|h| (h.at.0, NodeId(h.at.1))).collect(), total)
 }
 
 /// 大文字小文字を区別せず、数字の並びは数として比べる ("Kick 2" が "Kick 10" より先)。
@@ -340,6 +432,39 @@ mod tests {
         (dir, index)
     }
 
+    fn look(index: &FolderIndex, query: &str, kinds: KindSet, limit: usize) -> (Vec<(usize, NodeId)>, usize) {
+        let facts = index.named_facts();
+        search(&[Placed { index, facts: &facts }], &Find { query, kinds, wants: Wants::default(), order: Order::Best }, limit)
+    }
+
+    /// タグの語・BPM・調でも当たり、絞り込みと並べ方が効く。
+    #[test]
+    fn 見立てで探して並べる() {
+        use crate::sample_facts::{Shape, Tag, Tempo};
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["Loops/BD one 128bpm Am.wav", "Loops/BD two 90bpm F#m.wav", "Loops/Hat 64bpm.wav", "Shots/One Shots/BD three.wav"] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        let index = scan(dir.path(), &|| true).unwrap();
+        let facts = index.named_facts();
+        let found = |query: &str, wants: Wants, order: Order| -> Vec<&str> {
+            let (hits, _) = search(&[Placed { index: &index, facts: &facts }], &Find { query, kinds: KindSet::ALL, wants, order }, 100);
+            hits.into_iter().map(|(_, id)| index.name(id)).collect()
+        };
+        let any = Wants::default();
+        assert_eq!(found("キック ループ", any, Order::Bpm), ["BD two 90bpm F#m.wav", "BD one 128bpm Am.wav"]);
+        assert_eq!(found("f#m", any, Order::Best), ["BD two 90bpm F#m.wav"]);
+        assert_eq!(found("", Wants { shape: Some(Shape::OneShot), ..any }, Order::Best), ["BD three.wav"]);
+        // 倍と半分も、曲のテンポに合う。
+        assert_eq!(found("", Wants { tempo: Some(Tempo::Near(127.0)), ..any }, Order::Name), ["BD one 128bpm Am.wav", "Hat 64bpm.wav"]);
+        let kicks = Wants { tag: Some(Tag::Kick), ..any };
+        let dealt: HashSet<Vec<&str>> = (0..40).map(|seed| found("", kicks, Order::Random(seed))).collect();
+        assert!(dealt.len() == 6 && dealt.iter().all(|d| d.len() == 3), "{dealt:?}");
+        assert_eq!(found("", kicks, Order::Random(3)), found("", kicks, Order::Random(3)));
+    }
+
     fn names(index: &FolderIndex, ids: impl Iterator<Item = NodeId>) -> Vec<&str> {
         ids.map(|id| index.name(id)).collect()
     }
@@ -361,7 +486,7 @@ mod tests {
     fn 検索は全部の語を見て_名前に当たったものが先() {
         let (_dir, index) = library();
         let found = |query, kinds| -> Vec<&str> {
-            let (hits, total) = search(&[&index], query, kinds, 100);
+            let (hits, total) = look(&index, query, kinds, 100);
             assert_eq!(hits.len(), total);
             hits.into_iter().map(|(_, id)| index.name(id)).collect()
         };
@@ -371,7 +496,7 @@ mod tests {
         assert_eq!(found("drums 2", KindSet::ALL), ["Kick 2.wav"]);
         assert_eq!(found("808", KindSet::ALL), ["Deep Kick.flac"]);
         assert!(found("kick nothing", KindSet::ALL).is_empty());
-        assert_eq!(search(&[&index], "kick", KindSet::ALL, 1).1, 4, "総数は上限に関わらず数える");
+        assert_eq!(look(&index, "kick", KindSet::ALL, 1).1, 4, "総数は上限に関わらず数える");
     }
 
     #[test]

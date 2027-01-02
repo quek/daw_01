@@ -10,12 +10,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use common::model::{AudioSourcePath, Song};
 
 use crate::app_types::{FileDialogKind, FileDialogMode};
-use crate::browser_index::{FileKind, FolderIndex, scan};
-use crate::browser_rows::{Sources, build};
+use crate::browser_index::{FileKind, FolderIndex, NodeId, Placed, scan};
+use crate::browser_rows::{Sources, View, build};
 use crate::event::AppEvent;
 use crate::event_browser::BrowserEvent as Ev;
+use crate::sample_facts::sound::SoundFacts;
+use crate::sample_facts::worker::{Listener, Place};
+use crate::sample_facts::{Key, Order, Tempo, Wants};
 use crate::state::AppData;
-use crate::state::browser::{COLLECTIONS, Label, RowId, RowsKey, Scan, Spot, clamp_w};
+use crate::state::browser::{COLLECTIONS, KeyChoice, Label, RowId, RowsKey, Scan, Spot, TempoChoice, clamp_w};
 use crate::widgets::select_modifier::SelectModifier;
 
 /// 見てきた分類を覚えておく数。
@@ -55,6 +58,23 @@ impl AppData {
                 self.ui_ephemeral.browser.focus_search = true;
                 self.restart_browser_list();
             }
+            Ev::SetFilter(filter) => {
+                self.ui_ephemeral.browser.filter = filter;
+                self.restart_browser_list();
+                if filter.key == Some(KeyChoice::Song) && self.browser_wants().key.is_none() {
+                    self.ui_ephemeral.status_message = "曲のキーが決まっていないので、キーでは絞っていません (上の Key で選べます)".into();
+                }
+            }
+            Ev::SetOrder(order) => {
+                self.ui_ephemeral.browser.order = order;
+                self.restart_browser_list();
+            }
+            Ev::Shuffle => {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                self.ui_ephemeral.browser.order = Order::Random(now.as_nanos() as u64);
+                self.restart_browser_list();
+            }
+            Ev::Heard { root, index, facts, left } => self.on_samples_heard(&root, &index, &facts, left),
             Ev::Refresh => self.refresh_browser_rows(),
             Ev::Focus(on) => self.ui_ephemeral.browser.focused = on,
             Ev::SearchFocused => self.ui_ephemeral.browser.focus_search = false,
@@ -188,7 +208,38 @@ impl AppData {
     fn browser_rows_key(&self) -> RowsKey {
         let b = &self.ui_ephemeral.browser;
         let project = (b.label == Label::ThisProject).then(|| (self.cur.key, self.cur.song_doc.sync_epoch()));
-        RowsKey { label: b.label.clone(), query: b.query.clone(), generation: b.generation, project }
+        RowsKey { label: b.label.clone(), query: b.query.clone(), generation: b.generation, project, wants: self.browser_wants(), order: b.order }
+    }
+
+    /// 絞り込みを、いまの曲のテンポとキーで数にする。
+    fn browser_wants(&self) -> Wants {
+        let filter = self.ui_ephemeral.browser.filter;
+        let song = self.cur.song_doc.song();
+        let song_key = || {
+            let now = song.scale_at(self.cur.transport.playhead_beat.unwrap_or(0.0))?;
+            let third = |semitones: u16| now.scale.pitch_class_mask() & 1 << semitones != 0;
+            Some(Key { tonic: now.root % 12, minor: (third(3) != third(4)).then(|| third(3)) })
+        };
+        Wants {
+            tag: filter.tag,
+            shape: filter.shape,
+            tempo: filter.tempo.map(|t| match t {
+                TempoChoice::Song => Tempo::Near(song.bpm),
+                TempoChoice::Between(from, to) => Tempo::Between(from, to),
+            }),
+            // 曲にキーが無ければ、絞らない。
+            key: filter.key.and_then(|k| match k {
+                KeyChoice::Song => song_key(),
+                KeyChoice::Tonic(tonic) => Some(Key { tonic, minor: None }),
+            }),
+        }
+    }
+
+    /// 索引の済んだ場所 (足した順)。
+    pub(crate) fn browser_places(&self) -> Vec<Placed<'_>> {
+        let places = &self.ui_ephemeral.browser.places;
+        let found = self.ui_prefs.browser.places.iter().filter_map(|p| places.get(p));
+        found.filter_map(|p| Some(Placed { index: p.index.as_deref()?, facts: &p.facts })).collect()
     }
 
     /// 一覧の元が、行を作ったときから変わったか (再スキャン / 曲の編集 / タブの切り替え)。
@@ -209,10 +260,11 @@ impl AppData {
             devices: &self.ui_ephemeral.plugin_picker_entries,
             fm4: crate::state::fm4_preset::entries(&self.ui_prefs.fm4_presets),
             track_presets: &b.track_presets,
-            places: prefs.places.iter().filter_map(|p| b.places.get(p)?.index.clone()).collect(),
+            places: self.browser_places(),
             project: if b.label == Label::ThisProject { self.project_media() } else { Vec::new() },
         };
-        let built = build(&sources, &b.label, &b.query, &b.expanded);
+        let view = View { label: &b.label, query: &b.query, wants: key.wants, order: key.order, expanded: &b.expanded };
+        let built = build(&sources, &view);
         let b = &mut self.ui_ephemeral.browser;
         (b.rows, b.hidden_hits, b.rows_key) = (built.rows, built.hidden, Some(key));
         if b.selected.is_empty() && b.cursor.is_none() && b.anchor.is_none() {
@@ -327,7 +379,7 @@ impl AppData {
     fn activate_browser_selection(&mut self) {
         let b = &self.ui_ephemeral.browser;
         // 検索してすぐ Enter なら、一番よく当たったもの。
-        if b.cursor.is_none() && !b.query.trim().is_empty() {
+        if b.cursor.is_none() && !b.query.trim().is_empty() && !b.rows.is_empty() {
             self.move_browser_cursor(1);
         }
         let b = &self.ui_ephemeral.browser;
@@ -402,6 +454,9 @@ impl AppData {
         if let Some(scan) = b.places.remove(root).and_then(|p| p.scan) {
             scan.cancel.store(true, Ordering::Relaxed);
         }
+        if let Some(listener) = &b.listener {
+            listener.send(Place { root: root.clone(), index: None });
+        }
         let gone = Label::Place(root.clone());
         let was_shown = b.label == gone;
         if was_shown {
@@ -455,8 +510,47 @@ impl AppData {
         if place.scan.take_if(|s| s.request == request).is_none() {
             return;
         }
-        place.index = index;
+        place.facts = index.as_ref().map_or_else(Vec::new, |i| i.named_facts());
+        place.unheard = index.as_ref().map_or(0, |i| i.sounds().count());
+        place.index.clone_from(&index);
+        let listener = self.ui_ephemeral.browser.listener.get_or_insert_with(|| {
+            let store = self.ui_prefs.app_dirs.as_ref().map(common::app_dirs::AppDirs::sample_facts);
+            Listener::start(store, self.ipc.event_proxy.clone())
+        });
+        listener.send(Place { root, index });
         self.rebuild_browser_rows();
+    }
+
+    fn on_samples_heard(&mut self, root: &PathBuf, index: &Arc<FolderIndex>, facts: &[(NodeId, SoundFacts)], left: usize) {
+        let b = &mut self.ui_ephemeral.browser;
+        // 読み直した後に届いた、前の索引の分は捨てる (番号が合わない)。
+        let Some(place) = b.places.get_mut(root).filter(|p| p.index.as_ref().is_some_and(|i| Arc::ptr_eq(i, index))) else { return };
+        index.hear(&mut place.facts, facts);
+        place.unheard = left;
+        if !facts.is_empty() {
+            // 見えていれば、次のフレームで組み直す。
+            b.generation += 1;
+        }
+    }
+
+    /// 起動してしばらくしたら、ブラウザを開いていなくても素材を読んで聴き始める。再生・録音・書き出しの間は休む。
+    pub(crate) fn listen_to_samples_when_idle(&mut self) {
+        /// 起動の仕事 (曲・プラグインの読み込み) が終わっているころ。
+        const AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+        let transport = &self.cur.transport;
+        let busy = transport.is_playing || transport.export_stage.is_some();
+        let b = &mut self.ui_ephemeral.browser;
+        let started = *b.first_tick.get_or_insert_with(std::time::Instant::now);
+        if let Some(listener) = &b.listener {
+            listener.rest(busy);
+        } else if !b.loaded
+            && !busy
+            && !self.ui_prefs.browser.places.is_empty()
+            && !crate::background_run::is_verification()
+            && started.elapsed() >= AFTER
+        {
+            self.browser_shown();
+        }
     }
 }
 

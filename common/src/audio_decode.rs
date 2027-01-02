@@ -126,6 +126,29 @@ pub fn decode_audio_prefix(
     Ok((DecodedAudio { sample_rate, channels, frames, samples }, complete))
 }
 
+/// The mono mix of the head of a file, and how long the whole file is.
+pub struct MonoHead {
+    pub sample_rate: u32,
+    /// Length of the file, up to the `max_secs` of [`decode_mono_head`].
+    pub frames: u64,
+    pub samples: Vec<f32>,
+}
+
+/// Mix the first `keep_secs` of `path` to mono, and count its frames up to `max_secs`.
+pub fn decode_mono_head(path: &Path, keep_secs: f64, max_secs: f64, keep_going: &dyn Fn() -> bool) -> Result<MonoHead, DecodeError> {
+    let (mut samples, mut frames) = (Vec::new(), 0u64);
+    // The rate is known only when decoding ends; the highest common one bounds the memory.
+    let keep = (keep_secs * 192_000.0) as usize;
+    let (sample_rate, _) = decode_blocks(path, Some(max_secs), keep_going, &mut |planes| {
+        frames += planes[0].len() as u64;
+        let room = planes[0].len().min(keep.saturating_sub(samples.len()));
+        let gain = 1.0 / planes.len() as f32;
+        samples.extend((0..room).map(|i| planes.iter().map(|p| p[i]).sum::<f32>() * gain));
+    })?;
+    samples.truncate((keep_secs * f64::from(sample_rate)) as usize);
+    Ok(MonoHead { sample_rate, frames, samples })
+}
+
 /// The outline of a file, without its samples.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioOverview {

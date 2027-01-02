@@ -6,8 +6,9 @@ use daw_ui_renderer::{Color, Rect};
 use super::{FONT, MenuItem, collection_color, drag, remove_place, send};
 use crate::app::AppData;
 use crate::browser_index::FileKind;
+use crate::sample_facts::Order;
 use crate::event_browser::{BrowserDest, BrowserEvent as Ev};
-use crate::state::browser::{COLLECTIONS, ItemId, Label, PlaceIndex, Row, RowId};
+use crate::state::browser::{COLLECTIONS, Filter, ItemId, Label, PlaceIndex, Row, RowId};
 use crate::view::plugin_picker::tag_color;
 use crate::view::disclosure::{RevealAxis, disclosure_glyph};
 use crate::widgets::select_modifier::SelectModifier;
@@ -86,6 +87,9 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, status: 
 
 fn empty_text(app: &AppData) -> [&'static str; 2] {
     let b = &app.ui_ephemeral.browser;
+    if b.filter != Filter::default() {
+        return ["見つかりません", "絞り込みは × か Esc で外せます"];
+    }
     if !b.query.trim().is_empty() {
         return ["見つかりません", ""];
     }
@@ -104,11 +108,15 @@ fn empty_text(app: &AppData) -> [&'static str; 2] {
 fn draw_status(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     let (b, p) = (&app.ui_ephemeral.browser, &app.theme.core);
     let cut = b.places.values().any(|place| place.index.as_ref().is_some_and(|i| i.truncated));
+    let unheard: usize = b.places.values().map(|place| place.unheard).sum();
+    let flat = !b.query.trim().is_empty() || b.filter != Filter::default() || b.order != Order::Best;
     let text = if b.is_scanning() {
         "フォルダを読んでいます…".to_string()
+    } else if b.hidden_hits > 0 && matches!(b.order, Order::Random(_)) {
+        format!("{} 件から {} 件を選びました", b.rows.len() + b.hidden_hits, b.rows.len())
     } else if b.hidden_hits > 0 {
         format!("{} 件 (ほか {} 件。語を足すと絞れます)", b.rows.len(), b.hidden_hits)
-    } else if !b.query.trim().is_empty() {
+    } else if flat {
         format!("{} 件", b.rows.len())
     } else if cut {
         "ファイルが多すぎるので、一部だけ出しています".to_string()
@@ -117,6 +125,7 @@ fn draw_status(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     } else {
         String::new()
     };
+    let text = if unheard > 0 { format!("{text}{}音を調査中: 残り {unheard}", if text.is_empty() { "" } else { "  " }) } else { text };
     let at = Rect { x: rect.x + 8.0, y: rect.y + 3.0, w: (rect.w - 12.0).max(1.0), h: 14.0 };
     ui.label_at_clipped("browser_status", &text, at, 10.0, p.text_dim);
 }
@@ -145,6 +154,16 @@ fn draw_row(app: &AppData, ui: &mut Ui<'_, AppData>, row: &Row, i: usize, at: Re
         right -= 9.0;
         // 選んだ行の塗りの上でも形が分かるように、字の色で縁取る。
         ui.panel_with_border(("browser_row_tag", i, n), Rect { x: right, y: at.y + 7.0, w: 7.0, h: 8.0 }, collection_color(n), ink, 0.5, 1.5);
+    }
+    // BPM とキーは、行どうしで縦にそろえる。
+    if let Some(f) = row.facts.filter(|f| f.bpm.is_some() || f.key.is_some()) {
+        let about = |guessed: bool| if guessed { "~" } else { "" };
+        let key = f.key.map(|k| format!("{}{}", about(f.key_guessed), k.label())).unwrap_or_default();
+        let bpm = f.bpm.map(|b| format!("{}{b:.0}", about(f.bpm_guessed))).unwrap_or_default();
+        for (n, (text, w)) in [(key, 42.0), (bpm, 30.0)].into_iter().enumerate() {
+            right -= w;
+            ui.label_at_clipped(("browser_row_facts", i, n), &text, Rect { x: right, y: at.y + 5.5, w: w - 2.0, h: 14.0 }, 10.0, dim);
+        }
     }
     let text = Rect { x: x + 14.0, y: at.y + 4.0, w: (right - x - 20.0).max(1.0), h: 16.0 };
     let detail = row.missing.unwrap_or(&row.detail);

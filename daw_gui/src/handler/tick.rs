@@ -74,6 +74,7 @@ impl AppData {
         self.chord_tools_tick();
         // Global Sampler / MIDI Capture: 試聴の期限と古いノートの回収。
         self.sampler_housekeeping();
+        self.listen_to_samples_when_idle();
         // 値だけを出すプラグインに補った gesture は、離した通知が来ないのでボタンを離したら閉じる。
         if !self.cur.pipc.inferred_plugin_gestures.is_empty() && !crate::os_file_drag::primary_button_down() {
             self.close_inferred_plugin_gestures();

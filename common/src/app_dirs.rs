@@ -143,6 +143,11 @@ impl AppDirs {
         self.root.join("plugin_database.json")
     }
 
+    /// `<root>/sample_facts.bin` — ブラウザが素材を聴いて分かったこと (消しても、また聴き直すだけ)。
+    pub fn sample_facts(&self) -> PathBuf {
+        self.root.join("sample_facts.bin")
+    }
+
     /// `<root>/voicevox_engine_path.txt` — VOICEVOX engine の場所の設定。
     pub fn voicevox_engine_path_config(&self) -> PathBuf {
         self.root.join("voicevox_engine_path.txt")
