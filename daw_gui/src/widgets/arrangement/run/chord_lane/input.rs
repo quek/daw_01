@@ -179,7 +179,6 @@ pub(super) fn advance(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 /// `drag::edge_autoscroll` と同じ量と起動条件)。送った分だけ session の起点を逆へずらし、掴んだ箱を
 /// ポインタに付いてこさせる。範囲は帯からレーンの下端まで (箱をレーンへ運んでいる間も送る)。
 pub(super) fn edge_scroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
-    use daw_ui_core::widgets::edge_scroll::{EdgeScrollCfg, drag_edge_scroll};
     if f.pointer.primary_just_released || f.beat_per_px <= 1e-6 {
         return;
     }
@@ -191,7 +190,7 @@ pub(super) fn edge_scroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         return;
     }
     let zone = Rect { x: f.lanes.x, y: f.chord_rect.y, w: f.lanes.w, h: f.lanes.y + f.lanes.h - f.chord_rect.y };
-    let (dx, _) = drag_edge_scroll(anchor, f.pointer.pos, zone, EdgeScrollCfg::default(), true, false);
+    let (dx, _) = ui.drag_edge_scroll(anchor, f.pointer.pos, zone, true, false);
     if dx == 0.0 {
         return;
     }
@@ -208,7 +207,6 @@ pub(super) fn edge_scroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     if let Some(r) = s.range.as_mut() {
         r.anchor_mouse.0 -= applied;
     }
-    ui.request_redraw();
 }
 
 /// release フレームで取り出した session。

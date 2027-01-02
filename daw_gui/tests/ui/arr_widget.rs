@@ -154,6 +154,18 @@ fn drive(host: &mut UiHost<AppData>, app: &mut AppData, p: PointerFrame) {
     let _ = drive_scene(host, app, p);
 }
 
+/// `(x, y)` で押したまま `ms` とどまる (60Hz)。
+fn linger(host: &mut UiHost<AppData>, app: &mut AppData, (x, y): (f32, f32), ms: u64) {
+    let from = std::time::Instant::now();
+    let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
+    for t in (0..=ms).step_by(16) {
+        let input = FrameInput { now: Some(from + std::time::Duration::from_millis(t)), ..frame(hold(x, y, no_mods())) };
+        host.frame(app, &mut Scene::new(), screen, input, |app, ui| {
+            let _ = arrangement(app, ui, WIDGET_RECT);
+        });
+    }
+}
+
 /// [`drive`] と同じだが、`arrangement()` を呼ぶ **前に** widget 跨ぎの drag を
 /// 始める (r.md #71 プラグインのコピー / 移動: インスペクタのチェーンから掴んだ
 /// device を運んでいる最中、という状況を作る)。payload は `UiHost` が持つので、
@@ -363,14 +375,12 @@ fn clip_drag_scrolls_only_toward_the_edge() {
     let (mut app, _a, _p) = build_app();
     add_midi_track_with_clip(&mut app, 1, 10, 8.0, 4.0);
     app.cur.view.look.arrange_scroll_beat = 8.0;
-    let (x, y) = (15.0, track0_y_top() + 2.0);
+    let (x, y) = (10.0, track0_y_top() + 2.0);
     let mut host = UiHost::no_redraw();
     drive(&mut host, &mut app, press(x, y, no_mods()));
-    for _ in 0..5 {
-        drive(&mut host, &mut app, hold(x, y + 40.0, no_mods()));
-    }
+    linger(&mut host, &mut app, (x, y + 40.0), 600);
     assert_eq!(app.cur.view.look.arrange_scroll_beat, 8.0);
-    drive(&mut host, &mut app, hold(x - 10.0, y + 40.0, no_mods()));
+    linger(&mut host, &mut app, (x - 8.0, y + 40.0), 600);
     assert!(app.cur.view.look.arrange_scroll_beat < 8.0);
 }
 
@@ -2488,17 +2498,17 @@ fn dragging_a_clip_into_the_launcher_pane_does_not_autoscroll_the_lanes() {
     let r = drive_response(&mut host, &mut app, hold(grab_x - 20.0, y, no_mods()));
     assert!(r.dragging.is_some(), "クリップの drag が始まっていない");
     assert!((app.cur.view.look.arrange_scroll_beat - 8.0).abs() < 1e-9, "中央では動かない");
-    // 正の対照: lanes の**内側**の左端 hot-zone では動く (= drag が生きていて端スクロールが効く)。
-    for _ in 0..3 {
-        drive(&mut host, &mut app, hold(lanes.x + 2.0, y, no_mods()));
-    }
+    // 端に着いてすぐなら、まだ動かない (端ぎりぎりに置ける)。
+    linger(&mut host, &mut app, (lanes.x + 2.0, y), 200);
+    assert!((app.cur.view.look.arrange_scroll_beat - 8.0).abs() < 1e-9, "端に着いてすぐ流れた");
+    drive(&mut host, &mut app, hold(grab_x - 20.0, y, no_mods()));
+    // 正の対照: lanes の**内側**の左端にとどまれば動く (= drag が生きていて端スクロールが効く)。
+    linger(&mut host, &mut app, (lanes.x + 2.0, y), 600);
     let after_inside = app.cur.view.look.arrange_scroll_beat;
     assert!(after_inside < 8.0, "レーン内側の端で端スクロールしていない: {after_inside}");
     // 帯の上で静止 (数フレーム) → もう動かない。
     let px = pane.x + pane.w * 0.5;
-    for _ in 0..6 {
-        drive(&mut host, &mut app, hold(px, y, no_mods()));
-    }
+    linger(&mut host, &mut app, (px, y), 600);
     assert!(
         (app.cur.view.look.arrange_scroll_beat - after_inside).abs() < 1e-9,
         "帯の上で横スクロールし続けた: {} → {}",

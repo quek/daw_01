@@ -74,10 +74,13 @@ fn release(x: f32, y: f32, mods: Modifiers) -> PointerFrame {
 }
 
 fn drive(host: &mut UiHost<AppData>, app: &mut AppData, p: PointerFrame) {
+    drive_at(host, app, p, None);
+}
+
+fn drive_at(host: &mut UiHost<AppData>, app: &mut AppData, pointer: PointerFrame, now: Option<std::time::Instant>) {
     let mut scene = Scene::new();
     let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
-    let mut input = FrameInput::default();
-    input.pointer = p;
+    let input = FrameInput { pointer, now, ..FrameInput::default() };
     host.frame(app, &mut scene, screen, input, |app, ui| {
         let _ = arrangement(app, ui, WIDGET_RECT);
     });
@@ -252,7 +255,14 @@ fn dragging_a_box_straight_down_does_not_scroll() {
     });
     place(&mut app, 8.0, 4.0, 9);
     app.cur.view.look.arrange_scroll_beat = 8.0;
-    drag(&mut app, (20.0, UPPER_Y), (20.0, 130.0), none());
+    let mut host = UiHost::no_redraw();
+    drive(&mut host, &mut app, press(10.0, UPPER_Y, none()));
+    let from = std::time::Instant::now();
+    for t in (0..=600).step_by(16) {
+        let now = Some(from + std::time::Duration::from_millis(t));
+        drive_at(&mut host, &mut app, hold(10.0, 130.0, none()), now);
+    }
+    drive(&mut host, &mut app, release(10.0, 130.0, none()));
     assert_eq!(app.cur.view.look.arrange_scroll_beat, 8.0);
     assert_eq!(app.cur.song_doc.song().track_by_id(5).unwrap().clips[0].start_beat, 8.0);
 }

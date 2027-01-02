@@ -356,8 +356,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // カーソルに追従し続ける。横 (beat) は `ScrollByBeats` delta、縦 (pitch) は `SetTopPitch` 絶対値
         // (top_pitch は u8 なので端数を `edge_pitch_accum` に貯めて整数 semitone 単位で発火)。note drag /
         // create は相対 delta なので実スクロール px ぶん anchor を逆 shift して追従させる (時間範囲は
-        // 掴んだ行の y だけ)。ruler の loop/playhead は絶対 px→beat 再解決で自動追従するため shift しない。`request_redraw` で次フレーム
-        // を確保し、カーソルを端で止めたままでもスクロール継続させる。
+        // 掴んだ行の y だけ)。ruler の loop/playhead は絶対 px→beat 再解決で自動追従するため shift しない。
         if pointer.primary_pressed && !pointer.primary_just_released {
             let press = {
                 let state: &mut PianoRollState = ui.widget_state(wid);
@@ -393,9 +392,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 }
             };
             if let Some((ax, ay)) = axes {
-                let cfg = daw_ui_core::widgets::edge_scroll::EdgeScrollCfg::default();
-                let (dx, dy) =
-                    daw_ui_core::widgets::edge_scroll::drag_edge_scroll(press, pointer.pos, zone, cfg, ax, ay);
+                let (dx, dy) = ui.drag_edge_scroll(press, pointer.pos, zone, ax, ay);
                 // 横: view を min_start_beat で clamp して **実際に適用される** delta 拍を求める
                 // (arrangement と同パターン)。`AppData::set_piano_roll_scroll` の下限と同じ値で、
                 // 左端で anchor が要求 px 分だけ過剰 shift して対象が飛ぶ runaway を防ぐ。
@@ -473,7 +470,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         rd.anchor_y -= applied_pitch_px;
                     }
                     // loop/playhead: 絶対 px→beat 再解決で自動追従 → shift 不要。
-                    ui.request_redraw();
                 }
             }
         }

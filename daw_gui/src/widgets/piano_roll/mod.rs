@@ -1098,7 +1098,7 @@ pub(crate) struct PianoRollState {
     /// `dy_px * pitch_per_px` を貯め、|累積| ≥ 1 で整数 semitone ぶん `SetTopPitch` を発火する
     /// (= zone 内側ほどゆっくり、外側ほど速く滑らかにスクロール)。縦 zone を外れた frame で 0 に reset。
     edge_pitch_accum: f32,
-    /// edge auto-scroll の向きを決める press 位置。ここから端の側へ動かしたときだけ流す (`edge_scroll::drag_edge_scroll`)。
+    /// edge auto-scroll の向きを決める press 位置。ここから端の側へ動かしたときだけ流す (`Ui::drag_edge_scroll`)。
     edge_scroll_press: Option<(f32, f32)>,
 }
 

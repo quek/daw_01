@@ -145,7 +145,6 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 /// 位置を決める session (clip / section / automation point/clip / 時間範囲) は実
 /// スクロール px ぶん anchor を逆方向に shift して追従させる (= content space delta)。track 並べ
 /// 替え (live 行 top 再解決) と ruler の loop/playhead (絶対 px→beat 再解決) は anchor shift 不要。
-/// カーソルを端で止めたままでもスクロール継続するよう `request_redraw` で次フレームを確保する。
 ///
 /// `state.edge_scroll_press` はこのブロックが唯一の所有者。
 fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
@@ -163,7 +162,7 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
             crate::app_types::PROJECT_XFER_DRAG_KIND,
         )
         .is_some();
-    // 端スクロールは、press からその端の側へ動かしたときだけ (`edge_scroll::drag_edge_scroll`)。
+    // 端スクロールは、press からその端の側へ動かしたときだけ (`Ui::drag_edge_scroll`)。
     let (press, axes) = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
         if pointer.primary_just_pressed {
@@ -175,11 +174,10 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     if axes.is_some() && pointer.pos.is_some_and(|p| launcher::carry::is_over_mixer(ui, p)) && carries_clips(ui, f) {
         return;
     }
-    let cfg = daw_ui_core::widgets::edge_scroll::EdgeScrollCfg::default();
     let (dx, dy) = if xfer_drag {
-        daw_ui_core::widgets::edge_scroll::edge_scroll_delta(pointer.pos, f.lanes, cfg, true, true)
+        ui.carried_edge_scroll(pointer.pos, f.lanes)
     } else if let Some((ax, ay)) = axes {
-        daw_ui_core::widgets::edge_scroll::drag_edge_scroll(press, pointer.pos, f.lanes, cfg, ax, ay)
+        ui.drag_edge_scroll(press, pointer.pos, f.lanes, ax, ay)
     } else {
         return;
     };
@@ -190,8 +188,8 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     let mut applied_beat_px = 0.0_f32;
     let mut applied_track_px = 0.0_f32;
     if dx != 0.0 && f.beat_per_px > 1e-6 {
-        // r.md #53: 端自動スクロールは 1 frame あたり 0〜18px の連続量なので、
-        // スナップ済の表示原点に足すと zone 入口 (< 0.5px/frame) で端数が
+        // r.md #53: 端自動スクロールは 1px に満たない連続量でも進むので、
+        // スナップ済の表示原点に足すと動き始め (< 0.5px/frame) で端数が
         // 毎フレーム捨てられて一切進まなくなる。 基準は連続値のモデル側。
         let new_start = (f.view.scroll_beat_raw + f64::from(dx) * f.beat_per_px).max(0.0);
         #[allow(clippy::cast_possible_truncation)]
@@ -222,14 +220,10 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
             });
         }
     }
-    if applied_beat_px != 0.0 || applied_track_px != 0.0 {
-        if xfer_drag {
-            // 別タブからの運搬は session を持たない (補正する anchor が無い)。
-        } else {
-            let st: &mut ArrangementState = ui.widget_state(f.wid);
-            arrangement_compensate_anchor(st, applied_beat_px, applied_track_px);
-        }
-        ui.request_redraw();
+    // 別タブからの運搬は session を持たない (補正する anchor が無い)。
+    if !xfer_drag && (applied_beat_px != 0.0 || applied_track_px != 0.0) {
+        let st: &mut ArrangementState = ui.widget_state(f.wid);
+        arrangement_compensate_anchor(st, applied_beat_px, applied_track_px);
     }
 }
 

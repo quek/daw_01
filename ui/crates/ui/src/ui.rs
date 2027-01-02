@@ -137,6 +137,7 @@ pub struct UiHost<M: ?Sized + 'static> {
     transient_cursor_pos: Option<(f32, f32)>,
     /// ダブルクリックの検出。閾値の default は 400ms / 5px。
     double_click: crate::double_click::DoubleClickTracker,
+    edge_hover: crate::widgets::edge_scroll::EdgeHover,
     /// daw_01 r.md #35: 右ボタン press 位置。release frame に「移動したか」を判定して
     /// **右クリック (= context menu)** と **右ドラッグ** (矩形選択 / daw_01 のピアノロールの右ドラッグ削除)
     /// を区別するために保持する。
@@ -218,6 +219,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             transient_cursor_pos: None,
             set_cursor_request: None,
             set_cursor_pos_request: None,
+            edge_hover: crate::widgets::edge_scroll::EdgeHover::default(),
             double_click: crate::double_click::DoubleClickTracker::new(
                 crate::double_click::DOUBLE_CLICK_INTERVAL,
                 5.0,
@@ -697,7 +699,9 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // これを入れないと、panel の隙間・レイアウト余白だけが旧テーマの色で残る。
         scene.clear_color = self.palette.window_bg.to_wgpu();
 
+        self.edge_hover.next_frame();
         let mut ui = Ui {
+            edge_hover: &mut self.edge_hover,
             palette: &self.palette,
             control_font_size: self.control_font_size,
             state: &mut self.state,
@@ -942,6 +946,7 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// M8 Phase 32: 現在 hover 中の file 一覧 (read-only、`is_file_hovering_in_rect` で参照)。
     pub(crate) file_hover: Option<(f32, f32)>,
     pub(crate) now: std::time::Instant,
+    pub(crate) edge_hover: &'a mut crate::widgets::edge_scroll::EdgeHover,
     // ---- M8 Phase 30 shortcut ----
     /// frame 頭で `shortcut_map.matches` した name 一覧。`take_shortcut(name)` で 1 度だけ消費。
     pub(crate) pending_shortcuts: &'a mut Vec<&'static str>,
@@ -1497,64 +1502,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// caller は warp 着地を検出するロジック (例: press 位置と warp 先の中点を越えたか) を持つこと。
     pub fn warp_cursor(&mut self, x: f32, y: f32) {
         *self.pending_cursor_pos = Some((x, y));
-    }
-
-    // ============================================================
-    // M9 P1-4: double-click 判定
-    // ============================================================
-
-    /// `rect` 内で発生したダブルクリックを 1 度だけ消費する。
-    ///
-    /// 判定: 直前の `primary_just_released` から `UiHost::set_double_click_threshold`
-    /// (default 400ms / 5px) 内に再度 release され、かつ release 位置が `rect` 内なら
-    /// `Some((x, y))` を返す。途中で閾値以上動いた (= ドラッグ) release は click に数えない。
-    /// 同 frame 内で 2 度目の `take_double_click_in_rect` を呼んでも同 rect の double-click は再消費されない (1 frame で 1 度だけ Some)。
-    ///
-    /// release ベース (drag と区別しやすい)、UiHost-level global state なので「同時に 2 つの
-    /// widget で double-click 中」のようなケースは扱わない (real DAW で発生しない前提)。
-    pub fn take_double_click_in_rect(&mut self, rect: Rect) -> Option<(f32, f32)> {
-        // modal popup の下に隠れている widget は pointer 入力を消費しない (#015)。
-        if self.pointer_blocked_by_modal_popup() {
-            return None;
-        }
-        let (px, py) = (*self.pending_double_click)?;
-        if rect.contains(px, py) {
-            *self.pending_double_click = None;
-            Some((px, py))
-        } else {
-            None
-        }
-    }
-
-    /// `rect` 内で発生した「double-click の 2 度目の press」を 1 度だけ消費する。
-    ///
-    /// `take_double_click_in_rect` の **press ベース** 版。 直前の click から
-    /// `UiHost::set_double_click_threshold` (default 400ms / 5px) 内に再度 **press** され、
-    /// かつ press 位置が `rect` 内なら `Some((x, y))` を返す。 戻り座標は press 時点の pointer
-    /// 位置。 release を待たず press 即時に取れるので、「ダブルクリックのボタンを放さずに
-    /// drag して note 長を決める」(Bitwig 流) の起点に使う。 release ベースの
-    /// `take_double_click_in_rect` とは別 state を消費するので、両者は独立に共存できる。
-    pub fn take_double_click_press_in_rect(&mut self, rect: Rect) -> Option<(f32, f32)> {
-        // modal popup の下に隠れている widget は pointer 入力を消費しない (#015)。
-        if self.pointer_blocked_by_modal_popup() {
-            return None;
-        }
-        let (px, py) = (*self.pending_double_click_press)?;
-        if rect.contains(px, py) {
-            *self.pending_double_click_press = None;
-            Some((px, py))
-        } else {
-            None
-        }
-    }
-
-    /// `rect` 内で発生した「triple-click の 3 度目の press」を 1 度だけ消費する (閾値はダブルクリックと同じ)。
-    /// ダブルクリックを取る API とは独立で、3 度目の press はダブルクリックには数えない。
-    pub fn take_triple_click_press_in_rect(&mut self, rect: Rect) -> Option<(f32, f32)> {
-        if self.pointer_blocked_by_modal_popup() {
-            return None;
-        }
-        self.pending_triple_click_press.take_if(|p| rect.contains(p.0, p.1))
     }
 
     // ============================================================

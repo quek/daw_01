@@ -1532,7 +1532,7 @@ pub(crate) struct ArrangementState {
     // (r.md #35) track の選択アンカーは widget state から `SelectionState.track_anchor` へ移設。
     // 全選択面 (clip / note / automation / section / audio event) で同じ場所・同じ更新規則に
     // 揃えるため (`docs/plan_selection_modifiers.md` §4.3)。
-    /// edge auto-scroll の向きを決める press 位置。ここから端の側へ動かしたときだけ流す (`edge_scroll::drag_edge_scroll`)。
+    /// edge auto-scroll の向きを決める press 位置。ここから端の側へ動かしたときだけ流す (`Ui::drag_edge_scroll`)。
     edge_scroll_press: Option<(f32, f32)>,
     /// r.md #87: クリップランチャー帯の drag session 群 (帯幅 / 列幅 / シーンの見出し /
     /// セルの移動 / 押しっぱなしのボタン)。 帯の session は 5 種あるので、

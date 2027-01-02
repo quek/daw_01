@@ -6,7 +6,6 @@
 
 use common::model::{AudioEvent, Song, TakeEdge, TimedEvent, spans_overlap};
 use common::snap::CLICK_SLOP_PX;
-use daw_ui_core::widgets::edge_scroll::{EdgeScrollCfg, drag_edge_scroll};
 use daw_ui_core::{CursorIcon, DragKind, Edit, Modifiers, NearestHit, Ui, WidgetId};
 
 use super::surface::{GRIP_W, Surface};
@@ -109,12 +108,11 @@ pub(super) fn handle(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) -> Option<Previe
     if !grab.moved {
         return None;
     }
-    let (dx, _) = drag_edge_scroll(Some(drag.anchor), Some(drag.current), s.area, EdgeScrollCfg::default(), true, false);
+    let (dx, _) = ui.drag_edge_scroll(Some(drag.anchor), Some(drag.current), s.area, true, false);
     if dx != 0.0 {
         let to = s.start + f64::from(dx) * s.beats_per_px();
         // 運んでいるだけなので、再生の追従は解かない。
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.set_audio_editor_scroll(to)));
-        ui.request_redraw();
     }
     preview
 }

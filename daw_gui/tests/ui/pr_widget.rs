@@ -536,13 +536,11 @@ fn 左端のノートを縦に引いても画面は横へ流れない() {
     app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: 2, clip_id: 20 }]));
     app.cur.peph.pending_pianoroll_fit = None;
     let mut host = UiHost::<AppData>::no_redraw();
-    let (x, m) = (GRID_X + 15.0, no_mods());
-    drive_pointer(&mut host, &mut app, press(x, pitch_y(60), m));
-    for _ in 0..5 {
-        drive_pointer(&mut host, &mut app, hold(x, pitch_y(64), m));
-    }
+    let x = GRID_X + 10.0;
+    drive_pointer(&mut host, &mut app, press(x, pitch_y(60), no_mods()));
+    linger(&mut host, &mut app, (x, pitch_y(64)), 600);
     assert_eq!(app.pianoroll_scroll_beat(), 0.0);
-    drive_pointer(&mut host, &mut app, hold(x - 10.0, pitch_y(64), m));
+    linger(&mut host, &mut app, (x - 8.0, pitch_y(64)), 600);
     assert!(app.pianoroll_scroll_beat() < 0.0);
 }
 
@@ -1834,6 +1832,15 @@ fn wheel_over_keyboard_scrolls_pitch() {
     }
 }
 
+/// `(x, y)` で押したまま `ms` とどまる (60Hz)。
+fn linger(host: &mut UiHost<AppData>, app: &mut AppData, (x, y): (f32, f32), ms: u64) {
+    let from = std::time::Instant::now();
+    for t in (0..=ms).step_by(16) {
+        let now = Some(from + std::time::Duration::from_millis(t));
+        drive(host, app, FrameInput { now, ..pointer_input(hold(x, y, no_mods())) });
+    }
+}
+
 #[test]
 fn edge_autoscroll_horizontal_on_note_drag() {
     let (mut app, _a, _p) = build_app();
@@ -1842,8 +1849,8 @@ fn edge_autoscroll_horizontal_on_note_drag() {
     let y = pitch_y(60);
     // note 中央 press (Move 開始)。
     drive_pointer(&mut host, &mut app, press(216.0, y, no_mods()));
-    // 右端 hot-zone へ移動 (press から十分離れて gate 通過) → 前方スクロール。
-    drive_pointer(&mut host, &mut app, hold(796.0, y, no_mods()));
+    // 右端へ移動 (press から十分離れて gate 通過) してとどまる → 前方スクロール。
+    linger(&mut host, &mut app, (796.0, y), 600);
     assert!(
         app.pianoroll_scroll_beat() > 0.0,
         "右端 drag で前方 (拍増) へスクロール: got {}",
@@ -1861,7 +1868,7 @@ fn edge_autoscroll_on_range_drag() {
     let mut host = UiHost::<AppData>::no_redraw();
     let y = pitch_y(60);
     drive_pointer(&mut host, &mut app, press(beat_x(1.0), y, no_mods()));
-    drive_pointer(&mut host, &mut app, hold(796.0, y, no_mods()));
+    linger(&mut host, &mut app, (796.0, y), 600);
     let scrolled = app.pianoroll_scroll_beat();
     assert!(scrolled > 0.0, "右端の範囲ドラッグで前方へスクロール: got {scrolled}");
     drive_pointer(&mut host, &mut app, release(796.0, y, no_mods()));
