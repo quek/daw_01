@@ -46,9 +46,10 @@ impl AppData {
         Some((json, count))
     }
 
-    /// gui_01 #018 (M14 Phase 64) / r.md #163: piano_roll 下段のレーン (ベロシティ / 発音確率) の drag の
-    /// release frame で 1 batch 発行される `(ノート, 値)` 列を一括適用。 値はレーンの範囲
-    /// (ベロシティ 0..=127 / 発音確率 0..=100) に収める。 1 batch を 1 Undo step とし、host への LoadSong は
+    /// gui_01 #018 (M14 Phase 64) / r.md #163: piano_roll 下段のレーン (ベロシティ / 発音確率) の drag 中、
+    /// 値が変わったフレームごとに 1 batch 発行される `(ノート, 値)` 列を一括適用。 値はレーンの範囲
+    /// (ベロシティ 0..=127 / 発音確率 0..=100) に収める。 1 drag を 1 Undo step に束ねるのは
+    /// `ScrubGesture::NoteLane`、engine への LoadSong は
     /// edit_song の epoch bump を runner の frame flush が 1 frame 1 回で送る。
     pub(crate) fn set_note_lane_values(&mut self, lane: common::model::PianoRollLane, updates: &[(NoteKey, u8)]) {
         use common::model::{FULL_NOTE_PROBABILITY, Note, PianoRollLane};

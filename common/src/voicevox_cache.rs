@@ -404,7 +404,6 @@ mod tests {
             start_beat: 0.0,
             duration_beats: 1.0,
             pitch,
-            velocity: 100,
             lyric: "ら".into(),
             clip_id: 0,
             speaker_id,

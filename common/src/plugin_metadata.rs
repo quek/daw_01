@@ -21,11 +21,13 @@ use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
 /// One per-note metadata entry. Carries the **complete sing-mode note
-/// description** (= start_beat / duration_beats / pitch / velocity) plus
-/// the lyric character. Builtin plugins use this to drive their own
-/// synthesis (= VOICEVOX builds a `singing_query` payload from these);
-/// CLAP / VST3 plugins ignore the entire metadata flush via the
-/// `LoadedPlugin::set_note_metadata` default no-op.
+/// description** (= start_beat / duration_beats / pitch) plus the lyric
+/// character. Velocity is not here: neither the synthesis nor the playback of
+/// the synthesized voice reads it.
+/// Builtin plugins use this to drive their own synthesis (= VOICEVOX builds
+/// a `singing_query` payload from these); CLAP / VST3 plugins ignore the
+/// entire metadata flush via the `LoadedPlugin::set_note_metadata` default
+/// no-op.
 ///
 /// Fields mirror `common::model::Note` deliberately rather than
 /// embedding it: `plugin_metadata` is meant to stay model-agnostic so
@@ -53,8 +55,6 @@ pub struct NoteMetadata {
     pub duration_beats: f64,
     /// MIDI pitch (0–127). `0` = unpitched (= talk-mode lyric).
     pub pitch: u8,
-    /// MIDI velocity (0–127).
-    pub velocity: u8,
     /// Lyric character for VOICEVOX `singing_query`. Typically one
     /// mora ("あ", "い", "っ"). Empty string = "use the previous
     /// note's lyric" (= sustained tail) or "no lyric" depending on
@@ -232,7 +232,6 @@ mod tests {
             start_beat: 4.0,
             duration_beats: 0.25,
             pitch: 60,
-            velocity: 100,
             lyric: "あ".to_string(),
             clip_id: 7,
             speaker_id: 3061,
@@ -252,7 +251,6 @@ mod tests {
         assert_eq!(m.start_beat, 0.0);
         assert_eq!(m.duration_beats, 0.0);
         assert_eq!(m.pitch, 0);
-        assert_eq!(m.velocity, 0);
         assert!(m.lyric.is_empty());
         assert_eq!(m.clip_id, 0);
         assert_eq!(m.speaker_id, 0);

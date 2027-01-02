@@ -1585,6 +1585,26 @@ mod tests {
         assert!(sounded > 20 && rested > 20, "回ごとに振り直していない: 鳴った {sounded} / 休んだ {rested}");
     }
 
+    /// 再生中に曲が差し替わった (下段レーンを引いている) ら、まだ始まっていない発音には新しい確率とベロシティが効く。
+    #[test]
+    fn 再生中に変えた確率とベロシティは次の発音から効く() {
+        let old = probability_song(&[(60, 100), (64, 0)]);
+        let mut new = probability_song(&[(60, 0), (64, 100)]);
+        let cid = new.tracks[0].clips[0].content_id;
+        new.clip_contents.get_mut(&cid).and_then(|c| c.notes_mut()).expect("Midi")[1].velocity = 1;
+        let mut ledger = NoteLedger::default();
+        let mut out = Vec::with_capacity(MAX_EVENTS);
+        collect(Some(&old), 0, SR, 0.0, 120.0, 512, &mut out, &mut ledger);
+        assert!(out.is_empty(), "前提: ノートはまだ始まっていない");
+        let events = play_pass(&new, 512.0 / SPB as f64, &mut ledger);
+        assert_eq!(on_off_voices(&events, 60).0, [0u32; 0]);
+        let ons: Vec<f64> = events
+            .iter()
+            .filter_map(|e| if let NoteTransition::On { key: 64, velocity, .. } = e.event { Some(velocity) } else { None })
+            .collect();
+        assert!(ons.len() == 1 && ons[0] < 0.02, "{ons:?}");
+    }
+
     /// r.md #163: VOICEVOX の歌唱トラックは事前合成なので、発音確率を振らずに必ず鳴らす。
     #[test]
     fn 歌唱トラックでは発音確率を振らない() {

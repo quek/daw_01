@@ -1430,6 +1430,83 @@ fn 下段レーンを引いている間グリッドのノートにも値が出�
     assert_eq!(held, after, "確率");
 }
 
+/// 下段レーンを引いている間も、値が変わるたびに engine へ届く (再生しながら引くと音に出る)。1 drag = 1 Undo step。
+#[test]
+fn 下段レーンを引いている間も値が_engine_へ届く() {
+    use common::model::PianoRollLane;
+    for lane in [PianoRollLane::Velocity, PianoRollLane::Probability] {
+        let (mut app, mut audio, _p) = build_app();
+        setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
+        app.cur.view.look.piano_roll_lane = lane;
+        let value = |n: &Note| if lane == PianoRollLane::Velocity { n.velocity } else { n.probability };
+        // フレーム末の同期で engine へ送った値 (送らなければ `None`)。
+        let mut sent = |app: &mut AppData| {
+            app.flush_all_song_sync();
+            let songs = std::iter::from_fn(|| audio.try_recv().ok());
+            songs.filter_map(|c| if let AudioCommand::LoadSong { song, .. } = c { Some(song) } else { None }).last().map(|s| {
+                let notes = s.clip_contents.values().find_map(|c| c.notes()).expect("ノート");
+                value(&notes[0])
+            })
+        };
+        let mut host = UiHost::<AppData>::no_redraw();
+        let before = sent(&mut app).expect("前提: 最初に 1 度送る");
+        let depth = app.cur.song_doc.undo_depth();
+        drive_pointer(&mut host, &mut app, press(184.0, 560.0, no_mods()));
+        assert_eq!(sent(&mut app), None, "{lane:?}: 押しただけでは変わらない");
+        assert!(!app.cur.song_doc.gesture_active(), "{lane:?}: 同じ押下で確定した入力欄の編集を巻き込まない");
+        drive_pointer(&mut host, &mut app, hold(184.0, 620.0, no_mods()));
+        assert_eq!(sent(&mut app), Some(0), "{lane:?}: 下端");
+        drive_pointer(&mut host, &mut app, hold(184.0, 620.0, no_mods()));
+        assert_eq!(sent(&mut app), None, "{lane:?}: 値が同じなら送らない");
+        drive_pointer(&mut host, &mut app, hold(184.0, 575.0, no_mods()));
+        let dragged = sent(&mut app).expect("動かしたら送る");
+        assert!(0 < dragged && dragged < before, "{lane:?}: {dragged}");
+        drive_pointer(&mut host, &mut app, release(184.0, 575.0, no_mods()));
+        drive_pointer(&mut host, &mut app, PointerFrame::default());
+        assert_eq!(value(&clip_notes(&app, 1, 10)[0]), dragged, "{lane:?}: 離したときの値");
+        assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "{lane:?}: 1 drag = 1 Undo step");
+        assert!(!app.cur.song_doc.gesture_active(), "{lane:?}: 離したら次の編集は別の step");
+        app.cur.song_doc.undo();
+        assert_eq!(value(&clip_notes(&app, 1, 10)[0]), before, "{lane:?}: Undo 1 回で押す前へ");
+    }
+}
+
+/// 下段レーンを引いている途中でやめると、値が違っていた全部のノートが押す前の値へ戻る: 押したまま Esc と、押した所まで
+/// 引き戻したとき。途中でピアノロールが消えても、後の編集は同じ Undo step に入らない。
+#[test]
+fn 下段レーンを引くのをやめると押す前の値へ戻る() {
+    let velocities = |app: &AppData| clip_notes(app, 1, 10).iter().map(|n| n.velocity).collect::<Vec<_>>();
+    let dragging = || {
+        let (mut app, audio, plugin) = build_app();
+        setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40), mk_note(64, 4.0, 1.0, 90)]);
+        app.handle_event(AppEvent::SetNoteSelection(vec![note_key(1), note_key(2)]));
+        let mut host = UiHost::<AppData>::no_redraw();
+        drive_pointer(&mut host, &mut app, press(184.0, 580.0, no_mods()));
+        drive_pointer(&mut host, &mut app, hold(184.0, 500.0, no_mods()));
+        assert_eq!(velocities(&app), [127, 127], "前提: 引いている間に変わる");
+        (app, host, audio, plugin)
+    };
+
+    let (mut app, mut host, _a, _p) = dragging();
+    let esc = FrameInput { keyboard: vec![key(PhysicalKey::Escape)], ..pointer_input(hold(184.0, 500.0, no_mods())) };
+    drive(&mut host, &mut app, esc);
+    assert_eq!(velocities(&app), [40, 90], "Esc");
+    drive_pointer(&mut host, &mut app, hold(184.0, 510.0, no_mods()));
+    drive_pointer(&mut host, &mut app, release(184.0, 510.0, no_mods()));
+    assert_eq!(velocities(&app), [40, 90], "Esc の後は離しても書かない");
+    assert!(!app.cur.song_doc.gesture_active());
+
+    let (mut app, mut host, _a, _p) = dragging();
+    drive_pointer(&mut host, &mut app, hold(184.0, 581.0, no_mods()));
+    drive_pointer(&mut host, &mut app, release(184.0, 581.0, no_mods()));
+    assert_eq!(velocities(&app), [40, 90], "押した所へ引き戻す");
+
+    let (mut app, _host, _a, _p) = dragging();
+    daw_gui::view::scrub_gesture::sweep(&mut app);
+    daw_gui::view::scrub_gesture::sweep(&mut app);
+    assert!(!app.cur.song_doc.gesture_active(), "描かれなくなったら閉じる");
+}
+
 /// ノートを動かす間の柱は、同じ中身を見せる開いていないクリップの所には出ない (止まっているときと同じ)。
 #[test]
 fn 開いていない写しの柱は下段レーンに出ない() {
@@ -1685,15 +1762,19 @@ fn ドラッグは掴んだノートが曲の側で変わったときだけ離�
         ("ノート", (beat_x(2.5), pitch_y(60)), (beat_x(3.5), pitch_y(60)), (60, 3.0, 40)),
         ("ベロシティ", (beat_x(2.0), 580.0), (beat_x(2.0), 500.0), (60, 2.0, 127)),
     ];
-    // (曲の側の編集, 離した後の掴んだノート。`None` = ドラッグしたとおり)。最後の 1 つは消えた後に Redo などで戻る。
-    let changes: [(&str, &[Change], Option<Shape>); 4] = [
-        ("ほかのノートが変わる", &[|n| n[1].pitch = 70], None),
-        ("ほかのノートが消える", &[|n| n.truncate(1)], None),
-        ("掴んだノートが変わる", &[|n| (n[0].start_beat, n[0].velocity) = (5.0, 90)], Some((60, 5.0, 90))),
-        ("掴んだノートが消えて戻る", &[|n| n[0].id += 100, |n| n[0].id -= 100], Some(before)),
+    // ノートの移動は離すまで曲を変えず、下段レーンの値は引いている間も曲に入る。
+    // (曲の側の編集, 離した後の掴んだノート。引数は、ドラッグしたとおりの姿と、掴んでいる間の曲での姿)。最後の 1 つは
+    // 消えた後に Redo などで戻る。
+    type End = fn(Shape, Shape) -> Shape;
+    let changes: [(&str, &[Change], End); 4] = [
+        ("ほかのノートが変わる", &[|n| n[1].pitch = 70], |dragged, _| dragged),
+        ("ほかのノートが消える", &[|n| n.truncate(1)], |dragged, _| dragged),
+        ("掴んだノートが変わる", &[|n| (n[0].start_beat, n[0].velocity) = (5.0, 90)], |_, _| (60, 5.0, 90)),
+        ("掴んだノートが消えて戻る", &[|n| n[0].id += 100, |n| n[0].id -= 100], |_, held| held),
     ];
     for (handle, from, to, dragged) in handles {
-        for (name, edits, dropped) in changes {
+        let while_held = if handle == "ベロシティ" { dragged } else { before };
+        for (name, edits, end) in changes {
             let (mut app, _a, _p) = build_app();
             setup_clip(&mut app, 1, 10, vec![grabbed.clone(), other.clone()]);
             let first = |app: &AppData| {
@@ -1703,13 +1784,13 @@ fn ドラッグは掴んだノートが曲の側で変わったときだけ離�
             let mut host = UiHost::<AppData>::no_redraw();
             drive_pointer(&mut host, &mut app, press(from.0, from.1, no_mods()));
             drive_pointer(&mut host, &mut app, hold(to.0, to.1, no_mods()));
-            assert_eq!(first(&app), before, "{handle}: 離すまで曲は変わらない");
+            assert_eq!(first(&app), while_held, "{handle}: 掴んでいる間");
             for &edit in edits {
                 edit_notes_of_clip(&mut app, edit);
                 drive_pointer(&mut host, &mut app, hold(to.0, to.1, no_mods()));
             }
             drive_pointer(&mut host, &mut app, release(to.0, to.1, no_mods()));
-            assert_eq!(first(&app), dropped.unwrap_or(dragged), "{handle} / {name}");
+            assert_eq!(first(&app), end(dragged, while_held), "{handle} / {name}");
         }
     }
 }

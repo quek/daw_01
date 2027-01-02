@@ -484,7 +484,6 @@ mod tests {
                 start_beat: 4.0 * i as f64,
                 duration_beats: 1.0,
                 pitch: 60,
-                velocity: 100,
                 lyric: (*lyric).to_owned(),
                 speaker_id: 3001,
                 cell_base_beat: 0.0,
