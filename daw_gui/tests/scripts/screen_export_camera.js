@@ -64,6 +64,9 @@ check(JSON.stringify(after.view) === JSON.stringify(before.view), "元の見方�
 exportScreen("tail", 10, 16, 1600, 900);
 // 解像度を変えても、同じ範囲が見える。
 exportScreen("big", 0, 8, 1920, 1080);
-check(JSON.stringify(camera().view) === JSON.stringify(before.view), "3 回書き出しても元の見方", camera().view);
+// 手元の窓より小さく書き出しても、同じ画面が縮んで全部入る。
+exportScreen("window", 0, 2, 1280, 720);
+exportScreen("small", 0, 2, 384, 216);
+check(JSON.stringify(camera().view) === JSON.stringify(before.view), "何回書き出しても元の見方", camera().view);
 daw.appSaveAs(`${out}/song.daw`);
 daw.sleepMs(1500);

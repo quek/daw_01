@@ -1,7 +1,7 @@
 //! DAW の画面ごと動画に書き出す (`docs/plan_daw_screen_mv.md` P3)。
 //!
-//! 本体の窓の `Renderer` で、UI をプロジェクト解像度で組み直して 1 フレームずつ描き、映像トラックの絵
-//! ([`VideoLayers`]、MP4 書き出しと同じ口) を上に重ねて読み戻し、encoder へ流す。UI を組むのには
+//! 本体の窓の `Renderer` で、UI を [`canvas_size`] の大きさで組み直して 1 フレームずつ描き、書き出す大きさへ縮め、映像トラックの
+//! 絵 ([`VideoLayers`]、MP4 書き出しと同じ口) を上に重ねて読み戻し、encoder へ流す。UI を組むのには
 //! `AppData` が要るので main thread で回す (event loop の 1 周で [`FRAME_BUDGET`] だけ進める)。窓のフレームに
 //! 相乗りしない: フォーカスが無い (省電力) / 窓が隠れている (compositor が描かせない) 間も同じ速さで進む。
 //! 窓の renderer を使うのは、UI が窓の device に上げた texture (サムネイル等) をそのまま描けるから。
@@ -21,7 +21,7 @@ use common::model::Song;
 use common::protocol::{DeviceAddr, ProjectKey};
 use daw_ui_core::{FrameInput, UiHost};
 use daw_ui_platform::{PhysicalSize, WindowBackend, WinitWindow};
-use daw_ui_renderer::{Primitive, Rect, Renderer, Scene, TextureHandle, TexturedQuad};
+use daw_ui_renderer::{Primitive, Rect, RenderError, Renderer, Scene, TextureHandle, TexturedQuad};
 
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
@@ -70,6 +70,16 @@ impl Moment {
     }
 }
 
+/// 書き出す大きさ `out` に対して、UI を組む大きさ。`shown` (手元で UI を組んでいる大きさ) の方が大きければ、それが全部入るまで
+/// `out` を縦横比のまま広げる: 手元で見えている行や列が書き出しで切れない。縦型と正方形は、横長の画面を入れると字が読めない
+/// 小ささになるので、`out` のまま並べ直す。
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
+fn canvas_size(out: (u32, u32), shown: (f32, f32)) -> PhysicalSize {
+    let (w, h) = (out.0 as f32, out.1 as f32);
+    let scale = if out.0 > out.1 { (shown.0 / w).max(shown.1 / h).max(1.0) } else { 1.0 };
+    PhysicalSize { width: (w * scale).round() as u32, height: (h * scale).round() as u32 }
+}
+
 /// 書き出し 1 回分の状態。
 pub(super) struct ScreenExport {
     project: ProjectKey,
@@ -91,6 +101,8 @@ pub(super) struct ScreenExport {
     output: PathBuf,
     audio_wav: PathBuf,
     out: (u32, u32),
+    /// UI を組む大きさ ([`canvas_size`])。
+    canvas: PhysicalSize,
     plan: FramePlan,
     next_frame: u64,
     /// 窓に出す、最後に書いたフレーム。
@@ -143,8 +155,9 @@ impl ScreenExport {
         let plan = FramePlan::new(layers.window_seconds(end_beat), end_beat, framerate, Some(&req.audio_wav))?;
         let mut ui = UiHost::<AppData>::no_redraw();
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
+        let canvas = canvas_size(out, app.ui_ephemeral.screen_size);
         let screen = app.begin_screen_capture();
-        tracing::info!(out_w = out.0, out_h = out.1, ?plan, start_beat, end_beat, "screen export: start");
+        tracing::info!(out_w = out.0, out_h = out.1, ?canvas, ?plan, start_beat, end_beat, "screen export: start");
         Ok(Self {
             project: req.project,
             ui,
@@ -161,6 +174,7 @@ impl ScreenExport {
             output: req.path,
             audio_wav: req.audio_wav,
             out,
+            canvas,
             plan,
             next_frame: 0,
             last_frame: None,
@@ -223,6 +237,9 @@ impl ScreenExport {
         self.place(app, beat);
         self.build_ui(app, renderer);
         let size = PhysicalSize { width: self.out.0, height: self.out.1 };
+        if self.canvas != size {
+            self.shrink_ui(app, renderer, size).map_err(|e| format!("frame {}: {e}", self.next_frame))?;
+        }
         self.scene.primitives.insert(0, screen_fx::backdrop(size, app.theme.core.window_bg));
         self.layers.seek(secs, settle);
         // 手元の表示の ON / OFF には依らず、常にかける。
@@ -245,9 +262,32 @@ impl ScreenExport {
         Ok(())
     }
 
-    /// 書き出しの解像度で UI を組む (`self.scene` に積む)。
+    /// 組んだ UI を、書き出す大きさ `size` の 1 枚に縮めて置き換える。効果と映像の絵はこの後なので、縮まない。
+    /// 一度に 2 倍を超えて縮めると、拾われない画素が出て細い線が消えるので、そこまでは半分ずつ縮める。
+    #[allow(clippy::cast_precision_loss)]
+    fn shrink_ui(
+        &mut self,
+        app: &AppData,
+        renderer: &mut Renderer<WinitWindow>,
+        size: PhysicalSize,
+    ) -> Result<(), RenderError> {
+        self.scene.primitives.insert(0, screen_fx::backdrop(self.canvas, app.theme.core.window_bg));
+        let PhysicalSize { mut width, mut height } = self.canvas;
+        loop {
+            let ui = renderer.composite_scene_to_texture(&self.scene, width, height)?;
+            let last = width <= size.width * 2;
+            (width, height) = if last { (size.width, size.height) } else { (width.div_ceil(2), height.div_ceil(2)) };
+            self.scene.clear();
+            self.scene.push_textured_quad(TexturedQuad::new(Rect::new(0.0, 0.0, width as f32, height as f32), ui));
+            if last {
+                return Ok(());
+            }
+        }
+    }
+
+    /// UI を [`canvas_size`] の大きさで組む (`self.scene` に積む)。
     fn build_ui(&mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) {
-        let size = PhysicalSize { width: self.out.0, height: self.out.1 };
+        let size = self.canvas;
         self.ui.set_palette(app.theme.core.clone());
         self.scene.clear();
         app.ui_ephemeral.capturing_screen = true;
@@ -418,5 +458,27 @@ fn drive(
         && let Some(ex) = slot.take()
     {
         ex.finish(app, renderer, result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 手元の画面が全部入る大きさで_ui_を組む() {
+        let canvas = |out, shown| {
+            let size = canvas_size(out, shown);
+            (size.width, size.height)
+        };
+        assert_eq!(canvas((1920, 1080), (2560.0, 1440.0)), (2560, 1440));
+        // 縦横比が違えば、足りない向きに合わせて広げる。
+        assert_eq!(canvas((1920, 1080), (1280.0, 1440.0)), (2560, 1440));
+        assert_eq!(canvas((1920, 1080), (2560.0, 1000.0)), (2560, 1440));
+        // 手元の方が小さい / まだ描いていない / 縦型と正方形は、書き出す大きさのまま。
+        assert_eq!(canvas((3840, 2160), (2560.0, 1440.0)), (3840, 2160));
+        assert_eq!(canvas((1920, 1080), (0.0, 0.0)), (1920, 1080));
+        assert_eq!(canvas((1080, 1920), (2560.0, 1440.0)), (1080, 1920));
+        assert_eq!(canvas((1080, 1080), (2560.0, 1440.0)), (1080, 1080));
     }
 }

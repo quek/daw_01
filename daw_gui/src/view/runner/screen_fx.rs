@@ -30,7 +30,8 @@ pub(super) fn backdrop(size: PhysicalSize, window_bg: Color) -> Primitive {
 
 impl ScreenFx {
     /// `size` の大きさで組んだ `scene` (先頭は [`backdrop`]) に `chain` をかける。空なら `scene` に触らず、持っている面を
-    /// 捨てる。描くフレームごとに 1 回、ほかの合成より前に呼ぶ。
+    /// 捨てる。描くフレームごとに 1 回呼ぶ。`size` が前のフレームと変わりうるなら、ほかの合成より前に
+    /// (変わると、合成した面を全部捨てる)。
     pub(super) fn apply(
         &mut self,
         renderer: &mut Renderer<WinitWindow>,

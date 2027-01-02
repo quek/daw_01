@@ -50,6 +50,10 @@ fn shots_drive_the_exported_screen() {
     }
     drawn(frames(&out.join("big.mp4")), at(8.0), FPS as usize);
 
+    let (window, small) = (frames(&out.join("window.mp4")), frames(&out.join("small.mp4")));
+    let d = changed(&window[0], &small[0]);
+    assert!(d < 0.05, "窓より小さく書き出すと配置が変わる: {d}");
+
     // 保存されるのは手元の画面で、ショットは曲に入る。
     let saved: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(out.join("song.daw")).unwrap()).unwrap();
