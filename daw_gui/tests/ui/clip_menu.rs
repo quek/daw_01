@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 use daw_gui::app::{AppData, AppEvent, EditSurface};
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
 use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
+use daw_gui::event_video_view::VideoViewEvent;
 use daw_gui::state::{RenameSurface, RenameTarget};
 use daw_gui::widgets::arrangement::ArrangementRowKey;
 use daw_gui::widgets::select_modifier::SelectModifier;
@@ -424,6 +425,7 @@ fn f2_は最後に選んだものを改名する() {
     let other = rig.app.cur.song_doc.song().tracks.iter().map(|t| t.id).find(|id| *id != rig.track).unwrap();
     let clip = ClipKey { track_id: rig.track, clip_id: 100 };
     let rig_cell = rig.app.cur.song_doc.song().track_by_id(rig.track).unwrap().session_clips[0].clip.id;
+    let scene = rig.app.cur.song_doc.song().scenes[0].id;
     let mut f2 = |select: &dyn Fn(&mut AppData)| {
         select(&mut rig.app);
         rig.press_key(PhysicalKey::F(2));
@@ -457,6 +459,14 @@ fn f2_は最後に選んだものを改名する() {
         }
         assert!(matches!(f2(pick), Some(RenameTarget::Clip(_))), "選び直せばクリップ");
     }
+    // シーンを選べばシーン、その後でヘッダ以外の場所 (歌詞シートなど) のトラックを押せばトラック。
+    let pick_scene = |app: &mut AppData| app.select_scene(scene, SelectModifier::Single);
+    let press_track = |app: &mut AppData| {
+        pick_scene(app);
+        app.handle_event(AppEvent::VideoView(VideoViewEvent::SelectTrack(other)));
+    };
+    assert_eq!(f2(&press_track), Some(RenameTarget::Track(other)));
+    assert_eq!(f2(&pick_scene), Some(RenameTarget::Scene(scene)), "選び直せばシーン");
     // 「ランチャーのみ」ではクリップの場所が無いので、見えない改名を始めない。
     let launcher_only = |app: &mut AppData| {
         pick_auto(app);

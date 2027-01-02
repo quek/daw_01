@@ -98,7 +98,7 @@ impl AppData {
 
     /// 列の選択が空になったら、自分が立てたタグだけ降ろす (`select_track` と同じ作法)。残すと `edit_surface` が
     /// 「タグはあるが面は空」で `None` を返し続け、Delete が無反応になる。
-    fn drop_scenes_tag(&mut self) {
+    pub(super) fn drop_scenes_tag(&mut self) {
         if self.cur.selection.last_edit_select == Some(EditSurface::Scenes) {
             self.cur.selection.last_edit_select = None;
         }

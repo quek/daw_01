@@ -943,9 +943,11 @@ impl AppData {
     /// [`Self::set_track_selection`] を使わないのは、あちらが last-wins タグを
     /// [`EditSurface::Tracks`] に倒すため。 device をドラッグ中 / 落とした直後に
     /// トラック面へタグが移ると、 次の Delete がトラックを消してしまう。
-    /// **選択集合は動かすがタグは触らない** のがここの責務。
+    /// **選択集合は動かすが、タグはトラック面へ移さない** のがここの責務。シーンのタグだけは降ろす (最後に触ったのはトラックなので、
+    /// `F2` や Delete を前に選んだシーンへ向けない)。
     pub(crate) fn focus_inspector_track(&mut self, track_id: u32) {
         self.cur.selection.track_pressed = true;
+        self.drop_scenes_tag();
         if self.cursor_track_id() == Some(track_id) {
             return;
         }
@@ -1054,6 +1056,7 @@ impl AppData {
     pub(crate) fn press_track(&mut self, track_id: u32) {
         self.select_track(track_id);
         self.cur.selection.track_pressed = true;
+        self.drop_scenes_tag();
     }
 }
 
