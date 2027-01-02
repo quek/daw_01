@@ -417,6 +417,78 @@ fn 伸縮しても_前に鳴っていた素材が対応する拍に来る() {
     }
 }
 
+/// テンポの変わり目をまたぐ、分割の後ろ半分 (中身の 4〜8 拍が曲の 14 拍から) のクリップ。
+fn back_half_across_tempos(f: impl Fn(&str, &mut Doc, ClipKey)) {
+    for (what, event, sample_rate) in variants().into_iter().filter(|(_, e, _)| e.stretch_mode == StretchMode::Raw) {
+        for (points, curve) in [(vec![(0.0, 120.0), (16.0, 60.0)], AutomationCurve::Hold), (vec![(0.0, 60.0), (30.0, 180.0)], AutomationCurve::Linear)] {
+            let (mut doc, back) = split_at_4(with_tempo(song(event.clone(), sample_rate), &points, curve));
+            doc.edit(|s| s.clip_by_key_mut(back).expect("片").start_beat = 14.0);
+            f(what, &mut doc, back);
+        }
+    }
+}
+
+/// オーディオエディタの Shift + 端: 範囲の中だけが、留めた端から伸び縮みする。伸びた先は上書きし、ほかの音と、同じ中身を見る隣の
+/// クリップは変わらない。
+#[test]
+fn 範囲の伸縮は範囲の中だけに効く() {
+    // 範囲 (クリップの頭から 1〜3 拍) の端を動かした後の範囲。
+    for (edge, delta, to) in
+        [(TakeEdge::Tail, 0.5, (1.0, 3.5)), (TakeEdge::Tail, -1.0, (1.0, 2.0)), (TakeEdge::Head, -0.5, (0.5, 3.0)), (TakeEdge::Head, -9.0, (0.0, 3.0))]
+    {
+        back_half_across_tempos(|what, doc, back| {
+            let beats: Vec<f64> = (0..39).map(|i| 0.05 + 0.1 * f64::from(i)).collect();
+            let before = doc.song.clone();
+            let (from, front) = (heard_all(&before, back, &beats), heard_all(&before, A, &beats));
+            let got = doc.edit(|s| s.stretch_audio_span(back, (5.0, 7.0), edge, delta));
+            assert_eq!(got, Some((to.0 + 4.0, to.1 + 4.0)), "{what}");
+            assert_eq!(heard_all(&doc.song, A, &beats), front, "{what}: 隣のクリップ");
+            for (&b, was) in beats.iter().zip(from) {
+                let (now, what) = (doc.heard(back, b), format!("{what} {edge:?} {delta} 拍 {b}"));
+                if (to.0..to.1).contains(&b) {
+                    close(&what, now, heard(&before, clip(&before, back), 1.0 + (b - to.0) * 2.0 / (to.1 - to.0)));
+                } else if (1.0..3.0).contains(&b) {
+                    assert_eq!(now, None, "{what}: 縮めた後");
+                } else {
+                    close(&what, now, was);
+                }
+            }
+        });
+    }
+}
+
+/// 元の速さで読む音に warp marker を置いても、音は変わらない。1 つ引くだけで、見えている両端を留めたまま効く。
+#[test]
+fn 元の速さの音の_warp_marker_は_1_つで効く() {
+    back_half_across_tempos(|what, doc, back| {
+        let beats: Vec<f64> = (0..39).map(|i| 0.05 + 0.1 * f64::from(i)).collect();
+        let before = heard_all(&doc.song, back, &beats);
+        let at = |song: &Song| song.content_by_key(back).and_then(ClipContent::audio_events).expect("audio").iter().position(|e| e.event_start_in_clip_beats >= 4.0);
+        let index = at(&doc.song).expect("後ろの片");
+        let (head, pinned, tail) = (doc.heard(back, 0.0), doc.heard(back, 1.0), doc.heard(back, 3.9995));
+        // 前に効かなかった marker が 1 つ残っていても同じ。
+        let content = clip(&doc.song, back).content_id;
+        doc.edit(|s| s.clip_contents.get_mut(&content).expect("中身").audio_events_mut().expect("audio")[index].beat_markers = vec![BeatMarker { source_frame: 7, locked_beat: 6.0 }]);
+        assert!(doc.edit(|s| s.add_warp_marker(back, index, 5.0)), "{what}");
+        for ((&b, was), now) in beats.iter().zip(&before).zip(heard_all(&doc.song, back, &beats)) {
+            close(&format!("{what} 置いた後の拍 {b}"), now, *was);
+        }
+        let markers = |song: &Song| song.content_by_key(back).and_then(ClipContent::audio_events).expect("audio")[index].beat_markers.clone();
+        let placed = markers(&doc.song);
+        let marker = placed.iter().position(|m| (m.locked_beat - 5.0).abs() < 1e-3).expect("置いた marker");
+        let to = (5.0 + placed[marker + 1].locked_beat) * 0.5;
+        assert!(doc.edit(|s| s.move_warp_marker(back, index, marker, to)), "{what}");
+        close(&format!("{what} 引いた所"), doc.heard(back, to - 4.0), pinned);
+        close(&format!("{what} 頭"), doc.heard(back, 0.0), head);
+        close(&format!("{what} 尻"), doc.heard(back, 3.9995), tail);
+    });
+}
+
+fn heard_all(song: &Song, key: ClipKey, beats: &[f64]) -> Vec<Option<f64>> {
+    let drawn = Drawn::of(song, &crate::audio_render::TempoMap::from_song(song), clip(song, key));
+    beats.iter().map(|b| drawn.at(clip(song, key).content_window().0 + b)).collect()
+}
+
 /// 版 59 のファイル (錨の欄が無い) として保存し、読み込む。
 pub(super) fn reopened_from_v59(song: &Song) -> Song {
     let dir = tempfile::tempdir().expect("tempdir");

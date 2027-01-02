@@ -1,14 +1,15 @@
 //! Audio Editor の波形の面のポインタ操作 (`docs/plan_range_selection.md` §3.1)。アレンジのクリップと同じ:
-//! 片の上端の帯 = 移動 (`Ctrl` で写し)、両端 = 長さ、波形の上 = 範囲。`Alt` を押して始めると、どこからでも範囲。
+//! 片の上端の帯 = 移動 (`Ctrl` で写し)、両端 = 長さ (`Shift` で伸縮)、波形の上 = 範囲。`Alt` を押して始めると、どこからでも範囲。
+//! 範囲の端は、`Shift` を押して始めると掴める (範囲の音の伸縮)。
 //!
-//! 波形の上の `Alt`+クリックは warp marker を足す (marker の上なら消す)。
+//! 波形の上のダブルクリックか `Alt`+クリックは warp marker を足す (marker の上なら消す)。
 
-use common::model::{AudioEvent, TimedEvent, spans_overlap};
+use common::model::{AudioEvent, Song, TakeEdge, TimedEvent, spans_overlap};
 use common::snap::CLICK_SLOP_PX;
 use daw_ui_core::widgets::edge_scroll::{EdgeScrollCfg, drag_edge_scroll};
 use daw_ui_core::{CursorIcon, DragKind, Edit, Modifiers, NearestHit, Ui, WidgetId};
 
-use super::surface::Surface;
+use super::surface::{GRIP_W, Surface};
 use crate::app::{AppData, AppEvent, AudioEventTrimSide};
 use crate::event_audio_editor::AudioEditorEvent;
 use crate::state::RangeEnd;
@@ -20,6 +21,8 @@ const MARKER_HIT_HALF_W: f32 = 5.0;
 #[derive(Clone, Copy, PartialEq)]
 enum Zone {
     Trim { event: u32, side: AudioEventTrimSide },
+    /// 選択範囲の端 (`Shift` を押して始めたときだけ)。
+    RangeEdge(TakeEdge),
     Strip { event: u32 },
     Marker { event: u32, marker: usize },
     /// 波形の上か、片の無い所。
@@ -38,11 +41,17 @@ struct Grab {
 }
 
 #[derive(Default)]
-struct PointerState(Option<Grab>);
+struct PointerState {
+    grab: Option<Grab>,
+    /// 直前の操作が、修飾の無いクリックか (ダブルクリックの 1 度目になれるか)。
+    clicked: bool,
+}
 
 /// 引いている間の予告 (中身の拍)。
 pub(super) enum Preview {
     Move { span: (f64, f64), delta: f64 },
+    /// 編集した後の中身 (`song` = [`Song::audio_scratch`])。`beat` = 引いている端か warp marker、`range` = 編集した後の選択範囲。
+    Edited { song: Box<Song>, range: Option<(f64, f64)>, beat: f64, marker: bool },
     /// 縦線 (長さを変える端 / warp marker)。
     Line { beat: f64, marker: bool },
     Range((f64, f64)),
@@ -60,7 +69,7 @@ pub(super) fn handle(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) -> Option<Previe
     let wid = WidgetId::ROOT.child((b"audio_editor_pointer", s.target.track_id, s.target.clip_id));
     // Esc で取りやめる (離すまでの残りのフレームは、掴んだ物が無いので何もしない)。
     if ui.drag_cancel_requested() {
-        ui.widget_state::<PointerState>(wid).0 = None;
+        ui.widget_state::<PointerState>(wid).grab = None;
     }
     // 速いクリックは、押すのと離すのが同じフレームに届く。
     let up = ui.pointer().primary_just_released;
@@ -69,11 +78,11 @@ pub(super) fn handle(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) -> Option<Previe
         return None;
     };
     let mut grab = if drag.kind == DragKind::Started {
-        let zone = zone_at(s, drag.anchor, drag.start_modifiers.alt);
+        let zone = zone_at(s, drag.anchor, drag.start_modifiers);
         press(ui, s, zone, drag.start_modifiers);
         Grab { zone, anchor: s.beat_at(drag.anchor.0), moved: false, held: drag.start_modifiers }
     } else {
-        ui.widget_state::<PointerState>(wid).0?
+        ui.widget_state::<PointerState>(wid).grab?
     };
     let raw = s.beat_at(drag.current.0) - grab.anchor;
     grab.moved |= (raw / s.beats_per_px()).abs() >= f64::from(CLICK_SLOP_PX);
@@ -81,12 +90,21 @@ pub(super) fn handle(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) -> Option<Previe
     if drag.kind != DragKind::Released {
         grab.held = drag.modifiers;
     }
-    ui.widget_state::<PointerState>(wid).0 = (!released).then_some(grab);
+    let state = ui.widget_state::<PointerState>(wid);
+    state.grab = (!released).then_some(grab);
+    let clicks = released && !grab.moved && grab.held == Modifiers::default();
+    let second = clicks && state.clicked;
+    if released {
+        state.clicked = clicks;
+    }
     set_zone_cursor(ui, grab.zone);
 
+    let preview = if grab.moved { preview(s, grab, raw) } else { None };
     if released {
-        release(ui, s, grab, raw);
-        return None;
+        let doubled = second && ui.take_double_click_in_rect(s.area).is_some();
+        release(ui, s, grab, raw, doubled);
+        // 編集が効くのは次のフレームから。それまで元の波形に戻さない。
+        return preview.filter(|p| matches!(p, Preview::Edited { .. }));
     }
     if !grab.moved {
         return None;
@@ -98,12 +116,17 @@ pub(super) fn handle(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) -> Option<Previe
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.set_audio_editor_scroll(to)));
         ui.request_redraw();
     }
-    preview(s, grab, raw)
+    preview
 }
 
-fn zone_at(s: &Surface<'_>, (x, y): (f32, f32), alt: bool) -> Zone {
-    if alt {
+fn zone_at(s: &Surface<'_>, (x, y): (f32, f32), held: Modifiers) -> Zone {
+    // 伸縮の `Alt` は、吸着を外すだけ。
+    if held.alt && !held.shift {
         return Zone::Wave;
+    }
+    let range_edge = if held.shift { range_edge_at(s, x) } else { None };
+    if let Some((edge, true)) = range_edge {
+        return Zone::RangeEdge(edge);
     }
     let trim = |event: &AudioEvent, side| Zone::Trim { event: event.id, side };
     for (_, e, p) in s.pieces() {
@@ -115,10 +138,25 @@ fn zone_at(s: &Surface<'_>, (x, y): (f32, f32), alt: bool) -> Zone {
             return trim(e, AudioEventTrimSide::Right);
         }
     }
+    if let Some((edge, _)) = range_edge {
+        return Zone::RangeEdge(edge);
+    }
+    if held.alt {
+        return Zone::Wave;
+    }
     if let Some((_, e, _)) = s.pieces().rev().find(|(_, _, p)| p.strip().contains(x, y)) {
         return Zone::Strip { event: e.id };
     }
     marker_at(s, x).map_or(Zone::Wave, |(event, marker)| Zone::Marker { event, marker })
+}
+
+/// `x` の下の、音の入った選択範囲の端 (近い方) と、`x` が範囲の中か。中なら範囲の端が、外なら隣の片の端が先。
+fn range_edge_at(s: &Surface<'_>, x: f32) -> Option<(TakeEdge, bool)> {
+    let (key, span) = s.app.audio_range()?;
+    let (lo, hi) = (s.x_of(span.0), s.x_of(span.1));
+    let (edge, at) = if (x - lo).abs() < (x - hi).abs() { (TakeEdge::Head, lo) } else { (TakeEdge::Tail, hi) };
+    let hit = (x - at).abs() <= GRIP_W && !s.app.cur.song_doc.song().audio_in_span(key, span).is_empty();
+    hit.then_some((edge, lo <= x && x < hi))
 }
 
 /// `x` の下の warp marker。当たり帯は隣と重なるので、近い 1 本 (同じ距離なら後に描いた方)。
@@ -157,6 +195,23 @@ fn trim_delta(s: &Surface<'_>, event: &AudioEvent, side: AudioEventTrimSide, raw
     (edge, s.snap_delta(edge, raw, alt))
 }
 
+/// 選択範囲の端 `edge` の、グリッドに合わせた動きと、そこまで伸縮する範囲の (前, 後)。
+#[allow(clippy::type_complexity)]
+fn stretch(s: &Surface<'_>, edge: TakeEdge, raw: f64, alt: bool) -> Option<(f64, (f64, f64), (f64, f64))> {
+    let (key, span) = s.app.audio_range()?;
+    let delta = s.snap_delta(if edge == TakeEdge::Head { span.0 } else { span.1 }, raw, alt);
+    Some((delta, span, s.app.cur.song_doc.song().stretched_audio_span(key, span, edge, delta)))
+}
+
+/// 引いている端が伸縮なら、その端。片の端は、長さを変えるのと `Shift` でいつでも切り替わる (押した片が選択範囲になっている)。
+fn stretched_edge(grab: Grab) -> Option<TakeEdge> {
+    match grab.zone {
+        Zone::RangeEdge(edge) => Some(edge),
+        Zone::Trim { side, .. } if grab.held.shift => Some(if side == AudioEventTrimSide::Left { TakeEdge::Head } else { TakeEdge::Tail }),
+        _ => None,
+    }
+}
+
 /// 帯を掴んで動かす範囲と、動き。
 fn move_delta(s: &Surface<'_>, event: &AudioEvent, raw: f64, alt: bool) -> ((f64, f64), f64) {
     let (lo, hi) = s.clip.content_window();
@@ -174,7 +229,15 @@ fn dragged_range(s: &Surface<'_>, grab: Grab, raw: f64) -> (f64, f64) {
 
 fn preview(s: &Surface<'_>, grab: Grab, raw: f64) -> Option<Preview> {
     let alt = grab.held.alt;
+    if let Some(edge) = stretched_edge(grab) {
+        let (delta, span, to) = stretch(s, edge, raw, alt)?;
+        let mut song = s.app.cur.song_doc.song().audio_scratch(s.target)?;
+        song.stretch_audio_span(s.target, span, edge, delta);
+        let beat = if edge == TakeEdge::Head { to.0 } else { to.1 };
+        return Some(Preview::Edited { song: Box::new(song), range: Some(to), beat, marker: false });
+    }
     Some(match grab.zone {
+        Zone::RangeEdge(_) => return None,
         Zone::Trim { event, side } => {
             let (edge, delta) = trim_delta(s, find(s, event)?.1, side, raw, alt);
             Preview::Line { beat: edge + delta, marker: false }
@@ -183,13 +246,33 @@ fn preview(s: &Surface<'_>, grab: Grab, raw: f64) -> Option<Preview> {
             let (span, delta) = move_delta(s, find(s, event)?.1, raw, alt);
             Preview::Move { span, delta }
         }
-        Zone::Marker { .. } => Preview::Line { beat: grab.anchor + raw, marker: true },
+        Zone::Marker { event, marker } => {
+            let (event_idx, e) = find(s, event)?;
+            let to = marker_beat(e, grab.anchor + raw);
+            let mut song = s.app.cur.song_doc.song().audio_scratch(s.target)?;
+            song.move_warp_marker(s.target, event_idx, marker, to);
+            Preview::Edited { song: Box::new(song), range: None, beat: e.take_start_in_clip_beats() + to, marker: true }
+        }
         Zone::Wave => Preview::Range(dragged_range(s, grab, raw)),
     })
 }
 
-fn release(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, grab: Grab, raw: f64) {
+/// 中身の拍 `at` へ引いた warp marker の、take の拍 (片の見えている所まで)。
+fn marker_beat(event: &AudioEvent, at: f64) -> f64 {
+    (at - event.take_start_in_clip_beats()).clamp(event.take_head_beats, event.take_head_beats + event.event_length_beats)
+}
+
+fn release(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, grab: Grab, raw: f64, doubled: bool) {
     let Grab { zone, anchor, moved, held } = grab;
+    if let Some(edge) = stretched_edge(grab).filter(|_| moved) {
+        if let Some((delta_beats, ..)) = stretch(s, edge, raw, held.alt) {
+            emit(ui, AppEvent::AudioEditor(AudioEditorEvent::Stretch { edge, delta_beats }));
+        }
+        return;
+    }
+    if !moved && doubled && matches!(zone, Zone::Marker { .. } | Zone::Wave) {
+        return toggle_marker(ui, s, anchor);
+    }
     match zone {
         Zone::Trim { event, side } => {
             let Some((event_idx, e)) = find(s, event).filter(|_| moved) else { return };
@@ -213,15 +296,14 @@ fn release(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, grab: Grab, raw: f64) {
         Zone::Marker { event, marker } => {
             // 1 px から効かせる (細かい合わせに使う)。
             let Some((event_idx, e)) = find(s, event).filter(|_| (raw / s.beats_per_px()).abs() >= 1.0) else { return };
-            let new_locked_beat = (anchor + raw - e.take_start_in_clip_beats()).clamp(e.take_head_beats, e.take_head_beats + e.event_length_beats);
-            emit(ui, AppEvent::MoveWarpMarker { event_idx, marker_idx: marker, new_locked_beat });
+            emit(ui, AppEvent::MoveWarpMarker { event_idx, marker_idx: marker, new_locked_beat: marker_beat(e, anchor + raw) });
         }
         Zone::Wave if moved => {
             let (start, end) = dragged_range(s, grab, raw);
             emit(ui, AppEvent::AudioEditor(AudioEditorEvent::SelectRange { start, end }));
         }
         Zone::Wave if held.alt => toggle_marker(ui, s, anchor),
-        Zone::Wave => click(ui, s, s.event_at(s.x_of(anchor)), held),
+        Zone::Wave | Zone::RangeEdge(_) => click(ui, s, s.event_at(s.x_of(anchor)), held),
     }
 }
 
@@ -235,7 +317,7 @@ fn click(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, hit: Option<(usize, &AudioEv
     }
 }
 
-/// `Alt`+クリック: 下に warp marker があれば消し、無ければそこに足す。
+/// ダブルクリックと `Alt`+クリック: 下に warp marker があれば消し、無ければそこに足す。
 fn toggle_marker(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, at: f64) {
     let x = s.x_of(at);
     if let Some((event, marker_idx)) = marker_at(s, x) {
@@ -245,33 +327,21 @@ fn toggle_marker(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, at: f64) {
         return;
     }
     let Some((event_idx, event)) = s.event_at(x) else { return };
-    let Some(buffer) = s.app.cur.media.audio_source_cache.get(event.source_id) else { return };
     let local = (at - event.start()).clamp(0.0, event.event_length_beats);
-    #[allow(clippy::cast_precision_loss)]
-    let (base, window) = (event.source_start_frames as f64, event.source_end_frames.saturating_sub(event.source_start_frames) as f64);
-    // 素材の位置は、描いた波形と同じ写像で取る (見えている波形の所に留まる)。音の鳴らない隙間だけ一様とみなす。
-    let mut spans = Vec::new();
-    s.wave_spans(event, buffer.sample_rate, &s.tempo(), &mut spans);
-    let src = common::audio_render::source_frame_at_beat(&spans, local)
-        .unwrap_or_else(|| base + ((event.take_head_beats + local) / event.take_length_beats().max(1e-9)) * window);
-    // 写像が返すのは実際に鳴る (逆再生なら反転後の) 位置、marker が持つのは反転前の位置。
-    let src = if event.reversed { base + (window - 1.0 - (src - base)).max(0.0) } else { src };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let source_frame = src.max(0.0) as u64;
-    emit(ui, AppEvent::AddWarpMarker { event_idx, source_frame, locked_beat: event.take_head_beats + local });
+    emit(ui, AppEvent::AddWarpMarker { event_idx, locked_beat: event.take_head_beats + local });
 }
 
 fn hover_cursor(ui: &mut Ui<'_, AppData>, s: &Surface<'_>) {
     let pointer = ui.pointer();
     let Some(pos) = pointer.pos.filter(|&(x, y)| s.area.contains(x, y)) else { return };
     if !ui.has_open_popups() && !pointer.primary_pressed && !s.audio.events.is_empty() {
-        set_zone_cursor(ui, zone_at(s, pos, pointer.modifiers.alt));
+        set_zone_cursor(ui, zone_at(s, pos, pointer.modifiers));
     }
 }
 
 fn set_zone_cursor(ui: &mut Ui<'_, AppData>, zone: Zone) {
     ui.set_cursor(match zone {
-        Zone::Trim { .. } | Zone::Marker { .. } => CursorIcon::EwResize,
+        Zone::Trim { .. } | Zone::RangeEdge(_) | Zone::Marker { .. } => CursorIcon::EwResize,
         Zone::Strip { .. } => CursorIcon::Move,
         Zone::Wave => CursorIcon::Text,
     });

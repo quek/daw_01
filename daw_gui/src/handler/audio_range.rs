@@ -3,7 +3,7 @@
 //! 範囲が片の途中に掛かっていれば、端で切ってから、範囲に入った片だけを編集する。
 use crate::event_audio_editor::AudioEditorEvent;
 use crate::state::*;
-use common::model::{AudioEvent, ClipContent, ClipKey, EventFade, LaneRef, TimeSelection, TimedEvent, piece_runs, run_fade};
+use common::model::{AudioEvent, ClipContent, ClipKey, EventFade, LaneRef, TakeEdge, TimeSelection, TimedEvent, piece_runs, run_fade};
 
 impl AppData {
     pub(crate) fn handle_audio_editor_event(&mut self, event: AudioEditorEvent) {
@@ -11,6 +11,7 @@ impl AppData {
             AudioEditorEvent::SelectRange { start, end } => self.select_audio_range((start, end)),
             AudioEditorEvent::ExtendTo { event_idx } => self.extend_audio_range(event_idx),
             AudioEditorEvent::Move { delta_beats, copy } => self.move_audio_range(delta_beats, copy),
+            AudioEditorEvent::Stretch { edge, delta_beats } => self.stretch_audio_range(edge, delta_beats),
             AudioEditorEvent::ToggleReversed => self.toggle_audio_range_reversed(),
         }
     }
@@ -75,6 +76,14 @@ impl AppData {
         });
         if placed {
             self.select_audio_span(key, (span.0 + delta, span.1 + delta));
+        }
+    }
+
+    fn stretch_audio_range(&mut self, edge: TakeEdge, delta: f64) {
+        let Some((key, span)) = self.audio_range() else { return };
+        let to = self.cur.song_doc.song().stretched_audio_span(key, span, edge, delta);
+        if self.edit_song_checked(|song| song.stretch_audio_span(key, span, edge, delta).is_some()) {
+            self.select_audio_span(key, to);
         }
     }
 

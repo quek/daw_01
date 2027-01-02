@@ -290,10 +290,13 @@ piano_roll が開くのと並列で、 audio clip ダブルクリックで Audio
 |---|---|
 | 片の上端の帯を drag | 移動 (選択範囲に掛かっていれば範囲ごと)。`Ctrl` で写しを置く |
 | 片の左端 / 右端を drag | 長さを変える (`source_start_frames` / `source_end_frames` 連動) |
+| 片の端を `Shift`+drag | 伸縮する (音の高さはそのまま、反対の端は固定)。Raw は Stretch になる |
+| 選択範囲の端を `Shift`+drag | 範囲の音だけを伸縮する |
 | 波形の上 (片の無い所も) を drag | 時間の範囲を選ぶ |
 | `Alt` を押して drag を始める | 帯や端の上からでも、時間の範囲を選ぶ |
 | 片をクリック / `Ctrl` / `Shift`+クリック | その片を選ぶ / 外接まで広げる / 起点からそこまで |
-| 波形を `Alt`+クリック | warp marker を足す (marker の上なら消す) |
+| 波形をダブルクリック / `Alt`+クリック | warp marker を足す (marker の上なら消す)。Raw は Stretch になり、両端にも置くので、1 つ引くだけで効く |
+| warp marker を drag | そこの音のタイミングをずらす (両隣の marker の間だけが伸び縮みする) |
 | 空白領域へ file system からファイル drag&drop | 新規 event 追加 (drop 位置 = `event_start_in_clip_beats`) |
 | 右クリック | 選択範囲 (範囲の外なら、その片) の逆再生 / 複製 / 削除 / ファイルから追加 |
 | `Ctrl+D` / `Ctrl+X` / `Ctrl+C` / `Delete` | 選択範囲に効く (片の途中なら端で切る、[plan_range_selection.md](plan_range_selection.md) §8.1) |
@@ -301,10 +304,14 @@ piano_roll が開くのと並列で、 audio clip ダブルクリックで Audio
 | event 中央 dB handle drag | Gain |
 | event ダブルクリック | Inspector の event フィールドにフォーカス |
 
-移動・長さ・範囲はグリッドに吸着する (drag 中の `Alt` で外れる)。
+移動・長さ・伸縮・範囲はグリッドに吸着する (drag 中の `Alt` で外れる)。伸縮と warp marker は、引いている間も離した後の波形を描く。
+
+伸縮の動きは Bitwig に倣う ([Working with Audio Events](https://www.bitwig.com/userguide/latest/working_with_audio_events/): 端と時間範囲の境界を
+修飾キー + drag、ダブルクリックで beat marker)。修飾キーは Bitwig (`Alt` = 伸縮、`Shift` = 吸着を外す) と逆で、アレンジ・
+ピアノロールと同じ `Shift` = 伸縮、`Alt` = 吸着を外す。
 
 片の端を隣へ伸ばした重なりは許容 (= 同時再生で mix される)。 重なり区間で fade を切れば
-crossfade になる。 移動・複製・貼り付けは、着いた所の音を上書きする。
+crossfade になる。 移動・複製・貼り付け・伸縮は、着いた所の音を上書きする。
 
 #### 3.10.3 audio event の追加経路
 

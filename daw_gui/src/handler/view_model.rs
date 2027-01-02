@@ -711,23 +711,11 @@ impl AppData {
         !targets.is_empty() && self.edit_song_checked(|song| song.remap_audio_events(&targets, changes, f))
     }
 
-    /// B12-manual (r.md #8): `audio_editor_clip` の `event_idx` 番目 AudioEvent の
-    /// `beat_markers` に `f` を適用する (= warp marker 手動編集)。 `mutate_audio_events_in_clip`
-    /// と違い選択ではなく特定 event を対象にする (marker drag/add/delete は対象 event が確定して
-    /// いるため)。
-    pub(crate) fn mutate_warp_markers(&mut self, event_idx: usize, f: impl FnOnce(&mut Vec<common::model::BeatMarker>)) {
-        let clip = self.cur.peph.audio_editor_clip.and_then(|target| self.cur.song_doc.song().clip_by_key(target));
-        let Some(content_id) = clip.map(|c| c.content_id) else {
-            return;
-        };
-        self.edit_song(|song| {
-            if let Some(common::model::ClipContent::Audio(audio)) =
-                song.clip_contents.get_mut(&content_id)
-                && let Some(event) = audio.events.get_mut(event_idx)
-            {
-                f(&mut event.beat_markers);
-            }
-        });
+    /// オーディオエディタで開いているクリップの warp marker を `f` で編集する (選択ではなく、 marker の居る event が対象)。
+    pub(crate) fn edit_warp_markers(&mut self, f: impl FnOnce(&mut common::model::Song, ClipKey) -> bool) {
+        if let Some(key) = self.cur.peph.audio_editor_clip {
+            self.edit_song_checked(|song| f(song, key));
+        }
     }
 
     /// `target` clip が `ClipContent::Image` の場合、 窓に見えている ImageEvent (ひと続きは 1 つとして)

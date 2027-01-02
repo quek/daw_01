@@ -1448,20 +1448,16 @@ pub enum AppEvent {
     /// Audio Editor で warp marker `marker_idx` の出力位置 (`locked_beat`、 event-local
     /// 拍) を `new_locked_beat` へ動かす (= ドラッグ)。 `source_frame` は据え置きで
     /// stretch。 `audio_editor_clip` の `event_idx` 番目 event を対象。 隣接 marker 間に
-    /// clamp (`common::audio_render::move_warp_marker`)。 範囲外 / 非 audio は no-op。
+    /// clamp (`common::model::Song::move_warp_marker`)。 範囲外 / 非 audio は no-op。
     MoveWarpMarker {
         event_idx: usize,
         marker_idx: usize,
         new_locked_beat: f64,
     },
-    /// Audio Editor で warp marker を追加 (= 波形を Alt+クリック)。 `source_frame` (source 内
-    /// frame) を `locked_beat` (event-local 拍) に pin。 `locked_beat` 昇順を保って挿入、
-    /// 退化 (同拍) は skip。 `audio_editor_clip` の `event_idx` 番目 event を対象。
-    AddWarpMarker {
-        event_idx: usize,
-        source_frame: u64,
-        locked_beat: f64,
-    },
+    /// Audio Editor で warp marker を追加 (= 波形を Alt+クリック)。 `locked_beat` (take の拍) で鳴っている音を、そこに
+    /// 留める (Raw は Stretch にする、 [`common::model::Song::add_warp_marker`])。 `audio_editor_clip` の `event_idx` 番目
+    /// event を対象。
+    AddWarpMarker { event_idx: usize, locked_beat: f64 },
     /// Audio Editor で warp marker `marker_idx` を削除 (= marker を Alt+クリック)。
     /// 2 件未満になれば warp は uniform に degrade。 `audio_editor_clip` の `event_idx` 番目。
     DeleteWarpMarker { event_idx: usize, marker_idx: usize },

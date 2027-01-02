@@ -10,9 +10,10 @@ use crate::app::AppData;
 /// 片の上端の、掴んで動かす帯の高さ。波形はこの下に描く。
 pub(super) const STRIP_H: f32 = 12.0;
 /// 片の両端の、掴んで長さを変える帯の幅。
-const GRIP_W: f32 = 6.0;
+pub(super) const GRIP_W: f32 = 6.0;
 
 /// 表示している範囲と、その中身。
+#[derive(Clone, Copy)]
 pub(super) struct Surface<'a> {
     pub app: &'a AppData,
     pub target: ClipKey,

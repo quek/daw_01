@@ -236,6 +236,86 @@ impl Song {
         true
     }
 
+    /// クリップ `key` の event `indices` のうち Raw のものを、いま鳴っている並びのまま拍に写して Stretch にする (移調で速く読む分も
+    /// 並びに残る)。写した後は、拍の軸を伸び縮みさせると音が付いてくる。
+    pub(super) fn lay_raw_on_beats(&mut self, key: ClipKey, indices: &[usize]) {
+        let Some((content, audio)) = self.audio_of(key) else { return };
+        let raw: Vec<usize> = indices.iter().copied().filter(|&i| audio.events.get(i).is_some_and(|e| e.stretch_mode == StretchMode::Raw)).collect();
+        if raw.is_empty() {
+            return;
+        }
+        let (runs, ids) = (piece_runs(&audio.events, &raw), raw.iter().map(|&i| audio.events[i].id).collect::<Vec<_>>());
+        let tempos = RawTempos::of(self);
+        self.spell_out_raw_heads(content, &tempos);
+        let is_cell = self.is_session_clip(key);
+        let Some(clip) = self.clip_by_key(key).cloned() else { return };
+        let origin = clip.measured_from(is_cell);
+        for run in runs {
+            let source = self.audio_of(key).and_then(|(_, audio)| self.media.audio_sources.get(&audio.events[run[0]].source_id));
+            let sample_rate = source.map(|s| s.sample_rate);
+            self.edit_audio_run(content, &run, |e| {
+                if let Some(sample_rate) = sample_rate {
+                    bake_raw_reading(&clip, e, origin, tempos.for_clip(is_cell), sample_rate);
+                }
+                e.stretch_mode = StretchMode::Stretch;
+            });
+        }
+        self.forget_raw_heads(content, &ids);
+    }
+
+    /// クリップ `key` の `index` 番目の event の、take の拍 `beat` に warp marker を置く (音は変わらない)。Raw は Stretch に
+    /// する。変わったら `true`。
+    pub fn add_warp_marker(&mut self, key: ClipKey, index: usize, beat: f64) -> bool {
+        self.edit_warp(key, index, |e| {
+            e.pin_beat(beat);
+        })
+    }
+
+    /// クリップ `key` の `index` 番目の event の warp marker `marker` を、take の拍 `beat` へ動かす。Raw は Stretch にする。
+    pub fn move_warp_marker(&mut self, key: ClipKey, index: usize, marker: usize, beat: f64) -> bool {
+        let event = self.audio_of(key).and_then(|(_, audio)| audio.events.get(index));
+        let Some(from) = event.and_then(|e| e.beat_markers.get(marker)).map(|m| m.locked_beat) else { return false };
+        self.edit_warp(key, index, |e| {
+            // 両端に置き足すと、番号がずれる。
+            let marker = e.beat_markers.iter().position(|m| (m.locked_beat - from).abs() < crate::audio_render::WARP_MARKER_MIN_GAP);
+            if let Some(marker) = marker {
+                crate::audio_render::move_warp_marker(&mut e.beat_markers, marker, beat);
+            }
+        })
+    }
+
+    /// クリップ `key` の `index` 番目の event の warp marker `marker` を消す (2 つ未満になれば、一様な伸縮に戻る)。
+    pub fn delete_warp_marker(&mut self, key: ClipKey, index: usize, marker: usize) -> bool {
+        let Some(e) = self.audio_of_mut(key).and_then(|(_, audio)| audio.events.get_mut(index)) else { return false };
+        let found = marker < e.beat_markers.len();
+        crate::audio_render::delete_warp_marker(&mut e.beat_markers, marker);
+        found
+    }
+
+    /// クリップ `key` の `index` 番目の event の warp marker を `f` で編集する。変わったら `true`。
+    ///
+    /// 先に、warp marker が効く形にする: Raw は Stretch にし、marker が 2 つに足りなければ、音を
+    /// 変えずに両端へ置く (1 つでは写像が決まらない)。効いていなかった marker は、その拍でいま鳴っている所に置き直す。
+    fn edit_warp(&mut self, key: ClipKey, index: usize, f: impl FnOnce(&mut AudioEvent)) -> bool {
+        let Some(event) = self.audio_of(key).and_then(|(_, audio)| audio.events.get(index)).cloned() else { return false };
+        let idle = event.stretch_mode == StretchMode::Raw || event.beat_markers.len() < 2;
+        let placed: Vec<f64> = event.beat_markers.iter().map(|m| m.locked_beat).collect();
+        self.lay_raw_on_beats(key, &[index]);
+        let Some(e) = self.audio_of_mut(key).and_then(|(_, audio)| audio.events.get_mut(index)) else { return false };
+        if idle {
+            if e.beat_markers.len() < 2 {
+                e.pin_take();
+            }
+            // 見えている両端は、分割の片の継ぎ目。隣の片と続いたままにする。
+            let shown = [e.take_head_beats, e.take_head_beats + e.event_length_beats];
+            for beat in shown.into_iter().chain(placed) {
+                e.pin_beat(beat);
+            }
+        }
+        f(e);
+        *e != event
+    }
+
     /// クリップ `clip` の中身を `factor` 倍に伸縮したもの ([`ClipContent::apply_time_stretch`])。元の速さで読んでいた音は、伸ばす前に
     /// 鳴っていた位置から伸び縮みする。`tempo` = そのクリップの場所のテンポ、`origin` = content の 0 拍が居る拍。
     #[must_use]
@@ -289,6 +369,22 @@ impl Song {
     }
 }
 
+impl AudioEvent {
+    /// 一様に伸び縮みしている take の両端に warp marker を置く。
+    fn pin_take(&mut self) {
+        let (start, end) = (self.source_start_frames, self.source_end_frames);
+        self.beat_markers = vec![BeatMarker { source_frame: start, locked_beat: 0.0 }, BeatMarker { source_frame: end, locked_beat: self.take_length_beats() }];
+    }
+
+    /// take の拍 `beat` で鳴っている素材を、そこに留める (もう marker があれば、そのまま)。
+    fn pin_beat(&mut self, beat: f64) {
+        let Some(frame) = crate::audio_render::warp_source_frame(beat, &self.beat_markers) else { return };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let frame = frame.round().max(0.0) as u64;
+        crate::audio_render::add_warp_marker(&mut self.beat_markers, frame, beat);
+    }
+}
+
 /// Raw の event `e` がいま読んでいる位置が take の拍に比例しなければ、拍の印に写す (Raw をやめて拍で伸び縮みさせても、頭と途中の
 /// 素材が変わらないように)。
 fn bake_raw_reading(clip: &Clip, e: &mut AudioEvent, origin: f64, tempo: &crate::audio_render::TempoMap<'_>, sample_rate: u32) {
@@ -302,6 +398,8 @@ fn bake_raw_reading(clip: &Clip, e: &mut AudioEvent, origin: f64, tempo: &crate:
     let window = e.source_window_frames() as f64;
     let beats: Vec<f64> = std::iter::once(0.0).chain(tempo.bends_between(head, head + len).into_iter().map(|b| b - head)).chain([len]).collect();
     if beats.iter().all(|&b| (at(b) - window * b / len).abs() <= slack) {
+        // Raw では効いていなかった、前の伸縮の印を生き返らせない。
+        e.beat_markers.clear();
         return;
     }
     let nodes = super::natural_span::straight_marks(beats.into_iter().map(|b| (b, at(b))), slack);

@@ -133,8 +133,19 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let preview = pointer::handle(ui, &s);
     let range = match preview {
         Some(Preview::Range(span)) => Some(span).filter(|(lo, hi)| hi > lo),
+        Some(Preview::Edited { range: Some(span), .. }) => Some(span),
         _ => app.audio_range().map(|(_, span)| span),
     };
+    // 伸縮と warp marker は、引いている間も離した後の波形を描く。
+    let edited = match &preview {
+        Some(Preview::Edited { song, .. }) => song.clip_by_key(target).zip(song.content_by_key(target)),
+        _ => None,
+    };
+    let s = match edited {
+        Some((clip, common::model::ClipContent::Audio(audio))) => Surface { clip, audio, ..s },
+        _ => s,
+    };
+    let clip = s.clip;
     let window = clip.content_window();
     let tempo = s.tempo();
     let mut wave_spans = Vec::new();
@@ -246,8 +257,8 @@ fn draw_preview(ui: &mut Ui<'_, AppData>, s: &Surface<'_>, preview: &Preview) {
     let vertical = |x: f32, color| LineSegment { a: [x, top], b: [x, bottom], color };
     let (segments, line_width_px) = match *preview {
         Preview::Range(_) => return,
-        Preview::Line { beat, marker: true } => (vec![vertical(s.x_of(beat), ui.palette().loop_band.with_alpha(0.6))], 1.5),
-        Preview::Line { beat, marker: false } => (vec![vertical(s.x_of(beat), warm)], 2.0),
+        Preview::Line { beat, marker: true } | Preview::Edited { beat, marker: true, .. } => (vec![vertical(s.x_of(beat), ui.palette().loop_band.with_alpha(0.6))], 1.5),
+        Preview::Line { beat, marker: false } | Preview::Edited { beat, marker: false, .. } => (vec![vertical(s.x_of(beat), warm)], 2.0),
         Preview::Move { span, delta } => {
             let moving = s.audio.events.iter().map(|e| (e.start(), e.end())).filter(|&e| spans_overlap(e, span));
             let outline = |(a, b): (f64, f64)| {

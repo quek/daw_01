@@ -1591,19 +1591,13 @@ impl AppData {
                 }
             }
             AppEvent::MoveWarpMarker { event_idx, marker_idx, new_locked_beat } => {
-                self.mutate_warp_markers(event_idx, |m| {
-                    common::audio_render::move_warp_marker(m, marker_idx, new_locked_beat);
-                });
+                self.edit_warp_markers(|song, key| song.move_warp_marker(key, event_idx, marker_idx, new_locked_beat));
             }
-            AppEvent::AddWarpMarker { event_idx, source_frame, locked_beat } => {
-                self.mutate_warp_markers(event_idx, |m| {
-                    common::audio_render::add_warp_marker(m, source_frame, locked_beat);
-                });
+            AppEvent::AddWarpMarker { event_idx, locked_beat } => {
+                self.edit_warp_markers(|song, key| song.add_warp_marker(key, event_idx, locked_beat));
             }
             AppEvent::DeleteWarpMarker { event_idx, marker_idx } => {
-                self.mutate_warp_markers(event_idx, |m| {
-                    common::audio_render::delete_warp_marker(m, marker_idx);
-                });
+                self.edit_warp_markers(|song, key| song.delete_warp_marker(key, event_idx, marker_idx));
             }
             AppEvent::SetAudioEventTrim { clip, event_idx, side, delta_beats } => {
                 self.set_audio_event_trim(clip, event_idx, side, delta_beats);

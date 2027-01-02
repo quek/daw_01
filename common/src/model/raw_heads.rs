@@ -774,11 +774,11 @@ impl Song {
         before.frame_at(first)
     }
 
-    /// 中身 `content` の event `event` を `by` 拍ずらしたのに、錨も合わせる。
-    pub fn shift_raw_heads(&mut self, content: ContentId, event: u32, by: f64) {
+    /// 中身 `content` の event `events` (id) の拍を `to` で動かしたのに、錨も合わせる。
+    pub fn map_raw_heads(&mut self, content: ContentId, events: &[u32], to: impl Fn(f64) -> f64) {
         for clip in self.tracks.iter_mut().flat_map(super::Track::all_clips_mut).filter(|c| c.content_id == content) {
-            for h in clip.raw_heads.iter_mut().filter(|h| h.event == event) {
-                h.beat += by;
+            for h in clip.raw_heads.iter_mut().filter(|h| events.contains(&h.event)) {
+                h.beat = to(h.beat);
             }
         }
     }

@@ -314,18 +314,83 @@ fn クリックは片を選び_空いた所で外れる() {
 fn alt_クリックの_warp_marker() {
     let mut rig = rig();
     let markers = |rig: &Rig| rig.events()[0].beat_markers.iter().map(|m| m.locked_beat).collect::<Vec<_>>();
+    let close = |got: &[f64], want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01);
     rig.click((x(9.0), WAVE_Y), ALT);
-    rig.click((x(11.0), WAVE_Y), ALT);
-    let got = markers(&rig);
-    assert!(got.len() == 2 && (got[0] - 1.0).abs() < 0.01 && (got[1] - 3.0).abs() < 0.01, "{got:?}");
-    let source = rig.events()[0].beat_markers[0].source_frame;
+    assert!(close(&markers(&rig), &[0.0, 1.0, 4.0]), "両端も留める: {:?}", markers(&rig));
+    let source = rig.events()[0].beat_markers[1].source_frame;
     assert!(source.abs_diff(u64::from(SR) * 2) < 500, "4 拍で 8 秒の素材の 1 拍目: {source}");
-    rig.drag((x(11.0), WAVE_Y), (x(11.5), WAVE_Y), NONE, NONE);
-    assert!((markers(&rig)[1] - 3.5).abs() < 0.01, "{:?}", markers(&rig));
-    rig.drag((x(9.0), WAVE_Y), (x(10.0), WAVE_Y), ALT, NONE);
-    assert_eq!((markers(&rig).len(), rig.range()), (2, Some((9.0, 10.0))));
-    rig.click((x(9.0), WAVE_Y), ALT);
-    assert_eq!(markers(&rig).len(), 1);
+    rig.drag((x(9.0), WAVE_Y), (x(10.5), WAVE_Y), NONE, NONE);
+    assert!(close(&markers(&rig), &[0.0, 2.5, 4.0]), "{:?}", markers(&rig));
+    assert_eq!(rig.events()[0].beat_markers[1].source_frame, source);
+    rig.drag((x(10.5), WAVE_Y), (x(11.5), WAVE_Y), ALT, NONE);
+    assert_eq!((markers(&rig).len(), rig.range()), (3, Some((10.0, 12.0))));
+    rig.click((x(10.5), WAVE_Y), ALT);
+    assert!(close(&markers(&rig), &[0.0, 4.0]));
+}
+
+/// 描いた波形の線。
+fn wave_shape(scene: &Scene) -> Vec<([f32; 2], [f32; 2])> {
+    let shape: Vec<_> = scene.iter_lines().filter(|l| l.segments.len() > 50).flat_map(|l| l.segments.iter().map(|s| (s.a, s.b))).collect();
+    assert!(!shape.is_empty(), "前提: 波形が描かれている");
+    shape
+}
+
+/// ダブルクリックでも足す・消す。Raw の音は Stretch になり、1 つ引くだけで効く。引いている間の絵は、離した後と同じ。
+#[test]
+fn ダブルクリックの_warp_marker_は_raw_にも効く() {
+    let mut rig = rig();
+    rig.app.edit_song(|song| {
+        let content = song.clip_by_key(CLIP).unwrap().content_id;
+        song.clip_contents.get_mut(&content).unwrap().audio_events_mut().unwrap()[0].stretch_mode = StretchMode::Raw;
+    });
+    let double = |rig: &mut Rig, at: f64| {
+        rig.click((x(at), WAVE_Y), NONE);
+        rig.click((x(at), WAVE_Y), NONE);
+    };
+    double(&mut rig, 10.0);
+    let placed = rig.events()[0].clone();
+    assert_eq!((placed.stretch_mode, placed.beat_markers.len()), (StretchMode::Stretch, 3));
+    // Raw の 2 拍目 (120 BPM) = 1 秒。
+    assert!(placed.beat_markers[1].source_frame.abs_diff(u64::from(SR)) < 500, "{:?}", placed.beat_markers);
+    rig.press((x(10.0), WAVE_Y), NONE);
+    let held = wave_shape(&rig.hold((x(11.0), WAVE_Y), NONE));
+    rig.up((x(11.0), WAVE_Y));
+    assert!((rig.events()[0].beat_markers[1].locked_beat - 3.0).abs() < 0.01);
+    assert_eq!(held, wave_shape(&rig.frame(PointerFrame::default())), "予告");
+    std::thread::sleep(daw_ui_core::DOUBLE_CLICK_INTERVAL);
+    double(&mut rig, 11.0);
+    assert_eq!(rig.events()[0].beat_markers.len(), 2);
+}
+
+/// `Shift` で端を引くと、反対の端を留めて伸縮する (`Alt` で吸着を外す)。範囲を選んでいれば、範囲の端を引いて中だけを。
+#[test]
+fn shift_で端を引くと伸縮する() {
+    let mut rig = rig();
+    let head_and_rate = |e: &AudioEvent| (e.take_head_beats, e.take_length_beats());
+    // 右端 / 左端。素材の範囲はそのまま、長さだけが変わる。離す前の修飾が効く。
+    rig.drag((x(12.0) - 2.0, WAVE_Y), (x(13.1), WAVE_Y), NONE, SHIFT);
+    assert_eq!((rig.spans()[0], rig.range()), ((8.0, 5.0), Some((8.0, 13.0))));
+    assert_eq!(head_and_rate(&rig.events()[0]), (0.0, 5.0));
+    rig.drag((x(14.0) + 2.0, WAVE_Y), (x(17.1), WAVE_Y), SHIFT, SHIFT);
+    assert_eq!((rig.spans()[1], rig.range()), ((17.0, 3.0), Some((17.0, 20.0))));
+    let free = Modifiers { alt: true, ..SHIFT };
+    rig.drag((x(20.0) - 2.0, WAVE_Y), (x(20.5) - 2.0, WAVE_Y), free, free);
+    assert!((rig.spans()[1].1 - 3.5).abs() < 0.01, "{:?}", rig.spans());
+    for _ in 0..3 {
+        rig.app.handle_event(AppEvent::Undo);
+    }
+    assert_eq!(rig.spans(), BEFORE);
+    // 範囲の端 (片の途中)。続きは上書きする。
+    rig.drag((x(15.0), WAVE_Y), (x(17.0), WAVE_Y), NONE, NONE);
+    rig.press((x(17.0), WAVE_Y), SHIFT);
+    let held = wave_shape(&rig.hold((x(18.0), WAVE_Y), SHIFT));
+    rig.up((x(18.0), WAVE_Y));
+    assert_eq!(rig.spans()[1..], [(14.0, 1.0), (15.0, 3.0), (18.0, 2.0)]);
+    assert_eq!(rig.range(), Some((15.0, 18.0)));
+    assert_eq!(held, wave_shape(&rig.frame(PointerFrame::default())), "予告");
+    // 引かなければ、クリックのまま。
+    rig.click((x(18.0), WAVE_Y), SHIFT);
+    assert_eq!(rig.spans()[1..], [(14.0, 1.0), (15.0, 3.0), (18.0, 2.0)]);
 }
 
 /// メニューは、範囲の上なら範囲に、外ならその片に効く。項目を押したクリックは、下の波形に届かない。
@@ -356,8 +421,8 @@ fn 分割した片の_marker_は下の片の物() {
     rig.click((x(9.0), WAVE_Y), ALT);
     rig.drag((x(10.0), WAVE_Y), (x(11.0), WAVE_Y), NONE, NONE);
     rig.app.handle_event(AppEvent::SetClipGainDb { target: CLIP, gain_db: -6.0 });
-    let markers = |rig: &Rig| rig.events().iter().take(3).map(|e| e.beat_markers.first().map(|m| m.locked_beat)).collect::<Vec<_>>();
-    assert_eq!(markers(&rig), [Some(1.0); 3], "前提");
+    let markers = |rig: &Rig| rig.events().iter().take(3).map(|e| e.beat_markers.get(1).map(|m| m.locked_beat)).collect::<Vec<_>>();
+    assert!(markers(&rig).iter().all(|m| m.is_some_and(|m| (m - 1.0).abs() < 0.01)), "前提");
     rig.drag((x(9.0), WAVE_Y), (x(9.5), WAVE_Y), NONE, NONE);
     let got = markers(&rig);
     assert!((got[0].unwrap() - 1.5).abs() < 0.01 && got[1..] == [Some(1.0); 2], "{got:?}");
@@ -377,7 +442,7 @@ fn 速いクリックも効く() {
     tap(&mut rig, 13.0, NONE);
     assert_eq!(rig.range(), None);
     tap(&mut rig, 9.0, ALT);
-    assert_eq!(rig.events()[0].beat_markers.len(), 1);
+    assert_eq!(rig.events()[0].beat_markers.len(), 3);
 }
 
 /// 引いている途中の Esc で取りやめる。
@@ -456,5 +521,9 @@ fn 帯と範囲は両テーマで見える() {
         rig.hold((x(18.0), STRIP_Y), NONE);
         let scene = rig.hold((x(18.0), STRIP_Y), NONE);
         shot(&scene, "moving");
+        rig.up((x(16.0), STRIP_Y));
+        rig.press((x(21.0), WAVE_Y), SHIFT);
+        let scene = rig.hold((x(23.0), WAVE_Y), SHIFT);
+        shot(&scene, "stretching");
     }
 }
