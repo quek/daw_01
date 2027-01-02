@@ -152,9 +152,9 @@ fn an_endless_drag_and_keys_reach_an_editor_in_the_main_window() {
         // 固定を外すと、カーソルは押した所に戻っている。
         run("down 272 up 272 sleep 300");
         assert_eq!(knob.expect("BUTTON", T), pressed, "固定を外した後のカーソルが、押した所に無い");
-        const F4: i32 = 62;
-        run(&format!("key {F4} sleep 200"));
-        assert!(knob.expect("KEY", T).ends_with(&format!(" {}", F4 + 8)));
+        const F6: i32 = 64;
+        run(&format!("key {F6} sleep 200"));
+        assert!(knob.expect("KEY", T).ends_with(&format!(" {}", F6 + 8)));
     };
     turn((560, 250), 200);
     turn((560, 250), -120);
@@ -186,7 +186,8 @@ fn an_endless_drag_and_keys_reach_an_editor_in_the_main_window() {
 #[test]
 #[ignore = "make test-wayland"]
 fn one_of_the_windows_in_the_main_window_has_the_focus() {
-    const F4: i32 = 62;
+    // 本体で何も起きないキー (F4 はブラウザの開閉)。
+    const F6: i32 = 64;
     const F5: i32 = 63;
     wl_support::write_empty_plugin_db();
     let mut p = start(&fil4(), 40000, "info", &["--arg", "fm4=1"]);
@@ -215,7 +216,7 @@ fn one_of_the_windows_in_the_main_window_has_the_focus() {
     only("fm4_opened", opened, (false, true));
     wl_support::drag(&vptr, (900, 110), (900, 400));
     only("fm4_moved", moved, (false, true));
-    run(&format!("key {F4}"));
+    run(&format!("key {F6}"));
     click(560, 250);
     only("editor_pressed", moved, (true, false));
     run(&format!("key {F5}"));
@@ -229,8 +230,8 @@ fn one_of_the_windows_in_the_main_window_has_the_focus() {
     only("ctrl_w", moved, (false, false));
     click(560, 250);
     only("editor_again", moved, (true, false));
-    run(&format!("key {F4}"));
-    assert!(knob.expect("KEY", T).ends_with(&format!(" {}", F4 + 8)));
+    run(&format!("key {F6}"));
+    assert!(knob.expect("KEY", T).ends_with(&format!(" {}", F6 + 8)));
 
     // 色の付いていないエディタも含めて、全部閉じる。
     click(gui_button.0, gui_button.1);
